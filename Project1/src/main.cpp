@@ -93,7 +93,7 @@ HIMAGELIST g_hImg = nullptr;   // 图标(可选)
 HWND      g_hWnd;
 HWND g_hStatus = nullptr;   // 状态栏句柄
 HWND g_hView = nullptr;
-
+HWND g_hTooltip = nullptr;
 HDC        g_hMemDC = nullptr;
 FT_Library g_ftLib = nullptr;
 ComPtr<ID2D1Factory1> g_d2dFactory = nullptr;   // 原来是 ID2D1Factory = nullptr;
@@ -679,11 +679,11 @@ public:
     };
 
  
-    void makeBackend(Renderer which, void* ctx);
-    void initBackend(Renderer which);
+
     void enableJS();
     void disableJS();
     void bind_host_objects();   // 新增
+    void make_tooltip_backend();
     void run_pending_scripts();
 
     void switchBackend(std::unique_ptr<IRenderBackend> newBackend) {
@@ -837,7 +837,7 @@ public:
     virtual void resize(int width, int height) = 0;
     virtual std::set<std::wstring> getCurrentFonts() = 0;
     /* 工厂：根据当前策略创建画布 */
-    static std::unique_ptr<ICanvas> create(int w, int h, Renderer which);
+    //static std::unique_ptr<ICanvas> create(int w, int h, Renderer which);
 };
 
 
@@ -923,21 +923,21 @@ private:
 };
 
 
-std::unique_ptr<ICanvas>
-ICanvas::create(int w, int h, Renderer which)
-{
-    switch (which)
-    {
-    case Renderer::GDI:
-        return std::make_unique<GdiCanvas>(w, h);
-
-    case Renderer::D2D:
-        return std::make_unique<D2DCanvas>(w, h, g_d2dRT);
-    case Renderer::FreeType:
-        return std::make_unique<FreetypeCanvas>(w, h, 96);   // 96 dpi 示例
-    }
-    return nullptr;
-}
+//std::unique_ptr<ICanvas>
+//ICanvas::create(int w, int h, Renderer which)
+//{
+//    switch (which)
+//    {
+//    case Renderer::GDI:
+//        return std::make_unique<GdiCanvas>(w, h);
+//
+//    case Renderer::D2D:
+//        return std::make_unique<D2DCanvas>(w, h, g_d2dRT);
+//    case Renderer::FreeType:
+//        return std::make_unique<FreetypeCanvas>(w, h, 96);   // 96 dpi 示例
+//    }
+//    return nullptr;
+//}
 class Paginator {
 public:
     void load(litehtml::document* doc, int w, int h);
@@ -968,7 +968,9 @@ static ImgFmt detect_fmt(const uint8_t* d, size_t n, const wchar_t* ext)
 }
 
 std::unique_ptr<ICanvas> g_canvas;
-
+std::unique_ptr<ICanvas> g_tooltip_canvas;
+ComPtr<ID2D1Factory1> g_tooltip_d2dFactory = nullptr;   // 原来是 ID2D1Factory = nullptr;
+ComPtr<ID2D1HwndRenderTarget> g_tooltip_d2dRT = nullptr;   // ← 注意是 HwndRenderTarget 
 
 void SavePixelsToPNG(const BYTE* pixels, UINT w, UINT h, UINT stride, const wchar_t* file)
 {
@@ -1515,8 +1517,13 @@ struct EPUBBook {
         const std::string& opf_dir,
         std::vector<OCFNavPoint>& out);
 
-
-
+    void show_tooltip(const std::string html, int x, int y);
+    HWND                   m_tooltip{ nullptr };   // 你的缩略图窗口
+    std::wstring           m_tooltip_url;          // 缓存当前 url
+    std::shared_ptr<litehtml::document> m_tooltip_doc;
+    //自定义函数
+    void hide_tooltip();
+    static std::string get_anchor_html(litehtml::document* doc, const std::string& anchor);
 
     EPUBBook() noexcept {}
     ~EPUBBook();
@@ -1721,8 +1728,7 @@ void EPUBBook::parse_toc_()
 // ---------- LiteHtml 容器 ----------
 class SimpleContainer : public litehtml::document_container {
 public:
-    explicit SimpleContainer(const std::wstring& root = L"")
-        : m_root(root){   }
+    explicit SimpleContainer(HWND hwnd);
     void clear_images() { g_img_cache.clear(); }
     int text_width(const char* text, litehtml::uint_ptr hFont) override;
     void load_image(const char* src, const char* /*baseurl*/, bool) override;
@@ -1761,21 +1767,13 @@ public:
     void draw_background(litehtml::uint_ptr, const std::vector<litehtml::background_paint>&) override;
     int pt_to_px(int pt) const override;
 
+    std::unique_ptr<ICanvas> m_canvas;
 
-    //自定义函数
-    void hide_tooltip();
-    static std::string get_anchor_html(litehtml::document* doc, const std::string& anchor);
-    void show_tooltip(const std::string html, int x, int y);
-    HWND                   m_tooltip{ nullptr };   // 你的缩略图窗口
-    std::wstring           m_tooltip_url;          // 缓存当前 url
-    std::shared_ptr<litehtml::document> m_tooltip_doc;
+    void makeBackend();
 
+    void resize(int w, int y);
 
-    ~SimpleContainer()
-    {
-        clear_images();   // 仅触发一次 Image 析构
-
-    }
+    ~SimpleContainer();
     std::unordered_map<std::string, litehtml::element::ptr> m_anchor_map;
 
 private:
@@ -1784,10 +1782,11 @@ private:
 
     // 2. 最后一次传入的 HDC，用于 set_clip / del_clip
     HDC m_last_hdc = nullptr;
-
+    HWND m_hwnd = nullptr;
     // 3. 默认字体句柄（FontWrapper 是你自己的字体包装类）
     HFONT m_hDefaultFont = nullptr;
-
+    ComPtr<ID2D1Factory1> m_d2dFactory = nullptr;   // 原来是 ID2D1Factory = nullptr;
+    ComPtr<ID2D1HwndRenderTarget> m_d2dRT = nullptr;   // ← 注意是 HwndRenderTarget 
 };
 
 static ImageFrame decode_img(const EPUBBook::MemFile& mf, const wchar_t* ext)
@@ -1849,6 +1848,7 @@ static ImageFrame decode_img(const EPUBBook::MemFile& mf, const wchar_t* ext)
 // ---------- 全局 ----------
 HINSTANCE g_hInst;
 std::shared_ptr<SimpleContainer> g_container;
+std::shared_ptr<SimpleContainer> g_tooltip_container;
 EPUBBook  g_book;
 std::shared_ptr<litehtml::document> g_doc;
 Paginator g_pg;
@@ -1984,15 +1984,9 @@ LRESULT CALLBACK ViewWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
     {
     case WM_SIZE:
     {
-        g_states.needRelayout.store(true);
-        if (g_canvas) {
-            g_canvas->resize(LOWORD(lp), HIWORD(lp));
-        }
-        if (g_d2dRT) {
-            RECT rc;
-            GetClientRect(g_hView, &rc);
-            D2D1_SIZE_U size{ rc.right - rc.left, rc.bottom - rc.top };
-            g_d2dRT->Resize(size);   // HwndRenderTarget 专用
+        if (g_container && g_container->m_canvas) {
+            g_states.needRelayout.store(true);
+            g_container->resize(LOWORD(lp), HIWORD(lp));
         }
         return 0;
     }
@@ -2020,11 +2014,11 @@ LRESULT CALLBACK ViewWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 
         if (!html.empty())
         {
-            g_container->show_tooltip(html, x, y);
+            g_book.show_tooltip(html, x, y);
         }
         else
         {
-            g_container->hide_tooltip();
+            g_book.hide_tooltip();
         }
         break;
     }
@@ -2151,8 +2145,8 @@ LRESULT CALLBACK ViewWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hWnd, &ps);
-        if (g_canvas )
-            g_canvas->present(hdc, 0, 0);
+        if (g_container->m_canvas )
+            g_container->m_canvas->present(hdc, 0, 0);
         EndPaint(hWnd, &ps);
         return 0;
     }
@@ -2177,7 +2171,7 @@ ATOM RegisterViewClass(HINSTANCE hInst)
 //// 4. UI 线程：只管发任务
 void UpdateCache()
 {
-    if (!g_doc || !g_canvas) return;
+    if (!g_doc || !g_container) return;
 
     RECT rc; GetClientRect(g_hView, &rc);
     int w = rc.right, h = rc.bottom;
@@ -2186,7 +2180,7 @@ void UpdateCache()
 
     g_pg.load(g_doc.get(), w, h);
     /* 3) 渲染整页 */
-    g_pg.render(g_canvas.get(), g_scrollY);
+    g_pg.render(g_container->m_canvas.get(), g_scrollY);
 }
 
 // ---------- 窗口 ----------
@@ -2211,7 +2205,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
         // 2. 立即释放旧对象，防止野指针
         g_doc.reset();
-        g_container.reset();
+        //g_container.reset();
         g_pg.clear();              // 如果你 Paginator 有 clear() 就调
 
         // 3. 启动新任务
@@ -2430,7 +2424,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case IDM_INFO_FONTS:{
             
-            g_activeFonts = g_canvas->getCurrentFonts();
+            g_activeFonts = g_container->m_canvas->getCurrentFonts();
   
             
             ShowActiveFontsDialog(g_hWnd);
@@ -2543,17 +2537,15 @@ LRESULT CALLBACK TooltipProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
     {
     case WM_PAINT:
     {
-        OutputDebugStringA("WM_PAINT\n");
-        SimpleContainer* self = reinterpret_cast<SimpleContainer*>(
-            GetWindowLongPtr(hwnd, GWLP_USERDATA));
-        if (!self || !self->m_tooltip_doc) 
+        //OutputDebugStringA("WM_PAINT\n");
+
+        if ( !g_book.m_tooltip_doc) 
         { 
             OutputDebugStringA("[TooltipProc] self or doc null\n");
             break; 
         }
 
 
-   
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         if (!hdc)
@@ -2562,17 +2554,10 @@ LRESULT CALLBACK TooltipProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
             break;
         }
         // 让 litehtml 画到 hdc
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        int w = rc.right - rc.left;
-        int h = rc.bottom - rc.top;
-        litehtml::position clip(0, 0, rc.right, rc.bottom);
- 
-        self->m_tooltip_doc->draw(
-            reinterpret_cast<litehtml::uint_ptr>(hdc),   // 强制转换
-            0, 0, &clip);
 
-        SaveHDCAsBmp(hdc, w, h, L"tooltip_dump.bmp");
+        g_tooltip_container->m_canvas->present(hdc, 0, 0);
+
+        //SaveHDCAsBmp(hdc, w, h, L"tooltip_dump.bmp");
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -2649,6 +2634,14 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, LPWSTR, int n) {
         0, 0, 1, 1,
         g_hWnd, (HMENU)101, g_hInst, nullptr);
 
+    g_hTooltip = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        THUMB_CLASS, nullptr,
+        WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
+        0, 0, 300, 200,
+        nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+    
+
     g_pSplashImg = LoadPngFromResource(g_hInst, IDB_PNG1);
 
     g_bootstrap = std::make_unique<AppBootstrap>();
@@ -2697,9 +2690,13 @@ void EPUBBook::init_doc(std::string html) {
     if (!g_cfg.disableCSS) { html = insert_global_css(html); }
     if (!g_cfg.disablePreprocessHTML) { html = PreprocessHTML(html); }
     g_doc.reset();
-    g_container.reset();
-
-    g_container = std::make_shared<SimpleContainer>(L".");
+    //g_container.reset();
+    if (!g_container) {
+        g_container = std::make_shared<SimpleContainer>(g_hView);
+    }
+    if (!g_tooltip_container) {
+        g_tooltip_container = std::make_shared<SimpleContainer>(g_hTooltip);
+    }
     // 完整兜底 UA 样式表（litehtml 专用）
 
     g_doc = litehtml::document::createFromString(html.c_str(), g_container.get());
@@ -2782,7 +2779,7 @@ void SimpleContainer::load_image(const char* src, const char* /*baseurl*/, bool)
 
 int SimpleContainer::text_width(const char* text, litehtml::uint_ptr hFont) 
 {
-    return g_canvas->backend()->text_width(text, hFont);
+    return m_canvas->backend()->text_width(text, hFont);
 }
 
 
@@ -3122,7 +3119,7 @@ void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
     litehtml::uint_ptr hFont,
     litehtml::web_color color,
     const litehtml::position& pos) {
-    g_canvas->backend()->draw_text(hdc, text, hFont, color, pos);
+    m_canvas->backend()->draw_text(hdc, text, hFont, color, pos);
 }
 
 void SimpleContainer::draw_borders(litehtml::uint_ptr hdc,
@@ -3130,7 +3127,7 @@ void SimpleContainer::draw_borders(litehtml::uint_ptr hdc,
     const litehtml::position& pos,
     bool root)
 {
-    g_canvas->backend()->draw_borders(hdc, borders, pos, root);
+    m_canvas->backend()->draw_borders(hdc, borders, pos, root);
 }
 
 litehtml::uint_ptr SimpleContainer::create_font(const char* faceName,
@@ -3139,17 +3136,17 @@ litehtml::uint_ptr SimpleContainer::create_font(const char* faceName,
     litehtml::font_style italic,
     unsigned int decoration,
     litehtml::font_metrics* fm) {
-    return g_canvas->backend()->create_font(faceName, size, weight, italic, decoration, fm);
+    return m_canvas->backend()->create_font(faceName, size, weight, italic, decoration, fm);
 }
 
 void SimpleContainer::delete_font(litehtml::uint_ptr hFont)
 {
-    g_canvas->backend()->delete_font(hFont);
+    m_canvas->backend()->delete_font(hFont);
 }
 void SimpleContainer::draw_background(litehtml::uint_ptr hdc,
     const std::vector<litehtml::background_paint>& bg)
 {
-    g_canvas->backend()->draw_background(hdc, bg);
+    m_canvas->backend()->draw_background(hdc, bg);
 }
 
 int SimpleContainer::pt_to_px(int pt) const {
@@ -4071,7 +4068,10 @@ int FreetypeBackend::text_width(const char* text, litehtml::uint_ptr hFont)
 }
 
 void EPUBBook::load_all_fonts() {
-    g_canvas->backend()->load_all_fonts();
+    if (g_container && g_container->m_canvas) 
+    {
+        g_container->m_canvas->backend()->load_all_fonts();
+    }
 }
 
 //void EPUBBook::load_all_fonts()
@@ -4146,46 +4146,23 @@ void EPUBBook::load_all_fonts() {
 
 /* ---------- 1. 静态工厂 ---------- */
 
-void AppBootstrap::makeBackend(Renderer which, void* ctx)
+void SimpleContainer::makeBackend()
 {
     RECT rc;
     GetClientRect(g_hView, &rc);
     int w = rc.right;
     int h = rc.bottom;
-    switch (which) {
+    switch (g_cfg.fontRenderer) {
     case Renderer::GDI:{
-         g_canvas = std::make_unique<GdiCanvas>(w, h);
+         m_canvas = std::make_unique<GdiCanvas>(w, h);
          return;
     }
     case Renderer::D2D: {
-        if (!ctx && !g_d2dRT) throw std::runtime_error("D2D render target not ready");
-        g_canvas = std::make_unique<D2DCanvas>(w, h, ctx ? static_cast<ID2D1RenderTarget*>(ctx) : g_d2dRT.Get());
-        return;
-    }
-    case Renderer::FreeType: {
-        // 内部自己准备像素缓冲
-        g_canvas = std::make_unique<FreetypeCanvas>(w, h, 72);
-        return;
-    }
-    }
-}
-
-void AppBootstrap::initBackend(Renderer which) {
-    //if (g_canvas) return;
-    switch (which) {
-    case Renderer::GDI: {
-        /* 1) 基础设施 */
-        g_hMemDC = CreateCompatibleDC(nullptr);          // GDI
-        return ;
-
-    }
-    case Renderer::D2D: {
-        /* 1) D2D 工厂 */
         D2D1CreateFactory(
             D2D1_FACTORY_TYPE_SINGLE_THREADED,
             __uuidof(ID2D1Factory1),            // 接口 GUID
             nullptr,                          // 工厂选项（可 nullptr）
-            reinterpret_cast<void**>(g_d2dFactory.GetAddressOf()));
+            reinterpret_cast<void**>(m_d2dFactory.GetAddressOf()));
         /* 2) DXGI 工厂 & 适配器 */
 
         ComPtr<IDXGIFactory> dxgiFactory;
@@ -4207,24 +4184,29 @@ void AppBootstrap::initBackend(Renderer which) {
             nullptr,
             nullptr);
 
-        RECT rc; GetClientRect(g_hView, &rc);
+        RECT rc; GetClientRect(m_hwnd, &rc);
         ComPtr<ID2D1HwndRenderTarget> hwndRT;
-        g_d2dFactory->CreateHwndRenderTarget(
+        m_d2dFactory->CreateHwndRenderTarget(
             D2D1::RenderTargetProperties(),
             D2D1::HwndRenderTargetProperties(
-                g_hView,
+                m_hwnd,
                 D2D1::SizeU(rc.right - rc.left, rc.bottom - rc.top)),
             hwndRT.GetAddressOf());   // ← 关键：GetAddressOf()
         //ComPtr<ID2D1RenderTarget> g_d2dRT;
-        hwndRT.As(&g_d2dRT);
-        return ;
+        hwndRT.As(&m_d2dRT);
+      
+        m_canvas = std::make_unique<D2DCanvas>(w, h,  m_d2dRT.Get());
+        return;
     }
     case Renderer::FreeType: {
-        FT_Init_FreeType(&g_ftLib);                      // FreeType
-        return ;
+        // 内部自己准备像素缓冲
+        m_canvas = std::make_unique<FreetypeCanvas>(w, h, 72);
+        return;
     }
     }
 }
+
+
 
 
 
@@ -4671,8 +4653,7 @@ HRESULT MemoryFontLoader::CreateInMemoryFontFile(
 
 
 AppBootstrap::AppBootstrap() {
-    initBackend(g_cfg.fontRenderer);
-    makeBackend(g_cfg.fontRenderer, nullptr);
+    make_tooltip_backend();
     if (!g_cfg.disableJS) { enableJS(); }
 }
 
@@ -4976,7 +4957,7 @@ void RenderWorker::loop()
         g_pg.load(g_doc.get(), task.w, task.h);
 
         g_states.isCaching.store(true);
-        g_pg.render(g_canvas.get(), task.sy);
+        g_pg.render(g_container->m_canvas.get(), task.sy);
 
         g_states.isCaching.store(false);
         PostMessage(g_hView, WM_EPUB_CACHE_UPDATED, 0, 0);
@@ -5003,51 +4984,117 @@ RenderWorker::~RenderWorker() { stop(); }
 //    RenderWorker::instance().push(w, h, g_scrollY);
 //}
 
-void SimpleContainer::show_tooltip(const std::string html, int x, int y)
+void AppBootstrap::make_tooltip_backend()
 {
-    //OutputDebugStringA(("show_tooltip: html.size=" + std::to_string(html.size()) + "\n").c_str());
+    RECT rc;
+    GetClientRect(g_hView, &rc);
+    int w = rc.right;
+    int h = rc.bottom;
+    switch (g_cfg.fontRenderer) {
+    case Renderer::GDI: {
+        g_tooltip_canvas = std::make_unique<GdiCanvas>(w, h);
+        return;
+    }
+    case Renderer::D2D: {
+        /* 1) D2D 工厂 */
+        D2D1CreateFactory(
+            D2D1_FACTORY_TYPE_SINGLE_THREADED,
+            __uuidof(ID2D1Factory1),            // 接口 GUID
+            nullptr,                          // 工厂选项（可 nullptr）
+            reinterpret_cast<void**>(g_tooltip_d2dFactory.GetAddressOf()));
+        /* 2) DXGI 工厂 & 适配器 */
+
+        ComPtr<IDXGIFactory> dxgiFactory;
+        CreateDXGIFactory(__uuidof(IDXGIFactory), (void**)&dxgiFactory);
+        ComPtr<IDXGIAdapter> adapter;
+        dxgiFactory->EnumAdapters(0, &adapter);
+
+        /* 3) D3D11 设备 */
+        D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0 };
+        ComPtr<ID3D11Device> d3dDevice;
+        D3D11CreateDevice(
+            adapter.Get(),
+            D3D_DRIVER_TYPE_UNKNOWN,
+            nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            levels, 1,
+            D3D11_SDK_VERSION,
+            &d3dDevice,
+            nullptr,
+            nullptr);
+
+        RECT rc; GetClientRect(g_hTooltip, &rc);
+        ComPtr<ID2D1HwndRenderTarget> hwndRT;
+        g_tooltip_d2dFactory->CreateHwndRenderTarget(
+            D2D1::RenderTargetProperties(),
+            D2D1::HwndRenderTargetProperties(
+                g_hTooltip,
+                D2D1::SizeU(rc.right - rc.left, rc.bottom - rc.top)),
+            hwndRT.GetAddressOf());   // ← 关键：GetAddressOf()
+        //ComPtr<ID2D1RenderTarget> g_d2dRT;
+        hwndRT.As(&g_tooltip_d2dRT);
+        g_tooltip_canvas = std::make_unique<D2DCanvas>(w, h, g_tooltip_d2dRT.Get());
+        return;
+    }
+    case Renderer::FreeType: {
+        // 内部自己准备像素缓冲
+        g_tooltip_canvas = std::make_unique<FreetypeCanvas>(w, h, 72);
+        return;
+    }
+    }
+}
+
+
+
+void EPUBBook::show_tooltip(const std::string html, int x, int y)
+{
+    //OutputDebugStringA(("[show_tooltip] " + std::to_string(x) + " " + std::to_string(y) + "\n").c_str());
     if (html.empty()) { hide_tooltip(); return; }
 
     // 1. 创建/重用 300×200 的 WS_POPUP 窗口
-    if (!m_tooltip)
+    if (!g_hTooltip)
     {
-        m_tooltip = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            THUMB_CLASS, nullptr,
-            WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
-            0, 0, 300, 200,
-            nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
-        SetWindowLongPtr(m_tooltip, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        SetWindowLongPtr(g_hTooltip, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
     }
    
 
 
+
     m_tooltip_doc = litehtml::document::createFromString(
-        html.c_str(), g_container.get(), nullptr, nullptr);
-
-    m_tooltip_doc->render(300);
+        html.c_str(), g_tooltip_container.get(), nullptr, nullptr);
+    int width = 300;
+    m_tooltip_doc->render(width);
     // 3. 计算大小：让 litehtml 自己排版
-    litehtml::position client(0, 0, 500, 500);
 
-
+    POINT pt = { x, y };
+    ClientToScreen(g_hView, &pt);
+   
+    int height = m_tooltip_doc->height();
+    int tip_x = pt.x - width/2;
+    int tip_y = pt.y - height - 20;
     // ④ 最终定位
-    SetWindowPos(m_tooltip, HWND_TOPMOST,
-        client.x, client.y, client.width, client.height,
+    SetWindowPos(g_hTooltip, HWND_TOPMOST,
+        tip_x, tip_y, width, height,
         SWP_SHOWWINDOW | SWP_NOACTIVATE);
-    InvalidateRect(m_tooltip, nullptr, TRUE);
-    int doc_w = m_tooltip_doc->width();
-    int doc_h = m_tooltip_doc->height();
-    wchar_t buf[128];
-    swprintf_s(buf, L"doc size after render: %d x %d\n", doc_w, doc_h);
-    OutputDebugStringW(buf);
+    g_tooltip_container->resize(width, height);
+    g_tooltip_container->m_canvas->BeginDraw();
+    RECT rc;
+    GetClientRect(g_hTooltip, &rc);
+    litehtml::position clip(0, 0, rc.right, rc.bottom);
+    g_book.m_tooltip_doc->draw(
+        g_tooltip_container->m_canvas->getContext(),   // 强制转换
+        0, 0, &clip);
+    g_tooltip_container->m_canvas->EndDraw();
+    InvalidateRect(g_hTooltip, nullptr, TRUE);
+
 }
 
-void SimpleContainer::hide_tooltip()
+void EPUBBook::hide_tooltip()
 {
-    if (m_tooltip)
+    if (g_hTooltip)
     {
-        ShowWindow(m_tooltip, SW_HIDE);
+        ShowWindow(g_hTooltip, SW_HIDE);
         m_tooltip_doc.reset();
     }
 }
@@ -5127,7 +5174,7 @@ static void element_to_html(const litehtml::element::ptr& el,
 }
 
 // 根据锚点 id 返回对应元素的 HTML
-std::string SimpleContainer::get_anchor_html(litehtml::document* doc,
+std::string EPUBBook::get_anchor_html(litehtml::document* doc,
     const std::string& anchor)
 {
     if (!doc || anchor.empty()) return {};
@@ -5392,3 +5439,22 @@ GdiBackend::~GdiBackend() {
     }
 }
 
+SimpleContainer::SimpleContainer(HWND hwnd)
+    : m_hwnd(hwnd) {
+    makeBackend();
+}
+
+SimpleContainer::~SimpleContainer()
+   {
+}
+
+void SimpleContainer::resize(int w, int h)
+{
+    if (m_canvas) {
+        m_canvas->resize(w, h);
+    }
+    if (m_d2dRT) {
+        D2D1_SIZE_U size{ w, h };
+        m_d2dRT->Resize(size);   // HwndRenderTarget 专用
+    }
+}
