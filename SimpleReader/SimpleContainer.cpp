@@ -734,8 +734,8 @@ void SimpleContainer::get_image_size(const char* src, const char* baseurl, liteh
     std::lock_guard<std::mutex> lock(m_imgCacheMutex);
     if (!m_img_cache.contains(src)) { sz.width = sz.height = 0; return; }
     auto img = m_img_cache[src];
-    sz.width = img.width;
-    sz.height = img.height;
+    sz.width = litehtml::pixel_t(static_cast<float>(img.width));
+    sz.height = litehtml::pixel_t(static_cast<float>(img.height));
 
 }
 
@@ -769,9 +769,9 @@ SimpleContainer::create_element(const char* tag,
 
 
 
-void SimpleContainer::import_css(litehtml::string& text,
-    const litehtml::string& url,
-    litehtml::string& baseurl)
+void SimpleContainer::import_css(std::string& text,
+    const std::string& url,
+    std::string& baseurl)
 {
     Timer t("  import_css");
 
@@ -1085,7 +1085,7 @@ void SimpleContainer::set_cursor(const char* cursor)
 }
 
 // ---------- 7. 文本转换 ----------------------------------------------
-void SimpleContainer::transform_text(litehtml::string& text,
+void SimpleContainer::transform_text(std::string& text,
     litehtml::text_transform tt)
 {
     Timer t("  transform_text");
@@ -1130,7 +1130,7 @@ void SimpleContainer::get_media_features(litehtml::media_features& mf) const
 
     // 2. 屏幕物理分辨率
     const UINT dpiX = GetDpiForWindow(m_hwnd);   // 也可用 GetDpiForSystem
-    mf.resolution = dpiX;
+    mf.resolution = static_cast<float>(dpiX);
     mf.device_width = MulDiv(GetSystemMetricsForDpi(SM_CXSCREEN, dpiX), dpiX, 96);
     mf.device_height = MulDiv(GetSystemMetricsForDpi(SM_CYSCREEN, dpiX), dpiX, 96);
 
@@ -1144,8 +1144,8 @@ void SimpleContainer::get_media_features(litehtml::media_features& mf) const
 }
 
 // ---------- 10. 语言 ---------------------------------------------------
-void SimpleContainer::get_language(litehtml::string& language,
-    litehtml::string& culture) const
+void SimpleContainer::get_language(std::string& language,
+    std::string& culture) const
 {
     Timer t("  get_language");
     language = "en";
@@ -1529,10 +1529,14 @@ void SimpleContainer::draw_image(litehtml::uint_ptr hdc,
 
 inline bool SimpleContainer::is_all_zero(const litehtml::border_radiuses& r)
 {
-    return r.top_left_x == 0 && r.top_left_y == 0 &&
-        r.top_right_x == 0 && r.top_right_y == 0 &&
-        r.bottom_right_x == 0 && r.bottom_right_y == 0 &&
-        r.bottom_left_x == 0 && r.bottom_left_y == 0;
+    return r.top_left_x == litehtml::pixel_t(0) && 
+        r.top_left_y == litehtml::pixel_t(0) &&
+        r.top_right_x == litehtml::pixel_t(0) &&
+        r.top_right_y == litehtml::pixel_t(0) &&
+        r.bottom_right_x == litehtml::pixel_t(0) &&
+        r.bottom_right_y == litehtml::pixel_t(0) &&
+        r.bottom_left_x == litehtml::pixel_t(0) &&
+        r.bottom_left_y == litehtml::pixel_t(0);
 }
 void SimpleContainer::draw_solid_fill(litehtml::uint_ptr hdc,
     const litehtml::background_layer& layer,
@@ -1626,10 +1630,14 @@ void SimpleContainer::draw_linear_gradient(
 
     // 5. 圆角判断
     auto& r = layer.border_radius;
-    bool no_radius = r.top_left_x == 0 && r.top_left_y == 0 &&
-        r.top_right_x == 0 && r.top_right_y == 0 &&
-        r.bottom_right_x == 0 && r.bottom_right_y == 0 &&
-        r.bottom_left_x == 0 && r.bottom_left_y == 0;
+    bool no_radius = r.top_left_x == litehtml::pixel_t(0) &&
+        r.top_left_y == litehtml::pixel_t(0) &&
+        r.top_right_x == litehtml::pixel_t(0) &&
+        r.top_right_y == litehtml::pixel_t(0) &&
+        r.bottom_right_x == litehtml::pixel_t(0) && 
+        r.bottom_right_y == litehtml::pixel_t(0) &&
+        r.bottom_left_x == litehtml::pixel_t(0) &&
+        r.bottom_left_y == litehtml::pixel_t(0);
 
     if (no_radius)
         rt->FillRectangle(rc, brush.Get());
@@ -1699,10 +1707,14 @@ void SimpleContainer::draw_radial_gradient(
 
     // 5. 圆角判断
     auto& r = layer.border_radius;
-    bool no_radius = r.top_left_x == 0 && r.top_left_y == 0 &&
-        r.top_right_x == 0 && r.top_right_y == 0 &&
-        r.bottom_right_x == 0 && r.bottom_right_y == 0 &&
-        r.bottom_left_x == 0 && r.bottom_left_y == 0;
+    bool no_radius = r.top_left_x == litehtml::pixel_t(0) &&
+        r.top_left_y == litehtml::pixel_t(0) &&
+        r.top_right_x == litehtml::pixel_t(0) &&
+        r.top_right_y == litehtml::pixel_t(0) &&
+        r.bottom_right_x == litehtml::pixel_t(0) && 
+        r.bottom_right_y == litehtml::pixel_t(0) &&
+        r.bottom_left_x == litehtml::pixel_t(0) && 
+        r.bottom_left_y == litehtml::pixel_t(0);
 
     if (no_radius)
         rt->FillRectangle(rc, brush.Get());
@@ -1826,10 +1838,14 @@ void SimpleContainer::draw_conic_gradient(
 
     // 5. 圆角判断
     auto& r = layer.border_radius;
-    bool no_radius = r.top_left_x == 0 && r.top_left_y == 0 &&
-        r.top_right_x == 0 && r.top_right_y == 0 &&
-        r.bottom_right_x == 0 && r.bottom_right_y == 0 &&
-        r.bottom_left_x == 0 && r.bottom_left_y == 0;
+    bool no_radius = r.top_left_x == litehtml::pixel_t(0) &&
+        r.top_left_y == litehtml::pixel_t(0) &&
+        r.top_right_x == litehtml::pixel_t(0) && 
+        r.top_right_y == litehtml::pixel_t(0) &&
+        r.bottom_right_x == litehtml::pixel_t(0) && 
+        r.bottom_right_y == litehtml::pixel_t(0) &&
+        r.bottom_left_x == litehtml::pixel_t(0) && 
+        r.bottom_left_y == litehtml::pixel_t(0);
 
     // 6. 绘制
     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -2011,10 +2027,10 @@ void SimpleContainer::draw_borders(litehtml::uint_ptr hdc,
     // 4. 内轮廓（统一用最小边宽）
     float minW = std::min({ sides[0].width, sides[1].width, sides[2].width, sides[3].width });
     litehtml::border_radiuses innerRad = borders.radius;
-    innerRad.top_left_x = std::max(innerRad.top_left_x - minW, 0.0f);
-    innerRad.top_right_x = std::max(innerRad.top_right_x - minW, 0.0f);
-    innerRad.bottom_right_x = std::max(innerRad.bottom_right_x - minW, 0.0f);
-    innerRad.bottom_left_x = std::max(innerRad.bottom_left_x - minW, 0.0f);
+    innerRad.top_left_x = std::max(innerRad.top_left_x - minW, litehtml::pixel_t(0));
+    innerRad.top_right_x = std::max(innerRad.top_right_x - minW, litehtml::pixel_t(0));
+    innerRad.bottom_right_x = std::max(innerRad.bottom_right_x - minW, litehtml::pixel_t(0));
+    innerRad.bottom_left_x = std::max(innerRad.bottom_left_x - minW, litehtml::pixel_t(0));
 
     if (!build_rounded_rect(l + sides[3].width, t + sides[0].width,
         r - sides[1].width, b - sides[2].width,

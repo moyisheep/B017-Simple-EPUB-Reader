@@ -35,7 +35,10 @@ LRESULT CALLBACK TooltipProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
             //OutputDebugStringA("[Tooltip] WM_PAINT\n");
             RECT rc;
             GetClientRect(g_hTooltip, &rc);
-            litehtml::position clip(0, 0, rc.right - rc.left, rc.bottom - rc.top);
+            litehtml::position clip(0, 
+                0, 
+                static_cast<float>(rc.right - rc.left), 
+                static_cast<float>(rc.bottom - rc.top));
             g_cTooltip->present(0, 0, &clip);
 
 

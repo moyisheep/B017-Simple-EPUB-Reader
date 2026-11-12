@@ -38,7 +38,10 @@ LRESULT CALLBACK ImageviewProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
             //OutputDebugStringA("[ImageView] WM_PAINT\n");
             RECT rc;
             GetClientRect(g_hImageview, &rc);
-            litehtml::position clip(0, 0, rc.right - rc.left, rc.bottom - rc.top);
+            litehtml::position clip(0,
+                0, 
+                static_cast<float>(rc.right - rc.left),
+                static_cast<float>(rc.bottom - rc.top));
             g_cImage->present(0, 0, &clip);
 
 

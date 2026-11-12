@@ -129,7 +129,9 @@ public:
     // createFromString
     litehtml::element::ptr	create_element(const char* tag_name, const litehtml::string_map& attributes, const std::shared_ptr<litehtml::document>& doc) override;
     void	get_media_features(litehtml::media_features& media) const override;
-    void	import_css(litehtml::string& text, const litehtml::string& url, litehtml::string& baseurl) override;
+    void	import_css(std::string& text, 
+        const std::string& url, 
+        std::string& baseurl) override;
     litehtml::pixel_t	get_default_font_size() const override;
     const char* get_default_font_name() const override;
 
@@ -149,7 +151,8 @@ public:
     void	load_image(const char* src, const char* baseurl, bool redraw_on_ready) override;
     void	set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr_radius) override;
     void	set_caption(const char* caption) override;
-    void	transform_text(litehtml::string& text, litehtml::text_transform tt) override;
+    void	transform_text(std::string& text, 
+        litehtml::text_transform tt) override;
 
 
 
@@ -182,7 +185,8 @@ public:
     void	set_base_url(const char* base_url) override;
     void	link(const std::shared_ptr<litehtml::document>& doc, const litehtml::element::ptr& el) override;
     void	set_cursor(const char* cursor) override;
-    void	get_language(litehtml::string& language, litehtml::string& culture) const override;
+    void	get_language(std::string& language, 
+        std::string& culture) const override;
 
 
     // litehtml 新增

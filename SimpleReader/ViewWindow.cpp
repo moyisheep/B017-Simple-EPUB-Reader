@@ -28,17 +28,13 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         g_cMain->on_lbutton_down(pt.x / g_cMain->m_zoom_factor, pt.y / g_cMain->m_zoom_factor);
         convert_coordinate(pt);
-        litehtml::position::vector redraw_boxes;
-        g_cMain->m_doc->on_lbutton_down(pt.x, pt.y, 0, 0, redraw_boxes);
-        float offset = g_offsetY.load(std::memory_order_relaxed);
-        if (!redraw_boxes.empty()) {
-            for (auto& box : redraw_boxes)
-            {
 
-                RECT rc{ g_center_offset + box.left(), box.top() - offset, g_center_offset + box.right(), box.bottom() - offset };
-                InvalidateRect(hwnd, &rc, false);
-            }
-        }
+        g_cMain->m_doc->on_lbutton_down(litehtml::pixel_t(static_cast<float>(pt.x)),
+            litehtml::pixel_t(static_cast<float>(pt.y)),
+            litehtml::pixel_t(0), 
+            litehtml::pixel_t(0), 
+            redraw_func);
+
         return 0;
     }
     case WM_LBUTTONUP:
@@ -55,17 +51,12 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_cMain->on_lbutton_up();
             convert_coordinate(pt);
 
-            litehtml::position::vector redraw_boxes;
-            g_cMain->m_doc->on_lbutton_up(pt.x, pt.y, 0, 0, redraw_boxes);
-            float offset = g_offsetY.load(std::memory_order_relaxed);
-            if (!redraw_boxes.empty()) {
-                for (auto& box : redraw_boxes)
-                {
-
-                    RECT rc{ g_center_offset + box.left(), box.top() - offset, g_center_offset + box.right(), box.bottom() - offset };
-                    InvalidateRect(hwnd, &rc, false);
-                }
-            }
+        
+            g_cMain->m_doc->on_lbutton_up(litehtml::pixel_t(static_cast<float>(pt.x)),
+                litehtml::pixel_t(static_cast<float>(pt.y)),
+                litehtml::pixel_t(0), 
+                litehtml::pixel_t(0), 
+                redraw_func);
 
         }
         return 0;
@@ -99,17 +90,12 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 
 
-            litehtml::position::vector redraw_boxes;
-            g_cMain->m_doc->on_mouse_over(pt.x, pt.y, 0, 0, redraw_boxes);
-            float offset = g_offsetY.load(std::memory_order_relaxed);
-            if (!redraw_boxes.empty()) {
-                for (auto& box : redraw_boxes)
-                {
+            g_cMain->m_doc->on_mouse_over(litehtml::pixel_t(static_cast<float>(pt.x)), 
+                litehtml::pixel_t(static_cast<float>(pt.y)),
+                litehtml::pixel_t(0), 
+                litehtml::pixel_t(0), 
+                redraw_func);
 
-                    RECT rc{ g_center_offset + box.left(), box.top() - offset, g_center_offset + box.right(), box.bottom() - offset };
-                    InvalidateRect(hwnd, &rc, false);
-                }
-            }
 
         }
 
@@ -160,17 +146,9 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         if (g_cMain && g_cMain->m_doc)
         {
-            litehtml::position::vector redraw_boxes;
-            g_cMain->m_doc->on_mouse_leave(redraw_boxes);
-            float offset = g_offsetY.load(std::memory_order_relaxed);
-            if (!redraw_boxes.empty()) {
-                for (auto& box : redraw_boxes)
-                {
 
-                    RECT rc{ g_center_offset + box.left(), box.top() - offset, g_center_offset + box.right(), box.bottom() - offset };
-                    InvalidateRect(hwnd, &rc, false);
-                }
-            }
+            g_cMain->m_doc->on_mouse_leave(redraw_func);
+
         }
 
 
@@ -245,19 +223,10 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
         }
-        litehtml::position::vector redraw_boxes;
+
         if (g_cMain && g_cMain->m_doc)
         {
-            g_cMain->m_doc->on_mouse_leave(redraw_boxes);
-            float offset = g_offsetY.load(std::memory_order_relaxed);
-            if (!redraw_boxes.empty()) {
-                for (auto& box : redraw_boxes)
-                {
-
-                    RECT rc{ g_center_offset + box.left(), box.top() - offset, g_center_offset + box.right(), box.bottom() - offset };
-                    InvalidateRect(hwnd, &rc, FALSE);
-                }
-            }
+            g_cMain->m_doc->on_mouse_leave(redraw_func);
 
         }
         UpdateCache();
@@ -316,6 +285,20 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+void redraw_func(const litehtml::position& redraw_box)
+{
+  
+    float offset = g_offsetY.load(std::memory_order_relaxed);
+
+
+    RECT rc{ g_center_offset + int(redraw_box.left()),
+        int(redraw_box.top()) - offset,
+        g_center_offset + int(redraw_box.right()),
+        int(redraw_box.bottom()) - offset };
+    InvalidateRect(g_hWnd, &rc, FALSE);
+   
 }
 
 
