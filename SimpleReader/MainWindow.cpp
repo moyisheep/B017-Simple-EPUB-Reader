@@ -10,6 +10,7 @@
 #include "VirtualDoc.h"
 #include "AppStates.h"
 #include "MOBIBook.h"
+#include "DJVUBook.h"
 #include "FontPanel.h"
 
 void register_main_class()
@@ -199,27 +200,33 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const wchar_t* file = (const wchar_t*)lp;
         const wchar_t* ext = wcsrchr(file, L'.');
 
+        // 扩展名统一转小写后匹配（兼容 .EPUB / .MoBi 等大小写写法）
+        std::wstring ext_lower;
         if (ext)
         {
-            if (std::wstring(ext) == std::wstring(L".epub"))
-            {
-                g_book = std::make_shared<EPUBBook>();
-            }
-            else if (std::wstring(ext) == std::wstring(L".mobi"))
-            {
-                g_book = std::make_shared<mobi::MobiBook>();
-            }
-            //else if (std::wstring(ext) == std::wstring(L".djvu"))
-            //{
-            //    g_book = std::make_shared<DjVuBook>();
-            //}
-            else
-            {
-                SetStatus(STATUSBAR_INFO, L"不是有效的 epub 文件");
-                OutputDebugStringW(L"不是有效的 epub 文件\n");
-                CoTaskMemFree((void*)file);   // 释放堆拷贝
-                return 0;
-            }
+            ext_lower = ext;
+            std::transform(ext_lower.begin(), ext_lower.end(), ext_lower.begin(), ::towlower);
+        }
+
+        if (ext_lower == L".epub")
+        {
+            g_book = std::make_shared<EPUBBook>();
+        }
+        else if (ext_lower == L".mobi" || ext_lower == L".azw" ||
+                 ext_lower == L".azw3" || ext_lower == L".prc")
+        {
+            g_book = std::make_shared<mobi::MobiBook>();
+        }
+        else if (ext_lower == L".djvu")
+        {
+            g_book = std::make_shared<DjVuBook>();
+        }
+        else
+        {
+            SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu）");
+            OutputDebugStringW(L"不支持的文件格式\n");
+            CoTaskMemFree((void*)file);   // 释放堆拷贝
+            return 0;
         }
 
         // 如果上一次任务还在跑，直接忽略（或加入队列）

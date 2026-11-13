@@ -194,7 +194,8 @@ bool EPUBBook::is_xhtml(const std::string& file_path)
     std::string ext = file_path.substr(dot + 1);
 
     // 1. 小写
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
     // 2. 去掉控制字符
     ext.erase(std::remove_if(ext.begin(), ext.end(),
@@ -277,11 +278,16 @@ std::string EPUBBook::extract_text(const tinyxml2::XMLElement* a)
     if (start == std::string::npos || end == std::string::npos || end <= start)
         return "";
 
-    std::string inner = xml.substr(start, end - start);   // "<span ...>I</span>: The Meadow"
-
-    // 3. 简单剥掉所有标签（正则或手写）
-    std::regex tag_re("<[^>]*>");
-    std::string plain = std::regex_replace(inner, tag_re, "");
+    // 3. 手写扫描剥掉内层标签（避免每次调用都编译正则，显著提升目录解析速度）
+    std::string plain;
+    plain.reserve(end - start);
+    bool in_tag = false;
+    for (size_t i = start; i < end; ++i) {
+        char c = xml[i];
+        if (c == '<') { in_tag = true; continue; }
+        if (c == '>') { in_tag = false; continue; }
+        if (!in_tag) plain += c;
+    }
 
     return plain;   // "I: The Meadow"
 }
@@ -303,6 +309,9 @@ void EPUBBook::clear()
 {
     mz_zip_reader_end(&zip);
     m_cache.clear();
+    m_cache_bytes = 0;
+    m_chapter_name_cache.clear();
+    m_chapter_cache_built = false;
 
     m_ocf_pkg = {};
 
@@ -313,39 +322,43 @@ void EPUBBook::clear()
 
 std::string EPUBBook::get_chapter_name_by_id(int spine_id)
 {
-    // 从给定 spine_id 开始，依次递减查找
+    build_chapter_name_cache();
+
+    // 从给定 spine_id 开始，依次递减查找最近的目录标签
     for (int id = spine_id; id >= 0; --id)
     {
-        // 1. 取出 spine 对应的 ref
         if (id >= static_cast<int>(m_ocf_pkg.spine.size()))
             continue;
 
-        std::string href = m_ocf_pkg.spine[id].href;
-
-
+        const std::string& href = m_ocf_pkg.spine[id].href;
         if (href.empty())
             continue;
 
-        // 3. 去掉锚点
+        // 去掉锚点后查表（O(1)）
         size_t pos = href.find('#');
-        if (pos != std::string::npos)
-            href = href.substr(0, pos);
-
-        // 4. 与 toc 中的 href比对（同样去掉锚点）
-        for (const auto& nav : m_ocf_pkg.toc)
-        {
-            std::string nav_href = nav.href;
-            pos = nav_href.find('#');
-            if (pos != std::string::npos)
-                nav_href = nav_href.substr(0, pos);
-
-            if (nav_href == href)
-                return nav.label;
-        }
+        std::string key = (pos != std::string::npos) ? href.substr(0, pos) : href;
+        auto it = m_chapter_name_cache.find(key);
+        if (it != m_chapter_name_cache.end())
+            return it->second;
     }
 
     // 遍历到 id=0 仍未找到
     return "";
+}
+
+void EPUBBook::build_chapter_name_cache() const
+{
+    if (m_chapter_cache_built) return;
+    m_chapter_name_cache.clear();
+    for (const auto& nav : m_ocf_pkg.toc)
+    {
+        size_t pos = nav.href.find('#');
+        std::string key = (pos != std::string::npos) ? nav.href.substr(0, pos) : nav.href;
+        if (key.empty()) continue;
+        // 同一文件保留第一个（最靠前的）标签，与原逻辑一致
+        m_chapter_name_cache.emplace(std::move(key), nav.label);
+    }
+    m_chapter_cache_built = true;
 }
 
 std::string EPUBBook::get_title()
@@ -443,12 +456,27 @@ std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 
 
 std::vector<uint8_t> EPUBBook::read_zip(std::string file_name) {
+    // 单条目解压上限 128MB，缓存总量上限 96MB（防御恶意构造的 zip 炸弹）
+    constexpr size_t MAX_ENTRY_SIZE = 128ull * 1024 * 1024;
+    constexpr size_t MAX_CACHE_BYTES = 96ull * 1024 * 1024;
+
     std::vector<uint8_t> mf{};
     if (file_name.empty()) { return mf; }
 
     auto it = m_cache.find(file_name);
     if (it != m_cache.end()) { return it->second; }
-  
+
+    // 先检查声明的解压尺寸，再决定是否解压
+    int file_index = mz_zip_reader_locate_file(
+        const_cast<mz_zip_archive*>(&zip), file_name.c_str(), nullptr, 0);
+    if (file_index < 0) { return mf; }
+
+    mz_zip_archive_file_stat stat{};
+    if (!mz_zip_reader_file_stat(const_cast<mz_zip_archive*>(&zip),
+        static_cast<mz_uint>(file_index), &stat)) {
+        return mf;
+    }
+    if (stat.m_uncomp_size > MAX_ENTRY_SIZE) { return mf; }
 
     size_t uncomp_size = 0;
     void* p = mz_zip_reader_extract_file_to_heap(
@@ -456,27 +484,37 @@ std::vector<uint8_t> EPUBBook::read_zip(std::string file_name) {
         file_name.c_str(),
         &uncomp_size, 0);
 
-
     if (p) {
         mf.assign(static_cast<uint8_t*>(p),
             static_cast<uint8_t*>(p) + uncomp_size);
         mz_free(p);
-        m_cache.emplace(file_name, mf);
+
+        // 缓存淘汰：超出总量上限时移除最早插入的条目
+        while (m_cache_bytes + mf.size() > MAX_CACHE_BYTES && !m_cache.empty()) {
+            m_cache_bytes -= m_cache.begin()->second.size();
+            m_cache.erase(m_cache.begin());
+        }
+        if (mf.size() <= MAX_CACHE_BYTES) {
+            m_cache_bytes += mf.size();
+            m_cache.emplace(file_name, mf);
+        }
     }
     return mf;
 }
 
 std::string EPUBBook::get_string(const std::string& path)
 {
-    auto mf = read_zip(path);
+    // 词法归一化（不做 URL 解码，spine href 在解析期已解码）
+    std::string norm = fs::path(path).lexically_normal().generic_string();
+    auto mf = read_zip(norm);
     if (mf.empty()) return {};
-    m_current_html_path = path;
+    m_current_html_path = norm;
     return std::string(reinterpret_cast<const char*>(mf.data()), mf.size());
 }
 
 bool EPUBBook::load(const std::string& epub_path) 
 {
-
+    clear();                           // 0. 清理上一本书的缓存与解析结果
 
     mz_zip_reader_end(&zip);           // 1. 先关闭旧 zip
     memset(&zip, 0, sizeof(zip));
@@ -532,6 +570,10 @@ bool EPUBBook::load(const std::string& epub_path)
     parse_opf();
     parse_toc();
 
+    // 无法定位 OPF 或 spine 为空的文件不是可阅读的 EPUB
+    if (m_ocf_pkg.rootfile.empty() || m_ocf_pkg.spine.empty()) {
+        return false;
+    }
 
     return true;
 }
@@ -573,10 +615,7 @@ std::string EPUBBook::url_decode(const std::string& in) {
                 continue;
             }
         }
-        else if (in[i] == '+') {
-            result += ' ';
-            continue;
-        }
+        // 注意：EPUB 内部路径中的 '+' 是合法文件名字符，不做表单式解码
 
         result += in[i];
     }
@@ -616,8 +655,8 @@ void EPUBBook::parse_ocf() {
 
 void EPUBBook::parse_opf() {
     auto opf = read_zip(m_ocf_pkg.rootfile.c_str());
-    std::string xml(opf.begin(), opf.begin() + opf.size());
     if (opf.empty()) return;
+    std::string xml(opf.begin(), opf.end());
 
     tinyxml2::XMLDocument doc;
     if (doc.Parse(xml.c_str(), xml.size()) != tinyxml2::XML_SUCCESS) return;
@@ -685,7 +724,8 @@ void EPUBBook::parse_toc()
     for (const auto& it : m_ocf_pkg.manifest)
     {
         if (it.properties.find("nav") != std::string::npos ||
-            it.id.find("ncx") != std::string::npos)
+            it.id.find("ncx") != std::string::npos ||
+            it.media_type == "application/x-dtbncx+xml")
         {
             toc_path = it.href;
             break;
@@ -723,7 +763,11 @@ void EPUBBook::parse_toc()
             : nullptr;
         if (!body) return;
 
-        for (auto* nav = body->FirstChildElement("nav") ? body->FirstChildElement("nav") : body->FirstChild()->FirstChildElement("nav");
+        auto* first_nav = body->FirstChildElement("nav");
+        if (!first_nav && body->FirstChild()) {
+            first_nav = body->FirstChild()->FirstChildElement("nav");
+        }
+        for (auto* nav = first_nav;
             nav;
             nav = nav->NextSiblingElement("nav"))
         {

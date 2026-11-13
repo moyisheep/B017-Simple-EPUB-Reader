@@ -551,13 +551,13 @@ void SimpleContainer::build_font_index(const std::string& tempDir)
 {
     if (!m_book) { return; }
 
-    // 2. 正则
-    const std::regex rx_face(R"(@font-face\s*\{([^}]*)\})", std::regex::icase);
-    const std::regex rx_fam(R"(font-family\s*:\s*['"]?([^;'"}]+)['"]?)", std::regex::icase);
-    const std::regex rx_url(R"(url\s*\(\s*['"]?([^)'"]+)['"]?\s*\))", std::regex::icase);
-    const std::regex rx_loc(R"(local\s*\(\s*['"]?([^)'"]+)['"]?\s*\))", std::regex::icase);
-    const std::regex rx_w(R"(font-weight\s*:\s*(\d+|bold))", std::regex::icase);
-    const std::regex rx_i(R"(font-style\s*:\s*(italic|oblique))", std::regex::icase);
+    // 2. 正则（静态：只编译一次）
+    static const std::regex rx_face(R"(@font-face\s*\{([^}]*)\})", std::regex::icase | std::regex::optimize);
+    static const std::regex rx_fam(R"(font-family\s*:\s*['"]?([^;'"}]+)['"]?)", std::regex::icase | std::regex::optimize);
+    static const std::regex rx_url(R"(url\s*\(\s*['"]?([^)'"]+)['"]?\s*\))", std::regex::icase | std::regex::optimize);
+    static const std::regex rx_loc(R"(local\s*\(\s*['"]?([^)'"]+)['"]?\s*\))", std::regex::icase | std::regex::optimize);
+    static const std::regex rx_w(R"(font-weight\s*:\s*(\d+|bold))", std::regex::icase | std::regex::optimize);
+    static const std::regex rx_i(R"(font-style\s*:\s*(italic|oblique))", std::regex::icase | std::regex::optimize);
 
     // 3. 遍历所有 CSS
 
@@ -586,7 +586,16 @@ void SimpleContainer::build_font_index(const std::string& tempDir)
 
             // weight / style
             if (std::regex_search(block, m, rx_w))
-                weight = (m[1] == "bold" || m[1] == "700") ? 700 : std::stoi(m[1]);
+            {
+                if (m[1] == "bold" || m[1] == "700") weight = 700;
+                else
+                {
+                    // 防御异常数值（std::stoi 可能抛 out_of_range）
+                    try { weight = std::stoi(m[1]); }
+                    catch (...) { weight = 400; }
+                    if (weight < 1 || weight > 1000) weight = 400;
+                }
+            }
             if (std::regex_search(block, m, rx_i)) italic = true;
 
             // 解析 src 中所有 url(...) 

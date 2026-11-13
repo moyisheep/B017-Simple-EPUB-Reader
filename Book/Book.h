@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -29,6 +30,9 @@ struct OCFPackage {
 class Book
 {
 public:
+    // 基类必须提供虚析构函数，保证通过 Book* 删除派生类对象时行为正确
+    virtual ~Book() = default;
+
     virtual bool load(const std::string& epub_path) = 0;
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) = 0;
 

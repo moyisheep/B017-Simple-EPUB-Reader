@@ -511,89 +511,111 @@ namespace mobi {
         std::string book_path_;
         std::string current_dir_;
         bool is_loaded_ = false;
+        bool m_has_mobi_header = false;   // 是否含 MOBI 头（否则为纯 PalmDOC 文本）
+        bool m_is_plain_text = false;     // 纯文本模式（TEXt 等）
 
         // 文件数据
         std::vector<uint8_t> m_file_data;
 
-
-
-
-
-        // EXTH记录
-        PDBHeader m_pdb_header;
-        MobiHeader m_mobi_header;
-        PalmDocHeader m_palm_doc_header;
-        ExthHeader m_exth_header;
-
+        // 头部信息
+        PDBHeader m_pdb_header{};
+        MobiHeader m_mobi_header{};
+        PalmDocHeader m_palm_doc_header{};
+        ExthHeader m_exth_header{};
 
         std::string m_full_name;
         std::vector<IndxHeader> m_indx_list;
         std::vector<TagxHeader> m_tagx_list;
-        FlisRecord m_flis_record;
-        FcisRecord m_fcis_record;
-        EofRecord m_eof_record;
-        SrcsRecord m_srcs_record;
+        FlisRecord m_flis_record{};
+        FcisRecord m_fcis_record{};
+        EofRecord m_eof_record{};
+        SrcsRecord m_srcs_record{};
 
-
-        // 内容记录
+        // 记录与内容
         std::vector<RecordInfo> m_record_info_list;
         std::map<uint32_t, std::string> m_exth_records;
-        std::vector<std::vector<uint8_t>> content_records_;
-        std::vector<std::vector<uint8_t>> image_records_;
+        std::vector<std::vector<uint8_t>> content_records_;  // 解压并转码后的章节内容
+        std::vector<std::vector<uint8_t>> image_records_;    // 图像原始数据
+        std::vector<size_t> m_text_offsets;                  // 各章节在全文中的累计偏移（INDX 定位用）
+        std::vector<std::string> m_image_names;              // image_N.ext
+        std::map<uint32_t, std::string> m_image_hrefs;       // recindex(1基) -> image_N.ext
+        std::vector<std::string> m_chapter_labels;           // 各章节显示名称
+
+        // HUFF/CDIC 压缩表
+        struct HuffCdic {
+            bool valid = false;
+            uint32_t table1[256]{};        // 256 项缓存表
+            uint32_t mincode[33]{};        // 最小码表（按码长索引）
+            uint32_t maxcode[33]{};        // 最大码表
+            uint32_t code_length = 0;      // CDIC 分区位数
+            uint32_t index_count = 0;      // 符号总数
+            std::vector<uint32_t> symbol_offsets;          // 符号在 CDIC 数据区内的偏移
+            std::vector<std::vector<uint8_t>> symbols;     // 各 CDIC 记录数据区（自偏移16起）
+        };
+        HuffCdic m_huffcdic;
 
         // OCF包信息
         OCFPackage m_ocf_package;
 
-
         uint32_t m_palm_doc_header_offset = 0;
         uint32_t m_mobi_header_offset = 0;
         uint32_t m_exth_header_offset = 0;
+        uint32_t m_kf8_boundary = 0;       // KF8 边界记录号（0 = 无）
 
+        // ---------- 安全读取工具（全部带边界检查） ----------
+        bool inBounds(uint64_t off, uint64_t len) const;
+        const uint8_t* ptrAt(uint64_t off) const;
+        uint16_t readBE16(uint64_t off) const;
+        uint32_t readBE32(uint64_t off) const;
+        uint64_t readBE64(uint64_t off) const;
+        std::string readStr(uint64_t off, uint32_t len) const;
+        uint32_t recordOffset(uint32_t idx) const;
+        uint32_t recordLengthSafe(uint32_t idx) const;
 
+        // 可变宽度整数（0x80 为停止位，最多 4 字节）
+        bool readVarIntFwd(const uint8_t* data, uint32_t size, uint32_t& off, uint32_t& value) const;
+        bool readVarIntBwd(const uint8_t* data, uint32_t size, uint32_t& pos, uint32_t& value, uint32_t& len) const;
 
-
-
-
-
+        // 兼容旧接口的前向/后向变宽整数读取
         uint32_t readForwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset);
-
-
+        uint32_t readBackwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset);
         std::vector<uint8_t> readVariableWidthInteger(const uint8_t* data, uint32_t& offset, bool forward_encoded) const;
         uint32_t decodeVariableWidthInteger(const std::vector<uint8_t>& bytes) const;
 
-
-
-
-
-        // 字节序转换函数声明
-        static IndxHeader swapIndxHeader(const IndxHeader& header);
-        static TagxHeader swapTagxHeader(const TagxHeader& header);
-
-
-        // 辅助函数
-        std::string getIndexTypeName(uint32_t type) const;
-        std::string getEncodingNameFromCode(uint32_t encoding) const;
-
-        // 私有方法
+        // ---------- 解析管线 ----------
         bool parsePDBHeader();
         bool parseRecordIndices();
-
-        bool parseContentRecords();
         bool parseRecord0();
         bool parseExthRecords(uint32_t start_offset, uint32_t data_length, uint32_t record_count);
-        bool parseSpecialRecords();  // 解析FLIS/FCIS/EOF等特殊记录
+        bool parseSpecialRecords();
+        bool parseContentRecords();
+        void setupOCFPackage();
 
-        // 文本处理
-        std::string decodeText(const uint8_t* data, uint32_t length);
+        // ---------- 压缩/解压 ----------
+        bool loadHuffCdic();
         std::vector<uint8_t> decompressPalmDoc(const uint8_t* data, uint32_t length);
+        bool decompressHuffCdic(const uint8_t* data, uint32_t length, std::vector<uint8_t>& out, int depth);
+        bool decompressRecord(uint32_t record_index, std::vector<uint8_t>& out);
+        size_t calcExtraSize(const uint8_t* data, uint32_t length, uint16_t flags, bool& ok) const;
 
+        // ---------- 文本处理 ----------
+        std::string decodeText(const uint8_t* data, uint32_t length);
+        static std::string cp1252ToUtf8(const uint8_t* data, size_t len);
+        static std::string sanitizeUtf8(const std::string& in);
+        static std::string escapeHtml(const std::string& in);
+        std::string rewriteHtml(const std::string& html);
+        static std::string wrapHtmlDocument(const std::string& body);
+
+        // ---------- 图像 ----------
+        void extractImages();
+        static bool detectImageType(const std::vector<uint8_t>& data, std::string& ext, std::string& mime);
+
+        // ---------- INDX/NCX 目录 ----------
+        void buildTocFromIndx();
 
         std::string getFullName() const;
-
         std::string getExthRecord(ExthRecordType);
-
-        // OCF包设置方法
-        void setupOCFPackage();
+        uint32_t getExthRecordU32(ExthRecordType);
 
         // 字节序转换函数
         static uint16_t swapUint16(uint16_t value);
@@ -601,76 +623,49 @@ namespace mobi {
         static int32_t swapInt32(int32_t value);
         static uint64_t swapUint64(uint64_t value);
 
-        // 结构体转换函数
+        static IndxHeader swapIndxHeader(const IndxHeader& header);
+        static TagxHeader swapTagxHeader(const TagxHeader& header);
         static PalmDocHeader swapPalmDocHeader(const PalmDocHeader& header);
         static MobiHeader swapMobiHeader(const MobiHeader& header);
         PDBHeader swapPDBHeader(const PDBHeader& header);
-
         RecordInfo swapRecordInfo(const RecordInfo& index);
         static ExthHeader swapExthHeader(const ExthHeader& header);
         static ExthRecord swapExthRecord(const ExthRecord& record);
-
         FlisRecord swapFlisRecord(const FlisRecord& record);
-
         FcisRecord swapFcisRecord(const FcisRecord& record);
-
         ImageRecordIndex swapImageRecordIndex(const ImageRecordIndex& index);
 
         std::string convertPalmTime(uint32_t palm_time) const;
 
-
-
+        // ---------- 调试输出（仅在定义 MOBI_DEBUG 时启用） ----------
         void printPDBHeader() const;
-
         void printRecordInfoStat() const;
-
-
         void printRecordInfoList() const;
-
         void printPalmDocHeader() const;
-
         void printMobiHeader() const;
-
         void printExthHeader() const;
-
         void printExthRecords() const;
-
         void printRecord0() const;
 
+        // ---------- 名称/格式化辅助 ----------
+        std::string getIndexTypeName(uint32_t type) const;
+        std::string getEncodingNameFromCode(uint32_t encoding) const;
         std::string getTypeDescription(const std::string& type) const;
-
         std::string getCreatorDescription(const std::string& creator) const;
-
         void printField(const std::string& label, const std::string& value, int label_width) const;
-
         void printHexDecField(const std::string& label, uint32_t value, int label_width) const;
-
         std::string formatFileSize(size_t bytes) const;
-
         std::string getCompressionName(uint16_t compression) const;
-
-        std::string getEncryptionName(uint16_t  encryption) const;
-
-        std::string getMobiTypeName(uint32_t  mobi_type) const;
-
-        std::string getEncodingName(uint32_t  encoding) const;
-
+        std::string getEncryptionName(uint16_t encryption) const;
+        std::string getMobiTypeName(uint32_t mobi_type) const;
+        std::string getEncodingName(uint32_t encoding) const;
         std::string getLocaleName(uint32_t locale) const;
-
-        std::string getExthTypeName(uint32_t  type) const;
-
+        std::string getExthTypeName(uint32_t type) const;
         bool validatePalmDocHeader() const;
-
         bool validateMobiHeader() const;
-
         std::string toHexString(uint32_t value) const;
-
         std::string formatExthValue(uint32_t type, const std::string& data) const;
-
         uint32_t getRecordLength(uint32_t record_index) const;
-
-        uint32_t readBackwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset);
-
 
     public:
         MobiBook() = default;
@@ -683,7 +678,7 @@ namespace mobi {
         std::string get_book_path() override { return book_path_; }
         std::string get_current_dir() override { return current_dir_; }
         std::string get_chapter_name_by_id(int spine_id) override;
-        std::string get_title() override { return getExthRecord(EXTH_UPDATED_TITLE); }
+        std::string get_title() override;
         std::string get_author() override { return getExthRecord(EXTH_AUTHOR); }
         std::string get_version() override { return m_ocf_package.meta["version"]; }
         std::vector<OCFRef>& get_spine() override { return m_ocf_package.spine; }

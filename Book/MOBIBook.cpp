@@ -1,15 +1,198 @@
-﻿#include "MOBIBook.h"
+#include "MOBIBook.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <iomanip>
+#include <cctype>
 
 namespace mobi {
 
-    // ==================== 辅助函数 ====================
+    // ==================== 常量与安全上限 ====================
+    namespace {
+        constexpr size_t MAX_FILE_SIZE = 512ull * 1024 * 1024;  // 单文件上限 512MB
+        constexpr size_t MAX_RECORD_OUT = 1024 * 1024;          // 单记录解压输出上限 1MB
+        constexpr int    HUFF_MAX_DEPTH = 20;                   // HUFF/CDIC 递归深度上限
+        constexpr uint32_t HUFF_CODELEN_MAX = 16;               // CDIC 码长上限
+        constexpr uint32_t MAX_INDX_ENTRIES = 50000;            // INDX 条目上限
+        constexpr uint32_t MAX_EXTH_RECORDS = 10000;            // EXTH 记录上限
 
+        // CP1252 中 0x80-0x9F 的 Unicode 映射（其余与 Latin-1 一致）
+        const uint16_t kCp1252High[32] = {
+            0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+        };
+
+        void appendUtf8(std::string& out, uint32_t cp) {
+            if (cp < 0x80) {
+                out += static_cast<char>(cp);
+            }
+            else if (cp < 0x800) {
+                out += static_cast<char>(0xC0 | (cp >> 6));
+                out += static_cast<char>(0x80 | (cp & 0x3F));
+            }
+            else if (cp < 0x10000) {
+                out += static_cast<char>(0xE0 | (cp >> 12));
+                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                out += static_cast<char>(0x80 | (cp & 0x3F));
+            }
+            else {
+                out += static_cast<char>(0xF0 | (cp >> 18));
+                out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                out += static_cast<char>(0x80 | (cp & 0x3F));
+            }
+        }
+
+        inline int popcount32(uint32_t v) {
+            int n = 0;
+            while (v) { v &= v - 1; ++n; }
+            return n;
+        }
+
+        // 大小写无关的 ASCII 子串查找
+        size_t findIcase(const std::string& hay, size_t from, const char* needle) {
+            size_t nlen = std::strlen(needle);
+            if (nlen == 0 || hay.size() < nlen) return std::string::npos;
+            for (size_t i = from; i + nlen <= hay.size(); ++i) {
+                size_t j = 0;
+                while (j < nlen &&
+                    std::tolower(static_cast<unsigned char>(hay[i + j])) ==
+                    std::tolower(static_cast<unsigned char>(needle[j]))) {
+                    ++j;
+                }
+                if (j == nlen) return i;
+            }
+            return std::string::npos;
+        }
+    }
+
+    // ==================== 安全读取工具 ====================
+
+    bool MobiBook::inBounds(uint64_t off, uint64_t len) const {
+        return off <= m_file_data.size() && len <= m_file_data.size() - off;
+    }
+
+    const uint8_t* MobiBook::ptrAt(uint64_t off) const {
+        return m_file_data.data() + off;
+    }
+
+    uint16_t MobiBook::readBE16(uint64_t off) const {
+        if (!inBounds(off, 2)) return 0;
+        const uint8_t* p = ptrAt(off);
+        return static_cast<uint16_t>((p[0] << 8) | p[1]);
+    }
+
+    uint32_t MobiBook::readBE32(uint64_t off) const {
+        if (!inBounds(off, 4)) return 0;
+        const uint8_t* p = ptrAt(off);
+        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+            (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    }
+
+    uint64_t MobiBook::readBE64(uint64_t off) const {
+        if (!inBounds(off, 8)) return 0;
+        const uint8_t* p = ptrAt(off);
+        uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) v = (v << 8) | p[i];
+        return v;
+    }
+
+    std::string MobiBook::readStr(uint64_t off, uint32_t len) const {
+        if (len == 0 || !inBounds(off, len)) return "";
+        return std::string(reinterpret_cast<const char*>(ptrAt(off)), len);
+    }
+
+    uint32_t MobiBook::recordOffset(uint32_t idx) const {
+        if (idx >= m_record_info_list.size()) return 0;
+        return m_record_info_list[idx].data_offset;
+    }
+
+    uint32_t MobiBook::recordLengthSafe(uint32_t idx) const {
+        if (idx >= m_record_info_list.size()) return 0;
+        uint32_t off = m_record_info_list[idx].data_offset;
+        if (off >= m_file_data.size()) return 0;
+        uint32_t end = static_cast<uint32_t>(m_file_data.size());
+        if (idx + 1 < m_record_info_list.size()) {
+            uint32_t next = m_record_info_list[idx + 1].data_offset;
+            if (next > off && next <= end) end = next;
+        }
+        return end - off;
+    }
+
+    // 前向变宽整数：0x80 为停止位，最多 4 字节
+    bool MobiBook::readVarIntFwd(const uint8_t* data, uint32_t size, uint32_t& off, uint32_t& value) const {
+        value = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (off >= size) return false;
+            uint8_t b = data[off++];
+            value = (value << 7) | (b & 0x7F);
+            if (b & 0x80) return true;
+        }
+        return false;
+    }
+
+    // 后向变宽整数：从 pos-1 向前读，0x80 为停止位，最多 4 字节
+    bool MobiBook::readVarIntBwd(const uint8_t* data, uint32_t size, uint32_t& pos, uint32_t& value, uint32_t& len) const {
+        value = 0;
+        len = 0;
+        uint32_t shift = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (pos == 0 || pos > size) return false;
+            uint8_t b = data[--pos];
+            value |= uint32_t(b & 0x7F) << shift;
+            shift += 7;
+            ++len;
+            if (b & 0x80) return true;
+        }
+        return false;
+    }
+
+    uint32_t MobiBook::readForwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset) {
+        uint32_t v = 0;
+        readVarIntFwd(data, data_size, offset, v);
+        return v;
+    }
+
+    uint32_t MobiBook::readBackwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset) {
+        uint32_t v = 0, len = 0;
+        readVarIntBwd(data, data_size, offset, v, len);
+        return v;
+    }
+
+    std::vector<uint8_t> MobiBook::readVariableWidthInteger(const uint8_t* data, uint32_t& offset, bool forward_encoded) const {
+        std::vector<uint8_t> bytes;
+        uint32_t size = static_cast<uint32_t>(m_file_data.size());
+        if (forward_encoded) {
+            while (offset < size && bytes.size() < 4) {
+                uint8_t b = data[offset++];
+                bytes.push_back(b);
+                if (b & 0x80) break;
+            }
+        }
+        else {
+            while (offset < size && bytes.size() < 4) {
+                uint8_t b = data[offset++];
+                bytes.push_back(b);
+                if (b & 0x80) break;
+            }
+            std::reverse(bytes.begin(), bytes.end());
+        }
+        return bytes;
+    }
+
+    uint32_t MobiBook::decodeVariableWidthInteger(const std::vector<uint8_t>& bytes) const {
+        uint32_t result = 0;
+        for (uint8_t byte : bytes) {
+            result = (result << 7) | (byte & 0x7F);
+        }
+        return result;
+    }
+
+    // ==================== 文件读取与主流程 ====================
 
     bool MobiBook::readFile(const std::string& path) {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -18,31 +201,28 @@ namespace mobi {
         }
 
         std::streamsize size = file.tellg();
+        if (size <= 0 || static_cast<uint64_t>(size) > MAX_FILE_SIZE) {
+            return false;
+        }
         file.seekg(0, std::ios::beg);
 
-        m_file_data.resize(size);
+        m_file_data.resize(static_cast<size_t>(size));
         if (!file.read(reinterpret_cast<char*>(m_file_data.data()), size)) {
             m_file_data.clear();
             return false;
         }
-
         return true;
     }
 
     std::string MobiBook::normalizePath(const std::string& path) {
         std::string result = path;
         std::replace(result.begin(), result.end(), '\\', '/');
-
-        // 移除多余的斜杠
         size_t pos;
         while ((pos = result.find("//")) != std::string::npos) {
             result.erase(pos, 1);
         }
-
         return result;
     }
-
-    // ==================== 主要解析方法 ====================
 
     bool MobiBook::load(const std::string& mobi_path) {
         clear();
@@ -50,84 +230,32 @@ namespace mobi {
         if (!readFile(mobi_path)) {
             return false;
         }
-
-        // 添加：基本文件大小检查
-        if (m_file_data.size() < 100) { // 或更具体的阈值
+        if (m_file_data.size() < 100) {
             return false;
         }
 
         book_path_ = normalizePath(mobi_path);
-
-        // 获取当前目录
         size_t pos = book_path_.find_last_of('/');
-        if (pos != std::string::npos) {
-            current_dir_ = book_path_.substr(0, pos + 1);
-        }
-        else {
-            current_dir_ = "./";
-        }
+        current_dir_ = (pos != std::string::npos) ? book_path_.substr(0, pos + 1) : "./";
 
+        if (!parsePDBHeader()) return false;
+        if (!parseRecordIndices()) return false;
+        if (m_record_info_list.empty()) return false;
+        if (!parseRecord0()) return false;
 
-        // 解析PDB头
-        if (!parsePDBHeader()) {
-            return false;
-        }
-
-        printPDBHeader();
-
-        // 解析记录索引
-        if (!parseRecordIndices()) {
-            return false;
-        }
-
-        if (m_record_info_list.empty() || m_record_info_list[0].data_offset >= m_file_data.size()) {
-            return false;
-        }
-
-        //printRecordInfoList();
-        //printRecordInfoStat();
-
-        // 解析记录0（PalmDOC/MOBI头）
-        if (!parseRecord0()) {
-            return false;
-        }
-        printRecord0();
-        // 解析特殊记录（FLIS/FCIS/EOF）
         parseSpecialRecords();
 
+        if (!parseContentRecords()) return false;
 
-
-
-
-        // 解析MOBI记录
-        //bool mobi_found = false;
-        //for (uint32_t i = 0; i < m_record_info_list.size(); i++) {
-        //    if (parseMobiRecord(i)) {
-        //        mobi_found = true;
-        //        break;
-        //    }
-        //}
-
-        //if (!mobi_found) {
-        //    return false;
-        //}
-
-        // 解析EXTH元数据
-        //parseExthMetadata();
-
-        // 获取完整书名
-        //std::string full_name = getFullName();
-        //if (!full_name.empty()) {
-        //    title_ = full_name;
-        //}
-
-        // 解析内容记录
-        if (!parseContentRecords()) {
-            return false;
+        setupOCFPackage();
+        if (m_has_mobi_header) {
+            buildTocFromIndx();
         }
 
-        // 设置OCF包信息
-        setupOCFPackage();
+#ifdef MOBI_DEBUG
+        printPDBHeader();
+        printRecord0();
+#endif
 
         is_loaded_ = true;
         return true;
@@ -138,646 +266,1112 @@ namespace mobi {
             return false;
         }
 
-        const PDBHeader* header = reinterpret_cast<const PDBHeader*>(m_file_data.data());
-        if (!header)
-        {
+        PDBHeader raw{};
+        std::memcpy(&raw, m_file_data.data(), sizeof(raw));
+        m_pdb_header = swapPDBHeader(raw);
+
+        const std::string type(m_pdb_header.type, 4);
+        if (type != "BOOK" && type != "TEXt" && type != "MOBI") {
             return false;
         }
-
-        m_pdb_header = swapPDBHeader(*header);
-        //检查是否为PDB格式
-        if (std::string(header->type, 4) != "BOOK" &&
-            std::string(header->type, 4) != "TEXt" &&
-            std::string(header->type, 4) != "MOBI") {
-            return false;
-        }
-
+        m_is_plain_text = (type == "TEXt");
         return true;
     }
 
     bool MobiBook::parseRecordIndices() {
-        if (m_file_data.size() < sizeof(PDBHeader) + sizeof(RecordInfo)) {
+        uint32_t num_records = m_pdb_header.num_records;
+        if (num_records == 0) return false;
+
+        // 记录索引表必须完整落在文件内（防止越界读）
+        uint64_t table_end = uint64_t(sizeof(PDBHeader)) + uint64_t(num_records) * sizeof(RecordInfo);
+        if (table_end > m_file_data.size()) {
             return false;
         }
 
-
-        uint32_t num_records = m_pdb_header.num_records;
-
-        // 记录索引从PDB头之后开始
-        const uint8_t* index_data = m_file_data.data() + sizeof(PDBHeader);
-
         m_record_info_list.resize(num_records);
-        for (uint32_t i = 0; i < num_records; i++) {
-            const RecordInfo* raw_idx = reinterpret_cast<const RecordInfo*>(
-                index_data + i * sizeof(RecordInfo));
-
-            m_record_info_list[i] = swapRecordInfo(*raw_idx);
+        for (uint32_t i = 0; i < num_records; ++i) {
+            uint64_t off = sizeof(PDBHeader) + uint64_t(i) * sizeof(RecordInfo);
+            RecordInfo raw{};
+            std::memcpy(&raw, ptrAt(off), sizeof(raw));
+            m_record_info_list[i] = swapRecordInfo(raw);
+            if (m_record_info_list[i].data_offset >= m_file_data.size()) {
+                return false;
+            }
         }
-
         return true;
     }
 
-
-
-    std::string MobiBook::getFullName() const
-    {
-        // 解析全名
+    std::string MobiBook::getFullName() const {
         if (m_mobi_header.full_name_offset > 0 && m_mobi_header.full_name_length > 0) {
-            uint32_t name_offset = m_palm_doc_header_offset + m_mobi_header.full_name_offset;
-            if (name_offset + m_mobi_header.full_name_length <= m_file_data.size()) {
-                return std::string(reinterpret_cast<const char*>(
-                    m_file_data.data() + name_offset), m_mobi_header.full_name_length);
+            uint64_t name_offset = uint64_t(m_palm_doc_header_offset) + m_mobi_header.full_name_offset;
+            if (inBounds(name_offset, m_mobi_header.full_name_length)) {
+                return readStr(name_offset, m_mobi_header.full_name_length);
             }
         }
         return "";
     }
 
-    bool MobiBook::parseContentRecords() {
-        if (m_mobi_header.first_content_record >= m_record_info_list.size() ||
-            m_mobi_header.last_content_record >= m_record_info_list.size() ||
-            m_mobi_header.first_content_record > m_mobi_header.last_content_record) {
+    bool MobiBook::parseRecord0() {
+        const uint32_t rec0_off = recordOffset(0);
+        const uint32_t rec0_len = recordLengthSafe(0);
+        if (rec0_len < sizeof(PalmDocHeader)) {
             return false;
         }
 
-        content_records_.clear();
-        image_records_.clear();
+        m_palm_doc_header_offset = rec0_off;
+        m_palm_doc_header.compression = readBE16(rec0_off);
+        m_palm_doc_header.unused = readBE16(rec0_off + 2);
+        m_palm_doc_header.text_length = readBE32(rec0_off + 4);
+        m_palm_doc_header.record_count = readBE16(rec0_off + 8);
+        m_palm_doc_header.record_size = readBE16(rec0_off + 10);
+        m_palm_doc_header.encryption_type = readBE16(rec0_off + 12);
+        m_palm_doc_header.unknown = readBE16(rec0_off + 14);
 
-        for (uint16_t i = m_mobi_header.first_content_record; i <= m_mobi_header.last_content_record; i++) {
-            const RecordInfo& record = m_record_info_list[i];
+        // 压缩类型校验
+        if (m_palm_doc_header.compression != COMPRESSION_NONE &&
+            m_palm_doc_header.compression != COMPRESSION_PALMDOC &&
+            m_palm_doc_header.compression != COMPRESSION_HUFFCDIC) {
+            return false;
+        }
+        // DRM 加密文件无法阅读，直接拒绝（而不是输出乱码）
+        if (m_palm_doc_header.encryption_type != ENCRYPTION_NONE) {
+            return false;
+        }
+        if (m_palm_doc_header.record_count == 0) {
+            return false;
+        }
 
-            if (record.data_offset >= m_file_data.size()) {
-                continue;
-            }
+        // MOBI 头（可选）
+        m_mobi_header_offset = rec0_off + sizeof(PalmDocHeader);
+        if (rec0_len < sizeof(PalmDocHeader) + 4 ||
+            readStr(m_mobi_header_offset, 4) != "MOBI") {
+            m_has_mobi_header = false;
+            return true;   // 纯 PalmDOC 文件
+        }
 
-            const uint8_t* record_data = m_file_data.data() + record.data_offset;
+        uint32_t mobi_len = readBE32(m_mobi_header_offset + 4);
+        if (mobi_len < 208 || mobi_len > rec0_len - sizeof(PalmDocHeader)) {
+            return false;
+        }
 
-            // 检查是否为图像记录
-            bool is_image = false;
-            if (i >= m_mobi_header.first_image_index) {  // 通常第一个图像记录在内容记录之后
-                // 检查常见图像标识符
-                if (record_data[0] == 0xFF && record_data[1] == 0xD8) {  // JPEG
-                    is_image = true;
+        // 只复制实际存在的头部字节，避免短头文件导致的越界读
+        MobiHeader raw{};
+        uint32_t copy_len = std::min<uint32_t>(mobi_len, sizeof(MobiHeader));
+        std::memcpy(&raw, ptrAt(m_mobi_header_offset), copy_len);
+        m_mobi_header = swapMobiHeader(raw);
+        m_has_mobi_header = true;
+
+        // EXTH 元数据
+        if (m_mobi_header.exth_flags & 0x40) {
+            uint64_t exth_off = uint64_t(m_mobi_header_offset) + m_mobi_header.header_length;
+            if (inBounds(exth_off, sizeof(ExthHeader)) && readStr(exth_off, 4) == "EXTH") {
+                uint32_t exth_len = readBE32(exth_off + 4);
+                uint32_t exth_count = readBE32(exth_off + 8);
+                if (exth_len >= sizeof(ExthHeader) && exth_count <= MAX_EXTH_RECORDS &&
+                    inBounds(exth_off, exth_len)) {
+                    m_exth_header.identifier[0] = 'E'; m_exth_header.identifier[1] = 'X';
+                    m_exth_header.identifier[2] = 'T'; m_exth_header.identifier[3] = 'H';
+                    m_exth_header.header_length = exth_len;
+                    m_exth_header.record_count = exth_count;
+                    m_exth_header_offset = static_cast<uint32_t>(exth_off);
+                    parseExthRecords(static_cast<uint32_t>(exth_off) + sizeof(ExthHeader),
+                        exth_len - sizeof(ExthHeader), exth_count);
                 }
-                else if (record_data[0] == 0x89 && record_data[1] == 0x50 &&
-                    record_data[2] == 0x4E && record_data[3] == 0x47) {  // PNG
-                    is_image = true;
-                }
-                else if (record_data[0] == 0x47 && record_data[1] == 0x49 &&
-                    record_data[2] == 0x46) {  // GIF
-                    is_image = true;
-                }
-            }
-
-            // 计算记录长度
-            uint32_t record_length = 0;
-            if (i + 1 < m_record_info_list.size()) {
-                record_length = m_record_info_list[i + 1].data_offset - record.data_offset;
-            }
-            else {
-                record_length = m_file_data.size() - record.data_offset;
-            }
-
-            std::vector<uint8_t> data(record_data, record_data + record_length);
-
-            if (is_image) {
-                image_records_.push_back(data);
-            }
-            else {
-                content_records_.push_back(data);
             }
         }
 
-        return !content_records_.empty();
+        // KF8 边界（EXTH 121）：双格式文件只读 MOBI7 部分
+        uint32_t boundary = getExthRecordU32(EXTH_KF8_BOUNDARY_OFFSET);
+        if (boundary > 1 && boundary < m_record_info_list.size()) {
+            m_kf8_boundary = boundary;
+        }
+
+        // HUFF/CDIC 表
+        if (m_palm_doc_header.compression == COMPRESSION_HUFFCDIC) {
+            if (!loadHuffCdic()) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    // ==================== 文本处理 ====================
+    bool MobiBook::parseExthRecords(uint32_t start_offset, uint32_t data_length, uint32_t record_count) {
+        if (!inBounds(start_offset, data_length)) {
+            return false;
+        }
+        uint64_t end = uint64_t(start_offset) + data_length;
+        uint32_t cur = start_offset;
+        uint32_t parsed = 0;
 
-    //std::string MobiBook::decodeText(const uint8_t* data, uint32_t length) {
-    //    if (length == 0 || data == nullptr) {
-    //        return "";
-    //    }
+        while (parsed < record_count && uint64_t(cur) + 8 <= end) {
+            uint32_t type = readBE32(cur);
+            uint32_t length = readBE32(cur + 4);
+            if (length < 8 || uint64_t(cur) + length > end) {
+                break;
+            }
+            m_exth_records[type] = readStr(cur + 8, length - 8);
+            cur += length;
+            ++parsed;
+        }
+        return parsed > 0;
+    }
 
-    //    // 根据编码类型解码
-    //    switch (text_encoding_) {
-    //    case 1252:  // CP1252
-    //        return std::string(reinterpret_cast<const char*>(data), length);
+    bool MobiBook::parseSpecialRecords() {
+        // 仅探测 FLIS/FCIS/EOF 等特殊记录的存在性，不影响加载结果
+        if (m_record_info_list.size() < 3) return false;
+        size_t last = m_record_info_list.size() - 1;
 
-    //    case 65001:  // UTF-8
-    //        return std::string(reinterpret_cast<const char*>(data), length);
+        auto matchAt = [&](size_t idx, const char* magic) -> bool {
+            uint32_t off = recordOffset(static_cast<uint32_t>(idx));
+            return readStr(off, 4) == magic;
+        };
 
-    //    case 1200:  // UTF-16 LE
-    //    case 1201:  // UTF-16 BE
-    //        // 简化处理：转换为UTF-8（实际应完整处理）
-    //    {
-    //        std::string result;
-    //        for (uint32_t i = 0; i < length; i += 2) {
-    //            if (i + 1 < length) {
-    //                uint16_t ch;
-    //                if (text_encoding_ == 1200) {  // LE
-    //                    ch = data[i] | (data[i + 1] << 8);
-    //                }
-    //                else {  // BE
-    //                    ch = (data[i] << 8) | data[i + 1];
-    //                }
+        if (recordLengthSafe(static_cast<uint32_t>(last)) >= 4) {
+            uint32_t off = recordOffset(static_cast<uint32_t>(last));
+            if (readBE32(off) == 0xE98E0D0A) {
+                m_eof_record.byte0 = 0xE9; m_eof_record.byte1 = 0x8E;
+                m_eof_record.byte2 = 0x0D; m_eof_record.byte3 = 0x0A;
+            }
+        }
+        if (last >= 2 && matchAt(last - 1, "FCIS")) {
+            uint32_t off = recordOffset(static_cast<uint32_t>(last - 1));
+            if (recordLengthSafe(static_cast<uint32_t>(last - 1)) >= sizeof(FcisRecord)) {
+                FcisRecord raw{};
+                std::memcpy(&raw, ptrAt(off), sizeof(raw));
+                m_fcis_record = swapFcisRecord(raw);
+            }
+        }
+        if (last >= 3 && matchAt(last - 2, "FLIS")) {
+            uint32_t off = recordOffset(static_cast<uint32_t>(last - 2));
+            if (recordLengthSafe(static_cast<uint32_t>(last - 2)) >= sizeof(FlisRecord)) {
+                FlisRecord raw{};
+                std::memcpy(&raw, ptrAt(off), sizeof(raw));
+                m_flis_record = swapFlisRecord(raw);
+            }
+        }
+        return true;
+    }
 
-    //                if (ch < 0x80) {
-    //                    result += static_cast<char>(ch);
-    //                }
-    //                else if (ch < 0x800) {
-    //                    result += static_cast<char>(0xC0 | (ch >> 6));
-    //                    result += static_cast<char>(0x80 | (ch & 0x3F));
-    //                }
-    //                else {
-    //                    result += static_cast<char>(0xE0 | (ch >> 12));
-    //                    result += static_cast<char>(0x80 | ((ch >> 6) & 0x3F));
-    //                    result += static_cast<char>(0x80 | (ch & 0x3F));
-    //                }
-    //            }
-    //        }
-    //        return result;
-    //    }
+    // ==================== 尾部多余数据（extra record data flags） ====================
 
-    //    default:
-    //        // 默认按Latin-1处理
-    //        return std::string(reinterpret_cast<const char*>(data), length);
-    //    }
-    //}
+    size_t MobiBook::calcExtraSize(const uint8_t* data, uint32_t length, uint16_t flags, bool& ok) const {
+        ok = true;
+        if (flags == 0 || length == 0) return 0;
+
+        uint32_t pos = length;
+        size_t extra = 0;
+        // 高位到低位依次剥离各扩展块（后向变宽整数编码，含自身长度）
+        for (int bit = 15; bit >= 1; --bit) {
+            if (flags & (1u << bit)) {
+                uint32_t size = 0, len = 0;
+                if (!readVarIntBwd(data, length, pos, size, len)) { ok = false; return 0; }
+                if (size < len || size - len > pos) { ok = false; return 0; }
+                pos -= (size - len);
+                extra += size;
+            }
+        }
+        // bit 0：多字节重叠段，最后一个字节的低 2 位 + 1 即其长度
+        if (flags & 1) {
+            if (pos == 0) { ok = false; return 0; }
+            uint8_t b = data[--pos];
+            extra += size_t(b & 0x3) + 1;
+        }
+        if (extra > length) { ok = false; return 0; }
+        return extra;
+    }
+
+    // ==================== 解压 ====================
 
     std::vector<uint8_t> MobiBook::decompressPalmDoc(const uint8_t* data, uint32_t length) {
         std::vector<uint8_t> result;
-
-        if (data == nullptr || length == 0) {
-            return result;
-        }
+        if (data == nullptr || length == 0) return result;
+        result.reserve(std::min<uint32_t>(length * 2, MAX_RECORD_OUT));
 
         uint32_t pos = 0;
         while (pos < length) {
             uint8_t c = data[pos++];
 
-            if (c >= 0x01 && c <= 0x08) {
-                // 复制后面的c个字节
-                for (uint8_t i = 0; i < c && pos < length; i++) {
-                    result.push_back(data[pos++]);
+            if (c >= 0xC0) {
+                // 空格 + 字符
+                result.push_back(' ');
+                result.push_back(static_cast<uint8_t>(c ^ 0x80));
+            }
+            else if (c >= 0x80) {
+                // 长度/距离对
+                if (pos >= length) return {};
+                uint8_t next = data[pos++];
+                uint32_t distance = (((uint32_t(c) << 8) | next) >> 3) & 0x7FF;
+                uint32_t len = (next & 0x07) + 3;
+                if (distance == 0 || distance > result.size()) return {};
+                for (uint32_t i = 0; i < len; ++i) {
+                    result.push_back(result[result.size() - distance]);
                 }
             }
-            else if (c >= 0x09 && c <= 0x7F) {
-                // 直接复制
+            else if (c >= 0x09) {
                 result.push_back(c);
             }
-            else if (c >= 0x80 && c <= 0xBF) {
-                // 2字节编码
-                if (pos >= length) break;
-
-                uint8_t next = data[pos++];
-                uint8_t distance = ((c << 2) & 0x1C) | ((next >> 6) & 0x03);
-                uint8_t length2 = (next & 0x3F) + 3;
-
-                // 从结果中复制
-                if (distance > result.size()) {
-                    // 错误情况，跳过
-                    continue;
-                }
-
-                for (uint8_t i = 0; i < length2; i++) {
-                    result.push_back(result[result.size() - distance]);
-                }
+            else if (c >= 0x01) {
+                if (pos + c > length) return {};
+                for (uint8_t i = 0; i < c; ++i) result.push_back(data[pos++]);
             }
-            else if (c >= 0xC0 && c <= 0xFF) {
-                // 1字节编码
-                uint8_t length2 = (c & 0x1F) + 3;
-                uint8_t distance = data[pos++];
-
-                // 从结果中复制
-                if (distance > result.size()) {
-                    // 错误情况，跳过
-                    continue;
-                }
-
-                for (uint8_t i = 0; i < length2; i++) {
-                    result.push_back(result[result.size() - distance]);
-                }
+            else {
+                result.push_back(0);
             }
+
+            if (result.size() > MAX_RECORD_OUT) return {};
         }
-
         return result;
     }
 
+    bool MobiBook::loadHuffCdic() {
+        uint32_t huff_idx = m_mobi_header.huffman_record_offset;
+        uint32_t cdic_count = m_mobi_header.huffman_record_count;
+        if (huff_idx == 0 || huff_idx == 0xFFFFFFFF || cdic_count == 0 || cdic_count > 64) {
+            return false;
+        }
+        if (uint64_t(huff_idx) + cdic_count >= m_record_info_list.size()) {
+            return false;
+        }
 
-    // ==================== OCF包设置 ====================
-    std::string MobiBook::getExthRecord(ExthRecordType type)
-    {
-        if (m_exth_records.find(type) != m_exth_records.end())
-        {
-            return m_exth_records[type];
+        // ---- HUFF 记录 ----
+        uint32_t hoff = recordOffset(huff_idx);
+        uint32_t hlen = recordLengthSafe(huff_idx);
+        if (hlen < 24 || readStr(hoff, 4) != "HUFF") return false;
+        uint32_t data1 = readBE32(hoff + 8);
+        uint32_t data2 = readBE32(hoff + 12);
+        if (uint64_t(data1) + 256 * 4 > hlen || uint64_t(data2) + 32 * 8 > hlen) return false;
+
+        for (int i = 0; i < 256; ++i) {
+            m_huffcdic.table1[i] = readBE32(hoff + data1 + i * 4);
+        }
+        m_huffcdic.mincode[0] = 0;
+        m_huffcdic.maxcode[0] = 0xFFFFFFFF;
+        for (int i = 1; i <= 32; ++i) {
+            uint32_t minc = readBE32(hoff + data2 + (i - 1) * 8);
+            uint32_t maxc = readBE32(hoff + data2 + (i - 1) * 8 + 4);
+            m_huffcdic.mincode[i] = minc << (32 - i);
+            m_huffcdic.maxcode[i] = ((maxc + 1) << (32 - i)) - 1;
+        }
+
+        // ---- CDIC 记录 ----
+        uint32_t index_count = 0, code_length = 0;
+        uint32_t index_read = 0;
+        for (uint32_t j = 1; j <= cdic_count; ++j) {
+            uint32_t coff = recordOffset(huff_idx + j);
+            uint32_t clen = recordLengthSafe(huff_idx + j);
+            if (clen < 16 || readStr(coff, 4) != "CDIC") return false;
+            uint32_t ic = readBE32(coff + 8);
+            uint32_t cl = readBE32(coff + 12);
+            if (cl == 0 || cl > HUFF_CODELEN_MAX) return false;
+            if (j == 1) {
+                index_count = ic;
+                code_length = cl;
+                if (index_count == 0 || index_count > (1u << HUFF_CODELEN_MAX) * 64) return false;
+                m_huffcdic.symbol_offsets.reserve(index_count);
+            }
+            else if (ic != index_count || cl != code_length) {
+                return false;
+            }
+
+            uint32_t remaining = index_count - index_read;
+            uint32_t n = std::min<uint32_t>(remaining, 1u << code_length);
+            if (uint64_t(16) + uint64_t(n) * 2 > clen) return false;
+
+            for (uint32_t k = 0; k < n; ++k) {
+                uint32_t sym_off = readBE16(coff + 16 + k * 2);
+                // 校验符号长度字段与数据范围
+                if (uint64_t(16) + sym_off + 2 > clen) return false;
+                uint32_t sym_len = readBE16(coff + 16 + sym_off) & 0x7FFF;
+                if (uint64_t(16) + sym_off + 2 + sym_len > clen) return false;
+                m_huffcdic.symbol_offsets.push_back(sym_off);
+                ++index_read;
+            }
+
+            // 数据区自偏移 16 起（含偏移表本身，符号偏移相对此处）
+            const uint8_t* p = ptrAt(coff + 16);
+            m_huffcdic.symbols.emplace_back(p, p + (clen - 16));
+        }
+        if (index_read != index_count) return false;
+
+        m_huffcdic.code_length = code_length;
+        m_huffcdic.index_count = index_count;
+        m_huffcdic.valid = true;
+        return true;
+    }
+
+    bool MobiBook::decompressHuffCdic(const uint8_t* data, uint32_t length, std::vector<uint8_t>& out, int depth) {
+        if (!m_huffcdic.valid || depth > HUFF_MAX_DEPTH) return false;
+        if (data == nullptr || length == 0) return true;
+
+        // 64 位滑动位缓冲（与 libmobi 一致：每次前移 4 字节，重叠 4 字节）
+        uint32_t byte_pos = 0;
+        auto fill64 = [&]() -> uint64_t {
+            uint64_t v = 0;
+            for (int i = 0; i < 8; ++i) {
+                v <<= 8;
+                if (byte_pos + i < length) v |= data[byte_pos + i];
+            }
+            byte_pos += 4;
+            return v;
+        };
+
+        int bitcount = 32;
+        int bitsleft = static_cast<int>(length) * 8;
+        uint64_t buffer = fill64();
+
+        while (true) {
+            if (bitcount <= 0) {
+                bitcount += 32;
+                buffer = fill64();
+            }
+            uint32_t code = static_cast<uint32_t>((buffer >> bitcount) & 0xFFFFFFFFull);
+            uint32_t t1 = m_huffcdic.table1[code >> 24];
+            uint32_t codelen = t1 & 0x1F;
+            if (codelen == 0 || codelen > 32) return false;
+            uint32_t maxcode = (((t1 >> 8) + 1) << (32 - codelen)) - 1;
+
+            if (!(t1 & 0x80)) {
+                while (code < m_huffcdic.mincode[codelen]) {
+                    if (++codelen >= 33) return false;
+                }
+                maxcode = m_huffcdic.maxcode[codelen];
+            }
+
+            bitcount -= static_cast<int>(codelen);
+            bitsleft -= static_cast<int>(codelen);
+            if (bitsleft < 0) break;
+
+            uint32_t index = (maxcode - code) >> (32 - codelen);
+            if (index >= m_huffcdic.index_count) return false;
+            uint32_t cdic_index = index >> m_huffcdic.code_length;
+            if (cdic_index >= m_huffcdic.symbols.size()) return false;
+
+            const std::vector<uint8_t>& sym = m_huffcdic.symbols[cdic_index];
+            uint32_t offset = m_huffcdic.symbol_offsets[index];
+            if (uint64_t(offset) + 2 > sym.size()) return false;
+            uint32_t sym_len = (uint32_t(sym[offset]) << 8) | sym[offset + 1];
+            bool is_decompressed = (sym_len >> 15) != 0;
+            sym_len &= 0x7FFF;
+            if (uint64_t(offset) + 2 + sym_len > sym.size()) return false;
+
+            if (is_decompressed) {
+                out.insert(out.end(), sym.begin() + offset + 2, sym.begin() + offset + 2 + sym_len);
+                if (out.size() > MAX_RECORD_OUT) return false;
+            }
+            else {
+                if (!decompressHuffCdic(sym.data() + offset + 2, sym_len, out, depth + 1)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool MobiBook::decompressRecord(uint32_t record_index, std::vector<uint8_t>& out) {
+        uint32_t off = recordOffset(record_index);
+        uint32_t len = recordLengthSafe(record_index);
+        if (len == 0) return true;   // 空记录
+
+        const uint8_t* data = ptrAt(off);
+        uint16_t flags = m_has_mobi_header
+            ? static_cast<uint16_t>(m_mobi_header.extra_record_data_flags) : 0;
+
+        bool ok = true;
+        size_t extra = calcExtraSize(data, len, flags, ok);
+        if (!ok) return false;
+        if (extra == len) return true;   // 全为扩展数据
+        uint32_t payload = len - static_cast<uint32_t>(extra);
+
+        switch (m_palm_doc_header.compression) {
+        case COMPRESSION_NONE:
+            out.assign(data, data + payload);
+            return true;
+        case COMPRESSION_PALMDOC:
+            out = decompressPalmDoc(data, payload);
+            return !out.empty() || payload == 0;
+        case COMPRESSION_HUFFCDIC:
+            return decompressHuffCdic(data, payload, out, 0);
+        default:
+            return false;
+        }
+    }
+
+    // ==================== 文本转码与 HTML 处理 ====================
+
+    std::string MobiBook::cp1252ToUtf8(const uint8_t* data, size_t len) {
+        std::string out;
+        out.reserve(len);
+        for (size_t i = 0; i < len; ++i) {
+            uint8_t b = data[i];
+            if (b < 0x80) {
+                out += static_cast<char>(b);
+            }
+            else if (b < 0xA0) {
+                appendUtf8(out, kCp1252High[b - 0x80]);
+            }
+            else {
+                appendUtf8(out, b);   // Latin-1 区段一致
+            }
+        }
+        return out;
+    }
+
+    std::string MobiBook::sanitizeUtf8(const std::string& in) {
+        std::string out;
+        out.reserve(in.size());
+        size_t i = 0, n = in.size();
+        while (i < n) {
+            unsigned char c = static_cast<unsigned char>(in[i]);
+            size_t len;
+            uint32_t cp;
+            if (c < 0x80) { len = 1; cp = c; }
+            else if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+            else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+            else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
+            else { appendUtf8(out, 0xFFFD); ++i; continue; }
+
+            if (i + len > n) { appendUtf8(out, 0xFFFD); break; }
+            bool valid = true;
+            for (size_t k = 1; k < len; ++k) {
+                unsigned char cc = static_cast<unsigned char>(in[i + k]);
+                if ((cc & 0xC0) != 0x80) { valid = false; break; }
+                cp = (cp << 6) | (cc & 0x3F);
+            }
+            if (!valid || (len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) ||
+                (len == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+                (cp >= 0xD800 && cp <= 0xDFFF)) {
+                appendUtf8(out, 0xFFFD);
+                ++i;
+                continue;
+            }
+            out.append(in, i, len);
+            i += len;
+        }
+        return out;
+    }
+
+    std::string MobiBook::decodeText(const uint8_t* data, uint32_t length) {
+        if (data == nullptr || length == 0) return "";
+        uint32_t enc = m_has_mobi_header ? m_mobi_header.text_encoding : 1252;
+        if (enc == 65001) {
+            return sanitizeUtf8(std::string(reinterpret_cast<const char*>(data), length));
+        }
+        // 1252 及绝大多数旧编码按 CP1252 处理（MOBI 实际仅使用 1252/65001）
+        return cp1252ToUtf8(data, length);
+    }
+
+    std::string MobiBook::escapeHtml(const std::string& in) {
+        std::string out;
+        out.reserve(in.size());
+        for (char c : in) {
+            switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            default: out += c;
+            }
+        }
+        return out;
+    }
+
+    std::string MobiBook::wrapHtmlDocument(const std::string& body) {
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>"
+            + body + "</body></html>";
+    }
+
+    // 将 MOBI 专有图像引用（recindex / kindle:embed）改写为标准 img src
+    std::string MobiBook::rewriteHtml(const std::string& html) {
+        if (m_image_hrefs.empty()) return html;
+        std::string out;
+        out.reserve(html.size());
+        size_t i = 0, n = html.size();
+
+        while (i < n) {
+            // 1) recindex="NNNNN" 属性
+            size_t attr = findIcase(html, i, "recindex");
+            // 2) kindle:embed:NNNN 引用
+            size_t embed = findIcase(html, i, "kindle:embed:");
+
+            size_t next = std::min(attr, embed);
+            if (next == std::string::npos) {
+                out.append(html, i, n - i);
+                break;
+            }
+            out.append(html, i, next - i);
+
+            if (next == attr) {
+                // 解析属性值
+                size_t p = next + 8;
+                while (p < n && (html[p] == ' ' || html[p] == '=')) ++p;
+                char quote = (p < n && (html[p] == '"' || html[p] == '\'')) ? html[p] : '\0';
+                if (quote) ++p;
+                size_t vs = p;
+                while (p < n && html[p] != quote && html[p] != '>' &&
+                    !(quote == '\0' && (html[p] == ' ' || html[p] == '\t'))) ++p;
+                std::string numstr = html.substr(vs, p - vs);
+                if (quote && p < n) ++p;
+
+                uint32_t recindex = 0;
+                bool numeric = !numstr.empty();
+                for (char c : numstr) {
+                    if (c < '0' || c > '9') { numeric = false; break; }
+                    recindex = recindex * 10 + static_cast<uint32_t>(c - '0');
+                    if (recindex > 1000000) { numeric = false; break; }
+                }
+                auto it = numeric ? m_image_hrefs.find(recindex) : m_image_hrefs.end();
+                if (it != m_image_hrefs.end() && !it->second.empty()) {
+                    // 若所在标签已有 src，则仅移除 recindex 属性
+                    size_t tag_start = html.rfind('<', next);
+                    size_t tag_end = html.find('>', next);
+                    bool has_src = false;
+                    if (tag_start != std::string::npos && tag_end != std::string::npos) {
+                        std::string tag = html.substr(tag_start, tag_end - tag_start);
+                        has_src = findIcase(tag, 0, "src") != std::string::npos;
+                    }
+                    if (!has_src) out += "src=\"" + it->second + "\"";
+                }
+                i = p;
+            }
+            else {
+                // kindle:embed:NNNN[?mime=...]
+                size_t p = next + 13;
+                size_t vs = p;
+                while (p < n && std::isxdigit(static_cast<unsigned char>(html[p]))) ++p;
+                std::string hexstr = html.substr(vs, p - vs);
+                // 跳过查询参数直到引号/空白/标签结束
+                while (p < n && html[p] != '"' && html[p] != '\'' &&
+                    html[p] != '>' && html[p] != ' ' && html[p] != '\t') ++p;
+
+                uint32_t recindex = 0;
+                bool ok = !hexstr.empty() && hexstr.size() <= 8;
+                for (char c : hexstr) {
+                    if (!ok) break;
+                    recindex <<= 4;
+                    if (c >= '0' && c <= '9') recindex |= static_cast<uint32_t>(c - '0');
+                    else if (c >= 'a' && c <= 'f') recindex |= static_cast<uint32_t>(c - 'a' + 10);
+                    else if (c >= 'A' && c <= 'F') recindex |= static_cast<uint32_t>(c - 'A' + 10);
+                    else ok = false;
+                }
+                auto it = ok ? m_image_hrefs.find(recindex) : m_image_hrefs.end();
+                if (it != m_image_hrefs.end() && !it->second.empty()) {
+                    out += it->second;
+                }
+                else {
+                    out.append(html, next, p - next);
+                }
+                i = p;
+            }
+        }
+        return out;
+    }
+
+    // ==================== 图像提取 ====================
+
+    bool MobiBook::detectImageType(const std::vector<uint8_t>& data, std::string& ext, std::string& mime) {
+        if (data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
+            ext = ".jpg"; mime = "image/jpeg"; return true;
+        }
+        if (data.size() >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E &&
+            data[3] == 0x47 && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A) {
+            ext = ".png"; mime = "image/png"; return true;
+        }
+        if (data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' &&
+            data[3] == '8' && (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
+            ext = ".gif"; mime = "image/gif"; return true;
+        }
+        if (data.size() >= 2 && data[0] == 'B' && data[1] == 'M') {
+            ext = ".bmp"; mime = "image/bmp"; return true;
+        }
+        return false;
+    }
+
+    void MobiBook::extractImages() {
+        image_records_.clear();
+        m_image_names.clear();
+        m_image_hrefs.clear();
+        if (!m_has_mobi_header) return;
+
+        uint32_t first_img = m_mobi_header.first_image_index;
+        uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+        if (first_img == 0 || first_img == 0xFFFFFFFF || first_img >= rec_count) return;
+
+        uint32_t end = rec_count;
+        uint32_t first_non_book = m_mobi_header.first_non_book_index;
+        if (first_non_book > first_img && first_non_book < rec_count) {
+            end = first_non_book;
+        }
+        if (m_kf8_boundary > first_img && m_kf8_boundary < end) {
+            end = m_kf8_boundary;
+        }
+
+        for (uint32_t i = first_img; i < end; ++i) {
+            uint32_t off = recordOffset(i);
+            uint32_t len = recordLengthSafe(i);
+            uint32_t recindex = i - first_img + 1;   // recindex 为 1 基
+            if (len == 0 || len > 64 * 1024 * 1024) {
+                m_image_hrefs[recindex] = "";
+                continue;
+            }
+            std::vector<uint8_t> data(ptrAt(off), ptrAt(off) + len);
+            std::string ext, mime;
+            if (!detectImageType(data, ext, mime)) {
+                m_image_hrefs[recindex] = "";
+                continue;
+            }
+            std::string name = "image_" + std::to_string(image_records_.size()) + ext;
+            m_image_hrefs[recindex] = name;
+            m_image_names.push_back(name);
+            image_records_.push_back(std::move(data));
+        }
+    }
+
+    // ==================== 内容记录解析 ====================
+
+    bool MobiBook::parseContentRecords() {
+        content_records_.clear();
+        m_text_offsets.clear();
+
+        uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+        uint32_t first = 1, last = 0;
+
+        if (m_has_mobi_header &&
+            m_mobi_header.first_content_record > 0 &&
+            m_mobi_header.last_content_record >= m_mobi_header.first_content_record &&
+            m_mobi_header.last_content_record < rec_count) {
+            first = m_mobi_header.first_content_record;
+            last = m_mobi_header.last_content_record;
+        }
+        else {
+            last = std::min<uint32_t>(m_palm_doc_header.record_count, rec_count - 1);
+        }
+        // 以 PalmDOC 文本记录数为准，并避开 KF8 部分
+        last = std::min<uint32_t>(last, first + m_palm_doc_header.record_count - 1);
+        if (m_kf8_boundary > first) {
+            last = std::min<uint32_t>(last, m_kf8_boundary - 1);
+        }
+        if (last < first || last >= rec_count) return false;
+
+        // 先提取图像，供后续 HTML 中的 recindex/kindle:embed 引用改写使用
+        extractImages();
+
+        size_t cumulative = 0;
+        size_t succeeded = 0;
+        for (uint32_t i = first; i <= last; ++i) {
+            m_text_offsets.push_back(cumulative);
+
+            std::vector<uint8_t> raw;
+            if (!decompressRecord(i, raw)) {
+                content_records_.emplace_back();   // 占位，保持章节编号稳定
+                continue;
+            }
+            cumulative += raw.size();
+            if (raw.empty()) {
+                content_records_.emplace_back();
+                continue;
+            }
+
+            std::string text = decodeText(raw.data(), static_cast<uint32_t>(raw.size()));
+            std::string body;
+            if (m_is_plain_text) {
+                body = "<pre>" + escapeHtml(text) + "</pre>";
+            }
+            else {
+                body = rewriteHtml(text);
+            }
+            std::string doc = wrapHtmlDocument(body);
+            content_records_.emplace_back(doc.begin(), doc.end());
+            ++succeeded;
+        }
+        m_text_offsets.push_back(cumulative);
+
+        if (succeeded == 0) return false;
+
+        return true;
+    }
+
+    // ==================== INDX/NCX 目录 ====================
+
+    void MobiBook::buildTocFromIndx() {
+        if (!m_has_mobi_header) return;
+        uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+
+        // ---- 内部结构 ----
+        struct TagxTag { uint8_t tag, values, bitmask, control; };
+        struct IndxMeta {
+            uint32_t header_length = 0, type = 0, idxt_offset = 0;
+            uint32_t entries_count = 0, encoding = 1252, total = 0, cncx_count = 0;
+            uint32_t control_bytes = 0;
+            std::vector<TagxTag> tags;
+            bool is_ncx = false;
+        };
+        struct Entry { uint32_t filepos = 0xFFFFFFFF, cncx = 0xFFFFFFFF, level = 0; };
+
+        auto parseTagx = [&](uint32_t off, uint32_t len, IndxMeta& meta) -> bool {
+            if (len < 12 || readStr(off, 4) != "TAGX") return false;
+            uint32_t tagx_len = readBE32(off + 4);
+            meta.control_bytes = readBE32(off + 8);
+            if (tagx_len < 12 || tagx_len > len || meta.control_bytes > 16) return false;
+            uint32_t count = (tagx_len - 12) / 4;
+            if (count > 256) return false;
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t t = readBE32(off + 12 + i * 4);
+                TagxTag tag{ uint8_t(t >> 24), uint8_t(t >> 16), uint8_t(t >> 8), uint8_t(t) };
+                meta.tags.push_back(tag);
+                if (tag.tag == 4) meta.is_ncx = true;   // 含 level 标签 → NCX 目录
+            }
+            return meta.is_ncx;
+        };
+
+        // 解析单条索引条目，提取 tag1(filepos)/tag3(cncx)/tag4(level)
+        auto parseEntry = [&](uint32_t off, uint32_t len, const IndxMeta& meta, Entry& e) -> bool {
+            if (len < 1) return false;
+            uint32_t label_len = ptrAt(off)[0];
+            if (uint64_t(1) + label_len + meta.control_bytes > len) return false;
+            uint32_t pos = 1 + label_len;
+            const uint8_t* ctrl = ptrAt(off + pos);
+            pos += meta.control_bytes;
+
+            const uint8_t* base = ptrAt(off);
+            uint32_t ctrl_idx = 0;
+            for (const auto& tag : meta.tags) {
+                if (tag.control == 1) { ++ctrl_idx; continue; }
+                if (ctrl_idx >= meta.control_bytes) break;
+                uint32_t value = ctrl[ctrl_idx] & tag.bitmask;
+                if (value == 0) continue;
+
+                uint32_t value_count = 0xFFFFFFFF;
+                uint32_t value_bytes = 0;
+                if (value == tag.bitmask) {
+                    if (popcount32(tag.bitmask) > 1) {
+                        if (!readVarIntFwd(base, len, pos, value_bytes)) return false;
+                    }
+                    else {
+                        value_count = 1;
+                    }
+                }
+                else {
+                    uint8_t mask = tag.bitmask;
+                    while ((mask & 1) == 0) { mask >>= 1; value >>= 1; }
+                    value_count = value;
+                }
+
+                // 读取该标签的值序列
+                std::vector<uint32_t> vals;
+                if (value_count != 0xFFFFFFFF) {
+                    uint32_t n = value_count * tag.values;
+                    if (n > 100) return false;
+                    for (uint32_t k = 0; k < n; ++k) {
+                        uint32_t v = 0;
+                        if (!readVarIntFwd(base, len, pos, v)) return false;
+                        vals.push_back(v);
+                    }
+                }
+                else {
+                    uint32_t consumed = 0;
+                    while (consumed < value_bytes && vals.size() < 100) {
+                        uint32_t v = 0, before = pos;
+                        if (!readVarIntFwd(base, len, pos, v)) return false;
+                        consumed += pos - before;
+                        vals.push_back(v);
+                    }
+                }
+
+                if (tag.tag == 1 && !vals.empty()) e.filepos = vals[0];
+                else if (tag.tag == 3 && !vals.empty()) e.cncx = vals[0];
+                else if (tag.tag == 4 && !vals.empty()) e.level = vals[0];
+            }
+            return true;
+        };
+
+        // filepos → 章节号
+        auto chapterByPos = [&](uint32_t filepos) -> int {
+            if (m_text_offsets.size() < 2) return 0;
+            size_t lo = 0, hi = m_text_offsets.size() - 1;
+            while (lo + 1 < hi) {
+                size_t mid = (lo + hi) / 2;
+                if (m_text_offsets[mid] <= filepos) lo = mid; else hi = mid;
+            }
+            return static_cast<int>(lo);
+        };
+
+        // 候选 INDX 起点：MOBI 头中的各索引指针 + 非文本记录扫描
+        std::vector<uint32_t> candidates;
+        auto addCandidate = [&](uint32_t v) {
+            if (v > 0 && v != 0xFFFFFFFF && v < rec_count) candidates.push_back(v);
+        };
+        addCandidate(m_mobi_header.orthographic_index);
+        addCandidate(m_mobi_header.inflection_index);
+        addCandidate(m_mobi_header.index_names);
+        addCandidate(m_mobi_header.index_keys);
+        addCandidate(m_mobi_header.extra_index0);
+        addCandidate(m_mobi_header.extra_index1);
+        addCandidate(m_mobi_header.extra_index2);
+        addCandidate(m_mobi_header.extra_index3);
+        addCandidate(m_mobi_header.extra_index4);
+        addCandidate(m_mobi_header.extra_index5);
+        uint32_t scan_start = m_mobi_header.first_non_book_index;
+        if (scan_start == 0 || scan_start == 0xFFFFFFFF || scan_start >= rec_count) {
+            scan_start = m_mobi_header.orthographic_index;
+        }
+        if (scan_start > 0 && scan_start < rec_count) {
+            for (uint32_t i = scan_start; i < rec_count; ++i) {
+                if (readStr(recordOffset(i), 4) == "INDX") candidates.push_back(i);
+            }
+        }
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+
+        std::vector<bool> consumed(rec_count, false);
+        std::vector<Entry> entries;
+        std::vector<uint8_t> cncx_data;
+        uint32_t cncx_encoding = 1252;
+        bool found = false;
+
+        for (uint32_t start : candidates) {
+            if (consumed[start]) continue;
+            uint32_t off = recordOffset(start);
+            uint32_t len = recordLengthSafe(start);
+            if (len < 56 || readStr(off, 4) != "INDX") continue;
+
+            IndxMeta meta;
+            meta.header_length = readBE32(off + 4);
+            meta.type = readBE32(off + 12);
+            meta.idxt_offset = readBE32(off + 20);
+            meta.entries_count = readBE32(off + 24);
+            meta.encoding = readBE32(off + 28);
+            meta.total = readBE32(off + 36);
+            meta.cncx_count = readBE32(off + 52);
+            if (meta.header_length < 56 || meta.header_length > len) continue;
+            if (meta.type == 2) {   // 变形索引，跳过
+                consumed[start] = true;
+                continue;
+            }
+            if (meta.entries_count > 1000 || meta.total > MAX_INDX_ENTRIES || meta.cncx_count > 64) continue;
+            if (!parseTagx(off + meta.header_length, len - meta.header_length, meta)) {
+                consumed[start] = true;
+                continue;
+            }
+
+            // 标记整条索引链占用记录
+            consumed[start] = true;
+            uint32_t r = start;
+            for (uint32_t k = 0; k < meta.entries_count && r + 1 < rec_count; ++k) {
+                ++r;
+                consumed[r] = true;
+            }
+
+            // 逐条解析索引记录中的条目
+            bool chain_ok = true;
+            uint32_t cur = start;
+            for (uint32_t k = 0; k < meta.entries_count && chain_ok; ++k) {
+                ++cur;
+                if (cur >= rec_count) { chain_ok = false; break; }
+                uint32_t roff = recordOffset(cur);
+                uint32_t rlen = recordLengthSafe(cur);
+                if (rlen < 8 || readStr(roff, 4) != "INDX") { chain_ok = false; break; }
+                uint32_t n = readBE32(roff + 24);
+                uint32_t idxt = readBE32(roff + 20);
+                if (n == 0 || n > MAX_INDX_ENTRIES || idxt < 4 || uint64_t(idxt) + 4 + uint64_t(n) * 2 > rlen) {
+                    chain_ok = false; break;
+                }
+                if (readStr(roff + idxt, 4) != "IDXT") { chain_ok = false; break; }
+                for (uint32_t e = 0; e < n; ++e) {
+                    uint32_t eoff = readBE16(roff + idxt + 4 + e * 2);
+                    uint32_t eend = (e + 1 < n) ? readBE16(roff + idxt + 4 + (e + 1) * 2) : rlen;
+                    if (eoff >= rlen || eend > rlen || eend <= eoff) continue;
+                    Entry entry;
+                    if (parseEntry(roff + eoff, eend - eoff, meta, entry)) {
+                        entries.push_back(entry);
+                    }
+                    if (entries.size() > MAX_INDX_ENTRIES) { chain_ok = false; break; }
+                }
+            }
+            if (!chain_ok || entries.empty()) continue;
+
+            // CNCX 字符串记录（紧随索引链之后）
+            cncx_data.clear();
+            for (uint32_t c = 0; c < meta.cncx_count && r + 1 < rec_count; ++c) {
+                ++r;
+                consumed[r] = true;
+                uint32_t coff = recordOffset(r);
+                uint32_t clen = recordLengthSafe(r);
+                if (clen >= 4 && readStr(coff, 4) == "CNCX") {
+                    const uint8_t* p = ptrAt(coff);
+                    cncx_data.insert(cncx_data.end(), p, p + clen);
+                }
+            }
+            cncx_encoding = (meta.encoding == 65001) ? 65001 : 1252;
+            found = true;
+            break;   // 找到 NCX 即停止
+        }
+
+        if (!found || entries.empty()) return;
+
+        // 从 CNCX 中取字符串（前向变宽长度 + 内容）
+        auto cncxString = [&](uint32_t offset) -> std::string {
+            if (offset >= cncx_data.size()) return "";
+            uint32_t pos = offset, len = 0;
+            if (!readVarIntFwd(cncx_data.data(), static_cast<uint32_t>(cncx_data.size()), pos, len)) return "";
+            if (len > 4096 || uint64_t(pos) + len > cncx_data.size()) return "";
+            if (cncx_encoding == 65001) {
+                return sanitizeUtf8(std::string(reinterpret_cast<const char*>(cncx_data.data() + pos), len));
+            }
+            return cp1252ToUtf8(cncx_data.data() + pos, len);
+        };
+
+        std::vector<OCFNavPoint> toc;
+        std::vector<bool> labeled(content_records_.size(), false);
+        for (const auto& e : entries) {
+            if (e.filepos == 0xFFFFFFFF || e.cncx == 0xFFFFFFFF) continue;
+            std::string label = cncxString(e.cncx);
+            if (label.empty()) continue;
+            int chap = chapterByPos(e.filepos);
+            if (chap < 0 || chap >= static_cast<int>(content_records_.size())) continue;
+
+            OCFNavPoint nav;
+            nav.label = label;
+            nav.href = "content_" + std::to_string(chap) + ".html";
+            nav.order = static_cast<int>(e.level);
+            toc.push_back(std::move(nav));
+
+            if (!labeled[chap]) {
+                labeled[chap] = true;
+                m_chapter_labels[chap] = label;
+            }
+        }
+        if (!toc.empty()) {
+            m_ocf_package.toc = std::move(toc);
+        }
+    }
+
+    // ==================== OCF 包 ====================
+
+    std::string MobiBook::getExthRecord(ExthRecordType type) {
+        auto it = m_exth_records.find(type);
+        if (it != m_exth_records.end()) {
+            // 去除尾部空字符
+            std::string v = it->second;
+            while (!v.empty() && v.back() == '\0') v.pop_back();
+            return v;
         }
         return "";
-    };
-    void MobiBook::setupOCFPackage()
-    {
+    }
+
+    uint32_t MobiBook::getExthRecordU32(ExthRecordType type) {
+        auto it = m_exth_records.find(type);
+        if (it == m_exth_records.end() || it->second.size() < 4) return 0;
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(it->second.data());
+        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    }
+
+    std::string MobiBook::get_title() {
+        std::string t = getExthRecord(EXTH_UPDATED_TITLE);
+        if (!t.empty()) return t;
+        t = getFullName();
+        if (!t.empty()) return t;
+        // 回退到 PDB 数据库名
+        std::string name(m_pdb_header.name, 32);
+        size_t nul = name.find('\0');
+        if (nul != std::string::npos) name = name.substr(0, nul);
+        return name;
+    }
+
+    void MobiBook::setupOCFPackage() {
+        m_ocf_package = OCFPackage();
         m_ocf_package.rootfile = book_path_;
         m_ocf_package.opf_dir = current_dir_;
-        m_ocf_package.version = m_mobi_header.file_version;
+        m_ocf_package.version = m_has_mobi_header
+            ? std::to_string(m_mobi_header.file_version) : "PalmDOC";
 
-        // 清空现有数据
-        m_ocf_package.spine.clear();
-        m_ocf_package.manifest.clear();
-        m_ocf_package.toc.clear();
-        m_ocf_package.meta.clear();
-
-        // 添加元数据
-        m_ocf_package.meta["title"] = getFullName();
+        m_ocf_package.meta["title"] = get_title();
         m_ocf_package.meta["author"] = getExthRecord(EXTH_AUTHOR);
         m_ocf_package.meta["publisher"] = getExthRecord(EXTH_PUBLISHER);
         m_ocf_package.meta["isbn"] = getExthRecord(EXTH_ISBN);
-        m_ocf_package.meta["version"] = m_mobi_header.file_version;
-        m_ocf_package.meta["encoding"] = getEncodingName(m_mobi_header.text_encoding);
+        m_ocf_package.meta["version"] = m_ocf_package.version;
+        m_ocf_package.meta["encoding"] = m_has_mobi_header
+            ? getEncodingName(m_mobi_header.text_encoding) : "CP1252";
+        m_ocf_package.meta["description"] = getExthRecord(EXTH_DESCRIPTION);
+        m_ocf_package.meta["language"] = getExthRecord(EXTH_LANGUAGE);
 
-        // 添加内容文件到manifest和spine
-        for (size_t i = 0; i < content_records_.size(); i++) {
+        m_chapter_labels.assign(content_records_.size(), "");
+
+        for (size_t i = 0; i < content_records_.size(); ++i) {
             std::string id = "content_" + std::to_string(i);
-            std::string href = "content_" + std::to_string(i) + ".html";
+            std::string href = id + ".html";
 
-            // 添加到manifest
             OCFItem item;
             item.id = id;
             item.href = href;
             item.media_type = "application/xhtml+xml";
             m_ocf_package.manifest.push_back(item);
 
-            // 添加到spine
             OCFRef ref;
             ref.idref = id;
             ref.href = href;
             ref.linear = "yes";
             m_ocf_package.spine.push_back(ref);
 
-            // 添加到目录
+            std::string label = "Chapter " + std::to_string(i + 1);
+            m_chapter_labels[i] = label;
+
             OCFNavPoint nav;
-            nav.label = "Chapter " + std::to_string(i + 1);
+            nav.label = label;
             nav.href = href;
             nav.order = 0;
             m_ocf_package.toc.push_back(nav);
         }
 
-        // 添加图像文件到manifest
-        for (size_t i = 0; i < image_records_.size(); i++) {
-            std::string id = "image_" + std::to_string(i);
-            std::string href = "image_" + std::to_string(i);
-
-            // 确定图像类型
-            std::string media_type = "image/jpeg";  // 默认JPEG
-            const auto& img_data = image_records_[i];
-            if (img_data.size() > 4) {
-                if (img_data[0] == 0x89 && img_data[1] == 0x50 &&
-                    img_data[2] == 0x4E && img_data[3] == 0x47) {
-                    media_type = "image/png";
-                    href += ".png";
-                }
-                else if (img_data[0] == 0x47 && img_data[1] == 0x49 &&
-                    img_data[2] == 0x46) {
-                    media_type = "image/gif";
-                    href += ".gif";
-                }
-                else {
-                    href += ".jpg";
-                }
-            }
-
+        for (size_t i = 0; i < image_records_.size(); ++i) {
             OCFItem item;
-            item.id = id;
-            item.href = href;
-            item.media_type = media_type;
+            item.id = "image_" + std::to_string(i);
+            item.href = m_image_names[i];
+            std::string ext, mime;
+            detectImageType(image_records_[i], ext, mime);
+            item.media_type = mime.empty() ? "image/jpeg" : mime;
             m_ocf_package.manifest.push_back(item);
         }
 
-        // 设置TOC路径
         m_ocf_package.toc_path = "toc.ncx";
     }
 
+    // ==================== Book 接口 ====================
 
+    std::vector<uint8_t> MobiBook::get_binary(std::string base_url, std::string url) {
+        (void)base_url;
+        // 去除查询参数与片段
+        size_t q = url.find('?');
+        if (q != std::string::npos) url = url.substr(0, q);
+        size_t f = url.find('#');
+        if (f != std::string::npos) url = url.substr(0, f);
 
-    bool MobiBook::parseExthRecords(uint32_t start_offset, uint32_t data_length, uint32_t record_count) {
-        if (start_offset + data_length > m_file_data.size()) {
-            std::cerr << "EXTH data out of range" << std::endl;
-            return false;
-        }
-
-        uint32_t current_offset = start_offset;
-        uint32_t records_parsed = 0;
-
-        while (records_parsed < record_count && current_offset + 8 <= start_offset + data_length) {
-            const ExthRecord* raw_record = reinterpret_cast<const ExthRecord*>(
-                m_file_data.data() + current_offset);
-
-            auto record = swapExthRecord(*raw_record);
-
-
-            if (record.length < 8) {
-                break;
+        auto parseIndex = [](const std::string& s, size_t prefix_len) -> long long {
+            std::string num = s.substr(prefix_len);
+            size_t dot = num.find('.');
+            if (dot != std::string::npos) num = num.substr(0, dot);
+            if (num.empty() || num.size() > 9) return -1;
+            long long v = 0;
+            for (char c : num) {
+                if (c < '0' || c > '9') return -1;
+                v = v * 10 + (c - '0');
             }
+            return v;
+        };
 
-            // 解析记录数据
-            uint32_t length = record.length - 8;
-            if (current_offset + record.length <= start_offset + data_length)
-            {
-                std::string record_data(reinterpret_cast<const char*>(
-                    m_file_data.data() + current_offset + 8), length);
-                m_exth_records[record.type] = record_data;
+        if (url.compare(0, 8, "content_") == 0) {
+            long long idx = parseIndex(url, 8);
+            if (idx >= 0 && idx < static_cast<long long>(content_records_.size())) {
+                return content_records_[static_cast<size_t>(idx)];
             }
-
-            std::cout << std::endl;
-
-            current_offset += record.length;
-            records_parsed++;
         }
-
-        return records_parsed == record_count;
+        else if (url.compare(0, 6, "image_") == 0) {
+            long long idx = parseIndex(url, 6);
+            if (idx >= 0 && idx < static_cast<long long>(image_records_.size())) {
+                return image_records_[static_cast<size_t>(idx)];
+            }
+        }
+        return {};
     }
-
-    // 解析函数（只解析，不打印）
-    bool MobiBook::parseRecord0() {
-        if (m_record_info_list.empty()) {
-            std::cerr << "record info list is empty" << std::endl;
-            return false;
-        }
-
-        const RecordInfo& record0 = m_record_info_list[0];
-
-        if (record0.data_offset + sizeof(PalmDocHeader) > m_file_data.size()) {
-            std::cerr << "Record 0 data size is not enough" << std::endl;
-            return false;
-        }
-
-        // 解析 PalmDOC 头
-        m_palm_doc_header_offset = record0.data_offset;
-        const PalmDocHeader* raw_palm_doc_header = reinterpret_cast<const PalmDocHeader*>(
-            m_file_data.data() + m_palm_doc_header_offset);
-        m_palm_doc_header = swapPalmDocHeader(*raw_palm_doc_header);
-
-        // 检查是否有 MOBI 头
-        m_mobi_header_offset = m_palm_doc_header_offset + sizeof(PalmDocHeader);
-
-        if (m_mobi_header_offset + 4 > m_file_data.size()) {
-            return true;  // 可能是一个简单的PalmDOC文件
-        }
-
-        const char* mobi_identifier = reinterpret_cast<const char*>(
-            m_file_data.data() + m_mobi_header_offset);
-
-        if (std::memcmp(mobi_identifier, "MOBI", 4) != 0) {
-            return true;  // 可能没有MOBI头
-        }
-
-        // 解析 MOBI 头
-        const MobiHeader* raw_mobi_header = reinterpret_cast<const MobiHeader*>(
-            m_file_data.data() + m_mobi_header_offset);
-        m_mobi_header = swapMobiHeader(*raw_mobi_header);
-
-
-
-        // 检查是否有EXTH头
-        if (m_mobi_header.exth_flags & 0x40) {
-            m_exth_header_offset = m_mobi_header_offset + m_mobi_header.header_length;
-
-            if (m_exth_header_offset + sizeof(ExthHeader) <= m_file_data.size()) {
-                const ExthHeader* raw_exth_header = reinterpret_cast<const ExthHeader*>(
-                    m_file_data.data() + m_exth_header_offset);
-
-                auto exth_header = swapExthHeader(*raw_exth_header);
-
-                if (std::memcmp(exth_header.identifier, "EXTH", 4) == 0) {
-                    m_exth_header = exth_header;
-
-                    // 解析EXTH记录
-                    parseExthRecords(m_exth_header_offset + sizeof(ExthHeader),
-                        exth_header.header_length - sizeof(ExthHeader),
-                        exth_header.record_count);
-                }
-            }
-        }
-
-        return true;
-    }
-
-
-    bool MobiBook::parseSpecialRecords() {
-        if (m_record_info_list.size() < 3) {
-            std::cout << "记录数量不足以包含特殊记录" << std::endl;
-            return false;
-        }
-
-        std::cout << "\n=== Special Records ===" << std::endl;
-
-        // 检查最后几个记录是否为FLIS/FCIS/EOF
-        size_t last_index = m_record_info_list.size() - 1;
-
-        // 检查EOF记录
-        const RecordInfo& eof_record = m_record_info_list[last_index];
-        if (eof_record.data_offset + 4 <= m_file_data.size()) {
-            const EofRecord* eof = reinterpret_cast<const EofRecord*>(
-                m_file_data.data() + eof_record.data_offset);
-
-            if (eof->byte0 == 0xE9 && eof->byte1 == 0x8E &&
-                eof->byte2 == 0x0D && eof->byte3 == 0x0A) {
-                std::cout << "Found EOF record (record " << last_index << ")" << std::endl;
-            }
-        }
-
-        // 检查FCIS记录
-        if (last_index >= 2) {
-            const RecordInfo& fcis_record = m_record_info_list[last_index - 1];
-            if (fcis_record.data_offset + 4 <= m_file_data.size()) {
-                const char* identifier = reinterpret_cast<const char*>(
-                    m_file_data.data() + fcis_record.data_offset);
-
-                if (std::memcmp(identifier, "FCIS", 4) == 0) {
-                    std::cout << "Found FCIS record (record " << last_index - 1 << ")" << std::endl;
-
-                    const FcisRecord* fcis = reinterpret_cast<const FcisRecord*>(
-                        m_file_data.data() + fcis_record.data_offset);
-                    std::cout << "  FCIS Text Length: " << fcis->text_length << " Bytes" << std::endl;
-                }
-            }
-        }
-
-        // 检查FLIS记录
-        if (last_index >= 3) {
-            const RecordInfo& flis_record = m_record_info_list[last_index - 2];
-            if (flis_record.data_offset + 4 <= m_file_data.size()) {
-                const char* identifier = reinterpret_cast<const char*>(
-                    m_file_data.data() + flis_record.data_offset);
-
-                if (std::memcmp(identifier, "FLIS", 4) == 0) {
-                    std::cout << "Found FLIS record (record " << last_index - 2 << ")" << std::endl;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    // 字节序转换函数实现
-    IndxHeader MobiBook::swapIndxHeader(const IndxHeader& header) {
-        IndxHeader swapped = header;
-        swapped.header_length = swapUint32(header.header_length);
-        swapped.index_type = swapUint32(header.index_type);
-        swapped.unknown_c = swapUint32(header.unknown_c);
-        swapped.unknown_10 = swapUint32(header.unknown_10);
-        swapped.idxt_offset = swapUint32(header.idxt_offset);
-        swapped.index_record_count = swapUint32(header.index_record_count);
-        swapped.index_encoding = swapUint32(header.index_encoding);
-        swapped.index_language = swapUint32(header.index_language);
-        swapped.total_index_count = swapUint32(header.total_index_count);
-        swapped.ordt_offset = swapUint32(header.ordt_offset);
-        swapped.ligt_offset = swapUint32(header.ligt_offset);
-        swapped.unknown_30 = swapUint32(header.unknown_30);
-        swapped.unknown_34 = swapUint32(header.unknown_34);
-        return swapped;
-    }
-
-    TagxHeader MobiBook::swapTagxHeader(const TagxHeader& header) {
-        TagxHeader swapped = header;
-        swapped.header_length = swapUint32(header.header_length);
-        swapped.control_byte_count = swapUint32(header.control_byte_count);
-        return swapped;
-    }
-
-
-
-
-
-    // 辅助函数：获取索引类型名称
-    std::string MobiBook::getIndexTypeName(uint32_t type) const {
-        switch (type) {
-        case 0: return "Normal Index";
-        case 2: return "Inflections Index";
-        default: return "Unknown";
-        }
-    }
-
-    // 辅助函数：根据编码代码获取编码名称
-    std::string MobiBook::getEncodingNameFromCode(uint32_t encoding) const {
-        switch (encoding) {
-        case 1252: return "CP1252 (WinLatin1)";
-        case 65001: return "UTF-8";
-        default: return "Unknown";
-        }
-    }
-
-
-
-    // 读取可变宽度整数
-    std::vector<uint8_t> MobiBook::readVariableWidthInteger(const uint8_t* data, uint32_t& offset, bool forward_encoded) const {
-        std::vector<uint8_t> bytes;
-
-        if (forward_encoded) {
-            // 前向编码：只有LSB有bit 8设置
-            while (true) {
-                if (offset >= m_file_data.size()) break;
-                uint8_t byte = data[offset++];
-                bytes.push_back(byte);
-                if (!(byte & VAR_INT_CONTINUE_MASK_FORWARD)) {
-                    break;
-                }
-            }
-        }
-        else {
-            // 后向编码：只有MSB有bit 8设置
-            // 需要先读取所有字节，然后反转
-            while (true) {
-                if (offset >= m_file_data.size()) break;
-                uint8_t byte = data[offset++];
-                bytes.push_back(byte);
-                if (!(byte & VAR_INT_CONTINUE_MASK_BACKWARD)) {
-                    break;
-                }
-            }
-            // 反转字节顺序用于解码
-            std::reverse(bytes.begin(), bytes.end());
-        }
-
-        return bytes;
-    }
-
-    // 解码可变宽度整数
-    uint32_t MobiBook::decodeVariableWidthInteger(const std::vector<uint8_t>& bytes) const {
-        uint32_t result = 0;
-
-        for (uint8_t byte : bytes) {
-            result = (result << 7) | (byte & 0x7F);
-        }
-
-        return result;
-    }
-
-
-
-
-    // ==================== Book接口实现 ====================
-
-    std::vector<uint8_t> MobiBook::get_binary(std::string base_url, std::string url)
-    {
-        std::vector<uint8_t> result;
-        // 移除可能的查询参数和片段标识符
-        size_t query_pos = url.find('?');
-        if (query_pos != std::string::npos) {
-            url = url.substr(0, query_pos);
-        }
-
-        size_t fragment_pos = url.find('#');
-        if (fragment_pos != std::string::npos) {
-            url = url.substr(0, fragment_pos);
-        }
-
-        // 1. 处理内容文件（HTML/XHTML章节）
-        if (url.find("content_") == 0 && url.find(".html") != std::string::npos) {
-            // 提取索引号，如 content_0.html -> 0
-            std::string index_str = url.substr(8); // "content_"
-            index_str = index_str.substr(0, index_str.find('.'));
-
-            try {
-                size_t index = std::stoul(index_str);
-
-                if (index < content_records_.size()) {
-                    // 获取对应的HTML内容
-                    return content_records_[index];
-                }
-
-            }
-            catch (const std::exception& e) {
-                // 解析失败，返回错误页面
-                std::cerr << "Error parsing content index: " << e.what() << std::endl;
-                return {};
-            }
-        }
-        // 2. 处理图像文件
-        else if (url.find("image_") == 0) {
-            // 提取索引号，如 image_0.jpg -> 0
-            std::string index_str = url.substr(6); // "image_"
-
-            // 移除扩展名
-            size_t dot_pos = index_str.find('.');
-            if (dot_pos != std::string::npos) {
-                index_str = index_str.substr(0, dot_pos);
-            }
-
-            try {
-                size_t index = std::stoul(index_str);
-
-                if (index < image_records_.size()) {
-                    return image_records_[index];
-                }
-
-            }
-            catch (const std::exception& e) {
-                std::cerr << "Error parsing image index: " << e.what() << std::endl;
-                return {};
-            }
-        }
-
-        return result;
-    }
-
 
     std::string MobiBook::get_string(const std::string& path) {
         auto binary = get_binary("", path);
@@ -788,8 +1382,9 @@ namespace mobi {
     }
 
     std::string MobiBook::get_chapter_name_by_id(int spine_id) {
-        if (spine_id >= 0 && spine_id < static_cast<int>(m_ocf_package.toc.size())) {
-            return m_ocf_package.toc[spine_id].label;
+        if (spine_id >= 0 && spine_id < static_cast<int>(m_chapter_labels.size()) &&
+            !m_chapter_labels[spine_id].empty()) {
+            return m_chapter_labels[spine_id];
         }
         return "Chapter " + std::to_string(spine_id + 1);
     }
@@ -803,27 +1398,43 @@ namespace mobi {
         m_exth_records.clear();
         content_records_.clear();
         image_records_.clear();
+        m_text_offsets.clear();
+        m_image_names.clear();
+        m_image_hrefs.clear();
+        m_chapter_labels.clear();
+        m_huffcdic = HuffCdic();
 
         m_ocf_package = OCFPackage();
-
+        m_pdb_header = PDBHeader{};
+        m_mobi_header = MobiHeader{};
+        m_palm_doc_header = PalmDocHeader{};
+        m_exth_header = ExthHeader{};
+        m_full_name.clear();
+        m_indx_list.clear();
+        m_tagx_list.clear();
+        m_flis_record = FlisRecord{};
+        m_fcis_record = FcisRecord{};
+        m_eof_record = EofRecord{};
+        m_srcs_record = SrcsRecord{};
 
         m_palm_doc_header_offset = 0;
         m_mobi_header_offset = 0;
         m_exth_header_offset = 0;
+        m_kf8_boundary = 0;
+        m_has_mobi_header = false;
+        m_is_plain_text = false;
         is_loaded_ = false;
     }
 
     std::string MobiBook::resolve_path(std::string base_url, std::string href) {
         if (href.empty()) return "";
 
-        // 绝对路径
         if (href[0] == '/' ||
             href.find("://") != std::string::npos ||
             (href.length() > 1 && href[1] == ':')) {
             return normalizePath(href);
         }
 
-        // 处理base_url
         std::string base_dir = current_dir_;
         if (!base_url.empty()) {
             size_t pos = base_url.find_last_of('/');
@@ -832,39 +1443,35 @@ namespace mobi {
             }
         }
 
-        // 构建完整路径
-        std::string result = base_dir + href;
-        result = normalizePath(result);
+        std::string result = normalizePath(base_dir + href);
 
-        // 处理相对路径
         std::vector<std::string> parts;
         std::stringstream ss(result);
         std::string part;
-
         while (std::getline(ss, part, '/')) {
             if (part == "..") {
-                if (!parts.empty()) {
-                    parts.pop_back();
-                }
+                if (!parts.empty()) parts.pop_back();
             }
             else if (part != "." && !part.empty()) {
                 parts.push_back(part);
             }
         }
-
-        // 重新组合
         result.clear();
-        for (size_t i = 0; i < parts.size(); i++) {
+        for (size_t i = 0; i < parts.size(); ++i) {
             if (i > 0) result += "/";
             result += parts[i];
         }
-
         return result;
     }
 
-    // 在实现文件中
+    uint32_t MobiBook::getRecordLength(uint32_t record_index) const {
+        return recordLengthSafe(record_index);
+    }
+
+    // ==================== 字节序转换 ====================
+
     uint16_t MobiBook::swapUint16(uint16_t value) {
-        return ((value & 0xFF00) >> 8) | ((value & 0x00FF) << 8);
+        return static_cast<uint16_t>(((value & 0xFF00) >> 8) | ((value & 0x00FF) << 8));
     }
 
     uint32_t MobiBook::swapUint32(uint32_t value) {
@@ -875,12 +1482,9 @@ namespace mobi {
     }
 
     int32_t MobiBook::swapInt32(int32_t value) {
-        uint32_t uval = static_cast<uint32_t>(value);
-        uint32_t swapped = swapUint32(uval);
-        return static_cast<int32_t>(swapped);
+        return static_cast<int32_t>(swapUint32(static_cast<uint32_t>(value)));
     }
 
-    // 交换64位整数的字节序
     uint64_t MobiBook::swapUint64(uint64_t value) {
         return ((value & 0x00000000000000FFULL) << 56) |
             ((value & 0x000000000000FF00ULL) << 40) |
@@ -906,10 +1510,10 @@ namespace mobi {
 
     MobiHeader MobiBook::swapMobiHeader(const MobiHeader& header) {
         MobiHeader swapped = header;
+        // 先取得主机序头部长度，再按实际长度转换条件字段（修复原实现按原始大端值判断的问题）
+        const uint32_t len = swapUint32(header.header_length);
 
-        // 注意：identifier[4] 是字符，不需要交换
-
-        swapped.header_length = swapUint32(header.header_length);
+        swapped.header_length = len;
         swapped.mobi_type = swapUint32(header.mobi_type);
         swapped.text_encoding = swapUint32(header.text_encoding);
         swapped.unique_id = swapUint32(header.unique_id);
@@ -937,19 +1541,16 @@ namespace mobi {
         swapped.huffman_table_offset = swapUint32(header.huffman_table_offset);
         swapped.huffman_table_length = swapUint32(header.huffman_table_length);
         swapped.exth_flags = swapUint32(header.exth_flags);
-        // unknown32[32] 是字节数组，不需要交换
         swapped.unknown_a4 = swapUint32(header.unknown_a4);
         swapped.drm_offset = swapUint32(header.drm_offset);
         swapped.drm_count = swapUint32(header.drm_count);
         swapped.drm_size = swapUint32(header.drm_size);
         swapped.drm_flags = swapUint32(header.drm_flags);
 
-        // 条件字段
-        if (header.header_length >= 228) {
+        if (len >= 228) {
             swapped.unknown_b8 = swapUint64(header.unknown_b8);
         }
-
-        if (header.header_length >= 244) {
+        if (len >= 244) {
             swapped.first_content_record = swapUint16(header.first_content_record);
             swapped.last_content_record = swapUint16(header.last_content_record);
             swapped.unknown_c4 = swapUint32(header.unknown_c4);
@@ -964,27 +1565,22 @@ namespace mobi {
             swapped.unknown_ec = swapUint32(header.unknown_ec);
             swapped.extra_record_data_flags = swapUint32(header.extra_record_data_flags);
         }
-
-        if (header.header_length >= 248) {
+        if (len >= 248) {
             swapped.indx_record_offset = swapUint32(header.indx_record_offset);
             swapped.unknown_f8 = swapUint32(header.unknown_f8);
             swapped.unknown_fc = swapUint32(header.unknown_fc);
         }
-
-        if (header.header_length >= 256) {
+        if (len >= 256) {
             swapped.unknown_100 = swapUint32(header.unknown_100);
             swapped.unknown_104 = swapUint32(header.unknown_104);
             swapped.unknown_108 = swapUint32(header.unknown_108);
             swapped.unknown_10b = swapUint32(header.unknown_10b);
         }
-
         return swapped;
     }
 
     PDBHeader MobiBook::swapPDBHeader(const PDBHeader& header) {
         PDBHeader swapped = header;
-        // name[32] 是字符数组，不需要交换
-
         swapped.attributes = swapUint16(header.attributes);
         swapped.version = swapUint16(header.version);
         swapped.creation_time = swapUint32(header.creation_time);
@@ -993,27 +1589,20 @@ namespace mobi {
         swapped.modification_number = swapUint32(header.modification_number);
         swapped.app_info_offset = swapUint32(header.app_info_offset);
         swapped.sort_info_offset = swapUint32(header.sort_info_offset);
-        // type[4] 和 creator[4] 是字符数组，不需要交换
         swapped.unique_id_seed = swapUint32(header.unique_id_seed);
         swapped.next_record_list_id = swapUint32(header.next_record_list_id);
         swapped.num_records = swapUint16(header.num_records);
-
         return swapped;
     }
-
-
 
     RecordInfo MobiBook::swapRecordInfo(const RecordInfo& index) {
         RecordInfo swapped = index;
         swapped.data_offset = swapUint32(index.data_offset);
-        // attributes 是单字节，不需要交换
-        // unique_id[3] 是字节数组，不需要交换
         return swapped;
     }
 
     ExthHeader MobiBook::swapExthHeader(const ExthHeader& header) {
         ExthHeader swapped = header;
-        // identifier[4] 是字符数组，不需要交换
         swapped.header_length = swapUint32(header.header_length);
         swapped.record_count = swapUint32(header.record_count);
         return swapped;
@@ -1023,13 +1612,11 @@ namespace mobi {
         ExthRecord swapped = record;
         swapped.type = swapUint32(record.type);
         swapped.length = swapUint32(record.length);
-        // 注意：数据部分不会在这里交换，需要在读取时单独处理
         return swapped;
     }
 
     FlisRecord MobiBook::swapFlisRecord(const FlisRecord& record) {
         FlisRecord swapped = record;
-        // identifier[4] 是字符数组，不需要交换
         swapped.unknown_4 = swapUint32(record.unknown_4);
         swapped.unknown_8 = swapUint16(record.unknown_8);
         swapped.unknown_a = swapUint16(record.unknown_a);
@@ -1045,7 +1632,6 @@ namespace mobi {
 
     FcisRecord MobiBook::swapFcisRecord(const FcisRecord& record) {
         FcisRecord swapped = record;
-        // identifier[4] 是字符数组，不需要交换
         swapped.unknown_4 = swapUint32(record.unknown_4);
         swapped.unknown_8 = swapUint32(record.unknown_8);
         swapped.unknown_c = swapUint32(record.unknown_c);
@@ -1066,9 +1652,37 @@ namespace mobi {
         swapped.length = swapUint32(index.length);
         swapped.width = swapUint16(index.width);
         swapped.height = swapUint16(index.height);
-        // type 是单字节，不需要交换
         return swapped;
     }
+
+    IndxHeader MobiBook::swapIndxHeader(const IndxHeader& header) {
+        IndxHeader swapped = header;
+        swapped.header_length = swapUint32(header.header_length);
+        swapped.index_type = swapUint32(header.index_type);
+        swapped.unknown_c = swapUint32(header.unknown_c);
+        swapped.unknown_10 = swapUint32(header.unknown_10);
+        swapped.idxt_offset = swapUint32(header.idxt_offset);
+        swapped.index_record_count = swapUint32(header.index_record_count);
+        swapped.index_encoding = swapUint32(header.index_encoding);
+        swapped.index_language = swapUint32(header.index_language);
+        swapped.total_index_count = swapUint32(header.total_index_count);
+        swapped.ordt_offset = swapUint32(header.ordt_offset);
+        swapped.ligt_offset = swapUint32(header.ligt_offset);
+        swapped.unknown_30 = swapUint32(header.unknown_30);
+        swapped.unknown_34 = swapUint32(header.unknown_34);
+        return swapped;
+    }
+
+    TagxHeader MobiBook::swapTagxHeader(const TagxHeader& header) {
+        TagxHeader swapped = header;
+        swapped.header_length = swapUint32(header.header_length);
+        swapped.control_byte_count = swapUint32(header.control_byte_count);
+        return swapped;
+    }
+
+
+    // ==================== 调试输出与名称辅助（保留自原实现） ====================
+
     std::string MobiBook::convertPalmTime(uint32_t palm_time) const {
         if (palm_time == 0) return "Not set";
 
@@ -1077,18 +1691,24 @@ namespace mobi {
 
         if (unix_time < 0) return "Invalid time";
 
-        // 使用安全的 localtime_s 替代 localtime
+        // 使用线程安全的本地时间转换（Windows: localtime_s / 其他: localtime_r）
         struct tm timeinfo;
+#ifdef _WIN32
         errno_t err = localtime_s(&timeinfo, &unix_time);
-
         if (err != 0) {
             return "Time conversion error";
         }
+#else
+        if (localtime_r(&unix_time, &timeinfo) == nullptr) {
+            return "Time conversion error";
+        }
+#endif
 
         char buffer[80];
         strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &timeinfo);
         return std::string(buffer);
     }
+
     void MobiBook::printPDBHeader() const {
         if (!m_file_data.size()) {
             std::cout << "No PDB data loaded." << std::endl;
@@ -1096,7 +1716,6 @@ namespace mobi {
         }
 
         constexpr int label_width = 25;
-        constexpr int value_width = 30;
 
         std::cout << "\n" << std::string(60, '=') << std::endl;
         std::cout << "PDB HEADER INFORMATION" << std::endl;
@@ -1281,6 +1900,7 @@ namespace mobi {
 
         std::cout << std::endl << std::string(60, '=') << std::endl << std::endl;
     }
+
     void MobiBook::printRecordInfoStat() const
     {
         if (m_record_info_list.empty()) {
@@ -1330,6 +1950,7 @@ namespace mobi {
             << (m_record_info_list.size() > 0 ? total_data_size / m_record_info_list.size() : 0)
             << " bytes" << std::endl;
     }
+
     void MobiBook::printRecordInfoList() const {
         if (m_record_info_list.empty()) {
             std::cout << "No record information parsed. Call parseRecordIndices() first." << std::endl;
@@ -1451,10 +2072,8 @@ namespace mobi {
             << " bytes" << std::endl;
     }
 
-    // 打印PalmDOC头信息
     void MobiBook::printPalmDocHeader() const {
         constexpr int label_width = 25;
-        constexpr int value_width = 30;
 
         std::cout << "\n" << std::string(60, '=') << std::endl;
         std::cout << "PALMDOC HEADER INFORMATION" << std::endl;
@@ -1569,7 +2188,6 @@ namespace mobi {
 
     void MobiBook::printMobiHeader() const {
         constexpr int label_width = 25;
-        constexpr int value_width = 40;
 
         std::cout << "\n" << std::string(60, '=') << std::endl;
         std::cout << "MOBI HEADER INFORMATION" << std::endl;
@@ -1752,9 +2370,6 @@ namespace mobi {
         }
     }
 
-
-
-    // 统一的打印函数，可以调用所有打印函数
     void MobiBook::printRecord0() const {
         // 先检查是否有数据
         if (m_record_info_list.empty()) {
@@ -1845,7 +2460,6 @@ namespace mobi {
         return oss.str();
     }
 
-    // 辅助函数实现
     std::string MobiBook::getCompressionName(uint16_t compression) const {
         switch (compression) {
         case COMPRESSION_NONE: return "No Compression";
@@ -1970,7 +2584,6 @@ namespace mobi {
         }
     }
 
-    // ==================== getLocaleName 函数 ====================
     std::string MobiBook::getLocaleName(uint32_t  locale) const {
         switch (locale) {
             // 英语
@@ -2080,7 +2693,6 @@ namespace mobi {
         }
     }
 
-    // ==================== getExthTypeName 函数 ====================
     std::string MobiBook::getExthTypeName(uint32_t  type) const {
         switch (type) {
             // 0-99: 基础信息
@@ -2176,24 +2788,12 @@ namespace mobi {
         }
     }
 
-    // 验证函数
-    bool MobiBook::validatePalmDocHeader() const {
-        return m_palm_doc_header.compression <= 2 &&
-            m_palm_doc_header.encryption_type <= 2 &&
-            m_palm_doc_header.record_size > 0;
-    }
-
-    bool MobiBook::validateMobiHeader() const {
-        return m_mobi_header.header_length >= 228 &&  // MOBI头部最小长度
-            m_mobi_header.first_content_record < m_record_info_list.size();
-    }
     std::string MobiBook::toHexString(uint32_t value) const {
         std::ostringstream oss;
         oss << std::hex << std::setw(8) << std::setfill('0') << value;
         return oss.str();
     }
 
-    // ==================== formatExthValue 函数 ====================
     std::string MobiBook::formatExthValue(uint32_t type, const std::string& data) const
     {
         // 特殊处理某些类型的值
@@ -2275,70 +2875,33 @@ namespace mobi {
         return result.empty() ? "(empty)" : result;
     }
 
-    uint32_t MobiBook::getRecordLength(uint32_t record_index) const {
-        if (record_index >= m_record_info_list.size()) {
-            return 0;
+    std::string MobiBook::getIndexTypeName(uint32_t type) const {
+        switch (type) {
+        case 0: return "Normal Index";
+        case 2: return "Inflections Index";
+        default: return "Unknown";
         }
-
-        uint32_t next_offset = 0;
-        if (record_index + 1 < m_record_info_list.size()) {
-            // 使用下一个记录的偏移量计算当前记录长度
-            next_offset = m_record_info_list[record_index + 1].data_offset;
-        }
-        else {
-            // 如果是最后一个记录，使用文件结束位置
-            next_offset = static_cast<uint32_t>(m_file_data.size());
-        }
-
-        uint32_t current_offset = m_record_info_list[record_index].data_offset;
-        return next_offset - current_offset;
     }
 
-    // 读取后向编码的可变宽度整数（用于尾部条目）
-    uint32_t MobiBook::readBackwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset) {
-        std::vector<uint8_t> bytes;
-        uint32_t start_offset = offset;
-
-        // 向后读取直到遇到结束标记
-        while (offset < data_size) {
-            uint8_t byte = data[offset++];
-            bytes.push_back(byte);
-
-            // 后向编码：只有MSB的bit 8（即LSB）为1表示继续
-            // 实际上应该是检查bit 0 (LSB)
-            if (!(byte & 0x01)) {
-                break;
-            }
+    std::string MobiBook::getEncodingNameFromCode(uint32_t encoding) const {
+        switch (encoding) {
+        case 1252: return "CP1252 (WinLatin1)";
+        case 65001: return "UTF-8";
+        default: return "Unknown";
         }
-
-        // 需要反转字节数组
-        std::reverse(bytes.begin(), bytes.end());
-
-        // 解码可变宽度整数（每字节7位）
-        uint32_t result = 0;
-        for (uint8_t byte : bytes) {
-            result = (result << 7) | ((byte >> 1) & 0x7F);  // 注意：这里需要移位，因为bit 0是继续标记
-        }
-
-        return result;
     }
 
-    // 读取前向编码的可变宽度整数（用于文本长度）
-    uint32_t MobiBook::readForwardVarWidthInt(const uint8_t* data, uint32_t data_size, uint32_t& offset) {
-        uint32_t result = 0;
-
-        while (offset < data_size) {
-            uint8_t byte = data[offset++];
-            result = (result << 7) | (byte & 0x7F);
-
-            // 前向编码：MSB为0表示结束
-            if (!(byte & 0x80)) {
-                break;
-            }
-        }
-
-        return result;
+    bool MobiBook::validatePalmDocHeader() const {
+        return (m_palm_doc_header.compression == COMPRESSION_NONE ||
+            m_palm_doc_header.compression == COMPRESSION_PALMDOC ||
+            m_palm_doc_header.compression == COMPRESSION_HUFFCDIC) &&
+            m_palm_doc_header.encryption_type <= 2 &&
+            m_palm_doc_header.record_size > 0;
     }
 
+    bool MobiBook::validateMobiHeader() const {
+        return m_mobi_header.header_length >= 208 &&
+            m_mobi_header.first_content_record < m_record_info_list.size();
+    }
 
 } // namespace mobi

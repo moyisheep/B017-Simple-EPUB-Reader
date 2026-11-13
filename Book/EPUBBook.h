@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <string>
 #include <vector>
 #include <map>
@@ -92,6 +92,12 @@ private:
     std::string m_current_html_path = "";
     mz_zip_archive zip = {};
     std::map<std::string, std::vector<uint8_t>> m_cache;
+    size_t m_cache_bytes = 0;                 // 缓存总字节数（带上限淘汰）
+
+    // 章节名查询缓存（href -> 最近的目录标签）
+    mutable std::unordered_map<std::string, std::string> m_chapter_name_cache;
+    mutable bool m_chapter_cache_built = false;
+    void build_chapter_name_cache() const;
 
 
 private:

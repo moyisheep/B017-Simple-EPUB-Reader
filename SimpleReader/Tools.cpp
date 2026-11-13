@@ -481,7 +481,12 @@ std::wstring OpenEpubWithDialog(HWND hwnd)
     ofn.nMaxFile = MAX_PATH;
 
     // 过滤器：注意双 null 结尾
-    const wchar_t* filter = L"EPUB 电子书\0*.epub\0所有文件\0*.*\0";
+    const wchar_t* filter =
+        L"电子书 (EPUB/MOBI/DjVu)\0*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu\0"
+        L"EPUB 电子书\0*.epub\0"
+        L"MOBI 电子书\0*.mobi;*.azw;*.azw3;*.prc\0"
+        L"DjVu 文档\0*.djvu\0"
+        L"所有文件\0*.*\0";
     ofn.lpstrFilter = filter;
     ofn.nFilterIndex = 1;
 
@@ -508,7 +513,7 @@ inline std::string blade16(std::string_view data)
 
     char hex[33];
     for (size_t i = 0; i < out.size(); ++i)
-        std::sprintf(hex + i * 2, "%02x", out[i]);
+        std::snprintf(hex + i * 2, 3, "%02x", out[i]);
     return std::string(hex, 32);   // 32 个十六进制字符
 }
 
@@ -600,8 +605,9 @@ void replace_svg_with_img(std::string& html,
         {
 
             // ------------------------------------------------
-            std::regex imgRe("<(image|img)\\b[^>]*\\b(href|xlink:href)\\s*=\\s*\"([^\"]+)\"",
-                std::regex::icase);
+            static const std::regex imgRe(
+                "<(image|img)\\b[^>]*\\b(href|xlink:href)\\s*=\\s*\"([^\"]+)\"",
+                std::regex::icase | std::regex::optimize);
             std::string patchedSvg = svgBlock;
             std::smatch m;
             std::string::const_iterator search(patchedSvg.cbegin());
@@ -626,9 +632,11 @@ void replace_svg_with_img(std::string& html,
                     // 3. 生成 data URI
                     std::string dataUri = "data:" + mime + ";base64," + b64;
 
-                    // 4. 替换 href
-                    patchedSvg.replace(m.position(3), m.length(3), dataUri);
-                    search = patchedSvg.cbegin() + m.position() + dataUri.size();
+                    // 4. 替换 href（m.position 相对 search，需换算为绝对偏移）
+                    size_t abs_href = static_cast<size_t>(search - patchedSvg.cbegin())
+                        + static_cast<size_t>(m.position(3));
+                    patchedSvg.replace(abs_href, m.length(3), dataUri);
+                    search = patchedSvg.cbegin() + abs_href + dataUri.size();
                 }
                 else
                 {
@@ -910,10 +918,11 @@ void PreprocessHTML(std::string& html)
     auto flags = detect_html_features(html);
     if (flags.has_math) replace_math_with_svg(html);
 
-    html = std::regex_replace(
-        html,
-        std::regex(R"(<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*?)/\s*>)", std::regex::icase),
-        "<$1$2></$1>");
+    // 静态正则：避免每次预处理 HTML 都重新编译（性能优化）
+    static const std::regex reSelfClosing(
+        R"(<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*?)/\s*>)",
+        std::regex::icase | std::regex::optimize);
+    html = std::regex_replace(html, reSelfClosing, "<$1$2></$1>");
 
     if (flags.has_script)preprocess_js(html);
 

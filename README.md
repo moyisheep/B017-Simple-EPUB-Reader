@@ -1,12 +1,14 @@
-﻿# Simple Reader
+# Simple Reader
 
-一个简单的阅读器， 支持 EPUB
+一个简单的阅读器，支持 EPUB / MOBI / DjVu
 
 ## 开发说明
-使用AI辅助开发（当贝AI，Kimi K2, DeepSeekV3/R1，问小白, DeepSeekV3.2），人工调试加优化功能，估计可能存在许多问题，暂时懒优化了
+使用AI辅助开发（当贝AI，Kimi K2, DeepSeekV3/R1，问小白, DeepSeekV3.2, Qwen4-Max-Preview），人工调试加优化功能，估计可能存在许多问题，暂时懒优化了
 
 ## 📌 功能
 - EPUB 阅读器
+- MOBI 阅读器（无压缩 / PalmDOC / HUFF-CDIC；真实目录；插图；CP1252/UTF-8；支持 .mobi/.azw/.azw3/.prc；DRM 文件除外）
+- DjVu 阅读器（文本层渲染、元数据、多页；纯扫描页显示占位图，JB2/IW44 图像解码暂未支持）
 - 可指定字体、调整字体大小、行高、页面宽度和页面缩放
 - 支持SVG渲染
 - 支持MathML渲染（有点慢）
@@ -91,4 +93,6 @@ See [LICENSE](LICENSE) for details.
 
 Third-party library licenses are listed in [NOTICE](NOTICE).
 
-*最后更新时间: 2026-01-23*
+*最后更新时间: 2026-11-13*
+
+> 本次更新：性能/安全/结构优化，完善 MOBI 与 DjVu 支持，详见 [优化说明.md](优化说明.md)。
