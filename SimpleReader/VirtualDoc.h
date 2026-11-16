@@ -4,6 +4,8 @@
 #include <atomic>
 #include <mutex>
 #include <vector>
+#include <thread>
+#include <condition_variable>
 
 #include <litehtml.h>
 #include <gumbo.h>
@@ -14,17 +16,19 @@
 
 class BusyGuard {
 public:
-    explicit BusyGuard(std::atomic<bool>& flag) : m_flag(flag) {
-        m_flag.store(true, std::memory_order_relaxed);
+    explicit BusyGuard(std::atomic<bool>& flag, std::condition_variable* finished = nullptr)
+        : m_flag(flag), m_finished(finished) {
+        m_flag.store(true, std::memory_order_release);
     }
     ~BusyGuard() {
-        //OutputDebugStringA("BusyGuard::~BusyGuard() - workerBusy = false\n");
-        m_flag.store(false, std::memory_order_relaxed);
+        m_flag.store(false, std::memory_order_release);
+        if (m_finished) m_finished->notify_all();
     }
     BusyGuard(const BusyGuard&) = delete;
     BusyGuard& operator=(const BusyGuard&) = delete;
 private:
     std::atomic<bool>& m_flag;
+    std::condition_variable* m_finished;
 };
 
 
@@ -100,5 +104,6 @@ private:
 
     std::condition_variable m_cvFinish;
     std::atomic<bool> m_cancelFlag{ false };
+    std::atomic<bool> m_stopping{ false };
 };
 

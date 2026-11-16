@@ -59,10 +59,15 @@ VirtualDoc::VirtualDoc()
 
 VirtualDoc::~VirtualDoc()
 {
-
-    m_worker.detach();   // 或 join，取决于生命周期
+    // The worker owns no independent lifetime: stop it before destroying this.
+    m_stopping.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(m_taskMtx);
+        while (!m_taskQueue.empty()) m_taskQueue.pop();
+    }
+    m_taskCv.notify_all();
+    if (m_worker.joinable()) m_worker.join();
     clear();
-
 }
 
 
@@ -629,16 +634,18 @@ void VirtualDoc::workerLoop()
         {
             std::unique_lock<std::mutex> lk(m_taskMtx);
             m_taskCv.wait(lk, [this] {
-                /* 等待时也要能响应取消 */
-                return !m_taskQueue.empty();
-                });
+                return m_stopping.load(std::memory_order_acquire) || !m_taskQueue.empty();
+            });
 
+            if (m_stopping.load(std::memory_order_acquire))
+                return;
             if (m_taskQueue.empty())
-                continue;                // 虚假唤醒
+                continue;
             task = std::move(m_taskQueue.front());
             m_taskQueue.pop();
+            m_workerBusy.store(true, std::memory_order_release);
         }
-        BusyGuard bg(m_workerBusy);   // 从这里开始置忙，析构时自动清 0
+        BusyGuard bg(m_workerBusy, &m_cvFinish);   // 从这里开始置忙，析构时自动清 0
         TimerOutput::Instance().start("【总耗时】");
         //OutputDebugStringA("[VirtualDod thread] 开始更新\n");
         // 1. 耗时 IO
@@ -686,14 +693,18 @@ void VirtualDoc::workerLoop()
         //LogToFile(" ");
         //// ********************测试结束**********************
 
-        std::string txt = "=========" + g_book->get_title() + "==========\n";
+        if (m_stopping.load(std::memory_order_acquire)) return;
+        const auto book = m_book;
+        std::string txt = "=========" + (book ? book->get_title() : std::string("(no book)")) + "==========\n";
         OutputDebugStringA(txt.c_str());
         std::unique_ptr<Timer> timer = std::make_unique<Timer>("【加载耗时】");
 
+        if (m_stopping.load(std::memory_order_acquire)) return;
         if (!load_by_id(task.chapterId, !task.insertAtFront))
         {
             continue;
         }
+        if (m_stopping.load(std::memory_order_acquire)) return;
 
 
         // 2. 组装 HTML
@@ -762,15 +773,19 @@ bool VirtualDoc::exists(int spine_id)
 
 void VirtualDoc::clear()
 {
-
+    // Prevent the UI thread from clearing chapter storage while the worker is
+    // parsing/rendering into it. Also discard queued work for the old book.
+    {
+        std::unique_lock<std::mutex> lock(m_taskMtx);
+        while (!m_taskQueue.empty()) m_taskQueue.pop();
+        m_cvFinish.wait(lock, [this] {
+            return !m_workerBusy.load(std::memory_order_acquire);
+        });
+    }
 
     m_blocks.clear();
     g_offsetY.store(0.0f, std::memory_order_relaxed);
-    float v = g_offsetY.load(std::memory_order_relaxed);
-
     m_height = 0.0f;
-
-
 }
 
 

@@ -13,6 +13,11 @@
 #include "DJVUBook.h"
 #include "FontPanel.h"
 
+#include <memory>
+#include <cstdint>
+
+namespace { std::atomic<ULONG_PTR> g_loadGeneration{ 0 }; }
+
 void register_main_class()
 {
     WNDCLASSEX w{ sizeof(WNDCLASSEX) };
@@ -198,6 +203,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EPUB_OPEN:
     {
         const wchar_t* file = (const wchar_t*)lp;
+        // Do not replace the current book while a previous parser still owns it.
+        if (g_parse_task.valid() &&
+            g_parse_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            SetStatus(STATUSBAR_INFO, L"正在加载其他文件，请稍候…");
+            OutputDebugStringW(L"正在加载其他文件，请稍候…\n");
+            CoTaskMemFree((void*)file);
+            return 0;
+        }
+        if (g_parse_task.valid()) {
+            try { g_parse_task.get(); } catch (...) {}
+        }
         const wchar_t* ext = wcsrchr(file, L'.');
 
         // 扩展名统一转小写后匹配（兼容 .EPUB / .MoBi 等大小写写法）
@@ -229,15 +246,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
-        // 如果上一次任务还在跑，直接忽略（或加入队列）
-        if (g_parse_task.valid() &&
-            g_parse_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-        {
-            SetStatus(STATUSBAR_INFO, L"正在加载其他文件，请稍候…");
-            OutputDebugStringW(L"正在加载其他文件，请稍候…\n");
-            CoTaskMemFree((void*)file);
-            return 0;
-        }
+        const ULONG_PTR loadGeneration = g_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
 
         // 清理旧数据
 
@@ -250,44 +259,44 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(g_hView, nullptr, TRUE);
         InvalidateRect(g_hToc, nullptr, TRUE);
 
-        // 启动新任务
+        // The worker owns an immutable book handle and path for its entire lifetime.
+        // UI state (TOC, font index and window invalidation) is updated on the UI thread.
+        const std::shared_ptr<Book> loadingBook = g_book;
         SetStatus(STATUSBAR_INFO, L"正在加载...");
-        g_parse_task = std::async(std::launch::async, [file] {
+        g_parse_task = std::async(std::launch::async, [file, loadingBook, loadGeneration] {
+            std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> fileGuard(const_cast<wchar_t*>(file), &CoTaskMemFree);
             try
             {
-                if (!fs::exists(file))
+                if (!fs::exists(fileGuard.get()))
                 {
-                    std::string txt = "[EPUBBook] 文件不存在: " + w2a(file) + "\n";
+                    std::string txt = "[Book] 文件不存在: " + w2a(fileGuard.get()) + "\n";
                     OutputDebugStringA(txt.c_str());
-
+                    PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
+                        (LPARAM)DupPath(L"文件不存在"));
                     return;
                 }
 
-                if (!g_book || !g_book->load(w2a(file)))
+                if (!loadingBook || !loadingBook->load(w2a(fileGuard.get())))
                 {
-                    std::string txt = "[EPUBBook] 打开失败: " + w2a(file) + "\n";
+                    std::string txt = "[Book] 打开失败: " + w2a(fileGuard.get()) + "\n";
                     OutputDebugStringA(txt.c_str());
+                    PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
+                        (LPARAM)DupPath(L"打开文件失败或文件格式不受支持"));
                     return;
                 }
-                if (g_cfg.enableEPUBFonts && g_cMain) { g_cMain->build_font_index(make_temp_dir()); }
-                if (g_toc)
-                {
-                    g_toc->Load(g_book->get_ocf_package());                 // 代替 EPUBBook::LoadToc()
-                }
-                PostMessage(g_hWnd, WM_EPUB_PARSED, 0, 0);
+                PostMessage(g_hWnd, WM_EPUB_PARSED, loadGeneration, 0);
             }
             catch (const std::exception& e)
             {
                 auto* buf = DupPath(a2w(e.what()).c_str());
-                PostMessage(g_hWnd, WM_LOAD_ERROR, 0, (LPARAM)buf);
+                PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration, (LPARAM)buf);
             }
             catch (...)
             {
-                PostMessage(g_hWnd, WM_LOAD_ERROR, 0,
+                PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
                     (LPARAM)DupPath(L"未知错误"));
             }
-            CoTaskMemFree((void*)file);   // 任务结束释放路径
-            });
+        });
         return 0;
     }
     case WM_PAINT:
@@ -297,6 +306,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_EPUB_PARSED: {
+        if (static_cast<ULONG_PTR>(wp) != g_loadGeneration.load(std::memory_order_acquire))
+            return 0; // stale completion from an older load request
 
         if (!g_states.isLoaded) {
             g_states.isLoaded = true;
@@ -312,8 +323,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_cMain)
         {
             g_cMain->set_book(g_book);
-            g_cMain->build_font_index(make_temp_dir());
+            if (g_cfg.enableEPUBFonts) g_cMain->build_font_index(make_temp_dir());
         }
+        if (g_toc && g_book) g_toc->Load(g_book->get_ocf_package());
         DumpBookRecord();
 
 
@@ -450,6 +462,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LOAD_ERROR:
     {
         wchar_t* msg = (wchar_t*)lp;
+        if (static_cast<ULONG_PTR>(wp) != g_loadGeneration.load(std::memory_order_acquire)) {
+            CoTaskMemFree(msg);
+            return 0;
+        }
         SetStatus(STATUSBAR_INFO, msg);
         OutputDebugStringW(msg);
         OutputDebugStringW(L"\n");

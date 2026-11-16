@@ -2,8 +2,6 @@
 
 一个简单的阅读器，支持 EPUB / MOBI / DjVu
 
-## 开发说明
-使用AI辅助开发（当贝AI，Kimi K2, DeepSeekV3/R1，问小白, DeepSeekV3.2, Qwen4-Max-Preview），人工调试加优化功能，估计可能存在许多问题，暂时懒优化了
 
 ## 📌 功能
 - EPUB 阅读器
@@ -93,6 +91,17 @@ See [LICENSE](LICENSE) for details.
 
 Third-party library licenses are listed in [NOTICE](NOTICE).
 
-*最后更新时间: 2026-11-13*
+## 开发说明
+使用AI辅助开发:
+- 当贝AI
+- Kimi K2
+- DeepSeekV3/R1
+- 问小白
+- DeepSeekV3.2
+- Qwen4-Max-Preview
+- ChatGPT
 
-> 本次更新：性能/安全/结构优化，完善 MOBI 与 DjVu 支持，详见 [优化说明.md](优化说明.md)。
+人工调试加优化功能，估计可能存在许多问题，暂时懒优化了
+
+
+*最后更新时间: 2026-11-16*

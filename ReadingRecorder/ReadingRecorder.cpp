@@ -230,10 +230,12 @@ int64_t ReadingRecorder::getBookTotalTime() const
 }
 /* ---------- 写入 ---------- */
 void ReadingRecorder::flush() {
-    if (m_book_record.id < 0) return;   // 无效记录
-
-    flushBookRecord();
-    flushTimeRecord();
+    if (m_book_record.id >= 0) {
+        flushBookRecord();
+        flushTimeRecord();
+    }
+    // Settings are stored in a separate database and must not depend on
+    // whether a book is currently open.
     flushSettingRecord();
 }
 
@@ -360,6 +362,10 @@ void ReadingRecorder::flushTimeRecord()
     /* 0. 先把缓存拿出来，防止 flush 期间又被写入 */
     std::vector<timeFragment> batch = std::move(m_time_frag);
     m_time_frag.clear();                 // 立即清空原缓存
+    auto restore_batch = [this, &batch]() {
+        // Preserve fragments if the transaction cannot be committed.
+        m_time_frag.insert(m_time_frag.begin(), batch.begin(), batch.end());
+    };
 
     /* 1. 按时间升序 */
     std::sort(batch.begin(), batch.end(),
@@ -370,11 +376,13 @@ void ReadingRecorder::flushTimeRecord()
     char* err = nullptr;
     if (sqlite3_exec(m_dbTime, "BEGIN;", nullptr, nullptr, &err) != SQLITE_OK)
     {
-        LogPrint(("BEGIN failed: " + std::string(err) + "\n").c_str());
+        LogPrint(("BEGIN failed: " + std::string(err ? err : "unknown SQLite error") + "\n").c_str());
         sqlite3_free(err);
+        restore_batch();
         return;
     }
 
+    bool transaction_ok = true;
     constexpr int64_t MERGE_THRESHOLD_US = 2'000'000;
 
     for (const timeFragment& frag : batch)
@@ -391,6 +399,7 @@ void ReadingRecorder::flushTimeRecord()
         if (sqlite3_prepare_v2(m_dbTime, sqlSel, -1, &sel, nullptr) != SQLITE_OK)
         {
             LogPrint(("prepare SELECT failed\n"));
+            transaction_ok = false;
             continue;
         }
         sqlite3_bind_text(sel, 1, frag.path.c_str(), -1, SQLITE_STATIC);
@@ -402,7 +411,8 @@ void ReadingRecorder::flushTimeRecord()
         {
             int     oldId = sqlite3_column_int(sel, 0);
             int64_t oldEnd = sqlite3_column_int64(sel, 1);
-            if (frag.timestamp - oldEnd <= MERGE_THRESHOLD_US)
+            if (frag.timestamp >= oldEnd &&
+                frag.timestamp - oldEnd <= MERGE_THRESHOLD_US)
             {
                 const char* sqlUpd = R"(
                     UPDATE reading_time
@@ -419,6 +429,7 @@ void ReadingRecorder::flushTimeRecord()
                     if (sqlite3_step(upd) != SQLITE_DONE)
                     {
                         LogPrint(("UPDATE step failed\n"));
+                        transaction_ok = false;
                     }
                        
                     sqlite3_finalize(upd);
@@ -426,6 +437,7 @@ void ReadingRecorder::flushTimeRecord()
                 else
                 {
                     LogPrint(("prepare UPDATE failed\n"));
+                    transaction_ok = false;
                 }
                 merged = true;
             }
@@ -455,6 +467,7 @@ void ReadingRecorder::flushTimeRecord()
                 if (sqlite3_step(ins) != SQLITE_DONE)
                 {
                     LogPrint(("INSERT step failed\n"));
+                    transaction_ok = false;
                 }
                     
                 sqlite3_finalize(ins);
@@ -462,15 +475,23 @@ void ReadingRecorder::flushTimeRecord()
             else
             {
                 LogPrint(("prepare INSERT failed\n"));
+                transaction_ok = false;
             }
         }
     }
 
-    /* 4. 提交事务 */
-    if (sqlite3_exec(m_dbTime, "COMMIT;", nullptr, nullptr, &err) != SQLITE_OK)
+    /* 4. Commit only if every statement succeeded. */
+    if (!transaction_ok || sqlite3_exec(m_dbTime, "COMMIT;", nullptr, nullptr, &err) != SQLITE_OK)
     {
-        LogPrint(("COMMIT failed: " + std::string(err) + "\n").c_str());
-        sqlite3_free(err);
+        if (err) {
+            LogPrint(("COMMIT failed: " + std::string(err) + "\n").c_str());
+            sqlite3_free(err);
+            err = nullptr;
+        } else {
+            LogPrint("Time-record transaction failed; rolling back\n");
+        }
+        sqlite3_exec(m_dbTime, "ROLLBACK;", nullptr, nullptr, nullptr);
+        restore_batch();
     }
 }
 
