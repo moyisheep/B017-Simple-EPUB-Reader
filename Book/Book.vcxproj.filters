@@ -10,11 +10,15 @@
     <ClCompile Include="MOBIBook.cpp" />
     <ClCompile Include="EPUBBook.cpp" />
     <ClCompile Include="DJVUBook.cpp" />
+    <ClCompile Include="DjVuCodec.cpp" />
+    <ClCompile Include="DjVuIW44.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Book.h" />
     <ClInclude Include="MOBIBook.h" />
     <ClInclude Include="EPUBBook.h" />
     <ClInclude Include="DJVUBook.h" />
+    <ClInclude Include="DjVuCodec.h" />
+    <ClInclude Include="DjVuZP.h" />
   </ItemGroup>
 </Project>

@@ -2,6 +2,8 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <cstdlib>
+#include <stdexcept>
 #include <algorithm>
 #include <cstring>
 #include <cctype>
@@ -9,20 +11,54 @@
 
 // ==================== 内部数据结构 ====================
 
+// 共享组件（FORM:DJVI，通常为 Djbz 形状字典）——需与 DJVUBook.h 中的前向声明一致
+struct DjVuComponent {
+    std::string id, name;
+    int type = 0;                 // DIRM 类型：0 include / 1 page / 2 thumbs / 3 shared anno
+    uint64_t form_off = 0;        // FORM 头绝对偏移
+    uint64_t data_off = 0;        // FORM 数据区偏移
+    uint64_t data_size = 0;       // FORM 数据区大小
+    mutable std::shared_ptr<djc::JB2Content> dict;
+    mutable bool tried = false;
+};
+
 namespace {
 
     constexpr size_t DJVU_MAX_FILE_SIZE = 256ull * 1024 * 1024;  // 文件上限 256MB
-    constexpr size_t DJVU_MAX_INFLATE = 16ull * 1024 * 1024;     // 解压上限 16MB
+    constexpr size_t DJVU_MAX_INFLATE = 64ull * 1024 * 1024;     // 解压上限 64MB
     constexpr int DJVU_MAX_DEPTH = 8;                            // IFF 嵌套深度上限
     constexpr size_t DJVU_MAX_PAGES = 20000;                     // 页数上限
+    constexpr int DJVU_RENDER_MAX_DIM = 16384;                   // 渲染最大边长
+    constexpr uint64_t DJVU_RENDER_MAX_PIXELS = 40ull * 1024 * 1024;
+    constexpr int DJVU_PNG_MAX_DIM = 1600;                       // 输出 PNG 最大边长
+
+    // 页面图像缓存（LRU）
+    constexpr size_t IMG_CACHE_MAX_BYTES = 96ull * 1024 * 1024;
+    constexpr size_t IMG_CACHE_MAX_COUNT = 6;
+
+    struct ChunkRef {
+        uint64_t off = 0;
+        uint32_t len = 0;
+    };
 
     struct DjVuPage {
         uint32_t width = 0;
         uint32_t height = 0;
         uint32_t dpi = 300;
+        int version_byte = 18;        // INFO 版本（<=18 时 JB2 启用旧版兼容）
         std::string text;             // 提取出的 UTF-8 文本
-        bool has_image = false;       // 是否含图像层（BG44/FG44/Sjbz 等）
+        bool has_image = false;       // 是否含图像层
         bool has_text_layer = false;
+        // 图像相关块（文件内偏移，按出现顺序）
+        std::vector<ChunkRef> sjbz, djbz, smmr;
+        std::vector<ChunkRef> bg44, fg44, bgjp, fgjp, fgbz;
+        std::vector<std::string> incl_ids;   // INCL 共享组件引用
+
+        bool has_image_chunks() const {
+            return !sjbz.empty() || !smmr.empty() || !bg44.empty() ||
+                   !fg44.empty() || !bgjp.empty() || !fgjp.empty() ||
+                   !fgbz.empty() || !djbz.empty();
+        }
     };
 
     // 5x7 点阵数字（用于占位图页码）
@@ -100,12 +136,22 @@ struct DjVuBook::Internal {
     std::string publisher;
     std::string date;
     std::string language;
-    std::string version = "DJVU/1.0";
+    std::string version = "DJVU/2.0";
 
     std::vector<uint8_t> file_data;
     std::vector<DjVuPage> pages;
-    size_t shared_dicts = 0;
-    std::map<int, std::vector<uint8_t>> placeholder_cache;
+    std::vector<DjVuComponent> components;   // 共享组件（FORM:DJVI）
+    std::vector<uint8_t> dirm_raw;           // DIRM 原始数据（如有）
+    std::string dirm_default_id;             // 唯一共享组件时的 id
+
+    // 页面图像缓存（PNG 或占位 BMP）
+    struct PageImageEntry {
+        std::vector<uint8_t> data;
+        bool png = false;
+    };
+    std::map<int, PageImageEntry> img_cache;
+    std::vector<int> img_order;              // 旧 → 新
+    size_t img_bytes = 0;
 
     void clear() {
         book_path.clear();
@@ -117,11 +163,43 @@ struct DjVuBook::Internal {
         publisher.clear();
         date.clear();
         language.clear();
-        version = "DJVU/1.0";
+        version = "DJVU/2.0";
         file_data.clear();
         pages.clear();
-        shared_dicts = 0;
-        placeholder_cache.clear();
+        components.clear();
+        dirm_raw.clear();
+        dirm_default_id.clear();
+        img_cache.clear();
+        img_order.clear();
+        img_bytes = 0;
+    }
+
+    void cache_touch(int idx, std::vector<uint8_t> data, bool png) {
+        auto it = img_cache.find(idx);
+        if (it != img_cache.end()) {
+            img_bytes -= it->second.data.size();
+            it->second.data = std::move(data);
+            it->second.png = png;
+            img_bytes += it->second.data.size();
+            // 移到最新
+            auto oi = std::find(img_order.begin(), img_order.end(), idx);
+            if (oi != img_order.end()) img_order.erase(oi);
+            img_order.push_back(idx);
+        } else {
+            img_bytes += data.size();
+            img_cache.emplace(idx, PageImageEntry{ std::move(data), png });
+            img_order.push_back(idx);
+        }
+        while ((img_bytes > IMG_CACHE_MAX_BYTES && img_cache.size() > 1) ||
+               (img_cache.size() > IMG_CACHE_MAX_COUNT)) {
+            if (img_order.size() <= 1) break;
+            int victim = img_order.front();
+            img_order.erase(img_order.begin());
+            auto vit = img_cache.find(victim);
+            if (vit == img_cache.end()) continue;
+            img_bytes -= vit->second.data.size();
+            img_cache.erase(vit);
+        }
     }
 };
 
@@ -224,7 +302,7 @@ bool DjVuBook::load(const std::string& book_path) {
 
     if (!parse_buffer()) return false;
     if (impl->pages.empty()) return false;
-
+    apply_dirm_ids();
     build_package();
     return true;
 }
@@ -249,7 +327,7 @@ bool DjVuBook::parse_buffer() {
         data_size = impl->file_data.size() - data_off;
     }
 
-    impl->version = (form_type == "DJVM") ? "DJVM/1.0" : "DJVU/1.0";
+    impl->version = (form_type == "DJVM") ? "DJVM/2.0" : "DJVU/2.0";
 
     if (form_type == "DJVU") {
         return parse_page_form(data_off, data_size, 0);
@@ -257,7 +335,7 @@ bool DjVuBook::parse_buffer() {
     return walk_form(data_off, data_size, form_type, 0);
 }
 
-// 遍历 DJVM 顶层：FORM:DJVU → 页面；FORM:DJVI → 共享组件；METa/METz → 元数据
+// 遍历 DJVM 顶层：FORM:DJVU → 页面；FORM:DJVI → 共享组件；DIRM → 文档目录
 bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& form_type, int depth) {
     if (depth > DJVU_MAX_DEPTH) return false;
     uint64_t end = off + size;
@@ -279,8 +357,12 @@ bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& form_ty
                     parse_page_form(sub_off, sub_size, depth + 1);
                 }
                 else if (sub_type == "DJVI") {
-                    // 共享组件：统计 Djbz 字典
-                    walk_form(sub_off, sub_size, sub_type, depth + 1);
+                    // 共享组件（通常含 Djbz 形状字典）
+                    DjVuComponent comp;
+                    comp.form_off = pos;
+                    comp.data_off = sub_off;
+                    comp.data_size = sub_size;
+                    impl->components.push_back(std::move(comp));
                 }
                 // 其他 FORM（如 THUM 缩略图）忽略
             }
@@ -291,11 +373,13 @@ bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& form_ty
         else if (id == "METz") {
             parse_metadata_chunk(data_off, chunk_size, true);
         }
-        else if (id == "Djbz") {
-            ++impl->shared_dicts;
+        else if (id == "DIRM") {
+            if (in_bounds(data_off, chunk_size)) {
+                impl->dirm_raw.assign(impl->file_data.data() + data_off,
+                                      impl->file_data.data() + data_off + chunk_size);
+            }
         }
-        // INFO/NAVM 等顶层块忽略
-
+        // INFO/NAVM 等顶层块在页面/文档层面另行处理
         pos = data_off + chunk_size;
         if (chunk_size & 1) ++pos;   // IFF 偶数对齐
     }
@@ -331,22 +415,48 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
         else if (id == "ANTz") {
             parse_annotation_chunk(data_off, chunk_size, true);
         }
-        else if (id == "BG44" || id == "BG2K" || id == "BGjp" ||
-                 id == "FG44" || id == "FG2K" || id == "FGjp" ||
-                 id == "Sjbz" || id == "TH44") {
+        else if (id == "Sjbz") {
             page.has_image = true;
+            page.sjbz.push_back({ data_off, chunk_size });
+        }
+        else if (id == "Smmr") {
+            page.has_image = true;
+            page.smmr.push_back({ data_off, chunk_size });
         }
         else if (id == "Djbz") {
-            ++impl->shared_dicts;
             page.has_image = true;
+            page.djbz.push_back({ data_off, chunk_size });
+        }
+        else if (id == "BG44" || id == "BG2K") {
+            page.has_image = true;
+            page.bg44.push_back({ data_off, chunk_size });
+        }
+        else if (id == "FG44" || id == "FG2K") {
+            page.has_image = true;
+            page.fg44.push_back({ data_off, chunk_size });
+        }
+        else if (id == "BGjp") {
+            page.has_image = true;
+            page.bgjp.push_back({ data_off, chunk_size });
+        }
+        else if (id == "FGjp") {
+            page.has_image = true;
+            page.fgjp.push_back({ data_off, chunk_size });
+        }
+        else if (id == "FGbz") {
+            page.has_image = true;
+            page.fgbz.push_back({ data_off, chunk_size });
         }
         else if (id == "INCL") {
-            // 共享组件引用：图像解码不在范围内，安全跳过
-            page.has_image = true;
+            std::string ref = read_str(data_off, chunk_size);
+            // 去除结尾 NUL 与空白
+            while (!ref.empty() && (ref.back() == '\0' || ref.back() == ' ')) ref.pop_back();
+            if (!ref.empty()) page.incl_ids.push_back(ref);
         }
         else if (id == "FORM") {
             // 页内嵌套 FORM（少见），忽略内容
         }
+        // 其他块（TH44 等）忽略
 
         pos = data_off + chunk_size;
         if (chunk_size & 1) ++pos;
@@ -365,8 +475,138 @@ void DjVuBook::parse_info_chunk(uint64_t off, uint32_t size) {
     page.width = read_be16(off);
     page.height = read_be16(off + 2);
     page.dpi = read_be16(off + 4);
-    // off+6: version, off+7: flags
+    page.version_byte = impl->file_data[off + 6];
+    // off+7: flags
 }
+
+// DIRM：文档目录（bundled 文档记录各组件的 id/name/类型/偏移）
+// 依据 DIRM 为共享组件分配 id/name
+// 匹配策略：bundled 文档按 FORM 偏移精确匹配；余者按顺序对齐；无 DIRM 时跳过。
+void DjVuBook::apply_dirm_ids() {
+    const std::vector<uint8_t>& raw = impl->dirm_raw;
+    if (raw.size() < 3) return;
+    try {
+        size_t pos = 0;
+        unsigned ver = raw[pos++];
+        bool bundled = (ver & 0x80) != 0;
+        ver &= 0x7f;
+        if (ver > 1) return;   // 未知目录版本
+        unsigned files = (unsigned(raw[pos]) << 8) | raw[pos + 1];
+        pos += 2;
+        std::vector<uint32_t> offs(files, 0);
+        if (bundled) {
+            for (unsigned i = 0; i < files; ++i) {
+                if (pos + 4 > raw.size()) throw djc::DjVuCodecError{ "bad DIRM offsets" };
+                offs[i] = (uint32_t(raw[pos]) << 24) | (uint32_t(raw[pos + 1]) << 16) |
+                          (uint32_t(raw[pos + 2]) << 8) | raw[pos + 3];
+                pos += 4;
+                if (ver == 0) pos += 3;   // 旧版内联 size24
+            }
+        }
+        // 余下内容经 BZZ：sizes（ver>0）、flags、名称块
+        std::vector<uint8_t> dec = djc::bzz_decode(raw.data() + pos, raw.size() - pos);
+        size_t dp = 0;
+        std::vector<unsigned> sizes(files, 0);
+        std::vector<unsigned> flags(files, 0);
+        if (ver > 0) {
+            for (unsigned i = 0; i < files; ++i) {
+                if (dp + 3 > dec.size()) throw djc::DjVuCodecError{ "bad DIRM sizes" };
+                sizes[i] = (unsigned(dec[dp]) << 16) | (unsigned(dec[dp+1]) << 8) | dec[dp+2];
+                dp += 3;
+            }
+        }
+        for (unsigned i = 0; i < files; ++i) {
+            if (dp + 1 > dec.size()) throw djc::DjVuCodecError{ "bad DIRM flags" };
+            flags[i] = dec[dp++];
+        }
+        if (ver == 0) {
+            for (unsigned i = 0; i < files; ++i) {
+                unsigned f0 = flags[i];
+                unsigned f1 = (f0 & 0x1) ? 1u : 0u;   // IS_PAGE_0 → PAGE
+                if (f0 & 0x2) f1 |= 0x80;             // HAS_NAME_0
+                if (f0 & 0x4) f1 |= 0x40;             // HAS_TITLE_0
+                flags[i] = f1;
+            }
+        }
+        // 名称块：\0 分隔的 id[/name[/title]]
+        std::vector<std::string> ids(files), names(files);
+        auto read_cstr = [&](std::string& dst) {
+            size_t e = dp;
+            while (e < dec.size() && dec[e] != 0) ++e;
+            dst.assign(reinterpret_cast<const char*>(dec.data()) + dp, e - dp);
+            dp = e < dec.size() ? e + 1 : dec.size();
+        };
+        for (unsigned i = 0; i < files; ++i) {
+            read_cstr(ids[i]);
+            if (flags[i] & 0x80) read_cstr(names[i]);
+            else names[i] = ids[i];
+            if (flags[i] & 0x40) {   // title：读取后丢弃
+                std::string t;
+                read_cstr(t);
+            }
+        }
+        // 类型 0(INCLUDE)/3(SHARED_ANNO) 视为共享组件条目
+        std::vector<size_t> entry_of_component;   // 与 components 对齐
+        entry_of_component.assign(impl->components.size(), SIZE_MAX);
+        std::vector<bool> entry_used;
+        std::vector<size_t> entries;              // 共享组件类条目索引
+        for (unsigned i = 0; i < files; ++i) {
+            unsigned type = flags[i] & 0x3f;
+            if (type == 0 || type == 3) entries.push_back(i);
+        }
+        if (djc::djv_debug_enabled()) {
+            fprintf(stderr, "DIRM: files=%zu components=%zu entries=%zu\n",
+                    (size_t)files, impl->components.size(), entries.size());
+            for (unsigned i = 0; i < files && i < 12; ++i)
+                fprintf(stderr, "  entry[%u]: flags=0x%02x off=%u id='%s'\n",
+                        i, flags[i], offs[i], ids[i].c_str());
+            for (size_t ci = 0; ci < impl->components.size() && ci < 5; ++ci)
+                fprintf(stderr, "  comp[%zu]: form_off=%llu\n",
+                        ci, (unsigned long long)impl->components[ci].form_off);
+        }
+        entry_used.assign(entries.size(), false);
+        // 1) 偏移精确匹配
+        if (bundled) {
+            for (size_t ci = 0; ci < impl->components.size(); ++ci) {
+                for (size_t ei = 0; ei < entries.size(); ++ei) {
+                    if (entry_used[ei]) continue;
+                    if (offs[entries[ei]] != 0 &&
+                        offs[entries[ei]] == impl->components[ci].form_off) {
+                        entry_of_component[ci] = entries[ei];
+                        entry_used[ei] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        // 2) 顺序对齐剩余项
+        size_t ei = 0;
+        for (size_t ci = 0; ci < impl->components.size(); ++ci) {
+            if (entry_of_component[ci] != SIZE_MAX) continue;
+            while (ei < entries.size() && entry_used[ei]) ++ei;
+            if (ei >= entries.size()) break;
+            entry_of_component[ci] = entries[ei];
+            entry_used[ei] = true;
+        }
+        for (size_t ci = 0; ci < impl->components.size(); ++ci) {
+            if (entry_of_component[ci] == SIZE_MAX) continue;
+            unsigned e = unsigned(entry_of_component[ci]);   // 直接是文件索引
+            impl->components[ci].id = ids[e];
+            impl->components[ci].name = names[e];
+            impl->components[ci].type = int(flags[e] & 0x3f);
+        }
+    } catch (...) {
+        fprintf(stderr, "DIRM parse error\n");
+    }
+    //if (getenv("DJVU_DEBUG")) {
+    //    fprintf(stderr, "components: %zu\n", impl->components.size());
+    //    for (auto& c : impl->components)
+    //        fprintf(stderr, "  comp id=%s name=%s form_off=%llu\n",
+    //                c.id.c_str(), c.name.c_str(), (unsigned long long)c.form_off);
+    //}
+}
+
+// ==================== 文本/注释/元数据 ====================
 
 // TXTa/TXTz：uint32 文本长度 + UTF-8 文本 + 二进制结构（忽略结构部分）
 void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
@@ -459,6 +699,88 @@ void DjVuBook::extract_metadata(const std::string& sexpr) {
     // 部分文件使用 dublin core 风格键名
     pick("dc:title", impl->title);
     pick("dc:creator", impl->author);
+}
+
+// ==================== 共享字典解析 ====================
+
+std::shared_ptr<djc::JB2Content> DjVuBook::resolve_shared_dict(size_t page_index) const {
+    const DjVuPage& page = impl->pages[page_index];
+    // 1) 页面内 Djbz 优先
+    if (!page.djbz.empty()) {
+        try {
+            auto dict = std::make_shared<djc::JB2Content>();
+            const ChunkRef& c = page.djbz[0];
+            if (in_bounds(c.off, c.len)) {
+                djc::jb2_decode_dict(impl->file_data.data() + c.off, c.len, *dict);
+                return dict;
+            }
+        } catch (...) {
+            return nullptr;
+        }
+        return nullptr;
+    }
+    // 2) INCL 引用的共享组件
+    //if (getenv("DJVU_DEBUG")) {
+    //    fprintf(stderr, "page %zu incl refs: %zu, comps: %zu\n",
+    //            page_index + 1, page.incl_ids.size(), impl->components.size());
+    //    for (auto& ref : page.incl_ids)
+    //        fprintf(stderr, "  ref=%s\n", ref.c_str());
+    //}
+    for (const std::string& ref : page.incl_ids) {
+        for (auto& comp : impl->components) {
+            if (djc::djv_debug_enabled())
+                fprintf(stderr, "  incl ref='%s' vs comp id='%s' name='%s'\n",
+                        ref.c_str(), comp.id.c_str(), comp.name.c_str());
+            if (comp.id != ref && comp.name != ref) continue;
+            if (!comp.tried) {
+                comp.tried = true;
+                try {
+                    auto dict = std::make_shared<djc::JB2Content>();
+                    decode_component_dict(comp, *dict);
+                    comp.dict = dict;
+                } catch (...) {
+                    comp.dict.reset();
+                }
+            }
+            return comp.dict;
+        }
+    }
+    // 3) 容错：全文档仅一个组件且页面确实引用了它
+    if (impl->components.size() == 1) {
+        auto& comp = impl->components[0];
+        if (!comp.tried) {
+            comp.tried = true;
+            try {
+                auto dict = std::make_shared<djc::JB2Content>();
+                decode_component_dict(comp, *dict);
+                comp.dict = dict;
+            } catch (...) {
+                comp.dict.reset();
+            }
+        }
+        return comp.dict;
+    }
+    return nullptr;
+}
+
+// 遍历组件 FORM 数据区，解码其中的 Djbz
+void DjVuBook::decode_component_dict(const DjVuComponent& comp,
+                                     djc::JB2Content& dict) const {
+    uint64_t end = comp.data_off + comp.data_size;
+    uint64_t pos = comp.data_off;
+    while (pos + 8 <= end) {
+        std::string id = read_str(pos, 4);
+        uint32_t chunk_size = read_be32(pos + 4);
+        uint64_t data_off = pos + 8;
+        if (data_off + chunk_size > end) break;
+        if (id == "Djbz" && in_bounds(data_off, chunk_size)) {
+            djc::jb2_decode_dict(impl->file_data.data() + data_off, chunk_size, dict);
+            return;
+        }
+        pos = data_off + chunk_size;
+        if (chunk_size & 1) ++pos;
+    }
+    throw djc::DjVuCodecError{ "component has no Djbz" };
 }
 
 // ==================== OCF 包构建 ====================
@@ -574,17 +896,27 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
     const DjVuPage& page = impl->pages[page_index];
     std::ostringstream html;
     html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-         << "<style>body{margin:1.5em auto;max-width:46em;line-height:1.7;}"
-         << ".djvu-pageinfo{color:#888;font-size:0.85em;margin-bottom:1em;}"
-         << ".djvu-note{color:#999;font-size:0.9em;margin-top:1em;}"
+         << "<style>body{margin:1em auto;max-width:48em;}"
+         << ".djvu-pageinfo{color:#888;font-size:0.85em;margin-bottom:0.6em;}"
+         << ".djvu-note{color:#999;font-size:0.85em;margin-top:0.8em;}"
+         << "img.djvu-page{max-width:100%;height:auto;}"
          << "img.djvu-placeholder{max-width:100%;height:auto;border:1px solid #ddd;}"
          << "</style></head><body>";
     html << "<div class=\"djvu-pageinfo\">DjVu · Page " << (page_index + 1)
          << " · " << page.width << "×" << page.height
          << " · " << page.dpi << " dpi</div>";
 
-    if (!page.text.empty()) {
-        // 文本层优先：按空行分段，行内换行保留
+    if (page.has_image_chunks()) {
+        // 扫描页：整页图像（get_binary 内部解码失败时回退占位图）
+        html << "<img class=\"djvu-page\" src=\"#page=" << (page_index + 1)
+             << "\" alt=\"DjVu page " << (page_index + 1) << "\">";
+        if (!page.text.empty()) {
+            html << "<div class=\"djvu-note\">此页含可提取文本层"
+                    "（已用于目录与书签预览）。</div>";
+        }
+    }
+    else if (!page.text.empty()) {
+        // 纯文本页：按空行分段，行内换行保留
         std::istringstream ss(page.text);
         std::string line, para;
         auto flush_para = [&]() {
@@ -595,7 +927,6 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
         };
         while (std::getline(ss, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            // 去掉行首尾空白
             size_t b = line.find_first_not_of(" \t");
             size_t e = line.find_last_not_of(" \t");
             if (b == std::string::npos) {
@@ -607,18 +938,121 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
             }
         }
         flush_para();
-        if (page.has_image) {
-            html << "<div class=\"djvu-note\">（此页含扫描图像，当前显示其文本层）</div>";
-        }
     }
     else {
         html << "<img class=\"djvu-placeholder\" src=\"#page=" << (page_index + 1)
              << "\" alt=\"DjVu page " << (page_index + 1) << "\">";
-        html << "<div class=\"djvu-note\">此页为扫描图像，暂无文本层。"
-                "DjVu 图像解码（JB2/IW44）尚未支持。</div>";
+        html << "<div class=\"djvu-note\">此页不含可解码的图像数据。</div>";
     }
     html << "</body></html>";
     return html.str();
+}
+
+// 解码并合成页面 → PNG 字节（行序与缩放由 DjVuCodec 处理）
+std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
+    const DjVuPage& page = impl->pages[page_index];
+    int w = int(page.width), h = int(page.height);
+    if (w <= 0 || h <= 0 || w > DJVU_RENDER_MAX_DIM || h > DJVU_RENDER_MAX_DIM ||
+        uint64_t(w) * h > DJVU_RENDER_MAX_PIXELS)
+        throw djc::DjVuCodecError{ "page size out of range" };
+
+    auto chunk = [&](const ChunkRef& c) -> std::pair<const uint8_t*, size_t> {
+        if (!in_bounds(c.off, c.len)) throw djc::DjVuCodecError{ "chunk out of range" };
+        return { impl->file_data.data() + c.off, c.len };
+    };
+
+    djc::PageLayers layers;
+    layers.width = w;
+    layers.height = h;
+
+    // ---- 共享字典 + JB2 二值层 ----
+    std::shared_ptr<djc::JB2Content> shared = resolve_shared_dict(page_index);
+    std::unique_ptr<djc::JB2Content> jb2;
+    if (!page.sjbz.empty()) {
+        auto [p, n] = chunk(page.sjbz[0]);
+        jb2 = std::make_unique<djc::JB2Content>();
+        djc::jb2_decode_image(p, n, *jb2, shared.get(), page.version_byte <= 18);
+        layers.jb2 = jb2.get();
+    }
+
+    // ---- Smmr（G4）掩码 ----
+    std::vector<uint8_t> mmr;
+    if (!page.smmr.empty()) {
+        int mw = 0, mh = 0;
+        auto [p, n] = chunk(page.smmr[0]);
+        djc::mmr_decode(p, n, mw, mh, mmr);
+        if (mw == w && mh == h) layers.mmr_mask = &mmr;
+    }
+
+    // ---- 背景 ----
+    if (!page.bg44.empty()) {
+        djc::IW44Decoder dec(true);
+        for (const ChunkRef& c : page.bg44) {
+            auto [p, n] = chunk(c);
+            dec.decode_chunk(p, n);
+        }
+        dec.render(layers.bg, layers.bg_w, layers.bg_h);
+        // 背景分辨率可低于页面（IW44 降采样存储），compose_page 会按比例采样
+        if (layers.bg_w <= 0 || layers.bg_h <= 0) layers.bg.clear();
+    } else if (!page.bgjp.empty()) {
+        auto [p, n] = chunk(page.bgjp[0]);
+        layers.bg = djc::jpeg_decode_rgb(p, n, layers.bg_w, layers.bg_h);
+        if (layers.bg_w <= 0 || layers.bg_h <= 0) layers.bg.clear();
+    }
+
+    // ---- 前景：FGbz（调色板）优先，其次 FG44 / FGjp ----
+    if (!page.fgbz.empty() && layers.jb2) {
+        auto [p, n] = chunk(page.fgbz[0]);
+        if (n >= 3 && (p[0] & 0x7f) == 0) {
+            unsigned pal_n = (unsigned(p[1]) << 8) | p[2];
+            size_t pal_off = 3;
+            if (pal_n > 0 && size_t(3) * pal_n + pal_off <= n) {
+                layers.palette.assign(p + pal_off, p + pal_off + size_t(3) * pal_n);
+                if (p[0] & 0x80) {
+                    size_t ds_off = pal_off + size_t(3) * pal_n;
+                    if (ds_off + 3 <= n) {
+                        uint64_t datasize = (uint64_t(p[ds_off]) << 16) |
+                            (uint64_t(p[ds_off+1]) << 8) | p[ds_off+2];
+                        if (datasize > 0 && datasize <= layers.jb2->blits.size() &&
+                            datasize * 2 <= djc::DJVU_CODEC_MAX_OUTPUT) {
+                            std::vector<uint8_t> zz = djc::bzz_decode(
+                                p + ds_off + 3, n - ds_off - 3);
+                            if (zz.size() >= datasize * 2) {
+                                layers.colordata.resize(datasize);
+                                for (uint64_t i = 0; i < datasize; ++i) {
+                                    layers.colordata[i] =
+                                        int((zz[i*2] << 8) | zz[i*2+1]);
+                                    if (layers.colordata[i] >= int(pal_n))
+                                        layers.colordata[i] = -1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if (!page.fg44.empty()) {
+        djc::IW44Decoder dec(true);
+        for (const ChunkRef& c : page.fg44) {
+            auto [p, n] = chunk(c);
+            dec.decode_chunk(p, n);
+        }
+        dec.render(layers.fg, layers.fg_w, layers.fg_h);
+        // 前景分辨率可与页面不同，compose_page 会按比例采样
+        if (layers.fg_w <= 0 || layers.fg_h <= 0) {
+            layers.fg.clear();
+        }
+    } else if (!page.fgjp.empty()) {
+        auto [p, n] = chunk(page.fgjp[0]);
+        layers.fg = djc::jpeg_decode_rgb(p, n, layers.fg_w, layers.fg_h);
+        if (layers.fg_w <= 0 || layers.fg_h <= 0) {
+            layers.fg.clear();
+        }
+    }
+
+    // ---- 合成 + PNG ----
+    std::vector<uint8_t> rgba = djc::compose_page(layers);
+    return djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
 }
 
 // 生成占位 BMP（24 位，含页码点阵），尺寸按页面比例缩放
@@ -720,11 +1154,41 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
             return {};
         }
         int idx = static_cast<int>(page_num);
-        auto it = impl->placeholder_cache.find(idx);
-        if (it != impl->placeholder_cache.end()) return it->second;
-        auto bmp = render_placeholder_bmp(static_cast<size_t>(idx));
-        impl->placeholder_cache[idx] = bmp;
-        return bmp;
+
+        // 缓存命中
+        auto it = impl->img_cache.find(idx);
+        if (it != impl->img_cache.end()) {
+            // 刷新 LRU 顺序
+            auto oi = std::find(impl->img_order.begin(), impl->img_order.end(), idx);
+            if (oi != impl->img_order.end()) {
+                impl->img_order.erase(oi);
+                impl->img_order.push_back(idx);
+            }
+            return it->second.data;
+        }
+
+        // 解码整页图像；任何失败回退为占位图
+        std::vector<uint8_t> result;
+        bool is_png = false;
+        const DjVuPage& page = impl->pages[idx];
+        if (page.has_image_chunks()) {
+            try {
+                result = render_page_png(static_cast<size_t>(idx));
+                is_png = true;
+            } catch (const std::exception& e) {
+                fprintf(stderr, "DjVu: page %d decode failed: %s\n", idx + 1, e.what());
+                result.clear();
+            } catch (...) {
+                fprintf(stderr, "DjVu: page %d decode failed (unknown)\n", idx + 1);
+                result.clear();
+            }
+        }
+        if (result.empty()) {
+            result = render_placeholder_bmp(static_cast<size_t>(idx));
+            is_png = false;
+        }
+        impl->cache_touch(idx, std::move(result), is_png);
+        return impl->img_cache[idx].data;
     }
     // DjVu 为自包含格式，不读取外部文件（避免任意路径读取）
     return {};

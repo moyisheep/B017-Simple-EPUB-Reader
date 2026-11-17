@@ -7,13 +7,18 @@
 #include <memory>
 #include <cstdint>
 #include "Book.h"
+#include "DjVuCodec.h"
 
 // DjVu 阅读器支持：
 // - 完整解析 IFF 容器（AT&T / FORM:DJVM / FORM:DJVU / FORM:DJVI，含 INCL 共享组件引用）
 // - 提取 TXTa/TXTz 文本层（UTF-8，TXTz 经 zlib 解压）
 // - 提取 METa/METz 元数据与 ANTa/ANTz 注释
-// - 页面以文本优先方式渲染；无文本层的扫描页生成占位图
-// 说明：JB2/IW44 图像解码不在本模块范围内，扫描页显示占位图与提示。
+// - 图像解码（自实现，见 DjVuCodec）：
+//     · Sjbz/Djbz（JB2 二值层与共享形状字典）
+//     · BG44/FG44（IW44 小波背景/前景，含渐进精化分块）
+//     · FGbz（BZZ 调色板前景）、Smmr（G4 传真掩码）、BGjp/FGjp（JPEG）
+//     · 页面按 DjVu 多层模型合成 RGBA 后输出 PNG
+// - 扫描页显示真实图像；解码失败的页回退到占位图/文本层
 class DjVuBook : public Book {
 public:
     DjVuBook();
@@ -48,6 +53,9 @@ private:
     void parse_text_chunk(uint64_t off, uint32_t size, bool compressed);
     void parse_annotation_chunk(uint64_t off, uint32_t size, bool compressed);
     void parse_metadata_chunk(uint64_t off, uint32_t size, bool compressed);
+    void apply_dirm_ids();
+    void decode_component_dict(const struct DjVuComponent& comp,
+                               djc::JB2Content& dict) const;
 
     // 工具
     uint16_t read_be16(uint64_t off) const;
@@ -60,7 +68,10 @@ private:
 
     // 页面渲染
     std::string render_page_html(size_t page_index) const;
+    std::vector<uint8_t> render_page_png(size_t page_index) const;
     std::vector<uint8_t> render_placeholder_bmp(size_t page_index) const;
+    std::shared_ptr<djc::JB2Content> resolve_shared_dict(size_t page_index) const;
+    void cache_page_image(size_t page_index, std::vector<uint8_t> data) const;
     static std::string escape_html(const std::string& in);
     static std::string utf8_preview(const std::string& text, size_t max_chars);
 };

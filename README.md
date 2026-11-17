@@ -92,7 +92,7 @@ See [LICENSE](LICENSE) for details.
 Third-party library licenses are listed in [NOTICE](NOTICE).
 
 ## 开发说明
-使用AI辅助开发:
+使用AI辅助开发（偶尔人工改代码）:
 - 当贝AI
 - Kimi K2
 - DeepSeekV3/R1
@@ -100,8 +100,12 @@ Third-party library licenses are listed in [NOTICE](NOTICE).
 - DeepSeekV3.2
 - Qwen4-Max-Preview
 - ChatGPT
+- GLM-5.3
+- GLM-5.3-Flash
+- GLM-5.3-FlashX
+- ZCode
+- SCNet
 
-人工调试加优化功能，估计可能存在许多问题，暂时懒优化了
 
 
-*最后更新时间: 2026-11-16*
+*最后更新时间: 2026-11-17*
