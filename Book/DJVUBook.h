@@ -33,6 +33,12 @@ public:
     virtual std::string get_title() override;
     virtual std::string get_author() override;
     virtual std::string get_version() override;
+
+    // 全文查找（ASCII 大小写不敏感；from_page 为 0 基起始页）。
+    // 命中返回 true：page_out 为 1 基页码，span_idx_out 为该页文字层 span 序号
+    // （与 HTML 覆盖层 span 的 id "dj<pageno>i<idx>" 对应，供锚点滚动定位）。
+    bool find_text(const std::string& query, int from_page,
+                   int& page_out, int& span_idx_out) const;
     virtual std::vector<OCFRef>& get_spine() override;
     virtual OCFPackage& get_ocf_package() override;
     virtual bool has_script() override;
@@ -54,6 +60,7 @@ private:
     void parse_annotation_chunk(uint64_t off, uint32_t size, bool compressed);
     void parse_metadata_chunk(uint64_t off, uint32_t size, bool compressed);
     void apply_dirm_ids();
+    void parse_navm();
     void decode_component_dict(const struct DjVuComponent& comp,
                                djc::JB2Content& dict) const;
 
@@ -62,7 +69,6 @@ private:
     uint32_t read_be32(uint64_t off) const;
     bool in_bounds(uint64_t off, uint64_t len) const;
     std::string read_str(uint64_t off, uint32_t len) const;
-    bool inflate_data(const uint8_t* src, size_t src_len, std::vector<uint8_t>& out) const;
     void extract_metadata(const std::string& sexpr);
     void build_package();
 

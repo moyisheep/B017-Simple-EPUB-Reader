@@ -726,6 +726,32 @@ inline void fetch_rgb2(const std::vector<uint8_t>& pm, int pw, int ph,
     out[0] = src[0]; out[1] = src[1]; out[2] = src[2];
 }
 
+// 盒式最大值缩放二值位图（缩小时保留细笔画，放大时为最近邻）
+static Bits scale_bits(const Bits& src, int dw, int dh) {
+    Bits dst;
+    dst.init(dh, dw, 0);
+    for (int dy = 0; dy < dh; ++dy) {
+        int sy0 = (int)((int64_t)dy * src.h / dh);
+        int sy1 = (int)((int64_t)(dy + 1) * src.h / dh);
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        if (sy1 > src.h) sy1 = src.h;
+        for (int dx = 0; dx < dw; ++dx) {
+            int sx0 = (int)((int64_t)dx * src.w / dw);
+            int sx1 = (int)((int64_t)(dx + 1) * src.w / dw);
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            if (sx1 > src.w) sx1 = src.w;
+            uint8_t v = 0;
+            for (int sy = sy0; sy < sy1 && !v; ++sy) {
+                const uint8_t* srow = src.row(sy);
+                for (int sx = sx0; sx < sx1 && !v; ++sx)
+                    if (srow[sx]) v = 1;
+            }
+            dst.row(dy)[dx] = v;
+        }
+    }
+    return dst;
+}
+
 } // namespace
 
 std::vector<uint8_t> compose_page(const PageLayers& layers) {
@@ -735,13 +761,46 @@ std::vector<uint8_t> compose_page(const PageLayers& layers) {
         size_t(w) * h > DJVU_CODEC_MAX_OUTPUT / 4)
         throw DjVuCodecError{ "compose: bad page size" };
 
+    // ---- JB2 内容视图：原生尺寸与目标不一致时按比例缩放形状与位置 ----
+    // （高分辨率页降采样渲染时保持掩码/调色索引对齐，避免大尺寸中间缓冲）
+    const JB2Content* jb_active = layers.jb2;
+    JB2Content jb_scaled;
+    if (layers.jb2 && !layers.jb2->blits.empty() &&
+        layers.jb2->width > 0 && layers.jb2->height > 0 &&
+        (layers.jb2->width != w || layers.jb2->height != h)) {
+        try {
+            jb_scaled.shapes = layers.jb2->shapes;   // shared_ptr 拷贝，仅替换需缩放者
+            jb_scaled.boxes = layers.jb2->boxes;
+            jb_scaled.width = w;
+            jb_scaled.height = h;
+            for (size_t i = 0; i < layers.jb2->shapes.size(); ++i) {
+                const Bits& sb = *layers.jb2->shapes[i];
+                if (sb.w <= 0 || sb.h <= 0) continue;
+                int dw = std::max(1, (int)((int64_t)sb.w * w / layers.jb2->width));
+                int dh = std::max(1, (int)((int64_t)sb.h * h / layers.jb2->height));
+                if (dw != sb.w || dh != sb.h)
+                    jb_scaled.shapes[i] = std::make_shared<Bits>(scale_bits(sb, dw, dh));
+            }
+            jb_scaled.blits.reserve(layers.jb2->blits.size());
+            for (const JB2Blit& bl : layers.jb2->blits) {
+                JB2Blit b2 = bl;
+                b2.left = (int)((int64_t)bl.left * w / layers.jb2->width);
+                b2.bottom = (int)((int64_t)bl.bottom * h / layers.jb2->height);
+                jb_scaled.blits.push_back(b2);
+            }
+            jb_active = &jb_scaled;
+        } catch (...) {
+            jb_active = layers.jb2;
+        }
+    }
+
     // 构建二值掩码（行 0 = 底）
     std::vector<uint8_t> mask;
     bool has_mask = false;
-    if (layers.jb2 && !layers.jb2->blits.empty() &&
-        layers.jb2->width == w && layers.jb2->height == h) {
+    if (jb_active && !jb_active->blits.empty() &&
+        jb_active->width == w && jb_active->height == h) {
         mask.assign(size_t(w) * h, 0);
-        const JB2Content& jb = *layers.jb2;
+        const JB2Content& jb = *jb_active;
         for (const JB2Blit& bl : jb.blits) {
             if (bl.shapeno >= jb.shapes.size()) continue;
             const Bits& sb = *jb.shapes[bl.shapeno];
@@ -772,7 +831,7 @@ std::vector<uint8_t> compose_page(const PageLayers& layers) {
     std::vector<int> colidx;
     if (two_layer) {
         colidx.assign(size_t(w) * h, -1);
-        const JB2Content& jb = *layers.jb2;
+        const JB2Content& jb = *jb_active;
         for (size_t bi = 0; bi < jb.blits.size(); ++bi) {
             const JB2Blit& bl = jb.blits[bi];
             int ci = layers.colordata[bi];

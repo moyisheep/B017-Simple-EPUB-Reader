@@ -37,7 +37,7 @@ public:
     VirtualDoc();
     ~VirtualDoc();
     void load_book();
-    void OnTreeSelChanged(std::string href);
+    void OnTreeSelChanged(std::string href, std::string anchor = "");
     void update_doc(int client_h);
     void load_html(std::string& href);
     void clear();

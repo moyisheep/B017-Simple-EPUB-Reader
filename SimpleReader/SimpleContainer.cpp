@@ -175,28 +175,27 @@ void SimpleContainer::on_lbutton_up()
 }
 void SimpleContainer::copy_to_clipboard()
 {
-    //if (m_sel_text.empty()) return;
+    if (m_sel_text.empty()) return;
 
-    //const size_t bufSize = (m_sel_text.size() + 1) * sizeof(wchar_t);
-    //if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bufSize)) {
-    //    if (wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem))) {
-    //        // 直接复制整个字符串内容
-    //        wcscpy_s(dst, m_sel_text.size() + 1, m_sel_text.c_str());
-    //        GlobalUnlock(hMem);
+    const size_t bufSize = (m_sel_text.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bufSize)) {
+        if (wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem))) {
+            wcscpy_s(dst, m_sel_text.size() + 1, m_sel_text.c_str());
+            GlobalUnlock(hMem);
 
-    //        if (OpenClipboard(g_hWnd)) {
-    //            EmptyClipboard();
-    //            SetClipboardData(CF_UNICODETEXT, hMem);
-    //            CloseClipboard();
-    //        }
-    //        else {
-    //            GlobalFree(hMem);
-    //        }
-    //    }
-    //    else {
-    //        GlobalFree(hMem);
-    //    }
-    //}
+            if (OpenClipboard(g_hWnd)) {
+                EmptyClipboard();
+                SetClipboardData(CF_UNICODETEXT, hMem);
+                CloseClipboard();
+            }
+            else {
+                GlobalFree(hMem);
+            }
+        }
+        else {
+            GlobalFree(hMem);
+        }
+    }
 }
 
 std::vector<RECT> SimpleContainer::get_selection_rows() const
@@ -340,6 +339,13 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     // 呈现
     m_swapChain->Present(1, 0);
 
+    // 待处理高亮（搜索跳转后，在当前视口坐标下选中匹配文本）
+    if (!m_pending_highlight.empty()) {
+        std::wstring q = std::move(m_pending_highlight);
+        m_pending_highlight.clear();
+        find_and_select(q, 0);
+    }
+
     timer.reset();
     TimerOutput::Instance().print();
 
@@ -352,6 +358,34 @@ void SimpleContainer::clear_selection()
     m_selecting = false;
     m_sel_delta = 0;
     m_sel_rects = {};
+}
+
+// 从当前选区末尾继续查找下一个（无选区则从头）
+bool SimpleContainer::find_next(const std::wstring& query)
+{
+    size_t from = (m_selEnd >= 0) ? (size_t)m_selEnd + 1 : 0;
+    return find_and_select(query, from);
+}
+
+// 在纯文本中查找并选中（大小写不敏感，from 为起始字符偏移）。命中返回 true。
+bool SimpleContainer::find_and_select(const std::wstring& query, size_t from)
+{
+    if (query.empty() || m_plainText.empty()) return false;
+    std::wstring hay = m_plainText;
+    std::wstring needle = query;
+    for (auto& c : hay) c = towlower(c);
+    for (auto& c : needle) c = towlower(c);
+    size_t pos = hay.find(needle, std::min(from, hay.size()));
+    if (pos == std::wstring::npos) return false;
+
+    m_selStart = (int64_t)pos;
+    m_selEnd = (int64_t)(pos + needle.size()) - 1;
+    m_sel_rects.clear();
+    for (const auto& row : get_selection_rows())
+        m_sel_rects.push_back(D2D1::RectF(row.left, row.top, row.right, row.bottom));
+    m_sel_text = get_selection_text();
+    UpdateCache();
+    return true;
 }
 
 
@@ -1318,7 +1352,8 @@ void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
     rt->DrawTextLayout(D2D1::Point2F(static_cast<float>(pos.x),
         static_cast<float>(pos.y)),
         layout, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-    //record_char_boxes(layout, wtxt, GetMainFontNameFromTextLayout(layout), pos);
+    // 记录字符盒：选区/命中测试/复制的基础（含 DjVu 透明文字层）
+    record_char_boxes(layout, wtxt, GetMainFontNameFromTextLayout(layout), pos);
    //timer.reset();
 
     // 4. 绘制装饰线（下划线 / 删除线 / 上划线）

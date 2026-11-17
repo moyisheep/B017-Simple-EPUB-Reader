@@ -5,9 +5,9 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cctype>
-#include <miniz/miniz.h>
 
 // ==================== 内部数据结构 ====================
 
@@ -41,6 +41,17 @@ namespace {
         uint32_t len = 0;
     };
 
+    // TXT 区域树的文字单元（左上原点页面坐标，用于分层渲染与后续划选）
+    struct DjVuTextWord {
+        int x = 0, y = 0, w = 0, h = 0;
+        std::string text;
+    };
+    struct DjVuTextLine {
+        int x = 0, y = 0, w = 0, h = 0;
+        std::string text;
+        std::vector<DjVuTextWord> words;   // 有词级区域时填充
+    };
+
     struct DjVuPage {
         uint32_t width = 0;
         uint32_t height = 0;
@@ -49,6 +60,10 @@ namespace {
         std::string text;             // 提取出的 UTF-8 文本
         bool has_image = false;       // 是否含图像层
         bool has_text_layer = false;
+        // TXT 区域树（词/行坐标）
+        bool has_text_zones = false;
+        std::vector<DjVuTextLine> lines;
+        int text_zone_w = 0, text_zone_h = 0;   // 区域根尺寸（坐标基准，可能与 INFO 尺寸不同）
         // 图像相关块（文件内偏移，按出现顺序）
         std::vector<ChunkRef> sjbz, djbz, smmr;
         std::vector<ChunkRef> bg44, fg44, bgjp, fgjp, fgbz;
@@ -60,6 +75,105 @@ namespace {
                    !fgbz.empty() || !djbz.empty();
         }
     };
+
+    // ---- TXT 区域树解析（镜像 DjVuTXT::Zone::decode：相对坐标 + 0x8000 偏移） ----
+    struct TxtZoneGeom { int x = 0, y = 0, w = 0, h = 0, tstart = 0, tlen = 0; };
+
+    static bool txt_rd16(const uint8_t* d, size_t n, size_t& p, int& v) {
+        if (p + 2 > n) return false;
+        v = ((d[p] << 8) | d[p + 1]) - 0x8000;
+        p += 2;
+        return true;
+    }
+    static bool txt_rd24(const uint8_t* d, size_t n, size_t& p, int& v) {
+        if (p + 3 > n) return false;
+        v = (d[p] << 16) | (d[p + 1] << 8) | d[p + 2];
+        p += 3;
+        return true;
+    }
+    // 清理区域文本：行/段分隔符（LF=0x0A、US=0x1F）与制表符折叠为空格
+    static std::string txt_clean(std::string s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            if (c == '\012' || c == '\037' || c == '\t' || c == '\r') {
+                if (!out.empty() && out.back() != ' ') out += ' ';
+            } else {
+                out += c;
+            }
+        }
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        return out;
+    }
+
+    // 解码单个区域（含子区域递归）。geom_out 返回本区域绝对几何。
+    // ztype: PAGE=1 COLUMN=2 REGION=3 PARAGRAPH=4 LINE=5 WORD=6 CHARACTER=7
+    static bool txt_parse_zone(const uint8_t* d, size_t n, size_t& p,
+                               const TxtZoneGeom* parent, const TxtZoneGeom* prev,
+                               int depth, const std::string& text,
+                               std::vector<DjVuTextLine>& out,
+                               std::vector<DjVuTextWord>* words_target,
+                               int& budget, TxtZoneGeom& geom_out) {
+        if (depth > 8 || budget <= 0 || p >= n) return false;
+        int ztype = d[p++];
+        if (ztype < 1 || ztype > 7) return false;
+        TxtZoneGeom z;
+        if (!txt_rd16(d, n, p, z.x) || !txt_rd16(d, n, p, z.y) ||
+            !txt_rd16(d, n, p, z.w) || !txt_rd16(d, n, p, z.h) ||
+            !txt_rd16(d, n, p, z.tstart) || !txt_rd24(d, n, p, z.tlen))
+            return false;
+        int nchild = 0;
+        if (!txt_rd24(d, n, p, nchild)) return false;
+        // 相对坐标 → 页面坐标（与参考实现一致）
+        if (prev) {
+            if (ztype == 1 || ztype == 4 || ztype == 5) {   // PAGE/PARAGRAPH/LINE
+                z.x += prev->x;
+                z.y = prev->y - (z.y + z.h);
+            } else {                                        // COLUMN/WORD/CHARACTER
+                z.x += prev->x + prev->w;
+                z.y += prev->y;
+            }
+            z.tstart += prev->tstart + prev->tlen;
+        } else if (parent) {
+            z.x += parent->x;
+            z.y = parent->y + parent->h - (z.y + z.h);
+            z.tstart += parent->tstart;
+        }
+        if (z.w <= 0 || z.h <= 0 || z.tstart < 0 || z.tlen < 0 ||
+            z.tstart > (int)text.size() || z.tstart + z.tlen > (int)text.size())
+            return false;
+        --budget;
+
+        std::vector<DjVuTextWord>* target = words_target;
+        if (ztype == 5) {   // LINE：追加行，后续直接子区域（WORD）进本行
+            if (out.size() >= 20000) return false;
+            out.emplace_back();
+            DjVuTextLine& line = out.back();
+            line.x = z.x; line.y = z.y; line.w = z.w; line.h = z.h;
+            line.text = txt_clean(text.substr((size_t)z.tstart, (size_t)z.tlen));
+            target = &out.back().words;
+        } else if (words_target && ztype == 6) {  // WORD
+            if (words_target->size() < 60000) {
+                DjVuTextWord wd;
+                wd.x = z.x; wd.y = z.y; wd.w = z.w; wd.h = z.h;
+                wd.text = txt_clean(text.substr((size_t)z.tstart, (size_t)z.tlen));
+                words_target->push_back(std::move(wd));
+            }
+        }
+
+        TxtZoneGeom child_prev{};
+        bool has_prev = false;
+        for (int i = 0; i < nchild; ++i) {
+            TxtZoneGeom child_geom;
+            if (!txt_parse_zone(d, n, p, &z, has_prev ? &child_prev : nullptr,
+                                depth + 1, text, out, target, budget, child_geom))
+                return false;
+            child_prev = child_geom;
+            has_prev = true;
+        }
+        geom_out = z;
+        return true;
+    }
 
     // 5x7 点阵数字（用于占位图页码）
     const uint8_t kDigitFont[10][7] = {
@@ -144,6 +258,14 @@ struct DjVuBook::Internal {
     std::vector<uint8_t> dirm_raw;           // DIRM 原始数据（如有）
     std::string dirm_default_id;             // 唯一共享组件时的 id
 
+    // NAVM 文档书签（旧式大纲块）
+    struct NavBookmark {
+        std::string title, url;
+        int count = 0, depth = 0, page = 0;
+    };
+    std::vector<uint8_t> navm_raw;           // NAVM 原始数据（如有）
+    std::vector<NavBookmark> nav_entries;    // 解析后的书签（树前序序）
+
     // 页面图像缓存（PNG 或占位 BMP）
     struct PageImageEntry {
         std::vector<uint8_t> data;
@@ -169,6 +291,8 @@ struct DjVuBook::Internal {
         components.clear();
         dirm_raw.clear();
         dirm_default_id.clear();
+        navm_raw.clear();
+        nav_entries.clear();
         img_cache.clear();
         img_order.clear();
         img_bytes = 0;
@@ -231,51 +355,8 @@ std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
     return std::string(reinterpret_cast<const char*>(impl->file_data.data() + off), len);
 }
 
-// zlib 解压（TXTz/ANTz/METz），使用 tinfl 流式接口（跨 miniz 版本稳定），自动扩容并带上限保护
-bool DjVuBook::inflate_data(const uint8_t* src, size_t src_len, std::vector<uint8_t>& out) const {
-    if (src == nullptr || src_len == 0) return false;
-
-    tinfl_decompressor inflator;
-    tinfl_init(&inflator);
-
-    out.resize(64 * 1024);
-    size_t in_pos = 0, out_pos = 0;
-
-    while (true) {
-        size_t in_avail = src_len - in_pos;
-        size_t out_avail = out.size() - out_pos;
-        const mz_uint8* in_next = src + in_pos;
-        mz_uint8* out_next = out.data() + out_pos;
-
-        tinfl_status st = tinfl_decompress(&inflator, in_next, &in_avail,
-            out.data(), out_next, &out_avail, TINFL_FLAG_PARSE_ZLIB_HEADER);
-        in_pos += in_avail;
-        out_pos += out_avail;
-
-        if (st == TINFL_STATUS_DONE) {
-            out.resize(out_pos);
-            return true;
-        }
-        if (st == TINFL_STATUS_HAS_MORE_OUTPUT) {
-            if (out.size() >= DJVU_MAX_INFLATE) {
-                out.clear();
-                return false;
-            }
-            out.resize(out.size() * 2);
-            continue;
-        }
-        if (st == TINFL_STATUS_NEEDS_MORE_INPUT) {
-            if (in_pos >= src_len) {   // 输入耗尽仍未完成：数据截断
-                out.clear();
-                return false;
-            }
-            continue;
-        }
-        // FAILED / BAD_PARAM / ADLER32_MISMATCH 等
-        out.clear();
-        return false;
-    }
-}
+// 注：DjVu 的 z 结尾块（TXTz/ANTz/METz/NAVM 及 DIRM 尾部）均为 BZZ 压缩，
+// 统一由 djc::bzz_decode 解压（见各 parse 函数）。
 
 // ==================== 加载 ====================
 
@@ -379,6 +460,12 @@ bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& form_ty
                                       impl->file_data.data() + data_off + chunk_size);
             }
         }
+        else if (id == "NAVM") {
+            if (in_bounds(data_off, chunk_size)) {
+                impl->navm_raw.assign(impl->file_data.data() + data_off,
+                                      impl->file_data.data() + data_off + chunk_size);
+            }
+        }
         // INFO/NAVM 等顶层块在页面/文档层面另行处理
         pos = data_off + chunk_size;
         if (chunk_size & 1) ++pos;   // IFF 偶数对齐
@@ -399,14 +486,22 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
         uint32_t chunk_size = read_be32(pos + 4);
         uint64_t data_off = pos + 8;
         if (data_off + chunk_size > end) break;
+        if (djc::djv_debug_enabled() && impl->pages.size() <= 3)
+            fprintf(stderr, "  p%zu chunk '%s' len=%u\n",
+                    impl->pages.size(), id.c_str(), chunk_size);
 
         if (id == "INFO") {
             parse_info_chunk(data_off, chunk_size);
         }
         else if (id == "TXTa") {
+            if (djc::djv_debug_enabled())
+                fprintf(stderr, "  page#%zu TXTa len=%u\n", impl->pages.size(), chunk_size);
             parse_text_chunk(data_off, chunk_size, false);
         }
         else if (id == "TXTz") {
+            if (djc::djv_debug_enabled())
+                fprintf(stderr, "  page#%zu TXTz len=%u @%llu\n", impl->pages.size(),
+                        chunk_size, (unsigned long long)data_off);
             parse_text_chunk(data_off, chunk_size, true);
         }
         else if (id == "ANTa") {
@@ -606,6 +701,73 @@ void DjVuBook::apply_dirm_ids() {
     //}
 }
 
+// ==================== NAVM 文档书签 ====================
+
+// NAVM：BZZ 压缩的书签树（参考 DjVmNav::decode）。
+// 每个书签：子节点数(低字节+高字节共 2 字节)、标题长度(2 字节)+标题、URL 长度(3 字节)+URL；
+// 全部书签以树前序形式平铺，count 描述层级。URL 形如 "#N"（页码，1 基）。
+void DjVuBook::parse_navm() {
+    const std::vector<uint8_t>& raw = impl->navm_raw;
+    if (raw.size() < 2 || !impl->nav_entries.empty()) return;
+    try {
+        std::vector<uint8_t> dec = djc::bzz_decode(raw.data(), raw.size());
+        size_t p = 0;
+        auto rd8 = [&](int& v) {
+            if (p >= dec.size()) return false;
+            v = dec[p++];
+            return true;
+        };
+        auto rd16 = [&](int& v) {
+            if (p + 2 > dec.size()) return false;
+            v = (dec[p] << 8) | dec[p + 1];
+            p += 2;
+            return true;
+        };
+        auto rd24 = [&](int& v) {
+            if (p + 3 > dec.size()) return false;
+            v = (dec[p] << 16) | (dec[p + 1] << 8) | dec[p + 2];
+            p += 3;
+            return true;
+        };
+        auto rdstr = [&](int len, std::string& s) {
+            if (len < 0 || p + (size_t)len > dec.size()) return false;
+            s.assign(reinterpret_cast<const char*>(dec.data()) + p, (size_t)len);
+            p += (size_t)len;
+            return true;
+        };
+        int n = 0;
+        if (!rd16(n) || n <= 0 || n > 100000) return;
+        std::vector<int> quota;          // 每层剩余配额（顶层为 n）
+        quota.push_back(n);
+        for (int i = 0; i < n; ++i) {
+            while (!quota.empty() && quota.back() == 0) {
+                quota.pop_back();
+                if (!quota.empty()) --quota.back();
+            }
+            if (quota.empty()) break;    // 配额耗尽（数据不一致，截断）
+            Internal::NavBookmark bm;
+            bm.depth = (int)quota.size() - 1;
+            int lo = 0, hi = 0, tl = 0, ul = 0;
+            if (!rd8(lo) || !rd8(hi) || !rd16(tl) || !rdstr(tl, bm.title) ||
+                !rd24(ul) || !rdstr(ul, bm.url))
+                break;
+            bm.count = (hi << 8) + lo;
+            quota.back() -= 1;
+            quota.push_back(bm.count);   // 子层配额
+            // URL：#N → 页码（1 基）
+            if (bm.url.size() > 1 && bm.url[0] == '#') {
+                std::string num = bm.url.substr(1);
+                if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos)
+                    bm.page = std::atoi(num.c_str());
+            }
+            if (bm.page > 0 && bm.page <= (int)impl->pages.size())
+                impl->nav_entries.push_back(std::move(bm));
+        }
+    } catch (...) {
+        fprintf(stderr, "NAVM parse error\n");
+    }
+}
+
 // ==================== 文本/注释/元数据 ====================
 
 // TXTa/TXTz：uint32 文本长度 + UTF-8 文本 + 二进制结构（忽略结构部分）
@@ -617,7 +779,12 @@ void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
     size_t data_len = 0;
 
     if (compressed) {
-        if (!inflate_data(impl->file_data.data() + off, size, buf)) return;
+        // DjVu 规范：z 结尾块用 BZZ 压缩（非 zlib）
+        try {
+            buf = djc::bzz_decode(impl->file_data.data() + off, size);
+        } catch (const std::exception&) {
+            return;
+        }
         data = buf.data();
         data_len = buf.size();
     }
@@ -627,12 +794,13 @@ void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
         data_len = size;
     }
 
-    if (data_len < 4) return;
-    uint32_t text_len = (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |
-        (uint32_t(data[2]) << 8) | uint32_t(data[3]);
-    if (text_len == 0 || uint64_t(4) + text_len > data_len) return;
+    if (data_len < 3) return;
+    // TXT 帧定：3 字节大端文本长度（与参考 DjVuTXT::decode 一致）
+    uint32_t text_len = (uint32_t(data[0]) << 16) | (uint32_t(data[1]) << 8) |
+        uint32_t(data[2]);
+    if (text_len == 0 || uint64_t(3) + text_len > data_len) return;
 
-    std::string text(reinterpret_cast<const char*>(data + 4), text_len);
+    std::string text(reinterpret_cast<const char*>(data + 3), text_len);
     // 文本层以 \n 分隔行、\t 分隔词；规范化为可读文本
     std::string cleaned;
     cleaned.reserve(text.size());
@@ -645,6 +813,35 @@ void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
     if (!page.text.empty()) page.text += "\n";
     page.text += cleaned;
     page.has_text_layer = true;
+
+    // ---- TXT 区域树（词/行坐标，分层渲染与后续划选的基础） ----
+    if (!page.has_text_zones) {
+        size_t zpos = size_t(3) + text_len;
+        if (zpos < data_len && data[zpos] == 1 /*Zone::version*/) {
+            ++zpos;
+            std::vector<DjVuTextLine> lines;
+            int budget = 50000;
+            size_t p = zpos;
+            TxtZoneGeom root_geom{};
+            bool ok = txt_parse_zone(data, data_len, p, nullptr, nullptr, 0,
+                                     text, lines, nullptr, budget, root_geom);
+            if (djc::djv_debug_enabled())
+                fprintf(stderr, "  TXTz zones: page#%zu text_len=%u ok=%s lines=%zu root=\n            %dx%d @(%d,%d) firstline=(%d,%d,%d,%d)\n",
+                        impl->pages.size(), text_len, ok ? "y" : "n", lines.size(),
+                        root_geom.w, root_geom.h, root_geom.x, root_geom.y,
+                        lines.empty() ? 0 : lines[0].x, lines.empty() ? 0 : lines[0].y,
+                        lines.empty() ? 0 : lines[0].w, lines.empty() ? 0 : lines[0].h);
+            if (ok && !lines.empty()) {
+                page.lines = std::move(lines);
+                page.has_text_zones = true;
+                page.text_zone_w = root_geom.w;    // 百分比基准 = 区域根尺寸
+                page.text_zone_h = root_geom.h;
+            }
+        } else if (djc::djv_debug_enabled()) {
+            fprintf(stderr, "  TXTz zones: page#%zu text_len=%u no-version-byte (zpos=%zu/%zu)\n",
+                    impl->pages.size(), text_len, zpos, data_len);
+        }
+    }
 }
 
 void DjVuBook::parse_annotation_chunk(uint64_t off, uint32_t size, bool compressed) {
@@ -652,7 +849,11 @@ void DjVuBook::parse_annotation_chunk(uint64_t off, uint32_t size, bool compress
     const uint8_t* data = nullptr;
     size_t data_len = 0;
     if (compressed) {
-        if (!inflate_data(impl->file_data.data() + off, size, buf)) return;
+        try {
+            buf = djc::bzz_decode(impl->file_data.data() + off, size);
+        } catch (const std::exception&) {
+            return;
+        }
         data = buf.data();
         data_len = buf.size();
     }
@@ -671,7 +872,11 @@ void DjVuBook::parse_metadata_chunk(uint64_t off, uint32_t size, bool compressed
     const uint8_t* data = nullptr;
     size_t data_len = 0;
     if (compressed) {
-        if (!inflate_data(impl->file_data.data() + off, size, buf)) return;
+        try {
+            buf = djc::bzz_decode(impl->file_data.data() + off, size);
+        } catch (const std::exception&) {
+            return;
+        }
         data = buf.data();
         data_len = buf.size();
     }
@@ -862,15 +1067,30 @@ void DjVuBook::build_package() {
         impl->spine.push_back(ref);
         impl->package.spine.push_back(ref);
 
-        OCFNavPoint nav;
-        nav.label = "Page " + std::to_string(i + 1);
-        if (!impl->pages[i].text.empty()) {
-            std::string preview = utf8_preview(impl->pages[i].text, 50);
-            if (!preview.empty()) nav.label = preview;
+    }
+
+    // 目录：优先 NAVM 文档大纲（真实标题与层级），否则按页生成扁平目录
+    parse_navm();
+    if (!impl->nav_entries.empty()) {
+        for (const auto& bm : impl->nav_entries) {
+            OCFNavPoint nav;
+            nav.label = bm.title;
+            nav.href = "#page=" + std::to_string(bm.page);
+            nav.order = bm.depth;
+            impl->package.toc.push_back(nav);
         }
-        nav.href = href;
-        nav.order = static_cast<int>(i + 1);
-        impl->package.toc.push_back(nav);
+    } else {
+        for (size_t i = 0; i < impl->pages.size(); ++i) {
+            OCFNavPoint nav;
+            nav.label = "Page " + std::to_string(i + 1);
+            if (!impl->pages[i].text.empty()) {
+                std::string preview = utf8_preview(impl->pages[i].text, 50);
+                if (!preview.empty()) nav.label = preview;
+            }
+            nav.href = "#page=" + std::to_string(i + 1);
+            nav.order = 0;
+            impl->package.toc.push_back(nav);
+        }
     }
     impl->package.toc_path = "#toc";
 }
@@ -901,19 +1121,62 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
          << ".djvu-note{color:#999;font-size:0.85em;margin-top:0.8em;}"
          << "img.djvu-page{max-width:100%;height:auto;}"
          << "img.djvu-placeholder{max-width:100%;height:auto;border:1px solid #ddd;}"
+         << ".djvu-page-wrap{position:relative;}"
+         << ".djvu-text span{position:absolute;color:transparent;}"
          << "</style></head><body>";
     html << "<div class=\"djvu-pageinfo\">DjVu · Page " << (page_index + 1)
          << " · " << page.width << "×" << page.height
          << " · " << page.dpi << " dpi</div>";
 
     if (page.has_image_chunks()) {
-        // 扫描页：整页图像（get_binary 内部解码失败时回退占位图）
+        // 扫描页：分层渲染 —— 图像层（视觉）+ 透明文字层（TXT 区域定位，供后续划选/复制）
+        html << "<div class=\"djvu-page-wrap\">";
         html << "<img class=\"djvu-page\" src=\"#page=" << (page_index + 1)
              << "\" alt=\"DjVu page " << (page_index + 1) << "\">";
-        if (!page.text.empty()) {
+        if (page.has_text_zones && !page.lines.empty()) {
+            // 百分比基准：区域根尺寸（TXT 坐标空间），回退 INFO 尺寸
+            const double W = page.text_zone_w > 0 ? page.text_zone_w : page.width;
+            const double H = page.text_zone_h > 0 ? page.text_zone_h : page.height;
+            // TXT 区域为左下原点（y 向上），HTML 为左上原点：top = (H - (y+h)) / H
+            auto pct_x = [&](double v) {
+                double r = v * 100.0 / W;
+                if (r < 0) r = 0;
+                if (r > 100) r = 100;
+                return r;
+            };
+            auto pct_y = [&](double y, double hh) {
+                double r = (H - y - hh) * 100.0 / H;
+                if (r < 0) r = 0;
+                if (r > 100) r = 100;
+                return r;
+            };
+            char buf[192];
+            unsigned span_idx = 0;
+            html << "<div class=\"djvu-text\">";
+            for (const auto& line : page.lines) {
+                if (!line.words.empty()) {
+                    for (const auto& wd : line.words) {
+                        if (wd.text.empty()) continue;
+                        snprintf(buf, sizeof(buf),
+                                 "<span id=\"dj%ui%u\" style=\"left:%.2f%%;top:%.2f%%;width:%.2f%%;height:%.2f%%;\">",
+                                 (unsigned)(page_index + 1), span_idx++,
+                                 pct_x(wd.x), pct_y(wd.y, wd.h), pct_x(wd.w), pct_x(wd.h));
+                        html << buf << escape_html(wd.text) << "</span>";
+                    }
+                } else if (!line.text.empty()) {
+                    snprintf(buf, sizeof(buf),
+                             "<span id=\"dj%ui%u\" style=\"left:%.2f%%;top:%.2f%%;width:%.2f%%;height:%.2f%%;\">",
+                             (unsigned)(page_index + 1), span_idx++,
+                             pct_x(line.x), pct_y(line.y, line.h), pct_x(line.w), pct_x(line.h));
+                    html << buf << escape_html(line.text) << "</span>";
+                }
+            }
+            html << "</div>";
+        } else if (!page.text.empty()) {
             html << "<div class=\"djvu-note\">此页含可提取文本层"
                     "（已用于目录与书签预览）。</div>";
         }
+        html << "</div>";
     }
     else if (!page.text.empty()) {
         // 纯文本页：按空行分段，行内换行保留
@@ -955,6 +1218,15 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
     if (w <= 0 || h <= 0 || w > DJVU_RENDER_MAX_DIM || h > DJVU_RENDER_MAX_DIM ||
         uint64_t(w) * h > DJVU_RENDER_MAX_PIXELS)
         throw djc::DjVuCodecError{ "page size out of range" };
+    // 直接按输出尺寸合成：最终 PNG 限制在 DJVU_PNG_MAX_DIM 内。
+    // 避免“大尺寸合成→再缩到 1600px”的中间内存与时间开销
+    //（背景/前景/JB2 掩码均已支持按比例采样与形状缩放）
+    constexpr int kOutMax = DJVU_PNG_MAX_DIM;
+    if (w > kOutMax || h > kOutMax) {
+        const double s = std::min(double(kOutMax) / w, double(kOutMax) / h);
+        w = std::max(1, int(double(w) * s));
+        h = std::max(1, int(double(h) * s));
+    }
 
     auto chunk = [&](const ChunkRef& c) -> std::pair<const uint8_t*, size_t> {
         if (!in_bounds(c.off, c.len)) throw djc::DjVuCodecError{ "chunk out of range" };
@@ -981,7 +1253,31 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
         int mw = 0, mh = 0;
         auto [p, n] = chunk(page.smmr[0]);
         djc::mmr_decode(p, n, mw, mh, mmr);
-        if (mw == w && mh == h) layers.mmr_mask = &mmr;
+        if (mw == w && mh == h) {
+            layers.mmr_mask = &mmr;
+        } else if (mw > 0 && mh > 0) {
+            // 高分辨率页：盒式最大值降采样到目标尺寸（保留细笔画）
+            std::vector<uint8_t> scaled(size_t(w) * h, 0);
+            for (int y = 0; y < h; ++y) {
+                int sy0 = (int)((int64_t)y * mh / h);
+                int sy1 = (int)((int64_t)(y + 1) * mh / h);
+                if (sy1 <= sy0) sy1 = sy0 + 1;
+                if (sy1 > mh) sy1 = mh;
+                for (int x = 0; x < w; ++x) {
+                    int sx0 = (int)((int64_t)x * mw / w);
+                    int sx1 = (int)((int64_t)(x + 1) * mw / w);
+                    if (sx1 <= sx0) sx1 = sx0 + 1;
+                    if (sx1 > mw) sx1 = mw;
+                    uint8_t v = 0;
+                    for (int sy = sy0; sy < sy1 && !v; ++sy)
+                        for (int sx = sx0; sx < sx1 && !v; ++sx)
+                            if (mmr[size_t(sy) * mw + sx]) v = 1;
+                    scaled[size_t(y) * w + x] = v;
+                }
+            }
+            mmr = std::move(scaled);
+            layers.mmr_mask = &mmr;
+        }
     }
 
     // ---- 背景 ----
@@ -1221,10 +1517,65 @@ std::string DjVuBook::get_current_dir() {
 }
 
 std::string DjVuBook::get_chapter_name_by_id(int spine_id) {
-    if (spine_id >= 0 && spine_id < static_cast<int>(impl->package.toc.size())) {
-        return impl->package.toc[spine_id].label;
+    // NAVM 大纲模式下目录条目与 spine 不再一一对应，按页码 href 匹配
+    if (spine_id >= 0) {
+        const std::string want = "#page=" + std::to_string(spine_id + 1);
+        for (const auto& np : impl->package.toc)
+            if (np.href == want) return np.label;
     }
     return "";
+}
+
+// 全文查找：展平各页文字层 span 文本（与 render_page_html 的 span 顺序一致），
+// ASCII 大小写不敏感匹配；两段式扫描（from_page→末尾、开头→from_page）实现环绕查找
+bool DjVuBook::find_text(const std::string& query, int from_page,
+                         int& page_out, int& span_idx_out) const {
+    if (query.empty()) return false;
+    auto lower = [](std::string s) {
+        for (auto& c : s)
+            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        return s;
+    };
+    const std::string q = lower(query);
+    const int total = (int)impl->pages.size();
+    if (from_page < 0 || from_page >= total) from_page = 0;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const int begin = (pass == 0) ? from_page : 0;
+        const int stop = (pass == 0) ? total : from_page;
+        for (int pi = begin; pi < stop; ++pi) {
+            const DjVuPage& page = impl->pages[pi];
+            if (!page.has_text_zones) continue;
+            std::string concat;
+            std::vector<std::pair<size_t, size_t>> span_pos;   // [start,len) 于 concat
+            for (const auto& line : page.lines) {
+                if (!line.words.empty()) {
+                    for (const auto& wd : line.words) {
+                        if (wd.text.empty()) continue;
+                        span_pos.emplace_back(concat.size(), wd.text.size());
+                        concat += wd.text;
+                        concat += ' ';
+                    }
+                } else if (!line.text.empty()) {
+                    span_pos.emplace_back(concat.size(), line.text.size());
+                    concat += line.text;
+                    concat += ' ';
+                }
+            }
+            const std::string hay = lower(concat);
+            const size_t hit = hay.find(q);
+            if (hit == std::string::npos) continue;
+            for (size_t si = 0; si < span_pos.size(); ++si) {
+                const size_t s = span_pos[si].first;
+                if (hit >= s && hit <= s + span_pos[si].second) {
+                    page_out = pi + 1;                 // 1 基页码
+                    span_idx_out = (int)si;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 std::string DjVuBook::get_title() {

@@ -149,6 +149,8 @@ extern std::unique_ptr<VirtualDoc> g_vd;
 
 extern  std::atomic<float> g_offsetY;
 
+extern std::wstring g_find_pending;   // 搜索跳转后待选中的查询（页面加载完成时消费）
+
 extern AppStates g_states;
 extern AppSettings g_cfg;
 

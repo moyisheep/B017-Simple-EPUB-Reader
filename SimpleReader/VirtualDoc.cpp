@@ -7,7 +7,7 @@
 #include "ScrollBar.h"
 
 // ---------- 点击目录跳转 ----------
-void VirtualDoc::OnTreeSelChanged(std::string href)
+void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 {
     if (href.empty()) return;
 
@@ -21,6 +21,20 @@ void VirtualDoc::OnTreeSelChanged(std::string href)
     int spine_id = get_id_by_href(file_path);
     m_anchor_id = (pos == std::string::npos) ? "" :
         href.substr(pos + 1);
+
+    // DjVu 页面目录：href 本身即 spine 项（"#page=N"），按页码解析
+    if (spine_id < 0 && pos == 0 &&
+        href.compare(0, 6, "#page=") == 0) {
+        const std::string num = href.substr(6);
+        if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos) {
+            spine_id = std::atoi(num.c_str()) - 1;
+            if (spine_id < 0 || spine_id >= (int)m_spine.size()) spine_id = -1;
+        }
+        if (anchor.empty()) m_anchor_id.clear();
+    }
+    // 搜索等调用方可显式指定锚点（如文字层 span 的 id），跳转后滚动定位
+    if (!anchor.empty()) m_anchor_id = anchor;
+    if (spine_id < 0) return;
 
     if (spine_id != get_scroll_position().spine_id)
     {

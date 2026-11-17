@@ -27,6 +27,8 @@ std::future<void> g_parse_task;
 std::unique_ptr<VirtualDoc> g_vd;
 //static float g_scrollY = 0.0f;   // 当前像素偏移
  std::atomic<float> g_offsetY{ 0.0f };
+
+std::wstring g_find_pending;   // 搜索跳转后的待选查询
 //std::vector<FontItem> g_fontList;
 
 

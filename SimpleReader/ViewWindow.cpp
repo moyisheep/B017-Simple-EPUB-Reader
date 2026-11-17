@@ -4,6 +4,90 @@
 
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
+#include "main.h"
+
+// ---------- 查找栏（Ctrl+F）：当前页内高亮 + DjVu 全文跳转 ----------
+static HWND      g_hFindEdit = nullptr;
+static HWND      g_hFindBtn = nullptr;
+static WNDPROC   g_findEditProc = nullptr;
+
+static void find_perform(HWND view);
+static void find_bar_toggle(HWND view);
+static void find_bar_reposition(HWND view);
+
+static LRESULT CALLBACK FindEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_KEYDOWN)
+    {
+        if (w == VK_RETURN) { find_perform(GetParent(h)); return 0; }
+        if (w == VK_ESCAPE) { find_bar_toggle(GetParent(h)); return 0; }
+    }
+    return CallWindowProcW(g_findEditProc, h, m, w, l);
+}
+
+static void find_bar_toggle(HWND view)
+{
+    if (!g_hFindEdit)
+    {
+        g_hFindEdit = CreateWindowExW(WS_EX_TOPMOST, L"EDIT", L"",
+            WS_CHILD | WS_BORDER | ES_AUTOHSCROLL,
+            0, 0, 260, 26, view, (HMENU)1001, GetModuleHandle(nullptr), nullptr);
+        g_hFindBtn = CreateWindowExW(WS_EX_TOPMOST, L"BUTTON", L"查找",
+            WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 76, 26, view, (HMENU)1002, GetModuleHandle(nullptr), nullptr);
+        SendMessageW(g_hFindEdit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        SendMessageW(g_hFindBtn, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        g_findEditProc = (WNDPROC)SetWindowLongPtrW(g_hFindEdit, GWLP_WNDPROC,
+            (LONG_PTR)FindEditProc);
+    }
+    BOOL vis = IsWindowVisible(g_hFindEdit);
+    ShowWindow(g_hFindEdit, vis ? SW_HIDE : SW_SHOWNA);
+    ShowWindow(g_hFindBtn, vis ? SW_HIDE : SW_SHOWNA);
+    find_bar_reposition(view);
+    if (!vis) SetFocus(g_hFindEdit);
+    else SetFocus(view);
+}
+
+static void find_bar_reposition(HWND view)
+{
+    if (!g_hFindEdit || !IsWindowVisible(g_hFindEdit)) return;
+    RECT rc; GetClientRect(view, &rc);
+    MoveWindow(g_hFindEdit, rc.right - 356, 8, 270, 26, TRUE);
+    MoveWindow(g_hFindBtn, rc.right - 80, 8, 72, 26, TRUE);
+}
+
+static void find_perform(HWND view)
+{
+    if (!g_cMain || !g_vd || !g_book) return;
+    wchar_t buf[512] = {};
+    GetWindowTextW(g_hFindEdit, buf, 511);
+    std::wstring q(buf);
+    if (q.empty()) return;
+
+    // 1) 当前已加载内容内查找（命中即高亮）
+    if (g_cMain->find_next(q)) {
+        UpdateCache();
+        return;
+    }
+
+    // 2) DjVu 全文查找（所有页，环绕）→ 跳页 + 锚点定位到词 span →
+    //    页面加载完成后由 m_pending_highlight 自动选中并高亮
+    if (auto* dj = dynamic_cast<DjVuBook*>(g_book.get())) {
+        int page = -1, span_idx = -1;
+        int cur = (int)g_vd->get_scroll_position().spine_id;
+        if (cur < 0) cur = 0;
+        if (dj->find_text(w2a(q), cur, page, span_idx) ||
+            dj->find_text(w2a(q), 0, page, span_idx)) {
+            g_find_pending = q;
+            const std::string anchor = "dj" + std::to_string(page) + "i" +
+                                       std::to_string(span_idx);
+            g_vd->m_anchor_id = anchor;
+            g_vd->OnTreeSelChanged("#page=" + std::to_string(page), anchor);
+            return;
+        }
+    }
+    SetStatus(STATUSBAR_INFO, L"未找到该文本");
+}
 
 LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -19,7 +103,20 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_cMain->resize(rcClient.right, rcClient.bottom);
             UpdateCache();
         }
+        find_bar_reposition(hwnd);
         return 0;
+    }
+    case WM_KEYDOWN:
+    {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (ctrl && wp == 'F') { find_bar_toggle(hwnd); return 0; }
+        if (ctrl && wp == 'C') { if (g_cMain) g_cMain->copy_to_clipboard(); return 0; }
+        break;
+    }
+    case WM_COMMAND:
+    {
+        if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == 1002) { find_perform(hwnd); return 0; }
+        break;
     }
     case WM_LBUTTONDOWN:
     {

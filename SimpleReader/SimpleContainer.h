@@ -222,6 +222,13 @@ public:
     litehtml::uint_ptr getContext();
     void clear_selection();
 
+    // 在纯文本中查找并选中（大小写不敏感）。命中返回 true，高亮随下一帧绘制。
+    bool find_and_select(const std::wstring& query, size_t from);
+    // 从当前选区末尾继续查找下一个（无选区则从头）
+    bool find_next(const std::wstring& query);
+    // 待处理高亮：搜索跳转后，在下一次 present 重建字符盒时自动选中
+    std::wstring m_pending_highlight;
+
     void on_lbutton_dblclk(int x, int y);
     void on_lbutton_up();
     void on_lbutton_down(int x, int y);
