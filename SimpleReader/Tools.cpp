@@ -482,10 +482,13 @@ std::wstring OpenEpubWithDialog(HWND hwnd)
 
     // 过滤器：注意双 null 结尾
     const wchar_t* filter =
-        L"电子书 (EPUB/MOBI/DjVu)\0*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu\0"
+        L"电子书 (EPUB/MOBI/DjVu/TXT/HTML)\0*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.xhtml;*.htm\0"
         L"EPUB 电子书\0*.epub\0"
         L"MOBI 电子书\0*.mobi;*.azw;*.azw3;*.prc\0"
         L"DjVu 文档\0*.djvu\0"
+        L"纯文本\0*.txt\0"
+        L"Markdown\0*.md;*.markdown\0"
+        L"HTML 文档\0*.html;*.xhtml;*.htm\0"
         L"所有文件\0*.*\0";
     ofn.lpstrFilter = filter;
     ofn.nFilterIndex = 1;

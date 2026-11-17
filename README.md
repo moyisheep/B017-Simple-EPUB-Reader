@@ -5,8 +5,14 @@
 
 ## 📌 功能
 - EPUB 阅读器
-- MOBI 阅读器（无压缩 / PalmDOC / HUFF-CDIC；真实目录；插图；CP1252/UTF-8；支持 .mobi/.azw/.azw3/.prc；DRM 文件除外）
-- DjVu 阅读器（文本层渲染、元数据、多页；纯扫描页显示占位图，JB2/IW44 图像解码暂未支持）
+- MOBI 阅读器
+- DjVu 阅读器
+- Markdown
+- txt
+- html
+- xhtml
+- fb2
+- cbz
 - 可指定字体、调整字体大小、行高、页面宽度和页面缩放
 - 支持SVG渲染
 - 支持MathML渲染（有点慢）

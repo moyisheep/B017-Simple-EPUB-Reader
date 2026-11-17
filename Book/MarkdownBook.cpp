@@ -1,0 +1,108 @@
+#include "MarkdownBook.h"
+#include "TextUtil.h"
+#include <cmark-gfm.h>
+#include <cmark-gfm-core-extensions.h>
+#include <cmark-gfm-extension_api.h>
+#include <fstream>
+#include <cstdlib>
+
+// ==================== 加载 ====================
+
+namespace {
+
+    constexpr size_t MD_MAX_FILE = 32ull * 1024 * 1024;   // 文件上限 32MB
+
+    // GFM 核心扩展名
+    const char* const kGfmExtensions[] = {
+        "table", "strikethrough", "tasklist", "autolink"
+    };
+
+    // 标题回退：首个 ATX 标题（# …）或文件名
+    std::string md_first_heading(const std::string& md) {
+        size_t pos = 0;
+        while (pos < md.size()) {
+            size_t e = md.find('\n', pos);
+            if (e == std::string::npos) e = md.size();
+            size_t s = pos;
+            while (s < e && (md[s] == ' ' || md[s] == '\t')) ++s;
+            if (s < e && md[s] == '#') {
+                size_t h = s;
+                while (h < e && md[h] == '#') ++h;
+                if (h < e && md[h] == ' ') {
+                    std::string t = bookutil::trim_str(md.substr(h, e - h));
+                    if (!t.empty()) return t;
+                }
+            }
+            pos = e + 1;
+        }
+        return {};
+    }
+
+} // anonymous namespace
+
+bool MarkdownBook::load(const std::string& path) {
+    clear();
+    if (path.empty()) return false;
+    set_paths(path);
+
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    const std::streamsize sz = f.tellg();
+    if (sz < 0 || static_cast<uint64_t>(sz) > MD_MAX_FILE) return false;
+    f.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw(static_cast<size_t>(sz));
+    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) return false;
+
+    std::string md;
+    if (!bookutil::detect_and_convert(raw, md)) return false;
+    raw.clear();
+    raw.shrink_to_fit();
+    if (md.empty()) return false;
+
+    // ---- cmark-gfm：注册核心扩展 → 挂接 → 解析 → 渲染 HTML ----
+    cmark_gfm_core_extensions_ensure_registered();
+    cmark_mem* mem = cmark_get_default_mem_allocator();
+    cmark_llist* ext_list = nullptr;
+    cmark_parser* parser = cmark_parser_new(CMARK_OPT_DEFAULT);
+    if (!parser) return false;
+
+    for (const char* name : kGfmExtensions) {
+        if (cmark_syntax_extension* ext = cmark_find_syntax_extension(name)) {
+            cmark_parser_attach_syntax_extension(parser, ext);
+            ext_list = cmark_llist_append(mem, ext_list, ext);
+        }
+    }
+
+    cmark_parser_feed(parser, md.data(), md.size());
+    cmark_node* doc_node = cmark_parser_finish(parser);
+    char* html_c = doc_node ? cmark_render_html(doc_node, CMARK_OPT_DEFAULT, ext_list)
+                            : nullptr;
+    cmark_llist_free(mem, ext_list);
+    if (doc_node) cmark_node_free(doc_node);
+    cmark_parser_free(parser);
+    if (!html_c) return false;
+
+    std::string html = html_c;
+    free(html_c);
+    if (html.empty()) return false;
+
+    // 标题：首个 ATX 标题回退文件名
+    std::string name = path;
+    const size_t ps = name.find_last_of("/\\");
+    if (ps != std::string::npos) name = name.substr(ps + 1);
+    std::string heading = md_first_heading(md);
+    const std::string display = !heading.empty() ? heading : name;
+
+    // 包一层完整文档（缩进/字体交给全局样式）
+    std::string full =
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
+        "body{margin:1em auto;max-width:48em;}"
+        "table{border-collapse:collapse;}th,td{border:1px solid #999;padding:4px 8px;}"
+        "code{background:#f4f4f4;padding:0 3px;}"
+        "pre code{display:block;background:#f4f4f4;padding:8px;}"
+        "</style></head><body>" + html + "</body></html>";
+
+    return load_from_html(std::move(full), display);
+}
+
+std::string MarkdownBook::get_version() { return "MARKDOWN"; }

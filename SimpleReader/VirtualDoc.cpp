@@ -22,6 +22,12 @@ void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
     m_anchor_id = (pos == std::string::npos) ? "" :
         href.substr(pos + 1);
 
+    // 纯锚点格式（DjVu/TXT）：spine 项本身以 '#' 开头，整体匹配
+    if (spine_id < 0 && pos == 0) {
+        spine_id = get_id_by_href(href);
+        if (spine_id >= 0) m_anchor_id.clear();
+    }
+
     // DjVu 页面目录：href 本身即 spine 项（"#page=N"），按页码解析
     if (spine_id < 0 && pos == 0 &&
         href.compare(0, 6, "#page=") == 0) {

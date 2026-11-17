@@ -120,6 +120,8 @@ using namespace Gdiplus;
 #include "EPUBBook.h"
 #include "MOBIBook.h"
 #include "DJVUBook.h"
+#include "TXTBook.h"
+#include "BookFactory.h"
 #include "Book.h"
 #include "AppSettings.h"
 #include "AppBootstrap.h"

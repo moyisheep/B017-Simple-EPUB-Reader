@@ -11,6 +11,7 @@
 #include "AppStates.h"
 #include "MOBIBook.h"
 #include "DJVUBook.h"
+#include "BookFactory.h"
 #include "FontPanel.h"
 
 #include <memory>
@@ -31,6 +32,66 @@ void register_main_class()
     w.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     w.lpszMenuName = nullptr;   // ← 必须为空
     RegisterClassEx(&w);
+}
+
+
+// ---------- 关于窗口（F1） ----------
+static LRESULT CALLBACK AboutWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_COMMAND:
+        if (LOWORD(w) == IDOK) { DestroyWindow(h); return 0; }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    default: break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static void show_about_dialog(HWND parent) {
+    static ATOM s_cls = 0;
+    if (!s_cls) {
+        WNDCLASSEXW w{ sizeof(w) };
+        w.style = CS_HREDRAW | CS_VREDRAW;
+        w.lpfnWndProc = AboutWndProc;
+        w.hInstance = GetModuleHandleW(nullptr);
+        w.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        w.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        w.lpszClassName = L"SimpleReader_About";
+        s_cls = RegisterClassExW(&w);
+    }
+    // 已打开则前置
+    if (HWND exist = FindWindowW(L"SimpleReader_About", nullptr)) {
+        SetForegroundWindow(exist);
+        return;
+    }
+
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SimpleReader_About",
+        L"关于 SimpleReader",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, 560, 420,
+        parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+
+    const wchar_t* about_text =
+        L"SimpleReader — 轻量本地图书阅读器\r\n\r\n"
+        L"支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n"
+        L"渲染管线：litehtml + Direct2D / DirectWrite\r\n"
+        L"解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n"
+        L"第三方组件：\r\n"
+        L"  litehtml · miniz · tinyxml2 · blake3\r\n"
+        L"  lunasvg · plutovg · freetype · sqlite3\r\n\r\n"
+        L"定位：高性能 · 打开快速 · 轻量级\r\n"
+        L"（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）";
+    HWND edit = CreateWindowExW(0, L"EDIT", about_text,
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE |
+        ES_AUTOVSCROLL | ES_READONLY,
+        16, 16, 512, 300, dlg, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    HWND ok = CreateWindowExW(0, L"BUTTON", L"确定",
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        448, 340, 84, 30, dlg, (HMENU)IDOK, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(ok, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
 }
 
 
@@ -129,6 +190,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_KEYDOWN:
     {
+        if (wp == VK_F1) { show_about_dialog(hwnd); return 0; }
         RECT rc; GetClientRect(hwnd, &rc);
         float page = rc.bottom - rc.top;
         float line = g_cMain->m_line_height;
@@ -216,31 +278,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             try { g_parse_task.get(); } catch (...) {}
         }
         const wchar_t* ext = wcsrchr(file, L'.');
+        (void)ext;   // 扩展名判定已收敛到 BookFactory（大小写不敏感）
 
-        // 扩展名统一转小写后匹配（兼容 .EPUB / .MoBi 等大小写写法）
-        std::wstring ext_lower;
-        if (ext)
+        // 统一工厂：按扩展名（大小写不敏感）创建对应格式的 Book 实现
+        g_book = BookFactory::create(w2a(file ? std::wstring(file) : std::wstring()));
+        if (!g_book)
         {
-            ext_lower = ext;
-            std::transform(ext_lower.begin(), ext_lower.end(), ext_lower.begin(), ::towlower);
-        }
-
-        if (ext_lower == L".epub")
-        {
-            g_book = std::make_shared<EPUBBook>();
-        }
-        else if (ext_lower == L".mobi" || ext_lower == L".azw" ||
-                 ext_lower == L".azw3" || ext_lower == L".prc")
-        {
-            g_book = std::make_shared<mobi::MobiBook>();
-        }
-        else if (ext_lower == L".djvu")
-        {
-            g_book = std::make_shared<DjVuBook>();
-        }
-        else
-        {
-            SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu）");
+            SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）");
             OutputDebugStringW(L"不支持的文件格式\n");
             CoTaskMemFree((void*)file);   // 释放堆拷贝
             return 0;
