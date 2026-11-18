@@ -40,12 +40,13 @@ namespace {
 
 } // anonymous namespace
 
-bool MarkdownBook::load(const std::string& path) {
+bool MarkdownBook::load(const std::wstring& path) {
     clear();
     if (path.empty()) return false;
-    set_paths(path);
+    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
+    set_paths(path8);
 
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
     if (!f) return false;
     const std::streamsize sz = f.tellg();
     if (sz < 0 || static_cast<uint64_t>(sz) > MD_MAX_FILE) return false;
@@ -87,7 +88,7 @@ bool MarkdownBook::load(const std::string& path) {
     if (html.empty()) return false;
 
     // 标题：首个 ATX 标题回退文件名
-    std::string name = path;
+    std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
     if (ps != std::string::npos) name = name.substr(ps + 1);
     std::string heading = md_first_heading(md);

@@ -331,8 +331,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const wchar_t* ext = wcsrchr(file, L'.');
         (void)ext;   // 扩展名判定已收敛到 BookFactory（大小写不敏感）
 
-        // 统一工厂：按扩展名（大小写不敏感）创建对应格式的 Book 实现
-        g_book = BookFactory::create(w2a(file ? std::wstring(file) : std::wstring()));
+        // 统一工厂：按扩展名（大小写不敏感）创建对应格式的 Book 实现；
+        // 宽路径直达（窄串按 ANSI/GBK 解码会损毁中文路径）
+        g_book = BookFactory::create(file ? std::wstring(file) : std::wstring());
         if (!g_book)
         {
             SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）");
@@ -371,7 +372,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return;
                 }
 
-                if (!loadingBook || !loadingBook->load(w2a(fileGuard.get())))
+                if (!loadingBook || !loadingBook->load(std::wstring(fileGuard.get())))   // 宽路径直达
                 {
                     std::string txt = "[Book] 打开失败: " + w2a(fileGuard.get()) + "\n";
                     OutputDebugStringA(txt.c_str());

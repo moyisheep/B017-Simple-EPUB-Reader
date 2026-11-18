@@ -1,4 +1,5 @@
 #include "MOBIBook.h"
+#include "TextUtil.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -213,8 +214,8 @@ namespace mobi {
 
     // ==================== 文件读取与主流程 ====================
 
-    bool MobiBook::readFile(const std::string& path) {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
+    bool MobiBook::readFile(const std::wstring& path) {
+        std::ifstream file(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
         if (!file.is_open()) {
             return false;
         }
@@ -243,7 +244,7 @@ namespace mobi {
         return result;
     }
 
-    bool MobiBook::load(const std::string& mobi_path) {
+    bool MobiBook::load(const std::wstring& mobi_path) {
         clear();
 
         if (!readFile(mobi_path)) {
@@ -253,7 +254,7 @@ namespace mobi {
             return false;
         }
 
-        book_path_ = normalizePath(mobi_path);
+        book_path_ = normalizePath(bookutil::wide_path_to_utf8(mobi_path));   // 内部统一 UTF-8 保存
         size_t pos = book_path_.find_last_of('/');
         current_dir_ = (pos != std::string::npos) ? book_path_.substr(0, pos + 1) : "./";
 
@@ -854,8 +855,8 @@ namespace mobi {
             // 3) kindle:flow:NNNN?mime=... 引用（KF8 的 CSS/字体等资源）
             size_t flow = findIcase(html, i, "kindle:flow:");
 
-            size_t next = std::min(attr, embed);
-            next = std::min(next, flow);
+            size_t next = (std::min)(attr, embed);
+            next = (std::min)(next, flow);
             if (next == std::string::npos) {
                 out.append(html, i, n - i);
                 break;
@@ -2152,11 +2153,11 @@ namespace mobi {
         uint32_t first_data_offset = static_cast<uint32_t>(min_required_size);
         if (m_pdb_header.app_info_offset > min_required_size &&
             m_pdb_header.app_info_offset < m_file_data.size()) {
-            first_data_offset = std::min(first_data_offset, m_pdb_header.app_info_offset);
+            first_data_offset = (std::min)(first_data_offset, m_pdb_header.app_info_offset);
         }
         if (m_pdb_header.sort_info_offset > min_required_size &&
             m_pdb_header.sort_info_offset < m_file_data.size()) {
-            first_data_offset = std::min(first_data_offset, m_pdb_header.sort_info_offset);
+            first_data_offset = (std::min)(first_data_offset, m_pdb_header.sort_info_offset);
         }
 
         if (first_data_offset > min_required_size) {

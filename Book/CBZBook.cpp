@@ -2,6 +2,7 @@
 #include "TextUtil.h"
 #include <miniz/miniz.h>
 #include <fstream>
+#include <cstdio>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -61,6 +62,7 @@ struct CBZBook::Impl {
     std::string title;
     mz_zip_archive zip{};
     bool zip_open = false;
+    std::FILE* zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear 时 fclose
     std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
     OCFPackage package;
     std::vector<OCFRef> spine;
@@ -70,6 +72,7 @@ struct CBZBook::Impl {
         current_dir.clear();
         title.clear();
         if (zip_open) { mz_zip_reader_end(&zip); zip_open = false; }
+        if (zip_file) { std::fclose(zip_file); zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
         zip = mz_zip_archive{};
         page_names.clear();
         package = OCFPackage();
@@ -82,22 +85,37 @@ CBZBook::~CBZBook() { clear(); }
 
 // ==================== 加载 ====================
 
-bool CBZBook::load(const std::string& path) {
+bool CBZBook::load(const std::wstring& path) {
     clear();
     if (path.empty()) return false;
+    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
 
-    std::ifstream probe(path, std::ios::binary | std::ios::ate);
+    std::ifstream probe(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
     if (!probe) return false;
     const std::streamsize fsz = probe.tellg();
     if (fsz < 0 || static_cast<uint64_t>(fsz) > CBZ_MAX_FILE) return false;
     probe.close();
 
-    if (!mz_zip_reader_init_file(&impl->zip, path.c_str(), 0)) return false;
+    // 宽路径打开（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
+    // vcpkg miniz 3.1.0 无 mz_zip_reader_init_file_w：_wfopen + init_cfile 通道，
+    // FILE* 归本类管理，clear 时 fclose。
+    _wfopen_s(&impl->zip_file, path.c_str(), L"rb");
+    if (!impl->zip_file) return false;
+    _fseeki64(impl->zip_file, 0, SEEK_END);
+    const long long zsz = _ftelli64(impl->zip_file);
+    _fseeki64(impl->zip_file, 0, SEEK_SET);
+    if (zsz <= 0 || static_cast<uint64_t>(zsz) > CBZ_MAX_FILE ||
+        !mz_zip_reader_init_cfile(&impl->zip, impl->zip_file,
+            static_cast<mz_uint64>(zsz), 0)) {
+        std::fclose(impl->zip_file);
+        impl->zip_file = nullptr;
+        return false;
+    }
     impl->zip_open = true;
-    impl->book_path = path;
-    const size_t slash = path.find_last_of("/\\");
+    impl->book_path = path8;
+    const size_t slash = path8.find_last_of("/\\");
     impl->current_dir = (slash != std::string::npos)
-        ? path.substr(0, slash + 1) : "./";
+        ? path8.substr(0, slash + 1) : "./";
 
     // 收集图像条目
     const unsigned n = mz_zip_reader_get_num_files(&impl->zip);
@@ -115,14 +133,14 @@ bool CBZBook::load(const std::string& path) {
     if (impl->page_names.empty()) { clear(); return false; }
 
     // 标题 = 文件名（去扩展名）
-    std::string name = path;
+    std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
     if (ps != std::string::npos) name = name.substr(ps + 1);
     const size_t dot = name.find_last_of('.');
     impl->title = (dot != std::string::npos) ? name.substr(0, dot) : name;
 
     // OCF/spine/toc（漫画：目录仅标题一项，页靠翻页键导航）
-    impl->package.rootfile = path;
+    impl->package.rootfile = path8;
     impl->package.opf_dir = impl->current_dir;
     impl->package.version = "CBZ";
     impl->package.meta["dc:title"] = impl->title;

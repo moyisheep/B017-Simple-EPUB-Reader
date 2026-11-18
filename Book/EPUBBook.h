@@ -17,6 +17,7 @@
 #include <miniz/miniz.h>
 #include <tinyxml2.h>
 #include <blake3.h>
+#include <cstdio>
 
 #include "Book.h"
 
@@ -51,7 +52,7 @@ public:
 
     // -------------- EPUBBook 内部新增成员 --------------
 
-    bool load(const std::string& epub_path) override;
+    bool load(const std::wstring& epub_path) override;
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
 
 
@@ -93,6 +94,7 @@ private:
     std::string m_current_book_path = "";
     std::string m_current_html_path = "";
     mz_zip_archive zip = {};
+    std::FILE* m_zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear/析构时 fclose
 
     // 资源缓存：LRU（list 持数据与访问序，map 索引；shared_ptr 避免命中时整份拷贝）
     struct CacheEntry {

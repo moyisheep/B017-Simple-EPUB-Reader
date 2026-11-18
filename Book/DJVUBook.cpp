@@ -1,4 +1,5 @@
 #include "DJVUBook.h"
+#include "TextUtil.h"
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -360,17 +361,18 @@ std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
 
 // ==================== 加载 ====================
 
-bool DjVuBook::load(const std::string& book_path) {
+bool DjVuBook::load(const std::wstring& book_path) {
     clear();
     if (book_path.empty()) return false;
+    const std::string path8 = bookutil::wide_path_to_utf8(book_path);   // 内部统一 UTF-8 保存
 
-    impl->book_path = book_path;
-    size_t last_slash = book_path.find_last_of("/\\");
+    impl->book_path = path8;
+    size_t last_slash = path8.find_last_of("/\\");
     impl->current_dir = (last_slash != std::string::npos)
-        ? book_path.substr(0, last_slash + 1) : "./";
+        ? path8.substr(0, last_slash + 1) : "./";
 
-    // 一次性读入文件（带上限）
-    std::ifstream file(book_path, std::ios::binary | std::ios::ate);
+    // 一次性读入文件（带上限）；MSVC：ifstream 接受宽路径（窄构造按 ANSI 解释）
+    std::ifstream file(book_path.c_str(), std::ios::binary | std::ios::ate);
     if (!file) return false;
     std::streamsize fsize = file.tellg();
     if (fsize < 16 || static_cast<uint64_t>(fsize) > DJVU_MAX_FILE_SIZE) return false;
@@ -1223,9 +1225,9 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
     //（背景/前景/JB2 掩码均已支持按比例采样与形状缩放）
     constexpr int kOutMax = DJVU_PNG_MAX_DIM;
     if (w > kOutMax || h > kOutMax) {
-        const double s = std::min(double(kOutMax) / w, double(kOutMax) / h);
-        w = std::max(1, int(double(w) * s));
-        h = std::max(1, int(double(h) * s));
+        const double s = (std::min)(double(kOutMax) / w, double(kOutMax) / h);
+        w = (std::max)(1, int(double(w) * s));
+        h = (std::max)(1, int(double(h) * s));
     }
 
     auto chunk = [&](const ChunkRef& c) -> std::pair<const uint8_t*, size_t> {
@@ -1359,12 +1361,12 @@ std::vector<uint8_t> DjVuBook::render_placeholder_bmp(size_t page_index) const {
     // 限制占位图尺寸
     const uint32_t MAX_DIM = 1200;
     if (w > MAX_DIM || h > MAX_DIM) {
-        double scale = std::min(double(MAX_DIM) / w, double(MAX_DIM) / h);
-        w = std::max(1u, uint32_t(w * scale));
-        h = std::max(1u, uint32_t(h * scale));
+        double scale = (std::min)(double(MAX_DIM) / w, double(MAX_DIM) / h);
+        w = (std::max)(1u, uint32_t(w * scale));
+        h = (std::max)(1u, uint32_t(h * scale));
     }
-    w = std::max(w, 64u);
-    h = std::max(h, 64u);
+    w = (std::max)(w, 64u);
+    h = (std::max)(h, 64u);
 
     const uint32_t row_bytes = (w * 3 + 3) & ~3u;
     const uint32_t pixel_size = row_bytes * h;
@@ -1400,7 +1402,7 @@ std::vector<uint8_t> DjVuBook::render_placeholder_bmp(size_t page_index) const {
 
     // 页码点阵（放大绘制，居中）
     std::string num = std::to_string(page_index + 1);
-    uint32_t scale = std::max(2u, std::min(w, h) / 40);
+    uint32_t scale = (std::max)(2u, (std::min)(w, h) / 40);
     uint32_t glyph_w = 5 * scale, glyph_h = 7 * scale, gap = scale;
     uint32_t total_w = uint32_t(num.size()) * glyph_w + uint32_t(num.size() - 1) * gap;
     if (total_w < w - 8 && glyph_h < h - 8) {

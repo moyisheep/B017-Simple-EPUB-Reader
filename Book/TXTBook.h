@@ -14,7 +14,7 @@ public:
     TextBook();
     ~TextBook() override;
 
-    bool load(const std::string& epub_path) override;
+    bool load(const std::wstring& epub_path) override;
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     std::string get_string(const std::string& path) override;
     std::string get_book_path() override;

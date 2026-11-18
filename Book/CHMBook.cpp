@@ -1366,11 +1366,12 @@ CHMBook::~CHMBook() = default;
 
 // ==================== 加载 ====================
 
-bool CHMBook::load(const std::string& path) {
+bool CHMBook::load(const std::wstring& path) {
     impl->clear_state();
     if (path.empty()) return false;
+    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
 
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
     if (!f) return false;
     const std::streamoff fsz = f.tellg();
     if (fsz <= 0 || static_cast<uint64_t>(fsz) > CHM_MAX_FILE) return false;
@@ -1382,10 +1383,10 @@ bool CHMBook::load(const std::string& path) {
     if (!impl->parse_directory()) return false;
     impl->init_compression();
 
-    impl->book_path = path;
-    const size_t slash = path.find_last_of("/\\");
+    impl->book_path = path8;
+    const size_t slash = path8.find_last_of("/\\");
     impl->current_dir = (slash != std::string::npos)
-        ? path.substr(0, slash + 1) : "./";
+        ? path8.substr(0, slash + 1) : "./";
 
     // 主题页
     std::string hhc_html;
@@ -1411,13 +1412,13 @@ bool CHMBook::load(const std::string& path) {
     if (impl->topic_entry.empty()) { impl->clear_state(); return false; }
 
     // OCF
-    std::string name = path;
+    std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
     if (ps != std::string::npos) name = name.substr(ps + 1);
     const size_t dot = name.find_last_of('.');
     if (dot != std::string::npos) name = name.substr(0, dot);
 
-    impl->package.rootfile = path;
+    impl->package.rootfile = path8;
     impl->package.opf_dir = impl->current_dir;
     impl->package.version = "CHM";
     impl->package.meta["title"] = name;

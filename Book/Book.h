@@ -33,7 +33,10 @@ public:
     // 基类必须提供虚析构函数，保证通过 Book* 删除派生类对象时行为正确
     virtual ~Book() = default;
 
-    virtual bool load(const std::string& epub_path) = 0;
+    // 路径为宽字符（UTF-16）：Windows 窄字符文件 API 按 ANSI(ACP) 解释，中文路径打不开。
+    // 实现内部仍以 UTF-8 窄串保存（与 zip 内部名/OCF/SQLite 同域），
+    // 仅在 OS 文件 API 边界用 CP_UTF8 显式互转（见 TextUtil.h）。
+    virtual bool load(const std::wstring& epub_path) = 0;
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) = 0;
 
 

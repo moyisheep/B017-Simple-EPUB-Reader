@@ -38,6 +38,74 @@ inline bool convert_utf16(const std::vector<uint8_t>& raw, size_t offset,
     return true;
 }
 
+// ---------- 路径编码边界（audit：MSVC 窄字符文件 API 按 ANSI(GBK) 解释路径，中文路径打不开） ----------
+// Book 内部路径统一保存 UTF-8 窄串（与 zip 内部名、OCF href、SQLite 存储、
+// get_book_path 消费方的 a2w(CP_UTF8) 同域）。仅在调用 OS 文件 API 的边界
+// 用 CP_UTF8 显式互转，全程不经过 ANSI 代码页，转换无信息丢失。
+
+// UTF-8 路径 → 宽字符（供 std::ifstream 宽构造 / _wfopen 等 OS API 使用）
+inline std::wstring utf8_path_to_wide(const std::string& utf8_path) {
+    if (utf8_path.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8_path.data(),
+                                      static_cast<int>(utf8_path.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    if (n > 0)
+        MultiByteToWideChar(CP_UTF8, 0, utf8_path.data(),
+                            static_cast<int>(utf8_path.size()), w.data(), n);
+    return w;
+}
+
+// 宽字符路径 → UTF-8 窄串（Book::load 宽入参 → 内部 UTF-8 保存）
+inline std::string wide_path_to_utf8(const std::wstring& wide_path) {
+    if (wide_path.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, wide_path.data(),
+                                      static_cast<int>(wide_path.size()),
+                                      nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    if (n > 0)
+        WideCharToMultiByte(CP_UTF8, 0, wide_path.data(),
+                            static_cast<int>(wide_path.size()),
+                            s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+// 分块降级（audit B-12）：整册严格 UTF-8 校验失败时，不再整体回退 ACP——
+// 一个坏字节（下载截断/文件尾截断多字节）会把全书打成 ANSI 乱码。
+// 改为按块尝试严格 UTF-8：成功块保持 UTF-8 原样输出，失败块单独按 ACP
+// 解码后转 UTF-8，坏字节的影响被限制在它所在的块内，不再放大为全书乱码。
+// 块尾最多回退 3 字节，把被切断的 UTF-8 序列（最长 4 字节）整体并入下一块。
+inline bool convert_mixed_to_utf8(const std::vector<uint8_t>& raw, std::string& out) {
+    constexpr size_t CHUNK = 64 * 1024;
+    const char* data = reinterpret_cast<const char*>(raw.data());
+    out.clear();
+    out.reserve(raw.size());
+    for (size_t pos = 0; pos < raw.size(); ) {
+        size_t end = pos + CHUNK;
+        if (end > raw.size()) end = raw.size();
+        // 块尾若切在多字节序列中间（下一字节是延续字节 0x80-0xBF），整体留给下一块
+        for (int k = 0; k < 3 && end > pos && end < raw.size() &&
+             (static_cast<unsigned char>(raw[end]) & 0xC0) == 0x80; ++k) --end;
+
+        // 成功块：严格 UTF-8 校验通过，字节保持原样
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data + pos,
+                                static_cast<int>(end - pos), nullptr, 0) > 0) {
+            out.append(data + pos, end - pos);
+            pos = end;
+            continue;
+        }
+        // 失败块：按 ACP 解码（坏字节区域）后转 UTF-8 拼接
+        const int wl = MultiByteToWideChar(CP_ACP, 0, data + pos,
+                                           static_cast<int>(end - pos), nullptr, 0);
+        if (wl <= 0) return false;
+        std::wstring w(static_cast<size_t>(wl), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, data + pos,
+                            static_cast<int>(end - pos), w.data(), wl);
+        out += wide_to_utf8(w);
+        pos = end;
+    }
+    return true;
+}
+
 // 编码探测：BOM（UTF-8/UTF-16LE/BE）→ UTF-8 严格校验 → ANSI(ACP) 回退。
 // 统一转出 UTF-8。
 inline bool detect_and_convert(const std::vector<uint8_t>& raw, std::string& out) {
@@ -63,16 +131,9 @@ inline bool detect_and_convert(const std::vector<uint8_t>& raw, std::string& out
         return true;
     }
 
-    const int wl = MultiByteToWideChar(CP_ACP, 0,
-                                       reinterpret_cast<const char*>(raw.data()),
-                                       static_cast<int>(raw.size()), nullptr, 0);
-    if (wl <= 0) return false;
-    std::wstring w(static_cast<size_t>(wl), L'\0');
-    MultiByteToWideChar(CP_ACP, 0,
-                        reinterpret_cast<const char*>(raw.data()),
-                        static_cast<int>(raw.size()), w.data(), wl);
-    out = wide_to_utf8(w);
-    return true;
+    // 无 BOM 且非严格 UTF-8：不再整册降级 ACP（audit B-12），改分块降级——
+    // 成功块保持 UTF-8，坏字节所在块按 ACP 解码，影响限制在块内
+    return convert_mixed_to_utf8(raw, out);
 }
 
 inline std::string escape_html_txt(const std::string& s) {

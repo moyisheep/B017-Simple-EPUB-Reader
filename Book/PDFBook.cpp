@@ -696,27 +696,28 @@ struct PDFBook::Impl {
 PDFBook::PDFBook() : impl(std::make_unique<Impl>()) {}
 PDFBook::~PDFBook() { clear(); }
 
-bool PDFBook::load(const std::string& path) {
+bool PDFBook::load(const std::wstring& path) {
     clear();
     const PdfiumApi& api = pdfium_api();
     if (!api.ok) { impl->set_error(api.err); return false; }
     if (path.empty()) { impl->set_error("路径为空"); return false; }
+    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存（错误文案同域）
 
     // 读整本入内存（pdfium 内存加载不复制，file_data 须随 doc 常驻）
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { impl->set_error("无法打开文件：" + path); return false; }
+    std::ifstream f(path.c_str(), std::ios::binary);   // MSVC：ifstream 接受宽路径
+    if (!f) { impl->set_error("无法打开文件：" + path8); return false; }
     f.seekg(0, std::ios::end);
     const std::streamoff fsz = f.tellg();
-    if (fsz <= 0) { impl->set_error("文件为空或不可读：" + path); return false; }
+    if (fsz <= 0) { impl->set_error("文件为空或不可读：" + path8); return false; }
     if (static_cast<uint64_t>(fsz) > PDF_MAX_FILE) {
-        impl->set_error("文件超过 2GB 上限（" + path + "）");
+        impl->set_error("文件超过 2GB 上限（" + path8 + "）");
         return false;
     }
     impl->file_data.resize(static_cast<size_t>(fsz));
     f.seekg(0, std::ios::beg);
     f.read(reinterpret_cast<char*>(impl->file_data.data()), fsz);
     if (static_cast<std::streamoff>(f.gcount()) != fsz) {
-        impl->set_error("文件读取不完整：" + path);
+        impl->set_error("文件读取不完整：" + path8);
         return false;
     }
     f.close();
@@ -746,7 +747,7 @@ bool PDFBook::load(const std::string& path) {
     if (!loaded) {
         const unsigned long e = api.GetLastError();
         impl->set_error("FPDF 打开文档失败（err=" + std::to_string(e) +
-                        "：" + pdf_err_text(e) + "）：" + path);
+                        "：" + pdf_err_text(e) + "）：" + path8);
         impl->close_doc();
         return false;
     }
@@ -754,7 +755,7 @@ bool PDFBook::load(const std::string& path) {
     // 页数
     impl->page_count = api.GetPageCount(impl->doc);
     if (impl->page_count <= 0) {
-        impl->set_error("PDF 页数为 0：" + path);
+        impl->set_error("PDF 页数为 0：" + path8);
         impl->close_doc();
         return false;
     }
@@ -783,10 +784,10 @@ bool PDFBook::load(const std::string& path) {
     }
 
     // 路径与标题回退（文件名去扩展名，与 CBZBook 一致）
-    impl->book_path = path;
-    std::string name = path;
+    impl->book_path = path8;
+    std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
-    impl->current_dir = (ps != std::string::npos) ? path.substr(0, ps + 1) : "./";
+    impl->current_dir = (ps != std::string::npos) ? path8.substr(0, ps + 1) : "./";
     if (ps != std::string::npos) name = name.substr(ps + 1);
     const size_t dot = name.find_last_of('.');
     const std::string stem = (dot != std::string::npos) ? name.substr(0, dot) : name;
@@ -794,7 +795,7 @@ bool PDFBook::load(const std::string& path) {
 
     // OCF/spine/toc（对齐 CBZBook：spine = #p1..#pN，目录可跳页）
     OCFPackage& pkg = impl->package;
-    pkg.rootfile = path;
+    pkg.rootfile = path8;
     pkg.opf_dir = impl->current_dir;
     pkg.version = "PDF";
     pkg.meta["dc:title"] = impl->title;
@@ -841,7 +842,7 @@ bool PDFBook::load(const std::string& path) {
     pkg.toc_path = "#toc";
 
     pdf_dbg("loaded %s: %d pages, %zu bookmarks, pdf version %d",
-            path.c_str(), impl->page_count, impl->toc.size(), impl->file_version);
+            path8.c_str(), impl->page_count, impl->toc.size(), impl->file_version);
     return true;
 }
 

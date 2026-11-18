@@ -113,15 +113,16 @@ TextBook::~TextBook() = default;
 
 // ==================== 加载 ====================
 
-bool TextBook::load(const std::string& path) {
+bool TextBook::load(const std::wstring& path) {
     clear();
     if (path.empty()) return false;
-    impl->book_path = path;
-    const size_t slash = path.find_last_of("/\\");
+    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
+    impl->book_path = path8;
+    const size_t slash = path8.find_last_of("/\\");
     impl->current_dir = (slash != std::string::npos)
-        ? path.substr(0, slash + 1) : "./";
+        ? path8.substr(0, slash + 1) : "./";
 
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
     if (!f) return false;
     const std::streamsize sz = f.tellg();
     if (sz < 0 || static_cast<uint64_t>(sz) > TXT_MAX_FILE) return false;
@@ -135,7 +136,7 @@ bool TextBook::load(const std::string& path) {
     raw.shrink_to_fit();
 
     // 标题 = 文件名（去扩展名）
-    std::string name = path;
+    std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
     if (ps != std::string::npos) name = name.substr(ps + 1);
     const size_t dot = name.find_last_of('.');
@@ -148,7 +149,7 @@ bool TextBook::load(const std::string& path) {
     if (impl->chunks.empty()) return false;
 
     // OCF/spine/toc（目录与块一一对应，扁平层级）
-    impl->package.rootfile = path;
+    impl->package.rootfile = path8;
     impl->package.opf_dir = impl->current_dir;
     impl->package.version = "TXT";
     impl->package.meta["dc:title"] = impl->title;

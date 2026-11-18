@@ -24,7 +24,7 @@ public:
     DjVuBook();
     virtual ~DjVuBook();
 
-    virtual bool load(const std::string& epub_path) override;
+    virtual bool load(const std::wstring& epub_path) override;
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     virtual std::string get_string(const std::string& path) override;
     virtual std::string get_book_path() override;

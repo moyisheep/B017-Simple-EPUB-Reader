@@ -57,6 +57,8 @@ public:
     ReadingRecorder(std::filesystem::path dbPath);
     ~ReadingRecorder();
 
+    // path 为 UTF-8 字节串（Book 实现内经 CP_UTF8 从宽路径转换而来，见 TextUtil.h）：
+    // 此处按字节绑定 SQLite 存储、消费方按 CP_UTF8 解码，全程不经 ANSI，中文不丢字
     void openBook(const std::string absolutePath); // 返回记录（读或建）
     void flush();
     void flushSettingRecord();

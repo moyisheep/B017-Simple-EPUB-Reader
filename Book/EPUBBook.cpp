@@ -1,6 +1,19 @@
 #include "EPUBBook.h"
+#include "TextUtil.h"
 #include <mutex>
+#include <cstdio>
 namespace fs = std::filesystem;
+
+// UTF-8 字节串 → fs::path：经 CP_UTF8 显式转宽构造，避开 fs::path 窄构造的
+// ANSI(ACP) 解码——否则中文内部路径经 generic_string() 往返后与 zip 中央
+// 目录字节名不一致，read_zip 定位失败（audit B-03）。
+static fs::path fs_path_from_u8(const std::string& s) {
+    return fs::path(bookutil::utf8_path_to_wide(s));
+}
+// fs::path → UTF-8 字节串：从宽字符域经 CP_UTF8 显式转回，同上不经 ANSI 代码页
+static std::string fs_path_to_u8(const fs::path& p) {
+    return bookutil::wide_path_to_utf8(p.generic_wstring());
+}
 
 // LRU 资源缓存互斥锁（审计 B-02）：保护 m_cache / m_lru / m_cache_bytes /
 // m_current_html_path。只锁缓存表操作本身；zip 定位与解压等重活全部在锁外完成。
@@ -236,7 +249,7 @@ void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
         np.label = txt ? extract_text(txt) : "";
         np.href = con && con->Attribute("src") ? con->Attribute("src") : "";
         if (!np.href.empty())
-            np.href = resolve_path(fs::path(m_ocf_pkg.toc_path).parent_path().generic_string(), np.href);
+            np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
         np.order = level;               // 层级深度
         out.emplace_back(std::move(np));
 
@@ -259,7 +272,7 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
         np.label = extract_text(a);
         np.href = a->Attribute("href") ? a->Attribute("href") : "";
         if (!np.href.empty())
-            np.href = resolve_path(fs::path(m_ocf_pkg.toc_path).parent_path().generic_string(), np.href);
+            np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
         np.order = level;               // 层级深度
         out.emplace_back(std::move(np));
 
@@ -302,6 +315,7 @@ std::string EPUBBook::extract_text(const tinyxml2::XMLElement* a)
 
 EPUBBook::~EPUBBook() {
     mz_zip_reader_end(&zip);
+    if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
 
     //for (const auto& path : g_tempFontFiles)
     //{
@@ -314,6 +328,7 @@ EPUBBook::~EPUBBook() {
 void EPUBBook::clear()
 {
     mz_zip_reader_end(&zip);
+    if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
     {
         std::lock_guard<std::mutex> lk(s_lruMtx);
         m_cache.clear();
@@ -525,8 +540,9 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
 
 std::string EPUBBook::get_string(const std::string& path)
 {
-    // 词法归一化（不做 URL 解码，spine href 在解析期已解码）
-    std::string norm = fs::path(path).lexically_normal().generic_string();
+    // 词法归一化（不做 URL 解码，spine href 在解析期已解码）；
+    // 宽字符域归一化（audit B-03），避免 fs::path 窄构造按 ANSI 解码损毁中文内部路径
+    std::string norm = fs_path_to_u8(fs_path_from_u8(path).lexically_normal());
     auto mf = read_zip(norm);
     if (!mf || mf->empty()) return {};
     {
@@ -536,13 +552,28 @@ std::string EPUBBook::get_string(const std::string& path)
     return std::string(reinterpret_cast<const char*>(mf->data()), mf->size());
 }
 
-bool EPUBBook::load(const std::string& epub_path) 
+bool EPUBBook::load(const std::wstring& epub_path) 
 {
     clear();                           // 0. 清理上一本书的缓存与解析结果
 
     mz_zip_reader_end(&zip);           // 1. 先关闭旧 zip
+    if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }
     memset(&zip, 0, sizeof(zip));
-    if (!mz_zip_reader_init_file(&zip, epub_path.c_str(), 0)) {
+
+    // 宽路径打开（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
+    // vcpkg miniz 3.1.0 无 mz_zip_reader_init_file_w：_wfopen + init_cfile 通道，
+    // FILE* 归本类管理，clear/析构时 fclose。
+    _wfopen_s(&m_zip_file, epub_path.c_str(), L"rb");
+    long long fsz = -1;
+    if (m_zip_file) {
+        _fseeki64(m_zip_file, 0, SEEK_END);
+        fsz = _ftelli64(m_zip_file);
+        _fseeki64(m_zip_file, 0, SEEK_SET);
+    }
+    if (!m_zip_file || fsz <= 0 ||
+        !mz_zip_reader_init_cfile(&zip, m_zip_file,
+            static_cast<mz_uint64>(fsz), 0)) {
+        if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // 打开失败也释放句柄
         //mz_zip_error err = mz_zip_get_last_error(&zip);
         //std::string err_msg;
 
@@ -589,7 +620,8 @@ bool EPUBBook::load(const std::string& epub_path)
         return false;
     }
 
-    m_current_book_path = epub_path;
+    // 内部统一 UTF-8 保存（get_book_path 消费方按 CP_UTF8 解码）
+    m_current_book_path = bookutil::wide_path_to_utf8(epub_path);
     parse_ocf();
     parse_opf();
     parse_toc();
@@ -610,7 +642,8 @@ bool EPUBBook::load(const std::string& epub_path)
 std::string EPUBBook::get_current_dir()
 {
     std::lock_guard<std::mutex> lk(s_lruMtx);
-    return fs::path(m_current_html_path).parent_path().generic_string();
+    // 宽字符域取父目录（audit B-03），同 resolve_path
+    return fs_path_to_u8(fs_path_from_u8(m_current_html_path).parent_path());
 }
 
 
@@ -655,8 +688,10 @@ std::string EPUBBook::url_decode(const std::string& in) {
 }
 std::string EPUBBook::resolve_path(std::string base_url, std::string href)
 {
-    fs::path p = fs::path(base_url) / url_decode(href);
-    return p.lexically_normal().generic_string();
+    // 拼接与归一化全程宽字符（audit B-03）：fs::path 窄构造按 ANSI 解码会损毁
+    // 中文内部路径；CP_UTF8 显式往返保证与 zip 中央目录字节名一致
+    fs::path p = fs_path_from_u8(base_url) / fs_path_from_u8(url_decode(href));
+    return fs_path_to_u8(p.lexically_normal());
 }
 std::string EPUBBook::get_book_path()
 {

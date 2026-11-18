@@ -17,17 +17,18 @@
 namespace {
 
     // 取小写扩展名（含点）；无扩展名返回空
-    std::string lower_ext(const std::string& path) {
-        const size_t pos = path.find_last_of('.');
-        if (pos == std::string::npos) return {};
-        std::string ext = path.substr(pos);
-        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::wstring lower_ext(const std::wstring& path) {
+        const size_t pos = path.find_last_of(L'.');
+        if (pos == std::wstring::npos) return {};
+        std::wstring ext = path.substr(pos);
+        for (auto& c : ext) c = static_cast<wchar_t>(std::tolower(static_cast<unsigned char>(c)));
         return ext;
     }
 
-    // 读文件头（魔数嗅探用）；失败/空文件返回空
-    std::vector<uint8_t> read_head(const std::string& path, size_t n) {
-        std::ifstream f(path, std::ios::binary);
+    // 读文件头（魔数嗅探用）；失败/空文件返回空。
+    // MSVC 扩展：ifstream 接受 const wchar_t*（窄构造按 ANSI 解释路径，中文路径打不开）
+    std::vector<uint8_t> read_head(const std::wstring& path, size_t n) {
+        std::ifstream f(path.c_str(), std::ios::binary);
         if (!f) return {};
         std::vector<uint8_t> h(n);
         f.read(reinterpret_cast<char*>(h.data()), static_cast<std::streamsize>(n));
@@ -50,8 +51,8 @@ namespace {
 
 } // anonymous namespace
 
-std::shared_ptr<Book> BookFactory::create(const std::string& path) {
-    const std::string ext = lower_ext(path);
+std::shared_ptr<Book> BookFactory::create(const std::wstring& path) {
+    const std::wstring ext = lower_ext(path);
     const std::vector<uint8_t> head = read_head(path, 64);
 
     // ---------- 魔数嗅探优先（扩展名不可信：实测存在 .cbr 实为 ZIP 等情况） ----------
@@ -69,19 +70,19 @@ std::shared_ptr<Book> BookFactory::create(const std::string& path) {
     }
 
     // ---------- 扩展名兜底（纯文本类无可靠魔数） ----------
-    if (ext == ".epub") return std::make_shared<EPUBBook>();
-    if (ext == ".mobi" || ext == ".azw" || ext == ".azw3" || ext == ".prc")
+    if (ext == L".epub") return std::make_shared<EPUBBook>();
+    if (ext == L".mobi" || ext == L".azw" || ext == L".azw3" || ext == L".prc")
         return std::make_shared<mobi::MobiBook>();
-    if (ext == ".djvu" || ext == ".djv") return std::make_shared<DjVuBook>();
-    if (ext == ".txt" || ext == ".log") return std::make_shared<TextBook>();
-    if (ext == ".md" || ext == ".markdown")
+    if (ext == L".djvu" || ext == L".djv") return std::make_shared<DjVuBook>();
+    if (ext == L".txt" || ext == L".log") return std::make_shared<TextBook>();
+    if (ext == L".md" || ext == L".markdown")
         return std::make_shared<MarkdownBook>();
-    if (ext == ".html" || ext == ".xhtml" || ext == ".htm" || ext == ".xht")
+    if (ext == L".html" || ext == L".xhtml" || ext == L".htm" || ext == L".xht")
         return std::make_shared<HtmlBook>();
-    if (ext == ".cbz" || ext == ".zip") return std::make_shared<CBZBook>();
-    if (ext == ".cbr") return std::make_shared<CBRBook>();
-    if (ext == ".chm") return std::make_shared<CHMBook>();
-    if (ext == ".pdf") return std::make_shared<PDFBook>();
+    if (ext == L".cbz" || ext == L".zip") return std::make_shared<CBZBook>();
+    if (ext == L".cbr") return std::make_shared<CBRBook>();
+    if (ext == L".chm") return std::make_shared<CHMBook>();
+    if (ext == L".pdf") return std::make_shared<PDFBook>();
 
     // 无已知扩展名：内容以 '<'（忽略 BOM/空白）开头时按 HTML 处理
     for (size_t i = 0; i < head.size() && i < 8; ++i) {
@@ -93,6 +94,6 @@ std::shared_ptr<Book> BookFactory::create(const std::string& path) {
     return nullptr;
 }
 
-bool BookFactory::is_supported(const std::string& path) {
+bool BookFactory::is_supported(const std::wstring& path) {
     return create(path) != nullptr;
 }

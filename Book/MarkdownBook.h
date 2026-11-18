@@ -7,7 +7,7 @@
 // 表格 / 删除线 / 任务列表 / 自动链接），渲染复用 HtmlBook 管线与本地资源读取。
 class MarkdownBook : public HtmlBook {
 public:
-    bool load(const std::string& epub_path) override;
+    bool load(const std::wstring& epub_path) override;
     std::string get_version() override;
 };
 
