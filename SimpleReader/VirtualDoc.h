@@ -38,6 +38,9 @@ public:
     ~VirtualDoc();
     void load_book();
     void OnTreeSelChanged(std::string href, std::string anchor = "");
+    // 页面族导航（DjVu/CBZ）：跳到指定页起点；当前页序号
+    bool jump_to_page(int spine_id);
+    int  current_page();
     void update_doc(int client_h);
     void load_html(std::string& href);
     void clear();

@@ -117,6 +117,9 @@ std::unique_ptr<ScrollBarEx> g_scrollbar;
 // ---------- 入口 ----------
 int WINAPI wWinMain(HINSTANCE h, HINSTANCE, LPWSTR, int n)
 {
+    // 0. 加载全局设置（夜间模式/漫画设置；影响容器背景初始化）
+    g_cfg.load_global();
+
     // 1. 分配控制台
     //AllocConsole();
 

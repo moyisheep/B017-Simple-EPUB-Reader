@@ -489,6 +489,7 @@ std::wstring OpenEpubWithDialog(HWND hwnd)
         L"纯文本\0*.txt\0"
         L"Markdown\0*.md;*.markdown\0"
         L"HTML 文档\0*.html;*.xhtml;*.htm\0"
+        L"CBZ 漫画\0*.cbz\0"
         L"所有文件\0*.*\0";
     ofn.lpstrFilter = filter;
     ofn.nFilterIndex = 1;
@@ -1294,8 +1295,13 @@ void save_document_html(litehtml::document::ptr doc) {
  {
      std::ostringstream style;
      style << "<style>\n"
-         << ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" << g_cfg.line_height << ";}\n"
-         << "</style>\n";
+         << ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" << g_cfg.line_height << ";}\n";
+     // 夜间模式：反转正文背景与文字（图像微降亮度减轻刺眼）
+     if (g_cfg.night_mode) {
+         style << "html,body{background:#1e1e1e;color:#c8c8c8;}\n"
+               << "img{opacity:0.85;}\n";
+     }
+     style << "</style>\n";
 
      const std::string& block = style.str();
      size_t pos = html.find("</head>");

@@ -72,6 +72,36 @@ void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 
 
 
+// 页面族导航：跳到指定 spine 块的起始位置；成功返回 true
+bool VirtualDoc::jump_to_page(int spine_id)
+{
+    float top = 0.0f;
+    for (const auto& b : m_blocks)
+    {
+        if (b.spine_id == spine_id)
+        {
+            float desired = std::clamp(top, 0.0f, std::max(0.0f, m_height - 1.0f));
+            g_offsetY.store(desired, std::memory_order_relaxed);
+            return true;
+        }
+        top += b.height;
+    }
+    return false;
+}
+
+// 当前滚动位置所在页（spine 块序号）
+int VirtualDoc::current_page()
+{
+    const float y = g_offsetY.load(std::memory_order_relaxed);
+    float acc = 0.0f;
+    for (const auto& b : m_blocks)
+    {
+        if (y < acc + b.height) return b.spine_id;
+        acc += b.height;
+    }
+    return m_blocks.empty() ? -1 : m_blocks.back().spine_id;
+}
+
 VirtualDoc::VirtualDoc()
 {
     m_worker = std::thread(&VirtualDoc::workerLoop, this);

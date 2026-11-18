@@ -222,6 +222,9 @@ public:
     litehtml::uint_ptr getContext();
     void clear_selection();
 
+    // 主题切换：按 g_cfg.background_color 重建背景画刷并重绘
+    void apply_theme();
+
     // 在纯文本中查找并选中（大小写不敏感）。命中返回 true，高亮随下一帧绘制。
     bool find_and_select(const std::wstring& query, size_t from);
     // 从当前选区末尾继续查找下一个（无选区则从头）

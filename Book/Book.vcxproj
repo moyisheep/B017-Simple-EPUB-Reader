@@ -150,6 +150,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="BookFactory.cpp" />
+    <ClCompile Include="CBZBook.cpp" />
     <ClCompile Include="DJVUBook.cpp" />
     <ClCompile Include="DjVuCodec.cpp" />
     <ClCompile Include="DjVuIW44.cpp" />
@@ -162,6 +163,7 @@
   <ItemGroup>
     <ClInclude Include="Book.h" />
     <ClInclude Include="BookFactory.h" />
+    <ClInclude Include="CBZBook.h" />
     <ClInclude Include="DJVUBook.h" />
     <ClInclude Include="DjVuCodec.h" />
     <ClInclude Include="DjVuZP.h" />

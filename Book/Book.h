@@ -62,4 +62,7 @@ public:
     virtual bool has_script() { return false; }
     virtual bool has_font() { return false; }
     virtual bool has_css() { return false; }
+
+    // 分页族格式（DjVu/CBZ/PDF…）：页面可作为独立单元翻页
+    virtual bool is_paged() const { return false; }
 };

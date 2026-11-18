@@ -44,6 +44,7 @@ public:
     virtual bool has_script() override;
     virtual bool has_font() override;
     virtual bool has_css() override;
+    bool is_paged() const override { return true; }   // DjVu：页面族
     virtual void clear() override;
     virtual std::string resolve_path(std::string base_url, std::string href) override;
 

@@ -360,6 +360,14 @@ void SimpleContainer::clear_selection()
     m_sel_rects = {};
 }
 
+// 主题切换：按 g_cfg.background_color 重建背景画刷并重绘
+void SimpleContainer::apply_theme()
+{
+    if (m_dc)
+        m_dc->CreateSolidColorBrush(g_cfg.background_color, &m_backgroundBrush);
+    InvalidateRect(m_hwnd, nullptr, TRUE);
+}
+
 // 从当前选区末尾继续查找下一个（无选区则从头）
 bool SimpleContainer::find_next(const std::wstring& query)
 {
@@ -2811,7 +2819,7 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     //BuildFontList();
     InitDefaultFont();
     m_dc->CreateSolidColorBrush(
-        D2D1_COLOR_F{ 1.0, 1.0, 1.0, 1.0 },
+        g_cfg.background_color,
         &m_backgroundBrush);
     m_dc->CreateSolidColorBrush(
         D2D1_COLOR_F{ 1.0, 0.0, 0.0, 1.0 },

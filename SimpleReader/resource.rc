@@ -87,6 +87,9 @@ BEGIN
             MENUITEM "o 恢复", ID_ZOOM_RESET
         END
         MENUITEM SEPARATOR     // ← 分隔符
+        MENUITEM "漫画 右开（日漫方向）", IDM_COMIC_RTL
+        MENUITEM "漫画 适宽", IDM_COMIC_FIT_WIDTH, CHECKED
+        MENUITEM SEPARATOR     // ← 分隔符
         MENUITEM "恢复默认", ID_RESET_ALL
     END
     POPUP "&显示"
@@ -96,6 +99,8 @@ BEGIN
         MENUITEM "滚动条",                         IDM_TOGGLE_SCROLLBAR_WINDOW, CHECKED
         MENUITEM "菜单栏",                         IDM_TOGGLE_MENUBAR_WINDOW, CHECKED
         MENUITEM "显示 帧率", IDM_TOGGLE_FRAME_RATE, CHECKED
+        MENUITEM SEPARATOR     // ← 分隔符
+        MENUITEM "夜间模式", IDM_TOGGLE_NIGHT
     END
 END
 

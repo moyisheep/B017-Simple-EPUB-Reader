@@ -83,5 +83,16 @@ struct AppSettings {
     1.0f              // A
     };
 
+    // 显示主题：0 白天 / 1 夜间
+    int night_mode = 0;
+
+    // 漫画阅读（页面族：DjVu/CBZ）
+    bool comic_rtl = false;        // 右开（日漫方向）：翻页顺序反转
+    bool comic_fit_width = true;   // 适宽（页面显示用）
+
+    // 全局设置持久化：%APPDATA%\SimpleReader\settings.ini
+    void load_global();
+    void save_global();
+
 };
 

@@ -95,6 +95,16 @@ static void show_about_dialog(HWND parent) {
 }
 
 
+// ---------- 夜间模式应用 ----------
+static void apply_night_mode()
+{
+    g_cfg.background_color = g_cfg.night_mode
+        ? D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f }   // #1e1e1e
+        : g_cfg.default_background_color;
+    if (g_cMain) g_cMain->apply_theme();
+}
+
+
 // ---------- 窗口 ----------
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -166,6 +176,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         SendMessage(g_hWnd, WM_SIZE, 0, 0);
 
+        // 夜间/漫画初始状态（INI 加载后同步菜单与背景）
+        apply_night_mode();
+        if (GetMenu(g_hWnd)) {
+            CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_NIGHT,
+                MF_BYCOMMAND | (g_cfg.night_mode ? MF_CHECKED : MF_UNCHECKED));
+            CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_RTL,
+                MF_BYCOMMAND | (g_cfg.comic_rtl ? MF_CHECKED : MF_UNCHECKED));
+            CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_FIT_WIDTH,
+                MF_BYCOMMAND | (g_cfg.comic_fit_width ? MF_CHECKED : MF_UNCHECKED));
+        }
+
         SetForegroundWindow(hwnd);          // 关键：把输入焦点抢过来
         return 0;
     }
@@ -191,6 +212,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     {
         if (wp == VK_F1) { show_about_dialog(hwnd); return 0; }
+
+        // 页面族（DjVu/CBZ）：整页翻页（漫画右开方向可反转）
+        if (g_book && g_book->is_paged() && g_vd)
+        {
+            const bool rtl = g_cfg.comic_rtl;
+            const int cur = g_vd->current_page();
+            int target = -1;
+            if (wp == VK_NEXT)  target = rtl ? cur - 1 : cur + 1;
+            if (wp == VK_PRIOR) target = rtl ? cur + 1 : cur - 1;
+            if (wp == VK_LEFT)  target = rtl ? cur + 1 : cur - 1;
+            if (wp == VK_RIGHT) target = rtl ? cur - 1 : cur + 1;
+            if (target >= 0 && g_vd->jump_to_page(target))
+            {
+                UpdateCache();
+                InvalidateRect(g_hView, nullptr, FALSE);
+                return 0;
+            }
+        }
+
         RECT rc; GetClientRect(hwnd, &rc);
         float page = rc.bottom - rc.top;
         float line = g_cMain->m_line_height;
@@ -608,6 +648,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         switch (LOWORD(wp))
         {
+        case IDM_TOGGLE_NIGHT:
+            g_cfg.night_mode = g_cfg.night_mode ? 0 : 1;
+            apply_night_mode();
+            CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_NIGHT,
+                MF_BYCOMMAND | (g_cfg.night_mode ? MF_CHECKED : MF_UNCHECKED));
+            g_cfg.save_global();
+            UpdateCache();
+            return 0;
+
+        case IDM_COMIC_RTL:
+            g_cfg.comic_rtl = !g_cfg.comic_rtl;
+            CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_RTL,
+                MF_BYCOMMAND | (g_cfg.comic_rtl ? MF_CHECKED : MF_UNCHECKED));
+            g_cfg.save_global();
+            return 0;
+
+        case IDM_COMIC_FIT_WIDTH:
+            g_cfg.comic_fit_width = !g_cfg.comic_fit_width;
+            CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_FIT_WIDTH,
+                MF_BYCOMMAND | (g_cfg.comic_fit_width ? MF_CHECKED : MF_UNCHECKED));
+            g_cfg.save_global();
+            return 0;
+
         case IDM_TOGGLE_CSS:
             g_cfg.enableCSS = !g_cfg.enableCSS;
             CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CSS,
