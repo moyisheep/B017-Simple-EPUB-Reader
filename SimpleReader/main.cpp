@@ -4,37 +4,17 @@
 
 
 
-HWND  g_hToc = nullptr;    // 侧边栏 TreeView
 HIMAGELIST g_hImg = nullptr;   // 图标(可选)
 HWND      g_hWnd = nullptr;
 HWND g_hStatus = nullptr;   // 状态栏句柄
-HWND g_hView = nullptr;
-HWND g_hTooltip = nullptr;
-HWND g_hImageview = nullptr;
-HWND g_hViewScroll = nullptr;
-HWND g_hHomepage = nullptr;
 // ---------- 全局 ----------
+// M2 渲染宿主解耦：渲染层全局（窗口句柄/容器/文档/滚动状态/管线对象）的定义
+// 已搬移至 RenderHost.cpp；extern 声明仍在 Constants.h，旧引用点编译不变。
 HINSTANCE g_hInst;
-std::shared_ptr<SimpleContainer> g_cMain;
-std::shared_ptr<SimpleContainer> g_cTooltip;
-std::shared_ptr<SimpleContainer> g_cImage;
-std::shared_ptr<SimpleContainer> g_cHome;
-
-std::shared_ptr<Book>  g_book;
-
-std::future<void> g_parse_task;
-
-std::unique_ptr<VirtualDoc> g_vd;
-//static float g_scrollY = 0.0f;   // 当前像素偏移
- std::atomic<float> g_offsetY{ 0.0f };
-
-std::wstring g_find_pending;   // 搜索跳转后的待选查询
-//std::vector<FontItem> g_fontList;
 
 
 
 
-AppStates g_states;
 AppSettings g_cfg;
 
 
@@ -43,35 +23,19 @@ AppSettings g_cfg;
 
 
 
-std::unique_ptr<AppBootstrap> g_bootstrap;
 std::unique_ptr<ReadingRecorder> g_recorder;
 
- MMRESULT g_tickTimer = 0;   // 0 表示当前没有定时器
  MMRESULT g_flushTimer = 0;
 
  MMRESULT g_updateTimer = 0;
 
- MMRESULT g_scrollTimer = 0;
  MMRESULT g_framerateTimer = 0;
-std::atomic<float> g_velocity{ 0 };     // 像素/秒
 
 
 #include "Lang.h"
-int g_center_offset = 0;
-
-std::string g_globalCSS = "";
-
  int   g_splitX = 200;       // 当前 TOC 宽度（初始值）
  bool  g_dragging = false;     // 是否正在拖动
- bool  g_imageview_dragging = false;
- POINT g_imageview_drag_pos{ 0,0 };
  bool g_mouse_tracked = false;
-
-
- int g_imageviewRenderW = 0;
-// 全局
-std::unique_ptr<TocPanel> g_toc;
-std::unique_ptr<ScrollBarEx> g_scrollbar;
 
 //std::vector<std::wstring> g_fontNames;       // 保存字体名
 // 1. 在全局或合适位置声明

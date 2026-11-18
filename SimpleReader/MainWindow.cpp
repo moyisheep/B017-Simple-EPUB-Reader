@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "RenderHost.h"
 #include "ViewWindow.h"
 #include "Tooltip.h"
 #include "TocPanel.h"
@@ -19,8 +20,6 @@
 #include <memory>
 #include <cstdint>
 #include <mutex>
-
-namespace { std::atomic<ULONG_PTR> g_loadGeneration{ 0 }; }
 
 // VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
 extern std::mutex g_vdStateMtx;
@@ -115,72 +114,19 @@ static void apply_night_mode()
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
-
-        register_view_class();
-
-        register_tooltip_class();
-        register_imageview_class();
-        register_scrollbar_class();
-        register_toc_class();
-        register_homepage_class();
-        // 放在主窗口 CreateWindow 之后
+        // 壳层：状态栏仍属主窗口（渲染宿主不包含状态栏）
         g_hStatus = CreateWindowEx(
             0, STATUSCLASSNAME, L"就绪",
             WS_CHILD | SBARS_SIZEGRIP,
             0, 0, 0, 0,           // 位置和大小由 WM_SIZE 调整
             hwnd, nullptr, g_hInst, nullptr);
 
-        // 2. 创建
-        g_hToc = CreateWindowExW(
-            WS_EX_COMPOSITED,          // 双缓冲
-            TOC_CLASS,                 // 用注册的类名
-            nullptr,
-            WS_CHILD | WS_BORDER,
-            0, 0, 200, 600,
-            hwnd, (HMENU)100, g_hInst, nullptr);
-
-
-
-        g_hView = CreateWindowExW(
-            0, VIEW_CLASS, nullptr,
-            WS_CHILD | WS_CLIPSIBLINGS,
-            0, 0, 1, 1,
-            hwnd, (HMENU)101, g_hInst, nullptr);
-
-        g_hTooltip = CreateWindowExW(
-            WS_EX_COMPOSITED,
-            TOOLTIP_CLASS, nullptr,
-            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_BORDER,
-            0, 0, 300, 200,
-            hwnd, nullptr, g_hInst, nullptr);
-
-
-        g_hImageview = CreateWindowExW(
-            WS_EX_COMPOSITED,
-            IMAGEVIEW_CLASS, nullptr,
-            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_BORDER,
-            0, 0, 300, 200,
-            hwnd, nullptr, g_hInst, nullptr);
-
-
-        g_hViewScroll = CreateWindowExW(0, SCROLLBAR_CLASS, L"",
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            0, 0, 0, 0, hwnd, nullptr,
-            g_hInst, nullptr);
-
-        g_hHomepage = CreateWindowExW(0, HOMEPAGE_CLASS, L"",
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            0, 0, 0, 0, hwnd, nullptr,
-            g_hInst, nullptr);
-
-        g_bootstrap = std::make_unique<AppBootstrap>();
-
-        // =====初始化隐藏=====
-
+        // 渲染宿主：类注册 + 子窗口创建 + AppBootstrap 装配 + 首次布局（原内联代码搬移至 RenderHost）
+        RECT rcClient;
+        GetClientRect(hwnd, &rcClient);
+        create_render_host(hwnd, rcClient);
 
         DragAcceptFiles(hwnd, TRUE);
-
-        SendMessage(g_hWnd, WM_SIZE, 0, 0);
 
         // 夜间/漫画初始状态（INI 加载后同步菜单与背景）
         apply_night_mode();
@@ -316,83 +262,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EPUB_OPEN:
     {
         const wchar_t* file = (const wchar_t*)lp;
-        // Do not replace the current book while a previous parser still owns it.
-        if (g_parse_task.valid() &&
-            g_parse_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-        {
-            SetStatus(STATUSBAR_INFO, L"正在加载其他文件，请稍候…");
-            OutputDebugStringW(L"正在加载其他文件，请稍候…\n");
-            CoTaskMemFree((void*)file);
-            return 0;
-        }
-        if (g_parse_task.valid()) {
-            try { g_parse_task.get(); } catch (...) {}
-        }
-        const wchar_t* ext = wcsrchr(file, L'.');
-        (void)ext;   // 扩展名判定已收敛到 BookFactory（大小写不敏感）
-
-        // 统一工厂：按扩展名（大小写不敏感）创建对应格式的 Book 实现；
-        // 宽路径直达（窄串按 ANSI/GBK 解码会损毁中文路径）
-        g_book = BookFactory::create(file ? std::wstring(file) : std::wstring());
-        if (!g_book)
-        {
-            SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）");
-            OutputDebugStringW(L"不支持的文件格式\n");
-            CoTaskMemFree((void*)file);   // 释放堆拷贝
-            return 0;
-        }
-
-        const ULONG_PTR loadGeneration = g_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
-
-        // 清理旧数据
-
-        g_cMain->clear();
-        g_cImage->clear();
-        g_cTooltip->clear();
-        g_book->clear();
-        g_toc->clear();
-        g_vd->clear();
-        InvalidateRect(g_hView, nullptr, TRUE);
-        InvalidateRect(g_hToc, nullptr, TRUE);
-
-        // The worker owns an immutable book handle and path for its entire lifetime.
-        // UI state (TOC, font index and window invalidation) is updated on the UI thread.
-        const std::shared_ptr<Book> loadingBook = g_book;
-        SetStatus(STATUSBAR_INFO, L"正在加载...");
-        g_parse_task = std::async(std::launch::async, [file, loadingBook, loadGeneration] {
-            std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> fileGuard(const_cast<wchar_t*>(file), &CoTaskMemFree);
-            try
-            {
-                if (!fs::exists(fileGuard.get()))
-                {
-                    std::string txt = "[Book] 文件不存在: " + w2a(fileGuard.get()) + "\n";
-                    OutputDebugStringA(txt.c_str());
-                    PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                        (LPARAM)DupPath(L"文件不存在"));
-                    return;
-                }
-
-                if (!loadingBook || !loadingBook->load(std::wstring(fileGuard.get())))   // 宽路径直达
-                {
-                    std::string txt = "[Book] 打开失败: " + w2a(fileGuard.get()) + "\n";
-                    OutputDebugStringA(txt.c_str());
-                    PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                        (LPARAM)DupPath(L"打开文件失败或文件格式不受支持"));
-                    return;
-                }
-                PostMessage(g_hWnd, WM_EPUB_PARSED, loadGeneration, 0);
-            }
-            catch (const std::exception& e)
-            {
-                auto* buf = DupPath(a2w(e.what()).c_str());
-                PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration, (LPARAM)buf);
-            }
-            catch (...)
-            {
-                PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                    (LPARAM)DupPath(L"未知错误"));
-            }
-        });
+        // 旧消息入口转调 RenderHost：打开/解析/清理搬移至 open_book_path
+        open_book_path(file ? std::wstring(file) : std::wstring());
+        CoTaskMemFree((void*)file);   // 消息携带的堆拷贝在本层释放
         return 0;
     }
     case WM_PAINT:
@@ -402,207 +274,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_EPUB_PARSED: {
-        if (static_cast<ULONG_PTR>(wp) != g_loadGeneration.load(std::memory_order_acquire))
-            return 0; // stale completion from an older load request
-
-        if (!g_states.isLoaded) {
-            g_states.isLoaded = true;
-        }
-        if (!g_framerateTimer && g_cfg.displayFrameRate)
-        {
-            g_framerateTimer = timeSetEvent(1000, 0, OnFrameRateTimer, 0, TIME_PERIODIC);
-        }
-        g_vd->clear();
-        g_recorder->flush();
-        g_recorder->openBook(g_book->get_book_path());
-
-        if (g_cMain)
-        {
-            g_cMain->set_book(g_book);
-            if (g_cfg.enableEPUBFonts) g_cMain->build_font_index(make_temp_dir());
-        }
-        if (g_toc && g_book) g_toc->Load(g_book->get_ocf_package());
-        DumpBookRecord();
-
-
-        // 更新设置
-        auto& record = g_recorder->m_book_record;
-        auto spine_id = record.lastSpineId;
-        g_offsetY.store(record.lastOffset, std::memory_order_relaxed);
-        g_cfg.font_size = record.fontSize > 0 ? record.fontSize : g_cfg.default_font_size;
-        g_cfg.line_height = record.lineHeightMul > 0 ? record.lineHeightMul : g_cfg.default_line_height;
-        g_cfg.document_width = record.docWidth > 0 ? record.docWidth : g_cfg.default_document_width;
-        
-
-        int spine_size = g_book->get_spine().size();
-        SendMessage(g_hViewScroll, SBM_SETSPINECOUNT, spine_size, 0);
-
-        g_cfg.enableCSS = record.enableCSS;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CSS,
-            MF_BYCOMMAND | (g_cfg.enableCSS ? MF_CHECKED : MF_UNCHECKED));
-
-        g_cfg.enableGlobalCSS = record.enableGlobalCSS;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_GLOBAL_CSS,
-            MF_BYCOMMAND | (g_cfg.enableGlobalCSS ? MF_CHECKED : MF_UNCHECKED));
-
-        g_cfg.enableCustomFont = record.enableCustomFont;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CUSTOM_FONT,
-            MF_BYCOMMAND | (g_cfg.enableCustomFont ? MF_CHECKED : MF_UNCHECKED));
-
-        g_cfg.font_name = record.fontName;
-        g_vd->load_book();
-        g_vd->load_html(g_book->get_spine()[spine_id].href);
-
-        UpdateCache();          // 复用前面给出的 UpdateCache()
-
-
-        PostMessage(hwnd, WM_SIZE, 0, 0);
-
-        SetStatus(STATUSBAR_INFO, L"加载完成");
-
-        if (record.totalWords <= 0)
-        {
-            record.totalWords = g_book->get_total_words();
-            g_recorder->flush();
-            DumpBookRecord();
-            
-        }
- 
-        SetForegroundWindow(hwnd);          // 关键：把输入焦点抢过来
+        // 旧消息入口转调 RenderHost：渲染层装配（容器/目录/VirtualDoc）搬移至 on_book_parsed
+        on_book_parsed(wp);
         return 0;
     }
 
 
     case WM_SIZE:
     {
-
+        // 布局搬移至 RenderHost：传入父客户区即可（壳无关）
         RECT rcClient;
         GetClientRect(hwnd, &rcClient);
-        const int cx = rcClient.right;
-        int cyClient = rcClient.bottom;
-        if (g_states.isLoaded)
-        {
-
-            ShowWindow(g_hHomepage, SW_HIDE);
-            ShowWindow(g_hImageview, SW_HIDE);
-            ShowWindow(g_hTooltip, SW_HIDE);
-
-            /* 1. 工具栏高度 */
-            int cyTB = 0;
-
-            /* 2. 状态栏高度 */
-            int cySB = 0;
-            if (g_cfg.displayStatusBar && g_hStatus)
-            {
-                ShowWindow(g_hStatus, SW_SHOW);
-                SendMessage(g_hStatus, WM_SIZE, 0, 0);
-                RECT rcSB{};
-                GetWindowRect(g_hStatus, &rcSB);
-                cySB = rcSB.bottom - rcSB.top;
-            }
-            else if (g_hStatus)
-            {
-                ShowWindow(g_hStatus, SW_HIDE);
-            }
-
-            /* 3. 剩余可用高度 */
-            const int cy = cyClient - cyTB - cySB;
-
-            /* 4. 目录宽度 & 竖线 */
-
-
-            // 最终宽度：显示 TOC 时取 g_splitX 与 idealTocW 的较大值
-            const int tocW = g_cfg.displayTOC ? g_splitX : 0;
-            ShowWindow(g_hToc, g_cfg.displayTOC ? SW_SHOW : SW_HIDE);
-
-
-            /* 5. 滚动条宽度 */
-            const int sbW = g_cfg.displayScrollBar ? 20 : 0;
-            ShowWindow(g_hViewScroll, g_cfg.displayScrollBar ? SW_SHOW : SW_HIDE);
-            ShowWindow(g_hView, SW_SHOW);
-            /* 6. 摆放子窗口（Y 起点统一为 cyTB） */
-
-        /* 5. 用 SetWindowPos 摆位置，禁止立即重绘、禁止改 Z 序 */
-            SetWindowPos(g_hToc, NULL, 0, cyTB, tocW, cy,
-                SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE);
-
-            SetWindowPos(g_hView, NULL, tocW, cyTB, cx - tocW - sbW, cy,
-                SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE);
-            SetWindowPos(g_hViewScroll, NULL, cx - sbW, cyTB, sbW, cy,
-                SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE);
-
-            /* 6. 统一重绘整个父窗口及其子窗口 */
-            RedrawWindow(hwnd, NULL, NULL,
-                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-        }
-        else
-        {
-
-            ShowWindow(g_hStatus, SW_HIDE);
-
-            ShowWindow(g_hToc, SW_HIDE);
-            ShowWindow(g_hViewScroll, SW_HIDE);
-            ShowWindow(g_hView, SW_HIDE);
-            ShowWindow(g_hImageview, SW_HIDE);
-            ShowWindow(g_hTooltip, SW_HIDE);
-
-
-
-            ShowWindow(g_hHomepage, SW_SHOW);
-            MoveWindow(g_hHomepage, 0, 0, cx, cyClient, TRUE);
-
-        }
-
+        resize_render_host(rcClient);
         return 0;
     }
     case WM_LOAD_ERROR:
     {
-        wchar_t* msg = (wchar_t*)lp;
-        if (static_cast<ULONG_PTR>(wp) != g_loadGeneration.load(std::memory_order_acquire)) {
-            CoTaskMemFree(msg);
-            return 0;
-        }
-        SetStatus(STATUSBAR_INFO, msg);
-        OutputDebugStringW(msg);
-        OutputDebugStringW(L"\n");
-        // 加载失败页面：在阅读区渲染本地错误 HTML（此前仅状态栏一行字，提示不明显）
-        {
-            auto esc = [](const std::wstring& s) {
-                std::wstring o;
-                for (wchar_t c : s) {
-                    if (c == L'<') o += L"&lt;";
-                    else if (c == L'>') o += L"&gt;";
-                    else if (c == L'&') o += L"&amp;";
-                    else o += c;
-                }
-                return o;
-            };
-            const std::string html =
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
-                "body{font-family:'Microsoft YaHei',sans-serif;background:#f7f7f9;margin:0;}"
-                ".card{max-width:640px;margin:8vh auto;background:#fff;border:1px solid #e2e2e6;"
-                "border-radius:10px;padding:32px 40px;box-shadow:0 6px 24px rgba(0,0,0,.06);}"
-                "h1{font-size:22px;color:#d94f3d;margin:0 0 12px;}p{color:#444;line-height:1.7;}"
-                "</style></head><body><div class=\"card\">"
-                "<h1>&#9888; " + w2a(lang::tr_or("msg.load_failed_title", L"文件加载失败")) + "</h1>"
-                "<p>" + w2a(lang::tr_or("msg.load_failed_body",
-                    L"无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>"
-                "<p>" + w2a(lang::tr_or("msg.load_failed_detail", L"详细信息：")) + "<b>" +
-                w2a(esc(msg ? std::wstring(msg) : std::wstring())) + "</b></p>"
-                "<p>EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</p>"
-                "</div></body></html>";
-            if (g_cMain) {
-                g_cMain->clear();
-                auto doc = litehtml::document::createFromString(
-                    { html.c_str(), litehtml::encoding::utf_8 }, g_cMain.get(), litehtml::master_css, g_globalCSS);
-                if (doc) {
-                    doc->render(g_cfg.document_width);
-                    g_cMain->m_doc = std::move(doc);
-                }
-            }
-        }
-        CoTaskMemFree(msg);
-        InvalidateRect(g_hView, nullptr, TRUE);
+        // 旧消息入口转调 RenderHost：错误页渲染搬移至 on_book_load_error（lp 堆串由其内部释放）
+        on_book_load_error(wp, lp);
         return 0;
     }
 
@@ -653,51 +342,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_EPUB_CACHE_UPDATED:
     {
-        if (g_vd->m_isReloading.exchange(false)) {
-            float vd_height;
-            {
-                std::lock_guard<std::mutex> lk(g_vdStateMtx);
-                vd_height = g_vd->m_height;
-            }
-            g_offsetY.store(g_vd->m_percent * vd_height,
-                std::memory_order_relaxed);
-        }
-
-        float delta = static_cast<float>(lp);
-        // 原子 += delta
-        float old = g_offsetY.load(std::memory_order_relaxed);
-        float desired;
-        do {
-            desired = old + delta;
-        } while (!g_offsetY.compare_exchange_weak(old, desired,
-            std::memory_order_relaxed,
-            std::memory_order_relaxed));
-
-        {
-            // 分章渲染：从 VirtualDoc 取章节文档快照（shared_ptr 浅拷贝），重建前缀和
-            std::vector<litehtml::document::ptr> docs;
-            std::vector<float> heights;
-            g_vd->snapshot_docs(docs, heights);
-            g_cMain->adopt_docs(std::move(docs), std::move(heights));
-        }
-
-        if (g_vd->m_isAnchor.exchange(false)) {
-            float gy = 0.0f;
-            if (g_cMain->doc_of_id(g_vd->m_anchor_id.c_str(), &gy)) {
-                g_offsetY.store(gy,
-                    std::memory_order_relaxed);
-            }
-        }
-
-        UpdateCache();
-
-        InvalidateRect(g_hView, nullptr, TRUE);
+        // 旧消息入口转调 RenderHost：滚动/分章装配搬移至 on_cache_updated
+        on_cache_updated(lp);
         return 0;
     }
     case WM_DESTROY: {
-        timeKillEvent(g_framerateTimer);
-        timeKillEvent(g_scrollTimer);
-        g_recorder->flush();
+        // 旧入口转调 RenderHost：停定时器 + flush 阅读记录 + 销毁渲染子窗口/对象
+        destroy_render_host();
 
         PostQuitMessage(0);
         return 0;
@@ -868,8 +519,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
 
         case ID_EPUB_RELOAD:
-
-            if (g_vd && g_states.isLoaded) { g_vd->reload(); }
+            reload();   // 旧命令入口转调 RenderHost
             break;
         case ID_CHOOSE_FONT:
         {
@@ -889,51 +539,39 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case ID_FONT_BIGGER:        // Ctrl + '+'
-            g_cfg.font_size = std::min(g_cfg.font_size + 1.0f, 72.0f);   // 上限 72
-            if (g_cMain) { g_cMain->clear_font_cache(); }
-            if (g_vd) { g_vd->reload(); }   // 重新加载并排版
+            font_size_step(+1.0f);   // 旧命令入口转调 RenderHost
             break;
 
         case ID_FONT_SMALLER:       // Ctrl + '-'
-            g_cfg.font_size = std::max(g_cfg.font_size - 1.0f, 8.0f);    // 下限 8
-            if (g_cMain) { g_cMain->clear_font_cache(); }
-            if (g_vd) { g_vd->reload(); }
+            font_size_step(-1.0f);
             break;
 
         case ID_FONT_RESET:         // Ctrl + '0'
-            g_cfg.font_size = g_cfg.default_font_size;   // 默认字号
-            if (g_cMain) { g_cMain->clear_font_cache(); }
-            if (g_vd) { g_vd->reload(); }
+            font_size_reset();
             break;
 
         case ID_LINE_HEIGHT_UP:     // Ctrl + Shift + '+'
-            g_cfg.line_height = std::min(g_cfg.line_height + 0.1f, 3.0f);
-            if (g_vd) { g_vd->reload(); }
+            line_height_step(+0.1f);   // 旧命令入口转调 RenderHost
             break;
 
         case ID_LINE_HEIGHT_DOWN:   // Ctrl + Shift + '-'
-            g_cfg.line_height = std::max(g_cfg.line_height - 0.1f, 1.0f);
-            if (g_vd) { g_vd->reload(); }
+            line_height_step(-0.1f);
             break;
 
         case ID_LINE_HEIGHT_RESET:  // Ctrl + Shift + '0'
-            g_cfg.line_height = g_cfg.default_line_height;  // 默认行高
-            if (g_vd) { g_vd->reload(); }
+            line_height_reset();
             break;
 
         case ID_WIDTH_BIGGER:       // Alt + '→'
-            g_cfg.document_width = std::min(g_cfg.document_width + 50.0f, 2000.0f);
-            if (g_vd) { g_vd->reload(); }   // 仅重新排版即可
+            doc_width_step(+50.0f);   // 旧命令入口转调 RenderHost
             break;
 
         case ID_WIDTH_SMALLER:      // Alt + '←'
-            g_cfg.document_width = std::max(g_cfg.document_width - 50.0f, 300.0f);
-            if (g_vd) { g_vd->reload(); }
+            doc_width_step(-50.0f);
             break;
 
         case ID_WIDTH_RESET:        // Alt + '0'
-            g_cfg.document_width = g_cfg.default_document_width;   // 默认宽度
-            if (g_vd) { g_vd->reload(); }
+            doc_width_reset();
             break;
         case ID_EDIT_COPY:
         {
@@ -958,16 +596,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             PostQuitMessage(0);
             break;
         case ID_ZOOM_BIGGER:
-            g_cMain->m_zoom_factor = std::min(g_cMain->m_zoom_factor + 0.1f, 5.0f);
-            if (g_vd) { g_vd->reload(); }
+            zoom_step(+0.1f);   // 旧命令入口转调 RenderHost
             break;
         case ID_ZOOM_SMALLER:
-            g_cMain->m_zoom_factor = std::max(g_cMain->m_zoom_factor - 0.1f, 0.25f);
-            if (g_vd) { g_vd->reload(); }
+            zoom_step(-0.1f);
             break;
         case ID_ZOOM_RESET:
-            g_cMain->m_zoom_factor = 1.0f;
-            if (g_vd) { g_vd->reload(); }
+            zoom_reset();
             break;
         case ID_BACKGROUND_COLOR_DEFAULT:
             g_cfg.background_color = g_cfg.default_background_color;
