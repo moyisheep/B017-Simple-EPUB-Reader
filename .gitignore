@@ -1,0 +1,20 @@
+# 构建产物
+x64/
+Debug/
+Release/
+build-cmake/
+vcpkg_installed/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.log
+.vs/
+*.VC.db
+*.VC.opendb
+
+# 运行时杂项
+stdout.txt
+.zwork/
+
+# 保留：testdata/ 下的测试样本与报告纳入版本控制
