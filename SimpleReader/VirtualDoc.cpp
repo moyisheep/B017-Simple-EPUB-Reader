@@ -187,7 +187,7 @@ void VirtualDoc::merge_block(HtmlBlock& dst, HtmlBlock& src, bool isAddToBottom)
 }
 
 
-HtmlBlock VirtualDoc::get_html_block(std::string html, int spine_id)
+HtmlBlock VirtualDoc::get_html_block(const std::string& html, int spine_id)
 {
     HtmlBlock block;
     block.spine_id = spine_id;
@@ -272,7 +272,7 @@ void VirtualDoc::serialize_node(const GumboNode* node, std::ostream& out) {
 }
 
 // ---------- 1. 提取 <head> ----------
-std::string VirtualDoc::get_head(std::string& html) {
+std::string VirtualDoc::get_head(const std::string& html) {
     GumboOutput* out = gumbo_parse(html.c_str());
     std::string result;
     if (out->root->type == GUMBO_NODE_ELEMENT) {
@@ -292,7 +292,7 @@ std::string VirtualDoc::get_head(std::string& html) {
 }
 
 std::vector<BodyBlock>
-VirtualDoc::get_body_blocks(std::string& html,
+VirtualDoc::get_body_blocks(const std::string& html,
     int spine_id,
     size_t max_chunk_bytes)
 {
@@ -320,7 +320,7 @@ VirtualDoc::get_body_blocks(std::string& html,
     return { BodyBlock{0, 0, std::string(body_content)} };
 }
 // ---------- 2. 切 <body> ----------
-//std::vector<BodyBlock> VirtualDoc::get_body_blocks(std::string& html,
+//std::vector<BodyBlock> VirtualDoc::get_body_blocks(const std::string& html,
 //    int spine_id,
 //    size_t max_chunk_bytes) {
 //    std::vector<BodyBlock> blocks;
@@ -493,7 +493,7 @@ void VirtualDoc::set_scroll_position(ScrollPosition sp)
     float offset = 0.0f;
     for (const auto& bk : m_blocks)
     {
-        if (bk.spine_id == bk.spine_id)break;
+        if (bk.spine_id == sp.spine_id) break;   // 原：自比较恒真，导致高度从不累计
         offset += bk.height;
     }
     offset += sp.offset;
@@ -762,12 +762,23 @@ void VirtualDoc::workerLoop()
         HtmlBlock& target = task.insertAtFront ? m_blocks.front() : m_blocks.back();
 
 
-        std::string html = "";
-        for (auto& hb : m_blocks)
+        // 拼接前先 reserve 总量；head 全书一致，只注入首章一份，避免 CSS 重复解析
+        std::string html;
         {
-            html += "<html>" + hb.head + "<body>";
-            for (auto& b : hb.body_blocks) html += b.html;
-            html += "</body></html>";
+            size_t total = 64;
+            for (auto& hb : m_blocks) {
+                total += hb.head.size() + 32;
+                for (auto& b : hb.body_blocks) total += b.html.size();
+            }
+            html.reserve(total);
+            bool head_done = false;
+            for (auto& hb : m_blocks) {
+                html += "<html>";
+                if (!head_done) { html += hb.head; head_done = true; }
+                html += "<body>";
+                for (auto& b : hb.body_blocks) html += b.html;
+                html += "</body></html>";
+            }
         }
 
         /* ---------- 4. render ---------- */

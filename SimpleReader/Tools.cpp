@@ -482,14 +482,15 @@ std::wstring OpenEpubWithDialog(HWND hwnd)
 
     // 过滤器：注意双 null 结尾
     const wchar_t* filter =
-        L"电子书 (EPUB/MOBI/DjVu/TXT/HTML)\0*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.xhtml;*.htm\0"
+        L"电子书 (EPUB/MOBI/DjVu/TXT/HTML/CHM)\0*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.xhtml;*.htm;*.chm;*.cbr\0"
         L"EPUB 电子书\0*.epub\0"
         L"MOBI 电子书\0*.mobi;*.azw;*.azw3;*.prc\0"
         L"DjVu 文档\0*.djvu\0"
+        L"CHM 帮助文档\0*.chm\0"
         L"纯文本\0*.txt\0"
         L"Markdown\0*.md;*.markdown\0"
         L"HTML 文档\0*.html;*.xhtml;*.htm\0"
-        L"CBZ 漫画\0*.cbz\0"
+        L"漫画（CBZ/CBR）\0*.cbz;*.cbr\0"
         L"所有文件\0*.*\0";
     ofn.lpstrFilter = filter;
     ofn.nFilterIndex = 1;
@@ -957,8 +958,9 @@ void preprocess_js(std::string& html)
     }
     else
     {
-        std::regex  scRe(R"(<script\b([^>]*)\bsrc\s*=\s*["']([^"']*)["']([^>]*)/\s*>)",
-            std::regex::icase);
+        // 正则静态化：函数调用频繁（翻章/改字号重载都会走到），避免每次重编译
+        static const std::regex scRe(R"(<script\b([^>]*)\bsrc\s*=\s*["']([^"']*)["']([^>]*)/\s*>)",
+            std::regex::icase | std::regex::optimize);
         std::string out;
         out.reserve(html.size());
 
@@ -981,8 +983,8 @@ void preprocess_js(std::string& html)
 
             // 2.2 去掉 src 属性
             std::string attrs = m[1].str() + m[3].str();
-            attrs = std::regex_replace(attrs,
-                std::regex(R"(\s*\bsrc\s*=\s*["'][^"']*["'])", std::regex::icase), "");
+            static const std::regex reDropSrc(R"(\s*\bsrc\s*=\s*["'][^"']*["'])", std::regex::icase);
+            attrs = std::regex_replace(attrs, reDropSrc, "");
 
             // 2.3 拼成对标签
             out.append(html, last, m.position() - last);

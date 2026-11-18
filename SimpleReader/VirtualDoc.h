@@ -59,12 +59,12 @@ public:
     std::string m_anchor_id = "";
     std::atomic<bool>        m_workerBusy{ false }; // 是否正在干活
 private:
-    HtmlBlock get_html_block(std::string html, int spine_id);
+    HtmlBlock get_html_block(const std::string& html, int spine_id);
     void merge_block(HtmlBlock& dst, HtmlBlock& src, bool isAddToBottom = true);
     int get_id_by_href(std::string& href);
     std::string get_href_by_id(int spine_id);
-    std::string get_head(std::string& html);
-    std::vector<BodyBlock> get_body_blocks(std::string& html, int spine_id = 0, size_t max_chunk_bytes = 4 * 1024);
+    std::string get_head(const std::string& html);
+    std::vector<BodyBlock> get_body_blocks(const std::string& html, int spine_id = 0, size_t max_chunk_bytes = 4 * 1024);
     void serialize_node(const GumboNode* node, std::ostream& out);
     bool gumbo_tag_is_void(GumboTag tag);
     void serialize_element(const GumboElement& el, std::ostream& out);

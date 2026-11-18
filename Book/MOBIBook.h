@@ -1,4 +1,4 @@
-﻿#ifndef MOBI_BOOK_H
+#ifndef MOBI_BOOK_H
 #define MOBI_BOOK_H
 
 #include <string>
@@ -535,11 +535,19 @@ namespace mobi {
         std::vector<RecordInfo> m_record_info_list;
         std::map<uint32_t, std::string> m_exth_records;
         std::vector<std::vector<uint8_t>> content_records_;  // 解压并转码后的章节内容
-        std::vector<std::vector<uint8_t>> image_records_;    // 图像原始数据
+        // 资源记录（懒加载：仅存文件内偏移，get_binary 按需切片，避免图像重复占用内存）
+        struct ResRec {
+            uint64_t off = 0;
+            uint32_t len = 0;
+            std::string ext;
+            std::string mime;
+        };
+        std::vector<ResRec> m_res_records;                   // 图像资源（原 image_records_）
         std::vector<size_t> m_text_offsets;                  // 各章节在全文中的累计偏移（INDX 定位用）
         std::vector<std::string> m_image_names;              // image_N.ext
         std::map<uint32_t, std::string> m_image_hrefs;       // recindex(1基) -> image_N.ext
         std::vector<std::string> m_chapter_labels;           // 各章节显示名称
+        bool m_is_kf8 = false;                               // 纯 KF8（azw3）文件
 
         // HUFF/CDIC 压缩表
         struct HuffCdic {
@@ -609,9 +617,16 @@ namespace mobi {
         // ---------- 图像 ----------
         void extractImages();
         static bool detectImageType(const std::vector<uint8_t>& data, std::string& ext, std::string& mime);
+        static bool detectImageType(const uint8_t* data, size_t len, std::string& ext, std::string& mime);
 
         // ---------- INDX/NCX 目录 ----------
+        struct IndxEntry { uint32_t filepos = 0xFFFFFFFF, cncx = 0xFFFFFFFF, level = 0; };
+        bool collectIndxEntries(std::vector<IndxEntry>& entries,
+                                std::vector<uint8_t>& cncx_data, uint32_t& cncx_encoding);
+        void buildTocFromParsedIndx(const std::vector<IndxEntry>& entries,
+                                    const std::vector<uint8_t>& cncx_data, uint32_t cncx_encoding);
         void buildTocFromIndx();
+        bool buildKf8Content();
 
         std::string getFullName() const;
         std::string getExthRecord(ExthRecordType);
@@ -646,6 +661,10 @@ namespace mobi {
         void printExthHeader() const;
         void printExthRecords() const;
         void printRecord0() const;
+
+        // CNCX 字符串表：cncx 偏移 → 标题（格式：cword(offset) + cword(len) + 字符串）
+        std::map<uint32_t, std::string> parseCncxStrings(const std::vector<uint8_t>& cncx_data,
+                                                         uint32_t encoding) const;
 
         // ---------- 名称/格式化辅助 ----------
         std::string getIndexTypeName(uint32_t type) const;

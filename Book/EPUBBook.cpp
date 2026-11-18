@@ -309,6 +309,7 @@ void EPUBBook::clear()
 {
     mz_zip_reader_end(&zip);
     m_cache.clear();
+    m_lru.clear();
     m_cache_bytes = 0;
     m_chapter_name_cache.clear();
     m_chapter_cache_built = false;
@@ -390,14 +391,8 @@ OCFPackage& EPUBBook::get_ocf_package()
 
 size_t EPUBBook::get_total_words()
 {
-    size_t total_words = 0;
-    for (auto& spine: m_ocf_pkg.spine)
-    {
-        auto html = get_string(spine.href);
-        total_words += HtmlWordCounter::count_words(html);
-    }
-
-    return total_words;
+    // 字数在 load() 末尾（加载线程）预计算，避免 UI 线程全书逐章解压+解析
+    return m_total_words;
 }
 
 
@@ -437,8 +432,9 @@ bool EPUBBook::has_css()
 std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 {
     auto path = resolve_path(base_url, url);
-
-    return read_zip(path);
+    auto data = read_zip(path);
+    if (!data) return {};
+    return *data;
 }
 
 //bool EPUBBook::is_toc_item(int spine_id)
@@ -455,28 +451,31 @@ std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 //}
 
 
-std::vector<uint8_t> EPUBBook::read_zip(std::string file_name) {
+std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_name) {
     // 单条目解压上限 128MB，缓存总量上限 96MB（防御恶意构造的 zip 炸弹）
     constexpr size_t MAX_ENTRY_SIZE = 128ull * 1024 * 1024;
     constexpr size_t MAX_CACHE_BYTES = 96ull * 1024 * 1024;
 
-    std::vector<uint8_t> mf{};
-    if (file_name.empty()) { return mf; }
+    if (file_name.empty()) return nullptr;
 
+    // LRU 命中：移到队首，返回缓存内指针（零拷贝）
     auto it = m_cache.find(file_name);
-    if (it != m_cache.end()) { return it->second; }
+    if (it != m_cache.end()) {
+        m_lru.splice(m_lru.begin(), m_lru, it->second.lru);
+        return it->second.data;
+    }
 
     // 先检查声明的解压尺寸，再决定是否解压
     int file_index = mz_zip_reader_locate_file(
         const_cast<mz_zip_archive*>(&zip), file_name.c_str(), nullptr, 0);
-    if (file_index < 0) { return mf; }
+    if (file_index < 0) { return nullptr; }
 
     mz_zip_archive_file_stat stat{};
     if (!mz_zip_reader_file_stat(const_cast<mz_zip_archive*>(&zip),
         static_cast<mz_uint>(file_index), &stat)) {
-        return mf;
+        return nullptr;
     }
-    if (stat.m_uncomp_size > MAX_ENTRY_SIZE) { return mf; }
+    if (stat.m_uncomp_size > MAX_ENTRY_SIZE) { return nullptr; }
 
     size_t uncomp_size = 0;
     void* p = mz_zip_reader_extract_file_to_heap(
@@ -485,21 +484,25 @@ std::vector<uint8_t> EPUBBook::read_zip(std::string file_name) {
         &uncomp_size, 0);
 
     if (p) {
-        mf.assign(static_cast<uint8_t*>(p),
-            static_cast<uint8_t*>(p) + uncomp_size);
+        auto mf = std::make_shared<std::vector<uint8_t>>(
+            static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
         mz_free(p);
 
-        // 缓存淘汰：超出总量上限时移除最早插入的条目
-        while (m_cache_bytes + mf.size() > MAX_CACHE_BYTES && !m_cache.empty()) {
-            m_cache_bytes -= m_cache.begin()->second.size();
-            m_cache.erase(m_cache.begin());
+        // LRU 淘汰：超出总量上限时从队尾（最久未使用）移除
+        while (m_cache_bytes + mf->size() > MAX_CACHE_BYTES && !m_lru.empty()) {
+            auto vit = m_cache.find(m_lru.back());
+            m_cache_bytes -= vit->second.data->size();
+            m_cache.erase(vit);
+            m_lru.pop_back();
         }
-        if (mf.size() <= MAX_CACHE_BYTES) {
-            m_cache_bytes += mf.size();
-            m_cache.emplace(file_name, mf);
+        if (mf->size() <= MAX_CACHE_BYTES) {
+            m_cache_bytes += mf->size();
+            m_lru.push_front(file_name);
+            m_cache.emplace(file_name, CacheEntry{ mf, m_lru.begin() });
         }
+        return mf;
     }
-    return mf;
+    return nullptr;
 }
 
 std::string EPUBBook::get_string(const std::string& path)
@@ -507,9 +510,9 @@ std::string EPUBBook::get_string(const std::string& path)
     // 词法归一化（不做 URL 解码，spine href 在解析期已解码）
     std::string norm = fs::path(path).lexically_normal().generic_string();
     auto mf = read_zip(norm);
-    if (mf.empty()) return {};
+    if (!mf || mf->empty()) return {};
     m_current_html_path = norm;
-    return std::string(reinterpret_cast<const char*>(mf.data()), mf.size());
+    return std::string(reinterpret_cast<const char*>(mf->data()), mf->size());
 }
 
 bool EPUBBook::load(const std::string& epub_path) 
@@ -575,6 +578,12 @@ bool EPUBBook::load(const std::string& epub_path)
         return false;
     }
 
+    // 预计算全书字数（此处仍在加载线程；此前在 UI 线程统计，大书首屏会卡数秒）
+    m_total_words = 0;
+    for (auto& spine : m_ocf_pkg.spine) {
+        m_total_words += HtmlWordCounter::count_words(get_string(spine.href));
+    }
+
     return true;
 }
 std::string EPUBBook::get_current_dir()
@@ -636,10 +645,10 @@ std::string EPUBBook::get_book_path()
 void EPUBBook::parse_ocf() {
     m_ocf_pkg = {};  // 清空
     auto container = read_zip("META-INF/container.xml");
-    if (container.empty()) return;
+    if (!container || container->empty()) return;
 
     tinyxml2::XMLDocument doc;
-    if (doc.Parse((char*)container.data(), container.size()) != tinyxml2::XML_SUCCESS) return;
+    if (doc.Parse((char*)container->data(), container->size()) != tinyxml2::XML_SUCCESS) return;
 
     auto* rootfile = doc.FirstChildElement("container")
         ? doc.FirstChildElement("container")->FirstChildElement("rootfiles")
@@ -654,9 +663,9 @@ void EPUBBook::parse_ocf() {
 
 
 void EPUBBook::parse_opf() {
-    auto opf = read_zip(m_ocf_pkg.rootfile.c_str());
-    if (opf.empty()) return;
-    std::string xml(opf.begin(), opf.end());
+    auto opf = read_zip(m_ocf_pkg.rootfile);
+    if (!opf || opf->empty()) return;
+    std::string xml(opf->begin(), opf->end());
 
     tinyxml2::XMLDocument doc;
     if (doc.Parse(xml.c_str(), xml.size()) != tinyxml2::XML_SUCCESS) return;
@@ -745,11 +754,11 @@ void EPUBBook::parse_toc()
     }
 
     m_ocf_pkg.toc_path = toc_path;
-    auto toc = read_zip(toc_path.c_str());
-    if (toc.empty()) return;
+    auto toc = read_zip(toc_path);
+    if (!toc || toc->empty()) return;
 
     tinyxml2::XMLDocument doc;
-    if (doc.Parse((char*)toc.data(), toc.size()) != tinyxml2::XML_SUCCESS) return;
+    if (doc.Parse((char*)toc->data(), toc->size()) != tinyxml2::XML_SUCCESS) return;
 
     bool is_nav = is_xhtml(toc_path);
     std::string opf_dir = m_ocf_pkg.opf_dir;

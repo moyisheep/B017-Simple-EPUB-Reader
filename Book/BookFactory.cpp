@@ -6,6 +6,8 @@
 #include "HtmlBook.h"
 #include "MarkdownBook.h"
 #include "CBZBook.h"
+#include "CBRBook.h"
+#include "CHMBook.h"
 #include <cctype>
 
 namespace {
@@ -34,7 +36,11 @@ std::shared_ptr<Book> BookFactory::create(const std::string& path) {
         return std::make_shared<MarkdownBook>();
     if (ext == ".cbz" || ext == ".zip")
         return std::make_shared<CBZBook>();
-    // cbr 暂不支持（真 RAR 解包体量大，后置）；pdf/chm 暂不支持
+    if (ext == ".cbr")
+        return std::make_shared<CBRBook>();
+    if (ext == ".chm")
+        return std::make_shared<CHMBook>();
+    // pdf 暂不支持
     return nullptr;
 }
 

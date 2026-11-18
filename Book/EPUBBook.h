@@ -1,7 +1,9 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <vector>
 #include <map>
+#include <memory>
+#include <list>
 #include <unordered_map>
 #include <unordered_set>
 #include <regex>
@@ -91,8 +93,17 @@ private:
     std::string m_current_book_path = "";
     std::string m_current_html_path = "";
     mz_zip_archive zip = {};
-    std::map<std::string, std::vector<uint8_t>> m_cache;
+
+    // 资源缓存：LRU（list 持数据与访问序，map 索引；shared_ptr 避免命中时整份拷贝）
+    struct CacheEntry {
+        std::shared_ptr<std::vector<uint8_t>> data;
+        std::list<std::string>::iterator lru;
+    };
+    std::unordered_map<std::string, CacheEntry> m_cache;
+    std::list<std::string> m_lru;             // 队首 = 最近使用
     size_t m_cache_bytes = 0;                 // 缓存总字节数（带上限淘汰）
+
+    size_t m_total_words = 0;                 // 全书字数（load 末尾在加载线程预计算）
 
     // 章节名查询缓存（href -> 最近的目录标签）
     mutable std::unordered_map<std::string, std::string> m_chapter_name_cache;
@@ -101,7 +112,7 @@ private:
 
 
 private:
-    std::vector<uint8_t> read_zip(std::string file_name);
+    std::shared_ptr<const std::vector<uint8_t>> read_zip(std::string file_name);
 
     static std::string url_decode(const std::string& in);
 

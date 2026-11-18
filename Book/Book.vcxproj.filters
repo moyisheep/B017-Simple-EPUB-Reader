@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="资源文件">
@@ -9,6 +9,9 @@
   <ItemGroup>
     <ClCompile Include="MOBIBook.cpp" />
     <ClCompile Include="EPUBBook.cpp" />
+    <ClCompile Include="CHMBook.cpp" />
+    <ClCompile Include="CBRBook.cpp" />
+    <ClCompile Include="RarUnpack.cpp" />
     <ClCompile Include="DJVUBook.cpp" />
     <ClCompile Include="DjVuCodec.cpp" />
     <ClCompile Include="DjVuIW44.cpp" />
@@ -17,6 +20,9 @@
     <ClInclude Include="Book.h" />
     <ClInclude Include="MOBIBook.h" />
     <ClInclude Include="EPUBBook.h" />
+    <ClInclude Include="CHMBook.h" />
+    <ClInclude Include="CBRBook.h" />
+    <ClInclude Include="RarUnpack.h" />
     <ClInclude Include="DJVUBook.h" />
     <ClInclude Include="DjVuCodec.h" />
     <ClInclude Include="DjVuZP.h" />
