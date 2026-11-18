@@ -1,0 +1,226 @@
+#include "CBZBook.h"
+#include "TextUtil.h"
+#include <miniz/miniz.h>
+#include <fstream>
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+
+// ==================== 内部实现 ====================
+
+namespace {
+
+    constexpr size_t CBZ_MAX_FILE = 2ull * 1024 * 1024 * 1024;  // 容器上限 2GB
+    constexpr size_t CBZ_MAX_ENTRY = 256ull * 1024 * 1024;      // 单页图像上限 256MB
+    constexpr size_t CBZ_MAX_PAGES = 10000;
+
+    bool is_image_name(const std::string& name) {
+        const size_t dot = name.find_last_of('.');
+        if (dot == std::string::npos) return false;
+        std::string ext = bookutil::ascii_lower(name.substr(dot));
+        return ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
+               ext == ".bmp" || ext == ".gif";
+    }
+
+    // 自然排序比较：数字段按数值比，其余按大小写不敏感字符比
+    bool natural_less(const std::string& a, const std::string& b) {
+        size_t i = 0, j = 0;
+        while (i < a.size() && j < b.size()) {
+            const unsigned char ca = static_cast<unsigned char>(
+                std::tolower(static_cast<unsigned char>(a[i])));
+            const unsigned char cb = static_cast<unsigned char>(
+                std::tolower(static_cast<unsigned char>(b[j])));
+            if (std::isdigit(ca) && std::isdigit(cb)) {
+                // 数字段：取两段数字比数值（跳过前导零）
+                size_t ia = i, ib = j;
+                while (ia < a.size() && std::isdigit(static_cast<unsigned char>(a[ia]))) ++ia;
+                while (ib < b.size() && std::isdigit(static_cast<unsigned char>(b[ib]))) ++ib;
+                size_t za = i, zb = j;
+                while (za < ia - 1 && a[za] == '0') ++za;
+                while (zb < ib - 1 && b[zb] == '0') ++zb;
+                const size_t la = ia - za, lb = ib - zb;
+                if (la != lb) return la < lb;
+                const int c = a.compare(za, la, b, zb, la);
+                if (c != 0) return c < 0;
+                i = ia; j = ib;
+            } else {
+                if (ca != cb) return ca < cb;
+                ++i; ++j;
+            }
+        }
+        return a.size() - i < b.size() - j;
+    }
+
+} // anonymous namespace
+
+// ==================== Impl ====================
+
+struct CBZBook::Impl {
+    std::string book_path;
+    std::string current_dir;
+    std::string title;
+    mz_zip_archive zip{};
+    bool zip_open = false;
+    std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
+    OCFPackage package;
+    std::vector<OCFRef> spine;
+
+    void clear() {
+        book_path.clear();
+        current_dir.clear();
+        title.clear();
+        if (zip_open) { mz_zip_reader_end(&zip); zip_open = false; }
+        zip = mz_zip_archive{};
+        page_names.clear();
+        package = OCFPackage();
+        spine.clear();
+    }
+};
+
+CBZBook::CBZBook() : impl(std::make_unique<Impl>()) {}
+CBZBook::~CBZBook() { clear(); }
+
+// ==================== 加载 ====================
+
+bool CBZBook::load(const std::string& path) {
+    clear();
+    if (path.empty()) return false;
+
+    std::ifstream probe(path, std::ios::binary | std::ios::ate);
+    if (!probe) return false;
+    const std::streamsize fsz = probe.tellg();
+    if (fsz < 0 || static_cast<uint64_t>(fsz) > CBZ_MAX_FILE) return false;
+    probe.close();
+
+    if (!mz_zip_reader_init_file(&impl->zip, path.c_str(), 0)) return false;
+    impl->zip_open = true;
+    impl->book_path = path;
+    const size_t slash = path.find_last_of("/\\");
+    impl->current_dir = (slash != std::string::npos)
+        ? path.substr(0, slash + 1) : "./";
+
+    // 收集图像条目
+    const unsigned n = mz_zip_reader_get_num_files(&impl->zip);
+    for (unsigned i = 0; i < n; ++i) {
+        char name[512] = {};
+        if (!mz_zip_reader_get_filename(&impl->zip, i, name, sizeof(name))) continue;
+        std::string lname = bookutil::ascii_lower(name);
+        if (lname.find("__macosx/") != std::string::npos) continue;
+        if (!is_image_name(name)) continue;
+        impl->page_names.emplace_back(name);
+    }
+    std::sort(impl->page_names.begin(), impl->page_names.end(), natural_less);
+    if (impl->page_names.size() > CBZ_MAX_PAGES)
+        impl->page_names.resize(CBZ_MAX_PAGES);
+    if (impl->page_names.empty()) { clear(); return false; }
+
+    // 标题 = 文件名（去扩展名）
+    std::string name = path;
+    const size_t ps = name.find_last_of("/\\");
+    if (ps != std::string::npos) name = name.substr(ps + 1);
+    const size_t dot = name.find_last_of('.');
+    impl->title = (dot != std::string::npos) ? name.substr(0, dot) : name;
+
+    // OCF/spine/toc（漫画：目录仅标题一项，页靠翻页键导航）
+    impl->package.rootfile = path;
+    impl->package.opf_dir = impl->current_dir;
+    impl->package.version = "CBZ";
+    impl->package.meta["dc:title"] = impl->title;
+
+    OCFItem main_item;
+    main_item.id = "cbz_main";
+    main_item.href = name;
+    main_item.media_type = "application/vnd.comicbook+zip";
+    impl->package.manifest.push_back(main_item);
+
+    const size_t pages = impl->page_names.size();
+    for (size_t i = 0; i < pages; ++i) {
+        const std::string id = "p" + std::to_string(i + 1);
+        OCFItem it;
+        it.id = id;
+        it.href = "#" + id;
+        it.media_type = "image/*";
+        impl->package.manifest.push_back(it);
+
+        OCFRef ref;
+        ref.idref = id;
+        ref.href = "#" + id;
+        ref.linear = "yes";
+        impl->spine.push_back(ref);
+        impl->package.spine.push_back(ref);
+    }
+
+    OCFNavPoint nav;
+    nav.label = impl->title;
+    nav.href = "#p1";
+    nav.order = 0;
+    impl->package.toc.push_back(nav);
+    impl->package.toc_path = "#toc";
+    return true;
+}
+
+// ==================== 页面取图 ====================
+
+std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) {
+    (void)base_url;
+    // "#img=N" → 第 N 页原始图像字节
+    if (url.compare(0, 5, "#img=") != 0) return {};
+    const std::string num = url.substr(5);
+    if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
+    const long idx = std::atol(num.c_str()) - 1;
+    if (idx < 0 || idx >= static_cast<long>(impl->page_names.size())) return {};
+
+    const int fi = mz_zip_reader_locate_file(&impl->zip,
+        impl->page_names[idx].c_str(), nullptr, 0);
+    if (fi < 0) return {};
+    size_t out_len = 0;
+    void* data = mz_zip_reader_extract_to_heap(&impl->zip, fi, &out_len, 0);
+    if (!data || out_len == 0 || out_len > CBZ_MAX_ENTRY) {
+        if (data) mz_free(data);
+        return {};
+    }
+    std::vector<uint8_t> out(static_cast<uint8_t*>(data),
+                             static_cast<uint8_t*>(data) + out_len);
+    mz_free(data);
+    return out;
+}
+
+std::string CBZBook::get_string(const std::string& path) {
+    // "#pN" → 单页 HTML（图像适宽）
+    if (path.compare(0, 2, "#p") != 0) return {};
+    const std::string num = path.substr(2);
+    if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
+    const long idx = std::atol(num.c_str());
+    if (idx < 1 || idx > static_cast<long>(impl->page_names.size())) return {};
+
+    std::string html =
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
+        "body{margin:0;}img.comic{max-width:100%;height:auto;display:block;"
+        "margin:0 auto;}</style></head><body><img class=\"comic\" src=\"#img=";
+    html += std::to_string(idx);
+    html += "\" alt=\"page ";
+    html += std::to_string(idx);
+    html += "\"></body></html>";
+    return html;
+}
+
+std::string CBZBook::get_book_path() { return impl->book_path; }
+std::string CBZBook::get_current_dir() { return impl->current_dir; }
+std::string CBZBook::get_title() { return impl->title; }
+std::string CBZBook::get_author() { return {}; }
+std::string CBZBook::get_version() { return "CBZ"; }
+
+std::string CBZBook::get_chapter_name_by_id(int spine_id) {
+    if (spine_id == 0) return impl->title;
+    return "";
+}
+
+std::vector<OCFRef>& CBZBook::get_spine() { return impl->spine; }
+OCFPackage& CBZBook::get_ocf_package() { return impl->package; }
+
+void CBZBook::clear() { impl->clear(); }
+
+std::string CBZBook::resolve_path(std::string base_url, std::string href) {
+    (void)href;
+    return base_url;   // 自包含，无外部资源
+}

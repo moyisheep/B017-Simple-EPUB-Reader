@@ -1,0 +1,38 @@
+#ifndef CHM_BOOK_H
+#define CHM_BOOK_H
+
+#include "Book.h"
+#include <memory>
+
+// CHM 电子书：Microsoft Compiled HTML Help（ITSF 容器）。
+// - 解析 ITSF/ITSP 目录（PMGL/PMGI），支持 v2/v3 与 UTF-8/ANSI 目录名
+// - MSCompressed 压缩段：按 ResetTable 定位帧，自研 LZX 解码器逐帧解压（帧缓存）
+// - 目录：优先解析 .hhc 站点地图（Name/Local 参数），失败时按路径排序全部主题页
+// - spine = "content_N.html"；get_binary 服务内部资源（图像/CSS/JS 等，改写为 "res_N.ext"）
+// - 主题 HTML 统一转 UTF-8 并改写内部链接；CHM 为自包含格式，不读取磁盘外部文件
+class CHMBook : public Book {
+public:
+    CHMBook();
+    ~CHMBook() override;
+
+    bool load(const std::string& epub_path) override;
+    std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
+    std::string get_string(const std::string& path) override;
+    std::string get_book_path() override;
+    std::string get_current_dir() override;
+    std::string get_chapter_name_by_id(int spine_id) override;
+    std::string get_title() override;
+    std::string get_author() override;
+    std::string get_version() override;
+    std::vector<OCFRef>& get_spine() override;
+    OCFPackage& get_ocf_package() override;
+    void clear() override;
+    std::string resolve_path(std::string base_url, std::string href) override;
+    bool has_css() override { return true; }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+#endif // CHM_BOOK_H

@@ -1,0 +1,129 @@
+# ============================================================================
+# SimpleReader 语言包 —— zh-CN（简体中文）
+# ============================================================================
+# 文件格式（行式 key|value）：
+#   - 编码 UTF-8（无 BOM），换行兼容 CRLF / LF
+#   - 每行一条：key|value，行内第一个 '|' 是分隔符，value 中可继续出现 '|'
+#   - key：英文蛇形命名（如 menu.file.open），分隔符两侧不写空格
+#   - value：原样保留（含前导/尾部空格），仅去掉行尾的 \r；value 可以为空
+#   - '#' 开头的行是注释；不含 '|' 的行被忽略
+#   - 菜单快捷键：value 中的真制表符（TAB）用于菜单文字与快捷键的右对齐，
+#     如 "打开(&O)...<TAB>Ctrl+O"
+#   - dlg.about.body 中的字面 "\r\n" 由调用点替换为真正的换行
+#
+# 加载方式：放在 exe 同目录的 lang\ 子目录，由 lang::init() 自动加载；
+#           环境变量 SIMPLEADER_LANG（以 zh 开头 -> zh-CN）可强制指定语言。
+# 注意：key 集合必须与 en-US.lang 完全一致。
+# ============================================================================
+
+# ---------- 菜单栏·主菜单（resource.rc IDR_MENU_MAIN） ----------
+menu.file|文件
+menu.file.open|打开(&O)...	Ctrl+O
+menu.file.exit|退出(&X)
+menu.settings|设置
+menu.settings.epub_fonts|加载 EPUB 自带字体
+menu.settings.hover_preview|启用 悬停预览
+menu.settings.click_preview|启用 点击预览
+menu.settings.scroll_animation|启用 滚动动画
+menu.settings.paged_mode|分页模式（A4 版式）
+menu.settings.global_css|加载 全局 CSS
+menu.settings.epub_css|加载 EPUB CSS
+menu.settings.custom_font|启用 自定义字体
+menu.settings.choose_font|选择字体
+menu.settings.reset_all|恢复默认
+menu.font_size|字体大小
+menu.font_size.up|+ 增大
+menu.font_size.down|- 减小
+menu.font_size.reset|o 恢复
+menu.line_height|行间距
+menu.line_height.up|+ 增大
+menu.line_height.down|- 减小
+menu.line_height.reset|o 恢复
+menu.doc_width|文档宽度
+menu.doc_width.up|+ 增大
+menu.doc_width.down|- 减小
+menu.doc_width.reset|o 恢复
+menu.doc_zoom|文档缩放倍率
+menu.doc_zoom.up|+ 增大
+menu.doc_zoom.down|- 减小
+menu.doc_zoom.reset|o 恢复
+menu.comic_rtl|漫画 右开（日漫方向）
+menu.comic_fit_width|漫画 适宽
+menu.view|显示
+menu.view.toc|目录栏
+menu.view.statusbar|状态栏
+menu.view.scrollbar|滚动条
+menu.view.menubar|菜单栏
+menu.view.frame_rate|显示 帧率
+menu.view.night_mode|夜间模式
+
+# ---------- 右键菜单（resource.rc IDR_POPUP；"选择字体"复用 menu.settings.choose_font） ----------
+popup.copy|复制
+popup.show_toc|显示目录栏
+popup.reload|刷新
+popup.background_color|背景色
+popup.background_color.default|默认
+popup.background_color.beige|米色
+
+# ---------- 对话框：字体对话框 / 关于框 / 确定取消按钮 ----------
+dlg.ok|确定
+dlg.cancel|取消
+dlg.font.caption|选择字体
+dlg.font.available|可用字体:
+dlg.font.realtime_preview|启用实时预览
+dlg.about.title|关于 SimpleReader
+dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n渲染管线：litehtml + Direct2D / DirectWrite\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
+
+# ---------- 对话框：打开文件对话框（Tools.cpp GetOpenFileName 的标题与过滤器标签） ----------
+dlg.open_title|打开电子书
+dlg.filter.ebook|电子书 (EPUB/MOBI/DjVu/TXT/HTML/CHM)
+dlg.filter.epub|EPUB 电子书
+dlg.filter.mobi|MOBI 电子书
+dlg.filter.djvu|DjVu 文档
+dlg.filter.chm|CHM 帮助文档
+dlg.filter.txt|纯文本
+dlg.filter.html|HTML 文档
+dlg.filter.comic|漫画（CBZ/CBR）
+dlg.filter.all|所有文件
+
+# ---------- 提示消息（MessageBox 标题/正文、状态栏一次性错误提示） ----------
+msg.error|Error
+msg.loadmenu_failed|LoadMenu 失败
+msg.file_not_found|文件不存在
+msg.open_failed|打开文件失败或文件格式不受支持
+msg.unknown_error|未知错误
+
+# ---------- 状态栏（前缀式：调用点在 tr(...) 之后拼接数字/文字） ----------
+status.ready|就绪
+status.loading|正在加载...
+status.loading_other_files|正在加载其他文件，请稍候…
+status.loaded|加载完成
+status.unsupported_format|不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）
+status.text_not_found|未找到该文本
+status.total_progress|总进度：
+status.current_progress|当前进度：
+status.reading_time|阅读时长：
+status.font_name|自定义字体：
+status.font_size|字体大小：
+status.line_height|行间距：
+status.doc_width|文档宽度：
+status.doc_zoom|文档缩放倍数：
+status.hover_char|当前指向的文字：
+status.hover_font|, 对应字体：
+status.frame_rate|帧率：
+
+# ---------- 查找条按钮（ViewWindow.cpp） ----------
+ui.find|查找
+
+# ---------- 阅读时长单位（Tools.cpp 拼接在数字之后；time.days 尾部空格为原文案原样保留） ----------
+time.days|天 
+time.hours|时
+time.minutes|分
+time.seconds|秒
+
+# ---------- 窗口标题（AppSettings.h appName 默认值；main.cpp 与 set_caption 拼接用） ----------
+app.name|Simple Reader
+status.paged_prefix|分页：第 
+status.page_unit| 页
+status.chapter_prefix|章：第 
+status.chapter_unit| 章

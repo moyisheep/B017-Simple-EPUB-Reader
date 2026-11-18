@@ -1,0 +1,131 @@
+# ============================================================================
+# SimpleReader language pack — en-US (English)
+# ============================================================================
+# File format (line-based key|value):
+#   - Encoding: UTF-8 without BOM; both CRLF and LF line endings are accepted
+#   - One entry per line: key|value; the FIRST '|' on the line is the
+#     separator, the value may contain further '|'
+#   - key: English snake_case (e.g. menu.file.open), no spaces around '|'
+#   - value: kept verbatim (leading/trailing spaces preserved); may be empty
+#   - Lines starting with '#' are comments; lines without '|' are ignored
+#   - Menu accelerators: a real TAB inside the value separates the label from
+#     the shortcut, e.g. "&Open...<TAB>Ctrl+O"
+#   - dlg.about.body contains literal "\r\n" sequences; the call site replaces
+#     them with real line breaks
+#
+# Loaded by lang::init() from the lang\ directory next to the exe.
+# Environment variable SIMPLEADER_LANG forces a language (zh* -> zh-CN,
+# otherwise en-US). The key set must stay identical to zh-CN.lang.
+# ============================================================================
+
+# ---------- Main menu (resource.rc IDR_MENU_MAIN) ----------
+menu.file|&File
+menu.file.open|&Open...	Ctrl+O
+menu.file.exit|E&xit
+menu.settings|&Settings
+menu.settings.epub_fonts|Load EPUB Embedded Fonts
+menu.settings.hover_preview|Enable Hover Preview
+menu.settings.click_preview|Enable Click Preview
+menu.settings.scroll_animation|Enable Scroll Animation
+menu.settings.paged_mode|Paged Mode (A4 Layout)
+menu.settings.global_css|Load Global CSS
+menu.settings.epub_css|Load EPUB CSS
+menu.settings.custom_font|Enable Custom Font
+menu.settings.choose_font|Choose Font...
+menu.settings.reset_all|Reset to Defaults
+menu.font_size|Font Size
+menu.font_size.up|+ Increase
+menu.font_size.down|- Decrease
+menu.font_size.reset|o Reset
+menu.line_height|Line Height
+menu.line_height.up|+ Increase
+menu.line_height.down|- Decrease
+menu.line_height.reset|o Reset
+menu.doc_width|Document Width
+menu.doc_width.up|+ Increase
+menu.doc_width.down|- Decrease
+menu.doc_width.reset|o Reset
+menu.doc_zoom|Document Zoom
+menu.doc_zoom.up|+ Increase
+menu.doc_zoom.down|- Decrease
+menu.doc_zoom.reset|o Reset
+menu.comic_rtl|Comic Right-to-Left (Manga Direction)
+menu.comic_fit_width|Comic Fit Width
+menu.view|&View
+menu.view.toc|TOC Panel
+menu.view.statusbar|Status Bar
+menu.view.scrollbar|Scroll Bar
+menu.view.menubar|Menu Bar
+menu.view.frame_rate|Show Frame Rate
+menu.view.night_mode|Night Mode
+
+# ---------- Context menu (resource.rc IDR_POPUP; "Choose Font" reuses menu.settings.choose_font) ----------
+popup.copy|Copy
+popup.show_toc|Show TOC Panel
+popup.reload|Refresh
+popup.background_color|Background Color
+popup.background_color.default|Default
+popup.background_color.beige|Beige
+
+# ---------- Dialogs: font dialog / about box / OK-Cancel buttons ----------
+dlg.ok|OK
+dlg.cancel|Cancel
+dlg.font.caption|Choose Font
+dlg.font.available|Available fonts:
+dlg.font.realtime_preview|Live Preview
+dlg.about.title|About SimpleReader
+dlg.about.body|SimpleReader — Lightweight local e-book reader\r\n\r\nFormats: EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\nRendering: litehtml + Direct2D / DirectWrite\r\nDecoders: MOBI (PalmDOC/HUFF/CDIC), DjVu (BZZ/ZP/JB2/IW44/MMR) — all implemented in-house\r\n\r\nThird-party components:\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\nPositioning: High performance · Fast startup · Lightweight\r\n(F1 opens this page; Ctrl+F finds text; Ctrl+C copies the selection)
+
+# ---------- Open-file dialog (title and filter labels of GetOpenFileName in Tools.cpp) ----------
+dlg.open_title|Open E-book
+dlg.filter.ebook|E-books (EPUB/MOBI/DjVu/TXT/HTML/CHM)
+dlg.filter.epub|EPUB E-book
+dlg.filter.mobi|MOBI E-book
+dlg.filter.djvu|DjVu Document
+dlg.filter.chm|CHM Help File
+dlg.filter.txt|Plain Text
+dlg.filter.html|HTML Document
+dlg.filter.comic|Comics (CBZ/CBR)
+dlg.filter.all|All Files
+
+# ---------- One-shot messages (MessageBox title/body, one-shot status-bar errors) ----------
+msg.error|Error
+msg.loadmenu_failed|LoadMenu failed
+msg.file_not_found|File not found
+msg.open_failed|Failed to open the file, or the format is not supported
+msg.unknown_error|Unknown error
+
+# ---------- Status bar (prefix style: the call site appends numbers/text after tr(...)) ----------
+status.ready|Ready
+status.loading|Loading...
+status.loading_other_files|Loading another file, please wait…
+status.loaded|Loaded
+status.unsupported_format|Unsupported file format (supported: epub/mobi/azw/azw3/prc/djvu/txt)
+status.text_not_found|Text not found
+status.total_progress|Total progress: 
+status.current_progress|Current position: 
+status.reading_time|Reading time: 
+status.font_name|Custom font: 
+status.font_size|Font size: 
+status.line_height|Line height: 
+status.doc_width|Document width: 
+status.doc_zoom|Document zoom: 
+status.hover_char|Character under cursor: 
+status.hover_font|, font: 
+status.frame_rate|FPS: 
+
+# ---------- Find bar button (ViewWindow.cpp) ----------
+ui.find|Find
+
+# ---------- Reading-time units (Tools.cpp, appended after numbers; the trailing space of time.days mirrors the original) ----------
+time.days|d 
+time.hours|h
+time.minutes|m
+time.seconds|s
+
+# ---------- Window title (default appName in AppSettings.h; used by main.cpp and set_caption) ----------
+app.name|Simple Reader
+status.paged_prefix|Page: 
+status.page_unit|
+status.chapter_prefix|Chapter: 
+status.chapter_unit|

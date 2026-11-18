@@ -1,0 +1,46 @@
+#ifndef SIMPLEREADER_LANG_H_
+#define SIMPLEREADER_LANG_H_
+
+// ============================================================================
+// Lang.h —— SimpleReader 多语言（i18n）框架接口
+// ============================================================================
+// 语言包位置：exe 同目录的 lang\ 子目录（如 <exe目录>\lang\zh-CN.lang）。
+// 语言包格式：行式 key|value，UTF-8 无 BOM，'#' 开头为注释。
+//
+// 语言选择（lang::init() 内部自动完成）：
+//   1) 环境变量 SIMPLEADER_LANG：值以 zh 开头 -> zh-CN.lang，否则 -> en-US.lang；
+//   2) 未设置时：GetSystemDefaultUILanguage() 主语言为中文 -> zh-CN.lang，
+//      其他 -> en-US.lang。
+//   首选语言包缺失或为空时，自动回退尝试另一种语言包。
+//
+// 典型用法：
+//   lang::init();                                             // WinMain 里调用一次
+//   SetStatus(STATUSBAR_INFO, lang::tr("status.loading"));    // 任意线程可用
+//   MessageBox(nullptr, lang::tr("msg.file_not_found"),
+//              lang::tr_or("msg.error", L"Error"), MB_ICONERROR);
+//
+// 返回指针的生命周期：
+//   - 命中语言包：指向映射表内的字符串，进程生命周期内有效；
+//   - 未命中且无 fallback：key 本身会转成 UTF-16 并缓存，同样长期有效；
+//   - tr_or 的 fallback 指针由调用方保证生命周期（通常是字符串字面量）。
+// ============================================================================
+
+namespace lang {
+
+// 加载语言包（进程内只加载一次，可重复调用；线程安全）。
+void init();
+
+// 用户偏好语言（INI）："" = 自动跟随系统；"zh-CN" / "en-US" 强制指定。
+// 必须在 init() 之前调用；init 只执行一次，切换语言后需重启进程生效。
+void set_preferred(const char* code);
+
+// 取 key 对应的当前语言文案；未命中返回 key 本身（UTF-8 -> UTF-16 缓存）。
+const wchar_t* tr(const char* key);
+
+// 取 key 对应的当前语言文案；未命中返回 fallback。
+// fallback 传 nullptr 时等同于 tr（未命中返回 key 本身）。
+const wchar_t* tr_or(const char* key, const wchar_t* fallback);
+
+} // namespace lang
+
+#endif // SIMPLEREADER_LANG_H_
