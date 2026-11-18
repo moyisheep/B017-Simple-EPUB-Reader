@@ -8,6 +8,12 @@
 #include "TocPanel.h"
 #include "ScrollBar.h"
 
+// VirtualDoc 状态锁（审计 B-01）：保护 m_blocks 与 m_height 的跨线程读写。
+// VirtualDoc 全进程单例（g_vd），故用全局锁覆盖；锁内只做容器遍历与标量读写，
+// 禁止在持锁区间做渲染、IO 或耗时释放（clear() 的块析构先换出到锁外完成）。
+// ViewWindow.cpp 经 extern 声明复用本锁保护对 g_vd->m_height 的直读。
+std::mutex g_vdStateMtx;
+
 // ---------- 点击目录跳转 ----------
 void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 {
@@ -77,6 +83,7 @@ void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 // 页面族导航：跳到指定 spine 块的起始位置；成功返回 true
 bool VirtualDoc::jump_to_page(int spine_id)
 {
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     float top = 0.0f;
     for (const auto& b : m_blocks)
     {
@@ -95,6 +102,7 @@ bool VirtualDoc::jump_to_page(int spine_id)
 int VirtualDoc::current_page()
 {
     const float y = g_offsetY.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     float acc = 0.0f;
     for (const auto& b : m_blocks)
     {
@@ -404,6 +412,7 @@ void VirtualDoc::load_html(std::string& href)
 
 float VirtualDoc::get_height_by_id(int spine_id)
 {
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     for (const auto& b : m_blocks)
     {
         if (b.spine_id == spine_id)
@@ -417,7 +426,12 @@ void VirtualDoc::reload()
 {
     if (m_workerBusy) return;
     if (g_cMain) { g_cMain->clear_selection(); }
-    if (m_blocks.empty())
+    bool blocks_empty;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        blocks_empty = m_blocks.empty();
+    }
+    if (blocks_empty)
     {
         insert_chapter(0);
     }
@@ -460,10 +474,13 @@ bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
 
         auto block = get_html_block(html, spine_id);
 
-        if (isPushBack)
-            m_blocks.push_back(std::move(block));
-        else
-            m_blocks.emplace(m_blocks.begin(), std::move(block));
+        {
+            std::lock_guard<std::mutex> lk(g_vdStateMtx);
+            if (isPushBack)
+                m_blocks.push_back(std::move(block));
+            else
+                m_blocks.emplace(m_blocks.begin(), std::move(block));
+        }
 
         return true;
     }
@@ -482,6 +499,7 @@ ScrollPosition VirtualDoc::get_scroll_position()
 {
 
     ScrollPosition pos{};
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     if (m_blocks.empty()) { return pos; }
 
     pos.offset = g_offsetY.load(std::memory_order_relaxed);
@@ -499,6 +517,7 @@ ScrollPosition VirtualDoc::get_scroll_position()
 }
 void VirtualDoc::set_scroll_position(ScrollPosition sp)
 {
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     float offset = 0.0f;
     for (const auto& bk : m_blocks)
     {
@@ -527,7 +546,12 @@ void VirtualDoc::update_doc(int client_h)
 
     }
 
-    if (offsetY > m_height - static_cast<float>(client_h) * 3.0f)
+    float total_height = 0.0f;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        total_height = m_height;
+    }
+    if (offsetY > total_height - static_cast<float>(client_h) * 3.0f)
     {
         insert_next_chapter();
 
@@ -576,6 +600,7 @@ void VirtualDoc::update_doc(int client_h)
 
 float VirtualDoc::get_height()
 {
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     float height = 0.0f;
     if (m_blocks.empty()) { return height; }
     for (const auto& b : m_blocks)
@@ -678,7 +703,11 @@ bool VirtualDoc::insert_chapter(int spine_id, bool isPushBack)
 bool VirtualDoc::insert_prev_chapter()
 {
     if (m_workerBusy.load(std::memory_order_relaxed)) return false;
-    int id = m_blocks.empty() ? 0 : m_blocks.front().spine_id - 1;
+    int id;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        id = m_blocks.empty() ? 0 : m_blocks.front().spine_id - 1;
+    }
     if (id < 0 || exists(id)) return false;
 
     {
@@ -698,7 +727,11 @@ bool VirtualDoc::insert_next_chapter()
 {
 
     if (m_workerBusy.load(std::memory_order_relaxed)) return false;
-    int id = m_blocks.empty() ? 0 : m_blocks.back().spine_id + 1;
+    int id;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        id = m_blocks.empty() ? 0 : m_blocks.back().spine_id + 1;
+    }
     if (id >= static_cast<int>(m_spine.size()) || exists(id)) return false;
 
 
@@ -865,17 +898,23 @@ void VirtualDoc::workerLoop()
 
 
         // 2. 仅构建新章 HTML（分章渲染：不再全书拼接重排，O(n²) 根治）
-        HtmlBlock& target = task.insertAtFront ? m_blocks.front() : m_blocks.back();
+        // 仅在锁内取 m_blocks 元素指针；worker 忙碌期间该元素不会被结构性
+        // 修改（clear() 先等 worker 空闲才动 m_blocks），故渲染期间无需持锁。
+        HtmlBlock* target = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_vdStateMtx);
+            target = task.insertAtFront ? &m_blocks.front() : &m_blocks.back();
+        }
 
         std::string html;
         {
-            size_t total = 64 + target.head.size() + 32;
-            for (auto& b : target.body_blocks) total += b.html.size();
+            size_t total = 64 + target->head.size() + 32;
+            for (auto& b : target->body_blocks) total += b.html.size();
             html.reserve(total);
             html += "<html>";
-            html += target.head;   // 每章文档需自带 head（CSS 随章解析）
+            html += target->head;   // 每章文档需自带 head（CSS 随章解析）
             html += "<body>";
-            for (auto& b : target.body_blocks) html += b.html;
+            for (auto& b : target->body_blocks) html += b.html;
             html += "</body></html>";
         }
 
@@ -900,7 +939,10 @@ void VirtualDoc::workerLoop()
         /* ---------- 5. 高度记账 ---------- */
 
         const float h = doc->height();
-        target.height = h;
+        {
+            std::lock_guard<std::mutex> lk(g_vdStateMtx);
+            target->height = h;
+        }
         // P1 分页：本章切页（在 move 前计算），随后与缓存一起入表并重建全局页表
         std::vector<float> cuts;
         if (g_cfg.page_mode)
@@ -918,7 +960,10 @@ void VirtualDoc::workerLoop()
             }
             rebuild_page_table();
         }
-        m_height += h;
+        {
+            std::lock_guard<std::mutex> lk(g_vdStateMtx);
+            m_height += h;
+        }
         const float delta = task.insertAtFront ? h : 0.0f;
         timer.reset();
         TimerOutput::Instance().print();
@@ -929,7 +974,7 @@ void VirtualDoc::workerLoop()
         // 章节预取：用户驱动的向后插入完成后，空闲预渲染下一章（链深 1，翻页感知延迟趋近于零）
         if (!task.insertAtFront && !task.is_prefetch)
         {
-            const int next = target.spine_id + 1;
+            const int next = target->spine_id + 1;
             bool user_pending = false;
             {
                 std::lock_guard<std::mutex> lk(m_taskMtx);
@@ -948,6 +993,7 @@ void VirtualDoc::workerLoop()
 
 bool VirtualDoc::exists(int spine_id)
 {
+    std::lock_guard<std::mutex> lk(g_vdStateMtx);
     if (m_blocks.empty()) return false;
     for (const auto& b : m_blocks)
     {
@@ -1025,14 +1071,18 @@ void VirtualDoc::clear()
         });
     }
 
-    m_blocks.clear();
+    std::vector<HtmlBlock> dead_blocks;   // 块析构在锁外完成，持锁只含 swap
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        dead_blocks.swap(m_blocks);
+        m_height = 0.0f;
+    }
     m_doc_cache.clear();
     m_doc_cache_h.clear();
     m_chapter_page_tops.clear();
     m_page_ch.clear();
     m_page_top.clear();
     g_offsetY.store(0.0f, std::memory_order_relaxed);
-    m_height = 0.0f;
 }
 
 

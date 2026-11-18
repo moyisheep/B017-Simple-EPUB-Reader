@@ -1755,6 +1755,11 @@ namespace mobi {
         return swapped;
     }
 
+    // 锁定 MobiHeader 的 pack(1) 布局：下方条件换序阈值依赖逐字段偏移核算，
+    // 头文件字段增删导致布局漂移时在此立即报错。
+    static_assert(sizeof(MobiHeader) == 256,
+                  "MobiHeader pack(1) layout drifted; swapMobiHeader thresholds assume sizeof==256");
+
     MobiHeader MobiBook::swapMobiHeader(const MobiHeader& header) {
         MobiHeader swapped = header;
         // 先取得主机序头部长度，再按实际长度转换条件字段（修复原实现按原始大端值判断的问题）
@@ -1794,12 +1799,22 @@ namespace mobi {
         swapped.drm_size = swapUint32(header.drm_size);
         swapped.drm_flags = swapUint32(header.drm_flags);
 
-        if (len >= 228) {
+        // 条件字段按 pack(1) 实际偏移分段换序。MobiHeader 字段起始偏移（含头部 4 字节 identifier）：
+        // unknown_b8@168(0xA8)、first/last_content_record@176/178(0xB0/0xB2)、
+        // unknown_c4..unknown_ec@180..220(0xB4..0xDC)、extra_record_data_flags@224(0xE0)、
+        // indx_record_offset@228(0xE4)、unknown_f8/fc@232..236(0xE8/0xEC)、
+        // unknown_100..unknown_10b@240..252(0xF0..0xFC)，sizeof==256（上方 static_assert 锁定）。
+        // 换序条件 = 字段完整落在 header_length 内（即 header_length ≥ 字段末偏移）。
+        // 旧代码的 228/244/248/256 与实际偏移整体错位，导致 header_length=232（MOBI6 主头）
+        // 的 first/last_content_record 与 extra_record_data_flags 漏换序 → 文本记录区间与尾部扩展数据解析错误。
+        if (len >= 176) {                  // 0xB0: unknown_b8（168+8）
             swapped.unknown_b8 = swapUint64(header.unknown_b8);
         }
-        if (len >= 244) {
+        if (len >= 180) {                  // 0xB4: last_content_record（178+2）
             swapped.first_content_record = swapUint16(header.first_content_record);
             swapped.last_content_record = swapUint16(header.last_content_record);
+        }
+        if (len >= 224) {                  // 0xE0: unknown_ec（220+4）
             swapped.unknown_c4 = swapUint32(header.unknown_c4);
             swapped.fcis_record = swapUint32(header.fcis_record);
             swapped.fcis_count = swapUint32(header.fcis_count);
@@ -1810,14 +1825,18 @@ namespace mobi {
             swapped.first_compilation_section = swapUint32(header.first_compilation_section);
             swapped.num_compilation_sections = swapUint32(header.num_compilation_sections);
             swapped.unknown_ec = swapUint32(header.unknown_ec);
+        }
+        if (len >= 228) {                  // 0xE4: extra_record_data_flags（224+4）
             swapped.extra_record_data_flags = swapUint32(header.extra_record_data_flags);
         }
-        if (len >= 248) {
+        if (len >= 232) {                  // 0xE8: indx_record_offset（228+4）
             swapped.indx_record_offset = swapUint32(header.indx_record_offset);
+        }
+        if (len >= 240) {                  // 0xF0: unknown_fc（236+4）；232 头不含这两段
             swapped.unknown_f8 = swapUint32(header.unknown_f8);
             swapped.unknown_fc = swapUint32(header.unknown_fc);
         }
-        if (len >= 256) {
+        if (len >= 256) {                  // 0x100: unknown_10b（252+4）；248 头的 0xF0..0xF7 段为未读填充，保守不换
             swapped.unknown_100 = swapUint32(header.unknown_100);
             swapped.unknown_104 = swapUint32(header.unknown_104);
             swapped.unknown_108 = swapUint32(header.unknown_108);

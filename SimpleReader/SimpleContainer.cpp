@@ -97,9 +97,17 @@ int64_t SimpleContainer::hit_test(float x, float y)
     return -1;
 }
 
+// ---------- P2-2 字符盒记录门控（文件级开关与时间戳：不能改头文件加成员，故放本 TU） ----------
+// 逐字符 HitTestTextPosition 开销大，仅当“可能用到字符盒”的帧才记录：
+//   拖选中 / 已有选区或查找命中 / 有待处理查找高亮 / 刚按下左键（双击取词依赖按下后那几帧的字符盒）。
+// 纯文本 m_plainText 供 Ctrl+F 查找，不受门控影响、始终累积。
+static bool  s_charBoxGateOn     = true;   // true=启用门控；false=恢复旧的“每帧记录”行为
+static DWORD s_lastLButtonDownMs = 0;      // 最近一次左键按下时刻（双击间隔内保证字符盒可用）
+
 void SimpleContainer::on_lbutton_down(int x, int y)
 {
 
+    s_lastLButtonDownMs = GetTickCount();
     m_selecting = true;
     m_sel_rects = {};
     m_selStart = m_selEnd = -1;
@@ -420,6 +428,15 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
         find_and_select(q, 0);
     }
 
+    // P2-2 门控补算：find_next 直接命中时字符盒尚缺、m_sel_rects 为空，
+    // 等本帧字符盒记录完成后再按选区偏移补算高亮矩形。
+    if (m_selStart >= 0 && m_selEnd >= 0 && m_selStart != m_selEnd &&
+        m_sel_rects.empty() && !m_lines.empty())
+    {
+        for (const auto& row : get_selection_rows())
+            m_sel_rects.push_back(D2D1::RectF(row.left, row.top, row.right, row.bottom));
+    }
+
     timer.reset();
     TimerOutput::Instance().print();
 
@@ -432,6 +449,9 @@ void SimpleContainer::clear_selection()
     m_selecting = false;
     m_sel_delta = 0;
     m_sel_rects = {};
+    // P2-2 门控：选区释放后清空字符盒/纯文本缓存，避免过期数据被命中测试/复制误用
+    m_lines.clear();
+    m_plainText.clear();
 }
 
 // 主题切换：按 g_cfg.background_color 重建背景画刷并重绘
@@ -858,7 +878,7 @@ void SimpleContainer::get_image_size(const char* src, const char* baseurl, liteh
     Timer t("  get_image_size");
     std::lock_guard<std::mutex> lock(m_imgCacheMutex);
     if (!m_img_cache.contains(src)) { sz.width = sz.height = 0; return; }
-    auto img = m_img_cache[src];
+    const auto& img = m_img_cache[src];   // P2-1：引用代替按值拷贝，避免每元素复制整张图
     sz.width = litehtml::pixel_t(static_cast<float>(img.width));
     sz.height = litehtml::pixel_t(static_cast<float>(img.height));
 
@@ -1436,7 +1456,16 @@ void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
         static_cast<float>(pos.y)),
         layout, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
     // 记录字符盒：选区/命中测试/复制的基础（含 DjVu 透明文字层）
-    record_char_boxes(layout, wtxt, GetMainFontNameFromTextLayout(layout), pos);
+    // P2-2 门控：逐字符 HitTestTextPosition 很贵，仅在可能用到字符盒的帧记录
+    // （条件见 s_charBoxGateOn 处注释）；纯文本始终累积，保证无选区时 Ctrl+F 仍可查找。
+    static const UINT dblclkMs = GetDoubleClickTime();
+    const bool needBoxes = !s_charBoxGateOn || m_selecting ||
+        (m_selStart >= 0 && m_selEnd >= 0) || !m_pending_highlight.empty() ||
+        (GetTickCount() - s_lastLButtonDownMs) <= dblclkMs + 100;
+    if (needBoxes)
+        record_char_boxes(layout, wtxt, GetMainFontNameFromTextLayout(layout), pos);
+    else
+        m_plainText += wtxt;
    //timer.reset();
 
     // 4. 绘制装饰线（下划线 / 删除线 / 上划线）
@@ -1902,6 +1931,40 @@ static litehtml::web_color sample_color(float t,
     return c;
 }
 
+// ---------- P2-4：conic 渐变位图缓存 ----------
+// 512×512 逐像素 atan2 重建很贵；D2D 位图与创建它的设备上下文绑定，
+// 因此按（设备上下文指针 + 角度 + 色标）作键缓存，命中直接复用。
+struct ConicBmpKey
+{
+    ID2D1DeviceContext* rt = nullptr;
+    float angle = 0.f;
+    std::vector<litehtml::background_layer::color_point> stops;
+
+    bool operator==(const ConicBmpKey& o) const
+    {
+        if (rt != o.rt || angle != o.angle || stops.size() != o.stops.size()) return false;
+        for (size_t i = 0; i < stops.size(); ++i)
+        {
+            const auto& a = stops[i];
+            const auto& b = o.stops[i];
+            if (a.offset != b.offset ||
+                a.color.red != b.color.red || a.color.green != b.color.green ||
+                a.color.blue != b.color.blue || a.color.alpha != b.color.alpha)
+                return false;
+        }
+        return true;
+    }
+};
+static std::vector<std::pair<ConicBmpKey, ComPtr<ID2D1Bitmap>>> s_conicBmpCache;
+static constexpr size_t CONIC_BMP_CACHE_MAX = 8;   // 每条约 1MB，设上限防内存上涨
+
+static ComPtr<ID2D1Bitmap>* find_conic_bmp(const ConicBmpKey& key)
+{
+    for (auto& kv : s_conicBmpCache)
+        if (kv.first == key) return &kv.second;
+    return nullptr;
+}
+
 void SimpleContainer::draw_conic_gradient(
     litehtml::uint_ptr hdc,
     const litehtml::background_layer& layer,
@@ -1925,43 +1988,57 @@ void SimpleContainer::draw_conic_gradient(
     // 2. 生成位图大小（固定 512×512，可改）
     const UINT bmpSize = 512;
     const UINT stride = bmpSize * 4;
-    std::vector<BYTE> pixels(bmpSize * bmpSize * 4, 0); // BGRA
 
-    // 3. 逐像素填色
-    for (UINT y = 0; y < bmpSize; ++y)
-    {
-        for (UINT x = 0; x < bmpSize; ++x)
-        {
-            // 归一化到 [-1,1]
-            float nx = (x / float(bmpSize - 1)) * 2.0f - 1.0f;
-            float ny = (y / float(bmpSize - 1)) * 2.0f - 1.0f;
-
-            float angle = atan2f(ny, nx);          // -π..π
-            angle += float(M_PI);                  // 0..2π
-            angle = normalize_angle(angle + g.angle); // 支持全局旋转
-            float t = angle / (2.0f * float(M_PI));   // 0..1
-
-            litehtml::web_color c = sample_color(t, g.color_points);
-
-            UINT idx = (y * bmpSize + x) * 4;
-            pixels[idx + 0] = c.blue;
-            pixels[idx + 1] = c.green;
-            pixels[idx + 2] = c.red;
-            pixels[idx + 3] = c.alpha;
-        }
-    }
-
-    // 4. 创建 D2D 位图
+    // P2-4：先查缓存（键 = 设备上下文 + 角度 + 色标），命中则跳过逐像素重建
+    ConicBmpKey conicKey{ rt, g.angle, g.color_points };
     ComPtr<ID2D1Bitmap> bmp;
-    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    if (FAILED(rt->CreateBitmap(
-        D2D1::SizeU(bmpSize, bmpSize),
-        pixels.data(),
-        stride,
-        props,
-        &bmp)))
-        return;
+    if (ComPtr<ID2D1Bitmap>* cached = find_conic_bmp(conicKey))
+    {
+        bmp = *cached;
+    }
+    if (!bmp)
+    {
+        std::vector<BYTE> pixels(bmpSize * bmpSize * 4, 0); // BGRA
+
+        // 3. 逐像素填色
+        for (UINT y = 0; y < bmpSize; ++y)
+        {
+            for (UINT x = 0; x < bmpSize; ++x)
+            {
+                // 归一化到 [-1,1]
+                float nx = (x / float(bmpSize - 1)) * 2.0f - 1.0f;
+                float ny = (y / float(bmpSize - 1)) * 2.0f - 1.0f;
+
+                float angle = atan2f(ny, nx);          // -π..π
+                angle += float(M_PI);                  // 0..2π
+                angle = normalize_angle(angle + g.angle); // 支持全局旋转
+                float t = angle / (2.0f * float(M_PI));   // 0..1
+
+                litehtml::web_color c = sample_color(t, g.color_points);
+
+                UINT idx = (y * bmpSize + x) * 4;
+                pixels[idx + 0] = c.blue;
+                pixels[idx + 1] = c.green;
+                pixels[idx + 2] = c.red;
+                pixels[idx + 3] = c.alpha;
+            }
+        }
+
+        // 4. 创建 D2D 位图
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(rt->CreateBitmap(
+            D2D1::SizeU(bmpSize, bmpSize),
+            pixels.data(),
+            stride,
+            props,
+            &bmp)))
+            return;
+
+        // 写入缓存（超过上限先整体清空；换书时 clear() 也会清）
+        if (s_conicBmpCache.size() >= CONIC_BMP_CACHE_MAX) s_conicBmpCache.clear();
+        s_conicBmpCache.emplace_back(std::move(conicKey), bmp);
+    }
 
     // 5. 圆角判断
     auto& r = layer.border_radius;
@@ -2574,13 +2651,29 @@ litehtml::uint_ptr SimpleContainer::create_font(const litehtml::font_description
         &font);
 
 
-    IDWriteTextFormat* textFormat;
-    m_dwrite->CreateTextFormat(
+    // P0-2：检查 HRESULT；失败时回退默认字体格式并记日志，避免把未初始化指针交给 litehtml
+    IDWriteTextFormat* textFormat = nullptr;
+    HRESULT hrFmt = m_dwrite->CreateTextFormat(
         familyName.c_str(), m_privateFonts.Get(),
         static_cast<DWRITE_FONT_WEIGHT>(descr.weight),
         descr.style ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL,
         static_cast<float>(descr.size), L"", &textFormat);
+    if (FAILED(hrFmt) || !textFormat)
+    {
+        OutputDebugStringW(L"[create_font] CreateTextFormat failed, fallback to default\n");
+        hrFmt = m_dwrite->CreateTextFormat(
+            a2w(g_cfg.default_font_name).c_str(), nullptr,
+            static_cast<DWRITE_FONT_WEIGHT>(descr.weight),
+            descr.style ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            static_cast<float>(descr.size), L"", &textFormat);
+        if (FAILED(hrFmt) || !textFormat)
+        {
+            OutputDebugStringW(L"[create_font] fallback CreateTextFormat failed\n");
+            return 0;   // litehtml 约定 0 = 无效字体句柄
+        }
+    }
 
 
     DWRITE_FONT_METRICS m{};
@@ -2947,8 +3040,9 @@ void SimpleContainer::BuildFontList()
         if (exists)
         {
             names->GetStringLength(idx, &len);
-            displayName.resize(len);
+            displayName.resize(len + 1);   // P0-1：先为末尾 NUL 留位，原 resize(len) 会越界写 1 个 wchar_t
             names->GetString(idx, displayName.data(), len + 1);
+            displayName.resize(len);       // 去掉末尾 NUL
         }
 
         m_fontList.push_back({ familyName, displayName });
@@ -3099,6 +3193,7 @@ void SimpleContainer::clear()
     clear_selection();
     m_img_cache.clear();
     m_d2dBmpCache.clear();
+    s_conicBmpCache.clear();   // P2-4：换书清空 conic 渐变位图缓存
     m_anchor_map.clear();
     m_doc.reset();
     m_docs.clear();

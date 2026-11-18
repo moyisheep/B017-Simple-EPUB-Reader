@@ -1009,10 +1009,13 @@ public:
         uint16_t* pr = prevruns_.data();
         uint16_t* xr = lineruns_.data();
         const uint16_t* pr_end = pr + width_ + 2;
+        // 写入上界：缓冲共 width_+4 格，末尾保留 2 格给行尾终止符
+        const uint16_t* const xr_end = lineruns_.data() + width_ + 2;
         start = xr;
         bool a0color = false;
         int a0 = 0, rle = 0;
         int b1 = *pr++;
+        int last_a0 = a0, stall = 0;   // a0 进度防御：连续不前进即判码流损坏
         for (; a0 < width_;) {
             int c = mrtable_.decode(src_);
             switch (c) {
@@ -1028,15 +1031,20 @@ public:
                 const VLTable& t1 = a0color ? btable_ : wtable_;
                 int inc;
                 do { inc = t1.decode(src_); if (inc < 0) throw DjVuCodecError{ "MMR: bad code" }; a0 += inc; rle += inc; } while (inc >= 64);
+                if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                 *xr++ = uint16_t(rle); rle = 0;
                 const VLTable& t2 = !a0color ? btable_ : wtable_;
                 do { inc = t2.decode(src_); if (inc < 0) throw DjVuCodecError{ "MMR: bad code" }; a0 += inc; rle += inc; } while (inc >= 64);
+                if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                 *xr++ = uint16_t(rle); rle = 0;
                 break;
             }
             case V0: case VR3: case VR2: case VR1:
             case VL3: case VL2: case VL1: {  // 垂直模式
                 int inc;
+                // pr 双向越界检查：V0/VR 前向读一格，VL 后向读一格
+                if (c >= VL1) { if (pr <= prevruns_.data()) throw DjVuCodecError{ "MMR: corrupt" }; }
+                else          { if (pr >= pr_end) throw DjVuCodecError{ "MMR: corrupt" }; }
                 switch (c) {
                 case V0:  inc = b1;      b1 += *pr++;   break;
                 case VR3: inc = b1 + 3;  b1 += *pr++;   break;
@@ -1046,6 +1054,7 @@ public:
                 case VL2: inc = b1 - 2;  b1 -= *--pr;   break;
                 default:  inc = b1 - 1;  b1 -= *--pr;   break;
                 }
+                if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                 *xr++ = uint16_t(inc + rle - a0);
                 a0 = inc;
                 rle = 0;
@@ -1067,6 +1076,7 @@ public:
                         if (m == 0x04000000u) {       // 000001 扩展填充
                             src_.shift(6);
                             if (a0color) {
+                                if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                                 *xr++ = uint16_t(rle); rle = 0; a0color = !a0color;
                             }
                             rle += 5;
@@ -1074,6 +1084,7 @@ public:
                         } else {                       // 000010..111111
                             src_.shift(1);
                             if (a0color == !(m & 0x80000000u)) {
+                                if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                                 *xr++ = uint16_t(rle); rle = 0; a0color = !a0color;
                             }
                             rle += 1;
@@ -1086,9 +1097,11 @@ public:
                     if ((m & 0xfe000000u) != 0x02000000u)
                         throw DjVuCodecError{ "MMR: bad uncompressed exit" };
                     if (rle) {
+                        if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                         *xr++ = uint16_t(rle); rle = 0; a0color = !a0color;
                     }
                     if (a0color == !(m & 0x01000000u)) {
+                        if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                         *xr++ = uint16_t(rle); rle = 0; a0color = !a0color;
                     }
                     break;
@@ -1100,6 +1113,10 @@ public:
             for (; b1 <= a0 && b1 < width_ && pr + 1 < pr_end; pr += 2) {
                 b1 += pr[0] + pr[1];
             }
+            // 防御：a0 本轮未前进（含后跳）。零长游程攻击会在此空转并写穿缓冲，
+            // 连续超限判码流损坏并终止解码；a0 ≥ width_ 由循环条件自然退出。
+            if (a0 > last_a0) { last_a0 = a0; stall = 0; }
+            else if (++stall >= 4) throw DjVuCodecError{ "MMR: corrupt" };
         }
         // 末尾 P 后必须跟 V0（规范要求，实际文件偶有例外）
         if (rle > 0) {
@@ -1107,6 +1124,7 @@ public:
                 throw DjVuCodecError{ "MMR: missing final V0" };
         }
         if (rle > 0) {
+            if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
             *xr++ = uint16_t(rle);
         }
         // 容忍 Kofax 之类的越界行
@@ -1115,6 +1133,7 @@ public:
                 a0 -= *--xr;
             }
             if (a0 < width_) {
+                if (xr >= xr_end) throw DjVuCodecError{ "MMR: corrupt" };   // 写满即终止解码
                 *xr++ = uint16_t(width_ - a0);
             }
         }

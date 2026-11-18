@@ -1,5 +1,11 @@
 #include "EPUBBook.h"
+#include <mutex>
 namespace fs = std::filesystem;
+
+// LRU 资源缓存互斥锁（审计 B-02）：保护 m_cache / m_lru / m_cache_bytes /
+// m_current_html_path。只锁缓存表操作本身；zip 定位与解压等重活全部在锁外完成。
+// 多个 EPUBBook 实例并存时共用此锁，仅降低并发度、不影响正确性。
+static std::mutex s_lruMtx;
 // ---------- 工具 ----------
 //static std::string w2a(const std::wstring& s)
 //{
@@ -308,17 +314,19 @@ EPUBBook::~EPUBBook() {
 void EPUBBook::clear()
 {
     mz_zip_reader_end(&zip);
-    m_cache.clear();
-    m_lru.clear();
-    m_cache_bytes = 0;
+    {
+        std::lock_guard<std::mutex> lk(s_lruMtx);
+        m_cache.clear();
+        m_lru.clear();
+        m_cache_bytes = 0;
+        m_current_html_path = "";
+    }
     m_chapter_name_cache.clear();
     m_chapter_cache_built = false;
 
     m_ocf_pkg = {};
 
     m_current_book_path = "";
-    m_current_html_path = "";
-
 }
 
 std::string EPUBBook::get_chapter_name_by_id(int spine_id)
@@ -458,11 +466,16 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
 
     if (file_name.empty()) return nullptr;
 
-    // LRU 命中：移到队首，返回缓存内指针（零拷贝）
-    auto it = m_cache.find(file_name);
-    if (it != m_cache.end()) {
-        m_lru.splice(m_lru.begin(), m_lru, it->second.lru);
-        return it->second.data;
+    // LRU 命中：移到队首，返回缓存内指针（零拷贝）。
+    // shared_ptr 须持锁拷贝，防止条目被并发淘汰时读到悬垂节点；
+    // 返回后锁已释放，shared_ptr 延长数据生命周期，锁外使用安全。
+    {
+        std::lock_guard<std::mutex> lk(s_lruMtx);
+        auto it = m_cache.find(file_name);
+        if (it != m_cache.end()) {
+            m_lru.splice(m_lru.begin(), m_lru, it->second.lru);
+            return it->second.data;
+        }
     }
 
     // 先检查声明的解压尺寸，再决定是否解压
@@ -488,17 +501,22 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
             static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
         mz_free(p);
 
-        // LRU 淘汰：超出总量上限时从队尾（最久未使用）移除
-        while (m_cache_bytes + mf->size() > MAX_CACHE_BYTES && !m_lru.empty()) {
-            auto vit = m_cache.find(m_lru.back());
-            m_cache_bytes -= vit->second.data->size();
-            m_cache.erase(vit);
-            m_lru.pop_back();
-        }
-        if (mf->size() <= MAX_CACHE_BYTES) {
-            m_cache_bytes += mf->size();
-            m_lru.push_front(file_name);
-            m_cache.emplace(file_name, CacheEntry{ mf, m_lru.begin() });
+        // LRU 淘汰与入表全程持锁；双检避免并发解压同一文件时重复入表、
+        // 导致 m_cache_bytes 虚增与 m_lru 迭代器失效
+        std::lock_guard<std::mutex> lk(s_lruMtx);
+        if (m_cache.find(file_name) == m_cache.end()) {
+            // LRU 淘汰：超出总量上限时从队尾（最久未使用）移除
+            while (m_cache_bytes + mf->size() > MAX_CACHE_BYTES && !m_lru.empty()) {
+                auto vit = m_cache.find(m_lru.back());
+                m_cache_bytes -= vit->second.data->size();
+                m_cache.erase(vit);
+                m_lru.pop_back();
+            }
+            if (mf->size() <= MAX_CACHE_BYTES) {
+                m_cache_bytes += mf->size();
+                m_lru.push_front(file_name);
+                m_cache.emplace(file_name, CacheEntry{ mf, m_lru.begin() });
+            }
         }
         return mf;
     }
@@ -511,7 +529,10 @@ std::string EPUBBook::get_string(const std::string& path)
     std::string norm = fs::path(path).lexically_normal().generic_string();
     auto mf = read_zip(norm);
     if (!mf || mf->empty()) return {};
-    m_current_html_path = norm;
+    {
+        std::lock_guard<std::mutex> lk(s_lruMtx);
+        m_current_html_path = norm;
+    }
     return std::string(reinterpret_cast<const char*>(mf->data()), mf->size());
 }
 
@@ -588,6 +609,7 @@ bool EPUBBook::load(const std::string& epub_path)
 }
 std::string EPUBBook::get_current_dir()
 {
+    std::lock_guard<std::mutex> lk(s_lruMtx);
     return fs::path(m_current_html_path).parent_path().generic_string();
 }
 

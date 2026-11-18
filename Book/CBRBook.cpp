@@ -333,26 +333,33 @@ struct CBRBook::Impl {
         if (!e.solid) run_start = idx;
 
         rarx::RarUnpacker unpack;
-        rarx::UnpackParams params{};
-        params.unpver = e.unpver;
-        params.method = e.method;
-        params.unpacked_size = e.unp_size;
-        params.packed_size = e.pack_size;
-        params.dict_size = e.dict_size;
-        params.is_solid = e.solid;
-        if (!unpack.init(params)) {
-            last_error = unpack.error().empty() ? "init" : unpack.error();
-            if (cbr_dbg_enabled())
-                std::fprintf(stderr, "[CBR] init fail v%d m%u: %s\n", e.unpver, e.method, last_error.c_str());
-            return out;
-        }
 
         for (size_t k = run_start; k <= idx; ++k) {
             const Entry& ek = entries[k];
             if (ek.encrypted) { last_error = "encrypted"; return out; }
+            if (ek.unp_size > CBR_MAX_ENTRY) { last_error = "too_large"; return out; }
             const uint8_t* sk = nullptr;
             if (!fetch(ek.pack_off, ek.pack_size, sk)) { last_error = "range"; return out; }
             if (k > run_start) unpack.begin_next_entry();   // solid 链：保留窗口状态
+
+            // 逐条目按各自真实 unpacked_size init（用法与 testdata/rartest.cpp 一致）：
+            // 此前整条 solid 链只在循环外 init 一次并沿用目标页尺寸，中间条目按错误
+            // 尺寸截停/校验而失败；solid 延续时 init() 保留窗口/表状态，仅复位条目级
+            // 状态（r4 标志缓冲/r5 滤波器）并把输出上限与校验基准换成 ek.unp_size。
+            rarx::UnpackParams params{};
+            params.unpver = ek.unpver;
+            params.method = ek.method;
+            params.unpacked_size = ek.unp_size;
+            params.packed_size = ek.pack_size;
+            params.dict_size = ek.dict_size;
+            params.is_solid = ek.solid;
+            if (!unpack.init(params)) {
+                last_error = unpack.error().empty() ? "init" : unpack.error();
+                if (cbr_dbg_enabled())
+                    std::fprintf(stderr, "[CBR] init fail v%d m%u k=%zu: %s\n",
+                                 ek.unpver, ek.method, k, last_error.c_str());
+                return out;
+            }
 
             if (k == idx) {
                 if (!unpack.unpack(sk, static_cast<size_t>(ek.pack_size), out) ||

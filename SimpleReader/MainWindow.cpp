@@ -18,8 +18,12 @@
 
 #include <memory>
 #include <cstdint>
+#include <mutex>
 
 namespace { std::atomic<ULONG_PTR> g_loadGeneration{ 0 }; }
+
+// VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
+extern std::mutex g_vdStateMtx;
 
 void register_main_class()
 {
@@ -248,12 +252,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         // 原子读-改-写
+        float vd_height;
+        {
+            std::lock_guard<std::mutex> lk(g_vdStateMtx);
+            vd_height = g_vd->m_height;
+        }
         float old = g_offsetY.load(std::memory_order_relaxed);
         float desired;
         do {
             desired = std::clamp(old + delta,
                 -1.0f,
-                std::max(0.0f, g_vd->m_height - page));
+                std::max(0.0f, vd_height - page));
         } while (!g_offsetY.compare_exchange_weak(old, desired,
             std::memory_order_relaxed,
             std::memory_order_relaxed));
@@ -644,7 +653,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EPUB_CACHE_UPDATED:
     {
         if (g_vd->m_isReloading.exchange(false)) {
-            g_offsetY.store(g_vd->m_percent * g_vd->m_height,
+            float vd_height;
+            {
+                std::lock_guard<std::mutex> lk(g_vdStateMtx);
+                vd_height = g_vd->m_height;
+            }
+            g_offsetY.store(g_vd->m_percent * vd_height,
                 std::memory_order_relaxed);
         }
 

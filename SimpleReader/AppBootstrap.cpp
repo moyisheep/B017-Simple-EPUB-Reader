@@ -475,6 +475,43 @@ std::string AppBootstrap::get_anchor_html(litehtml::document* doc,
 
 
 
+// ---------- P0-3：tooltip 展示封送回 UI 线程 ----------
+// D2D factory 以 SINGLE_THREADED 创建，且 g_cTooltip->m_doc 与 TooltipProc 的 WM_PAINT 无同步；
+// mm 定时器线程严禁直接解析 HTML / 排版 / ResizeBuffers。这里用一个消息窗口把工作封送回
+// UI 线程：定时器回调只 PostMessage，payload 由消息接收方（UI 线程）释放。
+static const UINT WM_APP_SHOW_TOOLTIP = WM_APP + 0x7A3;   // AppBootstrap 私有消息
+static HWND g_hTooltipMsgWnd = nullptr;                   // UI 线程消息窗口（只增不删）
+
+static LRESULT CALLBACK tooltip_msg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_APP_SHOW_TOOLTIP && lp)
+    {
+        auto* t = reinterpret_cast<AppBootstrap::TooltipPayload*>(lp);
+        g_bootstrap->show_tooltip(std::move(t->html), t->width);
+        delete t;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static HWND ensure_tooltip_msg_wnd()
+{
+    if (g_hTooltipMsgWnd && IsWindow(g_hTooltipMsgWnd)) return g_hTooltipMsgWnd;
+
+    static const wchar_t CLASS_NAME[] = L"SimpleReader_BootstrapMsg";
+    WNDCLASSEXW wc{ sizeof(wc) };
+    wc.lpfnWndProc = tooltip_msg_proc;
+    wc.hInstance = GetModuleHandle(nullptr);
+    wc.lpszClassName = CLASS_NAME;
+    RegisterClassExW(&wc);   // 重复注册会失败，忽略
+
+    g_hTooltipMsgWnd = CreateWindowExW(0, CLASS_NAME, L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandle(nullptr), nullptr);
+    if (!g_hTooltipMsgWnd)
+        OutputDebugStringA("[AppBootstrap] tooltip message window create failed\n");
+    return g_hTooltipMsgWnd;
+}
+
 // 2. 在 EPUBBook.cpp 里写
 void AppBootstrap::delayed_show_tooltip(std::string txt, unsigned width, unsigned delayMs)
 {
@@ -485,18 +522,22 @@ void AppBootstrap::delayed_show_tooltip(std::string txt, unsigned width, unsigne
     }
 
     auto* p = new TooltipPayload{ std::move(txt), width };
+    HWND msgWnd = ensure_tooltip_msg_wnd();
+    if (!msgWnd) { delete p; return; }   // 无 UI 线程接收窗口，就地释放避免泄漏
 
-    // 3. 用 + 号把 lambda 转成 C 函数指针
+    // 3. 用 + 号把 lambda 转成 C 函数指针；定时器线程只 PostMessage 封送，不触碰 D2D/litehtml
     using CB = void CALLBACK(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
     static CB* const proc = +[](UINT, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR)
     {
         auto* t = reinterpret_cast<TooltipPayload*>(dwUser);
-        g_bootstrap->show_tooltip(std::move(t->html), std::move(t->width));
-        delete t;
+        if (!PostMessageW(g_hTooltipMsgWnd, WM_APP_SHOW_TOOLTIP, 0,
+            reinterpret_cast<LPARAM>(t)))
+            delete t;   // 投递失败就地释放，避免泄漏
     };
 
     m_tooltipTimer = timeSetEvent(delayMs, 1, proc,
         reinterpret_cast<DWORD_PTR>(p), TIME_ONESHOT);
+    if (!m_tooltipTimer) { delete p; }   // 定时器创建失败，payload 无人接收
 }
 
 void AppBootstrap::cancel_delayed_tooltip()

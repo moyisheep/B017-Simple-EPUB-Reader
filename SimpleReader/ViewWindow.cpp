@@ -6,6 +6,9 @@
 #include "VirtualDoc.h"
 #include "main.h"
 
+// 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
+extern std::mutex g_vdStateMtx;
+
 // ---------- 查找栏（Ctrl+F）：当前页内高亮 + DjVu 全文跳转 ----------
 static HWND      g_hFindEdit = nullptr;
 static HWND      g_hFindBtn = nullptr;
@@ -242,7 +245,11 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
         }
 
-        if (!g_cMain->has_doc()) { return 0; }
+        if (!g_cMain->has_doc())
+        {
+            free(reinterpret_cast<void*>(wp));   // 无文档提前返回也要释放 _wcsdup 字符串（审计 B-16）
+            return 0;
+        }
         wchar_t* sel = reinterpret_cast<wchar_t*>(wp);
         if (sel) {
             std::string anchor = w2a(sel);
@@ -357,7 +364,12 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else
         {
             float cur = g_offsetY.load(std::memory_order_relaxed);
-            float newOffset = std::clamp(cur + pxDelta, -h / 2.0f, std::max(g_vd->m_height - h / 2.0f, 0.0f));
+            float total_h = 0.0f;
+            {
+                std::lock_guard<std::mutex> lk(g_vdStateMtx);
+                total_h = g_vd->m_height;
+            }
+            float newOffset = std::clamp(cur + pxDelta, -h / 2.0f, std::max(total_h - h / 2.0f, 0.0f));
             g_offsetY.store(newOffset, std::memory_order_relaxed);
 
             InvalidateRect(hwnd, nullptr, TRUE);

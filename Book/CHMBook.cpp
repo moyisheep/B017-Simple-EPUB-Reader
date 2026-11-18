@@ -233,9 +233,19 @@ namespace chmlzx {
                 }
             }
 
-            // 输出：窗口中刚写出的 out_len 字节
-            size_t start = (window_posn_ ? window_posn_ : window_size_) - out_len;
-            std::memcpy(out, &window_[start], out_len);
+            // 输出：窗口中刚写出的 out_len 字节。帧内 run 可跨过窗口末端回绕
+            // （每个 run 前有 mask），帧结束时 window_posn_ 可能小于 out_len，
+            // 直接相减会下溢成野指针；按回绕语义分两段拷贝（与 copy_match
+            // 的环绕拷贝同法）。
+            const size_t posn = window_posn_ & (window_size_ - 1);
+            if (posn >= out_len) {
+                std::memcpy(out, &window_[posn - out_len], out_len);
+            } else {
+                const size_t head = out_len - posn;   // 回绕前写在窗口尾部的部分
+                std::memcpy(out, &window_[window_size_ - head], head);
+                if (posn)
+                    std::memcpy(out + head, &window_[0], posn);
+            }
 
             // Intel E8/E9 相对地址变换
             if (frames_read_++ < 32768 && intel_filesize_ != 0) {
@@ -886,6 +896,10 @@ struct CHMBook::Impl {
                              ctl_buf[4], ctl_buf[5], ctl_buf[6], ctl_buf[7]);
             return;
         }
+
+        // LZX 帧长必须整除窗口大小：不整除时帧输出会跨窗口末端回绕，
+        // 帧拷贝起点会下溢（audit P0-1），直接拒绝。
+        if (window_size % blk_len != 0) { dbg("blk_len_mod"); return; }
 
         content_abs = data_off + cn->start;
         content_len = cn->length;

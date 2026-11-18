@@ -1,11 +1,15 @@
 #include "Tools.h"
 
 #include <algorithm>
+#include <mutex>
 
 #include "AppSettings.h"
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
 #include "MML2SVG.h"
+
+// VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
+extern std::mutex g_vdStateMtx;
 
 std::wstring seconds2string(int64_t sec)
 {
@@ -281,7 +285,12 @@ void CALLBACK OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
     RECT rc;
     GetClientRect(g_hView, &rc);
     float h = float(rc.bottom - rc.top);
-    newY = std::clamp(newY, -h / 2.0f, std::max(0.0f, g_vd->m_height - h));
+    float vd_height;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        vd_height = g_vd->m_height;
+    }
+    newY = std::clamp(newY, -h / 2.0f, std::max(0.0f, vd_height - h));
     //OutputDebugStringA(std::to_string(newY).c_str());
     //OutputDebugStringA("\n");
     g_offsetY.store(newY, std::memory_order_relaxed);
@@ -317,7 +326,13 @@ void CALLBACK OnFlush(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 void CALLBACK Tick(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 {
     // 直接在工作线程/回调里刷新
-    if (g_recorder && g_recorder->m_book_record.id >= 0 && !g_vd->m_blocks.empty())
+    bool blocks_not_empty = false;
+    if (g_recorder && g_recorder->m_book_record.id >= 0 && g_vd)
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        blocks_not_empty = !g_vd->m_blocks.empty();
+    }
+    if (blocks_not_empty)
     {
 
         if (g_book)
