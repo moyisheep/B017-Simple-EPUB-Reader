@@ -352,6 +352,32 @@ void MainFrame::RebuildMenus()
     m_hMenu = (void*)menuBar->GetHMenu();   // 语言重建后同步原生句柄
 }
 
+// ---------- C4 沉浸模式：全屏 + 隐藏菜单栏/状态栏/目录栏/滚动条 ----------
+void MainFrame::ToggleImmersive()
+{
+    if (!m_immersive) {
+        m_savedTOC = g_cfg.displayTOC ? 1 : 0;
+        m_savedStatus = g_cfg.displayStatusBar ? 1 : 0;
+        m_savedScroll = g_cfg.displayScrollBar ? 1 : 0;
+        m_savedMenu = g_cfg.displayMenuBar ? 1 : 0;
+        g_cfg.displayTOC = 0;
+        g_cfg.displayStatusBar = 0;
+        g_cfg.displayScrollBar = 0;
+        ShowMenuBar(false);
+        ShowFullScreen(true, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
+        SyncMenuState();
+    } else {
+        g_cfg.displayTOC = m_savedTOC;
+        g_cfg.displayStatusBar = m_savedStatus;
+        g_cfg.displayScrollBar = m_savedScroll;
+        ShowMenuBar(m_savedMenu != 0);
+        ShowFullScreen(false);
+        SyncMenuState();
+    }
+    m_immersive = !m_immersive;
+    LayoutHost();
+}
+
 void MainFrame::OnClose(wxCloseEvent& e)
 {
     // C1：窗口位置/尺寸记忆（销毁宿主前抓取）
@@ -678,8 +704,10 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
         }
         break;   // 真实尺寸变化交回 wx（会触发 wxEVT_SIZE → OnFrameSize）
     case WM_KEYDOWN:
-        // 兜底：焦点在原生子窗口(ViewWindow)时，CHAR_HOOK 收不到 F1
+        // 兜底：焦点在原生子窗口(ViewWindow)时，CHAR_HOOK 收不到按键
         if (wp == VK_F1) { show_about_dialog_wx(); return 0; }
+        if (wp == VK_F11) { ToggleImmersive(); return 0; }                   // C4
+        if (wp == VK_ESCAPE && m_immersive) { ToggleImmersive(); return 0; } // C4
         break;
     case WM_EPUB_PARSED:            // 后台解析完成 → 渲染层装配
         on_book_parsed(wp);
@@ -716,6 +744,8 @@ void MainFrame::OnCharHook(wxKeyEvent& e)
     const int code = e.GetKeyCode();
 
     if (code == WXK_F1) { show_about_dialog_wx(); return; }
+    if (code == WXK_F11) { ToggleImmersive(); return; }                  // C4
+    if (code == WXK_ESCAPE && m_immersive) { ToggleImmersive(); return; } // C4
 
     // 页面族（DjVu/CBZ）：整页翻页（漫画右开或 EPUB spine rtl 时方向反转）
     if (g_book && g_book->is_paged() && g_vd)

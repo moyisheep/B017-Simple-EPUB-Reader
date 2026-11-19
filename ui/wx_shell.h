@@ -38,6 +38,10 @@ private:
 
     wxPanel* m_panel = nullptr;
     bool     m_hostReady = false;
+    // C4 沉浸模式：F11 全屏 + 隐藏全部 chrome（Esc 退出；原显隐状态恢复，不落盘）
+    bool     m_immersive = false;
+    int      m_savedTOC = 1, m_savedStatus = 1, m_savedScroll = 1, m_savedMenu = 1;
+    void ToggleImmersive();
     void*    m_hMenu = nullptr;   // 原生菜单句柄（HMENU）：隐藏/恢复菜单栏时复用
 
 #ifdef __WXMSW__
