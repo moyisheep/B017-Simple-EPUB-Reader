@@ -111,6 +111,13 @@ private:
 
     size_t m_total_words = 0;                 // 全书字数（load 末尾在加载线程预计算）
 
+    // EPUB3 混淆字体解密（F1）：META-INF/encryption.xml 声明的加密条目
+    // URI -> 算法（IDPF 2008 / Adobe RC）；候选密钥取 dc:identifier(unique-identifier)
+    // （ASCII 直用 + 去 urn:uuid:/连字符 + hex 解码三种形态，解密时按字体魔数自选）
+    std::map<std::string, std::string> m_encrypted;
+    std::vector<std::string> m_obf_keys;
+    void parse_encryption();
+
     // 章节名查询缓存（href -> 最近的目录标签）
     mutable std::unordered_map<std::string, std::string> m_chapter_name_cache;
     mutable bool m_chapter_cache_built = false;

@@ -521,6 +521,45 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
             static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
         mz_free(p);
 
+        // F1 混淆字体解密：命中加密表且为字体混淆算法时，按规格 XOR 还原
+        // （入缓存前解密，缓存内始终是明文）。密钥形态按字体魔数自选：
+        // 真实书籍（Adobe InDesign 系）用的是 hex 解码后的 uuid 字节。
+        {
+            auto encIt = m_encrypted.find(file_name);
+            if (encIt != m_encrypted.end() && !m_obf_keys.empty() && !mf->empty()) {
+                const std::string& alg = encIt->second;
+                const bool is_idpf = alg.find("idpf.org/2008/embedding") != std::string::npos;
+                const bool is_adobe = alg.find("ns.adobe.com/pdf/enc#RC") != std::string::npos;
+                const size_t N = is_idpf ? 1040 : (is_adobe ? 1024 : 0);
+                if (N > 0) {
+                    const size_t n = std::min<size_t>(N, mf->size());
+                    auto keyByte = [](const std::string& K, size_t i, bool idpf) -> uint8_t {
+                        const size_t klen = K.size();
+                        return static_cast<uint8_t>(K[idpf ? (klen - 1 - (i % klen)) : (i % klen)]);
+                    };
+                    auto looksFont = [](const std::vector<uint8_t>& d) -> bool {
+                        if (d.size() < 4) return false;
+                        return (d[0] == 'O' && d[1] == 'T' && d[2] == 'T' && d[3] == 'O')
+                            || (d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0)
+                            || (d[0] == 't' && d[1] == 'r' && d[2] == 'u' && d[3] == 'e')
+                            || (d[0] == 't' && d[1] == 't' && d[2] == 'c' && d[3] == 'f')
+                            || (d[0] == 'w' && d[1] == 'O' && d[2] == 'F' && d[3] == 'F')
+                            || (d[0] == 'w' && d[1] == 'O' && d[2] == 'F' && d[3] == '2');
+                    };
+                    for (const auto& K : m_obf_keys) {
+                        if (K.empty()) continue;
+                        std::vector<uint8_t> probe(mf->begin(), mf->begin() + n);
+                        for (size_t i = 0; i < n; ++i)
+                            probe[i] ^= keyByte(K, i, is_idpf);
+                        if (looksFont(probe)) {
+                            std::copy(probe.begin(), probe.end(), mf->begin());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         // LRU 淘汰与入表全程持锁；双检避免并发解压同一文件时重复入表、
         // 导致 m_cache_bytes 虚增与 m_lru 迭代器失效
         if (m_cache.find(file_name) == m_cache.end()) {
@@ -628,6 +667,7 @@ bool EPUBBook::load(const std::wstring& epub_path)
     m_current_book_path = bookutil::wide_path_to_utf8(epub_path);
     parse_ocf();
     parse_opf();
+    parse_encryption();   // F1：混淆字体解密准备（需在 parse_opf 之后取 dc:identifier）
     parse_toc();
 
     // 无法定位 OPF 或 spine 为空的文件不是可阅读的 EPUB
@@ -720,6 +760,115 @@ void EPUBBook::parse_ocf() {
     m_ocf_pkg.rootfile = rootfile->Attribute("full-path");
     m_ocf_pkg.opf_dir = m_ocf_pkg.rootfile.substr(0, m_ocf_pkg.rootfile.find_last_of('/') + 1);
 
+}
+
+// ---------------- F1：EPUB3 混淆字体解密 ----------------
+// 规格：META-INF/encryption.xml 声明 <encryptionProperty>；字体混淆两种算法
+//   IDPF : http://www.idpf.org/2008/embedding   —— 前 1040 字节，密钥自"最后一个字节"起循环
+//   Adobe: http://ns.adobe.com/pdf/enc#RC       —— 前 1024 字节，密钥顺序循环
+// 密钥 = publication identifier（package@unique-identifier 指向的 dc:identifier 文本，去空白）
+void EPUBBook::parse_encryption() {
+    m_encrypted.clear();
+    m_obf_keys.clear();
+
+    auto enc = read_zip("META-INF/encryption.xml");
+    if (!enc || enc->empty()) return;
+
+    tinyxml2::XMLDocument doc;
+    if (doc.Parse((const char*)enc->data(), enc->size()) != tinyxml2::XML_SUCCESS) return;
+
+    // 命名空间前缀不固定（enc:/encryption:），按元素名后缀匹配
+    for (auto* ed = doc.RootElement(); ed; ed = ed->NextSiblingElement())
+    {
+        for (auto* node = ed->FirstChildElement(); node; node = node->NextSiblingElement())
+        {
+            const char* nm = node->Name();
+            if (!nm) continue;
+            std::string name = nm;
+            const size_t edPos = name.rfind("encryptedData");
+            if (edPos == std::string::npos || edPos + std::string("encryptedData").size() != name.size())
+                continue;
+
+            std::string algorithm, uri;
+            for (auto* ch = node->FirstChildElement(); ch; ch = ch->NextSiblingElement())
+            {
+                const char* cn = ch->Name();
+                if (!cn) continue;
+                std::string cname = cn;
+                if (cname.size() >= 16 &&
+                    cname.compare(cname.size() - 16, 16, "encryptionMethod") == 0) {
+                    algorithm = ch->Attribute("Algorithm") ? ch->Attribute("Algorithm") : "";
+                }
+                const size_t crPos = cname.rfind("CipherReference");
+                if (crPos != std::string::npos &&
+                    crPos + std::string("CipherReference").size() == cname.size()) {
+                    uri = ch->Attribute("URI") ? ch->Attribute("URI") : "";
+                }
+            }
+            if (!uri.empty() && !algorithm.empty())
+                m_encrypted[uri] = algorithm;
+        }
+    }
+    if (m_encrypted.empty()) return;
+
+    // 密钥：package@unique-identifier 指向的 dc:identifier 文本（去空白）。
+    // 实测（2026-11-20，语料 6 本 Adobe #RC 全部验证）：真实书籍的密钥是
+    // "去 urn:uuid: 前缀 + 去连字符" 后的 **hex 解码字节**；规格字面的 ASCII
+    // 直用在这批书上不成立。故生成三种候选形态，read_zip 解密时按字体魔数自选。
+    auto opf = read_zip(m_ocf_pkg.rootfile);
+    if (!opf || opf->empty()) return;
+    tinyxml2::XMLDocument pd;
+    if (pd.Parse((const char*)opf->data(), opf->size()) != tinyxml2::XML_SUCCESS) return;
+    auto* pkgEl = pd.RootElement();
+    const char* uid = pkgEl ? pkgEl->Attribute("unique-identifier") : nullptr;
+    if (!uid || !*uid) return;
+
+    for (auto* el = pkgEl->FirstChildElement(); el; el = el->NextSiblingElement())
+    {
+        const char* en = el->Name();
+        if (!en) continue;
+        std::string name = en;
+        if (name.size() < 14 || name.compare(name.size() - 14, 14, "dc:identifier") != 0)
+            continue;
+        if (!el->Attribute("id") || uid != el->Attribute("id")) continue;
+        const char* txt = el->GetText();
+        if (!txt) break;
+        // 去除全部空白字符（规范要求）
+        std::string ident;
+        for (const char* p = txt; *p; ++p) {
+            if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+                ident.push_back(*p);
+        }
+        if (!ident.empty()) m_obf_keys.push_back(ident);
+        // 形态 2：去 urn:uuid: 前缀 + 去连字符
+        std::string hexs;
+        for (char c : ident) {
+            const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (lc != '-') hexs.push_back(lc);
+        }
+        const std::string uuidPart =
+            (hexs.rfind("urn:uuid:", 0) == 0) ? hexs.substr(9) : hexs;
+        if (!uuidPart.empty() && uuidPart != ident) m_obf_keys.push_back(uuidPart);
+        // 形态 3：hex 解码字节（uuid 需为偶数长度纯 hex）
+        if (uuidPart.size() % 2 == 0 &&
+            uuidPart.find_first_not_of("0123456789abcdef") == std::string::npos) {
+            std::string bin;
+            bin.reserve(uuidPart.size() / 2);
+            auto hexVal = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                return -1;
+            };
+            bool ok = true;
+            for (size_t i = 0; i + 1 < uuidPart.size(); i += 2) {
+                const int hi = hexVal(uuidPart[i]), lo = hexVal(uuidPart[i + 1]);
+                if (hi < 0 || lo < 0) { ok = false; break; }
+                bin.push_back(static_cast<char>((hi << 4) | lo));
+            }
+            if (ok && !bin.empty()) m_obf_keys.push_back(bin);
+        }
+        break;
+    }
 }
 
 
