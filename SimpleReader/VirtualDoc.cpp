@@ -21,6 +21,15 @@ void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 {
     if (href.empty()) return;
 
+    // D4：跳转前压栈当前位置（目录/链接跳转的回退点；回退本身不再压栈）
+    {
+        const float curY = g_offsetY.load(std::memory_order_relaxed);
+        if (m_navHistory.empty() || m_navHistory.back().first != href) {
+            m_navHistory.emplace_back(href, curY);
+            if (m_navHistory.size() > 50) m_navHistory.erase(m_navHistory.begin());
+        }
+    }
+
     // 清除高亮选区
     m_container->clear_selection();
 
@@ -447,6 +456,16 @@ float VirtualDoc::get_height_by_id(int spine_id)
     }
     return 0;
 }
+// D4：回退到上一次跳转前的位置
+void VirtualDoc::nav_back()
+{
+    if (m_navHistory.empty()) return;
+    auto nav = std::move(m_navHistory.back());
+    m_navHistory.pop_back();
+    g_offsetY.store(nav.second, std::memory_order_relaxed);
+    OnTreeSelChanged(nav.first);
+}
+
 void VirtualDoc::reload()
 {
     if (m_workerBusy) return;

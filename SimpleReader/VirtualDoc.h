@@ -49,6 +49,8 @@ public:
     std::vector<HtmlBlock> m_blocks;
     float get_height_by_id(int spine_id);
     void reload();
+    // D4：跳转历史回退（Alt+Left）——目录/链接跳转前压栈当前位置
+    void nav_back();
     bool exists(int spine_id);
     // UI 线程取分章文档快照（锁保护下浅拷贝 shared_ptr，开销可忽略）
     void snapshot_docs(std::vector<litehtml::document::ptr>& outDocs, std::vector<float>& outHeights);
@@ -106,6 +108,8 @@ private:
 
     // 放在 VirtualDoc 内，仅这 5 个
     std::thread              m_worker;          // 后台线程
+    // D4：导航历史（href + 全局偏移），上限 50
+    std::vector<std::pair<std::string, float>> m_navHistory;
     std::mutex               m_taskMtx;         // 任务队列锁
     std::condition_variable  m_taskCv;          // 任务通知
     struct Task {

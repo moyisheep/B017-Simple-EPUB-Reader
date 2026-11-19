@@ -111,6 +111,7 @@ MainFrame::MainFrame()
     wxAcceleratorEntry accels[] = {
         { wxACCEL_NORMAL,  WXK_F5,                 ID_EPUB_RELOAD },
         { wxACCEL_NORMAL,  WXK_F2,                 IDM_BOOKMARK_ADD },   // D1
+        { wxACCEL_ALT,     WXK_LEFT,               IDM_NAV_BACK },       // D4
         { wxACCEL_NORMAL,  WXK_TAB,                IDM_TOGGLE_TOC_WINDOW },
         { wxACCEL_CTRL,    WXK_ADD,                ID_FONT_BIGGER },
         { wxACCEL_CTRL,    WXK_NUMPAD_ADD,         ID_FONT_BIGGER },
@@ -615,6 +616,10 @@ void MainFrame::HandleCommand(int id)
         Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
         ShowMenuBar(g_cfg.displayMenuBar);
         g_cfg.save_global();
+        return;
+
+    case IDM_NAV_BACK:
+        if (g_vd) { g_vd->nav_back(); }   // D4：历史回退
         return;
 
     case IDM_BOOKMARK_ADD: {

@@ -71,6 +71,7 @@
 #define IDM_THEME_CONTRAST            40054
 // D1 bookmarks
 #define IDM_BOOKMARK_ADD              40055
+#define IDM_NAV_BACK                  40100   // D4 Alt+Left
 #define IDM_BOOKMARK_JUMP_BASE        40060   // +i（最多 40 项：40060-40099）
 #define ID_BACKGROUND_COLOR_DEFAULT 40035
 #define ID_BACKGROUND_COLOR_BEIGE 40036
