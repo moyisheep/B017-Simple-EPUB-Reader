@@ -400,12 +400,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
 
-        FILE* f = _fsopen("", "a", _SH_DENYNO);
-        if (f) {
-            SYSTEMTIME st; GetLocalTime(&st);
-            fprintf(f, "[%02d:%02d:%02d.%03d] [View] WM_PAINT called\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-            fclose(f);
-        }
+        // B1 性能：每帧文件日志已删除
 
         if (g_cMain && g_cMain->has_doc())
         {

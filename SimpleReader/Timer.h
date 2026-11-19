@@ -6,26 +6,19 @@
 #include <Windows.h>
 
 
+// B1 性能：Timer/TimerOutput 已改为无开销空实现。
+// 原实现每个文本运行构造 Timer（std::string 拷贝 + 单例 vector 累加），
+// present 末尾逐条 OutputDebugStringA——一帧数百次堆分配，是帧耗时大头。
+// 保留类接口使既有调用点零改动编译；如需重新计时再恢复原实现（见 git 历史）。
 class Timer {
 public:
-    // 构造函数开始计时
-    Timer(const std::string& name = "Timer");
+    Timer(const std::string& name = "Timer") { (void)name; }
+    ~Timer() = default;
 
-
-    // 析构函数结束计时并输出结果
-    ~Timer();
-
-    // 禁止拷贝和赋值
     Timer(const Timer&) = delete;
     Timer& operator=(const Timer&) = delete;
-
-    // 可以移动构造
     Timer(Timer&&) = default;
     Timer& operator=(Timer&&) = default;
-
-private:
-    std::string name_;
-    std::chrono::time_point<std::chrono::high_resolution_clock> start_;
 };
 
 
@@ -37,12 +30,12 @@ public:
         static TimerOutput instance;
         return instance;
     }
-    void add(std::string name, uint64_t duration);
-    void print();
+    void add(std::string name, uint64_t duration) { (void)name; (void)duration; }
+    void print() {}
 
-    void clear();
-    void start(std::string info = "timer") { timer = std::make_unique<Timer>(info); }
-    void end() { if (timer) { timer.reset(); print(); } }
+    void clear() {}
+    void start(std::string info = "timer") { (void)info; }
+    void end() {}
 private:
     TimerOutput() = default;
     ~TimerOutput() = default;
@@ -50,13 +43,5 @@ private:
     TimerOutput(const TimerOutput&) = delete;
     TimerOutput& operator=(const TimerOutput&) = delete;
 
-    std::string format_duration(double seconds);
-    struct data
-    {
-        std::string name = "";
-        uint64_t duration = 0;
-        uint64_t times = 0;
-    };
     std::unique_ptr<Timer> timer;
-    std::vector<data> m_map;
 };
