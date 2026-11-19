@@ -32,7 +32,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     fs::path db_setting_path = dbPath / "Settings.db";
 
     /* ---------- Books.db ---------- */
-    if (sqlite3_open(db_book_path.generic_string().c_str(), &m_dbBook) != SQLITE_OK) 
+    if (sqlite3_open16(db_book_path.wstring().c_str(), &m_dbBook) != SQLITE_OK) 
     { 
         LogPrint("Books.db sqlite open failed\n");
         return; 
@@ -65,7 +65,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     sqlite3_exec(m_dbBook, sql, nullptr, nullptr, nullptr);
 
     /* ---------- Time.db ---------- */
-    if (sqlite3_open(db_time_path.generic_string().c_str(), &m_dbTime) != SQLITE_OK)
+    if (sqlite3_open16(db_time_path.wstring().c_str(), &m_dbTime) != SQLITE_OK)
     {
         LogPrint("Time.db sqlite open failed\n");
         return;
@@ -89,7 +89,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     sqlite3_exec(m_dbTime, sqlTime, nullptr, nullptr, nullptr);
 
     /* ---------- Settingss.db ---------- */
-    if (sqlite3_open(db_setting_path.generic_string().c_str(), &m_dbSetting) != SQLITE_OK)
+    if (sqlite3_open16(db_setting_path.wstring().c_str(), &m_dbSetting) != SQLITE_OK)
     {
         LogPrint("Settings.db sqlite open failed\n");
     }
@@ -183,21 +183,23 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
         rec.fontName = colText(stmt, 17);
     }
     else {
-        // 新书：用当前 g_book 状态插入
+        // 新书：用当前 g_book 状态插入（先 finalize 上面的 SELECT，避免 stmt 泄漏）
+        if (stmt) { sqlite3_finalize(stmt); stmt = nullptr; }
         const char* insert = R"(
             INSERT INTO books(path, first_open_us, last_open_us)
             VALUES(?, ?, ?);
         )";
-        sqlite3_prepare_v2(m_dbBook, insert, -1, &stmt, nullptr);
-        sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_int64(stmt, 2, nowUs());
-        sqlite3_bind_int64(stmt, 3, nowUs());
-        sqlite3_step(stmt);
+        if (sqlite3_prepare_v2(m_dbBook, insert, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
+            sqlite3_bind_int64(stmt, 2, nowUs());
+            sqlite3_bind_int64(stmt, 3, nowUs());
+            sqlite3_step(stmt);
 
-        rec.id = sqlite3_last_insert_rowid(m_dbBook);
+            rec.id = sqlite3_last_insert_rowid(m_dbBook);
+        }
 
     }
-    sqlite3_finalize(stmt);
+    if (stmt) { sqlite3_finalize(stmt); stmt = nullptr; }
 
     // 更新打开次数 & 最后打开时间
     const char* update = "UPDATE books SET open_count=open_count+1, last_open_us=? WHERE id=?;";

@@ -964,8 +964,19 @@ struct CHMBook::Impl {
             const uint64_t abs_off = content_abs + cstart;
             if (abs_off > data.size() || cend - cstart > data.size() - abs_off)
                 return false;
-            if (!lzx.decompress(data.data() + abs_off,
-                                static_cast<size_t>(cend - cstart),
+            // LZX 参考实现允许块末尾 16 位以内的悬空读（in_end_+2）；
+            // 压缩块可能紧贴 CHM 文件结尾，这里补 2 字节 pad 防真实越界
+            std::vector<uint8_t> padded;
+            const uint8_t* src = data.data() + abs_off;
+            const size_t srcLen = static_cast<size_t>(cend - cstart);
+            if (srcLen >= 2) {
+                padded.assign(src, src + srcLen);
+                padded.push_back(0);
+                padded.push_back(0);
+                src = padded.data();
+            }
+            if (!lzx.decompress(src,
+                                srcLen,
                                 dst.data(), dst.size()))
                 return false;
             last_block = static_cast<int>(i);

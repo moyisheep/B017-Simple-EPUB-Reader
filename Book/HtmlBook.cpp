@@ -262,6 +262,8 @@ std::vector<uint8_t> HtmlBook::get_binary(std::string base_url, std::string url)
     if (url.find("://") != std::string::npos) return {};
     if (url[0] == '/' || url[0] == '\\') return {};
     if (url.size() >= 2 && url[1] == ':') return {};   // 盘符
+    // 拒绝目录穿越（../../）：本地 HTML 书的资源 URL 不应逃出书所在目录
+    if (url.find("..") != std::string::npos) return {};
 
     std::string full = impl->current_dir + url;
     // 本地资源为磁盘路径：UTF-8 窄串经 CP_UTF8 显式转宽后打开（窄构造按 ANSI 解释，中文资源打不开）

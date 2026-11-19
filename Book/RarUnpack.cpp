@@ -544,7 +544,11 @@ uint32_t PpmdModel::create_successors(bool skip) {
         PpmdState* s;
         c = ctx(c)->suffix;
         if (ctx(c)->num_stats != 1) {
-            for (s = stats_of(ctx(c)); s->sym != state(found_state_)->sym; s++) {}
+            // 畸形流防护：符号必须在统计表范围内命中，否则终止（原无界扫描可越界）
+            PpmdState* st0 = stats_of(ctx(c));
+            PpmdState* stEnd = st0 + ctx(c)->num_stats;
+            for (s = st0; s < stEnd && s->sym != state(found_state_)->sym; s++) {}
+            if (s >= stEnd) return 0;
         } else {
             s = one_state(c);
         }
