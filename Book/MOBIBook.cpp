@@ -1113,15 +1113,31 @@ namespace mobi {
         std::string full;
         size_t cumulative = 0;
         size_t ok_records = 0;
+        size_t failed_records = 0;
         for (uint32_t i = first; i <= last; ++i) {
             m_text_offsets.push_back(cumulative);
             std::vector<uint8_t> raw;
-            if (!decompressRecord(i, raw) || raw.empty()) continue;
+            if (!decompressRecord(i, raw) || raw.empty()) {
+                // 解压失败不再静默：计数 + 调试日志（MOBI_DEBUG=1），
+                // 失败超过 10% 视为整书损坏，返回失败而非无声缺章
+                ++failed_records;
+                if (mobi_dbg_enabled())
+                    std::fprintf(stderr, "[MOBI] record %u decompress failed (%zu)\n",
+                                 i, failed_records);
+                continue;
+            }
             cumulative += raw.size();
             full.append(reinterpret_cast<const char*>(raw.data()), raw.size());
             ++ok_records;
         }
         if (ok_records == 0 || full.empty()) return false;
+        {
+            const uint32_t total = last - first + 1;
+            if (failed_records * 10 >= total) {
+                dbg("kf8_decompress_fail");
+                return false;
+            }
+        }
 
         // 按顶层文档起点切分（优先 <?xml 声明，无则退回 <html>）
         std::vector<size_t> cuts;
