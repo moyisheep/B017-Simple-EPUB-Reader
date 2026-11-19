@@ -260,7 +260,19 @@ public:
     // 截图保存：当前画面 → PNG（path 为空时自动命名到 exe 目录）
     void BuildFontList();
 
-    void clear_font_cache() { m_layoutCache.clear();   m_textWidthCache.clear(); }
+    // B2/B3：layout 缓存条目 = 布局 + 对应宽文本（调用方免二次 a2w/normalize_quotes）。
+    // 缓存持有 layout 的引用（创建时引用计数 1），调用方在帧内瞬时使用不再 AddRef。
+    struct LayoutEntry {
+        IDWriteTextLayout* layout = nullptr;
+        std::wstring wtxt;
+    };
+    void clear_font_cache() {
+        for (auto& kv : m_layoutCache) {
+            if (kv.second.layout) kv.second.layout->Release();
+        }
+        m_layoutCache.clear();
+        m_textWidthCache.clear();
+    }
     void clear_background();
     void build_font_index(const std::string& tempDir);
     std::string blake3_hex(const std::vector<uint8_t>& data);
@@ -331,7 +343,7 @@ private:
     static std::wstring normalize_quotes(const std::wstring& src);
     ComPtr<ID2D1SolidColorBrush> getBrush(litehtml::uint_ptr hdc, const litehtml::web_color& c);
 
-    IDWriteTextLayout* getLayout(const std::string& txt, litehtml::uint_ptr hFont);
+    const LayoutEntry* getLayout(const std::string& txt, litehtml::uint_ptr hFont);
     ComPtr<ID2D1Bitmap> getBitmap(litehtml::uint_ptr hdc, std::string url);
     //void draw_decoration(litehtml::uint_ptr hdc, const FontPair* fp, litehtml::web_color color, const litehtml::position& pos, IDWriteTextLayout* layout);
 
@@ -339,7 +351,7 @@ private:
     std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> m_brushPool;
     //FontCache m_fontCache;
     //LayoutCache m_layoutCache;
-    std::unordered_map<std::string, IDWriteTextLayout*> m_layoutCache;
+    std::unordered_map<std::string, LayoutEntry> m_layoutCache;
     std::unordered_map<std::string, float> m_textWidthCache;
     ComPtr<IDWriteFactory3>    m_dwrite;
 

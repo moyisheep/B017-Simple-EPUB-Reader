@@ -1354,18 +1354,19 @@ ComPtr<ID2D1SolidColorBrush> SimpleContainer::getBrush(litehtml::uint_ptr hdc, c
     m_brushPool[key] = brush;
     return brush;
 }
-IDWriteTextLayout* SimpleContainer::getLayout(const std::string& txt,
+const SimpleContainer::LayoutEntry* SimpleContainer::getLayout(const std::string& txt,
     litehtml::uint_ptr hFont)
 {
-    Timer timer("    getLayout");
     // 1. 先替换花引号
     auto* textFormat = reinterpret_cast<IDWriteTextFormat*>(hFont);
     if (!textFormat) { return nullptr; }
-    textFormat->AddRef();
+    // B2：原实现每次调用 textFormat->AddRef() 且从不 Release（每次文本运行泄漏一个引用），
+    // layout 内部自持 format 引用，此处无需 AddRef
     std::string key = ":font=" + std::to_string(hFont) + ":text=" + std::string(txt);
     auto it = m_layoutCache.find(key);
-    if (it != m_layoutCache.end()) { return it->second; }
+    if (it != m_layoutCache.end()) { return &it->second; }
 
+    // B3：宽文本与布局一起入缓存，命中路径不再做 a2w/normalize_quotes
     std::wstring clean = normalize_quotes(a2w(txt));
 
     IDWriteTextLayout* layout = nullptr;
@@ -1378,9 +1379,10 @@ IDWriteTextLayout* SimpleContainer::getLayout(const std::string& txt,
     if (!layout) return nullptr;
 
 
-    m_layoutCache.emplace(key, layout);
-
-    return layout;
+    auto& entry = m_layoutCache[key];
+    entry.layout = layout;          // 缓存持有创建引用（计数 1），clear_font_cache 统一 Release
+    entry.wtxt = std::move(clean);
+    return &entry;
 }
 
 
@@ -1440,10 +1442,10 @@ void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
     if (!brush) return;
     //timer.reset();
     // 2. 文本
-    auto layout = getLayout(text, hFont);
-    if (!layout) { return; }
-    layout->AddRef();
-    std::wstring wtxt = normalize_quotes(a2w(text));
+    const auto* entry = getLayout(text, hFont);
+    if (!entry || !entry->layout) { return; }
+    auto* layout = entry->layout;
+    const std::wstring& wtxt = entry->wtxt;   // B3：复用缓存内宽文本
 
 
 
@@ -2726,9 +2728,9 @@ litehtml::pixel_t SimpleContainer::text_width(const char* text,
     // 1. 创建 TextLayout
 
 
-    auto layout = getLayout(text, hFont);
-    if (!layout) { return 0; }
-    layout->AddRef();
+    const auto* entry = getLayout(text, hFont);
+    if (!entry || !entry->layout) { return 0; }
+    auto* layout = entry->layout;
 
 
 
@@ -3207,6 +3209,9 @@ void SimpleContainer::clear()
 
     m_clipStack.clear();
     //m_fontCache.clear();
+    for (auto& kv : m_layoutCache) {
+        if (kv.second.layout) kv.second.layout->Release();   // B2：清缓存需释放布局引用
+    }
     m_layoutCache.clear();
     m_brushPool.clear();
     m_textWidthCache.clear();
