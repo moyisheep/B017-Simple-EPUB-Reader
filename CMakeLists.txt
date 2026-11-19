@@ -300,6 +300,7 @@ if(SIMPLEADER_BUILD_WX)
         set(APP_WX_SOURCES
             ui/wx_main.cpp
             ui/wx_shell.cpp
+            SimpleReader/Theme.cpp
             SimpleReader/RenderHost.cpp
             SimpleReader/ViewWindow.cpp
             SimpleReader/SimpleContainer.cpp

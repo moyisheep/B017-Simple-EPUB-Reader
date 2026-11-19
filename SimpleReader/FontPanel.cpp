@@ -1,4 +1,5 @@
 #include "FontPanel.h"
+#include "Theme.h"
 
 
 #include "SimpleContainer.h"
@@ -35,8 +36,8 @@ INT_PTR CALLBACK FontDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
         RECT rc;
         GetClientRect(hDlg, &rc);
 
-        // 用白色填充整个客户区
-        HBRUSH hBrush = CreateSolidBrush(RGB(255, 255, 255));
+        // 用主题背景色填充整个客户区（C2）
+        HBRUSH hBrush = CreateSolidBrush(theme::current().window_bg);
         FillRect(hdc, &rc, hBrush);
         DeleteObject(hBrush);
 

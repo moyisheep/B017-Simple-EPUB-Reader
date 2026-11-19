@@ -63,6 +63,12 @@
 #define IDM_LANG_EN                   40047
 #define ID_APP_ABOUT                  40048
 #define IDM_SHOT                      40049
+// C2 theme submenu IDs (view -> theme)
+#define IDM_THEME_LIGHT               40050
+#define IDM_THEME_SEPIA               40051
+#define IDM_THEME_DARK                40052
+#define IDM_THEME_GREEN               40053
+#define IDM_THEME_CONTRAST            40054
 #define ID_BACKGROUND_COLOR_DEFAULT 40035
 #define ID_BACKGROUND_COLOR_BEIGE 40036
 

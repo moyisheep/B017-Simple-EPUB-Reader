@@ -85,6 +85,10 @@ void AppSettings::load_global() {
     win_w = GetPrivateProfileIntW(L"window", L"w", -1, ini.c_str());
     win_h = GetPrivateProfileIntW(L"window", L"h", -1, ini.c_str());
     win_maximized = GetPrivateProfileIntW(L"window", L"maximized", 0, ini.c_str()) != 0;
+
+    // C2：主题（无记录时按旧 night_mode 迁移：night=1 → dark）
+    theme_id = GetPrivateProfileIntW(L"theme", L"theme_id", -1, ini.c_str());
+    if (theme_id < 0) theme_id = (night_mode ? 2 : 0);
 }
 
 void AppSettings::save_global() {
@@ -158,4 +162,7 @@ void AppSettings::save_global() {
     save_int(L"window", L"w", win_w);
     save_int(L"window", L"h", win_h);
     save_int(L"window", L"maximized", win_maximized ? 1 : 0);
+
+    swprintf_s(buf, L"%d", theme_id);
+    WritePrivateProfileStringW(L"theme", L"theme_id", buf, ini.c_str());
 }

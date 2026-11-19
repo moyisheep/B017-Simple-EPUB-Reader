@@ -101,6 +101,9 @@ struct AppSettings {
     // 显示主题：0 白天 / 1 夜间
     int night_mode = 0;
 
+    // C2：主题（0=light/1=sepia/2=dark/3=green/4=contrast；night_mode 为 dark 旧别名）
+    int theme_id = 0;
+
     // C1：窗口位置记忆（-1 = 未记录；壳层退出前经 save_window_rect 写入）
     int win_x = -1;
     int win_y = -1;

@@ -137,3 +137,9 @@ status.paged_prefix|Page:
 status.page_unit|
 status.chapter_prefix|Chapter: 
 status.chapter_unit|
+theme.light|Light
+theme.sepia|Sepia
+theme.dark|Dark
+theme.green|Green
+theme.contrast|Contrast
+menu.view.theme|&Theme

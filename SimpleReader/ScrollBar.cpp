@@ -1,4 +1,5 @@
 #include "ScrollBar.h"
+#include "Theme.h"
 
 #include <Windows.h>
 #include <gdiplus.h>
@@ -98,7 +99,11 @@ void ScrollBarEx::OnPaint()
     void* bits;
     HBITMAP bmp = CreateDIBSection(memDC, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-    FillRect(memDC, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
+    {   // C2：主题滚动条底色
+        HBRUSH hTrack = CreateSolidBrush(theme::current().scrollbar_track);
+        FillRect(memDC, &rc, hTrack);
+        DeleteObject(hTrack);
+    }
 
     if (H > 0 && m_count > 0)
     {

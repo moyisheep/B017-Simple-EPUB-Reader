@@ -35,6 +35,7 @@
 #endif
 
 #include "StatsPanel.h"
+#include "Theme.h"
 
 #include <windows.h>
 #include <shlobj.h>     // SHGetKnownFolderPath / FOLDERID_Documents
@@ -511,7 +512,7 @@ void draw_chart(HWND hwnd)
         const float fh = static_cast<float>(h);
 
         g_rt->BeginDraw();
-        g_rt->Clear(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+        g_rt->Clear(theme::current().content_bg);   // C2：主题统计窗背景
 
         // 图表标题
         const std::wstring cap = L"近 7 日每日阅读时长";

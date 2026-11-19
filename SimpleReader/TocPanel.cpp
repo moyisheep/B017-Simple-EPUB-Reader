@@ -1,4 +1,5 @@
 #include "TocPanel.h"
+#include "Theme.h"
 
 #include "SimpleContainer.h"
 
@@ -264,11 +265,16 @@ void TocPanel::OnPaint(HDC hdc)
 {
     //OutputDebugStringA("[TocPanel] WM_PAINT\n");
     RECT rc; GetClientRect(m_hwnd, &rc);
-    /* 1. 先把整块客户区刷成背景色，解决残影 */
-    FillRect(hdc, &rc, GetSysColorBrush(COLOR_WINDOW));
+    /* 1. 先把整块客户区刷成背景色，解决残影（C2：走主题 token） */
+    {
+        HBRUSH hBg = CreateSolidBrush(theme::current().window_bg);
+        FillRect(hdc, &rc, hBg);
+        DeleteObject(hBg);
+    }
     int first = m_scrollY / m_lineH;
     int last = std::min(first + rc.bottom / m_lineH + 1, (long)m_visible.size());
     HFONT hOld = (HFONT)SelectObject(hdc, m_hFont);
+    HBRUSH hRowBg = CreateSolidBrush(theme::current().window_bg);   // C2
 
 
     for (int i = first; i < last; ++i)
@@ -285,7 +291,7 @@ void TocPanel::OnPaint(HDC hdc)
 
         HBRUSH   br = (i == m_selLine)
             ? m_hightlightBrush
-            : GetSysColorBrush(COLOR_WINDOW);
+            : hRowBg;   // C2：主题行底色
         FillRect(hdc, &r, br);
 
 
@@ -299,9 +305,9 @@ void TocPanel::OnPaint(HDC hdc)
         SetBkMode(hdc, TRANSPARENT);
 
 
-        SetTextColor(hdc, GetSysColor(i == m_selLine
-            ? COLOR_HIGHLIGHTTEXT
-            : COLOR_WINDOWTEXT));
+        SetTextColor(hdc, (i == m_selLine)
+            ? theme::current().accent
+            : theme::current().text_primary);   // C2：主题文字色
         // 文字再缩进：左侧留白 + 层级缩进
         int textLeft = m_marginLeft + indent;
         TextOutW(hdc, textLeft, r.top + 2, sign, lstrlenW(sign));
@@ -311,7 +317,8 @@ void TocPanel::OnPaint(HDC hdc)
             wlabel.c_str(),
             static_cast<int>(wlabel.size()));
     }
-    SelectObject(hdc, hOld);   // 恢复
+    SelectObject(hdc, hOld);
+    if (hRowBg) DeleteObject(hRowBg);   // 恢复
 }
 
 void TocPanel::OnLButtonDown(int x, int y)

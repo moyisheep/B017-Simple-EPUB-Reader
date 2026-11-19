@@ -10,6 +10,8 @@
 
 #include "RenderHost.h"
 #include "Lang.h"
+#include "Theme.h"
+#include "AppSettings.h"
 #include "wx_shell.h"
 #include "wx/wx.h"
 
@@ -42,6 +44,7 @@ bool SimpleReaderApp::OnInit()
 
     // 全局设置 + 多语言（与旧 wWinMain 一致）
     g_cfg.load_global();
+    theme::apply(g_cfg.theme_id);   // C2：启动即应用主题（tokens/background/night_mode）
     if (g_cfg.ui_lang == 1) lang::set_preferred("zh-CN");
     else if (g_cfg.ui_lang == 2) lang::set_preferred("en-US");
     lang::init();

@@ -15,6 +15,7 @@
 #include "VirtualDoc.h"
 #include "Tools.h"
 #include "Lang.h"
+#include "Theme.h"
 
 #include <wx/menu.h>
 #include <wx/filedlg.h>
@@ -242,6 +243,12 @@ void MainFrame::SyncMenuState()
     Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC);
     Check(IDM_TOGGLE_SCROLLBAR_WINDOW, g_cfg.displayScrollBar);
     Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
+    // C2：主题互斥勾选
+    Check(IDM_THEME_LIGHT,    theme::id() == theme::LIGHT);
+    Check(IDM_THEME_SEPIA,    theme::id() == theme::SEPIA);
+    Check(IDM_THEME_DARK,     theme::id() == theme::DARK);
+    Check(IDM_THEME_GREEN,    theme::id() == theme::GREEN);
+    Check(IDM_THEME_CONTRAST, theme::id() == theme::CONTRAST);
     EnableItem(ID_CHOOSE_FONT, g_cfg.enableCustomFont);
 }
 
@@ -328,6 +335,14 @@ void MainFrame::RebuildMenus()
     menuView->Append(IDM_TOGGLE_FRAME_RATE, lang::tr_or("menu.view.frame_rate", L"显示 帧率"));
     menuView->AppendSeparator();
     menuView->Append(IDM_TOGGLE_NIGHT, lang::tr_or("menu.view.night_mode", L"夜间模式"));
+    // C2：主题子菜单（夜间模式为 dark 的旧别名，两者任一切换都走 theme::apply）
+    auto* menuTheme = new wxMenu();
+    menuTheme->Append(IDM_THEME_LIGHT, lang::tr_or("theme.light", L"浅色"));
+    menuTheme->Append(IDM_THEME_SEPIA, lang::tr_or("theme.sepia", L"米色"));
+    menuTheme->Append(IDM_THEME_DARK, lang::tr_or("theme.dark", L"夜间"));
+    menuTheme->Append(IDM_THEME_GREEN, lang::tr_or("theme.green", L"护眼"));
+    menuTheme->Append(IDM_THEME_CONTRAST, lang::tr_or("theme.contrast", L"高对比"));
+    menuView->AppendSubMenu(menuTheme, lang::tr_or("menu.view.theme", L"主题"));
 
     auto* menuBar = new wxMenuBar();
     menuBar->Append(menuFile, lang::tr_or("menu.file", L"&文件"));
@@ -397,12 +412,31 @@ void MainFrame::HandleCommand(int id)
     switch (id)
     {
     case IDM_TOGGLE_NIGHT:
-        g_cfg.night_mode = g_cfg.night_mode ? 0 : 1;
+        // C2：夜间模式 = dark 主题的快捷开关（与主题子菜单互为同源）
+        if (theme::id() == theme::DARK) theme::apply(theme::LIGHT);
+        else theme::apply(theme::DARK);
         apply_night_mode();
-        Check(IDM_TOGGLE_NIGHT, g_cfg.night_mode);
+        SyncMenuState();
         g_cfg.save_global();
         UpdateCache();
         return;
+
+    case IDM_THEME_LIGHT:
+    case IDM_THEME_SEPIA:
+    case IDM_THEME_DARK:
+    case IDM_THEME_GREEN:
+    case IDM_THEME_CONTRAST: {
+        // C2：主题切换——token 刷新 + 正文/面板全量重绘 + 持久化
+        const int preset = (id - IDM_THEME_LIGHT) + theme::LIGHT;
+        theme::apply(preset);
+        apply_night_mode();
+        SyncMenuState();
+        g_cfg.save_global();
+        UpdateCache();
+        InvalidateRect(g_hWnd, nullptr, TRUE);   // 全窗重绘：面板/滚动条换肤
+        if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
+        return;
+    }
 
     case IDM_COMIC_RTL:
         g_cfg.comic_rtl = !g_cfg.comic_rtl;

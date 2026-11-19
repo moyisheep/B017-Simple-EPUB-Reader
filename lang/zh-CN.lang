@@ -135,3 +135,9 @@ status.paged_prefix|分页：第
 status.page_unit| 页
 status.chapter_prefix|章：第 
 status.chapter_unit| 章
+theme.light|浅色
+theme.sepia|米色
+theme.dark|夜间
+theme.green|护眼
+theme.contrast|高对比
+menu.view.theme|主题
