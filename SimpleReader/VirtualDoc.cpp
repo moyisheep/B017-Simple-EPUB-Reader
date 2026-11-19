@@ -460,21 +460,34 @@ bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
 {
     try
     {
+        // 诊断开关（VD_DEBUG=1 时输出到 stderr，定位章节内容在哪一环丢失）
+        static const bool s_vdDbg = [] {
+            char b[8] = {};
+            return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+        }();
 
         std::string href = get_href_by_id(spine_id);
-        if (href.empty()) return false;
+        if (href.empty()) { if (s_vdDbg) fprintf(stderr, "[VD] id=%d href EMPTY\n", spine_id); return false; }
 
 
         std::string html = m_book->get_string(href);
         //std::cout << html << std::endl;
 
-        if (html.empty()) return false;
+        if (html.empty()) { if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html EMPTY\n", spine_id, href.c_str()); return false; }
+        if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html=%zu\n", spine_id, href.c_str(), html.size());
 
 
         PreprocessHTML(html);          // 可能抛异常
+        if (s_vdDbg) fprintf(stderr, "[VD] id=%d after preprocess html=%zu\n", spine_id, html.size());
 
 
         auto block = get_html_block(html, spine_id);
+        if (s_vdDbg) {
+            size_t bytes = 0;
+            for (const auto& b : block.body_blocks) bytes += b.html.size();
+            fprintf(stderr, "[VD] id=%d body_blocks=%zu bytes=%zu\n",
+                spine_id, block.body_blocks.size(), bytes);
+        }
 
         {
             std::lock_guard<std::mutex> lk(g_vdStateMtx);
@@ -926,14 +939,13 @@ void VirtualDoc::workerLoop()
         css += ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" + std::to_string(g_cfg.line_height) + ";}\n";
 
         {
-            FILE* f = _fsopen("", "a", _SH_DENYNO);
-            if (f) {
-                SYSTEMTIME st; GetLocalTime(&st);
-                fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] HTML length=%zu, doc_width=%d, page_mode=%d\n", 
-                    st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, 
-                    html.size(), g_cfg.document_width, g_cfg.page_mode ? 1 : 0);
-                fclose(f);
-            }
+            // 诊断（VD_DEBUG=1 → stderr；原 _fsopen("") 空文件名恒失败，已删除）
+            static const bool s_dbg = [] {
+                char b[8] = {};
+                return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+            }();
+            if (s_dbg) fprintf(stderr, "[VDW] html=%zu w=%d paged=%d\n",
+                html.size(), g_cfg.document_width, g_cfg.page_mode ? 1 : 0);
         }
 
         timer.reset();
@@ -944,18 +956,17 @@ void VirtualDoc::workerLoop()
             { html.c_str(), litehtml::encoding::utf_8 }, m_container.get(), litehtml::master_css, css);
 
         {
-            FILE* f = _fsopen("", "a", _SH_DENYNO);
-            if (f) {
-                SYSTEMTIME st; GetLocalTime(&st);
-                if (doc) {
-                    fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] doc created, height=%.1f, root=%p\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, static_cast<float>(doc->height()), doc->root().get());
-                    if (doc->root()) {
-                        fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] root element count=%zu\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, doc->root()->children().size());
-                    }
-                } else {
-                    fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] doc created FAILED (nullptr)\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-                }
-                fclose(f);
+            static const bool s_dbg = [] {
+                char b[8] = {};
+                return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+            }();
+            if (s_dbg) {
+                if (doc)
+                    fprintf(stderr, "[VDW] doc created h=%.1f children=%zu\n",
+                        static_cast<float>(doc->height()),
+                        doc->root() ? doc->root()->children().size() : size_t(0));
+                else
+                    fprintf(stderr, "[VDW] doc created FAILED\n");
             }
         }
 
@@ -966,31 +977,18 @@ void VirtualDoc::workerLoop()
         doc->render(g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width);
 
         {
-            FILE* f = _fsopen("", "a", _SH_DENYNO);
-            if (f) {
-                SYSTEMTIME st; GetLocalTime(&st);
-                if (doc->root()) {
-                    auto root = doc->root();
-                    fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] doc rendered, height=%.1f, root placement: x=%.1f y=%.1f w=%.1f h=%.1f\n", 
-                        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, 
-                        static_cast<float>(doc->height()),
-                        static_cast<float>(root->get_placement().x),
-                        static_cast<float>(root->get_placement().y),
-                        static_cast<float>(root->get_placement().width),
-                        static_cast<float>(root->get_placement().height));
-                    for (const auto& c : root->children()) {
-                        if (c) {
-                            auto plc = c->get_placement();
-                            const char* tag = c->get_tagName();
-                            fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop]   child tag=%s placement: x=%.1f y=%.1f w=%.1f h=%.1f\n",
-                                st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-                                tag ? tag : "null",
-                                static_cast<float>(plc.x), static_cast<float>(plc.y),
-                                static_cast<float>(plc.width), static_cast<float>(plc.height));
-                        }
-                    }
-                }
-                fclose(f);
+            static const bool s_dbg = [] {
+                char b[8] = {};
+                return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+            }();
+            if (s_dbg) {
+                auto root = doc->root();
+                fprintf(stderr, "[VDW] doc rendered h=%.1f root(x=%.1f y=%.1f w=%.1f h=%.1f)\n",
+                    static_cast<float>(doc->height()),
+                    static_cast<float>(root->get_placement().x),
+                    static_cast<float>(root->get_placement().y),
+                    static_cast<float>(root->get_placement().width),
+                    static_cast<float>(root->get_placement().height));
             }
         }
 

@@ -1135,12 +1135,66 @@ namespace mobi {
             search = p + 1;
         }
 
+        // 孤儿声明段防护：文档标记命中的是标记位置而非文档起点（如 docMark=<html
+        // 而首文档带 <?xml/DOCTYPE 前缀）时，前缀会自成一个 28~200 字节的"空章"，
+        // 打开即第一屏空白。把无 <html/<body 的过小段并入下一章（只删切点不删内容，
+        // m_text_offsets 映射随之保持一致）。
+        auto segHasDoc = [&](size_t b, size_t e) {
+            const size_t ph = findIcase(full, b, "<html");
+            if (ph != std::string::npos && ph < e) return true;
+            const size_t pb = findIcase(full, b, "<body");
+            return pb != std::string::npos && pb < e;
+        };
+        for (size_t k = 0; k + 1 < cuts.size(); ) {
+            const size_t segLen = cuts[k + 1] - cuts[k];
+            if (segLen < 2048 && !segHasDoc(cuts[k], cuts[k + 1])) {
+                cuts.erase(cuts.begin() + static_cast<ptrdiff_t>(k + 1));
+                continue;   // 可能连续孤儿，重查当前段
+            }
+            ++k;
+        }
+
         for (size_t k = 0; k < cuts.size(); ++k) {
             const size_t begin = cuts[k];
             const size_t endpos = (k + 1 < cuts.size()) ? cuts[k + 1] : full.size();
             if (endpos <= begin) continue;
-            std::string body = rewriteHtml(full.substr(begin, endpos - begin));
-            std::string doc = wrapHtmlDocument(body);
+            std::string body = full.substr(begin, endpos - begin);
+
+            // KF8 skeleton/fragment 重建（KF8 正文全白的根因）：kindlegen 把每个
+            // spine 条目存为 `<html>...<body aid="X"></body></html>` + 真实内容片段，
+            // 片段位于 </html> 之后。必须把片段移回 <body> 内，否则下游
+            // get_body_blocks 提取到的是空 body。
+            {
+                const size_t bpos = findIcase(body, 0, "<body");
+                if (bpos != std::string::npos) {
+                    const size_t bclose = findIcase(body, bpos, "</body");
+                    const size_t hclose = findIcase(body, bpos, "</html");
+                    if (bclose != std::string::npos && hclose != std::string::npos &&
+                        hclose > bclose) {
+                        const size_t tagEnd = body.find('>', hclose);
+                        if (tagEnd != std::string::npos && tagEnd + 1 < body.size()) {
+                            std::string frags = body.substr(tagEnd + 1);
+                            while (!frags.empty() &&
+                                   (frags.front() == '\r' || frags.front() == '\n' ||
+                                    frags.front() == ' ' || frags.front() == '\t'))
+                                frags.erase(frags.begin());
+                            if (!frags.empty()) {
+                                // 保留骨架的 "</body></html>" 尾部，片段插回 body 内、
+                                // 并从尾部移除（避免重复）
+                                const std::string tail = body.substr(bclose, tagEnd + 1 - bclose);
+                                body = body.substr(0, bclose) + frags + tail;
+                            }
+                        }
+                    }
+                }
+            }
+
+            body = rewriteHtml(body);
+            // 骨架本身已是完整文档（含 <body>）时直接使用；纯片段才包壳，
+            // 避免出现双层 <html>/<body> 令 get_body_blocks 取错 body。
+            std::string doc = (findIcase(body, 0, "<body") != std::string::npos)
+                ? std::move(body)
+                : wrapHtmlDocument(std::move(body));
             content_records_.emplace_back(doc.begin(), doc.end());
         }
         if (content_records_.empty()) return false;
@@ -1600,19 +1654,41 @@ namespace mobi {
             }
         }
         else if (url.compare(0, 5, "flow_") == 0) {
-            // KF8 flow 资源：第 N 号资源记录 = first_image_index + N - 1
+            // KF8 flow 资源（CSS/字体等）：位于正文记录结束之后、图像记录之前
+            //（KindleUnpack 约定）。旧实现误用 first_image_index 作基址，实际取到
+            // 图像记录（JPEG/PNG），导致 KF8 内嵌 CSS/字体全部失效。
             long long idx = parseIndex(url, 5);
-            if (idx >= 1 && m_mobi_header.first_image_index != 0 &&
-                m_mobi_header.first_image_index != 0xFFFFFFFF) {
-                const uint64_t rec = static_cast<uint64_t>(m_mobi_header.first_image_index) +
-                                     static_cast<uint64_t>(idx) - 1;
-                if (rec < m_record_info_list.size()) {
+            const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+            const uint32_t first_img = m_mobi_header.first_image_index;
+            const bool img_valid = (first_img != 0 && first_img != 0xFFFFFFFF && first_img < rec_count);
+            uint32_t base = 0;
+            const uint32_t last_content = static_cast<uint32_t>(m_mobi_header.last_content_record);
+            if (last_content > 0 && last_content + 1 < rec_count &&
+                (!img_valid || last_content + 1 < first_img)) {
+                base = last_content + 1;            // 正文记录后的第一个资源记录
+            } else if (img_valid) {
+                base = first_img;                    // 兜底：沿用图像基址（不越界）
+            }
+            if (idx >= 1 && base != 0) {
+                const uint64_t rec = static_cast<uint64_t>(base) + static_cast<uint64_t>(idx) - 1;
+                const uint64_t limit = img_valid ? static_cast<uint64_t>(first_img)
+                                                 : static_cast<uint64_t>(rec_count);
+                if (rec < limit && rec < rec_count) {
                     const uint32_t off = recordOffset(static_cast<uint32_t>(rec));
                     const uint32_t len = recordLengthSafe(static_cast<uint32_t>(rec));
                     if (len > 0 && off < m_file_data.size() &&
                         len <= m_file_data.size() - off) {
-                        return std::vector<uint8_t>(m_file_data.begin() + static_cast<ptrdiff_t>(off),
-                                                    m_file_data.begin() + static_cast<ptrdiff_t>(off + len));
+                        std::vector<uint8_t> data(m_file_data.begin() + static_cast<ptrdiff_t>(off),
+                                                  m_file_data.begin() + static_cast<ptrdiff_t>(off + len));
+                        // flow 不应是图像/音频；命中图像魔数说明基址判断失效，返回空
+                        if (data.size() >= 4 &&
+                            ((data[0] == 0xFF && data[1] == 0xD8) ||                 // JPEG
+                             (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N') || // PNG
+                             (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') ||  // GIF
+                             (data[0] == 'B' && data[1] == 'M'))) {                  // BMP
+                            return {};
+                        }
+                        return data;
                     }
                 }
             }
