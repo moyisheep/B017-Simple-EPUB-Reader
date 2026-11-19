@@ -52,8 +52,8 @@ const wchar_t SCROLLBAR_CLASS[] = L"ScrollBarEx";
 const wchar_t TOC_CLASS[] = L"TocPanelClass";
 const wchar_t TOOLTIP_CLASS[] = L"TooltipClass";
 
-// 可随时改
-static UINT g_frame_count = 0;
+// 可随时改（B8：改 extern，原 static 每 TU 一份副本致帧率恒 0）
+extern UINT g_frame_count;
 
 struct ScrollPosition
 {

@@ -1,5 +1,7 @@
 #include "ViewWindow.h"
 
+UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU 一份）
+
 #include <algorithm>
 #include <cstdio>
 #include <share.h>
