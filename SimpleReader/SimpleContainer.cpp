@@ -2991,9 +2991,10 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     scDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     scDesc.SampleDesc.Count = 1;
     scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scDesc.BufferCount = 1;
-    //scDesc.Scaling = DXGI_SCALING_STRETCH;
-    //scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    scDesc.BufferCount = 2;
+    // B7：flip 模型要求 ≥2 缓冲且需显式声明，否则驱动可能隐式退化（延迟/失效风险）
+    scDesc.Scaling = DXGI_SCALING_NONE;
+    scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
     Microsoft::WRL::ComPtr<IDXGIAdapter> dxgiAdapter;
     dxgiDevice->GetAdapter(&dxgiAdapter);
