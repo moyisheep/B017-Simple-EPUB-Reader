@@ -327,10 +327,11 @@ EPUBBook::~EPUBBook() {
 
 void EPUBBook::clear()
 {
-    mz_zip_reader_end(&zip);
-    if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
     {
-        std::lock_guard<std::mutex> lk(s_lruMtx);
+        // 与 read_zip 互斥：worker 可能在解压途中，先等锁再关句柄
+        std::lock_guard<std::mutex> lk(m_zipMtx);
+        mz_zip_reader_end(&zip);
+        if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
         m_cache.clear();
         m_lru.clear();
         m_cache_bytes = 0;
@@ -481,11 +482,15 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
 
     if (file_name.empty()) return nullptr;
 
+    // 全程持 zip 互斥：miniz 的 locate/extract 有内部可变状态（m_pState->
+    // m_cur_file_index 等），UI 线程章节名查询与 worker 正文解压并发时
+    // 会数据竞争（最坏取错条目）。缓存表同锁保护，避免迭代器失效。
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+
     // LRU 命中：移到队首，返回缓存内指针（零拷贝）。
     // shared_ptr 须持锁拷贝，防止条目被并发淘汰时读到悬垂节点；
     // 返回后锁已释放，shared_ptr 延长数据生命周期，锁外使用安全。
     {
-        std::lock_guard<std::mutex> lk(s_lruMtx);
         auto it = m_cache.find(file_name);
         if (it != m_cache.end()) {
             m_lru.splice(m_lru.begin(), m_lru, it->second.lru);
@@ -518,7 +523,6 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
 
         // LRU 淘汰与入表全程持锁；双检避免并发解压同一文件时重复入表、
         // 导致 m_cache_bytes 虚增与 m_lru 迭代器失效
-        std::lock_guard<std::mutex> lk(s_lruMtx);
         if (m_cache.find(file_name) == m_cache.end()) {
             // LRU 淘汰：超出总量上限时从队尾（最久未使用）移除
             while (m_cache_bytes + mf->size() > MAX_CACHE_BYTES && !m_lru.empty()) {

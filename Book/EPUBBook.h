@@ -9,6 +9,7 @@
 #include <regex>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <array>
 
 
@@ -95,6 +96,9 @@ private:
     std::string m_current_html_path = "";
     mz_zip_archive zip = {};
     std::FILE* m_zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear/析构时 fclose
+    // zip 句柄互斥：miniz 内部定位/解压状态可变，UI 线程（章节名查询）与 worker
+    // 线程（正文解压）并发访问同一实例时会数据竞争；read_zip/clear 全程持锁。
+    std::mutex m_zipMtx;
 
     // 资源缓存：LRU（list 持数据与访问序，map 索引；shared_ptr 避免命中时整份拷贝）
     struct CacheEntry {
