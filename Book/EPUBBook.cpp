@@ -586,6 +586,32 @@ std::string EPUBBook::get_string(const std::string& path)
     // 词法归一化（不做 URL 解码，spine href 在解析期已解码）；
     // 宽字符域归一化（audit B-03），避免 fs::path 窄构造按 ANSI 解码损毁中文内部路径
     std::string norm = fs_path_to_u8(fs_path_from_u8(path).lexically_normal());
+
+    // F5：SVG spine 项包壳为 XHTML（img 引用原始资源），复用 lunasvg 图片链路；
+    // 不把 SVG 文本当 XHTML 喂给 litehtml（此前渲染为空白）
+    for (const auto& item : m_ocf_pkg.manifest) {
+        const std::string itemNorm =
+            fs_path_to_u8(fs_path_from_u8(item.href).lexically_normal());
+        if (itemNorm == norm &&
+            item.media_type == "image/svg+xml") {
+            {
+                std::lock_guard<std::mutex> lk(s_lruMtx);
+                m_current_html_path = norm;   // 图片相对路径按 SVG 所在目录解析
+            }
+            // img src 取文件名：current_dir = norm 的父目录，拼接后即回到 norm
+            const size_t pos = norm.find_last_of('/');
+            const std::string fname = (pos == std::string::npos) ? norm : norm.substr(pos + 1);
+            std::string encoded;
+            encoded.reserve(fname.size());
+            for (char c : fname) {
+                if (c == '"') encoded += "%22";
+                else encoded += c;
+            }
+            return "<!DOCTYPE html><html><head></head><body style=\"text-align:center\">"
+                   "<img src=\"" + encoded + "\"/></body></html>";
+        }
+    }
+
     auto mf = read_zip(norm);
     if (!mf || mf->empty()) return {};
     {
