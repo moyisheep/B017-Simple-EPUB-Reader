@@ -40,28 +40,43 @@ static void apply_night_mode()
         ? D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f }   // #1e1e1e
         : g_cfg.default_background_color;
     if (g_cMain) g_cMain->apply_theme();
+    // 无书时 g_cHome 也需重绘；视图窗口同步刷新
+    if (g_hView) InvalidateRect(g_hView, nullptr, TRUE);
+    extern HWND g_hHomepage;   // RenderHost.cpp 定义
+    if (g_hHomepage) InvalidateRect(g_hHomepage, nullptr, TRUE);
 }
 
 // ---------- 关于窗口（旧 show_about_dialog 为 MainWindow.cpp 内 static，壳层用 wx 复刻） ----------
+// 把 dlg.about.body 里的字面 "\\r\\n" 还原成真正的换行（.lang 约定）
+static std::wstring unescape_newlines(std::wstring s)
+{
+    std::wstring out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i)
+    {
+        if (s[i] == L'\\' && i + 3 < s.size()
+            && s[i + 1] == L'r' && s[i + 2] == L'\\' && s[i + 3] == L'n')
+        {
+            out += L"\r\n";
+            i += 3;
+        }
+        else out += s[i];
+    }
+    return out;
+}
+
 static void show_about_dialog_wx()
 {
-    wxDialog dlg(nullptr, wxID_ANY, L"关于 SimpleReader",
+    std::wstring title = lang::tr_or("dlg.about.title", L"关于 SimpleReader");
+    std::wstring body = unescape_newlines(lang::tr_or("dlg.about.body", L""));
+    if (body.empty()) body = L"SimpleReader — 轻量本地图书阅读器";
+    wxDialog dlg(nullptr, wxID_ANY, title,
         wxDefaultPosition, wxSize(560, 420),
         wxDEFAULT_DIALOG_STYLE);
-    const wchar_t* about_text =
-        L"SimpleReader — 轻量本地图书阅读器\r\n\r\n"
-        L"支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n"
-        L"渲染管线：litehtml + Direct2D / DirectWrite\r\n"
-        L"解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n"
-        L"第三方组件：\r\n"
-        L"  litehtml · miniz · tinyxml2 · blake3\r\n"
-        L"  lunasvg · plutovg · freetype · sqlite3\r\n\r\n"
-        L"定位：高性能 · 打开快速 · 轻量级\r\n"
-        L"（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）";
-    auto* txt = new wxTextCtrl(&dlg, wxID_ANY, about_text,
+    auto* txt = new wxTextCtrl(&dlg, wxID_ANY, body,
         wxDefaultPosition, wxDefaultSize,
         wxTE_MULTILINE | wxTE_READONLY | wxTE_AUTO_URL);
-    auto* ok = new wxButton(&dlg, wxID_OK, L"确定");
+    auto* ok = new wxButton(&dlg, wxID_OK, lang::tr_or("dlg.ok", L"确定"));
     auto* top = new wxBoxSizer(wxVERTICAL);
     top->Add(txt, 1, wxEXPAND | wxALL, 16);
     auto* bottom = new wxBoxSizer(wxHORIZONTAL);
@@ -79,74 +94,8 @@ MainFrame::MainFrame()
     // 主框架即旧 g_hWnd：标题沿用 g_cfg.appName（现有 SetWindowTextW(g_hWnd) 自动生效）
     g_hWnd = GetHWND();  // 窗口创建即拿到 HWND
 
-    // ---------- 菜单栏：wxMenu 重建 resource.rc 的 IDR_MENU_MAIN（同一套 IDM_* ID） ----------
-    auto* menuFile = new wxMenu();
-    menuFile->Append(ID_FILE_OPEN, L"打开(&O)...\tCtrl+O");
-    menuFile->AppendSeparator();
-    menuFile->Append(ID_FILE_EXIT, L"退出(&X)");
-    menuFile->AppendSeparator();
-    menuFile->Append(ID_APP_ABOUT, L"关于 SimpleReader(&A)");
-
-    auto* menuSet = new wxMenu();
-    menuSet->Append(IDM_TOGGLE_EPUB_FONTS, L"加载 EPUB 自带字体");
-    menuSet->Append(IDM_TOGGLE_HOVER_PREVIEW, L"启用 悬停预览");
-    menuSet->Append(IDM_TOGGLE_CLICK_PREVIEW, L"启用 点击预览");
-    menuSet->Append(IDM_TOGGLE_SCROLL_ANIMATION, L"启用 滚动动画");
-    menuSet->Append(IDM_VIEW_PAGED, L"分页模式（A4 版式）");
-    menuSet->AppendSeparator();
-    menuSet->Append(IDM_STATS, L"阅读统计");
-    auto* menuLang = new wxMenu();
-    menuLang->Append(IDM_LANG_AUTO, L"自动（跟随系统）");
-    menuLang->Append(IDM_LANG_ZH, L"简体中文");
-    menuLang->Append(IDM_LANG_EN, L"English");
-    menuSet->AppendSubMenu(menuLang, L"语言(&L)");
-    menuSet->Append(IDM_SHOT, L"保存当前画面（截图）");
-    menuSet->AppendSeparator();
-    menuSet->Append(IDM_TOGGLE_GLOBAL_CSS, L"加载 全局 CSS");
-    menuSet->Append(IDM_TOGGLE_CSS, L"加载 EPUB CSS");
-    menuSet->AppendSeparator();
-    menuSet->Append(IDM_TOGGLE_CUSTOM_FONT, L"启用 自定义字体");
-    menuSet->Append(ID_CHOOSE_FONT, L"选择字体");
-    auto* menuFont = new wxMenu();
-    menuFont->Append(ID_FONT_BIGGER, L"+ 增大");
-    menuFont->Append(ID_FONT_SMALLER, L"- 减小");
-    menuFont->Append(ID_FONT_RESET, L"o 恢复");
-    menuSet->AppendSubMenu(menuFont, L"字体大小");
-    auto* menuLine = new wxMenu();
-    menuLine->Append(ID_LINE_HEIGHT_UP, L"+ 增大");
-    menuLine->Append(ID_LINE_HEIGHT_DOWN, L"- 减小");
-    menuLine->Append(ID_LINE_HEIGHT_RESET, L"o 恢复");
-    menuSet->AppendSubMenu(menuLine, L"行间距");
-    auto* menuWidth = new wxMenu();
-    menuWidth->Append(ID_WIDTH_BIGGER, L"+ 增大");
-    menuWidth->Append(ID_WIDTH_SMALLER, L"- 减小");
-    menuWidth->Append(ID_WIDTH_RESET, L"o 恢复");
-    menuSet->AppendSubMenu(menuWidth, L"文档宽度");
-    auto* menuZoom = new wxMenu();
-    menuZoom->Append(ID_ZOOM_BIGGER, L"+ 增大");
-    menuZoom->Append(ID_ZOOM_SMALLER, L"- 减小");
-    menuZoom->Append(ID_ZOOM_RESET, L"o 恢复");
-    menuSet->AppendSubMenu(menuZoom, L"文档缩放倍率");
-    menuSet->AppendSeparator();
-    menuSet->Append(IDM_COMIC_RTL, L"漫画 右开（日漫方向）");
-    menuSet->Append(IDM_COMIC_FIT_WIDTH, L"漫画 适宽");
-    menuSet->AppendSeparator();
-    menuSet->Append(ID_RESET_ALL, L"恢复默认");
-
-    auto* menuView = new wxMenu();
-    menuView->Append(IDM_TOGGLE_TOC_WINDOW, L"目录栏");
-    menuView->Append(IDM_TOGGLE_STATUS_WINDOW, L"状态栏");
-    menuView->Append(IDM_TOGGLE_SCROLLBAR_WINDOW, L"滚动条");
-    menuView->Append(IDM_TOGGLE_MENUBAR_WINDOW, L"菜单栏");
-    menuView->Append(IDM_TOGGLE_FRAME_RATE, L"显示 帧率");
-    menuView->AppendSeparator();
-    menuView->Append(IDM_TOGGLE_NIGHT, L"夜间模式");
-
-    auto* menuBar = new wxMenuBar();
-    menuBar->Append(menuFile, L"&文件");
-    menuBar->Append(menuSet, L"&设置");
-    menuBar->Append(menuView, L"&显示");
-    SetMenuBar(menuBar);
+    // ---------- 菜单栏：从 lang::tr_or 走多语言（需在语言切换后可重建） ----------
+    RebuildMenus();
     m_hMenu = (void*)::GetMenu(g_hWnd);   // 保存原生菜单句柄，供隐藏/恢复用
 
     // 快捷键（对齐 README 快捷键表；Ctrl+O 已随菜单标签生效）
@@ -291,6 +240,8 @@ void MainFrame::SyncMenuState()
 void MainFrame::ShowMenuBar(bool show)
 {
     HWND h = GetHWND();
+    // 菜单句柄直接从 wxMenuBar 取（::GetMenu 在框架刚创建时可能是 0，避免快照竞态）
+    if (wxMenuBar* mb = GetMenuBar()) m_hMenu = (void*)mb->GetHMenu();
     if (!m_hMenu) m_hMenu = (void*)::GetMenu(h);
     if (show) {
         if (m_hMenu) ::SetMenu(h, (HMENU)m_hMenu);
@@ -300,6 +251,82 @@ void MainFrame::ShowMenuBar(bool show)
     ::DrawMenuBar(h);
     // 菜单占用的客户区高度变化 → 触发重排（sizer + 渲染宿主）
     SendSizeEvent();
+}
+
+// ---------- 菜单重建（语言切换后调用） ----------
+void MainFrame::RebuildMenus()
+{
+    // 先清空旧菜单栏
+    SetMenuBar(nullptr);
+
+    auto* menuFile = new wxMenu();
+    menuFile->Append(ID_FILE_OPEN, lang::tr_or("menu.file.open", L"打开(&O)...\tCtrl+O"));
+    menuFile->AppendSeparator();
+    menuFile->Append(ID_FILE_EXIT, lang::tr_or("menu.file.exit", L"退出(&X)"));
+    menuFile->AppendSeparator();
+    menuFile->Append(ID_APP_ABOUT, lang::tr_or("menu.file.about", L"关于 SimpleReader(&A)"));
+
+    auto* menuSet = new wxMenu();
+    menuSet->Append(IDM_TOGGLE_EPUB_FONTS, lang::tr_or("menu.settings.epub_fonts", L"加载 EPUB 自带字体"));
+    menuSet->Append(IDM_TOGGLE_HOVER_PREVIEW, lang::tr_or("menu.settings.hover_preview", L"启用 悬停预览"));
+    menuSet->Append(IDM_TOGGLE_CLICK_PREVIEW, lang::tr_or("menu.settings.click_preview", L"启用 点击预览"));
+    menuSet->Append(IDM_TOGGLE_SCROLL_ANIMATION, lang::tr_or("menu.settings.scroll_animation", L"启用 滚动动画"));
+    menuSet->Append(IDM_VIEW_PAGED, lang::tr_or("menu.settings.paged_mode", L"分页模式（A4 版式）"));
+    menuSet->AppendSeparator();
+    menuSet->Append(IDM_STATS, lang::tr_or("menu.settings.stats", L"阅读统计"));
+    auto* menuLang = new wxMenu();
+    menuLang->Append(IDM_LANG_AUTO, lang::tr_or("menu.settings.lang_auto", L"自动（跟随系统）"));
+    menuLang->Append(IDM_LANG_ZH, lang::tr_or("menu.settings.lang_zh", L"简体中文"));
+    menuLang->Append(IDM_LANG_EN, lang::tr_or("menu.settings.lang_en", L"English"));
+    menuSet->AppendSubMenu(menuLang, lang::tr_or("menu.settings.language", L"语言(&L)"));
+    menuSet->Append(IDM_SHOT, lang::tr_or("menu.settings.shot", L"保存当前画面（截图）"));
+    menuSet->AppendSeparator();
+    menuSet->Append(IDM_TOGGLE_GLOBAL_CSS, lang::tr_or("menu.settings.global_css", L"加载 全局 CSS"));
+    menuSet->Append(IDM_TOGGLE_CSS, lang::tr_or("menu.settings.epub_css", L"加载 EPUB CSS"));
+    menuSet->AppendSeparator();
+    menuSet->Append(IDM_TOGGLE_CUSTOM_FONT, lang::tr_or("menu.settings.custom_font", L"启用 自定义字体"));
+    menuSet->Append(ID_CHOOSE_FONT, lang::tr_or("menu.settings.choose_font", L"选择字体"));
+    auto* menuFont = new wxMenu();
+    menuFont->Append(ID_FONT_BIGGER, lang::tr_or("menu.font_size.up", L"+ 增大"));
+    menuFont->Append(ID_FONT_SMALLER, lang::tr_or("menu.font_size.down", L"- 减小"));
+    menuFont->Append(ID_FONT_RESET, lang::tr_or("menu.font_size.reset", L"o 恢复"));
+    menuSet->AppendSubMenu(menuFont, lang::tr_or("menu.font_size", L"字体大小"));
+    auto* menuLine = new wxMenu();
+    menuLine->Append(ID_LINE_HEIGHT_UP, lang::tr_or("menu.line_height.up", L"+ 增大"));
+    menuLine->Append(ID_LINE_HEIGHT_DOWN, lang::tr_or("menu.line_height.down", L"- 减小"));
+    menuLine->Append(ID_LINE_HEIGHT_RESET, lang::tr_or("menu.line_height.reset", L"o 恢复"));
+    menuSet->AppendSubMenu(menuLine, lang::tr_or("menu.line_height", L"行间距"));
+    auto* menuWidth = new wxMenu();
+    menuWidth->Append(ID_WIDTH_BIGGER, lang::tr_or("menu.doc_width.up", L"+ 增大"));
+    menuWidth->Append(ID_WIDTH_SMALLER, lang::tr_or("menu.doc_width.down", L"- 减小"));
+    menuWidth->Append(ID_WIDTH_RESET, lang::tr_or("menu.doc_width.reset", L"o 恢复"));
+    menuSet->AppendSubMenu(menuWidth, lang::tr_or("menu.doc_width", L"文档宽度"));
+    auto* menuZoom = new wxMenu();
+    menuZoom->Append(ID_ZOOM_BIGGER, lang::tr_or("menu.doc_zoom.up", L"+ 增大"));
+    menuZoom->Append(ID_ZOOM_SMALLER, lang::tr_or("menu.doc_zoom.down", L"- 减小"));
+    menuZoom->Append(ID_ZOOM_RESET, lang::tr_or("menu.doc_zoom.reset", L"o 恢复"));
+    menuSet->AppendSubMenu(menuZoom, lang::tr_or("menu.doc_zoom", L"文档缩放倍率"));
+    menuSet->AppendSeparator();
+    menuSet->Append(IDM_COMIC_RTL, lang::tr_or("menu.comic_rtl", L"漫画 右开（日漫方向）"));
+    menuSet->Append(IDM_COMIC_FIT_WIDTH, lang::tr_or("menu.comic_fit_width", L"漫画 适宽"));
+    menuSet->AppendSeparator();
+    menuSet->Append(ID_RESET_ALL, lang::tr_or("menu.settings.reset_all", L"恢复默认"));
+
+    auto* menuView = new wxMenu();
+    menuView->Append(IDM_TOGGLE_TOC_WINDOW, lang::tr_or("menu.view.toc", L"目录栏"));
+    menuView->Append(IDM_TOGGLE_STATUS_WINDOW, lang::tr_or("menu.view.statusbar", L"状态栏"));
+    menuView->Append(IDM_TOGGLE_SCROLLBAR_WINDOW, lang::tr_or("menu.view.scrollbar", L"滚动条"));
+    menuView->Append(IDM_TOGGLE_MENUBAR_WINDOW, lang::tr_or("menu.view.menubar", L"菜单栏"));
+    menuView->Append(IDM_TOGGLE_FRAME_RATE, lang::tr_or("menu.view.frame_rate", L"显示 帧率"));
+    menuView->AppendSeparator();
+    menuView->Append(IDM_TOGGLE_NIGHT, lang::tr_or("menu.view.night_mode", L"夜间模式"));
+
+    auto* menuBar = new wxMenuBar();
+    menuBar->Append(menuFile, lang::tr_or("menu.file", L"&文件"));
+    menuBar->Append(menuSet, lang::tr_or("menu.settings", L"&设置"));
+    menuBar->Append(menuView, lang::tr_or("menu.view", L"&显示"));
+    SetMenuBar(menuBar);
+    m_hMenu = (void*)menuBar->GetHMenu();   // 语言重建后同步原生句柄
 }
 
 void MainFrame::OnClose(wxCloseEvent& e)
@@ -315,7 +342,12 @@ void MainFrame::OnClose(wxCloseEvent& e)
 // ---------- 菜单命令分派（与旧 MainWindow.cpp WM_COMMAND 同款） ----------
 void MainFrame::OnMenu(wxCommandEvent& e)
 {
-    HandleCommand(e.GetId());
+    // wx MSW 用有符号 16 位（WXWORD=short）传递菜单命令 ID：resource.h 里
+    // 40000+ 的资源 ID 会被符号扩展成负数（40048 -> -25488），导致 switch 全部落空。
+    // 这里统一还原成 0..65535 的无符号值。
+    int id = e.GetId();
+    if (id < 0) id = (int)(unsigned short)(id & 0xFFFF);
+    HandleCommand(id);
 }
 
 void MainFrame::OnContextMenu(wxContextMenuEvent&)
@@ -377,7 +409,14 @@ void MainFrame::HandleCommand(int id)
     case IDM_LANG_EN:
         g_cfg.ui_lang = (id == IDM_LANG_ZH) ? 1 : (id == IDM_LANG_EN ? 2 : 0);
         g_cfg.save_global();
-        wxMessageBox(lang::tr_or("msg.restart_required", L"语言设置已保存，重启程序后生效。"),
+        // 即时生效：重新解析语言包 + 重建菜单（无需重启）
+        if (g_cfg.ui_lang == 1) lang::set_preferred("zh-CN");
+        else if (g_cfg.ui_lang == 2) lang::set_preferred("en-US");
+        else lang::set_preferred("");
+        lang::reload();
+        RebuildMenus();
+        SyncMenuState();
+        wxMessageBox(lang::tr_or("msg.lang_switched", L"界面语言已切换。"),
             L"SimpleReader", wxOK | wxICON_INFORMATION);
         return;
 
@@ -586,6 +625,10 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
             return 0;
         }
         break;   // 真实尺寸变化交回 wx（会触发 wxEVT_SIZE → OnFrameSize）
+    case WM_KEYDOWN:
+        // 兜底：焦点在原生子窗口(ViewWindow)时，CHAR_HOOK 收不到 F1
+        if (wp == VK_F1) { show_about_dialog_wx(); return 0; }
+        break;
     case WM_EPUB_PARSED:            // 后台解析完成 → 渲染层装配
         on_book_parsed(wp);
         return 0;

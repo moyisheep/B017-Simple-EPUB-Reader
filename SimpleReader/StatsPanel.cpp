@@ -799,6 +799,7 @@ bool ensure_classes()
     WNDCLASSEXW cc = pc;                          // 图表子窗口
     cc.lpfnWndProc   = chart_proc;
     cc.hbrBackground = nullptr;                   // D2D 全幅绘制，无 GDI 背景
+    cc.lpszClassName = kChartClass;               // 必须独立类名（否则与面板类重名注册失败）
 
     const bool okP = RegisterClassExW(&pc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
     const bool okC = RegisterClassExW(&cc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;

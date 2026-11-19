@@ -42,6 +42,11 @@ std::mutex g_miss_mutex;   // 仅保护 g_miss
 
 std::once_flag g_init_once;   // 保证语言包只加载一次
 
+// reload() 保留区：旧表的字符串指针必须继续有效（tr/tr_or 返回裸指针），
+// 因此旧表整体移动到这里而不销毁。
+std::vector<std::unordered_map<std::string, std::wstring>> g_retired_tables;
+std::mutex g_reload_mutex;
+
 // 用户偏好语言（INI）：空 = 自动；"zh-CN"/"en-US" 强制
 static std::string g_pref_lang;
 } // namespace（匿名结束，以下为对外接口）
@@ -109,9 +114,10 @@ std::wstring pick_language()
     //   >= sizeof(env) 缓冲区不够（异常取值），放弃并回退到系统语言
     const DWORD n = GetEnvironmentVariableA("SIMPLEADER_LANG", env,
                                             static_cast<DWORD>(sizeof(env)));
+    // INI 偏好优先（不受是否设置环境变量影响）
+    if (g_pref_lang == "zh-CN") return std::wstring(L"zh-CN");
+    if (g_pref_lang == "en-US") return std::wstring(L"en-US");
     if (n > 0 && n < sizeof(env))
-    if (g_pref_lang == "zh-CN") return std::wstring(L"zh-CN");   // INI 强制中文
-    if (g_pref_lang == "en-US") return std::wstring(L"en-US");   // INI 强制英文
     {
         const bool zh = (n >= 2)
             && (env[0] == 'z' || env[0] == 'Z')
@@ -209,6 +215,17 @@ void do_init()
 void init()
 {
     std::call_once(g_init_once, do_init);
+}
+
+void reload()
+{
+    // 按当前 set_preferred() 重新解析语言包（切换语言即时生效）。
+    // 先 init 一次保证状态完整，再把旧表移入保留区（指针继续有效）后重载。
+    std::call_once(g_init_once, do_init);
+    std::lock_guard<std::mutex> lock(g_reload_mutex);
+    g_retired_tables.push_back(std::move(g_table));
+    g_table.clear();   // 移动后状态未指定，显式清空
+    do_init();
 }
 
 const wchar_t* tr_or(const char* key, const wchar_t* fallback)

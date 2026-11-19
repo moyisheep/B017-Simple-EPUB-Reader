@@ -22,11 +22,18 @@
 menu.file|&File
 menu.file.open|&Open...	Ctrl+O
 menu.file.exit|E&xit
+menu.file.about|&About SimpleReader
 menu.settings|&Settings
 menu.settings.epub_fonts|Load EPUB Embedded Fonts
 menu.settings.hover_preview|Enable Hover Preview
 menu.settings.click_preview|Enable Click Preview
 menu.settings.scroll_animation|Enable Scroll Animation
+menu.settings.language|&Language
+menu.settings.lang_auto|Automatic (System)
+menu.settings.lang_zh|简体中文
+menu.settings.lang_en|English
+menu.settings.stats|Reading Stats
+menu.settings.shot|Save Current Screen
 menu.settings.paged_mode|Paged Mode (A4 Layout)
 menu.settings.global_css|Load Global CSS
 menu.settings.epub_css|Load EPUB CSS
@@ -94,6 +101,7 @@ msg.loadmenu_failed|LoadMenu failed
 msg.file_not_found|File not found
 msg.open_failed|Failed to open the file, or the format is not supported
 msg.unknown_error|Unknown error
+msg.lang_switched|Interface language switched.
 
 # ---------- Status bar (prefix style: the call site appends numbers/text after tr(...)) ----------
 status.ready|Ready

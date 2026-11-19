@@ -20,11 +20,18 @@
 menu.file|文件
 menu.file.open|打开(&O)...	Ctrl+O
 menu.file.exit|退出(&X)
+menu.file.about|关于 SimpleReader(&A)
 menu.settings|设置
 menu.settings.epub_fonts|加载 EPUB 自带字体
 menu.settings.hover_preview|启用 悬停预览
 menu.settings.click_preview|启用 点击预览
 menu.settings.scroll_animation|启用 滚动动画
+menu.settings.language|语言(&L)
+menu.settings.lang_auto|自动（跟随系统）
+menu.settings.lang_zh|简体中文
+menu.settings.lang_en|English
+menu.settings.stats|阅读统计
+menu.settings.shot|保存当前画面（截图）
 menu.settings.paged_mode|分页模式（A4 版式）
 menu.settings.global_css|加载 全局 CSS
 menu.settings.epub_css|加载 EPUB CSS
@@ -92,6 +99,7 @@ msg.loadmenu_failed|LoadMenu 失败
 msg.file_not_found|文件不存在
 msg.open_failed|打开文件失败或文件格式不受支持
 msg.unknown_error|未知错误
+msg.lang_switched|界面语言已切换。
 
 # ---------- 状态栏（前缀式：调用点在 tr(...) 之后拼接数字/文字） ----------
 status.ready|就绪

@@ -30,8 +30,12 @@ namespace lang {
 // 加载语言包（进程内只加载一次，可重复调用；线程安全）。
 void init();
 
+// 按当前偏好（set_preferred）重新解析语言包，切换语言即时生效。
+// 旧表字符串指针仍长期有效；线程安全。
+void reload();
+
 // 用户偏好语言（INI）："" = 自动跟随系统；"zh-CN" / "en-US" 强制指定。
-// 必须在 init() 之前调用；init 只执行一次，切换语言后需重启进程生效。
+// 必须在 init() 之前调用；运行时切换语言请调用 reload()。
 void set_preferred(const char* code);
 
 // 取 key 对应的当前语言文案；未命中返回 key 本身（UTF-8 -> UTF-16 缓存）。

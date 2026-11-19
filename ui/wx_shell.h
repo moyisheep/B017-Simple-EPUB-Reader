@@ -31,6 +31,8 @@ private:
     void SyncMenuState();
     // 显示/隐藏菜单栏（IDM_TOGGLE_MENUBAR_WINDOW）
     void ShowMenuBar(bool show);
+    // 语言切换后重建菜单（走 lang::tr_or）
+    void RebuildMenus();
     // 面板尺寸重排渲染宿主（等价旧 PostMessage(g_hWnd, WM_SIZE, 0, 0)）
     void LayoutHost();
 
