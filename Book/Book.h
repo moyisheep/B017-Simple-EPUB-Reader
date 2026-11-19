@@ -19,6 +19,7 @@ struct OCFPackage {
     std::string rootfile;                // OPF 绝对路径
     std::string opf_dir;                 // 目录，带 '/'
     std::string version;
+    std::string progression;             // spine@page-progression-direction（"rtl"/"ltr"/""）
     std::vector<OCFItem>   manifest;
     std::vector<OCFRef>    spine;
     std::vector<OCFNavPoint> toc;
@@ -71,4 +72,7 @@ public:
 
     // 分页族格式（DjVu/CBZ/PDF…）：页面可作为独立单元翻页
     virtual bool is_paged() const { return false; }
+
+    // EPUB3 spine 声明为右开（page-progression-direction="rtl"）：翻页方向反转
+    virtual bool is_rtl_spine() const { return false; }
 };

@@ -81,6 +81,10 @@ public:
 
    // bool is_toc_item(int spine_id);
 
+    bool is_rtl_spine() const override
+    {
+        return m_ocf_pkg.progression == "rtl";
+    }
 
     void clear() override;
 

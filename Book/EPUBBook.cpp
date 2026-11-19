@@ -907,10 +907,13 @@ void EPUBBook::parse_opf() {
         m_ocf_pkg.manifest.emplace_back(std::move(item));
     }
 
-    // spine
+    // spine（F2：page-progression-direction；F4：linear="no" 不进阅读主链）
     auto* spine = doc.RootElement()
         ? doc.RootElement()->FirstChildElement("spine")
         : nullptr;
+    m_ocf_pkg.progression =
+        (spine && spine->Attribute("page-progression-direction"))
+            ? spine->Attribute("page-progression-direction") : "";
     // 先把 manifest 做成 id -> href 的映射
     std::unordered_map<std::string, std::string> id2href;
     for (const auto& m : m_ocf_pkg.manifest)
@@ -924,6 +927,7 @@ void EPUBBook::parse_opf() {
         ref.idref = it->Attribute("idref") ? it->Attribute("idref") : "";
         ref.href = id2href[ref.idref];   // 直接填进去
         ref.linear = it->Attribute("linear") ? it->Attribute("linear") : "yes";
+        if (ref.linear == "no") continue;   // 辅助内容（脚注池等）不进阅读顺序
         m_ocf_pkg.spine.emplace_back(std::move(ref));
     }
     // meta

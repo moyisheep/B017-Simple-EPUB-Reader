@@ -665,10 +665,10 @@ void MainFrame::OnCharHook(wxKeyEvent& e)
 
     if (code == WXK_F1) { show_about_dialog_wx(); return; }
 
-    // 页面族（DjVu/CBZ）：整页翻页（漫画右开方向可反转）
+    // 页面族（DjVu/CBZ）：整页翻页（漫画右开或 EPUB spine rtl 时方向反转）
     if (g_book && g_book->is_paged() && g_vd)
     {
-        const bool rtl = g_cfg.comic_rtl;
+        const bool rtl = g_cfg.comic_rtl || g_book->is_rtl_spine();
         const int cur = g_vd->current_page();
         int target = -1;
         if (code == WXK_PAGEDOWN)  target = rtl ? cur - 1 : cur + 1;
