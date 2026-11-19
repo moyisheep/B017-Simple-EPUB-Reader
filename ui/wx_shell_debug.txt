@@ -1,0 +1,2 @@
+// wx_shell.cpp content with debug
+// This is a test write to see if I can write the file

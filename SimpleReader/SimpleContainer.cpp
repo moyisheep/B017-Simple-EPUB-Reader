@@ -4,6 +4,8 @@
 #include <d3d11.h>
 #include <gdiplus.h>
 #include <fstream>
+#include <cstdio>
+#include <share.h>
 #pragma comment(lib, "gdiplus.lib")
 #include <algorithm>
 
@@ -296,8 +298,42 @@ std::wstring SimpleContainer::get_selection_text() const
 // 截图诊断（实现见 save_screenshot 附近）
 static void shot_diag(const char* step, HRESULT hr);
 
+static void log_to_file(const char* msg) {
+    FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+    if (f) {
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        fprintf(f, "[%02d:%02d:%02d.%03d] %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, msg);
+        fclose(f);
+    }
+}
+
 void SimpleContainer::present(float x, float y, litehtml::position* clip)
 {
+    {
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            if (clip) {
+                // Use member variables directly to avoid potential macro conflicts with left/right
+                double cl = static_cast<double>(clip->x);
+                double ct = static_cast<double>(clip->y);
+                double cw = static_cast<double>(clip->width);
+                double ch = static_cast<double>(clip->height);
+                double cr = cl + cw;
+                double cb = ct + ch;
+                fprintf(f, "[%02d:%02d:%02d.%03d] [SimpleContainer::present] x=%.1f y=%.1f clip: l=%.1f t=%.1f r=%.1f b=%.1f w=%.1f h=%.1f zoom=%.3f\n",
+                    st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                    x, y,
+                    cl, ct, cr, cb, cw, ch, m_zoom_factor);
+            } else {
+                fprintf(f, "[%02d:%02d:%02d.%03d] [SimpleContainer::present] x=%.1f y=%.1f clip=NULL zoom=%.3f\n",
+                    st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, x, y, m_zoom_factor);
+            }
+            fclose(f);
+        }
+    }
+    log_to_file("[SimpleContainer::present] called");
     std::unique_ptr<Timer> timer = std::make_unique<Timer>("【绘制耗时】");
 
 
@@ -2912,6 +2948,14 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
         OutputDebugStringA("D2D1CreateFactory failed\n");
         return;
     }
+    {
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            fprintf(f, "[%02d:%02d:%02d.%03d] [SimpleContainer] D2D factory created\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+            fclose(f);
+        }
+    }
 
     /* 2) 计算窗口 DPI 缩放 */
     init_dpi();
@@ -2972,6 +3016,14 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     m_dc->SetTarget(m_targetBmp.Get());
 
     m_dc->SetDpi(m_dpi_x, m_dpi_y);
+    {
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            fprintf(f, "[%02d:%02d:%02d.%03d] [SimpleContainer] D2D device context and swap chain ready\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+            fclose(f);
+        }
+    }
 
 
     /* 4) DirectWrite 工厂 */

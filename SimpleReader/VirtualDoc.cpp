@@ -3,6 +3,8 @@
 
 #include <string>
 #include <chrono>
+#include <cstdio>
+#include <share.h>
 
 #include "SimpleContainer.h"
 #include "TocPanel.h"
@@ -923,6 +925,17 @@ void VirtualDoc::workerLoop()
         std::string css = g_globalCSS;
         css += ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" + std::to_string(g_cfg.line_height) + ";}\n";
 
+        {
+            FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+            if (f) {
+                SYSTEMTIME st; GetLocalTime(&st);
+                fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] HTML length=%zu, doc_width=%d, page_mode=%d\n", 
+                    st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, 
+                    html.size(), g_cfg.document_width, g_cfg.page_mode ? 1 : 0);
+                fclose(f);
+            }
+        }
+
         timer.reset();
         TimerOutput::Instance().print();
         timer = std::make_unique<Timer>("【创建耗时】");
@@ -930,11 +943,56 @@ void VirtualDoc::workerLoop()
         auto doc = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 }, m_container.get(), litehtml::master_css, css);
 
+        {
+            FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+            if (f) {
+                SYSTEMTIME st; GetLocalTime(&st);
+                if (doc) {
+                    fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] doc created, height=%.1f, root=%p\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, static_cast<float>(doc->height()), doc->root().get());
+                    if (doc->root()) {
+                        fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] root element count=%zu\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, doc->root()->children().size());
+                    }
+                } else {
+                    fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] doc created FAILED (nullptr)\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+                }
+                fclose(f);
+            }
+        }
+
         timer.reset();
         TimerOutput::Instance().print();
         timer = std::make_unique<Timer>("【渲染耗时】");
 
         doc->render(g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width);
+
+        {
+            FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+            if (f) {
+                SYSTEMTIME st; GetLocalTime(&st);
+                if (doc->root()) {
+                    auto root = doc->root();
+                    fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] doc rendered, height=%.1f, root placement: x=%.1f y=%.1f w=%.1f h=%.1f\n", 
+                        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, 
+                        static_cast<float>(doc->height()),
+                        static_cast<float>(root->get_placement().x),
+                        static_cast<float>(root->get_placement().y),
+                        static_cast<float>(root->get_placement().width),
+                        static_cast<float>(root->get_placement().height));
+                    for (const auto& c : root->children()) {
+                        if (c) {
+                            auto plc = c->get_placement();
+                            const char* tag = c->get_tagName();
+                            fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop]   child tag=%s placement: x=%.1f y=%.1f w=%.1f h=%.1f\n",
+                                st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                                tag ? tag : "null",
+                                static_cast<float>(plc.x), static_cast<float>(plc.y),
+                                static_cast<float>(plc.width), static_cast<float>(plc.height));
+                        }
+                    }
+                }
+                fclose(f);
+            }
+        }
 
         /* ---------- 5. 高度记账 ---------- */
 

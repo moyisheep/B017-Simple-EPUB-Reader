@@ -243,7 +243,9 @@ void LogToFile(const std::string& message)
 }
 
 // 工具：把路径拷到堆，返回指针
-inline wchar_t* DupPath(const wchar_t* src)
+// 与 Tools.h 的非 inline 声明保持一致：去掉 inline 限定，否则仅本 TU 内可见，
+// 跨 TU（RenderHost / 壳层）引用会链接失败。
+wchar_t* DupPath(const wchar_t* src)
 {
     size_t len = wcslen(src) + 1;
     wchar_t* buf = (wchar_t*)CoTaskMemAlloc(len * sizeof(wchar_t));

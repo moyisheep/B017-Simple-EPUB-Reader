@@ -66,6 +66,7 @@ set(CORE_BOOK_SOURCES
     Book/MarkdownBook.cpp
     Book/MOBIBook.cpp
     Book/TXTBook.cpp
+    Book/stb_image_impl.cpp
 )
 
 set(CORE_LITEHTML_SOURCES
@@ -228,6 +229,7 @@ set(APP_WIN_SOURCES
     SimpleReader/main.cpp
     SimpleReader/MainWindow.cpp
     SimpleReader/MemoryFontLoader.cpp
+    SimpleReader/RenderHost.cpp
     SimpleReader/ScrollBar.cpp
     SimpleReader/SimpleContainer.cpp
     SimpleReader/Timer.cpp
@@ -284,3 +286,91 @@ add_custom_command(TARGET app_win POST_BUILD
             $<TARGET_FILE_DIR:app_win>
     COMMENT "Deploy lang packs and pdfium.dll"
 )
+
+# ---------------------------------------------------------------------------
+# app_wx 可执行程序（M3）：wxWidgets UI 壳（第二可执行入口，不替代 app_win）。
+# 源码 = ui/* 壳层 + 渲染管线/支撑模块；不含旧入口 main.cpp / MainWindow.cpp。
+# SIMPLEADER_BUILD_WX 默认 ON；vcpkg 未装 wxwidgets 时降级为警告，不影响 app_win。
+# ---------------------------------------------------------------------------
+option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx" ON)
+
+if(SIMPLEADER_BUILD_WX)
+    find_package(wxWidgets CONFIG QUIET COMPONENTS core base)
+    if(wxWidgets_FOUND)
+        set(APP_WX_SOURCES
+            ui/wx_main.cpp
+            ui/wx_shell.cpp
+            SimpleReader/RenderHost.cpp
+            SimpleReader/ViewWindow.cpp
+            SimpleReader/SimpleContainer.cpp
+            SimpleReader/VirtualDoc.cpp
+            SimpleReader/TocPanel.cpp
+            SimpleReader/ScrollBar.cpp
+            SimpleReader/Tooltip.cpp
+            SimpleReader/ImageView.cpp
+            SimpleReader/FontPanel.cpp
+            SimpleReader/FontDialog.cpp
+            SimpleReader/StatsPanel.cpp
+            SimpleReader/HomePage.cpp
+            SimpleReader/AppBootstrap.cpp
+            SimpleReader/AppSettings.cpp
+            SimpleReader/AppStates.cpp
+            SimpleReader/Tools.cpp
+            SimpleReader/Timer.cpp
+            SimpleReader/MemoryFontLoader.cpp
+            SimpleReader/Lang.cpp
+        )
+
+        add_executable(app_wx WIN32
+            ${APP_WX_SOURCES}
+            SimpleReader/resource.rc
+        )
+
+        source_group("ui" FILES ui/wx_main.cpp ui/wx_shell.cpp)
+        source_group("SimpleReader" FILES ${APP_WX_SOURCES})
+
+        target_include_directories(app_wx
+            PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/ui
+                ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
+                ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader/res
+                ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
+                ${STB_INCLUDE_DIR}
+        )
+        target_compile_features(app_wx PRIVATE cxx_std_20)
+
+        target_link_libraries(app_wx
+            PRIVATE
+                core
+                recorder
+                wx::core
+                wx::base
+                d2d1
+                dwrite
+                d3d11
+                dxgi
+                gdiplus
+                winmm
+                windowscodecs
+                shlwapi
+        )
+
+        # 与 app_win 相同的运行时部署（lang 语言包 + pdfium.dll）
+        add_custom_command(TARGET app_wx POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/lang
+                    $<TARGET_FILE_DIR:app_wx>/lang
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
+                    $<TARGET_FILE_DIR:app_wx>
+            COMMENT "Deploy lang packs and pdfium.dll (app_wx)"
+        )
+    else()
+        message(WARNING
+            "SIMPLEADER_BUILD_WX=ON 但未找到 wxWidgets（vcpkg 依赖可能未安装完成），"
+            "已跳过 app_wx 目标；app_win 不受影响。")
+    endif()
+endif()

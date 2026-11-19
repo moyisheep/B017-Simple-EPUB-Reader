@@ -22,6 +22,8 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+#include <cstdio>
+#include <share.h>
 
 // 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
 extern std::mutex g_vdStateMtx;
@@ -247,6 +249,10 @@ void destroy_render_host()
 
 bool open_book_path(const std::wstring& path)
 {
+    OutputDebugStringW(L"[open_book_path] called: ");
+    OutputDebugStringW(path.c_str());
+    OutputDebugStringW(L"\n");
+
     // Do not replace the current book while a previous parser still owns it.
     if (g_parse_task.valid() &&
         g_parse_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -359,6 +365,14 @@ void on_book_parsed(ULONG_PTR generation)
     g_cfg.font_size = record.fontSize > 0 ? record.fontSize : g_cfg.default_font_size;
     g_cfg.line_height = record.lineHeightMul > 0 ? record.lineHeightMul : g_cfg.default_line_height;
     g_cfg.document_width = record.docWidth > 0 ? record.docWidth : g_cfg.default_document_width;
+    {
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            fprintf(f, "[%02d:%02d:%02d.%03d] [on_book_parsed] g_cfg.document_width=%d, default=%d\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, g_cfg.document_width, g_cfg.default_document_width);
+            fclose(f);
+        }
+    }
 
 
     int spine_size = g_book->get_spine().size();
@@ -379,6 +393,15 @@ void on_book_parsed(ULONG_PTR generation)
     g_cfg.font_name = record.fontName;
     g_vd->load_book();
     g_vd->load_html(g_book->get_spine()[spine_id].href);
+
+    {
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            fprintf(f, "[%02d:%02d:%02d.%03d] [on_book_parsed] first chapter queued\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+            fclose(f);
+        }
+    }
 
     UpdateCache();          // 复用前面给出的 UpdateCache()
 
@@ -452,6 +475,14 @@ void on_book_load_error(WPARAM wp, LPARAM lp)
 
 void on_cache_updated(LPARAM lp)
 {
+    {
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            fprintf(f, "[%02d:%02d:%02d.%03d] [on_cache_updated] called\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+            fclose(f);
+        }
+    }
     if (!g_vd || !g_cMain) return;   // 宿主已销毁时的收尾竞态防护
 
     if (g_vd->m_isReloading.exchange(false)) {

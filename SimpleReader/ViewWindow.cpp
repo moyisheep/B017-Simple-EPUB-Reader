@@ -1,6 +1,8 @@
 #include "ViewWindow.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <share.h>
 
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
@@ -398,21 +400,29 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
 
+        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        if (f) {
+            SYSTEMTIME st; GetLocalTime(&st);
+            fprintf(f, "[%02d:%02d:%02d.%03d] [View] WM_PAINT called\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+            fclose(f);
+        }
 
         if (g_cMain && g_cMain->has_doc())
         {
             g_frame_count += 1;
-            //OutputDebugStringA("[View] WM_PAINT\n");
-            //RECT rc;
-            //GetClientRect(g_hView, &rc);
             int x = g_center_offset;
             int y = -g_offsetY.load(std::memory_order_relaxed);
-            //float w = g_cfg.document_width;
-            //float h = rc.bottom - rc.top;
-            //litehtml::position clip(x, 0, w, h / g_cMain->m_zoom_factor);
+            float zoom = g_cMain->m_zoom_factor;
 
             RECT r = ps.rcPaint;
-            litehtml::position clip{ (float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top) };
+            // Convert device pixel clip rect to document coordinates (pre-zoom)
+            // The render target has Scale(zoom_factor) transform, so 1 doc unit = zoom device pixels
+            litehtml::position clip{ 
+                (float)r.left / zoom, 
+                (float)r.top / zoom, 
+                (float)(r.right - r.left) / zoom, 
+                (float)(r.bottom - r.top) / zoom 
+            };
             g_cMain->present(x, y, &clip);
 
 
