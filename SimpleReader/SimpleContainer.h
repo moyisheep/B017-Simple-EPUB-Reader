@@ -212,6 +212,11 @@ public:
 
     LPCWSTR m_currentCursor = IDC_IBEAM;
     std::unordered_map<std::string, ImageFrame> m_img_cache;
+    // B5：图片缓存字节上限与插入序淘汰（raw + rgba 都计费；单图超限不入缓存）
+    std::list<std::string> m_imgOrder;
+    size_t m_imgCacheBytes = 0;
+    static constexpr size_t IMG_CACHE_MAX_BYTES = 192ull * 1024 * 1024;
+    void img_cache_store(const std::string& key, ImageFrame&& f);
     std::unordered_map<std::string, std::string> m_css_cache;
     std::unordered_map<std::string, litehtml::element::ptr> m_anchor_map;
     litehtml::document::ptr m_doc;

@@ -671,7 +671,7 @@ void SimpleContainer::addImageCache(std::string hash, std::string svg)
         reinterpret_cast<const uint8_t*>(svgBmp.data()),
         reinterpret_cast<const uint8_t*>(svgBmp.data()) + frame.stride * frame.height);
 
-    m_img_cache.emplace(hash, std::move(frame));
+    img_cache_store(hash, std::move(frame));   // B5：统一记账入口
 }
 
 
@@ -823,16 +823,46 @@ std::vector<std::string> SimpleContainer::get_font_path()
 
 // SimpleContainer.cpp
 
+// B5：图片缓存统一入口——字节记账 + 超限按插入序淘汰（raw + rgba 都计费）
+void SimpleContainer::img_cache_store(const std::string& key, ImageFrame&& f)
+{
+    const size_t bytes = f.rgba.size() + f.raw_data.size();
+    if (bytes > IMG_CACHE_MAX_BYTES) return;   // 单图超上限：不入缓存（现取现用方不依赖缓存）
+
+    // 同 key 重复插入：先扣旧值
+    auto old = m_img_cache.find(key);
+    if (old != m_img_cache.end()) {
+        m_imgCacheBytes -= old->second.rgba.size() + old->second.raw_data.size();
+        m_img_cache.erase(old);
+    }
+    m_img_cache.emplace(key, std::move(f));
+    m_imgOrder.push_back(key);
+    m_imgCacheBytes += bytes;
+
+    while (m_imgCacheBytes > IMG_CACHE_MAX_BYTES && !m_imgOrder.empty()) {
+        const std::string victim = m_imgOrder.front();
+        m_imgOrder.pop_front();
+        auto it = m_img_cache.find(victim);
+        if (it != m_img_cache.end()) {
+            m_imgCacheBytes -= it->second.rgba.size() + it->second.raw_data.size();
+            m_img_cache.erase(it);
+        }
+    }
+}
+
 void SimpleContainer::load_image(const char* src, const char* baseurl, bool redraw_on_ready)
 {
-    Timer t("  load_image");
     if (!src) { return; }
-    std::lock_guard<std::mutex> lock(m_imgCacheMutex);
-    if (m_img_cache.contains(src)) return;
+    {
+        std::lock_guard<std::mutex> lock(m_imgCacheMutex);
+        if (m_img_cache.contains(src)) return;
+    }
 
     if (g_book)
     {
         std::string path{ src };
+        // B5：zip 解压与图片解码移出 m_imgCacheMutex——该锁同时被 UI 线程
+        // getBitmap 竞争，锁内做 IO/解码会阻塞绘制
         auto mf = g_book->get_binary(g_book->get_current_dir(), path);
         if (mf.empty())
         {
@@ -847,7 +877,8 @@ void SimpleContainer::load_image(const char* src, const char* baseurl, bool redr
             if (!frame.rgba.empty())
             {
                 frame.raw_data = std::move(mf);
-                m_img_cache.emplace(src, std::move(frame));
+                std::lock_guard<std::mutex> lock(m_imgCacheMutex);
+                img_cache_store(src, std::move(frame));
             }
             return;
         }
@@ -862,7 +893,8 @@ void SimpleContainer::load_image(const char* src, const char* baseurl, bool redr
         }
         if (!frame.raw_data.empty())
         {
-            m_img_cache.emplace(src, std::move(frame));
+            std::lock_guard<std::mutex> lock(m_imgCacheMutex);
+            img_cache_store(src, std::move(frame));
         }
         else
         {
@@ -1584,10 +1616,14 @@ ComPtr<ID2D1Bitmap> SimpleContainer::getBitmap(litehtml::uint_ptr hdc, std::stri
             std::string ext = fs::path(url).extension().generic_string();
 
 
+            const size_t rawBytes = frame.raw_data.size();
             frame = decode_img(frame.raw_data, ext.empty() ? nullptr : ext.c_str());
             if (!frame.rgba.empty())
             {
-                m_img_cache.emplace(url, frame);
+                // B5：解码完成后压缩字节不再需要（raw+rgba 双份占内存），释放并扣账
+                frame.raw_data.clear();
+                frame.raw_data.shrink_to_fit();
+                m_imgCacheBytes -= rawBytes;
             }
             else
             {
@@ -3197,6 +3233,8 @@ void SimpleContainer::clear()
     std::lock_guard<std::mutex> lock(m_imgCacheMutex);
     clear_selection();
     m_img_cache.clear();
+    m_imgOrder.clear();
+    m_imgCacheBytes = 0;   // B5：字节记账随缓存清零
     m_d2dBmpCache.clear();
     s_conicBmpCache.clear();   // P2-4：换书清空 conic 渐变位图缓存
     m_anchor_map.clear();
