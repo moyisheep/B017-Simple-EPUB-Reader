@@ -37,6 +37,9 @@ public:
     // 实现内部仍以 UTF-8 窄串保存（与 zip 内部名/OCF/SQLite 同域），
     // 仅在 OS 文件 API 边界用 CP_UTF8 显式互转（见 TextUtil.h）。
     virtual bool load(const std::wstring& epub_path) = 0;
+
+    // 最近一次 load() 失败的细粒度原因（UTF-8；空串 = 无细节，壳层回退通用文案）。
+    virtual std::string get_error() { return ""; }
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) = 0;
 
 

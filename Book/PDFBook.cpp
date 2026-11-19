@@ -975,6 +975,8 @@ bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
 const std::vector<PdfTocItem>& PDFBook::get_toc() const { return impl->toc; }
 const std::string& PDFBook::last_error() const { return impl->last_error; }
 
+std::string PDFBook::get_error() { return impl->last_error; }
+
 // ==================== 释放 ====================
 
 void PDFBook::clear() {

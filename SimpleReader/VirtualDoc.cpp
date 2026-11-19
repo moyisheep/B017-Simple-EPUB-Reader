@@ -496,7 +496,24 @@ bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
         std::string html = m_book->get_string(href);
         //std::cout << html << std::endl;
 
-        if (html.empty()) { if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html EMPTY\n", spine_id, href.c_str()); return false; }
+        if (html.empty()) {
+            if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html EMPTY\n", spine_id, href.c_str());
+            // 占位页：章节加载失败可见化，而非静默空白
+            HtmlBlock block;
+            block.spine_id = spine_id;
+            BodyBlock bi;
+            bi.spine_id = spine_id;
+            bi.block_id = 0;
+            bi.height = 0;
+            bi.html = "<h2>本章内容加载失败</h2><p>文件损坏、内容缺失或格式不受支持。</p>";
+            block.body_blocks.push_back(std::move(bi));
+            {
+                std::lock_guard<std::mutex> lk(g_vdStateMtx);
+                if (isPushBack) m_blocks.push_back(std::move(block));
+                else m_blocks.emplace(m_blocks.begin(), std::move(block));
+            }
+            return true;
+        }
         if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html=%zu\n", spine_id, href.c_str(), html.size());
 
 

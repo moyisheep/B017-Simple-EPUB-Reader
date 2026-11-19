@@ -310,8 +310,12 @@ bool open_book_path(const std::wstring& path)
             {
                 std::string txt = "[Book] 打开失败: " + w2a(path) + "\n";
                 OutputDebugStringA(txt.c_str());
+                // 细粒度错误（如 pdfium 的 last_error）优先透传到错误页
+                std::string detail = loadingBook ? loadingBook->get_error() : std::string();
                 PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                    (LPARAM)DupPath(L"打开文件失败或文件格式不受支持"));
+                    (LPARAM)DupPath(detail.empty()
+                        ? L"打开文件失败或文件格式不受支持"
+                        : a2w(detail).c_str()));
                 return;
             }
             PostMessage(g_hWnd, WM_EPUB_PARSED, loadGeneration, 0);
