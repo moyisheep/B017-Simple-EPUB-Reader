@@ -318,19 +318,42 @@ VirtualDoc::get_body_blocks(const std::string& html,
     // 1. 用 string_view 避免拷贝
     std::string_view sv(html);
 
-    // 2. 找到 <body ...> 和 </body>
-    static const std::string_view body_tag = "<body";
-    static const std::string_view body_end = "</body>";
+    // 2. 找到 <body ...> 和 </body>（大小写无关；无 <body 的片段回退整段内容，
+    //    修复 testdata/test.html 这类无 body 片段全白的缺陷）
+    auto findIcaseSv = [](std::string_view hay, size_t from, std::string_view needle) -> size_t {
+        if (needle.empty() || hay.size() < needle.size()) return std::string_view::npos;
+        for (size_t i = from; i + needle.size() <= hay.size(); ++i) {
+            size_t j = 0;
+            while (j < needle.size() &&
+                std::tolower(static_cast<unsigned char>(hay[i + j])) ==
+                std::tolower(static_cast<unsigned char>(needle[j]))) {
+                ++j;
+            }
+            if (j == needle.size()) return i;
+        }
+        return std::string_view::npos;
+    };
 
-    size_t body_open = sv.find(body_tag);
-    if (body_open == std::string_view::npos) return {};
+    const std::string_view body_tag = "<body";
+    const std::string_view body_end = "</body>";
+
+    size_t body_open = findIcaseSv(sv, 0, body_tag);
+    if (body_open == std::string_view::npos) {
+        // 无 <body>：把整段内容当作正文块（片段 HTML 直接可渲染）
+        if (sv.empty()) return {};
+        return { BodyBlock{0, 0, std::string(sv)} };
+    }
 
     body_open = sv.find('>', body_open);          // 跳过属性
     if (body_open == std::string_view::npos) return {};
     ++body_open;                                  // 指向 '>' 之后
 
-    size_t body_close = sv.find(body_end, body_open);
-    if (body_close == std::string_view::npos) return {};
+    size_t body_close = findIcaseSv(sv, body_open, body_end);
+    if (body_close == std::string_view::npos) {
+        // 有 <body 无 </body>：取 <body> 之后全部
+        if (body_open >= sv.size()) return {};
+        return { BodyBlock{0, 0, std::string(sv.substr(body_open))} };
+    }
 
     // 3. 直接取子串（零拷贝）
     std::string_view body_content = sv.substr(body_open, body_close - body_open);

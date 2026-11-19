@@ -1,8 +1,9 @@
 #include "HtmlBook.h"
 #include "TextUtil.h"
 #include <windows.h>
-#include <fstream>
 #include <algorithm>
+#include <cctype>
+#include <fstream>
 
 // ==================== 内部实现 ====================
 
@@ -137,6 +138,17 @@ void HtmlBook::set_paths(const std::string& path) {
 bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_name) {
     impl->html = std::move(html_utf8);
     if (impl->html.empty()) return false;
+
+    // 无 <body 的片段（如以 <span>/<h1> 开头的 HTML 片段文件）包一层完整文档壳，
+    // 使下游 body 提取与大文档分块路径统一可用（否则整册渲染为空白）
+    {
+        std::string low = impl->html;
+        for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.find("<body") == std::string::npos) {
+            impl->html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>"
+                       + impl->html + "</body></html>";
+        }
+    }
 
     // 标题：<title> 回退 display_name（去扩展名）
     impl->title = extract_title(impl->html);
