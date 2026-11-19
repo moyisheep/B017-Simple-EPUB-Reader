@@ -101,6 +101,16 @@ struct AppSettings {
     // 显示主题：0 白天 / 1 夜间
     int night_mode = 0;
 
+    // C1：窗口位置记忆（-1 = 未记录；壳层退出前经 save_window_rect 写入）
+    int win_x = -1;
+    int win_y = -1;
+    int win_w = -1;
+    int win_h = -1;
+    bool win_maximized = false;
+    void save_window_rect(int x, int y, int w, int h, bool maximized) {
+        win_x = x; win_y = y; win_w = w; win_h = h; win_maximized = maximized;
+    }
+
     // 漫画阅读（页面族：DjVu/CBZ）
     bool comic_rtl = false;        // 右开（日漫方向）：翻页顺序反转
     bool comic_fit_width = true;   // 适宽（页面显示用）

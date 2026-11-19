@@ -94,6 +94,14 @@ MainFrame::MainFrame()
     // 主框架即旧 g_hWnd：标题沿用 g_cfg.appName（现有 SetWindowTextW(g_hWnd) 自动生效）
     g_hWnd = GetHWND();  // 窗口创建即拿到 HWND
 
+    // C1：恢复上次窗口位置/尺寸（无记录或越界时保持默认）
+    {
+        if (g_cfg.win_w > 100 && g_cfg.win_h > 100) {
+            SetSize(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h);
+        }
+        if (g_cfg.win_maximized) Maximize(true);
+    }
+
     // ---------- 菜单栏：从 lang::tr_or 走多语言（需在语言切换后可重建） ----------
     RebuildMenus();
     m_hMenu = (void*)::GetMenu(g_hWnd);   // 保存原生菜单句柄，供隐藏/恢复用
@@ -331,6 +339,16 @@ void MainFrame::RebuildMenus()
 
 void MainFrame::OnClose(wxCloseEvent& e)
 {
+    // C1：窗口位置/尺寸记忆（销毁宿主前抓取）
+    {
+        RECT rc{};
+        if (GetWindowRect(GetHWND(), &rc)) {
+            g_cfg.save_window_rect(rc.left, rc.top,
+                rc.right - rc.left, rc.bottom - rc.top,
+                IsZoomed(GetHWND()) != FALSE);
+        }
+        g_cfg.save_global();
+    }
     // 退出：停渲染定时器 + flush 阅读记录 + 销毁渲染子窗口/对象（对齐旧 WM_DESTROY）
     if (m_hostReady) {
         destroy_render_host();
