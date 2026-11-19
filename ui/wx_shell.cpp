@@ -205,6 +205,10 @@ void MainFrame::InitializeHost()
     HWND hPanel = m_panel->GetHWND();
     if (!hPanel) return;
 
+    // wxPanel 默认带 WS_EX_COMPOSITED，会阻断子窗口 DXGI flip 交换链上屏（黑屏），移除
+    SetWindowLongPtrW(hPanel, GWL_EXSTYLE,
+        GetWindowLongPtrW(hPanel, GWL_EXSTYLE) & ~WS_EX_COMPOSITED);
+
     // 状态栏：旧 MainWindow 建在主窗口客户区底部；此处建在宿主面板内，
     // resize_render_host 的显隐/占位逻辑与 Tools.cpp SetStatus 零改动。
     g_hStatus = CreateWindowExW(0, STATUSCLASSNAMEW, L"就绪",
@@ -573,6 +577,15 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
     
     switch (msg)
     {
+    case WM_SIZE:
+        // 旧壳用 PostMessage(WM_SIZE, 0, 0) 作为“重排信号”，不携带尺寸；
+        // 若交给 wx 会被解释成客户区 0×0（布局塌陷）。这里按真实面板客户区重排。
+        if (wp == SIZE_RESTORED && lp == 0)
+        {
+            if (m_hostReady) LayoutHost();
+            return 0;
+        }
+        break;   // 真实尺寸变化交回 wx（会触发 wxEVT_SIZE → OnFrameSize）
     case WM_EPUB_PARSED:            // 后台解析完成 → 渲染层装配
         on_book_parsed(wp);
         return 0;
