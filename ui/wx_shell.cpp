@@ -18,6 +18,7 @@
 
 #include <wx/menu.h>
 #include <wx/filedlg.h>
+#include <wx/timer.h>
 #include <wx/settings.h>
 #include <wx/dialog.h>
 #include <wx/textctrl.h>
@@ -73,11 +74,10 @@ static void show_about_dialog_wx()
 }
 
 MainFrame::MainFrame()
+    : wxFrame(nullptr, wxID_ANY, a2w(g_cfg.appName), wxDefaultPosition, wxSize(800, 600))
 {
     // 主框架即旧 g_hWnd：标题沿用 g_cfg.appName（现有 SetWindowTextW(g_hWnd) 自动生效）
-    g_hWnd = GetHandle();
-    SetTitle(a2w(g_cfg.appName));
-    SetSize(wxSize(800, 600));
+    g_hWnd = GetHWND();  // 窗口创建即拿到 HWND
 
     // ---------- 菜单栏：wxMenu 重建 resource.rc 的 IDR_MENU_MAIN（同一套 IDM_* ID） ----------
     auto* menuFile = new wxMenu();
@@ -170,6 +170,10 @@ MainFrame::MainFrame()
     // ---------- 客户区：单个原生子面板 → 渲染宿主 ----------
     m_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
         wxWANTS_CHARS);
+    // 用 sizer 让面板铺满客户区（否则面板尺寸为 0,0，窗口显示空白）
+    wxBoxSizer* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(m_panel, 1, wxEXPAND);
+    SetSizer(sizer);
     // 注意：此处不再立即 create_render_host，需等窗口 Realize 后在 InitializeHost 中完成
 
     ::DragAcceptFiles(g_hWnd, TRUE);   // 对齐旧 WM_CREATE
@@ -190,7 +194,14 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnMenu, this);
     Bind(wxEVT_SIZE, &MainFrame::OnFrameSize, this);
     Bind(wxEVT_CLOSE_WINDOW, &MainFrame::OnClose, this);
+    Bind(wxEVT_CHAR_HOOK, &MainFrame::OnCharHook, this);
     m_panel->Bind(wxEVT_CONTEXT_MENU, &MainFrame::OnContextMenu, this);
+    // 面板原生窗口创建后初始化渲染宿主（此时 m_panel->GetHWND() 有效）
+    m_panel->Bind(wxEVT_CREATE, [this](wxWindowCreateEvent&) { InitializeHost(); });
+    // 兜底：事件循环跑起来后用 CallAfter 初始化
+    CallAfter([this]() {
+        if (!m_hostReady && m_panel->GetHWND()) InitializeHost();
+    });
 }
 
 void MainFrame::InitializeHost()
@@ -211,6 +222,14 @@ void MainFrame::InitializeHost()
     create_render_host(hPanel, rcClient);
     m_hostReady = (g_hView && IsWindow(g_hView));
 
+    // 命令行 argv[1] 打开文件
+    wxApp* app = wxTheApp;
+    if (app->argc > 1) {
+        const std::wstring firstFile = app->argv[1].ToStdWstring();
+        if (fs::exists(firstFile))
+            open_book_path(firstFile);
+    }
+
     // 夜间/漫画初始状态（兜底再刷一遍）
     apply_night_mode();
     CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_NIGHT,
@@ -225,9 +244,8 @@ void MainFrame::InitializeHost()
 // ---------- 布局 ----------
 void MainFrame::LayoutHost()
 {
-    if (!m_panel) return;
-    const wxRect rc = GetClientSize();
-    m_panel->SetSize(rc);
+    if (!m_panel || !m_panel->GetHWND()) return;
+    // 面板尺寸由 sizer 自动铺满客户区，这里不再 SetSize；只把面板客户区喂给渲染宿主
     RECT rcPanel;
     ::GetClientRect(m_panel->GetHWND(), &rcPanel);
     resize_render_host(rcPanel);
@@ -255,7 +273,7 @@ void MainFrame::OnMenu(wxCommandEvent& e)
     HandleCommand(e.GetId());
 }
 
-void MainFrame::OnContextMenu(wxContextMenuEvent& e)
+void MainFrame::OnContextMenu(wxContextMenuEvent&)
 {
     // 旧 WM_CONTEXTMENU（IDR_POPUP）wx 复刻：复制/目录栏/刷新/选择字体/背景色
     wxMenu popup;
@@ -519,6 +537,7 @@ void MainFrame::HandleCommand(int id)
 // ---------- 自定义消息拦截：解析线程 → g_hWnd（本框架 HWND） ----------
 WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
 {
+    
     switch (msg)
     {
     case WM_EPUB_PARSED:            // 后台解析完成 → 渲染层装配
@@ -545,66 +564,64 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
         PostMessage(g_hWnd, WM_EPUB_OPEN, 0, (LPARAM)DupPath(file));
         return 0;
     }
-    case WM_KEYDOWN:
-    {
-        if (wp == VK_F1) { show_about_dialog_wx(); return 0; }
-
-        // 页面族（DjVu/CBZ）：整页翻页（漫画右开方向可反转）
-        if (g_book && g_book->is_paged() && g_vd)
-        {
-            const bool rtl = g_cfg.comic_rtl;
-            const int cur = g_vd->current_page();
-            int target = -1;
-            if (wp == VK_NEXT)  target = rtl ? cur - 1 : cur + 1;
-            if (wp == VK_PRIOR) target = rtl ? cur + 1 : cur - 1;
-            if (wp == VK_LEFT)  target = rtl ? cur + 1 : cur - 1;
-            if (wp == VK_RIGHT) target = rtl ? cur - 1 : cur + 1;
-            if (target >= 0 && g_vd->jump_to_page(target))
-            {
-                UpdateCache();
-                InvalidateRect(g_hView, nullptr, FALSE);
-                return 0;
-            }
-        }
-
-        RECT rc; ::GetClientRect(g_hWnd, &rc);
-        float page = rc.bottom - rc.top;
-        float line = g_cMain->m_line_height;
-
-        float delta = 0.f;
-        switch (wp)
-        {
-        case VK_UP:     delta = -line;  break;
-        case VK_DOWN:   delta = line;   break;
-        case VK_PRIOR:  delta = -page;  break;
-        case VK_NEXT:   delta = page;   break;
-        default:        break;   // 其余键交回 wx/系统处理
-        }
-        if (delta == 0.f) break;
-
-        float vd_height;
-        {
-            std::lock_guard<std::mutex> lk(g_vdStateMtx);
-            vd_height = g_vd->m_height;
-        }
-        float old = g_offsetY.load(std::memory_order_relaxed);
-        float desired;
-        do {
-            desired = std::clamp(old + delta,
-                -1.0f,
-                std::max(0.0f, vd_height - page));
-        } while (!g_offsetY.compare_exchange_weak(old, desired,
-            std::memory_order_relaxed,
-            std::memory_order_relaxed));
-
-        UpdateCache();
-        // 壳层差异：旧入口对主窗口 ScrollWindowEx 位移背景，此处直接令阅读区重绘
-        // （渲染内容偏移由 g_offsetY 在绘制期决定，视觉结果一致）
-        InvalidateRect(g_hView, nullptr, FALSE);
-        return 0;
-    }
     default: break;
     }
     return wxFrame::MSWWindowProc(msg, wp, lp);
+}
+
+// ---------- 键盘（frame 级 CHAR_HOOK：F1 / 翻页 / 滚动） ----------
+void MainFrame::OnCharHook(wxKeyEvent& e)
+{
+    const int code = e.GetKeyCode();
+
+    if (code == WXK_F1) { show_about_dialog_wx(); return; }
+
+    // 页面族（DjVu/CBZ）：整页翻页（漫画右开方向可反转）
+    if (g_book && g_book->is_paged() && g_vd)
+    {
+        const bool rtl = g_cfg.comic_rtl;
+        const int cur = g_vd->current_page();
+        int target = -1;
+        if (code == WXK_PAGEDOWN)  target = rtl ? cur - 1 : cur + 1;
+        if (code == WXK_PAGEUP) target = rtl ? cur + 1 : cur - 1;
+        if (code == WXK_LEFT)  target = rtl ? cur + 1 : cur - 1;
+        if (code == WXK_RIGHT) target = rtl ? cur - 1 : cur + 1;
+        if (target >= 0 && g_vd->jump_to_page(target))
+        {
+            UpdateCache();
+            InvalidateRect(g_hView, nullptr, FALSE);
+            return;
+        }
+    }
+
+    RECT rc; ::GetClientRect(g_hWnd, &rc);
+    float page = (float)(rc.bottom - rc.top);
+    float line = g_cMain->m_line_height;
+
+    float delta = 0.f;
+    switch (code)
+    {
+    case WXK_UP:    delta = -line;  break;
+    case WXK_DOWN:  delta = line;   break;
+    case WXK_PAGEUP: delta = -page;  break;
+    case WXK_PAGEDOWN:  delta = page;   break;
+    default:        break;
+    }
+    if (delta == 0.f) { e.Skip(); return; }
+
+    float vd_height;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        vd_height = g_vd->m_height;
+    }
+    float old = g_offsetY.load(std::memory_order_relaxed);
+    float desired;
+    do {
+        desired = std::clamp(old + delta, -1.0f, std::max(0.0f, vd_height - page));
+    } while (!g_offsetY.compare_exchange_weak(old, desired,
+        std::memory_order_relaxed, std::memory_order_relaxed));
+
+    UpdateCache();
+    InvalidateRect(g_hView, nullptr, FALSE);
 }
 #endif

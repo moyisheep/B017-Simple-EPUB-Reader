@@ -58,18 +58,7 @@ bool SimpleReaderApp::OnInit()
 
     MainFrame* frame = new MainFrame();
     frame->Show(true);
-    SetForegroundWindow(g_hWnd);   // 等价旧 WM_CREATE 的抢焦点
-
-    // 窗口 Realize 后初始化渲染宿主（需 panel HWND 有效）
-    frame->InitializeHost();
-
-    // 命令行 argv[1]：与 ID_FILE_OPEN / 拖放同一路径（open_book_path 宽路径直传）
-    if (this->argc > 1) {
-        const std::wstring firstFile = this->argv[1].ToStdWstring();
-        if (fs::exists(firstFile))
-            open_book_path(firstFile);
-    }
-
+    // 原生窗口创建后的初始化由 MainFrame::OnCreate (wxEVT_CREATE) 处理
     return true;
 }
 

@@ -400,7 +400,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
 
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             fprintf(f, "[%02d:%02d:%02d.%03d] [View] WM_PAINT called\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);

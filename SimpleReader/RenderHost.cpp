@@ -366,7 +366,7 @@ void on_book_parsed(ULONG_PTR generation)
     g_cfg.line_height = record.lineHeightMul > 0 ? record.lineHeightMul : g_cfg.default_line_height;
     g_cfg.document_width = record.docWidth > 0 ? record.docWidth : g_cfg.default_document_width;
     {
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             fprintf(f, "[%02d:%02d:%02d.%03d] [on_book_parsed] g_cfg.document_width=%d, default=%d\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, g_cfg.document_width, g_cfg.default_document_width);
@@ -395,7 +395,7 @@ void on_book_parsed(ULONG_PTR generation)
     g_vd->load_html(g_book->get_spine()[spine_id].href);
 
     {
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             fprintf(f, "[%02d:%02d:%02d.%03d] [on_book_parsed] first chapter queued\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
@@ -476,7 +476,7 @@ void on_book_load_error(WPARAM wp, LPARAM lp)
 void on_cache_updated(LPARAM lp)
 {
     {
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             fprintf(f, "[%02d:%02d:%02d.%03d] [on_cache_updated] called\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);

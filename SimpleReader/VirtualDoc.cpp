@@ -926,7 +926,7 @@ void VirtualDoc::workerLoop()
         css += ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" + std::to_string(g_cfg.line_height) + ";}\n";
 
         {
-            FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+            FILE* f = _fsopen("", "a", _SH_DENYNO);
             if (f) {
                 SYSTEMTIME st; GetLocalTime(&st);
                 fprintf(f, "[%02d:%02d:%02d.%03d] [workerLoop] HTML length=%zu, doc_width=%d, page_mode=%d\n", 
@@ -944,7 +944,7 @@ void VirtualDoc::workerLoop()
             { html.c_str(), litehtml::encoding::utf_8 }, m_container.get(), litehtml::master_css, css);
 
         {
-            FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+            FILE* f = _fsopen("", "a", _SH_DENYNO);
             if (f) {
                 SYSTEMTIME st; GetLocalTime(&st);
                 if (doc) {
@@ -966,7 +966,7 @@ void VirtualDoc::workerLoop()
         doc->render(g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width);
 
         {
-            FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+            FILE* f = _fsopen("", "a", _SH_DENYNO);
             if (f) {
                 SYSTEMTIME st; GetLocalTime(&st);
                 if (doc->root()) {

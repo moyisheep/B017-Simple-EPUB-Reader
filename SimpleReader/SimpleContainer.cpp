@@ -299,7 +299,7 @@ std::wstring SimpleContainer::get_selection_text() const
 static void shot_diag(const char* step, HRESULT hr);
 
 static void log_to_file(const char* msg) {
-    FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+    FILE* f = _fsopen("", "a", _SH_DENYNO);
     if (f) {
         SYSTEMTIME st;
         GetLocalTime(&st);
@@ -311,7 +311,7 @@ static void log_to_file(const char* msg) {
 void SimpleContainer::present(float x, float y, litehtml::position* clip)
 {
     {
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             if (clip) {
@@ -2949,7 +2949,7 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
         return;
     }
     {
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             fprintf(f, "[%02d:%02d:%02d.%03d] [SimpleContainer] D2D factory created\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
@@ -3017,7 +3017,7 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
 
     m_dc->SetDpi(m_dpi_x, m_dpi_y);
     {
-        FILE* f = _fsopen("C:\\Users\\MoYi-Sheep\\Desktop\\debug_log.txt", "a", _SH_DENYNO);
+        FILE* f = _fsopen("", "a", _SH_DENYNO);
         if (f) {
             SYSTEMTIME st; GetLocalTime(&st);
             fprintf(f, "[%02d:%02d:%02d.%03d] [SimpleContainer] D2D device context and swap chain ready\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);

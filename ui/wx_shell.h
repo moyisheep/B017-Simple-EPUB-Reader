@@ -21,6 +21,8 @@ private:
     // 菜单/快捷键统一入口：按 IDM_* 分派（与旧 MainWindow.cpp WM_COMMAND 同款）
     void OnMenu(wxCommandEvent& e);
     void OnContextMenu(wxContextMenuEvent& e);
+    // 键盘：frame 级 CHAR_HOOK 统一处理 F1/方向键/PgUp/PgDn（覆盖子面板获得焦点时）
+    void OnCharHook(wxKeyEvent& e);
     void HandleCommand(int id);
     // 面板尺寸重排渲染宿主（等价旧 PostMessage(g_hWnd, WM_SIZE, 0, 0)）
     void LayoutHost();
