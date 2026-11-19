@@ -143,3 +143,6 @@ theme.dark|Dark
 theme.green|Green
 theme.contrast|Contrast
 menu.view.theme|&Theme
+bookmark.add|Add Bookmark
+bookmark.jump|Go to:
+menu.bookmarks|Bookmarks

@@ -6,6 +6,7 @@
 #include <wx/frame.h>
 #include <wx/app.h>
 #include <wx/panel.h>
+#include <vector>
 
 class MainFrame : public wxFrame
 {
@@ -42,6 +43,9 @@ private:
     bool     m_immersive = false;
     int      m_savedTOC = 1, m_savedStatus = 1, m_savedScroll = 1, m_savedMenu = 1;
     void ToggleImmersive();
+    // D1 书签：当前书签列表缓存（RebuildMenus 构建跳转项）
+    struct BmEntry { long long id; int spine; int offset; std::wstring label; };
+    std::vector<BmEntry> m_bookmarks;
     void*    m_hMenu = nullptr;   // 原生菜单句柄（HMENU）：隐藏/恢复菜单栏时复用
 
 #ifdef __WXMSW__

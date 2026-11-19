@@ -68,6 +68,19 @@ public:
     int64_t getTotalTime();
     int64_t getBookTotalTime() const;
 
+    // ---- D1 书签 ----
+    struct Bookmark {
+        int64_t id = -1;
+        int      spine_id = 0;
+        int      offset = 0;
+        int64_t  created_us = 0;
+        std::string label;      // 章节名（跳转列表展示用）
+    };
+    bool addBookmark(int spine_id, int offset, const std::string& label);
+    static bool rec_dbg();   // REC_DEBUG=1 → stderr 诊断
+    bool removeBookmark(int64_t id);
+    std::vector<Bookmark> listBookmarks();
+
     BookRecord m_book_record;
     SettingRecord m_setting_record;
     std::vector<timeFragment> m_time_frag;

@@ -110,6 +110,7 @@ MainFrame::MainFrame()
     // 快捷键（对齐 README 快捷键表；Ctrl+O 已随菜单标签生效）
     wxAcceleratorEntry accels[] = {
         { wxACCEL_NORMAL,  WXK_F5,                 ID_EPUB_RELOAD },
+        { wxACCEL_NORMAL,  WXK_F2,                 IDM_BOOKMARK_ADD },   // D1
         { wxACCEL_NORMAL,  WXK_TAB,                IDM_TOGGLE_TOC_WINDOW },
         { wxACCEL_CTRL,    WXK_ADD,                ID_FONT_BIGGER },
         { wxACCEL_CTRL,    WXK_NUMPAD_ADD,         ID_FONT_BIGGER },
@@ -325,6 +326,25 @@ void MainFrame::RebuildMenus()
     menuSet->Append(IDM_COMIC_RTL, lang::tr_or("menu.comic_rtl", L"漫画 右开（日漫方向）"));
     menuSet->Append(IDM_COMIC_FIT_WIDTH, lang::tr_or("menu.comic_fit_width", L"漫画 适宽"));
     menuSet->AppendSeparator();
+    // D1：书签（动态跳转列表；列表变化时 RebuildMenus 重建）
+    {
+        auto* menuBm = new wxMenu();
+        menuBm->Append(IDM_BOOKMARK_ADD, lang::tr_or("bookmark.add", L"添加书签	F2"));
+        const auto bmList = g_recorder ? g_recorder->listBookmarks()
+                                       : std::vector<ReadingRecorder::Bookmark>{};
+        if (!bmList.empty()) menuBm->AppendSeparator();
+        m_bookmarks.clear();
+        int n = 0;
+        for (const auto& bm : bmList) {
+            if (n >= 40) break;
+            const std::wstring wlabel = a2w(bm.label);
+            menuBm->Append(IDM_BOOKMARK_JUMP_BASE + n,
+                lang::tr_or("bookmark.jump", L"跳转：") + wlabel);
+            m_bookmarks.push_back(BmEntry{ bm.id, bm.spine_id, bm.offset, wlabel });
+            ++n;
+        }
+        menuSet->AppendSubMenu(menuBm, lang::tr_or("menu.bookmarks", L"书签"));
+    }
     menuSet->Append(ID_RESET_ALL, lang::tr_or("menu.settings.reset_all", L"恢复默认"));
 
     auto* menuView = new wxMenu();
@@ -597,6 +617,18 @@ void MainFrame::HandleCommand(int id)
         g_cfg.save_global();
         return;
 
+    case IDM_BOOKMARK_ADD: {
+        // D1：在当前位置（章 + 文档偏移）加书签
+        if (!g_vd || !g_states.isLoaded) return;
+        const ScrollPosition p = g_vd->get_scroll_position();
+        const std::string label = g_book ? g_book->get_chapter_name_by_id(p.spine_id) : "";
+        if (g_recorder && g_recorder->addBookmark(p.spine_id, (int)p.offset, label)) {
+            SetStatus(STATUSBAR_INFO, L"书签已添加");
+            RebuildMenus();   // 刷新跳转列表
+            SyncMenuState();
+        }
+        return;
+    }
     case ID_EPUB_RELOAD:
         reload();   // RenderHost 命令面
         return;
@@ -682,9 +714,20 @@ void MainFrame::HandleCommand(int id)
         LayoutHost();
         if (g_vd) { g_vd->reload(); }
         return;
-    default:
-        return;   // 未在旧版处理的 ID（如 IDM_TOGGLE_MENUBAR_WINDOW）同样不响应
+    default: break;
     }
+
+    // D1：书签跳转（动态 ID 段）
+    if (id >= IDM_BOOKMARK_JUMP_BASE && id < IDM_BOOKMARK_JUMP_BASE + 40) {
+        const int idx = id - IDM_BOOKMARK_JUMP_BASE;
+        if (g_vd && g_states.isLoaded && idx >= 0 && idx < (int)m_bookmarks.size()) {
+            const auto& bm = m_bookmarks[(size_t)idx];
+            g_offsetY.store((float)bm.offset, std::memory_order_relaxed);
+            g_vd->OnTreeSelChanged("#page=" + std::to_string(bm.spine + 1));
+        }
+        return;
+    }
+    return;   // 未在旧版处理的 ID（如 IDM_TOGGLE_MENUBAR_WINDOW）同样不响应
 }
 
 #ifdef __WXMSW__

@@ -141,3 +141,6 @@ theme.dark|夜间
 theme.green|护眼
 theme.contrast|高对比
 menu.view.theme|主题
+bookmark.add|添加书签
+bookmark.jump|跳转：
+menu.bookmarks|书签
