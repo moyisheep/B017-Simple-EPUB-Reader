@@ -112,6 +112,8 @@ MainFrame::MainFrame()
         { wxACCEL_NORMAL,  WXK_F5,                 ID_EPUB_RELOAD },
         { wxACCEL_NORMAL,  WXK_F2,                 IDM_BOOKMARK_ADD },   // D1
         { wxACCEL_ALT,     WXK_LEFT,               IDM_NAV_BACK },       // D4
+        { wxACCEL_CTRL | wxACCEL_ALT, WXK_DOWN, IDM_AUTOSCROLL_FASTER },  // D6
+        { wxACCEL_CTRL | wxACCEL_ALT, WXK_UP,   IDM_AUTOSCROLL_SLOWER },  // D6
         { wxACCEL_NORMAL,  WXK_TAB,                IDM_TOGGLE_TOC_WINDOW },
         { wxACCEL_CTRL,    WXK_ADD,                ID_FONT_BIGGER },
         { wxACCEL_CTRL,    WXK_NUMPAD_ADD,         ID_FONT_BIGGER },
@@ -245,6 +247,8 @@ void MainFrame::SyncMenuState()
     Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC);
     Check(IDM_TOGGLE_SCROLLBAR_WINDOW, g_cfg.displayScrollBar);
     Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
+    // D6：自动滚屏勾选
+    Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
     // C2：主题互斥勾选
     Check(IDM_THEME_LIGHT,    theme::id() == theme::LIGHT);
     Check(IDM_THEME_SEPIA,    theme::id() == theme::SEPIA);
@@ -364,6 +368,11 @@ void MainFrame::RebuildMenus()
     menuTheme->Append(IDM_THEME_GREEN, lang::tr_or("theme.green", L"护眼"));
     menuTheme->Append(IDM_THEME_CONTRAST, lang::tr_or("theme.contrast", L"高对比"));
     menuView->AppendSubMenu(menuTheme, lang::tr_or("menu.view.theme", L"主题"));
+    // D6 自动滚屏
+    menuView->AppendSeparator();
+    menuView->Append(IDM_AUTOSCROLL_TOGGLE, lang::tr_or("menu.autoscroll", L"自动滚屏"));
+    menuView->Append(IDM_AUTOSCROLL_FASTER, lang::tr_or("menu.autoscroll_faster", L"滚屏加速 (Ctrl+Alt+↓)"));
+    menuView->Append(IDM_AUTOSCROLL_SLOWER, lang::tr_or("menu.autoscroll_slower", L"滚屏减速 (Ctrl+Alt+↑)"));
 
     auto* menuBar = new wxMenuBar();
     menuBar->Append(menuFile, lang::tr_or("menu.file", L"&文件"));
@@ -618,6 +627,27 @@ void MainFrame::HandleCommand(int id)
         g_cfg.save_global();
         return;
 
+    case IDM_AUTOSCROLL_TOGGLE:
+        // D6：开关（保留速度值，便于下次恢复）
+        g_cfg.autoscroll_px = g_cfg.autoscroll_px > 0 ? 0 : 200;
+        Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
+        g_cfg.save_global();
+        if (g_cfg.autoscroll_px > 0 && g_scrollTimer == 0) {
+            g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
+        }
+        return;
+    case IDM_AUTOSCROLL_FASTER:
+        g_cfg.autoscroll_px = std::min(g_cfg.autoscroll_px + 100, 3000);
+        if (g_cfg.autoscroll_px == 0) g_cfg.autoscroll_px = 100;
+        Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
+        g_cfg.save_global();
+        return;
+    case IDM_AUTOSCROLL_SLOWER:
+        g_cfg.autoscroll_px = std::max(g_cfg.autoscroll_px - 100, 0);
+        Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
+        g_cfg.save_global();
+        return;
+
     case IDM_NAV_BACK:
         if (g_vd) { g_vd->nav_back(); }   // D4：历史回退
         return;
@@ -789,9 +819,28 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
 // ---------- 键盘（frame 级 CHAR_HOOK：F1 / 翻页 / 滚动） ----------
 void MainFrame::OnCharHook(wxKeyEvent& e)
 {
-    const int code = e.GetKeyCode();
+    int code = e.GetKeyCode();   // D5：Space 会原地改写为 PgDn
 
     if (code == WXK_F1) { show_about_dialog_wx(); return; }
+    // D5：Home/End 跳顶/跳底
+    if (code == WXK_HOME || code == WXK_END) {
+        if (g_vd) {
+            float vd_height = 0.f;
+            {
+                std::lock_guard<std::mutex> lk(g_vdStateMtx);
+                vd_height = g_vd->m_height;
+            }
+            RECT rc; ::GetClientRect(g_hWnd, &rc);
+            const float page = (float)(rc.bottom - rc.top);
+            g_offsetY.store(code == WXK_HOME ? 0.f : std::max(0.f, vd_height - page),
+                std::memory_order_relaxed);
+            UpdateCache();
+            InvalidateRect(g_hView, nullptr, FALSE);
+        }
+        return;
+    }
+    // D5：空格 = 向下翻一页（与 PgDn 同义）
+    if (code == WXK_SPACE && !e.HasAnyModifiers()) code = WXK_PAGEDOWN;
     if (code == WXK_F11) { ToggleImmersive(); return; }                  // C4
     if (code == WXK_ESCAPE && m_immersive) { ToggleImmersive(); return; } // C4
 

@@ -144,3 +144,6 @@ menu.view.theme|主题
 bookmark.add|添加书签
 bookmark.jump|跳转：
 menu.bookmarks|书签
+menu.autoscroll|自动滚屏
+menu.autoscroll_faster|滚屏加速 (Ctrl+Alt+↓)
+menu.autoscroll_slower|滚屏减速 (Ctrl+Alt+↑)

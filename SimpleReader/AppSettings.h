@@ -101,6 +101,9 @@ struct AppSettings {
     // 显示主题：0 白天 / 1 夜间
     int night_mode = 0;
 
+    // D6 自动滚屏：0=关，>0 = 恒速（像素/秒）
+    int autoscroll_px = 0;
+
     // C2：主题（0=light/1=sepia/2=dark/3=green/4=contrast；night_mode 为 dark 旧别名）
     int theme_id = 0;
 

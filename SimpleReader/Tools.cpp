@@ -278,6 +278,8 @@ void CALLBACK OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
     // 物理惯性：v = v * e^(-k*dt)
     const float friction = 8.0f;   // 越大越快停
     float v = g_velocity.load(std::memory_order_relaxed) * std::exp(-friction * dt);
+    // D6 自动滚屏：开启时速度恒定（覆盖惯性衰减）
+    if (g_cfg.autoscroll_px > 0) v = (float)g_cfg.autoscroll_px;
 
     // 位移
     float cur = g_offsetY.load(std::memory_order_relaxed);

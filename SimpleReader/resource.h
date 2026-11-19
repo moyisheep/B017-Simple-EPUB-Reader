@@ -72,6 +72,10 @@
 // D1 bookmarks
 #define IDM_BOOKMARK_ADD              40055
 #define IDM_NAV_BACK                  40100   // D4 Alt+Left
+// D6 auto scroll
+#define IDM_AUTOSCROLL_TOGGLE         40101
+#define IDM_AUTOSCROLL_FASTER         40102
+#define IDM_AUTOSCROLL_SLOWER         40103
 #define IDM_BOOKMARK_JUMP_BASE        40060   // +i（最多 40 项：40060-40099）
 #define ID_BACKGROUND_COLOR_DEFAULT 40035
 #define ID_BACKGROUND_COLOR_BEIGE 40036

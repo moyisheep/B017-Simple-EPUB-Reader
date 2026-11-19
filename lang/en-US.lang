@@ -146,3 +146,6 @@ menu.view.theme|&Theme
 bookmark.add|Add Bookmark
 bookmark.jump|Go to:
 menu.bookmarks|Bookmarks
+menu.autoscroll|Auto Scroll
+menu.autoscroll_faster|Faster (Ctrl+Alt+Down)
+menu.autoscroll_slower|Slower (Ctrl+Alt+Up)
