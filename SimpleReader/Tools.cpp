@@ -30,8 +30,14 @@ std::wstring seconds2string(int64_t sec)
  std::string get_global_css()
 {
     fs::path file = exe_dir() / "res" / "global.css";
-    if (!fs::exists(file)) { return ""; }
-    std::string css = read_file(file);
+    std::string css = fs::exists(file) ? read_file(file) : "";
+    // D7 排版参数（设置→排版；经全局 CSS 注入，两壳共用）
+    if (g_cfg.paragraph_spacing_px > 0)
+        css += "\np{margin-bottom:" + std::to_string(g_cfg.paragraph_spacing_px) + "px;}";
+    if (g_cfg.first_line_indent_em > 0)
+        css += "\np{text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
+    if (g_cfg.text_align_justify)
+        css += "\np,div{text-align:justify;}";
     return css;
 
 }

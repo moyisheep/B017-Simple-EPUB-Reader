@@ -87,6 +87,9 @@ void AppSettings::load_global() {
     win_maximized = GetPrivateProfileIntW(L"window", L"maximized", 0, ini.c_str()) != 0;
 
     autoscroll_px = GetPrivateProfileIntW(L"view", L"autoscroll_px", 0, ini.c_str());
+    paragraph_spacing_px  = GetPrivateProfileIntW(L"typography", L"para_spacing_px", 0, ini.c_str());
+    first_line_indent_em  = GetPrivateProfileIntW(L"typography", L"indent_em_x100", 0, ini.c_str()) / 100.0f;
+    text_align_justify    = GetPrivateProfileIntW(L"typography", L"justify", 0, ini.c_str()) != 0;
 
     // C2：主题（无记录时按旧 night_mode 迁移：night=1 → dark）
     theme_id = GetPrivateProfileIntW(L"theme", L"theme_id", -1, ini.c_str());
@@ -166,6 +169,9 @@ void AppSettings::save_global() {
     save_int(L"window", L"maximized", win_maximized ? 1 : 0);
 
     save_int(L"view", L"autoscroll_px", autoscroll_px);
+    save_int(L"typography", L"para_spacing_px", paragraph_spacing_px);
+    save_int(L"typography", L"indent_em_x100", static_cast<int>(first_line_indent_em * 100.0f + 0.5f));
+    save_int(L"typography", L"justify", text_align_justify ? 1 : 0);
 
     swprintf_s(buf, L"%d", theme_id);
     WritePrivateProfileStringW(L"theme", L"theme_id", buf, ini.c_str());

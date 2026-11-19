@@ -247,6 +247,10 @@ void MainFrame::SyncMenuState()
     Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC);
     Check(IDM_TOGGLE_SCROLLBAR_WINDOW, g_cfg.displayScrollBar);
     Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
+    // D7：排版勾选
+    Check(IDM_LAYOUT_PARA_SPACE, g_cfg.paragraph_spacing_px > 0);
+    Check(IDM_LAYOUT_INDENT,     g_cfg.first_line_indent_em > 0);
+    Check(IDM_LAYOUT_JUSTIFY,    g_cfg.text_align_justify);
     // D6：自动滚屏勾选
     Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
     // C2：主题互斥勾选
@@ -331,6 +335,14 @@ void MainFrame::RebuildMenus()
     menuSet->Append(IDM_COMIC_RTL, lang::tr_or("menu.comic_rtl", L"漫画 右开（日漫方向）"));
     menuSet->Append(IDM_COMIC_FIT_WIDTH, lang::tr_or("menu.comic_fit_width", L"漫画 适宽"));
     menuSet->AppendSeparator();
+    // D7：排版参数（经全局 CSS 注入）
+    {
+        auto* menuLayout = new wxMenu();
+        menuLayout->Append(IDM_LAYOUT_PARA_SPACE, lang::tr_or("layout.para_space", L"段间距（开/关）"));
+        menuLayout->Append(IDM_LAYOUT_INDENT,    lang::tr_or("layout.indent", L"首行缩进（开/关）"));
+        menuLayout->Append(IDM_LAYOUT_JUSTIFY,   lang::tr_or("layout.justify", L"两端对齐"));
+        menuSet->AppendSubMenu(menuLayout, lang::tr_or("menu.layout", L"排版"));
+    }
     // D1：书签（动态跳转列表；列表变化时 RebuildMenus 重建）
     {
         auto* menuBm = new wxMenu();
@@ -625,6 +637,26 @@ void MainFrame::HandleCommand(int id)
         Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
         ShowMenuBar(g_cfg.displayMenuBar);
         g_cfg.save_global();
+        return;
+
+    case IDM_LAYOUT_PARA_SPACE:
+        // D7：段间距开关（12px）
+        g_cfg.paragraph_spacing_px = g_cfg.paragraph_spacing_px > 0 ? 0 : 12;
+        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
+        g_cfg.save_global();
+        if (g_vd) g_vd->reload();
+        return;
+    case IDM_LAYOUT_INDENT:
+        g_cfg.first_line_indent_em = g_cfg.first_line_indent_em > 0 ? 0 : 2.0f;
+        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
+        g_cfg.save_global();
+        if (g_vd) g_vd->reload();
+        return;
+    case IDM_LAYOUT_JUSTIFY:
+        g_cfg.text_align_justify = !g_cfg.text_align_justify;
+        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
+        g_cfg.save_global();
+        if (g_vd) g_vd->reload();
         return;
 
     case IDM_AUTOSCROLL_TOGGLE:

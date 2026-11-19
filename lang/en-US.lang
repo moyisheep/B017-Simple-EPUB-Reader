@@ -149,3 +149,7 @@ menu.bookmarks|Bookmarks
 menu.autoscroll|Auto Scroll
 menu.autoscroll_faster|Faster (Ctrl+Alt+Down)
 menu.autoscroll_slower|Slower (Ctrl+Alt+Up)
+menu.layout|Typography
+layout.para_space|Paragraph spacing (on/off)
+layout.indent|First-line indent (on/off)
+layout.justify|Justify text

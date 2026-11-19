@@ -101,6 +101,11 @@ struct AppSettings {
     // 显示主题：0 白天 / 1 夜间
     int night_mode = 0;
 
+    // D7 排版参数（经全局 CSS 注入；0=关闭）
+    int paragraph_spacing_px = 0;    // 段间距
+    float first_line_indent_em = 0;  // 首行缩进（em）
+    bool text_align_justify = false; // 两端对齐
+
     // D6 自动滚屏：0=关，>0 = 恒速（像素/秒）
     int autoscroll_px = 0;
 

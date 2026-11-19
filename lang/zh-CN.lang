@@ -147,3 +147,7 @@ menu.bookmarks|书签
 menu.autoscroll|自动滚屏
 menu.autoscroll_faster|滚屏加速 (Ctrl+Alt+↓)
 menu.autoscroll_slower|滚屏减速 (Ctrl+Alt+↑)
+menu.layout|排版
+layout.para_space|段间距（开/关）
+layout.indent|首行缩进（开/关）
+layout.justify|两端对齐
