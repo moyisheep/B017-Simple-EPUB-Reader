@@ -28,13 +28,16 @@ void ScrollBarEx::SetPosition(int spineId, float totalHeightPx, float offsetPx)
 {
     if (spineId >= 0 && spineId < m_count)
     {
+        // B4：值未变化时跳过；改异步重绘（UpdateWindow 强制同步 GDI+ 重绘，
+        // 千章书每个滚动 tick 会在 UI 线程同步画上千个章节点）
+        if (m_pos.spine_id == spineId && m_pos.height == totalHeightPx &&
+            m_pos.offset == offsetPx) return;
 
         m_pos.spine_id = spineId;
         m_pos.height = totalHeightPx;
         m_pos.offset = offsetPx;
 
         InvalidateRect(m_hwnd, nullptr, false);
-        UpdateWindow(m_hwnd);
     }
 }
 

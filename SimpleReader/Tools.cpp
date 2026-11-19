@@ -473,6 +473,15 @@ inline void SetStatus(int pane, const wchar_t* msg)
 {
     if (!g_hStatus || !msg) return;
 
+    // B4：内容未变化时直接返回（update_doc 每滚动 tick 调 7 次 SetStatus，
+    // 其中字体/行距/宽度等常量项每次都会触发全量重排 + SendMessage）
+    {
+        static std::unordered_map<int, std::wstring> s_last;
+        auto it = s_last.find(pane);
+        if (it != s_last.end() && it->second == msg) return;
+        s_last[pane] = msg;
+    }
+
     // 1. 更新/插入片段
     if (msg && *msg)
         g_statusBuf[pane] = msg;
