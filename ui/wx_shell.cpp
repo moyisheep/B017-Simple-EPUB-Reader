@@ -147,13 +147,15 @@ MainFrame::MainFrame()
     menuBar->Append(menuSet, L"&设置");
     menuBar->Append(menuView, L"&显示");
     SetMenuBar(menuBar);
+    m_hMenu = (void*)::GetMenu(g_hWnd);   // 保存原生菜单句柄，供隐藏/恢复用
 
-    // 快捷键（对齐旧 AccelManager 注册表；Ctrl+O 已随菜单标签生效）
+    // 快捷键（对齐 README 快捷键表；Ctrl+O 已随菜单标签生效）
     wxAcceleratorEntry accels[] = {
         { wxACCEL_NORMAL,  WXK_F5,                 ID_EPUB_RELOAD },
         { wxACCEL_NORMAL,  WXK_TAB,                IDM_TOGGLE_TOC_WINDOW },
         { wxACCEL_CTRL,    WXK_ADD,                ID_FONT_BIGGER },
         { wxACCEL_CTRL,    WXK_NUMPAD_ADD,         ID_FONT_BIGGER },
+        { wxACCEL_CTRL,    '=',                    ID_FONT_BIGGER },
         { wxACCEL_CTRL,    WXK_SUBTRACT,           ID_FONT_SMALLER },
         { wxACCEL_CTRL,    WXK_NUMPAD_SUBTRACT,    ID_FONT_SMALLER },
         { wxACCEL_CTRL,    WXK_BACK,               ID_FONT_RESET },
@@ -178,17 +180,10 @@ MainFrame::MainFrame()
 
     ::DragAcceptFiles(g_hWnd, TRUE);   // 对齐旧 WM_CREATE
 
-    // 夜间/漫画初始状态（INI 加载后同步菜单，对齐旧 WM_CREATE）
+    // 夜间模式主题 + 菜单勾选全量按 g_cfg 同步（替代 Tools.cpp CheckAllMenuItem）
     apply_night_mode();
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_NIGHT,
-        MF_BYCOMMAND | (g_cfg.night_mode ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_RTL,
-        MF_BYCOMMAND | (g_cfg.comic_rtl ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_FIT_WIDTH,
-        MF_BYCOMMAND | (g_cfg.comic_fit_width ? MF_CHECKED : MF_UNCHECKED));
-    // rc 模板中 CHECKED 的项按 g_cfg 实况同步（AppBootstrap 构造内已调 CheckAllMenuItem，
-    // 这里对语言无关的显示项兜底再刷一遍）
-    CheckAllMenuItem();
+    SyncMenuState();
+    ShowMenuBar(g_cfg.displayMenuBar);
 
     // ---------- 事件绑定 ----------
     Bind(wxEVT_MENU, &MainFrame::OnMenu, this);
@@ -232,13 +227,7 @@ void MainFrame::InitializeHost()
 
     // 夜间/漫画初始状态（兜底再刷一遍）
     apply_night_mode();
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_NIGHT,
-        MF_BYCOMMAND | (g_cfg.night_mode ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_RTL,
-        MF_BYCOMMAND | (g_cfg.comic_rtl ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_FIT_WIDTH,
-        MF_BYCOMMAND | (g_cfg.comic_fit_width ? MF_CHECKED : MF_UNCHECKED));
-    CheckAllMenuItem();
+    SyncMenuState();
 }
 
 // ---------- 布局 ----------
@@ -255,6 +244,58 @@ void MainFrame::OnFrameSize(wxSizeEvent& e)
 {
     e.Skip();
     if (m_hostReady) LayoutHost();
+}
+
+// ---------- 菜单状态同步（wx 菜单勾选/启用） ----------
+void MainFrame::Check(int id, bool on)
+{
+    if (wxMenuBar* mb = GetMenuBar()) { mb->Check(id, on); return; }
+    if (m_hMenu)
+        ::CheckMenuItem((HMENU)m_hMenu, id,
+            MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+}
+
+void MainFrame::EnableItem(int id, bool on)
+{
+    if (wxMenuBar* mb = GetMenuBar()) { mb->Enable(id, on); return; }
+    if (m_hMenu)
+        ::EnableMenuItem((HMENU)m_hMenu, id,
+            MF_BYCOMMAND | (on ? MF_ENABLED : MF_DISABLED));
+}
+
+void MainFrame::SyncMenuState()
+{
+    Check(IDM_TOGGLE_NIGHT, g_cfg.night_mode != 0);
+    Check(IDM_COMIC_RTL, g_cfg.comic_rtl);
+    Check(IDM_COMIC_FIT_WIDTH, g_cfg.comic_fit_width);
+    Check(IDM_VIEW_PAGED, g_cfg.page_mode != 0);
+    Check(IDM_TOGGLE_EPUB_FONTS, g_cfg.enableEPUBFonts);
+    Check(IDM_TOGGLE_HOVER_PREVIEW, g_cfg.enableHoverPreview);
+    Check(IDM_TOGGLE_CLICK_PREVIEW, g_cfg.enableClickPreview);
+    Check(IDM_TOGGLE_SCROLL_ANIMATION, g_cfg.enableScrollAnimation);
+    Check(IDM_TOGGLE_GLOBAL_CSS, g_cfg.enableGlobalCSS);
+    Check(IDM_TOGGLE_CSS, g_cfg.enableCSS);
+    Check(IDM_TOGGLE_CUSTOM_FONT, g_cfg.enableCustomFont);
+    Check(IDM_TOGGLE_FRAME_RATE, g_cfg.displayFrameRate);
+    Check(IDM_TOGGLE_STATUS_WINDOW, g_cfg.displayStatusBar);
+    Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC);
+    Check(IDM_TOGGLE_SCROLLBAR_WINDOW, g_cfg.displayScrollBar);
+    Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
+    EnableItem(ID_CHOOSE_FONT, g_cfg.enableCustomFont);
+}
+
+void MainFrame::ShowMenuBar(bool show)
+{
+    HWND h = GetHWND();
+    if (!m_hMenu) m_hMenu = (void*)::GetMenu(h);
+    if (show) {
+        if (m_hMenu) ::SetMenu(h, (HMENU)m_hMenu);
+    } else {
+        ::SetMenu(h, nullptr);
+    }
+    ::DrawMenuBar(h);
+    // 菜单占用的客户区高度变化 → 触发重排（sizer + 渲染宿主）
+    SendSizeEvent();
 }
 
 void MainFrame::OnClose(wxCloseEvent& e)
@@ -279,6 +320,7 @@ void MainFrame::OnContextMenu(wxContextMenuEvent&)
     wxMenu popup;
     popup.Append(ID_EDIT_COPY, L"复制");
     popup.Append(IDM_TOGGLE_TOC_WINDOW, L"显示目录栏");
+    popup.Append(IDM_TOGGLE_MENUBAR_WINDOW, L"显示/隐藏菜单栏");
     popup.Append(ID_EPUB_RELOAD, L"刷新");
     popup.Append(ID_CHOOSE_FONT, L"选择字体");
     popup.AppendSeparator();
@@ -288,6 +330,7 @@ void MainFrame::OnContextMenu(wxContextMenuEvent&)
     popup.AppendSubMenu(bg, L"背景色");
 
     popup.Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC != 0);
+    popup.Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
     popup.Enable(ID_CHOOSE_FONT, g_cfg.enableCustomFont != 0);
 
     // 菜单命令经 wxCommandEvent 冒泡到框架，由已绑定的 OnMenu 统一分派
@@ -302,23 +345,20 @@ void MainFrame::HandleCommand(int id)
     case IDM_TOGGLE_NIGHT:
         g_cfg.night_mode = g_cfg.night_mode ? 0 : 1;
         apply_night_mode();
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_NIGHT,
-            MF_BYCOMMAND | (g_cfg.night_mode ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_NIGHT, g_cfg.night_mode);
         g_cfg.save_global();
         UpdateCache();
         return;
 
     case IDM_COMIC_RTL:
         g_cfg.comic_rtl = !g_cfg.comic_rtl;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_RTL,
-            MF_BYCOMMAND | (g_cfg.comic_rtl ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_COMIC_RTL, g_cfg.comic_rtl);
         g_cfg.save_global();
         return;
 
     case IDM_VIEW_PAGED:
         g_cfg.page_mode = g_cfg.page_mode ? 0 : 1;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_VIEW_PAGED,
-            MF_BYCOMMAND | (g_cfg.page_mode ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_VIEW_PAGED, g_cfg.page_mode);
         g_cfg.save_global();
         if (g_vd) { g_vd->reload(); UpdateCache(); }
         InvalidateRect(g_hView, nullptr, TRUE);
@@ -348,37 +388,32 @@ void MainFrame::HandleCommand(int id)
 
     case IDM_COMIC_FIT_WIDTH:
         g_cfg.comic_fit_width = !g_cfg.comic_fit_width;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_COMIC_FIT_WIDTH,
-            MF_BYCOMMAND | (g_cfg.comic_fit_width ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_COMIC_FIT_WIDTH, g_cfg.comic_fit_width);
         g_cfg.save_global();
         return;
 
     case IDM_TOGGLE_CSS:
         g_cfg.enableCSS = !g_cfg.enableCSS;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CSS,
-            MF_BYCOMMAND | (g_cfg.enableCSS ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_CSS, g_cfg.enableCSS);
         if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_JS:
         g_cfg.enableJS = !g_cfg.enableJS;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_JS,
-            MF_BYCOMMAND | (g_cfg.enableJS ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_JS, g_cfg.enableJS);
         if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_GLOBAL_CSS:
         g_cfg.enableGlobalCSS = !g_cfg.enableGlobalCSS;
         g_cfg.enableGlobalCSS ? g_globalCSS = get_global_css() : g_globalCSS = "";
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_GLOBAL_CSS,
-            MF_BYCOMMAND | (g_cfg.enableGlobalCSS ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_GLOBAL_CSS, g_cfg.enableGlobalCSS);
         if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_EPUB_FONTS:
         g_cfg.enableEPUBFonts = !g_cfg.enableEPUBFonts;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_EPUB_FONTS,
-            MF_BYCOMMAND | (g_cfg.enableEPUBFonts ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_EPUB_FONTS, g_cfg.enableEPUBFonts);
         if (g_cMain) { g_cMain->clear_font_cache(); }
         if (g_cMain && g_cMain->m_fontBin.empty()) { g_cMain->build_font_index(make_temp_dir()); }
         if (g_vd) { g_vd->reload(); }
@@ -386,27 +421,23 @@ void MainFrame::HandleCommand(int id)
 
     case IDM_TOGGLE_HOVER_PREVIEW:
         g_cfg.enableHoverPreview = !g_cfg.enableHoverPreview;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_HOVER_PREVIEW,
-            MF_BYCOMMAND | (g_cfg.enableHoverPreview ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_HOVER_PREVIEW, g_cfg.enableHoverPreview);
         return;
     case IDM_TOGGLE_CLICK_PREVIEW:
         g_cfg.enableClickPreview = !g_cfg.enableClickPreview;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CLICK_PREVIEW,
-            MF_BYCOMMAND | (g_cfg.enableClickPreview ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_CLICK_PREVIEW, g_cfg.enableClickPreview);
         return;
     case IDM_TOGGLE_CUSTOM_FONT:
         g_cfg.enableCustomFont = !g_cfg.enableCustomFont;
-        EnableMenuItem(GetMenu(g_hWnd), ID_CHOOSE_FONT, g_cfg.enableCustomFont ? MF_ENABLED : MF_DISABLED);
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CUSTOM_FONT,
-            MF_BYCOMMAND | (g_cfg.enableCustomFont ? MF_CHECKED : MF_UNCHECKED));
+        EnableItem(ID_CHOOSE_FONT, g_cfg.enableCustomFont);
+        Check(IDM_TOGGLE_CUSTOM_FONT, g_cfg.enableCustomFont);
         if (g_vd) { g_vd->reload(); }
         return;
     case IDM_TOGGLE_SCROLL_ANIMATION:
         g_cfg.enableScrollAnimation = !g_cfg.enableScrollAnimation;
         timeKillEvent(g_scrollTimer);
         g_scrollTimer = 0;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_SCROLL_ANIMATION,
-            MF_BYCOMMAND | (g_cfg.enableScrollAnimation ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_SCROLL_ANIMATION, g_cfg.enableScrollAnimation);
         return;
     case IDM_TOGGLE_FRAME_RATE:
         g_cfg.displayFrameRate = !g_cfg.displayFrameRate;
@@ -421,26 +452,28 @@ void MainFrame::HandleCommand(int id)
             timeKillEvent(g_framerateTimer);
             g_framerateTimer = 0;
         }
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_FRAME_RATE,
-            MF_BYCOMMAND | (g_cfg.displayFrameRate ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_FRAME_RATE, g_cfg.displayFrameRate);
         return;
     case IDM_TOGGLE_TOC_WINDOW:
         g_cfg.displayTOC = !g_cfg.displayTOC;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_TOC_WINDOW,
-            MF_BYCOMMAND | (g_cfg.displayTOC ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC);
         LayoutHost();   // 等价旧 PostMessage(g_hWnd, WM_SIZE, 0, 0)
         return;
     case IDM_TOGGLE_SCROLLBAR_WINDOW:
         g_cfg.displayScrollBar = !g_cfg.displayScrollBar;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_SCROLLBAR_WINDOW,
-            MF_BYCOMMAND | (g_cfg.displayScrollBar ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_SCROLLBAR_WINDOW, g_cfg.displayScrollBar);
         LayoutHost();
         return;
     case IDM_TOGGLE_STATUS_WINDOW:
         g_cfg.displayStatusBar = !g_cfg.displayStatusBar;
-        CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_STATUS_WINDOW,
-            MF_BYCOMMAND | (g_cfg.displayStatusBar ? MF_CHECKED : MF_UNCHECKED));
+        Check(IDM_TOGGLE_STATUS_WINDOW, g_cfg.displayStatusBar);
         LayoutHost();
+        return;
+    case IDM_TOGGLE_MENUBAR_WINDOW:
+        g_cfg.displayMenuBar = !g_cfg.displayMenuBar;
+        Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
+        ShowMenuBar(g_cfg.displayMenuBar);
+        g_cfg.save_global();
         return;
 
     case ID_EPUB_RELOAD:
@@ -524,7 +557,7 @@ void MainFrame::HandleCommand(int id)
         g_cfg.enableGlobalCSS = true;
         g_cfg.enableHoverPreview = true;
         g_cfg.enableScrollAnimation = false;
-        CheckAllMenuItem();
+        SyncMenuState();
         LayoutHost();
         if (g_vd) { g_vd->reload(); }
         return;

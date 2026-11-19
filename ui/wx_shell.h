@@ -24,11 +24,19 @@ private:
     // 键盘：frame 级 CHAR_HOOK 统一处理 F1/方向键/PgUp/PgDn（覆盖子面板获得焦点时）
     void OnCharHook(wxKeyEvent& e);
     void HandleCommand(int id);
+    // 菜单勾选/启用统一走 wxMenuBar（旧 Win32 CheckMenuItem 在 wx 菜单上不可靠）
+    void Check(int id, bool on);
+    void EnableItem(int id, bool on);
+    // 按 g_cfg 全量同步菜单勾选/启用状态（替代 Tools.cpp 的 CheckAllMenuItem）
+    void SyncMenuState();
+    // 显示/隐藏菜单栏（IDM_TOGGLE_MENUBAR_WINDOW）
+    void ShowMenuBar(bool show);
     // 面板尺寸重排渲染宿主（等价旧 PostMessage(g_hWnd, WM_SIZE, 0, 0)）
     void LayoutHost();
 
     wxPanel* m_panel = nullptr;
     bool     m_hostReady = false;
+    void*    m_hMenu = nullptr;   // 原生菜单句柄（HMENU）：隐藏/恢复菜单栏时复用
 
 #ifdef __WXMSW__
     // 渲染管线后台线程以自定义消息通知 g_hWnd（本框架 HWND）：
