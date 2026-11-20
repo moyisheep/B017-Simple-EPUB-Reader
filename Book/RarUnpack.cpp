@@ -42,6 +42,8 @@ public:
     size_t bit_pos() const { return bit_; }
     void set_bit_pos(size_t pos) { bit_ = pos; }
     size_t byte_pos() const { return bit_ >> 3; }
+    // 输入已全部消耗（unrar UnpReadBuf30 返回 false 的等价判定）
+    bool at_end() const { return bit_ >= size_ * 8; }
 
     // 预读 cnt 位（cnt <= 32），不消耗。
     // 末尾不足时以 0 填充（与 unrar/libarchive 一致：码位本身仍在缓冲内时
@@ -1135,7 +1137,11 @@ struct Rar4Core {
 
     bool decode29() {
         for (;;) {
-            if (out->size() >= unp_size) { done = true; return true; }
+            // 输入耗尽 = 本条目数据结束（unrar：UnpReadBuf30 返回 false → break）。
+            // 不能以 out->size()==unp_size 作为循环退出条件：RAR3 solid 流在每个
+            // 条目尾部还有「256 块尾符号 + 1/2 位模式」必须消费（ReadEndOfBlock
+            // 由此维护 TablesRead3 供下一条目使用），提前退出会丢失该状态。
+            if (br->at_end() || br->bad()) { done = true; return true; }
             if (blocktype == 1) {
                 int ch = ppm_decode_sym();
                 if (fail) return false;
@@ -1175,7 +1181,7 @@ struct Rar4Core {
                 continue;
             }
             int sym = ld29.decode(*br);
-            if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+            if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
             if (sym < 0) { set_err("RAR3 哈夫曼解码越界"); return false; }
             if (sym < 256) {
                 emit_byte((uint8_t)sym);
@@ -1183,15 +1189,29 @@ struct Rar4Core {
                 continue;
             }
             if (sym == 256) {
-                // 块结束：1 = 仅新表；0x = 新文件（第 2 位 = 下一条目是否带新表）
+                // 块尾（unrar ReadEndOfBlock）：
+                //   "1"  = 无新文件，本块尾部换新表（读满 1 bit）
+                //   "00" = 新文件开始，下一条目沿用现有表
+                //   "01" = 新文件开始，下一条目开头带新表（读满 2 bit）
                 uint32_t b = br->read_bits(1);
-                if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+                if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
+                bool new_file = false, new_table = false;
                 if (b) {
-                    if (!read_tables29()) return false;
-                    continue;
+                    new_table = true;
+                } else {
+                    new_file = true;
+                    uint32_t b2 = br->read_bits(1);
+                    if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
+                    new_table = b2 != 0;
                 }
-                done = true;   // 新文件 → 本条目结束
-                return true;
+                // unrar: TablesRead3=!NewTable——solid 延续时下一条目按此决定是否重读表
+                tables_read29 = !new_table;
+                if (new_file) {
+                    done = true;   // 新文件 → 本条目结束
+                    return true;
+                }
+                if (!read_tables29()) return false;
+                continue;
             }
             if (sym == 257) { set_err("RAR3 VM 过滤器不支持"); return false; }
             if (sym == 258) {
@@ -1207,11 +1227,11 @@ struct Rar4Core {
                 for (int k = idx; k > 0; k--) olddist[k] = olddist[k - 1];
                 olddist[0] = (uint32_t)dist;
                 int ls = rd29.decode(*br);
-                if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+                if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
                 if (ls < 0) { set_err("RAR3 哈夫曼解码越界"); return false; }
                 uint64_t len = kLDecode[ls] + 2;
                 unsigned bits = kLBits[ls];
-                if (bits) { len += br->read_bits(bits); if (br->bad()) { set_err("RAR3 数据截断"); return false; } }
+                if (bits) { len += br->read_bits(bits); if (br->bad()) { done = true; return true; } }
                 lastlength = (uint32_t)len;
                 copy_string(len, dist);
                 if (fail) return false;
@@ -1223,7 +1243,7 @@ struct Rar4Core {
                 if (slot >= 8) { set_err("RAR3 符号越界"); return false; }
                 uint64_t dist = kSDDecode[slot] + 1;
                 unsigned bits = kSDBits[slot];
-                if (bits) { dist += br->read_bits(bits); if (br->bad()) { set_err("RAR3 数据截断"); return false; } }
+                if (bits) { dist += br->read_bits(bits); if (br->bad()) { done = true; return true; } }
                 insert_olddist29(dist);
                 lastlength = 2;
                 copy_string(2, dist);
@@ -1235,9 +1255,9 @@ struct Rar4Core {
             if (slot >= 28) { set_err("RAR3 符号越界"); return false; }
             uint64_t len = kLDecode[slot] + 3;
             unsigned bits = kLBits[slot];
-            if (bits) { len += br->read_bits(bits); if (br->bad()) { set_err("RAR3 数据截断"); return false; } }
+            if (bits) { len += br->read_bits(bits); if (br->bad()) { done = true; return true; } }
             int ds = dd29.decode(*br);
-            if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+            if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
             if (ds < 0 || ds >= 60) { set_err("RAR3 距离符号越界"); return false; }
             uint64_t dist = kDDecode29[ds] + 1;
             bits = kDBits29[ds];
@@ -1245,14 +1265,14 @@ struct Rar4Core {
                 if (ds > 9) {
                     if (bits > 4) {
                         dist += (uint64_t)br->read_bits(bits - 4) << 4;
-                        if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+                        if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
                     }
                     if (lowdistrep > 0) {
                         lowdistrep--;
                         dist += prevlowdist;
                     } else {
                         int ld = ldd29.decode(*br);
-                        if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+                        if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
                         if (ld < 0 || ld > 16) { set_err("RAR3 低位距离越界"); return false; }
                         if (ld == 16) {
                             lowdistrep = 15;
@@ -1264,7 +1284,7 @@ struct Rar4Core {
                     }
                 } else {
                     dist += br->read_bits(bits);
-                    if (br->bad()) { set_err("RAR3 数据截断"); return false; }
+                    if (br->bad()) { done = true; return true; }   // 输入耗尽 = 条目结束
                 }
             }
             if (dist >= 0x2000) {

@@ -172,29 +172,32 @@ struct CBRBook::Impl {
 
             const uint64_t next = pos + head_size;
 
+            uint64_t data_skip = 0;                // 头后压缩数据区大小
             if (type == 0x74) {                    // 文件头
                 const uint8_t* fh = nullptr;
                 if (!fetch(pos + 7, head_size - 7, fh)) break;
                 const uint64_t avail = head_size - 7;
-                if (avail < 24) break;
+                if (avail < 25) break;
                 auto u32 = [&](uint64_t at) {
                     return static_cast<uint32_t>(fh[at]) | (uint32_t(fh[at+1]) << 8) |
                            (uint32_t(fh[at+2]) << 16) | (uint32_t(fh[at+3]) << 24);
                 };
-                // 布局：pack(4) unp(4) host(1) crc(4) ftime(4) ver(1) method(1) name_size(2) attr(4)
+                // 布局（unrar FILE_HEAD/SIZEOF_FILEHEAD3=7+25，紧接 7 字节块头）：
+                // pack(4) unp(4) host(1) crc(4) ftime(4) ver(1) method(1)
+                // name_size(2) attr(4) → 共 25 字节，其后才是可选段与文件名
                 uint64_t hpack = u32(0);
                 uint64_t hunp = u32(4);
                 const uint8_t ver = fh[17];
                 const uint8_t method = fh[18];
                 const uint16_t name_size = static_cast<uint16_t>(fh[19] | (fh[20] << 8));
                 const uint32_t attr = u32(21);
-                uint64_t p = 24;
+                uint64_t p = 25;                   // 名字起点：25 字节固定段之后
 
                 if (flags & 0x0100) {              // 大文件：高 32 位
                     if (p + 8 > avail) break;
-                    hpack |= static_cast<uint64_t>(u32(24)) << 32;
-                    hunp |= static_cast<uint64_t>(u32(28)) << 32;
-                    p = 32;
+                    hpack |= static_cast<uint64_t>(u32(25)) << 32;
+                    hunp |= static_cast<uint64_t>(u32(29)) << 32;
+                    p = 33;
                 }
                 if (name_size == 0 || p + name_size > avail) break;
                 const std::string raw_name(reinterpret_cast<const char*>(fh + p), name_size);
@@ -212,15 +215,26 @@ struct CBRBook::Impl {
                 e.method = method;
                 e.unpver = ver;
                 e.is_dir = (attr & 0x10) != 0;     // Win 目录位
-                e.solid = (flags & 0x0010) != 0;
+                e.solid = (flags & 0x0010) != 0;   // RAR4：标在“续接条目”上
                 e.encrypted = has_salt || (flags & 0x0004) != 0;
-                if (!e.is_dir && e.pack_size > 0 && e.pack_size <= data.size()) {
+                // 窗口尺寸：flags bit5-7（unrar WinSize=0x10000<<bits，0xe0=目录）
+                const uint8_t dictbits = static_cast<uint8_t>((flags >> 5) & 0x07);
+                e.dict_size = static_cast<uint32_t>(dictbits < 7 ? 0x10000ull << dictbits : 0);
+                if (!e.is_dir && e.pack_size > 0 &&
+                    e.pack_size <= data.size() - e.pack_off) {
                     entries.push_back(std::move(e));
                     if (entries.size() > CBR_MAX_PAGES * 4) break;
                 }
+                data_skip = hpack;                 // unrar: NextBlockPos+=PackSize
+            }
+            else if (type == 0x7A && head_size >= 11) {   // 服务头同布局（unrar 同分支加 PackSize）
+                data_skip = static_cast<uint64_t>(bh[7]) | (uint64_t(bh[8]) << 8) |
+                            (uint64_t(bh[9]) << 16) | (uint64_t(bh[10]) << 24);
             }
 
-            pos = next;
+            // 下一块 = 本头 + 数据区（数据区不计入 head_size；回绕由 while 条件拦截）
+            pos = next + data_skip;
+            if (pos < next) break;                 // uint64 回绕防御
         }
         return !entries.empty();
     }
@@ -334,10 +348,12 @@ struct CBRBook::Impl {
 
         if (e.unp_size > CBR_MAX_ENTRY) { last_error = "too_large"; return out; }
 
-        // solid 链：从该连续 solid 段的起点用全新解包器按顺序推进到 idx
+        // solid 链：RAR4/RAR5 的 solid 标志都标在“续接条目”上（= 依赖前一条），
+        // 从 idx 向前回退：当前条目带 solid 位说明它续接 run_start-1，须把前一条
+        // 纳入链（RAR4 首条 fresh 不带位，RAR5 每条都带位，语义一致）。
+        // 旧实现回看 entries[run_start-1].solid，会把第 2 条当作 fresh 起点（差一）。
         size_t run_start = idx;
-        while (run_start > 0 && entries[run_start - 1].solid) --run_start;
-        if (!e.solid) run_start = idx;
+        while (run_start > 0 && entries[run_start].solid) --run_start;
 
         rarx::RarUnpacker unpack;
 
@@ -358,7 +374,8 @@ struct CBRBook::Impl {
             params.method = ek.method;
             params.unpacked_size = ek.unp_size;
             params.packed_size = ek.pack_size;
-            params.dict_size = ek.dict_size;
+            // solid 链沿用链首（锚点）的窗口尺寸（unrar：Solid 块所有文件共用窗口）
+            params.dict_size = (k == run_start) ? ek.dict_size : entries[run_start].dict_size;
             params.is_solid = ek.solid;
             if (!unpack.init(params)) {
                 last_error = unpack.error().empty() ? "init" : unpack.error();
