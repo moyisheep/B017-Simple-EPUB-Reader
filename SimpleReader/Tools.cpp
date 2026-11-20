@@ -1,6 +1,7 @@
 #include "Tools.h"
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 
 #include "AppSettings.h"
@@ -38,6 +39,12 @@ std::wstring seconds2string(int64_t sec)
         css += "\np{text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
     if (g_cfg.text_align_justify)
         css += "\np,div{text-align:justify;}";
+    // M4：正文覆盖——书内 CSS 的 pt 字号 / !important 字体不得改写用户设置
+    if (g_cfg.body_font_override)
+        css += "\nbody,p,li,div,span,h1,h2,h3,h4,h5,h6{font-size:"
+            + std::to_string(g_cfg.font_size) + "px !important;}";
+    if (g_cfg.body_font_family_override)
+        css += "\nbody,p,li,div,span{font-family:'" + g_cfg.font_name + "' !important;}";
     return css;
 
 }
@@ -140,21 +147,32 @@ void UpdateCache()
     g_updateTimer = timeSetEvent(g_cfg.update_interval_ms, 0, OnUpdateTimer, 0, TIME_ONESHOT);
     RECT rc;
     GetClientRect(g_hView, &rc);
-    int w = rc.right, h = rc.bottom;
-    if (w <= 0 || h <= 0) return;
-    w /= g_cMain->m_zoom_factor;
-    h /= g_cMain->m_zoom_factor;
+    const int raw_w = rc.right, raw_h = rc.bottom;
+    if (raw_w <= 0 || raw_h <= 0) return;
+    // M4：/=zoom 只用于 update_doc 的视口参数（文档坐标的边界判断），
+    // 不再回流到下面的 zoom 计算——否则每轮在旧 zoom 上再除一次，形成反馈回路。
+    const int w = static_cast<int>(raw_w / g_cMain->m_zoom_factor);
+    const int h = static_cast<int>(raw_h / g_cMain->m_zoom_factor);
 
     g_vd->update_doc(h);
 
 
     if (g_cfg.page_mode)
     {
-        // P1 分页：缩放按窗口适配整页，页水平居中
-        const float zw = (float)w / (float)g_cfg.page_phys_w();
-        const float zh = (float)h / (float)g_cfg.page_phys_h();
-        if (g_cMain) g_cMain->m_zoom_factor = (zw < zh) ? zw : zh;
-        g_center_offset = (w - g_cfg.page_phys_w() * (g_cMain ? g_cMain->m_zoom_factor : 1.0f)) * 0.5f;
+        // P1 分页：缩放按窗口适配整页，统一用客户区原始像素计算
+        //（与 SimpleContainer::resize 同一公式，两处结果一致），页水平居中。
+        // 渲染 DC 的 DPI 系数不可省略：doc -> 物理像素 = zoom * dpi_s。
+        const float dpi_s = g_cMain ? g_cMain->dc_dpi_scale() : 1.0f;
+        const float zw = (float)raw_w / ((float)g_cfg.page_phys_w() * dpi_s);
+        const float zh = (float)raw_h / ((float)g_cfg.page_phys_h() * dpi_s);
+        const float zoom = (zw < zh) ? zw : zh;
+        if (g_cMain) g_cMain->m_zoom_factor = zoom;
+        // g_center_offset 在 present() 的 Scale(zoom) 之前生效，属**文档坐标**：
+        // 文档坐标下的可视宽度 = raw_w / (zoom * dpi_s)，纸面白列中心与内容列中心
+        // 一致，故按内容列宽 page_content_w 居中。
+        // 注意不能再乘 zoom（会把物理宽度混进文档坐标，纸面被推到左边）。
+        const float doc_w = (float)raw_w / (zoom * dpi_s);
+        g_center_offset = (doc_w - (float)g_cfg.page_content_w()) * 0.5f;
     }
     else
     {
@@ -246,6 +264,29 @@ void LogToFile(const std::string& message)
     std::wstring dir = std::wstring(tmp) + g_cfg.temp_dir + L"\\";
     CreateDirectoryW(dir.c_str(), nullptr);
     return fs::path(dir).generic_string();
+}
+
+// C4：清理临时字体目录里 24 小时前的旧字体文件。
+// 保守策略：只删 24h 前的文件，避免与 build_font_index 写盘竞态（新文件正在使用）；
+// 失败一律忽略（文件被占用时 fs::remove 会失败，静默跳过）。
+void clear_temp_fonts()
+{
+    wchar_t tmp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + g_cfg.temp_dir;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec))
+    {
+        if (ec) break;
+        std::error_code ec2;
+        if (!entry.is_regular_file(ec2)) continue;
+        const std::string ext = to_lower(entry.path().extension().string());
+        if (ext != ".ttf" && ext != ".otf" && ext != ".woff") continue;
+        const auto mtime = entry.last_write_time(ec2);
+        if (ec2) continue;
+        if (fs::file_time_type::clock::now() - mtime > std::chrono::hours(24))
+            fs::remove(entry.path(), ec2);
+    }
 }
 
 // 工具：把路径拷到堆，返回指针

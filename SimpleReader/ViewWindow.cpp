@@ -160,17 +160,24 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN:
     {
-        if (!g_cMain || !g_cMain->m_doc) { return 0; }
+        // C1：分章模式下 m_doc 恒空，改用 has_doc()（m_docs 非空也可用），
+        // 与 WM_MOUSEMOVE 同模式：convert_coordinate 后按全局 y 取命中章文档派发。
+        if (!g_cMain || !g_cMain->has_doc()) { return 0; }
 
         POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         g_cMain->on_lbutton_down(pt.x / g_cMain->m_zoom_factor, pt.y / g_cMain->m_zoom_factor);
         convert_coordinate(pt);
 
-        g_cMain->m_doc->on_lbutton_down(litehtml::pixel_t(static_cast<float>(pt.x)),
-            litehtml::pixel_t(static_cast<float>(pt.y)),
-            litehtml::pixel_t(0), 
-            litehtml::pixel_t(0), 
-            redraw_func);
+        // 分章：全局 y 换算为命中章局部 y 再派发
+        float ly = 0.0f;
+        if (auto doc = g_cMain->doc_at_y(static_cast<float>(pt.y), &ly))
+        {
+            doc->on_lbutton_down(litehtml::pixel_t(static_cast<float>(pt.x)),
+                litehtml::pixel_t(ly),
+                litehtml::pixel_t(0),
+                litehtml::pixel_t(0),
+                redraw_func);
+        }
 
         return 0;
     }
@@ -182,19 +189,22 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
         }
 
-        if (g_cMain && g_cMain->m_doc)
+        // C1：同上——分章模式下以 has_doc() 判定，按命中章文档派发
+        if (g_cMain && g_cMain->has_doc())
         {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             g_cMain->on_lbutton_up();
             convert_coordinate(pt);
 
-        
-            g_cMain->m_doc->on_lbutton_up(litehtml::pixel_t(static_cast<float>(pt.x)),
-                litehtml::pixel_t(static_cast<float>(pt.y)),
-                litehtml::pixel_t(0), 
-                litehtml::pixel_t(0), 
-                redraw_func);
-
+            float ly = 0.0f;
+            if (auto doc = g_cMain->doc_at_y(static_cast<float>(pt.y), &ly))
+            {
+                doc->on_lbutton_up(litehtml::pixel_t(static_cast<float>(pt.x)),
+                    litehtml::pixel_t(ly),
+                    litehtml::pixel_t(0),
+                    litehtml::pixel_t(0),
+                    redraw_func);
+            }
         }
         return 0;
     }
@@ -204,7 +214,9 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
         }
-        if (g_cMain)
+        // C1：on_lbutton_dblclk 在 SimpleContainer 内部基于全局 m_lines/m_plainText
+        // 选词（present 已按全部分章累积），无需逐章派发；仅补 has_doc() 守卫。
+        if (g_cMain && g_cMain->has_doc())
         {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             g_cMain->on_lbutton_dblclk(pt.x / g_cMain->m_zoom_factor, pt.y / g_cMain->m_zoom_factor);

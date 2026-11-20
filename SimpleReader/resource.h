@@ -80,6 +80,11 @@
 #define IDM_LAYOUT_PARA_SPACE         40104
 #define IDM_LAYOUT_INDENT             40105
 #define IDM_LAYOUT_JUSTIFY            40106
+// M4 body style override
+#define IDM_LAYOUT_OVERRIDE           40056   // 正文字号覆盖
+#define IDM_LAYOUT_OVERRIDE_FONT      40057   // 正文字体覆盖
+// M4 第三批 A：偏好设置对话框
+#define IDM_PREFERENCES               40058
 #define IDM_BOOKMARK_JUMP_BASE        40060   // +i（最多 40 项：40060-40099）
 #define ID_BACKGROUND_COLOR_DEFAULT 40035
 #define ID_BACKGROUND_COLOR_BEIGE 40036

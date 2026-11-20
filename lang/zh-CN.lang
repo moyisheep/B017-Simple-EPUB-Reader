@@ -22,6 +22,7 @@ menu.file.open|打开(&O)...	Ctrl+O
 menu.file.exit|退出(&X)
 menu.file.about|关于 SimpleReader(&A)
 menu.settings|设置
+menu.settings.preferences|偏好设置(&P)...	Ctrl+,
 menu.settings.epub_fonts|加载 EPUB 自带字体
 menu.settings.hover_preview|启用 悬停预览
 menu.settings.click_preview|启用 点击预览
@@ -79,6 +80,24 @@ dlg.font.caption|选择字体
 dlg.font.available|可用字体:
 dlg.font.realtime_preview|启用实时预览
 dlg.about.title|关于 SimpleReader
+dlg.prefs.title|偏好设置
+dlg.prefs.tab.typography|排版
+dlg.prefs.tab.display|显示
+dlg.prefs.tab.behavior|行为
+dlg.prefs.font_size|正文字号
+dlg.prefs.line_height|行距
+dlg.prefs.para_space|段间距（px）
+dlg.prefs.indent|首行缩进（em）
+dlg.prefs.justify|两端对齐
+dlg.prefs.override_size|正文字号覆盖（忽略书内字号）
+dlg.prefs.override_font|正文字体覆盖（忽略书内字体）
+dlg.prefs.theme|主题
+dlg.prefs.paged_mode|分页模式（A4 版式）
+dlg.prefs.page_margin|页边距（mm）
+dlg.prefs.show_toc|显示目录栏
+dlg.prefs.show_statusbar|显示状态栏
+dlg.prefs.show_scrollbar|显示滚动条
+dlg.prefs.autoscroll|自动滚屏速度（px/s，0=关）
 dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n渲染管线：litehtml + Direct2D / DirectWrite\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
 
 # ---------- 对话框：打开文件对话框（Tools.cpp GetOpenFileName 的标题与过滤器标签） ----------
@@ -151,3 +170,50 @@ menu.layout|排版
 layout.para_space|段间距（开/关）
 layout.indent|首行缩进（开/关）
 layout.justify|两端对齐
+layout.override_size|正文字号覆盖（忽略书内字号）
+layout.override_font|正文字体覆盖（忽略书内字体）
+
+# ---------- 主页（AppBootstrap.cpp build_homepage 程序化生成） ----------
+home.title|Simple Reader
+home.subtitle|轻量本地图书阅读器
+home.section.time|总阅读时长
+home.section.guide|如何开始阅读
+home.guide.menu|菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件
+home.guide.drag|拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开
+home.guide.assoc|双击打开 - 将 EPUB 文件关联到本程序后，直接双击文件打开
+
+# ---------- 阅读统计窗口（StatsPanel.cpp） ----------
+stats.title|阅读统计
+stats.refresh|刷新
+stats.sep|  ｜  
+stats.summary.loading|正在读取统计数据库…
+stats.summary.total|总阅读时长：
+stats.summary.today|今日阅读时长：
+stats.summary.streak|连续阅读天数：
+stats.summary.streak_unit| 天
+stats.summary.week_total|本周合计：
+stats.summary.daily_avg|日均：
+stats.summary.data_dir|数据目录：
+stats.summary.dir_missing|（无法定位「文档」目录）
+stats.chart.title|近 7 日每日阅读时长
+stats.chart.empty|近 7 日暂无阅读记录
+stats.chart.no_db|未找到 Time.db（暂无阅读数据）
+stats.day.today|今天
+stats.books.title|每本书累计阅读时长 Top 10
+stats.books.empty|（Books.db 无记录或不可读）
+stats.book.unknown|（未知书名）
+stats.books.line|%llu. 《%s》 %s %d%% ｜ 累计：%s ｜ 最后阅读：%s
+stats.rel.yesterday|昨天
+stats.rel.days_ago|%lld 天前
+stats.rel.date|%04d-%02d-%02d
+stats.rel.unknown|—
+stats.dur.zero|0 秒
+stats.dur.days_hours|%lld 天 %lld 小时
+stats.dur.hours_mins|%lld 小时 %02lld 分
+stats.dur.mins_secs|%lld 分 %02lld 秒
+stats.dur.secs|%lld 秒
+stats.short.zero|0
+stats.short.secs|%.0f 秒
+stats.short.mins|%.0f 分
+stats.short.hours1|%.1f 小时
+stats.short.hours|%.0f 小时

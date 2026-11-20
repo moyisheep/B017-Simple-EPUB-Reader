@@ -6,7 +6,11 @@
 //       - 总阅读时长 / 今日阅读时长 / 连续阅读天数（Time.db: reading_time）
 //       - 近 7 日每日时长柱状图（Direct2D 自绘，带数值标签）
 //       - 每本书累计时长 Top 10（Books.db: books，含书名与最后阅读时间）
-//   * 帧率无关：打开时查询一次 + 「刷新」按钮手动查询，无定时器/轮询。
+//   * 主题适配：全部颜色取自 theme::current() token（含 D2D 图表画刷、STATIC 文字色、
+//     窗口背景）；theme::apply 不广播，窗口可见时用低频定时器（700ms）轮询 theme::id
+//     变化并重绘（不查数据）。
+//   * DPI 适配：字号与布局随 GetDpiForWindow 缩放（PerMonitorV2；本机 120%）。
+//   * 帧率无关：数据只在打开时与点「刷新」时查询；主题轮询仅比较整型 id，无数据开销。
 //   * 窗口关闭仅隐藏（WM_CLOSE -> SW_HIDE），幂等复用。
 //
 // 数据库路径与 ReadingRecorder 完全一致（AppBootstrap.cpp）：
@@ -36,12 +40,14 @@
 
 #include "StatsPanel.h"
 #include "Theme.h"
+#include "Lang.h"
 
 #include <windows.h>
 #include <shlobj.h>     // SHGetKnownFolderPath / FOLDERID_Documents
 #include <d2d1.h>       // Direct2D 柱状图（独立自建 Factory / RenderTarget）
 #include <dwrite.h>     // DirectWrite 图表文字
 #include <sqlite3.h>    // sqlite3 C API（主程序已链接）
+#include <algorithm>    // std::clamp（脏数据防御）
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -53,18 +59,24 @@
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
 
+// 子窗口在 PMv2 下收到的是 WM_DPICHANGED_AFTERPARENT（父窗口完成布局后转发），
+// 老 SDK 的 winuser.h 可能未定义该消息号，这里兜底（值见微软文档）。
+#ifndef WM_DPICHANGED_AFTERPARENT
+#define WM_DPICHANGED_AFTERPARENT 0x02E3
+#endif
+
 namespace
 {
 
 // ---------------------------------------------------------------- 常量 ----
 constexpr wchar_t kPanelClass[]  = L"SimpleReader_StatsPanel";
 constexpr wchar_t kChartClass[]  = L"SimpleReader_StatsChart";
-constexpr wchar_t kWindowTitle[] = L"阅读统计";
 constexpr int      kDefaultW     = 720;   // 客户区约 720 x 560
 constexpr int      kDefaultH     = 560;
 constexpr int      kMinW         = 560;
 constexpr int      kMinH         = 500;
 constexpr int      kIdRefresh    = 2001;  // 「刷新」按钮控件 ID
+constexpr UINT_PTR kIdThemePoll  = 3001;  // 主题轮询定时器（仅窗口可见时运行）
 
 // 与 AppBootstrap.cpp 一致：documents_dir() / g_cfg.appName / "data"
 constexpr wchar_t kAppName[]    = L"Simple Reader";
@@ -170,43 +182,53 @@ void split_days(int64_t startUs, int64_t endUs, int64_t durUs,
 }
 
 // 时长（秒）-> "X 天 X 小时" / "X 小时 XX 分" / "X 分 XX 秒" / "X 秒"
+// 模板来自 lang 键 stats.dur.*（swprintf_s 格式化，含 %lld / %02lld）
 std::wstring fmt_duration(int64_t sec)
 {
-    if (sec <= 0) return L"0 秒";
+    if (sec <= 0) return lang::tr("stats.dur.zero");
     wchar_t buf[96]{};
     const int64_t dd = sec / 86400;
     const int64_t hh = (sec % 86400) / 3600;
     const int64_t mm = (sec % 3600) / 60;
     const int64_t ss = sec % 60;
-    if (dd > 0)      swprintf_s(buf, L"%lld 天 %lld 小时", static_cast<long long>(dd), static_cast<long long>(hh));
-    else if (hh > 0) swprintf_s(buf, L"%lld 小时 %02lld 分", static_cast<long long>(hh), static_cast<long long>(mm));
-    else if (mm > 0) swprintf_s(buf, L"%lld 分 %02lld 秒", static_cast<long long>(mm), static_cast<long long>(ss));
-    else             swprintf_s(buf, L"%lld 秒", static_cast<long long>(ss));
+    if (dd > 0)      swprintf_s(buf, lang::tr("stats.dur.days_hours"), static_cast<long long>(dd), static_cast<long long>(hh));
+    else if (hh > 0) swprintf_s(buf, lang::tr("stats.dur.hours_mins"), static_cast<long long>(hh), static_cast<long long>(mm));
+    else if (mm > 0) swprintf_s(buf, lang::tr("stats.dur.mins_secs"), static_cast<long long>(mm), static_cast<long long>(ss));
+    else             swprintf_s(buf, lang::tr("stats.dur.secs"), static_cast<long long>(ss));
     return buf;
 }
 
-// 图表数值标签（短格式）
+// 图表数值标签（短格式，模板来自 lang 键 stats.short.*）
 std::wstring fmt_short_duration(double sec)
 {
     wchar_t buf[64]{};
-    if (sec < 1.0)          return L"0";
-    if (sec < 60.0)         { swprintf_s(buf, L"%.0f 秒", sec);  return buf; }
-    if (sec < 3600.0)       { swprintf_s(buf, L"%.0f 分", sec / 60.0); return buf; }
-    if (sec < 36000.0)      { swprintf_s(buf, L"%.1f 小时", sec / 3600.0); return buf; }
-    swprintf_s(buf, L"%.0f 小时", sec / 3600.0);
+    if (sec < 1.0)          return lang::tr("stats.short.zero");
+    if (sec < 60.0)         { swprintf_s(buf, lang::tr("stats.short.secs"), sec);  return buf; }
+    if (sec < 3600.0)       { swprintf_s(buf, lang::tr("stats.short.mins"), sec / 60.0); return buf; }
+    if (sec < 36000.0)      { swprintf_s(buf, lang::tr("stats.short.hours1"), sec / 3600.0); return buf; }
+    swprintf_s(buf, lang::tr("stats.short.hours"), sec / 3600.0);
     return buf;
 }
 
-// 微秒时间戳 -> "2026-11-18 21:04"；无效返回 "—"
-std::wstring fmt_datetime_us(int64_t us)
+// 最后阅读相对时间：今天 / 昨天 / N 天前；超过 30 天回退为日期（模板见 lang 键）
+std::wstring fmt_relative_us(int64_t us, int64_t todayNum)
 {
-    if (us <= 0) return L"—";
+    if (us <= 0) return lang::tr("stats.rel.unknown");
+    const int64_t diff = todayNum - local_day_num(us);
+    if (diff <= 0) return lang::tr("stats.day.today");
+    if (diff == 1) return lang::tr("stats.rel.yesterday");
+    if (diff <= 30)
+    {
+        wchar_t buf[48]{};
+        swprintf_s(buf, lang::tr("stats.rel.days_ago"), static_cast<long long>(diff));
+        return buf;
+    }
     const time_t secs = static_cast<time_t>(us / 1000000);
     struct tm ltm {};
-    if (localtime_s(&ltm, &secs) != 0) return L"—";
-    wchar_t buf[64]{};
-    swprintf_s(buf, L"%04d-%02d-%02d %02d:%02d",
-               ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday, ltm.tm_hour, ltm.tm_min);
+    if (localtime_s(&ltm, &secs) != 0) return lang::tr("stats.rel.unknown");
+    wchar_t buf[32]{};
+    swprintf_s(buf, lang::tr("stats.rel.date"),
+               ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
     return buf;
 }
 
@@ -222,6 +244,19 @@ std::wstring path_leaf_wide(const std::wstring& p)
 {
     const size_t pos = p.find_last_of(L"/\\");
     return pos == std::wstring::npos ? p : p.substr(pos + 1);
+}
+
+// 窗口 DPI 缩放系数（PerMonitorV2；96 = 100%）
+float dpi_scale(HWND hwnd)
+{
+    return static_cast<float>(GetDpiForWindow(hwnd)) / 96.0f;
+}
+
+// COLORREF -> D2D1_COLOR_F（图表画刷用主题 token 时转换）
+D2D1_COLOR_F colorref_to_d2d(COLORREF c)
+{
+    return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f,
+                        GetBValue(c) / 255.0f, 1.0f);
 }
 
 // ------------------------------------------------------------- 数据模型 ----
@@ -240,6 +275,8 @@ struct StatsData
     int64_t totalSec = 0;      // 总阅读时长（秒）
     int64_t todaySec = 0;      // 今日阅读时长（秒）
     int     streak   = 0;      // 连续阅读天数
+    int64_t weekTotalSec = 0;  // 近 7 日合计（秒）
+    int     weekActiveDays = 0;// 近 7 日有阅读的天数（日均分母）
     double  day7Sec[7] = {};   // 近 7 日每日秒数（index 0 = 6 天前，6 = 今天）
     int64_t day7Num[7] = {};   // 近 7 日各自的"本地日序号"（与查询结果对齐）
     int64_t todayNum  = 0;     // 今天的本地日序号
@@ -256,7 +293,11 @@ std::wstring g_dbDir;      // 数据目录（界面上提示用）
 bool open_db_readonly(const std::wstring& file, sqlite3** db)
 {
     const std::string p = wide_to_utf8(file.c_str());
-    return sqlite3_open_v2(p.c_str(), db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK;
+    if (sqlite3_open_v2(p.c_str(), db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK)
+        return true;
+    // 失败时 sqlite3 仍可能写出非空句柄（官方要求无论成败都 close），否则泄漏
+    if (db && *db) { sqlite3_close(*db); *db = nullptr; }
+    return false;
 }
 
 // 读取 Time.db 的 reading_time 表，汇总总/今日/连续天数/近 7 日时长。
@@ -343,7 +384,7 @@ bool load_books_top(const std::wstring& file, StatsData& d)
             const std::wstring path =
                 utf8_to_wide(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3)));
             if (b.title.empty()) b.title = path_leaf_wide(path);   // 书名缺省兜底
-            if (b.title.empty()) b.title = L"（未知书名）";
+            if (b.title.empty()) b.title = lang::tr("stats.book.unknown");
             d.books.push_back(std::move(b));
         }
         sqlite3_finalize(stmt);
@@ -365,10 +406,13 @@ void build_day7(StatsData& d)
         dt.tm_mday -= (6 - i);
         const time_t t = mktime(&dt);                     // 归一化到目标日期
         d.day7Num[i] = t >= 0 ? local_day_num(static_cast<int64_t>(t) * 1000000) : 0;
-        wchar_t buf[32]{};
-        if (i == 6) swprintf_s(buf, L"今天");
-        else        swprintf_s(buf, L"%02d/%02d", dt.tm_mon + 1, dt.tm_mday);
-        d.day7Label[i] = buf;
+        if (i == 6) d.day7Label[i] = lang::tr("stats.day.today");
+        else
+        {
+            wchar_t buf[32]{};
+            swprintf_s(buf, L"%02d/%02d", dt.tm_mon + 1, dt.tm_mday);
+            d.day7Label[i] = buf;
+        }
     }
     d.todayNum = d.day7Num[6];
 }
@@ -405,6 +449,22 @@ ID2D1SolidColorBrush*  g_brValue    = nullptr;    // 数值标签
 IDWriteTextFormat*     g_tfCaption  = nullptr;
 IDWriteTextFormat*     g_tfValue    = nullptr;
 IDWriteTextFormat*     g_tfDay      = nullptr;
+int      g_themeId = -1;      // 已应用的 theme::id（WM_TIMER 检测切换用）
+HBRUSH   g_bgBrush = nullptr; // 面板背景画刷（随主题重建）
+COLORREF g_bgColor = static_cast<COLORREF>(-1);
+
+// 面板背景画刷：主题变化时惰性重建
+HBRUSH bg_brush()
+{
+    const COLORREF c = theme::current().window_bg;
+    if (!g_bgBrush || g_bgColor != c)
+    {
+        if (g_bgBrush) DeleteObject(g_bgBrush);
+        g_bgBrush = CreateSolidBrush(c);
+        g_bgColor = c;
+    }
+    return g_bgBrush;
+}
 
 bool ensure_d2d()
 {
@@ -419,33 +479,47 @@ bool ensure_d2d()
     return true;
 }
 
-bool create_text_formats()
+// 图表字号随 DPI 缩放（PerMonitorV2；120% 下 14/12 -> 17.5/15）
+bool create_text_formats(HWND hwnd)
 {
+    const float s = dpi_scale(hwnd);
+    // 任一步失败时释放已建格式：否则残留的非空格式会让绘制条件
+    // （三者全非空）永远不成立，图表永久空白且不会重试
+    auto fail = []
+    {
+        safe_release(&g_tfCaption);
+        safe_release(&g_tfValue);
+        safe_release(&g_tfDay);
+        return false;
+    };
     if (FAILED(g_dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        14.0f, L"zh-CN", &g_tfCaption))) return false;
+        14.0f * s, L"zh-CN", &g_tfCaption))) return fail();
     if (FAILED(g_dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.0f, L"zh-CN", &g_tfValue))) return false;
+        12.0f * s, L"zh-CN", &g_tfValue))) return fail();
     if (FAILED(g_dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.0f, L"zh-CN", &g_tfDay))) return false;
+        12.0f * s, L"zh-CN", &g_tfDay))) return fail();
     g_tfValue->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     g_tfDay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     return true;
 }
 
+// 画刷全部取自 theme::current() token（柱体/数值用 accent，文字用 primary/secondary，
+// 轴/占位用 border）；颜色在创建时固化，主题切换后由 refresh_theme() 销毁重建。
 bool create_brushes()
 {
-    auto solid = [](float r, float g, float b, ID2D1SolidColorBrush** out) -> HRESULT
-    { return g_rt->CreateSolidColorBrush(D2D1::ColorF(r, g, b, 1.0f), out); };
+    const theme::ThemeTokens& t = theme::current();
+    auto solid = [](D2D1_COLOR_F c, ID2D1SolidColorBrush** out) -> HRESULT
+    { return g_rt->CreateSolidColorBrush(c, out); };
 
-    return SUCCEEDED(solid(0.29f, 0.56f, 0.89f, &g_brBar))      // 柱体：蓝
-        && SUCCEEDED(solid(0.82f, 0.85f, 0.90f, &g_brStub))     // 零值占位：浅灰
-        && SUCCEEDED(solid(0.78f, 0.81f, 0.85f, &g_brAxis))     // 基线
-        && SUCCEEDED(solid(0.36f, 0.39f, 0.44f, &g_brText))     // 日期
-        && SUCCEEDED(solid(0.20f, 0.24f, 0.30f, &g_brCaption))  // 标题
-        && SUCCEEDED(solid(0.13f, 0.40f, 0.75f, &g_brValue));   // 数值
+    return SUCCEEDED(solid(colorref_to_d2d(t.accent), &g_brBar))          // 柱体：强调色
+        && SUCCEEDED(solid(colorref_to_d2d(t.border), &g_brStub))         // 零值占位：边框色
+        && SUCCEEDED(solid(colorref_to_d2d(t.border), &g_brAxis))         // 基线：边框色
+        && SUCCEEDED(solid(colorref_to_d2d(t.text_secondary), &g_brText)) // 日期：次要文字
+        && SUCCEEDED(solid(colorref_to_d2d(t.text_primary), &g_brCaption))// 标题：主文字
+        && SUCCEEDED(solid(colorref_to_d2d(t.accent), &g_brValue));       // 数值：强调色
 }
 
 // 设备丢失 / 窗口销毁时释放（文字格式与 Factory 保留与否由调用方决定）
@@ -489,13 +563,19 @@ void draw_chart(HWND hwnd)
 
     if (!g_rt)     // 惰性创建 HwndRenderTarget（窗口首次显示 / 设备重建后）
     {
+        // 显式 96 DPI：让 1 DIP == 1 物理像素。dpiX/dpiY 传 0（默认）时 RT 会采用
+        // 系统 DPI（如 120），其 1.25 倍坐标映射会与下方手写 *s 缩放叠加成 1.5625，
+        // 且把物理客户区尺寸当 DIP 用，导致右侧柱子与日期标签被裁。
+        // 固定 96 后 DIP 与像素 1:1，手动 *s 缩放就是唯一的 DPI 适配来源。
+        const D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), 96.0f, 96.0f);
         D2D1_SIZE_U size = D2D1::SizeU(w, h);
         g_d2dFactory->CreateHwndRenderTarget(
-            D2D1::RenderTargetProperties(),
+            rtp,
             D2D1::HwndRenderTargetProperties(hwnd, size),
             &g_rt);
         if (g_rt && !create_brushes()) release_rt_resources();
-        if (g_rt && g_tfCaption == nullptr && !create_text_formats())
+        if (g_rt && g_tfCaption == nullptr && !create_text_formats(hwnd))
             release_rt_resources();   // 文字格式创建失败：放弃本次绘制，下次重建
     }
     else
@@ -505,48 +585,60 @@ void draw_chart(HWND hwnd)
             g_rt->Resize(D2D1::SizeU(w, h));      // 兜底：WM_SIZE 之外的尺寸变化
     }
 
+    bool    drew   = false;   // 本次是否成功 BeginDraw 过（设备丢失重绘的防死循环条件）
+    HRESULT drawHr = S_OK;
     if (g_rt && g_tfCaption && g_tfValue && g_tfDay &&
         g_brBar && g_brStub && g_brAxis && g_brText && g_brCaption && g_brValue)
     {
         const float fw = static_cast<float>(w);
         const float fh = static_cast<float>(h);
+        const float s  = dpi_scale(hwnd);   // 几何量随 DPI 缩放（字号已按 DPI 创建）
 
         g_rt->BeginDraw();
-        g_rt->Clear(theme::current().content_bg);   // C2：主题统计窗背景
+        drew = true;
+        g_rt->Clear(colorref_to_d2d(theme::current().window_bg));   // 主题统计窗背景
 
         // 图表标题
-        const std::wstring cap = L"近 7 日每日阅读时长";
+        const std::wstring cap = lang::tr("stats.chart.title");
         g_rt->DrawText(cap.c_str(), static_cast<UINT32>(cap.size()), g_tfCaption,
-                       D2D1::RectF(12.0f, 6.0f, fw - 12.0f, 30.0f), g_brCaption);
+                       D2D1::RectF(12.0f * s, 6.0f * s, fw - 12.0f * s, 30.0f * s), g_brCaption);
 
-        const float px0 = 14.0f, px1 = fw - 14.0f;
-        const float top = 40.0f, bottom = fh - 30.0f;
+        const float px0 = 14.0f * s, px1 = fw - 14.0f * s;
+        const float top = 40.0f * s, bottom = fh - 30.0f * s;
 
         double maxSec = 0.0;
         for (double v : g_data.day7Sec) if (v > maxSec) maxSec = v;
 
-        if (bottom > top + 20.0f && px1 > px0 + 20.0f && maxSec <= 0.0)
+        if (bottom > top + 20.0f * s && px1 > px0 + 20.0f * s && maxSec <= 0.0)
         {
             // 7 天内没有任何阅读记录
             const std::wstring empty = g_data.timeOk
-                ? L"近 7 日暂无阅读记录" : L"未找到 Time.db（暂无阅读数据）";
+                ? lang::tr("stats.chart.empty") : lang::tr("stats.chart.no_db");
             g_rt->FillRectangle(D2D1::RectF(px0, bottom - 1.0f, px1, bottom), g_brAxis);
             g_rt->DrawText(empty.c_str(), static_cast<UINT32>(empty.size()), g_tfValue,
                            D2D1::RectF(px0, top, px1, bottom), g_brText);
         }
-        else if (bottom > top + 20.0f && px1 > px0 + 20.0f)
+        else if (bottom > top + 20.0f * s && px1 > px0 + 20.0f * s)
         {
             const double nice = nice_max(maxSec);
             const float  plotH = bottom - top;
+            // 柱与两类标签共用同一横向基准：client 宽（DIP/像素，RT 固定 96 DPI 后 1:1）
+            // 减同一左右边距，再按 7 格均分。不要在任一分支另取宽度来源，否则两套间距。
             const float  slot  = (px1 - px0) / 7.0f;
+            const auto   slotCenter = [&](int i) { return px0 + slot * (static_cast<float>(i) + 0.5f); };
+            const auto   slotRect   = [&](int i) {
+                return D2D1::RectF(px0 + slot * static_cast<float>(i), top,
+                                   px0 + slot * static_cast<float>(i + 1), bottom);
+            };
             float barW = slot * 0.55f;
-            if (barW > 70.0f) barW = 70.0f;
+            if (barW > 70.0f * s) barW = 70.0f * s;
 
             g_rt->FillRectangle(D2D1::RectF(px0, bottom - 1.0f, px1, bottom), g_brAxis);
 
             for (int i = 0; i < 7; ++i)
             {
-                const float  cx = px0 + slot * static_cast<float>(i) + slot * 0.5f;
+                const D2D1_RECT_F slotRc = slotRect(i);   // 本格：柱体与标签共用
+                const float  cx = slotCenter(i);
                 const double v  = g_data.day7Sec[i];
                 float bh = static_cast<float>(v / nice * static_cast<double>(plotH));
                 if (bh < 0.0f)          bh = 0.0f;
@@ -565,29 +657,35 @@ void draw_chart(HWND hwnd)
                         g_brStub);
                 }
 
-                // 数值标签（柱顶上方，居中）
+                // 数值标签（柱顶上方，居中；宽度与本格一致）
                 const std::wstring vs = fmt_short_duration(v);
-                D2D1_RECT_F vr = D2D1::RectF(cx - slot * 0.5f, bottom - bh - 20.0f,
-                                             cx + slot * 0.5f, bottom - bh - 2.0f);
-                if (vr.top < 2.0f) { vr.top = 2.0f; vr.bottom = vr.top + 18.0f; }
+                D2D1_RECT_F vr = D2D1::RectF(slotRc.left, bottom - bh - 20.0f * s,
+                                             slotRc.right, bottom - bh - 2.0f * s);
+                if (vr.top < 2.0f * s) { vr.top = 2.0f * s; vr.bottom = vr.top + 18.0f * s; }
                 g_rt->DrawText(vs.c_str(), static_cast<UINT32>(vs.size()), g_tfValue,
                                vr, g_brValue);
 
-                // 日期标签（基线下方，居中）
+                // 日期标签（基线下方，居中；与本格同宽同中心）
                 const std::wstring& ds = g_data.day7Label[i];
                 g_rt->DrawText(ds.c_str(), static_cast<UINT32>(ds.size()), g_tfDay,
-                               D2D1::RectF(cx - slot * 0.5f, bottom + 2.0f,
-                                           cx + slot * 0.5f, bottom + 26.0f),
+                               D2D1::RectF(slotRc.left, bottom + 2.0f * s,
+                                           slotRc.right, bottom + 26.0f * s),
                                g_brText);
             }
         }
 
-        const HRESULT hr = g_rt->EndDraw();
-        if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET))
-            release_rt_resources();   // 设备丢失：下次 WM_PAINT 重建
+        drawHr = g_rt->EndDraw();
     }
 
     EndPaint(hwnd, &ps);
+
+    // 设备丢失：释放资源后必须主动触发重绘，否则图表一直空白（WM_PAINT 不会自己再来）。
+    // 放在 EndPaint 之后，否则本次 EndPaint 会把刚失效的区域一并验证掉。
+    if (drew && drawHr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET))
+    {
+        release_rt_resources();
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
 }
 
 // ------------------------------------------------------------- 窗口实现 ----
@@ -610,30 +708,62 @@ void release_all()
     safe_release(&g_dwrite);
     if (g_fontUi)   { DeleteObject(g_fontUi);   g_fontUi   = nullptr; }
     if (g_fontList) { DeleteObject(g_fontList); g_fontList = nullptr; }
+    if (g_bgBrush)  { DeleteObject(g_bgBrush);  g_bgBrush  = nullptr; }
     g_hSummary = g_hBooks = g_hChart = g_hBtn = nullptr;
     g_hPanel = nullptr;
+}
+
+// 主题切换（WM_TIMER 检测到 theme::id 变化）：画刷颜色已固化，销毁后
+// 下一帧 WM_PAINT 按新 token 重建；STATIC 文字色由 WM_CTLCOLORSTATIC 实时取新值。
+void refresh_theme()
+{
+    const int cur = theme::id();
+    if (cur == g_themeId) return;
+    g_themeId = cur;
+    release_rt_resources();
+    if (g_bgBrush) { DeleteObject(g_bgBrush); g_bgBrush = nullptr; g_bgColor = static_cast<COLORREF>(-1); }
+    if (g_hPanel)   // InvalidateRect(g_hPanel) 不会重绘 STATIC 子控件，必须带 ALLCHILDREN
+        RedrawWindow(g_hPanel, nullptr, nullptr,
+                     RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+// 界面字体（随 DPI 缩放；失败时保留旧字体）
+bool create_fonts(HWND panel)
+{
+    const UINT dpi = GetDpiForWindow(panel);
+    HFONT fUi = CreateFontW(-MulDiv(16, static_cast<int>(dpi), 96), 0, 0, 0, FW_NORMAL,
+                            FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                            L"Microsoft YaHei UI");
+    HFONT fList = CreateFontW(-MulDiv(14, static_cast<int>(dpi), 96), 0, 0, 0, FW_NORMAL,
+                              FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                              L"Microsoft YaHei UI");
+    if (!fUi || !fList)
+    {
+        if (fUi)   DeleteObject(fUi);
+        if (fList) DeleteObject(fList);
+        return false;
+    }
+    if (g_fontUi)   DeleteObject(g_fontUi);
+    if (g_fontList) DeleteObject(g_fontList);
+    g_fontUi = fUi;
+    g_fontList = fList;
+    SendMessageW(g_hSummary, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBtn,     WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBooks,   WM_SETFONT, reinterpret_cast<WPARAM>(g_fontList), TRUE);
+    return true;
 }
 
 // 创建子控件：摘要静态文本 + 刷新按钮 + 图表子窗口 + Top 10 静态文本
 bool create_children(HWND panel)
 {
     const HINSTANCE inst = GetModuleHandleW(nullptr);
-    if (!g_fontUi)
-        g_fontUi = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                               L"Microsoft YaHei UI");
-    if (!g_fontList)
-        g_fontList = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Microsoft YaHei UI");
-    if (!g_fontUi || !g_fontList) return false;
 
-    g_hSummary = CreateWindowExW(0, L"STATIC", L"正在读取统计数据库…",
+    g_hSummary = CreateWindowExW(0, L"STATIC", lang::tr("stats.summary.loading"),
                                  WS_CHILD | WS_VISIBLE | SS_LEFT,
                                  16, 14, 500, 96, panel, nullptr, inst, nullptr);
-    g_hBtn = CreateWindowExW(0, L"BUTTON", L"刷新",
+    g_hBtn = CreateWindowExW(0, L"BUTTON", lang::tr("stats.refresh"),
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                              600, 18, 88, 30, panel,
                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdRefresh)),
@@ -646,13 +776,10 @@ bool create_children(HWND panel)
                                16, 316, 672, 232, panel, nullptr, inst, nullptr);
     if (!g_hSummary || !g_hBtn || !g_hChart || !g_hBooks) return false;
 
-    SendMessageW(g_hSummary, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBtn,     WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBooks,   WM_SETFONT, reinterpret_cast<WPARAM>(g_fontList), TRUE);
-    return true;
+    return create_fonts(panel);
 }
 
-// 布局：摘要固定高、Top 10 固定高，图表吸收剩余空间
+// 布局：摘要固定高、Top 10 固定高，图表吸收剩余空间（全部数值乘 DPI）
 void layout_children(HWND panel)
 {
     if (!g_hSummary || !g_hBtn || !g_hChart || !g_hBooks) return;
@@ -661,22 +788,26 @@ void layout_children(HWND panel)
     const int W = rc.right - rc.left;
     const int H = rc.bottom - rc.top;
 
-    const int m      = 16;    // 左右外边距
-    const int topY   = 14;
-    const int sumH   = 96;    // 摘要 4 行
-    const int gap    = 10;
+    const UINT dpi = GetDpiForWindow(panel);
+    const auto u = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    const int m      = u(16);   // 左右外边距
+    const int topY   = u(14);
+    const int lineH  = u(22);   // 摘要行高（16pt 字体 + 行距）
+    // 摘要预留 5 行：两行统计 + 数据目录（长路径在窄窗口会折行，固定 3 行会裁掉）
+    const int sumH   = lineH * 5 + u(4);
+    const int gap    = u(10);
     const int chartY = topY + sumH + gap;
-    int booksH  = 232;        // Top 10：表头 + 10 行
-    int chartH  = H - chartY - booksH - gap - 12;
-    if (chartH < 140)         // 窗口过小：压缩列表区，保住图表最小高度
+    int booksH  = u(240);       // Top 10：表头 + 10 行
+    int chartH  = H - chartY - booksH - gap - u(12);
+    if (chartH < u(140))        // 窗口过小：压缩列表区，保住图表最小高度
     {
-        chartH = 140;
-        booksH = H - chartY - chartH - 12;
-        if (booksH < 80) booksH = 80;
+        chartH = u(140);
+        booksH = H - chartY - chartH - u(12);
+        if (booksH < u(80)) booksH = u(80);
     }
 
-    MoveWindow(g_hSummary, m, topY, W - 2 * m - 100, sumH, TRUE);
-    MoveWindow(g_hBtn, W - m - 88, topY + 2, 88, 30, TRUE);
+    MoveWindow(g_hSummary, m, topY, W - 2 * m - u(100), sumH, TRUE);
+    MoveWindow(g_hBtn, W - m - u(88), topY + u(2), u(88), u(30), TRUE);
     MoveWindow(g_hChart, m, chartY, W - 2 * m, chartH, TRUE);
     MoveWindow(g_hBooks, m, chartY + chartH + gap, W - 2 * m, booksH, TRUE);
 }
@@ -693,31 +824,60 @@ void refresh_all()
     g_data  = std::move(d);
     g_dbDir = dir;
 
-    // 摘要区
+    // 本周合计 / 日均（纯内存计算：近 7 日求和 ÷ 有阅读天数）
+    double weekSec = 0.0;
+    int    weekDays = 0;
+    for (double v : g_data.day7Sec)
+    {
+        if (v > 0.0) { weekSec += v; ++weekDays; }
+    }
+    g_data.weekTotalSec   = static_cast<int64_t>(weekSec + 0.5);
+    g_data.weekActiveDays = weekDays;
+    const int64_t dailyAvg = weekDays > 0
+        ? static_cast<int64_t>(weekSec / weekDays + 0.5) : 0;
+
+    // 摘要区：两行统计（总/今日/连续 + 本周合计/日均）+ 数据目录
     std::wstring s;
-    s += L"总阅读时长：" + fmt_duration(g_data.totalSec) + L"\r\n";
-    s += L"今日阅读时长：" + fmt_duration(g_data.todaySec) + L"\r\n";
-    s += L"连续阅读天数：" + std::to_wstring(g_data.streak) + L" 天\r\n";
-    s += L"数据目录：" + (dir.empty() ? L"（无法定位「文档」目录）" : dir);
+    s += lang::tr("stats.summary.total") + fmt_duration(g_data.totalSec)
+       + lang::tr("stats.sep") + lang::tr("stats.summary.today") + fmt_duration(g_data.todaySec)
+       + lang::tr("stats.sep") + lang::tr("stats.summary.streak")
+       + std::to_wstring(g_data.streak) + lang::tr("stats.summary.streak_unit") + L"\r\n";
+    s += lang::tr("stats.summary.week_total") + fmt_duration(g_data.weekTotalSec)
+       + lang::tr("stats.sep") + lang::tr("stats.summary.daily_avg") + fmt_duration(dailyAvg)
+       + L"\r\n";
+    s += lang::tr("stats.summary.data_dir")
+       + (dir.empty() ? lang::tr("stats.summary.dir_missing") : dir);
     if (g_hSummary) SetWindowTextW(g_hSummary, s.c_str());
 
-    // 每本书 Top 10（书名 + 累计时长 + 最后阅读时间）
-    std::wstring b = L"每本书累计阅读时长 Top 10";
+    // 每本书 Top 10（排名 + 相对第一名时长的占比/比例条 + 累计时长 + 最后阅读相对时间）
+    std::wstring b = lang::tr("stats.books.title");
     if (g_data.books.empty())
     {
-        b += L"\r\n（Books.db 无记录或不可读）";
+        b += L"\r\n" + std::wstring(lang::tr("stats.books.empty"));
     }
     else
     {
+        const int64_t first = g_data.books.front().totalSec;
         for (size_t i = 0; i < g_data.books.size(); ++i)
         {
             const BookStat& bk = g_data.books[i];
+            const int  pct   = first > 0 ? static_cast<int>(bk.totalSec * 100.0 / first + 0.5) : 0;
+            int cells = first > 0 ? static_cast<int>(bk.totalSec * 8.0 / first + 0.5) : 0;
+            // 脏数据（负时长）会让上式产生负值；wstring::append 负 size_t 会直接崩
+            const int pctClamped = std::clamp(pct, 0, 100);
+            cells = std::clamp(cells, 0, 8);
+            if (cells < 1 && bk.totalSec > 0) cells = 1;
+            std::wstring bar;                          // 8 格块字符比例条（零新依赖）
+            bar.append(static_cast<size_t>(cells), L'█');
+            bar.append(static_cast<size_t>(8 - cells), L'░');
+
             wchar_t line[512]{};
-            swprintf_s(line, L"%zu. 《%s》  累计：%s ｜ 最后阅读：%s",
-                       i + 1,
+            swprintf_s(line, lang::tr("stats.books.line"),
+                       static_cast<unsigned long long>(i + 1),
                        truncate_wide(bk.title, 14).c_str(),
+                       bar.c_str(), pctClamped,
                        fmt_duration(bk.totalSec).c_str(),
-                       fmt_datetime_us(bk.lastOpenUs).c_str());
+                       fmt_relative_us(bk.lastOpenUs, g_data.todayNum).c_str());
             b += L"\r\n";
             b += line;
         }
@@ -739,11 +899,47 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (LOWORD(wParam) == kIdRefresh && HIWORD(wParam) == BN_CLICKED)
             refresh_all();                       // 手动刷新（唯一的再次查询入口）
         return 0;
+    case WM_CTLCOLORSTATIC:
+        // 摘要 / Top10 文字色与背景随主题（背景用与窗口一致的画刷）
+        SetTextColor(reinterpret_cast<HDC>(wParam), theme::current().text_primary);
+        SetBkColor(reinterpret_cast<HDC>(wParam), theme::current().window_bg);
+        return reinterpret_cast<LRESULT>(bg_brush());
+    case WM_ERASEBKGND:
+    {
+        RECT rc {};
+        GetClientRect(hwnd, &rc);
+        FillRect(reinterpret_cast<HDC>(wParam), &rc, bg_brush());
+        return 1;
+    }
+    case WM_SHOWWINDOW:
+        // 仅窗口可见时跑低频主题轮询（theme::apply 不广播，靠 id 变化触发重绘）
+        if (wParam) SetTimer(hwnd, kIdThemePoll, 700, nullptr);
+        else        KillTimer(hwnd, kIdThemePoll);
+        return 0;
+    case WM_TIMER:
+        if (wParam == kIdThemePoll) refresh_theme();
+        return 0;
+    case WM_DPICHANGED:
+    {
+        const auto* pr = reinterpret_cast<const RECT*>(lParam);
+        SetWindowPos(hwnd, nullptr, pr->left, pr->top,
+                     pr->right - pr->left, pr->bottom - pr->top,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        create_fonts(hwnd);
+        layout_children(hwnd);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
     case WM_GETMINMAXINFO:
     {
+        // 最小客户区为 kMinW x kMinH DIP：按当前窗口 DPI 换算并补上边框
+        const UINT dpi = GetDpiForWindow(hwnd);
+        RECT r { 0, 0, MulDiv(kMinW, static_cast<int>(dpi), 96),
+                       MulDiv(kMinH, static_cast<int>(dpi), 96) };
+        AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-        mmi->ptMinTrackSize.x = kMinW;
-        mmi->ptMinTrackSize.y = kMinH;
+        mmi->ptMinTrackSize.x = r.right - r.left;
+        mmi->ptMinTrackSize.y = r.bottom - r.top;
         return 0;
     }
     case WM_CLOSE:
@@ -776,6 +972,15 @@ LRESULT CALLBACK chart_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return 0;
     case WM_ERASEBKGND:
         return 1;                                // 全幅 D2D 覆盖，关闭背景擦除防闪烁
+    case WM_DPICHANGED_AFTERPARENT:
+        // 子窗口收不到 WM_DPICHANGED（PMv2）：父窗口完成新 DPI 布局后收到本消息。
+        // 释放字号与 RT，下一帧 WM_PAINT 按新 DPI 重建（RT 固定 96 DPI，仅几何/字号变）。
+        release_rt_resources();
+        safe_release(&g_tfCaption);
+        safe_release(&g_tfValue);
+        safe_release(&g_tfDay);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     default:
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
@@ -825,13 +1030,17 @@ void stats_show(HWND hParent)
         return;
     }
 
-    // 客户区约 720 x 560
-    RECT rc { 0, 0, kDefaultW, kDefaultH };
-    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    // 客户区约 720 x 560 DIP：先按目标 DPI 换成物理像素，再按窗口样式补边框，
+    // 保证 125% 下客户区仍是 720x560 DIP（布局常量均已乘 dpi_scale，客户区若按
+    // 96 DPI 的原值创建会小 20%，Top10 折行、摘要被裁）。
+    const UINT dpi = hParent ? GetDpiForWindow(hParent) : GetDpiForSystem();
+    const auto u = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    RECT rc { 0, 0, u(kDefaultW), u(kDefaultH) };
+    AdjustWindowRectExForDpi(&rc, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
 
-    g_hPanel = CreateWindowExW(0, kPanelClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
+    g_hPanel = CreateWindowExW(0, kPanelClass, lang::tr("stats.title"), WS_OVERLAPPEDWINDOW,
                                CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                                hParent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_hPanel) {
@@ -849,6 +1058,7 @@ void stats_show(HWND hParent)
 
     layout_children(g_hPanel);
     refresh_all();                 // 打开时查询一次（之后仅手动「刷新」）
+    g_themeId = theme::id();       // 初始主题（WM_TIMER 轮询以此为基线）
 
     ShowWindow(g_hPanel, SW_SHOW);
     SetForegroundWindow(g_hPanel);

@@ -375,3 +375,20 @@ if(SIMPLEADER_BUILD_WX)
             "已跳过 app_wx 目标；app_win 不受影响。")
     endif()
 endif()
+
+# ---------------------------------------------------------------------------
+# platform 适配层（E7 跨平台，见 docs/cross-platform-plan.md 步骤 1）
+# UTF 转换为纯标准实现；win32/linux 后端按平台各留一份（各自整文件被条件编译隔离）
+# ---------------------------------------------------------------------------
+add_library(platform STATIC
+    platform/utf.cpp
+    platform/win32/PlatformWin32.cpp
+    platform/linux/PlatformLinux.cpp
+)
+target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/platform)
+target_compile_features(platform PUBLIC cxx_std_20)
+
+# 平台层单测（独立小目标，不影响主构建产物）
+add_executable(test_utf tests/test_utf.cpp)
+target_link_libraries(test_utf PRIVATE platform)
+set_target_properties(test_utf PROPERTIES EXCLUDE_FROM_DEFAULT_BUILD TRUE)

@@ -27,6 +27,12 @@
 #include <wx/button.h>
 #include <wx/msgdlg.h>
 #include <wx/accel.h>
+#include <wx/notebook.h>
+#include <wx/spinctrl.h>
+#include <wx/combobox.h>
+#include <wx/checkbox.h>
+#include <wx/stattext.h>
+#include <wx/panel.h>
 
 #include <algorithm>
 #include <iterator>
@@ -89,6 +95,201 @@ static void show_about_dialog_wx()
     dlg.ShowModal();
 }
 
+// ---------- M4-A：偏好设置对话框 ----------
+// wxDialog + wxNotebook（排版/显示/行为 三个 Tab）。
+// 确定 = 逐项应用（与各设置现有命令体同款应用逻辑 + 回写当前书 record）；
+// 取消 = 不动任何设置。
+void MainFrame::ShowPreferences()
+{
+    auto label = [](const char* key, const wchar_t* fb) {
+        return wxString(lang::tr_or(key, fb));
+    };
+
+    wxDialog dlg(this, wxID_ANY, label("dlg.prefs.title", L"偏好设置"),
+        wxDefaultPosition, wxSize(560, 560), wxDEFAULT_DIALOG_STYLE);
+    auto* nb = new wxNotebook(&dlg, wxID_ANY);
+
+    // ---- Tab 1：排版 ----
+    wxSpinCtrl* spFont = nullptr;
+    wxSpinCtrlDouble* spLine = nullptr;
+    wxSpinCtrl* spPara = nullptr;
+    wxSpinCtrlDouble* spIndent = nullptr;
+    wxCheckBox* chkJustify = nullptr;
+    wxCheckBox* chkOverSize = nullptr;
+    wxCheckBox* chkOverFont = nullptr;
+    {
+        auto* page = new wxPanel(nb, wxID_ANY);
+        auto* grid = new wxFlexGridSizer(2, 14, 14);
+        grid->AddGrowableCol(1, 1);
+
+        spFont   = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 8, 48, g_cfg.font_size);
+        spLine   = new wxSpinCtrlDouble(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1.0, 3.0, g_cfg.line_height, 0.05);
+        spPara   = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 40, g_cfg.paragraph_spacing_px);
+        spIndent = new wxSpinCtrlDouble(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0.0, 3.0, g_cfg.first_line_indent_em, 0.1);
+        chkJustify = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.justify", L"两端对齐"));
+        chkOverSize = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.override_size", L"正文字号覆盖（忽略书内字号）"));
+        chkOverFont = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.override_font", L"正文字体覆盖（忽略书内字体）"));
+        chkJustify->SetValue(g_cfg.text_align_justify);
+        chkOverSize->SetValue(g_cfg.body_font_override);
+        chkOverFont->SetValue(g_cfg.body_font_family_override);
+
+        auto addRow = [&](wxWindow* ctl, const char* key, const wchar_t* fb) {
+            grid->Add(new wxStaticText(page, wxID_ANY, label(key, fb)), 0, wxALIGN_CENTER_VERTICAL);
+            grid->Add(ctl, 0, wxEXPAND);
+        };
+        addRow(spFont,   "dlg.prefs.font_size", L"正文字号");
+        addRow(spLine,   "dlg.prefs.line_height", L"行距");
+        addRow(spPara,   "dlg.prefs.para_space", L"段间距（px）");
+        addRow(spIndent, "dlg.prefs.indent", L"首行缩进（em）");
+        grid->Add(chkJustify, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+        grid->Add(chkOverSize, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+        grid->Add(chkOverFont, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+
+        page->SetSizer(grid);
+        nb->AddPage(page, label("dlg.prefs.tab.typography", L"排版"));
+    }
+
+    // ---- Tab 2：显示 ----
+    wxComboBox* cmbTheme = nullptr;
+    wxCheckBox* chkPaged = nullptr;
+    wxSpinCtrl* spMargin = nullptr;
+    wxCheckBox* chkToc = nullptr;
+    wxCheckBox* chkStatus = nullptr;
+    wxCheckBox* chkScroll = nullptr;
+    {
+        auto* page = new wxPanel(nb, wxID_ANY);
+        auto* grid = new wxFlexGridSizer(2, 14, 14);
+        grid->AddGrowableCol(1, 1);
+
+        wxArrayString themeNames;
+        themeNames.Add(label("theme.light", L"浅色"));
+        themeNames.Add(label("theme.sepia", L"米色"));
+        themeNames.Add(label("theme.dark", L"夜间"));
+        themeNames.Add(label("theme.green", L"护眼"));
+        themeNames.Add(label("theme.contrast", L"高对比"));
+        cmbTheme = new wxComboBox(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, themeNames, wxCB_READONLY);
+        cmbTheme->SetSelection(std::clamp(theme::id(), 0, (int)themeNames.size() - 1));
+
+        chkPaged = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.paged_mode", L"分页模式（A4 版式）"));
+        chkPaged->SetValue(g_cfg.page_mode != 0);
+        spMargin = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 5, 60, g_cfg.page_margin_mm);
+        chkToc    = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.show_toc", L"显示目录栏"));
+        chkToc->SetValue(g_cfg.displayTOC);
+        chkStatus = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.show_statusbar", L"显示状态栏"));
+        chkStatus->SetValue(g_cfg.displayStatusBar);
+        chkScroll = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.show_scrollbar", L"显示滚动条"));
+        chkScroll->SetValue(g_cfg.displayScrollBar);
+
+        grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.theme", L"主题")), 0, wxALIGN_CENTER_VERTICAL);
+        grid->Add(cmbTheme, 0, wxEXPAND);
+        grid->Add(chkPaged, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+        grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.page_margin", L"页边距（mm）")), 0, wxALIGN_CENTER_VERTICAL);
+        grid->Add(spMargin, 0, wxEXPAND);
+        grid->Add(chkToc, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+        grid->Add(chkStatus, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+        grid->Add(chkScroll, 0, wxEXPAND);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
+
+        page->SetSizer(grid);
+        nb->AddPage(page, label("dlg.prefs.tab.display", L"显示"));
+    }
+
+    // ---- Tab 3：行为 ----
+    wxSpinCtrl* spAuto = nullptr;
+    {
+        auto* page = new wxPanel(nb, wxID_ANY);
+        auto* grid = new wxFlexGridSizer(2, 14, 14);
+        grid->AddGrowableCol(1, 1);
+
+        spAuto = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 2000, g_cfg.autoscroll_px);
+        grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.autoscroll", L"自动滚屏速度（px/s，0=关）")), 0, wxALIGN_CENTER_VERTICAL);
+        grid->Add(spAuto, 0, wxEXPAND);
+
+        page->SetSizer(grid);
+        nb->AddPage(page, label("dlg.prefs.tab.behavior", L"行为"));
+    }
+
+    // ---- 按钮 + 整体布局 ----
+    auto* ok = new wxButton(&dlg, wxID_OK, label("dlg.ok", L"确定"));
+    auto* cancel = new wxButton(&dlg, wxID_CANCEL, label("dlg.cancel", L"取消"));
+    auto* top = new wxBoxSizer(wxVERTICAL);
+    top->Add(nb, 1, wxEXPAND | wxALL, 12);
+    auto* bottom = new wxBoxSizer(wxHORIZONTAL);
+    bottom->AddStretchSpacer();
+    bottom->Add(ok, 0, wxALIGN_CENTER | wxALL, 10);
+    bottom->Add(cancel, 0, wxALIGN_CENTER | wxALL, 10);
+    bottom->AddStretchSpacer();
+    top->Add(bottom, 0, wxEXPAND);
+    dlg.SetSizer(top);
+    dlg.SetSize(wxSize(560, 600));
+    dlg.CenterOnParent();
+
+    if (dlg.ShowModal() != wxID_OK) return;   // 取消 = 不动
+
+    // ---- 确定：逐项应用（与各设置现有命令体同款） ----
+    // 排版
+    g_cfg.font_size = spFont->GetValue();
+    g_cfg.line_height = (float)spLine->GetValue();
+    g_cfg.paragraph_spacing_px = spPara->GetValue();
+    g_cfg.first_line_indent_em = (float)spIndent->GetValue();
+    g_cfg.text_align_justify = chkJustify->GetValue();
+    g_cfg.body_font_override = chkOverSize->GetValue();
+    g_cfg.body_font_family_override = chkOverFont->GetValue();
+    if (g_cMain) g_cMain->clear_font_cache();   // 字号变化 → 清文本布局缓存
+
+    // 显示：主题（ComboBox 索引 == 预设 ID，与菜单顺序一致）
+    const int themeSel = cmbTheme->GetSelection();
+    if (themeSel >= theme::LIGHT && themeSel <= theme::CONTRAST)
+        theme::apply(themeSel);
+    g_cfg.page_mode = chkPaged->GetValue() ? 1 : 0;
+    g_cfg.page_margin_mm = spMargin->GetValue();
+    g_cfg.displayTOC = chkToc->GetValue();
+    g_cfg.displayStatusBar = chkStatus->GetValue();
+    g_cfg.displayScrollBar = chkScroll->GetValue();
+
+    // 行为：自动滚屏
+    g_cfg.autoscroll_px = spAuto->GetValue();
+
+    // 全局 CSS 重建（段距/缩进/对齐/覆盖走 g_globalCSS 注入）
+    g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
+    g_cfg.save_global();
+
+    // 修复"每书记录覆盖全局设置导致改字号开旧书不生效"：新排版值同时写入当前书 record
+    if (g_recorder)
+    {
+        g_recorder->m_book_record.fontSize = g_cfg.font_size;
+        g_recorder->m_book_record.lineHeightMul = g_cfg.line_height;
+        g_recorder->m_book_record.docWidth = g_cfg.document_width;
+        g_recorder->flush();
+    }
+
+    if (g_vd) { g_vd->reload(); UpdateCache(); }
+    if (g_cfg.autoscroll_px > 0 && g_scrollTimer == 0)
+    {
+        g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
+    }
+
+    apply_night_mode();
+    SyncMenuState();
+    LayoutHost();   // 显隐变化 → 重排
+    InvalidateRect(g_hWnd, nullptr, TRUE);
+    if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
+    if (g_bootstrap) g_bootstrap->build_homepage();   // 主题可能变化 → 主页换肤
+}
+
 MainFrame::MainFrame()
     : wxFrame(nullptr, wxID_ANY, a2w(g_cfg.appName), wxDefaultPosition, wxSize(800, 600))
 {
@@ -121,6 +322,7 @@ MainFrame::MainFrame()
         { wxACCEL_CTRL,    WXK_SUBTRACT,           ID_FONT_SMALLER },
         { wxACCEL_CTRL,    WXK_NUMPAD_SUBTRACT,    ID_FONT_SMALLER },
         { wxACCEL_CTRL,    WXK_BACK,               ID_FONT_RESET },
+        { wxACCEL_CTRL,    ',',                    IDM_PREFERENCES },     // Ctrl+, 偏好设置
         { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_ADD,   ID_LINE_HEIGHT_UP },
         { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_SUBTRACT, ID_LINE_HEIGHT_DOWN },
         { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_BACK,  ID_LINE_HEIGHT_RESET },
@@ -182,6 +384,19 @@ void MainFrame::InitializeHost()
     ::GetClientRect(hPanel, &rcClient);
     create_render_host(hPanel, rcClient);
     m_hostReady = (g_hView && IsWindow(g_hView));
+
+    // M4-B：主页双击 → 打开文件对话框（回调模式：HomePage 层不依赖 wx）
+    homepage_set_open_cb([this]() {
+        wxFileDialog dlg(this, lang::tr_or("dlg.open_title", L"打开电子书"),
+            wxEmptyString, wxEmptyString,
+            L"支持的格式"
+            L"(*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
+            L"|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr"
+            L"|所有文件 (*.*)|*.*",
+            wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        if (dlg.ShowModal() == wxID_OK)
+            open_book_path(dlg.GetPath().ToStdWstring());
+        });
 
     // 命令行 argv[1] 打开文件
     wxApp* app = wxTheApp;
@@ -251,6 +466,9 @@ void MainFrame::SyncMenuState()
     Check(IDM_LAYOUT_PARA_SPACE, g_cfg.paragraph_spacing_px > 0);
     Check(IDM_LAYOUT_INDENT,     g_cfg.first_line_indent_em > 0);
     Check(IDM_LAYOUT_JUSTIFY,    g_cfg.text_align_justify);
+    // M4：正文覆盖勾选
+    Check(IDM_LAYOUT_OVERRIDE,      g_cfg.body_font_override);
+    Check(IDM_LAYOUT_OVERRIDE_FONT, g_cfg.body_font_family_override);
     // D6：自动滚屏勾选
     Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
     // C2：主题互斥勾选
@@ -292,6 +510,9 @@ void MainFrame::RebuildMenus()
     menuFile->Append(ID_APP_ABOUT, lang::tr_or("menu.file.about", L"关于 SimpleReader(&A)"));
 
     auto* menuSet = new wxMenu();
+    // M4-A：设置菜单顶部入口——偏好设置（分派见 HandleCommand IDM_PREFERENCES）
+    menuSet->Append(IDM_PREFERENCES, lang::tr_or("menu.settings.preferences", L"偏好设置(&P)...\tCtrl+,"));
+    menuSet->AppendSeparator();
     menuSet->Append(IDM_TOGGLE_EPUB_FONTS, lang::tr_or("menu.settings.epub_fonts", L"加载 EPUB 自带字体"));
     menuSet->Append(IDM_TOGGLE_HOVER_PREVIEW, lang::tr_or("menu.settings.hover_preview", L"启用 悬停预览"));
     menuSet->Append(IDM_TOGGLE_CLICK_PREVIEW, lang::tr_or("menu.settings.click_preview", L"启用 点击预览"));
@@ -341,6 +562,11 @@ void MainFrame::RebuildMenus()
         menuLayout->Append(IDM_LAYOUT_PARA_SPACE, lang::tr_or("layout.para_space", L"段间距（开/关）"));
         menuLayout->Append(IDM_LAYOUT_INDENT,    lang::tr_or("layout.indent", L"首行缩进（开/关）"));
         menuLayout->Append(IDM_LAYOUT_JUSTIFY,   lang::tr_or("layout.justify", L"两端对齐"));
+        menuLayout->AppendSeparator();
+        menuLayout->Append(IDM_LAYOUT_OVERRIDE,
+            lang::tr_or("layout.override_size", L"正文字号覆盖（忽略书内字号）"));
+        menuLayout->Append(IDM_LAYOUT_OVERRIDE_FONT,
+            lang::tr_or("layout.override_font", L"正文字体覆盖（忽略书内字体）"));
         menuSet->AppendSubMenu(menuLayout, lang::tr_or("menu.layout", L"排版"));
     }
     // D1：书签（动态跳转列表；列表变化时 RebuildMenus 重建）
@@ -487,6 +713,7 @@ void MainFrame::HandleCommand(int id)
         SyncMenuState();
         g_cfg.save_global();
         UpdateCache();
+        if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页配色同步
         return;
 
     case IDM_THEME_LIGHT:
@@ -503,6 +730,7 @@ void MainFrame::HandleCommand(int id)
         UpdateCache();
         InvalidateRect(g_hWnd, nullptr, TRUE);   // 全窗重绘：面板/滚动条换肤
         if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
+        if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页配色同步
         return;
     }
 
@@ -524,6 +752,10 @@ void MainFrame::HandleCommand(int id)
         stats_show(g_hWnd);
         return;
 
+    case IDM_PREFERENCES:
+        ShowPreferences();
+        return;
+
     case IDM_LANG_AUTO:
     case IDM_LANG_ZH:
     case IDM_LANG_EN:
@@ -536,6 +768,7 @@ void MainFrame::HandleCommand(int id)
         lang::reload();
         RebuildMenus();
         SyncMenuState();
+        if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页文案随语言重建
         wxMessageBox(lang::tr_or("msg.lang_switched", L"界面语言已切换。"),
             L"SimpleReader", wxOK | wxICON_INFORMATION);
         return;
@@ -654,6 +887,22 @@ void MainFrame::HandleCommand(int id)
         return;
     case IDM_LAYOUT_JUSTIFY:
         g_cfg.text_align_justify = !g_cfg.text_align_justify;
+        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
+        g_cfg.save_global();
+        if (g_vd) g_vd->reload();
+        return;
+    case IDM_LAYOUT_OVERRIDE:
+        // M4：正文字号覆盖（对抗书内 CSS 的 pt 字号；改完全文重排）
+        g_cfg.body_font_override = !g_cfg.body_font_override;
+        Check(IDM_LAYOUT_OVERRIDE, g_cfg.body_font_override);
+        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
+        g_cfg.save_global();
+        if (g_vd) g_vd->reload();
+        return;
+    case IDM_LAYOUT_OVERRIDE_FONT:
+        // M4：正文字体覆盖（对抗书内 CSS 的 !important 字体）
+        g_cfg.body_font_family_override = !g_cfg.body_font_family_override;
+        Check(IDM_LAYOUT_OVERRIDE_FONT, g_cfg.body_font_family_override);
         g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
         g_cfg.save_global();
         if (g_vd) g_vd->reload();

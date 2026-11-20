@@ -5,6 +5,11 @@
 #include "VirtualDoc.h"
 #include "SimpleContainer.h"
 #include "ScrollBar.h"
+#include "Theme.h"
+#include "Lang.h"
+#include "AppStates.h"
+
+#include <cstdarg>
 
 
 // 注册 Cambria Math（常规字重，非粗非斜）
@@ -82,18 +87,7 @@ AppBootstrap::AppBootstrap() {
     if (!g_cHome)
     {
         g_cHome = std::make_unique<SimpleContainer>(10, 10, g_hHomepage);
-        fs::path html_path = exe_dir() / "res" / "homepage.html";
-        auto html = read_file(html_path);
-        if (html.empty()) { OutputDebugStringA("[AppBootstrap] html is null!"); return; }
-        std::string time_txt = "";
-        if (g_recorder)
-        {
-            int64_t seconds = g_recorder->getTotalTime();
-            time_txt = w2a(seconds2string(seconds));
-        }
-        boost::algorithm::replace_first(html, "[ID_READING_TIME]", time_txt);
-        g_cHome->m_doc = litehtml::document::createFromString({ html.c_str(), litehtml::encoding::utf_8 }, g_cHome.get());
-        if (!g_cHome->m_doc) { OutputDebugStringA("[AppBootstrap] g_cHome->m_doc is null!"); return; }
+        build_homepage();   // M4-B：主页文档程序化生成（原读取 res/homepage.html 静态页）
     }
 
     //BuildSplashWithText();
@@ -101,6 +95,134 @@ AppBootstrap::AppBootstrap() {
 
 AppBootstrap::~AppBootstrap() {
 
+}
+
+// ================= M4-B：主页文档程序化生成 =================
+namespace {
+
+// 上次生成时的总阅读秒数（refresh_homepage_time 用于跳过无变化重建）
+int64_t g_lastHomeSeconds = -1;
+
+// 格式化到 std::string（内部两步 vsnprintf：先量长度再写入，无固定缓冲区上限）
+std::string sfmt(const char* fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    va_list ap2;
+    va_copy(ap2, ap);
+    const int n = vsnprintf(nullptr, 0, fmt, ap2);
+    va_end(ap2);
+
+    std::string out;
+    if (n > 0)
+    {
+        out.resize(static_cast<size_t>(n));
+        vsnprintf(out.data(), out.size() + 1, fmt, ap);
+    }
+    va_end(ap);
+    return out;
+}
+
+std::string cr_to_hex(COLORREF c)
+{
+    char buf[16];
+    sprintf_s(buf, "#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c));
+    return buf;
+}
+
+std::string d2d_to_hex(D2D1_COLOR_F c)
+{
+    char buf[16];
+    sprintf_s(buf, "#%02X%02X%02X",
+        static_cast<int>(c.r * 255.0f + 0.5f),
+        static_cast<int>(c.g * 255.0f + 0.5f),
+        static_cast<int>(c.b * 255.0f + 0.5f));
+    return buf;
+}
+
+} // namespace
+
+void AppBootstrap::build_homepage()
+{
+    if (!g_cHome || !g_hHomepage || !g_recorder) return;
+
+    const theme::ThemeTokens& tok = theme::current();
+    const UINT dpi = GetDpiForWindow(g_hHomepage);
+    const float sc = (dpi > 0) ? dpi / 96.0f : 1.0f;
+
+    const std::string bg     = cr_to_hex(tok.window_bg);
+    const std::string fg     = cr_to_hex(tok.text_primary);
+    const std::string fg2    = cr_to_hex(tok.text_secondary);
+    const std::string accent = cr_to_hex(tok.accent);
+    const std::string border = cr_to_hex(tok.border);
+    const std::string cardBg = d2d_to_hex(tok.content_bg);
+
+    // 总阅读时长（[ID_READING_TIME] token 保留，与旧静态页替换机制一致）
+    const int64_t seconds = g_recorder->getTotalTime();
+    const std::string time_txt = w2a(seconds2string(seconds));
+
+    std::string html;
+    html.reserve(4096);
+    html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
+    html += "*{margin:0;padding:0;box-sizing:border-box;font-family:\"Microsoft YaHei UI\",\"Segoe UI\",sans-serif;}";
+    html += sfmt("body{background:%s;color:%s;line-height:1.6;min-height:100vh;"
+        "display:flex;justify-content:center;align-items:flex-start;padding:%.0fpx;overflow:auto;}",
+        bg.c_str(), fg.c_str(), 20.0f * sc);
+    html += sfmt(".container{width:100%%;max-width:%.0fpx;background:%s;"
+        "border:1px solid %s;border-radius:12px;padding:%.0fpx;margin-top:%.0fpx;}",
+        760.0f * sc, cardBg.c_str(), border.c_str(), 28.0f * sc, 24.0f * sc);
+    html += sfmt(".logo{font-size:%.0fpx;font-weight:700;text-align:center;color:%s;letter-spacing:1px;}",
+        34.0f * sc, accent.c_str());
+    html += sfmt(".subtitle{text-align:center;font-size:%.0fpx;color:%s;margin:%.0fpx 0 %.0fpx;}",
+        13.0f * sc, fg2.c_str(), 4.0f * sc, 24.0f * sc);
+    html += sfmt(".section{margin-bottom:%.0fpx;}", 28.0f * sc);
+    html += sfmt(".section-title{font-size:%.0fpx;color:%s;margin-bottom:%.0fpx;"
+        "font-weight:600;border-bottom:2px solid %s;padding-bottom:%.0fpx;}",
+        20.0f * sc, fg.c_str(), 12.0f * sc, accent.c_str(), 8.0f * sc);
+    html += sfmt(".instructions-list li{position:relative;padding:%.0fpx 0 %.0fpx %.0fpx;"
+        "line-height:1.7;font-size:%.0fpx;color:%s;}",
+        6.0f * sc, 6.0f * sc, 18.0f * sc, 15.0f * sc, fg.c_str());
+    html += ".instructions-list li:before{content:\"\u2022\";position:absolute;left:0;color:";
+    html += accent;
+    html += ";font-weight:bold;}";
+    html += "</style></head><body><div class=\"container\">";
+    html += "<div class=\"logo\">" + w2a(lang::tr_or("home.title", L"Simple Reader")) + "</div>";
+    html += "<div class=\"subtitle\">" + w2a(lang::tr_or("home.subtitle", L"轻量本地图书阅读器")) + "</div>";
+    html += "<div class=\"section\"><h2 class=\"section-title\">"
+        + w2a(lang::tr_or("home.section.time", L"总阅读时长"))
+        + "</h2><ul class=\"instructions-list\"><li>[ID_READING_TIME]</li></ul></div>";
+    html += "<div class=\"section\"><h2 class=\"section-title\">"
+        + w2a(lang::tr_or("home.section.guide", L"如何开始阅读"))
+        + "</h2><ul class=\"instructions-list\">";
+    html += "<li>" + w2a(lang::tr_or("home.guide.menu",
+        L"菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件")) + "</li>";
+    html += "<li>" + w2a(lang::tr_or("home.guide.drag",
+        L"拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开")) + "</li>";
+    html += "<li>" + w2a(lang::tr_or("home.guide.assoc",
+        L"双击打开 - 将 EPUB 文件关联到本程序后，直接双击文件打开")) + "</li>";
+    html += "</ul></div></div></body></html>";
+
+    boost::algorithm::replace_first(html, "[ID_READING_TIME]", time_txt);
+
+    g_cHome->m_doc = litehtml::document::createFromString(
+        { html.c_str(), litehtml::encoding::utf_8 }, g_cHome.get());
+    if (!g_cHome->m_doc)
+    {
+        OutputDebugStringA("[AppBootstrap] build_homepage doc null!\n");
+        return;
+    }
+    if (g_cHome->width() > 0) g_cHome->m_doc->render(g_cHome->width());
+    g_lastHomeSeconds = seconds;
+    if (g_hHomepage) InvalidateRect(g_hHomepage, nullptr, TRUE);
+}
+
+void AppBootstrap::refresh_homepage_time()
+{
+    // 仅主页可见（无书）时刷新总时长；时长未变化跳过重建
+    if (!g_cHome || !g_hHomepage || !g_recorder) return;
+    if (g_states.isLoaded) return;
+    const int64_t seconds = g_recorder->getTotalTime();
+    if (seconds != g_lastHomeSeconds) build_homepage();
 }
 
 

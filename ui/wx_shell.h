@@ -25,6 +25,8 @@ private:
     // 键盘：frame 级 CHAR_HOOK 统一处理 F1/方向键/PgUp/PgDn（覆盖子面板获得焦点时）
     void OnCharHook(wxKeyEvent& e);
     void HandleCommand(int id);
+    // M4-A：偏好设置对话框（wxDialog + wxNotebook，三个 Tab；确定=逐项应用）
+    void ShowPreferences();
     // 菜单勾选/启用统一走 wxMenuBar（旧 Win32 CheckMenuItem 在 wx 菜单上不可靠）
     void Check(int id, bool on);
     void EnableItem(int id, bool on);

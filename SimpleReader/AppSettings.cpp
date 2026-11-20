@@ -5,6 +5,11 @@
 // C1：排版/外观/开关/窗口位置全量持久化（原仅 6 项）。
 
 #include <string>
+#include <vector>
+#include <map>
+#include <cstdio>
+#include <cctype>
+#include <sstream>
 
 namespace {
 
@@ -16,10 +21,119 @@ namespace {
         return dir + L"\\settings.ini";
     }
 
+    // M4：历史版本曾写出重复段（如两个 [view]）。实测 GetPrivateProfile* 读取
+    // **最后一个**同名段（Windows profile API 按文件顺序后者覆盖前者），因此保存/加载
+    // 前把同名段合并为一段：保留最后一段（丢弃它前面的同名段），保证最后写入的值生效。
+    // UTF-8 BOM 一并剥离：profile API 只在 UTF-16 BOM 下按 Unicode 处理，UTF-8 BOM
+    // 会被当作数据，导致 WritePrivateProfileStringW 不更新已有段而是在文件尾追加新段。
+    std::string dedupe_ini_sections(const std::string& text) {
+        std::string body = text;
+        bool hadBom = false;
+        if (body.size() >= 3 &&
+            static_cast<unsigned char>(body[0]) == 0xEF &&
+            static_cast<unsigned char>(body[1]) == 0xBB &&
+            static_cast<unsigned char>(body[2]) == 0xBF) {
+            hadBom = true;                 // UTF-8 BOM：解析前剥离，输出时不再补回
+            body.erase(0, 3);
+        }
+
+        struct Block {
+            std::string header;              // 原始段头行（preamble 为空）
+            std::string name;                // 段名（小写）；preamble 为空
+            std::vector<std::string> lines;  // 段内行（按原顺序）
+        };
+        std::vector<Block> blocks;
+        blocks.push_back(Block{});           // 首段之前的 preamble
+        std::map<std::string, size_t> seen;   // 段名 -> 首次出现位置（检测重复）
+        size_t current = 0;
+        bool changed = hadBom;
+
+        std::istringstream in(body);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+
+            const size_t first = line.find_first_not_of(" \t");
+            const bool isComment = (first == std::string::npos ||
+                                    line[first] == ';' || line[first] == '#');
+            const size_t lb = line.find('[');
+            const size_t rb = line.find(']');
+
+            // 段头行：首个非空白字符就是 '['（避免把含方括号的键值误判为段头）
+            if (!isComment && lb == first && rb != std::string::npos && rb > lb) {
+                std::string name = line.substr(lb + 1, rb - lb - 1);
+                for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (seen.count(name)) changed = true;   // 重复段：需要重写（保留最后一段）
+                Block b;
+                b.header = line;
+                b.name = name;
+                blocks.push_back(std::move(b));
+                seen[name] = blocks.size() - 1;
+                current = blocks.size() - 1;
+                continue;
+            }
+
+            blocks[current].lines.push_back(line);
+        }
+
+        if (!changed) return text;
+
+        std::string out;
+        bool firstLine = true;
+        auto emit = [&](const std::string& l) {
+            if (!firstLine) out += "\r\n";
+            out += l;
+            firstLine = false;
+        };
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            // 同名段：只保留最后一次出现的段，前面的整段丢弃（其键本就不被读取）
+            if (!blocks[i].name.empty()) {
+                bool superseded = false;
+                for (size_t j = i + 1; j < blocks.size(); ++j) {
+                    if (blocks[j].name == blocks[i].name) { superseded = true; break; }
+                }
+                if (superseded) continue;
+            }
+            if (!blocks[i].header.empty()) emit(blocks[i].header);
+            for (const auto& l : blocks[i].lines) emit(l);
+        }
+        out += "\r\n";
+        return out;
+    }
+
+    void dedupe_ini_file(const std::wstring& path) {
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return;
+        std::string text;
+        {
+            char buf[4096];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        }
+        fclose(f);
+        if (text.size() < 4) return;
+        // UTF-16 文件由 profile API 正常处理，不做字节级合并（避免损坏编码）
+        const unsigned char b0 = static_cast<unsigned char>(text[0]);
+        const unsigned char b1 = static_cast<unsigned char>(text[1]);
+        if ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)) return;
+
+        const std::string fixed = dedupe_ini_sections(text);
+        if (fixed == text) return;
+
+        // 原子替换：先写临时文件再改名，避免写一半留下损坏的 INI
+        const std::wstring tmp = path + L".tmp";
+        if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) return;
+        const bool ok = fwrite(fixed.data(), 1, fixed.size(), f) == fixed.size();
+        fclose(f);
+        if (!ok) { DeleteFileW(tmp.c_str()); return; }
+        MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+
 } // anonymous namespace
 
 void AppSettings::load_global() {
     const std::wstring ini = ini_path();
+    dedupe_ini_file(ini);   // M4：先把历史重复段合并，保证本次读取能看到全部键
 
     night_mode = GetPrivateProfileIntW(L"view", L"night_mode", 0, ini.c_str());
     page_mode = GetPrivateProfileIntW(L"view", L"page_mode", 0, ini.c_str());
@@ -90,6 +204,9 @@ void AppSettings::load_global() {
     paragraph_spacing_px  = GetPrivateProfileIntW(L"typography", L"para_spacing_px", 0, ini.c_str());
     first_line_indent_em  = GetPrivateProfileIntW(L"typography", L"indent_em_x100", 0, ini.c_str()) / 100.0f;
     text_align_justify    = GetPrivateProfileIntW(L"typography", L"justify", 0, ini.c_str()) != 0;
+    // M4：正文覆盖（默认关闭，用户显式开启后强制覆盖书内字号/字体）
+    body_font_override        = GetPrivateProfileIntW(L"typography", L"body_font_override", 0, ini.c_str()) != 0;
+    body_font_family_override = GetPrivateProfileIntW(L"typography", L"body_font_family_override", 0, ini.c_str()) != 0;
 
     // C2：主题（无记录时按旧 night_mode 迁移：night=1 → dark）
     theme_id = GetPrivateProfileIntW(L"theme", L"theme_id", -1, ini.c_str());
@@ -98,6 +215,7 @@ void AppSettings::load_global() {
 
 void AppSettings::save_global() {
     const std::wstring ini = ini_path();
+    dedupe_ini_file(ini);   // M4：保证每个 section 唯一后再逐键写入
 
     wchar_t buf[64] = {};
     swprintf_s(buf, L"%d", night_mode ? 1 : 0);
@@ -172,6 +290,8 @@ void AppSettings::save_global() {
     save_int(L"typography", L"para_spacing_px", paragraph_spacing_px);
     save_int(L"typography", L"indent_em_x100", static_cast<int>(first_line_indent_em * 100.0f + 0.5f));
     save_int(L"typography", L"justify", text_align_justify ? 1 : 0);
+    save_int(L"typography", L"body_font_override", body_font_override ? 1 : 0);
+    save_int(L"typography", L"body_font_family_override", body_font_family_override ? 1 : 0);
 
     swprintf_s(buf, L"%d", theme_id);
     WritePrivateProfileStringW(L"theme", L"theme_id", buf, ini.c_str());

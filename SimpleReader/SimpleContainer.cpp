@@ -338,7 +338,10 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
         }
         m_dc->FillRectangle(D2D1::RectF(-50000.0f, -50000.0f, 50000.0f, 50000.0f), m_pageBackBrush.Get());
         const float cw = (float)g_cfg.page_content_w();
-        m_dc->FillRectangle(D2D1::RectF(-60.0f, -50000.0f, cw + 60.0f, 50000.0f), m_pageWhiteBrush.Get());
+        // 白纸列必须与正文一起按 g_center_offset 平移，否则正文居中而纸面留在原点
+        // （纸面看似贴左、正文跑到灰底上）。x 为文档坐标，随 Scale(zoom) 生效。
+        m_dc->FillRectangle(D2D1::RectF(x - 60.0f, -50000.0f, x + cw + 60.0f, 50000.0f),
+                            m_pageWhiteBrush.Get());
     }
 
     if (!m_docs.empty())
@@ -960,6 +963,17 @@ void SimpleContainer::import_css(std::string& text,
         //text.clear();           // 禁用所有外部/内部 CSS
         return;
     }
+    // Adobe .xpgt 页面模板是 XSL-FO XML，不是 CSS；当 CSS 解析会产生垃圾规则
+    // （曾致正文章 body 高度被污染为 56 万 px），跳过之
+    {
+        std::string low = url;
+        std::transform(low.begin(), low.end(), low.begin(),
+            [](unsigned char c) { return (char)std::tolower(c); });
+        if (low.size() >= 5 && low.compare(low.size() - 5, 5, ".xpgt") == 0)
+        {
+            return;
+        }
+    }
     if (auto it = m_css_cache.find(url); it != m_css_cache.end())
     {
         text = it->second;
@@ -1064,15 +1078,15 @@ void SimpleContainer::on_anchor_click(const char* url,
 
 bool SimpleContainer::on_element_click(const litehtml::element::ptr& el)
 {
-    OutputDebugStringA(el->get_tagName());
-    OutputDebugStringA("\n");
-    el->set_pseudo_class(litehtml::_hover_, true);
+    // D1（容器审计）：契约 = 未处理返回 false 让 litehtml 向父级冒泡
+    //（html_tag.cpp:994-1008），恒 true 会切断 <a> 盒式子元素的导航链，
+    // 且点击时设置 _hover_ 会污染悬停态（hover 由 mouse_event 链管理）。
     if (std::strcmp(el->get_tagName(), "img") == 0 && g_cfg.enableClickPreview && !g_bootstrap->find_link_in_chain(el))
     {
-
         g_bootstrap->show_imageview(el);
+        return true;   // 图片预览真正消费了点击
     }
-    return true;
+    return false;
 }
 void SimpleContainer::on_mouse_event(const litehtml::element::ptr& el,
     litehtml::mouse_event event)
@@ -1262,8 +1276,9 @@ void SimpleContainer::set_cursor(const char* cursor)
 
 
 
-    // 3. 兜底：箭头
-    m_currentCursor = IDC_ARROW;
+    // 3. 兜底：I 型光标（D12：正文/未知值保持文本编辑语义，勿覆盖为箭头；
+    // cursor 为空串 = 元素无 cursor CSS，阅读语境默认 IBEAM）
+    m_currentCursor = (cursor && *cursor) ? IDC_ARROW : IDC_IBEAM;
 }
 
 // ---------- 7. 文本转换 ----------------------------------------------
@@ -1341,11 +1356,13 @@ void SimpleContainer::init_dpi() {
     m_d2dFactory->GetDesktopDpi(&m_dpi_x, &m_dpi_y);  // 使用D2D的DPI
 }
 
-// 保持 pt_to_px 不变
+// M4：pt 按 96 DPI 折算为 CSS px（排版单位），不随屏幕 DPI 放大正文；
+// 视觉大小统一由窗口 zoom 决定（原 pt*dpi/72 在 125% 缩放下把 14pt 放大到 23px，
+// 覆盖了用户的字号设置）
 litehtml::pixel_t SimpleContainer::pt_to_px(float pt) const {
     // 乘法 + 位移，比 MulDiv 更快
     Timer t("  pt_to_px");
-    return pt * m_dpi_x / 72.0f;
+    return pt * 96.0f / 72.0f;
 }
 
 
@@ -2679,7 +2696,19 @@ litehtml::uint_ptr SimpleContainer::create_font(const litehtml::font_description
 
     }
     //OutputDebugStringW(L"\n");
-    if (!exists) return 0;
+    if (!exists)
+    {
+        // 家族缺失 → 返回 0 且不填 fm；litehtml add_font 会把零 metrics 缓存
+        //（容器审计 D2，修复前保留 VD_DEBUG 观测点）
+        static const bool s_dbg = [] {
+            char b[8] = {};
+            return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+        }();
+        if (s_dbg)
+            fprintf(stderr, "[FONT] MISS family='%s' size=%d -> handle=0 metrics=ZERO\n",
+                descr.family.c_str(), (int)descr.size);
+        return 0;
+    }
 
     // 3. 获取字体族和字体
     Microsoft::WRL::ComPtr<IDWriteFontFamily> fontFamilyObj;
@@ -2778,8 +2807,9 @@ litehtml::pixel_t SimpleContainer::text_width(const char* text,
     if (FAILED(hr)) { return 0; }
 
 
-    // 4. DPI → 物理像素（Win7 也支持）
-    float physical = tm.widthIncludingTrailingWhitespace * m_dpi_x / 96.0f;
+    // 4. DWrite 度量已是 96 DPI 基准 DIP，与布局坐标（px）同域，不再乘 DPI 因子
+    //    （原 *m_dpi_x/96 在 125% 缩放下把宽度放大 1.25 倍，导致折行/行高异常）
+    float physical = tm.widthIncludingTrailingWhitespace;
     m_textWidthCache.emplace(key, physical);
     return physical;
 }
@@ -2929,10 +2959,16 @@ void SimpleContainer::resize(int w, int h)
     // P1 分页：缩放按窗口适配整页（高度优先），纸面水平居中
     if (g_cfg.page_mode)
     {
-        const float zw = (float)w / (float)g_cfg.page_phys_w();
-        const float zh = (float)h / (float)g_cfg.page_phys_h();
+        // 渲染 DC 按 m_dpi_x 设置过 DPI，doc 坐标 -> 物理像素 = zoom * dpi_s，
+        // 适配计算必须带 dpi_s，否则 125% 下列距/纸面尺寸放大 1.25 倍超出窗口。
+        const float dpi_s = dc_dpi_scale();
+        const float zw = (float)w / ((float)g_cfg.page_phys_w() * dpi_s);
+        const float zh = (float)h / ((float)g_cfg.page_phys_h() * dpi_s);
         m_zoom_factor = (zw < zh) ? zw : zh;
-        g_center_offset = (int)((w - (float)g_cfg.page_phys_w() * m_zoom_factor) * 0.5f);   // 纸面居中（resize 同步）
+        // 与 Tools.cpp UpdateCache 同口径：g_center_offset 是 present() 缩放前的
+        // **文档坐标**，可视宽 = w / (zoom * dpi_s)；按纸面内容列宽居中。
+        const float doc_w = (float)w / (m_zoom_factor * dpi_s);
+        g_center_offset = static_cast<int>((doc_w - (float)g_cfg.page_content_w()) * 0.5f);
     }
 }
 

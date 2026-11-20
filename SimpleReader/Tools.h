@@ -59,6 +59,10 @@ void LogToFile(const std::string& message);
 
  std::string make_temp_dir();
 
+// C4：清理临时字体目录（%TEMP%\SimpleReaderTemp）下 24 小时前的旧字体文件。
+// 新书字体（build_font_index 写盘）正在使用/写入，跳过；失败一律静默忽略。
+void clear_temp_fonts();
+
 wchar_t* DupPath(const wchar_t* src);
 
  int64_t nowUs();

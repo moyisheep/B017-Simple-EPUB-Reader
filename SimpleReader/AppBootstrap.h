@@ -57,6 +57,13 @@ public:
 
     void copy_to_clipboard(HWND hwnd, std::wstring txt);
 
+    // M4-B：程序化生成主页文档（文案走 lang::tr_or、配色按 theme::current()、
+    // 字号按 GetDpiForWindow 缩放；总时长经 [ID_READING_TIME] token 注入）。
+    // 主题/语言切换点、偏好设置应用后调用。
+    void build_homepage();
+    // M4-B：主页可见（无书）时刷新总时长——总时长未变化则跳过重建。
+    void refresh_homepage_time();
+
     //std::unique_ptr<js_runtime> m_jsrt;   // 替换裸 duk_context*
 };
 

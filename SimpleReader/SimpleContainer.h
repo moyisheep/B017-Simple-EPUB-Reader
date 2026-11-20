@@ -237,6 +237,8 @@ public:
     float m_zoom_factor = 1.0f;
     int width()  const { return m_w; }
     int height() const { return m_h; }
+    // 渲染 DC 的 DPI 系数（doc 坐标 -> 物理像素 = zoom * dc_dpi_scale()）
+    float dc_dpi_scale() const { return m_dpi_x / 96.0f; }
     litehtml::uint_ptr getContext();
     void clear_selection();
 

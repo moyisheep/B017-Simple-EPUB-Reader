@@ -106,6 +106,10 @@ struct AppSettings {
     float first_line_indent_em = 0;  // 首行缩进（em）
     bool text_align_justify = false; // 两端对齐
 
+    // M4 正文覆盖：书内 CSS 的 pt 字号 / !important 字体不得改写用户设置
+    bool body_font_override = false;         // 字号覆盖（[typography] body_font_override）
+    bool body_font_family_override = false;  // 字体覆盖（[typography] body_font_family_override）
+
     // D6 自动滚屏：0=关，>0 = 恒速（像素/秒）
     int autoscroll_px = 0;
 

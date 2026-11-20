@@ -215,6 +215,8 @@ void resize_render_host(RECT rcParentClient)
 
         ShowWindow(g_hHomepage, SW_SHOW);
         MoveWindow(g_hHomepage, 0, 0, cx, cyClient, TRUE);
+        // M4-B：主页可见（无书）时刷新总阅读时长（时长未变化则跳过重建）
+        if (g_bootstrap) g_bootstrap->refresh_homepage_time();
 
     }
 }
@@ -318,6 +320,10 @@ bool open_book_path(const std::wstring& path)
                         : a2w(detail).c_str()));
                 return;
             }
+            // C4：解析成功后清理临时字体目录里 24h 前的旧字体文件。
+            // 此时新书字体尚未写盘（build_font_index 在 on_book_parsed 的 UI 线程执行），
+            // 只删旧文件避免与写盘竞态；删除失败（占用中）静默忽略。
+            clear_temp_fonts();
             PostMessage(g_hWnd, WM_EPUB_PARSED, loadGeneration, 0);
         }
         catch (const std::exception& e)
@@ -371,7 +377,12 @@ void on_book_parsed(ULONG_PTR generation)
     g_cfg.document_width = record.docWidth > 0 ? record.docWidth : g_cfg.default_document_width;
 
 
-    int spine_size = g_book->get_spine().size();
+    const auto& spine = g_book->get_spine();
+    const int spine_size = (int)spine.size();
+    // C2：空 spine（异常书）直接保护返回，避免下方索引越界
+    if (spine_size <= 0) return;
+    // C2：DB 记录的 lastSpineId 可能大于新书 spine 数量（旧书记录被新书复用）→ clamp
+    spine_id = std::clamp(spine_id, 0, spine_size - 1);
     SendMessage(g_hViewScroll, SBM_SETSPINECOUNT, spine_size, 0);
 
     g_cfg.enableCSS = record.enableCSS;

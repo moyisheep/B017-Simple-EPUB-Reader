@@ -52,6 +52,8 @@ LRESULT CALLBACK ImageviewProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
 
     case WM_MOUSEWHEEL: {
 
+        // C3：图片气泡未显示（或文档未渲染）时滚轮直接忽略，避免 m_doc 空指针崩溃
+        if (!g_cImage || !g_cImage->m_doc) return 0;
 
 
         int delta = GET_WHEEL_DELTA_WPARAM(w);
@@ -97,7 +99,8 @@ LRESULT CALLBACK ImageviewProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
         newY = std::min((long)newY, mi.rcWork.bottom - winH);
         /* 8. 更新窗口 & 画布 */
         g_cImage->resize(renderW, renderH);
-        SetWindowPos(hwnd, HWND_TOPMOST, newX, newY, winW, winH, SWP_NOACTIVATE | SWP_NOZORDER);
+        // C3：去掉 SWP_NOZORDER——否则 HWND_TOPMOST 被忽略，置顶意图失效
+        SetWindowPos(hwnd, HWND_TOPMOST, newX, newY, winW, winH, SWP_NOACTIVATE);
 
         g_imageviewRenderW = renderW;
 

@@ -92,6 +92,12 @@ private:
 
     void workerLoop();
 
+    // M4：请求式切章——UI 线程只入队立即返回；清空旧章+加载新章由 worker 完成
+    // isReload=true：加载完成后按 m_percent 恢复滚动位置（原 reload 语义）
+    void request_switch(int spine_id, bool isReload);
+    // 清空块/文档缓存/页表（调用方保证 worker 空闲或自身即 worker 线程）
+    void reset_chapters();
+
 
     float get_height();
     bool insert_chapter(int spine_id, bool isPushBack = true);
@@ -114,13 +120,18 @@ private:
     std::condition_variable  m_taskCv;          // 任务通知
     struct Task {
         int  chapterId;
-        bool insertAtFront;   // true=prev, false=next
-        bool is_prefetch{ false }; // 空闲预取任务，可被用户操作顶替
+        bool insertAtFront;        // true=prev, false=next
+        bool is_prefetch{ false };// 空闲预取任务，可被用户操作顶替
+        bool is_switch{ false };  // M4：用户切章（worker 内先清空旧章再加载，UI 不阻塞）
+        bool is_reload{ false };  // M4：重排（完成后按 m_percent 恢复滚动位置）
+        bool has_anchor{ false }; // M4：切章完成后需按 m_anchor_id 定位（仅 worker 置 m_isAnchor）
     };
     std::queue<Task>         m_taskQueue;       // 待处理任务
 
     std::condition_variable m_cvFinish;
     std::atomic<bool> m_cancelFlag{ false };
     std::atomic<bool> m_stopping{ false };
+    // M4：已排队但尚未开工的切章目标；-1 = 无。-用于 reload 判断是否会顶替用户切换意图
+    std::atomic<int>  m_pendingSwitch{ -1 };
 };
 

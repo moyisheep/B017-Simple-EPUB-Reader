@@ -63,11 +63,9 @@ void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 
     if (spine_id != get_scroll_position().spine_id)
     {
-        clear();
-        insert_chapter(spine_id);
-
-        m_isAnchor.store(m_anchor_id.empty() ? false : true);
-
+        // M4：请求式切章——UI 线程只投递任务立即返回，clear+load 由 worker 完成
+        // （原实现同步 clear() 会等 worker 空闲，大章渲染时目录点击卡死数秒）
+        request_switch(spine_id, false);
     }
     else
     {
@@ -138,12 +136,23 @@ VirtualDoc::~VirtualDoc()
     }
     m_taskCv.notify_all();
     if (m_worker.joinable()) {
-        // 有界等待：大文件渲染中关窗不再卡死/残留（超时则分离，进程退出即回收）
-        std::unique_lock<std::mutex> lk(m_taskMtx);
-        const bool done = m_cvFinish.wait_for(lk, std::chrono::seconds(3),
-            [this] { return !m_workerBusy.load(std::memory_order_acquire); });
-        lk.unlock();
-        if (done) m_worker.join(); else m_worker.detach();
+        // QA P1-2：等待不能持有 m_taskMtx——worker 结束前需要拿它写 doc_cache/
+        // 入队预取，持锁等待会让 busy 永不回落（挂死）。改为锁外有界自旋。
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        bool done = !m_workerBusy.load(std::memory_order_acquire);
+        while (!done && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+            done = !m_workerBusy.load(std::memory_order_acquire);
+        }
+        if (done) m_worker.join();
+        else
+        {
+            // 超时分离：worker 可能仍在访问成员，此后不得再触碰任何状态
+            //（含 clear()），残留由进程退出回收。
+            m_worker.detach();
+            return;
+        }
     }
     clear();
 }
@@ -468,7 +477,6 @@ void VirtualDoc::nav_back()
 
 void VirtualDoc::reload()
 {
-    if (m_workerBusy) return;
     if (g_cMain) { g_cMain->clear_selection(); }
     bool blocks_empty;
     {
@@ -477,26 +485,72 @@ void VirtualDoc::reload()
     }
     if (blocks_empty)
     {
-        insert_chapter(0);
+        // 初始加载进行中（块尚未生成）：不重复入队，加载完成即会渲染
+        if (m_workerBusy.load(std::memory_order_relaxed)) return;
+        request_switch(0, false);   // 首章尚未入块：同样走请求式切换
+        return;
     }
-    else
+
+    // 1. 记录当前滚动百分比（排版变更后按比例回到原位置）
+    ScrollPosition old = get_scroll_position();
+    if (old.height > 0.0f)          // 旧文档高度
+        m_percent = double(old.offset) / old.height;
+
+    // 2. 重排意图入队：worker 内清空并重新加载当前章；m_isReloading 在
+    //    该任务完成（紧邻 WM_EPUB_CACHE_UPDATED 之前）置位，避免被预取任务误消费。
+    //    若已有切章任务在排队，则不再顶替它——该章尚未渲染，会直接读取最新的 g_globalCSS。
+    if (m_pendingSwitch.load(std::memory_order_acquire) >= 0) return;
+    request_switch(old.spine_id, true);
+}
+
+// M4：请求式切章。UI 线程只投递任务，不等待 worker；队列里只保留最新的用户意图
+// （预取任务被顶替，旧的切换/重排任务被替换为目标章）。
+void VirtualDoc::request_switch(int spine_id, bool isReload)
+{
+    if (spine_id < 0 || spine_id >= static_cast<int>(m_spine.size())) return;
+
+    Task task;
+    task.chapterId = spine_id;
+    task.insertAtFront = false;
+    task.is_prefetch = false;
+    task.is_switch = true;
+    task.is_reload = isReload;
+    task.has_anchor = !isReload && !m_anchor_id.empty();
+
     {
-        // 1. 记录当前滚动百分比
-        ScrollPosition old = get_scroll_position();
-        double percent = 0.0;
-        if (old.height > 0.0f)          // 旧文档高度
-            m_percent = double(old.offset) / old.height;
-
-
-        clear();
-        insert_chapter(old.spine_id);
-
-        m_isReloading.store(true);
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        std::queue<Task> empty;
+        std::swap(m_taskQueue, empty);   // 顶替预取任务；旧切换任务按最新目标替换
+        m_taskQueue.push(task);
+        // QA P1-1：pending 置位必须在同一临界区内——否则 worker 可能在
+        // store 前取走任务并把 pending 清成 -1，此后 reload() 因 pending>=0
+        // 恒被吞（陈旧值竞态）。锁内 push+store 使 worker 不可能插队。
+        if (!isReload) m_pendingSwitch.store(spine_id, std::memory_order_release);
+        else           m_pendingSwitch.store(-1, std::memory_order_release);
     }
+    m_taskCv.notify_one();
+}
 
-
-    // 3. 把百分比换算成新的像素值
-
+// 清空章节数据。UI 线程仅在 clear() 等到 worker 空闲后调用；
+// worker 内由切换任务自行调用（此时不存在并发写 m_blocks 的另一方）。
+void VirtualDoc::reset_chapters()
+{
+    std::vector<HtmlBlock> dead_blocks;   // 块析构在锁外完成，持锁只含 swap
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        dead_blocks.swap(m_blocks);
+        m_height = 0.0f;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        m_doc_cache.clear();
+        m_doc_cache_h.clear();
+        m_chapter_page_tops.clear();
+        m_page_ch.clear();
+        m_page_top.clear();
+    }
+    m_pendingSwitch.store(-1, std::memory_order_release);
+    g_offsetY.store(0.0f, std::memory_order_relaxed);
 }
 bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
 {
@@ -915,6 +969,10 @@ void VirtualDoc::workerLoop()
         // 1. 耗时 IO
                 /* ---------- 2. 耗时 IO ---------- */
 
+        // M4：用户切章/重排在 worker 内先清空旧章（UI 线程不再同步 clear() 等忙）
+        if (task.is_switch)
+            reset_chapters();
+
 
 
         //// ********************测试开始**********************
@@ -966,14 +1024,26 @@ void VirtualDoc::workerLoop()
         if (m_stopping.load(std::memory_order_acquire)) return;
         if (!load_by_id(task.chapterId, !task.insertAtFront))
         {
-            continue;
+            // M4：加载失败不再静默丢弃任务（UI 会永久空白），改为可见占位页，
+            // 后续渲染/入缓存链路照常走，至少让用户看到失败原因
+            HtmlBlock block;
+            block.spine_id = task.chapterId;
+            BodyBlock bi;
+            bi.spine_id = task.chapterId;
+            bi.block_id = 0;
+            bi.height = 0;
+            bi.html = "<h2>本章内容加载失败</h2><p>文件损坏、内容缺失或格式不受支持。</p>";
+            block.body_blocks.push_back(std::move(bi));
+            std::lock_guard<std::mutex> lk(g_vdStateMtx);
+            if (task.insertAtFront) m_blocks.emplace(m_blocks.begin(), std::move(block));
+            else m_blocks.push_back(std::move(block));
         }
         if (m_stopping.load(std::memory_order_acquire)) return;
 
 
         // 2. 仅构建新章 HTML（分章渲染：不再全书拼接重排，O(n²) 根治）
         // 仅在锁内取 m_blocks 元素指针；worker 忙碌期间该元素不会被结构性
-        // 修改（clear() 先等 worker 空闲才动 m_blocks），故渲染期间无需持锁。
+        // 修改（切换任务在 worker 内先 reset_chapters() 再入块），故渲染期间无需持锁。
         HtmlBlock* target = nullptr;
         {
             std::lock_guard<std::mutex> lk(g_vdStateMtx);
@@ -996,6 +1066,14 @@ void VirtualDoc::workerLoop()
 
         std::string css = g_globalCSS;
         css += ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" + std::to_string(g_cfg.line_height) + ";}\n";
+        // QA P1-4：字号/字体覆盖按当前 g_cfg 现算。g_globalCSS 是启动快照，
+        // 排版菜单/字体面板改值后不重建，烤进快照的覆盖值会"冻结"用户调节
+        // （Ctrl+= 与换字体失效）；后追加的同权重 !important 规则在级联中胜出。
+        if (g_cfg.body_font_override)
+            css += "body,p,li,div,span,h1,h2,h3,h4,h5,h6{font-size:" +
+                   std::to_string(g_cfg.font_size) + "px !important;}\n";
+        if (g_cfg.body_font_family_override && !g_cfg.font_name.empty())
+            css += "body,p,li,div,span{font-family:'" + g_cfg.font_name + "' !important;}\n";
 
         {
             // 诊断（VD_DEBUG=1 → stderr；原 _fsopen("") 空文件名恒失败，已删除）
@@ -1083,6 +1161,12 @@ void VirtualDoc::workerLoop()
         timer.reset();
         TimerOutput::Instance().print();
 
+        // M4：切换/重排的收尾标记紧邻消息发出，避免被预取任务的 CACHE_UPDATED 误消费
+        if (task.is_switch)
+        {
+            m_isAnchor.store(task.has_anchor);
+            if (task.is_reload) m_isReloading.store(true);
+        }
 
         PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED, 0, static_cast<LPARAM>(delta));
 
@@ -1178,26 +1262,18 @@ void VirtualDoc::clear()
 {
     // Prevent the UI thread from clearing chapter storage while the worker is
     // parsing/rendering into it. Also discard queued work for the old book.
+    // 保留同步等待：仅用于析构与换书路径（目录跳转已改为 request_switch 入队）。
+    // QA P1-2：先在锁内清队列、随即释放锁，再等 worker 空闲——worker 收尾
+    // （写 doc_cache/预取入队/reset_chapters）需要 m_taskMtx，持锁等待会死锁。
     {
-        std::unique_lock<std::mutex> lock(m_taskMtx);
+        std::lock_guard<std::mutex> lock(m_taskMtx);
         while (!m_taskQueue.empty()) m_taskQueue.pop();
-        m_cvFinish.wait(lock, [this] {
-            return !m_workerBusy.load(std::memory_order_acquire);
-        });
+        m_taskCv.notify_all();   // 让 sleep 中的 worker 尽快醒来取 m_stopping
     }
+    while (m_workerBusy.load(std::memory_order_acquire))
+        std::this_thread::yield();   // 让步自旋：等待时长 = 当前一次渲染收尾
 
-    std::vector<HtmlBlock> dead_blocks;   // 块析构在锁外完成，持锁只含 swap
-    {
-        std::lock_guard<std::mutex> lk(g_vdStateMtx);
-        dead_blocks.swap(m_blocks);
-        m_height = 0.0f;
-    }
-    m_doc_cache.clear();
-    m_doc_cache_h.clear();
-    m_chapter_page_tops.clear();
-    m_page_ch.clear();
-    m_page_top.clear();
-    g_offsetY.store(0.0f, std::memory_order_relaxed);
+    reset_chapters();
 }
 
 
