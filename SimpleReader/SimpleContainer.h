@@ -190,7 +190,9 @@ public:
 
 
     // litehtml 新增
-    //void	split_text(const char* text, const std::function<void(const char*)>& on_word, const std::function<void(const char*)>& on_space) override;
+    // D4：覆写分词——拉丁按空白切，CJK 统一逐字切分（含全角标点/假名），
+    // 替代 litehtml 默认实现（仅 0x4E00-0x9FCC 逐字、标点粘词、假名不可断）
+    void	split_text(const char* text, const std::function<void(const char*)>& on_word, const std::function<void(const char*)>& on_space) override;
    // litehtml::string resolve_color(const litehtml::string& /*color*/) const { return litehtml::string(); }
 
 
@@ -360,6 +362,9 @@ private:
     //LayoutCache m_layoutCache;
     std::unordered_map<std::string, LayoutEntry> m_layoutCache;
     std::unordered_map<std::string, float> m_textWidthCache;
+    // D9：create_font 成功路径登记 句柄→(字号, 字族)，text_width 用它构造稳定缓存键，
+    // 替代句柄裸值（地址复用跨字体串宽）；delete_font 时注销
+    std::unordered_map<litehtml::uint_ptr, std::pair<int, std::string>> m_fontDesc;
     ComPtr<IDWriteFactory3>    m_dwrite;
 
     ComPtr<IDWriteTextAnalyzer> m_analyzer;
