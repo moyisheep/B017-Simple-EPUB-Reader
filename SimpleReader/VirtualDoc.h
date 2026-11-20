@@ -69,8 +69,8 @@ public:
     std::vector<int>                m_page_ch;
     std::vector<float>              m_page_top;
     void rebuild_page_table();
-    std::atomic<bool>        m_isReloading{ false };
-    std::atomic<bool>        m_isAnchor{ false };
+    // V-1：原 m_isReloading/m_isAnchor 原子标志已删除——重排/锚点意图改为
+    // 随 WM_EPUB_CACHE_UPDATED 的 WPARAM 标志位传递（per-task，无跨消息误消费）
     float m_percent = 0.0;
     float  m_height = 0.0f;
     std::string m_anchor_id = "";
@@ -125,7 +125,7 @@ private:
         bool is_prefetch{ false };// 空闲预取任务，可被用户操作顶替
         bool is_switch{ false };  // M4：用户切章（worker 内先清空旧章再加载，UI 不阻塞）
         bool is_reload{ false };  // M4：重排（完成后按 m_percent 恢复滚动位置）
-        bool has_anchor{ false }; // M4：切章完成后需按 m_anchor_id 定位（仅 worker 置 m_isAnchor）
+        bool has_anchor{ false }; // M4：切章完成后需按 m_anchor_id 定位（随 CACHE_UPDATED 的 F_ANCHOR 传递）
     };
     std::queue<Task>         m_taskQueue;       // 待处理任务
 

@@ -3,6 +3,7 @@
 
 #include <string>
 #include <atomic>
+#include <bit>
 #include <vector>
 #include <memory>
 #include <future>
@@ -19,6 +20,27 @@ constexpr UINT WM_EPUB_UPDATE_SCROLLBAR = WM_APP + 2;
 
 constexpr UINT WM_EPUB_CACHE_UPDATED = WM_APP + 4;
 constexpr UINT WM_EPUB_ANCHOR = WM_APP + 5;
+
+// V-1：WM_EPUB_CACHE_UPDATED 参数编码——标志位随消息走（原先放在 worker 侧
+// 原子标志，UI 滞后消费预取任务的排队消息时会误 exchange 掉标志，真正的
+// 重排/锚点消息到达时滚动恢复丢失）。
+//   WPARAM = 标志位；LPARAM = delta 的 float 位模式（低 32 位，位精确，
+//   旧 static_cast<LPARAM>(float) 截断小数且语义不明）。
+constexpr WPARAM EPUB_CACHE_F_RELOAD = 0x1;   // 本次更新为重排完成：按 m_percent 恢复滚动
+constexpr WPARAM EPUB_CACHE_F_ANCHOR = 0x2;   // 本次更新需按 m_anchor_id 锚点定位
+
+inline LPARAM vd_encode_cache_delta(float v)
+{
+    return static_cast<LPARAM>(
+        static_cast<unsigned long>(std::bit_cast<unsigned int>(v)));
+}
+
+inline float vd_decode_cache_delta(LPARAM lp)
+{
+    const auto bits = static_cast<unsigned int>(
+        static_cast<unsigned long long>(lp) & 0xFFFFFFFFull);
+    return std::bit_cast<float>(bits);
+}
 constexpr UINT WM_EPUB_TOOLTIP = WM_APP + 6;
 constexpr UINT WM_EPUB_NAVIGATE = WM_APP + 7;
 constexpr UINT TB_SETBUTTONTEXT(WM_USER + 8);

@@ -3,6 +3,7 @@
 UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU 一份）
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <share.h>
 
@@ -12,6 +13,20 @@ UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU �
 
 // 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
 extern std::mutex g_vdStateMtx;
+
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+#ifndef WM_DPICHANGED_AFTERPARENT
+#define WM_DPICHANGED_AFTERPARENT 0x02E3
+#endif
+
+// C-5：当前 litehtml 派发命中章的全局前缀（章局部坐标 → 全局文档 y 的偏移）。
+// litehtml 的 redraw 回调无章上下文，redraw_box 是章局部坐标；派发点（down/up/
+// move）在调 doc->on_* 前记录命中章 prefix（= 全局 y - 章局部 y），单文档模式恒 0。
+// WM_MOUSELEAVE 等无派发上下文的路径沿用最后一次 hover 章——leave 仅对
+// m_over_element 非空的章产生回调，与最后派发章一致。
+static std::atomic<float> g_redrawPrefix{ 0.0f };
 
 // ---------- 查找栏（Ctrl+F）：当前页内高亮 + DjVu 全文跳转 ----------
 static HWND      g_hFindEdit = nullptr;
@@ -161,17 +176,21 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN:
     {
         // C1：分章模式下 m_doc 恒空，改用 has_doc()（m_docs 非空也可用），
-        // 与 WM_MOUSEMOVE 同模式：convert_coordinate 后按全局 y 取命中章文档派发。
+        // 与 WM_MOUSEMOVE 同模式：坐标换算后按全局 y 取命中章文档派发。
         if (!g_cMain || !g_cMain->has_doc()) { return 0; }
 
         POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-        g_cMain->on_lbutton_down(pt.x / g_cMain->m_zoom_factor, pt.y / g_cMain->m_zoom_factor);
+        // 容器级（选区起始）：视图坐标 = 物理/(zoom*dpi_s)，与字符盒/选区盒同空间
+        const POINT vp = g_cMain->screen_to_view(pt);
+        g_cMain->on_lbutton_down(vp.x, vp.y);
+        // litehtml 派发：全局文档坐标（坐标服务统一口径，原 convert_coordinate 只除 zoom）
         convert_coordinate(pt);
 
-        // 分章：全局 y 换算为命中章局部 y 再派发
+        // 分章：全局 y 换算为命中章局部 y 再派发；命中章 prefix 留给 redraw_func
         float ly = 0.0f;
         if (auto doc = g_cMain->doc_at_y(static_cast<float>(pt.y), &ly))
         {
+            g_redrawPrefix.store(pt.y - ly, std::memory_order_relaxed);
             doc->on_lbutton_down(litehtml::pixel_t(static_cast<float>(pt.x)),
                 litehtml::pixel_t(ly),
                 litehtml::pixel_t(0),
@@ -199,6 +218,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             float ly = 0.0f;
             if (auto doc = g_cMain->doc_at_y(static_cast<float>(pt.y), &ly))
             {
+                g_redrawPrefix.store(pt.y - ly, std::memory_order_relaxed);
                 doc->on_lbutton_up(litehtml::pixel_t(static_cast<float>(pt.x)),
                     litehtml::pixel_t(ly),
                     litehtml::pixel_t(0),
@@ -216,10 +236,12 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         // C1：on_lbutton_dblclk 在 SimpleContainer 内部基于全局 m_lines/m_plainText
         // 选词（present 已按全部分章累积），无需逐章派发；仅补 has_doc() 守卫。
+        // 入参为视图坐标（字符盒空间）= 物理/(zoom*dpi_s)。
         if (g_cMain && g_cMain->has_doc())
         {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-            g_cMain->on_lbutton_dblclk(pt.x / g_cMain->m_zoom_factor, pt.y / g_cMain->m_zoom_factor);
+            const POINT vp = g_cMain->screen_to_view(pt);
+            g_cMain->on_lbutton_dblclk(vp.x, vp.y);
             InvalidateRect(hwnd, nullptr, false);
         }
         return 0;
@@ -234,13 +256,16 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_cMain && g_cMain->has_doc())
         {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-            g_cMain->on_mouse_move(pt.x / g_cMain->m_zoom_factor, pt.y / g_cMain->m_zoom_factor);
+            // 容器级（选区拖拽命中/hover 状态栏）：视图坐标
+            const POINT vp = g_cMain->screen_to_view(pt);
+            g_cMain->on_mouse_move(vp.x, vp.y);
             convert_coordinate(pt);
 
-            // 分章：全局 y 换算为命中章局部 y 再派发
+            // 分章：全局 y 换算为命中章局部 y 再派发；命中章 prefix 留给 redraw_func
             float ly = 0.0f;
             if (auto doc = g_cMain->doc_at_y(static_cast<float>(pt.y), &ly))
             {
+                g_redrawPrefix.store(pt.y - ly, std::memory_order_relaxed);
                 doc->on_mouse_over(litehtml::pixel_t(static_cast<float>(pt.x)),
                     litehtml::pixel_t(ly),
                     litehtml::pixel_t(0),
@@ -421,17 +446,10 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_frame_count += 1;
             int x = g_center_offset;
             int y = -g_offsetY.load(std::memory_order_relaxed);
-            float zoom = g_cMain->m_zoom_factor;
 
-            RECT r = ps.rcPaint;
-            // Convert device pixel clip rect to document coordinates (pre-zoom)
-            // The render target has Scale(zoom_factor) transform, so 1 doc unit = zoom device pixels
-            litehtml::position clip{ 
-                (float)r.left / zoom, 
-                (float)r.top / zoom, 
-                (float)(r.right - r.left) / zoom, 
-                (float)(r.bottom - r.top) / zoom 
-            };
+            // C-2：PAINT clip 走坐标服务——视图坐标 = 物理/(zoom*dpi_s)。
+            // 原实现只除 zoom，125% 屏裁剪区比可视区大 25%（多绘界外内容、滚动残影）。
+            litehtml::position clip = g_cMain->clip_from_screen(ps.rcPaint);
             g_cMain->present(x, y, &clip);
 
 
@@ -475,22 +493,37 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND:
         if (g_cMain) { g_cMain->clear_background(); }
         return 1;
+    case WM_DPICHANGED:
+    case WM_DPICHANGED_AFTERPARENT:
+    {
+        // C-6：跨 DPI 显示器拖动——刷新容器 per-monitor DPI（init_dpi 改为
+        // GetDpiForWindow）；视口重算由紧随的 WM_SIZE 防抖 resize 完成，
+        // present 每帧 SetDpi+Scale 同帧生效，避免"首帧错位"窗口期。
+        if (g_cMain)
+        {
+            g_cMain->init_dpi();
+            UpdateCache();
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    }
     }
     return DefWindowProc(hwnd, msg, wp, lp);
 }
 
 void redraw_func(const litehtml::position& redraw_box)
 {
-  
-    float offset = g_offsetY.load(std::memory_order_relaxed);
-
-
-    RECT rc{ g_center_offset + int(redraw_box.left()),
-        int(redraw_box.top()) - offset,
-        g_center_offset + int(redraw_box.right()),
-        int(redraw_box.bottom()) - offset };
-    InvalidateRect(g_hWnd, &rc, FALSE);
-   
+    // C-5：litehtml 局部重绘回调重写。旧实现三重错——
+    //   1) 失效窗口用主框架 g_hWnd，而渲染在 g_hView 子窗口（坐标系完全不同）；
+    //   2) 文档坐标未乘 zoom*dpi_s，失效区只有正确大小的 1/(zoom*dpi_s)；
+    //   3) 分章模式 redraw_box 是章局部坐标，漏加命中章前缀 → 局部重绘完全错位
+    //      （hover 高亮残留 / 选择反色不消失 / JS 改样式残影）。
+    // 统一走 SimpleContainer::doc_rect_to_screen：章局部(+g_redrawPrefix 前缀，
+    // 派发点在调 doc->on_* 前记录) → 物理像素，失效窗口 g_hView。
+    if (!g_cMain || !IsWindow(g_hView)) return;
+    RECT rc = g_cMain->doc_rect_to_screen(redraw_box,
+        g_redrawPrefix.load(std::memory_order_relaxed));
+    InvalidateRect(g_hView, &rc, FALSE);
 }
 
 

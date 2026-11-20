@@ -499,8 +499,9 @@ void VirtualDoc::reload()
     if (old.height > 0.0f)          // 旧文档高度
         m_percent = double(old.offset) / old.height;
 
-    // 2. 重排意图入队：worker 内清空并重新加载当前章；m_isReloading 在
-    //    该任务完成（紧邻 WM_EPUB_CACHE_UPDATED 之前）置位，避免被预取任务误消费。
+    // 2. 重排意图入队：worker 内清空并重新加载当前章；is_reload 标志随
+    //    WM_EPUB_CACHE_UPDATED 的 WPARAM（EPUB_CACHE_F_RELOAD）传给 UI 消费，
+    //    避免被预取任务误消费。
     //    若已有切章任务在排队，则不再顶替它——该章尚未渲染，会直接读取最新的 g_globalCSS。
     if (m_pendingSwitch.load(std::memory_order_acquire) >= 0) return;
     request_switch(old.spine_id, true);
@@ -1175,14 +1176,17 @@ void VirtualDoc::workerLoop()
         timer.reset();
         TimerOutput::Instance().print();
 
-        // M4：切换/重排的收尾标记紧邻消息发出，避免被预取任务的 CACHE_UPDATED 误消费
+        // V-1：标志随消息走——is_reload/has_anchor 编入 WPARAM，delta 以 float
+        // 位模式编入 LPARAM。原先 worker 侧原子标志在 UI 滞后消费预取任务的
+        // 排队消息时被误 exchange，真正的重排/锚点消息丢失滚动恢复。
+        WPARAM flags = 0;
         if (task.is_switch)
         {
-            m_isAnchor.store(task.has_anchor);
-            if (task.is_reload) m_isReloading.store(true);
+            if (task.has_anchor) flags |= EPUB_CACHE_F_ANCHOR;
+            if (task.is_reload)  flags |= EPUB_CACHE_F_RELOAD;
         }
 
-        PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED, 0, static_cast<LPARAM>(delta));
+        PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED, flags, vd_encode_cache_delta(delta));
 
         // 章节预取：用户驱动的向后插入完成后，空闲预渲染下一章（链深 1，翻页感知延迟趋近于零）
         if (!task.insertAtFront && !task.is_prefetch)

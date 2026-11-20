@@ -471,12 +471,13 @@ void on_book_load_error(WPARAM wp, LPARAM lp)
     InvalidateRect(g_hView, nullptr, TRUE);
 }
 
-void on_cache_updated(LPARAM lp)
+void on_cache_updated(WPARAM wp, LPARAM lp)
 {
     // B1 性能：每章文件日志已删除
     if (!g_vd || !g_cMain) return;   // 宿主已销毁时的收尾竞态防护
 
-    if (g_vd->m_isReloading.exchange(false)) {
+    // V-1：重排/锚点标志随消息（WPARAM 位）携带，per-task 无跨消息误消费
+    if (wp & EPUB_CACHE_F_RELOAD) {
         float vd_height;
         {
             std::lock_guard<std::mutex> lk(g_vdStateMtx);
@@ -486,7 +487,7 @@ void on_cache_updated(LPARAM lp)
             std::memory_order_relaxed);
     }
 
-    float delta = static_cast<float>(lp);
+    float delta = vd_decode_cache_delta(lp);
     // 原子 += delta
     float old = g_offsetY.load(std::memory_order_relaxed);
     float desired;
@@ -504,7 +505,7 @@ void on_cache_updated(LPARAM lp)
         g_cMain->adopt_docs(std::move(docs), std::move(heights));
     }
 
-    if (g_vd->m_isAnchor.exchange(false)) {
+    if (wp & EPUB_CACHE_F_ANCHOR) {
         float gy = 0.0f;
         if (g_cMain->doc_of_id(g_vd->m_anchor_id.c_str(), &gy)) {
             g_offsetY.store(gy,

@@ -64,4 +64,4 @@ bool is_book_loaded();
 // 任意壳收到后原样转调以下三个函数即可驱动渲染层（Win32 旧入口已在 WndProc 内转调）。
 void on_book_parsed(ULONG_PTR generation);      // 参数为消息 WPARAM（加载生成号）
 void on_book_load_error(WPARAM wp, LPARAM lp);  // lp 为 CoTaskMemFree 堆串，函数内部释放
-void on_cache_updated(LPARAM lp);               // lp 为滚动增量（像素）
+void on_cache_updated(WPARAM wp, LPARAM lp);    // V-1：wp=标志位（EPUB_CACHE_F_*），lp=delta 的 float 位模式

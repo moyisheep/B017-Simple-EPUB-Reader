@@ -241,6 +241,27 @@ public:
     int height() const { return m_h; }
     // 渲染 DC 的 DPI 系数（doc 坐标 -> 物理像素 = zoom * dc_dpi_scale()）
     float dc_dpi_scale() const { return m_dpi_x / 96.0f; }
+
+    // ---------- 坐标服务（batch9 统一：唯一权威实现） ----------
+    // 四层坐标（详见 docs/reports/batch9-coordinate-unify.md）：
+    //   L0 物理像素   g_hView 客户区像素（PMv2 下鼠标 lParam / GetClientRect / InvalidateRect）
+    //   L1 视图坐标   绘制期坐标：字符盒/选区盒/PAINT clip 所在空间（纯 /k，无偏移）
+    //   L2 全局文档   x 不含 center_offset；y = 各章前缀累计流坐标（doc_at_y / litehtml 派发输入）
+    //   L3 章局部     litehtml placement / redraw_box（L2.y - 章前缀）
+    // 变换因子 k = m_zoom_factor * dc_dpi_scale()，与 present() 的 DC SetDpi + Scale(zoom) 严格一致。
+    float doc_scale() const;
+    // L0 -> L1：物理 -> 视图（SimpleContainer 内部字符盒命中、选区派发用）
+    POINT screen_to_view(POINT screen) const;
+    // L0 -> L2：物理 -> 全局文档（/k，x - center_offset，y + offsetY）
+    POINT screen_to_doc(POINT screen) const;
+    // L2 -> L0：screen_to_doc 的逆变换
+    POINT doc_to_screen(POINT doc) const;
+    // L1 -> L0：视图矩形 -> 物理（选区/hover 失效区，修复 doc 坐标直灌 InvalidateRect 的错位）
+    RECT  view_rect_to_screen(const litehtml::position& view) const;
+    // L0 -> L1 矩形：WM_PAINT clip（present 的 clip 参数空间）
+    litehtml::position clip_from_screen(const RECT& physical) const;
+    // L3(+章前缀) -> L0：redraw_func 局部重绘失效区（x + center_offset，y + prefix - offsetY，×k）
+    RECT  doc_rect_to_screen(const litehtml::position& doc, float chapter_prefix) const;
     litehtml::uint_ptr getContext();
     void clear_selection();
 

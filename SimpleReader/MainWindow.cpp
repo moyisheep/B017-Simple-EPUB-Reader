@@ -343,7 +343,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EPUB_CACHE_UPDATED:
     {
         // 旧消息入口转调 RenderHost：滚动/分章装配搬移至 on_cache_updated
-        on_cache_updated(lp);
+        // V-1：标志位在 wp（EPUB_CACHE_F_RELOAD/ANCHOR），delta 位模式在 lp
+        on_cache_updated(wp, lp);
         return 0;
     }
     case WM_DESTROY: {

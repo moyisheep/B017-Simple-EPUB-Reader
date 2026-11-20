@@ -142,7 +142,9 @@ void SimpleContainer::on_mouse_move(int x, int y)
             }
             for (auto& r : m_sel_rects)
             {
-                RECT rect{ r.left, r.top, r.right, r.bottom };
+                // C-5 同类：m_sel_rects 是视图坐标（绘制期），失效区必须 ×(zoom*dpi_s)
+                const litehtml::position vp(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                RECT rect = view_rect_to_screen(vp);
                 InvalidateRect(m_hwnd, &rect, FALSE);
             }
 
@@ -187,7 +189,9 @@ void SimpleContainer::on_lbutton_up()
     SetCursor(LoadCursor(nullptr, m_currentCursor));
     for (auto& r : m_sel_rects)
     {
-        RECT rect{ r.left, r.top, r.right, r.bottom };
+        // C-5 同类：同上，视图坐标 -> 物理失效区
+        const litehtml::position vp(r.left, r.top, r.right - r.left, r.bottom - r.top);
+        RECT rect = view_rect_to_screen(vp);
         InvalidateRect(m_hwnd, &rect, FALSE);
     }
 }
@@ -309,8 +313,25 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     m_lines.clear();
     m_plainText.clear();
 
+    // BATCH9：交换链为 FLIP_DISCARD——Present 后后台缓冲内容不保证保留。
+    // 若按失效区做部分重绘，未重绘区域会被翻成未定义内容（实测：hover 局部
+    // 失效后整页被擦成空白）。因此本函数恒整帧重绘；clip 参数仅保留接口
+    // 兼容，实际统一扩展为全视口（口径仍由 doc_scale 变换保证）。
+    const float k_fix = doc_scale();
+    litehtml::position full_clip(
+        static_cast<litehtml::pixel_t>(0.0f),
+        static_cast<litehtml::pixel_t>(0.0f),
+        static_cast<litehtml::pixel_t>((float)m_w / k_fix),
+        static_cast<litehtml::pixel_t>((float)m_h / k_fix));
+    litehtml::position* eff = &full_clip;
+    (void)clip;
+
     m_dc->BeginDraw();
 
+    // C-6：DPI 与缩放必须同帧生效。此前 SetDpi 只在构造/resize 设定，跨 DPI
+    // 显示器拖动时 m_dpi_x 若已被 WM_DPICHANGED 更新而 DC 尚未同步，会出
+    // 现"一帧错位"窗口期；每帧一起设定消除该窗口（属性设置，代价可忽略）。
+    m_dc->SetDpi(m_dpi_x, m_dpi_y);
 
     // 保存原始矩阵
     m_dc->GetTransform(&m_oldMatrix);
@@ -326,7 +347,7 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     m_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
 
 
-    D2D1_RECT_F rc{ clip->left(), clip->top(), clip->right(), clip->bottom() };
+    D2D1_RECT_F rc{ eff->left(), eff->top(), eff->right(), eff->bottom() };
     m_dc->FillRectangle(rc, m_backgroundBrush.Get());
 
     // P1 分页：灰底 + 白色内容列（文档坐标系绘制，随缩放/居中自然对齐）
@@ -348,19 +369,19 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     if (!m_docs.empty())
     {
         // 分章模式：跳过视口外整章，章内以"全局 y - 章前缀"为局部原点绘制
-        const float ctop = static_cast<float>(clip->top());
-        const float cbottom = static_cast<float>(clip->bottom());
+        const float ctop = static_cast<float>(eff->top());
+        const float cbottom = static_cast<float>(eff->bottom());
         for (size_t i = 0; i < m_docs.size(); ++i)
         {
             if (!m_docs[i]) continue;
             const float tp = m_doc_prefix[i];
             if (tp + m_doc_heights[i] + y < ctop || tp + y > cbottom) continue;
-            m_docs[i]->draw(getContext(), x, y - tp, clip);
+            m_docs[i]->draw(getContext(), x, y - tp, eff);
         }
     }
     else if (m_doc)
     {
-        m_doc->draw(getContext(), x, y, clip);
+        m_doc->draw(getContext(), x, y, eff);
     }
 
     //m_dc->DrawRectangle(rc, m_debugBrush.Get());
@@ -1356,8 +1377,18 @@ void SimpleContainer::get_language(std::string& language,
 
 
 void SimpleContainer::init_dpi() {
-
-    m_d2dFactory->GetDesktopDpi(&m_dpi_x, &m_dpi_y);  // 使用D2D的DPI
+    // C-6：PMv2 下优先取窗口所在显示器的 per-monitor DPI（原 GetDesktopDpi 返回
+    // 系统/主屏 DPI，跨 DPI 显示器拖动时 m_dpi_x 不随窗口更新，坐标服务口径漂移）
+    const UINT wdpi = GetDpiForWindow(m_hwnd);
+    if (wdpi)
+    {
+        m_dpi_x = static_cast<float>(wdpi);
+        m_dpi_y = static_cast<float>(wdpi);
+    }
+    else
+    {
+        m_d2dFactory->GetDesktopDpi(&m_dpi_x, &m_dpi_y);  // 兜底：D2D 的桌面 DPI
+    }
 }
 
 // M4：pt 按 96 DPI 折算为 CSS px（排版单位），不随屏幕 DPI 放大正文；
@@ -3337,6 +3368,77 @@ bool SimpleContainer::save_screenshot(const wchar_t* path)
     ctx->Unmap(stagingTex.Get(), 0);
     shot_diag(ok ? "PNG_OK" : "SAVE_FAIL", 0);
     return ok;
+}
+
+// ---------- 坐标服务（batch9：唯一权威实现） ----------
+// 绘制链：present() 里 DC SetDpi(m_dpi_x) + Scale(m_zoom_factor)，故 1 doc 单位
+// = zoom * dpi_s 物理像素。此前输入/失效侧散落 5 处各自换算且只除/乘 zoom
+//（125% 屏整体偏 25%），本节收敛为唯一口径。
+float SimpleContainer::doc_scale() const
+{
+    return m_zoom_factor * dc_dpi_scale();
+}
+
+POINT SimpleContainer::screen_to_view(POINT screen) const
+{
+    const float k = doc_scale();
+    if (k <= 0.0f) return screen;
+    POINT v;
+    v.x = static_cast<LONG>(screen.x / k);
+    v.y = static_cast<LONG>(screen.y / k);
+    return v;
+}
+
+POINT SimpleContainer::screen_to_doc(POINT screen) const
+{
+    const float k = doc_scale();
+    if (k <= 0.0f) return screen;
+    POINT doc;
+    doc.x = static_cast<LONG>(screen.x / k - g_center_offset);
+    doc.y = static_cast<LONG>(screen.y / k + g_offsetY.load(std::memory_order_relaxed));
+    return doc;
+}
+
+POINT SimpleContainer::doc_to_screen(POINT doc) const
+{
+    const float k = doc_scale();
+    POINT s;
+    s.x = static_cast<LONG>((doc.x + g_center_offset) * k);
+    s.y = static_cast<LONG>((doc.y - g_offsetY.load(std::memory_order_relaxed)) * k);
+    return s;
+}
+
+RECT SimpleContainer::view_rect_to_screen(const litehtml::position& view) const
+{
+    const float k = doc_scale();
+    RECT rc;
+    rc.left   = static_cast<LONG>(view.left().value() * k);
+    rc.top    = static_cast<LONG>(view.top().value() * k);
+    rc.right  = static_cast<LONG>(view.right().value() * k);
+    rc.bottom = static_cast<LONG>(view.bottom().value() * k);
+    return rc;
+}
+
+litehtml::position SimpleContainer::clip_from_screen(const RECT& physical) const
+{
+    const float k = doc_scale();
+    return litehtml::position(
+        static_cast<litehtml::pixel_t>(physical.left / k),
+        static_cast<litehtml::pixel_t>(physical.top / k),
+        static_cast<litehtml::pixel_t>((physical.right - physical.left) / k),
+        static_cast<litehtml::pixel_t>((physical.bottom - physical.top) / k));
+}
+
+RECT SimpleContainer::doc_rect_to_screen(const litehtml::position& doc, float chapter_prefix) const
+{
+    const float k = doc_scale();
+    const float dy = chapter_prefix - g_offsetY.load(std::memory_order_relaxed);
+    RECT rc;
+    rc.left   = static_cast<LONG>((doc.left().value() + g_center_offset) * k);
+    rc.top    = static_cast<LONG>((doc.top().value() + dy) * k);
+    rc.right  = static_cast<LONG>((doc.right().value() + g_center_offset) * k);
+    rc.bottom = static_cast<LONG>((doc.bottom().value() + dy) * k);
+    return rc;
 }
 
 // ---------- 分章渲染支持（P0） ----------

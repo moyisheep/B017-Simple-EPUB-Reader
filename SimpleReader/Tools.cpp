@@ -149,10 +149,11 @@ void UpdateCache()
     GetClientRect(g_hView, &rc);
     const int raw_w = rc.right, raw_h = rc.bottom;
     if (raw_w <= 0 || raw_h <= 0) return;
-    // M4：/=zoom 只用于 update_doc 的视口参数（文档坐标的边界判断），
-    // 不再回流到下面的 zoom 计算——否则每轮在旧 zoom 上再除一次，形成反馈回路。
-    const int w = static_cast<int>(raw_w / g_cMain->m_zoom_factor);
-    const int h = static_cast<int>(raw_h / g_cMain->m_zoom_factor);
+    // C-4：update_doc 的视口参数用文档坐标口径——物理/(zoom*dpi_s)
+    //（渲染 DC SetDpi(dpi_s)+Scale(zoom)，1 doc = zoom*dpi_s 物理像素）。
+    // 原 raw_h/zoom 在 125% 屏多算 25% 视口高，insert_next/prev 阈值漂移。
+    const float dpi_s = g_cMain->dc_dpi_scale();
+    const int h = static_cast<int>(raw_h / (g_cMain->m_zoom_factor * dpi_s));
 
     g_vd->update_doc(h);
 
@@ -162,7 +163,6 @@ void UpdateCache()
         // P1 分页：缩放按窗口适配整页，统一用客户区原始像素计算
         //（与 SimpleContainer::resize 同一公式，两处结果一致），页水平居中。
         // 渲染 DC 的 DPI 系数不可省略：doc -> 物理像素 = zoom * dpi_s。
-        const float dpi_s = g_cMain ? g_cMain->dc_dpi_scale() : 1.0f;
         const float zw = (float)raw_w / ((float)g_cfg.page_phys_w() * dpi_s);
         const float zh = (float)raw_h / ((float)g_cfg.page_phys_h() * dpi_s);
         const float zoom = (zw < zh) ? zw : zh;
@@ -176,16 +176,21 @@ void UpdateCache()
     }
     else
     {
-        g_center_offset = (w - g_cfg.document_width) * 0.5f;
+        // C-3：连续分支与分页分支统一口径——doc 可视宽 = raw_w/(zoom*dpi_s)
+        //（原 w=raw_w/zoom 少除 dpi_s，125% 屏连续模式内容列偏移偏大 25%）
+        const float doc_w = (float)raw_w / (g_cMain->m_zoom_factor * dpi_s);
+        g_center_offset = static_cast<int>((doc_w - (float)g_cfg.document_width) * 0.5f);
     }
 }
 
 void convert_coordinate(POINT& pt)
 {
+    // C-1：统一走 SimpleContainer 坐标服务（原只除 zoom 漏 dpi_s，
+    // 125% 屏鼠标命中偏移 +25%）。物理 → 全局文档：/(zoom*dpi_s)，
+    // x - center_offset，y + offsetY。
     if (g_cMain)
     {
-        pt.x = pt.x / g_cMain->m_zoom_factor - g_center_offset;
-        pt.y = pt.y / g_cMain->m_zoom_factor + g_offsetY.load(std::memory_order_relaxed); ;
+        pt = g_cMain->screen_to_doc(pt);
     }
 
 }

@@ -1074,8 +1074,8 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
     case WM_LOAD_ERROR:             // 加载失败 → 错误页（lp 堆串由内部释放）
         on_book_load_error(wp, lp);
         return 0;
-    case WM_EPUB_CACHE_UPDATED:     // 滚动/分章增量
-        on_cache_updated(lp);
+    case WM_EPUB_CACHE_UPDATED:     // 滚动/分章增量（V-1：wp=标志位，lp=delta 位模式）
+        on_cache_updated(wp, lp);
         return 0;
     case WM_EPUB_OPEN:              // 拖放等旧消息入口（lp 堆串本层释放）
     {
