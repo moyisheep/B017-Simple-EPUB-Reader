@@ -23,6 +23,7 @@ public:
     ~BusyGuard() {
         m_flag.store(false, std::memory_order_release);
         if (m_finished) m_finished->notify_all();
+        m_flag.notify_all();   // 唤醒 clear() 里的 atomic::wait（不占 CPU、不持锁）
     }
     BusyGuard(const BusyGuard&) = delete;
     BusyGuard& operator=(const BusyGuard&) = delete;

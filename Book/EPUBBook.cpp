@@ -50,18 +50,28 @@ namespace HtmlWordCounter {
     // ============================================================
     // 模块 1: 文本提取与清理 (保持不变)
     // ============================================================
+    // 迭代式 DFS：恶意 EPUB 可构造数万层嵌套标签，递归遍历会直接爆栈
+    // （NCX/Nav 的 64 层钳制不覆盖本路径）。显式栈无深度上限且不丢文本。
+    constexpr size_t MAX_TEXT_BYTES = 64ull * 1024 * 1024;
     void extract_text_from_node(GumboNode* node, std::string& output) {
-        if (node->type == GUMBO_NODE_TEXT) {
-            output.append(node->v.text.text);
-        }
-        else if (node->type == GUMBO_NODE_ELEMENT) {
-            if (node->v.element.tag == GUMBO_TAG_SCRIPT || node->v.element.tag == GUMBO_TAG_STYLE) {
-                return;
+        if (!node) return;
+        std::vector<GumboNode*> stack{ node };
+        while (!stack.empty()) {
+            GumboNode* cur = stack.back();
+            stack.pop_back();
+            if (!cur) continue;
+            if (cur->type == GUMBO_NODE_TEXT) {
+                if (cur->v.text.text) output.append(cur->v.text.text);
+                if (output.size() > MAX_TEXT_BYTES) return;   // 防超长文本撑爆内存
+                continue;
             }
-            GumboVector* children = &node->v.element.children;
-            for (unsigned int i = 0; i < children->length; ++i) {
-                extract_text_from_node(static_cast<GumboNode*>(children->data[i]), output);
-            }
+            if (cur->type != GUMBO_NODE_ELEMENT) continue;
+            if (cur->v.element.tag == GUMBO_TAG_SCRIPT ||
+                cur->v.element.tag == GUMBO_TAG_STYLE) continue;
+            GumboVector* children = &cur->v.element.children;
+            // 逆序入栈以保持原递归的前序（左→右）文本顺序
+            for (unsigned int i = children->length; i > 0; --i)
+                stack.push_back(static_cast<GumboNode*>(children->data[i - 1]));
         }
     }
 
@@ -600,26 +610,28 @@ std::string EPUBBook::get_string_locked(const std::string& path)
     // F5：SVG spine 项包壳为 XHTML（img 引用原始资源），复用 lunasvg 图片链路；
     // 不把 SVG 文本当 XHTML 喂给 litehtml（此前渲染为空白）
     for (const auto& item : m_ocf_pkg.manifest) {
+        // 先按 media_type 过滤再做路径归一化：原实现对每章遍历整张 manifest 并
+        // 为每一项做两次宽字符转换（加载复杂度 O(spine × manifest)），而绝大多数
+        // 资源根本不是 SVG。短路后转换次数降为 O(#SVG 项)，行为完全不变。
+        if (item.media_type != "image/svg+xml") continue;
         const std::string itemNorm =
             fs_path_to_u8(fs_path_from_u8(item.href).lexically_normal());
-        if (itemNorm == norm &&
-            item.media_type == "image/svg+xml") {
-            {
-                std::lock_guard<std::mutex> lk(s_lruMtx);
-                m_current_html_path = norm;   // 图片相对路径按 SVG 所在目录解析
-            }
-            // img src 取文件名：current_dir = norm 的父目录，拼接后即回到 norm
-            const size_t pos = norm.find_last_of('/');
-            const std::string fname = (pos == std::string::npos) ? norm : norm.substr(pos + 1);
-            std::string encoded;
-            encoded.reserve(fname.size());
-            for (char c : fname) {
-                if (c == '"') encoded += "%22";
-                else encoded += c;
-            }
-            return "<!DOCTYPE html><html><head></head><body style=\"text-align:center\">"
-                   "<img src=\"" + encoded + "\"/></body></html>";
+        if (itemNorm != norm) continue;
+        {
+            std::lock_guard<std::mutex> lk(s_lruMtx);
+            m_current_html_path = norm;   // 图片相对路径按 SVG 所在目录解析
         }
+        // img src 取文件名：current_dir = norm 的父目录，拼接后即回到 norm
+        const size_t pos = norm.find_last_of('/');
+        const std::string fname = (pos == std::string::npos) ? norm : norm.substr(pos + 1);
+        std::string encoded;
+        encoded.reserve(fname.size());
+        for (char c : fname) {
+            if (c == '"') encoded += "%22";
+            else encoded += c;
+        }
+        return "<!DOCTYPE html><html><head></head><body style=\"text-align:center\">"
+               "<img src=\"" + encoded + "\"/></body></html>";
     }
 
     auto mf = read_zip_locked(norm);

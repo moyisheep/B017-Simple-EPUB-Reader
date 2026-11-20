@@ -3,6 +3,7 @@ x64/
 Debug/
 Release/
 build-cmake/
+build-verify/
 vcpkg_installed/
 *.obj
 *.exe
@@ -15,6 +16,7 @@ vcpkg_installed/
 
 # 运行时杂项
 stdout.txt
+stderr.txt
 .zwork/
 
 # 保留：testdata/ 下的测试样本与报告纳入版本控制

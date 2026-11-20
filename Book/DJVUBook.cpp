@@ -597,10 +597,17 @@ void DjVuBook::apply_dirm_ids() {
                 offs[i] = (uint32_t(raw[pos]) << 24) | (uint32_t(raw[pos + 1]) << 16) |
                           (uint32_t(raw[pos + 2]) << 8) | raw[pos + 3];
                 pos += 4;
-                if (ver == 0) pos += 3;   // 旧版内联 size24
+                if (ver == 0) {
+                    // 旧版 DIRM 每个 offset 后跟 3 字节内联 size24；用公共有界推进
+                    // 保证 pos 不越过 raw.size()（否则下面的 size_t 减法会下溢成
+                    // 接近 SIZE_MAX 的长度交给 bzz_decode，造成越界读）。
+                    if (!bookutil::checked_advance(pos, 3, raw.size()))
+                        throw djc::DjVuCodecError{ "bad DIRM inline sizes" };
+                }
             }
         }
         // 余下内容经 BZZ：sizes（ver>0）、flags、名称块
+        if (pos > raw.size()) throw djc::DjVuCodecError{ "bad DIRM BZZ offset" };
         std::vector<uint8_t> dec = djc::bzz_decode(raw.data() + pos, raw.size() - pos);
         size_t dp = 0;
         std::vector<unsigned> sizes(files, 0);

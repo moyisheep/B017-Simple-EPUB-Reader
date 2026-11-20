@@ -19,10 +19,10 @@
 
 // ==================== 设计概览 ====================
 //
-// 1) pdfium 运行期动态加载：LoadLibraryW(L"pdfium.dll") + GetProcAddress 解析
-//    全部 FPDF_* 函数指针，本文件自行 typedef，不引入 pdfium 头文件/导入库，
-//    链接期对 pdfium 零依赖。DLL 搜索顺序：标准搜索（exe 目录 / PATH）→
-//    exe 同级 third_party\pdfium\ → 相对 CWD third_party\pdfium\。
+// 1) pdfium 运行期动态加载：LoadLibraryExW(绝对全路径, LOAD_LIBRARY_SEARCH_*) +
+//    GetProcAddress 解析全部 FPDF_* 函数指针，本文件自行 typedef，不引入 pdfium
+//    头文件/导入库，链接期对 pdfium 零依赖。DLL 仅从 exe 同级目录或 exe 同级
+//    third_party\pdfium\ 加载；不使用裸 DLL 名与相对 CWD 路径（DLL 劫持面）。
 //    库初始化（FPDF_InitLibraryWithConfig）进程级一次，pdfium 不随 Book 释放
 //    （其他 Book 实例可能仍在使用，FreeLibrary/DestroyLibrary 均不调用）。
 //
@@ -227,19 +227,29 @@ struct PdfiumApi {
 
 // 加载 DLL 并解析全部函数指针（仅在 call_once 内执行一次）
 void load_pdfium(PdfiumApi& api) {
-    // 1) 定位 pdfium.dll：标准搜索（exe 目录 / 系统 / PATH）→
-    //    exe 同级 third_party\pdfium 目录 → 相对 CWD third_party\pdfium 目录
-    HMODULE dll = LoadLibraryW(L"pdfium.dll");
-    if (!dll) {
-        wchar_t exe[MAX_PATH] = {};
-        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) {
-            const std::wstring p(exe, n);
-            const size_t s = p.find_last_of(L"\\/");
-            if (s != std::wstring::npos)
-                dll = LoadLibraryW((p.substr(0, s + 1) + L"third_party\\pdfium\\pdfium.dll").c_str());
-        }
-        if (!dll) dll = LoadLibraryW(L"third_party\\pdfium\\pdfium.dll");
+    // 安全加载：只从「exe 所在目录」及其 third_party\pdfium 子目录按绝对全路径加载。
+    // 不使用裸 DLL 名或相对 CWD 路径——二者走默认搜索顺序（CWD / PATH），
+    // 攻击者可在用户打开 PDF 时以同名 DLL 劫持进程（任意代码执行）。
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 只放行 DLL 自身目录的依赖，
+    // LOAD_LIBRARY_SEARCH_SYSTEM32 放行系统 DLL，其余搜索路径全部关闭。
+    HMODULE dll = nullptr;
+    std::wstring exe_dir;
+    std::vector<wchar_t> buf(MAX_PATH);
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) break;
+        if (n < buf.size()) { exe_dir.assign(buf.data(), n); break; }
+        buf.resize(buf.size() * 2);   // 长路径：扩容后重试
+    }
+    const size_t s = exe_dir.find_last_of(L"\\/");
+    if (s != std::wstring::npos) {
+        exe_dir.resize(s + 1);        // 保留尾部反斜杠
+        const DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        // 部署形态 1：POST_BUILD 把 pdfium.dll 复制到 exe 同级目录
+        dll = LoadLibraryExW((exe_dir + L"pdfium.dll").c_str(), nullptr, flags);
+        // 部署形态 2：源码树 third_party/pdfium/（开发目录）
+        if (!dll)
+            dll = LoadLibraryExW((exe_dir + L"third_party\\pdfium\\pdfium.dll").c_str(), nullptr, flags);
     }
     if (!dll) {
         api.err = "未找到 pdfium.dll（third_party/pdfium/）";

@@ -53,7 +53,8 @@ namespace {
 
 std::shared_ptr<Book> BookFactory::create(const std::wstring& path) {
     const std::wstring ext = lower_ext(path);
-    const std::vector<uint8_t> head = read_head(path, 64);
+    // 需覆盖偏移 60..67 的 "BOOKMOBI"（PalmDB 头）；读 64 字节会让嗅探恒为 false
+    const std::vector<uint8_t> head = read_head(path, 72);
 
     // ---------- 魔数嗅探优先（扩展名不可信：实测存在 .cbr 实为 ZIP 等情况） ----------
     if (!head.empty()) {

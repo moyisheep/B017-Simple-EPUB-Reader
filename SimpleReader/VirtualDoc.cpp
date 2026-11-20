@@ -9,6 +9,9 @@
 #include "SimpleContainer.h"
 #include "TocPanel.h"
 #include "ScrollBar.h"
+#ifdef SIMPLEADER_HAS_JS
+#include "JsChapter.h"
+#endif
 
 // VirtualDoc 状态锁（审计 B-01）：保护 m_blocks 与 m_height 的跨线程读写。
 // VirtualDoc 全进程单例（g_vd），故用全局锁覆盖；锁内只做容器遍历与标量读写，
@@ -1062,6 +1065,17 @@ void VirtualDoc::workerLoop()
             html += "</body></html>";
         }
 
+#ifdef SIMPLEADER_HAS_JS
+        // JS 章节脚本：在排版前于 quickjs-ng 沙箱内执行，DOM 修改回写 HTML。
+        // 无脚本时该函数零解析开销；脚本错误/超时不致命，继续渲染章节。
+        if (g_cfg.enableJS) {
+            srjs::ChapterResult jr = srjs::run_chapter_scripts(html, true);
+            if (!jr.error.empty())
+                std::fprintf(stderr, "[JS] %s\n", jr.error.c_str());
+            html = std::move(jr.html);
+        }
+#endif
+
         /* ---------- 4. 渲染本章 ---------- */
 
         std::string css = g_globalCSS;
@@ -1270,8 +1284,10 @@ void VirtualDoc::clear()
         while (!m_taskQueue.empty()) m_taskQueue.pop();
         m_taskCv.notify_all();   // 让 sleep 中的 worker 尽快醒来取 m_stopping
     }
+    // 不再忙等自旋：直接睡在原子变量上，由 BusyGuard 析构 notify_all 唤醒。
+    // 不能持 m_taskMtx 等待（worker 收尾需要它，会死锁），atomic::wait 不涉及锁。
     while (m_workerBusy.load(std::memory_order_acquire))
-        std::this_thread::yield();   // 让步自旋：等待时长 = 当前一次渲染收尾
+        m_workerBusy.wait(true, std::memory_order_acquire);
 
     reset_chapters();
 }

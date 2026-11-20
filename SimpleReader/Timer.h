@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <string_view>
+#include <memory>
 #include <chrono>
 
 #include <Windows.h>
@@ -9,10 +11,12 @@
 // B1 性能：Timer/TimerOutput 已改为无开销空实现。
 // 原实现每个文本运行构造 Timer（std::string 拷贝 + 单例 vector 累加），
 // present 末尾逐条 OutputDebugStringA——一帧数百次堆分配，是帧耗时大头。
-// 保留类接口使既有调用点零改动编译；如需重新计时再恢复原实现（见 git 历史）。
+// 空实现下参数仍按值接 std::string，导致 35 处热路径调用点每次构造临时串
+// （超 SSO 的标签还会堆分配）。改用 string_view：字面量与既有 std::string
+// 实参都零分配，所有调用点无需改动。
 class Timer {
 public:
-    Timer(const std::string& name = "Timer") { (void)name; }
+    Timer(std::string_view name = "Timer") { (void)name; }
     ~Timer() = default;
 
     Timer(const Timer&) = delete;
@@ -30,11 +34,11 @@ public:
         static TimerOutput instance;
         return instance;
     }
-    void add(std::string name, uint64_t duration) { (void)name; (void)duration; }
+    void add(std::string_view name, uint64_t duration) { (void)name; (void)duration; }
     void print() {}
 
     void clear() {}
-    void start(std::string info = "timer") { (void)info; }
+    void start(std::string_view info = "timer") { (void)info; }
     void end() {}
 private:
     TimerOutput() = default;

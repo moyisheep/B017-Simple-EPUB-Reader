@@ -191,6 +191,11 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
     const int fi = mz_zip_reader_locate_file(&impl->zip,
         impl->page_names[idx].c_str(), nullptr, 0);
     if (fi < 0) return {};
+    // 解压前按中央目录声明的未压缩大小预检：miniz 会先按该值分配整块堆内存再解压，
+    // 若等解压完再判 CBZ_MAX_ENTRY，畸形声明（数 GB）已在拒绝前把进程压垮。
+    mz_zip_archive_file_stat st{};
+    if (!mz_zip_reader_file_stat(&impl->zip, fi, &st)) return {};
+    if (st.m_uncomp_size == 0 || st.m_uncomp_size > CBZ_MAX_ENTRY) return {};
     size_t out_len = 0;
     void* data = mz_zip_reader_extract_to_heap(&impl->zip, fi, &out_len, 0);
     if (!data || out_len == 0 || out_len > CBZ_MAX_ENTRY) {

@@ -258,12 +258,8 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
 std::vector<uint8_t> HtmlBook::get_binary(std::string base_url, std::string url) {
     (void)base_url;
     // 仅本地相对路径；拒绝 URL 与绝对路径
-    if (url.empty()) return {};
-    if (url.find("://") != std::string::npos) return {};
-    if (url[0] == '/' || url[0] == '\\') return {};
-    if (url.size() >= 2 && url[1] == ':') return {};   // 盘符
-    // 拒绝目录穿越（../../）：本地 HTML 书的资源 URL 不应逃出书所在目录
-    if (url.find("..") != std::string::npos) return {};
+    // 与 resolve_path 共用同一份本地资源白名单（见 TextUtil.h）
+    if (bookutil::is_unsafe_local_resource(url)) return {};
 
     std::string full = impl->current_dir + url;
     // 本地资源为磁盘路径：UTF-8 窄串经 CP_UTF8 显式转宽后打开（窄构造按 ANSI 解释，中文资源打不开）
@@ -312,7 +308,10 @@ void HtmlBook::clear() { impl->clear(); }
 std::string HtmlBook::resolve_path(std::string base_url, std::string href) {
     (void)base_url;
     if (href.empty()) return impl->current_dir;
-    if (href.find("://") != std::string::npos) return href;
+    if (href.find("://") != std::string::npos) return href;   // 外部链接原样交给调用方
+    // 与 get_binary 共用同一白名单：拒绝绝对路径/盘符/.. 穿越，避免
+    // resolve_path 的结果被下游当作磁盘路径时逃出书所在目录。
+    if (bookutil::is_unsafe_local_resource(href)) return impl->current_dir;
     return impl->current_dir + href;
 }
 

@@ -1521,10 +1521,17 @@ std::string CHMBook::get_string(const std::string& path) {
     if (html.empty()) return {};
     html = impl->rewrite_html(html, impl->entries[impl->topic_entry[topic_idx]].lower);
 
+    // 覆盖已有条目时先扣掉旧值，否则字节计数只增不减
+    auto prev = impl->html_cache.find(topic_idx);
+    if (prev != impl->html_cache.end()) impl->html_cache_bytes -= prev->second.size();
     impl->html_cache[topic_idx] = html;
     impl->html_cache_bytes += html.size();
     while (impl->html_cache_bytes > CHM_TOPIC_CACHE && !impl->html_cache.empty()) {
-        impl->html_cache.erase(impl->html_cache.begin());
+        auto victim = impl->html_cache.begin();
+        // 淘汰必须同步扣减字节数：漏减会让 while 把整张缓存清空，且计数永远停在
+        // 超限，此后每次取主题都 miss（重复 LZX 解压 + 编码转换 + rewrite_html）。
+        impl->html_cache_bytes -= victim->second.size();
+        impl->html_cache.erase(victim);
     }
     return html;
 }

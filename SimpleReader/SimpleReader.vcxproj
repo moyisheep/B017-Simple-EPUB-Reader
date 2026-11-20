@@ -28,6 +28,7 @@
     <ClCompile Include="MemoryFontLoader.cpp" />
     <ClCompile Include="ScrollBar.cpp" />
     <ClCompile Include="SimpleContainer.cpp" />
+    <ClCompile Include="Theme.cpp" />
     <ClCompile Include="Timer.cpp" />
     <ClCompile Include="TocPanel.cpp" />
     <ClCompile Include="Tools.cpp" />

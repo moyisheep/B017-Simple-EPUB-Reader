@@ -27,7 +27,7 @@ struct BookRecord {
     bool        enableGlobalCSS = true;
     bool        enableCustomFont = false;
     std::string   fontName = "Verdana";
-    float zoomFactor;
+    float zoomFactor = 1.0f;
 
 };
 struct SettingRecord

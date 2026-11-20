@@ -319,7 +319,10 @@ void CALLBACK OnFrameRateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 void CALLBACK OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 {
 
-    float dt = 0.001f;
+    // 定时器周期已由 1ms 改为 g_cfg.scroll_update_interval_ms（默认 16ms），dt 必须
+    // 与之同源：原硬编码 0.001 让惯性衰减慢 16 倍（约 18 秒 / 1100 帧无谓重绘），
+    // 也使 autoscroll_px 的"像素/秒"语义失真。总位移不变，仅动画时长恢复正常。
+    const float dt = std::clamp(g_cfg.scroll_update_interval_ms / 1000.0f, 0.001f, 0.1f);
 
 
     // 物理惯性：v = v * e^(-k*dt)

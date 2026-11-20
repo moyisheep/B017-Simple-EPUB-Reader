@@ -94,7 +94,10 @@ AppBootstrap::AppBootstrap() {
 }
 
 AppBootstrap::~AppBootstrap() {
-
+    // timeSetEvent 回调在独立线程触发，析构后若在途会解引用已销毁的 g_bootstrap。
+    // 停定时器阻止新回调；tooltip_msg_proc 内另有判空兜底，保证已投递的消息
+    // 不触碰已析构对象，且 payload 仍被正确释放。
+    cancel_delayed_tooltip();
 }
 
 // ================= M4-B：主页文档程序化生成 =================
@@ -421,7 +424,7 @@ std::string AppBootstrap::html_of_anchor_paragraph(litehtml::document* doc, cons
 
 std::string AppBootstrap::get_html_of_image(litehtml::element::ptr start)
 {
-    if (!start && std::strcmp(start->get_tagName(), "img") != 0) { return ""; }
+    if (!start || std::strcmp(start->get_tagName(), "img") != 0) { return ""; }
     std::string inner = get_html(start);
     return "<style>img{display:block;width:100%;height:auto;}</style>" + inner;
 
@@ -609,7 +612,8 @@ static LRESULT CALLBACK tooltip_msg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     if (msg == WM_APP_SHOW_TOOLTIP && lp)
     {
         auto* t = reinterpret_cast<AppBootstrap::TooltipPayload*>(lp);
-        g_bootstrap->show_tooltip(std::move(t->html), t->width);
+        // 宿主可能已析构（退出/换书路径）：判空后仍要释放 payload
+        if (g_bootstrap) g_bootstrap->show_tooltip(std::move(t->html), t->width);
         delete t;
         return 0;
     }

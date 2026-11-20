@@ -167,6 +167,27 @@ inline std::string ascii_lower(std::string s) {
     return s;
 }
 
+// 有界推进：仅当 pos + step 不越界（且不发生 size_t 回绕）时才累加。
+// 解析层多处用 "pos += n" 推进游标，随后用 "size - pos" 计算剩余长度；
+// 缺少检查会让 size_t 下溢成接近 SIZE_MAX 的长度，造成越界读。
+inline bool checked_advance(size_t& pos, size_t step, size_t size) {
+    if (pos > size || step > size - pos) return false;
+    pos += step;
+    return true;
+}
+
+// 书内资源 URL 白名单（安全边界，供 HtmlBook::get_binary 与 resolve_path 共用）。
+// 只允许书目录下的相对路径：拒绝协议 URL、绝对路径、盘符与 ".." 穿越。
+// 两条消费路径必须共用同一判定，避免策略漂移导致本地文件被越界读取。
+inline bool is_unsafe_local_resource(const std::string& url) {
+    if (url.empty()) return true;
+    if (url.find("://") != std::string::npos) return true;
+    if (url[0] == '/' || url[0] == '\\') return true;
+    if (url.size() >= 2 && url[1] == ':') return true;
+    if (url.find("..") != std::string::npos) return true;
+    return false;
+}
+
 } // namespace bookutil
 
 #endif // BOOK_TEXT_UTIL_H

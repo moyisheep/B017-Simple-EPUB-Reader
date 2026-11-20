@@ -1,12 +1,33 @@
 #pragma once
 
 #include <string>
+#ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
 #include <gdiplus.h>
 #include <windef.h>
-
 #include <d2d1.h>
+#else
+// Linux/macOS：wx 壳只使用 AppSettings 的标量/字符串字段，颜色字段用轻量
+// 替身占位，避免把 GDI+/D2D1 带进跨平台构建。theme::current() 才是 Linux
+// 渲染的实际颜色来源。
+namespace Gdiplus {
+struct Color {
+    unsigned char a = 0, r = 0, g = 0, b = 0;
+    Color() = default;
+    Color(unsigned char A, unsigned char R, unsigned char G, unsigned char B)
+        : a(A), r(R), g(G), b(B) {}
+};
+}
+using COLORREF = unsigned int;
+namespace D2D1 {
+struct ColorF {
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
+    ColorF() = default;
+    ColorF(float R, float G, float B, float A = 1.0f) : r(R), g(G), b(B), a(A) {}
+};
+}
+#endif
 
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
@@ -54,7 +75,7 @@ struct AppSettings {
 
     int default_font_size = 16;
     float default_line_height = 1.5;
-    int default_document_width = 800;
+    int default_document_width = 600;   // 与 document_width 初始值一致，否则"重置宽度"会跳到 800
     std::string font_name = "Georgia";
     float zoom_factor = 1.0f;
 
@@ -75,8 +96,13 @@ struct AppSettings {
     Gdiplus::Color scrollbar_slider_color{ 255, 238, 165, 102 };
     Gdiplus::Color scrollbar_dot_color_highlight{ 255, 238, 165, 102 };
     Gdiplus::Color scrollbar_dot_color{ 209, 202, 197, 80 };
+#ifdef _WIN32
     COLORREF highlight_color_cr = RGB(238, 165, 102);  // #eea566
     COLORREF hover_color_cr = RGB(240, 240, 240);
+#else
+    COLORREF highlight_color_cr = 0x0066A5EEu;
+    COLORREF hover_color_cr = 0x00F0F0F0u;
+#endif
     // 2) D2D1 颜色（保持原透明度 0.4，可按需改）
     D2D1::ColorF highlight_color_d2d{
         238.0f / 255.0f,  // R

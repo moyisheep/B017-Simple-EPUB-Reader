@@ -1,33 +1,35 @@
-# SimpleReader —— CMake 骨架（M1-C7）
-# 与 SimpleReader.sln / 各 .vcxproj 对齐：MSVC 专用、Unicode 字符集、/utf-8、ConformanceMode(/permissive-)、/MD 运行时库。
-# 注意：警告等级按本里程碑要求使用 W4（现有 vcxproj 为 W3），其余设置均以 vcxproj 为准。
+# SimpleReader —— CMake 构建（单 wx 壳 / Windows + Linux 双平台）
+# Unicode 字符集、/utf-8、/permissive-、/MD 仅在 Windows/MSVC 下生效；
+# Linux 走 GCC/Clang + wxGTK3 + 软件渲染后端。
 cmake_minimum_required(VERSION 3.20)
 
 project(SimpleReader VERSION 1.0.0 LANGUAGES C CXX)
 
-# ---- MSVC 检测：现有 vcxproj 均为 v142 + MSVC 专属开关（/utf-8 等）----
-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    message(FATAL_ERROR
-        "SimpleReader 的 CMake 骨架仅支持 MSVC（vcxproj 使用 v142 工具集、/utf-8、Unicode 字符集）。"
-        "请使用 Visual Studio 生成器或 MSVC 命令行工具链。当前编译器: ${CMAKE_CXX_COMPILER_ID}")
+# ---- 编译器分支：MSVC 沿用 vcxproj 开关，其余编译器用等价告警级别 ----
+if(MSVC)
+    cmake_policy(SET CMP0091 NEW)
+    # vcxproj 运行时库：Release=/MD, Debug=/MDd
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    add_compile_options(
+        "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/W4>"
+        "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/utf-8>"
+        "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/permissive->"
+        "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>"
+        "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>"
+        "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/permissive->"
+    )
+else()
+    add_compile_options(-Wall -Wextra)
 endif()
 
-cmake_policy(SET CMP0091 NEW)
-# vcxproj 运行时库：SimpleReader 显式 MultiThreadedDLL，其余走默认（Release=/MD, Debug=/MDd）
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+# ---- 字符集：仅 Windows 需要 UNICODE 宏 ----
+if(WIN32)
+    add_compile_definitions(UNICODE _UNICODE)
+endif()
 
-# ---- 字符集：所有 vcxproj CharacterSet=Unicode ----
-add_compile_definitions(UNICODE _UNICODE)
-
-# ---- 编译选项：/utf-8 全工程；ConformanceMode=true => /permissive-；W4 按任务要求 ----
-add_compile_options(
-    "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/W4>"
-    "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/utf-8>"
-    "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/permissive->"
-    "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>"
-    "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>"
-    "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/permissive->"
-)
+# ---- 壳选择：wx 为唯一主壳；Win32 原生壳退役，仅按需显式打开 ----
+option(SIMPLEADER_BUILD_WIN32 "构建已退役的 Win32 原生壳 app_win（默认 OFF）" OFF)
+option(SIMPLEADER_ENABLE_JS "启用 EPUB 章节 JavaScript 执行（quickjs-ng 沙箱）" ON)
 
 # ---- 依赖 ----
 # miniz / tinyxml2 / lunasvg / BLAKE3 / Boost.Algorithm / cmark-gfm / stb 在仓库中没有源码副本
@@ -46,6 +48,22 @@ find_package(cmark-gfm-extensions CONFIG REQUIRED)  # libcmark-gfm-extensions
 find_package(blake3 CONFIG REQUIRED)                # BLAKE3::blake3
 find_package(Boost CONFIG REQUIRED)                 # Boost::boost（仅头文件用法：boost/algorithm/string.hpp）
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)     # stb 无 CMake config，仅头文件
+
+# JS 执行引擎：quickjs-ng（vcpkg 端口 qjs）。缺失时降级为「不执行脚本」，
+# 保证未安装 JS 依赖的环境仍能构建阅读器主体。
+if(SIMPLEADER_ENABLE_JS)
+    find_package(qjs CONFIG QUIET)
+    if(NOT qjs_FOUND)
+        message(WARNING
+            "SIMPLEADER_ENABLE_JS=ON 但未找到 quickjs-ng（qjs CONFIG）；"
+            "本轮将禁用 JS 执行，章节仍可正常阅读。安装 vcpkg 端口 quickjs-ng 后重新配置即可启用。")
+    endif()
+endif()
+if(SIMPLEADER_ENABLE_JS AND qjs_FOUND)
+    set(SIMPLEADER_JS_ENABLED TRUE)
+else()
+    set(SIMPLEADER_JS_ENABLED FALSE)
+endif()
 
 # ---------------------------------------------------------------------------
 # core 静态库 = Book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
@@ -213,9 +231,31 @@ target_link_libraries(recorder
 target_compile_features(recorder PUBLIC cxx_std_17)
 
 # ---------------------------------------------------------------------------
-# app_win 可执行程序 = SimpleReader.vcxproj（Win32 GUI 入口 wWinMain，过渡期主程序）
+# sr_js —— EPUB 章节 JS 执行引擎（quickjs-ng 沙箱）
+# JsEngine：runtime/context + 看门狗/内存墙/异常转译（无 IO/网络绑定）
+# JsDomBindings：litehtml DOM 的 document/element/style/事件/定时器/console 适配
+# ---------------------------------------------------------------------------
+if(SIMPLEADER_JS_ENABLED)
+    add_library(sr_js STATIC
+        jsproto/src/js_engine.cpp
+        jsproto/src/js_bindings.cpp
+        jsproto/src/mini_dom.cpp
+        js/JsChapter.cpp
+    )
+    target_include_directories(sr_js
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/js
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src
+    )
+    target_link_libraries(sr_js PUBLIC qjs)
+    target_compile_features(sr_js PUBLIC cxx_std_20)
+endif()
+
+# ---------------------------------------------------------------------------
+# app_win 可执行程序（已退役 E10，默认不构建）
+# wx 壳是唯一主壳；仅当 WIN32 且显式 SIMPLEADER_BUILD_WIN32=ON 时保留回归能力。
 # x64 Release 配置 SubSystem=Windows；POST_BUILD 部署 lang 语言包与 pdfium.dll
 # ---------------------------------------------------------------------------
+if(WIN32 AND SIMPLEADER_BUILD_WIN32)
 set(APP_WIN_SOURCES
     SimpleReader/AppBootstrap.cpp
     SimpleReader/AppSettings.cpp
@@ -232,6 +272,7 @@ set(APP_WIN_SOURCES
     SimpleReader/RenderHost.cpp
     SimpleReader/ScrollBar.cpp
     SimpleReader/SimpleContainer.cpp
+    SimpleReader/Theme.cpp
     SimpleReader/Timer.cpp
     SimpleReader/TocPanel.cpp
     SimpleReader/Tools.cpp
@@ -286,21 +327,36 @@ add_custom_command(TARGET app_win POST_BUILD
             $<TARGET_FILE_DIR:app_win>
     COMMENT "Deploy lang packs and pdfium.dll"
 )
+endif()  # WIN32 AND SIMPLEADER_BUILD_WIN32
 
 # ---------------------------------------------------------------------------
-# app_wx 可执行程序（M3）：wxWidgets UI 壳（第二可执行入口，不替代 app_win）。
-# 源码 = ui/* 壳层 + 渲染管线/支撑模块；不含旧入口 main.cpp / MainWindow.cpp。
-# SIMPLEADER_BUILD_WX 默认 ON；vcpkg 未装 wxwidgets 时降级为警告，不影响 app_win。
+# app_wx —— 唯一主壳（Windows: wxMSW + D2D 渲染；Linux: wxGTK3 + 软件后端）
 # ---------------------------------------------------------------------------
-option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx" ON)
+option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx（唯一主壳）" ON)
 
 if(SIMPLEADER_BUILD_WX)
     find_package(wxWidgets CONFIG QUIET COMPONENTS core base)
-    if(wxWidgets_FOUND)
+    if(NOT wxWidgets_FOUND)
+        message(FATAL_ERROR
+            "app_wx 是唯一主壳，需要 wxWidgets（Windows: vcpkg wxwidgets / wxMSW；"
+            "Linux: wxGTK3）。请安装后重新配置。")
+    endif()
+
+    # 两平台共用的支撑模块（Win32 调用已按 _WIN32 条件化）
+    set(APP_WX_COMMON_SOURCES
+        SimpleReader/Theme.cpp
+        SimpleReader/AppSettings.cpp
+        SimpleReader/AppStates.cpp
+        SimpleReader/Tools.cpp
+        SimpleReader/Timer.cpp
+        SimpleReader/Lang.cpp
+    )
+
+    if(WIN32)
         set(APP_WX_SOURCES
             ui/wx_main.cpp
             ui/wx_shell.cpp
-            SimpleReader/Theme.cpp
+            ${APP_WX_COMMON_SOURCES}
             SimpleReader/RenderHost.cpp
             SimpleReader/ViewWindow.cpp
             SimpleReader/SimpleContainer.cpp
@@ -314,12 +370,7 @@ if(SIMPLEADER_BUILD_WX)
             SimpleReader/StatsPanel.cpp
             SimpleReader/HomePage.cpp
             SimpleReader/AppBootstrap.cpp
-            SimpleReader/AppSettings.cpp
-            SimpleReader/AppStates.cpp
-            SimpleReader/Tools.cpp
-            SimpleReader/Timer.cpp
             SimpleReader/MemoryFontLoader.cpp
-            SimpleReader/Lang.cpp
         )
 
         add_executable(app_wx WIN32
@@ -339,6 +390,7 @@ if(SIMPLEADER_BUILD_WX)
                 ${CMAKE_CURRENT_SOURCE_DIR}/Book
                 ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
                 ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
+                ${CMAKE_CURRENT_SOURCE_DIR}/js
                 ${STB_INCLUDE_DIR}
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
@@ -359,7 +411,7 @@ if(SIMPLEADER_BUILD_WX)
                 shlwapi
         )
 
-        # 与 app_win 相同的运行时部署（lang 语言包 + pdfium.dll）
+        # 运行时部署（lang 语言包 + pdfium.dll）
         add_custom_command(TARGET app_wx POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/lang
@@ -370,9 +422,56 @@ if(SIMPLEADER_BUILD_WX)
             COMMENT "Deploy lang packs and pdfium.dll (app_wx)"
         )
     else()
-        message(WARNING
-            "SIMPLEADER_BUILD_WX=ON 但未找到 wxWidgets（vcpkg 依赖可能未安装完成），"
-            "已跳过 app_wx 目标；app_win 不受影响。")
+        # Linux / macOS：wxGTK3 宿主 + 软件光栅后端，无 HWND / D2D / GDI+。
+        # 刻意不编译 Tools/AppSettings 实现等 Win32 专属 TU：portable host 只读取
+        # g_cfg 的标量字段（由本入口定义）与 theme::current()。
+        set(APP_WX_SOURCES
+            ui/wx_main_linux.cpp
+            ui/wx_portable_host.cpp
+            SimpleReader/Theme.cpp
+            render/SoftwareBackend.cpp
+            render/HeadlessRenderer.cpp
+        )
+
+        add_executable(app_wx ${APP_WX_SOURCES})
+
+        target_include_directories(app_wx
+            PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/ui
+                ${CMAKE_CURRENT_SOURCE_DIR}/render
+                ${CMAKE_CURRENT_SOURCE_DIR}/platform
+                ${CMAKE_CURRENT_SOURCE_DIR}/platform/linux
+                ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
+                ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
+                ${CMAKE_CURRENT_SOURCE_DIR}/js
+                ${STB_INCLUDE_DIR}
+        )
+        target_compile_features(app_wx PRIVATE cxx_std_20)
+
+        target_link_libraries(app_wx
+            PRIVATE
+                core
+                recorder
+                platform
+                wx::core
+                wx::base
+                ${CMAKE_DL_LIBS}
+        )
+
+        add_custom_command(TARGET app_wx POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/lang
+                    $<TARGET_FILE_DIR:app_wx>/lang
+            COMMENT "Deploy lang packs (app_wx portable)"
+        )
+    endif()
+
+    if(SIMPLEADER_JS_ENABLED)
+        target_link_libraries(app_wx PRIVATE sr_js)
+        target_compile_definitions(app_wx PRIVATE SIMPLEADER_HAS_JS=1)
     endif()
 endif()
 
@@ -380,15 +479,50 @@ endif()
 # platform 适配层（E7 跨平台，见 docs/cross-platform-plan.md 步骤 1）
 # UTF 转换为纯标准实现；win32/linux 后端按平台各留一份（各自整文件被条件编译隔离）
 # ---------------------------------------------------------------------------
-add_library(platform STATIC
-    platform/utf.cpp
-    platform/win32/PlatformWin32.cpp
-    platform/linux/PlatformLinux.cpp
-)
+# 平台后端按目标平台择一编译：PlatformWin32.cpp 内含 #error 硬拒绝非 Windows，
+# 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
+set(PLATFORM_SOURCES platform/utf.cpp)
+if(WIN32)
+    list(APPEND PLATFORM_SOURCES platform/win32/PlatformWin32.cpp)
+else()
+    list(APPEND PLATFORM_SOURCES platform/linux/PlatformLinux.cpp)
+endif()
+
+add_library(platform STATIC ${PLATFORM_SOURCES})
 target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/platform)
 target_compile_features(platform PUBLIC cxx_std_20)
 
-# 平台层单测（独立小目标，不影响主构建产物）
+# 平台层单测 + 安全/边界回归测试：接入 CTest 并随默认构建一起编译，
+# 保证修过的安全边界不会被后续改动悄悄回退。
+enable_testing()
 add_executable(test_utf tests/test_utf.cpp)
 target_link_libraries(test_utf PRIVATE platform)
-set_target_properties(test_utf PROPERTIES EXCLUDE_FROM_DEFAULT_BUILD TRUE)
+add_test(NAME utf COMMAND test_utf)
+
+add_executable(test_hardening tests/test_hardening.cpp)
+target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Book)
+target_compile_features(test_hardening PRIVATE cxx_std_20)
+add_test(NAME hardening COMMAND test_hardening)
+
+# jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
+# 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
+if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src/js_bindings.cpp)
+    add_executable(test_jsproto
+        jsproto/src/main.cpp
+        jsproto/src/mini_dom.cpp
+        jsproto/src/js_engine.cpp
+        jsproto/src/js_bindings.cpp
+    )
+    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src)
+    target_link_libraries(test_jsproto PRIVATE qjs)
+    target_compile_features(test_jsproto PRIVATE cxx_std_20)
+    add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/tests)
+endif()
+
+# 主项目 JS 章节接入回归（真实执行、DOM 回写、保真序列化、看门狗）
+if(SIMPLEADER_JS_ENABLED)
+    add_executable(test_js_chapter tests/test_js_chapter.cpp)
+    target_link_libraries(test_js_chapter PRIVATE sr_js)
+    target_compile_features(test_js_chapter PRIVATE cxx_std_20)
+    add_test(NAME js_chapter COMMAND test_js_chapter)
+endif()

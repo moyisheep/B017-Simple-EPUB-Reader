@@ -167,8 +167,11 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
     rec.path = absolutePath;
 
     const char* select = "SELECT * FROM books WHERE path=?;";
-    sqlite3_stmt* stmt;
-    sqlite3_prepare_v2(m_dbBook, select, -1, &stmt, nullptr);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_dbBook, select, -1, &stmt, nullptr) != SQLITE_OK || !stmt) {
+        if (stmt) sqlite3_finalize(stmt);
+        return;   // DB 损坏/锁冲突时不再对野指针 bind/step
+    }
     sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
 
     if (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -215,11 +218,13 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
 
     // 更新打开次数 & 最后打开时间
     const char* update = "UPDATE books SET open_count=open_count+1, last_open_us=? WHERE id=?;";
-    sqlite3_prepare_v2(m_dbBook, update, -1, &stmt, nullptr);
-    sqlite3_bind_int64(stmt, 1, nowUs());
-    sqlite3_bind_int64(stmt, 2, rec.id);
-    sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
+    stmt = nullptr;
+    if (sqlite3_prepare_v2(m_dbBook, update, -1, &stmt, nullptr) == SQLITE_OK && stmt) {
+        sqlite3_bind_int64(stmt, 1, nowUs());
+        sqlite3_bind_int64(stmt, 2, rec.id);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
 
     m_book_record = std::move(rec);
 }
@@ -418,8 +423,11 @@ void ReadingRecorder::flushBookRecord()
             custom_font_name      = ?
         WHERE id = ?;
     )";
-    sqlite3_stmt* stmt;
-    sqlite3_prepare_v2(m_dbBook, sql, -1, &stmt, nullptr);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_dbBook, sql, -1, &stmt, nullptr) != SQLITE_OK || !stmt) {
+        if (stmt) sqlite3_finalize(stmt);
+        return;
+    }
 
     sqlite3_bind_text(stmt, 1, rec.title.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 2, rec.author.c_str(), -1, SQLITE_STATIC);

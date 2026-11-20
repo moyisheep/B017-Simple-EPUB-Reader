@@ -100,7 +100,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, LPWSTR, int n)
 
  
     freopen("stdout.txt", "w", stdout);
-    freopen("stdout.txt", "w", stderr);
+    freopen("stderr.txt", "w", stderr);   // 两个流写同一文件会互相覆盖，分开保存
     printf("Hello from Win32 Window!\n");
     // ---------- 1. 解析命令行 ----------
     int argc = 0;
@@ -121,8 +121,10 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, LPWSTR, int n)
     LocalFree(argv);
 
     // ---------- 2. 单例检测 ----------
-    CreateMutex(nullptr, TRUE, L"SimpleReader_SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    // 先确认句柄有效再读 GetLastError()，否则读到的是上一次 API 的残留错误。
+    // 互斥体为进程级对象，由系统在进程退出时回收。
+    HANDLE hMutex = CreateMutex(nullptr, TRUE, L"SimpleReader_SingleInstance");
+    if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS)
     {
         //LogToFile("[firstFile]\n");
         if (firstFile)
@@ -167,9 +169,23 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, LPWSTR, int n)
         CW_USEDEFAULT, 0, 800, 600,
         nullptr, nullptr, h, nullptr);
  
+    if (!g_hWnd) {
+        // 窗口创建失败：后续 SetMenu / ShowWindow / 消息循环都会作用在空 HWND 上
+        CoTaskMemFree(firstFile);
+        GdiplusShutdown(gdiplusToken);
+        return 0;
+    }
+
     // ---------- 4. 首次启动时如有文件立即加载 ----------
-    if (firstFile && fs::exists(firstFile))
-        PostMessage(g_hWnd, WM_EPUB_OPEN, 0, (LPARAM)firstFile);
+    // PostMessage 把堆串所有权交给窗口过程（WM_EPUB_OPEN 分支 CoTaskMemFree）；
+    // 文件不存在或投递失败时必须就地释放，否则 CoTaskMemAlloc 的堆串泄漏。
+    if (firstFile) {
+        if (fs::exists(firstFile) &&
+            PostMessage(g_hWnd, WM_EPUB_OPEN, 0, (LPARAM)firstFile)) {
+            firstFile = nullptr;   // 所有权已转移给消息队列
+        }
+        CoTaskMemFree(firstFile); // nullptr 时为空操作
+    }
 
 
     // 1. 在全局或合适位置声明
