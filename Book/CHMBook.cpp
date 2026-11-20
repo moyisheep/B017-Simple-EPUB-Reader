@@ -846,7 +846,8 @@ struct CHMBook::Impl {
 
         // ResetTable
         std::vector<uint8_t> buf;
-        if (!read_section0(rt->start, rt->length, buf) || buf.size() < 0x18) { dbg("resettable_read"); return; }
+        // 头部布局到 0x20 处的 8 字节 blk_len 结束，至少需 0x28 字节
+        if (!read_section0(rt->start, rt->length, buf) || buf.size() < 0x28) { dbg("resettable_read"); return; }
         if (rd32LE(&buf[0]) != 2) { dbg("resettable_ver"); return; }
         const uint32_t block_count = rd32LE(&buf[4]);
         const uint32_t table_offset = rd32LE(&buf[0x0C]);

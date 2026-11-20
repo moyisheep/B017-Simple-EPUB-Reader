@@ -961,8 +961,10 @@ struct Rar4Core {
     }
 
     // —— 输出 ——
+    // 上限按本条目已输出字节数（out->size()）判断：solid 链中 wpos 是跨条目的
+    // 绝对窗口位置，与「本条目」unp_size 比较会让后续条目一字节都不输出。
     bool emit_byte(uint8_t b) {
-        if (wpos >= unp_size) { done = true; return false; }
+        if (out->size() >= unp_size) { done = true; return false; }
         win[wpos & win_mask] = b;
         out->push_back(b);
         wpos++;
@@ -970,7 +972,7 @@ struct Rar4Core {
     }
     bool copy_string(uint64_t len, uint64_t dist) {
         for (uint64_t i = 0; i < len; i++) {
-            if (wpos >= unp_size) { done = true; return false; }
+            if (out->size() >= unp_size) { done = true; return false; }
             uint8_t b = 0;
             if (dist != 0 && dist <= win_size &&
                 !(wpos < win_size && dist > wpos))

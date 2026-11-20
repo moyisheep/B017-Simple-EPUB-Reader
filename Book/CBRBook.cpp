@@ -252,21 +252,26 @@ struct CBRBook::Impl {
                     archive_solid = true;
             }
             else if (head_type == 2) {         // 文件头
+                // extra_size 由文件提供：先校验它落在头内，否则 head_end - extra_size
+                // 下溢成巨大值，后续 read_vint 的 limit 失效（QA P0-1）。
+                if (extra_size > head_size || extra_size > head_end - p) break;
                 const uint64_t body_end = head_end - extra_size;   // 主体结束（extra 前）
+                if (body_end < p || body_end > data.size()) break;
                 uint64_t q = p;
                 uint64_t ff = 0, unp_size = 0, attr = 0, comp_info = 0, host = 0;
                 if (!read_vint(data.data(), body_end, q, ff)) break;
                 if (!read_vint(data.data(), body_end, q, unp_size)) break;
                 if (!read_vint(data.data(), body_end, q, attr)) break;
                 (void)attr;
-                if (ff & 0x0002) q += 4;              // mtime
-                if (ff & 0x0004) q += 4;              // crc32
+                if (ff & 0x0002) { if (q > body_end || body_end - q < 4) break; q += 4; }   // mtime
+                if (ff & 0x0004) { if (q > body_end || body_end - q < 4) break; q += 4; }   // crc32
                 if (!read_vint(data.data(), body_end, q, comp_info)) break;   // 恒存在
                 if (!read_vint(data.data(), body_end, q, host)) break;        // host OS（忽略值）
                 (void)host;
                 uint64_t name_len = 0;
                 if (!read_vint(data.data(), body_end, q, name_len)) break;
-                if (name_len == 0 || q + name_len > body_end) break;
+                // 无溢出比较：q <= body_end 已由 read_vint 保证
+                if (name_len == 0 || q > body_end || name_len > body_end - q) break;
 
                 Entry e;
                 e.name.assign(reinterpret_cast<const char*>(data.data() + q),
@@ -302,6 +307,8 @@ struct CBRBook::Impl {
                 }
             }
 
+            // 数据区必须落在文件内（防 head_end + data_size 回绕后死循环）
+            if (data_size > data.size() - head_end) break;
             pos = head_end + data_size;        // 下一块（数据区不计入 head_size）
             if (head_type == 5) break;         // END 块
         }

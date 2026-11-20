@@ -237,7 +237,7 @@ void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
     const std::string& opf_dir,
     std::vector<OCFNavPoint>& out)
 {
-    if (!navPoint) return;
+    if (!navPoint || level >= 64) return;   // 深度上限，防恶意深层嵌套递归栈溢出
     for (auto* pt = navPoint; pt; pt = pt->NextSiblingElement("navPoint"))
     {
         auto* lbl = pt->FirstChildElement("navLabel");
@@ -262,7 +262,7 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
     const std::string& opf_dir,
     std::vector<OCFNavPoint>& out)
 {
-    if (!ol) return;
+    if (!ol || level >= 64) return;         // 深度上限，防恶意深层嵌套递归栈溢出
     for (auto* li = ol->FirstChildElement("li"); li; li = li->NextSiblingElement("li"))
     {
         auto* a = li->FirstChildElement("a");
@@ -476,16 +476,19 @@ std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 
 
 std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_name) {
+    // 与 clear/load 同一把锁；内部无锁版本供已持锁的 load 路径使用
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+    return read_zip_locked(file_name);
+}
+
+// 调用方须已持有 m_zipMtx（miniz 的 locate/extract 有内部可变状态，
+// 缓存表同锁保护；load 全程持锁时经本函数避免重入死锁）。
+std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std::string& file_name) {
     // 单条目解压上限 128MB，缓存总量上限 96MB（防御恶意构造的 zip 炸弹）
     constexpr size_t MAX_ENTRY_SIZE = 128ull * 1024 * 1024;
     constexpr size_t MAX_CACHE_BYTES = 96ull * 1024 * 1024;
 
     if (file_name.empty()) return nullptr;
-
-    // 全程持 zip 互斥：miniz 的 locate/extract 有内部可变状态（m_pState->
-    // m_cur_file_index 等），UI 线程章节名查询与 worker 正文解压并发时
-    // 会数据竞争（最坏取错条目）。缓存表同锁保护，避免迭代器失效。
-    std::lock_guard<std::mutex> lk(m_zipMtx);
 
     // LRU 命中：移到队首，返回缓存内指针（零拷贝）。
     // shared_ptr 须持锁拷贝，防止条目被并发淘汰时读到悬垂节点；
@@ -583,6 +586,13 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
 
 std::string EPUBBook::get_string(const std::string& path)
 {
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+    return get_string_locked(path);
+}
+
+// 调用方须已持有 m_zipMtx
+std::string EPUBBook::get_string_locked(const std::string& path)
+{
     // 词法归一化（不做 URL 解码，spine href 在解析期已解码）；
     // 宽字符域归一化（audit B-03），避免 fs::path 窄构造按 ANSI 解码损毁中文内部路径
     std::string norm = fs_path_to_u8(fs_path_from_u8(path).lexically_normal());
@@ -612,7 +622,7 @@ std::string EPUBBook::get_string(const std::string& path)
         }
     }
 
-    auto mf = read_zip(norm);
+    auto mf = read_zip_locked(norm);
     if (!mf || mf->empty()) return {};
     {
         std::lock_guard<std::mutex> lk(s_lruMtx);
@@ -623,9 +633,12 @@ std::string EPUBBook::get_string(const std::string& path)
 
 bool EPUBBook::load(const std::wstring& epub_path) 
 {
-    clear();                           // 0. 清理上一本书的缓存与解析结果
+    clear();                           // 0. 清理上一本书的缓存与解析结果（内部自行加锁）
 
-    mz_zip_reader_end(&zip);           // 1. 先关闭旧 zip
+    // 1. 全程持 zip 锁：初始化、OCF/OPF/TOC 解析、字数统计期间 zip 句柄独占，
+    //    避免与 UI/worker 线程的 read_zip 并发（load 内部统一走 *_locked 版本）。
+    std::lock_guard<std::mutex> zipLk(m_zipMtx);
+    mz_zip_reader_end(&zip);           // 先关闭旧 zip
     if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }
     memset(&zip, 0, sizeof(zip));
 
@@ -704,7 +717,7 @@ bool EPUBBook::load(const std::wstring& epub_path)
     // 预计算全书字数（此处仍在加载线程；此前在 UI 线程统计，大书首屏会卡数秒）
     m_total_words = 0;
     for (auto& spine : m_ocf_pkg.spine) {
-        m_total_words += HtmlWordCounter::count_words(get_string(spine.href));
+        m_total_words += HtmlWordCounter::count_words(get_string_locked(spine.href));
     }
 
     return true;
@@ -771,7 +784,7 @@ std::string EPUBBook::get_book_path()
 // -------------- 实现（直接粘到 EPUBBook 末尾即可） --------------
 void EPUBBook::parse_ocf() {
     m_ocf_pkg = {};  // 清空
-    auto container = read_zip("META-INF/container.xml");
+    auto container = read_zip_locked("META-INF/container.xml");
     if (!container || container->empty()) return;
 
     tinyxml2::XMLDocument doc;
@@ -797,7 +810,7 @@ void EPUBBook::parse_encryption() {
     m_encrypted.clear();
     m_obf_keys.clear();
 
-    auto enc = read_zip("META-INF/encryption.xml");
+    auto enc = read_zip_locked("META-INF/encryption.xml");
     if (!enc || enc->empty()) return;
 
     tinyxml2::XMLDocument doc;
@@ -841,7 +854,7 @@ void EPUBBook::parse_encryption() {
     // 实测（2026-11-20，语料 6 本 Adobe #RC 全部验证）：真实书籍的密钥是
     // "去 urn:uuid: 前缀 + 去连字符" 后的 **hex 解码字节**；规格字面的 ASCII
     // 直用在这批书上不成立。故生成三种候选形态，read_zip 解密时按字体魔数自选。
-    auto opf = read_zip(m_ocf_pkg.rootfile);
+    auto opf = read_zip_locked(m_ocf_pkg.rootfile);
     if (!opf || opf->empty()) return;
     tinyxml2::XMLDocument pd;
     if (pd.Parse((const char*)opf->data(), opf->size()) != tinyxml2::XML_SUCCESS) return;
@@ -899,7 +912,7 @@ void EPUBBook::parse_encryption() {
 
 
 void EPUBBook::parse_opf() {
-    auto opf = read_zip(m_ocf_pkg.rootfile);
+    auto opf = read_zip_locked(m_ocf_pkg.rootfile);
     if (!opf || opf->empty()) return;
     std::string xml(opf->begin(), opf->end());
 
@@ -994,7 +1007,7 @@ void EPUBBook::parse_toc()
     }
 
     m_ocf_pkg.toc_path = toc_path;
-    auto toc = read_zip(toc_path);
+    auto toc = read_zip_locked(toc_path);
     if (!toc || toc->empty()) return;
 
     tinyxml2::XMLDocument doc;

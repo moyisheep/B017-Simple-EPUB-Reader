@@ -101,7 +101,7 @@ private:
     mz_zip_archive zip = {};
     std::FILE* m_zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear/析构时 fclose
     // zip 句柄互斥：miniz 内部定位/解压状态可变，UI 线程（章节名查询）与 worker
-    // 线程（正文解压）并发访问同一实例时会数据竞争；read_zip/clear 全程持锁。
+    // 线程（正文解压）并发访问同一实例时会数据竞争；read_zip/load/clear 全程持锁。
     std::mutex m_zipMtx;
 
     // 资源缓存：LRU（list 持数据与访问序，map 索引；shared_ptr 避免命中时整份拷贝）
@@ -130,6 +130,9 @@ private:
 
 private:
     std::shared_ptr<const std::vector<uint8_t>> read_zip(std::string file_name);
+    // 「调用方已持 m_zipMtx」的内部版本：load 全程持锁时避免重入死锁
+    std::shared_ptr<const std::vector<uint8_t>> read_zip_locked(const std::string& file_name);
+    std::string get_string_locked(const std::string& path);
 
     static std::string url_decode(const std::string& in);
 
