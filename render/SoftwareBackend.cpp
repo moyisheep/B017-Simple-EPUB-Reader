@@ -15,6 +15,15 @@
 #endif
 #endif
 
+// PNG 导出：stb_image_write（vcpkg stb 端口）。实现宏只在本 TU 定义一次。
+#if defined(__has_include)
+#if __has_include(<stb_image_write.h>)
+#define SR_HAS_STB_WRITE 1
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+#endif
+#endif
+
 namespace render {
 
 namespace {
@@ -194,7 +203,7 @@ public:
             fm->ascent = static_cast<float>(m.ascender >> 6);
             fm->descent = static_cast<float>(-m.descender >> 6);
             fm->height = static_cast<float>(m.height >> 6);
-            if (fm->height <= 0.0f) fm->height = sz * 1.2f;
+            if (static_cast<float>(fm->height) <= 0.0f) fm->height = sz * 1.2f;
             fm->x_height = sz * 0.5f;
             fm->ch_width = sz * 0.6f;
             fm->sub_shift = sz / 5.0f;
@@ -529,6 +538,17 @@ bool SoftwareRenderTarget::save_ppm(const std::string& path) const {
         f.put(static_cast<char>(pixels_[i + 2]));
     }
     return true;
+}
+
+bool SoftwareRenderTarget::save_png(const std::string& path) const {
+#ifdef SR_HAS_STB_WRITE
+    if (pixels_.empty() || width_ <= 0 || height_ <= 0) return false;
+    return stbi_write_png(path.c_str(), width_, height_, 4,
+                          pixels_.data(), width_ * 4) != 0;
+#else
+    (void)path;
+    return false;
+#endif
 }
 
 std::unique_ptr<IMetrics> create_software_metrics() {

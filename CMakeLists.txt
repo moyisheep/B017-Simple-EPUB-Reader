@@ -504,6 +504,49 @@ target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Bo
 target_compile_features(test_hardening PRIVATE cxx_std_20)
 add_test(NAME hardening COMMAND test_hardening)
 
+# ---------------------------------------------------------------------------
+# 离屏渲染通道回归（render-split-plan 步骤 5）：SoftwareBackend + HeadlessRenderer。
+# 基础 HTML→PPM/PNG 出图 + 像素断言，testdata/_t3.html 黄金样本（argv[1] 传入），
+# TXTBook 章节与三配色变体。产物保留在 <cwd>/test-output/（SR_TEST_OUT 可覆盖）。
+# ---------------------------------------------------------------------------
+add_executable(test_headless_render
+    tests/test_headless_render.cpp
+    render/SoftwareBackend.cpp
+    render/HeadlessRenderer.cpp
+)
+target_include_directories(test_headless_render PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/Book
+    ${STB_INCLUDE_DIR}                     # SoftwareBackend 的 stb_image_write
+)
+target_link_libraries(test_headless_render PRIVATE core)   # core PUBLIC 传递 Freetype（ft2build.h）
+target_compile_features(test_headless_render PRIVATE cxx_std_20)
+add_test(NAME headless_render COMMAND test_headless_render
+         ${CMAKE_CURRENT_SOURCE_DIR}/testdata)
+
+# ---------------------------------------------------------------------------
+# 多格式书籍 + 渲染集成回归：fixture 驱动（sample.txt/html/mobi/chm/cbr/djvu/pdf，
+# 目录由 argv[1] / SR_TEST_FIXTURES 指定，默认 <temp>/sr_test_fixtures）。
+# fixture 缺失的分区打印 [SKIP] 跳过，存在的分区照常断言；产物在 test-output/。
+# ---------------------------------------------------------------------------
+add_executable(test_formats_and_render
+    tests/test_formats_and_render.cpp
+    render/SoftwareBackend.cpp
+    render/HeadlessRenderer.cpp
+    SimpleReader/Theme.cpp
+)
+target_include_directories(test_formats_and_render PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader   # AppSettings.h / Theme.h / Constants.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/platform       # Platform.h（test 引用的跨平台工具头）
+    ${STB_INCLUDE_DIR}
+)
+target_link_libraries(test_formats_and_render PRIVATE core)
+target_compile_features(test_formats_and_render PRIVATE cxx_std_20)
+add_test(NAME formats_and_render COMMAND test_formats_and_render
+         ${CMAKE_CURRENT_SOURCE_DIR}/testdata/fixtures)
+
 # jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
 # 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
 if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src/js_bindings.cpp)

@@ -52,6 +52,9 @@ public:
     int height() const { return height_; }
     const std::vector<std::uint8_t>& rgba() const { return pixels_; }
     bool save_ppm(const std::string& path) const;
+    // PNG 导出（stb_image_write，可用性见 render-split-plan 步骤 5）。
+    // 不可用（无 <stb_image_write.h>）时返回 false，调用方回退 save_ppm。
+    bool save_png(const std::string& path) const;
 
 private:
     struct ClipRect { int x0, y0, x1, y1; };

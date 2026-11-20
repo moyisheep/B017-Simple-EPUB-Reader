@@ -96,12 +96,16 @@ private:
 
 } // namespace
 
-bool render_html_to_ppm(const std::string& html,
-                        const std::string& out_ppm,
-                        int width_px,
-                        int max_height_px)
+namespace {
+
+// 排版 + 绘制 + 导出的公共路径；PPM/PNG 仅在最后一步落盘格式不同。
+bool render_html_impl(const std::string& html,
+                      const std::string& out_path,
+                      bool want_png,
+                      int width_px,
+                      int max_height_px)
 {
-    if (html.empty() || out_ppm.empty() || width_px <= 0 || max_height_px <= 0)
+    if (html.empty() || out_path.empty() || width_px <= 0 || max_height_px <= 0)
         return false;
 
     auto metrics = create_software_metrics();
@@ -123,7 +127,25 @@ bool render_html_to_ppm(const std::string& html,
     doc->draw(0, 0, 0, &clip);
     target->end();
 
-    return target->save_ppm(out_ppm);
+    return want_png ? target->save_png(out_path) : target->save_ppm(out_path);
+}
+
+} // namespace
+
+bool render_html_to_ppm(const std::string& html,
+                        const std::string& out_ppm,
+                        int width_px,
+                        int max_height_px)
+{
+    return render_html_impl(html, out_ppm, false, width_px, max_height_px);
+}
+
+bool render_html_to_png(const std::string& html,
+                        const std::string& out_png,
+                        int width_px,
+                        int max_height_px)
+{
+    return render_html_impl(html, out_png, true, width_px, max_height_px);
 }
 
 } // namespace render
