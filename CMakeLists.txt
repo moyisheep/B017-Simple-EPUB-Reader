@@ -279,6 +279,7 @@ set(APP_WIN_SOURCES
     SimpleReader/Tooltip.cpp
     SimpleReader/ViewWindow.cpp
     SimpleReader/VirtualDoc.cpp
+    render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（SimpleContainer 依赖）
 )
 
 add_executable(app_win WIN32
@@ -291,6 +292,7 @@ source_group("SimpleReader/res" FILES SimpleReader/resource.rc)
 
 target_include_directories(app_win
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/render
         ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
         ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader/res   # 对齐 vcxproj Release|x64 的 ./res 包含目录
         ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
@@ -371,6 +373,7 @@ if(SIMPLEADER_BUILD_WX)
             SimpleReader/HomePage.cpp
             SimpleReader/AppBootstrap.cpp
             SimpleReader/MemoryFontLoader.cpp
+            render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
         )
 
         add_executable(app_wx WIN32
@@ -379,11 +382,13 @@ if(SIMPLEADER_BUILD_WX)
         )
 
         source_group("ui" FILES ui/wx_main.cpp ui/wx_shell.cpp)
+        source_group("render" FILES render/DWriteMetrics.cpp)
         source_group("SimpleReader" FILES ${APP_WX_SOURCES})
 
         target_include_directories(app_wx
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/ui
+                ${CMAKE_CURRENT_SOURCE_DIR}/render
                 ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
                 ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader/res
                 ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include

@@ -20,7 +20,7 @@
 //#define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 #include <blake3.h>
-#include <lunasvg/lunasvg.h>   
+#include <lunasvg/lunasvg.h>
 
 
 #include "litehtml.h"
@@ -30,94 +30,14 @@
 #include "AppSettings.h"
 #include "AppBootstrap.h"
 #include "Constants.h"
+#include "RenderInterfaces.h"    // M-1：度量/绘制抽象接口（render/）
+#include "DWriteMetrics.h"       // M-1：DWrite 度量实现（IMetrics 唯一 Windows 实现）
 
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 
-
-
-
-
-
-class FileCollectionLoader : public IDWriteFontCollectionLoader
-{
-    LONG ref_ = 1;
-public:
-    // IUnknown
-    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
-    {
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(IDWriteFontCollectionLoader))
-        {
-            *ppv = this; AddRef(); return S_OK;
-        }
-        *ppv = nullptr; return E_NOINTERFACE;
-    }
-    IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&ref_); }
-    IFACEMETHODIMP_(ULONG) Release() override
-    {
-        ULONG r = InterlockedDecrement(&ref_);
-        if (r == 0) delete this;
-        return r;
-    }
-
-    // IDWriteFontCollectionLoader
-    IFACEMETHODIMP CreateEnumeratorFromKey(
-        IDWriteFactory* factory,
-        void const* key, UINT32 keySize,
-        IDWriteFontFileEnumerator** ppEnumerator) override
-    {
-        *ppEnumerator = new FileEnumerator(
-            factory,
-            reinterpret_cast<IDWriteFontFile* const*>(key),
-            keySize / sizeof(IDWriteFontFile*));
-        return *ppEnumerator ? S_OK : E_OUTOFMEMORY;
-    }
-
-private:
-    class FileEnumerator : public IDWriteFontFileEnumerator
-    {
-        IDWriteFactory* fac_;
-        std::vector<ComPtr<IDWriteFontFile>> files_;
-        UINT32 idx_ = 0;
-        LONG ref_ = 1;
-    public:
-        FileEnumerator(IDWriteFactory* f, IDWriteFontFile* const* files, UINT32 n)
-            : fac_(f), files_(files, files + n) {
-        }
-
-        IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
-        {
-            if (riid == __uuidof(IUnknown) || riid == __uuidof(IDWriteFontFileEnumerator))
-            {
-                *ppv = this; AddRef(); return S_OK;
-            }
-            *ppv = nullptr; return E_NOINTERFACE;
-        }
-        IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&ref_); }
-        IFACEMETHODIMP_(ULONG) Release() override
-        {
-            ULONG r = InterlockedDecrement(&ref_);
-            if (r == 0) delete this;
-            return r;
-        }
-
-        IFACEMETHODIMP MoveNext(BOOL* hasCurrent) override
-        {
-            *hasCurrent = idx_ < files_.size();
-            return S_OK;
-        }
-        IFACEMETHODIMP GetCurrentFontFile(IDWriteFontFile** file) override
-        {
-            *file = idx_ < files_.size() ? files_[idx_++].Get() : nullptr;
-            if (*file) (*file)->AddRef();
-            return S_OK;
-        }
-    };
-};
-
-
-
+// FileCollectionLoader（文件集合加载器）已随度量子系统迁入 render/DWriteMetrics.h（M-1）
 
 // ---------- LiteHtml 容器 ----------
 class SimpleContainer : public litehtml::document_container {
@@ -290,19 +210,10 @@ public:
     // 截图保存：当前画面 → PNG（path 为空时自动命名到 exe 目录）
     void BuildFontList();
 
-    // B2/B3：layout 缓存条目 = 布局 + 对应宽文本（调用方免二次 a2w/normalize_quotes）。
-    // 缓存持有 layout 的引用（创建时引用计数 1），调用方在帧内瞬时使用不再 AddRef。
-    struct LayoutEntry {
-        IDWriteTextLayout* layout = nullptr;
-        std::wstring wtxt;
-    };
-    void clear_font_cache() {
-        for (auto& kv : m_layoutCache) {
-            if (kv.second.layout) kv.second.layout->Release();
-        }
-        m_layoutCache.clear();
-        m_textWidthCache.clear();
-    }
+    // M-1（IMetrics 抽取）：B2/B3 layout 缓存条目（布局 + 宽文本）随度量子系统
+    // 迁入 render::DWriteMetrics::LayoutEntry；本方法保持签名（MainWindow/
+    // RenderHost/wx_shell 调用），转发度量实现的清缓存。
+    void clear_font_cache();
     void clear_background();
     void build_font_index(const std::string& tempDir);
     std::string blake3_hex(const std::vector<uint8_t>& data);
@@ -354,14 +265,13 @@ private:
 
 
 
-    std::vector<std::string> split_font_list(const std::string& src);
-
+    // M-1：split_font_list（家族列表拆分 + 别名展开）随度量子系统迁入 DWriteMetrics
     bool is_all_zero(const litehtml::border_radiuses& r);
 
 
     // 自动 AddRef/Release
 
-    Microsoft::WRL::ComPtr<IDWriteFontCollection> m_privateFonts;  // 新增
+    // M-1：m_privateFonts（私有字体集合）迁入 render::DWriteMetrics
     std::vector<std::wstring> m_tempFontFiles;
     //std::unordered_map<std::string, ComPtr<ID2D1Bitmap>> m_d2dBitmapCache;
 
@@ -370,10 +280,8 @@ private:
     float m_baselineY = 0;
     std::vector<ComPtr<ID2D1Layer>>  m_clipStack;  // 新增
     //ComPtr<IDWriteFontCollection> m_systemFonts;
-    static std::wstring normalize_quotes(const std::wstring& src);
     ComPtr<ID2D1SolidColorBrush> getBrush(litehtml::uint_ptr hdc, const litehtml::web_color& c);
 
-    const LayoutEntry* getLayout(const std::string& txt, litehtml::uint_ptr hFont);
     ComPtr<ID2D1Bitmap> getBitmap(litehtml::uint_ptr hdc, std::string url);
     //void draw_decoration(litehtml::uint_ptr hdc, const FontPair* fp, litehtml::web_color color, const litehtml::position& pos, IDWriteTextLayout* layout);
 
@@ -381,14 +289,9 @@ private:
     std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> m_brushPool;
     //FontCache m_fontCache;
     //LayoutCache m_layoutCache;
-    std::unordered_map<std::string, LayoutEntry> m_layoutCache;
-    std::unordered_map<std::string, float> m_textWidthCache;
-    // D9：create_font 成功路径登记 句柄→(字号, 字族)，text_width 用它构造稳定缓存键，
-    // 替代句柄裸值（地址复用跨字体串宽）；delete_font 时注销
-    std::unordered_map<litehtml::uint_ptr, std::pair<int, std::string>> m_fontDesc;
-    ComPtr<IDWriteFactory3>    m_dwrite;
-
-    ComPtr<IDWriteTextAnalyzer> m_analyzer;
+    // M-1：m_layoutCache / m_textWidthCache / m_fontDesc / m_dwrite / m_analyzer /
+    //      m_loader / m_privateFonts / m_privateFontFiles / m_defaultFontFiles
+    //      随度量子系统迁入 render::DWriteMetrics（本类经 m_metrics 转发）
 
     std::unordered_map<std::string, ComPtr<ID2D1Bitmap>> m_d2dBmpCache;
     std::mutex m_imgCacheMutex;
@@ -400,9 +303,14 @@ private:
 
     float m_sel_delta = 0;
     std::vector<D2D1_RECT_F> m_sel_rects = {};
-    ComPtr<FileCollectionLoader> m_loader;
-    std::vector<ComPtr<IDWriteFontFile>> m_defaultFontFiles; // 存储所有字体文件
-    std::vector<ComPtr<IDWriteFontFile>> m_privateFontFiles; // 存储所有字体文件
     std::vector<FontItem> m_fontList;
+
+    // ---------- M-1：度量实现（IMetrics 抽取） ----------
+    // litehtml 度量回调（create_font/delete_font/text_width/pt_to_px/get_default_*）
+    // 与字体集合管理全部转发至此实现；构造函数创建（先于 D2D 初始化，保证回调有接收方）
+    std::unique_ptr<render::IMetrics> m_metrics;
+    // 过渡期 DWrite 类型访问（draw_text 的 layout 缓存 / BuildFontList 的集合枚举 /
+    // get_font_alias、InitDefaultFont 转发）；M-2 绘制回调迁出后可收窄
+    render::DWriteMetrics* m_metricsDw = nullptr;
 
 };

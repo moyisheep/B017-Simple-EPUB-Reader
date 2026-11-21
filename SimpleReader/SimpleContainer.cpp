@@ -41,17 +41,11 @@ static bool sc_dbg_on()
 #define SCLOG(...) do { if (sc_dbg_on()) { FILE* f_ = sc_dbg_file(); if (f_) { \
     fprintf(f_, __VA_ARGS__); fflush(f_); } } } while (0)
 
-
-
-static inline std::string trim_any(const std::string& s,
-    const char* ws = " \t\"'")
-{
-    if (s.empty()) return s;
-    size_t first = s.find_first_not_of(ws);
-    if (first == std::string::npos) return "";
-    size_t last = s.find_last_not_of(ws);
-    return s.substr(first, last - first + 1);
-}
+// M-1（IMetrics 抽取）：trim_any / normalize_quotes / split_font_list /
+// get_font_alias / InitDefaultFont / AddPrivateFont / BuildFontCollection /
+// create_font / delete_font / text_width / getLayout / pt_to_px /
+// get_default_font_* / PrintFontCollectionFontNames 已整体迁入
+// render/DWriteMetrics.cpp；本文件 litehtml 度量回调全部为纯转发。
 
 static ImgFmt detect_fmt(const uint8_t* d, size_t n, const char* ext)
 {
@@ -1568,34 +1562,13 @@ void SimpleContainer::init_dpi() {
 // M4：pt 按 96 DPI 折算为 CSS px（排版单位），不随屏幕 DPI 放大正文；
 // 视觉大小统一由窗口 zoom 决定（原 pt*dpi/72 在 125% 缩放下把 14pt 放大到 23px，
 // 覆盖了用户的字号设置）
+// M-1：实现迁入 DWriteMetrics::pt_to_px，此处纯转发
 litehtml::pixel_t SimpleContainer::pt_to_px(float pt) const {
-    // 乘法 + 位移，比 MulDiv 更快
-    Timer t("  pt_to_px");
-    return pt * 96.0f / 72.0f;
+    return m_metrics->pt_to_px(pt);
 }
 
 
 
-
-std::wstring SimpleContainer::normalize_quotes(const std::wstring& src)
-{
-    //Timer timer("      normalize_quotes");
-    std::wstring out;
-    out.reserve(src.size());
-    for (wchar_t ch : src)
-    {
-        switch (ch)
-        {
-        case 0x2018: case 0x2019: case 0x201A: case 0x201B: case 0xFF07:
-            out.push_back(L'\''); break;
-        case 0x201C: case 0x201D: case 0x201E: case 0x201F: case 0xFF02:
-            out.push_back(L'\"'); break;
-        default:
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
 
 // ---------- 实现 ----------
 ComPtr<ID2D1SolidColorBrush> SimpleContainer::getBrush(litehtml::uint_ptr hdc, const litehtml::web_color& c)
@@ -1611,56 +1584,6 @@ ComPtr<ID2D1SolidColorBrush> SimpleContainer::getBrush(litehtml::uint_ptr hdc, c
         &brush);
     m_brushPool[key] = brush;
     return brush;
-}
-const SimpleContainer::LayoutEntry* SimpleContainer::getLayout(const std::string& txt,
-    litehtml::uint_ptr hFont)
-{
-    // 1. 先替换花引号
-    auto* textFormat = reinterpret_cast<IDWriteTextFormat*>(hFont);
-    if (!textFormat) { return nullptr; }
-    // B2：原实现每次调用 textFormat->AddRef() 且从不 Release（每次文本运行泄漏一个引用），
-    // layout 内部自持 format 引用，此处无需 AddRef
-    // D10（batch10）：缓存键不再含句柄裸值——delete_font Release 后 IDWriteTextFormat
-    // 地址可被新 create_font 复用，旧 LayoutEntry 会以新字体句柄命中（Layout 跨字体
-    // 污染 → 折行/度量错乱 → 章节高度非确定性爆炸，batch9 第五节遗留观察 1）。
-    // 与 D9（text_width 键）同构：键 = create_font 登记的 size/family + 字重/斜体 + text。
-    // 描述相同的字体（同族/字号/字重/斜体）复用同一 LayoutEntry 本就语义等价，安全。
-    std::string key;
-    if (auto fd = m_fontDesc.find(hFont); fd != m_fontDesc.end())
-    {
-        // 稳定键：size/family 来自 create_font 登记，weight/style 取自
-        // TextFormat 本体（与 D9 text_width 键完全同构）
-        key = ":fw=" + std::to_string(fd->second.first)
-            + ":fn=" + fd->second.second
-            + ":w=" + std::to_string(static_cast<int>(textFormat->GetFontWeight()))
-            + ":i=" + std::to_string(static_cast<int>(textFormat->GetFontStyle()))
-            + ":text=" + txt;
-    }
-    else
-    {
-        // 防御路径：句柄未登记（正常不会发生），退回句柄键保底
-        key = ":font=" + std::to_string(hFont) + ":text=" + txt;
-    }
-    auto it = m_layoutCache.find(key);
-    if (it != m_layoutCache.end()) { return &it->second; }
-
-    // B3：宽文本与布局一起入缓存，命中路径不再做 a2w/normalize_quotes
-    std::wstring clean = normalize_quotes(a2w(txt));
-
-    IDWriteTextLayout* layout = nullptr;
-    HRESULT hr = m_dwrite->CreateTextLayout(clean.c_str(), (UINT32)clean.size(),
-        textFormat, 8192.f, 512.f, &layout);
-    if (FAILED(hr))
-    {
-        OutputDebugStringA("[getLayout] failed to create layout");
-    }
-    if (!layout) return nullptr;
-
-
-    auto& entry = m_layoutCache[key];
-    entry.layout = layout;          // 缓存持有创建引用（计数 1），clear_font_cache 统一 Release
-    entry.wtxt = std::move(clean);
-    return &entry;
 }
 
 
@@ -1719,8 +1642,8 @@ void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
     auto brush = getBrush(hdc, color);
     if (!brush) return;
     //timer.reset();
-    // 2. 文本
-    const auto* entry = getLayout(text, hFont);
+    // 2. 文本（M-1：layout 缓存随度量子系统在 DWriteMetrics，与 text_width 共享）
+    const auto* entry = m_metricsDw->get_layout(text, hFont);
     if (!entry || !entry->layout) { return; }
     auto* layout = entry->layout;
     const std::wstring& wtxt = entry->wtxt;   // B3：复用缓存内宽文本
@@ -2608,512 +2531,53 @@ std::wstring  SimpleContainer::toLower(std::wstring s)
     return s;
 }
 
+// ========== M-1：度量子系统（字体集合/度量回调）纯转发层 ==========
+// 实现体见 render/DWriteMetrics.cpp；此处仅保持对外签名（VirtualDoc/
+// MainWindow/wx_shell 的既有调用点与 litehtml 回调契约不变）。
 
-
-std::vector<std::string>
-SimpleContainer::split_font_list(const std::string& src)
-{
-    //Timer timer("      split_font_list");
-    std::vector<std::string> out;
-    std::string token;
-    for (size_t i = 0, n = src.size(); i < n; ++i)
-    {
-        if (src[i] == ',')
-        {
-            token = trim_any(token);
-            if (!token.empty()) {
-                auto fonAlias = get_font_alias(token);
-                out.insert(out.end(), fonAlias.begin(), fonAlias.end());
-                token.clear();
-            }
-        }
-        else
-        {
-            token += src[i];
-        }
-    }
-    token = trim_any(token);
-    if (!token.empty())
-    {
-        auto fonAlias = get_font_alias(token);
-        out.insert(out.end(), fonAlias.begin(), fonAlias.end());
-    }
-    return out;
-};
-
+// 字体家族别名（EPUB @font-face；别名索引 m_fontBin 已注入 DWriteMetrics）
 std::vector<std::string> SimpleContainer::get_font_alias(std::string fontName)
 {
-    std::vector<std::string> fontAlias{ fontName };
-    if (g_cfg.enableEPUBFonts)
-    {
-        for (const auto& kv : m_fontBin)
-            if (kv.first.family == fontName)
-            {
-                fontAlias.insert(fontAlias.end(), kv.second.begin(), kv.second.end());
-                break;
-            }
-
-    }
-    return fontAlias;
+    return m_metricsDw->get_font_alias(fontName);
 }
 void SimpleContainer::InitDefaultFont()
 {
-    const std::vector<std::wstring> SystemReadingFontPaths = {
-        // 1. 微软雅黑 - 中英文屏幕显示效果俱佳
-        L"C:\\Windows\\Fonts\\msyh.ttc",           // 微软雅黑常规
-        L"C:\\Windows\\Fonts\\msyhbd.ttc",         // 微软雅黑粗体
-        L"C:\\Windows\\Fonts\\msyhl.ttc",          // 微软雅黑细体
-
-        // 2. Segoe UI系列 - Windows系统UI字体，屏幕阅读友好
-        L"C:\\Windows\\Fonts\\segoeui.ttf",         // Segoe UI常规
-        L"C:\\Windows\\Fonts\\segoeuib.ttf",        // Segoe UI粗体
-        L"C:\\Windows\\Fonts\\segoeuii.ttf",        // Segoe UI斜体
-        L"C:\\Windows\\Fonts\\segoeuiz.ttf",        // Segoe UI可变字体
-        L"C:\\Windows\\Fonts\\seguisym.ttf",        // Segoe UI符号
-
-        // 3. 衬线字体（适合打印和电子书阅读）
-        L"C:\\Windows\\Fonts\\times.ttf",           // Times New Roman（经典衬线）
-        L"C:\\Windows\\Fonts\\timesbd.ttf",         // Times New Roman粗体
-        L"C:\\Windows\\Fonts\\timesbi.ttf",         // Times New Roman粗斜体
-        L"C:\\Windows\\Fonts\\timesi.ttf",          // Times New Roman斜体
-
-        L"C:\\Windows\\Fonts\\cambria.ttc",         // Cambria（Office默认衬线）
-        L"C:\\Windows\\Fonts\\cambriab.ttf",        // Cambria粗体
-        L"C:\\Windows\\Fonts\\cambriai.ttf",        // Cambria斜体
-        L"C:\\Windows\\Fonts\\cambriaz.ttf",        // Cambria可变字体
-
-
-        L"C:\\Windows\\Fonts\\constanb.ttf",        // Constantia粗体
-        L"C:\\Windows\\Fonts\\constani.ttf",        // Constantia斜体
-
-        // 4. 无衬线字体（现代屏幕阅读）
-        L"C:\\Windows\\Fonts\\arial.ttf",           // Arial（经典无衬线）
-        L"C:\\Windows\\Fonts\\arialbd.ttf",         // Arial粗体
-        L"C:\\Windows\\Fonts\\arialbi.ttf",         // Arial粗斜体
-        L"C:\\Windows\\Fonts\\ariali.ttf",          // Arial斜体
-
-        L"C:\\Windows\\Fonts\\calibri.ttf",         // Calibri（Office默认）
-        L"C:\\Windows\\Fonts\\calibrib.ttf",        // Calibri粗体
-        L"C:\\Windows\\Fonts\\calibrii.ttf",        // Calibri斜体
-        L"C:\\Windows\\Fonts\\calibriz.ttf",        // Calibri可变字体
-
-        L"C:\\Windows\\Fonts\\verdana.ttf",         // Verdana（高可读性）
-        L"C:\\Windows\\Fonts\\verdanab.ttf",        // Verdana粗体
-        L"C:\\Windows\\Fonts\\verdanai.ttf",        // Verdana斜体
-        L"C:\\Windows\\Fonts\\verdanaz.ttf",        // Verdana可变字体
-
-        // 5. 等宽字体（代码和技术文档）
-        L"C:\\Windows\\Fonts\\consola.ttf",         // Consolas（编程字体）
-        L"C:\\Windows\\Fonts\\consolab.ttf",        // Consolas粗体
-        L"C:\\Windows\\Fonts\\consolai.ttf",        // Consolas斜体
-        L"C:\\Windows\\Fonts\\consolaz.ttf",        // Consolas可变字体
-
-        L"C:\\Windows\\Fonts\\cour.ttf",            // Courier New（经典等宽）
-        L"C:\\Windows\\Fonts\\courbd.ttf",          // Courier New粗体
-        L"C:\\Windows\\Fonts\\courbi.ttf",          // Courier New粗斜体
-        L"C:\\Windows\\Fonts\\couri.ttf",           // Courier New斜体
-
-        // 6. 现代字体（Windows 10/11新增）
-
-        L"C:\\Windows\\Fonts\\CascadiaCode.ttf",    // Cascadia Code（新编程字体）
-        L"C:\\Windows\\Fonts\\CascadiaMono.ttf",    // Cascadia Mono
-    };
-    for (auto& name : SystemReadingFontPaths)
-    {
-        ComPtr<IDWriteFontFile> file;
-        if (FAILED(m_dwrite->CreateFontFileReference(name.c_str(), nullptr, &file)))
-            continue;
-        BOOL isSupported = FALSE;
-        DWRITE_FONT_FILE_TYPE fileType = DWRITE_FONT_FILE_TYPE_UNKNOWN;
-        DWRITE_FONT_FACE_TYPE faceType = DWRITE_FONT_FACE_TYPE_UNKNOWN;
-        UINT32  faceCount = 0;
-        if (FAILED(file->Analyze(
-            &isSupported,
-            &fileType,
-            &faceType,
-            &faceCount)) || !isSupported || faceCount < 1)
-        {
-            continue;
-        }
-        m_defaultFontFiles.push_back(file);
-
-        //std::wstring wtxt = L" 加载系统字体成功：" + name + L"\n";
-        //OutputDebugStringW(wtxt.c_str());
-    }
-    BuildFontCollection();
+    // M-1：系统阅读字体装载 + 集合重建（实现在 DWriteMetrics::init_default_fonts）
+    m_metricsDw->init_default_fonts();
 }
 
 bool SimpleContainer::AddPrivateFont(const wchar_t* path)
 {
-    ComPtr<IDWriteFontFile> file;
-    if (FAILED(m_dwrite->CreateFontFileReference(path, nullptr, &file)))
-        return false;
-    BOOL isSupported = FALSE;
-    DWRITE_FONT_FILE_TYPE fileType = DWRITE_FONT_FILE_TYPE_UNKNOWN;
-    DWRITE_FONT_FACE_TYPE faceType = DWRITE_FONT_FACE_TYPE_UNKNOWN;
-    UINT32  faceCount = 0;
-    if (FAILED(file->Analyze(
-        &isSupported,
-        &fileType,
-        &faceType,
-        &faceCount)) || !isSupported || faceCount < 1)
-    {
-        return false;
-    }
-    // 用系统自带的“文件集合加载器”
-
-    m_privateFontFiles.push_back(file);
-
-    return true;
+    // M-1：字体文件登记（实现在 DWriteMetrics::add_private_font_file；
+    // VirtualDoc::load_book 的既有调用点保持不变）
+    return m_metricsDw->add_private_font_file(path);
 }
+
 bool SimpleContainer::BuildFontCollection()
 {
-    if (m_privateFontFiles.empty() && m_defaultFontFiles.empty())
-        return false;
-
-    // 将字体文件指针数组传递给创建函数
-    std::vector<IDWriteFontFile*> rawFiles;
-    for (auto& file : m_privateFontFiles)
-    {
-        rawFiles.push_back(file.Get());
-    }
-    for (auto& file : m_defaultFontFiles)
-    {
-        rawFiles.push_back(file.Get());
-    }
-
-    // 创建字体集合
-    HRESULT hr = m_dwrite->CreateCustomFontCollection(
-        m_loader.Get(),  // 使用默认加载器
-        rawFiles.data(),
-        static_cast<UINT32>(rawFiles.size()),
-        &m_privateFonts);
-
-    return SUCCEEDED(hr);
+    // M-1：私有集合重建（实现在 DWriteMetrics::build_font_collection）
+    return m_metricsDw->build_font_collection();
 }
 
-void PrintFontCollectionFontNames(IDWriteFontCollection* fontCollection)
-{
-    if (!fontCollection)
-    {
-        std::wcout << L"Font collection is null" << std::endl;
-        return;
-    }
-
-    UINT32 familyCount = fontCollection->GetFontFamilyCount();
-    std::wcout << L"Font families in collection: " << familyCount << std::endl << std::endl;
-
-    for (UINT32 familyIndex = 0; familyIndex < familyCount; familyIndex++)
-    {
-        IDWriteFontFamily* family = nullptr;
-        HRESULT hr = fontCollection->GetFontFamily(familyIndex, &family);
-        if (FAILED(hr)) continue;
-
-        // Get family name
-        IDWriteLocalizedStrings* names = nullptr;
-        hr = family->GetFamilyNames(&names);
-        if (SUCCEEDED(hr))
-        {
-            UINT32 nameCount = names->GetCount();
-            for (UINT32 nameIndex = 0; nameIndex < nameCount; nameIndex++)
-            {
-                wchar_t nameBuffer[100];
-                UINT32 length = 0;
-                names->GetStringLength(nameIndex, &length);
-                if (length < 100)
-                {
-                    names->GetString(nameIndex, nameBuffer, length + 1);
-                    std::wcout << L"[" << familyIndex << L"] " << nameBuffer << L" ";
-                }
-            }
-            names->Release();
-        }
-        else
-        {
-            std::wcout << L"[" << familyIndex << L"] <Unknown> ";
-        }
-
-        // Get font count in this family
-        UINT32 fontCount = family->GetFontCount();
-        std::wcout << L"(" << fontCount << L" fonts)" << std::endl;
-
-        // Print each font in this family
-        for (UINT32 fontIndex = 0; fontIndex < fontCount; fontIndex++)
-        {
-            IDWriteFont* font = nullptr;
-            hr = family->GetFont(fontIndex, &font);
-            if (SUCCEEDED(hr))
-            {
-                // Get weight
-                DWRITE_FONT_WEIGHT weight = font->GetWeight();
-                const wchar_t* weightName = L"Normal";
-                if (weight < 400) weightName = L"Light";
-                else if (weight > 400) weightName = L"Bold";
-                else if (weight == 400) weightName = L"Normal";
-                else if (weight == 700) weightName = L"Bold";
-
-                // Get style
-                DWRITE_FONT_STYLE style = font->GetStyle();
-                const wchar_t* styleName = L"Normal";
-                if (style == DWRITE_FONT_STYLE_NORMAL) styleName = L"Normal";
-                else if (style == DWRITE_FONT_STYLE_ITALIC) styleName = L"Italic";
-                else if (style == DWRITE_FONT_STYLE_OBLIQUE) styleName = L"Oblique";
-
-                // Get stretch
-                DWRITE_FONT_STRETCH stretch = font->GetStretch();
-                const wchar_t* stretchName = L"Normal";
-                if (stretch == DWRITE_FONT_STRETCH_NORMAL) stretchName = L"Normal";
-                else if (stretch < DWRITE_FONT_STRETCH_NORMAL) stretchName = L"Condensed";
-                else if (stretch > DWRITE_FONT_STRETCH_NORMAL) stretchName = L"Expanded";
-
-                std::wcout << L"  [" << fontIndex << L"] "
-                    << weightName << L" "
-                    << styleName << L" "
-                    << stretchName
-                    << L" (Weight: " << weight
-                    << L", Stretch: " << stretch << L")" << std::endl;
-
-                font->Release();
-            }
-        }
-
-        family->Release();
-        std::wcout << std::endl;
-    }
-}
 litehtml::uint_ptr SimpleContainer::create_font(const litehtml::font_description& descr,
     const litehtml::document* doc,
     litehtml::font_metrics* fm)
 {
-    Timer t("  create_font");
-    if (!m_dwrite || !fm) return 0;
-
-    /*----------------------------------------------------------
-      1. 把 font-family 字符串拆成单个字体名
-    ----------------------------------------------------------*/
-    std::vector<std::string> faces;
-    if (!descr.family.empty() && !g_cfg.enableCustomFont)
-    {
-        faces = split_font_list(descr.family);
-    }
-    else
-    {
-        faces.push_back(g_cfg.font_name);
-    }
-
-    // 默认字体兜底
-
-    faces.push_back(g_cfg.default_font_name);
-    //PrintFontCollectionFontNames(m_privateFonts.Get());
-
-    // 2. 从文本格式获取字体
-
-
-
-    static const bool s_dbg = [] {
-        char b[8] = {};
-        return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
-    }();
-
-    std::wstring familyName = L"";
-    UINT32 familyIndex = 0;
-    BOOL exists = FALSE;
-    for (auto& name : faces)
-    {
-        //std::wstring wtxt = familyName + L" ";
-        //OutputDebugStringW(wtxt.c_str());
-        familyName = a2w(name);
-        m_privateFonts->FindFamilyName(familyName.c_str(), &familyIndex, &exists);
-        if (exists) break;
-
-
-
-    }
-    //OutputDebugStringW(L"\n");
-    if (!exists && s_dbg)
-    {
-        // 容器审计 D2：家族 miss 不再 return 0+零 metrics，改走下方回退路径
-        fprintf(stderr, "[FONT] MISS family='%s' size=%d -> fallback to '%s'\n",
-            descr.family.c_str(), (int)descr.size, g_cfg.default_font_name.c_str());
-    }
-
-    // 3. 获取字体族和字体（仅在家族命中时）
-    Microsoft::WRL::ComPtr<IDWriteFont> font;
-    if (exists)
-    {
-        Microsoft::WRL::ComPtr<IDWriteFontFamily> fontFamilyObj;
-        if (SUCCEEDED(m_privateFonts->GetFontFamily(familyIndex, &fontFamilyObj)))
-        {
-            fontFamilyObj->GetFirstMatchingFont(
-                static_cast<DWRITE_FONT_WEIGHT>(descr.weight),
-                DWRITE_FONT_STRETCH_NORMAL,
-                descr.style ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                &font);
-        }
-    }
-
-
-    // P0-2：检查 HRESULT；失败时回退默认字体格式并记日志，避免把未初始化指针交给 litehtml
-    IDWriteTextFormat* textFormat = nullptr;
-    if (font)
-    {
-        HRESULT hrFmt = m_dwrite->CreateTextFormat(
-            familyName.c_str(), m_privateFonts.Get(),
-            static_cast<DWRITE_FONT_WEIGHT>(descr.weight),
-            descr.style ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            static_cast<float>(descr.size), L"", &textFormat);
-        if (FAILED(hrFmt) || !textFormat)
-        {
-            OutputDebugStringW(L"[create_font] CreateTextFormat failed, fallback to default\n");
-        }
-    }
-
-    if (!textFormat)
-    {
-        // D2：家族 miss（或建格式失败）→ 回退 default_font_name 系统集合建 TextFormat。
-        // 不能 return 0+不填 fm：litehtml add_font（document.cpp:490-508）不校验返回值，
-        // 0 句柄+全零 metrics 会按 descr.hash() 永久缓存 → 文字消失/行塌缩且不可逆。
-        // 仅当回退也失败才 return 0。
-        familyName = a2w(g_cfg.default_font_name);
-        HRESULT hrFmt = m_dwrite->CreateTextFormat(
-            familyName.c_str(), nullptr,
-            static_cast<DWRITE_FONT_WEIGHT>(descr.weight),
-            descr.style ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            static_cast<float>(descr.size), L"", &textFormat);
-        if (FAILED(hrFmt) || !textFormat)
-        {
-            OutputDebugStringW(L"[create_font] fallback CreateTextFormat failed\n");
-            return 0;   // litehtml 约定 0 = 无效字体句柄；仅回退也失败才到这里
-        }
-        // 回退字体的 DWrite metrics 必须按成功路径算法填满 fm：从系统集合取对应 IDWriteFont
-        font.Reset();
-        Microsoft::WRL::ComPtr<IDWriteFontCollection> sysColl;
-        if (SUCCEEDED(m_dwrite->GetSystemFontCollection(&sysColl, FALSE)))
-        {
-            UINT32 sysIndex = 0;
-            BOOL sysExists = FALSE;
-            sysColl->FindFamilyName(familyName.c_str(), &sysIndex, &sysExists);
-            if (sysExists)
-            {
-                Microsoft::WRL::ComPtr<IDWriteFontFamily> sysFam;
-                if (SUCCEEDED(sysColl->GetFontFamily(sysIndex, &sysFam)))
-                {
-                    sysFam->GetFirstMatchingFont(
-                        static_cast<DWRITE_FONT_WEIGHT>(descr.weight),
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        descr.style ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                        &font);
-                }
-            }
-        }
-        if (!font)
-        {
-            // 拿不到回退字体的 metrics：仍不能把零 metrics 交给 litehtml（D2）
-            if (s_dbg)
-                fprintf(stderr, "[FONT] FALLBACK '%s' metrics unavailable -> handle=0\n",
-                    g_cfg.default_font_name.c_str());
-            textFormat->Release();
-            return 0;
-        }
-    }
-
-
-    DWRITE_FONT_METRICS m{};
-    font->GetMetrics(&m);
-    const float dip = descr.size / static_cast<float>(m.designUnitsPerEm);
-
-    fm->font_size = descr.size;
-    fm->ascent = m.ascent * dip;
-    fm->descent = m.descent * dip;
-    fm->height = (m.ascent + m.descent + m.lineGap) * dip;
-    fm->x_height = m.xHeight * dip;
-    fm->draw_spaces = true;
-    //fm->draw_spaces = descr.style == litehtml::font_style_italic || descr.decoration_line != litehtml::text_decoration_line_none;
-    fm->ch_width = fm->font_size * 3 / 5;
-    fm->sub_shift = descr.size / 5;
-    fm->super_shift = descr.size / 3;
-
-
-
-
-    // D9：成功路径登记句柄→(size, family)。text_width 改用该稳定信息做缓存键，
-    // 替代句柄裸值（Release 后地址复用会把 A 字体的宽度串给 B 字体）。
-    litehtml::uint_ptr hFont = reinterpret_cast<litehtml::uint_ptr>(textFormat);
-    m_fontDesc[hFont] = { static_cast<int>(descr.size), w2a(familyName) };
-    // batch10 任务 1 插桩：句柄复用史。若 D10 稳定键之外的路径仍出现跨字体污染，
-    // 可用 (句柄, 描述, 时刻) 回查爆炸帧前的 create/delete 序列
-    SCLOG("[FONT] create h=%llu size=%d family='%s' w=%d i=%d tick=%u\n",
-        (unsigned long long)hFont, (int)descr.size, descr.family.c_str(),
-        (int)descr.weight, (int)descr.style, (unsigned)GetTickCount());
-    return hFont;
+    // M-1：litehtml 度量回调纯转发（实现在 DWriteMetrics::create_font，D2 修复随迁）
+    return m_metrics->create_font(descr, fm);
 }
-
 
 void SimpleContainer::delete_font(litehtml::uint_ptr h)
 {
-    Timer t("  delete_font");
-    if (!h) return;
-
-    // batch10 任务 1 插桩：句柄注销时刻（与 create 配对，供地址复用回查）
-    SCLOG("[FONT] delete h=%llu tick=%u\n", (unsigned long long)h, (unsigned)GetTickCount());
-    m_fontDesc.erase(h);   // D9：句柄注销，防地址复用后误配旧字体描述
-    auto textFormat = reinterpret_cast<IDWriteTextFormat*>(h);
-    if (textFormat) { textFormat->Release(); }
+    // M-1：litehtml 度量回调纯转发（D9 句柄注销随迁）
+    m_metrics->delete_font(h);
 }
-
 
 litehtml::pixel_t SimpleContainer::text_width(const char* text,
     litehtml::uint_ptr hFont)
 {
-    Timer t("  text_width");
-    if (!text || !*text || !hFont) return 0;
-    auto* textFormat = reinterpret_cast<IDWriteTextFormat*>(hFont);
-
-    // D9：缓存键不再含句柄裸值——句柄 Release 后地址可被复用，跨字体同址串宽导致
-    // 非确定性折行。改用 create_font 登记的 size/family 稳定键（family 含逗号/引号
-    // 也不影响：键只需稳定唯一）；同族同号不同字重/斜体再按 TextFormat 的
-    // GetFontWeight/GetFontStyle 区分，避免 bold/normal 宽度互串。
-    std::string key;
-    if (auto fd = m_fontDesc.find(hFont); fd != m_fontDesc.end())
-    {
-        key = ":fw=" + std::to_string(fd->second.first)
-            + ":fn=" + fd->second.second
-            + ":w=" + std::to_string(static_cast<int>(textFormat->GetFontWeight()))
-            + ":i=" + std::to_string(static_cast<int>(textFormat->GetFontStyle()))
-            + ":text=" + std::string(text);
-    }
-    else
-    {
-        // 防御路径：句柄未登记（正常不会发生），退回句柄键保底
-        key = ":font=" + std::to_string(hFont) + ":text=" + std::string(text);
-    }
-    auto it = m_textWidthCache.find(key);
-    if (it != m_textWidthCache.end()) { return it->second; }
-
-    // 1. 创建 TextLayout
-
-
-    const auto* entry = getLayout(text, hFont);
-    if (!entry || !entry->layout) { return 0; }
-    auto* layout = entry->layout;
-
-
-
-
-
-    // 3. 取逻辑宽度（已含空白、连字、kerning）
-    DWRITE_TEXT_METRICS tm{};
-    HRESULT hr = layout->GetMetrics(&tm);
-    if (FAILED(hr)) { return 0; }
-
-
-    // 4. DWrite 度量已是 96 DPI 基准 DIP，与布局坐标（px）同域，不再乘 DPI 因子
-    //    （原 *m_dpi_x/96 在 125% 缩放下把宽度放大 1.25 倍，导致折行/行高异常）
-    float physical = tm.widthIncludingTrailingWhitespace;
-    m_textWidthCache.emplace(key, physical);
-    return physical;
+    // M-1：litehtml 度量回调纯转发（D9 稳定缓存键随迁，与 draw_text 共享 layout 缓存）
+    return m_metrics->text_width(text, hFont);
 }
 
 
@@ -3340,6 +2804,12 @@ void SimpleContainer::resize(int w, int h)
 SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     m_w(w), m_h(h), m_hwnd(hwnd)
 {
+    /* 0) 度量实现（M-1：IMetrics 抽取）——先行创建，保证 litehtml 度量回调
+       在任何 D2D 初始化路径下都有接收方；DWrite 工厂/集合加载器注册在
+       DWriteMetrics 构造内完成（原构造 4) 段的搬移） */
+    m_metrics = render::create_dwrite_metrics();
+    m_metricsDw = static_cast<render::DWriteMetrics*>(m_metrics.get());
+    m_metricsDw->set_font_alias_index(&m_fontBin);   // EPUB @font-face 别名索引（build_font_index 填充）
 
     /* 1) D2D 工厂（1.1 ） */
     HRESULT hr = D2D1CreateFactory(
@@ -3413,25 +2883,14 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
 
     m_dc->SetDpi(m_dpi_x, m_dpi_y);
 
-    /* 4) DirectWrite 工厂 */
-    IDWriteFactory3* pRaw = nullptr;
-    hr = DWriteCreateFactory(
-        DWRITE_FACTORY_TYPE_SHARED,
-        __uuidof(IDWriteFactory3),
-        reinterpret_cast<IUnknown**>(&pRaw));   // OK
-    m_dwrite.Attach(pRaw);   // 把裸指针交给 ComPtr 管理
-    if (FAILED(hr)) {
+    /* 4) DirectWrite 工厂 —— M-1：DWrite 工厂/加载器/私有字体集合已迁入
+       DWriteMetrics（度量实现），构造时已创建；此处仅检查工厂创建结果，
+       失败早退路径与原实现一致（跳过 InitDefaultFont 与画刷创建） */
+    if (!m_metricsDw->ok()) {
         OutputDebugStringA("DWriteCreateFactory failed\n");
         return;
     }
-    m_dwrite->CreateTextAnalyzer(&m_analyzer);
-    m_loader = new FileCollectionLoader();
-    m_dwrite->RegisterFontCollectionLoader(m_loader.Get());
-    /* 5) 系统字体集合 */
-    //hr = m_dwrite->GetSystemFontCollection(&m_systemFonts, FALSE);
-    //if (FAILED(hr)) {
-    //    OutputDebugStringA("GetSystemFontCollection failed\n");
-    //}
+    /* 5) 系统阅读字体集合 */
     //BuildFontList();
     InitDefaultFont();
     m_dc->CreateSolidColorBrush(
@@ -3447,7 +2906,8 @@ void SimpleContainer::BuildFontList()
 {
     m_fontList.clear();
 
-    auto sysColl = m_privateFonts;
+    // M-1：私有字体集合在 DWriteMetrics（过渡期经 m_metricsDw 枚举）
+    IDWriteFontCollection* sysColl = m_metricsDw ? m_metricsDw->private_collection() : nullptr;
     if (!sysColl)
         return;
 
@@ -3711,23 +3171,25 @@ void SimpleContainer::clear()
     m_docs.clear();
     m_doc_heights.clear();
     m_doc_prefix.clear();
-    m_privateFontFiles.clear();
-    //m_privateFonts.Reset();
+    if (m_metricsDw) m_metricsDw->clear_book_state();
+    // M-1：度量相关清理（m_privateFontFiles / B2 layout 缓存释放 /
+    // m_textWidthCache / D9 m_fontDesc）随度量子系统迁入 DWriteMetrics
 
     m_clipStack.clear();
     //m_fontCache.clear();
-    for (auto& kv : m_layoutCache) {
-        if (kv.second.layout) kv.second.layout->Release();   // B2：清缓存需释放布局引用
-    }
-    m_layoutCache.clear();
     m_brushPool.clear();
-    m_textWidthCache.clear();
     m_css_cache.clear();   // D6：换书清空 CSS 缓存（键含 baseurl，跨书必须失效）
-    m_fontDesc.clear();    // D9：句柄→字体描述登记随换书失效
 
     m_fontBin.clear();
     m_font_path.clear();
 
+}
+
+// M-1：layout + 文本宽度缓存失效（原内联体迁入 DWriteMetrics::clear_font_cache；
+// MainWindow/RenderHost/wx_shell 既有调用点保持）
+void SimpleContainer::clear_font_cache()
+{
+    if (m_metricsDw) m_metricsDw->clear_font_cache();
 }
 
 std::vector<FontItem> SimpleContainer::getFontList()
@@ -3738,12 +3200,12 @@ std::vector<FontItem> SimpleContainer::getFontList()
 
 litehtml::pixel_t SimpleContainer::get_default_font_size() const
 {
-    Timer t("  get_default_font_size");
-    return g_cfg.font_size;
+    // M-1：litehtml 度量回调纯转发（读全局配置，实现在 DWriteMetrics）
+    return m_metrics->get_default_font_size();
 }
 const char* SimpleContainer::get_default_font_name() const
 {
-    Timer t("  get_default_font_name");
-    return g_cfg.default_font_name.c_str();
+    // M-1：litehtml 度量回调纯转发（读全局配置，实现在 DWriteMetrics）
+    return m_metrics->get_default_font_name();
 }
 
