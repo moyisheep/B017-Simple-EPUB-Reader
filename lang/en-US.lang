@@ -227,3 +227,36 @@ stats.short.secs|%.0f s
 stats.short.mins|%.0f m
 stats.short.hours1|%.1f h
 stats.short.hours|%.0f h
+# ---------- F2.4 Status bar (format prefix + per-item names; context menu / preferences) ----------
+status.format|Format: 
+status.item.menu|Status Bar Items
+status.item.info|Messages
+status.item.progress|Total progress
+status.item.current|Current progress
+status.item.time|Reading time
+status.item.font_name|Font name
+status.item.font_size|Font size
+status.item.line_height|Line height
+status.item.doc_width|Doc width
+status.item.zoom|Zoom
+status.item.format|File format
+status.item.frame_rate|Frame rate
+status.item.hover_text|Hover preview
+dlg.prefs.statusbar_items|Status bar items
+
+# ---------- F2.5 Export reading statistics (StatsPanel export button / Markdown report) ----------
+export.stats|Export
+export.stats.title|Export Reading Statistics
+export.stats.filename|reading-stats-%04d%02d%02d.md
+export.stats.ok|Exported to: %s
+export.stats.empty|No reading data to export yet
+export.stats.fail|Export failed: cannot write the selected file
+export.stats.filter|Markdown files (*.md)
+export.stats.gen|> Exported at: %04d-%02d-%02d %02d:%02d:%02d
+export.stats.sec.overview|Overview
+export.stats.col.date|Date
+export.stats.col.duration|Time
+export.stats.col.rank|#
+export.stats.col.book|Book
+export.stats.col.percent|Share
+export.stats.col.last|Last read

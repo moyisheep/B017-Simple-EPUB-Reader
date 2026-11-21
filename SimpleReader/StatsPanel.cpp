@@ -44,11 +44,13 @@
 
 #include <windows.h>
 #include <shlobj.h>     // SHGetKnownFolderPath / FOLDERID_Documents
+#include <commdlg.h>    // F2.5：GetSaveFileNameW（另存为对话框，comdlg32 主程序已链接）
 #include <d2d1.h>       // Direct2D 柱状图（独立自建 Factory / RenderTarget）
 #include <dwrite.h>     // DirectWrite 图表文字
 #include <sqlite3.h>    // sqlite3 C API（主程序已链接）
 #include <algorithm>    // std::clamp（脏数据防御）
 #include <chrono>
+#include <cstdio>       // F2.5：_wfopen_s / fwrite（宽路径写文件，中文路径）
 #include <cstdint>
 #include <map>
 #include <string>
@@ -58,6 +60,7 @@
 // 本文件在任意包含环境下可独立完成链接，不引入任何"新"库。
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "comdlg32.lib")
 
 // 子窗口在 PMv2 下收到的是 WM_DPICHANGED_AFTERPARENT（父窗口完成布局后转发），
 // 老 SDK 的 winuser.h 可能未定义该消息号，这里兜底（值见微软文档）。
@@ -76,6 +79,7 @@ constexpr int      kDefaultH     = 560;
 constexpr int      kMinW         = 560;
 constexpr int      kMinH         = 500;
 constexpr int      kIdRefresh    = 2001;  // 「刷新」按钮控件 ID
+constexpr int      kIdExport     = 2002;  // F2.5：「导出」按钮控件 ID（与刷新并列）
 constexpr UINT_PTR kIdThemePoll  = 3001;  // 主题轮询定时器（仅窗口可见时运行）
 
 // 与 AppBootstrap.cpp 一致：documents_dir() / g_cfg.appName / "data"
@@ -695,6 +699,7 @@ HWND g_hSummary = nullptr;   // 顶部摘要静态文本
 HWND g_hBooks   = nullptr;   // 底部 Top 10 静态文本
 HWND g_hChart   = nullptr;   // D2D 柱状图子窗口
 HWND g_hBtn     = nullptr;   // 「刷新」按钮
+HWND g_hBtnExport = nullptr; // F2.5：「导出」按钮
 HFONT g_fontUi   = nullptr;  // 摘要字体
 HFONT g_fontList = nullptr;  // 列表字体
 
@@ -709,7 +714,7 @@ void release_all()
     if (g_fontUi)   { DeleteObject(g_fontUi);   g_fontUi   = nullptr; }
     if (g_fontList) { DeleteObject(g_fontList); g_fontList = nullptr; }
     if (g_bgBrush)  { DeleteObject(g_bgBrush);  g_bgBrush  = nullptr; }
-    g_hSummary = g_hBooks = g_hChart = g_hBtn = nullptr;
+    g_hSummary = g_hBooks = g_hChart = g_hBtn = g_hBtnExport = nullptr;
     g_hPanel = nullptr;
 }
 
@@ -750,12 +755,13 @@ bool create_fonts(HWND panel)
     g_fontUi = fUi;
     g_fontList = fList;
     SendMessageW(g_hSummary, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBtn,     WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBooks,   WM_SETFONT, reinterpret_cast<WPARAM>(g_fontList), TRUE);
+    SendMessageW(g_hBtn,       WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBtnExport, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBooks,     WM_SETFONT, reinterpret_cast<WPARAM>(g_fontList), TRUE);
     return true;
 }
 
-// 创建子控件：摘要静态文本 + 刷新按钮 + 图表子窗口 + Top 10 静态文本
+// 创建子控件：摘要静态文本 + 导出/刷新按钮 + 图表子窗口 + Top 10 静态文本
 bool create_children(HWND panel)
 {
     const HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -763,6 +769,11 @@ bool create_children(HWND panel)
     g_hSummary = CreateWindowExW(0, L"STATIC", lang::tr("stats.summary.loading"),
                                  WS_CHILD | WS_VISIBLE | SS_LEFT,
                                  16, 14, 500, 96, panel, nullptr, inst, nullptr);
+    g_hBtnExport = CreateWindowExW(0, L"BUTTON", lang::tr("export.stats"),
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                             508, 18, 88, 30, panel,
+                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdExport)),
+                             inst, nullptr);
     g_hBtn = CreateWindowExW(0, L"BUTTON", lang::tr("stats.refresh"),
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                              600, 18, 88, 30, panel,
@@ -774,7 +785,7 @@ bool create_children(HWND panel)
     g_hBooks = CreateWindowExW(0, L"STATIC", L"",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
                                16, 316, 672, 232, panel, nullptr, inst, nullptr);
-    if (!g_hSummary || !g_hBtn || !g_hChart || !g_hBooks) return false;
+    if (!g_hSummary || !g_hBtn || !g_hBtnExport || !g_hChart || !g_hBooks) return false;
 
     return create_fonts(panel);
 }
@@ -782,7 +793,7 @@ bool create_children(HWND panel)
 // 布局：摘要固定高、Top 10 固定高，图表吸收剩余空间（全部数值乘 DPI）
 void layout_children(HWND panel)
 {
-    if (!g_hSummary || !g_hBtn || !g_hChart || !g_hBooks) return;
+    if (!g_hSummary || !g_hBtn || !g_hBtnExport || !g_hChart || !g_hBooks) return;
     RECT rc {};
     if (!GetClientRect(panel, &rc) || rc.right <= rc.left) return;
     const int W = rc.right - rc.left;
@@ -808,6 +819,7 @@ void layout_children(HWND panel)
 
     MoveWindow(g_hSummary, m, topY, W - 2 * m - u(100), sumH, TRUE);
     MoveWindow(g_hBtn, W - m - u(88), topY + u(2), u(88), u(30), TRUE);
+    MoveWindow(g_hBtnExport, W - m - u(88) - u(4) - u(88), topY + u(2), u(88), u(30), TRUE);
     MoveWindow(g_hChart, m, chartY, W - 2 * m, chartH, TRUE);
     MoveWindow(g_hBooks, m, chartY + chartH + gap, W - 2 * m, booksH, TRUE);
 }
@@ -887,6 +899,193 @@ void refresh_all()
     if (g_hChart) InvalidateRect(g_hChart, nullptr, TRUE);   // 触发 D2D 重绘
 }
 
+// ------------------------------------------------- F2.5：导出阅读统计 ----
+
+// Markdown 表格单元格转义：管道符转义、换行折叠为空格（防破坏表格结构）
+std::wstring md_cell(std::wstring s)
+{
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t c : s)
+    {
+        if (c == L'|')                     out += L"\\|";
+        else if (c == L'\r' || c == L'\n') out += L' ';
+        else                               out += c;
+    }
+    return out;
+}
+
+// 默认导出名：阅读统计-YYYYMMDD.md（模板来自 lang 键 export.stats.filename）
+std::wstring export_default_name()
+{
+    const time_t now = static_cast<time_t>(now_us() / 1000000);
+    struct tm ltm {};
+    if (localtime_s(&ltm, &now) != 0) return L"export.md";
+    wchar_t buf[96]{};
+    swprintf_s(buf, lang::tr("export.stats.filename"),
+               ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    return buf;
+}
+
+// 生成 Markdown 文本（宽字符；写入时统一转 UTF-8 + BOM）。
+// 数据源：g_data 现有字段（StatsData/BookStat），与界面展示同一份，无新增查询。
+std::wstring build_export_md()
+{
+    std::wstring md;
+    md += L"# " + std::wstring(lang::tr("stats.title")) + L"\n\n";
+    {
+        const time_t now = static_cast<time_t>(now_us() / 1000000);
+        struct tm ltm {};
+        if (localtime_s(&ltm, &now) == 0)
+        {
+            wchar_t tbuf[96]{};
+            swprintf_s(tbuf, lang::tr("export.stats.gen"),
+                       ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday,
+                       ltm.tm_hour, ltm.tm_min, ltm.tm_sec);
+            md += std::wstring(tbuf) + L"\n\n";
+        }
+    }
+
+    // 总时长 / 今日 / 连续 / 本周合计 / 日均（日均与 refresh_all 同式求出）
+    const int64_t dailyAvg = g_data.weekActiveDays > 0
+        ? static_cast<int64_t>(static_cast<double>(g_data.weekTotalSec)
+                               / g_data.weekActiveDays + 0.5) : 0;
+    md += L"## " + std::wstring(lang::tr("export.stats.sec.overview")) + L"\n\n";
+    md += L"- " + std::wstring(lang::tr("stats.summary.total"))
+        + fmt_duration(g_data.totalSec) + L"\n";
+    md += L"- " + std::wstring(lang::tr("stats.summary.today"))
+        + fmt_duration(g_data.todaySec) + L"\n";
+    md += L"- " + std::wstring(lang::tr("stats.summary.streak"))
+        + std::to_wstring(g_data.streak)
+        + std::wstring(lang::tr("stats.summary.streak_unit")) + L"\n";
+    md += L"- " + std::wstring(lang::tr("stats.summary.week_total"))
+        + fmt_duration(g_data.weekTotalSec) + L"\n";
+    md += L"- " + std::wstring(lang::tr("stats.summary.daily_avg"))
+        + fmt_duration(dailyAvg) + L"\n\n";
+
+    // 近 7 日表格（日期标签复用图表标签：今天 / MM/DD）
+    md += L"## " + std::wstring(lang::tr("stats.chart.title")) + L"\n\n";
+    md += L"| " + std::wstring(lang::tr("export.stats.col.date")) + L" | "
+        + std::wstring(lang::tr("export.stats.col.duration")) + L" |\n";
+    md += L"| --- | --- |\n";
+    for (int i = 0; i < 7; ++i)
+        md += L"| " + g_data.day7Label[i] + L" | "
+            + fmt_duration(static_cast<int64_t>(g_data.day7Sec[i])) + L" |\n";
+    md += L"\n";
+
+    // Top 10 表格（书名 / 时长 / 占比 / 最后阅读；占比与面板同口径：相对第一名）
+    if (!g_data.books.empty())
+    {
+        md += L"## " + std::wstring(lang::tr("stats.books.title")) + L"\n\n";
+        md += L"| " + std::wstring(lang::tr("export.stats.col.rank")) + L" | "
+            + std::wstring(lang::tr("export.stats.col.book")) + L" | "
+            + std::wstring(lang::tr("export.stats.col.duration")) + L" | "
+            + std::wstring(lang::tr("export.stats.col.percent")) + L" | "
+            + std::wstring(lang::tr("export.stats.col.last")) + L" |\n";
+        md += L"| --- | --- | --- | --- | --- |\n";
+        const int64_t first = g_data.books.front().totalSec;
+        for (size_t i = 0; i < g_data.books.size(); ++i)
+        {
+            const BookStat& bk = g_data.books[i];
+            const int pct = first > 0
+                ? static_cast<int>(bk.totalSec * 100.0 / first + 0.5) : 0;
+            md += L"| " + std::to_wstring(i + 1)
+                + L" | " + md_cell(bk.title)
+                + L" | " + fmt_duration(bk.totalSec)
+                + L" | " + std::to_wstring(std::clamp(pct, 0, 100)) + L"%"
+                + L" | " + fmt_relative_us(bk.lastOpenUs, g_data.todayNum) + L" |\n";
+        }
+        md += L"\n";
+    }
+    return md;
+}
+
+// F2.5：导出入口（「导出」按钮）。空库提示「暂无数据」（验收允许禁用或提示，
+// 此处选择提示，保证入口始终可见）；路径含中文经宽字符 GetSaveFileNameW +
+// _wfopen_s 天然支持；Markdown 表格在常见编辑器（Typora/VSCode/记事本）渲染正确。
+void export_stats(HWND owner)
+{
+    if (g_data.totalSec <= 0 && g_data.books.empty())
+    {
+        MessageBoxW(owner, lang::tr("export.stats.empty"),
+                    L"SimpleReader", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
+    wchar_t file[MAX_PATH]{};
+    const std::wstring defName = export_default_name();
+    if (defName.size() < MAX_PATH) wcscpy_s(file, defName.c_str());
+
+    // 初始目录：文档（定位失败留空，由对话框记忆决定）
+    std::wstring docs;
+    {
+        PWSTR psz = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &psz)))
+        {
+            docs = psz;
+            CoTaskMemFree(psz);
+        }
+    }
+
+    // 过滤器：双 null 结尾（Markdown 描述 + *.md + 所有文件 + *.*）
+    std::wstring filter = std::wstring(lang::tr("export.stats.filter")) + L"\0*.md\0";
+    filter += std::wstring(lang::tr("dlg.filter.all")) + L"\0*.*\0\0";
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize     = sizeof(ofn);
+    ofn.hwndOwner       = owner;
+    ofn.lpstrFilter     = filter.c_str();
+    ofn.lpstrFile       = file;
+    ofn.nMaxFile        = MAX_PATH;
+    ofn.lpstrInitialDir = docs.empty() ? nullptr : docs.c_str();
+    ofn.lpstrDefExt     = L"md";
+    ofn.lpstrTitle      = lang::tr("export.stats.title");
+    ofn.Flags           = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+
+    if (!GetSaveFileNameW(&ofn)) return;   // 用户取消
+
+    const std::wstring md = build_export_md();
+    // 统一转 UTF-8（utf8_to_wide 的逆转换，文件内书名/路径中文不乱码）
+    std::string utf8;
+    {
+        const int need = WideCharToMultiByte(CP_UTF8, 0, md.c_str(), -1,
+                                             nullptr, 0, nullptr, nullptr);
+        if (need > 1)
+        {
+            utf8.assign(static_cast<size_t>(need) - 1, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, md.c_str(), -1, &utf8[0], need,
+                                nullptr, nullptr);
+        }
+    }
+
+    bool ok = !utf8.empty();
+    if (ok)
+    {
+        FILE* f = nullptr;
+        ok = _wfopen_s(&f, file, L"wb") == 0 && f != nullptr;
+        if (ok && f)
+        {
+            // UTF-8 BOM：老编辑器（记事本旧版）也能正确识别中文书名编码
+            static const unsigned char kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
+            ok = fwrite(kUtf8Bom, 1, 3, f) == 3
+              && fwrite(utf8.data(), 1, utf8.size(), f) == utf8.size();
+            fclose(f);
+        }
+    }
+
+    if (ok)
+    {
+        wchar_t msg[MAX_PATH + 96]{};
+        swprintf_s(msg, lang::tr("export.stats.ok"), file);
+        MessageBoxW(owner, msg, L"SimpleReader", MB_OK | MB_ICONINFORMATION);
+    }
+    else
+    {
+        MessageBoxW(owner, lang::tr("export.stats.fail"),
+                    L"SimpleReader", MB_OK | MB_ICONERROR);
+    }
+}
+
 // 统计窗口过程
 LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -898,6 +1097,8 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_COMMAND:
         if (LOWORD(wParam) == kIdRefresh && HIWORD(wParam) == BN_CLICKED)
             refresh_all();                       // 手动刷新（唯一的再次查询入口）
+        else if (LOWORD(wParam) == kIdExport && HIWORD(wParam) == BN_CLICKED)
+            export_stats(hwnd);                  // F2.5：导出 Markdown 阅读统计
         return 0;
     case WM_CTLCOLORSTATIC:
         // 摘要 / Top10 文字色与背景随主题（背景用与窗口一致的画刷）

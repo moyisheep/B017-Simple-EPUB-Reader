@@ -211,6 +211,16 @@ void AppSettings::load_global() {
     // C2：主题（无记录时按旧 night_mode 迁移：night=1 → dark）
     theme_id = GetPrivateProfileIntW(L"theme", L"theme_id", -1, ini.c_str());
     if (theme_id < 0) theme_id = (night_mode ? 2 : 0);
+
+    // F2.4：[statusbar] 状态栏信息位逐项显隐（键=项名，值 0/1，缺省 1=显示；
+    // 键名清单见 Constants.h kStatusItems——ini_key 与此处保持一致）
+    static const wchar_t* kStatusKeys[] = {
+        L"info", L"progress", L"current", L"time", L"font_name", L"font_size",
+        L"line_height", L"doc_width", L"zoom", L"format", L"frame_rate",
+        L"hover_text" };
+    statusbar_items.clear();
+    for (const wchar_t* k : kStatusKeys)
+        statusbar_items[k] = GetPrivateProfileIntW(L"statusbar", k, 1, ini.c_str());
 }
 
 void AppSettings::save_global() {
@@ -295,4 +305,11 @@ void AppSettings::save_global() {
 
     swprintf_s(buf, L"%d", theme_id);
     WritePrivateProfileStringW(L"theme", L"theme_id", buf, ini.c_str());
+
+    // F2.4：[statusbar] 段——状态栏信息位逐项显隐（全量写出，含默认显示项）
+    for (const auto& kv : statusbar_items)
+    {
+        swprintf_s(buf, L"%d", kv.second ? 1 : 0);
+        WritePrivateProfileStringW(L"statusbar", kv.first.c_str(), buf, ini.c_str());
+    }
 }

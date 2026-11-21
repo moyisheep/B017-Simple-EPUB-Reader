@@ -225,3 +225,36 @@ stats.short.secs|%.0f 秒
 stats.short.mins|%.0f 分
 stats.short.hours1|%.1f 小时
 stats.short.hours|%.0f 小时
+# ---------- F2.4 状态栏增强（格式项前缀 + 12 类信息位名称；右键菜单/偏好设置共用） ----------
+status.format|格式：
+status.item.menu|状态栏项
+status.item.info|提示信息
+status.item.progress|总进度
+status.item.current|当前进度
+status.item.time|阅读时长
+status.item.font_name|字体名
+status.item.font_size|字号
+status.item.line_height|行距
+status.item.doc_width|文档宽
+status.item.zoom|缩放
+status.item.format|文件格式
+status.item.frame_rate|帧率
+status.item.hover_text|悬停预览
+dlg.prefs.statusbar_items|状态栏显示项
+
+# ---------- F2.5 导出阅读统计（StatsPanel 导出按钮 / Markdown 报告） ----------
+export.stats|导出
+export.stats.title|导出阅读统计
+export.stats.filename|阅读统计-%04d%02d%02d.md
+export.stats.ok|已导出到：%s
+export.stats.empty|暂无阅读数据，无法导出
+export.stats.fail|导出失败：无法写入所选文件
+export.stats.filter|Markdown 文件 (*.md)
+export.stats.gen|> 导出时间：%04d-%02d-%02d %02d:%02d:%02d
+export.stats.sec.overview|总览
+export.stats.col.date|日期
+export.stats.col.duration|时长
+export.stats.col.rank|#
+export.stats.col.book|书名
+export.stats.col.percent|占比
+export.stats.col.last|最后阅读

@@ -64,6 +64,51 @@ constexpr UINT STATUSBAR_DOC_ZOOM = 9;
 constexpr UINT STATUSBAR_FRAME_RATE = 10;
 constexpr UINT STATUSBAR_HOVER_TEXT = 11;
 constexpr UINT STATUSBAR_HOVER_FONT = 12;
+// F2.4：当前文件格式（BookFactory 类型分派的等价查询，azw3 显示 KF8；
+// Book/ 目录禁改，分派表在 Tools.cpp status_format_text() 复刻）
+constexpr UINT STATUSBAR_FORMAT = 13;
+
+// F2.4：状态栏信息位清单（12 类逐项显隐）。ini_key 为 [statusbar] 段键名
+// （值 0/1，无记录=显示，默认全 1 = 现集合）；lang_key 为菜单/偏好设置的词条。
+// STATUSBAR_HOVER_FONT（12）为历史遗留未使用窗格，不参与显隐清单。
+struct StatusItemDef
+{
+    int            pane;      // SetStatus 窗格 id（g_statusBuf key）
+    const wchar_t* ini_key;   // INI [statusbar] 键名
+    const char*    lang_key;  // 界面文案词条
+    const wchar_t* label_fb;  // 词条缺失时的兜底文案
+};
+inline constexpr StatusItemDef kStatusItems[] = {
+    { STATUSBAR_INFO,        L"info",        "status.item.info",        L"提示信息" },
+    { STATUSBAR_SPINE_INFO,  L"progress",    "status.item.progress",    L"总进度" },
+    { STATUSBAR_OFFSET_INFO, L"current",     "status.item.current",     L"当前进度" },
+    { STATUSBAR_TOTAL_TIME,  L"time",        "status.item.time",        L"阅读时长" },
+    { STATUSBAR_FONT_NAME,   L"font_name",   "status.item.font_name",   L"字体名" },
+    { STATUSBAR_FONT_SIZE,   L"font_size",   "status.item.font_size",   L"字号" },
+    { STATUSBAR_LINE_HEIGHT, L"line_height", "status.item.line_height", L"行距" },
+    { STATUSBAR_DOC_WIDTH,   L"doc_width",   "status.item.doc_width",   L"文档宽" },
+    { STATUSBAR_DOC_ZOOM,    L"zoom",        "status.item.zoom",        L"缩放" },
+    { STATUSBAR_FORMAT,      L"format",      "status.item.format",      L"文件格式" },
+    { STATUSBAR_FRAME_RATE,  L"frame_rate",  "status.item.frame_rate",  L"帧率" },
+    { STATUSBAR_HOVER_TEXT,  L"hover_text",  "status.item.hover_text",  L"悬停预览" },
+};
+inline constexpr int kStatusItemCount =
+    static_cast<int>(sizeof(kStatusItems) / sizeof(kStatusItems[0]));
+
+// 按窗格 id 取 [statusbar] 键名；不在清单内（如 STATUSBAR_HOVER_FONT）返回 nullptr
+inline const wchar_t* status_item_key(int pane)
+{
+    for (const auto& it : kStatusItems)
+        if (it.pane == pane) return it.ini_key;
+    return nullptr;
+}
+
+// F2.4：状态栏项显隐切换命令（右键菜单/偏好设置共用；+ 索引 0..kStatusItemCount-1）
+constexpr int IDM_STATUS_ITEM_BASE = 40110;   // 40110-40121，避开 40060-40106 已用段
+
+// F2.4：按显隐开关强制重建状态栏（Tools.cpp 实现；勾选变化/偏好确定后调用，
+// 隐藏项立即消失，无需等下一次 SetStatus）
+void statusbar_refresh();
 
 
 const wchar_t MAIN_CLASS[] = L"SimpleEPUBReader";

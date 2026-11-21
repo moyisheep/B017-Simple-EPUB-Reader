@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <map>
 #ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
@@ -138,6 +139,16 @@ struct AppSettings {
 
     // D6 自动滚屏：0=关，>0 = 恒速（像素/秒）
     int autoscroll_px = 0;
+
+    // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.h
+    // kStatusItems 的 ini_key；值 0/1）。无记录的键 = 显示（默认全 1 = 现集合）。
+    std::map<std::wstring, int> statusbar_items;
+    bool status_item_visible(const wchar_t* key) const
+    {
+        if (!key) return true;                    // 清单外窗格（如历史遗留 HOVER_FONT）恒显示
+        const auto it = statusbar_items.find(key);
+        return it == statusbar_items.end() || it->second != 0;
+    }
 
     // C2：主题（0=light/1=sepia/2=dark/3=green/4=contrast；night_mode 为 dark 旧别名）
     int theme_id = 0;

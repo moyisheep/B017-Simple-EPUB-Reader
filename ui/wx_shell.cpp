@@ -163,6 +163,7 @@ void MainFrame::ShowPreferences()
     wxCheckBox* chkToc = nullptr;
     wxCheckBox* chkStatus = nullptr;
     wxCheckBox* chkScroll = nullptr;
+    wxCheckBox* sbChk[kStatusItemCount] = {};   // F2.4：状态栏 12 类信息位开关
     {
         auto* page = new wxPanel(nb, wxID_ANY);
         auto* grid = new wxFlexGridSizer(2, 14, 14);
@@ -202,7 +203,24 @@ void MainFrame::ShowPreferences()
         grid->Add(chkScroll, 0, wxEXPAND);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
 
-        page->SetSizer(grid);
+        // F2.4：状态栏显示项组（12 类信息位逐项显隐，与右键菜单同一份 [statusbar] 配置）
+        //（wx 3.3 起 wxStaticBox 不再是窗口：复选框父窗口用 page 本体）
+        auto* sbBox = new wxStaticBoxSizer(wxVERTICAL, page,
+            label("dlg.prefs.statusbar_items", L"状态栏显示项"));
+        auto* sbGrid = new wxGridSizer(3, 0, 0);
+        for (int i = 0; i < kStatusItemCount; ++i)
+        {
+            sbChk[i] = new wxCheckBox(page, wxID_ANY,
+                lang::tr_or(kStatusItems[i].lang_key, kStatusItems[i].label_fb));
+            sbChk[i]->SetValue(g_cfg.status_item_visible(kStatusItems[i].ini_key));
+            sbGrid->Add(sbChk[i], 0, wxEXPAND);
+        }
+        sbBox->Add(sbGrid, 0, wxEXPAND | wxALL, 4);
+
+        auto* pageV = new wxBoxSizer(wxVERTICAL);
+        pageV->Add(grid, 0, wxEXPAND | wxBOTTOM, 10);
+        pageV->Add(sbBox, 0, wxEXPAND);
+        page->SetSizer(pageV);
         nb->AddPage(page, label("dlg.prefs.tab.display", L"显示"));
     }
 
@@ -263,6 +281,10 @@ void MainFrame::ShowPreferences()
     // 行为：自动滚屏
     g_cfg.autoscroll_px = spAuto->GetValue();
 
+    // F2.4：状态栏逐项显隐（[statusbar] 12 类信息位）
+    for (int i = 0; i < kStatusItemCount; ++i)
+        g_cfg.statusbar_items[kStatusItems[i].ini_key] = sbChk[i]->GetValue() ? 1 : 0;
+
     // 全局 CSS 重建（段距/缩进/对齐/覆盖走 g_globalCSS 注入）
     g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
     g_cfg.save_global();
@@ -276,7 +298,8 @@ void MainFrame::ShowPreferences()
         g_recorder->flush();
     }
 
-    if (g_vd) { g_vd->reload(); UpdateCache(); }
+    statusbar_refresh();                 // 隐藏项立即从状态栏消失
+    if (g_vd) { g_vd->reload(); UpdateCache(); }   // 重排并重推常驻状态项
     if (g_cfg.autoscroll_px > 0 && g_scrollTimer == 0)
     {
         g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
@@ -691,6 +714,18 @@ void MainFrame::OnContextMenu(wxContextMenuEvent&)
     bg->Append(ID_BACKGROUND_COLOR_DEFAULT, L"默认");
     bg->Append(ID_BACKGROUND_COLOR_BEIGE, L"米色");
     popup.AppendSubMenu(bg, L"背景色");
+    // F2.4：状态栏项子菜单（12 类信息位逐项勾选显隐；命令分派见 HandleCommand）
+    {
+        auto* sbMenu = new wxMenu();
+        for (int i = 0; i < kStatusItemCount; ++i)
+            sbMenu->AppendCheckItem(IDM_STATUS_ITEM_BASE + i,
+                lang::tr_or(kStatusItems[i].lang_key, kStatusItems[i].label_fb));
+        popup.AppendSubMenu(sbMenu,
+            lang::tr_or("status.item.menu", L"状态栏项"));
+        for (int i = 0; i < kStatusItemCount; ++i)
+            popup.Check(IDM_STATUS_ITEM_BASE + i,
+                g_cfg.status_item_visible(kStatusItems[i].ini_key));
+    }
 
     popup.Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC != 0);
     popup.Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
@@ -1040,6 +1075,21 @@ void MainFrame::HandleCommand(int id)
             const auto& bm = m_bookmarks[(size_t)idx];
             g_offsetY.store((float)bm.offset, std::memory_order_relaxed);
             g_vd->OnTreeSelChanged("#page=" + std::to_string(bm.spine + 1));
+        }
+        return;
+    }
+
+    // F2.4：状态栏项显隐切换（右键菜单 IDM_STATUS_ITEM_BASE + 索引；偏好设置
+    // 走 ShowPreferences 的 [statusbar] 组）。切换后立即重建状态栏并重推常驻项。
+    if (id >= IDM_STATUS_ITEM_BASE && id < IDM_STATUS_ITEM_BASE + kStatusItemCount) {
+        const int idx = id - IDM_STATUS_ITEM_BASE;
+        if (idx >= 0 && idx < kStatusItemCount) {
+            const StatusItemDef& item = kStatusItems[idx];
+            const bool show = !g_cfg.status_item_visible(item.ini_key);
+            g_cfg.statusbar_items[item.ini_key] = show ? 1 : 0;
+            g_cfg.save_global();
+            statusbar_refresh();   // 隐藏项当帧消失（摘除缓冲残留后重拼接）
+            UpdateCache();         // 重推进度/时长/排版等常驻项（勾选后立即重现）
         }
         return;
     }

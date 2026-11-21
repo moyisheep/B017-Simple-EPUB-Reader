@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <cstring>
+#include <cwctype>
 
 #include "AppSettings.h"
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
 #include "MML2SVG.h"
+#include "Lang.h"   // F2.4：格式项前缀 lang::tr_or("status.format")
 
 // VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
 extern std::mutex g_vdStateMtx;
@@ -526,17 +529,117 @@ bool IsMouseOverWindow(HWND hWnd) {
 //    return timeStr;
 //}
 
+// ---------------- F2.4：状态栏增强（逐项显隐 + 格式显示项） ----------------
+// B4 去重缓存（原为 SetStatus 函数内 static；提升到文件作用域，
+// 供 statusbar_refresh 在显隐变化时同步清理，避免重新勾选后去重挡回推送）
+static std::unordered_map<int, std::wstring> s_lastStatus;
+
+// F2.4：窗格显隐开关（INI [statusbar]；清单外窗格如历史遗留 HOVER_FONT 恒显示）
+static bool status_pane_visible(int pane)
+{
+    return g_cfg.status_item_visible(status_item_key(pane));
+}
+
+// F2.4：格式显示项——BookFactory 类型分派的等价查询（Book/ 目录禁改，故在
+// 壳层按 BookFactory.cpp 的分派表复刻：扩展名优先（大小写不敏感），魔数嗅探
+// 兜底；.azw3 显示 KF8）。无书返回空串，状态栏即不显示格式项。
+static std::wstring status_format_text()
+{
+    if (!g_book) return {};
+    const std::wstring path = a2w(g_book->get_book_path());
+    if (path.empty()) return {};
+
+    // 1) 扩展名分派（与 BookFactory 扩展名兜底同表）
+    const size_t dot = path.find_last_of(L'.');
+    std::wstring ext = (dot == std::wstring::npos) ? L"" : path.substr(dot);
+    for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
+    std::wstring fmt;
+    if (ext == L".epub")                                          fmt = L"EPUB";
+    else if (ext == L".azw3")                                     fmt = L"KF8";
+    else if (ext == L".mobi" || ext == L".azw" || ext == L".prc") fmt = L"MOBI";
+    else if (ext == L".djvu" || ext == L".djv")                   fmt = L"DjVu";
+    else if (ext == L".txt" || ext == L".log")                    fmt = L"TXT";
+    else if (ext == L".md" || ext == L".markdown")                fmt = L"Markdown";
+    else if (ext == L".html" || ext == L".xhtml" ||
+             ext == L".htm"  || ext == L".xht")                   fmt = L"HTML";
+    else if (ext == L".cbz" || ext == L".zip")                    fmt = L"CBZ";
+    else if (ext == L".cbr")                                      fmt = L"CBR";
+    else if (ext == L".chm")                                      fmt = L"CHM";
+    else if (ext == L".pdf")                                      fmt = L"PDF";
+
+    // 2) 魔数嗅探兜底（扩展名缺失/不可信时，与 BookFactory 同表）
+    if (fmt.empty())
+    {
+        std::ifstream f(fs::path(path), std::ios::binary);
+        if (f)
+        {
+            char head[72] = {};
+            f.read(head, sizeof(head));
+            const size_t n = static_cast<size_t>(f.gcount());
+            const auto starts = [&](const char* m, size_t off = 0)
+            {
+                const size_t len = std::strlen(m);
+                return n >= off + len && std::memcmp(head + off, m, len) == 0;
+            };
+            if (starts("AT&TFORM"))                fmt = L"DjVu";
+            else if (starts("ITSF"))               fmt = L"CHM";
+            else if (starts("%PDF"))               fmt = L"PDF";
+            else if (starts("Rar!"))               fmt = L"CBR";
+            else if (starts("PK\x03\x04") || starts("PK\x05\x06") || starts("PK\x07\x08"))
+                                                   fmt = L"CBZ";
+            else if (n >= 68 && std::memcmp(head + 60, "BOOKMOBI", 8) == 0)
+                                                   fmt = L"MOBI";
+        }
+    }
+    if (fmt.empty()) fmt = L"?";
+    return lang::tr_or("status.format", L"格式：") + fmt;
+}
+
+// F2.4：拼接 + 一次性写入状态栏第 0 栏（SetStatus 与 statusbar_refresh 共用）。
+// 隐藏项跳过拼接（防御：缓冲残留不再上屏）；格式项为计算型信息位（pane 13，
+// 排在全部缓冲项之后），每次拼接按 g_book 重估，无书自动消失。
+static void statusbar_rebuild()
+{
+    if (!g_hStatus) return;
+
+    std::vector<std::pair<int, std::wstring>> vec(g_statusBuf.begin(),
+        g_statusBuf.end());
+    std::sort(vec.begin(), vec.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    std::wstring text;
+    for (const auto& kv : vec)
+    {
+        if (kv.first == 0) { continue; }                  // 0 号窗格：历史行为保留
+        if (!status_pane_visible(kv.first)) { continue; } // F2.4：隐藏项不上屏
+        text += kv.second + L"    ";
+    }
+    if (status_pane_visible(STATUSBAR_FORMAT))
+    {
+        std::wstring fmt = status_format_text();
+        if (!fmt.empty()) text += fmt + L"    ";
+    }
+    SendMessageW(g_hStatus, SB_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str()));
+}
+
 inline void SetStatus(int pane, const wchar_t* msg)
 {
     if (!g_hStatus || !msg) return;
 
+    // F2.4：隐藏项不入缓冲（清掉残留 + 去重缓存；重新勾选后下一次推送自然重现）
+    if (!status_pane_visible(pane))
+    {
+        s_lastStatus.erase(pane);
+        if (g_statusBuf.erase(pane)) statusbar_rebuild();   // 残留立即消失
+        return;
+    }
+
     // B4：内容未变化时直接返回（update_doc 每滚动 tick 调 7 次 SetStatus，
     // 其中字体/行距/宽度等常量项每次都会触发全量重排 + SendMessage）
     {
-        static std::unordered_map<int, std::wstring> s_last;
-        auto it = s_last.find(pane);
-        if (it != s_last.end() && it->second == msg) return;
-        s_last[pane] = msg;
+        auto it = s_lastStatus.find(pane);
+        if (it != s_lastStatus.end() && it->second == msg) return;
+        s_lastStatus[pane] = msg;
     }
 
     // 1. 更新/插入片段
@@ -545,22 +648,28 @@ inline void SetStatus(int pane, const wchar_t* msg)
     else
         g_statusBuf.erase(pane);   // 空串时移除
 
-    // 按 key 升序
-    std::vector<std::pair<int, std::wstring>> vec(g_statusBuf.begin(),
-        g_statusBuf.end());
-    std::sort(vec.begin(), vec.end(),
-        [](const auto& a, const auto& b) { return a.first < b.first; });
+    // 2. 拼成一条字符串并一次性写到状态栏第 0 栏
+    statusbar_rebuild();
+}
 
-
-    // 2. 拼成一条字符串
-    std::wstring text;
-    for (const auto& kv : vec)
+// F2.4：显隐变化后强制重建（wx_shell 右键菜单/偏好设置调用）：
+// 隐藏项从缓冲与去重缓存中摘除后立即重拼接——被隐藏项当帧消失；
+// 重新勾选的项由下一次 SetStatus 推送重现（进度类即时，常量类随下一次排版刷新）。
+void statusbar_refresh()
+{
+    if (!g_hStatus) return;
+    for (auto it = s_lastStatus.begin(); it != s_lastStatus.end(); )
     {
-        if (kv.first == 0) { continue; }
-        text += kv.second + L"    ";
+        if (!status_pane_visible(it->first)) it = s_lastStatus.erase(it);
+        else ++it;
     }
-    // 3. 一次性写到状态栏第 0 栏
-    SendMessageW(g_hStatus, SB_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    bool changed = false;
+    for (auto it = g_statusBuf.begin(); it != g_statusBuf.end(); )
+    {
+        if (!status_pane_visible(it->first)) { it = g_statusBuf.erase(it); changed = true; }
+        else ++it;
+    }
+    if (changed) statusbar_rebuild();
 }
 
 
