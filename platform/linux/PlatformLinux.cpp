@@ -40,8 +40,8 @@ std::string exe_dir()
     std::error_code ec;
     auto p = fs::read_symlink("/proc/self/exe", ec);
     if (ec) return {};
-    auto u8 = p.parent_path().generic_u8string();
-    return std::string(u8.begin(), u8.end()) + "/";
+    // POSIX 窄字符原生编码即 UTF-8：直接取 string()，避免 C++20 char8_t 转换问题
+    return p.parent_path().string() + "/";
 }
 
 int dpi_for_system()
