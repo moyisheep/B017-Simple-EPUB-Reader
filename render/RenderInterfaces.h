@@ -65,35 +65,58 @@ struct IMetrics
 
 // ------------------------------------------------------------
 // IRenderTarget —— 绘制原语（窗口 / 离屏两后端同构）
-// 后端实现：D2DBackend（现交换链）/ SkiaBackend（Linux + 离屏导出）
+// 后端实现：D2DBackend（render/D2DBackend.h，M-2 自 SimpleContainer 搬移的
+//           D2D 绘制主体——brush 池/clip 栈/位图缓存/交换链管线，行为零变化）/
+//           SoftwareRenderTarget（render/SoftwareBackend.h，CPU 光栅，Linux 无头）
+// hdc 契约（M-2）：litehtml 回调的 hdc 参数不再透传——实现自持渲染目标
+//（D2D: m_dc；软件: 像素缓冲），SimpleContainer 绘制回调变纯转发。
 // ------------------------------------------------------------
 struct IRenderTarget
 {
     virtual ~IRenderTarget() = default;
 
     // ---- 帧生命周期 ----
-    virtual bool begin(int width_px, int height_px) = 0;      // BeginDraw + 清屏
-    virtual void end() = 0;                                   // EndDraw（含设备丢失重置）
-    virtual void present() = 0;                               // 窗口后端：交换链 Present；离屏：无操作
+    virtual bool begin(int width_px, int height_px) = 0;      // BeginDraw + SetDpi（C-6 每帧）+ 变换保存 + 文本 AA
+    virtual void end() = 0;                                   // EndDraw（D2D：D2DERR_RECREATE_TARGET 登记，设备丢失帧跳过 Present）
+    virtual void present() = 0;                               // 窗口后端：交换链 Present(1,0)；离屏：无操作
 
-    // ---- 变换（present() 的 Scale(zoom) 主体，SimpleContainer.cpp:318-322）----
+    // ---- 变换（present() 的 Scale(zoom) 主体，原 SimpleContainer.cpp:386-393）----
     virtual void set_transform_scale(float sx, float sy, float origin_x, float origin_y) = 0;
-    virtual void reset_transform() = 0;
+    virtual void reset_transform() = 0;                       // 恢复 begin() 保存的矩阵
+
+    // ---- DPI / 尺寸 ----
+    virtual void set_dpi(float dpi_x, float dpi_y) = 0;       // 原容器 m_dpi_x/y（init_dpi/构造后同步）
+    virtual void get_desktop_dpi(float& dpi_x, float& dpi_y) = 0;  // init_dpi 兜底（原 GetDesktopDpi）
+    virtual void resize(int width_px, int height_px) = 0;     // 原容器 resize 的设备链部分
+                                                              //（D2D：ResizeBuffers+重绑目标位图+SetDpi；软件：重建像素缓冲）
 
     // ---- 背景/矩形 ----
+    // clear_background：整屏背景填充（原 present() 的 FillRectangle(rc, backgroundBrush)——
+    // D2D 按 doc 坐标全视口矩形；软件按整幅像素缓冲，视觉覆盖一致）
     virtual void clear_background(const litehtml::web_color& color) = 0;
+    // 独立清屏（原 SimpleContainer::clear_background()：BeginDraw+Clear+EndDraw，非帧内调用）
+    virtual void clear_now(const litehtml::web_color& color) = 0;
     virtual void fill_rect(float x, float y, float w, float h, const litehtml::web_color& color) = 0;
 
-    // ---- 文本（draw_text，SimpleContainer.cpp:2850+）----
+    // ---- 文本（原 SimpleContainer::draw_text 绘制主体；hFont 由 IMetrics 分配/解释，
+    //      D2D 实现经构造注入的 IMetrics 取共享 layout 缓存）----
     virtual void draw_text(litehtml::uint_ptr hFont, const char* text,
                            const litehtml::web_color& color,
                            const litehtml::position& pos) = 0;
 
-    // ---- 图片（容器负责解码/缓存，把 RGBA 帧交给后端绘制）----
+    // ---- 图片（容器负责解码/缓存（m_img_cache），把 RGBA 帧交给后端绘制）----
+    // key：容器图片缓存键（URL）。D2D 实现据此缓存 GPU 位图；软件实现现状 no-op
+    //（batch7 缺口 #1，Skia 批次输入）。
+    virtual void draw_image(const litehtml::background_layer& layer, const std::string& key,
+                            const std::uint8_t* rgba, std::size_t stride,
+                            int img_w_px, int img_h_px) = 0;
+    // 基础原语：无缓存、无 cover-fit，直接拉伸绘制到 (x,y,w,h)（HeadlessRenderer/导出通道用）
     virtual void draw_image_rgba(float x, float y, float w, float h,
                                  const std::uint8_t* rgba, std::size_t stride) = 0;
 
-    // ---- 矢量装饰 ----
+    // ---- 矢量装饰（litehtml 类型参数保持）----
+    virtual void draw_solid_fill(const litehtml::background_layer& layer,
+                                 const litehtml::web_color& color) = 0;
     virtual void draw_borders(const litehtml::borders& bdrs,
                               const litehtml::position& draw_pos, bool root) = 0;
     virtual void draw_list_marker(const litehtml::list_marker& marker) = 0;
@@ -104,19 +127,26 @@ struct IRenderTarget
     virtual void draw_conic_gradient(const litehtml::background_layer::conic_gradient& g,
                                      const litehtml::background_layer& layer) = 0;
 
-    // ---- 裁剪栈（set_clip/del_clip，SimpleContainer.cpp:2831-2877）----
+    // ---- 裁剪栈（原 SimpleContainer::set_clip/del_clip 本体）----
     virtual void push_clip(const litehtml::position& pos,
                            const litehtml::border_radiuses& radius) = 0;
     virtual void pop_clip() = 0;
+
+    // ---- 换书清理（原 SimpleContainer::clear() 的位图/画刷/裁剪栈清理行）----
+    virtual void clear_device_caches() = 0;
+
+    // ---- 截图（原 SimpleContainer::save_screenshot 的设备读取部分；落盘 PNG）----
+    virtual bool snapshot_png(const std::wstring& path) = 0;
 };
 
 // ------------------------------------------------------------
-// 工厂（步骤 4 后由各后端 .cpp 提供）
-//   std::unique_ptr<IRenderTarget> create_window_target(void* hwnd, int w, int h);
-//   std::unique_ptr<IRenderTarget> create_offscreen_target(int w, int h);  // → 导出 PNG
-//   std::unique_ptr<IMetrics>      create_metrics();
+// 工厂（M-2 落地 create_window_target；离屏 D2DImageTarget 留待步骤 4）
+//   std::unique_ptr<IRenderTarget> create_window_target(void* hwnd, IMetrics* metrics);
+//   std::unique_ptr<IRenderTarget> create_offscreen_target(int w, int h);  // → 导出 PNG（步骤 4）
 // M-1 已提供：render::create_dwrite_metrics()（render/DWriteMetrics.h，Windows）
 //             render::create_software_metrics()（render/SoftwareBackend.h）
+// SimpleContainer 直接构造 render::D2DBackend（需 set_text_observer 注入选区
+// 字符盒收集钩子与 ok() 判定），工厂供后续壳/导出通道接入。
 // ------------------------------------------------------------
 
 } // namespace render

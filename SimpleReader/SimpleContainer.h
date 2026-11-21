@@ -32,6 +32,7 @@
 #include "Constants.h"
 #include "RenderInterfaces.h"    // M-1：度量/绘制抽象接口（render/）
 #include "DWriteMetrics.h"       // M-1：DWrite 度量实现（IMetrics 唯一 Windows 实现）
+#include "D2DBackend.h"          // M-2：D2D 绘制实现（IRenderTarget 的 Windows 实现）
 
 
 using Microsoft::WRL::ComPtr;
@@ -115,10 +116,7 @@ public:
     void	split_text(const char* text, const std::function<void(const char*)>& on_word, const std::function<void(const char*)>& on_space) override;
    // litehtml::string resolve_color(const litehtml::string& /*color*/) const { return litehtml::string(); }
 
-
-
-    void build_rounded_rect_path(ComPtr<ID2D1GeometrySink>& sink, const litehtml::position& pos, const litehtml::border_radiuses& bdr);
-
+    // M-2：build_rounded_rect_path（圆角路径本体）随绘制主体迁入 render::D2DBackend
 
     void resize(int width, int height);
 
@@ -142,9 +140,7 @@ public:
     std::unordered_map<std::string, std::string> m_css_cache;
     std::unordered_map<std::string, litehtml::element::ptr> m_anchor_map;
     litehtml::document::ptr m_doc;
-    // P1 分页：纸面/灰底画刷（懒创建）
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_pageBackBrush;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_pageWhiteBrush;
+    // M-2：纸面/灰底画刷随绘制主体迁入 render::D2DBackend（present 经 fill_rect 下发）
     // 分章渲染（P0）：主阅读视图按章持有独立文档；子类（主页/图片/气泡）仍用单文档 m_doc
     std::vector<litehtml::document::ptr> m_docs;
     std::vector<float> m_doc_heights;   // 每章像素高度（与 m_docs 对齐）
@@ -233,14 +229,9 @@ private:
 
 
 
-    //ComPtr<ID2D1HwndRenderTarget> m_rt;
-
-
     int  m_w, m_h;
 
-    D2D1_MATRIX_3X2_F m_oldMatrix{};
     HWND m_hwnd = nullptr;
-    ComPtr<ID2D1Factory1> m_d2dFactory = nullptr;   // 原来是 ID2D1Factory = nullptr;
 
     int64_t hit_test(float x, float y);
 
@@ -252,54 +243,23 @@ private:
     std::vector<LineBoxes> m_lines;
     std::wstring           m_plainText;       // 整篇纯文本
 
-    ComPtr<ID2D1SolidColorBrush> m_selBrush;
-    ComPtr<ID2D1SolidColorBrush> m_backgroundBrush;
-    ComPtr<ID2D1SolidColorBrush> m_debugBrush;
     void record_char_boxes(
         ComPtr<IDWriteTextLayout> layout,
         const std::wstring& wtxt,
         const std::wstring& familyName,
         const litehtml::position& pos);
 
-
-
-
-
-    // M-1：split_font_list（家族列表拆分 + 别名展开）随度量子系统迁入 DWriteMetrics
-    bool is_all_zero(const litehtml::border_radiuses& r);
-
-
-    // 自动 AddRef/Release
+    // ---------- M-2：绘制实现（IRenderTarget 抽取） ----------
+    // m_dc / brushes / clip 栈 / 位图缓存 / 交换链设备链全部迁入 render::D2DBackend；
+    // 绘制回调与 present 的绘制主体经本接口转发（构造时创建并注入文本观察者）
+    std::unique_ptr<render::IRenderTarget> m_rt;
 
     // M-1：m_privateFonts（私有字体集合）迁入 render::DWriteMetrics
-    std::vector<std::wstring> m_tempFontFiles;
-    //std::unordered_map<std::string, ComPtr<ID2D1Bitmap>> m_d2dBitmapCache;
-
+    //（M-2：死成员 m_tempFontFiles / m_baselineY 随绘制迁移一并清理——batch11 报告遗留 #5）
     static std::wstring toLower(std::wstring s);
     //static std::optional<std::wstring> mapStatic(const std::wstring& key);
-    float m_baselineY = 0;
-    std::vector<ComPtr<ID2D1Layer>>  m_clipStack;  // 新增
-    //ComPtr<IDWriteFontCollection> m_systemFonts;
-    ComPtr<ID2D1SolidColorBrush> getBrush(litehtml::uint_ptr hdc, const litehtml::web_color& c);
 
-    ComPtr<ID2D1Bitmap> getBitmap(litehtml::uint_ptr hdc, std::string url);
-    //void draw_decoration(litehtml::uint_ptr hdc, const FontPair* fp, litehtml::web_color color, const litehtml::position& pos, IDWriteTextLayout* layout);
-
-
-    std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> m_brushPool;
-    //FontCache m_fontCache;
-    //LayoutCache m_layoutCache;
-    // M-1：m_layoutCache / m_textWidthCache / m_fontDesc / m_dwrite / m_analyzer /
-    //      m_loader / m_privateFonts / m_privateFontFiles / m_defaultFontFiles
-    //      随度量子系统迁入 render::DWriteMetrics（本类经 m_metrics 转发）
-
-    std::unordered_map<std::string, ComPtr<ID2D1Bitmap>> m_d2dBmpCache;
     std::mutex m_imgCacheMutex;
-    Microsoft::WRL::ComPtr<ID2D1Device>      m_d2dDevice;
-    Microsoft::WRL::ComPtr<ID2D1DeviceContext> m_dc;   // 取代原来的 m_rt
-    Microsoft::WRL::ComPtr<IDXGISwapChain1>   m_swapChain;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_targetBmp;
-    Microsoft::WRL::ComPtr<IDXGISurface> m_backBuffer;
 
     float m_sel_delta = 0;
     std::vector<D2D1_RECT_F> m_sel_rects = {};
@@ -309,8 +269,9 @@ private:
     // litehtml 度量回调（create_font/delete_font/text_width/pt_to_px/get_default_*）
     // 与字体集合管理全部转发至此实现；构造函数创建（先于 D2D 初始化，保证回调有接收方）
     std::unique_ptr<render::IMetrics> m_metrics;
-    // 过渡期 DWrite 类型访问（draw_text 的 layout 缓存 / BuildFontList 的集合枚举 /
-    // get_font_alias、InitDefaultFont 转发）；M-2 绘制回调迁出后可收窄
+    // 过渡期 DWrite 类型访问（BuildFontList 的集合枚举 / get_font_alias、
+    // InitDefaultFont/AddPrivateFont/BuildFontCollection/clear_book_state 转发）；
+    // M-2：draw_text 的 get_layout 过渡访问已收口至 render::D2DBackend
     render::DWriteMetrics* m_metricsDw = nullptr;
 
 };

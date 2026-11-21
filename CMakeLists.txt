@@ -280,6 +280,7 @@ set(APP_WIN_SOURCES
     SimpleReader/ViewWindow.cpp
     SimpleReader/VirtualDoc.cpp
     render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（SimpleContainer 依赖）
+    render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体迁出 SimpleContainer）
 )
 
 add_executable(app_win WIN32
@@ -374,6 +375,7 @@ if(SIMPLEADER_BUILD_WX)
             SimpleReader/AppBootstrap.cpp
             SimpleReader/MemoryFontLoader.cpp
             render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
+            render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体）
         )
 
         add_executable(app_wx WIN32
@@ -382,7 +384,7 @@ if(SIMPLEADER_BUILD_WX)
         )
 
         source_group("ui" FILES ui/wx_main.cpp ui/wx_shell.cpp)
-        source_group("render" FILES render/DWriteMetrics.cpp)
+        source_group("render" FILES render/DWriteMetrics.cpp render/D2DBackend.cpp)
         source_group("SimpleReader" FILES ${APP_WX_SOURCES})
 
         target_include_directories(app_wx

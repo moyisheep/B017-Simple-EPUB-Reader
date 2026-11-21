@@ -38,10 +38,8 @@ public:
                     const std::string&, const std::string&) override {}
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override {
-        rt_->fill_rect(static_cast<float>(layer.border_box.x),
-                       static_cast<float>(layer.border_box.y),
-                       static_cast<float>(layer.border_box.width),
-                       static_cast<float>(layer.border_box.height), color);
+        // M-2：经 IRenderTarget 同名原语（软件实现仍按 border_box 矩形填充）
+        rt_->draw_solid_fill(layer, color);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
                               const litehtml::background_layer::linear_gradient& g) override {

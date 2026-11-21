@@ -325,6 +325,19 @@ void SoftwareRenderTarget::reset_transform() {
     sx_ = 1.0f; sy_ = 1.0f; ox_ = 0.0f; oy_ = 0.0f;
 }
 
+void SoftwareRenderTarget::set_dpi(float /*dpi_x*/, float /*dpi_y*/) {
+    // 软件光栅按像素缓冲工作，无 DPI 概念（对齐 D2DBackend::set_dpi 的接口位）
+}
+
+void SoftwareRenderTarget::get_desktop_dpi(float& dpi_x, float& dpi_y) {
+    dpi_x = 96.0f; dpi_y = 96.0f;   // 无头通道恒 96 基准
+}
+
+void SoftwareRenderTarget::resize(int width_px, int height_px) {
+    // 重建像素缓冲（D2D 侧为 ResizeBuffers + 重绑目标位图）
+    begin(width_px, height_px);
+}
+
 SoftwareRenderTarget::ClipRect SoftwareRenderTarget::current_clip() const {
     if (clips_.empty()) return { 0, 0, width_, height_ };
     return clips_.back();
@@ -359,6 +372,11 @@ void SoftwareRenderTarget::clear_background(const litehtml::web_color& color) {
     }
 }
 
+void SoftwareRenderTarget::clear_now(const litehtml::web_color& color) {
+    // 对齐 D2DBackend::clear_now（独立 BeginDraw/Clear/EndDraw）——软件侧同整幅填充
+    clear_background(color);
+}
+
 void SoftwareRenderTarget::fill_rect(float x, float y, float w, float h, const litehtml::web_color& color) {
     const int x0 = static_cast<int>(std::floor((x - ox_) * sx_ + ox_));
     const int y0 = static_cast<int>(std::floor((y - oy_) * sy_ + oy_));
@@ -375,6 +393,8 @@ void SoftwareRenderTarget::fill_rect(float x, float y, float w, float h, const l
 void SoftwareRenderTarget::draw_text(litehtml::uint_ptr /*hFont*/, const char* text,
                                      const litehtml::web_color& color,
                                      const litehtml::position& pos) {
+    // TODO(Skia 批次)：忽略 hFont 的 family/weight/style（共享单 FreeType face，
+    // 粗斜体不合成）——batch7 缺口 #3 保持现状
     if (!text || !*text || static_cast<float>(pos.width) <= 0.0f || static_cast<float>(pos.height) <= 0.0f) return;
 
 #ifdef SR_HAS_FREETYPE
@@ -469,8 +489,37 @@ void SoftwareRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     }
 }
 
+void SoftwareRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
+                                      const std::uint8_t* rgba, std::size_t stride,
+                                      int img_w_px, int img_h_px) {
+    // TODO(Skia 批次)：带图章节离屏导出（batch7 缺口 #1 保持现状）——
+    // 容器侧 draw_image 已把解码帧送达后端，此处补 cover-fit 缩放绘制即可。
+    (void)layer; (void)key; (void)rgba; (void)stride; (void)img_w_px; (void)img_h_px;
+}
+
+void SoftwareRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
+                                           const litehtml::web_color& color) {
+    // TODO(Skia 批次)：border_radius 圆角未实现（batch7 缺口 #2）——按矩形填充
+    fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
+              static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
+              color);
+}
+
+void SoftwareRenderTarget::clear_device_caches() {
+    // 无 GPU 位图/画刷缓存（像素缓冲由 begin 重建）；对齐接口位，无操作
+}
+
+bool SoftwareRenderTarget::snapshot_png(const std::wstring& path) {
+    // 接口统一宽字符入口；软件光栅无交换链，直接落当前像素缓冲
+    std::string narrow;
+    narrow.reserve(path.size());
+    for (wchar_t ch : path) narrow.push_back(static_cast<char>(ch));
+    return save_png(narrow);
+}
+
 void SoftwareRenderTarget::draw_borders(const litehtml::borders& bdrs,
                                         const litehtml::position& draw_pos, bool /*root*/) {
+    // TODO(Skia 批次)：忽略圆角半径与边框样式（batch7 缺口 #2）——矩形色带保持现状
     if (static_cast<float>(bdrs.top.width) > 0.0f)
         fill_rect(static_cast<float>(draw_pos.left()), static_cast<float>(draw_pos.top()),
                   static_cast<float>(draw_pos.width), static_cast<float>(bdrs.top.width), bdrs.top.color);
@@ -486,12 +535,14 @@ void SoftwareRenderTarget::draw_borders(const litehtml::borders& bdrs,
 }
 
 void SoftwareRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
+    // TODO(Skia 批次)：仅画矩形色块（batch7 缺口 #4）——disc/circle/other 未区分
     fill_rect(static_cast<float>(marker.pos.x), static_cast<float>(marker.pos.y),
               static_cast<float>(marker.pos.width), static_cast<float>(marker.pos.height), marker.color);
 }
 
 void SoftwareRenderTarget::draw_linear_gradient(const litehtml::background_layer::linear_gradient& g,
                                                 const litehtml::background_layer& layer) {
+    // TODO(Skia 批次)：只填首色 stop，无真实渐变（batch7 缺口 #2）
     if (!g.color_points.empty())
         fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
                   static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
@@ -500,6 +551,7 @@ void SoftwareRenderTarget::draw_linear_gradient(const litehtml::background_layer
 
 void SoftwareRenderTarget::draw_radial_gradient(const litehtml::background_layer::radial_gradient& g,
                                                 const litehtml::background_layer& layer) {
+    // TODO(Skia 批次)：只填首色 stop，无真实径向渐变（batch7 缺口 #2）
     if (!g.color_points.empty())
         fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
                   static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
@@ -508,6 +560,7 @@ void SoftwareRenderTarget::draw_radial_gradient(const litehtml::background_layer
 
 void SoftwareRenderTarget::draw_conic_gradient(const litehtml::background_layer::conic_gradient& g,
                                                const litehtml::background_layer& layer) {
+    // TODO(Skia 批次)：只填首色 stop，无真实锥形渐变（batch7 缺口 #2）
     if (!g.color_points.empty())
         fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
                   static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
@@ -516,6 +569,7 @@ void SoftwareRenderTarget::draw_conic_gradient(const litehtml::background_layer:
 
 void SoftwareRenderTarget::push_clip(const litehtml::position& pos,
                                      const litehtml::border_radiuses& /*radius*/) {
+    // TODO(Skia 批次)：忽略圆角半径（batch7 缺口 #2）——矩形裁剪保持现状
     const ClipRect cur = current_clip();
     const int x0 = std::max(cur.x0, static_cast<int>(std::floor((static_cast<float>(pos.left()) - ox_) * sx_ + ox_)));
     const int y0 = std::max(cur.y0, static_cast<int>(std::floor((static_cast<float>(pos.top()) - oy_) * sy_ + oy_)));

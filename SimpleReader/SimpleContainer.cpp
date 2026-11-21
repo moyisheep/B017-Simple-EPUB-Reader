@@ -47,6 +47,23 @@ static bool sc_dbg_on()
 // get_default_font_* / PrintFontCollectionFontNames 已整体迁入
 // render/DWriteMetrics.cpp；本文件 litehtml 度量回调全部为纯转发。
 
+// M-2（IRenderTarget 抽取）：draw_text/draw_image/draw_solid_fill/三种渐变/
+// draw_borders/draw_list_marker/set_clip/del_clip/brush 池/clip 栈/位图缓存/
+// 交换链设备链/screenshot 设备读取已整体迁入 render/D2DBackend.cpp；
+// 本文件绘制回调全部为纯转发，present 经 IRenderTarget 编排。
+
+// D2D1::ColorF → web_color（8bit）：颜色通道统一为接口的 web_color；
+// g_cfg 颜色多为 n/255 字面量（byte 精确），主题色经四舍五入（≤1/510 色差，
+// 像素级不可见）
+static litehtml::web_color web_color_of(const D2D1::ColorF& c)
+{
+    auto to_byte = [](float f) {
+        const int v = std::lround(f * 255.0f);
+        return static_cast<BYTE>(std::clamp(v, 0, 255));
+    };
+    return litehtml::web_color(to_byte(c.r), to_byte(c.g), to_byte(c.b), to_byte(c.a));
+}
+
 static ImgFmt detect_fmt(const uint8_t* d, size_t n, const char* ext)
 {
 
@@ -375,44 +392,28 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     litehtml::position* eff = &full_clip;
     (void)clip;
 
-    m_dc->BeginDraw();
+    // ---------------- M-2：帧生命周期与绘制主体经 IRenderTarget ----------------
+    // begin = BeginDraw + SetDpi（C-6 每帧）+ 变换保存 + 文本 AA；
+    // set_transform_scale = 原 Scale(m_zoom_factor)；
+    // clear_background = 原背景画刷填充；present = 原 swapChain->Present(1,0)。
+    if (!m_rt) return;
+    m_rt->begin(m_w, m_h);
+    m_rt->set_transform_scale(m_zoom_factor, m_zoom_factor, 0.0f, 0.0f);
 
-    // C-6：DPI 与缩放必须同帧生效。此前 SetDpi 只在构造/resize 设定，跨 DPI
-    // 显示器拖动时 m_dpi_x 若已被 WM_DPICHANGED 更新而 DC 尚未同步，会出
-    // 现"一帧错位"窗口期；每帧一起设定消除该窗口（属性设置，代价可忽略）。
-    m_dc->SetDpi(m_dpi_x, m_dpi_y);
-
-    // 保存原始矩阵
-    m_dc->GetTransform(&m_oldMatrix);
-
-    // 缩放
-    m_dc->SetTransform(
-        D2D1::Matrix3x2F::Scale(
-            m_zoom_factor,
-            m_zoom_factor,
-            D2D1::Point2F(0.0f, 0.0f)));
-
-    // 绘制 html
-    m_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-
-
-    D2D1_RECT_F rc{ eff->left(), eff->top(), eff->right(), eff->bottom() };
-    m_dc->FillRectangle(rc, m_backgroundBrush.Get());
+    // 背景（原 FillRectangle(rc, m_backgroundBrush)；画刷经后端画刷池按色缓存）
+    m_rt->clear_background(web_color_of(g_cfg.background_color));
 
     // P1 分页：灰底 + 白色内容列（文档坐标系绘制，随缩放/居中自然对齐）
     if (g_cfg.page_mode)
     {
-        if (!m_pageBackBrush)
-        {
-            m_dc->CreateSolidColorBrush(D2D1::ColorF(0.86f, 0.86f, 0.88f, 1.0f), &m_pageBackBrush);
-            m_dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pageWhiteBrush);
-        }
-        m_dc->FillRectangle(D2D1::RectF(-50000.0f, -50000.0f, 50000.0f, 50000.0f), m_pageBackBrush.Get());
+        // 原画刷色 D2D1::ColorF(0.86f,0.86f,0.88f,1.0f) / (1,1,1,1) 的 8bit 等价值
+        static const litehtml::web_color kPageBack(219, 219, 224, 255);
+        static const litehtml::web_color kPageWhite(255, 255, 255, 255);
+        m_rt->fill_rect(-50000.0f, -50000.0f, 100000.0f, 100000.0f, kPageBack);
         const float cw = (float)g_cfg.page_content_w();
         // 白纸列必须与正文一起按 g_center_offset 平移，否则正文居中而纸面留在原点
         // （纸面看似贴左、正文跑到灰底上）。x 为文档坐标，随 Scale(zoom) 生效。
-        m_dc->FillRectangle(D2D1::RectF(x - 60.0f, -50000.0f, x + cw + 60.0f, 50000.0f),
-                            m_pageWhiteBrush.Get());
+        m_rt->fill_rect(x - 60.0f, -50000.0f, cw + 120.0f, 100000.0f, kPageWhite);
     }
 
     // ---------------- batch10 飞行记录仪（帧级自检，覆盖 m_docs 空与非空两态） ----------------
@@ -460,13 +461,14 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
             //（BLANK 启发式探测不到：外层裁剪恒通过 → anyDrawn=true 假阴性）；
             // 同根因使滚轮后拖选无字符盒（帧尾插桩 lines=0 boxes=0 实证）。
             // 改为 y + tp 后绘制/裁剪/命中三处口径一致。
-            m_docs[i]->draw(getContext(), x, y + tp, eff);
+            // M-2：回调 hdc 契约丢弃（绘制实现自持渲染目标），传 0。
+            m_docs[i]->draw(0, x, y + tp, eff);
             anyDrawn = true;
         }
     }
     else if (m_doc)
     {
-        m_doc->draw(getContext(), x, y, eff);
+        m_doc->draw(0, x, y, eff);
     }
     const bool blankB = !m_docs.empty() && !anyDrawn && cbottomF > ctopF && this == g_cMain.get();
     // GAP：相邻 adopt 章覆盖区间空洞（prefix 与 height 由 adopt_docs 重建，
@@ -535,28 +537,20 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     // 上方 `else if (m_doc)` 执行过，此处原 else-if 使其每帧画两遍（性能减半、
     // 且心跳帧/普通帧绘制次数不一致），并使心跳帧落空时绘制路径分叉
 
-    //m_dc->DrawRectangle(rc, m_debugBrush.Get());
-
-    // 高亮选中行
-    if (!m_selBrush)
+    // 高亮选中行（原 FillRectangle(r, m_selBrush)；色 = g_cfg.highlight_color_d2d
+    // = (238,165,102, 0.4) 的 8bit 等价 (238,165,102,102)）
+    if (m_selStart != m_selEnd && m_selStart >= 0 && m_selEnd >= 0)
     {
-        m_dc->CreateSolidColorBrush(
-            g_cfg.highlight_color_d2d,
-            &m_selBrush);
-    }
-    if (m_selStart != m_selEnd && m_selBrush && m_selStart >= 0 && m_selEnd >= 0)
-    {
-        //m_dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        static const litehtml::web_color kHighlight(238, 165, 102, 102);
         for (const auto& r : m_sel_rects)
         {
-            m_dc->FillRectangle(r, m_selBrush.Get());
+            m_rt->fill_rect(r.left, r.top, r.right - r.left, r.bottom - r.top, kHighlight);
         }
     }
 
-    // 恢复矩阵
-    m_dc->SetTransform(m_oldMatrix);
-
-    HRESULT hr = m_dc->EndDraw();
+    // 恢复矩阵 + EndDraw（设备丢失登记于后端，present 时跳过交换链呈现）
+    m_rt->reset_transform();
+    m_rt->end();
 
     // batch10 任务 4 插桩：拖选期间每帧帧尾快照——证明 paint 是否发生、
     // 字符盒是否收集（m_lines 行数）、选区端点推进情况
@@ -602,14 +596,9 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
             s_shotPath.clear();   // 每次运行仅自动截一张
         }
     }
-    if (hr == D2DERR_RECREATE_TARGET)
-    {
-        // 设备丢失，重建
-        return;
-    }
 
-    // 呈现
-    m_swapChain->Present(1, 0);
+    // 呈现（后端内部按 end() 的设备丢失登记决定是否跳过——原 hr 早退路径）
+    m_rt->present();
 
     // 待处理高亮（搜索跳转后，在当前视口坐标下选中匹配文本）
     if (!m_pending_highlight.empty()) {
@@ -647,8 +636,8 @@ void SimpleContainer::clear_selection()
 // 主题切换：按 g_cfg.background_color 重建背景画刷并重绘
 void SimpleContainer::apply_theme()
 {
-    if (m_dc)
-        m_dc->CreateSolidColorBrush(g_cfg.background_color, &m_backgroundBrush);
+    // M-2：背景画刷迁 D2DBackend 画刷池（按颜色键缓存，主题色变化后下一帧
+    // clear_background 自动取新色），此处仅触发重绘
     InvalidateRect(m_hwnd, nullptr, TRUE);
 }
 
@@ -868,9 +857,8 @@ void SimpleContainer::addImageCache(std::string hash, std::string svg)
 
 void SimpleContainer::clear_background()
 {
-    m_dc->BeginDraw();
-    m_dc->Clear(g_cfg.background_color);
-    m_dc->EndDraw();
+    // M-2：BeginDraw/Clear/EndDraw 本体迁 render::D2DBackend::clear_now
+    if (m_rt) m_rt->clear_now(web_color_of(g_cfg.background_color));
 }
 
 void SimpleContainer::build_font_index(const std::string& tempDir)
@@ -1553,10 +1541,12 @@ void SimpleContainer::init_dpi() {
         m_dpi_x = static_cast<float>(wdpi);
         m_dpi_y = static_cast<float>(wdpi);
     }
-    else
+    else if (m_rt)
     {
-        m_d2dFactory->GetDesktopDpi(&m_dpi_x, &m_dpi_y);  // 兜底：D2D 的桌面 DPI
+        m_rt->get_desktop_dpi(m_dpi_x, m_dpi_y);  // 兜底：D2D 的桌面 DPI（M-2：工厂迁后端）
     }
+    // M-2：DPI 同步至绘制实现（原构造步骤 7 末 / resize 的 SetDpi 时机）
+    if (m_rt) m_rt->set_dpi(m_dpi_x, m_dpi_y);
 }
 
 // M4：pt 按 96 DPI 折算为 CSS px（排版单位），不随屏幕 DPI 放大正文；
@@ -1571,20 +1561,7 @@ litehtml::pixel_t SimpleContainer::pt_to_px(float pt) const {
 
 
 // ---------- 实现 ----------
-ComPtr<ID2D1SolidColorBrush> SimpleContainer::getBrush(litehtml::uint_ptr hdc, const litehtml::web_color& c)
-{
-    //Timer timer("    getBrush");
-    uint32_t key = (c.alpha << 24) | (c.red << 16) | (c.green << 8) | c.blue;
-    auto it = m_brushPool.find(key);
-    if (it != m_brushPool.end()) return it->second;
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    ComPtr<ID2D1SolidColorBrush> brush;
-    rt->CreateSolidColorBrush(
-        D2D1::ColorF(c.red / 255.f, c.green / 255.f, c.blue / 255.f, c.alpha / 255.f),
-        &brush);
-    m_brushPool[key] = brush;
-    return brush;
-}
+// M-2：getBrush（画刷池）迁 render::D2DBackend::getBrush
 
 
 
@@ -1631,196 +1608,17 @@ void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
     litehtml::web_color color,
     const litehtml::position& pos)
 {
-    Timer t("  draw_text");
-    if (!text || !*text || !hFont) return;
-    auto* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    auto* textFormat = reinterpret_cast<IDWriteTextFormat*>(hFont);
-    if (!textFormat) return;
-
-    // 1. 画刷
-    //std::unique_ptr<Timer> timer = std::make_unique<Timer> ("    [getBrush]");
-    auto brush = getBrush(hdc, color);
-    if (!brush) return;
-    //timer.reset();
-    // 2. 文本（M-1：layout 缓存随度量子系统在 DWriteMetrics，与 text_width 共享）
-    const auto* entry = m_metricsDw->get_layout(text, hFont);
-    if (!entry || !entry->layout) { return; }
-    auto* layout = entry->layout;
-    const std::wstring& wtxt = entry->wtxt;   // B3：复用缓存内宽文本
-
-
-
-
-
-
-
-    //timer = std::make_unique<Timer>("    [record_char_boxes]");
-
-    //timer.reset();
-    // 3. 绘制文本
-    //timer = std::make_unique<Timer>("    [DrawTextLayout]");
-    rt->DrawTextLayout(D2D1::Point2F(static_cast<float>(pos.x),
-        static_cast<float>(pos.y)),
-        layout, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-    // 记录字符盒：选区/命中测试/复制的基础（含 DjVu 透明文字层）
-    // P2-2 门控：逐字符 HitTestTextPosition 很贵，仅在可能用到字符盒的帧记录
-    // （条件见 s_charBoxGateOn 处注释）；纯文本始终累积，保证无选区时 Ctrl+F 仍可查找。
-    static const UINT dblclkMs = GetDoubleClickTime();
-    const bool needBoxes = !s_charBoxGateOn || m_selecting ||
-        (m_selStart >= 0 && m_selEnd >= 0) || !m_pending_highlight.empty() ||
-        (GetTickCount() - s_lastLButtonDownMs) <= dblclkMs + 100;
-    if (needBoxes)
-        record_char_boxes(layout, wtxt, GetMainFontNameFromTextLayout(layout), pos);
-    else
-        m_plainText += wtxt;
-   //timer.reset();
-
-    // 4. 绘制装饰线（下划线 / 删除线 / 上划线）
-    //timer = std::make_unique<Timer>("    [draw_decoration]");
-    //draw_decoration(hdc, fp, color, pos, layout.Get());
-    //timer.reset();
-}
-//void SimpleContainer::draw_decoration(litehtml::uint_ptr hdc, const FontPair* fp,
-//    litehtml::web_color color,
-//    const litehtml::position& pos,
-//    IDWriteTextLayout* layout)
-//{
-//    Timer timer("    draw_decoration");
-//    if (fp->descr.decoration_line == litehtml::text_decoration_line_none)
-//        return;
-//    auto* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-//    /* 1. 文本整体尺寸 */
-//    DWRITE_TEXT_METRICS tm{};
-//    layout->GetMetrics(&tm);
-//    if (tm.width <= 0) return;
-//
-//    /* 2. 取第一行的 baseline */
-//    std::vector<DWRITE_LINE_METRICS> lineMetrics;
-//    UINT32 lineCount = 0;
-//    layout->GetLineMetrics(nullptr, 0, &lineCount);
-//    if (lineCount == 0) return;
-//    lineMetrics.resize(lineCount);
-//    layout->GetLineMetrics(lineMetrics.data(), lineCount, &lineCount);
-//
-//    const float baseline = lineMetrics[0].baseline;
-//    const float yBase = static_cast<float>(pos.y) + baseline;
-//
-//    /* 3. 画刷 */
-//    auto brush = getBrush(hdc, fp->descr.decoration_color.is_current_color
-//        ? color
-//        : fp->descr.decoration_color);
-//    if (!brush) return;
-//
-//    /* 4. 线粗：先用 1 px，后续可按 decoration_thickness 计算 */
-//    const float thick = fp->descr.decoration_thickness.val();
-//
-//    /* 5. 绘制三种装饰线 */
-//    const float x0 = static_cast<float>(pos.x);
-//    const float x1 = x0 + tm.width;
-//
-//    /* 下划线 */
-//    if (fp->descr.decoration_line & litehtml::text_decoration_line_underline)
-//    {
-//        const float y = yBase + 1.0f;   // 可根据字体度量再微调
-//        rt->DrawLine({ x0, y }, { x1, y }, brush.Get(), thick);
-//    }
-//
-//    /* 删除线 */
-//    if (fp->descr.decoration_line & litehtml::text_decoration_line_line_through)
-//    {
-//        const float y = yBase - lineMetrics[0].height * 0.35f;
-//        rt->DrawLine({ x0, y }, { x1, y }, brush.Get(), thick);
-//    }
-//
-//    /* 上划线 */
-//    if (fp->descr.decoration_line & litehtml::text_decoration_line_overline)
-//    {
-//        const float y = yBase - lineMetrics[0].height;
-//        rt->DrawLine({ x0, y }, { x1, y }, brush.Get(), thick);
-//    }
-//}
-// ----------------------------------------------------------
-// 工具：根据 box 类型返回实际矩形
-// ----------------------------------------------------------
-static litehtml::position clip_box(const litehtml::background_layer& layer,
-    litehtml::background_box box_type)
-{
-    switch (box_type)
-    {
-    case litehtml::background_box_content:
-    case litehtml::background_box_padding:
-        // 你的版本没有 content_box / padding_box，统一回退到 border_box
-        return layer.border_box;
-    default:
-        return layer.border_box;
-    }
+    // M-2：绘制主体（brush 池 + DrawTextLayout + layout 缓存访问）迁
+    // render::D2DBackend::draw_text（hdc 契约丢弃——后端自持渲染目标）；
+    // 选区字符盒收集经文本观察者回传（构造时注入，见构造函数），本回调纯转发。
+    if (m_rt) m_rt->draw_text(hFont, text, color, pos);
 }
 
-// ----------------------------------------------------------
-// 工具：加载位图（WIC -> D2D）
-// ----------------------------------------------------------
+// M-2：draw_decoration 注释残块（从未启用的装饰线实现）随绘制迁移移除；
+// clip_box（无引用死函数）/ getBitmap / is_all_zero / draw_solid_fill /
+// draw_linear_gradient / draw_radial_gradient / draw_conic_gradient（P2-4
+// conic 位图缓存随迁）/ draw_list_marker / draw_borders 本体见 render/D2DBackend.cpp。
 
-ComPtr<ID2D1Bitmap> SimpleContainer::getBitmap(litehtml::uint_ptr hdc, std::string url)
-{
-    /* ---------- 1. 取缓存位图 ---------- */
-    std::lock_guard<std::mutex> lock(m_imgCacheMutex);
-
-
-
-    /* ---------- 2. 取/建 D2D 位图 ---------- */
-    ComPtr<ID2D1Bitmap> bmp = m_d2dBmpCache[url];   // 引用现有或新建
-    if (!bmp) {
-        auto it = m_img_cache.find(url);
-
-        if (it == m_img_cache.end()) { return nullptr; }
-
-        ImageFrame& frame = it->second;
-
-        if (frame.rgba.empty())
-        {
-            if (!g_book) { return nullptr; }
-
-
-            auto dot = url.find_last_of('.');
-            std::string ext = fs::path(url).extension().generic_string();
-
-
-            const size_t rawBytes = frame.raw_data.size();
-            frame = decode_img(frame.raw_data, ext.empty() ? nullptr : ext.c_str());
-            if (!frame.rgba.empty())
-            {
-                // B5：解码完成后压缩字节不再需要（raw+rgba 双份占内存），释放并扣账
-                frame.raw_data.clear();
-                frame.raw_data.shrink_to_fit();
-                m_imgCacheBytes -= rawBytes;
-            }
-            else
-            {
-                OutputDebugStringA(("EPUB decode failed: " + std::string(url) + "\n").c_str());
-                return nullptr;
-            }
-
-
-        }
-
-        if (frame.rgba.empty()) return nullptr;
-        auto* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-        D2D1_BITMAP_PROPERTIES bp =
-            D2D1::BitmapProperties(
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
-                    D2D1_ALPHA_MODE_PREMULTIPLIED));
-        rt->CreateBitmap(
-            D2D1::SizeU(frame.width, frame.height),
-            frame.rgba.data(),
-            frame.stride,
-            bp,
-            &bmp);
-        if (!bmp) return nullptr;
-        m_d2dBmpCache.emplace(url, bmp);
-
-    }
-    return bmp;
-}
 // ----------------------------------------------------------
 // 主函数：draw_image
 // ----------------------------------------------------------
@@ -1831,349 +1629,68 @@ void SimpleContainer::draw_image(litehtml::uint_ptr hdc,
 {
     Timer t("  draw_image");
     if (url.empty()) return;
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
 
-    auto bmp = getBitmap(hdc, url);
-    if (!bmp) { return; }
+    // M-2：位图创建 / cover-fit / DrawBitmap 迁 render::D2DBackend::draw_image；
+    // 帧查找 / 懒解码 / B5 记账留在容器（自研图片缓存——render-split-plan §2
+    // 容器职责）。锁范围与原 getBitmap 一致：覆盖后端 CreateBitmap 对 rgba
+    // 的读取，防 worker 线程 B5 淘汰（img_cache_store）释放帧数据。
+    std::lock_guard<std::mutex> lock(m_imgCacheMutex);
+    auto it = m_img_cache.find(url);
+    if (it == m_img_cache.end()) { return; }
 
+    ImageFrame& frame = it->second;
 
-    /* ---------- 2. 计算目标矩形 ---------- */
-    D2D1_RECT_F dst = D2D1::RectF(
-        float(layer.border_box.left()),
-        float(layer.border_box.top()),
-        float(layer.border_box.right()),
-        float(layer.border_box.bottom()));
+    if (frame.rgba.empty())
+    {
+        if (!g_book) { return; }
 
-    /* ---------- 3. 计算绘制区域（cover / contain / stretch） ---------- */
-    float imgW = float(bmp->GetPixelSize().width);
-    float imgH = float(bmp->GetPixelSize().height);
-    if (imgW == 0 || imgH == 0) return;
+        std::string ext = fs::path(url).extension().generic_string();
 
-    float dstW = dst.right - dst.left;
-    float dstH = dst.bottom - dst.top;
+        const size_t rawBytes = frame.raw_data.size();
+        frame = decode_img(frame.raw_data, ext.empty() ? nullptr : ext.c_str());
+        if (!frame.rgba.empty())
+        {
+            // B5：解码完成后压缩字节不再需要（raw+rgba 双份占内存），释放并扣账
+            frame.raw_data.clear();
+            frame.raw_data.shrink_to_fit();
+            m_imgCacheBytes -= rawBytes;
+        }
+        else
+        {
+            OutputDebugStringA(("EPUB decode failed: " + std::string(url) + "\n").c_str());
+            return;
+        }
+    }
 
-    // 这里只演示 cover（填满 + 居中）
-    float scale = std::max(dstW / imgW, dstH / imgH);
-    float bgW = imgW * scale;
-    float bgH = imgH * scale;
-    float bgX = dst.left + (dstW - bgW) * 0.5f;
-    float bgY = dst.top + (dstH - bgH) * 0.5f;
-
-    D2D1_RECT_F drawRect = { bgX, bgY, bgX + bgW, bgY + bgH };
-
-    //std::string border_txt = "[border_box] " + \
-    //    std::to_string(layer.border_box.left()) + ", " + \
-    //    std::to_string(layer.border_box.top()) + ", " + \
-    //    std::to_string(layer.border_box.right()) + ", " + \
-    //    std::to_string(layer.border_box.bottom()) + "\n";
-    //std::string clip_txt = "[clip_box]   " + \
-    //    std::to_string(layer.clip_box.left()) + ", " + \
-    //    std::to_string(layer.clip_box.top()) + ", " + \
-    //    std::to_string(layer.clip_box.right()) + ", " + \
-    //    std::to_string(layer.clip_box.bottom()) + "\n";
-    //std::string origin_txt = "[origin_box] " + \
-    //    std::to_string(layer.origin_box.left()) + ", " + \
-    //    std::to_string(layer.origin_box.top()) + ", " + \
-    //    std::to_string(layer.origin_box.right()) + ", " + \
-    //    std::to_string(layer.origin_box.bottom()) + "\n";
-    //std::string draw_txt = "[draw_box]   " + \
-    //    std::to_string(drawRect.left) + ", " + \
-    //    std::to_string(drawRect.top) + ", " + \
-    //    std::to_string(drawRect.right) + ", " + \
-    //    std::to_string(drawRect.bottom) + "\n";
-    //OutputDebugStringA(origin_txt.c_str());
-    //OutputDebugStringA(border_txt.c_str());
-    //OutputDebugStringA(clip_txt.c_str());
-    //OutputDebugStringA(draw_txt.c_str());
-    //OutputDebugStringA("\n");
-    /* ---------- 4. 绘制 ---------- */
-
-    rt->DrawBitmap(bmp.Get(), drawRect, 1.0f,
-        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-        D2D1::RectF(0, 0, imgW, imgH));
-
+    if (frame.rgba.empty()) return;
+    if (m_rt) m_rt->draw_image(layer, url, frame.rgba.data(), frame.stride,
+                               static_cast<int>(frame.width), static_cast<int>(frame.height));
 }
 
-inline bool SimpleContainer::is_all_zero(const litehtml::border_radiuses& r)
-{
-    return r.top_left_x == litehtml::pixel_t(0) && 
-        r.top_left_y == litehtml::pixel_t(0) &&
-        r.top_right_x == litehtml::pixel_t(0) &&
-        r.top_right_y == litehtml::pixel_t(0) &&
-        r.bottom_right_x == litehtml::pixel_t(0) &&
-        r.bottom_right_y == litehtml::pixel_t(0) &&
-        r.bottom_left_x == litehtml::pixel_t(0) &&
-        r.bottom_left_y == litehtml::pixel_t(0);
-}
 void SimpleContainer::draw_solid_fill(litehtml::uint_ptr hdc,
     const litehtml::background_layer& layer,
     const litehtml::web_color& color)
 {
-    Timer t("  draw_solid_fill");
-    // 1. 取出 D2D 渲染目标
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    if (!rt) return;
-
-    // 2. 创建/复用纯色画刷
-    auto brush = getBrush(hdc, color);
-
-    if (!brush) return;
-
-    // 3. 计算要填充的矩形（border_box）
-    D2D1_RECT_F rc = D2D1::RectF(
-        static_cast<float>(layer.border_box.left()),
-        static_cast<float>(layer.border_box.top()),
-        static_cast<float>(layer.border_box.right()),
-        static_cast<float>(layer.border_box.bottom()));
-
-
-    // 4. 若存在圆角，用圆角矩形；否则直接矩形
-    if (is_all_zero(layer.border_radius))
-    {
-        rt->FillRectangle(rc, brush.Get());
-    }
-    else
-    {
-        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            rc,
-            static_cast<float>(layer.border_radius.top_left_x),
-            static_cast<float>(layer.border_radius.top_left_y));
-        rt->FillRoundedRectangle(rr, brush.Get());
-    }
+    // M-2：纯转发（本体迁 render::D2DBackend::draw_solid_fill，hdc 丢弃）
+    if (m_rt) m_rt->draw_solid_fill(layer, color);
 }
-
 
 void SimpleContainer::draw_linear_gradient(
     litehtml::uint_ptr hdc,
     const litehtml::background_layer& layer,
     const litehtml::background_layer::linear_gradient& g)
 {
-    Timer t("  draw_linear_gradient");
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    if (!rt) return;
-
-    // 1. 把 color_points 转成 D2D 色标
-    std::vector<D2D1_GRADIENT_STOP> stops;
-    stops.reserve(g.color_points.size());
-    for (const auto& cp : g.color_points)
-    {
-        stops.push_back(D2D1::GradientStop(
-            static_cast<float>(cp.offset),
-            D2D1::ColorF(
-                cp.color.red / 255.0f,
-                cp.color.green / 255.0f,
-                cp.color.blue / 255.0f,
-                cp.color.alpha / 255.0f)));
-    }
-
-    // 2. 创建 stop collection
-    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopColl;
-    if (FAILED(rt->CreateGradientStopCollection(
-        stops.data(),
-        static_cast<UINT>(stops.size()),
-        D2D1_GAMMA_2_2,
-        D2D1_EXTEND_MODE_CLAMP,
-        &stopColl)))
-        return;
-
-    // 3. 创建线性渐变画刷
-    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;
-    if (FAILED(rt->CreateLinearGradientBrush(
-        D2D1::LinearGradientBrushProperties(
-            D2D1::Point2F(static_cast<float>(g.start.x),
-                static_cast<float>(g.start.y)),
-            D2D1::Point2F(static_cast<float>(g.end.x),
-                static_cast<float>(g.end.y))),
-        stopColl.Get(),
-        &brush)))
-        return;
-
-    // 4. 计算要填充的矩形
-    const D2D1_RECT_F rc = D2D1::RectF(
-        static_cast<float>(layer.border_box.left()),
-        static_cast<float>(layer.border_box.top()),
-        static_cast<float>(layer.border_box.right()),
-        static_cast<float>(layer.border_box.bottom()));
-
-    // 5. 圆角判断
-    auto& r = layer.border_radius;
-    bool no_radius = r.top_left_x == litehtml::pixel_t(0) &&
-        r.top_left_y == litehtml::pixel_t(0) &&
-        r.top_right_x == litehtml::pixel_t(0) &&
-        r.top_right_y == litehtml::pixel_t(0) &&
-        r.bottom_right_x == litehtml::pixel_t(0) && 
-        r.bottom_right_y == litehtml::pixel_t(0) &&
-        r.bottom_left_x == litehtml::pixel_t(0) &&
-        r.bottom_left_y == litehtml::pixel_t(0);
-
-    if (no_radius)
-        rt->FillRectangle(rc, brush.Get());
-    else
-    {
-        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            rc,
-            static_cast<float>(r.top_left_x),
-            static_cast<float>(r.top_left_y));
-        rt->FillRoundedRectangle(rr, brush.Get());
-    }
+    // M-2：纯转发（本体迁 render::D2DBackend::draw_linear_gradient）
+    if (m_rt) m_rt->draw_linear_gradient(g, layer);
 }
-
 
 void SimpleContainer::draw_radial_gradient(
     litehtml::uint_ptr hdc,
     const litehtml::background_layer& layer,
     const litehtml::background_layer::radial_gradient& g)
 {
-    Timer t("  draw_radial_gradient");
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    if (!rt) return;
-
-    // 1. 构造 D2D 色标
-    std::vector<D2D1_GRADIENT_STOP> stops;
-    stops.reserve(g.color_points.size());
-    for (const auto& cp : g.color_points)
-    {
-        stops.push_back(D2D1::GradientStop(
-            static_cast<float>(cp.offset),
-            D2D1::ColorF(
-                cp.color.red / 255.0f,
-                cp.color.green / 255.0f,
-                cp.color.blue / 255.0f,
-                cp.color.alpha / 255.0f)));
-    }
-
-    // 2. 创建 stop collection
-    ComPtr<ID2D1GradientStopCollection> stopColl;
-    if (FAILED(rt->CreateGradientStopCollection(
-        stops.data(),
-        static_cast<UINT>(stops.size()),
-        D2D1_GAMMA_2_2,
-        D2D1_EXTEND_MODE_CLAMP,
-        &stopColl)))
-        return;
-
-    // 3. 创建径向渐变画刷
-    ComPtr<ID2D1RadialGradientBrush> brush;
-    if (FAILED(rt->CreateRadialGradientBrush(
-        D2D1::RadialGradientBrushProperties(
-            D2D1::Point2F(static_cast<float>(g.position.x),
-                static_cast<float>(g.position.y)), // 圆心
-            D2D1::Point2F(0.0f, 0.0f),                  // 偏移（0,0）即可
-            static_cast<float>(g.radius.x),                 // rx
-            static_cast<float>(g.radius.y)),                // ry（保持圆形）
-        stopColl.Get(),
-        &brush)))
-        return;
-
-    // 4. 计算填充区域
-    const D2D1_RECT_F rc = D2D1::RectF(
-        static_cast<float>(layer.border_box.left()),
-        static_cast<float>(layer.border_box.top()),
-        static_cast<float>(layer.border_box.right()),
-        static_cast<float>(layer.border_box.bottom()));
-
-    // 5. 圆角判断
-    auto& r = layer.border_radius;
-    bool no_radius = r.top_left_x == litehtml::pixel_t(0) &&
-        r.top_left_y == litehtml::pixel_t(0) &&
-        r.top_right_x == litehtml::pixel_t(0) &&
-        r.top_right_y == litehtml::pixel_t(0) &&
-        r.bottom_right_x == litehtml::pixel_t(0) && 
-        r.bottom_right_y == litehtml::pixel_t(0) &&
-        r.bottom_left_x == litehtml::pixel_t(0) && 
-        r.bottom_left_y == litehtml::pixel_t(0);
-
-    if (no_radius)
-        rt->FillRectangle(rc, brush.Get());
-    else
-    {
-        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            rc,
-            static_cast<float>(r.top_left_x),
-            static_cast<float>(r.top_left_y));
-        rt->FillRoundedRectangle(rr, brush.Get());
-    }
-}
-
-
-// 角度归一化到
-static inline float normalize_angle(float a)
-{
-    a = fmodf(a, 2.0f * float(M_PI));
-    return a < 0 ? a + 2.0f * float(M_PI) : a;
-}
-
-// 在色标数组中按角度(0..1) 线性插值颜色
-static litehtml::web_color sample_color(float t,
-    const std::vector<litehtml::background_layer::color_point>& stops)
-{
-    if (stops.empty()) return {};
-    if (stops.size() == 1) return stops.front().color;
-
-    // 保证色标有序
-    auto cmp = [](const litehtml::background_layer::color_point& a,
-        const litehtml::background_layer::color_point& b)
-    { return a.offset < b.offset; };
-    if (!std::is_sorted(stops.begin(), stops.end(), cmp))
-    {
-        std::vector<litehtml::background_layer::color_point> tmp = stops;
-        std::sort(tmp.begin(), tmp.end(), cmp);
-        return sample_color(t, tmp);
-    }
-
-    // 找到区间
-    auto it = std::lower_bound(stops.begin(), stops.end(), t,
-        [](const litehtml::background_layer::color_point& s, float v)
-        { return s.offset < v; });
-
-    if (it == stops.end()) return stops.back().color;
-    if (it == stops.begin()) return stops.front().color;
-
-    const auto& prev = *(it - 1);
-    const auto& next = *it;
-    float factor = (t - prev.offset) / (next.offset - prev.offset);
-    factor = std::clamp(factor, 0.0f, 1.0f);
-
-    litehtml::web_color c;
-    c.red = static_cast<BYTE>(prev.color.red + (next.color.red - prev.color.red) * factor);
-    c.green = static_cast<BYTE>(prev.color.green + (next.color.green - prev.color.green) * factor);
-    c.blue = static_cast<BYTE>(prev.color.blue + (next.color.blue - prev.color.blue) * factor);
-    c.alpha = static_cast<BYTE>(prev.color.alpha + (next.color.alpha - prev.color.alpha) * factor);
-    return c;
-}
-
-// ---------- P2-4：conic 渐变位图缓存 ----------
-// 512×512 逐像素 atan2 重建很贵；D2D 位图与创建它的设备上下文绑定，
-// 因此按（设备上下文指针 + 角度 + 色标）作键缓存，命中直接复用。
-struct ConicBmpKey
-{
-    ID2D1DeviceContext* rt = nullptr;
-    float angle = 0.f;
-    std::vector<litehtml::background_layer::color_point> stops;
-
-    bool operator==(const ConicBmpKey& o) const
-    {
-        if (rt != o.rt || angle != o.angle || stops.size() != o.stops.size()) return false;
-        for (size_t i = 0; i < stops.size(); ++i)
-        {
-            const auto& a = stops[i];
-            const auto& b = o.stops[i];
-            if (a.offset != b.offset ||
-                a.color.red != b.color.red || a.color.green != b.color.green ||
-                a.color.blue != b.color.blue || a.color.alpha != b.color.alpha)
-                return false;
-        }
-        return true;
-    }
-};
-static std::vector<std::pair<ConicBmpKey, ComPtr<ID2D1Bitmap>>> s_conicBmpCache;
-static constexpr size_t CONIC_BMP_CACHE_MAX = 8;   // 每条约 1MB，设上限防内存上涨
-
-static ComPtr<ID2D1Bitmap>* find_conic_bmp(const ConicBmpKey& key)
-{
-    for (auto& kv : s_conicBmpCache)
-        if (kv.first == key) return &kv.second;
-    return nullptr;
+    // M-2：纯转发（本体迁 render::D2DBackend::draw_radial_gradient）
+    if (m_rt) m_rt->draw_radial_gradient(g, layer);
 }
 
 void SimpleContainer::draw_conic_gradient(
@@ -2181,349 +1698,28 @@ void SimpleContainer::draw_conic_gradient(
     const litehtml::background_layer& layer,
     const litehtml::background_layer::conic_gradient& g)
 {
-    Timer t("  draw_conic_gradient");
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    if (!rt) return;
-
-    // 1. 计算填充矩形
-    const D2D1_RECT_F rc = D2D1::RectF(
-        static_cast<float>(layer.border_box.left()),
-        static_cast<float>(layer.border_box.top()),
-        static_cast<float>(layer.border_box.right()),
-        static_cast<float>(layer.border_box.bottom()));
-
-    const float w = rc.right - rc.left;
-    const float h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
-
-    // 2. 生成位图大小（固定 512×512，可改）
-    const UINT bmpSize = 512;
-    const UINT stride = bmpSize * 4;
-
-    // P2-4：先查缓存（键 = 设备上下文 + 角度 + 色标），命中则跳过逐像素重建
-    ConicBmpKey conicKey{ rt, g.angle, g.color_points };
-    ComPtr<ID2D1Bitmap> bmp;
-    if (ComPtr<ID2D1Bitmap>* cached = find_conic_bmp(conicKey))
-    {
-        bmp = *cached;
-    }
-    if (!bmp)
-    {
-        std::vector<BYTE> pixels(bmpSize * bmpSize * 4, 0); // BGRA
-
-        // 3. 逐像素填色
-        for (UINT y = 0; y < bmpSize; ++y)
-        {
-            for (UINT x = 0; x < bmpSize; ++x)
-            {
-                // 归一化到 [-1,1]
-                float nx = (x / float(bmpSize - 1)) * 2.0f - 1.0f;
-                float ny = (y / float(bmpSize - 1)) * 2.0f - 1.0f;
-
-                float angle = atan2f(ny, nx);          // -π..π
-                angle += float(M_PI);                  // 0..2π
-                angle = normalize_angle(angle + g.angle); // 支持全局旋转
-                float t = angle / (2.0f * float(M_PI));   // 0..1
-
-                litehtml::web_color c = sample_color(t, g.color_points);
-
-                UINT idx = (y * bmpSize + x) * 4;
-                pixels[idx + 0] = c.blue;
-                pixels[idx + 1] = c.green;
-                pixels[idx + 2] = c.red;
-                pixels[idx + 3] = c.alpha;
-            }
-        }
-
-        // 4. 创建 D2D 位图
-        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        if (FAILED(rt->CreateBitmap(
-            D2D1::SizeU(bmpSize, bmpSize),
-            pixels.data(),
-            stride,
-            props,
-            &bmp)))
-            return;
-
-        // 写入缓存（超过上限先整体清空；换书时 clear() 也会清）
-        if (s_conicBmpCache.size() >= CONIC_BMP_CACHE_MAX) s_conicBmpCache.clear();
-        s_conicBmpCache.emplace_back(std::move(conicKey), bmp);
-    }
-
-    // 5. 圆角判断
-    auto& r = layer.border_radius;
-    bool no_radius = r.top_left_x == litehtml::pixel_t(0) &&
-        r.top_left_y == litehtml::pixel_t(0) &&
-        r.top_right_x == litehtml::pixel_t(0) && 
-        r.top_right_y == litehtml::pixel_t(0) &&
-        r.bottom_right_x == litehtml::pixel_t(0) && 
-        r.bottom_right_y == litehtml::pixel_t(0) &&
-        r.bottom_left_x == litehtml::pixel_t(0) && 
-        r.bottom_left_y == litehtml::pixel_t(0);
-
-    // 6. 绘制
-    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    if (no_radius)
-    {
-        rt->DrawBitmap(bmp.Get(), rc);
-    }
-    else
-    {
-        // 用圆角矩形裁剪
-        ComPtr<ID2D1Layer> layerPtr;
-        rt->CreateLayer(nullptr, &layerPtr);
-        rt->PushLayer(
-            D2D1::LayerParameters(
-                rc,
-                nullptr,
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                D2D1::IdentityMatrix(),
-                1.0f,
-                nullptr,
-                D2D1_LAYER_OPTIONS_NONE),
-            layerPtr.Get());
-
-        rt->DrawBitmap(bmp.Get(), rc);
-
-        rt->PopLayer();
-    }
+    // M-2：纯转发（本体迁 render::D2DBackend::draw_conic_gradient）
+    if (m_rt) m_rt->draw_conic_gradient(g, layer);
 }
 
 void SimpleContainer::draw_list_marker(
     litehtml::uint_ptr hdc,
     const litehtml::list_marker& marker)
 {
-    Timer t("  draw_list_marker");
-    ID2D1DeviceContext* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    if (!rt) return;
-
-    // 1. 基础信息
-    const float x = static_cast<float>(marker.pos.x);
-    const float y = static_cast<float>(marker.pos.y);
-    const float sz = static_cast<float>(marker.pos.width);
-    const D2D1_COLOR_F color = D2D1::ColorF(
-        marker.color.red / 255.0f,
-        marker.color.green / 255.0f,
-        marker.color.blue / 255.0f,
-        marker.color.alpha / 255.0f);
-
-    ComPtr<ID2D1SolidColorBrush> brush = getBrush(hdc, marker.color);
-    if (!brush) { return; }
-
-    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-
-    switch (marker.marker_type)
-    {
-    case litehtml::list_style_type_disc:
-    {
-        rt->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(x + sz * 0.5f, y + sz * 0.5f), sz * 0.5f, sz * 0.5f),
-            brush.Get());
-    }
-    break;
-
-    case litehtml::list_style_type_circle:
-    {
-        rt->DrawEllipse(
-            D2D1::Ellipse(D2D1::Point2F(x + sz * 0.5f, y + sz * 0.5f), sz * 0.5f, sz * 0.5f),
-            brush.Get(),
-            sz * 0.1f); // 线宽
-    }
-    break;
-
-    case litehtml::list_style_type_square:
-    {
-        const D2D1_RECT_F rc = D2D1::RectF(x, y, x + sz, y + sz);
-        rt->FillRectangle(rc, brush.Get());
-    }
-    break;
-
-    default:
-        // 其他类型（decimal、lower-alpha 等）由文本层绘制，这里忽略
-        break;
-    }
+    // M-2：纯转发（本体迁 render::D2DBackend::draw_list_marker）
+    if (m_rt) m_rt->draw_list_marker(marker);
 }
-
-
-namespace {
-
-    struct SideInfo {
-        float          width = 0;
-        litehtml::web_color color{};
-        litehtml::border_style style = litehtml::border_style_solid;
-    };
-
-    // 根据 style 计算明暗色
-    D2D1_COLOR_F AdjustColor(const litehtml::web_color& c, float factor)
-    {
-        return D2D1::ColorF(
-            std::clamp(c.red * factor / 255.0f, 0.0f, 1.0f),
-            std::clamp(c.green * factor / 255.0f, 0.0f, 1.0f),
-            std::clamp(c.blue * factor / 255.0f, 0.0f, 1.0f),
-            c.alpha / 255.0f);
-    }
-
-} // namespace
 
 void SimpleContainer::draw_borders(litehtml::uint_ptr hdc,
     const litehtml::borders& borders,
     const litehtml::position& draw_pos,
     bool root)
 {
-    Timer ti("  draw_borders");
-    if (!hdc) return;
-    auto* rt = reinterpret_cast<ID2D1DeviceContext*>(hdc);
-    // 1. 收集四边
-    std::array<SideInfo, 4> sides = {
-        SideInfo{ (float)borders.top.width,    borders.top.color,    borders.top.style },
-        SideInfo{ (float)borders.right.width,  borders.right.color,  borders.right.style },
-        SideInfo{ (float)borders.bottom.width, borders.bottom.color, borders.bottom.style },
-        SideInfo{ (float)borders.left.width,   borders.left.color,   borders.left.style }
-    };
-
-    if (std::all_of(sides.begin(), sides.end(),
-        [](const SideInfo& s) { return s.width <= 0; }))
-        return;
-
-    // 2. 建立工厂
-    ComPtr<ID2D1Factory> factory;
-    rt->GetFactory(&factory);
-
-    // 3. 构造外轮廓
-    auto build_rounded_rect = [&](float l, float t, float r, float b,
-        const litehtml::border_radiuses& rad,
-        ComPtr<ID2D1PathGeometry>& out) -> bool
-    {
-        ComPtr<ID2D1PathGeometry> geo;
-        if (FAILED(factory->CreatePathGeometry(&geo))) return false;
-        ComPtr<ID2D1GeometrySink> sink;
-        if (FAILED(geo->Open(&sink))) return false;
-
-        float rtl = (float)rad.top_left_x, rtr = (float)rad.top_right_x;
-        float rbr = (float)rad.bottom_right_x, rbl = (float)rad.bottom_left_x;
-
-        sink->BeginFigure(D2D1::Point2F(l + rtl, t), D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine(D2D1::Point2F(r - rtr, t));
-        if (rbr > 0) sink->AddArc(D2D1::ArcSegment(
-            D2D1::Point2F(r - rbr, b),
-            D2D1::SizeF(rbr, rbr),
-            0.0f,
-            D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            D2D1_ARC_SIZE_SMALL));
-
-        if (rbl > 0) sink->AddArc(D2D1::ArcSegment(
-            D2D1::Point2F(l, b - rbl),
-            D2D1::SizeF(rbl, rbl),
-            0.0f,
-            D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            D2D1_ARC_SIZE_SMALL));
-
-        if (rtl > 0) sink->AddArc(D2D1::ArcSegment(
-            D2D1::Point2F(l + rtl, t),
-            D2D1::SizeF(rtl, rtl),
-            0.0f,
-            D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            D2D1_ARC_SIZE_SMALL));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink->Close();
-        out = std::move(geo);
-        return true;
-    };
-
-    float l = (float)draw_pos.left();
-    float t = (float)draw_pos.top();
-    float r = (float)draw_pos.right();
-    float b = (float)draw_pos.bottom();
-
-    ComPtr<ID2D1PathGeometry> outer, inner;
-    if (!build_rounded_rect(l, t, r, b, borders.radius, outer)) return;
-
-    // 4. 内轮廓（统一用最小边宽）
-    float minW = std::min({ sides[0].width, sides[1].width, sides[2].width, sides[3].width });
-    litehtml::border_radiuses innerRad = borders.radius;
-    innerRad.top_left_x = std::max(innerRad.top_left_x - minW, litehtml::pixel_t(0));
-    innerRad.top_right_x = std::max(innerRad.top_right_x - minW, litehtml::pixel_t(0));
-    innerRad.bottom_right_x = std::max(innerRad.bottom_right_x - minW, litehtml::pixel_t(0));
-    innerRad.bottom_left_x = std::max(innerRad.bottom_left_x - minW, litehtml::pixel_t(0));
-
-    if (!build_rounded_rect(l + sides[3].width, t + sides[0].width,
-        r - sides[1].width, b - sides[2].width,
-        innerRad, inner)) return;
-
-    // 5. 创建边框几何 = outer - inner
-    ComPtr<ID2D1PathGeometry> borderGeo;
-    factory->CreatePathGeometry(&borderGeo);
-    ComPtr<ID2D1GeometrySink> sink;
-    borderGeo->Open(&sink);
-    outer->CombineWithGeometry(inner.Get(), D2D1_COMBINE_MODE_EXCLUDE,
-        nullptr, sink.Get());
-    sink->Close();
-
-    // 6. 画四边（按顺序 top/right/bottom/left）
-    const std::array<const char*, 4> sideNames = { "top","right","bottom","left" };
-    const std::array<float, 4> offsets = { 0, 0, 0, 0 }; // 预留
-    (void)offsets;
-
-    // 6-a 纯色简单实现：先整体填充背景色，再描边
-    // 这里为了演示，只画四条独立路径，实际可优化
-    for (int idx = 0; idx < 4; ++idx)
-    {
-        const SideInfo& side = sides[idx];
-        if (side.width <= 0) continue;
-
-        ComPtr<ID2D1SolidColorBrush> brush;
-        D2D1_COLOR_F clr;
-        switch (side.style)
-        {
-        case litehtml::border_style_groove:
-            clr = AdjustColor(side.color, 0.75f); break;
-        case litehtml::border_style_ridge:
-            clr = AdjustColor(side.color, 1.25f); break;
-        case litehtml::border_style_inset:
-            clr = AdjustColor(side.color, 0.60f); break;
-        case litehtml::border_style_outset:
-            clr = AdjustColor(side.color, 1.40f); break;
-        default:
-            clr = D2D1::ColorF(side.color.red / 255.0f,
-                side.color.green / 255.0f,
-                side.color.blue / 255.0f,
-                side.color.alpha / 255.0f);
-        }
-        rt->CreateSolidColorBrush(clr, &brush);
-
-        // 为每条边单独构造路径（略繁琐，但保证独立颜色）
-        ComPtr<ID2D1PathGeometry> sidePath;
-        factory->CreatePathGeometry(&sidePath);
-        ComPtr<ID2D1GeometrySink> sideSink;
-        sidePath->Open(&sideSink);
-
-        switch (idx)
-        {
-        case 0: // top
-            sideSink->BeginFigure(D2D1::Point2F(l + borders.radius.top_left_x, t), D2D1_FIGURE_BEGIN_HOLLOW);
-            sideSink->AddLine(D2D1::Point2F(r - borders.radius.top_right_x, t));
-            break;
-        case 1: // right
-            sideSink->BeginFigure(D2D1::Point2F(r, t + borders.radius.top_right_x), D2D1_FIGURE_BEGIN_HOLLOW);
-            sideSink->AddLine(D2D1::Point2F(r, b - borders.radius.bottom_right_x));
-            break;
-        case 2: // bottom
-            sideSink->BeginFigure(D2D1::Point2F(r - borders.radius.bottom_right_x, b), D2D1_FIGURE_BEGIN_HOLLOW);
-            sideSink->AddLine(D2D1::Point2F(l + borders.radius.bottom_left_x, b));
-            break;
-        case 3: // left
-            sideSink->BeginFigure(D2D1::Point2F(l, b - borders.radius.bottom_left_x), D2D1_FIGURE_BEGIN_HOLLOW);
-            sideSink->AddLine(D2D1::Point2F(l, t + borders.radius.top_left_x));
-            break;
-        }
-        sideSink->EndFigure(D2D1_FIGURE_END_OPEN);
-        sideSink->Close();
-
-        // 描边
-        rt->DrawGeometry(sidePath.Get(), brush.Get(), side.width);
-    }
+    // M-2：纯转发（本体迁 render::D2DBackend::draw_borders）
+    if (m_rt) m_rt->draw_borders(borders, draw_pos, root);
 }
+
+
 // 工具：转小写
 std::wstring  SimpleContainer::toLower(std::wstring s)
 {
@@ -2638,102 +1834,29 @@ void SimpleContainer::split_text(const char* text,
 
 
 
-void SimpleContainer::build_rounded_rect_path(
-    ComPtr<ID2D1GeometrySink>& sink,
-    const litehtml::position& pos,
-    const litehtml::border_radiuses& bdr)
-{
-    float l = float(pos.left()), t = float(pos.top());
-    float r = float(pos.right()), b = float(pos.bottom());
-
-    float rtl = float(bdr.top_left_x);
-    float rtr = float(bdr.top_right_x);
-    float rbr = float(bdr.bottom_right_x);
-    float rbl = float(bdr.bottom_left_x);
-
-    sink->BeginFigure(D2D1::Point2F(l + rtl, t), D2D1_FIGURE_BEGIN_FILLED);
-
-    // top edge
-    sink->AddLine(D2D1::Point2F(r - rtr, t));
-    if (rtr > 0) sink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(r, t + rtr), D2D1::SizeF(rtr, rtr),
-        0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-
-    // right edge
-    sink->AddLine(D2D1::Point2F(r, b - rbr));
-    if (rbr > 0) sink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(r - rbr, b), D2D1::SizeF(rbr, rbr),
-        0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-
-    // bottom edge
-    sink->AddLine(D2D1::Point2F(l + rbl, b));
-    if (rbl > 0) sink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(l, b - rbl), D2D1::SizeF(rbl, rbl),
-        0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-
-    // left edge
-    sink->AddLine(D2D1::Point2F(l, t + rtl));
-    if (rtl > 0) sink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(l + rtl, t), D2D1::SizeF(rtl, rtl),
-        0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-}
+// M-2：build_rounded_rect_path / set_clip / del_clip 本体迁 render::D2DBackend
+//（PathGeometry 圆角裁剪 + clip 栈随迁）；litehtml 回调纯转发。
 
 void SimpleContainer::set_clip(const litehtml::position& pos,
     const litehtml::border_radiuses& bdr)
 {
-    Timer t("  set_clip");
-    if (!m_dc) return;
-
-    // 无圆角 → 矩形裁剪
-    if (is_all_zero(bdr))
-    {
-        m_dc->PushAxisAlignedClip(
-            D2D1::RectF(float(pos.left()), float(pos.top()),
-                float(pos.right()), float(pos.bottom())),
-            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        m_clipStack.emplace_back(nullptr);          // 标记为矩形
-        return;
-    }
-
-    // 有圆角 → 用 PathGeometry + Layer
-    ComPtr<ID2D1Factory> factory;
-    m_dc->GetFactory(&factory);
-
-    ComPtr<ID2D1PathGeometry> path;
-    factory->CreatePathGeometry(&path);
-    ComPtr<ID2D1GeometrySink> sink;
-    path->Open(&sink);
-    build_rounded_rect_path(sink, pos, bdr);        // 见下
-    sink->Close();
-
-    ComPtr<ID2D1Layer> layer;
-    if (SUCCEEDED(m_dc->CreateLayer(nullptr, &layer)))
-    {
-        m_dc->PushLayer(
-            D2D1::LayerParameters(D2D1::InfiniteRect(), path.Get()),
-            layer.Get());
-        m_clipStack.emplace_back(std::move(layer));
-    }
+    if (m_rt) m_rt->push_clip(pos, bdr);
 }
 
 void SimpleContainer::del_clip()
 {
-    Timer t("  del_clip");
-    if (m_clipStack.empty()) return;
-    if (m_clipStack.back())
-        m_dc->PopLayer();           // 圆角
-    else
-        m_dc->PopAxisAlignedClip(); // 矩形
-    m_clipStack.pop_back();
+    if (m_rt) m_rt->pop_clip();
 }
 
 
 
 
-litehtml::uint_ptr SimpleContainer::getContext() { return reinterpret_cast<litehtml::uint_ptr>(m_dc.Get()); }
-
+litehtml::uint_ptr SimpleContainer::getContext()
+{
+    // M-2：绘制实现自持渲染目标（hdc 契约丢弃），回调不再透传 hdc——
+    // 保留 API 兼容，恒返回 0（litehtml 对 hdc 不作解释）
+    return 0;
+}
 
 
 
@@ -2745,38 +1868,9 @@ void SimpleContainer::resize(int w, int h)
 
     // 清除高亮选择的文字
     clear_selection();
-    // 1) 释放所有依赖后台缓冲的 D2D 资源
-    m_dc->SetTarget(nullptr);          // 解绑
-    m_targetBmp.Reset();               // 你之前叫 targetBmp，这里起名叫 m_targetBmp
-    m_d2dBmpCache.clear();             // 你自己的缓存
 
-    // 2) 调整交换链缓冲大小
-    HRESULT hr = m_swapChain->ResizeBuffers(
-        0,                             // 保持 BufferCount
-        static_cast<UINT>(w),
-        static_cast<UINT>(h),
-        DXGI_FORMAT_B8G8R8A8_UNORM,
-        0);
-    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
-    {
-        // 设备丢失，需要重新创建设备链（略）
-        return;
-    }
-
-    // 3) 重新绑定新的后台缓冲
-    Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
-    m_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-
-    D2D1_BITMAP_PROPERTIES1 bmpProps = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-
-    m_dc->CreateBitmapFromDxgiSurface(backBuffer.Get(), bmpProps, &m_targetBmp);
-    m_dc->SetTarget(m_targetBmp.Get());
-
-    // 4) 更新 DPI（可选）
-
-    m_dc->SetDpi(m_dpi_x, m_dpi_y);
+    // M-2：交换链 ResizeBuffers / 目标位图重绑 / SetDpi 迁 render::D2DBackend::resize
+    if (m_rt) m_rt->resize(w, h);
 
     // P1 分页：缩放按窗口适配整页（高度优先），纸面水平居中
     // batch10（E1）：w/h 退化（0 或负）时跳过缩放与居中更新——zw/zh 除以纸面尺寸
@@ -2799,8 +1893,6 @@ void SimpleContainer::resize(int w, int h)
 
 
 
-
-
 SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     m_w(w), m_h(h), m_hwnd(hwnd)
 {
@@ -2811,95 +1903,53 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     m_metricsDw = static_cast<render::DWriteMetrics*>(m_metrics.get());
     m_metricsDw->set_font_alias_index(&m_fontBin);   // EPUB @font-face 别名索引（build_font_index 填充）
 
-    /* 1) D2D 工厂（1.1 ） */
-    HRESULT hr = D2D1CreateFactory(
-        D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        __uuidof(ID2D1Factory1),
-        nullptr,
-        reinterpret_cast<void**>(m_d2dFactory.GetAddressOf()));
-    if (FAILED(hr)) {
+    /* 1) 绘制实现（M-2：IRenderTarget 抽取）——D2D 工厂/D3D11 设备/DXGI
+       交换链/设备上下文/目标位图绑定（原构造 1)-3)、5)-7) 段）整体迁入
+       D2DBackend 构造；失败早退与原 D2D1CreateFactory 路径一致 */
+    auto d2d = std::make_unique<render::D2DBackend>(m_hwnd, m_metrics.get());
+    if (!d2d->ok()) {
         OutputDebugStringA("D2D1CreateFactory failed\n");
         return;
     }
 
-    /* 2) 计算窗口 DPI 缩放 */
+    /* 2) M-2：选区字符盒收集钩子——原 draw_text 尾部的 P2-2 门控记录逻辑
+       随迁为文本观察者（D2DBackend 在 DrawTextLayout 后回传 layout/宽文本） */
+    d2d->set_text_observer([this](const void* native_layout,
+                                  const std::wstring& wtxt,
+                                  const litehtml::position& pos) {
+        auto* layout = reinterpret_cast<IDWriteTextLayout*>(const_cast<void*>(native_layout));
+        if (!layout) return;
+        // P2-2 门控：逐字符 HitTestTextPosition 很贵，仅在可能用到字符盒的帧记录
+        // （条件见 s_charBoxGateOn 处注释）；纯文本始终累积，保证无选区时 Ctrl+F 仍可查找。
+        static const UINT dblclkMs = GetDoubleClickTime();
+        const bool needBoxes = !s_charBoxGateOn || m_selecting ||
+            (m_selStart >= 0 && m_selEnd >= 0) || !m_pending_highlight.empty() ||
+            (GetTickCount() - s_lastLButtonDownMs) <= dblclkMs + 100;
+        if (needBoxes)
+            record_char_boxes(ComPtr<IDWriteTextLayout>(layout), wtxt,
+                              GetMainFontNameFromTextLayout(layout), pos);
+        else
+            m_plainText += wtxt;
+    });
+    m_rt = std::move(d2d);   // 此后 init_dpi 的 set_dpi 同步才有接收方
+
+    /* 3) 计算窗口 DPI 缩放（原构造步骤 2，C-6：PMv2 per-monitor DPI；
+       GetDesktopDpi 兜底改经后端工厂查询；set_dpi 同步 = 原构造步骤 7 末
+       的 SetDpi 时机，每帧 begin 再设） */
     init_dpi();
-    const float scale = m_dpi_x / 96.0f;
 
-
-    // 2) 创建 D3D11 设备（flag 选 D3D11_CREATE_DEVICE_BGRA_SUPPORT）
-    Microsoft::WRL::ComPtr<ID3D11Device>        d3dDevice;
-    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dCtx;
-    hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        nullptr, 0, D3D11_SDK_VERSION,
-        &d3dDevice, nullptr, &d3dCtx);
-    if (DXGI_ERROR_UNSUPPORTED == hr)
-    {
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION,
-            &d3dDevice, nullptr, &d3dCtx);
-    }
-
-
-    // 3) 拿到 DXGI 设备
-    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
-    d3dDevice.As(&dxgiDevice);
-
-    // 4) 用 DXGI 设备创建 D2D 设备
-    m_d2dFactory->CreateDevice(dxgiDevice.Get(), &m_d2dDevice);
-
-    // 5) 创建 D2D 设备上下文
-    m_d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_dc);
-
-    // 6) 创建交换链
-    DXGI_SWAP_CHAIN_DESC1 scDesc{};
-    scDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    scDesc.SampleDesc.Count = 1;
-    scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scDesc.BufferCount = 2;
-    // B7：flip 模型要求 ≥2 缓冲且需显式声明，否则驱动可能隐式退化（延迟/失效风险）
-    scDesc.Scaling = DXGI_SCALING_NONE;
-    scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-
-    Microsoft::WRL::ComPtr<IDXGIAdapter> dxgiAdapter;
-    dxgiDevice->GetAdapter(&dxgiAdapter);
-    Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFactory;
-    dxgiAdapter->GetParent(IID_PPV_ARGS(&dxgiFactory));
-    dxgiFactory->CreateSwapChainForHwnd(
-        d3dDevice.Get(), m_hwnd, &scDesc, nullptr, nullptr, &m_swapChain);
-
-    // 7) 把交换链的后台缓冲绑定到 D2D 目标位图
-    Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
-    m_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-
-    D2D1_BITMAP_PROPERTIES1 bmpProps = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-
-    m_dc->CreateBitmapFromDxgiSurface(backBuffer.Get(), bmpProps, &m_targetBmp);
-    m_dc->SetTarget(m_targetBmp.Get());
-
-    m_dc->SetDpi(m_dpi_x, m_dpi_y);
-
-    /* 4) DirectWrite 工厂 —— M-1：DWrite 工厂/加载器/私有字体集合已迁入
-       DWriteMetrics（度量实现），构造时已创建；此处仅检查工厂创建结果，
-       失败早退路径与原实现一致（跳过 InitDefaultFont 与画刷创建） */
+    /* 4) DirectWrite 工厂检查（原构造 4) 段）——M-1：DWrite 工厂/加载器/
+       私有字体集合已迁入 DWriteMetrics（构造时已创建）；失败早退路径与
+       原实现一致（跳过 InitDefaultFont 与画刷创建） */
     if (!m_metricsDw->ok()) {
         OutputDebugStringA("DWriteCreateFactory failed\n");
         return;
     }
-    /* 5) 系统阅读字体集合 */
-    //BuildFontList();
+    /* 5) 系统阅读字体集合（原构造 5) 段；背景/调试画刷创建随绘制迁移
+       收敛为后端画刷池按色缓存） */
     InitDefaultFont();
-    m_dc->CreateSolidColorBrush(
-        g_cfg.background_color,
-        &m_backgroundBrush);
-    m_dc->CreateSolidColorBrush(
-        D2D1_COLOR_F{ 1.0, 0.0, 0.0, 1.0 },
-        &m_debugBrush);
 }
+
 
 
 void SimpleContainer::BuildFontList()
@@ -2970,6 +2020,9 @@ static void shot_diag(const char* step, HRESULT hr) {
 
 bool SimpleContainer::save_screenshot(const wchar_t* path)
 {
+    // M-2：D3D staging 后台缓冲拷贝 + GDI+ PNG 落盘迁
+    // render::D2DBackend::snapshot_png（设备读取段随迁，含 Present 前捕获约束）；
+    // 此处保留文件命名与 shot_diag 诊断
     shot_diag("save_begin", 0);
     std::wstring file = path;
     if (file.empty()) {
@@ -2984,55 +2037,12 @@ bool SimpleContainer::save_screenshot(const wchar_t* path)
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
         file = dir + name;
     }
-    if (m_w <= 0 || m_h <= 0 || !m_dc || !m_targetBmp || !m_swapChain) return false;
-
-    // 1) D3D11：后台缓冲 → CPU 可读暂存纹理（Present 前调用，内容为当前帧）
-    Microsoft::WRL::ComPtr<IDXGISurface> back;
-    HRESULT hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
-    if (FAILED(hr)) { shot_diag("GetBuffer", hr); return false; }
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
-    hr = back.As(&tex);
-    if (FAILED(hr)) { shot_diag("QITex", hr); return false; }
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d;
-    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
-    tex->GetDevice(&d3d);
-    if (!d3d) { shot_diag("GetDevice", E_FAIL); return false; }
-    d3d->GetImmediateContext(&ctx);
-    D3D11_TEXTURE2D_DESC desc;
-    tex->GetDesc(&desc);
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    desc.MiscFlags = 0;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingTex;
-    hr = d3d->CreateTexture2D(&desc, nullptr, &stagingTex);
-    if (FAILED(hr)) { shot_diag("CreateTexture", hr); return false; }
-    ctx->CopyResource(stagingTex.Get(), tex.Get());
-    D3D11_MAPPED_SUBRESOURCE mr{};
-    hr = ctx->Map(stagingTex.Get(), 0, D3D11_MAP_READ, 0, &mr);
-    if (FAILED(hr)) { shot_diag("Map", hr); return false; }
-
-    // 2) GDI+ PNG 落盘（WIC WritePixels 在部分环境返回 0x88982F8C，弃用）
-    bool ok = false;
-    {
-        Gdiplus::GdiplusStartupInput gsi;
-        ULONG_PTR tok = 0;
-        const Gdiplus::Status st0 = GdiplusStartup(&tok, &gsi, nullptr);
-        do {
-            if (st0 != Gdiplus::Ok) { shot_diag("gdip_start", (HRESULT)st0); break; }
-            Gdiplus::Bitmap bmp(m_w, m_h, mr.RowPitch, PixelFormat32bppARGB, reinterpret_cast<BYTE*>(mr.pData));
-            CLSID pngCls;
-            if (FAILED(IIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &pngCls))) { shot_diag("clsid", E_FAIL); break; }
-            const Gdiplus::Status st = bmp.Save(file.c_str(), &pngCls, nullptr);
-            shot_diag(st == Gdiplus::Ok ? "gdiplus_ok" : "gdiplus_save", (HRESULT)st);
-            ok = (st == Gdiplus::Ok);
-        } while (false);
-        Gdiplus::GdiplusShutdown(tok);
-    }
-    ctx->Unmap(stagingTex.Get(), 0);
+    if (m_w <= 0 || m_h <= 0 || !m_rt) return false;
+    const bool ok = m_rt->snapshot_png(file);
     shot_diag(ok ? "PNG_OK" : "SAVE_FAIL", 0);
     return ok;
 }
+
 
 // ---------- 坐标服务（batch9：唯一权威实现） ----------
 // 绘制链：present() 里 DC SetDpi(m_dpi_x) + Scale(m_zoom_factor)，故 1 doc 单位
@@ -3164,8 +2174,9 @@ void SimpleContainer::clear()
     m_img_cache.clear();
     m_imgOrder.clear();
     m_imgCacheBytes = 0;   // B5：字节记账随缓存清零
-    m_d2dBmpCache.clear();
-    s_conicBmpCache.clear();   // P2-4：换书清空 conic 渐变位图缓存
+    // M-2：m_d2dBmpCache / s_conicBmpCache（P2-4）/ m_clipStack / m_brushPool
+    //     四项缓存清理迁 render::D2DBackend::clear_device_caches
+    if (m_rt) m_rt->clear_device_caches();
     m_anchor_map.clear();
     m_doc.reset();
     m_docs.clear();
@@ -3175,9 +2186,6 @@ void SimpleContainer::clear()
     // M-1：度量相关清理（m_privateFontFiles / B2 layout 缓存释放 /
     // m_textWidthCache / D9 m_fontDesc）随度量子系统迁入 DWriteMetrics
 
-    m_clipStack.clear();
-    //m_fontCache.clear();
-    m_brushPool.clear();
     m_css_cache.clear();   // D6：换书清空 CSS 缓存（键含 baseurl，跨书必须失效）
 
     m_fontBin.clear();
