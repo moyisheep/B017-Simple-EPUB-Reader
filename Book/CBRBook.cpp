@@ -238,8 +238,10 @@ struct CBRBook::Impl {
     // ---------- RAR5 ----------
     // 规范（rarlab technote）：head_size 从 type 字段起算到头末尾（不含 crc32 与数据区）；
     // 文件块 type=2；file_flags 0x0001 目录 / 0x0002 mtime / 0x0004 crc32；
-    // comp_info 恒存在（vint）：bit0-5 版本，bit6 solid，bit8-10 方法（0=store），
-    // bit11-15 字典 N（字典 = 128KB << N）；host OS 恒存在；加密记录 extra type=0x01。
+    // comp_info 恒存在（vint）：bit0-5 版本，bit6 solid，bit7-9 方法（0=store），
+    // bit10-14 字典 N（字典 = 0x20000 << N，即 128KB<<N）；对照 unrar/libarchive 的
+    // GET_VALUE 解码：method=(ci>>7)&7，dict=0x20000<<((ci>>10)&0xF)。
+    // host OS 恒存在；加密记录 extra type=0x01。
     bool parse_rar5() {
         uint64_t pos = 8;
         bool archive_solid = false;
@@ -289,13 +291,13 @@ struct CBRBook::Impl {
                 e.unp_size = unp_size;
                 e.pack_off = head_end;             // 数据区紧随头块
                 e.pack_size = data_size;
-                e.method = static_cast<uint8_t>((comp_info >> 8) & 0x07);
+                e.method = static_cast<uint8_t>((comp_info >> 7) & 0x07);
                 const uint64_t ver = comp_info & 0x3F;
                 e.unpver = (ver == 0) ? 50 : (ver == 1 ? 70 : -1);
                 e.solid = archive_solid || (comp_info & 0x40) != 0;
                 e.is_dir = (ff & 0x0001) != 0;
-                const uint64_t dict_n = (comp_info >> 11) & 0x1F;
-                e.dict_size = (dict_n <= 20) ? static_cast<uint32_t>(128ull * 1024 << dict_n) : 0;
+                const uint64_t dict_n = (comp_info >> 10) & 0x0F;
+                e.dict_size = (dict_n <= 20) ? static_cast<uint32_t>(0x20000ull << dict_n) : 0;
 
                 // extra 区：加密记录（type 0x01）
                 if (extra_size > 0 && extra_size <= head_size) {
