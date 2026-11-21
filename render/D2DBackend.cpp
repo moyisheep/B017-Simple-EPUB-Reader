@@ -420,11 +420,12 @@ void D2DBackend::draw_image(const litehtml::background_layer& layer, const std::
 {
     if (!m_dc || !rgba || img_w_px <= 0 || img_h_px <= 0) return;
 
-    /* ---------- 取/建 D2D 位图（原 getBitmap 的缓存与创建段）----------
-       既有行为原样保持：operator[] 先插入空项后 emplace 不会覆盖命中项，
-       位图逐帧重建（既有缓存缺陷，M-2 搬移不改语义；候选修复另行批次） */
-    ComPtr<ID2D1Bitmap> bmp = m_d2dBmpCache[key];
-    if (!bmp) {
+    /* ---------- 取/建 D2D 位图（修复缓存失效：用 find 先查，不存在再创建+emplace）---------- */
+    ComPtr<ID2D1Bitmap> bmp;
+    auto it = m_d2dBmpCache.find(key);
+    if (it != m_d2dBmpCache.end()) {
+        bmp = it->second;
+    } else {
         D2D1_BITMAP_PROPERTIES bp =
             D2D1::BitmapProperties(
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
