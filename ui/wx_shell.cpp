@@ -1103,6 +1103,13 @@ void MainFrame::OnCharHook(wxKeyEvent& e)
     int code = e.GetKeyCode();   // D5：Space 会原地改写为 PgDn
 
     if (code == WXK_F1) { show_about_dialog_wx(); return; }
+    // F2.2：Ctrl+F 查找条。焦点在 wx 窗口时 CHAR_HOOK 才收到按键；焦点在
+    // 原生子窗口(ViewWindow)时由 ViewWndProc WM_KEYDOWN 自行处理（GetFocus 判界）
+    if (code == 'F' && e.ControlDown() && ::GetFocus() != g_hView)
+    {
+        view_toggle_find_bar();
+        return;
+    }
     // D5：Home/End 跳顶/跳底
     if (code == WXK_HOME || code == WXK_END) {
         if (g_vd) {
