@@ -24,6 +24,18 @@
 #endif
 #endif
 
+// 图片解码（batch22：batch7 缺口 #1 接线）：stb_image 声明。实现已在 core 的
+// Book/stb_image_impl.cpp（STB_IMAGE_IMPLEMENTATION + STBI_NO_STDIO 唯一定义）
+// ——本 TU 只取声明并链接，绝不能重复定义实现宏。STBI_NO_STDIO 与实现 TU 对齐
+//（仅暴露内存接口 stbi_load_from_memory/stbi_info_from_memory）。
+#if defined(__has_include)
+#if __has_include(<stb_image.h>)
+#define SR_HAS_STB_IMAGE 1
+#define STBI_NO_STDIO
+#include <stb_image.h>
+#endif
+#endif
+
 namespace render {
 
 namespace {
@@ -154,6 +166,16 @@ uint32_t next_utf8_cp(const char*& p) {
     return 0xFFFD;
 }
 
+// hFont → create_font 登记字号（SoftwareMetrics 与 SoftwareRenderTarget 同 TU
+// 共享的注册表）。batch7 缺口 #5（字距漂移/空格塌缩）根因：draw_text 原先从
+// pos.height*0.82 反推光栅字号，与 text_width 所用的 create_font 字号不一致
+//（MSYH 行高 ≈1.29×字号 → 绘制比测量宽 ~5%，词墨迹吞掉后随空格宽）——draw_text
+// 改从注册表取与 text_width 同源字号，两侧逐字 advance 累计口径一致（均 >>6 取整）。
+std::unordered_map<litehtml::uint_ptr, float>& font_size_registry() {
+    static std::unordered_map<litehtml::uint_ptr, float> reg;
+    return reg;
+}
+
 #ifdef SR_HAS_FREETYPE
 struct SharedFreeType {
     FT_Library lib = nullptr;
@@ -229,11 +251,13 @@ public:
         entry.key = descr.family + "|" + std::to_string(static_cast<int>(sz)) + "|" +
                     std::to_string(descr.weight) + "|" + std::to_string(static_cast<int>(descr.style));
         fonts_.emplace(handle, std::move(entry));
+        font_size_registry()[handle] = sz;   // batch22：draw_text 同源字号（缺口 #5）
         return handle;
     }
 
     void delete_font(litehtml::uint_ptr hFont) override {
         fonts_.erase(hFont);
+        font_size_registry().erase(hFont);
     }
 
     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
@@ -363,6 +387,119 @@ void SoftwareRenderTarget::blend_pixel(int x, int y, std::uint8_t r, std::uint8_
     }
 }
 
+// batch22：solid_fill/渐变共用的设备像素遍历。用户空间矩形（可带 per-corner
+// 圆角，语义对齐 D2DBackend 的 build_rounded_rect_path/FillRoundedRectangle——
+// D2D 用 top_left 单半径，此处实现全 8 值 per-corner 为超集）先变换到设备
+// 空间（x 半径随 sx_、y 半径随 sy_ 缩放），逐像素以中心采样做四角四分之一
+// 椭圆内含检验，再以用户坐标回调 shader 取色（straight alpha 混合）。
+void SoftwareRenderTarget::paint_box_pixels(float x, float y, float w, float h,
+                                            const litehtml::border_radiuses& r,
+                                            const PixelShader& shader) {
+    if (!shader || w <= 0.0f || h <= 0.0f) return;
+
+    const int dx0 = static_cast<int>(std::floor((x - ox_) * sx_ + ox_));
+    const int dy0 = static_cast<int>(std::floor((y - oy_) * sy_ + oy_));
+    const int dx1 = static_cast<int>(std::ceil((x + w - ox_) * sx_ + ox_));
+    const int dy1 = static_cast<int>(std::ceil((y + h - oy_) * sy_ + oy_));
+
+    // 设备空间圆角半径（clamp 到盒尺寸，防 div 0 / 超界）
+    const float rtl_x = std::min(std::max(0.0f, static_cast<float>(r.top_left_x) * sx_), w * sx_);
+    const float rtl_y = std::min(std::max(0.0f, static_cast<float>(r.top_left_y) * sy_), h * sy_);
+    const float rtr_x = std::min(std::max(0.0f, static_cast<float>(r.top_right_x) * sx_), w * sx_);
+    const float rtr_y = std::min(std::max(0.0f, static_cast<float>(r.top_right_y) * sy_), h * sy_);
+    const float rbr_x = std::min(std::max(0.0f, static_cast<float>(r.bottom_right_x) * sx_), w * sx_);
+    const float rbr_y = std::min(std::max(0.0f, static_cast<float>(r.bottom_right_y) * sy_), h * sy_);
+    const float rbl_x = std::min(std::max(0.0f, static_cast<float>(r.bottom_left_x) * sx_), w * sx_);
+    const float rbl_y = std::min(std::max(0.0f, static_cast<float>(r.bottom_left_y) * sy_), h * sy_);
+
+    auto corner_contains = [&](float px, float py) -> bool {
+        px += 0.5f; py += 0.5f;   // 像素中心采样
+        if (rtl_x > 0.0f && rtl_y > 0.0f && px < dx0 + rtl_x && py < dy0 + rtl_y) {
+            const float nx = (dx0 + rtl_x - px) / rtl_x;
+            const float ny = (dy0 + rtl_y - py) / rtl_y;
+            if (nx * nx + ny * ny > 1.0f) return false;
+        }
+        if (rtr_x > 0.0f && rtr_y > 0.0f && px > dx1 - rtr_x && py < dy0 + rtr_y) {
+            const float nx = (px - (dx1 - rtr_x)) / rtr_x;
+            const float ny = (dy0 + rtr_y - py) / rtr_y;
+            if (nx * nx + ny * ny > 1.0f) return false;
+        }
+        if (rbr_x > 0.0f && rbr_y > 0.0f && px > dx1 - rbr_x && py > dy1 - rbr_y) {
+            const float nx = (px - (dx1 - rbr_x)) / rbr_x;
+            const float ny = (py - (dy1 - rbr_y)) / rbr_y;
+            if (nx * nx + ny * ny > 1.0f) return false;
+        }
+        if (rbl_x > 0.0f && rbl_y > 0.0f && px < dx0 + rbl_x && py > dy1 - rbl_y) {
+            const float nx = (dx0 + rbl_x - px) / rbl_x;
+            const float ny = (py - (dy1 - rbl_y)) / rbl_y;
+            if (nx * nx + ny * ny > 1.0f) return false;
+        }
+        return true;
+    };
+
+    const ClipRect c = current_clip();
+    const int bx0 = std::max(dx0, c.x0), by0 = std::max(dy0, c.y0);
+    const int bx1 = std::min(dx1, c.x1), by1 = std::min(dy1, c.y1);
+    for (int py = by0; py < by1; ++py) {
+        for (int px = bx0; px < bx1; ++px) {
+            if (!corner_contains(static_cast<float>(px), static_cast<float>(py))) continue;
+            const float ux = (static_cast<float>(px) + 0.5f - ox_) / sx_ + ox_;
+            const float uy = (static_cast<float>(py) + 0.5f - oy_) / sy_ + oy_;
+            std::uint8_t col[4];
+            if (shader(ux, uy, col))
+                blend_pixel(px, py, col[0], col[1], col[2], col[3]);
+        }
+    }
+}
+
+void SoftwareRenderTarget::fill_ellipse(float cx, float cy, float rx, float ry,
+                                        const litehtml::web_color& color) {
+    if (rx <= 0.0f || ry <= 0.0f || color.alpha == 0) return;
+    const float dcx = (cx - ox_) * sx_ + ox_;
+    const float dcy = (cy - oy_) * sy_ + oy_;
+    const float drx = rx * sx_;
+    const float dry = ry * sy_;
+    const ClipRect c = current_clip();
+    const int x0 = std::max(static_cast<int>(std::floor(dcx - drx)), c.x0);
+    const int y0 = std::max(static_cast<int>(std::floor(dcy - dry)), c.y0);
+    const int x1 = std::min(static_cast<int>(std::ceil(dcx + drx)), c.x1);
+    const int y1 = std::min(static_cast<int>(std::ceil(dcy + dry)), c.y1);
+    for (int py = y0; py < y1; ++py) {
+        for (int px = x0; px < x1; ++px) {
+            const float nx = (static_cast<float>(px) + 0.5f - dcx) / drx;
+            const float ny = (static_cast<float>(py) + 0.5f - dcy) / dry;
+            if (nx * nx + ny * ny <= 1.0f)
+                blend_pixel(px, py, color.red, color.green, color.blue, color.alpha);
+        }
+    }
+}
+
+const DecodedImage* SoftwareRenderTarget::get_image(const std::string& url) {
+    if (url.empty()) return nullptr;
+    if (auto it = image_cache_.find(url); it != image_cache_.end())
+        return it->second.width > 0 ? &it->second : nullptr;
+
+    // 占位（失败也缓存，防逐帧重复拉取/解码）
+    DecodedImage& img = image_cache_[url];
+#ifdef SR_HAS_STB_IMAGE
+    std::vector<std::uint8_t> bytes;
+    if (image_provider_) bytes = image_provider_(url);
+    if (!bytes.empty()) {
+        int w = 0, h = 0, n = 0;
+        if (stbi_uc* dec = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+                                                 &w, &h, &n, 4)) {
+            img.width = w;
+            img.height = h;
+            img.rgba.assign(dec, dec + static_cast<std::size_t>(w) * h * 4);
+            stbi_image_free(dec);
+        }
+    }
+#else
+    (void)image_provider_;
+#endif
+    return img.width > 0 ? &img : nullptr;
+}
+
 void SoftwareRenderTarget::clear_background(const litehtml::web_color& color) {
     for (std::size_t i = 0; i < pixels_.size(); i += 4) {
         pixels_[i + 0] = color.red;
@@ -390,16 +527,22 @@ void SoftwareRenderTarget::fill_rect(float x, float y, float w, float h, const l
             blend_pixel(px, py, color.red, color.green, color.blue, color.alpha);
 }
 
-void SoftwareRenderTarget::draw_text(litehtml::uint_ptr /*hFont*/, const char* text,
+void SoftwareRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                                      const litehtml::web_color& color,
                                      const litehtml::position& pos) {
     // TODO(Skia 批次)：忽略 hFont 的 family/weight/style（共享单 FreeType face，
-    // 粗斜体不合成）——batch7 缺口 #3 保持现状
+    // 粗斜体不合成）——batch7 缺口 #3 保持现状（字号已消费，见下）
     if (!text || !*text || static_cast<float>(pos.width) <= 0.0f || static_cast<float>(pos.height) <= 0.0f) return;
+
+    // 字号与 text_width 同源（create_font 登记表，batch22 缺口 #5 修复）；
+    // 直调原语无登记（测试场景）时回退原 pos.height 反推估计
+    float reg_sz = 0.0f;
+    if (const auto it = font_size_registry().find(hFont); it != font_size_registry().end())
+        reg_sz = it->second;
 
 #ifdef SR_HAS_FREETYPE
     auto& ft = shared_ft();
-    const float px_sz = std::max(8.0f, static_cast<float>(pos.height) * 0.82f * sy_);
+    const float px_sz = std::max(8.0f, (reg_sz > 0.0f ? reg_sz : static_cast<float>(pos.height) * 0.82f) * sy_);
     if (ft.face && FT_Set_Pixel_Sizes(ft.face, 0, static_cast<FT_UInt>(px_sz)) == 0) {
         float pen_x = (static_cast<float>(pos.x) - ox_) * sx_ + ox_;
         const float baseline_y = ((static_cast<float>(pos.y) + static_cast<float>(pos.height) * 0.8f) - oy_) * sy_ + oy_;
@@ -427,7 +570,7 @@ void SoftwareRenderTarget::draw_text(litehtml::uint_ptr /*hFont*/, const char* t
 #endif
 
     // 无 FreeType 时使用内置 5x7 ASCII 位图字体 + CJK 占位字框
-    const float sz = std::max(8.0f, static_cast<float>(pos.height) / 1.2f);
+    const float sz = std::max(8.0f, (reg_sz > 0.0f ? reg_sz : static_cast<float>(pos.height) / 1.2f));
     const float glyph_h = std::max(7.0f, sz * 0.85f);
     const float gy0 = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - glyph_h) * 0.5f;
     float pen_x = static_cast<float>(pos.x);
@@ -492,21 +635,88 @@ void SoftwareRenderTarget::draw_image_rgba(float x, float y, float w, float h,
 void SoftwareRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
                                       const std::uint8_t* rgba, std::size_t stride,
                                       int img_w_px, int img_h_px) {
-    // TODO(Skia 批次)：带图章节离屏导出（batch7 缺口 #1 保持现状）——
-    // 容器侧 draw_image 已把解码帧送达后端，此处补 cover-fit 缩放绘制即可。
-    (void)layer; (void)key; (void)rgba; (void)stride; (void)img_w_px; (void)img_h_px;
+    // batch22（batch7 缺口 #1 接线）：cover-fit 缩放绘制，对齐 D2DBackend::draw_image
+    //（scale = max(dstW/imgW, dstH/imgH) 居中）；绘制区 ∩ border_box ∧ 当前裁剪。
+    // TODO(Skia 批次)：border_radius 圆角内裁剪（与 draw_solid_fill 的近似路径一致）
+    // 与 background-repeat 平铺未实现——单次 cover 绘制保持现状。
+    if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
+    const float bx = static_cast<float>(layer.border_box.x);
+    const float by = static_cast<float>(layer.border_box.y);
+    const float bw = static_cast<float>(layer.border_box.width);
+    const float bh = static_cast<float>(layer.border_box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+
+    const float scale = std::max(bw / static_cast<float>(img_w_px),
+                                 bh / static_cast<float>(img_h_px));
+    const float bg_w = static_cast<float>(img_w_px) * scale;
+    const float bg_h = static_cast<float>(img_h_px) * scale;
+    const float bg_x = bx + (bw - bg_w) * 0.5f;
+    const float bg_y = by + (bh - bg_h) * 0.5f;
+
+    // 绘制范围 = cover 矩形 ∧ border_box（背景不外溢）∧ 当前裁剪（设备空间）
+    const int cov_x0 = static_cast<int>(std::floor((bg_x - ox_) * sx_ + ox_));
+    const int cov_y0 = static_cast<int>(std::floor((bg_y - oy_) * sy_ + oy_));
+    const int cov_x1 = static_cast<int>(std::ceil((bg_x + bg_w - ox_) * sx_ + ox_));
+    const int cov_y1 = static_cast<int>(std::ceil((bg_y + bg_h - oy_) * sy_ + oy_));
+    const int box_x0 = static_cast<int>(std::floor((bx - ox_) * sx_ + ox_));
+    const int box_y0 = static_cast<int>(std::floor((by - oy_) * sy_ + oy_));
+    const int box_x1 = static_cast<int>(std::ceil((bx + bw - ox_) * sx_ + ox_));
+    const int box_y1 = static_cast<int>(std::ceil((by + bh - oy_) * sy_ + oy_));
+    const ClipRect c = current_clip();
+    const int x0 = std::max({cov_x0, box_x0, c.x0});
+    const int y0 = std::max({cov_y0, box_y0, c.y0});
+    const int x1 = std::min({cov_x1, box_x1, c.x1});
+    const int y1 = std::min({cov_y1, box_y1, c.y1});
+    if (x0 >= x1 || y0 >= y1) return;
+
+    for (int py = y0; py < y1; ++py) {
+        const float uy = (static_cast<float>(py) + 0.5f - oy_) / sy_ + oy_;
+        int sy_idx = static_cast<int>((uy - bg_y) / scale);
+        sy_idx = std::clamp(sy_idx, 0, img_h_px - 1);
+        const std::uint8_t* row = rgba + static_cast<std::size_t>(sy_idx) * stride;
+        for (int px = x0; px < x1; ++px) {
+            const float ux = (static_cast<float>(px) + 0.5f - ox_) / sx_ + ox_;
+            int sx_idx = static_cast<int>((ux - bg_x) / scale);
+            sx_idx = std::clamp(sx_idx, 0, img_w_px - 1);
+            const std::uint8_t* p = row + static_cast<std::size_t>(sx_idx) * 4;
+            blend_pixel(px, py, p[0], p[1], p[2], p[3]);
+        }
+    }
 }
 
 void SoftwareRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
                                            const litehtml::web_color& color) {
-    // TODO(Skia 批次)：border_radius 圆角未实现（batch7 缺口 #2）——按矩形填充
-    fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
-              static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
-              color);
+    // batch22（batch7 缺口 #2）：border_radius 圆角矩形填充——per-corner 四分之
+    // 一椭圆近似（paint_box_pixels），零半径走原 fill_rect 快路径（行为不变）
+    const auto& r = layer.border_radius;
+    const bool no_radius = static_cast<float>(r.top_left_x) <= 0.0f &&
+                           static_cast<float>(r.top_left_y) <= 0.0f &&
+                           static_cast<float>(r.top_right_x) <= 0.0f &&
+                           static_cast<float>(r.top_right_y) <= 0.0f &&
+                           static_cast<float>(r.bottom_right_x) <= 0.0f &&
+                           static_cast<float>(r.bottom_right_y) <= 0.0f &&
+                           static_cast<float>(r.bottom_left_x) <= 0.0f &&
+                           static_cast<float>(r.bottom_left_y) <= 0.0f;
+    const float bx = static_cast<float>(layer.border_box.x);
+    const float by = static_cast<float>(layer.border_box.y);
+    const float bw = static_cast<float>(layer.border_box.width);
+    const float bh = static_cast<float>(layer.border_box.height);
+    if (no_radius) {
+        fill_rect(bx, by, bw, bh, color);
+        return;
+    }
+    const std::uint8_t rr = color.red, gg = color.green, bb = color.blue, aa = color.alpha;
+    paint_box_pixels(bx, by, bw, bh, r,
+                     [rr, gg, bb, aa](float, float, std::uint8_t out[4]) {
+                         out[0] = rr; out[1] = gg; out[2] = bb; out[3] = aa;
+                         return true;
+                     });
 }
 
 void SoftwareRenderTarget::clear_device_caches() {
-    // 无 GPU 位图/画刷缓存（像素缓冲由 begin 重建）；对齐接口位，无操作
+    // batch22：清理解码图片缓存（换书语义对齐 D2DBackend 的位图缓存清理；
+    // image_provider_ 保留——通道仍可用）
+    image_cache_.clear();
 }
 
 bool SoftwareRenderTarget::snapshot_png(const std::wstring& path) {
@@ -535,23 +745,125 @@ void SoftwareRenderTarget::draw_borders(const litehtml::borders& bdrs,
 }
 
 void SoftwareRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
-    // TODO(Skia 批次)：仅画矩形色块（batch7 缺口 #4）——disc/circle/other 未区分
-    fill_rect(static_cast<float>(marker.pos.x), static_cast<float>(marker.pos.y),
-              static_cast<float>(marker.pos.width), static_cast<float>(marker.pos.height), marker.color);
+    // batch22（batch7 缺口 #4）：disc/circle/square 基础符号，对齐
+    // D2DBackend::draw_list_marker 的三类形状（circle 环带宽 0.1×尺寸对齐其线宽）。
+    // default（decimal 等）litehtml 经 draw_text 自绘文本符号；image 符号两类
+    // 后端均未画——保持一致，TODO(Skia 批次)。
+    const float x = static_cast<float>(marker.pos.x);
+    const float y = static_cast<float>(marker.pos.y);
+    const float w = static_cast<float>(marker.pos.width);
+    const float h = static_cast<float>(marker.pos.height);
+    if (w <= 0.0f || h <= 0.0f) return;
+
+    switch (marker.marker_type)
+    {
+    case litehtml::list_style_type_disc:
+        fill_ellipse(x + w * 0.5f, y + h * 0.5f, w * 0.5f, h * 0.5f, marker.color);
+        break;
+
+    case litehtml::list_style_type_circle:
+    {
+        // 环带（近似 D2D DrawEllipse 线宽 0.1×sz，中心对称）：归一化半径 0.45..0.55
+        const float dcx = (x + w * 0.5f - ox_) * sx_ + ox_;
+        const float dcy = (y + h * 0.5f - oy_) * sy_ + oy_;
+        const float drx = w * 0.5f * sx_;
+        const float dry = h * 0.5f * sy_;
+        if (drx <= 0.0f || dry <= 0.0f || marker.color.alpha == 0) break;
+        const ClipRect c = current_clip();
+        const int px0 = std::max(static_cast<int>(std::floor(dcx - drx)), c.x0);
+        const int py0 = std::max(static_cast<int>(std::floor(dcy - dry)), c.y0);
+        const int px1 = std::min(static_cast<int>(std::ceil(dcx + drx)), c.x1);
+        const int py1 = std::min(static_cast<int>(std::ceil(dcy + dry)), c.y1);
+        for (int py = py0; py < py1; ++py) {
+            for (int px = px0; px < px1; ++px) {
+                const float nx = (static_cast<float>(px) + 0.5f - dcx) / drx;
+                const float ny = (static_cast<float>(py) + 0.5f - dcy) / dry;
+                const float q = nx * nx + ny * ny;
+                if (q <= 1.0f && q >= 0.45f * 0.45f)   // 环带（内 45% 半径空心）
+                    blend_pixel(px, py, marker.color.red, marker.color.green,
+                                marker.color.blue, marker.color.alpha);
+            }
+        }
+        break;
+    }
+
+    case litehtml::list_style_type_square:
+        fill_rect(x, y, w, h, marker.color);
+        break;
+
+    default:
+        break;
+    }
 }
 
 void SoftwareRenderTarget::draw_linear_gradient(const litehtml::background_layer::linear_gradient& g,
                                                 const litehtml::background_layer& layer) {
-    // TODO(Skia 批次)：只填首色 stop，无真实渐变（batch7 缺口 #2）
-    if (!g.color_points.empty())
-        fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
-                  static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
-                  g.color_points.front().color);
+    // batch22（batch7 缺口 #3）：多色 stop 真线性渐变——沿 g.start→g.end 轴向
+    // 投影取 t，色标排序后分段线性插值（straight alpha 同步插值），两端 CLAMP
+    //（对齐 D2DBackend 的 D2D1_EXTEND_MODE_CLAMP）；填充区支持 border_radius 圆角
+    //（与 draw_solid_fill 同一近似路径）。
+    if (g.color_points.empty()) return;
+
+    // 色标按 offset 升序（稳定排序，offset 相等保持声明序）
+    std::vector<const litehtml::background_layer::color_point*> stops;
+    stops.reserve(g.color_points.size());
+    for (const auto& cp : g.color_points) stops.push_back(&cp);
+    std::stable_sort(stops.begin(), stops.end(),
+                     [](const auto* a, const auto* b) { return a->offset < b->offset; });
+
+    // 轴端点 → 设备空间（渐变随元素变换，与 D2D 画刷坐标口径一致）
+    const float ax0 = (g.start.x - ox_) * sx_ + ox_;
+    const float ay0 = (g.start.y - oy_) * sy_ + oy_;
+    const float adx = (g.end.x - ox_) * sx_ + ox_ - ax0;
+    const float ady = (g.end.y - oy_) * sy_ + oy_ - ay0;
+    const float len2 = adx * adx + ady * ady;
+
+    auto sample = [&](float t, std::uint8_t out[4]) {
+        if (t <= stops.front()->offset || len2 <= 0.0f) {
+            out[0] = stops.front()->color.red;  out[1] = stops.front()->color.green;
+            out[2] = stops.front()->color.blue; out[3] = stops.front()->color.alpha;
+            return;
+        }
+        if (t >= stops.back()->offset) {
+            out[0] = stops.back()->color.red;  out[1] = stops.back()->color.green;
+            out[2] = stops.back()->color.blue; out[3] = stops.back()->color.alpha;
+            return;
+        }
+        for (std::size_t i = 0; i + 1 < stops.size(); ++i) {
+            const float o0 = stops[i]->offset, o1 = stops[i + 1]->offset;
+            if (t <= o1) {
+                const float f = (o1 > o0) ? ((t - o0) / (o1 - o0)) : 1.0f;
+                out[0] = static_cast<std::uint8_t>(std::lround(
+                    stops[i]->color.red + (stops[i + 1]->color.red - stops[i]->color.red) * f));
+                out[1] = static_cast<std::uint8_t>(std::lround(
+                    stops[i]->color.green + (stops[i + 1]->color.green - stops[i]->color.green) * f));
+                out[2] = static_cast<std::uint8_t>(std::lround(
+                    stops[i]->color.blue + (stops[i + 1]->color.blue - stops[i]->color.blue) * f));
+                out[3] = static_cast<std::uint8_t>(std::lround(
+                    stops[i]->color.alpha + (stops[i + 1]->color.alpha - stops[i]->color.alpha) * f));
+                return;
+            }
+        }
+    };
+
+    paint_box_pixels(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
+                     static_cast<float>(layer.border_box.width),
+                     static_cast<float>(layer.border_box.height), layer.border_radius,
+                     [&](float ux, float uy, std::uint8_t out[4]) {
+                         const float px = (ux - ox_) * sx_ + ox_;
+                         const float py = (uy - oy_) * sy_ + oy_;
+                         const float t = (len2 > 0.0f)
+                             ? ((px - ax0) * adx + (py - ay0) * ady) / len2
+                             : 0.0f;
+                         sample(t, out);
+                         return true;
+                     });
 }
 
 void SoftwareRenderTarget::draw_radial_gradient(const litehtml::background_layer::radial_gradient& g,
                                                 const litehtml::background_layer& layer) {
-    // TODO(Skia 批次)：只填首色 stop，无真实径向渐变（batch7 缺口 #2）
+    // TODO(Skia 批次)：只填首色 stop，无真实径向渐变（batch7 缺口 #2；batch22 已
+    // 补 linear 多色 stop，radial/conic 仍留 Skia 批次）
     if (!g.color_points.empty())
         fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
                   static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
@@ -560,7 +872,8 @@ void SoftwareRenderTarget::draw_radial_gradient(const litehtml::background_layer
 
 void SoftwareRenderTarget::draw_conic_gradient(const litehtml::background_layer::conic_gradient& g,
                                                const litehtml::background_layer& layer) {
-    // TODO(Skia 批次)：只填首色 stop，无真实锥形渐变（batch7 缺口 #2）
+    // TODO(Skia 批次)：只填首色 stop，无真实锥形渐变（batch7 缺口 #2；batch22 已
+    // 补 linear 多色 stop，radial/conic 仍留 Skia 批次）
     if (!g.color_points.empty())
         fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
                   static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),

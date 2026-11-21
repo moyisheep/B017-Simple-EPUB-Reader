@@ -7,11 +7,22 @@
 #pragma once
 
 #include "RenderInterfaces.h"
+#include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace render {
+
+// 解码后的位图帧（RGBA8，straight alpha，stride = width*4）。
+// batch22：SoftwareBackend 图片原语接线（batch7 缺口 #1）的缓存单元。
+struct DecodedImage
+{
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba;
+};
 
 class SoftwareRenderTarget final : public IRenderTarget {
 public:
@@ -70,10 +81,29 @@ public:
     // 不可用（无 <stb_image_write.h>）时返回 false，调用方回退 save_ppm。
     bool save_png(const std::string& path) const;
 
+    // ---- 图片（batch22：batch7 缺口 #1 接线）----
+    // URL → 编码字节（PNG/JPEG/BMP/…）由调用方注入（HeadlessRenderer 场景无
+    // Book 容器缓存/网络层——文件路径、内存表或自定义解析均可）；返回空 vector
+    // = 图片不可用。解码走 stb_image 内存接口（实现已在 core 的
+    // Book/stb_image_impl.cpp——STBI_NO_STDIO 形态，本 TU 只声明不重复定义）。
+    using ImageProvider = std::function<std::vector<std::uint8_t>(const std::string& url)>;
+    void set_image_provider(ImageProvider provider) { image_provider_ = std::move(provider); }
+    // 取/解码（provider 拉字节 → stb 解码 → 按 URL 缓存）。失败返回 nullptr
+    //（空结果同样占位缓存，防重复拉取）；URL 为空返回 nullptr。
+    const DecodedImage* get_image(const std::string& url);
+
 private:
     struct ClipRect { int x0, y0, x1, y1; };
     void blend_pixel(int x, int y, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
     ClipRect current_clip() const;
+    // 设备像素着色遍历：对用户空间矩形（可带 border_radius 圆角）覆盖的每个
+    // 设备像素调用 shader(用户坐标 x, y, 出参 RGBA)——solid_fill / 渐变共用
+    // 同一变换+裁剪+圆角路径（batch22：缺口 #2 圆角近似 + 缺口 #3 多色 stop）。
+    // shader 返回 false = 该像素不着色；RGBA 为 straight alpha。
+    using PixelShader = std::function<bool(float, float, std::uint8_t[4])>;
+    void paint_box_pixels(float x, float y, float w, float h,
+                          const litehtml::border_radiuses& r, const PixelShader& shader);
+    void fill_ellipse(float cx, float cy, float rx, float ry, const litehtml::web_color& color);
 
     int width_ = 0;
     int height_ = 0;
@@ -83,6 +113,8 @@ private:
     float oy_ = 0.0f;
     std::vector<std::uint8_t> pixels_;
     std::vector<ClipRect> clips_;
+    ImageProvider image_provider_;
+    std::unordered_map<std::string, DecodedImage> image_cache_;
 };
 
 std::unique_ptr<IMetrics> create_software_metrics();

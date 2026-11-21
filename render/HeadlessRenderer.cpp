@@ -10,7 +10,9 @@ namespace {
 
 class HeadlessDocContainer final : public litehtml::document_container {
 public:
-    HeadlessDocContainer(IMetrics* m, IRenderTarget* rt, int w, int h)
+    // 持 SoftwareRenderTarget 具体类型（batch22：get_image 图片通道为软件后端
+    // 扩展，不在 IRenderTarget 冻结接口上——D2D 侧走容器自身位图缓存）
+    HeadlessDocContainer(IMetrics* m, SoftwareRenderTarget* rt, int w, int h)
         : m_(m), rt_(rt), w_(w), h_(h) {}
 
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
@@ -32,10 +34,27 @@ public:
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
         rt_->draw_list_marker(marker);
     }
-    void load_image(const char*, const char*, bool) override {}
-    void get_image_size(const char*, const char*, litehtml::size& sz) override { sz = { 0, 0 }; }
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer&,
-                    const std::string&, const std::string&) override {}
+    // batch22（batch7 缺口 #1）：图片三回调接线——字节由 provider 注入，解码/缓存
+    // 在 SoftwareRenderTarget（get_image），绘制走 IRenderTarget::draw_image cover-fit。
+    void load_image(const char* src, const char* /*baseurl*/, bool /*redraw_on_ready*/) override {
+        // 预热解码缓存（离屏同步，无异步通道）；失败静默（get_image 占位防重拉）
+        if (src && *src) (void)rt_->get_image(src);
+    }
+    void get_image_size(const char* src, const char* /*baseurl*/, litehtml::size& sz) override {
+        sz = { 0, 0 };
+        if (src && *src) {
+            if (const DecodedImage* im = rt_->get_image(src))
+                sz = { litehtml::pixel_t(static_cast<float>(im->width)),
+                       litehtml::pixel_t(static_cast<float>(im->height)) };
+        }
+    }
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                    const std::string& url, const std::string& /*base_url*/) override {
+        if (url.empty()) return;
+        if (const DecodedImage* im = rt_->get_image(url))
+            rt_->draw_image(layer, url, im->rgba.data(),
+                            static_cast<std::size_t>(im->width) * 4, im->width, im->height);
+    }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override {
         // M-2：经 IRenderTarget 同名原语（软件实现仍按 border_box 矩形填充）
@@ -88,7 +107,7 @@ public:
 
 private:
     IMetrics* m_;
-    IRenderTarget* rt_;
+    SoftwareRenderTarget* rt_;
     int w_, h_;
 };
 
@@ -101,13 +120,15 @@ bool render_html_impl(const std::string& html,
                       const std::string& out_path,
                       bool want_png,
                       int width_px,
-                      int max_height_px)
+                      int max_height_px,
+                      const image_bytes_provider& provider)
 {
     if (html.empty() || out_path.empty() || width_px <= 0 || max_height_px <= 0)
         return false;
 
     auto metrics = create_software_metrics();
     auto target = create_software_target(width_px, max_height_px);
+    if (provider) target->set_image_provider(provider);
     HeadlessDocContainer container(metrics.get(), target.get(), width_px, max_height_px);
 
     auto doc = litehtml::document::createFromString(
@@ -133,17 +154,19 @@ bool render_html_impl(const std::string& html,
 bool render_html_to_ppm(const std::string& html,
                         const std::string& out_ppm,
                         int width_px,
-                        int max_height_px)
+                        int max_height_px,
+                        const image_bytes_provider& provider)
 {
-    return render_html_impl(html, out_ppm, false, width_px, max_height_px);
+    return render_html_impl(html, out_ppm, false, width_px, max_height_px, provider);
 }
 
 bool render_html_to_png(const std::string& html,
                         const std::string& out_png,
                         int width_px,
-                        int max_height_px)
+                        int max_height_px,
+                        const image_bytes_provider& provider)
 {
-    return render_html_impl(html, out_png, true, width_px, max_height_px);
+    return render_html_impl(html, out_png, true, width_px, max_height_px, provider);
 }
 
 } // namespace render

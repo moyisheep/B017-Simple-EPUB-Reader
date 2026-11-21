@@ -6,6 +6,8 @@
 //   3. TXTBook 章节文本 → 离屏渲染（书源 HTML 路径）
 //   4. testdata/_t3.html（kobo 克隆黄金样本，14pt + 嵌套结构）→ PNG 验收
 //   5. 三配色变体（Light/Sepia/Dark 调色板）渲染差异
+//   6. batch22：图片原语端到端（image_bytes_provider 注入 BMP → <img> → 像素验证）
+//   7. batch22：原语直测（圆角矩形 / 多色线性渐变 / disc-circle-square 列表符号）
 //
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）供人工检查，
 // 测试自身不做任何删除。testdata 路径由 argv[1] 或 SR_TESTDATA 指定（ctest 接线传入）。
@@ -15,6 +17,7 @@
 #include "TXTBook.h"
 #include "TextUtil.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -108,6 +111,58 @@ void check_page_pixels(const Stats& s, const std::string& what) {
     check(s.mean > 100.0 && s.mean < 255.0, what + ": mean brightness sane");
     check(s.first_ink_y >= 0 && s.first_ink_y < 200,
           what + ": content starts near top");
+}
+
+// ---- batch22：图片 / 原语直测辅助 ----
+
+// 像素断言（RGB/RGBA 通用）：逐通道 |actual-expected| <= tol
+bool pixel_is(const std::uint8_t* data, int x, int y, int w, int channels,
+              int r, int g, int b, int tol) {
+    if (x < 0 || y < 0) return false;
+    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * channels;
+    return std::abs(static_cast<int>(data[i + 0]) - r) <= tol &&
+           std::abs(static_cast<int>(data[i + 1]) - g) <= tol &&
+           std::abs(static_cast<int>(data[i + 2]) - b) <= tol;
+}
+
+// 手工构造 24 位 BMP（stb_image 内存解码支持）。测试 TU 不能用 stbi_write
+// 生成编码图（stb_image_write 实现宏已在 SoftwareBackend.cpp 定义——重复定义
+// 会符号冲突），BMP 头手写 30 行搞定。
+std::vector<std::uint8_t> make_solid_bmp(int w, int h,
+                                         std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    const int row_bytes = (w * 3 + 3) & ~3;      // 4 字节对齐
+    const int data_size = row_bytes * h;
+    const std::size_t file_size = 14 + 40 + static_cast<std::size_t>(data_size);
+    std::vector<std::uint8_t> bmp(file_size, 0);
+    auto put16 = [&](std::size_t o, std::uint16_t v) {
+        bmp[o] = static_cast<std::uint8_t>(v & 0xFF);
+        bmp[o + 1] = static_cast<std::uint8_t>(v >> 8);
+    };
+    auto put32 = [&](std::size_t o, std::uint32_t v) {
+        bmp[o] = static_cast<std::uint8_t>(v & 0xFF);
+        bmp[o + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFF);
+        bmp[o + 2] = static_cast<std::uint8_t>((v >> 16) & 0xFF);
+        bmp[o + 3] = static_cast<std::uint8_t>((v >> 24) & 0xFF);
+    };
+    // BITMAPFILEHEADER（14B）
+    bmp[0] = 'B'; bmp[1] = 'M';
+    put32(2, static_cast<std::uint32_t>(file_size));
+    put32(10, 54);                                // 像素数据偏移
+    // BITMAPINFOHEADER（40B）
+    put32(14, 40);
+    put32(18, static_cast<std::uint32_t>(w));
+    put32(22, static_cast<std::uint32_t>(h));
+    put16(26, 1);                                 // planes
+    put16(28, 24);                                // bpp
+    put32(34, static_cast<std::uint32_t>(data_size));
+    // 像素：bottom-up BGR
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const std::size_t o = 54 + static_cast<std::size_t>(h - 1 - y) * row_bytes +
+                                  static_cast<std::size_t>(x) * 3;
+            bmp[o + 0] = b; bmp[o + 1] = g; bmp[o + 2] = r;
+        }
+    return bmp;
 }
 
 } // namespace
@@ -227,6 +282,149 @@ int main(int argc, char** argv) {
     check(render::render_html_to_png(variant_html(0xf2f5fa, 0x202020, "LIGHT"),
                                      (out / "04_theme_light.png").string(), 640, 360),
           "LIGHT variant PNG export");
+
+    // ---- 5. batch22：图片原语端到端（provider 注入 → <img> → 像素验证） ----
+    int provider_calls = 0;
+    std::string last_url;
+    const std::vector<std::uint8_t> red_bmp = make_solid_bmp(8, 8, 210, 30, 30);
+    render::image_bytes_provider provider =
+        [&](const std::string& url) -> std::vector<std::uint8_t> {
+            ++provider_calls;
+            last_url = url;
+            if (url == "test://red") return red_bmp;
+            return {};
+        };
+    const std::string img_html =
+        "<html><body style='margin:10px;background:#ffffff;'>"
+        "<img src='test://red' style='width:160px;height:90px;'></body></html>";
+    const std::string img_ppm = (out / "07_image.ppm").string();
+    check(render::render_html_to_ppm(img_html, img_ppm, 400, 300, provider),
+          "image HTML PPM render (provider injected)");
+    {
+        int w = 0, h = 0;
+        std::vector<std::uint8_t> rgb;
+        check(load_ppm(img_ppm, w, h, rgb), "image PPM parseable");
+        check(provider_calls >= 1 && last_url == "test://red",
+              "image provider consulted (URL passed through)");
+        // 图区（约 10,10..170,100）中心应为红——图区非空白；页边距保持白
+        check(pixel_is(rgb.data(), 90, 55, w, 3, 200, 40, 40, 75),
+              "image region painted (center reddish)");
+        check(pixel_is(rgb.data(), 2, 2, w, 3, 255, 255, 255, 10),
+              "page margin untouched (white)");
+    }
+    check(render::render_html_to_png(img_html, (out / "07_image.png").string(), 400, 300, provider),
+          "image HTML PNG export");
+
+    // ---- 6. batch22：无 provider 优雅降级（图片区保持背景，不崩溃） ----
+    {
+        provider_calls = 0;
+        const std::string no_ppm = (out / "08_noimage.ppm").string();
+        check(render::render_html_to_ppm(img_html, no_ppm, 400, 300),
+              "no-provider render (graceful degradation)");
+        int w = 0, h = 0;
+        std::vector<std::uint8_t> rgb;
+        check(load_ppm(no_ppm, w, h, rgb), "no-provider PPM parseable");
+        check(pixel_is(rgb.data(), 90, 55, w, 3, 255, 255, 255, 10),
+              "no-provider image area stays background");
+        check(provider_calls == 0, "no-provider: provider never called");
+    }
+
+    // ---- 7. batch22：原语直测（SoftwareRenderTarget 公开接口） ----
+    // 顺序敏感：先画局部符号/圆角块（白底断言），最后画覆盖整幅的渐变。
+    {
+        auto rt = render::create_software_target(100, 100);
+        rt->clear_background({ 255, 255, 255, 255 });
+        auto rt_px = [&](int x, int y, int r, int g, int b, int tol) {
+            return pixel_is(rt->rgba().data(), x, y, 100, 4, r, g, b, tol);
+        };
+
+        // 列表符号（batch7 缺口 #4）：disc 实心圆 / circle 环 / square 方块
+        litehtml::list_marker mk;
+        mk.baseurl = nullptr;
+        mk.index = 0;
+        mk.font = 0;
+        mk.color = litehtml::web_color(0, 0, 0, 255);
+        mk.marker_type = litehtml::list_style_type_disc;
+        mk.pos = litehtml::position(0, 0, 20, 20);
+        rt->draw_list_marker(mk);
+        check(rt_px(10, 10, 0, 0, 0, 45), "list marker disc: center dark");
+        check(rt_px(1, 1, 255, 255, 255, 20), "list marker disc: corner outside radius blank");
+
+        mk.marker_type = litehtml::list_style_type_circle;
+        mk.pos = litehtml::position(30, 0, 20, 20);
+        rt->draw_list_marker(mk);
+        check(rt_px(40, 10, 255, 255, 255, 20), "list marker circle: hollow center");
+        check(rt_px(41, 5, 0, 0, 0, 45), "list marker circle: ring band dark");
+
+        mk.marker_type = litehtml::list_style_type_square;
+        mk.pos = litehtml::position(60, 0, 20, 20);
+        rt->draw_list_marker(mk);
+        check(rt_px(70, 10, 0, 0, 0, 45), "list marker square: center dark");
+        check(rt_px(61, 1, 0, 0, 0, 45), "list marker square: corner dark (vs disc)");
+
+        // 圆角矩形（batch7 缺口 #2）：40..90 方块，radius 12 → 中心红、角点白、
+        // 角内缘（弧线内侧）红
+        litehtml::background_layer layer;
+        layer.border_box = litehtml::position(40, 40, 50, 50);
+        layer.border_radius.top_left_x = 12;     layer.border_radius.top_left_y = 12;
+        layer.border_radius.top_right_x = 12;    layer.border_radius.top_right_y = 12;
+        layer.border_radius.bottom_right_x = 12; layer.border_radius.bottom_right_y = 12;
+        layer.border_radius.bottom_left_x = 12;  layer.border_radius.bottom_left_y = 12;
+        rt->draw_solid_fill(layer, litehtml::web_color(200, 30, 30, 255));
+        check(rt_px(65, 65, 200, 30, 30, 25), "rounded rect: center filled");
+        check(rt_px(41, 41, 255, 255, 255, 12), "rounded rect: corner cut (outside arc)");
+        check(rt_px(52, 42, 200, 30, 30, 45), "rounded rect: inside corner arc filled");
+
+        // 多色线性渐变（batch7 缺口 #3）：红→绿→蓝 竖直覆盖整幅
+        litehtml::background_layer lg;
+        lg.border_box = litehtml::position(0, 0, 100, 100);
+        litehtml::background_layer::linear_gradient g;
+        g.start = litehtml::pointF(0.0f, 0.0f);
+        g.end = litehtml::pointF(0.0f, 100.0f);
+        g.color_points = {
+            { 0.0f, litehtml::web_color(255, 0, 0, 255) },
+            { 0.5f, litehtml::web_color(0, 255, 0, 255) },
+            { 1.0f, litehtml::web_color(0, 0, 255, 255) },
+        };
+        rt->draw_linear_gradient(g, lg);
+        check(rt_px(50, 3, 240, 15, 0, 60), "linear gradient: top red stop");
+        check(rt_px(50, 50, 0, 250, 5, 60), "linear gradient: middle green stop");
+        check(rt_px(50, 97, 0, 15, 240, 60), "linear gradient: bottom blue stop");
+        check(rt_px(50, 25, 128, 128, 0, 70), "linear gradient: midpoint red-green blend");
+    }
+
+    // ---- 8. batch22：字号同源回归（batch7 缺口 #5 空格塌缩——词间距可见性） ----
+    // text_width 与 draw_text 均以 create_font 登记字号光栅/测量：绘制出的词距
+    // 不得吞并空格位。以行内多词文本的暗像素行统计近似验证（塌缩时词粘连成
+    // 长笔画串，这里用 PPM 第一正文行做间隙存在性检查）。
+    {
+        const std::string space_html =
+            "<html><body style='background:#ffffff;color:#000000;"
+            "font-size:16px;padding:12px;'><p>aa bb cc dd ee</p></body></html>";
+        const std::string sp_ppm = (out / "09_spaces.ppm").string();
+        check(render::render_html_to_ppm(space_html, sp_ppm, 500, 200),
+              "space-collapse regression render");
+        int w = 0, h = 0;
+        std::vector<std::uint8_t> rgb;
+        if (load_ppm(sp_ppm, w, h, rgb)) {
+            // 逐行统计“从暗到亮”的跳变次数：≥4 次说明至少 3 个词间隙可见
+            int max_flips = 0;
+            for (int y = 0; y < h; ++y) {
+                int flips = 0;
+                bool dark = false;
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 3;
+                    const int v = (rgb[i] + rgb[i + 1] + rgb[i + 2]) / 3;
+                    const bool d = v < 128;
+                    if (d != dark) { ++flips; dark = d; }
+                }
+                max_flips = std::max(max_flips, flips);
+            }
+            check(max_flips >= 8, "inter-word gaps visible (no space collapse)");
+        } else {
+            check(false, "space-collapse regression PPM parseable");
+        }
+    }
 
     if (g_fail) { std::cout << "test_headless_render: " << g_fail << " FAILED\n"; return 1; }
     std::cout << "test_headless_render: " << g_pass << " checks passed\n";
