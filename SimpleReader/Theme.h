@@ -7,8 +7,23 @@
 // theme_id 的旧别名（== dark），旧代码路径零改动继续工作。
 // ============================================================================
 
+#ifdef _WIN32
 #include <Windows.h>
 #include <d2d1.h>
+#else
+// Linux/macOS：与 AppSettings.h（batch12）同款模式——GDI+/D2D1 用轻量替身
+// 占位。替身定义**复用** AppSettings.h 既有实现（COLORREF=unsigned int、
+// D2D1::ColorF、Gdiplus::Color），避免两份结构定义在同一 TU 冲突；
+// 此处仅补 Theme.cpp 需要的 D2D1_COLOR_F 别名与 Win32 RGB 宏等价物。
+// Windows 语义对照：COLORREF = 0x00BBGGRR（RGB 宏按同一位布局合成）。
+#include "AppSettings.h"
+using D2D1_COLOR_F = D2D1::ColorF;
+#ifndef RGB
+#define RGB(r, g, b) ((unsigned int)((unsigned char)(r) \
+    | ((unsigned int)(unsigned char)(g) << 8) \
+    | ((unsigned int)(unsigned char)(b) << 16)))
+#endif
+#endif
 
 namespace theme {
 

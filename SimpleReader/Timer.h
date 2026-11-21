@@ -5,7 +5,12 @@
 #include <memory>
 #include <chrono>
 
+// batch15：本头文件的空实现（Timer/TimerOutput）不使用任何 Win32 符号，
+// Windows.h include 属历史遗留（批13 失败清单）。Windows 保留原 include
+// （既有消费方可能经此传递取得 Win32 类型，行为零变化）；POSIX 不再引入。
+#ifdef _WIN32
 #include <Windows.h>
+#endif
 
 
 // B1 性能：Timer/TimerOutput 已改为无开销空实现。

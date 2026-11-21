@@ -18,8 +18,18 @@
 
 #include "Lang.h"
 
+// batch15：windows.h（批13 失败清单 SimpleReader 层项）→ platform 层等价物。
+// Windows 分支保持 Win32 API 原样（语义零变化）；POSIX 分支用 plat:: 与
+// 标准库实现同语义替身（明细见各函数内注释）。
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "../platform/Platform.h"
+#include <cstdlib>
+#include <cstring>
+#endif
 
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -63,6 +73,8 @@ std::wstring utf8_to_utf16(const std::string& utf8)
 
     constexpr size_t kMaxBytes = 1u << 20;   // 单条文案上限 1 MiB，防御异常数据
     if (utf8.size() > kMaxBytes) return std::wstring();
+
+#ifdef _WIN32
     const int bytes = static_cast<int>(utf8.size());
 
     // 严格模式：出现非法 UTF-8 序列直接判失败
@@ -82,12 +94,68 @@ std::wstring utf8_to_utf16(const std::string& utf8)
     if (done <= 0) return std::wstring();
     out.resize(static_cast<size_t>(done));
     return out;
+#else
+    // POSIX（wchar_t=32 位，wstring 为 UTF-32 码位域）：
+    // 严格模式对齐 MultiByteToWideChar(MB_ERR_INVALID_CHARS)——越长编码、
+    // 截断、代理区编码值、>U+10FFFF 任一即整体失败（返回空串）；
+    // 宽松模式对齐 flag=0——非法序列逐字节替换 U+FFFD 继续。
+    // Windows 分支经 plat::utf8_to_utf16（test_utf 验证过的同语义实现）亦可，
+    // 但其产出 UTF-16 码元还需二次解码为码位，这里直接一次解码到 wchar_t。
+    auto decode = [&utf8](bool lenient) -> std::wstring {
+        const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8.data());
+        const size_t n = utf8.size();
+        std::wstring out;
+        out.reserve(n);
+        size_t i = 0;
+        while (i < n)
+        {
+            const unsigned char c = p[i];
+            size_t need = 0;
+            unsigned cp = 0;
+            if (c < 0x80)                { need = 1; cp = c; }
+            else if ((c & 0xE0) == 0xC0) { need = 2; cp = c & 0x1Fu; }
+            else if ((c & 0xF0) == 0xE0) { need = 3; cp = c & 0x0Fu; }
+            else if ((c & 0xF8) == 0xF0) { need = 4; cp = c & 0x07u; }
+            else
+            {
+                if (!lenient) return std::wstring();
+                out += static_cast<wchar_t>(0xFFFD); ++i; continue;
+            }
+            if (i + need > n)
+            {
+                if (!lenient) return std::wstring();
+                out += static_cast<wchar_t>(0xFFFD); ++i; continue;
+            }
+            bool ok = true;
+            for (size_t k = 1; k < need; ++k)
+            {
+                if ((p[i + k] & 0xC0) != 0x80) { ok = false; break; }
+                cp = (cp << 6) | (p[i + k] & 0x3Fu);
+            }
+            const bool overlong = (need == 2 && cp < 0x80u)
+                               || (need == 3 && cp < 0x800u)
+                               || (need == 4 && cp < 0x10000u);
+            if (!ok || overlong || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+            {
+                if (!lenient) return std::wstring();
+                out += static_cast<wchar_t>(0xFFFD); ++i; continue;
+            }
+            out += static_cast<wchar_t>(cp);
+            i += need;
+        }
+        return out;
+    };
+    std::wstring strict = decode(false);
+    if (!strict.empty() || utf8.empty()) return strict;   // 严格成功（或空输入）即用
+    return decode(true);                                   // 否则宽松兜底
+#endif
 }
 
 // ---------- 工具：取 exe 所在目录（不含文件名，不含结尾斜杠） ----------
 
 std::wstring exe_dir()
 {
+#ifdef _WIN32
     // /sdl 合规：栈上缓冲区改为堆缓冲并显式检查返回长度，避免截断/溢出
     std::vector<wchar_t> buf(32768, L'\0');
     const DWORD n = GetModuleFileNameW(nullptr, buf.data(),
@@ -98,6 +166,16 @@ std::wstring exe_dir()
     const size_t pos = full.find_last_of(L"\\/");
     if (pos == std::wstring::npos) return std::wstring(L".");
     return full.substr(0, pos);
+#else
+    // POSIX：plat::exe_dir() 已返回 exe 所在目录（UTF-8 窄串，POSIX 窄编码即
+    // UTF-8，见 batch14；实现为 /proc/self/exe 的 parent_path + 尾分隔符）。
+    // 语言包路径统一用宽串域：剥掉尾分隔符后转 UTF-32 码位（与本 TU
+    // utf8_to_utf16 的 POSIX 解码同源）。
+    std::string dir = plat::exe_dir();
+    while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+    if (dir.empty()) return std::wstring(L".");
+    return utf8_to_utf16(dir);
+#endif
 }
 
 // ---------- 工具：决定语言包名 ----------
@@ -107,6 +185,11 @@ std::wstring exe_dir()
 //       未设置时按 GetSystemDefaultUILanguage()：主语言为中文 -> zh-CN。
 std::wstring pick_language()
 {
+    // INI 偏好优先（不受是否设置环境变量影响）
+    if (g_pref_lang == "zh-CN") return std::wstring(L"zh-CN");
+    if (g_pref_lang == "en-US") return std::wstring(L"en-US");
+
+#ifdef _WIN32
     char env[32] = { 0 };
     // /sdl 合规：不用 getenv；返回值含义：
     //   0              未设置或值为空
@@ -114,9 +197,6 @@ std::wstring pick_language()
     //   >= sizeof(env) 缓冲区不够（异常取值），放弃并回退到系统语言
     const DWORD n = GetEnvironmentVariableA("SIMPLEADER_LANG", env,
                                             static_cast<DWORD>(sizeof(env)));
-    // INI 偏好优先（不受是否设置环境变量影响）
-    if (g_pref_lang == "zh-CN") return std::wstring(L"zh-CN");
-    if (g_pref_lang == "en-US") return std::wstring(L"en-US");
     if (n > 0 && n < sizeof(env))
     {
         const bool zh = (n >= 2)
@@ -129,6 +209,29 @@ std::wstring pick_language()
     const LANGID primary = static_cast<LANGID>(ui_lang & 0x03FF);   // 主语言 ID
     const bool zh = (primary == 0x0004);                           // 0x0004 = LANG_CHINESE
     return zh ? std::wstring(L"zh-CN") : std::wstring(L"en-US");
+#else
+    // POSIX：std::getenv 对齐 GetEnvironmentVariableA 的「未设置/空 = 0」；
+    // 超长值（>=32）同样视为异常取值，回退系统语言判定。
+    const char* env = std::getenv("SIMPLEADER_LANG");
+    const size_t n = env ? std::strlen(env) : 0;
+    if (n > 0 && n < 32)
+    {
+        const bool zh = (n >= 2)
+            && (env[0] == 'z' || env[0] == 'Z')
+            && (env[1] == 'h' || env[1] == 'H');
+        return zh ? std::wstring(L"zh-CN") : std::wstring(L"en-US");
+    }
+
+    // Linux 无系统 UI 语言 API：取 locale 环境链（LC_ALL → LC_MESSAGES → LANG）
+    // 的语言子标记判定（zh* → 中文；C/POSIX/unset → 非中文）。与
+    // GetSystemDefaultUILanguage 的「系统主语言为中文 → zh-CN」语义同级。
+    const char* loc = std::getenv("LC_ALL");
+    if (!loc || !*loc) loc = std::getenv("LC_MESSAGES");
+    if (!loc || !*loc) loc = std::getenv("LANG");
+    const bool zh = loc && (loc[0] == 'z' || loc[0] == 'Z')
+                        && (loc[1] == 'h' || loc[1] == 'H');
+    return zh ? std::wstring(L"zh-CN") : std::wstring(L"en-US");
+#endif
 }
 
 // ---------- 解析一个语言包文件 ----------
@@ -137,7 +240,9 @@ std::wstring pick_language()
 bool load_one_file(const std::wstring& path,
                    std::unordered_map<std::string, std::wstring>& out)
 {
-    std::ifstream f(path, std::ios::binary);
+    // batch15：经 fs::path 打开——libstdc++ 的 ifstream 不做 wstring 隐式转换
+    //（Windows 宽路径域不变；Linux wchar_t(32 位) 宽串按码位转 UTF-8 窄路径）
+    std::ifstream f(std::filesystem::path(path), std::ios::binary);
     if (!f.is_open()) return false;
 
     std::string data((std::istreambuf_iterator<char>(f)),
@@ -199,10 +304,18 @@ void do_init()
     const std::wstring other =
         (want == L"zh-CN") ? std::wstring(L"en-US") : std::wstring(L"zh-CN");
 
+    // batch15：路径分隔符平台化（POSIX 窄路径即 UTF-8，宽串经 fs::path
+    // 隐式转换后按平台原生命名打开，两平台 load_one_file 的 ifstream 行为不变）
+#ifdef _WIN32
+    const std::wstring lang_dir = dir + L"\\lang\\";
+#else
+    const std::wstring lang_dir = dir + L"/lang/";
+#endif
+
     // 首选语言包；缺失或为空时回退尝试另一种语言包（避免界面整体变裸 key）
-    if (!load_one_file(dir + L"\\lang\\" + want + L".lang", g_table))
+    if (!load_one_file(lang_dir + want + L".lang", g_table))
     {
-        load_one_file(dir + L"\\lang\\" + other + L".lang", g_table);
+        load_one_file(lang_dir + other + L".lang", g_table);
     }
 }
 

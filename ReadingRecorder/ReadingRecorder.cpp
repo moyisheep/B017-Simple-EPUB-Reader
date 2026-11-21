@@ -1,5 +1,10 @@
 #include "ReadingRecorder.h"
-#include <windows.h>
+#include <cstdio>
+#include <cstdlib>
+// batch15：移除无条件 <windows.h>（批13 失败清单）。原 include 实际未被使用——
+// 文件内仅 sqlite3/chrono/std::filesystem 三类 API（LogPrint 为头文件内联实现），
+// 两处浅依赖见下：sqlite3_open16 路径实参改 u16string、REC_DEBUG 改 std::getenv。
+// （fprintf 曾由 windows.h 传递声明，现补 <cstdio> 显式化。）
 
 static int64_t nowUs() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -33,8 +38,11 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     fs::path db_setting_path = dbPath / "Settings.db";
 
     /* ---------- Books.db ---------- */
-    if (sqlite3_open16(db_book_path.wstring().c_str(), &m_dbBook) != SQLITE_OK) 
-    { 
+    // sqlite3_open16 要求 UTF-16（本机字节序）：Windows 上 wstring 即 UTF-16，
+    // Linux（wchar_t=32 位）改经 fs::path::u16string() 稳定取 UTF-16 码元，
+    // Windows 转换结果与原 wstring 逐码元一致（native wide → UTF-16 恒等）。
+    if (sqlite3_open16(db_book_path.u16string().c_str(), &m_dbBook) != SQLITE_OK)
+    {
         LogPrint("Books.db sqlite open failed\n");
         return; 
     }
@@ -77,7 +85,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
         nullptr, nullptr, nullptr);
 
     /* ---------- Time.db ---------- */
-    if (sqlite3_open16(db_time_path.wstring().c_str(), &m_dbTime) != SQLITE_OK)
+    if (sqlite3_open16(db_time_path.u16string().c_str(), &m_dbTime) != SQLITE_OK)
     {
         LogPrint("Time.db sqlite open failed\n");
         return;
@@ -101,7 +109,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     sqlite3_exec(m_dbTime, sqlTime, nullptr, nullptr, nullptr);
 
     /* ---------- Settingss.db ---------- */
-    if (sqlite3_open16(db_setting_path.wstring().c_str(), &m_dbSetting) != SQLITE_OK)
+    if (sqlite3_open16(db_setting_path.u16string().c_str(), &m_dbSetting) != SQLITE_OK)
     {
         LogPrint("Settings.db sqlite open failed\n");
     }
@@ -231,8 +239,10 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
 /* ---------- D1 书签 ---------- */
 bool ReadingRecorder::rec_dbg() {
     static const bool on = [] {
-        char b[8] = {};
-        return GetEnvironmentVariableA("REC_DEBUG", b, sizeof(b)) > 0;
+        // batch15：GetEnvironmentVariableA → std::getenv（批14 Book 层同款；
+        // 仅调试开关，非空即开——两 API 对「已设置任意值」的判定一致）。
+        const char* v = std::getenv("REC_DEBUG");
+        return v != nullptr && v[0] != '\0';
     }();
     return on;
 }

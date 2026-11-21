@@ -1,6 +1,11 @@
 #include "Theme.h"
-#include "Constants.h"
 #include "AppSettings.h"
+// 注：不再 include Constants.h——本 TU 只用其中的 g_cfg 声明（原经 Constants.h:
+// 177 传递），而 Constants.h 无条件引入 Windows.h/CommCtrl.h/mmsystem.h
+// （批13 失败清单），是 Linux 编译的唯一障碍。g_cfg 在此显式 extern（与
+// main.cpp / ui/wx_main.cpp / ui/wx_main_linux.cpp 的定义配对），Win32 消息
+// 协议符号本 TU 一概未用，Windows 下行为零变化。
+extern AppSettings g_cfg;
 
 // C2 主题系统实现。五套预设覆盖报告 05 的 token 清单；
 // g_cfg.background_color / night_mode 同步更新以兼容既有渲染路径。
