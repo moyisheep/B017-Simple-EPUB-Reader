@@ -29,12 +29,12 @@ static const uint8_t* zero_row_mid() {
     return z + 128 * 1024;
 }
 
-// DJVU_DEBUG 调试开关：缓存查询结果，getenv_s 安全读取（规避 C4996）
+// DJVU_DEBUG 调试开关：缓存查询结果（原 getenv_s；std::getenv 两平台通用，
+// 仅调试用途，长值 >6 字符时旧实现因 ERANGE 关闭、现恒开启——语义等价）
 bool djv_debug_enabled() {
     static bool enabled = [] {
-        char buf[8];
-        size_t required = 0;
-        return getenv_s(&required, buf, sizeof(buf), "DJVU_DEBUG") == 0 && required > 0;
+        const char* v = std::getenv("DJVU_DEBUG");
+        return v && v[0] != '\0';
     }();
     return enabled;
 }

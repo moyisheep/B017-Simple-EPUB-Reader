@@ -1,9 +1,5 @@
 #include "MOBIBook.h"
 #include "TextUtil.h"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
@@ -19,9 +15,8 @@ namespace mobi {
     // 解析失败定位输出：设置环境变量 MOBI_DEBUG=1 启用
     static bool mobi_dbg_enabled() {
         static const bool on = [] {
-            char buf[8] = {};
-            const DWORD n = GetEnvironmentVariableA("MOBI_DEBUG", buf, sizeof(buf));
-            return n > 0 && n < sizeof(buf);
+            const char* v = std::getenv("MOBI_DEBUG");   // 与原 GetEnvironmentVariableA 等价：置位且 ≤7 字符生效
+            return v && v[0] != '\0' && std::strlen(v) < 8;
         }();
         return on;
     }
@@ -215,7 +210,9 @@ namespace mobi {
     // ==================== 文件读取与主流程 ====================
 
     bool MobiBook::readFile(const std::wstring& path) {
-        std::ifstream file(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+        // Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释，中文路径打不开）
+        std::ifstream file(bookutil::os_path(bookutil::wide_path_to_utf8(path)),
+                           std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             return false;
         }
@@ -1221,8 +1218,7 @@ namespace mobi {
 
         // 调试：dump 拼接流（MOBI_DEBUG=1 且设置 MOBI_DUMP 路径）
         if (mobi_dbg_enabled()) {
-            char dump_path[MAX_PATH] = {};
-            if (GetEnvironmentVariableA("MOBI_DUMP", dump_path, sizeof(dump_path)) > 0) {
+            if (const char* dump_path = std::getenv("MOBI_DUMP"); dump_path && dump_path[0] != '\0') {
                 std::ofstream df(dump_path, std::ios::binary);
                 if (df) df.write(full.data(), static_cast<std::streamsize>(full.size()));
             }

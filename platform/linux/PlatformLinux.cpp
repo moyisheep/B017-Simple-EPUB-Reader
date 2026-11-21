@@ -7,12 +7,15 @@
 #include "../Platform.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <thread>
 #include <chrono>
 #include <atomic>
 #include <mutex>
 #include <vector>
+#include <iconv.h>
+#include <langinfo.h>
 
 namespace fs = std::filesystem;
 
@@ -97,6 +100,99 @@ void stop_precise_timer(uintptr_t id)
 // 一期 Linux 渲染线程通知由 VirtualDoc 的条件变量轮询链路兜底（功能不受阻）。
 void post_to_ui(void* /*native_window*/, std::uint32_t /*msg*/, std::uintptr_t, std::uintptr_t)
 {
+}
+
+// ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------
+namespace {
+
+// 逐字节 Latin-1 兜底（0x00-0xFF → U+0000-U+00FF）：永不失败、字节可逆
+std::string latin1_to_utf8(const char* data, size_t len)
+{
+    std::string out;
+    out.reserve(len * 2);
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back(static_cast<char>(0xC0 | (c >> 6)));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        }
+    }
+    return out;
+}
+
+// iconv 整段转换：成功（输入全部消费）返回 true；EILSEQ/EINVAL/open 失败返回 false
+bool iconv_convert(const char* from_codeset, const char* data, size_t len, std::string& out)
+{
+    // glibc：iconv 参数是 char**；POSIX 声明为 const char** —— 以 void* 中转消差异
+    iconv_t cd = iconv_open("UTF-8", from_codeset);
+    if (cd == (iconv_t)-1) return false;
+
+    char* in_buf = const_cast<char*>(data);
+    size_t in_left = len;
+    // 输出最坏膨胀：1 字节（Latin-1 0x80-0xFF / CP1252 € 等）→ 3 字节，取 4 倍留余
+    std::string buf;
+    buf.resize(len * 4 + 16);
+    char* out_buf = buf.data();
+    size_t out_left = buf.size();
+
+    const size_t rc = iconv(cd, &in_buf, &in_left, &out_buf, &out_left);
+    iconv_close(cd);
+    if (rc == static_cast<size_t>(-1) || in_left != 0) return false;
+
+    out.append(buf.data(), buf.size() - out_left);
+    return true;
+}
+
+// Windows 代码页 ID → glibc iconv 名（按命中顺序；glibc 均为标准 gconv 模块）
+const char* const* iconv_names_for(int codepage)
+{
+    static const char* const cp936[]  = { "GBK", "CP936", "GB18030", nullptr };
+    static const char* const cp950[]  = { "BIG5", "CP950", nullptr };
+    static const char* const cp932[]  = { "SHIFT_JIS", "CP932", "SJIS", nullptr };
+    static const char* const cp949[]  = { "EUC-KR", "CP949", nullptr };
+    static const char* const cp1251[] = { "CP1251", "WINDOWS-1251", nullptr };
+    static const char* const cp1252[] = { "CP1252", "WINDOWS-1252", nullptr };
+    static const char* const cp54936[] = { "GB18030", nullptr };
+    switch (codepage) {
+    case 936:   return cp936;    // GBK（简体中文 ANSI）
+    case 950:   return cp950;    // Big5（繁体中文 ANSI）
+    case 932:   return cp932;    // Shift-JIS（日文 ANSI）
+    case 949:   return cp949;    // EUC-KR（韩文 ANSI）
+    case 1251:  return cp1251;   // 西里尔
+    case 1252:  return cp1252;   // 西欧（Windows Latin-1 超集）
+    case 54936: return cp54936;  // GB18030
+    default:    return nullptr;  // 0=ACP 走专用路径；65001=UTF-8 透传；未知=原样透传
+    }
+}
+
+} // namespace
+
+std::string acp_to_utf8(const char* data, size_t len)
+{
+    if (!data || len == 0) return {};
+    // Linux 无 ACP 概念：等价物 = locale 字符集（nl_langinfo(CODESET)，随环境变化）。
+    // C/POSIX locale 下为 ASCII，高位字节转不动 → Latin-1 兜底；与 Windows 非 CJK
+    // 区域 ACP 回退产生乱码的行为同级（见 batch14 报告「语义对齐」节）。
+    const char* cs = nl_langinfo(CODESET);
+    std::string out;
+    if (cs && *cs && iconv_convert(cs, data, len, out)) return out;
+    return latin1_to_utf8(data, len);
+}
+
+std::string codepage_to_utf8(int codepage, const char* data, size_t len)
+{
+    if (!data || len == 0) return {};
+    if (codepage == 65001) return std::string(data, len);   // UTF-8：原样透传
+    if (codepage == 0)     return acp_to_utf8(data, len);   // 0 = CP_ACP
+    if (const char* const* names = iconv_names_for(codepage)) {
+        std::string out;
+        for (int i = 0; names[i]; ++i)
+            if (iconv_convert(names[i], data, len, out)) return out;
+    }
+    // 未知代码页/转码失败：原字节透传（调用方按「转不动 = 原样」处理）
+    return std::string(data, len);
 }
 
 } // namespace plat

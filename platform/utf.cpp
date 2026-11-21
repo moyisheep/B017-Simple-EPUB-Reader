@@ -27,13 +27,27 @@ inline bool utf8_cont(unsigned char c) { return (c & 0xC0) == 0x80; }
 
 } // namespace
 
+// 指针零拷贝版本（声明提前：string 重载委托到此）
+std::u16string utf8_to_utf16(const char* raw_data, size_t n);
+std::string     utf16_to_utf8(const char16_t* raw_data, size_t n);
+
 std::u16string utf8_to_utf16(const std::string& utf8)
 {
-    std::u16string out;
-    out.reserve(utf8.size());
+    return utf8_to_utf16(utf8.data(), utf8.size());
+}
 
-    const auto* p   = reinterpret_cast<const unsigned char*>(utf8.data());
-    const size_t n  = utf8.size();
+std::string utf16_to_utf8(const std::u16string& utf16)
+{
+    return utf16_to_utf8(utf16.data(), utf16.size());
+}
+
+std::u16string utf8_to_utf16(const char* raw_data, size_t n)
+{
+    std::u16string out;
+    if (!raw_data || n == 0) return out;
+    out.reserve(n);
+
+    const auto* p   = reinterpret_cast<const unsigned char*>(raw_data);
     size_t i = 0;
 
     while (i < n)
@@ -74,21 +88,21 @@ std::u16string utf8_to_utf16(const std::string& utf8)
     return out;
 }
 
-std::string utf16_to_utf8(const std::u16string& utf16)
+std::string utf16_to_utf8(const char16_t* raw_data, size_t n)
 {
     std::string out;
-    out.reserve(utf16.size() * 2);
+    if (!raw_data || n == 0) return out;
+    out.reserve(n * 2);
 
     size_t i = 0;
-    const size_t n = utf16.size();
     while (i < n)
     {
         char32_t cp;
-        const char16_t u = static_cast<char16_t>(utf16[i]);
+        const char16_t u = static_cast<char16_t>(raw_data[i]);
         if (u >= 0xD800 && u <= 0xDBFF)                  // 高代理
         {
             if (i + 1 >= n) { out += "\xEF\xBF\xBD"; break; }   // 尾部孤立高代理
-            const char16_t lo = static_cast<char16_t>(utf16[i + 1]);
+            const char16_t lo = static_cast<char16_t>(raw_data[i + 1]);
             if (lo < 0xDC00 || lo > 0xDFFF)
             {
                 out += "\xEF\xBF\xBD";                   // 非配对：替换符，继续

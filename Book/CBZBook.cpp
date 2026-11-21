@@ -90,20 +90,20 @@ bool CBZBook::load(const std::wstring& path) {
     if (path.empty()) return false;
     const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
 
-    std::ifstream probe(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+    std::ifstream probe(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!probe) return false;
     const std::streamsize fsz = probe.tellg();
     if (fsz < 0 || static_cast<uint64_t>(fsz) > CBZ_MAX_FILE) return false;
     probe.close();
 
-    // 宽路径打开（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
-    // vcpkg miniz 3.1.0 无 mz_zip_reader_init_file_w：_wfopen + init_cfile 通道，
-    // FILE* 归本类管理，clear 时 fclose。
-    _wfopen_s(&impl->zip_file, path.c_str(), L"rb");
+    // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
+    // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
+    // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear 时 fclose。
+    impl->zip_file = bookutil::fopen_utf8(path8, "rb");
     if (!impl->zip_file) return false;
-    _fseeki64(impl->zip_file, 0, SEEK_END);
-    const long long zsz = _ftelli64(impl->zip_file);
-    _fseeki64(impl->zip_file, 0, SEEK_SET);
+    bookutil::fseek64(impl->zip_file, 0, SEEK_END);
+    const long long zsz = bookutil::ftell64(impl->zip_file);
+    bookutil::fseek64(impl->zip_file, 0, SEEK_SET);
     if (zsz <= 0 || static_cast<uint64_t>(zsz) > CBZ_MAX_FILE ||
         !mz_zip_reader_init_cfile(&impl->zip, impl->zip_file,
             static_cast<mz_uint64>(zsz), 0)) {

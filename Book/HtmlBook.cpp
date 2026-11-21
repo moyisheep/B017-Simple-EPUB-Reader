@@ -1,6 +1,5 @@
 #include "HtmlBook.h"
 #include "TextUtil.h"
-#include <windows.h>
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -110,7 +109,7 @@ bool HtmlBook::load(const std::wstring& path) {
     const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
     set_paths(path8);
 
-    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamsize sz = f.tellg();
     if (sz < 0 || static_cast<uint64_t>(sz) > HTML_MAX_FILE) return false;
@@ -262,8 +261,8 @@ std::vector<uint8_t> HtmlBook::get_binary(std::string base_url, std::string url)
     if (bookutil::is_unsafe_local_resource(url)) return {};
 
     std::string full = impl->current_dir + url;
-    // 本地资源为磁盘路径：UTF-8 窄串经 CP_UTF8 显式转宽后打开（窄构造按 ANSI 解释，中文资源打不开）
-    std::ifstream f(bookutil::utf8_path_to_wide(full), std::ios::binary | std::ios::ate);
+    // 本地资源为磁盘路径：经 os_path 打开（Win=宽路径；POSIX=UTF-8 字节透传，中文资源不误入 ANSI 域）
+    std::ifstream f(bookutil::os_path(full), std::ios::binary | std::ios::ate);
     if (!f) return {};
     const std::streamsize sz = f.tellg();
     if (sz < 0 || static_cast<uint64_t>(sz) > HTML_MAX_RES) return {};

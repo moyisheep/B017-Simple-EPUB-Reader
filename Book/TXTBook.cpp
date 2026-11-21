@@ -122,7 +122,7 @@ bool TextBook::load(const std::wstring& path) {
     impl->current_dir = (slash != std::string::npos)
         ? path8.substr(0, slash + 1) : "./";
 
-    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamsize sz = f.tellg();
     if (sz < 0 || static_cast<uint64_t>(sz) > TXT_MAX_FILE) return false;

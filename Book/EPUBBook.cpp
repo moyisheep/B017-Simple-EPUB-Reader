@@ -4,11 +4,11 @@
 #include <cstdio>
 namespace fs = std::filesystem;
 
-// UTF-8 字节串 → fs::path：经 CP_UTF8 显式转宽构造，避开 fs::path 窄构造的
-// ANSI(ACP) 解码——否则中文内部路径经 generic_string() 往返后与 zip 中央
-// 目录字节名不一致，read_zip 定位失败（audit B-03）。
+// UTF-8 字节串 → fs::path：经 os_path（Win=CP_UTF8 显式转宽构造，POSIX=窄串直用），
+// 避开 Windows fs::path 窄构造的 ANSI(ACP) 解码——否则中文内部路径经
+// generic_string() 往返后与 zip 中央目录字节名不一致，read_zip 定位失败（audit B-03）。
 static fs::path fs_path_from_u8(const std::string& s) {
-    return fs::path(bookutil::utf8_path_to_wide(s));
+    return fs::path(bookutil::os_path(s));
 }
 // fs::path → UTF-8 字节串：从宽字符域经 CP_UTF8 显式转回，同上不经 ANSI 代码页
 static std::string fs_path_to_u8(const fs::path& p) {
@@ -654,15 +654,16 @@ bool EPUBBook::load(const std::wstring& epub_path)
     if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }
     memset(&zip, 0, sizeof(zip));
 
-    // 宽路径打开（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
-    // vcpkg miniz 3.1.0 无 mz_zip_reader_init_file_w：_wfopen + init_cfile 通道，
-    // FILE* 归本类管理，clear/析构时 fclose。
-    _wfopen_s(&m_zip_file, epub_path.c_str(), L"rb");
+    // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
+    // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
+    // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear/析构时 fclose。
+    m_zip_file = bookutil::fopen_utf8(
+        bookutil::wide_path_to_utf8(epub_path), "rb");
     long long fsz = -1;
     if (m_zip_file) {
-        _fseeki64(m_zip_file, 0, SEEK_END);
-        fsz = _ftelli64(m_zip_file);
-        _fseeki64(m_zip_file, 0, SEEK_SET);
+        bookutil::fseek64(m_zip_file, 0, SEEK_END);
+        fsz = bookutil::ftell64(m_zip_file);
+        bookutil::fseek64(m_zip_file, 0, SEEK_SET);
     }
     if (!m_zip_file || fsz <= 0 ||
         !mz_zip_reader_init_cfile(&zip, m_zip_file,

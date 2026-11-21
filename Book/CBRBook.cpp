@@ -1,7 +1,7 @@
 #include "CBRBook.h"
 #include "RarUnpack.h"
 #include "TextUtil.h"
-#include <windows.h>
+#include <cstdlib>
 #include <fstream>
 #include <algorithm>
 #include <cctype>
@@ -28,9 +28,8 @@ namespace {
     // 调试输出开关（环境变量 CBR_DEBUG=1）
     static bool cbr_dbg_enabled() {
         static const bool on = [] {
-            char buf[8] = {};
-            const DWORD n = GetEnvironmentVariableA("CBR_DEBUG", buf, sizeof(buf));
-            return n > 0 && n < sizeof(buf);
+            const char* v = std::getenv("CBR_DEBUG");   // 与原 GetEnvironmentVariableA 等价：置位且 ≤7 字符生效
+            return v && v[0] != '\0' && std::strlen(v) < 8;
         }();
         return on;
     }
@@ -120,13 +119,10 @@ struct CBRBook::Impl {
     // 已解压页缓存（LRU）
     std::map<size_t, std::vector<uint8_t>> page_cache;
     size_t cache_bytes = 0;
+    // RAR 条目名 ACP → UTF-8（plat 层：Win=CP_ACP；Linux=locale 字符集 → Latin-1 兜底）
     std::string ansi_to_utf8(const std::string& s) const {
         if (s.empty()) return s;
-        const int wl = MultiByteToWideChar(CP_ACP, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-        if (wl <= 0) return s;
-        std::wstring w(static_cast<size_t>(wl), L'\0');
-        MultiByteToWideChar(CP_ACP, 0, s.data(), static_cast<int>(s.size()), w.data(), wl);
-        return bookutil::wide_to_utf8(w);
+        return plat::acp_to_utf8(s.data(), s.size());
     }
 
     OCFPackage package;
@@ -440,7 +436,7 @@ bool CBRBook::load(const std::wstring& path) {
     if (path.empty()) return false;
     const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
 
-    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamoff fsz = f.tellg();
     if (fsz <= 0 || static_cast<uint64_t>(fsz) > CBR_MAX_FILE) return false;

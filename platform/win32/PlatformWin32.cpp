@@ -103,4 +103,32 @@ void post_to_ui(void* native_window, std::uint32_t msg, std::uintptr_t wp, std::
                      static_cast<WPARAM>(wp), static_cast<LPARAM>(lp));
 }
 
+// ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------
+namespace {
+
+// 多字节代码页 → UTF-16 → UTF-8（经本层 UTF 实现，不直接调 WideCharToMultiByte）
+std::string codepage_to_utf8_impl(UINT codepage, const char* data, size_t len)
+{
+    if (!data || len == 0) return {};
+    // flags=0：非法字节→系统替换符，不整段失败（与既有调用点行为一致）
+    const int wl = MultiByteToWideChar(codepage, 0, data, static_cast<int>(len), nullptr, 0);
+    if (wl <= 0) return std::string(data, len);   // 解码失败 = 原样透传
+    std::wstring w(static_cast<size_t>(wl), L'\0');
+    MultiByteToWideChar(codepage, 0, data, static_cast<int>(len), w.data(), wl);
+    const std::u16string u16(reinterpret_cast<const char16_t*>(w.c_str()), w.size());
+    return utf16_to_utf8(u16);
+}
+
+} // namespace
+
+std::string acp_to_utf8(const char* data, size_t len)
+{
+    return codepage_to_utf8_impl(CP_ACP, data, len);
+}
+
+std::string codepage_to_utf8(int codepage, const char* data, size_t len)
+{
+    return codepage_to_utf8_impl(static_cast<UINT>(codepage), data, len);
+}
+
 } // namespace plat

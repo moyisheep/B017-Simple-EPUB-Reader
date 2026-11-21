@@ -21,8 +21,28 @@ namespace plat {
 
 // ---------- UTF 转换（纯标准 C++ 实现，platform/utf.cpp，三平台共用） ----------
 // 非法字节序列返回空串；合法性与 Windows API 行为对齐由 tests/test_utf.cpp 验证。
+// 指针重载（batch14）：零拷贝版本，供整册大文件（TXT/HTML）检测路径使用，
+// 语义与 string 版完全一致（data 为 nullptr 或 len 为 0 → 空结果）。
 std::u16string utf8_to_utf16(const std::string& utf8);
 std::string     utf16_to_utf8(const std::u16string& utf16);
+std::u16string utf8_to_utf16(const char* data, size_t len);
+std::string     utf16_to_utf8(const char16_t* data, size_t len);
+
+// ---------- 代码页降级解码（batch14，Book 层 ACP 回退的等价物） ----------
+// ACP（Windows 系统 ANSI 代码页）→ UTF-8：
+//   Windows = MultiByteToWideChar(CP_ACP, 0)（非法字节→系统替换符，不失败）；
+//   Linux   = locale 字符集（nl_langinfo(CODESET)）经 iconv，转不动时逐字节
+//             Latin-1 兜底（0x80-0xFF → U+0080-U+00FF），永不失败、字节可逆。
+// 说明：Linux 无 ACP 概念，取 locale 字符集为最贴近的系统默认编码；与 Windows
+// 非 CJK 区域下 ACP 回退得到乱码的行为同级（详见 batch14 报告「语义对齐」节）。
+std::string acp_to_utf8(const char* data, size_t len);
+
+// 指定 Windows 代码页 ID → UTF-8（CHM charset 表：936/950/932/949/1251/1252…）：
+//   Windows = MultiByteToWideChar(codepage, 0)；
+//   Linux   = 代码页 → iconv 名（GBK/BIG5/SHIFT_JIS/EUC-KR/CP1251/CP1252）。
+// codepage 0 = ACP（同上）；65001 = UTF-8 原样透传；未知代码页/转码失败 =
+// 原字节透传（调用方按「转不动 = 原样」处理，与既有 CHM ansi_to_utf8 语义一致）。
+std::string codepage_to_utf8(int codepage, const char* data, size_t len);
 
 // ---------- 环境查询（返回 UTF-8 路径，目录带尾部分隔符） ----------
 std::string documents_dir();   // 用户文档目录（Win: SHGetKnownFolderPath）

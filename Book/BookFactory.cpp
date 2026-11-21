@@ -9,6 +9,7 @@
 #include "CBRBook.h"
 #include "CHMBook.h"
 #include "PDFBook.h"
+#include "TextUtil.h"
 #include <cctype>
 #include <cstring>
 #include <fstream>
@@ -26,9 +27,10 @@ namespace {
     }
 
     // 读文件头（魔数嗅探用）；失败/空文件返回空。
-    // MSVC 扩展：ifstream 接受 const wchar_t*（窄构造按 ANSI 解释路径，中文路径打不开）
+    // 经 os_path 边界（Win=宽路径，规避窄构造按 ANSI 解释；POSIX=UTF-8 字节透传）
     std::vector<uint8_t> read_head(const std::wstring& path, size_t n) {
-        std::ifstream f(path.c_str(), std::ios::binary);
+        std::ifstream f(bookutil::os_path(bookutil::wide_path_to_utf8(path)),
+                        std::ios::binary);
         if (!f) return {};
         std::vector<uint8_t> h(n);
         f.read(reinterpret_cast<char*>(h.data()), static_cast<std::streamsize>(n));

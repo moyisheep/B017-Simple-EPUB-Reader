@@ -96,28 +96,23 @@ set(CORE_BOOK_SOURCES
     Book/DjVuIW44.cpp
 )
 
-# Windows 专属 Book TU（GCC 12 / Debian 12 实测编译失败，M-4 源码零改动、
-# CMake 层跳过；去 Windows 化清单 = cross-platform-plan 步骤 4 工作量输入）：
-#   Book/CBRBook|CHMBook|MOBIBook|HtmlBook|PDFBook|TXTBook|EPUBBook|CBZBook|
-#   MarkdownBook|DJVUBook.cpp —— 直接或经 Book/TextUtil.h 无条件 #include <windows.h>
-#   Book/DjVuCodec.cpp   —— MSVC CRT 专属 getenv_s（Linux 用 getenv）
-#   Book/BookFactory.cpp —— MSVC 扩展 ifstream(const wchar_t*)（Linux 需 fs::path）
-if(WIN32)
-    list(APPEND CORE_BOOK_SOURCES
-        Book/BookFactory.cpp
-        Book/CBZBook.cpp
-        Book/CBRBook.cpp
-        Book/PDFBook.cpp
-        Book/CHMBook.cpp
-        Book/DJVUBook.cpp
-        Book/DjVuCodec.cpp
-        Book/EPUBBook.cpp
-        Book/HtmlBook.cpp
-        Book/MarkdownBook.cpp
-        Book/MOBIBook.cpp
-        Book/TXTBook.cpp
-    )
-endif()
+# Book 全量源集（batch14 起两平台通用：TextUtil.h 收敛 platform 层，调用点
+# 经 os_path/fopen_utf8 边界，PDFBook 的 pdfium 加载按 _WIN32 分支 dlopen；
+# M-4 时代的 WIN32 门已移除——此前失败清单见 docs/reports/batch13-linux-build.md §4）
+list(APPEND CORE_BOOK_SOURCES
+    Book/BookFactory.cpp
+    Book/CBZBook.cpp
+    Book/CBRBook.cpp
+    Book/PDFBook.cpp
+    Book/CHMBook.cpp
+    Book/DJVUBook.cpp
+    Book/DjVuCodec.cpp
+    Book/EPUBBook.cpp
+    Book/HtmlBook.cpp
+    Book/MarkdownBook.cpp
+    Book/MOBIBook.cpp
+    Book/TXTBook.cpp
+)
 
 set(CORE_LITEHTML_SOURCES
     litehtml/src/background.cpp
@@ -229,9 +224,12 @@ target_include_directories(core
         ${STB_INCLUDE_DIR}
 )
 
-# Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_win 经传递自动获得
+# Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_win 经传递自动获得。
+# platform（batch14）：Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
+# core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 Platform.h 头路径。
 target_link_libraries(core
     PUBLIC
+        platform
         miniz::miniz
         tinyxml2::tinyxml2
         lunasvg::lunasvg
@@ -560,6 +558,12 @@ endif()
 add_library(platform STATIC ${PLATFORM_SOURCES})
 target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/platform)
 target_compile_features(platform PUBLIC cxx_std_20)
+# batch14：platform 自身实现用到 winmm（timeSetEvent/TimeKillEvent，精确定时器），
+# 声明在 platform 接口上——任何拉入 PlatformWin32.obj 的消费方（含经 core 传递的
+# test_headless_render/test_formats_and_render）自动获得 winmm，不再依赖各 exe 手动补链。
+if(WIN32)
+    target_link_libraries(platform PUBLIC winmm)
+endif()
 
 # 平台层单测 + 安全/边界回归测试：接入 CTest 并随默认构建一起编译，
 # 保证修过的安全边界不会被后续改动悄悄回退。

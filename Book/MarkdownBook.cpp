@@ -46,7 +46,7 @@ bool MarkdownBook::load(const std::wstring& path) {
     const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
     set_paths(path8);
 
-    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamsize sz = f.tellg();
     if (sz < 0 || static_cast<uint64_t>(sz) > MD_MAX_FILE) return false;

@@ -1,9 +1,5 @@
 #include "CHMBook.h"
 #include "TextUtil.h"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 #include <cstdint>
 #include <cstring>
 #include <cctype>
@@ -15,15 +11,12 @@
 #include <map>
 #include <algorithm>
 #include <fstream>
-#include <cstdio>
-#include <cstdlib>
 
 // 解析失败定位输出：设置环境变量 CHM_DEBUG=1 启用
 static bool chm_dbg_enabled() {
     static const bool on = [] {
-        char buf[8] = {};
-        const DWORD n = GetEnvironmentVariableA("CHM_DEBUG", buf, sizeof(buf));
-        return n > 0 && n < sizeof(buf);
+        const char* v = std::getenv("CHM_DEBUG");   // 与原 GetEnvironmentVariableA 等价：置位且 ≤7 字符生效
+        return v && v[0] != '\0' && std::strlen(v) < 8;
     }();
     return on;
 }
@@ -546,21 +539,17 @@ namespace {
         return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
     }
 
+    // 严格 UTF-8 校验（等价 Win32 CP_UTF8 + MB_ERR_INVALID_CHARS；空输入 = 失败）
     bool is_utf8_valid(const uint8_t* p, size_t n) {
-        const int rc = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-            reinterpret_cast<const char*>(p), static_cast<int>(n), nullptr, 0);
-        return rc > 0;
+        if (n == 0) return false;
+        return !plat::utf8_to_utf16(reinterpret_cast<const char*>(p), n).empty();
     }
 
-    std::string ansi_to_utf8(const uint8_t* p, size_t n, UINT codepage) {
-        if (n == 0) return {};
-        int wl = MultiByteToWideChar(codepage, 0,
-            reinterpret_cast<const char*>(p), static_cast<int>(n), nullptr, 0);
-        if (wl <= 0) return std::string(reinterpret_cast<const char*>(p), n);
-        std::wstring w(static_cast<size_t>(wl), L'\0');
-        MultiByteToWideChar(codepage, 0,
-            reinterpret_cast<const char*>(p), static_cast<int>(n), w.data(), wl);
-        return bookutil::wide_to_utf8(w);
+    // 指定代码页 → UTF-8（plat 层：Win=MultiByteToWideChar；Linux=iconv 名映射）；
+    // 转码失败 = 原字节透传（原 fallback 语义）
+    std::string ansi_to_utf8(const uint8_t* p, size_t n, int codepage) {
+        return plat::codepage_to_utf8(codepage,
+            reinterpret_cast<const char*>(p), n);
     }
 
     // 目录名 → 查找键：去 BOM、统一 '/'、去首部 "./"、小写
@@ -1049,7 +1038,7 @@ struct CHMBook::Impl {
     std::string html_to_utf8(const std::vector<uint8_t>& raw) {
         std::string raw_str(reinterpret_cast<const char*>(raw.data()), raw.size());
         std::string lower = bookutil::ascii_lower(raw_str);
-        UINT cp = 0;
+        int cp = 0;   // 0 = CP_ACP（Windows 数值即 0；Linux 端 plat::codepage_to_utf8 映射 ACP 等价路径）
         size_t cs = lower.find("charset=");
         while (cs != std::string::npos && cp == 0) {
             size_t vs = cs + 8;
@@ -1069,13 +1058,13 @@ struct CHMBook::Impl {
             else if (enc == "utf-8") {
                 if (is_utf8_valid(reinterpret_cast<const uint8_t*>(raw_str.data()), raw_str.size()))
                     return raw_str;
-                return ansi_to_utf8(raw.data(), raw.size(), CP_ACP);
+                return ansi_to_utf8(raw.data(), raw.size(), 0 /* CP_ACP */);
             }
             cs = lower.find("charset=", ve);
         }
         if (cp == 0) {
             if (is_utf8_valid(raw.data(), raw.size())) return raw_str;
-            cp = CP_ACP;
+            cp = 0;   // CP_ACP：保持 0，由 plat 层解释
         }
         // 替换 charset 声明为 utf-8，避免渲染器误判
         std::string out = ansi_to_utf8(raw.data(), raw.size(), cp);
@@ -1383,7 +1372,7 @@ bool CHMBook::load(const std::wstring& path) {
     if (path.empty()) return false;
     const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
 
-    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);   // MSVC：ifstream 接受宽路径
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamoff fsz = f.tellg();
     if (fsz <= 0 || static_cast<uint64_t>(fsz) > CHM_MAX_FILE) return false;

@@ -371,8 +371,8 @@ bool DjVuBook::load(const std::wstring& book_path) {
     impl->current_dir = (last_slash != std::string::npos)
         ? path8.substr(0, last_slash + 1) : "./";
 
-    // 一次性读入文件（带上限）；MSVC：ifstream 接受宽路径（窄构造按 ANSI 解释）
-    std::ifstream file(book_path.c_str(), std::ios::binary | std::ios::ate);
+    // 一次性读入文件（带上限）；Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释）
+    std::ifstream file(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
     if (!file) return false;
     std::streamsize fsize = file.tellg();
     if (fsize < 16 || static_cast<uint64_t>(fsize) > DJVU_MAX_FILE_SIZE) return false;

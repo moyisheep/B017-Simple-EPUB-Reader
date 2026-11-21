@@ -1,13 +1,19 @@
+#ifdef _WIN32
 #define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>              // dlopen/dlsym（pdfium 运行期加载）
+#endif
 #include "PDFBook.h"
 #include "TextUtil.h"
-#include <windows.h>
+#include "../platform/Platform.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <list>
@@ -53,9 +59,8 @@ namespace {
 // ---------- 调试开关（环境变量 PDF_DEBUG=1） ----------
 bool pdf_dbg_on() {
     static const bool on = [] {
-        char buf[8] = {};
-        const DWORD n = GetEnvironmentVariableA("PDF_DEBUG", buf, sizeof(buf));
-        return n > 0 && n < sizeof(buf) && buf[0] != '0';   // "0"/空串视为关闭
+        const char* v = std::getenv("PDF_DEBUG");   // 与原 GetEnvironmentVariableA 等价（buf[0]!='0' 语义保留）
+        return v && v[0] != '\0' && v[0] != '0' && std::strlen(v) < 8;
     }();
     return on;
 }
@@ -68,7 +73,9 @@ void pdf_dbg(const char* fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     fprintf(stderr, "[pdfium] %s\n", buf);
+#ifdef _WIN32
     OutputDebugStringA(buf);
+#endif
 }
 
 // ---------- 上限常量（对齐 CBZ/DjVu 的既有约定） ----------
@@ -173,7 +180,11 @@ typedef FPDF_DOCUMENT (*FPDFAvail_GetDocument_t)(FPDF_AVAIL avail, const char* p
 
 // 函数集合（进程级单例，见 pdfium_api()）
 struct PdfiumApi {
-    HMODULE dll = nullptr;
+#ifdef _WIN32
+    HMODULE dll = nullptr;         // LoadLibraryExW 句柄
+#else
+    void* dll = nullptr;           // dlopen 句柄
+#endif
     std::string err;               // 加载失败原因（UTF-8）
     bool ok = false;               // 必需组全部就绪
 
@@ -227,6 +238,7 @@ struct PdfiumApi {
 
 // 加载 DLL 并解析全部函数指针（仅在 call_once 内执行一次）
 void load_pdfium(PdfiumApi& api) {
+#ifdef _WIN32
     // 安全加载：只从「exe 所在目录」及其 third_party\pdfium 子目录按绝对全路径加载。
     // 不使用裸 DLL 名或相对 CWD 路径——二者走默认搜索顺序（CWD / PATH），
     // 攻击者可在用户打开 PDF 时以同名 DLL 劫持进程（任意代码执行）。
@@ -264,6 +276,33 @@ void load_pdfium(PdfiumApi& api) {
         pdf_dbg("%-32s %s", name, p ? "resolved" : "MISSING");
         return p;
     };
+#else
+    // Linux：dlopen 绝对全路径，与 Windows 同策略——只用 exe 所在目录
+    // （plat::exe_dir()，尾部带分隔符）及其 third_party/pdfium 子目录，
+    // 不用裸库名与相对 CWD 路径（防同名库劫持）。
+    void* dll = nullptr;
+    const std::string exe = plat::exe_dir();
+    if (!exe.empty()) {
+        // 部署形态 1：POST_BUILD 把 libpdfium.so 复制到 exe 同级目录
+        dll = dlopen((exe + "libpdfium.so").c_str(), RTLD_LAZY | RTLD_LOCAL);
+        // 部署形态 2：源码树 third_party/pdfium/（开发目录）
+        if (!dll)
+            dll = dlopen((exe + "third_party/pdfium/libpdfium.so").c_str(), RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (!dll) {
+        api.err = "未找到 libpdfium.so（third_party/pdfium/）";
+        const char* dlerr = dlerror();
+        pdf_dbg("%s (dlerror=%s)", api.err.c_str(), dlerr ? dlerr : "");
+        return;
+    }
+    api.dll = dll;
+
+    auto proc = [&dll](const char* name) -> void* {
+        void* p = dlsym(dll, name);
+        pdf_dbg("%-32s %s", name, p ? "resolved" : "MISSING");
+        return p;
+    };
+#endif
 
     api.InitLibraryWithConfig = (FPDF_InitLibraryWithConfig_t)proc("FPDF_InitLibraryWithConfig");
     api.DestroyLibrary        = (FPDF_DestroyLibrary_t)proc("FPDF_DestroyLibrary");
@@ -383,15 +422,16 @@ FPDF_BOOL mem_data_avail(PDF_FILEAVAIL* /*pThis*/, size_t /*offset*/, size_t /*s
 }
 
 // ---------- UTF-16LE → UTF-8 ----------
-// GetMetaText / FPDFBookmark_GetTitle / FPDFText_GetText 返回的都是 UTF-16LE
+// GetMetaText / FPDFBookmark_GetTitle / FPDFText_GetText 返回的都是 UTF-16LE。
+// 码元不依赖 wchar_t 宽度（Linux wchar_t=32 位，不能 reinterpret 成 wchar_t*）：
+// 直接走 plat::utf16_to_utf8 指针零拷贝重载。
 std::string utf16le_to_utf8(const void* buf, size_t bytes) {
     if (!buf || bytes < 2) return {};
     const uint16_t* p = static_cast<const uint16_t*>(buf);
     size_t units = bytes / 2;
     while (units > 0 && p[units - 1] == 0) --units;   // 去掉结尾 NUL（可能多个）
     if (units == 0) return {};
-    std::wstring w(reinterpret_cast<const wchar_t*>(p), units);
-    return bookutil::wide_to_utf8(w);
+    return plat::utf16_to_utf8(reinterpret_cast<const char16_t*>(p), units);
 }
 
 // ---------- 内置 PNG 编码器 ----------
@@ -682,9 +722,9 @@ struct PDFBook::Impl {
                 const int got = api.Text_GetText(tp, 0, n, buf.data());
                 if (got > 1) {   // 返回值含结尾 NUL
                     const int units = got - 1;
-                    out = bookutil::wide_to_utf8(std::wstring(
-                        reinterpret_cast<const wchar_t*>(buf.data()),
-                        static_cast<size_t>(units)));
+                    out = plat::utf16_to_utf8(
+                        reinterpret_cast<const char16_t*>(buf.data()),
+                        static_cast<size_t>(units));
                 }
             }
             api.Text_ClosePage(tp);
@@ -714,7 +754,7 @@ bool PDFBook::load(const std::wstring& path) {
     const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存（错误文案同域）
 
     // 读整本入内存（pdfium 内存加载不复制，file_data 须随 doc 常驻）
-    std::ifstream f(path.c_str(), std::ios::binary);   // MSVC：ifstream 接受宽路径
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) { impl->set_error("无法打开文件：" + path8); return false; }
     f.seekg(0, std::ios::end);
     const std::streamoff fsz = f.tellg();
