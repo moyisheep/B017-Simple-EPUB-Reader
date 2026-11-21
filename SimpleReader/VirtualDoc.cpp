@@ -5,6 +5,9 @@
 #include <chrono>
 #include <cstdio>
 #include <share.h>
+#include <regex>
+#include <functional>
+#include <cwctype>
 
 #include "SimpleContainer.h"
 #include "TocPanel.h"
@@ -160,6 +163,8 @@ VirtualDoc::~VirtualDoc()
 {
     // The worker owns no independent lifetime: stop it before destroying this.
     m_stopping.store(true, std::memory_order_release);
+    // F2.2：终止在跑的搜索（run_search 逐章间检查 m_stopping/m_searchCancel）
+    m_searchCancel.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(m_taskMtx);
         while (!m_taskQueue.empty()) m_taskQueue.pop();
@@ -977,27 +982,487 @@ namespace {
 
 } // anonymous namespace
 
+// ================= F2.2 全书后台搜索 =================
+namespace {
+
+    // 宽字符偏移 → 文本节点源字节偏移（实体 &..; 折算 1 字符、UTF-8 按字符推进；
+    // 偏移越界/解码异常时回退 span 起点，保证插入点永不落在字符/实体中间）
+    size_t srch_map_woff_to_byte(const char* src, size_t spanLen, size_t woff)
+    {
+        size_t i = 0, w = 0;
+        while (i < spanLen && w < woff) {
+            if (src[i] == '&') {
+                size_t j = i + 1;
+                while (j < spanLen && j - i <= 10 && src[j] != ';') ++j;
+                if (j < spanLen && src[j] == ';' && j - i <= 10) i = j + 1;   // 实体 → 1 字符
+                else i += 1;                                                  // 孤立 '&' → 1 字符
+            } else {
+                const unsigned char c = static_cast<unsigned char>(src[i]);
+                int L = (c < 0x80) ? 1 : ((c >> 5) == 0x6) ? 2
+                      : ((c >> 4) == 0xE) ? 3 : ((c >> 3) == 0x1E) ? 4 : 1;
+                if (i + static_cast<size_t>(L) > spanLen) L = 1;
+                i += static_cast<size_t>(L);                                  // UTF-8 单字符
+            }
+            ++w;
+        }
+        return (w == woff) ? i : 0;   // 未走满 woff（节点内容与计数不符）→ 回退节点起点
+    }
+
+    // 命中上下文摘要：命中前后各取 ~40 字符，块折行转空格
+    std::wstring srch_make_context(const std::wstring& text, size_t off, size_t len,
+                                  size_t& hitOffInCtx)
+    {
+        constexpr size_t kCtx = 40;
+        const size_t start = (off > kCtx) ? off - kCtx : 0;
+        const size_t end = std::min(text.size(), off + len + kCtx);
+        std::wstring ctx = text.substr(start, end - start);
+        for (auto& c : ctx) if (c == L'\n' || c == L'\r' || c == L'\t') c = L' ';
+        hitOffInCtx = off - start;
+        return ctx;
+    }
+
+    std::wstring srch_trim_label(const std::wstring& s, size_t cap = 48)
+    {
+        std::wstring t = s;
+        while (!t.empty() && (t.back() == L'\n' || t.back() == L'\r' || t.back() == L' ')) t.pop_back();
+        size_t b = 0;
+        while (b < t.size() && (t[b] == L'\n' || t[b] == L'\r' || t[b] == L' ')) ++b;
+        t = t.substr(b);
+        if (t.size() > cap) t = t.substr(0, cap) + L"…";
+        return t;
+    }
+
+} // anonymous namespace
+
+// 抽取章正文纯文本 + 文本节点表（walk body 子树，跳过 script/style 等；
+// 块级元素后折行仅服务结果摘要可读性，命中定位走节点表不受影响）
+void VirtualDoc::search_extract_text(const std::string& html, std::wstring& text,
+                                     std::vector<SrchNode>& nodes) const
+{
+    text.clear();
+    nodes.clear();
+    GumboOutput* out = gumbo_parse(html.c_str());
+    const GumboNode* body = nullptr;
+    if (out->root && out->root->type == GUMBO_NODE_ELEMENT) {
+        if (out->root->v.element.tag == GUMBO_TAG_HTML) {
+            for (unsigned i = 0; i < out->root->v.element.children.length; ++i) {
+                auto* c = static_cast<GumboNode*>(out->root->v.element.children.data[i]);
+                if (c->type == GUMBO_NODE_ELEMENT && c->v.element.tag == GUMBO_TAG_BODY) {
+                    body = c;
+                    break;
+                }
+            }
+        }
+        if (!body) body = out->root;   // 无 body 片段：整棵树
+    }
+    std::function<void(const GumboNode*)> walk = [&](const GumboNode* n) {
+        if (!n) return;
+        switch (n->type) {
+        case GUMBO_NODE_TEXT:
+        case GUMBO_NODE_WHITESPACE:
+        case GUMBO_NODE_CDATA: {
+            SrchNode nd;
+            nd.woff = text.size();
+            std::wstring w = a2w(n->v.text.text ? n->v.text.text : "");
+            text += w;
+            nd.wlen = w.size();
+            nd.probe = w.substr(0, std::min<size_t>(w.size(), 32));
+            nodes.push_back(std::move(nd));
+            break;
+        }
+        case GUMBO_NODE_ELEMENT: {
+            const GumboTag tag = n->v.element.tag;
+            if (tag == GUMBO_TAG_SCRIPT || tag == GUMBO_TAG_STYLE || tag == GUMBO_TAG_HEAD ||
+                tag == GUMBO_TAG_TITLE || tag == GUMBO_TAG_TEMPLATE)
+                return;
+            for (unsigned i = 0; i < n->v.element.children.length; ++i)
+                walk(static_cast<GumboNode*>(n->v.element.children.data[i]));
+            if (tag == GUMBO_TAG_P || tag == GUMBO_TAG_DIV || tag == GUMBO_TAG_BR ||
+                (tag >= GUMBO_TAG_H1 && tag <= GUMBO_TAG_H6) || tag == GUMBO_TAG_LI ||
+                tag == GUMBO_TAG_TR || tag == GUMBO_TAG_BLOCKQUOTE || tag == GUMBO_TAG_PRE ||
+                tag == GUMBO_TAG_SECTION || tag == GUMBO_TAG_ARTICLE)
+                text += L'\n';
+            break;
+        }
+        default: break;
+        }
+    };
+    walk(body);
+    gumbo_destroy_output(&kGumboDefaultOptions, out);
+}
+
+// 锚点注入：本次装配为搜索命中章时，在命中文本节点命中位置插入零宽锚点。
+// 渲染后 F_ANCHOR 链 doc_of_id("srh") 命中行精确落到视口顶部（m_pending_highlight
+// 只能高亮当帧可见文本，命中必须先进入视口才能高亮——见 SimpleContainer::present）。
+// PreprocessHTML/JS 可能改变文本节点结构：用节点序号 + 前缀探针双重核对，不匹配
+// 放弃注入（回退章首定位，命中不高亮，不影响功能可用性）。
+std::string VirtualDoc::search_inject_anchor(std::string html, int spine_id)
+{
+    int expect = spine_id;
+    if (!m_jumpSpine.compare_exchange_strong(expect, -1, std::memory_order_acq_rel))
+        return html;   // 非本次跳转目标章：顺手消费陈旧意图
+    const int nodeIdx = m_jumpNode.exchange(-1, std::memory_order_acq_rel);
+    const int nodeOff = m_jumpOff.exchange(0, std::memory_order_acq_rel);
+    std::wstring probe;
+    {
+        std::lock_guard<std::mutex> lk(m_jumpProbeMtx);
+        probe = m_jumpProbe;
+    }
+    if (nodeIdx < 0 || probe.empty() || html.size() > (size_t)128 * 1024 * 1024)
+        return html;
+
+    // 重数装配后 html 的 body 文本节点，取目标节点的源 span 与解码文本
+    GumboOutput* out = gumbo_parse(html.c_str());
+    const GumboNode* body = nullptr;
+    if (out->root && out->root->type == GUMBO_NODE_ELEMENT &&
+        out->root->v.element.tag == GUMBO_TAG_HTML) {
+        for (unsigned i = 0; i < out->root->v.element.children.length; ++i) {
+            auto* c = static_cast<GumboNode*>(out->root->v.element.children.data[i]);
+            if (c->type == GUMBO_NODE_ELEMENT && c->v.element.tag == GUMBO_TAG_BODY) {
+                body = c;
+                break;
+            }
+        }
+        if (!body) body = out->root;
+    }
+    int idx = -1;
+    size_t spanStart = std::string::npos, spanLen = 0;
+    std::wstring decodedProbe;
+    std::function<void(const GumboNode*)> walk = [&](const GumboNode* n) {
+        if (!n || spanStart != std::string::npos) return;   // 已命中目标节点：剪枝
+        switch (n->type) {
+        case GUMBO_NODE_TEXT:
+        case GUMBO_NODE_WHITESPACE:
+        case GUMBO_NODE_CDATA: {
+            ++idx;
+            if (idx == nodeIdx) {
+                const GumboText& t = n->v.text;
+                if (t.original_text.data && t.original_text.length > 0 &&
+                    t.original_text.data >= html.data() &&
+                    t.original_text.data + t.original_text.length <= html.data() + html.size()) {
+                    spanStart = static_cast<size_t>(t.original_text.data - html.data());
+                    spanLen = t.original_text.length;
+                    decodedProbe = a2w(t.text ? t.text : "")
+                                       .substr(0, std::min<size_t>(probe.size(), 32));
+                }
+            }
+            break;
+        }
+        case GUMBO_NODE_ELEMENT: {
+            const GumboTag tag = n->v.element.tag;
+            if (tag == GUMBO_TAG_SCRIPT || tag == GUMBO_TAG_STYLE || tag == GUMBO_TAG_HEAD ||
+                tag == GUMBO_TAG_TITLE || tag == GUMBO_TAG_TEMPLATE)
+                return;
+            for (unsigned i = 0; i < n->v.element.children.length; ++i)
+                walk(static_cast<GumboNode*>(n->v.element.children.data[i]));
+            break;
+        }
+        default: break;
+        }
+    };
+    walk(body);
+    gumbo_destroy_output(&kGumboDefaultOptions, out);
+
+    if (spanStart == std::string::npos || decodedProbe != probe)
+        return html;   // 节点表漂移/越界：放弃注入
+    const char* spanPtr = html.data() + spanStart;
+    const size_t offBytes = srch_map_woff_to_byte(spanPtr, spanLen,
+        static_cast<size_t>(std::max(0, nodeOff)));
+    const size_t insertPos = spanStart + offBytes;
+    static const char kAnchor[] = "<span id=\"srh\">&#8203;</span>";
+    html.insert(insertPos, kAnchor);
+    return html;
+}
+
+void VirtualDoc::request_search(const std::wstring& query, bool isRegex, bool caseSensitive)
+{
+    if (!m_book || m_spine.empty() || query.empty()) return;
+
+    // 打断进行中的旧搜索（run_search 逐章间检查，下一章边界即退出）
+    m_searchCancel.store(true, std::memory_order_release);
+
+    // 缓存：同键（词 + 开关 + 书）且已有完成结果 → 仅回放，不重扫（验收 3 右半）
+    const std::wstring key = query + L"\x1F" + (isRegex ? L"R" : L"") +
+                             (caseSensitive ? L"C" : L"") + L"#" +
+                             std::to_wstring(m_spine.size());
+    bool cacheHit = false;
+    {
+        std::lock_guard<std::mutex> lk(m_searchReqMtx);
+        if (!m_searchPending.load(std::memory_order_acquire) &&
+            m_searchCacheValid && key == m_searchCacheKey)
+            cacheHit = true;
+        else {
+            m_searchCacheKey = key;
+            m_searchCacheValid = false;
+            m_searchReq = { query, isRegex, caseSensitive };
+        }
+    }
+    if (!cacheHit) {
+        {
+            std::lock_guard<std::mutex> lk(m_searchResMtx);
+            m_searchResults.clear();
+            m_searchError.clear();
+        }
+        m_searchDone.store(0, std::memory_order_release);
+        m_searchHits.store(0, std::memory_order_release);
+        m_searchTruncated.store(false, std::memory_order_release);
+        m_searchPending.store(true, std::memory_order_release);
+    }
+    m_taskCv.notify_one();
+    if (cacheHit && g_hView)
+        PostMessage(g_hView, WM_SEARCH_UPDATE,
+            static_cast<WPARAM>(m_searchDone.load(std::memory_order_acquire)),
+            static_cast<LPARAM>(m_searchTotal.load(std::memory_order_acquire)));
+}
+
+void VirtualDoc::cancel_search()
+{
+    m_searchCancel.store(true, std::memory_order_release);
+    m_searchPending.store(false, std::memory_order_release);
+}
+
+bool VirtualDoc::consume_search_page_snap()
+{
+    return m_searchPageSnap.exchange(false, std::memory_order_acq_rel);
+}
+
+void VirtualDoc::jump_to_search_hit(const SearchHit& hit)
+{
+    if (!m_container || hit.spine_id < 0 || hit.spine_id >= static_cast<int>(m_spine.size()))
+        return;
+
+    // 登记锚点注入意图（worker 装配命中章 html 时消费，见 search_inject_anchor）
+    m_jumpSpine.store(hit.spine_id, std::memory_order_release);
+    m_jumpNode.store(hit.node_index, std::memory_order_release);
+    m_jumpOff.store(hit.node_offset, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(m_jumpProbeMtx);
+        m_jumpProbe = hit.node_probe;
+    }
+    m_searchPageSnap.store(g_cfg.page_mode, std::memory_order_release);
+
+    const std::string href = "#page=" + std::to_string(hit.spine_id + 1);
+    if (hit.spine_id == get_scroll_position().spine_id) {
+        // 同章命中：OnTreeSelChanged 会走"仅锚点"分支（锚点元素尚不存在，无定位效果），
+        // 复刻其跳转前动作后直接请求重载本章，worker 注入锚点 → F_ANCHOR 精确定位
+        const float curY = g_offsetY.load(std::memory_order_relaxed);
+        if (m_navHistory.empty() || m_navHistory.back().first != href) {
+            m_navHistory.emplace_back(href, curY);
+            if (m_navHistory.size() > 50) m_navHistory.erase(m_navHistory.begin());
+        }
+        m_container->clear_selection();
+        m_anchor_id = "srh";
+        request_switch(hit.spine_id, false);
+    } else {
+        OnTreeSelChanged(href, "srh");   // 跨章：现有跳转链（D4 压栈 + request_switch）
+    }
+}
+
+VirtualDoc::SearchProgress VirtualDoc::search_progress() const
+{
+    SearchProgress p;
+    p.done = m_searchDone.load(std::memory_order_acquire);
+    p.total = m_searchTotal.load(std::memory_order_acquire);
+    p.hits = m_searchHits.load(std::memory_order_acquire);
+    p.running = m_searchRunning.load(std::memory_order_acquire);
+    p.truncated = m_searchTruncated.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> lk(m_searchResMtx);
+    p.error = m_searchError;
+    return p;
+}
+
+std::vector<SearchHit> VirtualDoc::search_results_snapshot() const
+{
+    std::lock_guard<std::mutex> lk(m_searchResMtx);
+    return m_searchResults;
+}
+
+// worker 空闲槽位：逐章扫描全书（get_string 原文 → 纯文本 → 匹配），
+// 不进入渲染管线（无需加载章节，内存峰值=单章文本，"全书"语义完整覆盖）。
+// 章间检查用户任务让位（切章/翻页优先）、检查取消/停止；结果上限 500 防爆炸。
+void VirtualDoc::run_search()
+{
+    SearchReq req;
+    {
+        std::lock_guard<std::mutex> lk(m_searchReqMtx);
+        req = m_searchReq;
+    }
+    if (req.query.empty() || !m_book || m_spine.empty()) return;
+
+    // 置忙由 workerLoop 调用方管理（BusyGuard 作用域覆盖整次搜索）
+    m_searchRunning.store(true, std::memory_order_release);
+    m_searchCancel.store(false, std::memory_order_release);
+    m_searchTotal.store(static_cast<int>(m_spine.size()), std::memory_order_release);
+
+    // 正则预编译（UI 已校验，此处防御兜底）：编译失败回退普通模式并置提示
+    std::wregex re;
+    bool useRegex = req.isRegex;
+    if (useRegex) {
+        try {
+            auto flags = std::regex_constants::ECMAScript;
+            if (!req.caseSensitive) flags |= std::regex_constants::icase;
+            re.assign(req.query, flags);
+        } catch (const std::regex_error&) {
+            useRegex = false;
+            std::lock_guard<std::mutex> lk(m_searchResMtx);
+            m_searchError = lang::tr_or("search.regex_invalid",
+                L"正则表达式无效，已回退普通查找");
+        }
+    }
+    // 普通模式词形（大小写开关，验收 3）
+    std::wstring needle = req.query;
+    if (!req.caseSensitive)
+        for (auto& c : needle) c = static_cast<wchar_t>(towlower(c));
+
+    constexpr size_t kMaxResults = 500;          // 结果上限（防爆炸护栏）
+    const int total = static_cast<int>(m_spine.size());
+    bool yielded = false;                        // 因用户任务让位而暂停（区别于取消/完成）
+
+    for (int i = m_searchDone.load(std::memory_order_acquire); i < total; ++i) {
+        if (m_searchCancel.load(std::memory_order_acquire) ||
+            m_stopping.load(std::memory_order_acquire))
+            break;
+        // 让位：用户任务（切章/边界插入/预取）优先，搜索挂起待续
+        {
+            std::lock_guard<std::mutex> lk(m_taskMtx);
+            if (!m_taskQueue.empty()) { yielded = true; break; }
+        }
+
+        const std::string href = m_spine[i].href;
+        if (href.empty()) { m_searchDone.store(i + 1, std::memory_order_release); continue; }
+        std::string html;
+        try { html = m_book->get_string(href); } catch (...) { html.clear(); }
+        if (html.empty() || html.size() > (size_t)256 * 1024 * 1024) {
+            m_searchDone.store(i + 1, std::memory_order_release);
+            continue;
+        }
+
+        std::wstring text;
+        std::vector<SrchNode> nodes;
+        search_extract_text(html, text, nodes);
+        html.clear();   // 逐章处理即得内存峰值受控（验收 4）：原文即刻释放
+
+        // 匹配（含命中节点定位信息，供点击跳转锚点注入）
+        struct RawMatch { size_t off, len; int node; int nodeOff; std::wstring probe; };
+        std::vector<RawMatch> raws;
+        try {
+            if (useRegex) {
+                const std::wsregex_iterator end;
+                for (std::wsregex_iterator it(text.begin(), text.end(), re); it != end; ++it) {
+                    const auto& m = *it;
+                    if (m.length() == 0) continue;   // 零宽匹配跳过防死循环
+                    RawMatch rm;
+                    rm.off = static_cast<size_t>(m.position());
+                    rm.len = static_cast<size_t>(m.length());
+                    raws.push_back(std::move(rm));
+                    if (raws.size() >= kMaxResults) break;
+                }
+            } else {
+                std::wstring hay = text;
+                if (!req.caseSensitive)
+                    for (auto& c : hay) c = static_cast<wchar_t>(towlower(c));
+                size_t pos = hay.find(needle);
+                while (pos != std::wstring::npos && raws.size() < kMaxResults) {
+                    RawMatch rm;
+                    rm.off = pos;
+                    rm.len = needle.size();
+                    raws.push_back(std::move(rm));
+                    pos = hay.find(needle, pos + (needle.empty() ? 1 : needle.size()));
+                }
+            }
+        } catch (...) { /* 匹配异常按章跳过，不中断全书扫描 */ }
+
+        if (!raws.empty()) {
+            std::wstring chapter = a2w(m_book->get_chapter_name_by_id(i));
+            if (chapter.empty()) chapter = a2w(href);
+            chapter = srch_trim_label(chapter);
+            std::vector<SearchHit> batch;
+            batch.reserve(raws.size());
+            for (const auto& rm : raws) {
+                // 命中 → 所在文本节点（二分：nodes 按 woff 递增）
+                auto itNode = std::upper_bound(nodes.begin(), nodes.end(), rm.off,
+                    [](size_t v, const SrchNode& n) { return v < n.woff; });
+                if (itNode == nodes.begin()) continue;
+                --itNode;
+                if (rm.off >= itNode->woff + itNode->wlen) continue;   // 落在块折行处：跳过
+                SearchHit h;
+                h.spine_id = i;
+                h.chapter = chapter;
+                h.match = text.substr(rm.off, rm.len);
+                h.context = srch_make_context(text, rm.off, rm.len, h.ctx_hit_off);
+                h.ctx_hit_len = rm.len;
+                h.node_index = static_cast<int>(itNode - nodes.begin());
+                h.node_offset = static_cast<int>(rm.off - itNode->woff);
+                h.node_probe = itNode->probe;
+                batch.push_back(std::move(h));
+            }
+            if (!batch.empty()) {
+                std::lock_guard<std::mutex> lk(m_searchResMtx);
+                m_searchResults.insert(m_searchResults.end(),
+                    batch.begin(), batch.end());
+            }
+            m_searchHits.fetch_add(static_cast<int>(batch.size()), std::memory_order_acq_rel);
+        }
+
+        m_searchDone.store(i + 1, std::memory_order_release);
+        if (m_searchHits.load(std::memory_order_acquire) >= static_cast<int>(kMaxResults))
+            m_searchTruncated.store(true, std::memory_order_release);
+        if (g_hView)
+            PostMessage(g_hView, WM_SEARCH_UPDATE,
+                static_cast<WPARAM>(i + 1), static_cast<LPARAM>(total));
+        if (m_searchTruncated.load(std::memory_order_acquire)) break;
+    }
+
+    const bool finished = !m_searchCancel.load(std::memory_order_acquire) &&
+                          !m_stopping.load(std::memory_order_acquire);
+    if (yielded) {
+        // 让位挂起：保持待续标记，章任务消化后 worker 空闲槽位续扫（从 m_searchDone 续）
+        m_searchPending.store(true, std::memory_order_release);
+    } else if (finished) {
+        m_searchCacheValid = true;   // 正常完成（含截断）结果入缓存键
+        m_searchPending.store(false, std::memory_order_release);
+    }
+    m_searchRunning.store(false, std::memory_order_release);
+    if (g_hView)
+        PostMessage(g_hView, WM_SEARCH_UPDATE,
+            static_cast<WPARAM>(m_searchDone.load(std::memory_order_acquire)),
+            static_cast<LPARAM>(m_searchTotal.load(std::memory_order_acquire)));
+}
+
 void VirtualDoc::workerLoop()
 {
     while (true)
     {
 
         Task task;
+        bool doSearch = false;
         {
             std::unique_lock<std::mutex> lk(m_taskMtx);
+            // F2.2：等待条件加入搜索待办槽位——章任务队列优先（用户操作零让位），
+            // 队列空且搜索待办置位时 worker 空闲执行全书搜索（run_search 内部逐章让位）
             m_taskCv.wait(lk, [this] {
-                return m_stopping.load(std::memory_order_acquire) || !m_taskQueue.empty();
+                return m_stopping.load(std::memory_order_acquire) || !m_taskQueue.empty() ||
+                       m_searchPending.load(std::memory_order_acquire);
             });
 
             if (m_stopping.load(std::memory_order_acquire))
                 return;
-            if (m_taskQueue.empty())
+            if (!m_taskQueue.empty()) {
+                task = std::move(m_taskQueue.front());
+                m_taskQueue.pop();
+                m_workerBusy.store(true, std::memory_order_release);
+            } else if (m_searchPending.exchange(false, std::memory_order_acq_rel)) {
+                doSearch = true;
+                m_workerBusy.store(true, std::memory_order_release);
+            } else {
                 continue;
-            task = std::move(m_taskQueue.front());
-            m_taskQueue.pop();
-            m_workerBusy.store(true, std::memory_order_release);
+            }
         }
         BusyGuard bg(m_workerBusy, &m_cvFinish);   // 从这里开始置忙，析构时自动清 0
+        if (doSearch) {
+            run_search();
+            continue;
+        }
         // batch10（E2）：非切换任务的幂等守卫——E2 允许 worker 忙时入队边界插入，
         // 同一边界可能重复入队（或 in-flight 任务刚补齐同一章），加载前重查，
         // 已存在直接跳过，杜绝重复块与陈旧任务
@@ -1111,6 +1576,11 @@ void VirtualDoc::workerLoop()
             html = std::move(jr.html);
         }
 #endif
+
+        // F2.2：搜索跳转锚点注入——JS 执行后、创建文档前（以最终 html 重数文本节点，
+        // 探针核对防 PreprocessHTML/JS 漂移），命中处 <span id="srh"> 供 F_ANCHOR 定位
+        if (task.is_switch)
+            html = search_inject_anchor(std::move(html), task.chapterId);
 
         /* ---------- 4. 渲染本章 ---------- */
 
@@ -1372,6 +1842,24 @@ void VirtualDoc::clear()
         std::lock_guard<std::mutex> lock(m_taskMtx);
         while (!m_taskQueue.empty()) m_taskQueue.pop();
         m_taskCv.notify_all();   // 让 sleep 中的 worker 尽快醒来取 m_stopping
+    }
+    // F2.2：关书/换书终止搜索并作废缓存/跳转意图——必须在忙等前置位，
+    // 否则 run_search 逐章扫描期间 clear() 的 m_workerBusy 等待会挂到扫完全书
+    m_searchCancel.store(true, std::memory_order_release);
+    m_searchPending.store(false, std::memory_order_release);
+    m_jumpSpine.store(-1, std::memory_order_release);
+    m_searchPageSnap.store(false, std::memory_order_release);
+    m_searchDone.store(0, std::memory_order_release);
+    m_searchTotal.store(0, std::memory_order_release);
+    m_searchHits.store(0, std::memory_order_release);
+    m_searchRunning.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(m_searchResMtx);
+        m_searchResults.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_searchReqMtx);
+        m_searchCacheValid = false;
     }
     // 不再忙等自旋：直接睡在原子变量上，由 BusyGuard 析构 notify_all 唤醒。
     // 不能持 m_taskMtx 等待（worker 收尾需要它，会死锁），atomic::wait 不涉及锁。

@@ -144,6 +144,14 @@ status.frame_rate|FPS:
 # ---------- Find bar button (ViewWindow.cpp) ----------
 ui.find|Find
 
+# ---------- F2.2 Whole-book background search (ViewWindow.cpp find bar/results popup + VirtualDoc.cpp worker) ----------
+search.book_mode|Whole book
+search.scanning|Searching…
+search.progress|Searched %1/%2 chapters, %3 matches
+search.no_results|Text not found
+search.regex_invalid|Invalid regex, fell back to plain search
+search.truncated|(too many hits, truncated at %1)
+
 # ---------- Reading-time units (Tools.cpp, appended after numbers; the trailing space of time.days mirrors the original) ----------
 time.days|d 
 time.hours|h

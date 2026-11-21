@@ -5,8 +5,10 @@ UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU �
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <regex>
 #include <share.h>
 
+#include "Lang.h"
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
 #include "main.h"
@@ -28,54 +30,198 @@ extern std::mutex g_vdStateMtx;
 // m_over_element 非空的章产生回调，与最后派发章一致。
 static std::atomic<float> g_redrawPrefix{ 0.0f };
 
-// ---------- 查找栏（Ctrl+F）：当前页内高亮 + DjVu 全文跳转 ----------
+// ---------- 查找栏（Ctrl+F）：章内查找 + F2.2 全书后台搜索/结果浮窗 ----------
 static HWND      g_hFindEdit = nullptr;
 static HWND      g_hFindBtn = nullptr;
 static WNDPROC   g_findEditProc = nullptr;
+// F2.2 新增：浮层宿主 popup + 大小写(Aa)/正则(.*)/全书 三开关 + 结果浮层列表
+static HWND      g_hFindPopup = nullptr;
+static HWND      g_hFindCase = nullptr;
+static HWND      g_hFindRe = nullptr;
+static HWND      g_hFindBook = nullptr;
+static HWND      g_hFindList = nullptr;
+static std::vector<SearchHit> g_findHits;   // 浮层数据源（与 WM_SEARCH_UPDATE 同步）
+static bool      g_findListShown = false;
 
 static void find_perform(HWND view);
+static void find_book_search(HWND view);
 static void find_bar_toggle(HWND view);
 static void find_bar_reposition(HWND view);
+static void find_list_refresh();
+
+// 高亮矩形补绘定时器：锚点定位帧的下一帧才绘制选区矩形（present 尾部才计算
+// m_sel_rects，当帧已换页）；由 RenderHost（跨章）与本文件（同章）各置一次。
+// ID 与 RenderHost.cpp 共用 ViewWindow.h 的 SR_FIND_HL_TIMER。
+static constexpr UINT_PTR FIND_HL_TIMER_ID = SR_FIND_HL_TIMER;
+
+static bool find_ctrl_checked(HWND h)
+{
+    return h && SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+// %1/%2/%3 占位替换（search.progress 等格式词条）
+static std::wstring find_fmt(const wchar_t* tpl, const std::wstring& a,
+                             const std::wstring& b, const std::wstring& c)
+{
+    std::wstring s = tpl;
+    auto rep = [&s](const std::wstring& k, const std::wstring& v) {
+        for (size_t p = s.find(k); p != std::wstring::npos; p = s.find(k, p + v.size()))
+            s.replace(p, k.size(), v);
+    };
+    rep(L"%1", a); rep(L"%2", b); rep(L"%3", c);
+    return s;
+}
+
+// 浮层宿主（popup）：D2D flip 交换链的 present 会盖掉父窗口的原生子控件
+//（Tooltip/ImageView 同样用 popup 悬浮），查找条与结果列表统一挂在 popup 上；
+// 控件通知（WM_COMMAND/WM_DRAWITEM）转发给 ViewWndProc 处理。
+static LRESULT CALLBACK FindBarHostProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if ((m == WM_COMMAND || m == WM_DRAWITEM) && g_hView)
+        return SendMessageW(g_hView, m, w, l);
+    return DefWindowProcW(h, m, w, l);
+}
 
 static LRESULT CALLBACK FindEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_KEYDOWN)
     {
-        if (w == VK_RETURN) { find_perform(GetParent(h)); return 0; }
-        if (w == VK_ESCAPE) { find_bar_toggle(GetParent(h)); return 0; }
+        if (w == VK_RETURN) {
+            if (find_ctrl_checked(g_hFindBook)) find_book_search(nullptr);
+            else find_perform(nullptr);
+            return 0;
+        }
+        if (w == VK_ESCAPE) { find_bar_toggle(nullptr); return 0; }
     }
     return CallWindowProcW(g_findEditProc, h, m, w, l);
 }
 
-static void find_bar_toggle(HWND view)
+static void find_bar_toggle(HWND)
 {
     if (!g_hFindEdit)
     {
-        g_hFindEdit = CreateWindowExW(WS_EX_TOPMOST, L"EDIT", L"",
-            WS_CHILD | WS_BORDER | ES_AUTOHSCROLL,
-            0, 0, 260, 26, view, (HMENU)1001, GetModuleHandle(nullptr), nullptr);
-        g_hFindBtn = CreateWindowExW(WS_EX_TOPMOST, L"BUTTON", L"查找",
-            WS_CHILD | BS_PUSHBUTTON,
-            0, 0, 76, 26, view, (HMENU)1002, GetModuleHandle(nullptr), nullptr);
-        SendMessageW(g_hFindEdit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-        SendMessageW(g_hFindBtn, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        // 注册浮层宿主类（一次性）
+        static bool s_cls = false;
+        if (!s_cls) {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = FindBarHostProc;
+            wc.hInstance = GetModuleHandle(nullptr);
+            wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+            wc.lpszClassName = L"SRFindBarHost";
+            RegisterClassW(&wc);
+            s_cls = true;
+        }
+        HMODULE hMod = GetModuleHandle(nullptr);
+        g_hFindPopup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
+            L"SRFindBarHost", L"", WS_POPUP | WS_BORDER,
+            0, 0, 492, 42, ::GetAncestor(g_hView, GA_ROOT), nullptr, hMod, nullptr);
+        g_hFindEdit = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            0, 0, 240, 26, g_hFindPopup, (HMENU)1001, hMod, nullptr);
+        g_hFindCase = CreateWindowExW(0, L"BUTTON", L"Aa",
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 大小写开关（默认关=不敏感，验收 1）
+            0, 0, 40, 26, g_hFindPopup, (HMENU)1003, hMod, nullptr);
+        g_hFindRe = CreateWindowExW(0, L"BUTTON", L".*",
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 正则开关（默认关，验收 1）
+            0, 0, 40, 26, g_hFindPopup, (HMENU)1004, hMod, nullptr);
+        g_hFindBook = CreateWindowExW(0, L"BUTTON",
+            lang::tr_or("search.book_mode", L"全书"),
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 全书模式开关（默认关=章内查找）
+            0, 0, 64, 26, g_hFindPopup, (HMENU)1005, hMod, nullptr);
+        g_hFindBtn = CreateWindowExW(0, L"BUTTON",
+            lang::tr_or("ui.find", L"查找"),
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            0, 0, 64, 26, g_hFindPopup, (HMENU)1002, hMod, nullptr);
+        g_hFindList = CreateWindowExW(0, L"LISTBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+            LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+            0, 0, 476, 240, g_hFindPopup, (HMENU)1006, hMod, nullptr);
+        HFONT fnt = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        for (HWND h : { g_hFindEdit, g_hFindCase, g_hFindRe, g_hFindBook,
+                        g_hFindBtn, g_hFindList })
+            SendMessageW(h, WM_SETFONT, (WPARAM)fnt, TRUE);
+        SendMessageW(g_hFindList, LB_SETITEMHEIGHT, 0, MAKELPARAM(36, 0));
         g_findEditProc = (WNDPROC)SetWindowLongPtrW(g_hFindEdit, GWLP_WNDPROC,
             (LONG_PTR)FindEditProc);
     }
-    BOOL vis = IsWindowVisible(g_hFindEdit);
-    ShowWindow(g_hFindEdit, vis ? SW_HIDE : SW_SHOWNA);
-    ShowWindow(g_hFindBtn, vis ? SW_HIDE : SW_SHOWNA);
-    find_bar_reposition(view);
-    if (!vis) SetFocus(g_hFindEdit);
-    else SetFocus(view);
+    const BOOL vis = IsWindowVisible(g_hFindPopup);
+    if (vis) {
+        // 收起查找条：终止后台搜索并隐藏结果浮层（可取消护栏）
+        if (g_vd) g_vd->cancel_search();
+        g_findListShown = false;
+        ShowWindow(g_hFindPopup, SW_HIDE);
+        SetFocus(g_hView);
+        return;
+    }
+    find_bar_reposition(g_hView);
+    ShowWindow(g_hFindPopup, SW_SHOWNA);
+    SetFocus(g_hFindEdit);
+}
+
+// F2.2：wx 壳层入口（OnCharHook Ctrl+F）——焦点在 wx 窗口时由壳调用本函数开查找条；
+// 焦点在原生子窗口(ViewWindow)时由 ViewWndProc WM_KEYDOWN 自行处理，避免双重开关
+void view_toggle_find_bar()
+{
+    find_bar_toggle(g_hView);
 }
 
 static void find_bar_reposition(HWND view)
 {
-    if (!g_hFindEdit || !IsWindowVisible(g_hFindEdit)) return;
-    RECT rc; GetClientRect(view, &rc);
-    MoveWindow(g_hFindEdit, rc.right - 356, 8, 270, 26, TRUE);
-    MoveWindow(g_hFindBtn, rc.right - 80, 8, 72, 26, TRUE);
+    if (!g_hFindPopup || !g_hFindEdit) return;
+    // popup 贴视区右上角（屏幕坐标）；列表显隐决定 popup 高度
+    RECT rc; GetWindowRect(view, &rc);
+    const int w = 492;
+    const int h = g_findListShown ? 292 : 42;
+    int px = static_cast<int>(rc.right) - 8 - w;
+    int py = static_cast<int>(rc.top) + 4;
+    if (px < static_cast<int>(rc.left)) px = static_cast<int>(rc.left);
+    MoveWindow(g_hFindPopup, px, py, w, h, TRUE);
+    int x = w - 8;
+    auto place = [&x](HWND hC, int cw, int rowY = 7) {
+        x -= cw;
+        MoveWindow(hC, x, rowY, cw, 26, TRUE);
+        x -= 4;
+    };
+    place(g_hFindBtn, 64);
+    place(g_hFindBook, 64);
+    place(g_hFindRe, 40);
+    place(g_hFindCase, 40);
+    place(g_hFindEdit, 240);
+    if (g_findListShown)
+        MoveWindow(g_hFindList, 6, 40, w - 12, h - 46, TRUE);
+}
+
+static void find_list_refresh()
+{
+    if (!g_hFindList) return;
+    if (!g_findListShown) {
+        g_findListShown = true;
+        find_bar_reposition(g_hView);
+        ShowWindow(g_hFindList, SW_SHOWNA);
+        InvalidateRect(g_hView, nullptr, FALSE);
+    }
+    SendMessageW(g_hFindList, LB_RESETCONTENT, 0, 0);
+    wchar_t buf[24];
+    for (size_t i = 0; i < g_findHits.size(); ++i) {
+        swprintf(buf, 24, L"%u", static_cast<unsigned>(i));
+        SendMessageW(g_hFindList, LB_ADDSTRING, 0, (LPARAM)buf);
+    }
+}
+
+// F2.2 全书搜索入口：正则先本地校验（非法即时报错不崩溃，验收 4），再入 worker
+static void find_book_search(HWND view)
+{
+    if (!g_vd || !g_book || !g_hFindEdit) return;
+    wchar_t buf[512] = {};
+    GetWindowTextW(g_hFindEdit, buf, 511);
+    std::wstring q(buf);
+    if (q.empty()) return;
+    const bool useRe = find_ctrl_checked(g_hFindRe);
+    // 正则编译失败由 worker 统一回退普通模式并置 search.regex_invalid 提示
+    //（错误前缀随 WM_SEARCH_UPDATE 持续显示，验收 4：即时报错不崩溃）
+    g_vd->request_search(q, useRe, find_ctrl_checked(g_hFindCase));
+    find_list_refresh();
+    SetStatus(STATUSBAR_INFO, lang::tr_or("search.scanning", L"搜索中…"));
 }
 
 static void find_perform(HWND view)
@@ -108,7 +254,7 @@ static void find_perform(HWND view)
             return;
         }
     }
-    SetStatus(STATUSBAR_INFO, L"未找到该文本");
+    SetStatus(STATUSBAR_INFO, lang::tr_or("search.no_results", L"未找到该文本"));
 }
 
 // F12 resize 防抖：拖拽时 WM_SIZE 连发，避免每次销毁重建交换链与图像缓存
@@ -132,6 +278,13 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 UpdateCache();
                 InvalidateRect(hwnd, nullptr, TRUE);
             }
+        }
+        else if (wp == FIND_HL_TIMER_ID)
+        {
+            // F2.2：搜索跳转高亮矩形补绘——锚点定位帧在 present 尾部才计算
+            // m_sel_rects（当帧已换页），单次失效重绘让下一帧把命中高亮画出来
+            KillTimer(hwnd, FIND_HL_TIMER_ID);
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     }
@@ -170,11 +323,129 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_COMMAND:
     {
-        if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == 1002) { find_perform(hwnd); return 0; }
+        const WORD id = LOWORD(wp), code = HIWORD(wp);
+        if (code == BN_CLICKED && id == 1002) { find_perform(hwnd); return 0; }
+        if (code == BN_CLICKED && id == 1003) {   // 大小写开关：全书模式下按新键重扫（同键有缓存）
+            if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
+            return 0;
+        }
+        if (code == BN_CLICKED && id == 1004) {   // 正则开关：同上
+            if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
+            return 0;
+        }
+        if (code == BN_CLICKED && id == 1005) {   // 全书模式开关：勾选即搜，取消即停
+            if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
+            else {
+                if (g_vd) g_vd->cancel_search();
+                g_findListShown = false;
+                ShowWindow(g_hFindList, SW_HIDE);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (code == LBN_SELCHANGE && id == 1006)  // 结果浮层：点击跳转到命中位置（验收 1）
+        {
+            const int sel = (int)SendMessageW(g_hFindList, LB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < (int)g_findHits.size() && g_vd && g_book)
+            {
+                const SearchHit h = g_findHits[sel];
+                g_find_pending = h.match;   // 章装配完成后 present 消费 → 命中高亮
+                g_vd->jump_to_search_hit(h);
+                SetTimer(hwnd, FIND_HL_TIMER_ID, 260, nullptr);
+                InvalidateRect(hwnd, nullptr, TRUE);
+            }
+            return 0;
+        }
+        break;
+    }
+    case WM_SEARCH_UPDATE:
+    {
+        // F2.2：worker 搜索进度/结果回放（wp=已搜章数，lp=总章数）
+        if (!g_vd) return 0;
+        const auto prog = g_vd->search_progress();
+        g_findHits = g_vd->search_results_snapshot();
+        find_list_refresh();
+        std::wstring msg;
+        if (!prog.error.empty()) msg = prog.error;
+        if (prog.total > 0)
+        {
+            // "已搜 x/y 章，命中 n 处"（验收 2）
+            const std::wstring prog1 = find_fmt(
+                lang::tr_or("search.progress", L"已搜 %1/%2 章，命中 %3 处"),
+                std::to_wstring(prog.done), std::to_wstring(prog.total),
+                std::to_wstring(prog.hits));
+            if (!msg.empty()) msg += L"；";
+            msg += prog1;
+            if (prog.truncated)
+                msg += L" " + find_fmt(lang::tr_or("search.truncated",
+                    L"（命中过多，已截断至 %1 条）"),
+                    std::to_wstring((int)g_findHits.size()), L"", L"");
+        }
+        if (prog.total == 0)
+            msg.clear();   // 换书清空（RenderHost on_book_parsed 回放 0/0）
+        else if (!prog.running && prog.done >= prog.total &&
+                 prog.hits == 0 && prog.error.empty())
+            msg = lang::tr_or("search.no_results", L"未找到该文本");
+        SetStatus(STATUSBAR_INFO, msg.c_str());
+        return 0;
+    }
+    case WM_DRAWITEM:
+    {
+        // F2.2：结果浮层自绘——章名行 + 命中上下文行（命中词前置高亮，验收 3）
+        if (wp == 1006)
+        {
+            const DRAWITEMSTRUCT* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            if (dis->CtlType != ODT_LISTBOX ||
+                static_cast<size_t>(dis->itemID) >= g_findHits.size())
+            { return TRUE; }
+            const SearchHit& h = g_findHits[dis->itemID];
+            const bool sel = (dis->itemState & ODS_SELECTED) != 0;
+            FillRect(dis->hDC, &dis->rcItem,
+                (HBRUSH)(sel ? COLOR_HIGHLIGHT + 1 : COLOR_WINDOW + 1));
+            const COLORREF cBase = sel ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                                       : GetSysColor(COLOR_WINDOWTEXT);
+            const COLORREF cHit = RGB(200, 30, 30);
+            const COLORREF cChap = sel ? cBase : GetSysColor(COLOR_HOTLIGHT);
+            SetBkMode(dis->hDC, TRANSPARENT);
+            // 行 1：章名
+            RECT rc = dis->rcItem; rc.bottom = rc.top + 17; rc.left += 6; rc.top += 2;
+            SetTextColor(dis->hDC, cChap);
+            DrawTextW(dis->hDC, h.chapter.c_str(), -1, &rc,
+                DT_SINGLELINE | DT_END_ELLIPSIS);
+            // 行 2：上下文（命中段标红）
+            RECT rc2 = dis->rcItem; rc2.top = rc.bottom + 1; rc2.bottom = dis->rcItem.bottom - 2;
+            rc2.left += 6;
+            const wchar_t* ctx = h.context.c_str();
+            const size_t clen = h.context.size();
+            const size_t ho = std::min(h.ctx_hit_off, clen);
+            const size_t hl = std::min(h.ctx_hit_len, clen - ho);
+            auto seg = [&](size_t a, size_t b) {
+                if (a >= b) return;
+                RECT rs = rc2;
+                DrawTextW(dis->hDC, ctx + a, (int)(b - a), &rs,
+                    DT_SINGLELINE | DT_END_ELLIPSIS | DT_CALCRECT);
+                RECT rd = rc2; rd.right = rs.right;
+                DrawTextW(dis->hDC, ctx + a, (int)(b - a), &rd,
+                    DT_SINGLELINE | DT_END_ELLIPSIS);
+                rc2.left = rd.right;
+            };
+            SetTextColor(dis->hDC, cBase);
+            seg(0, ho);
+            SetTextColor(dis->hDC, cHit);
+            seg(ho, ho + hl);
+            SetTextColor(dis->hDC, cBase);
+            seg(ho + hl, clen);
+            if (dis->itemState & ODS_FOCUS) DrawFocusRect(dis->hDC, &dis->rcItem);
+            return TRUE;
+        }
         break;
     }
     case WM_LBUTTONDOWN:
     {
+        // batch18（F2.2）：wx 壳下点击阅读区不再自动获得键盘焦点（wx 面板持有
+        // 焦点，Ctrl+F/PgDn 等按键到不了本窗口）——点击即显式落焦，恢复
+        // ViewWindow 的键盘交互（查找条/翻页键在焦点落回 wx 窗口后仍走 CHAR_HOOK）
+        if (GetFocus() != hwnd) SetFocus(hwnd);
         // C1：分章模式下 m_doc 恒空，改用 has_doc()（m_docs 非空也可用），
         // 与 WM_MOUSEMOVE 同模式：坐标换算后按全局 y 取命中章文档派发。
         if (!g_cMain || !g_cMain->has_doc()) { return 0; }

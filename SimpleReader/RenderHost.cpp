@@ -401,6 +401,9 @@ void on_book_parsed(ULONG_PTR generation)
     g_vd->load_book();
     g_vd->load_html(g_book->get_spine()[spine_id].href);
 
+    // F2.2：换书清空上一本的搜索结果浮窗/进度（0/0 回放 → ViewWindow 清态）
+    PostMessage(g_hView, WM_SEARCH_UPDATE, 0, 0);
+
     UpdateCache();          // 复用前面给出的 UpdateCache()
 
 
@@ -511,6 +514,22 @@ void on_cache_updated(WPARAM wp, LPARAM lp)
             g_offsetY.store(gy,
                 std::memory_order_relaxed);
         }
+    }
+
+    // F2.2：分页模式下搜索跳转吸附到命中所在页页首（验收 5：经 goto_page 落页）
+    if (g_vd->consume_search_page_snap()) {
+        const int pg = g_vd->paged_current_page();
+        if (pg >= 0) g_vd->goto_page(pg);
+    }
+
+    // F2.2：查找/搜索跳转链桥接——目标章装配完成后把待高亮查询交给容器
+    //（锚点注入已把命中行置于视口顶部，present 消费 m_pending_highlight 时
+    // 命中文本在当帧可见，find_and_select 才能命中——纯文本只含当帧可视文字）
+    if (!g_find_pending.empty()) {
+        g_cMain->m_pending_highlight = g_find_pending;
+        g_find_pending.clear();
+        // 高亮矩形在 present 尾部才计算（当帧已换页），定时补绘一帧
+        SetTimer(g_hView, SR_FIND_HL_TIMER, 260, nullptr);
     }
 
     UpdateCache();
