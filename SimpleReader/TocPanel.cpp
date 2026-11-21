@@ -271,6 +271,14 @@ void TocPanel::OnPaint(HDC hdc)
         FillRect(hdc, &rc, hBg);
         DeleteObject(hBg);
     }
+    // batch10 问题 3：高亮行文字原用 theme accent（橙 #eea566），与高亮底
+    // （g_cfg.highlight_color_cr 同为 #eea566）同色 → 当前章行"有底无字"。
+    // 改为按高亮底亮度取对比文字色：亮底配深字、暗底配浅字，任意主题可读。
+    auto contrast_on = [](COLORREF bg) -> COLORREF {
+        const int lum = (GetRValue(bg) * 299 + GetGValue(bg) * 587 + GetBValue(bg) * 114) / 1000;
+        return lum > 140 ? RGB(40, 40, 40) : RGB(245, 245, 245);
+    };
+    const COLORREF selTextClr = contrast_on(g_cfg.highlight_color_cr);
     int first = m_scrollY / m_lineH;
     int last = std::min(first + rc.bottom / m_lineH + 1, (long)m_visible.size());
     HFONT hOld = (HFONT)SelectObject(hdc, m_hFont);
@@ -306,8 +314,8 @@ void TocPanel::OnPaint(HDC hdc)
 
 
         SetTextColor(hdc, (i == m_selLine)
-            ? theme::current().accent
-            : theme::current().text_primary);   // C2：主题文字色
+            ? selTextClr
+            : theme::current().text_primary);   // C2：主题文字色；高亮行用对比色（batch10 问题 3）
         // 文字再缩进：左侧留白 + 层级缩进
         int textLeft = m_marginLeft + indent;
         TextOutW(hdc, textLeft, r.top + 2, sign, lstrlenW(sign));

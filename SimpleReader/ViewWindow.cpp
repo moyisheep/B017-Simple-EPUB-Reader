@@ -441,6 +441,19 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         // B1 性能：每帧文件日志已删除
 
+        // batch10（E2b）：连续模式跨章插入触发。滚轮直接滚动/惯性动画/自动滚屏
+        // 三条连续滚动路径原先都不调用 update_doc（仅分页分支调用）→ 滚出已加载
+        // 章节范围后无人入队后续章，内容区永久空白（用户报"滚轮滚动时加载出空白"）。
+        // 统一在每帧 paint 做 update_doc：内部按阈值（offsetY < 0 或
+        // offsetY > m_height - 3×client_h）才入队插入，且 E2 幂等守卫防重复，
+        // 远离边界时仅做状态刷新，开销可忽略。
+        if (g_vd && !g_cfg.page_mode && g_cMain && g_cMain->has_doc())
+        {
+            RECT rcU;
+            GetClientRect(hwnd, &rcU);
+            g_vd->update_doc(rcU.bottom - rcU.top);
+        }
+
         if (g_cMain && g_cMain->has_doc())
         {
             g_frame_count += 1;

@@ -19,6 +19,33 @@
 // ViewWindow.cpp 经 extern 声明复用本锁保护对 g_vd->m_height 的直读。
 std::mutex g_vdStateMtx;
 
+// batch10：VD_DEBUG 日志通道。此环境的 GUI 子进程 CWD 可能为空，freopen("stderr.txt")
+// 静默失败会丢掉全部诊断输出；这里改为 exe 目录绝对路径落盘，VD_DEBUG=1 时生效。
+static FILE* vd_dbg_file()
+{
+    static FILE* f = nullptr;
+    static bool init = false;
+    if (!init) {
+        init = true;
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir(exe);
+        const size_t slash = dir.find_last_of(L"/\\");
+        if (slash != std::wstring::npos) dir = dir.substr(0, slash + 1);
+        _wfopen_s(&f, (dir + L"vd_bat10.log").c_str(), L"w");
+    }
+    return f;
+}
+static bool vd_dbg_on()
+{
+    static const bool on = [] {
+        char b[8] = {};
+        return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+    }();
+    return on;
+}
+#define VDLOG(...) do { if (vd_dbg_on()) { FILE* f_ = vd_dbg_file(); if (f_) { fprintf(f_, __VA_ARGS__); fflush(f_); } } } while (0)
+
 // ---------- 点击目录跳转 ----------
 void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
 {
@@ -567,14 +594,14 @@ bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
         }();
 
         std::string href = get_href_by_id(spine_id);
-        if (href.empty()) { if (s_vdDbg) fprintf(stderr, "[VD] id=%d href EMPTY\n", spine_id); return false; }
+        if (href.empty()) { if (s_vdDbg) VDLOG("[VD] id=%d href EMPTY\n", spine_id); return false; }
 
 
         std::string html = m_book->get_string(href);
         //std::cout << html << std::endl;
 
         if (html.empty()) {
-            if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html EMPTY\n", spine_id, href.c_str());
+            if (s_vdDbg) VDLOG("[VD] id=%d href=%s html EMPTY\n", spine_id, href.c_str());
             // 占位页：章节加载失败可见化，而非静默空白
             HtmlBlock block;
             block.spine_id = spine_id;
@@ -591,18 +618,18 @@ bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
             }
             return true;
         }
-        if (s_vdDbg) fprintf(stderr, "[VD] id=%d href=%s html=%zu\n", spine_id, href.c_str(), html.size());
+        if (s_vdDbg) VDLOG("[VD] id=%d href=%s html=%zu\n", spine_id, href.c_str(), html.size());
 
 
         PreprocessHTML(html);          // 可能抛异常
-        if (s_vdDbg) fprintf(stderr, "[VD] id=%d after preprocess html=%zu\n", spine_id, html.size());
+        if (s_vdDbg) VDLOG("[VD] id=%d after preprocess html=%zu\n", spine_id, html.size());
 
 
         auto block = get_html_block(html, spine_id);
         if (s_vdDbg) {
             size_t bytes = 0;
             for (const auto& b : block.body_blocks) bytes += b.html.size();
-            fprintf(stderr, "[VD] id=%d body_blocks=%zu bytes=%zu\n",
+            VDLOG("[VD] id=%d body_blocks=%zu bytes=%zu\n",
                 spine_id, block.body_blocks.size(), bytes);
         }
 
@@ -834,7 +861,10 @@ bool VirtualDoc::insert_chapter(int spine_id, bool isPushBack)
 
 bool VirtualDoc::insert_prev_chapter()
 {
-    if (m_workerBusy.load(std::memory_order_relaxed)) return false;
+    // batch10（E2）：worker 忙时不再静默丢弃——快速滚轮跨章边界时 update_doc 反复
+    // 触发本函数，旧实现 m_workerBusy 直接 return false 导致插入被吞且无重试，
+    // 章尾/章首出现持续空白。改为照常入队（worker 顺序消化）；同一边界的重复
+    // 入队由 worker 侧 exists() 幂等守卫跳过（workerLoop 开头）。
     int id;
     {
         std::lock_guard<std::mutex> lk(g_vdStateMtx);
@@ -858,7 +888,7 @@ bool VirtualDoc::insert_prev_chapter()
 bool VirtualDoc::insert_next_chapter()
 {
 
-    if (m_workerBusy.load(std::memory_order_relaxed)) return false;
+    // batch10（E2）：同 insert_prev_chapter——忙时入队代替静默丢弃
     int id;
     {
         std::lock_guard<std::mutex> lk(g_vdStateMtx);
@@ -968,6 +998,11 @@ void VirtualDoc::workerLoop()
             m_workerBusy.store(true, std::memory_order_release);
         }
         BusyGuard bg(m_workerBusy, &m_cvFinish);   // 从这里开始置忙，析构时自动清 0
+        // batch10（E2）：非切换任务的幂等守卫——E2 允许 worker 忙时入队边界插入，
+        // 同一边界可能重复入队（或 in-flight 任务刚补齐同一章），加载前重查，
+        // 已存在直接跳过，杜绝重复块与陈旧任务
+        if (!task.is_switch && exists(task.chapterId))
+            continue;
         TimerOutput::Instance().start("【总耗时】");
         //OutputDebugStringA("[VirtualDod thread] 开始更新\n");
         // 1. 耗时 IO
@@ -1072,7 +1107,7 @@ void VirtualDoc::workerLoop()
         if (g_cfg.enableJS) {
             srjs::ChapterResult jr = srjs::run_chapter_scripts(html, true);
             if (!jr.error.empty())
-                std::fprintf(stderr, "[JS] %s\n", jr.error.c_str());
+                VDLOG("[JS] %s\n", jr.error.c_str());
             html = std::move(jr.html);
         }
 #endif
@@ -1089,6 +1124,13 @@ void VirtualDoc::workerLoop()
                    std::to_string(g_cfg.font_size) + "px !important;}\n";
         if (g_cfg.body_font_family_override && !g_cfg.font_name.empty())
             css += "body,p,li,div,span{font-family:'" + g_cfg.font_name + "' !important;}\n";
+        // batch10（E3）连续模式章间缝：部分书 CSS（如 kobo-android.css）带
+        // html,body{height:100% !important}——分章模式下每章文档都被垫高到
+        // 视口高度（短章尤甚），连续滚动时章间出现大面积空白（内容不连续）。
+        // 连续模式追加 height:auto 覆盖，章高回归内容高度；分页模式保持 100%
+        //（每页即视口高度，语义正确）。
+        if (!g_cfg.page_mode)
+            css += "html,body{height:auto !important;min-height:0 !important;}\n";
 
         {
             // 诊断（VD_DEBUG=1 → stderr；原 _fsopen("") 空文件名恒失败，已删除）
@@ -1096,7 +1138,7 @@ void VirtualDoc::workerLoop()
                 char b[8] = {};
                 return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
             }();
-            if (s_dbg) fprintf(stderr, "[VDW] html=%zu w=%d paged=%d\n",
+            if (s_dbg) VDLOG("[VDW] html=%zu w=%d paged=%d\n",
                 html.size(), g_cfg.document_width, g_cfg.page_mode ? 1 : 0);
         }
 
@@ -1114,11 +1156,11 @@ void VirtualDoc::workerLoop()
             }();
             if (s_dbg) {
                 if (doc)
-                    fprintf(stderr, "[VDW] doc created h=%.1f children=%zu\n",
+                    VDLOG("[VDW] doc created h=%.1f children=%zu\n",
                         static_cast<float>(doc->height()),
                         doc->root() ? doc->root()->children().size() : size_t(0));
                 else
-                    fprintf(stderr, "[VDW] doc created FAILED\n");
+                    VDLOG("[VDW] doc created FAILED\n");
             }
         }
 
@@ -1135,12 +1177,55 @@ void VirtualDoc::workerLoop()
             }();
             if (s_dbg) {
                 auto root = doc->root();
-                fprintf(stderr, "[VDW] doc rendered h=%.1f root(x=%.1f y=%.1f w=%.1f h=%.1f)\n",
+                VDLOG("[VDW] doc rendered h=%.1f root(x=%.1f y=%.1f w=%.1f h=%.1f)\n",
                     static_cast<float>(doc->height()),
                     static_cast<float>(root->get_placement().x),
                     static_cast<float>(root->get_placement().y),
                     static_cast<float>(root->get_placement().width),
                     static_cast<float>(root->get_placement().height));
+                // batch10 诊断：高度异常时逐层展开超高元素，定位爆炸源
+                std::function<void(const litehtml::element::ptr&, int, float)> dumpHuge =
+                    [&](const litehtml::element::ptr& el, int depth, float huge) {
+                    if (!el || depth > 12) return;
+                    for (const auto& c : el->children()) {
+                        if (!c) continue;
+                        const auto plc = c->get_placement();
+                        const float ch = static_cast<float>(plc.height);
+                        if (ch > huge) {
+                            std::string id = c->get_attr("id") ? c->get_attr("id") : "";
+                            std::string cls = c->get_attr("class") ? c->get_attr("class") : "";
+                            VDLOG("[VDW]   huge lvl=%d tag=%s id=%s cls=%s "
+                                "(x=%.1f y=%.1f w=%.1f h=%.1f)\n",
+                                depth, c->get_tagName(), id.c_str(), cls.c_str(),
+                                static_cast<float>(plc.x), static_cast<float>(plc.y),
+                                static_cast<float>(plc.width), ch);
+                            dumpHuge(c, depth + 1, huge);
+                        }
+                    }
+                };
+                const float pageH = g_cfg.page_mode ? (float)g_cfg.page_content_h() : 2000.0f;
+                if (static_cast<float>(doc->height()) > pageH * 5.0f) {
+                    dumpHuge(root, 0, pageH * 2.0f);
+                    // 兜底：爆炸时打印 body 的计算 CSS（高度相关）与视口
+                    for (const auto& c : root->children()) {
+                        if (!c) continue;
+                        if (strcmp(c->get_tagName(), "body") != 0) continue;
+                        const auto& css = c->css();
+                        const auto& hgt = css.get_height();
+                        const auto& minh = css.get_min_height();
+                        const auto& lh = css.line_height();
+                        VDLOG("[VDW]   body css: height(val=%.1f predef=%d units=%d) "
+                            "min_h(val=%.1f predef=%d units=%d) line_h(val=%.1f predef=%d units=%d) "
+                            "font_size=%.1f\n",
+                            (float)hgt.val(), (int)hgt.is_predefined(), (int)hgt.units(),
+                            (float)minh.val(), (int)minh.is_predefined(), (int)minh.units(),
+                            (float)lh.css_value.val(), (int)lh.css_value.is_predefined(), (int)lh.css_value.units(),
+                            (float)css.get_font_size().value());
+                    }
+                    litehtml::position vp;
+                    m_container->get_viewport(vp);
+                    VDLOG("[VDW]   viewport w=%d h=%d\n", vp.width, vp.height);
+                }
             }
         }
 

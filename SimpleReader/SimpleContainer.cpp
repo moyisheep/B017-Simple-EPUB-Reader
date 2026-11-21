@@ -1,4 +1,5 @@
 #include "SimpleContainer.h"
+#include "VirtualDoc.h"    // batch10 飞行记录仪：读 g_vd 的 m_height/m_workerBusy
 #include <wincodec.h>
 #include <d2d1_3.h>
 #include <d3d11.h>
@@ -9,6 +10,36 @@
 #include <utf8_strings.h>   // D4：litehtml utf8<->utf32 转换（split_text 用）
 #pragma comment(lib, "gdiplus.lib")
 #include <algorithm>
+
+// ---------- batch10 容器侧诊断通道（SCLOG） ----------
+// 与 VirtualDoc 的 VDLOG（vd_bat10.log）独立：GUI 子进程 CWD 可能为空，
+// 统一落 exe 目录，VD_DEBUG=1 时生效。用于字体句柄复用史（create/delete_font）
+// 与 hit_test miss 归因（任务 1 / 任务 4 插桩）。
+static FILE* sc_dbg_file()
+{
+    static FILE* f = nullptr;
+    static bool init = false;
+    if (!init) {
+        init = true;
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir(exe);
+        const size_t slash = dir.find_last_of(L"/\\");
+        if (slash != std::wstring::npos) dir = dir.substr(0, slash + 1);
+        _wfopen_s(&f, (dir + L"vd_sc.log").c_str(), L"a");
+    }
+    return f;
+}
+static bool sc_dbg_on()
+{
+    static const bool on = [] {
+        char b[8] = {};
+        return GetEnvironmentVariableA("VD_DEBUG", b, sizeof(b)) > 0;
+    }();
+    return on;
+}
+#define SCLOG(...) do { if (sc_dbg_on()) { FILE* f_ = sc_dbg_file(); if (f_) { \
+    fprintf(f_, __VA_ARGS__); fflush(f_); } } } while (0)
 
 
 
@@ -97,6 +128,12 @@ int64_t SimpleContainer::hit_test(float x, float y)
                 y >= cb.rect.top && y <= cb.rect.bottom)
                 return cb.offset;
 
+    // batch10 任务 4 插桩：miss 归因——m_lines 空（门控时序/未重绘）还是有盒
+    // 但 y 错位（滚动后陈旧盒）。仅拖选/双击路径调用本函数，量可控
+    size_t total = 0;
+    for (const auto& line : m_lines) total += line.size();
+    SCLOG("[SEL] miss x=%.1f y=%.1f lines=%zu boxes=%zu tick=%u\n",
+        (double)x, (double)y, m_lines.size(), total, (unsigned)GetTickCount());
     return -1;
 }
 
@@ -115,6 +152,12 @@ void SimpleContainer::on_lbutton_down(int x, int y)
     m_sel_rects = {};
     m_selStart = m_selEnd = -1;
     UpdateCache();
+    // batch10（E4）：字符盒门控时序修复。P2-2 门控下平时帧不收集字符盒
+    // （m_lines 是旧帧甚至空），且滚动后旧盒 y 已错位——按下后第一次
+    // mousemove 的 hit_test 全 miss 或命中错位 → 拖选不可用。此处强制一帧
+    // 带盒重绘：m_selecting=true 使下一帧 needBoxes 成立，mousemove 前
+    // 刷新字符盒（配合 on_mouse_move 的 m_lines 空守卫）。
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 
@@ -127,6 +170,13 @@ void SimpleContainer::on_mouse_move(int x, int y)
         m_currentCursor = IDC_IBEAM;
         SetCursor(LoadCursor(nullptr, m_currentCursor));
 
+        // batch10（E4）：字符盒未就绪（E4 的强制重绘帧尚未跑完）时跳过本次
+        // 命中，等下一帧 m_lines 刷新后再继续——避免用空/旧盒产生错位选区。
+        if (m_lines.empty())
+        {
+            SCLOG("[SEL] skip-empty-guard x=%d y=%d tick=%u\n", x, y, (unsigned)GetTickCount());
+            return;
+        }
         auto result = hit_test((float)x, (float)y);
         if (result >= 0)
         {
@@ -183,6 +233,11 @@ void SimpleContainer::on_lbutton_up()
 {
 
     m_sel_text = get_selection_text();
+    // batch10 任务 4 插桩：拖选结果直接落盘（start/end/文本长度），
+    // 与 [SEL] miss/skip 行共同构成拖选链路的可重复判定证据
+    SCLOG("[SEL] up start=%lld end=%lld text_len=%zu tick=%u\n",
+        (long long)m_selStart, (long long)m_selEnd, m_sel_text.size(),
+        (unsigned)GetTickCount());
     m_selecting = false;
 
     m_currentCursor = IDC_ARROW;
@@ -366,23 +421,125 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
                             m_pageWhiteBrush.Get());
     }
 
+    // ---------------- batch10 飞行记录仪（帧级自检，覆盖 m_docs 空与非空两态） ----------------
+    static FILE* s_flight = nullptr;
+    static unsigned s_frame = 0;
+    ++s_frame;
+    const float ctopF = static_cast<float>(eff->top());
+    const float cbottomF = static_cast<float>(eff->bottom());
+    size_t cacheCnt = 0;
+    float heightVirt = -1.0f;
+    int workerBusy = -1;
+    if (g_vd) {
+        cacheCnt = g_vd->m_doc_cache.size();
+        heightVirt = g_vd->m_height;
+        workerBusy = (int)g_vd->m_workerBusy.load(std::memory_order_acquire);
+    }
+    auto flight_open = [&]() {
+        if (!s_flight) {
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            std::wstring dir(exe);
+            const size_t slash = dir.find_last_of(L"/\\");
+            if (slash != std::wstring::npos) dir = dir.substr(0, slash + 1);
+            _wfopen_s(&s_flight, (dir + L"vd_flight.log").c_str(), L"a");
+        }
+        return s_flight;
+    };
+    // BLANK 判定：
+    //  A) m_docs 空、但 worker 的 m_doc_cache 非空 → adopt 断链（快照未送达）
+    //  B) m_docs 非空、视口（doc 坐标）与所有章覆盖区间无交集 → 滚出覆盖范围
+    const bool blankA = m_docs.empty() && cacheCnt > 0 && this == g_cMain.get();
+    bool anyDrawn = false;
     if (!m_docs.empty())
     {
-        // 分章模式：跳过视口外整章，章内以"全局 y - 章前缀"为局部原点绘制
-        const float ctop = static_cast<float>(eff->top());
-        const float cbottom = static_cast<float>(eff->bottom());
         for (size_t i = 0; i < m_docs.size(); ++i)
         {
             if (!m_docs[i]) continue;
             const float tp = m_doc_prefix[i];
-            if (tp + m_doc_heights[i] + y < ctop || tp + y > cbottom) continue;
-            m_docs[i]->draw(getContext(), x, y - tp, eff);
+            if (tp + m_doc_heights[i] + y < ctopF || tp + y > cbottomF) continue;
+            // batch10（D-off）：章绘制偏移修复。外层裁剪用 [tp+y, tp+h+y]（章 i 的
+            // 全局 doc span = prefix[i] + local，与 doc_at_y/hit_test 坐标约定一致），
+            // 绘制偏移却传 y - tp：章 i 文本实际画在 local - offsetY - prefix[i]，
+            // 比正确位置（local + prefix[i] - offsetY）高 2×prefix[i]。第 0 章前缀为 0
+            // 不受影响，滚入第 1 章后文本逐章上移、全部落到视口外 → 滚轮滚动空白
+            //（BLANK 启发式探测不到：外层裁剪恒通过 → anyDrawn=true 假阴性）；
+            // 同根因使滚轮后拖选无字符盒（帧尾插桩 lines=0 boxes=0 实证）。
+            // 改为 y + tp 后绘制/裁剪/命中三处口径一致。
+            m_docs[i]->draw(getContext(), x, y + tp, eff);
+            anyDrawn = true;
         }
     }
     else if (m_doc)
     {
         m_doc->draw(getContext(), x, y, eff);
     }
+    const bool blankB = !m_docs.empty() && !anyDrawn && cbottomF > ctopF && this == g_cMain.get();
+    // GAP：相邻 adopt 章覆盖区间空洞（prefix 与 height 由 adopt_docs 重建，
+    // 数学上 prefix[i+1]==prefix[i]+height[i]，防御性实测 adopt 数据源一致性）
+    float gap = 0.0f;
+    for (size_t i = 0; i + 1 < m_doc_heights.size(); ++i) {
+        const float hole = m_doc_prefix[i + 1] - (m_doc_prefix[i] + m_doc_heights[i]);
+        if (hole > gap) gap = hole;
+    }
+    const bool gapEvt = gap > 2.0f && this == g_cMain.get();
+    // GAP-2（batch10 接续）：prefix 表与章实际高度漂移/重叠检测。adopt_docs 用
+    // worker 上报的 m_doc_heights 重建 prefix，若章在 adopt 后因异步图片/重排
+    // 变高（doc->height() 不再等于登记高度），prefix 表整体错位 → 后续章重叠
+    // （负 hole）或章间接缝（正 hole）。存表高度与实际高度差 >2px 即记 [GAP2]。
+    float gap2 = 0.0f;
+    for (size_t i = 0; i < m_docs.size() && i < m_doc_heights.size(); ++i) {
+        if (!m_docs[i]) continue;
+        const float actual = static_cast<float>(m_docs[i]->height());
+        const float d = actual - m_doc_heights[i];
+        if (d > gap2) gap2 = d;
+        if (d < -gap2) gap2 = -d;   // 取绝对值最大者
+    }
+    const bool gap2Evt = gap2 > 2.0f && this == g_cMain.get();
+    // 心跳：每 120 帧一条完整状态。原 600 帧间隔 >520 格压测总帧数（约 570 帧），
+    // 心跳全程不触发 → 飞行日志无法证明插桩存活（batch10 复测结论）
+    const bool heartbeat = (s_frame % 120) == 0 && this == g_cMain.get();
+    if ((blankA || blankB || gapEvt || gap2Evt || heartbeat) && cbottomF > ctopF) {
+        if (FILE* f = flight_open()) {
+            if (blankA)
+                fprintf(f, "[BLANK-A] frame=%u tick=%u offsetY=%.1f clipDoc=[%.1f..%.1f] "
+                    "adopted=0 cache=%zu heightVirt=%.1f busy=%d\n",
+                    s_frame, (unsigned)GetTickCount(), (double)(-y), (double)ctopF, (double)cbottomF,
+                    cacheCnt, (double)heightVirt, workerBusy);
+            if (blankB) {
+                fprintf(f, "[BLANK-B] frame=%u tick=%u offsetY=%.1f clipDoc=[%.1f..%.1f] "
+                    "docs=%zu sumH=%.1f heightVirt=%.1f busy=%d prefixes=",
+                    s_frame, (unsigned)GetTickCount(), (double)(-y), (double)ctopF, (double)cbottomF,
+                    m_docs.size(),
+                    (double)(m_doc_prefix.empty() ? 0.0 : m_doc_prefix.back()),
+                    (double)heightVirt, workerBusy);
+                for (size_t i = 0; i < m_doc_heights.size() && i < 16; ++i)
+                    fprintf(f, "%.0f+%.0f ", (double)m_doc_prefix[i], (double)m_doc_heights[i]);
+                fprintf(f, "\n");
+            }
+            if (gapEvt)
+                fprintf(f, "[GAP] frame=%u maxHole=%.1f docs=%zu\n", s_frame, (double)gap, m_docs.size());
+            if (gap2Evt)
+                fprintf(f, "[GAP2] frame=%u tick=%u maxDrift=%.1f docs=%zu heights=",
+                    s_frame, (unsigned)GetTickCount(), (double)gap2, m_docs.size());
+            if (gap2Evt) {
+                for (size_t i = 0; i < m_docs.size() && i < m_doc_heights.size() && i < 16; ++i)
+                    fprintf(f, "%.0f/%.0f ", (double)m_doc_heights[i],
+                        m_docs[i] ? (double)m_docs[i]->height() : -1.0);
+                fprintf(f, "\n");
+            }
+            if (heartbeat)
+                fprintf(f, "[HB] frame=%u tick=%u offsetY=%.1f adopted=%zu cache=%zu sumH=%.1f "
+                    "heightVirt=%.1f busy=%d\n",
+                    s_frame, (unsigned)GetTickCount(), (double)(-y), m_docs.size(), cacheCnt,
+                    (double)(m_doc_prefix.empty() ? 0.0 : m_doc_prefix.back()),
+                    (double)heightVirt, workerBusy);
+            fflush(f);
+        }
+    }
+    // batch10 接续：删除飞行记录仪引入的重复绘制分支——单文档模式的 draw 已在
+    // 上方 `else if (m_doc)` 执行过，此处原 else-if 使其每帧画两遍（性能减半、
+    // 且心跳帧/普通帧绘制次数不一致），并使心跳帧落空时绘制路径分叉
 
     //m_dc->DrawRectangle(rc, m_debugBrush.Get());
 
@@ -406,6 +563,16 @@ void SimpleContainer::present(float x, float y, litehtml::position* clip)
     m_dc->SetTransform(m_oldMatrix);
 
     HRESULT hr = m_dc->EndDraw();
+
+    // batch10 任务 4 插桩：拖选期间每帧帧尾快照——证明 paint 是否发生、
+    // 字符盒是否收集（m_lines 行数）、选区端点推进情况
+    if (m_selecting) {
+        size_t totBoxes = 0;
+        for (const auto& line : m_lines) totBoxes += line.size();
+        SCLOG("[SEL] frame-end lines=%zu boxes=%zu sel=%lld..%lld clipDoc=[%.0f..%.0f] tick=%u\n",
+            m_lines.size(), totBoxes, (long long)m_selStart, (long long)m_selEnd,
+            (double)ctopF, (double)cbottomF, (unsigned)GetTickCount());
+    }
 
     // 截图：在 Present 之前捕获（flip 交换链 Present 后后台缓冲内容不可靠）
     if (m_shotPending) {
@@ -949,14 +1116,18 @@ void SimpleContainer::get_image_size(const char* src, const char* baseurl, liteh
 void SimpleContainer::get_viewport(litehtml::position& client) const
 {
     Timer t("  get_viewport");
-    // 1. 取客户区物理像素
+    // batch10（E1）：零缩放/退化窗口防御。worker 首渲染可能先于首次有效 resize：
+    // resize() 曾在窗口尺寸退化（w/h=0）时算出 m_zoom_factor=0，本函数除零得到
+    // 垃圾视口高度（实测 1.2e9），body{height:100%}（kobo-android.css）解析成
+    // 1329351px——章节高度"首渲染爆炸"的根因。zoom 非法时回退 1.0，矩形退化时钳 1。
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
+    const float zoom = (m_zoom_factor > 0.01f) ? m_zoom_factor : 1.0f;
 
-
-    // 4. 逻辑像素
-    int width = static_cast<int>(g_cfg.document_width * m_zoom_factor);
-    int height = static_cast<int>((rc.bottom - rc.top) / m_zoom_factor);
+    int width = static_cast<int>(g_cfg.document_width * zoom);
+    int height = static_cast<int>((rc.bottom - rc.top) / zoom);
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
 
     client = litehtml::position(0, 0, width, height);
 }
@@ -1344,9 +1515,12 @@ void SimpleContainer::get_media_features(litehtml::media_features& mf) const
     GetClientRect(m_hwnd, &rc);
 
 
-    // 4. 逻辑像素
-    int width = static_cast<int>(g_cfg.document_width * m_zoom_factor);
-    int height = static_cast<int>((rc.bottom - rc.top) / m_zoom_factor);
+    // 4. 逻辑像素（batch10 E1：与 get_viewport 同防御——zoom 非法回退 1.0，退化钳 1）
+    const float zoomE1 = (m_zoom_factor > 0.01f) ? m_zoom_factor : 1.0f;
+    int width = static_cast<int>(g_cfg.document_width * zoomE1);
+    int height = static_cast<int>((rc.bottom - rc.top) / zoomE1);
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
     mf.width = MulDiv(width, GetDpiForWindow(m_hwnd), 96);
     mf.height = MulDiv(height, GetDpiForWindow(m_hwnd), 96);
 
@@ -1446,7 +1620,27 @@ const SimpleContainer::LayoutEntry* SimpleContainer::getLayout(const std::string
     if (!textFormat) { return nullptr; }
     // B2：原实现每次调用 textFormat->AddRef() 且从不 Release（每次文本运行泄漏一个引用），
     // layout 内部自持 format 引用，此处无需 AddRef
-    std::string key = ":font=" + std::to_string(hFont) + ":text=" + std::string(txt);
+    // D10（batch10）：缓存键不再含句柄裸值——delete_font Release 后 IDWriteTextFormat
+    // 地址可被新 create_font 复用，旧 LayoutEntry 会以新字体句柄命中（Layout 跨字体
+    // 污染 → 折行/度量错乱 → 章节高度非确定性爆炸，batch9 第五节遗留观察 1）。
+    // 与 D9（text_width 键）同构：键 = create_font 登记的 size/family + 字重/斜体 + text。
+    // 描述相同的字体（同族/字号/字重/斜体）复用同一 LayoutEntry 本就语义等价，安全。
+    std::string key;
+    if (auto fd = m_fontDesc.find(hFont); fd != m_fontDesc.end())
+    {
+        // 稳定键：size/family 来自 create_font 登记，weight/style 取自
+        // TextFormat 本体（与 D9 text_width 键完全同构）
+        key = ":fw=" + std::to_string(fd->second.first)
+            + ":fn=" + fd->second.second
+            + ":w=" + std::to_string(static_cast<int>(textFormat->GetFontWeight()))
+            + ":i=" + std::to_string(static_cast<int>(textFormat->GetFontStyle()))
+            + ":text=" + txt;
+    }
+    else
+    {
+        // 防御路径：句柄未登记（正常不会发生），退回句柄键保底
+        key = ":font=" + std::to_string(hFont) + ":text=" + txt;
+    }
     auto it = m_layoutCache.find(key);
     if (it != m_layoutCache.end()) { return &it->second; }
 
@@ -2848,6 +3042,11 @@ litehtml::uint_ptr SimpleContainer::create_font(const litehtml::font_description
     // 替代句柄裸值（Release 后地址复用会把 A 字体的宽度串给 B 字体）。
     litehtml::uint_ptr hFont = reinterpret_cast<litehtml::uint_ptr>(textFormat);
     m_fontDesc[hFont] = { static_cast<int>(descr.size), w2a(familyName) };
+    // batch10 任务 1 插桩：句柄复用史。若 D10 稳定键之外的路径仍出现跨字体污染，
+    // 可用 (句柄, 描述, 时刻) 回查爆炸帧前的 create/delete 序列
+    SCLOG("[FONT] create h=%llu size=%d family='%s' w=%d i=%d tick=%u\n",
+        (unsigned long long)hFont, (int)descr.size, descr.family.c_str(),
+        (int)descr.weight, (int)descr.style, (unsigned)GetTickCount());
     return hFont;
 }
 
@@ -2857,6 +3056,8 @@ void SimpleContainer::delete_font(litehtml::uint_ptr h)
     Timer t("  delete_font");
     if (!h) return;
 
+    // batch10 任务 1 插桩：句柄注销时刻（与 create 配对，供地址复用回查）
+    SCLOG("[FONT] delete h=%llu tick=%u\n", (unsigned long long)h, (unsigned)GetTickCount());
     m_fontDesc.erase(h);   // D9：句柄注销，防地址复用后误配旧字体描述
     auto textFormat = reinterpret_cast<IDWriteTextFormat*>(h);
     if (textFormat) { textFormat->Release(); }
@@ -3114,7 +3315,10 @@ void SimpleContainer::resize(int w, int h)
     m_dc->SetDpi(m_dpi_x, m_dpi_y);
 
     // P1 分页：缩放按窗口适配整页（高度优先），纸面水平居中
-    if (g_cfg.page_mode)
+    // batch10（E1）：w/h 退化（0 或负）时跳过缩放与居中更新——zw/zh 除以纸面尺寸
+    // 会把 m_zoom_factor 写成 0，随后的 get_viewport 除零产生垃圾视口高度，
+    // body{height:100%} 解析爆炸（章节高度 1329351px 根因链第一环）
+    if (g_cfg.page_mode && w > 0 && h > 0)
     {
         // 渲染 DC 按 m_dpi_x 设置过 DPI，doc 坐标 -> 物理像素 = zoom * dpi_s，
         // 适配计算必须带 dpi_s，否则 125% 下列距/纸面尺寸放大 1.25 倍超出窗口。
