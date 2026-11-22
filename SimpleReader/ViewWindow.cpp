@@ -43,6 +43,9 @@ static HWND      g_hFindBook = nullptr;
 static HWND      g_hFindList = nullptr;
 static std::vector<SearchHit> g_findHits;   // 浮层数据源（与 WM_SEARCH_UPDATE 同步）
 static bool      g_findListShown = false;
+// ui-spec §4.2：结果浮层悬停行跟踪（子类化记录，自绘时取 token 底色）
+static WNDPROC   g_findListProc = nullptr;
+static int       g_findHover = -1;
 
 // ui-spec §3.1/§4.3：查找条 4pt 网格常量（100% DPI 基准）
 namespace findbar_spec {
@@ -84,13 +87,60 @@ static std::wstring find_fmt(const wchar_t* tpl, const std::wstring& a,
     return s;
 }
 
+// 查找条 host bg 画刷：主题变化时惰性重建（ui-spec §2.1 token 化）
+static HBRUSH findbar_bg_brush()
+{
+    static HBRUSH s_brush = nullptr;
+    static COLORREF s_color = static_cast<COLORREF>(-1);
+    const COLORREF c = theme::current().window_bg;
+    if (!s_brush || s_color != c)
+    {
+        if (s_brush) DeleteObject(s_brush);
+        s_brush = CreateSolidBrush(c);
+        s_color = c;
+    }
+    return s_brush;
+}
+
 // 浮层宿主（popup）：D2D flip 交换链的 present 会盖掉父窗口的原生子控件
 //（Tooltip/ImageView 同样用 popup 悬浮），查找条与结果列表统一挂在 popup 上；
-// 控件通知（WM_COMMAND/WM_DRAWITEM）转发给 ViewWndProc 处理。
+// 控件通知/自绘/着色消息（WM_COMMAND/WM_DRAWITEM/WM_CTLCOLOR*）转发给
+// ViewWndProc 统一按主题 token 处理（ui-spec §2.1/§4.3）。
 static LRESULT CALLBACK FindBarHostProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    if ((m == WM_COMMAND || m == WM_DRAWITEM) && g_hView)
-        return SendMessageW(g_hView, m, w, l);
+    if (g_hView)
+    {
+        if (m == WM_COMMAND || m == WM_DRAWITEM)
+            return SendMessageW(g_hView, m, w, l);
+        if (m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX ||
+            m == WM_CTLCOLORBTN || m == WM_CTLCOLORSTATIC)
+            return SendMessageW(g_hView, m, w, l);
+        if (m == WM_ERASEBKGND)
+        {
+            // ui-spec §4.3：popup 背景跟随主题（类画刷只在注册时取一次，
+            // 主题切换后由这里按当前 token 重刷）
+            RECT rc{};
+            GetClientRect(h, &rc);
+            HBRUSH br = findbar_bg_brush();
+            FillRect(reinterpret_cast<HDC>(w), &rc, br);
+            return 1;
+        }
+        if (m == WM_PAINT)
+        {
+            // ui-spec §4.3：1px border token 描边（WS_BORDER 的系统灰已去除）
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            HBRUSH br = findbar_bg_brush();
+            FillRect(dc, &rc, br);
+            HBRUSH bBr = CreateSolidBrush(theme::current().border);
+            FrameRect(dc, &rc, bBr);
+            DeleteObject(bBr);
+            EndPaint(h, &ps);
+            return 0;
+        }
+    }
     return DefWindowProcW(h, m, w, l);
 }
 
@@ -106,6 +156,198 @@ static LRESULT CALLBACK FindEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == VK_ESCAPE) { find_bar_toggle(nullptr); return 0; }
     }
     return CallWindowProcW(g_findEditProc, h, m, w, l);
+}
+
+// ---------- ui-spec §4.1/§4.2 自绘辅助（颜色一律取 theme token，零硬编码） ----
+
+// base 与 over 按 pct_over% 不透明度混合（用于 selection 15%/20% 这类半透明态）
+static COLORREF sr_blend(COLORREF base, COLORREF over, int pct_over)
+{
+    const auto ch = [pct_over](int a, int b) {
+        const int v = a + (b - a) * pct_over / 100;
+        return v < 0 ? 0 : (v > 255 ? 255 : v);
+    };
+    return RGB(ch(GetRValue(base), GetRValue(over)),
+               ch(GetGValue(base), GetGValue(over)),
+               ch(GetBValue(base), GetBValue(over)));
+}
+
+// 按钮自绘（ui-spec §4.1）：4 DIP 圆角、悬停 hover_bg + accent 边框、
+// 按下 selection_bg 15%、焦点环 2px accent 40%；主按钮 accent 底 + 白字。
+static void draw_spec_button(const DRAWITEMSTRUCT* dis, bool primary)
+{
+    const theme::ThemeTokens& t = theme::current();
+    const UINT dpi = GetDpiForWindow(dis->hwndItem);
+    const auto dp = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    const bool hot   = (dis->itemState & ODS_HOTLIGHT) != 0;
+    const bool down  = (dis->itemState & ODS_SELECTED) != 0;
+    const bool focus = (dis->itemState & ODS_FOCUS) != 0;
+    const bool dised = (dis->itemState & ODS_DISABLED) != 0;
+
+    COLORREF bg, fg, edge;
+    if (primary)
+    {
+        bg = t.accent;
+        if (down)      bg = sr_blend(bg, RGB(0, 0, 0), 15);
+        else if (hot)  bg = sr_blend(bg, RGB(255, 255, 255), 15);
+        fg = RGB(255, 255, 255);            // spec：主按钮白字
+        edge = bg;                           // 主按钮无边框
+    }
+    else
+    {
+        bg = t.window_bg;
+        if (down)      bg = sr_blend(t.window_bg, t.selection_bg, 15);
+        else if (hot)  bg = t.hover_bg;
+        fg = dised ? sr_blend(t.text_primary, t.window_bg, 70) : t.text_primary;
+        edge = dised ? sr_blend(t.border, t.window_bg, 70) : t.border;
+        if (hot && !down) edge = t.accent;   // 悬停态：accent 边框
+    }
+
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    HBRUSH bgBr = CreateSolidBrush(bg);
+    HPEN edgePen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ ob = SelectObject(dc, bgBr);
+    HGDIOBJ op = SelectObject(dc, edgePen);
+    const int rad = dp(4);
+    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
+
+    wchar_t txt[128]{};
+    GetWindowTextW(dis->hwndItem, txt, 127);
+    HFONT fnt = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ of = fnt ? SelectObject(dc, fnt) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fg);
+    RECT rt = rc;
+    DrawTextW(dc, txt, -1, &rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (of) SelectObject(dc, of);
+
+    if (focus)   // 焦点环：2px accent 40%（键盘导航可见，WCAG）
+    {
+        HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, t.accent, 40));
+        HGDIOBJ ofp = SelectObject(dc, fp);
+        HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RECT rf{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+        RoundRect(dc, rf.left, rf.top, rf.right, rf.bottom, rad, rad);
+        SelectObject(dc, ob2);
+        SelectObject(dc, ofp);
+        DeleteObject(fp);
+    }
+
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(bgBr);
+    DeleteObject(edgePen);
+}
+
+// 复选开关自绘（ui-spec §4.1/§4.3）：13 DIP 方框 + accent 选中态 + 悬停 hover_bg
+static void draw_find_checkbox(const DRAWITEMSTRUCT* dis)
+{
+    const theme::ThemeTokens& t = theme::current();
+    const UINT dpi = GetDpiForWindow(dis->hwndItem);
+    const auto dp = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    const bool hot     = (dis->itemState & ODS_HOTLIGHT) != 0;
+    const bool down    = (dis->itemState & ODS_SELECTED) != 0;
+    const bool focus   = (dis->itemState & ODS_FOCUS) != 0;
+    const bool checked = SendMessageW(dis->hwndItem, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    COLORREF bg = t.window_bg;
+    if (down)      bg = sr_blend(t.window_bg, t.selection_bg, 15);
+    else if (hot)  bg = t.hover_bg;
+    HBRUSH bgBr = CreateSolidBrush(bg);
+    FillRect(dc, &rc, bgBr);
+    DeleteObject(bgBr);
+
+    // 方框（13 DIP，垂直居中）：选中 accent 底 + 白勾，未选 border 描边
+    const int bs = dp(13);
+    RECT bx{ rc.left, (rc.top + rc.bottom - bs) / 2, rc.left + bs, (rc.top + rc.bottom + bs) / 2 };
+    if (checked)
+    {
+        HBRUSH fill = CreateSolidBrush(t.accent);
+        HGDIOBJ ob = SelectObject(dc, fill);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        Rectangle(dc, bx.left, bx.top, bx.right + 1, bx.bottom + 1);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(fill);
+        // 白色对勾（折线）
+        const int pad = dp(2);
+        const int bw = bx.right - bx.left - pad * 2;
+        const int bh = bx.bottom - bx.top - pad * 2;
+        HPEN cp = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, dp(2),
+            RGB(255, 255, 255));
+        HGDIOBJ oc = SelectObject(dc, cp);
+        MoveToEx(dc, bx.left + pad + bw * 20 / 100, bx.top + pad + bh * 55 / 100, nullptr);
+        LineTo(dc, bx.left + pad + bw * 40 / 100, bx.top + pad + bh * 80 / 100);
+        LineTo(dc, bx.left + pad + bw * 82 / 100, bx.top + pad + bh * 15 / 100);
+        SelectObject(dc, oc);
+        DeleteObject(cp);
+    }
+    else
+    {
+        HPEN boxPen = CreatePen(PS_SOLID, 1, t.border);
+        HBRUSH boxBr = CreateSolidBrush(t.window_bg);
+        HGDIOBJ ob = SelectObject(dc, boxBr);
+        HGDIOBJ op = SelectObject(dc, boxPen);
+        Rectangle(dc, bx.left, bx.top, bx.right, bx.bottom);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(boxBr);
+        DeleteObject(boxPen);
+    }
+
+    // 文字（跟随控件字体，12pt Caption）
+    wchar_t txt[64]{};
+    GetWindowTextW(dis->hwndItem, txt, 63);
+    HFONT fnt = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ of = fnt ? SelectObject(dc, fnt) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, t.text_primary);
+    RECT rt{ bx.right + dp(8), rc.top, rc.right, rc.bottom };
+    DrawTextW(dc, txt, -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (of) SelectObject(dc, of);
+
+    if (focus)   // 焦点环同按钮
+    {
+        HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, t.accent, 40));
+        HGDIOBJ ofp = SelectObject(dc, fp);
+        HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RECT rf{ rc.left, rc.top, rc.right - 1, rc.bottom - 1 };
+        Rectangle(dc, rf.left, rf.top, rf.right, rf.bottom);
+        SelectObject(dc, ob2);
+        SelectObject(dc, ofp);
+        DeleteObject(fp);
+    }
+}
+
+// 结果浮层悬停跟踪：WM_MOUSEMOVE/LEAVE 记录行号并重绘（ui-spec §4.2 悬停态）
+static LRESULT CALLBACK FindListProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_MOUSEMOVE:
+    {
+        TRACKMOUSEEVENT tme{ sizeof(TRACKMOUSEEVENT), TME_LEAVE, h, 0 };
+        TrackMouseEvent(&tme);
+        POINT pt{ GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        DWORD idx = static_cast<DWORD>(SendMessageW(h, LB_ITEMFROMPOINT, 0,
+            MAKELPARAM(pt.x, pt.y)));
+        const int item = HIWORD(idx) ? -1 : static_cast<int>(LOWORD(idx));
+        if (item != g_findHover)
+        {
+            g_findHover = item;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        g_findHover = -1;
+        InvalidateRect(h, nullptr, FALSE);
+        break;
+    }
+    return CallWindowProcW(g_findListProc, h, m, w, l);
 }
 
 static void find_bar_toggle(HWND)
@@ -127,27 +369,30 @@ static void find_bar_toggle(HWND)
         HMODULE hMod = GetModuleHandle(nullptr);
         namespace fs = findbar_spec;
         g_hFindPopup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
-            L"SRFindBarHost", L"", WS_POPUP | WS_BORDER,
+            L"SRFindBarHost", L"", WS_POPUP,
             0, 0, fs::POPUP_W, fs::POPUP_H_FOLD, ::GetAncestor(g_hView, GA_ROOT), nullptr, hMod, nullptr);
         g_hFindEdit = CreateWindowExW(0, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
             0, 0, 240, fs::CTRL_H, g_hFindPopup, (HMENU)1001, hMod, nullptr);
+        // ui-spec §4.1/§4.3：开关与按钮改自绘（悬停/按下/焦点态走 token）。
+        // 注意：BS_OWNERDRAW 与 BS_AUTOCHECKBOX 不能组合（类型字段互斥），
+        // 因此自绘开关的勾选状态由 WM_COMMAND 处理器手动 BM_SETCHECK 切换。
         g_hFindCase = CreateWindowExW(0, L"BUTTON", L"Aa",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 大小写开关（默认关=不敏感，验收 1）
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,   // 大小写开关（默认关=不敏感，验收 1）
             0, 0, 40, fs::CTRL_H, g_hFindPopup, (HMENU)1003, hMod, nullptr);
         g_hFindRe = CreateWindowExW(0, L"BUTTON", L".*",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 正则开关（默认关，验收 1）
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,   // 正则开关（默认关，验收 1）
             0, 0, 40, fs::CTRL_H, g_hFindPopup, (HMENU)1004, hMod, nullptr);
         g_hFindBook = CreateWindowExW(0, L"BUTTON",
             lang::tr_or("search.book_mode", L"全书"),
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 全书模式开关（默认关=章内查找）
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,   // 全书模式开关（默认关=章内查找）
             0, 0, 64, fs::CTRL_H, g_hFindPopup, (HMENU)1005, hMod, nullptr);
         g_hFindBtn = CreateWindowExW(0, L"BUTTON",
             lang::tr_or("ui.find", L"查找"),
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             0, 0, 64, fs::CTRL_H, g_hFindPopup, (HMENU)1002, hMod, nullptr);
         g_hFindList = CreateWindowExW(0, L"LISTBOX", L"",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY |
             LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
             0, 0, fs::POPUP_W - 16, fs::LIST_H, g_hFindPopup, (HMENU)1006, hMod, nullptr);
         // ui-spec §3.2：查找条字体由 DEFAULT_GUI_FONT 改为自建 12pt（Caption）
@@ -158,9 +403,14 @@ static void find_bar_toggle(HWND)
         for (HWND h : { g_hFindEdit, g_hFindCase, g_hFindRe, g_hFindBook,
                         g_hFindBtn, g_hFindList })
             SendMessageW(h, WM_SETFONT, (WPARAM)fnt, TRUE);
-        SendMessageW(g_hFindList, LB_SETITEMHEIGHT, 0, MAKELPARAM(36, 0));
+        // ui-spec §4.2：行高 36 DIP（随 DPI 缩放；原固定 36 物理像素）
+        SendMessageW(g_hFindList, LB_SETITEMHEIGHT, 0,
+            MAKELPARAM(MulDiv(36, static_cast<int>(GetDpiForWindow(g_hFindPopup)), 96), 0));
         g_findEditProc = (WNDPROC)SetWindowLongPtrW(g_hFindEdit, GWLP_WNDPROC,
             (LONG_PTR)FindEditProc);
+        g_findListProc = (WNDPROC)SetWindowLongPtrW(g_hFindList, GWLP_WNDPROC,
+            (LONG_PTR)FindListProc);
+        g_findHover = -1;
     }
     const BOOL vis = IsWindowVisible(g_hFindPopup);
     if (vis) {
@@ -181,6 +431,14 @@ static void find_bar_toggle(HWND)
 void view_toggle_find_bar()
 {
     find_bar_toggle(g_hView);
+}
+
+// ui-spec §2.1：主题切换后由壳层调用——popup 是独立顶层窗口，
+// 主题切换不会自动失效，这里强制整幅重绘（背景/边框/自绘控件取新 token）
+void view_invalidate_find_bar()
+{
+    if (g_hFindPopup && IsWindow(g_hFindPopup))
+        InvalidateRect(g_hFindPopup, nullptr, TRUE);
 }
 
 static void find_bar_reposition(HWND view)
@@ -345,15 +603,18 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         const WORD id = LOWORD(wp), code = HIWORD(wp);
         if (code == BN_CLICKED && id == 1002) { find_perform(hwnd); return 0; }
-        if (code == BN_CLICKED && id == 1003) {   // 大小写开关：全书模式下按新键重扫（同键有缓存）
-            if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
-            return 0;
-        }
-        if (code == BN_CLICKED && id == 1004) {   // 正则开关：同上
-            if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
-            return 0;
-        }
-        if (code == BN_CLICKED && id == 1005) {   // 全书模式开关：勾选即搜，取消即停
+        // 自绘开关无 BS_AUTOCHECKBOX（见 find_bar_toggle 注释），此处手动切换勾选态
+        if (code == BN_CLICKED && (id == 1003 || id == 1004 || id == 1005))
+        {
+            HWND hT = (id == 1003) ? g_hFindCase : (id == 1004) ? g_hFindRe : g_hFindBook;
+            const bool on = !find_ctrl_checked(hT);
+            SendMessageW(hT, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+            if (id == 1003 || id == 1004)
+            {   // 大小写/正则开关：全书模式下按新键重扫（同键有缓存）
+                if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
+                return 0;
+            }
+            // 全书模式开关：勾选即搜，取消即停
             if (find_ctrl_checked(g_hFindBook)) find_book_search(hwnd);
             else {
                 if (g_vd) g_vd->cancel_search();
@@ -412,29 +673,50 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DRAWITEM:
     {
         // F2.2：结果浮层自绘——章名行 + 命中上下文行（命中词前置高亮，验收 3）
+        // ui-spec §4.1/§4.2：全部颜色改走 theme token，选中/悬停/分隔线按规范
         if (wp == 1006)
         {
             const DRAWITEMSTRUCT* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
             if (dis->CtlType != ODT_LISTBOX ||
                 static_cast<size_t>(dis->itemID) >= g_findHits.size())
             { return TRUE; }
+            const theme::ThemeTokens& t = theme::current();
+            const UINT dpi = GetDpiForWindow(dis->hwndItem);
+            const auto dp = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
             const SearchHit& h = g_findHits[dis->itemID];
             const bool sel = (dis->itemState & ODS_SELECTED) != 0;
-            FillRect(dis->hDC, &dis->rcItem,
-                (HBRUSH)(sel ? COLOR_HIGHLIGHT + 1 : COLOR_WINDOW + 1));
-            const COLORREF cBase = sel ? GetSysColor(COLOR_HIGHLIGHTTEXT)
-                                       : GetSysColor(COLOR_WINDOWTEXT);
-            const COLORREF cHit = RGB(200, 30, 30);
-            const COLORREF cChap = sel ? cBase : GetSysColor(COLOR_HOTLIGHT);
+            const bool hot = !sel && dis->itemID == static_cast<UINT>(g_findHover);
+            COLORREF bg = t.window_bg;
+            if (sel)      bg = sr_blend(t.window_bg, t.selection_bg, 20);
+            else if (hot) bg = t.hover_bg;
+            {
+                HBRUSH br = CreateSolidBrush(bg);
+                FillRect(dis->hDC, &dis->rcItem, br);
+                DeleteObject(br);
+            }
+            // 行分隔线：1px border，最后一行不画
+            if (dis->itemID + 1 < g_findHits.size())
+            {
+                RECT rcDiv = dis->rcItem;
+                rcDiv.top = rcDiv.bottom - dp(1);
+                rcDiv.left += dp(12);
+                rcDiv.right -= dp(12);
+                HBRUSH br = CreateSolidBrush(t.border);
+                FillRect(dis->hDC, &rcDiv, br);
+                DeleteObject(br);
+            }
+            const COLORREF cBase = t.text_primary;
+            const COLORREF cHit = t.accent;                  // 命中词：强调色（token）
+            const COLORREF cChap = sel ? t.text_primary : t.text_secondary;
             SetBkMode(dis->hDC, TRANSPARENT);
             // 行 1：章名
-            RECT rc = dis->rcItem; rc.bottom = rc.top + 17; rc.left += 6; rc.top += 2;
+            RECT rc = dis->rcItem; rc.bottom = rc.top + 17; rc.left += dp(12); rc.top += 2;
             SetTextColor(dis->hDC, cChap);
             DrawTextW(dis->hDC, h.chapter.c_str(), -1, &rc,
                 DT_SINGLELINE | DT_END_ELLIPSIS);
-            // 行 2：上下文（命中段标红）
+            // 行 2：上下文（命中段 accent 高亮）
             RECT rc2 = dis->rcItem; rc2.top = rc.bottom + 1; rc2.bottom = dis->rcItem.bottom - 2;
-            rc2.left += 6;
+            rc2.left += dp(12);
             const wchar_t* ctx = h.context.c_str();
             const size_t clen = h.context.size();
             const size_t ho = std::min(h.ctx_hit_off, clen);
@@ -455,10 +737,37 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             seg(ho, ho + hl);
             SetTextColor(dis->hDC, cBase);
             seg(ho + hl, clen);
-            if (dis->itemState & ODS_FOCUS) DrawFocusRect(dis->hDC, &dis->rcItem);
+            if (dis->itemState & ODS_FOCUS)   // 焦点行：2px accent 40% 描边
+            {
+                HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, t.accent, 40));
+                HGDIOBJ ofp = SelectObject(dis->hDC, fp);
+                HGDIOBJ ob2 = SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
+                RECT rf = dis->rcItem;
+                rf.right -= 1; rf.bottom -= 1;
+                Rectangle(dis->hDC, rf.left, rf.top, rf.right, rf.bottom);
+                SelectObject(dis->hDC, ob2);
+                SelectObject(dis->hDC, ofp);
+                DeleteObject(fp);
+            }
             return TRUE;
         }
+        // ui-spec §4.1/§4.3：查找按钮/开关自绘
+        if (wp == 1002) { draw_spec_button(reinterpret_cast<DRAWITEMSTRUCT*>(lp), false); return TRUE; }
+        if (wp == 1003 || wp == 1004 || wp == 1005)
+        { draw_find_checkbox(reinterpret_cast<DRAWITEMSTRUCT*>(lp)); return TRUE; }
         break;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORSTATIC:
+    {
+        // ui-spec §4.3：查找条控件文字/底色随主题（原系统默认，暗色主题不可读）
+        const theme::ThemeTokens& t = theme::current();
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetTextColor(dc, t.text_primary);
+        SetBkColor(dc, t.window_bg);
+        return reinterpret_cast<LRESULT>(findbar_bg_brush());
     }
     case WM_LBUTTONDOWN:
     {
@@ -765,11 +1074,15 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (g_book)
         {
             // 书籍已打开但章节尚未渲染完成：显示占位提示（此前表现为偶发空白"没加载出来"）
+            // ui-spec §2.1/§3.2：提示色走 token（原 RGB(128,128,128) 硬编码），
+            // 字号对齐 Body-Small 14pt（原 18px 硬编码）随 DPI 缩放
             RECT rcP; GetClientRect(hwnd, &rcP);
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(128, 128, 128));
-            HFONT fnt = CreateFontW(18, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei");
+            SetTextColor(hdc, theme::current().text_secondary);
+            HFONT fnt = CreateFontW(-MulDiv(14, GetDpiForWindow(hwnd), 96), 0, 0, 0,
+                FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                L"Microsoft YaHei UI");
             HFONT of = (HFONT)SelectObject(hdc, fnt);
             const wchar_t* tip = L"正在加载…";
             const int cy = (rcP.bottom - rcP.top) / 2;

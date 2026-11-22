@@ -11,6 +11,9 @@ LRESULT ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 // F2.2：查找条开关（wx 壳层 Ctrl+F 入口——焦点在 wx 窗口时 CHAR_HOOK 调用）
 void view_toggle_find_bar();
 
+// ui-spec §2.1：主题切换后强制刷新查找条 popup（背景/边框/自绘控件走 token）
+void view_invalidate_find_bar();
+
 void redraw_func(const litehtml::position& redraw_boxes);
 
 void register_view_class();

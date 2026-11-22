@@ -608,8 +608,10 @@ static void statusbar_rebuild()
         [](const auto& a, const auto& b) { return a.first < b.first; });
 
     std::wstring text;
-    // ui-spec §4.4：pane 间距统一 → ' · ' 中点分隔符（原 4 空格不一致）
+    // ui-spec §4.4：pane 间距统一 → ' · ' 中点分隔符（原 4 空格不一致）；
+    // 首尾内边距约 12 DIP（两个空格 ≈ 12 DIP @14 字号，左右对称）
     constexpr wchar_t kPaneSep[] = L"  ·  ";
+    text += L"  ";
     for (const auto& kv : vec)
     {
         if (kv.first == 0) { continue; }                  // 0 号窗格：历史行为保留

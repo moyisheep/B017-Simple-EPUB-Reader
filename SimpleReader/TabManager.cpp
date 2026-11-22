@@ -145,7 +145,10 @@ long long TabManager::activate(int idx)
     if (g_toc && g_book) g_toc->Load(g_book->get_ocf_package());
     if (g_recorder)
     {
-        g_recorder->flush();
+        // batch26/F-1：切换路径改为异步投递（纯内存快照），不再同步 SQLite 提交，
+        // 避免偶发 >100ms 阻塞；旧书记录在 openBook 前已由 flushAsync 入队，
+        // 由后台 OnFlush 定时器 / 退出 flush() / 析构 drain 统一落盘，数据不丢。
+        g_recorder->flushAsync();
         g_recorder->openBook(g_book->get_book_path());
     }
     if (g_hView) PostMessage(g_hView, WM_SEARCH_UPDATE, 0, 0);

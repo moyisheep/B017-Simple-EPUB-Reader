@@ -5,7 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
-
+#include <mutex>
 
 #include <sqlite3.h>
 
@@ -61,6 +61,12 @@ public:
     // 此处按字节绑定 SQLite 存储、消费方按 CP_UTF8 解码，全程不经 ANSI，中文不丢字
     void openBook(const std::string absolutePath); // 返回记录（读或建）
     void flush();
+    // batch26/F-1：非阻塞"投递式"落盘。把当前 m_book_record / m_setting_record /
+    // m_time_frag 的快照压入待写队列后立即返回，不做任何 SQLite I/O；由后台
+    // OnFlush 定时器或退出时的 flush() 统一 drain。切换路径调用它，避免同步
+    // SQLite 提交阻塞 UI（实测离群 103-213ms）。openBook() 在读取新书记录前
+    // 会先 drain 该书的目标快照，保证 A→B→A 往返拿到最新偏移而不丢数据。
+    void flushAsync();
     void flushSettingRecord();
     // 一次性写回
     void flushBookRecord();
@@ -94,6 +100,23 @@ private:
     sqlite3* m_dbBook = nullptr;
     sqlite3* m_dbTime = nullptr;
     sqlite3* m_dbSetting = nullptr;
+
+    // batch26/F-1：异步落盘待写队列。切换路径只投递快照（flushAsync），
+    // 真正写盘在 flush()/openBook() 内 drain；m_db* 句柄始终由调用线程独占。
+    struct PendingFlush {
+        BookRecord book;
+        SettingRecord setting;
+        std::vector<timeFragment> frags;
+    };
+    std::mutex m_flushMtx;                 // 保护 m_pending 的入队/出队
+    std::vector<PendingFlush> m_pending;   // 先入先出
+    void drainPending();                   // 加锁后 drain 全部待写快照
+    void drainPendingLocked();             // 调用方已持 m_flushMtx
+
+    // 以快照为参数写盘（从原 flush*() 抽取，供 drain 复用）
+    void writeBookRecord(const BookRecord& rec);
+    void writeTimeFragments(std::vector<timeFragment> batch, std::vector<timeFragment>* restoreTo = nullptr);
+    void writeSettingRecord(const SettingRecord& s);
 
 
 

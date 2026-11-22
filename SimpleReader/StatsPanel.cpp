@@ -43,6 +43,7 @@
 #include "Lang.h"
 
 #include <windows.h>
+#include <windowsx.h>   // ui-spec §4.2：GET_X_LPARAM（列表悬停跟踪）
 #include <shlobj.h>     // SHGetKnownFolderPath / FOLDERID_Documents
 #include <commdlg.h>    // F2.5：GetSaveFileNameW（另存为对话框，comdlg32 主程序已链接）
 #include <d2d1.h>       // Direct2D 柱状图（独立自建 Factory / RenderTarget）
@@ -74,12 +75,13 @@ namespace
 // ---------------------------------------------------------------- 常量 ----
 constexpr wchar_t kPanelClass[]  = L"SimpleReader_StatsPanel";
 constexpr wchar_t kChartClass[]  = L"SimpleReader_StatsChart";
-constexpr int      kDefaultW     = 720;   // 客户区约 720 x 560
-constexpr int      kDefaultH     = 560;
+constexpr int      kDefaultW     = 720;   // 客户区约 720 x 720（§4.2 行高 36 DIP × 10 行需更高窗体）
+constexpr int      kDefaultH     = 720;
 constexpr int      kMinW         = 560;
-constexpr int      kMinH         = 500;
+constexpr int      kMinH         = 560;
 constexpr int      kIdRefresh    = 2001;  // 「刷新」按钮控件 ID
 constexpr int      kIdExport     = 2002;  // F2.5：「导出」按钮控件 ID（与刷新并列）
+constexpr int      kIdBookList   = 2003;  // ui-spec §4.2：Top 10 自绘列表控件 ID
 constexpr UINT_PTR kIdThemePoll  = 3001;  // 主题轮询定时器（仅窗口可见时运行）
 
 // 与 AppBootstrap.cpp 一致：documents_dir() / g_cfg.appName / "data"
@@ -483,7 +485,8 @@ bool ensure_d2d()
     return true;
 }
 
-// 图表字号随 DPI 缩放（PerMonitorV2；120% 下 14/12 -> 17.5/15）
+// 图表字号随 DPI 缩放（PerMonitorV2；120% 下 18/14 -> 22.5/17.5）
+// ui-spec §3.2 字号阶梯：图表标题 H2=18，数值/日期标签 Body-Small=14
 bool create_text_formats(HWND hwnd)
 {
     const float s = dpi_scale(hwnd);
@@ -498,13 +501,13 @@ bool create_text_formats(HWND hwnd)
     };
     if (FAILED(g_dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        14.0f * s, L"zh-CN", &g_tfCaption))) return fail();
+        18.0f * s, L"zh-CN", &g_tfCaption))) return fail();
     if (FAILED(g_dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.0f * s, L"zh-CN", &g_tfValue))) return fail();
+        14.0f * s, L"zh-CN", &g_tfValue))) return fail();
     if (FAILED(g_dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.0f * s, L"zh-CN", &g_tfDay))) return fail();
+        14.0f * s, L"zh-CN", &g_tfDay))) return fail();
     g_tfValue->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     g_tfDay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     return true;
@@ -607,7 +610,8 @@ void draw_chart(HWND hwnd)
         g_rt->DrawText(cap.c_str(), static_cast<UINT32>(cap.size()), g_tfCaption,
                        D2D1::RectF(12.0f * s, 6.0f * s, fw - 12.0f * s, 30.0f * s), g_brCaption);
 
-        const float px0 = 14.0f * s, px1 = fw - 14.0f * s;
+        // ui-spec §3.1：图表左右边距 14 -> 16（4×4 网格）
+        const float px0 = 16.0f * s, px1 = fw - 16.0f * s;
         const float top = 40.0f * s, bottom = fh - 30.0f * s;
 
         double maxSec = 0.0;
@@ -634,7 +638,8 @@ void draw_chart(HWND hwnd)
                 return D2D1::RectF(px0 + slot * static_cast<float>(i), top,
                                    px0 + slot * static_cast<float>(i + 1), bottom);
             };
-            float barW = slot * 0.55f;
+            // ui-spec §3.1：柱宽比例 slot*0.55 -> slot*0.5（留白更均衡）
+            float barW = slot * 0.5f;
             if (barW > 70.0f * s) barW = 70.0f * s;
 
             g_rt->FillRectangle(D2D1::RectF(px0, bottom - 1.0f, px1, bottom), g_brAxis);
@@ -661,11 +666,11 @@ void draw_chart(HWND hwnd)
                         g_brStub);
                 }
 
-                // 数值标签（柱顶上方，居中；宽度与本格一致）
+                // 数值标签（柱顶上方，居中；宽度与本格一致；14pt 行高留 22 DIP）
                 const std::wstring vs = fmt_short_duration(v);
-                D2D1_RECT_F vr = D2D1::RectF(slotRc.left, bottom - bh - 20.0f * s,
+                D2D1_RECT_F vr = D2D1::RectF(slotRc.left, bottom - bh - 22.0f * s,
                                              slotRc.right, bottom - bh - 2.0f * s);
-                if (vr.top < 2.0f * s) { vr.top = 2.0f * s; vr.bottom = vr.top + 18.0f * s; }
+                if (vr.top < 2.0f * s) { vr.top = 2.0f * s; vr.bottom = vr.top + 20.0f * s; }
                 g_rt->DrawText(vs.c_str(), static_cast<UINT32>(vs.size()), g_tfValue,
                                vr, g_brValue);
 
@@ -696,12 +701,240 @@ void draw_chart(HWND hwnd)
 
 HWND g_hPanel   = nullptr;   // 统计窗口（唯一）
 HWND g_hSummary = nullptr;   // 顶部摘要静态文本
-HWND g_hBooks   = nullptr;   // 底部 Top 10 静态文本
+HWND g_hBooks   = nullptr;   // 底部 Top 10 区块标题静态文本
+HWND g_hBookList = nullptr;  // ui-spec §4.2：Top 10 自绘列表（行高/选中/悬停/分隔线）
 HWND g_hChart   = nullptr;   // D2D 柱状图子窗口
 HWND g_hBtn     = nullptr;   // 「刷新」按钮
 HWND g_hBtnExport = nullptr; // F2.5：「导出」按钮
-HFONT g_fontUi   = nullptr;  // 摘要字体
-HFONT g_fontList = nullptr;  // 列表字体
+HFONT g_fontUi   = nullptr;  // 摘要/按钮字体（Body 16）
+HFONT g_fontList = nullptr;  // 列表字体（Body-Small 14）
+WNDPROC g_listProc = nullptr; // 列表悬停跟踪原过程
+int     g_bookHover = -1;    // 当前悬停行（-1 无）
+
+// ---------- ui-spec §4.1/§4.2 自绘辅助（颜色一律取 theme token） ----------
+
+// base 与 over 按 pct_over% 不透明度混合（selection 15%/20% 等半透明态）
+COLORREF blend_color(COLORREF base, COLORREF over, int pct_over)
+{
+    const auto ch = [pct_over](int a, int b) {
+        const int v = a + (b - a) * pct_over / 100;
+        return v < 0 ? 0 : (v > 255 ? 255 : v);
+    };
+    return RGB(ch(GetRValue(base), GetRValue(over)),
+               ch(GetGValue(base), GetGValue(over)),
+               ch(GetBValue(base), GetBValue(over)));
+}
+
+// 按钮自绘（ui-spec §4.1）：高度 32 / 宽 88 由布局保证，4 DIP 圆角，
+// 悬停 hover_bg + accent 边框、按下 selection_bg 15%、焦点环 2px accent 40%；
+// 主按钮（导出/刷新）accent 底 + 白字。
+void draw_owner_button(const DRAWITEMSTRUCT* dis)
+{
+    const theme::ThemeTokens& t = theme::current();
+    const UINT dpi = GetDpiForWindow(dis->hwndItem);
+    const auto dp = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    const bool hot   = (dis->itemState & ODS_HOTLIGHT) != 0;
+    const bool down  = (dis->itemState & ODS_SELECTED) != 0;
+    const bool focus = (dis->itemState & ODS_FOCUS) != 0;
+    const bool dised = (dis->itemState & ODS_DISABLED) != 0;
+
+    COLORREF bg, fg, edge;
+    if (dised)   // 禁用态：底色 + 30% 文字（spec 4.1）
+    {
+        bg = t.window_bg;
+        fg = blend_color(t.text_secondary, t.window_bg, 70);
+        edge = blend_color(t.border, t.window_bg, 70);
+    }
+    else if (down)
+    {
+        bg = blend_color(t.accent, RGB(0, 0, 0), 15);
+        fg = RGB(255, 255, 255);
+        edge = bg;
+    }
+    else if (hot)
+    {
+        bg = blend_color(t.accent, RGB(255, 255, 255), 15);
+        fg = RGB(255, 255, 255);
+        edge = bg;
+    }
+    else
+    {
+        bg = t.accent;
+        fg = RGB(255, 255, 255);
+        edge = bg;   // 主按钮无边框
+    }
+
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    HBRUSH bgBr = CreateSolidBrush(bg);
+    HPEN edgePen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ ob = SelectObject(dc, bgBr);
+    HGDIOBJ op = SelectObject(dc, edgePen);
+    const int rad = dp(4);
+    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
+
+    wchar_t txt[128]{};
+    GetWindowTextW(dis->hwndItem, txt, 127);
+    HFONT fnt = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ of = fnt ? SelectObject(dc, fnt) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fg);
+    RECT rt = rc;
+    DrawTextW(dc, txt, -1, &rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (of) SelectObject(dc, of);
+
+    if (focus && !dised)   // 焦点环：2px accent 40%
+    {
+        HPEN fp = CreatePen(PS_SOLID, dp(2), blend_color(bg, t.accent, 40));
+        HGDIOBJ ofp = SelectObject(dc, fp);
+        HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RECT rf{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+        RoundRect(dc, rf.left, rf.top, rf.right, rf.bottom, rad, rad);
+        SelectObject(dc, ob2);
+        SelectObject(dc, ofp);
+        DeleteObject(fp);
+    }
+
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(bgBr);
+    DeleteObject(edgePen);
+}
+
+// Top 10 行自绘（ui-spec §4.2）：36 DIP 行高、左右 12 内边距、1px border
+// 分割线（末行不画）、选中 selection_bg 20% + 主文字、悬停 hover_bg。
+void draw_book_row(const DRAWITEMSTRUCT* dis)
+{
+    const theme::ThemeTokens& t = theme::current();
+    const UINT dpi = GetDpiForWindow(dis->hwndItem);
+    const auto dp = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    HDC dc = dis->hDC;
+    const RECT& rc = dis->rcItem;
+    const size_t idx = dis->itemID;
+    const bool sel = (dis->itemState & ODS_SELECTED) != 0;
+    const bool hot = !sel && static_cast<int>(idx) == g_bookHover;
+    const bool empty = idx >= g_data.books.size();
+
+    COLORREF bg = t.window_bg;
+    if (sel)      bg = blend_color(t.window_bg, t.selection_bg, 20);
+    else if (hot) bg = t.hover_bg;
+    HBRUSH bgBr = CreateSolidBrush(bg);
+    FillRect(dc, &dis->rcItem, bgBr);
+    DeleteObject(bgBr);
+
+    if (empty)
+    {
+        // 空状态：列表项为提示文字（次要色，左对齐 12 DIP）
+        wchar_t txt[256]{};
+        SendMessageW(dis->hwndItem, WM_GETTEXT, 255, reinterpret_cast<LPARAM>(txt));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, t.text_secondary);
+        RECT rt{ rc.left + dp(12), rc.top, rc.right - dp(12), rc.bottom };
+        DrawTextW(dc, txt, -1, &rt, DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER);
+        return;
+    }
+
+    const BookStat& bk = g_data.books[idx];
+    SetBkMode(dc, TRANSPARENT);
+    HFONT fnt = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ of = fnt ? SelectObject(dc, fnt) : nullptr;
+    const int right = rc.right - dp(12);
+    int x = rc.left + dp(12);
+
+    // 排名（次要文字）
+    wchar_t rank[16]{};
+    swprintf_s(rank, L"%zu.", idx + 1);
+    SetTextColor(dc, t.text_secondary);
+    RECT rr{ x, rc.top, x + dp(28), rc.bottom };
+    DrawTextW(dc, rank, -1, &rr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+    x += dp(28) + dp(12);
+
+    // 固定列（右起）：最后阅读 150 / 时长 110 / 占比 48 / 比例条 88（DIP）
+    const int wLast = dp(150), wDur = dp(110), wPct = dp(48), wBar = dp(88);
+    const int xLast = right - wLast;
+    const int xDur = xLast - dp(12) - wDur;
+    const int xPct = xDur - dp(12) - wPct;
+    const int xBar = xPct - dp(12) - wBar;
+
+    // 书名（主文字，超出省略号）
+    SetTextColor(dc, t.text_primary);
+    RECT rt{ x, rc.top, xBar - dp(12), rc.bottom };
+    DrawTextW(dc, bk.title.c_str(), -1, &rt, DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER);
+
+    // 比例条：轨道 = border 与背景 50% 混合，填充 = accent × 占比（相对第一名，
+    // 与 refresh_all 同口径）；脏数据（负时长/零第一名）钳制
+    const int barH = dp(8);
+    const int by = (rc.top + rc.bottom - barH) / 2;
+    HBRUSH trackBr = CreateSolidBrush(blend_color(t.window_bg, t.border, 50));
+    RECT rTrack{ xBar, by, xBar + wBar, by + barH };
+    FillRect(dc, &rTrack, trackBr);
+    DeleteObject(trackBr);
+    const int64_t first = g_data.books.front().totalSec;
+    int pct = first > 0 ? static_cast<int>(bk.totalSec * 100.0 / first + 0.5) : 0;
+    pct = std::clamp(pct, 0, 100);
+    if (pct > 0)
+    {
+        HBRUSH fillBr = CreateSolidBrush(t.accent);
+        RECT rFill{ xBar, by, xBar + wBar * std::clamp(pct, 0, 100) / 100, by + barH };
+        if (rFill.right < rFill.left + 1) rFill.right = rFill.left + 1;
+        FillRect(dc, &rFill, fillBr);
+        DeleteObject(fillBr);
+    }
+
+    // 占比 / 累计时长 / 最后阅读（次要文字）
+    wchar_t cells[8]{};
+    SetTextColor(dc, t.text_secondary);
+    swprintf_s(cells, L"%d%%", std::clamp(pct, 0, 100));
+    RECT rp{ xPct, rc.top, xPct + wPct, rc.bottom };
+    DrawTextW(dc, cells, -1, &rp, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+    const std::wstring dur = fmt_duration(bk.totalSec);
+    RECT rd{ xDur, rc.top, xDur + wDur, rc.bottom };
+    DrawTextW(dc, dur.c_str(), -1, &rd, DT_SINGLELINE | DT_VCENTER);
+    const std::wstring rel = fmt_relative_us(bk.lastOpenUs, g_data.todayNum);
+    RECT rl{ xLast, rc.top, xLast + wLast, rc.bottom };
+    DrawTextW(dc, rel.c_str(), -1, &rl, DT_SINGLELINE | DT_VCENTER);
+
+    if (of) SelectObject(dc, of);
+
+    // 分隔线：1px border，最后一行不画
+    int total = 0;
+    if (g_hBookList) total = (int)SendMessageW(g_hBookList, LB_GETCOUNT, 0, 0);
+    if (static_cast<int>(idx) + 1 < total)
+    {
+        RECT rcDiv{ rc.left + dp(12), rc.bottom - dp(1), rc.right - dp(12), rc.bottom };
+        HBRUSH divBr = CreateSolidBrush(t.border);
+        FillRect(dc, &rcDiv, divBr);
+        DeleteObject(divBr);
+    }
+}
+
+// 列表悬停跟踪（ui-spec §4.2 悬停态）
+LRESULT CALLBACK BookListProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_MOUSEMOVE:
+    {
+        TRACKMOUSEEVENT tme{ sizeof(TRACKMOUSEEVENT), TME_LEAVE, h, 0 };
+        TrackMouseEvent(&tme);
+        POINT pt{ GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        DWORD idx = static_cast<DWORD>(SendMessageW(h, LB_ITEMFROMPOINT, 0,
+            MAKELPARAM(pt.x, pt.y)));
+        const int item = HIWORD(idx) ? -1 : static_cast<int>(LOWORD(idx));
+        if (item != g_bookHover)
+        {
+            g_bookHover = item;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        g_bookHover = -1;
+        InvalidateRect(h, nullptr, FALSE);
+        break;
+    }
+    return CallWindowProcW(g_listProc, h, m, w, l);
+}
 
 void release_all()
 {
@@ -714,7 +947,7 @@ void release_all()
     if (g_fontUi)   { DeleteObject(g_fontUi);   g_fontUi   = nullptr; }
     if (g_fontList) { DeleteObject(g_fontList); g_fontList = nullptr; }
     if (g_bgBrush)  { DeleteObject(g_bgBrush);  g_bgBrush  = nullptr; }
-    g_hSummary = g_hBooks = g_hChart = g_hBtn = g_hBtnExport = nullptr;
+    g_hSummary = g_hBooks = g_hChart = g_hBtn = g_hBtnExport = g_hBookList = nullptr;
     g_hPanel = nullptr;
 }
 
@@ -754,29 +987,35 @@ bool create_fonts(HWND panel)
     if (g_fontList) DeleteObject(g_fontList);
     g_fontUi = fUi;
     g_fontList = fList;
-    SendMessageW(g_hSummary, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBtn,       WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBtnExport, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
-    SendMessageW(g_hBooks,     WM_SETFONT, reinterpret_cast<WPARAM>(g_fontList), TRUE);
+    SendMessageW(g_hSummary,  WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBtn,      WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBtnExport,WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    SendMessageW(g_hBooks,    WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUi), TRUE);
+    if (g_hBookList) SendMessageW(g_hBookList, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontList), TRUE);
     return true;
 }
 
-// 创建子控件：摘要静态文本 + 导出/刷新按钮 + 图表子窗口 + Top 10 静态文本
+// 创建子控件：摘要静态文本 + 导出/刷新按钮（§4.1 自绘主按钮）+ 图表子窗口
+// + Top 10 区块标题 + Top 10 自绘列表（§4.2）
 bool create_children(HWND panel)
 {
     const HINSTANCE inst = GetModuleHandleW(nullptr);
+    // ui-spec §4.2：行高 36 DIP（LB_SETITEMHEIGHT 为像素，按窗口 DPI 换算）
+    const UINT dpi = GetDpiForWindow(panel);
+    const int rowH = MulDiv(36, static_cast<int>(dpi), 96);
 
     g_hSummary = CreateWindowExW(0, L"STATIC", lang::tr("stats.summary.loading"),
                                  WS_CHILD | WS_VISIBLE | SS_LEFT,
                                  16, 14, 500, 96, panel, nullptr, inst, nullptr);
+    // ui-spec §4.1：主操作按钮自绘（accent 底 + 白字 + 悬停/按下/焦点态）
     g_hBtnExport = CreateWindowExW(0, L"BUTTON", lang::tr("export.stats"),
-                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                             508, 18, 88, 30, panel,
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                             508, 18, 88, 32, panel,
                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdExport)),
                              inst, nullptr);
     g_hBtn = CreateWindowExW(0, L"BUTTON", lang::tr("stats.refresh"),
-                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                             600, 18, 88, 30, panel,
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                             604, 18, 88, 32, panel,
                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdRefresh)),
                              inst, nullptr);
     g_hChart = CreateWindowExW(0, kChartClass, L"",
@@ -784,16 +1023,27 @@ bool create_children(HWND panel)
                                16, 120, 672, 186, panel, nullptr, inst, nullptr);
     g_hBooks = CreateWindowExW(0, L"STATIC", L"",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               16, 316, 672, 232, panel, nullptr, inst, nullptr);
-    if (!g_hSummary || !g_hBtn || !g_hBtnExport || !g_hChart || !g_hBooks) return false;
+                               16, 316, 672, 24, panel, nullptr, inst, nullptr);
+    g_hBookList = CreateWindowExW(0, L"LISTBOX", L"",
+                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP |
+                               LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT,
+                               16, 340, 672, 360, panel,
+                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBookList)),
+                               inst, nullptr);
+    if (!g_hSummary || !g_hBtn || !g_hBtnExport || !g_hChart || !g_hBooks || !g_hBookList) return false;
+
+    SendMessageW(g_hBookList, LB_SETITEMHEIGHT, 0, MAKELPARAM(rowH, 0));
+    g_listProc = (WNDPROC)SetWindowLongPtrW(g_hBookList, GWLP_WNDPROC, (LONG_PTR)BookListProc);
 
     return create_fonts(panel);
 }
 
-// 布局：摘要固定高、Top 10 固定高，图表吸收剩余空间（全部数值乘 DPI）
+// 布局：摘要固定高、Top 10 标题/列表固定高，图表吸收剩余空间（全部数值乘 DPI）
+// ui-spec §3.1 网格落地：控件垂直间距 12、摘要行高 24、按钮 32 高/间距 8、
+// §4.2 列表行高 36（标题行 24 + 10 行 = 384）
 void layout_children(HWND panel)
 {
-    if (!g_hSummary || !g_hBtn || !g_hBtnExport || !g_hChart || !g_hBooks) return;
+    if (!g_hSummary || !g_hBtn || !g_hBtnExport || !g_hChart || !g_hBooks || !g_hBookList) return;
     RECT rc {};
     if (!GetClientRect(panel, &rc) || rc.right <= rc.left) return;
     const int W = rc.right - rc.left;
@@ -803,25 +1053,28 @@ void layout_children(HWND panel)
     const auto u = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
     const int m      = u(16);   // 左右外边距
     const int topY   = u(14);
-    const int lineH  = u(22);   // 摘要行高（16pt 字体 + 行距）
+    const int lineH  = u(24);   // 摘要行高（16 字体 + 行距，4×6）
     // 摘要预留 5 行：两行统计 + 数据目录（长路径在窄窗口会折行，固定 3 行会裁掉）
     const int sumH   = lineH * 5 + u(4);
-    const int gap    = u(10);
+    const int gap    = u(12);   // 控件垂直间距（4×3）
     const int chartY = topY + sumH + gap;
-    int booksH  = u(240);       // Top 10：表头 + 10 行
+    const int hdrH   = u(24);   // Top 10 标题行高（4×6）
+    int booksH  = hdrH + u(36) * 10;   // 标题 + 10 行 × 36 DIP（§4.2）
     int chartH  = H - chartY - booksH - gap - u(12);
     if (chartH < u(140))        // 窗口过小：压缩列表区，保住图表最小高度
     {
         chartH = u(140);
         booksH = H - chartY - chartH - u(12);
-        if (booksH < u(80)) booksH = u(80);
+        if (booksH < u(24) + u(36)) booksH = u(24) + u(36);   // 至少标题 + 1 行
     }
 
-    MoveWindow(g_hSummary, m, topY, W - 2 * m - u(100), sumH, TRUE);
-    MoveWindow(g_hBtn, W - m - u(88), topY + u(2), u(88), u(30), TRUE);
-    MoveWindow(g_hBtnExport, W - m - u(88) - u(4) - u(88), topY + u(2), u(88), u(30), TRUE);
+    MoveWindow(g_hSummary, m, topY, W - 2 * m - u(192), sumH, TRUE);
+    MoveWindow(g_hBtn, W - m - u(88), topY + u(2), u(88), u(32), TRUE);
+    MoveWindow(g_hBtnExport, W - m - u(88) - u(8) - u(88), topY + u(2), u(88), u(32), TRUE);
     MoveWindow(g_hChart, m, chartY, W - 2 * m, chartH, TRUE);
-    MoveWindow(g_hBooks, m, chartY + chartH + gap, W - 2 * m, booksH, TRUE);
+    MoveWindow(g_hBooks, m, chartY + chartH + gap, W - 2 * m, hdrH, TRUE);
+    MoveWindow(g_hBookList, m, chartY + chartH + gap + hdrH, W - 2 * m,
+               booksH - hdrH, TRUE);
 }
 
 // 重新查询数据库并更新全部界面文字
@@ -861,40 +1114,28 @@ void refresh_all()
        + (dir.empty() ? lang::tr("stats.summary.dir_missing") : dir);
     if (g_hSummary) SetWindowTextW(g_hSummary, s.c_str());
 
-    // 每本书 Top 10（排名 + 相对第一名时长的占比/比例条 + 累计时长 + 最后阅读相对时间）
-    std::wstring b = lang::tr("stats.books.title");
-    if (g_data.books.empty())
+    // Top 10（ui-spec §4.2 自绘列表：标题行 + 每行一项；绘制走 draw_book_row）
+    if (g_hBooks) SetWindowTextW(g_hBooks, std::wstring(lang::tr("stats.books.title")).c_str());
+    g_bookHover = -1;
+    if (g_hBookList)
     {
-        b += L"\r\n" + std::wstring(lang::tr("stats.books.empty"));
-    }
-    else
-    {
-        const int64_t first = g_data.books.front().totalSec;
-        for (size_t i = 0; i < g_data.books.size(); ++i)
+        SendMessageW(g_hBookList, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(g_hBookList, LB_RESETCONTENT, 0, 0);
+        if (g_data.books.empty())
         {
-            const BookStat& bk = g_data.books[i];
-            const int  pct   = first > 0 ? static_cast<int>(bk.totalSec * 100.0 / first + 0.5) : 0;
-            int cells = first > 0 ? static_cast<int>(bk.totalSec * 8.0 / first + 0.5) : 0;
-            // 脏数据（负时长）会让上式产生负值；wstring::append 负 size_t 会直接崩
-            const int pctClamped = std::clamp(pct, 0, 100);
-            cells = std::clamp(cells, 0, 8);
-            if (cells < 1 && bk.totalSec > 0) cells = 1;
-            std::wstring bar;                          // 8 格块字符比例条（零新依赖）
-            bar.append(static_cast<size_t>(cells), L'█');
-            bar.append(static_cast<size_t>(8 - cells), L'░');
-
-            wchar_t line[512]{};
-            swprintf_s(line, lang::tr("stats.books.line"),
-                       static_cast<unsigned long long>(i + 1),
-                       truncate_wide(bk.title, 14).c_str(),
-                       bar.c_str(), pctClamped,
-                       fmt_duration(bk.totalSec).c_str(),
-                       fmt_relative_us(bk.lastOpenUs, g_data.todayNum).c_str());
-            b += L"\r\n";
-            b += line;
+            // 空状态：占位行承载提示文字（避免 24 DIP 标题行塞两行被裁）
+            SendMessageW(g_hBookList, LB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(lang::tr("stats.books.empty")));
         }
+        else
+        {
+            for (const BookStat& bk : g_data.books)
+                SendMessageW(g_hBookList, LB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(truncate_wide(bk.title, 32).c_str()));
+        }
+        SendMessageW(g_hBookList, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(g_hBookList, nullptr, TRUE);
     }
-    if (g_hBooks) SetWindowTextW(g_hBooks, b.c_str());
 
     if (g_hChart) InvalidateRect(g_hChart, nullptr, TRUE);   // 触发 D2D 重绘
 }
@@ -1101,10 +1342,17 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             export_stats(hwnd);                  // F2.5：导出 Markdown 阅读统计
         return 0;
     case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORLISTBOX:
         // 摘要 / Top10 文字色与背景随主题（背景用与窗口一致的画刷）
         SetTextColor(reinterpret_cast<HDC>(wParam), theme::current().text_primary);
         SetBkColor(reinterpret_cast<HDC>(wParam), theme::current().window_bg);
         return reinterpret_cast<LRESULT>(bg_brush());
+    case WM_DRAWITEM:
+        // ui-spec §4.1/§4.2：自绘主按钮与 Top 10 列表行（token 化状态色）
+        if (wParam == kIdBookList) { draw_book_row(reinterpret_cast<DRAWITEMSTRUCT*>(lParam)); return TRUE; }
+        if (wParam == kIdRefresh || wParam == kIdExport)
+        { draw_owner_button(reinterpret_cast<DRAWITEMSTRUCT*>(lParam)); return TRUE; }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
     case WM_ERASEBKGND:
     {
         RECT rc {};

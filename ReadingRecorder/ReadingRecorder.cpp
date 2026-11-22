@@ -23,6 +23,8 @@ ReadingRecorder::ReadingRecorder(std::filesystem::path dbPath)
 }
 ReadingRecorder::~ReadingRecorder()
 {
+    // batch26/F-1：析构前 drain 待写队列，保证切换投递的快照不丢（退出亦无丢失）。
+    drainPending();
     if (m_dbBook) sqlite3_close(m_dbBook);
     if (m_dbTime) sqlite3_close(m_dbTime);
     if (m_dbSetting) sqlite3_close(m_dbSetting);
@@ -169,6 +171,25 @@ bool ReadingRecorder::loadSettings() {
 }
 /* ---------- 打开书 ---------- */
 void ReadingRecorder::openBook(const std::string absolutePath) {
+    // batch26/F-1：A→B→A 往返时，该书可能仍有未落盘的切换快照（flushAsync 投递）。
+    // 直接在内存里取回其记录与碎片，避免为此在切换路径上做 SQLite 写盘/读盘。
+    // 取回后从队列移除——下次后台 flush() 会把当前 m_book_record 重新写入 DB。
+    BookRecord stashedBook;
+    std::vector<timeFragment> stashedFrags;
+    bool hasStash = false;
+    {
+        std::lock_guard<std::mutex> lk(m_flushMtx);
+        for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+            if (it->book.path == absolutePath) {
+                stashedBook = std::move(it->book);
+                stashedFrags = std::move(it->frags);
+                m_pending.erase(it);
+                hasStash = true;
+                break;
+            }
+        }
+    }
+
     m_book_record = {};
     m_time_frag = {};
     BookRecord rec;
@@ -232,6 +253,27 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
         sqlite3_bind_int64(stmt, 2, rec.id);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
+    }
+
+    // batch26/F-1：若取回本书的切换快照，用其中"阅读进度"字段覆盖 DB 旧值
+    // （快照是切走瞬间的内存最新态，DB 里可能滞后一个 flush 周期），并归还其
+    // 时间碎片。id / openCount / lastOpenTimestamp 仍以刚读到的 DB 值为准。
+    if (hasStash) {
+        rec.title = std::move(stashedBook.title);
+        rec.author = std::move(stashedBook.author);
+        rec.totalWords    = stashedBook.totalWords;
+        rec.lastSpineId   = stashedBook.lastSpineId;
+        rec.lastOffset    = stashedBook.lastOffset;
+        rec.fontSize      = stashedBook.fontSize;
+        rec.lineHeightMul = stashedBook.lineHeightMul;
+        rec.docWidth      = stashedBook.docWidth;
+        rec.totalTime     = stashedBook.totalTime;
+        rec.enableCSS        = stashedBook.enableCSS;
+        rec.enableGlobalCSS  = stashedBook.enableGlobalCSS;
+        rec.enableCustomFont = stashedBook.enableCustomFont;
+        rec.fontName = std::move(stashedBook.fontName);
+        rec.zoomFactor = stashedBook.zoomFactor;
+        m_time_frag = std::move(stashedFrags);
     }
 
     m_book_record = std::move(rec);
@@ -328,7 +370,10 @@ int64_t ReadingRecorder::getBookTotalTime() const
     return m_book_record.totalTime;
 }
 /* ---------- 写入 ---------- */
+// batch26/F-1：flush() 仍为同步全量落盘（退出路径 / 后台 OnFlush 定时器调用），
+// 但会先把切换投递的待写快照 drain 掉，保证不丢数据。
 void ReadingRecorder::flush() {
+    drainPending();   // 先写切换投递的旧书快照
     if (m_book_record.id >= 0) {
         flushBookRecord();
         flushTimeRecord();
@@ -338,7 +383,41 @@ void ReadingRecorder::flush() {
     flushSettingRecord();
 }
 
+// batch26/F-1：切换路径专用——纯内存快照投递，零 SQLite I/O、不等待。
+// 把当前书/设置/时间碎片的快照压入待写队列；真正写盘由后台定时器或退出时
+// 的 flush()/析构统一完成。用 move 转移碎片所有权，避免后续 flush 重写旧碎片。
+void ReadingRecorder::flushAsync() {
+    std::lock_guard<std::mutex> lk(m_flushMtx);
+    PendingFlush p;
+    p.book = m_book_record;
+    p.setting = m_setting_record;
+    p.frags = std::move(m_time_frag);
+    m_time_frag.clear();
+    m_pending.push_back(std::move(p));
+}
+
+void ReadingRecorder::drainPending() {
+    // 关键：持锁只做"摘下队列"（O(1)），真正的 SQLite 写在锁外完成，
+    // 避免后台 OnFlush 写盘期间占锁阻塞 UI 切换路径的 flushAsync()/openBook()。
+    std::vector<PendingFlush> batch;
+    {
+        std::lock_guard<std::mutex> lk(m_flushMtx);
+        batch.swap(m_pending);
+    }
+    for (const PendingFlush& p : batch) {
+        if (p.book.id >= 0) {
+            writeBookRecord(p.book);
+            writeTimeFragments(p.frags);
+        }
+        writeSettingRecord(p.setting);
+    }
+}
+
 void ReadingRecorder::flushSettingRecord() {
+    writeSettingRecord(m_setting_record);
+}
+
+void ReadingRecorder::writeSettingRecord(const SettingRecord& s) {
     if (!m_dbSetting) {
         LogPrint("Settings database not initialized\n");
         return;
@@ -396,15 +475,15 @@ void ReadingRecorder::flushSettingRecord() {
     }
 
     // Bind parameters
-    sqlite3_bind_int(stmt, 1, m_setting_record.enableLoadEPUBFonts ? 1 : 0);
-    sqlite3_bind_int(stmt, 2, m_setting_record.enableScrollAnimation ? 1 : 0);
-    sqlite3_bind_int(stmt, 3, m_setting_record.enableHoverPreview ? 1 : 0);
-    sqlite3_bind_int(stmt, 4, m_setting_record.enableClickPreview ? 1 : 0);
-    sqlite3_bind_int(stmt, 5, m_setting_record.enableFontRealtimePreview ? 1 : 0);
-    sqlite3_bind_int(stmt, 6, m_setting_record.displayTOC ? 1 : 0);
-    sqlite3_bind_int(stmt, 7, m_setting_record.displayStatusBar ? 1 : 0);
-    sqlite3_bind_int(stmt, 8, m_setting_record.displayScrollBar ? 1 : 0);
-    sqlite3_bind_int(stmt, 9, m_setting_record.displayFrameRate ? 1 : 0);
+    sqlite3_bind_int(stmt, 1, s.enableLoadEPUBFonts ? 1 : 0);
+    sqlite3_bind_int(stmt, 2, s.enableScrollAnimation ? 1 : 0);
+    sqlite3_bind_int(stmt, 3, s.enableHoverPreview ? 1 : 0);
+    sqlite3_bind_int(stmt, 4, s.enableClickPreview ? 1 : 0);
+    sqlite3_bind_int(stmt, 5, s.enableFontRealtimePreview ? 1 : 0);
+    sqlite3_bind_int(stmt, 6, s.displayTOC ? 1 : 0);
+    sqlite3_bind_int(stmt, 7, s.displayStatusBar ? 1 : 0);
+    sqlite3_bind_int(stmt, 8, s.displayScrollBar ? 1 : 0);
+    sqlite3_bind_int(stmt, 9, s.displayFrameRate ? 1 : 0);
 
     // Execute the statement
     if (sqlite3_step(stmt) != SQLITE_DONE) {
@@ -415,7 +494,10 @@ void ReadingRecorder::flushSettingRecord() {
 }
 void ReadingRecorder::flushBookRecord()
 {
-    auto& rec = m_book_record;
+    writeBookRecord(m_book_record);
+}
+void ReadingRecorder::writeBookRecord(const BookRecord& rec)
+{
     const char* sql = R"(
         UPDATE books SET
             title           = ?,
@@ -460,13 +542,22 @@ void ReadingRecorder::flushBookRecord()
 void ReadingRecorder::flushTimeRecord()
 {
     if (m_time_frag.empty()) return;
-
-    /* 0. 先把缓存拿出来，防止 flush 期间又被写入 */
+    // 失败时把碎片归还实时缓存，避免丢失（原逻辑：move 后 clear，失败再 insert 回来）
     std::vector<timeFragment> batch = std::move(m_time_frag);
-    m_time_frag.clear();                 // 立即清空原缓存
-    auto restore_batch = [this, &batch]() {
-        // Preserve fragments if the transaction cannot be committed.
-        m_time_frag.insert(m_time_frag.begin(), batch.begin(), batch.end());
+    m_time_frag.clear();
+    writeTimeFragments(std::move(batch), &m_time_frag);
+}
+
+// 把时间碎片写入 Time.db。batch 按值传入（调用方 move 或 copy 均可）；
+// restoreTo 非空时，事务失败将 batch 归还该缓存（flushTimeRecord 传 &m_time_frag；
+// drainPending 传 nullptr，快照失败仅记录日志，不污染实时缓存）。
+void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
+                                         std::vector<timeFragment>* restoreTo)
+{
+    if (batch.empty()) return;
+
+    auto restore_batch = [restoreTo, &batch]() {
+        if (restoreTo) restoreTo->insert(restoreTo->begin(), batch.begin(), batch.end());
     };
 
     /* 1. 按时间升序 */
