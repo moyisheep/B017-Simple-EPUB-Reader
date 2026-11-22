@@ -396,13 +396,14 @@ if(SIMPLEADER_BUILD_WX)
     # Linux：apt libwxgtk3.2-dev 无 CONFIG → FindwxWidgets 模块（wx-config 探测），
     # 库列表经 SR_WX_LIBS 传入 target_link_libraries。
     if(WIN32)
-        find_package(wxWidgets CONFIG QUIET COMPONENTS core base)
+        find_package(wxWidgets CONFIG QUIET COMPONENTS core base aui)
         if(NOT wxWidgets_FOUND)
             message(FATAL_ERROR
                 "app_wx 是唯一主壳，需要 wxWidgets（Windows: vcpkg wxwidgets / wxMSW；"
                 "Linux: apt install libwxgtk3.2-dev）。请安装后重新配置。")
         endif()
-        set(SR_WX_LIBS wx::core wx::base)
+        # S-1：标签栏用 wxAuiNotebook（wx::aui），须显式链接（wx::core 不传递 aui）
+        set(SR_WX_LIBS wx::core wx::base wx::aui)
     else()
         find_package(wxWidgets MODULE REQUIRED COMPONENTS core base)
         set(SR_WX_LIBS ${wxWidgets_LIBRARIES})

@@ -87,6 +87,76 @@ namespace {
         return std::wstring(s, s + std::strlen(s));
     }
 
+    // S-1：宽路径 <-> UTF-8，自包含实现。AppSettings.cpp 同时被
+    // test_settings_toml 以单 TU 编译（不链接 platform / wx），故不依赖外部转换库。
+    // wchar_t：Windows = UTF-16（含代理对），Linux = UTF-32。
+    std::string wide_to_utf8(const std::wstring& ws)
+    {
+        std::string out;
+        for (size_t i = 0; i < ws.size(); ++i)
+        {
+            uint32_t cp = 0;
+            const wchar_t w = ws[i];
+            if (sizeof(wchar_t) == 2 && w >= 0xD800 && w <= 0xDBFF && i + 1 < ws.size())
+            {
+                const wchar_t lo = ws[i + 1];
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    cp = 0x10000u + ((uint32_t)(w - 0xD800) << 10) + (uint32_t)(lo - 0xDC00);
+                    ++i;
+                }
+                else cp = (uint32_t)w;
+            }
+            else cp = (uint32_t)w;
+
+            if (cp <= 0x7F) out += (char)cp;
+            else if (cp <= 0x7FF) {
+                out += (char)(0xC0 | (cp >> 6));
+                out += (char)(0x80 | (cp & 0x3F));
+            }
+            else if (cp <= 0xFFFF) {
+                out += (char)(0xE0 | (cp >> 12));
+                out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                out += (char)(0x80 | (cp & 0x3F));
+            }
+            else {
+                out += (char)(0xF0 | (cp >> 18));
+                out += (char)(0x80 | ((cp >> 12) & 0x3F));
+                out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                out += (char)(0x80 | (cp & 0x3F));
+            }
+        }
+        return out;
+    }
+
+    std::wstring utf8_to_wide(const std::string& s)
+    {
+        std::wstring out;
+        for (size_t i = 0; i < s.size(); )
+        {
+            const unsigned char c = (unsigned char)s[i];
+            uint32_t cp = 0xFFFDu;
+            size_t n = 1;
+            if (c < 0x80) { cp = c; }
+            else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 2; }
+            else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 3; }
+            else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 4; }
+            if (i + n > s.size()) { cp = 0xFFFDu; n = 1; }
+            for (size_t k = 1; k < n; ++k) {
+                const unsigned char cc = (unsigned char)s[i + k];
+                if ((cc & 0xC0) != 0x80) { cp = 0xFFFDu; break; }
+                cp = (cp << 6) | (cc & 0x3F);
+            }
+            i += n;
+            if (sizeof(wchar_t) == 2 && cp > 0xFFFF) {
+                const uint32_t v = cp - 0x10000u;
+                out += (wchar_t)(0xD800 | (v >> 10));
+                out += (wchar_t)(0xDC00 | (v & 0x3FF));
+            }
+            else out += (wchar_t)cp;
+        }
+        return out;
+    }
+
     // 原 INI 的 background = "r,g,b" 字符串；夜间模式下沿用深色（与原逻辑一致）
     void apply_background(AppSettings& s, const std::string& bg)
     {
@@ -372,6 +442,19 @@ namespace {
         }
         doc.insert_or_assign("statusbar", std::move(statusbar));
 
+        // S-1 阶段 1：[tabs] = 数组 of table，逐条保存快照会话（宽路径转 UTF-8）
+        toml::array tabArray;
+        for (const auto& ts : s.tabs)
+        {
+            toml::table tab;
+            tab.insert_or_assign("path", wide_to_utf8(ts.book_path));
+            tab.insert_or_assign("spine", ts.spine_id);
+            tab.insert_or_assign("offset_ratio", static_cast<double>(ts.offset_ratio));
+            tab.insert_or_assign("last_active_us", ts.last_active_us);
+            tabArray.emplace_back(std::move(tab));
+        }
+        doc.insert_or_assign("tabs", std::move(tabArray));
+
         return doc;
     }
 
@@ -437,6 +520,24 @@ namespace {
         s.statusbar_items.clear();
         for (const char* k : kStatusKeys)
             s.statusbar_items[to_wide_ascii(k)] = statusbar[k].value_or<int>(1) ? 1 : 0;
+
+        // S-1 阶段 1：[tabs] 数组 of table → TabSession 集合
+        s.tabs.clear();
+        if (const auto* tabs = doc["tabs"].as_array())
+        {
+            for (const auto& entry : *tabs)
+            {
+                if (const auto* t = entry.as_table())
+                {
+                    TabSession ts;
+                    ts.book_path = utf8_to_wide((*t)["path"].value_or(std::string("")));
+                    ts.spine_id = (*t)["spine"].value_or<int>(0);
+                    ts.offset_ratio = static_cast<float>((*t)["offset_ratio"].value_or<double>(0.0));
+                    ts.last_active_us = (*t)["last_active_us"].value_or<int64_t>(0);
+                    if (!ts.book_path.empty()) s.tabs.push_back(std::move(ts));
+                }
+            }
+        }
     }
 
 } // anonymous namespace

@@ -106,6 +106,16 @@ inline const wchar_t* status_item_key(int pane)
 // F2.4：状态栏项显隐切换命令（右键菜单/偏好设置共用；+ 索引 0..kStatusItemCount-1）
 constexpr int IDM_STATUS_ITEM_BASE = 40110;   // 40110-40121，避开 40060-40106 已用段
 
+// S-1 阶段 1：多标签标签栏命令（wx_shell.cpp 分派；避开 40110-40121 状态栏项段）
+constexpr int IDM_TAB_NEXT        = 40122;   // Ctrl+Tab
+constexpr int IDM_TAB_PREV        = 40123;   // Ctrl+Shift+Tab
+constexpr int IDM_TAB_CLOSE       = 40124;   // Ctrl+W / 标签关闭按钮 / 右键菜单
+constexpr int IDM_TAB_CLOSE_OTHERS= 40125;   // 右键菜单
+constexpr int IDM_TAB_CLOSE_RIGHT = 40126;   // 右键菜单
+constexpr int IDM_TAB_COPY_PATH   = 40127;   // 右键菜单
+constexpr int IDM_TAB_TEST_OPEN   = 40128;   // 自动化：读 <SR_SETTINGS_DIR>/sr_test_open.txt 开书
+constexpr int kMaxTabs            = 8;       // 标签上限（超出拒绝 + 状态栏提示）
+
 // F2.4：按显隐开关强制重建状态栏（Tools.cpp 实现；勾选变化/偏好确定后调用，
 // 隐藏项立即消失，无需等下一次 SetStatus）
 void statusbar_refresh();

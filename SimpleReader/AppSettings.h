@@ -2,6 +2,8 @@
 
 #include <string>
 #include <map>
+#include <vector>
+#include <cstdint>
 #ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
@@ -29,6 +31,16 @@ struct ColorF {
 };
 }
 #endif
+
+// S-1 阶段 1：快照多标签的单条会话。book_path 为宽路径（中文路径安全）；
+// spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
+// last_active_us = 最近激活的 Unix 微秒时间戳（启动恢复据此选最近者）。
+struct TabSession {
+    std::wstring book_path;
+    int          spine_id = 0;
+    float        offset_ratio = 0.0f;
+    int64_t      last_active_us = 0;
+};
 
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
@@ -152,6 +164,10 @@ struct AppSettings {
 
     // C2：主题（0=light/1=sepia/2=dark/3=green/4=contrast；night_mode 为 dark 旧别名）
     int theme_id = 0;
+
+    // S-1 阶段 1：标签集合（[tabs] 段持久化）。元素顺序即标签栏顺序；
+    // 启动恢复时按 last_active_us 最大者作为激活标签。
+    std::vector<TabSession> tabs;
 
     // C1：窗口位置记忆（-1 = 未记录；壳层退出前经 save_window_rect 写入）
     int win_x = -1;

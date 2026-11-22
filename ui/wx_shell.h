@@ -7,6 +7,10 @@
 #include <wx/app.h>
 #include <wx/panel.h>
 #include <vector>
+#include <string>
+
+class wxAuiNotebook;
+class wxAuiNotebookEvent;
 
 class MainFrame : public wxFrame
 {
@@ -38,6 +42,28 @@ private:
     void RebuildMenus();
     // 面板尺寸重排渲染宿主（等价旧 PostMessage(g_hWnd, WM_SIZE, 0, 0)）
     void LayoutHost();
+
+    // ---------- S-1 阶段 1：快照多标签标签栏 ----------
+    void SetupTabBar();                       // 构造 wxAuiNotebook + SimpleReaderTabArt，插入顶部 sizer
+    void RebuildTabPages();                   // 从 g_cfg.tabs 重建空 page（启动恢复 / 关闭后重排）
+    void OpenBookInTab(const std::wstring& path);  // 统一开书入口：复用已有标签或新建
+    void ActivateTab(int idx, bool fromUser);     // 切换标签：保存当前快照 → open_book_path(目标)
+    void SaveCurrentTabSnapshot();                // 把当前 g_vd 位置写入 g_cfg.tabs[m_activeTab]
+    void CloseTabAt(int idx);                     // 关闭指定标签（最后一个 → 无书主页）
+    void MarkTabUnsaved(int idx, bool unsaved);  // ● 未保存标记（位置变化后置位）
+    void UpdateTabCaptions();                     // 按 ● 状态刷新标签标题
+    void OnTabPageChanged(wxAuiNotebookEvent& e);
+    void OnTabPageClose(wxAuiNotebookEvent& e);
+    void OnTabMiddleDown(wxAuiNotebookEvent& e);
+    void OnTabRightDown(wxAuiNotebookEvent& e);
+    int  TabIndexForPath(const std::wstring& path) const;
+    void CycleTab(int delta);                     // Ctrl+Tab / Ctrl+Shift+Tab
+
+    wxAuiNotebook* m_tabs = nullptr;
+    int   m_activeTab = -1;                       // g_cfg.tabs 中的索引；-1 = 无书
+    int   m_contextTab = -1;                      // 标签右键菜单作用的目标索引
+    bool  m_suppressTabEvent = false;             // 程序性 SetSelection 时抑制 PAGE_CHANGED
+    std::vector<bool> m_tabUnsaved;               // 与 g_cfg.tabs 平行的 ● 标记
 
     wxPanel* m_panel = nullptr;
     bool     m_hostReady = false;

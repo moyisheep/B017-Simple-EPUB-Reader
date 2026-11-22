@@ -260,3 +260,12 @@ export.stats.col.rank|#
 export.stats.col.book|Book
 export.stats.col.percent|Share
 export.stats.col.last|Last read
+
+# ---------- S-1 stage 1: multi-tab tab bar ----------
+tab.untitled|Untitled
+tab.close|&Close Tab
+tab.close_others|Close &Other Tabs
+tab.close_right|Close Tabs to the &Right
+tab.copy_path|&Copy Path
+tab.limit_reached|Tab limit reached (max 8); cannot open another book
+tab.file_missing|The file for this tab no longer exists; please reopen it

@@ -33,12 +33,89 @@
 #include <wx/checkbox.h>
 #include <wx/stattext.h>
 #include <wx/panel.h>
+#include <wx/aui/auibook.h>
+#include <wx/aui/tabart.h>
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
+#include <wx/dcclient.h>
 
 #include <algorithm>
 #include <iterator>
+#include <cwchar>
+#include <cstdio>
 
 // VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
 extern std::mutex g_vdStateMtx;
+
+// ---------- S-1 阶段 1：SimpleReaderTabArt ----------
+// 派生 wxAuiGenericTabArt（复用其关闭按钮命中/悬停/下拉实现），仅按 ui-spec §5
+// 覆盖尺寸与绘制：36pt 栏高、主题 token 配色、激活态底部 2px accent 线。
+// 未保存 ● 由 UpdateTabCaptions 走标题前缀呈现（避免遮挡 base 绘制文字）。
+namespace {
+
+inline wxColour to_wx(COLORREF c)
+{
+    return wxColour(GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+class SimpleReaderTabArt : public wxAuiGenericTabArt
+{
+public:
+    wxAuiTabArt* Clone() override { return new SimpleReaderTabArt(); }
+
+    void SetColour(const wxColour&) override
+    {
+        wxAuiGenericTabArt::SetColour(to_wx(theme::current().window_bg));
+    }
+    void SetActiveColour(const wxColour&) override
+    {
+        wxAuiGenericTabArt::SetActiveColour(to_wx(theme::current().selection_bg));
+    }
+
+    void DrawBackground(wxDC& dc, wxWindow*, const wxRect& rect) override
+    {
+        dc.SetBrush(wxBrush(to_wx(theme::current().window_bg)));
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawRectangle(rect);
+    }
+
+    // ui-spec §5.2：标签栏 36pt 高（100% DPI 基准，随 DPI 缩放）
+    int GetBestTabCtrlSize(wxWindow* wnd,
+                           const wxAuiNotebookPageArray& pages,
+                           const wxSize& requiredBmpSize) override
+    {
+        const int baseSize = wxAuiGenericTabArt::GetBestTabCtrlSize(wnd, pages, requiredBmpSize);
+        return std::max(baseSize, wnd->FromDIP(36));
+    }
+
+    wxSize GetPageTabSize(wxReadOnlyDC& dc, wxWindow* wnd,
+                          const wxAuiNotebookPage& page,
+                          int* xExtent = nullptr) override
+    {
+        wxSize sz = wxAuiGenericTabArt::GetPageTabSize(dc, wnd, page, xExtent);
+        // ui-spec §5.2：最小 120 / 最大 240 DIP，超出省略号由 base 处理
+        sz.x = std::clamp(sz.x, wnd->FromDIP(120), wnd->FromDIP(240));
+        sz.y = wnd->FromDIP(36);
+        return sz;
+    }
+
+    int DrawPageTab(wxDC& dc, wxWindow* wnd, wxAuiNotebookPage& page,
+                    const wxRect& rect) override
+    {
+        const int closeState = wxAuiGenericTabArt::DrawPageTab(dc, wnd, page, rect);
+        if (page.active)
+        {
+            // 激活态底部 2px accent 实线（token 色）
+            wxPen pen(to_wx(theme::current().accent), std::max(2, wnd->FromDIP(2)));
+            dc.SetPen(pen);
+            const int y = rect.GetBottom() - 1;
+            dc.DrawLine(rect.GetLeft(), y, rect.GetRight() + 1, y);
+        }
+        return closeState;
+    }
+};
+
+} // namespace
 
 // ---------- 夜间模式应用（与旧 MainWindow.cpp apply_night_mode 一致） ----------
 static void apply_night_mode()
@@ -353,14 +430,24 @@ MainFrame::MainFrame()
         { wxACCEL_ALT,     WXK_SUBTRACT,           ID_WIDTH_SMALLER },
         { wxACCEL_ALT,     WXK_BACK,               ID_WIDTH_RESET },
         { wxACCEL_CTRL,    'C',                    ID_EDIT_COPY },
+        // S-1：多标签切换（Ctrl+Tab / Ctrl+Shift+Tab）与关闭（Ctrl+W）
+        { wxACCEL_CTRL,    WXK_TAB,                IDM_TAB_NEXT },
+        { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_TAB,   IDM_TAB_PREV },
+        { wxACCEL_CTRL,    'W',                    IDM_TAB_CLOSE },
     };
     SetAcceleratorTable(wxAcceleratorTable(std::size(accels), accels));
 
-    // ---------- 客户区：单个原生子面板 → 渲染宿主 ----------
+    // ---------- 客户区：标签栏（顶部）+ 单个原生子面板 → 渲染宿主 ----------
+    // 标签栏用 wxAuiNotebook 作为“纯标签栏”：page 为空 wxPanel，内容仍复用 m_panel
+    // 上的单一渲染宿主（快照切换，见 S-1 阶段 1 方案）。
+    SetupTabBar();
+
     m_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
         wxWANTS_CHARS);
     // 用 sizer 让面板铺满客户区（否则面板尺寸为 0,0，窗口显示空白）
     wxBoxSizer* sizer = new wxBoxSizer(wxVERTICAL);
+    // 标签栏：固定高度 ~36 DIP，单标签时由 RebuildTabPages 隐藏
+    sizer->Add(m_tabs, 0, wxEXPAND);
     sizer->Add(m_panel, 1, wxEXPAND);
     SetSizer(sizer);
     // 注意：此处不再立即 create_render_host，需等窗口 Realize 后在 InitializeHost 中完成
@@ -378,6 +465,11 @@ MainFrame::MainFrame()
     Bind(wxEVT_CLOSE_WINDOW, &MainFrame::OnClose, this);
     Bind(wxEVT_CHAR_HOOK, &MainFrame::OnCharHook, this);
     m_panel->Bind(wxEVT_CONTEXT_MENU, &MainFrame::OnContextMenu, this);
+    // S-1：标签栏事件
+    m_tabs->Bind(wxEVT_AUINOTEBOOK_PAGE_CHANGED, &MainFrame::OnTabPageChanged, this);
+    m_tabs->Bind(wxEVT_AUINOTEBOOK_PAGE_CLOSE, &MainFrame::OnTabPageClose, this);
+    m_tabs->Bind(wxEVT_AUINOTEBOOK_TAB_MIDDLE_DOWN, &MainFrame::OnTabMiddleDown, this);
+    m_tabs->Bind(wxEVT_AUINOTEBOOK_TAB_RIGHT_DOWN, &MainFrame::OnTabRightDown, this);
     // 面板原生窗口创建后初始化渲染宿主（此时 m_panel->GetHWND() 有效）
     m_panel->Bind(wxEVT_CREATE, [this](wxWindowCreateEvent&) { InitializeHost(); });
     // 兜底：事件循环跑起来后用 CallAfter 初始化
@@ -418,20 +510,287 @@ void MainFrame::InitializeHost()
             L"|所有文件 (*.*)|*.*",
             wxFD_OPEN | wxFD_FILE_MUST_EXIST);
         if (dlg.ShowModal() == wxID_OK)
-            open_book_path(dlg.GetPath().ToStdWstring());
+            OpenBookInTab(dlg.GetPath().ToStdWstring());
         });
 
-    // 命令行 argv[1] 打开文件
-    wxApp* app = wxTheApp;
-    if (app->argc > 1) {
-        const std::wstring firstFile = app->argv[1].ToStdWstring();
-        if (fs::exists(firstFile))
-            open_book_path(firstFile);
+    // S-1 启动恢复：读取 [tabs] 快照集合，重建标签页并激活 last_active 最近者
+    RebuildTabPages();
+    if (!g_cfg.tabs.empty())
+    {
+        // 选 last_active_us 最大者为激活标签
+        int best = 0;
+        for (size_t i = 1; i < g_cfg.tabs.size(); ++i)
+            if (g_cfg.tabs[i].last_active_us > g_cfg.tabs[best].last_active_us) best = (int)i;
+        m_activeTab = best;
+        if (m_tabs->GetPageCount() > 0) m_tabs->SetSelection(best);
+        const std::wstring path = g_cfg.tabs[best].book_path;
+        if (fs::exists(path)) open_book_path(path);
+    }
+    else
+    {
+        // 命令行 argv[1] 打开文件（无恢复会话时走原有通道，仍登记为新标签）
+        wxApp* app = wxTheApp;
+        if (app->argc > 1) {
+            const std::wstring firstFile = app->argv[1].ToStdWstring();
+            if (fs::exists(firstFile)) OpenBookInTab(firstFile);
+        }
     }
 
     // 夜间/漫画初始状态（兜底再刷一遍）
     apply_night_mode();
     SyncMenuState();
+}
+
+// ==================== S-1 阶段 1：快照多标签标签栏 ====================
+
+void MainFrame::SetupTabBar()
+{
+    // wxAUI_NB_MIDDLE_CLICK_CLOSE：中键关闭；CLOSE_ON_ACTIVE_TAB：激活标签显示关闭按钮
+    const long style = wxAUI_NB_TOP | wxAUI_NB_SCROLL_BUTTONS |
+                       wxAUI_NB_CLOSE_ON_ACTIVE_TAB | wxAUI_NB_MIDDLE_CLICK_CLOSE;
+    m_tabs = new wxAuiNotebook(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, style);
+    m_tabs->SetArtProvider(new SimpleReaderTabArt());
+    m_tabs->SetMinSize(wxSize(-1, m_tabs->FromDIP(36)));
+    m_tabUnsaved.assign(g_cfg.tabs.size(), false);
+}
+
+int MainFrame::TabIndexForPath(const std::wstring& path) const
+{
+    if (path.empty()) return -1;
+    for (size_t i = 0; i < g_cfg.tabs.size(); ++i)
+        if (g_cfg.tabs[i].book_path == path) return (int)i;
+    return -1;
+}
+
+void MainFrame::RebuildTabPages()
+{
+    if (!m_tabs) return;
+    m_suppressTabEvent = true;
+    while (m_tabs->GetPageCount() > 0)
+        m_tabs->DeletePage(m_tabs->GetPageCount() - 1);
+
+    if (m_tabUnsaved.size() != g_cfg.tabs.size())
+        m_tabUnsaved.assign(g_cfg.tabs.size(), false);
+
+    for (size_t i = 0; i < g_cfg.tabs.size(); ++i)
+    {
+        const std::wstring& p = g_cfg.tabs[i].book_path;
+        const std::wstring leaf = fs::path(p).filename().wstring();
+        wxString caption(leaf.c_str(), leaf.size());
+        if (caption.empty()) caption = lang::tr_or("tab.untitled", L"未命名");
+        if (m_tabUnsaved[i]) caption = L"● " + caption;
+        // 空 page 面板：渲染内容仍由 m_panel 上的单一宿主承载（快照切换）
+        m_tabs->AddPage(new wxPanel(m_tabs), caption, false);
+        m_tabs->SetPageToolTip(i, wxString(p.c_str(), p.size()));
+    }
+    if (m_activeTab >= 0 && m_activeTab < (int)m_tabs->GetPageCount())
+        m_tabs->SetSelection(m_activeTab);
+
+    // 单标签自动隐藏：<=1 个标签时隐藏整行标签栏
+    const bool show = m_tabs->GetPageCount() > 1;
+    if (m_tabs->IsShown() != show)
+    {
+        m_tabs->Show(show);
+        Layout();
+        if (m_hostReady) LayoutHost();
+    }
+    m_suppressTabEvent = false;
+}
+
+void MainFrame::SaveCurrentTabSnapshot()
+{
+    if (m_activeTab < 0 || m_activeTab >= (int)g_cfg.tabs.size()) return;
+    if (!g_states.isLoaded || !g_vd || !g_book) return;
+
+    ScrollPosition p = g_vd->get_scroll_position();
+    auto& session = g_cfg.tabs[(size_t)m_activeTab];
+    session.book_path = a2w(g_book->get_book_path());
+    session.spine_id = p.spine_id;
+    session.offset_ratio = (p.height > 0.0f) ? (p.offset / p.height) : 0.0f;
+
+    // 复用现有 record 恢复链：把当前位置写入该书 record 并 flush，
+    // 下次 open_book_path→on_book_parsed 会按 lastSpineId/lastOffset 恢复。
+    if (g_recorder && g_recorder->m_book_record.id >= 0)
+    {
+        g_recorder->m_book_record.lastSpineId = p.spine_id;
+        g_recorder->m_book_record.lastOffset = (int)p.offset;
+        g_recorder->flush();
+    }
+    MarkTabUnsaved(m_activeTab, false);
+}
+
+void MainFrame::MarkTabUnsaved(int idx, bool unsaved)
+{
+    if (idx < 0 || idx >= (int)m_tabUnsaved.size()) return;
+    if (m_tabUnsaved[idx] == unsaved) return;
+    m_tabUnsaved[idx] = unsaved;
+    UpdateTabCaptions();
+}
+
+void MainFrame::UpdateTabCaptions()
+{
+    if (!m_tabs) return;
+    for (size_t i = 0; i < g_cfg.tabs.size() && i < (size_t)m_tabs->GetPageCount(); ++i)
+    {
+        const std::wstring leaf = fs::path(g_cfg.tabs[i].book_path).filename().wstring();
+        wxString caption(leaf.c_str(), leaf.size());
+        if (caption.empty()) caption = lang::tr_or("tab.untitled", L"未命名");
+        if (i < m_tabUnsaved.size() && m_tabUnsaved[i]) caption = L"● " + caption;
+        m_tabs->SetPageText((size_t)i, caption);
+    }
+}
+
+void MainFrame::OpenBookInTab(const std::wstring& path)
+{
+    if (path.empty()) return;
+
+    // 已在标签集合中 → 直接激活，不重复开书
+    const int existing = TabIndexForPath(path);
+    if (existing >= 0)
+    {
+        if (existing != m_activeTab) ActivateTab(existing, false);
+        return;
+    }
+
+    // 标签上限 8：超出拒绝 + 状态栏提示
+    if ((int)g_cfg.tabs.size() >= kMaxTabs)
+    {
+        SetStatus(STATUSBAR_INFO,
+            lang::tr_or("tab.limit_reached", L"标签已达上限（最多 8 个），无法再打开新书"));
+        return;
+    }
+
+    // 保存当前标签位置快照
+    SaveCurrentTabSnapshot();
+
+    TabSession session;
+    session.book_path = path;
+    session.last_active_us = nowUs();
+    g_cfg.tabs.push_back(std::move(session));
+    m_tabUnsaved.push_back(false);
+    m_activeTab = (int)g_cfg.tabs.size() - 1;
+    g_cfg.save_global();
+    RebuildTabPages();
+
+    open_book_path(path);
+}
+
+void MainFrame::ActivateTab(int idx, bool fromUser)
+{
+    if (idx < 0 || idx >= (int)g_cfg.tabs.size()) return;
+    if (!fromUser && idx == m_activeTab && g_states.isLoaded) return;
+
+    // 切换协议：保存当前位置 → 打开目标书 → on_book_parsed 走 record 恢复链
+    SaveCurrentTabSnapshot();
+    m_activeTab = idx;
+    g_cfg.tabs[(size_t)idx].last_active_us = nowUs();
+    g_cfg.save_global();
+
+    // 确保可见标签跟随激活（Ctrl+Tab / 右键等程序性切换）。
+    // 抑制 PAGE_CHANGED，避免重入 ActivateTab。
+    if (m_tabs && m_tabs->GetSelection() != idx)
+    {
+        m_suppressTabEvent = true;
+        m_tabs->SetSelection(idx);
+        m_suppressTabEvent = false;
+    }
+
+    const std::wstring path = g_cfg.tabs[(size_t)idx].book_path;
+    if (fs::exists(path))
+        open_book_path(path);
+    else
+        SetStatus(STATUSBAR_INFO,
+            lang::tr_or("tab.file_missing", L"标签对应文件不存在，请重新打开"));
+}
+
+void MainFrame::CloseTabAt(int idx)
+{
+    if (idx < 0 || idx >= (int)g_cfg.tabs.size()) return;
+    const bool closingActive = (idx == m_activeTab);
+    const std::wstring activePathBefore = (m_activeTab >= 0 && m_activeTab < (int)g_cfg.tabs.size())
+        ? g_cfg.tabs[(size_t)m_activeTab].book_path : std::wstring();
+    if (closingActive) SaveCurrentTabSnapshot();
+
+    g_cfg.tabs.erase(g_cfg.tabs.begin() + idx);
+    if (idx < (int)m_tabUnsaved.size()) m_tabUnsaved.erase(m_tabUnsaved.begin() + idx);
+    g_cfg.save_global();
+
+    if (g_cfg.tabs.empty())
+    {
+        // 最后一个关闭 → 回到无书状态（主页）：卸载当前书并通知渲染宿主
+        m_activeTab = -1;
+        if (g_cMain) g_cMain->clear();
+        if (g_vd) g_vd->clear();
+        g_states.isLoaded = false;
+        RECT rc{}; ::GetClientRect(m_panel->GetHWND(), &rc);
+        resize_render_host(rc);
+        RebuildTabPages();
+        return;
+    }
+
+    if (m_activeTab >= (int)g_cfg.tabs.size())
+        m_activeTab = (int)g_cfg.tabs.size() - 1;
+
+    // 仅当“当前激活书”的目标路径发生变化时才重新 open_book_path，
+    // 避免“关闭其他标签”循环里重复触发（open_book_path 有解析中拒绝保护）。
+    const std::wstring activePathAfter = (m_activeTab >= 0)
+        ? g_cfg.tabs[(size_t)m_activeTab].book_path : std::wstring();
+    const bool needReload = closingActive ||
+        (!activePathBefore.empty() && activePathBefore != activePathAfter);
+
+    RebuildTabPages();
+    if (needReload && m_activeTab >= 0 && fs::exists(activePathAfter))
+    {
+        g_cfg.tabs[(size_t)m_activeTab].last_active_us = nowUs();
+        open_book_path(activePathAfter);
+    }
+}
+
+void MainFrame::CycleTab(int delta)
+{
+    const int n = (int)g_cfg.tabs.size();
+    if (n < 2) return;
+    const int cur = (m_activeTab < 0) ? 0 : m_activeTab;
+    const int next = ((cur + delta) % n + n) % n;
+    ActivateTab(next, true);
+}
+
+// ---------- 标签栏事件 ----------
+void MainFrame::OnTabPageChanged(wxAuiNotebookEvent& e)
+{
+    if (m_suppressTabEvent) return;
+    const int sel = e.GetSelection();
+    if (sel == m_activeTab) return;
+    ActivateTab(sel, true);
+}
+
+void MainFrame::OnTabPageClose(wxAuiNotebookEvent& e)
+{
+    // wxAUI_NB_CLOSE_ON_ACTIVE_TAB 的关闭按钮走此事件
+    e.Veto();   // 由 CloseTabAt 统一维护 g_cfg.tabs 与快照，避免双重删除
+    CloseTabAt(e.GetSelection());
+}
+
+void MainFrame::OnTabMiddleDown(wxAuiNotebookEvent& e)
+{
+    // wxAUI_NB_MIDDLE_CLICK_CLOSE 已使中键点击自动发 PAGE_CLOSE，
+    // 由 OnTabPageClose 统一走 CloseTabAt；此处只放行，避免重复关闭。
+    e.Skip();
+}
+
+void MainFrame::OnTabRightDown(wxAuiNotebookEvent& e)
+{
+    const int idx = e.GetSelection();
+    if (idx < 0 || idx >= (int)g_cfg.tabs.size()) { e.Skip(); return; }
+
+    wxMenu menu;
+    menu.Append(IDM_TAB_CLOSE, lang::tr_or("tab.close", L"关闭标签"));
+    menu.Append(IDM_TAB_CLOSE_OTHERS, lang::tr_or("tab.close_others", L"关闭其他标签"));
+    menu.Append(IDM_TAB_CLOSE_RIGHT, lang::tr_or("tab.close_right", L"关闭右侧标签"));
+    menu.AppendSeparator();
+    menu.Append(IDM_TAB_COPY_PATH, lang::tr_or("tab.copy_path", L"复制路径"));
+    m_contextTab = idx;   // HandleCommand 从成员读取目标索引
+    PopupMenu(&menu);
 }
 
 // ---------- 布局 ----------
@@ -671,6 +1030,10 @@ void MainFrame::ToggleImmersive()
 
 void MainFrame::OnClose(wxCloseEvent& e)
 {
+    // S-1：退出前保存当前标签位置快照到 [tabs]，供下次启动恢复
+    SaveCurrentTabSnapshot();
+    g_cfg.save_global();
+
     // C1：窗口位置/尺寸记忆（销毁宿主前抓取）
     {
         RECT rc{};
@@ -1028,7 +1391,64 @@ void MainFrame::HandleCommand(int id)
             L"|所有文件 (*.*)|*.*",
             wxFD_OPEN | wxFD_FILE_MUST_EXIST);
         if (dlg.ShowModal() == wxID_OK)
-            open_book_path(dlg.GetPath().ToStdWstring());
+            OpenBookInTab(dlg.GetPath().ToStdWstring());   // S-1：新标签打开
+        return;
+    }
+
+    // ---------- S-1 阶段 1：标签栏命令 ----------
+    case IDM_TAB_NEXT:  CycleTab(+1); return;
+    case IDM_TAB_PREV:  CycleTab(-1); return;
+    case IDM_TAB_CLOSE:
+        CloseTabAt(m_activeTab);
+        return;
+    case IDM_TAB_CLOSE_OTHERS:
+    {
+        const int keep = m_contextTab;
+        if (keep < 0) return;
+        // 从后往前关闭除 keep 之外的所有标签，避免索引漂移
+        for (int i = (int)g_cfg.tabs.size() - 1; i >= 0; --i)
+            if (i != keep) CloseTabAt(i);
+        m_contextTab = -1;
+        return;
+    }
+    case IDM_TAB_CLOSE_RIGHT:
+    {
+        const int from = m_contextTab;
+        if (from < 0) return;
+        for (int i = (int)g_cfg.tabs.size() - 1; i > from; --i)
+            CloseTabAt(i);
+        m_contextTab = -1;
+        return;
+    }
+    case IDM_TAB_COPY_PATH:
+    {
+        const int idx = m_contextTab;
+        if (idx < 0 || idx >= (int)g_cfg.tabs.size()) { m_contextTab = -1; return; }
+        const std::wstring& cp = g_cfg.tabs[(size_t)idx].book_path;
+        if (wxTheClipboard->Open())
+        {
+            wxTheClipboard->SetData(new wxTextDataObject(wxString(cp.c_str(), cp.size())));
+            wxTheClipboard->Close();
+        }
+        m_contextTab = -1;
+        return;
+    }
+    case IDM_TAB_TEST_OPEN:
+    {
+        // 自动化专用：从 <SR_SETTINGS_DIR>\sr_test_open.txt 读 UTF-8 路径开书。
+        // 环境变量在进程启动时继承；请求文件可在运行中由外部测试驱动更新。
+        wchar_t dir[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"SR_SETTINGS_DIR", dir, MAX_PATH) == 0) return;
+        const std::wstring req = std::wstring(dir) + L"\\sr_test_open.txt";
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, req.c_str(), L"rb") != 0 || !f) return;
+        std::string utf8;
+        char buf[4096];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) utf8.append(buf, n);
+        std::fclose(f);
+        while (!utf8.empty() && (utf8.back() == '\r' || utf8.back() == '\n')) utf8.pop_back();
+        if (!utf8.empty()) OpenBookInTab(a2w(utf8));
         return;
     }
     case ID_FILE_EXIT:
@@ -1113,10 +1533,22 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
         }
         break;   // 真实尺寸变化交回 wx（会触发 wxEVT_SIZE → OnFrameSize）
     case WM_KEYDOWN:
-        // 兜底：焦点在原生子窗口(ViewWindow)时，CHAR_HOOK 收不到按键
+        // 兜底：焦点在原生子窗口(ViewWindow)时，CHAR_HOOK/加速键收不到按键
         if (wp == VK_F1) { show_about_dialog_wx(); return 0; }
         if (wp == VK_F11) { ToggleImmersive(); return 0; }                   // C4
         if (wp == VK_ESCAPE && m_immersive) { ToggleImmersive(); return 0; } // C4
+        // S-1：Ctrl+Tab / Ctrl+Shift+Tab 切换标签（原生焦点兜底）
+        if (wp == VK_TAB && (::GetKeyState(VK_CONTROL) & 0x8000))
+        {
+            CycleTab((::GetKeyState(VK_SHIFT) & 0x8000) ? -1 : +1);
+            return 0;
+        }
+        // S-1：Ctrl+W 关闭当前标签（原生焦点兜底）
+        if (wp == 'W' && (::GetKeyState(VK_CONTROL) & 0x8000))
+        {
+            CloseTabAt(m_activeTab);
+            return 0;
+        }
         break;
     case WM_EPUB_PARSED:            // 后台解析完成 → 渲染层装配
         on_book_parsed(wp);
@@ -1130,9 +1562,24 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
     case WM_EPUB_OPEN:              // 拖放等旧消息入口（lp 堆串本层释放）
     {
         const wchar_t* file = (const wchar_t*)lp;
-        open_book_path(file ? std::wstring(file) : std::wstring());
+        OpenBookInTab(file ? std::wstring(file) : std::wstring());
         CoTaskMemFree((void*)file);
         return 0;
+    }
+    case WM_COPYDATA:
+    {
+        // S-1：跨进程消息注入开书（自动化/IPC）：COPYDATASTRUCT.lpData = NUL 结尾宽路径。
+        // 经 OpenBookInTab 统一走标签登记，避免模拟鼠标/键盘。
+        auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lp);
+        if (cds && cds->lpData && cds->cbData >= sizeof(wchar_t))
+        {
+            const wchar_t* p = reinterpret_cast<const wchar_t*>(cds->lpData);
+            const size_t maxChars = cds->cbData / sizeof(wchar_t);
+            size_t len = 0;
+            while (len < maxChars && p[len] != L'\0') ++len;
+            OpenBookInTab(std::wstring(p, len));
+        }
+        return 1;
     }
     case WM_DROPFILES:
     {
@@ -1226,6 +1673,9 @@ void MainFrame::OnCharHook(wxKeyEvent& e)
         desired = std::clamp(old + delta, -1.0f, std::max(0.0f, vd_height - page));
     } while (!g_offsetY.compare_exchange_weak(old, desired,
         std::memory_order_relaxed, std::memory_order_relaxed));
+
+    // S-1：位置发生变化 → 当前标签标记 ●（切换/退出保存快照后清除）
+    MarkTabUnsaved(m_activeTab, true);
 
     UpdateCache();
     InvalidateRect(g_hView, nullptr, FALSE);
