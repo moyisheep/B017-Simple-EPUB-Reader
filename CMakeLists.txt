@@ -70,6 +70,9 @@ endif()
 # stb 无 CMake config，仅头文件；PATH_SUFFIXES stb 兼容 apt libstb-dev 的 /usr/include/stb 布局
 find_path(STB_INCLUDE_DIR stb_image.h PATH_SUFFIXES stb REQUIRED)
 
+# toml++ v3.4.0 单头（third_party/tomlpp/toml.hpp，设置持久化引擎；无 CMake config）
+set(SR_TOMLPP_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlpp)
+
 # JS 执行引擎：quickjs-ng（vcpkg 端口 qjs）。缺失时降级为「不执行脚本」，
 # 保证未安装 JS 依赖的环境仍能构建阅读器主体。
 if(SIMPLEADER_ENABLE_JS)
@@ -192,7 +195,12 @@ set(CORE_GUMBO_SOURCES
     litehtml/src/gumbo/src/vector.c
 )
 
-# MML2SVG.h 无条件 #include <Windows.h>：Linux 基线（零源码改动）跳过该 TU（步骤 4 工作量）
+# MML2SVG（batch15 处置）：TU 深度 Windows——MML2SVG.h 无条件 Windows.h/Shlobj.h，
+# MML2SVG.cpp 用 WideCharToMultiByte/MultiByteToWideChar（w2a/a2w）与
+# SHGetFolderPathW(CSIDL_FONTS)（FreeType 字体目录解析）。消费方仅为
+# SimpleReader/main.h（Win32 壳全局头）与 SimpleReader/Tools.cpp（DWrite/HDC
+# 重镇，Windows 分支专属）——Linux 无任何消费方，按任务书「仅 Windows 功能用
+# → CMake 条件排除」处置；Linux 化属 MathML 功能跨平台时的独立工作量。
 set(CORE_MML2SVG_SOURCES MML2SVG/MML2SVG.cpp)
 if(NOT WIN32)
     set(CORE_MML2SVG_SOURCES "")
@@ -257,10 +265,9 @@ endif()
 
 # ---------------------------------------------------------------------------
 # recorder 静态库 = ReadingRecorder.vcxproj（C++17，依赖 sqlite3）
-# ReadingRecorder.cpp 无条件 #include <windows.h>（时间/句柄工具），Linux 侧
-# 去Windows化属步骤 4 工作量，M-4 在 CMake 层跳过该目标（零源码改动）。
+# batch15：ReadingRecorder.cpp 的 windows.h 浅依赖已去除（sqlite3_open16 改
+# u16string、REC_DEBUG 改 std::getenv，见批13 失败清单闭环），目标两平台全量编译。
 # ---------------------------------------------------------------------------
-if(WIN32)
 add_library(recorder STATIC
     ReadingRecorder/ReadingRecorder.cpp
 )
@@ -274,10 +281,6 @@ target_link_libraries(recorder
 )
 target_compile_features(recorder PUBLIC cxx_std_17)
 set(SR_RECORDER_TARGET recorder)
-else()
-# Linux：recorder 目标跳过（见上），链接侧以空变量占位
-set(SR_RECORDER_TARGET "")
-endif()
 
 # ---------------------------------------------------------------------------
 # sr_js —— EPUB 章节 JS 执行引擎（quickjs-ng 沙箱）
@@ -349,9 +352,11 @@ target_include_directories(app_win
         ${CMAKE_CURRENT_SOURCE_DIR}/Book
         ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
         ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
+        ${CMAKE_CURRENT_SOURCE_DIR}/js
+        ${SR_TOMLPP_INCLUDE_DIR}
         ${STB_INCLUDE_DIR}
 )
-target_compile_features(app_win PRIVATE cxx_std_20)
+        target_compile_features(app_win PRIVATE cxx_std_20)
 
 # Direct2D/DirectWrite/D3D11/DXGI/GDI+/winmm/Wincodec/Shlwapi 由源码 include 证明；
 # user32/gdi32/shell32/ole32/comdlg32/advapi32/uuid 由 CMake 默认链接
@@ -456,6 +461,7 @@ if(SIMPLEADER_BUILD_WX)
                 ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
                 ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
                 ${CMAKE_CURRENT_SOURCE_DIR}/js
+                ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
@@ -487,12 +493,21 @@ if(SIMPLEADER_BUILD_WX)
         )
     else()
         # Linux / macOS：wxGTK3 宿主 + 软件光栅后端，无 HWND / D2D / GDI+。
-        # 刻意不编译 Tools/AppSettings 实现等 Win32 专属 TU：portable host 只读取
-        # g_cfg 的标量字段（由本入口定义）与 theme::current()。
+        # batch15：SimpleReader 层全量推进——Theme/AppStates/Timer/Lang 已去
+        # Windows 化（plat:: 等价物 / 条件化 include），两平台共用；
+        # batch23：AppSettings.cpp 已迁至 TOML 引擎（INI 读取代码 #ifdef _WIN32
+        # 包裹作迁移期兼容），Linux 直接 TOML-only，故解禁加入 portable 源集；
+        # 深度 Win32 TU 保持 Windows 分支专属（batch15 报告 §TU 表）：
+        #   Tools.cpp        DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用）
+        #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
         set(APP_WX_SOURCES
             ui/wx_main_linux.cpp
             ui/wx_portable_host.cpp
             SimpleReader/Theme.cpp
+            SimpleReader/AppSettings.cpp
+            SimpleReader/AppStates.cpp
+            SimpleReader/Timer.cpp
+            SimpleReader/Lang.cpp
             render/SoftwareBackend.cpp
             render/HeadlessRenderer.cpp
         )
@@ -511,6 +526,7 @@ if(SIMPLEADER_BUILD_WX)
                 ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
                 ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
                 ${CMAKE_CURRENT_SOURCE_DIR}/js
+                ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
@@ -576,6 +592,19 @@ add_test(NAME utf COMMAND test_utf)
 if(NOT WIN32)
     set_tests_properties(utf PROPERTIES WILL_FAIL TRUE)
 endif()
+
+# batch23：设置持久化 TOML 引擎回归（全 section 写→读 roundtrip + INI→TOML 迁移）
+# AppSettings.cpp 直接编进测试目标；SR_SETTINGS_DIR 环境变量隔离测试配置目录。
+add_executable(test_settings_toml
+    tests/test_settings_toml.cpp
+    SimpleReader/AppSettings.cpp
+)
+target_include_directories(test_settings_toml PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
+    ${SR_TOMLPP_INCLUDE_DIR}
+)
+target_compile_features(test_settings_toml PRIVATE cxx_std_20)
+add_test(NAME settings_toml COMMAND test_settings_toml)
 
 # ---------------------------------------------------------------------------
 # 以下三个回归目标依赖 Windows 专属源（零源码改动的 Linux 基线在 CMake 层跳过）：

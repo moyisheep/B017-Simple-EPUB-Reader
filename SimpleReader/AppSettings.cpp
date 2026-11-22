@@ -1,50 +1,129 @@
 #include "AppSettings.h"
 
-// 全局设置持久化：%APPDATA%\SimpleReader\settings.ini
-// 轻量 INI（无第三方依赖）；夜色/漫画设置为应用级（不随书存档）。
-// C1：排版/外观/开关/窗口位置全量持久化（原仅 6 项）。
+// 全局设置持久化：TOML（toml++ v3.4.0 单头，third_party/tomlpp/toml.hpp）。
+// 结构沿用原 INI 的 section/键名（view/comic/typography/window/theme/statusbar），
+// 保证 INI→TOML 迁移逐键可核对、用户设置零丢失。
+//
+// 迁移：启动时若 settings.toml 不存在而 settings.ini 存在（仅 Windows 有旧 INI），
+// 用原 GetPrivateProfile* 读取全键 → 写 settings.toml → 旧 ini 改名 settings.ini.bak
+// （备份语义，绝不删除）。Linux 无旧 INI 场景，直接 TOML-only。
 
-#include <string>
-#include <vector>
-#include <map>
+#include <toml.hpp>
+
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <cctype>
 #include <sstream>
+#include <vector>
+#include <exception>
+#include <filesystem>
+#include <system_error>
+
+namespace fs = std::filesystem;
 
 namespace {
 
-    std::wstring ini_path() {
-        wchar_t appdata[MAX_PATH] = {};
-        GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-        std::wstring dir = std::wstring(appdata) + L"\\SimpleReader";
-        CreateDirectoryW(dir.c_str(), nullptr);
-        return dir + L"\\settings.ini";
+    // SR_SETTINGS_DIR 覆盖默认配置目录（测试/便携部署）；未设置时：
+    //   Windows = %APPDATA%\SimpleReader
+    //   Linux   = $XDG_CONFIG_HOME/SimpleReader 或 ~/.config/SimpleReader
+    fs::path settings_dir()
+    {
+#ifdef _WIN32
+        wchar_t buf[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"SR_SETTINGS_DIR", buf, MAX_PATH) > 0)
+            return fs::path(buf);
+        GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
+        return fs::path(buf) / L"SimpleReader";
+#else
+        if (const char* p = std::getenv("SR_SETTINGS_DIR"); p && *p)
+            return fs::path(p);
+        if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x)
+            return fs::path(x) / "SimpleReader";
+        if (const char* h = std::getenv("HOME"); h && *h)
+            return fs::path(h) / ".config" / "SimpleReader";
+        return fs::path("SimpleReader");
+#endif
     }
 
-    // M4：历史版本曾写出重复段（如两个 [view]）。实测 GetPrivateProfile* 读取
-    // **最后一个**同名段（Windows profile API 按文件顺序后者覆盖前者），因此保存/加载
-    // 前把同名段合并为一段：保留最后一段（丢弃它前面的同名段），保证最后写入的值生效。
+    // 宽/窄路径按平台原生形式打开：Windows _wfopen_s（中文路径安全），Linux fopen（UTF-8 字节）
+    bool read_file(const fs::path& path, std::string& out)
+    {
+#ifdef _WIN32
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
+#else
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return false;
+#endif
+        char buf[4096];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+        std::fclose(f);
+        return true;
+    }
+
+    bool write_file(const fs::path& path, const std::string& data)
+    {
+#ifdef _WIN32
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
+#else
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return false;
+#endif
+        const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+        std::fclose(f);
+        return ok;
+    }
+
+    // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
+    const char* const kStatusKeys[] = {
+        "info", "progress", "current", "time", "font_name", "font_size",
+        "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
+
+    std::wstring to_wide_ascii(const char* s)
+    {
+        return std::wstring(s, s + std::strlen(s));
+    }
+
+    // 原 INI 的 background = "r,g,b" 字符串；夜间模式下沿用深色（与原逻辑一致）
+    void apply_background(AppSettings& s, const std::string& bg)
+    {
+        int r = 0, g = 0, b = 0;
+        char c1 = 0, c2 = 0;
+        std::istringstream iss(bg);
+        if ((iss >> r >> c1 >> g >> c2 >> b) && c1 == ',' && c2 == ',' && s.night_mode == 0)
+            s.background_color = D2D1::ColorF{ r / 255.0f, g / 255.0f, b / 255.0f, 1.0f };
+    }
+
+#ifdef _WIN32
+    // ---- 迁移期兼容：原 INI 引擎（仅 Windows 编译；Linux 直接 TOML-only） ----
+
+    // 历史版本曾写出重复段（如两个 [view]）。实测 GetPrivateProfile* 读取**最后一个**
+    // 同名段，因此迁移读取前把同名段合并为一段：保留最后一段，丢弃它前面的同名段。
     // UTF-8 BOM 一并剥离：profile API 只在 UTF-16 BOM 下按 Unicode 处理，UTF-8 BOM
-    // 会被当作数据，导致 WritePrivateProfileStringW 不更新已有段而是在文件尾追加新段。
-    std::string dedupe_ini_sections(const std::string& text) {
+    // 会被当作数据导致读取异常。
+    std::string dedupe_ini_sections(const std::string& text)
+    {
         std::string body = text;
         bool hadBom = false;
         if (body.size() >= 3 &&
             static_cast<unsigned char>(body[0]) == 0xEF &&
             static_cast<unsigned char>(body[1]) == 0xBB &&
             static_cast<unsigned char>(body[2]) == 0xBF) {
-            hadBom = true;                 // UTF-8 BOM：解析前剥离，输出时不再补回
+            hadBom = true;
             body.erase(0, 3);
         }
 
         struct Block {
-            std::string header;              // 原始段头行（preamble 为空）
-            std::string name;                // 段名（小写）；preamble 为空
-            std::vector<std::string> lines;  // 段内行（按原顺序）
+            std::string header;
+            std::string name;
+            std::vector<std::string> lines;
         };
         std::vector<Block> blocks;
-        blocks.push_back(Block{});           // 首段之前的 preamble
-        std::map<std::string, size_t> seen;   // 段名 -> 首次出现位置（检测重复）
+        blocks.push_back(Block{});
+        std::map<std::string, size_t> seen;
         size_t current = 0;
         bool changed = hadBom;
 
@@ -59,11 +138,10 @@ namespace {
             const size_t lb = line.find('[');
             const size_t rb = line.find(']');
 
-            // 段头行：首个非空白字符就是 '['（避免把含方括号的键值误判为段头）
             if (!isComment && lb == first && rb != std::string::npos && rb > lb) {
                 std::string name = line.substr(lb + 1, rb - lb - 1);
                 for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (seen.count(name)) changed = true;   // 重复段：需要重写（保留最后一段）
+                if (seen.count(name)) changed = true;
                 Block b;
                 b.header = line;
                 b.name = name;
@@ -86,7 +164,6 @@ namespace {
             firstLine = false;
         };
         for (size_t i = 0; i < blocks.size(); ++i) {
-            // 同名段：只保留最后一次出现的段，前面的整段丢弃（其键本就不被读取）
             if (!blocks[i].name.empty()) {
                 bool superseded = false;
                 for (size_t j = i + 1; j < blocks.size(); ++j) {
@@ -101,7 +178,8 @@ namespace {
         return out;
     }
 
-    void dedupe_ini_file(const std::wstring& path) {
+    void dedupe_ini_file(const fs::path& path)
+    {
         FILE* f = nullptr;
         if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return;
         std::string text;
@@ -120,8 +198,7 @@ namespace {
         const std::string fixed = dedupe_ini_sections(text);
         if (fixed == text) return;
 
-        // 原子替换：先写临时文件再改名，避免写一半留下损坏的 INI
-        const std::wstring tmp = path + L".tmp";
+        const fs::path tmp = path.wstring() + L".tmp";
         if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) return;
         const bool ok = fwrite(fixed.data(), 1, fixed.size(), f) == fixed.size();
         fclose(f);
@@ -129,187 +206,298 @@ namespace {
         MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
 
+    // 用原 GetPrivateProfile* 读取全键到 s（键集/默认值与原 ini 引擎完全一致）
+    void load_from_ini(AppSettings& s, const fs::path& ini)
+    {
+        const wchar_t* file = ini.c_str();
+
+        s.night_mode = GetPrivateProfileIntW(L"view", L"night_mode", 0, file);
+        s.page_mode = GetPrivateProfileIntW(L"view", L"page_mode", 0, file);
+        s.ui_lang = GetPrivateProfileIntW(L"view", L"ui_lang", 0, file);
+        s.page_preset = GetPrivateProfileIntW(L"view", L"page_preset", 0, file);
+        if (s.night_mode) {
+            s.background_color = D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f };
+        }
+
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(L"comic", L"rtl", L"0", buf, 15, file);
+        s.comic_rtl = (buf[0] == L'1');
+        GetPrivateProfileStringW(L"comic", L"fit_width", L"1", buf, 15, file);
+        s.comic_fit_width = (buf[0] != L'0');
+
+        s.enableCSS                 = GetPrivateProfileIntW(L"view", L"enable_css", 1, file) != 0;
+        s.enableJS                  = GetPrivateProfileIntW(L"view", L"enable_js", 0, file) != 0;
+        s.enableEPUBFonts           = GetPrivateProfileIntW(L"view", L"enable_epub_fonts", 1, file) != 0;
+        s.enableGlobalCSS           = GetPrivateProfileIntW(L"view", L"enable_global_css", 1, file) != 0;
+        s.enableScrollAnimation     = GetPrivateProfileIntW(L"view", L"enable_scroll_animation", 0, file) != 0;
+        s.enableHoverPreview        = GetPrivateProfileIntW(L"view", L"enable_hover_preview", 1, file) != 0;
+        s.enableClickPreview        = GetPrivateProfileIntW(L"view", L"enable_click_preview", 1, file) != 0;
+        s.enableCustomFont          = GetPrivateProfileIntW(L"view", L"enable_custom_font", 0, file) != 0;
+        s.enableFontRealtimePreview = GetPrivateProfileIntW(L"view", L"enable_font_realtime_preview", 1, file) != 0;
+        s.displayTOC                = GetPrivateProfileIntW(L"view", L"display_toc", 1, file) != 0;
+        s.displayStatusBar          = GetPrivateProfileIntW(L"view", L"display_statusbar", 1, file) != 0;
+        s.displayMenuBar            = GetPrivateProfileIntW(L"view", L"display_menubar", 1, file) != 0;
+        s.displayScrollBar          = GetPrivateProfileIntW(L"view", L"display_scrollbar", 1, file) != 0;
+        s.displayToolbar            = GetPrivateProfileIntW(L"view", L"display_toolbar", 1, file) != 0;
+        s.displayFrameRate          = GetPrivateProfileIntW(L"view", L"display_frame_rate", 1, file) != 0;
+
+        s.font_size      = GetPrivateProfileIntW(L"typography", L"font_size", 16, file);
+        s.line_height    = GetPrivateProfileIntW(L"typography", L"line_height_x100", 150, file) / 100.0f;
+        s.document_width = GetPrivateProfileIntW(L"typography", L"document_width", 600, file);
+        s.page_w_mm      = GetPrivateProfileIntW(L"typography", L"page_w_mm", 210, file);
+        s.page_h_mm      = GetPrivateProfileIntW(L"typography", L"page_h_mm", 297, file);
+        s.page_margin_mm = GetPrivateProfileIntW(L"typography", L"page_margin_mm", 20, file);
+        s.tooltip_width  = GetPrivateProfileIntW(L"typography", L"tooltip_width", 500, file);
+
+        wchar_t fname[128] = {};
+        GetPrivateProfileStringW(L"typography", L"font_name", L"Georgia", fname, 127, file);
+        {
+            const int need = WideCharToMultiByte(CP_UTF8, 0, fname, -1, nullptr, 0, nullptr, nullptr);
+            if (need > 1) {
+                std::string out(static_cast<size_t>(need) - 1, '\0');
+                WideCharToMultiByte(CP_UTF8, 0, fname, -1, out.data(), need, nullptr, nullptr);
+                s.font_name = out;
+            }
+        }
+        GetPrivateProfileStringW(L"typography", L"background", L"", buf, 63, file);
+        {
+            std::string bg;
+            const int need = WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
+            if (need > 1) {
+                bg.resize(static_cast<size_t>(need) - 1, '\0');
+                WideCharToMultiByte(CP_UTF8, 0, buf, -1, bg.data(), need, nullptr, nullptr);
+            }
+            apply_background(s, bg);
+        }
+
+        s.win_x = GetPrivateProfileIntW(L"window", L"x", -1, file);
+        s.win_y = GetPrivateProfileIntW(L"window", L"y", -1, file);
+        s.win_w = GetPrivateProfileIntW(L"window", L"w", -1, file);
+        s.win_h = GetPrivateProfileIntW(L"window", L"h", -1, file);
+        s.win_maximized = GetPrivateProfileIntW(L"window", L"maximized", 0, file) != 0;
+
+        s.autoscroll_px = GetPrivateProfileIntW(L"view", L"autoscroll_px", 0, file);
+        s.paragraph_spacing_px  = GetPrivateProfileIntW(L"typography", L"para_spacing_px", 0, file);
+        s.first_line_indent_em  = GetPrivateProfileIntW(L"typography", L"indent_em_x100", 0, file) / 100.0f;
+        s.text_align_justify    = GetPrivateProfileIntW(L"typography", L"justify", 0, file) != 0;
+        s.body_font_override        = GetPrivateProfileIntW(L"typography", L"body_font_override", 0, file) != 0;
+        s.body_font_family_override = GetPrivateProfileIntW(L"typography", L"body_font_family_override", 0, file) != 0;
+
+        s.theme_id = GetPrivateProfileIntW(L"theme", L"theme_id", -1, file);
+        if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
+
+        s.statusbar_items.clear();
+        for (const char* k : kStatusKeys) {
+            const std::wstring wk = to_wide_ascii(k);
+            s.statusbar_items[wk] = GetPrivateProfileIntW(L"statusbar", wk.c_str(), 1, file);
+        }
+    }
+#endif // _WIN32
+
+    // ---- TOML 引擎：全量建表 / 类型化读取 ----
+    // toml++ v3.4.0 的 node_view 不支持直接 = 赋值；用 table::insert_or_assign 显式建键。
+
+    toml::table build_doc(const AppSettings& s)
+    {
+        toml::table doc;
+
+        toml::table view;
+        view.insert_or_assign("night_mode", s.night_mode ? 1 : 0);
+        view.insert_or_assign("page_mode", s.page_mode);
+        view.insert_or_assign("ui_lang", s.ui_lang);
+        view.insert_or_assign("page_preset", s.page_preset);
+        view.insert_or_assign("enable_css", s.enableCSS ? 1 : 0);
+        view.insert_or_assign("enable_js", s.enableJS ? 1 : 0);
+        view.insert_or_assign("enable_epub_fonts", s.enableEPUBFonts ? 1 : 0);
+        view.insert_or_assign("enable_global_css", s.enableGlobalCSS ? 1 : 0);
+        view.insert_or_assign("enable_scroll_animation", s.enableScrollAnimation ? 1 : 0);
+        view.insert_or_assign("enable_hover_preview", s.enableHoverPreview ? 1 : 0);
+        view.insert_or_assign("enable_click_preview", s.enableClickPreview ? 1 : 0);
+        view.insert_or_assign("enable_custom_font", s.enableCustomFont ? 1 : 0);
+        view.insert_or_assign("enable_font_realtime_preview", s.enableFontRealtimePreview ? 1 : 0);
+        view.insert_or_assign("display_toc", s.displayTOC ? 1 : 0);
+        view.insert_or_assign("display_statusbar", s.displayStatusBar ? 1 : 0);
+        view.insert_or_assign("display_menubar", s.displayMenuBar ? 1 : 0);
+        view.insert_or_assign("display_scrollbar", s.displayScrollBar ? 1 : 0);
+        view.insert_or_assign("display_toolbar", s.displayToolbar ? 1 : 0);
+        view.insert_or_assign("display_frame_rate", s.displayFrameRate ? 1 : 0);
+        view.insert_or_assign("autoscroll_px", s.autoscroll_px);
+        doc.insert_or_assign("view", std::move(view));
+
+        toml::table comic;
+        comic.insert_or_assign("rtl", s.comic_rtl ? 1 : 0);
+        comic.insert_or_assign("fit_width", s.comic_fit_width ? 1 : 0);
+        doc.insert_or_assign("comic", std::move(comic));
+
+        toml::table typ;
+        typ.insert_or_assign("font_size", s.font_size);
+        typ.insert_or_assign("line_height_x100", static_cast<int>(s.line_height * 100.0f + 0.5f));
+        typ.insert_or_assign("document_width", s.document_width);
+        typ.insert_or_assign("page_w_mm", s.page_w_mm);
+        typ.insert_or_assign("page_h_mm", s.page_h_mm);
+        typ.insert_or_assign("page_margin_mm", s.page_margin_mm);
+        typ.insert_or_assign("tooltip_width", s.tooltip_width);
+        typ.insert_or_assign("font_name", s.font_name);
+        {
+            std::ostringstream bg;
+            bg << static_cast<int>(s.background_color.r * 255.0f + 0.5f) << ','
+               << static_cast<int>(s.background_color.g * 255.0f + 0.5f) << ','
+               << static_cast<int>(s.background_color.b * 255.0f + 0.5f);
+            typ.insert_or_assign("background", bg.str());
+        }
+        typ.insert_or_assign("para_spacing_px", s.paragraph_spacing_px);
+        typ.insert_or_assign("indent_em_x100", static_cast<int>(s.first_line_indent_em * 100.0f + 0.5f));
+        typ.insert_or_assign("justify", s.text_align_justify ? 1 : 0);
+        typ.insert_or_assign("body_font_override", s.body_font_override ? 1 : 0);
+        typ.insert_or_assign("body_font_family_override", s.body_font_family_override ? 1 : 0);
+        doc.insert_or_assign("typography", std::move(typ));
+
+        toml::table window;
+        window.insert_or_assign("x", s.win_x);
+        window.insert_or_assign("y", s.win_y);
+        window.insert_or_assign("w", s.win_w);
+        window.insert_or_assign("h", s.win_h);
+        window.insert_or_assign("maximized", s.win_maximized ? 1 : 0);
+        doc.insert_or_assign("window", std::move(window));
+
+        toml::table theme;
+        theme.insert_or_assign("theme_id", s.theme_id);
+        doc.insert_or_assign("theme", std::move(theme));
+
+        toml::table statusbar;
+        for (const char* k : kStatusKeys) {
+            const std::wstring wk = to_wide_ascii(k);
+            const auto it = s.statusbar_items.find(wk);
+            statusbar.insert_or_assign(k, (it == s.statusbar_items.end() || it->second != 0) ? 1 : 0);
+        }
+        doc.insert_or_assign("statusbar", std::move(statusbar));
+
+        return doc;
+    }
+
+    void apply_doc(AppSettings& s, const toml::table& doc)
+    {
+        const auto view = doc["view"];
+        s.night_mode = view["night_mode"].value_or<int>(0);
+        s.page_mode = view["page_mode"].value_or<int>(0);
+        s.ui_lang = view["ui_lang"].value_or<int>(0);
+        s.page_preset = view["page_preset"].value_or<int>(0);
+        s.enableCSS                 = view["enable_css"].value_or<int>(1) != 0;
+        s.enableJS                  = view["enable_js"].value_or<int>(0) != 0;
+        s.enableEPUBFonts           = view["enable_epub_fonts"].value_or<int>(1) != 0;
+        s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
+        s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(0) != 0;
+        s.enableHoverPreview        = view["enable_hover_preview"].value_or<int>(1) != 0;
+        s.enableClickPreview        = view["enable_click_preview"].value_or<int>(1) != 0;
+        s.enableCustomFont          = view["enable_custom_font"].value_or<int>(0) != 0;
+        s.enableFontRealtimePreview = view["enable_font_realtime_preview"].value_or<int>(1) != 0;
+        s.displayTOC                = view["display_toc"].value_or<int>(1) != 0;
+        s.displayStatusBar          = view["display_statusbar"].value_or<int>(1) != 0;
+        s.displayMenuBar            = view["display_menubar"].value_or<int>(1) != 0;
+        s.displayScrollBar          = view["display_scrollbar"].value_or<int>(1) != 0;
+        s.displayToolbar            = view["display_toolbar"].value_or<int>(1) != 0;
+        s.displayFrameRate          = view["display_frame_rate"].value_or<int>(1) != 0;
+        s.autoscroll_px             = view["autoscroll_px"].value_or<int>(0);
+        if (s.night_mode) {
+            s.background_color = D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f };
+        }
+
+        const auto comic = doc["comic"];
+        s.comic_rtl = comic["rtl"].value_or<int>(0) != 0;
+        s.comic_fit_width = comic["fit_width"].value_or<int>(1) != 0;
+
+        const auto typ = doc["typography"];
+        s.font_size      = typ["font_size"].value_or<int>(16);
+        s.line_height    = typ["line_height_x100"].value_or<int>(150) / 100.0f;
+        s.document_width = typ["document_width"].value_or<int>(600);
+        s.page_w_mm      = typ["page_w_mm"].value_or<int>(210);
+        s.page_h_mm      = typ["page_h_mm"].value_or<int>(297);
+        s.page_margin_mm = typ["page_margin_mm"].value_or<int>(20);
+        s.tooltip_width  = typ["tooltip_width"].value_or<int>(500);
+        s.font_name      = typ["font_name"].value_or<std::string>("Georgia");
+        apply_background(s, typ["background"].value_or<std::string>(""));
+        s.paragraph_spacing_px  = typ["para_spacing_px"].value_or<int>(0);
+        s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(0) / 100.0f;
+        s.text_align_justify    = typ["justify"].value_or<int>(0) != 0;
+        s.body_font_override        = typ["body_font_override"].value_or<int>(0) != 0;
+        s.body_font_family_override = typ["body_font_family_override"].value_or<int>(0) != 0;
+
+        const auto window = doc["window"];
+        s.win_x = window["x"].value_or<int>(-1);
+        s.win_y = window["y"].value_or<int>(-1);
+        s.win_w = window["w"].value_or<int>(-1);
+        s.win_h = window["h"].value_or<int>(-1);
+        s.win_maximized = window["maximized"].value_or<int>(0) != 0;
+
+        const auto theme = doc["theme"];
+        s.theme_id = theme["theme_id"].value_or<int>(-1);
+        if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
+
+        const auto statusbar = doc["statusbar"];
+        s.statusbar_items.clear();
+        for (const char* k : kStatusKeys)
+            s.statusbar_items[to_wide_ascii(k)] = statusbar[k].value_or<int>(1) ? 1 : 0;
+    }
+
 } // anonymous namespace
 
-void AppSettings::load_global() {
-    const std::wstring ini = ini_path();
-    dedupe_ini_file(ini);   // M4：先把历史重复段合并，保证本次读取能看到全部键
+void AppSettings::load_global()
+{
+    const fs::path dir = settings_dir();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const fs::path toml_file = dir / "settings.toml";
 
-    night_mode = GetPrivateProfileIntW(L"view", L"night_mode", 0, ini.c_str());
-    page_mode = GetPrivateProfileIntW(L"view", L"page_mode", 0, ini.c_str());
-    ui_lang = GetPrivateProfileIntW(L"view", L"ui_lang", 0, ini.c_str());
-    page_preset = GetPrivateProfileIntW(L"view", L"page_preset", 0, ini.c_str());
-    if (night_mode) {
-        // 夜间默认背景（与 MainWindow::apply_night 保持一致）
-        background_color = D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f };
-    }
+    toml::table doc;
+    bool have_doc = false;
+    bool ini_values_kept = false;   // 迁移已读到 ini 但写 toml 失败：保留已读值，不套默认值
 
-    wchar_t buf[64] = {};
-    GetPrivateProfileStringW(L"comic", L"rtl", L"0", buf, 15, ini.c_str());
-    comic_rtl = (buf[0] == L'1');
-    GetPrivateProfileStringW(L"comic", L"fit_width", L"1", buf, 15, ini.c_str());
-    comic_fit_width = (buf[0] != L'0');
-
-    // ---- C1：全量持久化（开关/排版/外观/窗口位置） ----
-    enableCSS                 = GetPrivateProfileIntW(L"view", L"enable_css", 1, ini.c_str()) != 0;
-    enableJS                  = GetPrivateProfileIntW(L"view", L"enable_js", 0, ini.c_str()) != 0;
-    enableEPUBFonts           = GetPrivateProfileIntW(L"view", L"enable_epub_fonts", 1, ini.c_str()) != 0;
-    enableGlobalCSS           = GetPrivateProfileIntW(L"view", L"enable_global_css", 1, ini.c_str()) != 0;
-    enableScrollAnimation     = GetPrivateProfileIntW(L"view", L"enable_scroll_animation", 0, ini.c_str()) != 0;
-    enableHoverPreview        = GetPrivateProfileIntW(L"view", L"enable_hover_preview", 1, ini.c_str()) != 0;
-    enableClickPreview        = GetPrivateProfileIntW(L"view", L"enable_click_preview", 1, ini.c_str()) != 0;
-    enableCustomFont          = GetPrivateProfileIntW(L"view", L"enable_custom_font", 0, ini.c_str()) != 0;
-    enableFontRealtimePreview = GetPrivateProfileIntW(L"view", L"enable_font_realtime_preview", 1, ini.c_str()) != 0;
-    displayTOC                = GetPrivateProfileIntW(L"view", L"display_toc", 1, ini.c_str()) != 0;
-    displayStatusBar          = GetPrivateProfileIntW(L"view", L"display_statusbar", 1, ini.c_str()) != 0;
-    displayMenuBar            = GetPrivateProfileIntW(L"view", L"display_menubar", 1, ini.c_str()) != 0;
-    displayScrollBar          = GetPrivateProfileIntW(L"view", L"display_scrollbar", 1, ini.c_str()) != 0;
-    displayToolbar            = GetPrivateProfileIntW(L"view", L"display_toolbar", 1, ini.c_str()) != 0;
-    displayFrameRate          = GetPrivateProfileIntW(L"view", L"display_frame_rate", 1, ini.c_str()) != 0;
-
-    font_size      = GetPrivateProfileIntW(L"typography", L"font_size", 16, ini.c_str());
-    line_height    = GetPrivateProfileIntW(L"typography", L"line_height_x100", 150, ini.c_str()) / 100.0f;
-    document_width = GetPrivateProfileIntW(L"typography", L"document_width", 600, ini.c_str());
-    page_w_mm      = GetPrivateProfileIntW(L"typography", L"page_w_mm", 210, ini.c_str());
-    page_h_mm      = GetPrivateProfileIntW(L"typography", L"page_h_mm", 297, ini.c_str());
-    page_margin_mm = GetPrivateProfileIntW(L"typography", L"page_margin_mm", 20, ini.c_str());
-    tooltip_width  = GetPrivateProfileIntW(L"typography", L"tooltip_width", 500, ini.c_str());
-
-    wchar_t fname[128] = {};
-    GetPrivateProfileStringW(L"typography", L"font_name", L"Georgia", fname, 127, ini.c_str());
-    {
-        // 宽字符 INI 值 → UTF-8（与内部 std::string 同域）
-        const int need = WideCharToMultiByte(CP_UTF8, 0, fname, -1, nullptr, 0, nullptr, nullptr);
-        if (need > 1) {
-            std::string out(static_cast<size_t>(need) - 1, '\0');
-            WideCharToMultiByte(CP_UTF8, 0, fname, -1, out.data(), need, nullptr, nullptr);
-            font_name = out;
+    // 1) 首选 TOML
+    std::string text;
+    if (fs::exists(toml_file) && read_file(toml_file, text)) {
+        try {
+            doc = toml::parse(text);
+            have_doc = true;
         }
-    }
-    GetPrivateProfileStringW(L"typography", L"background", L"", buf, 63, ini.c_str());
-    {
-        int r = 0, g = 0, b = 0;
-        if (swscanf_s(buf, L"%d,%d,%d", &r, &g, &b) == 3 && night_mode == 0) {
-            background_color = D2D1::ColorF{ r / 255.0f, g / 255.0f, b / 255.0f, 1.0f };
+        catch (const std::exception&) {
+            // 配置损坏：保留字段默认值，不覆盖文件（便于人工修复）
         }
     }
 
-    win_x = GetPrivateProfileIntW(L"window", L"x", -1, ini.c_str());
-    win_y = GetPrivateProfileIntW(L"window", L"y", -1, ini.c_str());
-    win_w = GetPrivateProfileIntW(L"window", L"w", -1, ini.c_str());
-    win_h = GetPrivateProfileIntW(L"window", L"h", -1, ini.c_str());
-    win_maximized = GetPrivateProfileIntW(L"window", L"maximized", 0, ini.c_str()) != 0;
+#ifdef _WIN32
+    // 2) 迁移：无 TOML 但有旧 INI → 用 profile API 读全键 → 写 TOML → ini 改名 .bak
+    if (!have_doc) {
+        const fs::path ini_file = dir / "settings.ini";
+        if (fs::exists(ini_file)) {
+            dedupe_ini_file(ini_file);
+            load_from_ini(*this, ini_file);
+            ini_values_kept = true;
+            doc = build_doc(*this);
+            std::ostringstream oss;
+            oss << toml::default_formatter(doc);
+            if (write_file(toml_file, oss.str())) {
+                have_doc = true;
+                const fs::path bak_file = dir / "settings.ini.bak";
+                MoveFileExW(ini_file.c_str(), bak_file.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+        }
+    }
+#endif
 
-    autoscroll_px = GetPrivateProfileIntW(L"view", L"autoscroll_px", 0, ini.c_str());
-    paragraph_spacing_px  = GetPrivateProfileIntW(L"typography", L"para_spacing_px", 0, ini.c_str());
-    first_line_indent_em  = GetPrivateProfileIntW(L"typography", L"indent_em_x100", 0, ini.c_str()) / 100.0f;
-    text_align_justify    = GetPrivateProfileIntW(L"typography", L"justify", 0, ini.c_str()) != 0;
-    // M4：正文覆盖（默认关闭，用户显式开启后强制覆盖书内字号/字体）
-    body_font_override        = GetPrivateProfileIntW(L"typography", L"body_font_override", 0, ini.c_str()) != 0;
-    body_font_family_override = GetPrivateProfileIntW(L"typography", L"body_font_family_override", 0, ini.c_str()) != 0;
-
-    // C2：主题（无记录时按旧 night_mode 迁移：night=1 → dark）
-    theme_id = GetPrivateProfileIntW(L"theme", L"theme_id", -1, ini.c_str());
-    if (theme_id < 0) theme_id = (night_mode ? 2 : 0);
-
-    // F2.4：[statusbar] 状态栏信息位逐项显隐（键=项名，值 0/1，缺省 1=显示；
-    // 键名清单见 Constants.h kStatusItems——ini_key 与此处保持一致）
-    static const wchar_t* kStatusKeys[] = {
-        L"info", L"progress", L"current", L"time", L"font_name", L"font_size",
-        L"line_height", L"doc_width", L"zoom", L"format", L"frame_rate",
-        L"hover_text" };
-    statusbar_items.clear();
-    for (const wchar_t* k : kStatusKeys)
-        statusbar_items[k] = GetPrivateProfileIntW(L"statusbar", k, 1, ini.c_str());
+    // 3) 应用（迁移路径的 doc 即由迁移后的字段重新生成，读回值一致）。
+    //    无文件时套空表 → 全默认值（含 statusbar 全 1）；仅当 ini 已读但写盘失败时
+    //    保留已读到的旧值，避免这次启动丢失用户设置。
+    if (have_doc || !ini_values_kept) apply_doc(*this, doc);
 }
 
-void AppSettings::save_global() {
-    const std::wstring ini = ini_path();
-    dedupe_ini_file(ini);   // M4：保证每个 section 唯一后再逐键写入
+void AppSettings::save_global()
+{
+    const fs::path dir = settings_dir();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
 
-    wchar_t buf[64] = {};
-    swprintf_s(buf, L"%d", night_mode ? 1 : 0);
-    WritePrivateProfileStringW(L"view", L"night_mode", buf, ini.c_str());
-    swprintf_s(buf, L"%d", page_mode);
-    WritePrivateProfileStringW(L"view", L"page_mode", buf, ini.c_str());
-    swprintf_s(buf, L"%d", ui_lang);
-    WritePrivateProfileStringW(L"view", L"ui_lang", buf, ini.c_str());
-    swprintf_s(buf, L"%d", page_preset);
-    WritePrivateProfileStringW(L"view", L"page_preset", buf, ini.c_str());
-
-    swprintf_s(buf, L"%d", comic_rtl ? 1 : 0);
-    WritePrivateProfileStringW(L"comic", L"rtl", buf, ini.c_str());
-    swprintf_s(buf, L"%d", comic_fit_width ? 1 : 0);
-    WritePrivateProfileStringW(L"comic", L"fit_width", buf, ini.c_str());
-
-    // ---- C1：全量持久化 ----
-    auto save_bool = [&](const wchar_t* key, bool v) {
-        swprintf_s(buf, L"%d", v ? 1 : 0);
-        WritePrivateProfileStringW(L"view", key, buf, ini.c_str());
-    };
-    save_bool(L"enable_css", enableCSS);
-    save_bool(L"enable_js", enableJS);
-    save_bool(L"enable_epub_fonts", enableEPUBFonts);
-    save_bool(L"enable_global_css", enableGlobalCSS);
-    save_bool(L"enable_scroll_animation", enableScrollAnimation);
-    save_bool(L"enable_hover_preview", enableHoverPreview);
-    save_bool(L"enable_click_preview", enableClickPreview);
-    save_bool(L"enable_custom_font", enableCustomFont);
-    save_bool(L"enable_font_realtime_preview", enableFontRealtimePreview);
-    save_bool(L"display_toc", displayTOC);
-    save_bool(L"display_statusbar", displayStatusBar);
-    save_bool(L"display_menubar", displayMenuBar);
-    save_bool(L"display_scrollbar", displayScrollBar);
-    save_bool(L"display_toolbar", displayToolbar);
-    save_bool(L"display_frame_rate", displayFrameRate);
-
-    auto save_int = [&](const wchar_t* sec, const wchar_t* key, int v) {
-        swprintf_s(buf, L"%d", v);
-        WritePrivateProfileStringW(sec, key, buf, ini.c_str());
-    };
-    save_int(L"typography", L"font_size", font_size);
-    save_int(L"typography", L"line_height_x100", static_cast<int>(line_height * 100.0f + 0.5f));
-    save_int(L"typography", L"document_width", document_width);
-    save_int(L"typography", L"page_w_mm", page_w_mm);
-    save_int(L"typography", L"page_h_mm", page_h_mm);
-    save_int(L"typography", L"page_margin_mm", page_margin_mm);
-    save_int(L"typography", L"tooltip_width", tooltip_width);
-
-    {
-        const int need = MultiByteToWideChar(CP_UTF8, 0, font_name.c_str(), -1, nullptr, 0);
-        if (need > 0) {
-            std::wstring w(static_cast<size_t>(need) - 1, L'\0');
-            MultiByteToWideChar(CP_UTF8, 0, font_name.c_str(), -1, w.data(), need);
-            WritePrivateProfileStringW(L"typography", L"font_name", w.c_str(), ini.c_str());
-        }
-    }
-    swprintf_s(buf, L"%d,%d,%d",
-        static_cast<int>(background_color.r * 255.0f + 0.5f),
-        static_cast<int>(background_color.g * 255.0f + 0.5f),
-        static_cast<int>(background_color.b * 255.0f + 0.5f));
-    WritePrivateProfileStringW(L"typography", L"background", buf, ini.c_str());
-
-    // [window]：壳层退出前先写 win_x..win_maximized 字段，再调本函数落盘
-    save_int(L"window", L"x", win_x);
-    save_int(L"window", L"y", win_y);
-    save_int(L"window", L"w", win_w);
-    save_int(L"window", L"h", win_h);
-    save_int(L"window", L"maximized", win_maximized ? 1 : 0);
-
-    save_int(L"view", L"autoscroll_px", autoscroll_px);
-    save_int(L"typography", L"para_spacing_px", paragraph_spacing_px);
-    save_int(L"typography", L"indent_em_x100", static_cast<int>(first_line_indent_em * 100.0f + 0.5f));
-    save_int(L"typography", L"justify", text_align_justify ? 1 : 0);
-    save_int(L"typography", L"body_font_override", body_font_override ? 1 : 0);
-    save_int(L"typography", L"body_font_family_override", body_font_family_override ? 1 : 0);
-
-    swprintf_s(buf, L"%d", theme_id);
-    WritePrivateProfileStringW(L"theme", L"theme_id", buf, ini.c_str());
-
-    // F2.4：[statusbar] 段——状态栏信息位逐项显隐（全量写出，含默认显示项）
-    for (const auto& kv : statusbar_items)
-    {
-        swprintf_s(buf, L"%d", kv.second ? 1 : 0);
-        WritePrivateProfileStringW(L"statusbar", kv.first.c_str(), buf, ini.c_str());
-    }
+    const toml::table doc = build_doc(*this);
+    std::ostringstream oss;
+    oss << toml::default_formatter(doc);
+    write_file(dir / "settings.toml", oss.str());
 }

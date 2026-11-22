@@ -167,7 +167,9 @@ struct AppSettings {
     bool comic_rtl = false;        // 右开（日漫方向）：翻页顺序反转
     bool comic_fit_width = true;   // 适宽（页面显示用）
 
-    // 全局设置持久化：%APPDATA%\SimpleReader\settings.ini
+    // 全局设置持久化：settings.toml（toml++；旧 settings.ini 迁移后改名 settings.ini.bak）
+    // 路径：Windows %APPDATA%\SimpleReader，Linux $XDG_CONFIG_HOME|~/.config/SimpleReader；
+    //       SR_SETTINGS_DIR 环境变量可覆盖（测试/便携部署用）。
     void load_global();
     void save_global();
 
