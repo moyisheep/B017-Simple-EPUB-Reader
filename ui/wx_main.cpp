@@ -36,8 +36,29 @@ bool g_mouse_tracked = false;
 std::unordered_map<int, std::wstring> g_statusBuf;
 
 // ---------- wxApp ----------
+// batch27：命令行带书显式声明位置参数（参照 ui/wx_main_linux.cpp）。
+// Windows 壳 OnInit 不调用 wxApp::OnInit() 时基类解析器不运行，argv 直读通道
+// 实测已可用；此处补齐 AddParam 使"调用基类解析"的路径同样不拒绝文件路径，
+// 与 Linux 壳行为一致，避免将来补上 wxApp::OnInit() 调用后回归。
+void SimpleReaderApp::OnInitCmdLine(wxCmdLineParser& parser)
+{
+    wxApp::OnInitCmdLine(parser);
+    parser.AddParam(L"book-file", wxCMD_LINE_VAL_STRING,
+                    wxCMD_LINE_PARAM_OPTIONAL | wxCMD_LINE_PARAM_MULTIPLE);
+}
+
+bool SimpleReaderApp::OnCmdLineParsed(wxCmdLineParser& parser)
+{
+    if (!wxApp::OnCmdLineParsed(parser)) return false;
+    for (unsigned i = 0; i < parser.GetParamCount(); ++i)
+        m_bookArgs.push_back(parser.GetParam(i));
+    return true;
+}
+
 bool SimpleReaderApp::OnInit()
 {
+    // 基类完成命令行解析（OnInitCmdLine 已声明位置参数，书路径合法通过）
+    if (!wxApp::OnInit()) return false;
     // 壳层等价 wWinMain 的 hInstance：wx 主框架 HWND 即 g_hWnd，
     // GetModuleHandleW(nullptr) 与进程 exe 模块句柄同值。
     g_hInst = GetModuleHandleW(nullptr);

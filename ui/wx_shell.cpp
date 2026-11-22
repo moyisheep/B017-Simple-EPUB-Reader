@@ -18,6 +18,10 @@
 #include "Lang.h"
 #include "Theme.h"
 
+#ifdef _WIN32
+#include <commctrl.h>   // ui-spec §4.4：SB_GETBORDER / SB_SETMINHEIGHT（状态栏高度）
+#endif
+
 #include <wx/menu.h>
 #include <wx/filedlg.h>
 #include <wx/timer.h>
@@ -185,6 +189,8 @@ void MainFrame::ShowPreferences()
 
     wxDialog dlg(this, wxID_ANY, label("dlg.prefs.title", L"偏好设置"),
         wxDefaultPosition, wxSize(560, 560), wxDEFAULT_DIALOG_STYLE);
+    // ui-spec §4.5：统一控件高度 32 DIP（4×8）
+    const wxSize szCtrl(-1, dlg.FromDIP(32));
     auto* nb = new wxNotebook(&dlg, wxID_ANY);
 
     // ---- Tab 1：排版 ----
@@ -197,17 +203,18 @@ void MainFrame::ShowPreferences()
     wxCheckBox* chkOverFont = nullptr;
     {
         auto* page = new wxPanel(nb, wxID_ANY);
-        auto* grid = new wxFlexGridSizer(2, 14, 14);
+        // ui-spec §4.5：行间距 14 -> 16（4×4）
+        auto* grid = new wxFlexGridSizer(2, 16, 16);
         grid->AddGrowableCol(1, 1);
 
         spFont   = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 8, 48, g_cfg.font_size);
+            wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 8, 48, g_cfg.font_size);
         spLine   = new wxSpinCtrlDouble(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1.0, 3.0, g_cfg.line_height, 0.05);
+            wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 1.0, 3.0, g_cfg.line_height, 0.05);
         spPara   = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 40, g_cfg.paragraph_spacing_px);
+            wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 0, 40, g_cfg.paragraph_spacing_px);
         spIndent = new wxSpinCtrlDouble(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0.0, 3.0, g_cfg.first_line_indent_em, 0.1);
+            wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 0.0, 3.0, g_cfg.first_line_indent_em, 0.1);
         chkJustify = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.justify", L"两端对齐"));
         chkOverSize = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.override_size", L"正文字号覆盖（忽略书内字号）"));
         chkOverFont = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.override_font", L"正文字体覆盖（忽略书内字体）"));
@@ -223,14 +230,19 @@ void MainFrame::ShowPreferences()
         addRow(spLine,   "dlg.prefs.line_height", L"行距");
         addRow(spPara,   "dlg.prefs.para_space", L"段间距（px）");
         addRow(spIndent, "dlg.prefs.indent", L"首行缩进（em）");
-        grid->Add(chkJustify, 0, wxEXPAND);
+        // 复选框保持原生自然高（MSW 勾选框文字顶端对齐，强制 32 会错位），
+        // 以 wxALIGN_CENTER_VERTICAL 在 32 高行内垂直居中对齐
+        grid->Add(chkJustify, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
-        grid->Add(chkOverSize, 0, wxEXPAND);
+        grid->Add(chkOverSize, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
-        grid->Add(chkOverFont, 0, wxEXPAND);
+        grid->Add(chkOverFont, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
 
-        page->SetSizer(grid);
+        // ui-spec §4.5：页边距 wxALL 16（4×4）
+        auto* pageV = new wxBoxSizer(wxVERTICAL);
+        pageV->Add(grid, 1, wxEXPAND | wxALL, 16);
+        page->SetSizer(pageV);
         nb->AddPage(page, label("dlg.prefs.tab.typography", L"排版"));
     }
 
@@ -244,7 +256,7 @@ void MainFrame::ShowPreferences()
     wxCheckBox* sbChk[kStatusItemCount] = {};   // F2.4：状态栏 12 类信息位开关
     {
         auto* page = new wxPanel(nb, wxID_ANY);
-        auto* grid = new wxFlexGridSizer(2, 14, 14);
+        auto* grid = new wxFlexGridSizer(2, 16, 16);
         grid->AddGrowableCol(1, 1);
 
         wxArrayString themeNames;
@@ -254,13 +266,13 @@ void MainFrame::ShowPreferences()
         themeNames.Add(label("theme.green", L"护眼"));
         themeNames.Add(label("theme.contrast", L"高对比"));
         cmbTheme = new wxComboBox(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, themeNames, wxCB_READONLY);
+            wxDefaultPosition, szCtrl, themeNames, wxCB_READONLY);
         cmbTheme->SetSelection(std::clamp(theme::id(), 0, (int)themeNames.size() - 1));
 
         chkPaged = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.paged_mode", L"分页模式（A4 版式）"));
         chkPaged->SetValue(g_cfg.page_mode != 0);
         spMargin = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 5, 60, g_cfg.page_margin_mm);
+            wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 5, 60, g_cfg.page_margin_mm);
         chkToc    = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.show_toc", L"显示目录栏"));
         chkToc->SetValue(g_cfg.displayTOC);
         chkStatus = new wxCheckBox(page, wxID_ANY, label("dlg.prefs.show_statusbar", L"显示状态栏"));
@@ -270,15 +282,15 @@ void MainFrame::ShowPreferences()
 
         grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.theme", L"主题")), 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(cmbTheme, 0, wxEXPAND);
-        grid->Add(chkPaged, 0, wxEXPAND);
+        grid->Add(chkPaged, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
         grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.page_margin", L"页边距（mm）")), 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(spMargin, 0, wxEXPAND);
-        grid->Add(chkToc, 0, wxEXPAND);
+        grid->Add(chkToc, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
-        grid->Add(chkStatus, 0, wxEXPAND);
+        grid->Add(chkStatus, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
-        grid->Add(chkScroll, 0, wxEXPAND);
+        grid->Add(chkScroll, 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString));
 
         // F2.4：状态栏显示项组（12 类信息位逐项显隐，与右键菜单同一份 [statusbar] 配置）
@@ -291,14 +303,17 @@ void MainFrame::ShowPreferences()
             sbChk[i] = new wxCheckBox(page, wxID_ANY,
                 lang::tr_or(kStatusItems[i].lang_key, kStatusItems[i].label_fb));
             sbChk[i]->SetValue(g_cfg.status_item_visible(kStatusItems[i].ini_key));
-            sbGrid->Add(sbChk[i], 0, wxEXPAND);
+            sbGrid->Add(sbChk[i], 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 4);
         }
-        sbBox->Add(sbGrid, 0, wxEXPAND | wxALL, 4);
+        // ui-spec §4.5：分组框内边距 wxALL 8（4×2）
+        sbBox->Add(sbGrid, 0, wxEXPAND | wxALL, 8);
 
         auto* pageV = new wxBoxSizer(wxVERTICAL);
         pageV->Add(grid, 0, wxEXPAND | wxBOTTOM, 10);
         pageV->Add(sbBox, 0, wxEXPAND);
-        page->SetSizer(pageV);
+        auto* pageOuter = new wxBoxSizer(wxVERTICAL);
+        pageOuter->Add(pageV, 1, wxEXPAND | wxALL, 16);
+        page->SetSizer(pageOuter);
         nb->AddPage(page, label("dlg.prefs.tab.display", L"显示"));
     }
 
@@ -306,15 +321,17 @@ void MainFrame::ShowPreferences()
     wxSpinCtrl* spAuto = nullptr;
     {
         auto* page = new wxPanel(nb, wxID_ANY);
-        auto* grid = new wxFlexGridSizer(2, 14, 14);
+        auto* grid = new wxFlexGridSizer(2, 16, 16);
         grid->AddGrowableCol(1, 1);
 
         spAuto = new wxSpinCtrl(page, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 2000, g_cfg.autoscroll_px);
+            wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 0, 2000, g_cfg.autoscroll_px);
         grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.autoscroll", L"自动滚屏速度（px/s，0=关）")), 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(spAuto, 0, wxEXPAND);
 
-        page->SetSizer(grid);
+        auto* pageV = new wxBoxSizer(wxVERTICAL);
+        pageV->Add(grid, 1, wxEXPAND | wxALL, 16);
+        page->SetSizer(pageV);
         nb->AddPage(page, label("dlg.prefs.tab.behavior", L"行为"));
     }
 
@@ -322,11 +339,14 @@ void MainFrame::ShowPreferences()
     auto* ok = new wxButton(&dlg, wxID_OK, label("dlg.ok", L"确定"));
     auto* cancel = new wxButton(&dlg, wxID_CANCEL, label("dlg.cancel", L"取消"));
     auto* top = new wxBoxSizer(wxVERTICAL);
-    top->Add(nb, 1, wxEXPAND | wxALL, 12);
+    // ui-spec §4.5：页边距 wxALL 16（4×4）
+    top->Add(nb, 1, wxEXPAND | wxALL, 16);
     auto* bottom = new wxBoxSizer(wxHORIZONTAL);
+    // ui-spec §4.5：底部按钮区 wxALL 16 + 按钮间距 12（4×2/4×3）
     bottom->AddStretchSpacer();
-    bottom->Add(ok, 0, wxALIGN_CENTER | wxALL, 10);
-    bottom->Add(cancel, 0, wxALIGN_CENTER | wxALL, 10);
+    bottom->Add(ok, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, 16);
+    bottom->AddSpacer(dlg.FromDIP(12));
+    bottom->Add(cancel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxTOP | wxBOTTOM, 16);
     bottom->AddStretchSpacer();
     top->Add(bottom, 0, wxEXPAND);
     dlg.SetSizer(top);
@@ -507,6 +527,17 @@ void MainFrame::InitializeHost()
                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
         }
         if (s_statusFont) SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)s_statusFont, TRUE);
+        // ui-spec §4.4：状态栏高度统一 32 DIP（4×8，与按钮齐高）。
+        // 系统默认约 26 DIP；用 SB_SETMINHEIGHT 设绘制区最小高，WM_SIZE 后生效
+        // （RenderHost 每次布局都会发 WM_SIZE，最小高持续保持）。
+        const UINT dpi = GetDpiForWindow(hPanel);
+        const int total = MulDiv(32, static_cast<int>(dpi), 96);
+        int borders[3] = { 0, 2, 0 };
+        SendMessageW(g_hStatus, SB_GETBORDERS, 0,
+                     reinterpret_cast<LPARAM>(&borders[0]));
+        SendMessageW(g_hStatus, SB_SETMINHEIGHT, 0,
+            MAKELPARAM(std::max(total - borders[1], 16), 0));
+        SendMessageW(g_hStatus, WM_SIZE, 0, 0);
     }
 
     RECT rcClient;
@@ -549,11 +580,13 @@ void MainFrame::InitializeHost()
     }
     else
     {
-        // 命令行 argv[1] 打开文件（无恢复会话时走原有通道，仍登记为新标签）
-        wxApp* app = wxTheApp;
-        if (app->argc > 1) {
-            const std::wstring firstFile = app->argv[1].ToStdWstring();
-            if (fs::exists(firstFile)) OpenBookInTab(firstFile);
+        // 命令行带书打开（无恢复会话时走原有通道，仍登记为新标签）。
+        // batch27：改读 SimpleReaderApp::OnCmdLineParsed 收集的位置参数，
+        // 与基类 wxCmdLineParser 解析结果同源；无书时保持主页。
+        auto* app = static_cast<SimpleReaderApp*>(wxTheApp);
+        for (const wxString& arg : app->m_bookArgs) {
+            const std::wstring file = arg.ToStdWstring();
+            if (fs::exists(file)) OpenBookInTab(file);
         }
     }
 
@@ -1145,6 +1178,7 @@ void MainFrame::HandleCommand(int id)
         SyncMenuState();
         g_cfg.save_global();
         UpdateCache();
+        view_invalidate_find_bar();   // ui-spec §4.3：查找条 popup 重取 token
         if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页配色同步
         return;
 
@@ -1160,6 +1194,7 @@ void MainFrame::HandleCommand(int id)
         SyncMenuState();
         g_cfg.save_global();
         UpdateCache();
+        view_invalidate_find_bar();   // ui-spec §4.3：查找条 popup 重取 token
         InvalidateRect(g_hWnd, nullptr, TRUE);   // 全窗重绘：面板/滚动条换肤
         if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
         if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页配色同步

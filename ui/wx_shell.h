@@ -6,6 +6,7 @@
 #include <wx/frame.h>
 #include <wx/app.h>
 #include <wx/panel.h>
+#include <wx/cmdline.h>
 #include <vector>
 #include <string>
 
@@ -89,4 +90,11 @@ class SimpleReaderApp : public wxApp
 public:
     bool OnInit() override;
     int  OnExit() override;
+
+    // 命令行带书（batch27，对齐 ui/wx_main_linux.cpp）：声明可选位置参数，
+    // 使基类 wxCmdLineParser 不把 <book.epub> 判为 "Unexpected parameter"。
+    void OnInitCmdLine(wxCmdLineParser& parser) override;
+    bool OnCmdLineParsed(wxCmdLineParser& parser) override;
+
+    std::vector<wxString> m_bookArgs;   // 命令行书路径（首个用于启动开书）
 };
