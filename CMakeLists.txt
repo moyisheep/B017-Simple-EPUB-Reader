@@ -425,6 +425,7 @@ if(SIMPLEADER_BUILD_WX)
             ui/wx_shell.cpp
             ${APP_WX_COMMON_SOURCES}
             SimpleReader/RenderHost.cpp
+            SimpleReader/TabManager.cpp       # S-1 阶段 2：多标签文档实例管理
             SimpleReader/ViewWindow.cpp
             SimpleReader/SimpleContainer.cpp
             SimpleReader/VirtualDoc.cpp

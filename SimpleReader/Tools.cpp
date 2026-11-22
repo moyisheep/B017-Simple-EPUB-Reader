@@ -608,16 +608,18 @@ static void statusbar_rebuild()
         [](const auto& a, const auto& b) { return a.first < b.first; });
 
     std::wstring text;
+    // ui-spec §4.4：pane 间距统一 → ' · ' 中点分隔符（原 4 空格不一致）
+    constexpr wchar_t kPaneSep[] = L"  ·  ";
     for (const auto& kv : vec)
     {
         if (kv.first == 0) { continue; }                  // 0 号窗格：历史行为保留
         if (!status_pane_visible(kv.first)) { continue; } // F2.4：隐藏项不上屏
-        text += kv.second + L"    ";
+        text += kv.second + kPaneSep;
     }
     if (status_pane_visible(STATUSBAR_FORMAT))
     {
         std::wstring fmt = status_format_text();
-        if (!fmt.empty()) text += fmt + L"    ";
+        if (!fmt.empty()) text += fmt + kPaneSep;
     }
     SendMessageW(g_hStatus, SB_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str()));
 }

@@ -29,6 +29,20 @@ constexpr UINT WM_EPUB_ANCHOR = WM_APP + 5;
 constexpr WPARAM EPUB_CACHE_F_RELOAD = 0x1;   // 本次更新为重排完成：按 m_percent 恢复滚动
 constexpr WPARAM EPUB_CACHE_F_ANCHOR = 0x2;   // 本次更新需按 m_anchor_id 锚点定位
 
+// S-1 阶段 2：WPARAM 高 16 位编入 VirtualDoc ownerTag，UI 侧过滤非激活实例的
+// 后台装配消息（各标签 worker 独立运行，避免后台标签的文档集污染激活视图）。
+constexpr WPARAM EPUB_CACHE_OWNER_SHIFT = 16;
+constexpr WPARAM EPUB_CACHE_FLAG_MASK = 0xFFFF;
+inline WPARAM vd_pack_cache_msg(int ownerTag, WPARAM flags)
+{
+    return ((static_cast<WPARAM>(ownerTag & 0xFFFF) & EPUB_CACHE_FLAG_MASK) << EPUB_CACHE_OWNER_SHIFT)
+        | (flags & EPUB_CACHE_FLAG_MASK);
+}
+inline int vd_cache_owner(WPARAM wp)
+{
+    return static_cast<int>((wp >> EPUB_CACHE_OWNER_SHIFT) & EPUB_CACHE_FLAG_MASK);
+}
+
 inline LPARAM vd_encode_cache_delta(float v)
 {
     return static_cast<LPARAM>(
@@ -114,6 +128,8 @@ constexpr int IDM_TAB_CLOSE_OTHERS= 40125;   // 右键菜单
 constexpr int IDM_TAB_CLOSE_RIGHT = 40126;   // 右键菜单
 constexpr int IDM_TAB_COPY_PATH   = 40127;   // 右键菜单
 constexpr int IDM_TAB_TEST_OPEN   = 40128;   // 自动化：读 <SR_SETTINGS_DIR>/sr_test_open.txt 开书
+constexpr int IDM_TAB_TEST_SWITCH = 40129;   // 自动化：读 sr_test_switch.txt 索引 → 计时切换
+constexpr int IDM_TAB_TEST_SNAPSHOT = 40130; // 自动化：把各标签位置/查找/书签快照写盘供独立性断言
 constexpr int kMaxTabs            = 8;       // 标签上限（超出拒绝 + 状态栏提示）
 
 // F2.4：按显隐开关强制重建状态栏（Tools.cpp 实现；勾选变化/偏好确定后调用，
@@ -222,7 +238,9 @@ extern std::shared_ptr<Book>  g_book;
 
 extern std::future<void> g_parse_task;
 
-extern std::unique_ptr<VirtualDoc> g_vd;
+// S-1 阶段 2：g_vd 为“激活指针”非拥有别名——真实所有权归 TabManager 的 TabDoc::vd。
+// 每个标签持有独立 VirtualDoc（自带 worker）；切换时 reassign 到目标实例。
+extern VirtualDoc* g_vd;
 
 extern  std::atomic<float> g_offsetY;
 

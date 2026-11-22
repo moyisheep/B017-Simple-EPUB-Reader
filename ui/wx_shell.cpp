@@ -8,6 +8,7 @@
 
 #include "main.h"
 #include "RenderHost.h"
+#include "TabManager.h"      // S-1 阶段 2：多标签实例 + 计时验证
 #include "FontPanel.h"
 #include "StatsPanel.h"
 #include "AppSettings.h"
@@ -494,6 +495,19 @@ void MainFrame::InitializeHost()
         WS_CHILD | SBARS_SIZEGRIP,
         0, 0, 0, 0,
         hPanel, nullptr, g_hInst, nullptr);
+    // ui-spec §4.4：状态栏字号统一 14pt (Body-Small)，随 DPI 线性缩放。
+    {
+        static HFONT s_statusFont = nullptr;
+        if (!s_statusFont) {
+            HDC dc = GetDC(nullptr);
+            const int px = -MulDiv(14, GetDeviceCaps(dc, LOGPIXELSY), 72);
+            ReleaseDC(nullptr, dc);
+            s_statusFont = CreateFontW(px, 0, 0, 0, FW_NORMAL, 0, 0, 0,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+        }
+        if (s_statusFont) SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)s_statusFont, TRUE);
+    }
 
     RECT rcClient;
     ::GetClientRect(hPanel, &rcClient);
@@ -517,6 +531,13 @@ void MainFrame::InitializeHost()
     RebuildTabPages();
     if (!g_cfg.tabs.empty())
     {
+        // S-1 阶段 2：先为所有会话路径创建独立文档实例（Book + VirtualDoc + worker），
+        // 再激活目标——已加载实例走瞬时切换，未加载实例按需解析。
+        std::vector<std::wstring> paths;
+        paths.reserve(g_cfg.tabs.size());
+        for (const auto& s : g_cfg.tabs) paths.push_back(s.book_path);
+        tabs_rebuild(paths);
+
         // 选 last_active_us 最大者为激活标签
         int best = 0;
         for (size_t i = 1; i < g_cfg.tabs.size(); ++i)
@@ -524,7 +545,7 @@ void MainFrame::InitializeHost()
         m_activeTab = best;
         if (m_tabs->GetPageCount() > 0) m_tabs->SetSelection(best);
         const std::wstring path = g_cfg.tabs[best].book_path;
-        if (fs::exists(path)) open_book_path(path);
+        if (fs::exists(path)) tabs_switch(best);
     }
     else
     {
@@ -663,6 +684,11 @@ void MainFrame::OpenBookInTab(const std::wstring& path)
     // 保存当前标签位置快照
     SaveCurrentTabSnapshot();
 
+    // S-1 阶段 2：先在实例层创建独立文档实例（Book+VD+worker），再登记 UI 会话。
+    // 二者索引始终一致：g_cfg.tabs[i] ↔ g_tabs->at(i)。
+    if (tabs_find_path(path) < 0)
+        tabs_add_instance(path);
+
     TabSession session;
     session.book_path = path;
     session.last_active_us = nowUs();
@@ -672,7 +698,8 @@ void MainFrame::OpenBookInTab(const std::wstring& path)
     g_cfg.save_global();
     RebuildTabPages();
 
-    open_book_path(path);
+    // 加载或瞬时激活该实例（首次=异步解析；已加载=瞬时切换）
+    tabs_switch(m_activeTab);
 }
 
 void MainFrame::ActivateTab(int idx, bool fromUser)
@@ -680,7 +707,8 @@ void MainFrame::ActivateTab(int idx, bool fromUser)
     if (idx < 0 || idx >= (int)g_cfg.tabs.size()) return;
     if (!fromUser && idx == m_activeTab && g_states.isLoaded) return;
 
-    // 切换协议：保存当前位置 → 打开目标书 → on_book_parsed 走 record 恢复链
+    // S-1 阶段 2 切换协议：保存当前位置 → 瞬时激活目标实例
+    // （g_book/g_vd 激活指针 reassign + 渲染宿主 adopt_docs 重绑，无 Book::load）。
     SaveCurrentTabSnapshot();
     m_activeTab = idx;
     g_cfg.tabs[(size_t)idx].last_active_us = nowUs();
@@ -697,7 +725,7 @@ void MainFrame::ActivateTab(int idx, bool fromUser)
 
     const std::wstring path = g_cfg.tabs[(size_t)idx].book_path;
     if (fs::exists(path))
-        open_book_path(path);
+        tabs_switch(idx);
     else
         SetStatus(STATUSBAR_INFO,
             lang::tr_or("tab.file_missing", L"标签对应文件不存在，请重新打开"));
@@ -711,6 +739,10 @@ void MainFrame::CloseTabAt(int idx)
         ? g_cfg.tabs[(size_t)m_activeTab].book_path : std::wstring();
     if (closingActive) SaveCurrentTabSnapshot();
 
+    // S-1 阶段 2：先释放实例层的对应文档实例（VirtualDoc worker 有界 join），
+    // 保持 g_tabs[i] 与 g_cfg.tabs[i] 索引一致。
+    tabs_close(idx);
+
     g_cfg.tabs.erase(g_cfg.tabs.begin() + idx);
     if (idx < (int)m_tabUnsaved.size()) m_tabUnsaved.erase(m_tabUnsaved.begin() + idx);
     g_cfg.save_global();
@@ -720,8 +752,9 @@ void MainFrame::CloseTabAt(int idx)
         // 最后一个关闭 → 回到无书状态（主页）：卸载当前书并通知渲染宿主
         m_activeTab = -1;
         if (g_cMain) g_cMain->clear();
-        if (g_vd) g_vd->clear();
         g_states.isLoaded = false;
+        g_book.reset();
+        g_vd = nullptr;
         RECT rc{}; ::GetClientRect(m_panel->GetHWND(), &rc);
         resize_render_host(rc);
         RebuildTabPages();
@@ -739,10 +772,11 @@ void MainFrame::CloseTabAt(int idx)
         (!activePathBefore.empty() && activePathBefore != activePathAfter);
 
     RebuildTabPages();
-    if (needReload && m_activeTab >= 0 && fs::exists(activePathAfter))
+    if (needReload && m_activeTab >= 0)
     {
         g_cfg.tabs[(size_t)m_activeTab].last_active_us = nowUs();
-        open_book_path(activePathAfter);
+        // S-1 阶段 2：关闭活跃标签后直接瞬时激活接任实例（无重载）。
+        tabs_switch(m_activeTab);
     }
 }
 
@@ -1449,6 +1483,42 @@ void MainFrame::HandleCommand(int id)
         std::fclose(f);
         while (!utf8.empty() && (utf8.back() == '\r' || utf8.back() == '\n')) utf8.pop_back();
         if (!utf8.empty()) OpenBookInTab(a2w(utf8));
+        return;
+    }
+    case IDM_TAB_TEST_SWITCH:
+    {
+        // 自动化专用：sr_test_switch.txt 为十进制索引；切换后 TabManager 自动把
+        // 耗时写入 sr_switch_timing.txt（微秒），供 <100ms 断言。
+        wchar_t dir[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"SR_SETTINGS_DIR", dir, MAX_PATH) == 0) return;
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, (std::wstring(dir) + L"\\sr_test_switch.txt").c_str(), L"r") != 0 || !f) return;
+        int target = -1;
+        std::fwscanf(f, L"%d", &target);
+        std::fclose(f);
+        if (target >= 0 && target < (int)g_cfg.tabs.size())
+            ActivateTab(target, true);
+        return;
+    }
+    case IDM_TAB_TEST_SNAPSHOT:
+    {
+        // 自动化专用：写每个标签的 {index,path,offset,instance ptr} 到 sr_tab_snapshot.txt。
+        // 证明各标签持有独立 Book/VirtualDoc 实例、位置互不影响。
+        wchar_t dir[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"SR_SETTINGS_DIR", dir, MAX_PATH) == 0) return;
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, (std::wstring(dir) + L"\\sr_tab_snapshot.txt").c_str(), L"w") == 0 && f)
+        {
+            for (size_t i = 0; i < g_cfg.tabs.size() && g_tabs; ++i)
+            {
+                TabDoc* d = g_tabs->at((int)i);
+                if (!d) continue;
+                std::fwprintf(f, L"%d\t%s\t%.4f\t%p\t%p\t%d\n", (int)i,
+                    d->path.c_str(), d->savedOffset.load(std::memory_order_relaxed),
+                    (void*)d->book.get(), (void*)d->vd.get(), d->loaded ? 1 : 0);
+            }
+            std::fclose(f);
+        }
         return;
     }
     case ID_FILE_EXIT:

@@ -14,6 +14,7 @@
 #include "HomePage.h"
 #include "AppStates.h"
 #include "BookFactory.h"
+#include "TabManager.h"      // S-1 阶段 2：每标签独立 Book + VirtualDoc 实例
 #include "Lang.h"
 
 #include <algorithm>
@@ -45,9 +46,9 @@ std::shared_ptr<SimpleContainer> g_cImage;
 std::shared_ptr<SimpleContainer> g_cHome;
 
 // 内容与文档管线
-std::shared_ptr<Book>  g_book;
+std::shared_ptr<Book>  g_book;   // 激活指针：非拥有别名，所有权归 TabManager::TabDoc
 std::future<void> g_parse_task;
-std::unique_ptr<VirtualDoc> g_vd;
+VirtualDoc* g_vd = nullptr;      // 激活指针：非拥有别名，所有权归 TabManager::TabDoc::vd
 std::unique_ptr<TocPanel> g_toc;
 std::unique_ptr<ScrollBarEx> g_scrollbar;
 std::unique_ptr<AppBootstrap> g_bootstrap;
@@ -235,10 +236,12 @@ void destroy_render_host()
     s_hostParent = nullptr;
 
     // 释放管线对象（VirtualDoc 析构对后台线程做有界等待；句柄已清空，随后可重建）
+    // S-1 阶段 2：先经 TabManager 释放所有标签实例（每个含独立 Book + VirtualDoc + worker），
+    // g_vd 为激活别名，不再单独 reset。
+    if (g_tabs) g_tabs->clear();
     g_bootstrap.reset();
     g_toc.reset();
     g_scrollbar.reset();
-    g_vd.reset();
     g_cMain.reset();
     g_cTooltip.reset();
     g_cImage.reset();
@@ -267,34 +270,52 @@ bool open_book_path(const std::wstring& path)
         try { g_parse_task.get(); } catch (...) {}
     }
 
-    if (!g_cMain || !g_toc || !g_vd) return false;   // 宿主未创建时拒绝打开（先 create_render_host）
+    if (!g_cMain || !g_toc) return false;   // 宿主未创建时拒绝打开（先 create_render_host）
+    if (!g_tabs) g_tabs = std::make_unique<TabManager>();
 
-    // 统一工厂：按扩展名（大小写不敏感）创建对应格式的 Book 实现；
-    // 宽路径直达（窄串按 ANSI/GBK 解码会损毁中文路径）
-    g_book = BookFactory::create(path);
-    if (!g_book)
+    // S-1 阶段 2：找到（或新建）该路径的文档实例。add() 内部经 BookFactory 创建
+    // 独立 Book + 独立 VirtualDoc（自带 worker）；格式不支持返回 -1。
+    int idx = g_tabs->findByPath(path);
+    if (idx < 0)
     {
-        SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）");
-        OutputDebugStringW(L"不支持的文件格式\n");
-        return false;
+        idx = g_tabs->add(path);
+        if (idx < 0)
+        {
+            SetStatus(STATUSBAR_INFO, L"不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）");
+            OutputDebugStringW(L"不支持的文件格式\n");
+            return false;
+        }
     }
 
+    TabDoc* tab = g_tabs->at(idx);
+    if (!tab || !tab->book || !tab->vd) return false;
+
+    // 已加载实例：直接瞬时激活（无 Book::load、无重排），切换应 <100ms。
+    if (tab->loaded)
+    {
+        g_tabs->activate(idx);
+        return true;
+    }
+
+    // 未加载实例：绑定激活指针 → 异步解析这一本（其余标签实例保持存活）。
+    g_tabs->bind(idx);
+
     const ULONG_PTR loadGeneration = g_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+    tab->loadGen = loadGeneration;
 
-    // 清理旧数据
-
+    // 清理共享渲染容器（重绑到新实例前的占位），不动其他标签的 Book/VD 实例
     g_cMain->clear();
     g_cImage->clear();
     g_cTooltip->clear();
-    g_book->clear();
+    tab->book->clear();
     g_toc->clear();
-    g_vd->clear();
+    tab->vd->clear();
     InvalidateRect(g_hView, nullptr, TRUE);
     InvalidateRect(g_hToc, nullptr, TRUE);
 
     // The worker owns an immutable book handle and path for its entire lifetime.
     // UI state (TOC, font index and window invalidation) is updated on the UI thread.
-    const std::shared_ptr<Book> loadingBook = g_book;
+    const std::shared_ptr<Book> loadingBook = tab->book;
     SetStatus(STATUSBAR_INFO, L"正在加载...");
     g_parse_task = std::async(std::launch::async, [path, loadingBook, loadGeneration] {
         try
@@ -340,13 +361,71 @@ bool open_book_path(const std::wstring& path)
     return true;
 }
 
+// ---- S-1 阶段 2：壳层驱动的多标签实例 API ----
+// 仅创建该路径的文档实例（Book + VD + worker），不加载。返回索引，-1=格式不支持/超限。
+int tabs_add_instance(const std::wstring& path)
+{
+    if (!g_tabs) g_tabs = std::make_unique<TabManager>();
+    const int found = g_tabs->findByPath(path);
+    if (found >= 0) return found;
+    return g_tabs->add(path);
+}
+
+void tabs_rebuild(const std::vector<std::wstring>& paths)
+{
+    if (!g_tabs) g_tabs = std::make_unique<TabManager>();
+    g_tabs->clear();
+    for (const auto& p : paths) g_tabs->add(p);
+}
+
+bool tabs_switch(int idx)
+{
+    if (!g_tabs) return false;
+    TabDoc* t = g_tabs->at(idx);
+    if (!t) return false;
+    if (t->loaded) { g_tabs->activate(idx); return true; }
+    return open_book_path(t->path);
+}
+
+void tabs_close(int idx)
+{
+    if (g_tabs) g_tabs->erase(idx);
+}
+
+int tabs_find_path(const std::wstring& path)
+{
+    return g_tabs ? g_tabs->findByPath(path) : -1;
+}
+
+long long tabs_last_switch_us()
+{
+    return g_tabs ? g_tabs->lastSwitchUs() : 0;
+}
+
 void on_book_parsed(ULONG_PTR generation)
 {
     if (generation != g_loadGeneration.load(std::memory_order_acquire))
         return; // stale completion from an older load request
 
+    // S-1 阶段 2：解析完成回绑到发起该请求的标签实例。解析串行（g_parse_task 守卫），
+    // 但期间用户可能已切走；用 generation 找回目标实例，确保 Book/VD 归属正确。
+    if (g_tabs)
+    {
+        const int genIdx = g_tabs->findByGen(generation);
+        if (genIdx >= 0)
+        {
+            if (genIdx != g_tabs->activeIndex()) g_tabs->bind(genIdx);
+            TabDoc* genTab = g_tabs->at(genIdx);
+            if (genTab)
+            {
+                genTab->loaded = true;
+                genTab->savedOffset.store(0.0f, std::memory_order_relaxed);
+            }
+        }
+    }
+
     // 宿主已销毁（或在途完成的收尾竞态）时不再触碰已释放的管线对象
-    if (!g_vd || !g_cMain) return;
+    if (!g_vd || !g_cMain || !g_book) return;
 
     if (!g_states.isLoaded) {
         g_states.isLoaded = true;
@@ -478,6 +557,14 @@ void on_cache_updated(WPARAM wp, LPARAM lp)
 {
     // B1 性能：每章文件日志已删除
     if (!g_vd || !g_cMain) return;   // 宿主已销毁时的收尾竞态防护
+
+    // S-1 阶段 2：多实例消息路由——后台标签 worker 的装配消息不得污染激活视图。
+    // ownerTag==0 为兼容旧路径（单例）；非 0 时必须与当前激活实例一致。
+    const int owner = vd_cache_owner(wp);
+    const TabDoc* activeTab = g_tabs ? g_tabs->active() : nullptr;
+    const int activeTag = activeTab ? activeTab->ownerTag : 0;
+    if (owner != 0 && owner != activeTag) return;
+    wp &= EPUB_CACHE_FLAG_MASK;   // 去掉 owner 位，.flags 恢复为低 16 位
 
     // V-1：重排/锚点标志随消息（WPARAM 位）携带，per-task 无跨消息误消费
     if (wp & EPUB_CACHE_F_RELOAD) {

@@ -194,10 +194,11 @@ VirtualDoc::~VirtualDoc()
 
 
 
-void VirtualDoc::load_book()
+void VirtualDoc::load_book(std::shared_ptr<Book> book)
 {
-    m_book = g_book;
+    m_book = book ? book : g_book;
     m_container = g_cMain;
+    if (!m_book) return;
     m_spine = m_book->get_spine();
 
     auto font_path = m_container->get_font_path();
@@ -1741,7 +1742,10 @@ void VirtualDoc::workerLoop()
             if (task.is_reload)  flags |= EPUB_CACHE_F_RELOAD;
         }
 
-        PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED, flags, vd_encode_cache_delta(delta));
+        // S-1 阶段 2：ownerTag 编入 WPARAM 高 16 位，渲染宿主据此过滤非激活实例的
+        // 后台装配消息（避免后台标签 worker 的文档集污染激活视图）。
+        PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED,
+            vd_pack_cache_msg(m_ownerTag, flags), vd_encode_cache_delta(delta));
 
         // 章节预取：用户驱动的向后插入完成后，空闲预渲染下一章（链深 1，翻页感知延迟趋近于零）
         if (!task.insertAtFront && !task.is_prefetch)

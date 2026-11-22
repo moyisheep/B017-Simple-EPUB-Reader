@@ -9,6 +9,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <string>
+#include <vector>
 
 // ================= 生命周期 =================
 
@@ -57,6 +58,26 @@ void zoom_reset();
 
 // 书籍是否已加载（g_states.isLoaded 只读入口）。
 bool is_book_loaded();
+
+// ================= S-1 阶段 2：多标签文档实例化 API =================
+
+// 从持久化会话路径集合重建 TabManager 实例集合（每个标签独立 Book + VirtualDoc）。
+void tabs_rebuild(const std::vector<std::wstring>& paths);
+
+// 仅为该路径创建文档实例（不加载），返回索引；-1=格式不支持/超上限。
+int  tabs_add_instance(const std::wstring& path);
+
+// 激活指定标签实例：已加载则瞬时切换（<100ms，无重载）；未加载则按需解析。
+bool tabs_switch(int idx);
+
+// 关闭并释放指定标签实例（其 worker 在 VirtualDoc 析构中有界 join）。
+void tabs_close(int idx);
+
+// 查路径对应实例索引；-1 表示无。
+int  tabs_find_path(const std::wstring& path);
+
+// 最近一次标签切换耗时（微秒），供自动化计时验证。
+long long tabs_last_switch_us();
 
 // ================= 异步完成回调（壳层消息转发入口） =================
 

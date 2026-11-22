@@ -54,7 +54,11 @@ class VirtualDoc {
 public:
     VirtualDoc();
     ~VirtualDoc();
-    void load_book();
+    // S-1 阶段 2：实例归属标记（TabManager 分配，0=未标记单例）。
+    // 编入 WM_EPUB_CACHE_UPDATED 的 WPARAM 高 16 位，UI 侧据此过滤非激活实例的后台装配消息。
+    int m_ownerTag = 0;
+    // S-1 阶段 2：book 可由调用方显式传入（实例隔离）；默认 nullptr 时回退到全局 g_book。
+    void load_book(std::shared_ptr<Book> book = nullptr);
     void OnTreeSelChanged(std::string href, std::string anchor = "");
     // 页面族导航（DjVu/CBZ）：跳到指定页起点；当前页序号
     bool jump_to_page(int spine_id);

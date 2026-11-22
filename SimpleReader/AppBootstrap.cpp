@@ -40,7 +40,8 @@ AppBootstrap::AppBootstrap() {
 
     if (!g_book) { g_book = std::make_unique<EPUBBook>(); }
 
-    if (!g_vd) { g_vd = std::make_unique<VirtualDoc>(); }
+    // S-1 阶段 2：g_vd 为激活别名，实例由 TabManager 在开书时创建；
+    // 启动无标签时保持 nullptr（各消费方已有 if(g_vd) 守卫）。
 
     if (!g_recorder)
     {

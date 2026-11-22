@@ -267,3 +267,4 @@ tab.close_right|关闭右侧标签(&R)
 tab.copy_path|复制路径(&P)
 tab.limit_reached|标签已达上限（最多 8 个），无法再打开新书
 tab.file_missing|标签对应文件不存在，请重新打开
+tab.switch_done|标签切换：

@@ -269,3 +269,4 @@ tab.close_right|Close Tabs to the &Right
 tab.copy_path|&Copy Path
 tab.limit_reached|Tab limit reached (max 8); cannot open another book
 tab.file_missing|The file for this tab no longer exists; please reopen it
+tab.switch_done|Tab switch: 

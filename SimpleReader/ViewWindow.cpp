@@ -9,6 +9,7 @@ UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU �
 #include <share.h>
 
 #include "Lang.h"
+#include "Theme.h"       // ui-spec §4.3：查找条背景/边框跟随主题
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
 #include "main.h"
@@ -42,6 +43,17 @@ static HWND      g_hFindBook = nullptr;
 static HWND      g_hFindList = nullptr;
 static std::vector<SearchHit> g_findHits;   // 浮层数据源（与 WM_SEARCH_UPDATE 同步）
 static bool      g_findListShown = false;
+
+// ui-spec §3.1/§4.3：查找条 4pt 网格常量（100% DPI 基准）
+namespace findbar_spec {
+    constexpr int POPUP_W       = 496;   // 4×124（原 492）
+    constexpr int POPUP_H_FOLD  = 40;    // 4×10（原 42）
+    constexpr int POPUP_H_EXPAND= 296;   // 4×74（原 292）
+    constexpr int CTRL_H        = 32;    // 编辑框/按钮齐高（原 26）
+    constexpr int GAP           = 8;     // 控件间距 4×2（原 4）
+    constexpr int ROW_Y         = 4;     // = GAP，垂直内边距
+    constexpr int LIST_H        = 240;
+}
 
 static void find_perform(HWND view);
 static void find_book_search(HWND view);
@@ -106,37 +118,43 @@ static void find_bar_toggle(HWND)
             WNDCLASSW wc{};
             wc.lpfnWndProc = FindBarHostProc;
             wc.hInstance = GetModuleHandle(nullptr);
-            wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+            // ui-spec §4.3：背景从 COLOR_WINDOW 改为主题 window_bg
+            wc.hbrBackground = CreateSolidBrush(theme::current().window_bg);
             wc.lpszClassName = L"SRFindBarHost";
             RegisterClassW(&wc);
             s_cls = true;
         }
         HMODULE hMod = GetModuleHandle(nullptr);
+        namespace fs = findbar_spec;
         g_hFindPopup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
             L"SRFindBarHost", L"", WS_POPUP | WS_BORDER,
-            0, 0, 492, 42, ::GetAncestor(g_hView, GA_ROOT), nullptr, hMod, nullptr);
+            0, 0, fs::POPUP_W, fs::POPUP_H_FOLD, ::GetAncestor(g_hView, GA_ROOT), nullptr, hMod, nullptr);
         g_hFindEdit = CreateWindowExW(0, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-            0, 0, 240, 26, g_hFindPopup, (HMENU)1001, hMod, nullptr);
+            0, 0, 240, fs::CTRL_H, g_hFindPopup, (HMENU)1001, hMod, nullptr);
         g_hFindCase = CreateWindowExW(0, L"BUTTON", L"Aa",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 大小写开关（默认关=不敏感，验收 1）
-            0, 0, 40, 26, g_hFindPopup, (HMENU)1003, hMod, nullptr);
+            0, 0, 40, fs::CTRL_H, g_hFindPopup, (HMENU)1003, hMod, nullptr);
         g_hFindRe = CreateWindowExW(0, L"BUTTON", L".*",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 正则开关（默认关，验收 1）
-            0, 0, 40, 26, g_hFindPopup, (HMENU)1004, hMod, nullptr);
+            0, 0, 40, fs::CTRL_H, g_hFindPopup, (HMENU)1004, hMod, nullptr);
         g_hFindBook = CreateWindowExW(0, L"BUTTON",
             lang::tr_or("search.book_mode", L"全书"),
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,   // 全书模式开关（默认关=章内查找）
-            0, 0, 64, 26, g_hFindPopup, (HMENU)1005, hMod, nullptr);
+            0, 0, 64, fs::CTRL_H, g_hFindPopup, (HMENU)1005, hMod, nullptr);
         g_hFindBtn = CreateWindowExW(0, L"BUTTON",
             lang::tr_or("ui.find", L"查找"),
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            0, 0, 64, 26, g_hFindPopup, (HMENU)1002, hMod, nullptr);
+            0, 0, 64, fs::CTRL_H, g_hFindPopup, (HMENU)1002, hMod, nullptr);
         g_hFindList = CreateWindowExW(0, L"LISTBOX", L"",
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
             LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
-            0, 0, 476, 240, g_hFindPopup, (HMENU)1006, hMod, nullptr);
-        HFONT fnt = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+            0, 0, fs::POPUP_W - 16, fs::LIST_H, g_hFindPopup, (HMENU)1006, hMod, nullptr);
+        // ui-spec §3.2：查找条字体由 DEFAULT_GUI_FONT 改为自建 12pt（Caption）
+        HFONT fnt = CreateFontW(-MulDiv(12, GetDeviceCaps(GetDC(nullptr), LOGPIXELSY), 72),
+            0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+            L"Microsoft YaHei UI");
         for (HWND h : { g_hFindEdit, g_hFindCase, g_hFindRe, g_hFindBook,
                         g_hFindBtn, g_hFindList })
             SendMessageW(h, WM_SETFONT, (WPARAM)fnt, TRUE);
@@ -170,17 +188,18 @@ static void find_bar_reposition(HWND view)
     if (!g_hFindPopup || !g_hFindEdit) return;
     // popup 贴视区右上角（屏幕坐标）；列表显隐决定 popup 高度
     RECT rc; GetWindowRect(view, &rc);
-    const int w = 492;
-    const int h = g_findListShown ? 292 : 42;
-    int px = static_cast<int>(rc.right) - 8 - w;
-    int py = static_cast<int>(rc.top) + 4;
+    namespace fs = findbar_spec;
+    const int w = fs::POPUP_W;
+    const int h = g_findListShown ? fs::POPUP_H_EXPAND : fs::POPUP_H_FOLD;
+    int px = static_cast<int>(rc.right) - fs::GAP - w;
+    int py = static_cast<int>(rc.top) + fs::ROW_Y;
     if (px < static_cast<int>(rc.left)) px = static_cast<int>(rc.left);
     MoveWindow(g_hFindPopup, px, py, w, h, TRUE);
-    int x = w - 8;
-    auto place = [&x](HWND hC, int cw, int rowY = 7) {
+    int x = w - fs::GAP;
+    auto place = [&x](HWND hC, int cw) {
         x -= cw;
-        MoveWindow(hC, x, rowY, cw, 26, TRUE);
-        x -= 4;
+        MoveWindow(hC, x, fs::ROW_Y, cw, fs::CTRL_H, TRUE);
+        x -= fs::GAP;
     };
     place(g_hFindBtn, 64);
     place(g_hFindBook, 64);
@@ -188,7 +207,8 @@ static void find_bar_reposition(HWND view)
     place(g_hFindCase, 40);
     place(g_hFindEdit, 240);
     if (g_findListShown)
-        MoveWindow(g_hFindList, 6, 40, w - 12, h - 46, TRUE);
+        MoveWindow(g_hFindList, fs::GAP, fs::ROW_Y + fs::CTRL_H + fs::GAP,
+            w - 2 * fs::GAP, h - (fs::ROW_Y + fs::CTRL_H + 2 * fs::GAP), TRUE);
 }
 
 static void find_list_refresh()

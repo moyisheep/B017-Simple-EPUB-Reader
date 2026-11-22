@@ -19,11 +19,17 @@
 #include <wx/bitmap.h>
 #include <wx/dnd.h>       // batch17：wxFileDropTarget（拖放打开）
 #include <wx/frame.h>     // batch17：open_book 成功后沿父链更新窗口标题
+#include <wx/notebook.h>  // batch25：Linux 标签栏接线（wxNotebook 页签）
+#include <wx/panel.h>
+#include <wx/sizer.h>
+#include <wx/filename.h>
 
 #include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
+#include <cstdio>
+#include <cstdlib>
 
 #include "ReadingRecorder.h"
 #include "Platform.h"
@@ -226,6 +232,14 @@ struct HostState {
     wxTreeCtrl* toc = nullptr;
     wxWindow* canvas = nullptr;
 
+    // batch25：Linux 标签栏接线——快照式标签（路径 + 位置），单渲染宿主复用。
+    wxNotebook* tabs = nullptr;
+    bool suppressTabEvent = false;
+    std::vector<std::wstring> tabPaths;
+    std::vector<float> tabScroll;
+    std::vector<int> tabSpine;
+    int activeTab = -1;
+
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::SoftwareRenderTarget> target;
     std::unique_ptr<PortableContainer> container;
@@ -318,6 +332,10 @@ void on_paint(wxPaintEvent&) {
 } // namespace
 
 wxWindow* create_host(wxWindow* parent) {
+    // batch23 遗留 / batch25：portable host 启动即载入全局设置（TOML），确保
+    // 主题/字号/状态栏等偏好在 Linux 侧同样保留（与 wx_main.cpp:46 对齐）。
+    g_cfg.load_global();
+
     if (!g_recorder) {
         const std::string docs = plat::documents_dir();
         if (!docs.empty()) {
@@ -325,7 +343,23 @@ wxWindow* create_host(wxWindow* parent) {
             g_recorder = std::make_unique<ReadingRecorder>(dbPath);
         }
     }
-    g_host.splitter = new wxSplitterWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSP_LIVE_UPDATE);
+    // batch25：根面板 + 竖向 sizer——顶部标签条（单标签时隐藏）+ 下部分栏宿主。
+    // create_host 返回值仅供判空，调用方未将其加入 sizer，故此处自建根布局。
+    wxPanel* root = new wxPanel(parent, wxID_ANY);
+    auto* rootSizer = new wxBoxSizer(wxVERTICAL);
+    g_host.tabs = new wxNotebook(root, wxID_ANY);
+    g_host.tabs->Hide();   // 单标签自动隐藏
+    rootSizer->Add(g_host.tabs, 0, wxEXPAND);
+
+    g_host.splitter = new wxSplitterWindow(root, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSP_LIVE_UPDATE);
+    rootSizer->Add(g_host.splitter, 1, wxEXPAND);
+    root->SetSizer(rootSizer);
+
+    // 让根面板铺满父 frame（frame 本身无 sizer）
+    auto* frameSizer = new wxBoxSizer(wxVERTICAL);
+    frameSizer->Add(root, 1, wxEXPAND);
+    parent->SetSizer(frameSizer);
+
     g_host.toc = new wxTreeCtrl(g_host.splitter, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                 wxTR_DEFAULT_STYLE | wxTR_HIDE_ROOT);
     g_host.canvas = new wxWindow(g_host.splitter, wxID_ANY);
@@ -351,6 +385,27 @@ wxWindow* create_host(wxWindow* parent) {
         }
     });
 
+    // batch25：标签页切换——快照当前位置，重新 open_book 目标（快照语义，
+    // Linux 无 VirtualDoc 实例层，沿用阶段 1 record 恢复链）。
+    g_host.tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [](wxBookCtrlEvent& e) {
+        if (g_host.suppressTabEvent) { e.Skip(); return; }
+        const int sel = static_cast<int>(e.GetSelection());
+        if (sel < 0 || sel >= static_cast<int>(g_host.tabPaths.size())) { e.Skip(); return; }
+        // 保存离场标签位置到 Books.db record
+        if (g_host.activeTab >= 0 && g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
+            g_host.tabScroll[g_host.activeTab] = g_host.scroll_y;
+            g_host.tabSpine[g_host.activeTab] = g_host.cur_spine;
+            if (g_recorder && g_recorder->m_book_record.id >= 0) {
+                g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+                g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+                g_recorder->flush();
+            }
+        }
+        g_host.activeTab = sel;
+        open_book(g_host.tabPaths[sel]);
+        e.Skip();
+    });
+
     // batch17：拖放目标挂在画布/目录树/分栏窗口三处（GTK 按最深注册窗口
     // 命中，children 未注册时事件落到父窗口）
     g_host.canvas->SetDropTarget(new BookDropTarget());
@@ -364,12 +419,53 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.splitter->Initialize(g_host.canvas);
     }
     render_current_chapter();
-    return g_host.splitter;
+    return root;
 }
 
 bool open_book(const std::wstring& path) {
     auto b = BookFactory::create(path);
     if (!b || !b->load(path)) return false;
+
+    // batch25：登记标签（快照语义）。同一路径只登记一次；程序性页切换不重入。
+    if (g_host.tabs)
+    {
+        int existing = -1;
+        for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
+            if (g_host.tabPaths[i] == path) { existing = static_cast<int>(i); break; }
+        if (existing < 0 && static_cast<int>(g_host.tabPaths.size()) < 8)
+        {
+            g_host.tabPaths.push_back(path);
+            g_host.tabScroll.push_back(0.0f);
+            g_host.tabSpine.push_back(0);
+            const wxString leaf = wxFileName(path).GetFullName();
+            g_host.tabs->AddPage(new wxPanel(g_host.tabs), leaf, false);
+            existing = static_cast<int>(g_host.tabPaths.size()) - 1;
+        }
+        if (existing >= 0 && g_host.tabs->GetSelection() != existing)
+        {
+            g_host.suppressTabEvent = true;
+            g_host.tabs->SetSelection(existing);
+            g_host.activeTab = existing;
+            g_host.suppressTabEvent = false;
+        }
+        if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
+        {
+            g_host.tabs->Show();
+            g_host.tabs->GetParent()->Layout();
+        }
+    }
+
+    // batch25 验证探针：SR_SETTINGS_DIR 存在时写标签数 + load_global 后的字号，
+    // 供 xvfb 自动化断言"标签栏接线 + 设置保留生效"。
+    if (const char* dir = std::getenv("SR_SETTINGS_DIR")) {
+        const std::string probe = std::string(dir) + "/sr_linux_tabs.txt";
+        if (FILE* f = std::fopen(probe.c_str(), "w")) {
+            std::fprintf(f, "tabs=%zu font_size=%d\n",
+                         g_host.tabPaths.size(), static_cast<int>(g_cfg.font_size));
+            std::fclose(f);
+        }
+    }
+
     g_host.book = b;
     g_host.cur_spine = 0;
     g_host.scroll_y = 0.0f;
@@ -410,6 +506,8 @@ bool open_book(const std::wstring& path) {
 }
 
 void layout_host() {
+    if (g_host.tabs && g_host.tabs->GetParent())
+        g_host.tabs->GetParent()->Layout();
     if (g_host.splitter) g_host.splitter->Layout();
     render_current_chapter();
 }
