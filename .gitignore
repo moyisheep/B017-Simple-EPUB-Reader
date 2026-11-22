@@ -20,3 +20,4 @@ stderr.txt
 .zwork/
 
 # 保留：testdata/ 下的测试样本与报告纳入版本控制
+output/
