@@ -33,6 +33,7 @@
 #include "RenderInterfaces.h"    // M-1：度量/绘制抽象接口（render/）
 #ifdef SR_RENDER_BACKEND_SKIA
 #include "SkiaWindowBackend.h"   // batch31 替换 R1：skia 窗口通道（GDI 上屏）
+#include "SkiaMetrics.h"         // batch31：别名索引注入（set_font_alias_map）
 #else
 #include "DWriteMetrics.h"       // M-1：DWrite 度量实现（IMetrics 唯一 Windows 实现）
 #include "D2DBackend.h"          // M-2：D2D 绘制实现（IRenderTarget 的 Windows 实现）

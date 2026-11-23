@@ -977,6 +977,18 @@ void SimpleContainer::build_font_index(const std::string& tempDir)
             m_fontBin[key] = std::move(paths);
         }
     }
+
+#ifdef SR_RENDER_BACKEND_SKIA
+    // batch31 别名缺口修复：m_fontBin 按 family 折叠注入 SkiaMetrics（CSS 族名
+    // ≠ 字体内部族名时经别名表加载字体文件）。D2D 分支走 DWriteMetrics 的
+    // set_font_alias_index 指针注入，语义一致。
+    if (m_metrics) {
+        render::SkiaMetrics::SkiaAliasMap am;
+        for (const auto& kv : m_fontBin) am[kv.first.family] = kv.second;
+        auto* skm = dynamic_cast<render::SkiaMetrics*>(m_metrics.get());
+        if (skm) skm->set_font_alias_map(&am);
+    }
+#endif
 }
 
 std::string SimpleContainer::blake3_hex(const std::vector<uint8_t>& data)

@@ -10,9 +10,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "include/core/SkData.h"
 #include "include/core/SkFont.h"
@@ -196,10 +199,21 @@ struct SkiaMetrics::Impl
     std::vector<sk_sp<SkTypeface>> private_fonts;   // add_private_font_* 登记（先于系统族）
     std::unordered_map<std::string, litehtml::pixel_t> width_cache;
     std::string default_font_name = "DejaVu Sans";
+    // EPUB @font-face 别名索引（batch31）：family → 字体文件路径；路径 → 已加载
+    // typeface 缓存（同一文件只解析一次，create_font 高频调用不至于反复读盘）
+    SkiaMetrics::SkiaAliasMap alias;
+    std::unordered_map<std::string, sk_sp<SkTypeface>> alias_file_cache;
 };
 
 SkiaMetrics::SkiaMetrics() : m_impl(std::make_unique<Impl>()) {}
 SkiaMetrics::~SkiaMetrics() = default;
+
+void SkiaMetrics::set_font_alias_map(const SkiaAliasMap* map)
+{
+    m_impl->alias.clear();
+    m_impl->alias_file_cache.clear();
+    if (map) m_impl->alias = *map;   // 拷贝（容器换书后重新注入）
+}
 
 litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& descr,
                                             litehtml::font_metrics* fm)
@@ -210,7 +224,8 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
     const SkFontStyle want = to_sk_style(descr);
     const sk_sp<SkFontMgr>& mgr = default_font_mgr();
 
-    // 1) 字面解析：书内私有字体优先（按族名匹配），否则按系统字体族走 mgr
+    // 1) 字面解析：书内私有字体优先（按族名匹配），否则按系统字体族走 mgr；
+    //    仍未命中时查 @font-face 别名索引（batch31：CSS 族名 ≠ 字体内部族名的场景）
     sk_sp<SkTypeface> tf;
     bool matched = false;
     for (const std::string& fam : split_families(descr.family)) {
@@ -222,6 +237,25 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
         if (matched) break;
         tf = mgr ? mgr->matchFamilyStyle(fam.c_str(), want) : nullptr;
         if (tf) break;
+        if (auto it = m_impl->alias.find(fam); it != m_impl->alias.end()) {
+            for (const std::string& path : it->second) {
+                auto& cached = m_impl->alias_file_cache[path];
+                if (!cached) {
+                    // 与 add_private_font_file 同口径：文件读入内存走 makeFromStream
+                    //（Windows DWrite 后端的 SkFontMgr 不保证支持 makeFromFile）
+                    std::ifstream f(path, std::ios::binary);
+                    if (!f) continue;
+                    std::vector<std::uint8_t> bytes(
+                        (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (bytes.empty()) continue;
+                    auto stream = SkMemoryStream::MakeCopy(bytes.data(), bytes.size());
+                    if (!stream) continue;
+                    cached = mgr ? mgr->makeFromStream(std::move(stream), 0) : nullptr;
+                }
+                if (cached) { tf = cached; matched = true; break; }
+            }
+        }
+        if (matched) break;
     }
     // 2) 族名全部未命中时的兜底：D2D/DWrite 侧经系统字体回退绘制 CJK（如
     // Microsoft YaHei 在 Linux 缺失），这里按 CJK 语义映射到常见已装字面
