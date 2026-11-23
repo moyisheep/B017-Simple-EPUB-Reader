@@ -79,4 +79,33 @@ bool execute(Cmd c);
 // night_mode 背景同步（wx_shell apply_night_mode 的可移植核心）
 void night_bg_sync();
 
+// ============================================================================
+// E4 键盘层可移植件：中性键码 + 手势串解析。
+// 各壳把原生键码翻译为中性码后走统一手势表（settings.toml [keys] 自定义）。
+// ============================================================================
+enum Key : int {
+    Key_None = 0,
+    Key_Backspace = 0x101, Key_Tab, Key_Return, Key_Escape,
+    Key_Home, Key_End, Key_PageUp, Key_PageDown,
+    Key_Left, Key_Right, Key_Up, Key_Down,
+    Key_Insert, Key_Delete,
+    Key_Add, Key_Subtract, Key_NumpadAdd, Key_NumpadSubtract,
+    Key_F1 = 0x120, Key_F2, Key_F3, Key_F4, Key_F5, Key_F6,
+    Key_F7, Key_F8, Key_F9, Key_F10, Key_F11, Key_F12,
+    // 单字符键直接用 ASCII 码（'A'=65、'='=61、','=44、'W'=87、Space=32）
+};
+
+struct KeyGesture {
+    bool ctrl = false, shift = false, alt = false;
+    int  key = Key_None;
+};
+
+// 解析手势串："F5"、"Ctrl+="、"Alt+Left"；多手势以 ';' 分隔（"Ctrl+=;Ctrl+Add"）。
+// 非法项跳过并记录到 err（可空）；全部非法返回 false、out 为空。
+bool parse_gestures(const std::string& s, std::vector<KeyGesture>& out,
+                    std::string* err = nullptr);
+
+// 序列化回手势串（编辑器/回显用）；手势顺序 Ctrl+Shift+Alt+键名。
+std::string gestures_to_string(const std::vector<KeyGesture>& gs);
+
 } // namespace cmds

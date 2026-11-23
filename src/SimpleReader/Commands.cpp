@@ -7,6 +7,8 @@
 
 #include "Commands.h"
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include "Theme.h"
 #include "RenderHost.h"
 #include "Lang.h"
@@ -229,6 +231,148 @@ bool execute(Cmd c)
     if (s_ui.sync_menu_state) s_ui.sync_menu_state();
     if (s_ui.homepage_rebuild) s_ui.homepage_rebuild();
     return true;
+}
+
+} // namespace cmds
+
+namespace cmds {
+namespace keyparse {
+
+// 名字 → 中性键码（大小写不敏感；单字符直接 ASCII）
+int key_by_name(std::string t)
+{
+    for (auto& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (t.size() == 1)
+    {
+        const char c = t[0];
+        if (c >= 'a' && c <= 'z') return c - 'a' + 'A';
+        if ((c >= '0' && c <= '9') || c == '=' || c == ',' || c == '+' ||
+            c == '-' || c == '.' || c == '/' || c == '\'' || c == '[' || c == ']')
+            return static_cast<unsigned char>(c);
+    }
+    if (t.size() == 2 && t[0] == 'f' && t[1] >= '1' && t[1] <= '9')
+        return Key_F1 + (t[1] - '1');                     // F1..F9
+    if (t.size() == 3 && t[0] == 'f' && t[1] == '1' && t[2] >= '0' && t[2] <= '2')
+        return Key_F1 + 10 + (t[2] - '0');                // F10..F12
+    struct KV { const char* n; int k; };
+    static const KV table[] = {
+        { "left", Key_Left }, { "right", Key_Right }, { "up", Key_Up }, { "down", Key_Down },
+        { "tab", Key_Tab }, { "backspace", Key_Backspace }, { "bksp", Key_Backspace },
+        { "enter", Key_Return }, { "return", Key_Return },
+        { "esc", Key_Escape }, { "escape", Key_Escape },
+        { "space", 32 }, { "home", Key_Home }, { "end", Key_End },
+        { "pgup", Key_PageUp }, { "pageup", Key_PageUp },
+        { "pgdn", Key_PageDown }, { "pagedown", Key_PageDown },
+        { "ins", Key_Insert }, { "insert", Key_Insert },
+        { "del", Key_Delete }, { "delete", Key_Delete },
+        { "add", Key_Add }, { "plus", Key_Add },
+        { "subtract", Key_Subtract }, { "minus", Key_Subtract },
+        { "numpadadd", Key_NumpadAdd }, { "numpadsubtract", Key_NumpadSubtract },
+        { "comma", ',' },
+    };
+    for (const auto& kv : table)
+        if (t == kv.n) return kv.k;
+    return Key_None;
+}
+
+const char* name_by_key(int k)
+{
+    switch (k)
+    {
+    case Key_Backspace: return "Backspace";
+    case Key_Tab: return "Tab";
+    case Key_Return: return "Enter";
+    case Key_Escape: return "Esc";
+    case Key_Home: return "Home";
+    case Key_End: return "End";
+    case Key_PageUp: return "PgUp";
+    case Key_PageDown: return "PgDn";
+    case Key_Left: return "Left";
+    case Key_Right: return "Right";
+    case Key_Up: return "Up";
+    case Key_Down: return "Down";
+    case Key_Insert: return "Ins";
+    case Key_Delete: return "Del";
+    case Key_Add: return "Add";
+    case Key_Subtract: return "Subtract";
+    case Key_NumpadAdd: return "NumpadAdd";
+    case Key_NumpadSubtract: return "NumpadSubtract";
+    default: break;
+    }
+    static char buf[8];
+    if (k >= Key_F1 && k <= Key_F12) {
+        std::snprintf(buf, sizeof(buf), "F%d", k - Key_F1 + 1);
+        return buf;
+    }
+    if (k > 0x20 && k < 0x80) {
+        buf[0] = static_cast<char>(k); buf[1] = '\0';
+        return buf;
+    }
+    return "";
+}
+
+std::string trim(const std::string& s)
+{
+    size_t b = s.find_first_not_of(" \t");
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(" \t");
+    return s.substr(b, e - b + 1);
+}
+
+} // namespace keyparse
+
+bool parse_gestures(const std::string& s, std::vector<KeyGesture>& out, std::string* err)
+{
+    out.clear();
+    std::string bad;
+    size_t pos = 0;
+    while (pos < s.size() || pos == 0)
+    {
+        if (pos >= s.size()) break;
+        const size_t semi = s.find(';', pos);
+        const std::string part = keyparse::trim(s.substr(pos,
+            (semi == std::string::npos ? s.size() : semi) - pos));
+        pos = (semi == std::string::npos) ? s.size() : semi + 1;
+        if (part.empty()) continue;
+
+        KeyGesture g;
+        bool ok = true;
+        size_t p = 0;
+        bool last = false;
+        while (!last)
+        {
+            const size_t plus = part.find('+', p);
+            last = (plus == std::string::npos);
+            const std::string tok = keyparse::trim(part.substr(p,
+                (last ? part.size() : plus) - p));
+            p = plus + 1;
+            if (tok.empty()) { ok = false; break; }
+            std::string lo = tok;
+            for (auto& ch : lo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if      (lo == "ctrl" || lo == "control") g.ctrl = true;
+            else if (lo == "shift")                   g.shift = true;
+            else if (lo == "alt" || lo == "option")   g.alt = true;
+            else { g.key = keyparse::key_by_name(tok); if (!g.key) ok = false; break; }
+        }
+        if (!ok || !g.key) { bad += part; bad += ';'; continue; }
+        out.push_back(g);
+    }
+    if (err) *err = bad;
+    return !out.empty();
+}
+
+std::string gestures_to_string(const std::vector<KeyGesture>& gs)
+{
+    std::string s;
+    for (const auto& g : gs)
+    {
+        if (!s.empty()) s += ';';
+        if (g.ctrl)  s += "Ctrl+";
+        if (g.shift) s += "Shift+";
+        if (g.alt)   s += "Alt+";
+        s += keyparse::name_by_key(g.key);
+    }
+    return s;
 }
 
 } // namespace cmds

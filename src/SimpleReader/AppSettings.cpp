@@ -455,6 +455,12 @@ namespace {
         }
         doc.insert_or_assign("tabs", std::move(tabArray));
 
+        // E4：[keys] 快捷键自定义（用户改动必须回写，否则 save_global 抹掉）
+        toml::table keysTable;
+        for (const auto& [k, v] : s.keys)
+            keysTable.insert_or_assign(k, v);
+        doc.insert_or_assign("keys", std::move(keysTable));
+
         return doc;
     }
 
@@ -536,6 +542,17 @@ namespace {
                     ts.last_active_us = (*t)["last_active_us"].value_or<int64_t>(0);
                     if (!ts.book_path.empty()) s.tabs.push_back(std::move(ts));
                 }
+            }
+        }
+
+        // E4：[keys] 快捷键自定义（动作名 → 手势串；空串=禁用该项）
+        s.keys.clear();
+        if (const auto* kv = doc["keys"].as_table())
+        {
+            for (const auto& [k, v] : *kv)
+            {
+                auto sv = v.value<std::string>();
+                if (sv) s.keys[std::string(k.str())] = *sv;
             }
         }
     }

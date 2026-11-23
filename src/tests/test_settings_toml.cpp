@@ -93,6 +93,10 @@ static void fill_all(AppSettings& s)
     s.statusbar_items[L"current"] = 1;
     s.statusbar_items[L"format"] = 0;
     s.statusbar_items[L"hover_text"] = 0;
+    // E4 [keys]：快捷键自定义（覆盖 + 禁用两种形态）
+    s.keys["font_bigger"] = "Ctrl+Q";
+    s.keys["tab_close"] = "";        // 空串 = 禁用
+    s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
 }
 
 static void verify_all(const AppSettings& a, const AppSettings& b)
@@ -149,6 +153,13 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
         L"line_height", L"doc_width", L"zoom", L"format", L"frame_rate", L"hover_text" };
     for (const wchar_t* k : keys)
         CHECK(a.status_item_visible(k) == b.status_item_visible(k));
+    // E4 [keys]：覆盖值/禁用语义/多手势原样回环（按 a 侧集合对比，迁移用例可为空）
+    CHECK(a.keys.size() == b.keys.size());
+    for (const auto& [k, v] : a.keys)
+    {
+        const auto it = b.keys.find(k);
+        CHECK(it != b.keys.end() && it->second == v);
+    }
 }
 
 static void test_roundtrip()

@@ -415,6 +415,89 @@ void MainFrame::ShowPreferences()
     if (g_bootstrap) g_bootstrap->build_homepage();   // 主题可能变化 → 主页换肤
 }
 
+// ---------- E4：快捷键表（手势 → 菜单 ID；name 供 settings.toml [keys] 覆盖） ----------
+// 缺省对齐 README 快捷键表；多手势 ';' 分隔；[keys] 值置空字符串 = 禁用该项。
+// 非法手势串整项跳过（回落零绑定，防误配崩溃）。
+struct AccelDef { const char* name; int id; const char* def; };
+static const AccelDef kAccelDefs[] = {
+    { "reload",            ID_EPUB_RELOAD,        "F5" },
+    { "bookmark_add",      IDM_BOOKMARK_ADD,      "F2" },
+    { "nav_back",          IDM_NAV_BACK,          "Alt+Left" },
+    { "autoscroll_faster", IDM_AUTOSCROLL_FASTER, "Ctrl+Alt+Down" },
+    { "autoscroll_slower", IDM_AUTOSCROLL_SLOWER, "Ctrl+Alt+Up" },
+    { "toggle_toc",        IDM_TOGGLE_TOC_WINDOW, "Tab" },
+    { "font_bigger",       ID_FONT_BIGGER,        "Ctrl+Add;Ctrl+NumpadAdd;Ctrl+=" },
+    { "font_smaller",      ID_FONT_SMALLER,       "Ctrl+Subtract;Ctrl+NumpadSubtract" },
+    { "font_reset",        ID_FONT_RESET,         "Ctrl+Backspace" },
+    { "preferences",       IDM_PREFERENCES,       "Ctrl+," },
+    { "line_height_up",    ID_LINE_HEIGHT_UP,     "Ctrl+Shift+Add" },
+    { "line_height_down",  ID_LINE_HEIGHT_DOWN,   "Ctrl+Shift+Subtract" },
+    { "line_height_reset", ID_LINE_HEIGHT_RESET,  "Ctrl+Shift+Backspace" },
+    { "width_bigger",      ID_WIDTH_BIGGER,       "Alt+Add" },
+    { "width_smaller",     ID_WIDTH_SMALLER,      "Alt+Subtract" },
+    { "width_reset",       ID_WIDTH_RESET,        "Alt+Backspace" },
+    { "copy",              ID_EDIT_COPY,          "Ctrl+C" },
+    { "tab_next",          IDM_TAB_NEXT,          "Ctrl+Tab" },
+    { "tab_prev",          IDM_TAB_PREV,          "Ctrl+Shift+Tab" },
+    { "tab_close",         IDM_TAB_CLOSE,         "Ctrl+W" },
+};
+
+// 中性键码 → wx 键码（可移植层不依赖 wx，翻译只在此处）
+static int wx_key_from_neutral(int k)
+{
+    if (k >= 0x20 && k < 0x80) return k;   // 可打印 ASCII（'A'/'='/',','W'/Space 等）
+    switch (k)
+    {
+    case cmds::Key_Backspace:       return WXK_BACK;
+    case cmds::Key_Tab:             return WXK_TAB;
+    case cmds::Key_Return:          return WXK_RETURN;
+    case cmds::Key_Escape:          return WXK_ESCAPE;
+    case cmds::Key_Home:            return WXK_HOME;
+    case cmds::Key_End:             return WXK_END;
+    case cmds::Key_PageUp:          return WXK_PAGEUP;
+    case cmds::Key_PageDown:        return WXK_PAGEDOWN;
+    case cmds::Key_Left:            return WXK_LEFT;
+    case cmds::Key_Right:           return WXK_RIGHT;
+    case cmds::Key_Up:              return WXK_UP;
+    case cmds::Key_Down:            return WXK_DOWN;
+    case cmds::Key_Insert:          return WXK_INSERT;
+    case cmds::Key_Delete:          return WXK_DELETE;
+    case cmds::Key_Add:             return WXK_ADD;
+    case cmds::Key_Subtract:        return WXK_SUBTRACT;
+    case cmds::Key_NumpadAdd:       return WXK_NUMPAD_ADD;
+    case cmds::Key_NumpadSubtract:  return WXK_NUMPAD_SUBTRACT;
+    default:
+        if (k >= cmds::Key_F1 && k <= cmds::Key_F12)
+            return WXK_F1 + (k - cmds::Key_F1);
+        break;
+    }
+    return 0;
+}
+
+static wxAcceleratorTable build_accelerator_table()
+{
+    std::vector<wxAcceleratorEntry> es;
+    es.reserve(24);
+    for (const auto& d : kAccelDefs)
+    {
+        const auto it = g_cfg.keys.find(d.name);
+        const std::string gs = (it != g_cfg.keys.end()) ? it->second : d.def;
+        std::vector<cmds::KeyGesture> parsed;
+        cmds::parse_gestures(gs, parsed);   // 空串=禁用；非法项忽略
+        for (const auto& g : parsed)
+        {
+            const int wxk = wx_key_from_neutral(g.key);
+            if (!wxk) continue;
+            int flags = wxACCEL_NORMAL;
+            if (g.alt)   flags |= wxACCEL_ALT;
+            if (g.ctrl)  flags |= wxACCEL_CTRL;
+            if (g.shift) flags |= wxACCEL_SHIFT;
+            es.push_back(wxAcceleratorEntry(flags, wxk, d.id));
+        }
+    }
+    return wxAcceleratorTable(static_cast<int>(es.size()), es.data());
+}
+
 MainFrame::MainFrame()
     : wxFrame(nullptr, wxID_ANY, a2w(g_cfg.appName), wxDefaultPosition, wxSize(800, 600))
 {
@@ -483,34 +566,8 @@ MainFrame::MainFrame()
         [this](bool on) { EnableItem(ID_CHOOSE_FONT, on); },                   // enable_choose_font
     });
 
-    // 快捷键（对齐 README 快捷键表；Ctrl+O 已随菜单标签生效）
-    wxAcceleratorEntry accels[] = {
-        { wxACCEL_NORMAL,  WXK_F5,                 ID_EPUB_RELOAD },
-        { wxACCEL_NORMAL,  WXK_F2,                 IDM_BOOKMARK_ADD },   // D1
-        { wxACCEL_ALT,     WXK_LEFT,               IDM_NAV_BACK },       // D4
-        { wxACCEL_CTRL | wxACCEL_ALT, WXK_DOWN, IDM_AUTOSCROLL_FASTER },  // D6
-        { wxACCEL_CTRL | wxACCEL_ALT, WXK_UP,   IDM_AUTOSCROLL_SLOWER },  // D6
-        { wxACCEL_NORMAL,  WXK_TAB,                IDM_TOGGLE_TOC_WINDOW },
-        { wxACCEL_CTRL,    WXK_ADD,                ID_FONT_BIGGER },
-        { wxACCEL_CTRL,    WXK_NUMPAD_ADD,         ID_FONT_BIGGER },
-        { wxACCEL_CTRL,    '=',                    ID_FONT_BIGGER },
-        { wxACCEL_CTRL,    WXK_SUBTRACT,           ID_FONT_SMALLER },
-        { wxACCEL_CTRL,    WXK_NUMPAD_SUBTRACT,    ID_FONT_SMALLER },
-        { wxACCEL_CTRL,    WXK_BACK,               ID_FONT_RESET },
-        { wxACCEL_CTRL,    ',',                    IDM_PREFERENCES },     // Ctrl+, 偏好设置
-        { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_ADD,   ID_LINE_HEIGHT_UP },
-        { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_SUBTRACT, ID_LINE_HEIGHT_DOWN },
-        { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_BACK,  ID_LINE_HEIGHT_RESET },
-        { wxACCEL_ALT,     WXK_ADD,                ID_WIDTH_BIGGER },
-        { wxACCEL_ALT,     WXK_SUBTRACT,           ID_WIDTH_SMALLER },
-        { wxACCEL_ALT,     WXK_BACK,               ID_WIDTH_RESET },
-        { wxACCEL_CTRL,    'C',                    ID_EDIT_COPY },
-        // S-1：多标签切换（Ctrl+Tab / Ctrl+Shift+Tab）与关闭（Ctrl+W）
-        { wxACCEL_CTRL,    WXK_TAB,                IDM_TAB_NEXT },
-        { wxACCEL_CTRL | wxACCEL_SHIFT, WXK_TAB,   IDM_TAB_PREV },
-        { wxACCEL_CTRL,    'W',                    IDM_TAB_CLOSE },
-    };
-    SetAcceleratorTable(wxAcceleratorTable(std::size(accels), accels));
+    // 快捷键（E4：数据驱动 + settings.toml [keys] 自定义覆盖；缺省对齐 README 表）
+    SetAcceleratorTable(build_accelerator_table());
 
     // ---------- 客户区：标签栏（顶部）+ 单个原生子面板 → 渲染宿主 ----------
     // 标签栏用 wxAuiNotebook 作为“纯标签栏”：page 为空 wxPanel，内容仍复用 m_panel

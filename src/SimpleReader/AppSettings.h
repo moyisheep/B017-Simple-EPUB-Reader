@@ -93,6 +93,10 @@ struct AppSettings {
 
     std::wstring temp_dir = L"SimpleReaderTemp";
 
+    // E4：快捷键自定义（settings.toml [keys]：动作名 → 手势串，如 "Ctrl+Shift+T"；
+    // 多手势 ';' 分隔；空串=禁用该项。动作名清单见 wx_shell kAccelDefs）
+    std::map<std::string, std::string> keys;
+
     int tooltip_width = 500;
     std::string appName = "Simple Reader";
     int split_space_height = 300; // 单位:px
