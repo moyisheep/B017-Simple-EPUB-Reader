@@ -189,6 +189,114 @@ sk_sp<SkTypeface> default_typeface(SkFontStyle style)
     return mgr->matchFamilyStyle(nullptr, style);
 }
 
+// ---- CJK 字形覆盖回退（batch32）----
+namespace {
+
+// UTF-8 逐码点扫描：是否含需要覆盖检查的码点（CJK 标点/假名/统一表意/
+// 兼容表意/全角形式；0x2000 起的 dash/引号也在列——部分西文字面缺这些）
+bool text_needs_coverage_check(const char* text)
+{
+    for (size_t i = 0; text[i]; ) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) { ++i; continue; }
+        std::uint32_t cp = 0; int n = 0;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 1; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 2; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 3; }
+        else { ++i; continue; }
+        bool ok = true;
+        for (int k = 1; k <= n; ++k) {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        }
+        if (!ok) { ++i; continue; }
+        if ((cp >= 0x2000 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+            (cp >= 0xFF00 && cp <= 0xFFEF))
+            return true;
+        i += static_cast<size_t>(n) + 1;
+    }
+    return false;
+}
+
+// 收集待查码点（≥0x2000 的全部非 ASCII；latin 扩展等多数西文字面已覆盖，
+// 缺了同样该回退——一次 unicharsToGlyphs 全查）
+size_t collect_codepoints(const char* text, std::vector<SkUnichar>& cps)
+{
+    cps.clear();
+    for (size_t i = 0; text[i]; ) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) { ++i; continue; }
+        std::uint32_t cp = 0; int n = 0;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 1; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 2; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 3; }
+        else { ++i; continue; }
+        bool ok = true;
+        for (int k = 1; k <= n; ++k) {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        }
+        if (!ok) { ++i; continue; }
+        if (cp >= 0x2000) cps.push_back(static_cast<SkUnichar>(cp));
+        i += static_cast<size_t>(n) + 1;
+    }
+    return cps.size();
+}
+
+std::mutex& cjk_fallback_mutex()
+{
+    static std::mutex mtx;
+    return mtx;
+}
+
+sk_sp<SkTypeface>& cjk_fallback_slot()
+{
+    static sk_sp<SkTypeface> tf;   // 进程级 CJK 兜底字面（常规体，含解析失败=nullptr）
+    return tf;
+}
+
+bool& cjk_fallback_resolved()
+{
+    static bool resolved = false;
+    return resolved;
+}
+
+} // namespace
+
+sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text)
+{
+    if (!tf || !text || !*text) return nullptr;
+    if (!text_needs_coverage_check(text)) return nullptr;
+
+    std::vector<SkUnichar> cps;
+    if (collect_codepoints(text, cps) == 0) return nullptr;
+    std::vector<SkGlyphID> gid(cps.size(), 0);
+    tf->unicharsToGlyphs(cps.data(), static_cast<int>(cps.size()), gid.data());
+    bool missing = false;
+    for (const SkGlyphID g : gid) {
+        if (g == 0) { missing = true; break; }
+    }
+    if (!missing) return nullptr;
+
+    // 覆盖不全 → 进程级 CJK 兜底字面（解析一次；跨度量/绘制线程复用）
+    std::lock_guard<std::mutex> lk(cjk_fallback_mutex());
+    if (!cjk_fallback_resolved()) {
+        cjk_fallback_resolved() = true;
+        const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+        if (mgr) {
+            // Windows 常见 CJK 字面 → Linux 常见 CJK 字面 → 系统默认
+            for (const char* fam : {"Microsoft YaHei", "Microsoft YaHei UI", "SimSun",
+                                    "PingFang SC", "Noto Sans CJK SC", "Noto Sans CJK",
+                                    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei"}) {
+                auto cand = mgr->matchFamilyStyle(fam, SkFontStyle::Normal());
+                if (cand) { cjk_fallback_slot() = std::move(cand); break; }
+            }
+            if (!cjk_fallback_slot()) cjk_fallback_slot() = mgr->matchFamilyStyle(nullptr, SkFontStyle::Normal());
+        }
+    }
+    return cjk_fallback_slot();
+}
+
 } // namespace skia_detail
 
 // ------------------------------------------------------------
@@ -313,12 +421,16 @@ litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr h
     const skia_detail::SkiaFontRec* rec = skia_detail::lookup_font(hFont);
     if (!rec) return 0;
 
-    const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(rec->typeface.get())) +
-                            "|" + std::to_string(rec->size) + "|" + text;
-    if (auto it = m_impl->width_cache.find(key); it != m_impl->width_cache.end())
+    // batch32：CJK 覆盖回退——换字面后度量与绘制（draw_text 同 helper）保持一致，
+    // 缓存键按生效字面区分
+    const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
+    const SkTypeface* use_tf = tf_swap ? tf_swap.get() : rec->typeface.get();
+    const std::string use_key = std::to_string(reinterpret_cast<std::uintptr_t>(use_tf)) +
+                                "|" + std::to_string(rec->size) + "|" + text;
+    if (auto it = m_impl->width_cache.find(use_key); it != m_impl->width_cache.end())
         return it->second;
 
-    SkFont font(rec->typeface, rec->size);
+    SkFont font(tf_swap ? tf_swap : rec->typeface, rec->size);
     font.setEdging(SkFont::Edging::kAntiAlias);
     font.setSubpixel(true);
     if (rec->faux_bold) font.setEmbolden(true);
@@ -326,7 +438,7 @@ litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr h
 
     const float w = font.measureText(text, std::strlen(text), SkTextEncoding::kUTF8);
     const litehtml::pixel_t pw = litehtml::pixel_t(w);
-    m_impl->width_cache.emplace(key, pw);
+    m_impl->width_cache.emplace(use_key, pw);
     return pw;
 }
 

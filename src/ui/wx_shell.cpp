@@ -578,13 +578,15 @@ void MainFrame::InitializeHost()
         const std::wstring path = g_cfg.tabs[best].book_path;
         if (fs::exists(path)) tabs_switch(best);
     }
-    else
+
+    // batch31+：命令行带书在会话恢复之后打开并激活（显式带书优先呈现）。
+    // 与文件对话框同通道登记新标签；书已在会话标签中则直接激活。
+    // batch27 原实现只在无恢复会话时消费书参数，历史快照存在时命令行书被吞掉。
+    auto* app = static_cast<SimpleReaderApp*>(wxTheApp);
+    if (app)
     {
-        // 命令行带书打开（无恢复会话时走原有通道，仍登记为新标签）。
-        // batch27：改读 SimpleReaderApp::OnCmdLineParsed 收集的位置参数，
-        // 与基类 wxCmdLineParser 解析结果同源；无书时保持主页。
-        auto* app = static_cast<SimpleReaderApp*>(wxTheApp);
-        for (const wxString& arg : app->m_bookArgs) {
+        for (const wxString& arg : app->m_bookArgs)
+        {
             const std::wstring file = arg.ToStdWstring();
             if (fs::exists(file)) OpenBookInTab(file);
         }

@@ -45,6 +45,13 @@ const SkiaFontRec* lookup_font(litehtml::uint_ptr hFont);
 // 平台默认字面（Skia 134 无 SkTypeface::MakeDefault；经 SkFontMgr 解析）
 sk_sp<SkTypeface> default_typeface(SkFontStyle style);
 
+// CJK 字形覆盖回退（batch32）：文本含 CJK 码点且字面无覆盖时返回进程级缓存
+// 的 CJK 兜底字面（常规体），否则返回 nullptr（按原字面使用）。
+// 度量（SkiaMetrics::text_width）与绘制（SkiaRenderTarget::draw_text）同源调用，
+// 保证换字面后布局与显示一致。DWrite 侧由 IDWriteFontFallback 自动完成，
+// Skia 直绘无此机制，此处按 run 粒度补齐。
+sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text);
+
 } // namespace render::skia_detail
 
 // ------------------------------------------------------------

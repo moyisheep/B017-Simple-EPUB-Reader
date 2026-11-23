@@ -225,7 +225,9 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     SkFont font;
     float baseline = 0.0f;
     if (rec) {
-        font = SkFont(rec->typeface, rec->size);
+        // batch32：CJK 覆盖回退（与 SkiaMetrics::text_width 同 helper 同字面）
+        const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
+        font = SkFont(tf_swap ? tf_swap : rec->typeface, rec->size);
         font.setEmbolden(rec->faux_bold);
         font.setSkewX(rec->faux_italic ? kSkiaFauxItalicSkew : 0.0f);
         baseline = static_cast<float>(pos.y) + rec->ascent;
