@@ -143,8 +143,10 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
         m_impl->surface->width() != width_ ||
         m_impl->surface->height() != height_;
     if (need_rebuild) {
+        // 显式 kRGBA_8888（不用 N32）：离屏读回契约 = RGBA straight（对齐 SoftwareBackend），
+        // 且不同平台/构建配置下 N32 可能落到 BGRA（batch26 Linux 实测：R/B 互换）
         m_impl->surface = SkSurfaces::Raster(
-            SkImageInfo::MakeN32Premul(width_, height_));
+            SkImageInfo::Make(width_, height_, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
         if (!m_impl->surface) return false;
         pixels_.assign(static_cast<std::size_t>(width_) * height_ * 4, 255);
         pixels_dirty_ = false;
@@ -613,7 +615,6 @@ void SkiaRenderTarget::sync_pixels() const {
     const int w = pm.width();
     const int h = pm.height();
     pixels_.assign(static_cast<std::size_t>(w) * h * 4, 255);
-    const std::size_t row_bytes = pm.rowBytes();
     const bool bgra = (kN32_SkColorType == kBGRA_8888_SkColorType);
     for (int y = 0; y < h; ++y) {
         const std::uint8_t* row = static_cast<const std::uint8_t*>(pm.addr(0, y));
