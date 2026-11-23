@@ -75,4 +75,8 @@ public:
 
     // EPUB3 spine 声明为右开（page-progression-direction="rtl"）：翻页方向反转
     virtual bool is_rtl_spine() const { return false; }
+
+    // F3 封面提取：返回封面图原始字节（PNG/JPEG 等，交上层按魔数解码）；
+    // 无封面或提取失败返回空。默认不支持，格式类按各自惯例覆写。
+    virtual std::vector<uint8_t> get_cover() { return {}; }
 };

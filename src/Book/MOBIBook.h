@@ -693,6 +693,7 @@ namespace mobi {
         // Book接口实现
         bool load(const std::wstring& mobi_path) override;
         std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
+        std::vector<uint8_t> get_cover() override;   // F3：封面图原始字节
         std::string get_string(const std::string& path) override;
         std::string get_book_path() override { return book_path_; }
         std::string get_current_dir() override { return current_dir_; }

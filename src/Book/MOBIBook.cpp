@@ -1627,8 +1627,23 @@ namespace mobi {
 
     // ==================== Book 接口 ====================
 
-    std::vector<uint8_t> MobiBook::get_binary(std::string base_url, std::string url) {
-        (void)base_url;
+    // F3 封面提取：EXTH 201 封面 recindex（1 基，相对 first_image_index）。
+    // 经 m_image_hrefs 映射取资源名——extractImages 会跳过字体/flow 等非图像记录，
+    // m_res_records 下标与 recindex 存在间隙，不能直接 N-1 寻址。
+    // 缺 EXTH 201 时兜底取首个图像资源（MOBI7 常见做法）。
+    std::vector<uint8_t> MobiBook::get_cover() {
+        const uint32_t cover_rec = getExthRecordU32(EXTH_COVER_OFFSET);
+        if (cover_rec > 0) {
+            auto it = m_image_hrefs.find(cover_rec);
+            if (it != m_image_hrefs.end() && it->second.compare(0, 6, "image_") == 0)
+                return get_binary("", it->second);
+        }
+        if (!m_res_records.empty())
+            return get_binary("", "image_0" + m_res_records.front().ext);
+        return {};
+    }
+
+    std::vector<uint8_t> MobiBook::get_binary(std::string base_url, std::string url) {        (void)base_url;
         // 去除查询参数与片段
         size_t q = url.find('?');
         if (q != std::string::npos) url = url.substr(0, q);

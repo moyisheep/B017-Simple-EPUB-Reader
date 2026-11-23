@@ -471,6 +471,35 @@ std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
     return *data;
 }
 
+// F3 封面提取：OPF meta[name=cover]（EPUB2 惯例）→ EPUB3 properties 含
+// cover-image → manifest 内 id/href 名含 cover 的图片，三级回退。
+// href 在 parse_opf 已解析为 zip 内绝对路径，直接 read_zip 取原始字节。
+std::vector<uint8_t> EPUBBook::get_cover()
+{
+    std::string cover_href;
+    auto cid = m_ocf_pkg.meta.find("cover");
+    if (cid != m_ocf_pkg.meta.end() && !cid->second.empty()) {
+        for (const auto& it : m_ocf_pkg.manifest)
+            if (it.id == cid->second) { cover_href = it.href; break; }
+    }
+    if (cover_href.empty()) {
+        for (const auto& it : m_ocf_pkg.manifest)
+            if (it.properties.find("cover-image") != std::string::npos) {
+                cover_href = it.href; break;
+            }
+    }
+    if (cover_href.empty()) {
+        for (const auto& it : m_ocf_pkg.manifest)
+            if (it.media_type.rfind("image/", 0) == 0 &&
+                (it.id.find("cover") != std::string::npos ||
+                 it.href.find("cover") != std::string::npos)) {
+                cover_href = it.href; break;
+            }
+    }
+    if (cover_href.empty()) return {};
+    return get_binary("", cover_href);
+}
+
 //bool EPUBBook::is_toc_item(int spine_id)
 //{
 //    if (spine_id < 0 || spine_id >= m_ocf_pkg.spine.size()) { return false; }
@@ -989,6 +1018,14 @@ void EPUBBook::parse_opf() {
     for (auto* it = meta ? meta->FirstChildElement() : nullptr;
         it; it = it->NextSiblingElement()) {
         m_ocf_pkg.meta[it->Name()] = it->GetText() ? it->GetText() : "";
+        // F3：OPF 封面惯例 <meta name="cover" content="manifest idref"/>（EPUB2
+        // 无 properties 声明时的主要来源）。原实现只存元素文本，name/content 丢失。
+        if (strcmp(it->Name(), "meta") == 0) {
+            const char* nm = it->Attribute("name");
+            const char* ct = it->Attribute("content");
+            if (nm && ct && strcmp(nm, "cover") == 0)
+                m_ocf_pkg.meta["cover"] = ct;
+        }
     }
 }
 
