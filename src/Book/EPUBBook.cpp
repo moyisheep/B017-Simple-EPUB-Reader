@@ -1,5 +1,6 @@
 #include "EPUBBook.h"
 #include "TextUtil.h"
+#include "../SimpleReader/DebugLog.h"
 #include <mutex>
 #include <cstdio>
 namespace fs = std::filesystem;
@@ -672,8 +673,11 @@ std::string EPUBBook::get_string_locked(const std::string& path)
     return std::string(reinterpret_cast<const char*>(mf->data()), mf->size());
 }
 
-bool EPUBBook::load(const std::wstring& epub_path) 
+bool EPUBBook::load(const std::wstring& epub_path)
 {
+    // SR_DEBUG=1 时留痕（常驻排障通道，见 DebugLog.h）
+    sr_dbg("[EPUB load] enter: " + bookutil::wide_path_to_utf8(epub_path));
+
     clear();                           // 0. 清理上一本书的缓存与解析结果（内部自行加锁）
 
     // 1. 全程持 zip 锁：初始化、OCF/OPF/TOC 解析、字数统计期间 zip 句柄独占，
@@ -698,6 +702,7 @@ bool EPUBBook::load(const std::wstring& epub_path)
         !mz_zip_reader_init_cfile(&zip, m_zip_file,
             static_cast<mz_uint64>(fsz), 0)) {
         if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // 打开失败也释放句柄
+        sr_dbg("[EPUB load] zip init FAILED (fopen fsz=" + std::to_string(fsz) + ")");
         //mz_zip_error err = mz_zip_get_last_error(&zip);
         //std::string err_msg;
 
@@ -750,9 +755,12 @@ bool EPUBBook::load(const std::wstring& epub_path)
     parse_opf();
     parse_encryption();   // F1：混淆字体解密准备（需在 parse_opf 之后取 dc:identifier）
     parse_toc();
+    sr_dbg("[EPUB load] parsed: rootfile='" + m_ocf_pkg.rootfile + "' spine=" +
+          std::to_string(m_ocf_pkg.spine.size()));
 
     // 无法定位 OPF 或 spine 为空的文件不是可阅读的 EPUB
     if (m_ocf_pkg.rootfile.empty() || m_ocf_pkg.spine.empty()) {
+        sr_dbg("[EPUB load] reject: rootfile/spine empty");
         return false;
     }
 
@@ -762,6 +770,7 @@ bool EPUBBook::load(const std::wstring& epub_path)
         m_total_words += HtmlWordCounter::count_words(get_string_locked(spine.href));
     }
 
+    sr_dbg("[EPUB load] OK words=" + std::to_string(m_total_words));
     return true;
 }
 std::string EPUBBook::get_current_dir()
@@ -1025,6 +1034,10 @@ void EPUBBook::parse_opf() {
             const char* ct = it->Attribute("content");
             if (nm && ct && strcmp(nm, "cover") == 0)
                 m_ocf_pkg.meta["cover"] = ct;
+            // F6：EPUB3 包级固定版式声明 <meta property="rendition:layout">pre-paginated</meta>
+            const char* prop = it->Attribute("property");
+            if (prop && strcmp(prop, "rendition:layout") == 0 && it->GetText())
+                m_ocf_pkg.meta["rendition:layout"] = it->GetText();
         }
     }
 }

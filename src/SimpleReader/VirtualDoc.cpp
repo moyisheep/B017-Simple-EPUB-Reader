@@ -601,6 +601,33 @@ void VirtualDoc::reset_chapters()
 // 前置声明：定义在本文件后部匿名命名空间（P1 分页节），回填时按章重建章内页起点
 namespace { std::vector<float> p1_break_chapter_pages(litehtml::document* doc, float page_h); }
 
+namespace {
+    // F6 FXL：从章 head 提取 <meta name="viewport" content="width=W, height=H">
+    //（属性顺序不敏感；宽高任一缺失视为无效）
+    bool fxl_parse_viewport(const std::string& head_html, float& vw, float& vh)
+    {
+        static const std::regex reTag(R"(<meta\b[^>]*viewport[^>]*>)",
+            std::regex::icase | std::regex::optimize);
+        std::smatch m;
+        if (!std::regex_search(head_html, m, reTag)) return false;
+        const std::string tag = m.str();
+        static const std::regex reDim(R"((width|height)\s*=\s*([\d.]+))",
+            std::regex::icase | std::regex::optimize);
+        float w = 0.0f, h = 0.0f;
+        for (auto it = std::sregex_iterator(tag.begin(), tag.end(), reDim);
+            it != std::sregex_iterator(); ++it) {
+            const std::string& key = (*it)[1].str();
+            const bool isW = key.size() == 5 &&   // "width"（size 全等即排除 height，无需大小写转换库）
+                std::tolower((unsigned char)key[0]) == 'w';
+            const float v = (float)atof((*it)[2].str().c_str());
+            if (isW) w = v; else h = v;
+        }
+        if (w <= 1.0f || h <= 1.0f) return false;
+        vw = w; vh = h;
+        return true;
+    }
+}
+
 // worker 专用：以视口所在章为中心裁剪窗口。doc 与 HTML 源淘汰，高度/页起点保留
 //（页表只依赖高度，无需重建）；容器侧 m_docs 为 shared_ptr 副本，本任务完成点的
 // WM_EPUB_CACHE_UPDATED adopt 后自然释放。
@@ -668,6 +695,16 @@ bool VirtualDoc::fill_evicted(int spine_id)
     try { PreprocessHTML(html); } catch (...) { return false; }
     auto block = get_html_block(html, spine_id);
 
+    // F6 FXL：与 worker 主路径同口径——viewport meta 刷新 + 定渲染宽度
+    {
+        float fxl_w = 0.0f, fxl_h = 0.0f;
+        if (m_book->is_fxl() && fxl_parse_viewport(block.head, fxl_w, fxl_h)) {
+            m_fxlVW.store(fxl_w, std::memory_order_relaxed);
+            m_fxlVH.store(fxl_h, std::memory_order_relaxed);
+        }
+    }
+    const bool fxl = m_book->is_fxl() && m_fxlVW.load(std::memory_order_relaxed) > 1.0f;
+
     // 组装/CSS/JS 与 worker 主路径同口径（保证高度确定性）
     std::string full;
     {
@@ -694,18 +731,21 @@ bool VirtualDoc::fill_evicted(int spine_id)
                std::to_string(g_cfg.font_size) + "px !important;}\n";
     if (g_cfg.body_font_family_override && !g_cfg.font_name.empty())
         css += "body,p,li,div,span{font-family:'" + g_cfg.font_name + "' !important;}\n";
-    if (!g_cfg.page_mode)
+    if (!g_cfg.page_mode && !(m_book && m_book->is_fxl()))
         css += "html,body{height:auto !important;min-height:0 !important;}\n";
 
     auto doc = litehtml::document::createFromString(
         { full.c_str(), litehtml::encoding::utf_8 }, m_container.get(), litehtml::master_css, css);
     if (!doc) return false;
-    doc->render(g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width);
+    doc->render(fxl ? m_fxlVW.load(std::memory_order_relaxed)
+                    : (g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width));
 
     const float h = static_cast<float>(doc->height());
     std::vector<float> cuts;
     if (g_cfg.page_mode)
-        cuts = p1_break_chapter_pages(doc.get(), (float)g_cfg.page_content_h());
+        cuts = p1_break_chapter_pages(doc.get(),
+            fxl ? m_fxlVH.load(std::memory_order_relaxed)
+                : (float)g_cfg.page_content_h());
 
     const float delta = h - old_h;
     float delta_msg = 0.0f;
@@ -1770,6 +1810,18 @@ void VirtualDoc::workerLoop()
         if (task.is_switch)
             html = search_inject_anchor(std::move(html), task.chapterId);
 
+        // F6 FXL：固定版式书按章 viewport meta 定渲染宽度/分页高度；某章缺 meta 时
+        // 沿用上一章值（同书尺寸一致）。非 FXL 书零开销（仅一次 is_fxl 虚调用）。
+        const bool book_fxl = book && book->is_fxl();
+        {
+            float fxl_w = 0.0f, fxl_h = 0.0f;
+            if (book_fxl && fxl_parse_viewport(target->head, fxl_w, fxl_h)) {
+                m_fxlVW.store(fxl_w, std::memory_order_relaxed);
+                m_fxlVH.store(fxl_h, std::memory_order_relaxed);
+            }
+        }
+        const bool fxl = book_fxl && m_fxlVW.load(std::memory_order_relaxed) > 1.0f;
+
         /* ---------- 4. 渲染本章 ---------- */
 
         std::string css = g_globalCSS;
@@ -1786,8 +1838,9 @@ void VirtualDoc::workerLoop()
         // html,body{height:100% !important}——分章模式下每章文档都被垫高到
         // 视口高度（短章尤甚），连续滚动时章间出现大面积空白（内容不连续）。
         // 连续模式追加 height:auto 覆盖，章高回归内容高度；分页模式保持 100%
-        //（每页即视口高度，语义正确）。
-        if (!g_cfg.page_mode)
+        //（每页即视口高度，语义正确）。F6 FXL：固定版式依赖作者声明的定尺寸
+        //（body height 100% + 绝对定位），覆盖会塌陷，同样跳过。
+        if (!g_cfg.page_mode && !fxl)
             css += "html,body{height:auto !important;min-height:0 !important;}\n";
 
         {
@@ -1826,7 +1879,9 @@ void VirtualDoc::workerLoop()
         TimerOutput::Instance().print();
         timer = std::make_unique<Timer>("【渲染耗时】");
 
-        doc->render(g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width);
+        // F6 FXL：按章声明的 viewport 宽渲染（doc 坐标 = 视口元数据），非 FXL 不变
+        doc->render(fxl ? m_fxlVW.load(std::memory_order_relaxed)
+                        : (g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width));
 
         {
             static const bool s_dbg = [] {
@@ -1894,10 +1949,13 @@ void VirtualDoc::workerLoop()
             std::lock_guard<std::mutex> lk(g_vdStateMtx);
             target->height = h;
         }
-        // P1 分页：本章切页（在 move 前计算），随后与缓存一起入表并重建全局页表
+        // P1 分页：本章切页（在 move 前计算），随后与缓存一起入表并重建全局页表。
+        // F6 FXL：分页高度用章声明的 viewport 高（固定版式一页=一屏）。
         std::vector<float> cuts;
         if (g_cfg.page_mode)
-            cuts = p1_break_chapter_pages(doc.get(), (float)g_cfg.page_content_h());
+            cuts = p1_break_chapter_pages(doc.get(),
+                fxl ? m_fxlVH.load(std::memory_order_relaxed)
+                    : (float)g_cfg.page_content_h());
         {
             std::lock_guard<std::mutex> lk(m_taskMtx);
             if (task.insertAtFront) {

@@ -161,7 +161,18 @@ void UpdateCache()
     g_vd->update_doc(h);
 
 
-    if (g_cfg.page_mode)
+    // F6 FXL：固定版式书按章 viewport meta 适配整页（min 宽高比，横向 letterbox
+    // 居中；纵向 letterbox 由 present 顶部对齐呈现——最小实现不做垂直居中）
+    float fxl_w = 0.0f, fxl_h = 0.0f;
+    const bool fxl = g_book && g_book->is_fxl() && g_vd && g_vd->fxl_viewport(fxl_w, fxl_h);
+    if (fxl)
+    {
+        const float zoom = std::min((float)raw_w / (fxl_w * dpi_s), (float)raw_h / (fxl_h * dpi_s));
+        if (g_cMain) g_cMain->m_zoom_factor = zoom;
+        const float doc_w = (float)raw_w / (zoom * dpi_s);
+        g_center_offset = (doc_w - fxl_w) * 0.5f;
+    }
+    else if (g_cfg.page_mode)
     {
         // P1 分页：缩放按窗口适配整页，统一用客户区原始像素计算
         //（与 SimpleContainer::resize 同一公式，两处结果一致），页水平居中。

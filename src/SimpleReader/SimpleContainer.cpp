@@ -1993,18 +1993,31 @@ void SimpleContainer::resize(int w, int h)
     // batch10（E1）：w/h 退化（0 或负）时跳过缩放与居中更新——zw/zh 除以纸面尺寸
     // 会把 m_zoom_factor 写成 0，随后的 get_viewport 除零产生垃圾视口高度，
     // body{height:100%} 解析爆炸（章节高度 1329351px 根因链第一环）
-    if (g_cfg.page_mode && w > 0 && h > 0)
+    if (w > 0 && h > 0)
     {
         // 渲染 DC 按 m_dpi_x 设置过 DPI，doc 坐标 -> 物理像素 = zoom * dpi_s，
         // 适配计算必须带 dpi_s，否则 125% 下列距/纸面尺寸放大 1.25 倍超出窗口。
         const float dpi_s = dc_dpi_scale();
-        const float zw = (float)w / ((float)g_cfg.page_phys_w() * dpi_s);
-        const float zh = (float)h / ((float)g_cfg.page_phys_h() * dpi_s);
-        m_zoom_factor = (zw < zh) ? zw : zh;
-        // 与 Tools.cpp UpdateCache 同口径：g_center_offset 是 present() 缩放前的
-        // **文档坐标**，可视宽 = w / (zoom * dpi_s)；按纸面内容列宽居中。
-        const float doc_w = (float)w / (m_zoom_factor * dpi_s);
-        g_center_offset = static_cast<int>((doc_w - (float)g_cfg.page_content_w()) * 0.5f);
+        // F6 FXL：固定版式书按章 viewport meta 适配整页（与 Tools.cpp UpdateCache
+        // 同口径；g_book/g_vd 为激活实例指针，与既有全局口径一致）
+        float fxl_w = 0.0f, fxl_h = 0.0f;
+        const bool fxl = g_book && g_book->is_fxl() && g_vd && g_vd->fxl_viewport(fxl_w, fxl_h);
+        if (fxl)
+        {
+            m_zoom_factor = std::min((float)w / (fxl_w * dpi_s), (float)h / (fxl_h * dpi_s));
+            const float doc_w = (float)w / (m_zoom_factor * dpi_s);
+            g_center_offset = static_cast<int>((doc_w - fxl_w) * 0.5f);
+        }
+        else if (g_cfg.page_mode)
+        {
+            const float zw = (float)w / ((float)g_cfg.page_phys_w() * dpi_s);
+            const float zh = (float)h / ((float)g_cfg.page_phys_h() * dpi_s);
+            m_zoom_factor = (zw < zh) ? zw : zh;
+            // 与 Tools.cpp UpdateCache 同口径：g_center_offset 是 present() 缩放前的
+            // **文档坐标**，可视宽 = w / (zoom * dpi_s)；按纸面内容列宽居中。
+            const float doc_w = (float)w / (m_zoom_factor * dpi_s);
+            g_center_offset = static_cast<int>((doc_w - (float)g_cfg.page_content_w()) * 0.5f);
+        }
     }
 }
 

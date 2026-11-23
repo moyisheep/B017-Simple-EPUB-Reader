@@ -87,6 +87,13 @@ public:
         return m_ocf_pkg.progression == "rtl";
     }
 
+    // F6 FXL：包级 rendition:layout=pre-paginated（spine 级 refinement 不在最小实现范围）
+    bool is_fxl() const override
+    {
+        auto it = m_ocf_pkg.meta.find("rendition:layout");
+        return it != m_ocf_pkg.meta.end() && it->second == "pre-paginated";
+    }
+
     void clear() override;
 
 

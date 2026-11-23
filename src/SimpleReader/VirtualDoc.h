@@ -90,6 +90,14 @@ public:
     std::vector<int>                m_page_ch;
     std::vector<float>              m_page_top;
     void rebuild_page_table();
+    // F6 FXL：固定版式书当前章 viewport meta 尺寸（doc 单位，0=未就绪/非 FXL）。
+    // UI 侧 UpdateCache / SimpleContainer::resize 据此计算 min(w/vw,h/vh) 整页适配 zoom。
+    bool fxl_viewport(float& vw, float& vh) const
+    {
+        vw = m_fxlVW.load(std::memory_order_relaxed);
+        vh = m_fxlVH.load(std::memory_order_relaxed);
+        return vw > 1.0f && vh > 1.0f;
+    }
     // V-1：原 m_isReloading/m_isAnchor 原子标志已删除——重排/锚点意图改为
     // 随 WM_EPUB_CACHE_UPDATED 的 WPARAM 标志位传递（per-task，无跨消息误消费）
     float m_percent = 0.0;
@@ -146,6 +154,10 @@ private:
     void trim_cache_window();                  // worker 专用：任务完成点裁剪窗口
     bool fill_evicted(int spine_id);           // worker 专用：槽位原地重解析被淘汰的章
     void ensure_window_docs();                 // UI 线程（update_doc）：邻域空槽入队回填
+
+    // worker 专用（F6）：章 head 解析 viewport meta 后写入
+    std::atomic<float> m_fxlVW{ 0.0f };
+    std::atomic<float> m_fxlVH{ 0.0f };
 
 
     float get_height();

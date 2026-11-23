@@ -16,6 +16,7 @@
 #include "BookFactory.h"
 #include "TabManager.h"      // S-1 阶段 2：每标签独立 Book + VirtualDoc 实例
 #include "Lang.h"
+#include "DebugLog.h"        // SR_DEBUG=1 排障日志（常驻，见 DebugLog.h）
 
 #include <algorithm>
 #include <atomic>
@@ -258,6 +259,7 @@ bool open_book_path(const std::wstring& path)
     OutputDebugStringW(L"[open_book_path] called: ");
     OutputDebugStringW(path.c_str());
     OutputDebugStringW(L"\n");
+    sr_dbg("[open_book_path] " + w2a(path));
 
     // Do not replace the current book while a previous parser still owns it.
     if (g_parse_task.valid() &&
@@ -421,6 +423,7 @@ void flush_pending_open()
 
 void on_book_parsed(ULONG_PTR generation)
 {
+    sr_dbg("[on_book_parsed] gen=" + std::to_string(generation));
     // batch32 D2：解析忙期间暂存的开书请求，在完成点（成功/失败）自动补开
     flush_pending_open();
     if (generation != g_loadGeneration.load(std::memory_order_acquire))
@@ -522,6 +525,7 @@ void on_book_parsed(ULONG_PTR generation)
 
 void on_book_load_error(WPARAM wp, LPARAM lp)
 {
+    sr_dbg("[on_book_load_error] gen=" + std::to_string(static_cast<ULONG_PTR>(wp)));
     // batch32 D2：加载失败同样是解析完成点，补开暂存请求
     flush_pending_open();
     wchar_t* msg = (wchar_t*)lp;

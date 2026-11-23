@@ -79,4 +79,8 @@ public:
     // F3 封面提取：返回封面图原始字节（PNG/JPEG 等，交上层按魔数解码）；
     // 无封面或提取失败返回空。默认不支持，格式类按各自惯例覆写。
     virtual std::vector<uint8_t> get_cover() { return {}; }
+
+    // F6 FXL：rendition:layout=pre-paginated（固定版式电子书），渲染按章节
+    // viewport meta 定尺寸、窗口自适应缩放。默认否。
+    virtual bool is_fxl() const { return false; }
 };
