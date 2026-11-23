@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <utility>
+#include <vector>
 
 #include <gdiplus.h>            // snapshot_png 的 GDI+ PNG 落盘（原容器同款）
 #pragma comment(lib, "gdiplus.lib")
@@ -430,10 +433,23 @@ void D2DBackend::draw_image(const litehtml::background_layer& layer, const std::
             D2D1::BitmapProperties(
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                     D2D1_ALPHA_MODE_PREMULTIPLIED));
+        // batch31 修复：draw_image 接口契约 = RGBA straight（容器解码已改产真
+        // RGBA——stbi 原生 RGBA、lunasvg convertToRGBA；Skia 按 RGBA 直接消费）。
+        // D2D 位图格式 B8G8R8A8 需 BGRA：创建前 R/B 换序（缓存位图只换一次）。
+        // 行宽 = img_w_px*4（源缓冲 stride 可能大于行宽，逐行拷贝）。
+        const std::size_t row_w = static_cast<std::size_t>(img_w_px) * 4;
+        std::vector<std::uint8_t> bgra(row_w * static_cast<std::size_t>(img_h_px));
+        for (int r = 0; r < img_h_px; ++r) {
+            const std::uint8_t* src = rgba + static_cast<std::size_t>(r) * stride;
+            std::uint8_t* dst = bgra.data() + static_cast<std::size_t>(r) * row_w;
+            std::memcpy(dst, src, row_w);
+            for (std::size_t o = 0; o < row_w; o += 4)
+                std::swap(dst[o], dst[o + 2]);
+        }
         m_dc->CreateBitmap(
             D2D1::SizeU(static_cast<UINT>(img_w_px), static_cast<UINT>(img_h_px)),
-            rgba,
-            static_cast<UINT>(stride),
+            bgra.data(),
+            static_cast<UINT>(row_w),
             bp,
             &bmp);
         if (!bmp) return;
@@ -480,9 +496,21 @@ void D2DBackend::draw_image_rgba(float x, float y, float w, float h,
     // rgba 至少含 (int)h 行 stride 字节
     D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    // batch31 修复：接口契约 = RGBA straight，D2D 位图需 BGRA——R/B 换序后再建
+    const UINT pw = static_cast<UINT>(std::max(1.0f, w));
+    const UINT ph = static_cast<UINT>(std::max(1.0f, h));
+    const std::size_t row_w = static_cast<std::size_t>(pw) * 4;
+    std::vector<std::uint8_t> bgra(row_w * static_cast<std::size_t>(ph));
+    for (UINT r = 0; r < ph; ++r) {
+        const std::uint8_t* src = rgba + static_cast<std::size_t>(r) * stride;
+        std::uint8_t* dst = bgra.data() + static_cast<std::size_t>(r) * row_w;
+        std::memcpy(dst, src, row_w);
+        for (std::size_t o = 0; o < row_w; o += 4)
+            std::swap(dst[o], dst[o + 2]);
+    }
     Microsoft::WRL::ComPtr<ID2D1Bitmap> bmp;
-    if (FAILED(m_dc->CreateBitmap(D2D1::SizeU((UINT)std::max(1.0f, w), (UINT)std::max(1.0f, h)),
-                                  rgba, (UINT)stride, bp, &bmp)))
+    if (FAILED(m_dc->CreateBitmap(D2D1::SizeU(pw, ph),
+                                  bgra.data(), static_cast<UINT>(row_w), bp, &bmp)))
         return;
     const float iw = float(bmp->GetPixelSize().width);
     const float ih = float(bmp->GetPixelSize().height);

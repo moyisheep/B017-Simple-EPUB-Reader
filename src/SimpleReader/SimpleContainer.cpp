@@ -100,6 +100,10 @@ static ImageFrame decode_img(const std::vector<uint8_t>& mf, const char* ext)
         frame.width = svgBmp.width();
         frame.height = svgBmp.height();
         frame.stride = frame.width * 4;
+        // batch31 修复：lunasvg Bitmap 原生 ARGB（字节序 BGRA），先转真 RGBA——
+        // draw_image 接口契约 = RGBA straight（Skia/Software 按RGBA 消费；
+        // D2D 回滚分支在后端内部自行转 BGRA）
+        svgBmp.convertToRGBA();
         frame.rgba.assign(
             reinterpret_cast<const uint8_t*>(svgBmp.data()),
             reinterpret_cast<const uint8_t*>(svgBmp.data()) + frame.stride * frame.height);
@@ -118,9 +122,11 @@ static ImageFrame decode_img(const std::vector<uint8_t>& mf, const char* ext)
         frame.width = w;
         frame.height = h;
         frame.stride = w * 4;
+        // batch31 修复：stbi 原生输出即 RGBA，此前的 R/B 交换是误操作
+        //（注释写"BGRA→RGBA"但实际把缓冲变成了 BGRA——恰与 D2D 的 B8G8R8A8
+        // 位图格式互补才一直显示正常；Skia 按 RGBA 消费后红蓝互换）。
+        // 缓冲语义以 draw_image 接口契约为准 = RGBA straight。
         frame.rgba.assign(pixels, pixels + frame.stride * h);
-        for (size_t i = 0; i < frame.rgba.size(); i += 4)
-            std::swap(frame.rgba[i], frame.rgba[i + 2]);   // BGRA → RGBA
         stbi_image_free(pixels);
     }
     }
@@ -837,7 +843,7 @@ void SimpleContainer::addImageCache(std::string hash, std::string svg)
     lunasvg::Bitmap svgBmp = doc->renderToBitmap();
     if (svgBmp.isNull()) return;
 
-    //svgBmp.convertToRGBA();   // 1. 原地转格式
+    svgBmp.convertToRGBA();   // batch31 修复：lunasvg 原生 BGRA → 真 RGBA（接口契约）
     ImageFrame frame;
     frame.width = svgBmp.width();
     frame.height = svgBmp.height();
