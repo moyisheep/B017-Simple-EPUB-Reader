@@ -131,7 +131,7 @@ public:
 static void apply_night_mode()
 {
     g_cfg.background_color = g_cfg.night_mode
-        ? D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f }   // #1e1e1e
+        ? Color4F{ 0.118f, 0.118f, 0.118f, 1.0f }   // #1e1e1e
         : g_cfg.default_background_color;
     if (g_cMain) g_cMain->apply_theme();
     // 无书时 g_cHome 也需重绘；视图窗口同步刷新

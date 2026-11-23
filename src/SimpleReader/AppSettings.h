@@ -7,30 +7,27 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
-#include <gdiplus.h>
-#include <windef.h>
-#include <d2d1.h>
 #else
-// Linux/macOS：wx 壳只使用 AppSettings 的标量/字符串字段，颜色字段用轻量
-// 替身占位，避免把 GDI+/D2D1 带进跨平台构建。theme::current() 才是 Linux
-// 渲染的实际颜色来源。
-namespace Gdiplus {
-struct Color {
-    unsigned char a = 0, r = 0, g = 0, b = 0;
-    Color() = default;
-    Color(unsigned char A, unsigned char R, unsigned char G, unsigned char B)
-        : a(A), r(R), g(G), b(B) {}
-};
-}
+// Linux/macOS：只依赖 Win32 的 COLORREF 别名（0x00BBGGRR 位布局，TocPanel
+// 等仅 Windows 消费者经 RGB()/GetRValue 使用）。渲染类颜色一律用下方
+// 可移植 Color4F / ColorRGBA8，不再把 GDI+/D2D1 类型带进跨平台构建。
 using COLORREF = unsigned int;
-namespace D2D1 {
-struct ColorF {
-    float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
-    ColorF() = default;
-    ColorF(float R, float G, float B, float A = 1.0f) : r(R), g(G), b(B), a(A) {}
-};
-}
 #endif
+
+// E5 可移植颜色：
+//   Color4F    —— 正文/背景等渲染色（r,g,b,a ∈ 0..1），替代 D2D1::ColorF；
+//   ColorRGBA8 —— 滚动条等 8bit 色（A,R,G,B 序，沿用 Gdiplus::Color 语义），
+//                 消费方在使用处转换为平台类型（如 Gdiplus::Color）。
+struct Color4F {
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
+    Color4F() = default;
+    Color4F(float R, float G, float B, float A = 1.0f) : r(R), g(G), b(B), a(A) {}
+};
+struct ColorRGBA8 {
+    uint8_t a = 0, r = 0, g = 0, b = 0;
+    ColorRGBA8() = default;
+    ColorRGBA8(uint8_t A, uint8_t R, uint8_t G, uint8_t B) : a(A), r(R), g(G), b(B) {}
+};
 
 // S-1 阶段 1：快照多标签的单条会话。book_path 为宽路径（中文路径安全）；
 // spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
@@ -105,10 +102,10 @@ struct AppSettings {
 
 
 
-    // 1) GDI+ 颜色（A=255 不透明）
-    Gdiplus::Color scrollbar_slider_color{ 255, 238, 165, 102 };
-    Gdiplus::Color scrollbar_dot_color_highlight{ 255, 238, 165, 102 };
-    Gdiplus::Color scrollbar_dot_color{ 209, 202, 197, 80 };
+    // 1) 滚动条 8bit 色（A,R,G,B 序）
+    ColorRGBA8 scrollbar_slider_color{ 255, 238, 165, 102 };
+    ColorRGBA8 scrollbar_dot_color_highlight{ 255, 238, 165, 102 };
+    ColorRGBA8 scrollbar_dot_color{ 209, 202, 197, 80 };
 #ifdef _WIN32
     COLORREF highlight_color_cr = RGB(238, 165, 102);  // #eea566
     COLORREF hover_color_cr = RGB(240, 240, 240);
@@ -116,26 +113,9 @@ struct AppSettings {
     COLORREF highlight_color_cr = 0x0066A5EEu;
     COLORREF hover_color_cr = 0x00F0F0F0u;
 #endif
-    // 2) D2D1 颜色（保持原透明度 0.4，可按需改）
-    D2D1::ColorF highlight_color_d2d{
-        238.0f / 255.0f,  // R
-        165.0f / 255.0f,  // G
-        102.0f / 255.0f,  // B
-        0.4f              // A
-    };
-
-    D2D1::ColorF default_background_color{
-        255.0f / 255.0f,  // R
-        255.0f / 255.0f,  // G
-        255.0f / 255.0f,  // B
-        1.0f              // A
-    };
-    D2D1::ColorF background_color{
-    255.0f / 255.0f,  // R
-    255.0f / 255.0f,  // G
-    255.0f / 255.0f,  // B
-    1.0f              // A
-    };
+    // 2) 正文/背景渲染色（r,g,b,a ∈ 0..1）
+    Color4F default_background_color{ 1.0f, 1.0f, 1.0f, 1.0f };  // 白
+    Color4F background_color{ 1.0f, 1.0f, 1.0f, 1.0f };          // 白
 
     // 显示主题：0 白天 / 1 夜间
     int night_mode = 0;

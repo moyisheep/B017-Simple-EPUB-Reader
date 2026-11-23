@@ -134,7 +134,7 @@ std::string cr_to_hex(COLORREF c)
     return buf;
 }
 
-std::string d2d_to_hex(D2D1_COLOR_F c)
+std::string d2d_to_hex(Color4F c)
 {
     char buf[16];
     sprintf_s(buf, "#%02X%02X%02X",

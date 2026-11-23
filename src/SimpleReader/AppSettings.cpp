@@ -164,7 +164,7 @@ namespace {
         char c1 = 0, c2 = 0;
         std::istringstream iss(bg);
         if ((iss >> r >> c1 >> g >> c2 >> b) && c1 == ',' && c2 == ',' && s.night_mode == 0)
-            s.background_color = D2D1::ColorF{ r / 255.0f, g / 255.0f, b / 255.0f, 1.0f };
+            s.background_color = Color4F{ r / 255.0f, g / 255.0f, b / 255.0f, 1.0f };
     }
 
 #ifdef _WIN32
@@ -286,7 +286,7 @@ namespace {
         s.ui_lang = GetPrivateProfileIntW(L"view", L"ui_lang", 0, file);
         s.page_preset = GetPrivateProfileIntW(L"view", L"page_preset", 0, file);
         if (s.night_mode) {
-            s.background_color = D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f };
+            s.background_color = Color4F{ 0.118f, 0.118f, 0.118f, 1.0f };
         }
 
         wchar_t buf[64] = {};
@@ -482,7 +482,7 @@ namespace {
         s.displayFrameRate          = view["display_frame_rate"].value_or<int>(1) != 0;
         s.autoscroll_px             = view["autoscroll_px"].value_or<int>(0);
         if (s.night_mode) {
-            s.background_color = D2D1::ColorF{ 0.118f, 0.118f, 0.118f, 1.0f };
+            s.background_color = Color4F{ 0.118f, 0.118f, 0.118f, 1.0f };
         }
 
         const auto comic = doc["comic"];

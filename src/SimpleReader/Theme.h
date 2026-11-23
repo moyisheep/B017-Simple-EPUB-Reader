@@ -2,28 +2,24 @@
 
 // ============================================================================
 // C2 主题系统：token 化颜色（报告 05 设计）。
-// 一份定义 → COLORREF（GDI/GDI+ 自绘窗口）与 D2D1_COLOR_F（正文渲染）双视图。
+// 一份定义 → COLORREF（GDI/GDI+ 自绘窗口）与 Color4F（正文渲染）双视图。
 // 预设：light / sepia / dark / green / contrast；夜间模式（night_mode）保留为
 // theme_id 的旧别名（== dark），旧代码路径零改动继续工作。
 // ============================================================================
 
 #ifdef _WIN32
 #include <Windows.h>
-#include <d2d1.h>
 #else
-// Linux/macOS：与 AppSettings.h（batch12）同款模式——GDI+/D2D1 用轻量替身
-// 占位。替身定义**复用** AppSettings.h 既有实现（COLORREF=unsigned int、
-// D2D1::ColorF、Gdiplus::Color），避免两份结构定义在同一 TU 冲突；
-// 此处仅补 Theme.cpp 需要的 D2D1_COLOR_F 别名与 Win32 RGB 宏等价物。
-// Windows 语义对照：COLORREF = 0x00BBGGRR（RGB 宏按同一位布局合成）。
+// Linux/macOS：COLORREF 别名复用 AppSettings.h；RGB 宏此处补齐 Win32 等价物
+// （COLORREF = 0x00BBGGRR 位布局）。渲染色统一用 AppSettings.h 的 Color4F。
 #include "AppSettings.h"
-using D2D1_COLOR_F = D2D1::ColorF;
 #ifndef RGB
 #define RGB(r, g, b) ((unsigned int)((unsigned char)(r) \
     | ((unsigned int)(unsigned char)(g) << 8) \
     | ((unsigned int)(unsigned char)(b) << 16)))
 #endif
 #endif
+#include "AppSettings.h"   // Color4F（Windows/Linux 同源）
 
 namespace theme {
 
@@ -39,7 +35,7 @@ struct ThemeTokens {
     COLORREF scrollbar_track;  // 滚动条底
     COLORREF scrollbar_dot;    // 章节点
     COLORREF scrollbar_active; // 当前章节点
-    D2D1_COLOR_F content_bg;   // 正文背景（D2D）
+    Color4F content_bg;        // 正文背景（可移植渲染色）
 };
 
 // 预设 ID（持久化到 settings.ini [theme] theme_id）

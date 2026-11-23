@@ -76,7 +76,7 @@ static void fill_all(AppSettings& s)
     s.page_margin_mm = 12;
     s.tooltip_width = 640;
     s.font_name = "微软雅黑";   // UTF-8 中文
-    s.background_color = D2D1::ColorF{ 10.0f / 255.0f, 20.0f / 255.0f, 30.0f / 255.0f, 1.0f };
+    s.background_color = Color4F{ 10.0f / 255.0f, 20.0f / 255.0f, 30.0f / 255.0f, 1.0f };
     s.paragraph_spacing_px = 7;
     s.first_line_indent_em = 2.25f;
     s.text_align_justify = true;

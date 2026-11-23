@@ -140,6 +140,9 @@ void ScrollBarEx::OnPaint()
             Gdiplus::SolidBrush br(c);
             g.FillEllipse(&br, CX - r, y - r, 2 * r, 2 * r);
         }
+        // E5：settings 颜色字段为 ColorRGBA8，在使用处转 Gdiplus::Color（A,R,G,B 同序）
+        const auto& hl = g_cfg.scrollbar_dot_color_highlight;
+
         /* 画当前章节的点 */
 
         if (m_hIcon)
@@ -166,7 +169,7 @@ void ScrollBarEx::OnPaint()
         else
         {
             // 如果加载图标失败，回退到原来的圆点绘制
-            Gdiplus::Color c = g_cfg.scrollbar_dot_color_highlight;
+            Gdiplus::Color c(hl.a, hl.r, hl.g, hl.b);
             int r = ACTIVE_R;
             int y = (m_pos.spine_id + 0.5) * step;
             Gdiplus::SolidBrush br(c);
@@ -186,7 +189,7 @@ void ScrollBarEx::OnPaint()
 
         /* 3. 画竖线 */
 
-        Gdiplus::Pen linePen(g_cfg.scrollbar_dot_color_highlight, line_w);
+        Gdiplus::Pen linePen(Gdiplus::Color(hl.a, hl.r, hl.g, hl.b), line_w);
         g.DrawLine(&linePen,
             0,
             barY,

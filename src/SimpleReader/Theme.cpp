@@ -26,7 +26,7 @@ ThemeTokens make_light() {
         RGB(235, 235, 235),   // scrollbar_track
         RGB(209, 202, 197),   // scrollbar_dot
         RGB(238, 165, 102),   // scrollbar_active
-        D2D1_COLOR_F{ 1.f, 1.f, 1.f, 1.f },   // content_bg 白
+        Color4F{ 1.f, 1.f, 1.f, 1.f },   // content_bg 白
     };
 }
 
@@ -42,7 +42,7 @@ ThemeTokens make_sepia() {
         RGB(238, 233, 222),
         RGB(205, 196, 178),
         RGB(191, 144, 80),
-        D2D1_COLOR_F{ 246.f / 255.f, 243.f / 255.f, 233.f / 255.f, 1.f },
+        Color4F{ 246.f / 255.f, 243.f / 255.f, 233.f / 255.f, 1.f },
     };
 }
 
@@ -58,7 +58,7 @@ ThemeTokens make_dark() {
         RGB(38, 38, 38),
         RGB(80, 80, 80),
         RGB(238, 165, 102),
-        D2D1_COLOR_F{ 0.118f, 0.118f, 0.118f, 1.f },
+        Color4F{ 0.118f, 0.118f, 0.118f, 1.f },
     };
 }
 
@@ -74,7 +74,7 @@ ThemeTokens make_green() {
         RGB(198, 214, 196),
         RGB(150, 170, 150),
         RGB(170, 120, 70),
-        D2D1_COLOR_F{ 206.f / 255.f, 222.f / 255.f, 200.f / 255.f, 1.f },
+        Color4F{ 206.f / 255.f, 222.f / 255.f, 200.f / 255.f, 1.f },
     };
 }
 
@@ -90,7 +90,7 @@ ThemeTokens make_contrast() {
         RGB(20, 20, 20),
         RGB(160, 160, 160),
         RGB(255, 200, 0),
-        D2D1_COLOR_F{ 0.f, 0.f, 0.f, 1.f },
+        Color4F{ 0.f, 0.f, 0.f, 1.f },
     };
 }
 
@@ -131,7 +131,7 @@ bool apply(int preset_id)
     // background_color 跟随主题正文色（apply_night_mode/渲染直接读它）
     if (g_cfg.theme_id != preset_id) g_cfg.theme_id = preset_id;
     g_cfg.night_mode = (preset_id == DARK) ? 1 : 0;
-    g_cfg.background_color = D2D1::ColorF(s_tokens.content_bg.r, s_tokens.content_bg.g,
+    g_cfg.background_color = Color4F(s_tokens.content_bg.r, s_tokens.content_bg.g,
         s_tokens.content_bg.b, s_tokens.content_bg.a);
     return changed;
 }

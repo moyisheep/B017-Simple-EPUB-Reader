@@ -53,10 +53,10 @@ static bool sc_dbg_on()
 // 交换链设备链/screenshot 设备读取已整体迁入 render/D2DBackend.cpp；
 // 本文件绘制回调全部为纯转发，present 经 IRenderTarget 编排。
 
-// D2D1::ColorF → web_color（8bit）：颜色通道统一为接口的 web_color；
+// Color4F → web_color（8bit）：颜色通道统一为接口的 web_color；
 // g_cfg 颜色多为 n/255 字面量（byte 精确），主题色经四舍五入（≤1/510 色差，
 // 像素级不可见）
-static litehtml::web_color web_color_of(const D2D1::ColorF& c)
+static litehtml::web_color web_color_of(const Color4F& c)
 {
     auto to_byte = [](float f) {
         const int v = std::lround(f * 255.0f);
