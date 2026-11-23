@@ -51,6 +51,11 @@ public:
     void draw_image(const litehtml::background_layer& layer, const std::string& key,
                     const std::uint8_t* rgba, std::size_t stride,
                     int img_w_px, int img_h_px) override;
+    // cover-fit 单次绘制（no_repeat 路径与平铺几何退化兜底；batch27 阶段 B 从
+    // draw_image 拆出，行为与拆分前完全一致）
+    void draw_image_cover(const litehtml::background_layer& layer,
+                          const std::uint8_t* rgba, std::size_t stride,
+                          int img_w_px, int img_h_px);
     void draw_image_rgba(float x, float y, float w, float h,
                          const std::uint8_t* rgba, std::size_t stride) override;
 

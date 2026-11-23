@@ -25,6 +25,7 @@
 #include <vector>
 
 class SkCanvas;   // 前置声明（成员 canvas() 返回指针；skia 头由实现 TU 引入）
+class SkImage;    // 前置声明（draw_image_repeat 平铺参数；batch27 阶段 B）
 
 namespace render {
 
@@ -65,6 +66,10 @@ public:
     void draw_image(const litehtml::background_layer& layer, const std::string& key,
                     const std::uint8_t* rgba, std::size_t stride,
                     int img_w_px, int img_h_px) override;
+    // background-repeat 平铺（batch27 阶段 B）：平铺轴 SkTileMode::kRepeat，
+    // 几何取 litehtml 烘进 origin_box 的图块矩形；与 SoftwareBackend::draw_image 同语义
+    void draw_image_repeat(const litehtml::background_layer& layer, const SkImage* img,
+                           int img_w_px, int img_h_px);
     void draw_image_rgba(float x, float y, float w, float h,
                          const std::uint8_t* rgba, std::size_t stride) override;
 

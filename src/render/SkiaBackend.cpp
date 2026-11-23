@@ -283,6 +283,14 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     }
     if (!img) return;
 
+    // batch27 阶段 B：repeat 平铺（no_repeat 保持 cover-fit；<img> 元素恒为
+    // no_repeat，见 litehtml el_image.cpp——现有用例行为零变化）
+    const litehtml::background_repeat rep = layer.repeat;
+    if (rep != litehtml::background_repeat_no_repeat) {
+        draw_image_repeat(layer, img.get(), img_w_px, img_h_px);
+        return;
+    }
+
     // cover-fit 数学与 D2DBackend::draw_image 一致（scale = max，居中）
     const float scale = std::max(bw / static_cast<float>(img_w_px),
                                  bh / static_cast<float>(img_h_px));
@@ -299,6 +307,56 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
                      SkRect::MakeLTRB(bg_x, bg_y, bg_x + bg_w, bg_y + bg_h),
                      SkSamplingOptions(SkFilterMode::kLinear), &p,
                      SkCanvas::kFast_SrcRectConstraint);
+    c->restore();
+}
+
+void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer,
+                                         const SkImage* img,
+                                         int img_w_px, int img_h_px) {
+    // batch27 阶段 B：background-repeat 平铺——平铺几何直接采用 litehtml 烘进
+    // layer.origin_box 的结果（background-size 尺寸化 + background-position 定位后
+    // 的图块矩形）；绘制域 = border_box ∩ clip_box。tile 模式：平铺轴 kRepeat，
+    // 非平铺轴限制到单图块（[ax, ax+tw)）。与 SoftwareBackend::draw_image 同语义。
+    SkCanvas* c = canvas();
+    if (!c) return;
+    const float bx = static_cast<float>(layer.border_box.x);
+    const float by = static_cast<float>(layer.border_box.y);
+    const float bw = static_cast<float>(layer.border_box.width);
+    const float bh = static_cast<float>(layer.border_box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+    const litehtml::background_repeat rep = layer.repeat;
+    const bool tile_x = (rep == litehtml::background_repeat_repeat ||
+                         rep == litehtml::background_repeat_repeat_x);
+    const bool tile_y = (rep == litehtml::background_repeat_repeat ||
+                         rep == litehtml::background_repeat_repeat_y);
+    const float tw = static_cast<float>(layer.origin_box.width);
+    const float th = static_cast<float>(layer.origin_box.height);
+    const float ax = static_cast<float>(layer.origin_box.x);
+    const float ay = static_cast<float>(layer.origin_box.y);
+    if (tw <= 0.0f || th <= 0.0f) return;
+    const float cx0 = static_cast<float>(layer.clip_box.x);
+    const float cy0 = static_cast<float>(layer.clip_box.y);
+    const float cx1 = cx0 + static_cast<float>(layer.clip_box.width);
+    const float cy1 = cy0 + static_cast<float>(layer.clip_box.height);
+
+    float ux0 = std::max(bx, cx0), uy0 = std::max(by, cy0);
+    float ux1 = std::min(bx + bw, cx1), uy1 = std::min(by + bh, cy1);
+    if (!tile_x) { ux0 = std::max(ux0, ax); ux1 = std::min(ux1, ax + tw); }
+    if (!tile_y) { uy0 = std::max(uy0, ay); uy1 = std::min(uy1, ay + th); }
+    if (ux0 >= ux1 || uy0 >= uy1) return;
+
+    SkMatrix m = SkMatrix::Translate(ax, ay);
+    auto shader = img->makeShader(tile_x ? SkTileMode::kRepeat : SkTileMode::kClamp,
+                                  tile_y ? SkTileMode::kRepeat : SkTileMode::kClamp,
+                                  SkSamplingOptions(SkFilterMode::kLinear), &m);
+    if (!shader) return;
+    SkPaint p;
+    p.setAntiAlias(false);
+    p.setShader(std::move(shader));
+    c->save();
+    c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));   // 背景不外溢 border_box
+    c->clipRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1));          // 绘制域（含单图块限制）
+    c->drawRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1), p);
     c->restore();
 }
 
@@ -615,7 +673,10 @@ void SkiaRenderTarget::sync_pixels() const {
     const int w = pm.width();
     const int h = pm.height();
     pixels_.assign(static_cast<std::size_t>(w) * h * 4, 255);
-    const bool bgra = (kN32_SkColorType == kBGRA_8888_SkColorType);
+    // 按表面实际 colorType 运行期判定字节序（batch27 修复：原编译期 kN32 判定在
+    // Windows（N32=BGRA）上对显式 kRGBA_8888 表面（9136009 引入）多交换了一次
+    // R/B——Linux N32=RGBA 掩盖了该缺陷，Windows skia 树回归实测暴露）
+    const bool bgra = (pm.info().colorType() == kBGRA_8888_SkColorType);
     for (int y = 0; y < h; ++y) {
         const std::uint8_t* row = static_cast<const std::uint8_t*>(pm.addr(0, y));
         for (int x = 0; x < w; ++x) {

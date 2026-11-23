@@ -8,6 +8,7 @@
 //   4. 三配色变体（Light/Sepia/Dark）
 //   5. 图片原语端到端（image_bytes_provider 注入 BMP → <img> → 像素验证）
 //   6. 无 provider 优雅降级
+//   6b. background-repeat 平铺（repeat/repeat_x 周期性与单图块限制，batch22 缺口 #2）
 //   7. 原语直测（disc/circle/square 列表符号、圆角矩形、多色线性渐变）
 //   8. 词间距（字号同源回归）
 //   9. batch22 缺口对照：真实 radial/conic 渐变、圆角 clip、粗体墨量、AA 过渡
@@ -160,6 +161,47 @@ std::vector<std::uint8_t> make_solid_bmp(int w, int h,
             const std::size_t o = 54 + static_cast<std::size_t>(h - 1 - y) * row_bytes +
                                   static_cast<std::size_t>(x) * 3;
             bmp[o + 0] = b; bmp[o + 1] = g; bmp[o + 2] = r;
+        }
+    return bmp;
+}
+
+// 2×2 图案 BMP（batch27 阶段 B repeat 平铺验证）：TL=red TR=green BL=blue BR=white
+std::vector<std::uint8_t> make_pattern_2x2_bmp() {
+    const int w = 2, h = 2;
+    const int row_bytes = (w * 3 + 3) & ~3;
+    const int data_size = row_bytes * h;
+    const std::size_t file_size = 14 + 40 + static_cast<std::size_t>(data_size);
+    std::vector<std::uint8_t> bmp(file_size, 0);
+    auto put16 = [&](std::size_t o, std::uint16_t v) {
+        bmp[o] = static_cast<std::uint8_t>(v & 0xFF);
+        bmp[o + 1] = static_cast<std::uint8_t>(v >> 8);
+    };
+    auto put32 = [&](std::size_t o, std::uint32_t v) {
+        bmp[o] = static_cast<std::uint8_t>(v & 0xFF);
+        bmp[o + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFF);
+        bmp[o + 2] = static_cast<std::uint8_t>((v >> 16) & 0xFF);
+        bmp[o + 3] = static_cast<std::uint8_t>((v >> 24) & 0xFF);
+    };
+    bmp[0] = 'B'; bmp[1] = 'M';
+    put32(2, static_cast<std::uint32_t>(file_size));
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, static_cast<std::uint32_t>(w));
+    put32(22, static_cast<std::uint32_t>(h));
+    put16(26, 1);
+    put16(28, 24);
+    put32(34, static_cast<std::uint32_t>(data_size));
+    const std::uint8_t px[2][2][3] = {
+        { {255, 0, 0}, {0, 255, 0} },    // y=0 行（文件里最后写入 = BMP 底行）
+        { {0, 0, 255}, {255, 255, 255} } // y=1 行（BMP 顶行）
+    };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const std::size_t o = 54 + static_cast<std::size_t>(h - 1 - y) * row_bytes +
+                                  static_cast<std::size_t>(x) * 3;
+            bmp[o + 0] = px[y][x][2];
+            bmp[o + 1] = px[y][x][1];
+            bmp[o + 2] = px[y][x][0];
         }
     return bmp;
 }
@@ -334,6 +376,59 @@ int main(int argc, char** argv) {
         check(pixel_is(rgb.data(), 90, 55, w, 3, 255, 255, 255, 10),
               "no-provider image area stays background");
         check(provider_calls == 0, "no-provider: provider never called");
+    }
+
+    // ---- 6b. background-repeat 平铺（batch27 阶段 B：batch22 缺口 #2 收口） ----
+    // 图案 2×2（TL=red TR=green BL=blue BR=white），平铺几何 = litehtml 烘进
+    // origin_box 的图块矩形（position 0%,0% → 锚点 = padding box 左上）。
+    {
+        const std::vector<std::uint8_t> pat_bmp = make_pattern_2x2_bmp();
+        provider_calls = 0;
+        render::image_bytes_provider tile_provider =
+            [&](const std::string& url) -> std::vector<std::uint8_t> {
+                if (url == "test://tile") { ++provider_calls; return pat_bmp; }
+                return {};
+            };
+        const std::string rep_html =
+            "<html><body style='margin:0;background:#808080;'>"
+            "<div style='margin:10px 10px 0 10px;width:20px;height:20px;"
+            "background-image:url(test://tile);background-repeat:repeat;'></div>"
+            "<div style='margin:0 10px;width:20px;height:20px;"
+            "background-image:url(test://tile);background-repeat:repeat-x;'></div>"
+            "</body></html>";
+        const std::string rep_ppm = (out / "09_bg_repeat.ppm").string();
+        check(render::render_html_to_ppm(rep_html, rep_ppm, 100, 100, tile_provider,
+                                         render::HeadlessBackend::Skia),
+              "bg-repeat HTML PPM render");
+        {
+            int w = 0, h = 0;
+            std::vector<std::uint8_t> rgb;
+            check(load_ppm(rep_ppm, w, h, rgb), "bg-repeat PPM parseable");
+            const auto pxm = [&](int x, int y, int r, int g, int b, int tol) {
+                const bool ok = pixel_is(rgb.data(), x, y, w, 3, r, g, b, tol);
+                if (!ok) {
+                    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 3;
+                    std::cout << "    [probe] (" << x << "," << y << ") actual=("
+                              << static_cast<int>(rgb[i]) << ","
+                              << static_cast<int>(rgb[i + 1]) << ","
+                              << static_cast<int>(rgb[i + 2]) << ") expect=("
+                              << r << "," << g << "," << b << ")\n";
+                }
+                return ok;
+            };
+            // repeat：水平/垂直 2px 周期
+            check(pxm(10, 10, 255, 0, 0, 10), "bg-repeat: tile origin TL red");
+            check(pxm(11, 10, 0, 255, 0, 10), "bg-repeat: TR green");
+            check(pxm(12, 10, 255, 0, 0, 10), "bg-repeat: horizontal period 2");
+            check(pxm(10, 11, 0, 0, 255, 10), "bg-repeat: BL blue");
+            check(pxm(10, 12, 255, 0, 0, 10), "bg-repeat: vertical period 2");
+            check(pxm(29, 29, 255, 255, 255, 10), "bg-repeat: corner tile (BR white)");
+            // repeat_x：仅水平平铺，垂直方向第二图块行不绘制（露出灰底）
+            check(pxm(12, 30, 255, 0, 0, 10), "bg-repeat-x: horizontal period");
+            check(pxm(10, 31, 0, 0, 255, 10), "bg-repeat-x: single tile row");
+            check(pxm(10, 32, 128, 128, 128, 10), "bg-repeat-x: no vertical tiling");
+            check(provider_calls >= 1, "bg-repeat: provider consulted");
+        }
     }
 
     // ---- 7. 原语直测（SkiaRenderTarget 公开接口） ----

@@ -637,9 +637,85 @@ void SoftwareRenderTarget::draw_image(const litehtml::background_layer& layer, c
                                       int img_w_px, int img_h_px) {
     // batch22（batch7 缺口 #1 接线）：cover-fit 缩放绘制，对齐 D2DBackend::draw_image
     //（scale = max(dstW/imgW, dstH/imgH) 居中）；绘制区 ∩ border_box ∧ 当前裁剪。
-    // TODO(Skia 批次)：border_radius 圆角内裁剪（与 draw_solid_fill 的近似路径一致）
-    // 与 background-repeat 平铺未实现——单次 cover 绘制保持现状。
+    // batch27 阶段 B：background-repeat 平铺（repeat/repeat_x/repeat_y）——平铺几何
+    // 直接采用 litehtml 烘进 layer.origin_box 的结果（background-size 尺寸化 +
+    // background-position 定位后的图块矩形，见 litehtml background.cpp apply-to-layer）；
+    // 绘制域 = border_box ∩ clip_box。no_repeat 保持 cover-fit 现状（<img> 元素恒为
+    // no_repeat，见 litehtml el_image.cpp——现有用例行为零变化）。
     if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
+    const float bx = static_cast<float>(layer.border_box.x);
+    const float by = static_cast<float>(layer.border_box.y);
+    const float bw = static_cast<float>(layer.border_box.width);
+    const float bh = static_cast<float>(layer.border_box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+
+    const litehtml::background_repeat rep = layer.repeat;
+    const bool tile_x = (rep == litehtml::background_repeat_repeat ||
+                         rep == litehtml::background_repeat_repeat_x);
+    const bool tile_y = (rep == litehtml::background_repeat_repeat ||
+                         rep == litehtml::background_repeat_repeat_y);
+    if (rep == litehtml::background_repeat_no_repeat) {
+        draw_image_cover(layer, rgba, stride, img_w_px, img_h_px);
+        return;
+    }
+
+    // 平铺：图块矩形 = origin_box（尺寸化+定位），绘制域 = border_box ∩ clip_box
+    const float tw = static_cast<float>(layer.origin_box.width);
+    const float th = static_cast<float>(layer.origin_box.height);
+    const float ax = static_cast<float>(layer.origin_box.x);
+    const float ay = static_cast<float>(layer.origin_box.y);
+    if (tw <= 0.0f || th <= 0.0f) {
+        draw_image_cover(layer, rgba, stride, img_w_px, img_h_px);  // 几何退化兜底
+        return;
+    }
+    const float cx0 = static_cast<float>(layer.clip_box.x);
+    const float cy0 = static_cast<float>(layer.clip_box.y);
+    const float cx1 = cx0 + static_cast<float>(layer.clip_box.width);
+    const float cy1 = cy0 + static_cast<float>(layer.clip_box.height);
+
+    // 用户空间绘制域（非平铺轴限制到单图块）
+    float ux0 = std::max(bx, cx0), uy0 = std::max(by, cy0);
+    float ux1 = std::min(bx + bw, cx1), uy1 = std::min(by + bh, cy1);
+    if (!tile_x) { ux0 = std::max(ux0, ax); ux1 = std::min(ux1, ax + tw); }
+    if (!tile_y) { uy0 = std::max(uy0, ay); uy1 = std::min(uy1, ay + th); }
+    // 设备像素域（含变换 + 当前裁剪）
+    const ClipRect c = current_clip();
+    const int x0 = std::max(static_cast<int>(std::floor((ux0 - ox_) * sx_ + ox_)), c.x0);
+    const int y0 = std::max(static_cast<int>(std::floor((uy0 - oy_) * sy_ + oy_)), c.y0);
+    const int x1 = std::min(static_cast<int>(std::ceil((ux1 - ox_) * sx_ + ox_)), c.x1);
+    const int y1 = std::min(static_cast<int>(std::ceil((uy1 - oy_) * sy_ + oy_)), c.y1);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const float inv_tw = static_cast<float>(img_w_px) / tw;
+    const float inv_th = static_cast<float>(img_h_px) / th;
+    for (int py = y0; py < y1; ++py) {
+        const float uy = (static_cast<float>(py) + 0.5f - oy_) / sy_ + oy_;
+        float fy = uy - ay;
+        if (tile_y) {
+            fy = std::fmod(fy, th);
+            if (fy < 0.0f) fy += th;
+        }
+        int sy_idx = static_cast<int>(fy * inv_th);
+        sy_idx = std::clamp(sy_idx, 0, img_h_px - 1);
+        const std::uint8_t* row = rgba + static_cast<std::size_t>(sy_idx) * stride;
+        for (int px = x0; px < x1; ++px) {
+            const float ux = (static_cast<float>(px) + 0.5f - ox_) / sx_ + ox_;
+            float fx = ux - ax;
+            if (tile_x) {
+                fx = std::fmod(fx, tw);
+                if (fx < 0.0f) fx += tw;
+            }
+            int sx_idx = static_cast<int>(fx * inv_tw);
+            sx_idx = std::clamp(sx_idx, 0, img_w_px - 1);
+            const std::uint8_t* p = row + static_cast<std::size_t>(sx_idx) * 4;
+            blend_pixel(px, py, p[0], p[1], p[2], p[3]);
+        }
+    }
+}
+
+void SoftwareRenderTarget::draw_image_cover(const litehtml::background_layer& layer,
+                                            const std::uint8_t* rgba, std::size_t stride,
+                                            int img_w_px, int img_h_px) {
     const float bx = static_cast<float>(layer.border_box.x);
     const float by = static_cast<float>(layer.border_box.y);
     const float bw = static_cast<float>(layer.border_box.width);
