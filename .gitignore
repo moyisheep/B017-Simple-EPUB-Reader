@@ -3,6 +3,9 @@ x64/
 Debug/
 Release/
 build-cmake/
+build-skia/
+build-linux/
+build-tomltest/
 build-verify/
 vcpkg_installed/
 *.obj

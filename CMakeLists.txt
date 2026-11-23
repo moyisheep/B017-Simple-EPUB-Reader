@@ -70,14 +70,14 @@ else()
 endif()
 
 # skia 模式转发头（SoftwareBackend.h → SkiaBackend.h）：生成到二进制目录并置于
-# include 路径 render/ 之前，使既有 #include "SoftwareBackend.h"（ui/wx_portable_host.cpp、
-# HeadlessRenderer.cpp、tests/test_linux_book_smoke.cpp）零改动落到 Skia 后端。
+# include 路径 src/render/ 之前，使既有 #include "SoftwareBackend.h"（src/ui/wx_portable_host.cpp、
+# HeadlessRenderer.cpp、src/tests/test_linux_book_smoke.cpp）零改动落到 Skia 后端。
 set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
 if(SIMPLEADER_SKIA)
     file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
     file(WRITE "${SR_SKIA_SHIM_DIR}/SoftwareBackend.h" "\
 // 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：SoftwareBackend.h 转发到
-// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（ui/** 源码零改动切后端）。
+// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
 #pragma once
 #include \"SkiaBackend.h\"
 namespace render {
@@ -150,118 +150,118 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# core 静态库 = Book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
+# core 静态库 = src/Book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
 # 分组沿用现有 vcxproj（litehtml.vcxproj 内嵌 gumbo；MML2SVG.vcxproj 单文件）
 # ---------------------------------------------------------------------------
 set(CORE_BOOK_SOURCES
-    Book/RarUnpack.cpp
-    Book/stb_image_impl.cpp
-    Book/DjVuIW44.cpp
+    src/Book/RarUnpack.cpp
+    src/Book/stb_image_impl.cpp
+    src/Book/DjVuIW44.cpp
 )
 
 # Book 全量源集（batch14 起两平台通用：TextUtil.h 收敛 platform 层，调用点
 # 经 os_path/fopen_utf8 边界，PDFBook 的 pdfium 加载按 _WIN32 分支 dlopen；
 # M-4 时代的 WIN32 门已移除——此前失败清单见 docs/reports/batch13-linux-build.md §4）
 list(APPEND CORE_BOOK_SOURCES
-    Book/BookFactory.cpp
-    Book/CBZBook.cpp
-    Book/CBRBook.cpp
-    Book/PDFBook.cpp
-    Book/CHMBook.cpp
-    Book/DJVUBook.cpp
-    Book/DjVuCodec.cpp
-    Book/EPUBBook.cpp
-    Book/HtmlBook.cpp
-    Book/MarkdownBook.cpp
-    Book/MOBIBook.cpp
-    Book/TXTBook.cpp
+    src/Book/BookFactory.cpp
+    src/Book/CBZBook.cpp
+    src/Book/CBRBook.cpp
+    src/Book/PDFBook.cpp
+    src/Book/CHMBook.cpp
+    src/Book/DJVUBook.cpp
+    src/Book/DjVuCodec.cpp
+    src/Book/EPUBBook.cpp
+    src/Book/HtmlBook.cpp
+    src/Book/MarkdownBook.cpp
+    src/Book/MOBIBook.cpp
+    src/Book/TXTBook.cpp
 )
 
 set(CORE_LITEHTML_SOURCES
-    litehtml/src/background.cpp
-    litehtml/src/codepoint.cpp
-    litehtml/src/css_borders.cpp
-    litehtml/src/css_length.cpp
-    litehtml/src/css_parser.cpp
-    litehtml/src/css_properties.cpp
-    litehtml/src/css_selector.cpp
-    litehtml/src/css_tokenizer.cpp
-    litehtml/src/document.cpp
-    litehtml/src/document_container.cpp
-    litehtml/src/element.cpp
-    litehtml/src/el_anchor.cpp
-    litehtml/src/el_base.cpp
-    litehtml/src/el_before_after.cpp
-    litehtml/src/el_body.cpp
-    litehtml/src/el_break.cpp
-    litehtml/src/el_cdata.cpp
-    litehtml/src/el_comment.cpp
-    litehtml/src/el_div.cpp
-    litehtml/src/el_font.cpp
-    litehtml/src/el_image.cpp
-    litehtml/src/el_link.cpp
-    litehtml/src/el_para.cpp
-    litehtml/src/el_script.cpp
-    litehtml/src/el_space.cpp
-    litehtml/src/el_style.cpp
-    litehtml/src/el_table.cpp
-    litehtml/src/el_td.cpp
-    litehtml/src/el_text.cpp
-    litehtml/src/el_title.cpp
-    litehtml/src/el_tr.cpp
-    litehtml/src/encodings.cpp
-    litehtml/src/flex_item.cpp
-    litehtml/src/flex_line.cpp
-    litehtml/src/formatting_context.cpp
-    litehtml/src/gradient.cpp
-    litehtml/src/html.cpp
-    litehtml/src/html_microsyntaxes.cpp
-    litehtml/src/html_tag.cpp
-    litehtml/src/iterators.cpp
-    litehtml/src/line_box.cpp
-    litehtml/src/media_query.cpp
-    litehtml/src/num_cvt.cpp
-    litehtml/src/render_block.cpp
-    litehtml/src/render_block_context.cpp
-    litehtml/src/render_flex.cpp
-    litehtml/src/render_image.cpp
-    litehtml/src/render_inline_context.cpp
-    litehtml/src/render_item.cpp
-    litehtml/src/render_table.cpp
-    litehtml/src/render_text.cpp
-    litehtml/src/string_id.cpp
-    litehtml/src/strtod.cpp
-    litehtml/src/style.cpp
-    litehtml/src/stylesheet.cpp
-    litehtml/src/table.cpp
-    litehtml/src/url.cpp
-    litehtml/src/url_path.cpp
-    litehtml/src/utf8_strings.cpp
-    litehtml/src/web_color.cpp
+    third_party/litehtml/src/background.cpp
+    third_party/litehtml/src/codepoint.cpp
+    third_party/litehtml/src/css_borders.cpp
+    third_party/litehtml/src/css_length.cpp
+    third_party/litehtml/src/css_parser.cpp
+    third_party/litehtml/src/css_properties.cpp
+    third_party/litehtml/src/css_selector.cpp
+    third_party/litehtml/src/css_tokenizer.cpp
+    third_party/litehtml/src/document.cpp
+    third_party/litehtml/src/document_container.cpp
+    third_party/litehtml/src/element.cpp
+    third_party/litehtml/src/el_anchor.cpp
+    third_party/litehtml/src/el_base.cpp
+    third_party/litehtml/src/el_before_after.cpp
+    third_party/litehtml/src/el_body.cpp
+    third_party/litehtml/src/el_break.cpp
+    third_party/litehtml/src/el_cdata.cpp
+    third_party/litehtml/src/el_comment.cpp
+    third_party/litehtml/src/el_div.cpp
+    third_party/litehtml/src/el_font.cpp
+    third_party/litehtml/src/el_image.cpp
+    third_party/litehtml/src/el_link.cpp
+    third_party/litehtml/src/el_para.cpp
+    third_party/litehtml/src/el_script.cpp
+    third_party/litehtml/src/el_space.cpp
+    third_party/litehtml/src/el_style.cpp
+    third_party/litehtml/src/el_table.cpp
+    third_party/litehtml/src/el_td.cpp
+    third_party/litehtml/src/el_text.cpp
+    third_party/litehtml/src/el_title.cpp
+    third_party/litehtml/src/el_tr.cpp
+    third_party/litehtml/src/encodings.cpp
+    third_party/litehtml/src/flex_item.cpp
+    third_party/litehtml/src/flex_line.cpp
+    third_party/litehtml/src/formatting_context.cpp
+    third_party/litehtml/src/gradient.cpp
+    third_party/litehtml/src/html.cpp
+    third_party/litehtml/src/html_microsyntaxes.cpp
+    third_party/litehtml/src/html_tag.cpp
+    third_party/litehtml/src/iterators.cpp
+    third_party/litehtml/src/line_box.cpp
+    third_party/litehtml/src/media_query.cpp
+    third_party/litehtml/src/num_cvt.cpp
+    third_party/litehtml/src/render_block.cpp
+    third_party/litehtml/src/render_block_context.cpp
+    third_party/litehtml/src/render_flex.cpp
+    third_party/litehtml/src/render_image.cpp
+    third_party/litehtml/src/render_inline_context.cpp
+    third_party/litehtml/src/render_item.cpp
+    third_party/litehtml/src/render_table.cpp
+    third_party/litehtml/src/render_text.cpp
+    third_party/litehtml/src/string_id.cpp
+    third_party/litehtml/src/strtod.cpp
+    third_party/litehtml/src/style.cpp
+    third_party/litehtml/src/stylesheet.cpp
+    third_party/litehtml/src/table.cpp
+    third_party/litehtml/src/url.cpp
+    third_party/litehtml/src/url_path.cpp
+    third_party/litehtml/src/utf8_strings.cpp
+    third_party/litehtml/src/web_color.cpp
 )
 
 set(CORE_GUMBO_SOURCES
-    litehtml/src/gumbo/src/attribute.c
-    litehtml/src/gumbo/src/char_ref.c
-    litehtml/src/gumbo/src/char_ref_gperf.c
-    litehtml/src/gumbo/src/error.c
-    litehtml/src/gumbo/src/parser.c
-    litehtml/src/gumbo/src/string_buffer.c
-    litehtml/src/gumbo/src/string_piece.c
-    litehtml/src/gumbo/src/tag.c
-    litehtml/src/gumbo/src/tokenizer.c
-    litehtml/src/gumbo/src/utf8.c
-    litehtml/src/gumbo/src/util.c
-    litehtml/src/gumbo/src/vector.c
+    third_party/litehtml/src/gumbo/src/attribute.c
+    third_party/litehtml/src/gumbo/src/char_ref.c
+    third_party/litehtml/src/gumbo/src/char_ref_gperf.c
+    third_party/litehtml/src/gumbo/src/error.c
+    third_party/litehtml/src/gumbo/src/parser.c
+    third_party/litehtml/src/gumbo/src/string_buffer.c
+    third_party/litehtml/src/gumbo/src/string_piece.c
+    third_party/litehtml/src/gumbo/src/tag.c
+    third_party/litehtml/src/gumbo/src/tokenizer.c
+    third_party/litehtml/src/gumbo/src/utf8.c
+    third_party/litehtml/src/gumbo/src/util.c
+    third_party/litehtml/src/gumbo/src/vector.c
 )
 
 # MML2SVG（batch15 处置）：TU 深度 Windows——MML2SVG.h 无条件 Windows.h/Shlobj.h，
 # MML2SVG.cpp 用 WideCharToMultiByte/MultiByteToWideChar（w2a/a2w）与
 # SHGetFolderPathW(CSIDL_FONTS)（FreeType 字体目录解析）。消费方仅为
-# SimpleReader/main.h（Win32 壳全局头）与 SimpleReader/Tools.cpp（DWrite/HDC
+# src/SimpleReader/main.h（Win32 壳全局头）与 src/SimpleReader/Tools.cpp（DWrite/HDC
 # 重镇，Windows 分支专属）——Linux 无任何消费方，按任务书「仅 Windows 功能用
 # → CMake 条件排除」处置；Linux 化属 MathML 功能跨平台时的独立工作量。
-set(CORE_MML2SVG_SOURCES MML2SVG/MML2SVG.cpp)
+set(CORE_MML2SVG_SOURCES src/MML2SVG/MML2SVG.cpp)
 if(NOT WIN32)
     set(CORE_MML2SVG_SOURCES "")
 endif()
@@ -275,25 +275,25 @@ add_library(core STATIC
 
 source_group("Book" FILES ${CORE_BOOK_SOURCES})
 source_group("litehtml" FILES ${CORE_LITEHTML_SOURCES})
-source_group("litehtml/gumbo" FILES ${CORE_GUMBO_SOURCES})
+source_group("third_party/litehtml/gumbo" FILES ${CORE_GUMBO_SOURCES})
 source_group("MML2SVG" FILES ${CORE_MML2SVG_SOURCES})
 
 # 包含目录对齐 litehtml.vcxproj：src/gumbo/visualc/include、src/gumbo/src、include/litehtml、include
 # 以及 SimpleReader.vcxproj 引用的 Book / ReadingRecorder / MML2SVG 目录
 target_include_directories(core
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include/litehtml
-        ${CMAKE_CURRENT_SOURCE_DIR}/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
     PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/src/gumbo/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/src/gumbo/visualc/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/visualc/include
         ${STB_INCLUDE_DIR}
 )
 
-# Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_win 经传递自动获得。
-# platform（batch14）：Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
+# src/Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_win 经传递自动获得。
+# platform（batch14）：src/Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
 # core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 Platform.h 头路径。
 target_link_libraries(core
     PUBLIC
@@ -329,11 +329,11 @@ endif()
 # u16string、REC_DEBUG 改 std::getenv，见批13 失败清单闭环），目标两平台全量编译。
 # ---------------------------------------------------------------------------
 add_library(recorder STATIC
-    ReadingRecorder/ReadingRecorder.cpp
+    src/ReadingRecorder/ReadingRecorder.cpp
 )
 target_include_directories(recorder
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
 )
 target_link_libraries(recorder
     PUBLIC
@@ -349,14 +349,14 @@ set(SR_RECORDER_TARGET recorder)
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_JS_ENABLED)
     add_library(sr_js STATIC
-        jsproto/src/js_engine.cpp
-        jsproto/src/js_bindings.cpp
-        jsproto/src/mini_dom.cpp
-        js/JsChapter.cpp
+        src/jsproto/src/js_engine.cpp
+        src/jsproto/src/js_bindings.cpp
+        src/jsproto/src/mini_dom.cpp
+        src/js/JsChapter.cpp
     )
     target_include_directories(sr_js
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/js
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src
     )
     target_link_libraries(sr_js PUBLIC qjs)
     target_compile_features(sr_js PUBLIC cxx_std_20)
@@ -369,50 +369,50 @@ endif()
 # ---------------------------------------------------------------------------
 if(WIN32 AND SIMPLEADER_BUILD_WIN32)
 set(APP_WIN_SOURCES
-    SimpleReader/AppBootstrap.cpp
-    SimpleReader/AppSettings.cpp
-    SimpleReader/Lang.cpp
-    SimpleReader/StatsPanel.cpp
-    SimpleReader/AppStates.cpp
-    SimpleReader/FontDialog.cpp
-    SimpleReader/FontPanel.cpp
-    SimpleReader/HomePage.cpp
-    SimpleReader/ImageView.cpp
-    SimpleReader/main.cpp
-    SimpleReader/MainWindow.cpp
-    SimpleReader/MemoryFontLoader.cpp
-    SimpleReader/RenderHost.cpp
-    SimpleReader/ScrollBar.cpp
-    SimpleReader/SimpleContainer.cpp
-    SimpleReader/Theme.cpp
-    SimpleReader/Timer.cpp
-    SimpleReader/TocPanel.cpp
-    SimpleReader/Tools.cpp
-    SimpleReader/Tooltip.cpp
-    SimpleReader/ViewWindow.cpp
-    SimpleReader/VirtualDoc.cpp
-    render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（SimpleContainer 依赖）
-    render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体迁出 SimpleContainer）
+    src/SimpleReader/AppBootstrap.cpp
+    src/SimpleReader/AppSettings.cpp
+    src/SimpleReader/Lang.cpp
+    src/SimpleReader/StatsPanel.cpp
+    src/SimpleReader/AppStates.cpp
+    src/SimpleReader/FontDialog.cpp
+    src/SimpleReader/FontPanel.cpp
+    src/SimpleReader/HomePage.cpp
+    src/SimpleReader/ImageView.cpp
+    src/SimpleReader/main.cpp
+    src/SimpleReader/MainWindow.cpp
+    src/SimpleReader/MemoryFontLoader.cpp
+    src/SimpleReader/RenderHost.cpp
+    src/SimpleReader/ScrollBar.cpp
+    src/SimpleReader/SimpleContainer.cpp
+    src/SimpleReader/Theme.cpp
+    src/SimpleReader/Timer.cpp
+    src/SimpleReader/TocPanel.cpp
+    src/SimpleReader/Tools.cpp
+    src/SimpleReader/Tooltip.cpp
+    src/SimpleReader/ViewWindow.cpp
+    src/SimpleReader/VirtualDoc.cpp
+    src/render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（SimpleContainer 依赖）
+    src/render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体迁出 SimpleContainer）
 )
 
 add_executable(app_win WIN32
     ${APP_WIN_SOURCES}
-    SimpleReader/resource.rc
+    src/SimpleReader/resource.rc
 )
 
 source_group("SimpleReader" FILES ${APP_WIN_SOURCES})
-source_group("SimpleReader/res" FILES SimpleReader/resource.rc)
+source_group("src/SimpleReader/res" FILES src/SimpleReader/resource.rc)
 
 target_include_directories(app_win
     PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/render
-        ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
-        ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader/res   # 对齐 vcxproj Release|x64 的 ./res 包含目录
-        ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
-        ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
-        ${CMAKE_CURRENT_SOURCE_DIR}/js
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader/res   # 对齐 vcxproj Release|x64 的 ./res 包含目录
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/js
         ${SR_TOMLPP_INCLUDE_DIR}
         ${STB_INCLUDE_DIR}
 )
@@ -471,58 +471,58 @@ if(SIMPLEADER_BUILD_WX)
 
     # 两平台共用的支撑模块（Win32 调用已按 _WIN32 条件化）
     set(APP_WX_COMMON_SOURCES
-        SimpleReader/Theme.cpp
-        SimpleReader/AppSettings.cpp
-        SimpleReader/AppStates.cpp
-        SimpleReader/Tools.cpp
-        SimpleReader/Timer.cpp
-        SimpleReader/Lang.cpp
+        src/SimpleReader/Theme.cpp
+        src/SimpleReader/AppSettings.cpp
+        src/SimpleReader/AppStates.cpp
+        src/SimpleReader/Tools.cpp
+        src/SimpleReader/Timer.cpp
+        src/SimpleReader/Lang.cpp
     )
 
     if(WIN32)
         set(APP_WX_SOURCES
-            ui/wx_main.cpp
-            ui/wx_shell.cpp
+            src/ui/wx_main.cpp
+            src/ui/wx_shell.cpp
             ${APP_WX_COMMON_SOURCES}
-            SimpleReader/RenderHost.cpp
-            SimpleReader/TabManager.cpp       # S-1 阶段 2：多标签文档实例管理
-            SimpleReader/ViewWindow.cpp
-            SimpleReader/SimpleContainer.cpp
-            SimpleReader/VirtualDoc.cpp
-            SimpleReader/TocPanel.cpp
-            SimpleReader/ScrollBar.cpp
-            SimpleReader/Tooltip.cpp
-            SimpleReader/ImageView.cpp
-            SimpleReader/FontPanel.cpp
-            SimpleReader/FontDialog.cpp
-            SimpleReader/StatsPanel.cpp
-            SimpleReader/HomePage.cpp
-            SimpleReader/AppBootstrap.cpp
-            SimpleReader/MemoryFontLoader.cpp
-            render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
-            render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体）
+            src/SimpleReader/RenderHost.cpp
+            src/SimpleReader/TabManager.cpp       # S-1 阶段 2：多标签文档实例管理
+            src/SimpleReader/ViewWindow.cpp
+            src/SimpleReader/SimpleContainer.cpp
+            src/SimpleReader/VirtualDoc.cpp
+            src/SimpleReader/TocPanel.cpp
+            src/SimpleReader/ScrollBar.cpp
+            src/SimpleReader/Tooltip.cpp
+            src/SimpleReader/ImageView.cpp
+            src/SimpleReader/FontPanel.cpp
+            src/SimpleReader/FontDialog.cpp
+            src/SimpleReader/StatsPanel.cpp
+            src/SimpleReader/HomePage.cpp
+            src/SimpleReader/AppBootstrap.cpp
+            src/SimpleReader/MemoryFontLoader.cpp
+            src/render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
+            src/render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体）
         )
 
         add_executable(app_wx WIN32
             ${APP_WX_SOURCES}
-            SimpleReader/resource.rc
+            src/SimpleReader/resource.rc
         )
 
-        source_group("ui" FILES ui/wx_main.cpp ui/wx_shell.cpp)
-        source_group("render" FILES render/DWriteMetrics.cpp render/D2DBackend.cpp)
+        source_group("ui" FILES src/ui/wx_main.cpp src/ui/wx_shell.cpp)
+        source_group("render" FILES src/render/DWriteMetrics.cpp src/render/D2DBackend.cpp)
         source_group("SimpleReader" FILES ${APP_WX_SOURCES})
 
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/ui
-                ${CMAKE_CURRENT_SOURCE_DIR}/render
-                ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
-                ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader/res
-                ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
-                ${CMAKE_CURRENT_SOURCE_DIR}/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
-                ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
-                ${CMAKE_CURRENT_SOURCE_DIR}/js
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader/res
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
@@ -563,38 +563,38 @@ if(SIMPLEADER_BUILD_WX)
         #   Tools.cpp        DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用）
         #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
         # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
-        #（SoftwareBackend.h → 生成转发头 shim，ui/** 源码零改动切后端）。
+        #（SoftwareBackend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
         set(APP_WX_SOURCES
-            ui/wx_main_linux.cpp
-            ui/wx_portable_host.cpp
-            SimpleReader/Theme.cpp
-            SimpleReader/AppSettings.cpp
-            SimpleReader/AppStates.cpp
-            SimpleReader/Timer.cpp
-            SimpleReader/Lang.cpp
-            render/HeadlessRenderer.cpp
+            src/ui/wx_main_linux.cpp
+            src/ui/wx_portable_host.cpp
+            src/SimpleReader/Theme.cpp
+            src/SimpleReader/AppSettings.cpp
+            src/SimpleReader/AppStates.cpp
+            src/SimpleReader/Timer.cpp
+            src/SimpleReader/Lang.cpp
+            src/render/HeadlessRenderer.cpp
         )
         if(SIMPLEADER_SKIA)
             list(APPEND APP_WX_SOURCES
-                render/SkiaBackend.cpp
-                render/SkiaMetrics.cpp
+                src/render/SkiaBackend.cpp
+                src/render/SkiaMetrics.cpp
             )
         else()
             list(APPEND APP_WX_SOURCES
-                render/SoftwareBackend.cpp
+                src/render/SoftwareBackend.cpp
             )
         endif()
 
         add_executable(app_wx ${APP_WX_SOURCES})
 
-        # skia 模式转发头：生成目录优先于 render/，使 ui/wx_portable_host.cpp 的
+        # skia 模式转发头：生成目录优先于 src/render/，使 src/ui/wx_portable_host.cpp 的
         # #include "SoftwareBackend.h" 落到 shim（SoftwareRenderTarget = SkiaRenderTarget）
         set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
         if(SIMPLEADER_SKIA)
             file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
             file(WRITE "${SR_SKIA_SHIM_DIR}/SoftwareBackend.h" "\
 // 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：SoftwareBackend.h 转发到
-// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（ui/** 源码零改动切后端）。
+// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
 #pragma once
 #include \"SkiaBackend.h\"
 namespace render {
@@ -610,17 +610,17 @@ inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h
 
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/ui
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
                 ${SR_SKIA_SHIM_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}/render
-                ${CMAKE_CURRENT_SOURCE_DIR}/platform
-                ${CMAKE_CURRENT_SOURCE_DIR}/platform/linux
-                ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
-                ${CMAKE_CURRENT_SOURCE_DIR}/litehtml/include
-                ${CMAKE_CURRENT_SOURCE_DIR}/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/ReadingRecorder
-                ${CMAKE_CURRENT_SOURCE_DIR}/MML2SVG
-                ${CMAKE_CURRENT_SOURCE_DIR}/js
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/linux
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
@@ -664,15 +664,15 @@ endif()
 # ---------------------------------------------------------------------------
 # 平台后端按目标平台择一编译：PlatformWin32.cpp 内含 #error 硬拒绝非 Windows，
 # 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
-set(PLATFORM_SOURCES platform/utf.cpp)
+set(PLATFORM_SOURCES src/platform/utf.cpp)
 if(WIN32)
-    list(APPEND PLATFORM_SOURCES platform/win32/PlatformWin32.cpp)
+    list(APPEND PLATFORM_SOURCES src/platform/win32/PlatformWin32.cpp)
 else()
-    list(APPEND PLATFORM_SOURCES platform/linux/PlatformLinux.cpp)
+    list(APPEND PLATFORM_SOURCES src/platform/linux/PlatformLinux.cpp)
 endif()
 
 add_library(platform STATIC ${PLATFORM_SOURCES})
-target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/platform)
+target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
 target_compile_features(platform PUBLIC cxx_std_20)
 # batch14：platform 自身实现用到 winmm（timeSetEvent/TimeKillEvent，精确定时器），
 # 声明在 platform 接口上——任何拉入 PlatformWin32.obj 的消费方（含经 core 传递的
@@ -684,7 +684,7 @@ endif()
 # 平台层单测 + 安全/边界回归测试：接入 CTest 并随默认构建一起编译，
 # 保证修过的安全边界不会被后续改动悄悄回退。
 enable_testing()
-add_executable(test_utf tests/test_utf.cpp)
+add_executable(test_utf src/tests/test_utf.cpp)
 target_link_libraries(test_utf PRIVATE platform)
 add_test(NAME utf COMMAND test_utf)
 # Linux：test_utf.cpp 的 sys 参照桩（非 _WIN32 分支）恒返回空串，5 项 sys 对照
@@ -696,11 +696,11 @@ endif()
 # batch23：设置持久化 TOML 引擎回归（全 section 写→读 roundtrip + INI→TOML 迁移）
 # AppSettings.cpp 直接编进测试目标；SR_SETTINGS_DIR 环境变量隔离测试配置目录。
 add_executable(test_settings_toml
-    tests/test_settings_toml.cpp
-    SimpleReader/AppSettings.cpp
+    src/tests/test_settings_toml.cpp
+    src/SimpleReader/AppSettings.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
     ${SR_TOMLPP_INCLUDE_DIR}
 )
 target_compile_features(test_settings_toml PRIVATE cxx_std_20)
@@ -708,14 +708,14 @@ add_test(NAME settings_toml COMMAND test_settings_toml)
 
 # ---------------------------------------------------------------------------
 # 以下三个回归目标依赖 Windows 专属源（零源码改动的 Linux 基线在 CMake 层跳过）：
-#   test_hardening          tests/test_hardening.cpp 直接 include Book/TextUtil.h（无条件 windows.h）
+#   test_hardening          src/tests/test_hardening.cpp 直接 include src/Book/TextUtil.h（无条件 windows.h）
 #   test_headless_render    测试体直接使用 TXTBook（TXTBook.cpp→TextUtil.h→windows.h）
 #   test_formats_and_render 测试体使用 TXT/Html/MOBI/CHM/CBR/PDFBook + Theme.h（windows.h）
 # Linux 下 SoftwareBackend/HeadlessRenderer 的编译验证由 app_wx portable 目标承担。
 # ---------------------------------------------------------------------------
 if(WIN32)
-add_executable(test_hardening tests/test_hardening.cpp)
-target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Book)
+add_executable(test_hardening src/tests/test_hardening.cpp)
+target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_compile_features(test_hardening PRIVATE cxx_std_20)
 add_test(NAME hardening COMMAND test_hardening)
 
@@ -725,13 +725,13 @@ add_test(NAME hardening COMMAND test_hardening)
 # TXTBook 章节与三配色变体。产物保留在 <cwd>/test-output/（SR_TEST_OUT 可覆盖）。
 # ---------------------------------------------------------------------------
 add_executable(test_headless_render
-    tests/test_headless_render.cpp
-    render/SoftwareBackend.cpp
-    render/HeadlessRenderer.cpp
+    src/tests/test_headless_render.cpp
+    src/render/SoftwareBackend.cpp
+    src/render/HeadlessRenderer.cpp
 )
 target_include_directories(test_headless_render PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${STB_INCLUDE_DIR}                     # SoftwareBackend 的 stb_image_write
 )
 target_link_libraries(test_headless_render PRIVATE core)   # core PUBLIC 传递 Freetype（ft2build.h）
@@ -745,16 +745,16 @@ add_test(NAME headless_render COMMAND test_headless_render
 # fixture 缺失的分区打印 [SKIP] 跳过，存在的分区照常断言；产物在 test-output/。
 # ---------------------------------------------------------------------------
 add_executable(test_formats_and_render
-    tests/test_formats_and_render.cpp
-    render/SoftwareBackend.cpp
-    render/HeadlessRenderer.cpp
-    SimpleReader/Theme.cpp
+    src/tests/test_formats_and_render.cpp
+    src/render/SoftwareBackend.cpp
+    src/render/HeadlessRenderer.cpp
+    src/SimpleReader/Theme.cpp
 )
 target_include_directories(test_formats_and_render PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/Book
-    ${CMAKE_CURRENT_SOURCE_DIR}/SimpleReader   # AppSettings.h / Theme.h / Constants.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/platform       # Platform.h（test 引用的跨平台工具头）
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader   # AppSettings.h / Theme.h / Constants.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform       # Platform.h（test 引用的跨平台工具头）
     ${STB_INCLUDE_DIR}
 )
 target_link_libraries(test_formats_and_render PRIVATE core)
@@ -771,15 +771,15 @@ endif()  # WIN32：Windows 专属回归目标
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_SKIA)
 add_executable(test_skia_render
-    tests/test_skia_render.cpp
-    render/SkiaBackend.cpp
-    render/SkiaMetrics.cpp
-    render/HeadlessRenderer.cpp
+    src/tests/test_skia_render.cpp
+    src/render/SkiaBackend.cpp
+    src/render/SkiaMetrics.cpp
+    src/render/HeadlessRenderer.cpp
 )
 target_include_directories(test_skia_render PRIVATE
-    ${SR_SKIA_SHIM_DIR}                    # SoftwareBackend.h → SkiaBackend.h 转发（必须先于 render/）
-    ${CMAKE_CURRENT_SOURCE_DIR}/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/Book
+    ${SR_SKIA_SHIM_DIR}                    # SoftwareBackend.h → SkiaBackend.h 转发（必须先于 src/render/）
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${STB_INCLUDE_DIR}                     # SkiaBackend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -791,22 +791,22 @@ endif()  # SIMPLEADER_SKIA：test_skia_render（skia 后端对照）
 
 # jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
 # 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
-if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src/js_bindings.cpp)
+if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src/js_bindings.cpp)
     add_executable(test_jsproto
-        jsproto/src/main.cpp
-        jsproto/src/mini_dom.cpp
-        jsproto/src/js_engine.cpp
-        jsproto/src/js_bindings.cpp
+        src/jsproto/src/main.cpp
+        src/jsproto/src/mini_dom.cpp
+        src/jsproto/src/js_engine.cpp
+        src/jsproto/src/js_bindings.cpp
     )
-    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/src)
+    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src)
     target_link_libraries(test_jsproto PRIVATE qjs)
     target_compile_features(test_jsproto PRIVATE cxx_std_20)
-    add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/jsproto/tests)
+    add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/tests)
 endif()
 
 # 主项目 JS 章节接入回归（真实执行、DOM 回写、保真序列化、看门狗）
 if(SIMPLEADER_JS_ENABLED)
-    add_executable(test_js_chapter tests/test_js_chapter.cpp)
+    add_executable(test_js_chapter src/tests/test_js_chapter.cpp)
     target_link_libraries(test_js_chapter PRIVATE sr_js)
     target_compile_features(test_js_chapter PRIVATE cxx_std_20)
     add_test(NAME js_chapter COMMAND test_js_chapter)

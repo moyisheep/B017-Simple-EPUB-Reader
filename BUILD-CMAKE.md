@@ -3,6 +3,13 @@
 本文档对应本次新增的 CMake 骨架（`CMakeLists.txt`、`vcpkg.json`、`CMakePresets.json`）。
 现有 `SimpleReader.sln` / `*.vcxproj` 构建保持不变，CMake 路线为过渡期并行路线。
 
+> **2026-11-23 目录重组**：全部源码目录统一移入 `src/`
+> （`src/Book`、`src/SimpleReader`、`src/ui`、`src/render`、`src/platform`、`src/js`、
+> `src/jsproto`、`src/MML2SVG`、`src/ReadingRecorder`、`src/tests`）；
+> 第三方统一在 `third_party/`（`third_party/litehtml`、`third_party/pdfium`、
+> `third_party/tomlpp`）。`docs/`、`testdata/`、`lang/`、构建树位置不变；
+> 下文 `Book/`、`litehtml/` 等旧路径按新布局对应到 `src/Book/`、`third_party/litehtml/`。
+
 ## 前置条件
 
 - Visual Studio 2019（v142 工具集，与现有 vcxproj 一致；本机已装 VS2019 Community 16.11）
