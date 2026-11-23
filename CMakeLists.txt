@@ -568,7 +568,38 @@ if(SIMPLEADER_BUILD_WX)
                 shlwapi
         )
 
-        # 运行时部署（lang 语言包 + pdfium.dll）
+        # 运行时部署（lang 语言包 + pdfium.dll + 依赖第三方 DLL）
+        # batch31（用户要求）：vcpkg classic 模式无自动 DLL 部署——miniz.dll 只装在
+        # x64-windows triplet 而主链接 triplet 为 x64-windows-rel，此前手工 PATH 绕过；
+        # 现按已安装 triplet 顺序（主 triplet 优先、x64-windows 兜底）把全部运行时
+        # DLL 拷进输出目录：同名 DLL 先入为主不覆盖（保证 rel 版本胜出）。
+        # 注意：GLOB 在 configure 期展开，vcpkg 后装新端口需重新 configure。
+        set(SR_DLL_DEPLOY "")
+        if(NOT VCPKG_INSTALLED_DIR AND CMAKE_TOOLCHAIN_FILE MATCHES "vcpkg.cmake")
+            # 兜底：vcpkg.cmake = <vcpkg>/scripts/buildsystems/vcpkg.cmake
+            get_filename_component(_sr_vcpkg_root "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+            get_filename_component(_sr_vcpkg_root "${_sr_vcpkg_root}/../.." ABSOLUTE)
+            set(VCPKG_INSTALLED_DIR "${_sr_vcpkg_root}/installed")
+        endif()
+        foreach(_t ${VCPKG_TARGET_TRIPLET} x64-windows)
+            set(_bin "${VCPKG_INSTALLED_DIR}/${_t}/bin")
+            if(EXISTS "${_bin}")
+                file(GLOB _dls "${_bin}/*.dll")
+                foreach(_dll ${_dls})
+                    get_filename_component(_n "${_dll}" NAME)
+                    if(NOT _n IN_LIST SR_DLL_DEPLOY_NAMES)
+                        list(APPEND SR_DLL_DEPLOY_NAMES "${_n}")
+                        list(APPEND SR_DLL_DEPLOY "${_dll}")
+                    endif()
+                endforeach()
+            endif()
+        endforeach()
+        set(SR_DLL_CMDS)
+        foreach(_dll ${SR_DLL_DEPLOY})
+            list(APPEND SR_DLL_CMDS
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}"
+                        $<TARGET_FILE_DIR:app_wx>)
+        endforeach()
         add_custom_command(TARGET app_wx POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/lang
@@ -576,7 +607,8 @@ if(SIMPLEADER_BUILD_WX)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
-            COMMENT "Deploy lang packs and pdfium.dll (app_wx)"
+            ${SR_DLL_CMDS}
+            COMMENT "Deploy lang packs + pdfium.dll + vcpkg runtime DLLs (app_wx)"
         )
     else()
         # Linux / macOS：wxGTK3 宿主 + 光栅后端，无 HWND / D2D / GDI+。
