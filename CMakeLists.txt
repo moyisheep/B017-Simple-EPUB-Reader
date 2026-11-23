@@ -398,6 +398,9 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Theme.cpp
         src/SimpleReader/AppSettings.cpp
         src/SimpleReader/AppStates.cpp
+        src/SimpleReader/Commands.cpp
+    # E3（03 报告迁移步骤 3）：Commands.cpp = 可移植命令层（零 windows.h；
+    # Linux 壳接入时随本源集编入）
     # E2 拆分（03 报告迁移步骤 2）：Tools.cpp → tools_text.cpp（可移植纯算法，
     # 三平台可编译）+ tools_win.cpp（Win32 平台件，仅 Windows）。
     # 注：Linux 侧当前无消费方，tools_text.cpp 暂不进 Linux 源集（blake3.h 可用性

@@ -22,6 +22,7 @@
 #include "Tools.h"
 #include "Lang.h"
 #include "Theme.h"
+#include "Commands.h"   // E3：命令语义层（HandleCommand 语义体迁入）
 
 #ifdef _WIN32
 #include <commctrl.h>   // ui-spec §4.4：SB_GETBORDER / SB_SETMINHEIGHT（状态栏高度）
@@ -130,9 +131,7 @@ public:
 // ---------- 夜间模式应用（与旧 MainWindow.cpp apply_night_mode 一致） ----------
 static void apply_night_mode()
 {
-    g_cfg.background_color = g_cfg.night_mode
-        ? Color4F{ 0.118f, 0.118f, 0.118f, 1.0f }   // #1e1e1e
-        : g_cfg.default_background_color;
+    cmds::night_bg_sync();   // E3：背景同步的可移植核心在命令层
     if (g_cMain) g_cMain->apply_theme();
     // 无书时 g_cHome 也需重绘；视图窗口同步刷新
     if (g_hView) InvalidateRect(g_hView, nullptr, TRUE);
@@ -433,6 +432,56 @@ MainFrame::MainFrame()
     // ---------- 菜单栏：从 lang::tr_or 走多语言（需在语言切换后可重建） ----------
     RebuildMenus();
     m_hMenu = (void*)::GetMenu(g_hWnd);   // 保存原生菜单句柄，供隐藏/恢复用
+
+    // ---------- E3：命令层 Ui 钩子（语义在 Commands.cpp；壳只做平台件） ----------
+    cmds::set_ui(cmds::Ui{
+        [this](bool full) {                       // after_theme_change
+            apply_night_mode();
+            SyncMenuState();
+            UpdateCache();
+            view_invalidate_find_bar();
+            if (full) {                            // 面板/滚动条换肤：全窗重绘
+                InvalidateRect(g_hWnd, nullptr, TRUE);
+                if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
+            }
+            if (g_bootstrap) g_bootstrap->build_homepage();
+        },
+        []() { if (g_vd) g_vd->reload(); },                                    // doc_reload
+        []() { if (g_vd) g_vd->nav_back(); },                                  // doc_nav_back
+        []() { UpdateCache(); InvalidateRect(g_hView, nullptr, TRUE); },       // refresh_doc_view
+        [this]() { LayoutHost(); },                                            // layout_host
+        [this](bool show) { ShowMenuBar(show); },                              // show_menubar
+        [](bool on) {                                                          // scroll_timer
+            if (on) {
+                if (g_scrollTimer == 0)
+                    g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
+            } else {
+                timeKillEvent(g_scrollTimer);
+                g_scrollTimer = 0;
+            }
+        },
+        [](bool on) {                                                          // framerate_timer
+            if (on) {
+                timeKillEvent(g_framerateTimer);
+                g_framerateTimer = timeSetEvent(1000, 0, OnFrameRateTimer, 0, TIME_PERIODIC);
+            } else {
+                g_statusBuf.clear();
+                timeKillEvent(g_framerateTimer);
+                g_framerateTimer = 0;
+            }
+        },
+        []() { g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : ""; }, // rebuild_global_css
+        [this]() {                                                             // font_cache_refresh
+            if (g_cMain) g_cMain->clear_font_cache();
+            if (g_cMain && g_cMain->m_fontBin.empty()) g_cMain->build_font_index(make_temp_dir());
+        },
+        [this]() { SyncMenuState(); },                                         // sync_menu_state
+        [this]() { RebuildMenus(); },                                          // rebuild_menus
+        []() { if (g_bootstrap) g_bootstrap->build_homepage(); },              // homepage_rebuild
+        [](const wchar_t* s) { SetStatus(STATUSBAR_INFO, s); },                // status
+        [this]() { if (g_cMain) g_cMain->m_zoom_factor = 1.0f; },              // view_reset_zoom
+        [this](bool on) { EnableItem(ID_CHOOSE_FONT, on); },                   // enable_choose_font
+    });
 
     // 快捷键（对齐 README 快捷键表；Ctrl+O 已随菜单标签生效）
     wxAcceleratorEntry accels[] = {
@@ -1179,47 +1228,33 @@ void MainFrame::HandleCommand(int id)
     {
     case IDM_TOGGLE_NIGHT:
         // C2：夜间模式 = dark 主题的快捷开关（与主题子菜单互为同源）
-        if (theme::id() == theme::DARK) theme::apply(theme::LIGHT);
-        else theme::apply(theme::DARK);
-        apply_night_mode();
-        SyncMenuState();
-        g_cfg.save_global();
-        UpdateCache();
-        view_invalidate_find_bar();   // ui-spec §4.3：查找条 popup 重取 token
-        if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页配色同步
+        cmds::execute(cmds::Cmd::NightMode);
         return;
 
     case IDM_THEME_LIGHT:
-    case IDM_THEME_SEPIA:
-    case IDM_THEME_DARK:
-    case IDM_THEME_GREEN:
-    case IDM_THEME_CONTRAST: {
-        // C2：主题切换——token 刷新 + 正文/面板全量重绘 + 持久化
-        const int preset = (id - IDM_THEME_LIGHT) + theme::LIGHT;
-        theme::apply(preset);
-        apply_night_mode();
-        SyncMenuState();
-        g_cfg.save_global();
-        UpdateCache();
-        view_invalidate_find_bar();   // ui-spec §4.3：查找条 popup 重取 token
-        InvalidateRect(g_hWnd, nullptr, TRUE);   // 全窗重绘：面板/滚动条换肤
-        if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
-        if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页配色同步
+        cmds::execute(cmds::Cmd::ThemeLight);
         return;
-    }
+    case IDM_THEME_SEPIA:
+        cmds::execute(cmds::Cmd::ThemeSepia);
+        return;
+    case IDM_THEME_DARK:
+        cmds::execute(cmds::Cmd::ThemeDark);
+        return;
+    case IDM_THEME_GREEN:
+        cmds::execute(cmds::Cmd::ThemeGreen);
+        return;
+    case IDM_THEME_CONTRAST:
+        cmds::execute(cmds::Cmd::ThemeContrast);
+        return;
 
     case IDM_COMIC_RTL:
-        g_cfg.comic_rtl = !g_cfg.comic_rtl;
+        cmds::execute(cmds::Cmd::ComicRtl);
         Check(IDM_COMIC_RTL, g_cfg.comic_rtl);
-        g_cfg.save_global();
         return;
 
     case IDM_VIEW_PAGED:
-        g_cfg.page_mode = g_cfg.page_mode ? 0 : 1;
-        Check(IDM_VIEW_PAGED, g_cfg.page_mode);
-        g_cfg.save_global();
-        if (g_vd) { g_vd->reload(); UpdateCache(); }
-        InvalidateRect(g_hView, nullptr, TRUE);
+        cmds::execute(cmds::Cmd::ViewPaged);
+        Check(IDM_VIEW_PAGED, g_cfg.page_mode != 0);
         return;
 
     case IDM_STATS:
@@ -1231,18 +1266,17 @@ void MainFrame::HandleCommand(int id)
         return;
 
     case IDM_LANG_AUTO:
+        cmds::execute(cmds::Cmd::LangAuto);
+        wxMessageBox(lang::tr_or("msg.lang_switched", L"界面语言已切换。"),
+            L"SimpleReader", wxOK | wxICON_INFORMATION);
+        return;
     case IDM_LANG_ZH:
+        cmds::execute(cmds::Cmd::LangZh);
+        wxMessageBox(lang::tr_or("msg.lang_switched", L"界面语言已切换。"),
+            L"SimpleReader", wxOK | wxICON_INFORMATION);
+        return;
     case IDM_LANG_EN:
-        g_cfg.ui_lang = (id == IDM_LANG_ZH) ? 1 : (id == IDM_LANG_EN ? 2 : 0);
-        g_cfg.save_global();
-        // 即时生效：重新解析语言包 + 重建菜单（无需重启）
-        if (g_cfg.ui_lang == 1) lang::set_preferred("zh-CN");
-        else if (g_cfg.ui_lang == 2) lang::set_preferred("en-US");
-        else lang::set_preferred("");
-        lang::reload();
-        RebuildMenus();
-        SyncMenuState();
-        if (g_bootstrap) g_bootstrap->build_homepage();   // M4-B：主页文案随语言重建
+        cmds::execute(cmds::Cmd::LangEn);
         wxMessageBox(lang::tr_or("msg.lang_switched", L"界面语言已切换。"),
             L"SimpleReader", wxOK | wxICON_INFORMATION);
         return;
@@ -1257,154 +1291,100 @@ void MainFrame::HandleCommand(int id)
         return;
 
     case IDM_COMIC_FIT_WIDTH:
-        g_cfg.comic_fit_width = !g_cfg.comic_fit_width;
+        cmds::execute(cmds::Cmd::ComicFitWidth);
         Check(IDM_COMIC_FIT_WIDTH, g_cfg.comic_fit_width);
-        g_cfg.save_global();
         return;
 
     case IDM_TOGGLE_CSS:
-        g_cfg.enableCSS = !g_cfg.enableCSS;
+        cmds::execute(cmds::Cmd::ToggleCss);
         Check(IDM_TOGGLE_CSS, g_cfg.enableCSS);
-        if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_JS:
-        g_cfg.enableJS = !g_cfg.enableJS;
+        cmds::execute(cmds::Cmd::ToggleJs);
         Check(IDM_TOGGLE_JS, g_cfg.enableJS);
-        if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_GLOBAL_CSS:
-        g_cfg.enableGlobalCSS = !g_cfg.enableGlobalCSS;
-        g_cfg.enableGlobalCSS ? g_globalCSS = get_global_css() : g_globalCSS = "";
+        cmds::execute(cmds::Cmd::ToggleGlobalCss);
         Check(IDM_TOGGLE_GLOBAL_CSS, g_cfg.enableGlobalCSS);
-        if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_EPUB_FONTS:
-        g_cfg.enableEPUBFonts = !g_cfg.enableEPUBFonts;
+        cmds::execute(cmds::Cmd::ToggleEpubFonts);
         Check(IDM_TOGGLE_EPUB_FONTS, g_cfg.enableEPUBFonts);
-        if (g_cMain) { g_cMain->clear_font_cache(); }
-        if (g_cMain && g_cMain->m_fontBin.empty()) { g_cMain->build_font_index(make_temp_dir()); }
-        if (g_vd) { g_vd->reload(); }
         return;
 
     case IDM_TOGGLE_HOVER_PREVIEW:
-        g_cfg.enableHoverPreview = !g_cfg.enableHoverPreview;
+        cmds::execute(cmds::Cmd::ToggleHoverPreview);
         Check(IDM_TOGGLE_HOVER_PREVIEW, g_cfg.enableHoverPreview);
         return;
     case IDM_TOGGLE_CLICK_PREVIEW:
-        g_cfg.enableClickPreview = !g_cfg.enableClickPreview;
+        cmds::execute(cmds::Cmd::ToggleClickPreview);
         Check(IDM_TOGGLE_CLICK_PREVIEW, g_cfg.enableClickPreview);
         return;
     case IDM_TOGGLE_CUSTOM_FONT:
-        g_cfg.enableCustomFont = !g_cfg.enableCustomFont;
-        EnableItem(ID_CHOOSE_FONT, g_cfg.enableCustomFont);
+        cmds::execute(cmds::Cmd::ToggleCustomFont);
         Check(IDM_TOGGLE_CUSTOM_FONT, g_cfg.enableCustomFont);
-        if (g_vd) { g_vd->reload(); }
         return;
     case IDM_TOGGLE_SCROLL_ANIMATION:
-        g_cfg.enableScrollAnimation = !g_cfg.enableScrollAnimation;
-        timeKillEvent(g_scrollTimer);
-        g_scrollTimer = 0;
+        cmds::execute(cmds::Cmd::ToggleScrollAnimation);
         Check(IDM_TOGGLE_SCROLL_ANIMATION, g_cfg.enableScrollAnimation);
         return;
     case IDM_TOGGLE_FRAME_RATE:
-        g_cfg.displayFrameRate = !g_cfg.displayFrameRate;
-        if (g_cfg.displayFrameRate)
-        {
-            timeKillEvent(g_framerateTimer);
-            g_framerateTimer = timeSetEvent(1000, 0, OnFrameRateTimer, 0, TIME_PERIODIC);
-        }
-        else
-        {
-            g_statusBuf.clear();
-            timeKillEvent(g_framerateTimer);
-            g_framerateTimer = 0;
-        }
+        cmds::execute(cmds::Cmd::ToggleFrameRate);
         Check(IDM_TOGGLE_FRAME_RATE, g_cfg.displayFrameRate);
         return;
     case IDM_TOGGLE_TOC_WINDOW:
-        g_cfg.displayTOC = !g_cfg.displayTOC;
+        cmds::execute(cmds::Cmd::ToggleToc);
         Check(IDM_TOGGLE_TOC_WINDOW, g_cfg.displayTOC);
-        LayoutHost();   // 等价旧 PostMessage(g_hWnd, WM_SIZE, 0, 0)
         return;
     case IDM_TOGGLE_SCROLLBAR_WINDOW:
-        g_cfg.displayScrollBar = !g_cfg.displayScrollBar;
+        cmds::execute(cmds::Cmd::ToggleScrollbar);
         Check(IDM_TOGGLE_SCROLLBAR_WINDOW, g_cfg.displayScrollBar);
-        LayoutHost();
         return;
     case IDM_TOGGLE_STATUS_WINDOW:
-        g_cfg.displayStatusBar = !g_cfg.displayStatusBar;
+        cmds::execute(cmds::Cmd::ToggleStatusBar);
         Check(IDM_TOGGLE_STATUS_WINDOW, g_cfg.displayStatusBar);
-        LayoutHost();
         return;
     case IDM_TOGGLE_MENUBAR_WINDOW:
-        g_cfg.displayMenuBar = !g_cfg.displayMenuBar;
+        cmds::execute(cmds::Cmd::ToggleMenuBar);
         Check(IDM_TOGGLE_MENUBAR_WINDOW, g_cfg.displayMenuBar);
-        ShowMenuBar(g_cfg.displayMenuBar);
-        g_cfg.save_global();
         return;
 
     case IDM_LAYOUT_PARA_SPACE:
-        // D7：段间距开关（12px）
-        g_cfg.paragraph_spacing_px = g_cfg.paragraph_spacing_px > 0 ? 0 : 12;
-        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
-        g_cfg.save_global();
-        if (g_vd) g_vd->reload();
+        cmds::execute(cmds::Cmd::LayoutParaSpace);   // D7：段间距开关（12px）
         return;
     case IDM_LAYOUT_INDENT:
-        g_cfg.first_line_indent_em = g_cfg.first_line_indent_em > 0 ? 0 : 2.0f;
-        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
-        g_cfg.save_global();
-        if (g_vd) g_vd->reload();
+        cmds::execute(cmds::Cmd::LayoutIndent);
         return;
     case IDM_LAYOUT_JUSTIFY:
-        g_cfg.text_align_justify = !g_cfg.text_align_justify;
-        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
-        g_cfg.save_global();
-        if (g_vd) g_vd->reload();
+        cmds::execute(cmds::Cmd::LayoutJustify);
         return;
     case IDM_LAYOUT_OVERRIDE:
-        // M4：正文字号覆盖（对抗书内 CSS 的 pt 字号；改完全文重排）
-        g_cfg.body_font_override = !g_cfg.body_font_override;
+        cmds::execute(cmds::Cmd::LayoutOverride);    // M4：正文字号覆盖
         Check(IDM_LAYOUT_OVERRIDE, g_cfg.body_font_override);
-        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
-        g_cfg.save_global();
-        if (g_vd) g_vd->reload();
         return;
     case IDM_LAYOUT_OVERRIDE_FONT:
-        // M4：正文字体覆盖（对抗书内 CSS 的 !important 字体）
-        g_cfg.body_font_family_override = !g_cfg.body_font_family_override;
+        cmds::execute(cmds::Cmd::LayoutOverrideFont); // M4：正文字体覆盖
         Check(IDM_LAYOUT_OVERRIDE_FONT, g_cfg.body_font_family_override);
-        g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : "";
-        g_cfg.save_global();
-        if (g_vd) g_vd->reload();
         return;
 
     case IDM_AUTOSCROLL_TOGGLE:
-        // D6：开关（保留速度值，便于下次恢复）
-        g_cfg.autoscroll_px = g_cfg.autoscroll_px > 0 ? 0 : 200;
+        cmds::execute(cmds::Cmd::AutoscrollToggle);  // D6：开关（保留速度值）
         Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
-        g_cfg.save_global();
-        if (g_cfg.autoscroll_px > 0 && g_scrollTimer == 0) {
-            g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
-        }
         return;
     case IDM_AUTOSCROLL_FASTER:
-        g_cfg.autoscroll_px = std::min(g_cfg.autoscroll_px + 100, 3000);
-        if (g_cfg.autoscroll_px == 0) g_cfg.autoscroll_px = 100;
+        cmds::execute(cmds::Cmd::AutoscrollFaster);
         Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
-        g_cfg.save_global();
         return;
     case IDM_AUTOSCROLL_SLOWER:
-        g_cfg.autoscroll_px = std::max(g_cfg.autoscroll_px - 100, 0);
+        cmds::execute(cmds::Cmd::AutoscrollSlower);
         Check(IDM_AUTOSCROLL_TOGGLE, g_cfg.autoscroll_px > 0);
-        g_cfg.save_global();
         return;
 
     case IDM_NAV_BACK:
-        if (g_vd) { g_vd->nav_back(); }   // D4：历史回退
+        cmds::execute(cmds::Cmd::NavBack);   // D4：历史回退
         return;
 
     case IDM_BOOKMARK_ADD: {
@@ -1420,7 +1400,7 @@ void MainFrame::HandleCommand(int id)
         return;
     }
     case ID_EPUB_RELOAD:
-        reload();   // RenderHost 命令面
+        cmds::execute(cmds::Cmd::Reload);   // RenderHost 命令面
         return;
     case ID_CHOOSE_FONT:
     {
@@ -1437,18 +1417,18 @@ void MainFrame::HandleCommand(int id)
         }
         return;
     }
-    case ID_FONT_BIGGER:        font_size_step(+1.0f);  return;
-    case ID_FONT_SMALLER:       font_size_step(-1.0f);  return;
-    case ID_FONT_RESET:         font_size_reset();      return;
-    case ID_LINE_HEIGHT_UP:     line_height_step(+0.1f);   return;
-    case ID_LINE_HEIGHT_DOWN:   line_height_step(-0.1f);   return;
-    case ID_LINE_HEIGHT_RESET:  line_height_reset();        return;
-    case ID_WIDTH_BIGGER:       doc_width_step(+50.0f);     return;
-    case ID_WIDTH_SMALLER:      doc_width_step(-50.0f);     return;
-    case ID_WIDTH_RESET:        doc_width_reset();          return;
-    case ID_ZOOM_BIGGER:        zoom_step(+0.1f);           return;
-    case ID_ZOOM_SMALLER:       zoom_step(-0.1f);           return;
-    case ID_ZOOM_RESET:         zoom_reset();               return;
+    case ID_FONT_BIGGER:        cmds::execute(cmds::Cmd::FontBigger);      return;
+    case ID_FONT_SMALLER:       cmds::execute(cmds::Cmd::FontSmaller);     return;
+    case ID_FONT_RESET:         cmds::execute(cmds::Cmd::FontReset);       return;
+    case ID_LINE_HEIGHT_UP:     cmds::execute(cmds::Cmd::LineHeightUp);    return;
+    case ID_LINE_HEIGHT_DOWN:   cmds::execute(cmds::Cmd::LineHeightDown);  return;
+    case ID_LINE_HEIGHT_RESET:  cmds::execute(cmds::Cmd::LineHeightReset); return;
+    case ID_WIDTH_BIGGER:       cmds::execute(cmds::Cmd::WidthBigger);     return;
+    case ID_WIDTH_SMALLER:      cmds::execute(cmds::Cmd::WidthSmaller);    return;
+    case ID_WIDTH_RESET:        cmds::execute(cmds::Cmd::WidthReset);      return;
+    case ID_ZOOM_BIGGER:        cmds::execute(cmds::Cmd::ZoomBigger);      return;
+    case ID_ZOOM_SMALLER:       cmds::execute(cmds::Cmd::ZoomSmaller);     return;
+    case ID_ZOOM_RESET:         cmds::execute(cmds::Cmd::ZoomReset);       return;
     case ID_EDIT_COPY:
     {
         if (IsMouseOverWindow(g_hView) && g_cMain)
@@ -1567,35 +1547,13 @@ void MainFrame::HandleCommand(int id)
         Close(true);
         return;
     case ID_BACKGROUND_COLOR_DEFAULT:
-        g_cfg.background_color = g_cfg.default_background_color;
-        if (g_vd) { g_vd->reload(); }
+        cmds::execute(cmds::Cmd::BackgroundDefault);
         return;
     case ID_BACKGROUND_COLOR_BEIGE:
-        g_cfg.background_color = { 246.0f / 255.0f, 243.0f / 255.0f, 233.0f / 255.0f, 1.0f };
-        if (g_vd) { g_vd->reload(); }
+        cmds::execute(cmds::Cmd::BackgroundBeige);
         return;
     case ID_RESET_ALL:
-        g_cMain->m_zoom_factor = 1.0f;
-        g_cfg.font_name = g_cfg.default_font_name;
-        g_cfg.font_size = g_cfg.default_font_size;
-        g_cfg.document_width = g_cfg.default_document_width;
-        g_cfg.line_height = g_cfg.default_line_height;
-        g_cfg.background_color = g_cfg.default_background_color;
-        g_cfg.displayFrameRate = true;
-        g_cfg.displayScrollBar = true;
-        g_cfg.displayStatusBar = true;
-        g_cfg.displayTOC = true;
-        g_cfg.enableClickPreview = true;
-        g_cfg.enableCSS = true;
-        g_cfg.enableCustomFont = false;
-        g_cfg.enableEPUBFonts = true;
-        g_cfg.enableFontRealtimePreview = true;
-        g_cfg.enableGlobalCSS = true;
-        g_cfg.enableHoverPreview = true;
-        g_cfg.enableScrollAnimation = false;
-        SyncMenuState();
-        LayoutHost();
-        if (g_vd) { g_vd->reload(); }
+        cmds::execute(cmds::Cmd::ResetAll);
         return;
     default: break;
     }

@@ -1,0 +1,82 @@
+#pragma once
+
+// ============================================================================
+// E3 可移植命令层（03 报告"命令体下沉"）。
+//
+// 目标（用户拍板标准）：Windows 有的功能，Linux 及其他平台也要有。命令语义
+// 只此一份：改状态 + 落盘 + 经 Ui 钩子通知壳；菜单勾选/窗口刷新/定时器等
+// 平台件由壳（wx_shell）注册 Ui 回调实现。新平台壳只需：
+//   1) 把自己的菜单事件映射到 cmds::Cmd 调 execute()；
+//   2) 实现 Ui 回调（wx/GTK 等价物：Refresh/Layout/菜单勾选）。
+// E4 快捷键层直接引用 Cmd（手势 → 命令），不经过菜单 ID。
+//
+// 可移植性：本头/实现不依赖 windows.h（仅 AppSettings/Theme/RenderHost/lang）。
+// ============================================================================
+
+#include <functional>
+#include "AppSettings.h"
+
+// Constants.h 亦声明同一全局；此处声明使本 TU 自包含（不拖 Windows.h）
+extern AppSettings g_cfg;
+
+namespace cmds {
+
+// 语义命令（与菜单 ID 解耦；E4 键盘层引用此枚举做自定义快捷键）
+enum class Cmd {
+    // 主题/显示
+    NightMode,
+    ThemeLight, ThemeSepia, ThemeDark, ThemeGreen, ThemeContrast,
+    ComicRtl, ComicFitWidth, ViewPaged,
+    // 内容开关
+    ToggleCss, ToggleJs, ToggleGlobalCss, ToggleEpubFonts,
+    ToggleHoverPreview, ToggleClickPreview, ToggleCustomFont, ToggleScrollAnimation,
+    // 面板
+    ToggleToc, ToggleScrollbar, ToggleStatusBar, ToggleMenuBar, ToggleFrameRate,
+    // D7 排版
+    LayoutParaSpace, LayoutIndent, LayoutJustify, LayoutOverride, LayoutOverrideFont,
+    // 滚动/导航/刷新
+    AutoscrollToggle, AutoscrollFaster, AutoscrollSlower, NavBack, Reload,
+    // 排版微调（RenderHost 命令面直通）
+    FontBigger, FontSmaller, FontReset,
+    LineHeightUp, LineHeightDown, LineHeightReset,
+    WidthBigger, WidthSmaller, WidthReset,
+    ZoomBigger, ZoomSmaller, ZoomReset,
+    // 背景预设
+    BackgroundDefault, BackgroundBeige,
+    // 全局
+    LangAuto, LangZh, LangEn, ResetAll,
+};
+
+// 壳侧回调：命令体改完状态/落盘后经 Ui 通知平台层刷新。壳启动时 set_ui 注册；
+// 未注册的回调按空操作跳过（Linux 最小壳可渐进接入）。
+struct Ui {
+    // 主题/夜间切换收尾：apply_night_mode + SyncMenuState + UpdateCache +
+    // 查找条 token 重取 + 主页配色重建；full_chrome=true 时加全窗与 TOC 重绘
+    //（预设主题切换需要面板/滚动条换肤）。
+    std::function<void(bool full_chrome)> after_theme_change;
+    std::function<void()>  doc_reload;         // g_vd->reload()
+    std::function<void()>  doc_nav_back;       // g_vd->nav_back()（D4）
+    std::function<void()>  refresh_doc_view;   // UpdateCache + 视图重绘
+    std::function<void()>  layout_host;        // 面板显隐重排
+    std::function<void(bool)> show_menubar;    // 菜单栏显隐
+    std::function<void(bool)> scroll_timer;    // 自动滚屏定时器 启/停
+    std::function<void(bool)> framerate_timer; // 帧率定时器 启/停（停时清状态缓冲）
+    std::function<void()>  rebuild_global_css; // g_globalCSS 按开关/排版参数重取
+    std::function<void()>  font_cache_refresh; // 容器字体缓存重建（EPUB 字体开关）
+    std::function<void()>  sync_menu_state;    // 菜单勾选全量同步
+    std::function<void()>  rebuild_menus;      // 菜单重建（语言切换）
+    std::function<void()>  homepage_rebuild;   // 主页配色/文案重建
+    std::function<void(const wchar_t*)> status; // 状态栏瞬时消息
+    std::function<void()>  view_reset_zoom;    // 容器缩放因子复位（ResetAll）
+    std::function<void(bool)> enable_choose_font; // 字体菜单项可用性
+};
+
+void set_ui(Ui u);
+
+// 执行命令。返回是否识别（壳对未移植命令自行处理）。
+bool execute(Cmd c);
+
+// night_mode 背景同步（wx_shell apply_night_mode 的可移植核心）
+void night_bg_sync();
+
+} // namespace cmds
