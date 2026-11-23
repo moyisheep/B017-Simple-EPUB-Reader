@@ -393,25 +393,32 @@ if(SIMPLEADER_BUILD_WX)
         set(SR_WX_LIBS ${wxWidgets_LIBRARIES})
     endif()
 
-    # 两平台共用的支撑模块（Win32 调用已按 _WIN32 条件化）
+    # -----------------------------------------------------------------------
+    # E7 源集分层（03 报告迁移步骤 7）：三档清晰化——
+    #   APP_WX_COMMON_SOURCES  真·可移植（零 windows.h，两平台源集都引用）；
+    #   WIN32 分支             平台 TU（tools_text/tools_win/Commands/宿主/面板）；
+    #   else 分支              Linux TU（便携宿主/光栅后端）。
+    # Commands.cpp 源码可移植但链接依赖 RenderHost 命令面符号——Linux 宿主
+    # 提供这些符号前保持 Windows 分支专属。
+    # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
         src/SimpleReader/Theme.cpp
         src/SimpleReader/AppSettings.cpp
         src/SimpleReader/AppStates.cpp
-        src/SimpleReader/Commands.cpp
-    # E3（03 报告迁移步骤 3）：Commands.cpp = 可移植命令层（零 windows.h；
-    # Linux 壳接入时随本源集编入）
-    # E2 拆分（03 报告迁移步骤 2）：Tools.cpp → tools_text.cpp（可移植纯算法，
-    # 三平台可编译）+ tools_win.cpp（Win32 平台件，仅 Windows）。
-    # 注：Linux 侧当前无消费方，tools_text.cpp 暂不进 Linux 源集（blake3.h 可用性
-    # 待 Linux 通道验证后再接入）。
-    src/SimpleReader/tools_text.cpp
-    src/SimpleReader/tools_win.cpp
         src/SimpleReader/Timer.cpp
         src/SimpleReader/Lang.cpp
     )
 
     if(WIN32)
+        # E2 拆分（03 报告迁移步骤 2）：Tools.cpp → tools_text.cpp（可移植纯算
+        # 法：仅标准库+litehtml/gumbo/blake3）+ tools_win.cpp（Win32 平台件）。
+        # E3（03 报告迁移步骤 3）：Commands.cpp = 可移植命令层（语义单份化，
+        # Linux 壳=菜单映射 cmds::Cmd + 实现 Ui 回调；链接依赖 RenderHost 命令面）。
+        set(APP_WX_PLATFORM_SOURCES
+            src/SimpleReader/tools_text.cpp
+            src/SimpleReader/tools_win.cpp
+            src/SimpleReader/Commands.cpp
+        )
         # batch31 替换 R1：渲染后端按 SIMPLEADER_SKIA 切换——
         #   skia     ：SimpleContainer 内部 #ifdef 切 SkiaMetrics + SkiaWindowBackend
         #             （GDI 上屏），D2DBackend/DWriteMetrics 退出构建（D2D 暂时取消）；
@@ -432,6 +439,7 @@ if(SIMPLEADER_BUILD_WX)
             src/ui/wx_main.cpp
             src/ui/wx_shell.cpp
             ${APP_WX_COMMON_SOURCES}
+            ${APP_WX_PLATFORM_SOURCES}
             src/SimpleReader/RenderHost.cpp
             src/SimpleReader/TabManager.cpp       # S-1 阶段 2：多标签文档实例管理
             src/SimpleReader/ViewWindow.cpp
@@ -540,23 +548,23 @@ if(SIMPLEADER_BUILD_WX)
         )
     else()
         # Linux / macOS：wxGTK3 宿主 + 光栅后端，无 HWND / D2D / GDI+。
-        # batch15：SimpleReader 层全量推进——Theme/AppStates/Timer/Lang 已去
-        # Windows 化（plat:: 等价物 / 条件化 include），两平台共用；
+        # batch15：SimpleReader 层全量推进——Theme/AppSettings/AppStates/Timer/Lang
+        # 已去 Windows 化（plat:: 等价物 / 条件化 include），经 COMMON 源集共用；
         # batch23：AppSettings.cpp 已迁至 TOML 引擎（INI 读取代码 #ifdef _WIN32
-        # 包裹作迁移期兼容），Linux 直接 TOML-only，故解禁加入 portable 源集；
+        # 包裹作迁移期兼容），Linux 直接 TOML-only；
+        # E7：tools_text.cpp 接入 Linux 源集（blake3 已是两平台 REQUIRED 依赖，
+        # batch13 注解除；Linux 当前无调用方，编入作可移植性编译兜底）。
         # 深度 Win32 TU 保持 Windows 分支专属（batch15 报告 §TU 表）：
         #   tools_win.cpp    DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用；
+        #   Commands.cpp     链接依赖 RenderHost 命令面符号（宿主实现后接入）
         #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
         # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
         #（SoftwareBackend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
         set(APP_WX_SOURCES
             src/ui/wx_main_linux.cpp
             src/ui/wx_portable_host.cpp
-            src/SimpleReader/Theme.cpp
-            src/SimpleReader/AppSettings.cpp
-            src/SimpleReader/AppStates.cpp
-            src/SimpleReader/Timer.cpp
-            src/SimpleReader/Lang.cpp
+            ${APP_WX_COMMON_SOURCES}
+            src/SimpleReader/tools_text.cpp
             src/render/HeadlessRenderer.cpp
         )
         if(SIMPLEADER_SKIA)
