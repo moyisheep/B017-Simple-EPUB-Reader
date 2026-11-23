@@ -610,6 +610,7 @@ inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/linux
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG

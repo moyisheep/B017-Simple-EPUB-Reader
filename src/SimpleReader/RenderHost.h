@@ -6,8 +6,19 @@
 //       原 MainWindow.cpp 的 WM_CREATE / WM_SIZE / WM_EPUB_OPEN / WM_EPUB_PARSED /
 //       WM_LOAD_ERROR / WM_EPUB_CACHE_UPDATED / WM_COMMAND 既有实现，逻辑不变。
 
+#ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
+#else
+// E9：Linux/macOS 下本头保持可编译（命令面 + 标签 API 为跨平台契约；
+// Commands.cpp 等可移植 TU 引用）。窗口/消息入口的类型用占位替身——
+// 实现体仅存在于 Windows TU，Linux 侧链接时不会取用这些符号。
+using HWND = void*;
+struct RECT { long left, top, right, bottom; };
+using WPARAM = unsigned long long;
+using LPARAM = unsigned long long;
+using ULONG_PTR = unsigned long long;
+#endif
 #include <string>
 #include <vector>
 
