@@ -1,5 +1,6 @@
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"    // batch10 飞行记录仪：读 g_vd 的 m_height/m_workerBusy
+#include "ToolsWin.h"      // E2：SetStatus/UpdateCache/w2a/a2w/GetMainFontName 平台件
 #include <wincodec.h>
 #include <d2d1_3.h>
 #include <d3d11.h>

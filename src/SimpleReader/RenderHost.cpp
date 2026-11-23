@@ -6,6 +6,7 @@
 #include "WindowBase.h"        // Constants.h（全局 extern）/ Tools.h / resource.h
 #include "SimpleContainer.h"   // g_cMain 等容器（附带 litehtml / Book / AppSettings / Timer）
 #include "VirtualDoc.h"
+#include "ToolsWin.h"        // E2：SetStatus/UpdateCache/DupPath/定时器回调等平台件
 #include "ViewWindow.h"      // register_view_class（定义于 ViewWindow.cpp）
 #include "TocPanel.h"
 #include "ScrollBar.h"

@@ -2,6 +2,7 @@
 #include "Theme.h"
 
 #include "SimpleContainer.h"
+#include "ToolsWin.h"      // E2：a2w 平台件
 
 void register_toc_class()
 {

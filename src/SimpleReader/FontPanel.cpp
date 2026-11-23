@@ -4,6 +4,7 @@
 
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
+#include "ToolsWin.h"      // E2：w2a 平台件
 
 INT_PTR CALLBACK FontDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
 {

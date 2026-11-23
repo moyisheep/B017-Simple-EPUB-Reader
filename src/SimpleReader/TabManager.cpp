@@ -5,7 +5,7 @@
 #include "TocPanel.h"
 #include "ReadingRecorder.h"
 #include "AppStates.h"
-#include "Tools.h"
+  #include "ToolsWin.h"      // E2：SetStatus/a2w 平台件（原 Tools.h）
 #include "Lang.h"
 
 #include <chrono>

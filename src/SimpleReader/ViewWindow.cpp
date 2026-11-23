@@ -12,7 +12,8 @@ UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU �
 #include "Theme.h"       // ui-spec §4.3：查找条背景/边框跟随主题
 #include "SimpleContainer.h"
 #include "VirtualDoc.h"
-#include "main.h"
+#include "ToolsWin.h"   // E2：原 main.h 依赖换为平台件声明（SetStatus/Tick/OnScrollTimer 等）
+#include "DJVUBook.h"   // DjVuBook dynamic_cast（原经 main.h 引入）
 
 // 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
 extern std::mutex g_vdStateMtx;

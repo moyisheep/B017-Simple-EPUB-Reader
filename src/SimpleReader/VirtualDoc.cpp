@@ -12,6 +12,7 @@
 #include <cmath>
 
 #include "SimpleContainer.h"
+#include "ToolsWin.h"      // E2：SetStatus/LogToFile/PreprocessHTML 平台件
 #include "TocPanel.h"
 #include "ScrollBar.h"
 #ifdef SIMPLEADER_HAS_JS

@@ -25,6 +25,10 @@ endif()
 # ---- 字符集：仅 Windows 需要 UNICODE 宏 ----
 if(WIN32)
     add_compile_definitions(UNICODE _UNICODE)
+    # E2：wx/msw/wrapwin.h 要求 winsock2.h 先于 windows.h（否则 sockaddr 等双重定义，
+    # 全量重建时在 wx_main.cpp 等暴露）。工程无人用 Winsock，定义 _WINSOCKAPI_ 让
+    # windows.h 跳过 winsock.h，wx 的 winsock2.h 先序逻辑自洽，任意 include 顺序均安全。
+    add_compile_definitions(_WINSOCKAPI_)
 endif()
 
 # ---- 壳选择：wx 为唯一主壳（Win32 原生壳已退役删除）----
@@ -260,8 +264,8 @@ set(CORE_GUMBO_SOURCES
 # MML2SVG（batch15 处置）：TU 深度 Windows——MML2SVG.h 无条件 Windows.h/Shlobj.h，
 # MML2SVG.cpp 用 WideCharToMultiByte/MultiByteToWideChar（w2a/a2w）与
 # SHGetFolderPathW(CSIDL_FONTS)（FreeType 字体目录解析）。消费方仅为
-# src/SimpleReader/main.h（Win32 壳全局头）与 src/SimpleReader/Tools.cpp（DWrite/HDC
-# 重镇，Windows 分支专属）——Linux 无任何消费方，按任务书「仅 Windows 功能用
+# src/SimpleReader/ToolsWin.h/tools_win.cpp（E2 拆分后的 Win32 平台件，Windows
+# 分支专属）——Linux 无任何消费方，按任务书「仅 Windows 功能用
 # → CMake 条件排除」处置；Linux 化属 MathML 功能跨平台时的独立工作量。
 set(CORE_MML2SVG_SOURCES src/MML2SVG/MML2SVG.cpp)
 if(NOT WIN32)
@@ -394,7 +398,12 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Theme.cpp
         src/SimpleReader/AppSettings.cpp
         src/SimpleReader/AppStates.cpp
-        src/SimpleReader/Tools.cpp
+    # E2 拆分（03 报告迁移步骤 2）：Tools.cpp → tools_text.cpp（可移植纯算法，
+    # 三平台可编译）+ tools_win.cpp（Win32 平台件，仅 Windows）。
+    # 注：Linux 侧当前无消费方，tools_text.cpp 暂不进 Linux 源集（blake3.h 可用性
+    # 待 Linux 通道验证后再接入）。
+    src/SimpleReader/tools_text.cpp
+    src/SimpleReader/tools_win.cpp
         src/SimpleReader/Timer.cpp
         src/SimpleReader/Lang.cpp
     )
@@ -533,7 +542,7 @@ if(SIMPLEADER_BUILD_WX)
         # batch23：AppSettings.cpp 已迁至 TOML 引擎（INI 读取代码 #ifdef _WIN32
         # 包裹作迁移期兼容），Linux 直接 TOML-only，故解禁加入 portable 源集；
         # 深度 Win32 TU 保持 Windows 分支专属（batch15 报告 §TU 表）：
-        #   Tools.cpp        DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用）
+        #   tools_win.cpp    DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用；
         #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
         # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
         #（SoftwareBackend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。

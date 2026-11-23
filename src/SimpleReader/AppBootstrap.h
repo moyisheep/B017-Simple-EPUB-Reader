@@ -11,7 +11,7 @@
 #include "litehtml.h"
 #include "EPUBBook.h"
 #include "ReadingRecorder.h"
-#include "Tools.h"
+#include "ToolsWin.h"      // E2：documents_dir/CheckAllMenuItem/get_global_css/w2a 平台件
 
 
 class AppBootstrap {

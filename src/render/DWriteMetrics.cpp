@@ -10,7 +10,7 @@
 // ============================================================
 #include "DWriteMetrics.h"
 
-#include "Tools.h"        // a2w / w2a（CP_UTF8）
+#include "ToolsWin.h"      // a2w / w2a（CP_UTF8；E2 后为平台件头）
 #include "AppSettings.h"  // AppSettings 完整定义（g_cfg 字段访问；Constants.h 仅前向声明）
 #include "Constants.h"    // g_cfg extern 声明
 #include "Timer.h"

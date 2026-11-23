@@ -7,6 +7,7 @@
 #include "wx_shell.h"
 
 #include "Constants.h"   // E1：全局 extern + Win32 基础头（原 main.h 已退役删除）
+#include "ToolsWin.h"    // E2：SetStatus/UpdateCache/定时器回调等平台件
 #include "AppStates.h"
 #include "HomePage.h"
 #include "ViewWindow.h"

@@ -80,8 +80,8 @@ bool SimpleReaderApp::OnInit()
 
     // GDI+（旧 wWinMain 全局启动；渲染层/解码按需使用）
     ULONG_PTR gdiplusToken{};
-    GdiplusStartupInput gdiplusStartupInput{};
-    GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr);
+    Gdiplus::GdiplusStartupInput gdiplusStartupInput{};
+    Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr);
 
     MainFrame* frame = new MainFrame();
     frame->Show(true);

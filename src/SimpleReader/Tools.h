@@ -1,22 +1,24 @@
 #pragma once
 
+// E2 拆分（docs/analysis/03-architecture-crossplatform.md 迁移步骤 2）：
+//   Tools.h 收敛为**可移植纯算法**声明——实现单元 tools_text.cpp，
+//   仅依赖标准库 + litehtml/gumbo/blake3，三平台（Win/Linux/macOS）可编译。
+//   Win32 平台件（状态栏/定时器回调/对话框/HDC/DWrite 字体名等）声明在
+//   ToolsWin.h，实现单元 tools_win.cpp，仅 Windows 壳使用。
+//
+// 历史：本头原为大杂烩（Windows.h/ShlObj/dwrite/litehtml 全量拖入），
+// batch14 起 Book 层编码转换已收敛 plat::（Book/TextUtil.h），本头随之瘦身。
+
 #include <string>
+#include <string_view>
 #include <filesystem>
 #include <fstream>
 #include <set>
-
-#define NOMINMAX
-#include <Windows.h>
-#include <ShlObj.h>
-#include <dwrite.h>
-#include <wrl/client.h>
-using Microsoft::WRL::ComPtr;
+#include <vector>
+#include <cstdint>
 
 #include <litehtml.h>
 #include <gumbo.h>
-
-#include "Constants.h"
-#include "resource.h"
 
 namespace fs = std::filesystem;
 
@@ -37,88 +39,32 @@ struct HtmlFeatureFlags {
 
 std::wstring seconds2string(int64_t sec);
 
- std::string get_global_css();
+std::string read_file(const fs::path& p);
 
- std::string w2a(const std::wstring& s);
-
- std::wstring a2w(const std::string& s);
-
- fs::path exe_dir();
-
-fs::path documents_dir();
-
- std::string read_file(const fs::path& p);
-
-void CheckAllMenuItem();
-
-void convert_coordinate(POINT& pt);
-
-bool SaveHDCAsBmp(HDC hdc, int width, int height, const wchar_t* name);
-
-void LogToFile(const std::string& message);
-
- std::string make_temp_dir();
-
-// C4：清理临时字体目录（%TEMP%\SimpleReaderTemp）下 24 小时前的旧字体文件。
-// 新书字体（build_font_index 写盘）正在使用/写入，跳过；失败一律静默忽略。
-void clear_temp_fonts();
-
-wchar_t* DupPath(const wchar_t* src);
-
- int64_t nowUs();
-
-void OnFrameRateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
-
-void OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
-
-void OnFlush(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
-
-void Tick(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
-
-void OnUpdateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
-
-void DumpBookRecord();
-
-void UpdateCache(void);
-
-bool IsMouseOverWindow(HWND hWnd);
-
-void SetStatus(int pane, const wchar_t* msg);
-
-std::wstring OpenEpubWithDialog(HWND hwnd);
+int64_t nowUs();
 
 std::string blade16(std::string_view data);
 
- void save_image(const ImageFrame& img, const std::filesystem::path& bmpPath);
+std::string base64_encode(const std::vector<uint8_t>& in);
 
-void replace_svg_with_img(std::string& html, const fs::path& tempDir);
+std::string _escape_html(const std::string& s);
 
-void replace_math_with_svg(std::string& html);
+std::string to_lower(const std::string& str);
+
+bool is_word_boundary(wchar_t ch);
+
+bool ends_with(const std::string& str, const std::string& suffix);
+
+bool is_image_url(const char* url);
 
 HtmlFeatureFlags detect_html_features(const std::string& html) noexcept;
 
-void PreprocessHTML(std::string& html);
+void gumbo_serialize(const GumboNode* node, std::string& out);
 
-void preprocess_js(std::string& html);
-
-std::string base64_encode(const std::vector<uint8_t>& in);
-
- std::vector<unsigned char> base64_decode(const std::string& in);
-void LogPtrint(std::string txt);
-void DumpHex(const wchar_t* tag, const std::wstring& s);
-std::string _escape_html(const std::string& s);
-std::string to_lower(const std::string& str);
 std::string generate_html(litehtml::element::ptr elem);
- void gumbo_serialize(const GumboNode* node, std::string& out);
+
 std::string get_document_html(litehtml::document::ptr doc);
+
 void save_document_html(litehtml::document::ptr doc);
- bool ends_with(const std::string& str, const std::string& suffix);
- bool is_image_url(const char* url);
- std::wstring GetMainFontNameFromTextLayout(ComPtr<IDWriteTextLayout> pTextLayout);
- std::string GetFontNameFromTextFormat(ComPtr<IDWriteTextFormat> textFormat);
- void inject_global_css(std::string& html);
- void inject_css(std::string& html);
- void EnableClearType();
- void DbgPrint(const char* fmt, ...);
-  bool is_word_boundary(wchar_t ch);
-static const char* B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+void LogPtrint(std::string txt);
