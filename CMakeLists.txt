@@ -31,6 +31,66 @@ endif()
 option(SIMPLEADER_BUILD_WIN32 "构建已退役的 Win32 原生壳 app_win（默认 OFF）" OFF)
 option(SIMPLEADER_ENABLE_JS "启用 EPUB 章节 JavaScript 执行（quickjs-ng 沙箱）" ON)
 
+# ---------------------------------------------------------------------------
+# 渲染后端选择（batch26 / 跨平台步骤 5 阶段 A）
+#   SIMPLEADER_BACKEND = auto | software | skia（默认 auto，回滚开关 = 显式 software）：
+#     auto    ：Windows→software（D2D 主路径不变）；Linux→探测 unofficial-skia，
+#               找到即用 skia，找不到回退 software（并提示）。
+#     software：SoftwareBackend（历史行为，Windows/Linux 通用离屏通道）
+#     skia    ：Linux app_wx 与 HeadlessRenderer 通道走 SkiaBackend+SkiaMetrics
+#               （batch22 缺口 #1/#2/#3/#4/#6 由 Skia 原生覆盖）；Windows app_wx
+#               保持 D2D 主路径不变，skia 仅接入 test_skia_render 对照测试。
+#   Windows 依赖：vcpkg skia（classic 模式 x64-windows-rel，见 batch26 报告）；
+#   Linux 依赖：vcpkg x64-linux 或直编产物（~/skia-install）经 CMAKE_PREFIX_PATH 接入。
+# ---------------------------------------------------------------------------
+if(NOT DEFINED SIMPLEADER_BACKEND OR SIMPLEADER_BACKEND STREQUAL "")
+    set(SIMPLEADER_BACKEND "auto")
+endif()
+set(SIMPLEADER_BACKEND "${SIMPLEADER_BACKEND}" CACHE STRING "渲染后端: auto | software | skia" FORCE)
+set(SIMPLEADER_SKIA OFF)
+if(SIMPLEADER_BACKEND STREQUAL "skia")
+    find_package(unofficial-skia CONFIG REQUIRED)
+    set(SIMPLEADER_SKIA ON)
+    message(STATUS "SimpleReader render backend: skia (unofficial-skia: ${unofficial-skia_DIR})")
+elseif(SIMPLEADER_BACKEND STREQUAL "auto")
+    if(WIN32)
+        set(SIMPLEADER_SKIA OFF)
+        message(STATUS "SimpleReader render backend: software (auto on Windows)")
+    else()
+        find_package(unofficial-skia CONFIG QUIET)
+        if(unofficial-skia_FOUND)
+            set(SIMPLEADER_SKIA ON)
+            message(STATUS "SimpleReader render backend: skia (auto-detected: ${unofficial-skia_DIR})")
+        else()
+            message(STATUS "SimpleReader render backend: software (auto; unofficial-skia 未找到，如需 skia 请安装或设 SIMPLEADER_BACKEND=skia)")
+        endif()
+    endif()
+else()
+    message(STATUS "SimpleReader render backend: software")
+endif()
+
+# skia 模式转发头（SoftwareBackend.h → SkiaBackend.h）：生成到二进制目录并置于
+# include 路径 render/ 之前，使既有 #include "SoftwareBackend.h"（ui/wx_portable_host.cpp、
+# HeadlessRenderer.cpp、tests/test_linux_book_smoke.cpp）零改动落到 Skia 后端。
+set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
+if(SIMPLEADER_SKIA)
+    file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
+    file(WRITE "${SR_SKIA_SHIM_DIR}/SoftwareBackend.h" "\
+// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：SoftwareBackend.h 转发到
+// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（ui/** 源码零改动切后端）。
+#pragma once
+#include \"SkiaBackend.h\"
+namespace render {
+using SoftwareRenderTarget = SkiaRenderTarget;
+using DecodedImage = SkiaDecodedImage;
+inline std::unique_ptr<IMetrics> create_software_metrics() { return create_skia_metrics(); }
+inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h) {
+    return create_skia_target(w, h);
+}
+} // namespace render
+")
+endif()
+
 # ---- 依赖 ----
 # miniz / tinyxml2 / lunasvg / BLAKE3 / Boost.Algorithm / cmark-gfm / stb 在仓库中没有源码副本
 # （已全树确认），与现有 vcxproj 时代的构建一致，全部经 vcpkg 提供；gumbo 例外：
@@ -494,7 +554,7 @@ if(SIMPLEADER_BUILD_WX)
             COMMENT "Deploy lang packs and pdfium.dll (app_wx)"
         )
     else()
-        # Linux / macOS：wxGTK3 宿主 + 软件光栅后端，无 HWND / D2D / GDI+。
+        # Linux / macOS：wxGTK3 宿主 + 光栅后端，无 HWND / D2D / GDI+。
         # batch15：SimpleReader 层全量推进——Theme/AppStates/Timer/Lang 已去
         # Windows 化（plat:: 等价物 / 条件化 include），两平台共用；
         # batch23：AppSettings.cpp 已迁至 TOML 引擎（INI 读取代码 #ifdef _WIN32
@@ -502,6 +562,8 @@ if(SIMPLEADER_BUILD_WX)
         # 深度 Win32 TU 保持 Windows 分支专属（batch15 报告 §TU 表）：
         #   Tools.cpp        DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用）
         #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
+        # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
+        #（SoftwareBackend.h → 生成转发头 shim，ui/** 源码零改动切后端）。
         set(APP_WX_SOURCES
             ui/wx_main_linux.cpp
             ui/wx_portable_host.cpp
@@ -510,15 +572,46 @@ if(SIMPLEADER_BUILD_WX)
             SimpleReader/AppStates.cpp
             SimpleReader/Timer.cpp
             SimpleReader/Lang.cpp
-            render/SoftwareBackend.cpp
             render/HeadlessRenderer.cpp
         )
+        if(SIMPLEADER_SKIA)
+            list(APPEND APP_WX_SOURCES
+                render/SkiaBackend.cpp
+                render/SkiaMetrics.cpp
+            )
+        else()
+            list(APPEND APP_WX_SOURCES
+                render/SoftwareBackend.cpp
+            )
+        endif()
 
         add_executable(app_wx ${APP_WX_SOURCES})
+
+        # skia 模式转发头：生成目录优先于 render/，使 ui/wx_portable_host.cpp 的
+        # #include "SoftwareBackend.h" 落到 shim（SoftwareRenderTarget = SkiaRenderTarget）
+        set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
+        if(SIMPLEADER_SKIA)
+            file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
+            file(WRITE "${SR_SKIA_SHIM_DIR}/SoftwareBackend.h" "\
+// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：SoftwareBackend.h 转发到
+// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（ui/** 源码零改动切后端）。
+#pragma once
+#include \"SkiaBackend.h\"
+namespace render {
+using SoftwareRenderTarget = SkiaRenderTarget;
+using DecodedImage = SkiaDecodedImage;
+inline std::unique_ptr<IMetrics> create_software_metrics() { return create_skia_metrics(); }
+inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h) {
+    return create_skia_target(w, h);
+}
+} // namespace render
+")
+        endif()
 
         target_include_directories(app_wx
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/ui
+                ${SR_SKIA_SHIM_DIR}
                 ${CMAKE_CURRENT_SOURCE_DIR}/render
                 ${CMAKE_CURRENT_SOURCE_DIR}/platform
                 ${CMAKE_CURRENT_SOURCE_DIR}/platform/linux
@@ -532,6 +625,11 @@ if(SIMPLEADER_BUILD_WX)
                 ${STB_INCLUDE_DIR}
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
+
+        if(SIMPLEADER_SKIA)
+            target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+            target_link_libraries(app_wx PRIVATE unofficial::skia::skia)
+        endif()
 
         target_link_libraries(app_wx
             PRIVATE
@@ -664,6 +762,32 @@ target_compile_features(test_formats_and_render PRIVATE cxx_std_20)
 add_test(NAME formats_and_render COMMAND test_formats_and_render
          ${CMAKE_CURRENT_SOURCE_DIR}/testdata/fixtures)
 endif()  # WIN32：Windows 专属回归目标
+
+# ---------------------------------------------------------------------------
+# batch26（步骤 5 阶段 A）：Skia 后端对照测试——原语直测 + HTML 通道（HeadlessRenderer
+# 经 HeadlessBackend::Skia）与 test_headless_render 的 53 项检查对齐，产物 PNG 供
+# 与 SoftwareBackend 输出对照（允许合理差异：AA/字距）。SIMPLEADER_BACKEND=skia
+# 时随默认构建接入 CTest；=software（回滚）时不编译。
+# ---------------------------------------------------------------------------
+if(SIMPLEADER_SKIA)
+add_executable(test_skia_render
+    tests/test_skia_render.cpp
+    render/SkiaBackend.cpp
+    render/SkiaMetrics.cpp
+    render/HeadlessRenderer.cpp
+)
+target_include_directories(test_skia_render PRIVATE
+    ${SR_SKIA_SHIM_DIR}                    # SoftwareBackend.h → SkiaBackend.h 转发（必须先于 render/）
+    ${CMAKE_CURRENT_SOURCE_DIR}/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/Book
+    ${STB_INCLUDE_DIR}                     # SkiaBackend 的 stb_image(_write)
+)
+target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_skia_render PRIVATE core unofficial::skia::skia)
+target_compile_features(test_skia_render PRIVATE cxx_std_20)
+add_test(NAME skia_render COMMAND test_skia_render
+         ${CMAKE_CURRENT_SOURCE_DIR}/testdata)
+endif()  # SIMPLEADER_SKIA：test_skia_render（skia 后端对照）
 
 # jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
 # 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。

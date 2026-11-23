@@ -1,5 +1,12 @@
 #include "HeadlessRenderer.h"
 #include "SoftwareBackend.h"
+#if defined(SR_RENDER_BACKEND_SKIA)
+// 注：HeadlessRenderer.cpp 与 SoftwareBackend.h 同目录，引号包含先命中 render/
+// 真身而非 skia_shim 转发头，故 skia 模式下须显式包含 SkiaBackend.h
+//（create_skia_target 声明所在）。
+#include "SkiaBackend.h"
+#include "SkiaMetrics.h"
+#endif
 
 #include <algorithm>
 #include <memory>
@@ -8,11 +15,13 @@ namespace render {
 
 namespace {
 
-class HeadlessDocContainer final : public litehtml::document_container {
+// 持具体后端类型（batch22：get_image 图片通道为后端扩展，不在 IRenderTarget 冻结
+// 接口上——D2D 侧走容器自身位图缓存）。batch26：模板化以同构支持 SkiaRenderTarget
+//（get_image/save_png/save_ppm 与 SoftwareRenderTarget 同签名，ImageT 形状一致）。
+template <class BackendT, class ImageT>
+class HeadlessDocContainerT final : public litehtml::document_container {
 public:
-    // 持 SoftwareRenderTarget 具体类型（batch22：get_image 图片通道为软件后端
-    // 扩展，不在 IRenderTarget 冻结接口上——D2D 侧走容器自身位图缓存）
-    HeadlessDocContainer(IMetrics* m, SoftwareRenderTarget* rt, int w, int h)
+    HeadlessDocContainerT(IMetrics* m, BackendT* rt, int w, int h)
         : m_(m), rt_(rt), w_(w), h_(h) {}
 
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
@@ -43,7 +52,7 @@ public:
     void get_image_size(const char* src, const char* /*baseurl*/, litehtml::size& sz) override {
         sz = { 0, 0 };
         if (src && *src) {
-            if (const DecodedImage* im = rt_->get_image(src))
+            if (const ImageT* im = rt_->get_image(src))
                 sz = { litehtml::pixel_t(static_cast<float>(im->width)),
                        litehtml::pixel_t(static_cast<float>(im->height)) };
         }
@@ -51,7 +60,7 @@ public:
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
                     const std::string& url, const std::string& /*base_url*/) override {
         if (url.empty()) return;
-        if (const DecodedImage* im = rt_->get_image(url))
+        if (const ImageT* im = rt_->get_image(url))
             rt_->draw_image(layer, url, im->rgba.data(),
                             static_cast<std::size_t>(im->width) * 4, im->width, im->height);
     }
@@ -107,27 +116,46 @@ public:
 
 private:
     IMetrics* m_;
-    SoftwareRenderTarget* rt_;
+    BackendT* rt_;
     int w_, h_;
 };
+
+#if defined(SR_RENDER_BACKEND_SKIA)
+using HeadlessDocContainer = HeadlessDocContainerT<SkiaRenderTarget, SkiaDecodedImage>;
+#else
+using HeadlessDocContainer = HeadlessDocContainerT<SoftwareRenderTarget, DecodedImage>;
+#endif
 
 } // namespace
 
 namespace {
 
 // 排版 + 绘制 + 导出的公共路径；PPM/PNG 仅在最后一步落盘格式不同。
+// batch26：backend 参数选择 Skia / Software（skia 模式下 Software 名义工厂经
+// 转发头 shim 落到 SkiaBackend，两条分支同实现）。
 bool render_html_impl(const std::string& html,
                       const std::string& out_path,
                       bool want_png,
                       int width_px,
                       int max_height_px,
-                      const image_bytes_provider& provider)
+                      const image_bytes_provider& provider,
+                      HeadlessBackend backend)
 {
     if (html.empty() || out_path.empty() || width_px <= 0 || max_height_px <= 0)
         return false;
 
+    // 两个分支各自持有具体类型（set_image_provider/save_png/save_ppm 为具体类型
+    // 方法，不在 IRenderTarget 接口上；skia 模式下本 TU 同目录引号包含命中的是
+    // render/SoftwareBackend.h 真身而非 shim，无别名关系，不能共用声明）。
+#if defined(SR_RENDER_BACKEND_SKIA)
+    auto metrics = create_skia_metrics();
+    auto target = create_skia_target(width_px, max_height_px);
+    (void)backend;
+#else
+    (void)backend;   // software-only 构建忽略后端参数
     auto metrics = create_software_metrics();
     auto target = create_software_target(width_px, max_height_px);
+#endif
     if (provider) target->set_image_provider(provider);
     HeadlessDocContainer container(metrics.get(), target.get(), width_px, max_height_px);
 
@@ -155,18 +183,20 @@ bool render_html_to_ppm(const std::string& html,
                         const std::string& out_ppm,
                         int width_px,
                         int max_height_px,
-                        const image_bytes_provider& provider)
+                        const image_bytes_provider& provider,
+                        HeadlessBackend backend)
 {
-    return render_html_impl(html, out_ppm, false, width_px, max_height_px, provider);
+    return render_html_impl(html, out_ppm, false, width_px, max_height_px, provider, backend);
 }
 
 bool render_html_to_png(const std::string& html,
                         const std::string& out_png,
                         int width_px,
                         int max_height_px,
-                        const image_bytes_provider& provider)
+                        const image_bytes_provider& provider,
+                        HeadlessBackend backend)
 {
-    return render_html_impl(html, out_png, true, width_px, max_height_px, provider);
+    return render_html_impl(html, out_png, true, width_px, max_height_px, provider, backend);
 }
 
 } // namespace render
