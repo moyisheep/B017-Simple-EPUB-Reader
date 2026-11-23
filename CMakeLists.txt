@@ -53,14 +53,17 @@ if(SIMPLEADER_BACKEND STREQUAL "skia")
     set(SIMPLEADER_SKIA ON)
     message(STATUS "SimpleReader render backend: skia (unofficial-skia: ${unofficial-skia_DIR})")
 elseif(SIMPLEADER_BACKEND STREQUAL "auto")
-    if(WIN32)
-        set(SIMPLEADER_SKIA OFF)
-        message(STATUS "SimpleReader render backend: software (auto on Windows)")
+    # batch31 替换 R1：auto = 探测 unofficial-skia（两平台一致），找到即用 skia
+    #（用户决策：开始替换 SoftwareBackend/D2D 引入 skia；D2D 路径暂时取消），
+    # 找不到回退 software（Windows GUI 仍走 D2DBackend——回滚开关）
+    find_package(unofficial-skia CONFIG QUIET)
+    if(unofficial-skia_FOUND)
+        set(SIMPLEADER_SKIA ON)
+        message(STATUS "SimpleReader render backend: skia (auto-detected: ${unofficial-skia_DIR})")
     else()
-        find_package(unofficial-skia CONFIG QUIET)
-        if(unofficial-skia_FOUND)
-            set(SIMPLEADER_SKIA ON)
-            message(STATUS "SimpleReader render backend: skia (auto-detected: ${unofficial-skia_DIR})")
+        if(WIN32)
+            set(SIMPLEADER_SKIA OFF)
+            message(STATUS "SimpleReader render backend: software (auto; Windows GUI 回退 D2D 主路径——skia 未安装，回滚口保留)")
         else()
             message(STATUS "SimpleReader render backend: software (auto; unofficial-skia 未找到，如需 skia 请安装或设 SIMPLEADER_BACKEND=skia)")
         endif()
@@ -480,6 +483,22 @@ if(SIMPLEADER_BUILD_WX)
     )
 
     if(WIN32)
+        # batch31 替换 R1：渲染后端按 SIMPLEADER_SKIA 切换——
+        #   skia     ：SimpleContainer 内部 #ifdef 切 SkiaMetrics + SkiaWindowBackend
+        #             （GDI 上屏），D2DBackend/DWriteMetrics 退出构建（D2D 暂时取消）；
+        #   software ：DWriteMetrics + D2DBackend（回滚开关 = SIMPLEADER_BACKEND=software）
+        if(SIMPLEADER_SKIA)
+            set(APP_WX_RENDER_SOURCES
+                src/render/SkiaBackend.cpp
+                src/render/SkiaMetrics.cpp
+                src/render/SkiaWindowBackend.cpp
+            )
+        else()
+            set(APP_WX_RENDER_SOURCES
+                src/render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
+                src/render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体）
+            )
+        endif()
         set(APP_WX_SOURCES
             src/ui/wx_main.cpp
             src/ui/wx_shell.cpp
@@ -499,8 +518,7 @@ if(SIMPLEADER_BUILD_WX)
             src/SimpleReader/HomePage.cpp
             src/SimpleReader/AppBootstrap.cpp
             src/SimpleReader/MemoryFontLoader.cpp
-            src/render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
-            src/render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体）
+            ${APP_WX_RENDER_SOURCES}
         )
 
         add_executable(app_wx WIN32
@@ -509,12 +527,13 @@ if(SIMPLEADER_BUILD_WX)
         )
 
         source_group("ui" FILES src/ui/wx_main.cpp src/ui/wx_shell.cpp)
-        source_group("render" FILES src/render/DWriteMetrics.cpp src/render/D2DBackend.cpp)
+        source_group("render" FILES ${APP_WX_RENDER_SOURCES})
         source_group("SimpleReader" FILES ${APP_WX_SOURCES})
 
         target_include_directories(app_wx
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+                $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/render
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader/res
@@ -528,16 +547,22 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
 
+        if(SIMPLEADER_SKIA)
+            target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+        endif()
+
         target_link_libraries(app_wx
             PRIVATE
                 core
                 recorder
                 ${SR_WX_LIBS}
+                $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
                 d2d1
                 dwrite
                 d3d11
                 dxgi
                 gdiplus
+                gdi32
                 winmm
                 windowscodecs
                 shlwapi

@@ -1566,6 +1566,7 @@ litehtml::pixel_t SimpleContainer::pt_to_px(float pt) const {
 
 
 
+#ifndef SR_RENDER_BACKEND_SKIA
 void SimpleContainer::record_char_boxes(
     ComPtr<IDWriteTextLayout> layout,
     const std::wstring& wtxt,
@@ -1602,6 +1603,91 @@ void SimpleContainer::record_char_boxes(
     // 同时累积纯文本
     m_plainText += wtxt;
 }
+#else
+// batch31 替换 R1：skia 观察者侧字符盒收集。
+// 输入 = SkiaWindowBackend 观察者回传（UTF-8 文本 + 每 code point 累计前进量 +
+// ascent + 字面族名）；UTF-8 → UTF-16 单元映射后逐单元产出 CharBox：
+//   left  = pos.x + advance_cum[cp_index]（单元为代理对低位时宽 0、与高位同盒）
+//   top   = pos.y（skia 观察者契约：字形盒顶 = 绘制位顶，对齐 D2D HitTest 语义）
+//   height= pos.height（litehtml 行盒高，与 D2D layout 行高一致）
+// P2-2 门控判定随迁本函数（D2D 路径在构造函数 observer lambda 内）。
+void SimpleContainer::record_char_boxes_skia(const char* utf8_text,
+                                             const litehtml::position& pos,
+                                             const std::vector<float>& advance_cum,
+                                             float ascent_px,
+                                             const std::string& family_name)
+{
+    (void)ascent_px;   // 盒顶/盒高取 pos 口径（与 D2D HitTestTextPosition 一致）
+    if (!utf8_text) return;
+
+    // UTF-8 → UTF-16（平台转换边界：MultiByteToWideChar）
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, nullptr, 0);
+    if (wlen <= 1) return;              // 空串（仅 NUL）
+    std::wstring wtxt(static_cast<size_t>(wlen) - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, wtxt.data(), wlen);
+
+    // P2-2 门控：逐字符盒很贵，仅在可能用到字符盒的帧记录；
+    // 纯文本始终累积，保证无选区时 Ctrl+F 仍可查找。
+    static const UINT dblclkMs = GetDoubleClickTime();
+    const bool needBoxes = !s_charBoxGateOn || m_selecting ||
+        (m_selStart >= 0 && m_selEnd >= 0) || !m_pending_highlight.empty() ||
+        (GetTickCount() - s_lastLButtonDownMs) <= dblclkMs + 100;
+    if (!needBoxes) {
+        m_plainText += wtxt;
+        return;
+    }
+
+    std::wstring familyW;
+    if (!family_name.empty()) {
+        int flen = MultiByteToWideChar(CP_UTF8, 0, family_name.c_str(), -1, nullptr, 0);
+        if (flen > 1) {
+            familyW.resize(static_cast<size_t>(flen) - 1);
+            MultiByteToWideChar(CP_UTF8, 0, family_name.c_str(), -1, familyW.data(), flen);
+        }
+    }
+
+    // UTF-16 单元 → code point 序号（代理对 2 单元 = 1 cp：低位代理不消费新 cp）
+    std::vector<size_t> cp_index;
+    cp_index.reserve(wtxt.size());
+    {
+        size_t ci = 0;
+        for (size_t i = 0; i < wtxt.size(); ++i) {
+            cp_index.push_back(ci);
+            const wchar_t u = wtxt[i];
+            if (!(u >= 0xDC00 && u <= 0xDFFF)) ++ci;
+        }
+    }
+
+    Timer timer("    record_char_boxes");
+    LineBoxes line;
+    const float originX = static_cast<float>(pos.x);
+    const float originY = static_cast<float>(pos.y);
+    auto advance_of = [&](size_t idx) -> float {
+        if (idx < advance_cum.size()) return advance_cum[idx];
+        return advance_cum.empty() ? 0.0f : advance_cum.back();
+    };
+
+    for (size_t i = 0; i < wtxt.size(); ++i)
+    {
+        const size_t k = cp_index[i];
+        const bool is_low = (wtxt[i] >= 0xDC00 && wtxt[i] <= 0xDFFF);
+        const float left = originX + advance_of(k);
+        // 单元宽：code point 前进量；代理对低位并入高位盒（宽 0）
+        const float width = is_low ? 0.0f
+            : (advance_of(k + 1) - advance_of(k));
+        CharBox cb;
+        cb.ch = wtxt[i];
+        cb.rect = D2D1::RectF(left, originY, left + width, originY + static_cast<float>(pos.height));
+        cb.offset = m_plainText.size() + i;
+        cb.familyName = familyW;
+        line.push_back(cb);
+    }
+    m_lines.emplace_back(std::move(line));
+
+    // 同时累积纯文本
+    m_plainText += wtxt;
+}
+#endif
 void SimpleContainer::draw_text(litehtml::uint_ptr hdc,
     const char* text,
     litehtml::uint_ptr hFont,
@@ -1731,28 +1817,41 @@ std::wstring  SimpleContainer::toLower(std::wstring s)
 // 实现体见 render/DWriteMetrics.cpp；此处仅保持对外签名（VirtualDoc/
 // MainWindow/wx_shell 的既有调用点与 litehtml 回调契约不变）。
 
-// 字体家族别名（EPUB @font-face；别名索引 m_fontBin 已注入 DWriteMetrics）
+// 字体家族别名（EPUB @font-face；别名索引 m_fontBin 已注入 DWriteMetrics）。
+// batch31 替换 R1：skia 路径无 DWrite 别名索引——SkiaMetrics 直注册书内字体，
+// CSS family 与字体内部族名一致时自然命中；别名≠内部名的极端场景为已知缺口。
 std::vector<std::string> SimpleContainer::get_font_alias(std::string fontName)
 {
+#ifdef SR_RENDER_BACKEND_SKIA
+    (void)fontName;
+    return {};
+#else
     return m_metricsDw->get_font_alias(fontName);
+#endif
 }
 void SimpleContainer::InitDefaultFont()
 {
+#ifdef SR_RENDER_BACKEND_SKIA
+    // skia：SkFontMgr 系统默认字面在 SkiaMetrics 构造内就绪，无集合重建概念
+#else
     // M-1：系统阅读字体装载 + 集合重建（实现在 DWriteMetrics::init_default_fonts）
     m_metricsDw->init_default_fonts();
+#endif
 }
 
 bool SimpleContainer::AddPrivateFont(const wchar_t* path)
 {
     // M-1：字体文件登记（实现在 DWriteMetrics::add_private_font_file；
-    // VirtualDoc::load_book 的既有调用点保持不变）
-    return m_metricsDw->add_private_font_file(path);
+    // VirtualDoc::load_book 的既有调用点保持不变）。
+    // batch31：走 IMetrics 接口（skia = SkiaMetrics::add_private_font_file）
+    return m_metrics ? m_metrics->add_private_font_file(path) : false;
 }
 
 bool SimpleContainer::BuildFontCollection()
 {
-    // M-1：私有集合重建（实现在 DWriteMetrics::build_font_collection）
-    return m_metricsDw->build_font_collection();
+    // M-1：私有集合重建（实现在 DWriteMetrics::build_font_collection；
+    // skia = IMetrics 默认 false——无集合概念）
+    return m_metrics->build_font_collection();
 }
 
 litehtml::uint_ptr SimpleContainer::create_font(const litehtml::font_description& descr,
@@ -1896,6 +1995,31 @@ void SimpleContainer::resize(int w, int h)
 SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
     m_w(w), m_h(h), m_hwnd(hwnd)
 {
+#ifdef SR_RENDER_BACKEND_SKIA
+    /* batch31 替换 R1：skia 窗口通道 ——
+       0) 度量实现 = SkiaMetrics（书内字体经 add_private_font_memory 直注册）；
+       1) 绘制实现 = SkiaWindowBackend（离屏光栅 + GDI 上屏，无 D2D/DXGI）；
+       2) 选区字符盒观察者 = advance_cum 回传（门控判定在 record_char_boxes_skia 内） */
+    m_metrics = render::create_skia_metrics();
+    if (!m_metrics) {
+        OutputDebugStringA("create_skia_metrics failed\n");
+        return;
+    }
+    auto sk = render::create_skia_window_target(m_hwnd, m_w, m_h);
+    if (!sk || !sk->ok()) {
+        OutputDebugStringA("create_skia_window_target failed\n");
+        return;
+    }
+    sk->set_text_observer([this](const char* utf8_text,
+                                 const litehtml::position& pos,
+                                 const std::vector<float>& advance_cum,
+                                 float ascent_px,
+                                 const std::string& family_name) {
+        record_char_boxes_skia(utf8_text, pos, advance_cum, ascent_px, family_name);
+    });
+    m_rt = std::move(sk);
+    init_dpi();
+#else
     /* 0) 度量实现（M-1：IMetrics 抽取）——先行创建，保证 litehtml 度量回调
        在任何 D2D 初始化路径下都有接收方；DWrite 工厂/集合加载器注册在
        DWriteMetrics 构造内完成（原构造 4) 段的搬移） */
@@ -1945,8 +2069,8 @@ SimpleContainer::SimpleContainer(int w, int h, HWND hwnd) :
         OutputDebugStringA("DWriteCreateFactory failed\n");
         return;
     }
-    /* 5) 系统阅读字体集合（原构造 5) 段；背景/调试画刷创建随绘制迁移
-       收敛为后端画刷池按色缓存） */
+#endif
+    /* 5) 系统阅读字体集合（原构造 5) 段；skia 路径 = no-op（SkFontMgr 就绪） */
     InitDefaultFont();
 }
 
@@ -1956,10 +2080,25 @@ void SimpleContainer::BuildFontList()
 {
     m_fontList.clear();
 
+#ifdef SR_RENDER_BACKEND_SKIA
+    // batch31 替换 R1：skia 路径无 DWriteMetrics 集合可借——本地建 DWrite 工厂
+    // 枚举系统字体集合（设置 UI 的字体列表是纯枚举数据，与渲染后端无关；
+    // DWrite 链接依赖不变）
+    ComPtr<IDWriteFactory> factory;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                                   __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(factory.GetAddressOf()))))
+        return;
+    ComPtr<IDWriteFontCollection> collCom;
+    if (FAILED(factory->GetSystemFontCollection(&collCom)) || !collCom)
+        return;
+    IDWriteFontCollection* sysColl = collCom.Get();
+#else
     // M-1：私有字体集合在 DWriteMetrics（过渡期经 m_metricsDw 枚举）
     IDWriteFontCollection* sysColl = m_metricsDw ? m_metricsDw->private_collection() : nullptr;
     if (!sysColl)
         return;
+#endif
 
     UINT32 count = sysColl->GetFontFamilyCount();
     for (UINT32 i = 0; i < count; ++i)
@@ -2182,7 +2321,11 @@ void SimpleContainer::clear()
     m_docs.clear();
     m_doc_heights.clear();
     m_doc_prefix.clear();
+#ifdef SR_RENDER_BACKEND_SKIA
+    if (m_metrics) m_metrics->reset_font_cache();   // skia：度量缓存失效（batch31）
+#else
     if (m_metricsDw) m_metricsDw->clear_book_state();
+#endif
     // M-1：度量相关清理（m_privateFontFiles / B2 layout 缓存释放 /
     // m_textWidthCache / D9 m_fontDesc）随度量子系统迁入 DWriteMetrics
 
@@ -2197,7 +2340,11 @@ void SimpleContainer::clear()
 // MainWindow/RenderHost/wx_shell 既有调用点保持）
 void SimpleContainer::clear_font_cache()
 {
+#ifdef SR_RENDER_BACKEND_SKIA
+    if (m_metrics) m_metrics->reset_font_cache();
+#else
     if (m_metricsDw) m_metricsDw->clear_font_cache();
+#endif
 }
 
 std::vector<FontItem> SimpleContainer::getFontList()

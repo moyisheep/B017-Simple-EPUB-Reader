@@ -31,8 +31,12 @@
 #include "AppBootstrap.h"
 #include "Constants.h"
 #include "RenderInterfaces.h"    // M-1：度量/绘制抽象接口（render/）
+#ifdef SR_RENDER_BACKEND_SKIA
+#include "SkiaWindowBackend.h"   // batch31 替换 R1：skia 窗口通道（GDI 上屏）
+#else
 #include "DWriteMetrics.h"       // M-1：DWrite 度量实现（IMetrics 唯一 Windows 实现）
 #include "D2DBackend.h"          // M-2：D2D 绘制实现（IRenderTarget 的 Windows 实现）
+#endif
 
 
 using Microsoft::WRL::ComPtr;
@@ -248,6 +252,13 @@ private:
         const std::wstring& wtxt,
         const std::wstring& familyName,
         const litehtml::position& pos);
+    // batch31 替换 R1：skia 观察者侧字符盒收集（UTF-8 + 每 code point 累计前进量
+    // → UTF-16 单元 CharBox；P2-2 门控判定移入本函数，D2D 路径保持在原 observer lambda）
+    void record_char_boxes_skia(const char* utf8_text,
+                                const litehtml::position& pos,
+                                const std::vector<float>& advance_cum,
+                                float ascent_px,
+                                const std::string& family_name);
 
     // ---------- M-2：绘制实现（IRenderTarget 抽取） ----------
     // m_dc / brushes / clip 栈 / 位图缓存 / 交换链设备链全部迁入 render::D2DBackend；
@@ -269,9 +280,12 @@ private:
     // litehtml 度量回调（create_font/delete_font/text_width/pt_to_px/get_default_*）
     // 与字体集合管理全部转发至此实现；构造函数创建（先于 D2D 初始化，保证回调有接收方）
     std::unique_ptr<render::IMetrics> m_metrics;
+#ifndef SR_RENDER_BACKEND_SKIA
     // 过渡期 DWrite 类型访问（BuildFontList 的集合枚举 / get_font_alias、
     // InitDefaultFont/AddPrivateFont/BuildFontCollection/clear_book_state 转发）；
     // M-2：draw_text 的 get_layout 过渡访问已收口至 render::D2DBackend
+    // batch31 替换 R1：skia 路径无此指针（度量走 SkiaMetrics，字体枚举走本地 DWrite 工厂）
     render::DWriteMetrics* m_metricsDw = nullptr;
+#endif
 
 };
