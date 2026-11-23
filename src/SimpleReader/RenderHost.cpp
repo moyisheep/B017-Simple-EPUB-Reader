@@ -71,7 +71,8 @@ POINT g_imageview_drag_pos{ 0,0 };
 int g_imageviewRenderW = 0;
 
 // 加载生成号：自 MainWindow.cpp 的匿名命名空间搬移（open_book_path / 完成回调共用）
-namespace { std::atomic<ULONG_PTR> g_loadGeneration{ 0 }; }
+namespace { std::atomic<ULONG_PTR> g_loadGeneration{ 0 };
+            std::wstring g_pendingOpen; }   // batch32 D2：解析忙时暂存的待开书路径
 
 // 宿主父窗口（create 时登记，作为布局与整体重绘的基准）
 static HWND s_hostParent = nullptr;
@@ -262,8 +263,11 @@ bool open_book_path(const std::wstring& path)
     if (g_parse_task.valid() &&
         g_parse_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
     {
-        SetStatus(STATUSBAR_INFO, L"正在加载其他文件，请稍候…");
-        OutputDebugStringW(L"正在加载其他文件，请稍候…\n");
+        // batch32 D2：解析进行中不再直接丢弃请求——登记 pending，在
+        // on_book_parsed / on_book_load_error 完成点自动补开（最后一次请求生效）。
+        g_pendingOpen = path;
+        SetStatus(STATUSBAR_INFO, L"正在加载其他文件，完成后将自动打开所选书籍…");
+        OutputDebugStringW(L"parse busy -> pending open\n");
         return false;
     }
     if (g_parse_task.valid()) {
@@ -402,8 +406,23 @@ long long tabs_last_switch_us()
     return g_tabs ? g_tabs->lastSwitchUs() : 0;
 }
 
+// batch32 D2：补开解析忙期间暂存的书（最后一次请求生效；此时解析必已完成，
+// open_book_path 的忙检查会直接放行并启动下一次解析）
+void flush_pending_open()
+{
+    if (g_pendingOpen.empty()) return;
+    const std::wstring path = std::move(g_pendingOpen);
+    g_pendingOpen.clear();
+    OutputDebugStringW(L"[flush_pending_open] ");
+    OutputDebugStringW(path.c_str());
+    OutputDebugStringW(L"\n");
+    open_book_path(path);
+}
+
 void on_book_parsed(ULONG_PTR generation)
 {
+    // batch32 D2：解析忙期间暂存的开书请求，在完成点（成功/失败）自动补开
+    flush_pending_open();
     if (generation != g_loadGeneration.load(std::memory_order_acquire))
         return; // stale completion from an older load request
 
@@ -503,6 +522,8 @@ void on_book_parsed(ULONG_PTR generation)
 
 void on_book_load_error(WPARAM wp, LPARAM lp)
 {
+    // batch32 D2：加载失败同样是解析完成点，补开暂存请求
+    flush_pending_open();
     wchar_t* msg = (wchar_t*)lp;
     if (static_cast<ULONG_PTR>(wp) != g_loadGeneration.load(std::memory_order_acquire)) {
         CoTaskMemFree(msg);

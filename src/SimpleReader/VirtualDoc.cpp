@@ -1821,11 +1821,20 @@ int VirtualDoc::paged_current_page()
 
 bool VirtualDoc::goto_page(int n)
 {
+    bool beyond_end = false;
     {
         std::lock_guard<std::mutex> lk(m_taskMtx);
-        if (n < 0 || n >= (int)m_page_top.size()) return false;
+        if (n < 0 || n >= (int)m_page_top.size())
+        {
+            // batch32 D4：翻过页表末端时也要触发下一章加载（异步入队），
+            // 否则末页连按 PgDn 只能等 update_doc 的邻近度检查兜底，观感"卡死"。
+            // 注意 insert_next_chapter 内部也锁 m_taskMtx，必须在释放本锁后调用。
+            if (g_cfg.page_mode && n > 0) beyond_end = true;
+            return false;
+        }
         g_offsetY.store(m_page_top[n], std::memory_order_relaxed);
     }
+    if (beyond_end) insert_next_chapter();
     if (g_cfg.page_mode)
     {
         // 页表末端/开头触发相邻章加载

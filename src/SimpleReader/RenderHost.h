@@ -86,3 +86,4 @@ long long tabs_last_switch_us();
 void on_book_parsed(ULONG_PTR generation);      // 参数为消息 WPARAM（加载生成号）
 void on_book_load_error(WPARAM wp, LPARAM lp);  // lp 为 CoTaskMemFree 堆串，函数内部释放
 void on_cache_updated(WPARAM wp, LPARAM lp);    // V-1：wp=标志位（EPUB_CACHE_F_*），lp=delta 的 float 位模式
+void flush_pending_open();                      // batch32 D2：补开解析忙时暂存的开书请求（完成点自动调用）

@@ -954,6 +954,11 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         if (GetKeyState(VK_CONTROL) & 0x8000)
         {
+            // batch32 D5：分页模式缩放由 UpdateCache 按窗口/纸面尺寸自适应并强制
+            // 覆写 m_zoom_factor，Ctrl 滚轮的缩放会立即被冲掉且白耗一次缓存重建，
+            // 两个通道语义冲突。分页下缩放跟随窗口，Ctrl+滚轮不生效（连续模式不变）。
+            if (g_cfg.page_mode) return 0;
+
             int delta = GET_WHEEL_DELTA_WPARAM(wp);   // ±120
             float factor = (delta > 0) ? 1.1f : 0.9f;     // 放大 / 缩小系数
 
