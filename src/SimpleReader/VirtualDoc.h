@@ -138,6 +138,15 @@ private:
     // 清空块/文档缓存/页表（调用方保证 worker 空闲或自身即 worker 线程）
     void reset_chapters();
 
+    // ---------- B6 章节缓存窗口化 ----------
+    // 以视口所在章为中心，仅保留 ±B6_WINDOW 章的渲染文档与 HTML 源；槽位数量、
+    // spine_id、章高、章内页起点全部保留——偏移/页表数学不受影响，长读内存有界。
+    static constexpr int B6_WINDOW = 3;        // 保留半径（含视口章）
+    static constexpr int B6_FILL_RADIUS = 2;   // 滚动时邻域回填半径（小于窗口，留异步余量）
+    void trim_cache_window();                  // worker 专用：任务完成点裁剪窗口
+    bool fill_evicted(int spine_id);           // worker 专用：槽位原地重解析被淘汰的章
+    void ensure_window_docs();                 // UI 线程（update_doc）：邻域空槽入队回填
+
 
     float get_height();
     bool insert_chapter(int spine_id, bool isPushBack = true);
@@ -165,8 +174,10 @@ private:
         bool is_switch{ false };  // M4：用户切章（worker 内先清空旧章再加载，UI 不阻塞）
         bool is_reload{ false };  // M4：重排（完成后按 m_percent 恢复滚动位置）
         bool has_anchor{ false }; // M4：切章完成后需按 m_anchor_id 定位（随 CACHE_UPDATED 的 F_ANCHOR 传递）
+        bool is_fill{ false };    // B6：窗口回填——槽位原地重解析被淘汰的章
     };
     std::queue<Task>         m_taskQueue;       // 待处理任务
+    std::vector<int>         m_fillQueued;      // B6：已入队未开工的回填章（m_taskMtx 保护，防重复入队）
 
     std::condition_variable m_cvFinish;
     std::atomic<bool> m_cancelFlag{ false };

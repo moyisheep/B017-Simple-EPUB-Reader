@@ -8,6 +8,8 @@
 #include <regex>
 #include <functional>
 #include <cwctype>
+#include <algorithm>
+#include <cmath>
 
 #include "SimpleContainer.h"
 #include "TocPanel.h"
@@ -589,6 +591,183 @@ void VirtualDoc::reset_chapters()
     m_pendingSwitch.store(-1, std::memory_order_release);
     g_offsetY.store(0.0f, std::memory_order_relaxed);
 }
+
+// ================= B6 章节缓存窗口化 =================
+// 设计（docs/analysis/01-render-perf.md §7）：m_doc_cache/m_blocks 仅保留当前章
+// ±N，其余只留 (spine_id, height) 元数据。约束：槽位一一对应关系不可破坏
+// （get_scroll_position/jump_to_page/页表前缀全依赖槽位高度），故淘汰=原地清空
+// 内容、回填=原地重解析，槽位数量与高度记账恒定。回滚 = 不调用 trim 即可。
+
+// 前置声明：定义在本文件后部匿名命名空间（P1 分页节），回填时按章重建章内页起点
+namespace { std::vector<float> p1_break_chapter_pages(litehtml::document* doc, float page_h); }
+
+// worker 专用：以视口所在章为中心裁剪窗口。doc 与 HTML 源淘汰，高度/页起点保留
+//（页表只依赖高度，无需重建）；容器侧 m_docs 为 shared_ptr 副本，本任务完成点的
+// WM_EPUB_CACHE_UPDATED adopt 后自然释放。
+void VirtualDoc::trim_cache_window()
+{
+    const ScrollPosition pos = get_scroll_position();
+    int center = -1;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        for (size_t i = 0; i < m_blocks.size(); ++i)
+            if (m_blocks[i].spine_id == pos.spine_id) { center = (int)i; break; }
+    }
+    if (center < 0) return;
+
+    {
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        for (int i = 0; i < (int)m_doc_cache.size(); ++i)
+            if (std::abs(i - center) > B6_WINDOW && m_doc_cache[i])
+                m_doc_cache[i].reset();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        for (int i = 0; i < (int)m_blocks.size(); ++i) {
+            if (std::abs(i - center) <= B6_WINDOW) continue;
+            auto& b = m_blocks[i];
+            if (b.head.empty() && b.body_blocks.empty()) continue;
+            std::string().swap(b.head);
+            b.body_blocks.clear();
+            b.body_blocks.shrink_to_fit();
+        }
+    }
+}
+
+// worker 专用：回填被淘汰的章——槽位原地替换（不增删槽、不动其余槽高度）。
+// 排版确定性（同 CSS/缩放 → 同高度）前提下 delta≈0；若漂移，更新 m_height/页表，
+// 且当回填章位于视口之前时 g_offsetY 需随 delta 平移——经 WM_EPUB_CACHE_UPDATED
+// 的 delta 通道交 RenderHost 消费（与前置插入章同源，worker 不直接改 offsetY）。
+bool VirtualDoc::fill_evicted(int spine_id)
+{
+    if (!m_book || !m_container) return false;
+
+    // 取回填意图（防重复入队记账）+ 幂等检查
+    {
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        m_fillQueued.erase(std::remove(m_fillQueued.begin(), m_fillQueued.end(), spine_id),
+            m_fillQueued.end());
+    }
+    int slot = -1;
+    float old_h = 0.0f;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        for (size_t i = 0; i < m_blocks.size(); ++i)
+            if (m_blocks[i].spine_id == spine_id) { slot = (int)i; old_h = m_blocks[i].height; break; }
+    }
+    if (slot < 0) return false;   // 槽不存在：非常规淘汰场景，忽略
+    {
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        if (slot < (int)m_doc_cache.size() && m_doc_cache[slot]) return true;   // 已回填，幂等跳过
+    }
+
+    std::string href = get_href_by_id(spine_id);
+    if (href.empty()) return false;
+    std::string html = m_book->get_string(href);
+    if (html.empty()) return false;
+    try { PreprocessHTML(html); } catch (...) { return false; }
+    auto block = get_html_block(html, spine_id);
+
+    // 组装/CSS/JS 与 worker 主路径同口径（保证高度确定性）
+    std::string full;
+    {
+        size_t total = 64 + block.head.size() + 32;
+        for (auto& b : block.body_blocks) total += b.html.size();
+        full.reserve(total);
+        full += "<html>";
+        full += block.head;
+        full += "<body>";
+        for (auto& b : block.body_blocks) full += b.html;
+        full += "</body></html>";
+    }
+#ifdef SIMPLEADER_HAS_JS
+    if (g_cfg.enableJS) {
+        srjs::ChapterResult jr = srjs::run_chapter_scripts(full, true);
+        if (!jr.error.empty()) VDLOG("[JS] %s\n", jr.error.c_str());
+        full = std::move(jr.html);
+    }
+#endif
+    std::string css = g_globalCSS;
+    css += ":root,body,p,li,div,h1,h2,h3,h4,h5,h6,span, ul{line-height:" + std::to_string(g_cfg.line_height) + ";}\n";
+    if (g_cfg.body_font_override)
+        css += "body,p,li,div,span,h1,h2,h3,h4,h5,h6{font-size:" +
+               std::to_string(g_cfg.font_size) + "px !important;}\n";
+    if (g_cfg.body_font_family_override && !g_cfg.font_name.empty())
+        css += "body,p,li,div,span{font-family:'" + g_cfg.font_name + "' !important;}\n";
+    if (!g_cfg.page_mode)
+        css += "html,body{height:auto !important;min-height:0 !important;}\n";
+
+    auto doc = litehtml::document::createFromString(
+        { full.c_str(), litehtml::encoding::utf_8 }, m_container.get(), litehtml::master_css, css);
+    if (!doc) return false;
+    doc->render(g_cfg.page_mode ? g_cfg.page_content_w() : g_cfg.document_width);
+
+    const float h = static_cast<float>(doc->height());
+    std::vector<float> cuts;
+    if (g_cfg.page_mode)
+        cuts = p1_break_chapter_pages(doc.get(), (float)g_cfg.page_content_h());
+
+    const float delta = h - old_h;
+    float delta_msg = 0.0f;
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        block.height = h;
+        m_blocks[slot] = std::move(block);
+        if (std::fabs(delta) > 0.5f) m_height += delta;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        if (slot < (int)m_doc_cache.size()) {
+            m_doc_cache[slot] = std::move(doc);
+            m_doc_cache_h[slot] = h;
+            if (slot < (int)m_chapter_page_tops.size()) m_chapter_page_tops[slot] = std::move(cuts);
+            if (std::fabs(delta) > 0.5f) rebuild_page_table();
+        }
+    }
+    if (std::fabs(delta) > 0.5f) {
+        const ScrollPosition pos = get_scroll_position();
+        if (spine_id < pos.spine_id) delta_msg = delta;   // 视口之前的章长高/变矮 → 全局偏移平移
+    }
+    PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED,
+        vd_pack_cache_msg(m_ownerTag, 0), vd_encode_cache_delta(delta_msg));
+    return true;
+}
+
+// UI 线程（update_doc 调用）：视口邻域存在空槽（已淘汰）时入队回填。
+// worker 侧幂等消化；m_fillQueued 防重复入队。
+void VirtualDoc::ensure_window_docs()
+{
+    if (!m_book) return;
+    const ScrollPosition pos = get_scroll_position();
+    std::vector<std::pair<int, int>> need;   // (slot, spine_id)
+    {
+        std::lock_guard<std::mutex> lk(g_vdStateMtx);
+        int center = -1;
+        for (size_t i = 0; i < m_blocks.size(); ++i)
+            if (m_blocks[i].spine_id == pos.spine_id) { center = (int)i; break; }
+        if (center < 0) return;
+        for (int di = -B6_FILL_RADIUS; di <= B6_FILL_RADIUS; ++di) {
+            const int idx = center + di;
+            if (idx < 0 || idx >= (int)m_blocks.size()) continue;
+            need.emplace_back(idx, m_blocks[idx].spine_id);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_taskMtx);
+        for (const auto& [idx, spine] : need) {
+            if (idx < (int)m_doc_cache.size() && m_doc_cache[idx]) continue;   // 在窗内
+            if (std::find(m_fillQueued.begin(), m_fillQueued.end(), spine) != m_fillQueued.end())
+                continue;                                                       // 已入队
+            Task t{};
+            t.chapterId = spine;
+            t.insertAtFront = false;
+            t.is_fill = true;
+            m_taskQueue.push(t);
+            m_fillQueued.push_back(spine);
+        }
+        if (!m_fillQueued.empty()) m_taskCv.notify_one();
+    }
+}
 bool VirtualDoc::load_by_id(int spine_id, bool isPushBack)
 {
     try
@@ -759,6 +938,9 @@ void VirtualDoc::update_doc(int client_h)
     SetStatus(STATUSBAR_DOC_ZOOM, (lang::tr_or("status.doc_zoom", L"文档缩放倍数：") + std::to_wstring(g_cMain->m_zoom_factor)).c_str());
 
     g_scrollbar->SetPosition(p.spine_id, p.height, p.offset);
+
+    // B6：滚动位置更新后检查邻域空槽（已淘汰章），异步回填；防滚动回退观感空白
+    ensure_window_docs();
 
 }
 
@@ -1466,7 +1648,12 @@ void VirtualDoc::workerLoop()
         }
         // batch10（E2）：非切换任务的幂等守卫——E2 允许 worker 忙时入队边界插入，
         // 同一边界可能重复入队（或 in-flight 任务刚补齐同一章），加载前重查，
-        // 已存在直接跳过，杜绝重复块与陈旧任务
+        // 已存在直接跳过，杜绝重复块与陈旧任务。
+        // B6：is_fill 走独立回填分支（槽位已存在，exists() 恒真，守卫需豁免）。
+        if (task.is_fill) {
+            fill_evicted(task.chapterId);
+            continue;
+        }
         if (!task.is_switch && exists(task.chapterId))
             continue;
         TimerOutput::Instance().start("【总耗时】");
@@ -1728,6 +1915,9 @@ void VirtualDoc::workerLoop()
             std::lock_guard<std::mutex> lk(g_vdStateMtx);
             m_height += h;
         }
+        // B6：任务完成点按当前视口中心裁剪缓存窗口（先裁剪再发 adopt 消息，
+        // 容器持有的被淘汰章引用随本次 adopt 释放）
+        trim_cache_window();
         const float delta = task.insertAtFront ? h : 0.0f;
         timer.reset();
         TimerOutput::Instance().print();
