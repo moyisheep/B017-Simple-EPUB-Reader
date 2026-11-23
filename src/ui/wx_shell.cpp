@@ -6,7 +6,11 @@
 // 字号/行高/宽度/缩放/刷新等最小命令面），因此壳层按旧实现逐一复刻命令体。
 #include "wx_shell.h"
 
-#include "main.h"
+#include "Constants.h"   // E1：全局 extern + Win32 基础头（原 main.h 已退役删除）
+#include "AppStates.h"
+#include "HomePage.h"
+#include "ViewWindow.h"
+#include "TocPanel.h"
 #include "RenderHost.h"
 #include "TabManager.h"      // S-1 阶段 2：多标签实例 + 计时验证
 #include "FontPanel.h"

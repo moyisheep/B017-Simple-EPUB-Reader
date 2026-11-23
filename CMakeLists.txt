@@ -294,7 +294,7 @@ target_include_directories(core
         ${STB_INCLUDE_DIR}
 )
 
-# src/Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_win 经传递自动获得。
+# src/Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_wx 经传递自动获得。
 # platform（batch14）：src/Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
 # core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 Platform.h 头路径。
 target_link_libraries(core

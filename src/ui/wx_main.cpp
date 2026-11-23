@@ -1,12 +1,15 @@
 // wxWidgets 入口（M3）。
-// 本文件替代旧 main.cpp 的全局对象定义与 wWinMain 初始化序列：
-// main.cpp 不参与 app_wx 目标编译，而 Constants.h 仍 extern 引用这些全局，
-// 因此按 main.cpp 原样在此定义（数值初始化保持一致）。
-// stb_image 实现：全工程从未定义 STB_IMAGE_IMPLEMENTATION（既有缺口，
-// core.lib 的 DjVuIW44 / SimpleContainer 均引用 stbi 符号），
-// 在本目标唯一入口 TU 内提供一次实现。
-#define STB_IMAGE_IMPLEMENTATION
-#include "main.h"
+// 本文件是全局对象的唯一定义 TU（E1：旧 main.cpp 已退役删除，定义按原样
+// 保留在此，数值初始化与 Constants.h 的 extern 声明对齐）。
+// stb_image 实现单元为 Book/stb_image_impl.cpp（STBI_NO_STDIO，core 与壳共用），
+// 本 TU 不再重复定义 STB_IMAGE_IMPLEMENTATION。
+#include "Constants.h"
+#include "AppSettings.h"
+#include "ReadingRecorder.h"
+
+#include <gdiplus.h>
+#include <memory>
+#include <unordered_map>
 
 #include "RenderHost.h"
 #include "Lang.h"
