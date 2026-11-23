@@ -27,8 +27,7 @@ if(WIN32)
     add_compile_definitions(UNICODE _UNICODE)
 endif()
 
-# ---- 壳选择：wx 为唯一主壳；Win32 原生壳退役，仅按需显式打开 ----
-option(SIMPLEADER_BUILD_WIN32 "构建已退役的 Win32 原生壳 app_win（默认 OFF）" OFF)
+# ---- 壳选择：wx 为唯一主壳（Win32 原生壳已退役删除）----
 option(SIMPLEADER_ENABLE_JS "启用 EPUB 章节 JavaScript 执行（quickjs-ng 沙箱）" ON)
 
 # ---------------------------------------------------------------------------
@@ -100,7 +99,7 @@ endif()
 # vcpkg 有 gumbo 端口但无 CMake config，且现有 litehtml.vcxproj 直接内嵌 gumbo 源码，
 # 因此 core 仍按 litehtml.vcxproj 编译内嵌 gumbo 源码，不链接 vcpkg 的 gumbo。
 # pdfium 不进 vcpkg：运行时 LoadLibraryW("pdfium.dll") 动态加载，链接期零依赖；
-# 预编译 DLL 在 third_party/pdfium/，由 app_win 的 POST_BUILD 步骤部署（对齐 vcxproj 的 xcopy）。
+# 预编译 DLL 在 third_party/pdfium/，由 app_wx 的 POST_BUILD 步骤部署（对齐 vcxproj 的 xcopy）。
 # ---- Linux 依赖来源（M-4 实测 Debian 12，见 docs/reports/batch13-linux-build.md）----
 #   miniz / lunasvg / blake3 / qjs(quickjs-ng)：源码构建安装到 /usr/local（miniz 自带
 #   CONFIG；lunasvg 2.3.9 上游不导出 config、BLAKE3 c 版无导出 → 手写 config）；
@@ -366,91 +365,9 @@ if(SIMPLEADER_JS_ENABLED)
 endif()
 
 # ---------------------------------------------------------------------------
-# app_win 可执行程序（已退役 E10，默认不构建）
-# wx 壳是唯一主壳；仅当 WIN32 且显式 SIMPLEADER_BUILD_WIN32=ON 时保留回归能力。
-# x64 Release 配置 SubSystem=Windows；POST_BUILD 部署 lang 语言包与 pdfium.dll
-# ---------------------------------------------------------------------------
-if(WIN32 AND SIMPLEADER_BUILD_WIN32)
-set(APP_WIN_SOURCES
-    src/SimpleReader/AppBootstrap.cpp
-    src/SimpleReader/AppSettings.cpp
-    src/SimpleReader/Lang.cpp
-    src/SimpleReader/StatsPanel.cpp
-    src/SimpleReader/AppStates.cpp
-    src/SimpleReader/FontDialog.cpp
-    src/SimpleReader/FontPanel.cpp
-    src/SimpleReader/HomePage.cpp
-    src/SimpleReader/ImageView.cpp
-    src/SimpleReader/main.cpp
-    src/SimpleReader/MainWindow.cpp
-    src/SimpleReader/MemoryFontLoader.cpp
-    src/SimpleReader/RenderHost.cpp
-    src/SimpleReader/ScrollBar.cpp
-    src/SimpleReader/SimpleContainer.cpp
-    src/SimpleReader/Theme.cpp
-    src/SimpleReader/Timer.cpp
-    src/SimpleReader/TocPanel.cpp
-    src/SimpleReader/Tools.cpp
-    src/SimpleReader/Tooltip.cpp
-    src/SimpleReader/ViewWindow.cpp
-    src/SimpleReader/VirtualDoc.cpp
-    src/render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（SimpleContainer 依赖）
-    src/render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体迁出 SimpleContainer）
-)
-
-add_executable(app_win WIN32
-    ${APP_WIN_SOURCES}
-    src/SimpleReader/resource.rc
-)
-
-source_group("SimpleReader" FILES ${APP_WIN_SOURCES})
-source_group("src/SimpleReader/res" FILES src/SimpleReader/resource.rc)
-
-target_include_directories(app_win
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader/res   # 对齐 vcxproj Release|x64 的 ./res 包含目录
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/js
-        ${SR_TOMLPP_INCLUDE_DIR}
-        ${STB_INCLUDE_DIR}
-)
-        target_compile_features(app_win PRIVATE cxx_std_20)
-
-# Direct2D/DirectWrite/D3D11/DXGI/GDI+/winmm/Wincodec/Shlwapi 由源码 include 证明；
-# user32/gdi32/shell32/ole32/comdlg32/advapi32/uuid 由 CMake 默认链接
-target_link_libraries(app_win
-    PRIVATE
-        core
-        recorder
-        d2d1
-        dwrite
-        d3d11
-        dxgi
-        gdiplus
-        winmm
-        windowscodecs
-        shlwapi
-)
-
-# 对齐 SimpleReader.vcxproj 的 PostBuildEvent：部署 lang 语言包与 third_party/pdfium/pdfium.dll
-add_custom_command(TARGET app_win POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            ${CMAKE_CURRENT_SOURCE_DIR}/lang
-            $<TARGET_FILE_DIR:app_win>/lang
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
-            $<TARGET_FILE_DIR:app_win>
-    COMMENT "Deploy lang packs and pdfium.dll"
-)
-endif()  # WIN32 AND SIMPLEADER_BUILD_WIN32
-
-# ---------------------------------------------------------------------------
 # app_wx —— 唯一主壳（Windows: wxMSW + D2D 渲染；Linux: wxGTK3 + 软件后端）
+# 注：退役 Win32 壳 app_win（SIMPLEADER_BUILD_WIN32）已删除——main.cpp/main.h/
+#     MainWindow.cpp/.h 同批移除，wx 壳为唯一入口（E10 完成）。
 # ---------------------------------------------------------------------------
 option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx（唯一主壳）" ON)
 
@@ -513,7 +430,6 @@ if(SIMPLEADER_BUILD_WX)
             src/SimpleReader/Tooltip.cpp
             src/SimpleReader/ImageView.cpp
             src/SimpleReader/FontPanel.cpp
-            src/SimpleReader/FontDialog.cpp
             src/SimpleReader/StatsPanel.cpp
             src/SimpleReader/HomePage.cpp
             src/SimpleReader/AppBootstrap.cpp
