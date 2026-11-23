@@ -868,3 +868,8 @@ if(SIMPLEADER_JS_ENABLED)
     target_compile_features(test_js_chapter PRIVATE cxx_std_20)
     add_test(NAME js_chapter COMMAND test_js_chapter)
 endif()
+# 注：toml++ 引擎回归由上方 test_settings_toml 覆盖（真实读写路径）；
+# 原根目录独立试验件 CMakeLists_tomltest.txt/test_tomlpp.cpp 为 toml++ v2 时代
+# 遗留（对 v3.4.0 已无法编译），已随本次结构收敛移除。
+
+
