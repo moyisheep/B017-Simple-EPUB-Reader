@@ -10,7 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include "Theme.h"
-#include "RenderHost.h"
+#include "HostContract.h"   // B2：命令面经中性宿主契约（host::*），不直连平台宿主
 #include "Lang.h"
 
 namespace cmds {
@@ -162,22 +162,22 @@ bool execute(Cmd c)
         if (s_ui.doc_nav_back) s_ui.doc_nav_back();
         return true;
     case Cmd::Reload:
-        reload();   // RenderHost 命令面
+        host::reload();   // 宿主契约命令面
         return true;
 
-    // ---------- 排版微调（RenderHost 命令面直通） ----------
-    case Cmd::FontBigger:       font_size_step(+1.0f);   return true;
-    case Cmd::FontSmaller:      font_size_step(-1.0f);   return true;
-    case Cmd::FontReset:        font_size_reset();       return true;
-    case Cmd::LineHeightUp:     line_height_step(+0.1f); return true;
-    case Cmd::LineHeightDown:   line_height_step(-0.1f); return true;
-    case Cmd::LineHeightReset:  line_height_reset();     return true;
-    case Cmd::WidthBigger:      doc_width_step(+50.0f);  return true;
-    case Cmd::WidthSmaller:     doc_width_step(-50.0f);  return true;
-    case Cmd::WidthReset:       doc_width_reset();       return true;
-    case Cmd::ZoomBigger:       zoom_step(+0.1f);        return true;
-    case Cmd::ZoomSmaller:      zoom_step(-0.1f);        return true;
-    case Cmd::ZoomReset:        zoom_reset();            return true;
+    // ---------- 排版微调（宿主契约命令面直通） ----------
+    case Cmd::FontBigger:       host::font_size_step(+1.0f);   return true;
+    case Cmd::FontSmaller:      host::font_size_step(-1.0f);   return true;
+    case Cmd::FontReset:        host::font_size_reset();       return true;
+    case Cmd::LineHeightUp:     host::line_height_step(+0.1f); return true;
+    case Cmd::LineHeightDown:   host::line_height_step(-0.1f); return true;
+    case Cmd::LineHeightReset:  host::line_height_reset();     return true;
+    case Cmd::WidthBigger:      host::doc_width_step(+50.0f);  return true;
+    case Cmd::WidthSmaller:     host::doc_width_step(-50.0f);  return true;
+    case Cmd::WidthReset:       host::doc_width_reset();       return true;
+    case Cmd::ZoomBigger:       host::zoom_step(+0.1f);        return true;
+    case Cmd::ZoomSmaller:      host::zoom_step(-0.1f);        return true;
+    case Cmd::ZoomReset:        host::zoom_reset();            return true;
 
     // ---------- 背景预设 ----------
     case Cmd::BackgroundDefault:

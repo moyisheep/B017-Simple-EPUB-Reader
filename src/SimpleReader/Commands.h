@@ -10,7 +10,7 @@
 //   2) 实现 Ui 回调（wx/GTK 等价物：Refresh/Layout/菜单勾选）。
 // E4 快捷键层直接引用 Cmd（手势 → 命令），不经过菜单 ID。
 //
-// 可移植性：本头/实现不依赖 windows.h（仅 AppSettings/Theme/RenderHost/lang）。
+// 可移植性：本头/实现不依赖 windows.h（仅 AppSettings/Theme/HostContract/lang）。
 // ============================================================================
 
 #include <functional>

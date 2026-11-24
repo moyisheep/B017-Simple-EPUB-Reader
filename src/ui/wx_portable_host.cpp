@@ -2,6 +2,7 @@
 
 #include "wx_portable_host.h"
 
+#include "HostContract.h"   // B2：Linux 适配器——中性宿主契约命令面注册
 #include "BookFactory.h"
 #include "Book.h"
 #include "AppSettings.h"
@@ -329,6 +330,67 @@ void on_paint(wxPaintEvent&) {
     dc.DrawBitmap(wxBitmap(img), 0, 0, false);
 }
 
+// B2 Linux 适配器：把中性宿主契约命令面接到 g_host 状态。钳制口径对齐
+// Windows RenderHost.cpp 命令面（字号 8..72 / 行距 1.0..3.0 / 宽度 300..2000 /
+// 缩放 0.25..5.0）；异步回调槽位留空桩，worker 链路随 B4 接线。
+void register_portable_contract()
+{
+    host::Contract c;
+    c.reload = [] { render_current_chapter(); };
+    c.font_size_step = [](float delta) {
+        g_cfg.font_size = std::clamp(g_cfg.font_size + static_cast<int>(delta), 8, 72);
+        render_current_chapter();
+    };
+    c.font_size_reset = [] {
+        g_cfg.font_size = g_cfg.default_font_size;
+        render_current_chapter();
+    };
+    c.line_height_step = [](float delta) {
+        g_cfg.line_height = std::clamp(g_cfg.line_height + delta, 1.0f, 3.0f);
+        render_current_chapter();
+    };
+    c.line_height_reset = [] {
+        g_cfg.line_height = g_cfg.default_line_height;
+        render_current_chapter();
+    };
+    c.doc_width_step = [](float delta) {
+        g_cfg.document_width = std::clamp(g_cfg.document_width + static_cast<int>(delta), 300, 2000);
+        render_current_chapter();
+    };
+    c.doc_width_reset = [] {
+        g_cfg.document_width = g_cfg.default_document_width;
+        render_current_chapter();
+    };
+    c.zoom_step = [](float delta) {
+        g_host.zoom = std::clamp(g_host.zoom + delta, 0.25f, 5.0f);
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+    };
+    c.zoom_reset = [] {
+        g_host.zoom = 1.0f;
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+    };
+    c.goto_spine = [](int spine_id) {
+        if (!g_host.book) return;
+        const auto& spine = g_host.book->get_spine();
+        if (spine.empty()) return;
+        g_host.cur_spine = std::clamp(spine_id, 0, static_cast<int>(spine.size()) - 1);
+        g_host.scroll_y = 0.0f;
+        render_current_chapter();
+    };
+    c.is_book_loaded = [] { return static_cast<bool>(g_host.book); };
+    c.destroy_host = [] {
+        g_host.book.reset();
+        g_host.doc.reset();
+        g_host.container.reset();
+        g_host.target.reset();
+        g_host.metrics.reset();
+        g_host.scroll_y = 0.0f;
+        g_host.cur_spine = 0;
+        g_host.zoom = 1.0f;
+    };
+    host::set_contract(std::move(c));
+}
+
 } // namespace
 
 wxWindow* create_host(wxWindow* parent) {
@@ -419,6 +481,7 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.splitter->Initialize(g_host.canvas);
     }
     render_current_chapter();
+    register_portable_contract();   // B2：中性宿主契约命令面接线
     return root;
 }
 

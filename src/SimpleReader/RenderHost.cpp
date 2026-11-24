@@ -1,4 +1,5 @@
 #include "RenderHost.h"
+#include "HostContract.h"   // B2：Win 适配器——命令面委托到本 TU 既有实现体
 
 // RenderHost.cpp —— 渲染宿主实现：仅搬移原 MainWindow.cpp / main.cpp 中的渲染层代码，
 // 不重写逻辑；Book/ 层未做任何改动。
@@ -79,6 +80,28 @@ namespace { std::atomic<std::uint64_t> g_loadGeneration{ 0 };
 // 宿主父窗口（create 时登记，作为布局与整体重绘的基准）
 static HWND s_hostParent = nullptr;
 
+// B2 Win 适配器：把宿主契约命令面委托到本 TU 既有实现体（实现体仍留 WIN32
+// 分支源集）。异步回调槽位不在此注册——Win 投递层（PostMessage → WndProc →
+// on_book_parsed/on_book_load_error/on_cache_updated）保持原样，worker 链路
+// 中性化随 B4 收口。
+static void register_win_contract()
+{
+    host::Contract c;
+    c.reload              = [] { ::reload(); };
+    c.font_size_step      = [](float d) { ::font_size_step(d); };
+    c.font_size_reset     = [] { ::font_size_reset(); };
+    c.line_height_step    = [](float d) { ::line_height_step(d); };
+    c.line_height_reset   = [] { ::line_height_reset(); };
+    c.doc_width_step      = [](float d) { ::doc_width_step(d); };
+    c.doc_width_reset     = [] { ::doc_width_reset(); };
+    c.zoom_step           = [](float d) { ::zoom_step(d); };
+    c.zoom_reset          = [] { ::zoom_reset(); };
+    c.destroy_host        = [] { ::destroy_render_host(); };
+    c.goto_spine          = [](int s) { ::goto_spine(s); };
+    c.is_book_loaded      = [] { return ::is_book_loaded(); };
+    host::set_contract(std::move(c));
+}
+
 // ================= 生命周期 =================
 
 HWND create_render_host(HWND parent, RECT rc)
@@ -137,6 +160,9 @@ HWND create_render_host(HWND parent, RECT rc)
 
     // 装配管线对象（VirtualDoc / 容器 / 目录 / 滚动条 / 阅读记录器，见 AppBootstrap 构造）
     g_bootstrap = std::make_unique<AppBootstrap>();
+
+    // B2：注册 Win 适配器到中性宿主契约（命令面委托本 TU 既有实现）
+    register_win_contract();
 
     // 子面板布局初始化（等价原 WM_CREATE 末尾的 SendMessage(g_hWnd, WM_SIZE, 0, 0)）
     resize_render_host(rc);

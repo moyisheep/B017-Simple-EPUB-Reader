@@ -394,12 +394,13 @@ if(SIMPLEADER_BUILD_WX)
     endif()
 
     # -----------------------------------------------------------------------
-    # E7 源集分层（03 报告迁移步骤 7）：三档清晰化——
+    # E7/B2 源集分层（03 报告迁移步骤 7 + wx 跨平台方案 §2.3）：三档清晰化——
     #   APP_WX_COMMON_SOURCES  真·可移植（零 windows.h，两平台源集都引用）；
-    #   WIN32 分支             平台 TU（tools_text/tools_win/Commands/宿主/面板）；
+    #   WIN32 分支             平台 TU（tools_text/tools_win/宿主/面板）；
     #   else 分支              Linux TU（便携宿主/光栅后端）。
-    # Commands.cpp 源码可移植但链接依赖 RenderHost 命令面符号——Linux 宿主
-    # 提供这些符号前保持 Windows 分支专属。
+    # B2：Commands.cpp 升入 COMMON——命令面经 HostContract.h 中性契约（host::*）
+    # 调用，Win 适配器委托 RenderHost.cpp 既有实现，Linux 适配器在
+    # wx_portable_host 注册 g_host 槽位；9 个直接依赖符号双平台齐备。
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
         src/SimpleReader/Theme.cpp
@@ -407,17 +408,15 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/AppStates.cpp
         src/SimpleReader/Timer.cpp
         src/SimpleReader/Lang.cpp
+        src/SimpleReader/Commands.cpp
     )
 
     if(WIN32)
         # E2 拆分（03 报告迁移步骤 2）：Tools.cpp → tools_text.cpp（可移植纯算
         # 法：仅标准库+litehtml/gumbo/blake3）+ tools_win.cpp（Win32 平台件）。
-        # E3（03 报告迁移步骤 3）：Commands.cpp = 可移植命令层（语义单份化，
-        # Linux 壳=菜单映射 cmds::Cmd + 实现 Ui 回调；链接依赖 RenderHost 命令面）。
         set(APP_WX_PLATFORM_SOURCES
             src/SimpleReader/tools_text.cpp
             src/SimpleReader/tools_win.cpp
-            src/SimpleReader/Commands.cpp
         )
         # batch31 替换 R1：渲染后端按 SIMPLEADER_SKIA 切换——
         #   skia     ：SimpleContainer 内部 #ifdef 切 SkiaMetrics + SkiaWindowBackend
@@ -556,8 +555,8 @@ if(SIMPLEADER_BUILD_WX)
         # batch13 注解除；Linux 当前无调用方，编入作可移植性编译兜底）。
         # 深度 Win32 TU 保持 Windows 分支专属（batch15 报告 §TU 表）：
         #   tools_win.cpp    DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用；
-        #   Commands.cpp     链接依赖 RenderHost 命令面符号（宿主实现后接入）
         #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
+        # B2：Commands.cpp 已随 COMMON 源集双份共享（经 HostContract 中性契约）。
         # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
         #（SoftwareBackend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
         set(APP_WX_SOURCES

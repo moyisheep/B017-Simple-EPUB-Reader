@@ -17,6 +17,8 @@
 
 #include "AppSettings.h"
 #include "ReadingRecorder.h"
+#include "Commands.h"       // B2：命令语义层（菜单事件 → cmds::execute）
+#include "HostContract.h"   // B2：中性宿主契约（命令面 host::*）
 
 #include <wx/wx.h>
 #include <wx/cmdline.h>
@@ -24,11 +26,32 @@
 
 #include <memory>
 #include <vector>
+#include <iterator>
 
 AppSettings g_cfg;
 std::unique_ptr<ReadingRecorder> g_recorder;
 
 namespace {
+
+// B2：视图菜单条目 → cmds::Cmd 映射表。ID 仅作壳层映射键，命令语义以枚举为
+// 唯一源（R7）；未在 Linux 接线的命令不在此表暴露。
+struct ViewEntry { int id; cmds::Cmd cmd; const wchar_t* label; };
+static const ViewEntry kViewEntries[] = {
+    { 5001, cmds::Cmd::FontBigger,     L"字号放大\tCtrl+=" },
+    { 5002, cmds::Cmd::FontSmaller,     L"字号缩小\tCtrl+-" },
+    { 5003, cmds::Cmd::FontReset,      L"字号复位" },
+    { 5004, cmds::Cmd::LineHeightUp,    L"行距加大" },
+    { 5005, cmds::Cmd::LineHeightDown,  L"行距减小" },
+    { 5006, cmds::Cmd::LineHeightReset,  L"行距复位" },
+    { 5007, cmds::Cmd::WidthBigger,     L"宽度加大" },
+    { 5008, cmds::Cmd::WidthSmaller,    L"宽度减小" },
+    { 5009, cmds::Cmd::WidthReset,       L"宽度复位" },
+    { 5010, cmds::Cmd::ZoomBigger,      L"缩放放大" },
+    { 5011, cmds::Cmd::ZoomSmaller,     L"缩放缩小" },
+    { 5012, cmds::Cmd::ZoomReset,       L"缩放复位" },
+    { 5013, cmds::Cmd::Reload,          L"重排\tF5" },
+    { 5014, cmds::Cmd::NightMode,       L"夜间模式" },
+};
 
 // 文件过滤器与 Windows 壳 wx_shell.cpp 的 HomePage/菜单打开对话框同款
 // （BookFactory 支持的扩展名清单）
@@ -70,12 +93,39 @@ public:
         menuFile->Append(wxID_EXIT, L"退出(&X)\tCtrl-Q");
         auto* bar = new wxMenuBar();
         bar->Append(menuFile, L"文件(&F)");
+
+        // B2：视图菜单——已接线命令经 cmds::execute 走命令层 → 宿主契约
+        auto* menuView = new wxMenu();
+        for (const auto& e : kViewEntries) menuView->Append(e.id, e.label);
+        bar->Append(menuView, L"视图(&V)");
         frame->SetMenuBar(bar);
 
         if (!ui_portable::create_host(frame)) {
             delete frame;
             return false;
         }
+
+        // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
+        // 空操作跳过（沿用 Commands.h 既有约定），定时器/菜单重建/状态栏/主页
+        // 等随 B4/B5 接入。
+        cmds::set_ui(cmds::Ui{
+            [](bool) { ui_portable::apply_theme_and_relayout(); },  // after_theme_change
+            [] { host::reload(); },                                 // doc_reload
+            [] { },                                                 // doc_nav_back（B5）
+            [] { ui_portable::refresh_view(); },                    // refresh_doc_view
+            [] { ui_portable::layout_host(); },                     // layout_host
+            [bar](bool show) { if (bar) bar->Show(show); },         // show_menubar
+            [](bool) { },                                           // scroll_timer（B4）
+            [](bool) { },                                           // framerate_timer（B4）
+            [] { },                                                 // rebuild_global_css
+            [] { },                                                 // font_cache_refresh
+            [] { },                                                 // sync_menu_state
+            [] { },                                                 // rebuild_menus
+            [] { },                                                 // homepage_rebuild
+            [](const wchar_t*) { },                                 // status（B5）
+            [] { host::zoom_reset(); },                             // view_reset_zoom
+            [](bool) { },                                           // enable_choose_font
+        });
 
         frame->Bind(wxEVT_MENU, [frame](wxCommandEvent&) {
             wxFileDialog dlg(frame, L"打开电子书", wxEmptyString, wxEmptyString,
@@ -86,6 +136,10 @@ public:
         frame->Bind(wxEVT_MENU, [frame](wxCommandEvent&) {
             frame->Close(true);
         }, wxID_EXIT);
+        frame->Bind(wxEVT_MENU, [](wxCommandEvent& e) {
+            for (const auto& ent : kViewEntries)
+                if (ent.id == e.GetId()) { cmds::execute(ent.cmd); return; }
+        }, kViewEntries[0].id, kViewEntries[std::size(kViewEntries) - 1].id);
 
         frame->Show(true);
         ui_portable::layout_host();

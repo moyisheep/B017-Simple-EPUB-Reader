@@ -96,21 +96,22 @@ constexpr UINT WM_EPUB_OPEN(WM_USER + 13);
 
 
 // 设置为0时不显示
-constexpr UINT STATUSBAR_INFO = 1;
-constexpr UINT STATUSBAR_SPINE_INFO = 2;
-constexpr UINT STATUSBAR_OFFSET_INFO = 3;
-constexpr UINT STATUSBAR_TOTAL_TIME = 4;
-constexpr UINT STATUSBAR_FONT_NAME = 5;
-constexpr UINT STATUSBAR_FONT_SIZE = 6;
-constexpr UINT STATUSBAR_LINE_HEIGHT = 7;
-constexpr UINT STATUSBAR_DOC_WIDTH = 8;
-constexpr UINT STATUSBAR_DOC_ZOOM = 9;
-constexpr UINT STATUSBAR_FRAME_RATE = 10;
-constexpr UINT STATUSBAR_HOVER_TEXT = 11;
-constexpr UINT STATUSBAR_HOVER_FONT = 12;
+// B2（#21 残留收口）：状态栏窗格 ID 为中性 int（SetStatus 入参即 int），不再用 Win32 UINT。
+constexpr int STATUSBAR_INFO = 1;
+constexpr int STATUSBAR_SPINE_INFO = 2;
+constexpr int STATUSBAR_OFFSET_INFO = 3;
+constexpr int STATUSBAR_TOTAL_TIME = 4;
+constexpr int STATUSBAR_FONT_NAME = 5;
+constexpr int STATUSBAR_FONT_SIZE = 6;
+constexpr int STATUSBAR_LINE_HEIGHT = 7;
+constexpr int STATUSBAR_DOC_WIDTH = 8;
+constexpr int STATUSBAR_DOC_ZOOM = 9;
+constexpr int STATUSBAR_FRAME_RATE = 10;
+constexpr int STATUSBAR_HOVER_TEXT = 11;
+constexpr int STATUSBAR_HOVER_FONT = 12;
 // F2.4：当前文件格式（BookFactory 类型分派的等价查询，azw3 显示 KF8；
 // Book/ 目录禁改，分派表在 Tools.cpp status_format_text() 复刻）
-constexpr UINT STATUSBAR_FORMAT = 13;
+constexpr int STATUSBAR_FORMAT = 13;
 
 // F2.4：状态栏信息位清单（12 类逐项显隐）。ini_key 为 [statusbar] 段键名
 // （值 0/1，无记录=显示，默认全 1 = 现集合）；lang_key 为菜单/偏好设置的词条。
@@ -176,7 +177,8 @@ const wchar_t TOC_CLASS[] = L"TocPanelClass";
 const wchar_t TOOLTIP_CLASS[] = L"TooltipClass";
 
 // 可随时改（B8：改 extern，原 static 每 TU 一份副本致帧率恒 0）
-extern UINT g_frame_count;
+// B2（#21 残留收口）：帧率计数器中性 int，不再用 Win32 UINT。
+extern int g_frame_count;
 
 struct ScrollPosition
 {
