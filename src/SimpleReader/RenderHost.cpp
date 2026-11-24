@@ -69,11 +69,11 @@ MMRESULT g_scrollTimer = 0;
 
 // 图片气泡窗口状态
 bool g_imageview_dragging = false;
-POINT g_imageview_drag_pos{ 0,0 };
+PointI g_imageview_drag_pos{ 0,0 };
 int g_imageviewRenderW = 0;
 
 // 加载生成号：自 MainWindow.cpp 的匿名命名空间搬移（open_book_path / 完成回调共用）
-namespace { std::atomic<ULONG_PTR> g_loadGeneration{ 0 };
+namespace { std::atomic<std::uint64_t> g_loadGeneration{ 0 };
             std::wstring g_pendingOpen; }   // batch32 D2：解析忙时暂存的待开书路径
 
 // 宿主父窗口（create 时登记，作为布局与整体重绘的基准）
@@ -307,7 +307,7 @@ bool open_book_path(const std::wstring& path)
     // 未加载实例：绑定激活指针 → 异步解析这一本（其余标签实例保持存活）。
     g_tabs->bind(idx);
 
-    const ULONG_PTR loadGeneration = g_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const std::uint64_t loadGeneration = g_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     tab->loadGen = loadGeneration;
 
     // 清理共享渲染容器（重绑到新实例前的占位），不动其他标签的 Book/VD 实例
@@ -422,7 +422,7 @@ void flush_pending_open()
     open_book_path(path);
 }
 
-void on_book_parsed(ULONG_PTR generation)
+void on_book_parsed(std::uint64_t generation)
 {
     sr_dbg("[on_book_parsed] gen=" + std::to_string(generation));
     // batch32 D2：解析忙期间暂存的开书请求，在完成点（成功/失败）自动补开
@@ -526,11 +526,11 @@ void on_book_parsed(ULONG_PTR generation)
 
 void on_book_load_error(WPARAM wp, LPARAM lp)
 {
-    sr_dbg("[on_book_load_error] gen=" + std::to_string(static_cast<ULONG_PTR>(wp)));
+    sr_dbg("[on_book_load_error] gen=" + std::to_string(static_cast<std::uint64_t>(wp)));
     // batch32 D2：加载失败同样是解析完成点，补开暂存请求
     flush_pending_open();
     wchar_t* msg = (wchar_t*)lp;
-    if (static_cast<ULONG_PTR>(wp) != g_loadGeneration.load(std::memory_order_acquire)) {
+    if (static_cast<std::uint64_t>(wp) != g_loadGeneration.load(std::memory_order_acquire)) {
         CoTaskMemFree(msg);
         return;
     }

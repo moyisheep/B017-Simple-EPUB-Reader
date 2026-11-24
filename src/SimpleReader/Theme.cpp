@@ -14,82 +14,89 @@ namespace theme {
 
 namespace {
 
+// B1：8bit token 构造（A,R,G,B 序，不依赖 Win32 RGB 宏）
+inline ColorRGBA8 rgb(int r, int g, int b)
+{
+    return ColorRGBA8{ 255,
+        static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g), static_cast<std::uint8_t>(b) };
+}
+
 ThemeTokens make_light() {
     return ThemeTokens{
-        RGB(250, 250, 250),   // window_bg
-        RGB(32, 32, 32),      // text_primary
-        RGB(110, 110, 110),   // text_secondary
-        RGB(238, 165, 102),   // accent (#eea566)
-        RGB(224, 224, 224),   // border
-        RGB(240, 240, 240),   // hover_bg
-        RGB(238, 165, 102),   // selection_bg
-        RGB(235, 235, 235),   // scrollbar_track
-        RGB(209, 202, 197),   // scrollbar_dot
-        RGB(238, 165, 102),   // scrollbar_active
+        rgb(250, 250, 250),   // window_bg
+        rgb(32, 32, 32),      // text_primary
+        rgb(110, 110, 110),   // text_secondary
+        rgb(238, 165, 102),   // accent (#eea566)
+        rgb(224, 224, 224),   // border
+        rgb(240, 240, 240),   // hover_bg
+        rgb(238, 165, 102),   // selection_bg
+        rgb(235, 235, 235),   // scrollbar_track
+        rgb(209, 202, 197),   // scrollbar_dot
+        rgb(238, 165, 102),   // scrollbar_active
         Color4F{ 1.f, 1.f, 1.f, 1.f },   // content_bg 白
     };
 }
 
 ThemeTokens make_sepia() {
     return ThemeTokens{
-        RGB(246, 243, 233),
-        RGB(70, 60, 42),
-        RGB(140, 128, 108),
-        RGB(191, 144, 80),
-        RGB(228, 220, 205),
-        RGB(238, 232, 218),
-        RGB(222, 198, 160),
-        RGB(238, 233, 222),
-        RGB(205, 196, 178),
-        RGB(191, 144, 80),
+        rgb(246, 243, 233),
+        rgb(70, 60, 42),
+        rgb(140, 128, 108),
+        rgb(191, 144, 80),
+        rgb(228, 220, 205),
+        rgb(238, 232, 218),
+        rgb(222, 198, 160),
+        rgb(238, 233, 222),
+        rgb(205, 196, 178),
+        rgb(191, 144, 80),
         Color4F{ 246.f / 255.f, 243.f / 255.f, 233.f / 255.f, 1.f },
     };
 }
 
 ThemeTokens make_dark() {
     return ThemeTokens{
-        RGB(30, 30, 30),      // #1e1e1e
-        RGB(220, 220, 220),
-        RGB(140, 140, 140),
-        RGB(238, 165, 102),
-        RGB(64, 64, 64),
-        RGB(48, 48, 48),
-        RGB(90, 70, 46),
-        RGB(38, 38, 38),
-        RGB(80, 80, 80),
-        RGB(238, 165, 102),
+        rgb(30, 30, 30),      // #1e1e1e
+        rgb(220, 220, 220),
+        rgb(140, 140, 140),
+        rgb(238, 165, 102),
+        rgb(64, 64, 64),
+        rgb(48, 48, 48),
+        rgb(90, 70, 46),
+        rgb(38, 38, 38),
+        rgb(80, 80, 80),
+        rgb(238, 165, 102),
         Color4F{ 0.118f, 0.118f, 0.118f, 1.f },
     };
 }
 
 ThemeTokens make_green() {
     return ThemeTokens{
-        RGB(206, 222, 200),   // 豆沙绿
-        RGB(40, 56, 44),
-        RGB(110, 126, 110),
-        RGB(170, 120, 70),
-        RGB(184, 200, 182),
-        RGB(216, 230, 212),
-        RGB(180, 205, 178),
-        RGB(198, 214, 196),
-        RGB(150, 170, 150),
-        RGB(170, 120, 70),
+        rgb(206, 222, 200),   // 豆沙绿
+        rgb(40, 56, 44),
+        rgb(110, 126, 110),
+        rgb(170, 120, 70),
+        rgb(184, 200, 182),
+        rgb(216, 230, 212),
+        rgb(180, 205, 178),
+        rgb(198, 214, 196),
+        rgb(150, 170, 150),
+        rgb(170, 120, 70),
         Color4F{ 206.f / 255.f, 222.f / 255.f, 200.f / 255.f, 1.f },
     };
 }
 
 ThemeTokens make_contrast() {
     return ThemeTokens{
-        RGB(0, 0, 0),
-        RGB(255, 255, 255),
-        RGB(200, 200, 200),
-        RGB(255, 200, 0),
-        RGB(120, 120, 120),
-        RGB(40, 40, 40),
-        RGB(120, 90, 20),
-        RGB(20, 20, 20),
-        RGB(160, 160, 160),
-        RGB(255, 200, 0),
+        rgb(0, 0, 0),
+        rgb(255, 255, 255),
+        rgb(200, 200, 200),
+        rgb(255, 200, 0),
+        rgb(120, 120, 120),
+        rgb(40, 40, 40),
+        rgb(120, 90, 20),
+        rgb(20, 20, 20),
+        rgb(160, 160, 160),
+        rgb(255, 200, 0),
         Color4F{ 0.f, 0.f, 0.f, 1.f },
     };
 }

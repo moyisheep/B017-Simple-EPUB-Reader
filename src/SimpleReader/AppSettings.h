@@ -4,15 +4,6 @@
 #include <map>
 #include <vector>
 #include <cstdint>
-#ifdef _WIN32
-#define NOMINMAX
-#include <Windows.h>
-#else
-// Linux/macOS：只依赖 Win32 的 COLORREF 别名（0x00BBGGRR 位布局，TocPanel
-// 等仅 Windows 消费者经 RGB()/GetRValue 使用）。渲染类颜色一律用下方
-// 可移植 Color4F / ColorRGBA8，不再把 GDI+/D2D1 类型带进跨平台构建。
-using COLORREF = unsigned int;
-#endif
 
 // E5 可移植颜色：
 //   Color4F    —— 正文/背景等渲染色（r,g,b,a ∈ 0..1），替代 D2D1::ColorF；
@@ -28,6 +19,17 @@ struct ColorRGBA8 {
     ColorRGBA8() = default;
     ColorRGBA8(uint8_t A, uint8_t R, uint8_t G, uint8_t B) : a(A), r(R), g(G), b(B) {}
 };
+
+#ifdef _WIN32
+// B1：ColorRGBA8(A,R,G,B) → COLORREF 位布局(0x00BBGGRR)；仅 Windows GDI/GDI+
+// 消费点在使用处调用。头文件不引入 Windows.h，返回 uint32_t，调用侧按需转 COLORREF。
+inline std::uint32_t colorref_from_rgba8(const ColorRGBA8& c) noexcept
+{
+    return static_cast<std::uint32_t>(c.r)
+         | (static_cast<std::uint32_t>(c.g) << 8)
+         | (static_cast<std::uint32_t>(c.b) << 16);
+}
+#endif
 
 // S-1 阶段 1：快照多标签的单条会话。book_path 为宽路径（中文路径安全）；
 // spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
@@ -110,13 +112,10 @@ struct AppSettings {
     ColorRGBA8 scrollbar_slider_color{ 255, 238, 165, 102 };
     ColorRGBA8 scrollbar_dot_color_highlight{ 255, 238, 165, 102 };
     ColorRGBA8 scrollbar_dot_color{ 209, 202, 197, 80 };
-#ifdef _WIN32
-    COLORREF highlight_color_cr = RGB(238, 165, 102);  // #eea566
-    COLORREF hover_color_cr = RGB(240, 240, 240);
-#else
-    COLORREF highlight_color_cr = 0x0066A5EEu;
-    COLORREF hover_color_cr = 0x00F0F0F0u;
-#endif
+    // B1：目录高亮/悬停底色收口为可移植 ColorRGBA8（A,R,G,B 序）；
+    // Windows GDI 消费点经 colorref_from_rgba8() 在使用处转换。
+    ColorRGBA8 highlight_color{ 255, 238, 165, 102 };  // #eea566
+    ColorRGBA8 hover_color{ 255, 240, 240, 240 };
     // 2) 正文/背景渲染色（r,g,b,a ∈ 0..1）
     Color4F default_background_color{ 1.0f, 1.0f, 1.0f, 1.0f };  // 白
     Color4F background_color{ 1.0f, 1.0f, 1.0f, 1.0f };          // 白

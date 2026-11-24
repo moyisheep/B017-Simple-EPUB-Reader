@@ -205,8 +205,8 @@ TocPanel::TocPanel()
 
     // 1. 在 WM_CREATE / 初始化时创建一次
 
-    m_hightlightBrush = CreateSolidBrush(g_cfg.highlight_color_cr);
-    m_hoverBrush = CreateSolidBrush(g_cfg.hover_color_cr);
+    m_hightlightBrush = CreateSolidBrush(colorref_from_rgba8(g_cfg.highlight_color));
+    m_hoverBrush = CreateSolidBrush(colorref_from_rgba8(g_cfg.hover_color));
     m_hTip = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         L"STATIC", L"",
@@ -268,22 +268,22 @@ void TocPanel::OnPaint(HDC hdc)
     RECT rc; GetClientRect(m_hwnd, &rc);
     /* 1. 先把整块客户区刷成背景色，解决残影（C2：走主题 token） */
     {
-        HBRUSH hBg = CreateSolidBrush(theme::current().window_bg);
+        HBRUSH hBg = CreateSolidBrush(colorref_from_rgba8(theme::current().window_bg));
         FillRect(hdc, &rc, hBg);
         DeleteObject(hBg);
     }
     // batch10 问题 3：高亮行文字原用 theme accent（橙 #eea566），与高亮底
-    // （g_cfg.highlight_color_cr 同为 #eea566）同色 → 当前章行"有底无字"。
+    // （g_cfg.highlight_color 同为 #eea566）同色 → 当前章行"有底无字"。
     // 改为按高亮底亮度取对比文字色：亮底配深字、暗底配浅字，任意主题可读。
     auto contrast_on = [](COLORREF bg) -> COLORREF {
         const int lum = (GetRValue(bg) * 299 + GetGValue(bg) * 587 + GetBValue(bg) * 114) / 1000;
         return lum > 140 ? RGB(40, 40, 40) : RGB(245, 245, 245);
     };
-    const COLORREF selTextClr = contrast_on(g_cfg.highlight_color_cr);
+    const COLORREF selTextClr = contrast_on(colorref_from_rgba8(g_cfg.highlight_color));
     int first = m_scrollY / m_lineH;
     int last = std::min(first + rc.bottom / m_lineH + 1, (long)m_visible.size());
     HFONT hOld = (HFONT)SelectObject(hdc, m_hFont);
-    HBRUSH hRowBg = CreateSolidBrush(theme::current().window_bg);   // C2
+    HBRUSH hRowBg = CreateSolidBrush(colorref_from_rgba8(theme::current().window_bg));   // C2
 
 
     for (int i = first; i < last; ++i)
@@ -316,7 +316,7 @@ void TocPanel::OnPaint(HDC hdc)
 
         SetTextColor(hdc, (i == m_selLine)
             ? selTextClr
-            : theme::current().text_primary);   // C2：主题文字色；高亮行用对比色（batch10 问题 3）
+            : colorref_from_rgba8(theme::current().text_primary));   // C2：主题文字色；高亮行用对比色（batch10 问题 3）
         // 文字再缩进：左侧留白 + 层级缩进
         int textLeft = m_marginLeft + indent;
         TextOutW(hdc, textLeft, r.top + 2, sign, lstrlenW(sign));

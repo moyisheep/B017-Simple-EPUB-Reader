@@ -7,34 +7,24 @@
 // theme_id 的旧别名（== dark），旧代码路径零改动继续工作。
 // ============================================================================
 
-#ifdef _WIN32
-#include <Windows.h>
-#else
-// Linux/macOS：COLORREF 别名复用 AppSettings.h；RGB 宏此处补齐 Win32 等价物
-// （COLORREF = 0x00BBGGRR 位布局）。渲染色统一用 AppSettings.h 的 Color4F。
-#include "AppSettings.h"
-#ifndef RGB
-#define RGB(r, g, b) ((unsigned int)((unsigned char)(r) \
-    | ((unsigned int)(unsigned char)(g) << 8) \
-    | ((unsigned int)(unsigned char)(b) << 16)))
-#endif
-#endif
-#include "AppSettings.h"   // Color4F（Windows/Linux 同源）
+#include "AppSettings.h"   // Color4F / ColorRGBA8（Windows/Linux 同源）
 
 namespace theme {
 
 // token 清单（详见 docs/analysis/05-ui-ux.md C 节）
+// B1：GDI 视图色收口为可移植 ColorRGBA8（A,R,G,B 序）；Windows 消费点在
+// 使用处经 colorref_from_rgba8() 转 COLORREF，头文件不再依赖 Windows.h/RGB 宏。
 struct ThemeTokens {
-    COLORREF window_bg;        // 窗口/面板背景（TocPanel/StatsPanel/FontPanel/查找条）
-    COLORREF text_primary;     // 主文字
-    COLORREF text_secondary;   // 次要文字
-    COLORREF accent;           // 强调色（替代 #eea566）
-    COLORREF border;           // 边框
-    COLORREF hover_bg;         // 悬停行
-    COLORREF selection_bg;     // 选中行（目录）
-    COLORREF scrollbar_track;  // 滚动条底
-    COLORREF scrollbar_dot;    // 章节点
-    COLORREF scrollbar_active; // 当前章节点
+    ColorRGBA8 window_bg;        // 窗口/面板背景（TocPanel/StatsPanel/FontPanel/查找条）
+    ColorRGBA8 text_primary;     // 主文字
+    ColorRGBA8 text_secondary;   // 次要文字
+    ColorRGBA8 accent;           // 强调色（替代 #eea566）
+    ColorRGBA8 border;           // 边框
+    ColorRGBA8 hover_bg;         // 悬停行
+    ColorRGBA8 selection_bg;     // 选中行（目录）
+    ColorRGBA8 scrollbar_track;  // 滚动条底
+    ColorRGBA8 scrollbar_dot;    // 章节点
+    ColorRGBA8 scrollbar_active; // 当前章节点
     Color4F content_bg;        // 正文背景（可移植渲染色）
 };
 

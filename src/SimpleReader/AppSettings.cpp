@@ -1,5 +1,12 @@
 #include "AppSettings.h"
 
+// B1：头文件已中立化（不再传递 Windows.h）；本 TU 的旧 INI 迁移 / 宽路径分支
+// 为 Windows 专属，按 _WIN32 自引平台头（Linux 独立编译 test_settings_toml 不受影响）。
+#ifdef _WIN32
+#define NOMINMAX
+#include <Windows.h>
+#endif
+
 // 全局设置持久化：TOML（toml++ v3.4.0 单头，third_party/tomlpp/toml.hpp）。
 // 结构沿用原 INI 的 section/键名（view/comic/typography/window/theme/statusbar），
 // 保证 INI→TOML 迁移逐键可核对、用户设置零丢失。

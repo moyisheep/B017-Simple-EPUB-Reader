@@ -4,13 +4,15 @@
 #include <string_view>
 #include <memory>
 #include <chrono>
+#include <cstdint>
 
-// batch15：本头文件的空实现（Timer/TimerOutput）不使用任何 Win32 符号，
-// Windows.h include 属历史遗留（批13 失败清单）。Windows 保留原 include
-// （既有消费方可能经此传递取得 Win32 类型，行为零变化）；POSIX 不再引入。
-#ifdef _WIN32
-#include <Windows.h>
-#endif
+// B1：本头空实现（Timer/TimerOutput）不使用任何 Win32 符号，历史遗留的
+// Windows.h include 已移除。定时器句柄类型对齐 plat::start_precise_timer
+// 的 uintptr_t 口径（见 Platform.h）；OS 定时器句柄 extern 仍在 Constants.h，
+// B4 切 plat::start_precise_timer/stop_precise_timer。
+namespace timer {
+using Id = std::uintptr_t;
+}
 
 
 // B1 性能：Timer/TimerOutput 已改为无开销空实现。

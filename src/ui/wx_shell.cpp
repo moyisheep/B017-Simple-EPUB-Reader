@@ -64,9 +64,9 @@ extern std::mutex g_vdStateMtx;
 // 未保存 ● 由 UpdateTabCaptions 走标题前缀呈现（避免遮挡 base 绘制文字）。
 namespace {
 
-inline wxColour to_wx(COLORREF c)
+inline wxColour to_wx(const ColorRGBA8& c)
 {
-    return wxColour(GetRValue(c), GetGValue(c), GetBValue(c));
+    return wxColour(c.r, c.g, c.b);
 }
 
 class SimpleReaderTabArt : public wxAuiGenericTabArt

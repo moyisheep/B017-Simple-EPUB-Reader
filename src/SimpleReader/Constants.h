@@ -8,13 +8,42 @@
 #include <memory>
 #include <future>
 #include <unordered_map>
+#include <cstdint>
 
+#include "NotifyPayload.h"
+
+#ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
 #include <CommCtrl.h>
 #include <mmsystem.h>
 #include <d2d1.h>
+#else
+// E9/B1 中性替身：实现体仅存在于 Windows TU，Linux 壳不解析这些符号；
+// 类型仅用于头文件声明自洽，与 RenderHost.h 同口径（同名同类型别名重复声明合法）。
+using HWND = void*;
+using HINSTANCE = void*;
+using HIMAGELIST = void*;
+using MMRESULT = unsigned long;
+using WPARAM = unsigned long long;
+using LPARAM = unsigned long long;
+using UINT = unsigned int;
+using UINT_PTR = unsigned long long;
+using ULONG_PTR = unsigned long long;
+using LRESULT = long long;
+struct POINT { long x; long y; };
+struct RECT { long left, top, right, bottom; };
+#endif
 
+// B1 中性坐标结构（替代 D2D1_RECT_F 进入段落/载荷结构；Windows 投递层可按需回包）。
+struct RectF { float left = 0.f, top = 0.f, right = 0.f, bottom = 0.f; };
+struct PointI { int x = 0, y = 0; };
+
+#ifdef _WIN32
+// ============================================================================
+// Windows 投递层消息族与位编码（B2/B4 由 notify::Event 中性枚举接管；
+// WPARAM/LPARAM 位编码仅保留在本层，跨平台契约面读取 notify::Payload）。
+// ============================================================================
 constexpr UINT WM_EPUB_PARSED = WM_APP + 1;
 constexpr UINT WM_EPUB_UPDATE_SCROLLBAR = WM_APP + 2;
 
@@ -63,6 +92,7 @@ constexpr UINT WM_USER_SCROLL(WM_USER + 10);
 constexpr UINT SBM_SETSPINECOUNT(WM_USER + 11);
 constexpr UINT SBM_SETPOSITION(WM_USER + 12);
 constexpr UINT WM_EPUB_OPEN(WM_USER + 13);
+#endif // _WIN32
 
 
 // 设置为0时不显示
@@ -124,10 +154,10 @@ constexpr int IDM_STATUS_ITEM_BASE = 40110;   // 40110-40121，避开 40060-4010
 constexpr int IDM_TAB_NEXT        = 40122;   // Ctrl+Tab
 constexpr int IDM_TAB_PREV        = 40123;   // Ctrl+Shift+Tab
 constexpr int IDM_TAB_CLOSE       = 40124;   // Ctrl+W / 标签关闭按钮 / 右键菜单
-constexpr int IDM_TAB_CLOSE_OTHERS= 40125;   // 右键菜单
+constexpr int IDM_TAB_CLOSE_OTHERS = 40125;   // 右键菜单
 constexpr int IDM_TAB_CLOSE_RIGHT = 40126;   // 右键菜单
 constexpr int IDM_TAB_COPY_PATH   = 40127;   // 右键菜单
-constexpr int IDM_TAB_TEST_OPEN   = 40128;   // 自动化：读 <SR_SETTINGS_DIR>/sr_test_open.txt 开书
+constexpr int IDM_TAB_TEST_OPEN    = 40128;   // 自动化：读 <SR_SETTINGS_DIR>/sr_test_open.txt 开书
 constexpr int IDM_TAB_TEST_SWITCH = 40129;   // 自动化：读 sr_test_switch.txt 索引 → 计时切换
 constexpr int IDM_TAB_TEST_SNAPSHOT = 40130; // 自动化：把各标签位置/查找/书签快照写盘供独立性断言
 constexpr int kMaxTabs            = 8;       // 标签上限（超出拒绝 + 状态栏提示）
@@ -195,11 +225,11 @@ struct FontItem
     std::wstring displayName;  // 中文名（zh-cn），没有就用 familyName
 };
 
-// 一个字符在窗口坐标系中的包围盒
+// 一个字符在窗口坐标系中的包围盒（B1：RectF 替代 D2D1_RECT_F，跨平台中立）
 struct CharBox
 {
     wchar_t  ch;
-    D2D1_RECT_F rect;   // 左上角 (x,y) 右下角 (x+width,y+height)
+    RectF rect;   // 左上角 (x,y) 右下角 (x+width,y+height)
     std::wstring familyName;
     size_t   offset; // 在整篇纯文本中的偏移
 };
@@ -252,6 +282,8 @@ extern AppSettings g_cfg;
 extern std::unique_ptr<AppBootstrap> g_bootstrap;
 extern std::unique_ptr<ReadingRecorder> g_recorder;
 
+// 定时器句柄：B1 对齐 plat::start_precise_timer 的 uintptr_t 口径；当前实现体
+// 仍走 Windows timeSetEvent（投递层），B4 切 plat::start_precise_timer。
 extern  MMRESULT g_tickTimer;   // 0 表示当前没有定时器
 extern  MMRESULT g_flushTimer;
 
@@ -268,7 +300,7 @@ extern std::string g_globalCSS ;
 extern  int   g_splitX ;       // 当前 TOC 宽度（初始值）
 extern  bool  g_dragging ;     // 是否正在拖动
 extern  bool  g_imageview_dragging;
-extern  POINT g_imageview_drag_pos;
+extern  PointI g_imageview_drag_pos;
 extern  bool g_mouse_tracked ;
 
 extern  int g_imageviewRenderW ;

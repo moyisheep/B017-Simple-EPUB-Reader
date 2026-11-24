@@ -21,10 +21,12 @@
 // batch15：windows.h（批13 失败清单 SimpleReader 层项）→ platform 层等价物。
 // Windows 分支保持 Win32 API 原样（语义零变化）；POSIX 分支用 plat:: 与
 // 标准库实现同语义替身（明细见各函数内注释）。
+// B1：plat:: 头跨平台同源引入；windows.h 仅保留给本 TU 残余 Win32 API
+// （环境变量查询 / 系统语言判定，#27 守卫面收尾在 B7 批次）。
+#include "../platform/Platform.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "../platform/Platform.h"
 #include <cstdlib>
 #include <cstring>
 #endif
@@ -155,27 +157,12 @@ std::wstring utf8_to_utf16(const std::string& utf8)
 
 std::wstring exe_dir()
 {
-#ifdef _WIN32
-    // /sdl 合规：栈上缓冲区改为堆缓冲并显式检查返回长度，避免截断/溢出
-    std::vector<wchar_t> buf(32768, L'\0');
-    const DWORD n = GetModuleFileNameW(nullptr, buf.data(),
-                                       static_cast<DWORD>(buf.size()));
-    if (n == 0 || static_cast<size_t>(n) >= buf.size()) return std::wstring(L".");
-    std::wstring full(buf.data(), n);
-
-    const size_t pos = full.find_last_of(L"\\/");
-    if (pos == std::wstring::npos) return std::wstring(L".");
-    return full.substr(0, pos);
-#else
-    // POSIX：plat::exe_dir() 已返回 exe 所在目录（UTF-8 窄串，POSIX 窄编码即
-    // UTF-8，见 batch14；实现为 /proc/self/exe 的 parent_path + 尾分隔符）。
-    // 语言包路径统一用宽串域：剥掉尾分隔符后转 UTF-32 码位（与本 TU
-    // utf8_to_utf16 的 POSIX 解码同源）。
+    // B1：模块文件名统一走 plat::exe_dir()（UTF-8 窄串口径，尾带分隔符）；
+    // 剥掉尾分隔符后经本 TU utf8_to_utf16 转宽串域，Win/POSIX 同路径。
     std::string dir = plat::exe_dir();
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
     if (dir.empty()) return std::wstring(L".");
     return utf8_to_utf16(dir);
-#endif
 }
 
 // ---------- 工具：决定语言包名 ----------

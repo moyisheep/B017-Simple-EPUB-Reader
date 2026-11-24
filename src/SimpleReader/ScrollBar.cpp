@@ -100,7 +100,7 @@ void ScrollBarEx::OnPaint()
     HBITMAP bmp = CreateDIBSection(memDC, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     HGDIOBJ oldBmp = SelectObject(memDC, bmp);
     {   // C2：主题滚动条底色
-        HBRUSH hTrack = CreateSolidBrush(theme::current().scrollbar_track);
+        HBRUSH hTrack = CreateSolidBrush(colorref_from_rgba8(theme::current().scrollbar_track));
         FillRect(memDC, &rc, hTrack);
         DeleteObject(hTrack);
     }

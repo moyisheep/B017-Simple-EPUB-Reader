@@ -21,6 +21,7 @@ using ULONG_PTR = unsigned long long;
 #endif
 #include <string>
 #include <vector>
+#include <cstdint>
 
 // ================= 生命周期 =================
 
@@ -94,7 +95,7 @@ long long tabs_last_switch_us();
 
 // 后台解析以消息通知 g_hWnd：WM_EPUB_PARSED / WM_LOAD_ERROR / WM_EPUB_CACHE_UPDATED。
 // 任意壳收到后原样转调以下三个函数即可驱动渲染层（Win32 旧入口已在 WndProc 内转调）。
-void on_book_parsed(ULONG_PTR generation);      // 参数为消息 WPARAM（加载生成号）
+void on_book_parsed(std::uint64_t generation);  // B1：加载生成号 uint64（旧路径：消息 WPARAM）
 void on_book_load_error(WPARAM wp, LPARAM lp);  // lp 为 CoTaskMemFree 堆串，函数内部释放
 void on_cache_updated(WPARAM wp, LPARAM lp);    // V-1：wp=标志位（EPUB_CACHE_F_*），lp=delta 的 float 位模式
 void flush_pending_open();                      // batch32 D2：补开解析忙时暂存的开书请求（完成点自动调用）

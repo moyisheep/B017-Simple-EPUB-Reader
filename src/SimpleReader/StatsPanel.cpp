@@ -265,6 +265,12 @@ D2D1_COLOR_F colorref_to_d2d(COLORREF c)
                         GetBValue(c) / 255.0f, 1.0f);
 }
 
+// B1：ColorRGBA8 token → COLORREF（GDI/D2D 使用处转换；头文件不依赖 Windows.h）
+static inline COLORREF cr(const ColorRGBA8& c)
+{
+    return static_cast<COLORREF>(colorref_from_rgba8(c));
+}
+
 // ------------------------------------------------------------- 数据模型 ----
 
 struct BookStat
@@ -462,7 +468,7 @@ COLORREF g_bgColor = static_cast<COLORREF>(-1);
 // 面板背景画刷：主题变化时惰性重建
 HBRUSH bg_brush()
 {
-    const COLORREF c = theme::current().window_bg;
+    const COLORREF c = cr(theme::current().window_bg);
     if (!g_bgBrush || g_bgColor != c)
     {
         if (g_bgBrush) DeleteObject(g_bgBrush);
@@ -521,12 +527,12 @@ bool create_brushes()
     auto solid = [](D2D1_COLOR_F c, ID2D1SolidColorBrush** out) -> HRESULT
     { return g_rt->CreateSolidColorBrush(c, out); };
 
-    return SUCCEEDED(solid(colorref_to_d2d(t.accent), &g_brBar))          // 柱体：强调色
-        && SUCCEEDED(solid(colorref_to_d2d(t.border), &g_brStub))         // 零值占位：边框色
-        && SUCCEEDED(solid(colorref_to_d2d(t.border), &g_brAxis))         // 基线：边框色
-        && SUCCEEDED(solid(colorref_to_d2d(t.text_secondary), &g_brText)) // 日期：次要文字
-        && SUCCEEDED(solid(colorref_to_d2d(t.text_primary), &g_brCaption))// 标题：主文字
-        && SUCCEEDED(solid(colorref_to_d2d(t.accent), &g_brValue));       // 数值：强调色
+    return SUCCEEDED(solid(colorref_to_d2d(cr(t.accent)), &g_brBar))          // 柱体：强调色
+        && SUCCEEDED(solid(colorref_to_d2d(cr(t.border)), &g_brStub))         // 零值占位：边框色
+        && SUCCEEDED(solid(colorref_to_d2d(cr(t.border)), &g_brAxis))         // 基线：边框色
+        && SUCCEEDED(solid(colorref_to_d2d(cr(t.text_secondary)), &g_brText)) // 日期：次要文字
+        && SUCCEEDED(solid(colorref_to_d2d(cr(t.text_primary)), &g_brCaption))// 标题：主文字
+        && SUCCEEDED(solid(colorref_to_d2d(cr(t.accent)), &g_brValue));       // 数值：强调色
 }
 
 // 设备丢失 / 窗口销毁时释放（文字格式与 Factory 保留与否由调用方决定）
@@ -603,7 +609,7 @@ void draw_chart(HWND hwnd)
 
         g_rt->BeginDraw();
         drew = true;
-        g_rt->Clear(colorref_to_d2d(theme::current().window_bg));   // 主题统计窗背景
+        g_rt->Clear(colorref_to_d2d(cr(theme::current().window_bg)));   // 主题统计窗背景
 
         // 图表标题
         const std::wstring cap = lang::tr("stats.chart.title");
@@ -741,25 +747,25 @@ void draw_owner_button(const DRAWITEMSTRUCT* dis)
     COLORREF bg, fg, edge;
     if (dised)   // 禁用态：底色 + 30% 文字（spec 4.1）
     {
-        bg = t.window_bg;
-        fg = blend_color(t.text_secondary, t.window_bg, 70);
-        edge = blend_color(t.border, t.window_bg, 70);
+        bg = cr(t.window_bg);
+        fg = blend_color(cr(t.text_secondary), cr(t.window_bg), 70);
+        edge = blend_color(cr(t.border), cr(t.window_bg), 70);
     }
     else if (down)
     {
-        bg = blend_color(t.accent, RGB(0, 0, 0), 15);
+        bg = blend_color(cr(t.accent), RGB(0, 0, 0), 15);
         fg = RGB(255, 255, 255);
         edge = bg;
     }
     else if (hot)
     {
-        bg = blend_color(t.accent, RGB(255, 255, 255), 15);
+        bg = blend_color(cr(t.accent), RGB(255, 255, 255), 15);
         fg = RGB(255, 255, 255);
         edge = bg;
     }
     else
     {
-        bg = t.accent;
+        bg = cr(t.accent);
         fg = RGB(255, 255, 255);
         edge = bg;   // 主按钮无边框
     }
@@ -785,7 +791,7 @@ void draw_owner_button(const DRAWITEMSTRUCT* dis)
 
     if (focus && !dised)   // 焦点环：2px accent 40%
     {
-        HPEN fp = CreatePen(PS_SOLID, dp(2), blend_color(bg, t.accent, 40));
+        HPEN fp = CreatePen(PS_SOLID, dp(2), blend_color(bg, cr(t.accent), 40));
         HGDIOBJ ofp = SelectObject(dc, fp);
         HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
         RECT rf{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
@@ -815,9 +821,9 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
     const bool hot = !sel && static_cast<int>(idx) == g_bookHover;
     const bool empty = idx >= g_data.books.size();
 
-    COLORREF bg = t.window_bg;
-    if (sel)      bg = blend_color(t.window_bg, t.selection_bg, 20);
-    else if (hot) bg = t.hover_bg;
+    COLORREF bg = cr(t.window_bg);
+    if (sel)      bg = blend_color(cr(t.window_bg), cr(t.selection_bg), 20);
+    else if (hot) bg = cr(t.hover_bg);
     HBRUSH bgBr = CreateSolidBrush(bg);
     FillRect(dc, &dis->rcItem, bgBr);
     DeleteObject(bgBr);
@@ -828,7 +834,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
         wchar_t txt[256]{};
         SendMessageW(dis->hwndItem, WM_GETTEXT, 255, reinterpret_cast<LPARAM>(txt));
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, t.text_secondary);
+        SetTextColor(dc, cr(t.text_secondary));
         RECT rt{ rc.left + dp(12), rc.top, rc.right - dp(12), rc.bottom };
         DrawTextW(dc, txt, -1, &rt, DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER);
         return;
@@ -844,7 +850,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
     // 排名（次要文字）
     wchar_t rank[16]{};
     swprintf_s(rank, L"%zu.", idx + 1);
-    SetTextColor(dc, t.text_secondary);
+    SetTextColor(dc, cr(t.text_secondary));
     RECT rr{ x, rc.top, x + dp(28), rc.bottom };
     DrawTextW(dc, rank, -1, &rr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
     x += dp(28) + dp(12);
@@ -857,7 +863,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
     const int xBar = xPct - dp(12) - wBar;
 
     // 书名（主文字，超出省略号）
-    SetTextColor(dc, t.text_primary);
+    SetTextColor(dc, cr(t.text_primary));
     RECT rt{ x, rc.top, xBar - dp(12), rc.bottom };
     DrawTextW(dc, bk.title.c_str(), -1, &rt, DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER);
 
@@ -865,7 +871,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
     // 与 refresh_all 同口径）；脏数据（负时长/零第一名）钳制
     const int barH = dp(8);
     const int by = (rc.top + rc.bottom - barH) / 2;
-    HBRUSH trackBr = CreateSolidBrush(blend_color(t.window_bg, t.border, 50));
+    HBRUSH trackBr = CreateSolidBrush(blend_color(cr(t.window_bg), cr(t.border), 50));
     RECT rTrack{ xBar, by, xBar + wBar, by + barH };
     FillRect(dc, &rTrack, trackBr);
     DeleteObject(trackBr);
@@ -874,7 +880,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
     pct = std::clamp(pct, 0, 100);
     if (pct > 0)
     {
-        HBRUSH fillBr = CreateSolidBrush(t.accent);
+        HBRUSH fillBr = CreateSolidBrush(cr(t.accent));
         RECT rFill{ xBar, by, xBar + wBar * std::clamp(pct, 0, 100) / 100, by + barH };
         if (rFill.right < rFill.left + 1) rFill.right = rFill.left + 1;
         FillRect(dc, &rFill, fillBr);
@@ -883,7 +889,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
 
     // 占比 / 累计时长 / 最后阅读（次要文字）
     wchar_t cells[8]{};
-    SetTextColor(dc, t.text_secondary);
+    SetTextColor(dc, cr(t.text_secondary));
     swprintf_s(cells, L"%d%%", std::clamp(pct, 0, 100));
     RECT rp{ xPct, rc.top, xPct + wPct, rc.bottom };
     DrawTextW(dc, cells, -1, &rp, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
@@ -902,7 +908,7 @@ void draw_book_row(const DRAWITEMSTRUCT* dis)
     if (static_cast<int>(idx) + 1 < total)
     {
         RECT rcDiv{ rc.left + dp(12), rc.bottom - dp(1), rc.right - dp(12), rc.bottom };
-        HBRUSH divBr = CreateSolidBrush(t.border);
+        HBRUSH divBr = CreateSolidBrush(cr(t.border));
         FillRect(dc, &rcDiv, divBr);
         DeleteObject(divBr);
     }
@@ -1344,8 +1350,8 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORLISTBOX:
         // 摘要 / Top10 文字色与背景随主题（背景用与窗口一致的画刷）
-        SetTextColor(reinterpret_cast<HDC>(wParam), theme::current().text_primary);
-        SetBkColor(reinterpret_cast<HDC>(wParam), theme::current().window_bg);
+        SetTextColor(reinterpret_cast<HDC>(wParam), cr(theme::current().text_primary));
+        SetBkColor(reinterpret_cast<HDC>(wParam), cr(theme::current().window_bg));
         return reinterpret_cast<LRESULT>(bg_brush());
     case WM_DRAWITEM:
         // ui-spec §4.1/§4.2：自绘主按钮与 Top 10 列表行（token 化状态色）

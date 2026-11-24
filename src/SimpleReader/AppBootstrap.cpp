@@ -127,10 +127,10 @@ std::string sfmt(const char* fmt, ...)
     return out;
 }
 
-std::string cr_to_hex(COLORREF c)
+std::string cr_to_hex(const ColorRGBA8& c)
 {
     char buf[16];
-    sprintf_s(buf, "#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c));
+    sprintf_s(buf, "#%02X%02X%02X", c.r, c.g, c.b);
     return buf;
 }
 

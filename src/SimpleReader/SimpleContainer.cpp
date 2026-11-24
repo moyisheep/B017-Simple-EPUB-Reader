@@ -318,8 +318,8 @@ std::vector<RECT> SimpleContainer::get_selection_rows() const
 
         if (idx0 > idx1) continue;
 
-        const D2D1_RECT_F& r0 = line[idx0].rect;
-        const D2D1_RECT_F& r1 = line[idx1].rect;
+        const RectF& r0 = line[idx0].rect;
+        const RectF& r1 = line[idx1].rect;
 
         RECT row;
         row.left = static_cast<LONG>(r0.left);
@@ -1608,11 +1608,11 @@ void SimpleContainer::record_char_boxes(
         //timer.reset();
         CharBox cb;
         cb.ch = wtxt[i];
-        cb.rect = D2D1::RectF(
+        cb.rect = RectF{
             originX + left,
             originY + top,
             originX + left + htm.width,
-            originY + top + htm.height);
+            originY + top + htm.height};
         cb.offset = m_plainText.size() + i;
         cb.familyName = familyName;
         line.push_back(cb);
@@ -1696,7 +1696,7 @@ void SimpleContainer::record_char_boxes_skia(const char* utf8_text,
             : (advance_of(k + 1) - advance_of(k));
         CharBox cb;
         cb.ch = wtxt[i];
-        cb.rect = D2D1::RectF(left, originY, left + width, originY + static_cast<float>(pos.height));
+        cb.rect = RectF{ left, originY, left + width, originY + static_cast<float>(pos.height) };
         cb.offset = m_plainText.size() + i;
         cb.familyName = familyW;
         line.push_back(cb);

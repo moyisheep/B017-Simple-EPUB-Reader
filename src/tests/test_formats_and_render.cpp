@@ -34,12 +34,11 @@ static bool dir_exists(const std::string& p) {
 
 static std::string wrap_theme_html(const std::string& body_html, int theme_id, const std::string& label) {
     theme::apply(theme_id);
-    const unsigned bg = theme::current().window_bg;
-    const unsigned fg = theme::current().text_primary;
-    auto hex_rgb = [](unsigned c) {
+    const ColorRGBA8 bg = theme::current().window_bg;
+    const ColorRGBA8 fg = theme::current().text_primary;
+    auto hex_rgb = [](const ColorRGBA8& c) {
         char buf[16];
-        std::snprintf(buf, sizeof(buf), "#%02x%02x%02x",
-                      (c) & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+        std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", c.r, c.g, c.b);
         return std::string(buf);
     };
     const std::string bg_hex = hex_rgb(bg);

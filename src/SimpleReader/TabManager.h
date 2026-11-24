@@ -9,8 +9,9 @@
 #include <string>
 #include <atomic>
 #include <vector>
+#include <cstdint>
 
-#include "Constants.h"     // kMaxTabs / ULONG_PTR / 全局 extern 声明
+#include "Constants.h"     // kMaxTabs / 全局 extern 声明
 #include "VirtualDoc.h"    // VirtualDoc（每实例自带 worker）
 #include "Book.h"          // Book / BookFactory 在 .cpp 内
 
@@ -18,9 +19,9 @@ struct TabDoc {
     std::wstring path;
     std::shared_ptr<Book> book;          // 拥有：本标签独立的 Book 实例
     std::unique_ptr<VirtualDoc> vd;      // 拥有：本标签独立的 VirtualDoc + 独立 worker
-    int  ownerTag = -1;                  // 编入 WM_EPUB_CACHE_UPDATED WPARAM 高 16 位
+    int  ownerTag = -1;                  // 编入回调载荷 ownerTag（旧路径：WPARAM 高 16 位）
     bool loaded = false;                 // 异步 parse 是否完成
-    ULONG_PTR loadGen = 0;               // 关联 in-flight / 最近一次 parse 的生成号
+    std::uint64_t loadGen = 0;           // 关联 in-flight / 最近一次 parse 的生成号（B1：uint64 中立）
     std::atomic<float> savedOffset{ 0.0f }; // 切出时捕获的滚动偏移（位置独立）
 };
 
@@ -33,7 +34,7 @@ public:
     TabDoc* active() const;
     TabDoc* at(int i) const { return (i >= 0 && i < static_cast<int>(m_tabs.size())) ? m_tabs[i].get() : nullptr; }
     int  findByPath(const std::wstring& path) const;
-    int  findByGen(ULONG_PTR gen) const;
+    int  findByGen(std::uint64_t gen) const;
 
     // 新建实例（BookFactory::create + new VirtualDoc），返回索引；不支持格式返回 -1。
     // 不触发 parse；由调用方决定何时 load。

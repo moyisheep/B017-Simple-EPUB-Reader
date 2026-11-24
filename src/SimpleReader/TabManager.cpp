@@ -34,7 +34,7 @@ int TabManager::findByPath(const std::wstring& path) const
     return -1;
 }
 
-int TabManager::findByGen(ULONG_PTR gen) const
+int TabManager::findByGen(std::uint64_t gen) const
 {
     if (!gen) return -1;
     for (size_t i = 0; i < m_tabs.size(); ++i)

@@ -15,8 +15,10 @@
 #include "Book.h"
 
 // F2.2 全书后台搜索：worker 搜索进度通知（WPARAM=已搜章数，LPARAM=总章数）。
-// 定义于 VirtualDoc.h（Constants.h 未列入本批次允许修改清单；WM_APP+8 未被占用）
+// B1：消息族为 Windows 投递层概念，Guard 在 _WIN32；中性事件见 notify::Event。
+#ifdef _WIN32
 constexpr UINT WM_SEARCH_UPDATE = WM_APP + 8;
+#endif
 
 // 单条搜索命中：结果列表展示 + 点击跳转锚点注入所需信息
 struct SearchHit {
@@ -55,7 +57,8 @@ public:
     VirtualDoc();
     ~VirtualDoc();
     // S-1 阶段 2：实例归属标记（TabManager 分配，0=未标记单例）。
-    // 编入 WM_EPUB_CACHE_UPDATED 的 WPARAM 高 16 位，UI 侧据此过滤非激活实例的后台装配消息。
+    // B1：归属标记进入中性回调载荷 ownerTag（旧路径：WM_EPUB_CACHE_UPDATED WPARAM 高 16 位），
+    // UI 侧据此过滤非激活实例的后台装配消息。
     int m_ownerTag = 0;
     // S-1 阶段 2：book 可由调用方显式传入（实例隔离）；默认 nullptr 时回退到全局 g_book。
     void load_book(std::shared_ptr<Book> book = nullptr);

@@ -18,6 +18,12 @@ UINT g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU �
 // 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
 extern std::mutex g_vdStateMtx;
 
+// B1：ColorRGBA8 token → COLORREF（GDI 使用处转换；头文件不依赖 Windows.h）
+static inline COLORREF cr(const ColorRGBA8& c)
+{
+    return static_cast<COLORREF>(colorref_from_rgba8(c));
+}
+
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
 #endif
@@ -93,7 +99,7 @@ static HBRUSH findbar_bg_brush()
 {
     static HBRUSH s_brush = nullptr;
     static COLORREF s_color = static_cast<COLORREF>(-1);
-    const COLORREF c = theme::current().window_bg;
+    const COLORREF c = cr(theme::current().window_bg);
     if (!s_brush || s_color != c)
     {
         if (s_brush) DeleteObject(s_brush);
@@ -135,7 +141,7 @@ static LRESULT CALLBACK FindBarHostProc(HWND h, UINT m, WPARAM w, LPARAM l)
             GetClientRect(h, &rc);
             HBRUSH br = findbar_bg_brush();
             FillRect(dc, &rc, br);
-            HBRUSH bBr = CreateSolidBrush(theme::current().border);
+            HBRUSH bBr = CreateSolidBrush(cr(theme::current().border));
             FrameRect(dc, &rc, bBr);
             DeleteObject(bBr);
             EndPaint(h, &ps);
@@ -188,7 +194,7 @@ static void draw_spec_button(const DRAWITEMSTRUCT* dis, bool primary)
     COLORREF bg, fg, edge;
     if (primary)
     {
-        bg = t.accent;
+        bg = cr(t.accent);
         if (down)      bg = sr_blend(bg, RGB(0, 0, 0), 15);
         else if (hot)  bg = sr_blend(bg, RGB(255, 255, 255), 15);
         fg = RGB(255, 255, 255);            // spec：主按钮白字
@@ -196,12 +202,12 @@ static void draw_spec_button(const DRAWITEMSTRUCT* dis, bool primary)
     }
     else
     {
-        bg = t.window_bg;
-        if (down)      bg = sr_blend(t.window_bg, t.selection_bg, 15);
-        else if (hot)  bg = t.hover_bg;
-        fg = dised ? sr_blend(t.text_primary, t.window_bg, 70) : t.text_primary;
-        edge = dised ? sr_blend(t.border, t.window_bg, 70) : t.border;
-        if (hot && !down) edge = t.accent;   // 悬停态：accent 边框
+        bg = cr(t.window_bg);
+        if (down)      bg = sr_blend(cr(t.window_bg), cr(t.selection_bg), 15);
+        else if (hot)  bg = cr(t.hover_bg);
+        fg = dised ? sr_blend(cr(t.text_primary), cr(t.window_bg), 70) : cr(t.text_primary);
+        edge = dised ? sr_blend(cr(t.border), cr(t.window_bg), 70) : cr(t.border);
+        if (hot && !down) edge = cr(t.accent);   // 悬停态：accent 边框
     }
 
     HDC dc = dis->hDC;
@@ -225,7 +231,7 @@ static void draw_spec_button(const DRAWITEMSTRUCT* dis, bool primary)
 
     if (focus)   // 焦点环：2px accent 40%（键盘导航可见，WCAG）
     {
-        HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, t.accent, 40));
+        HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, cr(t.accent), 40));
         HGDIOBJ ofp = SelectObject(dc, fp);
         HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
         RECT rf{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
@@ -254,9 +260,9 @@ static void draw_find_checkbox(const DRAWITEMSTRUCT* dis)
 
     HDC dc = dis->hDC;
     RECT rc = dis->rcItem;
-    COLORREF bg = t.window_bg;
-    if (down)      bg = sr_blend(t.window_bg, t.selection_bg, 15);
-    else if (hot)  bg = t.hover_bg;
+    COLORREF bg = cr(t.window_bg);
+    if (down)      bg = sr_blend(cr(t.window_bg), cr(t.selection_bg), 15);
+    else if (hot)  bg = cr(t.hover_bg);
     HBRUSH bgBr = CreateSolidBrush(bg);
     FillRect(dc, &rc, bgBr);
     DeleteObject(bgBr);
@@ -266,7 +272,7 @@ static void draw_find_checkbox(const DRAWITEMSTRUCT* dis)
     RECT bx{ rc.left, (rc.top + rc.bottom - bs) / 2, rc.left + bs, (rc.top + rc.bottom + bs) / 2 };
     if (checked)
     {
-        HBRUSH fill = CreateSolidBrush(t.accent);
+        HBRUSH fill = CreateSolidBrush(cr(t.accent));
         HGDIOBJ ob = SelectObject(dc, fill);
         HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
         Rectangle(dc, bx.left, bx.top, bx.right + 1, bx.bottom + 1);
@@ -288,8 +294,8 @@ static void draw_find_checkbox(const DRAWITEMSTRUCT* dis)
     }
     else
     {
-        HPEN boxPen = CreatePen(PS_SOLID, 1, t.border);
-        HBRUSH boxBr = CreateSolidBrush(t.window_bg);
+        HPEN boxPen = CreatePen(PS_SOLID, 1, cr(t.border));
+        HBRUSH boxBr = CreateSolidBrush(cr(t.window_bg));
         HGDIOBJ ob = SelectObject(dc, boxBr);
         HGDIOBJ op = SelectObject(dc, boxPen);
         Rectangle(dc, bx.left, bx.top, bx.right, bx.bottom);
@@ -305,14 +311,14 @@ static void draw_find_checkbox(const DRAWITEMSTRUCT* dis)
     HFONT fnt = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
     HGDIOBJ of = fnt ? SelectObject(dc, fnt) : nullptr;
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, t.text_primary);
+    SetTextColor(dc, cr(t.text_primary));
     RECT rt{ bx.right + dp(8), rc.top, rc.right, rc.bottom };
     DrawTextW(dc, txt, -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (of) SelectObject(dc, of);
 
     if (focus)   // 焦点环同按钮
     {
-        HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, t.accent, 40));
+        HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, cr(t.accent), 40));
         HGDIOBJ ofp = SelectObject(dc, fp);
         HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
         RECT rf{ rc.left, rc.top, rc.right - 1, rc.bottom - 1 };
@@ -362,7 +368,7 @@ static void find_bar_toggle(HWND)
             wc.lpfnWndProc = FindBarHostProc;
             wc.hInstance = GetModuleHandle(nullptr);
             // ui-spec §4.3：背景从 COLOR_WINDOW 改为主题 window_bg
-            wc.hbrBackground = CreateSolidBrush(theme::current().window_bg);
+            wc.hbrBackground = CreateSolidBrush(cr(theme::current().window_bg));
             wc.lpszClassName = L"SRFindBarHost";
             RegisterClassW(&wc);
             s_cls = true;
@@ -687,9 +693,9 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const SearchHit& h = g_findHits[dis->itemID];
             const bool sel = (dis->itemState & ODS_SELECTED) != 0;
             const bool hot = !sel && dis->itemID == static_cast<UINT>(g_findHover);
-            COLORREF bg = t.window_bg;
-            if (sel)      bg = sr_blend(t.window_bg, t.selection_bg, 20);
-            else if (hot) bg = t.hover_bg;
+            COLORREF bg = cr(t.window_bg);
+            if (sel)      bg = sr_blend(cr(t.window_bg), cr(t.selection_bg), 20);
+            else if (hot) bg = cr(t.hover_bg);
             {
                 HBRUSH br = CreateSolidBrush(bg);
                 FillRect(dis->hDC, &dis->rcItem, br);
@@ -702,13 +708,13 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 rcDiv.top = rcDiv.bottom - dp(1);
                 rcDiv.left += dp(12);
                 rcDiv.right -= dp(12);
-                HBRUSH br = CreateSolidBrush(t.border);
+                HBRUSH br = CreateSolidBrush(cr(t.border));
                 FillRect(dis->hDC, &rcDiv, br);
                 DeleteObject(br);
             }
-            const COLORREF cBase = t.text_primary;
-            const COLORREF cHit = t.accent;                  // 命中词：强调色（token）
-            const COLORREF cChap = sel ? t.text_primary : t.text_secondary;
+            const COLORREF cBase = cr(t.text_primary);
+            const COLORREF cHit = cr(t.accent);                  // 命中词：强调色（token）
+            const COLORREF cChap = sel ? cr(t.text_primary) : cr(t.text_secondary);
             SetBkMode(dis->hDC, TRANSPARENT);
             // 行 1：章名
             RECT rc = dis->rcItem; rc.bottom = rc.top + 17; rc.left += dp(12); rc.top += 2;
@@ -740,7 +746,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             seg(ho + hl, clen);
             if (dis->itemState & ODS_FOCUS)   // 焦点行：2px accent 40% 描边
             {
-                HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, t.accent, 40));
+                HPEN fp = CreatePen(PS_SOLID, dp(2), sr_blend(bg, cr(t.accent), 40));
                 HGDIOBJ ofp = SelectObject(dis->hDC, fp);
                 HGDIOBJ ob2 = SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
                 RECT rf = dis->rcItem;
@@ -766,8 +772,8 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // ui-spec §4.3：查找条控件文字/底色随主题（原系统默认，暗色主题不可读）
         const theme::ThemeTokens& t = theme::current();
         HDC dc = reinterpret_cast<HDC>(wp);
-        SetTextColor(dc, t.text_primary);
-        SetBkColor(dc, t.window_bg);
+        SetTextColor(dc, cr(t.text_primary));
+        SetBkColor(dc, cr(t.window_bg));
         return reinterpret_cast<LRESULT>(findbar_bg_brush());
     }
     case WM_LBUTTONDOWN:
@@ -1084,7 +1090,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // 字号对齐 Body-Small 14pt（原 18px 硬编码）随 DPI 缩放
             RECT rcP; GetClientRect(hwnd, &rcP);
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, theme::current().text_secondary);
+            SetTextColor(hdc, cr(theme::current().text_secondary));
             HFONT fnt = CreateFontW(-MulDiv(14, GetDpiForWindow(hwnd), 96), 0, 0, 0,
                 FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
