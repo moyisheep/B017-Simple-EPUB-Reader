@@ -8,6 +8,8 @@
 #include "Theme.h"
 #include "Lang.h"
 #include "AppStates.h"
+#include "Constants.h"  // g_center_offset
+#include "Platform.h"   // B4：定时器/ DPI 查询走中性 plat 层
 
 #include <wx/clipbrd.h>
 #include <wx/dataobj.h>
@@ -149,14 +151,10 @@ std::string d2d_to_hex(Color4F c)
 
 } // namespace
 
-void AppBootstrap::build_homepage()
+// B4：首页 HTML 合成（纯字符串，不碰容器/窗口）。scale = DPI/96，字号/间距按其缩放。
+static std::string compose_homepage_html(float sc)
 {
-    if (!g_cHome || !g_hHomepage || !g_recorder) return;
-
     const theme::ThemeTokens& tok = theme::current();
-    const UINT dpi = GetDpiForWindow(g_hHomepage);
-    const float sc = (dpi > 0) ? dpi / 96.0f : 1.0f;
-
     const std::string bg     = cr_to_hex(tok.window_bg);
     const std::string fg     = cr_to_hex(tok.text_primary);
     const std::string fg2    = cr_to_hex(tok.text_secondary);
@@ -165,7 +163,7 @@ void AppBootstrap::build_homepage()
     const std::string cardBg = d2d_to_hex(tok.content_bg);
 
     // 总阅读时长（[ID_READING_TIME] token 保留，与旧静态页替换机制一致）
-    const int64_t seconds = g_recorder->getTotalTime();
+    const int64_t seconds = g_recorder ? g_recorder->getTotalTime() : 0;
     const std::string time_txt = w2a(seconds2string(seconds));
 
     std::string html;
@@ -210,6 +208,16 @@ void AppBootstrap::build_homepage()
     html += "</ul></div></div></body></html>";
 
     boost::algorithm::replace_first(html, "[ID_READING_TIME]", time_txt);
+    return html;
+}
+
+void AppBootstrap::build_homepage()
+{
+    if (!g_cHome || !g_hHomepage || !g_recorder) return;
+
+    const UINT dpi = GetDpiForWindow(g_hHomepage);
+    const float sc = (dpi > 0) ? dpi / 96.0f : 1.0f;
+    const std::string html = compose_homepage_html(sc);
 
     g_cHome->m_doc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 }, g_cHome.get());
@@ -219,17 +227,68 @@ void AppBootstrap::build_homepage()
         return;
     }
     if (g_cHome->width() > 0) g_cHome->m_doc->render(g_cHome->width());
-    g_lastHomeSeconds = seconds;
+    g_lastHomeSeconds = g_recorder->getTotalTime();
     if (g_hHomepage) InvalidateRect(g_hHomepage, nullptr, TRUE);
+}
+
+// B4：首页伪书——首页 HTML 作为内存单章文档进入主阅读容器（g_cMain->m_doc），
+// 与书籍同一 has_doc() 管线：文本选择/复制(Ctrl+C)/查找/缩放/主题全部复用主视图能力。
+// 无书兜底调用；不设置 g_states.isLoaded（首页不是书籍）。
+void AppBootstrap::build_homepage_in_main()
+{
+    if (!g_cMain) return;
+
+    const int dpi = plat::dpi_for_window(g_hView);
+    const float sc = (dpi > 0) ? dpi / 96.0f : 1.0f;
+    const std::string html = compose_homepage_html(sc);
+
+    // 清掉上一本书/错误页的残留文档与选区，载入首页伪书单章
+    g_cMain->clear_selection();
+    g_cMain->m_docs.clear();
+    g_cMain->m_doc = litehtml::document::createFromString(
+        { html.c_str(), litehtml::encoding::utf_8 }, g_cMain.get(),
+        litehtml::master_css, g_globalCSS);
+    if (!g_cMain->m_doc)
+    {
+        OutputDebugStringA("[AppBootstrap] build_homepage_in_main doc null!\n");
+        return;
+    }
+
+    // 首页整幅呈现（旧 g_hHomepage 独立窗口即全幅）：文档宽度取视口文档坐标宽
+    // （物理客户宽 / zoom*dpi_s），g_center_offset 归 0——首页无书籍内容列居中。
+    int width = g_cfg.document_width > 0 ? g_cfg.document_width : 600;
+    if (g_hView && IsWindow(g_hView))
+    {
+        RECT rc{};
+        GetClientRect(g_hView, &rc);
+        if (rc.right > 0)
+        {
+            const float k = g_cMain->m_zoom_factor * g_cMain->dc_dpi_scale();
+            width = static_cast<int>(std::max(300.0f, rc.right / std::max(k, 0.1f)));
+        }
+    }
+    g_center_offset = 0;
+    g_cMain->m_doc->render(width);
+    g_cMain->resize(width, g_cMain->height() > 0 ? g_cMain->height() : 600);
+
+    g_states.homeActive = true;
+    g_states.isLoaded = false;
+    g_offsetY.store(0.0f, std::memory_order_relaxed);
+    g_velocity.store(0.0f, std::memory_order_relaxed);
+    if (g_hView) InvalidateRect(g_hView, nullptr, TRUE);
 }
 
 void AppBootstrap::refresh_homepage_time()
 {
-    // 仅主页可见（无书）时刷新总时长；时长未变化跳过重建
-    if (!g_cHome || !g_hHomepage || !g_recorder) return;
+    // 仅主页可见（无书）时刷新总时长；时长未变化跳过重建。
+    // B4：首页伪书在主视图时走 build_homepage_in_main 重建；旧 g_cHome 路径保留兜底。
+    if (!g_recorder) return;
     if (g_states.isLoaded) return;
     const int64_t seconds = g_recorder->getTotalTime();
-    if (seconds != g_lastHomeSeconds) build_homepage();
+    if (seconds == g_lastHomeSeconds) return;
+    g_lastHomeSeconds = seconds;
+    if (g_states.homeActive) build_homepage_in_main();
+    else build_homepage();
 }
 
 
@@ -642,12 +701,21 @@ static HWND ensure_tooltip_msg_wnd()
     return g_hTooltipMsgWnd;
 }
 
-// 2. 在 EPUBBook.cpp 里写
+// B4：tooltip 延迟定时器经 plat::start_precise_timer 注册（中性句柄 uintptr_t）；
+// 回调仍只 PostMessage 封送回 UI 线程，不触碰 D2D/litehtml。
+static void tooltip_timer_cb(void* ctx)
+{
+    auto* t = reinterpret_cast<AppBootstrap::TooltipPayload*>(ctx);
+    if (!PostMessageW(g_hTooltipMsgWnd, WM_APP_SHOW_TOOLTIP, 0,
+        reinterpret_cast<LPARAM>(t)))
+        delete t;   // 投递失败就地释放，避免泄漏
+}
+
 void AppBootstrap::delayed_show_tooltip(std::string txt, unsigned width, unsigned delayMs)
 {
     if (m_tooltipTimer)
     {
-        timeKillEvent(m_tooltipTimer);
+        plat::stop_precise_timer(m_tooltipTimer);
         m_tooltipTimer = 0;
     }
 
@@ -655,18 +723,8 @@ void AppBootstrap::delayed_show_tooltip(std::string txt, unsigned width, unsigne
     HWND msgWnd = ensure_tooltip_msg_wnd();
     if (!msgWnd) { delete p; return; }   // 无 UI 线程接收窗口，就地释放避免泄漏
 
-    // 3. 用 + 号把 lambda 转成 C 函数指针；定时器线程只 PostMessage 封送，不触碰 D2D/litehtml
-    using CB = void CALLBACK(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
-    static CB* const proc = +[](UINT, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR)
-    {
-        auto* t = reinterpret_cast<TooltipPayload*>(dwUser);
-        if (!PostMessageW(g_hTooltipMsgWnd, WM_APP_SHOW_TOOLTIP, 0,
-            reinterpret_cast<LPARAM>(t)))
-            delete t;   // 投递失败就地释放，避免泄漏
-    };
-
-    m_tooltipTimer = timeSetEvent(delayMs, 1, proc,
-        reinterpret_cast<DWORD_PTR>(p), TIME_ONESHOT);
+    m_tooltipTimer = plat::start_precise_timer(
+        delayMs, false, &tooltip_timer_cb, p);
     if (!m_tooltipTimer) { delete p; }   // 定时器创建失败，payload 无人接收
 }
 
@@ -674,7 +732,7 @@ void AppBootstrap::cancel_delayed_tooltip()
 {
     if (m_tooltipTimer)
     {
-        timeKillEvent(m_tooltipTimer);
+        plat::stop_precise_timer(m_tooltipTimer);
         m_tooltipTimer = 0;
     }
     hide_tooltip();   // 立即隐藏已显示的 tooltip

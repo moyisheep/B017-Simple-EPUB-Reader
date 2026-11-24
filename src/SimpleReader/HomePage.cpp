@@ -45,6 +45,11 @@ void homepage_set_open_cb(HomepageOpenCb cb)
     g_homepageOpenCb = std::move(cb);
 }
 
+void homepage_invoke_open_cb()
+{
+    if (g_homepageOpenCb) g_homepageOpenCb();
+}
+
 LRESULT CALLBACK HomepageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)

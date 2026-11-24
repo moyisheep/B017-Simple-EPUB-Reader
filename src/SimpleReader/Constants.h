@@ -284,15 +284,16 @@ extern AppSettings g_cfg;
 extern std::unique_ptr<AppBootstrap> g_bootstrap;
 extern std::unique_ptr<ReadingRecorder> g_recorder;
 
-// 定时器句柄：B1 对齐 plat::start_precise_timer 的 uintptr_t 口径；当前实现体
-// 仍走 Windows timeSetEvent（投递层），B4 切 plat::start_precise_timer。
-extern  MMRESULT g_tickTimer;   // 0 表示当前没有定时器
-extern  MMRESULT g_flushTimer;
+// 定时器句柄：B4 对齐 plat::start_precise_timer 的 uintptr_t 口径（中性，不再用
+// Win32 MMRESULT）。tick/flush/update 一次性定时器经 plat 层注册；scroll/framerate
+// 为壳侧 wxTimer 在役守卫（值 0/1，非真实句柄）。
+extern  std::uintptr_t g_tickTimer;   // 0 表示当前没有定时器
+extern  std::uintptr_t g_flushTimer;
 
-extern  MMRESULT g_updateTimer;
+extern  std::uintptr_t g_updateTimer;
 
-extern  MMRESULT g_scrollTimer;
-extern  MMRESULT g_framerateTimer ;
+extern  std::uintptr_t g_scrollTimer;
+extern  std::uintptr_t g_framerateTimer ;
 extern std::atomic<float> g_velocity;     // 像素/秒
 
 extern int g_center_offset;

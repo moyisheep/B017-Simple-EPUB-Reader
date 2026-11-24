@@ -50,7 +50,8 @@ public:
     void show_imageview(const litehtml::element::ptr& el);
     static std::string get_anchor_html(litehtml::document* doc, const std::string& anchor);
     struct TooltipPayload { std::string html; unsigned width; };
-    MMRESULT m_tooltipTimer = 0;
+    // B4：tooltip 延迟定时器句柄口径 uintptr_t（plat::start_precise_timer），不再用 MMRESULT。
+    std::uintptr_t m_tooltipTimer = 0;
 
 
     std::vector<script_info> m_pending_scripts;
@@ -61,6 +62,10 @@ public:
     // 字号按 GetDpiForWindow 缩放；总时长经 [ID_READING_TIME] token 注入）。
     // 主题/语言切换点、偏好设置应用后调用。
     void build_homepage();
+    // B4：首页重构为"一本书"——把首页 HTML 包装成内存单章文档塞进主阅读容器
+    // （g_cMain->m_doc，统一 has_doc 管线），复用选择/复制/查找/缩放/主题能力。
+    // 无书兜底路径调用；g_states.homeActive 置位，isLoaded 保持 false。
+    void build_homepage_in_main();
     // M4-B：主页可见（无书）时刷新总时长——总时长未变化则跳过重建。
     void refresh_homepage_time();
 

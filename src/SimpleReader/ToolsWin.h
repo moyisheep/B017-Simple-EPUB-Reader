@@ -45,12 +45,16 @@ std::string make_temp_dir();
 void clear_temp_fonts();
 wchar_t* DupPath(const wchar_t* src);
 
-// ---------- timeSetEvent 定时器回调（TIME_ONESHOT/TIME_PERIODIC 函数指针） ----------
+// ---------- 定时器回调（B4：注册层走中性 plat::start_precise_timer；下方
+// CALLBACK 签名为遗留 mm 回调体，供 plat 静态 trampoline 调用） ----------
 void OnFrameRateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
 void OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
 void OnFlush(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
 void Tick(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
 void OnUpdateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
+
+// B4：阅读记录 tick 一次性定时器注册（plat 中性句柄 g_tickTimer）。
+void schedule_tick_timer();
 
 // ---------- 诊断输出（OutputDebugString 通道） ----------
 void DumpBookRecord();

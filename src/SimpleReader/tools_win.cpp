@@ -24,6 +24,19 @@
 // VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
 extern std::mutex g_vdStateMtx;
 
+// B4：plat 中性定时器 trampoline（回调在独立定时器线程触发；与旧 mm 回调线程归属
+// 一致）。legacy CALLBACK 回调体保留在下方，仅由本静态桥调用。
+static void plat_tick_cb(void*)   { Tick(0, 0, 0, 0, 0); }
+static void plat_flush_cb(void*)  { OnFlush(0, 0, 0, 0, 0); }
+static void plat_update_cb(void*) { OnUpdateTimer(0, 0, 0, 0, 0); }
+
+void schedule_tick_timer()
+{
+    if (!g_tickTimer)
+        g_tickTimer = plat::start_precise_timer(
+            g_cfg.record_update_interval_ms, false, &plat_tick_cb, nullptr);
+}
+
 // ---------- 编码 / 路径 ----------
 // B3 #18：UTF 转换收口到 plat::（utf.cpp 纯标准实现）；Windows wchar_t 为 16 位，
 // 与 char16_t 位布局一致，可直接互转。
@@ -320,7 +333,8 @@ void UpdateCache()
 
         return;
     }
-    g_updateTimer = timeSetEvent(g_cfg.update_interval_ms, 0, OnUpdateTimer, 0, TIME_ONESHOT);
+    g_updateTimer = plat::start_precise_timer(
+        g_cfg.update_interval_ms, false, &plat_update_cb, nullptr);
     RECT rc;
     GetClientRect(g_hView, &rc);
     const int raw_w = rc.right, raw_h = rc.bottom;
@@ -520,6 +534,14 @@ void CALLBACK OnFrameRateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 void CALLBACK OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 {
 
+    // B4：首页伪书/无书状态下 g_vd 为空，惯性动画无高度可夹取，直接停表返回。
+    if (!g_vd) {
+        g_velocity.store(0.0f, std::memory_order_relaxed);
+        g_scrollTimer = 0;
+        if (g_timer_sink) g_timer_sink(0, false);
+        return;
+    }
+
     // 定时器周期已由 1ms 改为 g_cfg.scroll_update_interval_ms（默认 16ms），dt 必须
     // 与之同源：原硬编码 0.001 让惯性衰减慢 16 倍（约 18 秒 / 1100 帧无谓重绘），
     // 也使 autoscroll_px 的"像素/秒"语义失真。总位移不变，仅动画时长恢复正常。
@@ -565,6 +587,7 @@ void CALLBACK OnFlush(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
     OutputDebugStringA("OnFlush\n");
     if (g_recorder) { g_recorder->flush(); }
 
+    // B4：oneshot 定时器 wrap 由 plat 层自释放，此处仅清在役守卫。
     g_flushTimer = 0;
 }
 
@@ -619,7 +642,8 @@ void CALLBACK Tick(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
             g_recorder->m_time_frag.push_back(std::move(tf));
             if (!g_flushTimer)
             {
-                g_flushTimer = timeSetEvent(g_cfg.record_flush_interval_ms, 0, OnFlush, 0, TIME_ONESHOT);
+                g_flushTimer = plat::start_precise_timer(
+                    g_cfg.record_flush_interval_ms, false, &plat_flush_cb, nullptr);
             }
 
 
@@ -641,6 +665,7 @@ void CALLBACK Tick(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 
 void CALLBACK OnUpdateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 {
+    // B4：oneshot 定时器 wrap 由 plat 层自释放，此处仅清在役守卫。
     g_updateTimer = 0;
 }
 

@@ -66,18 +66,21 @@ int dpi_for_window(void* native_window)
 
 // ---------- 精确定时器（timeSetEvent 包装） ----------
 namespace {
-struct TimerCtx { TimerCallback cb; void* ctx; UINT id; };
+struct TimerCtx { TimerCallback cb; void* ctx; UINT id; bool periodic; };
 
 void CALLBACK timer_proc(UINT, UINT, DWORD_PTR user, DWORD_PTR, DWORD_PTR)
 {
-    auto* ctx = reinterpret_cast<TimerCtx*>(user);
-    if (ctx && ctx->cb) ctx->cb(ctx->ctx);
+    auto* wrap = reinterpret_cast<TimerCtx*>(user);
+    if (wrap && wrap->cb) wrap->cb(wrap->ctx);
+    // 一次性定时器：回调返回后 wrap 自释放（mm id 已到期，无需 timeKillEvent）。
+    // 契约：oneshot 触发后调用方不得再用该句柄调 stop_precise_timer（避免双重释放）。
+    if (!wrap->periodic) delete wrap;
 }
 } // namespace
 
 uintptr_t start_precise_timer(int interval_ms, bool periodic, TimerCallback cb, void* ctx)
 {
-    auto* wrap      = new TimerCtx{ cb, ctx, 0 };
+    auto* wrap      = new TimerCtx{ cb, ctx, 0, periodic };
     const UINT flag = periodic ? (TIME_PERIODIC | TIME_CALLBACK_FUNCTION)
                                : (TIME_ONESHOT  | TIME_CALLBACK_FUNCTION);
     wrap->id = timeSetEvent(static_cast<UINT>(interval_ms), 0, timer_proc,
@@ -91,8 +94,8 @@ void stop_precise_timer(uintptr_t id)
     if (!id) return;
     auto* wrap = reinterpret_cast<TimerCtx*>(id);
     timeKillEvent(wrap->id);
-    // 一次性回调可能仍在执行：严格讲需等待回调完成再回收，
-    // 现调用方（OnUpdateTimer/Tick 等一次性场景）均不重入，先直接回收。
+    // 周期定时器由本函数回收；一次性 oneshot 已在回调内自释放，调用方不得传入
+    // 已触发的 oneshot 句柄（与旧 timeSetEvent TIME_ONESHOT 语义对齐）。
     delete wrap;
 }
 

@@ -19,6 +19,7 @@
 #include "TabManager.h"      // S-1 阶段 2：每标签独立 Book + VirtualDoc 实例
 #include "Lang.h"
 #include "DebugLog.h"        // SR_DEBUG=1 排障日志（常驻，见 DebugLog.h）
+#include "Platform.h"        // B4：worker → UI 投递走中性 plat::post_to_ui
 
 #include <algorithm>
 #include <atomic>
@@ -64,9 +65,9 @@ std::wstring g_find_pending;   // 搜索跳转后的待选查询
 std::string g_globalCSS = "";
 AppStates g_states;
 
-// 渲染循环定时器（阅读记录 tick / 滚动动画）
-MMRESULT g_tickTimer = 0;   // 0 表示当前没有定时器
-MMRESULT g_scrollTimer = 0;
+// 渲染循环定时器（阅读记录 tick / 滚动动画）。B4：句柄口径 uintptr_t 对齐 plat 层。
+std::uintptr_t g_tickTimer = 0;   // 0 表示当前没有定时器
+std::uintptr_t g_scrollTimer = 0;
 
 // 图片气泡窗口状态
 bool g_imageview_dragging = false;
@@ -80,10 +81,9 @@ namespace { std::atomic<std::uint64_t> g_loadGeneration{ 0 };
 // 宿主父窗口（create 时登记，作为布局与整体重绘的基准）
 static HWND s_hostParent = nullptr;
 
-// B2 Win 适配器：把宿主契约命令面委托到本 TU 既有实现体（实现体仍留 WIN32
-// 分支源集）。异步回调槽位不在此注册——Win 投递层（PostMessage → WndProc →
-// on_book_parsed/on_book_load_error/on_cache_updated）保持原样，worker 链路
-// 中性化随 B4 收口。
+// B2/B4 Win 适配器：把宿主契约命令面 + 异步回调槽位委托到本 TU 既有实现体
+// （实现体仍留 WIN32 分支源集）。中性 Payload → Win 投递层位编码的回包转换在
+// 此完成；WPARAM/LPARAM 位编码仅留在本适配器内，core/壳不接触。
 static void register_win_contract()
 {
     host::Contract c;
@@ -92,13 +92,26 @@ static void register_win_contract()
     c.font_size_reset     = [] { ::font_size_reset(); };
     c.line_height_step    = [](float d) { ::line_height_step(d); };
     c.line_height_reset   = [] { ::line_height_reset(); };
-    c.doc_width_step      = [](float d) { ::doc_width_step(d); };
+    c.doc_width_step     = [](float d) { ::doc_width_step(d); };
     c.doc_width_reset     = [] { ::doc_width_reset(); };
     c.zoom_step           = [](float d) { ::zoom_step(d); };
     c.zoom_reset          = [] { ::zoom_reset(); };
     c.destroy_host        = [] { ::destroy_render_host(); };
     c.goto_spine          = [](int s) { ::goto_spine(s); };
     c.is_book_loaded      = [] { return ::is_book_loaded(); };
+
+    // ---- B4 异步回调接线：中性载荷 → 既有完成回调（UI 线程） ----
+    c.on_book_parsed = [](const notify::Payload& p) {
+        ::on_book_parsed(static_cast<WPARAM>(p.generation));
+    };
+    c.on_cache_updated = [](const notify::Payload& p) {
+        const WPARAM wp = vd_pack_cache_msg(p.ownerTag, p.flags);
+        const LPARAM lp = vd_encode_cache_delta(p.delta);
+        ::on_cache_updated(wp, lp);
+    };
+    c.flush_pending_open = [] { ::flush_pending_open(); };
+    // 加载失败文案仍走 Win 投递层堆串（DupPath）；中性 Payload 暂无 message 字段，
+    // 该槽位随 B5 补字段后接入（见批次汇总剩余债）。
     host::set_contract(std::move(c));
 }
 
@@ -238,13 +251,22 @@ void resize_render_host(RECT rcParentClient)
 
         ShowWindow(g_hToc, SW_HIDE);
         ShowWindow(g_hViewScroll, SW_HIDE);
-        ShowWindow(g_hView, SW_HIDE);
         ShowWindow(g_hImageview, SW_HIDE);
         ShowWindow(g_hTooltip, SW_HIDE);
+        ShowWindow(g_hHomepage, SW_HIDE);   // B4：首页伪书不再走独立主页窗口
 
-
-        ShowWindow(g_hHomepage, SW_SHOW);
-        MoveWindow(g_hHomepage, 0, 0, cx, cyClient, TRUE);
+        if (g_hView)
+        {
+            MoveWindow(g_hView, 0, 0, cx, cyClient, TRUE);
+            ShowWindow(g_hView, SW_SHOW);
+        }
+        // B4：首页伪书——无书兜底时首页 HTML 装入主阅读容器（g_cMain->m_doc），
+        // 主视图 g_hView 复用选择/复制/查找/缩放/主题管线。错误页文档保留（has_doc
+        // 为真时不覆盖）；存在在途/已登记标签会话时不叠加首页。视图先就位再重建，
+        // 保证文档按最终客户宽度排版；homeActive 时每次重排做一次宽度回流。
+        if (g_bootstrap && g_cMain && g_cfg.tabs.empty() &&
+            (g_states.homeActive || !g_cMain->has_doc()))
+            g_bootstrap->build_homepage_in_main();
         // M4-B：主页可见（无书）时刷新总阅读时长（时长未变化则跳过重建）
         if (g_bootstrap) g_bootstrap->refresh_homepage_time();
 
@@ -276,6 +298,7 @@ void destroy_render_host()
     g_cImage.reset();
     g_cHome.reset();
     g_states.isLoaded = false;
+    g_states.homeActive = false;
 }
 
 // ================= 打开 / 完成回调（原 WM_EPUB_OPEN / WM_EPUB_PARSED / WM_LOAD_ERROR /
@@ -336,7 +359,9 @@ bool open_book_path(const std::wstring& path)
     const std::uint64_t loadGeneration = g_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     tab->loadGen = loadGeneration;
 
-    // 清理共享渲染容器（重绑到新实例前的占位），不动其他标签的 Book/VD 实例
+    // 清理共享渲染容器（重绑到新实例前的占位），不动其他标签的 Book/VD 实例。
+    // B4：打开书籍即退出首页伪书状态（首页兜底只在无书时出现）。
+    g_states.homeActive = false;
     g_cMain->clear();
     g_cImage->clear();
     g_cTooltip->clear();
@@ -357,8 +382,9 @@ bool open_book_path(const std::wstring& path)
             {
                 std::string txt = "[Book] 文件不存在: " + w2a(path) + "\n";
                 OutputDebugStringA(txt.c_str());
-                PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                    (LPARAM)DupPath(L"文件不存在"));
+                // B4：worker → UI 投递经中性 plat::post_to_ui（Win 内部仍 PostMessageW）。
+                plat::post_to_ui(g_hWnd, WM_LOAD_ERROR, loadGeneration,
+                    reinterpret_cast<std::uintptr_t>(DupPath(L"文件不存在")));
                 return;
             }
 
@@ -368,27 +394,28 @@ bool open_book_path(const std::wstring& path)
                 OutputDebugStringA(txt.c_str());
                 // 细粒度错误（如 pdfium 的 last_error）优先透传到错误页
                 std::string detail = loadingBook ? loadingBook->get_error() : std::string();
-                PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                    (LPARAM)DupPath(detail.empty()
+                plat::post_to_ui(g_hWnd, WM_LOAD_ERROR, loadGeneration,
+                    reinterpret_cast<std::uintptr_t>(DupPath(detail.empty()
                         ? L"打开文件失败或文件格式不受支持"
-                        : a2w(detail).c_str()));
+                        : a2w(detail).c_str())));
                 return;
             }
             // C4：解析成功后清理临时字体目录里 24h 前的旧字体文件。
             // 此时新书字体尚未写盘（build_font_index 在 on_book_parsed 的 UI 线程执行），
             // 只删旧文件避免与写盘竞态；删除失败（占用中）静默忽略。
             clear_temp_fonts();
-            PostMessage(g_hWnd, WM_EPUB_PARSED, loadGeneration, 0);
+            plat::post_to_ui(g_hWnd, WM_EPUB_PARSED, loadGeneration, 0);
         }
         catch (const std::exception& e)
         {
             auto* buf = DupPath(a2w(e.what()).c_str());
-            PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration, (LPARAM)buf);
+            plat::post_to_ui(g_hWnd, WM_LOAD_ERROR, loadGeneration,
+                reinterpret_cast<std::uintptr_t>(buf));
         }
         catch (...)
         {
-            PostMessage(g_hWnd, WM_LOAD_ERROR, loadGeneration,
-                (LPARAM)DupPath(L"未知错误"));
+            plat::post_to_ui(g_hWnd, WM_LOAD_ERROR, loadGeneration,
+                reinterpret_cast<std::uintptr_t>(DupPath(L"未知错误")));
         }
     });
     return true;
@@ -479,10 +506,11 @@ void on_book_parsed(std::uint64_t generation)
     if (!g_states.isLoaded) {
         g_states.isLoaded = true;
     }
+    g_states.homeActive = false;   // B4：书籍解析完成，退出首页伪书状态
     // B3 #31：帧率定时器启停走中性槽（MainFrame wxTimer）；global 仅作在役守卫。
     if (!g_framerateTimer && g_cfg.displayFrameRate)
     {
-        g_framerateTimer = static_cast<MMRESULT>(1);
+        g_framerateTimer = 1;
         if (g_timer_sink) g_timer_sink(1, true);
     }
     g_vd->clear();
@@ -529,12 +557,12 @@ void on_book_parsed(std::uint64_t generation)
     g_vd->load_html(g_book->get_spine()[spine_id].href);
 
     // F2.2：换书清空上一本的搜索结果浮窗/进度（0/0 回放 → ViewWindow 清态）
-    PostMessage(g_hView, WM_SEARCH_UPDATE, 0, 0);
+    plat::post_to_ui(g_hView, WM_SEARCH_UPDATE, 0, 0);
 
     UpdateCache();          // 复用前面给出的 UpdateCache()
 
 
-    PostMessage(g_hWnd, WM_SIZE, 0, 0);
+    plat::post_to_ui(g_hWnd, WM_SIZE, 0, 0);
 
     SetStatus(STATUSBAR_INFO, L"加载完成");
 

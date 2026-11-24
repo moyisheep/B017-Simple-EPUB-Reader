@@ -429,7 +429,7 @@ void MainFrame::ShowPreferences()
     if (g_vd) { g_vd->reload(); UpdateCache(); }   // 重排并重推常驻状态项
     if (g_cfg.autoscroll_px > 0 && g_scrollTimer == 0)
     {
-        g_scrollTimer = static_cast<MMRESULT>(1);
+        g_scrollTimer = 1;
         m_scrollAnimTimer.Start(g_cfg.scroll_update_interval_ms);
     }
 
@@ -438,7 +438,11 @@ void MainFrame::ShowPreferences()
     LayoutHost();   // 显隐变化 → 重排
     InvalidateRect(g_hWnd, nullptr, TRUE);
     if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
-    if (g_bootstrap) g_bootstrap->build_homepage();   // 主题可能变化 → 主页换肤
+    // B4：首页伪书在主视图时按新管线重建；旧 g_cHome 路径保留兜底。
+    if (g_bootstrap) {
+        if (g_states.homeActive) g_bootstrap->build_homepage_in_main();
+        else g_bootstrap->build_homepage();
+    }
 }
 
 // ---------- E4：快捷键表（手势 → 菜单 ID；name 供 settings.toml [keys] 覆盖） ----------
@@ -554,7 +558,11 @@ MainFrame::MainFrame()
                 InvalidateRect(g_hWnd, nullptr, TRUE);
                 if (g_hToc) InvalidateRect(g_hToc, nullptr, TRUE);
             }
-            if (g_bootstrap) g_bootstrap->build_homepage();
+            // B4：首页伪书在主视图时按新管线重建；旧 g_cHome 路径保留兜底。
+            if (g_bootstrap) {
+                if (g_states.homeActive) g_bootstrap->build_homepage_in_main();
+                else g_bootstrap->build_homepage();
+            }
         },
         []() { if (g_vd) g_vd->reload(); },                                    // doc_reload
         []() { if (g_vd) g_vd->nav_back(); },                                  // doc_nav_back
@@ -564,7 +572,7 @@ MainFrame::MainFrame()
         [this](bool on) {                                                          // scroll_timer（B3 #31：wxTimer）
             if (on) {
                 if (g_scrollTimer == 0) {
-                    g_scrollTimer = static_cast<MMRESULT>(1);
+                    g_scrollTimer = 1;
                     m_scrollAnimTimer.Start(g_cfg.scroll_update_interval_ms);
                 }
             } else {
@@ -575,7 +583,7 @@ MainFrame::MainFrame()
         [this](bool on) {                                                          // framerate_timer（B3 #31：wxTimer）
             if (on) {
                 if (g_framerateTimer == 0) {
-                    g_framerateTimer = static_cast<MMRESULT>(1);
+                    g_framerateTimer = 1;
                     m_frameRateTimer.Start(1000);
                 }
             } else {
@@ -591,7 +599,11 @@ MainFrame::MainFrame()
         },
         [this]() { SyncMenuState(); },                                         // sync_menu_state
         [this]() { RebuildMenus(); },                                          // rebuild_menus
-        []() { if (g_bootstrap) g_bootstrap->build_homepage(); },              // homepage_rebuild
+        []() {                                                                 // homepage_rebuild
+            if (!g_bootstrap) return;
+            if (g_states.homeActive) g_bootstrap->build_homepage_in_main();
+            else g_bootstrap->build_homepage();
+        },
         [](const wchar_t* s) { SetStatus(STATUSBAR_INFO, s); },                // status
         [this]() { if (g_cMain) g_cMain->m_zoom_factor = 1.0f; },              // view_reset_zoom
         [this](bool on) { EnableItem(ID_CHOOSE_FONT, on); },                   // enable_choose_font
@@ -606,7 +618,7 @@ MainFrame::MainFrame()
         if (kind == 0) {   // 滚动动画定时器
             if (on) {
                 if (g_scrollTimer == 0) {
-                    g_scrollTimer = static_cast<MMRESULT>(1);
+                    g_scrollTimer = 1;
                     m_scrollAnimTimer.Start(g_cfg.scroll_update_interval_ms);
                 }
             } else {
@@ -616,7 +628,7 @@ MainFrame::MainFrame()
         } else {           // 帧率定时器
             if (on) {
                 if (g_framerateTimer == 0) {
-                    g_framerateTimer = static_cast<MMRESULT>(1);
+                    g_framerateTimer = 1;
                     m_frameRateTimer.Start(1000);
                 }
             } else {
@@ -747,6 +759,9 @@ void MainFrame::InitializeHost()
         g_cfg.tabs.clear();
         m_tabUnsaved.clear();
         m_activeTab = -1;
+        // B4：快照清空后显式重排一次，让无书兜底分支把首页伪书装入主视图
+        // （此前的尺寸事件可能在 clear 之前已派发，无后续 resize 重入）。
+        if (m_hostReady) LayoutHost();
     }
 
     // batch31+：命令行带书在会话恢复之后打开并激活（显式带书优先呈现）。

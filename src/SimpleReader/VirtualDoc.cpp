@@ -15,6 +15,7 @@
 #include "ToolsWin.h"      // E2：SetStatus/LogToFile/PreprocessHTML 平台件
 #include "TocPanel.h"
 #include "ScrollBar.h"
+#include "Platform.h"      // B4：worker → UI 投递走中性 plat::post_to_ui
 #ifdef SIMPLEADER_HAS_JS
 #include "JsChapter.h"
 #endif
@@ -108,9 +109,9 @@ void VirtualDoc::OnTreeSelChanged(std::string href, std::string anchor)
         if (!m_anchor_id.empty())
         {
             std::wstring cssSel = a2w(m_anchor_id);   // 转成宽字符
-            // WM_APP + 3 约定为“跳转到锚点选择器”
-            PostMessageW(g_hView, WM_EPUB_ANCHOR,
-                reinterpret_cast<WPARAM>(_wcsdup(cssSel.c_str())), 0);
+            // WM_APP + 3 约定为“跳转到锚点选择器”；B4：投递经 plat::post_to_ui。
+            plat::post_to_ui(g_hView, WM_EPUB_ANCHOR,
+                reinterpret_cast<std::uintptr_t>(_wcsdup(cssSel.c_str())), 0);
         }
     }
 
@@ -769,7 +770,7 @@ bool VirtualDoc::fill_evicted(int spine_id)
         const ScrollPosition pos = get_scroll_position();
         if (spine_id < pos.spine_id) delta_msg = delta;   // 视口之前的章长高/变矮 → 全局偏移平移
     }
-    PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED,
+    plat::post_to_ui(g_hWnd, WM_EPUB_CACHE_UPDATED,
         vd_pack_cache_msg(m_ownerTag, 0), vd_encode_cache_delta(delta_msg));
     return true;
 }
@@ -1434,9 +1435,9 @@ void VirtualDoc::request_search(const std::wstring& query, bool isRegex, bool ca
     }
     m_taskCv.notify_one();
     if (cacheHit && g_hView)
-        PostMessage(g_hView, WM_SEARCH_UPDATE,
-            static_cast<WPARAM>(m_searchDone.load(std::memory_order_acquire)),
-            static_cast<LPARAM>(m_searchTotal.load(std::memory_order_acquire)));
+        plat::post_to_ui(g_hView, WM_SEARCH_UPDATE,
+            static_cast<std::uintptr_t>(m_searchDone.load(std::memory_order_acquire)),
+            static_cast<std::uintptr_t>(m_searchTotal.load(std::memory_order_acquire)));
 }
 
 void VirtualDoc::cancel_search()
@@ -1632,8 +1633,8 @@ void VirtualDoc::run_search()
         if (m_searchHits.load(std::memory_order_acquire) >= static_cast<int>(kMaxResults))
             m_searchTruncated.store(true, std::memory_order_release);
         if (g_hView)
-            PostMessage(g_hView, WM_SEARCH_UPDATE,
-                static_cast<WPARAM>(i + 1), static_cast<LPARAM>(total));
+            plat::post_to_ui(g_hView, WM_SEARCH_UPDATE,
+                static_cast<std::uintptr_t>(i + 1), static_cast<std::uintptr_t>(total));
         if (m_searchTruncated.load(std::memory_order_acquire)) break;
     }
 
@@ -1648,9 +1649,9 @@ void VirtualDoc::run_search()
     }
     m_searchRunning.store(false, std::memory_order_release);
     if (g_hView)
-        PostMessage(g_hView, WM_SEARCH_UPDATE,
-            static_cast<WPARAM>(m_searchDone.load(std::memory_order_acquire)),
-            static_cast<LPARAM>(m_searchTotal.load(std::memory_order_acquire)));
+        plat::post_to_ui(g_hView, WM_SEARCH_UPDATE,
+            static_cast<std::uintptr_t>(m_searchDone.load(std::memory_order_acquire)),
+            static_cast<std::uintptr_t>(m_searchTotal.load(std::memory_order_acquire)));
 }
 
 void VirtualDoc::workerLoop()
@@ -1993,7 +1994,7 @@ void VirtualDoc::workerLoop()
 
         // S-1 阶段 2：ownerTag 编入 WPARAM 高 16 位，渲染宿主据此过滤非激活实例的
         // 后台装配消息（避免后台标签 worker 的文档集污染激活视图）。
-        PostMessage(g_hWnd, WM_EPUB_CACHE_UPDATED,
+        plat::post_to_ui(g_hWnd, WM_EPUB_CACHE_UPDATED,
             vd_pack_cache_msg(m_ownerTag, flags), vd_encode_cache_delta(delta));
 
         // 章节预取：用户驱动的向后插入完成后，空闲预渲染下一章（链深 1，翻页感知延迟趋近于零）

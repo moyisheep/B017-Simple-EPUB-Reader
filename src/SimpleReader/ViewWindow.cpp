@@ -11,9 +11,11 @@ int g_frame_count = 0;   // B8：唯一定义（原 Constants.h static 每 TU �
 #include "Lang.h"
 #include "Theme.h"       // ui-spec §4.3：查找条背景/边框跟随主题
 #include "SimpleContainer.h"
+#include "AppStates.h"   // B4：g_states.homeActive/isLoaded 守卫
 #include "VirtualDoc.h"
 #include "ToolsWin.h"   // E2：原 main.h 依赖换为平台件声明（SetStatus/Tick/OnScrollTimer 等）
 #include "DJVUBook.h"   // DjVuBook dynamic_cast（原经 main.h 引入）
+#include "HomePage.h"    // B4：首页伪书双击打开回调
 
 // 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
 extern std::mutex g_vdStateMtx;
@@ -809,10 +811,10 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONUP:
     {
-        // 更新阅读记录
-        if (!g_tickTimer)
+        // 更新阅读记录（仅在籍书籍；首页伪书不写阅读记录）
+        if (g_states.isLoaded && !g_tickTimer)
         {
-            g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
+            schedule_tick_timer();
         }
 
         // C1：同上——分章模式下以 has_doc() 判定，按命中章文档派发
@@ -837,9 +839,15 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDBLCLK:
     {
-        if (!g_tickTimer)
+        // B4：首页伪书双击 → 打开文件对话框（沿用旧主页双击回调语义）；不写阅读记录。
+        if (g_states.homeActive)
         {
-            g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
+            homepage_invoke_open_cb();
+            return 0;
+        }
+        if (g_states.isLoaded && !g_tickTimer)
+        {
+            schedule_tick_timer();
         }
         // C1：on_lbutton_dblclk 在 SimpleContainer 内部基于全局 m_lines/m_plainText
         // 选词（present 已按全部分章累积），无需逐章派发；仅补 has_doc() 守卫。
@@ -855,10 +863,10 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSEMOVE:
     {
-        // 更新阅读记录
-        if (!g_tickTimer)
+        // 更新阅读记录（仅在籍书籍；首页伪书不写记录）
+        if (g_states.isLoaded && !g_tickTimer)
         {
-            g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
+            schedule_tick_timer();
         }
         if (g_cMain && g_cMain->has_doc())
         {
@@ -890,7 +898,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // 更新阅读记录
         if (!g_tickTimer)
         {
-            g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
+            schedule_tick_timer();
         }
 
         if (!g_cMain->has_doc())
@@ -918,7 +926,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // 更新阅读记录
         if (!g_tickTimer)
         {
-            g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
+            schedule_tick_timer();
         }
 
         wchar_t* url = reinterpret_cast<wchar_t*>(wp);
@@ -985,6 +993,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // P1 分页模式：滚轮翻页
         if (g_cfg.page_mode)
         {
+            if (!g_vd) return 0;   // B4：首页伪书无 VirtualDoc，分页翻页不生效
             const int d = GET_WHEEL_DELTA_WPARAM(wp);
             RECT rcP;
             GetClientRect(hwnd, &rcP);
@@ -1010,7 +1019,7 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
             // 启动滚动动画定时器（B3 #31：经中性槽启 MainFrame wxTimer；global 仅作在役守卫）
             if (g_scrollTimer == 0) {
-                g_scrollTimer = static_cast<MMRESULT>(1);
+                g_scrollTimer = 1;
                 if (g_timer_sink) g_timer_sink(0, true);
             }
 
@@ -1021,7 +1030,8 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             float total_h = 0.0f;
             {
                 std::lock_guard<std::mutex> lk(g_vdStateMtx);
-                total_h = g_vd->m_height;
+                // B4：首页伪书无 VirtualDoc，总高取主容器排版高度兜底。
+                total_h = g_vd ? g_vd->m_height : (g_cMain ? g_cMain->height() : 0.0f);
             }
             float newOffset = std::clamp(cur + pxDelta, -h / 2.0f, std::max(total_h - h / 2.0f, 0.0f));
             g_offsetY.store(newOffset, std::memory_order_relaxed);
@@ -1029,10 +1039,10 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, nullptr, TRUE);
         }
 
-        // 更新阅读记录
-        if (!g_tickTimer)
+        // 更新阅读记录（仅在籍书籍时；首页伪书不写阅读记录）
+        if (g_states.isLoaded && !g_tickTimer)
         {
-            g_tickTimer = timeSetEvent(g_cfg.record_update_interval_ms, 0, Tick, 0, TIME_ONESHOT);
+            schedule_tick_timer();
         }
 
         if (g_cMain && g_cMain->has_doc())

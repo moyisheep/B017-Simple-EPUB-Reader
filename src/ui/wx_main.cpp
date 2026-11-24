@@ -28,9 +28,9 @@ AppSettings g_cfg;
 
 std::unique_ptr<ReadingRecorder> g_recorder;
 
-MMRESULT g_flushTimer = 0;
-MMRESULT g_updateTimer = 0;
-MMRESULT g_framerateTimer = 0;
+std::uintptr_t g_flushTimer = 0;
+std::uintptr_t g_updateTimer = 0;
+std::uintptr_t g_framerateTimer = 0;
 
 int  g_splitX = 200;       // 当前 TOC 宽度（初始值）
 bool g_dragging = false;   // 是否正在拖动

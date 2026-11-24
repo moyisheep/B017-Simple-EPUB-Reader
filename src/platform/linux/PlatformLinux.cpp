@@ -77,6 +77,8 @@ void timer_loop(TimerCtx* t)
         if (t->stop.load(std::memory_order_acquire)) break;
         if (t->cb) t->cb(t->ctx);
     } while (t->periodic);
+    // 一次性定时器线程退出后，ctx 由 stop_precise_timer 回收（当前 Linux 侧无
+    // oneshot 调用方；接入时需补自释放/引用计数，避免回调后悬挂句柄）。
 }
 } // namespace
 
