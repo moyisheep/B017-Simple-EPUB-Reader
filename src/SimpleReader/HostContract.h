@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 #include <cstdint>
 
 #include "NotifyPayload.h"
@@ -41,6 +42,15 @@ struct Contract {
     std::function<void()>          destroy_host;
     std::function<void(int)>       goto_spine;
     std::function<bool()>          is_book_loaded;
+
+    // ---- 标签实例 API（B5：中性契约面；Win 适配器委托 TabManager，
+    //      Linux 适配器对接快照式标签存储。返回值语义对齐 RenderHost.h） ----
+    std::function<void(const std::vector<std::wstring>&)> tabs_rebuild;
+    std::function<int(const std::wstring&)>               tabs_add_instance;
+    std::function<bool(int)>                             tabs_switch;
+    std::function<void(int)>                             tabs_close;
+    std::function<int(const std::wstring&)>              tabs_find_path;
+    std::function<long long()>                           tabs_last_switch_us;
 
     // ---- 异步完成回调（host → 壳；中性载荷）。worker 链路 B4 接线；
     //      B2 Linux 侧留空桩，Win 侧仍走既有投递层，不经本面转发。 ----
@@ -113,6 +123,39 @@ inline bool is_book_loaded()
 {
     const auto& f = contract_ref().is_book_loaded;
     return f ? f() : false;
+}
+
+// ================= 标签实例 API（B5；空槽位返回安全兜底） =================
+
+inline void tabs_rebuild(const std::vector<std::wstring>& paths)
+{
+    const auto& f = contract_ref().tabs_rebuild;
+    if (f) f(paths);
+}
+inline int tabs_add_instance(const std::wstring& path)
+{
+    const auto& f = contract_ref().tabs_add_instance;
+    return f ? f(path) : -1;
+}
+inline bool tabs_switch(int idx)
+{
+    const auto& f = contract_ref().tabs_switch;
+    return f ? f(idx) : false;
+}
+inline void tabs_close(int idx)
+{
+    const auto& f = contract_ref().tabs_close;
+    if (f) f(idx);
+}
+inline int tabs_find_path(const std::wstring& path)
+{
+    const auto& f = contract_ref().tabs_find_path;
+    return f ? f(path) : -1;
+}
+inline long long tabs_last_switch_us()
+{
+    const auto& f = contract_ref().tabs_last_switch_us;
+    return f ? f() : 0;
 }
 
 // ================= 异步回调（中性载荷；B2 桩） =================

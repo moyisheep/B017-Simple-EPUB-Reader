@@ -36,12 +36,14 @@ constexpr std::uint32_t F_RELOAD = 0x1;
 constexpr std::uint32_t F_ANCHOR = 0x2;
 
 // 中性回调载荷：generation / flags / anchor_id / delta / ownerTag 全字段中立类型。
+// message：错误通道文案（UTF-8），用于 on_book_load_error；其余事件留空。
 struct Payload {
     std::uint64_t generation = 0;
     std::uint32_t flags      = 0;
     std::string   anchor_id;
     float         delta      = 0.0f;
     int           ownerTag  = -1;
+    std::string   message;
 };
 
 } // namespace notify

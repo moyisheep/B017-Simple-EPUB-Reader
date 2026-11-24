@@ -33,6 +33,9 @@
 // 定义于 VirtualDoc.cpp：保护 VirtualDoc::m_blocks / m_height 的跨线程状态锁
 extern std::mutex g_vdStateMtx;
 
+// B5：错误页渲染体前向声明（定义见 on_book_load_error 附近；Win 契约槽位共用）。
+static void render_load_error_msg(std::uint64_t gen, const std::wstring& msg);
+
 // ================= 渲染层全局定义（自 main.cpp 搬移；extern 声明仍在 Constants.h） =================
 
 // 渲染子窗口句柄
@@ -110,8 +113,19 @@ static void register_win_contract()
         ::on_cache_updated(wp, lp);
     };
     c.flush_pending_open = [] { ::flush_pending_open(); };
-    // 加载失败文案仍走 Win 投递层堆串（DupPath）；中性 Payload 暂无 message 字段，
-    // 该槽位随 B5 补字段后接入（见批次汇总剩余债）。
+
+    // B5：加载失败契约槽位——中性 Payload.message(UTF-8) → Win 既有错误页回调体。
+    c.on_book_load_error = [](const notify::Payload& p) {
+        render_load_error_msg(p.generation, a2w(p.message));
+    };
+
+    // B5：标签实例 API 契约面 → 委托本 TU 既有 TabManager 实现体。
+    c.tabs_rebuild       = [](const std::vector<std::wstring>& ps) { ::tabs_rebuild(ps); };
+    c.tabs_add_instance  = [](const std::wstring& p) { return ::tabs_add_instance(p); };
+    c.tabs_switch        = [](int i) { return ::tabs_switch(i); };
+    c.tabs_close         = [](int i) { ::tabs_close(i); };
+    c.tabs_find_path     = [](const std::wstring& p) { return ::tabs_find_path(p); };
+    c.tabs_last_switch_us = [] { return ::tabs_last_switch_us(); };
     host::set_contract(std::move(c));
 }
 
@@ -577,20 +591,17 @@ void on_book_parsed(std::uint64_t generation)
     SetForegroundWindow(g_hWnd);          // 关键：把输入焦点抢过来
 }
 
-void on_book_load_error(WPARAM wp, LPARAM lp)
+// B5：错误页渲染体（中性契约槽位与 Win 投递层共用；msg 为 UTF-16 错误文案）。
+static void render_load_error_msg(std::uint64_t gen, const std::wstring& msg)
 {
-    sr_dbg("[on_book_load_error] gen=" + std::to_string(static_cast<std::uint64_t>(wp)));
+    sr_dbg("[on_book_load_error] gen=" + std::to_string(gen));
     // batch32 D2：加载失败同样是解析完成点，补开暂存请求
     flush_pending_open();
-    wchar_t* msg = (wchar_t*)lp;
-    if (static_cast<std::uint64_t>(wp) != g_loadGeneration.load(std::memory_order_acquire)) {
-        CoTaskMemFree(msg);
-        return;
-    }
-    if (!g_cMain) { CoTaskMemFree(msg); return; }   // 宿主已销毁时只释放消息串
+    if (gen != g_loadGeneration.load(std::memory_order_acquire)) return;
+    if (!g_cMain) return;
 
-    SetStatus(STATUSBAR_INFO, msg);
-    OutputDebugStringW(msg);
+    SetStatus(STATUSBAR_INFO, msg.c_str());
+    OutputDebugStringW(msg.c_str());
     OutputDebugStringW(L"\n");
     // 加载失败页面：在阅读区渲染本地错误 HTML（此前仅状态栏一行字，提示不明显）
     {
@@ -615,7 +626,7 @@ void on_book_load_error(WPARAM wp, LPARAM lp)
             "<p>" + w2a(lang::tr_or("msg.load_failed_body",
                 L"无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>"
             "<p>" + w2a(lang::tr_or("msg.load_failed_detail", L"详细信息：")) + "<b>" +
-            w2a(esc(msg ? std::wstring(msg) : std::wstring())) + "</b></p>"
+            w2a(esc(msg)) + "</b></p>"
             "<p>EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</p>"
             "</div></body></html>";
         if (g_cMain) {
@@ -628,8 +639,16 @@ void on_book_load_error(WPARAM wp, LPARAM lp)
             }
         }
     }
-    CoTaskMemFree(msg);
     InvalidateRect(g_hView, nullptr, TRUE);
+}
+
+// Win 投递层旧入口：LPARAM 携带 CoTaskMemFree 堆串；释放后转中性错误页渲染体。
+void on_book_load_error(WPARAM wp, LPARAM lp)
+{
+    wchar_t* msg = (wchar_t*)lp;
+    render_load_error_msg(static_cast<std::uint64_t>(wp),
+        msg ? std::wstring(msg) : std::wstring());
+    CoTaskMemFree(msg);
 }
 
 void on_cache_updated(WPARAM wp, LPARAM lp)
