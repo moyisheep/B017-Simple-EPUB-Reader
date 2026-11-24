@@ -1,130 +1,73 @@
+// B3 #37：字体选择对话框——代码构建的 wxDialog（列表 + 实时预览勾选），
+// 替代原 Win32 DialogBoxParam/FontPanel 模板（IDD_FONTDLG）。
+// 函数体仅 Windows 壳编译（CMake WIN32 源集）；Linux 侧字体面板随 B5 面板迁移接入。
 #include "FontPanel.h"
-#include "Theme.h"
 
+#include "SimpleContainer.h"   // g_cMain / FontItem / clear_font_cache
+#include "VirtualDoc.h"         // g_vd / reload
+#include "AppSettings.h"        // g_cfg
+#include "ToolsWin.h"           // w2a（B3 #18：plat 层 UTF 转换）
 
-#include "SimpleContainer.h"
-#include "VirtualDoc.h"
-#include "ToolsWin.h"      // E2：w2a 平台件
+#include <wx/dialog.h>
+#include <wx/listbox.h>
+#include <wx/checkbox.h>
+#include <wx/button.h>
+#include <wx/sizer.h>
 
-INT_PTR CALLBACK FontDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
+int ChooseFontDialog(wxWindow* parent)
 {
-    auto fontList = g_cMain->getFontList();
-    switch (msg)
+    const std::vector<FontItem> fontList = g_cMain ? g_cMain->getFontList() : std::vector<FontItem>{};
+
+    wxDialog dlg(parent, wxID_ANY, _("选择字体"), wxDefaultPosition, wxSize(320, 420));
+
+    auto* listBox = new wxListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(300, 300),
+                                  0, nullptr, wxLB_SINGLE);
+    for (const auto& fi : fontList)
+        listBox->Append(wxString(fi.displayName.c_str(), fi.displayName.size()));
+
+    // 定位当前已启用字体（familyName 比对；原对话框默认选中第 0 项）
+    int cur = 0;
+    for (size_t i = 0; i < fontList.size(); ++i)
     {
-    case WM_INITDIALOG:
-    {
-        HWND hList = GetDlgItem(hDlg, IDC_LIST_FONT);
-
-        for (size_t i = 0; i < fontList.size(); ++i)
-        {
-            const FontItem& fi = fontList[i];
-            int pos = (int)SendMessage(hList, LB_ADDSTRING, 0,
-                (LPARAM)fi.displayName.c_str());
-            // 把索引 i 存进去
-            SendMessage(hList, LB_SETITEMDATA, pos, (LPARAM)i);
-        }
-        SendMessage(hList, LB_SETCURSEL, 0, 0);
-
-        // 设置"启用实时预览"复选框的初始状态
-        HWND hRealtimePreviewCheck = GetDlgItem(hDlg, IDM_TOGGLE_FONT_REALTIME_PREVIEW);
-        SendMessage(hRealtimePreviewCheck, BM_SETCHECK,
-            g_cfg.enableFontRealtimePreview ? BST_CHECKED : BST_UNCHECKED, 0);
-        return TRUE;
+        if (w2a(fontList[i].familyName) == g_cfg.font_name) { cur = static_cast<int>(i); break; }
     }
-    case WM_ERASEBKGND:
-    {
-        HDC hdc = (HDC)wp;
-        RECT rc;
-        GetClientRect(hDlg, &rc);
+    if (!fontList.empty()) listBox->SetSelection(cur);
 
-        // 用主题背景色填充整个客户区（C2）
-        HBRUSH hBrush = CreateSolidBrush(colorref_from_rgba8(theme::current().window_bg));
-        FillRect(hdc, &rc, hBrush);
-        DeleteObject(hBrush);
+    auto* chkPreview = new wxCheckBox(&dlg, wxID_ANY, _("启用实时预览"));
+    chkPreview->SetValue(g_cfg.enableFontRealtimePreview);
 
-        return TRUE; // 表示我们已经处理了背景擦除
-    }
-    case WM_CTLCOLORSTATIC:
-    {
-        HDC hdcStatic = (HDC)wp;
-        HWND hwndStatic = (HWND)lp;
-        UINT ctrlId = GetDlgCtrlID(hwndStatic);
+    auto* btnOk = new wxButton(&dlg, wxID_OK, _("确定"));
+    auto* btnCancel = new wxButton(&dlg, wxID_CANCEL, _("取消"));
 
-        // 处理复选框背景
-        if (ctrlId == IDM_TOGGLE_CUSTOM_FONT ||
-            ctrlId == IDM_TOGGLE_FONT_REALTIME_PREVIEW)
-        {
-            SetBkMode(hdcStatic, TRANSPARENT);
-            SetTextColor(hdcStatic, RGB(0, 0, 0)); // 黑色文本
+    auto* mainSizer = new wxBoxSizer(wxVERTICAL);
+    mainSizer->Add(listBox, 1, wxEXPAND | wxALL, 8);
+    mainSizer->Add(chkPreview, 0, wxALL, 8);
+    auto* btnSizer = new wxBoxSizer(wxHORIZONTAL);
+    btnSizer->AddStretchSpacer(1);
+    btnSizer->Add(btnOk, 0, wxALL, 4);
+    btnSizer->Add(btnCancel, 0, wxALL, 4);
+    mainSizer->Add(btnSizer, 0, wxEXPAND | wxALL, 4);
+    dlg.SetSizer(mainSizer);
 
-            // 使用淡蓝色背景 (RGB: 240, 248, 255 - AliceBlue)
-            HBRUSH hBrush = CreateSolidBrush(RGB(255, 255, 255));
-            return (INT_PTR)hBrush; // 注意: Windows会自动删除这个画刷
-        }
-        return FALSE;
-    }
+    // 实时预览：勾选开启时，选择变化即写 g_cfg.font_name、清字体缓存并重排。
+    listBox->Bind(wxEVT_LISTBOX, [&](wxCommandEvent&) {
+        if (!g_cfg.enableFontRealtimePreview) return;
+        const int sel = listBox->GetSelection();
+        if (sel < 0 || sel >= static_cast<int>(fontList.size())) return;
+        g_cfg.font_name = w2a(fontList[sel].familyName);
+        if (g_cMain) g_cMain->clear_font_cache();
+        if (g_vd) g_vd->reload();
+    });
+    chkPreview->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+        g_cfg.enableFontRealtimePreview = chkPreview->GetValue();
+    });
 
+    if (dlg.ShowModal() != wxID_OK) return 0;
 
-    case WM_COMMAND:
-        switch (LOWORD(wp))
-        {
-        case IDC_LIST_FONT:   // 来自列表框的消息
-            switch (HIWORD(wp))
-            {
-            case LBN_SELCHANGE:   // 单击改变选择
-            case LBN_DBLCLK:      // 双击
-            {
-                if (!g_cfg.enableFontRealtimePreview) { break; }
-                HWND hList = (HWND)lp;
-                int pos = (int)SendMessage(hList, LB_GETCURSEL, 0, 0);
-                if (pos != LB_ERR)
-                {
-                    size_t idx = (size_t)SendMessage(hList, LB_GETITEMDATA, pos, 0);
+    const int sel = listBox->GetSelection();
+    if (sel < 0 || sel >= static_cast<int>(fontList.size())) return 0;
 
-                    g_cfg.font_name = w2a(fontList[idx].familyName);   // 立即保存
-                    if (g_cMain) { g_cMain->clear_font_cache(); }
-                    if (g_vd) { g_vd->reload(); }
-                }
-                return TRUE;
-            }
-            }
-            break;
-
-        case IDM_TOGGLE_FONT_REALTIME_PREVIEW:
-            g_cfg.enableFontRealtimePreview = !g_cfg.enableFontRealtimePreview;          // 切换状态
-            break;
-        case IDOK:
-        {
-            HWND hList = GetDlgItem(hDlg, IDC_LIST_FONT);
-            int pos = (int)SendMessage(hList, LB_GETCURSEL, 0, 0);
-            if (pos != LB_ERR)
-            {
-                size_t idx = (size_t)SendMessage(hList, LB_GETITEMDATA, pos, 0);
-
-                if (idx < fontList.size())
-                {
-                    g_cfg.font_name = w2a(fontList[idx].familyName);   // 立即保存
-                    if (g_vd) { g_vd->reload(); }
-                    EndDialog(hDlg, static_cast<INT_PTR>(idx + 1)); // 任意非 0
-                    return TRUE;
-                }
-
-
-            }
-
-            EndDialog(hDlg, 0);
-
-
-            return TRUE;
-        }
-        case IDCANCEL:
-            EndDialog(hDlg, 0);
-            return TRUE;
-        }
-        break;
-    }
-    return FALSE;
+    g_cfg.font_name = w2a(fontList[sel].familyName);
+    if (g_vd) g_vd->reload();
+    return sel + 1;   // 对齐原 EndDialog(idx+1) 语义；0 = 取消
 }
-
-
-

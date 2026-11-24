@@ -2,17 +2,14 @@
 // Microsoft Visual C++ 生成的包含文件。
 // 供 resource.rc 使用
 
-#define IDR_MENU_MAIN                   101
-
 #define IDR_MENU_INFO                   102
 
 #define IDR_TOOLBAR_MAIN                104
 #define IDC_FONT_SIZE                   105
 #define IDC_DOC_WIDTH                   106
-#define IDC_LINE_SPACE                  107
-#define IDR_POPUP						108
-#define IDD_FONTDLG						109
-#define IDC_LIST_FONT					110
+#define IDC_LINE_SPACE                 107
+// B3 #26：IDR_MENU_MAIN / IDR_POPUP / IDD_FONTDLG / IDC_LIST_FONT 死模板已删
+// （菜单由 wxMenuBar 代码重建，字体对话框由 ChooseFontDialog 代码构建）。
 
 
 #define IDI_MY_APPLICATION				4000

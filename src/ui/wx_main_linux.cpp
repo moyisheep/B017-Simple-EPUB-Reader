@@ -23,6 +23,7 @@
 #include <wx/wx.h>
 #include <wx/cmdline.h>
 #include <wx/filedlg.h>
+#include <wx/statusbr.h>
 
 #include <memory>
 #include <vector>
@@ -30,6 +31,11 @@
 
 AppSettings g_cfg;
 std::unique_ptr<ReadingRecorder> g_recorder;
+
+// B3 壳侧中性槽（Linux 最小壳暂留空桩；状态栏/定时器对等接线随本批 B3/B4 渐进接入）
+std::function<void()> g_menu_sync_sink = nullptr;
+std::function<void(const std::wstring& text)> g_status_text_sink = nullptr;
+std::function<void(int kind, bool on)> g_timer_sink = nullptr;
 
 namespace {
 
@@ -100,6 +106,14 @@ public:
         bar->Append(menuView, L"视图(&V)");
         frame->SetMenuBar(bar);
 
+        // B3 #29：帧级 wxStatusBar（与 Windows 壳对等；命令层 status 槽与中性
+        // g_status_text_sink 两路文案推送均接到此栏）。
+        auto* statusBar = frame->CreateStatusBar(1);
+        statusBar->SetFieldsCount(1);
+        g_status_text_sink = [statusBar](const std::wstring& text) {
+            if (statusBar) statusBar->SetStatusText(wxString(text.c_str(), text.size()));
+        };
+
         if (!ui_portable::create_host(frame)) {
             delete frame;
             return false;
@@ -122,7 +136,7 @@ public:
             [] { },                                                 // sync_menu_state
             [] { },                                                 // rebuild_menus
             [] { },                                                 // homepage_rebuild
-            [](const wchar_t*) { },                                 // status（B5）
+            [statusBar](const wchar_t* text) { if (statusBar) statusBar->SetStatusText(wxString(text)); },  // status（B3 接入）
             [] { host::zoom_reset(); },                             // view_reset_zoom
             [](bool) { },                                           // enable_choose_font
         });

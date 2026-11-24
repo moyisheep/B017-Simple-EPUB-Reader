@@ -19,47 +19,37 @@
 #include "VirtualDoc.h"
 #include "MML2SVG.h"
 #include "Lang.h"   // F2.4：格式项前缀 lang::tr_or("status.format")
+#include "Platform.h"   // B3 #18：UTF/环境查询走中性 plat 层
 
 // VirtualDoc 状态锁（定义于 VirtualDoc.cpp）：保护 m_blocks/m_height 的跨线程读写
 extern std::mutex g_vdStateMtx;
 
 // ---------- 编码 / 路径 ----------
+// B3 #18：UTF 转换收口到 plat::（utf.cpp 纯标准实现）；Windows wchar_t 为 16 位，
+// 与 char16_t 位布局一致，可直接互转。
  std::string w2a(const std::wstring& s)
 {
     if (s.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string out(len - 1, 0);                 // 去掉末尾 '\0'
-    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, &out[0], len, nullptr, nullptr);
-    return out;
+    const std::u16string u16(reinterpret_cast<const char16_t*>(s.data()), s.size());
+    return plat::utf16_to_utf8(u16);
 }
 
  std::wstring a2w(const std::string& s)
 {
     if (s.empty()) return {};
-    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring out(len - 1, 0);                // 去掉末尾 '\0'
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &out[0], len);
-    return out;
+    const std::u16string u16 = plat::utf8_to_utf16(s);
+    return std::wstring(reinterpret_cast<const wchar_t*>(u16.data()), u16.size());
 }
 
  fs::path exe_dir()
 {
-    wchar_t buf[1024]{};
-    GetModuleFileNameW(nullptr, buf, 1024);
-    return fs::path(buf).parent_path();
+    return fs::path(plat::exe_dir());
 }
 
 
 fs::path documents_dir()
 {
-    PWSTR pszPath = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, NULL, &pszPath)))
-    {
-        fs::path path(pszPath);
-        CoTaskMemFree(pszPath);
-        return path;
-    }
-    return L""; // 或抛出异常
+    return fs::path(plat::documents_dir());
 }
 
 // ---------- CSS / HTML 注入 ----------
@@ -126,34 +116,11 @@ fs::path documents_dir()
  }
 
 // ---------- 菜单 / 状态栏 ----------
+// B3 #19：菜单勾选/启用全量同步改走中性槽（MainFrame::SyncMenuState → wxMenuBar）；
+// 未注册槽位时静默跳过（Linux 最小壳渐进接入）。
 void CheckAllMenuItem()
 {
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CSS,
-        MF_BYCOMMAND | (g_cfg.enableCSS ? MF_CHECKED : MF_UNCHECKED));
-
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_GLOBAL_CSS,
-        MF_BYCOMMAND | (g_cfg.enableGlobalCSS ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_EPUB_FONTS,
-        MF_BYCOMMAND | (g_cfg.enableEPUBFonts ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_HOVER_PREVIEW,
-        MF_BYCOMMAND | (g_cfg.enableHoverPreview ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CLICK_PREVIEW,
-        MF_BYCOMMAND | (g_cfg.enableClickPreview ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_SCROLL_ANIMATION,
-        MF_BYCOMMAND | (g_cfg.enableScrollAnimation ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CUSTOM_FONT,
-        MF_BYCOMMAND | (g_cfg.enableCustomFont ? MF_CHECKED : MF_UNCHECKED));
-
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_FRAME_RATE,
-        MF_BYCOMMAND | (g_cfg.displayFrameRate ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_STATUS_WINDOW,
-        MF_BYCOMMAND | (g_cfg.displayStatusBar ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_TOC_WINDOW,
-        MF_BYCOMMAND | (g_cfg.displayTOC ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_SCROLLBAR_WINDOW,
-        MF_BYCOMMAND | (g_cfg.displayScrollBar ? MF_CHECKED : MF_UNCHECKED));
-
-    EnableMenuItem(GetMenu(g_hWnd), ID_CHOOSE_FONT, g_cfg.enableCustomFont ? MF_ENABLED : MF_DISABLED);
+    if (g_menu_sync_sink) g_menu_sync_sink();
 }
 
 // ---------------- F2.4：状态栏增强（逐项显隐 + 格式显示项） ----------------
@@ -227,7 +194,7 @@ static std::wstring status_format_text()
 // 排在全部缓冲项之后），每次拼接按 g_book 重估，无书自动消失。
 static void statusbar_rebuild()
 {
-    if (!g_hStatus) return;
+    if (!g_hStatus && !g_status_text_sink) return;
 
     std::vector<std::pair<int, std::wstring>> vec(g_statusBuf.begin(),
         g_statusBuf.end());
@@ -250,12 +217,15 @@ static void statusbar_rebuild()
         std::wstring fmt = status_format_text();
         if (!fmt.empty()) text += fmt + kPaneSep;
     }
-    SendMessageW(g_hStatus, SB_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    // B3 #19：状态栏文本推送走中性槽（MainFrame wxStatusBar::SetStatusText）；
+    // 槽位未注册时回退原生 SB_SETTEXT（兼容期兜底）。
+    if (g_status_text_sink) g_status_text_sink(text);
+    else if (g_hStatus) SendMessageW(g_hStatus, SB_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str()));
 }
 
 inline void SetStatus(int pane, const wchar_t* msg)
 {
-    if (!g_hStatus || !msg) return;
+    if ((!g_hStatus && !g_status_text_sink) || !msg) return;
 
     // F2.4：隐藏项不入缓冲（清掉残留 + 去重缓存；重新勾选后下一次推送自然重现）
     if (!status_pane_visible(pane))
@@ -288,7 +258,7 @@ inline void SetStatus(int pane, const wchar_t* msg)
 // 重新勾选的项由下一次 SetStatus 推送重现（进度类即时，常量类随下一次排版刷新）。
 void statusbar_refresh()
 {
-    if (!g_hStatus) return;
+    if (!g_hStatus && !g_status_text_sink) return;
     for (auto it = s_lastStatus.begin(); it != s_lastStatus.end(); )
     {
         if (!status_pane_visible(it->first)) it = s_lastStatus.erase(it);
@@ -536,7 +506,11 @@ wchar_t* DupPath(const wchar_t* src)
 // ---------- timeSetEvent 定时器回调 ----------
 void CALLBACK OnFrameRateTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 {
-    if (!g_cfg.displayFrameRate) { timeKillEvent(g_framerateTimer); g_framerateTimer = 0; }
+    // B3 #31：停表走中性槽（MainFrame wxTimer）；投递层线程模型归一随 B4。
+    if (!g_cfg.displayFrameRate) {
+        g_framerateTimer = 0;
+        if (g_timer_sink) g_timer_sink(1, false);
+    }
     std::wstring txt = L"帧率：" + std::to_wstring(g_frame_count);
     SetStatus(STATUSBAR_FRAME_RATE, txt.c_str());
     g_frame_count = 0;
@@ -577,11 +551,11 @@ void CALLBACK OnScrollTimer(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
 
     InvalidateRect(g_hView, nullptr, FALSE);
 
-    // 速度接近 0 时停止定时器
+    // 速度接近 0 时停止定时器（B3 #31：停表走中性槽 → MainFrame wxTimer）
     if (std::fabs(v) < 0.1f) {
         g_velocity.store(0.0f);
-        timeKillEvent(g_scrollTimer);
         g_scrollTimer = 0;
+        if (g_timer_sink) g_timer_sink(0, false);
     }
 }
 

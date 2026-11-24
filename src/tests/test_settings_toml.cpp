@@ -97,6 +97,8 @@ static void fill_all(AppSettings& s)
     s.keys["font_bigger"] = "Ctrl+Q";
     s.keys["tab_close"] = "";        // 空串 = 禁用
     s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
+    // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
+    s.restore_last_tabs = true;
 }
 
 static void verify_all(const AppSettings& a, const AppSettings& b)
@@ -160,6 +162,8 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
         const auto it = b.keys.find(k);
         CHECK(it != b.keys.end() && it->second == v);
     }
+    // B3 [session]：标签会话恢复开关原样回环
+    CHECK(a.restore_last_tabs == b.restore_last_tabs);
 }
 
 static void test_roundtrip()
@@ -191,6 +195,7 @@ static void test_defaults()
     CHECK(a.theme_id == 0);
     CHECK(a.statusbar_items.size() == 12);
     CHECK(a.status_item_visible(L"info"));
+    CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     std::printf("[DEFAULTS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 

@@ -7,11 +7,13 @@
 #include <wx/app.h>
 #include <wx/panel.h>
 #include <wx/cmdline.h>
+#include <wx/timer.h>
 #include <vector>
 #include <string>
 
 class wxAuiNotebook;
 class wxAuiNotebookEvent;
+class wxStatusBar;
 
 class MainFrame : public wxFrame
 {
@@ -19,6 +21,8 @@ public:
     MainFrame();
     // 在窗口 Realize 后调用：创建状态栏、渲染宿主、管线对象
     void InitializeHost();
+    // B3 #33：拖放入口公开包装（wxFileDropTarget 回调调用；内部走 OpenBookInTab）
+    void OpenBookFromDrop(const std::wstring& path);
 
 private:
     // 布局：把面板铺满客户区，再以面板客户区矩形调 resize_render_host
@@ -29,6 +33,9 @@ private:
     void OnContextMenu(wxContextMenuEvent& e);
     // 键盘：frame 级 CHAR_HOOK 统一处理 F1/方向键/PgUp/PgDn（覆盖子面板获得焦点时）
     void OnCharHook(wxKeyEvent& e);
+    // B3 #31：滚动动画 / 帧率定时器（wxEVT_TIMER，壳线程回调；函数体仍在 tools_win）
+    void OnScrollAnimTimer(wxTimerEvent& e);
+    void OnFrameRateTimer(wxTimerEvent& e);
     void HandleCommand(int id);
     // M4-A：偏好设置对话框（wxDialog + wxNotebook，三个 Tab；确定=逐项应用）
     void ShowPreferences();
@@ -67,7 +74,11 @@ private:
     std::vector<bool> m_tabUnsaved;               // 与 g_cfg.tabs 平行的 ● 标记
 
     wxPanel* m_panel = nullptr;
+    wxStatusBar* m_status = nullptr;   // B3 #29：wxStatusBar（替代原生 STATUSCLASSNAME 窗）
+    wxTimer m_scrollAnimTimer;          // B3 #31：滚动动画周期定时器（壳线程回调）
+    wxTimer m_frameRateTimer;          // B3 #31：帧率周期定时器（壳线程回调）
     bool     m_hostReady = false;
+    bool     m_hostStarted = false;   // 防重入：子窗口 wxEVT_CREATE 冒泡再次触发 InitializeHost
     // C4 沉浸模式：F11 全屏 + 隐藏全部 chrome（Esc 退出；原显隐状态恢复，不落盘）
     bool     m_immersive = false;
     int      m_savedTOC = 1, m_savedStatus = 1, m_savedScroll = 1, m_savedMenu = 1;
@@ -75,7 +86,6 @@ private:
     // D1 书签：当前书签列表缓存（RebuildMenus 构建跳转项）
     struct BmEntry { long long id; int spine; int offset; std::wstring label; };
     std::vector<BmEntry> m_bookmarks;
-    void*    m_hMenu = nullptr;   // 原生菜单句柄（HMENU）：隐藏/恢复菜单栏时复用
 
 #ifdef __WXMSW__
     // 渲染管线后台线程以自定义消息通知 g_hWnd（本框架 HWND）：

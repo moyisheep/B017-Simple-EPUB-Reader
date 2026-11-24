@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <share.h>
 #include <utf8_strings.h>   // D4：litehtml utf8<->utf32 转换（split_text 用）
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #pragma comment(lib, "gdiplus.lib")
 #include <algorithm>
 
@@ -272,24 +274,11 @@ void SimpleContainer::copy_to_clipboard()
 {
     if (m_sel_text.empty()) return;
 
-    const size_t bufSize = (m_sel_text.size() + 1) * sizeof(wchar_t);
-    if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bufSize)) {
-        if (wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem))) {
-            wcscpy_s(dst, m_sel_text.size() + 1, m_sel_text.c_str());
-            GlobalUnlock(hMem);
-
-            if (OpenClipboard(g_hWnd)) {
-                EmptyClipboard();
-                SetClipboardData(CF_UNICODETEXT, hMem);
-                CloseClipboard();
-            }
-            else {
-                GlobalFree(hMem);
-            }
-        }
-        else {
-            GlobalFree(hMem);
-        }
+    // B3 #38：剪贴板写入改 wxTheClipboard + wxTextDataObject（替代 OpenClipboard/
+    // GlobalAlloc/CF_UNICODETEXT 原生通道）。
+    if (wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(new wxTextDataObject(wxString(m_sel_text.c_str(), m_sel_text.size())));
+        wxTheClipboard->Close();
     }
 }
 

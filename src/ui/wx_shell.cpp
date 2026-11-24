@@ -49,6 +49,8 @@
 #include <wx/clipbrd.h>
 #include <wx/dataobj.h>
 #include <wx/dcclient.h>
+#include <wx/statusbr.h>
+#include <wx/dnd.h>
 
 #include <algorithm>
 #include <iterator>
@@ -127,6 +129,21 @@ public:
 };
 
 } // namespace
+
+// B3 #33：壳侧拖放目标——取首个投递文件直入标签登记（与 Linux BookDropTarget 对等）。
+class ShellDropTarget final : public wxFileDropTarget
+{
+public:
+    explicit ShellDropTarget(MainFrame* frame) : m_frame(frame) {}
+    bool OnDropFiles(wxCoord, wxCoord, const wxArrayString& files) override
+    {
+        if (!m_frame || files.empty()) return false;
+        m_frame->OpenBookFromDrop(files[0].ToStdWstring());
+        return true;
+    }
+private:
+    MainFrame* m_frame;
+};
 
 // ---------- 夜间模式应用（与旧 MainWindow.cpp apply_night_mode 一致） ----------
 static void apply_night_mode()
@@ -323,6 +340,7 @@ void MainFrame::ShowPreferences()
 
     // ---- Tab 3：行为 ----
     wxSpinCtrl* spAuto = nullptr;
+    wxCheckBox* chkRestoreTabs = nullptr;
     {
         auto* page = new wxPanel(nb, wxID_ANY);
         auto* grid = new wxFlexGridSizer(2, 16, 16);
@@ -332,6 +350,12 @@ void MainFrame::ShowPreferences()
             wxDefaultPosition, szCtrl, wxSP_ARROW_KEYS, 0, 2000, g_cfg.autoscroll_px);
         grid->Add(new wxStaticText(page, wxID_ANY, label("dlg.prefs.autoscroll", L"自动滚屏速度（px/s，0=关）")), 0, wxALIGN_CENTER_VERTICAL);
         grid->Add(spAuto, 0, wxEXPAND);
+
+        chkRestoreTabs = new wxCheckBox(page, wxID_ANY,
+            label("dlg.prefs.restore_tabs", L"记住并恢复上次打开的标签"));
+        chkRestoreTabs->SetValue(g_cfg.restore_last_tabs);
+        grid->Add(chkRestoreTabs, 0, wxALIGN_CENTER_VERTICAL);
+        grid->Add(new wxStaticText(page, wxID_ANY, wxEmptyString), 0, wxALIGN_CENTER_VERTICAL);
 
         auto* pageV = new wxBoxSizer(wxVERTICAL);
         pageV->Add(grid, 1, wxEXPAND | wxALL, 16);
@@ -380,8 +404,9 @@ void MainFrame::ShowPreferences()
     g_cfg.displayStatusBar = chkStatus->GetValue();
     g_cfg.displayScrollBar = chkScroll->GetValue();
 
-    // 行为：自动滚屏
+    // 行为：自动滚屏 + 标签会话恢复开关
     g_cfg.autoscroll_px = spAuto->GetValue();
+    g_cfg.restore_last_tabs = chkRestoreTabs->GetValue();
 
     // F2.4：状态栏逐项显隐（[statusbar] 12 类信息位）
     for (int i = 0; i < kStatusItemCount; ++i)
@@ -404,7 +429,8 @@ void MainFrame::ShowPreferences()
     if (g_vd) { g_vd->reload(); UpdateCache(); }   // 重排并重推常驻状态项
     if (g_cfg.autoscroll_px > 0 && g_scrollTimer == 0)
     {
-        g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
+        g_scrollTimer = static_cast<MMRESULT>(1);
+        m_scrollAnimTimer.Start(g_cfg.scroll_update_interval_ms);
     }
 
     apply_night_mode();
@@ -500,6 +526,8 @@ static wxAcceleratorTable build_accelerator_table()
 
 MainFrame::MainFrame()
     : wxFrame(nullptr, wxID_ANY, a2w(g_cfg.appName), wxDefaultPosition, wxSize(800, 600))
+    , m_scrollAnimTimer(this, 1001)
+    , m_frameRateTimer(this, 1002)
 {
     // 主框架即旧 g_hWnd：标题沿用 g_cfg.appName（现有 SetWindowTextW(g_hWnd) 自动生效）
     g_hWnd = GetHWND();  // 窗口创建即拿到 HWND
@@ -514,7 +542,6 @@ MainFrame::MainFrame()
 
     // ---------- 菜单栏：从 lang::tr_or 走多语言（需在语言切换后可重建） ----------
     RebuildMenus();
-    m_hMenu = (void*)::GetMenu(g_hWnd);   // 保存原生菜单句柄，供隐藏/恢复用
 
     // ---------- E3：命令层 Ui 钩子（语义在 Commands.cpp；壳只做平台件） ----------
     cmds::set_ui(cmds::Ui{
@@ -534,23 +561,27 @@ MainFrame::MainFrame()
         []() { UpdateCache(); InvalidateRect(g_hView, nullptr, TRUE); },       // refresh_doc_view
         [this]() { LayoutHost(); },                                            // layout_host
         [this](bool show) { ShowMenuBar(show); },                              // show_menubar
-        [](bool on) {                                                          // scroll_timer
+        [this](bool on) {                                                          // scroll_timer（B3 #31：wxTimer）
             if (on) {
-                if (g_scrollTimer == 0)
-                    g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
+                if (g_scrollTimer == 0) {
+                    g_scrollTimer = static_cast<MMRESULT>(1);
+                    m_scrollAnimTimer.Start(g_cfg.scroll_update_interval_ms);
+                }
             } else {
-                timeKillEvent(g_scrollTimer);
                 g_scrollTimer = 0;
+                m_scrollAnimTimer.Stop();
             }
         },
-        [](bool on) {                                                          // framerate_timer
+        [this](bool on) {                                                          // framerate_timer（B3 #31：wxTimer）
             if (on) {
-                timeKillEvent(g_framerateTimer);
-                g_framerateTimer = timeSetEvent(1000, 0, OnFrameRateTimer, 0, TIME_PERIODIC);
+                if (g_framerateTimer == 0) {
+                    g_framerateTimer = static_cast<MMRESULT>(1);
+                    m_frameRateTimer.Start(1000);
+                }
             } else {
                 g_statusBuf.clear();
-                timeKillEvent(g_framerateTimer);
                 g_framerateTimer = 0;
+                m_frameRateTimer.Stop();
             }
         },
         []() { g_globalCSS = g_cfg.enableGlobalCSS ? get_global_css() : ""; }, // rebuild_global_css
@@ -565,6 +596,35 @@ MainFrame::MainFrame()
         [this]() { if (g_cMain) g_cMain->m_zoom_factor = 1.0f; },              // view_reset_zoom
         [this](bool on) { EnableItem(ID_CHOOSE_FONT, on); },                   // enable_choose_font
     });
+
+    // B3 #19/#31：中性槽注册——core/渲染层经 Constants.h 槽位触达壳侧 wx 菜单/状态栏/定时器。
+    g_menu_sync_sink = [this]() { SyncMenuState(); };
+    g_status_text_sink = [this](const std::wstring& text) {
+        if (m_status) m_status->SetStatusText(wxString(text.c_str(), text.size()));
+    };
+    g_timer_sink = [this](int kind, bool on) {
+        if (kind == 0) {   // 滚动动画定时器
+            if (on) {
+                if (g_scrollTimer == 0) {
+                    g_scrollTimer = static_cast<MMRESULT>(1);
+                    m_scrollAnimTimer.Start(g_cfg.scroll_update_interval_ms);
+                }
+            } else {
+                g_scrollTimer = 0;
+                m_scrollAnimTimer.Stop();
+            }
+        } else {           // 帧率定时器
+            if (on) {
+                if (g_framerateTimer == 0) {
+                    g_framerateTimer = static_cast<MMRESULT>(1);
+                    m_frameRateTimer.Start(1000);
+                }
+            } else {
+                g_framerateTimer = 0;
+                m_frameRateTimer.Stop();
+            }
+        }
+    };
 
     // 快捷键（E4：数据驱动 + settings.toml [keys] 自定义覆盖；缺省对齐 README 表）
     SetAcceleratorTable(build_accelerator_table());
@@ -584,7 +644,8 @@ MainFrame::MainFrame()
     SetSizer(sizer);
     // 注意：此处不再立即 create_render_host，需等窗口 Realize 后在 InitializeHost 中完成
 
-    ::DragAcceptFiles(g_hWnd, TRUE);   // 对齐旧 WM_CREATE
+    // B3 #33：拖放打开由 wxFileDropTarget 接管（挂在宿主面板上，见 InitializeHost），
+    // 旧 DragAcceptFiles / WM_DROPFILES 通道已移除。
 
     // 夜间模式主题 + 菜单勾选全量按 g_cfg 同步（替代 Tools.cpp CheckAllMenuItem）
     apply_night_mode();
@@ -596,17 +657,24 @@ MainFrame::MainFrame()
     Bind(wxEVT_SIZE, &MainFrame::OnFrameSize, this);
     Bind(wxEVT_CLOSE_WINDOW, &MainFrame::OnClose, this);
     Bind(wxEVT_CHAR_HOOK, &MainFrame::OnCharHook, this);
+    // B3 #31：定时器事件按 timer id 分派到滚动动画 / 帧率处理
+    Bind(wxEVT_TIMER, &MainFrame::OnScrollAnimTimer, this, m_scrollAnimTimer.GetId());
+    Bind(wxEVT_TIMER, &MainFrame::OnFrameRateTimer, this, m_frameRateTimer.GetId());
     m_panel->Bind(wxEVT_CONTEXT_MENU, &MainFrame::OnContextMenu, this);
     // S-1：标签栏事件
     m_tabs->Bind(wxEVT_AUINOTEBOOK_PAGE_CHANGED, &MainFrame::OnTabPageChanged, this);
     m_tabs->Bind(wxEVT_AUINOTEBOOK_PAGE_CLOSE, &MainFrame::OnTabPageClose, this);
     m_tabs->Bind(wxEVT_AUINOTEBOOK_TAB_MIDDLE_DOWN, &MainFrame::OnTabMiddleDown, this);
     m_tabs->Bind(wxEVT_AUINOTEBOOK_TAB_RIGHT_DOWN, &MainFrame::OnTabRightDown, this);
-    // 面板原生窗口创建后初始化渲染宿主（此时 m_panel->GetHWND() 有效）
-    m_panel->Bind(wxEVT_CREATE, [this](wxWindowCreateEvent&) { InitializeHost(); });
+    // 面板原生窗口创建后初始化渲染宿主（此时 m_panel->GetHWND() 有效）。
+    // 注意：wxStatusBar 等子窗口创建时 wxEVT_CREATE 会冒泡到面板，必须用
+    // m_hostStarted 防重入，否则 InitializeHost 递归重建状态栏（灰屏回归）。
+    m_panel->Bind(wxEVT_CREATE, [this](wxWindowCreateEvent&) {
+        if (!m_hostStarted) { m_hostStarted = true; InitializeHost(); }
+    });
     // 兜底：事件循环跑起来后用 CallAfter 初始化
     CallAfter([this]() {
-        if (!m_hostReady && m_panel->GetHWND()) InitializeHost();
+        if (!m_hostStarted) { m_hostStarted = true; InitializeHost(); }
     });
 }
 
@@ -620,36 +688,16 @@ void MainFrame::InitializeHost()
     SetWindowLongPtrW(hPanel, GWL_EXSTYLE,
         GetWindowLongPtrW(hPanel, GWL_EXSTYLE) & ~WS_EX_COMPOSITED);
 
-    // 状态栏：旧 MainWindow 建在主窗口客户区底部；此处建在宿主面板内，
-    // resize_render_host 的显隐/占位逻辑与 Tools.cpp SetStatus 零改动。
-    g_hStatus = CreateWindowExW(0, STATUSCLASSNAMEW, L"就绪",
-        WS_CHILD | SBARS_SIZEGRIP,
-        0, 0, 0, 0,
-        hPanel, nullptr, g_hInst, nullptr);
-    // ui-spec §4.4：状态栏字号统一 14pt (Body-Small)，随 DPI 线性缩放。
-    {
-        static HFONT s_statusFont = nullptr;
-        if (!s_statusFont) {
-            HDC dc = GetDC(nullptr);
-            const int px = -MulDiv(14, GetDeviceCaps(dc, LOGPIXELSY), 72);
-            ReleaseDC(nullptr, dc);
-            s_statusFont = CreateFontW(px, 0, 0, 0, FW_NORMAL, 0, 0, 0,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        }
-        if (s_statusFont) SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)s_statusFont, TRUE);
-        // ui-spec §4.4：状态栏高度统一 32 DIP（4×8，与按钮齐高）。
-        // 系统默认约 26 DIP；用 SB_SETMINHEIGHT 设绘制区最小高，WM_SIZE 后生效
-        // （RenderHost 每次布局都会发 WM_SIZE，最小高持续保持）。
-        const UINT dpi = GetDpiForWindow(hPanel);
-        const int total = MulDiv(32, static_cast<int>(dpi), 96);
-        int borders[3] = { 0, 2, 0 };
-        SendMessageW(g_hStatus, SB_GETBORDERS, 0,
-                     reinterpret_cast<LPARAM>(&borders[0]));
-        SendMessageW(g_hStatus, SB_SETMINHEIGHT, 0,
-            MAKELPARAM(std::max(total - borders[1], 16), 0));
-        SendMessageW(g_hStatus, WM_SIZE, 0, 0);
-    }
+    // B3 #29：原生 STATUSCLASSNAME 状态栏 → wxStatusBar（挂在宿主面板底部，
+    // 显隐/占位仍由 resize_render_host 既有逻辑接管；边框/最小高由 wx 布局接管）。
+    // g_hStatus 保留为 HWND 兼容守卫（RenderHost/TabManager 的 ShowWindow/GetWindowRect 判断）。
+    m_status = new wxStatusBar(m_panel, wxID_ANY, wxSTB_DEFAULT_STYLE);
+    m_status->SetFieldsCount(1);
+    g_hStatus = m_status->GetHWND();
+
+    // B3 #33：拖放目标挂在宿主面板（取首个文件直入标签登记；旧堆串 DupPath 释放语义
+    // 由 wx 数据对象接管，无需手工 CoTaskMemFree）。
+    m_panel->SetDropTarget(new ShellDropTarget(this));
 
     RECT rcClient;
     ::GetClientRect(hPanel, &rcClient);
@@ -669,25 +717,36 @@ void MainFrame::InitializeHost()
             OpenBookInTab(dlg.GetPath().ToStdWstring());
         });
 
-    // S-1 启动恢复：读取 [tabs] 快照集合，重建标签页并激活 last_active 最近者
-    RebuildTabPages();
-    if (!g_cfg.tabs.empty())
+    // S-1 启动恢复：仅当 [session] restore_last_tabs 开启时，读取 [tabs] 快照集合，
+    // 重建标签页并激活 last_active 最近者。开关关闭（默认）时不恢复上次标签；
+    // 内存中的陈旧快照一并清空，本次会话打开的书从干净列表开始（退出时仍按现状写回快照）。
+    if (g_cfg.restore_last_tabs)
     {
-        // S-1 阶段 2：先为所有会话路径创建独立文档实例（Book + VirtualDoc + worker），
-        // 再激活目标——已加载实例走瞬时切换，未加载实例按需解析。
-        std::vector<std::wstring> paths;
-        paths.reserve(g_cfg.tabs.size());
-        for (const auto& s : g_cfg.tabs) paths.push_back(s.book_path);
-        tabs_rebuild(paths);
+        RebuildTabPages();
+        if (!g_cfg.tabs.empty())
+        {
+            // S-1 阶段 2：先为所有会话路径创建独立文档实例（Book + VirtualDoc + worker），
+            // 再激活目标——已加载实例走瞬时切换，未加载实例按需解析。
+            std::vector<std::wstring> paths;
+            paths.reserve(g_cfg.tabs.size());
+            for (const auto& s : g_cfg.tabs) paths.push_back(s.book_path);
+            tabs_rebuild(paths);
 
-        // 选 last_active_us 最大者为激活标签
-        int best = 0;
-        for (size_t i = 1; i < g_cfg.tabs.size(); ++i)
-            if (g_cfg.tabs[i].last_active_us > g_cfg.tabs[best].last_active_us) best = (int)i;
-        m_activeTab = best;
-        if (m_tabs->GetPageCount() > 0) m_tabs->SetSelection(best);
-        const std::wstring path = g_cfg.tabs[best].book_path;
-        if (fs::exists(path)) tabs_switch(best);
+            // 选 last_active_us 最大者为激活标签
+            int best = 0;
+            for (size_t i = 1; i < g_cfg.tabs.size(); ++i)
+                if (g_cfg.tabs[i].last_active_us > g_cfg.tabs[best].last_active_us) best = (int)i;
+            m_activeTab = best;
+            if (m_tabs->GetPageCount() > 0) m_tabs->SetSelection(best);
+            const std::wstring path = g_cfg.tabs[best].book_path;
+            if (fs::exists(path)) tabs_switch(best);
+        }
+    }
+    else
+    {
+        g_cfg.tabs.clear();
+        m_tabUnsaved.clear();
+        m_activeTab = -1;
     }
 
     // batch31+：命令行带书在会话恢复之后打开并激活（显式带书优先呈现）。
@@ -805,6 +864,11 @@ void MainFrame::UpdateTabCaptions()
         if (i < m_tabUnsaved.size() && m_tabUnsaved[i]) caption = L"● " + caption;
         m_tabs->SetPageText((size_t)i, caption);
     }
+}
+
+void MainFrame::OpenBookFromDrop(const std::wstring& path)
+{
+    OpenBookInTab(path);
 }
 
 void MainFrame::OpenBookInTab(const std::wstring& path)
@@ -980,6 +1044,12 @@ void MainFrame::LayoutHost()
     // 面板尺寸由 sizer 自动铺满客户区，这里不再 SetSize；只把面板客户区喂给渲染宿主
     RECT rcPanel;
     ::GetClientRect(m_panel->GetHWND(), &rcPanel);
+    // B3 #29：wxStatusBar 停靠面板底部（面板无独立 sizer，手工占位；高度取自然高）。
+    if (m_status)
+    {
+        const int h = m_status->GetBestSize().GetHeight();
+        m_status->SetSize(0, rcPanel.bottom - h, rcPanel.right, h);
+    }
     resize_render_host(rcPanel);
 }
 
@@ -989,21 +1059,27 @@ void MainFrame::OnFrameSize(wxSizeEvent& e)
     if (m_hostReady) LayoutHost();
 }
 
+// B3 #31：wxTimer 壳线程回调——转发既有 tools_win 定时器函数体（线程模型归一随 B4）。
+void MainFrame::OnScrollAnimTimer(wxTimerEvent&)
+{
+    ::OnScrollTimer(0, 0, 0, 0, 0);
+}
+
+void MainFrame::OnFrameRateTimer(wxTimerEvent&)
+{
+    ::OnFrameRateTimer(0, 0, 0, 0, 0);
+}
+
 // ---------- 菜单状态同步（wx 菜单勾选/启用） ----------
+// B3 #30：原生 HMENU 兜底分支已移除；菜单勾选/启用仅走 wxMenuBar。
 void MainFrame::Check(int id, bool on)
 {
-    if (wxMenuBar* mb = GetMenuBar()) { mb->Check(id, on); return; }
-    if (m_hMenu)
-        ::CheckMenuItem((HMENU)m_hMenu, id,
-            MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+    if (wxMenuBar* mb = GetMenuBar()) mb->Check(id, on);
 }
 
 void MainFrame::EnableItem(int id, bool on)
 {
-    if (wxMenuBar* mb = GetMenuBar()) { mb->Enable(id, on); return; }
-    if (m_hMenu)
-        ::EnableMenuItem((HMENU)m_hMenu, id,
-            MF_BYCOMMAND | (on ? MF_ENABLED : MF_DISABLED));
+    if (wxMenuBar* mb = GetMenuBar()) mb->Enable(id, on);
 }
 
 void MainFrame::SyncMenuState()
@@ -1044,16 +1120,8 @@ void MainFrame::SyncMenuState()
 
 void MainFrame::ShowMenuBar(bool show)
 {
-    HWND h = GetHWND();
-    // 菜单句柄直接从 wxMenuBar 取（::GetMenu 在框架刚创建时可能是 0，避免快照竞态）
-    if (wxMenuBar* mb = GetMenuBar()) m_hMenu = (void*)mb->GetHMenu();
-    if (!m_hMenu) m_hMenu = (void*)::GetMenu(h);
-    if (show) {
-        if (m_hMenu) ::SetMenu(h, (HMENU)m_hMenu);
-    } else {
-        ::SetMenu(h, nullptr);
-    }
-    ::DrawMenuBar(h);
+    // B3 #30：菜单栏显隐改 wxMenuBar 可见性；不再走原生 GetMenu/SetMenu/DrawMenuBar 句柄兜底。
+    if (wxMenuBar* mb = GetMenuBar()) mb->Show(show);
     // 菜单占用的客户区高度变化 → 触发重排（sizer + 渲染宿主）
     SendSizeEvent();
 }
@@ -1179,7 +1247,6 @@ void MainFrame::RebuildMenus()
     menuBar->Append(menuSet, lang::tr_or("menu.settings", L"&设置"));
     menuBar->Append(menuView, lang::tr_or("menu.view", L"&显示"));
     SetMenuBar(menuBar);
-    m_hMenu = (void*)menuBar->GetHMenu();   // 语言重建后同步原生句柄
 }
 
 // ---------- C4 沉浸模式：全屏 + 隐藏菜单栏/状态栏/目录栏/滚动条 ----------
@@ -1462,11 +1529,9 @@ void MainFrame::HandleCommand(int id)
     case ID_CHOOSE_FONT:
     {
         auto original = g_cfg.font_name;
-        int idx = (int)DialogBoxParam(g_hInst,
-            MAKEINTRESOURCE(IDD_FONTDLG),
-            g_hWnd,
-            FontDlgProc,
-            0);
+        // B3 #37：字体选择对话框由代码构建的 wxDialog 接管（FontPanel.cpp），
+        // 返回选中项序号+1；取消/回滚语义与原 DialogBoxParam 一致。
+        int idx = ChooseFontDialog(this);
         if (idx <= 0)
         {
             g_cfg.font_name = original;
@@ -1707,14 +1772,6 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wp, WXLPARAM lp)
             OpenBookInTab(std::wstring(p, len));
         }
         return 1;
-    }
-    case WM_DROPFILES:
-    {
-        wchar_t file[MAX_PATH]{};
-        DragQueryFileW((HDROP)wp, 0, file, MAX_PATH);
-        DragFinish((HDROP)wp);
-        PostMessage(g_hWnd, WM_EPUB_OPEN, 0, (LPARAM)DupPath(file));
-        return 0;
     }
     default: break;
     }

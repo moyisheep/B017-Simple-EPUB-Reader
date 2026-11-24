@@ -253,9 +253,9 @@ void resize_render_host(RECT rcParentClient)
 
 void destroy_render_host()
 {
-    // 原 WM_DESTROY 收尾：停帧率/滚动动画定时器，落盘阅读记录
-    timeKillEvent(g_framerateTimer);
-    timeKillEvent(g_scrollTimer);
+    // 原 WM_DESTROY 收尾：停帧率/滚动动画定时器（B3 #31：经中性槽停 MainFrame wxTimer），落盘阅读记录
+    if (g_framerateTimer) { g_framerateTimer = 0; if (g_timer_sink) g_timer_sink(1, false); }
+    if (g_scrollTimer)   { g_scrollTimer = 0;   if (g_timer_sink) g_timer_sink(0, false); }
     if (g_recorder) g_recorder->flush();
 
     // 渲染子窗口显式销毁并清空句柄（父窗口销毁时本会级联；此处保证句柄不悬挂、可重建）
@@ -479,9 +479,11 @@ void on_book_parsed(std::uint64_t generation)
     if (!g_states.isLoaded) {
         g_states.isLoaded = true;
     }
+    // B3 #31：帧率定时器启停走中性槽（MainFrame wxTimer）；global 仅作在役守卫。
     if (!g_framerateTimer && g_cfg.displayFrameRate)
     {
-        g_framerateTimer = timeSetEvent(1000, 0, OnFrameRateTimer, 0, TIME_PERIODIC);
+        g_framerateTimer = static_cast<MMRESULT>(1);
+        if (g_timer_sink) g_timer_sink(1, true);
     }
     g_vd->clear();
     g_recorder->flush();
@@ -514,16 +516,13 @@ void on_book_parsed(std::uint64_t generation)
     SendMessage(g_hViewScroll, SBM_SETSPINECOUNT, spine_size, 0);
 
     g_cfg.enableCSS = record.enableCSS;
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CSS,
-        MF_BYCOMMAND | (g_cfg.enableCSS ? MF_CHECKED : MF_UNCHECKED));
 
     g_cfg.enableGlobalCSS = record.enableGlobalCSS;
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_GLOBAL_CSS,
-        MF_BYCOMMAND | (g_cfg.enableGlobalCSS ? MF_CHECKED : MF_UNCHECKED));
 
     g_cfg.enableCustomFont = record.enableCustomFont;
-    CheckMenuItem(GetMenu(g_hWnd), IDM_TOGGLE_CUSTOM_FONT,
-        MF_BYCOMMAND | (g_cfg.enableCustomFont ? MF_CHECKED : MF_UNCHECKED));
+
+    // B3 #19：菜单勾选同步走中性槽（wxMenuBar::Check），不再直连原生菜单句柄。
+    if (g_menu_sync_sink) g_menu_sync_sink();
 
     g_cfg.font_name = record.fontName;
     g_vd->load_book();

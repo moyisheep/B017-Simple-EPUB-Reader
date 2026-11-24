@@ -310,3 +310,11 @@ extern  int g_imageviewRenderW ;
 extern std::unique_ptr<TocPanel> g_toc;
 extern std::unique_ptr<ScrollBarEx> g_scrollbar;
 extern std::unordered_map<int, std::wstring> g_statusBuf;
+
+// B3（#19/#31）壳侧中性槽：core/渲染层不直连 wx/Win32 菜单、状态栏与定时器，
+// 由 MainFrame 启动时注册实现；未注册时空转。定时器 kind：0=滚动动画，1=帧率。
+// 线程模型归一与投递层切换随 B4 收口。
+#include <functional>
+extern std::function<void()> g_menu_sync_sink;
+extern std::function<void(const std::wstring& text)> g_status_text_sink;
+extern std::function<void(int kind, bool on)> g_timer_sink;

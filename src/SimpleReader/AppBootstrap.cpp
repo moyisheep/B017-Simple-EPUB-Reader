@@ -9,6 +9,9 @@
 #include "Lang.h"
 #include "AppStates.h"
 
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
+
 #include <cstdarg>
 
 
@@ -679,29 +682,15 @@ void AppBootstrap::cancel_delayed_tooltip()
 
 
 
-void AppBootstrap::copy_to_clipboard(HWND hwnd, std::wstring txt)
+void AppBootstrap::copy_to_clipboard(HWND /*hwnd*/, std::wstring txt)
 {
     if (txt.empty()) return;
 
-    const size_t bufSize = (txt.size() + 1) * sizeof(wchar_t);
-    if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bufSize)) {
-        if (wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem))) {
-            // 直接复制整个字符串内容
-            wcscpy_s(dst, txt.size() + 1, txt.c_str());
-            GlobalUnlock(hMem);
-
-            if (OpenClipboard(hwnd)) {
-                EmptyClipboard();
-                SetClipboardData(CF_UNICODETEXT, hMem);
-                CloseClipboard();
-            }
-            else {
-                GlobalFree(hMem);
-            }
-        }
-        else {
-            GlobalFree(hMem);
-        }
+    // B3 #38：剪贴板写入改 wxTheClipboard + wxTextDataObject；hwnd 参数保留兼容签名
+    // （命中判定 IsMouseOverWindow 仍基于原生面板 HWND，面板迁移随 B5）。
+    if (wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(new wxTextDataObject(wxString(txt.c_str(), txt.size())));
+        wxTheClipboard->Close();
     }
 }
 

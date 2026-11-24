@@ -468,6 +468,11 @@ namespace {
             keysTable.insert_or_assign(k, v);
         doc.insert_or_assign("keys", std::move(keysTable));
 
+        // B3：[session] 会话恢复开关（退出快照仍写入 [tabs]，此处仅控制启动是否恢复）
+        toml::table session;
+        session.insert_or_assign("restore_last_tabs", s.restore_last_tabs ? 1 : 0);
+        doc.insert_or_assign("session", std::move(session));
+
         return doc;
     }
 
@@ -562,6 +567,10 @@ namespace {
                 if (sv) s.keys[std::string(k.str())] = *sv;
             }
         }
+
+        // B3：[session] 会话恢复开关（缺省 0 = 不恢复上次标签）
+        const auto session = doc["session"];
+        s.restore_last_tabs = session["restore_last_tabs"].value_or<int>(0) != 0;
     }
 
 } // anonymous namespace

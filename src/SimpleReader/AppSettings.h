@@ -152,6 +152,10 @@ struct AppSettings {
     // 启动恢复时按 last_active_us 最大者作为激活标签。
     std::vector<TabSession> tabs;
 
+    // B3：启动时是否恢复上次退出时保留的标签会话（[session] restore_last_tabs）。
+    // 退出时 [tabs] 快照照常写入；仅当此开关为 true，启动才恢复上次标签。默认 false。
+    bool restore_last_tabs = false;
+
     // C1：窗口位置记忆（-1 = 未记录；壳层退出前经 save_window_rect 写入）
     int win_x = -1;
     int win_y = -1;

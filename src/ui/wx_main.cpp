@@ -38,6 +38,11 @@ bool g_mouse_tracked = false;
 
 std::unordered_map<int, std::wstring> g_statusBuf;
 
+// B3 壳侧中性槽定义（MainFrame 构造时填注实现；未注册前为空操作）
+std::function<void()> g_menu_sync_sink = nullptr;
+std::function<void(const std::wstring& text)> g_status_text_sink = nullptr;
+std::function<void(int kind, bool on)> g_timer_sink = nullptr;
+
 // ---------- wxApp ----------
 // batch27：命令行带书显式声明位置参数（参照 ui/wx_main_linux.cpp）。
 // Windows 壳 OnInit 不调用 wxApp::OnInit() 时基类解析器不运行，argv 直读通道

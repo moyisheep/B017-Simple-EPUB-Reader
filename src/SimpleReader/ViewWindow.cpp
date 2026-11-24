@@ -1008,9 +1008,10 @@ LRESULT CALLBACK ViewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // 累加速度，而不是直接改目标
             g_velocity.fetch_add(pxDelta * 12.0f, std::memory_order_relaxed);
 
-            // 启动滚动动画定时器（使用配置周期 ≈60fps；原 1ms 周期每毫秒全区域失效，占满一核）
+            // 启动滚动动画定时器（B3 #31：经中性槽启 MainFrame wxTimer；global 仅作在役守卫）
             if (g_scrollTimer == 0) {
-                g_scrollTimer = timeSetEvent(g_cfg.scroll_update_interval_ms, 0, OnScrollTimer, 0, TIME_PERIODIC);
+                g_scrollTimer = static_cast<MMRESULT>(1);
+                if (g_timer_sink) g_timer_sink(0, true);
             }
 
         }
