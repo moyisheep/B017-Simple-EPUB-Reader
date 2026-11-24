@@ -6,9 +6,9 @@
 #include <cstdint>
 
 // E5 可移植颜色：
-//   Color4F    —— 正文/背景等渲染色（r,g,b,a ∈ 0..1），替代 D2D1::ColorF；
-//   ColorRGBA8 —— 滚动条等 8bit 色（A,R,G,B 序，沿用 Gdiplus::Color 语义），
-//                 消费方在使用处转换为平台类型（如 Gdiplus::Color）。
+//   Color4F    —— 正文/背景等渲染色（r,g,b,a ∈ 0..1）；
+//   ColorRGBA8 —— 滚动条等 8bit 色（A,R,G,B 序），消费方在使用处转换为
+//                 中性 UI 类型（如 wxColor）。
 struct Color4F {
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
     Color4F() = default;
@@ -19,17 +19,6 @@ struct ColorRGBA8 {
     ColorRGBA8() = default;
     ColorRGBA8(uint8_t A, uint8_t R, uint8_t G, uint8_t B) : a(A), r(R), g(G), b(B) {}
 };
-
-#ifdef _WIN32
-// B1：ColorRGBA8(A,R,G,B) → COLORREF 位布局(0x00BBGGRR)；仅 Windows GDI/GDI+
-// 消费点在使用处调用。头文件不引入 Windows.h，返回 uint32_t，调用侧按需转 COLORREF。
-inline std::uint32_t colorref_from_rgba8(const ColorRGBA8& c) noexcept
-{
-    return static_cast<std::uint32_t>(c.r)
-         | (static_cast<std::uint32_t>(c.g) << 8)
-         | (static_cast<std::uint32_t>(c.b) << 16);
-}
-#endif
 
 // S-1 阶段 1：快照多标签的单条会话。book_path 为宽路径（中文路径安全）；
 // spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
@@ -113,7 +102,7 @@ struct AppSettings {
     ColorRGBA8 scrollbar_dot_color_highlight{ 255, 238, 165, 102 };
     ColorRGBA8 scrollbar_dot_color{ 209, 202, 197, 80 };
     // B1：目录高亮/悬停底色收口为可移植 ColorRGBA8（A,R,G,B 序）；
-    // Windows GDI 消费点经 colorref_from_rgba8() 在使用处转换。
+    // 消费点在使用处转中性 UI 类型。
     ColorRGBA8 highlight_color{ 255, 238, 165, 102 };  // #eea566
     ColorRGBA8 hover_color{ 255, 240, 240, 240 };
     // 2) 正文/背景渲染色（r,g,b,a ∈ 0..1）

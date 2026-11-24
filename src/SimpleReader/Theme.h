@@ -2,18 +2,18 @@
 
 // ============================================================================
 // C2 主题系统：token 化颜色（报告 05 设计）。
-// 一份定义 → COLORREF（GDI/GDI+ 自绘窗口）与 Color4F（正文渲染）双视图。
+// 一份定义 → ColorRGBA8（UI 面板色）与 Color4F（正文渲染）双视图。
 // 预设：light / sepia / dark / green / contrast；夜间模式（night_mode）保留为
 // theme_id 的旧别名（== dark），旧代码路径零改动继续工作。
 // ============================================================================
 
-#include "AppSettings.h"   // Color4F / ColorRGBA8（Windows/Linux 同源）
+#include "AppSettings.h"   // Color4F / ColorRGBA8（双平台同源）
 
 namespace theme {
 
 // token 清单（详见 docs/analysis/05-ui-ux.md C 节）
-// B1：GDI 视图色收口为可移植 ColorRGBA8（A,R,G,B 序）；Windows 消费点在
-// 使用处经 colorref_from_rgba8() 转 COLORREF，头文件不再依赖 Windows.h/RGB 宏。
+// B1：面板视图色收口为可移植 ColorRGBA8（A,R,G,B 序）；消费点在使用处转
+// 中性 UI 类型，头文件不依赖任何平台头文件。
 struct ThemeTokens {
     ColorRGBA8 window_bg;        // 窗口/面板背景（TocPanel/StatsPanel/FontPanel/查找条）
     ColorRGBA8 text_primary;     // 主文字
@@ -44,7 +44,7 @@ const ThemeTokens& current();
 int id();
 
 // 应用主题：设置 AppSettings::theme_id/night_mode/background_color 并刷新
-// 正文与全部自绘窗口（InvalidateRect）。返回是否发生切换。
+// 正文与全部面板（触发重绘）。返回是否发生切换。
 bool apply(int preset_id);
 
 // 菜单名（显示→主题 子菜单文案键）

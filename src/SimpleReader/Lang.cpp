@@ -291,18 +291,13 @@ void do_init()
     const std::wstring other =
         (want == L"zh-CN") ? std::wstring(L"en-US") : std::wstring(L"zh-CN");
 
-    // batch15：路径分隔符平台化（POSIX 窄路径即 UTF-8，宽串经 fs::path
-    // 隐式转换后按平台原生命名打开，两平台 load_one_file 的 ifstream 行为不变）
-#ifdef _WIN32
-    const std::wstring lang_dir = dir + L"\\lang\\";
-#else
-    const std::wstring lang_dir = dir + L"/lang/";
-#endif
+    // 语言包目录经 fs::path 拼接（分隔符由平台原生命名规则决定，本层不显式分支）
+    const std::filesystem::path lang_dir = std::filesystem::path(dir) / L"lang";
 
     // 首选语言包；缺失或为空时回退尝试另一种语言包（避免界面整体变裸 key）
-    if (!load_one_file(lang_dir + want + L".lang", g_table))
+    if (!load_one_file((lang_dir / (want + L".lang")).wstring(), g_table))
     {
-        load_one_file(lang_dir + other + L".lang", g_table);
+        load_one_file((lang_dir / (other + L".lang")).wstring(), g_table);
     }
 }
 

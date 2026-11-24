@@ -1,8 +1,8 @@
-#if !defined(__WXMSW__)
+// wx_portable_host.cpp — 双平台唯一中性宿主实现（Windows wxMSW / Linux wxGTK3 同源）。
 
 #include "wx_portable_host.h"
 
-#include "HostContract.h"   // B2：Linux 适配器——中性宿主契约命令面注册
+#include "HostContract.h"   // B2：中性宿主契约命令面注册
 #include "BookFactory.h"
 #include "Book.h"
 #include "AppSettings.h"
@@ -43,8 +43,11 @@
 #include <wx/timer.h>
 #include <wx/menu.h>
 #include <wx/statusbr.h>
+#include <wx/scrolbar.h>
 
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,6 +58,7 @@
 #include <fstream>
 #include <sstream>
 
+#include <sqlite3.h>
 #include "ReadingRecorder.h"
 #include "Platform.h"
 #include "Tools.h"          // seconds2string / to_lower（纯算法，Linux 可编）
@@ -357,6 +361,280 @@ static std::string escape_html(const std::string& s)
     return o;
 }
 
+// ---------- B6：中性颜色混合（双平台 wxDC 自绘件共用） ----------
+// b 按 pct% 叠到 a 上（pct 0..100），通道线性混合。
+static wxColor blend_rgba(const ColorRGBA8& a, const ColorRGBA8& b, int pct)
+{
+    const double t = std::clamp(pct, 0, 100) / 100.0;
+    return wxColor(
+        static_cast<int>(a.r + (b.r - a.r) * t + 0.5),
+        static_cast<int>(a.g + (b.g - a.g) * t + 0.5),
+        static_cast<int>(a.b + (b.b - a.b) * t + 0.5));
+}
+
+// 本地时间换算（中性：std::localtime 拷贝；对齐 MOBIBook 口径）。
+static bool localtime_port(time_t t, struct tm& out)
+{
+    std::tm* p = std::localtime(&t);
+    if (!p) return false;
+    out = *p;
+    return true;
+}
+
+// ============================================================================
+// B6 #7：阅读统计数据层（只读 sqlite3；移植自退役 StatsPanel，去 D2D/DWrite）
+// ============================================================================
+
+struct BookStat
+{
+    std::string title;        // books.title（为空回退路径文件名）
+    int64_t     totalSec = 0; // books.total_time_s（秒）
+    int64_t     lastOpenUs = 0; // books.last_open_us（微秒）
+};
+
+struct StatsData
+{
+    bool    timeOk  = false;
+    bool    booksOk = false;
+    int64_t totalSec = 0;
+    int64_t todaySec = 0;
+    int     streak   = 0;
+    int64_t weekTotalSec = 0;
+    int     weekActiveDays = 0;
+    double  day7Sec[7] = {};   // index 0 = 6 天前，6 = 今天
+    int64_t day7Num[7] = {};
+    int64_t todayNum  = 0;
+    std::string day7Label[7];
+    std::vector<BookStat> books;
+};
+
+static int64_t stats_now_us()
+{
+    using namespace std::chrono;
+    return duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+// 本地日序号：本地零点 epoch 秒 +43200 吸附到天中点，避免 DST 半天抖动。
+static int64_t stats_local_day_num(int64_t us)
+{
+    const time_t secs = static_cast<time_t>(us / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(secs, ltm)) return 0;
+    struct tm md = ltm;
+    md.tm_hour = 0; md.tm_min = 0; md.tm_sec = 0;
+    const time_t base = mktime(&md);
+    if (base < 0) return 0;
+    return (static_cast<int64_t>(base) + 43200) / 86400;
+}
+
+static int64_t stats_next_day_start_us(int64_t us)
+{
+    const time_t secs = static_cast<time_t>(us / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(secs, ltm)) return -1;
+    struct tm md = ltm;
+    md.tm_hour = 0; md.tm_min = 0; md.tm_sec = 0;
+    md.tm_mday += 1;
+    const time_t next = mktime(&md);
+    if (next < 0) return -1;
+    return static_cast<int64_t>(next) * 1000000;
+}
+
+// 跨午夜片段按本地日切分累加（时长按区间长度比例摊到各天）。
+static void stats_split_days(int64_t startUs, int64_t endUs, int64_t durUs,
+                             std::map<int64_t, double>& out)
+{
+    if (durUs <= 0) return;
+    if (endUs < startUs) { const int64_t t = startUs; startUs = endUs; endUs = t; }
+    if (endUs <= startUs) { out[stats_local_day_num(startUs)] += static_cast<double>(durUs); return; }
+    const double scale = static_cast<double>(durUs) / static_cast<double>(endUs - startUs);
+    int64_t cursor = startUs;
+    for (int guard = 0; guard < 60; ++guard) {
+        const int64_t dayNum = stats_local_day_num(cursor);
+        const int64_t nextDayUs = stats_next_day_start_us(cursor);
+        if (nextDayUs <= cursor) { out[dayNum] += static_cast<double>(durUs); return; }
+        const int64_t segEnd = endUs < nextDayUs ? endUs : nextDayUs;
+        out[dayNum] += static_cast<double>(segEnd - cursor) * scale;
+        if (segEnd >= endUs) return;
+        cursor = nextDayUs;
+    }
+    out[stats_local_day_num(cursor)] += static_cast<double>(endUs - cursor) * scale;
+}
+
+// 时长（秒）→ 模板化文案（lang 键 stats.dur.*）。
+static std::wstring stats_fmt_duration(int64_t sec)
+{
+    if (sec <= 0) return lang::tr("stats.dur.zero");
+    wchar_t buf[96]{};
+    const int64_t dd = sec / 86400;
+    const int64_t hh = (sec % 86400) / 3600;
+    const int64_t mm = (sec % 3600) / 60;
+    const int64_t ss = sec % 60;
+    if (dd > 0)      std::swprintf(buf, 96, lang::tr("stats.dur.days_hours"), (long long)dd, (long long)hh);
+    else if (hh > 0) std::swprintf(buf, 96, lang::tr("stats.dur.hours_mins"), (long long)hh, (long long)mm);
+    else if (mm > 0) std::swprintf(buf, 96, lang::tr("stats.dur.mins_secs"), (long long)mm, (long long)ss);
+    else             std::swprintf(buf, 96, lang::tr("stats.dur.secs"), (long long)ss);
+    return buf;
+}
+
+// 图表数值标签短格式（lang 键 stats.short.*）。
+static std::wstring stats_fmt_short(double sec)
+{
+    wchar_t buf[64]{};
+    if (sec < 1.0)    return lang::tr("stats.short.zero");
+    if (sec < 60.0)   { std::swprintf(buf, 64, lang::tr("stats.short.secs"), sec);  return buf; }
+    if (sec < 3600.0) { std::swprintf(buf, 64, lang::tr("stats.short.mins"), sec / 60.0); return buf; }
+    if (sec < 36000.0){ std::swprintf(buf, 64, lang::tr("stats.short.hours1"), sec / 3600.0); return buf; }
+    std::swprintf(buf, 64, lang::tr("stats.short.hours"), sec / 3600.0);
+    return buf;
+}
+
+// 最后阅读相对时间：今天 / 昨天 / N 天前 / 日期（lang 键 stats.rel.*）。
+static std::wstring stats_fmt_relative(int64_t us, int64_t todayNum)
+{
+    if (us <= 0) return lang::tr("stats.rel.unknown");
+    const int64_t diff = todayNum - stats_local_day_num(us);
+    if (diff <= 0) return lang::tr("stats.day.today");
+    if (diff == 1) return lang::tr("stats.rel.yesterday");
+    if (diff <= 30) {
+        wchar_t buf[48]{};
+        std::swprintf(buf, 48, lang::tr("stats.rel.days_ago"), (long long)diff);
+        return buf;
+    }
+    const time_t secs = static_cast<time_t>(us / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(secs, ltm)) return lang::tr("stats.rel.unknown");
+    wchar_t buf[32]{};
+    std::swprintf(buf, 32, lang::tr("stats.rel.date"), ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    return buf;
+}
+
+static std::string stats_data_dir()
+{
+    const std::string docs = plat::documents_dir();
+    if (docs.empty()) return std::string();
+    std::string d = docs;
+    while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+    return d + "/" + g_cfg.appName + "/data/";
+}
+
+static bool stats_open_db(const std::string& file, sqlite3** db)
+{
+    const std::string path = stats_data_dir() + file;
+    if (sqlite3_open_v2(path.c_str(), db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db && *db) { sqlite3_close(*db); *db = nullptr; }
+        return false;
+    }
+    return true;
+}
+
+static void stats_build_day7(StatsData& d)
+{
+    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(now, ltm)) return;
+    for (int i = 0; i < 7; ++i) {
+        struct tm dt = ltm;
+        dt.tm_hour = 12; dt.tm_min = 0; dt.tm_sec = 0;
+        dt.tm_mday -= (6 - i);
+        const time_t t = mktime(&dt);
+        d.day7Num[i] = t >= 0 ? stats_local_day_num(static_cast<int64_t>(t) * 1000000) : 0;
+        if (i == 6) {
+            d.day7Label[i] = w_to_u8(lang::tr("stats.day.today"));
+        } else {
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "%02d/%02d", dt.tm_mon + 1, dt.tm_mday);
+            d.day7Label[i] = buf;
+        }
+    }
+    d.todayNum = d.day7Num[6];
+}
+
+static void stats_load_time_db(StatsData& d)
+{
+    sqlite3* db = nullptr;
+    if (!stats_open_db("Time.db", &db)) return;
+    bool prepared = false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT start_time, end_time, duration FROM reading_time;",
+                           -1, &stmt, nullptr) == SQLITE_OK) {
+        prepared = true;
+        std::map<int64_t, double> perDayUs;
+        int64_t totalUs = 0;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const int64_t s = sqlite3_column_int64(stmt, 0);
+            const int64_t e = sqlite3_column_int64(stmt, 1);
+            int64_t dur = sqlite3_column_int64(stmt, 2);
+            if (dur <= 0 && e > s) dur = e - s;
+            if (dur <= 0) continue;
+            totalUs += dur;
+            stats_split_days(s, e, dur, perDayUs);
+        }
+        d.totalSec = static_cast<int64_t>(totalUs / 1000000.0 + 0.5);
+        for (int i = 0; i < 7; ++i) {
+            auto it = perDayUs.find(d.day7Num[i]);
+            d.day7Sec[i] = it == perDayUs.end() ? 0.0 : it->second / 1000000.0;
+        }
+        auto itToday = perDayUs.find(d.todayNum);
+        d.todaySec = itToday == perDayUs.end()
+            ? 0 : static_cast<int64_t>(itToday->second / 1000000.0 + 0.5);
+        auto has = [&perDayUs](int64_t dayNum) {
+            auto it = perDayUs.find(dayNum);
+            return it != perDayUs.end() && it->second > 0.0;
+        };
+        int64_t cur = -1;
+        if (has(d.todayNum))          cur = d.todayNum;
+        else if (has(d.todayNum - 1)) cur = d.todayNum - 1;
+        int streak = 0;
+        while (cur > 0 && has(cur)) { ++streak; --cur; }
+        d.streak = streak;
+    }
+    if (stmt) sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    d.timeOk = prepared;
+}
+
+static void stats_load_books(StatsData& d)
+{
+    sqlite3* db = nullptr;
+    if (!stats_open_db("Books.db", &db)) return;
+    bool prepared = false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+            "SELECT ifnull(title,''), ifnull(total_time_s,0), ifnull(last_open_us,0),"
+            "       ifnull(path,'') "
+            "FROM books ORDER BY total_time_s DESC LIMIT 10;",
+            -1, &stmt, nullptr) == SQLITE_OK) {
+        prepared = true;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            BookStat b;
+            const char* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+            b.title = t ? std::string(t) : std::string();
+            b.totalSec   = sqlite3_column_int64(stmt, 1);
+            b.lastOpenUs = sqlite3_column_int64(stmt, 2);
+            const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+            const std::string path = p ? std::string(p) : std::string();
+            if (b.title.empty()) {
+                const size_t pos = path.find_last_of("/\\");
+                b.title = pos == std::string::npos ? path : path.substr(pos + 1);
+            }
+            if (b.title.empty()) b.title = w_to_u8(lang::tr("stats.book.unknown"));
+            d.books.push_back(std::move(b));
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    d.booksOk = prepared;
+}
+
+static void stats_load(StatsData& d)
+{
+    stats_build_day7(d);
+    stats_load_time_db(d);
+    stats_load_books(d);
+    for (double v : d.day7Sec) if (v > 0.0) { d.weekTotalSec += static_cast<int64_t>(v + 0.5); ++d.weekActiveDays; }
+}
+
 // B5：主页 HTML 合成（对齐 AppBootstrap::compose_homepage_html 的纯字符串路径；
 // Linux 便携宿主无 g_cHome 容器，直接进主阅读文档管线）。
 static std::string compose_homepage_html()
@@ -422,10 +700,544 @@ static std::string compose_error_html(const std::string& msg)
     return html;
 }
 
+// ============================================================================
+// B6 #3：查找命中列表自绘项（wxPanel + wxDC；双平台同源）
+//   行高 36 DIP 随 DPI 缩放；两行布局：章名行（次要/主文字）+ 上下文行，命中段
+//   按 ctx_hit_off/len 偏移以 accent 高亮；悬停/选中/分隔线走 theme token。
+// ============================================================================
+
+struct FindHit
+{
+    std::string chapter;   // 章名行
+    std::string context;   // 上下文纯文本（UTF-8）
+    size_t hit_off = 0;    // 命中段在 context 内字节偏移
+    size_t hit_len = 0;    // 命中段字节长度
+};
+
+class FindHitList : public wxPanel
+{
+public:
+    std::function<void(int)> OnSelect;
+
+    explicit FindHitList(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        m_scroll = new wxScrollBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+        Bind(wxEVT_PAINT, &FindHitList::OnPaint, this);
+        Bind(wxEVT_MOTION, &FindHitList::OnMotion, this);
+        Bind(wxEVT_LEAVE_WINDOW, &FindHitList::OnLeave, this);
+        Bind(wxEVT_LEFT_DOWN, &FindHitList::OnDown, this);
+        Bind(wxEVT_MOUSEWHEEL, &FindHitList::OnWheel, this);
+        Bind(wxEVT_SCROLL_TOP, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SCROLL_BOTTOM, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SCROLL_LINEUP, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SCROLL_LINEDOWN, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SCROLL_PAGEUP, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SCROLL_PAGEDOWN, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SCROLL_THUMBTRACK, &FindHitList::OnScroll, this);
+        Bind(wxEVT_SIZE, [](wxSizeEvent& e) { e.Skip(); });
+    }
+
+    void SetHits(std::vector<FindHit> hits, std::vector<size_t> plainOffsets)
+    {
+        m_hits = std::move(hits);
+        m_plain = std::move(plainOffsets);
+        m_sel = -1; m_hover = -1; m_top = 0;
+        SyncScroll();
+        Refresh(false);
+    }
+    void Clear()
+    {
+        m_hits.clear(); m_plain.clear();
+        m_sel = -1; m_hover = -1; m_top = 0;
+        SyncScroll();
+        Refresh(false);
+    }
+    int GetSelection() const { return m_sel; }
+    void SetSelection(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(m_hits.size())) return;
+        m_sel = idx;
+        if (idx < m_top) m_top = idx;
+        else if (idx >= m_top + VisRows()) m_top = idx - VisRows() + 1;
+        SyncScroll();
+        Refresh(false);
+    }
+    size_t PlainOffset(int i) const
+    {
+        return i >= 0 && i < static_cast<int>(m_plain.size()) ? m_plain[i] : 0;
+    }
+
+private:
+    std::vector<FindHit> m_hits;
+    std::vector<size_t> m_plain;
+    wxScrollBar* m_scroll = nullptr;
+    int m_sel = -1, m_hover = -1, m_top = 0;
+
+    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    int RowH() const { return std::max(28, static_cast<int>(36 * DpiS())); }
+    int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
+
+    void SyncScroll()
+    {
+        const int maxTop = std::max(0, static_cast<int>(m_hits.size()) - VisRows());
+        m_top = std::clamp(m_top, 0, maxTop);
+        if (m_scroll)
+            m_scroll->SetScrollbar(m_top, VisRows(), static_cast<int>(m_hits.size()), VisRows());
+    }
+    int HitTest(const wxPoint& p) const
+    {
+        const int row = m_top + p.y / RowH();
+        return row >= 0 && row < static_cast<int>(m_hits.size()) ? row : -1;
+    }
+    void OnPaint(wxPaintEvent&);
+    void OnMotion(wxMouseEvent& e) { m_hover = HitTest(e.GetPosition()); Refresh(false); e.Skip(); }
+    void OnLeave(wxMouseEvent&) { m_hover = -1; Refresh(false); }
+    void OnDown(wxMouseEvent& e)
+    {
+        const int r = HitTest(e.GetPosition());
+        if (r >= 0) { SetSelection(r); if (OnSelect) OnSelect(r); }
+    }
+    void OnWheel(wxMouseEvent& e)
+    {
+        const int d = e.GetWheelRotation() > 0 ? -1 : 1;
+        m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_hits.size()) - VisRows()));
+        SyncScroll(); Refresh(false);
+    }
+    void OnScroll(wxScrollEvent&)
+    {
+        if (m_scroll) m_top = m_scroll->GetThumbPosition();
+        SyncScroll(); Refresh(false);
+    }
+};
+
+void FindHitList::OnPaint(wxPaintEvent&)
+{
+    try {
+    wxPaintDC dc(this);
+    const theme::ThemeTokens& t = theme::current();
+    const int rowH = RowH();
+    const wxSize sz = GetClientSize();
+    dc.SetBackground(rgba8(t.window_bg));
+    dc.Clear();
+    const bool sbVis = m_scroll && static_cast<int>(m_hits.size()) > VisRows();
+    if (m_scroll) {
+        m_scroll->Show(sbVis);
+        if (sbVis) m_scroll->SetSize(sz.x - 16, 0, 16, sz.y);
+    }
+    const int sbW = sbVis ? 16 : 0;
+    const int textW = sz.x - sbW;
+    const int pad = static_cast<int>(12 * DpiS());
+    dc.SetFont(*wxNORMAL_FONT);
+
+    for (int i = m_top; i < static_cast<int>(m_hits.size()); ++i) {
+        const int y = (i - m_top) * rowH;
+        if (y >= sz.y) break;
+        const FindHit& h = m_hits[i];
+        const bool sel = i == m_sel;
+        const bool hot = !sel && i == m_hover;
+        wxColor bg = rgba8(t.window_bg);
+        if (sel)      bg = blend_rgba(t.window_bg, t.selection_bg, 20);
+        else if (hot) bg = rgba8(t.hover_bg);
+        dc.SetBrush(bg);
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawRectangle(0, y, textW, rowH);
+
+        if (i + 1 < static_cast<int>(m_hits.size())) {
+            dc.SetPen(rgba8(t.border));
+            dc.DrawLine(pad, y + rowH - 1, textW - pad, y + rowH - 1);
+        }
+
+        dc.SetClippingRegion(0, y, textW, rowH);
+
+        // 行 1：章名（选中=主文字，否则次要文字）
+        dc.SetTextForeground(sel ? rgba8(t.text_primary) : rgba8(t.text_secondary));
+        dc.DrawText(wxString::FromUTF8(h.chapter.c_str()), pad, y + pad / 2);
+
+        // 行 2：上下文（命中段 accent 高亮，偏移 ctx_hit_off/len 还原）
+        const size_t off = std::min(h.hit_off, h.context.size());
+        const size_t len = std::min(h.hit_len, h.context.size() - off);
+        const wxString pre = wxString::FromUTF8(h.context.substr(0, off).c_str());
+        const wxString hit = wxString::FromUTF8(h.context.substr(off, len).c_str());
+        const wxString post = wxString::FromUTF8(h.context.substr(off + len).c_str());
+        const int cy = y + rowH / 2 - dc.GetCharHeight() / 2;
+        int x = pad;
+        dc.SetTextForeground(rgba8(t.text_primary));
+        dc.DrawText(pre, x, cy);
+        x += dc.GetTextExtent(pre).x;
+        dc.SetTextForeground(rgba8(t.accent));
+        dc.DrawText(hit, x, cy);
+        x += dc.GetTextExtent(hit).x;
+        dc.SetTextForeground(rgba8(t.text_primary));
+        dc.DrawText(post, x, cy);
+
+        dc.DestroyClippingRegion();
+    }
+    } catch (const std::exception& e) {
+        wxMessageBox(wxString::FromUTF8(e.what()), L"paint err");
+    } catch (...) {
+        wxMessageBox(L"unknown", L"paint err");
+    }
+}
+
+// ============================================================================
+// B6 #5：章节圆点导航条（wxPanel + wxDC；双平台同源）
+//   竖线 + 普通/高亮圆点 + 章内阅读位置比例线；点击/拖拽跳转章节；悬停跟踪。
+// ============================================================================
+
+class DotNavPanel : public wxPanel
+{
+public:
+    std::function<void(int)> OnJump;
+
+    explicit DotNavPanel(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(16, -1), wxBORDER_NONE)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &DotNavPanel::OnPaint, this);
+        Bind(wxEVT_MOTION, &DotNavPanel::OnMotion, this);
+        Bind(wxEVT_LEAVE_WINDOW, &DotNavPanel::OnLeave, this);
+        Bind(wxEVT_LEFT_DOWN, &DotNavPanel::OnDown, this);
+        Bind(wxEVT_LEFT_UP, &DotNavPanel::OnUp, this);
+    }
+
+    void SetSpineCount(int n)
+    {
+        if (m_count == n) return;
+        m_count = n;
+        m_spine = -1;
+        Refresh(false);
+    }
+    void SetPosition(int spineId, float totalHeightPx, float offsetPx)
+    {
+        if (m_spine == spineId && m_totalH == totalHeightPx && m_offset == offsetPx) return;
+        m_spine = spineId;
+        m_totalH = totalHeightPx;
+        m_offset = offsetPx;
+        Refresh(false);
+    }
+
+private:
+    int m_count = 0, m_spine = -1, m_hover = -1;
+    bool m_drag = false;
+    float m_totalH = 0.0f, m_offset = 0.0f;
+
+    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    int HitSpine(int y) const
+    {
+        if (m_count <= 0) return -1;
+        const wxSize sz = GetClientSize();
+        const double step = static_cast<double>(sz.y) / m_count;
+        if (step <= 0) return -1;
+        return std::clamp(static_cast<int>(y / step), 0, m_count - 1);
+    }
+    void OnPaint(wxPaintEvent&);
+    void OnMotion(wxMouseEvent& e)
+    {
+        if (m_drag) {
+            const int s = HitSpine(e.GetPosition().y);
+            if (s >= 0 && OnJump) OnJump(s);
+            return;
+        }
+        m_hover = HitSpine(e.GetPosition().y);
+        Refresh(false);
+    }
+    void OnLeave(wxMouseEvent&) { m_hover = -1; Refresh(false); }
+    void OnDown(wxMouseEvent& e)
+    {
+        const int s = HitSpine(e.GetPosition().y);
+        if (s >= 0) { m_drag = true; CaptureMouse(); if (OnJump) OnJump(s); }
+    }
+    void OnUp(wxMouseEvent&)
+    {
+        m_drag = false;
+        if (HasCapture()) ReleaseMouse();
+    }
+};
+
+void DotNavPanel::OnPaint(wxPaintEvent&)
+{
+    wxPaintDC dc(this);
+    const theme::ThemeTokens& t = theme::current();
+    const wxSize sz = GetClientSize();
+    const int W = std::max(1, sz.x);
+    const int H = std::max(1, sz.y);
+    const double s = DpiS();
+    const int CX = W / 2;
+
+    dc.SetBackground(rgba8(t.scrollbar_track));
+    dc.Clear();
+
+    if (H <= 0 || m_count <= 0) return;
+
+    const double step = static_cast<double>(H) / m_count;
+    // 普通圆点半径（按章数分档，对齐退役 ScrollBarEx 口径）
+    int dotR = m_count < 30 ? 2 : (m_count < 100 ? 2 : 1);
+    dotR = static_cast<int>(dotR * s);
+    const int activeR = static_cast<int>(6 * s);
+
+    // 串起所有点的浅色竖线
+    if (m_count > 1) {
+        dc.SetPen(wxPen(rgba8(t.scrollbar_dot), static_cast<int>(1 * s)));
+        dc.DrawLine(CX, 0, CX, H);
+    }
+
+    // 普通章节点
+    dc.SetBrush(rgba8(t.scrollbar_dot));
+    dc.SetPen(*wxTRANSPARENT_PEN);
+    for (int i = 0; i < m_count; ++i) {
+        if (i == m_spine) continue;
+        const int y = static_cast<int>((i + 0.5) * step);
+        dc.DrawCircle(CX, y, dotR);
+    }
+
+    // 当前章节点（高亮色；悬停/拖拽不改变其几何）
+    if (m_spine >= 0 && m_spine < m_count) {
+        const int y = static_cast<int>((m_spine + 0.5) * step);
+        dc.SetBrush(rgba8(t.scrollbar_active));
+        dc.DrawCircle(CX, y, activeR);
+    }
+
+    // 章内阅读位置比例线（当前章 offset / 章总高）
+    double ratio = 0.0;
+    if (m_totalH > 0) ratio = std::clamp(static_cast<double>(m_offset) / m_totalH, 0.0, 1.0);
+    const int barY = static_cast<int>(ratio * H);
+    dc.SetPen(wxPen(rgba8(t.scrollbar_active), std::max(1, static_cast<int>(2 * s))));
+    dc.DrawLine(0, barY, W, barY);
+}
+
+// ============================================================================
+// B6 #7：近 7 日时长柱状图（wxDC 自绘；替代退役 D2D 独立 Factory/RenderTarget）
+// ============================================================================
+
+class StatsChartPanel : public wxPanel
+{
+public:
+    explicit StatsChartPanel(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 180), wxBORDER_NONE)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &StatsChartPanel::OnPaint, this);
+    }
+    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
+
+private:
+    const StatsData* m_data = nullptr;
+    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    void OnPaint(wxPaintEvent&);
+};
+
+static double stats_nice_max(double maxSec)
+{
+    static const double kSteps[] = {
+        30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800,
+        21600, 43200, 86400, 172800, 604800, 2592000 };
+    const double want = maxSec < 1.0 ? 1.0 : maxSec * 1.02;
+    for (double v : kSteps) if (v >= want) return v;
+    return (maxSec / 86400.0) < 1.0 ? 86400.0
+        : (static_cast<double>(static_cast<int64_t>(maxSec / 86400.0)) + 1.0) * 86400.0;
+}
+
+void StatsChartPanel::OnPaint(wxPaintEvent&)
+{
+    wxPaintDC dc(this);
+    const theme::ThemeTokens& t = theme::current();
+    const wxSize sz = GetClientSize();
+    const int W = std::max(1, sz.x);
+    const int H = std::max(1, sz.y);
+    const double s = DpiS();
+
+    dc.SetBackground(rgba8(t.window_bg));
+    dc.Clear();
+    dc.SetFont(*wxNORMAL_FONT);
+
+    // 图表标题
+    dc.SetTextForeground(rgba8(t.text_primary));
+    dc.DrawText(wxString::FromUTF8(w_to_u8(lang::tr("stats.chart.title")).c_str()),
+                static_cast<int>(12 * s), static_cast<int>(6 * s));
+
+    const int px0 = static_cast<int>(16 * s), px1 = W - static_cast<int>(16 * s);
+    const int top = static_cast<int>(40 * s), bottom = H - static_cast<int>(30 * s);
+    if (!m_data || bottom <= top + static_cast<int>(20 * s) || px1 <= px0 + static_cast<int>(20 * s)) return;
+
+    double maxSec = 0.0;
+    for (double v : m_data->day7Sec) if (v > maxSec) maxSec = v;
+
+    if (maxSec <= 0.0) {
+        // 7 天内无阅读记录（或库不可读）
+        dc.SetPen(rgba8(t.border));
+        dc.DrawLine(px0, bottom, px1, bottom);
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        const std::string empty = m_data->timeOk
+            ? w_to_u8(lang::tr("stats.chart.empty")) : w_to_u8(lang::tr("stats.chart.no_db"));
+        dc.DrawText(wxString::FromUTF8(empty.c_str()), px0, (top + bottom) / 2);
+        return;
+    }
+
+    const double nice = stats_nice_max(maxSec);
+    const int plotH = bottom - top;
+    const double slot = static_cast<double>(px1 - px0) / 7.0;
+    double barW = slot * 0.5;
+    if (barW > 70.0 * s) barW = 70.0 * s;
+
+    dc.SetPen(rgba8(t.border));
+    dc.DrawLine(px0, bottom, px1, bottom);
+
+    for (int i = 0; i < 7; ++i) {
+        const double cx = px0 + slot * (i + 0.5);
+        const double v = m_data->day7Sec[i];
+        int bh = static_cast<int>(v / nice * plotH);
+        bh = std::clamp(bh, 0, plotH - 1);
+
+        if (v > 0.0) {
+            dc.SetBrush(rgba8(t.accent));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRectangle(static_cast<int>(cx - barW * 0.5), bottom - bh,
+                             static_cast<int>(barW), bh);
+        } else {
+            // 零值占位短柱，保持 7 槽可见
+            dc.SetBrush(rgba8(t.border));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRectangle(static_cast<int>(cx - barW * 0.5), bottom - 3,
+                             static_cast<int>(barW), 2);
+        }
+
+        // 数值标签（柱顶上方居中）
+        const wxString vs = wxString::FromUTF8(w_to_u8(stats_fmt_short(v)).c_str());
+        const wxSize vsz = dc.GetTextExtent(vs);
+        int vy = bottom - bh - 22 * static_cast<int>(s);
+        if (vy < 2 * static_cast<int>(s)) vy = 2 * static_cast<int>(s);
+        dc.SetTextForeground(rgba8(t.accent));
+        dc.DrawText(vs, static_cast<int>(cx - vsz.x / 2.0), vy);
+
+        // 日期标签（基线下方居中）
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        const wxString ds = wxString::FromUTF8(m_data->day7Label[i].c_str());
+        const wxSize dsz = dc.GetTextExtent(ds);
+        dc.DrawText(ds, static_cast<int>(cx - dsz.x / 2.0), bottom + 2 * static_cast<int>(s));
+    }
+}
+
+// ============================================================================
+// B6 #7：Top10 占比条列表（wxPanel + wxDC；排名/书名/比例条/占比/时长/最后阅读）
+// ============================================================================
+
+class StatsBookList : public wxPanel
+{
+public:
+    explicit StatsBookList(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &StatsBookList::OnPaint, this);
+    }
+    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
+    int RowCount() const { return m_data ? static_cast<int>(m_data->books.size()) : 0; }
+    int SuggestHeight() const { return RowCount() * RowH() + 8; }
+
+private:
+    const StatsData* m_data = nullptr;
+    int m_hover = -1;
+    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    int RowH() const { return std::max(28, static_cast<int>(30 * DpiS())); }
+    void OnPaint(wxPaintEvent&);
+};
+
+void StatsBookList::OnPaint(wxPaintEvent&)
+{
+    wxPaintDC dc(this);
+    const theme::ThemeTokens& t = theme::current();
+    const wxSize sz = GetClientSize();
+    const double s = DpiS();
+    dc.SetBackground(rgba8(t.window_bg));
+    dc.Clear();
+    dc.SetFont(*wxNORMAL_FONT);
+
+    if (!m_data) return;
+    if (m_data->books.empty()) {
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        dc.DrawText(wxString::FromUTF8(w_to_u8(lang::tr("stats.books.empty")).c_str()), 12, 12);
+        return;
+    }
+
+    const int rowH = RowH();
+    const int pad = static_cast<int>(12 * s);
+    // 固定列（右起）：最后阅读 120 / 时长 96 / 占比 44 / 比例条 76（DIP）
+    const int wLast = static_cast<int>(120 * s), wDur = static_cast<int>(96 * s);
+    const int wPct = static_cast<int>(44 * s), wBar = static_cast<int>(76 * s);
+    const int right = sz.x - pad;
+    const int xLast = right - wLast;
+    const int xDur = xLast - pad - wDur;
+    const int xPct = xDur - pad - wPct;
+    const int xBar = xPct - pad - wBar;
+
+    const int64_t first = m_data->books.empty() ? 0 : m_data->books.front().totalSec;
+
+    for (size_t idx = 0; idx < m_data->books.size(); ++idx) {
+        const BookStat& bk = m_data->books[idx];
+        const int y = static_cast<int>(idx * rowH);
+        if (y >= sz.y) break;
+
+        wxColor bg = rgba8(t.window_bg);
+        dc.SetBrush(bg);
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawRectangle(0, y, sz.x, rowH);
+
+        // 排名（次要文字，右对齐）
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        wxString rank;
+        rank.Printf(L"%llu.", static_cast<unsigned long long>(idx + 1));
+        const wxSize rsz = dc.GetTextExtent(rank);
+        dc.DrawText(rank, pad, y + (rowH - rsz.y) / 2);
+        int x = pad + static_cast<int>(28 * s) + pad;
+
+        // 比例条：轨道 = 背景与边框 50% 混合，填充 = accent × 占比（相对第一名）
+        const int barH = static_cast<int>(8 * s);
+        const int by = (y + rowH - barH) / 2;
+        dc.SetBrush(blend_rgba(t.window_bg, t.border, 50));
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawRectangle(xBar, by, wBar, barH);
+        const int pct = first > 0
+            ? std::clamp(static_cast<int>(bk.totalSec * 100.0 / first + 0.5), 0, 100) : 0;
+        if (pct > 0) {
+            dc.SetBrush(rgba8(t.accent));
+            dc.DrawRectangle(xBar, by, wBar * pct / 100, barH);
+        }
+
+        // 书名（主文字，裁剪省略由行宽裁切承担）
+        dc.SetTextForeground(rgba8(t.text_primary));
+        const int titleW = std::max(0, xBar - pad - x);
+        if (titleW > 0) {
+            dc.SetClippingRegion(x, y, titleW, rowH);
+            dc.DrawText(wxString::FromUTF8(bk.title.c_str()), x, y + (rowH - dc.GetCharHeight()) / 2);
+            dc.DestroyClippingRegion();
+        }
+
+        // 占比 / 累计时长 / 最后阅读（次要文字）
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        wxString pctTxt; pctTxt.Printf(L"%d%%", pct);
+        const wxSize psz = dc.GetTextExtent(pctTxt);
+        dc.DrawText(pctTxt, xPct + wPct - psz.x, y + (rowH - psz.y) / 2);
+        dc.DrawText(wxString::FromUTF8(w_to_u8(stats_fmt_duration(bk.totalSec)).c_str()),
+                    xDur, y + (rowH - dc.GetCharHeight()) / 2);
+        dc.DrawText(wxString::FromUTF8(w_to_u8(stats_fmt_relative(bk.lastOpenUs, m_data->todayNum)).c_str()),
+                    xLast, y + (rowH - dc.GetCharHeight()) / 2);
+
+        // 分隔线：1px border，最后一行不画
+        if (idx + 1 < m_data->books.size()) {
+            dc.SetPen(rgba8(t.border));
+            dc.DrawLine(pad, y + rowH - 1, right, y + rowH - 1);
+        }
+    }
+}
+
 struct HostState {
     wxSplitterWindow* splitter = nullptr;
     wxTreeCtrl* toc = nullptr;
     wxWindow* canvas = nullptr;
+    wxPanel* canvasWrap = nullptr;   // B6：画布 + 圆点导航条横向容器
+    DotNavPanel* nav = nullptr;     // B6 #5：章节圆点导航
     wxStatusBar* status = nullptr;
     wxMenuBar* menubar = nullptr;
 
@@ -449,10 +1261,10 @@ struct HostState {
     float doc_h = 0.0f;
     float zoom = 1.0f;
 
-    // ---- B5：查找条（#2） ----
+    // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
     wxTextCtrl* findText = nullptr;
-    wxListBox*  findHits = nullptr;
+    FindHitList* findHits = nullptr;
     std::vector<size_t> hitOffsets;
     std::string chapterPlain;
     int findSel = -1;
@@ -556,6 +1368,7 @@ void render_current_chapter() {
     }
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - h));
     g_host.canvas->Refresh(false);
+    sync_nav();
 }
 
 void on_paint(wxPaintEvent&) {
@@ -761,6 +1574,7 @@ static void schedule_tooltip(const std::string& text, const wxPoint& pos)
 
 static void run_find_impl()
 {
+    try {
     if (!g_host.findText || !g_host.findHits) return;
     const std::string q = to_lower(w_to_u8(g_host.findText->GetValue().ToStdWstring()));
     g_host.hitOffsets.clear();
@@ -768,20 +1582,38 @@ static void run_find_impl()
     g_host.findSel = -1;
     if (q.empty()) return;
 
+    std::string chap;
+    if (g_host.book) chap = g_host.book->get_chapter_name_by_id(g_host.cur_spine);
+    if (chap.empty()) chap = "Chapter " + std::to_string(g_host.cur_spine + 1);
+
     const std::string plain = g_host.chapterPlain;
     const std::string hay = to_lower(plain);
+    std::vector<FindHit> hits;
+    std::vector<size_t> offsets;
     size_t pos = 0;
     while ((pos = hay.find(q, pos)) != std::string::npos) {
-        g_host.hitOffsets.push_back(pos);
+        offsets.push_back(pos);
         const size_t begin = std::max<size_t>(0, pos - 12);
-        std::string snip = plain.substr(begin, q.size() + 24);
-        g_host.findHits->Append(wxString::FromUTF8(snip.c_str()));
+        const size_t ctxLen = std::min(q.size() + 24, plain.size() - begin);
+        FindHit h;
+        h.chapter = chap;
+        h.context = plain.substr(begin, ctxLen);
+        h.hit_off = pos - begin;
+        h.hit_len = std::min(q.size(), h.context.size() - h.hit_off);
+        hits.push_back(std::move(h));
         pos += q.size();
     }
+    g_host.hitOffsets = std::move(offsets);
+    g_host.findHits->SetHits(std::move(hits), g_host.hitOffsets);
     if (!g_host.hitOffsets.empty()) {
         g_host.findSel = 0;
         g_host.findHits->SetSelection(0);
         jump_to_hit_impl();
+    }
+    } catch (const std::exception& e) {
+        wxMessageBox(wxString::FromUTF8(e.what()), L"find err");
+    } catch (...) {
+        wxMessageBox(L"unknown", L"find err");
     }
 }
 
@@ -850,8 +1682,17 @@ wxWindow* create_host(wxWindow* parent) {
 
     g_host.toc = new wxTreeCtrl(g_host.splitter, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                 wxTR_DEFAULT_STYLE | wxTR_HIDE_ROOT);
-    g_host.canvas = new wxWindow(g_host.splitter, wxID_ANY);
+    // B6 #5：画布 + 圆点导航条横向容器（导航条作为分栏第二窗的右侧窄条）。
+    g_host.canvasWrap = new wxPanel(g_host.splitter, wxID_ANY);
+    g_host.canvas = new wxWindow(g_host.canvasWrap, wxID_ANY);
     g_host.canvas->SetBackgroundStyle(wxBG_STYLE_PAINT);
+    g_host.nav = new DotNavPanel(g_host.canvasWrap);
+    auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
+    wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
+    wrapSizer->Add(g_host.nav, 0, wxEXPAND);
+    g_host.canvasWrap->SetSizer(wrapSizer);
+    g_host.nav->OnJump = [](int spine) { host::goto_spine(spine); };
+    g_host.nav->Show(g_cfg.displayScrollBar);
 
     g_host.canvas->Bind(wxEVT_PAINT, on_paint);
     // B5：尺寸变化 60ms 防抖重排（避免 GTK 拖动分栏时逐帧重建文档）。
@@ -873,8 +1714,8 @@ wxWindow* create_host(wxWindow* parent) {
         switch (e.GetKeyCode()) {
         case WXK_PAGEUP:   page_delta(-1); return;
         case WXK_PAGEDOWN: page_delta(+1); return;
-        case WXK_HOME:      g_host.scroll_y = 0.0f; g_host.canvas->Refresh(false); return;
-        case WXK_END:       if (g_host.doc_h > 0) g_host.scroll_y = g_host.doc_h; g_host.canvas->Refresh(false); return;
+        case WXK_HOME:      g_host.scroll_y = 0.0f; g_host.canvas->Refresh(false); sync_nav(); return;
+        case WXK_END:       if (g_host.doc_h > 0) g_host.scroll_y = g_host.doc_h; g_host.canvas->Refresh(false); sync_nav(); return;
         case WXK_UP:        scroll_by(-40); return;
         case WXK_DOWN:     scroll_by(+40); return;
         case WXK_SPACE:    page_delta(+1); return;
@@ -922,6 +1763,7 @@ wxWindow* create_host(wxWindow* parent) {
     // batch17：拖放目标挂在画布/目录树/分栏窗口三处（GTK 按最深注册窗口
     // 命中，children 未注册时事件落到父窗口）
     g_host.canvas->SetDropTarget(new BookDropTarget());
+    g_host.canvasWrap->SetDropTarget(new BookDropTarget());
     g_host.toc->SetDropTarget(new BookDropTarget());
     g_host.splitter->SetDropTarget(new BookDropTarget());
 
@@ -934,7 +1776,9 @@ wxWindow* create_host(wxWindow* parent) {
     auto* btnPrev  = new wxButton(g_host.findBar, wxID_ANY, L"‹");
     auto* btnNext  = new wxButton(g_host.findBar, wxID_ANY, L"›");
     auto* btnClose = new wxButton(g_host.findBar, wxID_CANCEL, L"×");
-    g_host.findHits = new wxListBox(g_host.findBar, wxID_ANY, wxDefaultPosition, wxSize(260, 90));
+    // B6 #3：命中列表自绘面板（wxPanel + wxDC；行高 DPI / 上下文命中段高亮）
+    g_host.findHits = new FindHitList(g_host.findBar);
+    g_host.findHits->SetMinSize(wxSize(260, 90));
     findSizer->Add(g_host.findText, 0, wxALIGN_CENTER | wxALL, 4);
     findSizer->Add(btnPrev, 0, wxALIGN_CENTER | wxALL, 2);
     findSizer->Add(btnNext, 0, wxALIGN_CENTER | wxALL, 2);
@@ -949,7 +1793,7 @@ wxWindow* create_host(wxWindow* parent) {
     btnPrev->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { find_next_impl(false); });
     btnNext->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { find_next_impl(true); });
     btnClose->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { close_find_bar_impl(); });
-    g_host.findHits->Bind(wxEVT_LISTBOX, [](wxCommandEvent&) { jump_to_hit_impl(); });
+    g_host.findHits->OnSelect = [](int) { jump_to_hit_impl(); };
 
     // B5：tooltip 弹层（#11）——延迟定时器入 wxTimer；内容经 offscreen 位图通道等价。
     g_host.tooltip = new wxPopupTransientWindow(g_host.canvas);
@@ -982,10 +1826,10 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.hookTimer->Start(500);
 
     if (g_cfg.displayTOC) {
-        g_host.splitter->SplitVertically(g_host.toc, g_host.canvas, 220);
+        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
     } else {
         g_host.toc->Hide();
-        g_host.splitter->Initialize(g_host.canvas);
+        g_host.splitter->Initialize(g_host.canvasWrap);
     }
     render_current_chapter();
     register_portable_contract();   // B2：中性宿主契约命令面接线
@@ -1104,13 +1948,26 @@ void apply_theme_and_relayout() {
 }
 
 void toggle_toc(bool show) {
-    if (!g_host.splitter || !g_host.toc || !g_host.canvas) return;
+    if (!g_host.splitter || !g_host.toc || !g_host.canvasWrap) return;
     if (show && !g_host.splitter->IsSplit()) {
         g_host.toc->Show();
-        g_host.splitter->SplitVertically(g_host.toc, g_host.canvas, 220);
+        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
     } else if (!show && g_host.splitter->IsSplit()) {
         g_host.splitter->Unsplit(g_host.toc);
     }
+}
+
+// B6 #5：把当前章 / 阅读位置同步到圆点导航条（无书/主页时空计数清屏）。
+void sync_nav()
+{
+    if (!g_host.nav) return;
+    if (!g_host.book || g_host.homeActive) {
+        g_host.nav->SetSpineCount(0);
+        return;
+    }
+    const int count = static_cast<int>(g_host.book->get_spine().size());
+    g_host.nav->SetSpineCount(count);
+    g_host.nav->SetPosition(g_host.cur_spine, g_host.doc_h, g_host.scroll_y);
 }
 
 void scroll_by(int dy) {
@@ -1123,6 +1980,7 @@ void scroll_by(int dy) {
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
     }
     g_host.canvas->Refresh(false);
+    sync_nav();
 }
 
 void page_delta(int delta) {
@@ -1276,41 +2134,60 @@ void show_preferences_dialog()
 
     toggle_toc(g_cfg.displayTOC);
     if (g_host.menubar) g_host.menubar->Show(g_cfg.displayMenuBar);
+    if (g_host.nav) g_host.nav->Show(g_cfg.displayScrollBar);
+    if (g_host.canvasWrap) g_host.canvasWrap->Layout();
     render_current_chapter();
 }
 
-// ---- 阅读统计（#6 框架：只读记录汇总；D2D 图表渲染顺延 B6） ----
+// ---- 阅读统计（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台同源自绘） ----
 void show_stats_dialog()
 {
-    wxDialog dlg(parent_frame(), wxID_ANY, L"阅读统计", wxDefaultPosition, wxSize(420, -1));
+    StatsData data;
+    stats_load(data);
+
+    wxDialog dlg(parent_frame(), wxID_ANY,
+                 wxString::FromUTF8(w_to_u8(lang::tr("stats.title")).c_str()),
+                 wxDefaultPosition, wxSize(620, 520));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    const int64_t totalSec = g_recorder ? g_recorder->getTotalTime() : 0;
     const BookRecord& rec = g_recorder ? g_recorder->m_book_record : BookRecord{};
+    const int64_t dayAvg = data.weekActiveDays > 0 ? data.weekTotalSec / data.weekActiveDays : 0;
 
     std::ostringstream os;
-    os << "总阅读时长：" << w_to_u8(seconds2string(totalSec)) << "\n"
-       << "当前书打开次数：" << rec.openCount << "\n"
-       << "当前书字数：" << rec.totalWords << "\n"
-       << "当前章节：" << g_host.cur_spine + 1 << " / 偏移：" << static_cast<int>(g_host.scroll_y);
+    os << w_to_u8(stats_fmt_duration(data.totalSec))
+       << "  ｜ " << w_to_u8(lang::tr("stats.summary.today"))
+       << w_to_u8(stats_fmt_duration(data.todaySec))
+       << "  ｜ " << w_to_u8(lang::tr("stats.summary.streak")) << data.streak
+       << w_to_u8(lang::tr("stats.summary.streak_unit"))
+       << "\n" << w_to_u8(lang::tr("stats.summary.week_total"))
+       << w_to_u8(stats_fmt_duration(data.weekTotalSec))
+       << "  ｜ " << w_to_u8(lang::tr("stats.summary.daily_avg"))
+       << w_to_u8(stats_fmt_duration(dayAvg))
+       << "\n当前书打开次数：" << rec.openCount
+       << "　当前书字数：" << rec.totalWords;
     root->Add(new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(os.str().c_str())),
         0, wxALL, 10);
 
-    auto* frags = new wxListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(380, 140));
-    if (g_recorder) {
-        for (const auto& f : g_recorder->m_time_frag) {
-            std::string line = f.title.empty() ? f.path : f.title;
-            if (!f.chapter.empty()) line += " — " + f.chapter;
-            frags->Append(wxString::FromUTF8(line.c_str()));
-        }
-    }
-    root->Add(frags, 1, wxALL | wxEXPAND, 10);
-    root->Add(new wxStaticText(&dlg, wxID_ANY, L"（统计图表渲染顺延 B6；本框为只读记录汇总）"),
-        0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    // B6 #7：近 7 日时长柱状图（wxDC 自绘面板）
+    auto* chart = new StatsChartPanel(&dlg);
+    chart->SetData(&data);
+    chart->SetMinSize(wxSize(560, 180));
+    root->Add(chart, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
+
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+                  wxString::FromUTF8(w_to_u8(lang::tr("stats.books.title")).c_str())),
+              0, wxLEFT | wxRIGHT | wxTOP, 10);
+
+    // B6 #7：Top10 占比条列表（wxDC 自绘面板）
+    auto* books = new StatsBookList(&dlg);
+    books->SetData(&data);
+    books->SetMinSize(wxSize(560, books->SuggestHeight()));
+    root->Add(books, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
 
     auto* btns = dlg.CreateButtonSizer(wxOK);
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
+    dlg.SetMinSize(wxSize(600, -1));
     dlg.Fit();
     dlg.ShowModal();
 }
@@ -1492,5 +2369,3 @@ void poll_test_hooks()
 }
 
 } // namespace ui_portable
-
-#endif // !__WXMSW__

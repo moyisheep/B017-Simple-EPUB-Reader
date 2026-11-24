@@ -261,16 +261,9 @@ set(CORE_GUMBO_SOURCES
     third_party/litehtml/src/gumbo/src/vector.c
 )
 
-# MML2SVG（batch15 处置）：TU 深度 Windows——MML2SVG.h 无条件 Windows.h/Shlobj.h，
-# MML2SVG.cpp 用 WideCharToMultiByte/MultiByteToWideChar（w2a/a2w）与
-# SHGetFolderPathW(CSIDL_FONTS)（FreeType 字体目录解析）。消费方仅为
-# src/SimpleReader/ToolsWin.h/tools_win.cpp（E2 拆分后的 Win32 平台件，Windows
-# 分支专属）——Linux 无任何消费方，按任务书「仅 Windows 功能用
-# → CMake 条件排除」处置；Linux 化属 MathML 功能跨平台时的独立工作量。
-set(CORE_MML2SVG_SOURCES src/MML2SVG/MML2SVG.cpp)
-if(NOT WIN32)
-    set(CORE_MML2SVG_SOURCES "")
-endif()
+# MML2SVG（B6 退役）：TU 深度 Windows（Windows.h/Shlobj.h/w2a/a2w/字体目录枚举），
+# 唯一消费方 tools_win.cpp 随旧壳簇退役归档；本批移出 core 源集，文件 B7 物理删除。
+set(CORE_MML2SVG_SOURCES "")
 
 add_library(core STATIC
     ${CORE_BOOK_SOURCES}
@@ -411,97 +404,143 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Commands.cpp
     )
 
-    if(WIN32)
-        # E2 拆分（03 报告迁移步骤 2）：Tools.cpp → tools_text.cpp（可移植纯算
-        # 法：仅标准库+litehtml/gumbo/blake3）+ tools_win.cpp（Win32 平台件）。
-        set(APP_WX_PLATFORM_SOURCES
-            src/SimpleReader/tools_text.cpp
-            src/SimpleReader/tools_win.cpp
+    # B6：旧 Win32 壳退役回滚开关。默认 OFF = 双平台统一走中性宿主 wx_portable_host；
+    # ON 时 Windows app_wx 编入归档旧壳簇（legacy/win32_shell/，源码在位可回溯，
+    # 正式回滚以本批 commit 的 git revert 为准）。
+    option(SIMPLEADER_LEGACY_WIN32_SHELL "B6 回滚：Windows app_wx 编入归档旧 Win32 壳" OFF)
+
+    # B6：双平台中性宿主源集（入口 wx_main_portable.cpp + 宿主 wx_portable_host.cpp）。
+    # 渲染经 IRenderTarget/IMetrics 直连 Skia/Software 中性后端，不经过旧 D2D/DWrite/
+    # GDI 上屏通道。
+    set(APP_WX_PORTABLE_SOURCES
+        src/ui/wx_main_portable.cpp
+        src/ui/wx_portable_host.cpp
+        ${APP_WX_COMMON_SOURCES}
+        src/SimpleReader/tools_text.cpp
+        src/render/HeadlessRenderer.cpp
+    )
+    if(SIMPLEADER_SKIA)
+        set(APP_WX_PORTABLE_RENDER
+            src/render/SkiaBackend.cpp
+            src/render/SkiaMetrics.cpp
         )
-        # batch31 替换 R1：渲染后端按 SIMPLEADER_SKIA 切换——
-        #   skia     ：SimpleContainer 内部 #ifdef 切 SkiaMetrics + SkiaWindowBackend
-        #             （GDI 上屏），D2DBackend/DWriteMetrics 退出构建（D2D 暂时取消）；
-        #   software ：DWriteMetrics + D2DBackend（回滚开关 = SIMPLEADER_BACKEND=software）
-        if(SIMPLEADER_SKIA)
-            set(APP_WX_RENDER_SOURCES
-                src/render/SkiaBackend.cpp
-                src/render/SkiaMetrics.cpp
-                src/render/SkiaWindowBackend.cpp
+    else()
+        set(APP_WX_PORTABLE_RENDER
+            src/render/SoftwareBackend.cpp
+        )
+    endif()
+
+    if(WIN32)
+        if(NOT SIMPLEADER_LEGACY_WIN32_SHELL)
+            # ---- B6 默认：中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
+            set(APP_WX_SOURCES
+                ${APP_WX_PORTABLE_SOURCES}
+                ${APP_WX_PORTABLE_RENDER}
+            )
+
+            add_executable(app_wx WIN32 ${APP_WX_SOURCES})
+
+            source_group("ui" FILES src/ui/wx_main_portable.cpp src/ui/wx_portable_host.cpp)
+            source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
+
+            target_include_directories(app_wx
+                PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+                    $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+                    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+                    ${SR_TOMLPP_INCLUDE_DIR}
+                    ${STB_INCLUDE_DIR}
+            )
+            target_compile_features(app_wx PRIVATE cxx_std_20)
+
+            if(SIMPLEADER_SKIA)
+                target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+            endif()
+
+            target_link_libraries(app_wx
+                PRIVATE
+                    core
+                    recorder
+                    ${SR_WX_LIBS}
+                    $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
             )
         else()
-            set(APP_WX_RENDER_SOURCES
-                src/render/DWriteMetrics.cpp        # M-1：IMetrics 的 DWrite 实现（度量回调转发目标）
-                src/render/D2DBackend.cpp           # M-2：IRenderTarget 的 D2D 实现（绘制主体）
+            # ---- B6 回滚分支：归档旧 Win32 壳（legacy/win32_shell/src/，源码在位） ----
+            # 正式回滚以本批 commit 的 git revert 为准；本分支供源码回溯，不随默认构建编译。
+            set(SR_LEGACY_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/legacy/win32_shell/src)
+            set(APP_WX_LEGACY_RENDER
+                ${SR_LEGACY_ROOT}/render/SkiaBackend.cpp
+                ${SR_LEGACY_ROOT}/render/SkiaMetrics.cpp
+                ${SR_LEGACY_ROOT}/render/SkiaWindowBackend.cpp
+            )
+            set(APP_WX_SOURCES
+                ${SR_LEGACY_ROOT}/ui/wx_main.cpp
+                ${SR_LEGACY_ROOT}/ui/wx_shell.cpp
+                ${APP_WX_COMMON_SOURCES}
+                src/SimpleReader/tools_text.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/tools_win.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/RenderHost.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/TabManager.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/ViewWindow.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/SimpleContainer.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/VirtualDoc.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/TocPanel.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/ScrollBar.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/Tooltip.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/ImageView.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/FontPanel.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/StatsPanel.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/HomePage.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/AppBootstrap.cpp
+                ${SR_LEGACY_ROOT}/SimpleReader/MemoryFontLoader.cpp
+                ${APP_WX_LEGACY_RENDER}
+            )
+
+            add_executable(app_wx WIN32
+                ${APP_WX_SOURCES}
+                ${SR_LEGACY_ROOT}/SimpleReader/resource.rc
+            )
+
+            target_include_directories(app_wx
+                PRIVATE
+                    ${SR_LEGACY_ROOT}/ui
+                    ${SR_LEGACY_ROOT}/render
+                    ${SR_LEGACY_ROOT}/SimpleReader
+                    ${SR_LEGACY_ROOT}/SimpleReader/res
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+                    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+                    ${SR_TOMLPP_INCLUDE_DIR}
+                    ${STB_INCLUDE_DIR}
+            )
+            target_compile_features(app_wx PRIVATE cxx_std_20)
+            target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+            target_link_libraries(app_wx
+                PRIVATE
+                    core
+                    recorder
+                    ${SR_WX_LIBS}
+                    unofficial::skia::skia
+                    d2d1
+                    dwrite
+                    d3d11
+                    dxgi
+                    gdiplus
+                    gdi32
+                    winmm
+                    windowscodecs
+                    shlwapi
             )
         endif()
-        set(APP_WX_SOURCES
-            src/ui/wx_main.cpp
-            src/ui/wx_shell.cpp
-            ${APP_WX_COMMON_SOURCES}
-            ${APP_WX_PLATFORM_SOURCES}
-            src/SimpleReader/RenderHost.cpp
-            src/SimpleReader/TabManager.cpp       # S-1 阶段 2：多标签文档实例管理
-            src/SimpleReader/ViewWindow.cpp
-            src/SimpleReader/SimpleContainer.cpp
-            src/SimpleReader/VirtualDoc.cpp
-            src/SimpleReader/TocPanel.cpp
-            src/SimpleReader/ScrollBar.cpp
-            src/SimpleReader/Tooltip.cpp
-            src/SimpleReader/ImageView.cpp
-            src/SimpleReader/FontPanel.cpp
-            src/SimpleReader/StatsPanel.cpp
-            src/SimpleReader/HomePage.cpp
-            src/SimpleReader/AppBootstrap.cpp
-            src/SimpleReader/MemoryFontLoader.cpp
-            ${APP_WX_RENDER_SOURCES}
-        )
-
-        add_executable(app_wx WIN32
-            ${APP_WX_SOURCES}
-            src/SimpleReader/resource.rc
-        )
-
-        source_group("ui" FILES src/ui/wx_main.cpp src/ui/wx_shell.cpp)
-        source_group("render" FILES ${APP_WX_RENDER_SOURCES})
-        source_group("SimpleReader" FILES ${APP_WX_SOURCES})
-
-        target_include_directories(app_wx
-            PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader/res
-                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
-                ${SR_TOMLPP_INCLUDE_DIR}
-                ${STB_INCLUDE_DIR}
-        )
-        target_compile_features(app_wx PRIVATE cxx_std_20)
-
-        if(SIMPLEADER_SKIA)
-            target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
-        endif()
-
-        target_link_libraries(app_wx
-            PRIVATE
-                core
-                recorder
-                ${SR_WX_LIBS}
-                $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
-                d2d1
-                dwrite
-                d3d11
-                dxgi
-                gdiplus
-                gdi32
-                winmm
-                windowscodecs
-                shlwapi
-        )
 
         # 运行时部署（lang 语言包 + pdfium.dll + 依赖第三方 DLL）
         # batch31（用户要求）：vcpkg classic 模式无自动 DLL 部署——miniz.dll 只装在
@@ -546,36 +585,15 @@ if(SIMPLEADER_BUILD_WX)
             COMMENT "Deploy lang packs + pdfium.dll + vcpkg runtime DLLs (app_wx)"
         )
     else()
-        # Linux / macOS：wxGTK3 宿主 + 光栅后端，无 HWND / D2D / GDI+。
-        # batch15：SimpleReader 层全量推进——Theme/AppSettings/AppStates/Timer/Lang
-        # 已去 Windows 化（plat:: 等价物 / 条件化 include），经 COMMON 源集共用；
-        # batch23：AppSettings.cpp 已迁至 TOML 引擎（INI 读取代码 #ifdef _WIN32
-        # 包裹作迁移期兼容），Linux 直接 TOML-only；
-        # E7：tools_text.cpp 接入 Linux 源集（blake3 已是两平台 REQUIRED 依赖，
-        # batch13 注解除；Linux 当前无调用方，编入作可移植性编译兜底）。
-        # 深度 Win32 TU 保持 Windows 分支专属（batch15 报告 §TU 表）：
-        #   tools_win.cpp    DWrite/HDC/ComPtr/POINT（工具重镇，portable host 无调用；
-        #   StatsPanel.cpp   D2D/DWrite/shlobj 图表重镇（任务书明示允许排除）
-        # B2：Commands.cpp 已随 COMMON 源集双份共享（经 HostContract 中性契约）。
+        # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
+        # 无 HWND / D2D / GDI+。B6 起双平台共用 APP_WX_PORTABLE_SOURCES 源集。
+        # B2：Commands.cpp 随 COMMON 源集双份共享（经 HostContract 中性契约）。
         # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
         #（SoftwareBackend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
         set(APP_WX_SOURCES
-            src/ui/wx_main_linux.cpp
-            src/ui/wx_portable_host.cpp
-            ${APP_WX_COMMON_SOURCES}
-            src/SimpleReader/tools_text.cpp
-            src/render/HeadlessRenderer.cpp
+            ${APP_WX_PORTABLE_SOURCES}
+            ${APP_WX_PORTABLE_RENDER}
         )
-        if(SIMPLEADER_SKIA)
-            list(APPEND APP_WX_SOURCES
-                src/render/SkiaBackend.cpp
-                src/render/SkiaMetrics.cpp
-            )
-        else()
-            list(APPEND APP_WX_SOURCES
-                src/render/SoftwareBackend.cpp
-            )
-        endif()
 
         add_executable(app_wx ${APP_WX_SOURCES})
 

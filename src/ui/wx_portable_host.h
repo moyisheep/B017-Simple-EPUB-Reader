@@ -1,13 +1,11 @@
 #pragma once
 // ============================================================================
-// wx 可移植宿主接口（Linux 壳 / wxGTK 专属实现，__WXMSW__ 下不编入）。
+// wx 可移植宿主接口（双平台唯一中性宿主：Windows wxMSW / Linux wxGTK3 同源）。
 //
-// B5：在 B2/B3/B4 既有命令面 + 标签快照存储之上，补齐 Linux 宿主主体交互：
-//   主页兜底 / 查找条 / 目录交互 / tooltip 弹层 / 图片窗 / 偏好与统计对话框 /
-//   书签命令 / 测试钩子 / 截图通道。实现体见 wx_portable_host.cpp。
+// B6：本宿主提为双平台唯一 UI 壳；实现体见 wx_portable_host.cpp。
+// 交互面：主页兜底 / 查找条 / 目录交互 / tooltip 弹层 / 图片窗 / 偏好与统计
+// 对话框 / 书签命令 / 测试钩子 / 截图通道。未落地旧功能在入口菜单标禁用态。
 // ============================================================================
-
-#if !defined(__WXMSW__)
 
 #include <cstdint>
 #include <functional>
@@ -34,6 +32,7 @@ void toggle_toc(bool show);
 void scroll_by(int dy);
 void page_delta(int delta);
 void zoom_delta(float factor);
+void sync_nav();
 void zoom_reset();
 void font_size_delta(int delta);
 
@@ -54,10 +53,10 @@ void open_find_bar();
 void close_find_bar();
 void find_next(bool forward);
 
-// 偏好设置对话框（#39：Linux 对等接线；TOML 持久化与 Win 壳同源 g_cfg）。
+// 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
 void show_preferences_dialog();
 
-// 阅读统计对话框（#6 框架：只读记录汇总；图表渲染顺延 B6）。
+// 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
 void show_stats_dialog();
 
 // 书签：当前章+偏移落记录；列表标签；按列表下标跳回。
@@ -88,5 +87,3 @@ void set_bookmarks_changed_sink(std::function<void()> sink);
 void poll_test_hooks();
 
 } // namespace ui_portable
-
-#endif // !__WXMSW__
