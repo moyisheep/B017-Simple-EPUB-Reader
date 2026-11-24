@@ -15,6 +15,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <map>
 #include <string>
 
 namespace plat {
@@ -50,6 +53,70 @@ std::string temp_dir();        // 临时目录（Win: GetTempPath）
 std::string exe_dir();         // 可执行文件所在目录
 int         dpi_for_system();  // 系统 DPI（96 = 100%）
 int         dpi_for_window(void* native_window);  // 平台句柄：Windows=HWND，Linux=nullptr→系统值
+
+// ---------- wstring 边界（Book::load(std::wstring) 旧接口遗留；core 内部一律 UTF-8 窄串） ----------
+// 宽字符串 ↔ UTF-8：Windows wchar_t=UTF-16，Linux wchar_t=UTF-32，平台后端各自译码。
+std::string     wstring_to_utf8(const std::wstring& w);
+std::wstring    utf8_to_wstring(const std::string& utf8);
+
+// ---------- 文件系统 / 句柄边界（UTF-8 窄串入参，平台后端转原生宽/窄形式） ----------
+// UTF-8 路径 → 原生 fs::path（Win=宽路径构造，规避窄构造按 ANSI 解释；POSIX=字节透传）。
+std::filesystem::path fs_path_from_utf8(const std::string& utf8);
+// 以 UTF-8 路径打开文件（mode 为 ASCII，如 "rb"/"wb"）；失败返回 nullptr。
+FILE* fopen_utf8(const std::string& path, const char* mode);
+// 64 位偏移定位（Win: _fseeki64/_ftelli64；POSIX: LP64 fseek/ftell）。
+int      fseek64(FILE* f, long long offset, int origin);
+long long ftell64(FILE* f);
+
+// ---------- 环境变量 ----------
+std::string get_env(const char* name);                 // 未设置/空 → 空串
+void        set_env(const char* name, const char* value);  // value=nullptr/空 → 清除
+
+// ---------- 配置目录（UTF-8，尾部分隔符） ----------
+// SR_SETTINGS_DIR 覆盖；否则 Win=%APPDATA%/SimpleReader，
+// Linux=$XDG_CONFIG_HOME/SimpleReader 或 ~/.config/SimpleReader。
+std::string config_dir();
+
+// ---------- 调试输出（Win: OutputDebugStringA；Linux: stderr） ----------
+void debug_output(const char* msg);
+
+// ---------- 系统 UI 语言是否为中文 ----------
+bool system_lang_is_zh();
+
+// ---------- 线程安全 localtime（Win: localtime_s；POSIX: localtime_r） ----------
+std::tm* localtime_port(const std::time_t* t, std::tm* out);
+
+// ---------- 旧 INI 迁移中性快照（platform 后端填充；AppSettings 映射落 TOML） ----------
+struct LegacyIni {
+    bool present = false;
+    int  night_mode = 0, page_mode = 0, ui_lang = 0, page_preset = 0;
+    bool comic_rtl = false, comic_fit_width = true;
+    bool enableCSS = true, enableJS = false, enableEPUBFonts = true,
+         enableGlobalCSS = true, enableScrollAnimation = false,
+         enableHoverPreview = true, enableClickPreview = true,
+         enableCustomFont = false, enableFontRealtimePreview = true,
+         displayTOC = true, displayStatusBar = true, displayMenuBar = true,
+         displayScrollBar = true, displayToolbar = true, displayFrameRate = true;
+    int   font_size = 16;
+    float line_height = 1.5f;
+    int   document_width = 600;
+    int   page_w_mm = 210, page_h_mm = 297, page_margin_mm = 20, tooltip_width = 500;
+    std::string font_name;
+    std::string background;
+    int   win_x = -1, win_y = -1, win_w = -1, win_h = -1;
+    bool  win_maximized = false;
+    int   autoscroll_px = 0;
+    int   paragraph_spacing_px = 0;
+    float first_line_indent_em = 0.0f;
+    bool  text_align_justify = false;
+    bool  body_font_override = false;
+    bool  body_font_family_override = false;
+    int   theme_id = -1;
+    std::map<std::string, int> statusbar;
+};
+// 读取旧 settings.ini：Windows 走 profile 引擎（含重复段合并去重）；
+// Linux 无旧 INI 场景，返回 false（present=false）。
+bool read_legacy_ini(const std::string& path_utf8, LegacyIni& out);
 
 // ---------- 精确定时器（替代 timeSetEvent；回调在独立线程触发） ----------
 using TimerCallback = void (*)(void* ctx);

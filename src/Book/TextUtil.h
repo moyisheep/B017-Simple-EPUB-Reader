@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -17,37 +18,9 @@
 namespace bookutil {
 
 // ---------- 宽字符串 → UTF-8 ----------
-// Windows: wchar_t = 16 位（UTF-16 码元）→ 经 u16string 走 plat::utf16_to_utf8；
-// POSIX:   wchar_t = 32 位（UCS 码点）→ 逐码点编码（越界/代理区 → U+FFFD）。
+// wchar_t 宽度差异（Win=UTF-16 / POSIX=UTF-32）由 plat 后端译码，core 无平台分支。
 inline std::string wide_to_utf8(const std::wstring& w) {
-#ifdef _WIN32
-    if (w.empty()) return {};
-    std::u16string u16(reinterpret_cast<const char16_t*>(w.c_str()), w.size());
-    return plat::utf16_to_utf8(u16);
-#else
-    std::string out;
-    out.reserve(w.size() * 3);
-    for (wchar_t wc : w) {
-        char32_t cp = static_cast<char32_t>(static_cast<uint32_t>(wc));
-        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
-        if (cp < 0x80) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
-    }
-    return out;
-#endif
+    return plat::wstring_to_utf8(w);
 }
 
 // UTF-16LE/BE → UTF-8（offset 为载荷起点）。
@@ -73,70 +46,34 @@ inline bool convert_utf16(const std::vector<uint8_t>& raw, size_t offset,
 // get_book_path 消费方的 a2w(CP_UTF8) 同域）。仅在调用 OS 文件 API 的边界
 // 互转，全程不经过 ANSI 代码页，转换无信息丢失。
 
-#ifdef _WIN32
-// UTF-8 路径 → 宽字符（仅 Windows 需要：供 std::ifstream 宽构造 / fs::path 宽构造 /
-// _wfopen 等 OS API；POSIX 文件 API 是字节透传，UTF-8 窄串直接可用）
+// UTF-8 路径 → 宽字符（Book::load 宽入参边界；平台译码由 plat 后端承担）
 inline std::wstring utf8_path_to_wide(const std::string& utf8_path) {
-    if (utf8_path.empty()) return {};
-    const std::u16string u16 = plat::utf8_to_utf16(utf8_path);
-    if (u16.empty()) return {};   // 非法 UTF-8（正常路径不发生）：返回空 → 打开必败，不误入 ANSI 域
-    return std::wstring(reinterpret_cast<const wchar_t*>(u16.c_str()), u16.size());
+    return plat::utf8_to_wstring(utf8_path);
 }
 
-// OS 文件 API 路径适配：Windows 走宽路径；POSIX 直接用 UTF-8 窄串。
+// OS 文件 API 路径适配：原生 fs::path（Win=宽路径构造；POSIX=UTF-8 字节透传）。
 // ifstream / fs::path / fopen_utf8 的路径入参统一经此函数，调用侧无平台分支。
-inline std::wstring os_path(const std::string& utf8_path) {
-    return utf8_path_to_wide(utf8_path);
+inline std::filesystem::path os_path(const std::string& utf8_path) {
+    return plat::fs_path_from_utf8(utf8_path);
 }
-#else
-inline const std::string& os_path(const std::string& utf8_path) {
-    return utf8_path;
-}
-#endif
 
 // 宽字符路径 → UTF-8 窄串（Book::load 宽入参 → 内部 UTF-8 保存；两平台通用）
 inline std::string wide_path_to_utf8(const std::wstring& wide_path) {
     return wide_to_utf8(wide_path);
 }
 
-// ---------- OS 文件句柄边界（Windows 宽路径 / POSIX 字节透传） ----------
+// ---------- OS 文件句柄边界（平台后端转原生宽/窄形式） ----------
 // 打开 UTF-8 路径的文件（mode 为 ASCII："rb" 等）；miniz init_cfile 通道用。
 inline FILE* fopen_utf8(const std::string& utf8_path, const char* mode) {
-#ifdef _WIN32
-    // mode 全 ASCII：逐字符加宽，不依赖 locale
-    wchar_t wmode[8] = {};
-    size_t m = 0;
-    for (; mode && mode[m] != '\0' && m + 1 < sizeof(wmode) / sizeof(wmode[0]); ++m)
-        wmode[m] = static_cast<wchar_t>(static_cast<unsigned char>(mode[m]));
-    wmode[m] = L'\0';
-    const std::wstring w = utf8_path_to_wide(utf8_path);
-    if (w.empty()) return nullptr;
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, w.c_str(), wmode) != 0) return nullptr;
-    return f;
-#else
-    return std::fopen(utf8_path.c_str(), mode);
-#endif
+    return plat::fopen_utf8(utf8_path, mode);
 }
 
-// 大文件定位统一走 64 位偏移：Windows _fseeki64/_ftelli64；
-// POSIX 侧目标平台为 LP64（x86_64/aarch64），long 本身 64 位，std::fseek/ftell 即可
-// （fseeko/ftello 是 POSIX 扩展，glibc 在 -std=c++20 严格模式下不暴露，不依赖）
+// 大文件定位统一走 64 位偏移（Win: _fseeki64/_ftelli64；POSIX: LP64 fseek/ftell）。
 inline int fseek64(FILE* f, long long offset, int origin) {
-#ifdef _WIN32
-    return _fseeki64(f, offset, origin);
-#else
-    static_assert(sizeof(long) >= 8, "fseek64 需要 LP64 平台（long >= 8 字节）");
-    return std::fseek(f, static_cast<long>(offset), origin);
-#endif
+    return plat::fseek64(f, offset, origin);
 }
 inline long long ftell64(FILE* f) {
-#ifdef _WIN32
-    return _ftelli64(f);
-#else
-    static_assert(sizeof(long) >= 8, "ftell64 需要 LP64 平台（long >= 8 字节）");
-    return std::ftell(f);
-#endif
+    return plat::ftell64(f);
 }
 
 // 分块降级（audit B-12）：整册严格 UTF-8 校验失败时，不再整体回退 ACP——

@@ -20,11 +20,11 @@ struct ColorRGBA8 {
     ColorRGBA8(uint8_t A, uint8_t R, uint8_t G, uint8_t B) : a(A), r(R), g(G), b(B) {}
 };
 
-// S-1 阶段 1：快照多标签的单条会话。book_path 为宽路径（中文路径安全）；
+// S-1 阶段 1：快照多标签的单条会话。book_path 为 UTF-8 窄路径（中文路径安全）；
 // spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
 // last_active_us = 最近激活的 Unix 微秒时间戳（启动恢复据此选最近者）。
 struct TabSession {
-    std::wstring book_path;
+    std::string  book_path;
     int          spine_id = 0;
     float        offset_ratio = 0.0f;
     int64_t      last_active_us = 0;
@@ -82,7 +82,7 @@ struct AppSettings {
 
     std::string default_font_name = "Microsoft YaHei";
 
-    std::wstring temp_dir = L"SimpleReaderTemp";
+    std::string temp_dir = "SimpleReaderTemp";
 
     // E4：快捷键自定义（settings.toml [keys]：动作名 → 手势串，如 "Ctrl+Shift+T"；
     // 多手势 ';' 分隔；空串=禁用该项。动作名清单见 wx_shell kAccelDefs）
@@ -126,8 +126,8 @@ struct AppSettings {
 
     // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.h
     // kStatusItems 的 ini_key；值 0/1）。无记录的键 = 显示（默认全 1 = 现集合）。
-    std::map<std::wstring, int> statusbar_items;
-    bool status_item_visible(const wchar_t* key) const
+    std::map<std::string, int> statusbar_items;
+    bool status_item_visible(const char* key) const
     {
         if (!key) return true;                    // 清单外窗格（如历史遗留 HOVER_FONT）恒显示
         const auto it = statusbar_items.find(key);

@@ -1,10 +1,10 @@
 #include "ReadingRecorder.h"
 #include <cstdio>
 #include <cstdlib>
-// batch15：移除无条件 <windows.h>（批13 失败清单）。原 include 实际未被使用——
+// batch15：移除无条件 Win32 系统头（批13 失败清单）。原 include 实际未被使用——
 // 文件内仅 sqlite3/chrono/std::filesystem 三类 API（LogPrint 为头文件内联实现），
 // 两处浅依赖见下：sqlite3_open16 路径实参改 u16string、REC_DEBUG 改 std::getenv。
-// （fprintf 曾由 windows.h 传递声明，现补 <cstdio> 显式化。）
+// （fprintf 曾由系统头传递声明，现补 <cstdio> 显式化。）
 
 static int64_t nowUs() {
     return std::chrono::duration_cast<std::chrono::microseconds>(

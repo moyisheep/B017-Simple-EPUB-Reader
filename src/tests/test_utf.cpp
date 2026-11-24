@@ -1,16 +1,13 @@
 // ============================================================
 // test_utf.cpp —— plat::utf8_to_utf16 / utf16_to_utf8 正确性验证
-// Windows 下与 MultiByteToWideChar 逐例对照（含中文路径、emoji、
-// 代理对、非法序列、超长编码、边界）。
-// 构建：cl /std:c++20 /EHsc tests/test_utf.cpp platform/utf.cpp
+// B7：不再依赖 Windows 系统 API 做参照；测试内自带一份独立的纯标准参照编码器
+// （严格 UTF-8 校验 + UTF-16 代理对译码），双平台同口径对照。
+// 构建：cmake 目标 test_utf（链接 platform）
 // ============================================================
 #include "../platform/Platform.h"
 
-#ifdef _WIN32
-#define NOMINMAX
-#include <Windows.h>
-#endif
 #include <cstdio>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -23,34 +20,98 @@ void check(bool ok, const char* name, const std::string& detail = {})
     if (!ok) ++g_fail;
 }
 
-std::u16string sys_utf8_to_16(const std::string& s)
+namespace ref {
+
+// 参照：UTF-8 严格解码为码点序列；非法序列（截断/超长/代理区/越界）返回空。
+inline std::vector<char32_t> decode_u8(const std::string& s)
 {
-#ifdef _WIN32
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0);
-    if (n <= 0) return {};
-    std::u16string out((size_t)n, u'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(),
-                        reinterpret_cast<wchar_t*>(out.data()), n);
+    std::vector<char32_t> out;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
+    const size_t n = s.size();
+    size_t i = 0;
+    while (i < n) {
+        size_t len = 0;
+        char32_t cp = 0;
+        if (p[i] < 0x80) { len = 1; cp = p[i]; }
+        else if ((p[i] & 0xE0) == 0xC0) { len = 2; cp = p[i] & 0x1F; }
+        else if ((p[i] & 0xF0) == 0xE0) { len = 3; cp = p[i] & 0x0F; }
+        else if ((p[i] & 0xF8) == 0xF0) { len = 4; cp = p[i] & 0x07; }
+        else return {};
+        if (i + len > n) return {};
+        for (size_t k = 1; k < len; ++k) {
+            if ((p[i + k] & 0xC0) != 0x80) return {};
+            cp = (cp << 6) | (p[i + k] & 0x3F);
+        }
+        const bool overlong = (len == 2 && cp < 0x80) || (len == 3 && cp < 0x800)
+                           || (len == 4 && cp < 0x10000);
+        if (overlong || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return {};
+        out.push_back(cp);
+        i += len;
+    }
     return out;
-#else
-    (void)s; return {};
-#endif
 }
 
-std::string sys_utf16_to_8(const std::u16string& s)
+inline std::u16string u8_to_u16(const std::string& s)
 {
-#ifdef _WIN32
-    int n = WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t*>(s.data()),
-                                (int)s.size(), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out((size_t)n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t*>(s.data()), (int)s.size(),
-                        out.data(), n, nullptr, nullptr);
+    const auto cps = decode_u8(s);
+    if (s.size() > 0 && cps.empty()) return {};
+    std::u16string out;
+    for (char32_t cp : cps) {
+        if (cp < 0x10000) out.push_back(static_cast<char16_t>(cp));
+        else {
+            cp -= 0x10000;
+            out.push_back(static_cast<char16_t>(0xD800 | (cp >> 10)));
+            out.push_back(static_cast<char16_t>(0xDC00 | (cp & 0x3FF)));
+        }
+    }
     return out;
-#else
-    (void)s; return {};
-#endif
 }
+
+inline void append_u8(std::string& out, char32_t cp)
+{
+    if (cp < 0x80) out.push_back(static_cast<char>(cp));
+    else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+inline std::string u16_to_u8(const std::u16string& s)
+{
+    std::string out;
+    size_t i = 0;
+    while (i < s.size()) {
+        char32_t cp;
+        const char16_t u = s[i];
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            // 高代理：必须紧跟有效低代理；尾部孤高 / 非配对 → 替换符
+            if (i + 1 < s.size()) {
+                const char16_t lo = s[i + 1];
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    cp = 0x10000 + ((char32_t(u) - 0xD800) << 10) + (char32_t(lo) - 0xDC00);
+                    i += 2;
+                    append_u8(out, cp);
+                    continue;
+                }
+            }
+            cp = 0xFFFD; ++i;
+        } else if (u >= 0xDC00 && u <= 0xDFFF) { cp = 0xFFFD; ++i; }
+        else { cp = u; ++i; }
+        append_u8(out, cp);
+    }
+    return out;
+}
+
+} // namespace ref
 
 // 十六进制摘要（差异定位用）
 std::string hex(std::string_view s)
@@ -66,27 +127,27 @@ int main()
     // 1. ASCII
     {
         auto r = plat::utf8_to_utf16("abc XYZ 0189");
-        check(r == sys_utf8_to_16("abc XYZ 0189"), "ascii utf8->16");
+        check(r == ref::u8_to_u16("abc XYZ 0189"), "ascii utf8->16");
     }
     // 2. 中文路径（本项目高频）
     {
         const std::string s = "新建文件夹/物理学史.epub";
         auto r = plat::utf8_to_utf16(s);
-        check(r == sys_utf8_to_16(s), "chinese path utf8->16");
+        check(r == ref::u8_to_u16(s), "chinese path utf8->16");
         check(plat::utf16_to_utf8(r) == s, "chinese path roundtrip");
     }
     // 3. emoji 与生僻字（4 字节 / 代理对）
     {
         const std::string s = "📚读书 Tī̀ś 👨‍👩‍👧𠀀";
         auto r = plat::utf8_to_utf16(s);
-        check(r == sys_utf8_to_16(s), "emoji/surrogate utf8->16");
+        check(r == ref::u8_to_u16(s), "emoji/surrogate utf8->16");
         check(plat::utf16_to_utf8(r) == s, "emoji/surrogate roundtrip");
     }
     // 4. 非法 UTF-8：截断续字节 / 非法前导
     {
         std::string bad = "ab\xE4\xB8";               // 三字节被截断
         check(plat::utf8_to_utf16(bad).empty(), "truncated utf8 rejected");
-        check(sys_utf8_to_16(bad).empty(), "  (sys API agrees reject)");
+        check(ref::u8_to_u16(bad).empty(), "  (ref agrees reject)");
         std::string bad2 = "x\xFFy";
         check(plat::utf8_to_utf16(bad2).empty(), "invalid lead rejected");
     }
@@ -94,33 +155,34 @@ int main()
     {
         std::string over = "\xC0\x80";
         check(plat::utf8_to_utf16(over).empty(), "overlong rejected");
-        check(sys_utf8_to_16(over).empty(), "  (sys API agrees reject)");
+        check(ref::u8_to_u16(over).empty(), "  (ref agrees reject)");
     }
     // 6. UTF-8 编码的代理区（ED A0 80 = U+D800，非法）
     {
         std::string srg = "\xED\xA0\x80";
         check(plat::utf8_to_utf16(srg).empty(), "surrogate-in-utf8 rejected");
-        check(sys_utf8_to_16(srg).empty(), "  (sys API agrees reject)");
+        check(ref::u8_to_u16(srg).empty(), "  (ref agrees reject)");
     }
     // 7. UTF-16 → UTF-8：合法代理对 / 孤立代理（替换符）
     {
         std::u16string ok16 = { 0x4F60, 0xD83D, 0xDCDA };   // 你 + 📚
-        check(plat::utf16_to_utf8(ok16) == sys_utf16_to_8(ok16), "utf16->8 pair");
+        check(plat::utf16_to_utf8(ok16) == ref::u16_to_u8(ok16), "utf16->8 pair");
         std::u16string lone = { 0x4F60, 0xD800 };           // 你 + 孤立高代理
         auto ours = plat::utf16_to_utf8(lone);
-        auto sys  = sys_utf16_to_8(lone);
-        // Win API 默认丢孤立代理；我们输出 U+FFFD——语义可接受，记录差异
-        std::printf("      lone high surrogate: ours=%s sys=%s\n", hex(ours).c_str(), hex(sys).c_str());
-        check(ours.starts_with("你"), "lone surrogate -> replacement char");
+        auto sys  = ref::u16_to_u8(lone);
+        std::printf("      lone high surrogate: ours=%s ref=%s\n",
+                    hex(ours).c_str(), hex(sys).c_str());
+        check(ours == sys, "lone surrogate -> replacement char");
+        check(ours.starts_with("你"), "lone surrogate prefix kept");
     }
     // 8. 空串 / 尾截断代理
     {
         check(plat::utf8_to_utf16("").empty(), "empty utf8");
         check(plat::utf16_to_utf8({}).empty(), "empty utf16");
         std::u16string tail = { 0x4F60, 0xD83D };           // 尾部孤立高代理
-        check(plat::utf16_to_utf8(tail).starts_with("你"), "tail lone surrogate");
+        check(plat::utf16_to_utf8(tail) == ref::u16_to_u8(tail), "tail lone surrogate");
     }
-    // 9. 大样本回归：全常用 CJK 区 + 拉丁补充区随机双向往返
+    // 9. 大样本回归：全常用 CJK 区双向往返
     {
         std::string all8;
         for (char32_t cp = 0x4E00; cp < 0x9FFF; ++cp) {
@@ -131,8 +193,7 @@ int main()
             all8.append(b, cp < 0x80 ? 1 : (cp < 0x800 ? 2 : 3));
         }
         auto r16 = plat::utf8_to_utf16(all8);
-        bool same = (r16 == sys_utf8_to_16(all8));
-        check(same, "CJK block utf8->16 (20992 chars)");
+        check(r16 == ref::u8_to_u16(all8), "CJK block utf8->16 (20992 chars)");
         check(plat::utf16_to_utf8(r16) == all8, "CJK block roundtrip");
     }
 

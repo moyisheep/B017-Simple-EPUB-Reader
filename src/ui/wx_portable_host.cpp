@@ -814,7 +814,6 @@ private:
 
 void FindHitList::OnPaint(wxPaintEvent&)
 {
-    try {
     wxPaintDC dc(this);
     const theme::ThemeTokens& t = theme::current();
     const int rowH = RowH();
@@ -853,7 +852,8 @@ void FindHitList::OnPaint(wxPaintEvent&)
 
         // 行 1：章名（选中=主文字，否则次要文字）
         dc.SetTextForeground(sel ? rgba8(t.text_primary) : rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(h.chapter.c_str()), pad, y + pad / 2);
+        dc.DrawText(wxString::FromUTF8(h.chapter.c_str()), pad,
+                    y + static_cast<int>(2 * DpiS()));
 
         // 行 2：上下文（命中段 accent 高亮，偏移 ctx_hit_off/len 还原）
         const size_t off = std::min(h.hit_off, h.context.size());
@@ -861,7 +861,7 @@ void FindHitList::OnPaint(wxPaintEvent&)
         const wxString pre = wxString::FromUTF8(h.context.substr(0, off).c_str());
         const wxString hit = wxString::FromUTF8(h.context.substr(off, len).c_str());
         const wxString post = wxString::FromUTF8(h.context.substr(off + len).c_str());
-        const int cy = y + rowH / 2 - dc.GetCharHeight() / 2;
+        const int cy = y + static_cast<int>(19 * DpiS());
         int x = pad;
         dc.SetTextForeground(rgba8(t.text_primary));
         dc.DrawText(pre, x, cy);
@@ -873,11 +873,6 @@ void FindHitList::OnPaint(wxPaintEvent&)
         dc.DrawText(post, x, cy);
 
         dc.DestroyClippingRegion();
-    }
-    } catch (const std::exception& e) {
-        wxMessageBox(wxString::FromUTF8(e.what()), L"paint err");
-    } catch (...) {
-        wxMessageBox(L"unknown", L"paint err");
     }
 }
 
@@ -1527,6 +1522,11 @@ void register_portable_contract()
     c.tabs_last_switch_us = [] { return 0; };   // 快照存储无实例切换计时
 
     c.destroy_host = [] {
+        // B7：退出前先停全部定时器，避免销毁后仍有 timer 事件回调触达已析构控件。
+        if (g_host.relayoutTimer) g_host.relayoutTimer->Stop();
+        if (g_host.recordTimer)    g_host.recordTimer->Stop();
+        if (g_host.hookTimer)      g_host.hookTimer->Stop();
+        hide_tooltip();
         g_host.book.reset();
         g_host.doc.reset();
         g_host.container.reset();
@@ -1537,7 +1537,6 @@ void register_portable_contract()
         g_host.zoom = 1.0f;
         g_host.homeActive = false;
         g_host.lastError.clear();
-        hide_tooltip();
         if (g_host.findBar) g_host.findBar->Hide();
     };
     host::set_contract(std::move(c));
@@ -1574,7 +1573,6 @@ static void schedule_tooltip(const std::string& text, const wxPoint& pos)
 
 static void run_find_impl()
 {
-    try {
     if (!g_host.findText || !g_host.findHits) return;
     const std::string q = to_lower(w_to_u8(g_host.findText->GetValue().ToStdWstring()));
     g_host.hitOffsets.clear();
@@ -1593,13 +1591,14 @@ static void run_find_impl()
     size_t pos = 0;
     while ((pos = hay.find(q, pos)) != std::string::npos) {
         offsets.push_back(pos);
-        const size_t begin = std::max<size_t>(0, pos - 12);
+        const size_t begin = pos >= 12 ? pos - 12 : 0;
         const size_t ctxLen = std::min(q.size() + 24, plain.size() - begin);
         FindHit h;
         h.chapter = chap;
         h.context = plain.substr(begin, ctxLen);
         h.hit_off = pos - begin;
-        h.hit_len = std::min(q.size(), h.context.size() - h.hit_off);
+        const size_t offC = std::min(h.hit_off, h.context.size());
+        h.hit_len = std::min(q.size(), h.context.size() - offC);
         hits.push_back(std::move(h));
         pos += q.size();
     }
@@ -1609,11 +1608,6 @@ static void run_find_impl()
         g_host.findSel = 0;
         g_host.findHits->SetSelection(0);
         jump_to_hit_impl();
-    }
-    } catch (const std::exception& e) {
-        wxMessageBox(wxString::FromUTF8(e.what()), L"find err");
-    } catch (...) {
-        wxMessageBox(L"unknown", L"find err");
     }
 }
 

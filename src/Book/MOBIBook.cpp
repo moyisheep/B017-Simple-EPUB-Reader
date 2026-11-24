@@ -2061,18 +2061,11 @@ namespace mobi {
 
         if (unix_time < 0) return "Invalid time";
 
-        // 使用线程安全的本地时间转换（Windows: localtime_s / 其他: localtime_r）
+        // 线程安全本地时间转换（平台分支收敛于 plat::localtime_port）
         struct tm timeinfo;
-#ifdef _WIN32
-        errno_t err = localtime_s(&timeinfo, &unix_time);
-        if (err != 0) {
+        if (!plat::localtime_port(&unix_time, &timeinfo)) {
             return "Time conversion error";
         }
-#else
-        if (localtime_r(&unix_time, &timeinfo) == nullptr) {
-            return "Time conversion error";
-        }
-#endif
 
         char buffer[80];
         strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &timeinfo);

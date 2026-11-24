@@ -16,11 +16,14 @@
 #include "HostContract.h"   // B2：中性宿主契约（命令面 host::*）
 #include "Theme.h"
 #include "Lang.h"
+#include "Platform.h"      // B7：exe_dir / 平台边界
 
 #include <wx/wx.h>
 #include <wx/cmdline.h>
 #include <wx/filedlg.h>
 #include <wx/statusbr.h>
+#include <wx/intl.h>
+#include <wx/image.h>
 
 #include <algorithm>
 #include <memory>
@@ -135,6 +138,10 @@ public:
     bool OnInit() override {
         if (!wxApp::OnInit()) return false;   // 基类内完成命令行解析
 
+        // B7：启动期本地化（跟随系统语言 + UTF-8 locale）；wxLocale 对象随 App 存活。
+        m_locale = std::make_unique<wxLocale>();
+        m_locale->Init(wxLANGUAGE_DEFAULT);
+
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
         theme::apply(g_cfg.theme_id);
@@ -144,6 +151,26 @@ public:
 
         auto* frame = new wxFrame(nullptr, wxID_ANY, wxT("SimpleReader"),
                                   wxDefaultPosition, wxSize(1024, 768));
+
+        // B7：窗口位置/尺寸/最大化状态记忆（g_cfg.win_*；未记录时走默认 1024x768）。
+        if (g_cfg.win_w > 0 && g_cfg.win_h > 0) {
+            frame->SetSize(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h);
+            if (g_cfg.win_maximized) frame->Maximize(true);
+        }
+        apply_app_icon(frame);
+
+        // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
+        frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame](wxCloseEvent& e) {
+            host::destroy_host();
+            if (frame->IsMaximized()) {
+                g_cfg.save_window_rect(-1, -1, -1, -1, true);
+            } else {
+                const wxRect r = frame->GetRect();
+                g_cfg.save_window_rect(r.GetX(), r.GetY(), r.GetWidth(), r.GetHeight(), false);
+            }
+            g_cfg.save_global();
+            e.Skip();
+        });
 
         // ---- 菜单栏装配（文件/视图/书签/设置/标签五组） ----
         auto* menuFile = new wxMenu();
@@ -270,6 +297,17 @@ public:
     }
 
 private:
+    // B7：应用图标 bundle（app.ico 随可执行文件同目录部署；加载失败静默跳过）。
+    void apply_app_icon(wxFrame* frame)
+    {
+        const std::string ico = plat::exe_dir() + "app.ico";
+        wxIcon icon(wxString::FromUTF8(ico), wxBITMAP_TYPE_ICO);
+        if (!icon.IsOk()) return;
+        wxIconBundle bundle;
+        bundle.AddIcon(icon);
+        frame->SetIcons(bundle);
+    }
+
     static wxString view_label(cmds::Cmd cmd)
     {
         switch (cmd) {
@@ -381,6 +419,7 @@ private:
     wxTimer m_openTimer;                // 单次定时：首帧绘制后执行 argv 带书
     wxMenuBar* m_bar = nullptr;
     wxMenu* m_menuBookmarks = nullptr;
+    std::unique_ptr<wxLocale> m_locale; // B7：启动期本地化对象（随 App 存活）
 };
 
 } // namespace

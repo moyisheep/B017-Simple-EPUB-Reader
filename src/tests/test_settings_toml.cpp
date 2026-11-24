@@ -1,19 +1,17 @@
 // batch23：设置持久化 TOML 引擎回归
 //   1) roundtrip：全 section 写→读→值相等（含 UTF-8 字体名 / [statusbar]）
 //   2) 迁移：构造旧 settings.ini → load_global → settings.toml 生成 + 值一致 + ini 改名 .bak
-// 测试目录经 SR_SETTINGS_DIR 隔离；迁移用例依赖 Win32 profile API，Linux 下跳过。
+// 测试目录经 SR_SETTINGS_DIR 隔离；迁移用例经 plat::read_legacy_ini 探测能力，
+// 不具备旧 INI 引擎的平台（Linux）打印 SKIP，源码内无平台守卫桩。
 
 #include "AppSettings.h"
+#include "../platform/Platform.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
-
-#ifdef _WIN32
-#include <Windows.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -24,12 +22,8 @@ static int g_fail = 0;
 
 static void set_settings_dir(const fs::path& dir)
 {
-    const std::string p = dir.string();
-#ifdef _WIN32
-    _putenv_s("SR_SETTINGS_DIR", p.c_str());
-#else
-    setenv("SR_SETTINGS_DIR", p.c_str(), 1);
-#endif
+    const std::string p = dir.lexically_normal().generic_string();
+    plat::set_env("SR_SETTINGS_DIR", p.c_str());
 }
 
 static fs::path test_dir(const char* name)
@@ -88,11 +82,11 @@ static void fill_all(AppSettings& s)
     s.theme_id = 3;
     // [statusbar]
     s.statusbar_items.clear();
-    s.statusbar_items[L"info"] = 0;
-    s.statusbar_items[L"progress"] = 0;
-    s.statusbar_items[L"current"] = 1;
-    s.statusbar_items[L"format"] = 0;
-    s.statusbar_items[L"hover_text"] = 0;
+    s.statusbar_items["info"] = 0;
+    s.statusbar_items["progress"] = 0;
+    s.statusbar_items["current"] = 1;
+    s.statusbar_items["format"] = 0;
+    s.statusbar_items["hover_text"] = 0;
     // E4 [keys]：快捷键自定义（覆盖 + 禁用两种形态）
     s.keys["font_bigger"] = "Ctrl+Q";
     s.keys["tab_close"] = "";        // 空串 = 禁用
@@ -150,10 +144,10 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.win_h == b.win_h);
     CHECK(a.win_maximized == b.win_maximized);
     CHECK(a.theme_id == b.theme_id);
-    static const wchar_t* keys[] = {
-        L"info", L"progress", L"current", L"time", L"font_name", L"font_size",
-        L"line_height", L"doc_width", L"zoom", L"format", L"frame_rate", L"hover_text" };
-    for (const wchar_t* k : keys)
+    static const char* const keys[] = {
+        "info", "progress", "current", "time", "font_name", "font_size",
+        "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
+    for (const char* k : keys)
         CHECK(a.status_item_visible(k) == b.status_item_visible(k));
     // E4 [keys]：覆盖值/禁用语义/多手势原样回环（按 a 侧集合对比，迁移用例可为空）
     CHECK(a.keys.size() == b.keys.size());
@@ -194,19 +188,19 @@ static void test_defaults()
     CHECK(a.document_width == 600);
     CHECK(a.theme_id == 0);
     CHECK(a.statusbar_items.size() == 12);
-    CHECK(a.status_item_visible(L"info"));
+    CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     std::printf("[DEFAULTS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
 static void test_migration()
 {
-#ifdef _WIN32
     const fs::path dir = test_dir("sr_settings_toml_migration");
     set_settings_dir(dir);
 
     const fs::path ini = dir / "settings.ini";
-    // 构造旧 INI（ASCII 内容，profile API 按 ANSI 读取，值精确可控）
+    const std::string ini8 = ini.lexically_normal().generic_string();
+    // 构造旧 INI（ASCII 内容，值精确可控）
     const char* old_ini =
         "[view]\r\n"
         "night_mode=0\r\n"
@@ -240,14 +234,21 @@ static void test_migration()
         "progress=0\r\n"
         "format=0\r\n";
     {
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, ini.c_str(), L"wb") != 0 || !f) {
+        FILE* f = plat::fopen_utf8(ini8, "wb");
+        if (!f) {
             std::printf("FAIL: cannot create fixture ini\n");
             ++g_fail;
             return;
         }
         std::fwrite(old_ini, 1, std::strlen(old_ini), f);
         std::fclose(f);
+    }
+
+    // 探测平台是否具备旧 INI 引擎；不具备（Linux）→ SKIP，源码内无守卫桩
+    plat::LegacyIni probe;
+    if (!plat::read_legacy_ini(ini8, probe) || !probe.present) {
+        std::printf("[MIGRATION] SKIP (no legacy INI engine on this platform)\n");
+        return;
     }
 
     AppSettings a;
@@ -271,10 +272,10 @@ static void test_migration()
     CHECK(a.body_font_override);
     CHECK(a.theme_id == 4);
     CHECK(a.win_x == 13 && a.win_y == 24 && a.win_w == 900 && a.win_h == 640 && a.win_maximized);
-    CHECK(!a.status_item_visible(L"info"));
-    CHECK(!a.status_item_visible(L"progress"));
-    CHECK(!a.status_item_visible(L"format"));
-    CHECK(a.status_item_visible(L"current"));   // 未记录项默认显示
+    CHECK(!a.status_item_visible("info"));
+    CHECK(!a.status_item_visible("progress"));
+    CHECK(!a.status_item_visible("format"));
+    CHECK(a.status_item_visible("current"));   // 未记录项默认显示
     CHECK(static_cast<int>(a.background_color.r * 255.0f + 0.5f) == 10);
 
     // 迁移后再次加载：TOML 优先，值不变
@@ -284,8 +285,9 @@ static void test_migration()
 
     // .bak 保留原始内容（备份语义）
     {
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, (dir / "settings.ini.bak").c_str(), L"rb") == 0 && f) {
+        const std::string bak8 = (dir / "settings.ini.bak").lexically_normal().generic_string();
+        FILE* f = plat::fopen_utf8(bak8, "rb");
+        if (f) {
             char buf[512] = {};
             const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
             std::fclose(f);
@@ -296,22 +298,26 @@ static void test_migration()
         }
     }
     std::printf("[MIGRATION] %s\n", g_fail == 0 ? "OK" : "FAIL");
-#else
-    std::printf("[MIGRATION] SKIP (no legacy INI on Linux; profile API unavailable)\n");
-#endif
 }
 
 // 迁移实测：把真实 settings.ini 副本放进隔离目录 → 触发 load → 逐段打印/核对。
 // 用法：test_settings_toml <real-settings.ini 路径>（CTest 不传参，走常规用例）
 static int real_ini_check(const char* src)
 {
-#ifdef _WIN32
     std::printf("[REAL-INI] source: %s\n", src);
     const fs::path dir = test_dir("sr_settings_toml_real_ini");
     set_settings_dir(dir);
     std::error_code ec;
-    fs::copy_file(fs::path(src), dir / "settings.ini", fs::copy_options::overwrite_existing, ec);
+    fs::copy_file(fs::path(src), dir / "settings.ini",
+                  fs::copy_options::overwrite_existing, ec);
     if (ec) { std::printf("FAIL: copy_file: %s\n", ec.message().c_str()); return 1; }
+
+    const std::string ini8 = (dir / "settings.ini").lexically_normal().generic_string();
+    plat::LegacyIni probe;
+    if (!plat::read_legacy_ini(ini8, probe) || !probe.present) {
+        std::printf("[REAL-INI] SKIP (no legacy INI engine on this platform)\n");
+        return 0;
+    }
 
     AppSettings s;
     s.load_global();
@@ -329,19 +335,16 @@ static int real_ini_check(const char* src)
         s.win_x, s.win_y, s.win_w, s.win_h, s.win_maximized ? 1 : 0);
     std::printf("[theme] id=%d\n", s.theme_id);
     std::printf("[statusbar] info=%d progress=%d format=%d current=%d\n",
-        s.status_item_visible(L"info") ? 1 : 0,
-        s.status_item_visible(L"progress") ? 1 : 0,
-        s.status_item_visible(L"format") ? 1 : 0,
-        s.status_item_visible(L"current") ? 1 : 0);
+        s.status_item_visible("info") ? 1 : 0,
+        s.status_item_visible("progress") ? 1 : 0,
+        s.status_item_visible("format") ? 1 : 0,
+        s.status_item_visible("current") ? 1 : 0);
 
     // TOML 再读一次，确认迁移落盘值与内存一致
     AppSettings again;
     again.load_global();
     verify_all(s, again);
     std::printf("[REAL-INI] %s (failures=%d)\n", g_fail == 0 ? "OK" : "FAIL", g_fail);
-#else
-    std::printf("[REAL-INI] SKIP (no legacy INI on Linux)\n");
-#endif
     return g_fail == 0 ? 0 : 1;
 }
 

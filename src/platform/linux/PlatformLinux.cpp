@@ -8,6 +8,8 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <thread>
 #include <chrono>
@@ -195,6 +197,89 @@ std::string codepage_to_utf8(int codepage, const char* data, size_t len)
     }
     // 未知代码页/转码失败：原字节透传（调用方按「转不动 = 原样」处理）
     return std::string(data, len);
+}
+
+// ---------- 文件系统 / 句柄边界（POSIX 窄字符即 UTF-8，字节透传） ----------
+std::filesystem::path fs_path_from_utf8(const std::string& utf8)
+{
+    return fs::path(utf8);
+}
+
+FILE* fopen_utf8(const std::string& path, const char* mode)
+{
+    return std::fopen(path.c_str(), mode);
+}
+
+int fseek64(FILE* f, long long offset, int origin)
+{
+    static_assert(sizeof(long) >= 8, "fseek64 需要 LP64 平台");
+    return std::fseek(f, static_cast<long>(offset), origin);
+}
+
+long long ftell64(FILE* f)
+{
+    static_assert(sizeof(long) >= 8, "ftell64 需要 LP64 平台");
+    return std::ftell(f);
+}
+
+// ---------- 环境变量 ----------
+std::string get_env(const char* name)
+{
+    if (!name || !*name) return {};
+    const char* v = std::getenv(name);
+    return v ? std::string(v) : std::string();
+}
+
+void set_env(const char* name, const char* value)
+{
+    if (!name || !*name) return;
+    if (!value || !*value) unsetenv(name);
+    else setenv(name, value, 1);
+}
+
+// ---------- 配置目录 ----------
+std::string config_dir()
+{
+    if (const char* p = std::getenv("SR_SETTINGS_DIR"); p && *p) {
+        std::string d = p;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        return d + "/";
+    }
+    if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x)
+        return std::string(x) + "/SimpleReader/";
+    if (const char* h = std::getenv("HOME"); h && *h)
+        return std::string(h) + "/.config/SimpleReader/";
+    return "SimpleReader/";
+}
+
+// ---------- 调试输出 ----------
+void debug_output(const char* msg)
+{
+    if (msg) std::fprintf(stderr, "%s\n", msg);
+}
+
+// ---------- 系统 UI 语言是否中文（locale 环境链） ----------
+bool system_lang_is_zh()
+{
+    const char* loc = std::getenv("LC_ALL");
+    if (!loc || !*loc) loc = std::getenv("LC_MESSAGES");
+    if (!loc || !*loc) loc = std::getenv("LANG");
+    return loc && loc[0] &&
+           ((loc[0] == 'z' || loc[0] == 'Z') && (loc[1] == 'h' || loc[1] == 'H'));
+}
+
+// ---------- 线程安全 localtime ----------
+std::tm* localtime_port(const std::time_t* t, std::tm* out)
+{
+    if (!t || !out) return nullptr;
+    return localtime_r(t, out) == out ? out : nullptr;
+}
+
+// ---------- 旧 INI 迁移：Linux 无 legacy INI 场景 ----------
+bool read_legacy_ini(const std::string&, LegacyIni& out)
+{
+    out = LegacyIni{};
+    return false;
 }
 
 } // namespace plat

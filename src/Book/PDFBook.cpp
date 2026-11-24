@@ -1,12 +1,7 @@
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <dlfcn.h>              // dlopen/dlsym（pdfium 运行期加载）
-#endif
 #include "PDFBook.h"
 #include "TextUtil.h"
 #include "../platform/Platform.h"
+#include "../platform/DynamicLib.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -52,7 +47,7 @@
 //    （Book 基类无文本方法，get_page_text 为 PDFBook 扩展接口）。
 //
 // 调试开关：设置环境变量 PDF_DEBUG=1 后，函数解析清单与加载/渲染过程
-// 输出到 stderr 与 OutputDebugStringA。
+// 输出到 stderr 与平台调试通道（plat::debug_output）。
 
 namespace {
 
@@ -73,9 +68,7 @@ void pdf_dbg(const char* fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     fprintf(stderr, "[pdfium] %s\n", buf);
-#ifdef _WIN32
-    OutputDebugStringA(buf);
-#endif
+    plat::debug_output(buf);
 }
 
 // ---------- 上限常量（对齐 CBZ/DjVu 的既有约定） ----------
@@ -180,11 +173,7 @@ typedef FPDF_DOCUMENT (*FPDFAvail_GetDocument_t)(FPDF_AVAIL avail, const char* p
 
 // 函数集合（进程级单例，见 pdfium_api()）
 struct PdfiumApi {
-#ifdef _WIN32
-    HMODULE dll = nullptr;         // LoadLibraryExW 句柄
-#else
-    void* dll = nullptr;           // dlopen 句柄
-#endif
+    plat::DynamicLib dll;          // 运行期动态库句柄（平台分支收敛于 plat::DynamicLib）
     std::string err;               // 加载失败原因（UTF-8）
     bool ok = false;               // 必需组全部就绪
 
@@ -238,71 +227,21 @@ struct PdfiumApi {
 
 // 加载 DLL 并解析全部函数指针（仅在 call_once 内执行一次）
 void load_pdfium(PdfiumApi& api) {
-#ifdef _WIN32
-    // 安全加载：只从「exe 所在目录」及其 third_party\pdfium 子目录按绝对全路径加载。
-    // 不使用裸 DLL 名或相对 CWD 路径——二者走默认搜索顺序（CWD / PATH），
-    // 攻击者可在用户打开 PDF 时以同名 DLL 劫持进程（任意代码执行）。
-    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 只放行 DLL 自身目录的依赖，
-    // LOAD_LIBRARY_SEARCH_SYSTEM32 放行系统 DLL，其余搜索路径全部关闭。
-    HMODULE dll = nullptr;
-    std::wstring exe_dir;
-    std::vector<wchar_t> buf(MAX_PATH);
-    for (;;) {
-        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-        if (n == 0) break;
-        if (n < buf.size()) { exe_dir.assign(buf.data(), n); break; }
-        buf.resize(buf.size() * 2);   // 长路径：扩容后重试
-    }
-    const size_t s = exe_dir.find_last_of(L"\\/");
-    if (s != std::wstring::npos) {
-        exe_dir.resize(s + 1);        // 保留尾部反斜杠
-        const DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-        // 部署形态 1：POST_BUILD 把 pdfium.dll 复制到 exe 同级目录
-        dll = LoadLibraryExW((exe_dir + L"pdfium.dll").c_str(), nullptr, flags);
-        // 部署形态 2：源码树 third_party/pdfium/（开发目录）
-        if (!dll)
-            dll = LoadLibraryExW((exe_dir + L"third_party\\pdfium\\pdfium.dll").c_str(), nullptr, flags);
-    }
-    if (!dll) {
-        api.err = "未找到 pdfium.dll（third_party/pdfium/）";
-        pdf_dbg("%s (GetLastError=%lu)", api.err.c_str(), GetLastError());
+    // 安全加载：只从「exe 所在目录」及其 third_party/pdfium 子目录按绝对全路径加载
+    // （平台分支与搜索标志收敛于 plat::DynamicLib::open_pdfium）；不用裸库名或相对
+    // CWD 路径，避免同名库劫持。
+    if (!api.dll.open_pdfium(plat::exe_dir())) {
+        api.err = "未找到 pdfium 库（third_party/pdfium/）";
+        pdf_dbg("%s (%s)", api.err.c_str(), api.dll.last_error().c_str());
         return;
     }
-    api.dll = dll;
 
     // 2) 解析函数指针（PDF_DEBUG=1 时逐个打印清单）
-    auto proc = [&dll](const char* name) -> void* {
-        void* p = reinterpret_cast<void*>(GetProcAddress(dll, name));
+    auto proc = [&api](const char* name) -> void* {
+        void* p = api.dll.symbol(name);
         pdf_dbg("%-32s %s", name, p ? "resolved" : "MISSING");
         return p;
     };
-#else
-    // Linux：dlopen 绝对全路径，与 Windows 同策略——只用 exe 所在目录
-    // （plat::exe_dir()，尾部带分隔符）及其 third_party/pdfium 子目录，
-    // 不用裸库名与相对 CWD 路径（防同名库劫持）。
-    void* dll = nullptr;
-    const std::string exe = plat::exe_dir();
-    if (!exe.empty()) {
-        // 部署形态 1：POST_BUILD 把 libpdfium.so 复制到 exe 同级目录
-        dll = dlopen((exe + "libpdfium.so").c_str(), RTLD_LAZY | RTLD_LOCAL);
-        // 部署形态 2：源码树 third_party/pdfium/（开发目录）
-        if (!dll)
-            dll = dlopen((exe + "third_party/pdfium/libpdfium.so").c_str(), RTLD_LAZY | RTLD_LOCAL);
-    }
-    if (!dll) {
-        api.err = "未找到 libpdfium.so（third_party/pdfium/）";
-        const char* dlerr = dlerror();
-        pdf_dbg("%s (dlerror=%s)", api.err.c_str(), dlerr ? dlerr : "");
-        return;
-    }
-    api.dll = dll;
-
-    auto proc = [&dll](const char* name) -> void* {
-        void* p = dlsym(dll, name);
-        pdf_dbg("%-32s %s", name, p ? "resolved" : "MISSING");
-        return p;
-    };
-#endif
 
     api.InitLibraryWithConfig = (FPDF_InitLibraryWithConfig_t)proc("FPDF_InitLibraryWithConfig");
     api.DestroyLibrary        = (FPDF_DestroyLibrary_t)proc("FPDF_DestroyLibrary");

@@ -261,8 +261,8 @@ set(CORE_GUMBO_SOURCES
     third_party/litehtml/src/gumbo/src/vector.c
 )
 
-# MML2SVG（B6 退役）：TU 深度 Windows（Windows.h/Shlobj.h/w2a/a2w/字体目录枚举），
-# 唯一消费方 tools_win.cpp 随旧壳簇退役归档；本批移出 core 源集，文件 B7 物理删除。
+# MML2SVG（B6 退役、B7 物理删除）：TU 深度 Windows（Windows.h/Shlobj.h/w2a/a2w/
+# 字体目录枚举），唯一消费方 tools_win.cpp 随旧壳簇一并退役；源集保持清空，无消费方。
 set(CORE_MML2SVG_SOURCES "")
 
 add_library(core STATIC
@@ -389,11 +389,10 @@ if(SIMPLEADER_BUILD_WX)
     # -----------------------------------------------------------------------
     # E7/B2 源集分层（03 报告迁移步骤 7 + wx 跨平台方案 §2.3）：三档清晰化——
     #   APP_WX_COMMON_SOURCES  真·可移植（零 windows.h，两平台源集都引用）；
-    #   WIN32 分支             平台 TU（tools_text/tools_win/宿主/面板）；
-    #   else 分支              Linux TU（便携宿主/光栅后端）。
+    #   WIN32/Linux 分支        统一走便携宿主 wx_portable_host（B6 起双平台唯一
+    #                           宿主；旧壳/tools_win/RenderHost 等簇 B7 物理删除）。
     # B2：Commands.cpp 升入 COMMON——命令面经 HostContract.h 中性契约（host::*）
-    # 调用，Win 适配器委托 RenderHost.cpp 既有实现，Linux 适配器在
-    # wx_portable_host 注册 g_host 槽位；9 个直接依赖符号双平台齐备。
+    # 调用，便携宿主在 wx_portable_host 注册 g_host 槽位；依赖符号双平台齐备。
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
         src/SimpleReader/Theme.cpp
@@ -404,12 +403,11 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Commands.cpp
     )
 
-    # B6：旧 Win32 壳退役回滚开关。默认 OFF = 双平台统一走中性宿主 wx_portable_host；
-    # ON 时 Windows app_wx 编入归档旧壳簇（legacy/win32_shell/，源码在位可回溯，
-    # 正式回滚以本批 commit 的 git revert 为准）。
-    option(SIMPLEADER_LEGACY_WIN32_SHELL "B6 回滚：Windows app_wx 编入归档旧 Win32 壳" OFF)
+    # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
+    # git 历史）；回滚源集开关一并删除。Windows 与 Linux 统一走中性宿主
+    # wx_portable_host，无归档簇编入路径。
 
-    # B6：双平台中性宿主源集（入口 wx_main_portable.cpp + 宿主 wx_portable_host.cpp）。
+    # 双平台中性宿主源集（入口 wx_main_portable.cpp + 宿主 wx_portable_host.cpp）。
     # 渲染经 IRenderTarget/IMetrics 直连 Skia/Software 中性后端，不经过旧 D2D/DWrite/
     # GDI 上屏通道。
     set(APP_WX_PORTABLE_SOURCES
@@ -431,116 +429,43 @@ if(SIMPLEADER_BUILD_WX)
     endif()
 
     if(WIN32)
-        if(NOT SIMPLEADER_LEGACY_WIN32_SHELL)
-            # ---- B6 默认：中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
-            set(APP_WX_SOURCES
-                ${APP_WX_PORTABLE_SOURCES}
-                ${APP_WX_PORTABLE_RENDER}
-            )
+        # ---- 中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
+        set(APP_WX_SOURCES
+            ${APP_WX_PORTABLE_SOURCES}
+            ${APP_WX_PORTABLE_RENDER}
+        )
 
-            add_executable(app_wx WIN32 ${APP_WX_SOURCES})
+        add_executable(app_wx WIN32 ${APP_WX_SOURCES})
 
-            source_group("ui" FILES src/ui/wx_main_portable.cpp src/ui/wx_portable_host.cpp)
-            source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
+        source_group("ui" FILES src/ui/wx_main_portable.cpp src/ui/wx_portable_host.cpp)
+        source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
 
-            target_include_directories(app_wx
-                PRIVATE
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                    $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-                    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/js
-                    ${SR_TOMLPP_INCLUDE_DIR}
-                    ${STB_INCLUDE_DIR}
-            )
-            target_compile_features(app_wx PRIVATE cxx_std_20)
+        target_include_directories(app_wx
+            PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+                $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+                ${SR_TOMLPP_INCLUDE_DIR}
+                ${STB_INCLUDE_DIR}
+        )
+        target_compile_features(app_wx PRIVATE cxx_std_20)
 
-            if(SIMPLEADER_SKIA)
-                target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
-            endif()
-
-            target_link_libraries(app_wx
-                PRIVATE
-                    core
-                    recorder
-                    ${SR_WX_LIBS}
-                    $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
-            )
-        else()
-            # ---- B6 回滚分支：归档旧 Win32 壳（legacy/win32_shell/src/，源码在位） ----
-            # 正式回滚以本批 commit 的 git revert 为准；本分支供源码回溯，不随默认构建编译。
-            set(SR_LEGACY_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/legacy/win32_shell/src)
-            set(APP_WX_LEGACY_RENDER
-                ${SR_LEGACY_ROOT}/render/SkiaBackend.cpp
-                ${SR_LEGACY_ROOT}/render/SkiaMetrics.cpp
-                ${SR_LEGACY_ROOT}/render/SkiaWindowBackend.cpp
-            )
-            set(APP_WX_SOURCES
-                ${SR_LEGACY_ROOT}/ui/wx_main.cpp
-                ${SR_LEGACY_ROOT}/ui/wx_shell.cpp
-                ${APP_WX_COMMON_SOURCES}
-                src/SimpleReader/tools_text.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/tools_win.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/RenderHost.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/TabManager.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/ViewWindow.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/SimpleContainer.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/VirtualDoc.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/TocPanel.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/ScrollBar.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/Tooltip.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/ImageView.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/FontPanel.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/StatsPanel.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/HomePage.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/AppBootstrap.cpp
-                ${SR_LEGACY_ROOT}/SimpleReader/MemoryFontLoader.cpp
-                ${APP_WX_LEGACY_RENDER}
-            )
-
-            add_executable(app_wx WIN32
-                ${APP_WX_SOURCES}
-                ${SR_LEGACY_ROOT}/SimpleReader/resource.rc
-            )
-
-            target_include_directories(app_wx
-                PRIVATE
-                    ${SR_LEGACY_ROOT}/ui
-                    ${SR_LEGACY_ROOT}/render
-                    ${SR_LEGACY_ROOT}/SimpleReader
-                    ${SR_LEGACY_ROOT}/SimpleReader/res
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-                    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/js
-                    ${SR_TOMLPP_INCLUDE_DIR}
-                    ${STB_INCLUDE_DIR}
-            )
-            target_compile_features(app_wx PRIVATE cxx_std_20)
+        if(SIMPLEADER_SKIA)
             target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
-            target_link_libraries(app_wx
-                PRIVATE
-                    core
-                    recorder
-                    ${SR_WX_LIBS}
-                    unofficial::skia::skia
-                    d2d1
-                    dwrite
-                    d3d11
-                    dxgi
-                    gdiplus
-                    gdi32
-                    winmm
-                    windowscodecs
-                    shlwapi
-            )
         endif()
+
+        target_link_libraries(app_wx
+            PRIVATE
+                core
+                recorder
+                ${SR_WX_LIBS}
+                $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
+        )
 
         # 运行时部署（lang 语言包 + pdfium.dll + 依赖第三方 DLL）
         # batch31（用户要求）：vcpkg classic 模式无自动 DLL 部署——miniz.dll 只装在
@@ -581,8 +506,11 @@ if(SIMPLEADER_BUILD_WX)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.ico
+                    $<TARGET_FILE_DIR:app_wx>
             ${SR_DLL_CMDS}
-            COMMENT "Deploy lang packs + pdfium.dll + vcpkg runtime DLLs (app_wx)"
+            COMMENT "Deploy lang packs + pdfium.dll + app.ico + vcpkg runtime DLLs (app_wx)"
         )
     else()
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
@@ -659,7 +587,10 @@ inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/lang
                     $<TARGET_FILE_DIR:app_wx>/lang
-            COMMENT "Deploy lang packs (app_wx portable)"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.ico
+                    $<TARGET_FILE_DIR:app_wx>
+            COMMENT "Deploy lang packs + app.ico (app_wx portable)"
         )
     endif()
 
@@ -698,31 +629,30 @@ enable_testing()
 add_executable(test_utf src/tests/test_utf.cpp)
 target_link_libraries(test_utf PRIVATE platform)
 add_test(NAME utf COMMAND test_utf)
-# Linux：test_utf.cpp 的 sys 参照桩（非 _WIN32 分支）恒返回空串，5 项 sys 对照
-# 必然失败（实现本身的 roundtrip / 非法序列拒绝用例全部通过）——按预期失败注册
-if(NOT WIN32)
-    set_tests_properties(utf PROPERTIES WILL_FAIL TRUE)
-endif()
 
 # batch23：设置持久化 TOML 引擎回归（全 section 写→读 roundtrip + INI→TOML 迁移）
 # AppSettings.cpp 直接编进测试目标；SR_SETTINGS_DIR 环境变量隔离测试配置目录。
+# B7：plat 适配层（config_dir/fopen_utf8/read_legacy_ini 等）随 platform 链入。
 add_executable(test_settings_toml
     src/tests/test_settings_toml.cpp
     src/SimpleReader/AppSettings.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
     ${SR_TOMLPP_INCLUDE_DIR}
 )
+target_link_libraries(test_settings_toml PRIVATE platform)
 target_compile_features(test_settings_toml PRIVATE cxx_std_20)
 add_test(NAME settings_toml COMMAND test_settings_toml)
 
 # ---------------------------------------------------------------------------
-# 以下三个回归目标依赖 Windows 专属源（零源码改动的 Linux 基线在 CMake 层跳过）：
-#   test_hardening          src/tests/test_hardening.cpp 直接 include src/Book/TextUtil.h（无条件 windows.h）
-#   test_headless_render    测试体直接使用 TXTBook（TXTBook.cpp→TextUtil.h→windows.h）
-#   test_formats_and_render 测试体使用 TXT/Html/MOBI/CHM/CBR/PDFBook + Theme.h（windows.h）
-# Linux 下 SoftwareBackend/HeadlessRenderer 的编译验证由 app_wx portable 目标承担。
+# 以下三个回归目标暂留 WIN32 门控（B7 后 TextUtil.h/Book 层已无 Win32 头与守卫，
+# 但测试体自身的 Linux 基线尚未逐个验证；编译验证由 app_wx portable 目标承担，
+# 下一批按 Linux 基线逐个放开）：
+#   test_hardening          src/tests/test_hardening.cpp
+#   test_headless_render    TXTBook + SoftwareBackend + HeadlessRenderer
+#   test_formats_and_render TXT/Html/MOBI/CHM/CBR/PDFBook + Theme.h
 # ---------------------------------------------------------------------------
 if(WIN32)
 add_executable(test_hardening src/tests/test_hardening.cpp)
