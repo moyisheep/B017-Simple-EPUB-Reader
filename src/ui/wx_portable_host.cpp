@@ -283,14 +283,22 @@ public:
             const std::string path = add_pending_font(bin, src.url);
             if (!path.empty()) pending_alias_[face.family].push_back(path);
         }
+        // 解析期即刻同步：createFromString 内部会在下方显式 sync 之前就触发
+        // create_font，@font-face 别名若此时未进度量，会被系统回退字面抢先命中。
+        sync_private_fonts();
     }
 
     // 把待登记私有字体/别名表同步进后端度量（换书先 clear，避免上一书字面串入）。
     void sync_private_fonts() {
         if (!m_) return;
         m_->clear_private_fonts();
-        for (const auto& pf : pending_fonts_) m_->add_private_font_file(pf.c_str());
-        m_->set_font_alias_map(&pending_alias_);
+        // 验收 A/B 口径：SR_NO_PRIVATE_FONTS=1 时跳过包内 @font-face/清单字体登记，
+        // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
+        const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
+        if (!skipPrivate) {
+            for (const auto& pf : pending_fonts_) m_->add_private_font_file(pf.c_str());
+            m_->set_font_alias_map(&pending_alias_);
+        }
         m_->reset_font_cache();
     }
 
@@ -1495,6 +1503,16 @@ static void nav_seek_impl(float ratio);
 
 void render_current_chapter() {
     if (!g_host.canvas) return;
+    // 验收口径：SR_ZOOM 环境变量在首次渲染前注入初始缩放（只应用一次，不覆盖后续
+    // 滚轮缩放），用于无头/截图取证，避免运行期二次重排。
+    static bool srZoomApplied = false;
+    if (!srZoomApplied) {
+        srZoomApplied = true;
+        if (const char* z = std::getenv("SR_ZOOM")) {
+            const float vz = static_cast<float>(std::atof(z));
+            if (vz > 0.1f && vz < 8.0f) g_host.zoom = std::clamp(vz, 0.25f, 4.0f);
+        }
+    }
     const wxSize sz = g_host.canvas->GetClientSize();
     const int w = std::max(1, sz.GetWidth());
     const int h = std::max(1, sz.GetHeight());
@@ -1601,14 +1619,16 @@ void on_paint(wxPaintEvent&) {
     g_host.target->set_raster_scale(dsf, dsf);
     g_host.target->set_transform_scale(g_host.zoom, g_host.zoom, 0.0f, 0.0f);
 
-    // 版心居中：clip 矩形与 draw 的 x 同步偏移到版心位置（文档坐标）；窄窗 offset 为 0。
+    // 版心居中：clip 用文档坐标（x0=0），水平偏移走 draw 的 x 槽（元素 pos.x += x）；
+    // 与纵向 scroll_y 同口径——clip 不随偏移平移，避免正文 doc 坐标 x=0 被裁剪。
     const int layout_w = g_host.container ? g_host.container->layout_width() : w;
     litehtml::position clip{
-        g_host.offset_x_doc, 0.0f,
+        0.0f, 0.0f,
         static_cast<float>(layout_w) / g_host.zoom,
         static_cast<float>(h) / g_host.zoom
     };
-    g_host.doc->draw(g_host.offset_x_doc, 0.0f, -g_host.scroll_y, &clip);
+    // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y。
+    g_host.doc->draw(0, g_host.offset_x_doc, -g_host.scroll_y, &clip);
     g_host.target->end();
 
     const auto& rgba = g_host.target->rgba();

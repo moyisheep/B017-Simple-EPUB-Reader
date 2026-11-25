@@ -309,6 +309,9 @@ struct SkiaMetrics::Impl
     std::vector<sk_sp<SkTypeface>> private_fonts;   // add_private_font_* 登记（先于系统族）
     std::unordered_map<std::string, litehtml::pixel_t> width_cache;
     std::string default_font_name = "DejaVu Sans";
+    // 族名全部未命中时的缓存默认字面（按默认族名解析；matchFamilyStyle(nullptr)
+    // 在部分 Skia 后端（DWrite）可能返回 null，故先按名解析，再退系统默认）。
+    sk_sp<SkTypeface> default_tf;
     // EPUB @font-face 别名索引（batch31）：family → 字体文件路径；路径 → 已加载
     // typeface 缓存（同一文件只解析一次，create_font 高频调用不至于反复读盘）
     render::FontAliasMap alias;
@@ -352,8 +355,8 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
             if (icase_eq(name.c_str(), fam)) { tf = p; matched = true; break; }
         }
         if (matched) break;
-        tf = mgr ? mgr->matchFamilyStyle(fam.c_str(), want) : nullptr;
-        if (tf) break;
+        // 显式 @font-face 别名优先于系统匹配：DWrite/Freetype 对未知族名的
+        // matchFamilyStyle 常返回非空回退字面，若先系统匹配会提前命中、使别名落空。
         if (auto it = m_impl->alias.find(fam); it != m_impl->alias.end()) {
             for (const std::string& path : it->second) {
                 auto& cached = m_impl->alias_file_cache[path];
@@ -373,10 +376,11 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
             }
         }
         if (matched) break;
+        tf = mgr ? mgr->matchFamilyStyle(fam.c_str(), want) : nullptr;
+        if (tf) break;
     }
-    // 2) 族名全部未命中时的兜底：D2D/DWrite 侧经系统字体回退绘制 CJK（如
-    // Microsoft YaHei 在 Linux 缺失），这里按 CJK 语义映射到常见已装字面
-    //（Noto Sans/WenQuanYi），再退到系统默认字体。
+    // 2) 族名全部未命中时的兜底：先按缓存默认族名解析并缓存默认字面；
+    //    matchFamilyStyle(nullptr) 在部分后端可能返回 null，不能作为唯一兜底。
     if (!tf && mgr) {
         const bool familyLooksCjk = is_cjk_family(descr.family);
         if (familyLooksCjk) {
@@ -386,8 +390,14 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
                 if (tf) break;
             }
         }
+        if (!tf) {
+            if (!m_impl->default_tf) {
+                m_impl->default_tf = mgr->matchFamilyStyle(m_impl->default_font_name.c_str(), want);
+                if (!m_impl->default_tf) m_impl->default_tf = mgr->matchFamilyStyle(nullptr, want);
+            }
+            tf = m_impl->default_tf;
+        }
     }
-    if (!tf && mgr) tf = mgr->matchFamilyStyle(nullptr, want);   // 系统默认字体
 
     // 2) 仿真粗/斜体（batch22 缺口 #4）：字面风格不满足请求时合成
     skia_detail::SkiaFontRec rec;
@@ -492,8 +502,10 @@ bool SkiaMetrics::add_private_font_file(const char* utf8_path)
 
 void SkiaMetrics::reset_font_cache()
 {
+    // 只清文本宽度缓存；hFont 登记表由元素生命周期经 delete_font→unregister_font
+    // 回收。此处绝不能 clear_font_registry()：render 与后续 draw 之间元素仍持有旧句柄，
+    // 清空会使 draw_text 查表落空、回落默认字面导致正文不可见（P3b 回归）。
     m_impl->width_cache.clear();
-    skia_detail::clear_font_registry();
 }
 
 std::unique_ptr<IMetrics> create_skia_metrics()
