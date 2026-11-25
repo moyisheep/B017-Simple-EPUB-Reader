@@ -7,6 +7,7 @@
 #include "Book.h"
 #include "AppSettings.h"
 #include "Theme.h"
+#include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "Lang.h"
 #include "SoftwareBackend.h"
 #include <stb_image.h>
@@ -82,6 +83,10 @@ static std::string font_suffix(const std::string& href);
 static std::string write_font_temp(const std::vector<std::uint8_t>& bin,
                                   const std::string& href, const std::string& book_key);
 
+// N2：夜间重映射门控——与 night_bg_sync 同一语义位（g_cfg.night_mode）。
+// 容器回调在绘制时实时读取，夜间切换无需重建文档（复用 P2 排版缓存，仅重绘）。
+static bool night_remap_on() { return g_cfg.night_mode != 0; }
+
 class PortableContainer final : public litehtml::document_container {
 public:
     PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
@@ -103,7 +108,8 @@ public:
     }
     void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
                    litehtml::web_color color, const litehtml::position& pos) override {
-        rt_->draw_text(hFont, text, color, pos);
+        // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
+        rt_->draw_text(hFont, text, nightcolor::remap(color, remap_enabled()), pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {
@@ -111,7 +117,10 @@ public:
     }
     const char* get_default_font_name() const override { return g_cfg.default_font_name.c_str(); }
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
-        rt_->draw_list_marker(marker);
+        // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
+        litehtml::list_marker m = marker;
+        m.color = nightcolor::remap(marker.color, remap_enabled());
+        rt_->draw_list_marker(m);
     }
     struct DecodedImg {
         int w = 0;
@@ -188,10 +197,12 @@ public:
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override {
+        // N2：书内纯色卡片/段落底色随夜间反转（浅底 → 深底）；透明色原样透传。
+        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
         rt_->fill_rect(static_cast<float>(layer.border_box.x),
                        static_cast<float>(layer.border_box.y),
                        static_cast<float>(layer.border_box.width),
-                       static_cast<float>(layer.border_box.height), color);
+                       static_cast<float>(layer.border_box.height), c);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
                               const litehtml::background_layer::linear_gradient& g) override {
@@ -207,7 +218,13 @@ public:
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders,
                       const litehtml::position& draw_pos, bool root) override {
-        rt_->draw_borders(borders, draw_pos, root);
+        // N2：四周边框色随夜间反转（复制一份，逐边 remap，不改 litehtml 入参）。
+        litehtml::borders bd = borders;
+        bd.left.color   = nightcolor::remap(bd.left.color, remap_enabled());
+        bd.top.color    = nightcolor::remap(bd.top.color, remap_enabled());
+        bd.right.color  = nightcolor::remap(bd.right.color, remap_enabled());
+        bd.bottom.color = nightcolor::remap(bd.bottom.color, remap_enabled());
+        rt_->draw_borders(bd, draw_pos, root);
     }
     void set_caption(const char*) override {}
     void set_base_url(const char*) override {}
@@ -250,6 +267,10 @@ public:
         reset_fonts();
         register_manifest_fonts();
     }
+
+    // N2：宿主合成页（主页/错误页，颜色已按 Theme token 适配）不参与夜间重映射；
+    // 仅书内文档走颜色反转。由 render_current_chapter 按 g_host.book 是否在位设置。
+    void set_host_page(bool host_page) { host_page_ = host_page; }
 
     // ---- P3b：内嵌字体注册链路（manifest 枚举 + @font-face 钩子）----
     void reset_fonts() {
@@ -315,9 +336,13 @@ public:
     const std::unordered_map<std::string, DecodedImg>& images() const { return img_cache_; }
 
 private:
+    // N2：重映射门控 = 夜间开关打开 且 当前不是宿主合成页。
+    bool remap_enabled() const { return night_remap_on() && !host_page_; }
+
     render::IMetrics* m_;
     render::IRenderTarget* rt_;
     std::shared_ptr<Book> book_;
+    bool host_page_ = false;
     std::unordered_map<std::string, DecodedImg> img_cache_;
     int w_, h_;
     int layout_w_ = 0;
@@ -1608,6 +1633,9 @@ void render_current_chapter() {
         g_host.homeActive = g_host.lastError.empty();
     }
     g_host.chapterPlain = html_to_plain(html);
+
+    // N2：无书时为宿主合成页（主页/错误页），颜色已按 Theme token 适配，关闭文档重映射。
+    if (g_host.container) g_host.container->set_host_page(g_host.book == nullptr);
 
     const std::string user_css =
         "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
