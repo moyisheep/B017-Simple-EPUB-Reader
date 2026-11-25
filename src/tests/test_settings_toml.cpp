@@ -4,6 +4,7 @@
 // 测试目录经 SR_SETTINGS_DIR 隔离；旧 INI 迁移链路已退役，TOML 为唯一配置源。
 
 #include "AppSettings.h"
+#include "StatsCsv.h"
 #include "../platform/Platform.h"
 
 #include <cstdio>
@@ -92,6 +93,8 @@ static void fill_all(AppSettings& s)
     s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
     // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
     s.restore_last_tabs = true;
+    // P5 [storage]：自定义数据保存位置（含中文/空格路径回环）
+    s.data_dir = "D:/Books/SimpleReader 数据";
 }
 
 static void verify_all(const AppSettings& a, const AppSettings& b)
@@ -157,6 +160,8 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     }
     // B3 [session]：标签会话恢复开关原样回环
     CHECK(a.restore_last_tabs == b.restore_last_tabs);
+    // P5 [storage]：自定义数据目录原样回环
+    CHECK(a.data_dir == b.data_dir);
 }
 
 static void test_roundtrip()
@@ -189,13 +194,64 @@ static void test_defaults()
     CHECK(a.statusbar_items.size() == 12);
     CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
+    CHECK(a.data_dir.empty());      // P5：默认空串 = 默认数据目录
     std::printf("[DEFAULTS] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+// P5：CSV 拼装回归——BOM / CRLF / RFC4180 转义 / 空数据表头 / 中文不丢字。
+static void test_csv()
+{
+    using namespace stats_csv;
+
+    // 1) 空报表：仍输出 BOM + 各段表头，不崩。
+    const std::string empty = build_report(Report{});
+    CHECK(empty.size() >= 3);
+    CHECK(empty.compare(0, 3, "\xEF\xBB\xBF") == 0);
+    CHECK(empty.find("section,overview") != std::string::npos);
+    CHECK(empty.find("section,books") != std::string::npos);
+    CHECK(empty.find("section,days") != std::string::npos);
+    CHECK(empty.find("\r\n") != std::string::npos);
+    CHECK(empty.find('\n') != std::string::npos);
+    // 空报表不得出现裸 LF（必须全部 CRLF）。
+    for (size_t i = 0; i + 1 < empty.size(); ++i)
+        if (empty[i] == '\n') CHECK(empty[i - 1] == '\r');
+
+    // 2) 转义：逗号 / 双引号 / 换行 / 中文。
+    Report r;
+    r.generatedAt = "2026-11-25 12:00:00";
+    r.totalSec = 3600;
+    BookRow b;
+    b.title = "三体, 全集 \"典藏\" 版";
+    b.author = "刘慈慈\n";
+    b.path = "D:/Books/a,b.epub";
+    b.totalSec = 1800;
+    b.openCount = 3;
+    b.totalWords = 120000;
+    b.lastRead = "2026-11-25";
+    r.books.push_back(b);
+    DayRow d; d.date = "2026-11-25"; d.sec = 600;
+    r.days.push_back(d);
+
+    const std::string csv = build_report(r);
+    CHECK(csv.compare(0, 3, "\xEF\xBB\xBF") == 0);
+    // 含逗号/引号/换行的字段必须被双引号包裹，内部引号翻倍。
+    CHECK(csv.find("\"三体, 全集 \"\"典藏\"\" 版\"") != std::string::npos);
+    CHECK(csv.find("\"刘慈慈\n\"") != std::string::npos);
+    CHECK(csv.find("\"D:/Books/a,b.epub\"") != std::string::npos);
+    // 中文 UTF-8 原样保留。
+    CHECK(csv.find("刘慈慈") != std::string::npos);
+    // 数值列落表。
+    CHECK(csv.find("3600") != std::string::npos);
+    CHECK(csv.find("120000") != std::string::npos);
+    CHECK(csv.find("2026-11-25") != std::string::npos);
+    std::printf("[CSV] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
     test_defaults();
+    test_csv();
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

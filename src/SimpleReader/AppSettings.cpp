@@ -164,6 +164,11 @@ namespace {
         session.insert_or_assign("restore_last_tabs", s.restore_last_tabs ? 1 : 0);
         doc.insert_or_assign("session", std::move(session));
 
+        // P5：[storage] 自定义数据保存位置（空串 = 默认文档目录下 appName/data）
+        toml::table storage;
+        storage.insert_or_assign("data_dir", s.data_dir);
+        doc.insert_or_assign("storage", std::move(storage));
+
         return doc;
     }
 
@@ -262,6 +267,10 @@ namespace {
         // B3：[session] 会话恢复开关（缺省 0 = 不恢复上次标签）
         const auto session = doc["session"];
         s.restore_last_tabs = session["restore_last_tabs"].value_or<int>(0) != 0;
+
+        // P5：[storage] 自定义数据保存位置（缺省空串 = 默认目录）
+        const auto storage = doc["storage"];
+        s.data_dir = storage["data_dir"].value_or<std::string>("");
     }
 
 } // anonymous namespace

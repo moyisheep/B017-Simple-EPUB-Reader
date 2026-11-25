@@ -145,6 +145,12 @@ struct AppSettings {
     // 退出时 [tabs] 快照照常写入；仅当此开关为 true，启动才恢复上次标签。默认 false。
     bool restore_last_tabs = false;
 
+    // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
+    // 生效对象：Books.db / Settings.db / Time.db 等记录库与统计读取目录；
+    // settings.toml 本身仍落在 plat::config_dir()（覆盖值需随 toml 持久化，
+    // 不能自举到自定义目录）。无效/不可写时宿主回退默认目录并状态栏提示。
+    std::string data_dir;
+
     // C1：窗口位置记忆（-1 = 未记录；壳层退出前经 save_window_rect 写入）
     int win_x = -1;
     int win_y = -1;

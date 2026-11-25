@@ -31,6 +31,7 @@
 #include <wx/choice.h>
 #include <wx/clipbrd.h>
 #include <wx/dialog.h>
+#include <wx/filepicker.h>
 #include <wx/filedlg.h>
 #include <wx/listbox.h>
 #include <wx/msgdlg.h>
@@ -63,6 +64,7 @@
 #include <sqlite3.h>
 #include "ReadingRecorder.h"
 #include "Platform.h"
+#include "StatsCsv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）
 #include "Tools.h"          // seconds2string / to_lower（纯算法，Linux 可编）
 #include <filesystem>
 
@@ -499,6 +501,10 @@ static bool localtime_port(time_t t, struct tm& out)
 struct BookStat
 {
     std::string title;        // books.title（为空回退路径文件名）
+    std::string author;       // books.author（可空）
+    std::string path;         // books.path（UTF-8 绝对路径，可空）
+    int         openCount = 0;
+    int         totalWords = 0;
     int64_t     totalSec = 0; // books.total_time_s（秒）
     int64_t     lastOpenUs = 0; // books.last_open_us（微秒）
 };
@@ -509,7 +515,9 @@ struct StatsData
     bool    booksOk = false;
     int64_t totalSec = 0;
     int64_t todaySec = 0;
+    int64_t monthSec = 0;     // P5：本月（本地日历月）合计秒数
     int     streak   = 0;
+    int     bookCount = 0;    // P5：Books.db 累计书目数
     int64_t weekTotalSec = 0;
     int     weekActiveDays = 0;
     double  day7Sec[7] = {};   // index 0 = 6 天前，6 = 今天
@@ -620,13 +628,46 @@ static std::string stats_fmt_relative(int64_t us, int64_t todayNum)
     return buf;
 }
 
-static std::string stats_data_dir()
+static std::string default_data_dir()
 {
     const std::string docs = plat::documents_dir();
     if (docs.empty()) return std::string();
     std::string d = docs;
     while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
     return d + "/" + g_cfg.appName + "/data/";
+}
+
+// P5：解析记录库目录（Books/Settings/Time.db 与统计读取共用）。
+// g_cfg.data_dir 非空且可创建/可写 → 自定义目录；否则回退默认目录。
+// fellBack 非空时回填「是否发生回退」（供状态栏提示）。
+static std::string resolve_data_dir(bool* fellBack = nullptr)
+{
+    if (fellBack) *fellBack = false;
+    const std::string& ov = g_cfg.data_dir;
+    if (!ov.empty()) {
+        std::string d = ov;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        std::error_code ec;
+        std::filesystem::create_directories(plat::fs_path_from_utf8(d), ec);
+        const std::string probe = d + "/.sr_write_probe";
+        FILE* f = plat::fopen_utf8(probe, "wb");
+        if (f) {
+            std::fclose(f);
+            std::error_code rmc;
+            std::filesystem::remove(plat::fs_path_from_utf8(probe), rmc);
+        }
+        if (!ec && f) {
+            if (!d.empty() && d.back() != '/') d += "/";
+            return d;
+        }
+        if (fellBack) *fellBack = true;
+    }
+    return default_data_dir();
+}
+
+static std::string stats_data_dir()
+{
+    return resolve_data_dir();
 }
 
 static bool stats_open_db(const std::string& file, sqlite3** db)
@@ -699,6 +740,21 @@ static void stats_load_time_db(StatsData& d)
         int streak = 0;
         while (cur > 0 && has(cur)) { ++streak; --cur; }
         d.streak = streak;
+
+        // P5：本月（本地日历月）合计——按日序号还原本地日期后比对年月日。
+        const time_t nowSec = static_cast<time_t>(stats_now_us() / 1000000);
+        struct tm nowLt {};
+        if (localtime_port(nowSec, nowLt)) {
+            int64_t monthUs = 0;
+            for (const auto& [dayNum, us] : perDayUs) {
+                const time_t daySec = static_cast<time_t>(dayNum * 86400 - 43200);
+                struct tm dl {};
+                if (localtime_port(daySec, dl) &&
+                    dl.tm_year == nowLt.tm_year && dl.tm_mon == nowLt.tm_mon)
+                    monthUs += static_cast<int64_t>(us);
+            }
+            d.monthSec = static_cast<int64_t>(monthUs / 1000000.0 + 0.5);
+        }
     }
     if (stmt) sqlite3_finalize(stmt);
     sqlite3_close(db);
@@ -712,8 +768,9 @@ static void stats_load_books(StatsData& d)
     bool prepared = false;
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db,
-            "SELECT ifnull(title,''), ifnull(total_time_s,0), ifnull(last_open_us,0),"
-            "       ifnull(path,'') "
+            "SELECT ifnull(title,''), ifnull(author,''), ifnull(path,''),"
+            "       ifnull(open_count,0), ifnull(total_words,0),"
+            "       ifnull(total_time_s,0), ifnull(last_open_us,0) "
             "FROM books ORDER BY total_time_s DESC LIMIT 10;",
             -1, &stmt, nullptr) == SQLITE_OK) {
         prepared = true;
@@ -721,19 +778,30 @@ static void stats_load_books(StatsData& d)
             BookStat b;
             const char* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
             b.title = t ? std::string(t) : std::string();
-            b.totalSec   = sqlite3_column_int64(stmt, 1);
-            b.lastOpenUs = sqlite3_column_int64(stmt, 2);
-            const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
-            const std::string path = p ? std::string(p) : std::string();
+            const char* a = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+            b.author = a ? std::string(a) : std::string();
+            const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+            b.path = p ? std::string(p) : std::string();
+            b.openCount  = sqlite3_column_int(stmt, 3);
+            b.totalWords = sqlite3_column_int(stmt, 4);
+            b.totalSec   = sqlite3_column_int64(stmt, 5);
+            b.lastOpenUs = sqlite3_column_int64(stmt, 6);
             if (b.title.empty()) {
-                const size_t pos = path.find_last_of("/\\");
-                b.title = pos == std::string::npos ? path : path.substr(pos + 1);
+                const size_t pos = b.path.find_last_of("/\\");
+                b.title = pos == std::string::npos ? b.path : b.path.substr(pos + 1);
             }
             if (b.title.empty()) b.title = std::string(lang::tr("stats.book.unknown"));
             d.books.push_back(std::move(b));
         }
         sqlite3_finalize(stmt);
     }
+    // P5：累计书目数（全表计数，不受 Top10 截断影响）。
+    sqlite3_stmt* cnt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM books;", -1, &cnt, nullptr) == SQLITE_OK &&
+        sqlite3_step(cnt) == SQLITE_ROW) {
+        d.bookCount = sqlite3_column_int(cnt, 0);
+    }
+    if (cnt) sqlite3_finalize(cnt);
     sqlite3_close(db);
     d.booksOk = prepared;
 }
@@ -1929,10 +1997,13 @@ wxWindow* create_host(wxWindow* parent) {
     g_cfg.load_global();
 
     if (!g_recorder) {
-        const std::string docs = plat::documents_dir();
-        if (!docs.empty()) {
-            std::filesystem::path dbPath = std::filesystem::path(reinterpret_cast<const char8_t*>(docs.c_str())) / g_cfg.appName / "data";
+        // P5：记录库目录走解析器（自定义 data_dir 有效则用之，无效/不可写回退默认）。
+        bool fellBack = false;
+        const std::string dir8 = resolve_data_dir(&fellBack);
+        if (!dir8.empty()) {
+            std::filesystem::path dbPath = plat::fs_path_from_utf8(dir8);
             g_recorder = std::make_unique<ReadingRecorder>(dbPath);
+            if (fellBack) set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
         }
     }
     // batch25：根面板 + 竖向 sizer——顶部标签条（单标签时隐藏）+ 下部分栏宿主。
@@ -2402,6 +2473,16 @@ void show_preferences_dialog()
     grid->Add(new wxStaticText(&dlg, wxID_ANY, L"主题"));
     grid->Add(comboTheme);
 
+    // P5：自定义数据保存位置（记录库目录；空 = 默认文档目录下 appName/data）。
+    auto* dirPicker = new wxDirPickerCtrl(&dlg, wxID_ANY,
+        wxString::FromUTF8(g_cfg.data_dir),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir")).c_str()),
+        wxDefaultPosition, wxDefaultSize,
+        wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir")).c_str())));
+    grid->Add(dirPicker);
+
     auto* chkToc = new wxCheckBox(&dlg, wxID_ANY, L"显示目录");
     chkToc->SetValue(g_cfg.displayTOC);
     auto* chkStatus = new wxCheckBox(&dlg, wxID_ANY, L"显示状态栏");
@@ -2419,6 +2500,9 @@ void show_preferences_dialog()
     root->Add(chkScroll, 0, wxLEFT | wxRIGHT, 10);
     root->Add(chkMenu, 0, wxLEFT | wxRIGHT, 10);
     root->Add(chkRestore, 0, wxLEFT | wxRIGHT, 10);
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir_hint")).c_str())),
+        0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
@@ -2435,6 +2519,18 @@ void show_preferences_dialog()
     g_cfg.displayScrollBar = chkScroll->GetValue();
     g_cfg.displayMenuBar = chkMenu->GetValue();
     g_cfg.restore_last_tabs = chkRestore->GetValue();
+
+    // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
+    const std::string prevDir = g_cfg.data_dir;
+    const std::string chosen(dirPicker->GetPath().utf8_str());
+    bool fellBack = false;
+    g_cfg.data_dir = chosen;
+    (void)resolve_data_dir(&fellBack);
+    if (fellBack) {
+        g_cfg.data_dir = prevDir;
+        set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
+    }
+
     g_cfg.save_global();
 
     toggle_toc(g_cfg.displayTOC);
@@ -2445,6 +2541,97 @@ void show_preferences_dialog()
 }
 
 // ---- 阅读统计（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台同源自绘） ----
+
+// P5：微秒时间戳 → "YYYY-MM-DD"（本地时区）；未知/非法返回空串。
+static std::string stats_date_ymd(int64_t us)
+{
+    if (us <= 0) return {};
+    const time_t secs = static_cast<time_t>(us / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(secs, ltm)) return {};
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+                  ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    return buf;
+}
+
+// P5：把统计数据面映射为中性 CSV 报表（导出按钮与测试钩子共用同一拼装路径）。
+static stats_csv::Report build_csv_report(const StatsData& data)
+{
+    stats_csv::Report rep;
+    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
+    struct tm nowLt {};
+    char gen[48]{};
+    if (localtime_port(now, nowLt))
+        std::snprintf(gen, sizeof(gen), "%04d-%02d-%02d %02d:%02d:%02d",
+            nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
+            nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec);
+    rep.generatedAt = gen;
+    rep.totalSec     = data.totalSec;
+    rep.todaySec     = data.todaySec;
+    rep.weekTotalSec = data.weekTotalSec;
+    rep.monthSec     = data.monthSec;
+    rep.streak       = data.streak;
+    rep.bookCount    = data.bookCount;
+    rep.activeDays   = data.weekActiveDays;
+    rep.dayAvgSec    = data.weekActiveDays > 0 ? data.weekTotalSec / data.weekActiveDays : 0;
+
+    for (const auto& b : data.books) {
+        stats_csv::BookRow br;
+        br.title      = b.title;
+        br.author     = b.author;
+        br.path       = b.path;
+        br.totalSec   = b.totalSec;
+        br.openCount  = b.openCount;
+        br.totalWords = b.totalWords;
+        br.lastRead   = stats_date_ymd(b.lastOpenUs);
+        rep.books.push_back(std::move(br));
+    }
+    for (int i = 0; i < 7; ++i) {
+        stats_csv::DayRow dr;
+        // day7Num 为本地日序号（epoch day），还原为微秒时间戳再格式化日期。
+        dr.date = stats_date_ymd(static_cast<int64_t>(data.day7Num[i]) * 86400LL * 1000000LL);
+        dr.sec  = static_cast<int64_t>(data.day7Sec[i] + 0.5);
+        rep.days.push_back(std::move(dr));
+    }
+    return rep;
+}
+
+// P5：导出阅读统计 CSV（UTF-8 BOM + CRLF + RFC4180 转义；空数据仍落表头不崩）。
+static void export_stats_csv(const StatsData& data)
+{
+    const stats_csv::Report rep = build_csv_report(data);
+    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
+    struct tm nowLt {};
+    if (!localtime_port(now, nowLt)) { /* gen 时间失败沿用空串 */ }
+
+    char name[64]{};
+    std::snprintf(name, sizeof(name), "reading-stats-%04d%02d%02d_%02d%02d%02d.csv",
+        nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
+        nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec);
+
+    wxFileDialog dlg(parent_frame(),
+        wxString::FromUTF8(std::string(lang::tr("stats.export.csv.title")).c_str()),
+        wxEmptyString, wxString::FromUTF8(name),
+        wxString::FromUTF8(std::string(lang::tr("stats.export.csv.filter")).c_str()),
+        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dlg.ShowModal() != wxID_OK) return;
+
+    const std::string path8(dlg.GetPath().utf8_str());
+    FILE* f = plat::fopen_utf8(path8, "wb");
+    if (!f) { set_status_text(std::string(lang::tr("stats.export.csv.fail"))); return; }
+    const std::string csv = stats_csv::build_report(rep);
+    const bool ok = std::fwrite(csv.data(), 1, csv.size(), f) == csv.size();
+    std::fclose(f);
+    if (ok) {
+        char msg[640]{};
+        std::snprintf(msg, sizeof(msg), lang::tr("stats.export.csv.ok"), path8.c_str());
+        set_status_text(msg);
+    } else {
+        set_status_text(std::string(lang::tr("stats.export.csv.fail")));
+    }
+}
+
 void show_stats_dialog()
 {
     StatsData data;
@@ -2466,9 +2653,12 @@ void show_stats_dialog()
        << std::string(lang::tr("stats.summary.streak_unit"))
        << "\n" << std::string(lang::tr("stats.summary.week_total"))
        << stats_fmt_duration(data.weekTotalSec)
-       << "  ｜ " << std::string(lang::tr("stats.summary.daily_avg"))
+       << "  ｜ " << std::string(lang::tr("stats.summary.month"))
+       << stats_fmt_duration(data.monthSec)
+       << "  ｜ " << std::string(lang::tr("stats.summary.books_count")) << data.bookCount
+       << "\n" << std::string(lang::tr("stats.summary.daily_avg"))
        << stats_fmt_duration(dayAvg)
-       << "\n当前书打开次数：" << rec.openCount
+       << "　当前书打开次数：" << rec.openCount
        << "　当前书字数：" << rec.totalWords;
     root->Add(new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(os.str().c_str())),
         0, wxALL, 10);
@@ -2489,8 +2679,17 @@ void show_stats_dialog()
     books->SetMinSize(wxSize(560, books->SuggestHeight()));
     root->Add(books, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
 
+    // P5：CSV 导出按钮与 OK 并列（导出通道入口与现有汇总/图表同框）。
+    auto* btnCsv = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("stats.export.csv")).c_str()));
+    btnCsv->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { export_stats_csv(data); });
+
     auto* btns = dlg.CreateButtonSizer(wxOK);
-    root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
+    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
+    btnRow->AddStretchSpacer(1);
+    btnRow->Add(btns, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL);
+    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
     dlg.SetMinSize(wxSize(600, -1));
     dlg.Fit();
@@ -2669,6 +2868,33 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_snapshot.txt")) {
             write_test_snapshot();
             std::filesystem::remove(dir + "sr_test_snapshot.txt");
+        }
+    }
+    // P5 冒烟钩子：统计对话框 / 偏好对话框 / 无头 CSV 落盘（独立 SR_SETTINGS_DIR 隔离）。
+    {
+        if (std::filesystem::exists(dir + "sr_test_stats.txt")) {
+            std::filesystem::remove(dir + "sr_test_stats.txt");
+            show_stats_dialog();
+        }
+    }
+    {
+        if (std::filesystem::exists(dir + "sr_test_prefs.txt")) {
+            std::filesystem::remove(dir + "sr_test_prefs.txt");
+            show_preferences_dialog();
+        }
+    }
+    {
+        if (std::filesystem::exists(dir + "sr_test_csv.txt")) {
+            std::filesystem::remove(dir + "sr_test_csv.txt");
+            StatsData sd;
+            stats_load(sd);
+            const stats_csv::Report rep = build_csv_report(sd);
+            const std::string csv = stats_csv::build_report(rep);
+            FILE* fp = plat::fopen_utf8(dir + "smoke_export.csv", "wb");
+            if (fp) {
+                std::fwrite(csv.data(), 1, csv.size(), fp);
+                std::fclose(fp);
+            }
         }
     }
 }

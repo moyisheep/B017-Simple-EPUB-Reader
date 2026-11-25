@@ -203,7 +203,9 @@ stats.summary.today|Today:
 stats.summary.streak|Streak: 
 stats.summary.streak_unit| days
 stats.summary.week_total|This week: 
-stats.summary.daily_avg|Daily avg: 
+stats.summary.daily_avg|Daily avg:
+stats.summary.month|This month:
+stats.summary.books_count|Books: 
 stats.summary.data_dir|Data folder: 
 stats.summary.dir_missing|(cannot locate Documents folder)
 stats.chart.title|Daily reading time (last 7 days)
@@ -261,6 +263,18 @@ export.stats.col.rank|#
 export.stats.col.book|Book
 export.stats.col.percent|Share
 export.stats.col.last|Last read
+
+# ---------- P5: CSV reading-data export ----------
+stats.export.csv|Export CSV…
+stats.export.csv.title|Export Reading Statistics (CSV)
+stats.export.csv.filter|CSV files (*.csv)
+stats.export.csv.ok|CSV exported to: %s
+stats.export.csv.fail|CSV export failed: cannot write the selected file
+
+# ---------- P5: Preferences - data folder ----------
+dlg.prefs.data_dir|Data folder
+dlg.prefs.data_dir_hint|Takes effect after restart; copy old record files (Books.db / Settings.db / Time.db) manually before switching
+dlg.prefs.data_dir_invalid|Selected folder is not writable; default location kept
 
 # ---------- S-1 stage 1: multi-tab tab bar ----------
 tab.untitled|Untitled

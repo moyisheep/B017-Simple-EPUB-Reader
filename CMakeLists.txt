@@ -397,6 +397,7 @@ if(SIMPLEADER_BUILD_WX)
     set(APP_WX_COMMON_SOURCES
         src/SimpleReader/Theme.cpp
         src/SimpleReader/AppSettings.cpp
+        src/SimpleReader/StatsCsv.cpp
         src/SimpleReader/AppStates.cpp
         src/SimpleReader/Timer.cpp
         src/SimpleReader/Lang.cpp
@@ -638,6 +639,7 @@ add_test(NAME utf COMMAND test_utf)
 add_executable(test_settings_toml
     src/tests/test_settings_toml.cpp
     src/SimpleReader/AppSettings.cpp
+    src/SimpleReader/StatsCsv.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader

@@ -202,6 +202,8 @@ stats.summary.streak|连续阅读天数：
 stats.summary.streak_unit| 天
 stats.summary.week_total|本周合计：
 stats.summary.daily_avg|日均：
+stats.summary.month|本月合计：
+stats.summary.books_count|累计书目：
 stats.summary.data_dir|数据目录：
 stats.summary.dir_missing|（无法定位「文档」目录）
 stats.chart.title|近 7 日每日阅读时长
@@ -259,6 +261,18 @@ export.stats.col.rank|#
 export.stats.col.book|书名
 export.stats.col.percent|占比
 export.stats.col.last|最后阅读
+
+# ---------- P5：CSV 阅读数据导出 ----------
+stats.export.csv|导出 CSV…
+stats.export.csv.title|导出阅读统计（CSV）
+stats.export.csv.filter|CSV 文件 (*.csv)
+stats.export.csv.ok|已导出 CSV：%s
+stats.export.csv.fail|CSV 导出失败：无法写入所选文件
+
+# ---------- P5：偏好设置-数据保存位置 ----------
+dlg.prefs.data_dir|数据保存位置
+dlg.prefs.data_dir_hint|重启后生效；切换前请手动复制旧记录文件（Books.db / Settings.db / Time.db）
+dlg.prefs.data_dir_invalid|所选目录不可写，已沿用默认位置
 
 # ---------- S-1 阶段 1：多标签标签栏 ----------
 tab.untitled|未命名
