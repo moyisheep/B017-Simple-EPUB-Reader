@@ -8,6 +8,7 @@
 #include "../platform/Platform.h"
 #include <toml.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -121,6 +122,13 @@ namespace {
         typ.insert_or_assign("body_font_family_override", s.body_font_family_override ? 1 : 0);
         doc.insert_or_assign("typography", std::move(typ));
 
+        // N3：自定义背景图（[background] 段；与 [typography] background 纯色键并存不冲突）
+        toml::table background;
+        background.insert_or_assign("image_path", s.bg_image_path);
+        background.insert_or_assign("mode", s.bg_image_mode);
+        background.insert_or_assign("dim_x100", static_cast<int>(s.bg_image_dim * 100.0f + 0.5f));
+        doc.insert_or_assign("background", std::move(background));
+
         toml::table window;
         window.insert_or_assign("x", s.win_x);
         window.insert_or_assign("y", s.win_y);
@@ -218,6 +226,12 @@ namespace {
         s.text_align_justify    = typ["justify"].value_or<int>(0) != 0;
         s.body_font_override        = typ["body_font_override"].value_or<int>(0) != 0;
         s.body_font_family_override = typ["body_font_family_override"].value_or<int>(0) != 0;
+
+        // N3：自定义背景图（模式钳制 0..2；压暗系数 0..100%；空路径 = 无图）
+        const auto bg = doc["background"];
+        s.bg_image_path = bg["image_path"].value_or<std::string>("");
+        s.bg_image_mode = std::clamp(bg["mode"].value_or<int>(0), 0, 2);
+        s.bg_image_dim = std::clamp(bg["dim_x100"].value_or<int>(60), 0, 100) / 100.0f;
 
         const auto window = doc["window"];
         s.win_x = window["x"].value_or<int>(-1);

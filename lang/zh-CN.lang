@@ -274,6 +274,15 @@ dlg.prefs.data_dir|数据保存位置
 dlg.prefs.data_dir_hint|重启后生效；切换前请手动复制旧记录文件（Books.db / Settings.db / Time.db）
 dlg.prefs.data_dir_invalid|所选目录不可写，已沿用默认位置
 
+# ---------- N3：偏好设置-自定义背景图 ----------
+dlg.prefs.bg_image|背景图片
+dlg.prefs.bg_mode|显示模式
+dlg.prefs.bg_mode_tile|平铺
+dlg.prefs.bg_mode_stretch|拉伸
+dlg.prefs.bg_mode_center|居中
+dlg.prefs.bg_dim|压暗程度
+dlg.prefs.bg_hint|压暗用于避免背景图干扰正文阅读；留空路径则不使用背景图；夜间模式会自动再压暗一层
+
 # ---------- S-1 阶段 1：多标签标签栏 ----------
 tab.untitled|未命名
 tab.close|关闭标签(&C)

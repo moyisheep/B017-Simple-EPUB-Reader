@@ -276,6 +276,15 @@ dlg.prefs.data_dir|Data folder
 dlg.prefs.data_dir_hint|Takes effect after restart; copy old record files (Books.db / Settings.db / Time.db) manually before switching
 dlg.prefs.data_dir_invalid|Selected folder is not writable; default location kept
 
+# ---------- N3: Preferences - custom background image ----------
+dlg.prefs.bg_image|Background image
+dlg.prefs.bg_mode|Display mode
+dlg.prefs.bg_mode_tile|Tile
+dlg.prefs.bg_mode_stretch|Stretch
+dlg.prefs.bg_mode_center|Center
+dlg.prefs.bg_dim|Dim level
+dlg.prefs.bg_hint|Dim the image so text stays readable; leave the path empty for no background image; night mode darkens it further
+
 # ---------- S-1 stage 1: multi-tab tab bar ----------
 tab.untitled|Untitled
 tab.close|&Close Tab

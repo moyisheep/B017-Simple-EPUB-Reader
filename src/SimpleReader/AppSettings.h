@@ -109,6 +109,14 @@ struct AppSettings {
     Color4F default_background_color{ 1.0f, 1.0f, 1.0f, 1.0f };  // 白
     Color4F background_color{ 1.0f, 1.0f, 1.0f, 1.0f };          // 白
 
+    // N3：自定义阅读页背景图（[background] 段；空路径 = 无图，纯色 background_color 路径不变）。
+    std::string bg_image_path;
+    // 背景图显示模式：0=平铺（原始尺寸 repeat），1=拉伸（填满视口），2=居中（原始尺寸居中）。
+    int bg_image_mode = 0;
+    // 背景图压暗系数 0..1：图上叠加深色遮罩的不透明度，默认 0.6 保证正文可读；
+    // 夜间模式开启时宿主再叠加 0.25 压暗（背景在文档层之下，夜间重映射只作用内容色）。
+    float bg_image_dim = 0.6f;
+
     // 显示主题：0 白天 / 1 夜间
     int night_mode = 0;
 

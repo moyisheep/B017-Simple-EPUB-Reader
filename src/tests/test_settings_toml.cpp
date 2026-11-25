@@ -95,6 +95,10 @@ static void fill_all(AppSettings& s)
     s.restore_last_tabs = true;
     // P5 [storage]：自定义数据保存位置（含中文/空格路径回环）
     s.data_dir = "D:/Books/SimpleReader 数据";
+    // N3 [background]：自定义背景图（含中文路径回环；居中模式；压暗 0.75）
+    s.bg_image_path = "D:/Books/背景图.png";
+    s.bg_image_mode = 2;
+    s.bg_image_dim = 0.75f;
 }
 
 static void verify_all(const AppSettings& a, const AppSettings& b)
@@ -162,6 +166,11 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.restore_last_tabs == b.restore_last_tabs);
     // P5 [storage]：自定义数据目录原样回环
     CHECK(a.data_dir == b.data_dir);
+    // N3 [background]：背景图路径 / 模式 / 压暗系数原样回环（系数按百分位取整比对）
+    CHECK(a.bg_image_path == b.bg_image_path);
+    CHECK(a.bg_image_mode == b.bg_image_mode);
+    CHECK(static_cast<int>(a.bg_image_dim * 100.0f + 0.5f) ==
+          static_cast<int>(b.bg_image_dim * 100.0f + 0.5f));
 }
 
 static void test_roundtrip()
@@ -195,6 +204,9 @@ static void test_defaults()
     CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(a.data_dir.empty());      // P5：默认空串 = 默认数据目录
+    CHECK(a.bg_image_path.empty()); // N3：默认无背景图
+    CHECK(a.bg_image_mode == 0);    // N3：默认平铺
+    CHECK(static_cast<int>(a.bg_image_dim * 100.0f + 0.5f) == 60); // N3：默认压暗 0.6
     std::printf("[DEFAULTS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 

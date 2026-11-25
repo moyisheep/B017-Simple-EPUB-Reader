@@ -38,6 +38,7 @@
 #include <wx/msgdlg.h>
 #include <wx/popupwin.h>
 #include <wx/settings.h>
+#include <wx/slider.h>
 #include <wx/spinctrl.h>
 #include <wx/statbmp.h>
 #include <wx/stattext.h>
@@ -58,6 +59,7 @@
 #include <ctime>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <unordered_set>
 #include <cctype>
@@ -1554,6 +1556,17 @@ struct HostState {
     wxPoint        imageDrag;
     bool           imageDragging = false;
 
+    // ---- N3：自定义背景图解码缓存（路径变更时重建；空 = 无图，沿用纯色清屏） ----
+    std::string  bgCachePath;
+    int          bgCacheW = 0;
+    int          bgCacheH = 0;
+    std::vector<std::uint8_t> bgCacheRgba;
+    // 拉伸模式预缩放缓冲（draw_image_rgba 通道约定源网格 = 目标 w/h；消费侧先按
+    // 视口尺寸最近邻缩放，引擎 TU 不改）。
+    int          bgScaleW = 0;
+    int          bgScaleH = 0;
+    std::vector<std::uint8_t> bgScaleRgba;
+
     // ---- B5：定时器（重排防抖 / 记录 tick / 测试钩子轮询） ----
     wxTimer* relayoutTimer = nullptr;
     wxTimer* recordTimer = nullptr;
@@ -1565,6 +1578,58 @@ struct HostState {
     std::function<void()> bookmarksChanged;
     std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
 } g_host;
+
+// N3：背景图解码缓存。stb 内存解码（与书内图片同一解码器）；缓存键 = 配置路径，
+// 路径未变不重复读盘；文件缺失 / 解码失败置空，回退纯色背景清屏。
+static void ensure_bg_image()
+{
+    if (g_host.bgCachePath == g_cfg.bg_image_path) return;
+    g_host.bgCachePath = g_cfg.bg_image_path;
+    g_host.bgCacheW = g_host.bgCacheH = 0;
+    g_host.bgCacheRgba.clear();
+    g_host.bgScaleW = g_host.bgScaleH = 0;
+    g_host.bgScaleRgba.clear();
+    if (g_cfg.bg_image_path.empty()) return;
+
+    std::ifstream f(plat::fs_path_from_utf8(g_cfg.bg_image_path), std::ios::binary);
+    if (!f.is_open()) return;
+    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (bytes.empty()) return;
+
+    int w = 0, h = 0, comp = 0;
+    unsigned char* data = stbi_load_from_memory(
+        reinterpret_cast<const unsigned char*>(bytes.data()),
+        static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (data && w > 0 && h > 0) {
+        g_host.bgCacheW = w;
+        g_host.bgCacheH = h;
+        g_host.bgCacheRgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+    }
+    if (data) stbi_image_free(data);
+}
+
+// N3：拉伸模式——消费侧最近邻预缩放到目标视口尺寸（draw_image_rgba 通道约定源网格
+// = 目标 w/h；不在引擎 TU 内做缩放）。缓存键 = 路径 + 目标宽高。
+static void ensure_bg_scaled(int dst_w, int dst_h)
+{
+    if (dst_w <= 0 || dst_h <= 0) return;
+    if (g_host.bgScaleW == dst_w && g_host.bgScaleH == dst_h &&
+        !g_host.bgScaleRgba.empty()) return;
+    g_host.bgScaleW = dst_w;
+    g_host.bgScaleH = dst_h;
+    g_host.bgScaleRgba.assign(static_cast<std::size_t>(dst_w) * dst_h * 4, 0);
+    const int sw = g_host.bgCacheW;
+    const int sh = g_host.bgCacheH;
+    for (int y = 0; y < dst_h; ++y) {
+        const int sy = std::min(sh - 1, y * sh / dst_h);
+        for (int x = 0; x < dst_w; ++x) {
+            const int sx = std::min(sw - 1, x * sw / dst_w);
+            const std::uint8_t* sp = g_host.bgCacheRgba.data() + (sy * sw + sx) * 4;
+            std::uint8_t* dp = g_host.bgScaleRgba.data() + (y * dst_w + x) * 4;
+            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+        }
+    }
+}
 
 static void set_status_text(const std::string& utf8)
 {
@@ -1714,6 +1779,58 @@ void on_paint(wxPaintEvent&) {
     });
     // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
     g_host.target->set_raster_scale(dsf, dsf);
+
+    // N3：背景图层——处在文档内容层之下。变换只乘光栅缩放（不随 zoom/滚动平移），
+    // 文档内容随后在 zoom 变换下绘制。夜间模式：重映射只作用文档内容色，背景图
+    // 不反相，仅额外叠加压暗系数（见下方 dim 计算）。
+    g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    ensure_bg_image();
+    if (!g_host.bgCacheRgba.empty()) {
+        const int iw = g_host.bgCacheW;
+        const int ih = g_host.bgCacheH;
+        const std::size_t stride = static_cast<std::size_t>(iw) * 4;
+        const float vw = static_cast<float>(w);
+        const float vh = static_cast<float>(h);
+        const int mode = std::clamp(g_cfg.bg_image_mode, 0, 2);
+
+        if (mode == 0) {
+            // 平铺：复用 B-1 repeat 通道（合成 layer：border/clip = 视口，
+            // origin_box = 图块原始尺寸；repeat 双轴平铺）。
+            litehtml::background_layer layer;
+            layer.border_box = { 0, 0, vw, vh };
+            layer.clip_box   = { 0, 0, vw, vh };
+            layer.origin_box = { 0, 0, static_cast<float>(iw), static_cast<float>(ih) };
+            layer.repeat = litehtml::background_repeat_repeat;
+            g_host.target->draw_image(layer, "sr-bg-image",
+                g_host.bgCacheRgba.data(), stride, iw, ih);
+        } else if (mode == 1) {
+            // 拉伸：整幅填满视口（消费侧预缩放到视口尺寸，再走 draw_image_rgba 通道）。
+            const int dw = std::max(1, static_cast<int>(vw));
+            const int dh = std::max(1, static_cast<int>(vh));
+            ensure_bg_scaled(dw, dh);
+            g_host.target->draw_image_rgba(0.0f, 0.0f, vw, vh,
+                g_host.bgScaleRgba.data(), static_cast<std::size_t>(dw) * 4);
+        } else {
+            // 居中：原始尺寸居中；图大于视口时退化拉伸，避免越出可视域。
+            const float dw = static_cast<float>(iw);
+            const float dh = static_cast<float>(ih);
+            if (dw > vw || dh > vh) {
+                g_host.target->draw_image_rgba(0.0f, 0.0f, vw, vh,
+                    g_host.bgCacheRgba.data(), stride);
+            } else {
+                g_host.target->draw_image_rgba((vw - dw) * 0.5f, (vh - dh) * 0.5f,
+                    dw, dh, g_host.bgCacheRgba.data(), stride);
+            }
+        }
+
+        // 压暗遮罩：基础 dim（用户设定）+ 夜间叠加 0.25，钳到 0..1；黑色半透明覆盖。
+        float dim = std::clamp(g_cfg.bg_image_dim, 0.0f, 1.0f);
+        if (night_remap_on()) dim = std::clamp(dim + 0.25f, 0.0f, 1.0f);
+        const std::uint8_t dimA = static_cast<std::uint8_t>(dim * 255.0f + 0.5f);
+        g_host.target->fill_rect(0.0f, 0.0f, vw, vh, { 0, 0, 0, dimA });
+    }
+
+    // 文档层：zoom 变换下发后再绘制正文。
     g_host.target->set_transform_scale(g_host.zoom, g_host.zoom, 0.0f, 0.0f);
 
     // 版心居中：clip 用文档坐标（x0=0），水平偏移走 draw 的 x 槽（元素 pos.x += x）；
@@ -2517,6 +2634,34 @@ void show_preferences_dialog()
         wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir")).c_str())));
     grid->Add(dirPicker);
 
+    // N3：自定义阅读页背景图（路径 / 显示模式 / 压暗；空路径 = 无图，沿用纯色背景）。
+    auto* bgPicker = new wxFilePickerCtrl(&dlg, wxID_ANY,
+        wxString::FromUTF8(g_cfg.bg_image_path),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_image")).c_str()),
+        "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*",
+        wxDefaultPosition, wxDefaultSize,
+        wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_image")).c_str())));
+    grid->Add(bgPicker);
+
+    const wxString bgModes[3] = {
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode_tile")).c_str()),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode_stretch")).c_str()),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode_center")).c_str()) };
+    auto* bgMode = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, bgModes);
+    bgMode->SetSelection(std::clamp(g_cfg.bg_image_mode, 0, 2));
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode")).c_str())));
+    grid->Add(bgMode);
+
+    auto* sliderDim = new wxSlider(&dlg, wxID_ANY,
+        static_cast<int>(std::clamp(g_cfg.bg_image_dim, 0.0f, 1.0f) * 100.0f + 0.5f),
+        0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_LABELS);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_dim")).c_str())));
+    grid->Add(sliderDim);
+
     auto* chkToc = new wxCheckBox(&dlg, wxID_ANY, L"显示目录");
     chkToc->SetValue(g_cfg.displayTOC);
     auto* chkStatus = new wxCheckBox(&dlg, wxID_ANY, L"显示状态栏");
@@ -2536,6 +2681,9 @@ void show_preferences_dialog()
     root->Add(chkRestore, 0, wxLEFT | wxRIGHT, 10);
     root->Add(new wxStaticText(&dlg, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir_hint")).c_str())),
+        0, wxLEFT | wxRIGHT, 10);
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_hint")).c_str())),
         0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
@@ -2553,6 +2701,11 @@ void show_preferences_dialog()
     g_cfg.displayScrollBar = chkScroll->GetValue();
     g_cfg.displayMenuBar = chkMenu->GetValue();
     g_cfg.restore_last_tabs = chkRestore->GetValue();
+
+    // N3：背景图设置（空路径 = 清除背景图；模式 0/1/2；压暗系数 0..1）。
+    g_cfg.bg_image_path = std::string(bgPicker->GetPath().utf8_str());
+    g_cfg.bg_image_mode = bgMode->GetSelection();
+    g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
     const std::string prevDir = g_cfg.data_dir;
