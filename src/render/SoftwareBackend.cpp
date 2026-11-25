@@ -307,7 +307,7 @@ public:
     const char* get_default_font_name() const override { return "DejaVu Sans"; }
 
     bool add_private_font_memory(const std::uint8_t* /*data*/, std::size_t /*size*/) override { return true; }
-    bool add_private_font_file(const wchar_t* /*path*/) override { return true; }
+    bool add_private_font_file(const char* /*utf8_path*/) override { return true; }
     void reset_font_cache() override {
         fonts_.clear();
         width_cache_.clear();
@@ -342,7 +342,12 @@ void SoftwareRenderTarget::end() {}
 void SoftwareRenderTarget::present() {}
 
 void SoftwareRenderTarget::set_transform_scale(float sx, float sy, float origin_x, float origin_y) {
-    sx_ = sx; sy_ = sy; ox_ = origin_x; oy_ = origin_y;
+    sx_ = sx * rsx_; sy_ = sy * rsy_; ox_ = origin_x; oy_ = origin_y;
+}
+
+void SoftwareRenderTarget::set_raster_scale(float sx, float sy) {
+    rsx_ = sx > 0.0f ? sx : 1.0f;
+    rsy_ = sy > 0.0f ? sy : 1.0f;
 }
 
 void SoftwareRenderTarget::reset_transform() {
@@ -795,12 +800,9 @@ void SoftwareRenderTarget::clear_device_caches() {
     image_cache_.clear();
 }
 
-bool SoftwareRenderTarget::snapshot_png(const std::wstring& path) {
-    // 接口统一宽字符入口；软件光栅无交换链，直接落当前像素缓冲
-    std::string narrow;
-    narrow.reserve(path.size());
-    for (wchar_t ch : path) narrow.push_back(static_cast<char>(ch));
-    return save_png(narrow);
+bool SoftwareRenderTarget::snapshot_png(const std::string& utf8_path) {
+    // 软件光栅无交换链，直接落当前像素缓冲；路径已是 UTF-8 窄串。
+    return save_png(utf8_path);
 }
 
 void SoftwareRenderTarget::draw_borders(const litehtml::borders& bdrs,

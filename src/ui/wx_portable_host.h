@@ -23,8 +23,8 @@ namespace ui_portable {
 // 创建宿主根面板；返回值供壳层判空。
 wxWindow* create_host(wxWindow* parent);
 
-// 既有命令面（B2 起壳层/命令层调用）。
-bool open_book(const std::wstring& path);
+// 既有命令面（B2 起壳层/命令层调用）。路径为 UTF-8 窄串；wx 边缘调用方自行转换。
+bool open_book(const std::string& path);
 void layout_host();
 void refresh_view();
 void apply_theme_and_relayout();
@@ -42,7 +42,7 @@ void attach_status_bar(wxStatusBar* sb);
 // 菜单栏接入（菜单显隐 / 勾选同步需要引用）。
 void attach_menu_bar(wxMenuBar* mb);
 
-// 文件打开对话框（宽路径直传 BookFactory）。
+// 文件打开对话框（UTF-8 路径直传 BookFactory）。
 void open_file_dialog();
 
 // 主页兜底（无书时渲染说明页；双击画布等价触发）。

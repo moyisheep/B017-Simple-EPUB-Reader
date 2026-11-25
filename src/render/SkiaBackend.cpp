@@ -174,10 +174,15 @@ void SkiaRenderTarget::set_transform_scale(float sx, float sy, float origin_x, f
     sx_ = sx; sy_ = sy; ox_ = origin_x; oy_ = origin_y;
     if (SkCanvas* c = canvas()) {
         SkMatrix m = SkMatrix::Translate(origin_x, origin_y);
-        m.postScale(sx, sy);
+        m.postScale(sx * rsx_, sy * rsy_);
         m.postTranslate(-origin_x, -origin_y);
         c->setMatrix(m);
     }
+}
+
+void SkiaRenderTarget::set_raster_scale(float sx, float sy) {
+    rsx_ = sx > 0.0f ? sx : 1.0f;
+    rsy_ = sy > 0.0f ? sy : 1.0f;
 }
 
 void SkiaRenderTarget::reset_transform() {
@@ -657,11 +662,8 @@ void SkiaRenderTarget::clear_device_caches() {
     pixels_dirty_ = true;
 }
 
-bool SkiaRenderTarget::snapshot_png(const std::wstring& path) {
-    std::string narrow;
-    narrow.reserve(path.size());
-    for (wchar_t ch : path) narrow.push_back(static_cast<char>(ch));
-    return save_png(narrow);
+bool SkiaRenderTarget::snapshot_png(const std::string& utf8_path) {
+    return save_png(utf8_path);
 }
 
 // ---- 像素读回 / 导出 ----

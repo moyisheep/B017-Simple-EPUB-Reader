@@ -49,6 +49,7 @@ public:
     void present() override;
 
     void set_transform_scale(float sx, float sy, float origin_x, float origin_y) override;
+    void set_raster_scale(float sx, float sy) override;
     void reset_transform() override;
 
     void set_dpi(float dpi_x, float dpi_y) override;
@@ -90,7 +91,7 @@ public:
     void pop_clip() override;
 
     void clear_device_caches() override;
-    bool snapshot_png(const std::wstring& path) override;
+    bool snapshot_png(const std::string& utf8_path) override;
 
     // ---- 与 SoftwareRenderTarget 一致的具体类型面（转发头/UI 宿主用）----
     int width() const { return width_; }
@@ -116,6 +117,8 @@ private:
     float sy_ = 1.0f;
     float ox_ = 0.0f;
     float oy_ = 0.0f;
+    float rsx_ = 1.0f;   // 光栅（DPI）缩放，与 sx_/sy_ 相乘
+    float rsy_ = 1.0f;
     float dpi_x_ = 96.0f;
     float dpi_y_ = 96.0f;
 

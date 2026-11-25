@@ -2,14 +2,15 @@
 // RenderInterfaces.h —— 渲染抽象层接口（E6 / 迁移步骤 2-3）
 //
 // 设计要点（docs/render-split-plan.md + docs/cross-platform-plan.md）：
-//   1. 度量与绘制分离：IMetrics 是布局正确性的唯一来源，两后端（D2D/Skia）
+//   1. 度量与绘制分离：IMetrics 是布局正确性的唯一来源，屏幕渲染与离屏导出
 //      必须共享同一实例，否则导出图与屏幕渲染不一致。
 //   2. 接口允许使用 litehtml 数据类型（web_color/borders/position 等）——
 //      litehtml 是布局引擎 ABI，不是平台依赖。
-//   3. 现有 SimpleContainer 的 D2D 代码按"搬移不改语义"原则填入 D2DBackend；
-//      每个方法注释标注了来源（SimpleContainer.cpp 的行号区间）。
+//   3. 实现按"搬移不改语义"原则填入后端；接口注释标注了旧实现来源。
 //   4. 字体句柄（FontHandle）由 IMetrics 分配/解释，IRenderTarget 仅透传——
-//      两层通过 SimpleContainer 的回调转发串联。
+//      两层经容器回调转发串联。
+// 路径/字符串口径：core 内部一律 UTF-8 窄串（const char* / std::string），
+// 宽字符仅在 platform 后端内部出现，不暴露到本接口。
 // ============================================================
 #pragma once
 
@@ -22,10 +23,9 @@ namespace render {
 
 // ------------------------------------------------------------
 // IMetrics —— 字体度量（布局输入，唯一实现跨后端共享）
-// 实现一：DWriteMetrics（render/DWriteMetrics.h，Windows，M-1 自 SimpleContainer
-//         搬移——create_font/text_width/私有字体集合/度量缓存，行为零变化）
-// 实现二：SoftwareMetrics（render/SoftwareBackend.cpp，FreeType/软件，Linux 无头）
-// 与 SimpleContainer 旧方法的对应：AddPrivateFont→add_private_font_file、
+// 实现一：SkiaMetrics（render/SkiaMetrics.cpp，Skia 134，Windows/Linux 同源）
+// 实现二：SoftwareMetrics（render/SoftwareBackend.cpp，FreeType/软件，Linux 无头兜底）
+// 与旧方法的对应：AddPrivateFont→add_private_font_file、
 // BuildFontCollection→build_font_collection、clear_font_cache→reset_font_cache。
 // ------------------------------------------------------------
 struct IMetrics
@@ -52,9 +52,9 @@ struct IMetrics
     // 书内字体：内存加载（EPUB 解压/解密产物不落盘——字体内存加载方案；
     // DWriteMetrics 走 IDWriteFactory3::CreateInMemoryFontFileReference）
     virtual bool add_private_font_memory(const std::uint8_t* data, std::size_t size) = 0;
-    // 用户字体：文件路径加载（系统字体文件；与旧 AddPrivateFont 一致——
+    // 用户字体：文件路径加载（UTF-8 窄路径；与旧 AddPrivateFont 一致——
     // 只登记字体文件，集合在后续 build_font_collection 时统一重建）
-    virtual bool add_private_font_file(const wchar_t* path) = 0;
+    virtual bool add_private_font_file(const char* utf8_path) = 0;
     // 私有字体集合重建（旧 BuildFontCollection；添加字体文件后由调用方触发）。
     // 带默认实现：软件后端无集合概念（字体句柄即描述），无需重建。
     virtual bool build_font_collection() { return false; }
@@ -65,11 +65,9 @@ struct IMetrics
 
 // ------------------------------------------------------------
 // IRenderTarget —— 绘制原语（窗口 / 离屏两后端同构）
-// 后端实现：D2DBackend（render/D2DBackend.h，M-2 自 SimpleContainer 搬移的
-//           D2D 绘制主体——brush 池/clip 栈/位图缓存/交换链管线，行为零变化）/
-//           SoftwareRenderTarget（render/SoftwareBackend.h，CPU 光栅，Linux 无头）
-// hdc 契约（M-2）：litehtml 回调的 hdc 参数不再透传——实现自持渲染目标
-//（D2D: m_dc；软件: 像素缓冲），SimpleContainer 绘制回调变纯转发。
+// 后端实现：SkiaRenderTarget（render/SkiaBackend.cpp，Skia 光栅，无交换链）/
+//           SoftwareRenderTarget（render/SoftwareBackend.cpp，CPU 光栅，Linux 无头兜底）
+// 绘制回调变纯转发：实现自持渲染目标（Skia: SkSurface；软件: 像素缓冲）。
 // ------------------------------------------------------------
 struct IRenderTarget
 {
@@ -82,6 +80,10 @@ struct IRenderTarget
 
     // ---- 变换（present() 的 Scale(zoom) 主体，原 SimpleContainer.cpp:386-393）----
     virtual void set_transform_scale(float sx, float sy, float origin_x, float origin_y) = 0;
+    // 光栅（DPI）缩放通道：与 zoom 变换相乘，独立于基础缩放。物理缓冲 = 逻辑尺寸 ×
+    // raster scale；文字由 Skia/软件后端在物理分辨率矢量栅格化，避免位图拉伸糊化。
+    // 默认空实现（无头/软件兜底后端可忽略）。
+    virtual void set_raster_scale(float sx, float sy) { (void)sx; (void)sy; }
     virtual void reset_transform() = 0;                       // 恢复 begin() 保存的矩阵
 
     // ---- DPI / 尺寸 ----
@@ -135,18 +137,15 @@ struct IRenderTarget
     // ---- 换书清理（原 SimpleContainer::clear() 的位图/画刷/裁剪栈清理行）----
     virtual void clear_device_caches() = 0;
 
-    // ---- 截图（原 SimpleContainer::save_screenshot 的设备读取部分；落盘 PNG）----
-    virtual bool snapshot_png(const std::wstring& path) = 0;
+    // ---- 截图（设备读取部分；落盘 PNG，路径为 UTF-8 窄串）----
+    virtual bool snapshot_png(const std::string& utf8_path) = 0;
 };
 
 // ------------------------------------------------------------
-// 工厂（M-2 落地 create_window_target；离屏 D2DImageTarget 留待步骤 4）
-//   std::unique_ptr<IRenderTarget> create_window_target(void* hwnd, IMetrics* metrics);
-//   std::unique_ptr<IRenderTarget> create_offscreen_target(int w, int h);  // → 导出 PNG（步骤 4）
-// M-1 已提供：render::create_dwrite_metrics()（render/DWriteMetrics.h，Windows）
-//             render::create_software_metrics()（render/SoftwareBackend.h）
-// SimpleContainer 直接构造 render::D2DBackend（需 set_text_observer 注入选区
-// 字符盒收集钩子与 ok() 判定），工厂供后续壳/导出通道接入。
+// 工厂
+//   render::create_skia_metrics()（render/SkiaMetrics.cpp，Windows/Linux 同源）
+//   render::create_software_metrics()（render/SoftwareBackend.cpp，FreeType 兜底）
+// 具体后端经后端头文件工厂构造；容器回调转发至本接口面。
 // ------------------------------------------------------------
 
 } // namespace render

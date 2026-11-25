@@ -77,6 +77,9 @@ public:
         : m_(m), rt_(rt), w_(w), h_(h) {}
 
     void set_viewport(int w, int h) { w_ = w; h_ = h; }
+    // 版心宽（排版实际使用的 layout_w）；viewport/media_features 与 doc->render 同口径。
+    void set_layout_w(int w) { layout_w_ = w; }
+    int layout_width() const { return layout_w_; }
 
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
                                    const litehtml::document*,
@@ -213,7 +216,8 @@ public:
     }
     void del_clip() override { rt_->pop_clip(); }
     void get_viewport(litehtml::position& client) const override {
-        client = { 0, 0, static_cast<float>(w_), static_cast<float>(h_) };
+        const float vw = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);
+        client = { 0, 0, vw, static_cast<float>(h_) };
     }
     litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
                                           const std::shared_ptr<litehtml::document>&) override {
@@ -221,7 +225,7 @@ public:
     }
     void get_media_features(litehtml::media_features& mf) const override {
         mf.type = litehtml::media_type_screen;
-        mf.width = static_cast<float>(w_);
+        mf.width = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);
         mf.height = static_cast<float>(h_);
     }
     void get_language(std::string& language, std::string& culture) const override {
@@ -240,6 +244,7 @@ private:
     std::shared_ptr<Book> book_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
     int w_, h_;
+    int layout_w_ = 0;
 };
 
 class TocItemData : public wxTreeItemData {
@@ -254,7 +259,7 @@ class BookDropTarget final : public wxFileDropTarget {
 public:
     bool OnDropFiles(wxCoord, wxCoord, const wxArrayString& files) override {
         if (files.empty()) return false;
-        open_book(files[0].ToStdWstring());
+        open_book(std::string(files[0].utf8_str()));
         return true;
     }
 };
@@ -279,23 +284,6 @@ static std::string settings_dir()
     std::string s = docs + g_cfg.appName;
     if (!s.empty() && s.back() != '/') s += '/';
     return s;
-}
-
-static std::wstring u8_to_w(const std::string& s)
-{
-    const std::u16string u16 = plat::utf8_to_utf16(s);
-    std::wstring w;
-    w.reserve(u16.size());
-    for (char16_t c : u16) w.push_back(static_cast<wchar_t>(c));
-    return w;
-}
-
-static std::string w_to_u8(const std::wstring& w)
-{
-    std::u16string u16;
-    u16.reserve(w.size());
-    for (wchar_t c : w) u16.push_back(static_cast<char16_t>(c));
-    return plat::utf16_to_utf8(u16);
 }
 
 // 粗粒度 HTML → 纯文本（查找条章节内搜索用；实体仅解常见五项）。
@@ -462,50 +450,50 @@ static void stats_split_days(int64_t startUs, int64_t endUs, int64_t durUs,
 }
 
 // 时长（秒）→ 模板化文案（lang 键 stats.dur.*）。
-static std::wstring stats_fmt_duration(int64_t sec)
+static std::string stats_fmt_duration(int64_t sec)
 {
     if (sec <= 0) return lang::tr("stats.dur.zero");
-    wchar_t buf[96]{};
+    char buf[96]{};
     const int64_t dd = sec / 86400;
     const int64_t hh = (sec % 86400) / 3600;
     const int64_t mm = (sec % 3600) / 60;
     const int64_t ss = sec % 60;
-    if (dd > 0)      std::swprintf(buf, 96, lang::tr("stats.dur.days_hours"), (long long)dd, (long long)hh);
-    else if (hh > 0) std::swprintf(buf, 96, lang::tr("stats.dur.hours_mins"), (long long)hh, (long long)mm);
-    else if (mm > 0) std::swprintf(buf, 96, lang::tr("stats.dur.mins_secs"), (long long)mm, (long long)ss);
-    else             std::swprintf(buf, 96, lang::tr("stats.dur.secs"), (long long)ss);
+    if (dd > 0)      std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.days_hours"), (long long)dd, (long long)hh);
+    else if (hh > 0) std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.hours_mins"), (long long)hh, (long long)mm);
+    else if (mm > 0) std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.mins_secs"), (long long)mm, (long long)ss);
+    else             std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.secs"), (long long)ss);
     return buf;
 }
 
 // 图表数值标签短格式（lang 键 stats.short.*）。
-static std::wstring stats_fmt_short(double sec)
+static std::string stats_fmt_short(double sec)
 {
-    wchar_t buf[64]{};
+    char buf[64]{};
     if (sec < 1.0)    return lang::tr("stats.short.zero");
-    if (sec < 60.0)   { std::swprintf(buf, 64, lang::tr("stats.short.secs"), sec);  return buf; }
-    if (sec < 3600.0) { std::swprintf(buf, 64, lang::tr("stats.short.mins"), sec / 60.0); return buf; }
-    if (sec < 36000.0){ std::swprintf(buf, 64, lang::tr("stats.short.hours1"), sec / 3600.0); return buf; }
-    std::swprintf(buf, 64, lang::tr("stats.short.hours"), sec / 3600.0);
+    if (sec < 60.0)   { std::snprintf(buf, sizeof(buf), lang::tr("stats.short.secs"), sec);  return buf; }
+    if (sec < 3600.0) { std::snprintf(buf, sizeof(buf), lang::tr("stats.short.mins"), sec / 60.0); return buf; }
+    if (sec < 36000.0){ std::snprintf(buf, sizeof(buf), lang::tr("stats.short.hours1"), sec / 3600.0); return buf; }
+    std::snprintf(buf, sizeof(buf), lang::tr("stats.short.hours"), sec / 3600.0);
     return buf;
 }
 
 // 最后阅读相对时间：今天 / 昨天 / N 天前 / 日期（lang 键 stats.rel.*）。
-static std::wstring stats_fmt_relative(int64_t us, int64_t todayNum)
+static std::string stats_fmt_relative(int64_t us, int64_t todayNum)
 {
     if (us <= 0) return lang::tr("stats.rel.unknown");
     const int64_t diff = todayNum - stats_local_day_num(us);
     if (diff <= 0) return lang::tr("stats.day.today");
     if (diff == 1) return lang::tr("stats.rel.yesterday");
     if (diff <= 30) {
-        wchar_t buf[48]{};
-        std::swprintf(buf, 48, lang::tr("stats.rel.days_ago"), (long long)diff);
+        char buf[48]{};
+        std::snprintf(buf, sizeof(buf), lang::tr("stats.rel.days_ago"), (long long)diff);
         return buf;
     }
     const time_t secs = static_cast<time_t>(us / 1000000);
     struct tm ltm {};
     if (!localtime_port(secs, ltm)) return lang::tr("stats.rel.unknown");
-    wchar_t buf[32]{};
-    std::swprintf(buf, 32, lang::tr("stats.rel.date"), ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), lang::tr("stats.rel.date"), ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
     return buf;
 }
 
@@ -540,7 +528,7 @@ static void stats_build_day7(StatsData& d)
         const time_t t = mktime(&dt);
         d.day7Num[i] = t >= 0 ? stats_local_day_num(static_cast<int64_t>(t) * 1000000) : 0;
         if (i == 6) {
-            d.day7Label[i] = w_to_u8(lang::tr("stats.day.today"));
+            d.day7Label[i] = std::string(lang::tr("stats.day.today"));
         } else {
             char buf[16];
             std::snprintf(buf, sizeof(buf), "%02d/%02d", dt.tm_mon + 1, dt.tm_mday);
@@ -618,7 +606,7 @@ static void stats_load_books(StatsData& d)
                 const size_t pos = path.find_last_of("/\\");
                 b.title = pos == std::string::npos ? path : path.substr(pos + 1);
             }
-            if (b.title.empty()) b.title = w_to_u8(lang::tr("stats.book.unknown"));
+            if (b.title.empty()) b.title = std::string(lang::tr("stats.book.unknown"));
             d.books.push_back(std::move(b));
         }
         sqlite3_finalize(stmt);
@@ -648,7 +636,7 @@ static std::string compose_homepage_html()
     const std::string cardBg = hex4f(tok.content_bg);
 
     const int64_t seconds = g_recorder ? g_recorder->getTotalTime() : 0;
-    const std::string time_txt = w_to_u8(seconds2string(seconds));
+    const std::string time_txt = seconds2string(seconds);
 
     std::string html;
     html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
@@ -663,19 +651,16 @@ static std::string compose_homepage_html()
             "border-bottom:2px solid " + accent + ";padding-bottom:8px;}";
     html += "ul{padding-left:18px;}li{margin:6px 0;line-height:1.7;font-size:15px;}";
     html += "</style></head><body><div class=\"container\">";
-    html += "<div class=\"logo\">" + w_to_u8(lang::tr_or("home.title", L"Simple Reader")) + "</div>";
-    html += "<div class=\"subtitle\">" + w_to_u8(lang::tr_or("home.subtitle", L"轻量本地图书阅读器")) + "</div>";
+    html += "<div class=\"logo\">" + std::string(lang::tr_or("home.title", "Simple Reader")) + "</div>";
+    html += "<div class=\"subtitle\">" + std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")) + "</div>";
     html += "<div class=\"section\"><h2 class=\"section-title\">" +
-        w_to_u8(lang::tr_or("home.section.time", L"总阅读时长")) + "</h2><ul><li>" + escape_html(time_txt) +
+        std::string(lang::tr_or("home.section.time", "总阅读时长")) + "</h2><ul><li>" + escape_html(time_txt) +
         "</li></ul></div>";
     html += "<div class=\"section\"><h2 class=\"section-title\">" +
-        w_to_u8(lang::tr_or("home.section.guide", L"如何开始阅读")) + "</h2><ul>";
-    html += "<li>" + w_to_u8(lang::tr_or("home.guide.menu",
-        L"菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件")) + "</li>";
-    html += "<li>" + w_to_u8(lang::tr_or("home.guide.drag",
-        L"拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开")) + "</li>";
-    html += "<li>" + w_to_u8(lang::tr_or("home.guide.dblclick",
-        L"双击打开 - 在主页双击即可弹出文件选择")) + "</li>";
+        std::string(lang::tr_or("home.section.guide", "如何开始阅读")) + "</h2><ul>";
+    html += "<li>" + std::string(lang::tr_or("home.guide.menu", "菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件")) + "</li>";
+    html += "<li>" + std::string(lang::tr_or("home.guide.drag", "拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开")) + "</li>";
+    html += "<li>" + std::string(lang::tr_or("home.guide.dblclick", "双击打开 - 在主页双击即可弹出文件选择")) + "</li>";
     html += "</ul></div></div></body></html>";
     return html;
 }
@@ -690,10 +675,9 @@ static std::string compose_error_html(const std::string& msg)
             "border-radius:10px;padding:32px 40px;}";
     html += "h1{font-size:22px;color:#d94f3d;margin:0 0 12px;}p{color:#444;line-height:1.7;}";
     html += "</style></head><body><div class=\"card\">";
-    html += "<h1>&#9888; " + w_to_u8(lang::tr_or("msg.load_failed_title", L"文件加载失败")) + "</h1>";
-    html += "<p>" + w_to_u8(lang::tr_or("msg.load_failed_body",
-        L"无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>";
-    html += "<p>" + w_to_u8(lang::tr_or("msg.load_failed_detail", L"详细信息：")) + "<b>" +
+    html += "<h1>&#9888; " + std::string(lang::tr_or("msg.load_failed_title", "文件加载失败")) + "</h1>";
+    html += "<p>" + std::string(lang::tr_or("msg.load_failed_body", "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>";
+    html += "<p>" + std::string(lang::tr_or("msg.load_failed_detail", "详细信息：")) + "<b>" +
         escape_html(msg) + "</b></p>";
     html += "<p>EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</p>";
     html += "</div></body></html>";
@@ -1108,7 +1092,7 @@ void StatsChartPanel::OnPaint(wxPaintEvent&)
 
     // 图表标题
     dc.SetTextForeground(rgba8(t.text_primary));
-    dc.DrawText(wxString::FromUTF8(w_to_u8(lang::tr("stats.chart.title")).c_str()),
+    dc.DrawText(wxString::FromUTF8(std::string(lang::tr("stats.chart.title")).c_str()),
                 static_cast<int>(12 * s), static_cast<int>(6 * s));
 
     const int px0 = static_cast<int>(16 * s), px1 = W - static_cast<int>(16 * s);
@@ -1124,7 +1108,7 @@ void StatsChartPanel::OnPaint(wxPaintEvent&)
         dc.DrawLine(px0, bottom, px1, bottom);
         dc.SetTextForeground(rgba8(t.text_secondary));
         const std::string empty = m_data->timeOk
-            ? w_to_u8(lang::tr("stats.chart.empty")) : w_to_u8(lang::tr("stats.chart.no_db"));
+            ? std::string(lang::tr("stats.chart.empty")) : std::string(lang::tr("stats.chart.no_db"));
         dc.DrawText(wxString::FromUTF8(empty.c_str()), px0, (top + bottom) / 2);
         return;
     }
@@ -1158,7 +1142,7 @@ void StatsChartPanel::OnPaint(wxPaintEvent&)
         }
 
         // 数值标签（柱顶上方居中）
-        const wxString vs = wxString::FromUTF8(w_to_u8(stats_fmt_short(v)).c_str());
+        const wxString vs = wxString::FromUTF8(stats_fmt_short(v).c_str());
         const wxSize vsz = dc.GetTextExtent(vs);
         int vy = bottom - bh - 22 * static_cast<int>(s);
         if (vy < 2 * static_cast<int>(s)) vy = 2 * static_cast<int>(s);
@@ -1211,7 +1195,7 @@ void StatsBookList::OnPaint(wxPaintEvent&)
     if (!m_data) return;
     if (m_data->books.empty()) {
         dc.SetTextForeground(rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(w_to_u8(lang::tr("stats.books.empty")).c_str()), 12, 12);
+        dc.DrawText(wxString::FromUTF8(std::string(lang::tr("stats.books.empty")).c_str()), 12, 12);
         return;
     }
 
@@ -1273,9 +1257,9 @@ void StatsBookList::OnPaint(wxPaintEvent&)
         wxString pctTxt; pctTxt.Printf(L"%d%%", pct);
         const wxSize psz = dc.GetTextExtent(pctTxt);
         dc.DrawText(pctTxt, xPct + wPct - psz.x, y + (rowH - psz.y) / 2);
-        dc.DrawText(wxString::FromUTF8(w_to_u8(stats_fmt_duration(bk.totalSec)).c_str()),
+        dc.DrawText(wxString::FromUTF8(stats_fmt_duration(bk.totalSec).c_str()),
                     xDur, y + (rowH - dc.GetCharHeight()) / 2);
-        dc.DrawText(wxString::FromUTF8(w_to_u8(stats_fmt_relative(bk.lastOpenUs, m_data->todayNum)).c_str()),
+        dc.DrawText(wxString::FromUTF8(stats_fmt_relative(bk.lastOpenUs, m_data->todayNum).c_str()),
                     xLast, y + (rowH - dc.GetCharHeight()) / 2);
 
         // 分隔线：1px border，最后一行不画
@@ -1298,7 +1282,7 @@ struct HostState {
     // batch25：Linux 标签栏接线——快照式标签（路径 + 位置），单渲染宿主复用。
     wxNotebook* tabs = nullptr;
     bool suppressTabEvent = false;
-    std::vector<std::wstring> tabPaths;
+    std::vector<std::string> tabPaths;
     std::vector<float> tabScroll;
     std::vector<int> tabSpine;
     std::vector<bool> tabLoaded;
@@ -1328,6 +1312,8 @@ struct HostState {
     float scroll_y = 0.0f;
     float doc_h = 0.0f;
     float zoom = 1.0f;
+    // 版心水平居中偏移（文档坐标，已除 zoom）；窄窗（画布宽 ≤ 版心宽）时为 0。
+    float offset_x_doc = 0.0f;
 
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
@@ -1426,6 +1412,13 @@ void render_current_chapter() {
         std::to_string(g_cfg.line_height) + ";margin:16px;}";
     const int layout_w = std::max(200, std::min(w, g_cfg.document_width));
 
+    // 版心居中：容器 viewport/media_features 与排版同口径报 layout_w；版心在逻辑画布中
+    // 水平居中，窄窗（可用宽 ≤ 版心宽）时偏移回退为 0。
+    g_host.container->set_layout_w(layout_w);
+    const float avail_w = static_cast<float>(w) / g_host.zoom;
+    g_host.offset_x_doc = avail_w > static_cast<float>(layout_w)
+                              ? (avail_w - layout_w) * 0.5f : 0.0f;
+
     // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
     // 复用已建文档，跳过 createFromString + render。失效条件任一变化即重建：
     // 换书、换章、HTML 变化、字号/行距/版宽调整、窗口宽度改变布局宽。
@@ -1469,11 +1462,17 @@ void on_paint(wxPaintEvent&) {
     if (!g_host.canvas) return;
     wxPaintDC dc(g_host.canvas);
     const wxSize sz = g_host.canvas->GetClientSize();
-    const int w = std::max(1, sz.GetWidth());
+    const int w = std::max(1, sz.GetWidth());    // 逻辑 DIP
     const int h = std::max(1, sz.GetHeight());
 
+    // DPI 物理分辨率：缓冲尺寸 = 逻辑 ClientSize × 内容缩放比取整；文字在物理分辨率
+    // 下矢量栅格化，避免低分辨率栅格再被显示缩放拉伸糊化。
+    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
+    const int w_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * dsf)));
+    const int h_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * dsf)));
+
     if (!g_host.target || !g_host.doc) return;
-    g_host.target->begin(w, h);
+    g_host.target->begin(w_phys, h_phys);
     const auto& tok = theme::current();
     g_host.target->clear_background({
         static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
@@ -1481,26 +1480,40 @@ void on_paint(wxPaintEvent&) {
         static_cast<std::uint8_t>(tok.content_bg.b * 255.0f),
         255
     });
+    // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
+    g_host.target->set_raster_scale(dsf, dsf);
     g_host.target->set_transform_scale(g_host.zoom, g_host.zoom, 0.0f, 0.0f);
-    litehtml::position clip{ 0, 0, static_cast<float>(w) / g_host.zoom, static_cast<float>(h) / g_host.zoom };
-    g_host.doc->draw(0, 0, -g_host.scroll_y, &clip);
+
+    // 版心居中：clip 矩形与 draw 的 x 同步偏移到版心位置（文档坐标）；窄窗 offset 为 0。
+    const int layout_w = g_host.container ? g_host.container->layout_width() : w;
+    litehtml::position clip{
+        g_host.offset_x_doc, 0.0f,
+        static_cast<float>(layout_w) / g_host.zoom,
+        static_cast<float>(h) / g_host.zoom
+    };
+    g_host.doc->draw(g_host.offset_x_doc, 0.0f, -g_host.scroll_y, &clip);
     g_host.target->end();
 
     const auto& rgba = g_host.target->rgba();
-    if (rgba.size() < static_cast<std::size_t>(w) * h * 4) return;
+    if (rgba.size() < static_cast<std::size_t>(w_phys) * h_phys * 4) return;
 
-    // P2：离屏位图缓冲跨帧复用——仅在尺寸变化时重建，避免每帧 w*h*3 字节堆分配。
-    if (!g_host.paintImage.Ok() || g_host.paintW != w || g_host.paintH != h) {
-        g_host.paintImage.Create(w, h);
-        g_host.paintW = w;
-        g_host.paintH = h;
+    // P2：离屏位图缓冲跨帧复用——仅在物理尺寸变化时重建，避免每帧分配堆内存。
+    if (!g_host.paintImage.Ok() || g_host.paintW != w_phys || g_host.paintH != h_phys) {
+        g_host.paintImage.Create(w_phys, h_phys);
+        g_host.paintW = w_phys;
+        g_host.paintH = h_phys;
     }
     unsigned char* dst = g_host.paintImage.GetData();
-    for (int i = 0; i < w * h; ++i) {
+    for (int i = 0; i < w_phys * h_phys; ++i) {
         dst[i * 3 + 0] = rgba[i * 4 + 0];
         dst[i * 3 + 1] = rgba[i * 4 + 1];
         dst[i * 3 + 2] = rgba[i * 4 + 2];
     }
+    // 落屏 1:1 校验：位图物理像素与 DC 物理分辨率一致时按原像素贴回（false 不拉伸）。
+    // 本 wx 版本 wxDC 未提供 SetDeviceScaleFactor；DC 的内容缩放比由窗口在 DPI 感知
+    // 模式下内部维护，物理缓冲与物理位图按原像素透传，不再叠加用户缩放校正，避免
+    // 双重缩放。
+    (void)dsf;
     dc.DrawBitmap(wxBitmap(g_host.paintImage), 0, 0, false);
 }
 
@@ -1564,7 +1577,7 @@ void register_portable_contract()
     };
 
     // B5：标签实例 API 契约面 → Linux 快照式标签存储（路径 + 位置 + 已载标记）。
-    c.tabs_rebuild = [](const std::vector<std::wstring>& paths) {
+    c.tabs_rebuild = [](const std::vector<std::string>& paths) {
         g_host.tabPaths.clear();
         g_host.tabScroll.clear();
         g_host.tabSpine.clear();
@@ -1580,12 +1593,12 @@ void register_portable_contract()
             g_host.tabSpine.push_back(0);
             g_host.tabLoaded.push_back(false);
             if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-                wxFileName(p).GetFullName(), false);
+                wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
         }
         g_host.activeTab = paths.empty() ? -1 : 0;
         if (!paths.empty()) open_book(paths.front());
     };
-    c.tabs_add_instance = [](const std::wstring& p) -> int {
+    c.tabs_add_instance = [](const std::string& p) -> int {
         for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
             if (g_host.tabPaths[i] == p) return static_cast<int>(i);
         if (static_cast<int>(g_host.tabPaths.size()) >= 8) return -1;
@@ -1594,7 +1607,7 @@ void register_portable_contract()
         g_host.tabSpine.push_back(0);
         g_host.tabLoaded.push_back(false);
         if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-            wxFileName(p).GetFullName(), false);
+            wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
         return static_cast<int>(g_host.tabPaths.size()) - 1;
     };
     c.tabs_switch = [](int idx) -> bool {
@@ -1619,7 +1632,7 @@ void register_portable_contract()
         if (g_host.activeTab == idx) g_host.activeTab = -1;
         else if (g_host.activeTab > idx) --g_host.activeTab;
     };
-    c.tabs_find_path = [](const std::wstring& p) -> int {
+    c.tabs_find_path = [](const std::string& p) -> int {
         for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
             if (g_host.tabPaths[i] == p) return static_cast<int>(i);
         return -1;
@@ -1687,7 +1700,7 @@ static void schedule_tooltip(const std::string& text, const wxPoint& pos)
 static void run_find_impl()
 {
     if (!g_host.findText || !g_host.findHits) return;
-    const std::string q = to_lower(w_to_u8(g_host.findText->GetValue().ToStdWstring()));
+    const std::string q = to_lower(std::string(g_host.findText->GetValue().utf8_str()));
     g_host.hitOffsets.clear();
     g_host.findHits->Clear();
     g_host.findSel = -1;
@@ -1885,8 +1898,8 @@ wxWindow* create_host(wxWindow* parent) {
         if (!item.IsOk()) { hide_tooltip(); e.Skip(); return; }
         if (g_host.toc->GetItemData(item)) {
             const wxString label = g_host.toc->GetItemText(item);
-            set_status_text(w_to_u8(label.ToStdWstring()));
-            schedule_tooltip(w_to_u8(label.ToStdWstring()), g_host.toc->ClientToScreen(e.GetPosition()));
+            set_status_text(std::string(label.utf8_str()));
+            schedule_tooltip(std::string(label.utf8_str()), g_host.toc->ClientToScreen(e.GetPosition()));
         }
         e.Skip();
     });
@@ -1980,9 +1993,11 @@ wxWindow* create_host(wxWindow* parent) {
     return root;
 }
 
-bool open_book(const std::wstring& path) {
-    auto b = BookFactory::create(path);
-    if (!b || !b->load(path)) {
+bool open_book(const std::string& path) {
+    // 路径为 UTF-8 窄串；wx 边缘调用方已完成转换。
+    const std::string& path8 = path;
+    auto b = BookFactory::create(path8);
+    if (!b || !b->load(path8)) {
         // B5：失败文案经契约 on_book_load_error 通道落错误页（Payload.message）。
         notify::Payload p;
         p.message = b ? b->get_error() : std::string("unsupported format");
@@ -2144,12 +2159,12 @@ void page_delta(int delta) {
 
 void zoom_delta(float factor) {
     g_host.zoom = std::clamp(g_host.zoom * factor, 0.25f, 4.0f);
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    render_current_chapter();   // 重排以随动版心居中偏移
 }
 
 void zoom_reset() {
     g_host.zoom = 1.0f;
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    render_current_chapter();
 }
 
 void font_size_delta(int delta) {
@@ -2177,7 +2192,7 @@ static void write_test_snapshot()
     std::ofstream f(dir + "sr_tab_snapshot.txt");
     if (!f) return;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
-        f << i << '\t' << w_to_u8(g_host.tabPaths[i]) << '\t'
+        f << i << '\t' << g_host.tabPaths[i] << '\t'
           << g_host.tabScroll[i] << '\t' << "0\t0\t"
           << (i < g_host.tabLoaded.size() && g_host.tabLoaded[i] ? 1 : 0) << '\n';
     }
@@ -2205,7 +2220,7 @@ void open_file_dialog()
         L"|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr"
         L"|所有文件 (*.*)|*.*",
         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-    if (dlg.ShowModal() == wxID_OK) open_book(dlg.GetPath().ToStdWstring());
+    if (dlg.ShowModal() == wxID_OK) open_book(std::string(dlg.GetPath().utf8_str()));
 }
 
 void show_homepage()
@@ -2299,7 +2314,7 @@ void show_stats_dialog()
     stats_load(data);
 
     wxDialog dlg(parent_frame(), wxID_ANY,
-                 wxString::FromUTF8(w_to_u8(lang::tr("stats.title")).c_str()),
+                 wxString::FromUTF8(std::string(lang::tr("stats.title")).c_str()),
                  wxDefaultPosition, wxSize(620, 520));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
@@ -2307,15 +2322,15 @@ void show_stats_dialog()
     const int64_t dayAvg = data.weekActiveDays > 0 ? data.weekTotalSec / data.weekActiveDays : 0;
 
     std::ostringstream os;
-    os << w_to_u8(stats_fmt_duration(data.totalSec))
-       << "  ｜ " << w_to_u8(lang::tr("stats.summary.today"))
-       << w_to_u8(stats_fmt_duration(data.todaySec))
-       << "  ｜ " << w_to_u8(lang::tr("stats.summary.streak")) << data.streak
-       << w_to_u8(lang::tr("stats.summary.streak_unit"))
-       << "\n" << w_to_u8(lang::tr("stats.summary.week_total"))
-       << w_to_u8(stats_fmt_duration(data.weekTotalSec))
-       << "  ｜ " << w_to_u8(lang::tr("stats.summary.daily_avg"))
-       << w_to_u8(stats_fmt_duration(dayAvg))
+    os << stats_fmt_duration(data.totalSec)
+       << "  ｜ " << std::string(lang::tr("stats.summary.today"))
+       << stats_fmt_duration(data.todaySec)
+       << "  ｜ " << std::string(lang::tr("stats.summary.streak")) << data.streak
+       << std::string(lang::tr("stats.summary.streak_unit"))
+       << "\n" << std::string(lang::tr("stats.summary.week_total"))
+       << stats_fmt_duration(data.weekTotalSec)
+       << "  ｜ " << std::string(lang::tr("stats.summary.daily_avg"))
+       << stats_fmt_duration(dayAvg)
        << "\n当前书打开次数：" << rec.openCount
        << "　当前书字数：" << rec.totalWords;
     root->Add(new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(os.str().c_str())),
@@ -2328,7 +2343,7 @@ void show_stats_dialog()
     root->Add(chart, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
 
     root->Add(new wxStaticText(&dlg, wxID_ANY,
-                  wxString::FromUTF8(w_to_u8(lang::tr("stats.books.title")).c_str())),
+                  wxString::FromUTF8(std::string(lang::tr("stats.books.title")).c_str())),
               0, wxLEFT | wxRIGHT | wxTOP, 10);
 
     // B6 #7：Top10 占比条列表（wxDC 自绘面板）
@@ -2499,7 +2514,7 @@ void poll_test_hooks()
             std::string path;
             std::getline(f, path);
             while (!path.empty() && (path.back() == '\r' || path.back() == '\n')) path.pop_back();
-            if (!path.empty()) open_book(u8_to_w(path));
+            if (!path.empty()) open_book(path);
             std::filesystem::remove(dir + "sr_test_open.txt");
         }
     }
