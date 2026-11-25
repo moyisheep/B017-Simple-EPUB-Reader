@@ -1310,6 +1310,20 @@ struct HostState {
     std::shared_ptr<Book> book;
     litehtml::document::ptr doc;
 
+    // ---- P2：跨帧复用的离屏位图缓冲（on_paint 不再每帧分配 w*h*3 字节） ----
+    wxImage paintImage;
+    int paintW = 0;
+    int paintH = 0;
+
+    // ---- P2：章节文档/排版缓存身份键（命中则跳过 createFromString+render） ----
+    const Book* cacheBook = nullptr;
+    int cacheSpine = -1;
+    std::string cacheHtml;
+    int cacheFontSize = -1;
+    float cacheLineHeight = -1.0f;
+    int cacheDocWidth = -1;
+    int cacheLayoutW = -1;
+
     int cur_spine = 0;
     float scroll_y = 0.0f;
     float doc_h = 0.0f;
@@ -1410,13 +1424,38 @@ void render_current_chapter() {
     const std::string user_css =
         "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
         std::to_string(g_cfg.line_height) + ";margin:16px;}";
-    g_host.doc = litehtml::document::createFromString(
-        { html.c_str(), litehtml::encoding::utf_8 },
-        g_host.container.get(), litehtml::master_css, user_css);
+    const int layout_w = std::max(200, std::min(w, g_cfg.document_width));
+
+    // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
+    // 复用已建文档，跳过 createFromString + render。失效条件任一变化即重建：
+    // 换书、换章、HTML 变化、字号/行距/版宽调整、窗口宽度改变布局宽。
+    const bool cache_hit =
+        g_host.doc &&
+        g_host.cacheBook == g_host.book.get() &&
+        g_host.cacheSpine == g_host.cur_spine &&
+        g_host.cacheHtml == html &&
+        g_host.cacheFontSize == g_cfg.font_size &&
+        g_host.cacheLineHeight == g_cfg.line_height &&
+        g_host.cacheDocWidth == g_cfg.document_width &&
+        g_host.cacheLayoutW == layout_w;
+
+    if (!cache_hit) {
+        g_host.doc = litehtml::document::createFromString(
+            { html.c_str(), litehtml::encoding::utf_8 },
+            g_host.container.get(), litehtml::master_css, user_css);
+        if (g_host.doc) {
+            g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
+        }
+        g_host.cacheBook = g_host.book.get();
+        g_host.cacheSpine = g_host.cur_spine;
+        g_host.cacheHtml = html;
+        g_host.cacheFontSize = g_cfg.font_size;
+        g_host.cacheLineHeight = g_cfg.line_height;
+        g_host.cacheDocWidth = g_cfg.document_width;
+        g_host.cacheLayoutW = layout_w;
+    }
 
     if (g_host.doc) {
-        const int layout_w = std::max(200, std::min(w, g_cfg.document_width));
-        g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
         g_host.doc_h = static_cast<float>(g_host.doc->height());
     } else {
         g_host.doc_h = 0.0f;
@@ -1449,14 +1488,20 @@ void on_paint(wxPaintEvent&) {
 
     const auto& rgba = g_host.target->rgba();
     if (rgba.size() < static_cast<std::size_t>(w) * h * 4) return;
-    wxImage img(w, h);
-    unsigned char* dst = img.GetData();
+
+    // P2：离屏位图缓冲跨帧复用——仅在尺寸变化时重建，避免每帧 w*h*3 字节堆分配。
+    if (!g_host.paintImage.Ok() || g_host.paintW != w || g_host.paintH != h) {
+        g_host.paintImage.Create(w, h);
+        g_host.paintW = w;
+        g_host.paintH = h;
+    }
+    unsigned char* dst = g_host.paintImage.GetData();
     for (int i = 0; i < w * h; ++i) {
         dst[i * 3 + 0] = rgba[i * 4 + 0];
         dst[i * 3 + 1] = rgba[i * 4 + 1];
         dst[i * 3 + 2] = rgba[i * 4 + 2];
     }
-    dc.DrawBitmap(wxBitmap(img), 0, 0, false);
+    dc.DrawBitmap(wxBitmap(g_host.paintImage), 0, 0, false);
 }
 
 // B2 Linux 适配器：把中性宿主契约命令面接到 g_host 状态。钳制口径对齐
@@ -1592,6 +1637,14 @@ void register_portable_contract()
         g_host.container.reset();
         g_host.target.reset();
         g_host.metrics.reset();
+        // P2 排版缓存随宿主销毁一并失效
+        g_host.cacheBook = nullptr;
+        g_host.cacheSpine = -1;
+        g_host.cacheHtml.clear();
+        g_host.cacheFontSize = -1;
+        g_host.cacheLineHeight = -1.0f;
+        g_host.cacheDocWidth = -1;
+        g_host.cacheLayoutW = -1;
         g_host.scroll_y = 0.0f;
         g_host.cur_spine = 0;
         g_host.zoom = 1.0f;
@@ -1982,6 +2035,14 @@ bool open_book(const std::wstring& path) {
     }
 
     g_host.book = b;
+    // 换书后先清排版缓存身份键（cacheBook 指针比较兜底，此处显式失效防串章）。
+    g_host.cacheBook = nullptr;
+    g_host.cacheSpine = -1;
+    g_host.cacheHtml.clear();
+    g_host.cacheFontSize = -1;
+    g_host.cacheLineHeight = -1.0f;
+    g_host.cacheDocWidth = -1;
+    g_host.cacheLayoutW = -1;
     g_host.cur_spine = 0;
     g_host.scroll_y = 0.0f;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i)

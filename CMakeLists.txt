@@ -752,6 +752,38 @@ if(SIMPLEADER_JS_ENABLED)
     target_compile_features(test_js_chapter PRIVATE cxx_std_20)
     add_test(NAME js_chapter COMMAND test_js_chapter)
 endif()
+
+# ---------------------------------------------------------------------------
+# P2 性能基线探针（离线，不注册进 CTest）：五格式打开/首屏/滚动帧时序 + 内存。
+# 渲染后端随 SIMPLEADER_SKIA 条件选择（与 app_wx 同源），不占用回归用例计数。
+# ---------------------------------------------------------------------------
+add_executable(test_perf_baseline
+    src/tests/test_perf_baseline.cpp
+    src/SimpleReader/Theme.cpp
+)
+target_include_directories(test_perf_baseline PRIVATE
+    ${SR_SKIA_SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${STB_INCLUDE_DIR}
+)
+if(SIMPLEADER_SKIA)
+    target_sources(test_perf_baseline PRIVATE
+        src/render/SkiaBackend.cpp
+        src/render/SkiaMetrics.cpp
+    )
+    target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SKIA=1)
+    target_link_libraries(test_perf_baseline PRIVATE core unofficial::skia::skia)
+else()
+    target_sources(test_perf_baseline PRIVATE src/render/SoftwareBackend.cpp)
+    target_link_libraries(test_perf_baseline PRIVATE core)
+endif()
+target_compile_features(test_perf_baseline PRIVATE cxx_std_20)
+if(WIN32)
+    target_link_libraries(test_perf_baseline PRIVATE psapi)
+endif()
 # 注：toml++ 引擎回归由上方 test_settings_toml 覆盖（真实读写路径）；
 # 原根目录独立试验件 CMakeLists_tomltest.txt/test_tomlpp.cpp 为 toml++ v2 时代
 # 遗留（对 v3.4.0 已无法编译），已随本次结构收敛移除。
