@@ -57,6 +57,8 @@
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
+#include <cctype>
 
 #include <sqlite3.h>
 #include "ReadingRecorder.h"
@@ -70,6 +72,13 @@ extern std::unique_ptr<ReadingRecorder> g_recorder;
 namespace ui_portable {
 
 namespace {
+
+// P3b 字体助手前置声明（定义见 settings_dir() 之后）。
+static std::string fnv1a_hex(const std::string& s);
+static bool looks_like_font(const std::string& href);
+static std::string font_suffix(const std::string& href);
+static std::string write_font_temp(const std::vector<std::uint8_t>& bin,
+                                  const std::string& href, const std::string& book_key);
 
 class PortableContainer final : public litehtml::document_container {
 public:
@@ -233,7 +242,64 @@ public:
         culture = "CN";
     }
 
-    void set_book(std::shared_ptr<Book> b) { book_ = std::move(b); img_cache_.clear(); }
+    void set_book(std::shared_ptr<Book> b) {
+        book_ = std::move(b);
+        img_cache_.clear();
+        reset_fonts();
+        register_manifest_fonts();
+    }
+
+    // ---- P3b：内嵌字体注册链路（manifest 枚举 + @font-face 钩子）----
+    void reset_fonts() {
+        pending_fonts_.clear();
+        pending_alias_.clear();
+        seen_font_urls_.clear();
+    }
+
+    // 开书后遍历 manifest 字体资源（EPUB/MOBI 通吃），字节落临时目录并登记待加载。
+    void register_manifest_fonts() {
+        if (!book_) return;
+        const auto& items = book_->get_ocf_package().manifest;
+        const std::string base = book_->get_current_dir();
+        for (const auto& it : items) {
+            if (!looks_like_font(it.href)) continue;
+            auto bin = book_->get_binary(base, it.href);
+            if (bin.empty()) continue;
+            add_pending_font(bin, it.href);
+        }
+    }
+
+    // @font-face 钩子（litehtml 解析 CSS 时回调）：包内 url() 源落盘登记，
+    // 并把 CSS 族名 → 字体路径写入别名表；local() 为系统族名，跳过由系统回退。
+    void on_font_face(const litehtml::font_face_descriptor& face,
+                      const std::string& baseurl) override {
+        if (!book_ || face.family.empty()) return;
+        const std::string base = baseurl.empty() ? book_->get_current_dir() : baseurl;
+        for (const auto& src : face.sources) {
+            if (src.url.empty()) continue;
+            if (!seen_font_urls_.insert(src.url).second) continue;
+            auto bin = book_->get_binary(base, src.url);
+            if (bin.empty()) continue;
+            const std::string path = add_pending_font(bin, src.url);
+            if (!path.empty()) pending_alias_[face.family].push_back(path);
+        }
+    }
+
+    // 把待登记私有字体/别名表同步进后端度量（换书先 clear，避免上一书字面串入）。
+    void sync_private_fonts() {
+        if (!m_) return;
+        m_->clear_private_fonts();
+        for (const auto& pf : pending_fonts_) m_->add_private_font_file(pf.c_str());
+        m_->set_font_alias_map(&pending_alias_);
+        m_->reset_font_cache();
+    }
+
+    std::string add_pending_font(const std::vector<std::uint8_t>& bin, const std::string& href) {
+        if (!book_) return {};
+        const std::string path = write_font_temp(bin, href, book_->get_book_path());
+        if (!path.empty()) pending_fonts_.push_back(path);
+        return path;
+    }
 
     // B5：图片窗枚举章节已解码图片（只读视图；key = base|src）。
     const std::unordered_map<std::string, DecodedImg>& images() const { return img_cache_; }
@@ -245,6 +311,9 @@ private:
     std::unordered_map<std::string, DecodedImg> img_cache_;
     int w_, h_;
     int layout_w_ = 0;
+    std::vector<std::string> pending_fonts_;
+    render::FontAliasMap pending_alias_;
+    std::unordered_set<std::string> seen_font_urls_;
 };
 
 class TocItemData : public wxTreeItemData {
@@ -284,6 +353,52 @@ static std::string settings_dir()
     std::string s = docs + g_cfg.appName;
     if (!s.empty() && s.back() != '/') s += '/';
     return s;
+}
+
+// ---- P3b：内嵌字体临时落盘助手（EPUB/MOBI 包内字体字节 → settings_dir/fonts/...）----
+static std::string fnv1a_hex(const std::string& s)
+{
+    std::uint32_t h = 0x811c9dc5u;
+    for (unsigned char c : s) { h ^= c * 1u; h *= 0x01000193u; }
+    char buf[9];
+    std::snprintf(buf, sizeof(buf), "%08x", h);
+    return std::string(buf);
+}
+
+static bool looks_like_font(const std::string& href)
+{
+    const size_t dot = href.rfind('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = href.substr(dot + 1);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == "ttf" || ext == "otf" || ext == "woff" || ext == "woff2" || ext == "ttc";
+}
+
+static std::string font_suffix(const std::string& href)
+{
+    return looks_like_font(href) ? href.substr(href.rfind('.') + 1) : std::string("ttf");
+}
+
+// 字体字节落 SR_SETTINGS_DIR（或文档目录）下 fonts/<bookhash>/<hrefhash>.<ext>；
+// 已存在则复用，不重复写盘。返回 UTF-8 窄路径。
+static std::string write_font_temp(const std::vector<std::uint8_t>& bin,
+                                   const std::string& href, const std::string& book_key)
+{
+    namespace fs = std::filesystem;
+    const std::string root = settings_dir();
+    if (root.empty() || bin.empty()) return {};
+    std::error_code ec;
+    fs::path dir = fs::u8path(root) / "fonts" / fs::u8path(fnv1a_hex(book_key));
+    fs::create_directories(dir, ec);
+    if (ec) return {};
+    fs::path p = dir / fs::u8path(fnv1a_hex(href) + "." + font_suffix(href));
+    if (!fs::exists(p, ec)) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        if (!f) return {};
+        f.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
+    }
+    auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
 // 粗粒度 HTML → 纯文本（查找条章节内搜索用；实体仅解常见五项）。
@@ -1437,6 +1552,8 @@ void render_current_chapter() {
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.container.get(), litehtml::master_css, user_css);
         if (g_host.doc) {
+            // CSS 解析期 @font-face 钩子已把包内字体归入 pending；排版前同步进后端度量。
+            g_host.container->sync_private_fonts();
             g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
         }
         g_host.cacheBook = g_host.book.get();

@@ -16,10 +16,16 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 #include "litehtml.h"          // litehtml/include（CMake PUBLIC include，与 SimpleContainer.h 同风格）
 #include "document_container.h"
 
 namespace render {
+
+// CSS 族名 → 内嵌字体文件路径列表（@font-face 别名索引；CSS 族名 ≠ 字体内部族名时
+// 经此表按路径加载字面）。应用侧宿主开书时从 manifest / @font-face 收集后注入。
+using FontAliasMap = std::unordered_map<std::string, std::vector<std::string>>;
 
 // ------------------------------------------------------------
 // IMetrics —— 字体度量（布局输入，唯一实现跨后端共享）
@@ -61,6 +67,13 @@ struct IMetrics
     // 使度量缓存失效（旧 clear_font_cache：layout 缓存 + 文本宽度缓存；
     // 不注销仍存活的字体句柄描述）。换书/加载书内字体后调用。
     virtual void reset_font_cache() = 0;
+
+    // ---- 内嵌字体别名索引（@font-face：CSS 族名 → 字体文件路径列表）----
+    // 默认空实现：不维护私有集合的后端忽略。换书时由宿主先 clear_private_fonts()
+    // 再注入新书别名表。
+    virtual void set_font_alias_map(const FontAliasMap* /*map*/) {}
+    // 清空当前后端登记的私有字体与别名表（换书隔离；默认空实现）。
+    virtual void clear_private_fonts() {}
 };
 
 // ------------------------------------------------------------

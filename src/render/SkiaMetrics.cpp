@@ -311,18 +311,25 @@ struct SkiaMetrics::Impl
     std::string default_font_name = "DejaVu Sans";
     // EPUB @font-face 别名索引（batch31）：family → 字体文件路径；路径 → 已加载
     // typeface 缓存（同一文件只解析一次，create_font 高频调用不至于反复读盘）
-    SkiaMetrics::SkiaAliasMap alias;
+    render::FontAliasMap alias;
     std::unordered_map<std::string, sk_sp<SkTypeface>> alias_file_cache;
 };
 
 SkiaMetrics::SkiaMetrics() : m_impl(std::make_unique<Impl>()) {}
 SkiaMetrics::~SkiaMetrics() = default;
 
-void SkiaMetrics::set_font_alias_map(const SkiaAliasMap* map)
+void SkiaMetrics::set_font_alias_map(const FontAliasMap* map)
 {
     m_impl->alias.clear();
     m_impl->alias_file_cache.clear();
     if (map) m_impl->alias = *map;   // 拷贝（容器换书后重新注入）
+}
+
+void SkiaMetrics::clear_private_fonts()
+{
+    m_impl->private_fonts.clear();
+    m_impl->alias.clear();
+    m_impl->alias_file_cache.clear();
 }
 
 litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& descr,

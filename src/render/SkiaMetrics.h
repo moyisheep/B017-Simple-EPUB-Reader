@@ -76,12 +76,11 @@ public:
     void reset_font_cache() override;
 
     // ---- EPUB @font-face 别名索引（batch31 已知缺口修复）----
-    // family → 字体文件路径列表（容器 build_font_index 的 m_fontBin 按 family
-    // 折叠后的轻量拷贝；render 头不引入 Book 层 FontKey）。语义对齐
-    // DWriteMetrics::get_font_alias：CSS 族名在系统/私有字体中未命中时，
-    // 逐路径加载别名字体文件解析字面。set 时拷贝，容器换书后重新注入。
-    using SkiaAliasMap = std::unordered_map<std::string, std::vector<std::string>>;
-    void set_font_alias_map(const SkiaAliasMap* map);
+    // family → 字体文件路径列表；CSS 族名在系统/私有字体中未命中时，逐路径加载
+    // 别名字体文件解析字面。set 时拷贝，容器换书后重新注入。
+    void set_font_alias_map(const FontAliasMap* map) override;
+    // 换书隔离：清空后端登记的私有字体与别名表。
+    void clear_private_fonts() override;
 
 private:
     struct Impl;
