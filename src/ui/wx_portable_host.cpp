@@ -884,7 +884,9 @@ void FindHitList::OnPaint(wxPaintEvent&)
 class DotNavPanel : public wxPanel
 {
 public:
-    std::function<void(int)> OnJump;
+    std::function<void(int)>    OnJump;    // 圆点 → 跳章（保留 B6 语义）
+    std::function<void(float)> OnSeek;     // 滑块拖拽 → 章内按比例定位（0..1）
+    std::function<void(int)>    OnPage;     // 点轨道空白 → 翻页（-1 / +1）
 
     explicit DotNavPanel(wxWindow* parent)
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(16, -1), wxBORDER_NONE)
@@ -904,19 +906,22 @@ public:
         m_spine = -1;
         Refresh(false);
     }
-    void SetPosition(int spineId, float totalHeightPx, float offsetPx)
+    void SetPosition(int spineId, float totalHeightPx, float viewportPx, float offsetPx)
     {
-        if (m_spine == spineId && m_totalH == totalHeightPx && m_offset == offsetPx) return;
+        if (m_spine == spineId && m_totalH == totalHeightPx &&
+            m_viewportH == viewportPx && m_offset == offsetPx) return;
         m_spine = spineId;
         m_totalH = totalHeightPx;
+        m_viewportH = viewportPx;
         m_offset = offsetPx;
         Refresh(false);
     }
 
 private:
     int m_count = 0, m_spine = -1, m_hover = -1;
-    bool m_drag = false;
-    float m_totalH = 0.0f, m_offset = 0.0f;
+    bool m_drag = false;          // 圆点拖拽跳章
+    bool m_dragThumb = false;    // 滑块拖拽章内定位
+    float m_totalH = 0.0f, m_viewportH = 0.0f, m_offset = 0.0f;
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
     int HitSpine(int y) const
@@ -927,26 +932,79 @@ private:
         if (step <= 0) return -1;
         return std::clamp(static_cast<int>(y / step), 0, m_count - 1);
     }
+    // 滑块几何：轨道全长 H 映射可滚范围 doc_h - viewport；滑块高 = 视口/文档占比。
+    void ThumbGeom(int H, int& top, int& height) const
+    {
+        height = H; top = 0;
+        const float avail = std::max(0.0f, m_totalH - m_viewportH);
+        if (m_totalH > 0.0f && m_viewportH > 0.0f && avail > 0.0f) {
+            height = std::clamp(static_cast<int>(static_cast<double>(H) * m_viewportH / m_totalH), 12, H);
+            const double r = std::clamp(static_cast<double>(m_offset) / avail, 0.0, 1.0);
+            top = static_cast<int>((H - height) * r);
+        }
+    }
+    static double ThumbRatio(int y, int H, int thumbH)
+    {
+        const int movable = H - thumbH;
+        if (movable <= 0) return 0.0;
+        return std::clamp((y - thumbH / 2.0) / movable, 0.0, 1.0);
+    }
     void OnPaint(wxPaintEvent&);
     void OnMotion(wxMouseEvent& e)
     {
+        const int y = e.GetPosition().y;
+        const wxSize sz = GetClientSize();
+        const int H = std::max(1, sz.y);
+        if (m_dragThumb) {
+            int thumbTop = 0, thumbH = H;
+            ThumbGeom(H, thumbTop, thumbH);
+            if (OnSeek) OnSeek(static_cast<float>(ThumbRatio(y, H, thumbH)));
+            return;
+        }
         if (m_drag) {
-            const int s = HitSpine(e.GetPosition().y);
+            const int s = HitSpine(y);
             if (s >= 0 && OnJump) OnJump(s);
             return;
         }
-        m_hover = HitSpine(e.GetPosition().y);
+        m_hover = HitSpine(y);
         Refresh(false);
     }
     void OnLeave(wxMouseEvent&) { m_hover = -1; Refresh(false); }
     void OnDown(wxMouseEvent& e)
     {
-        const int s = HitSpine(e.GetPosition().y);
-        if (s >= 0) { m_drag = true; CaptureMouse(); if (OnJump) OnJump(s); }
+        const wxSize sz = GetClientSize();
+        const int H = std::max(1, sz.y);
+        int thumbTop = 0, thumbH = H;
+        ThumbGeom(H, thumbTop, thumbH);
+        const int y = e.GetPosition().y;
+
+        // 1) 命中滑块 → 章内拖拽定位
+        if (y >= thumbTop && y < thumbTop + thumbH) {
+            m_dragThumb = true;
+            CaptureMouse();
+            if (OnSeek) OnSeek(static_cast<float>(ThumbRatio(y, H, thumbH)));
+            return;
+        }
+        // 2) 命中圆点 → 跳章（保留旧语义）
+        const int s = HitSpine(y);
+        if (s >= 0) {
+            const double step = static_cast<double>(H) / m_count;
+            const int dotY = static_cast<int>((s + 0.5) * step);
+            const int hitR = static_cast<int>((m_count < 30 ? 6 : 4) * DpiS());
+            if (std::abs(y - dotY) <= hitR) {
+                m_drag = true;
+                CaptureMouse();
+                if (OnJump) OnJump(s);
+                return;
+            }
+        }
+        // 3) 点轨道空白 → 按上下半区翻页
+        if (OnPage) OnPage(y < thumbTop ? -1 : +1);
     }
     void OnUp(wxMouseEvent&)
     {
         m_drag = false;
+        m_dragThumb = false;
         if (HasCapture()) ReleaseMouse();
     }
 };
@@ -978,6 +1036,14 @@ void DotNavPanel::OnPaint(wxPaintEvent&)
         dc.DrawLine(CX, 0, CX, H);
     }
 
+    // 章内可拖滑块：高度按视口/文档占比，位置映射可滚范围（doc_h - viewport）。
+    int thumbTop = 0, thumbH = H;
+    ThumbGeom(H, thumbTop, thumbH);
+    const int inset = std::max(1, static_cast<int>(2 * s));
+    dc.SetBrush(rgba8(t.scrollbar_active));
+    dc.SetPen(*wxTRANSPARENT_PEN);
+    dc.DrawRoundedRectangle(inset, thumbTop, W - 2 * inset, thumbH, static_cast<int>(3 * s));
+
     // 普通章节点
     dc.SetBrush(rgba8(t.scrollbar_dot));
     dc.SetPen(*wxTRANSPARENT_PEN);
@@ -993,13 +1059,6 @@ void DotNavPanel::OnPaint(wxPaintEvent&)
         dc.SetBrush(rgba8(t.scrollbar_active));
         dc.DrawCircle(CX, y, activeR);
     }
-
-    // 章内阅读位置比例线（当前章 offset / 章总高）
-    double ratio = 0.0;
-    if (m_totalH > 0) ratio = std::clamp(static_cast<double>(m_offset) / m_totalH, 0.0, 1.0);
-    const int barY = static_cast<int>(ratio * H);
-    dc.SetPen(wxPen(rgba8(t.scrollbar_active), std::max(1, static_cast<int>(2 * s))));
-    dc.DrawLine(0, barY, W, barY);
 }
 
 // ============================================================================
@@ -1317,6 +1376,7 @@ static void run_find_impl();
 static void jump_to_hit_impl();
 static void find_next_impl(bool forward);
 static void close_find_bar_impl();
+static void nav_seek_impl(float ratio);
 
 void render_current_chapter() {
     if (!g_host.canvas) return;
@@ -1643,6 +1703,21 @@ static void close_find_bar_impl()
     if (g_host.canvas) g_host.canvas->SetFocus();
 }
 
+// P1：导航条滑块章内定位——比例 0..1 映射可滚范围（doc_h - viewport）。
+static void nav_seek_impl(float ratio)
+{
+    if (!g_host.canvas) return;
+    const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+    const float avail = std::max(0.0f, g_host.doc_h - vh);
+    g_host.scroll_y = std::clamp(ratio * avail, 0.0f, avail);
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+    }
+    g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
 } // namespace
 
 wxWindow* create_host(wxWindow* parent) {
@@ -1678,7 +1753,10 @@ wxWindow* create_host(wxWindow* parent) {
                                 wxTR_DEFAULT_STYLE | wxTR_HIDE_ROOT);
     // B6 #5：画布 + 圆点导航条横向容器（导航条作为分栏第二窗的右侧窄条）。
     g_host.canvasWrap = new wxPanel(g_host.splitter, wxID_ANY);
-    g_host.canvas = new wxWindow(g_host.canvasWrap, wxID_ANY);
+    // wxWANTS_CHARS：画布直收 PgUp/PgDn/方向键/Space（否则被对话框消息循环拦截，
+    // 对齐旧 Win32 壳裸 HWND 直收 WM_KEYDOWN 语义）。
+    g_host.canvas = new wxWindow(g_host.canvasWrap, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                 wxWANTS_CHARS);
     g_host.canvas->SetBackgroundStyle(wxBG_STYLE_PAINT);
     g_host.nav = new DotNavPanel(g_host.canvasWrap);
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
@@ -1686,6 +1764,8 @@ wxWindow* create_host(wxWindow* parent) {
     wrapSizer->Add(g_host.nav, 0, wxEXPAND);
     g_host.canvasWrap->SetSizer(wrapSizer);
     g_host.nav->OnJump = [](int spine) { host::goto_spine(spine); };
+    g_host.nav->OnSeek = [](float ratio) { nav_seek_impl(ratio); };
+    g_host.nav->OnPage = [](int delta) { page_delta(delta); };
     g_host.nav->Show(g_cfg.displayScrollBar);
 
     g_host.canvas->Bind(wxEVT_PAINT, on_paint);
@@ -1696,12 +1776,24 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.relayoutTimer && !g_host.relayoutTimer->IsRunning())
             g_host.relayoutTimer->StartOnce(60);
     });
-    g_host.canvas->Bind(wxEVT_MOUSEWHEEL, [](wxMouseEvent& e) {
+    // 滚轮：Ctrl = 缩放，否则逐行滚动。wxMSW 下 WM_MOUSEWHEEL 发给焦点窗口，画布
+    // 未持焦时事件落到父链；故同一处理器兜底绑定 canvasWrap / splitter / 根面板，
+    // 避免焦点在目录树/面板上时滚轮零响应。
+    auto on_wheel = [](wxMouseEvent& e) {
         if (e.ControlDown()) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
         } else {
             scroll_by(e.GetWheelRotation() > 0 ? -80 : 80);
         }
+    };
+    g_host.canvas->Bind(wxEVT_MOUSEWHEEL, on_wheel);
+    g_host.canvasWrap->Bind(wxEVT_MOUSEWHEEL, on_wheel);
+    g_host.splitter->Bind(wxEVT_MOUSEWHEEL, on_wheel);
+    root->Bind(wxEVT_MOUSEWHEEL, on_wheel);
+    // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
+    g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
+        if (g_host.canvas) g_host.canvas->SetFocus();
+        e.Skip();
     });
     // B5：画布键盘导航（PgUp/PgDn/Home/End/方向键/空格）；快捷键由帧加速器表映射。
     g_host.canvas->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
@@ -1709,7 +1801,12 @@ wxWindow* create_host(wxWindow* parent) {
         case WXK_PAGEUP:   page_delta(-1); return;
         case WXK_PAGEDOWN: page_delta(+1); return;
         case WXK_HOME:      g_host.scroll_y = 0.0f; g_host.canvas->Refresh(false); sync_nav(); return;
-        case WXK_END:       if (g_host.doc_h > 0) g_host.scroll_y = g_host.doc_h; g_host.canvas->Refresh(false); sync_nav(); return;
+        case WXK_END: {
+            const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+            g_host.scroll_y = std::clamp(g_host.doc_h, 0.0f,
+                                         std::max(0.0f, g_host.doc_h - vh));
+            g_host.canvas->Refresh(false); sync_nav(); return;
+        }
         case WXK_UP:        scroll_by(-40); return;
         case WXK_DOWN:     scroll_by(+40); return;
         case WXK_SPACE:    page_delta(+1); return;
@@ -1961,7 +2058,8 @@ void sync_nav()
     }
     const int count = static_cast<int>(g_host.book->get_spine().size());
     g_host.nav->SetSpineCount(count);
-    g_host.nav->SetPosition(g_host.cur_spine, g_host.doc_h, g_host.scroll_y);
+    const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+    g_host.nav->SetPosition(g_host.cur_spine, g_host.doc_h, static_cast<float>(vh), g_host.scroll_y);
 }
 
 void scroll_by(int dy) {
