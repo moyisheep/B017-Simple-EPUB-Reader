@@ -81,6 +81,7 @@ dlg.cancel|Cancel
 dlg.font.caption|Choose Font
 dlg.font.available|Available fonts:
 dlg.font.realtime_preview|Live Preview
+dlg.font.preview_text|Aa Body preview The quick brown fox 0123456789
 dlg.about.title|About SimpleReader
 dlg.prefs.title|Preferences
 dlg.prefs.tab.typography|Typography

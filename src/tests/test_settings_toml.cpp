@@ -200,6 +200,7 @@ static void test_defaults()
     CHECK(a.font_size == 16);
     CHECK(a.line_height == 1.5f);
     CHECK(a.document_width == 600);
+    CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);
     CHECK(a.statusbar_items.size() == 12);
     CHECK(a.status_item_visible("info"));

@@ -34,6 +34,8 @@
 #include <wx/dialog.h>
 #include <wx/filepicker.h>
 #include <wx/filedlg.h>
+#include <wx/font.h>
+#include <wx/fontenum.h>
 #include <wx/listbox.h>
 #include <wx/msgdlg.h>
 #include <wx/popupwin.h>
@@ -52,6 +54,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <cstdio>
@@ -89,6 +92,19 @@ static std::string write_font_temp(const std::vector<std::uint8_t>& bin,
 // 容器回调在绘制时实时读取，夜间切换无需重建文档（复用 P2 排版缓存，仅重绘）。
 static bool night_remap_on() { return g_cfg.night_mode != 0; }
 
+// B8：CSS 字符串字面量转义（反斜杠 / 双引号 / 单引号）；族名来自系统枚举，
+// 正常不含特殊字符，此处理论兜底防 user_css 注入破坏规则结构。
+static std::string css_escape(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '\\' || c == '"' || c == '\'') out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
 class PortableContainer final : public litehtml::document_container {
 public:
     PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
@@ -117,7 +133,10 @@ public:
     litehtml::pixel_t get_default_font_size() const override {
         return static_cast<litehtml::pixel_t>(g_cfg.font_size);
     }
-    const char* get_default_font_name() const override { return g_cfg.default_font_name.c_str(); }
+    const char* get_default_font_name() const override {
+        // B8：正文默认族 = 用户选定族（g_cfg.font_name，TOML 持久化）；空值回退系统默认族。
+        return !g_cfg.font_name.empty() ? g_cfg.font_name.c_str() : g_cfg.default_font_name.c_str();
+    }
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
         // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
         litehtml::list_marker m = marker;
@@ -1556,6 +1575,9 @@ struct HostState {
     float cacheLineHeight = -1.0f;
     int cacheDocWidth = -1;
     int cacheLayoutW = -1;
+    // B8：字体族 / 族覆盖开关同为排版缓存身份键（换族须重建文档，不沿用旧排版）。
+    std::string cacheFontFamily;
+    bool cacheFamilyOverride = false;
 
     int cur_spine = 0;
     float scroll_y = 0.0f;
@@ -1733,9 +1755,20 @@ void render_current_chapter() {
     // N2：无书时为宿主合成页（主页/错误页），颜色已按 Theme token 适配，关闭文档重映射。
     if (g_host.container) g_host.container->set_host_page(g_host.book == nullptr);
 
-    const std::string user_css =
+    // B8：用户选定正文字体族（g_cfg.font_name，TOML [typography] font_name 持久化）。
+    // 非覆盖态：body 规则带 font-family（书内 CSS 显式指定族名处仍以书内为准）；
+    // 覆盖态（body_font_family_override）：追加 legacy 同口径 !important 强制规则。
+    std::string user_css =
         "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
-        std::to_string(g_cfg.line_height) + ";margin:16px;}";
+        std::to_string(g_cfg.line_height) + ";margin:16px;";
+    if (!g_cfg.font_name.empty()) {
+        user_css += "font-family:\"" + css_escape(g_cfg.font_name) + "\",serif;";
+    }
+    user_css += "}";
+    if (g_cfg.body_font_family_override && !g_cfg.font_name.empty()) {
+        user_css += "body,p,li,div,span{font-family:'" + css_escape(g_cfg.font_name) +
+                    "' !important;}";
+    }
     const int layout_w = std::max(200, std::min(w, g_cfg.document_width));
 
     // 版心居中：容器 viewport/media_features 与排版同口径报 layout_w；版心在逻辑画布中
@@ -1756,7 +1789,9 @@ void render_current_chapter() {
         g_host.cacheFontSize == g_cfg.font_size &&
         g_host.cacheLineHeight == g_cfg.line_height &&
         g_host.cacheDocWidth == g_cfg.document_width &&
-        g_host.cacheLayoutW == layout_w;
+        g_host.cacheLayoutW == layout_w &&
+        g_host.cacheFontFamily == g_cfg.font_name &&
+        g_host.cacheFamilyOverride == g_cfg.body_font_family_override;
 
     if (!cache_hit) {
         g_host.doc = litehtml::document::createFromString(
@@ -1774,6 +1809,8 @@ void render_current_chapter() {
         g_host.cacheLineHeight = g_cfg.line_height;
         g_host.cacheDocWidth = g_cfg.document_width;
         g_host.cacheLayoutW = layout_w;
+        g_host.cacheFontFamily = g_cfg.font_name;
+        g_host.cacheFamilyOverride = g_cfg.body_font_family_override;
     }
 
     if (g_host.doc) {
@@ -2040,6 +2077,8 @@ void register_portable_contract()
         g_host.cacheLineHeight = -1.0f;
         g_host.cacheDocWidth = -1;
         g_host.cacheLayoutW = -1;
+        g_host.cacheFontFamily.clear();
+        g_host.cacheFamilyOverride = false;
         g_host.scroll_y = 0.0f;
         g_host.cur_spine = 0;
         g_host.zoom = 1.0f;
@@ -2445,6 +2484,8 @@ bool open_book(const std::string& path) {
     g_host.cacheLineHeight = -1.0f;
     g_host.cacheDocWidth = -1;
     g_host.cacheLayoutW = -1;
+    g_host.cacheFontFamily.clear();
+    g_host.cacheFamilyOverride = false;
     g_host.cur_spine = 0;
     g_host.scroll_y = 0.0f;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
@@ -2761,6 +2802,85 @@ void show_preferences_dialog()
 
     // N1：通知壳层按新主题同步 wx 应用外观（标题栏/菜单栏/对话框等 wx 自带控件）。
     if (g_host.themeChanged) g_host.themeChanged();
+}
+
+// ---- B8：字体族选择对话框（wx 中性枚举 + 实时预览；选中族落 g_cfg.font_name 持久化） ----
+void show_font_dialog()
+{
+    // wx 中性枚举 API：MSW 走 EnumFontFamilies，GTK 走 fontconfig/pango；两平台同源。
+    wxFontEnumerator enumerator;
+    wxArrayString faces = enumerator.GetFacenames();
+    {
+        // 去重 + 排序：两平台枚举顺序不一致，排序后列表稳定，便于目检与对照。
+        std::set<wxString> uniq(faces.begin(), faces.end());
+        faces.assign(uniq.begin(), uniq.end());
+        faces.Sort();
+    }
+
+    // 当前族预选：先精确匹配 g_cfg.font_name，再大小写不敏感匹配；落空再试默认族。
+    auto find_face = [&faces](const wxString& want) -> int {
+        if (want.IsEmpty()) return wxNOT_FOUND;
+        int exact = faces.Index(want, true);
+        if (exact != wxNOT_FOUND) return exact;
+        const wxString wantLow = want.Lower();
+        for (size_t i = 0; i < faces.size(); ++i)
+            if (faces[i].Lower() == wantLow) return static_cast<int>(i);
+        return wxNOT_FOUND;
+    };
+    int sel = find_face(wxString::FromUTF8(g_cfg.font_name));
+    if (sel == wxNOT_FOUND) sel = find_face(wxString::FromUTF8(g_cfg.default_font_name));
+
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.font.caption")).c_str()),
+        wxDefaultPosition, wxSize(440, 480));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.font.available")).c_str())),
+        0, wxALL, 10);
+
+    auto* list = new wxListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(400, 240), faces);
+    if (sel >= 0) list->SetSelection(sel);
+    root->Add(list, 1, wxLEFT | wxRIGHT | wxEXPAND, 10);
+
+    auto* preview = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.font.preview_text")).c_str()),
+        wxDefaultPosition, wxSize(400, 64), wxALIGN_CENTER);
+    preview->SetMinSize(wxSize(400, 64));
+    root->Add(preview, 0, wxALL | wxEXPAND, 10);
+
+    // 覆盖开关沿用 legacy 语义：勾选后忽略书内字体族，强制使用所选系统族。
+    auto* chkOverride = new wxCheckBox(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.override_font")).c_str()));
+    chkOverride->SetValue(g_cfg.body_font_family_override);
+    root->Add(chkOverride, 0, wxLEFT | wxRIGHT, 10);
+
+    auto apply_preview = [list, preview]() {
+        const int i = list->GetSelection();
+        if (i < 0) return;
+        wxFont f(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL,
+                 false, list->GetString(i));
+        if (f.IsOk()) preview->SetFont(f);
+        preview->Refresh(false);
+    };
+    list->Bind(wxEVT_LISTBOX, [apply_preview](wxCommandEvent&) { apply_preview(); });
+    apply_preview();
+
+    auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
+    root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    dlg.SetSizer(root);
+    dlg.Fit();
+
+    if (dlg.ShowModal() != wxID_OK) return;
+    const int i = list->GetSelection();
+    if (i < 0) return;
+
+    g_cfg.font_name = std::string(list->GetString(i).utf8_str());
+    g_cfg.body_font_family_override = chkOverride->GetValue();
+    g_cfg.save_global();
+    // 走既有重排链路：render_current_chapter 重建文档（缓存身份键含族名/覆盖位），
+    // 字体度量经既有 on_font_face/@font-face 别名通道与 DPI 栅格化管线生效。
+    render_current_chapter();
 }
 
 // ---- 阅读统计（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台同源自绘） ----
@@ -3104,6 +3224,13 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_prefs.txt")) {
             std::filesystem::remove(dir + "sr_test_prefs.txt");
             show_preferences_dialog();
+        }
+    }
+    {
+        // B8 冒烟钩子：字体族对话框（独立 SR_SETTINGS_DIR 隔离，不触达真实设置库）。
+        if (std::filesystem::exists(dir + "sr_test_font.txt")) {
+            std::filesystem::remove(dir + "sr_test_font.txt");
+            show_font_dialog();
         }
     }
     {

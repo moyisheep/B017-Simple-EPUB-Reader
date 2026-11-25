@@ -57,13 +57,14 @@ enum {
     IDM_PORT_TAB_NEXT,
     IDM_PORT_TAB_PREV,
     IDM_PORT_TAB_CLOSE,
+    // B8：字体族选择对话框（启用项；ID 落在 DISABLED_BASE 之下，不走禁用占位段）。
+    IDM_PORT_FONT = 19010,
     // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
     IDM_PORT_DISABLED_BASE = 19100,
     IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
     IDM_PORT_PAGEMODE,
     IDM_PORT_COMIC_RTL,
     IDM_PORT_COMIC_FIT,
-    IDM_PORT_FONTCHOICE,
     IDM_PORT_GLOBALCSS,
     IDM_PORT_PREVIEW,
     IDM_PORT_TYPOGRAPHY,
@@ -248,7 +249,8 @@ public:
         menuSettings->Append(IDM_PORT_PREFS, L"偏好设置(&P)...");
         menuSettings->Append(IDM_PORT_STATS, L"阅读统计(&S)...");
         menuSettings->AppendSeparator();
-        AppendDisabled(menuSettings, IDM_PORT_FONTCHOICE,  L"字体选择…（未实现·B7）");
+        menuSettings->Append(IDM_PORT_FONT,
+            wxString::FromUTF8(std::string(lang::tr("menu.settings.choose_font")).c_str()));
         AppendDisabled(menuSettings, IDM_PORT_GLOBALCSS,   L"全局 CSS / 书目 CSS 开关（未实现·B7）");
         AppendDisabled(menuSettings, IDM_PORT_PREVIEW,       L"悬停 / 点击预览（未实现·B7）");
         AppendDisabled(menuSettings, IDM_PORT_TYPOGRAPHY,    L"排版参数…（未实现·B7）");
@@ -403,6 +405,7 @@ private:
             case IDM_PORT_IMAGE:  ui_portable::show_image_dialog(); return;
             case IDM_PORT_SHOT:   ui_portable::screenshot_to_file(); return;
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
+            case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
             case IDM_PORT_BM_ADD: ui_portable::add_bookmark();    return;
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;

@@ -56,6 +56,10 @@ void find_next(bool forward);
 // 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
 void show_preferences_dialog();
 
+// B8：字体族选择对话框（wx 中性枚举系统字体族 + 实时预览；选中族写入
+// g_cfg.font_name 并经既有排版通道重排，TOML 持久化）。
+void show_font_dialog();
+
 // 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
 void show_stats_dialog();
 
