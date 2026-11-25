@@ -539,10 +539,12 @@ namespace mobi {
         struct ResRec {
             uint64_t off = 0;
             uint32_t len = 0;
+            uint32_t rec_index = 0;
             std::string ext;
             std::string mime;
         };
         std::vector<ResRec> m_res_records;                   // 图像资源（原 image_records_）
+        std::vector<ResRec> m_flow_records;                  // KF8 flow 资源（书内 CSS / 内嵌字体 / SVG 等）
         std::vector<size_t> m_text_offsets;                  // 各章节在全文中的累计偏移（INDX 定位用）
         std::vector<std::string> m_image_names;              // image_N.ext
         std::map<uint32_t, std::string> m_image_hrefs;       // recindex(1基) -> image_N.ext
@@ -618,6 +620,10 @@ namespace mobi {
         void extractImages();
         static bool detectImageType(const std::vector<uint8_t>& data, std::string& ext, std::string& mime);
         static bool detectImageType(const uint8_t* data, size_t len, std::string& ext, std::string& mime);
+
+        // ---------- KF8 flow 资源（CSS / 内嵌字体 / SVG / JS） ----------
+        void extractFlowResources();
+        static bool detectFlowType(const uint8_t* data, size_t len, std::string& ext, std::string& mime);
 
         // ---------- INDX/NCX 目录 ----------
         struct IndxEntry { uint32_t filepos = 0xFFFFFFFF, cncx = 0xFFFFFFFF, level = 0; };
@@ -704,8 +710,8 @@ namespace mobi {
         std::vector<OCFRef>& get_spine() override { return m_ocf_package.spine; }
         OCFPackage& get_ocf_package() override { return m_ocf_package; }
         bool has_script() override { return false; }
-        bool has_font() override { return false; }
-        bool has_css() override { return false; }
+        bool has_font() override;
+        bool has_css() override;
         void clear() override;
         std::string resolve_path(std::string base_url, std::string href) override;
 

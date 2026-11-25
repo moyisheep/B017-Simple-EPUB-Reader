@@ -280,6 +280,7 @@ namespace mobi {
                          (int)m_is_kf8, (int)have_indx, indx_entries.size(), fps, content_records_.size());
         }
 
+        extractFlowResources();
         setupOCFPackage();
         if (have_indx) {
             buildTocFromParsedIndx(indx_entries, cncx_data, cncx_encoding);
@@ -917,8 +918,9 @@ namespace mobi {
                 }
 
                 if (is_flow && ok) {
-                    // flow 资源：图像编号命中则用图像名，否则按 mime 推扩展名
-                    auto itf = m_image_hrefs.find(recindex);
+                    // flow 资源（KF8 的 CSS / 内嵌字体 / SVG 等）：编号是 flow 资源序号，
+                    // 与图像 recindex 命名空间无关；必须一律改写为 flow_<序号>.<ext>，
+                    // 不能查图像映射（旧实现误把 flow CSS/字体引用劫持成 image_N.jpg）。
                     std::string mime;
                     size_t mpos = findIcase(html, p, "mime=");
                     if (mpos != std::string::npos && mpos < p_end) {
@@ -927,11 +929,7 @@ namespace mobi {
                                html[me] != '\'' && html[me] != ' ' && html[me] != '>') ++me;
                         mime = html.substr(ms, me - ms);
                     }
-                    if (itf != m_image_hrefs.end() && !itf->second.empty()) {
-                        out += itf->second;
-                    } else {
-                        out += "flow_" + std::to_string(recindex) + mimeToExt(mime);
-                    }
+                    out += "flow_" + std::to_string(recindex) + mimeToExt(mime);
                     i = p_end;
                     continue;
                 }
@@ -1014,6 +1012,121 @@ namespace mobi {
             r.ext = ext;
             r.mime = mime;
             m_res_records.push_back(std::move(r));
+        }
+    }
+
+    // flow 资源类型识别：内嵌字体（sfnt/woff）、SVG，其余按书内 CSS 兜底。
+    bool MobiBook::detectFlowType(const uint8_t* data, size_t len, std::string& ext, std::string& mime) {
+        if (len >= 4) {
+            if (data[0] == 'O' && data[1] == 'T' && data[2] == 'T' && data[3] == 'O') {
+                ext = ".otf"; mime = "font/otf"; return true;
+            }
+            if (data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f') {
+                ext = ".ttc"; mime = "font/collection"; return true;
+            }
+            if (data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 0) {
+                ext = ".ttf"; mime = "font/ttf"; return true;
+            }
+            if (data[0] == 'w' && data[1] == 'O' && data[2] == 'F' && data[3] == 'F') {
+                ext = ".woff"; mime = "font/woff"; return true;
+            }
+            if (data[0] == 'w' && data[1] == 'O' && data[2] == 'F' && data[3] == '2') {
+                ext = ".woff2"; mime = "font/woff2"; return true;
+            }
+        }
+        // SVG：可读文本且含 <svg 标签
+        size_t printable = 0;
+        for (size_t k = 0; k < std::min<size_t>(len, 512); ++k) {
+            const uint8_t c = data[k];
+            if ((c >= 9 && c <= 126) || c == 10 || c == 13) ++printable;
+        }
+        if (len > 0 && printable * 10 >= std::min<size_t>(len, 512) * 9) {
+            std::string head(reinterpret_cast<const char*>(data), std::min<size_t>(len, 512));
+            if (head.find("<svg") != std::string::npos) {
+                ext = ".svg"; mime = "image/svg+xml"; return true;
+            }
+        }
+        // 兜底：KF8 flow 非图像资源以书内 CSS 为主
+        ext = ".css"; mime = "text/css"; return true;
+    }
+
+    // 枚举正文记录之后、图像/索引记录之前的 flow 资源（CSS / 内嵌字体 / SVG / JS），
+    // 供 manifest 清单与 has_css/has_font 判定对齐 EPUB 通道。
+    void MobiBook::extractFlowResources() {
+        m_flow_records.clear();
+        if (!m_has_mobi_header) return;
+
+        const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+        if (rec_count == 0) return;
+
+        // 正文记录区间以 PalmDoc record_count 为准（与 parseContentRecords 同口径）；
+        // header 的 first/last_content_record 在部分 azw3 上不可靠，仅作兜底。
+        uint32_t text_end = m_palm_doc_header.record_count;
+        if (text_end == 0 || text_end >= rec_count) {
+            text_end = m_mobi_header.last_content_record;
+        }
+        if (text_end == 0 || text_end == 0xFFFFFFFF || text_end >= rec_count) {
+            text_end = 1;
+        }
+        uint32_t end = rec_count;
+        const uint32_t nonbook = m_mobi_header.first_non_book_index;
+        if (nonbook != 0 && nonbook != 0xFFFFFFFF && nonbook < end) end = nonbook;
+        const uint32_t first_img = m_mobi_header.first_image_index;
+        if (first_img != 0 && first_img != 0xFFFFFFFF && first_img < end) end = first_img;
+        if (m_kf8_boundary > text_end && m_kf8_boundary < end) end = m_kf8_boundary;
+
+        static const char* kStructMagic[] = {
+            "INDX", "FLIS", "FCIS", "TAGX", "CNCX", "HUFF", "CDIC",
+            "FDST", "RESC", "SRCS", "CMET", "AUDI", "VIDE"
+        };
+
+        for (uint32_t i = text_end; i < end; ++i) {
+            const uint32_t off = recordOffset(i);
+            const uint32_t len = recordLengthSafe(i);
+            if (len == 0 || len > 64 * 1024 * 1024) continue;
+            const uint8_t* p = ptrAt(off);
+            if (p == nullptr) continue;
+
+            // 空 padding 记录（1~4 字节全零）跳过，不进入 flow 清单
+            if (len <= 4) {
+                bool all_zero = true;
+                for (uint32_t z = 0; z < len; ++z) if (p[z] != 0) { all_zero = false; break; }
+                if (all_zero) continue;
+            }
+
+            std::string magic = readStr(off, 4);
+            bool structural = false;
+            for (const char* s : kStructMagic) {
+                if (magic == s) { structural = true; break; }
+            }
+            if (structural) continue;
+
+            std::string ext, mime;
+            // 图像记录已由 extractImages 占有，这里跳过图像魔数
+            if (detectImageType(p, len, ext, mime)) continue;
+
+            // 边界记录可能与正文记录重叠：解压后嗅探 HTML 文档特征，跳过正文分片。
+            std::vector<uint8_t> decomp;
+            if (decompressRecord(i, decomp)) {
+                std::string head(reinterpret_cast<const char*>(decomp.data()),
+                                 std::min<size_t>(decomp.size(), 512));
+                for (char& c : head) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                static const char* kHtmlMarks[] = {
+                    "<html", "<body", "<head", "<!doctype", "<?xml", "<div", "<p>"
+                };
+                bool is_text = false;
+                for (const char* mark : kHtmlMarks) {
+                    if (head.find(mark) != std::string::npos) { is_text = true; break; }
+                }
+                if (is_text) continue;
+            }
+
+            ResRec r;
+            r.off = off;
+            r.len = len;
+            r.rec_index = i;
+            if (!detectFlowType(p, len, r.ext, r.mime)) continue;
+            m_flow_records.push_back(std::move(r));
         }
     }
 
@@ -1622,6 +1735,15 @@ namespace mobi {
             m_ocf_package.manifest.push_back(item);
         }
 
+        // KF8 flow 资源（书内 CSS / 内嵌字体 / SVG）列入 manifest，对齐 EPUB 清单通道
+        for (size_t i = 0; i < m_flow_records.size(); ++i) {
+            OCFItem item;
+            item.id = "flow_" + std::to_string(i);
+            item.href = "flow_" + std::to_string(i + 1) + m_flow_records[i].ext;
+            item.media_type = m_flow_records[i].mime.empty() ? "text/css" : m_flow_records[i].mime;
+            m_ocf_package.manifest.push_back(item);
+        }
+
         m_ocf_package.toc_path = "toc.ncx";
     }
 
@@ -1681,42 +1803,69 @@ namespace mobi {
             }
         }
         else if (url.compare(0, 5, "flow_") == 0) {
-            // KF8 flow 资源（CSS/字体等）：位于正文记录结束之后、图像记录之前
-            //（KindleUnpack 约定）。旧实现误用 first_image_index 作基址，实际取到
-            // 图像记录（JPEG/PNG），导致 KF8 内嵌 CSS/字体全部失效。
+            // KF8 flow 资源（CSS/内嵌字体/SVG 等）：先按 enumerate 出的 flow 序号定位
+            //（与 manifest 清单同序）；enumeration 未覆盖时再用正文尾记录基址兜底。
             long long idx = parseIndex(url, 5);
             const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
-            const uint32_t first_img = m_mobi_header.first_image_index;
-            const bool img_valid = (first_img != 0 && first_img != 0xFFFFFFFF && first_img < rec_count);
-            uint32_t base = 0;
-            const uint32_t last_content = static_cast<uint32_t>(m_mobi_header.last_content_record);
-            if (last_content > 0 && last_content + 1 < rec_count &&
-                (!img_valid || last_content + 1 < first_img)) {
-                base = last_content + 1;            // 正文记录后的第一个资源记录
-            } else if (img_valid) {
-                base = first_img;                    // 兜底：沿用图像基址（不越界）
-            }
-            if (idx >= 1 && base != 0) {
-                const uint64_t rec = static_cast<uint64_t>(base) + static_cast<uint64_t>(idx) - 1;
-                const uint64_t limit = img_valid ? static_cast<uint64_t>(first_img)
-                                                 : static_cast<uint64_t>(rec_count);
-                if (rec < limit && rec < rec_count) {
-                    const uint32_t off = recordOffset(static_cast<uint32_t>(rec));
-                    const uint32_t len = recordLengthSafe(static_cast<uint32_t>(rec));
-                    if (len > 0 && off < m_file_data.size() &&
-                        len <= m_file_data.size() - off) {
-                        std::vector<uint8_t> data(m_file_data.begin() + static_cast<ptrdiff_t>(off),
-                                                  m_file_data.begin() + static_cast<ptrdiff_t>(off + len));
-                        // flow 不应是图像/音频；命中图像魔数说明基址判断失效，返回空
-                        if (data.size() >= 4 &&
-                            ((data[0] == 0xFF && data[1] == 0xD8) ||                 // JPEG
-                             (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N') || // PNG
-                             (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') ||  // GIF
-                             (data[0] == 'B' && data[1] == 'M'))) {                  // BMP
-                            return {};
-                        }
-                        return data;
+            uint32_t rec = 0;
+            bool have_rec = false;
+            if (idx >= 1) {
+                const size_t ord = static_cast<size_t>(idx) - 1;
+                if (ord < m_flow_records.size()) {
+                    rec = m_flow_records[ord].rec_index;
+                    have_rec = true;
+                } else {
+                    const uint32_t first_img = m_mobi_header.first_image_index;
+                    const bool img_valid = (first_img != 0 && first_img != 0xFFFFFFFF && first_img < rec_count);
+                    uint32_t base = 0;
+                    const uint32_t last_content = static_cast<uint32_t>(m_mobi_header.last_content_record);
+                    if (last_content > 0 && last_content + 1 < rec_count &&
+                        (!img_valid || last_content + 1 < first_img)) {
+                        base = last_content + 1;
+                    } else if (img_valid) {
+                        base = first_img;
                     }
+                    if (base != 0) {
+                        const uint64_t candidate = static_cast<uint64_t>(base) + static_cast<uint64_t>(idx) - 1;
+                        const uint64_t limit = img_valid ? static_cast<uint64_t>(first_img)
+                                                         : static_cast<uint64_t>(rec_count);
+                        if (candidate < limit && candidate < rec_count) {
+                            rec = static_cast<uint32_t>(candidate);
+                            have_rec = true;
+                        }
+                    }
+                }
+            }
+            if (have_rec) {
+                const uint32_t off = recordOffset(rec);
+                const uint32_t len = recordLengthSafe(rec);
+                if (len > 0 && off < m_file_data.size() &&
+                    len <= m_file_data.size() - off) {
+                    std::vector<uint8_t> data(m_file_data.begin() + static_cast<ptrdiff_t>(off),
+                                              m_file_data.begin() + static_cast<ptrdiff_t>(off + len));
+                    // flow 不应是图像/音频；命中图像魔数说明基址判断失效，返回空
+                    if (data.size() >= 4 &&
+                        ((data[0] == 0xFF && data[1] == 0xD8) ||                 // JPEG
+                         (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N') || // PNG
+                         (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') ||  // GIF
+                         (data[0] == 'B' && data[1] == 'M'))) {                  // BMP
+                        return {};
+                    }
+                    // 内嵌字体（sfnt/woff）在 mobi 中恒为原始字节，不参与 PalmDOC/HUFF 解压；
+                    // 其余 flow 资源（CSS/SVG/JS）与正文记录同压缩口径，先解压，
+                    // 解压失败或为空再回退原始字节（未压缩 flow 记录兜底）。
+                    const bool looks_font = data.size() >= 4 &&
+                        ((data[0] == 'O' && data[1] == 'T' && data[2] == 'T' && data[3] == 'O') ||
+                         (data[0] == 'w' && data[1] == 'O' && data[2] == 'F') ||
+                         (data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 0) ||
+                         (data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f'));
+                    if (!looks_font) {
+                        std::vector<uint8_t> decomp;
+                        if (decompressRecord(rec, decomp) && !decomp.empty()) {
+                            return decomp;
+                        }
+                    }
+                    return data;
                 }
             }
         }
@@ -1739,6 +1888,26 @@ namespace mobi {
         return "Chapter " + std::to_string(spine_id + 1);
     }
 
+    bool MobiBook::has_font() {
+        for (const auto& m : m_ocf_package.manifest) {
+            if (m.href.ends_with(".ttf") || m.href.ends_with(".otf") ||
+                m.href.ends_with(".ttc") || m.href.ends_with(".woff") ||
+                m.href.ends_with(".woff2")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool MobiBook::has_css() {
+        for (const auto& m : m_ocf_package.manifest) {
+            if (m.href.ends_with(".css")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void MobiBook::clear() {
         book_path_.clear();
         current_dir_.clear();
@@ -1748,6 +1917,7 @@ namespace mobi {
         m_exth_records.clear();
         content_records_.clear();
         m_res_records.clear();
+        m_flow_records.clear();
         m_text_offsets.clear();
         m_image_names.clear();
         m_image_hrefs.clear();
