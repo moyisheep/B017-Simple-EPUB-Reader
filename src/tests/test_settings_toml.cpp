@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -259,11 +260,84 @@ static void test_csv()
     std::printf("[CSV] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// 旧 Settings.db（v1）九开关 → g_cfg 字段往返：写→落盘→重载逐键相等。
+static void test_legacy_switches_roundtrip()
+{
+    const fs::path dir = test_dir("sr_settings_toml_legacy_sw");
+    set_settings_dir(dir);
+
+    AppSettings a;
+    a.load_global();
+    a.enableEPUBFonts = false;
+    a.enableScrollAnimation = true;
+    a.enableHoverPreview = false;
+    a.enableClickPreview = false;
+    a.enableFontRealtimePreview = false;
+    a.displayTOC = false;
+    a.displayStatusBar = false;
+    a.displayScrollBar = false;
+    a.displayFrameRate = false;
+    a.save_global();
+
+    AppSettings b;
+    b.load_global();
+    CHECK(b.enableEPUBFonts == false);
+    CHECK(b.enableScrollAnimation == true);
+    CHECK(b.enableHoverPreview == false);
+    CHECK(b.enableClickPreview == false);
+    CHECK(b.enableFontRealtimePreview == false);
+    CHECK(b.displayTOC == false);
+    CHECK(b.displayStatusBar == false);
+    CHECK(b.displayScrollBar == false);
+    CHECK(b.displayFrameRate == false);
+    std::printf("[LEGACY_SWITCHES_ROUNDTRIP] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+// v1 Settings.db → TOML 合并：TOML 已显式存在的键不覆盖；缺失键才取旧库值。
+static void test_merge_legacy_settings()
+{
+    const fs::path dir = test_dir("sr_settings_toml_merge");
+    set_settings_dir(dir);
+    {
+        std::ofstream f(dir / "settings.toml", std::ios::binary);
+        f << "[view]\ndisplay_frame_rate = 0\n";
+    }
+
+    AppSettings a;
+    a.load_global();
+    LegacySettingsV1 legacy;
+    legacy.enableEPUBFonts = false;
+    legacy.enableScrollAnimation = true;
+    legacy.enableHoverPreview = false;
+    legacy.enableClickPreview = true;
+    legacy.enableFontRealtimePreview = false;
+    legacy.displayTOC = false;
+    legacy.displayStatusBar = true;
+    legacy.displayScrollBar = false;
+    legacy.displayFrameRate = true;   // TOML 显式钉为 0：不得被旧库值覆盖
+    a.mergeLegacySettings(legacy);
+
+    AppSettings b;
+    b.load_global();
+    CHECK(b.displayFrameRate == false);   // 显式值保留
+    CHECK(b.enableEPUBFonts == false);
+    CHECK(b.enableScrollAnimation == true);
+    CHECK(b.enableHoverPreview == false);
+    CHECK(b.enableClickPreview == true);
+    CHECK(b.enableFontRealtimePreview == false);
+    CHECK(b.displayTOC == false);
+    CHECK(b.displayStatusBar == true);
+    CHECK(b.displayScrollBar == false);
+    std::printf("[MERGE_LEGACY_SETTINGS] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
     test_defaults();
     test_csv();
+    test_legacy_switches_roundtrip();
+    test_merge_legacy_settings();
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

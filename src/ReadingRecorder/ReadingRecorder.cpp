@@ -1,6 +1,8 @@
 #include "ReadingRecorder.h"
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <string>
 // batch15：移除无条件 Win32 系统头（批13 失败清单）。原 include 实际未被使用——
 // 文件内仅 sqlite3/chrono/std::filesystem 三类 API（LogPrint 为头文件内联实现），
 // 数据库路径走 UTF-8 窄串 sqlite3_open；REC_DEBUG 经 std::getenv 读取。
@@ -17,13 +19,11 @@ static std::string path_u8(const std::filesystem::path& p) {
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
-
 /* ---------- 构造/析构 ---------- */
 ReadingRecorder::ReadingRecorder(std::filesystem::path dbPath)
 {
     m_book_record = {};
     m_time_frag = {};
-    m_setting_record = {};
     initDB(dbPath);
 
 }
@@ -33,17 +33,53 @@ ReadingRecorder::~ReadingRecorder()
     drainPending();
     if (m_dbBook) sqlite3_close(m_dbBook);
     if (m_dbTime) sqlite3_close(m_dbTime);
-    if (m_dbSetting) sqlite3_close(m_dbSetting);
+}
+
+/* ---------- 旧 Settings.db 只读迁移 ---------- */
+bool ReadingRecorder::readLegacySettingsDb(const std::string& dbPath8, LegacySettings& out)
+{
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(dbPath8.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
+    {
+        if (db) sqlite3_close(db);
+        return false;
+    }
+
+    sqlite3_stmt* stmt = nullptr;
+    // 旧库列名含历史拼写 diaplay_toc；缺表/无行时 out 保留构造缺省值。
+    if (sqlite3_prepare_v2(db,
+            "SELECT enable_load_epub_fonts, enable_scroll_animation,"
+            " enable_hover_preview, enable_click_preview,"
+            " enable_font_realtime_preview, diaplay_toc,"
+            " display_status_bar, display_scroll_bar, display_frame_rate"
+            " FROM settings LIMIT 1;",
+            -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            out.enableEPUBFonts           = sqlite3_column_int(stmt, 0) != 0;
+            out.enableScrollAnimation     = sqlite3_column_int(stmt, 1) != 0;
+            out.enableHoverPreview        = sqlite3_column_int(stmt, 2) != 0;
+            out.enableClickPreview        = sqlite3_column_int(stmt, 3) != 0;
+            out.enableFontRealtimePreview = sqlite3_column_int(stmt, 4) != 0;
+            out.displayTOC                = sqlite3_column_int(stmt, 5) != 0;
+            out.displayStatusBar          = sqlite3_column_int(stmt, 6) != 0;
+            out.displayScrollBar          = sqlite3_column_int(stmt, 7) != 0;
+            out.displayFrameRate          = sqlite3_column_int(stmt, 8) != 0;
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return true;
 }
 
 /* ---------- 初始化数据库 ---------- */
 void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     namespace fs = std::filesystem;
-  
+
     fs::create_directories(dbPath);
     fs::path db_book_path = dbPath / "Books.db";
     fs::path db_time_path = dbPath / "Time.db";
-    fs::path db_setting_path = dbPath / "Settings.db";
 
     /* ---------- Books.db ---------- */
     // 路径以 UTF-8 窄串交给 sqlite3_open（SQLite Windows VFS 内部转宽路径），
@@ -51,9 +87,8 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     if (sqlite3_open(path_u8(db_book_path).c_str(), &m_dbBook) != SQLITE_OK)
     {
         LogPrint("Books.db sqlite open failed\n");
-        return; 
+        return;
     }
-       
 
     sqlite3_exec(m_dbBook, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
     const char* sql = R"(
@@ -91,89 +126,235 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
         "  created_us  INTEGER NOT NULL);",
         nullptr, nullptr, nullptr);
 
-    /* ---------- Time.db ---------- */
+    /* ---------- Time.db（v2 结构：碎片引用 books.id，孤儿行留快照列） ---------- */
     if (sqlite3_open(path_u8(db_time_path).c_str(), &m_dbTime) != SQLITE_OK)
     {
         LogPrint("Time.db sqlite open failed\n");
         return;
     }
-        
+
     sqlite3_exec(m_dbTime, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
 
     const char* sqlTime = R"(
         CREATE TABLE IF NOT EXISTS reading_time(
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            path     TEXT,
-            title         TEXT,
-            authors       TEXT,
-            spine_id      INTEGER,
-            current_chapter TEXT,
-            start_time    REAL,
-            end_time      REAL,
-            duration      INTEGER
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id          INTEGER,
+            snap_path        TEXT,
+            snap_title       TEXT,
+            snap_authors     TEXT,
+            spine_id         INTEGER,
+            current_chapter  TEXT,
+            start_time       INTEGER,
+            end_time         INTEGER,
+            duration         INTEGER
         );
     )";
     sqlite3_exec(m_dbTime, sqlTime, nullptr, nullptr, nullptr);
 
-    /* ---------- Settingss.db ---------- */
-    if (sqlite3_open(path_u8(db_setting_path).c_str(), &m_dbSetting) != SQLITE_OK)
-    {
-        LogPrint("Settings.db sqlite open failed\n");
-    }
-       
+    // 旧版（v1）碎片表逐条重复 path/title/author；存在即一次性原地迁移到 v2。
+    migrateTimeSchemaIfLegacy(dbPath);
+    ensureIndexes();
+}
 
-    sqlite3_exec(m_dbSetting, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    const char* sqlSetting = R"(
-        CREATE TABLE IF NOT EXISTS settings(
+/* ---------- Time.db v1 → v2 一次性结构迁移 ---------- */
+void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbDir)
+{
+    if (!m_dbTime) return;
+
+    // 探测现有列：v1 含 path 列；v2 含 book_id 列；表不存在按新装处理。
+    std::vector<std::string> cols;
+    {
+        sqlite3_stmt* pragma = nullptr;
+        if (sqlite3_prepare_v2(m_dbTime, "PRAGMA table_info(reading_time);",
+                                -1, &pragma, nullptr) != SQLITE_OK)
+            return;
+        while (sqlite3_step(pragma) == SQLITE_ROW) {
+            const char* c = reinterpret_cast<const char*>(sqlite3_column_text(pragma, 1));
+            if (c) cols.emplace_back(c);
+        }
+        sqlite3_finalize(pragma);
+    }
+    if (cols.empty()) return;   // 新装：CREATE 已在上一步完成 v2 表
+
+    const bool isLegacy = std::find(cols.begin(), cols.end(), "path") != cols.end();
+    const bool isV2     = std::find(cols.begin(), cols.end(), "book_id") != cols.end();
+    if (!isLegacy || isV2) return;
+
+    // 1) 迁移前整库备份（WAL 先 checkpoint 折叠，再经 SQLite backup API 落成
+    //    Time.db.bak 文件；旧代码路径可直接读 .bak 整体回退，不删除原件）。
+    sqlite3_exec(m_dbTime, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
+    {
+        const std::string bak8 = path_u8(dbDir / "Time.db.bak");
+        sqlite3* bak = nullptr;
+        if (sqlite3_open(bak8.c_str(), &bak) == SQLITE_OK) {
+            sqlite3_backup* bk = sqlite3_backup_init(bak, "main", m_dbTime, "main");
+            if (bk) {
+                sqlite3_backup_step(bk, -1);
+                sqlite3_backup_finish(bk);
+            }
+            sqlite3_close(bak);
+        }
+    }
+
+    // 2) 书路径 → books.id 映射（活书行引用 book_id；匹配不上的为孤儿行，留快照）。
+    std::map<std::string, int64_t> bookIdByPath;
+    if (m_dbBook) {
+        sqlite3_stmt* bs = nullptr;
+        if (sqlite3_prepare_v2(m_dbBook, "SELECT id, path FROM books;",
+                               -1, &bs, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(bs) == SQLITE_ROW) {
+                const int64_t id = sqlite3_column_int64(bs, 0);
+                const char* p = reinterpret_cast<const char*>(sqlite3_column_text(bs, 1));
+                if (p) bookIdByPath[std::string(p, sqlite3_column_bytes(bs, 1))] = id;
+            }
+            sqlite3_finalize(bs);
+        }
+    }
+
+    char* err = nullptr;
+    if (sqlite3_exec(m_dbTime, "BEGIN;", nullptr, nullptr, &err) != SQLITE_OK) {
+        if (err) { LogPrint(("time-migrate BEGIN failed: " + std::string(err) + "\n").c_str()); sqlite3_free(err); }
+        return;
+    }
+
+    bool ok = true;
+    const char* createNew = R"(
+        CREATE TABLE reading_time_new(
             id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            enable_load_epub_fonts        INTEGER DEFAULT 1,
-            enable_scroll_animation       INTEGER DEFAULT 0,
-            enable_hover_preview          INTEGER DEFAULT 1,
-            enable_click_preview          INTEGER DEFAULT 1,
-            enable_font_realtime_preview INTEGER DEFAULT 1,
-            diaplay_toc                  INTEGER DEFAULT 1,
-            display_status_bar          INTEGER DEFAULT 1,
-            display_scroll_bar            INTEGER DEFAULT 1,
-            display_frame_rate            INTEGER DEFAULT 1
+            book_id          INTEGER,
+            snap_path        TEXT,
+            snap_title       TEXT,
+            snap_authors     TEXT,
+            spine_id         INTEGER,
+            current_chapter  TEXT,
+            start_time       INTEGER,
+            end_time         INTEGER,
+            duration         INTEGER
         );
     )";
-    sqlite3_exec(m_dbSetting, sqlSetting, nullptr, nullptr, nullptr);
-    loadSettings();
+    if (sqlite3_exec(m_dbTime, createNew, nullptr, nullptr, &err) != SQLITE_OK) {
+        ok = false;
+        if (err) { LogPrint(("time-migrate create_new failed: " + std::string(err) + "\n").c_str()); sqlite3_free(err); err = nullptr; }
+    }
+
+    if (ok) {
+        sqlite3_stmt* old = nullptr;
+        if (sqlite3_prepare_v2(m_dbTime,
+                "SELECT path, title, authors, spine_id, current_chapter,"
+                " start_time, end_time, duration FROM reading_time;",
+                -1, &old, nullptr) != SQLITE_OK) {
+            ok = false;
+        }
+        else {
+            sqlite3_stmt* ins = nullptr;
+            if (sqlite3_prepare_v2(m_dbTime,
+                    "INSERT INTO reading_time_new(book_id, snap_path, snap_title, snap_authors,"
+                    " spine_id, current_chapter, start_time, end_time, duration)"
+                    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                    -1, &ins, nullptr) != SQLITE_OK) {
+                ok = false;
+                sqlite3_finalize(old);
+            }
+            while (ok && sqlite3_step(old) == SQLITE_ROW) {
+                const char* p = reinterpret_cast<const char*>(sqlite3_column_text(old, 0));
+                const std::string path(p ? p : "");
+                const char* t = reinterpret_cast<const char*>(sqlite3_column_text(old, 1));
+                const std::string title(t ? t : "");
+                const char* a = reinterpret_cast<const char*>(sqlite3_column_text(old, 2));
+                const std::string author(a ? a : "");
+                const int    spine = sqlite3_column_int(old, 3);
+                const char* ch = reinterpret_cast<const char*>(sqlite3_column_text(old, 4));
+                const std::string chapter(ch ? ch : "");
+                const int64_t s = sqlite3_column_int64(old, 5);
+                const int64_t e = sqlite3_column_int64(old, 6);
+                const int64_t dur = sqlite3_column_int64(old, 7);
+
+                int64_t bookId = -1;
+                bool orphan = true;
+                if (const auto it = bookIdByPath.find(path); it != bookIdByPath.end()) {
+                    bookId = it->second;
+                    orphan = false;
+                }
+
+                if (orphan) {
+                    sqlite3_bind_null(ins, 1);
+                    sqlite3_bind_text(ins, 2, path.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(ins, 3, title.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(ins, 4, author.c_str(), -1, SQLITE_TRANSIENT);
+                } else {
+                    sqlite3_bind_int64(ins, 1, bookId);
+                    sqlite3_bind_null(ins, 2);
+                    sqlite3_bind_null(ins, 3);
+                    sqlite3_bind_null(ins, 4);
+                }
+                sqlite3_bind_int(ins, 5, spine);
+                sqlite3_bind_text(ins, 6, chapter.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(ins, 7, s);
+                sqlite3_bind_int64(ins, 8, e);
+                sqlite3_bind_int64(ins, 9, dur);
+
+                if (sqlite3_step(ins) != SQLITE_DONE) { ok = false; break; }
+                sqlite3_reset(ins);
+                sqlite3_clear_bindings(ins);
+            }
+            sqlite3_finalize(ins);
+            sqlite3_finalize(old);
+        }
+    }
+
+    if (ok) {
+        if (sqlite3_exec(m_dbTime, "DROP TABLE reading_time;", nullptr, nullptr, &err) != SQLITE_OK ||
+            sqlite3_exec(m_dbTime, "ALTER TABLE reading_time_new RENAME TO reading_time;",
+                         nullptr, nullptr, &err) != SQLITE_OK) {
+            ok = false;
+            if (err) { LogPrint(("time-migrate rename failed: " + std::string(err) + "\n").c_str()); sqlite3_free(err); err = nullptr; }
+        }
+    }
+
+    if (!ok) {
+        sqlite3_exec(m_dbTime, "ROLLBACK;", nullptr, nullptr, nullptr);
+        LogPrint("time-migrate rolled back: legacy reading_time kept intact\n");
+        return;
+    }
+    sqlite3_exec(m_dbTime, "COMMIT;", nullptr, nullptr, nullptr);
 }
 
-bool ReadingRecorder::loadSettings() {
-    if (!m_dbSetting) {
-        LogPrint("Settings database not initialized\n");
-        return false;
+/* ---------- 索引补齐（幂等） ---------- */
+void ReadingRecorder::ensureIndexes()
+{
+    if (m_dbBook) {
+        // path 索引：先查重；存在重复 path 记录时退化为普通索引（保留查询语义，
+        // 不做数据清理）；无重复则建唯一索引。
+        bool dup = false;
+        sqlite3_stmt* chk = nullptr;
+        if (sqlite3_prepare_v2(m_dbBook,
+                "SELECT 1 FROM books WHERE path IS NOT NULL GROUP BY path HAVING COUNT(*) > 1 LIMIT 1;",
+                -1, &chk, nullptr) == SQLITE_OK) {
+            dup = sqlite3_step(chk) == SQLITE_ROW;
+            sqlite3_finalize(chk);
+        }
+        const char* idxSql = dup
+            ? "CREATE INDEX IF NOT EXISTS idx_books_path ON books(path);"
+            : "CREATE UNIQUE INDEX IF NOT EXISTS idx_books_path ON books(path);";
+        sqlite3_exec(m_dbBook, idxSql, nullptr, nullptr, nullptr);
     }
-
-    const char* sql = "SELECT * FROM settings LIMIT 1;";
-    sqlite3_stmt* stmt = nullptr;
-
-    if (sqlite3_prepare_v2(m_dbSetting, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        LogPrint("Failed to prepare SQL statement for settings\n");
-        return false;
+    if (m_dbTime) {
+        // 统计区间查询走 start_time 索引。
+        sqlite3_exec(m_dbTime,
+            "CREATE INDEX IF NOT EXISTS idx_reading_time_start ON reading_time(start_time);",
+            nullptr, nullptr, nullptr);
     }
-
-    // Initialize with default values in case the query returns no rows
-    m_setting_record = SettingRecord();
-
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-        // Column indices (adjust if your table structure changes)
-        m_setting_record.enableLoadEPUBFonts = sqlite3_column_int(stmt, 1) != 0;
-        m_setting_record.enableScrollAnimation = sqlite3_column_int(stmt, 2) != 0;
-        m_setting_record.enableHoverPreview = sqlite3_column_int(stmt, 3) != 0;
-        m_setting_record.enableClickPreview = sqlite3_column_int(stmt, 4) != 0;
-        m_setting_record.enableFontRealtimePreview = sqlite3_column_int(stmt, 5) != 0;
-        m_setting_record.displayTOC = sqlite3_column_int(stmt, 6) != 0;
-        m_setting_record.displayStatusBar = sqlite3_column_int(stmt, 7) != 0;
-        m_setting_record.displayScrollBar = sqlite3_column_int(stmt, 8) != 0;
-        m_setting_record.displayFrameRate = sqlite3_column_int(stmt, 9) != 0;
-    }
-
-    sqlite3_finalize(stmt);
-    return true;
 }
+
+/* ---------- WAL 定期 passive checkpoint（防 WAL 无限增长） ---------- */
+void ReadingRecorder::checkpointWalIfDue()
+{
+    if (++m_flushesSinceCheckpoint < kCheckpointEveryFlushes) return;
+    m_flushesSinceCheckpoint = 0;
+    if (m_dbBook) sqlite3_exec(m_dbBook, "PRAGMA wal_checkpoint(PASSIVE);", nullptr, nullptr, nullptr);
+    if (m_dbTime) sqlite3_exec(m_dbTime, "PRAGMA wal_checkpoint(PASSIVE);", nullptr, nullptr, nullptr);
+}
+
 /* ---------- 打开书 ---------- */
 void ReadingRecorder::openBook(const std::string absolutePath) {
     // batch26/F-1：A→B→A 往返时，该书可能仍有未落盘的切换快照（flushAsync 投递）。
@@ -383,19 +564,16 @@ void ReadingRecorder::flush() {
         flushBookRecord();
         flushTimeRecord();
     }
-    // Settings are stored in a separate database and must not depend on
-    // whether a book is currently open.
-    flushSettingRecord();
+    checkpointWalIfDue();
 }
 
 // batch26/F-1：切换路径专用——纯内存快照投递，零 SQLite I/O、不等待。
-// 把当前书/设置/时间碎片的快照压入待写队列；真正写盘由后台定时器或退出时
+// 把当前书/时间碎片的快照压入待写队列；真正写盘由后台定时器或退出时
 // 的 flush()/析构统一完成。用 move 转移碎片所有权，避免后续 flush 重写旧碎片。
 void ReadingRecorder::flushAsync() {
     std::lock_guard<std::mutex> lk(m_flushMtx);
     PendingFlush p;
     p.book = m_book_record;
-    p.setting = m_setting_record;
     p.frags = std::move(m_time_frag);
     m_time_frag.clear();
     m_pending.push_back(std::move(p));
@@ -412,91 +590,11 @@ void ReadingRecorder::drainPending() {
     for (const PendingFlush& p : batch) {
         if (p.book.id >= 0) {
             writeBookRecord(p.book);
-            writeTimeFragments(p.frags);
+            writeTimeFragments(p.frags, p.book.id);
         }
-        writeSettingRecord(p.setting);
     }
 }
 
-void ReadingRecorder::flushSettingRecord() {
-    writeSettingRecord(m_setting_record);
-}
-
-void ReadingRecorder::writeSettingRecord(const SettingRecord& s) {
-    if (!m_dbSetting) {
-        LogPrint("Settings database not initialized\n");
-        return;
-    }
-
-    // First, check if there's any existing record
-    const char* checkSql = "SELECT COUNT(*) FROM settings;";
-    sqlite3_stmt* checkStmt = nullptr;
-    int count = 0;
-
-    if (sqlite3_prepare_v2(m_dbSetting, checkSql, -1, &checkStmt, nullptr) == SQLITE_OK) {
-        if (sqlite3_step(checkStmt) == SQLITE_ROW) {
-            count = sqlite3_column_int(checkStmt, 0);
-        }
-        sqlite3_finalize(checkStmt);
-    }
-
-    // Prepare the appropriate SQL statement (INSERT or UPDATE)
-    const char* sql;
-    if (count == 0) {
-        sql = R"(
-            INSERT INTO settings (
-                enable_load_epub_fonts,
-                enable_scroll_animation,
-                enable_hover_preview,
-                enable_click_preview,
-                enable_font_realtime_preview,
-                diaplay_toc,
-                display_status_bar,
-                display_scroll_bar,
-                display_frame_rate
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-        )";
-    }
-    else {
-        sql = R"(
-            UPDATE settings SET
-                enable_load_epub_fonts = ?,
-                enable_scroll_animation = ?,
-                enable_hover_preview = ?,
-                enable_click_preview = ?,
-                enable_font_realtime_preview = ?,
-                diaplay_toc = ?,
-                display_status_bar = ?,
-                display_scroll_bar = ?,
-                display_frame_rate = ?
-            WHERE id = 1;
-        )";
-    }
-
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_dbSetting, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        LogPrint("Failed to prepare SQL statement for settings update\n");
-        return;
-    }
-
-    // Bind parameters
-    sqlite3_bind_int(stmt, 1, s.enableLoadEPUBFonts ? 1 : 0);
-    sqlite3_bind_int(stmt, 2, s.enableScrollAnimation ? 1 : 0);
-    sqlite3_bind_int(stmt, 3, s.enableHoverPreview ? 1 : 0);
-    sqlite3_bind_int(stmt, 4, s.enableClickPreview ? 1 : 0);
-    sqlite3_bind_int(stmt, 5, s.enableFontRealtimePreview ? 1 : 0);
-    sqlite3_bind_int(stmt, 6, s.displayTOC ? 1 : 0);
-    sqlite3_bind_int(stmt, 7, s.displayStatusBar ? 1 : 0);
-    sqlite3_bind_int(stmt, 8, s.displayScrollBar ? 1 : 0);
-    sqlite3_bind_int(stmt, 9, s.displayFrameRate ? 1 : 0);
-
-    // Execute the statement
-    if (sqlite3_step(stmt) != SQLITE_DONE) {
-        LogPrint("Failed to execute settings update\n");
-    }
-
-    sqlite3_finalize(stmt);
-}
 void ReadingRecorder::flushBookRecord()
 {
     writeBookRecord(m_book_record);
@@ -512,11 +610,11 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             last_offset     = ?,
             font_size       = ?,
             line_height_mul = ?,
-            doc_width       = ?, 
+            doc_width       = ?,
             total_time_s    = ?,
             enable_epub_css       = ?,
             enable_global_css      = ?,
-            enable_custom_font   = ?,
+            enable_custom_font     = ?,
             custom_font_name      = ?
         WHERE id = ?;
     )";
@@ -550,13 +648,14 @@ void ReadingRecorder::flushTimeRecord()
     // 失败时把碎片归还实时缓存，避免丢失（原逻辑：move 后 clear，失败再 insert 回来）
     std::vector<timeFragment> batch = std::move(m_time_frag);
     m_time_frag.clear();
-    writeTimeFragments(std::move(batch), &m_time_frag);
+    writeTimeFragments(std::move(batch), m_book_record.id, &m_time_frag);
 }
 
-// 把时间碎片写入 Time.db。batch 按值传入（调用方 move 或 copy 均可）；
-// restoreTo 非空时，事务失败将 batch 归还该缓存（flushTimeRecord 传 &m_time_frag；
-// drainPending 传 nullptr，快照失败仅记录日志，不污染实时缓存）。
+// 把时间碎片写入 Time.db v2。batch 按值传入（调用方 move 或 copy 均可）；
+// bookId = 当前书 books.id（<0 表示孤儿/未登记，碎片行走快照列匹配）；
+// restoreTo 非空时，事务失败将 batch 归还该缓存。
 void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
+                                         int64_t bookId,
                                          std::vector<timeFragment>* restoreTo)
 {
     if (batch.empty()) return;
@@ -582,17 +681,26 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
 
     bool transaction_ok = true;
     constexpr int64_t MERGE_THRESHOLD_US = 2'000'000;
+    const bool orphan = bookId < 0;
 
     for (const timeFragment& frag : batch)
     {
-        /* 3. 查询最近一条 */
-        const char* sqlSel = R"(
-            SELECT id, end_time, duration
-            FROM reading_time
-            WHERE path = ? AND current_chapter = ? AND spine_id = ?
-            ORDER BY end_time DESC
-            LIMIT 1;
-        )";
+        /* 3. 查询最近一条（活书按 book_id 匹配；孤儿按快照路径匹配） */
+        const char* sqlSel = orphan
+            ? R"(
+                SELECT id, end_time, duration
+                FROM reading_time
+                WHERE snap_path = ? AND current_chapter = ? AND spine_id = ?
+                ORDER BY end_time DESC
+                LIMIT 1;
+            )"
+            : R"(
+                SELECT id, end_time, duration
+                FROM reading_time
+                WHERE book_id = ? AND current_chapter = ? AND spine_id = ?
+                ORDER BY end_time DESC
+                LIMIT 1;
+            )";
         sqlite3_stmt* sel = nullptr;
         if (sqlite3_prepare_v2(m_dbTime, sqlSel, -1, &sel, nullptr) != SQLITE_OK)
         {
@@ -600,7 +708,10 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
             transaction_ok = false;
             continue;
         }
-        sqlite3_bind_text(sel, 1, frag.path.c_str(), -1, SQLITE_STATIC);
+        if (orphan)
+            sqlite3_bind_text(sel, 1, frag.path.c_str(), -1, SQLITE_STATIC);
+        else
+            sqlite3_bind_int64(sel, 1, bookId);
         sqlite3_bind_text(sel, 2, frag.chapter.c_str(), -1, SQLITE_STATIC);
         sqlite3_bind_int(sel, 3, frag.spine_id);
 
@@ -629,7 +740,7 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
                         LogPrint(("UPDATE step failed\n"));
                         transaction_ok = false;
                     }
-                       
+
                     sqlite3_finalize(upd);
                 }
                 else
@@ -646,28 +757,36 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
         {
             const char* sqlIns = R"(
                 INSERT INTO reading_time
-                (path, title, authors, spine_id, current_chapter,
+                (book_id, snap_path, snap_title, snap_authors, spine_id, current_chapter,
                  start_time, end_time, duration)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
             )";
             sqlite3_stmt* ins = nullptr;
             if (sqlite3_prepare_v2(m_dbTime, sqlIns, -1, &ins, nullptr) == SQLITE_OK)
             {
-                sqlite3_bind_text(ins, 1, frag.path.c_str(), -1, SQLITE_STATIC);
-                sqlite3_bind_text(ins, 2, frag.title.c_str(), -1, SQLITE_STATIC);
-                sqlite3_bind_text(ins, 3, frag.author.c_str(), -1, SQLITE_STATIC);
-                sqlite3_bind_int(ins, 4, frag.spine_id);
-                sqlite3_bind_text(ins, 5, frag.chapter.c_str(), -1, SQLITE_STATIC);
-                sqlite3_bind_int64(ins, 6, frag.timestamp);
+                if (orphan) {
+                    sqlite3_bind_null(ins, 1);
+                    sqlite3_bind_text(ins, 2, frag.path.c_str(), -1, SQLITE_STATIC);
+                    sqlite3_bind_text(ins, 3, frag.title.c_str(), -1, SQLITE_STATIC);
+                    sqlite3_bind_text(ins, 4, frag.author.c_str(), -1, SQLITE_STATIC);
+                } else {
+                    sqlite3_bind_int64(ins, 1, bookId);
+                    sqlite3_bind_null(ins, 2);
+                    sqlite3_bind_null(ins, 3);
+                    sqlite3_bind_null(ins, 4);
+                }
+                sqlite3_bind_int(ins, 5, frag.spine_id);
+                sqlite3_bind_text(ins, 6, frag.chapter.c_str(), -1, SQLITE_STATIC);
                 sqlite3_bind_int64(ins, 7, frag.timestamp);
-                sqlite3_bind_int64(ins, 8, 0);
+                sqlite3_bind_int64(ins, 8, frag.timestamp);
+                sqlite3_bind_int64(ins, 9, 0);
 
                 if (sqlite3_step(ins) != SQLITE_DONE)
                 {
                     LogPrint(("INSERT step failed\n"));
                     transaction_ok = false;
                 }
-                    
+
                 sqlite3_finalize(ins);
             }
             else
@@ -692,4 +811,3 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
         restore_batch();
     }
 }
-

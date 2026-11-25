@@ -30,6 +30,21 @@ struct TabSession {
     int64_t      last_active_us = 0;
 };
 
+// 旧 Settings.db（v1 记录库）九开关只读快照。
+// 迁移链路：启动时由宿主从旧库只读读出 → AppSettings::mergeLegacySettings
+// 并入 settings.toml（仅补缺省键，已显式存在的值不动）；旧库改名 .bak 留档。
+struct LegacySettingsV1 {
+    bool enableEPUBFonts = true;
+    bool enableScrollAnimation = false;
+    bool enableHoverPreview = true;
+    bool enableClickPreview = true;
+    bool enableFontRealtimePreview = true;
+    bool displayTOC = true;
+    bool displayStatusBar = true;
+    bool displayScrollBar = true;
+    bool displayFrameRate = true;
+};
+
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
     bool enableJS = false;   // 默认禁用 JS
@@ -154,7 +169,7 @@ struct AppSettings {
     bool restore_last_tabs = false;
 
     // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
-    // 生效对象：Books.db / Settings.db / Time.db 等记录库与统计读取目录；
+    // 生效对象：Books.db / Time.db 等记录库与统计读取目录；
     // settings.toml 本身仍落在 plat::config_dir()（覆盖值需随 toml 持久化，
     // 不能自举到自定义目录）。无效/不可写时宿主回退默认目录并状态栏提示。
     std::string data_dir;
@@ -178,6 +193,10 @@ struct AppSettings {
     //       SR_SETTINGS_DIR 环境变量可覆盖（测试/便携部署用）。
     void load_global();
     void save_global();
+
+    // v1 Settings.db → TOML 一次性合并：九开关仅在 settings.toml 未显式记录
+    // （缺省/缺失键）时写入；TOML 已有值一律保留不覆盖。合并后随 save_global 落盘。
+    void mergeLegacySettings(const LegacySettingsV1& legacy);
 
 };
 

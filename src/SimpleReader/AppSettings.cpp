@@ -325,3 +325,44 @@ void AppSettings::save_global()
     oss << toml::default_formatter(doc);
     write_file(dir8 + "settings.toml", oss.str());
 }
+
+void AppSettings::mergeLegacySettings(const LegacySettingsV1& legacy)
+{
+    const std::string dir8 = settings_dir8();
+    std::error_code ec;
+    fs::create_directories(plat::fs_path_from_utf8(dir8), ec);
+    const std::string toml_file8 = dir8 + "settings.toml";
+
+    toml::table doc;
+    std::string text;
+    if (fs::exists(plat::fs_path_from_utf8(toml_file8), ec) && read_file(toml_file8, text)) {
+        try {
+            doc = toml::parse(text);
+        }
+        catch (const std::exception&) {
+            doc = toml::table{};   // 配置损坏：不覆盖文件，仅按缺省并入
+        }
+    }
+
+    // 九开关映射：TOML 键 → 旧库值 → 当前 g_cfg 字段。
+    struct Entry { const char* key; bool legacy; bool* dst; };
+    const Entry entries[] = {
+        {"enable_epub_fonts",            legacy.enableEPUBFonts,            &enableEPUBFonts},
+        {"enable_scroll_animation",      legacy.enableScrollAnimation,      &enableScrollAnimation},
+        {"enable_hover_preview",         legacy.enableHoverPreview,         &enableHoverPreview},
+        {"enable_click_preview",         legacy.enableClickPreview,         &enableClickPreview},
+        {"enable_font_realtime_preview", legacy.enableFontRealtimePreview, &enableFontRealtimePreview},
+        {"display_toc",                  legacy.displayTOC,                 &displayTOC},
+        {"display_statusbar",            legacy.displayStatusBar,           &displayStatusBar},
+        {"display_scrollbar",            legacy.displayScrollBar,           &displayScrollBar},
+        {"display_frame_rate",           legacy.displayFrameRate,           &displayFrameRate},
+    };
+
+    const toml::table* view = doc["view"].as_table();
+    for (const auto& e : entries) {
+        // TOML 已显式记录该键 → 保留现有 g_cfg 值与文件值，不覆盖。
+        if (view && view->contains(e.key)) continue;
+        *e.dst = e.legacy;
+    }
+    save_global();   // 从 g_cfg 全量重建落盘（其余段不丢）
+}

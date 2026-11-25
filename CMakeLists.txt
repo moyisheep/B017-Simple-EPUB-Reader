@@ -650,6 +650,17 @@ target_link_libraries(test_settings_toml PRIVATE platform)
 target_compile_features(test_settings_toml PRIVATE cxx_std_20)
 add_test(NAME settings_toml COMMAND test_settings_toml)
 
+# N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
+# v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。
+add_executable(test_recorder_migration
+    src/tests/test_recorder_migration.cpp)
+target_include_directories(test_recorder_migration PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
+target_link_libraries(test_recorder_migration PRIVATE recorder unofficial::sqlite3::sqlite3)
+target_compile_features(test_recorder_migration PRIVATE cxx_std_20)
+add_test(NAME recorder_migration COMMAND test_recorder_migration)
+
 # ---------------------------------------------------------------------------
 # 以下三个回归目标暂留 WIN32 门控（B7 后 TextUtil.h/Book 层已无 Win32 头与守卫，
 # 但测试体自身的 Linux 基线尚未逐个验证；编译验证由 app_wx portable 目标承担，

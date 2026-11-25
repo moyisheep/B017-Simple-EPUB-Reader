@@ -697,6 +697,37 @@ static std::string stats_data_dir()
     return resolve_data_dir();
 }
 
+// v1 Settings.db → settings.toml 一次性迁移：只读旧库九开关，并入 TOML 补缺省键；
+// 成功后旧库改名 Settings.db.bak（含 WAL 侧伴文件），不删除、可回退。
+static void migrate_legacy_settings_db(const std::string& dir8)
+{
+    const std::string settingsDb = dir8 + "Settings.db";
+    std::error_code ec;
+    if (!std::filesystem::exists(plat::fs_path_from_utf8(settingsDb), ec)) return;
+
+    LegacySettings legacy;
+    if (!ReadingRecorder::readLegacySettingsDb(settingsDb, legacy)) return;
+    LegacySettingsV1 v1;
+    v1.enableEPUBFonts           = legacy.enableEPUBFonts;
+    v1.enableScrollAnimation     = legacy.enableScrollAnimation;
+    v1.enableHoverPreview        = legacy.enableHoverPreview;
+    v1.enableClickPreview        = legacy.enableClickPreview;
+    v1.enableFontRealtimePreview = legacy.enableFontRealtimePreview;
+    v1.displayTOC                = legacy.displayTOC;
+    v1.displayStatusBar          = legacy.displayStatusBar;
+    v1.displayScrollBar          = legacy.displayScrollBar;
+    v1.displayFrameRate          = legacy.displayFrameRate;
+    g_cfg.mergeLegacySettings(v1);
+
+    const std::string bak = dir8 + "Settings.db.bak";
+    std::filesystem::rename(plat::fs_path_from_utf8(settingsDb),
+                            plat::fs_path_from_utf8(bak), ec);
+    for (const char* side : { "-wal", "-shm" }) {
+        std::filesystem::rename(plat::fs_path_from_utf8(settingsDb + side),
+                                plat::fs_path_from_utf8(bak + side), ec);
+    }
+}
+
 static bool stats_open_db(const std::string& file, sqlite3** db)
 {
     const std::string path = stats_data_dir() + file;
@@ -2147,6 +2178,8 @@ wxWindow* create_host(wxWindow* parent) {
         bool fellBack = false;
         const std::string dir8 = resolve_data_dir(&fellBack);
         if (!dir8.empty()) {
+            // v1 Settings.db 九开关一次性并入 settings.toml，旧库改名 .bak 留档。
+            migrate_legacy_settings_db(dir8);
             std::filesystem::path dbPath = plat::fs_path_from_utf8(dir8);
             g_recorder = std::make_unique<ReadingRecorder>(dbPath);
             if (fellBack) set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
