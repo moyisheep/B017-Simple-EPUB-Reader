@@ -85,7 +85,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 1. TXTBook
     if (dir_exists(fix + "/sample.txt")) {
         TextBook tb;
-        assert(tb.load(bookutil::utf8_path_to_wide(fix + "/sample.txt")));
+        assert(tb.load(fix + "/sample.txt"));
         assert(tb.get_spine().size() >= 2);
         assert(!tb.get_ocf_package().toc.empty());
         // get_total_words() is optional (base returns 0 if not overridden)
@@ -104,7 +104,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 2. HtmlBook
     if (dir_exists(fix + "/sample.html")) {
         HtmlBook hb;
-        assert(hb.load(bookutil::utf8_path_to_wide(fix + "/sample.html")));
+        assert(hb.load(fix + "/sample.html"));
         assert(!hb.get_spine().empty());
         const std::string html = hb.get_string(hb.get_spine()[0].href);
         assert(html.find("SimpleReader HTML") != std::string::npos);
@@ -117,7 +117,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 3. MOBIBook
     if (dir_exists(fix + "/sample.mobi")) {
         mobi::MobiBook mb;
-        if (!mb.load(bookutil::utf8_path_to_wide(fix + "/sample.mobi"))) {
+        if (!mb.load(fix + "/sample.mobi")) {
             std::cerr << "[FAIL] MOBIBook load error: " << mb.get_error() << "\n";
             return 1;
         }
@@ -135,7 +135,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 4. CHMBook
     if (dir_exists(fix + "/sample.chm")) {
         CHMBook cb;
-        if (!cb.load(bookutil::utf8_path_to_wide(fix + "/sample.chm"))) {
+        if (!cb.load(fix + "/sample.chm")) {
             std::cerr << "[FAIL] CHMBook load error: " << cb.get_error() << "\n";
             return 1;
         }
@@ -152,7 +152,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 5. CBRBook (RAR4 Store)
     if (dir_exists(fix + "/sample.cbr")) {
         CBRBook cbr;
-        if (!cbr.load(bookutil::utf8_path_to_wide(fix + "/sample.cbr"))) {
+        if (!cbr.load(fix + "/sample.cbr")) {
             std::cerr << "[FAIL] CBRBook load error: " << cbr.get_error() << "\n";
             return 1;
         }
@@ -173,7 +173,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 6. DJVUBook
     if (dir_exists(fix + "/sample.djvu")) {
         DjVuBook djvu;
-        if (!djvu.load(bookutil::utf8_path_to_wide(fix + "/sample.djvu"))) {
+        if (!djvu.load(fix + "/sample.djvu")) {
             std::cerr << "[FAIL] DJVUBook load error: " << djvu.get_error() << "\n";
             return 1;
         }
@@ -191,7 +191,7 @@ int main_impl(const std::vector<std::string>& args) {
     // 有效时允许加载成功——两种结果都不崩溃即可）
     {
         PDFBook pdf;
-        bool ok = pdf.load(bookutil::utf8_path_to_wide(fix + "/sample.pdf"));
+        bool ok = pdf.load(fix + "/sample.pdf");
         if (!ok) {
             std::cout << "[PASS] PDFBook: graceful fail (no fixture/pdfium), err=\""
                       << pdf.get_error() << "\"\n";

@@ -10,6 +10,7 @@
 #include "Platform.h"
 
 #include <cstdint>
+#include <vector>
 
 namespace plat {
 
@@ -152,77 +153,19 @@ std::string utf16_to_utf8(const char16_t* raw_data, size_t n)
     return out;
 }
 
-// ---------- wstring 边界（Book::load 旧接口遗留；core 内部保持 UTF-8 窄串） ----------
-namespace {
-
-inline void append_utf8(std::string& out, char32_t cp)
+std::string utf16_bytes_to_utf8(const unsigned char* data, size_t bytes, bool big_endian)
 {
-    if (cp < 0x80) out.push_back(static_cast<char>(cp));
-    else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
-}
-
-} // namespace
-
-std::string wstring_to_utf8(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    if constexpr (sizeof(wchar_t) == 2)
+    std::string out;
+    if (!data || bytes < 2) return out;
+    const size_t n = bytes / 2;
+    std::vector<char16_t> units(n);
+    for (size_t i = 0; i < n; ++i)
     {
-        const std::u16string u16(reinterpret_cast<const char16_t*>(w.data()), w.size());
-        return utf16_to_utf8(u16);
+        const unsigned char hi = big_endian ? data[i * 2] : data[i * 2 + 1];
+        const unsigned char lo = big_endian ? data[i * 2 + 1] : data[i * 2];
+        units[i] = static_cast<char16_t>((static_cast<unsigned>(hi) << 8) | lo);
     }
-    else
-    {
-        std::string out;
-        out.reserve(w.size() * 3);
-        for (wchar_t wc : w)
-        {
-            char32_t cp = static_cast<char32_t>(static_cast<uint32_t>(wc));
-            if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
-            append_utf8(out, cp);
-        }
-        return out;
-    }
-}
-
-std::wstring utf8_to_wstring(const std::string& utf8)
-{
-    const std::u16string u16 = utf8_to_utf16(utf8);
-    if constexpr (sizeof(wchar_t) == 2)
-        return std::wstring(reinterpret_cast<const wchar_t*>(u16.data()), u16.size());
-
-    std::wstring out;
-    out.reserve(u16.size());
-    size_t i = 0;
-    while (i < u16.size())
-    {
-        const char16_t u = static_cast<char16_t>(u16[i]);
-        char32_t cp;
-        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < u16.size())
-        {
-            const char16_t lo = static_cast<char16_t>(u16[i + 1]);
-            if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                cp = 0x10000 + ((char32_t(u) - 0xD800) << 10) + (char32_t(lo) - 0xDC00);
-                i += 2;
-            } else { cp = 0xFFFD; ++i; }
-        }
-        else if (u >= 0xDC00 && u <= 0xDFFF) { cp = 0xFFFD; ++i; }
-        else { cp = u; ++i; }
-        out.push_back(static_cast<wchar_t>(cp));
-    }
-    return out;
+    return utf16_to_utf8(units.data(), units.size());
 }
 
 } // namespace plat

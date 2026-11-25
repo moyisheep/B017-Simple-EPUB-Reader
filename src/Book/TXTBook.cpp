@@ -113,10 +113,10 @@ TextBook::~TextBook() = default;
 
 // ==================== 加载 ====================
 
-bool TextBook::load(const std::wstring& path) {
+bool TextBook::load(const std::string& path) {
     clear();
     if (path.empty()) return false;
-    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
+    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
     impl->book_path = path8;
     const size_t slash = path8.find_last_of("/\\");
     impl->current_dir = (slash != std::string::npos)

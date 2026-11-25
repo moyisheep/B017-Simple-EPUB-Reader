@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <map>
 #include <string>
 
 namespace plat {
@@ -30,6 +29,11 @@ std::u16string utf8_to_utf16(const std::string& utf8);
 std::string     utf16_to_utf8(const std::u16string& utf16);
 std::u16string utf8_to_utf16(const char* data, size_t len);
 std::string     utf16_to_utf8(const char16_t* data, size_t len);
+
+// UTF-16 原始字节（2 字节/码元，按 big_endian 选字节序）→ UTF-8。
+// 供 Book 层解析 UTF-16 BOM 载荷使用：Book 侧不接触 char16_t/wstring，码元
+// 拆装与代理项处理全部收敛在本层。孤立代理 → U+FFFD，语义对齐 utf16_to_utf8。
+std::string utf16_bytes_to_utf8(const unsigned char* data, size_t bytes, bool big_endian);
 
 // ---------- 代码页降级解码（batch14，Book 层 ACP 回退的等价物） ----------
 // ACP（Windows 系统 ANSI 代码页）→ UTF-8：
@@ -51,13 +55,6 @@ std::string codepage_to_utf8(int codepage, const char* data, size_t len);
 std::string documents_dir();   // 用户文档目录（Win: SHGetKnownFolderPath）
 std::string temp_dir();        // 临时目录（Win: GetTempPath）
 std::string exe_dir();         // 可执行文件所在目录
-int         dpi_for_system();  // 系统 DPI（96 = 100%）
-int         dpi_for_window(void* native_window);  // 平台句柄：Windows=HWND，Linux=nullptr→系统值
-
-// ---------- wstring 边界（Book::load(std::wstring) 旧接口遗留；core 内部一律 UTF-8 窄串） ----------
-// 宽字符串 ↔ UTF-8：Windows wchar_t=UTF-16，Linux wchar_t=UTF-32，平台后端各自译码。
-std::string     wstring_to_utf8(const std::wstring& w);
-std::wstring    utf8_to_wstring(const std::string& utf8);
 
 // ---------- 文件系统 / 句柄边界（UTF-8 窄串入参，平台后端转原生宽/窄形式） ----------
 // UTF-8 路径 → 原生 fs::path（Win=宽路径构造，规避窄构造按 ANSI 解释；POSIX=字节透传）。
@@ -86,45 +83,9 @@ bool system_lang_is_zh();
 // ---------- 线程安全 localtime（Win: localtime_s；POSIX: localtime_r） ----------
 std::tm* localtime_port(const std::time_t* t, std::tm* out);
 
-// ---------- 旧 INI 迁移中性快照（platform 后端填充；AppSettings 映射落 TOML） ----------
-struct LegacyIni {
-    bool present = false;
-    int  night_mode = 0, page_mode = 0, ui_lang = 0, page_preset = 0;
-    bool comic_rtl = false, comic_fit_width = true;
-    bool enableCSS = true, enableJS = false, enableEPUBFonts = true,
-         enableGlobalCSS = true, enableScrollAnimation = false,
-         enableHoverPreview = true, enableClickPreview = true,
-         enableCustomFont = false, enableFontRealtimePreview = true,
-         displayTOC = true, displayStatusBar = true, displayMenuBar = true,
-         displayScrollBar = true, displayToolbar = true, displayFrameRate = true;
-    int   font_size = 16;
-    float line_height = 1.5f;
-    int   document_width = 600;
-    int   page_w_mm = 210, page_h_mm = 297, page_margin_mm = 20, tooltip_width = 500;
-    std::string font_name;
-    std::string background;
-    int   win_x = -1, win_y = -1, win_w = -1, win_h = -1;
-    bool  win_maximized = false;
-    int   autoscroll_px = 0;
-    int   paragraph_spacing_px = 0;
-    float first_line_indent_em = 0.0f;
-    bool  text_align_justify = false;
-    bool  body_font_override = false;
-    bool  body_font_family_override = false;
-    int   theme_id = -1;
-    std::map<std::string, int> statusbar;
-};
-// 读取旧 settings.ini：Windows 走 profile 引擎（含重复段合并去重）；
-// Linux 无旧 INI 场景，返回 false（present=false）。
-bool read_legacy_ini(const std::string& path_utf8, LegacyIni& out);
-
 // ---------- 精确定时器（替代 timeSetEvent；回调在独立线程触发） ----------
 using TimerCallback = void (*)(void* ctx);
 uintptr_t start_precise_timer(int interval_ms, bool periodic, TimerCallback cb, void* ctx);
 void      stop_precise_timer(uintptr_t id);
-
-// ---------- 渲染线程 → UI 线程通知（替代 PostMessage(g_hWnd, ...)） ----------
-// native_window：Windows=HWND；Linux 阶段由壳层注入队列/事件源。
-void post_to_ui(void* native_window, std::uint32_t msg, std::uintptr_t wp, std::uintptr_t lp);
 
 } // namespace plat

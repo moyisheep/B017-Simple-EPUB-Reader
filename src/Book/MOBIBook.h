@@ -697,7 +697,7 @@ namespace mobi {
         virtual ~MobiBook() { clear(); }
 
         // Book接口实现
-        bool load(const std::wstring& mobi_path) override;
+        bool load(const std::string& utf8_path) override;
         std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
         std::vector<uint8_t> get_cover() override;   // F3：封面图原始字节
         std::string get_string(const std::string& path) override;
@@ -722,7 +722,7 @@ namespace mobi {
         std::string getISBN() { return getExthRecord(EXTH_ISBN); }
 
     private:
-        bool readFile(const std::wstring& path);
+        bool readFile(const std::string& path);
         std::string normalizePath(const std::string& path);
     };
 

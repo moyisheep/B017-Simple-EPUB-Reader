@@ -211,7 +211,10 @@ int main(int argc, char** argv) {
     bool book_ok = false;
     {
         TextBook tb;
-        book_ok = tb.load(bookutil::utf8_path_to_wide(txt_path.string()));
+        {
+            auto u8 = txt_path.generic_u8string();
+            book_ok = tb.load(std::string(reinterpret_cast<const char*>(u8.data()), u8.size()));
+        }
         check(book_ok, "TXTBook load");
         if (book_ok) {
             check(!tb.get_spine().empty(), "TXTBook spine non-empty");

@@ -7,7 +7,6 @@
 #include <array>
 #include <cstdio>
 #include <cctype>
-#include <cwctype>
 #include <sstream>
 #include <iomanip>
 #include <iostream>
@@ -16,18 +15,18 @@
 
 #include <blake3.h>
 
-std::wstring seconds2string(int64_t sec)
+std::string seconds2string(int64_t sec)
 {
     int64_t days = sec / 86400;
     int64_t hours = (sec % 86400) / 3600;
     int64_t minutes = (sec % 3600) / 60;
     int64_t seconds = sec % 60;
 
-    std::wstring timeStr;
-    if (days)    timeStr += std::to_wstring(days) + L"天 ";
-    if (hours || days)   timeStr += std::to_wstring(hours) + L"时";
-    if (minutes || hours || days) timeStr += std::to_wstring(minutes) + L"分";
-    timeStr += std::to_wstring(seconds) + L"秒";
+    std::string timeStr;
+    if (days)    timeStr += std::to_string(days) + "天 ";
+    if (hours || days)   timeStr += std::to_string(hours) + "时";
+    if (minutes || hours || days) timeStr += std::to_string(minutes) + "分";
+    timeStr += std::to_string(seconds) + "秒";
     return timeStr;
 }
 
@@ -107,9 +106,10 @@ std::string to_lower(const std::string& str) {
     return lower_str;
 }
 
- bool is_word_boundary(wchar_t ch)
+ bool is_word_boundary(char ch)
  {
-     return iswspace(ch) || iswpunct(ch) || ch == L'\r' || ch == L'\n';
+     const unsigned char c = static_cast<unsigned char>(ch);
+     return std::isspace(c) || std::ispunct(c) || ch == '\r' || ch == '\n';
  }
 
  bool ends_with(const std::string& str, const std::string& suffix)

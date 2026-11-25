@@ -66,7 +66,7 @@ struct Ui {
     std::function<void()>  sync_menu_state;    // 菜单勾选全量同步
     std::function<void()>  rebuild_menus;      // 菜单重建（语言切换）
     std::function<void()>  homepage_rebuild;   // 主页配色/文案重建
-    std::function<void(const wchar_t*)> status; // 状态栏瞬时消息
+    std::function<void(const char*)> status; // 状态栏瞬时消息（UTF-8）
     std::function<void()>  view_reset_zoom;    // 容器缩放因子复位（ResetAll）
     std::function<void(bool)> enable_choose_font; // 字体菜单项可用性
 };

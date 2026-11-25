@@ -358,12 +358,11 @@ static PerfRow run_one(const std::string& fmt, const std::string& utf8_path, int
         if (!probe) { row.note = "missing"; return row; }
     }
 
-    // 1. 打开耗时
-    const std::wstring wpath = bookutil::utf8_path_to_wide(utf8_path);
+    // 1. 打开耗时（路径为 UTF-8 窄串）
     const auto t_load0 = steady_clock_t::now();
-    auto b = BookFactory::create(wpath);
+    auto b = BookFactory::create(utf8_path);
     if (!b) { row.note = "factory null"; return row; }
-    if (!b->load(wpath)) {
+    if (!b->load(utf8_path)) {
         row.note = "load err: " + b->get_error();
         return row;
     }

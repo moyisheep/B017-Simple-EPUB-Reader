@@ -45,11 +45,11 @@ struct Contract {
 
     // ---- 标签实例 API（B5：中性契约面；Win 适配器委托 TabManager，
     //      Linux 适配器对接快照式标签存储。返回值语义对齐 RenderHost.h） ----
-    std::function<void(const std::vector<std::wstring>&)> tabs_rebuild;
-    std::function<int(const std::wstring&)>               tabs_add_instance;
+    std::function<void(const std::vector<std::string>&)> tabs_rebuild;
+    std::function<int(const std::string&)>               tabs_add_instance;
     std::function<bool(int)>                             tabs_switch;
     std::function<void(int)>                             tabs_close;
-    std::function<int(const std::wstring&)>              tabs_find_path;
+    std::function<int(const std::string&)>              tabs_find_path;
     std::function<long long()>                           tabs_last_switch_us;
 
     // ---- 异步完成回调（host → 壳；中性载荷）。worker 链路 B4 接线；
@@ -127,12 +127,12 @@ inline bool is_book_loaded()
 
 // ================= 标签实例 API（B5；空槽位返回安全兜底） =================
 
-inline void tabs_rebuild(const std::vector<std::wstring>& paths)
+inline void tabs_rebuild(const std::vector<std::string>& paths)
 {
     const auto& f = contract_ref().tabs_rebuild;
     if (f) f(paths);
 }
-inline int tabs_add_instance(const std::wstring& path)
+inline int tabs_add_instance(const std::string& path)
 {
     const auto& f = contract_ref().tabs_add_instance;
     return f ? f(path) : -1;
@@ -147,7 +147,7 @@ inline void tabs_close(int idx)
     const auto& f = contract_ref().tabs_close;
     if (f) f(idx);
 }
-inline int tabs_find_path(const std::wstring& path)
+inline int tabs_find_path(const std::string& path)
 {
     const auto& f = contract_ref().tabs_find_path;
     return f ? f(path) : -1;

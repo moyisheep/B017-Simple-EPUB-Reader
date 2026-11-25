@@ -25,6 +25,8 @@
 #include "include/core/SkFontTypes.h"
 #include "include/core/SkStream.h"
 
+#include "../platform/Platform.h"
+
 #if defined(_WIN32)
 #include "include/ports/SkTypeface_win.h"
 #else
@@ -461,44 +463,21 @@ bool SkiaMetrics::add_private_font_memory(const std::uint8_t* data, std::size_t 
     return true;
 }
 
-bool SkiaMetrics::add_private_font_file(const wchar_t* path)
+bool SkiaMetrics::add_private_font_file(const char* utf8_path)
 {
-    if (!path || !*path) return false;
+    if (!utf8_path || !*utf8_path) return false;
     const sk_sp<SkFontMgr>& mgr = default_font_mgr();
     if (!mgr) return false;
-    // wchar → UTF-8 narrow（Skia 文件 API 用 narrow 路径；Linux wchar_t=UTF-32、
-    // Windows wchar_t=UTF-16，这里手写双向解码）
-    std::string utf8;
-    utf8.reserve(std::wcslen(path));
-    for (const wchar_t* p = path; *p; ) {
-        std::uint32_t cp = 0;
-        if (sizeof(wchar_t) == 2) {   // Windows：UTF-16
-            const unsigned short u = static_cast<unsigned short>(*p++);
-            if (u >= 0xD800 && u <= 0xDBFF && *p >= 0xDC00 && *p <= 0xDFFF) {
-                cp = 0x10000 + ((std::uint32_t(u) - 0xD800) << 10) +
-                     (std::uint32_t(static_cast<unsigned short>(*p++)) - 0xDC00);
-            } else {
-                cp = u;
-            }
-        } else {                      // Linux：UTF-32
-            cp = static_cast<std::uint32_t>(*p++);
-        }
-        if (cp < 0x80) utf8.push_back(static_cast<char>(cp));
-        else if (cp < 0x800) {
-            utf8.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            utf8.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            utf8.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            utf8.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
-    }
-    auto tf = mgr->makeFromFile(utf8.c_str(), 0);
+    // UTF-8 路径经 platform 层转原生路径读入内存，再走 makeFromStream
+    //（与别名表别名缓存同口径；规避 Windows 窄路径按 ANSI 解释丢字符）。
+    std::ifstream f(plat::fs_path_from_utf8(utf8_path), std::ios::binary);
+    if (!f) return false;
+    std::vector<std::uint8_t> bytes(
+        (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (bytes.empty()) return false;
+    auto stream = SkMemoryStream::MakeCopy(bytes.data(), bytes.size());
+    if (!stream) return false;
+    auto tf = mgr->makeFromStream(std::move(stream), 0);
     if (!tf) return false;
     m_impl->private_fonts.push_back(std::move(tf));
     return true;

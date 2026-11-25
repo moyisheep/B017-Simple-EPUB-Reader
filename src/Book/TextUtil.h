@@ -5,9 +5,11 @@
 // 编码转换收敛到 platform 适配层（plat::utf8_to_utf16 / utf16_to_utf8 /
 // acp_to_utf8 / codepage_to_utf8）：纯标准实现 + 平台后端，Windows/Linux 通用
 // （batch14 去 Windows 化；语义对齐说明见 docs/reports/batch14-textutil-dewin.md）。
+// 路径边界统一 UTF-8 窄串；wstring 旧助手已随 Book::load 收窄移除。
 
 #include "../platform/Platform.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
@@ -17,27 +19,13 @@
 
 namespace bookutil {
 
-// ---------- 宽字符串 → UTF-8 ----------
-// wchar_t 宽度差异（Win=UTF-16 / POSIX=UTF-32）由 plat 后端译码，core 无平台分支。
-inline std::string wide_to_utf8(const std::wstring& w) {
-    return plat::wstring_to_utf8(w);
-}
-
 // UTF-16LE/BE → UTF-8（offset 为载荷起点）。
-// 以 u16string 承载码元（不依赖 wchar_t 宽度），代理对合成/孤立代理 → U+FFFD
-// 与 plat::utf16_to_utf8 语义一致（原 Win32 路径经 wstring+WideCharToMultiByte）。
+// 码元拆装与代理项处理收敛在 plat::utf16_bytes_to_utf8（孤立代理 → U+FFFD），
+// Book 侧不接触平台宽字符类型。
 inline bool convert_utf16(const std::vector<uint8_t>& raw, size_t offset,
                           bool big_endian, std::string& out) {
     if (raw.size() < offset + 2) return false;
-    const size_t n = (raw.size() - offset) / 2;
-    std::u16string u16(n, u'\0');
-    for (size_t i = 0; i < n; ++i) {
-        uint16_t u = static_cast<uint16_t>(raw[offset + i * 2]) |
-                     static_cast<uint16_t>(raw[offset + i * 2 + 1] << 8);
-        if (big_endian) u = static_cast<uint16_t>((u >> 8) | (u << 8));
-        u16[i] = static_cast<char16_t>(u);
-    }
-    out = plat::utf16_to_utf8(u16);
+    out = plat::utf16_bytes_to_utf8(raw.data() + offset, raw.size() - offset, big_endian);
     return true;
 }
 
@@ -46,20 +34,10 @@ inline bool convert_utf16(const std::vector<uint8_t>& raw, size_t offset,
 // get_book_path 消费方的 a2w(CP_UTF8) 同域）。仅在调用 OS 文件 API 的边界
 // 互转，全程不经过 ANSI 代码页，转换无信息丢失。
 
-// UTF-8 路径 → 宽字符（Book::load 宽入参边界；平台译码由 plat 后端承担）
-inline std::wstring utf8_path_to_wide(const std::string& utf8_path) {
-    return plat::utf8_to_wstring(utf8_path);
-}
-
 // OS 文件 API 路径适配：原生 fs::path（Win=宽路径构造；POSIX=UTF-8 字节透传）。
 // ifstream / fs::path / fopen_utf8 的路径入参统一经此函数，调用侧无平台分支。
 inline std::filesystem::path os_path(const std::string& utf8_path) {
     return plat::fs_path_from_utf8(utf8_path);
-}
-
-// 宽字符路径 → UTF-8 窄串（Book::load 宽入参 → 内部 UTF-8 保存；两平台通用）
-inline std::string wide_path_to_utf8(const std::wstring& wide_path) {
-    return wide_to_utf8(wide_path);
 }
 
 // ---------- OS 文件句柄边界（平台后端转原生宽/窄形式） ----------
@@ -170,7 +148,7 @@ inline std::string ascii_lower(std::string s) {
     return s;
 }
 
-// 有界推进：仅当 pos + step 不越界（且不发生 size_t 回绕）时才累加。
+// 有界推进：仅当 pos + step 不越界（且不发生 size_t 下溢）时才累加。
 // 解析层多处用 "pos += n" 推进游标，随后用 "size - pos" 计算剩余长度；
 // 缺少检查会让 size_t 下溢成接近 SIZE_MAX 的长度，造成越界读。
 inline bool checked_advance(size_t& pos, size_t step, size_t size) {

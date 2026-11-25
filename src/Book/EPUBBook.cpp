@@ -11,9 +11,10 @@ namespace fs = std::filesystem;
 static fs::path fs_path_from_u8(const std::string& s) {
     return fs::path(bookutil::os_path(s));
 }
-// fs::path → UTF-8 字节串：从宽字符域经 CP_UTF8 显式转回，同上不经 ANSI 代码页
+// fs::path → UTF-8 字节串：generic_u8string 直取（C++20），不经 ANSI 代码页
 static std::string fs_path_to_u8(const fs::path& p) {
-    return bookutil::wide_path_to_utf8(p.generic_wstring());
+    auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
 // LRU 资源缓存互斥锁（审计 B-02）：保护 m_cache / m_lru / m_cache_bytes /
@@ -21,23 +22,6 @@ static std::string fs_path_to_u8(const fs::path& p) {
 // 多个 EPUBBook 实例并存时共用此锁，仅降低并发度、不影响正确性。
 static std::mutex s_lruMtx;
 // ---------- 工具 ----------
-//static std::string w2a(const std::wstring& s)
-//{
-//    if (s.empty()) return {};
-//    int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, nullptr, 0, nullptr, nullptr);
-//    std::string out(len - 1, 0);                 // 去掉末尾 '\0'
-//    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, &out[0], len, nullptr, nullptr);
-//    return out;
-//}
-//
-//static std::wstring a2w(const std::string& s)
-//{
-//    if (s.empty()) return {};
-//    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-//    std::wstring out(len - 1, 0);                // 去掉末尾 '\0'
-//    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &out[0], len);
-//    return out;
-//}
 
 #include <iostream>
 #include <string>
@@ -229,7 +213,7 @@ bool EPUBBook::is_xhtml(const std::string& file_path)
 
     // 2. 去掉控制字符
     ext.erase(std::remove_if(ext.begin(), ext.end(),
-        [](wchar_t c) { return c < 32 || c > 126; }),
+        [](unsigned char c) { return c < 32 || c > 126; }),
         ext.end());
 
     // 3. 比较
@@ -673,10 +657,10 @@ std::string EPUBBook::get_string_locked(const std::string& path)
     return std::string(reinterpret_cast<const char*>(mf->data()), mf->size());
 }
 
-bool EPUBBook::load(const std::wstring& epub_path)
+bool EPUBBook::load(const std::string& epub_path)
 {
     // SR_DEBUG=1 时留痕（常驻排障通道，见 DebugLog.h）
-    sr_dbg("[EPUB load] enter: " + bookutil::wide_path_to_utf8(epub_path));
+    sr_dbg("[EPUB load] enter: " + epub_path);
 
     clear();                           // 0. 清理上一本书的缓存与解析结果（内部自行加锁）
 
@@ -690,8 +674,7 @@ bool EPUBBook::load(const std::wstring& epub_path)
     // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
     // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
     // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear/析构时 fclose。
-    m_zip_file = bookutil::fopen_utf8(
-        bookutil::wide_path_to_utf8(epub_path), "rb");
+    m_zip_file = bookutil::fopen_utf8(epub_path, "rb");
     long long fsz = -1;
     if (m_zip_file) {
         bookutil::fseek64(m_zip_file, 0, SEEK_END);
@@ -750,7 +733,7 @@ bool EPUBBook::load(const std::wstring& epub_path)
     }
 
     // 内部统一 UTF-8 保存（get_book_path 消费方按 CP_UTF8 解码）
-    m_current_book_path = bookutil::wide_path_to_utf8(epub_path);
+    m_current_book_path = epub_path;
     parse_ocf();
     parse_opf();
     parse_encryption();   // F1：混淆字体解密准备（需在 parse_opf 之后取 dc:identifier）

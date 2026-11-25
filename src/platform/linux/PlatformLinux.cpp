@@ -49,16 +49,6 @@ std::string exe_dir()
     return p.parent_path().string() + "/";
 }
 
-int dpi_for_system()
-{
-    // 一期：GTK 设置 Xft.dpi 由壳层注入；此处读环境变量兜底（未设置 = 96）
-    if (const char* s = std::getenv("SIMPLEADER_DPI"); s && *s)
-        return std::atoi(s);
-    return 96;
-}
-
-int dpi_for_window(void* /*native_window*/) { return dpi_for_system(); }
-
 // ---------- 精确定时器：std::thread 实现（线程生命周期由句柄管理） ----------
 namespace {
 struct TimerCtx
@@ -98,12 +88,6 @@ void stop_precise_timer(uintptr_t id)
     t->stop.store(true, std::memory_order_release);
     if (t->th.joinable()) t->th.join();
     delete t;
-}
-
-// TODO(壳层 wx 化批次)：post_to_ui 经 wxQueueEvent/wxEVT 平台事件源派发；
-// 一期 Linux 渲染线程通知由 VirtualDoc 的条件变量轮询链路兜底（功能不受阻）。
-void post_to_ui(void* /*native_window*/, std::uint32_t /*msg*/, std::uintptr_t, std::uintptr_t)
-{
 }
 
 // ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------
@@ -273,13 +257,6 @@ std::tm* localtime_port(const std::time_t* t, std::tm* out)
 {
     if (!t || !out) return nullptr;
     return localtime_r(t, out) == out ? out : nullptr;
-}
-
-// ---------- 旧 INI 迁移：Linux 无 legacy INI 场景 ----------
-bool read_legacy_ini(const std::string&, LegacyIni& out)
-{
-    out = LegacyIni{};
-    return false;
 }
 
 } // namespace plat

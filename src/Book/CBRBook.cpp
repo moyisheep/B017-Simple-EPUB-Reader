@@ -433,10 +433,10 @@ CBRBook::~CBRBook() = default;
 
 // ==================== 加载 ====================
 
-bool CBRBook::load(const std::wstring& path) {
+bool CBRBook::load(const std::string& path) {
     impl->clear_state();
     if (path.empty()) return false;
-    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
+    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;

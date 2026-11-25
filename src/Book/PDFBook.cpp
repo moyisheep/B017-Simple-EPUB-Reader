@@ -362,15 +362,14 @@ FPDF_BOOL mem_data_avail(PDF_FILEAVAIL* /*pThis*/, size_t /*offset*/, size_t /*s
 
 // ---------- UTF-16LE → UTF-8 ----------
 // GetMetaText / FPDFBookmark_GetTitle / FPDFText_GetText 返回的都是 UTF-16LE。
-// 码元不依赖 wchar_t 宽度（Linux wchar_t=32 位，不能 reinterpret 成 wchar_t*）：
-// 直接走 plat::utf16_to_utf8 指针零拷贝重载。
+// 码元拆装收敛在 plat::utf16_bytes_to_utf8，Book 侧不接触平台宽字符类型。
 std::string utf16le_to_utf8(const void* buf, size_t bytes) {
     if (!buf || bytes < 2) return {};
-    const uint16_t* p = static_cast<const uint16_t*>(buf);
+    const auto* p = static_cast<const unsigned char*>(buf);
     size_t units = bytes / 2;
-    while (units > 0 && p[units - 1] == 0) --units;   // 去掉结尾 NUL（可能多个）
+    while (units > 0 && p[(units - 1) * 2] == 0 && p[(units - 1) * 2 + 1] == 0) --units;
     if (units == 0) return {};
-    return plat::utf16_to_utf8(reinterpret_cast<const char16_t*>(p), units);
+    return plat::utf16_bytes_to_utf8(p, units * 2, false);
 }
 
 // ---------- 内置 PNG 编码器 ----------
@@ -661,9 +660,9 @@ struct PDFBook::Impl {
                 const int got = api.Text_GetText(tp, 0, n, buf.data());
                 if (got > 1) {   // 返回值含结尾 NUL
                     const int units = got - 1;
-                    out = plat::utf16_to_utf8(
-                        reinterpret_cast<const char16_t*>(buf.data()),
-                        static_cast<size_t>(units));
+                    out = plat::utf16_bytes_to_utf8(
+                        reinterpret_cast<const unsigned char*>(buf.data()),
+                        static_cast<size_t>(units) * 2, false);
                 }
             }
             api.Text_ClosePage(tp);
@@ -685,12 +684,12 @@ struct PDFBook::Impl {
 PDFBook::PDFBook() : impl(std::make_unique<Impl>()) {}
 PDFBook::~PDFBook() { clear(); }
 
-bool PDFBook::load(const std::wstring& path) {
+bool PDFBook::load(const std::string& path) {
     clear();
     const PdfiumApi& api = pdfium_api();
     if (!api.ok) { impl->set_error(api.err); return false; }
     if (path.empty()) { impl->set_error("路径为空"); return false; }
-    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存（错误文案同域）
+    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存（错误文案同域）
 
     // 读整本入内存（pdfium 内存加载不复制，file_data 须随 doc 常驻）
     std::ifstream f(bookutil::os_path(path8), std::ios::binary);   // Win=宽路径 / POSIX=UTF-8 字节透传

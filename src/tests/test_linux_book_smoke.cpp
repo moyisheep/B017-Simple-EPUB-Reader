@@ -233,13 +233,15 @@ static int smoke_one(const char* label, const fs::path& book_file, const fs::pat
         return 2;
     }
 
-    // 与 ui_portable::open_book 同一入口：BookFactory::create → load
-    auto b = BookFactory::create(book_file.wstring());
+    // 与 ui_portable::open_book 同一入口：BookFactory::create → load（UTF-8 窄路径）
+    const auto u8 = book_file.generic_u8string();
+    const std::string book_u8(reinterpret_cast<const char*>(u8.data()), u8.size());
+    auto b = BookFactory::create(book_u8);
     if (!b) {
         std::cout << "[FAIL] " << label << ": BookFactory::create=nullptr\n";
         return 1;
     }
-    if (!b->load(book_file.wstring())) {
+    if (!b->load(book_u8)) {
         std::cout << "[FAIL] " << label << ": load err=\"" << b->get_error() << "\"\n";
         return 1;
     }

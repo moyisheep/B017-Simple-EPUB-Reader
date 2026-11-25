@@ -209,9 +209,9 @@ namespace mobi {
 
     // ==================== 文件读取与主流程 ====================
 
-    bool MobiBook::readFile(const std::wstring& path) {
-        // Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释，中文路径打不开）
-        std::ifstream file(bookutil::os_path(bookutil::wide_path_to_utf8(path)),
+    bool MobiBook::readFile(const std::string& path) {
+        // 入参即 UTF-8；os_path 在边界转原生路径（Win=宽路径 / POSIX=UTF-8 字节透传）
+        std::ifstream file(bookutil::os_path(path),
                            std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             return false;
@@ -241,7 +241,7 @@ namespace mobi {
         return result;
     }
 
-    bool MobiBook::load(const std::wstring& mobi_path) {
+    bool MobiBook::load(const std::string& mobi_path) {
         clear();
 
         if (!readFile(mobi_path)) {
@@ -251,7 +251,7 @@ namespace mobi {
             return false;
         }
 
-        book_path_ = normalizePath(bookutil::wide_path_to_utf8(mobi_path));   // 内部统一 UTF-8 保存
+        book_path_ = normalizePath(mobi_path);   // 入参即 UTF-8，内部统一 UTF-8 保存
         size_t pos = book_path_.find_last_of('/');
         current_dir_ = (pos != std::string::npos) ? book_path_.substr(0, pos + 1) : "./";
 

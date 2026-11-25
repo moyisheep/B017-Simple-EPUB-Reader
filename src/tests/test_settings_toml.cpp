@@ -1,8 +1,7 @@
 // batch23：设置持久化 TOML 引擎回归
 //   1) roundtrip：全 section 写→读→值相等（含 UTF-8 字体名 / [statusbar]）
-//   2) 迁移：构造旧 settings.ini → load_global → settings.toml 生成 + 值一致 + ini 改名 .bak
-// 测试目录经 SR_SETTINGS_DIR 隔离；迁移用例经 plat::read_legacy_ini 探测能力，
-// 不具备旧 INI 引擎的平台（Linux）打印 SKIP，源码内无平台守卫桩。
+//   2) defaults：无配置文件时套全默认值
+// 测试目录经 SR_SETTINGS_DIR 隔离；旧 INI 迁移链路已退役，TOML 为唯一配置源。
 
 #include "AppSettings.h"
 #include "../platform/Platform.h"
@@ -193,167 +192,10 @@ static void test_defaults()
     std::printf("[DEFAULTS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
-static void test_migration()
+int main(int /*argc*/, char** /*argv*/)
 {
-    const fs::path dir = test_dir("sr_settings_toml_migration");
-    set_settings_dir(dir);
-
-    const fs::path ini = dir / "settings.ini";
-    const std::string ini8 = ini.lexically_normal().generic_string();
-    // 构造旧 INI（ASCII 内容，值精确可控）
-    const char* old_ini =
-        "[view]\r\n"
-        "night_mode=0\r\n"
-        "page_mode=1\r\n"
-        "ui_lang=2\r\n"
-        "enable_css=0\r\n"
-        "enable_js=1\r\n"
-        "autoscroll_px=42\r\n"
-        "[comic]\r\n"
-        "rtl=1\r\n"
-        "fit_width=0\r\n"
-        "[typography]\r\n"
-        "font_size=19\r\n"
-        "line_height_x100=175\r\n"
-        "font_name=SimSun\r\n"
-        "document_width=700\r\n"
-        "indent_em_x100=225\r\n"
-        "justify=1\r\n"
-        "body_font_override=1\r\n"
-        "background=10,20,30\r\n"
-        "[window]\r\n"
-        "x=13\r\n"
-        "y=24\r\n"
-        "w=900\r\n"
-        "h=640\r\n"
-        "maximized=1\r\n"
-        "[theme]\r\n"
-        "theme_id=4\r\n"
-        "[statusbar]\r\n"
-        "info=0\r\n"
-        "progress=0\r\n"
-        "format=0\r\n";
-    {
-        FILE* f = plat::fopen_utf8(ini8, "wb");
-        if (!f) {
-            std::printf("FAIL: cannot create fixture ini\n");
-            ++g_fail;
-            return;
-        }
-        std::fwrite(old_ini, 1, std::strlen(old_ini), f);
-        std::fclose(f);
-    }
-
-    // 探测平台是否具备旧 INI 引擎；不具备（Linux）→ SKIP，源码内无守卫桩
-    plat::LegacyIni probe;
-    if (!plat::read_legacy_ini(ini8, probe) || !probe.present) {
-        std::printf("[MIGRATION] SKIP (no legacy INI engine on this platform)\n");
-        return;
-    }
-
-    AppSettings a;
-    a.load_global();   // 触发迁移
-
-    CHECK(fs::exists(dir / "settings.toml"));
-    CHECK(fs::exists(dir / "settings.ini.bak"));
-    CHECK(!fs::exists(dir / "settings.ini"));   // 改名保留，不是删除
-    CHECK(a.page_mode == 1);
-    CHECK(a.ui_lang == 2);
-    CHECK(!a.enableCSS);
-    CHECK(a.enableJS);
-    CHECK(a.autoscroll_px == 42);
-    CHECK(a.comic_rtl && !a.comic_fit_width);
-    CHECK(a.font_size == 19);
-    CHECK(a.line_height == 1.75f);
-    CHECK(a.font_name == "SimSun");
-    CHECK(a.document_width == 700);
-    CHECK(a.first_line_indent_em == 2.25f);
-    CHECK(a.text_align_justify);
-    CHECK(a.body_font_override);
-    CHECK(a.theme_id == 4);
-    CHECK(a.win_x == 13 && a.win_y == 24 && a.win_w == 900 && a.win_h == 640 && a.win_maximized);
-    CHECK(!a.status_item_visible("info"));
-    CHECK(!a.status_item_visible("progress"));
-    CHECK(!a.status_item_visible("format"));
-    CHECK(a.status_item_visible("current"));   // 未记录项默认显示
-    CHECK(static_cast<int>(a.background_color.r * 255.0f + 0.5f) == 10);
-
-    // 迁移后再次加载：TOML 优先，值不变
-    AppSettings b;
-    b.load_global();
-    verify_all(a, b);
-
-    // .bak 保留原始内容（备份语义）
-    {
-        const std::string bak8 = (dir / "settings.ini.bak").lexically_normal().generic_string();
-        FILE* f = plat::fopen_utf8(bak8, "rb");
-        if (f) {
-            char buf[512] = {};
-            const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
-            std::fclose(f);
-            CHECK(n == std::strlen(old_ini));
-            CHECK(std::string(buf, n) == old_ini);
-        } else {
-            CHECK(false);
-        }
-    }
-    std::printf("[MIGRATION] %s\n", g_fail == 0 ? "OK" : "FAIL");
-}
-
-// 迁移实测：把真实 settings.ini 副本放进隔离目录 → 触发 load → 逐段打印/核对。
-// 用法：test_settings_toml <real-settings.ini 路径>（CTest 不传参，走常规用例）
-static int real_ini_check(const char* src)
-{
-    std::printf("[REAL-INI] source: %s\n", src);
-    const fs::path dir = test_dir("sr_settings_toml_real_ini");
-    set_settings_dir(dir);
-    std::error_code ec;
-    fs::copy_file(fs::path(src), dir / "settings.ini",
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) { std::printf("FAIL: copy_file: %s\n", ec.message().c_str()); return 1; }
-
-    const std::string ini8 = (dir / "settings.ini").lexically_normal().generic_string();
-    plat::LegacyIni probe;
-    if (!plat::read_legacy_ini(ini8, probe) || !probe.present) {
-        std::printf("[REAL-INI] SKIP (no legacy INI engine on this platform)\n");
-        return 0;
-    }
-
-    AppSettings s;
-    s.load_global();
-    CHECK(fs::exists(dir / "settings.toml"));
-    CHECK(fs::exists(dir / "settings.ini.bak"));
-    CHECK(!fs::exists(dir / "settings.ini"));
-
-    std::printf("[view] night=%d page=%d ui=%d preset=%d css=%d js=%d autoscroll=%d\n",
-        s.night_mode, s.page_mode, s.ui_lang, s.page_preset,
-        s.enableCSS ? 1 : 0, s.enableJS ? 1 : 0, s.autoscroll_px);
-    std::printf("[comic] rtl=%d fit=%d\n", s.comic_rtl ? 1 : 0, s.comic_fit_width ? 1 : 0);
-    std::printf("[typography] size=%d lh=%.2f width=%d font=%s\n",
-        s.font_size, static_cast<double>(s.line_height), s.document_width, s.font_name.c_str());
-    std::printf("[window] %d,%d,%d,%d max=%d\n",
-        s.win_x, s.win_y, s.win_w, s.win_h, s.win_maximized ? 1 : 0);
-    std::printf("[theme] id=%d\n", s.theme_id);
-    std::printf("[statusbar] info=%d progress=%d format=%d current=%d\n",
-        s.status_item_visible("info") ? 1 : 0,
-        s.status_item_visible("progress") ? 1 : 0,
-        s.status_item_visible("format") ? 1 : 0,
-        s.status_item_visible("current") ? 1 : 0);
-
-    // TOML 再读一次，确认迁移落盘值与内存一致
-    AppSettings again;
-    again.load_global();
-    verify_all(s, again);
-    std::printf("[REAL-INI] %s (failures=%d)\n", g_fail == 0 ? "OK" : "FAIL", g_fail);
-    return g_fail == 0 ? 0 : 1;
-}
-
-int main(int argc, char** argv)
-{
-    if (argc > 1) return real_ini_check(argv[1]);
     test_roundtrip();
     test_defaults();
-    test_migration();
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

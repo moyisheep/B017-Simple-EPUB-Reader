@@ -35,7 +35,7 @@ std::unique_ptr<ReadingRecorder> g_recorder;
 
 // B3 壳侧中性槽（未注册前为空操作；状态栏对等文案接到帧级 wxStatusBar）
 std::function<void()> g_menu_sync_sink = nullptr;
-std::function<void(const std::wstring& text)> g_status_text_sink = nullptr;
+std::function<void(const std::string& text)> g_status_text_sink = nullptr;
 std::function<void(int kind, bool on)> g_timer_sink = nullptr;
 
 namespace {
@@ -103,12 +103,12 @@ static const CmdEntry kCmdEntries[] = {
 };
 
 // 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
-const wchar_t* const kOpenFilter =
-    L"支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;"
-    L"*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
-    L"|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;"
-    L"*.md;*.chm;*.cbz;*.cbr"
-    L"|所有文件 (*.*)|*.*";
+const char* const kOpenFilter =
+    "支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;"
+    "*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
+    "|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;"
+    "*.md;*.chm;*.cbz;*.cbr"
+    "|所有文件 (*.*)|*.*";
 
 // 追加禁用态菜单项（未落地功能占位；不接命令处理器）。
 void AppendDisabled(wxMenu* menu, int id, const wxString& label)
@@ -242,8 +242,8 @@ public:
         // 文案推送均接到此栏。
         auto* statusBar = frame->CreateStatusBar(1);
         statusBar->SetFieldsCount(1);
-        g_status_text_sink = [statusBar](const std::wstring& text) {
-            if (statusBar) statusBar->SetStatusText(wxString(text.c_str(), text.size()));
+        g_status_text_sink = [statusBar](const std::string& text) {
+            if (statusBar) statusBar->SetStatusText(wxString::FromUTF8(text));
         };
 
         if (!ui_portable::create_host(frame)) {
@@ -270,7 +270,7 @@ public:
             [] { },                                                 // sync_menu_state
             [this] { RebuildBookmarkMenu(); },                      // rebuild_menus
             [] { ui_portable::show_homepage(); },                   // homepage_rebuild
-            [statusBar](const wchar_t* text) { if (statusBar) statusBar->SetStatusText(wxString(text)); },
+            [statusBar](const char* text) { if (statusBar) statusBar->SetStatusText(wxString::FromUTF8(text)); },
             [] { host::zoom_reset(); },                             // view_reset_zoom
             [](bool) { },                                           // enable_choose_font
         });
@@ -287,8 +287,9 @@ public:
             m_openTimer.StartOnce(60);
             Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
                 for (const wxString& path : m_bookArgs) {
-                    if (!ui_portable::open_book(path.ToStdWstring()))
-                        wxLogError(L"无法打开书籍文件：%s", path.c_str());
+                    const std::string path8(path.utf8_str());
+                    if (!ui_portable::open_book(path8))
+                        wxLogError(wxString::FromUTF8("无法打开书籍文件：%s"), path);
                 }
             });
         }

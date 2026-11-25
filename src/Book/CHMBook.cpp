@@ -545,8 +545,8 @@ namespace {
         return !plat::utf8_to_utf16(reinterpret_cast<const char*>(p), n).empty();
     }
 
-    // 指定代码页 → UTF-8（plat 层：Win=MultiByteToWideChar；Linux=iconv 名映射）；
-    // 转码失败 = 原字节透传（原 fallback 语义）
+    // 指定代码页 → UTF-8（经 plat 层代码页解码；Windows 走系统转码 API，
+    // Linux 走 iconv 名映射）；转码失败 = 原字节透传（原 fallback 语义）
     std::string ansi_to_utf8(const uint8_t* p, size_t n, int codepage) {
         return plat::codepage_to_utf8(codepage,
             reinterpret_cast<const char*>(p), n);
@@ -1367,10 +1367,10 @@ CHMBook::~CHMBook() = default;
 
 // ==================== 加载 ====================
 
-bool CHMBook::load(const std::wstring& path) {
+bool CHMBook::load(const std::string& path) {
     impl->clear_state();
     if (path.empty()) return false;
-    const std::string path8 = bookutil::wide_path_to_utf8(path);   // 内部统一 UTF-8 保存
+    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;

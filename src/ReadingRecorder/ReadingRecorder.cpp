@@ -3,12 +3,18 @@
 #include <cstdlib>
 // batch15：移除无条件 Win32 系统头（批13 失败清单）。原 include 实际未被使用——
 // 文件内仅 sqlite3/chrono/std::filesystem 三类 API（LogPrint 为头文件内联实现），
-// 两处浅依赖见下：sqlite3_open16 路径实参改 u16string、REC_DEBUG 改 std::getenv。
+// 数据库路径走 UTF-8 窄串 sqlite3_open；REC_DEBUG 经 std::getenv 读取。
 // （fprintf 曾由系统头传递声明，现补 <cstdio> 显式化。）
 
 static int64_t nowUs() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// fs::path → UTF-8 窄串（供 sqlite3_open；本层不接触平台宽字符类型）。
+static std::string path_u8(const std::filesystem::path& p) {
+    auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
 
@@ -40,10 +46,9 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     fs::path db_setting_path = dbPath / "Settings.db";
 
     /* ---------- Books.db ---------- */
-    // sqlite3_open16 要求 UTF-16（本机字节序）：Windows 上 wstring 即 UTF-16，
-    // Linux（wchar_t=32 位）改经 fs::path::u16string() 稳定取 UTF-16 码元，
-    // Windows 转换结果与原 wstring 逐码元一致（native wide → UTF-16 恒等）。
-    if (sqlite3_open16(db_book_path.u16string().c_str(), &m_dbBook) != SQLITE_OK)
+    // 路径以 UTF-8 窄串交给 sqlite3_open（SQLite Windows VFS 内部转宽路径），
+    // 本层不接触平台宽字符类型。
+    if (sqlite3_open(path_u8(db_book_path).c_str(), &m_dbBook) != SQLITE_OK)
     {
         LogPrint("Books.db sqlite open failed\n");
         return; 
@@ -87,7 +92,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
         nullptr, nullptr, nullptr);
 
     /* ---------- Time.db ---------- */
-    if (sqlite3_open16(db_time_path.u16string().c_str(), &m_dbTime) != SQLITE_OK)
+    if (sqlite3_open(path_u8(db_time_path).c_str(), &m_dbTime) != SQLITE_OK)
     {
         LogPrint("Time.db sqlite open failed\n");
         return;
@@ -111,7 +116,7 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     sqlite3_exec(m_dbTime, sqlTime, nullptr, nullptr, nullptr);
 
     /* ---------- Settingss.db ---------- */
-    if (sqlite3_open16(db_setting_path.u16string().c_str(), &m_dbSetting) != SQLITE_OK)
+    if (sqlite3_open(path_u8(db_setting_path).c_str(), &m_dbSetting) != SQLITE_OK)
     {
         LogPrint("Settings.db sqlite open failed\n");
     }

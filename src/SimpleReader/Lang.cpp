@@ -9,8 +9,8 @@
 // 线程安全：
 //   - init() 用 std::call_once 保证语言包在进程内只解析一次；
 //   - 加载完成后映射表只读，tr/tr_or 无锁读取；
-//   - 未命中的 key 会转成 UTF-16 写入缓存（互斥锁保护），
-//     因此返回的 const wchar_t* 在进程生命周期内始终有效。
+//   - 未命中的 key 以 UTF-8 窄串写入缓存（互斥锁保护），
+//     因此返回的 const char* 在进程生命周期内始终有效。
 //
 // 合规说明：环境变量查询经 plat::get_env（封装各平台安全取值接口）；
 //           无第三方依赖，C++20。
@@ -37,19 +37,19 @@ namespace {
 
 // ---------- 内部状态 ----------
 
-// 主映射表：key(narrow, UTF-8) -> value(wide)。init 之后只读。
-std::unordered_map<std::string, std::wstring> g_table;
+// 主映射表：key/value 均为 UTF-8 窄串。init 之后只读。
+std::unordered_map<std::string, std::string> g_table;
 
-// 未命中 key 的缓存：key(narrow) -> key 的 UTF-16 形式。
+// 未命中 key 的缓存：key -> key 本身。
 // 仅用于 tr 未命中时返回“key 本身”，并保证返回指针长期有效。
-std::unordered_map<std::string, std::wstring> g_miss;
+std::unordered_map<std::string, std::string> g_miss;
 std::mutex g_miss_mutex;   // 仅保护 g_miss
 
 std::once_flag g_init_once;   // 保证语言包只加载一次
 
 // reload() 保留区：旧表的字符串指针必须继续有效（tr/tr_or 返回裸指针），
 // 因此旧表整体移动到这里而不销毁。
-std::vector<std::unordered_map<std::string, std::wstring>> g_retired_tables;
+std::vector<std::unordered_map<std::string, std::string>> g_retired_tables;
 std::mutex g_reload_mutex;
 
 // 用户偏好语言（INI）：空 = 自动；"zh-CN"/"en-US" 强制
@@ -60,33 +60,26 @@ void set_preferred(const char* code) { g_pref_lang = code ? code : ""; }
 
 namespace {
 
-// ---------- 工具：UTF-8 -> 宽串（平台译码由 plat 后端承担） ----------
+// ---------- 工具：取 exe 所在目录（不含文件名，不含结尾斜杠，UTF-8） ----------
 
-std::wstring utf8_to_utf16(const std::string& utf8)
-{
-    return plat::utf8_to_wstring(utf8);
-}
-
-// ---------- 工具：取 exe 所在目录（不含文件名，不含结尾斜杠） ----------
-
-std::wstring exe_dir()
+std::string exe_dir()
 {
     std::string dir = plat::exe_dir();
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
-    if (dir.empty()) return std::wstring(L".");
-    return plat::utf8_to_wstring(dir);
+    if (dir.empty()) return ".";
+    return dir;
 }
 
 // ---------- 工具：决定语言包名 ----------
 
-// 返回 L"zh-CN" 或 L"en-US"。
+// 返回 "zh-CN" 或 "en-US"。
 // 规则：偏好/环境变量 SIMPLEADER_LANG 优先（zh 开头 -> zh-CN，否则 -> en-US）；
 //       未设置时按系统 UI 语言判定（platform 后端）。
-std::wstring pick_language()
+std::string pick_language()
 {
     // 偏好优先（不受是否设置环境变量影响）
-    if (g_pref_lang == "zh-CN") return std::wstring(L"zh-CN");
-    if (g_pref_lang == "en-US") return std::wstring(L"en-US");
+    if (g_pref_lang == "zh-CN") return "zh-CN";
+    if (g_pref_lang == "en-US") return "en-US";
 
     const std::string env = plat::get_env("SIMPLEADER_LANG");
     const size_t n = env.size();
@@ -95,21 +88,20 @@ std::wstring pick_language()
         const bool zh = (n >= 2)
             && (env[0] == 'z' || env[0] == 'Z')
             && (env[1] == 'h' || env[1] == 'H');
-        return zh ? std::wstring(L"zh-CN") : std::wstring(L"en-US");
+        return zh ? "zh-CN" : "en-US";
     }
 
-    return plat::system_lang_is_zh() ? std::wstring(L"zh-CN") : std::wstring(L"en-US");
+    return plat::system_lang_is_zh() ? "zh-CN" : "en-US";
 }
 
 // ---------- 解析一个语言包文件 ----------
 
 // 成功读到至少一条 key|value 时返回 true；文件缺失/为空/全是注释返回 false。
-bool load_one_file(const std::wstring& path,
-                   std::unordered_map<std::string, std::wstring>& out)
+bool load_one_file(const std::string& path,
+                   std::unordered_map<std::string, std::string>& out)
 {
-    // 宽串边界转 UTF-8 后，经 plat 中性路径打开（两平台同一路径口径）
-    const std::string path8 = plat::wstring_to_utf8(path);
-    std::ifstream f(plat::fs_path_from_utf8(path8), std::ios::binary);
+    // 路径已是 UTF-8 窄串，经 plat 中性路径打开（两平台同一路径口径）
+    std::ifstream f(plat::fs_path_from_utf8(path), std::ios::binary);
     if (!f.is_open()) return false;
 
     std::string data((std::istreambuf_iterator<char>(f)),
@@ -155,8 +147,8 @@ bool load_one_file(const std::wstring& path,
 
         std::string value = line.substr(bar + 1);
 
-        // UTF-8 -> UTF-16 后入库；同名 key 后面的行覆盖前面的行
-        out[key] = utf8_to_utf16(value);
+        // value 原样为 UTF-8 入库；同名 key 后面的行覆盖前面的行
+        out[key] = value;
         ++loaded;
     }
     return loaded > 0;
@@ -166,18 +158,23 @@ bool load_one_file(const std::wstring& path,
 
 void do_init()
 {
-    const std::wstring dir = exe_dir();
-    const std::wstring want = pick_language();
-    const std::wstring other =
-        (want == L"zh-CN") ? std::wstring(L"en-US") : std::wstring(L"zh-CN");
+    const std::string dir = exe_dir();
+    const std::string want = pick_language();
+    const std::string other =
+        (want == "zh-CN") ? std::string("en-US") : std::string("zh-CN");
 
     // 语言包目录经 fs::path 拼接（分隔符由平台原生命名规则决定，本层不显式分支）
-    const std::filesystem::path lang_dir = std::filesystem::path(dir) / L"lang";
+    const std::filesystem::path lang_dir = std::filesystem::path(
+        plat::fs_path_from_utf8(dir)) / "lang";
+    const auto to_u8 = [](const std::filesystem::path& p) {
+        auto u8 = p.u8string();
+        return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    };
 
     // 首选语言包；缺失或为空时回退尝试另一种语言包（避免界面整体变裸 key）
-    if (!load_one_file((lang_dir / (want + L".lang")).wstring(), g_table))
+    if (!load_one_file(to_u8(lang_dir / (want + ".lang")), g_table))
     {
-        load_one_file((lang_dir / (other + L".lang")).wstring(), g_table);
+        load_one_file(to_u8(lang_dir / (other + ".lang")), g_table);
     }
 }
 
@@ -203,9 +200,9 @@ void reload()
     do_init();
 }
 
-const wchar_t* tr_or(const char* key, const wchar_t* fallback)
+const char* tr_or(const char* key, const char* fallback)
 {
-    if (key == nullptr) return (fallback != nullptr) ? fallback : L"";
+    if (key == nullptr) return (fallback != nullptr) ? fallback : "";
 
     // 即使调用方忘了 init() 也能安全工作（call_once 幂等且线程安全）
     std::call_once(g_init_once, do_init);
@@ -217,14 +214,14 @@ const wchar_t* tr_or(const char* key, const wchar_t* fallback)
     // 未命中：优先返回调用方给的 fallback
     if (fallback != nullptr) return fallback;
 
-    // 无 fallback：返回 key 本身（转 UTF-16 后缓存，指针长期有效）
+    // 无 fallback：返回 key 本身（缓存，指针长期有效）
     std::lock_guard<std::mutex> lock(g_miss_mutex);
     const auto mit = g_miss.find(key);
     if (mit != g_miss.end()) return mit->second.c_str();
-    return g_miss.emplace(key, utf8_to_utf16(key)).first->second.c_str();
+    return g_miss.emplace(key, key).first->second.c_str();
 }
 
-const wchar_t* tr(const char* key)
+const char* tr(const char* key)
 {
     return tr_or(key, nullptr);
 }

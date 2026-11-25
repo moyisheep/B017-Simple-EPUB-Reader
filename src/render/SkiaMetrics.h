@@ -72,7 +72,7 @@ public:
     litehtml::pixel_t get_default_font_size() const override;
     const char* get_default_font_name() const override;
     bool add_private_font_memory(const std::uint8_t* data, std::size_t size) override;
-    bool add_private_font_file(const wchar_t* path) override;
+    bool add_private_font_file(const char* utf8_path) override;
     void reset_font_cache() override;
 
     // ---- EPUB @font-face 别名索引（batch31 已知缺口修复）----

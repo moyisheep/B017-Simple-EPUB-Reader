@@ -109,14 +109,14 @@ int s_id = LIGHT;
 const ThemeTokens& current() { return s_tokens; }
 int id() { return s_id; }
 
-const wchar_t* preset_name_key(int preset_id)
+const char* preset_name_key(int preset_id)
 {
     switch (preset_id) {
-    case SEPIA:    return L"theme.sepia";
-    case DARK:     return L"theme.dark";
-    case GREEN:    return L"theme.green";
-    case CONTRAST: return L"theme.contrast";
-    default:       return L"theme.light";
+    case SEPIA:    return "theme.sepia";
+    case DARK:     return "theme.dark";
+    case GREEN:    return "theme.green";
+    case CONTRAST: return "theme.contrast";
+    default:       return "theme.light";
     }
 }
 

@@ -1,13 +1,9 @@
 #include "AppSettings.h"
 
 // 全局设置持久化：TOML（toml++ v3.4.0 单头，third_party/tomlpp/toml.hpp）。
-// 结构沿用原 INI 的 section/键名（view/comic/typography/window/theme/statusbar），
-// 保证 INI→TOML 迁移逐键可核对、用户设置零丢失。
-//
-// 迁移：启动时若 settings.toml 不存在而 settings.ini 存在（旧 Windows INI），
-// 经 plat::read_legacy_ini 读取全键 → 写 settings.toml → 旧 ini 改名 settings.ini.bak
-// （备份语义，绝不删除）。无旧 INI 场景（Linux / 新装）直接 TOML-only。
-// B7：平台守卫 / 宽路径 / INI profile API 全部收敛到 plat 适配层。
+// 结构沿用原 INI 的 section/键名（view/comic/typography/window/theme/statusbar）。
+// TOML 为唯一配置源；旧 settings.ini 自动迁移链路已退役（legacy INI 引擎移除）。
+// B7：平台守卫 / 宽路径收敛到 plat 适配层。
 
 #include "../platform/Platform.h"
 #include <toml.hpp>
@@ -57,7 +53,7 @@ namespace {
         "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
 
-    // 原 INI 的 background = "r,g,b" 字符串；夜间模式下沿用深色（与原逻辑一致）
+    // background = "r,g,b" 字符串解析；夜间模式下沿用深色（与原逻辑一致）
     void apply_background(AppSettings& s, const std::string& bg)
     {
         int r = 0, g = 0, b = 0;
@@ -65,64 +61,6 @@ namespace {
         std::istringstream iss(bg);
         if ((iss >> r >> c1 >> g >> c2 >> b) && c1 == ',' && c2 == ',' && s.night_mode == 0)
             s.background_color = Color4F{ r / 255.0f, g / 255.0f, b / 255.0f, 1.0f };
-    }
-
-    // 旧 INI 快照 → AppSettings（键集/默认值与原 ini 引擎完全一致）
-    void apply_legacy(AppSettings& s, const plat::LegacyIni& i)
-    {
-        s.night_mode    = i.night_mode;
-        s.page_mode     = i.page_mode;
-        s.ui_lang        = i.ui_lang;
-        s.page_preset    = i.page_preset;
-        if (s.night_mode) {
-            s.background_color = Color4F{ 0.118f, 0.118f, 0.118f, 1.0f };
-        }
-
-        s.comic_rtl      = i.comic_rtl;
-        s.comic_fit_width = i.comic_fit_width;
-
-        s.enableCSS                 = i.enableCSS;
-        s.enableJS                  = i.enableJS;
-        s.enableEPUBFonts           = i.enableEPUBFonts;
-        s.enableGlobalCSS           = i.enableGlobalCSS;
-        s.enableScrollAnimation     = i.enableScrollAnimation;
-        s.enableHoverPreview        = i.enableHoverPreview;
-        s.enableClickPreview        = i.enableClickPreview;
-        s.enableCustomFont          = i.enableCustomFont;
-        s.enableFontRealtimePreview = i.enableFontRealtimePreview;
-        s.displayTOC                = i.displayTOC;
-        s.displayStatusBar          = i.displayStatusBar;
-        s.displayMenuBar            = i.displayMenuBar;
-        s.displayScrollBar          = i.displayScrollBar;
-        s.displayToolbar            = i.displayToolbar;
-        s.displayFrameRate          = i.displayFrameRate;
-        s.autoscroll_px             = i.autoscroll_px;
-
-        s.font_size      = i.font_size;
-        s.line_height    = i.line_height;
-        s.document_width = i.document_width;
-        s.page_w_mm      = i.page_w_mm;
-        s.page_h_mm      = i.page_h_mm;
-        s.page_margin_mm = i.page_margin_mm;
-        s.tooltip_width  = i.tooltip_width;
-        s.font_name      = i.font_name;
-        apply_background(s, i.background);
-
-        s.win_x = i.win_x; s.win_y = i.win_y;
-        s.win_w = i.win_w; s.win_h = i.win_h;
-        s.win_maximized = i.win_maximized;
-
-        s.paragraph_spacing_px       = i.paragraph_spacing_px;
-        s.first_line_indent_em       = i.first_line_indent_em;
-        s.text_align_justify         = i.text_align_justify;
-        s.body_font_override         = i.body_font_override;
-        s.body_font_family_override   = i.body_font_family_override;
-
-        s.theme_id = i.theme_id;
-        if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
-
-        s.statusbar_items.clear();
-        for (const auto& [k, v] : i.statusbar) s.statusbar_items[k] = v;
     }
 
     // ---- TOML 引擎：全量建表 / 类型化读取 ----
@@ -337,9 +275,8 @@ void AppSettings::load_global()
 
     toml::table doc;
     bool have_doc = false;
-    bool ini_values_kept = false;   // 迁移已读到 ini 但写 toml 失败：保留已读值，不套默认值
 
-    // 1) 首选 TOML
+    // TOML 为唯一配置源；旧 settings.ini 不再自动迁移（legacy INI 链路已退役）。
     std::string text;
     if (fs::exists(plat::fs_path_from_utf8(toml_file8)) && read_file(toml_file8, text)) {
         try {
@@ -351,33 +288,7 @@ void AppSettings::load_global()
         }
     }
 
-    // 2) 迁移：无 TOML 但有旧 INI → plat 后端读全键 → 写 TOML → ini 改名 .bak
-    if (!have_doc) {
-        const std::string ini_file8 = dir8 + "settings.ini";
-        if (fs::exists(plat::fs_path_from_utf8(ini_file8))) {
-            plat::LegacyIni ini;
-            if (plat::read_legacy_ini(ini_file8, ini) && ini.present) {
-                apply_legacy(*this, ini);
-                ini_values_kept = true;
-                doc = build_doc(*this);
-                std::ostringstream oss;
-                oss << toml::default_formatter(doc);
-                if (write_file(toml_file8, oss.str())) {
-                    have_doc = true;
-                    const std::string bak8 = dir8 + "settings.ini.bak";
-                    std::error_code renEc;
-                    fs::remove(plat::fs_path_from_utf8(bak8), renEc);
-                    fs::rename(plat::fs_path_from_utf8(ini_file8),
-                               plat::fs_path_from_utf8(bak8), renEc);
-                }
-            }
-        }
-    }
-
-    // 3) 应用（迁移路径的 doc 即由迁移后的字段重新生成，读回值一致）。
-    //    无文件时套空表 → 全默认值（含 statusbar 全 1）；仅当 ini 已读但写盘失败时
-    //    保留已读到的旧值，避免这次启动丢失用户设置。
-    if (have_doc || !ini_values_kept) apply_doc(*this, doc);
+    apply_doc(*this, doc);
 }
 
 void AppSettings::save_global()

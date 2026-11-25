@@ -608,9 +608,11 @@ endif()
 # 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
 set(PLATFORM_SOURCES src/platform/utf.cpp)
 if(WIN32)
-    list(APPEND PLATFORM_SOURCES src/platform/win32/PlatformWin32.cpp)
+    list(APPEND PLATFORM_SOURCES src/platform/win32/PlatformWin32.cpp
+                                 src/platform/win32/DynamicLib_win.cpp)
 else()
-    list(APPEND PLATFORM_SOURCES src/platform/linux/PlatformLinux.cpp)
+    list(APPEND PLATFORM_SOURCES src/platform/linux/PlatformLinux.cpp
+                                 src/platform/linux/DynamicLib_posix.cpp)
 endif()
 
 add_library(platform STATIC ${PLATFORM_SOURCES})
@@ -784,6 +786,7 @@ target_compile_features(test_perf_baseline PRIVATE cxx_std_20)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
 endif()
+
 # 注：toml++ 引擎回归由上方 test_settings_toml 覆盖（真实读写路径）；
 # 原根目录独立试验件 CMakeLists_tomltest.txt/test_tomlpp.cpp 为 toml++ v2 时代
 # 遗留（对 v3.4.0 已无法编译），已随本次结构收敛移除。

@@ -48,6 +48,6 @@ int id();
 bool apply(int preset_id);
 
 // 菜单名（显示→主题 子菜单文案键）
-const wchar_t* preset_name_key(int preset_id);
+const char* preset_name_key(int preset_id);
 
 } // namespace theme

@@ -37,7 +37,7 @@ struct HtmlFeatureFlags {
     bool all() const { return has_svg && has_math && has_script; }
 };
 
-std::wstring seconds2string(int64_t sec);
+std::string seconds2string(int64_t sec);
 
 std::string read_file(const fs::path& p);
 
@@ -51,7 +51,7 @@ std::string _escape_html(const std::string& s);
 
 std::string to_lower(const std::string& str);
 
-bool is_word_boundary(wchar_t ch);
+bool is_word_boundary(char ch);
 
 bool ends_with(const std::string& str, const std::string& suffix);
 

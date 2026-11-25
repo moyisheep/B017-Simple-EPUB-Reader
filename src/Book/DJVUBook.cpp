@@ -361,10 +361,10 @@ std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
 
 // ==================== 加载 ====================
 
-bool DjVuBook::load(const std::wstring& book_path) {
+bool DjVuBook::load(const std::string& book_path) {
     clear();
     if (book_path.empty()) return false;
-    const std::string path8 = bookutil::wide_path_to_utf8(book_path);   // 内部统一 UTF-8 保存
+    const std::string path8 = book_path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
     impl->book_path = path8;
     size_t last_slash = path8.find_last_of("/\\");
