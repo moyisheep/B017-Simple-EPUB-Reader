@@ -17,6 +17,7 @@
 #include "Theme.h"
 #include "Lang.h"
 #include "Platform.h"      // B7：exe_dir / 平台边界
+#include "DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
 
 #include <wx/wx.h>
 #include <wx/cmdline.h>
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <string>
 #include <vector>
 #include <iterator>
 
@@ -117,6 +119,28 @@ void AppendDisabled(wxMenu* menu, int id, const wxString& label)
     if (item) item->Enable(false);
 }
 
+// N1：主题预设 → wx 应用外观映射。深底浅字预设（夜间 / 高对比）→ Dark；
+// 其余（白天/棕褐/豆沙绿）→ Light。正文与面板颜色仍走现有 Theme token 体系，
+// 此处只驱动 wx 自带控件（标题栏 / 菜单栏 / 状态栏 / 对话框 / 目录树等）的明暗。
+// 纯 wx API（wxApp::SetAppearance），不含任何平台特定调用。
+wxApp::Appearance appearance_for_theme()
+{
+    const int preset = theme::id();
+    return (preset == theme::DARK || preset == theme::CONTRAST)
+        ? wxApp::Appearance::Dark
+        : wxApp::Appearance::Light;
+}
+
+// 按当前主题同步 wx 应用外观。非 Ok 结果（如 MSW 已有顶层窗口后运行期切换返回
+// CannotChange）仅留 SR_DEBUG 轨迹，不抛错、不回退到平台 API。
+void sync_wx_appearance()
+{
+    if (!wxTheApp) return;
+    const auto result = wxTheApp->SetAppearance(appearance_for_theme());
+    if (result != wxApp::AppearanceResult::Ok)
+        sr_dbg("N1 SetAppearance non-Ok result=" + std::to_string(static_cast<int>(result)));
+}
+
 class SimpleReaderPortableApp final : public wxApp {
 public:
     // ---- 命令行：基类 wxApp::OnInit() 的 wxCmdLineParser 默认不声明任何
@@ -148,6 +172,10 @@ public:
         if (g_cfg.ui_lang == 1) lang::set_preferred("zh-CN");
         else if (g_cfg.ui_lang == 2) lang::set_preferred("en-US");
         lang::init();
+
+        // N1：建窗前按持久化主题设定 wx 应用外观（MSW 须在首个顶层窗口创建前
+        // 设定初始外观；运行期切换见 after_theme_change / 偏好对话框回调）。
+        sync_wx_appearance();
 
         auto* frame = new wxFrame(nullptr, wxID_ANY, wxT("SimpleReader"),
                                   wxDefaultPosition, wxSize(1024, 768));
@@ -253,11 +281,13 @@ public:
         ui_portable::attach_status_bar(statusBar);
         ui_portable::attach_menu_bar(m_bar);
         ui_portable::set_bookmarks_changed_sink([this] { RebuildBookmarkMenu(); });
+        // N1：宿主内直接套用主题（偏好对话框）后，回壳层同步 wx 外观。
+        ui_portable::set_theme_changed_sink([this] { sync_wx_appearance(); });
 
         // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
         // 空操作跳过（沿用 Commands.h 既有约定）。
         cmds::set_ui(cmds::Ui{
-            [](bool) { ui_portable::apply_theme_and_relayout(); },  // after_theme_change
+            [](bool) { sync_wx_appearance(); ui_portable::apply_theme_and_relayout(); },  // after_theme_change
             [] { host::reload(); },                                 // doc_reload
             [] { },                                                 // doc_nav_back（D4）
             [] { ui_portable::refresh_view(); },                     // refresh_doc_view

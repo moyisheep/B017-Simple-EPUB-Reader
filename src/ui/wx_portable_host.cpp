@@ -1538,6 +1538,7 @@ struct HostState {
     bool homeActive = false;
     std::string lastError;
     std::function<void()> bookmarksChanged;
+    std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
 } g_host;
 
 static void set_status_text(const std::string& utf8)
@@ -2421,6 +2422,11 @@ void set_bookmarks_changed_sink(std::function<void()> sink)
     g_host.bookmarksChanged = std::move(sink);
 }
 
+void set_theme_changed_sink(std::function<void()> sink)
+{
+    g_host.themeChanged = std::move(sink);
+}
+
 void open_file_dialog()
 {
     wxFileDialog dlg(parent_frame(), L"打开书籍", wxEmptyString, wxEmptyString,
@@ -2538,6 +2544,9 @@ void show_preferences_dialog()
     if (g_host.nav) g_host.nav->Show(g_cfg.displayScrollBar);
     if (g_host.canvasWrap) g_host.canvasWrap->Layout();
     render_current_chapter();
+
+    // N1：通知壳层按新主题同步 wx 应用外观（标题栏/菜单栏/对话框等 wx 自带控件）。
+    if (g_host.themeChanged) g_host.themeChanged();
 }
 
 // ---- 阅读统计（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台同源自绘） ----

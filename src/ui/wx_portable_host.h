@@ -83,6 +83,10 @@ int tab_active();
 // 书签变更回调：宿主增删书签后通知壳层重建书签菜单。
 void set_bookmarks_changed_sink(std::function<void()> sink);
 
+// 主题变更回调：宿主内直接套用主题（偏好对话框）后通知壳层同步 wx 外观。
+// SetAppearance 属 wx 应用级 API，调用点留在壳 TU；宿主只发中性通知。
+void set_theme_changed_sink(std::function<void()> sink);
+
 // 测试钩子（#36）：轮询 SR_SETTINGS_DIR 下 sr_test_open/switch/snapshot 请求文件。
 void poll_test_hooks();
 
