@@ -107,6 +107,13 @@ int s_id = LIGHT;
 } // anonymous namespace
 
 const ThemeTokens& current() { return s_tokens; }
+
+const UiTokens& ui()
+{
+    static const UiTokens s_ui;
+    return s_ui;
+}
+
 int id() { return s_id; }
 
 const char* preset_name_key(int preset_id)
