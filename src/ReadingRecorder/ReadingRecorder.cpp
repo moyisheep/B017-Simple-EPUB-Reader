@@ -110,7 +110,10 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             enable_epub_css        INTEGER DEFAULT 1,
             enable_global_css      INTEGER DEFAULT 0,
             enable_custom_font     INTEGER DEFAULT 0,
-            custom_font_name       TEXT
+            custom_font_name       TEXT,
+            anchor_ratio           REAL    DEFAULT -1.0,
+            anchor_fingerprint     TEXT,
+            anchor_snippet         TEXT
         );
     )";
     sqlite3_exec(m_dbBook, sql, nullptr, nullptr, nullptr);
@@ -153,6 +156,8 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
 
     // 旧版（v1）碎片表逐条重复 path/title/author；存在即一次性原地迁移到 v2。
     migrateTimeSchemaIfLegacy(dbPath);
+    // R3：Books.db 补齐锚点列（旧库原地 ALTER，.bak 留档，事务包裹失败回滚）。
+    migrateBooksSchemaIfLegacy(dbPath);
     ensureIndexes();
 }
 
@@ -319,6 +324,77 @@ void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbD
     sqlite3_exec(m_dbTime, "COMMIT;", nullptr, nullptr, nullptr);
 }
 
+/* ---------- Books.db R3 锚点列补齐（旧库原地迁移，幂等可重入） ---------- */
+void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& dbDir)
+{
+    if (!m_dbBook) return;
+
+    // 探测现有列；新装库 CREATE 已带锚点列，直接跳过。
+    std::vector<std::string> cols;
+    {
+        sqlite3_stmt* pragma = nullptr;
+        if (sqlite3_prepare_v2(m_dbBook, "PRAGMA table_info(books);",
+                                -1, &pragma, nullptr) != SQLITE_OK)
+            return;
+        while (sqlite3_step(pragma) == SQLITE_ROW) {
+            const char* c = reinterpret_cast<const char*>(sqlite3_column_text(pragma, 1));
+            if (c) cols.emplace_back(c);
+        }
+        sqlite3_finalize(pragma);
+    }
+    if (cols.empty()) return;
+
+    struct ColDef { const char* name; const char* ddl; };
+    const ColDef want[] = {
+        { "anchor_ratio",       "ALTER TABLE books ADD COLUMN anchor_ratio REAL DEFAULT -1.0;" },
+        { "anchor_fingerprint", "ALTER TABLE books ADD COLUMN anchor_fingerprint TEXT;" },
+        { "anchor_snippet",     "ALTER TABLE books ADD COLUMN anchor_snippet TEXT;" },
+    };
+    bool missing = false;
+    for (const auto& w : want)
+        if (std::find(cols.begin(), cols.end(), w.name) == cols.end()) { missing = true; break; }
+    if (!missing) return;
+
+    // 迁移前整库留档（WAL 先 checkpoint 折叠，再经 backup API 落 Books.db.bak）。
+    sqlite3_exec(m_dbBook, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
+    {
+        const std::string bak8 = path_u8(dbDir / "Books.db.bak");
+        sqlite3* bak = nullptr;
+        if (sqlite3_open(bak8.c_str(), &bak) == SQLITE_OK) {
+            sqlite3_backup* bk = sqlite3_backup_init(bak, "main", m_dbBook, "main");
+            if (bk) {
+                sqlite3_backup_step(bk, -1);
+                sqlite3_backup_finish(bk);
+            }
+            sqlite3_close(bak);
+        }
+    }
+
+    char* err = nullptr;
+    if (sqlite3_exec(m_dbBook, "BEGIN;", nullptr, nullptr, &err) != SQLITE_OK) {
+        if (err) { LogPrint(("books-migrate BEGIN failed: " + std::string(err) + "\n").c_str()); sqlite3_free(err); }
+        return;
+    }
+
+    bool ok = true;
+    for (const auto& w : want) {
+        if (std::find(cols.begin(), cols.end(), w.name) != cols.end()) continue;
+        if (sqlite3_exec(m_dbBook, w.ddl, nullptr, nullptr, &err) != SQLITE_OK) {
+            ok = false;
+            if (err) { LogPrint(("books-migrate ALTER failed: " + std::string(err) + "\n").c_str()); sqlite3_free(err); err = nullptr; }
+            break;
+        }
+        cols.emplace_back(w.name);
+    }
+
+    if (!ok) {
+        sqlite3_exec(m_dbBook, "ROLLBACK;", nullptr, nullptr, nullptr);
+        LogPrint("books-migrate rolled back: legacy books table kept intact\n");
+        return;
+    }
+    sqlite3_exec(m_dbBook, "COMMIT;", nullptr, nullptr, nullptr);
+}
+
 /* ---------- 索引补齐（幂等） ---------- */
 void ReadingRecorder::ensureIndexes()
 {
@@ -411,6 +487,13 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
         rec.enableGlobalCSS = sqlite3_column_int(stmt, 15);
         rec.enableCustomFont = sqlite3_column_int(stmt, 16);
         rec.fontName = colText(stmt, 17);
+        // R3 锚点列（旧库迁移后补齐；缺列时 SELECT * 不返回对应位置，按默认值兜底）。
+        if (sqlite3_column_count(stmt) >= 19)
+            rec.anchorRatio = static_cast<float>(sqlite3_column_double(stmt, 18));
+        if (sqlite3_column_count(stmt) >= 20)
+            rec.anchorFingerprint = colText(stmt, 19);
+        if (sqlite3_column_count(stmt) >= 21)
+            rec.anchorSnippet = colText(stmt, 20);
     }
     else {
         // 新书：用当前 g_book 状态插入（先 finalize 上面的 SELECT，避免 stmt 泄漏）
@@ -459,6 +542,9 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
         rec.enableCustomFont = stashedBook.enableCustomFont;
         rec.fontName = std::move(stashedBook.fontName);
         rec.zoomFactor = stashedBook.zoomFactor;
+        rec.anchorRatio      = stashedBook.anchorRatio;
+        rec.anchorFingerprint = std::move(stashedBook.anchorFingerprint);
+        rec.anchorSnippet    = std::move(stashedBook.anchorSnippet);
         m_time_frag = std::move(stashedFrags);
     }
 
@@ -493,6 +579,30 @@ int64_t ReadingRecorder::getBookTotalTime() const
 {
 
     return m_book_record.totalTime;
+}
+
+// R1：阅读 tick 累计（内存态）。elapsedUs 为本 tick 前台活跃微秒；整秒结转 totalTime，
+// 余数跨 tick 保留；入队一条章节时间碎片，由 drain 批次合并落 Time.db v2。
+void ReadingRecorder::accumulateTick(int spineId, const std::string& chapter, int64_t elapsedUs)
+{
+    if (m_book_record.id < 0) return;
+    if (elapsedUs < 0) elapsedUs = 0;
+
+    m_accumUs += elapsedUs;
+    const int sec = static_cast<int>(m_accumUs / 1'000'000);
+    if (sec > 0) {
+        m_book_record.totalTime += sec;
+        m_accumUs -= static_cast<int64_t>(sec) * 1'000'000;
+    }
+
+    timeFragment frag;
+    frag.path    = m_book_record.path;
+    frag.title   = m_book_record.title;
+    frag.author  = m_book_record.author;
+    frag.spine_id = spineId;
+    frag.chapter  = chapter;
+    frag.timestamp = nowUs();
+    m_time_frag.push_back(std::move(frag));
 }
 /* ---------- 写入 ---------- */
 // batch26/F-1：flush() 仍为同步全量落盘（退出路径 / 后台 OnFlush 定时器调用），
@@ -554,7 +664,10 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             enable_epub_css       = ?,
             enable_global_css      = ?,
             enable_custom_font     = ?,
-            custom_font_name      = ?
+            custom_font_name      = ?,
+            anchor_ratio          = ?,
+            anchor_fingerprint    = ?,
+            anchor_snippet        = ?
         WHERE id = ?;
     )";
     sqlite3_stmt* stmt = nullptr;
@@ -576,7 +689,10 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
     sqlite3_bind_int(stmt, 11, rec.enableGlobalCSS);
     sqlite3_bind_int(stmt, 12, rec.enableCustomFont);
     sqlite3_bind_text(stmt, 13, rec.fontName.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_int64(stmt, 14, rec.id);
+    sqlite3_bind_double(stmt, 14, rec.anchorRatio);
+    sqlite3_bind_text(stmt, 15, rec.anchorFingerprint.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 16, rec.anchorSnippet.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 17, rec.id);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }

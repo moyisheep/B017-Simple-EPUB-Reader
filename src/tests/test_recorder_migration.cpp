@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -279,6 +280,11 @@ static void test_migrate_legacy()
     sqlite3* book = open_rw(dir / "Books.db");
     CHECK(book != nullptr);
     CHECK(has_index(book, "idx_books_path"));
+    // R3：旧库锚点列原地补齐（.bak 留档；旧 last_offset 保留可读写）。
+    CHECK(has_column(book, "books", "anchor_ratio"));
+    CHECK(has_column(book, "books", "anchor_fingerprint"));
+    CHECK(has_column(book, "books", "anchor_snippet"));
+    CHECK(fs::exists(dir / "Books.db.bak"));
 
     const int64_t idA = book_id_for(book, kPathA);
     const int64_t idB = book_id_for(book, kPathB);
@@ -414,11 +420,84 @@ static void test_roundtrip_persistence()
     std::printf("[ROUNDTRIP_PERSIST] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+static void test_anchor_roundtrip()
+{
+    const fs::path dir = fs::temp_directory_path() / "sr_rec_anchor";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    {
+        ReadingRecorder rec(dir);
+        rec.openBook(kPathA);
+        auto& r = rec.m_book_record;
+        r.title = "Book A";
+        r.lastSpineId = 2;
+        r.lastOffset = 345;                       // 旧像素偏移保留兼容
+        r.anchorRatio = 0.42f;                    // R3：章内比例锚点
+        r.anchorFingerprint = "0123456789abcdef"; // blake16 指纹
+        r.anchorSnippet = "片段上下文窗口";
+        // R1 tick：两次 2.5s → 整秒累计 5s（余数跨 tick 结转），碎片入队待 drain。
+        rec.accumulateTick(2, "ch2", 2'500'000);
+        rec.accumulateTick(2, "ch2", 2'500'000);
+        CHECK(rec.m_book_record.totalTime == 5);
+        rec.flush();
+    }
+    {
+        ReadingRecorder rec(dir);
+        rec.openBook(kPathA);
+        CHECK(rec.m_book_record.lastOffset == 345);
+        CHECK(std::fabs(rec.m_book_record.anchorRatio - 0.42f) < 1e-6f);
+        CHECK(rec.m_book_record.anchorFingerprint == "0123456789abcdef");
+        CHECK(rec.m_book_record.anchorSnippet == "片段上下文窗口");
+        CHECK(rec.m_book_record.totalTime == 5);
+    }
+
+    // DB 列与锚点值落库核对（旧 last_offset 同行保留）。
+    sqlite3* book = open_rw(dir / "Books.db");
+    CHECK(book != nullptr);
+    CHECK(has_column(book, "books", "anchor_ratio"));
+    CHECK(has_column(book, "books", "anchor_fingerprint"));
+    CHECK(has_column(book, "books", "anchor_snippet"));
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(book,
+            "SELECT anchor_ratio, anchor_fingerprint, anchor_snippet, last_offset "
+            "FROM books WHERE path=?;", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, kPathA, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            CHECK(std::fabs(sqlite3_column_double(st, 0) - 0.42) < 1e-6);
+            CHECK(col_text(st, 1) == "0123456789abcdef");
+            CHECK(col_text(st, 2) == "片段上下文窗口");
+            CHECK(col_int64(st, 3) == 345);
+        } else {
+            CHECK(false);
+        }
+        sqlite3_finalize(st);
+    } else {
+        CHECK(false);
+    }
+    sqlite3_close(book);
+
+    // Time.db：tick 碎片按章/时间戳落库（v2 结构）。
+    sqlite3* time = open_rw(dir / "Time.db");
+    int frag = 0;
+    if (sqlite3_prepare_v2(time,
+            "SELECT COUNT(*) FROM reading_time WHERE spine_id=2 AND current_chapter='ch2';",
+            -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) frag = static_cast<int>(col_int64(st, 0));
+        sqlite3_finalize(st);
+    }
+    CHECK(frag > 0);
+    sqlite3_close(time);
+
+    std::printf("[ANCHOR_ROUNDTRIP] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main()
 {
     test_migrate_legacy();
     test_fresh_install();
     test_roundtrip_persistence();
+    test_anchor_roundtrip();
     std::printf("TEST_RECORDER_MIGRATION: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

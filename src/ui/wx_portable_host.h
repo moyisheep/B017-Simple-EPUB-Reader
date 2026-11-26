@@ -88,6 +88,9 @@ int tab_active();
 // SetAppearance 属 wx 应用级 API，调用点留在壳 TU；宿主只发中性通知。
 void set_theme_changed_sink(std::function<void()> sink);
 
+// R4：前台/失焦状态通知（壳层 wxEVT_ACTIVATE / ICONIZE 转发；宿主据此暂停计时）。
+void notify_foreground(bool active);
+
 // 测试钩子（#36）：轮询 SR_SETTINGS_DIR 下 sr_test_open/switch/snapshot 请求文件。
 void poll_test_hooks();
 

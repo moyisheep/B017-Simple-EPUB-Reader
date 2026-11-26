@@ -64,7 +64,7 @@ struct AppSettings {
 
 
     int record_update_interval_ms = 1000;
-    int record_flush_interval_ms = 10 * 1000;
+    int record_flush_interval_ms = 30 * 1000;   // R2：drain 落盘周期（30s 一档）
     int tooltip_delay_ms = 300;
     int update_interval_ms = 20;
     int scroll_update_interval_ms = 16;

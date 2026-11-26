@@ -29,6 +29,11 @@ struct BookRecord {
     std::string   fontName = "Verdana";
     float zoomFactor = 1.0f;
 
+    // R3：进度锚定（章内比例 + 文本指纹）。lastOffset 旧像素偏移保留兼容；
+    // 恢复三级降级：指纹命中 → 比例偏移 → 像素偏移。
+    float       anchorRatio = -1.0f;       // 章内比例 0..1；<0 = 无比例（旧数据）
+    std::string anchorFingerprint;          // 锚点纯文本 blake16（32 hex）
+    std::string anchorSnippet;              // 锚点上下文纯文本窗口（回搜定位用）
 };
 
 // 旧 Settings.db（v1 记录库）九开关只读快照。迁移由宿主读出后交
@@ -76,6 +81,11 @@ public:
     int64_t getTotalTime();
     int64_t getBookTotalTime() const;
 
+    // R1：阅读 tick 累计（内存态，不落盘；由 drain 批次合并写库）。
+    // elapsedUs = 本 tick 内前台活跃阅读微秒；按整秒累计 totalTime，不足一秒的
+    // 余数挂在 m_accumUs 跨 tick 结转；同时入队一条章节时间碎片（Time.db v2）。
+    void accumulateTick(int spineId, const std::string& chapter, int64_t elapsedUs);
+
     // 注：用户书签功能已退役（纯阅读器定位）；bookmarks 表 DDL 保留在老库中不动，
     // 本类不再读写该表。
     static bool rec_dbg();   // REC_DEBUG=1 → stderr 诊断
@@ -113,9 +123,11 @@ private:
 
     // v2 结构迁移 / 索引补齐 / WAL 定期 checkpoint（initDB 内依次调用）
     void migrateTimeSchemaIfLegacy(const std::filesystem::path& dbDir);
+    void migrateBooksSchemaIfLegacy(const std::filesystem::path& dbDir);
     void ensureIndexes();
     void checkpointWalIfDue();
 
     int m_flushesSinceCheckpoint = 0;
     static constexpr int kCheckpointEveryFlushes = 10;
+    int64_t m_accumUs = 0;   // R1：跨 tick 不足一秒的微秒余数
 };

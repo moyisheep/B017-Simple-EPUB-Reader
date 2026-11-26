@@ -1500,10 +1500,23 @@ struct HostState {
     int          bgScaleH = 0;
     std::vector<std::uint8_t> bgScaleRgba;
 
-    // ---- B5：定时器（重排防抖 / 记录 tick / 测试钩子轮询） ----
+    // ---- B5：定时器（重排防抖 / 记录 tick / drain 落盘 / 测试钩子轮询） ----
     wxTimer* relayoutTimer = nullptr;
     wxTimer* recordTimer = nullptr;
+    wxTimer* flushTimer = nullptr;
     wxTimer* hookTimer = nullptr;
+
+    // ---- R1/R4：tick 计时与前台活跃判定 ----
+    int64_t lastTickUs = 0;
+    bool appActive = true;
+    int64_t inactiveSinceUs = 0;
+
+    // ---- R3：待应用的进度锚点（首帧排版完成后按三级降级定位） ----
+    bool        pendingAnchor = false;
+    float       pendingRatio = -1.0f;
+    std::string pendingSnippet;
+    std::string pendingFingerprint;
+    int         pendingLastOffset = 0;
 
     // ---- B5：状态位 ----
     bool homeActive = false;
@@ -1569,7 +1582,7 @@ static void set_status_text(const std::string& utf8)
         g_host.statusChapter->SetLabel(wxString::FromUTF8(utf8.c_str()));
 }
 
-// 快照离场标签的位置 + 阅读记录（Linux 快照存储；对齐 notebook 切换既有行为）。
+// 快照离场标签的位置 + 阅读记录（内存态；标签切换/关闭路径另调 flushAsync 投递待写）。
 static void snapshot_save_active()
 {
     if (g_host.activeTab >= 0 && g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
@@ -1579,8 +1592,121 @@ static void snapshot_save_active()
     if (g_recorder && g_recorder->m_book_record.id >= 0) {
         g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
-        g_recorder->flushAsync();
     }
+}
+
+// R4：前台活跃判定——壳层激活位 + 顶层窗未最小化。失焦/最小化宽限 60s 内仍计活跃。
+static wxFrame* parent_frame();   // 定义见命令面层
+static bool foreground_active()
+{
+    if (!g_host.appActive) return false;
+    if (wxFrame* f = parent_frame()) {
+        if (f->IsIconized()) return false;
+    }
+    return true;
+}
+
+// R3：把当前进度换算为章内比例 + 文本锚点（片段 + blake16 指纹）写入内存记录。
+static void update_anchor_record()
+{
+    if (!g_recorder) return;
+    auto& rec = g_recorder->m_book_record;
+    const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+    const float avail = std::max(0.0f, g_host.doc_h - static_cast<float>(vh));
+    float ratio = avail > 1.0f ? g_host.scroll_y / avail : 0.0f;
+    ratio = std::clamp(ratio, 0.0f, 1.0f);
+    rec.anchorRatio = ratio;
+
+    const std::string& plain = g_host.chapterPlain;
+    std::string snippet;
+    if (!plain.empty()) {
+        const size_t center = std::min(plain.size() - 1,
+            static_cast<size_t>(ratio * static_cast<float>(plain.size())));
+        const size_t lo = center >= 24 ? center - 24 : 0;
+        const size_t hi = std::min(plain.size(), center + 24);
+        snippet = plain.substr(lo, hi - lo);
+        // 片段内折行/连续空白归一为单空格，保证回搜匹配排版差异。
+        for (char& c : snippet) if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        size_t a = 0; while (a < snippet.size() && snippet[a] == ' ') ++a;
+        size_t b = snippet.size(); while (b > a && snippet[b - 1] == ' ') --b;
+        snippet = snippet.substr(a, b - a);
+    }
+    rec.anchorSnippet = snippet;
+    rec.anchorFingerprint = snippet.empty() ? std::string() : blade16(snippet);
+}
+
+// R3：首帧排版完成后按三级降级恢复位置——指纹命中 → 比例偏移 → 像素偏移。
+static void apply_pending_anchor()
+{
+    if (!g_host.pendingAnchor) return;
+    g_host.pendingAnchor = false;
+    if (!g_host.book) return;
+    const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+    const float avail = std::max(0.0f, g_host.doc_h - static_cast<float>(vh));
+    if (avail <= 1.0f) return;
+
+    float ratio = -1.0f;
+    // 一级：片段回搜命中且指纹相符 → 按字符占比重定位。
+    if (!g_host.pendingSnippet.empty() && !g_host.chapterPlain.empty()) {
+        const auto pos = g_host.chapterPlain.find(g_host.pendingSnippet);
+        if (pos != std::string::npos) {
+            const std::string fp = blade16(g_host.pendingSnippet);
+            if (g_host.pendingFingerprint.empty() || fp == g_host.pendingFingerprint) {
+                ratio = static_cast<float>(pos) /
+                        static_cast<float>(g_host.chapterPlain.size());
+            }
+        }
+    }
+    // 二级：保存的章内比例。
+    if (ratio < 0.0f && g_host.pendingRatio >= 0.0f) ratio = g_host.pendingRatio;
+    // 三级：旧像素偏移折算比例（兼容老库）。
+    if (ratio < 0.0f)
+        ratio = avail > 0.0f ? static_cast<float>(g_host.pendingLastOffset) / avail : 0.0f;
+
+    ratio = std::clamp(ratio, 0.0f, 1.0f);
+    g_host.scroll_y = ratio * avail;
+}
+
+// R1/R2/R4：记录 tick——只更新内存态（时长累计 + 碎片入队 + 锚点快照），不做 DB I/O；
+// 落盘合并进 30s drain 批次，写放大降到约 1/30。
+static void on_record_tick()
+{
+    const int64_t now = nowUs();
+
+    // R4 活跃判定：失焦/最小化进入宽限计时；超 60s 暂停累计阅读时长。
+    const bool fg = foreground_active();
+    if (fg) {
+        g_host.inactiveSinceUs = 0;
+    } else if (g_host.inactiveSinceUs == 0) {
+        g_host.inactiveSinceUs = now;
+    }
+    constexpr int64_t kInactiveGraceUs = 60LL * 1'000'000;
+    const bool counted = fg ||
+        (g_host.inactiveSinceUs > 0 && now - g_host.inactiveSinceUs < kInactiveGraceUs);
+
+    int64_t elapsed = 0;
+    if (g_host.lastTickUs > 0) elapsed = now - g_host.lastTickUs;
+    g_host.lastTickUs = now;
+    if (elapsed > 5'000'000) elapsed = 5'000'000;   // 防挂起/长间隙回拨虚增
+
+    snapshot_save_active();   // 标签位置内存快照（内含记录内存字段更新）
+
+    if (g_recorder && g_recorder->m_book_record.id >= 0 && g_host.book) {
+        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+        update_anchor_record();
+        if (counted) {
+            const std::string chapter =
+                g_host.book->get_chapter_name_by_id(g_host.cur_spine);
+            g_recorder->accumulateTick(g_host.cur_spine, chapter, elapsed);
+        }
+    }
+}
+
+// R2：周期 drain——把待写队列 + 当前书记录 + 时间碎片合并落盘。
+static void on_flush_tick()
+{
+    if (g_recorder) g_recorder->flush();
 }
 
 // ---- B5 交互助手前向声明（定义见匿名命名空间尾部） ----
@@ -1733,6 +1859,8 @@ void render_current_chapter() {
     } else {
         g_host.doc_h = 0.0f;
     }
+    // R3：首帧排版完成后按指纹 → 比例 → 像素三级降级恢复阅读位置。
+    apply_pending_anchor();
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - h));
     g_host.canvas->Refresh(false);
     sync_nav();
@@ -1947,6 +2075,7 @@ void register_portable_contract()
     c.tabs_switch = [](int idx) -> bool {
         if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return false;
         snapshot_save_active();
+        if (g_recorder) g_recorder->flushAsync();
         open_book(g_host.tabPaths[idx]);
         g_host.tabLoaded[idx] = true;
         g_host.activeTab = idx;
@@ -1977,7 +2106,10 @@ void register_portable_contract()
         // B7：退出前先停全部定时器，避免销毁后仍有 timer 事件回调触达已析构控件。
         if (g_host.relayoutTimer) g_host.relayoutTimer->Stop();
         if (g_host.recordTimer)    g_host.recordTimer->Stop();
+        if (g_host.flushTimer)      g_host.flushTimer->Stop();
         if (g_host.hookTimer)      g_host.hookTimer->Stop();
+        // R2：退出前同步 drain 待写队列 + 当前书记录/碎片，避免崩溃/退出丢进度。
+        if (g_recorder) g_recorder->flush();
         hide_tooltip();
         g_host.book.reset();
         g_host.doc.reset();
@@ -1999,6 +2131,9 @@ void register_portable_contract()
         g_host.zoom = 1.0f;
         g_host.homeActive = false;
         g_host.lastError.clear();
+        g_host.pendingAnchor = false;
+        g_host.lastTickUs = 0;
+        g_host.inactiveSinceUs = 0;
         if (g_host.findBar) g_host.findBar->Hide();
     };
     host::set_contract(std::move(c));
@@ -2342,6 +2477,7 @@ wxWindow* create_host(wxWindow* parent) {
         const int sel = static_cast<int>(e.GetSelection());
         if (sel < 0 || sel >= static_cast<int>(g_host.tabPaths.size())) { e.Skip(); return; }
         snapshot_save_active();
+        if (g_recorder) g_recorder->flushAsync();
         g_host.activeTab = sel;
         open_book(g_host.tabPaths[sel]);
         e.Skip();
@@ -2490,9 +2626,14 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { render_current_chapter(); },
                         g_host.relayoutTimer->GetId());
     g_host.recordTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { snapshot_save_active(); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { on_record_tick(); },
                         g_host.recordTimer->GetId());
     g_host.recordTimer->Start(g_cfg.record_update_interval_ms > 0 ? g_cfg.record_update_interval_ms : 1000);
+    // R2：30s 一档周期 drain，消除待写队列无界增长与崩溃丢进度；tick 只更新内存态。
+    g_host.flushTimer = new wxTimer(g_host.canvas);
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { on_flush_tick(); },
+                        g_host.flushTimer->GetId());
+    g_host.flushTimer->Start(g_cfg.record_flush_interval_ms > 0 ? g_cfg.record_flush_interval_ms : 30000);
     g_host.hookTimer = new wxTimer(g_host.canvas);
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { poll_test_hooks(); },
                         g_host.hookTimer->GetId());
@@ -2537,7 +2678,11 @@ bool open_book(const std::string& path) {
             g_host.tabSpine.push_back(0);
             g_host.tabLoaded.push_back(false);
             const wxString leaf = wxFileName(path).GetFullName();
+            // AddPage 首页会把选择从 -1 切到 0 并触发 PAGE_CHANGED；抑制重入，
+            // 避免事件回调内再次 open_book 形成递归开书路径。
+            g_host.suppressTabEvent = true;
             g_host.tabs->AddPage(new wxPanel(g_host.tabs), leaf, false);
+            g_host.suppressTabEvent = false;
             existing = static_cast<int>(g_host.tabPaths.size()) - 1;
         }
         if (existing >= 0 && g_host.tabs->GetSelection() != existing)
@@ -2550,7 +2695,7 @@ bool open_book(const std::string& path) {
         if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
         {
             g_host.tabs->Show();
-            g_host.tabs->GetParent()->Layout();
+            if (auto* par = g_host.tabs->GetParent()) par->Layout();
         }
     }
 
@@ -2576,6 +2721,11 @@ bool open_book(const std::string& path) {
     g_host.cacheLayoutW = -1;
     g_host.cacheFontFamily.clear();
     g_host.cacheFamilyOverride = false;
+    // 换书清零上一书残留的章节内状态（查找命中 / 图片表下标），防越界引用旧书数据。
+    g_host.hitOffsets.clear();
+    g_host.findSel = -1;
+    g_host.imageKeys.clear();
+    g_host.imageIndex = -1;
     g_host.cur_spine = 0;
     g_host.scroll_y = 0.0f;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
@@ -2583,9 +2733,20 @@ bool open_book(const std::string& path) {
             g_host.tabLoaded[i] = true;
     if (g_recorder) {
         g_recorder->openBook(b->get_book_path());
+        BookRecord& rec = g_recorder->m_book_record;
+        // 新书元信息补缺（标题/作者/字数），供统计与孤儿快照列使用。
+        if (rec.title.empty()) rec.title = b->get_title();
+        if (rec.author.empty()) rec.author = b->get_author();
+        if (rec.totalWords == 0) rec.totalWords = static_cast<int>(b->get_total_words());
         const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
-        g_host.cur_spine = std::clamp(g_recorder->m_book_record.lastSpineId, 0, max_sp);
-        g_host.scroll_y = static_cast<float>(std::max(0, g_recorder->m_book_record.lastOffset));
+        g_host.cur_spine = std::clamp(rec.lastSpineId, 0, max_sp);
+        // R3：登记待应用锚点；像素偏移先作三级兜底，首帧排版后按三级降级定位。
+        g_host.pendingAnchor = true;
+        g_host.pendingRatio = rec.anchorRatio;
+        g_host.pendingSnippet = rec.anchorSnippet;
+        g_host.pendingFingerprint = rec.anchorFingerprint;
+        g_host.pendingLastOffset = rec.lastOffset;
+        g_host.scroll_y = static_cast<float>(std::max(0, rec.lastOffset));
     }
     if (g_host.container) g_host.container->set_book(b);
 
@@ -2851,6 +3012,12 @@ int tab_active() { return g_host.activeTab; }
 void set_theme_changed_sink(std::function<void()> sink)
 {
     g_host.themeChanged = std::move(sink);
+}
+
+void notify_foreground(bool active)
+{
+    g_host.appActive = active;
+    if (active) g_host.inactiveSinceUs = 0;
 }
 
 void open_file_dialog()

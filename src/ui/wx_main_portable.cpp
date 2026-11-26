@@ -203,6 +203,16 @@ public:
             e.Skip();
         });
 
+        // R4：前台/失焦与最小化状态转发宿主；失焦/最小化超 60s 暂停阅读计时。
+        frame->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
+            ui_portable::notify_foreground(e.GetActive());
+            e.Skip();
+        });
+        frame->Bind(wxEVT_ICONIZE, [frame](wxIconizeEvent& e) {
+            ui_portable::notify_foreground(!frame->IsIconized());
+            e.Skip();
+        });
+
         // ---- 菜单栏装配（文件/视图/设置/标签四组；v2 常用前置、低频子菜单收纳） ----
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, L"打开(&O)...\tCtrl+O");
