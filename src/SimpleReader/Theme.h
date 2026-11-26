@@ -37,29 +37,8 @@ enum Preset : int {
     CONTRAST = 4,
 };
 
-// UI 度量 token（间距阶 / 字号角色 / 通用几何；DIP，随 DPI 在消费处缩放）。
-// 命名对齐 docs/analysis/05-ui-ux.md §C：space xs=4 / s=8 / m=12 / l=16 / xl=24。
-struct UiTokens {
-    int space_xs = 4;    // 控件内紧凑间距（按钮/图标邻接）
-    int space_sm = 8;    // 表单项相邻间距
-    int space_md = 12;   // 面板内边距、列表行内缩进
-    int space_lg = 16;   // 分组之间间距
-    int space_xl = 24;   // 卡片/对话框大留白
-    int radius   = 8;    // 卡片/预览圆角
-    int font_caption  = 12;  // 次要说明/副标题
-    int font_body     = 14;  // 表单正文
-    int font_subhead  = 16;  // 小节标题
-    int font_title    = 28;  // 主页品牌标题
-    int toc_width     = 220; // 目录栏默认宽
-    int nav_width     = 16;  // 章节圆点导航条宽
-    int list_row_h    = 34;  // 列表/命中行高基准
-};
-
 // 当前主题（应用启动与切换时由 apply() 刷新）
 const ThemeTokens& current();
-
-// UI 度量 token（与主题色解耦，跨预设恒定；DIP）
-const UiTokens& ui();
 
 // 当前主题 ID（AppSettings.theme_id 的镜像）
 int id();

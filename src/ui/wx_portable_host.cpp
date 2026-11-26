@@ -79,9 +79,6 @@ extern std::unique_ptr<ReadingRecorder> g_recorder;
 
 namespace ui_portable {
 
-// UIUX 批：目录栏按需显隐辅助（定义见 layout_host() 之前）。
-void sync_toc_visibility();
-
 namespace {
 
 // P3b 字体助手前置声明（定义见 settings_dir() 之后）。
@@ -94,12 +91,6 @@ static std::string write_font_temp(const std::vector<std::uint8_t>& bin,
 // N2：夜间重映射门控——与 night_bg_sync 同一语义位（g_cfg.night_mode）。
 // 容器回调在绘制时实时读取，夜间切换无需重建文档（复用 P2 排版缓存，仅重绘）。
 static bool night_remap_on() { return g_cfg.night_mode != 0; }
-
-// 语言包键 → wxString（UTF-8 往返；宿主界面文案统一走此通道，不写死字符串）。
-static wxString htr(const char* key)
-{
-    return wxString::FromUTF8(lang::tr(key));
-}
 
 // B8：CSS 字符串字面量转义（反斜杠 / 双引号 / 单引号）；族名来自系统枚举，
 // 正常不含特殊字符，此处理论兜底防 user_css 注入破坏规则结构。
@@ -905,7 +896,6 @@ static void stats_load(StatsData& d)
 static std::string compose_homepage_html()
 {
     const theme::ThemeTokens& tok = theme::current();
-    const theme::UiTokens& ui = theme::ui();
     const std::string bg     = hex8(tok.window_bg);
     const std::string fg     = hex8(tok.text_primary);
     const std::string fg2    = hex8(tok.text_secondary);
@@ -919,24 +909,15 @@ static std::string compose_homepage_html()
     std::string html;
     html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
     html += "*{margin:0;padding:0;box-sizing:border-box;}";
-    html += "body{background:" + bg + ";color:" + fg + ";line-height:1.6;padding:" +
-            std::to_string(ui.space_xl) + "px;}";
+    html += "body{background:" + bg + ";color:" + fg + ";line-height:1.6;padding:20px;}";
     html += ".container{width:100%;max-width:760px;background:" + cardBg + ";border:1px solid " + border +
-            ";border-radius:" + std::to_string(ui.radius) + "px;padding:" +
-            std::to_string(ui.space_xl) + "px;margin-top:" + std::to_string(ui.space_lg) + "px;}";
-    html += ".logo{font-size:" + std::to_string(ui.font_title) +
-            "px;font-weight:700;text-align:center;color:" + accent + ";}";
-    html += ".subtitle{text-align:center;font-size:" + std::to_string(ui.font_caption) +
-            "px;color:" + fg2 + ";margin:" + std::to_string(ui.space_xs) + "px 0 " +
-            std::to_string(ui.space_xl) + "px;}";
-    html += ".section{margin-bottom:" + std::to_string(ui.space_xl) + "px;}";
-    html += ".section-title{font-size:" + std::to_string(ui.font_subhead) +
-            "px;color:" + fg + ";margin-bottom:" + std::to_string(ui.space_md) +
-            "px;font-weight:600;border-bottom:2px solid " + accent + ";padding-bottom:" +
-            std::to_string(ui.space_sm) + "px;}";
-    html += "ul{padding-left:" + std::to_string(ui.space_md) + "px;}li{margin:" +
-            std::to_string(ui.space_xs) + "px 0;line-height:1.7;font-size:" +
-            std::to_string(ui.font_body) + "px;}";
+            ";border-radius:12px;padding:28px;margin-top:24px;}";
+    html += ".logo{font-size:34px;font-weight:700;text-align:center;color:" + accent + ";}";
+    html += ".subtitle{text-align:center;font-size:13px;color:" + fg2 + ";margin:4px 0 24px;}";
+    html += ".section{margin-bottom:28px;}";
+    html += ".section-title{font-size:20px;color:" + fg + ";margin-bottom:12px;font-weight:600;"
+            "border-bottom:2px solid " + accent + ";padding-bottom:8px;}";
+    html += "ul{padding-left:18px;}li{margin:6px 0;line-height:1.7;font-size:15px;}";
     html += "</style></head><body><div class=\"container\">";
     html += "<div class=\"logo\">" + std::string(lang::tr_or("home.title", "Simple Reader")) + "</div>";
     html += "<div class=\"subtitle\">" + std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")) + "</div>";
@@ -955,18 +936,12 @@ static std::string compose_homepage_html()
 // B5：加载失败错误页（契约 on_book_load_error 通道文案落画布）。
 static std::string compose_error_html(const std::string& msg)
 {
-    const theme::ThemeTokens& tok = theme::current();
-    const theme::UiTokens& ui = theme::ui();
     std::string html;
     html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
-    html += "body{font-family:sans-serif;background:" + hex8(tok.window_bg) + ";margin:0;}";
-    html += ".card{max-width:640px;margin:8vh auto;background:" + hex4f(tok.content_bg) +
-            ";border:1px solid " + hex8(tok.border) + ";border-radius:" +
-            std::to_string(ui.radius) + "px;padding:" + std::to_string(ui.space_xl) + "px " +
-            std::to_string(ui.space_xl + ui.space_md) + "px;}";
-    html += "h1{font-size:" + std::to_string(ui.font_subhead) + "px;color:" + hex8(tok.accent) +
-            ";margin:0 0 " + std::to_string(ui.space_md) + "px;}p{color:" +
-            hex8(tok.text_primary) + ";line-height:1.7;}";
+    html += "body{font-family:sans-serif;background:#f7f7f9;margin:0;}";
+    html += ".card{max-width:640px;margin:8vh auto;background:#fff;border:1px solid #e2e2e6;"
+            "border-radius:10px;padding:32px 40px;}";
+    html += "h1{font-size:22px;color:#d94f3d;margin:0 0 12px;}p{color:#444;line-height:1.7;}";
     html += "</style></head><body><div class=\"card\">";
     html += "<h1>&#9888; " + std::string(lang::tr_or("msg.load_failed_title", "文件加载失败")) + "</h1>";
     html += "<p>" + std::string(lang::tr_or("msg.load_failed_body", "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>";
@@ -1053,7 +1028,7 @@ private:
     int m_sel = -1, m_hover = -1, m_top = 0;
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(28, static_cast<int>(theme::ui().list_row_h * DpiS())); }
+    int RowH() const { return std::max(28, static_cast<int>(36 * DpiS())); }
     int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
 
     void SyncScroll()
@@ -1098,13 +1073,13 @@ void FindHitList::OnPaint(wxPaintEvent&)
     dc.SetBackground(rgba8(t.window_bg));
     dc.Clear();
     const bool sbVis = m_scroll && static_cast<int>(m_hits.size()) > VisRows();
-    const int sbW = sbVis ? theme::ui().nav_width : 0;
     if (m_scroll) {
         m_scroll->Show(sbVis);
-        if (sbVis) m_scroll->SetSize(sz.x - sbW, 0, sbW, sz.y);
+        if (sbVis) m_scroll->SetSize(sz.x - 16, 0, 16, sz.y);
     }
+    const int sbW = sbVis ? 16 : 0;
     const int textW = sz.x - sbW;
-    const int pad = static_cast<int>(theme::ui().space_md * DpiS());
+    const int pad = static_cast<int>(12 * DpiS());
     dc.SetFont(*wxNORMAL_FONT);
 
     for (int i = m_top; i < static_cast<int>(m_hits.size()); ++i) {
@@ -1166,8 +1141,7 @@ public:
     std::function<void(int)>    OnPage;     // 点轨道空白 → 翻页（-1 / +1）
 
     explicit DotNavPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition,
-                  wxSize(theme::ui().nav_width, -1), wxBORDER_NONE)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(16, -1), wxBORDER_NONE)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         Bind(wxEVT_PAINT, &DotNavPanel::OnPaint, this);
@@ -1604,11 +1578,6 @@ struct HostState {
     // B8：字体族 / 族覆盖开关同为排版缓存身份键（换族须重建文档，不沿用旧排版）。
     std::string cacheFontFamily;
     bool cacheFamilyOverride = false;
-    // UIUX 批：D7 排版参数同为缓存身份键（段间距 / 首行缩进 / 两端对齐 / 字号覆盖）。
-    int   cacheParaSpace = -1;
-    float cacheIndent = -1.0f;
-    bool  cacheJustify = false;
-    bool  cacheOverrideSize = false;
 
     int cur_spine = 0;
     float scroll_y = 0.0f;
@@ -1791,8 +1760,7 @@ void render_current_chapter() {
     // 覆盖态（body_font_family_override）：追加 legacy 同口径 !important 强制规则。
     std::string user_css =
         "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
-        std::to_string(g_cfg.line_height) + ";margin:" +
-        std::to_string(theme::ui().space_lg) + "px;";
+        std::to_string(g_cfg.line_height) + ";margin:16px;";
     if (!g_cfg.font_name.empty()) {
         user_css += "font-family:\"" + css_escape(g_cfg.font_name) + "\",serif;";
     }
@@ -1800,21 +1768,6 @@ void render_current_chapter() {
     if (g_cfg.body_font_family_override && !g_cfg.font_name.empty()) {
         user_css += "body,p,li,div,span{font-family:'" + css_escape(g_cfg.font_name) +
                     "' !important;}";
-    }
-    // D7 排版参数（既有持久化字段；本批接入宿主注入通道，默认 0/false 不改变基线排版）。
-    if (g_cfg.paragraph_spacing_px > 0) {
-        user_css += "p,li{margin-top:" + std::to_string(g_cfg.paragraph_spacing_px) +
-                    "px;margin-bottom:" + std::to_string(g_cfg.paragraph_spacing_px) + "px;}";
-    }
-    if (g_cfg.first_line_indent_em > 0) {
-        user_css += "p{text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
-    }
-    if (g_cfg.text_align_justify) {
-        user_css += "body,p,li{text-align:justify;}";
-    }
-    if (g_cfg.body_font_override) {
-        user_css += "body,p,li,div,span{font-size:" + std::to_string(g_cfg.font_size) +
-                    "px !important;}";
     }
     const int layout_w = std::max(200, std::min(w, g_cfg.document_width));
 
@@ -1838,11 +1791,7 @@ void render_current_chapter() {
         g_host.cacheDocWidth == g_cfg.document_width &&
         g_host.cacheLayoutW == layout_w &&
         g_host.cacheFontFamily == g_cfg.font_name &&
-        g_host.cacheFamilyOverride == g_cfg.body_font_family_override &&
-        g_host.cacheParaSpace == g_cfg.paragraph_spacing_px &&
-        g_host.cacheIndent == g_cfg.first_line_indent_em &&
-        g_host.cacheJustify == g_cfg.text_align_justify &&
-        g_host.cacheOverrideSize == g_cfg.body_font_override;
+        g_host.cacheFamilyOverride == g_cfg.body_font_family_override;
 
     if (!cache_hit) {
         g_host.doc = litehtml::document::createFromString(
@@ -1862,10 +1811,6 @@ void render_current_chapter() {
         g_host.cacheLayoutW = layout_w;
         g_host.cacheFontFamily = g_cfg.font_name;
         g_host.cacheFamilyOverride = g_cfg.body_font_family_override;
-        g_host.cacheParaSpace = g_cfg.paragraph_spacing_px;
-        g_host.cacheIndent = g_cfg.first_line_indent_em;
-        g_host.cacheJustify = g_cfg.text_align_justify;
-        g_host.cacheOverrideSize = g_cfg.body_font_override;
     }
 
     if (g_host.doc) {
@@ -2061,18 +2006,13 @@ void register_portable_contract()
             g_host.tabs->DeleteAllPages();
             g_host.suppressTabEvent = false;
         }
-        for (size_t k = 0; k < paths.size(); ++k) {
-            const auto& p = paths[k];
+        for (const auto& p : paths) {
             g_host.tabPaths.push_back(p);
             g_host.tabScroll.push_back(0.0f);
             g_host.tabSpine.push_back(0);
             g_host.tabLoaded.push_back(false);
-            if (g_host.tabs) {
-                g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-                    wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
-                if (auto* pg = g_host.tabs->GetPage(static_cast<int>(k)))
-                    pg->SetToolTip(wxString::FromUTF8(p));
-            }
+            if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
+                wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
         }
         g_host.activeTab = paths.empty() ? -1 : 0;
         if (!paths.empty()) open_book(paths.front());
@@ -2085,12 +2025,8 @@ void register_portable_contract()
         g_host.tabScroll.push_back(0.0f);
         g_host.tabSpine.push_back(0);
         g_host.tabLoaded.push_back(false);
-        if (g_host.tabs) {
-            const int ti = static_cast<int>(g_host.tabPaths.size()) - 1;
-            g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-                wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
-            if (auto* pg = g_host.tabs->GetPage(ti)) pg->SetToolTip(wxString::FromUTF8(p));
-        }
+        if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
+            wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
         return static_cast<int>(g_host.tabPaths.size()) - 1;
     };
     c.tabs_switch = [](int idx) -> bool {
@@ -2143,10 +2079,6 @@ void register_portable_contract()
         g_host.cacheLayoutW = -1;
         g_host.cacheFontFamily.clear();
         g_host.cacheFamilyOverride = false;
-        g_host.cacheParaSpace = -1;
-        g_host.cacheIndent = -1.0f;
-        g_host.cacheJustify = false;
-        g_host.cacheOverrideSize = false;
         g_host.scroll_y = 0.0f;
         g_host.cur_spine = 0;
         g_host.zoom = 1.0f;
@@ -2411,59 +2343,6 @@ wxWindow* create_host(wxWindow* parent) {
         e.Skip();
     });
 
-    // UIUX 批：标签页右键上下文菜单（关闭 / 关闭其他 / 关闭右侧 / 复制路径）。
-    // 关闭后若仍有标签则切到最近保留项；全部关闭回主页并隐藏标签栏。
-    g_host.tabs->Bind(wxEVT_CONTEXT_MENU, [](wxContextMenuEvent&) {
-        if (!g_host.tabs) return;
-        const int n = static_cast<int>(g_host.tabPaths.size());
-        if (n == 0) return;
-        int sel = g_host.tabs->GetSelection();
-        if (sel < 0 || sel >= n) sel = 0;
-
-        auto after_closed = [](int preferred) {
-            const int remain = static_cast<int>(g_host.tabPaths.size());
-            if (remain == 0) {
-                show_homepage();
-                if (g_host.tabs) g_host.tabs->Hide();
-            } else {
-                host::tabs_switch(std::clamp(preferred, 0, remain - 1));
-            }
-        };
-
-        wxMenu menu;
-        menu.Append(1, htr("tab.close"));
-        menu.Append(2, htr("tab.close_others"));
-        menu.Append(3, htr("tab.close_right"));
-        menu.AppendSeparator();
-        menu.Append(4, htr("tab.copy_path"));
-        menu.Bind(wxEVT_MENU, [sel, n, after_closed](wxCommandEvent& e) {
-            switch (e.GetId()) {
-            case 1:
-                host::tabs_close(sel);
-                after_closed(sel);
-                break;
-            case 2:
-                for (int i = n - 1; i >= 0; --i) if (i != sel) host::tabs_close(i);
-                after_closed(sel);
-                break;
-            case 3:
-                for (int i = n - 1; i > sel; --i) host::tabs_close(i);
-                after_closed(sel);
-                break;
-            case 4: {
-                wxClipboard cb;
-                if (cb.Open()) {
-                    cb.SetData(new wxTextDataObject(wxString::FromUTF8(g_host.tabPaths[sel])));
-                    cb.Close();
-                }
-                break;
-            }
-            default: break;
-            }
-        });
-        g_host.tabs->PopupMenu(&menu);
-    });
-
     // batch17：拖放目标挂在画布/目录树/分栏窗口三处（GTK 按最深注册窗口
     // 命中，children 未注册时事件落到父窗口）
     g_host.canvas->SetDropTarget(new BookDropTarget());
@@ -2472,27 +2351,22 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.splitter->SetDropTarget(new BookDropTarget());
 
     // B5：查找条（#2）——默认隐藏，Ctrl+F 弹出；章节内文本命中 + 列表跳转。
-    const auto& uiTok = theme::ui();
     g_host.findBar = new wxPanel(root, wxID_ANY);
     auto* findSizer = new wxBoxSizer(wxHORIZONTAL);
     g_host.findText = new wxTextCtrl(g_host.findBar, wxID_ANY, wxEmptyString,
                                      wxDefaultPosition, wxSize(220, -1),
                                      wxTE_PROCESS_ENTER);
-    g_host.findText->SetHint(htr("ui.find"));
     auto* btnPrev  = new wxButton(g_host.findBar, wxID_ANY, L"‹");
     auto* btnNext  = new wxButton(g_host.findBar, wxID_ANY, L"›");
     auto* btnClose = new wxButton(g_host.findBar, wxID_CANCEL, L"×");
-    btnPrev->SetToolTip(htr("find.prev"));
-    btnNext->SetToolTip(htr("find.next"));
-    btnClose->SetToolTip(htr("find.close"));
     // B6 #3：命中列表自绘面板（wxPanel + wxDC；行高 DPI / 上下文命中段高亮）
     g_host.findHits = new FindHitList(g_host.findBar);
     g_host.findHits->SetMinSize(wxSize(260, 90));
-    findSizer->Add(g_host.findText, 0, wxALIGN_CENTER | wxALL, uiTok.space_xs);
-    findSizer->Add(btnPrev, 0, wxALIGN_CENTER | wxALL, uiTok.space_xs);
-    findSizer->Add(btnNext, 0, wxALIGN_CENTER | wxALL, uiTok.space_xs);
-    findSizer->Add(g_host.findHits, 1, wxALIGN_CENTER | wxALL, uiTok.space_xs);
-    findSizer->Add(btnClose, 0, wxALIGN_CENTER | wxALL, uiTok.space_xs);
+    findSizer->Add(g_host.findText, 0, wxALIGN_CENTER | wxALL, 4);
+    findSizer->Add(btnPrev, 0, wxALIGN_CENTER | wxALL, 2);
+    findSizer->Add(btnNext, 0, wxALIGN_CENTER | wxALL, 2);
+    findSizer->Add(g_host.findHits, 1, wxALIGN_CENTER | wxALL, 4);
+    findSizer->Add(btnClose, 0, wxALIGN_CENTER | wxALL, 4);
     g_host.findBar->SetSizer(findSizer);
     g_host.findBar->Hide();
     rootSizer->Insert(1, g_host.findBar, 0, wxEXPAND);
@@ -2534,8 +2408,12 @@ wxWindow* create_host(wxWindow* parent) {
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
 
-    // 初始分栏交由按需显隐判定：主页 / 无 spine 文档空目录自动收起，避免空白分栏占位。
-    sync_toc_visibility();
+    if (g_cfg.displayTOC) {
+        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
+    } else {
+        g_host.toc->Hide();
+        g_host.splitter->Initialize(g_host.canvasWrap);
+    }
     render_current_chapter();
     register_portable_contract();   // B2：中性宿主契约命令面接线
     return root;
@@ -2571,7 +2449,6 @@ bool open_book(const std::string& path) {
             const wxString leaf = wxFileName(path).GetFullName();
             g_host.tabs->AddPage(new wxPanel(g_host.tabs), leaf, false);
             existing = static_cast<int>(g_host.tabPaths.size()) - 1;
-            if (auto* pg = g_host.tabs->GetPage(existing)) pg->SetToolTip(wxString::FromUTF8(path));
         }
         if (existing >= 0 && g_host.tabs->GetSelection() != existing)
         {
@@ -2609,10 +2486,6 @@ bool open_book(const std::string& path) {
     g_host.cacheLayoutW = -1;
     g_host.cacheFontFamily.clear();
     g_host.cacheFamilyOverride = false;
-    g_host.cacheParaSpace = -1;
-    g_host.cacheIndent = -1.0f;
-    g_host.cacheJustify = false;
-    g_host.cacheOverrideSize = false;
     g_host.cur_spine = 0;
     g_host.scroll_y = 0.0f;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
@@ -2632,11 +2505,10 @@ bool open_book(const std::string& path) {
         const auto& spine = b->get_spine();
         for (size_t i = 0; i < spine.size(); ++i) {
             std::string label = b->get_chapter_name_by_id(static_cast<int>(i));
-            if (label.empty()) label = lang::tr("toc.chapter_prefix") + std::to_string(i + 1);
+            if (label.empty()) label = "Chapter " + std::to_string(i + 1);
             g_host.toc->AppendItem(root, wxString::FromUTF8(label.c_str()), -1, -1,
                                    new TocItemData(static_cast<int>(i)));
         }
-        sync_toc_visibility();
     }
     render_current_chapter();
     // batch17：立即冲刷挂起的重绘（gdk_window_process_updates）。wxGTK 下
@@ -2670,33 +2542,11 @@ void apply_theme_and_relayout() {
     render_current_chapter();
 }
 
-// UIUX 批：目录栏按需显隐——无章节条目（主页 / 无 spine 文档）时自动收起分栏，
-// 避免空白目录占位；有条目且用户开启目录时按 token 宽度分栏。
-void sync_toc_visibility()
-{
-    if (!g_host.splitter || !g_host.toc || !g_host.canvasWrap) return;
-    wxTreeItemId root = g_host.toc->GetRootItem();
-    const bool hasItems = root.IsOk() && g_host.toc->GetChildrenCount(root) > 0;
-    const bool want = g_cfg.displayTOC && hasItems;
-    if (want) {
-        g_host.toc->Show();
-        if (!g_host.splitter->IsSplit())
-            g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, theme::ui().toc_width);
-    } else {
-        if (g_host.splitter->IsSplit()) {
-            g_host.splitter->Unsplit(g_host.toc);
-        } else {
-            g_host.splitter->Initialize(g_host.canvasWrap);
-        }
-        g_host.toc->Hide();
-    }
-}
-
 void toggle_toc(bool show) {
     if (!g_host.splitter || !g_host.toc || !g_host.canvasWrap) return;
     if (show && !g_host.splitter->IsSplit()) {
         g_host.toc->Show();
-        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, theme::ui().toc_width);
+        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
     } else if (!show && g_host.splitter->IsSplit()) {
         g_host.splitter->Unsplit(g_host.toc);
     }
@@ -2798,11 +2648,11 @@ void set_theme_changed_sink(std::function<void()> sink)
 
 void open_file_dialog()
 {
-    const wxString exts = L"*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr";
-    const wxString filter = htr("dlg.open.filter") + L" (" + exts + L")|" + exts + L"|" +
-                            htr("dlg.open.all_files") + L" (*.*)|*.*";
-    wxFileDialog dlg(parent_frame(), htr("dlg.open.title"), wxEmptyString, wxEmptyString,
-        filter, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    wxFileDialog dlg(parent_frame(), L"打开书籍", wxEmptyString, wxEmptyString,
+        L"支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
+        L"|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr"
+        L"|所有文件 (*.*)|*.*",
+        wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() == wxID_OK) open_book(std::string(dlg.GetPath().utf8_str()));
 }
 
@@ -2810,11 +2660,6 @@ void show_homepage()
 {
     g_host.book.reset();
     g_host.lastError.clear();
-    if (g_host.toc) {
-        g_host.toc->DeleteAllItems();
-        g_host.toc->AddRoot(L"TOC");
-        sync_toc_visibility();
-    }
     render_current_chapter();
 }
 
@@ -2829,162 +2674,94 @@ void open_find_bar()
 void close_find_bar() { close_find_bar_impl(); }
 void find_next(bool forward) { find_next_impl(forward); }
 
-// ---- 关于对话框（dlg.about.* 语言包文案；纯 wx 中性件） ----
-void show_about_dialog()
-{
-    wxFrame* parent = parent_frame();
-    if (!parent) return;
-    const auto& ui = theme::ui();
-    wxDialog dlg(parent, wxID_ANY, htr("dlg.about.title"));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-    wxString body = htr("dlg.about.body");
-    body.Replace(L"\\r\\n", L"\n");
-    auto* bodyLabel = new wxStaticText(&dlg, wxID_ANY, body);
-    bodyLabel->Wrap(440);
-    root->Add(bodyLabel, 0, wxALL | wxEXPAND, ui.space_xl);
-    auto* btns = dlg.CreateButtonSizer(wxOK);
-    root->Add(btns, 0, wxALIGN_RIGHT | wxALL, ui.space_md);
-    dlg.SetSizer(root);
-    dlg.Fit();
-    dlg.CenterOnParent();
-    dlg.ShowModal();
-}
-
 // ---- 偏好设置（#39：Linux 对等接线；持久化与 Win 壳同源 g_cfg TOML） ----
 void show_preferences_dialog()
 {
-    wxDialog dlg(parent_frame(), wxID_ANY, htr("dlg.prefs.title"), wxDefaultPosition, wxSize(400, -1));
-    const auto& ui = theme::ui();
+    wxDialog dlg(parent_frame(), wxID_ANY, L"偏好设置", wxDefaultPosition, wxSize(400, -1));
     auto* root = new wxBoxSizer(wxVERTICAL);
-
-    // ---- 排版组（字号 / 行距 / 段间距 / 首行缩进 / 对齐 / 字号覆盖） ----
-    auto* typBox = new wxStaticBoxSizer(wxVERTICAL, &dlg, htr("dlg.prefs.section.typography"));
-    auto* typGrid = new wxFlexGridSizer(2, ui.space_sm, ui.space_md);
+    auto* grid = new wxFlexGridSizer(2, 10, 10);
 
     auto* spinFont = new wxSpinCtrl(&dlg, wxID_ANY, std::to_string(g_cfg.font_size),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 8, 72, g_cfg.font_size);
-    typGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.font_size")),
-                 0, wxALIGN_CENTER_VERTICAL);
-    typGrid->Add(spinFont);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, L"字号"));
+    grid->Add(spinFont);
 
     auto* spinLine = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString,
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1.0, 3.0, g_cfg.line_height, 0.1);
     spinLine->SetIncrement(0.1);
-    typGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.line_height")),
-                 0, wxALIGN_CENTER_VERTICAL);
-    typGrid->Add(spinLine);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, L"行距"));
+    grid->Add(spinLine);
 
-    auto* spinPara = new wxSpinCtrl(&dlg, wxID_ANY, std::to_string(g_cfg.paragraph_spacing_px),
-        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 48, g_cfg.paragraph_spacing_px);
-    typGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.para_space")),
-                 0, wxALIGN_CENTER_VERTICAL);
-    typGrid->Add(spinPara);
-
-    auto* spinIndent = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString,
-        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0.0, 4.0, g_cfg.first_line_indent_em, 0.5);
-    spinIndent->SetIncrement(0.5);
-    typGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.indent")),
-                 0, wxALIGN_CENTER_VERTICAL);
-    typGrid->Add(spinIndent);
-
-    auto* chkJustify = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.justify"));
-    chkJustify->SetValue(g_cfg.text_align_justify);
-    typGrid->Add(0, 0);
-    typGrid->Add(chkJustify);
-
-    auto* chkOverrideSize = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.override_size"));
-    chkOverrideSize->SetValue(g_cfg.body_font_override);
-    typGrid->Add(0, 0);
-    typGrid->Add(chkOverrideSize);
-
-    typBox->Add(typGrid, 0, wxALL | wxEXPAND, ui.space_md);
-    root->Add(typBox, 0, wxALL | wxEXPAND, ui.space_sm);
-
-    // ---- 显示组（主题 / 面板开关 / 背景图） ----
-    auto* dispBox = new wxStaticBoxSizer(wxVERTICAL, &dlg, htr("dlg.prefs.section.display"));
-    auto* dispGrid = new wxFlexGridSizer(2, ui.space_sm, ui.space_md);
-
-    const wxString themeKeys[5] = {
-        wxString::FromUTF8(lang::tr("theme.light")),
-        wxString::FromUTF8(lang::tr("theme.sepia")),
-        wxString::FromUTF8(lang::tr("theme.dark")),
-        wxString::FromUTF8(lang::tr("theme.green")),
-        wxString::FromUTF8(lang::tr("theme.contrast")) };
-    auto* comboTheme = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themeKeys);
+    const wxString themes[5] = { L"白天", L"棕褐", L"夜间", L"豆沙绿", L"高对比" };
+    auto* comboTheme = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themes);
     comboTheme->SetSelection(std::clamp(g_cfg.theme_id, 0, 4));
-    dispGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.theme")),
-                  0, wxALIGN_CENTER_VERTICAL);
-    dispGrid->Add(comboTheme);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, L"主题"));
+    grid->Add(comboTheme);
+
+    // P5：自定义数据保存位置（记录库目录；空 = 默认文档目录下 appName/data）。
+    auto* dirPicker = new wxDirPickerCtrl(&dlg, wxID_ANY,
+        wxString::FromUTF8(g_cfg.data_dir),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir")).c_str()),
+        wxDefaultPosition, wxDefaultSize,
+        wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir")).c_str())));
+    grid->Add(dirPicker);
 
     // N3：自定义阅读页背景图（路径 / 显示模式 / 压暗；空路径 = 无图，沿用纯色背景）。
     auto* bgPicker = new wxFilePickerCtrl(&dlg, wxID_ANY,
         wxString::FromUTF8(g_cfg.bg_image_path),
-        htr("dlg.prefs.bg_image"),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_image")).c_str()),
         "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*",
         wxDefaultPosition, wxDefaultSize,
         wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
-    dispGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.bg_image")),
-                  0, wxALIGN_CENTER_VERTICAL);
-    dispGrid->Add(bgPicker);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_image")).c_str())));
+    grid->Add(bgPicker);
 
     const wxString bgModes[3] = {
-        htr("dlg.prefs.bg_mode_tile"), htr("dlg.prefs.bg_mode_stretch"), htr("dlg.prefs.bg_mode_center") };
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode_tile")).c_str()),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode_stretch")).c_str()),
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode_center")).c_str()) };
     auto* bgMode = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, bgModes);
     bgMode->SetSelection(std::clamp(g_cfg.bg_image_mode, 0, 2));
-    dispGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.bg_mode")),
-                  0, wxALIGN_CENTER_VERTICAL);
-    dispGrid->Add(bgMode);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_mode")).c_str())));
+    grid->Add(bgMode);
 
     auto* sliderDim = new wxSlider(&dlg, wxID_ANY,
         static_cast<int>(std::clamp(g_cfg.bg_image_dim, 0.0f, 1.0f) * 100.0f + 0.5f),
         0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_LABELS);
-    dispGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.bg_dim")),
-                  0, wxALIGN_CENTER_VERTICAL);
-    dispGrid->Add(sliderDim);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_dim")).c_str())));
+    grid->Add(sliderDim);
 
-    auto* chkToc = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.show_toc"));
+    auto* chkToc = new wxCheckBox(&dlg, wxID_ANY, L"显示目录");
     chkToc->SetValue(g_cfg.displayTOC);
-    auto* chkStatus = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.show_statusbar"));
+    auto* chkStatus = new wxCheckBox(&dlg, wxID_ANY, L"显示状态栏");
     chkStatus->SetValue(g_cfg.displayStatusBar);
-    auto* chkScroll = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.show_scrollbar"));
+    auto* chkScroll = new wxCheckBox(&dlg, wxID_ANY, L"显示滚动条");
     chkScroll->SetValue(g_cfg.displayScrollBar);
-    auto* chkMenu = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.show_menubar"));
+    auto* chkMenu = new wxCheckBox(&dlg, wxID_ANY, L"显示菜单栏");
     chkMenu->SetValue(g_cfg.displayMenuBar);
-
-    auto* panelGrid = new wxFlexGridSizer(2, ui.space_xs, ui.space_md);
-    panelGrid->Add(chkToc);
-    panelGrid->Add(chkStatus);
-    panelGrid->Add(chkScroll);
-    panelGrid->Add(chkMenu);
-
-    dispBox->Add(dispGrid, 0, wxALL | wxEXPAND, ui.space_md);
-    dispBox->Add(panelGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM, ui.space_md);
-    root->Add(dispBox, 0, wxALL | wxEXPAND, ui.space_sm);
-
-    // ---- 行为组（数据目录 / 标签会话恢复） ----
-    auto* behBox = new wxStaticBoxSizer(wxVERTICAL, &dlg, htr("dlg.prefs.section.behavior"));
-    auto* behGrid = new wxFlexGridSizer(2, ui.space_sm, ui.space_md);
-    // P5：自定义数据保存位置（记录库目录；空 = 默认文档目录下 appName/data）。
-    auto* dirPicker = new wxDirPickerCtrl(&dlg, wxID_ANY,
-        wxString::FromUTF8(g_cfg.data_dir), htr("dlg.prefs.data_dir"),
-        wxDefaultPosition, wxDefaultSize,
-        wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
-    behGrid->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.data_dir")),
-                 0, wxALIGN_CENTER_VERTICAL);
-    behGrid->Add(dirPicker);
-    behBox->Add(behGrid, 0, wxALL | wxEXPAND, ui.space_md);
-
-    auto* chkRestore = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.restore_tabs"));
+    auto* chkRestore = new wxCheckBox(&dlg, wxID_ANY, L"启动时恢复上次标签会话");
     chkRestore->SetValue(g_cfg.restore_last_tabs);
-    behBox->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxBOTTOM, ui.space_md);
-    behBox->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.data_dir_hint")),
-                0, wxLEFT | wxRIGHT, ui.space_md);
-    behBox->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.prefs.bg_hint")),
-                0, wxLEFT | wxRIGHT | wxBOTTOM, ui.space_md);
-    root->Add(behBox, 0, wxALL | wxEXPAND, ui.space_sm);
+
+    root->Add(grid, 0, wxALL, 10);
+    root->Add(chkToc, 0, wxLEFT | wxRIGHT, 10);
+    root->Add(chkStatus, 0, wxLEFT | wxRIGHT, 10);
+    root->Add(chkScroll, 0, wxLEFT | wxRIGHT, 10);
+    root->Add(chkMenu, 0, wxLEFT | wxRIGHT, 10);
+    root->Add(chkRestore, 0, wxLEFT | wxRIGHT, 10);
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.data_dir_hint")).c_str())),
+        0, wxLEFT | wxRIGHT, 10);
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.bg_hint")).c_str())),
+        0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
-    root->Add(btns, 0, wxALL | wxEXPAND, ui.space_md);
+    root->Add(btns, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
     dlg.Fit();
 
@@ -2992,10 +2769,6 @@ void show_preferences_dialog()
 
     g_cfg.font_size = spinFont->GetValue();
     g_cfg.line_height = static_cast<float>(spinLine->GetValue());
-    g_cfg.paragraph_spacing_px = spinPara->GetValue();
-    g_cfg.first_line_indent_em = static_cast<float>(spinIndent->GetValue());
-    g_cfg.text_align_justify = chkJustify->GetValue();
-    g_cfg.body_font_override = chkOverrideSize->GetValue();
     theme::apply(comboTheme->GetSelection());
     g_cfg.displayTOC = chkToc->GetValue();
     g_cfg.displayStatusBar = chkStatus->GetValue();
@@ -3057,27 +2830,30 @@ void show_font_dialog()
     int sel = find_face(wxString::FromUTF8(g_cfg.font_name));
     if (sel == wxNOT_FOUND) sel = find_face(wxString::FromUTF8(g_cfg.default_font_name));
 
-    const auto& uiTok = theme::ui();
-    wxDialog dlg(parent_frame(), wxID_ANY, htr("dlg.font.caption"),
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.font.caption")).c_str()),
         wxDefaultPosition, wxSize(440, 480));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    root->Add(new wxStaticText(&dlg, wxID_ANY, htr("dlg.font.available")),
-        0, wxALL, uiTok.space_md);
+    root->Add(new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.font.available")).c_str())),
+        0, wxALL, 10);
 
     auto* list = new wxListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(400, 240), faces);
     if (sel >= 0) list->SetSelection(sel);
-    root->Add(list, 1, wxLEFT | wxRIGHT | wxEXPAND, uiTok.space_md);
+    root->Add(list, 1, wxLEFT | wxRIGHT | wxEXPAND, 10);
 
-    auto* preview = new wxStaticText(&dlg, wxID_ANY, htr("dlg.font.preview_text"),
+    auto* preview = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.font.preview_text")).c_str()),
         wxDefaultPosition, wxSize(400, 64), wxALIGN_CENTER);
     preview->SetMinSize(wxSize(400, 64));
-    root->Add(preview, 0, wxALL | wxEXPAND, uiTok.space_md);
+    root->Add(preview, 0, wxALL | wxEXPAND, 10);
 
     // 覆盖开关沿用 legacy 语义：勾选后忽略书内字体族，强制使用所选系统族。
-    auto* chkOverride = new wxCheckBox(&dlg, wxID_ANY, htr("dlg.prefs.override_font"));
+    auto* chkOverride = new wxCheckBox(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr("dlg.prefs.override_font")).c_str()));
     chkOverride->SetValue(g_cfg.body_font_family_override);
-    root->Add(chkOverride, 0, wxLEFT | wxRIGHT, uiTok.space_md);
+    root->Add(chkOverride, 0, wxLEFT | wxRIGHT, 10);
 
     auto apply_preview = [list, preview]() {
         const int i = list->GetSelection();
@@ -3091,7 +2867,7 @@ void show_font_dialog()
     apply_preview();
 
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
-    root->Add(btns, 0, wxALL | wxEXPAND, uiTok.space_md);
+    root->Add(btns, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
     dlg.Fit();
 
@@ -3225,27 +3001,26 @@ void show_stats_dialog()
        << "  ｜ " << std::string(lang::tr("stats.summary.books_count")) << data.bookCount
        << "\n" << std::string(lang::tr("stats.summary.daily_avg"))
        << stats_fmt_duration(dayAvg)
-       << "　" << lang::tr("stats.current_open_count") << rec.openCount
-       << "　" << lang::tr("stats.current_words") << rec.totalWords;
-    const auto& uiTok = theme::ui();
+       << "　当前书打开次数：" << rec.openCount
+       << "　当前书字数：" << rec.totalWords;
     root->Add(new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(os.str().c_str())),
-        0, wxALL, uiTok.space_md);
+        0, wxALL, 10);
 
     // B6 #7：近 7 日时长柱状图（wxDC 自绘面板）
     auto* chart = new StatsChartPanel(&dlg);
     chart->SetData(&data);
     chart->SetMinSize(wxSize(560, 180));
-    root->Add(chart, 0, wxLEFT | wxRIGHT | wxEXPAND, uiTok.space_md);
+    root->Add(chart, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
 
     root->Add(new wxStaticText(&dlg, wxID_ANY,
                   wxString::FromUTF8(std::string(lang::tr("stats.books.title")).c_str())),
-              0, wxLEFT | wxRIGHT | wxTOP, uiTok.space_md);
+              0, wxLEFT | wxRIGHT | wxTOP, 10);
 
     // B6 #7：Top10 占比条列表（wxDC 自绘面板）
     auto* books = new StatsBookList(&dlg);
     books->SetData(&data);
     books->SetMinSize(wxSize(560, books->SuggestHeight()));
-    root->Add(books, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, uiTok.space_md);
+    root->Add(books, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
 
     // P5：CSV 导出按钮与 OK 并列（导出通道入口与现有汇总/图表同框）。
     auto* btnCsv = new wxButton(&dlg, wxID_ANY,
@@ -3257,7 +3032,7 @@ void show_stats_dialog()
     btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
     btnRow->AddStretchSpacer(1);
     btnRow->Add(btns, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL);
-    root->Add(btnRow, 0, wxALL | wxEXPAND, uiTok.space_md);
+    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
     dlg.SetMinSize(wxSize(600, -1));
     dlg.Fit();
@@ -3267,15 +3042,15 @@ void show_stats_dialog()
 // ---- 书签（#39：落记录 + 列表跳转） ----
 void add_bookmark()
 {
-    if (!g_recorder) { set_status_text(lang::tr("status.recorder_unavailable")); return; }
+    if (!g_recorder) { set_status_text("recorder unavailable"); return; }
     std::string label;
     if (g_host.book) label = g_host.book->get_chapter_name_by_id(g_host.cur_spine);
-    if (label.empty()) label = lang::tr("tab.untitled");
+    if (label.empty()) label = "Chapter " + std::to_string(g_host.cur_spine + 1);
     if (g_recorder->addBookmark(g_host.cur_spine, static_cast<int>(g_host.scroll_y), label)) {
-        set_status_text(lang::tr("status.bookmark_added") + label);
+        set_status_text("bookmark added: " + label);
         if (g_host.bookmarksChanged) g_host.bookmarksChanged();
     } else {
-        set_status_text(lang::tr("status.bookmark_failed"));
+        set_status_text("bookmark failed");
     }
 }
 
@@ -3284,8 +3059,7 @@ std::vector<std::string> bookmark_labels()
     std::vector<std::string> out;
     if (!g_recorder) return out;
     for (const auto& b : g_recorder->listBookmarks())
-        out.push_back(b.label + " · " + lang::tr("bookmark.chapter_prefix")
-                      + std::to_string(b.spine_id + 1) + lang::tr("bookmark.chapter_suffix"));
+        out.push_back(b.label + " · 第" + std::to_string(b.spine_id + 1) + "章");
     return out;
 }
 
@@ -3305,9 +3079,9 @@ bool jump_bookmark(int index)
 // ---- 图片窗（#10：章节已解码图片；wxDialog + wxBitmap 缩放拖拽） ----
 void show_image_dialog()
 {
-    if (!g_host.container) { wxMessageBox(htr("status.no_image"), htr("image.title")); return; }
+    if (!g_host.container) { wxMessageBox(L"当前无书籍", L"图片窗"); return; }
     const auto& imgs = g_host.container->images();
-    if (imgs.empty()) { set_status_text(lang::tr("status.no_image")); return; }
+    if (imgs.empty()) { set_status_text("chapter has no image"); return; }
 
     const auto& src = imgs.begin()->second;
     if (src.w <= 0 || src.h <= 0 || src.rgba.empty()) return;
@@ -3334,14 +3108,11 @@ void show_image_dialog()
     g_host.imageDrag = wxPoint(0, 0);
     g_host.imageDragging = false;
 
-    const auto& uiTok = theme::ui();
-    g_host.imageDlg = new wxDialog(parent_frame(), wxID_ANY, htr("image.title"),
+    g_host.imageDlg = new wxDialog(parent_frame(), wxID_ANY, L"图片预览",
         wxDefaultPosition, wxSize(640, 480));
     g_host.imageBmp = new wxStaticBitmap(g_host.imageDlg, wxID_ANY, wxBitmap(g_host.image));
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(g_host.imageBmp, 1, wxEXPAND);
-    sizer->Add(new wxStaticText(g_host.imageDlg, wxID_ANY, htr("image.hint")),
-               0, wxALL | wxALIGN_LEFT, uiTok.space_sm);
     g_host.imageDlg->SetSizer(sizer);
 
     auto repaint_image = [] {
@@ -3398,9 +3169,9 @@ void screenshot_to_file()
     std::strftime(name, sizeof(name), "sr_shot_%Y%m%d_%H%M%S.png", std::localtime(&t));
     const std::string path = dir + name;
     if (bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG))
-        set_status_text(lang::tr("status.screenshot_ok") + path);
+        set_status_text("screenshot: " + path);
     else
-        set_status_text(lang::tr("status.screenshot_failed"));
+        set_status_text("screenshot failed");
 }
 
 void toggle_menubar()
@@ -3474,19 +3245,6 @@ void poll_test_hooks()
                 std::fwrite(csv.data(), 1, csv.size(), fp);
                 std::fclose(fp);
             }
-        }
-    }
-    // UIUX 批冒烟钩子：图片预览对话框 / 查找条（与既有钩子同模式，独立配置目录隔离）。
-    {
-        if (std::filesystem::exists(dir + "sr_test_image.txt")) {
-            std::filesystem::remove(dir + "sr_test_image.txt");
-            show_image_dialog();
-        }
-    }
-    {
-        if (std::filesystem::exists(dir + "sr_test_find.txt")) {
-            std::filesystem::remove(dir + "sr_test_find.txt");
-            open_find_bar();
         }
     }
 }

@@ -60,9 +60,6 @@ void show_preferences_dialog();
 // g_cfg.font_name 并经既有排版通道重排，TOML 持久化）。
 void show_font_dialog();
 
-// 关于对话框（dlg.about.* 语言包文案；纯 wx 中性件）。
-void show_about_dialog();
-
 // 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
 void show_stats_dialog();
 
