@@ -215,9 +215,18 @@ stats.chart.title|Daily reading time (last 7 days)
 stats.chart.empty|No reading in the last 7 days
 stats.chart.no_db|Time.db not found (no reading data)
 stats.day.today|Today
-stats.books.title|Top 10 books by reading time
+stats.books.title|Books by reading time
 stats.books.empty|(Books.db has no records or is unreadable)
 stats.book.unknown|(unknown book)
+stats.tab.overview|Overview
+stats.tab.books|Books
+stats.tab.calendar|Calendar & Activity
+stats.summary.longest|Longest session:
+stats.trend.title|Reading trend (last 30 days)
+stats.hour.title|Hour-of-day distribution
+stats.heat.title|Reading calendar (last 120 days)
+stats.book.words_unit|words
+stats.book.orphan|deleted
 stats.books.line|%llu. %s %s %d%%  | total: %s  | last read: %s
 stats.rel.yesterday|yesterday
 stats.rel.days_ago|%lld days ago

@@ -8,6 +8,7 @@
 // 测试目录经 fs::temp_directory_path 隔离，不触碰真实记录库。
 
 #include "ReadingRecorder.h"
+#include "StatsModel.h"
 #include "../platform/Platform.h"
 
 #include <sqlite3.h>
@@ -54,12 +55,14 @@ static std::string col_text(sqlite3_stmt* s, int i) {
 }
 
 // 固定时间线：day1 / day2（跨天），单位微秒。
-static constexpr int64_t DAY1 = 1763913600LL * 1'000'000;
-static constexpr int64_t DAY2 = DAY1 + 86'400LL * 1'000'000;
+static constexpr int64_t US = 1'000'000;
+static constexpr int64_t DAY1 = 1763913600LL * US;
+static constexpr int64_t DAY2 = DAY1 + 86'400LL * US;
 
 static const char* kPathA = "D:/books/a.epub";
 static const char* kPathB = "D:/books/b.epub";
 static const char* kPathC = "D:/books/c.epub";   // 已删除书（孤儿碎片）
+static const char* kPathD = "D:/books/d.epub";   // 在册但零碎片（缓存兜底）
 
 static void build_legacy_fixture(const fs::path& dir)
 {
@@ -109,7 +112,6 @@ static void build_legacy_fixture(const fs::path& dir)
     struct Frag { const char* path; const char* title; const char* author;
                   int spine; const char* chapter; int64_t s; int64_t e; int64_t dur; };
     // duration 列与真实库一致存微秒（getTotalTime 对外折算秒）。
-    constexpr int64_t US = 1'000'000;
     const std::vector<Frag> frags = {
         // A：多章，跨 day1/day2
         { kPathA, "Book A", "Alpha", 0, "ch0", DAY1,       DAY1 + 600 * US,  600 * US },
@@ -492,12 +494,182 @@ static void test_anchor_roundtrip()
     std::printf("[ANCHOR_ROUNDTRIP] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// ---- 统计模型多书语料（StatsModel 聚合口径回归） ----
+static void build_stats_multibook_fixture(const fs::path& dir)
+{
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    // Books.db：A/B/D 在册（C 已删，不入册）；A 缓存 total_time_s 与碎片合计刻意
+    // 不一致（1790 vs 1800），用于核对排行口径以 Time.db 碎片为事实源。
+    sqlite3* book = open_rw(dir / "Books.db");
+    exec(book, R"(
+        CREATE TABLE books(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, title TEXT, author TEXT,
+            open_count INTEGER DEFAULT 0, total_words INTEGER DEFAULT 0,
+            last_spine_id INTEGER DEFAULT 0, last_offset INTEGER DEFAULT 0,
+            font_size INTEGER DEFAULT 0, line_height_mul REAL DEFAULT 0.0,
+            doc_width INTEGER DEFAULT 0, total_time_s INTEGER DEFAULT 0,
+            first_open_us INTEGER DEFAULT 0, last_open_us INTEGER DEFAULT 0,
+            enable_epub_css INTEGER DEFAULT 1, enable_global_css INTEGER DEFAULT 0,
+            enable_custom_font INTEGER DEFAULT 0, custom_font_name TEXT,
+            anchor_ratio REAL DEFAULT -1.0, anchor_fingerprint TEXT, anchor_snippet TEXT);
+    )");
+    sqlite3_stmt* ins = nullptr;
+    sqlite3_prepare_v2(book,
+        "INSERT INTO books(path,title,author,open_count,total_words,total_time_s,last_open_us)"
+        " VALUES(?,?,?,?,?,?,?);", -1, &ins, nullptr);
+    auto bindBook = [&](const char* p, const char* t, const char* a,
+                        int oc, int tw, int tts, int64_t last) {
+        sqlite3_bind_text(ins, 1, p, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins, 2, t, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins, 3, a, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(ins, 4, oc);
+        sqlite3_bind_int(ins, 5, tw);
+        sqlite3_bind_int64(ins, 6, tts);
+        sqlite3_bind_int64(ins, 7, last);
+        sqlite3_step(ins); sqlite3_reset(ins); sqlite3_clear_bindings(ins);
+    };
+    bindBook(kPathA, "Book A", "Alpha", 5, 12000, 1790, DAY2);
+    bindBook(kPathB, "Book B", "Beta",  2,  3000,  600, DAY1 + 7800LL * US);
+    bindBook(kPathD, "Book D", "Delta", 3,  8000,   42, DAY1);
+    sqlite3_finalize(ins);
+    sqlite3_close(book);
+
+    // Time.db v2：A 多章跨天 / B 同章两段 / C 孤儿两段 / D 零碎片。
+    sqlite3* time = open_rw(dir / "Time.db");
+    exec(time, R"(
+        CREATE TABLE reading_time(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER,
+            snap_path TEXT, snap_title TEXT, snap_authors TEXT,
+            spine_id INTEGER, current_chapter TEXT,
+            start_time INTEGER, end_time INTEGER, duration INTEGER);
+    )");
+    struct Frag { int64_t bid; const char* sp; const char* st; const char* sa;
+                  int spine; const char* ch; int64_t s; int64_t e; int64_t dur; };
+    const std::vector<Frag> frags = {
+        { 1, nullptr, nullptr, nullptr, 0, "ch0", DAY1,               DAY1 + 600LL * US,              600LL * US },
+        { 1, nullptr, nullptr, nullptr, 1, "ch1", DAY1 + 1200LL * US, DAY1 + 1200LL * US + 480LL * US, 480LL * US },
+        { 1, nullptr, nullptr, nullptr, 2, "ch2", DAY2,               DAY2 + 720LL * US,              720LL * US },
+        { 2, nullptr, nullptr, nullptr, 0, "ch0", DAY1 + 7200LL * US, DAY1 + 7200LL * US + 300LL * US, 300LL * US },
+        { 2, nullptr, nullptr, nullptr, 0, "ch0", DAY1 + 7800LL * US, DAY1 + 7800LL * US + 300LL * US, 300LL * US },
+        { 0, kPathC, "Deleted Book", "Gamma", 0, "ch0", DAY1 + 10000LL * US, DAY1 + 10000LL * US + 500LL * US, 500LL * US },
+        { 0, kPathC, "Deleted Book", "Gamma", 1, "ch1", DAY2 + 5000LL * US,  DAY2 + 5000LL * US + 250LL * US, 250LL * US },
+    };
+    sqlite3_prepare_v2(time,
+        "INSERT INTO reading_time(book_id,snap_path,snap_title,snap_authors,spine_id,"
+        " current_chapter,start_time,end_time,duration) VALUES(?,?,?,?,?,?,?,?,?);",
+        -1, &ins, nullptr);
+    for (const auto& f : frags) {
+        if (f.bid > 0) {
+            sqlite3_bind_int64(ins, 1, f.bid);
+            sqlite3_bind_null(ins, 2); sqlite3_bind_null(ins, 3); sqlite3_bind_null(ins, 4);
+        } else {
+            sqlite3_bind_null(ins, 1);
+            sqlite3_bind_text(ins, 2, f.sp, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 3, f.st, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 4, f.sa, -1, SQLITE_TRANSIENT);
+        }
+        sqlite3_bind_int(ins, 5, f.spine);
+        sqlite3_bind_text(ins, 6, f.ch, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(ins, 7, f.s);
+        sqlite3_bind_int64(ins, 8, f.e);
+        sqlite3_bind_int64(ins, 9, f.dur);
+        sqlite3_step(ins); sqlite3_reset(ins); sqlite3_clear_bindings(ins);
+    }
+    sqlite3_finalize(ins);
+    sqlite3_close(time);
+}
+
+static const stats_model::BookStat* find_book(const stats_model::Model& m, const std::string& key)
+{
+    for (const auto& b : m.books) if (b.key == key) return &b;
+    return nullptr;
+}
+
+static void test_stats_multibook()
+{
+    const fs::path dir = fs::temp_directory_path() / "sr_stats_multibook";
+    build_stats_multibook_fixture(dir);
+    const stats_model::Model m = stats_model::load(u8(dir));
+
+    CHECK(m.timeOk);
+    CHECK(m.booksOk);
+    CHECK(m.bookCount == 3);
+    CHECK(m.totalSec == 3150);
+
+    const stats_model::BookStat* a = find_book(m, kPathA);
+    CHECK(a != nullptr);
+    CHECK(a && a->orphan == false);
+    CHECK(a && a->totalSec == 1800);
+    CHECK(a && a->cachedTotalSec == 1790);   // 缓存口径与碎片口径分离，排行取碎片
+    CHECK(a && a->openCount == 5);
+    CHECK(a && a->totalWords == 12000);
+    CHECK(a && a->sessionCount == 2);
+    CHECK(a && a->avgSessionSec == 900);
+
+    const stats_model::BookStat* c = find_book(m, kPathC);
+    CHECK(c != nullptr);
+    CHECK(c && c->orphan == true);
+    CHECK(c && c->totalSec == 750);
+    CHECK(c && c->openCount == 0);
+    CHECK(c && c->totalWords == 0);
+    CHECK(c && c->title == "Deleted Book");
+    CHECK(c && c->sessionCount == 2);
+
+    const stats_model::BookStat* b = find_book(m, kPathB);
+    CHECK(b != nullptr);
+    CHECK(b && b->totalSec == 600);
+    CHECK(b && b->openCount == 2);
+    CHECK(b && b->sessionCount == 1);
+
+    const stats_model::BookStat* d = find_book(m, kPathD);
+    CHECK(d != nullptr);
+    CHECK(d && d->fragUs == 0);
+    CHECK(d && d->totalSec == 42);           // 零碎片在册书：缓存兜底入列
+    CHECK(d && d->openCount == 3);
+    CHECK(d && d->totalWords == 8000);
+
+    // 排行：碎片时长 desc；孤儿 C 夹在 A/B 之间，删书不丢排行。
+    CHECK(m.books.size() == 4);
+    CHECK(m.books[0].key == kPathA);
+    CHECK(m.books[1].key == kPathC);
+    CHECK(m.books[2].key == kPathB);
+    CHECK(m.books[3].key == kPathD);
+
+    // 时段分布合计 = 总碎片时长；热力图覆盖两个有阅读日。
+    int64_t hourUs = 0;
+    for (auto v : m.hourUs) hourUs += v;
+    CHECK(hourUs == 3150LL * US);
+    CHECK(m.heatDays.size() == 2);
+    CHECK(m.longestSessionUs > 0);
+
+    std::printf("[STATS_MULTIBOOK] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+static void test_stats_empty()
+{
+    const fs::path dir = fs::temp_directory_path() / "sr_stats_empty";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const stats_model::Model m = stats_model::load(u8(dir));
+    CHECK(!m.timeOk);
+    CHECK(!m.booksOk);
+    CHECK(m.totalSec == 0);
+    CHECK(m.bookCount == 0);
+    CHECK(m.books.empty());
+    std::printf("[STATS_EMPTY] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main()
 {
     test_migrate_legacy();
     test_fresh_install();
     test_roundtrip_persistence();
     test_anchor_roundtrip();
+    test_stats_multibook();
+    test_stats_empty();
     std::printf("TEST_RECORDER_MIGRATION: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

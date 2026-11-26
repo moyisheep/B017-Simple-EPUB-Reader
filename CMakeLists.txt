@@ -329,15 +329,19 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(recorder STATIC
     src/ReadingRecorder/ReadingRecorder.cpp
+    src/SimpleReader/StatsModel.cpp
 )
 target_include_directories(recorder
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
 )
 target_link_libraries(recorder
     PUBLIC
         ${SR_SQLITE_TARGET}
 )
+# std::localtime 弃用告警在 MSVC 下静默（POSIX 下该宏忽略）；统计聚合在 UI 线程执行。
+target_compile_definitions(recorder PUBLIC _CRT_SECURE_NO_WARNINGS)
 target_compile_features(recorder PUBLIC cxx_std_17)
 set(SR_RECORDER_TARGET recorder)
 

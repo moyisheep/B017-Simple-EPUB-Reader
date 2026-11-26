@@ -1,0 +1,69 @@
+// StatsModel.h — 阅读统计中性数据面（只读 sqlite3 + 标准库，双平台同源）。
+//
+// 口径约定（与 ReadingRecorder Time.db v2 / Books.db 对齐）：
+//   - 时长事实源 = Time.db 碎片（reading_time.duration，微秒）；Books.db 的
+//     total_time_s 为每书内存累计缓存，仅作对照/兜底，不参与排行汇总。
+//   - 活书碎片：book_id 引用 books.id，元数据（书名/作者/开书次数/字数/最后
+//     打开时间）由 Books.db 行补齐；孤儿碎片：书已不在 Books.db，走
+//     snap_path/snap_title/snap_authors 快照列；book_id 指向已失效行的碎片按
+//     失联孤儿处理（标题回退未知书名）。
+//   - 本模块不接触 wx / 平台路径 / 宽字符；目录以 UTF-8 窄串传入。
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace stats_model {
+
+struct BookStat {
+    std::string key;          // 分组稳定键：活书=path；孤儿=snap_path；失联=book:<id>
+    std::string path;
+    std::string title;
+    std::string author;
+    bool        orphan = false;      // 碎片在册书已不在 Books.db（含失联 book_id）
+    int64_t     fragUs = 0;          // Time.db 碎片合计（微秒）
+    int64_t     totalSec = 0;       // 碎片合计折算秒（四舍五入，排行/占比口径）
+    int64_t     cachedTotalSec = 0;  // Books.db total_time_s 缓存值（对照用，不参与排行）
+    int         openCount = 0;       // Books.db open_count（孤儿/失联为 0）
+    int         totalWords = 0;      // Books.db total_words（孤儿/失联为 0）
+    int64_t     lastOpenUs = 0;      // Books.db last_open_us；孤儿取碎片最大 end_time
+    int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似值）
+    int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
+    int64_t     longestSessionUs = 0;// 本书最长会话（微秒）
+};
+
+struct DayBucket {
+    int64_t dayNum = 0;   // 本地日序号（epoch day，吸附天中点，见实现）
+    int64_t us = 0;
+};
+
+struct Model {
+    bool    timeOk  = false;   // Time.db 可打开
+    bool    booksOk = false;   // Books.db 可打开
+    int64_t totalSec = 0;      // 全部碎片合计（秒，含孤儿）
+    int64_t todaySec = 0;
+    int64_t weekSec  = 0;
+    int64_t monthSec = 0;
+    int64_t dayAvgSec = 0;     // 近 7 日合计 / 近 7 日活跃天数
+    int     streak = 0;         // 连续阅读天数（今天未读则从昨天起算）
+    int     bookCount = 0;      // Books.db 在册书目数（全表计数，不受 TopN 截断）
+    int     activeDays = 0;     // 近 7 日有阅读的天数
+    double  day7Sec[7] = {};    // index 0 = 6 天前，6 = 今天
+    std::string day7Label[7];
+    int64_t day7Num[7] = {};
+    std::vector<BookStat> books;        // 按碎片时长 desc，零碎片在册书排在末尾
+    std::vector<DayBucket> last30;      // 近 30 天趋势（旧 → 新，含今天，无阅读为 0）
+    std::vector<DayBucket> heatDays;    // 热力图：所有有阅读记录的日（旧 → 新）
+    std::array<int64_t, 24> hourUs{};  // 时段分布（24h，按碎片开始时刻本地小时归属）
+    int64_t longestSessionUs = 0;       // 全局最长单次阅读（微秒）
+    std::map<int64_t, double> perDayUs; // 日序号 → 微秒（streak / 热力图推导用）
+};
+
+// 读取目录下 Books.db / Time.db（只读）。库缺失/不可读时对应 Ok=false，
+// 其余维度按空数据返回，不抛异常。
+Model load(const std::string& dir8);
+
+} // namespace stats_model

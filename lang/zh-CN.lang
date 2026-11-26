@@ -213,9 +213,18 @@ stats.chart.title|近 7 日每日阅读时长
 stats.chart.empty|近 7 日暂无阅读记录
 stats.chart.no_db|未找到 Time.db（暂无阅读数据）
 stats.day.today|今天
-stats.books.title|每本书累计阅读时长 Top 10
+stats.books.title|书目阅读时长排行
 stats.books.empty|（Books.db 无记录或不可读）
 stats.book.unknown|（未知书名）
+stats.tab.overview|概览
+stats.tab.books|书目
+stats.tab.calendar|日历与行为
+stats.summary.longest|最长单次：
+stats.trend.title|近 30 天阅读趋势
+stats.hour.title|24 小时时段分布
+stats.heat.title|阅读日历（近 120 天）
+stats.book.words_unit|字
+stats.book.orphan|已删除
 stats.books.line|%llu. 《%s》 %s %d%% ｜ 累计：%s ｜ 最后阅读：%s
 stats.rel.yesterday|昨天
 stats.rel.days_ago|%lld 天前

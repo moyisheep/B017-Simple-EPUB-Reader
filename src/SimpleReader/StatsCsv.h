@@ -24,6 +24,8 @@ struct BookRow {
     std::string lastRead;     // 最后阅读日期（YYYY-MM-DD；未知为空串）
     int         openCount = 0;
     int         totalWords = 0;
+    int         sessions = 0;       // 会话段数（30 分钟间隔切分，近似）
+    int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
 };
 
 struct DayRow {
@@ -41,6 +43,7 @@ struct Report {
     int     bookCount = 0;
     int     activeDays = 0;   // 近 7 日有阅读的天数
     int64_t dayAvgSec = 0;
+    int64_t longestSessionSec = 0;
     std::vector<BookRow> books;
     std::vector<DayRow>  days;
 };

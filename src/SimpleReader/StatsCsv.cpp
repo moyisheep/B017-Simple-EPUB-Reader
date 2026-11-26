@@ -66,11 +66,13 @@ std::string build_report(const Report& r)
     append_row(out, {"book_count", i64(r.bookCount)});
     append_row(out, {"active_days_last7", i64(r.activeDays)});
     append_row(out, {"daily_avg_seconds", i64(r.dayAvgSec)});
+    append_row(out, {"longest_session_seconds", i64(r.longestSessionSec)});
 
     // ---- 书目段（占比按总阅读时长折算；总时长为 0 时记 0）----
     append_row(out, {"section", "books"});
     append_row(out, {"rank", "title", "author", "open_count", "total_words",
-                     "total_seconds", "share_pct", "last_read", "path"});
+                     "total_seconds", "share_pct", "sessions", "avg_session_sec",
+                     "last_read", "path"});
     for (size_t i = 0; i < r.books.size(); ++i) {
         const BookRow& b = r.books[i];
         int share = 0;
@@ -81,6 +83,7 @@ std::string build_report(const Report& r)
             b.title, b.author,
             i64(b.openCount), i64(b.totalWords),
             i64(b.totalSec), i64(share),
+            i64(b.sessions), i64(b.avgSessionSec),
             b.lastRead, b.path });
     }
 

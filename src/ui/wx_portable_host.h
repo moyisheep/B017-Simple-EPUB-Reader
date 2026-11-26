@@ -66,7 +66,7 @@ void show_preferences_dialog(int initialPage = 0);
 void show_font_dialog();
 
 // 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
-void show_stats_dialog();
+void show_stats_dialog(int initialPage = 0);
 
 // 图片窗（#10：章节已解码图片的 wxDialog + wxBitmap 缩放拖拽）。
 void show_image_dialog();
