@@ -76,18 +76,9 @@ public:
     int64_t getTotalTime();
     int64_t getBookTotalTime() const;
 
-    // ---- D1 书签 ----
-    struct Bookmark {
-        int64_t id = -1;
-        int      spine_id = 0;
-        int      offset = 0;
-        int64_t  created_us = 0;
-        std::string label;      // 章节名（跳转列表展示用）
-    };
-    bool addBookmark(int spine_id, int offset, const std::string& label);
+    // 注：用户书签功能已退役（纯阅读器定位）；bookmarks 表 DDL 保留在老库中不动，
+    // 本类不再读写该表。
     static bool rec_dbg();   // REC_DEBUG=1 → stderr 诊断
-    bool removeBookmark(int64_t id);
-    std::vector<Bookmark> listBookmarks();
 
     // v1 Settings.db 只读迁移：打开 <dbPath8> 旧库（只读、不建表、不写盘），
     // 九开关读入 out；库缺失/缺表/无行时 out 保留默认值。返回 false 仅代表

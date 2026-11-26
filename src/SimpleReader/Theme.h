@@ -22,14 +22,14 @@ struct ThemeTokens {
     ColorRGBA8 border;           // 边框
     ColorRGBA8 hover_bg;         // 悬停行
     ColorRGBA8 selection_bg;     // 选中行（目录）
-    ColorRGBA8 scrollbar_track;  // 滚动条底
-    ColorRGBA8 scrollbar_dot;    // 章节点
-    ColorRGBA8 scrollbar_active; // 当前章节点
-    // 滚动条滑块三态（v2）：常态低调中性灰；悬停滑块（未拖动）中性加深，不点亮
-    // 主题色；拖动中才用 accent 点亮。DotNavPanel 与主滚动条共用同一套语言。
-    ColorRGBA8 scrollbar_thumb;       // 常态滑块
-    ColorRGBA8 scrollbar_thumb_hover;  // 悬停滑块（未拖动）
-    ColorRGBA8 scrollbar_thumb_drag;   // 拖动滑块（accent 点亮）
+    // 文档区滚动条为 wx 原生标准件，平台绘制、随 Appearance 亮暗适配，不占主题 token。
+    // v2：查找浮层样式（右上角弹出；背景/常态描边/聚焦描边，聚焦取 accent 变体）。
+    ColorRGBA8 find_popup_bg;
+    ColorRGBA8 find_popup_border;
+    ColorRGBA8 find_popup_focus;
+    // v2：状态栏底色（第三层面板：介于窗口层与正文层之间）；文字两级沿用
+    // text_primary（章节/主字段）与 text_secondary（右侧排版元信息）。
+    ColorRGBA8 status_bg;
     Color4F content_bg;        // 正文背景（可移植渲染色）
 };
 

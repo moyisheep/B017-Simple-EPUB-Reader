@@ -56,7 +56,6 @@ static void fill_all(AppSettings& s)
     s.displayStatusBar = false;
     s.displayMenuBar = false;
     s.displayScrollBar = false;
-    s.displayToolbar = false;
     s.displayFrameRate = false;
     s.autoscroll_px = 55;
     // [comic]
@@ -121,7 +120,6 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.displayStatusBar == b.displayStatusBar);
     CHECK(a.displayMenuBar == b.displayMenuBar);
     CHECK(a.displayScrollBar == b.displayScrollBar);
-    CHECK(a.displayToolbar == b.displayToolbar);
     CHECK(a.displayFrameRate == b.displayFrameRate);
     CHECK(a.autoscroll_px == b.autoscroll_px);
     CHECK(a.comic_rtl == b.comic_rtl);

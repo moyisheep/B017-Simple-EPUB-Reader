@@ -374,14 +374,14 @@ if(SIMPLEADER_BUILD_WX)
     # Linux：apt libwxgtk3.2-dev 无 CONFIG → FindwxWidgets 模块（wx-config 探测），
     # 库列表经 SR_WX_LIBS 传入 target_link_libraries。
     if(WIN32)
-        find_package(wxWidgets CONFIG QUIET COMPONENTS core base aui)
+        find_package(wxWidgets CONFIG QUIET COMPONENTS core base)
         if(NOT wxWidgets_FOUND)
             message(FATAL_ERROR
                 "app_wx 是唯一主壳，需要 wxWidgets（Windows: vcpkg wxwidgets / wxMSW；"
                 "Linux: apt install libwxgtk3.2-dev）。请安装后重新配置。")
         endif()
-        # S-1：标签栏用 wxAuiNotebook（wx::aui），须显式链接（wx::core 不传递 aui）
-        set(SR_WX_LIBS wx::core wx::base wx::aui)
+        # 标签栏为 wxNotebook（core），未使用 wxAuiNotebook/aui，无需链接 wx::aui。
+        set(SR_WX_LIBS wx::core wx::base)
     else()
         find_package(wxWidgets MODULE REQUIRED COMPONENTS core base)
         set(SR_WX_LIBS ${wxWidgets_LIBRARIES})
@@ -403,6 +403,7 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Timer.cpp
         src/SimpleReader/Lang.cpp
         src/SimpleReader/Commands.cpp
+        src/SimpleReader/HomepageTemplate.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -505,6 +506,9 @@ if(SIMPLEADER_BUILD_WX)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/lang
                     $<TARGET_FILE_DIR:app_wx>/lang
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/res
+                    $<TARGET_FILE_DIR:app_wx>/res
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
@@ -512,7 +516,7 @@ if(SIMPLEADER_BUILD_WX)
                     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.ico
                     $<TARGET_FILE_DIR:app_wx>
             ${SR_DLL_CMDS}
-            COMMENT "Deploy lang packs + pdfium.dll + app.ico + vcpkg runtime DLLs (app_wx)"
+            COMMENT "Deploy lang packs + res + pdfium.dll + app.ico + vcpkg runtime DLLs (app_wx)"
         )
     else()
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
@@ -589,10 +593,13 @@ inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/lang
                     $<TARGET_FILE_DIR:app_wx>/lang
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/res
+                    $<TARGET_FILE_DIR:app_wx>/res
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.ico
                     $<TARGET_FILE_DIR:app_wx>
-            COMMENT "Deploy lang packs + app.ico (app_wx portable)"
+            COMMENT "Deploy lang packs + res + app.ico (app_wx portable)"
         )
     endif()
 
@@ -650,6 +657,17 @@ target_include_directories(test_settings_toml PRIVATE
 target_link_libraries(test_settings_toml PRIVATE platform)
 target_compile_features(test_settings_toml PRIVATE cxx_std_20)
 add_test(NAME settings_toml COMMAND test_settings_toml)
+
+# UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
+add_executable(test_homepage_template
+    src/tests/test_homepage_template.cpp
+    src/SimpleReader/HomepageTemplate.cpp
+)
+target_include_directories(test_homepage_template PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_homepage_template PRIVATE cxx_std_20)
+add_test(NAME homepage_template COMMAND test_homepage_template)
 
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。

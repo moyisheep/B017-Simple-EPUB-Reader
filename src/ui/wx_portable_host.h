@@ -3,8 +3,8 @@
 // wx 可移植宿主接口（双平台唯一中性宿主：Windows wxMSW / Linux wxGTK3 同源）。
 //
 // B6：本宿主提为双平台唯一 UI 壳；实现体见 wx_portable_host.cpp。
-// 交互面：主页兜底 / 查找条 / 目录交互 / tooltip 弹层 / 图片窗 / 偏好与统计
-// 对话框 / 书签命令 / 测试钩子 / 截图通道。未落地旧功能在入口菜单标禁用态。
+// 交互面：主页兜底 / 查找浮层 / 目录交互 / tooltip 弹层 / 图片窗 / 偏好与统计
+// 对话框 / 测试钩子 / 截图通道。未落地旧功能在入口菜单标禁用态。
 // ============================================================================
 
 #include <cstdint>
@@ -13,7 +13,6 @@
 #include <vector>
 
 class wxWindow;
-class wxStatusBar;
 class wxMenuBar;
 
 namespace ui_portable {
@@ -29,6 +28,8 @@ void layout_host();
 void refresh_view();
 void apply_theme_and_relayout();
 void toggle_toc(bool show);
+// 目录联动刷新：首页/无书收起，有书按开关显隐（壳层开关命令回调走此入口）。
+void refresh_toc_visibility();
 void scroll_by(int dy);
 void page_delta(int delta);
 void zoom_delta(float factor);
@@ -36,8 +37,12 @@ void sync_nav();
 void zoom_reset();
 void font_size_delta(int delta);
 
-// 状态栏接入（B3：帧级 wxStatusBar 由壳层创建后挂入）。
-void attach_status_bar(wxStatusBar* sb);
+// 状态栏接入（v2：状态栏行为宿主根面板底部一行自建；壳层不再创建原生 wxStatusBar）。
+void attach_status_bar();
+// 按主开关与字段勾选聚合结果显隐状态栏（全字段关闭时整行隐藏）。
+void apply_status_visibility();
+// 状态栏瞬时消息（加载/报错/导出回执等，UTF-8）。
+void status_text(const std::string& utf8);
 
 // 菜单栏接入（菜单显隐 / 勾选同步需要引用）。
 void attach_menu_bar(wxMenuBar* mb);
@@ -54,7 +59,7 @@ void close_find_bar();
 void find_next(bool forward);
 
 // 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
-void show_preferences_dialog();
+void show_preferences_dialog(int initialPage = 0);
 
 // B8：字体族选择对话框（wx 中性枚举系统字体族 + 实时预览；选中族写入
 // g_cfg.font_name 并经既有排版通道重排，TOML 持久化）。
@@ -62,14 +67,6 @@ void show_font_dialog();
 
 // 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
 void show_stats_dialog();
-
-// 书签：当前章+偏移落记录；列表标签；按列表下标跳回。
-void add_bookmark();
-std::vector<std::string> bookmark_labels();
-bool jump_bookmark(int index);
-
-// v2：书签管理对话框（列表跳转 / 删除单条）。
-void show_bookmarks_dialog();
 
 // 图片窗（#10：章节已解码图片的 wxDialog + wxBitmap 缩放拖拽）。
 void show_image_dialog();
@@ -86,9 +83,6 @@ bool is_book_loaded();
 // 快照标签数 / 当前激活下标（壳层标签循环命令用）。
 int tab_count();
 int tab_active();
-
-// 书签变更回调：宿主增删书签后通知壳层重建书签菜单。
-void set_bookmarks_changed_sink(std::function<void()> sink);
 
 // 主题变更回调：宿主内直接套用主题（偏好对话框）后通知壳层同步 wx 外观。
 // SetAppearance 属 wx 应用级 API，调用点留在壳 TU；宿主只发中性通知。

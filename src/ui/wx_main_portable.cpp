@@ -22,7 +22,6 @@
 #include <wx/wx.h>
 #include <wx/cmdline.h>
 #include <wx/filedlg.h>
-#include <wx/statusbr.h>
 #include <wx/intl.h>
 #include <wx/image.h>
 
@@ -35,7 +34,7 @@
 AppSettings g_cfg;
 std::unique_ptr<ReadingRecorder> g_recorder;
 
-// B3 壳侧中性槽（未注册前为空操作；状态栏对等文案接到帧级 wxStatusBar）
+// B3 壳侧中性槽（未注册前为空操作；状态栏瞬时文案经宿主 status_text 落自建状态栏行）
 std::function<void()> g_menu_sync_sink = nullptr;
 std::function<void(const std::string& text)> g_status_text_sink = nullptr;
 std::function<void(int kind, bool on)> g_timer_sink = nullptr;
@@ -52,14 +51,11 @@ enum {
     IDM_PORT_SHOT,
     IDM_PORT_PREFS,
     IDM_PORT_STATS,
-    IDM_PORT_BM_ADD = 19009,
-    IDM_PORT_BM_MANAGER,      // v2：书签管理对话框 19010
     // B8：字体族选择对话框（启用项；ID 落在 DISABLED_BASE 之下，不走禁用占位段）。
     IDM_PORT_FONT = 19011,
     IDM_PORT_TAB_NEXT = 19012,
     IDM_PORT_TAB_PREV,
     IDM_PORT_TAB_CLOSE,
-    IDM_PORT_BM_FIRST = 19020, // 动态书签条目自该下标起（< DISABLED_BASE）
     // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
     IDM_PORT_DISABLED_BASE = 19100,
     IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
@@ -189,6 +185,10 @@ public:
             if (g_cfg.win_maximized) frame->Maximize(true);
         }
         apply_app_icon(frame);
+        {
+            const auto& tk = theme::current();
+            frame->SetBackgroundColour(wxColor(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b));
+        }
 
         // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
         frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame](wxCloseEvent& e) {
@@ -203,7 +203,7 @@ public:
             e.Skip();
         });
 
-        // ---- 菜单栏装配（文件/视图/书签/设置/标签五组；v2 常用前置、低频子菜单收纳） ----
+        // ---- 菜单栏装配（文件/视图/设置/标签四组；v2 常用前置、低频子菜单收纳） ----
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, L"打开(&O)...\tCtrl+O");
         menuFile->Append(IDM_PORT_HOME, L"回到主页\tF6");
@@ -248,9 +248,6 @@ public:
         AppendDisabled(menuView, IDM_PORT_COMIC_RTL,  L"漫画右开（未实现·B8）");
         AppendDisabled(menuView, IDM_PORT_COMIC_FIT,  L"漫画适宽（未实现·B8）");
 
-        m_menuBookmarks = new wxMenu();
-        RebuildBookmarkMenu();
-
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, L"偏好设置(&P)...");
         menuSettings->Append(IDM_PORT_STATS, L"阅读统计(&S)...");
@@ -269,29 +266,23 @@ public:
         m_bar = new wxMenuBar();
         m_bar->Append(menuFile, L"文件(&F)");
         m_bar->Append(menuView, L"视图(&V)");
-        m_bar->Append(m_menuBookmarks, L"书签(&B)");
         m_bar->Append(menuSettings, L"设置(&S)");
         m_bar->Append(menuTabs, L"标签(&T)");
         frame->SetMenuBar(m_bar);
         RefreshMenuChecks();
 
-        // 帧级 wxStatusBar；v2 三段：0=瞬时消息 / 1=当前章 / 2=进度与排版元信息。
-        // 命令层 status 槽与中性 g_status_text_sink 两路文案均落第 0 段。
-        auto* statusBar = frame->CreateStatusBar(3);
-        statusBar->SetFieldsCount(3);
-        const int sbWidths[] = { -1, 180, 180 };
-        statusBar->SetStatusWidths(3, sbWidths);
-        g_status_text_sink = [statusBar](const std::string& text) {
-            if (statusBar) statusBar->SetStatusText(wxString::FromUTF8(text));
+        // v2 状态栏由宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），
+        // 壳层不再创建原生 wxStatusBar；瞬时消息槽位经宿主 status_text 落章节位。
+        g_status_text_sink = [](const std::string& text) {
+            ui_portable::status_text(text);
         };
 
         if (!ui_portable::create_host(frame)) {
             delete frame;
             return false;
         }
-        ui_portable::attach_status_bar(statusBar);
+        ui_portable::attach_status_bar();
         ui_portable::attach_menu_bar(m_bar);
-        ui_portable::set_bookmarks_changed_sink([this] { RebuildBookmarkMenu(); });
         // N1：宿主内直接套用主题（偏好对话框）后，回壳层同步 wx 外观。
         ui_portable::set_theme_changed_sink([this] { sync_wx_appearance(); });
 
@@ -309,9 +300,9 @@ public:
             [] { },                                                 // rebuild_global_css
             [] { },                                                 // font_cache_refresh
             [] { },                                                 // sync_menu_state
-            [this] { RebuildBookmarkMenu(); },                      // rebuild_menus
+            [] { },                                                 // rebuild_menus（书签已退役，无菜单需重建）
             [] { ui_portable::show_homepage(); },                   // homepage_rebuild
-            [statusBar](const char* text) { if (statusBar) statusBar->SetStatusText(wxString::FromUTF8(text)); },
+            [](const char* text) { ui_portable::status_text(text ? std::string(text) : std::string()); },
             [] { host::zoom_reset(); },                             // view_reset_zoom
             [](bool) { },                                           // enable_choose_font
         });
@@ -383,41 +374,11 @@ private:
         check(5124, g_cfg.displayScrollBar);
     }
 
-    void RebuildBookmarkMenu()
-    {
-        auto* fresh = new wxMenu();
-        fresh->Append(IDM_PORT_BM_ADD, L"添加书签\tF2");
-        fresh->Append(IDM_PORT_BM_MANAGER,
-            wxString::FromUTF8(std::string(lang::tr("bookmark.manager")).c_str()));
-        fresh->AppendSeparator();
-        const auto labels = ui_portable::bookmark_labels();
-        for (size_t i = 0; i < labels.size(); ++i)
-            fresh->Append(IDM_PORT_BM_FIRST + static_cast<int>(i),
-                          wxString::FromUTF8(labels[i].c_str()));
-        if (m_bar) {
-            const size_t idx = m_bar->FindMenu(L"书签(&B)");
-            if (idx != static_cast<size_t>(wxNOT_FOUND)) {
-                // Replace 返回旧菜单，调用方负责删除（wxMenu 非 wxWindow，无 Destroy）。
-                wxMenu* old = m_bar->Replace(idx, fresh, L"书签(&B)");
-                delete old;
-                m_menuBookmarks = fresh;
-                return;
-            }
-        }
-        delete m_menuBookmarks;
-        m_menuBookmarks = fresh;
-    }
-
     void BindMenuHandlers(wxFrame& frame)
     {
         frame.Bind(wxEVT_MENU, [this, &frame](wxCommandEvent& e) {
             const int id = e.GetId();
 
-            // 动态书签条目
-            if (id >= IDM_PORT_BM_FIRST && id < IDM_PORT_DISABLED_BASE) {
-                ui_portable::jump_bookmark(id - IDM_PORT_BM_FIRST);
-                return;
-            }
             // 禁用态占位条目：无处理器，忽略事件。
             if (id >= IDM_PORT_DISABLED_BASE) return;
 
@@ -431,8 +392,6 @@ private:
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
-            case IDM_PORT_BM_ADD: ui_portable::add_bookmark();    return;
-            case IDM_PORT_BM_MANAGER: ui_portable::show_bookmarks_dialog(); return;
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
@@ -444,10 +403,10 @@ private:
                 if (ent.id == id) {
                     cmds::execute(ent.cmd);
                     // 面板开关：命令体翻转 g_cfg 后，壳层对等显隐。
-                    if (ent.cmd == cmds::Cmd::ToggleToc)
-                        ui_portable::toggle_toc(g_cfg.displayTOC);
+                    if (ent.cmd == cmds::Cmd::ToggleToc || ent.cmd == cmds::Cmd::ToggleScrollbar)
+                        ui_portable::refresh_toc_visibility();
                     else if (ent.cmd == cmds::Cmd::ToggleStatusBar) {
-                        if (auto* sb = frame.GetStatusBar()) sb->Show(g_cfg.displayStatusBar);
+                        ui_portable::apply_status_visibility();
                     }
                     RefreshMenuChecks();
                     return;
@@ -478,7 +437,6 @@ private:
     std::vector<wxString> m_bookArgs;   // argv 位置参数收集（带书启动）
     wxTimer m_openTimer;                // 单次定时：首帧绘制后执行 argv 带书
     wxMenuBar* m_bar = nullptr;
-    wxMenu* m_menuBookmarks = nullptr;
     std::unique_ptr<wxLocale> m_locale; // B7：启动期本地化对象（随 App 存活）
 };
 

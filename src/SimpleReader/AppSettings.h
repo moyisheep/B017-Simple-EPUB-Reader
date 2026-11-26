@@ -60,8 +60,6 @@ struct AppSettings {
     bool displayStatusBar = true;
     bool displayMenuBar = true;
     bool displayScrollBar = true;
-    // v2：轻量工具条默认不常驻（不占阅读区）；设置"外观与面板"页可开关调出。
-    bool displayToolbar = false;
     bool displayFrameRate = true;
 
 

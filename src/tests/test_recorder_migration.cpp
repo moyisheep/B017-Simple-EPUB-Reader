@@ -381,7 +381,6 @@ static void test_fresh_install()
 
     ReadingRecorder rec(dir);
     CHECK(rec.getTotalTime() == 0);
-    CHECK(rec.listBookmarks().empty());
     CHECK(fs::exists(dir / "Books.db"));
     CHECK(fs::exists(dir / "Time.db"));
 

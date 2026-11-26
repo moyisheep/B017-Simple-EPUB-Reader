@@ -193,6 +193,8 @@ home.section.guide|How to start reading
 home.guide.menu|Open from menu - Use the top menu bar: File → Open, choose an EPUB file
 home.guide.drag|Drag & drop - Drop an EPUB file onto this window to open it
 home.guide.assoc|Double-click - After associating EPUB files with this app, double-click a file
+home.section.books|Books
+home.hint|Double-click the blank area to open a file
 
 # ---------- Reading statistics window (StatsPanel.cpp) ----------
 stats.title|Reading Statistics
@@ -236,7 +238,7 @@ status.format|Format:
 status.item.menu|Status Bar Items
 status.item.info|Messages
 status.item.progress|Total progress
-status.item.current|Current progress
+status.item.current|Chapter
 status.item.time|Reading time
 status.item.font_name|Font name
 status.item.font_size|Font size
@@ -294,12 +296,17 @@ tab.close_right|Close Tabs to the &Right
 tab.copy_path|&Copy Path
 tab.limit_reached|Tab limit reached (max 8); cannot open another book
 
-# ---------- v2: preferences pages / toolbar ----------
+# ---------- v2: preferences pages ----------
 dlg.prefs.tab.reading|Reading
 dlg.prefs.tab.appearance|Appearance & Panels
 dlg.prefs.tab.data|Data & Session
-dlg.prefs.toolbar|Show toolbar
 dlg.prefs.choose_family|Choose font family…
+dlg.prefs.section.type_size|Type & Paragraph
+dlg.prefs.section.font|Font Override
+dlg.prefs.section.panel|Panel Visibility
+dlg.prefs.section.theme|Theme
+dlg.prefs.section.background|Background Image
+dlg.prefs.section.storage|Storage & Session
 
 # ---------- v2: find bar ----------
 ui.find.hint|Type a keyword, press Enter
@@ -308,7 +315,7 @@ ui.find.next|Next
 ui.find.close|Close
 ui.find.empty|Type to list matches in this chapter
 ui.find.none|No match in this chapter
-ui.find.count|%1 / %2
+ui.find.count|%d / %d
 
 # ---------- v2: bookmark manager ----------
 bookmark.manager|Bookmark Manager…

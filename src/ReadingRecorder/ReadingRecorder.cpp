@@ -475,67 +475,6 @@ bool ReadingRecorder::rec_dbg() {
     return on;
 }
 
-bool ReadingRecorder::addBookmark(int spine_id, int offset, const std::string& label)
-{
-    if (!m_dbBook || m_book_record.id < 0) {
-        if (rec_dbg()) fprintf(stderr, "[REC] addBookmark rejected: db=%p book_id=%lld\n",
-            (void*)m_dbBook, (long long)m_book_record.id);
-        return false;
-    }
-    const char* sql = "INSERT INTO bookmarks(book_id, spine_id, \"offset\", label, created_us)"
-                      " VALUES(?, ?, ?, ?, ?);";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_dbBook, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        if (rec_dbg()) fprintf(stderr, "[REC] prepare failed: %s\n", sqlite3_errmsg(m_dbBook));
-        return false;
-    }
-    sqlite3_bind_int64(stmt, 1, m_book_record.id);
-    sqlite3_bind_int(stmt, 2, spine_id);
-    sqlite3_bind_int(stmt, 3, offset);
-    sqlite3_bind_text(stmt, 4, label.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 5,
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
-    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
-    return ok;
-}
-
-bool ReadingRecorder::removeBookmark(int64_t id)
-{
-    if (!m_dbBook || id < 0) return false;
-    const char* sql = "DELETE FROM bookmarks WHERE id=?;";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_dbBook, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
-    sqlite3_bind_int64(stmt, 1, id);
-    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
-    return ok;
-}
-
-std::vector<ReadingRecorder::Bookmark> ReadingRecorder::listBookmarks()
-{
-    std::vector<Bookmark> out;
-    if (!m_dbBook || m_book_record.id < 0) return out;
-    const char* sql = "SELECT id, spine_id, \"offset\", created_us, label FROM bookmarks"
-                      " WHERE book_id=? ORDER BY spine_id, offset;";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_dbBook, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
-    sqlite3_bind_int64(stmt, 1, m_book_record.id);
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        Bookmark bm;
-        bm.id = sqlite3_column_int64(stmt, 0);
-        bm.spine_id = sqlite3_column_int(stmt, 1);
-        bm.offset = sqlite3_column_int(stmt, 2);
-        bm.created_us = sqlite3_column_int64(stmt, 3);
-        const char* lb = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
-        if (lb) bm.label = lb;
-        out.push_back(std::move(bm));
-    }
-    sqlite3_finalize(stmt);
-    return out;
-}
-
 int64_t ReadingRecorder::getTotalTime()
 {
     const char* sql = "SELECT COALESCE(SUM(duration),0) FROM reading_time;";

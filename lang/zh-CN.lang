@@ -191,6 +191,8 @@ home.section.guide|如何开始阅读
 home.guide.menu|菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件
 home.guide.drag|拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开
 home.guide.assoc|双击打开 - 将 EPUB 文件关联到本程序后，直接双击文件打开
+home.section.books|收藏书目
+home.hint|双击主页空白处即可打开文件
 
 # ---------- 阅读统计窗口（StatsPanel.cpp） ----------
 stats.title|阅读统计
@@ -234,7 +236,7 @@ status.format|格式：
 status.item.menu|状态栏项
 status.item.info|提示信息
 status.item.progress|总进度
-status.item.current|当前进度
+status.item.current|章节名
 status.item.time|阅读时长
 status.item.font_name|字体名
 status.item.font_size|字号
@@ -294,12 +296,17 @@ tab.limit_reached|标签已达上限（最多 8 个），无法再打开新书
 tab.file_missing|标签对应文件不存在，请重新打开
 tab.switch_done|标签切换：
 
-# ---------- v2：偏好设置分页 / 工具条 ----------
+# ---------- v2：偏好设置分页 ----------
 dlg.prefs.tab.reading|排版阅读
 dlg.prefs.tab.appearance|外观与面板
 dlg.prefs.tab.data|数据与会话
-dlg.prefs.toolbar|显示工具条
 dlg.prefs.choose_family|选择字体族…
+dlg.prefs.section.type_size|字号与段落
+dlg.prefs.section.font|字体覆盖
+dlg.prefs.section.panel|面板显隐
+dlg.prefs.section.theme|主题配色
+dlg.prefs.section.background|背景图片
+dlg.prefs.section.storage|存储与会话
 
 # ---------- v2：查找条 ----------
 ui.find.hint|输入关键字，回车查找
@@ -308,7 +315,7 @@ ui.find.next|下一个
 ui.find.close|关闭
 ui.find.empty|输入后在此列出章节命中
 ui.find.none|本章无匹配
-ui.find.count|%1 / %2
+ui.find.count|%d / %d
 
 # ---------- v2：书签管理 ----------
 bookmark.manager|书签管理…

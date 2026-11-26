@@ -89,7 +89,6 @@ namespace {
         view.insert_or_assign("display_statusbar", s.displayStatusBar ? 1 : 0);
         view.insert_or_assign("display_menubar", s.displayMenuBar ? 1 : 0);
         view.insert_or_assign("display_scrollbar", s.displayScrollBar ? 1 : 0);
-        view.insert_or_assign("display_toolbar", s.displayToolbar ? 1 : 0);
         view.insert_or_assign("display_frame_rate", s.displayFrameRate ? 1 : 0);
         view.insert_or_assign("autoscroll_px", s.autoscroll_px);
         doc.insert_or_assign("view", std::move(view));
@@ -200,7 +199,6 @@ namespace {
         s.displayStatusBar          = view["display_statusbar"].value_or<int>(1) != 0;
         s.displayMenuBar            = view["display_menubar"].value_or<int>(1) != 0;
         s.displayScrollBar          = view["display_scrollbar"].value_or<int>(1) != 0;
-        s.displayToolbar            = view["display_toolbar"].value_or<int>(1) != 0;
         s.displayFrameRate          = view["display_frame_rate"].value_or<int>(1) != 0;
         s.autoscroll_px             = view["autoscroll_px"].value_or<int>(0);
         if (s.night_mode) {

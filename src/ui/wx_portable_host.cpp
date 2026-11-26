@@ -50,7 +50,6 @@
 #include <wx/textctrl.h>
 #include <wx/timer.h>
 #include <wx/menu.h>
-#include <wx/statusbr.h>
 #include <wx/scrolbar.h>
 
 #include <algorithm>
@@ -75,12 +74,15 @@
 #include "Platform.h"
 #include "StatsCsv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）
 #include "Tools.h"          // seconds2string / to_lower（纯算法，Linux 可编）
+#include "HomepageTemplate.h"  // 首页模板占位符注入 + 内置兜底（纯标准库）
 #include <filesystem>
 
 extern AppSettings g_cfg;
 extern std::unique_ptr<ReadingRecorder> g_recorder;
 
 namespace ui_portable {
+
+void apply_toc_visibility();
 
 namespace {
 
@@ -905,9 +907,55 @@ static void stats_load(StatsData& d)
     for (double v : d.day7Sec) if (v > 0.0) { d.weekTotalSec += static_cast<int64_t>(v + 0.5); ++d.weekActiveDays; }
 }
 
-// B5：主页 HTML 合成（对齐 AppBootstrap::compose_homepage_html 的纯字符串路径；
-// Linux 便携宿主无 g_cHome 容器，直接进主阅读文档管线）。
+// 读取 exe 同级 res/homepage.html 设计语料；缺失/不可读返回空串（走内置兜底）。
+static std::string load_homepage_template()
+{
+    const std::string dir = plat::exe_dir();
+    if (dir.empty()) return {};
+    const std::string path = dir + "/res/homepage.html";
+    std::ifstream f(plat::fs_path_from_utf8(path), std::ios::binary);
+    if (!f) return {};
+    std::ostringstream oss;
+    oss << f.rdbuf();
+    return oss.str();
+}
+
+// B5：主页 HTML 合成。设计语料在 res/homepage.html（占位符 {{key}}），宿主只负责
+// 注入 Theme token / 双语文案 / 轻量统计；模板缺失或损坏时由模板模块回退内置最简版。
 static std::string compose_homepage_html()
+{
+    const theme::ThemeTokens& tok = theme::current();
+    sr_homepage::Vars v;
+    v.bg     = hex8(tok.window_bg);
+    v.text   = hex8(tok.text_primary);
+    v.text2  = hex8(tok.text_secondary);
+    v.accent = hex8(tok.accent);
+    v.border = hex8(tok.border);
+    v.card   = hex4f(tok.content_bg);
+
+    const bool en = (g_cfg.ui_lang == 2);
+    v.title      = escape_html(std::string(lang::tr_or("home.title", "Simple Reader")));
+    v.subtitle   = escape_html(std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")));
+    v.secTime    = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
+    v.secBooks   = escape_html(std::string(lang::tr_or("home.section.books", "收藏书目")));
+    v.secGuide   = escape_html(std::string(lang::tr_or("home.section.guide", "如何开始阅读")));
+    v.hint       = escape_html(std::string(lang::tr_or("home.hint", "双击主页空白处即可打开文件")));
+    v.guideMenu      = escape_html(std::string(lang::tr_or("home.guide.menu", "菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件")));
+    v.guideDrag      = escape_html(std::string(lang::tr_or("home.guide.drag", "拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开")));
+    v.guideDblclick  = escape_html(std::string(lang::tr_or("home.guide.assoc", "双击打开 - 在主页双击即可弹出文件选择")));
+
+    const int64_t seconds = g_recorder ? g_recorder->getTotalTime() : 0;
+    v.totalTime = escape_html(sr_homepage::format_total_time(seconds, !en));
+
+    StatsData sd;
+    stats_load_books(sd);
+    v.bookCount = std::to_string(sd.bookCount);
+
+    return sr_homepage::render(load_homepage_template(), v);
+}
+
+// B5：加载失败错误页（契约 on_book_load_error 通道文案落画布）。
+static std::string compose_error_html(const std::string& msg)
 {
     const theme::ThemeTokens& tok = theme::current();
     const std::string bg     = hex8(tok.window_bg);
@@ -917,45 +965,12 @@ static std::string compose_homepage_html()
     const std::string border = hex8(tok.border);
     const std::string cardBg = hex4f(tok.content_bg);
 
-    const int64_t seconds = g_recorder ? g_recorder->getTotalTime() : 0;
-    const std::string time_txt = seconds2string(seconds);
-
-    std::string html;
-    html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
-    html += "*{margin:0;padding:0;box-sizing:border-box;}";
-    html += "body{background:" + bg + ";color:" + fg + ";line-height:1.6;padding:20px;}";
-    html += ".container{width:100%;max-width:760px;background:" + cardBg + ";border:1px solid " + border +
-            ";border-radius:12px;padding:28px;margin-top:24px;}";
-    html += ".logo{font-size:34px;font-weight:700;text-align:center;color:" + accent + ";}";
-    html += ".subtitle{text-align:center;font-size:13px;color:" + fg2 + ";margin:4px 0 24px;}";
-    html += ".section{margin-bottom:28px;}";
-    html += ".section-title{font-size:20px;color:" + fg + ";margin-bottom:12px;font-weight:600;"
-            "border-bottom:2px solid " + accent + ";padding-bottom:8px;}";
-    html += "ul{padding-left:18px;}li{margin:6px 0;line-height:1.7;font-size:15px;}";
-    html += "</style></head><body><div class=\"container\">";
-    html += "<div class=\"logo\">" + std::string(lang::tr_or("home.title", "Simple Reader")) + "</div>";
-    html += "<div class=\"subtitle\">" + std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")) + "</div>";
-    html += "<div class=\"section\"><h2 class=\"section-title\">" +
-        std::string(lang::tr_or("home.section.time", "总阅读时长")) + "</h2><ul><li>" + escape_html(time_txt) +
-        "</li></ul></div>";
-    html += "<div class=\"section\"><h2 class=\"section-title\">" +
-        std::string(lang::tr_or("home.section.guide", "如何开始阅读")) + "</h2><ul>";
-    html += "<li>" + std::string(lang::tr_or("home.guide.menu", "菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件")) + "</li>";
-    html += "<li>" + std::string(lang::tr_or("home.guide.drag", "拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开")) + "</li>";
-    html += "<li>" + std::string(lang::tr_or("home.guide.dblclick", "双击打开 - 在主页双击即可弹出文件选择")) + "</li>";
-    html += "</ul></div></div></body></html>";
-    return html;
-}
-
-// B5：加载失败错误页（契约 on_book_load_error 通道文案落画布）。
-static std::string compose_error_html(const std::string& msg)
-{
     std::string html;
     html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
-    html += "body{font-family:sans-serif;background:#f7f7f9;margin:0;}";
-    html += ".card{max-width:640px;margin:8vh auto;background:#fff;border:1px solid #e2e2e6;"
-            "border-radius:10px;padding:32px 40px;}";
-    html += "h1{font-size:22px;color:#d94f3d;margin:0 0 12px;}p{color:#444;line-height:1.7;}";
+    html += "body{font-family:sans-serif;background:" + bg + ";color:" + fg + ";margin:0;}";
+    html += ".card{max-width:640px;margin:8vh auto;background:" + cardBg + ";border:1px solid " + border +
+            ";border-radius:10px;padding:32px 40px;}";
+    html += "h1{font-size:22px;color:" + accent + ";margin:0 0 12px;}p{color:" + fg2 + ";line-height:1.7;}";
     html += "</style></head><body><div class=\"card\">";
     html += "<h1>&#9888; " + std::string(lang::tr_or("msg.load_failed_title", "文件加载失败")) + "</h1>";
     html += "<p>" + std::string(lang::tr_or("msg.load_failed_body", "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>";
@@ -1087,7 +1102,7 @@ void FindHitList::OnPaint(wxPaintEvent&)
     const theme::ThemeTokens& t = theme::current();
     const int rowH = RowH();
     const wxSize sz = GetClientSize();
-    dc.SetBackground(rgba8(t.window_bg));
+    dc.SetBackground(rgba8(t.find_popup_bg));
     dc.Clear();
     const bool sbVis = m_scroll && static_cast<int>(m_hits.size()) > VisRows();
     if (m_scroll) {
@@ -1115,8 +1130,8 @@ void FindHitList::OnPaint(wxPaintEvent&)
         const FindHit& h = m_hits[i];
         const bool sel = i == m_sel;
         const bool hot = !sel && i == m_hover;
-        wxColor bg = rgba8(t.window_bg);
-        if (sel)      bg = blend_rgba(t.window_bg, t.selection_bg, 20);
+        wxColor bg = rgba8(t.find_popup_bg);
+        if (sel)      bg = blend_rgba(t.find_popup_bg, t.selection_bg, 20);
         else if (hot) bg = rgba8(t.hover_bg);
         dc.SetBrush(bg);
         dc.SetPen(*wxTRANSPARENT_PEN);
@@ -1155,202 +1170,6 @@ void FindHitList::OnPaint(wxPaintEvent&)
     }
 }
 
-// ============================================================================
-// B6 #5：章节圆点导航条（wxPanel + wxDC；双平台同源）
-//   竖线 + 普通/高亮圆点 + 章内阅读位置比例线；点击/拖拽跳转章节；悬停跟踪。
-// ============================================================================
-
-class DotNavPanel : public wxPanel
-{
-public:
-    std::function<void(int)>    OnJump;    // 圆点 → 跳章（保留 B6 语义）
-    std::function<void(float)> OnSeek;     // 滑块拖拽 → 章内按比例定位（0..1）
-    std::function<void(int)>    OnPage;     // 点轨道空白 → 翻页（-1 / +1）
-
-    explicit DotNavPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(16, -1), wxBORDER_NONE)
-    {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &DotNavPanel::OnPaint, this);
-        Bind(wxEVT_MOTION, &DotNavPanel::OnMotion, this);
-        Bind(wxEVT_LEAVE_WINDOW, &DotNavPanel::OnLeave, this);
-        Bind(wxEVT_LEFT_DOWN, &DotNavPanel::OnDown, this);
-        Bind(wxEVT_LEFT_UP, &DotNavPanel::OnUp, this);
-    }
-
-    void SetSpineCount(int n)
-    {
-        if (m_count == n) return;
-        m_count = n;
-        m_spine = -1;
-        Refresh(false);
-    }
-    void SetPosition(int spineId, float totalHeightPx, float viewportPx, float offsetPx)
-    {
-        if (m_spine == spineId && m_totalH == totalHeightPx &&
-            m_viewportH == viewportPx && m_offset == offsetPx) return;
-        m_spine = spineId;
-        m_totalH = totalHeightPx;
-        m_viewportH = viewportPx;
-        m_offset = offsetPx;
-        Refresh(false);
-    }
-
-private:
-    int m_count = 0, m_spine = -1, m_hover = -1;
-    bool m_drag = false;          // 圆点拖拽跳章
-    bool m_dragThumb = false;    // 滑块拖拽章内定位
-    bool m_hoverThumb = false;   // 悬停滑块（未拖动）：中性加深，不点亮主题色
-    float m_totalH = 0.0f, m_viewportH = 0.0f, m_offset = 0.0f;
-
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int HitSpine(int y) const
-    {
-        if (m_count <= 0) return -1;
-        const wxSize sz = GetClientSize();
-        const double step = static_cast<double>(sz.y) / m_count;
-        if (step <= 0) return -1;
-        return std::clamp(static_cast<int>(y / step), 0, m_count - 1);
-    }
-    // 滑块几何：轨道全长 H 映射可滚范围 doc_h - viewport；滑块高 = 视口/文档占比。
-    void ThumbGeom(int H, int& top, int& height) const
-    {
-        height = H; top = 0;
-        const float avail = std::max(0.0f, m_totalH - m_viewportH);
-        if (m_totalH > 0.0f && m_viewportH > 0.0f && avail > 0.0f) {
-            height = std::clamp(static_cast<int>(static_cast<double>(H) * m_viewportH / m_totalH), 12, H);
-            const double r = std::clamp(static_cast<double>(m_offset) / avail, 0.0, 1.0);
-            top = static_cast<int>((H - height) * r);
-        }
-    }
-    static double ThumbRatio(int y, int H, int thumbH)
-    {
-        const int movable = H - thumbH;
-        if (movable <= 0) return 0.0;
-        return std::clamp((y - thumbH / 2.0) / movable, 0.0, 1.0);
-    }
-    void OnPaint(wxPaintEvent&);
-    void OnMotion(wxMouseEvent& e)
-    {
-        const int y = e.GetPosition().y;
-        const wxSize sz = GetClientSize();
-        const int H = std::max(1, sz.y);
-        if (m_dragThumb) {
-            int thumbTop = 0, thumbH = H;
-            ThumbGeom(H, thumbTop, thumbH);
-            if (OnSeek) OnSeek(static_cast<float>(ThumbRatio(y, H, thumbH)));
-            return;
-        }
-        if (m_drag) {
-            const int s = HitSpine(y);
-            if (s >= 0 && OnJump) OnJump(s);
-            return;
-        }
-        // v2：悬停态分两路——滑块（未拖动）走中性加深；圆点走既有 hover 高亮。
-        int thumbTop = 0, thumbH = H;
-        ThumbGeom(H, thumbTop, thumbH);
-        const bool overThumb = y >= thumbTop && y < thumbTop + thumbH;
-        const bool hc = overThumb;
-        if (hc != m_hoverThumb) { m_hoverThumb = hc; Refresh(false); }
-        m_hover = overThumb ? -1 : HitSpine(y);
-        if (!overThumb) Refresh(false);
-    }
-    void OnLeave(wxMouseEvent&) { m_hover = -1; m_hoverThumb = false; Refresh(false); }
-    void OnDown(wxMouseEvent& e)
-    {
-        const wxSize sz = GetClientSize();
-        const int H = std::max(1, sz.y);
-        int thumbTop = 0, thumbH = H;
-        ThumbGeom(H, thumbTop, thumbH);
-        const int y = e.GetPosition().y;
-
-        // 1) 命中滑块 → 章内拖拽定位
-        if (y >= thumbTop && y < thumbTop + thumbH) {
-            m_dragThumb = true;
-            CaptureMouse();
-            if (OnSeek) OnSeek(static_cast<float>(ThumbRatio(y, H, thumbH)));
-            return;
-        }
-        // 2) 命中圆点 → 跳章（保留旧语义）
-        const int s = HitSpine(y);
-        if (s >= 0) {
-            const double step = static_cast<double>(H) / m_count;
-            const int dotY = static_cast<int>((s + 0.5) * step);
-            const int hitR = static_cast<int>((m_count < 30 ? 6 : 4) * DpiS());
-            if (std::abs(y - dotY) <= hitR) {
-                m_drag = true;
-                CaptureMouse();
-                if (OnJump) OnJump(s);
-                return;
-            }
-        }
-        // 3) 点轨道空白 → 按上下半区翻页
-        if (OnPage) OnPage(y < thumbTop ? -1 : +1);
-    }
-    void OnUp(wxMouseEvent&)
-    {
-        m_drag = false;
-        m_dragThumb = false;
-        m_hoverThumb = false;   // 松手回落低调态；主题色仅拖动中点亮
-        if (HasCapture()) ReleaseMouse();
-    }
-};
-
-void DotNavPanel::OnPaint(wxPaintEvent&)
-{
-    wxPaintDC dc(this);
-    const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    const int W = std::max(1, sz.x);
-    const int H = std::max(1, sz.y);
-    const double s = DpiS();
-    const int CX = W / 2;
-
-    dc.SetBackground(rgba8(t.scrollbar_track));
-    dc.Clear();
-
-    if (H <= 0 || m_count <= 0) return;
-
-    const double step = static_cast<double>(H) / m_count;
-    // 普通圆点半径（按章数分档，对齐退役 ScrollBarEx 口径）
-    int dotR = m_count < 30 ? 2 : (m_count < 100 ? 2 : 1);
-    dotR = static_cast<int>(dotR * s);
-    const int activeR = static_cast<int>(6 * s);
-
-    // 串起所有点的浅色竖线
-    if (m_count > 1) {
-        dc.SetPen(wxPen(rgba8(t.scrollbar_dot), static_cast<int>(1 * s)));
-        dc.DrawLine(CX, 0, CX, H);
-    }
-
-    // 章内可拖滑块：高度按视口/文档占比，位置映射可滚范围（doc_h - viewport）。
-    // v2 三态：常态低调中性灰；悬停（未拖动）中性加深；拖动中才点亮 accent。
-    int thumbTop = 0, thumbH = H;
-    ThumbGeom(H, thumbTop, thumbH);
-    const int inset = std::max(1, static_cast<int>(2 * s));
-    const ColorRGBA8& thumbColor =
-        m_dragThumb ? t.scrollbar_thumb_drag :
-        m_hoverThumb ? t.scrollbar_thumb_hover : t.scrollbar_thumb;
-    dc.SetBrush(rgba8(thumbColor));
-    dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.DrawRoundedRectangle(inset, thumbTop, W - 2 * inset, thumbH, static_cast<int>(3 * s));
-
-    // 普通章节点
-    dc.SetBrush(rgba8(t.scrollbar_dot));
-    dc.SetPen(*wxTRANSPARENT_PEN);
-    for (int i = 0; i < m_count; ++i) {
-        if (i == m_spine) continue;
-        const int y = static_cast<int>((i + 0.5) * step);
-        dc.DrawCircle(CX, y, dotR);
-    }
-
-    // 当前章节点（高亮色；悬停/拖拽不改变其几何）
-    if (m_spine >= 0 && m_spine < m_count) {
-        const int y = static_cast<int>((m_spine + 0.5) * step);
-        dc.SetBrush(rgba8(t.scrollbar_active));
-        dc.DrawCircle(CX, y, activeR);
-    }
-}
 
 // ============================================================================
 // B6 #7：近 7 日时长柱状图（wxDC 自绘；替代退役 D2D 独立 Factory/RenderTarget）
@@ -1581,19 +1400,14 @@ struct HostState {
     wxSplitterWindow* splitter = nullptr;
     wxTreeCtrl* toc = nullptr;
     wxWindow* canvas = nullptr;
-    wxPanel* canvasWrap = nullptr;   // B6：画布 + 圆点导航条横向容器
-    DotNavPanel* nav = nullptr;     // B6 #5：章节圆点导航
-    wxStatusBar* status = nullptr;
+    wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
+    wxScrollBar* vscroll = nullptr;  // 文档区原生标准纵向滚动条（wx 平台绘制，随 Appearance 亮暗适配）
+    // v2 状态栏：宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），不用原生 wxStatusBar。
+    wxPanel* statusRow = nullptr;
+    wxStaticText* statusChapter = nullptr;
+    wxStaticText* statusMeta = nullptr;
+    wxPanel* statusSep = nullptr;
     wxMenuBar* menubar = nullptr;
-
-    // v2：可选轻量工具条（默认隐藏，设置"外观与面板"页开关调出）。
-    wxPanel*  toolBar = nullptr;
-    wxButton* tbOpen = nullptr;
-    wxButton* tbFind = nullptr;
-    wxButton* tbToc = nullptr;
-    wxButton* tbStatus = nullptr;
-    wxButton* tbFontMinus = nullptr;
-    wxButton* tbFontPlus = nullptr;
 
     // v2：TOC 树节点与 spine 下标对齐映射（回写当前章选中态用）。
     std::vector<wxTreeItemId> tocIds;
@@ -1648,11 +1462,11 @@ struct HostState {
     wxTextCtrl* findText = nullptr;
     FindHitList* findHits = nullptr;
     wxStaticText* findCount = nullptr;
-    wxButton*   btnPrev = nullptr;
-    wxButton*   btnNext = nullptr;
+    wxTimer*    findFocusTimer = nullptr;  // 失焦延迟收起浮层
     std::vector<size_t> hitOffsets;
     std::string chapterPlain;
     int findSel = -1;
+    bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
 
     // ---- B5：tooltip 弹层（#11） ----
     wxPopupTransientWindow* tooltip = nullptr;
@@ -1694,7 +1508,6 @@ struct HostState {
     // ---- B5：状态位 ----
     bool homeActive = false;
     std::string lastError;
-    std::function<void()> bookmarksChanged;
     std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
 } g_host;
 
@@ -1752,7 +1565,8 @@ static void ensure_bg_scaled(int dst_w, int dst_h)
 
 static void set_status_text(const std::string& utf8)
 {
-    if (g_host.status) g_host.status->SetStatusText(wxString::FromUTF8(utf8.c_str()));
+    if (g_host.statusChapter)
+        g_host.statusChapter->SetLabel(wxString::FromUTF8(utf8.c_str()));
 }
 
 // 快照离场标签的位置 + 阅读记录（Linux 快照存储；对齐 notebook 切换既有行为）。
@@ -1777,7 +1591,6 @@ static void run_find_impl();
 static void jump_to_hit_impl();
 static void find_next_impl(bool forward);
 static void close_find_bar_impl();
-static void nav_seek_impl(float ratio);
 
 void render_current_chapter() {
     if (!g_host.canvas) return;
@@ -1816,6 +1629,8 @@ void render_current_chapter() {
         html = g_host.lastError.empty() ? compose_homepage_html() : compose_error_html(g_host.lastError);
         g_host.homeActive = g_host.lastError.empty();
     }
+    // 目录联动：首页/无书收起目录，有书按开关恢复。
+    apply_toc_visibility();
     g_host.chapterPlain = html_to_plain(html);
 
     // DOM 绑定批：预渲染管线 —— 章节 HTML 先进 quickjs 沙箱执行内嵌脚本，
@@ -1857,7 +1672,11 @@ void render_current_chapter() {
     if (g_cfg.text_align_justify) {
         user_css += "body,p,li,div{text-align:justify;}";
     }
-    const int layout_w = std::max(200, std::min(w, g_cfg.document_width));
+    // 无书伪书页（主页/错误页）：版心取满宽，卡片在 HTML 内 max-width 居中；
+    // 不走正文 600 列宽与版心偏移，避免 body 背景只覆盖左侧窄列、右侧露出底色带。
+    const int layout_w = g_host.book
+        ? std::max(200, std::min(w, g_cfg.document_width))
+        : std::max(200, w);
 
     // 版心居中：容器 viewport/media_features 与排版同口径报 layout_w；版心在逻辑画布中
     // 水平居中，窄窗（可用宽 ≤ 版心宽）时偏移回退为 0。
@@ -2270,8 +2089,6 @@ static void refresh_find_state()
             g_host.findCount->SetLabel(wxEmptyString);
         }
     }
-    if (g_host.btnPrev) g_host.btnPrev->Enable(n > 0);
-    if (g_host.btnNext) g_host.btnNext->Enable(n > 0);
 }
 
 static void jump_to_hit_impl()
@@ -2301,25 +2118,35 @@ static void find_next_impl(bool forward)
     refresh_find_state();
 }
 
-static void close_find_bar_impl()
+// v2：查找浮层焦点是否仍在浮层内（输入框 / 命中列表均算驻留）。
+static bool focus_inside_find()
 {
-    if (g_host.findBar) g_host.findBar->Hide();
-    if (g_host.canvas) g_host.canvas->SetFocus();
+    wxWindow* w = wxWindow::FindFocus();
+    while (w) {
+        if (w == g_host.findBar) return true;
+        w = w->GetParent();
+    }
+    return false;
 }
 
-// P1：导航条滑块章内定位——比例 0..1 映射可滚范围（doc_h - viewport）。
-static void nav_seek_impl(float ratio)
+// v2：浮层锚定阅读区（canvasWrap）右上角，留 12px 边距；不进主 sizer，不挤占正文布局。
+static void position_find_float()
 {
-    if (!g_host.canvas) return;
-    const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
-    const float avail = std::max(0.0f, g_host.doc_h - vh);
-    g_host.scroll_y = std::clamp(ratio * avail, 0.0f, avail);
-    if (g_recorder) {
-        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
-    }
-    g_host.canvas->Refresh(false);
-    sync_nav();
+    if (!g_host.findBar || !g_host.canvasWrap) return;
+    const wxSize wrap = g_host.canvasWrap->GetClientSize();
+    const int w = 320;
+    const int margin = 12;
+    g_host.findBar->SetSize(wxSize(w, g_host.findBar->GetBestSize().GetHeight()));
+    const int x = std::max(0, wrap.x - w - margin);
+    g_host.findBar->Move(wxPoint(x, margin));
+    g_host.findBar->Raise();  // 游离于 sizer 之外，确保浮层压在画布/滚动条之上
+}
+
+static void close_find_bar_impl()
+{
+    if (g_host.findFocusTimer) g_host.findFocusTimer->Stop();
+    if (g_host.findBar) g_host.findBar->Hide();
+    if (g_host.canvas) g_host.canvas->SetFocus();
 }
 
 } // namespace
@@ -2344,6 +2171,7 @@ wxWindow* create_host(wxWindow* parent) {
     // batch25：根面板 + 竖向 sizer——顶部标签条（单标签时隐藏）+ 下部分栏宿主。
     // create_host 返回值仅供判空，调用方未将其加入 sizer，故此处自建根布局。
     wxPanel* root = new wxPanel(parent, wxID_ANY);
+    root->SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* rootSizer = new wxBoxSizer(wxVERTICAL);
     g_host.tabs = new wxNotebook(root, wxID_ANY);
     g_host.tabs->Hide();   // 单标签自动隐藏
@@ -2352,48 +2180,23 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.splitter = new wxSplitterWindow(root, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSP_LIVE_UPDATE);
     rootSizer->Add(g_host.splitter, 1, wxEXPAND);
 
-    // v2：可选轻量工具条（默认不常驻；设置"外观与面板"页开关调出）。
-    g_host.toolBar = new wxPanel(root, wxID_ANY);
-    auto* tbSizer = new wxBoxSizer(wxHORIZONTAL);
-    g_host.tbOpen = new wxButton(g_host.toolBar, wxID_ANY, tr_label("menu.file.open"),
-                                 wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    g_host.tbFind = new wxButton(g_host.toolBar, wxID_ANY, tr_label("ui.find"),
-                                 wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    g_host.tbToc = new wxButton(g_host.toolBar, wxID_ANY, tr_label("menu.view.toc"),
-                                wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    g_host.tbStatus = new wxButton(g_host.toolBar, wxID_ANY, tr_label("menu.view.statusbar"),
-                                   wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    g_host.tbFontMinus = new wxButton(g_host.toolBar, wxID_ANY, L"−",
-                                      wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    g_host.tbFontPlus = new wxButton(g_host.toolBar, wxID_ANY, L"+",
-                                     wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    tbSizer->Add(g_host.tbOpen, 0, wxALIGN_CENTER | wxALL, 3);
-    tbSizer->Add(g_host.tbFind, 0, wxALIGN_CENTER | wxALL, 3);
-    tbSizer->Add(g_host.tbToc, 0, wxALIGN_CENTER | wxALL, 3);
-    tbSizer->Add(g_host.tbStatus, 0, wxALIGN_CENTER | wxALL, 3);
-    tbSizer->AddStretchSpacer(1);
-    tbSizer->Add(g_host.tbFontMinus, 0, wxALIGN_CENTER | wxALL, 3);
-    tbSizer->Add(g_host.tbFontPlus, 0, wxALIGN_CENTER | wxALL, 3);
-    g_host.toolBar->SetSizer(tbSizer);
-    rootSizer->Insert(2, g_host.toolBar, 0, wxEXPAND);
-    g_host.toolBar->Show(g_cfg.displayToolbar);
+    // v2 状态栏：底部一行自建——章节主字段左侧自然伸展，右侧排版元信息贴边，
+    // 中间一条细竖分隔；高度紧凑（不高于工具栏行高），左右内边距统一 8px。
+    g_host.statusRow = new wxPanel(root, wxID_ANY);
+    g_host.statusRow->SetMinSize(wxSize(-1, 22));
+    auto* statusSizer = new wxBoxSizer(wxHORIZONTAL);
+    g_host.statusChapter = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString);
+    g_host.statusSep = new wxPanel(g_host.statusRow, wxID_ANY);
+    g_host.statusSep->SetMinSize(wxSize(1, 14));
+    g_host.statusMeta = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString);
+    statusSizer->Add(g_host.statusChapter, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
+    statusSizer->Add(g_host.statusSep, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
+    statusSizer->Add(g_host.statusMeta, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    g_host.statusRow->SetSizer(statusSizer);
+    rootSizer->Add(g_host.statusRow, 0, wxEXPAND);
 
-    g_host.tbOpen->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { open_file_dialog(); });
-    g_host.tbFind->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { open_find_bar(); });
-    g_host.tbToc->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
-        g_cfg.displayTOC = !g_cfg.displayTOC;
-        g_cfg.save_global();
-        toggle_toc(g_cfg.displayTOC);
-        layout_host();
-    });
-    g_host.tbStatus->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
-        g_cfg.displayStatusBar = !g_cfg.displayStatusBar;
-        g_cfg.save_global();
-        if (g_host.status) g_host.status->Show(g_cfg.displayStatusBar);
-        layout_host();
-    });
-    g_host.tbFontMinus->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { font_size_delta(-1); });
-    g_host.tbFontPlus->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { font_size_delta(+1); });
+    // v2：底部工具条已退役——打开/查找/目录/状态栏/字号 ± 全部由菜单栏与快捷键承担
+    // （Ctrl+O / Ctrl+F / 视图菜单勾选 / 字号菜单 Ctrl+=、Ctrl+-），不再保留按钮行。
 
     root->SetSizer(rootSizer);
 
@@ -2404,22 +2207,61 @@ wxWindow* create_host(wxWindow* parent) {
 
     g_host.toc = new wxTreeCtrl(g_host.splitter, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                 wxTR_DEFAULT_STYLE | wxTR_HIDE_ROOT);
+    g_host.toc->SetBackgroundColour(rgba8(theme::current().window_bg));
+    g_host.toc->SetForegroundColour(rgba8(theme::current().text_primary));
     // B6 #5：画布 + 圆点导航条横向容器（导航条作为分栏第二窗的右侧窄条）。
     g_host.canvasWrap = new wxPanel(g_host.splitter, wxID_ANY);
+    g_host.canvasWrap->SetBackgroundColour(rgba8(theme::current().window_bg));
     // wxWANTS_CHARS：画布直收 PgUp/PgDn/方向键/Space（否则被对话框消息循环拦截，
     // 对齐旧 Win32 壳裸 HWND 直收 WM_KEYDOWN 语义）。
     g_host.canvas = new wxWindow(g_host.canvasWrap, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                  wxWANTS_CHARS);
     g_host.canvas->SetBackgroundStyle(wxBG_STYLE_PAINT);
-    g_host.nav = new DotNavPanel(g_host.canvasWrap);
+    // 文档区纵向滚动条：wx 原生标准件，平台绘制，随 wx Appearance 亮暗适配；
+    // 不做主题色定制。滚轮/翻页/键盘通道沿用既有 scroll_by / page_delta。
+    g_host.vscroll = new wxScrollBar(g_host.canvasWrap, wxID_ANY,
+                                      wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
-    wrapSizer->Add(g_host.nav, 0, wxEXPAND);
+    wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);
     g_host.canvasWrap->SetSizer(wrapSizer);
-    g_host.nav->OnJump = [](int spine) { host::goto_spine(spine); };
-    g_host.nav->OnSeek = [](float ratio) { nav_seek_impl(ratio); };
-    g_host.nav->OnPage = [](int delta) { page_delta(delta); };
-    g_host.nav->Show(g_cfg.displayScrollBar);
+
+    auto on_vscroll = [](wxScrollEvent& e) {
+        if (!g_host.vscroll || !g_host.canvas) return;
+        const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+        const int total = std::max(0, static_cast<int>(g_host.doc_h) - vh);
+        const wxEventType t = e.GetEventType();
+        if (t == wxEVT_SCROLL_LINEUP)   { scroll_by(-40); return; }
+        if (t == wxEVT_SCROLL_LINEDOWN) { scroll_by(+40); return; }
+        if (t == wxEVT_SCROLL_PAGEUP)   { page_delta(-1); return; }
+        if (t == wxEVT_SCROLL_PAGEDOWN) { page_delta(+1); return; }
+        if (t == wxEVT_SCROLL_TOP) {
+            g_host.scroll_y = 0.0f;
+        } else if (t == wxEVT_SCROLL_BOTTOM) {
+            g_host.scroll_y = static_cast<float>(total);
+        } else if (t == wxEVT_SCROLL_THUMBTRACK || t == wxEVT_SCROLL_THUMBRELEASE) {
+            g_host.scroll_y = std::clamp(
+                static_cast<float>(g_host.vscroll->GetThumbPosition()), 0.0f,
+                static_cast<float>(total));
+        } else {
+            return;
+        }
+        if (g_recorder) {
+            g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+            g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+        }
+        g_host.canvas->Refresh(false);
+        sync_nav();
+    };
+    g_host.vscroll->Bind(wxEVT_SCROLL_TOP, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_BOTTOM, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_LINEUP, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_LINEDOWN, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_PAGEUP, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_PAGEDOWN, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_THUMBTRACK, on_vscroll);
+    g_host.vscroll->Bind(wxEVT_SCROLL_THUMBRELEASE, on_vscroll);
+    g_host.vscroll->Show(g_cfg.displayScrollBar);
 
     g_host.canvas->Bind(wxEVT_PAINT, on_paint);
     // B5：尺寸变化 60ms 防抖重排（避免 GTK 拖动分栏时逐帧重建文档）。
@@ -2553,39 +2395,77 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.toc->SetDropTarget(new BookDropTarget());
     g_host.splitter->SetDropTarget(new BookDropTarget());
 
-    // B5：查找条（#2）——默认隐藏，Ctrl+F 弹出；章节内文本命中 + 列表跳转。
-    g_host.findBar = new wxPanel(root, wxID_ANY);
-    auto* findSizer = new wxBoxSizer(wxHORIZONTAL);
+    // v2：查找浮层——默认隐藏，Ctrl+F 从阅读区右上角弹出；仅输入框 + 内嵌计数，
+    // 命中列表自浮层下拉展开；不进主 sizer，不挤占正文布局。
+    g_host.findBar = new wxPanel(g_host.canvasWrap, wxID_ANY);
+    g_host.findBar->SetBackgroundStyle(wxBG_STYLE_PAINT);
+    {
+        const theme::ThemeTokens& ft = theme::current();
+        g_host.findBar->SetBackgroundColour(rgba8(ft.find_popup_bg));
+        g_host.findBar->SetForegroundColour(rgba8(ft.text_primary));
+    }
+    auto* findOuter = new wxBoxSizer(wxVERTICAL);
+    auto* findRow = new wxBoxSizer(wxHORIZONTAL);
     g_host.findText = new wxTextCtrl(g_host.findBar, wxID_ANY, wxEmptyString,
-                                     wxDefaultPosition, wxSize(220, -1),
+                                     wxDefaultPosition, wxSize(200, -1),
                                      wxTE_PROCESS_ENTER);
     g_host.findText->SetHint(wxString::FromUTF8(std::string(lang::tr("ui.find.hint")).c_str()));
-    g_host.btnPrev  = new wxButton(g_host.findBar, wxID_ANY, L"‹");
-    g_host.btnNext  = new wxButton(g_host.findBar, wxID_ANY, L"›");
-    auto* btnClose = new wxButton(g_host.findBar, wxID_CANCEL, L"×");
-    g_host.btnPrev->SetToolTip(wxString::FromUTF8(std::string(lang::tr("ui.find.prev")).c_str()));
-    g_host.btnNext->SetToolTip(wxString::FromUTF8(std::string(lang::tr("ui.find.next")).c_str()));
-    btnClose->SetToolTip(wxString::FromUTF8(std::string(lang::tr("ui.find.close")).c_str()));
-    g_host.findCount = new wxStaticText(g_host.findBar, wxID_ANY, wxEmptyString);
-    // B6 #3：命中列表自绘面板（wxPanel + wxDC；行高 DPI / 上下文命中段高亮）
+    {
+        const theme::ThemeTokens& ft = theme::current();
+        g_host.findText->SetBackgroundColour(rgba8(ft.find_popup_bg));
+        g_host.findText->SetForegroundColour(rgba8(ft.text_primary));
+        g_host.findCount = new wxStaticText(g_host.findBar, wxID_ANY, wxEmptyString);
+        g_host.findCount->SetForegroundColour(rgba8(ft.text_secondary));
+    }
+    findRow->Add(g_host.findText, 1, wxALIGN_CENTER | wxALL, 4);
+    findRow->Add(g_host.findCount, 0, wxALIGN_CENTER | wxALL, 4);
+    // B6 #3：命中列表自绘面板——作为浮层下拉区，不再是底部大块面板。
     g_host.findHits = new FindHitList(g_host.findBar);
-    g_host.findHits->SetMinSize(wxSize(260, 90));
-    findSizer->Add(g_host.findText, 0, wxALIGN_CENTER | wxALL, 4);
-    findSizer->Add(g_host.btnPrev, 0, wxALIGN_CENTER | wxALL, 2);
-    findSizer->Add(g_host.btnNext, 0, wxALIGN_CENTER | wxALL, 2);
-    findSizer->Add(g_host.findCount, 0, wxALIGN_CENTER | wxALL, 4);
-    findSizer->Add(g_host.findHits, 1, wxALIGN_CENTER | wxALL, 4);
-    findSizer->Add(btnClose, 0, wxALIGN_CENTER | wxALL, 4);
-    g_host.findBar->SetSizer(findSizer);
+    g_host.findHits->SetMinSize(wxSize(300, 84));
+    findOuter->Add(findRow, 0, wxEXPAND);
+    findOuter->Add(g_host.findHits, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+    g_host.findBar->SetSizer(findOuter);
     g_host.findBar->Hide();
     refresh_find_state();
-    rootSizer->Insert(1, g_host.findBar, 0, wxEXPAND);
+
+    // 浮层自绘：背景取 token；常态中性描边，输入聚焦时描边点亮 accent。
+    g_host.findBar->Bind(wxEVT_PAINT, [](wxPaintEvent&) {
+        wxPaintDC dc(g_host.findBar);
+        const theme::ThemeTokens& ft = theme::current();
+        dc.SetBackground(rgba8(ft.find_popup_bg));
+        dc.Clear();
+        const bool focus = focus_inside_find();
+        dc.SetPen(wxPen(rgba8(focus ? ft.find_popup_focus : ft.find_popup_border), focus ? 2 : 1));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRectangle(g_host.findBar->GetClientRect());
+    });
+
+    // 失焦延迟收起：焦点移入命中列表不算离开；150ms 后焦点仍在浮层外才关闭。
+    g_host.findFocusTimer = new wxTimer(g_host.findBar);
+    g_host.findBar->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        if (g_host.findKeepOpen) return;  // 测试采帧：不随失焦收起
+        if (!focus_inside_find()) close_find_bar_impl();
+    }, g_host.findFocusTimer->GetId());
 
     g_host.findText->Bind(wxEVT_TEXT, [](wxCommandEvent&) { run_find_impl(); });
-    g_host.findText->Bind(wxEVT_TEXT_ENTER, [](wxCommandEvent&) { find_next_impl(true); });
-    g_host.btnPrev->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { find_next_impl(false); });
-    g_host.btnNext->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { find_next_impl(true); });
-    btnClose->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { close_find_bar_impl(); });
+    g_host.findText->Bind(wxEVT_TEXT_ENTER, [](wxCommandEvent&) {
+        find_next_impl(!wxGetKeyState(WXK_SHIFT));   // Enter=下一个；Shift+Enter=上一个
+    });
+    g_host.findText->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
+        if (e.GetKeyCode() == WXK_ESCAPE) { close_find_bar_impl(); return; }
+        e.Skip();
+    });
+    g_host.findText->Bind(wxEVT_KILL_FOCUS, [](wxFocusEvent&) {
+        if (g_host.findFocusTimer) g_host.findFocusTimer->StartOnce(150);
+    });
+    g_host.findText->Bind(wxEVT_SET_FOCUS, [](wxFocusEvent&) {
+        if (g_host.findBar) g_host.findBar->Refresh(false);
+    });
+    // 阅读区尺寸变化时跟随重定位浮层。
+    g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
+        e.Skip();
+        if (g_host.findBar && g_host.findBar->IsShown()) position_find_float();
+    });
     g_host.findHits->OnSelect = [](int) { jump_to_hit_impl(); };
 
     // B5：tooltip 弹层（#11）——延迟定时器入 wxTimer；内容经 offscreen 位图通道等价。
@@ -2740,8 +2620,7 @@ bool open_book(const std::string& path) {
 }
 
 void layout_host() {
-    if (g_host.toolBar) g_host.toolBar->Show(g_cfg.displayToolbar);
-    if (g_host.nav) g_host.nav->Show(g_cfg.displayScrollBar);
+    apply_toc_visibility();
     if (g_host.tabs && g_host.tabs->GetParent())
         g_host.tabs->GetParent()->Layout();
     if (g_host.splitter) g_host.splitter->Layout();
@@ -2752,7 +2631,42 @@ void refresh_view() {
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
+// v2：状态栏实际渲染字段集（二级对话框勾选子集；info/font_name/format/frame_rate/
+// hover_text 等旧键在 v2 路径不再出帧，TOML 键位保留兼容旧配置）。
+static const char* const kStatusV2Keys[] = {
+    "current", "progress", "time", "font_size", "line_height", "doc_width", "zoom" };
+
+static bool statusbar_any_field_visible()
+{
+    for (const char* k : kStatusV2Keys)
+        if (g_cfg.status_item_visible(k)) return true;
+    return false;
+}
+
+// 状态栏主题：status_bg 为第三层面板底色；章节/主字段 text_primary，右侧排版元信息
+// text_secondary；细分隔取 border。亮暗随 theme::current() 联动。
+static void apply_status_theme()
+{
+    if (!g_host.statusRow) return;
+    const theme::ThemeTokens& tk = theme::current();
+    g_host.statusRow->SetBackgroundColour(rgba8(tk.status_bg));
+    g_host.statusChapter->SetBackgroundColour(rgba8(tk.status_bg));
+    g_host.statusChapter->SetForegroundColour(rgba8(tk.text_primary));
+    g_host.statusMeta->SetBackgroundColour(rgba8(tk.status_bg));
+    g_host.statusMeta->SetForegroundColour(rgba8(tk.text_secondary));
+    if (g_host.statusSep) g_host.statusSep->SetBackgroundColour(rgba8(tk.border));
+}
+
+void apply_status_visibility()
+{
+    if (!g_host.statusRow) return;
+    const bool show = g_cfg.displayStatusBar && statusbar_any_field_visible();
+    g_host.statusRow->Show(show);
+    if (auto* par = g_host.statusRow->GetParent()) par->Layout();
+}
+
 void apply_theme_and_relayout() {
+    apply_status_theme();
     render_current_chapter();
 }
 
@@ -2766,62 +2680,93 @@ void toggle_toc(bool show) {
     }
 }
 
-// v2：状态栏右两段持久位——按 statusbar_items 勾选可见性拼装当前章 / 进度 / 字号等。
+// v2：面板随页面状态联动——首页/无书为干净伪书页，目录、原生滚动条、可选工具条
+// 一律不占位；有书时各按用户开关显隐。开关偏好持久化保留，仅首页态临时压住，回书恢复。
+void apply_toc_visibility() {
+    const bool inBook = g_host.book != nullptr;
+    toggle_toc(inBook && g_cfg.displayTOC);
+    if (g_host.vscroll) g_host.vscroll->Show(inBook && g_cfg.displayScrollBar);
+}
+
+void refresh_toc_visibility() { apply_toc_visibility(); }
+
+// v2：状态栏只留有信息量的字段——章节名左侧自然伸展；右侧进度/时长/排版参数按勾选
+// 拼装，字段间轻分隔；无固定预留空白窗格，元信息为空时分隔一并收起。
 static void update_status_context()
 {
-    if (!g_host.status) return;
-    wxString cur, meta;
-    if (g_host.book && !g_host.homeActive) {
+    if (!g_host.statusRow) return;
+    wxString chapter, meta;
+    const bool inBook = g_host.book && !g_host.homeActive;
+    if (inBook) {
         if (g_cfg.status_item_visible("current")) {
             const int n = static_cast<int>(g_host.book->get_spine().size());
             std::string name = g_host.book->get_chapter_name_by_id(g_host.cur_spine);
-            cur = wxString::Format(wxT("%d/%d"), g_host.cur_spine + 1, n);
-            if (!name.empty()) cur = wxString::FromUTF8(name) + wxT("  ") + cur;
+            chapter = wxString::Format(wxT("%d/%d"), g_host.cur_spine + 1, n);
+            if (!name.empty()) chapter = wxString::FromUTF8(name) + wxT("  ") + chapter;
         }
+        std::vector<wxString> segs;
         if (g_cfg.status_item_visible("progress") && g_host.doc_h > 1.0f) {
             const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
             const float avail = std::max(1.0f, g_host.doc_h - vh);
             const int pct = static_cast<int>(std::clamp(g_host.scroll_y / avail, 0.0f, 1.0f) * 100.0f + 0.5f);
-            meta += wxString::Format(wxT("%d%%"), pct);
+            segs.push_back(wxString::Format(wxT("%d%%"), pct));
+        }
+        if (g_cfg.status_item_visible("time") && g_recorder) {
+            const int64_t sec = g_recorder->getBookTotalTime();
+            const bool en = (g_cfg.ui_lang == 2);
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
+                wxString::FromUTF8(sr_homepage::format_total_time(sec, !en)));
         }
         if (g_cfg.status_item_visible("font_size")) {
-            if (!meta.empty()) meta += wxT("  ");
-            meta += wxString::FromUTF8(std::string(lang::tr("status.font_size")).c_str()) + std::to_string(g_cfg.font_size);
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.font_size")).c_str()) +
+                std::to_string(g_cfg.font_size));
         }
         if (g_cfg.status_item_visible("line_height")) {
-            if (!meta.empty()) meta += wxT("  ");
             char lh[16]; std::snprintf(lh, sizeof(lh), "%.1f", g_cfg.line_height);
-            meta += wxString::FromUTF8(std::string(lang::tr("status.line_height")).c_str()) + wxString::FromUTF8(lh);
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.line_height")).c_str()) +
+                wxString::FromUTF8(lh));
         }
         if (g_cfg.status_item_visible("doc_width")) {
-            if (!meta.empty()) meta += wxT("  ");
-            meta += wxString::FromUTF8(std::string(lang::tr("status.doc_width")).c_str()) + std::to_string(g_cfg.document_width);
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_width")).c_str()) +
+                std::to_string(g_cfg.document_width));
         }
         if (g_cfg.status_item_visible("zoom")) {
-            if (!meta.empty()) meta += wxT("  ");
-            meta += wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
-                    wxString::Format(wxT("%.0f%%"), g_host.zoom * 100.0f);
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
+                wxString::Format(wxT("%.0f%%"), g_host.zoom * 100.0f));
+        }
+        for (size_t i = 0; i < segs.size(); ++i) {
+            if (!meta.empty()) meta += wxT("  ·  ");
+            meta += segs[i];
         }
     }
-    g_host.status->SetStatusText(cur, 1);
-    g_host.status->SetStatusText(meta, 2);
+    g_host.statusChapter->SetLabel(chapter);
+    g_host.statusMeta->SetLabel(meta);
+    if (g_host.statusSep) g_host.statusSep->Show(!meta.empty());
+    apply_status_theme();
+    apply_status_visibility();
 }
 
-// B6 #5：把当前章 / 阅读位置同步到圆点导航条（无书/主页时空计数清屏）。
+// 原生滚动条位置/范围镜像：文档像素模型 scroll_y ∈ [0, doc_h - vh]。
+static void sync_vscroll()
+{
+    if (!g_host.vscroll || !g_host.canvas) return;
+    const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+    const int total = std::max(0, static_cast<int>(g_host.doc_h) - vh);
+    const int pos = std::clamp(static_cast<int>(g_host.scroll_y), 0, total);
+    g_host.vscroll->SetScrollbar(pos, vh, total, vh);
+}
+
+// 视图状态同步：原生滚动条镜像 + TOC 当前章回写 + 状态栏上下文（无书/主页清空）。
 void sync_nav()
 {
-    if (!g_host.nav) return;
     if (!g_host.book || g_host.homeActive) {
-        g_host.nav->SetSpineCount(0);
+        if (g_host.vscroll) g_host.vscroll->SetScrollbar(0, 1, 0, 1);
         if (g_host.toc) { g_host.suppressTocEvent = true; g_host.toc->UnselectAll(); g_host.suppressTocEvent = false; }
         update_status_context();
         return;
     }
-    const int count = static_cast<int>(g_host.book->get_spine().size());
-    g_host.nav->SetSpineCount(count);
-    const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
-    g_host.nav->SetPosition(g_host.cur_spine, g_host.doc_h, static_cast<float>(vh), g_host.scroll_y);
-    // v2：TOC 回写当前章选中 + 滚到可见位置（程序化选择不触发 SEL_CHANGED 回环）。
+    sync_vscroll();
+    // TOC 回写当前章选中 + 滚到可见位置（程序化选择不触发 SEL_CHANGED 回环）。
     if (g_host.toc && g_host.cur_spine >= 0 &&
         g_host.cur_spine < static_cast<int>(g_host.tocIds.size())) {
         g_host.suppressTocEvent = true;
@@ -2894,18 +2839,14 @@ static void write_test_snapshot()
 
 } // namespace
 
-void attach_status_bar(wxStatusBar* sb) { g_host.status = sb; }
+void attach_status_bar() { update_status_context(); }
+void status_text(const std::string& utf8) { set_status_text(utf8); }
 void attach_menu_bar(wxMenuBar* mb) { g_host.menubar = mb; }
 
 bool is_book_loaded() { return static_cast<bool>(g_host.book); }
 
 int tab_count() { return static_cast<int>(g_host.tabPaths.size()); }
 int tab_active() { return g_host.activeTab; }
-
-void set_bookmarks_changed_sink(std::function<void()> sink)
-{
-    g_host.bookmarksChanged = std::move(sink);
-}
 
 void set_theme_changed_sink(std::function<void()> sink)
 {
@@ -2933,7 +2874,8 @@ void open_find_bar()
 {
     if (!g_host.findBar) return;
     g_host.findBar->Show();
-    g_host.findBar->GetParent()->Layout();
+    g_host.findBar->Layout();
+    position_find_float();
     if (g_host.findText) { g_host.findText->SetFocus(); g_host.findText->SelectAll(); }
 }
 
@@ -2941,24 +2883,28 @@ void close_find_bar() { close_find_bar_impl(); }
 void find_next(bool forward) { find_next_impl(forward); }
 
 // ---- 偏好设置（#39：Linux 对等接线；持久化与 Win 壳同源 g_cfg TOML） ----
-// v2：状态栏显示项二级对话框——12 个既有 statusbar 键勾选，落 g_cfg.statusbar_items 持久化。
+// v2：状态栏显示项二级对话框——仅 v2 实际出帧的字段勾选，落 g_cfg.statusbar_items 持久化。
 static void show_status_items_dialog(wxWindow* parent)
 {
+    const theme::ThemeTokens& st = theme::current();
     static const char* const keys[] = {
-        "info", "progress", "current", "time", "font_name", "font_size",
-        "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
+        "progress", "current", "time", "font_size", "line_height", "doc_width", "zoom" };
     wxDialog dlg(parent, wxID_ANY, tr_label("dlg.prefs.statusbar_items"),
-                  wxDefaultPosition, wxSize(380, -1));
+                  wxDefaultPosition, wxSize(420, -1));
+    dlg.SetBackgroundColour(rgba8(st.window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
-    auto* grid = new wxFlexGridSizer(2, 8, 8);
+    auto* grid = new wxFlexGridSizer(2, 10, 12);
+    grid->AddGrowableCol(0, 1);
+    grid->AddGrowableCol(1, 1);
     std::vector<wxCheckBox*> checks;
     for (const char* k : keys) {
         const std::string item_key = std::string("status.item.") + k;
         auto* cb = new wxCheckBox(&dlg, wxID_ANY,
             wxString::FromUTF8(std::string(lang::tr(item_key.c_str())).c_str()));
         cb->SetValue(g_cfg.status_item_visible(k));
+        cb->SetForegroundColour(rgba8(st.text_primary));
         checks.push_back(cb);
-        grid->Add(cb, 0, wxALL, 4);
+        grid->Add(cb, 0, wxALL, 5);
     }
     root->Add(grid, 1, wxALL | wxEXPAND, 10);
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
@@ -2972,145 +2918,216 @@ static void show_status_items_dialog(wxWindow* parent)
     update_status_context();
 }
 
-void show_preferences_dialog()
+void show_preferences_dialog(int initialPage)
 {
+    // v2 专项修整：页面/分组卡片/控件三层背景统一取 Theme token；标题加粗主文字、
+    // 说明文字次要色弱化；标签列固定宽度、控件列统一规格宽度，严格网格对齐。
+    const theme::ThemeTokens& pt = theme::current();
     wxDialog dlg(parent_frame(), wxID_ANY, tr_label("dlg.prefs.title"),
-                 wxDefaultPosition, wxSize(480, -1));
+                 wxDefaultPosition, wxSize(520, -1));
+    dlg.SetBackgroundColour(rgba8(pt.window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
     auto* nb = new wxNotebook(&dlg, wxID_ANY);
 
+    const int kLabelW = 150;   // 标签列固定宽（左缘对齐）
+    const int kCtrlW  = 230;   // 控件列统一规格宽（不随内容伸缩）
+
+    auto mk_title = [&](wxWindow* parent, const wxString& text) {
+        auto* st = new wxStaticText(parent, wxID_ANY, text);
+        wxFont f = st->GetFont(); f.SetWeight(wxFONTWEIGHT_BOLD); st->SetFont(f);
+        st->SetForegroundColour(rgba8(pt.text_primary));
+        return st;
+    };
+    auto mk_label = [&](wxWindow* parent, const char* key) {
+        auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
+        st->SetForegroundColour(rgba8(pt.text_primary));
+        st->SetMinSize(wxSize(kLabelW, -1));
+        return st;
+    };
+    auto mk_hint = [&](wxWindow* parent, const char* key) {
+        auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
+        st->SetForegroundColour(rgba8(pt.text_secondary));
+        st->Wrap(460);
+        return st;
+    };
+    // 两行网格行：标签左缘固定列对齐；控件统一宽、垂直居中、列内伸缩对齐。
+    auto add_row = [&](wxFlexGridSizer* g, wxWindow* label, wxWindow* ctrl) {
+        ctrl->SetMinSize(wxSize(kCtrlW, -1));
+        ctrl->SetBackgroundColour(rgba8(pt.window_bg));
+        g->Add(label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 2);
+        g->Add(ctrl, 1, wxALIGN_CENTER_VERTICAL | wxEXPAND, 0);
+    };
+    // 分组卡片：第二层级表面取 hover_bg（柔和区块），标题加粗。
+    auto mk_card = [&](wxWindow* parent, const char* titleKey, wxFlexGridSizer*& gridOut) {
+        auto* card = new wxPanel(parent, wxID_ANY);
+        card->SetBackgroundColour(rgba8(pt.hover_bg));
+        auto* vb = new wxBoxSizer(wxVERTICAL);
+        vb->Add(mk_title(card, tr_label(titleKey)), 0, wxALL, 10);
+        auto* grid = new wxFlexGridSizer(2, 12, 12);
+        grid->AddGrowableCol(1, 1);
+        vb->Add(grid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+        card->SetSizer(vb);
+        gridOut = grid;
+        return card;
+    };
+
     // ============ 页 1：排版阅读 ============
     auto* pageReading = new wxPanel(nb, wxID_ANY);
+    pageReading->SetBackgroundColour(rgba8(pt.window_bg));
     auto* readBox = new wxBoxSizer(wxVERTICAL);
-    auto* gRead = new wxFlexGridSizer(2, 10, 10);
+    wxFlexGridSizer* gRead = nullptr;
 
-    auto* spinFont = new wxSpinCtrl(pageReading, wxID_ANY, std::to_string(g_cfg.font_size),
+    auto* cardType = mk_card(pageReading, "dlg.prefs.section.type_size", gRead);
+
+    auto* spinFont = new wxSpinCtrl(cardType, wxID_ANY, std::to_string(g_cfg.font_size),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 8, 72, g_cfg.font_size);
-    gRead->Add(new wxStaticText(pageReading, wxID_ANY, tr_label("dlg.prefs.font_size")));
-    gRead->Add(spinFont);
+    add_row(gRead, mk_label(cardType, "dlg.prefs.font_size"), spinFont);
 
-    auto* spinLine = new wxSpinCtrlDouble(pageReading, wxID_ANY, wxEmptyString,
+    auto* spinLine = new wxSpinCtrlDouble(cardType, wxID_ANY, wxEmptyString,
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1.0, 3.0, g_cfg.line_height, 0.1);
     spinLine->SetIncrement(0.1);
-    gRead->Add(new wxStaticText(pageReading, wxID_ANY, tr_label("dlg.prefs.line_height")));
-    gRead->Add(spinLine);
+    add_row(gRead, mk_label(cardType, "dlg.prefs.line_height"), spinLine);
 
-    auto* spinPara = new wxSpinCtrl(pageReading, wxID_ANY,
+    auto* spinPara = new wxSpinCtrl(cardType, wxID_ANY,
         std::to_string(g_cfg.paragraph_spacing_px),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 40, g_cfg.paragraph_spacing_px);
-    gRead->Add(new wxStaticText(pageReading, wxID_ANY, tr_label("dlg.prefs.para_space")));
-    gRead->Add(spinPara);
+    add_row(gRead, mk_label(cardType, "dlg.prefs.para_space"), spinPara);
 
-    auto* spinIndent = new wxSpinCtrlDouble(pageReading, wxID_ANY, wxEmptyString,
+    auto* spinIndent = new wxSpinCtrlDouble(cardType, wxID_ANY, wxEmptyString,
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0.0, 4.0,
         g_cfg.first_line_indent_em, 0.5);
     spinIndent->SetIncrement(0.5);
-    gRead->Add(new wxStaticText(pageReading, wxID_ANY, tr_label("dlg.prefs.indent")));
-    gRead->Add(spinIndent);
+    add_row(gRead, mk_label(cardType, "dlg.prefs.indent"), spinIndent);
+    readBox->Add(cardType, 0, wxALL | wxEXPAND, 8);
 
-    auto* chkJustify = new wxCheckBox(pageReading, wxID_ANY, tr_label("dlg.prefs.justify"));
+    auto* cardFont = new wxPanel(pageReading, wxID_ANY);
+    cardFont->SetBackgroundColour(rgba8(pt.hover_bg));
+    auto* vFont = new wxBoxSizer(wxVERTICAL);
+    vFont->Add(mk_title(cardFont, tr_label("dlg.prefs.section.font")), 0, wxALL, 10);
+
+    auto* chkJustify = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.justify"));
     chkJustify->SetValue(g_cfg.text_align_justify);
-    auto* chkSizeOverride = new wxCheckBox(pageReading, wxID_ANY, tr_label("dlg.prefs.override_size"));
+    chkJustify->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkSizeOverride = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.override_size"));
     chkSizeOverride->SetValue(g_cfg.body_font_override);
-    auto* chkFamilyOverride = new wxCheckBox(pageReading, wxID_ANY, tr_label("dlg.prefs.override_font"));
+    chkSizeOverride->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkFamilyOverride = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.override_font"));
     chkFamilyOverride->SetValue(g_cfg.body_font_family_override);
+    chkFamilyOverride->SetForegroundColour(rgba8(pt.text_primary));
 
     auto* familyRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* btnFamily = new wxButton(pageReading, wxID_ANY, tr_label("dlg.prefs.choose_family"));
+    auto* btnFamily = new wxButton(cardFont, wxID_ANY, tr_label("dlg.prefs.choose_family"));
     btnFamily->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_font_dialog(); });
     familyRow->Add(btnFamily, 0, wxALIGN_CENTER_VERTICAL);
 
-    readBox->Add(gRead, 0, wxALL, 10);
-    readBox->Add(chkJustify, 0, wxLEFT | wxRIGHT, 10);
-    readBox->Add(chkSizeOverride, 0, wxLEFT | wxRIGHT, 10);
-    readBox->Add(chkFamilyOverride, 0, wxLEFT | wxRIGHT, 10);
-    readBox->Add(familyRow, 0, wxALL, 10);
+    vFont->Add(chkJustify, 0, wxLEFT | wxRIGHT, 10);
+    vFont->Add(chkSizeOverride, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    vFont->Add(chkFamilyOverride, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    vFont->Add(familyRow, 0, wxALL, 10);
+    cardFont->SetSizer(vFont);
+    readBox->Add(cardFont, 0, wxALL | wxEXPAND, 8);
     pageReading->SetSizer(readBox);
 
     // ============ 页 2：外观与面板 ============
     auto* pageAppearance = new wxPanel(nb, wxID_ANY);
+    pageAppearance->SetBackgroundColour(rgba8(pt.window_bg));
     auto* appBox = new wxBoxSizer(wxVERTICAL);
-    auto* gApp = new wxFlexGridSizer(2, 10, 10);
 
+    // 高频项前置：面板显隐卡片。
+    auto* cardPanel = new wxPanel(pageAppearance, wxID_ANY);
+    cardPanel->SetBackgroundColour(rgba8(pt.hover_bg));
+    auto* vPanel = new wxBoxSizer(wxVERTICAL);
+    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxALL, 10);
+
+    auto* chkToc = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_toc"));
+    chkToc->SetValue(g_cfg.displayTOC);
+    chkToc->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkStatus = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_statusbar"));
+    chkStatus->SetValue(g_cfg.displayStatusBar);
+    chkStatus->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkScroll = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_scrollbar"));
+    chkScroll->SetValue(g_cfg.displayScrollBar);
+    chkScroll->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkMenu = new wxCheckBox(cardPanel, wxID_ANY, tr_label("menu.view.menubar"));
+    chkMenu->SetValue(g_cfg.displayMenuBar);
+    chkMenu->SetForegroundColour(rgba8(pt.text_primary));
+
+    auto* panelGrid = new wxFlexGridSizer(2, 8, 12);
+    panelGrid->AddGrowableCol(0, 1);
+    panelGrid->AddGrowableCol(1, 1);
+    panelGrid->Add(chkToc, 0, wxALL, 4);
+    panelGrid->Add(chkStatus, 0, wxALL, 4);
+    panelGrid->Add(chkScroll, 0, wxALL, 4);
+    panelGrid->Add(chkMenu, 0, wxALL, 4);
+    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+
+    auto* btnStatusItems = new wxButton(cardPanel, wxID_ANY, tr_label("dlg.prefs.statusbar_items"));
+    btnStatusItems->Bind(wxEVT_BUTTON, [&dlg](wxCommandEvent&) { show_status_items_dialog(&dlg); });
+    vPanel->Add(btnStatusItems, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    cardPanel->SetSizer(vPanel);
+    appBox->Add(cardPanel, 0, wxALL | wxEXPAND, 8);
+
+    // 主题卡片。
+    wxFlexGridSizer* gTheme = nullptr;
+    auto* cardTheme = mk_card(pageAppearance, "dlg.prefs.section.theme", gTheme);
     const wxString themes[5] = { L"白天", L"棕褐", L"夜间", L"豆沙绿", L"高对比" };
-    auto* comboTheme = new wxChoice(pageAppearance, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themes);
+    auto* comboTheme = new wxChoice(cardTheme, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themes);
     comboTheme->SetSelection(std::clamp(g_cfg.theme_id, 0, 4));
-    gApp->Add(new wxStaticText(pageAppearance, wxID_ANY, tr_label("dlg.prefs.theme")));
-    gApp->Add(comboTheme);
+    add_row(gTheme, mk_label(cardTheme, "dlg.prefs.theme"), comboTheme);
+    appBox->Add(cardTheme, 0, wxALL | wxEXPAND, 8);
 
-    auto* bgPicker = new wxFilePickerCtrl(pageAppearance, wxID_ANY,
+    // 背景图片卡片。
+    wxFlexGridSizer* gBg = nullptr;
+    auto* cardBg = mk_card(pageAppearance, "dlg.prefs.section.background", gBg);
+    auto* bgPicker = new wxFilePickerCtrl(cardBg, wxID_ANY,
         wxString::FromUTF8(g_cfg.bg_image_path),
         tr_label("dlg.prefs.bg_image"),
         "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*",
         wxDefaultPosition, wxDefaultSize,
         wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
-    gApp->Add(new wxStaticText(pageAppearance, wxID_ANY, tr_label("dlg.prefs.bg_image")));
-    gApp->Add(bgPicker);
+    add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_image"), bgPicker);
 
     const wxString bgModes[3] = {
         tr_label("dlg.prefs.bg_mode_tile"), tr_label("dlg.prefs.bg_mode_stretch"),
         tr_label("dlg.prefs.bg_mode_center") };
-    auto* bgMode = new wxChoice(pageAppearance, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, bgModes);
+    auto* bgMode = new wxChoice(cardBg, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, bgModes);
     bgMode->SetSelection(std::clamp(g_cfg.bg_image_mode, 0, 2));
-    gApp->Add(new wxStaticText(pageAppearance, wxID_ANY, tr_label("dlg.prefs.bg_mode")));
-    gApp->Add(bgMode);
+    add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_mode"), bgMode);
 
-    auto* sliderDim = new wxSlider(pageAppearance, wxID_ANY,
+    auto* sliderDim = new wxSlider(cardBg, wxID_ANY,
         static_cast<int>(std::clamp(g_cfg.bg_image_dim, 0.0f, 1.0f) * 100.0f + 0.5f),
         0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_LABELS);
-    gApp->Add(new wxStaticText(pageAppearance, wxID_ANY, tr_label("dlg.prefs.bg_dim")));
-    gApp->Add(sliderDim);
-
-    auto* chkToc = new wxCheckBox(pageAppearance, wxID_ANY, tr_label("dlg.prefs.show_toc"));
-    chkToc->SetValue(g_cfg.displayTOC);
-    auto* chkStatus = new wxCheckBox(pageAppearance, wxID_ANY, tr_label("dlg.prefs.show_statusbar"));
-    chkStatus->SetValue(g_cfg.displayStatusBar);
-    auto* chkScroll = new wxCheckBox(pageAppearance, wxID_ANY, tr_label("dlg.prefs.show_scrollbar"));
-    chkScroll->SetValue(g_cfg.displayScrollBar);
-    auto* chkMenu = new wxCheckBox(pageAppearance, wxID_ANY, tr_label("menu.view.menubar"));
-    chkMenu->SetValue(g_cfg.displayMenuBar);
-    auto* chkToolbar = new wxCheckBox(pageAppearance, wxID_ANY, tr_label("dlg.prefs.toolbar"));
-    chkToolbar->SetValue(g_cfg.displayToolbar);
-
-    auto* panelGrid = new wxFlexGridSizer(2, 8, 8);
-    panelGrid->Add(chkToc, 0, wxALL, 4);
-    panelGrid->Add(chkStatus, 0, wxALL, 4);
-    panelGrid->Add(chkScroll, 0, wxALL, 4);
-    panelGrid->Add(chkMenu, 0, wxALL, 4);
-    panelGrid->Add(chkToolbar, 0, wxALL, 4);
-
-    auto* btnStatusItems = new wxButton(pageAppearance, wxID_ANY, tr_label("dlg.prefs.statusbar_items"));
-    btnStatusItems->Bind(wxEVT_BUTTON, [&dlg](wxCommandEvent&) { show_status_items_dialog(&dlg); });
-
-    appBox->Add(gApp, 0, wxALL, 10);
-    appBox->Add(panelGrid, 0, wxLEFT | wxRIGHT, 10);
-    appBox->Add(btnStatusItems, 0, wxALL, 10);
-    appBox->Add(new wxStaticText(pageAppearance, wxID_ANY, tr_label("dlg.prefs.bg_hint")),
-        0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_dim"), sliderDim);
+    static_cast<wxBoxSizer*>(cardBg->GetSizer())->Add(
+        mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    appBox->Add(cardBg, 0, wxALL | wxEXPAND, 8);
     pageAppearance->SetSizer(appBox);
 
     // ============ 页 3：数据与会话 ============
     auto* pageData = new wxPanel(nb, wxID_ANY);
+    pageData->SetBackgroundColour(rgba8(pt.window_bg));
     auto* dataBox = new wxBoxSizer(wxVERTICAL);
-    auto* gData = new wxFlexGridSizer(2, 10, 10);
-    auto* dirPicker = new wxDirPickerCtrl(pageData, wxID_ANY,
+    wxFlexGridSizer* gData = nullptr;
+    auto* cardData = mk_card(pageData, "dlg.prefs.section.storage", gData);
+    auto* dirPicker = new wxDirPickerCtrl(cardData, wxID_ANY,
         wxString::FromUTF8(g_cfg.data_dir),
         tr_label("dlg.prefs.data_dir"),
         wxDefaultPosition, wxDefaultSize,
         wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
-    gData->Add(new wxStaticText(pageData, wxID_ANY, tr_label("dlg.prefs.data_dir")));
-    gData->Add(dirPicker);
-    auto* chkRestore = new wxCheckBox(pageData, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
+    add_row(gData, mk_label(cardData, "dlg.prefs.data_dir"), dirPicker);
+    auto* chkRestore = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
     chkRestore->SetValue(g_cfg.restore_last_tabs);
-    dataBox->Add(gData, 0, wxALL, 10);
-    dataBox->Add(chkRestore, 0, wxLEFT | wxRIGHT, 10);
-    dataBox->Add(new wxStaticText(pageData, wxID_ANY, tr_label("dlg.prefs.data_dir_hint")),
-        0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    chkRestore->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(
+        mk_hint(cardData, "dlg.prefs.data_dir_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    dataBox->Add(cardData, 0, wxALL | wxEXPAND, 8);
     pageData->SetSizer(dataBox);
 
     nb->AddPage(pageReading, tr_label("dlg.prefs.tab.reading"));
     nb->AddPage(pageAppearance, tr_label("dlg.prefs.tab.appearance"));
     nb->AddPage(pageData, tr_label("dlg.prefs.tab.data"));
+    nb->SetSelection(std::clamp(initialPage, 0, 2));
 
     root->Add(nb, 1, wxALL | wxEXPAND, 10);
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
@@ -3132,7 +3149,6 @@ void show_preferences_dialog()
     g_cfg.displayStatusBar = chkStatus->GetValue();
     g_cfg.displayScrollBar = chkScroll->GetValue();
     g_cfg.displayMenuBar = chkMenu->GetValue();
-    g_cfg.displayToolbar = chkToolbar->GetValue();
     g_cfg.restore_last_tabs = chkRestore->GetValue();
 
     // N3：背景图设置（空路径 = 清除背景图；模式 0/1/2；压暗系数 0..1）。
@@ -3153,11 +3169,9 @@ void show_preferences_dialog()
 
     g_cfg.save_global();
 
-    toggle_toc(g_cfg.displayTOC);
+    apply_toc_visibility();
     if (g_host.menubar) g_host.menubar->Show(g_cfg.displayMenuBar);
-    if (g_host.nav) g_host.nav->Show(g_cfg.displayScrollBar);
-    if (g_host.toolBar) g_host.toolBar->Show(g_cfg.displayToolbar);
-    if (g_host.status) g_host.status->Show(g_cfg.displayStatusBar);
+    apply_status_visibility();
     if (g_host.canvasWrap) g_host.canvasWrap->Layout();
     render_current_chapter();
 
@@ -3195,6 +3209,7 @@ void show_font_dialog()
     wxDialog dlg(parent_frame(), wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr("dlg.font.caption")).c_str()),
         wxDefaultPosition, wxSize(440, 480));
+    dlg.SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     auto* filter = new wxTextCtrl(&dlg, wxID_ANY, wxEmptyString,
@@ -3365,6 +3380,7 @@ void show_stats_dialog()
     wxDialog dlg(parent_frame(), wxID_ANY,
                  wxString::FromUTF8(std::string(lang::tr("stats.title")).c_str()),
                  wxDefaultPosition, wxSize(620, 520));
+    dlg.SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     const BookRecord& rec = g_recorder ? g_recorder->m_book_record : BookRecord{};
@@ -3440,91 +3456,6 @@ void show_stats_dialog()
     dlg.ShowModal();
 }
 
-// ---- 书签（#39：落记录 + 列表跳转） ----
-void add_bookmark()
-{
-    if (!g_recorder) { set_status_text("recorder unavailable"); return; }
-    std::string label;
-    if (g_host.book) label = g_host.book->get_chapter_name_by_id(g_host.cur_spine);
-    if (label.empty()) label = "Chapter " + std::to_string(g_host.cur_spine + 1);
-    if (g_recorder->addBookmark(g_host.cur_spine, static_cast<int>(g_host.scroll_y), label)) {
-        set_status_text("bookmark added: " + label);
-        if (g_host.bookmarksChanged) g_host.bookmarksChanged();
-    } else {
-        set_status_text("bookmark failed");
-    }
-}
-
-std::vector<std::string> bookmark_labels()
-{
-    std::vector<std::string> out;
-    if (!g_recorder) return out;
-    for (const auto& b : g_recorder->listBookmarks())
-        out.push_back(b.label + " · 第" + std::to_string(b.spine_id + 1) + "章");
-    return out;
-}
-
-bool jump_bookmark(int index)
-{
-    if (!g_recorder || !g_host.book) return false;
-    const auto bms = g_recorder->listBookmarks();
-    if (index < 0 || index >= static_cast<int>(bms.size())) return false;
-    const auto& b = bms[index];
-    const auto& spine = g_host.book->get_spine();
-    g_host.cur_spine = std::clamp(b.spine_id, 0, static_cast<int>(spine.size()) - 1);
-    g_host.scroll_y = static_cast<float>(b.offset);
-    render_current_chapter();
-    return true;
-}
-
-// v2：书签管理对话框——列表跳转 / 删除单条；空态给出 F2 提示。
-void show_bookmarks_dialog()
-{
-    if (!g_recorder) { set_status_text("recorder unavailable"); return; }
-    auto bms = g_recorder->listBookmarks();
-
-    wxDialog dlg(parent_frame(), wxID_ANY, tr_label("bookmark.manager"),
-                 wxDefaultPosition, wxSize(460, 380));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-    auto* list = new wxListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(420, 240));
-    for (const auto& b : bms) {
-        std::string label = b.label + " · 第" + std::to_string(b.spine_id + 1) + "章";
-        list->Append(wxString::FromUTF8(label.c_str()));
-    }
-    if (bms.empty()) {
-        list->Append(tr_label("bookmark.empty"));
-        list->Disable();
-    }
-    root->Add(list, 1, wxALL | wxEXPAND, 10);
-
-    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* btnJump = new wxButton(&dlg, wxID_ANY, tr_label("bookmark.jump_btn"));
-    auto* btnDelete = new wxButton(&dlg, wxID_ANY, tr_label("bookmark.delete"));
-    btnRow->Add(btnJump, 0, wxALL, 4);
-    btnRow->Add(btnDelete, 0, wxALL, 4);
-    btnRow->AddStretchSpacer(1);
-    btnRow->Add(dlg.CreateButtonSizer(wxCLOSE), 0, wxALL, 4);
-    root->Add(btnRow, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
-    dlg.SetSizer(root);
-    dlg.Fit();
-
-    btnJump->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        const int i = list->GetSelection();
-        if (i < 0 || i >= static_cast<int>(bms.size())) return;
-        if (jump_bookmark(i)) dlg.Close();
-    });
-    btnDelete->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        const int i = list->GetSelection();
-        if (i < 0 || i >= static_cast<int>(bms.size())) return;
-        g_recorder->removeBookmark(bms[i].id);
-        bms.erase(bms.begin() + i);
-        list->Delete(i);
-        if (g_host.bookmarksChanged) g_host.bookmarksChanged();
-        set_status_text(std::string(lang::tr("bookmark.deleted")));
-    });
-    dlg.ShowModal();
-}
-
 // ---- 图片窗（#10：章节已解码图片；wxDialog + wxBitmap 缩放拖拽；v2 工具条/多图切换） ----
 void show_image_dialog()
 {
@@ -3539,6 +3470,7 @@ void show_image_dialog()
 
     g_host.imageDlg = new wxDialog(parent_frame(), wxID_ANY, tr_label("image.title"),
         wxDefaultPosition, wxSize(640, 480));
+    g_host.imageDlg->SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     auto* tbRow = new wxBoxSizer(wxHORIZONTAL);
@@ -3736,8 +3668,10 @@ void poll_test_hooks()
     }
     {
         if (std::filesystem::exists(dir + "sr_test_prefs.txt")) {
+            int prefsPage = 0;
+            { std::ifstream f(dir + "sr_test_prefs.txt"); if (f) f >> prefsPage; }
             std::filesystem::remove(dir + "sr_test_prefs.txt");
-            show_preferences_dialog();
+            show_preferences_dialog(prefsPage);
         }
     }
     {
@@ -3745,6 +3679,27 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_font.txt")) {
             std::filesystem::remove(dir + "sr_test_font.txt");
             show_font_dialog();
+        }
+    }
+    {
+        // v2 冒烟钩子：查找条 / 图片窗（独立 SR_SETTINGS_DIR 隔离）。
+        // 文件首行可选为查询词：预填并立即执行，便于无头/采帧验证浮层命中列表。
+        if (std::filesystem::exists(dir + "sr_test_find.txt")) {
+            std::string findQuery;
+            { std::ifstream f(dir + "sr_test_find.txt"); std::getline(f, findQuery); }
+            std::filesystem::remove(dir + "sr_test_find.txt");
+            g_host.findKeepOpen = true;  // 采帧通道：浮层保持可见，不随失焦收起
+            open_find_bar();
+            if (!findQuery.empty() && g_host.findText) {
+                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                run_find_impl();
+            }
+        }
+    }
+    {
+        if (std::filesystem::exists(dir + "sr_test_image.txt")) {
+            std::filesystem::remove(dir + "sr_test_image.txt");
+            show_image_dialog();
         }
     }
     {
