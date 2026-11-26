@@ -293,3 +293,39 @@ tab.copy_path|复制路径(&P)
 tab.limit_reached|标签已达上限（最多 8 个），无法再打开新书
 tab.file_missing|标签对应文件不存在，请重新打开
 tab.switch_done|标签切换：
+
+# ---------- v2：偏好设置分页 / 工具条 ----------
+dlg.prefs.tab.reading|排版阅读
+dlg.prefs.tab.appearance|外观与面板
+dlg.prefs.tab.data|数据与会话
+dlg.prefs.toolbar|显示工具条
+dlg.prefs.choose_family|选择字体族…
+
+# ---------- v2：查找条 ----------
+ui.find.hint|输入关键字，回车查找
+ui.find.prev|上一个
+ui.find.next|下一个
+ui.find.close|关闭
+ui.find.empty|输入后在此列出章节命中
+ui.find.none|本章无匹配
+ui.find.count|%1 / %2
+
+# ---------- v2：书签管理 ----------
+bookmark.manager|书签管理…
+bookmark.empty|暂无书签，按 F2 添加
+bookmark.jump_btn|跳转(&J)
+bookmark.delete|删除(&D)
+bookmark.deleted|已删除书签
+
+# ---------- v2：图片预览窗 ----------
+image.title|图片预览
+image.hint|滚轮缩放，拖拽移动
+image.prev|上一张
+image.next|下一张
+image.zoom_fit|适应窗口
+image.zoom_actual|实际大小
+image.empty|本章暂无图片
+image.zoom_pct|%d%%
+
+# ---------- v2：字体族对话框 ----------
+dlg.font.search|搜索字体…

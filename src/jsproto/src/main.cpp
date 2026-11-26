@@ -1,7 +1,8 @@
 // main.cpp — jsproto 测试驱动
-// 流程：构建 mini-DOM → 每用例全新 JsEngine + JsBindings → 装载并运行 JS →
+// 流程：构建内存 DOM → 每用例全新 JsEngine + JsBindings → 装载并运行 JS →
 //       C++ 侧断言观察结果（JS 侧另有 __expect 双保险）。
 // 设计对应 docs/analysis/jsproto-design.md 第 4 节。
+#include "dom_html.h"
 #include "js_bindings.h"
 #include "js_engine.h"
 #include "mini_dom.h"
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -19,27 +21,51 @@
 using namespace jsproto;
 namespace fs = std::filesystem;
 
-// ---------------- mini-DOM 测试树 ----------------
+// ---------------- 测试树 ----------------
 // 与真实章节 HTML 同构：id/class/嵌套/文本节点；btn-a/btn-b/timer-log/tick-log
 // 供事件与定时器用例使用。
 static NodePtr build_test_doc() {
-    auto root = create_element("body");
-    Node* header = append_element(root.get(), create_element("div", "header", {"title", "main"}));
-    append_element(header, create_element("h1"), "Sample Book");
-    append_element(header, create_element("p", "", {"author"}), "Author X");
+    auto root = make_element("body");
 
-    Node* content = append(root.get(), create_element("div", "content"));
-    append_element(content, create_element("p", "", {"para", "first"}), "First paragraph.");
-    append_element(content, create_element("p", "", {"para"}), "Second paragraph.");
-    append_element(content, create_element("span", "note-1", {"note", "hidden"}), "Note one");
-    append_element(content, create_element("button", "btn-a"), "Button A");
-    append_element(content, create_element("button", "btn-b"), "Button B");
-    append(content, create_element("div", "timer-log"));
-    append(content, create_element("div", "tick-log"));
+    auto add = [](Node* parent, NodePtr child, const std::string& text) -> Node* {
+        Node* raw = child.get();
+        if (!text.empty()) append_child(raw, make_text(text));
+        append_child(parent, std::move(child));
+        return raw;
+    };
 
-    Node* toc = append(root.get(), create_element("ul", "toc"));
-    append_element(toc, create_element("li", "", {"toc-item"}), "Chapter 1");
-    append_element(toc, create_element("li", "", {"toc-item"}), "Chapter 2");
+    Node* header = add(root.get(), make_element("div"), "");
+    header->attr_set("id", "");
+    header->classes = {"title", "main"};
+    add(header, make_element("h1"), "Sample Book");
+    add(header, make_element("p"), "Author X")->classes = {"author"};
+
+    Node* content = add(root.get(), make_element("div"), "");
+    content->attr_set("id", "content");
+    add(content, make_element("p"), "First paragraph.")->classes = {"para", "first"};
+    add(content, make_element("p"), "Second paragraph.")->classes = {"para"};
+    Node* note = add(content, make_element("span"), "Note one");
+    note->attr_set("id", "note-1");
+    note->classes = {"note", "hidden"};
+    add(content, make_element("button"), "Button A")->attr_set("id", "btn-a");
+    add(content, make_element("button"), "Button B")->attr_set("id", "btn-b");
+    add(content, make_element("div"), "")->attr_set("id", "timer-log");
+    add(content, make_element("div"), "")->attr_set("id", "tick-log");
+
+    Node* toc = add(root.get(), make_element("ul"), "");
+    toc->attr_set("id", "toc");
+    add(toc, make_element("li"), "Chapter 1")->classes = {"toc-item"};
+    add(toc, make_element("li"), "Chapter 2")->classes = {"toc-item"};
+
+    // 新 DOM 用例专用挂点
+    add(root.get(), make_element("div"), "")->attr_set("id", "ih-host");
+    add(root.get(), make_element("div"), "")->attr_set("id", "crud-host");
+    add(root.get(), make_element("div"), "")->attr_set("id", "sel-host");
+    add(root.get(), make_element("div"), "")->attr_set("id", "attr-host");
+    Node* ev = add(root.get(), make_element("div"), "outer");
+    ev->attr_set("id", "ev-outer");
+    Node* inner = add(ev, make_element("div"), "inner");
+    inner->attr_set("id", "ev-inner");
     return root;
 }
 
@@ -187,6 +213,41 @@ static void run_case(const std::string& name, bool eval_ok, Node* root,
         check("console-error", contains(log, "[error] bad! [object Object]"));
         check("console-info", contains(log, "[info] info here"));
         check("js-expectations", expectations_all_ok(engine));
+    } else if (name == "t08_inner_html") {
+        check("eval-ok", eval_ok);
+        Node* host = find_by_id(root, "ih-host");
+        check("cpp-innerhtml-written",
+              host && serialize_node(host).find("class=\"y\"") != std::string::npos &&
+              host->text_content().find("replaced") != std::string::npos);
+        Node* ns = find_by_id(root, "math-ns");
+        check("cpp-createElementNS-ns",
+              ns && ns->ns == "http://www.w3.org/1998/Math/MathML");
+        check("js-expectations", expectations_all_ok(engine));
+    } else if (name == "t09_node_crud") {
+        check("eval-ok", eval_ok);
+        Node* host = find_by_id(root, "crud-host");
+        check("cpp-children-after-crud",
+              host && host->children.size() == 2);
+        Node* first = host ? host->first_child() : nullptr;
+        check("cpp-first-text", first && first->text_content() == "kept");
+        check("js-expectations", expectations_all_ok(engine));
+    } else if (name == "t10_selectors") {
+        check("eval-ok", eval_ok);
+        check("js-expectations", expectations_all_ok(engine));
+    } else if (name == "t11_class_attrs") {
+        check("eval-ok", eval_ok);
+        Node* host = find_by_id(root, "attr-host");
+        check("cpp-classlist-writeback",
+              host && std::find(host->classes.begin(), host->classes.end(), "on") !=
+                          host->classes.end());
+        check("cpp-attr-writeback", host && host->attr_get("data-k") == "v2");
+        check("js-expectations", expectations_all_ok(engine));
+    } else if (name == "t12_events_bubble") {
+        check("eval-ok", eval_ok);
+        Node* outer = find_by_id(root, "ev-outer");
+        check("cpp-bubble-outer-saw",
+              outer && outer->text_content().find("outer-saw") != std::string::npos);
+        check("js-expectations", expectations_all_ok(engine));
     }
 }
 
@@ -217,6 +278,7 @@ static TestResult run_test(const std::string& name, const fs::path& js_path) {
             fatal = "test script empty/missing: " + js_path.string();
         } else {
             bool eval_ok = engine.eval(code, js_path.filename().string());
+            bindings.dispatch_dom_ready();
             run_case(name, eval_ok, raw_root, engine, bindings);
         }
     }
@@ -245,6 +307,8 @@ int main(int argc, char** argv) {
     std::vector<std::string> tests = {
         "t01_dom_query.js", "t02_style_rw.js", "t03_events.js", "t04_timers.js",
         "t05_watchdog.js",  "t06_memlimit.js", "t07_console.js",
+        "t08_inner_html.js", "t09_node_crud.js", "t10_selectors.js",
+        "t11_class_attrs.js", "t12_events_bubble.js",
     };
 
     std::printf("=== jsproto tests (quickjs-ng standalone prototype) ===\n");

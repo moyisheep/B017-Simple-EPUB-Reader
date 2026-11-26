@@ -33,6 +33,9 @@ ThemeTokens make_light() {
         rgb(235, 235, 235),   // scrollbar_track
         rgb(209, 202, 197),   // scrollbar_dot
         rgb(238, 165, 102),   // scrollbar_active
+        rgb(200, 194, 188),   // scrollbar_thumb
+        rgb(179, 171, 163),   // scrollbar_thumb_hover
+        rgb(238, 165, 102),   // scrollbar_thumb_drag
         Color4F{ 1.f, 1.f, 1.f, 1.f },   // content_bg 白
     };
 }
@@ -48,6 +51,9 @@ ThemeTokens make_sepia() {
         rgb(222, 198, 160),
         rgb(238, 233, 222),
         rgb(205, 196, 178),
+        rgb(191, 144, 80),
+        rgb(194, 184, 164),
+        rgb(172, 160, 138),
         rgb(191, 144, 80),
         Color4F{ 246.f / 255.f, 243.f / 255.f, 233.f / 255.f, 1.f },
     };
@@ -65,6 +71,9 @@ ThemeTokens make_dark() {
         rgb(38, 38, 38),
         rgb(80, 80, 80),
         rgb(238, 165, 102),
+        rgb(80, 80, 80),
+        rgb(102, 102, 102),
+        rgb(238, 165, 102),
         Color4F{ 0.118f, 0.118f, 0.118f, 1.f },
     };
 }
@@ -81,6 +90,9 @@ ThemeTokens make_green() {
         rgb(198, 214, 196),
         rgb(150, 170, 150),
         rgb(170, 120, 70),
+        rgb(154, 174, 154),
+        rgb(135, 155, 135),
+        rgb(170, 120, 70),
         Color4F{ 206.f / 255.f, 222.f / 255.f, 200.f / 255.f, 1.f },
     };
 }
@@ -96,6 +108,9 @@ ThemeTokens make_contrast() {
         rgb(120, 90, 20),
         rgb(20, 20, 20),
         rgb(160, 160, 160),
+        rgb(255, 200, 0),
+        rgb(160, 160, 160),
+        rgb(192, 192, 192),
         rgb(255, 200, 0),
         Color4F{ 0.f, 0.f, 0.f, 1.f },
     };

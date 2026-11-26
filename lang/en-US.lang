@@ -293,5 +293,41 @@ tab.close_others|Close &Other Tabs
 tab.close_right|Close Tabs to the &Right
 tab.copy_path|&Copy Path
 tab.limit_reached|Tab limit reached (max 8); cannot open another book
+
+# ---------- v2: preferences pages / toolbar ----------
+dlg.prefs.tab.reading|Reading
+dlg.prefs.tab.appearance|Appearance & Panels
+dlg.prefs.tab.data|Data & Session
+dlg.prefs.toolbar|Show toolbar
+dlg.prefs.choose_family|Choose font family…
+
+# ---------- v2: find bar ----------
+ui.find.hint|Type a keyword, press Enter
+ui.find.prev|Previous
+ui.find.next|Next
+ui.find.close|Close
+ui.find.empty|Type to list matches in this chapter
+ui.find.none|No match in this chapter
+ui.find.count|%1 / %2
+
+# ---------- v2: bookmark manager ----------
+bookmark.manager|Bookmark Manager…
+bookmark.empty|No bookmarks yet; press F2 to add one
+bookmark.jump_btn|&Jump
+bookmark.delete|&Delete
+bookmark.deleted|Bookmark deleted
+
+# ---------- v2: image preview dialog ----------
+image.title|Image Preview
+image.hint|Scroll to zoom, drag to move
+image.prev|Previous
+image.next|Next
+image.zoom_fit|Fit window
+image.zoom_actual|Actual size
+image.empty|No image in this chapter
+image.zoom_pct|%d%%
+
+# ---------- v2: font family dialog ----------
+dlg.font.search|Search fonts…
 tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 

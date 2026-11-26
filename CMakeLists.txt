@@ -351,6 +351,7 @@ if(SIMPLEADER_JS_ENABLED)
         src/jsproto/src/js_engine.cpp
         src/jsproto/src/js_bindings.cpp
         src/jsproto/src/mini_dom.cpp
+        src/jsproto/src/dom_html.cpp
         src/js/JsChapter.cpp
     )
     target_include_directories(sr_js
@@ -751,6 +752,7 @@ if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src/
     add_executable(test_jsproto
         src/jsproto/src/main.cpp
         src/jsproto/src/mini_dom.cpp
+        src/jsproto/src/dom_html.cpp
         src/jsproto/src/js_engine.cpp
         src/jsproto/src/js_bindings.cpp
     )

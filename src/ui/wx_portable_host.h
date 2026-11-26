@@ -68,6 +68,9 @@ void add_bookmark();
 std::vector<std::string> bookmark_labels();
 bool jump_bookmark(int index);
 
+// v2：书签管理对话框（列表跳转 / 删除单条）。
+void show_bookmarks_dialog();
+
 // 图片窗（#10：章节已解码图片的 wxDialog + wxBitmap 缩放拖拽）。
 void show_image_dialog();
 

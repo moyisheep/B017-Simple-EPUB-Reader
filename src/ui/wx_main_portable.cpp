@@ -52,13 +52,14 @@ enum {
     IDM_PORT_SHOT,
     IDM_PORT_PREFS,
     IDM_PORT_STATS,
-    IDM_PORT_BM_ADD,
-    IDM_PORT_BM_FIRST,        // 动态书签条目自该下标起
-    IDM_PORT_TAB_NEXT,
+    IDM_PORT_BM_ADD = 19009,
+    IDM_PORT_BM_MANAGER,      // v2：书签管理对话框 19010
+    // B8：字体族选择对话框（启用项；ID 落在 DISABLED_BASE 之下，不走禁用占位段）。
+    IDM_PORT_FONT = 19011,
+    IDM_PORT_TAB_NEXT = 19012,
     IDM_PORT_TAB_PREV,
     IDM_PORT_TAB_CLOSE,
-    // B8：字体族选择对话框（启用项；ID 落在 DISABLED_BASE 之下，不走禁用占位段）。
-    IDM_PORT_FONT = 19010,
+    IDM_PORT_BM_FIRST = 19020, // 动态书签条目自该下标起（< DISABLED_BASE）
     // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
     IDM_PORT_DISABLED_BASE = 19100,
     IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
@@ -103,6 +104,7 @@ static const CmdEntry kCmdEntries[] = {
     { 5121, cmds::Cmd::ToggleToc },
     { 5122, cmds::Cmd::ToggleStatusBar },
     { 5123, cmds::Cmd::ToggleMenuBar },
+    { 5124, cmds::Cmd::ToggleScrollbar },
 };
 
 // 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
@@ -201,23 +203,27 @@ public:
             e.Skip();
         });
 
-        // ---- 菜单栏装配（文件/视图/书签/设置/标签五组） ----
+        // ---- 菜单栏装配（文件/视图/书签/设置/标签五组；v2 常用前置、低频子菜单收纳） ----
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, L"打开(&O)...\tCtrl+O");
         menuFile->Append(IDM_PORT_HOME, L"回到主页\tF6");
         menuFile->AppendSeparator();
+        AppendDisabled(menuFile, IDM_PORT_ABOUT, L"关于 SimpleReader(&A)");
+        menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, L"退出(&X)\tCtrl+Q");
-        AppendDisabled(menuFile, IDM_PORT_ABOUT, L"关于（未实现·B7）");
 
         auto* menuView = new wxMenu();
         menuView->Append(IDM_PORT_FIND, L"查找(&F)\tCtrl+F");
         menuView->Append(IDM_PORT_IMAGE, L"图片窗(&I)");
         menuView->Append(IDM_PORT_SHOT, L"截图(&S)");
         menuView->AppendSeparator();
-        menuView->Append(5121, L"目录(&T)");
-        menuView->Append(5122, L"状态栏(&S)");
-        menuView->Append(5123, L"菜单栏(&M)\tF11");
+        // 面板开关（勾选态随 g_cfg 同步）。
+        menuView->AppendCheckItem(5121, L"目录(&T)");
+        menuView->AppendCheckItem(5122, L"状态栏(&S)");
+        menuView->AppendCheckItem(5124, L"滚动条");
+        menuView->AppendCheckItem(5123, L"菜单栏(&M)\tF11");
         menuView->AppendSeparator();
+        // 排版调节平铺（不嵌套，两击内可达）。
         for (const auto& e : kCmdEntries) {
             if (e.cmd >= cmds::Cmd::FontBigger && e.cmd <= cmds::Cmd::Reload)
                 menuView->Append(e.id, view_label(e.cmd));
@@ -267,11 +273,14 @@ public:
         m_bar->Append(menuSettings, L"设置(&S)");
         m_bar->Append(menuTabs, L"标签(&T)");
         frame->SetMenuBar(m_bar);
+        RefreshMenuChecks();
 
-        // 帧级 wxStatusBar；命令层 status 槽与中性 g_status_text_sink 两路
-        // 文案推送均接到此栏。
-        auto* statusBar = frame->CreateStatusBar(1);
-        statusBar->SetFieldsCount(1);
+        // 帧级 wxStatusBar；v2 三段：0=瞬时消息 / 1=当前章 / 2=进度与排版元信息。
+        // 命令层 status 槽与中性 g_status_text_sink 两路文案均落第 0 段。
+        auto* statusBar = frame->CreateStatusBar(3);
+        statusBar->SetFieldsCount(3);
+        const int sbWidths[] = { -1, 180, 180 };
+        statusBar->SetStatusWidths(3, sbWidths);
         g_status_text_sink = [statusBar](const std::string& text) {
             if (statusBar) statusBar->SetStatusText(wxString::FromUTF8(text));
         };
@@ -361,10 +370,25 @@ private:
         }
     }
 
+    // v2：面板开关勾选态与 g_cfg 同步（目录/状态栏/滚动条/菜单栏）。
+    void RefreshMenuChecks()
+    {
+        if (!m_bar) return;
+        auto check = [&](int id, bool on) {
+            if (wxMenuItem* it = m_bar->FindItem(id)) it->Check(on);
+        };
+        check(5121, g_cfg.displayTOC);
+        check(5122, g_cfg.displayStatusBar);
+        check(5123, g_cfg.displayMenuBar);
+        check(5124, g_cfg.displayScrollBar);
+    }
+
     void RebuildBookmarkMenu()
     {
         auto* fresh = new wxMenu();
         fresh->Append(IDM_PORT_BM_ADD, L"添加书签\tF2");
+        fresh->Append(IDM_PORT_BM_MANAGER,
+            wxString::FromUTF8(std::string(lang::tr("bookmark.manager")).c_str()));
         fresh->AppendSeparator();
         const auto labels = ui_portable::bookmark_labels();
         for (size_t i = 0; i < labels.size(); ++i)
@@ -408,6 +432,7 @@ private:
             case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
             case IDM_PORT_BM_ADD: ui_portable::add_bookmark();    return;
+            case IDM_PORT_BM_MANAGER: ui_portable::show_bookmarks_dialog(); return;
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
@@ -424,6 +449,7 @@ private:
                     else if (ent.cmd == cmds::Cmd::ToggleStatusBar) {
                         if (auto* sb = frame.GetStatusBar()) sb->Show(g_cfg.displayStatusBar);
                     }
+                    RefreshMenuChecks();
                     return;
                 }
             }
