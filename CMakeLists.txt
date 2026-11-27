@@ -5,6 +5,18 @@ cmake_minimum_required(VERSION 3.20)
 
 project(SimpleReader VERSION 1.0.0 LANGUAGES C CXX)
 
+# 可观测性批：崩溃 meta 静态快照（版本 / git 短哈希 / 构建类型）编译期注入。
+find_package(Git QUIET)
+if(GIT_EXECUTABLE)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE SR_GIT_HASH
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT SR_GIT_HASH)
+    set(SR_GIT_HASH "unknown")
+endif()
+
 # ---- 编译器分支：MSVC 沿用 vcxproj 开关，其余编译器用等价告警级别 ----
 if(MSVC)
     cmake_policy(SET CMP0091 NEW)
@@ -411,6 +423,7 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/FullBookSearch.cpp
         src/SimpleReader/SelectionModel.cpp
         src/SimpleReader/PaletteCatalog.cpp
+        src/SimpleReader/Breadcrumbs.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -635,20 +648,27 @@ endif()
 set(PLATFORM_SOURCES src/platform/utf.cpp)
 if(WIN32)
     list(APPEND PLATFORM_SOURCES src/platform/win32/PlatformWin32.cpp
-                                 src/platform/win32/DynamicLib_win.cpp)
+                                 src/platform/win32/DynamicLib_win.cpp
+                                 src/platform/win32/CrashHandlerWin32.cpp)
 else()
     list(APPEND PLATFORM_SOURCES src/platform/linux/PlatformLinux.cpp
-                                 src/platform/linux/DynamicLib_posix.cpp)
+                                 src/platform/linux/DynamicLib_posix.cpp
+                                 src/platform/linux/CrashHandlerLinux.cpp)
 endif()
 
 add_library(platform STATIC ${PLATFORM_SOURCES})
 target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
 target_compile_features(platform PUBLIC cxx_std_20)
+# 崩溃 meta 静态字段编译期注入（版本/哈希/构建类型；构建时间取 __DATE__/__TIME__）。
+target_compile_definitions(platform PUBLIC
+    SR_APP_VERSION="${PROJECT_VERSION}"
+    SR_GIT_HASH="${SR_GIT_HASH}"
+    SR_BUILD_TYPE="$<CONFIG>")
 # batch14：platform 自身实现用到 winmm（timeSetEvent/TimeKillEvent，精确定时器），
 # 声明在 platform 接口上——任何拉入 PlatformWin32.obj 的消费方（含经 core 传递的
 # test_headless_render/test_formats_and_render）自动获得 winmm，不再依赖各 exe 手动补链。
 if(WIN32)
-    target_link_libraries(platform PUBLIC winmm)
+    target_link_libraries(platform PUBLIC winmm dbghelp)
 endif()
 
 # 平台层单测 + 安全/边界回归测试：接入 CTest 并随默认构建一起编译，
@@ -718,6 +738,17 @@ target_include_directories(test_palette_catalog PRIVATE
 )
 target_compile_features(test_palette_catalog PRIVATE cxx_std_20)
 add_test(NAME palette_catalog COMMAND test_palette_catalog)
+
+# 可观测性批：环形面包屑回归（容量 64 / 超量丢弃最旧 / 顺序 / 清空）。
+add_executable(test_breadcrumbs
+    src/tests/test_breadcrumbs.cpp
+    src/SimpleReader/Breadcrumbs.cpp
+)
+target_include_directories(test_breadcrumbs PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_breadcrumbs PRIVATE cxx_std_20)
+add_test(NAME breadcrumbs COMMAND test_breadcrumbs)
 
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。

@@ -20,6 +20,9 @@
 #include "Lang.h"
 #include "Platform.h"      // B7：exe_dir / 平台边界
 #include "DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
+#include "../SimpleReader/Breadcrumbs.h"  // 可观测性批：环形面包屑
+#include "../SimpleReader/ObsLog.h"       // 可观测性批：分级日志 + 守卫
+#include "../platform/CrashHandler.h"    // 可观测性批：崩溃保全中性接口
 
 #include <wx/wx.h>
 #include <wx/cmdline.h>
@@ -40,6 +43,19 @@ std::unique_ptr<ReadingRecorder> g_recorder;
 std::function<void()> g_menu_sync_sink = nullptr;
 std::function<void(const std::string& text)> g_status_text_sink = nullptr;
 std::function<void(int kind, bool on)> g_timer_sink = nullptr;
+
+// 可观测性批：wx 断言重定向——记分级日志 + 面包屑并计数，Release 下不弹框 / 不 abort。
+static int g_wxAssertCount = 0;
+static void sr_wx_assert_handler(const wxString& file, int line, const wxString& func,
+                                 const wxString& cond, const wxString& msg)
+{
+    ++g_wxAssertCount;
+    std::string s = "wx assert: " + cond.ToStdString();
+    if (!msg.empty()) s += " (" + msg.ToStdString() + ")";
+    if (!file.empty()) s += " @ " + file.ToStdString() + ":" + std::to_string(line);
+    obs::log(1, s);
+    obs::crumb("wxassert", cond.ToStdString());
+}
 
 namespace {
 
@@ -379,6 +395,27 @@ public:
             delete frame;
             return false;
         }
+
+        // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
+        // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
+        wxSetAssertHandler(&sr_wx_assert_handler);
+        obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
+        obs::crumb("app", "startup");
+        plat::install_crash_handler([frame]() {
+            plat::CrashMeta m;
+            m.book_format = ui_portable::current_book_format();
+            m.theme = std::to_string(g_cfg.theme_id);
+            if (frame) {
+                const wxRect r = frame->GetRect();
+                m.resolution = std::to_string(r.GetWidth()) + "x" + std::to_string(r.GetHeight());
+                const wxSize dpi = frame->GetDPI();
+                m.dpi = std::to_string(dpi.y);
+            }
+            m.settings_dir = plat::config_dir();
+            m.breadcrumbs = obs::crumb_snapshot();
+            return m;
+        }, ui_portable::effective_data_dir() + "crashes/");
+
         ui_portable::attach_status_bar();
         ui_portable::attach_menu_bar(m_bar);
         // N1：宿主内直接套用主题（偏好对话框）后，回壳层同步 wx 外观。

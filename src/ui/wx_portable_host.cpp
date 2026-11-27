@@ -15,6 +15,8 @@
 #include "../SimpleReader/SelectionModel.h"  // L1-b：选区/链接导航中性模型
 #include "../SimpleReader/Commands.h"  // A4-9：手势解析与冲突归一化
 #include "../SimpleReader/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
+#include "../SimpleReader/Breadcrumbs.h"  // 可观测性批：环形面包屑
+#include "../SimpleReader/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "SoftwareBackend.h"
 #include <litehtml/render_item.h>
 #include <stb_image.h>
@@ -2465,6 +2467,19 @@ void render_current_chapter() {
             [](const std::string& url, const litehtml::element::ptr&) { navigate_link(url); },
             [](const std::string& c) { apply_cursor(c); });
     }
+    // 不变量守卫：渲染期度量/目标/容器指针必须有效；失败记日志 + 面包屑后提前回退，不静默解引用。
+    if (!obs::guard(g_host.metrics && g_host.target && g_host.container.get(),
+                    "render: metrics/target/container invalid")) return;
+    {
+        const wxSize dpi = g_host.canvas->GetDPI();
+        obs::guard(dpi.y > 0, "render: dpi <= 0");
+        if (g_host.book) {
+            const int n = static_cast<int>(g_host.book->get_spine().size());
+            if (!obs::guard(g_host.cur_spine >= 0 && g_host.cur_spine < n,
+                            "render: spine index out of range"))
+                g_host.cur_spine = std::clamp(g_host.cur_spine, 0, std::max(0, n - 1));
+        }
+    }
 
     g_host.container->set_viewport(w, h);
 
@@ -2565,6 +2580,8 @@ void render_current_chapter() {
             // CSS 解析期 @font-face 钩子已把包内字体归入 pending；排版前同步进后端度量。
             g_host.container->sync_private_fonts();
             g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
+            obs::crumb("render", "spine=" + std::to_string(g_host.cur_spine) +
+                                 " w=" + std::to_string(layout_w));
         }
         g_host.cacheBook = g_host.book.get();
         g_host.cacheSpine = g_host.cur_spine;
@@ -3352,8 +3369,17 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_PAINT, on_paint);
     // B5：尺寸变化 60ms 防抖重排（避免 GTK 拖动分栏时逐帧重建文档）。
     g_host.relayoutTimer = new wxTimer(g_host.canvas);
+    // 可观测性批：resize 面包屑（1s 节流，避免拖动分栏逐帧刷环）。
+    static auto lastResizeCrumb = std::chrono::steady_clock::time_point{};
     g_host.canvas->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
         e.Skip();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastResizeCrumb > std::chrono::seconds(1)) {
+            lastResizeCrumb = now;
+            const wxSize sz = g_host.canvas->GetClientSize();
+            obs::crumb("ui", "resize " + std::to_string(sz.GetWidth()) + "x" +
+                             std::to_string(sz.GetHeight()));
+        }
         if (g_host.relayoutTimer && !g_host.relayoutTimer->IsRunning())
             g_host.relayoutTimer->StartOnce(60);
     });
@@ -3790,15 +3816,21 @@ bool open_book(const std::string& path) {
     try {
     // 路径为 UTF-8 窄串；wx 边缘调用方已完成转换。
     const std::string& path8 = path;
+    {
+        const std::string leaf = std::filesystem::path(path8).filename().string();
+        obs::crumb("book", "open " + leaf);
+    }
     auto b = BookFactory::create(path8);
     if (!b || !b->load(path8)) {
         // B5：失败文案经契约 on_book_load_error 通道落错误页（Payload.message）。
         notify::Payload p;
         p.message = b ? b->get_error() : std::string("unsupported format");
         if (p.message.empty()) p.message = "load failed";
+        obs::crumb("book", "load failed: " + p.message);
         host::on_book_load_error(p);
         return false;
     }
+    obs::crumb("book", "parsed " + std::to_string(b->get_spine().size()) + " chapters");
     g_host.lastError.clear();
     g_host.homeActive = false;
 
@@ -3983,6 +4015,7 @@ void apply_status_visibility()
 }
 
 void apply_theme_and_relayout() {
+    obs::crumb("theme", "id=" + std::to_string(g_cfg.theme_id));
     apply_status_theme();
     render_current_chapter();
 }
@@ -4212,6 +4245,7 @@ void show_homepage()
 void open_find_bar()
 {
     if (!g_host.findBar) return;
+    obs::crumb("ui", "find bar opened");
     g_host.fbsModeFull = false;
     if (g_host.fbsMode) g_host.fbsMode->SetSelection(0);
     g_host.findBar->Show();
@@ -4239,6 +4273,7 @@ void find_next(bool forward) { find_next_impl(forward); }
 void open_palette()
 {
     if (!g_host.palettePanel) return;
+    obs::crumb("ui", "palette opened");
     if (g_host.paletteText) g_host.paletteText->SetValue(wxEmptyString);
     refresh_palette_rows();
     g_host.palettePanel->Show();
@@ -5124,6 +5159,16 @@ void toggle_menubar()
 }
 
 // ---- 测试钩子（#36：轮询 SR_SETTINGS_DIR 请求文件） ----
+std::string effective_data_dir() { return resolve_data_dir(); }
+
+std::string current_book_format()
+{
+    if (!g_host.book) return "none";
+    const std::string p = g_host.book->get_book_path();
+    const std::string ext = std::filesystem::path(p).extension().string();
+    return ext.empty() ? "none" : ext.substr(1);
+}
+
 void poll_test_hooks()
 {
     const std::string dir = settings_dir();
@@ -5293,6 +5338,16 @@ void poll_test_hooks()
                 g_host.paletteText->SetValue(wxString::FromUTF8(query));
                 refresh_palette_rows();
             }
+        }
+    }
+    {
+        // 可观测性批取证钩子：主动触发一次访问违例，走崩溃保全过滤器落 dmp + meta。
+        // 仅测试钩子通道使用；release 下 volatile 阻止空指针写被优化消除。
+        if (std::filesystem::exists(dir + "sr_test_crash.txt")) {
+            std::filesystem::remove(dir + "sr_test_crash.txt", hookEc);
+            obs::crumb("test", "forced crash via sr_test_crash.txt");
+            volatile int* bad = nullptr;
+            *bad = 0x29;
         }
     }
 }

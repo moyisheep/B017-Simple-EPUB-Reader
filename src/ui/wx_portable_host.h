@@ -103,4 +103,8 @@ void notify_foreground(bool active);
 // 测试钩子（#36）：轮询 SR_SETTINGS_DIR 下 sr_test_open/switch/snapshot 请求文件。
 void poll_test_hooks();
 
+// 可观测性批：有效数据目录（= 崩溃/日志落盘根）；当前书格式扩展名（无书 = none）。
+std::string effective_data_dir();
+std::string current_book_format();
+
 } // namespace ui_portable
