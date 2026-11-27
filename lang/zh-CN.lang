@@ -325,6 +325,7 @@ dlg.prefs.keys.open|打开书籍
 dlg.prefs.keys.home|回到主页
 dlg.prefs.keys.exit|退出
 dlg.prefs.keys.find|查找
+dlg.prefs.keys.find_full|全书查找
 dlg.prefs.keys.tab_next|下一标签
 dlg.prefs.keys.tab_prev|上一标签
 dlg.prefs.keys.tab_close|关闭当前标签
@@ -341,6 +342,13 @@ ui.find.close|关闭
 ui.find.empty|输入后在此列出章节命中
 ui.find.none|本章无匹配
 ui.find.count|%d / %d
+ui.find.mode_chapter|本章
+ui.find.mode_full|全书
+ui.find.scanning|扫描中 %d/%d 章 · %d 命中
+ui.find.done_full|全书 %d 章 · %d 命中
+ui.find.cancel|取消
+ui.find.full_none|全书无匹配
+menu.find_full|全书查找(&W)…
 
 # ---------- v2：书签管理 ----------
 bookmark.manager|书签管理…

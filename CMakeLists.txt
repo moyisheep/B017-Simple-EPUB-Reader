@@ -408,6 +408,7 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Lang.cpp
         src/SimpleReader/Commands.cpp
         src/SimpleReader/HomepageTemplate.cpp
+        src/SimpleReader/FullBookSearch.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -682,6 +683,17 @@ target_include_directories(test_homepage_template PRIVATE
 )
 target_compile_features(test_homepage_template PRIVATE cxx_std_20)
 add_test(NAME homepage_template COMMAND test_homepage_template)
+
+# A1-1：全书搜索中性引擎回归（多章/多书/空查询/无命中/超长章/取消/上限/大小写）。
+add_executable(test_fullbook_search
+    src/tests/test_fullbook_search.cpp
+    src/SimpleReader/FullBookSearch.cpp
+)
+target_include_directories(test_fullbook_search PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_fullbook_search PRIVATE cxx_std_20)
+add_test(NAME fullbook_search COMMAND test_fullbook_search)
 
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。

@@ -55,6 +55,8 @@ void show_homepage();
 
 // 查找条（#2 控件族随主画布迁移）：章节内文本命中，列表 + 上下跳转。
 void open_find_bar();
+// A1-1：全书搜索入口——打开查找浮层并切到"全书"跨章模式。
+void open_find_full();
 void close_find_bar();
 void find_next(bool forward);
 

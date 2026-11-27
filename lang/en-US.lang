@@ -325,6 +325,7 @@ dlg.prefs.keys.open|Open book
 dlg.prefs.keys.home|Home page
 dlg.prefs.keys.exit|Exit
 dlg.prefs.keys.find|Find
+dlg.prefs.keys.find_full|Search whole book
 dlg.prefs.keys.tab_next|Next tab
 dlg.prefs.keys.tab_prev|Previous tab
 dlg.prefs.keys.tab_close|Close current tab
@@ -341,6 +342,13 @@ ui.find.close|Close
 ui.find.empty|Type to list matches in this chapter
 ui.find.none|No match in this chapter
 ui.find.count|%d / %d
+ui.find.mode_chapter|Chapter
+ui.find.mode_full|Whole book
+ui.find.scanning|Scanning %d/%d chapters · %d hits
+ui.find.done_full|%d chapters · %d hits
+ui.find.cancel|Cancel
+ui.find.full_none|No match in book
+menu.find_full|Search whole book(&W)…
 
 # ---------- v2: bookmark manager ----------
 bookmark.manager|Bookmark Manager…

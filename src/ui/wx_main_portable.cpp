@@ -57,6 +57,7 @@ enum {
     IDM_PORT_TAB_NEXT = 19012,
     IDM_PORT_TAB_PREV,
     IDM_PORT_TAB_CLOSE,
+    IDM_PORT_FIND_FULL = 19015,
     // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
     IDM_PORT_DISABLED_BASE = 19100,
     IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
@@ -304,6 +305,8 @@ public:
 
         auto* menuView = new wxMenu();
         menuView->Append(IDM_PORT_FIND, L"查找(&F)");
+        menuView->Append(IDM_PORT_FIND_FULL,
+            wxString::FromUTF8(std::string(lang::tr("menu.find_full")).c_str()));
         menuView->Append(IDM_PORT_IMAGE, L"图片窗(&I)");
         menuView->Append(IDM_PORT_SHOT, L"截图(&S)");
         menuView->AppendSeparator();
@@ -480,6 +483,7 @@ private:
             case IDM_PORT_HOME:   ui_portable::show_homepage();    return;
             case IDM_PORT_EXIT:   frame.Close(true);               return;
             case IDM_PORT_FIND:   ui_portable::open_find_bar();    return;
+            case IDM_PORT_FIND_FULL: ui_portable::open_find_full(); return;
             case IDM_PORT_IMAGE:  ui_portable::show_image_dialog(); return;
             case IDM_PORT_SHOT:   ui_portable::screenshot_to_file(); return;
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;

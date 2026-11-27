@@ -11,6 +11,7 @@
 #include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "Lang.h"
 #include "AccelDefs.h"
+#include "../SimpleReader/FullBookSearch.h"  // A1-1：全书搜索中性引擎
 #include "../SimpleReader/Commands.h"  // A4-9：手势解析与冲突归一化
 #include "../SimpleReader/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "SoftwareBackend.h"
@@ -588,6 +589,31 @@ static std::string html_to_plain(const std::string& html)
     return plain;
 }
 
+// A1-1：Book → 全书搜索章节源适配。纯文本口径与章节内查找一致（html_to_plain）；
+// 取文异常在引擎 step 内按章跳过，不中断全书扫描。
+class BookChapterSource : public fbs::IChapterSource {
+public:
+    explicit BookChapterSource(Book* b) : book_(b) {}
+    void reset(Book* b) { book_ = b; }
+
+    int chapter_count() const override {
+        if (!book_) return 0;
+        return static_cast<int>(book_->get_spine().size());
+    }
+    std::string chapter_title(int i) const override {
+        if (!book_) return {};
+        return book_->get_chapter_name_by_id(i);
+    }
+    std::string chapter_plain(int i) const override {
+        if (!book_) return {};
+        const auto& spine = book_->get_spine();
+        if (i < 0 || i >= static_cast<int>(spine.size())) return {};
+        return html_to_plain(book_->get_string(spine[i].href));
+    }
+private:
+    Book* book_ = nullptr;
+};
+
 static std::string hex8(const ColorRGBA8& c)
 {
     char buf[16];
@@ -986,6 +1012,8 @@ struct FindHit
     std::string context;   // 上下文纯文本（UTF-8）
     size_t hit_off = 0;    // 命中段在 context 内字节偏移
     size_t hit_len = 0;    // 命中段字节长度
+    int    spine = -1;     // A1-1：章节下标（全书模式；章节内查找为 -1）
+    size_t chapter_offset = 0; // A1-1：命中段在本章纯文本内偏移（章内定位）
 };
 
 class FindHitList : public wxPanel
@@ -1642,6 +1670,8 @@ void StatsHeatPanel::OnPaint(wxPaintEvent&)
     }
 }
 
+class BookChapterSource;  // A1-1：Book → 章节源适配（定义见 html_to_plain 之后）
+
 struct HostState {
     wxSplitterWindow* splitter = nullptr;
     wxTreeCtrl* toc = nullptr;
@@ -1717,6 +1747,19 @@ struct HostState {
     std::string chapterPlain;
     int findSel = -1;
     bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
+
+    // ---- A1-1：全书搜索（跨章分片；wxTimer 驱动，取消位章边界检查） ----
+    std::unique_ptr<fbs::Searcher> fbs;
+    std::unique_ptr<BookChapterSource> fbsSource;
+    wxTimer*    fbsTimer = nullptr;
+    wxChoice*   fbsMode = nullptr;
+    wxStaticText* fbsProgress = nullptr;
+    wxButton*   fbsCancel = nullptr;
+    std::vector<fbs::Hit> fbsHits;
+    bool fbsModeFull = false;
+    bool fbsAutoJump = false;       // 测试钩子：扫描完成后自动选中首条命中并跳转
+    bool pendingHit = false;        // 跨章跳转后待应用的章内定位偏移
+    size_t pendingHitOffset = 0;
 
     // ---- B5：tooltip 弹层（#11） ----
     wxPopupTransientWindow* tooltip = nullptr;
@@ -1987,6 +2030,10 @@ static void run_find_impl();
 static void jump_to_hit_impl();
 static void find_next_impl(bool forward);
 static void close_find_bar_impl();
+static void cancel_fullbook_impl();
+static void start_fullbook_impl();
+static void finish_fullbook_impl();
+static void jump_fullbook_hit_impl(int sel);
 
 void render_current_chapter() {
     if (!g_host.canvas) return;
@@ -2131,6 +2178,17 @@ void render_current_chapter() {
     }
     // R3：首帧排版完成后按指纹 → 比例 → 像素三级降级恢复阅读位置。
     apply_pending_anchor();
+    // A1-1：跨章命中跳转——排版完成后按章内偏移比例定位（显式命中让位锚点恢复之后）。
+    if (g_host.pendingHit) {
+        g_host.pendingHit = false;
+        const size_t total = std::max<size_t>(1, g_host.chapterPlain.size());
+        const size_t off = std::min(g_host.pendingHitOffset, total - 1);
+        const float ratio = static_cast<float>(off) / static_cast<float>(total);
+        const int vh = g_host.canvas
+            ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+        g_host.scroll_y = std::clamp(ratio * g_host.doc_h, 0.0f,
+            std::max(0.0f, g_host.doc_h - vh));
+    }
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - h));
     g_host.canvas->Refresh(false);
     sync_nav();
@@ -2301,6 +2359,7 @@ void register_portable_contract()
     // B5：加载失败契约槽位——中性 Payload.message(UTF-8) 接错误页 + 状态栏文案。
     c.on_book_load_error = [](const notify::Payload& p) {
         g_host.lastError = p.message.empty() ? std::string("load failed") : p.message;
+        cancel_fullbook_impl();  // A1-1：开书失败终止在扫的全书扫描
         g_host.book.reset();
         g_host.homeActive = false;
         if (g_recorder) g_recorder->flushAsync();
@@ -2386,6 +2445,8 @@ void register_portable_contract()
         if (g_host.recordTimer)    g_host.recordTimer->Stop();
         if (g_host.flushTimer)      g_host.flushTimer->Stop();
         if (g_host.hookTimer)      g_host.hookTimer->Stop();
+        if (g_host.fbsTimer)      g_host.fbsTimer->Stop();
+        cancel_fullbook_impl();
         // R2：退出前同步 drain 待写队列 + 当前书记录/碎片，避免崩溃/退出丢进度。
         if (g_recorder) g_recorder->flush();
         hide_tooltip();
@@ -2451,6 +2512,7 @@ static void refresh_find_state();
 static void run_find_impl()
 {
     if (!g_host.findText || !g_host.findHits) return;
+    if (g_host.fbsModeFull) { start_fullbook_impl(); return; }
     const std::string q = to_lower(std::string(g_host.findText->GetValue().utf8_str()));
     g_host.hitOffsets.clear();
     g_host.findHits->Clear();
@@ -2531,6 +2593,130 @@ static void find_next_impl(bool forward)
     refresh_find_state();
 }
 
+// ---- A1-1：全书搜索（跨章分片扫描；定时器驱动，取消位章边界检查） ----
+
+static void refresh_fullbook_progress()
+{
+    if (!g_host.fbs || !g_host.fbsProgress) return;
+    if (g_host.fbs->done()) {
+        if (g_host.fbs->hit_count() == 0) {
+            g_host.fbsProgress->SetLabel(wxString::FromUTF8(
+                std::string(lang::tr("ui.find.full_none")).c_str()));
+        } else {
+            const wxString fmt = wxString::FromUTF8(
+                std::string(lang::tr("ui.find.done_full")).c_str());
+            g_host.fbsProgress->SetLabel(wxString::Format(fmt,
+                g_host.fbs->hit_chapters(), static_cast<int>(g_host.fbs->hit_count())));
+        }
+    } else {
+        const wxString fmt = wxString::FromUTF8(
+            std::string(lang::tr("ui.find.scanning")).c_str());
+        g_host.fbsProgress->SetLabel(wxString::Format(fmt,
+            g_host.fbs->scanned(), g_host.fbs->total(),
+            static_cast<int>(g_host.fbs->hit_count())));
+    }
+}
+
+static void finish_fullbook_impl()
+{
+    if (g_host.fbsTimer) g_host.fbsTimer->Stop();
+    if (!g_host.fbs) return;
+    g_host.fbsHits = g_host.fbs->hits();
+    std::vector<FindHit> rows;
+    rows.reserve(g_host.fbsHits.size());
+    for (const auto& h : g_host.fbsHits) {
+        FindHit fh;
+        fh.chapter = h.chapter;
+        fh.context = h.context;
+        fh.hit_off = h.hit_off;
+        fh.hit_len = h.hit_len;
+        fh.spine = h.spine;
+        fh.chapter_offset = h.chapter_offset;
+        rows.push_back(std::move(fh));
+    }
+    if (g_host.findHits) g_host.findHits->SetHits(std::move(rows), {});
+    refresh_fullbook_progress();
+    if (g_host.fbsCancel) g_host.fbsCancel->Hide();
+    // 测试钩子：自动选中首条命中并走跳转定位通道（采帧验证跨章跳转）。
+    if (g_host.fbsAutoJump && !g_host.fbsHits.empty()) {
+        g_host.fbsAutoJump = false;
+        g_host.findHits->SetSelection(0);
+        jump_fullbook_hit_impl(0);
+    }
+}
+
+static void on_fbs_timer()
+{
+    if (!g_host.fbs) return;
+    const bool more = g_host.fbs->step(12);
+    refresh_fullbook_progress();
+    if (!more) finish_fullbook_impl();
+}
+
+static void cancel_fullbook_impl()
+{
+    if (g_host.fbsTimer) g_host.fbsTimer->Stop();
+    if (g_host.fbs) g_host.fbs->cancel();
+    g_host.fbs.reset();
+    g_host.fbsSource.reset();
+    g_host.fbsHits.clear();
+    if (g_host.findHits) g_host.findHits->Clear();
+    if (g_host.fbsProgress) g_host.fbsProgress->SetLabel(wxEmptyString);
+    if (g_host.fbsCancel) g_host.fbsCancel->Hide();
+    g_host.pendingHit = false;
+}
+
+static void start_fullbook_impl()
+{
+    if (!g_host.findText) return;
+    cancel_fullbook_impl();
+    if (!g_host.book) { refresh_find_state(); return; }
+
+    const std::string q = std::string(g_host.findText->GetValue().utf8_str());
+    if (q.empty()) { refresh_find_state(); return; }
+
+    g_host.fbsSource = std::make_unique<BookChapterSource>(g_host.book.get());
+    g_host.fbs = std::make_unique<fbs::Searcher>(*g_host.fbsSource);
+    g_host.fbs->start(q);
+
+    if (!g_host.fbsTimer) {
+        g_host.fbsTimer = new wxTimer(g_host.findBar ? g_host.findBar : g_host.canvas);
+        if (g_host.findBar)
+            g_host.findBar->Bind(wxEVT_TIMER, [](wxTimerEvent&) { on_fbs_timer(); },
+                                 g_host.fbsTimer->GetId());
+    }
+    if (g_host.fbsCancel) g_host.fbsCancel->Show();
+    refresh_fullbook_progress();
+    // 空查询 / 无章节即完成：直接收尾；否则定时器分片推进。
+    if (g_host.fbs->done()) finish_fullbook_impl();
+    else g_host.fbsTimer->Start(30);
+}
+
+static void jump_fullbook_hit_impl(int sel)
+{
+    if (sel < 0 || sel >= static_cast<int>(g_host.fbsHits.size())) return;
+    const fbs::Hit& h = g_host.fbsHits[sel];
+    if (h.spine < 0) return;
+    if (g_host.cur_spine != h.spine) {
+        // 跨章跳转：切章后由 render_current_chapter 按 pendingHit 偏移定位。
+        g_host.cur_spine = h.spine;
+        g_host.scroll_y = 0.0f;
+        g_host.pendingHit = true;
+        g_host.pendingHitOffset = h.chapter_offset;
+        render_current_chapter();
+    } else {
+        g_host.pendingHit = false;
+        const size_t total = std::max<size_t>(1, g_host.chapterPlain.size());
+        const size_t off = std::min(h.chapter_offset, total - 1);
+        const float ratio = static_cast<float>(off) / static_cast<float>(total);
+        const int vh = g_host.canvas
+            ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+        g_host.scroll_y = std::clamp(ratio * g_host.doc_h, 0.0f,
+            std::max(0.0f, g_host.doc_h - vh));
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+    }
+}
+
 // v2：查找浮层焦点是否仍在浮层内（输入框 / 命中列表均算驻留）。
 static bool focus_inside_find()
 {
@@ -2558,6 +2744,7 @@ static void position_find_float()
 
 static void close_find_bar_impl()
 {
+    cancel_fullbook_impl();  // A1-1：收起浮层即终止在扫的全书扫描，不留后台回调
     if (g_host.findFocusTimer) g_host.findFocusTimer->Stop();
     if (g_host.findBar) g_host.findBar->Hide();
     if (g_host.canvas) g_host.canvas->SetFocus();
@@ -2827,6 +3014,12 @@ wxWindow* create_host(wxWindow* parent) {
     }
     auto* findOuter = new wxBoxSizer(wxVERTICAL);
     auto* findRow = new wxBoxSizer(wxHORIZONTAL);
+    // A1-1：查找模式切换——本章（既有章节内查找）/ 全书（跨章分片扫描），两击内可达。
+    g_host.fbsMode = new wxChoice(g_host.findBar, wxID_ANY, wxDefaultPosition,
+                                  wxSize(-1, -1), 0, nullptr);
+    g_host.fbsMode->Append(tr_label("ui.find.mode_chapter"));
+    g_host.fbsMode->Append(tr_label("ui.find.mode_full"));
+    g_host.fbsMode->SetSelection(0);
     g_host.findText = new wxTextCtrl(g_host.findBar, wxID_ANY, wxEmptyString,
                                      wxDefaultPosition, wxSize(200, -1),
                                      wxTE_PROCESS_ENTER);
@@ -2838,14 +3031,28 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.findCount = new wxStaticText(g_host.findBar, wxID_ANY, wxEmptyString);
         g_host.findCount->SetForegroundColour(rgba8(ft.text_secondary));
     }
+    findRow->Add(g_host.fbsMode, 0, wxALIGN_CENTER | wxALL, 4);
     findRow->Add(g_host.findText, 1, wxALIGN_CENTER | wxALL, 4);
     // A4-8：计数标签右侧留足内边距，避免窄窗右缘 ~3px 裁切。
     findRow->Add(g_host.findCount, 0, wxALIGN_CENTER | wxTOP | wxBOTTOM | wxLEFT, 4);
     findRow->AddSpacer(4);
+    // A1-1：全书扫描进度行（扫描中计数 / 完成汇总 / 取消按钮）；章节模式下隐藏。
+    auto* findMetaRow = new wxBoxSizer(wxHORIZONTAL);
+    {
+        const theme::ThemeTokens& ft = theme::current();
+        g_host.fbsProgress = new wxStaticText(g_host.findBar, wxID_ANY, wxEmptyString);
+        g_host.fbsProgress->SetForegroundColour(rgba8(ft.text_secondary));
+    }
+    g_host.fbsCancel = new wxButton(g_host.findBar, wxID_ANY, tr_label("ui.find.cancel"),
+                                    wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+    g_host.fbsCancel->Hide();
+    findMetaRow->Add(g_host.fbsProgress, 1, wxALIGN_CENTER | wxLEFT | wxRIGHT, 4);
+    findMetaRow->Add(g_host.fbsCancel, 0, wxALIGN_CENTER | wxRIGHT, 4);
     // B6 #3：命中列表自绘面板——作为浮层下拉区，不再是底部大块面板。
     g_host.findHits = new FindHitList(g_host.findBar);
     g_host.findHits->SetMinSize(wxSize(160, 84));
     findOuter->Add(findRow, 0, wxEXPAND);
+    findOuter->Add(findMetaRow, 0, wxEXPAND);
     findOuter->Add(g_host.findHits, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
     g_host.findBar->SetSizer(findOuter);
     g_host.findBar->Hide();
@@ -2870,6 +3077,12 @@ wxWindow* create_host(wxWindow* parent) {
         if (!focus_inside_find()) close_find_bar_impl();
     }, g_host.findFocusTimer->GetId());
 
+    g_host.fbsMode->Bind(wxEVT_CHOICE, [](wxCommandEvent&) {
+        g_host.fbsModeFull = g_host.fbsMode && g_host.fbsMode->GetSelection() == 1;
+        if (g_host.fbsModeFull) start_fullbook_impl();
+        else run_find_impl();
+    });
+    g_host.fbsCancel->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { cancel_fullbook_impl(); });
     g_host.findText->Bind(wxEVT_TEXT, [](wxCommandEvent&) { run_find_impl(); });
     g_host.findText->Bind(wxEVT_TEXT_ENTER, [](wxCommandEvent&) {
         find_next_impl(!wxGetKeyState(WXK_SHIFT));   // Enter=下一个；Shift+Enter=上一个
@@ -2889,7 +3102,10 @@ wxWindow* create_host(wxWindow* parent) {
         e.Skip();
         if (g_host.findBar && g_host.findBar->IsShown()) position_find_float();
     });
-    g_host.findHits->OnSelect = [](int) { jump_to_hit_impl(); };
+    g_host.findHits->OnSelect = [](int sel) {
+        if (g_host.fbsModeFull) jump_fullbook_hit_impl(sel);
+        else jump_to_hit_impl();
+    };
 
     // B5：tooltip 弹层（#11）——延迟定时器入 wxTimer；内容经 offscreen 位图通道等价。
     g_host.tooltip = new wxPopupTransientWindow(g_host.canvas);
@@ -3019,6 +3235,7 @@ bool open_book(const std::string& path) {
     }
 
     g_host.book = b;
+    cancel_fullbook_impl();  // A1-1：换书终止旧书在扫的全书扫描，防悬空回调
     // 换书后先清排版缓存身份键（cacheBook 指针比较兜底，此处显式失效防串章）。
     g_host.cacheBook = nullptr;
     g_host.cacheSpine = -1;
@@ -3362,6 +3579,7 @@ void open_file_dialog()
 
 void show_homepage()
 {
+    cancel_fullbook_impl();  // A1-1：回主页终止在扫的全书扫描
     g_host.book.reset();
     g_host.lastError.clear();
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
@@ -3376,10 +3594,24 @@ void show_homepage()
 void open_find_bar()
 {
     if (!g_host.findBar) return;
+    g_host.fbsModeFull = false;
+    if (g_host.fbsMode) g_host.fbsMode->SetSelection(0);
     g_host.findBar->Show();
     g_host.findBar->Layout();
     position_find_float();
     if (g_host.findText) { g_host.findText->SetFocus(); g_host.findText->SelectAll(); }
+}
+
+void open_find_full()
+{
+    if (!g_host.findBar) return;
+    g_host.fbsModeFull = true;
+    if (g_host.fbsMode) g_host.fbsMode->SetSelection(1);
+    g_host.findBar->Show();
+    g_host.findBar->Layout();
+    position_find_float();
+    if (g_host.findText) { g_host.findText->SetFocus(); g_host.findText->SelectAll(); }
+    start_fullbook_impl();
 }
 
 void close_find_bar() { close_find_bar_impl(); }
@@ -4325,6 +4557,25 @@ void poll_test_hooks()
             if (!findQuery.empty() && g_host.findText) {
                 g_host.findText->SetValue(wxString::FromUTF8(findQuery));
                 run_find_impl();
+            }
+        }
+    }
+    {
+        // A1-1 冒烟钩子：全书搜索浮层（独立 SR_SETTINGS_DIR 隔离）。
+        // 文件首行可选查询词：预填并立即跨章扫描，供无头/采帧验证结果列表。
+        if (std::filesystem::exists(dir + "sr_test_find_full.txt")) {
+            std::ifstream f(dir + "sr_test_find_full.txt");
+            std::string findQuery, second;
+            std::getline(f, findQuery);
+            std::getline(f, second);
+            f.close();  // Windows：先关流再删，避免共享违例导致钩子残留重复触发
+            std::filesystem::remove(dir + "sr_test_find_full.txt", hookEc);
+            g_host.findKeepOpen = true;
+            g_host.fbsAutoJump = second.find("jump") != std::string::npos;
+            open_find_full();
+            if (!findQuery.empty() && g_host.findText) {
+                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                run_find_impl();  // 显式触发：SetValue 在控件未 realize 时可能不发 TEXT
             }
         }
     }

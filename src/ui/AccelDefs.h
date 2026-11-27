@@ -28,6 +28,7 @@ inline const Def* table()
         { "home",         "F6",              "dlg.prefs.keys.home",         19002, cmds::Cmd::NightMode },
         { "exit",         "Ctrl+Q",          "dlg.prefs.keys.exit",         19003, cmds::Cmd::NightMode },
         { "find",         "Ctrl+F",          "dlg.prefs.keys.find",         19004, cmds::Cmd::NightMode },
+        { "find_full",    "Ctrl+Shift+F",    "dlg.prefs.keys.find_full",    19015, cmds::Cmd::NightMode },
         { "tab_next",     "Ctrl+Tab",        "dlg.prefs.keys.tab_next",     19012, cmds::Cmd::NightMode },
         { "tab_prev",     "Ctrl+Shift+Tab",  "dlg.prefs.keys.tab_prev",     19013, cmds::Cmd::NightMode },
         { "tab_close",    "Ctrl+W",          "dlg.prefs.keys.tab_close",    19014, cmds::Cmd::NightMode },
@@ -42,7 +43,7 @@ inline const Def* table()
 inline std::size_t count()
 {
     // 与上表条目数保持一致。
-    return 11;
+    return 12;
 }
 
 } // namespace accel
