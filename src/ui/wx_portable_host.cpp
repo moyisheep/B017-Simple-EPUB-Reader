@@ -2078,6 +2078,14 @@ static void clear_selection()
     g_host.copiedText.clear();
 }
 
+// L1-b 补丁：Esc 取消选区——有选区清空并重绘，无选区不动作（事件由调用方决定是否放行）。
+static void esc_clear_selection()
+{
+    if (g_host.selection.empty()) return;
+    clear_selection();
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+}
+
 static std::string basename_of(const std::string& p)
 {
     const size_t s = p.find_last_of("/\\");
@@ -3176,6 +3184,16 @@ wxWindow* create_host(wxWindow* parent) {
         // L1-b：Ctrl+C / Ctrl+Insert 复制当前选区。
         if (e.ControlDown() && (e.GetKeyCode() == 'C' || e.GetKeyCode() == WXK_INSERT)) {
             copy_selection_impl();
+            return;
+        }
+        // L1-b 补丁：Esc 有选区时清除选区并重绘；无选区放行（e.Skip），不吃事件，
+        // 不干扰查找浮层自身的 Esc 关闭路径。
+        if (e.GetKeyCode() == WXK_ESCAPE) {
+            if (!g_host.selection.empty()) {
+                esc_clear_selection();
+                return;
+            }
+            e.Skip();
             return;
         }
         switch (e.GetKeyCode()) {
@@ -4942,6 +4960,13 @@ void poll_test_hooks()
                 std::fwrite(g_host.copiedText.data(), 1, g_host.copiedText.size(), fp);
                 std::fclose(fp);
             }
+        }
+    }
+    {
+        // L1-b 补丁冒烟钩子：走与 Esc 键相同的清除路径（清空选区 + 重绘）。
+        if (std::filesystem::exists(dir + "sr_test_esc.txt")) {
+            std::filesystem::remove(dir + "sr_test_esc.txt", hookEc);
+            esc_clear_selection();
         }
     }
 }
