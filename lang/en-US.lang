@@ -373,5 +373,57 @@ image.zoom_pct|%d%%
 
 # ---------- v2: font family dialog ----------
 dlg.font.search|Search fonts…
+
+# ---------- A1-2: command palette (Ctrl+K) ----------
+ui.palette.hint|Type a command to filter, Enter to run
+ui.palette.none|No matching commands
+dlg.prefs.keys.palette|Command palette
+palette.cat.file|File
+palette.cat.view|View
+palette.cat.settings|Settings
+palette.cat.tabs|Tabs
+palette.cat.layout|Layout
+palette.cat.theme|Theme
+palette.cat.lang|Language
+palette.cat.panel|Panels
+palette.shell.open|Open Book
+palette.shell.home|Go Home
+palette.shell.exit|Exit
+palette.shell.find|Find
+palette.shell.find_full|Full-Book Search
+palette.shell.image|Image Viewer
+palette.shell.shot|Screenshot
+palette.shell.prefs|Preferences
+palette.shell.stats|Reading Stats
+palette.shell.font|Choose Font
+palette.shell.tab_next|Next Tab
+palette.shell.tab_prev|Previous Tab
+palette.shell.tab_close|Close Tab
+palette.cmd.font_bigger|Increase Font Size
+palette.cmd.font_smaller|Decrease Font Size
+palette.cmd.font_reset|Reset Font Size
+palette.cmd.line_up|Increase Line Height
+palette.cmd.line_down|Decrease Line Height
+palette.cmd.line_reset|Reset Line Height
+palette.cmd.width_up|Increase Width
+palette.cmd.width_down|Decrease Width
+palette.cmd.width_reset|Reset Width
+palette.cmd.zoom_up|Zoom In
+palette.cmd.zoom_down|Zoom Out
+palette.cmd.zoom_reset|Reset Zoom
+palette.cmd.reload|Relayout
+palette.cmd.night|Night Mode
+palette.cmd.theme_light|Light Theme
+palette.cmd.theme_sepia|Sepia Theme
+palette.cmd.theme_dark|Dark Theme
+palette.cmd.theme_green|Green Theme
+palette.cmd.theme_contrast|High Contrast
+palette.cmd.lang_auto|Language: Auto
+palette.cmd.lang_zh|Language: Chinese
+palette.cmd.lang_en|Language: English
+palette.cmd.toggle_toc|Toggle TOC Panel
+palette.cmd.toggle_statusbar|Toggle Status Bar
+palette.cmd.toggle_menubar|Toggle Menu Bar
+palette.cmd.toggle_scrollbar|Toggle Scroll Bar
 tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 

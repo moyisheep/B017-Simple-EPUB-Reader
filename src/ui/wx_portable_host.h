@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "../SimpleReader/PaletteCatalog.h"
+
 class wxWindow;
 class wxMenuBar;
 
@@ -59,6 +61,11 @@ void open_find_bar();
 void open_find_full();
 void close_find_bar();
 void find_next(bool forward);
+
+// A1-2：命令面板浮层（Ctrl+K）。打开/收起；执行器由壳层注册，选中项交回壳层派发。
+void open_palette();
+void close_palette();
+void set_palette_executor(std::function<void(const palette::Entry&)> sink);
 
 // 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
 void show_preferences_dialog(int initialPage = 0);

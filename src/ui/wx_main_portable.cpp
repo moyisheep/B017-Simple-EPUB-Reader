@@ -14,6 +14,7 @@
 #include "AppSettings.h"
 #include "ReadingRecorder.h"
 #include "Commands.h"       // B2：命令语义层（菜单事件 → cmds::execute）
+#include "PaletteCatalog.h" // A1-2：命令面板中性目录模型
 #include "HostContract.h"   // B2：中性宿主契约（命令面 host::*）
 #include "Theme.h"
 #include "Lang.h"
@@ -58,6 +59,7 @@ enum {
     IDM_PORT_TAB_PREV,
     IDM_PORT_TAB_CLOSE,
     IDM_PORT_FIND_FULL = 19015,
+    IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
     // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
     IDM_PORT_DISABLED_BASE = 19100,
     IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
@@ -405,6 +407,11 @@ public:
 
         BindMenuHandlers(*frame);
 
+        // A1-2：命令面板执行器——选中目录项交回壳层，走与菜单/加速器同一派发路径。
+        ui_portable::set_palette_executor([this, frame](const palette::Entry& e) {
+            RunPaletteEntry(*frame, e);
+        });
+
         frame->Show(true);
         ui_portable::layout_host();
 
@@ -484,6 +491,7 @@ private:
             case IDM_PORT_EXIT:   frame.Close(true);               return;
             case IDM_PORT_FIND:   ui_portable::open_find_bar();    return;
             case IDM_PORT_FIND_FULL: ui_portable::open_find_full(); return;
+            case IDM_PORT_PALETTE:   ui_portable::open_palette();    return;
             case IDM_PORT_IMAGE:  ui_portable::show_image_dialog(); return;
             case IDM_PORT_SHOT:   ui_portable::screenshot_to_file(); return;
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
@@ -510,6 +518,41 @@ private:
                 }
             }
         });
+    }
+
+    // A1-2：命令面板选中项派发——壳层命令走既有 ui_portable 入口；语义命令对齐
+    // kCmdEntries 派发与面板刷新收尾，与菜单/加速器路径同口径。
+    void RunPaletteEntry(wxFrame& frame, const palette::Entry& e)
+    {
+        if (e.kind == palette::Kind::Shell) {
+            switch (e.shellId) {
+            case IDM_PORT_OPEN:      ui_portable::open_file_dialog();    return;
+            case IDM_PORT_HOME:      ui_portable::show_homepage();        return;
+            case IDM_PORT_EXIT:      frame.Close(true);                   return;
+            case IDM_PORT_FIND:      ui_portable::open_find_bar();        return;
+            case IDM_PORT_FIND_FULL: ui_portable::open_find_full();       return;
+            case IDM_PORT_IMAGE:     ui_portable::show_image_dialog();    return;
+            case IDM_PORT_SHOT:      ui_portable::screenshot_to_file();   return;
+            case IDM_PORT_PREFS:     ui_portable::show_preferences_dialog(); return;
+            case IDM_PORT_FONT:      ui_portable::show_font_dialog();      return;
+            case IDM_PORT_STATS:     ui_portable::show_stats_dialog();     return;
+            case IDM_PORT_TAB_NEXT:  CycleTab(+1);                        return;
+            case IDM_PORT_TAB_PREV:  CycleTab(-1);                        return;
+            case IDM_PORT_TAB_CLOSE:  CloseTab();                          return;
+            default: return;
+            }
+        }
+        for (const auto& ent : kCmdEntries) {
+            if (ent.cmd == e.cmd) {
+                cmds::execute(ent.cmd);
+                if (ent.cmd == cmds::Cmd::ToggleToc || ent.cmd == cmds::Cmd::ToggleScrollbar)
+                    ui_portable::refresh_toc_visibility();
+                else if (ent.cmd == cmds::Cmd::ToggleStatusBar)
+                    ui_portable::apply_status_visibility();
+                RefreshMenuChecks();
+                return;
+            }
+        }
     }
 
     void CycleTab(int dir)

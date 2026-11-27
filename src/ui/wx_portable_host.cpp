@@ -1214,6 +1214,155 @@ void FindHitList::OnPaint(wxPaintEvent&)
 }
 
 
+// A1-2：命令项生效快捷键——按加速器默认表 + g_cfg.keys 覆盖解析；未登记回落目录默认值。
+static std::string palette_shortcut_for(const palette::Entry& e)
+{
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        const bool match = (e.kind == palette::Kind::Shell && d.shellId == e.shellId)
+                         || (e.kind == palette::Kind::Cmd && d.cmd == e.cmd);
+        if (match) {
+            const auto it = g_cfg.keys.find(d.key);
+            return it != g_cfg.keys.end() ? it->second : std::string(d.def);
+        }
+    }
+    return e.shortcut;
+}
+
+// A1-2：命令面板结果列表（自绘面板；单行：命令名 + 分类 + 右侧快捷键回显）。
+class PaletteList : public wxPanel
+{
+public:
+    std::function<void(int)> OnActivate;
+
+    explicit PaletteList(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &PaletteList::OnPaint, this);
+        Bind(wxEVT_MOTION, &PaletteList::OnMotion, this);
+        Bind(wxEVT_LEAVE_WINDOW, &PaletteList::OnLeave, this);
+        Bind(wxEVT_LEFT_DOWN, &PaletteList::OnDown, this);
+        Bind(wxEVT_MOUSEWHEEL, &PaletteList::OnWheel, this);
+    }
+
+    void SetRows(std::vector<palette::Entry> rows)
+    {
+        m_rows = std::move(rows);
+        m_sel = m_rows.empty() ? -1 : 0;
+        m_hover = -1; m_top = 0;
+        Refresh(false);
+    }
+    int GetSelection() const { return m_sel; }
+    void SetSelection(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(m_rows.size())) return;
+        m_sel = idx;
+        if (idx < m_top) m_top = idx;
+        else if (idx >= m_top + VisRows()) m_top = idx - VisRows() + 1;
+        Refresh(false);
+    }
+    void MoveSelection(int delta)
+    {
+        if (m_rows.empty()) return;
+        const int next = std::clamp(m_sel + delta, 0, static_cast<int>(m_rows.size()) - 1);
+        SetSelection(next);
+    }
+    const palette::Entry* Row(int i) const
+    {
+        return i >= 0 && i < static_cast<int>(m_rows.size()) ? &m_rows[i] : nullptr;
+    }
+
+private:
+    std::vector<palette::Entry> m_rows;
+    int m_sel = -1, m_hover = -1, m_top = 0;
+
+    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    int RowH() const { return std::max(28, static_cast<int>(32 * DpiS())); }
+    int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
+
+    int HitTest(const wxPoint& p) const
+    {
+        const int row = m_top + p.y / RowH();
+        return row >= 0 && row < static_cast<int>(m_rows.size()) ? row : -1;
+    }
+    void OnPaint(wxPaintEvent&);
+    void OnMotion(wxMouseEvent& e) { m_hover = HitTest(e.GetPosition()); Refresh(false); e.Skip(); }
+    void OnLeave(wxMouseEvent&) { m_hover = -1; Refresh(false); }
+    void OnDown(wxMouseEvent& e)
+    {
+        const int r = HitTest(e.GetPosition());
+        if (r >= 0) { SetSelection(r); if (OnActivate) OnActivate(r); }
+    }
+    void OnWheel(wxMouseEvent& e)
+    {
+        const int d = e.GetWheelRotation() > 0 ? -1 : 1;
+        m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_rows.size()) - VisRows()));
+        Refresh(false);
+    }
+};
+
+void PaletteList::OnPaint(wxPaintEvent&)
+{
+    wxPaintDC dc(this);
+    const theme::ThemeTokens& t = theme::current();
+    const int rowH = RowH();
+    const wxSize sz = GetClientSize();
+    dc.SetBackground(rgba8(t.find_popup_bg));
+    dc.Clear();
+    const int pad = static_cast<int>(12 * DpiS());
+    dc.SetFont(*wxNORMAL_FONT);
+
+    if (m_rows.empty()) {
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        const wxString msg = wxString::FromUTF8(std::string(lang::tr("ui.palette.none")).c_str());
+        const wxSize ext = dc.GetTextExtent(msg);
+        dc.DrawText(msg, std::max(pad, (sz.x - ext.x) / 2), std::max(pad, (sz.y - ext.y) / 2));
+        return;
+    }
+
+    for (int i = m_top; i < static_cast<int>(m_rows.size()); ++i) {
+        const int y = (i - m_top) * rowH;
+        if (y >= sz.y) break;
+        const palette::Entry& e = m_rows[i];
+        const bool sel = i == m_sel;
+        const bool hot = !sel && i == m_hover;
+        wxColor bg = rgba8(t.find_popup_bg);
+        if (sel)      bg = blend_rgba(t.find_popup_bg, t.selection_bg, 20);
+        else if (hot) bg = rgba8(t.hover_bg);
+        dc.SetBrush(bg);
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawRectangle(0, y, sz.x, rowH);
+
+        if (i + 1 < static_cast<int>(m_rows.size())) {
+            dc.SetPen(rgba8(t.border));
+            dc.DrawLine(pad, y + rowH - 1, sz.x - pad, y + rowH - 1);
+        }
+
+        dc.SetClippingRegion(0, y, sz.x, rowH);
+        const int cy = y + (rowH - dc.GetCharHeight()) / 2;
+
+        const wxString label = wxString::FromUTF8(std::string(lang::tr(e.labelKey.c_str())).c_str());
+        dc.SetTextForeground(sel ? rgba8(t.text_primary) : rgba8(t.text_primary));
+        dc.DrawText(label, pad, cy);
+        int x = pad + dc.GetTextExtent(label).x + static_cast<int>(8 * DpiS());
+
+        const wxString cat = wxString::FromUTF8(std::string(lang::tr(e.categoryKey.c_str())).c_str());
+        dc.SetTextForeground(rgba8(t.text_secondary));
+        dc.DrawText(cat, x, cy);
+
+        // 快捷键回显右对齐（配置覆盖后的生效手势）。
+        const wxString shortcut = wxString::FromUTF8(palette_shortcut_for(e).c_str());
+        if (!shortcut.empty()) {
+            const int sw = dc.GetTextExtent(shortcut).x;
+            dc.SetTextForeground(rgba8(t.text_secondary));
+            dc.DrawText(shortcut, sz.x - pad - sw, cy);
+        }
+        dc.DestroyClippingRegion();
+    }
+}
+
+
 // ============================================================================
 // B6 #7：近 7 日时长柱状图（wxDC 自绘；替代退役 D2D 独立 Factory/RenderTarget）
 // ============================================================================
@@ -1770,6 +1919,15 @@ struct HostState {
     int findSel = -1;
     bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
 
+    // ---- A1-2：命令面板浮层（Ctrl+K；复用查找浮层主题 token 与失焦收起口径） ----
+    wxPanel*      palettePanel = nullptr;
+    wxTextCtrl*   paletteText = nullptr;
+    PaletteList*  paletteList = nullptr;
+    wxTimer*      paletteFocusTimer = nullptr;
+    std::vector<palette::Entry> paletteRows;
+    bool          paletteKeepOpen = false;
+    std::function<void(const palette::Entry&)> paletteExecutor;
+
     // ---- A1-1：全书搜索（跨章分片；wxTimer 驱动，取消位章边界检查） ----
     std::unique_ptr<fbs::Searcher> fbs;
     std::unique_ptr<BookChapterSource> fbsSource;
@@ -2057,6 +2215,8 @@ static void run_find_impl();
 static void jump_to_hit_impl();
 static void find_next_impl(bool forward);
 static void close_find_bar_impl();
+static void close_palette_impl();
+static void refresh_palette_rows();
 static void cancel_fullbook_impl();
 static void start_fullbook_impl();
 static void finish_fullbook_impl();
@@ -3010,6 +3170,71 @@ static void close_find_bar_impl()
     if (g_host.canvas) g_host.canvas->SetFocus();
 }
 
+// ---- A1-2：命令面板浮层 ----
+
+// 焦点是否仍在命令面板浮层内（输入框 / 结果列表均算驻留）。
+static bool focus_inside_palette()
+{
+    wxWindow* w = wxWindow::FindFocus();
+    while (w) {
+        if (w == g_host.palettePanel) return true;
+        w = w->GetParent();
+    }
+    return false;
+}
+
+// 浮层锚定阅读区（canvasWrap）顶部居中，留 12px 边距；不进主 sizer，不挤占正文布局。
+static void position_palette_float()
+{
+    if (!g_host.palettePanel || !g_host.canvasWrap) return;
+    const wxSize wrap = g_host.canvasWrap->GetClientSize();
+    const int margin = 12;
+    const int w = std::min(520, std::max(280, wrap.x - 2 * margin));
+    g_host.palettePanel->SetSize(wxSize(w, g_host.palettePanel->GetBestSize().GetHeight()));
+    const int x = std::max(0, (wrap.x - w) / 2);
+    g_host.palettePanel->Move(wxPoint(x, margin));
+    g_host.palettePanel->Raise();  // 游离于 sizer 之外，确保浮层压在画布/滚动条之上
+}
+
+// 按输入刷新结果列表：中性目录 ASCII 子串命中 ∪ 当前语言显示名子串命中（保持目录原序）。
+static void refresh_palette_rows()
+{
+    if (!g_host.paletteList) return;
+    std::string q;
+    if (g_host.paletteText) q = std::string(g_host.paletteText->GetValue().utf8_str());
+    auto rows = palette::query(q);
+    const std::string ql = to_lower(q);
+    if (!ql.empty()) {
+        std::map<std::string, const palette::Entry*> merged;
+        for (const auto& r : rows) merged[r.id] = &r;
+        // 语言标签补漏：遍历全目录（中性 ASCII 命中为空时，中文标签匹配仍需生效）。
+        for (const auto& r : palette::all()) {
+            const std::string label = std::string(lang::tr(r.labelKey.c_str()));
+            if (to_lower(label).find(ql) != std::string::npos) merged[r.id] = &r;
+        }
+        rows.clear();
+        for (const auto& r : palette::all())
+            if (merged.count(r.id)) rows.push_back(r);
+    }
+    g_host.paletteRows = std::move(rows);
+    g_host.paletteList->SetRows(g_host.paletteRows);
+}
+
+static void close_palette_impl()
+{
+    if (g_host.paletteFocusTimer) g_host.paletteFocusTimer->Stop();
+    if (g_host.palettePanel) g_host.palettePanel->Hide();
+    if (g_host.canvas) g_host.canvas->SetFocus();
+}
+
+static void activate_palette_row(int idx)
+{
+    const palette::Entry* e = g_host.paletteList ? g_host.paletteList->Row(idx) : nullptr;
+    if (!e) return;
+    if (g_host.paletteExecutor) g_host.paletteExecutor(*e);
+    close_palette_impl();
+}
+
 } // namespace
 
 wxWindow* create_host(wxWindow* parent) {
@@ -3427,6 +3652,70 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.fbsModeFull) jump_fullbook_hit_impl(sel);
         else jump_to_hit_impl();
     };
+
+    // A1-2：命令面板浮层——默认隐藏，Ctrl+K 从阅读区顶部居中弹出；输入框 + 结果列表，
+    // 样式复用查找浮层 token（亮/暗双套），失焦延迟收起。
+    g_host.palettePanel = new wxPanel(g_host.canvasWrap, wxID_ANY);
+    g_host.palettePanel->SetBackgroundStyle(wxBG_STYLE_PAINT);
+    {
+        const theme::ThemeTokens& pt = theme::current();
+        g_host.palettePanel->SetBackgroundColour(rgba8(pt.find_popup_bg));
+        g_host.palettePanel->SetForegroundColour(rgba8(pt.text_primary));
+    }
+    auto* palOuter = new wxBoxSizer(wxVERTICAL);
+    g_host.paletteText = new wxTextCtrl(g_host.palettePanel, wxID_ANY, wxEmptyString,
+                                         wxDefaultPosition, wxSize(-1, -1), wxTE_PROCESS_ENTER);
+    g_host.paletteText->SetHint(wxString::FromUTF8(std::string(lang::tr("ui.palette.hint")).c_str()));
+    {
+        const theme::ThemeTokens& pt = theme::current();
+        g_host.paletteText->SetBackgroundColour(rgba8(pt.find_popup_bg));
+        g_host.paletteText->SetForegroundColour(rgba8(pt.text_primary));
+    }
+    g_host.paletteList = new PaletteList(g_host.palettePanel);
+    g_host.paletteList->SetMinSize(wxSize(240, 220));
+    palOuter->Add(g_host.paletteText, 0, wxEXPAND | wxALL, 6);
+    palOuter->Add(g_host.paletteList, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    g_host.palettePanel->SetSizer(palOuter);
+    g_host.palettePanel->Hide();
+
+    g_host.palettePanel->Bind(wxEVT_PAINT, [](wxPaintEvent&) {
+        wxPaintDC dc(g_host.palettePanel);
+        const theme::ThemeTokens& pt = theme::current();
+        dc.SetBackground(rgba8(pt.find_popup_bg));
+        dc.Clear();
+        const bool focus = focus_inside_palette();
+        dc.SetPen(wxPen(rgba8(focus ? pt.find_popup_focus : pt.find_popup_border), focus ? 2 : 1));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRectangle(g_host.palettePanel->GetClientRect());
+    });
+
+    g_host.paletteFocusTimer = new wxTimer(g_host.palettePanel);
+    g_host.palettePanel->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        if (g_host.paletteKeepOpen) return;  // 测试采帧：不随失焦收起
+        if (!focus_inside_palette()) close_palette_impl();
+    }, g_host.paletteFocusTimer->GetId());
+
+    g_host.paletteText->Bind(wxEVT_TEXT, [](wxCommandEvent&) { refresh_palette_rows(); });
+    g_host.paletteText->Bind(wxEVT_TEXT_ENTER, [](wxCommandEvent&) {
+        if (g_host.paletteList) activate_palette_row(g_host.paletteList->GetSelection());
+    });
+    g_host.paletteText->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
+        if (e.GetKeyCode() == WXK_ESCAPE) { close_palette_impl(); return; }
+        if (e.GetKeyCode() == WXK_UP)   { if (g_host.paletteList) g_host.paletteList->MoveSelection(-1); return; }
+        if (e.GetKeyCode() == WXK_DOWN) { if (g_host.paletteList) g_host.paletteList->MoveSelection(+1); return; }
+        e.Skip();
+    });
+    g_host.paletteText->Bind(wxEVT_KILL_FOCUS, [](wxFocusEvent&) {
+        if (g_host.paletteFocusTimer) g_host.paletteFocusTimer->StartOnce(150);
+    });
+    g_host.paletteText->Bind(wxEVT_SET_FOCUS, [](wxFocusEvent&) {
+        if (g_host.palettePanel) g_host.palettePanel->Refresh(false);
+    });
+    g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
+        e.Skip();
+        if (g_host.palettePanel && g_host.palettePanel->IsShown()) position_palette_float();
+    });
+    g_host.paletteList->OnActivate = [](int sel) { activate_palette_row(sel); };
 
     // B5：tooltip 弹层（#11）——延迟定时器入 wxTimer；内容经 offscreen 位图通道等价。
     g_host.tooltip = new wxPopupTransientWindow(g_host.canvas);
@@ -3945,6 +4234,28 @@ void open_find_full()
 
 void close_find_bar() { close_find_bar_impl(); }
 void find_next(bool forward) { find_next_impl(forward); }
+
+// ---- A1-2：命令面板浮层公开入口 ----
+void open_palette()
+{
+    if (!g_host.palettePanel) return;
+    if (g_host.paletteText) g_host.paletteText->SetValue(wxEmptyString);
+    refresh_palette_rows();
+    g_host.palettePanel->Show();
+    g_host.palettePanel->Layout();
+    position_palette_float();
+    if (g_host.paletteText) {
+        g_host.paletteText->SetFocus();
+        g_host.paletteText->SelectAll();
+    }
+}
+
+void close_palette() { close_palette_impl(); }
+
+void set_palette_executor(std::function<void(const palette::Entry&)> sink)
+{
+    g_host.paletteExecutor = std::move(sink);
+}
 
 // ---- 偏好设置（#39：Linux 对等接线；持久化与 Win 壳同源 g_cfg TOML） ----
 // v2：状态栏显示项二级对话框——仅 v2 实际出帧的字段勾选，落 g_cfg.statusbar_items 持久化。
@@ -4967,6 +5278,21 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_esc.txt")) {
             std::filesystem::remove(dir + "sr_test_esc.txt", hookEc);
             esc_clear_selection();
+        }
+    }
+    {
+        // A1-2 冒烟钩子：命令面板浮层（独立 SR_SETTINGS_DIR 隔离）。
+        // 文件首行可选为过滤词：预填并刷新结果列表；采帧期间禁用失焦自动收起。
+        if (std::filesystem::exists(dir + "sr_test_palette.txt")) {
+            std::string query;
+            { std::ifstream f(dir + "sr_test_palette.txt"); std::getline(f, query); }
+            std::filesystem::remove(dir + "sr_test_palette.txt", hookEc);
+            g_host.paletteKeepOpen = true;
+            open_palette();
+            if (!query.empty() && g_host.paletteText) {
+                g_host.paletteText->SetValue(wxString::FromUTF8(query));
+                refresh_palette_rows();
+            }
         }
     }
 }

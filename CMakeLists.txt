@@ -410,6 +410,7 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/HomepageTemplate.cpp
         src/SimpleReader/FullBookSearch.cpp
         src/SimpleReader/SelectionModel.cpp
+        src/SimpleReader/PaletteCatalog.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -706,6 +707,17 @@ target_include_directories(test_selection_model PRIVATE
 )
 target_compile_features(test_selection_model PRIVATE cxx_std_20)
 add_test(NAME selection_model COMMAND test_selection_model)
+
+# A1-2：命令面板中性目录回归（空查询全列 / 子串命中 / 无命中 / 目录完整性）。
+add_executable(test_palette_catalog
+    src/tests/test_palette_catalog.cpp
+    src/SimpleReader/PaletteCatalog.cpp
+)
+target_include_directories(test_palette_catalog PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_palette_catalog PRIVATE cxx_std_20)
+add_test(NAME palette_catalog COMMAND test_palette_catalog)
 
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。
