@@ -97,14 +97,17 @@ ChapterResult run_chapter_scripts(const std::string& html, bool enable) {
             r.error = engine.last_error();
             break;   // 后续脚本不再执行，但继续渲染已生效的 DOM 修改
         }
+        engine.drain_jobs();   // 每段 eval 后排空 Promise 微任务
     }
 
     bindings.dispatch_dom_ready();
+    engine.drain_jobs();
 
     // 泵一轮到期定时器：让 setTimeout(fn, 0) / setInterval 的首批回调生效。
     // 长延时回调随引擎销毁而丢弃（后续批次收敛到 VirtualDoc worker 的 cv 超时）。
     for (int round = 0; round < 8 && bindings.pending_timers() > 0; ++round) {
         if (bindings.pump_timers() == 0) break;
+        engine.drain_jobs();
     }
 
     r.console_lines = engine.console_log.size();

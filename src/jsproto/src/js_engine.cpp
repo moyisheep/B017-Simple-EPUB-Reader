@@ -48,6 +48,17 @@ void JsEngine::end_phase() {
     deadline_ = std::chrono::steady_clock::time_point::max();
 }
 
+int JsEngine::drain_jobs(int max_jobs) {
+    if (!rt_) return 0;
+    int ran = 0;
+    JSContext* pctx = nullptr;
+    while (max_jobs-- > 0 && JS_IsJobPending(rt_)) {
+        if (JS_ExecutePendingJob(rt_, &pctx) <= 0) break;
+        ++ran;
+    }
+    return ran;
+}
+
 bool JsEngine::eval(const std::string& code, const std::string& filename) {
     if (!ctx_) {
         last_error_ = "[eval] engine not initialized";

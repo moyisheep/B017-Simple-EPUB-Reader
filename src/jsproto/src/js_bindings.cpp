@@ -1038,7 +1038,10 @@ static const JSCFunctionListEntry kElementProps[] = {
 static Node* find_child_element(Node* root, const std::string& tag) {
     if (!root) return nullptr;
     for (auto& c : root->children) {
-        if (c->is_element() && c->tag == tag) return c.get();
+        if (c->is_element()) {
+            if (c->tag == tag) return c.get();
+            if (Node* hit = find_child_element(c.get(), tag)) return hit;
+        }
     }
     return nullptr;
 }
@@ -1052,8 +1055,10 @@ static JSValue doc_body_get(JSContext* ctx, JSValueConst) {
 }
 static JSValue doc_head_get(JSContext* ctx, JSValueConst) {
     JsBindings* b = bindings_of(ctx);
-    Node* head = find_child_element(b->document_root(), "head");
-    return head ? b->wrap(head) : JS_NULL;
+    Node* n = find_child_element(b->document_root(), "head");
+    if (!n) n = find_child_element(b->document_root(), "body");
+    if (!n) n = b->document_root(); // 无 head/body 时回退根节点，避免 appendChild of null
+    return n ? b->wrap(n) : JS_NULL;
 }
 static JSValue doc_documentElement_get(JSContext* ctx, JSValueConst) {
     JsBindings* b = bindings_of(ctx);

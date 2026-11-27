@@ -30,6 +30,10 @@ public:
     void begin_phase(int64_t budget_ms);
     void end_phase();
 
+    // 排空 Promise 作业（微任务）队列：quickjs 嵌入式宿主需显式执行 pending job，
+    // 否则 .then 回调永不运行（MathJax 启动链即挂在此处）。返回已执行作业数。
+    int drain_jobs(int max_jobs = 4096);
+
     // 取走 ctx 上的挂起异常并转译进 last_error_；返回是否有异常。
     bool take_exception(const std::string& where);
 
