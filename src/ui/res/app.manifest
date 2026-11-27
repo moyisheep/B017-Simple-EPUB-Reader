@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  SimpleReader 应用清单（Windows 构建层；Linux 不参与）。
+  DPI 感知：PerMonitorV2，回退 system（旧系统降级到系统级感知）。
+  - 进程在创建期即声明感知，DWM 不再对整个客户区位图拉伸，菜单/状态栏/文档文字
+    与 DWM 原生标题栏同等清晰；PerMonitorV2 支持跨显示器拖动时逐监视器缩放与
+    非客户区（标题栏/边框/菜单/对话框）按新 DPI 刷新。
+  - 同时保留 Common-Controls v6 依赖（主题化控件）、asInvoker 提权级别与
+    supportedOS 兼容性声明（替代 VS 链接器默认生成清单）。
+  参考：wx 自带 wx/msw/wx_dpi_aware_pmv2.manifest；本工程源码零平台特定调用。
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+    </dependentAssembly>
+  </dependency>
+  <asmv2:trustInfo xmlns:asmv2="urn:schemas-microsoft-com:asm.v2">
+    <asmv2:security>
+      <asmv2:requestedPrivileges>
+        <asmv2:requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </asmv2:requestedPrivileges>
+    </asmv2:security>
+  </asmv2:trustInfo>
+  <asmv3:application>
+    <asmv3:windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, system</dpiAwareness>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+    </asmv3:windowsSettings>
+  </asmv3:application>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows Vista -->
+      <supportedOS Id="{e2011457-1546-43c5-a5fe-008deee3d3f0}" />
+      <!-- Windows 7 -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}" />
+      <!-- Windows 8 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}" />
+      <!-- Windows 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}" />
+      <!-- Windows 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+</assembly>

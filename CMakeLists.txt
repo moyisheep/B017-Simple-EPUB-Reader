@@ -474,6 +474,16 @@ if(SIMPLEADER_BUILD_WX)
                 $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
         )
 
+        # DPI 感知（构建层，源码零平台特定调用）：以含 PerMonitorV2 的应用清单
+        # 替代 VS 链接器默认生成清单（默认清单无 dpiAware 条目 → 进程 DPI 未感知，
+        # DWM 对客户区位图整体拉伸，菜单/状态栏/文档文字发虚，仅 DWM 原生标题栏清晰）。
+        # 清单同时保留 Common-Controls v6 依赖、asInvoker 与 supportedOS 声明，
+        # 内容见 src/ui/res/app.manifest；Linux 分支不参与。
+        target_link_options(app_wx PRIVATE
+            "/MANIFEST:EMBED"
+            "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.manifest"
+        )
+
         # 运行时部署（lang 语言包 + pdfium.dll + 依赖第三方 DLL）
         # batch31（用户要求）：vcpkg classic 模式无自动 DLL 部署——miniz.dll 只装在
         # x64-windows triplet 而主链接 triplet 为 x64-windows-rel，此前手工 PATH 绕过；
