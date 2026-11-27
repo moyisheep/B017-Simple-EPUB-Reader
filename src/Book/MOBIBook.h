@@ -10,6 +10,7 @@
 #include <sstream>
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include "Book.h"
 
 namespace mobi {
@@ -507,6 +508,9 @@ namespace mobi {
 
     class MobiBook : public Book {
     private:
+        // 并发契约（同 EPUBBook::m_zipMtx）：解码字典/章节内容/资源缓存可变，
+        // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
+        mutable std::recursive_mutex mtx_;
         // 内部状态
         std::string book_path_;
         std::string current_dir_;

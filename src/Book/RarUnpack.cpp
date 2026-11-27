@@ -1129,9 +1129,13 @@ struct Rar4Core {
         return true;
     }
 
+    // 返回值：0..255 符号；-1 模型/流损坏；-3 输入耗尽（优雅结束，对齐 unrar
+    // UnpReadBuf30 返回 false → break，截断条目仍由 unpack() 的 out.size()==unp_size 兜底）。
     int ppm_decode_sym() {
+        if (br->at_end() || br->bad()) return -3;
         int ch = ppm->decode_symbol(*rc);
-        if (ch < 0 || br->bad()) { set_err("PPMd 流损坏"); return -1; }
+        if (ch < 0) { set_err("PPMd 流损坏"); return -1; }
+        if (br->bad()) return -3;
         return ch;
     }
 
@@ -1144,9 +1148,11 @@ struct Rar4Core {
             if (br->at_end() || br->bad()) { done = true; return true; }
             if (blocktype == 1) {
                 int ch = ppm_decode_sym();
+                if (ch == -3) { done = true; return true; }   // 输入耗尽 = 条目结束
                 if (fail) return false;
                 if (ch == esc_char) {
                     int next = ppm_decode_sym();
+                    if (next == -3) { done = true; return true; }
                     if (fail) return false;
                     if (next == 0) { if (!read_tables29()) return false; continue; }
                     if (next == 2) { done = true; return true; }        // 条目结束
@@ -1156,6 +1162,7 @@ struct Rar4Core {
                         int len = 0;
                         for (int k = 0; k < 4; k++) {
                             int b = ppm_decode_sym();
+                            if (b == -3) { done = true; return true; }
                             if (fail) return false;
                             if (k == 3) len = b;
                             else dist = (dist << 8) | (uint64_t)b;
@@ -1166,6 +1173,7 @@ struct Rar4Core {
                     }
                     if (next == 5) {                                     // RLE
                         int len = ppm_decode_sym();
+                        if (len == -3) { done = true; return true; }
                         if (fail) return false;
                         copy_string((uint64_t)len + 4, 1);
                         if (fail) return false;

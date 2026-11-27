@@ -11,6 +11,7 @@
 #include <map>
 #include <algorithm>
 #include <fstream>
+#include <mutex>
 
 // 解析失败定位输出：设置环境变量 CHM_DEBUG=1 启用
 static bool chm_dbg_enabled() {
@@ -184,7 +185,9 @@ namespace chmlzx {
                         intel_started_ = true;
                         ensure_bits(16);
                         if (bitsleft_ > 16) in_ -= 2;   // 丢弃多缓冲的一个字
-                        if (in_ + 12 > in_end_ + 2) return false;
+                        // 12 字节寄存器状态逐 4 字节读（in_..in_+11）：严格边界，
+                        // 不再给 +2 悬空读余量（位流末字的 16 位余量仅适用于 ensure_bits）。
+                        if (in_ + 12 > in_end_) return false;
                         R0_ = le32(in_); R1_ = le32(in_ + 4); R2_ = le32(in_ + 8);
                         in_ += 12;
                         bitsleft_ = 0; bitbuf_ = 0;
@@ -663,6 +666,9 @@ struct CHMBook::Impl {
 
     OCFPackage package;
     std::vector<OCFRef> spine;
+    // 并发契约（同 EPUBBook::m_zipMtx）：LZX 状态机/帧缓存/主题 HTML 缓存可变，
+    // UI/worker 并发访问同一实例时全程持锁；load 内部回调公共 get_string，故用递归锁。
+    mutable std::recursive_mutex mtx;
 
     // ---------- 基础 ----------
     bool fetch(uint64_t off, uint64_t len, uint8_t* out) const {
@@ -1368,6 +1374,7 @@ CHMBook::~CHMBook() = default;
 // ==================== 加载 ====================
 
 bool CHMBook::load(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->clear_state();
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
@@ -1482,6 +1489,7 @@ bool CHMBook::load(const std::string& path) {
 // ==================== Book 接口 ====================
 
 std::string CHMBook::get_string(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     // 接受 content_N.html 或内部路径
     uint32_t topic_idx = 0xFFFFFFFFu;
     std::string key = dir_key(path);
@@ -1526,6 +1534,7 @@ std::string CHMBook::get_string(const std::string& path) {
 }
 
 std::vector<uint8_t> CHMBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     (void)base_url;
     size_t h = url.find('#');
     if (h != std::string::npos) url = url.substr(0, h);
@@ -1572,7 +1581,7 @@ std::string CHMBook::get_chapter_name_by_id(int spine_id) {
 std::vector<OCFRef>& CHMBook::get_spine() { return impl->spine; }
 OCFPackage& CHMBook::get_ocf_package() { return impl->package; }
 
-void CHMBook::clear() { impl->clear_state(); }
+void CHMBook::clear() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); impl->clear_state(); }
 
 std::string CHMBook::resolve_path(std::string base_url, std::string href) {
     (void)base_url;

@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <mutex>
 
 // ==================== RAR 容器解析与 CBR 页面调度 ====================
 //
@@ -127,6 +128,9 @@ struct CBRBook::Impl {
 
     OCFPackage package;
     std::vector<OCFRef> spine;
+    // 并发契约（同 EPUBBook::m_zipMtx）：解压链状态与 LRU 缓存可变，
+    // UI/worker 并发访问同一实例时全程持锁。
+    mutable std::mutex mtx;
 
     void clear_state() {
         book_path.clear();
@@ -163,7 +167,6 @@ struct CBRBook::Impl {
             const uint16_t head_size = static_cast<uint16_t>(bh[5] | (bh[6] << 8));
             if (head_size < 7) break;
 
-            if (flags & 0x0004) break;             // 加密块（表头加密）→ 停止
             if (type == 0x7B) break;               // END 块
 
             const uint64_t next = pos + head_size;
@@ -414,6 +417,10 @@ struct CBRBook::Impl {
         std::vector<uint8_t> raw = decode_entry(page_idx[page]);
         if (raw.empty()) return {};
 
+        // 单页已达/超过整页缓存上限：入库即被逐出、返回空（旧行为），故不缓存直接返回；
+        // 下次访问重新解压（畸形超大页不占缓存、也不返回空白）。
+        if (raw.size() >= CBR_PAGE_CACHE) return raw;
+
         cache_bytes += raw.size();
         page_cache.emplace(page, std::move(raw));
         while (cache_bytes > CBR_PAGE_CACHE && !page_cache.empty()) {
@@ -434,6 +441,7 @@ CBRBook::~CBRBook() = default;
 // ==================== 加载 ====================
 
 bool CBRBook::load(const std::string& path) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear_state();
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
@@ -522,6 +530,7 @@ bool CBRBook::load(const std::string& path) {
 // ==================== 页面取图 ====================
 
 std::vector<uint8_t> CBRBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     (void)base_url;
     if (url.compare(0, 5, "#img=") != 0) return {};
     const std::string num = url.substr(5);
@@ -532,6 +541,7 @@ std::vector<uint8_t> CBRBook::get_binary(std::string base_url, std::string url) 
 }
 
 std::string CBRBook::get_string(const std::string& path) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     if (path.compare(0, 2, "#p") != 0) return {};
     const std::string num = path.substr(2);
     if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
@@ -563,7 +573,7 @@ std::string CBRBook::get_chapter_name_by_id(int spine_id) {
 std::vector<OCFRef>& CBRBook::get_spine() { return impl->spine; }
 OCFPackage& CBRBook::get_ocf_package() { return impl->package; }
 
-void CBRBook::clear() { impl->clear_state(); }
+void CBRBook::clear() { std::lock_guard<std::mutex> lk(impl->mtx); impl->clear_state(); }
 
 std::string CBRBook::resolve_path(std::string base_url, std::string href) {
     (void)href;

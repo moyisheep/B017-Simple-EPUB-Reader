@@ -242,6 +242,7 @@ namespace mobi {
     }
 
     bool MobiBook::load(const std::string& mobi_path) {
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
         clear();
 
         if (!readFile(mobi_path)) {
@@ -1754,6 +1755,7 @@ namespace mobi {
     // m_res_records 下标与 recindex 存在间隙，不能直接 N-1 寻址。
     // 缺 EXTH 201 时兜底取首个图像资源（MOBI7 常见做法）。
     std::vector<uint8_t> MobiBook::get_cover() {
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
         const uint32_t cover_rec = getExthRecordU32(EXTH_COVER_OFFSET);
         if (cover_rec > 0) {
             auto it = m_image_hrefs.find(cover_rec);
@@ -1765,7 +1767,9 @@ namespace mobi {
         return {};
     }
 
-    std::vector<uint8_t> MobiBook::get_binary(std::string base_url, std::string url) {        (void)base_url;
+    std::vector<uint8_t> MobiBook::get_binary(std::string base_url, std::string url) {
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
+        (void)base_url;
         // 去除查询参数与片段
         size_t q = url.find('?');
         if (q != std::string::npos) url = url.substr(0, q);
@@ -1873,6 +1877,7 @@ namespace mobi {
     }
 
     std::string MobiBook::get_string(const std::string& path) {
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
         auto binary = get_binary("", path);
         if (!binary.empty()) {
             return std::string(reinterpret_cast<char*>(binary.data()), binary.size());
@@ -1909,6 +1914,7 @@ namespace mobi {
     }
 
     void MobiBook::clear() {
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
         book_path_.clear();
         current_dir_.clear();
 

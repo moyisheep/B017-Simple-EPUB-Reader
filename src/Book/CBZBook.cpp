@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <mutex>
 
 // ==================== 内部实现 ====================
 
@@ -66,6 +67,9 @@ struct CBZBook::Impl {
     std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
     OCFPackage package;
     std::vector<OCFRef> spine;
+    // 并发契约（同 EPUBBook::m_zipMtx）：miniz 游标/句柄与缓存状态可变，
+    // UI 线程章节查询与 worker 线程解压并发访问同一实例时全程持锁。
+    mutable std::mutex mtx;
 
     void clear() {
         book_path.clear();
@@ -86,7 +90,8 @@ CBZBook::~CBZBook() { clear(); }
 // ==================== 加载 ====================
 
 bool CBZBook::load(const std::string& path) {
-    clear();
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    impl->clear();
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
@@ -130,7 +135,7 @@ bool CBZBook::load(const std::string& path) {
     std::sort(impl->page_names.begin(), impl->page_names.end(), natural_less);
     if (impl->page_names.size() > CBZ_MAX_PAGES)
         impl->page_names.resize(CBZ_MAX_PAGES);
-    if (impl->page_names.empty()) { clear(); return false; }
+    if (impl->page_names.empty()) { impl->clear(); return false; }
 
     // 标题 = 文件名（去扩展名）
     std::string name = path8;
@@ -180,6 +185,7 @@ bool CBZBook::load(const std::string& path) {
 // ==================== 页面取图 ====================
 
 std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     (void)base_url;
     // "#img=N" → 第 N 页原始图像字节
     if (url.compare(0, 5, "#img=") != 0) return {};
@@ -209,6 +215,7 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
 }
 
 std::string CBZBook::get_string(const std::string& path) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     // "#pN" → 单页 HTML（图像适宽）
     if (path.compare(0, 2, "#p") != 0) return {};
     const std::string num = path.substr(2);
@@ -241,7 +248,7 @@ std::string CBZBook::get_chapter_name_by_id(int spine_id) {
 std::vector<OCFRef>& CBZBook::get_spine() { return impl->spine; }
 OCFPackage& CBZBook::get_ocf_package() { return impl->package; }
 
-void CBZBook::clear() { impl->clear(); }
+void CBZBook::clear() { std::lock_guard<std::mutex> lk(impl->mtx); impl->clear(); }
 
 std::string CBZBook::resolve_path(std::string base_url, std::string href) {
     (void)href;

@@ -708,6 +708,12 @@ target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sr
 target_compile_features(test_hardening PRIVATE cxx_std_20)
 add_test(NAME hardening COMMAND test_hardening)
 
+# DebtS2 语料复验驱动（非 CTest 目标；手动 `debt_s2_probe <testdata> <out>` 跑证据）
+add_executable(debt_s2_probe src/tests/debt_s2_probe.cpp)
+target_include_directories(debt_s2_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(debt_s2_probe PRIVATE core)
+target_compile_features(debt_s2_probe PRIVATE cxx_std_20)
+
 # ---------------------------------------------------------------------------
 # 离屏渲染通道回归（render-split-plan 步骤 5）：SoftwareBackend + HeadlessRenderer。
 # 基础 HTML→PPM/PNG 出图 + 像素断言，testdata/_t3.html 黄金样本（argv[1] 传入），

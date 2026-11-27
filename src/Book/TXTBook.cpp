@@ -11,6 +11,7 @@ namespace {
     constexpr size_t TXT_MAX_FILE = 64ull * 1024 * 1024;   // 文件上限 64MB
     constexpr size_t TXT_CHUNK_TARGET = 128 * 1024;        // 每块目标大小（UTF-8 字节）
     constexpr size_t TXT_MAX_CHUNKS = 4096;
+    constexpr size_t TXT_MAX_LINE = 1ull << 20;           // 单行上限 1MB：无换行极端行不得撑爆单段
 
     // 章节标题探测：短行且形如「第…章/节/回/卷/篇/集」或 "Chapter N"
     bool is_chapter_line(const std::string& line) {
@@ -65,16 +66,24 @@ namespace {
         for (const auto& line : lines) {
             if (line.empty()) continue;                    // 空行 = 段落分隔
             if (chunks.size() + 1 >= TXT_MAX_CHUNKS && !cur.empty()) break; // 保护
-            const std::string esc = bookutil::escape_html_txt(line);
-            if (is_chapter_line(line) ||
-                (!cur.empty() && cur.size() + esc.size() > TXT_CHUNK_TARGET)) {
-                flush();
-                if (is_chapter_line(line)) {
-                    label = line.substr(0, 48);            // 目录标签
+            const bool chapter = is_chapter_line(line);
+            // 超长行按 TXT_MAX_LINE 切分；回退到 UTF-8 边界，避免在续段开头留下半字
+            bool head = true;
+            for (size_t ls = 0; ls < line.size();) {
+                size_t le = std::min(line.size(), ls + TXT_MAX_LINE);
+                while (le > ls && le < line.size() && (line[le] & 0xC0) == 0x80) --le;
+                std::string seg(line, ls, le - ls);
+                ls = le;
+                const std::string esc = bookutil::escape_html_txt(seg);
+                if ((head && chapter) ||
+                    (!cur.empty() && cur.size() + esc.size() > TXT_CHUNK_TARGET)) {
+                    flush();
+                    if (chapter) label = line.substr(0, 48);            // 目录标签
                 }
+                cur += "<p>" + esc + "</p>\n";
+                if (cur.size() >= TXT_CHUNK_TARGET) flush();
+                head = false;
             }
-            cur += "<p>" + esc + "</p>\n";
-            if (cur.size() >= TXT_CHUNK_TARGET) flush();
         }
         flush();
 

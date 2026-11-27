@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <cctype>
+#include <mutex>
 
 // ==================== 内部数据结构 ====================
 
@@ -273,8 +274,12 @@ struct DjVuBook::Internal {
         bool png = false;
     };
     std::map<int, PageImageEntry> img_cache;
-    std::vector<int> img_order;              // 旧 → 新
     size_t img_bytes = 0;
+
+    // 并发契约（同 EPUBBook::m_zipMtx）：页缓存与解码组件状态可变，
+    // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
+    mutable std::recursive_mutex mtx;
+    std::vector<int> img_order;              // 旧 → 新
 
     void clear() {
         book_path.clear();
@@ -362,6 +367,7 @@ std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
 // ==================== 加载 ====================
 
 bool DjVuBook::load(const std::string& book_path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     if (book_path.empty()) return false;
     const std::string path8 = book_path;   // 入参即 UTF-8，内部统一 UTF-8 保存
@@ -1441,6 +1447,7 @@ std::vector<uint8_t> DjVuBook::render_placeholder_bmp(size_t page_index) const {
 // ==================== Book 接口 ====================
 
 std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     (void)base_url;
     // 去除查询参数
     size_t q = url.find('?');
@@ -1500,6 +1507,7 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
 }
 
 std::string DjVuBook::get_string(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (path.compare(0, 6, "#page=") == 0) {
         std::string num = path.substr(6);
         if (num.empty() || num.size() > 9) return "";
@@ -1621,6 +1629,7 @@ bool DjVuBook::has_css() {
 }
 
 void DjVuBook::clear() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->clear();
 }
 

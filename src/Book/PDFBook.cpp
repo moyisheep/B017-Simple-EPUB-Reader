@@ -566,6 +566,10 @@ struct PDFBook::Impl {
     std::unordered_map<int, std::string> text_cache;
     size_t text_bytes = 0;
 
+    // 并发契约（同 EPUBBook::m_zipMtx）：pdfium 文档句柄与两类 LRU 缓存可变，
+    // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
+    mutable std::recursive_mutex mtx;
+
     void set_error(const std::string& e) {
         last_error = e;
         pdf_dbg("load error: %s", e.c_str());
@@ -685,6 +689,7 @@ PDFBook::PDFBook() : impl(std::make_unique<Impl>()) {}
 PDFBook::~PDFBook() { clear(); }
 
 bool PDFBook::load(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     const PdfiumApi& api = pdfium_api();
     if (!api.ok) { impl->set_error(api.err); return false; }
@@ -837,6 +842,7 @@ bool PDFBook::load(const std::string& path) {
 // ==================== 页面服务 ====================
 
 std::vector<uint8_t> PDFBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     (void)base_url;
     const PdfiumApi& api = pdfium_api();
     if (!api.ok || !impl->doc) return {};
@@ -892,6 +898,7 @@ std::vector<uint8_t> PDFBook::get_binary(std::string base_url, std::string url) 
 }
 
 std::string PDFBook::get_string(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     // "#pN" → 单页 HTML（页面 PNG 适宽，同 CBZBook 约定）
     if (path.compare(0, 2, "#p") != 0) return {};
     const std::string num = path.substr(2);
@@ -940,12 +947,14 @@ std::string PDFBook::resolve_path(std::string base_url, std::string href) {
 int PDFBook::get_page_count() const { return impl->page_count; }
 
 std::string PDFBook::get_page_text(int page_1based) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (page_1based < 1 || page_1based > impl->page_count) return {};
     return impl->page_text(page_1based - 1);
 }
 
 bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
                             std::vector<uint8_t>& out_bgra) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (width) *width = 0;
     if (height) *height = 0;
     if (page_1based < 1 || page_1based > impl->page_count) return false;
@@ -968,6 +977,7 @@ std::string PDFBook::get_error() { return impl->last_error; }
 // ==================== 释放 ====================
 
 void PDFBook::clear() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->close_doc();
     impl->book_path.clear();
     impl->current_dir.clear();
