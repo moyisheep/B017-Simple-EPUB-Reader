@@ -1567,6 +1567,10 @@ struct HostState {
     std::vector<int> tabSpine;
     std::vector<bool> tabLoaded;
     int activeTab = -1;
+    // CrashFix：open_book 重入抑制位。开书过程中若定时器/模态消息泵再次投递
+    // 开书事件，直接跳过，避免嵌套开书导致递归（旧版曾经异常对话框模态泵重入
+    // 标签登记/排版路径，层层叠加耗尽栈）。
+    bool openBookBusy = false;
 
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::SoftwareRenderTarget> target;
@@ -2220,12 +2224,20 @@ void register_portable_contract()
     };
     c.tabs_switch = [](int idx) -> bool {
         if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return false;
-        snapshot_save_active();
-        if (g_recorder) g_recorder->flushAsync();
-        open_book(g_host.tabPaths[idx]);
-        g_host.tabLoaded[idx] = true;
-        g_host.activeTab = idx;
-        return true;
+        try {
+            snapshot_save_active();
+            if (g_recorder) g_recorder->flushAsync();
+            if (!open_book(g_host.tabPaths[idx])) return false;
+            g_host.tabLoaded[idx] = true;
+            g_host.activeTab = idx;
+            return true;
+        } catch (const std::exception&) {
+            // 切换链路逃逸异常在此收敛，不再冒泡到 wx 主循环弹模态异常框
+            // （旧版该模态泵会重入开书/排版，叠加成栈溢出）。
+            return false;
+        } catch (...) {
+            return false;
+        }
     };
     c.tabs_close = [](int idx) {
         if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return;
@@ -2622,10 +2634,16 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.suppressTabEvent) { e.Skip(); return; }
         const int sel = static_cast<int>(e.GetSelection());
         if (sel < 0 || sel >= static_cast<int>(g_host.tabPaths.size())) { e.Skip(); return; }
-        snapshot_save_active();
-        if (g_recorder) g_recorder->flushAsync();
-        g_host.activeTab = sel;
-        open_book(g_host.tabPaths[sel]);
+        try {
+            snapshot_save_active();
+            if (g_recorder) g_recorder->flushAsync();
+            g_host.activeTab = sel;
+            open_book(g_host.tabPaths[sel]);
+        } catch (const std::exception&) {
+            // 切换事件链路逃逸异常在此收敛，避免冒泡到 wx 主循环弹模态异常框
+            // （模态泵重入开书/排版是旧版栈溢出放大器）。
+        } catch (...) {
+        }
         e.Skip();
     });
 
@@ -2797,6 +2815,12 @@ wxWindow* create_host(wxWindow* parent) {
 }
 
 bool open_book(const std::string& path) {
+    // 重入抑制：开书进行中忽略再次投递的开书事件（定时器/异常对话框模态泵
+    // 重入），防止嵌套开书叠加成递归调用链。
+    if (g_host.openBookBusy) return false;
+    g_host.openBookBusy = true;
+    struct OpenGuard { ~OpenGuard() { g_host.openBookBusy = false; } } open_guard;
+    try {
     // 路径为 UTF-8 窄串；wx 边缘调用方已完成转换。
     const std::string& path8 = path;
     auto b = BookFactory::create(path8);
@@ -2924,6 +2948,19 @@ bool open_book(const std::string& path) {
         }
     }
     return true;
+    } catch (const std::exception&) {
+        notify::Payload pe;
+        pe.message = std::string("open book failed: ") + path;
+        host::on_book_load_error(pe);
+        return false;
+    } catch (...) {
+        // 开书链路任何逃逸异常统一落 B5 错误页通道，不再冒泡到 wx 主循环弹
+        // 模态异常框（旧版该模态框消息泵会重入开书/排版，叠加成栈溢出）。
+        notify::Payload pe;
+        pe.message = std::string("open book failed: ") + path;
+        host::on_book_load_error(pe);
+        return false;
+    }
 }
 
 void layout_host() {
@@ -3989,6 +4026,10 @@ void poll_test_hooks()
 {
     const std::string dir = settings_dir();
     if (dir.empty()) return;
+    // 钩子文件清理一律走 error_code 重载：Windows 下流未关/句柄占用时删除会触发
+    // 共享违例，抛 filesystem_error；本回调在 wx 定时器线程，逃逸异常会冒泡到主循环
+    // 弹模态异常框（模态泵重入定时器叠加成栈溢出）。清理失败静默忽略即可。
+    std::error_code hookEc;
 
     {
         std::ifstream f(dir + "sr_test_open.txt");
@@ -3997,8 +4038,9 @@ void poll_test_hooks()
             std::getline(f, path);
             while (!path.empty() && (path.back() == '\r' || path.back() == '\n')) path.pop_back();
             if (!path.empty()) open_book(path);
-            std::filesystem::remove(dir + "sr_test_open.txt");
         }
+        f.close();
+        std::filesystem::remove(dir + "sr_test_open.txt", hookEc);
     }
     {
         std::ifstream f(dir + "sr_test_switch.txt");
@@ -4007,13 +4049,14 @@ void poll_test_hooks()
             f >> target;
             if (target >= 0 && target < static_cast<int>(g_host.tabPaths.size()))
                 host::tabs_switch(target);
-            std::filesystem::remove(dir + "sr_test_switch.txt");
         }
+        f.close();
+        std::filesystem::remove(dir + "sr_test_switch.txt", hookEc);
     }
     {
         if (std::filesystem::exists(dir + "sr_test_snapshot.txt")) {
             write_test_snapshot();
-            std::filesystem::remove(dir + "sr_test_snapshot.txt");
+            std::filesystem::remove(dir + "sr_test_snapshot.txt", hookEc);
         }
     }
     // P5 冒烟钩子：统计对话框 / 偏好对话框 / 无头 CSV 落盘（独立 SR_SETTINGS_DIR 隔离）。
@@ -4021,7 +4064,7 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_stats.txt")) {
             int statsPage = 0;
             { std::ifstream f(dir + "sr_test_stats.txt"); if (f) f >> statsPage; }
-            std::filesystem::remove(dir + "sr_test_stats.txt");
+            std::filesystem::remove(dir + "sr_test_stats.txt", hookEc);
             show_stats_dialog(statsPage);
         }
     }
@@ -4029,14 +4072,14 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_prefs.txt")) {
             int prefsPage = 0;
             { std::ifstream f(dir + "sr_test_prefs.txt"); if (f) f >> prefsPage; }
-            std::filesystem::remove(dir + "sr_test_prefs.txt");
+            std::filesystem::remove(dir + "sr_test_prefs.txt", hookEc);
             show_preferences_dialog(prefsPage);
         }
     }
     {
         // B8 冒烟钩子：字体族对话框（独立 SR_SETTINGS_DIR 隔离，不触达真实设置库）。
         if (std::filesystem::exists(dir + "sr_test_font.txt")) {
-            std::filesystem::remove(dir + "sr_test_font.txt");
+            std::filesystem::remove(dir + "sr_test_font.txt", hookEc);
             show_font_dialog();
         }
     }
@@ -4046,7 +4089,7 @@ void poll_test_hooks()
         if (std::filesystem::exists(dir + "sr_test_find.txt")) {
             std::string findQuery;
             { std::ifstream f(dir + "sr_test_find.txt"); std::getline(f, findQuery); }
-            std::filesystem::remove(dir + "sr_test_find.txt");
+            std::filesystem::remove(dir + "sr_test_find.txt", hookEc);
             g_host.findKeepOpen = true;  // 采帧通道：浮层保持可见，不随失焦收起
             open_find_bar();
             if (!findQuery.empty() && g_host.findText) {
@@ -4057,13 +4100,13 @@ void poll_test_hooks()
     }
     {
         if (std::filesystem::exists(dir + "sr_test_image.txt")) {
-            std::filesystem::remove(dir + "sr_test_image.txt");
+            std::filesystem::remove(dir + "sr_test_image.txt", hookEc);
             show_image_dialog();
         }
     }
     {
         if (std::filesystem::exists(dir + "sr_test_csv.txt")) {
-            std::filesystem::remove(dir + "sr_test_csv.txt");
+            std::filesystem::remove(dir + "sr_test_csv.txt", hookEc);
             StatsData sd;
             stats_load(sd);
             const stats_csv::Report rep = build_csv_report(sd);
