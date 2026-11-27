@@ -286,6 +286,7 @@ static void test_migrate_legacy()
     CHECK(has_column(book, "books", "anchor_ratio"));
     CHECK(has_column(book, "books", "anchor_fingerprint"));
     CHECK(has_column(book, "books", "anchor_snippet"));
+    CHECK(has_column(book, "books", "spine_count"));   // A4-1：spine 总数列随迁移补齐
     CHECK(fs::exists(dir / "Books.db.bak"));
 
     const int64_t idA = book_id_for(book, kPathA);
@@ -408,6 +409,7 @@ static void test_roundtrip_persistence()
         rec.m_book_record.totalWords = 12345;
         rec.m_book_record.lastSpineId = 2;
         rec.m_book_record.lastOffset = 345;
+        rec.m_book_record.spineCount = 12;   // A4-1：全书 spine 总数往返
         rec.flush();
     }
     {
@@ -416,6 +418,7 @@ static void test_roundtrip_persistence()
         CHECK(rec.m_book_record.totalWords == 12345);
         CHECK(rec.m_book_record.lastSpineId == 2);
         CHECK(rec.m_book_record.lastOffset == 345);
+        CHECK(rec.m_book_record.spineCount == 12);
         CHECK(rec.m_book_record.title == "Book A");
     }
 

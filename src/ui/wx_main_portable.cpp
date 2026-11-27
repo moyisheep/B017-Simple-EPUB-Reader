@@ -9,6 +9,7 @@
 // 不做静默丢失；补齐批次见 docs/wx-crossplatform-plan.md §2.7 功能核对表。
 
 #include "wx_portable_host.h"
+#include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 
 #include "AppSettings.h"
 #include "ReadingRecorder.h"
@@ -140,6 +141,85 @@ void sync_wx_appearance()
         sr_dbg("N1 SetAppearance non-Ok result=" + std::to_string(static_cast<int>(result)));
 }
 
+// ---- A4-9：可配置快捷键（默认表 + g_cfg.keys 覆盖） ----
+
+// 语义命令 → 壳层菜单 ID（kCmdEntries 映射表反查）。
+static int cmd_menu_id(cmds::Cmd cmd)
+{
+    for (const auto& ent : kCmdEntries)
+        if (ent.cmd == cmd) return ent.id;
+    return -1;
+}
+
+// 中性手势键码 → wx 加速器键码（wx 边界翻译留在壳 TU）。
+static int accel_wx_keycode(const cmds::KeyGesture& g)
+{
+    using namespace cmds;
+    switch (g.key) {
+    case Key_F1: return WXK_F1;   case Key_F2: return WXK_F2;
+    case Key_F3: return WXK_F3;   case Key_F4: return WXK_F4;
+    case Key_F5: return WXK_F5;   case Key_F6: return WXK_F6;
+    case Key_F7: return WXK_F7;   case Key_F8: return WXK_F8;
+    case Key_F9: return WXK_F9;   case Key_F10: return WXK_F10;
+    case Key_F11: return WXK_F11; case Key_F12: return WXK_F12;
+    case Key_Left: return WXK_LEFT;  case Key_Right: return WXK_RIGHT;
+    case Key_Up:   return WXK_UP;    case Key_Down:  return WXK_DOWN;
+    case Key_Return: return WXK_RETURN; case Key_Escape: return WXK_ESCAPE;
+    case Key_Tab: return WXK_TAB;
+    case Key_Home: return WXK_HOME;    case Key_End: return WXK_END;
+    case Key_PageUp: return WXK_PAGEUP; case Key_PageDown: return WXK_PAGEDOWN;
+    case Key_Insert: return WXK_INSERT; case Key_Delete: return WXK_DELETE;
+    default: return g.key;
+    }
+}
+
+static std::string resolved_gesture(const accel::Def& d)
+{
+    auto it = g_cfg.keys.find(d.key);
+    return (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
+}
+
+// 按默认表 + g_cfg.keys 覆盖构建帧加速器表；空串 = 禁用该项。
+static wxAcceleratorTable build_accel_table()
+{
+    std::vector<wxAcceleratorEntry> entries;
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        const std::string gesture = resolved_gesture(d);
+        if (gesture.empty()) continue;
+        std::vector<cmds::KeyGesture> gs;
+        if (!cmds::parse_gestures(gesture, gs)) continue;
+        for (const auto& g : gs) {
+            int flags = 0;
+            if (g.ctrl)  flags |= wxACCEL_CTRL;
+            if (g.shift) flags |= wxACCEL_SHIFT;
+            if (g.alt)   flags |= wxACCEL_ALT;
+            const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
+            if (id < 0) continue;
+            entries.emplace_back(flags, accel_wx_keycode(g), id);
+        }
+    }
+    return wxAcceleratorTable(static_cast<int>(entries.size()), entries.data());
+}
+
+// 菜单标签回显当前生效手势（与加速器表同源）。
+static void sync_accel_labels(wxMenuBar* bar)
+{
+    if (!bar) return;
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
+        wxMenuItem* item = bar->FindItem(id);
+        if (!item) continue;
+        wxString base = item->GetItemLabel();
+        const int tab = base.find(wxT('\t'));
+        if (tab != wxString::npos) base = base.Left(tab);
+        const std::string gesture = resolved_gesture(d);
+        item->SetItemLabel(gesture.empty() ? base : base + wxT("\t") +
+            wxString::FromUTF8(gesture));
+    }
+}
+
 class SimpleReaderPortableApp final : public wxApp {
 public:
     // ---- 命令行：基类 wxApp::OnInit() 的 wxCmdLineParser 默认不声明任何
@@ -215,15 +295,15 @@ public:
 
         // ---- 菜单栏装配（文件/视图/设置/标签四组；v2 常用前置、低频子菜单收纳） ----
         auto* menuFile = new wxMenu();
-        menuFile->Append(IDM_PORT_OPEN, L"打开(&O)...\tCtrl+O");
-        menuFile->Append(IDM_PORT_HOME, L"回到主页\tF6");
+        menuFile->Append(IDM_PORT_OPEN, L"打开(&O)...");
+        menuFile->Append(IDM_PORT_HOME, L"回到主页");
         menuFile->AppendSeparator();
         AppendDisabled(menuFile, IDM_PORT_ABOUT, L"关于 SimpleReader(&A)");
         menuFile->AppendSeparator();
-        menuFile->Append(IDM_PORT_EXIT, L"退出(&X)\tCtrl+Q");
+        menuFile->Append(IDM_PORT_EXIT, L"退出(&X)");
 
         auto* menuView = new wxMenu();
-        menuView->Append(IDM_PORT_FIND, L"查找(&F)\tCtrl+F");
+        menuView->Append(IDM_PORT_FIND, L"查找(&F)");
         menuView->Append(IDM_PORT_IMAGE, L"图片窗(&I)");
         menuView->Append(IDM_PORT_SHOT, L"截图(&S)");
         menuView->AppendSeparator();
@@ -231,7 +311,7 @@ public:
         menuView->AppendCheckItem(5121, L"目录(&T)");
         menuView->AppendCheckItem(5122, L"状态栏(&S)");
         menuView->AppendCheckItem(5124, L"滚动条");
-        menuView->AppendCheckItem(5123, L"菜单栏(&M)\tF11");
+        menuView->AppendCheckItem(5123, L"菜单栏(&M)");
         menuView->AppendSeparator();
         // 排版调节平铺（不嵌套，两击内可达）。
         for (const auto& e : kCmdEntries) {
@@ -269,9 +349,9 @@ public:
         AppendDisabled(menuSettings, IDM_PORT_TYPOGRAPHY,    L"排版参数…（未实现·B7）");
 
         auto* menuTabs = new wxMenu();
-        menuTabs->Append(IDM_PORT_TAB_NEXT, L"下一标签\tCtrl+Tab");
-        menuTabs->Append(IDM_PORT_TAB_PREV, L"上一标签\tCtrl+Shift+Tab");
-        menuTabs->Append(IDM_PORT_TAB_CLOSE, L"关闭当前标签\tCtrl+W");
+        menuTabs->Append(IDM_PORT_TAB_NEXT, L"下一标签");
+        menuTabs->Append(IDM_PORT_TAB_PREV, L"上一标签");
+        menuTabs->Append(IDM_PORT_TAB_CLOSE, L"关闭当前标签");
 
         m_bar = new wxMenuBar();
         m_bar->Append(menuFile, L"文件(&F)");
@@ -280,6 +360,9 @@ public:
         m_bar->Append(menuTabs, L"标签(&T)");
         frame->SetMenuBar(m_bar);
         RefreshMenuChecks();
+        // A4-9：可配置快捷键——加速器表与菜单标签同源构建（g_cfg.keys 覆盖默认）。
+        frame->SetAcceleratorTable(build_accel_table());
+        sync_accel_labels(m_bar);
 
         // v2 状态栏由宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），
         // 壳层不再创建原生 wxStatusBar；瞬时消息槽位经宿主 status_text 落章节位。
@@ -354,8 +437,8 @@ private:
     static wxString view_label(cmds::Cmd cmd)
     {
         switch (cmd) {
-        case cmds::Cmd::FontBigger:     return L"字号放大\tCtrl+=";
-        case cmds::Cmd::FontSmaller:    return L"字号缩小\tCtrl+-";
+        case cmds::Cmd::FontBigger:     return L"字号放大";
+        case cmds::Cmd::FontSmaller:    return L"字号缩小";
         case cmds::Cmd::FontReset:      return L"字号复位";
         case cmds::Cmd::LineHeightUp:   return L"行距加大";
         case cmds::Cmd::LineHeightDown: return L"行距减小";
@@ -366,7 +449,7 @@ private:
         case cmds::Cmd::ZoomBigger:     return L"缩放放大";
         case cmds::Cmd::ZoomSmaller:    return L"缩放缩小";
         case cmds::Cmd::ZoomReset:      return L"缩放复位";
-        case cmds::Cmd::Reload:         return L"重排\tF5";
+        case cmds::Cmd::Reload:         return L"重排";
         default:                        return L"";
         }
     }

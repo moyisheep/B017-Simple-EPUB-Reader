@@ -283,7 +283,7 @@ stats.export.csv.fail|CSV 导出失败：无法写入所选文件
 
 # ---------- P5：偏好设置-数据保存位置 ----------
 dlg.prefs.data_dir|数据保存位置
-dlg.prefs.data_dir_hint|重启后生效；切换前请手动复制旧记录文件（Books.db / Settings.db / Time.db）
+dlg.prefs.data_dir_hint|切换后旧记录文件自动复制到新目录（不覆盖已有文件）；下次启动生效
 dlg.prefs.data_dir_invalid|所选目录不可写，已沿用默认位置
 
 # ---------- N3：偏好设置-自定义背景图 ----------
@@ -309,6 +309,7 @@ tab.switch_done|标签切换：
 dlg.prefs.tab.reading|排版阅读
 dlg.prefs.tab.appearance|外观与面板
 dlg.prefs.tab.data|数据与会话
+dlg.prefs.tab.keys|快捷键
 dlg.prefs.choose_family|选择字体族…
 dlg.prefs.section.type_size|字号与段落
 dlg.prefs.section.font|字体覆盖
@@ -316,6 +317,21 @@ dlg.prefs.section.panel|面板显隐
 dlg.prefs.section.theme|主题配色
 dlg.prefs.section.background|背景图片
 dlg.prefs.section.storage|存储与会话
+dlg.prefs.section.keys|快捷键自定义
+dlg.prefs.keys_hint|手势格式 Ctrl+Shift+字母/F键/方向键；留空禁用；重复手势会冲突。改动下次启动生效。
+dlg.prefs.keys_conflict|存在重复或无法识别的手势，请修正后再保存
+dlg.prefs.keys_reset|恢复默认
+dlg.prefs.keys.open|打开书籍
+dlg.prefs.keys.home|回到主页
+dlg.prefs.keys.exit|退出
+dlg.prefs.keys.find|查找
+dlg.prefs.keys.tab_next|下一标签
+dlg.prefs.keys.tab_prev|上一标签
+dlg.prefs.keys.tab_close|关闭当前标签
+dlg.prefs.keys.menubar|菜单栏显隐
+dlg.prefs.keys.reload|刷新重排
+dlg.prefs.keys.font_bigger|字号增大
+dlg.prefs.keys.font_smaller|字号减小
 
 # ---------- v2：查找条 ----------
 ui.find.hint|输入关键字，回车查找

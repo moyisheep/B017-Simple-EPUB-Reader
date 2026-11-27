@@ -109,12 +109,6 @@ struct AppSettings {
     std::string default_sans_serif = "Verdana";
     std::string default_monospace = "Consolas";
 
-
-
-    // 1) 滚动条 8bit 色（A,R,G,B 序）
-    ColorRGBA8 scrollbar_slider_color{ 255, 238, 165, 102 };
-    ColorRGBA8 scrollbar_dot_color_highlight{ 255, 238, 165, 102 };
-    ColorRGBA8 scrollbar_dot_color{ 209, 202, 197, 80 };
     // B1：目录高亮/悬停底色收口为可移植 ColorRGBA8（A,R,G,B 序）；
     // 消费点在使用处转中性 UI 类型。
     ColorRGBA8 highlight_color{ 255, 238, 165, 102 };  // #eea566

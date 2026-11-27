@@ -17,6 +17,7 @@ struct BookRecord {
     int         openCount = 0;
     int         totalWords = 0;
     int         lastSpineId = 0;
+    int         spineCount = 0;       // A4-1：全书 spine 总数（0 = 旧记录未知）
     int         lastOffset = 0;
     int         fontSize = 0;
     float       lineHeightMul = 0.0f;

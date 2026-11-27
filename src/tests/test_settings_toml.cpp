@@ -87,9 +87,10 @@ static void fill_all(AppSettings& s)
     s.statusbar_items["current"] = 1;
     s.statusbar_items["format"] = 0;
     s.statusbar_items["hover_text"] = 0;
-    // E4 [keys]：快捷键自定义（覆盖 + 禁用两种形态）
+    // E4 [keys]：快捷键自定义（覆盖 + 禁用两种形态）；A4-9 表内动作名一并回环。
     s.keys["font_bigger"] = "Ctrl+Q";
     s.keys["tab_close"] = "";        // 空串 = 禁用
+    s.keys["open"] = "Ctrl+P";
     s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
     // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
     s.restore_last_tabs = true;

@@ -10,6 +10,8 @@
 #include "Theme.h"
 #include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "Lang.h"
+#include "AccelDefs.h"
+#include "../SimpleReader/Commands.h"  // A4-9：手势解析与冲突归一化
 #include "../SimpleReader/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "SoftwareBackend.h"
 #include <stb_image.h>
@@ -792,6 +794,28 @@ static std::string resolve_data_dir(bool* fellBack = nullptr)
 static std::string stats_data_dir()
 {
     return resolve_data_dir();
+}
+
+// A4-2：数据目录切换时把旧目录记录文件安全复制到新目录。
+// 选型：复制而非移动（旧目录副本留作回退）；不覆盖新目录既有文件；WAL/-shm
+// 伴文件一并处理；settings.toml 始终落在配置目录，不随 data_dir 自举。
+// 新目录记录库在下次启动时生效（与 P5 既有"重启生效"口径一致）。
+static void copy_record_files(const std::string& from8, const std::string& to8)
+{
+    if (from8.empty() || to8.empty() || from8 == to8) return;
+    const char* bases[] = { "Books.db", "Time.db", "Settings.db" };
+    for (const char* base : bases) {
+        for (const char* side : { "", "-wal", "-shm" }) {
+            const std::string src = from8 + base + side;
+            const std::string dst = to8 + base + side;
+            std::error_code ec;
+            if (!std::filesystem::exists(plat::fs_path_from_utf8(src), ec)) continue;
+            if (std::filesystem::exists(plat::fs_path_from_utf8(dst), ec)) continue;
+            std::filesystem::copy_file(plat::fs_path_from_utf8(src),
+                                       plat::fs_path_from_utf8(dst),
+                                       std::filesystem::copy_options::skip_existing, ec);
+        }
+    }
 }
 
 // v1 Settings.db → settings.toml 一次性迁移：只读旧库九开关，并入 TOML 补缺省键；
@@ -2523,8 +2547,9 @@ static void position_find_float()
 {
     if (!g_host.findBar || !g_host.canvasWrap) return;
     const wxSize wrap = g_host.canvasWrap->GetClientSize();
-    const int w = 320;
     const int margin = 12;
+    // A4-8：窄窗下浮层宽度随可用宽度收缩（下限 180），不再按固定 320 外溢被裁切。
+    const int w = std::min(320, std::max(180, wrap.x - 2 * margin));
     g_host.findBar->SetSize(wxSize(w, g_host.findBar->GetBestSize().GetHeight()));
     const int x = std::max(0, wrap.x - w - margin);
     g_host.findBar->Move(wxPoint(x, margin));
@@ -2814,10 +2839,12 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.findCount->SetForegroundColour(rgba8(ft.text_secondary));
     }
     findRow->Add(g_host.findText, 1, wxALIGN_CENTER | wxALL, 4);
-    findRow->Add(g_host.findCount, 0, wxALIGN_CENTER | wxALL, 4);
+    // A4-8：计数标签右侧留足内边距，避免窄窗右缘 ~3px 裁切。
+    findRow->Add(g_host.findCount, 0, wxALIGN_CENTER | wxTOP | wxBOTTOM | wxLEFT, 4);
+    findRow->AddSpacer(4);
     // B6 #3：命中列表自绘面板——作为浮层下拉区，不再是底部大块面板。
     g_host.findHits = new FindHitList(g_host.findBar);
-    g_host.findHits->SetMinSize(wxSize(300, 84));
+    g_host.findHits->SetMinSize(wxSize(160, 84));
     findOuter->Add(findRow, 0, wxEXPAND);
     findOuter->Add(g_host.findHits, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
     g_host.findBar->SetSizer(findOuter);
@@ -2908,6 +2935,21 @@ wxWindow* create_host(wxWindow* parent) {
     render_current_chapter();
     register_portable_contract();   // B2：中性宿主契约命令面接线
     return root;
+}
+
+// A4-5：窗口标题优先书元信息标题；元信息缺失回退文件名（去扩展名）。
+static std::string window_book_title(Book* b, const std::string& path)
+{
+    if (b) {
+        const std::string title = b->get_title();
+        if (!title.empty()) return title;
+    }
+    std::string name = path;
+    const size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) name = name.substr(0, dot);
+    return name.empty() ? path : name;
 }
 
 bool open_book(const std::string& path) {
@@ -3004,6 +3046,7 @@ bool open_book(const std::string& path) {
         if (rec.title.empty()) rec.title = b->get_title();
         if (rec.author.empty()) rec.author = b->get_author();
         if (rec.totalWords == 0) rec.totalWords = static_cast<int>(b->get_total_words());
+        rec.spineCount = static_cast<int>(b->get_spine().size());
         const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
         g_host.cur_spine = std::clamp(rec.lastSpineId, 0, max_sp);
         // R3：登记待应用锚点；像素偏移先作三级兜底，首帧排版后按三级降级定位。
@@ -3039,7 +3082,8 @@ bool open_book(const std::string& path) {
     // 三种入口统一在此生效）
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
         if (auto* frame = dynamic_cast<wxFrame*>(w)) {
-            frame->SetTitle(L"SimpleReader - " + wxString(path.c_str()));
+            frame->SetTitle(L"SimpleReader - " +
+                wxString::FromUTF8(window_book_title(b.get(), path)));
             break;
         }
     }
@@ -3148,7 +3192,14 @@ static void update_status_context()
         if (g_cfg.status_item_visible("progress") && g_host.doc_h > 1.0f) {
             const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
             const float avail = std::max(1.0f, g_host.doc_h - vh);
-            const int pct = static_cast<int>(std::clamp(g_host.scroll_y / avail, 0.0f, 1.0f) * 100.0f + 0.5f);
+            // A4-1：全书进度 =（当前章序号 + 章内比例）/ spine 总数；章内比例沿用
+            // 锚点/滚动同一口径。spine 未知（旧记录/非章册）时回落章内比例。
+            const float ratio = avail > 1.0f
+                ? std::clamp(g_host.scroll_y / avail, 0.0f, 1.0f) : 0.0f;
+            const int n = static_cast<int>(g_host.book->get_spine().size());
+            float whole = ratio;
+            if (n > 0) whole = (g_host.cur_spine + ratio) / static_cast<float>(n);
+            const int pct = static_cast<int>(std::clamp(whole, 0.0f, 1.0f) * 100.0f + 0.5f);
             segs.push_back(wxString::Format(wxT("%d%%"), pct));
         }
         if (g_cfg.status_item_visible("time") && g_recorder) {
@@ -3313,6 +3364,12 @@ void show_homepage()
 {
     g_host.book.reset();
     g_host.lastError.clear();
+    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
+        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
+            frame->SetTitle(wxString::FromUTF8(g_cfg.appName));
+            break;
+        }
+    }
     render_current_chapter();
 }
 
@@ -3570,16 +3627,81 @@ void show_preferences_dialog(int initialPage)
     dataBox->Add(cardData, 0, wxALL | wxEXPAND, 8);
     pageData->SetSizer(dataBox);
 
+    // ============ 页 4：快捷键（A4-9：默认表 + g_cfg.keys 覆盖） ============
+    auto* pageKeys = new wxPanel(nb, wxID_ANY);
+    pageKeys->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* keysBox = new wxBoxSizer(wxVERTICAL);
+    wxFlexGridSizer* gKeysGrid = nullptr;
+    auto* cardKeys = mk_card(pageKeys, "dlg.prefs.section.keys", gKeysGrid);
+    std::vector<wxTextCtrl*> keyCtrls;
+    keyCtrls.resize(accel::count());
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        const auto it = g_cfg.keys.find(d.key);
+        const std::string gesture = (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
+        auto* tc = new wxTextCtrl(cardKeys, wxID_ANY, wxString::FromUTF8(gesture));
+        tc->SetHint(L"Ctrl+Shift+...");
+        keyCtrls[i] = tc;
+        add_row(gKeysGrid, mk_label(cardKeys, d.labelKey), tc);
+    }
+    auto* keysConflict = new wxStaticText(cardKeys, wxID_ANY, wxEmptyString);
+    keysConflict->SetForegroundColour(wxColour(196, 60, 60));
+    static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
+        mk_hint(cardKeys, "dlg.prefs.keys_hint"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
+    auto* btnResetKeys = new wxButton(cardKeys, wxID_ANY, tr_label("dlg.prefs.keys_reset"));
+    btnResetKeys->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        for (std::size_t i = 0; i < accel::count(); ++i)
+            keyCtrls[i]->SetValue(wxString::FromUTF8(accel::table()[i].def));
+        keysConflict->SetLabel(wxEmptyString);
+    });
+    static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
+        btnResetKeys, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
+        keysConflict, 0, wxLEFT | wxRIGHT | wxTOP, 6);
+    keysBox->Add(cardKeys, 0, wxALL | wxEXPAND, 8);
+    pageKeys->SetSizer(keysBox);
+
     nb->AddPage(pageReading, tr_label("dlg.prefs.tab.reading"));
     nb->AddPage(pageAppearance, tr_label("dlg.prefs.tab.appearance"));
     nb->AddPage(pageData, tr_label("dlg.prefs.tab.data"));
-    nb->SetSelection(std::clamp(initialPage, 0, 2));
+    nb->AddPage(pageKeys, tr_label("dlg.prefs.tab.keys"));
+    nb->SetSelection(std::clamp(initialPage, 0, 3));
 
     root->Add(nb, 1, wxALL | wxEXPAND, 10);
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
     dlg.Fit();
+
+    // A4-9：OK 前校验——手势可解析 + 归一化签名（修饰键 + 键码）不重复；
+    // 失败则阻止关闭并在页内标红提示。
+    if (auto* okBtn = dynamic_cast<wxButton*>(dlg.FindWindowById(wxID_OK))) {
+        okBtn->Bind(wxEVT_BUTTON, [&](wxCommandEvent& e) {
+            std::map<std::string, bool> seen;
+            bool bad = false;
+            for (std::size_t i = 0; i < accel::count() && !bad; ++i) {
+                const std::string raw(keyCtrls[i]->GetValue().utf8_str());
+                if (raw.empty()) continue;
+                std::vector<cmds::KeyGesture> gs;
+                if (!cmds::parse_gestures(raw, gs)) { bad = true; break; }
+                for (const auto& g : gs) {
+                    std::string sig;
+                    sig += g.ctrl ? "C" : "-";
+                    sig += g.shift ? "S" : "-";
+                    sig += g.alt ? "A" : "-";
+                    sig += ":" + std::to_string(g.key);
+                    if (seen.count(sig)) { bad = true; break; }
+                    seen[sig] = true;
+                }
+            }
+            if (bad) {
+                keysConflict->SetLabel(tr_label("dlg.prefs.keys_conflict"));
+                e.Skip(false);
+                return;
+            }
+            e.Skip(true);
+        });
+    }
 
     if (dlg.ShowModal() != wxID_OK) return;
 
@@ -3603,14 +3725,26 @@ void show_preferences_dialog(int initialPage)
     g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
+    // A4-2：有效切换时把旧目录记录文件安全复制到新目录（不移动、不覆盖；下次启动生效）。
     const std::string prevDir = g_cfg.data_dir;
+    const std::string prevEffective = resolve_data_dir();
     const std::string chosen(dirPicker->GetPath().utf8_str());
     bool fellBack = false;
     g_cfg.data_dir = chosen;
-    (void)resolve_data_dir(&fellBack);
+    const std::string newEffective = resolve_data_dir(&fellBack);
     if (fellBack) {
         g_cfg.data_dir = prevDir;
         set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
+    } else {
+        copy_record_files(prevEffective, newEffective);
+    }
+
+    // A4-9：快捷键回写——等于默认则清除覆盖项；空串 = 禁用该项。
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        const std::string val(keyCtrls[i]->GetValue().utf8_str());
+        if (val == d.def) g_cfg.keys.erase(d.key);
+        else g_cfg.keys[d.key] = val;
     }
 
     g_cfg.save_global();

@@ -113,7 +113,8 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             custom_font_name       TEXT,
             anchor_ratio           REAL    DEFAULT -1.0,
             anchor_fingerprint     TEXT,
-            anchor_snippet         TEXT
+            anchor_snippet         TEXT,
+            spine_count            INTEGER DEFAULT 0
         );
     )";
     sqlite3_exec(m_dbBook, sql, nullptr, nullptr, nullptr);
@@ -349,6 +350,7 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
         { "anchor_ratio",       "ALTER TABLE books ADD COLUMN anchor_ratio REAL DEFAULT -1.0;" },
         { "anchor_fingerprint", "ALTER TABLE books ADD COLUMN anchor_fingerprint TEXT;" },
         { "anchor_snippet",     "ALTER TABLE books ADD COLUMN anchor_snippet TEXT;" },
+        { "spine_count",        "ALTER TABLE books ADD COLUMN spine_count INTEGER DEFAULT 0;" },
     };
     bool missing = false;
     for (const auto& w : want)
@@ -494,6 +496,8 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
             rec.anchorFingerprint = colText(stmt, 19);
         if (sqlite3_column_count(stmt) >= 21)
             rec.anchorSnippet = colText(stmt, 20);
+        if (sqlite3_column_count(stmt) >= 22)
+            rec.spineCount = sqlite3_column_int(stmt, 21);
     }
     else {
         // 新书：用当前 g_book 状态插入（先 finalize 上面的 SELECT，避免 stmt 泄漏）
@@ -667,7 +671,8 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             custom_font_name      = ?,
             anchor_ratio          = ?,
             anchor_fingerprint    = ?,
-            anchor_snippet        = ?
+            anchor_snippet        = ?,
+            spine_count           = ?
         WHERE id = ?;
     )";
     sqlite3_stmt* stmt = nullptr;
@@ -692,7 +697,8 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
     sqlite3_bind_double(stmt, 14, rec.anchorRatio);
     sqlite3_bind_text(stmt, 15, rec.anchorFingerprint.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 16, rec.anchorSnippet.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_int64(stmt, 17, rec.id);
+    sqlite3_bind_int(stmt, 17, rec.spineCount);
+    sqlite3_bind_int64(stmt, 18, rec.id);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }
