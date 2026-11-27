@@ -12,9 +12,11 @@
 #include "Lang.h"
 #include "AccelDefs.h"
 #include "../SimpleReader/FullBookSearch.h"  // A1-1：全书搜索中性引擎
+#include "../SimpleReader/SelectionModel.h"  // L1-b：选区/链接导航中性模型
 #include "../SimpleReader/Commands.h"  // A4-9：手势解析与冲突归一化
 #include "../SimpleReader/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "SoftwareBackend.h"
+#include <litehtml/render_item.h>
 #include <stb_image.h>
 #include <lunasvg.h>
 #include <unordered_map>
@@ -62,10 +64,12 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <ctime>
 #include <chrono>
@@ -292,11 +296,26 @@ public:
         rt_->draw_borders(bd, draw_pos, root);
     }
     void set_caption(const char*) override {}
-    void set_base_url(const char*) override {}
+    // L1-b：文档基址记录（相对 href 解析口径；宿主导航侧另以 Book 当前目录为准）。
+    void set_base_url(const char* url) override {
+        if (url && *url) base_url_ = url;
+    }
+    // <link rel=...> 资源声明：本批无消费方，保留空实现。
     void link(const std::shared_ptr<litehtml::document>&, const litehtml::element::ptr&) override {}
-    void on_anchor_click(const char*, const litehtml::element::ptr&) override {}
+    // L1-b：锚点/链接点击 → 宿主导航 sink（书内锚跳转 / 外部链接提示）。
+    void on_anchor_click(const char* url, const litehtml::element::ptr& el) override {
+        if (anchor_sink_ && url && *url) anchor_sink_(std::string(url), el);
+    }
     void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
-    void set_cursor(const char*) override {}
+    // L1-b：CSS cursor → 宿主光标 sink（pointer/hand = 手型，其余回落箭头）。
+    void set_cursor(const char* cursor) override {
+        if (cursor_sink_) cursor_sink_(cursor ? std::string(cursor) : std::string());
+    }
+    void set_nav_sinks(std::function<void(const std::string&, const litehtml::element::ptr&)> anchor,
+                       std::function<void(const std::string&)> cursor) {
+        anchor_sink_ = std::move(anchor);
+        cursor_sink_ = std::move(cursor);
+    }
     void transform_text(std::string&, litehtml::text_transform) override {}
     // A2-2：自定义 CJK 分段（旧 B7 修复随迁移丢失后补回）——CJK/假名/谚文/全角等
     // 范围逐字成词，拉丁数字按空白成词；范围比 litehtml 默认实现更宽。
@@ -459,6 +478,9 @@ private:
     render::IRenderTarget* rt_;
     std::shared_ptr<Book> book_;
     bool host_page_ = false;
+    std::string base_url_;
+    std::function<void(const std::string&, const litehtml::element::ptr&)> anchor_sink_;
+    std::function<void(const std::string&)> cursor_sink_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
     int w_, h_;
     int layout_w_ = 0;
@@ -1761,6 +1783,11 @@ struct HostState {
     bool pendingHit = false;        // 跨章跳转后待应用的章内定位偏移
     size_t pendingHitOffset = 0;
 
+    // ---- L1-b：文本选区 / 链接锚导航 ----
+    sel::Range  selection;          // 文档坐标选区（锚点 / 焦点）
+    std::string pendingFragment;    // 跨章跳转后待定位的锚点名（#id / #name）
+    std::string copiedText;         // 最近一次复制内容（测试钩子取证）
+
     // ---- B5：tooltip 弹层（#11） ----
     wxPopupTransientWindow* tooltip = nullptr;
     wxStaticText* tooltipLabel = nullptr;
@@ -2035,6 +2062,216 @@ static void start_fullbook_impl();
 static void finish_fullbook_impl();
 static void jump_fullbook_hit_impl(int sel);
 
+// ---- L1-b：文本选区 / 链接锚导航 ----
+
+void render_current_chapter();  // 前向声明：导航通道复用既有排版/刷新链路
+
+static sel::Point doc_point_from_client(const wxMouseEvent& e)
+{
+    sel::ViewMapping vm{ g_host.zoom, g_host.offset_x_doc, g_host.scroll_y };
+    return sel::client_to_doc(static_cast<float>(e.GetX()), static_cast<float>(e.GetY()), vm);
+}
+
+static void clear_selection()
+{
+    g_host.selection.clear();
+    g_host.copiedText.clear();
+}
+
+static std::string basename_of(const std::string& p)
+{
+    const size_t s = p.find_last_of("/\\");
+    return s == std::string::npos ? p : p.substr(s + 1);
+}
+
+// 锚点定位：当前文档树按 id / name 命中，滚动到元素 placement 顶部。
+static bool scroll_to_fragment(const std::string& fragment)
+{
+    if (!g_host.doc || fragment.empty()) return false;
+    std::shared_ptr<litehtml::element> found;
+    std::function<void(const std::shared_ptr<litehtml::element>&)> walk =
+        [&](const std::shared_ptr<litehtml::element>& el) {
+        if (found || !el) return;
+        const char* id = el->get_attr("id");
+        const char* nm = el->get_attr("name");
+        if ((id && *id && fragment == id) || (nm && *nm && fragment == nm)) { found = el; return; }
+        for (const auto& c : el->children()) walk(c);
+    };
+    walk(g_host.doc->root());
+    if (!found) return false;
+    const litehtml::position pos = found->get_placement();
+    const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+    g_host.scroll_y = std::clamp(static_cast<float>(pos.y), 0.0f,
+                                 std::max(0.0f, g_host.doc_h - vh));
+    return true;
+}
+
+// 书内链接解析：相对路径 → spine 命中；跨章切章后挂 pendingFragment，本章锚点直接定位。
+static void navigate_link(const std::string& href)
+{
+    const sel::LinkTarget t = sel::parse_link(href);
+    if (t.kind == sel::LinkKind::None) return;
+
+    if (t.kind == sel::LinkKind::External) {
+        // 选型（见报告 §2.2）：默认不在阅读器内拉起外部浏览器 / shell，仅状态栏提示原链。
+        set_status_text(std::string(tr_label("ui.link.external").utf8_str()) + "：" + t.raw);
+        return;
+    }
+    if (!g_host.book) return;
+
+    const auto& spine = g_host.book->get_spine();
+    int target_spine = -1;
+    if (!t.path.empty()) {
+        const std::string base = g_host.book->get_current_dir();
+        const std::string resolved = g_host.book->resolve_path(base, t.path);
+        for (int i = 0; i < static_cast<int>(spine.size()); ++i) {
+            if (spine[i].href == resolved ||
+                basename_of(spine[i].href) == basename_of(resolved)) {
+                target_spine = i;
+                break;
+            }
+        }
+    }
+
+    clear_selection();
+    g_host.pendingFragment = t.fragment;
+
+    if (target_spine >= 0 && target_spine != g_host.cur_spine) {
+        g_host.cur_spine = target_spine;
+        g_host.scroll_y = 0.0f;
+        render_current_chapter();  // 排版完成后在挂接点应用 pendingFragment
+    } else {
+        if (!t.fragment.empty()) scroll_to_fragment(t.fragment);
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        sync_nav();
+    }
+}
+
+// CSS cursor → 宿主光标：pointer/hand/move/grab 手型，其余回落箭头。
+static void apply_cursor(const std::string& cursor)
+{
+    if (!g_host.canvas) return;
+    std::string c = cursor;
+    for (char& ch : c) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool hand = (c == "pointer" || c == "hand" || c == "move" ||
+                       c == "grab" || c == "grabbing");
+    g_host.canvas->SetCursor(wxCursor(hand ? wxCURSOR_HAND : wxCURSOR_ARROW));
+}
+
+// 选区叠加绘制：遍历渲染盒与选区矩形求交，逐块 fill_rect（仍在 zoom 变换通道内）。
+static void draw_selection_overlay()
+{
+    if (!g_host.doc || !g_host.target || !g_host.selection.valid || g_host.selection.empty())
+        return;
+    auto root = g_host.doc->root_render();
+    if (!root) return;
+    const theme::ThemeTokens& tk = theme::current();
+    // 高亮取主题 selection_bg（五预设各自取值，暗预设已适配夜间）；固定覆盖层透明度，
+    // 属 UI 覆盖层口径，不进书内 N2 颜色反转通道。
+    const litehtml::web_color col(
+        tk.selection_bg.r, tk.selection_bg.g, tk.selection_bg.b, 96);
+    // 视口可见文档矩形（与 on_paint clip 同口径）：叠加层只画可视区，避免越界填充。
+    const int client_h = g_host.canvas
+        ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+    const float layout_w = static_cast<float>(
+        g_host.container ? g_host.container->layout_width() : client_h);
+    sel::Rect viewport{ 0.0f, g_host.scroll_y, layout_w / g_host.zoom,
+                        static_cast<float>(client_h) / g_host.zoom };
+    const auto clip_view = [&](const sel::Rect& r) -> sel::Rect {
+        sel::Rect out;
+        const float ix1 = std::max(r.x, viewport.x);
+        const float iy1 = std::max(r.y, viewport.y);
+        const float ix2 = std::min(r.x + r.w, viewport.x + viewport.w);
+        const float iy2 = std::min(r.y + r.h, viewport.y + viewport.h);
+        if (ix2 > ix1 && iy2 > iy1) {
+            out.x = ix1; out.y = iy1; out.w = ix2 - ix1; out.h = iy2 - iy1; out.valid = true;
+        }
+        return out;
+    };
+    root->get_rendering_boxes([&](const litehtml::position& box) {
+        const sel::Rect rb{
+            static_cast<float>(box.x), static_cast<float>(box.y),
+            static_cast<float>(box.width), static_cast<float>(box.height)
+        };
+        sel::Rect hit = sel::intersect_box(rb, g_host.selection);
+        if (hit.valid) hit = clip_view(hit);
+        if (hit.valid)
+            g_host.target->fill_rect(hit.x, hit.y, hit.w, hit.h, col);
+    });
+}
+
+static bool is_block_tag(const char* tag)
+{
+    if (!tag) return false;
+    static const char* blocks[] = {
+        "p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
+        "td", "tr", "th", "section", "article", "header", "footer",
+        "blockquote", "pre", "table", "br"
+    };
+    for (const char* b : blocks)
+        if (std::strcmp(tag, b) == 0) return true;
+    return false;
+}
+
+// 渲染树项的绝对文档盒：本层 m_pos 逐级累加父级 m_pos（对齐 get_rendering_boxes 口径）。
+static litehtml::position absolute_ri_box(const std::shared_ptr<litehtml::render_item>& ri)
+{
+    litehtml::position p = ri->calc_placement(0, 0);
+    for (auto cur = ri->parent(); cur; cur = cur->parent()) {
+        p.x += cur->pos().x;
+        p.y += cur->pos().y;
+    }
+    return p;
+}
+
+// 选区文本提取：渲染树序遍历，文本节点盒与选区相交则收录；块级父节点段间补空格。
+// 几何取自 render_item 排版盒（el_text 的 element 级聚合盒在文本节点上不可靠）。
+static std::string extract_selection_text()
+{
+    if (!g_host.doc || g_host.selection.empty()) return {};
+    auto root = g_host.doc->root_render();
+    if (!root) return {};
+    std::vector<std::pair<std::string, bool>> segs;
+    std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
+        [&](const std::shared_ptr<litehtml::render_item>& ri) {
+        if (!ri) return;
+        auto el = ri->src_el();
+        if (el && el->is_text()) {
+            const litehtml::position p = absolute_ri_box(ri);
+            const sel::Rect rb{
+                p.x.value(), p.y.value(), p.width.value(), p.height.value()
+            };
+            if (sel::intersect_box(rb, g_host.selection).valid) {
+                std::string text;
+                el->get_text(text);
+                if (!text.empty()) {
+                    bool block = false;
+                    if (auto par = el->parent())
+                        block = is_block_tag(par->get_tagName());
+                    segs.emplace_back(text, block);
+                }
+            }
+        }
+        for (const auto& c : ri->children()) walk(c);
+    };
+    walk(root);
+    return sel::join_selected_text(segs);
+}
+
+static void copy_selection_impl()
+{
+    const std::string text = extract_selection_text();
+    if (text.empty()) return;
+    g_host.copiedText = text;
+    if (wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
+        wxTheClipboard->Close();
+    }
+    const wxString msg = wxString::Format(tr_label("ui.link.copied"),
+                                          static_cast<int>(text.size()));
+    set_status_text(std::string(msg.utf8_str()));
+}
+
 void render_current_chapter() {
     if (!g_host.canvas) return;
     // 验收口径：SR_ZOOM 环境变量在首次渲染前注入初始缩放（只应用一次，不覆盖后续
@@ -2053,8 +2290,13 @@ void render_current_chapter() {
 
     if (!g_host.metrics) g_host.metrics = render::create_software_metrics();
     if (!g_host.target)  g_host.target = render::create_software_target(w, h);
-    if (!g_host.container)
+    if (!g_host.container) {
         g_host.container = std::make_unique<PortableContainer>(g_host.metrics.get(), g_host.target.get(), w, h);
+        // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。
+        g_host.container->set_nav_sinks(
+            [](const std::string& url, const litehtml::element::ptr&) { navigate_link(url); },
+            [](const std::string& c) { apply_cursor(c); });
+    }
 
     g_host.container->set_viewport(w, h);
 
@@ -2169,6 +2411,8 @@ void render_current_chapter() {
         g_host.cacheIndentEm = g_cfg.first_line_indent_em;
         g_host.cacheJustify = g_cfg.text_align_justify;
         g_host.cacheSizeOverride = g_cfg.body_font_override;
+        // L1-b：文档重建（换书/换章/重排参数变化）后旧选区坐标失效，清空避免错位残留。
+        clear_selection();
     }
 
     if (g_host.doc) {
@@ -2188,6 +2432,12 @@ void render_current_chapter() {
             ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
         g_host.scroll_y = std::clamp(ratio * g_host.doc_h, 0.0f,
             std::max(0.0f, g_host.doc_h - vh));
+    }
+    // L1-b：跨章锚点跳转——排版完成后定位到 #id / #name 元素顶部。
+    if (!g_host.pendingFragment.empty()) {
+        const std::string frag = g_host.pendingFragment;
+        g_host.pendingFragment.clear();
+        scroll_to_fragment(frag);
     }
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - h));
     g_host.canvas->Refresh(false);
@@ -2282,6 +2532,8 @@ void on_paint(wxPaintEvent&) {
     };
     // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y。
     g_host.doc->draw(0, g_host.offset_x_doc, -g_host.scroll_y, &clip);
+    // L1-b：选区高亮叠加层（文档内容之上、离屏缓冲结束之前；同 zoom 变换通道）。
+    draw_selection_overlay();
     g_host.target->end();
 
     const auto& rgba = g_host.target->rgba();
@@ -2887,12 +3139,45 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.splitter->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     root->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
+    // L1-b：按下起选区锚点；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
         if (g_host.canvas) g_host.canvas->SetFocus();
+        if (g_host.doc) {
+            const sel::Point p = doc_point_from_client(e);
+            g_host.selection.begin(p);
+            g_host.doc->on_lbutton_down(p.x, p.y, e.GetX(), e.GetY(), nullptr);
+        }
+        e.Skip();
+    });
+    // L1-b：拖动更新选区焦点；悬停命中（手型光标 / 锚点激活）走 litehtml 既有命中测试。
+    g_host.canvas->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
+        if (g_host.doc) {
+            const sel::Point p = doc_point_from_client(e);
+            g_host.doc->on_mouse_over(p.x, p.y, e.GetX(), e.GetY(), nullptr);
+            if (g_host.selection.dragging) {
+                g_host.selection.update(p);
+                g_host.canvas->Refresh(false);
+            }
+        }
+        e.Skip();
+    });
+    // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
+    g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
+        if (g_host.doc) {
+            const sel::Point p = doc_point_from_client(e);
+            g_host.doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), nullptr);
+        }
+        g_host.selection.end();
+        if (g_host.selection.empty()) g_host.selection.clear();
         e.Skip();
     });
     // B5：画布键盘导航（PgUp/PgDn/Home/End/方向键/空格）；快捷键由帧加速器表映射。
     g_host.canvas->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
+        // L1-b：Ctrl+C / Ctrl+Insert 复制当前选区。
+        if (e.ControlDown() && (e.GetKeyCode() == 'C' || e.GetKeyCode() == WXK_INSERT)) {
+            copy_selection_impl();
+            return;
+        }
         switch (e.GetKeyCode()) {
         case WXK_PAGEUP:   page_delta(-1); return;
         case WXK_PAGEDOWN: page_delta(+1); return;
@@ -2911,8 +3196,26 @@ wxWindow* create_host(wxWindow* parent) {
         e.Skip();
     });
     // B5：主页双击 → 打开文件对话框（对齐 Win 首页双击链路）。
-    g_host.canvas->Bind(wxEVT_LEFT_DCLICK, [](wxMouseEvent&) {
-        if (!g_host.book) open_file_dialog();
+    // L1-b：书内双击选词——命中文本元素后取其排版盒作为选区（元素/行级粒度，见报告 §5）。
+    g_host.canvas->Bind(wxEVT_LEFT_DCLICK, [](wxMouseEvent& e) {
+        if (!g_host.book) { open_file_dialog(); return; }
+        if (g_host.doc) {
+            const sel::Point p = doc_point_from_client(e);
+            auto root = g_host.doc->root_render();
+            auto el = root
+                ? root->get_element_by_point(p.x, p.y, e.GetX(), e.GetY(), nullptr)
+                : nullptr;
+            while (el && !el->is_text()) el = el->parent();
+            if (el) {
+                const litehtml::position pos = el->get_placement();
+                g_host.selection.begin({ static_cast<float>(pos.x), static_cast<float>(pos.y) });
+                g_host.selection.update({ static_cast<float>(pos.right()),
+                                          static_cast<float>(pos.bottom()) });
+                g_host.selection.end();
+                g_host.canvas->Refresh(false);
+            }
+        }
+        e.Skip();
     });
 
     g_host.toc->Bind(wxEVT_TREE_SEL_CHANGED, [](wxTreeEvent& e) {
@@ -3126,8 +3429,11 @@ wxWindow* create_host(wxWindow* parent) {
     // B5：重排防抖 / 记录 tick / 测试钩子轮询定时器。
     // 注意：wxEVT_TIMER 投递给定时器 owner（canvas），事件须 Bind 在 owner 上并按
     // timer id 分派；Bind 在 timer 对象自身不会收到回调（对齐 Win 壳 MainFrame 模式）。
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { render_current_chapter(); },
-                        g_host.relayoutTimer->GetId());
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        // L1-b：窗口尺寸重排后旧选区几何失效，先清空再排版，避免错位残留。
+        clear_selection();
+        render_current_chapter();
+    }, g_host.relayoutTimer->GetId());
     g_host.recordTimer = new wxTimer(g_host.canvas);
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { on_record_tick(); },
                         g_host.recordTimer->GetId());
@@ -3251,6 +3557,9 @@ bool open_book(const std::string& path) {
     g_host.findSel = -1;
     g_host.imageKeys.clear();
     g_host.imageIndex = -1;
+    // L1-b：换书清空选区与待定位锚点，防旧书坐标残留。
+    clear_selection();
+    g_host.pendingFragment.clear();
     g_host.cur_spine = 0;
     g_host.scroll_y = 0.0f;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
@@ -3581,6 +3890,8 @@ void show_homepage()
 {
     cancel_fullbook_impl();  // A1-1：回主页终止在扫的全书扫描
     g_host.book.reset();
+    clear_selection();       // L1-b：回主页清空选区
+    g_host.pendingFragment.clear();
     g_host.lastError.clear();
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
         if (auto* frame = dynamic_cast<wxFrame*>(w)) {
@@ -4595,6 +4906,40 @@ void poll_test_hooks()
             FILE* fp = plat::fopen_utf8(dir + "smoke_export.csv", "wb");
             if (fp) {
                 std::fwrite(csv.data(), 1, csv.size(), fp);
+                std::fclose(fp);
+            }
+        }
+    }
+    {
+        // L1-b 冒烟钩子：触发书内链接导航（href 单行），供无头采帧验证锚跳转后帧。
+        if (std::filesystem::exists(dir + "sr_test_nav.txt")) {
+            std::string href;
+            { std::ifstream f(dir + "sr_test_nav.txt"); std::getline(f, href); }
+            std::filesystem::remove(dir + "sr_test_nav.txt", hookEc);
+            if (!href.empty()) navigate_link(href);
+        }
+    }
+    {
+        // L1-b 冒烟钩子：合成选区（四个客户区逻辑坐标 x1 y1 x2 y2），供无头采帧验证高亮叠加。
+        if (std::filesystem::exists(dir + "sr_test_select.txt")) {
+            float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            { std::ifstream f(dir + "sr_test_select.txt"); if (f) f >> x1 >> y1 >> x2 >> y2; }
+            std::filesystem::remove(dir + "sr_test_select.txt", hookEc);
+            sel::ViewMapping vm{ g_host.zoom, g_host.offset_x_doc, g_host.scroll_y };
+            g_host.selection.begin(sel::client_to_doc(x1, y1, vm));
+            g_host.selection.update(sel::client_to_doc(x2, y2, vm));
+            g_host.selection.end();
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+        }
+    }
+    {
+        // L1-b 冒烟钩子：触发复制并把选区文本落盘，供逐字一致断言。
+        if (std::filesystem::exists(dir + "sr_test_copy.txt")) {
+            std::filesystem::remove(dir + "sr_test_copy.txt", hookEc);
+            copy_selection_impl();
+            FILE* fp = plat::fopen_utf8(dir + "sr_test_copied.txt", "wb");
+            if (fp) {
+                std::fwrite(g_host.copiedText.data(), 1, g_host.copiedText.size(), fp);
                 std::fclose(fp);
             }
         }

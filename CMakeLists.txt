@@ -409,6 +409,7 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/Commands.cpp
         src/SimpleReader/HomepageTemplate.cpp
         src/SimpleReader/FullBookSearch.cpp
+        src/SimpleReader/SelectionModel.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -694,6 +695,17 @@ target_include_directories(test_fullbook_search PRIVATE
 )
 target_compile_features(test_fullbook_search PRIVATE cxx_std_20)
 add_test(NAME fullbook_search COMMAND test_fullbook_search)
+
+# L1-b：选区/链接导航中性模型回归（坐标换算/归一化/相交裁剪/链接分类/跨节点拼接）。
+add_executable(test_selection_model
+    src/tests/test_selection_model.cpp
+    src/SimpleReader/SelectionModel.cpp
+)
+target_include_directories(test_selection_model PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_selection_model PRIVATE cxx_std_20)
+add_test(NAME selection_model COMMAND test_selection_model)
 
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。

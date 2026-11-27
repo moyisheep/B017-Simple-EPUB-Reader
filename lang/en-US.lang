@@ -350,6 +350,10 @@ ui.find.cancel|Cancel
 ui.find.full_none|No match in book
 menu.find_full|Search whole book(&W)…
 
+# ---------- L1-b: selection / link navigation ----------
+ui.link.external|External link (not opened in reader)
+ui.link.copied|Copied %d characters
+
 # ---------- v2: bookmark manager ----------
 bookmark.manager|Bookmark Manager…
 bookmark.empty|No bookmarks yet; press F2 to add one
