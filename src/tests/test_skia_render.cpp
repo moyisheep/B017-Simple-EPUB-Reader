@@ -643,6 +643,45 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- 9. DebtS1 探针语料冒烟（A2-1 装饰线 / A2-5 边框样式 / A2-6 标记 /
+    //         A2-7 渐变 / A2-8 圆角 / cover-fit；与 testdata/test-debt-s1.html 同源）----
+    {
+        const std::string probe_html =
+            "<html><head><style>"
+            ".u{text-decoration:underline}.s{text-decoration:line-through}.o{text-decoration:overline}"
+            ".box{width:200px;padding:6px;margin:4px 0}"
+            ".bs{border:2px solid #333}.bd{border:2px dotted #333}.bh{border:2px dashed #333}.bdb{border:4px double #333}"
+            ".rd{width:180px;height:50px;border-radius:14px;background:#4a6de5;overflow:hidden}"
+            ".gl{width:180px;height:30px;background:linear-gradient(90deg,#f00 0%,#0f0 50%,#00f 100%)}"
+            ".gr{width:180px;height:50px;background:radial-gradient(circle at 50% 50%,#f00 0%,#0c0 50%,#00f 100%)}"
+            ".gc{width:180px;height:50px;background:conic-gradient(from 0deg,#f00 0%,#00f 50%,#f00 100%)}"
+            "</style></head><body style='background:#fff;color:#111;font-size:14px;padding:10px'>"
+            "<span class='u'>underline</span> <span class='s'>strike</span> <span class='o'>overline</span>"
+            "<div class='box bs'>solid</div><div class='box bd'>dotted</div>"
+            "<div class='box bh'>dashed</div><div class='box bdb'>double</div>"
+            "<div class='rd'>rounded clip</div>"
+            "<div class='gl'>linear</div><div class='gr'>radial</div><div class='gc'>conic</div>"
+            "<ul><li>disc</li><li style='list-style-type:circle'>circle</li>"
+            "<li style='list-style-type:square'>square</li></ul>"
+            "<ol><li>decimal</li></ol>"
+            "</body></html>";
+        const std::string pp = (out / "11_debt_s1_probe.ppm").string();
+        check(render::render_html_to_ppm(probe_html, pp, 500, 360, nullptr,
+                                          render::HeadlessBackend::Skia),
+              "DebtS1 probe render (skia)");
+        int w = 0, h = 0;
+        std::vector<std::uint8_t> rgb;
+        if (load_ppm(pp, w, h, rgb)) {
+            int nonwhite = 0;
+            for (std::size_t i = 0; i + 2 < rgb.size(); i += 3) {
+                if ((rgb[i] + rgb[i + 1] + rgb[i + 2]) / 3 < 245) ++nonwhite;
+            }
+            check(nonwhite > 200, "DebtS1 probe: non-blank painted content");
+        } else {
+            check(false, "DebtS1 probe PPM parseable");
+        }
+    }
+
     if (g_fail) { std::cout << "test_skia_render: " << g_fail << " FAILED\n"; return 1; }
     std::cout << "test_skia_render: " << g_pass << " checks passed\n";
     return 0;

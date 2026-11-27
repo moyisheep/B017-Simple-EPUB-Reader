@@ -36,7 +36,14 @@ struct SkiaFontRec
     float size = 16.0f;           // px（96 基准），text_width 与 draw_text 同源
     float ascent = 0.0f;          // 基线以上（正数），draw_text 基线 = pos.y + ascent
     bool  faux_bold = false;      // 字面无粗体时由 SkPaint/embolden 合成
-    bool  faux_italic = false;    // 字面无斜体时由 skewX 合成
+    bool  faux_italic = false;   // 字面无斜体时由 skewX 合成
+    // A2-1：text-decoration 通道（create_font 时随描述登记，draw_text 消费）。
+    // decoration_line 为 text_decoration_line 位掩码；thickness 0 = auto（1px）；
+    // decoration_color.is_current_color 时线条色跟随文字色（N2 夜间 remap 兼容）。
+    int         decoration_line = 0;
+    int         decoration_style = 0;  // text_decoration_style（solid/double/…）
+    float       decoration_thickness = 0.0f;
+    litehtml::web_color decoration_color;
 };
 
 // hFont → 登记记录（未登记返回 nullptr）

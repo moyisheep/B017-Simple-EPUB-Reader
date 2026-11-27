@@ -426,6 +426,14 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
     fm->draw_spaces = true;
 
     rec.ascent = static_cast<float>(fm->ascent);
+
+    // A2-1：text-decoration 随字体句柄登记（线条绘制在 SkiaRenderTarget::draw_text）。
+    rec.decoration_line = descr.decoration_line;
+    rec.decoration_style = static_cast<int>(descr.decoration_style);
+    rec.decoration_thickness = descr.decoration_thickness.is_predefined()
+        ? 0.0f : descr.decoration_thickness.val();
+    rec.decoration_color = descr.decoration_color;
+
     return skia_detail::register_font(std::move(rec));
 }
 

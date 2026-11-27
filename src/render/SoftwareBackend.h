@@ -99,8 +99,15 @@ public:
     const DecodedImage* get_image(const std::string& url);
 
 private:
-    struct ClipRect { int x0, y0, x1, y1; };
+    struct ClipRect {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        // A2-8：圆角裁剪半径（设备像素；0 = 直角）。per-corner 椭圆近似，
+        // 与 paint_box_pixels 圆角填充同口径。
+        float rtl_x = 0, rtl_y = 0, rtr_x = 0, rtr_y = 0;
+        float rbr_x = 0, rbr_y = 0, rbl_x = 0, rbl_y = 0;
+    };
     void blend_pixel(int x, int y, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
+    bool clip_contains(const ClipRect& c, int x, int y) const;
     ClipRect current_clip() const;
     // 设备像素着色遍历：对用户空间矩形（可带 border_radius 圆角）覆盖的每个
     // 设备像素调用 shader(用户坐标 x, y, 出参 RGBA)——solid_fill / 渐变共用

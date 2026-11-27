@@ -28,8 +28,25 @@
 #include "stylesheet.h"
 #include "types.h"
 
+#include <mutex>
+#include <unordered_map>
+
 namespace litehtml
 {
+
+    // A5-3（litehtml 授权例外）：master CSS 文档级单例。同一 master_styles 字符串只
+    // 解析一次，后续文档浅拷贝共享已解析选择器/样式（shared_ptr 持有、解析后不可变），
+    // 避免每章重复构造默认样式表。媒体列表在 apply 阶段按文档各自登记，不随表共享。
+    std::mutex& g_master_css_mutex()
+    {
+        static std::mutex mtx;
+        return mtx;
+    }
+    std::unordered_map<std::string, css>& g_master_css_cache()
+    {
+        static std::unordered_map<std::string, css> cache;
+        return cache;
+    }
 
     document::document(document_container* container)
     {
@@ -110,8 +127,21 @@ namespace litehtml
 
         if(master_styles != "")
         {
-            m_master_css.parse_css_stylesheet(master_styles, "", shared_from_this());
-            m_master_css.sort_selectors();
+            std::lock_guard<std::mutex> lk(g_master_css_mutex());
+            auto& cache = g_master_css_cache();
+            auto it = cache.find(master_styles);
+            if(it == cache.end())
+            {
+                css parsed;
+                parsed.parse_css_stylesheet(master_styles, "", shared_from_this());
+                parsed.sort_selectors();
+                m_master_css = parsed;
+                cache.emplace(master_styles, std::move(parsed));
+            }
+            else
+            {
+                m_master_css = it->second;   // 浅拷贝：选择器/样式 shared_ptr 共享
+            }
         }
         if(user_styles != "")
         {

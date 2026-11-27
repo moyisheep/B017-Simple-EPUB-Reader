@@ -176,6 +176,53 @@ std::unordered_map<litehtml::uint_ptr, float>& font_size_registry() {
     return reg;
 }
 
+// A2-1：hFont → text-decoration 登记（与字号注册表同所有权模式：metrics 登记、
+// target 消费）。line 为 text_decoration_line 位掩码；thickness 0 = auto（1px）。
+struct FontDeco {
+    int   line = 0;
+    int   style = 0;
+    float thickness = 0.0f;
+    litehtml::web_color color;
+};
+std::unordered_map<litehtml::uint_ptr, FontDeco>& decoration_registry() {
+    static std::unordered_map<litehtml::uint_ptr, FontDeco> reg;
+    return reg;
+}
+
+// 渐变多 stop 排序 + 分段线性插值（straight alpha 同步插值，两端 CLAMP）；
+// linear/radial/conic 三色标采样共用。
+struct GradStops {
+    std::vector<const litehtml::background_layer::color_point*> v;
+    explicit GradStops(const std::vector<litehtml::background_layer::color_point>& cps) {
+        v.reserve(cps.size());
+        for (const auto& cp : cps) v.push_back(&cp);
+        std::stable_sort(v.begin(), v.end(),
+                         [](const auto* a, const auto* b) { return a->offset < b->offset; });
+    }
+    void sample(float t, std::uint8_t out[4]) const {
+        if (v.empty()) { out[0] = out[1] = out[2] = out[3] = 0; return; }
+        if (t <= v.front()->offset) {
+            out[0] = v.front()->color.red; out[1] = v.front()->color.green;
+            out[2] = v.front()->color.blue; out[3] = v.front()->color.alpha; return;
+        }
+        if (t >= v.back()->offset) {
+            out[0] = v.back()->color.red; out[1] = v.back()->color.green;
+            out[2] = v.back()->color.blue; out[3] = v.back()->color.alpha; return;
+        }
+        for (std::size_t i = 0; i + 1 < v.size(); ++i) {
+            const float o0 = v[i]->offset, o1 = v[i + 1]->offset;
+            if (t <= o1) {
+                const float f = (o1 > o0) ? ((t - o0) / (o1 - o0)) : 1.0f;
+                out[0] = static_cast<std::uint8_t>(std::lround(v[i]->color.red + (v[i + 1]->color.red - v[i]->color.red) * f));
+                out[1] = static_cast<std::uint8_t>(std::lround(v[i]->color.green + (v[i + 1]->color.green - v[i]->color.green) * f));
+                out[2] = static_cast<std::uint8_t>(std::lround(v[i]->color.blue + (v[i + 1]->color.blue - v[i]->color.blue) * f));
+                out[3] = static_cast<std::uint8_t>(std::lround(v[i]->color.alpha + (v[i + 1]->color.alpha - v[i]->color.alpha) * f));
+                return;
+            }
+        }
+    }
+};
+
 #ifdef SR_HAS_FREETYPE
 struct SharedFreeType {
     FT_Library lib = nullptr;
@@ -252,12 +299,20 @@ public:
                     std::to_string(descr.weight) + "|" + std::to_string(static_cast<int>(descr.style));
         fonts_.emplace(handle, std::move(entry));
         font_size_registry()[handle] = sz;   // batch22：draw_text 同源字号（缺口 #5）
+        FontDeco deco;
+        deco.line = descr.decoration_line;
+        deco.style = static_cast<int>(descr.decoration_style);
+        deco.thickness = descr.decoration_thickness.is_predefined()
+            ? 0.0f : descr.decoration_thickness.val();
+        deco.color = descr.decoration_color;
+        decoration_registry()[handle] = std::move(deco);
         return handle;
     }
 
     void delete_font(litehtml::uint_ptr hFont) override {
         fonts_.erase(hFont);
         font_size_registry().erase(hFont);
+        decoration_registry().erase(hFont);
     }
 
     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
@@ -311,6 +366,7 @@ public:
     void reset_font_cache() override {
         fonts_.clear();
         width_cache_.clear();
+        decoration_registry().clear();
     }
 
 private:
@@ -372,9 +428,36 @@ SoftwareRenderTarget::ClipRect SoftwareRenderTarget::current_clip() const {
     return clips_.back();
 }
 
+bool SoftwareRenderTarget::clip_contains(const ClipRect& c, int x, int y) const {
+    if (x < c.x0 || x >= c.x1 || y < c.y0 || y >= c.y1) return false;
+    const float px = static_cast<float>(x) + 0.5f;
+    const float py = static_cast<float>(y) + 0.5f;
+    if (c.rtl_x > 0.0f && c.rtl_y > 0.0f && px < c.x0 + c.rtl_x && py < c.y0 + c.rtl_y) {
+        const float nx = (c.x0 + c.rtl_x - px) / c.rtl_x;
+        const float ny = (c.y0 + c.rtl_y - py) / c.rtl_y;
+        if (nx * nx + ny * ny > 1.0f) return false;
+    }
+    if (c.rtr_x > 0.0f && c.rtr_y > 0.0f && px > c.x1 - c.rtr_x && py < c.y0 + c.rtr_y) {
+        const float nx = (px - (c.x1 - c.rtr_x)) / c.rtr_x;
+        const float ny = (c.y0 + c.rtr_y - py) / c.rtr_y;
+        if (nx * nx + ny * ny > 1.0f) return false;
+    }
+    if (c.rbr_x > 0.0f && c.rbr_y > 0.0f && px > c.x1 - c.rbr_x && py > c.y1 - c.rbr_y) {
+        const float nx = (px - (c.x1 - c.rbr_x)) / c.rbr_x;
+        const float ny = (py - (c.y1 - c.rbr_y)) / c.rbr_y;
+        if (nx * nx + ny * ny > 1.0f) return false;
+    }
+    if (c.rbl_x > 0.0f && c.rbl_y > 0.0f && px < c.x0 + c.rbl_x && py > c.y1 - c.rbl_y) {
+        const float nx = (c.x0 + c.rbl_x - px) / c.rbl_x;
+        const float ny = (py - (c.y1 - c.rbl_y)) / c.rbl_y;
+        if (nx * nx + ny * ny > 1.0f) return false;
+    }
+    return true;
+}
+
 void SoftwareRenderTarget::blend_pixel(int x, int y, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
     const ClipRect c = current_clip();
-    if (x < c.x0 || x >= c.x1 || y < c.y0 || y >= c.y1) return;
+    if (!clip_contains(c, x, y)) return;
     if (a == 0) return;
     std::size_t idx = (static_cast<std::size_t>(y) * width_ + x) * 4;
     if (a == 255) {
@@ -545,6 +628,29 @@ void SoftwareRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     if (const auto it = font_size_registry().find(hFont); it != font_size_registry().end())
         reg_sz = it->second;
 
+    // A2-1：text-decoration 线条（下划线/删除线/上划线）；色随文字色（current_color）。
+    auto draw_deco = [&]() {
+        const auto it = decoration_registry().find(hFont);
+        if (it == decoration_registry().end() || it->second.line == 0) return;
+        const FontDeco& d = it->second;
+        const litehtml::web_color col = d.color.is_current_color ? color : d.color;
+        const float sz = reg_sz > 0.0f ? reg_sz : static_cast<float>(pos.height);
+        const float thick = d.thickness > 0.0f ? d.thickness : std::max(1.0f, sz * 0.06f);
+        const float x0 = static_cast<float>(pos.x);
+        const float w = static_cast<float>(pos.width);
+        const bool dbl = d.style == litehtml::text_decoration_style_double;
+        auto strip = [&](float y) {
+            fill_rect(x0, y, w, thick, col);
+            if (dbl) fill_rect(x0, y + thick * 2.0f, w, thick, col);
+        };
+        if (d.line & litehtml::text_decoration_line_underline)
+            strip(static_cast<float>(pos.y) + static_cast<float>(pos.height) * 0.82f);
+        if (d.line & litehtml::text_decoration_line_line_through)
+            strip(static_cast<float>(pos.y) + static_cast<float>(pos.height) * 0.42f);
+        if (d.line & litehtml::text_decoration_line_overline)
+            strip(static_cast<float>(pos.y));
+    };
+
 #ifdef SR_HAS_FREETYPE
     auto& ft = shared_ft();
     const float px_sz = std::max(8.0f, (reg_sz > 0.0f ? reg_sz : static_cast<float>(pos.height) * 0.82f) * sy_);
@@ -570,6 +676,7 @@ void SoftwareRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             }
             pen_x += static_cast<float>(g->advance.x >> 6);
         }
+        draw_deco();
         return;
     }
 #endif
@@ -617,6 +724,7 @@ void SoftwareRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             pen_x += sz;
         }
     }
+    draw_deco();
 }
 
 void SoftwareRenderTarget::draw_image_rgba(float x, float y, float w, float h,
@@ -807,19 +915,60 @@ bool SoftwareRenderTarget::snapshot_png(const std::string& utf8_path) {
 
 void SoftwareRenderTarget::draw_borders(const litehtml::borders& bdrs,
                                         const litehtml::position& draw_pos, bool /*root*/) {
-    // TODO(Skia 批次)：忽略圆角半径与边框样式（batch7 缺口 #2）——矩形色带保持现状
-    if (static_cast<float>(bdrs.top.width) > 0.0f)
-        fill_rect(static_cast<float>(draw_pos.left()), static_cast<float>(draw_pos.top()),
-                  static_cast<float>(draw_pos.width), static_cast<float>(bdrs.top.width), bdrs.top.color);
-    if (static_cast<float>(bdrs.bottom.width) > 0.0f)
-        fill_rect(static_cast<float>(draw_pos.left()), static_cast<float>(draw_pos.bottom() - bdrs.bottom.width),
-                  static_cast<float>(draw_pos.width), static_cast<float>(bdrs.bottom.width), bdrs.bottom.color);
-    if (static_cast<float>(bdrs.left.width) > 0.0f)
-        fill_rect(static_cast<float>(draw_pos.left()), static_cast<float>(draw_pos.top()),
-                  static_cast<float>(bdrs.left.width), static_cast<float>(draw_pos.height), bdrs.left.color);
-    if (static_cast<float>(bdrs.right.width) > 0.0f)
-        fill_rect(static_cast<float>(draw_pos.right() - bdrs.right.width), static_cast<float>(draw_pos.top()),
-                  static_cast<float>(bdrs.right.width), static_cast<float>(draw_pos.height), bdrs.right.color);
+    // A2-5：solid/dotted/dashed/double 跨后端一致性；groove/ridge/inset/outset 退化实色。
+    struct Side { float w; litehtml::web_color color; litehtml::border_style style; };
+    const Side sides[4] = {
+        { static_cast<float>(bdrs.top.width),    bdrs.top.color,    bdrs.top.style },
+        { static_cast<float>(bdrs.right.width), bdrs.right.color,  bdrs.right.style },
+        { static_cast<float>(bdrs.bottom.width), bdrs.bottom.color, bdrs.bottom.style },
+        { static_cast<float>(bdrs.left.width),   bdrs.left.color,   bdrs.left.style },
+    };
+    const float l = static_cast<float>(draw_pos.left());
+    const float t = static_cast<float>(draw_pos.top());
+    const float r = static_cast<float>(draw_pos.right());
+    const float b = static_cast<float>(draw_pos.bottom());
+
+    for (int i = 0; i < 4; ++i) {
+        const Side& s = sides[i];
+        if (s.w <= 0.0f) continue;
+        // 边条基础矩形（用户坐标）：0 top / 1 right / 2 bottom / 3 left
+        float sx = l, sy = t, sw = r - l, sh = s.w;
+        if (i == 1) { sx = r - s.w; sw = s.w; sh = b - t; }
+        else if (i == 2) { sy = b - s.w; sh = s.w; }
+        else if (i == 3) { sw = s.w; sh = b - t; }
+
+        if (s.style == litehtml::border_style_double) {
+            const float w3 = s.w / 3.0f;
+            if (i == 0 || i == 2) {
+                fill_rect(sx, sy, sw, w3, s.color);
+                fill_rect(sx, sy + 2 * w3, sw, w3, s.color);
+            } else {
+                fill_rect(sx, sy, w3, sh, s.color);
+                fill_rect(sx + 2 * w3, sy, w3, sh, s.color);
+            }
+            continue;
+        }
+        if (s.style != litehtml::border_style_dotted &&
+            s.style != litehtml::border_style_dashed) {
+            fill_rect(sx, sy, sw, sh, s.color);
+            continue;
+        }
+        // 点划：沿主轴分段（点 = 方点 1×w；划 = 3×w，空 2×w，与 Skia 段距口径一致）
+        const bool dot = s.style == litehtml::border_style_dotted;
+        const float on = dot ? s.w : s.w * 3.0f;
+        const float period = on + (dot ? s.w : s.w * 2.0f);
+        if (i == 0 || i == 2) {
+            for (float x = sx; x < sx + sw; x += period) {
+                const float seg = std::min(on, sx + sw - x);
+                fill_rect(x, sy, seg, sh, s.color);
+            }
+        } else {
+            for (float y = sy; y < sy + sh; y += period) {
+                const float seg = std::min(on, sy + sh - y);
+                fill_rect(sx, y, sw, seg, s.color);
+            }
+        }
+    }
 }
 
 void SoftwareRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
@@ -940,33 +1089,68 @@ void SoftwareRenderTarget::draw_linear_gradient(const litehtml::background_layer
 
 void SoftwareRenderTarget::draw_radial_gradient(const litehtml::background_layer::radial_gradient& g,
                                                 const litehtml::background_layer& layer) {
-    // TODO(Skia 批次)：只填首色 stop，无真实径向渐变（batch7 缺口 #2；batch22 已
-    // 补 linear 多色 stop，radial/conic 仍留 Skia 批次）
-    if (!g.color_points.empty())
-        fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
-                  static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
-                  g.color_points.front().color);
+    // A2-7：径向渐变——中心 g.position、椭圆半径 g.radius，归一化距离 t∈[0,1] 采样
+    // 多 stop（CLAMP）；圆角盒走 paint_box_pixels 同一裁剪/圆角路径。
+    if (g.color_points.empty()) return;
+    const GradStops stops(g.color_points);
+    const float cx = g.position.x, cy = g.position.y;
+    const float rx = std::max(g.radius.x, 0.001f);
+    const float ry = std::max(g.radius.y, 0.001f);
+    paint_box_pixels(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
+                     static_cast<float>(layer.border_box.width),
+                     static_cast<float>(layer.border_box.height), layer.border_radius,
+                     [&](float ux, float uy, std::uint8_t out[4]) {
+                         const float dx = (ux - cx) / rx;
+                         const float dy = (uy - cy) / ry;
+                         const float t = std::clamp(std::sqrt(dx * dx + dy * dy), 0.0f, 1.0f);
+                         stops.sample(t, out);
+                         return true;
+                     });
 }
 
 void SoftwareRenderTarget::draw_conic_gradient(const litehtml::background_layer::conic_gradient& g,
                                                const litehtml::background_layer& layer) {
-    // TODO(Skia 批次)：只填首色 stop，无真实锥形渐变（batch7 缺口 #2；batch22 已
-    // 补 linear 多色 stop，radial/conic 仍留 Skia 批次）
-    if (!g.color_points.empty())
-        fill_rect(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
-                  static_cast<float>(layer.border_box.width), static_cast<float>(layer.border_box.height),
-                  g.color_points.front().color);
+    // A2-7：锥形渐变——中心 g.position，角度自顶部顺时针 g.angle 度起；按角度分数
+    // t∈[0,1) 环形采样多 stop（REPEAT 回绕）。
+    if (g.color_points.empty()) return;
+    const GradStops stops(g.color_points);
+    const float cx = g.position.x, cy = g.position.y;
+    paint_box_pixels(static_cast<float>(layer.border_box.x), static_cast<float>(layer.border_box.y),
+                     static_cast<float>(layer.border_box.width),
+                     static_cast<float>(layer.border_box.height), layer.border_radius,
+                     [&](float ux, float uy, std::uint8_t out[4]) {
+                         const float dx = ux - cx, dy = uy - cy;
+                         // atan2：逆时针、+x 为 0°；转 CSS 口径：顶部 0°、顺时针
+                         float deg = std::atan2(dy, dx) * 180.0f / 3.14159265358979323846f + 90.0f;
+                         deg = std::fmod(deg - g.angle, 360.0f);
+                         if (deg < 0.0f) deg += 360.0f;
+                         stops.sample(deg / 360.0f, out);
+                         return true;
+                     });
 }
 
 void SoftwareRenderTarget::push_clip(const litehtml::position& pos,
-                                     const litehtml::border_radiuses& /*radius*/) {
-    // TODO(Skia 批次)：忽略圆角半径（batch7 缺口 #2）——矩形裁剪保持现状
+                                     const litehtml::border_radiuses& radius) {
+    // A2-8：圆角裁剪——矩形盒先与当前裁剪求交，per-corner 半径随 sx_/sy_ 缩放
+    // 并钳到盒尺寸；角弧排除由 blend_pixel → clip_contains 统一执行。
     const ClipRect cur = current_clip();
     const int x0 = std::max(cur.x0, static_cast<int>(std::floor((static_cast<float>(pos.left()) - ox_) * sx_ + ox_)));
     const int y0 = std::max(cur.y0, static_cast<int>(std::floor((static_cast<float>(pos.top()) - oy_) * sy_ + oy_)));
     const int x1 = std::min(cur.x1, static_cast<int>(std::ceil((static_cast<float>(pos.right()) - ox_) * sx_ + ox_)));
     const int y1 = std::min(cur.y1, static_cast<int>(std::ceil((static_cast<float>(pos.bottom()) - oy_) * sy_ + oy_)));
-    clips_.push_back({ x0, y0, std::max(x0, x1), std::max(y0, y1) });
+    ClipRect rc;
+    rc.x0 = x0; rc.y0 = y0; rc.x1 = std::max(x0, x1); rc.y1 = std::max(y0, y1);
+    const float cw = static_cast<float>(rc.x1 - rc.x0);
+    const float ch = static_cast<float>(rc.y1 - rc.y0);
+    auto fit = [&](float rx, float ry, float& ox, float& oy) {
+        ox = std::min(std::max(0.0f, rx * sx_), cw);
+        oy = std::min(std::max(0.0f, ry * sy_), ch);
+    };
+    fit(radius.top_left_x,     radius.top_left_y,     rc.rtl_x, rc.rtl_y);
+    fit(radius.top_right_x,    radius.top_right_y,    rc.rtr_x, rc.rtr_y);
+    fit(radius.bottom_right_x, radius.bottom_right_y, rc.rbr_x, rc.rbr_y);
+    fit(radius.bottom_left_x,  radius.bottom_left_y,  rc.rbl_x, rc.rbl_y);
+    clips_.push_back(rc);
 }
 
 void SoftwareRenderTarget::pop_clip() {

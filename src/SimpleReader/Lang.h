@@ -35,6 +35,10 @@ void init();
 // 旧表字符串指针仍长期有效；线程安全。
 void reload();
 
+// 当前生效语言包代码："zh-CN" / "en-US"（与 init/reload 同一选择规则；
+// 供容器 get_language 等需要 ISO 语言/地区判定的通道使用）。
+const char* current_code();
+
 // 用户偏好语言（INI）："" = 自动跟随系统；"zh-CN" / "en-US" 强制指定。
 // 必须在 init() 之前调用；运行时切换语言请调用 reload()。
 void set_preferred(const char* code);

@@ -22,6 +22,7 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkData.h"
 #include "include/core/SkFont.h"
+#include "include/core/SkFontMetrics.h"
 #include "include/core/SkFontTypes.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkImageInfo.h"
@@ -251,6 +252,39 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     p.setColor(to_sk(color));
     p.setAntiAlias(true);
     if (SkCanvas* c = canvas()) c->drawTextBlob(blob.get(), static_cast<float>(pos.x), baseline, p);
+
+    // A2-1：text-decoration 下划线 / 删除线 / 上划线。线条色默认随文字色
+    //（decoration_color 为 current_color 时），与 N2 夜间 remap 后的文字色同源；
+    // 几何以基线 + 字体度量定位，宽度 = 文本盒宽。
+    if (rec && rec->decoration_line != 0) {
+        SkCanvas* c = canvas();
+        if (c) {
+            SkFontMetrics fm;
+            font.getMetrics(&fm);
+            const float sz = rec->size;
+            const float thick = rec->decoration_thickness > 0.0f
+                ? rec->decoration_thickness : std::max(1.0f, sz * 0.06f);
+            const litehtml::web_color deco = rec->decoration_color.is_current_color
+                ? color : rec->decoration_color;
+            SkPaint dp;
+            dp.setColor(to_sk(deco));
+            dp.setAntiAlias(false);
+            const float x0 = static_cast<float>(pos.x);
+            const float x1 = x0 + static_cast<float>(pos.width);
+            const bool dbl = rec->decoration_style ==
+                litehtml::text_decoration_style_double;
+            auto draw_line = [&](float y) {
+                c->drawRect(SkRect::MakeLTRB(x0, y, x1, y + thick), dp);
+                if (dbl) c->drawRect(SkRect::MakeLTRB(x0, y + thick * 2.0f, x1, y + thick * 3.0f), dp);
+            };
+            if (rec->decoration_line & litehtml::text_decoration_line_underline)
+                draw_line(baseline + std::max(1.0f, fm.fDescent * 0.25f));
+            if (rec->decoration_line & litehtml::text_decoration_line_line_through)
+                draw_line(baseline - fm.fAscent * 0.4f);
+            if (rec->decoration_line & litehtml::text_decoration_line_overline)
+                draw_line(static_cast<float>(pos.y));
+        }
+    }
     pixels_dirty_ = true;
 }
 
@@ -456,6 +490,24 @@ void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
         case litehtml::border_style_inset:  adjust_side_color(col, 0.60f, col); break;
         case litehtml::border_style_outset: adjust_side_color(col, 1.40f, col); break;
         default: break;
+        }
+        // A2-5：double 边框——三等分两条实线条带（外边 + 内边，中间留空带）。
+        if (sides[i].style == litehtml::border_style_double) {
+            const float w3 = sides[i].width / 3.0f;
+            SkPaint fp;
+            fp.setColor(to_sk(col));
+            fp.setAntiAlias(false);
+            switch (i) {
+            case 0: c->drawRect(SkRect::MakeLTRB(l, t, r, t + w3), fp);
+                    c->drawRect(SkRect::MakeLTRB(l, t + 2 * w3, r, t + sides[i].width), fp); break;
+            case 1: c->drawRect(SkRect::MakeLTRB(r - w3, t, r, b), fp);
+                    c->drawRect(SkRect::MakeLTRB(r - sides[i].width, t, r - 2 * w3, b), fp); break;
+            case 2: c->drawRect(SkRect::MakeLTRB(l, b - w3, r, b), fp);
+                    c->drawRect(SkRect::MakeLTRB(l, b - sides[i].width, r, b - 2 * w3), fp); break;
+            case 3: c->drawRect(SkRect::MakeLTRB(l, t, l + w3, b), fp);
+                    c->drawRect(SkRect::MakeLTRB(l + 2 * w3, t, l + sides[i].width, b), fp); break;
+            }
+            continue;
         }
         SkPaint p;
         p.setColor(to_sk(col));

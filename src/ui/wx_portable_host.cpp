@@ -10,6 +10,7 @@
 #include "Theme.h"
 #include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "Lang.h"
+#include "../SimpleReader/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "SoftwareBackend.h"
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -160,6 +161,27 @@ public:
         // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
         litehtml::list_marker m = marker;
         m.color = nightcolor::remap(marker.color, remap_enabled());
+        // A2-6：image marker——经 img_cache_ 取解码位图，按 marker.pos 直绘；
+        // 未命中/无图时回落圆点/序号符号通道。
+        if (!marker.image.empty() && book_) {
+            const std::string base = (marker.baseurl && *marker.baseurl)
+                ? marker.baseurl : book_->get_current_dir();
+            const std::string key = base + "|" + marker.image;
+            auto it = img_cache_.find(key);
+            if (it == img_cache_.end()) {
+                load_image(marker.image.c_str(), marker.baseurl, false);
+                it = img_cache_.find(key);
+            }
+            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
+                rt_->draw_image_rgba(static_cast<float>(marker.pos.x),
+                                     static_cast<float>(marker.pos.y),
+                                     static_cast<float>(marker.pos.width),
+                                     static_cast<float>(marker.pos.height),
+                                     it->second.rgba.data(),
+                                     static_cast<std::size_t>(it->second.w) * 4);
+                return;
+            }
+        }
         rt_->draw_list_marker(m);
     }
     struct DecodedImg {
@@ -273,6 +295,42 @@ public:
     void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
     void set_cursor(const char*) override {}
     void transform_text(std::string&, litehtml::text_transform) override {}
+    // A2-2：自定义 CJK 分段（旧 B7 修复随迁移丢失后补回）——CJK/假名/谚文/全角等
+    // 范围逐字成词，拉丁数字按空白成词；范围比 litehtml 默认实现更宽。
+    void split_text(const char* text,
+                    const std::function<void(const char*)>& on_word,
+                    const std::function<void(const char*)>& on_space) override {
+        if (!text || !*text) return;
+        const litehtml::utf8_to_utf32 conv(text);
+        const char32_t* s = conv;
+        const auto is_cjk = [](char32_t c) {
+            return (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) ||
+                   (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) ||
+                   (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF) ||
+                   (c >= 0x3000 && c <= 0x303F) || (c >= 0x3040 && c <= 0x30FF);
+        };
+        std::u32string run;
+        auto flush_word = [&]() {
+            if (!run.empty()) {
+                on_word(litehtml::utf32_to_utf8(run).c_str());
+                run.clear();
+            }
+        };
+        for (const char32_t* p = s; *p; ++p) {
+            const char32_t c = *p;
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                flush_word();
+                on_space(" ");
+            } else if (is_cjk(c)) {
+                flush_word();
+                const std::u32string one(1, c);
+                on_word(litehtml::utf32_to_utf8(one).c_str());
+            } else {
+                run.push_back(c);
+            }
+        }
+        flush_word();
+    }
     void import_css(std::string& text, const std::string& url, std::string& baseurl) override {
         if (!book_ || !g_cfg.enableCSS) return;
         const std::string base = baseurl.empty() ? book_->get_current_dir() : baseurl;
@@ -297,8 +355,11 @@ public:
         mf.height = static_cast<float>(h_);
     }
     void get_language(std::string& language, std::string& culture) const override {
-        language = "zh";
-        culture = "CN";
+        // A2-3：按当前 UI 语言返回（旧版硬编码 zh/CN）。current_code 口径
+        // "zh-CN" / "en-US"，映射为 ISO 语言/地区两段。
+        const std::string code = lang::current_code();
+        if (code.rfind("zh", 0) == 0) { language = "zh"; culture = "CN"; }
+        else { language = "en"; culture = "US"; }
     }
 
     void set_book(std::shared_ptr<Book> b) {
@@ -359,16 +420,28 @@ public:
         // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
         const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
         if (!skipPrivate) {
-            for (const auto& pf : pending_fonts_) m_->add_private_font_file(pf.c_str());
+            // A5-6：先走内存通道（字节不落盘直解析）；失败回落临时文件；两者皆败时
+            // 给出明确提示（区分 woff/woff2 编码——当前 Skia/freetype 不保证解压）。
+            for (const auto& pf : pending_fonts_) {
+                bool ok = m_->add_private_font_memory(pf.bin.data(), pf.bin.size());
+                if (!ok && !pf.temp_path.empty())
+                    ok = m_->add_private_font_file(pf.temp_path.c_str());
+                if (!ok) {
+                    const bool woff2 = pf.href.size() >= 5 &&
+                        pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
+                    sr_dbg("private font load failed: " + pf.href +
+                           (woff2 ? " (woff2 未解码)" : " (woff/ttf/otf 解析失败)"));
+                }
+            }
             m_->set_font_alias_map(&pending_alias_);
         }
         m_->reset_font_cache();
     }
 
     std::string add_pending_font(const std::vector<std::uint8_t>& bin, const std::string& href) {
-        if (!book_) return {};
+        if (!book_ || bin.empty()) return {};
         const std::string path = write_font_temp(bin, href, book_->get_book_path());
-        if (!path.empty()) pending_fonts_.push_back(path);
+        pending_fonts_.push_back(PendingFont{ bin, href, path });
         return path;
     }
 
@@ -386,7 +459,10 @@ private:
     std::unordered_map<std::string, DecodedImg> img_cache_;
     int w_, h_;
     int layout_w_ = 0;
-    std::vector<std::string> pending_fonts_;
+    // A5-6：待登记内嵌字体——字节保留走内存通道（add_private_font_memory），
+    // temp_path 仅作内存解析失败时的文件回退（临时文件仍由 write_font_temp 落盘）。
+    struct PendingFont { std::vector<std::uint8_t> bin; std::string href; std::string temp_path; };
+    std::vector<PendingFont> pending_fonts_;
     render::FontAliasMap pending_alias_;
     std::unordered_set<std::string> seen_font_urls_;
 };
@@ -1715,13 +1791,33 @@ static void ensure_bg_scaled(int dst_w, int dst_h)
     g_host.bgScaleRgba.assign(static_cast<std::size_t>(dst_w) * dst_h * 4, 0);
     const int sw = g_host.bgCacheW;
     const int sh = g_host.bgCacheH;
+    if (sw <= 0 || sh <= 0) return;
+    // A5-9：背景拉伸双线性插值（旧最近邻放大出现硬锯齿）；RGBA 四通道同步加权。
+    const std::uint8_t* src = g_host.bgCacheRgba.data();
+    auto sample_bilinear = [&](float fx, float fy, std::uint8_t* dp) {
+        fx = std::clamp(fx, 0.0f, static_cast<float>(sw - 1));
+        fy = std::clamp(fy, 0.0f, static_cast<float>(sh - 1));
+        const int x0 = static_cast<int>(fx);
+        const int y0 = static_cast<int>(fy);
+        const int x1 = std::min(sw - 1, x0 + 1);
+        const int y1 = std::min(sh - 1, y0 + 1);
+        const float tx = fx - static_cast<float>(x0);
+        const float ty = fy - static_cast<float>(y0);
+        const std::uint8_t* p00 = src + (y0 * sw + x0) * 4;
+        const std::uint8_t* p10 = src + (y0 * sw + x1) * 4;
+        const std::uint8_t* p01 = src + (y1 * sw + x0) * 4;
+        const std::uint8_t* p11 = src + (y1 * sw + x1) * 4;
+        for (int ch = 0; ch < 4; ++ch) {
+            const float v = p00[ch] * (1 - tx) * (1 - ty) + p10[ch] * tx * (1 - ty) +
+                            p01[ch] * (1 - tx) * ty +     p11[ch] * tx * ty;
+            dp[ch] = static_cast<std::uint8_t>(std::lround(v));
+        }
+    };
     for (int y = 0; y < dst_h; ++y) {
-        const int sy = std::min(sh - 1, y * sh / dst_h);
+        const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(sh) / dst_h - 0.5f;
         for (int x = 0; x < dst_w; ++x) {
-            const int sx = std::min(sw - 1, x * sw / dst_w);
-            const std::uint8_t* sp = g_host.bgCacheRgba.data() + (sy * sw + sx) * 4;
-            std::uint8_t* dp = g_host.bgScaleRgba.data() + (y * dst_w + x) * 4;
-            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+            const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(sw) / dst_w - 0.5f;
+            sample_bilinear(fx, fy, g_host.bgScaleRgba.data() + (y * dst_w + x) * 4);
         }
     }
 }
