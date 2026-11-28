@@ -695,6 +695,17 @@ target_link_libraries(test_settings_toml PRIVATE platform)
 target_compile_features(test_settings_toml PRIVATE cxx_std_20)
 add_test(NAME settings_toml COMMAND test_settings_toml)
 
+# KaTeX 批：MathML → TeX 最小子集转换器回归（纯标准库，无外部依赖）。
+add_executable(test_mathml_to_tex
+    src/tests/test_mathml_to_tex.cpp
+    src/SimpleReader/MathMlToTex.cpp
+)
+target_include_directories(test_mathml_to_tex PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_mathml_to_tex PRIVATE cxx_std_20)
+add_test(NAME mathml_to_tex COMMAND test_mathml_to_tex)
+
 # UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
 add_executable(test_homepage_template
     src/tests/test_homepage_template.cpp
