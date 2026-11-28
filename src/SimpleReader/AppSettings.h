@@ -48,6 +48,9 @@ struct LegacySettingsV1 {
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
     bool enableJS = false;   // 默认禁用 JS
+    // 公式渲染：static=自有子集栅格化位图兜底（默认，可用路径）；
+    // live=KaTeX HTML 实时排版（遗留路径，待真实排版引擎，当前未通）。
+    std::string math_render = "static";
     bool enableEPUBFonts = true;
     bool enableGlobalCSS = true;
     bool enableScrollAnimation = false;

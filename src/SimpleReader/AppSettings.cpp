@@ -78,6 +78,7 @@ namespace {
         view.insert_or_assign("page_preset", s.page_preset);
         view.insert_or_assign("enable_css", s.enableCSS ? 1 : 0);
         view.insert_or_assign("enable_js", s.enableJS ? 1 : 0);
+        view.insert_or_assign("math_render", s.math_render);
         view.insert_or_assign("enable_epub_fonts", s.enableEPUBFonts ? 1 : 0);
         view.insert_or_assign("enable_global_css", s.enableGlobalCSS ? 1 : 0);
         view.insert_or_assign("enable_scroll_animation", s.enableScrollAnimation ? 1 : 0);
@@ -188,6 +189,7 @@ namespace {
         s.page_preset = view["page_preset"].value_or<int>(0);
         s.enableCSS                 = view["enable_css"].value_or<int>(1) != 0;
         s.enableJS                  = view["enable_js"].value_or<int>(0) != 0;
+        s.math_render                = view["math_render"].value_or<std::string>("static");
         s.enableEPUBFonts           = view["enable_epub_fonts"].value_or<int>(1) != 0;
         s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
         s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(0) != 0;

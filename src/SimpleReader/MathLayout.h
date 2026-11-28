@@ -1,0 +1,65 @@
+// MathLayout.h —— MathML 子集 → 中性布局图元（自有栅格化兜底，无 Skia/JS/平台依赖）
+//
+// 本层只做解析与几何排版，产出与渲染后端无关的绘制图元（MathOp）；具体光栅化
+// 由后端注入的 RasterFn 完成（Skia 实现见 src/render/MathRasterSkia）。超出子集的
+// 结构降级为可读纯文本并计数，不伪造图形。
+//
+// 支持子集：mrow / mfrac / msqrt / msup / msub / msubsup / munderover /
+//           mtable / mtr / mtd / mi / mn / mo / mtext。
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace srmath {
+
+enum class OpKind {
+    Text,     // 文本：x,y=基线；text；size=字号
+    HLine,    // 分数线 / 根号顶线：x1,y1,x2,y2
+    Radical,  // 根号：x,yTop,w,h（painter 画 √ 与覆盖顶线）
+};
+
+struct MathOp {
+    OpKind kind = OpKind::Text;
+    int x = 0, y = 0;       // 文本基线 / 根号原点
+    int x1 = 0, y1 = 0;     // 线段起点
+    int x2 = 0, y2 = 0;     // 线段终点 / 根号右下角
+    int size = 18;
+    std::string text;
+};
+
+struct MathLayout {
+    int width = 0;
+    int height = 0;
+    int baseline = 0;
+    std::vector<MathOp> ops;
+    std::string alt;          // 可读纯文本（降级 / alt 属性）
+    int unsupported = 0;      // 超子集元素计数
+    bool ok = false;          // 是否产出了可绘制内容
+};
+
+// 解析单段 MathML 片段（不含外层 <math> 标签亦可）并排版为图元。
+// 空 / 非法输入返回 ok=false、alt 回填可得文本，不抛异常。
+MathLayout layout_mathml(const std::string& mathml);
+
+struct MathRewriteStats {
+    int mathml_blocks = 0;
+    int rendered = 0;
+    int fallback_text = 0;
+};
+
+// 光栅回调：把 layout 转成可注入 <img> 的 data URI；返回 false 表示不可用，走文本降级。
+using RasterFn = std::function<bool(const MathLayout&, std::string& data_uri_out)>;
+
+struct MathRewriteResult {
+    std::string html;
+    MathRewriteStats stats;
+};
+
+// 扫描整段 HTML，把可栅格化的 <math> 替换为 <img class="sr-math" ...>；
+// 不可栅格化的保留可读文本 <span class="sr-math-fallback">。raster 为空时全部降级。
+MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster);
+
+} // namespace srmath

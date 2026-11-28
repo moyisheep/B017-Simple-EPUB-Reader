@@ -862,6 +862,29 @@ add_test(NAME skia_render COMMAND test_skia_render
          ${CMAKE_CURRENT_SOURCE_DIR}/testdata)
 endif()  # SIMPLEADER_SKIA：test_skia_render（skia 后端对照）
 
+# Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
+# 仅 Skia 后端编入；Software 后端下调级文本路径由 MathLayout 单测口径覆盖。
+if(SIMPLEADER_SKIA)
+add_executable(test_math_raster
+    src/tests/test_math_raster.cpp
+    src/SimpleReader/MathLayout.cpp
+    src/render/MathRasterSkia.cpp
+    src/render/SkiaMetrics.cpp
+)
+target_include_directories(test_math_raster PRIVATE
+    ${SR_SKIA_SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_math_raster PRIVATE unofficial::skia::skia platform)
+target_compile_features(test_math_raster PRIVATE cxx_std_20)
+add_test(NAME math_raster COMMAND test_math_raster)
+endif()
+
 # jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
 # 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
 if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src/js_bindings.cpp)
