@@ -181,13 +181,9 @@ public:
         auto it = img_cache_.find(key);
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0 || it->second.rgba.empty())
             return;
-        rt_->draw_image_rgba(
-            static_cast<float>(layer.border_box.x),
-            static_cast<float>(layer.border_box.y),
-            static_cast<float>(layer.border_box.width),
-            static_cast<float>(layer.border_box.height),
-            it->second.rgba.data(),
-            static_cast<std::size_t>(it->second.w) * 4);
+        rt_->draw_image(layer, url, it->second.rgba.data(),
+                        static_cast<std::size_t>(it->second.w) * 4,
+                        it->second.w, it->second.h);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override {
