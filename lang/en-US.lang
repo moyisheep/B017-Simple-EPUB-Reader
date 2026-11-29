@@ -141,7 +141,8 @@ status.font_name|Custom font:
 status.font_size|Font size: 
 status.line_height|Line height: 
 status.doc_width|Document width: 
-status.doc_zoom|Document zoom: 
+status.doc_zoom|Document zoom:
+status.page|Page: 
 status.hover_char|Character under cursor: 
 status.hover_font|, font: 
 status.frame_rate|FPS: 
@@ -309,6 +310,7 @@ tab.close|&Close Tab
 tab.close_others|Close &Other Tabs
 tab.close_right|Close Tabs to the &Right
 tab.copy_path|&Copy Path
+menu.ctx.copy|&Copy
 tab.limit_reached|Tab limit reached (max 8); cannot open another book
 
 # ---------- v2: preferences pages ----------
@@ -338,6 +340,7 @@ dlg.prefs.keys.tab_prev|Previous tab
 dlg.prefs.keys.tab_close|Close current tab
 dlg.prefs.keys.menubar|Toggle menu bar
 dlg.prefs.keys.reload|Relayout
+dlg.prefs.keys.paged|Toggle paged mode
 dlg.prefs.keys.font_bigger|Increase font size
 dlg.prefs.keys.font_smaller|Decrease font size
 

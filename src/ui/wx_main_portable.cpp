@@ -121,6 +121,7 @@ static const CmdEntry kCmdEntries[] = {
     { 5122, cmds::Cmd::ToggleStatusBar },
     { 5123, cmds::Cmd::ToggleMenuBar },
     { 5124, cmds::Cmd::ToggleScrollbar },
+    { IDM_PORT_PAGEMODE, cmds::Cmd::ViewPaged },
 };
 
 // 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
@@ -355,7 +356,8 @@ public:
         // 未落地旧功能：禁用态占位（补齐批次见计划文档 §2.7）。
         menuView->AppendSeparator();
         AppendDisabled(menuView, IDM_PORT_AUTOSCROLL, L"自动滚屏（未实现·B7）");
-        AppendDisabled(menuView, IDM_PORT_PAGEMODE,   L"分页模式（未实现·B7）");
+        menuView->AppendCheckItem(IDM_PORT_PAGEMODE,
+            wxString::FromUTF8(std::string(lang::tr("dlg.prefs.paged_mode")).c_str()));
         AppendDisabled(menuView, IDM_PORT_COMIC_RTL,  L"漫画右开（未实现·B8）");
         AppendDisabled(menuView, IDM_PORT_COMIC_FIT,  L"漫画适宽（未实现·B8）");
 
@@ -512,6 +514,7 @@ private:
         check(5122, g_cfg.displayStatusBar);
         check(5123, g_cfg.displayMenuBar);
         check(5124, g_cfg.displayScrollBar);
+        check(IDM_PORT_PAGEMODE, g_cfg.page_mode == 1);
     }
 
     void BindMenuHandlers(wxFrame& frame)
@@ -519,8 +522,8 @@ private:
         frame.Bind(wxEVT_MENU, [this, &frame](wxCommandEvent& e) {
             const int id = e.GetId();
 
-            // 禁用态占位条目：无处理器，忽略事件。
-            if (id >= IDM_PORT_DISABLED_BASE) return;
+            // 禁用态占位条目：无处理器，忽略事件（分页模式已落地，除外）。
+            if (id >= IDM_PORT_DISABLED_BASE && id != IDM_PORT_PAGEMODE) return;
 
             switch (id) {
             case IDM_PORT_OPEN:   ui_portable::open_file_dialog(); return;

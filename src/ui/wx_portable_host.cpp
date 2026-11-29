@@ -2486,6 +2486,33 @@ static void copy_selection_impl()
     set_status_text(std::string(msg.utf8_str()));
 }
 
+// ---- 视口分页：连续流排版不变，按视口高整除出页，翻页=页边界跳转 ----
+static bool pg_is_paged() { return g_cfg.page_mode == 1; }
+static int pg_viewport_h() {
+    return g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+}
+static int pg_page_count() {
+    const int vh = pg_viewport_h();
+    return std::max(1, static_cast<int>(std::ceil(std::max(0.0f, g_host.doc_h) / vh)));
+}
+static int pg_current_page() {
+    const int vh = pg_viewport_h();
+    return std::clamp(static_cast<int>(std::floor(g_host.scroll_y / vh)), 0, pg_page_count() - 1);
+}
+static void pg_goto_page(int n) {
+    if (!g_host.canvas) return;
+    const int vh = pg_viewport_h();
+    n = std::clamp(n, 0, pg_page_count() - 1);
+    g_host.scroll_y = std::min(static_cast<float>(n * vh),
+                               std::max(0.0f, g_host.doc_h - vh));
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+    }
+    g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
 void render_current_chapter() {
     if (!g_host.canvas) return;
     // 验收口径：SR_ZOOM 环境变量在首次渲染前注入初始缩放（只应用一次，不覆盖后续
@@ -2686,6 +2713,14 @@ void render_current_chapter() {
         const std::string frag = g_host.pendingFragment;
         g_host.pendingFragment.clear();
         scroll_to_fragment(frag);
+    }
+    // 分页模式：排版/恢复阅读位置后，纵向定位对齐到最近页边界。
+    if (pg_is_paged()) {
+        const int vh = pg_viewport_h();
+        const int pg = std::clamp(static_cast<int>(std::floor(g_host.scroll_y / vh)),
+                                  0, pg_page_count() - 1);
+        g_host.scroll_y = std::min(static_cast<float>(pg * vh),
+                                   std::max(0.0f, g_host.doc_h - vh));
     }
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - h));
     g_host.canvas->Refresh(false);
@@ -3458,6 +3493,8 @@ wxWindow* create_host(wxWindow* parent) {
     auto on_wheel = [](wxMouseEvent& e) {
         if (e.ControlDown()) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
+        } else if (pg_is_paged()) {
+            page_delta(e.GetWheelRotation() > 0 ? -1 : 1);
         } else {
             scroll_by(e.GetWheelRotation() > 0 ? -80 : 80);
         }
@@ -3528,10 +3565,46 @@ wxWindow* create_host(wxWindow* parent) {
         }
         case WXK_UP:        scroll_by(-40); return;
         case WXK_DOWN:     scroll_by(+40); return;
+        case WXK_LEFT:     if (pg_is_paged()) { page_delta(-1); return; } break;
+        case WXK_RIGHT:    if (pg_is_paged()) { page_delta(+1); return; } break;
         case WXK_SPACE:    page_delta(+1); return;
         default: break;
         }
         e.Skip();
+    });
+    // #5：画布右键上下文菜单。条目对齐既有中性命令通道（cmds::Cmd）与壳层入口，
+    // 不新造命令；纯 wxMenu 随平台主题渲染，无 Win32 专属分支。
+    g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
+        wxMenu menu;
+        const int idCopy  = wxID_HIGHEST + 10;
+        const int idOpen  = wxID_HIGHEST + 11;
+        const int idToc   = wxID_HIGHEST + 12;
+        const int idHome  = wxID_HIGHEST + 13;
+        const int idFind  = wxID_HIGHEST + 14;
+        const int idNight = wxID_HIGHEST + 15;
+
+        wxMenuItem* miCopy = menu.Append(idCopy, tr_label("menu.ctx.copy"));
+        miCopy->Enable(!g_host.selection.empty());
+        menu.AppendSeparator();
+        menu.Append(idOpen,  tr_label("menu.file.open"));
+        menu.Append(idToc,   tr_label("menu.view.toc"));
+        menu.Append(idHome,  tr_label("palette.shell.home"));
+        menu.Append(idFind,  tr_label("ui.find"));
+        menu.AppendSeparator();
+        menu.Append(idNight, tr_label("menu.view.night_mode"));
+
+        menu.Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
+            switch (ev.GetId()) {
+            case idCopy:  copy_selection_impl(); return;
+            case idOpen:  open_file_dialog();    return;
+            case idToc:   cmds::execute(cmds::Cmd::ToggleToc);
+                          refresh_toc_visibility(); return;
+            case idHome:  show_homepage();       return;
+            case idFind:  open_find_bar();       return;
+            case idNight: cmds::execute(cmds::Cmd::NightMode); return;
+            }
+        });
+        g_host.canvas->PopupMenu(&menu, wxPoint(e.GetX(), e.GetY()));
     });
     // B5：主页双击 → 打开文件对话框（对齐 Win 首页双击链路）。
     // L1-b：书内双击选词——命中文本元素后取其排版盒作为选区（元素/行级粒度，见报告 §5）。
@@ -4160,6 +4233,10 @@ static void update_status_context()
             segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
                 wxString::Format(wxT("%.0f%%"), g_host.zoom * 100.0f));
         }
+        if (pg_is_paged()) {
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) +
+                wxString::Format(wxT("%d/%d"), pg_current_page() + 1, pg_page_count()));
+        }
         for (size_t i = 0; i < segs.size(); ++i) {
             if (!meta.empty()) meta += wxT("  ·  ");
             meta += segs[i];
@@ -4218,6 +4295,10 @@ void scroll_by(int dy) {
 
 void page_delta(int delta) {
     if (!g_host.canvas) return;
+    if (pg_is_paged()) {
+        pg_goto_page(pg_current_page() + delta);
+        return;
+    }
     const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
     scroll_by(delta * std::max(100, h - 40));
 }
@@ -5407,6 +5488,40 @@ void poll_test_hooks()
             if (fp) {
                 std::fwrite(g_host.copiedText.data(), 1, g_host.copiedText.size(), fp);
                 std::fclose(fp);
+            }
+        }
+    }
+    {
+        // 取证钩子：滚动指定像素 dy（与滚轮/方向键同一 scroll_by 链路）。
+        if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
+            int dy = 0;
+            { std::ifstream f(dir + "sr_test_scroll.txt"); if (f) f >> dy; }
+            std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
+            scroll_by(dy);
+        }
+    }
+    {
+        // 取证钩子：翻页 delta（与 PgUp/PgDn/分页滚轮同一 page_delta 链路）。
+        if (std::filesystem::exists(dir + "sr_test_page.txt")) {
+            int delta = 0;
+            { std::ifstream f(dir + "sr_test_page.txt"); if (f) f >> delta; }
+            std::filesystem::remove(dir + "sr_test_page.txt", hookEc);
+            page_delta(delta);
+        }
+    }
+    {
+        // 取证钩子：转储状态栏显隐判定与标签内容（诊断状态栏/页码不可见）。
+        if (std::filesystem::exists(dir + "sr_test_status.txt")) {
+            std::filesystem::remove(dir + "sr_test_status.txt", hookEc);
+            std::ofstream f(dir + "sr_test_status_dump.txt");
+            if (f) {
+                f << "displayStatusBar=" << g_cfg.displayStatusBar
+                  << " anyField=" << statusbar_any_field_visible()
+                  << " rowShown=" << (g_host.statusRow ? g_host.statusRow->IsShown() : -1)
+                  << " chapter=[" << (g_host.statusChapter ? std::string(g_host.statusChapter->GetLabel().utf8_str()) : "") << "]"
+                  << " meta=[" << (g_host.statusMeta ? std::string(g_host.statusMeta->GetLabel().utf8_str()) : "") << "]"
+                  << " doc_h=" << g_host.doc_h
+                  << " pageMode=" << g_cfg.page_mode;
             }
         }
     }

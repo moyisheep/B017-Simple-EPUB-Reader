@@ -140,6 +140,7 @@ status.font_size|字体大小：
 status.line_height|行间距：
 status.doc_width|文档宽度：
 status.doc_zoom|文档缩放倍数：
+status.page|页：
 status.hover_char|当前指向的文字：
 status.hover_font|, 对应字体：
 status.frame_rate|帧率：
@@ -307,6 +308,7 @@ tab.close|关闭标签(&C)
 tab.close_others|关闭其他标签(&O)
 tab.close_right|关闭右侧标签(&R)
 tab.copy_path|复制路径(&P)
+menu.ctx.copy|复制(&C)
 tab.limit_reached|标签已达上限（最多 8 个），无法再打开新书
 tab.file_missing|标签对应文件不存在，请重新打开
 tab.switch_done|标签切换：
@@ -338,6 +340,7 @@ dlg.prefs.keys.tab_prev|上一标签
 dlg.prefs.keys.tab_close|关闭当前标签
 dlg.prefs.keys.menubar|菜单栏显隐
 dlg.prefs.keys.reload|刷新重排
+dlg.prefs.keys.paged|分页模式切换
 dlg.prefs.keys.font_bigger|字号增大
 dlg.prefs.keys.font_smaller|字号减小
 

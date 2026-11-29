@@ -37,6 +37,7 @@ inline const Def* table()
         { "font_bigger",  "Ctrl+=",          "dlg.prefs.keys.font_bigger",   -1,   cmds::Cmd::FontBigger },
         { "font_smaller", "Ctrl+-",          "dlg.prefs.keys.font_smaller",  -1,   cmds::Cmd::FontSmaller },
         { "palette",      "Ctrl+K",          "dlg.prefs.keys.palette",       19016, cmds::Cmd::NightMode },
+        { "paged",        "Ctrl+P",          "dlg.prefs.keys.paged",          -1,   cmds::Cmd::ViewPaged },
     };
     return defs;
 }
@@ -44,7 +45,7 @@ inline const Def* table()
 inline std::size_t count()
 {
     // 与上表条目数保持一致。
-    return 13;
+    return 14;
 }
 
 } // namespace accel
