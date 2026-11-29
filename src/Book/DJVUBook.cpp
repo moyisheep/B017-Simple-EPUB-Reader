@@ -1132,16 +1132,12 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
     std::ostringstream html;
     html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
          << "<style>body{margin:1em auto;max-width:48em;}"
-         << ".djvu-pageinfo{color:#888;font-size:0.85em;margin-bottom:0.6em;}"
          << ".djvu-note{color:#999;font-size:0.85em;margin-top:0.8em;}"
          << "img.djvu-page{max-width:100%;height:auto;}"
          << "img.djvu-placeholder{max-width:100%;height:auto;border:1px solid #ddd;}"
          << ".djvu-page-wrap{position:relative;}"
          << ".djvu-text span{position:absolute;color:transparent;}"
          << "</style></head><body>";
-    html << "<div class=\"djvu-pageinfo\">DjVu · Page " << (page_index + 1)
-         << " · " << page.width << "×" << page.height
-         << " · " << page.dpi << " dpi</div>";
 
     if (page.has_image_chunks()) {
         // 扫描页：分层渲染 —— 图像层（视觉）+ 透明文字层（TXT 区域定位，供后续划选/复制）
