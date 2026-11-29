@@ -75,6 +75,9 @@ struct AppSettings {
     int font_size = 16;
     float line_height = 1.5f; //倍数
     int document_width = 600;
+    // 版心宽度模式：0=跟随窗口（layout_w=可用宽，随 resize 重排）；
+    // 1=固定宽度（layout_w=document_width，窗口内水平居中）。
+    int width_mode = 1;
 
     // P1 分页模式：0=连续滚动，1=分页（A4 等页型，整页适配窗口）
     int page_mode = 0;

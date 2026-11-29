@@ -74,6 +74,7 @@ namespace {
         toml::table view;
         view.insert_or_assign("night_mode", s.night_mode ? 1 : 0);
         view.insert_or_assign("page_mode", s.page_mode);
+        view.insert_or_assign("width_mode", s.width_mode);
         view.insert_or_assign("ui_lang", s.ui_lang);
         view.insert_or_assign("page_preset", s.page_preset);
         view.insert_or_assign("enable_css", s.enableCSS ? 1 : 0);
@@ -185,6 +186,7 @@ namespace {
         const auto view = doc["view"];
         s.night_mode = view["night_mode"].value_or<int>(0);
         s.page_mode = view["page_mode"].value_or<int>(0);
+        s.width_mode = view["width_mode"].value_or<int>(1);
         s.ui_lang = view["ui_lang"].value_or<int>(0);
         s.page_preset = view["page_preset"].value_or<int>(0);
         s.enableCSS                 = view["enable_css"].value_or<int>(1) != 0;

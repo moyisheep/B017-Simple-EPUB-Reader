@@ -201,11 +201,25 @@ public:
         std::vector<std::uint8_t> rgba;
     };
 
+    // 解码位图 LRU 上限：翻页/长图滚动时淘汰最久未用，防整本书 RGBA 常驻失控。
+    static constexpr std::size_t IMG_CACHE_MAX = 16;
+    void img_touch(const std::string& key) {
+        auto it = std::find(img_order_.begin(), img_order_.end(), key);
+        if (it != img_order_.end()) { img_order_.erase(it); img_order_.push_back(key); }
+    }
+    void img_evict() {
+        while (img_order_.size() > IMG_CACHE_MAX) {
+            const std::string f = img_order_.front();
+            img_order_.erase(img_order_.begin());
+            img_cache_.erase(f);
+        }
+    }
+
     void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
         if (!src || !*src || !book_) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
         const std::string key = base + "|" + src;
-        if (img_cache_.contains(key)) return;
+        if (img_cache_.contains(key)) { img_touch(key); return; }
 
         // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
         std::vector<std::uint8_t> bin;
@@ -240,6 +254,8 @@ public:
             }
         }
         img_cache_.emplace(key, std::move(img));
+        img_order_.push_back(key);
+        img_evict();
     }
 
     void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
@@ -253,6 +269,7 @@ public:
             it = img_cache_.find(key);
         }
         if (it != img_cache_.end()) {
+            img_touch(key);
             sz.width = static_cast<litehtml::pixel_t>(it->second.w);
             sz.height = static_cast<litehtml::pixel_t>(it->second.h);
         }
@@ -266,6 +283,7 @@ public:
         auto it = img_cache_.find(key);
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0 || it->second.rgba.empty())
             return;
+        img_touch(key);
         rt_->draw_image_rgba(
             static_cast<float>(layer.border_box.x),
             static_cast<float>(layer.border_box.y),
@@ -397,6 +415,7 @@ public:
     void set_book(std::shared_ptr<Book> b) {
         book_ = std::move(b);
         img_cache_.clear();
+        img_order_.clear();
         reset_fonts();
         register_manifest_fonts();
     }
@@ -492,6 +511,7 @@ private:
     std::function<void(const std::string&, const litehtml::element::ptr&)> anchor_sink_;
     std::function<void(const std::string&)> cursor_sink_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
+    std::vector<std::string> img_order_;   // LRU 顺序：front 最久未用
     int w_, h_;
     int layout_w_ = 0;
     // A5-6：待登记内嵌字体——字节保留走内存通道（add_private_font_memory），
@@ -1902,6 +1922,7 @@ struct HostState {
     float cacheLineHeight = -1.0f;
     int cacheDocWidth = -1;
     int cacheLayoutW = -1;
+    int cacheWidthMode = -1;
     // B8：字体族 / 族覆盖开关同为排版缓存身份键（换族须重建文档，不沿用旧排版）。
     std::string cacheFontFamily;
     bool cacheFamilyOverride = false;
@@ -2337,6 +2358,8 @@ static void apply_cursor(const std::string& cursor)
 }
 
 // 选区叠加绘制：遍历渲染盒与选区矩形求交，逐块 fill_rect（仍在 zoom 变换通道内）。
+static litehtml::position absolute_ri_box(const std::shared_ptr<litehtml::render_item>& ri);
+
 static void draw_selection_overlay()
 {
     if (!g_host.doc || !g_host.target || !g_host.selection.valid || g_host.selection.empty())
@@ -2366,16 +2389,29 @@ static void draw_selection_overlay()
         }
         return out;
     };
-    root->get_rendering_boxes([&](const litehtml::position& box) {
-        const sel::Rect rb{
-            static_cast<float>(box.x), static_cast<float>(box.y),
-            static_cast<float>(box.width), static_cast<float>(box.height)
-        };
-        sel::Rect hit = sel::intersect_box(rb, g_host.selection);
-        if (hit.valid) hit = clip_view(hit);
-        if (hit.valid)
-            g_host.target->fill_rect(hit.x, hit.y, hit.w, hit.h, col);
-    });
+    // 字形级贴合：遍历渲染树文本节点，按行内文本片段盒填充（不再用块/行级元素整盒遮盖）；
+    // 几何与 extract_selection_text 同口径（absolute_ri_box 逐级累加父级 m_pos）。
+    std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
+        [&](const std::shared_ptr<litehtml::render_item>& ri) {
+        if (!ri) return;
+        auto el = ri->src_el();
+        if (el && el->is_text()) {
+            const litehtml::position p = absolute_ri_box(ri);
+            const sel::Rect rb{
+                p.x.value(), p.y.value(), p.width.value(), p.height.value() };
+            sel::Rect hit = sel::intersect_box(rb, g_host.selection);
+            if (hit.valid) hit = clip_view(hit);
+            if (hit.valid) {
+                // 与 doc->draw 同口径：版心水平偏移 offset_x_doc + 纵向 -scroll_y。
+                // 选区锚定文档坐标，滚动只做平移变换；叠加层不在滚动事件里重算偏差。
+                const float cx = hit.x + g_host.offset_x_doc;
+                const float cy = hit.y - g_host.scroll_y;
+                g_host.target->fill_rect(cx, cy, hit.w, hit.h, col);
+            }
+        }
+        for (const auto& c : ri->children()) walk(c);
+    };
+    walk(root);
 }
 
 static bool is_block_tag(const char* tag)
@@ -2564,8 +2600,11 @@ void render_current_chapter() {
     }
     // 无书伪书页（主页/错误页）：版心取满宽，卡片在 HTML 内 max-width 居中；
     // 不走正文 600 列宽与版心偏移，避免 body 背景只覆盖左侧窄列、右侧露出底色带。
+    // 版心宽：跟随窗口=可用宽（resize 后随动重排）；固定宽度=document_width，窗口内居中。
     const int layout_w = g_host.book
-        ? std::max(200, std::min(w, g_cfg.document_width))
+        ? (g_cfg.width_mode == 0
+               ? std::max(200, w)
+               : std::max(200, std::min(w, g_cfg.document_width)))
         : std::max(200, w);
 
     // 版心居中：容器 viewport/media_features 与排版同口径报 layout_w；版心在逻辑画布中
@@ -2587,6 +2626,7 @@ void render_current_chapter() {
         g_host.cacheLineHeight == g_cfg.line_height &&
         g_host.cacheDocWidth == g_cfg.document_width &&
         g_host.cacheLayoutW == layout_w &&
+        g_host.cacheWidthMode == g_cfg.width_mode &&
         g_host.cacheFontFamily == g_cfg.font_name &&
         g_host.cacheFamilyOverride == g_cfg.body_font_family_override &&
         g_host.cacheParaSpacing == g_cfg.paragraph_spacing_px &&
@@ -2612,6 +2652,7 @@ void render_current_chapter() {
         g_host.cacheLineHeight = g_cfg.line_height;
         g_host.cacheDocWidth = g_cfg.document_width;
         g_host.cacheLayoutW = layout_w;
+        g_host.cacheWidthMode = g_cfg.width_mode;
         g_host.cacheFontFamily = g_cfg.font_name;
         g_host.cacheFamilyOverride = g_cfg.body_font_family_override;
         g_host.cacheParaSpacing = g_cfg.paragraph_spacing_px;
@@ -3402,6 +3443,12 @@ wxWindow* create_host(wxWindow* parent) {
             obs::crumb("ui", "resize " + std::to_string(sz.GetWidth()) + "x" +
                              std::to_string(sz.GetHeight()));
         }
+        if (g_host.relayoutTimer && !g_host.relayoutTimer->IsRunning())
+            g_host.relayoutTimer->StartOnce(60);
+    });
+    // 兜底：canvas 未收到 SIZE 的平台/层级情形，wrap 尺寸变化同样触发防抖重排。
+    g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
+        e.Skip();
         if (g_host.relayoutTimer && !g_host.relayoutTimer->IsRunning())
             g_host.relayoutTimer->StartOnce(60);
     });
@@ -4430,6 +4477,14 @@ void show_preferences_dialog(int initialPage)
         g_cfg.first_line_indent_em, 0.5);
     spinIndent->SetIncrement(0.5);
     add_row(gRead, mk_label(cardType, "dlg.prefs.indent"), spinIndent);
+
+    const wxString widthModes[2] = {
+        tr_label("dlg.prefs.width_mode_follow"),
+        tr_label("dlg.prefs.width_mode_fixed") };
+    auto* widthMode = new wxChoice(cardType, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                    2, widthModes);
+    widthMode->SetSelection(g_cfg.width_mode == 0 ? 0 : 1);
+    add_row(gRead, mk_label(cardType, "dlg.prefs.width_mode"), widthMode);
     readBox->Add(cardType, 0, wxALL | wxEXPAND, 8);
 
     auto* cardFont = new wxPanel(pageReading, wxID_ANY);
@@ -4666,6 +4721,7 @@ void show_preferences_dialog(int initialPage)
     g_cfg.bg_image_mode = bgMode->GetSelection();
     g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
     g_cfg.math_render = mathRender->GetSelection() == 0 ? "live" : "static";
+    g_cfg.width_mode = widthMode->GetSelection() == 0 ? 0 : 1;
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
     // A4-2：有效切换时把旧目录记录文件安全复制到新目录（不移动、不覆盖；下次启动生效）。

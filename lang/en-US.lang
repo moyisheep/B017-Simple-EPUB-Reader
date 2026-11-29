@@ -91,6 +91,9 @@ dlg.prefs.font_size|Font size
 dlg.prefs.line_height|Line height
 dlg.prefs.para_space|Paragraph spacing (px)
 dlg.prefs.indent|First-line indent (em)
+dlg.prefs.width_mode|Page width
+dlg.prefs.width_mode_follow|Follow window
+dlg.prefs.width_mode_fixed|Fixed width
 dlg.prefs.justify|Justify text
 dlg.prefs.override_size|Override body font size (ignore book CSS)
 dlg.prefs.override_font|Override body font family (ignore book CSS)

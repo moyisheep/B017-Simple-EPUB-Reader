@@ -181,8 +181,17 @@ int main_impl(const std::vector<std::string>& args) {
         assert(djvu.get_spine().size() == 1);
         const std::string html = djvu.get_string(djvu.get_spine()[0].href);
         assert(!html.empty());
-        std::cout << "[PASS] DJVUBook: spine=" << djvu.get_spine().size()
-                  << " version=" << djvu.get_version() << "\n";
+        {
+            const auto png = djvu.get_binary("", "#page=1");
+            std::ofstream pf(out + "/djvu_page1.png", std::ios::binary);
+            pf.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+            std::ofstream hf(out + "/djvu_page1.html", std::ios::binary);
+            hf << html;
+            render::render_html_to_ppm(html, out + "/djvu_page1.ppm", 800, 1000);
+            std::cout << "[PASS] DJVUBook: spine=" << djvu.get_spine().size()
+                      << " version=" << djvu.get_version()
+                      << " page1_png_bytes=" << png.size() << "\n";
+        }
     } else {
         std::cout << "[SKIP] DJVUBook (no " << fix << "/sample.djvu)\n";
     }

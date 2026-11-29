@@ -89,6 +89,9 @@ dlg.prefs.font_size|正文字号
 dlg.prefs.line_height|行距
 dlg.prefs.para_space|段间距（px）
 dlg.prefs.indent|首行缩进（em）
+dlg.prefs.width_mode|版心宽度
+dlg.prefs.width_mode_follow|跟随窗口
+dlg.prefs.width_mode_fixed|固定宽度
 dlg.prefs.justify|两端对齐
 dlg.prefs.override_size|正文字号覆盖（忽略书内字号）
 dlg.prefs.override_font|正文字体覆盖（忽略书内字体）
