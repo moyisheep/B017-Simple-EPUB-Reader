@@ -18,20 +18,47 @@ struct Vars {
     std::string accent;
     std::string border;
     std::string card;
+    std::string inset;      // 第三层（下陷区），宿主映射 status_bg
+    std::string hover;      // 悬停行底色，宿主映射 hover_bg
     // 文案（双语经 lang 层解析后注入）
     std::string title;
     std::string subtitle;
     std::string secTime;
     std::string secBooks;
     std::string secGuide;
+    std::string secContinue;
+    std::string secRecent;
+    std::string secActions;
     std::string hint;
     // 动态统计
     std::string totalTime;
     std::string bookCount;
-    // 使用指引三条
+    std::string weekTime;
+    std::string streak;
+    std::string labWeek;
+    std::string labStreak;
+    std::string labBooks;
+    // 入口按钮文案
+    std::string actOpen;
+    std::string actStats;
+    std::string actPrefs;
+    std::string actFont;
+    // 空状态文案
+    std::string emptyTitle;
+    std::string emptyText;
+    std::string emptyCta;
+    // 续读卡引导词
+    std::string continueResume;
+    // 使用指引三条（保留兼容；新模板不再渲染指引列表）
     std::string guideMenu;
     std::string guideDrag;
     std::string guideDblclick;
+    // HTML 片段（宿主构建并转义，可空串）：续读卡 / 统计条 / 最近列表 / 入口区 / 空状态
+    std::string continueBlock;
+    std::string statsBlock;
+    std::string recentBlock;
+    std::string actionsBlock;
+    std::string emptyBlock;
 };
 
 // 人话时长：zh=true → "X 小时 Y 分钟"（零值分段省略）；否则英文 "Xh Ym"。

@@ -197,6 +197,20 @@ home.guide.drag|拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打�
 home.guide.assoc|双击打开 - 将 EPUB 文件关联到本程序后，直接双击文件打开
 home.section.books|收藏书目
 home.hint|双击主页空白处即可打开文件
+home.section.continue|继续阅读
+home.section.recent|最近阅读
+home.section.actions|快捷入口
+home.stat.week|本周
+home.stat.streak|连续天数
+home.stat.books|书目
+home.action.open|打开文件
+home.action.stats|阅读统计
+home.action.prefs|偏好设置
+home.action.font|字体
+home.empty.title|还没有阅读记录
+home.empty.text|打开一本图书开始阅读，这里会显示继续阅读与最近书目。
+home.empty.cta|打开文件
+home.continue.resume|继续阅读
 
 # ---------- 阅读统计窗口（StatsPanel.cpp） ----------
 stats.title|阅读统计

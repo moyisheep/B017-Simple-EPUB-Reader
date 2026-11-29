@@ -199,6 +199,20 @@ home.guide.drag|Drag & drop - Drop an EPUB file onto this window to open it
 home.guide.assoc|Double-click - After associating EPUB files with this app, double-click a file
 home.section.books|Books
 home.hint|Double-click the blank area to open a file
+home.section.continue|Continue reading
+home.section.recent|Recent
+home.section.actions|Quick actions
+home.stat.week|This week
+home.stat.streak|Day streak
+home.stat.books|Books
+home.action.open|Open file
+home.action.stats|Statistics
+home.action.prefs|Preferences
+home.action.font|Font
+home.empty.title|No reading history yet
+home.empty.text|Open a book to start reading; your continuation and recent books will appear here.
+home.empty.cta|Open file
+home.continue.resume|Continue
 
 # ---------- Reading statistics window (StatsPanel.cpp) ----------
 stats.title|Reading Statistics

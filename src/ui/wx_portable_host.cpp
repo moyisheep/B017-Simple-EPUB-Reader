@@ -695,6 +695,51 @@ static std::string escape_html(const std::string& s)
     return o;
 }
 
+// 首页锚点路径百分号编码（UTF-8 字节）：仅保留未保留字符，其余 %XX。
+static std::string url_encode(const std::string& s)
+{
+    static const char* hex = "0123456789ABCDEF";
+    std::string o;
+    for (unsigned char c : s) {
+        const bool keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                          c == '.' || c == '~';
+        if (keep) { o += static_cast<char>(c); }
+        else {
+            o += '%';
+            o += hex[(c >> 4) & 0x0F];
+            o += hex[c & 0x0F];
+        }
+    }
+    return o;
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static std::string url_decode(const std::string& s)
+{
+    std::string o;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            const int hi = hex_nibble(s[i + 1]);
+            const int lo = hex_nibble(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                o += static_cast<char>((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        o += s[i];
+    }
+    return o;
+}
+
 // ---------- B6：中性颜色混合（双平台 wxDC 自绘件共用） ----------
 // b 按 pct% 叠到 a 上（pct 0..100），通道线性混合。
 static wxColor blend_rgba(const ColorRGBA8& a, const ColorRGBA8& b, int pct)
@@ -993,6 +1038,22 @@ static std::string load_homepage_template()
 
 // B5：主页 HTML 合成。设计语料在 res/homepage.html（占位符 {{key}}），宿主只负责
 // 注入 Theme token / 双语文案 / 轻量统计；模板缺失或损坏时由模板模块回退内置最简版。
+static std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor)
+{
+    std::vector<std::string> parts;
+    if (withAuthor && !b.author.empty()) parts.push_back(escape_html(b.author));
+    const std::string rel = stats_fmt_relative(b.lastOpenUs, sd.todayNum);
+    if (!rel.empty()) parts.push_back(escape_html(rel));
+    const std::string dur = stats_fmt_duration(b.totalSec);
+    if (!dur.empty() && dur != lang::tr("stats.dur.zero")) parts.push_back(escape_html(dur));
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i) out += " · ";
+        out += parts[i];
+    }
+    return out;
+}
+
 static std::string compose_homepage_html()
 {
     const theme::ThemeTokens& tok = theme::current();
@@ -1003,6 +1064,8 @@ static std::string compose_homepage_html()
     v.accent = hex8(tok.accent);
     v.border = hex8(tok.border);
     v.card   = hex4f(tok.content_bg);
+    v.inset  = hex8(tok.status_bg);
+    v.hover  = hex8(tok.hover_bg);
 
     const bool en = (g_cfg.ui_lang == 2);
     v.title      = escape_html(std::string(lang::tr_or("home.title", "Simple Reader")));
@@ -1010,10 +1073,25 @@ static std::string compose_homepage_html()
     v.secTime    = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
     v.secBooks   = escape_html(std::string(lang::tr_or("home.section.books", "收藏书目")));
     v.secGuide   = escape_html(std::string(lang::tr_or("home.section.guide", "如何开始阅读")));
+    v.secContinue = escape_html(std::string(lang::tr_or("home.section.continue", "继续阅读")));
+    v.secRecent  = escape_html(std::string(lang::tr_or("home.section.recent", "最近阅读")));
+    v.secActions = escape_html(std::string(lang::tr_or("home.section.actions", "快捷入口")));
     v.hint       = escape_html(std::string(lang::tr_or("home.hint", "双击主页空白处即可打开文件")));
     v.guideMenu      = escape_html(std::string(lang::tr_or("home.guide.menu", "菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件")));
     v.guideDrag      = escape_html(std::string(lang::tr_or("home.guide.drag", "拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开")));
     v.guideDblclick  = escape_html(std::string(lang::tr_or("home.guide.assoc", "双击打开 - 在主页双击即可弹出文件选择")));
+
+    v.labWeek   = escape_html(std::string(lang::tr_or("home.stat.week", "本周")));
+    v.labStreak = escape_html(std::string(lang::tr_or("home.stat.streak", "连续天数")));
+    v.labBooks  = escape_html(std::string(lang::tr_or("home.stat.books", "书目")));
+    v.actOpen  = escape_html(std::string(lang::tr_or("home.action.open", "打开文件")));
+    v.actStats = escape_html(std::string(lang::tr_or("home.action.stats", "阅读统计")));
+    v.actPrefs = escape_html(std::string(lang::tr_or("home.action.prefs", "偏好设置")));
+    v.actFont  = escape_html(std::string(lang::tr_or("home.action.font", "字体")));
+    v.emptyTitle = escape_html(std::string(lang::tr_or("home.empty.title", "还没有阅读记录")));
+    v.emptyText  = escape_html(std::string(lang::tr_or("home.empty.text", "打开一本图书开始阅读，这里会显示你的继续阅读与最近书目。")));
+    v.emptyCta   = escape_html(std::string(lang::tr_or("home.empty.cta", "打开文件")));
+    v.continueResume = escape_html(std::string(lang::tr_or("home.continue.resume", "继续阅读")));
 
     const int64_t seconds = g_recorder ? g_recorder->getTotalTime() : 0;
     v.totalTime = escape_html(sr_homepage::format_total_time(seconds, !en));
@@ -1021,6 +1099,84 @@ static std::string compose_homepage_html()
     StatsData sd;
     stats_load(sd);
     v.bookCount = std::to_string(sd.bookCount);
+    v.weekTime  = escape_html(stats_fmt_short(static_cast<double>(sd.weekTotalSec)));
+    v.streak    = std::to_string(sd.streak);
+
+    // 最近书目按最后打开时间倒序；首本进续读卡，其余进最近列表。
+    std::vector<BookStat> recent = sd.books;
+    std::sort(recent.begin(), recent.end(), [](const BookStat& a, const BookStat& b) {
+        return a.lastOpenUs > b.lastOpenUs;
+    });
+
+    const bool noRecords = recent.empty() && sd.totalSec <= 0;
+
+    if (!recent.empty()) {
+        const BookStat& b = recent.front();
+        const std::string meta = home_meta_line(b, sd, false);
+        std::string openTag = "<div class=\"cont-card\">";
+        std::string closeTag = "</div>";
+        if (!b.path.empty()) {
+            openTag  = "<a class=\"cont-card\" href=\"sr://open/" + url_encode(b.path) + "\">";
+            closeTag = "</a>";
+        }
+        v.continueBlock += "<div class=\"section\">";
+        v.continueBlock += "<div class=\"section-title\">" + v.secContinue + "</div>";
+        v.continueBlock += openTag;
+        v.continueBlock += "<div class=\"cont-title\">" + escape_html(b.title) + "</div>";
+        if (!b.author.empty()) v.continueBlock += "<div class=\"cont-author\">" + escape_html(b.author) + "</div>";
+        v.continueBlock += "<div class=\"cont-meta\">" + meta +
+                           " <span class=\"cont-resume\">" + v.continueResume + "</span></div>";
+        v.continueBlock += closeTag;
+        v.continueBlock += "</div>";
+    }
+
+    if (recent.size() > 1) {
+        v.recentBlock += "<div class=\"section\">";
+        v.recentBlock += "<div class=\"section-title\">" + v.secRecent + "</div>";
+        const size_t n = std::min<size_t>(recent.size() - 1, 5);
+        for (size_t i = 1; i <= n; ++i) {
+            const BookStat& b = recent[i];
+            const std::string meta = home_meta_line(b, sd, true);
+            std::string openTag = "<div class=\"row\">";
+            std::string closeTag = "</div>";
+            if (!b.path.empty()) {
+                openTag  = "<a class=\"row\" href=\"sr://open/" + url_encode(b.path) + "\">";
+                closeTag = "</a>";
+            }
+            v.recentBlock += openTag;
+            v.recentBlock += "<div class=\"row-title\">" + escape_html(b.title) + "</div>";
+            v.recentBlock += "<div class=\"row-meta\">" + meta + "</div>";
+            v.recentBlock += closeTag;
+        }
+        v.recentBlock += "</div>";
+    }
+
+    if (!noRecords) {
+        v.statsBlock += "<div class=\"section\"><div class=\"stats-row\">";
+        auto add_stat = [&](const std::string& num, const std::string& label) {
+            v.statsBlock += "<div class=\"stat\"><div class=\"num\">" + num +
+                            "</div><div class=\"label\">" + label + "</div></div>";
+        };
+        add_stat(v.totalTime, v.secTime);
+        add_stat(v.weekTime, v.labWeek);
+        add_stat(v.streak, v.labStreak);
+        add_stat(v.bookCount, v.labBooks);
+        v.statsBlock += "</div></div>";
+
+        v.actionsBlock += "<div class=\"section\"><div class=\"section-title\">" + v.secActions +
+                          "</div><div class=\"actions\">";
+        v.actionsBlock += "<a class=\"btn btn-primary\" href=\"sr://open\">" + v.actOpen + "</a>";
+        v.actionsBlock += "<a class=\"btn btn-ghost\" href=\"sr://stats\">" + v.actStats + "</a>";
+        v.actionsBlock += "<a class=\"btn btn-ghost\" href=\"sr://prefs\">" + v.actPrefs + "</a>";
+        v.actionsBlock += "<a class=\"btn btn-ghost\" href=\"sr://font\">" + v.actFont + "</a>";
+        v.actionsBlock += "</div></div>";
+    } else {
+        v.emptyBlock += "<div class=\"section empty\">";
+        v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
+        v.emptyBlock += "<div class=\"empty-text\">" + v.emptyText + "</div>";
+        v.emptyBlock += "<a class=\"btn btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a>";
+        v.emptyBlock += "</div>";
+    }
 
     return sr_homepage::render(load_homepage_template(), v);
 }
@@ -2308,6 +2464,22 @@ static bool scroll_to_fragment(const std::string& fragment)
 // 书内链接解析：相对路径 → spine 命中；跨章切章后挂 pendingFragment，本章锚点直接定位。
 static void navigate_link(const std::string& href)
 {
+    // 首页内部动作 scheme：sr://open[/<enc-path>] / stats / prefs / font。
+    // 在书籍内链解析之前拦截，派发既有 ui_portable 命令面，不新增平台件。
+    if (href.rfind("sr://", 0) == 0) {
+        const std::string rest = href.substr(5);
+        if (rest == "stats")       { show_stats_dialog(); return; }
+        if (rest == "prefs")       { show_preferences_dialog(); return; }
+        if (rest == "font")        { show_font_dialog(); return; }
+        if (rest == "open")        { open_file_dialog(); return; }
+        if (rest.rfind("open/", 0) == 0) {
+            const std::string path = url_decode(rest.substr(5));
+            if (!path.empty()) open_book(path);
+            return;
+        }
+        return;
+    }
+
     const sel::LinkTarget t = sel::parse_link(href);
     if (t.kind == sel::LinkKind::None) return;
 

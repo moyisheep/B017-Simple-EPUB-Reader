@@ -4,54 +4,62 @@
 <meta charset="utf-8">
 <style>
 :root{
-  --sr-bg:{{bg}};
-  --sr-text:{{text}};
-  --sr-text2:{{text2}};
-  --sr-accent:{{accent}};
-  --sr-border:{{border}};
-  --sr-card:{{card}};
+  --bg:{{bg}};
+  --text:{{text}};
+  --text2:{{text2}};
+  --accent:{{accent}};
+  --border:{{border}};
+  --card:{{card}};
+  --inset:{{inset}};
+  --hover:{{hover}};
 }
 *{margin:0;padding:0;box-sizing:border-box;}
-body{background:var(--sr-bg);color:var(--sr-text);line-height:1.7;padding:40px 20px;font-family:sans-serif;}
-.container{width:100%;max-width:720px;margin:4vh auto 0;background:var(--sr-card);border:1px solid var(--sr-border);border-radius:16px;padding:40px 36px;}
-.logo{font-size:36px;font-weight:700;text-align:center;color:var(--sr-accent);letter-spacing:1px;}
-.subtitle{text-align:center;font-size:13px;color:var(--sr-text2);margin:6px 0 0;}
-.hero-rule{width:56px;height:3px;background:var(--sr-accent);border-radius:2px;margin:22px auto 30px;}
-.section{margin-bottom:30px;}
-.section:last-child{margin-bottom:0;}
-.section-title{font-size:18px;font-weight:600;margin-bottom:14px;padding-bottom:8px;border-bottom:1px solid var(--sr-border);}
-.stats-row{display:flex;gap:40px;flex-wrap:wrap;}
-.stat{font-size:24px;font-weight:700;}
-.stat-label{font-size:13px;color:var(--sr-text2);margin-top:2px;}
-ul{padding-left:18px;}
-li{margin:8px 0;line-height:1.7;font-size:15px;}
-.hint{margin-top:26px;text-align:center;font-size:13px;color:var(--sr-text2);}
+body{background:var(--bg);color:var(--text);line-height:1.7;padding:32px 20px;font-family:sans-serif;}
+.wrap{max-width:720px;margin:0 auto;}
+header{margin-bottom:24px;}
+h1{font-size:22px;line-height:30px;font-weight:600;}
+.subtitle{font-size:12px;line-height:18px;color:var(--text2);margin-top:4px;}
+.section{margin-bottom:24px;}
+.section-title{font-size:16px;line-height:24px;font-weight:600;margin-bottom:12px;}
+.cont-card{display:block;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:16px;text-decoration:none;color:var(--text);}
+.cont-title{font-size:16px;line-height:24px;font-weight:600;}
+.cont-author{font-size:12px;line-height:18px;color:var(--text2);margin-top:4px;}
+.cont-meta{margin-top:8px;font-size:12px;line-height:18px;color:var(--text2);}
+.cont-resume{color:var(--accent);}
+.stats-row{display:flex;gap:24px 32px;flex-wrap:wrap;}
+.stat{min-width:120px;}
+.stat .num{font-size:16px;line-height:24px;font-weight:600;}
+.stat .label{font-size:12px;line-height:18px;color:var(--text2);margin-top:2px;}
+.row{display:block;border-bottom:1px solid var(--border);padding:10px 4px;text-decoration:none;color:var(--text);}
+.row:hover{background:var(--hover);}
+.row-title{font-size:14px;line-height:22px;}
+.row-meta{font-size:12px;line-height:18px;color:var(--text2);margin-top:2px;}
+.actions{display:flex;gap:12px;flex-wrap:wrap;}
+.btn{display:inline-block;padding:8px 16px;border-radius:8px;font-size:14px;line-height:22px;text-decoration:none;}
+.btn-primary{background:var(--accent);color:#FFFFFF;border:1px solid var(--accent);}
+.btn-ghost{background:transparent;color:var(--text);border:1px solid var(--border);}
+.empty{text-align:center;padding:32px 0;}
+.empty-title{font-size:16px;line-height:24px;font-weight:600;}
+.empty-text{font-size:14px;line-height:22px;color:var(--text2);margin:8px 0 16px;}
+.hint{margin-top:24px;text-align:center;font-size:12px;line-height:18px;color:var(--text2);}
 </style>
 </head>
 <body>
-<div class="container">
-  <div class="logo">{{title}}</div>
-  <div class="subtitle">{{subtitle}}</div>
-  <div class="hero-rule"></div>
+<div class="wrap">
+  <header>
+    <h1>{{title}}</h1>
+    <div class="subtitle">{{subtitle}}</div>
+  </header>
 
-  <div class="section">
-    <h2 class="section-title">{{sec_time}}</h2>
-    <div class="stats-row">
-      <div>
-        <div class="stat">{{total_time}}</div>
-        <div class="stat-label">{{sec_books}} · {{book_count}}</div>
-      </div>
-    </div>
-  </div>
+  {{continue_block}}
 
-  <div class="section">
-    <h2 class="section-title">{{sec_guide}}</h2>
-    <ul>
-      <li>{{guide_menu}}</li>
-      <li>{{guide_drag}}</li>
-      <li>{{guide_dblclick}}</li>
-    </ul>
-  </div>
+  {{stats_block}}
+
+  {{recent_block}}
+
+  {{actions_block}}
+
+  {{empty_block}}
 
   <div class="hint">{{hint}}</div>
 </div>
