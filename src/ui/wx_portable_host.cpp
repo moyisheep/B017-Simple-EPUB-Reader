@@ -284,13 +284,12 @@ public:
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0 || it->second.rgba.empty())
             return;
         img_touch(key);
-        rt_->draw_image_rgba(
-            static_cast<float>(layer.border_box.x),
-            static_cast<float>(layer.border_box.y),
-            static_cast<float>(layer.border_box.width),
-            static_cast<float>(layer.border_box.height),
-            it->second.rgba.data(),
-            static_cast<std::size_t>(it->second.w) * 4);
+        // 必须走带源像素尺寸的 draw_image 通道：draw_image_rgba 原语仅有目标盒 w/h，
+        // 按目标网格假定源尺寸；图片被 CSS 缩放（如 DjVu 整页扫描 max-width:100%）时
+        // 源缓冲与盒尺寸不一致，会误采样为左上裁剪块（GUI 整幅暗块根因）。
+        rt_->draw_image(layer, url, it->second.rgba.data(),
+                        static_cast<std::size_t>(it->second.w) * 4,
+                        it->second.w, it->second.h);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override {
@@ -334,7 +333,22 @@ public:
     void on_anchor_click(const char* url, const litehtml::element::ptr& el) override {
         if (anchor_sink_ && url && *url) anchor_sink_(std::string(url), el);
     }
-    void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
+    // #39-4：文档悬停命中（enter/leave）→ 宿主预览浮层 sink（文本锚点摘要 / 图片缩略）。
+    void on_mouse_event(const litehtml::element::ptr& el, litehtml::mouse_event event) override {
+        if (event == litehtml::mouse_event_leave) {
+            if (hover_leave_sink_) hover_leave_sink_();
+            return;
+        }
+        if (!el) return;
+        const char* tag = el->get_tagName();
+        if (!tag) return;
+        if (std::strcmp(tag, "img") == 0) {
+            if (hover_image_sink_) hover_image_sink_(el);
+        } else if (std::strcmp(tag, "a") == 0) {
+            if (hover_anchor_sink_) hover_anchor_sink_(el);
+        }
+        // 注：容器回调无事件对象，坐标回落鼠标全局位置；画布事件路径另传 ClientToScreen。
+    }
     // L1-b：CSS cursor → 宿主光标 sink（pointer/hand = 手型，其余回落箭头）。
     void set_cursor(const char* cursor) override {
         if (cursor_sink_) cursor_sink_(cursor ? std::string(cursor) : std::string());
@@ -344,6 +358,14 @@ public:
         anchor_sink_ = std::move(anchor);
         cursor_sink_ = std::move(cursor);
     }
+    void set_hover_sinks(std::function<void(const litehtml::element::ptr&)> anchor,
+                         std::function<void(const litehtml::element::ptr&)> image,
+                         std::function<void()> leave) {
+        hover_anchor_sink_ = std::move(anchor);
+        hover_image_sink_ = std::move(image);
+        hover_leave_sink_ = std::move(leave);
+    }
+    const std::string& current_base_url() const { return base_url_; }
     void transform_text(std::string&, litehtml::text_transform) override {}
     // A2-2：自定义 CJK 分段（旧 B7 修复随迁移丢失后补回）——CJK/假名/谚文/全角等
     // 范围逐字成词，拉丁数字按空白成词；范围比 litehtml 默认实现更宽。
@@ -510,6 +532,9 @@ private:
     std::string base_url_;
     std::function<void(const std::string&, const litehtml::element::ptr&)> anchor_sink_;
     std::function<void(const std::string&)> cursor_sink_;
+    std::function<void(const litehtml::element::ptr&)> hover_anchor_sink_;
+    std::function<void(const litehtml::element::ptr&)> hover_image_sink_;
+    std::function<void()> hover_leave_sink_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
     std::vector<std::string> img_order_;   // LRU 顺序：front 最久未用
     int w_, h_;
@@ -1677,7 +1702,7 @@ private:
     const StatsData* m_data = nullptr;
     int m_hover = -1;
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(36, static_cast<int>(38 * DpiS())); }
+    int RowH() const { return std::max(42, static_cast<int>(46 * DpiS())); }
     void OnPaint(wxPaintEvent&);
 };
 
@@ -1700,17 +1725,20 @@ void StatsBookList::OnPaint(wxPaintEvent&)
 
     const int rowH = RowH();
     const int pad = static_cast<int>(12 * s);
-    // 固定列（右起）：最后阅读 / 均单次 / 开书次数 / 时长 / 占比 / 比例条（DIP）
-    const int wLast = static_cast<int>(104 * s), wAvg = static_cast<int>(84 * s);
-    const int wSess = static_cast<int>(64 * s), wDur = static_cast<int>(92 * s);
-    const int wPct = static_cast<int>(44 * s), wBar = static_cast<int>(72 * s);
+    // 固定指标列（右起，收窄，标题区弹性优先）：最后阅读 / 均单次 / 开书次数 / 时长 / 占比
+    const int wLast = static_cast<int>(88 * s), wAvg = static_cast<int>(64 * s);
+    const int wSess = static_cast<int>(50 * s), wDur = static_cast<int>(74 * s);
+    const int wPct = static_cast<int>(38 * s), gap = static_cast<int>(10 * s);
     const int right = sz.x - pad;
     const int xLast = right - wLast;
-    const int xAvg  = xLast - pad - wAvg;
-    const int xSess = xAvg - pad - wSess;
-    const int xDur  = xSess - pad - wDur;
-    const int xPct  = xDur - pad - wPct;
-    const int xBar  = xPct - pad - wBar;
+    const int xAvg  = xLast - gap - wAvg;
+    const int xSess = xAvg - gap - wSess;
+    const int xDur  = xSess - gap - wDur;
+    const int xPct  = xDur - gap - wPct;
+
+    const int tx = pad + static_cast<int>(28 * s) + pad;
+    const int tRight = xPct - gap;
+    const int titleW = std::max(0, tRight - tx);
 
     const int64_t first = m_data->books.empty() ? 0 : m_data->books.front().totalSec;
 
@@ -1727,29 +1755,16 @@ void StatsBookList::OnPaint(wxPaintEvent&)
         dc.SetTextForeground(rgba8(t.text_secondary));
         wxString rank;
         rank.Printf(L"%llu.", static_cast<unsigned long long>(idx + 1));
-        const wxSize rsz = dc.GetTextExtent(rank);
-        dc.DrawText(rank, pad, y + 8 * static_cast<int>(s));
-        const int x = pad + static_cast<int>(28 * s) + pad;
+        dc.DrawText(rank, pad, y + 6 * static_cast<int>(s));
 
-        // 比例条：轨道 = 背景与边框 50% 混合，填充 = accent × 占比（相对第一名）
-        const int barH = static_cast<int>(8 * s);
-        const int by = y + rowH - barH - static_cast<int>(8 * s);
-        dc.SetBrush(blend_rgba(t.window_bg, t.border, 50));
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(xBar, by, wBar, barH);
         const int pct = first > 0
             ? std::clamp(static_cast<int>(bk.totalSec * 100.0 / first + 0.5), 0, 100) : 0;
-        if (pct > 0) {
-            dc.SetBrush(rgba8(t.accent));
-            dc.DrawRectangle(xBar, by, wBar * pct / 100, barH);
-        }
 
         // 书名（主文字）；副标题行：作者 · 字数 · 孤儿标记（次要文字）
         dc.SetTextForeground(rgba8(t.text_primary));
-        const int titleW = std::max(0, xBar - pad - x);
         if (titleW > 0) {
-            dc.SetClippingRegion(x, y, titleW, rowH);
-            dc.DrawText(wxString::FromUTF8(bk.title.c_str()), x, y + 6 * static_cast<int>(s));
+            dc.SetClippingRegion(tx, y, titleW, rowH);
+            dc.DrawText(wxString::FromUTF8(bk.title.c_str()), tx, y + 6 * static_cast<int>(s));
             dc.DestroyClippingRegion();
         }
 
@@ -1765,9 +1780,24 @@ void StatsBookList::OnPaint(wxPaintEvent&)
         }
         if (!meta.empty()) {
             dc.SetTextForeground(rgba8(t.text_secondary));
-            dc.SetClippingRegion(x, y, titleW, rowH);
-            dc.DrawText(wxString::FromUTF8(meta.c_str()), x, y + 22 * static_cast<int>(s));
-            dc.DestroyClippingRegion();
+            if (titleW > 0) {
+                dc.SetClippingRegion(tx, y, titleW, rowH);
+                dc.DrawText(wxString::FromUTF8(meta.c_str()), tx, y + 22 * static_cast<int>(s));
+                dc.DestroyClippingRegion();
+            }
+        }
+
+        // 相对占比条：落在标题区底部（轨道 = 背景与边框 50% 混合，填充 = accent × 占比）
+        if (titleW > 0) {
+            const int barH = static_cast<int>(6 * s);
+            const int by = y + rowH - barH - static_cast<int>(6 * s);
+            dc.SetBrush(blend_rgba(t.window_bg, t.border, 50));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRectangle(tx, by, titleW, barH);
+            if (pct > 0) {
+                dc.SetBrush(rgba8(t.accent));
+                dc.DrawRectangle(tx, by, titleW * pct / 100, barH);
+            }
         }
 
         // 占比 / 时长 / 开书次数 / 均单次 / 最后阅读（次要文字）
@@ -2133,11 +2163,15 @@ struct HostState {
     std::string pendingFragment;    // 跨章跳转后待定位的锚点名（#id / #name）
     std::string copiedText;         // 最近一次复制内容（测试钩子取证）
 
-    // ---- B5：tooltip 弹层（#11） ----
-    wxPopupTransientWindow* tooltip = nullptr;
+    // ---- B5：tooltip 弹层（#11；#39-4 文档悬停：文本摘要 / 图片缩略双形态） ----
+    wxFrame* tooltip = nullptr;
     wxStaticText* tooltipLabel = nullptr;
+    wxStaticBitmap* tooltipBitmap = nullptr;
     wxTimer* tooltipTimer = nullptr;
     std::string tooltipPending;
+    wxImage  tooltipImage;
+    bool     tooltipIsImage = false;
+    litehtml::element::ptr lastHoverEl;
     wxPoint tooltipPos;
 
     // ---- B5：图片窗（#10） ----
@@ -2398,6 +2432,9 @@ static void on_flush_tick()
 static void hide_tooltip();
 static void show_tooltip_now();
 static void schedule_tooltip(const std::string& text, const wxPoint& pos);
+static void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos);
+static void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos);
+static void hover_leave();
 static void run_find_impl();
 static void jump_to_hit_impl();
 static void find_next_impl(bool forward);
@@ -2709,6 +2746,11 @@ void render_current_chapter() {
         g_host.container->set_nav_sinks(
             [](const std::string& url, const litehtml::element::ptr&) { navigate_link(url); },
             [](const std::string& c) { apply_cursor(c); });
+        // #39-4：文档悬停预览 sink（锚点摘要 / 图片缩略 / 离开收起）。
+        g_host.container->set_hover_sinks(
+            [](const litehtml::element::ptr& el) { hover_anchor_el(el, wxGetMousePosition()); },
+            [](const litehtml::element::ptr& el) { hover_image_el(el, wxGetMousePosition()); },
+            []() { hover_leave(); });
     }
     // 不变量守卫：渲染期度量/目标/容器指针必须有效；失败记日志 + 面包屑后提前回退，不静默解引用。
     if (!obs::guard(g_host.metrics && g_host.target && g_host.container.get(),
@@ -3157,6 +3199,7 @@ void register_portable_contract()
         // R2：退出前同步 drain 待写队列 + 当前书记录/碎片，避免崩溃/退出丢进度。
         if (g_recorder) g_recorder->flush();
         hide_tooltip();
+        g_host.lastHoverEl.reset();
         g_host.book.reset();
         g_host.doc.reset();
         g_host.container.reset();
@@ -3187,6 +3230,20 @@ void register_portable_contract()
 
 // ================= B5：tooltip 弹层（#11） =================
 
+static std::string tip_normalize_ws(const std::string& in)
+{
+    std::string out;
+    out.reserve(in.size());
+    bool lastSpace = true;
+    for (char c : in) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            if (!lastSpace) { out.push_back(' '); lastSpace = true; }
+        } else { out.push_back(c); lastSpace = false; }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 static void hide_tooltip()
 {
     if (g_host.tooltip && g_host.tooltip->IsShown()) g_host.tooltip->Hide();
@@ -3195,10 +3252,22 @@ static void hide_tooltip()
 
 static void show_tooltip_now()
 {
-    if (!g_host.tooltip || g_host.tooltipPending.empty()) return;
-    g_host.tooltipLabel->SetLabel(wxString::FromUTF8(g_host.tooltipPending.c_str()));
+    if (!g_host.tooltip) return;
+    if (g_host.tooltipIsImage) {
+        if (!g_host.tooltipImage.IsOk()) return;
+        g_host.tooltipLabel->Hide();
+        if (g_host.tooltipBitmap) {
+            g_host.tooltipBitmap->Show();
+            g_host.tooltipBitmap->SetBitmap(wxBitmap(g_host.tooltipImage));
+        }
+    } else {
+        if (g_host.tooltipPending.empty()) return;
+        if (g_host.tooltipBitmap) g_host.tooltipBitmap->Hide();
+        g_host.tooltipLabel->Show();
+        g_host.tooltipLabel->SetLabel(wxString::FromUTF8(g_host.tooltipPending.c_str()));
+    }
     g_host.tooltip->Fit();
-    g_host.tooltip->Position(g_host.tooltipPos + wxPoint(12, 16), wxSize(0, 0));
+    g_host.tooltip->SetPosition(g_host.tooltipPos + wxPoint(12, 16));
     g_host.tooltip->Show();
 }
 
@@ -3210,6 +3279,119 @@ static void schedule_tooltip(const std::string& text, const wxPoint& pos)
         g_host.tooltipTimer->Stop();
         g_host.tooltipTimer->StartOnce(g_cfg.tooltip_delay_ms > 0 ? g_cfg.tooltip_delay_ms : 300);
     }
+}
+
+// #39-4：文本锚点悬停 → 内部锚点取目标段落摘要，否则取链接文字 / href；延迟浮层。
+static void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
+{
+    if (!g_cfg.enableHoverPreview || !el) return;
+    const char* hrefC = el->get_attr("href");
+    const std::string href = hrefC ? hrefC : std::string();
+    std::string linkText;
+    el->get_text(linkText);
+    linkText = tip_normalize_ws(linkText);
+
+    std::string preview;
+    const size_t h = href.find('#');
+    if (h != std::string::npos && g_host.doc) {
+        const std::string id = href.substr(h + 1);
+        if (!id.empty()) {
+            if (auto target = g_host.doc->root()->select_one(("#" + id).c_str())) {
+                std::string t;
+                target->get_text(t);
+                preview = tip_normalize_ws(t);
+            }
+        }
+    }
+    if (preview.empty()) preview = !linkText.empty() ? linkText : href;
+    if (preview.size() > 120) { preview.resize(120); preview += "…"; }
+    if (preview.empty()) return;
+
+    g_host.tooltipIsImage = false;
+    g_host.tooltipImage = wxImage();
+    schedule_tooltip(preview, pos);
+}
+
+// #39-4：图片悬停 → 章节已解码位图缩略浮层（160px 上限），不新增解码 / 不阻塞主渲染。
+static void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
+{
+    if (!g_cfg.enableHoverPreview || !el || !g_host.container) return;
+    const char* srcC = el->get_attr("src");
+    if (!srcC || !*srcC) return;
+    const std::string src = srcC;
+    const std::string key = g_host.container->current_base_url() + "|" + src;
+    const auto& imgs = g_host.container->images();
+    auto it = imgs.find(key);
+    if (it == imgs.end()) {
+        for (const auto& kv : imgs) {
+            const size_t bar = kv.first.rfind('|');
+            if (bar != std::string::npos && kv.first.substr(bar + 1) == src) { it = imgs.find(kv.first); break; }
+        }
+    }
+    if (it == imgs.end()) return;
+    const auto& im = it->second;
+    if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) return;
+
+    wxImage img(im.w, im.h);
+    bool hasAlpha = false;
+    for (int y = 0; y < im.h; ++y) {
+        for (int x = 0; x < im.w; ++x) {
+            const size_t i = static_cast<size_t>(y * im.w + x) * 4;
+            img.SetRGB(x, y, im.rgba[i], im.rgba[i + 1], im.rgba[i + 2]);
+            if (im.rgba[i + 3] != 255) hasAlpha = true;
+        }
+    }
+    if (hasAlpha) {
+        img.InitAlpha();
+        for (int y = 0; y < im.h; ++y)
+            for (int x = 0; x < im.w; ++x) {
+                const size_t i = static_cast<size_t>(y * im.w + x) * 4;
+                img.SetAlpha(x, y, im.rgba[i + 3]);
+            }
+    }
+    const int maxSide = 160;
+    float z = std::min(static_cast<float>(maxSide) / im.w, static_cast<float>(maxSide) / im.h);
+    if (z > 1.0f) z = 1.0f;
+    const int sw = std::max(1, static_cast<int>(im.w * z));
+    const int sh = std::max(1, static_cast<int>(im.h * z));
+    g_host.tooltipImage = img.Scale(sw, sh, wxIMAGE_QUALITY_HIGH);
+    g_host.tooltipIsImage = true;
+    g_host.tooltipPending.clear();
+    schedule_tooltip("", pos);
+}
+
+static void hover_leave() { hide_tooltip(); }
+
+// 渲染盒树命中：内联 <a>/<img> 的元素级矩形为 0，必须走 render_item 排版盒；
+// 命中盒后沿元素链向上归位到链接 / 图片。
+static litehtml::element::ptr ri_find_target(const std::shared_ptr<litehtml::render_item>& ri,
+                                              int x, int y)
+{
+    if (!ri) return nullptr;
+    for (const auto& c : ri->children()) {
+        if (auto hit = ri_find_target(c, x, y)) return hit;
+    }
+    const litehtml::position bp = absolute_ri_box(ri);
+    if (x >= (int)bp.left() && x < (int)bp.right() &&
+        y >= (int)bp.top() && y < (int)bp.bottom()) {
+        for (auto el = ri->src_el(); el; el = el->parent()) {
+            const char* t = el->get_tagName();
+            if (t && (std::strcmp(t, "a") == 0 || std::strcmp(t, "img") == 0)) return el;
+        }
+    }
+    return nullptr;
+}
+
+// 降级：内联元素排版盒为 0 时，在 litehtml 命中元素子树内取首个 <a>/<img>。
+static litehtml::element::ptr descendant_anchor(litehtml::element::ptr el)
+{
+    if (!el) return nullptr;
+    const char* t = el->get_tagName();
+    if (t && (std::strcmp(t, "a") == 0 || std::strcmp(t, "img") == 0)) return el;
+    for (const auto& c : el->children()) {
+        if (auto hit = descendant_anchor(c)) return hit;
+    }
+    return nullptr;
 }
 
 // ================= B5：查找条（#2 章节内命中） =================
@@ -3663,6 +3845,7 @@ wxWindow* create_host(wxWindow* parent) {
     // 未持焦时事件落到父链；故同一处理器兜底绑定 canvasWrap / splitter / 根面板，
     // 避免焦点在目录树/面板上时滚轮零响应。
     auto on_wheel = [](wxMouseEvent& e) {
+        hide_tooltip();
         if (e.ControlDown()) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
         } else if (pg_is_paged()) {
@@ -3678,6 +3861,7 @@ wxWindow* create_host(wxWindow* parent) {
     // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
     // L1-b：按下起选区锚点；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
+        hide_tooltip();
         if (g_host.canvas) g_host.canvas->SetFocus();
         if (g_host.doc) {
             const sel::Point p = doc_point_from_client(e);
@@ -3691,6 +3875,19 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.doc) {
             const sel::Point p = doc_point_from_client(e);
             g_host.doc->on_mouse_over(p.x, p.y, e.GetX(), e.GetY(), nullptr);
+            // #39-4：按命中元素变化分派悬停预览（指针未变不重复触发，节流在元素层）。
+            auto target = ri_find_target(g_host.doc->root_render(), static_cast<int>(p.x), static_cast<int>(p.y));
+            if (!target) {
+                auto ov = std::const_pointer_cast<litehtml::element>(g_host.doc->get_over_element());
+                target = descendant_anchor(ov);
+            }
+            const wxPoint scr = g_host.canvas->ClientToScreen(e.GetPosition());
+            if (target != g_host.lastHoverEl) {
+                g_host.lastHoverEl = target;
+                if (!target) { hover_leave(); }
+                else if (std::strcmp(target->get_tagName(), "img") == 0) hover_image_el(target, scr);
+                else hover_anchor_el(target, scr);
+            }
             if (g_host.selection.dragging) {
                 g_host.selection.update(p);
                 g_host.canvas->Refresh(false);
@@ -3698,6 +3895,7 @@ wxWindow* create_host(wxWindow* parent) {
         }
         e.Skip();
     });
+    g_host.canvas->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) { hide_tooltip(); });
     // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
     g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
         if (g_host.doc) {
@@ -4057,18 +4255,37 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.paletteList->OnActivate = [](int sel) { activate_palette_row(sel); };
 
-    // B5：tooltip 弹层（#11）——延迟定时器入 wxTimer；内容经 offscreen 位图通道等价。
-    g_host.tooltip = new wxPopupTransientWindow(g_host.canvas);
-    g_host.tooltipLabel = new wxStaticText(g_host.tooltip, wxID_ANY, wxEmptyString);
-    // #23/#24：Linux 侧 ColorRGBA8 token 在使用处转 wxColor（rgba8），头文件不碰 GDI。
+    // B5/#39-4：tooltip 弹层——延迟定时器入 wxTimer；surface 层 token；文本摘要 / 图片缩略双形态。
+    // #39-4：无边框顶层 wxFrame 自绘浮层（transient popup 在本宿主分层结构下
+    // 底色/定位不可靠）；surface 层 token 底 + 中性描边，不抢焦点、不进任务栏。
+    g_host.tooltip = new wxFrame(parent_frame(), wxID_ANY, wxEmptyString,
+                                 wxDefaultPosition, wxDefaultSize,
+                                 wxFRAME_NO_TASKBAR | wxFRAME_TOOL_WINDOW | wxBORDER_NONE);
     {
         const theme::ThemeTokens& tt = theme::current();
-        g_host.tooltipLabel->SetBackgroundColour(rgba8(tt.hover_bg));
+        g_host.tooltip->SetBackgroundColour(rgba8(tt.find_popup_bg));
+        g_host.tooltipLabel = new wxStaticText(g_host.tooltip, wxID_ANY, wxEmptyString);
+        g_host.tooltipLabel->SetBackgroundColour(rgba8(tt.find_popup_bg));
         g_host.tooltipLabel->SetForegroundColour(rgba8(tt.text_primary));
+        g_host.tooltipLabel->Wrap(280);
+        g_host.tooltipLabel->SetMaxSize(wxSize(280, -1));
+        g_host.tooltipBitmap = new wxStaticBitmap(g_host.tooltip, wxID_ANY, wxNullBitmap);
+        g_host.tooltipBitmap->SetBackgroundColour(rgba8(tt.find_popup_bg));
     }
     auto* ttSizer = new wxBoxSizer(wxVERTICAL);
-    ttSizer->Add(g_host.tooltipLabel, 1, wxALL, 4);
+    ttSizer->Add(g_host.tooltipLabel, 0, wxALL, 6);
+    ttSizer->Add(g_host.tooltipBitmap, 0, wxALL, 6);
     g_host.tooltip->SetSizer(ttSizer);
+    g_host.tooltip->Bind(wxEVT_PAINT, [](wxPaintEvent&) {
+        wxPaintDC dc(g_host.tooltip);
+        const theme::ThemeTokens& tt = theme::current();
+        dc.SetBackground(rgba8(tt.find_popup_bg));
+        dc.Clear();
+        dc.SetPen(wxPen(rgba8(tt.find_popup_border), 1));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRectangle(g_host.tooltip->GetClientRect());
+    });
+    g_host.tooltip->Hide();
     g_host.tooltipTimer = new wxTimer(g_host.canvas);
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { show_tooltip_now(); },
                         g_host.tooltipTimer->GetId());
@@ -4615,40 +4832,9 @@ void set_palette_executor(std::function<void(const palette::Entry&)> sink)
 }
 
 // ---- 偏好设置（#39：Linux 对等接线；持久化与 Win 壳同源 g_cfg TOML） ----
-// v2：状态栏显示项二级对话框——仅 v2 实际出帧的字段勾选，落 g_cfg.statusbar_items 持久化。
-static void show_status_items_dialog(wxWindow* parent)
-{
-    const theme::ThemeTokens& st = theme::current();
-    static const char* const keys[] = {
-        "progress", "current", "time", "font_size", "line_height", "doc_width", "zoom" };
-    wxDialog dlg(parent, wxID_ANY, tr_label("dlg.prefs.statusbar_items"),
-                  wxDefaultPosition, wxSize(420, -1));
-    dlg.SetBackgroundColour(rgba8(st.window_bg));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-    auto* grid = new wxFlexGridSizer(2, 10, 12);
-    grid->AddGrowableCol(0, 1);
-    grid->AddGrowableCol(1, 1);
-    std::vector<wxCheckBox*> checks;
-    for (const char* k : keys) {
-        const std::string item_key = std::string("status.item.") + k;
-        auto* cb = new wxCheckBox(&dlg, wxID_ANY,
-            wxString::FromUTF8(std::string(lang::tr(item_key.c_str())).c_str()));
-        cb->SetValue(g_cfg.status_item_visible(k));
-        cb->SetForegroundColour(rgba8(st.text_primary));
-        checks.push_back(cb);
-        grid->Add(cb, 0, wxALL, 5);
-    }
-    root->Add(grid, 1, wxALL | wxEXPAND, 10);
-    auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
-    root->Add(btns, 0, wxALL | wxEXPAND, 10);
-    dlg.SetSizer(root);
-    dlg.Fit();
-    if (dlg.ShowModal() != wxID_OK) return;
-    for (size_t i = 0; i < checks.size(); ++i)
-        g_cfg.statusbar_items[keys[i]] = checks[i]->GetValue() ? 1 : 0;
-    g_cfg.save_global();
-    update_status_context();
-}
+// 状态栏可内联勾选字段（v2 实际出帧的子集）；顺序与设置页内联勾选行一致。
+static const char* const kStatusItemKeys[] = {
+    "progress", "current", "time", "font_size", "line_height", "doc_width", "zoom" };
 
 void show_preferences_dialog(int initialPage)
 {
@@ -4689,12 +4875,12 @@ void show_preferences_dialog(int initialPage)
         g->Add(label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 2);
         g->Add(ctrl, 1, wxALIGN_CENTER_VERTICAL | wxEXPAND, 0);
     };
-    // 分组卡片：第二层级表面取 hover_bg（柔和区块），标题加粗。
+    // 分组：不垫底、不画框；组间间距 + 加粗 H2 标题表达层级（三层 token，零分类色块）。
     auto mk_card = [&](wxWindow* parent, const char* titleKey, wxFlexGridSizer*& gridOut) {
         auto* card = new wxPanel(parent, wxID_ANY);
-        card->SetBackgroundColour(rgba8(pt.hover_bg));
+        card->SetBackgroundColour(rgba8(pt.window_bg));
         auto* vb = new wxBoxSizer(wxVERTICAL);
-        vb->Add(mk_title(card, tr_label(titleKey)), 0, wxALL, 10);
+        vb->Add(mk_title(card, tr_label(titleKey)), 0, wxLEFT | wxRIGHT | wxTOP, 10);
         auto* grid = new wxFlexGridSizer(2, 12, 12);
         grid->AddGrowableCol(1, 1);
         vb->Add(grid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
@@ -4741,9 +4927,9 @@ void show_preferences_dialog(int initialPage)
     readBox->Add(cardType, 0, wxALL | wxEXPAND, 8);
 
     auto* cardFont = new wxPanel(pageReading, wxID_ANY);
-    cardFont->SetBackgroundColour(rgba8(pt.hover_bg));
+    cardFont->SetBackgroundColour(rgba8(pt.window_bg));
     auto* vFont = new wxBoxSizer(wxVERTICAL);
-    vFont->Add(mk_title(cardFont, tr_label("dlg.prefs.section.font")), 0, wxALL, 10);
+    vFont->Add(mk_title(cardFont, tr_label("dlg.prefs.section.font")), 0, wxLEFT | wxRIGHT | wxTOP, 10);
 
     auto* chkJustify = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.justify"));
     chkJustify->SetValue(g_cfg.text_align_justify);
@@ -4775,9 +4961,9 @@ void show_preferences_dialog(int initialPage)
 
     // 高频项前置：面板显隐卡片。
     auto* cardPanel = new wxPanel(pageAppearance, wxID_ANY);
-    cardPanel->SetBackgroundColour(rgba8(pt.hover_bg));
+    cardPanel->SetBackgroundColour(rgba8(pt.window_bg));
     auto* vPanel = new wxBoxSizer(wxVERTICAL);
-    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxALL, 10);
+    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxLEFT | wxRIGHT | wxTOP, 10);
 
     auto* chkToc = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_toc"));
     chkToc->SetValue(g_cfg.displayTOC);
@@ -4799,11 +4985,30 @@ void show_preferences_dialog(int initialPage)
     panelGrid->Add(chkStatus, 0, wxALL, 4);
     panelGrid->Add(chkScroll, 0, wxALL, 4);
     panelGrid->Add(chkMenu, 0, wxALL, 4);
-    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT, 10);
 
-    auto* btnStatusItems = new wxButton(cardPanel, wxID_ANY, tr_label("dlg.prefs.statusbar_items"));
-    btnStatusItems->Bind(wxEVT_BUTTON, [&dlg](wxCommandEvent&) { show_status_items_dialog(&dlg); });
-    vPanel->Add(btnStatusItems, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    // 状态栏字段内联勾选（二级弹窗已退役）：主开关以下直接列出可出帧字段。
+    auto* statusItemsTitle = new wxStaticText(cardPanel, wxID_ANY, tr_label("dlg.prefs.statusbar_items"));
+    {
+        wxFont f = statusItemsTitle->GetFont(); f.SetWeight(wxFONTWEIGHT_BOLD);
+        statusItemsTitle->SetFont(f);
+        statusItemsTitle->SetForegroundColour(rgba8(pt.text_primary));
+    }
+    vPanel->Add(statusItemsTitle, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+    auto* itemGrid = new wxFlexGridSizer(2, 8, 12);
+    itemGrid->AddGrowableCol(0, 1);
+    itemGrid->AddGrowableCol(1, 1);
+    std::vector<wxCheckBox*> chkStatusItems;
+    for (const char* k : kStatusItemKeys) {
+        const std::string item_key = std::string("status.item.") + k;
+        auto* cb = new wxCheckBox(cardPanel, wxID_ANY,
+            wxString::FromUTF8(std::string(lang::tr(item_key.c_str())).c_str()));
+        cb->SetValue(g_cfg.status_item_visible(k));
+        cb->SetForegroundColour(rgba8(pt.text_primary));
+        chkStatusItems.push_back(cb);
+        itemGrid->Add(cb, 0, wxALL, 4);
+    }
+    vPanel->Add(itemGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
     cardPanel->SetSizer(vPanel);
     appBox->Add(cardPanel, 0, wxALL | wxEXPAND, 8);
 
@@ -4967,6 +5172,8 @@ void show_preferences_dialog(int initialPage)
     g_cfg.displayStatusBar = chkStatus->GetValue();
     g_cfg.displayScrollBar = chkScroll->GetValue();
     g_cfg.displayMenuBar = chkMenu->GetValue();
+    for (size_t i = 0; i < chkStatusItems.size(); ++i)
+        g_cfg.statusbar_items[kStatusItemKeys[i]] = chkStatusItems[i]->GetValue() ? 1 : 0;
     g_cfg.restore_last_tabs = chkRestore->GetValue();
 
     // N3：背景图设置（空路径 = 清除背景图；模式 0/1/2；压暗系数 0..1）。
@@ -5215,14 +5422,14 @@ void show_stats_dialog(int initialPage)
     const theme::ThemeTokens& tt = theme::current();
     wxDialog dlg(parent_frame(), wxID_ANY,
                  wxString::FromUTF8(std::string(lang::tr("stats.title")).c_str()),
-                 wxDefaultPosition, wxSize(760, 560));
+                 wxDefaultPosition, wxSize(800, 600));
     dlg.SetBackgroundColour(rgba8(tt.window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    // v2：指标卡片（值主文字加粗 / 标签次要文字），卡片表面走第二层级 hover_bg。
+    // 数据摘要：值主文字加粗 / 标签次要文字，裸块 + 间距分组，不垫底（三层 token）。
     auto make_card = [&](wxWindow* parent, const char* labelKey, const wxString& value) {
         auto* p = new wxPanel(parent, wxID_ANY);
-        p->SetBackgroundColour(rgba8(tt.hover_bg));
+        p->SetBackgroundColour(rgba8(tt.window_bg));
         auto* vb = new wxBoxSizer(wxVERTICAL);
         auto* v = new wxStaticText(p, wxID_ANY, value);
         v->SetFont(v->GetFont().Bold());
@@ -5230,7 +5437,7 @@ void show_stats_dialog(int initialPage)
         auto* l = new wxStaticText(p, wxID_ANY, tr_label(labelKey));
         l->SetForegroundColour(rgba8(tt.text_secondary));
         vb->Add(v, 0, wxALL, 4);
-        vb->Add(l, 0, wxALL, 4);
+        vb->Add(l, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
         p->SetSizer(vb);
         return p;
     };
@@ -5649,6 +5856,19 @@ void poll_test_hooks()
             g_host.selection.update(sel::client_to_doc(x2, y2, vm));
             g_host.selection.end();
             if (g_host.canvas) g_host.canvas->Refresh(false);
+        }
+    }
+    {
+        // 取证钩子：在画布中心投递右键事件，弹起上下文菜单（与用户右键同一绑定链路）。
+        if (std::filesystem::exists(dir + "sr_test_rightclick.txt")) {
+            std::filesystem::remove(dir + "sr_test_rightclick.txt", hookEc);
+            if (g_host.canvas) {
+                wxMouseEvent ev(wxEVT_RIGHT_DOWN);
+                const int cw = g_host.canvas->GetClientSize().x;
+                const int ch = g_host.canvas->GetClientSize().y;
+                ev.SetPosition(wxPoint(std::max(20, cw / 2), std::max(20, ch / 2)));
+                g_host.canvas->GetEventHandler()->ProcessEvent(ev);
+            }
         }
     }
     {
