@@ -294,6 +294,9 @@ dlg.prefs.bg_mode_stretch|拉伸
 dlg.prefs.bg_mode_center|居中
 dlg.prefs.bg_dim|压暗程度
 dlg.prefs.bg_hint|压暗用于避免背景图干扰正文阅读；留空路径则不使用背景图；夜间模式会自动再压暗一层
+dlg.prefs.math_render|公式渲染
+dlg.prefs.math_render_live|quickjs+KaTeX（实时）
+dlg.prefs.math_render_static|MathML转SVG（静态）
 
 # ---------- S-1 阶段 1：多标签标签栏 ----------
 tab.untitled|未命名
@@ -316,6 +319,7 @@ dlg.prefs.section.font|字体覆盖
 dlg.prefs.section.panel|面板显隐
 dlg.prefs.section.theme|主题配色
 dlg.prefs.section.background|背景图片
+dlg.prefs.section.math|数学公式
 dlg.prefs.section.storage|存储与会话
 dlg.prefs.section.keys|快捷键自定义
 dlg.prefs.keys_hint|手势格式 Ctrl+Shift+字母/F键/方向键；留空禁用；重复手势会冲突。改动下次启动生效。

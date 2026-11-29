@@ -18,6 +18,8 @@
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
 #include "HeadlessRenderer.h"
 #include "SkiaBackend.h"
+#include "MathLayout.h"
+#include "MathRasterSkia.h"
 
 #include <algorithm>
 #include <cmath>
@@ -679,6 +681,74 @@ int main(int argc, char** argv) {
             check(nonwhite > 200, "DebtS1 probe: non-blank painted content");
         } else {
             check(false, "DebtS1 probe PPM parseable");
+        }
+    }
+
+    // ---- 10. Math 自有子集栅格化端到端：探针 MathML → rewrite → 内联 PNG <img> → litehtml 合成 ----
+    {
+        const fs::path probe = testdata_dir(args) / "tests" / "mathml" / "probe_a_mathjax.xhtml";
+        if (fs::exists(probe)) {
+            const std::string src = slurp(probe);
+
+            auto render_frame = [&](uint32_t fg, const std::string& bg, const std::string& fgcss,
+                                    const fs::path& png, const fs::path& ppm,
+                                    const char* tag) -> std::string {
+                auto rw = srmath::rewrite_math(
+                    src, [fg](const srmath::MathLayout& l, std::string& uri) {
+                        return srmath::raster_layout_png(l, fg, uri);
+                    });
+                check(rw.stats.rendered >= 4,
+                      std::string(tag) + ": " + std::to_string(rw.stats.rendered) + " blocks rasterized");
+                const std::string html =
+                    "<html><head><style>body{margin:16px;background:" + bg + ";color:" + fgcss +
+                    ";font-size:16px;} .sr-math{display:block;margin:10px 0;}</style></head><body>" +
+                    rw.html + "</body></html>";
+                check(render::render_html_to_png(html, png.string(), 800, 1200, nullptr,
+                                                 render::HeadlessBackend::Skia),
+                      std::string(tag) + ": PNG render");
+                check(render::render_html_to_ppm(html, ppm.string(), 800, 1200, nullptr,
+                                                 render::HeadlessBackend::Skia),
+                      std::string(tag) + ": PPM render");
+                int w = 0, h = 0;
+                std::vector<std::uint8_t> rgb;
+                if (load_ppm(ppm.string(), w, h, rgb)) {
+                    const Stats s = stats_of(rgb, w, h);
+                    std::cout << "  [info] " << tag << " mean=" << s.mean
+                              << " dark=" << s.dark_ratio << "\n";
+                    check(s.first_ink_y >= 0 && s.first_ink_y < 220,
+                          std::string(tag) + ": content starts near top");
+                } else {
+                    check(false, std::string(tag) + ": PPM parseable");
+                }
+                return rw.html;
+            };
+
+            render_frame(0xFF202020, "#f7f7f2", "#202020",
+                         out / "mf_light.png", out / "mf_light.ppm", "math light");
+            render_frame(0xFFD8D8D8, "#23262b", "#d8d8d8",
+                         out / "mf_dark.png", out / "mf_dark.ppm", "math dark");
+        } else {
+            std::cout << "[SKIP] math probe not found at " << probe.string() << "\n";
+        }
+
+        // 降级：超子集（mroot）+ 空光栅回调 → 可读文本 span；不崩，帧与日志留档。
+        {
+            const std::string bad =
+                "<html><body><math><mroot><mi>x</mi><mn>3</mn></mroot></math></body></html>";
+            auto rw = srmath::rewrite_math(bad, nullptr);
+            check(rw.stats.fallback_text >= 1, "math fallback: unsupported block -> text span");
+            check(rw.html.find("sr-math-fallback") != std::string::npos,
+                  "math fallback: text span retained");
+            const std::string html =
+                "<html><head><style>body{margin:16px;background:#f7f7f2;color:#202020;"
+                "font-size:16px;}</style></head><body>" + rw.html + "</body></html>";
+            check(render::render_html_to_png(html, (out / "mf_fallback.png").string(), 600, 300,
+                                             nullptr, render::HeadlessBackend::Skia),
+                  "math fallback PNG render");
+            std::ofstream log(out / "mf_fallback.txt", std::ios::binary);
+            log << "rendered=" << rw.stats.rendered
+                << " fallback_text=" << rw.stats.fallback_text
+                << " blocks; unsupported MathML kept as .sr-math-fallback readable text\n";
         }
     }
 

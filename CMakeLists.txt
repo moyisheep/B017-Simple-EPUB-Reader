@@ -424,6 +424,7 @@ if(SIMPLEADER_BUILD_WX)
         src/SimpleReader/SelectionModel.cpp
         src/SimpleReader/PaletteCatalog.cpp
         src/SimpleReader/Breadcrumbs.cpp
+        src/SimpleReader/MathLayout.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -444,10 +445,12 @@ if(SIMPLEADER_BUILD_WX)
         set(APP_WX_PORTABLE_RENDER
             src/render/SkiaBackend.cpp
             src/render/SkiaMetrics.cpp
+            src/render/MathRasterSkia.cpp
         )
     else()
         set(APP_WX_PORTABLE_RENDER
             src/render/SoftwareBackend.cpp
+            src/render/MathRasterStub.cpp
         )
     endif()
 
@@ -801,10 +804,12 @@ add_executable(test_headless_render
     src/tests/test_headless_render.cpp
     src/render/SoftwareBackend.cpp
     src/render/HeadlessRenderer.cpp
+    src/SimpleReader/MathLayout.cpp
 )
 target_include_directories(test_headless_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
     ${STB_INCLUDE_DIR}                     # SoftwareBackend 的 stb_image_write
 )
 target_link_libraries(test_headless_render PRIVATE core)   # core PUBLIC 传递 Freetype（ft2build.h）
@@ -822,6 +827,7 @@ add_executable(test_formats_and_render
     src/render/SoftwareBackend.cpp
     src/render/HeadlessRenderer.cpp
     src/SimpleReader/Theme.cpp
+    src/SimpleReader/MathLayout.cpp
 )
 target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
@@ -848,11 +854,14 @@ add_executable(test_skia_render
     src/render/SkiaBackend.cpp
     src/render/SkiaMetrics.cpp
     src/render/HeadlessRenderer.cpp
+    src/SimpleReader/MathLayout.cpp
+    src/render/MathRasterSkia.cpp
 )
 target_include_directories(test_skia_render PRIVATE
     ${SR_SKIA_SHIM_DIR}                    # SoftwareBackend.h → SkiaBackend.h 转发（必须先于 src/render/）
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
     ${STB_INCLUDE_DIR}                     # SkiaBackend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -869,6 +878,7 @@ add_executable(test_math_raster
     src/tests/test_math_raster.cpp
     src/SimpleReader/MathLayout.cpp
     src/render/MathRasterSkia.cpp
+    src/render/stb_write_impl.cpp
     src/render/SkiaMetrics.cpp
 )
 target_include_directories(test_math_raster PRIVATE

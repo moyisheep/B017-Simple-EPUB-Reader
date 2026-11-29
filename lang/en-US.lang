@@ -296,6 +296,9 @@ dlg.prefs.bg_mode_stretch|Stretch
 dlg.prefs.bg_mode_center|Center
 dlg.prefs.bg_dim|Dim level
 dlg.prefs.bg_hint|Dim the image so text stays readable; leave the path empty for no background image; night mode darkens it further
+dlg.prefs.math_render|Math rendering
+dlg.prefs.math_render_live|quickjs + KaTeX (live)
+dlg.prefs.math_render_static|MathML to SVG (static)
 
 # ---------- S-1 stage 1: multi-tab tab bar ----------
 tab.untitled|Untitled
@@ -316,6 +319,7 @@ dlg.prefs.section.font|Font Override
 dlg.prefs.section.panel|Panel Visibility
 dlg.prefs.section.theme|Theme
 dlg.prefs.section.background|Background Image
+dlg.prefs.section.math|Math
 dlg.prefs.section.storage|Storage & Session
 dlg.prefs.section.keys|Shortcut Keys
 dlg.prefs.keys_hint|Format: Ctrl+Shift+letter/function key/arrow; leave empty to disable; duplicates conflict. Changes apply after restart.

@@ -1,6 +1,7 @@
 // MathRasterSkia.cpp —— 见 MathRasterSkia.h。Skia 离屏光栅 + stb 内存 PNG 编码。
 #include "MathRasterSkia.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -15,12 +16,17 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkFontTypes.h"
 #include "include/core/SkTypeface.h"
+#include "include/core/SkTextBlob.h"
 
+// stb_image_write 实现归属后端 TU（SkiaBackend/SoftwareBackend）或独立 stb_write_impl.cpp；
+// 本 TU 不定义实现，避免同链时 LNK2005 多重定义。to_mem 为 impl-only 辅助函数，
+// 头文件在未开 IMPLEMENTATION 时不暴露原型，这里手动声明，符号由实现 TU 提供。
 #if defined(__has_include)
 #if __has_include(<stb_image_write.h>)
 #define SR_MATH_HAS_STB_WRITE 1
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb_image_write.h>
+extern "C" unsigned char* stbi_write_png_to_mem(const unsigned char* pixels,
+                                                int stride_bytes, int x, int y,
+                                                int n, int* out_len);
 #endif
 #endif
 
@@ -76,30 +82,39 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
     sk_sp<SkTypeface> tf = render::skia_detail::default_typeface(SkFontStyle::Normal());
     SkFont font(tf);
 
+    // 布局图元基线坐标在嵌套 seq/分式对齐时会出现负值（相对各自盒子原点）；
+    // 光栅侧归一化到非负，避免整段被画布顶部/左侧裁掉。
+    int minX = 0, minY = 0;
+    for (const auto& op : layout.ops) {
+        minX = std::min(minX, std::min(op.x, std::min(op.x1, op.x2)));
+        minY = std::min(minY, std::min(op.y, std::min(op.y1, op.y2)));
+    }
+
     for (const auto& op : layout.ops) {
         switch (op.kind) {
             case OpKind::Text: {
                 font.setSize(SkIntToScalar(op.size));
-                c->drawSimpleText(op.text.data(), op.text.size(),
-                                  SkTextEncoding::kUTF8,
-                                  SkIntToScalar(op.x + pad), SkIntToScalar(op.y + pad),
-                                  font, paint);
+                auto blob = SkTextBlob::MakeFromText(op.text.data(), op.text.size(),
+                                                     font, SkTextEncoding::kUTF8);
+                if (blob)
+                    c->drawTextBlob(blob.get(), SkIntToScalar(op.x - minX + pad),
+                                    SkIntToScalar(op.y - minY + pad), paint);
                 break;
             }
             case OpKind::HLine: {
-                c->drawLine(SkIntToScalar(op.x1 + pad), SkIntToScalar(op.y1 + pad),
-                            SkIntToScalar(op.x2 + pad), SkIntToScalar(op.y2 + pad), paint);
+                c->drawLine(SkIntToScalar(op.x1 - minX + pad), SkIntToScalar(op.y1 - minY + pad),
+                            SkIntToScalar(op.x2 - minX + pad), SkIntToScalar(op.y2 - minY + pad), paint);
                 break;
             }
             case OpKind::Radical: {
                 // √ 字形 + 覆盖被开方体的顶线。
                 font.setSize(SkIntToScalar(layout.height));
-                const int base_y = op.y2 + pad - 4;
-                c->drawSimpleText("√", 1, SkTextEncoding::kUTF8,
-                                  SkIntToScalar(op.x + pad), SkIntToScalar(base_y),
-                                  font, paint);
-                c->drawLine(SkIntToScalar(op.x + pad + 14), SkIntToScalar(op.y + pad),
-                            SkIntToScalar(op.x2 + pad), SkIntToScalar(op.y + pad), paint);
+                auto blob = SkTextBlob::MakeFromText("√", 3, font, SkTextEncoding::kUTF8);
+                if (blob)
+                    c->drawTextBlob(blob.get(), SkIntToScalar(op.x - minX + pad),
+                                    SkIntToScalar(op.y2 - minY + pad - 4), paint);
+                c->drawLine(SkIntToScalar(op.x - minX + pad + 14), SkIntToScalar(op.y - minY + pad),
+                            SkIntToScalar(op.x2 - minX + pad), SkIntToScalar(op.y - minY + pad), paint);
                 break;
             }
         }

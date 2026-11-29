@@ -188,6 +188,11 @@ sk_sp<SkTypeface> default_typeface(SkFontStyle style)
 {
     const sk_sp<SkFontMgr>& mgr = default_font_mgr();
     if (!mgr) return nullptr;
+    // matchFamilyStyle(nullptr) 在部分后端（DWrite/FontConfig）可能返回 null；
+    // 先按跨平台常见具体族名解析，再退回 nullptr 默认族，避免空字面导致字形不落墨。
+    for (const char* fam : {"DejaVu Sans", "Arial", "Segoe UI", "Times New Roman"}) {
+        if (auto tf = mgr->matchFamilyStyle(fam, style)) return tf;
+    }
     return mgr->matchFamilyStyle(nullptr, style);
 }
 

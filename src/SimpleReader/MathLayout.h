@@ -62,4 +62,11 @@ struct MathRewriteResult {
 // 不可栅格化的保留可读文本 <span class="sr-math-fallback">。raster 为空时全部降级。
 MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster);
 
+// base64 解码（忽略空白；非法字符跳过）；返回解码字节。供图片通道解析 data: URI。
+std::vector<std::uint8_t> b64_decode(const std::string& in);
+
+// 若 url 形如 data:<mediatype>;base64,<payload>，解码 payload 写入 out 并返回 true；
+// 非 data: URI 或解析失败返回 false（out 保持空）。
+bool decode_data_uri(const std::string& url, std::vector<std::uint8_t>& out);
+
 } // namespace srmath

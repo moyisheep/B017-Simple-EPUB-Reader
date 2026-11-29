@@ -421,4 +421,42 @@ MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) 
     return r;
 }
 
+std::vector<std::uint8_t> b64_decode(const std::string& in) {
+    static int T[256];
+    static bool T_init = false;
+    if (!T_init) {
+        std::fill(std::begin(T), std::end(T), -1);
+        const char* S =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i) T[static_cast<unsigned char>(S[i])] = i;
+        T_init = true;
+    }
+    std::vector<std::uint8_t> out;
+    uint32_t v = 0;
+    int bits = 0;
+    for (char c : in) {
+        if (c == '=' || std::isspace(static_cast<unsigned char>(c))) continue;
+        int d = T[static_cast<unsigned char>(c)];
+        if (d < 0) continue;
+        v = (v << 6) | static_cast<uint32_t>(d);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((v >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+bool decode_data_uri(const std::string& url, std::vector<std::uint8_t>& out) {
+    const std::string prefix = "data:";
+    if (url.compare(0, prefix.size(), prefix) != 0) return false;
+    const std::string marker = ";base64,";
+    size_t m = url.find(marker, prefix.size());
+    if (m == std::string::npos) return false;
+    std::string payload = url.substr(m + marker.size());
+    out = b64_decode(payload);
+    return !out.empty();
+}
+
 } // namespace srmath

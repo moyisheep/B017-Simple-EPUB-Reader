@@ -8,6 +8,8 @@
 #include "AppSettings.h"
 #include "JsChapter.h"
 #include "Theme.h"
+#include "MathLayout.h"
+#include "MathRasterSkia.h"
 #include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "Lang.h"
 #include "AccelDefs.h"
@@ -205,7 +207,13 @@ public:
         const std::string key = base + "|" + src;
         if (img_cache_.contains(key)) return;
 
-        auto bin = book_->get_binary(base, src);
+        // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
+        std::vector<std::uint8_t> bin;
+        {
+            std::vector<std::uint8_t> du;
+            if (src && srmath::decode_data_uri(src, du)) bin = std::move(du);
+            else bin = book_->get_binary(base, src);
+        }
         DecodedImg img;
         if (!bin.empty()) {
             std::string low = src;
@@ -2509,6 +2517,20 @@ void render_current_chapter() {
         html = std::move(sr.html);
     }
 
+    // Math 批：自有子集栅格化兜底——<math> 段经中性层排版，Skia 离屏绘成内联 PNG <img>。
+    // math_render="live" 为遗留占位（KaTeX 实时路径未通，见 katex-integration §12.2）；
+    // 默认 static 走栅格位图。超子集 / 光栅失败回退可读纯文本，不伪造图形。
+    if (g_cfg.math_render != "live" && g_host.book) {
+        const auto tok = theme::current();
+        const auto& tc = tok.text_primary;
+        const uint32_t fg = (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |
+                            (uint32_t(tc.g) << 8) | uint32_t(tc.b);
+        auto rw = srmath::rewrite_math(html, [fg](const srmath::MathLayout& l, std::string& uri) {
+            return srmath::raster_layout_png(l, fg, uri);
+        });
+        html = std::move(rw.html);
+    }
+
     // N2：无书时为宿主合成页（主页/错误页），颜色已按 Theme token 适配，关闭文档重映射。
     if (g_host.container) g_host.container->set_host_page(g_host.book == nullptr);
 
@@ -4511,6 +4533,19 @@ void show_preferences_dialog(int initialPage)
     static_cast<wxBoxSizer*>(cardBg->GetSizer())->Add(
         mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     appBox->Add(cardBg, 0, wxALL | wxEXPAND, 8);
+
+    // 数学公式渲染卡片：live=quickjs+KaTeX 实时（遗留占位，当前未通）；static=MathML
+    // 子集自有栅格位图（默认可用路径）。切换后随保存重排当前页。
+    wxFlexGridSizer* gMath = nullptr;
+    auto* cardMath = mk_card(pageAppearance, "dlg.prefs.section.math", gMath);
+    const wxString mathModes[2] = {
+        tr_label("dlg.prefs.math_render_live"),
+        tr_label("dlg.prefs.math_render_static") };
+    auto* mathRender = new wxChoice(cardMath, wxID_ANY, wxDefaultPosition, wxDefaultSize, 2, mathModes);
+    mathRender->SetSelection(g_cfg.math_render == "live" ? 0 : 1);
+    add_row(gMath, mk_label(cardMath, "dlg.prefs.math_render"), mathRender);
+    appBox->Add(cardMath, 0, wxALL | wxEXPAND, 8);
+
     pageAppearance->SetSizer(appBox);
 
     // ============ 页 3：数据与会话 ============
@@ -4630,6 +4665,7 @@ void show_preferences_dialog(int initialPage)
     g_cfg.bg_image_path = std::string(bgPicker->GetPath().utf8_str());
     g_cfg.bg_image_mode = bgMode->GetSelection();
     g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
+    g_cfg.math_render = mathRender->GetSelection() == 0 ? "live" : "static";
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
     // A4-2：有效切换时把旧目录记录文件安全复制到新目录（不移动、不覆盖；下次启动生效）。

@@ -1,4 +1,5 @@
 #include "HeadlessRenderer.h"
+#include "MathLayout.h"
 #include "SoftwareBackend.h"
 #if defined(SR_RENDER_BACKEND_SKIA)
 // 注：HeadlessRenderer.cpp 与 SoftwareBackend.h 同目录，引号包含先命中 render/
@@ -156,7 +157,23 @@ bool render_html_impl(const std::string& html,
     auto metrics = create_software_metrics();
     auto target = create_software_target(width_px, max_height_px);
 #endif
-    if (provider) target->set_image_provider(provider);
+    // 图片通道：先在包装层解析 data:<...>;base64,<payload>（数学栅格位图走内联 URI），
+    // 非 data URI 再透传调用方注入的 provider（文件 / 内存表等）。
+    image_bytes_provider provider_wrapped;
+    if (provider) {
+        provider_wrapped = [&provider](const std::string& url) -> std::vector<std::uint8_t> {
+            std::vector<std::uint8_t> bytes;
+            if (srmath::decode_data_uri(url, bytes)) return bytes;
+            return provider(url);
+        };
+    } else {
+        provider_wrapped = [](const std::string& url) -> std::vector<std::uint8_t> {
+            std::vector<std::uint8_t> bytes;
+            srmath::decode_data_uri(url, bytes);
+            return bytes;
+        };
+    }
+    target->set_image_provider(provider_wrapped);
     HeadlessDocContainer container(metrics.get(), target.get(), width_px, max_height_px);
 
     auto doc = litehtml::document::createFromString(
