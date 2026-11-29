@@ -113,6 +113,63 @@ int main() {
         CHECK(count_of(r2.html, "sr-math-fallback") == 1);
     }
 
+    // 6b) rewrite_math：首段前文保留，且整段 <math> 不残留外层标签
+    {
+        const std::string html =
+            "<p>前文一段</p><h2>公式</h2>"
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">"
+            "<mfrac><mi>a</mi><mi>b</mi></mfrac></math><p>后文一段</p>";
+        auto r = srmath::rewrite_math(html, nullptr);
+        CHECK(r.stats.mathml_blocks == 1);
+        CHECK(r.html.find("前文一段") != std::string::npos);
+        CHECK(r.html.find("后文一段") != std::string::npos);
+        CHECK(r.html.find("公式") != std::string::npos);
+        CHECK(count_of(r.html, "<math") == 0);
+        CHECK(count_of(r.html, "</math>") == 0);
+    }
+
+    // 7) rewrite_svg：可用回调注入 <img class="sr-svg">；空/失败回调保留原始内联标记
+    {
+        const std::string html =
+            "<p>图一 <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\">"
+            "<circle cx=\"20\" cy=\"20\" r=\"16\"/></svg> 尾</p>";
+
+        auto ok_svg = [&](const std::string&, std::string& out) {
+            out = "data:image/png;base64,AAA";
+            return true;
+        };
+        auto r1 = srmath::rewrite_svg(html, ok_svg);
+        CHECK(r1.stats.svg_blocks == 1);
+        CHECK(r1.stats.rendered == 1);
+        CHECK(count_of(r1.html, "<img class=\"sr-svg\"") == 1);
+        CHECK(count_of(r1.html, "<svg") == 0);
+
+        auto r2 = srmath::rewrite_svg(html, nullptr);
+        CHECK(r2.stats.fallback == 1);
+        CHECK(count_of(r2.html, "<svg") == 1);
+
+        auto bad_svg = [&](const std::string&, std::string&) { return false; };
+        auto r3 = srmath::rewrite_svg(html, bad_svg);
+        CHECK(r3.stats.fallback == 1);
+        CHECK(count_of(r3.html, "<svg") == 1);
+    }
+
+    // 8) raster_svg_png：真实 lunasvg 光栅内联 SVG → PNG data URI 非空；空/非法返回 false
+    {
+        const std::string svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\">"
+            "<rect x=\"4\" y=\"4\" width=\"56\" height=\"56\" fill=\"#2a6\"/>"
+            "<circle cx=\"32\" cy=\"32\" r=\"18\" fill=\"#fff\"/></svg>";
+        std::string uri;
+        CHECK(srmath::raster_svg_png(svg, uri));
+        CHECK(uri.rfind("data:image/png;base64,", 0) == 0);
+        CHECK(uri.size() > 40);
+
+        std::string bad;
+        CHECK(!srmath::raster_svg_png("<<<not svg>>>", bad));
+        CHECK(!srmath::raster_svg_png("", bad));
+    }
+
     if (g_fail == 0) std::printf("test_math_raster: OK\n");
     return g_fail == 0 ? 0 : 1;
 }

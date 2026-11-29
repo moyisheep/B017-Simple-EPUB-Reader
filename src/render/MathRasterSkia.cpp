@@ -6,6 +6,8 @@
 #include <cstring>
 #include <vector>
 
+#include <lunasvg.h>
+
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "SkiaMetrics.h"
@@ -123,6 +125,31 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
     std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4);
     SkImageInfo info = SkImageInfo::Make(W, H, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
     if (!surface->readPixels(info, px.data(), W * 4, 0, 0)) return false;
+
+    int png_len = 0;
+    unsigned char* png = stbi_write_png_to_mem(px.data(), W * 4, W, H, 4, &png_len);
+    if (!png || png_len <= 0) return false;
+    std::string png_bytes(reinterpret_cast<const char*>(png), static_cast<size_t>(png_len));
+    std::free(png);
+
+    data_uri_out = "data:image/png;base64," + b64_encode(png_bytes);
+    return true;
+#endif
+}
+
+bool raster_svg_png(const std::string& svg_text, std::string& data_uri_out) {
+#if !defined(SR_MATH_HAS_STB_WRITE)
+    (void)svg_text;
+    return false;
+#else
+    if (svg_text.empty()) return false;
+    auto doc = lunasvg::Document::loadFromData(svg_text.data(), svg_text.size());
+    if (!doc) return false;
+    auto bmp = doc->renderToBitmap();
+    if (!bmp.valid() || bmp.width() <= 0 || bmp.height() <= 0) return false;
+    const int W = bmp.width();
+    const int H = bmp.height();
+    std::vector<uint8_t> px(bmp.data(), bmp.data() + static_cast<size_t>(W) * H * 4);
 
     int png_len = 0;
     unsigned char* png = stbi_write_png_to_mem(px.data(), W * 4, W, H, 4, &png_len);

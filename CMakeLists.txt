@@ -709,6 +709,26 @@ target_include_directories(test_mathml_to_tex PRIVATE
 target_compile_features(test_mathml_to_tex PRIVATE cxx_std_20)
 add_test(NAME mathml_to_tex COMMAND test_mathml_to_tex)
 
+# A5-4：EPUB 字体混淆（IDPF/Adobe）XOR 解密回归（头文件纯算法，无外部依赖）。
+add_executable(test_font_obfuscation
+    src/tests/test_font_obfuscation.cpp
+)
+target_include_directories(test_font_obfuscation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_font_obfuscation PRIVATE cxx_std_20)
+add_test(NAME font_obfuscation COMMAND test_font_obfuscation)
+
+# A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
+add_executable(test_media_fallback
+    src/tests/test_media_fallback.cpp
+)
+target_include_directories(test_media_fallback PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+)
+target_compile_features(test_media_fallback PRIVATE cxx_std_20)
+add_test(NAME media_fallback COMMAND test_media_fallback)
+
 # UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
 add_executable(test_homepage_template
     src/tests/test_homepage_template.cpp
@@ -890,7 +910,7 @@ target_include_directories(test_math_raster PRIVATE
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_math_raster PRIVATE unofficial::skia::skia platform)
+target_link_libraries(test_math_raster PRIVATE unofficial::skia::skia platform lunasvg::lunasvg)
 target_compile_features(test_math_raster PRIVATE cxx_std_20)
 add_test(NAME math_raster COMMAND test_math_raster)
 endif()

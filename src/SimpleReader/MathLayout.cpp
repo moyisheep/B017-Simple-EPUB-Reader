@@ -339,8 +339,9 @@ Box layout(const MNode& n) {
     return layout_seq(n.ch);
 }
 
-bool find_math_block(const std::string& html, size_t& from, size_t& open_end, size_t& close_end) {
-    size_t o = html.find("<math", from);
+bool find_math_block(const std::string& html, size_t& from, size_t& o,
+                      size_t& open_end, size_t& close_end) {
+    o = html.find("<math", from);
     if (o == std::string::npos) return false;
     open_end = html.find('>', o);
     if (open_end == std::string::npos) return false;
@@ -348,7 +349,6 @@ bool find_math_block(const std::string& html, size_t& from, size_t& open_end, si
     size_t c = html.find("</math>", open_end);
     if (c == std::string::npos) return false;
     close_end = c + std::strlen("</math>");
-    from = o;
     return true;
 }
 
@@ -397,9 +397,9 @@ MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) 
 
     std::string out;
     size_t from = 0;
-    size_t open_end = 0, close_end = 0;
-    while (find_math_block(r.html, from, open_end, close_end)) {
-        out.append(r.html, from, open_end - from);
+    size_t o = 0, open_end = 0, close_end = 0;
+    while (find_math_block(r.html, from, o, open_end, close_end)) {
+        out.append(r.html, from, o - from);   // 保留 <math> 之前的全部前文
         std::string block = r.html.substr(open_end, close_end - open_end - std::strlen("</math>"));
         ++r.stats.mathml_blocks;
 
@@ -413,6 +413,69 @@ MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) 
         } else {
             out += "<span class=\"sr-math-fallback\">" + xml_escape(layout.alt) + "</span>";
             ++r.stats.fallback_text;
+        }
+        from = close_end;
+    }
+    out.append(r.html, from, r.html.size() - from);
+    r.html = std::move(out);
+    return r;
+}
+
+namespace {
+// 大小写不敏感定位 `<svg` 开标签（后随空白/`>`/`/`）与 `</svg>` 闭标签。
+size_t find_svg_open(const std::string& html, size_t from) {
+    for (size_t i = from; i + 4 <= html.size(); ++i) {
+        if (html[i] == '<' &&
+            std::tolower(static_cast<unsigned char>(html[i+1])) == 's' &&
+            std::tolower(static_cast<unsigned char>(html[i+2])) == 'v' &&
+            std::tolower(static_cast<unsigned char>(html[i+3])) == 'g') {
+            const char nxt = i + 4 < html.size() ? html[i+4] : '>';
+            if (nxt == ' ' || nxt == '>' || nxt == '/' || nxt == '\t' || nxt == '\n')
+                return i;
+        }
+    }
+    return std::string::npos;
+}
+size_t find_svg_close(const std::string& html, size_t from) {
+    for (size_t i = from; i + 6 <= html.size(); ++i) {
+        if (html[i] == '<' && html[i+1] == '/' &&
+            std::tolower(static_cast<unsigned char>(html[i+2])) == 's' &&
+            std::tolower(static_cast<unsigned char>(html[i+3])) == 'v' &&
+            std::tolower(static_cast<unsigned char>(html[i+4])) == 'g' &&
+            html[i+5] == '>')
+            return i;
+    }
+    return std::string::npos;
+}
+} // namespace
+
+SvgRewriteResult rewrite_svg(const std::string& html, const SvgRasterFn& raster) {
+    SvgRewriteResult r;
+    r.html = html;
+
+    std::string out;
+    size_t from = 0;
+    while (true) {
+        const size_t o = find_svg_open(r.html, from);
+        if (o == std::string::npos) break;
+        const size_t open_end = r.html.find('>', o);
+        if (open_end == std::string::npos) break;
+        const size_t c = find_svg_close(r.html, open_end + 1);
+        if (c == std::string::npos) break;
+        const size_t close_end = c + 6;
+
+        out.append(r.html, from, o - from);
+        const std::string block = r.html.substr(o, close_end - o);
+        ++r.stats.svg_blocks;
+
+        std::string uri;
+        const bool rendered = raster && raster(block, uri);
+        if (rendered) {
+            out += "<img class=\"sr-svg\" src=\"" + uri + "\"/>";
+            ++r.stats.rendered;
+        } else {
+            out += block;   // 后端不可用：保留原始内联标记降级，不伪造图形
+            ++r.stats.fallback;
         }
         from = close_end;
     }

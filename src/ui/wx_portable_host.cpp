@@ -10,6 +10,7 @@
 #include "Theme.h"
 #include "MathLayout.h"
 #include "MathRasterSkia.h"
+#include "MediaFallback.h"
 #include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "Lang.h"
 #include "AccelDefs.h"
@@ -2806,6 +2807,20 @@ void render_current_chapter() {
             return srmath::raster_layout_png(l, fg, uri);
         });
         html = std::move(rw.html);
+    }
+
+    // A5-7：内联 <svg>…</svg> 经 lunasvg 栅格为内联 PNG <img>；后端不可用 / 渲染失败
+    // 保留原始内联标记降级（litehtml 不识别则不绘制，不伪造图形）。
+    if (g_host.book) {
+        auto sw = srmath::rewrite_svg(html, [](const std::string& svg, std::string& uri) {
+            return srmath::raster_svg_png(svg, uri);
+        });
+        html = std::move(sw.html);
+    }
+
+    // A5-5：video/audio/iframe 无后端播放器/浏览器，整体降级为可读占位 span，不留空白块。
+    if (g_host.book) {
+        html = std::move(srhtml::replace_media_placeholders(html).html);
     }
 
     // N2：无书时为宿主合成页（主页/错误页），颜色已按 Theme token 适配，关闭文档重映射。

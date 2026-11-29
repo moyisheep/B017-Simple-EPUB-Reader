@@ -62,6 +62,25 @@ struct MathRewriteResult {
 // 不可栅格化的保留可读文本 <span class="sr-math-fallback">。raster 为空时全部降级。
 MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster);
 
+// 内联 <svg> 栅格回调：把整段 SVG 源码栅格化为可注入 <img> 的 data URI；返回 false
+// 表示后端不可用（lunasvg 缺失/渲染失败），调用方保留原始内联标记降级。
+using SvgRasterFn = std::function<bool(const std::string& svg_text, std::string& data_uri_out)>;
+
+struct SvgRewriteStats {
+    int svg_blocks = 0;
+    int rendered = 0;
+    int fallback = 0;
+};
+
+struct SvgRewriteResult {
+    std::string html;
+    SvgRewriteStats stats;
+};
+
+// 扫描整段 HTML，把内联 <svg>…</svg> 经 raster 栅格化为 <img class="sr-svg" ...>；
+// raster 为空或失败时保留原始内联标记（litehtml 不识别则不绘制，不伪造图形）。
+SvgRewriteResult rewrite_svg(const std::string& html, const SvgRasterFn& raster);
+
 // base64 解码（忽略空白；非法字符跳过）；返回解码字节。供图片通道解析 data: URI。
 std::vector<std::uint8_t> b64_decode(const std::string& in);
 

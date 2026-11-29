@@ -14,4 +14,7 @@ namespace srmath {
 // fg 为 0xAARRGGBB 前景色；透明背景。失败返回 false。
 bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_uri_out);
 
+// 内联 SVG 源码经 lunasvg 光栅为 PNG data URI；失败返回 false（调用方保留内联标记降级）。
+bool raster_svg_png(const std::string& svg_text, std::string& data_uri_out);
+
 } // namespace srmath

@@ -1,4 +1,5 @@
 #include "EPUBBook.h"
+#include "FontObfuscation.h"
 #include "TextUtil.h"
 #include "../SimpleReader/DebugLog.h"
 #include <mutex>
@@ -559,27 +560,12 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
                 const bool is_adobe = alg.find("ns.adobe.com/pdf/enc#RC") != std::string::npos;
                 const size_t N = is_idpf ? 1040 : (is_adobe ? 1024 : 0);
                 if (N > 0) {
-                    const size_t n = std::min<size_t>(N, mf->size());
-                    auto keyByte = [](const std::string& K, size_t i, bool idpf) -> uint8_t {
-                        const size_t klen = K.size();
-                        return static_cast<uint8_t>(K[idpf ? (klen - 1 - (i % klen)) : (i % klen)]);
-                    };
-                    auto looksFont = [](const std::vector<uint8_t>& d) -> bool {
-                        if (d.size() < 4) return false;
-                        return (d[0] == 'O' && d[1] == 'T' && d[2] == 'T' && d[3] == 'O')
-                            || (d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0)
-                            || (d[0] == 't' && d[1] == 'r' && d[2] == 'u' && d[3] == 'e')
-                            || (d[0] == 't' && d[1] == 't' && d[2] == 'c' && d[3] == 'f')
-                            || (d[0] == 'w' && d[1] == 'O' && d[2] == 'F' && d[3] == 'F')
-                            || (d[0] == 'w' && d[1] == 'O' && d[2] == 'F' && d[3] == '2');
-                    };
                     for (const auto& K : m_obf_keys) {
                         if (K.empty()) continue;
-                        std::vector<uint8_t> probe(mf->begin(), mf->begin() + n);
-                        for (size_t i = 0; i < n; ++i)
-                            probe[i] ^= keyByte(K, i, is_idpf);
-                        if (looksFont(probe)) {
-                            std::copy(probe.begin(), probe.end(), mf->begin());
+                        std::vector<uint8_t> probe(mf->begin(), mf->end());
+                        obf::deobfuscate(probe, K, is_idpf);
+                        if (obf::looks_font(probe)) {
+                            mf->swap(probe);
                             break;
                         }
                     }

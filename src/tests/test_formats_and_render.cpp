@@ -188,6 +188,13 @@ int main_impl(const std::vector<std::string>& args) {
             std::ofstream hf(out + "/djvu_page1.html", std::ios::binary);
             hf << html;
             render::render_html_to_ppm(html, out + "/djvu_page1.ppm", 800, 1000);
+            // A5 4a：注入 book provider，离屏走后端解码→合成→读回，隔离 Skia 合成层与
+            // GUI 上屏通道；落盘 PNG 供像素复核（编码层 PNG 为 djvu_page1.png）。
+            auto djvu_provider = [&](const std::string& url) {
+                return djvu.get_binary("", url);
+            };
+            render::render_html_to_png(html, out + "/djvu_page1_offscreen.png", 800, 1000,
+                                       djvu_provider);
             std::cout << "[PASS] DJVUBook: spine=" << djvu.get_spine().size()
                       << " version=" << djvu.get_version()
                       << " page1_png_bytes=" << png.size() << "\n";

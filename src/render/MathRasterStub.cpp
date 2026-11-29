@@ -11,4 +11,8 @@ bool raster_layout_png(const MathLayout&, uint32_t, std::string&) {
     return false;
 }
 
+bool raster_svg_png(const std::string&, std::string&) {
+    return false;
+}
+
 } // namespace srmath
