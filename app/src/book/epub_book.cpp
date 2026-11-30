@@ -29,6 +29,9 @@ static std::mutex s_lruMtx;
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <cctype>
 #include <gumbo.h>
 
 namespace HtmlWordCounter {
@@ -342,6 +345,8 @@ void EPUBBook::clear()
     m_chapter_cache_built = false;
 
     m_ocf_pkg = {};
+    m_fxlW = 0.0f;
+    m_fxlH = 0.0f;
 
     m_current_book_path = "";
 }
@@ -955,6 +960,28 @@ void EPUBBook::parse_encryption() {
 }
 
 
+// F5：解析 EPUB FXL viewport content（"width=1024, height=768"，分隔符兼容
+// 逗号/分号/空白；device-width 等非数值回落 0）。
+static void parse_viewport_content(const char* s, float& w, float& h) {
+    w = h = 0.0f;
+    if (!s) return;
+    std::string low = s;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto grab = [&](const char* key) -> float {
+        size_t p = low.find(key);
+        if (p == std::string::npos) return 0.0f;
+        p += std::strlen(key);
+        while (p < low.size() && (low[p] == ' ' || low[p] == '\t' || low[p] == '=')) ++p;
+        if (p >= low.size()) return 0.0f;
+        char* end = nullptr;
+        const double v = std::strtod(low.c_str() + p, &end);
+        if (end == low.c_str() + p) return 0.0f;  // 非数值（device-width 等）
+        return static_cast<float>(v);
+    };
+    w = grab("width");
+    h = grab("height");
+}
+
 void EPUBBook::parse_opf() {
     auto opf = read_zip_locked(m_ocf_pkg.rootfile);
     if (!opf || opf->empty()) return;
@@ -1031,6 +1058,14 @@ void EPUBBook::parse_opf() {
             const char* prop = it->Attribute("property");
             if (prop && strcmp(prop, "rendition:layout") == 0 && it->GetText())
                 m_ocf_pkg.meta["rendition:layout"] = it->GetText();
+            // F5：FXL 原始版面尺寸 <meta name="viewport" content="width=W, height=H"/>。
+            const char* vname = it->Attribute("name");
+            const char* vcontent = it->Attribute("content");
+            if (vname && vcontent && strcmp(vname, "viewport") == 0) {
+                float vw = 0.0f, vh = 0.0f;
+                parse_viewport_content(vcontent, vw, vh);
+                if (vw > 0.0f && vh > 0.0f) { m_fxlW = vw; m_fxlH = vh; }
+            }
         }
     }
 }

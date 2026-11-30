@@ -82,4 +82,10 @@ public:
     // F6 FXL：rendition:layout=pre-paginated（固定版式电子书），渲染按章节
     // viewport meta 定尺寸、窗口自适应缩放。默认否。
     virtual bool is_fxl() const { return false; }
+
+    // F5 FXL：固定版式原始页面尺寸（CSS px，来自 OPF/viewport meta）。
+    // 返回 true 且 w/h>0 表示可用；默认不支持（只增 API，既有派生类无需改动）。
+    virtual bool get_fxl_page_size(float& width_px, float& height_px) const {
+        width_px = 0.0f; height_px = 0.0f; return false;
+    }
 };

@@ -75,6 +75,7 @@ if(SIMPLEADER_BUILD_WX)
     set(APP_WX_PORTABLE_RENDER
         src/render/skia_backend.cpp
         src/render/skia_metrics.cpp
+        src/render/reading_layout.cpp
         src/math/math_raster_skia.cpp
     )
 

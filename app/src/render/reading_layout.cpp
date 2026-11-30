@@ -1,0 +1,381 @@
+// ============================================================
+// reading_layout.cpp —— 阅读体验功能批 E1 中性布局/状态模块实现
+// 详见 reading_layout.h。零 wx/litehtml 依赖；偏好持久化经 plat 配置目录。
+// ============================================================
+#include "reading_layout.h"
+
+#include "platform.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+
+namespace reading {
+
+// ============================================================
+// F8 AutoScrollController
+// ============================================================
+void AutoScrollController::set_speed_px_per_sec(float v) {
+    speed_ = std::clamp(v, 0.0f, 4000.0f);
+}
+
+void AutoScrollController::set_enabled(bool on) {
+    enabled_ = on;
+    if (!on) accumPx_ = 0.0f;
+}
+
+void AutoScrollController::pause() { manualPaused_ = true; }
+void AutoScrollController::resume() {
+    manualPaused_ = false;
+    lastInteractMs_ = -1;
+}
+
+void AutoScrollController::note_interaction(int64_t now_ms) {
+    lastInteractMs_ = now_ms;
+}
+
+void AutoScrollController::set_interaction_resume_ms(int ms) {
+    resumeAfterMs_ = std::max(0, ms);
+}
+
+void AutoScrollController::reset() {
+    accumPx_ = 0.0f;
+    manualPaused_ = false;
+    lastInteractMs_ = -1;
+}
+
+AutoScrollController::TickResult AutoScrollController::tick(
+    double dt_sec, int64_t now_ms,
+    float viewport_h, float content_h, float scroll_y) {
+    TickResult r;
+    if (!enabled_) { r.paused = true; return r; }
+    if (manualPaused_) { r.paused = true; return r; }
+    // 交互临时暂停：最后一次交互后 resumeAfterMs 内不滚动。
+    if (lastInteractMs_ >= 0 && resumeAfterMs_ > 0 &&
+        now_ms - lastInteractMs_ < static_cast<int64_t>(resumeAfterMs_)) {
+        r.paused = true;
+        return r;
+    }
+
+    const float maxScroll = std::max(0.0f, content_h - viewport_h);
+    if (scroll_y >= maxScroll - 0.5f) {
+        // 已在底部：不产生位移，直接通知宿主安全衔接下一章/页。
+        r.hit_bottom = true;
+        return r;
+    }
+
+    if (dt_sec < 0.0) dt_sec = 0.0;
+    if (dt_sec > 0.1) dt_sec = 0.1;   // 后台切换/卡顿后避免大步跳变
+    accumPx_ += speed_ * static_cast<float>(dt_sec);
+    float dy = std::floor(accumPx_);
+    accumPx_ -= dy;
+    if (dy <= 0.0f) return r;
+
+    const float remain = maxScroll - scroll_y;
+    if (dy >= remain) {
+        dy = std::max(0.0f, remain);
+        r.hit_bottom = true;
+    }
+    r.dy = dy;
+    return r;
+}
+
+// ============================================================
+// F6 双页 spread 几何
+// ============================================================
+int spread_count(int page_count, bool cover_offset) {
+    if (page_count <= 0) return 1;
+    if (cover_offset) {
+        const int rest = page_count - 1;
+        return 1 + (rest > 0 ? (rest + 1) / 2 : 0);  // ceil(rest/2)
+    }
+    return (page_count + 1) / 2;
+}
+
+int first_page_of_spread(int spread_index, bool cover_offset) {
+    if (spread_index < 0) return -1;
+    if (cover_offset) {
+        if (spread_index == 0) return 0;
+        return 2 * spread_index - 1;   // s=1 -> 1, s=2 -> 3
+    }
+    return 2 * spread_index;
+}
+
+int spread_index_for_page(int page, bool cover_offset) {
+    if (page < 0) return 0;
+    if (cover_offset) {
+        if (page == 0) return 0;
+        return 1 + (page - 1) / 2;
+    }
+    return page / 2;
+}
+
+SpreadLayout compute_spread(int page_count, float view_w, float view_h,
+                            float page_aspect, bool cover_offset, bool rtl,
+                            bool fit_width, int spread_index, float gap) {
+    SpreadLayout out;
+    out.spread_count = spread_count(page_count, cover_offset);
+    out.spread_index = std::clamp(spread_index, 0, out.spread_count - 1);
+
+    const float margin = std::max(4.0f, gap);
+    const float availW = std::max(1.0f, view_w - 2.0f * margin);
+    const float availH = std::max(1.0f, view_h - 2.0f * margin);
+    const float slotW = (availW - gap) * 0.5f;
+    const float slotH = availH;
+
+    const int first = first_page_of_spread(out.spread_index, cover_offset);
+    // 收集本 spread 的页（最多 2 页）；末页奇数时对侧为 -1 空白。
+    // 封面偏移模式下 spread0 仅封面单页（其后才是 (1,2)(3,4)… 配对），不与第 1 页配对。
+    int pages[2] = {-1, -1};
+    int n = 0;
+    if (first >= 0 && first < page_count) {
+        pages[n++] = first;
+        const bool coverSpread0 = cover_offset && out.spread_index == 0;
+        const int second = coverSpread0 ? page_count : first + 1;
+        if (second < page_count) pages[n++] = second;
+    }
+    const bool single = (n == 1);
+    out.cover_single = single && cover_offset && out.spread_index == 0;
+
+    // 槽位矩形（LTR：先读位=左；RTL：先读位=右）。
+    auto slot_rect = [&](int slot_index /*0=先读位,1=次位*/) -> std::pair<float, float> {
+        if (rtl) {
+            // 先读位在右，次位在左。
+            return slot_index == 0
+                       ? std::make_pair(margin + slotW + gap, margin)
+                       : std::make_pair(margin, margin);
+        }
+        return slot_index == 0
+                   ? std::make_pair(margin, margin)
+                   : std::make_pair(margin + slotW + gap, margin);
+    };
+
+    for (int i = 0; i < n; ++i) {
+        const int page = pages[i];
+        // 单页（封面/末页）始终放先读位；双页时 i=0 先读位、i=1 次位。
+        const int slotIndex = single ? 0 : i;
+        auto [sx, sy] = slot_rect(slotIndex);
+        SpreadSlot s;
+        s.page = page;
+        s.cover = out.cover_single && i == 0;
+        s.primary = (slotIndex == 0);
+
+        float drawW = slotW, drawH = slotH;
+        if (page_aspect > 0.0f) {
+            // page_aspect = 页宽/页高。
+            float scale;
+            if (fit_width) {
+                // 适宽优先：宽度填满槽，高度按比例；若超高则回退 contain。
+                scale = std::min(slotW / page_aspect, slotH / 1.0f);
+            } else {
+                scale = std::min(slotW / page_aspect, slotH / 1.0f);
+            }
+            drawW = page_aspect * scale;
+            drawH = 1.0f * scale;
+        }
+        s.w = drawW;
+        s.h = drawH;
+        s.x = sx + (slotW - drawW) * 0.5f;
+        s.y = sy + (slotH - drawH) * 0.5f;
+        out.slots.push_back(s);
+    }
+    return out;
+}
+
+// ============================================================
+// F18 竖排
+// ============================================================
+std::u32string decode_utf8(const std::string& utf8) {
+    std::u32string out;
+    out.reserve(utf8.size());
+    for (size_t i = 0; i < utf8.size();) {
+        unsigned char b = static_cast<unsigned char>(utf8[i]);
+        uint32_t cp = 0;
+        int len = 1;
+        if (b < 0x80) { cp = b; len = 1; }
+        else if ((b & 0xE0) == 0xC0) { cp = b & 0x1F; len = 2; }
+        else if ((b & 0xF0) == 0xE0) { cp = b & 0x0F; len = 3; }
+        else if ((b & 0xF8) == 0xF0) { cp = b & 0x07; len = 4; }
+        else { out.push_back(U'\uFFFD'); ++i; continue; }
+        bool ok = true;
+        for (int k = 1; k < len; ++k) {
+            if (i + k >= utf8.size() ||
+                (static_cast<unsigned char>(utf8[i + k]) & 0xC0) != 0x80) {
+                ok = false; break;
+            }
+            cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3F);
+        }
+        if (!ok) { out.push_back(U'\uFFFD'); ++i; continue; }
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            out.push_back(U'\uFFFD');
+        } else {
+            out.push_back(static_cast<char32_t>(cp));
+        }
+        i += static_cast<size_t>(len);
+    }
+    return out;
+}
+
+bool is_cjk_punctuation(uint32_t cp) {
+    // CJK 标点/全角符号常见区间（含竖排标点）。
+    if (cp >= 0x3000 && cp <= 0x303F) return true;  // CJK 符号和标点（。、「」等）
+    if (cp >= 0xFF00 && cp <= 0xFFEF) return true;  // 全角形式（，：；！？等）
+    switch (cp) {
+        case 0x2014: case 0x2026: case 0x2018: case 0x2019:
+        case 0x201C: case 0x201D: case 0x2022: return true;
+        default: return false;
+    }
+}
+
+VerticalLayout layout_vertical(const std::u32string& text,
+                               float col_height, float font_size,
+                               float line_height, float col_gap,
+                               float origin_right_x, bool upright_latin) {
+    VerticalLayout out;
+    if (font_size <= 0.0f || col_height <= 0.0f) return out;
+    const float stepY = font_size * std::max(1.0f, line_height);
+    const float colW = font_size;                 // 全角 em 列宽
+    const float topPad = font_size * 0.15f;
+
+    // 1) 先按列分段（阅读顺序：第一列 = 最右列）。
+    struct ColBuf { std::vector<VerticalGlyph> glyphs; float y = 0.0f; };
+    std::vector<ColBuf> cols;
+    ColBuf cur;
+    cur.y = topPad;
+    auto new_col = [&]() {
+        if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
+        cur = ColBuf{};
+        cur.y = topPad;
+    };
+
+    for (char32_t ch : text) {
+        if (ch == U'\n') { new_col(); continue; }
+        if (ch == U'\r' || ch == U'\t') continue;
+        if (ch == U' ') {
+            // 半角空格：竖排中占半个 em 的纵向步进，不绘制。
+            cur.y += stepY * 0.5f;
+            if (cur.y > col_height) new_col();
+            continue;
+        }
+        if (cur.y + stepY > col_height && !cur.glyphs.empty()) new_col();
+
+        VerticalGlyph g;
+        g.cp = static_cast<uint32_t>(ch);
+        g.latin = !upright_latin && ch < 0x80;
+        g.y = cur.y;
+        if (is_cjk_punctuation(g.cp)) g.y += font_size * 0.10f;  // 竖排标点视觉居中
+        cur.glyphs.push_back(g);
+        cur.y += stepY;
+    }
+    if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
+    if (cols.empty()) return out;
+
+    // 2) 从右向左分配列 x（index 0 = 最右）。
+    out.columns.resize(cols.size());
+    float maxBottom = 0.0f;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        VerticalColumn& vc = out.columns[i];
+        vc.x = origin_right_x - colW - static_cast<float>(i) * (colW + col_gap);
+        vc.top = topPad;
+        vc.bottom = cols[i].y;
+        maxBottom = std::max(maxBottom, vc.bottom);
+        for (auto& g : cols[i].glyphs) {
+            g.x = vc.x;  // 字形左上角 x；宿主 draw_text 基线 = y + ascent
+            vc.glyphs.push_back(g);
+        }
+    }
+    out.width = static_cast<float>(cols.size()) * colW +
+                static_cast<float>(cols.size() - 1) * col_gap;
+    out.height = maxBottom;
+    return out;
+}
+
+// ============================================================
+// F5 FXL 适配
+// ============================================================
+FxlFit compute_fxl_fit(float page_w, float page_h,
+                       float view_w, float view_h,
+                       bool dual, float gap) {
+    FxlFit f;
+    f.dual = dual;
+    if (page_w <= 0.0f || page_h <= 0.0f || view_w <= 0.0f || view_h <= 0.0f) {
+        f.scale = 1.0f;
+        f.page_w = page_w; f.page_h = page_h;
+        f.draw_x = 0.0f; f.draw_y = 0.0f;
+        f.slot_w = view_w; f.slot_h = view_h;
+        return f;
+    }
+    const float margin = std::max(4.0f, gap);
+    if (dual) {
+        const float slotW = (view_w - 2.0f * margin - gap) * 0.5f;
+        const float slotH = view_h - 2.0f * margin;
+        f.slot_w = slotW; f.slot_h = slotH;
+        f.scale = std::min(slotW / page_w, slotH / page_h);
+        f.page_w = page_w * f.scale;
+        f.page_h = page_h * f.scale;
+        // 主槽 = 左槽（LTR；RTL 由宿主镜像），居中绘制。
+        f.draw_x = margin + (slotW - f.page_w) * 0.5f;
+        f.draw_y = margin + (slotH - f.page_h) * 0.5f;
+    } else {
+        f.slot_w = view_w - 2.0f * margin;
+        f.slot_h = view_h - 2.0f * margin;
+        f.scale = std::min(f.slot_w / page_w, f.slot_h / page_h);
+        f.page_w = page_w * f.scale;
+        f.page_h = page_h * f.scale;
+        f.draw_x = margin + (f.slot_w - f.page_w) * 0.5f;
+        f.draw_y = margin + (f.slot_h - f.page_h) * 0.5f;
+    }
+    return f;
+}
+
+// ============================================================
+// ReadingViewPrefs（独立 ini，plat::config_dir）
+// ============================================================
+namespace {
+std::string prefs_path() {
+    return plat::config_dir() + "reading_view.ini";
+}
+}  // namespace
+
+ReadingViewPrefs ReadingViewPrefs::load() {
+    ReadingViewPrefs p;
+    FILE* f = plat::fopen_utf8(prefs_path().c_str(), "rb");
+    if (!f) return p;
+    char line[256];
+    while (std::fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        // 去首尾空白/换行。
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' ||
+                             s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        size_t eq = s.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = s.substr(0, eq);
+        std::string v = s.substr(eq + 1);
+        auto trim = [](std::string t) {
+            size_t a = t.find_first_not_of(" \t");
+            size_t b = t.find_last_not_of(" \t");
+            if (a == std::string::npos) return std::string();
+            return t.substr(a, b - a + 1);
+        };
+        k = trim(k); v = trim(v);
+        const bool on = (v == "1" || v == "true" || v == "yes");
+        if (k == "two_page") p.two_page = on;
+        else if (k == "vertical") p.vertical = on;
+        else if (k == "fxl_dual") p.fxl_dual = on;
+    }
+    std::fclose(f);
+    return p;
+}
+
+void ReadingViewPrefs::save() const {
+    FILE* f = plat::fopen_utf8(prefs_path().c_str(), "wb");
+    if (!f) return;
+    std::fprintf(f, "two_page=%d\n", two_page ? 1 : 0);
+    std::fprintf(f, "vertical=%d\n", vertical ? 1 : 0);
+    std::fprintf(f, "fxl_dual=%d\n", fxl_dual ? 1 : 0);
+    std::fclose(f);
+}
+
+} // namespace reading

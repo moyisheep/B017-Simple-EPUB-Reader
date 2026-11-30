@@ -95,6 +95,20 @@ public:
         return it != m_ocf_pkg.meta.end() && it->second == "pre-paginated";
     }
 
+    // F5 FXL：原始版面尺寸（CSS px），来自 OPF <meta name="viewport"
+    // content="width=W, height=H">；未声明时返回 false（宿主回退自适应缩放）。
+    bool get_fxl_page_size(float& width_px, float& height_px) const override
+    {
+        if (m_fxlW > 0.0f && m_fxlH > 0.0f) {
+            width_px = m_fxlW;
+            height_px = m_fxlH;
+            return true;
+        }
+        width_px = 0.0f;
+        height_px = 0.0f;
+        return false;
+    }
+
     void clear() override;
 
 
@@ -105,6 +119,8 @@ public:
     ~EPUBBook();
 private:
     OCFPackage m_ocf_pkg;                     // 解析结果
+    float m_fxlW = 0.0f;                      // F5 FXL 原始版面宽（CSS px，OPF viewport）
+    float m_fxlH = 0.0f;                      // F5 FXL 原始版面高（CSS px）
     std::string m_current_book_path = "";
     std::string m_current_html_path = "";
     mz_zip_archive zip = {};

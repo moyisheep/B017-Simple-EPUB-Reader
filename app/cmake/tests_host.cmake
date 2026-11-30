@@ -186,3 +186,40 @@ if(SIMPLEADER_BUILD_WX)
     target_compile_features(test_host_image_util PRIVATE cxx_std_20)
     add_test(NAME host_image_util COMMAND test_host_image_util)
 endif()
+
+# E1 阅读体验功能批：F8 自动滚屏状态机 / F6 双页几何 / F18 竖排布局（含 Skia
+# 离屏真实像素断言）/ F5 FXL 适配 / 视图偏好 ini 持久化。中性模块
+# src/render/reading_layout.cpp 零 wx 依赖，测试直接编入 Skia 后端做像素回归。
+add_executable(test_reading_features
+    src/tests/test_reading_features.cpp
+    src/render/reading_layout.cpp
+    src/render/skia_backend.cpp
+    src/render/skia_metrics.cpp
+    src/render/headless_renderer.cpp
+    src/math/math_layout.cpp
+    src/math/math_raster_skia.cpp
+)
+target_include_directories(test_reading_features PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_reading_features PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_reading_features PRIVATE core unofficial::skia::skia platform)
+target_compile_features(test_reading_features PRIVATE cxx_std_20)
+add_test(NAME reading_features COMMAND test_reading_features)
+# 混合 triplet（x64-windows-rel 取 skia，CMAKE_PREFIX_PATH=x64-windows 取 miniz/tinyxml2）
+# 下 vcpkg applocal 只复制 skia 树 DLL；miniz/tinyxml2 来自另一 prefix，需显式拷到 exe 目录，
+# 否则裸 ctest 启动报 0xc0000135。CMake 3.20 无 TARGET_RUNTIME_DLLS，按导入目标精确拷贝。
+if(WIN32)
+    foreach(_sr_e1_dep miniz::miniz tinyxml2::tinyxml2)
+        if(TARGET ${_sr_e1_dep})
+            add_custom_command(TARGET test_reading_features POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "$<TARGET_FILE:${_sr_e1_dep}>"
+                        "$<TARGET_FILE_DIR:test_reading_features>")
+        endif()
+    endforeach()
+endif()
