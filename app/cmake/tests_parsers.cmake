@@ -51,26 +51,21 @@ target_compile_features(debt_s2_probe PRIVATE cxx_std_20)
 # 多格式书籍 + 渲染集成回归：fixture 驱动（sample.txt/html/mobi/chm/cbr/djvu/pdf，
 # 目录由 argv[1] / SR_TEST_FIXTURES 指定，默认 <temp>/sr_test_fixtures）。
 # fixture 缺失的分区打印 [SKIP] 跳过，存在的分区照常断言；产物在 test-output/。
+# 2026-12-01 SoftwareBackend 退役（baeef75）后统一 Skia 后端：镜像 tests_render.cmake
+# 的 test_headless_render 接线——编译 skia_backend/skia_metrics/math_raster_skia，
+# 定义 SR_RENDER_BACKEND_SKIA=1，链接 unofficial::skia::skia（传递 skia 头包含路径）。
+# test_formats_and_render.cpp 本身无 software 符号（仅调用 headless_renderer 的
+# render_html_to_ppm/png 与 theme/book 接口），无需改测试主体。
 # ---------------------------------------------------------------------------
-# 源文件按 EXISTS 过滤：并行 Agent 正在退役 SoftwareBackend（software_backend.cpp
-# 已移入 残留待删/），在途期间该文件可能暂时缺失；过滤可保证 configure/generate
-# 不被域外 render 改动阻塞。test_formats_and_render.cpp 仅依赖 headless_renderer。
-set(SR_FAR_SOURCES
+add_executable(test_formats_and_render
     src/tests/test_formats_and_render.cpp
-    src/render/software_backend.cpp
+    src/render/skia_backend.cpp
+    src/render/skia_metrics.cpp
     src/render/headless_renderer.cpp
     src/theme/theme.cpp
     src/math/math_layout.cpp
+    src/math/math_raster_skia.cpp
 )
-set(SR_FAR_SOURCES_KEEP "")
-foreach(_src IN LISTS SR_FAR_SOURCES)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
-        list(APPEND SR_FAR_SOURCES_KEEP "${_src}")
-    else()
-        message(STATUS "tests_parsers: skip missing source ${_src} (in-flight retirement)")
-    endif()
-endforeach()
-add_executable(test_formats_and_render ${SR_FAR_SOURCES_KEEP})
 target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/book
@@ -81,7 +76,8 @@ target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform     # platform.h（test 引用的跨平台工具头）
     ${STB_INCLUDE_DIR}
 )
-target_link_libraries(test_formats_and_render PRIVATE core)
+target_compile_definitions(test_formats_and_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_formats_and_render PRIVATE core unofficial::skia::skia)
 target_compile_features(test_formats_and_render PRIVATE cxx_std_20)
 add_test(NAME formats_and_render COMMAND test_formats_and_render
          ${SR_TESTDATA_DIR}/fixtures)
