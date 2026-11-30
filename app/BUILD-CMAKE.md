@@ -22,7 +22,7 @@ SimpleReader/
 │  ├─ CMakePresets.json
 │  ├─ vcpkg.json
 │  ├─ README.md / LICENSE / NOTICE / BUILD-CMAKE.md / .gitignore
-│  └─ build-win/        #   本机验证构建树（gitignore，不入库）
+│  └─ build-win-skia/   #   ★ 主构建树（Skia 唯一后端，gitignore，不入库）；旧 build-win/（software 后端）退役失效
 ├─ testdata/            # ★ 测试样本与 fixture（与 app/ 同级，见第 2 节）
 ├─ docs/                # 项目文档（含 docs/reorg-map-2026-11-30.md 结构映射清单）
 ├─ 残留待删/            # 构建残留 / 旧工程文件归集（只移动、不删除，待后续清理）
@@ -63,6 +63,12 @@ SimpleReader/
   wxwidgets / qjs(quickjs-ng) / cmark-gfm / blake3 / lunasvg / tinyxml2 / miniz /
   freetype / sqlite3 / boost 等。当前为 **classic 模式（`VCPKG_MANIFEST_MODE=OFF`）**，
   保持现状即可构建，不要切 manifest 模式。
+- **Skia 为唯一渲染后端（2026-11-30 SoftwareBackend 退役后）**：两平台均
+  `find_package(unofficial-skia CONFIG REQUIRED)`，**缺失即 configure 硬失败**，不再有
+  software/auto 回退。Windows 用**混合 triplet**：`x64-windows-rel` 取 unofficial-skia/
+  skia.dll 及其伴随 DLL，`CMAKE_PREFIX_PATH` 指向 `x64-windows` 取 wxwidgets/quickjs/
+  cmark-gfm（配方见第 9 节，preset `windows-x64-skia-release`）。Linux 用 vcpkg `x64-linux`
+  或直编脚本 `app/cmake/skia-linux-build.sh`（见第 9 节）。
 - **`VCPKG_ROOT` 会话级设置**：仅在当前 PowerShell 窗口设置，**不改系统环境变量、不改 PATH**：
 
   ```powershell
@@ -74,9 +80,10 @@ SimpleReader/
 
 ---
 
-## 4. 配置 / 构建 / 测试（Windows，PowerShell）
+## 4. 配置 / 构建 / 测试（Windows，PowerShell，Skia 唯一后端）
 
-以下命令均在 **`app/` 目录**内执行；构建树为 `app/build-win`（已加入 `app/.gitignore`）。
+以下命令均在 **`app/` 目录**内执行；主构建树为 `app/build-win-skia`（已加入 `app/.gitignore`）。
+旧的 `app/build-win`（software 后端）在 SoftwareBackend 退役后**失效**，不再作为主树。
 
 ```powershell
 # 0) 会话级环境（每个新 PowerShell 窗口都要先设）
@@ -84,32 +91,39 @@ $env:VCPKG_ROOT = "C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg"
 $cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleReader\app"
 
-# 1) 全新 configure（Release；VS2019 多配置生成器，Debug/Release 共用 build-win）
-& $cmake -S . -B build-win -G "Visual Studio 16 2019" -A x64 `
+# 1) configure（Release；VS2019 多配置生成器；混合 triplet 取 skia + x64-windows 依赖）
+& $cmake -S . -B build-win-skia -G "Visual Studio 16 2019" -A x64 `
   -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
-  -DVCPKG_TARGET_TRIPLET=x64-windows `
+  -DVCPKG_TARGET_TRIPLET=x64-windows-rel `
+  -DCMAKE_PREFIX_PATH="$env:VCPKG_ROOT/installed/x64-windows" `
   -DVCPKG_MANIFEST_MODE=OFF `
-  -DSIMPLEADER_BACKEND=auto `
+  -DSIMPLEADER_BACKEND=skia `
   -DSIMPLEADER_ENABLE_JS=ON `
   -DSIMPLEADER_BUILD_WX=ON
 
 # 2) Release 全量构建（app_wx.exe + 全部已启用测试 exe）
-& $cmake --build build-win --config Release --parallel
+& $cmake --build build-win-skia --config Release --parallel
 
 # 3) 全量 CTest（VS 多配置生成器必须带 -C Release）
-& $cmake -E chdir build-win ctest -C Release --output-on-failure
+& $cmake -E chdir build-win-skia ctest -C Release --output-on-failure
 # 或直接用同目录 ctest.exe：
 #   & "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" -C Release --output-on-failure
 ```
 
-### 4.1 使用 Preset（等价写法）
+> 若 `app_wx.exe` 最终链接报 LNK1104（文件被运行中的 SimpleReader 进程占用），**不要杀用户进程**：
+> 测试目标（CTest）不依赖 app_wx，可先构建/运行测试；待进程退出后单独重链 app_wx 即可。
+
+### 4.1 使用 Preset（等价写法，推荐）
 
 ```powershell
-# Windows（构建树 app/build-cmake；preset 内工具链走 $env:VCPKG_ROOT）
-& $cmake --preset windows-x64-release
-& $cmake --build --preset windows-x64-release
-& $cmake -E chdir build-cmake ctest -C Release --output-on-failure
+# Windows Skia 混合 triplet（构建树 app/build-win-skia；preset 内工具链走 $env:VCPKG_ROOT）
+& $cmake --preset windows-x64-skia-release
+& $cmake --build --preset windows-x64-skia-release
+& $cmake -E chdir build-win-skia ctest -C Release --output-on-failure
 ```
+
+> 旧 `windows-x64-release` preset（纯 `x64-windows`）因该 triplet 无 unofficial-skia，
+> 在 Skia 强制 REQUIRED 后会 configure 硬失败；请改用 `windows-x64-skia-release`。
 
 ### 4.2 Linux / WSL（新增 preset，本机 Windows 不执行）
 
@@ -135,7 +149,7 @@ cmake --build --preset wsl-x64-release
 
 | 文件 | 职责 |
 |---|---|
-| `cmake/deps.cmake` | git 短哈希注入、MSVC/非 MSVC 编译选项、UNICODE 字符集、渲染后端选择（auto/software/skia）与 skia 转发头生成、vcpkg/系统依赖 `find_package`、stb/toml++ 路径、quickjs-ng(JS) 开关 |
+| `cmake/deps.cmake` | git 短哈希注入、MSVC/非 MSVC 编译选项、UNICODE 字符集、Skia 唯一后端（unofficial-skia REQUIRED，缺失硬失败）、vcpkg/系统依赖 `find_package`、stb/toml++ 路径、quickjs-ng(JS) 开关 |
 | `cmake/core.cmake` | 静态库 `core`（Book + litehtml + 内嵌 gumbo + MML2SVG）、`recorder`、`sr_js`、`platform` |
 | `cmake/app_wx.cmake` | 唯一主壳 `app_wx`（WIN32 GUI 分支 / Linux 分支；POST_BUILD 部署 pdfium.dll、lang、res） |
 | `cmake/tests.cmake` | `enable_testing()`、`SR_TESTDATA_DIR` 变量、include 四个测试分域文件 |
@@ -152,7 +166,7 @@ cmake --build --preset wsl-x64-release
 |---|---|
 | `tests_parsers.cmake` | `test_mathml_to_tex`、`test_font_obfuscation`、`test_media_fallback`、`test_hardening`、`debt_s2_probe`（非 CTest）、`test_formats_and_render` |
 | `tests_djvu.cmake` | （空桩；多格式集成在 `test_formats_and_render`） |
-| `tests_render.cmake` | `test_headless_render`、`test_skia_render`（SKIA 门控）、`test_math_raster`（SKIA 门控）、`test_perf_baseline`（非 CTest） |
+| `tests_render.cmake` | `test_headless_render`（Skia 后端，保留 TXTBook 章节用例）、`test_skia_render`（Skia + 平台分目录 golden 基准）、`test_math_raster`、`test_perf_baseline`（非 CTest，Skia） |
 | `tests_host.cmake` | `test_utf`、`test_settings_toml`、`test_homepage_template`、`test_fullbook_search`、`test_selection_model`、`test_palette_catalog`、`test_breadcrumbs`、`test_locale_fallback`、`test_recorder_migration`、`test_jsproto`、`test_js_chapter`；另含 Linux 门控 `test_linux_book_smoke` |
 
 > 后续多个并行任务各自只改自己的分域文件（`tests_parsers/djvu/render/host.cmake`），
@@ -169,14 +183,21 @@ cmake --build --preset wsl-x64-release
 - **gumbo**：vcpkg 端口无 CMake config，`core` 按 litehtml.vcxproj 内嵌编译 gumbo C 源码，不链接 vcpkg gumbo。
 - **JS 引擎**：`SIMPLEADER_ENABLE_JS=ON` 时经 vcpkg `qjs`（quickjs-ng）启用 `sr_js` 与
   `test_jsproto`/`test_js_chapter`；找不到 qjs 时自动降级为不执行脚本（仅 WARNING）。
-- **渲染后端**：`SIMPLEADER_BACKEND=auto`（默认）在 Windows 探测不到 unofficial-skia 时
-  回退 software（GUI 走 D2D 主路径）；Linux 探测 skia，找不到回退 software。
+- **渲染后端（唯一 Skia）**：SoftwareBackend 已于 2026-11-30 退役（源文件 `git mv` 至
+  `../残留待删/retired-software-backend/`，保留相对结构、未物理删除）。`deps.cmake` 两平台
+  强制 `find_package(unofficial-skia CONFIG REQUIRED)`，`SIMPLEADER_BACKEND` 被 `FORCE` 为 `skia`；
+  无 auto/software 回退、无 skia_shim 转发头生成。应用自身不再直接链接 Freetype（freetype 经
+  skia/harfbuzz 传递进入运行时 DLL 闭包）。
 
 ---
 
 ## 7. 本机验证记录（2026-11-30，app/build-win，VS2019 自带 cmake）
 
 > 本节由重组验证实际执行后回填，见 `docs/reorg-map-2026-11-30.md` 的构建/CTest 证据摘要。
+>
+> **2026-11-30 退役更新**：本节 software 树（build-win，17/17）为 SoftwareBackend 退役前的历史记录；
+> Skia 唯一后端退役后的实测（构建 / CTest / DLL 闭包 / 挂起项）见
+> `../docs/backend-retirement-2026-11-30.md`，主构建树为 `app/build-win-skia`。
 
 - configure：✅ 退出码 0（VS2019 MSVC 19.29，software 后端，`SR_TESTDATA_DIR=app/../testdata`）。
 - Release 全量构建：✅ EXIT 0；产物 20 个 EXE / 25 个 DLL（见第 10 节）。
@@ -213,7 +234,10 @@ powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 `
 
 ---
 
-## 9. skia 双后端混合 triplet 配方
+## 9. Skia 唯一后端：Windows 混合 triplet 配方（主路线）与 Linux 获取
+
+> 2026-11-30 SoftwareBackend 退役后，本节配方即**唯一** Windows 构建路线；`app/build-win-skia`
+> 为主构建树。等价 preset：`windows-x64-skia-release`（见 §4.1）。
 
 本机 `x64-windows-rel` 有 unofficial-skia/skia.dll + icu/harfbuzz/图像依赖（26 DLL），
 缺 wxwidgets/quickjs/cmark-gfm；`x64-windows` 依赖全（113 DLL）但无 skia。混合配方：
@@ -237,11 +261,52 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
   --test-dir build-win-skia -C Release --output-on-failure
 ```
 
-- 验证结果：22 EXE / 30 DLL，CTest 19/19（含 `test_skia_render`、`test_math_raster`）；
-  `skia.dll/harfbuzz*.dll` 仅在 skia 树，software 树零命中。
+- 退役前基线（2026-11-30 重组后、SoftwareBackend 退役前）：22 EXE / 30 DLL，CTest 19/19
+  （含 `test_skia_render`、`test_math_raster`）；`skia.dll/harfbuzz*.dll` 仅在 skia 树。
+  退役后的 EXE/DLL/CTest 实测数以 `../docs/backend-retirement-2026-11-30.md` 为准。
 - 部署脚本 `deploy_runtime_dlls.cmake` 已适配混合 triplet：同名 DLL 多目录冲突非致命
   （`CONFLICTING_DEPENDENCIES_PREFIX`），`DIRECTORIES` 仅放 vcpkg bin 根，roots 去重保序。
 - quickjs 在本机为静态链接，运行期无需 quickjs.dll。
+
+### 9.1 Linux 预编译 Skia 获取 / 安装（二选一）
+
+Linux 同样强制 `unofficial-skia CONFIG REQUIRED`。两种获取方式：
+
+**方式 A：vcpkg `x64-linux`（推荐，与 Windows 同源）**
+
+```bash
+export VCPKG_ROOT=/path/to/vcpkg
+# 经典模式（与 Windows 一致 VCPKG_MANIFEST_MODE=OFF）：先安装 skia 及其依赖
+"$VCPKG_ROOT/vcpkg" install unofficial-skia:x64-linux
+# 配置 / 构建 / 测试（preset 见 §4.2，构建树 app/build-linux）
+cmake --preset linux-x64-release
+cmake --build --preset linux-x64-release
+ctest --test-dir build-linux --output-on-failure
+```
+
+**方式 B：直编 Skia 134（绕过 vcpkg x64-linux 的依赖构建/磁盘压力）**
+
+活动脚本已固化在 `app/cmake/skia-linux-build.sh`（原 `残留待删/build-cmake/skia-linux-build.sh`）：
+
+```bash
+# 1) 系统依赖（apt，Debian/Ubuntu）
+sudo apt-get install -y build-essential ninja-build pkg-config \
+  libfreetype-dev libfontconfig1-dev zlib1g-dev libpng-dev
+# 2) 准备 ~/skia-src（解包 google-skia aefbd940  tar.gz）与 Linux gn（~/gn-src/out/gn）
+# 3) 直编并安装到 ~/skia-install（include/skia + lib/libskia.a + unofficial-skiaConfig.cmake）
+bash app/cmake/skia-linux-build.sh
+# 4) 接入 CMake（CMAKE_PREFIX_PATH 指向直编产物；其余 wx/quickjs 等仍由 vcpkg/系统提供）
+cmake -S app -B app/build-linux -G "Unix Makefiles" \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_TARGET_TRIPLET=x64-linux -DVCPKG_MANIFEST_MODE=OFF \
+  -DCMAKE_PREFIX_PATH="$HOME/skia-install" -DSIMPLEADER_BACKEND=skia
+cmake --build app/build-linux --config Release -j
+```
+
+> 直编脚本生成的手写 `unofficial-skiaConfig.cmake` 以 `unofficial::skia::skia` 目标名对齐
+> vcpkg，`INTERFACE_LINK_LIBRARIES` 仅用原始库名（freetype/fontconfig/z/png/dl），不依赖
+> `Freetype::Freetype` CMake 目标。Linux 侧若 skia 依赖缺失且无法在免确认、合理代价内补齐，
+> 按 `../docs/backend-retirement-2026-11-30.md` 的挂起清单登记，不阻塞 Windows 交付。
 
 ---
 
@@ -265,8 +330,8 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
   完整线索 / dump / cdb 脚本 / 复现与重启排查见
   [`../docs/known-issue-home-idle-exception-2026-11-30.md`](../docs/known-issue-home-idle-exception-2026-11-30.md)。
   验证脚本已将其隔离为 KNOWN-SUSPENDED，勿与新增异常混淆。
-- **退出期静态析构崩溃（已修，保留）**：`software_backend.cpp` / `skia_metrics.cpp` 的函数内 static 单例
-  改为堆上永不释放（`static auto* reg = new T(); return *reg;`），修复退出时 `delete_font` 访问已销毁 map；
-  software 重建 + CTest 17/17 验证通过。
+- **退出期静态析构崩溃（已修，保留）**：历史上 `software_backend.cpp` / `skia_metrics.cpp` 的函数内
+  static 单例改为堆上永不释放（`static auto* reg = new T(); return *reg;`），修复退出时 `delete_font`
+  访问已销毁 map；SoftwareBackend 退役后该修复在 `skia_metrics.cpp` 中继续生效。
 - 结构重组完整映射、残留清单、双后端证据与挂起事项见
   [`../docs/reorg-map-2026-11-30.md`](../docs/reorg-map-2026-11-30.md)。

@@ -39,67 +39,22 @@ if(WIN32)
 endif()
 
 # ---------------------------------------------------------------------------
-# 渲染后端选择（batch26 / 跨平台步骤 5 阶段 A）
-#   SIMPLEADER_BACKEND = auto | software | skia（默认 auto，回滚开关 = 显式 software）：
-#     auto    ：Windows→software（D2D 主路径不变）；Linux→探测 unofficial-skia，
-#               找到即用 skia，找不到回退 software（并提示）。
-#     software：SoftwareBackend（历史行为，Windows/Linux 通用离屏通道）
-#     skia    ：Linux app_wx 与 HeadlessRenderer 通道走 SkiaBackend+SkiaMetrics
-#               （batch22 缺口 #1/#2/#3/#4/#6 由 Skia 原生覆盖）；Windows app_wx
-#               保持 D2D 主路径不变，skia 仅接入 test_skia_render 对照测试。
-#   Windows 依赖：vcpkg skia（classic 模式 x64-windows-rel，见 batch26 报告）；
-#   Linux 依赖：vcpkg x64-linux 或直编产物（~/skia-install）经 CMAKE_PREFIX_PATH 接入。
+# 渲染后端（2026-11-30 SoftwareBackend 退役后：Skia 为唯一渲染后端）
+#   历史上的 auto/software 回退分支与 skia_shim 转发头生成机制已随
+#   SoftwareBackend（software_backend.* / math_raster_stub.cpp）一并退役，
+#   详见 docs/backend-retirement-2026-11-30.md。两平台一致要求
+#   unofficial-skia CONFIG REQUIRED：找不到即 configure 硬失败，不存在运行时
+#   后端切换或 software 降级（后端选择本就是纯编译期机制）。
+#   Windows：混合 triplet 配方（x64-windows-rel 取 skia，CMAKE_PREFIX_PATH 指向
+#            x64-windows 取 wxwidgets/quickjs/cmark-gfm 等），见 app/BUILD-CMAKE.md
+#            §9 与 CMakePresets.json 的 windows-x64-skia-release preset。
+#   Linux  ：vcpkg x64-linux 源码构建，或直编产物（app/cmake/skia-linux-build.sh，
+#            产出 ~/skia-install）经 -DCMAKE_PREFIX_PATH 接入，见 BUILD-CMAKE.md §9。
 # ---------------------------------------------------------------------------
-if(NOT DEFINED SIMPLEADER_BACKEND OR SIMPLEADER_BACKEND STREQUAL "")
-    set(SIMPLEADER_BACKEND "auto")
-endif()
-set(SIMPLEADER_BACKEND "${SIMPLEADER_BACKEND}" CACHE STRING "渲染后端: auto | software | skia" FORCE)
-set(SIMPLEADER_SKIA OFF)
-if(SIMPLEADER_BACKEND STREQUAL "skia")
-    find_package(unofficial-skia CONFIG REQUIRED)
-    set(SIMPLEADER_SKIA ON)
-    message(STATUS "SimpleReader render backend: skia (unofficial-skia: ${unofficial-skia_DIR})")
-elseif(SIMPLEADER_BACKEND STREQUAL "auto")
-    # batch31 替换 R1：auto = 探测 unofficial-skia（两平台一致），找到即用 skia
-    #（用户决策：开始替换 SoftwareBackend/D2D 引入 skia；D2D 路径暂时取消），
-    # 找不到回退 software（Windows GUI 仍走 D2DBackend——回滚开关）
-    find_package(unofficial-skia CONFIG QUIET)
-    if(unofficial-skia_FOUND)
-        set(SIMPLEADER_SKIA ON)
-        message(STATUS "SimpleReader render backend: skia (auto-detected: ${unofficial-skia_DIR})")
-    else()
-        if(WIN32)
-            set(SIMPLEADER_SKIA OFF)
-            message(STATUS "SimpleReader render backend: software (auto; Windows GUI 回退 D2D 主路径——skia 未安装，回滚口保留)")
-        else()
-            message(STATUS "SimpleReader render backend: software (auto; unofficial-skia 未找到，如需 skia 请安装或设 SIMPLEADER_BACKEND=skia)")
-        endif()
-    endif()
-else()
-    message(STATUS "SimpleReader render backend: software")
-endif()
-
-# skia 模式转发头（software_backend.h → skia_backend.h）：生成到二进制目录并置于
-# include 路径 src/render/ 之前，使既有 #include "software_backend.h"（src/ui/wx_portable_host.cpp、
-# headless_renderer.cpp、src/tests/test_linux_book_smoke.cpp）零改动落到 Skia 后端。
-set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
-if(SIMPLEADER_SKIA)
-    file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
-    file(WRITE "${SR_SKIA_SHIM_DIR}/software_backend.h" "\
-// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：software_backend.h 转发到
-// skia_backend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
-#pragma once
-#include \"skia_backend.h\"
-namespace render {
-using SoftwareRenderTarget = SkiaRenderTarget;
-using DecodedImage = SkiaDecodedImage;
-inline std::unique_ptr<IMetrics> create_software_metrics() { return create_skia_metrics(); }
-inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h) {
-    return create_skia_target(w, h);
-}
-} // namespace render
-")
-endif()
+set(SIMPLEADER_BACKEND "skia" CACHE STRING "渲染后端（SoftwareBackend 退役后固定 skia）" FORCE)
+find_package(unofficial-skia CONFIG REQUIRED)
+set(SIMPLEADER_SKIA ON)
+message(STATUS "SimpleReader render backend: skia (unofficial-skia: ${unofficial-skia_DIR})")
 
 # ---- 依赖 ----
 # miniz / tinyxml2 / lunasvg / BLAKE3 / Boost.Algorithm / cmark-gfm / stb 在仓库中没有源码副本
@@ -118,7 +73,8 @@ if(WIN32)
     find_package(miniz CONFIG REQUIRED)                 # miniz::miniz
     find_package(tinyxml2 CONFIG REQUIRED)              # tinyxml2::tinyxml2
     find_package(lunasvg CONFIG REQUIRED)               # lunasvg::lunasvg
-    find_package(Freetype CONFIG REQUIRED)              # Freetype::Freetype
+    # Freetype 不再由应用直接链接（SoftwareBackend 退役后无 ft2build.h 直接使用）；
+    # freetype.dll 经 skia → harfbuzz 传递进入运行时闭包（deploy 脚本按 PE 导入表解析）。
     find_package(unofficial-sqlite3 CONFIG REQUIRED)    # unofficial::sqlite3::sqlite3
     find_package(cmark-gfm CONFIG REQUIRED)             # libcmark-gfm
     find_package(cmark-gfm-extensions CONFIG REQUIRED)  # libcmark-gfm-extensions
@@ -129,7 +85,8 @@ else()
     find_package(miniz CONFIG REQUIRED)                 # /usr/local/lib/cmake/miniz → miniz::miniz
     find_package(tinyxml2 CONFIG REQUIRED)              # apt libtinyxml2-dev → tinyxml2::tinyxml2
     find_package(lunasvg CONFIG REQUIRED)               # /usr/local/lib/cmake/lunasvg（手写）→ lunasvg::lunasvg
-    find_package(Freetype MODULE REQUIRED)              # apt libfreetype-dev 无 config → FindFreetype → Freetype::Freetype
+    # Freetype 不再由应用直接链接（同 Windows 分支）；skia（fontconfig/harfbuzz 链）
+    # 仍传递依赖 freetype，apt libfreetype-dev 包不应卸载。
     find_package(cmark-gfm CONFIG REQUIRED)             # /usr/local/lib/cmake/cmark-gfm（手写）→ libcmark-gfm
     find_package(cmark-gfm-extensions CONFIG REQUIRED)  # /usr/local/lib/cmake/cmark-gfm-extensions（手写）→ libcmark-gfm-extensions
     find_package(blake3 CONFIG REQUIRED)                # /usr/local/lib/cmake/blake3（手写）→ blake3::blake3

@@ -2,12 +2,12 @@
 // SkiaBackend.cpp —— render::IRenderTarget 的 Skia 实现（batch26 / 步骤 5 阶段 A）
 //
 // 离屏光栅（SkSurfaces::Raster→SkCanvas）：begin 分配/复用 Surface，绘制原语
-// 与 D2DBackend 语义对齐（渐变/圆角/边框/列表符号/文本），present 为无操作
+// 绘制原语覆盖渐变/圆角/边框/列表符号/文本，present 为无操作
 // （无交换链），snapshot_png 复用 stb 落盘。像素读回（rgba()/save_png）把
-// N32 premul 缓冲转 RGBA straight（对齐 SoftwareRenderTarget 的像素契约）。
+// N32 premul 缓冲转 RGBA straight（离屏读回统一 RGBA straight 像素契约）。
 //
-// 注意：本 TU 在 SR skia 目标里定义 STB_IMAGE_WRITE_IMPLEMENTATION（skia 目标
-// 不编译 SoftwareBackend.cpp，二者不得混链同一目标）。
+// 注意：本 TU 在 SR skia 目标里定义 STB_IMAGE_WRITE_IMPLEMENTATION（Skia 为唯一
+// 渲染后端，不得与其他后端 TU 混链同一目标）。
 // ============================================================
 #include "skia_backend.h"
 #include "skia_metrics.h"
@@ -77,7 +77,7 @@ bool is_all_zero(const litehtml::border_radiuses& r)
         static_cast<float>(r.bottom_left_y) <= 0.0f;
 }
 
-// 边框样式明暗调整（对齐 D2DBackend::AdjustColor 因子）
+// 边框样式明暗调整（按亮度因子缩放）
 inline void adjust_side_color(const litehtml::web_color& in, float factor, litehtml::web_color& out)
 {
     out.red   = static_cast<std::uint8_t>(std::clamp<float>(in.red * factor, 0.0f, 255.0f));
@@ -144,7 +144,7 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
         m_impl->surface->width() != width_ ||
         m_impl->surface->height() != height_;
     if (need_rebuild) {
-        // 显式 kRGBA_8888（不用 N32）：离屏读回契约 = RGBA straight（对齐 SoftwareBackend），
+        // 显式 kRGBA_8888（不用 N32）：离屏读回契约 = RGBA straight，
         // 且不同平台/构建配置下 N32 可能落到 BGRA（batch26 Linux 实测：R/B 互换）
         m_impl->surface = SkSurfaces::Raster(
             SkImageInfo::Make(width_, height_, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
@@ -152,7 +152,7 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
         pixels_.assign(static_cast<std::size_t>(width_) * height_ * 4, 255);
         pixels_dirty_ = false;
     }
-    // 对齐 SoftwareRenderTarget::begin：每帧重置变换与整幅缓冲（视觉一致）
+    // begin：每帧重置变换与整幅缓冲（视觉一致）
     SkCanvas* c = m_impl->surface->getCanvas();
     c->restoreToCount(1);
     c->clear(SK_ColorTRANSPARENT);   // clear_background 随后覆盖整幅
@@ -192,7 +192,7 @@ void SkiaRenderTarget::reset_transform() {
 }
 
 void SkiaRenderTarget::set_dpi(float dpi_x, float dpi_y) {
-    // 光栅像素缓冲无 DPI 缩放概念（对齐 SoftwareRenderTarget::set_dpi）
+    // 光栅像素缓冲无 DPI 缩放概念（set_dpi 仅记录，不改变像素缓冲）
     dpi_x_ = dpi_x; dpi_y_ = dpi_y;
 }
 
@@ -332,7 +332,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
         return;
     }
 
-    // cover-fit 数学与 D2DBackend::draw_image 一致（scale = max，居中）
+    // cover-fit 数学（scale = max，居中）
     const float scale = std::max(bw / static_cast<float>(img_w_px),
                                  bh / static_cast<float>(img_h_px));
     const float bg_w = static_cast<float>(img_w_px) * scale;
@@ -357,7 +357,7 @@ void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer
     // batch27 阶段 B：background-repeat 平铺——平铺几何直接采用 litehtml 烘进
     // layer.origin_box 的结果（background-size 尺寸化 + background-position 定位后
     // 的图块矩形）；绘制域 = border_box ∩ clip_box。tile 模式：平铺轴 kRepeat，
-    // 非平铺轴限制到单图块（[ax, ax+tw)）。与 SoftwareBackend::draw_image 同语义。
+    // 非平铺轴限制到单图块（[ax, ax+tw)）。
     SkCanvas* c = canvas();
     if (!c) return;
     const float bx = static_cast<float>(layer.border_box.x);
@@ -406,7 +406,7 @@ void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     if (!rgba || w <= 0.0f || h <= 0.0f) return;
     SkCanvas* c = canvas();
     if (!c) return;
-    // 像素尺寸未知（仅有 stride），按 w/h 假定方形采样网格（对齐 D2DBackend 原语）
+    // 像素尺寸未知（仅有 stride），按 w/h 假定方形采样网格
     const int iw = std::max(1, static_cast<int>(w));
     const int ih = std::max(1, static_cast<int>(h));
     const std::size_t need = static_cast<std::size_t>(ih) * stride;
@@ -656,7 +656,7 @@ void SkiaRenderTarget::draw_conic_gradient(
     std::vector<SkColor> colors;
     std::vector<SkScalar> pos;
     build_stop_arrays(stops, colors, pos);
-    // 对齐 D2D 口径：t=0 起始方向为 -x（左侧），随 g.angle 度顺时针旋转。
+    // t=0 起始方向为 -x（左侧），随 g.angle 度顺时针旋转。
     // 注意：Skia sweep 的 t=(θ-start)/(end-start) 不做角度回绕，kClamp 会把
     // start 一侧的负 t 全部钳到 0（整面首色）；角度环必须用 kRepeat。
     const SkScalar start = 180.0f + g.angle;
@@ -706,7 +706,7 @@ void SkiaRenderTarget::pop_clip() {
 }
 
 void SkiaRenderTarget::clear_device_caches() {
-    // 换书清理：图片缓存（draw_image URL 键）与快照（对齐 D2D 位图缓存清理）
+    // 换书清理：图片缓存（draw_image URL 键）与快照
     if (m_impl) {
         m_impl->image_cache.clear();
         m_impl->last_frame.reset();
@@ -744,7 +744,7 @@ void SkiaRenderTarget::sync_pixels() const {
             } else {
                 pr = px[0]; pg = px[1]; pb = px[2]; pa = px[3];
             }
-            // premul → straight（对齐软件后端 straight 契约）
+            // premul → straight（离屏读回 straight 契约）
             if (pa == 0) {
                 pixels_[di + 0] = pixels_[di + 1] = pixels_[di + 2] = 0;
                 pixels_[di + 3] = 0;

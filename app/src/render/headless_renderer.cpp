@@ -1,13 +1,7 @@
 #include "headless_renderer.h"
 #include "math_layout.h"
-#include "software_backend.h"
-#if defined(SR_RENDER_BACKEND_SKIA)
-// 注：HeadlessRenderer.cpp 与 SoftwareBackend.h 同目录，引号包含先命中 render/
-// 真身而非 skia_shim 转发头，故 skia 模式下须显式包含 SkiaBackend.h
-//（create_skia_target 声明所在）。
 #include "skia_backend.h"
 #include "skia_metrics.h"
-#endif
 
 #include <algorithm>
 #include <memory>
@@ -16,9 +10,9 @@ namespace render {
 
 namespace {
 
-// 持具体后端类型（batch22：get_image 图片通道为后端扩展，不在 IRenderTarget 冻结
-// 接口上——D2D 侧走容器自身位图缓存）。batch26：模板化以同构支持 SkiaRenderTarget
-//（get_image/save_png/save_ppm 与 SoftwareRenderTarget 同签名，ImageT 形状一致）。
+// 持具体后端类型（get_image 图片通道为后端扩展，不在 IRenderTarget 冻结接口上）。
+// 模板化以同构支持 SkiaRenderTarget（get_image/save_png/save_ppm 具体类型面，
+// ImageT 形状一致）。
 template <class BackendT, class ImageT>
 class HeadlessDocContainerT final : public litehtml::document_container {
 public:
@@ -44,8 +38,8 @@ public:
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
         rt_->draw_list_marker(marker);
     }
-    // batch22（batch7 缺口 #1）：图片三回调接线——字节由 provider 注入，解码/缓存
-    // 在 SoftwareRenderTarget（get_image），绘制走 IRenderTarget::draw_image cover-fit。
+    // 图片三回调接线：字节由 provider 注入，解码/缓存在 SkiaRenderTarget（get_image），
+    // 绘制走 IRenderTarget::draw_image cover-fit。
     void load_image(const char* src, const char* /*baseurl*/, bool /*redraw_on_ready*/) override {
         // 预热解码缓存（离屏同步，无异步通道）；失败静默（get_image 占位防重拉）
         if (src && *src) (void)rt_->get_image(src);
@@ -121,19 +115,15 @@ private:
     int w_, h_;
 };
 
-#if defined(SR_RENDER_BACKEND_SKIA)
+// 固定 Skia 后端（SoftwareBackend 已退役）。
 using HeadlessDocContainer = HeadlessDocContainerT<SkiaRenderTarget, SkiaDecodedImage>;
-#else
-using HeadlessDocContainer = HeadlessDocContainerT<SoftwareRenderTarget, DecodedImage>;
-#endif
 
 } // namespace
 
 namespace {
 
 // 排版 + 绘制 + 导出的公共路径；PPM/PNG 仅在最后一步落盘格式不同。
-// batch26：backend 参数选择 Skia / Software（skia 模式下 Software 名义工厂经
-// 转发头 shim 落到 SkiaBackend，两条分支同实现）。
+// SoftwareBackend 退役后固定 Skia；backend 形参保留兼容但忽略。
 bool render_html_impl(const std::string& html,
                       const std::string& out_path,
                       bool want_png,
@@ -145,18 +135,10 @@ bool render_html_impl(const std::string& html,
     if (html.empty() || out_path.empty() || width_px <= 0 || max_height_px <= 0)
         return false;
 
-    // 两个分支各自持有具体类型（set_image_provider/save_png/save_ppm 为具体类型
-    // 方法，不在 IRenderTarget 接口上；skia 模式下本 TU 同目录引号包含命中的是
-    // render/SoftwareBackend.h 真身而非 shim，无别名关系，不能共用声明）。
-#if defined(SR_RENDER_BACKEND_SKIA)
+    // 固定 Skia 后端（SoftwareBackend 已退役）；backend 形参保留兼容调用方但忽略。
     auto metrics = create_skia_metrics();
     auto target = create_skia_target(width_px, max_height_px);
     (void)backend;
-#else
-    (void)backend;   // software-only 构建忽略后端参数
-    auto metrics = create_software_metrics();
-    auto target = create_software_target(width_px, max_height_px);
-#endif
     // 图片通道：先在包装层解析 data:<...>;base64,<payload>（数学栅格位图走内联 URI），
     // 非 data URI 再透传调用方注入的 provider（文件 / 内存表等）。
     image_bytes_provider provider_wrapped;

@@ -20,7 +20,7 @@
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTextBlob.h"
 
-// stb_image_write 实现归属后端 TU（SkiaBackend/SoftwareBackend）或独立 stb_write_impl.cpp；
+// stb_image_write 实现归属 Skia 后端 TU 或独立 stb_write_impl.cpp；
 // 本 TU 不定义实现，避免同链时 LNK2005 多重定义。to_mem 为 impl-only 辅助函数，
 // 头文件在未开 IMPLEMENTATION 时不暴露原型，这里手动声明，符号由实现 TU 提供。
 #if defined(__has_include)

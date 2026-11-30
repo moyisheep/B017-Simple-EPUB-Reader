@@ -13,8 +13,8 @@
 //   8. 词间距（字号同源回归）
 //   9. batch22 缺口对照：真实 radial/conic 渐变、圆角 clip、粗体墨量、AA 过渡
 //
-// 对照口径：与 SoftwareBackend 输出逐段对比统计值（允许合理差异：AA/字距/字体栈），
-// 具体数值区间在报告 docs/reports/batch26-skiabackend.md 记录。
+// 回归口径：Skia 原语/HTML 通道像素断言 + 平台分目录 golden 图基准
+// （testdata/golden-skia/<platform>/，--update-golden 刷新；缺基线 SKIP 不判失败）。
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
 #include "headless_renderer.h"
 #include "skia_backend.h"
@@ -32,6 +32,15 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+
+// golden 基线平台分目录（同平台 skia 输出确定性一致；跨平台字体/AA 差异不共用基线）。
+#if defined(_WIN32)
+constexpr const char* kGoldenPlatform = "win-x64";
+#elif defined(__linux__)
+constexpr const char* kGoldenPlatform = "linux-x64";
+#else
+constexpr const char* kGoldenPlatform = "unknown";
+#endif
 
 namespace {
 
@@ -137,6 +146,46 @@ int lum_of(const std::uint8_t* data, int x, int y, int w, int channels) {
     return (data[i] + data[i + 1] + data[i + 2]) / 3;
 }
 
+// ---- golden 图基准（平台分目录 + 逐通道最大差阈值；--update-golden 刷新） ----
+// update=true：把当前渲染 PPM 原样写入 testdata/golden-skia/<platform>/<name>.ppm。
+// 否则：基线存在则比对尺寸与逐通道最大差（<=tol 通过）；基线缺失仅 [GOLDEN-SKIP]，
+// 不判失败（Linux 等尚未生成基线的平台不阻塞 CTest）。
+void golden_check(const fs::path& testdata, const char* platform, bool update,
+                  const std::string& name, const fs::path& ppm_path, int tol) {
+    const fs::path gdir = testdata / "golden-skia" / platform;
+    const fs::path ref = gdir / (name + ".ppm");
+    if (update) {
+        std::error_code ec;
+        fs::create_directories(gdir, ec);
+        std::ifstream in(ppm_path, std::ios::binary);
+        std::ofstream out(ref, std::ios::binary | std::ios::trunc);
+        if (!in || !out) { check(false, "golden update write " + name); return; }
+        out << in.rdbuf();
+        std::cout << "[GOLDEN-UPDATE] " << name << " -> " << ref.string() << "\n";
+        return;
+    }
+    if (!fs::exists(ref)) {
+        std::cout << "[GOLDEN-SKIP] " << name << ": 无 " << ref.string()
+                  << " 基线（运行 --update-golden 生成）\n";
+        return;
+    }
+    int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
+    std::vector<std::uint8_t> a, b;
+    if (!load_ppm(ppm_path, w1, h1, a) || !load_ppm(ref, w2, h2, b)) {
+        check(false, "golden " + name + " PPM parse");
+        return;
+    }
+    if (w1 != w2 || h1 != h2 || a.size() != b.size()) {
+        check(false, "golden " + name + " dims mismatch");
+        return;
+    }
+    int maxd = 0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        maxd = std::max(maxd, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
+    check(maxd <= tol, "golden " + name + " max_channel_diff=" + std::to_string(maxd) +
+                       " tol=" + std::to_string(tol));
+}
+
 // 手工构造 24 位 BMP（不能在测试 TU 里 stbi_write——stb 实现宏在 SkiaBackend.cpp）
 std::vector<std::uint8_t> make_solid_bmp(int w, int h,
                                          std::uint8_t r, std::uint8_t g, std::uint8_t b) {
@@ -217,6 +266,9 @@ std::vector<std::uint8_t> make_pattern_2x2_bmp() {
 
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv, argv + argc);
+    bool update_golden = false;
+    for (const auto& a : args)
+        if (a == "--update-golden") update_golden = true;
     const fs::path out = out_dir();
     std::error_code ec;
     fs::create_directories(out, ec);
@@ -756,6 +808,16 @@ int main(int argc, char** argv) {
                 << " blocks; unsupported MathML kept as .sr-math-fallback readable text\n";
         }
     }
+
+    // ---- 11. golden 图基准（平台分目录 + 逐通道最大差阈值；缺基线 SKIP 不判失败） ----
+    std::cout << "\n==== golden baseline (" << kGoldenPlatform
+              << (update_golden ? " [UPDATE]" : "") << ") ====\n";
+    const fs::path td = testdata_dir(args);
+    golden_check(td, kGoldenPlatform, update_golden, "01_basic", out / "01_basic.ppm", 8);
+    golden_check(td, kGoldenPlatform, update_golden, "02_chapter", out / "02_chapter.ppm", 8);
+    golden_check(td, kGoldenPlatform, update_golden, "04_theme_light", out / "04_theme_light.ppm", 8);
+    golden_check(td, kGoldenPlatform, update_golden, "07_image", out / "07_image.ppm", 8);
+    golden_check(td, kGoldenPlatform, update_golden, "09_bg_repeat", out / "09_bg_repeat.ppm", 8);
 
     if (g_fail) { std::cout << "test_skia_render: " << g_fail << " FAILED\n"; return 1; }
     std::cout << "test_skia_render: " << g_pass << " checks passed\n";

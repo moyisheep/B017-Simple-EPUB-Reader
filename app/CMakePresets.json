@@ -28,8 +28,30 @@
     },
     {
       "name": "windows-x64-release",
-      "displayName": "Windows x64 Release (vcpkg x64-windows)",
+      "displayName": "Windows x64 Release (classic x64-windows; superseded by windows-x64-skia-release — skia 现为唯一后端)",
       "inherits": "windows-x64-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-x64-skia-base",
+      "hidden": true,
+      "generator": "Visual Studio 16 2019",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build-win-skia",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-rel",
+        "VCPKG_MANIFEST_MODE": "OFF",
+        "SIMPLEADER_BACKEND": "skia",
+        "CMAKE_PREFIX_PATH": "$env{VCPKG_ROOT}/installed/x64-windows"
+      }
+    },
+    {
+      "name": "windows-x64-skia-release",
+      "displayName": "Windows x64 Release Skia 唯一后端（混合 triplet：x64-windows-rel 取 skia + CMAKE_PREFIX_PATH=x64-windows 取 wx/quickjs/cmark）",
+      "inherits": "windows-x64-skia-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
@@ -72,6 +94,11 @@
     {
       "name": "windows-x64-release",
       "configurePreset": "windows-x64-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-x64-skia-release",
+      "configurePreset": "windows-x64-skia-release",
       "configuration": "Release"
     },
     {

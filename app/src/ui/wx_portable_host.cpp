@@ -20,7 +20,7 @@
 #include "../util/debug_log.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "../util/breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../util/obs_log.h"       // 可观测性批：分级日志 + 不变量守卫
-#include "software_backend.h"
+#include "skia_backend.h"
 #include <litehtml/render_item.h>
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -2091,7 +2091,7 @@ struct HostState {
     bool openBookBusy = false;
 
     std::unique_ptr<render::IMetrics> metrics;
-    std::unique_ptr<render::SoftwareRenderTarget> target;
+    std::unique_ptr<render::SkiaRenderTarget> target;
     std::unique_ptr<PortableContainer> container;
     std::shared_ptr<Book> book;
     litehtml::document::ptr doc;
@@ -2762,8 +2762,8 @@ void render_current_chapter() {
     const int w = std::max(1, sz.GetWidth());
     const int h = std::max(1, sz.GetHeight());
 
-    if (!g_host.metrics) g_host.metrics = render::create_software_metrics();
-    if (!g_host.target)  g_host.target = render::create_software_target(w, h);
+    if (!g_host.metrics) g_host.metrics = render::create_skia_metrics();
+    if (!g_host.target)  g_host.target = render::create_skia_target(w, h);
     if (!g_host.container) {
         g_host.container = std::make_unique<PortableContainer>(g_host.metrics.get(), g_host.target.get(), w, h);
         // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。

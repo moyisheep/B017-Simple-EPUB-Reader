@@ -12,7 +12,7 @@
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）供人工检查，
 // 测试自身不做任何删除。testdata 路径由 argv[1] 或 SR_TESTDATA 指定（ctest 接线传入）。
 #include "headless_renderer.h"
-#include "software_backend.h"
+#include "skia_backend.h"
 
 #include "txt_book.h"
 #include "text_util.h"
@@ -130,9 +130,14 @@ bool pixel_is(const std::uint8_t* data, int x, int y, int w, int channels,
            std::abs(static_cast<int>(data[i + 2]) - b) <= tol;
 }
 
-// 手工构造 24 位 BMP（stb_image 内存解码支持）。测试 TU 不能用 stbi_write
-// 生成编码图（stb_image_write 实现宏已在 SoftwareBackend.cpp 定义——重复定义
-// 会符号冲突），BMP 头手写 30 行搞定。
+// 像素亮度（用于 AA/墨量统计）
+int lum_of(const std::uint8_t* data, int x, int y, int w, int channels) {
+    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * channels;
+    return (data[i] + data[i + 1] + data[i + 2]) / 3;
+}
+
+// 手工构造 24 位 BMP（stb_image 内存解码支持）。测试 TU 不使用 stbi_write
+// 生成编码图（stb_image_write 实现宏在 SkiaBackend.cpp 定义），BMP 头手写。
 std::vector<std::uint8_t> make_solid_bmp(int w, int h,
                                          std::uint8_t r, std::uint8_t g, std::uint8_t b) {
     const int row_bytes = (w * 3 + 3) & ~3;      // 4 字节对齐
@@ -337,16 +342,19 @@ int main(int argc, char** argv) {
         check(provider_calls == 0, "no-provider: provider never called");
     }
 
-    // ---- 7. batch22：原语直测（SoftwareRenderTarget 公开接口） ----
+    // ---- 7. 原语直测（SkiaRenderTarget 公开接口；AA 断言按 skia 口径放宽） ----
     // 顺序敏感：先画局部符号/圆角块（白底断言），最后画覆盖整幅的渐变。
     {
-        auto rt = render::create_software_target(100, 100);
+        auto rt = render::create_skia_target(100, 100);
         rt->clear_background({ 255, 255, 255, 255 });
         auto rt_px = [&](int x, int y, int r, int g, int b, int tol) {
             return pixel_is(rt->rgba().data(), x, y, 100, 4, r, g, b, tol);
         };
+        auto rt_lum = [&](int x, int y) {
+            return lum_of(rt->rgba().data(), x, y, 100, 4);
+        };
 
-        // 列表符号（batch7 缺口 #4）：disc 实心圆 / circle 环 / square 方块
+        // 列表符号：disc 实心圆 / circle 环 / square 方块
         litehtml::list_marker mk;
         mk.baseurl = nullptr;
         mk.index = 0;
@@ -356,13 +364,13 @@ int main(int argc, char** argv) {
         mk.pos = litehtml::position(0, 0, 20, 20);
         rt->draw_list_marker(mk);
         check(rt_px(10, 10, 0, 0, 0, 45), "list marker disc: center dark");
-        check(rt_px(1, 1, 255, 255, 255, 20), "list marker disc: corner outside radius blank");
+        check(rt_lum(1, 1) > 180, "list marker disc: corner outside radius blank");
 
         mk.marker_type = litehtml::list_style_type_circle;
         mk.pos = litehtml::position(30, 0, 20, 20);
         rt->draw_list_marker(mk);
-        check(rt_px(40, 10, 255, 255, 255, 20), "list marker circle: hollow center");
-        check(rt_px(41, 5, 0, 0, 0, 45), "list marker circle: ring band dark");
+        check(rt_lum(40, 10) > 180, "list marker circle: hollow center");
+        check(rt_px(50, 10, 0, 0, 0, 60), "list marker circle: ring band dark");
 
         mk.marker_type = litehtml::list_style_type_square;
         mk.pos = litehtml::position(60, 0, 20, 20);
@@ -380,8 +388,8 @@ int main(int argc, char** argv) {
         layer.border_radius.bottom_left_x = 12;  layer.border_radius.bottom_left_y = 12;
         rt->draw_solid_fill(layer, litehtml::web_color(200, 30, 30, 255));
         check(rt_px(65, 65, 200, 30, 30, 25), "rounded rect: center filled");
-        check(rt_px(41, 41, 255, 255, 255, 12), "rounded rect: corner cut (outside arc)");
-        check(rt_px(52, 42, 200, 30, 30, 45), "rounded rect: inside corner arc filled");
+        check(rt_lum(41, 41) > 150, "rounded rect: corner cut (outside arc)");
+        check(rt_px(52, 42, 200, 30, 30, 60), "rounded rect: inside corner arc filled");
 
         // 多色线性渐变（batch7 缺口 #3）：红→绿→蓝 竖直覆盖整幅
         litehtml::background_layer lg;

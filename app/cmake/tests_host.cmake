@@ -134,11 +134,16 @@ endif()
 # 样本目录走 SR_TESTDATA_DIR（app 同级 testdata）；产物落到构建树，不写源码树。
 # ---------------------------------------------------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # 2026-11-30 SoftwareBackend 退役：本目标从无条件编译 software_backend.cpp 迁移到
+    # Skia 原语（必须先于退役文件迁移，否则 Linux 构建断链；见
+    # docs/backend-retirement-2026-11-30.md）。
     add_executable(test_linux_book_smoke
         src/tests/test_linux_book_smoke.cpp
-        src/render/software_backend.cpp
+        src/render/skia_backend.cpp
+        src/render/skia_metrics.cpp
         src/render/headless_renderer.cpp
         src/math/math_layout.cpp
+        src/math/math_raster_skia.cpp
         src/app/app_settings.cpp
         src/stats/stats_csv.cpp
     )
@@ -153,7 +158,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${SR_TOMLPP_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     )
-    target_link_libraries(test_linux_book_smoke PRIVATE core)
+    target_compile_definitions(test_linux_book_smoke PRIVATE SR_RENDER_BACKEND_SKIA=1)
+    target_link_libraries(test_linux_book_smoke PRIVATE core unofficial::skia::skia)
     target_compile_features(test_linux_book_smoke PRIVATE cxx_std_20)
     add_test(NAME linux_book_smoke
              COMMAND test_linux_book_smoke

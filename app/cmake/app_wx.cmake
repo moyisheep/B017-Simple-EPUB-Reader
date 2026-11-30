@@ -50,8 +50,7 @@ if(SIMPLEADER_BUILD_WX)
     # wx_portable_host，无归档簇编入路径。
 
     # 双平台中性宿主源集（入口 wx_main_portable.cpp + 宿主 wx_portable_host.cpp）。
-    # 渲染经 IRenderTarget/IMetrics 直连 Skia/Software 中性后端，不经过旧 D2D/DWrite/
-    # GDI 上屏通道。
+    # 渲染经 IRenderTarget/IMetrics 直连 Skia 后端，不经过旧 D2D/DWrite/GDI 上屏通道。
     set(APP_WX_PORTABLE_SOURCES
         src/ui/wx_main_portable.cpp
         src/ui/wx_portable_host.cpp
@@ -59,18 +58,12 @@ if(SIMPLEADER_BUILD_WX)
         src/util/tools_text.cpp
         src/render/headless_renderer.cpp
     )
-    if(SIMPLEADER_SKIA)
-        set(APP_WX_PORTABLE_RENDER
-            src/render/skia_backend.cpp
-            src/render/skia_metrics.cpp
-            src/math/math_raster_skia.cpp
-        )
-    else()
-        set(APP_WX_PORTABLE_RENDER
-            src/render/software_backend.cpp
-            src/math/math_raster_stub.cpp
-        )
-    endif()
+    # SoftwareBackend 退役后渲染源集固定为 Skia（Windows/Linux 同源，无回退分支）。
+    set(APP_WX_PORTABLE_RENDER
+        src/render/skia_backend.cpp
+        src/render/skia_metrics.cpp
+        src/math/math_raster_skia.cpp
+    )
 
     if(WIN32)
         # ---- 中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
@@ -87,7 +80,6 @@ if(SIMPLEADER_BUILD_WX)
         target_include_directories(app_wx
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/render
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/app
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/book
@@ -107,16 +99,14 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
 
-        if(SIMPLEADER_SKIA)
-            target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
-        endif()
+        target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
 
         target_link_libraries(app_wx
             PRIVATE
                 core
                 recorder
                 ${SR_WX_LIBS}
-                $<$<BOOL:${SIMPLEADER_SKIA}>:unofficial::skia::skia>
+                unofficial::skia::skia
         )
 
         # DPI 感知（构建层，源码零平台特定调用）：以含 PerMonitorV2 的应用清单
@@ -173,8 +163,7 @@ if(SIMPLEADER_BUILD_WX)
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
         # 无 HWND / D2D / GDI+。B6 起双平台共用 APP_WX_PORTABLE_SOURCES 源集。
         # B2：commands.cpp 随 COMMON 源集双份共享（经 HostContract 中性契约）。
-        # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
-        #（software_backend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
+        # SoftwareBackend 退役后 Linux 与 Windows 统一走 SkiaBackend+SkiaMetrics。
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
             ${APP_WX_PORTABLE_RENDER}
@@ -182,31 +171,9 @@ if(SIMPLEADER_BUILD_WX)
 
         add_executable(app_wx ${APP_WX_SOURCES})
 
-        # skia 模式转发头：生成目录优先于 src/render/，使 src/ui/wx_portable_host.cpp 的
-        # #include "software_backend.h" 落到 shim（SoftwareRenderTarget = SkiaRenderTarget）
-        set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
-        if(SIMPLEADER_SKIA)
-            file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
-            file(WRITE "${SR_SKIA_SHIM_DIR}/software_backend.h" "\
-// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：software_backend.h 转发到
-// skia_backend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
-#pragma once
-#include \"skia_backend.h\"
-namespace render {
-using SoftwareRenderTarget = SkiaRenderTarget;
-using DecodedImage = SkiaDecodedImage;
-inline std::unique_ptr<IMetrics> create_software_metrics() { return create_skia_metrics(); }
-inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h) {
-    return create_skia_target(w, h);
-}
-} // namespace render
-")
-        endif()
-
         target_include_directories(app_wx
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                ${SR_SKIA_SHIM_DIR}
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/render
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/linux
@@ -228,10 +195,8 @@ inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h
         )
         target_compile_features(app_wx PRIVATE cxx_std_20)
 
-        if(SIMPLEADER_SKIA)
-            target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
-            target_link_libraries(app_wx PRIVATE unofficial::skia::skia)
-        endif()
+        target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+        target_link_libraries(app_wx PRIVATE unofficial::skia::skia)
 
         target_link_libraries(app_wx
             PRIVATE

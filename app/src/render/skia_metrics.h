@@ -3,14 +3,13 @@
 //
 // 设计要点（docs/design/skia-integration.md §4）：
 //   1. IMetrics 是布局唯一来源：Skia 后端屏幕与离屏通道必须共享同一 SkiaMetrics
-//      实例，不得与 DWriteMetrics/SoftwareMetrics 混用（否则布局宽度漂移）。
+//      实例，不得与其他后端度量实现混用（否则布局宽度漂移）。
 //   2. SkTypeface/SkFont 度量（不依赖 DWrite）：Linux 经 vcpkg 默认 feature 集
 //      （fontconfig+freetype）、Windows 走 Skia 内部 DWrite 后端，跨平台同一代码。
 //   3. 粗斜体合成（batch22 缺口 #4）：SkFontStyle 显式请求 + 仿真回退
 //      （embolden / skewX），FreeType/DWrite 无粗体/斜体面时由后端合成。
 //   4. 字体句柄（hFont）→ SkiaFontRec 登记表由本模块持有；SkiaRenderTarget 经
-//      skia_detail::lookup_font 消费（与 SoftwareBackend 的 font_size_registry
-//      同一所有权模式：metrics 登记、target 查询）。
+//      skia_detail::lookup_font 消费（metrics 登记、target 查询的所有权模式）。
 // ============================================================
 #pragma once
 

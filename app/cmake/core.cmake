@@ -145,7 +145,8 @@ target_link_libraries(core
         miniz::miniz
         tinyxml2::tinyxml2
         lunasvg::lunasvg
-        Freetype::Freetype
+        # SoftwareBackend 退役后应用自身不再直接使用 FreeType（无 ft2build.h 包含）；
+        # freetype 由 skia → harfbuzz 传递链接/部署，故移除 Freetype::Freetype 直接链接。
         BLAKE3::blake3
         libcmark-gfm
         libcmark-gfm-extensions

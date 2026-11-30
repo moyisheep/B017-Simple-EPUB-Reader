@@ -28,9 +28,8 @@ namespace render {
 using FontAliasMap = std::unordered_map<std::string, std::vector<std::string>>;
 
 // ------------------------------------------------------------
-// IMetrics —— 字体度量（布局输入，唯一实现跨后端共享）
-// 实现一：SkiaMetrics（render/SkiaMetrics.cpp，Skia 134，Windows/Linux 同源）
-// 实现二：SoftwareMetrics（render/SoftwareBackend.cpp，FreeType/软件，Linux 无头兜底）
+// IMetrics —— 字体度量（布局输入，唯一实现跨平台共享）
+// 唯一实现：SkiaMetrics（render/skia_metrics.cpp，Skia 光栅，Windows/Linux 同源）
 // 与旧方法的对应：AddPrivateFont→add_private_font_file、
 // BuildFontCollection→build_font_collection、clear_font_cache→reset_font_cache。
 // ------------------------------------------------------------
@@ -77,10 +76,9 @@ struct IMetrics
 };
 
 // ------------------------------------------------------------
-// IRenderTarget —— 绘制原语（窗口 / 离屏两后端同构）
-// 后端实现：SkiaRenderTarget（render/SkiaBackend.cpp，Skia 光栅，无交换链）/
-//           SoftwareRenderTarget（render/SoftwareBackend.cpp，CPU 光栅，Linux 无头兜底）
-// 绘制回调变纯转发：实现自持渲染目标（Skia: SkSurface；软件: 像素缓冲）。
+// IRenderTarget —— 绘制原语（窗口 / 离屏同构）
+// 唯一实现：SkiaRenderTarget（render/skia_backend.cpp，Skia 光栅，无交换链）。
+// 绘制回调变纯转发：实现自持渲染目标（Skia: SkSurface）。
 // ------------------------------------------------------------
 struct IRenderTarget
 {
@@ -156,8 +154,8 @@ struct IRenderTarget
 
 // ------------------------------------------------------------
 // 工厂
-//   render::create_skia_metrics()（render/SkiaMetrics.cpp，Windows/Linux 同源）
-//   render::create_software_metrics()（render/SoftwareBackend.cpp，FreeType 兜底）
+//   render::create_skia_metrics()（render/skia_metrics.cpp，Windows/Linux 同源）
+//   render::create_skia_target()（render/skia_backend.cpp）
 // 具体后端经后端头文件工厂构造；容器回调转发至本接口面。
 // ------------------------------------------------------------
 

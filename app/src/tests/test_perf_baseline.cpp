@@ -16,7 +16,7 @@
 // 本目标不注册进 CTest（不占用回归用例计数，不拖慢常规 CTest）。
 // ============================================================
 #include "headless_renderer.h"
-#include "software_backend.h"
+#include "skia_backend.h"
 #include "book_factory.h"
 #include "book.h"
 #include "app_settings.h"
@@ -303,8 +303,8 @@ struct FrameSplits {
 
 // 复现宿主一帧 on_paint：begin → clear → draw → end → rgba 读回，分段计时。
 // 注：rgba() 是具体后端类型面（不在冻结 IRenderTarget 接口上），故按具体目标类型传参；
-// skia 构建下 SoftwareRenderTarget 经 CMake shim 别名到 SkiaRenderTarget。
-static FrameSplits paint_frame(render::SoftwareRenderTarget* rt,
+// SoftwareBackend 退役后固定 SkiaRenderTarget。
+static FrameSplits paint_frame(render::SkiaRenderTarget* rt,
                                const litehtml::document::ptr& doc, float scroll_y,
                                double& out_full_ms, double& out_draw_ms) {
     FrameSplits s;
@@ -380,8 +380,8 @@ static PerfRow run_one(const std::string& fmt, const std::string& utf8_path, int
     std::string html = b->get_string(spine[static_cast<size_t>(best)].href);
     if (html.empty()) { row.note = "html empty"; return row; }
 
-    auto metrics = render::create_software_metrics();
-    auto target = render::create_software_target(kViewW, kViewH);
+    auto metrics = render::create_skia_metrics();
+    auto target = render::create_skia_target(kViewW, kViewH);
     PerfContainer container(metrics.get(), target.get(), kViewW, kViewH);
     container.set_book(b);
 
