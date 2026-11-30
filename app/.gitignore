@@ -32,3 +32,6 @@ output/
 # 2026-11-30 重组后 app/ 为 CMake 根；目标三全新验证构建树（software / skia 双后端）
 build-win/
 build-win-skia/
+
+# 并行阶段各自独立构建树（退役/解析器/DjVu/渲染/host 等）
+build-*/
