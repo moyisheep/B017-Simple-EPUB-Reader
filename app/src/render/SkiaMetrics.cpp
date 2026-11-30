@@ -135,16 +135,23 @@ struct FontRegistry
     litehtml::uint_ptr next = 1;
 };
 
+// 进程级字体登记表/互斥锁：生命周期必须覆盖所有 litehtml 文档的析构——
+// document::~document 会回调 delete_font→unregister_font（需 lock + map.erase）。
+// 若用函数内 static 容器/锁，退出阶段它们可能先于持有 document 的全局 HostState
+// 被析构（跨 TU 静态对象析构顺序不确定），随后 erase/lock 访问已销毁对象而触发
+// c0000005（与 SoftwareBackend::font_size_registry 同一类缺陷）。故改为堆上永不
+// 释放的单例：函数内 static 仅持有指针（其析构不 delete 堆对象），存活到进程结束
+// 由 OS 回收，彻底消除静态析构顺序灾难。
 FontRegistry& font_registry()
 {
-    static FontRegistry reg;
-    return reg;
+    static auto* reg = new FontRegistry();
+    return *reg;
 }
 
 std::mutex& font_registry_mutex()
 {
-    static std::mutex mtx;
-    return mtx;
+    static auto* mtx = new std::mutex();
+    return *mtx;
 }
 
 } // namespace

@@ -171,9 +171,16 @@ uint32_t next_utf8_cp(const char*& p) {
 // pos.height*0.82 反推光栅字号，与 text_width 所用的 create_font 字号不一致
 //（MSYH 行高 ≈1.29×字号 → 绘制比测量宽 ~5%，词墨迹吞掉后随空格宽）——draw_text
 // 改从注册表取与 text_width 同源字号，两侧逐字 advance 累计口径一致（均 >>6 取整）。
+// 进程级字体句柄注册表：SoftwareMetrics 登记、SoftwareRenderTarget 消费，生命周期
+// 必须覆盖所有 litehtml 文档的析构——document::~document 会对每个字体回调
+// delete_font()。若直接用函数内 static 容器，退出阶段它可能先于持有 document 的
+// 全局 HostState 被析构（跨 TU 静态对象析构顺序不确定），随后 delete_font 访问已
+// 销毁 map 的空桶而触发 c0000005（实测 sr_crash_20261130-203418.dmp）。故改为堆上
+// 永不释放的单例：函数内 static 仅持有指针（其析构不 delete 堆对象），map 存活到
+// 进程结束由 OS 回收，彻底消除静态析构顺序灾难。
 std::unordered_map<litehtml::uint_ptr, float>& font_size_registry() {
-    static std::unordered_map<litehtml::uint_ptr, float> reg;
-    return reg;
+    static auto* reg = new std::unordered_map<litehtml::uint_ptr, float>();
+    return *reg;
 }
 
 // A2-1：hFont → text-decoration 登记（与字号注册表同所有权模式：metrics 登记、
@@ -184,9 +191,10 @@ struct FontDeco {
     float thickness = 0.0f;
     litehtml::web_color color;
 };
+// 同 font_size_registry()：堆上永不释放，避免退出时先于 litehtml 文档析构。
 std::unordered_map<litehtml::uint_ptr, FontDeco>& decoration_registry() {
-    static std::unordered_map<litehtml::uint_ptr, FontDeco> reg;
-    return reg;
+    static auto* reg = new std::unordered_map<litehtml::uint_ptr, FontDeco>();
+    return *reg;
 }
 
 // 渐变多 stop 排序 + 分段线性插值（straight alpha 同步插值，两端 CLAMP）；

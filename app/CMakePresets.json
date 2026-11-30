@@ -13,7 +13,7 @@
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build-cmake",
       "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "C:/Users/MoYi-Sheep/AppData/Local/Programs/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_TARGET_TRIPLET": "x64-windows",
         "VCPKG_MANIFEST_MODE": "OFF"
       }
@@ -33,6 +33,34 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "linux-x64-base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build-linux",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-linux",
+        "VCPKG_MANIFEST_MODE": "OFF"
+      }
+    },
+    {
+      "name": "linux-x64-release",
+      "displayName": "Linux x64 Release (vcpkg x64-linux, Unix Makefiles)",
+      "inherits": "linux-x64-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "wsl-x64-release",
+      "displayName": "WSL Linux x64 Release (vcpkg x64-linux, build-wsl)",
+      "inherits": "linux-x64-base",
+      "binaryDir": "${sourceDir}/build-wsl",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -45,6 +73,14 @@
       "name": "windows-x64-release",
       "configurePreset": "windows-x64-release",
       "configuration": "Release"
+    },
+    {
+      "name": "linux-x64-release",
+      "configurePreset": "linux-x64-release"
+    },
+    {
+      "name": "wsl-x64-release",
+      "configurePreset": "wsl-x64-release"
     }
   ]
 }

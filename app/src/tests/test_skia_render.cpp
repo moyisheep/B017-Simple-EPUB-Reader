@@ -51,7 +51,12 @@ fs::path out_dir() {
 fs::path testdata_dir(const std::vector<std::string>& args) {
     if (args.size() > 1) return fs::path(args[1]);
     if (const char* env = std::getenv("SR_TESTDATA")) return fs::path(env);
+#if defined(SR_TESTDATA_DIR)
+    // 重组后 testdata/ 与 app/ 同级；CMake 经 target_compile_definitions 注入绝对路径。
+    return fs::path(SR_TESTDATA_DIR);
+#else
     return fs::current_path() / "testdata";
+#endif
 }
 
 std::string slurp(const fs::path& p) {

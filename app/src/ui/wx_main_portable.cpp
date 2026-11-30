@@ -34,6 +34,8 @@
 #include <algorithm>
 #include <clocale>
 #include <cstdlib>
+#include <exception>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -259,6 +261,29 @@ public:
         for (unsigned i = 0; i < parser.GetParamCount(); ++i)
             m_bookArgs.push_back(parser.GetParam(i));
         return true;
+    }
+
+    // P0 诊断（首页空闲反复弹 "Unhandled exception"）：wx 默认 OnExceptionInMainLoop
+    // 只弹通用 Abort/Retry/Ignore 框，不含异常类型/消息。这里先把 current_exception 的
+    // what() 追加到 exe 同目录 sr_uncaught_exc.log，再走基类保持原交互（不吞异常）。
+    // 定位根因后可保留为诊断日志。
+    bool OnExceptionInMainLoop() override {
+        if (std::exception_ptr ep = std::current_exception()) {
+            try {
+                std::rethrow_exception(ep);
+            } catch (const std::exception& e) {
+                try {
+                    std::ofstream f(plat::exe_dir() + "sr_uncaught_exc.log", std::ios::app);
+                    if (f) f << "OnExceptionInMainLoop std::exception: " << e.what() << "\n";
+                } catch (...) {}
+            } catch (...) {
+                try {
+                    std::ofstream f(plat::exe_dir() + "sr_uncaught_exc.log", std::ios::app);
+                    if (f) f << "OnExceptionInMainLoop non-std exception\n";
+                } catch (...) {}
+            }
+        }
+        return wxApp::OnExceptionInMainLoop();
     }
 
     bool OnInit() override {

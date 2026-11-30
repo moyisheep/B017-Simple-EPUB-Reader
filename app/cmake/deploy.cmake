@@ -1,0 +1,40 @@
+# deploy.cmake —— 构建末尾的运行时 DLL 闭包部署（ALL 目标，依赖全部 EXE）
+#
+# 由顶层 CMakeLists.txt 在 tests.cmake 之后 include。
+# app_wx 的 POST_BUILD 已对 app_wx.exe 做一次闭包部署（保证单独构建 app_wx 也可运行）；
+# 本 ALL 目标在 app_wx 与全部测试 EXE 链接完成后，对输出目录下所有 *.exe 求依赖并集，
+# 确保 CTest 各测试 exe 所需 DLL（如 qjs/lunasvg 等）也都在同一输出目录。
+if(WIN32 AND SIMPLEADER_BUILD_WX)
+    get_property(_sr_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    set(_sr_exe_targets "")
+    foreach(_t IN LISTS _sr_all_targets)
+        get_target_property(_type "${_t}" TYPE)
+        if(_type STREQUAL "EXECUTABLE")
+            list(APPEND _sr_exe_targets "${_t}")
+        endif()
+    endforeach()
+
+    if(_sr_exe_targets)
+        if(NOT VCPKG_INSTALLED_DIR AND CMAKE_TOOLCHAIN_FILE MATCHES "vcpkg.cmake")
+            # 兜底：vcpkg.cmake = <vcpkg>/scripts/buildsystems/vcpkg.cmake
+            get_filename_component(_sr_vcpkg_root "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+            get_filename_component(_sr_vcpkg_root "${_sr_vcpkg_root}/../.." ABSOLUTE)
+            set(VCPKG_INSTALLED_DIR "${_sr_vcpkg_root}/installed")
+        endif()
+
+        get_filename_component(_sr_vc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+
+        add_custom_target(sr_deploy_runtime ALL
+            COMMAND ${CMAKE_COMMAND}
+                    -DOUT_DIR="$<TARGET_FILE_DIR:app_wx>"
+                    -DVCPKG_INSTALLED_DIR="${VCPKG_INSTALLED_DIR}"
+                    -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}"
+                    -DPDFIUM_DLL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
+                    -DDUMPBIN_DIR="${_sr_vc_bin}"
+                    -DCONFIG="$<CONFIG>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_runtime_dlls.cmake"
+            COMMENT "Deploy runtime DLL closure for all executables (sr_deploy_runtime)"
+            VERBATIM)
+        add_dependencies(sr_deploy_runtime ${_sr_exe_targets})
+    endif()
+endif()

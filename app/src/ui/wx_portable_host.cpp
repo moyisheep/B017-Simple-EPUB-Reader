@@ -2387,6 +2387,29 @@ static void apply_pending_anchor()
     g_host.scroll_y = ratio * avail;
 }
 
+// P0 诊断：首页周期定时器回调边界。捕获逃逸 C++ 异常，把定时器名与 what() 追加到
+// settings_dir/sr_timer_exc.log 后原样 rethrow（不吞异常，wx 仍弹原框），用于定位首页
+// 空闲弹框的具体定时器；根因修复后可移除本包装或保留为日志守卫。
+template <class F>
+static void run_timer_guarded(const char* timer_name, F&& fn)
+{
+    try {
+        fn();
+    } catch (const std::exception& e) {
+        try {
+            std::ofstream f(settings_dir() + "sr_timer_exc.log", std::ios::app);
+            if (f) f << "timer=" << timer_name << " std::exception: " << e.what() << "\n";
+        } catch (...) {}
+        throw;
+    } catch (...) {
+        try {
+            std::ofstream f(settings_dir() + "sr_timer_exc.log", std::ios::app);
+            if (f) f << "timer=" << timer_name << " non-std exception\n";
+        } catch (...) {}
+        throw;
+    }
+}
+
 // R1/R2/R4：记录 tick——只更新内存态（时长累计 + 碎片入队 + 锚点快照），不做 DB I/O；
 // 落盘合并进 30s drain 批次，写放大降到约 1/30。
 static void on_record_tick()
@@ -4312,20 +4335,22 @@ wxWindow* create_host(wxWindow* parent) {
     // timer id 分派；Bind 在 timer 对象自身不会收到回调（对齐 Win 壳 MainFrame 模式）。
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
         // L1-b：窗口尺寸重排后旧选区几何失效，先清空再排版，避免错位残留。
-        clear_selection();
-        render_current_chapter();
+        run_timer_guarded("relayoutTimer", [] {
+            clear_selection();
+            render_current_chapter();
+        });
     }, g_host.relayoutTimer->GetId());
     g_host.recordTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { on_record_tick(); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("recordTimer", []{ on_record_tick(); }); },
                         g_host.recordTimer->GetId());
     g_host.recordTimer->Start(g_cfg.record_update_interval_ms > 0 ? g_cfg.record_update_interval_ms : 1000);
     // R2：30s 一档周期 drain，消除待写队列无界增长与崩溃丢进度；tick 只更新内存态。
     g_host.flushTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { on_flush_tick(); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("flushTimer", []{ on_flush_tick(); }); },
                         g_host.flushTimer->GetId());
     g_host.flushTimer->Start(g_cfg.record_flush_interval_ms > 0 ? g_cfg.record_flush_interval_ms : 30000);
     g_host.hookTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { poll_test_hooks(); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); }); },
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
 

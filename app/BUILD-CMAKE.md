@@ -1,99 +1,272 @@
-# SimpleReader —— CMake 构建说明（M1-C7）
+# SimpleReader —— CMake 构建说明（2026-11-30 结构重组后）
 
-本文档对应本次新增的 CMake 骨架（`CMakeLists.txt`、`vcpkg.json`、`CMakePresets.json`）。
-现有 `SimpleReader.sln` / `*.vcxproj` 构建保持不变，CMake 路线为过渡期并行路线。
+本文件对应重组后的 CMake 构建体系。**`app/` 是 CMake 根目录**（`CMakeLists.txt`、
+`CMakePresets.json`、`vcpkg.json` 均在 `app/` 内），源码与第三方依赖也全部在 `app/` 内。
 
-> **2026-11-23 目录重组**：全部源码目录统一移入 `src/`
-> （`src/Book`、`src/SimpleReader`、`src/ui`、`src/render`、`src/platform`、`src/js`、
-> `src/jsproto`、`src/MML2SVG`、`src/ReadingRecorder`、`src/tests`）；
-> 第三方统一在 `third_party/`（`third_party/litehtml`、`third_party/pdfium`、
-> `third_party/tomlpp`）。`docs/`、`testdata/`、`lang/`、构建树位置不变；
-> 下文 `Book/`、`litehtml/` 等旧路径按新布局对应到 `src/Book/`、`third_party/litehtml/`。
+> 旧手写 `*.vcxproj` / `*.sln` 已在 CMake 全量构建验证通过后退役到
+> `../残留待删/retired-vcxproj/`（仅移动、未删除），CMake 是唯一构建路线。
 
-## 前置条件
+---
 
-- Visual Studio 2019（v142 工具集，与现有 vcxproj 一致；本机已装 VS2019 Community 16.11）
-- CMake ≥ 3.20（本机 3.21.3）
-- vcpkg 位于 `C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg`，
-  且 classic 模式 `x64-windows` 已安装所需包（现有 vcxproj 构建即使用该目录下的头文件/库，
-  见历史构建日志对 `installed\x64-windows\include` 的引用）。
+## 1. 重组后的目录布局（仓库根）
 
-## 配置与构建
-
-```bat
-:: 配置（Release；验证到 configure 一层）
-cmake -S . -B build-cmake --preset windows-x64-release
-
-:: 配置（Debug）
-cmake -S . -B build-cmake --preset windows-x64-debug
-
-:: 完整构建（可选，不在本里程碑验证范围内）
-cmake --build build-cmake --config Release
+```
+SimpleReader/
+├─ app/                 # ★ CMake 根：自包含可编译目录
+│  ├─ src/              #   全部源码（Book/SimpleReader/ui/render/platform/js/jsproto/MML2SVG/ReadingRecorder/tests）
+│  ├─ third_party/      #   litehtml / pdfium / tomlpp / _pdfium_extract
+│  ├─ res/              #   homepage.html 等运行期资源
+│  ├─ lang/             #   en-US.lang / zh-CN.lang
+│  ├─ cmake/            #   拆分后的构建脚本（见第 5 节）
+│  ├─ CMakeLists.txt    #   顶层：只保留 project / 选项 / include
+│  ├─ CMakePresets.json
+│  ├─ vcpkg.json
+│  ├─ README.md / LICENSE / NOTICE / BUILD-CMAKE.md / .gitignore
+│  └─ build-win/        #   本机验证构建树（gitignore，不入库）
+├─ testdata/            # ★ 测试样本与 fixture（与 app/ 同级，见第 2 节）
+├─ docs/                # 项目文档（含 docs/reorg-map-2026-11-30.md 结构映射清单）
+├─ 残留待删/            # 构建残留 / 旧工程文件归集（只移动、不删除，待后续清理）
+├─ .git/
+└─ .gitignore
 ```
 
-生成器为 Visual Studio 16 2019 / x64（多配置生成器，Debug/Release 共用 `build-cmake` 目录，
-构建时用 `--config` 选择）。三个 target：
+### 2. testdata 布局约定（重要）
 
-| CMake target | 类型 | 来源 vcxproj | 内容 |
-|---|---|---|---|
-| `core` | STATIC | Book + litehtml + MML2SVG | Book/*.cpp（14 个）、litehtml src/*.cpp（60 个）、内嵌 gumbo src/*.c（12 个，按 litehtml.vcxproj）、MML2SVG.cpp |
-| `recorder` | STATIC | ReadingRecorder | ReadingRecorder.cpp（C++17，依赖 sqlite3） |
-| `app_win` | WIN32 EXE | SimpleReader | SimpleReader/*.cpp（20 个）+ resource.rc，`wWinMain` 入口，SubSystem=Windows |
+- **`app/` 本体编译自包含**：把整个 `app/` 文件夹拷到另一台装好依赖（VS2019 + vcpkg +
+  wxWidgets 等）的机器，即可 `configure + build` 出 `app_wx.exe` 与全部测试 exe，
+  **编译/链接不依赖 `testdata/`**。
+- **测试运行期样本在仓库根 `testdata/`**（与 `app/` 平级，即 `app/../testdata`）。
+  CTest 通过 CMake 变量 `SR_TESTDATA_DIR` 定位样本，默认值为
+  `${CMAKE_SOURCE_DIR}/../testdata`，可用 `-DSR_TESTDATA_DIR=<绝对路径>` 覆盖。
+- 若只拷贝 `app/` 而没有同级 `testdata/`：`app_wx.exe` 正常构建运行；CTest 中依赖样本的
+  用例（如 `headless_render`、`formats_and_render`）会因找不到样本而 `[SKIP]`/失败，
+  这是本布局约定下的预期现象；把 `testdata/` 放到 `app/` 同级即可恢复。
+- `testdata/fixtures/` 为多格式集成测试 fixture 目录（当前可为空，缺失分区自动 `[SKIP]`）。
 
-## 依赖说明
+---
 
-### vcpkg（vcpkg.json 声明）
+## 3. 前置条件（Windows 本机验证口径）
 
-任务指定的 7 个依赖：`miniz`、`tinyxml2`、`gumbo`、`lunasvg`、`freetype`、`sqlite3`、`wxwidgets`。
+- **Visual Studio 2019 Community（v142 工具集，16.11）**，含 C++ 桌面开发 workload。
+- **必须使用 VS2019 自带的 CMake 完整路径**（已探测确认存在）：
 
-另根据源码实际 `#include` 证据补充 4 个（否则 manifest 路线下无法编译）：
-`blake3`（`<blake3.h>`）、`cmark-gfm`（`<cmark-gfm.h>` 及扩展）、`boost-algorithm`
-（`<boost/algorithm/string.hpp>`，仅头文件）、`stb`（`<stb_image.h>`，仅头文件）。
+  ```
+  C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
+  ```
 
-特例说明：
+  > ⚠️ **禁止直接使用 PATH 上的裸 `cmake` 命令**：PATH 中的 CMake 3.21.3 会触发
+  > FujitsuClang 识别异常（`The C compiler identification is ... Fujitsu` 之类误判），
+  > 导致 configure 失败。下文统一用 `$cmake` 变量指向 VS2019 自带 cmake。
 
-- **gumbo**：vcpkg 有 gumbo 端口（已装 0.12.3）但该端口不提供 CMake config；
-  且现有 litehtml.vcxproj 一直直接内嵌 gumbo C 源码。因此 `core` 按 vcxproj 内嵌编译
-  gumbo 源码，**不链接** vcpkg 的 gumbo 库；vcpkg.json 中仍按任务要求声明。
-- **miniz / tinyxml2 / lunasvg / BLAKE3 / Boost.Algorithm**：全树检索确认仓库内没有这些库的
-  源码/头文件副本（不是 vcxproj 内嵌形式），与 vcxproj 时代一致走 vcpkg（头文件来自
-  `installed\x64-windows\include`），故不存在"照旧内嵌"的问题。
-- **wxwidgets**：已在 vcpkg.json 声明（任务要求），当前源码没有任何 wx include，
-  CMakeLists 暂不 `find_package`，留待后续接入。
-- **sqlite3**：vcpkg 的 `sqlite3` 端口不带 CMake config，用 `unofficial-sqlite3` 的
-  config（target `unofficial::sqlite3::sqlite3`）；manifest 里声明的是同一端口族。
+- **vcpkg（classic 模式）**：本机位于
+  `C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg`，`x64-windows` 三元组已装好
+  wxwidgets / qjs(quickjs-ng) / cmark-gfm / blake3 / lunasvg / tinyxml2 / miniz /
+  freetype / sqlite3 / boost 等。当前为 **classic 模式（`VCPKG_MANIFEST_MODE=OFF`）**，
+  保持现状即可构建，不要切 manifest 模式。
+- **`VCPKG_ROOT` 会话级设置**：仅在当前 PowerShell 窗口设置，**不改系统环境变量、不改 PATH**：
 
-### pdfium（不进 vcpkg）
+  ```powershell
+  $env:VCPKG_ROOT = "C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg"
+  ```
 
-- `PDFBook.cpp` 运行时 `LoadLibraryW(L"pdfium.dll")` 动态加载全部 `FPDF_*`，
-  **链接期零依赖**，不使用导入库。
-- 预编译 DLL 位于 `third_party/pdfium/pdfium.dll`（头文件在 `third_party/pdfium/include`，当前源码未直接 include）。
-- `app_win` 的 POST_BUILD 步骤把 `pdfium.dll` 与 `lang/` 语言包拷贝到输出目录，
-  对齐 SimpleReader.vcxproj 的 `xcopy` PostBuildEvent。
+  `CMakePresets.json` 中工具链路径已改为 `$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake`，
+  不再硬编码本机绝对路径。
 
-## 与 vcxproj 设置的对应关系
+---
 
-| 设置 | vcxproj 现状 | CMake 骨架 |
-|---|---|---|
-| 工具集 | v142 | 生成器 Visual Studio 16 2019（=v142） |
-| 字符集 | Unicode（全部工程） | `UNICODE _UNICODE` 全局定义 |
-| 编码 | `/utf-8`（全部工程） | `/utf-8`（C/C++） |
-| 一致性模式 | ConformanceMode=true | `/permissive-` |
-| 警告等级 | W3（全部工程） | **W4（按 M1-C7 任务要求，非对齐项）** |
-| 语言标准 | Book/SimpleReader=stdcpp20；litehtml/MML2SVG/ReadingRecorder=stdcpp17 | core 统一 C++20（含 litehtml/MML2SVG 部分，向上兼容）；recorder C++17 |
-| 运行时库 | SimpleReader 显式 MultiThreadedDLL，其余默认 | `/MD`、`/MDd`（CMAKE_MSVC_RUNTIME_LIBRARY） |
-| 预处理器定义 | WIN32/_CONSOLE/_DEBUG/NDEBUG | 由 CMake 按子系统/配置自动处理，不显式定义 |
-| PostBuild | xcopy lang 包 + pdfium.dll | POST_BUILD `copy_directory` + `copy_if_different` |
+## 4. 配置 / 构建 / 测试（Windows，PowerShell）
 
-## 已知差异与遗留问题
+以下命令均在 **`app/` 目录**内执行；构建树为 `app/build-win`（已加入 `app/.gitignore`）。
 
-1. **只验证到 configure 层**：未执行完整编译/链接；编译期与链接期问题（如 C++20 对
-   litehtml 源码的影响、系统库链接列表是否齐全）待首次构建验证。
-2. **vcpkg DLL 运行时依赖**：x64-windows 三元组下 miniz/tinyxml2/blake3/cmark-gfm/
-   lunasvg/freetype/sqlite3 均为动态库，构建后需随 exe 部署（vcpkg 工具链在 Windows 下
-   构建时会自动 applocal 部署）；运行期未验证。
-3. **manifest 模式**：presets 当前设 `VCPKG_MANIFEST_MODE=OFF`（classic 模式，直接用
-   已装好的 `installed\x64-windows`，与 vcxproj 时代构建一致）。如需切换 manifest 模式，
-   删除该缓存变量即可（首次 configure 会触发 vcpkg 按 vcpkg.json 安装到
-   `build-cmake/vcpkg_installed`）。
-4. `vcpkg.json` 中 wxwidgets 声明与实际源码使用脱节（源码暂未用 wx），属任务要求的前瞻声明。
+```powershell
+# 0) 会话级环境（每个新 PowerShell 窗口都要先设）
+$env:VCPKG_ROOT = "C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg"
+$cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleReader\app"
+
+# 1) 全新 configure（Release；VS2019 多配置生成器，Debug/Release 共用 build-win）
+& $cmake -S . -B build-win -G "Visual Studio 16 2019" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows `
+  -DVCPKG_MANIFEST_MODE=OFF `
+  -DSIMPLEADER_BACKEND=auto `
+  -DSIMPLEADER_ENABLE_JS=ON `
+  -DSIMPLEADER_BUILD_WX=ON
+
+# 2) Release 全量构建（app_wx.exe + 全部已启用测试 exe）
+& $cmake --build build-win --config Release --parallel
+
+# 3) 全量 CTest（VS 多配置生成器必须带 -C Release）
+& $cmake -E chdir build-win ctest -C Release --output-on-failure
+# 或直接用同目录 ctest.exe：
+#   & "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" -C Release --output-on-failure
+```
+
+### 4.1 使用 Preset（等价写法）
+
+```powershell
+# Windows（构建树 app/build-cmake；preset 内工具链走 $env:VCPKG_ROOT）
+& $cmake --preset windows-x64-release
+& $cmake --build --preset windows-x64-release
+& $cmake -E chdir build-cmake ctest -C Release --output-on-failure
+```
+
+### 4.2 Linux / WSL（新增 preset，本机 Windows 不执行）
+
+```bash
+export VCPKG_ROOT=/path/to/vcpkg
+cmake --preset linux-x64-release     # Unix Makefiles，构建树 app/build-linux，triplet x64-linux
+cmake --build --preset linux-x64-release
+ctest --test-dir build-linux --output-on-failure
+
+# WSL 专用 preset（构建树 app/build-wsl，其余继承 linux-x64-base）
+cmake --preset wsl-x64-release
+cmake --build --preset wsl-x64-release
+```
+
+> Linux 门控测试 `linux_book_smoke`（`test_linux_book_smoke.cpp`）仅在
+> `CMAKE_SYSTEM_NAME STREQUAL "Linux"` 时构建并注册；Windows 下不定义该目标，不影响 Windows 套件。
+
+---
+
+## 5. CMake 脚本拆分（行为等价，目标名不变）
+
+顶层 `app/CMakeLists.txt` 只保留 `project()`、选项声明与 `include()`；具体实现拆到 `app/cmake/`：
+
+| 文件 | 职责 |
+|---|---|
+| `cmake/deps.cmake` | git 短哈希注入、MSVC/非 MSVC 编译选项、UNICODE 字符集、渲染后端选择（auto/software/skia）与 skia 转发头生成、vcpkg/系统依赖 `find_package`、stb/toml++ 路径、quickjs-ng(JS) 开关 |
+| `cmake/core.cmake` | 静态库 `core`（Book + litehtml + 内嵌 gumbo + MML2SVG）、`recorder`、`sr_js`、`platform` |
+| `cmake/app_wx.cmake` | 唯一主壳 `app_wx`（WIN32 GUI 分支 / Linux 分支；POST_BUILD 部署 pdfium.dll、lang、res） |
+| `cmake/tests.cmake` | `enable_testing()`、`SR_TESTDATA_DIR` 变量、include 四个测试分域文件 |
+| `cmake/tests_parsers.cmake` | 解析器/格式/安全/转换域测试 |
+| `cmake/tests_djvu.cmake` | DjVu 专项域（当前为空桩，待后续新增） |
+| `cmake/tests_render.cmake` | 渲染后端/排版出图/性能探针域测试 |
+| `cmake/tests_host.cmake` | 宿主/UI 模型/设置/记录/JS 引擎/平台域测试（含 Linux 门控 `linux_book_smoke`） |
+| `cmake/deploy.cmake` | ALL 目标 `sr_deploy_runtime`：依赖全部 EXE，对输出目录求依赖并集后调用部署脚本 |
+| `cmake/deploy_runtime_dlls.cmake` | `file(GET_RUNTIME_DEPENDENCIES)` 递归闭包 + 来源分类 + 显式 pdfium；同名多目录冲突非致命（见第 10 节） |
+
+### 5.1 21 个测试/探针目标的分域归属
+
+| 分域文件 | 目标 |
+|---|---|
+| `tests_parsers.cmake` | `test_mathml_to_tex`、`test_font_obfuscation`、`test_media_fallback`、`test_hardening`、`debt_s2_probe`（非 CTest）、`test_formats_and_render` |
+| `tests_djvu.cmake` | （空桩；多格式集成在 `test_formats_and_render`） |
+| `tests_render.cmake` | `test_headless_render`、`test_skia_render`（SKIA 门控）、`test_math_raster`（SKIA 门控）、`test_perf_baseline`（非 CTest） |
+| `tests_host.cmake` | `test_utf`、`test_settings_toml`、`test_homepage_template`、`test_fullbook_search`、`test_selection_model`、`test_palette_catalog`、`test_breadcrumbs`、`test_locale_fallback`、`test_recorder_migration`、`test_jsproto`、`test_js_chapter`；另含 Linux 门控 `test_linux_book_smoke` |
+
+> 后续多个并行任务各自只改自己的分域文件（`tests_parsers/djvu/render/host.cmake`），
+> 避免在同一文件冲突；新增测试在对应分域文件内 `add_executable + add_test`。
+
+---
+
+## 6. 依赖与运行期部署（要点）
+
+- **vcpkg classic 模式**：`VCPKG_MANIFEST_MODE=OFF`，直接使用 `installed/x64-windows`；
+  `vcpkg.json` 仍声明依赖清单（manifest 模式切换时可用）。
+- **pdfium 不进 vcpkg**：`PDFBook.cpp` 运行时 `LoadLibraryW("pdfium.dll")` 动态加载，
+  链接期零依赖；预编译 DLL 在 `third_party/pdfium/`，由 `app_wx` 的 POST_BUILD 拷贝到输出目录。
+- **gumbo**：vcpkg 端口无 CMake config，`core` 按 litehtml.vcxproj 内嵌编译 gumbo C 源码，不链接 vcpkg gumbo。
+- **JS 引擎**：`SIMPLEADER_ENABLE_JS=ON` 时经 vcpkg `qjs`（quickjs-ng）启用 `sr_js` 与
+  `test_jsproto`/`test_js_chapter`；找不到 qjs 时自动降级为不执行脚本（仅 WARNING）。
+- **渲染后端**：`SIMPLEADER_BACKEND=auto`（默认）在 Windows 探测不到 unofficial-skia 时
+  回退 software（GUI 走 D2D 主路径）；Linux 探测 skia，找不到回退 software。
+
+---
+
+## 7. 本机验证记录（2026-11-30，app/build-win，VS2019 自带 cmake）
+
+> 本节由重组验证实际执行后回填，见 `docs/reorg-map-2026-11-30.md` 的构建/CTest 证据摘要。
+
+- configure：✅ 退出码 0（VS2019 MSVC 19.29，software 后端，`SR_TESTDATA_DIR=app/../testdata`）。
+- Release 全量构建：✅ EXIT 0；产物 20 个 EXE / 25 个 DLL（见第 10 节）。
+- 全量 CTest：✅ **17/17 通过**，Total Test time 14.94s（日志 `app/build-win/ctest-crashfix-full.log`）。
+- skia 后端另见第 9 节：`app/build-win-skia` 构建 EXIT 0、CTest **19/19**（20.11s）。
+- 完整旧→新映射、残留清单与证据见 `docs/reorg-map-2026-11-30.md`。
+
+---
+
+## 8. 首页 / 退出 / 开书冒烟脚本 `scripts/verify-home-stay.ps1`
+
+三阶段：Phase1 首页停留（默认 120s，Win32 枚举 `#32770` 与异常标题、扫新 dump）；
+Phase2 多次启动-优雅退出（覆盖退出析构路径）；Phase3 EPUB/PDF/TXT 开书冒烟。
+默认隔离 `SR_SETTINGS_DIR` 与 `[storage] data_dir` 到 `-SettingsDir`，不污染用户 Documents 数据目录。
+
+- **口径（2026-11-30 用户决定）**：Phase1 首页空闲 wx 异常对话框为**已知挂起缺陷**，默认标
+  `KNOWN-SUSPENDED`、不计新增失败；进程早退 / 新 `sr_crash_*.dmp` 仍判 FAIL。
+  `-StrictHome` 把 Phase1 对话框转为硬 FAIL（修复后验收用）；Phase2/3 出现对话框一律 FAIL。
+- 脚本存为 **UTF-8 with BOM**，Windows PowerShell 5.1（`powershell -File`）与 pwsh 7 均解析通过。
+
+```powershell
+# software 树（默认 ExeDir=app/build-win/Release）
+powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 -HomeStaySeconds 120
+# 修复后硬验收：
+powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 -StrictHome -HomeStaySeconds 120
+# skia 树
+powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 `
+  -ExeDir app\build-win-skia\Release -SettingsDir app\build-win-skia\verify-skia-settings `
+  -HomeStaySeconds 20 -QuickCycles 1
+```
+
+常用参数：`-ExeDir`、`-TestData`、`-HomeStaySeconds`、`-QuickCycles`、`-SkipBooks`、
+`-SettingsDir`、`-NoIsolateData`、`-StrictHome`。
+
+---
+
+## 9. skia 双后端混合 triplet 配方
+
+本机 `x64-windows-rel` 有 unofficial-skia/skia.dll + icu/harfbuzz/图像依赖（26 DLL），
+缺 wxwidgets/quickjs/cmark-gfm；`x64-windows` 依赖全（113 DLL）但无 skia。混合配方：
+目标 triplet 用 `x64-windows-rel`（取 skia），`CMAKE_PREFIX_PATH` 指向 `x64-windows`（取 wx/quickjs/cmark）。
+
+```powershell
+$env:VCPKG_ROOT = "C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg"
+$cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleReader\app"
+
+& $cmake -S . -B build-win-skia -G "Visual Studio 16 2019" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows-rel `
+  -DCMAKE_PREFIX_PATH="$env:VCPKG_ROOT/installed/x64-windows" `
+  -DVCPKG_MANIFEST_MODE=OFF `
+  -DSIMPLEADER_BACKEND=skia `
+  -DSIMPLEADER_ENABLE_JS=ON -DSIMPLEADER_BUILD_WX=ON
+
+& $cmake --build build-win-skia --config Release --parallel
+& "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" `
+  --test-dir build-win-skia -C Release --output-on-failure
+```
+
+- 验证结果：22 EXE / 30 DLL，CTest 19/19（含 `test_skia_render`、`test_math_raster`）；
+  `skia.dll/harfbuzz*.dll` 仅在 skia 树，software 树零命中。
+- 部署脚本 `deploy_runtime_dlls.cmake` 已适配混合 triplet：同名 DLL 多目录冲突非致命
+  （`CONFLICTING_DEPENDENCIES_PREFIX`），`DIRECTORIES` 仅放 vcpkg bin 根，roots 去重保序。
+- quickjs 在本机为静态链接，运行期无需 quickjs.dll。
+
+---
+
+## 10. Release DLL 依赖闭包精简（software：保留 25 / 移出 324）
+
+旧逻辑 glob 整个 vcpkg `bin`（`x64-windows/bin` 113 DLL，含 SDL/sfml/raylib/glfw/sciter/音频/WebView2 等无关项）。
+新逻辑 `cmake/deploy_runtime_dlls.cmake` 用 `file(GET_RUNTIME_DEPENDENCIES)` 递归求真实导入闭包，
+按来源分类（vcpkg bin 拷贝 / OUT_DIR 已就位 / 系统 DLL 跳过），并显式拷贝运行期 `LoadLibrary` 的 `pdfium.dll`。
+
+- software Release 最终 **25 个 DLL**：blake3、brotlicommon、brotlidec、bz2、cmark-gfm-extensions、cmark-gfm、
+  freetype、jpeg62、liblzma、libpng16、libsharpyuv、libwebp、libwebpdecoder、libwebpdemux、lunasvg、miniz、
+  pcre2-16、pdfium、plutovg、sqlite3、tiff、tinyxml2、wxbase331u_vc_x64_custom、wxmsw331u_core_vc_x64_custom、zlib1。
+- 被移出的 **324 个 DLL** 仅移动到 `../残留待删/release-dlls-excess/`（未删除）；精简后 CTest 17/17、冒烟通过。
+- 同一脚本对 software/skia 双后端通用，skia 闭包自动包含 skia/harfbuzz 等，无需硬编码后端清单。
+
+---
+
+## 11. 已知问题与归档
+
+- **首页空闲 wx 异常弹窗（挂起未修）**：`std::bad_function_call`（空 `std::function`），
+  完整线索 / dump / cdb 脚本 / 复现与重启排查见
+  [`../docs/known-issue-home-idle-exception-2026-11-30.md`](../docs/known-issue-home-idle-exception-2026-11-30.md)。
+  验证脚本已将其隔离为 KNOWN-SUSPENDED，勿与新增异常混淆。
+- **退出期静态析构崩溃（已修，保留）**：`SoftwareBackend.cpp` / `SkiaMetrics.cpp` 的函数内 static 单例
+  改为堆上永不释放（`static auto* reg = new T(); return *reg;`），修复退出时 `delete_font` 访问已销毁 map；
+  software 重建 + CTest 17/17 验证通过。
+- 结构重组完整映射、残留清单、双后端证据与挂起事项见
+  [`../docs/reorg-map-2026-11-30.md`](../docs/reorg-map-2026-11-30.md)。
