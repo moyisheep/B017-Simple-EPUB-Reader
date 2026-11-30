@@ -95,6 +95,10 @@ public:
     int height() const { return height_; }
     // RGBA8 straight 像素缓冲；首次调用把 SkSurface 光栅同步进来（惰性）
     const std::vector<std::uint8_t>& rgba();
+    // P2-1：实际执行全缓冲像素同步（premul→straight 读回）的次数。缓存命中
+    // （帧内重复 rgba()/save_* 且缓冲未脏）不增加计数；仅供回归测试/诊断，
+    // 不改变任何既有公共签名。
+    std::uint64_t pixel_sync_count() const { return pixel_sync_count_; }
     bool save_ppm(const std::string& path) const;
     // PNG 导出（stb_image_write；实现宏在本 TU 定义）
     bool save_png(const std::string& path) const;
@@ -124,6 +128,7 @@ private:
 
     mutable std::vector<std::uint8_t> pixels_;   // RGBA8 straight（读回缓冲）
     mutable bool pixels_dirty_ = false;
+    mutable std::uint64_t pixel_sync_count_ = 0;  // P2-1：实际全缓冲同步次数（缓存命中不增）
 
     ImageProvider image_provider_;
     std::unordered_map<std::string, SkiaDecodedImage> image_cache_;

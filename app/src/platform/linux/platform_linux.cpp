@@ -5,6 +5,7 @@
 #if !defined(_WIN32)
 
 #include "../platform.h"
+#include "../timer_lifecycle.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -50,44 +51,79 @@ std::string exe_dir()
 }
 
 // ---------- 精确定时器：std::thread 实现（线程生命周期由句柄管理） ----------
+// P2-11：生命周期由 timer_lifecycle.h 共享核心统一管理（注册表 + 在途计数 +
+// 线程退出同步）。oneshot 回调后自回收（不再依赖调用方 stop，消除泄漏）；
+// periodic 的 stop 通过 worker_exited 等待工作线程完全退出（join 语义）。
 namespace {
-struct TimerCtx
-{
-    TimerCallback cb;
-    void*         ctx;
-    int           interval_ms;
-    bool          periodic;
-    std::atomic<bool> stop{ false };
-    std::thread       th;
-};
 
-void timer_loop(TimerCtx* t)
+void timer_loop(timer_detail::TimerCore* core)
 {
-    const auto iv = std::chrono::milliseconds(t->interval_ms);
-    do {
-        std::this_thread::sleep_for(iv);
-        if (t->stop.load(std::memory_order_acquire)) break;
-        if (t->cb) t->cb(t->ctx);
-    } while (t->periodic);
-    // 一次性定时器线程退出后，ctx 由 stop_precise_timer 回收（当前 Linux 侧无
-    // oneshot 调用方；接入时需补自释放/引用计数，避免回调后悬挂句柄）。
+    // 整个线程期间保活（stop 已摘除注册表时可能为空，此时 stop 持有引用并等待退出）。
+    std::shared_ptr<timer_detail::TimerCore> self =
+        timer_detail::registry_get(reinterpret_cast<std::uintptr_t>(core));
+    const auto iv = std::chrono::milliseconds(core->interval_ms);
+    bool exiting = false;
+    {
+        std::unique_lock<std::mutex> lk(core->mtx);
+        while (!core->stopping.load(std::memory_order_acquire) && !exiting) {
+            // 可被 stop 立即唤醒的睡眠（替代旧的不可中断 sleep_for）。
+            core->cv.wait_for(lk, iv, [&] {
+                return core->stopping.load(std::memory_order_acquire);
+            });
+            if (core->stopping.load(std::memory_order_acquire)) break;
+            lk.unlock();
+            if (timer_detail::enter_callback(core)) {
+                if (core->cb) core->cb(core->user_ctx);
+                if (!core->periodic) {
+                    // oneshot 自回收：摘除注册表项；self 保活至线程函数退出。
+                    auto taken = timer_detail::registry_take(reinterpret_cast<std::uintptr_t>(core));
+                    (void)taken;
+                    timer_detail::leave_callback(core);
+                    exiting = true;
+                } else {
+                    timer_detail::leave_callback(core);
+                }
+            }
+            if (!exiting) lk.lock();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> done_lk(core->mtx);
+        core->worker_exited.store(true, std::memory_order_release);
+        core->cv.notify_all();
+    }
 }
+
 } // namespace
 
 uintptr_t start_precise_timer(int interval_ms, bool periodic, TimerCallback cb, void* ctx)
 {
-    auto* t     = new TimerCtx{ cb, ctx, interval_ms, periodic };
-    t->th       = std::thread(timer_loop, t);
-    return reinterpret_cast<uintptr_t>(t);
+    if (!cb || interval_ms <= 0) return 0;
+    auto core = std::make_shared<timer_detail::TimerCore>();
+    core->cb = cb;
+    core->user_ctx = ctx;
+    core->interval_ms = interval_ms;
+    core->periodic = periodic;
+    core->worker = std::thread(timer_loop, core.get());
+    core->worker.detach();  // oneshot 可自回收；stop 通过 worker_exited 同步（join 语义）
+    const std::uintptr_t id = reinterpret_cast<std::uintptr_t>(core.get());
+    timer_detail::registry_put(id, std::move(core));
+    return id;
 }
 
 void stop_precise_timer(uintptr_t id)
 {
     if (!id) return;
-    auto* t = reinterpret_cast<TimerCtx*>(id);
-    t->stop.store(true, std::memory_order_release);
-    if (t->th.joinable()) t->th.join();
-    delete t;
+    // 原子摘除：oneshot 已自回收或重复 stop → null，安全 no-op（幂等，杜绝双重释放）。
+    auto core = timer_detail::registry_take(id);
+    if (!core) return;
+    core->stopping.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(core->mtx);
+        core->cv.notify_all();  // 唤醒睡眠中的工作线程
+    }
+    timer_detail::wait_worker_exited(core.get());  // 等线程完全退出（含在途回调）
+    timer_detail::wait_callbacks_done(core.get());
 }
 
 // ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------

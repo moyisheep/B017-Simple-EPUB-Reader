@@ -15,6 +15,7 @@
 
 #include "render_interfaces.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,8 +46,25 @@ struct SkiaFontRec
     litehtml::web_color decoration_color;
 };
 
-// hFont → 登记记录（未登记返回 nullptr）
-const SkiaFontRec* lookup_font(litehtml::uint_ptr hFont);
+// hFont → 登记记录的安全共享所有权句柄（未登记返回空 shared_ptr）。
+// P2-13：按值返回 shared_ptr<const SkiaFontRec>，调用方在锁外仍持有引用，
+// 记录（含内部 sk_sp<SkTypeface>）不会因并发 register/unregister 或 map 重哈希
+// 而悬垂；旧的“持锁返回 map 内裸指针、解锁后使用”语义已移除（skia_detail 内部
+// 细节，唯一消费方 skia_backend.cpp 已同步改为 shared_ptr）。
+std::shared_ptr<const SkiaFontRec> lookup_font(litehtml::uint_ptr hFont);
+
+// 登记表写入/摘除/清空（skia_metrics.cpp 实现；P2-13 起值为 shared_ptr）。
+// 暴露给渲染域回归测试做并发所有权验证；生产路径由 SkiaMetrics::create_font/
+// delete_font 内部调用。
+litehtml::uint_ptr register_font(SkiaFontRec rec);
+void unregister_font(litehtml::uint_ptr hFont);
+void clear_font_registry();
+
+// P2-3：文本宽度缓存稳定键（地址无关）。typeface_unique_id 取 SkTypeface::uniqueID()
+// （Skia 进程内单调分配、不回收复用），叠加字号 / 仿真粗斜体 / 文本内容；
+// 禁止再拼接 SkTypeface 裸指针地址（释放后地址复用会污染宽度缓存）。
+std::string make_width_cache_key(std::uint32_t typeface_unique_id, float size_px,
+                                 bool faux_bold, bool faux_italic, const char* text);
 
 // 平台默认字面（Skia 134 无 SkTypeface::MakeDefault；经 SkFontMgr 解析）
 sk_sp<SkTypeface> default_typeface(SkFontStyle style);

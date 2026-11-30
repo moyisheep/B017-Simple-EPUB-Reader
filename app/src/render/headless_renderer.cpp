@@ -3,8 +3,11 @@
 #include "skia_backend.h"
 #include "skia_metrics.h"
 
+#include "../platform/platform.h"
+
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 namespace render {
 
@@ -16,8 +19,10 @@ namespace {
 template <class BackendT, class ImageT>
 class HeadlessDocContainerT final : public litehtml::document_container {
 public:
-    HeadlessDocContainerT(IMetrics* m, BackendT* rt, int w, int h)
-        : m_(m), rt_(rt), w_(w), h_(h) {}
+    HeadlessDocContainerT(IMetrics* m, BackendT* rt, int w, int h,
+                          std::string language, std::string culture)
+        : m_(m), rt_(rt), w_(w), h_(h),
+          language_(std::move(language)), culture_(std::move(culture)) {}
 
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
                                    const litehtml::document*,
@@ -105,14 +110,18 @@ public:
         mf.height = static_cast<float>(h_);
     }
     void get_language(std::string& language, std::string& culture) const override {
-        language = "zh";
-        culture = "CN";
+        // P2-14：语言/地区由调用方参数化注入（默认 zh/CN 兼容历史行为），
+        // 不再在容器内硬编码。
+        language = language_;
+        culture = culture_;
     }
 
 private:
     IMetrics* m_;
     BackendT* rt_;
     int w_, h_;
+    std::string language_;
+    std::string culture_;
 };
 
 // 固定 Skia 后端（SoftwareBackend 已退役）。
@@ -130,10 +139,15 @@ bool render_html_impl(const std::string& html,
                       int width_px,
                       int max_height_px,
                       const image_bytes_provider& provider,
-                      HeadlessBackend backend)
+                      HeadlessBackend backend,
+                      const std::string& language,
+                      const std::string& culture)
 {
     if (html.empty() || out_path.empty() || width_px <= 0 || max_height_px <= 0)
         return false;
+
+    // P2-14：解析语言/地区（空 language 跟随系统；默认 zh/CN 兼容）。
+    const auto [lang, cult] = resolve_headless_language(language, culture);
 
     // 固定 Skia 后端（SoftwareBackend 已退役）；backend 形参保留兼容调用方但忽略。
     auto metrics = create_skia_metrics();
@@ -156,7 +170,8 @@ bool render_html_impl(const std::string& html,
         };
     }
     target->set_image_provider(provider_wrapped);
-    HeadlessDocContainer container(metrics.get(), target.get(), width_px, max_height_px);
+    HeadlessDocContainer container(metrics.get(), target.get(), width_px, max_height_px,
+                                   lang, cult);
 
     auto doc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 }, &container, litehtml::master_css);
@@ -178,14 +193,30 @@ bool render_html_impl(const std::string& html,
 
 } // namespace
 
+std::pair<std::string, std::string> resolve_headless_language(const std::string& language,
+                                                               const std::string& culture)
+{
+    // P2-14：显式 language 优先（culture 缺省补 CN）；空 language 跟随系统 UI 语言。
+    if (!language.empty()) {
+        return { language, culture.empty() ? std::string("CN") : culture };
+    }
+    if (plat::system_lang_is_zh()) {
+        return { "zh", culture.empty() ? std::string("CN") : culture };
+    }
+    return { "en", culture.empty() ? std::string("US") : culture };
+}
+
 bool render_html_to_ppm(const std::string& html,
                         const std::string& out_ppm,
                         int width_px,
                         int max_height_px,
                         const image_bytes_provider& provider,
-                        HeadlessBackend backend)
+                        HeadlessBackend backend,
+                        const std::string& language,
+                        const std::string& culture)
 {
-    return render_html_impl(html, out_ppm, false, width_px, max_height_px, provider, backend);
+    return render_html_impl(html, out_ppm, false, width_px, max_height_px, provider,
+                            backend, language, culture);
 }
 
 bool render_html_to_png(const std::string& html,
@@ -193,9 +224,12 @@ bool render_html_to_png(const std::string& html,
                         int width_px,
                         int max_height_px,
                         const image_bytes_provider& provider,
-                        HeadlessBackend backend)
+                        HeadlessBackend backend,
+                        const std::string& language,
+                        const std::string& culture)
 {
-    return render_html_impl(html, out_png, true, width_px, max_height_px, provider, backend);
+    return render_html_impl(html, out_png, true, width_px, max_height_px, provider,
+                            backend, language, culture);
 }
 
 } // namespace render

@@ -104,3 +104,40 @@ target_compile_features(test_perf_baseline PRIVATE cxx_std_20)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
 endif()
+
+# ---------------------------------------------------------------------------
+# P2 修复批回归（2026-12-01）：
+#   render_fixes  —— P2-1 像素缓存 / P2-3 宽度稳定键 / P2-13 字体句柄共享所有权
+#                    / P2-14 无头渲染语言参数化（Skia 渲染域，随 skia 构建）。
+#   platform_timer —— P2-11 平台精确定时器生命周期并发专项（Win32/Linux 同契约）。
+# 平台测试按任务约定也注册在本文件。
+# ---------------------------------------------------------------------------
+add_executable(test_render_fixes
+    src/tests/test_render_fixes.cpp
+    src/render/skia_backend.cpp
+    src/render/skia_metrics.cpp
+    src/render/headless_renderer.cpp
+    src/math/math_layout.cpp
+    src/math/math_raster_skia.cpp
+)
+target_include_directories(test_render_fixes PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_render_fixes PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_render_fixes PRIVATE core unofficial::skia::skia platform)
+target_compile_features(test_render_fixes PRIVATE cxx_std_20)
+add_test(NAME render_fixes COMMAND test_render_fixes)
+
+find_package(Threads REQUIRED)
+add_executable(test_platform_timer
+    src/tests/test_platform_timer.cpp
+)
+target_include_directories(test_platform_timer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+)
+target_link_libraries(test_platform_timer PRIVATE platform Threads::Threads)
+target_compile_features(test_platform_timer PRIVATE cxx_std_20)
+add_test(NAME platform_timer COMMAND test_platform_timer)

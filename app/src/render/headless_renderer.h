@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace render {
@@ -25,12 +26,20 @@ using image_bytes_provider = std::function<std::vector<std::uint8_t>(const std::
 enum class HeadlessBackend { Software, Skia };
 inline constexpr HeadlessBackend kHeadlessDefaultBackend = HeadlessBackend::Skia;
 
+// P2-14：解析无头渲染语言/地区。显式非空 language 原样采用（culture 为空时补默认
+// 地区 CN）；language 为空表示“跟随系统 UI 语言”（plat::system_lang_is_zh：
+// 中文→zh/CN，否则 en/US）。默认参数 "zh"/"CN" 保持历史硬编码行为完全兼容。
+std::pair<std::string, std::string> resolve_headless_language(const std::string& language,
+                                                               const std::string& culture);
+
 bool render_html_to_ppm(const std::string& html,
                         const std::string& out_ppm,
                         int width_px = 800,
                         int max_height_px = 1200,
                         const image_bytes_provider& provider = nullptr,
-                        HeadlessBackend backend = kHeadlessDefaultBackend);
+                        HeadlessBackend backend = kHeadlessDefaultBackend,
+                        const std::string& language = "zh",
+                        const std::string& culture = "CN");
 
 // PNG 导出（验收/黄金样本回归用，可用 Read 等工具直接查看）。
 // 依赖 SkiaRenderTarget::save_png（stb_image_write），不可用时返回 false。
@@ -39,6 +48,8 @@ bool render_html_to_png(const std::string& html,
                         int width_px = 800,
                         int max_height_px = 1200,
                         const image_bytes_provider& provider = nullptr,
-                        HeadlessBackend backend = kHeadlessDefaultBackend);
+                        HeadlessBackend backend = kHeadlessDefaultBackend,
+                        const std::string& language = "zh",
+                        const std::string& culture = "CN");
 
 } // namespace render

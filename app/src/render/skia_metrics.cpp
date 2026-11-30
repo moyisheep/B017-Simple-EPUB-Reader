@@ -131,7 +131,9 @@ SkFontStyle to_sk_style(const litehtml::font_description& descr)
 // ---- hFont 登记表 ----
 struct FontRegistry
 {
-    std::unordered_map<litehtml::uint_ptr, skia_detail::SkiaFontRec> map;
+    // P2-13：值为 shared_ptr<SkiaFontRec>；lookup_font 按值返回共享所有权，
+    // 解锁后调用方持有的副本仍保活记录，并发 erase/重哈希不会造成悬垂。
+    std::unordered_map<litehtml::uint_ptr, std::shared_ptr<skia_detail::SkiaFontRec>> map;
     litehtml::uint_ptr next = 1;
 };
 
@@ -158,13 +160,34 @@ std::mutex& font_registry_mutex()
 
 namespace skia_detail {
 
-const SkiaFontRec* lookup_font(litehtml::uint_ptr hFont)
+std::shared_ptr<const SkiaFontRec> lookup_font(litehtml::uint_ptr hFont)
 {
     if (!hFont) return nullptr;
     std::lock_guard<std::mutex> lk(font_registry_mutex());
     auto& reg = font_registry();
     auto it = reg.map.find(hFont);
-    return it == reg.map.end() ? nullptr : &it->second;
+    // 锁内拷贝 shared_ptr（引用计数 +1）后即解锁；返回对象生命周期独立于 map，
+    // 调用方在锁外使用安全（P2-13）。
+    return it == reg.map.end() ? nullptr : it->second;
+}
+
+std::string make_width_cache_key(std::uint32_t typeface_unique_id, float size_px,
+                                 bool faux_bold, bool faux_italic, const char* text)
+{
+    // P2-3：稳定键 = 字体唯一 ID（Skia 进程内不回收复用）+ 字号 + 仿真样式 + 文本。
+    // 不使用 SkTypeface 裸指针地址：typeface 释放后新对象可能复用同一地址，旧键会
+    // 命中陈旧宽度（地址复用污染）。faux 标志纳入键，避免合成粗/斜体度量差异串键。
+    std::string key;
+    key.reserve(40 + (text ? std::strlen(text) : 0));
+    key += std::to_string(static_cast<unsigned long long>(typeface_unique_id));
+    key += '|';
+    key += std::to_string(size_px);
+    key += '|';
+    key += faux_bold ? '1' : '0';
+    key += faux_italic ? '1' : '0';
+    key += '|';
+    if (text) key.append(text);
+    return key;
 }
 
 litehtml::uint_ptr register_font(skia_detail::SkiaFontRec rec)
@@ -172,7 +195,7 @@ litehtml::uint_ptr register_font(skia_detail::SkiaFontRec rec)
     std::lock_guard<std::mutex> lk(font_registry_mutex());
     auto& reg = font_registry();
     const litehtml::uint_ptr h = reg.next++;
-    reg.map[h] = std::move(rec);
+    reg.map[h] = std::make_shared<skia_detail::SkiaFontRec>(std::move(rec));
     return h;
 }
 
@@ -457,15 +480,17 @@ void SkiaMetrics::delete_font(litehtml::uint_ptr hFont)
 litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr hFont)
 {
     if (!text || !*text || !hFont) return 0;
-    const skia_detail::SkiaFontRec* rec = skia_detail::lookup_font(hFont);
+    const auto rec = skia_detail::lookup_font(hFont);
     if (!rec) return 0;
 
     // batch32：CJK 覆盖回退——换字面后度量与绘制（draw_text 同 helper）保持一致，
     // 缓存键按生效字面区分
     const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
     const SkTypeface* use_tf = tf_swap ? tf_swap.get() : rec->typeface.get();
-    const std::string use_key = std::to_string(reinterpret_cast<std::uintptr_t>(use_tf)) +
-                                "|" + std::to_string(rec->size) + "|" + text;
+    // P2-3：键用 SkTypeface uniqueID（地址无关、进程内不回收），并纳入仿真粗/斜体。
+    const std::uint32_t tf_id = use_tf ? use_tf->uniqueID() : 0u;
+    const std::string use_key = skia_detail::make_width_cache_key(
+        tf_id, rec->size, rec->faux_bold, rec->faux_italic, text);
     if (auto it = m_impl->width_cache.find(use_key); it != m_impl->width_cache.end())
         return it->second;
 

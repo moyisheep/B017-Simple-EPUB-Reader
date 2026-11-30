@@ -150,12 +150,13 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
             SkImageInfo::Make(width_, height_, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
         if (!m_impl->surface) return false;
         pixels_.assign(static_cast<std::size_t>(width_) * height_ * 4, 255);
-        pixels_dirty_ = false;
     }
     // begin：每帧重置变换与整幅缓冲（视觉一致）
     SkCanvas* c = m_impl->surface->getCanvas();
     c->restoreToCount(1);
     c->clear(SK_ColorTRANSPARENT);   // clear_background 随后覆盖整幅
+    // P2-1：clear 改变了表面像素，标记读回缓冲脏（重建分支同样落到这里）。
+    pixels_dirty_ = true;
     reset_transform();
     return true;
 }
@@ -227,7 +228,8 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                                  const litehtml::web_color& color,
                                  const litehtml::position& pos) {
     if (!text || !*text) return;
-    const skia_detail::SkiaFontRec* rec = skia_detail::lookup_font(hFont);
+    // P2-13：lookup_font 返回 shared_ptr，锁外使用安全（记录保活）。
+    auto rec = skia_detail::lookup_font(hFont);
     SkFont font;
     float baseline = 0.0f;
     if (rec) {
@@ -349,6 +351,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
                      SkSamplingOptions(SkFilterMode::kLinear), &p,
                      SkCanvas::kFast_SrcRectConstraint);
     c->restore();
+    pixels_dirty_ = true;   // P2-1：图像绘制改变表面，标记读回缓冲脏
 }
 
 void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer,
@@ -399,6 +402,7 @@ void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer
     c->clipRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1));          // 绘制域（含单图块限制）
     c->drawRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1), p);
     c->restore();
+    pixels_dirty_ = true;   // P2-1：平铺绘制改变表面
 }
 
 void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
@@ -431,6 +435,7 @@ void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
                      SkRect::MakeLTRB(x, y, x + w, y + h),
                      SkSamplingOptions(SkFilterMode::kLinear), nullptr,
                      SkCanvas::kFast_SrcRectConstraint);
+    pixels_dirty_ = true;   // P2-1：图像绘制改变表面
 }
 
 void SkiaRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
@@ -460,6 +465,7 @@ void SkiaRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
         rrect.setRectRadii(SkRect::MakeLTRB(bx, by, br, bb), radii);
         c->drawRRect(rrect, p);
     }
+    pixels_dirty_ = true;   // P2-1：填充改变表面
 }
 
 void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
@@ -535,6 +541,7 @@ void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
         }
         c->drawPath(path, p);
     }
+    pixels_dirty_ = true;   // P2-1：边框绘制改变表面
 }
 
 void SkiaRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
@@ -565,6 +572,7 @@ void SkiaRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
     default:
         break;   // decimal 等文本符号由 draw_text 自绘；image 符号两侧同现状（未实现）
     }
+    pixels_dirty_ = true;   // P2-1：列表符号绘制改变表面
 }
 
 void SkiaRenderTarget::draw_linear_gradient(
@@ -605,6 +613,7 @@ void SkiaRenderTarget::draw_linear_gradient(
         rrect.setRectRadii(rc, radii);
         c->drawRRect(rrect, p);
     }
+    pixels_dirty_ = true;   // P2-1：线性渐变绘制改变表面
 }
 
 void SkiaRenderTarget::draw_radial_gradient(
@@ -643,6 +652,7 @@ void SkiaRenderTarget::draw_radial_gradient(
                                  static_cast<float>(box.top()),
                                  static_cast<float>(box.right()),
                                  static_cast<float>(box.bottom())), p);
+    pixels_dirty_ = true;   // P2-1：渐变绘制改变表面
 }
 
 void SkiaRenderTarget::draw_conic_gradient(
@@ -675,6 +685,7 @@ void SkiaRenderTarget::draw_conic_gradient(
                                  static_cast<float>(box.top()),
                                  static_cast<float>(box.right()),
                                  static_cast<float>(box.bottom())), p);
+    pixels_dirty_ = true;   // P2-1：渐变绘制改变表面
 }
 
 void SkiaRenderTarget::push_clip(const litehtml::position& pos,
@@ -722,13 +733,28 @@ bool SkiaRenderTarget::snapshot_png(const std::string& utf8_path) {
 
 void SkiaRenderTarget::sync_pixels() const {
     if (!m_impl || !m_impl->surface) return;
-    // 每次全量重读（像素缓冲 ≤ 800×1200×4 ≈ 4MB，开销可忽略）；
-    // 避免 draw_* 逐点埋 dirty 标志造成读回过期（batch26 简化取舍）。
+    const int w = m_impl->surface->width();
+    const int h = m_impl->surface->height();
+    const std::size_t need = static_cast<std::size_t>(w) * h * 4;
+    // P2-1：转换结果缓存。帧内重复 rgba()/save_ppm/save_png 且缓冲未脏时直接复用
+    // 上一次 straight 结果，不再每次都全缓冲遍历（旧实现无视 pixels_dirty_ 每次重算）。
+    if (!pixels_dirty_ && pixels_.size() == need) return;
+
+    pixels_.assign(need, 255);
+    // 优先“输出即目标格式”：让 Skia 直接读回 kRGBA_8888 + kUnpremul，由 Skia 内部
+    // 完成 premul→straight 转换（原生优化），避免本 TU 逐像素除法循环；失败再回退
+    // 下方手工 peekPixels 转换（保留旧平台字节序判定，行为兜底）。
+    const SkImageInfo straight_info =
+        SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+    if (m_impl->surface->readPixels(straight_info, pixels_.data(),
+                                    static_cast<std::size_t>(w) * 4, 0, 0)) {
+        pixels_dirty_ = false;
+        ++pixel_sync_count_;
+        return;
+    }
+
     SkPixmap pm;
     if (!m_impl->surface->peekPixels(&pm)) return;
-    const int w = pm.width();
-    const int h = pm.height();
-    pixels_.assign(static_cast<std::size_t>(w) * h * 4, 255);
     // 按表面实际 colorType 运行期判定字节序（batch27 修复：原编译期 kN32 判定在
     // Windows（N32=BGRA）上对显式 kRGBA_8888 表面（9136009 引入）多交换了一次
     // R/B——Linux N32=RGBA 掩盖了该缺陷，Windows skia 树回归实测暴露）
@@ -762,6 +788,7 @@ void SkiaRenderTarget::sync_pixels() const {
         }
     }
     pixels_dirty_ = false;
+    ++pixel_sync_count_;
 }
 
 const std::vector<std::uint8_t>& SkiaRenderTarget::rgba() {

@@ -4,6 +4,7 @@
 // 仅被 shell/core 经 Platform.h 调用。
 // ============================================================
 #include "../platform.h"
+#include "../timer_lifecycle.h"
 
 // 平台择一由 CMake `if(WIN32)` 源集排除保证（见 CMakeLists.txt PLATFORM_SOURCES），
 // 本文件不再内置 #ifndef _WIN32 #error 守卫。
@@ -74,38 +75,60 @@ std::string exe_dir()
 }
 
 // ---------- 精确定时器（timeSetEvent 包装） ----------
+// P2-11：生命周期由 timer_lifecycle.h 共享核心统一管理（注册表 + 在途计数 +
+// 共享引用保活 + stop 等待在途回调归零），消除 timeKillEvent 后回调仍在执行的 UAF 窗口。
 namespace {
-struct TimerCtx { TimerCallback cb; void* ctx; UINT id; bool periodic; };
 
-void CALLBACK timer_proc(UINT, UINT, DWORD_PTR user, DWORD_PTR, DWORD_PTR)
+void CALLBACK timer_proc(UINT /*uTimerID*/, UINT /*uMsg*/, DWORD_PTR dwUser,
+                         DWORD_PTR /*dw1*/, DWORD_PTR /*dw2*/)
 {
-    auto* wrap = reinterpret_cast<TimerCtx*>(user);
-    if (wrap && wrap->cb) wrap->cb(wrap->ctx);
-    // 一次性定时器：回调返回后 wrap 自释放（mm id 已到期，无需 timeKillEvent）。
-    // 契约：oneshot 触发后调用方不得再用该句柄调 stop_precise_timer（避免双重释放）。
-    if (!wrap->periodic) delete wrap;
+    auto* core = reinterpret_cast<timer_detail::TimerCore*>(dwUser);
+    // 与 stop 串行化“检查 stopping + 在途计数 +1”；stop 已取消则直接返回。
+    if (!timer_detail::enter_callback(core)) return;
+    // 回调期间持有共享引用保活（stop 已摘除注册表时可能为空，此时 stop 正等待在途归零）。
+    std::shared_ptr<timer_detail::TimerCore> keep =
+        timer_detail::registry_get(reinterpret_cast<std::uintptr_t>(core));
+    if (core->cb) core->cb(core->user_ctx);
+    if (!core->periodic) {
+        // oneshot 自回收：从注册表摘除并释放注册表引用；keep 保活至本函数退出。
+        auto taken = timer_detail::registry_take(reinterpret_cast<std::uintptr_t>(core));
+        (void)taken;
+    }
+    timer_detail::leave_callback(core);
 }
+
 } // namespace
 
 uintptr_t start_precise_timer(int interval_ms, bool periodic, TimerCallback cb, void* ctx)
 {
-    auto* wrap      = new TimerCtx{ cb, ctx, 0, periodic };
+    if (!cb || interval_ms <= 0) return 0;
+    auto core = std::make_shared<timer_detail::TimerCore>();
+    core->cb = cb;
+    core->user_ctx = ctx;
+    core->interval_ms = interval_ms;
+    core->periodic = periodic;
     const UINT flag = periodic ? (TIME_PERIODIC | TIME_CALLBACK_FUNCTION)
                                : (TIME_ONESHOT  | TIME_CALLBACK_FUNCTION);
-    wrap->id = timeSetEvent(static_cast<UINT>(interval_ms), 0, timer_proc,
-                            reinterpret_cast<DWORD_PTR>(wrap), flag);
-    if (wrap->id == 0) { delete wrap; return 0; }
-    return reinterpret_cast<uintptr_t>(wrap);
+    core->native_id = static_cast<std::uintptr_t>(
+        timeSetEvent(static_cast<UINT>(interval_ms), 0, timer_proc,
+                     reinterpret_cast<DWORD_PTR>(core.get()), flag));
+    if (core->native_id == 0) return 0;  // core 随局部 shared_ptr 释放
+    const std::uintptr_t id = reinterpret_cast<std::uintptr_t>(core.get());
+    timer_detail::registry_put(id, std::move(core));
+    return id;
 }
 
 void stop_precise_timer(uintptr_t id)
 {
     if (!id) return;
-    auto* wrap = reinterpret_cast<TimerCtx*>(id);
-    timeKillEvent(wrap->id);
-    // 周期定时器由本函数回收；一次性 oneshot 已在回调内自释放，调用方不得传入
-    // 已触发的 oneshot 句柄（与旧 timeSetEvent TIME_ONESHOT 语义对齐）。
-    delete wrap;
+    // 原子摘除：oneshot 已自回收或重复 stop → null，安全 no-op（幂等，杜绝双重释放）。
+    auto core = timer_detail::registry_take(id);
+    if (!core) return;
+    core->stopping.store(true, std::memory_order_release);
+    if (core->native_id != 0) timeKillEvent(static_cast<UINT>(core->native_id));
+    // timeKillEvent 不保证在途回调已结束；等待 in_flight 归零（join 语义）后才释放
+    // core，杜绝 winmm 回调线程与调用线程竞态导致的 use-after-free。
+    timer_detail::wait_callbacks_done(core.get());
 }
 
 // ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------
