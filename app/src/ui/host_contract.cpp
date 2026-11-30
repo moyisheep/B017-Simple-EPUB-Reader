@@ -188,11 +188,26 @@ void render_current_chapter() {
     }
     // 无书伪书页（主页/错误页）：版心取满宽，卡片在 HTML 内 max-width 居中；
     // 不走正文 600 列宽与版心偏移，避免 body 背景只覆盖左侧窄列、右侧露出底色带。
+    // F5 EPUB FXL：固定版式按原始 viewport 尺寸排版（layout_w=页宽），禁用流式版心重排；
+    // 宿主再按视口等比缩放（见下方 fit）。非 FXL 走既有版心宽度模式。
+    float fxlPW = 0.0f, fxlPH = 0.0f;
+    const bool fxlFixed = g_host.book && g_host.book->is_fxl() &&
+                          g_host.book->get_fxl_page_size(fxlPW, fxlPH) &&
+                          fxlPW > 0.0f && fxlPH > 0.0f;
+    // F6 EPUB 流式双栏：版心按半宽排版（两侧各 10px 边距、两槽间 10px 间隙），
+    // on_paint 再把同一文档的两个纵切片并排绘制（见 paint_flow_spread）。
+    const bool flowDual = reading_flow_spread_active();
+    const int flowDualW =
+        std::max(200, static_cast<int>(std::lround((static_cast<float>(w) - 30.0f) * 0.5f)));
     // 版心宽：跟随窗口=可用宽（resize 后随动重排）；固定宽度=document_width，窗口内居中。
     const int layout_w = g_host.book
-        ? (g_cfg.width_mode == 0
-               ? std::max(200, w)
-               : std::max(200, std::min(w, g_cfg.document_width)))
+        ? (fxlFixed
+               ? std::max(200, static_cast<int>(std::lround(fxlPW)))
+               : (flowDual
+                      ? flowDualW
+                      : (g_cfg.width_mode == 0
+                             ? std::max(200, w)
+                             : std::max(200, std::min(w, g_cfg.document_width)))))
         : std::max(200, w);
 
     // 版心居中：容器 viewport/media_features 与排版同口径报 layout_w；版心在逻辑画布中
@@ -201,6 +216,16 @@ void render_current_chapter() {
     const float avail_w = static_cast<float>(w) / g_host.zoom;
     g_host.offset_x_doc = avail_w > static_cast<float>(layout_w)
                               ? (avail_w - layout_w) * 0.5f : 0.0f;
+    if (fxlFixed) {
+        // F5：按原始版面尺寸等比缩放；F6 双页开启且 fxl_dual 时按半宽槽适配（双页联动）。
+        if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+        const bool dual = g_host.viewPrefs.two_page && g_host.viewPrefs.fxl_dual;
+        const reading::FxlFit fit = reading::compute_fxl_fit(
+            fxlPW, fxlPH, static_cast<float>(w), static_cast<float>(h), dual);
+        g_host.zoom = fit.scale;
+        // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
+        g_host.offset_x_doc = fit.draw_x / fit.scale;
+    }
 
     // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
     // 复用已建文档，跳过 createFromString + render。失效条件任一变化即重建：
@@ -286,11 +311,13 @@ void render_current_chapter() {
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - h));
     g_host.canvas->Refresh(false);
     sync_nav();
+    reading_features_sync();   // E1：开书/换章/重排后同步 F8 定时器与视图偏好
 }
 
 // ---- moved from wx_portable_host.cpp line 2982 ----
 void on_paint(wxPaintEvent&) {
     if (!g_host.canvas) return;
+    autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
     wxPaintDC dc(g_host.canvas);
     const wxSize sz = g_host.canvas->GetClientSize();
     const int w = std::max(1, sz.GetWidth());    // 逻辑 DIP
@@ -364,21 +391,34 @@ void on_paint(wxPaintEvent&) {
         g_host.target->fill_rect(0.0f, 0.0f, vw, vh, { 0, 0, 0, dimA });
     }
 
-    // 文档层：zoom 变换下发后再绘制正文。
-    g_host.target->set_transform_scale(g_host.zoom, g_host.zoom, 0.0f, 0.0f);
+    // E1：F6 漫画/PDF 双页、F18 竖排走专用绘制分支（内部自管变换）；
+    // 其余走既有 litehtml 文档绘制链。
+    bool e1DocDrawn = false;
+    if (reading_comic_spread_active()) {
+        e1DocDrawn = paint_comic_spread(w, h);
+    } else if (reading_vertical_active()) {
+        e1DocDrawn = paint_vertical_reading(w, h);
+    } else if (reading_flow_spread_active()) {
+        e1DocDrawn = paint_flow_spread(w, h);
+    }
 
-    // 版心居中：clip 用文档坐标（x0=0），水平偏移走 draw 的 x 槽（元素 pos.x += x）；
-    // 与纵向 scroll_y 同口径——clip 不随偏移平移，避免正文 doc 坐标 x=0 被裁剪。
-    const int layout_w = g_host.container ? g_host.container->layout_width() : w;
-    litehtml::position clip{
-        0.0f, 0.0f,
-        static_cast<float>(layout_w) / g_host.zoom,
-        static_cast<float>(h) / g_host.zoom
-    };
-    // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y。
-    g_host.doc->draw(0, g_host.offset_x_doc, -g_host.scroll_y, &clip);
-    // L1-b：选区高亮叠加层（文档内容之上、离屏缓冲结束之前；同 zoom 变换通道）。
-    draw_selection_overlay();
+    if (!e1DocDrawn) {
+        // 文档层：zoom 变换下发后再绘制正文。
+        g_host.target->set_transform_scale(g_host.zoom, g_host.zoom, 0.0f, 0.0f);
+
+        // 版心居中：clip 用文档坐标（x0=0），水平偏移走 draw 的 x 槽（元素 pos.x += x）；
+        // 与纵向 scroll_y 同口径——clip 不随偏移平移，避免正文 doc 坐标 x=0 被裁剪。
+        const int layout_w = g_host.container ? g_host.container->layout_width() : w;
+        litehtml::position clip{
+            0.0f, 0.0f,
+            static_cast<float>(layout_w) / g_host.zoom,
+            static_cast<float>(h) / g_host.zoom
+        };
+        // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y。
+        g_host.doc->draw(0, g_host.offset_x_doc, -g_host.scroll_y, &clip);
+        // L1-b：选区高亮叠加层（文档内容之上、离屏缓冲结束之前；同 zoom 变换通道）。
+        draw_selection_overlay();
+    }
     g_host.target->end();
 
     const auto& rgba = g_host.target->rgba();
@@ -548,6 +588,7 @@ void register_portable_contract()
         if (g_host.recordTimer)    g_host.recordTimer->Stop();
         if (g_host.flushTimer)      g_host.flushTimer->Stop();
         if (g_host.hookTimer)      g_host.hookTimer->Stop();
+        if (g_host.autoScrollTimer) g_host.autoScrollTimer->Stop();
         if (g_host.fbsTimer)      g_host.fbsTimer->Stop();
         if (g_host.findFocusTimer)   g_host.findFocusTimer->Stop();
         if (g_host.paletteFocusTimer) g_host.paletteFocusTimer->Stop();
@@ -673,6 +714,7 @@ wxWindow* create_host(wxWindow* parent) {
 
     auto on_vscroll = [](wxScrollEvent& e) {
         if (!g_host.vscroll || !g_host.canvas) return;
+        autoscroll_note_interaction();   // F8：拖拽/滚动条交互临时暂停
         const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
         const int total = std::max(0, static_cast<int>(g_host.doc_h) - vh);
         const wxEventType t = e.GetEventType();
@@ -736,6 +778,15 @@ wxWindow* create_host(wxWindow* parent) {
     // 避免焦点在目录树/面板上时滚轮零响应。
     auto on_wheel = [](wxMouseEvent& e) {
         hide_tooltip();
+        autoscroll_note_interaction();   // F8：滚轮交互临时暂停
+        if (reading_comic_spread_active()) {
+            spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
+            return;
+        }
+        if (reading_vertical_active()) {
+            vertical_scroll_by(e.GetWheelRotation() > 0 ? -80.0f : 80.0f);
+            return;
+        }
         if (e.ControlDown()) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
         } else if (pg_is_paged()) {
@@ -752,6 +803,7 @@ wxWindow* create_host(wxWindow* parent) {
     // L1-b：按下起选区锚点；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
         hide_tooltip();
+        autoscroll_note_interaction();   // F8：鼠标按下交互临时暂停
         if (g_host.canvas) g_host.canvas->SetFocus();
         if (g_host.doc) {
             const sel::Point p = doc_point_from_client(e);
@@ -816,6 +868,21 @@ wxWindow* create_host(wxWindow* parent) {
             }
             e.Skip();
             return;
+        }
+        autoscroll_note_interaction();   // F8：键盘交互临时暂停
+        // F18 竖排：方向键/翻页键映射为横向滚动（列从右向左）。
+        if (reading_vertical_active()) {
+            const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+            switch (e.GetKeyCode()) {
+            case WXK_LEFT:  vertical_scroll_by(-60.0f); return;
+            case WXK_RIGHT: vertical_scroll_by(60.0f);  return;
+            case WXK_UP:    vertical_scroll_by(-60.0f); return;
+            case WXK_DOWN:  vertical_scroll_by(60.0f);  return;
+            case WXK_PAGEUP:   vertical_scroll_by(-static_cast<float>(vh)); return;
+            case WXK_PAGEDOWN: vertical_scroll_by(static_cast<float>(vh));  return;
+            case WXK_SPACE:    vertical_scroll_by(static_cast<float>(vh));  return;
+            default: break;
+            }
         }
         switch (e.GetKeyCode()) {
         case WXK_PAGEUP:   page_delta(-1); return;
@@ -1207,6 +1274,12 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); }); },
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
+
+    // E1 F8：自动滚屏定时器（16ms 帧节拍；启停由 autoscroll_sync 按 g_cfg.autoscroll_px 驱动）。
+    g_host.autoScrollTimer = new wxTimer(g_host.canvas);
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        run_timer_guarded("autoScrollTimer", [] { autoscroll_on_timer(); });
+    }, g_host.autoScrollTimer->GetId());
 
     if (g_cfg.displayTOC) {
         g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
@@ -1645,6 +1718,16 @@ void scroll_by(int dy) {
 // ---- moved from wx_portable_host.cpp line 4727 ----
 void page_delta(int delta) {
     if (!g_host.canvas) return;
+    if (reading_comic_spread_active()) {
+        spread_nav(delta);
+        return;
+    }
+    if (reading_flow_spread_active()) {
+        // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
+        const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+        scroll_by(delta * std::max(100, fh - 20));
+        return;
+    }
     if (pg_is_paged()) {
         pg_goto_page(pg_current_page() + delta);
         return;
@@ -1669,6 +1752,337 @@ void zoom_reset() {
 void font_size_delta(int delta) {
     g_cfg.font_size = std::clamp(g_cfg.font_size + delta, 8, 72);
     render_current_chapter();
+}
+
+// ============================================================
+// E1 阅读体验功能批：F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL
+// 中性几何/状态在 render/reading_layout.*；本块只做 wx 宿主接线。
+// ============================================================
+namespace {
+// 码点 → UTF-8（F18 逐字形 draw_text 用）。
+std::string e1_utf8_encode(uint32_t cp) {
+    std::string s;
+    if (cp < 0x80) s.push_back(static_cast<char>(cp));
+    else if (cp < 0x800) {
+        s.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        s.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        s.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    return s;
+}
+}  // namespace
+
+void reading_prefs_reload() {
+    g_host.viewPrefs = reading::ReadingViewPrefs::load();
+    g_host.viewPrefsLoaded = true;
+}
+
+void reading_features_sync() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    autoscroll_sync();
+}
+
+void reading_toggle_two_page() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    g_host.viewPrefs.two_page = !g_host.viewPrefs.two_page;
+    g_host.viewPrefs.save();
+    g_host.spreadIndex = 0;
+    g_host.scroll_y = 0.0f;
+    g_host.verticalScrollX = 0.0f;
+    render_current_chapter();
+}
+
+void reading_toggle_vertical() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    g_host.viewPrefs.vertical = !g_host.viewPrefs.vertical;
+    g_host.viewPrefs.save();
+    g_host.scroll_y = 0.0f;
+    g_host.verticalScrollX = 0.0f;
+    if (g_host.verticalFont && g_host.metrics) {
+        g_host.metrics->delete_font(g_host.verticalFont);
+        g_host.verticalFont = 0;
+        g_host.verticalFontSize = -1;
+        g_host.verticalFontFamily.clear();
+    }
+    render_current_chapter();
+}
+
+void reading_toggle_fxl_dual() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    g_host.viewPrefs.fxl_dual = !g_host.viewPrefs.fxl_dual;
+    g_host.viewPrefs.save();
+    render_current_chapter();
+}
+
+// ---------------- F8 自动滚屏 ----------------
+void autoscroll_sync() {
+    if (!g_host.autoScrollTimer) return;
+    const bool want = g_cfg.autoscroll_px > 0 && g_host.book && !g_host.homeActive;
+    g_host.autoScroll.set_speed_px_per_sec(static_cast<float>(g_cfg.autoscroll_px));
+    g_host.autoScroll.set_enabled(want);
+    if (want && !g_host.autoScrollTimer->IsRunning()) g_host.autoScrollTimer->Start(16);
+    if (!want && g_host.autoScrollTimer->IsRunning()) g_host.autoScrollTimer->Stop();
+}
+
+void autoscroll_note_interaction() {
+    if (g_host.autoScroll.enabled())
+        g_host.autoScroll.note_interaction(
+            static_cast<int64_t>(wxGetLocalTimeMillis().GetValue()));
+}
+
+void advance_spine_forward() {
+    if (!g_host.book) return;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (g_host.cur_spine + 1 < n) {
+        g_host.cur_spine++;
+        g_host.scroll_y = 0.0f;
+        g_host.verticalScrollX = 0.0f;
+        render_current_chapter();
+    } else {
+        // 末章到底：停止定时器（不回写 g_cfg，用户再次开启仍可）。
+        g_host.autoScroll.set_enabled(false);
+        if (g_host.autoScrollTimer) g_host.autoScrollTimer->Stop();
+    }
+}
+
+void autoscroll_on_timer() {
+    // 每帧同步开关与速度：菜单 Faster/Slower/Toggle 改 g_cfg 后即时生效，无需等重绘。
+    autoscroll_sync();
+    if (!g_host.canvas || !g_host.book || g_host.homeActive) {
+        return;
+    }
+    static int64_t s_lastMs = 0;
+    static int64_t s_lastPageMs = 0;
+    const int64_t now = static_cast<int64_t>(wxGetLocalTimeMillis().GetValue());
+    const double dt = s_lastMs > 0 ? (now - s_lastMs) / 1000.0 : 0.016;
+    s_lastMs = now;
+    const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+
+    // 分页/图像序列书（CBZ/CBR/PDF，含 F6 双页 spread）：像素滚动无意义，
+    // 按速度折算翻页间隔，到点安全翻下一页/spread；暂停/交互暂停仍由控制器判定。
+    if (reading_comic_spread_active() || pg_is_paged()) {
+        const auto probe = g_host.autoScroll.tick(dt, now, static_cast<float>(vh),
+                                                  static_cast<float>(vh), 0.0f);
+        if (probe.paused) return;
+        const float speed = std::max(1.0f, g_host.autoScroll.speed_px_per_sec());
+        const int64_t interval =
+            std::max<int64_t>(300, static_cast<int64_t>(1000.0f * static_cast<float>(vh) / speed));
+        if (s_lastPageMs == 0) s_lastPageMs = now;
+        if (now - s_lastPageMs >= interval) {
+            s_lastPageMs = now;
+            if (reading_comic_spread_active()) spread_nav(+1);
+            else page_delta(+1);
+        }
+        return;
+    }
+    s_lastPageMs = 0;
+
+    // 流式书（EPUB/TXT/…）：恒速像素滚动，到底安全衔接下一章。
+    const float contentH = g_host.doc_h;
+    const auto r = g_host.autoScroll.tick(dt, now, static_cast<float>(vh),
+                                          contentH, g_host.scroll_y);
+    if (r.paused) return;
+    if (r.dy > 0.0f) scroll_by(static_cast<int>(r.dy));
+    if (r.hit_bottom) advance_spine_forward();
+}
+
+// ---------------- F6 双页模式 ----------------
+bool reading_comic_spread_active() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    // 漫画（CBZ/CBR）与 PDF 均以 is_paged()=true 标识图像序列页；EPUB 流式不进此分支。
+    return g_host.viewPrefs.two_page && g_host.book && !g_host.homeActive &&
+           g_host.book->is_paged();
+}
+
+void spread_nav(int delta) {
+    if (!g_host.book || !g_host.canvas) return;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (n <= 0) return;
+    const int cnt = reading::spread_count(n, true);
+    g_host.spreadIndex = std::clamp(g_host.spreadIndex + delta, 0, cnt - 1);
+    const int first = reading::first_page_of_spread(g_host.spreadIndex, true);
+    if (first >= 0) g_host.cur_spine = std::clamp(first, 0, n - 1);
+    g_host.scroll_y = 0.0f;
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+        g_recorder->m_book_record.lastOffset = 0;
+    }
+    g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
+bool paint_comic_spread(int w, int h) {
+    if (!g_host.book || !g_host.target || !g_host.canvas) return false;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (n <= 0) return false;
+    const bool rtl = g_cfg.comic_rtl;
+    const bool fitW = g_cfg.comic_fit_width;
+    const int cnt = reading::spread_count(n, true);
+    g_host.spreadIndex = std::clamp(g_host.spreadIndex, 0, cnt - 1);
+
+    // 解码并缓存槽位图像（CBZ/CBR/PDF 均支持 "#img=N" 1 基原始字节）。
+    auto ensure_slot = [&](int slot, int page0) -> bool {
+        if (page0 < 0 || page0 >= n) return false;
+        if (g_host.spreadCachePage[slot] == page0 &&
+            !g_host.spreadCacheRgba[slot].empty())
+            return true;
+        g_host.spreadCacheRgba[slot].clear();
+        g_host.spreadCacheW[slot] = g_host.spreadCacheH[slot] = 0;
+        const std::string url = "#img=" + std::to_string(page0 + 1);
+        std::vector<std::uint8_t> bytes = g_host.book->get_binary("", url);
+        if (bytes.empty()) { g_host.spreadCachePage[slot] = page0; return false; }
+        int iw = 0, ih = 0;
+        unsigned char* px = stbi_load_from_memory(
+            bytes.data(), static_cast<int>(bytes.size()), &iw, &ih, nullptr, 4);
+        if (!px || iw <= 0 || ih <= 0) {
+            if (px) stbi_image_free(px);
+            g_host.spreadCachePage[slot] = page0;
+            return false;
+        }
+        g_host.spreadCacheRgba[slot].assign(px, px + static_cast<size_t>(iw) * ih * 4);
+        g_host.spreadCacheW[slot] = iw;
+        g_host.spreadCacheH[slot] = ih;
+        g_host.spreadCachePage[slot] = page0;
+        stbi_image_free(px);
+        return true;
+    };
+
+    // 先按未知宽高比取槽位页号并解码，再用首槽真实宽高比重算几何。
+    auto prelim = reading::compute_spread(n, static_cast<float>(w), static_cast<float>(h),
+                                          0.0f, true, rtl, fitW, g_host.spreadIndex);
+    float aspect = 0.0f;
+    for (size_t i = 0; i < prelim.slots.size() && i < 2; ++i) {
+        ensure_slot(static_cast<int>(i), prelim.slots[i].page);
+        if (aspect <= 0.0f && g_host.spreadCacheH[i] > 0)
+            aspect = static_cast<float>(g_host.spreadCacheW[i]) /
+                     static_cast<float>(g_host.spreadCacheH[i]);
+    }
+    auto layout = reading::compute_spread(n, static_cast<float>(w), static_cast<float>(h),
+                                         aspect, true, rtl, fitW, g_host.spreadIndex);
+    // 槽位矩形已是视口 DIP 坐标（compute_spread 内 contain 适配），变换归零避免与 zoom 双重缩放。
+    g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    for (size_t i = 0; i < layout.slots.size() && i < 2; ++i) {
+        const auto& s = layout.slots[i];
+        if (s.page < 0) continue;
+        ensure_slot(static_cast<int>(i), s.page);
+        if (g_host.spreadCacheRgba[i].empty()) continue;
+        g_host.target->draw_image_rgba(
+            s.x, s.y, s.w, s.h, g_host.spreadCacheRgba[i].data(),
+            static_cast<std::size_t>(g_host.spreadCacheW[i]) * 4);
+    }
+    return true;
+}
+
+// ---------------- F6 EPUB/TXT 流式双栏 ----------------
+bool reading_flow_spread_active() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    // 仅流式书（非图像分页、非 FXL 固定版式、非竖排）走双栏切片；
+    // FXL 由 F5 fit 缩放 + fxl_dual 处理，竖排由 F18 分支处理，漫画/PDF 走 comic 分支。
+    return g_host.viewPrefs.two_page && g_host.book && !g_host.homeActive &&
+           !g_host.book->is_paged() && !g_host.book->is_fxl() &&
+           !g_host.viewPrefs.vertical;
+}
+
+// 两等宽槽几何（RTL 时先读位在右）；与中性 compute_spread 同口径。
+static void e1_flow_slots(int w, int h, bool rtl,
+                          float& slotW, float& slotH,
+                          float& x0, float& x1, float& y0) {
+    auto lay = reading::compute_spread(2, static_cast<float>(w), static_cast<float>(h),
+                                       0.0f, false, rtl, false, 0);
+    slotW = lay.slots[0].w;
+    slotH = lay.slots[0].h;
+    x0 = lay.slots[0].x;
+    y0 = lay.slots[0].y;
+    x1 = lay.slots.size() > 1 ? lay.slots[1].x : x0 + slotW + 10.0f;
+}
+
+bool paint_flow_spread(int w, int h) {
+    if (!g_host.book || !g_host.target || !g_host.doc) return false;
+    const bool rtl = g_host.book->is_rtl_spine();
+    float slotW = 0.0f, slotH = 0.0f, x0 = 0.0f, x1 = 0.0f, y0 = 0.0f;
+    e1_flow_slots(w, h, rtl, slotW, slotH, x0, x1, y0);
+    if (slotW <= 1.0f || slotH <= 1.0f) return false;
+    // 流式双栏固定 zoom=1：版心已按半宽排版（见 render_current_chapter），槽位即视口 DIP。
+    g_host.zoom = 1.0f;
+    g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    const int colW = std::max(1, static_cast<int>(std::lround(slotW)));
+    const int colH = std::max(1, static_cast<int>(std::lround(slotH)));
+    // 先读位槽显示 [scroll_y, scroll_y+slotH]，次位槽显示紧随的下一纵切片；
+    // 两次调用复用同一 litehtml 文档与生产 doc->draw 原语，仅平移/裁剪不同。
+    for (int i = 0; i < 2; ++i) {
+        const float slotX = (i == 0) ? x0 : x1;
+        const float sliceY = g_host.scroll_y + static_cast<float>(i) * slotH;
+        litehtml::position clip{0.0f, 0.0f, static_cast<float>(colW), static_cast<float>(colH)};
+        g_host.doc->draw(0, slotX, -sliceY, &clip);
+    }
+    return true;
+}
+
+// ---------------- F18 竖排排版 ----------------
+bool reading_vertical_active() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    // 竖排仅作用于流式文本书（EPUB/TXT/HTML/MD）；图像漫画走 F6 双页。
+    return g_host.viewPrefs.vertical && g_host.book && !g_host.homeActive &&
+           !g_host.book->is_paged();
+}
+
+void vertical_scroll_by(float dx) {
+    if (!g_host.canvas) return;
+    const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
+    const float maxX = std::max(0.0f, g_host.verticalContentW - static_cast<float>(w));
+    g_host.verticalScrollX = std::clamp(g_host.verticalScrollX + dx, 0.0f, maxX);
+    g_host.canvas->Refresh(false);
+}
+
+bool paint_vertical_reading(int w, int h) {
+    if (!g_host.book || !g_host.target || !g_host.metrics) return false;
+    const float margin = 18.0f;
+    const float colH = std::max(50.0f, static_cast<float>(h) - 2.0f * margin);
+    const float fs = static_cast<float>(g_cfg.font_size);
+
+    // 字体句柄按字号/族缓存，变化时重建。
+    if (!g_host.verticalFont || g_host.verticalFontSize != g_cfg.font_size ||
+        g_host.verticalFontFamily != g_cfg.font_name) {
+        if (g_host.verticalFont) g_host.metrics->delete_font(g_host.verticalFont);
+        litehtml::font_description fd;
+        fd.family = g_cfg.font_name.empty() ? "sans-serif" : g_cfg.font_name;
+        fd.size = fs;
+        fd.weight = 400;
+        litehtml::font_metrics fm{};
+        g_host.verticalFont = g_host.metrics->create_font(fd, &fm);
+        g_host.verticalFontSize = g_cfg.font_size;
+        g_host.verticalFontFamily = g_cfg.font_name;
+    }
+    if (!g_host.verticalFont) return false;
+
+    const std::u32string text = reading::decode_utf8(g_host.chapterPlain);
+    auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
+                                         static_cast<float>(w) - margin);
+    g_host.verticalContentW = layout.width;
+    const float maxX = std::max(0.0f, layout.width - static_cast<float>(w));
+    g_host.verticalScrollX = std::clamp(g_host.verticalScrollX, 0.0f, maxX);
+
+    const auto& tok = theme::current();
+    // text_primary 为 ColorRGBA8（a,r,g,b 序，值域 0-255）；web_color 为 r,g,b,a 序。
+    const litehtml::web_color ink(tok.text_primary.r, tok.text_primary.g,
+                                  tok.text_primary.b, tok.text_primary.a);
+    g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    for (const auto& col : layout.columns) {
+        for (const auto& g : col.glyphs) {
+            const std::string ch = e1_utf8_encode(g.cp);
+            litehtml::position pos(g.x - g_host.verticalScrollX, g.y + margin, fs, fs);
+            g_host.target->draw_text(g_host.verticalFont, ch.c_str(), ink, pos);
+        }
+    }
+    return true;
 }
 
 // ---- moved from wx_portable_host.cpp line 4758 ----

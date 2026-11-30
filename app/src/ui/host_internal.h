@@ -24,6 +24,7 @@
 #include "../util/breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../util/obs_log.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "skia_backend.h"
+#include "reading_layout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include <litehtml/render_item.h>
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -205,6 +206,24 @@ int pg_viewport_h();
 int pg_page_count();
 int pg_current_page();
 void pg_goto_page(int n);
+// ---- E1 阅读体验功能批（F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL） ----
+void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态
+void reading_prefs_reload();
+void reading_toggle_two_page();
+void reading_toggle_vertical();
+void reading_toggle_fxl_dual();
+void autoscroll_sync();
+void autoscroll_on_timer();
+void autoscroll_note_interaction();
+bool reading_comic_spread_active();  // F6：CBZ/CBR/PDF 图像序列双页
+bool reading_flow_spread_active();   // F6：EPUB/TXT 流式书双栏（半宽排版+双切片）
+bool reading_vertical_active();      // F18：流式书竖排
+void spread_nav(int delta);          // F6：双页 spread 翻页
+void vertical_scroll_by(float dx);   // F18：竖排横向滚动
+bool paint_comic_spread(int w, int h);
+bool paint_flow_spread(int w, int h);
+bool paint_vertical_reading(int w, int h);
+void advance_spine_forward();        // F8 边界安全衔接下一章
 void render_current_chapter();
 void on_paint(wxPaintEvent&);
 void register_portable_contract();
@@ -1215,6 +1234,23 @@ struct HostState {
     bool homeActive = false;
     std::string lastError;
     std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
+
+    // ---- E1 阅读体验功能批：F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL ----
+    wxTimer* autoScrollTimer = nullptr;
+    reading::AutoScrollController autoScroll;
+    reading::ReadingViewPrefs viewPrefs;
+    bool viewPrefsLoaded = false;
+    int spreadIndex = 0;                 // F6 当前 spread（0 基）
+    float verticalScrollX = 0.0f;         // F18 竖排横向滚动偏移（复用 scroll_y 口径外的独立态）
+    float verticalContentW = 0.0f;        // F18 竖排内容总宽（列宽+间距），用于横向滚动钳制
+    litehtml::uint_ptr verticalFont = 0;  // F18 竖排字形字体句柄（缓存）
+    int verticalFontSize = -1;
+    std::string verticalFontFamily;
+    // F6 漫画/PDF 双页图像解码缓存（槽位 0/1，按页号失效）。
+    int spreadCachePage[2] = {-1, -1};
+    int spreadCacheW[2] = {0, 0};
+    int spreadCacheH[2] = {0, 0};
+    std::vector<std::uint8_t> spreadCacheRgba[2];
 };
 
 extern HostState g_host;
