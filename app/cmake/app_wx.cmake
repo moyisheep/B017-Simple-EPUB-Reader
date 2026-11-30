@@ -49,11 +49,23 @@ if(SIMPLEADER_BUILD_WX)
     # git 历史）；回滚源集开关一并删除。Windows 与 Linux 统一走中性宿主
     # wx_portable_host，无归档簇编入路径。
 
-    # 双平台中性宿主源集（入口 wx_main_portable.cpp + 宿主 wx_portable_host.cpp）。
+    # 双平台中性宿主源集（入口 wx_main_portable.cpp + 宿主七模块：
+    # host_state / portable_container / panels / dialogs / find_fullbook /
+    # nav_selection / host_contract，共享 host_internal.h）。
     # 渲染经 IRenderTarget/IMetrics 直连 Skia 后端，不经过旧 D2D/DWrite/GDI 上屏通道。
+    # 2026-12-01 七模块渐进拆分（docs/audit-parts/02-core-render-structure.md §4.1）：
+    # 原 wx_portable_host.cpp 按边界拆为 host_state / portable_container / panels /
+    # dialogs / find_fullbook / nav_selection / host_contract 七个 TU，共享内部头
+    # host_internal.h；行为等价（机械搬迁，见 docs/host-split-p1-2026-11-30.md）。
     set(APP_WX_PORTABLE_SOURCES
         src/ui/wx_main_portable.cpp
-        src/ui/wx_portable_host.cpp
+        src/ui/host_state.cpp
+        src/ui/portable_container.cpp
+        src/ui/panels.cpp
+        src/ui/dialogs.cpp
+        src/ui/find_fullbook.cpp
+        src/ui/nav_selection.cpp
+        src/ui/host_contract.cpp
         ${APP_WX_COMMON_SOURCES}
         src/util/tools_text.cpp
         src/render/headless_renderer.cpp
@@ -74,7 +86,17 @@ if(SIMPLEADER_BUILD_WX)
 
         add_executable(app_wx WIN32 ${APP_WX_SOURCES})
 
-        source_group("ui" FILES src/ui/wx_main_portable.cpp src/ui/wx_portable_host.cpp)
+        source_group("ui" FILES
+            src/ui/wx_main_portable.cpp
+            src/ui/host_state.cpp
+            src/ui/portable_container.cpp
+            src/ui/panels.cpp
+            src/ui/dialogs.cpp
+            src/ui/find_fullbook.cpp
+            src/ui/nav_selection.cpp
+            src/ui/host_contract.cpp
+            src/ui/host_internal.h
+            src/ui/wx_portable_host.h)
         source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
 
         target_include_directories(app_wx
