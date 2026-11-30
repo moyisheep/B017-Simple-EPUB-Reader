@@ -1,4 +1,5 @@
 # 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
 # tests_host.cmake —— 宿主 / UI 模型 / 设置 / 记录 / JS 引擎 / 平台域测试（由 tests.cmake include）
 # 后续并行任务只改本文件即可，避免与其他分域文件冲突。
@@ -8,15 +9,16 @@ target_link_libraries(test_utf PRIVATE platform)
 add_test(NAME utf COMMAND test_utf)
 
 # batch23：设置持久化 TOML 引擎回归（全 section 写→读 roundtrip + INI→TOML 迁移）
-# AppSettings.cpp 直接编进测试目标；SR_SETTINGS_DIR 环境变量隔离测试配置目录。
+# app_settings.cpp 直接编进测试目标；SR_SETTINGS_DIR 环境变量隔离测试配置目录。
 # B7：plat 适配层（config_dir/fopen_utf8/read_legacy_ini 等）随 platform 链入。
 add_executable(test_settings_toml
     src/tests/test_settings_toml.cpp
-    src/SimpleReader/AppSettings.cpp
-    src/SimpleReader/StatsCsv.cpp
+    src/app/app_settings.cpp
+    src/stats/stats_csv.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
     ${SR_TOMLPP_INCLUDE_DIR}
 )
@@ -27,10 +29,10 @@ add_test(NAME settings_toml COMMAND test_settings_toml)
 # UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
 add_executable(test_homepage_template
     src/tests/test_homepage_template.cpp
-    src/SimpleReader/HomepageTemplate.cpp
+    src/home/homepage_template.cpp
 )
 target_include_directories(test_homepage_template PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/home
 )
 target_compile_features(test_homepage_template PRIVATE cxx_std_20)
 add_test(NAME homepage_template COMMAND test_homepage_template)
@@ -38,10 +40,10 @@ add_test(NAME homepage_template COMMAND test_homepage_template)
 # A1-1：全书搜索中性引擎回归（多章/多书/空查询/无命中/超长章/取消/上限/大小写）。
 add_executable(test_fullbook_search
     src/tests/test_fullbook_search.cpp
-    src/SimpleReader/FullBookSearch.cpp
+    src/search/fullbook_search.cpp
 )
 target_include_directories(test_fullbook_search PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/search
 )
 target_compile_features(test_fullbook_search PRIVATE cxx_std_20)
 add_test(NAME fullbook_search COMMAND test_fullbook_search)
@@ -49,10 +51,10 @@ add_test(NAME fullbook_search COMMAND test_fullbook_search)
 # L1-b：选区/链接导航中性模型回归（坐标换算/归一化/相交裁剪/链接分类/跨节点拼接）。
 add_executable(test_selection_model
     src/tests/test_selection_model.cpp
-    src/SimpleReader/SelectionModel.cpp
+    src/util/selection_model.cpp
 )
 target_include_directories(test_selection_model PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/util
 )
 target_compile_features(test_selection_model PRIVATE cxx_std_20)
 add_test(NAME selection_model COMMAND test_selection_model)
@@ -60,10 +62,10 @@ add_test(NAME selection_model COMMAND test_selection_model)
 # A1-2：命令面板中性目录回归（空查询全列 / 子串命中 / 无命中 / 目录完整性）。
 add_executable(test_palette_catalog
     src/tests/test_palette_catalog.cpp
-    src/SimpleReader/PaletteCatalog.cpp
+    src/app/palette_catalog.cpp
 )
 target_include_directories(test_palette_catalog PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app
 )
 target_compile_features(test_palette_catalog PRIVATE cxx_std_20)
 add_test(NAME palette_catalog COMMAND test_palette_catalog)
@@ -71,10 +73,10 @@ add_test(NAME palette_catalog COMMAND test_palette_catalog)
 # 可观测性批：环形面包屑回归（容量 64 / 超量丢弃最旧 / 顺序 / 清空）。
 add_executable(test_breadcrumbs
     src/tests/test_breadcrumbs.cpp
-    src/SimpleReader/Breadcrumbs.cpp
+    src/util/breadcrumbs.cpp
 )
 target_include_directories(test_breadcrumbs PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/util
 )
 target_compile_features(test_breadcrumbs PRIVATE cxx_std_20)
 add_test(NAME breadcrumbs COMMAND test_breadcrumbs)
@@ -82,10 +84,10 @@ add_test(NAME breadcrumbs COMMAND test_breadcrumbs)
 # Locale 回退：启动期默认 locale 不可用时依次回退 C.UTF-8 / C.utf8 / C 的中性选择回归。
 add_executable(test_locale_fallback
     src/tests/test_locale_fallback.cpp
-    src/SimpleReader/LocaleFallback.cpp
+    src/i18n/locale_fallback.cpp
 )
 target_include_directories(test_locale_fallback PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
 )
 target_compile_features(test_locale_fallback PRIVATE cxx_std_20)
 add_test(NAME locale_fallback COMMAND test_locale_fallback)
@@ -95,7 +97,8 @@ add_test(NAME locale_fallback COMMAND test_locale_fallback)
 add_executable(test_recorder_migration
     src/tests/test_recorder_migration.cpp)
 target_include_directories(test_recorder_migration PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
 target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_recorder_migration PRIVATE cxx_std_20)
@@ -133,16 +136,18 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_linux_book_smoke
         src/tests/test_linux_book_smoke.cpp
-        src/render/SoftwareBackend.cpp
-        src/render/HeadlessRenderer.cpp
-        src/SimpleReader/MathLayout.cpp
-        src/SimpleReader/AppSettings.cpp
-        src/SimpleReader/StatsCsv.cpp
+        src/render/software_backend.cpp
+        src/render/headless_renderer.cpp
+        src/math/math_layout.cpp
+        src/app/app_settings.cpp
+        src/stats/stats_csv.cpp
     )
     target_include_directories(test_linux_book_smoke PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/math
         ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
         ${STB_INCLUDE_DIR}
         ${SR_TOMLPP_INCLUDE_DIR}

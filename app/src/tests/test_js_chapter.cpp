@@ -1,5 +1,5 @@
 // 章节 JS 接入的回归测试：验证真实执行、DOM 回写、保真序列化与沙箱中止。
-#include "JsChapter.h"
+#include "js_chapter.h"
 
 #include <cstdio>
 #include <string>

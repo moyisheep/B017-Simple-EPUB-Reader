@@ -4,7 +4,7 @@
 // （严格 UTF-8 校验 + UTF-16 代理对译码），双平台同口径对照。
 // 构建：cmake 目标 test_utf（链接 platform）
 // ============================================================
-#include "../platform/Platform.h"
+#include "../platform/platform.h"
 
 #include <cstdio>
 #include <cstdint>

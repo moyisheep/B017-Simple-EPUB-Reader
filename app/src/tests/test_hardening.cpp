@@ -2,7 +2,7 @@
 // 覆盖：书内资源 URL 白名单（get_binary / resolve_path 共用）、解析游标有界推进
 // （DIRM 防 size_t 下溢）、HTML 文本转义。其余修复由完整构建 + 代码审查保证。
 #define NOMINMAX
-#include "TextUtil.h"
+#include "text_util.h"
 
 #include <cstdio>
 

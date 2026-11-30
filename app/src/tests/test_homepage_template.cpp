@@ -3,7 +3,7 @@
 //   2) 回退路径：空串 / 损坏模板（缺 {{title}} 标记）均回退内置最简版，不崩溃。
 //   3) 人话时长格式化：中/英两语，零值分段省略。
 
-#include "HomepageTemplate.h"
+#include "homepage_template.h"
 
 #include <cstdio>
 #include <string>

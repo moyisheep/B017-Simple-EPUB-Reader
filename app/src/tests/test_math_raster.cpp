@@ -2,8 +2,8 @@
 //   1) 分数 / 根号 / 上下标 / 矩阵四类图元出图非空（Skia PNG data URI）
 //   2) 超子集标签降级为可读文本并计数；非法 / 空输入不崩
 //   3) rewrite_math 经光栅回调注入 <img>，不可用回退 <span> 文本
-#include "MathLayout.h"
-#include "MathRasterSkia.h"
+#include "math_layout.h"
+#include "math_raster_skia.h"
 
 #include <cstdio>
 #include <string>

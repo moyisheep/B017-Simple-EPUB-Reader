@@ -16,10 +16,10 @@
 // 对照口径：与 SoftwareBackend 输出逐段对比统计值（允许合理差异：AA/字距/字体栈），
 // 具体数值区间在报告 docs/reports/batch26-skiabackend.md 记录。
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
-#include "HeadlessRenderer.h"
-#include "SkiaBackend.h"
-#include "MathLayout.h"
-#include "MathRasterSkia.h"
+#include "headless_renderer.h"
+#include "skia_backend.h"
+#include "math_layout.h"
+#include "math_raster_skia.h"
 
 #include <algorithm>
 #include <cmath>

@@ -2,25 +2,25 @@
 
 #include "wx_portable_host.h"
 
-#include "HostContract.h"   // B2：中性宿主契约命令面注册
-#include "BookFactory.h"
-#include "Book.h"
-#include "AppSettings.h"
-#include "JsChapter.h"
-#include "Theme.h"
-#include "MathLayout.h"
-#include "MathRasterSkia.h"
-#include "MediaFallback.h"
-#include "NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
-#include "Lang.h"
-#include "AccelDefs.h"
-#include "../SimpleReader/FullBookSearch.h"  // A1-1：全书搜索中性引擎
-#include "../SimpleReader/SelectionModel.h"  // L1-b：选区/链接导航中性模型
-#include "../SimpleReader/Commands.h"  // A4-9：手势解析与冲突归一化
-#include "../SimpleReader/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
-#include "../SimpleReader/Breadcrumbs.h"  // 可观测性批：环形面包屑
-#include "../SimpleReader/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
-#include "SoftwareBackend.h"
+#include "host_contract.h"   // B2：中性宿主契约命令面注册
+#include "book_factory.h"
+#include "book.h"
+#include "app_settings.h"
+#include "js_chapter.h"
+#include "theme.h"
+#include "math_layout.h"
+#include "math_raster_skia.h"
+#include "media_fallback.h"
+#include "night_color.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
+#include "lang.h"
+#include "accel_defs.h"
+#include "../search/fullbook_search.h"  // A1-1：全书搜索中性引擎
+#include "../util/selection_model.h"  // L1-b：选区/链接导航中性模型
+#include "../app/commands.h"  // A4-9：手势解析与冲突归一化
+#include "../util/debug_log.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
+#include "../util/breadcrumbs.h"  // 可观测性批：环形面包屑
+#include "../util/obs_log.h"       // 可观测性批：分级日志 + 不变量守卫
+#include "software_backend.h"
 #include <litehtml/render_item.h>
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -85,12 +85,12 @@
 #include <cctype>
 
 #include <sqlite3.h>
-#include "ReadingRecorder.h"
-#include "Platform.h"
-#include "StatsCsv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）
-#include "StatsModel.h"    // 统计中性数据面（Books.db/Time.db 只读聚合，双平台同源）
-#include "Tools.h"          // seconds2string / to_lower（纯算法，Linux 可编）
-#include "HomepageTemplate.h"  // 首页模板占位符注入 + 内置兜底（纯标准库）
+#include "reading_recorder.h"
+#include "platform.h"
+#include "stats_csv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）
+#include "stats_model.h"    // 统计中性数据面（Books.db/Time.db 只读聚合，双平台同源）
+#include "tools.h"          // seconds2string / to_lower（纯算法，Linux 可编）
+#include "homepage_template.h"  // 首页模板占位符注入 + 内置兜底（纯标准库）
 #include <filesystem>
 
 extern AppSettings g_cfg;

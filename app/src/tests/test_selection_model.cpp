@@ -1,7 +1,7 @@
 // L1-b 选区/链接导航中性模型回归：客户区→文档坐标换算、选区归一化、矩形相交裁剪、
 // 链接目标分类（书内/仅锚点/外部）、跨节点选区文本拼接。零第三方依赖，随默认构建编译。
 #define NOMINMAX
-#include "SelectionModel.h"
+#include "selection_model.h"
 
 #include <cstdio>
 #include <cmath>

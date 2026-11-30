@@ -15,11 +15,11 @@
 // PDF_DEBUG=1 时 PDFBook 向 stderr 打印符号解析清单。
 // 用法：test_linux_book_smoke [testdata_dir] [out_dir]
 // ============================================================
-#include "HeadlessRenderer.h"
-#include "SoftwareBackend.h"
-#include "BookFactory.h"
-#include "Book.h"
-#include "AppSettings.h"
+#include "headless_renderer.h"
+#include "software_backend.h"
+#include "book_factory.h"
+#include "book.h"
+#include "app_settings.h"
 
 #include <stb_image.h>
 #include <lunasvg.h>

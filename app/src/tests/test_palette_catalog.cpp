@@ -1,7 +1,7 @@
 // A1-2 命令面板中性目录回归：空查询全列 / ASCII 大小写不敏感子串命中 / 无命中 /
 // 目录完整性（壳层 13 + 语义命令 26 全覆盖；id 唯一；文案键/分类键非空）。
 #define NOMINMAX
-#include "PaletteCatalog.h"
+#include "palette_catalog.h"
 
 #include <cstdio>
 #include <set>

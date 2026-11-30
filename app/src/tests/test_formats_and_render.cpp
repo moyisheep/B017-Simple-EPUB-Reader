@@ -1,19 +1,19 @@
-#include "HeadlessRenderer.h"
-#include "AppSettings.h"
-#include "Theme.h"
-#include "Lang.h"
-#include "TextUtil.h"
-#include "Platform.h"
+#include "headless_renderer.h"
+#include "app_settings.h"
+#include "theme.h"
+#include "lang.h"
+#include "text_util.h"
+#include "platform.h"
 
-#include "TXTBook.h"
-#include "HtmlBook.h"
-#include "MOBIBook.h"
-#include "CHMBook.h"
-#include "CBRBook.h"
+#include "txt_book.h"
+#include "html_book.h"
+#include "mobi_book.h"
+#include "chm_book.h"
+#include "cbr_book.h"
 // DJVUBook.h 仅依赖标准头（miniz/stb 是其 .cpp 的私有依赖，core 已无条件编译该 TU），
 // 这里直接包含；对应分区在 fixture 缺失时打印 [SKIP]。
-#include "DJVUBook.h"
-#include "PDFBook.h"
+#include "djvu_book.h"
+#include "pdf_book.h"
 
 #include <cassert>
 #include <cstdlib>

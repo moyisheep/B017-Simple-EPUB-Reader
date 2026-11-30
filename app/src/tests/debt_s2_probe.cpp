@@ -7,9 +7,9 @@
 // 覆盖条目：A3-1 并发锁（编译/接入）、A3-2 TXT 超长行、A3-3 MOBI KF8、
 //           A3-4 CBR LRU/加密位、A3-6 解压边界、A3-8 PPMd 截断、A3-9 RAR5 滤波器。
 // ============================================================
-#include "BookFactory.h"
-#include "Book.h"
-#include "RarUnpack.h"
+#include "book_factory.h"
+#include "book.h"
+#include "rar_unpack.h"
 
 #include <cstdio>
 #include <cstring>

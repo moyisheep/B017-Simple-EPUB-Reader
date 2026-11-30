@@ -1,4 +1,5 @@
 # 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
 # tests_render.cmake —— 渲染后端 / 排版出图 / 性能探针域测试（由 tests.cmake include）
 # 后续并行任务只改本文件即可，避免与其他分域文件冲突。
@@ -11,15 +12,15 @@ if(WIN32)
 # ---------------------------------------------------------------------------
 add_executable(test_headless_render
     src/tests/test_headless_render.cpp
-    src/render/SoftwareBackend.cpp
-    src/render/HeadlessRenderer.cpp
-    src/SimpleReader/MathLayout.cpp
+    src/render/software_backend.cpp
+    src/render/headless_renderer.cpp
+    src/math/math_layout.cpp
 )
 target_include_directories(test_headless_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-    ${STB_INCLUDE_DIR}                     # SoftwareBackend 的 stb_image_write
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${STB_INCLUDE_DIR}                     # software_backend 的 stb_image_write
 )
 target_link_libraries(test_headless_render PRIVATE core)   # core PUBLIC 传递 Freetype（ft2build.h）
 target_compile_features(test_headless_render PRIVATE cxx_std_20)
@@ -37,18 +38,18 @@ endif()
 if(SIMPLEADER_SKIA)
 add_executable(test_skia_render
     src/tests/test_skia_render.cpp
-    src/render/SkiaBackend.cpp
-    src/render/SkiaMetrics.cpp
-    src/render/HeadlessRenderer.cpp
-    src/SimpleReader/MathLayout.cpp
-    src/render/MathRasterSkia.cpp
+    src/render/skia_backend.cpp
+    src/render/skia_metrics.cpp
+    src/render/headless_renderer.cpp
+    src/math/math_layout.cpp
+    src/math/math_raster_skia.cpp
 )
 target_include_directories(test_skia_render PRIVATE
-    ${SR_SKIA_SHIM_DIR}                    # SoftwareBackend.h → SkiaBackend.h 转发（必须先于 src/render/）
+    ${SR_SKIA_SHIM_DIR}                    # software_backend.h → skia_backend.h 转发（必须先于 src/render/）
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-    ${STB_INCLUDE_DIR}                     # SkiaBackend 的 stb_image(_write)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_skia_render PRIVATE core unofficial::skia::skia)
@@ -63,14 +64,14 @@ endif()  # SIMPLEADER_SKIA：test_skia_render（skia 后端对照）
 if(SIMPLEADER_SKIA)
 add_executable(test_math_raster
     src/tests/test_math_raster.cpp
-    src/SimpleReader/MathLayout.cpp
-    src/render/MathRasterSkia.cpp
-    src/render/stb_write_impl.cpp
-    src/render/SkiaMetrics.cpp
+    src/math/math_layout.cpp
+    src/math/math_raster_skia.cpp
+    src/stb_glue/stb_write_impl.cpp
+    src/render/skia_metrics.cpp
 )
 target_include_directories(test_math_raster PRIVATE
     ${SR_SKIA_SHIM_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
@@ -88,25 +89,26 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_perf_baseline
     src/tests/test_perf_baseline.cpp
-    src/SimpleReader/Theme.cpp
+    src/theme/theme.cpp
 )
 target_include_directories(test_perf_baseline PRIVATE
     ${SR_SKIA_SHIM_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/theme
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app          # app_settings.h（theme.h 传递依赖）
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
     ${STB_INCLUDE_DIR}
 )
 if(SIMPLEADER_SKIA)
     target_sources(test_perf_baseline PRIVATE
-        src/render/SkiaBackend.cpp
-        src/render/SkiaMetrics.cpp
+        src/render/skia_backend.cpp
+        src/render/skia_metrics.cpp
     )
     target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SKIA=1)
     target_link_libraries(test_perf_baseline PRIVATE core unofficial::skia::skia)
 else()
-    target_sources(test_perf_baseline PRIVATE src/render/SoftwareBackend.cpp)
+    target_sources(test_perf_baseline PRIVATE src/render/software_backend.cpp)
     target_link_libraries(test_perf_baseline PRIVATE core)
 endif()
 target_compile_features(test_perf_baseline PRIVATE cxx_std_20)

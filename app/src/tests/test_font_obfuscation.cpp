@@ -2,7 +2,7 @@
 //   1) 两算法 round-trip：明文 → 混淆 → 解密，逐字节还原（哈希/逐字节比对）
 //   2) 仅前 N 字节参与 XOR，N 之后原样保留
 //   3) 空密钥 / 空数据不改动；魔数识别口径与加载链一致
-#include "FontObfuscation.h"
+#include "font_obfuscation.h"
 
 #include <algorithm>
 #include <cstdio>

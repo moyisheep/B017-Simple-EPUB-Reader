@@ -1,6 +1,6 @@
 // 可观测性批：环形面包屑回归——容量 64、超量丢弃最旧、顺序稳定、清空、分类/细节落盘。
 #define NOMINMAX
-#include "Breadcrumbs.h"
+#include "breadcrumbs.h"
 
 #include <cstdio>
 #include <string>

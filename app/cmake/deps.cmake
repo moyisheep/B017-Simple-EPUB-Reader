@@ -79,17 +79,17 @@ else()
     message(STATUS "SimpleReader render backend: software")
 endif()
 
-# skia 模式转发头（SoftwareBackend.h → SkiaBackend.h）：生成到二进制目录并置于
-# include 路径 src/render/ 之前，使既有 #include "SoftwareBackend.h"（src/ui/wx_portable_host.cpp、
-# HeadlessRenderer.cpp、src/tests/test_linux_book_smoke.cpp）零改动落到 Skia 后端。
+# skia 模式转发头（software_backend.h → skia_backend.h）：生成到二进制目录并置于
+# include 路径 src/render/ 之前，使既有 #include "software_backend.h"（src/ui/wx_portable_host.cpp、
+# headless_renderer.cpp、src/tests/test_linux_book_smoke.cpp）零改动落到 Skia 后端。
 set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
 if(SIMPLEADER_SKIA)
     file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
-    file(WRITE "${SR_SKIA_SHIM_DIR}/SoftwareBackend.h" "\
-// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：SoftwareBackend.h 转发到
-// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
+    file(WRITE "${SR_SKIA_SHIM_DIR}/software_backend.h" "\
+// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：software_backend.h 转发到
+// skia_backend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
 #pragma once
-#include \"SkiaBackend.h\"
+#include \"skia_backend.h\"
 namespace render {
 using SoftwareRenderTarget = SkiaRenderTarget;
 using DecodedImage = SkiaDecodedImage;

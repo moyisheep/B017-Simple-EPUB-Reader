@@ -1,7 +1,7 @@
 // 全书搜索中性引擎回归（A1-1）：多章 / 多书 / 边界（空查询 / 无命中 / 超长章 /
 // 取消 / 单章命中上限 / 大小写不敏感）。零第三方依赖，随默认构建编译并由 CTest 驱动。
 #define NOMINMAX
-#include "FullBookSearch.h"
+#include "fullbook_search.h"
 
 #include <cstdio>
 #include <cstdlib>

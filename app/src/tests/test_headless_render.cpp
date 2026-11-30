@@ -11,11 +11,11 @@
 //
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）供人工检查，
 // 测试自身不做任何删除。testdata 路径由 argv[1] 或 SR_TESTDATA 指定（ctest 接线传入）。
-#include "HeadlessRenderer.h"
-#include "SoftwareBackend.h"
+#include "headless_renderer.h"
+#include "software_backend.h"
 
-#include "TXTBook.h"
-#include "TextUtil.h"
+#include "txt_book.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cmath>

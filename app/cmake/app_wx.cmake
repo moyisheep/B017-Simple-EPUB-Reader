@@ -1,4 +1,5 @@
 # 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
 if(SIMPLEADER_BUILD_WX)
     # Windows：vcpkg wxwidgets 提供 wxWidgetsConfig.cmake（wx::core/wx::base）；
@@ -23,24 +24,25 @@ if(SIMPLEADER_BUILD_WX)
     #   APP_WX_COMMON_SOURCES  真·可移植（零 windows.h，两平台源集都引用）；
     #   WIN32/Linux 分支        统一走便携宿主 wx_portable_host（B6 起双平台唯一
     #                           宿主；旧壳/tools_win/RenderHost 等簇 B7 物理删除）。
-    # B2：Commands.cpp 升入 COMMON——命令面经 HostContract.h 中性契约（host::*）
+    # B2：commands.cpp 升入 COMMON——命令面经 host_contract.h 中性契约（host::*）
     # 调用，便携宿主在 wx_portable_host 注册 g_host 槽位；依赖符号双平台齐备。
+    # 2026-12-01：原 SimpleReader 杂烩按域拆分到 app/search/stats/i18n/theme/home/util/math。
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
-        src/SimpleReader/Theme.cpp
-        src/SimpleReader/AppSettings.cpp
-        src/SimpleReader/StatsCsv.cpp
-        src/SimpleReader/AppStates.cpp
-        src/SimpleReader/Timer.cpp
-        src/SimpleReader/Lang.cpp
-        src/SimpleReader/Commands.cpp
-        src/SimpleReader/HomepageTemplate.cpp
-        src/SimpleReader/FullBookSearch.cpp
-        src/SimpleReader/SelectionModel.cpp
-        src/SimpleReader/PaletteCatalog.cpp
-        src/SimpleReader/Breadcrumbs.cpp
-        src/SimpleReader/LocaleFallback.cpp
-        src/SimpleReader/MathLayout.cpp
+        src/theme/theme.cpp
+        src/app/app_settings.cpp
+        src/stats/stats_csv.cpp
+        src/app/app_states.cpp
+        src/app/timer.cpp
+        src/i18n/lang.cpp
+        src/app/commands.cpp
+        src/home/homepage_template.cpp
+        src/search/fullbook_search.cpp
+        src/util/selection_model.cpp
+        src/app/palette_catalog.cpp
+        src/util/breadcrumbs.cpp
+        src/i18n/locale_fallback.cpp
+        src/math/math_layout.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -54,19 +56,19 @@ if(SIMPLEADER_BUILD_WX)
         src/ui/wx_main_portable.cpp
         src/ui/wx_portable_host.cpp
         ${APP_WX_COMMON_SOURCES}
-        src/SimpleReader/tools_text.cpp
-        src/render/HeadlessRenderer.cpp
+        src/util/tools_text.cpp
+        src/render/headless_renderer.cpp
     )
     if(SIMPLEADER_SKIA)
         set(APP_WX_PORTABLE_RENDER
-            src/render/SkiaBackend.cpp
-            src/render/SkiaMetrics.cpp
-            src/render/MathRasterSkia.cpp
+            src/render/skia_backend.cpp
+            src/render/skia_metrics.cpp
+            src/math/math_raster_skia.cpp
         )
     else()
         set(APP_WX_PORTABLE_RENDER
-            src/render/SoftwareBackend.cpp
-            src/render/MathRasterStub.cpp
+            src/render/software_backend.cpp
+            src/math/math_raster_stub.cpp
         )
     endif()
 
@@ -87,11 +89,19 @@ if(SIMPLEADER_BUILD_WX)
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
                 $<$<BOOL:${SIMPLEADER_SKIA}>:${SR_SKIA_SHIM_DIR}>
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
-                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/search
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/theme
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/home
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/util
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
@@ -162,9 +172,9 @@ if(SIMPLEADER_BUILD_WX)
     else()
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
         # 无 HWND / D2D / GDI+。B6 起双平台共用 APP_WX_PORTABLE_SOURCES 源集。
-        # B2：Commands.cpp 随 COMMON 源集双份共享（经 HostContract 中性契约）。
+        # B2：commands.cpp 随 COMMON 源集双份共享（经 HostContract 中性契约）。
         # batch26：SIMPLEADER_BACKEND=skia 时 Linux 光栅后端切 SkiaBackend+SkiaMetrics
-        #（SoftwareBackend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
+        #（software_backend.h → 生成转发头 shim，src/ui/** 源码零改动切后端）。
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
             ${APP_WX_PORTABLE_RENDER}
@@ -173,15 +183,15 @@ if(SIMPLEADER_BUILD_WX)
         add_executable(app_wx ${APP_WX_SOURCES})
 
         # skia 模式转发头：生成目录优先于 src/render/，使 src/ui/wx_portable_host.cpp 的
-        # #include "SoftwareBackend.h" 落到 shim（SoftwareRenderTarget = SkiaRenderTarget）
+        # #include "software_backend.h" 落到 shim（SoftwareRenderTarget = SkiaRenderTarget）
         set(SR_SKIA_SHIM_DIR ${CMAKE_CURRENT_BINARY_DIR}/skia_shim)
         if(SIMPLEADER_SKIA)
             file(MAKE_DIRECTORY ${SR_SKIA_SHIM_DIR})
-            file(WRITE "${SR_SKIA_SHIM_DIR}/SoftwareBackend.h" "\
-// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：SoftwareBackend.h 转发到
-// SkiaBackend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
+            file(WRITE "${SR_SKIA_SHIM_DIR}/software_backend.h" "\
+// 生成头（CMake configure 产物，SIMPLEADER_BACKEND=skia）：software_backend.h 转发到
+// skia_backend.h，SoftwareRenderTarget 别名 SkiaRenderTarget（src/ui/** 源码零改动切后端）。
 #pragma once
-#include \"SkiaBackend.h\"
+#include \"skia_backend.h\"
 namespace render {
 using SoftwareRenderTarget = SkiaRenderTarget;
 using DecodedImage = SkiaDecodedImage;
@@ -200,13 +210,19 @@ inline std::unique_ptr<SoftwareRenderTarget> create_software_target(int w, int h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/render
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/linux
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/search
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/theme
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/home
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/util
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )

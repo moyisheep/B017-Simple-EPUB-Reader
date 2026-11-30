@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "../SimpleReader/PaletteCatalog.h"
+#include "../app/palette_catalog.h"
 
 class wxWindow;
 class wxMenuBar;

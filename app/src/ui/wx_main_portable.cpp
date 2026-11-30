@@ -9,21 +9,21 @@
 // 不做静默丢失；补齐批次见 docs/wx-crossplatform-plan.md §2.7 功能核对表。
 
 #include "wx_portable_host.h"
-#include "AccelDefs.h"      // A4-9：可配置快捷键默认表
+#include "accel_defs.h"      // A4-9：可配置快捷键默认表
 
-#include "AppSettings.h"
-#include "ReadingRecorder.h"
-#include "Commands.h"       // B2：命令语义层（菜单事件 → cmds::execute）
-#include "PaletteCatalog.h" // A1-2：命令面板中性目录模型
-#include "HostContract.h"   // B2：中性宿主契约（命令面 host::*）
-#include "Theme.h"
-#include "Lang.h"
-#include "Platform.h"      // B7：exe_dir / 平台边界
-#include "DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
-#include "../SimpleReader/Breadcrumbs.h"  // 可观测性批：环形面包屑
-#include "../SimpleReader/ObsLog.h"       // 可观测性批：分级日志 + 守卫
-#include "../SimpleReader/LocaleFallback.h" // 启动期 locale 回退（中性纯函数）
-#include "../platform/CrashHandler.h"    // 可观测性批：崩溃保全中性接口
+#include "app_settings.h"
+#include "reading_recorder.h"
+#include "commands.h"       // B2：命令语义层（菜单事件 → cmds::execute）
+#include "palette_catalog.h" // A1-2：命令面板中性目录模型
+#include "host_contract.h"   // B2：中性宿主契约（命令面 host::*）
+#include "theme.h"
+#include "lang.h"
+#include "platform.h"      // B7：exe_dir / 平台边界
+#include "debug_log.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
+#include "../util/breadcrumbs.h"  // 可观测性批：环形面包屑
+#include "../util/obs_log.h"       // 可观测性批：分级日志 + 守卫
+#include "../i18n/locale_fallback.h" // 启动期 locale 回退（中性纯函数）
+#include "../platform/crash_handler.h"    // 可观测性批：崩溃保全中性接口
 
 #include <wx/wx.h>
 #include <wx/cmdline.h>

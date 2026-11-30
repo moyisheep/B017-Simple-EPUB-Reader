@@ -1,6 +1,6 @@
 // LocaleFallback 回归：候选 locale 依次回退选择（注入 probe，隔离真实 setlocale）。
 #define NOMINMAX
-#include "LocaleFallback.h"
+#include "locale_fallback.h"
 
 #include <cstdio>
 #include <set>

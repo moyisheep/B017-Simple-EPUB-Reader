@@ -13,7 +13,7 @@
 ```
 SimpleReader/
 ├─ app/                 # ★ CMake 根：自包含可编译目录
-│  ├─ src/              #   全部源码（Book/SimpleReader/ui/render/platform/js/jsproto/MML2SVG/ReadingRecorder/tests）
+│  ├─ src/              #   全部源码（app/book/home/i18n/js/jsproto/math/platform/recorder/render/search/stats/stb_glue/tests/theme/ui/util；分类与完整映射见 docs/src-layout-2026-11-30.md）
 │  ├─ third_party/      #   litehtml / pdfium / tomlpp / _pdfium_extract
 │  ├─ res/              #   homepage.html 等运行期资源
 │  ├─ lang/             #   en-US.lang / zh-CN.lang
@@ -164,7 +164,7 @@ cmake --build --preset wsl-x64-release
 
 - **vcpkg classic 模式**：`VCPKG_MANIFEST_MODE=OFF`，直接使用 `installed/x64-windows`；
   `vcpkg.json` 仍声明依赖清单（manifest 模式切换时可用）。
-- **pdfium 不进 vcpkg**：`PDFBook.cpp` 运行时 `LoadLibraryW("pdfium.dll")` 动态加载，
+- **pdfium 不进 vcpkg**：`pdf_book.cpp` 运行时 `LoadLibraryW("pdfium.dll")` 动态加载，
   链接期零依赖；预编译 DLL 在 `third_party/pdfium/`，由 `app_wx` 的 POST_BUILD 拷贝到输出目录。
 - **gumbo**：vcpkg 端口无 CMake config，`core` 按 litehtml.vcxproj 内嵌编译 gumbo C 源码，不链接 vcpkg gumbo。
 - **JS 引擎**：`SIMPLEADER_ENABLE_JS=ON` 时经 vcpkg `qjs`（quickjs-ng）启用 `sr_js` 与
@@ -265,7 +265,7 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
   完整线索 / dump / cdb 脚本 / 复现与重启排查见
   [`../docs/known-issue-home-idle-exception-2026-11-30.md`](../docs/known-issue-home-idle-exception-2026-11-30.md)。
   验证脚本已将其隔离为 KNOWN-SUSPENDED，勿与新增异常混淆。
-- **退出期静态析构崩溃（已修，保留）**：`SoftwareBackend.cpp` / `SkiaMetrics.cpp` 的函数内 static 单例
+- **退出期静态析构崩溃（已修，保留）**：`software_backend.cpp` / `skia_metrics.cpp` 的函数内 static 单例
   改为堆上永不释放（`static auto* reg = new T(); return *reg;`），修复退出时 `delete_font` 访问已销毁 map；
   software 重建 + CTest 17/17 验证通过。
 - 结构重组完整映射、残留清单、双后端证据与挂起事项见

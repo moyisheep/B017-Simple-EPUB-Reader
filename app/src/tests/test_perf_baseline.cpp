@@ -15,13 +15,13 @@
 // 环境：SR_PERF_FRAMES=N（默认 30）；SR_PERF_FILTER=格式名（可选，单格式复测）。
 // 本目标不注册进 CTest（不占用回归用例计数，不拖慢常规 CTest）。
 // ============================================================
-#include "HeadlessRenderer.h"
-#include "SoftwareBackend.h"
-#include "BookFactory.h"
-#include "Book.h"
-#include "AppSettings.h"
-#include "Theme.h"
-#include "TextUtil.h"
+#include "headless_renderer.h"
+#include "software_backend.h"
+#include "book_factory.h"
+#include "book.h"
+#include "app_settings.h"
+#include "theme.h"
+#include "text_util.h"
 
 #include <stb_image.h>
 #include <lunasvg.h>

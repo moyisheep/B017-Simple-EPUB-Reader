@@ -3,9 +3,9 @@
 //   2) defaults：无配置文件时套全默认值
 // 测试目录经 SR_SETTINGS_DIR 隔离；旧 INI 迁移链路已退役，TOML 为唯一配置源。
 
-#include "AppSettings.h"
-#include "StatsCsv.h"
-#include "../platform/Platform.h"
+#include "app_settings.h"
+#include "stats_csv.h"
+#include "../platform/platform.h"
 
 #include <cstdio>
 #include <cstdlib>

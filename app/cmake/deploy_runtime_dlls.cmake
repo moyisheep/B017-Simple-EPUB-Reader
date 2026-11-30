@@ -17,7 +17,7 @@
 #    只拷贝真实依赖闭包，替代旧的 glob 整个 vcpkg bin/*.dll（约 114 个，含大量无关库）。
 #  - 来源分类：解析路径位于 vcpkg bin 目录 -> 拷贝；位于 OUT_DIR -> 已就位；
 #    其余（C:\Windows\System32 等系统 DLL，含 kernel32/user32/系统 icu）-> 目标机自带，跳过。
-#  - pdfium.dll 由 src/platform/win32/DynamicLib_win.cpp 的 LoadLibraryExW 运行期加载，
+#  - pdfium.dll 由 src/platform/win32/dynamic_lib_win32.cpp 的 LoadLibraryExW 运行期加载，
 #    不在 PE 导入表，必须显式拷贝。
 #  - software 后端：app_wx.exe 不链接 skia，闭包自然不含 skia/icu；
 #    skia 后端：app_wx.exe 链接 skia，闭包自动包含 skia/skparagraph/skshaper/skunicode_*

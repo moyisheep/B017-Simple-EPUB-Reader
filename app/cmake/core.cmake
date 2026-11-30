@@ -1,31 +1,32 @@
 # 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 2026-12-01 src 源码结构重组：目录/文件统一 snake_case 与职责分域（见 docs/src-layout-2026-11-30.md）。
 
 # ---------------------------------------------------------------------------
-# core 静态库 = src/Book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
+# core 静态库 = src/book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
 # 分组沿用现有 vcxproj（litehtml.vcxproj 内嵌 gumbo；MML2SVG.vcxproj 单文件）
 # ---------------------------------------------------------------------------
 set(CORE_BOOK_SOURCES
-    src/Book/RarUnpack.cpp
-    src/Book/stb_image_impl.cpp
-    src/Book/DjVuIW44.cpp
+    src/book/rar_unpack.cpp
+    src/stb_glue/stb_image_impl.cpp
+    src/book/djvu_iw44.cpp
 )
 
-# Book 全量源集（batch14 起两平台通用：TextUtil.h 收敛 platform 层，调用点
+# Book 全量源集（batch14 起两平台通用：text_util.h 收敛 platform 层，调用点
 # 经 os_path/fopen_utf8 边界，PDFBook 的 pdfium 加载按 _WIN32 分支 dlopen；
 # M-4 时代的 WIN32 门已移除——此前失败清单见 docs/reports/batch13-linux-build.md §4）
 list(APPEND CORE_BOOK_SOURCES
-    src/Book/BookFactory.cpp
-    src/Book/CBZBook.cpp
-    src/Book/CBRBook.cpp
-    src/Book/PDFBook.cpp
-    src/Book/CHMBook.cpp
-    src/Book/DJVUBook.cpp
-    src/Book/DjVuCodec.cpp
-    src/Book/EPUBBook.cpp
-    src/Book/HtmlBook.cpp
-    src/Book/MarkdownBook.cpp
-    src/Book/MOBIBook.cpp
-    src/Book/TXTBook.cpp
+    src/book/book_factory.cpp
+    src/book/cbz_book.cpp
+    src/book/cbr_book.cpp
+    src/book/pdf_book.cpp
+    src/book/chm_book.cpp
+    src/book/djvu_book.cpp
+    src/book/djvu_codec.cpp
+    src/book/epub_book.cpp
+    src/book/html_book.cpp
+    src/book/markdown_book.cpp
+    src/book/mobi_book.cpp
+    src/book/txt_book.cpp
 )
 
 set(CORE_LITEHTML_SOURCES
@@ -117,28 +118,27 @@ add_library(core STATIC
     ${CORE_MML2SVG_SOURCES}
 )
 
-source_group("Book" FILES ${CORE_BOOK_SOURCES})
+source_group("book" FILES ${CORE_BOOK_SOURCES})
 source_group("litehtml" FILES ${CORE_LITEHTML_SOURCES})
 source_group("third_party/litehtml/gumbo" FILES ${CORE_GUMBO_SOURCES})
 source_group("MML2SVG" FILES ${CORE_MML2SVG_SOURCES})
 
 # 包含目录对齐 litehtml.vcxproj：src/gumbo/visualc/include、src/gumbo/src、include/litehtml、include
-# 以及 SimpleReader.vcxproj 引用的 Book / ReadingRecorder / MML2SVG 目录
+# 以及 SimpleReader.vcxproj 引用的 book / recorder / MML2SVG 目录
 target_include_directories(core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/MML2SVG
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/book
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/visualc/include
         ${STB_INCLUDE_DIR}
 )
 
-# src/Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_wx 经传递自动获得。
-# platform（batch14）：src/Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
-# core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 Platform.h 头路径。
+# src/book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_wx 经传递自动获得。
+# platform（batch14）：src/book/text_util.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
+# core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 platform.h 头路径。
 target_link_libraries(core
     PUBLIC
         platform
@@ -169,17 +169,18 @@ endif()
 
 # ---------------------------------------------------------------------------
 # recorder 静态库 = ReadingRecorder.vcxproj（C++17，依赖 sqlite3）
-# batch15：ReadingRecorder.cpp 的 windows.h 浅依赖已去除（sqlite3_open16 改
+# batch15：reading_recorder.cpp 的 windows.h 浅依赖已去除（sqlite3_open16 改
 # u16string、REC_DEBUG 改 std::getenv，见批13 失败清单闭环），目标两平台全量编译。
+# 2026-12-01：StatsModel 随统计域归入 src/stats（源集路径更新，目标名不变）。
 # ---------------------------------------------------------------------------
 add_library(recorder STATIC
-    src/ReadingRecorder/ReadingRecorder.cpp
-    src/SimpleReader/StatsModel.cpp
+    src/recorder/reading_recorder.cpp
+    src/stats/stats_model.cpp
 )
 target_include_directories(recorder
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/SimpleReader
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
 )
 target_link_libraries(recorder
     PUBLIC
@@ -201,7 +202,7 @@ if(SIMPLEADER_JS_ENABLED)
         src/jsproto/src/js_bindings.cpp
         src/jsproto/src/mini_dom.cpp
         src/jsproto/src/dom_html.cpp
-        src/js/JsChapter.cpp
+        src/js/js_chapter.cpp
     )
     target_include_directories(sr_js
         PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/js
@@ -215,17 +216,17 @@ endif()
 # platform 适配层（E7 跨平台，见 docs/cross-platform-plan.md 步骤 1）
 # UTF 转换为纯标准实现；win32/linux 后端按平台各留一份（各自整文件被条件编译隔离）
 # ---------------------------------------------------------------------------
-# 平台后端按目标平台择一编译：PlatformWin32.cpp 内含 #error 硬拒绝非 Windows，
+# 平台后端按目标平台择一编译：platform_win32.cpp 内含 #error 硬拒绝非 Windows，
 # 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
 set(PLATFORM_SOURCES src/platform/utf.cpp)
 if(WIN32)
-    list(APPEND PLATFORM_SOURCES src/platform/win32/PlatformWin32.cpp
-                                 src/platform/win32/DynamicLib_win.cpp
-                                 src/platform/win32/CrashHandlerWin32.cpp)
+    list(APPEND PLATFORM_SOURCES src/platform/win32/platform_win32.cpp
+                                 src/platform/win32/dynamic_lib_win32.cpp
+                                 src/platform/win32/crash_handler_win32.cpp)
 else()
-    list(APPEND PLATFORM_SOURCES src/platform/linux/PlatformLinux.cpp
-                                 src/platform/linux/DynamicLib_posix.cpp
-                                 src/platform/linux/CrashHandlerLinux.cpp)
+    list(APPEND PLATFORM_SOURCES src/platform/linux/platform_linux.cpp
+                                 src/platform/linux/dynamic_lib_posix.cpp
+                                 src/platform/linux/crash_handler_linux.cpp)
 endif()
 
 add_library(platform STATIC ${PLATFORM_SOURCES})
@@ -237,7 +238,7 @@ target_compile_definitions(platform PUBLIC
     SR_GIT_HASH="${SR_GIT_HASH}"
     SR_BUILD_TYPE="$<CONFIG>")
 # batch14：platform 自身实现用到 winmm（timeSetEvent/TimeKillEvent，精确定时器），
-# 声明在 platform 接口上——任何拉入 PlatformWin32.obj 的消费方（含经 core 传递的
+# 声明在 platform 接口上——任何拉入 platform_win32.obj 的消费方（含经 core 传递的
 # test_headless_render/test_formats_and_render）自动获得 winmm，不再依赖各 exe 手动补链。
 if(WIN32)
     target_link_libraries(platform PUBLIC winmm dbghelp)

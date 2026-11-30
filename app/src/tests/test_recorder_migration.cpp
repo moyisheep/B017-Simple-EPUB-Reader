@@ -7,9 +7,9 @@
 //   4) 新装：无任何 db 时正常初始化；记录往返不丢。
 // 测试目录经 fs::temp_directory_path 隔离，不触碰真实记录库。
 
-#include "ReadingRecorder.h"
-#include "StatsModel.h"
-#include "../platform/Platform.h"
+#include "reading_recorder.h"
+#include "stats_model.h"
+#include "../platform/platform.h"
 
 #include <sqlite3.h>
 

@@ -1,0 +1,996 @@
+#include "pdf_book.h"
+#include "text_util.h"
+#include "../platform/platform.h"
+#include "../platform/dynamic_lib.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <list>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+// ==================== 设计概览 ====================
+//
+// 1) pdfium 运行期动态加载：LoadLibraryExW(绝对全路径, LOAD_LIBRARY_SEARCH_*) +
+//    GetProcAddress 解析全部 FPDF_* 函数指针，本文件自行 typedef，不引入 pdfium
+//    头文件/导入库，链接期对 pdfium 零依赖。DLL 仅从 exe 同级目录或 exe 同级
+//    third_party\pdfium\ 加载；不使用裸 DLL 名与相对 CWD 路径（DLL 劫持面）。
+//    库初始化（FPDF_InitLibraryWithConfig）进程级一次，pdfium 不随 Book 释放
+//    （其他 Book 实例可能仍在使用，FreeLibrary/DestroyLibrary 均不调用）。
+//
+// 2) 文档打开：整本读入内存（file_data 常驻，pdfium 内存加载不复制），
+//    首选 fpdf_dataavail 通道（FPDFAvail_Create/IsDocAvail/GetDocument，
+//    内存版 IsDataAvail 恒真，线性化/非线性化统一处理），该组导出缺失时
+//    回退 FPDF_LoadMemDocument。回调结构随 Impl 存活（doc 可能随时回调读块）。
+//
+// 3) 页面服务（对齐 CBZBook 约定）：
+//      spine = "#p1..#pN"
+//      get_string("#pN")  → 单页 HTML（<img src="#img=N"> 适宽）
+//      get_binary("#img=N")  → 第 N 页渲染 PNG（FPDF_RenderPageBitmap → BGRA
+//                              → 内置 PNG 编码，LRU 缓存）
+//      get_binary("#text=N") → 第 N 页 UTF-8 文本字节
+//
+// 4) 书签目录：FPDFBookmark_GetFirstChild/GetNextSibling 先序递归，
+//    level = 嵌套深度；get_toc() 返回层级结构，package.toc 折叠为
+//    OCFNavPoint 平铺序列（OCFNavPoint 无层级字段，顺序保留）。
+//
+// 5) 页文本：FPDFText_CountChars/GetText 取 UCS-2 → UTF-8，供上层搜索/划选
+//    （Book 基类无文本方法，get_page_text 为 PDFBook 扩展接口）。
+//
+// 调试开关：设置环境变量 PDF_DEBUG=1 后，函数解析清单与加载/渲染过程
+// 输出到 stderr 与平台调试通道（plat::debug_output）。
+
+namespace {
+
+// ---------- 调试开关（环境变量 PDF_DEBUG=1） ----------
+bool pdf_dbg_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PDF_DEBUG");   // 与原 GetEnvironmentVariableA 等价（buf[0]!='0' 语义保留）
+        return v && v[0] != '\0' && v[0] != '0' && std::strlen(v) < 8;
+    }();
+    return on;
+}
+
+void pdf_dbg(const char* fmt, ...) {
+    if (!pdf_dbg_on()) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[pdfium] %s\n", buf);
+    plat::debug_output(buf);
+}
+
+// ---------- 上限常量（对齐 CBZ/DjVu 的既有约定） ----------
+constexpr size_t  PDF_MAX_FILE         = 2ull * 1024 * 1024 * 1024; // 文件上限 2GB
+constexpr int     PDF_MAX_PAGES        = 20000;                     // 页数上限
+constexpr size_t  PDF_MAX_TOC          = 16384;                     // 书签条目上限
+constexpr int     PDF_MAX_TOC_DEPTH    = 64;                        // 书签嵌套深度上限
+constexpr double  PDF_RENDER_SCALE     = 2.0;                       // 默认渲染倍率（72dpi → 144dpi）
+constexpr int     PDF_RENDER_MAX_DIM   = 1600;                      // 输出 PNG 最大边长（同 DjVu）
+constexpr double  PDF_RENDER_MAX_PIXELS = 40.0e6;                   // 单页像素上限
+constexpr size_t  PDF_IMG_CACHE_BYTES  = 96ull * 1024 * 1024;       // 页面 PNG 缓存字节上限
+constexpr size_t  PDF_IMG_CACHE_COUNT  = 12;                        // 页面 PNG 缓存条目上限
+constexpr size_t  PDF_TEXT_CACHE_BYTES = 64ull * 1024 * 1024;       // 页文本缓存字节上限
+
+// FPDF_RenderPageBitmap 渲染标志：渲染注释/链接边框（fpdfview.h FPDF_ANNOT）
+constexpr int PDF_RENDER_FLAGS = 0x01;
+
+// fpdf_dataavail.h 的返回值常量（本文件不包含 pdfium 头，自行声明）
+constexpr int PDF_DATA_ERROR = 0;
+constexpr int PDF_DATA_NOTAVAIL = 1;
+constexpr int PDF_DATA_AVAIL = 2;
+
+// ==================== pdfium API 动态加载 ====================
+//
+// 句柄一律 void*，与公共头中的不透明指针一一对应；
+// 全部函数指针在本文件自行 typedef，不引入 pdfium 头文件/导入库。
+
+typedef void* FPDF_DOCUMENT;
+typedef void* FPDF_PAGE;
+typedef void* FPDF_TEXTPAGE;
+typedef void* FPDF_BITMAP;
+typedef void* FPDF_BOOKMARK;
+typedef void* FPDF_ACTION;
+typedef void* FPDF_DEST;
+typedef void* FPDF_AVAIL;
+typedef int   FPDF_BOOL;
+typedef unsigned long FPDF_DWORD;   // 颜色 / 错误码
+
+// FPDF_LIBRARY_CONFIG 的 version=2 前缀布局（见 fpdfview.h FPDF_LIBRARY_CONFIG_）：
+// pdfium 按 version 只读前缀字段，后续字段不访问。
+struct FPDF_LIB_CONFIG {
+    int version;                    // = 2
+    const char** m_pUserFontPaths;  // nullptr = 默认字体路径
+    void* m_pIsolate;               // nullptr = pdfium 自建 isolate
+    unsigned int m_v8EmbedderSlot;
+};
+
+// ---- fpdfview ----
+typedef void (*FPDF_InitLibraryWithConfig_t)(const FPDF_LIB_CONFIG*);
+typedef void (*FPDF_DestroyLibrary_t)(void);
+typedef FPDF_DOCUMENT (*FPDF_LoadMemDocument_t)(const void* data, size_t size, const char* password);
+typedef void (*FPDF_CloseDocument_t)(FPDF_DOCUMENT);
+typedef int (*FPDF_GetPageCount_t)(FPDF_DOCUMENT);
+typedef FPDF_PAGE (*FPDF_LoadPage_t)(FPDF_DOCUMENT, int);
+typedef void (*FPDF_ClosePage_t)(FPDF_PAGE);
+typedef double (*FPDF_GetPageWidth_t)(FPDF_PAGE);
+typedef double (*FPDF_GetPageHeight_t)(FPDF_PAGE);
+typedef void (*FPDF_RenderPageBitmap_t)(FPDF_BITMAP, FPDF_PAGE, int, int, int, int, int, int);
+typedef unsigned long (*FPDF_GetLastError_t)(void);
+typedef FPDF_BOOL (*FPDF_GetFileVersion_t)(FPDF_DOCUMENT, int*);
+typedef unsigned long (*FPDF_GetMetaText_t)(FPDF_DOCUMENT, const char*, void*, unsigned long);
+
+// ---- fpdf_bitmap（BGRA 位图）----
+typedef FPDF_BITMAP (*FPDFBitmap_Create_t)(int width, int height, int alpha);
+typedef FPDF_BOOL (*FPDFBitmap_FillRect_t)(FPDF_BITMAP, int, int, int, int, FPDF_DWORD);
+typedef void* (*FPDFBitmap_GetBuffer_t)(FPDF_BITMAP);
+typedef int (*FPDFBitmap_GetStride_t)(FPDF_BITMAP);
+typedef void (*FPDFBitmap_Destroy_t)(FPDF_BITMAP);
+
+// ---- fpdf_doc（书签目录/目标）----
+typedef FPDF_BOOKMARK (*FPDFBookmark_GetFirstChild_t)(FPDF_DOCUMENT, FPDF_BOOKMARK);
+typedef FPDF_BOOKMARK (*FPDFBookmark_GetNextSibling_t)(FPDF_DOCUMENT, FPDF_BOOKMARK);
+typedef unsigned long (*FPDFBookmark_GetTitle_t)(FPDF_BOOKMARK, void* buffer, unsigned long buflen);
+typedef FPDF_DEST (*FPDFBookmark_GetDest_t)(FPDF_DOCUMENT, FPDF_BOOKMARK);
+typedef FPDF_ACTION (*FPDFBookmark_GetAction_t)(FPDF_BOOKMARK);
+typedef FPDF_DEST (*FPDFAction_GetDest_t)(FPDF_DOCUMENT, FPDF_ACTION);
+typedef int (*FPDFDest_GetDestPageIndex_t)(FPDF_DOCUMENT, FPDF_DEST);
+
+// ---- fpdf_text（页文本）----
+typedef FPDF_TEXTPAGE (*FPDFText_LoadPage_t)(FPDF_PAGE);
+typedef void (*FPDFText_ClosePage_t)(FPDF_TEXTPAGE);
+typedef int (*FPDFText_CountChars_t)(FPDF_TEXTPAGE);
+typedef int (*FPDFText_GetText_t)(FPDF_TEXTPAGE, int start_index, int count, unsigned short* result);
+
+// ---- fpdf_dataavail（fpdfview.h FPDF_FILEACCESS / fpdf_dataavail.h FX_FILEAVAIL）----
+// 布局与 pdfium 公共头中的结构完全一致（本文件不包含头文件，自行声明）。
+struct PDF_FILEACCESS {
+    unsigned long m_FileLen;    // 文件长度（字节）
+    int (*m_GetBlock)(void* param, unsigned long position,
+                      unsigned char* pBuf, unsigned long size);
+    void* m_Param;              // 回传给 m_GetBlock 的首参
+};
+struct PDF_FILEAVAIL {
+    int version;                // 必须 = 1
+    FPDF_BOOL (*IsDataAvail)(PDF_FILEAVAIL* pThis, size_t offset, size_t size);
+};
+
+typedef FPDF_AVAIL (*FPDFAvail_Create_t)(PDF_FILEAVAIL* file_avail, PDF_FILEACCESS* file);
+typedef void (*FPDFAvail_Destroy_t)(FPDF_AVAIL avail);
+typedef int (*FPDFAvail_IsDocAvail_t)(FPDF_AVAIL avail, void* hints);  // hints 可为 nullptr
+typedef FPDF_DOCUMENT (*FPDFAvail_GetDocument_t)(FPDF_AVAIL avail, const char* password);
+
+// 函数集合（进程级单例，见 pdfium_api()）
+struct PdfiumApi {
+    plat::DynamicLib dll;          // 运行期动态库句柄（平台分支收敛于 plat::DynamicLib）
+    std::string err;               // 加载失败原因（UTF-8）
+    bool ok = false;               // 必需组全部就绪
+
+    // fpdfview
+    FPDF_InitLibraryWithConfig_t InitLibraryWithConfig = nullptr;
+    FPDF_DestroyLibrary_t        DestroyLibrary = nullptr;   // 解析备用，从不调用
+    FPDF_LoadMemDocument_t       LoadMemDocument = nullptr;
+    FPDF_CloseDocument_t         CloseDocument = nullptr;
+    FPDF_GetPageCount_t          GetPageCount = nullptr;
+    FPDF_LoadPage_t              LoadPage = nullptr;
+    FPDF_ClosePage_t             ClosePage = nullptr;
+    FPDF_GetPageWidth_t          GetPageWidth = nullptr;
+    FPDF_GetPageHeight_t         GetPageHeight = nullptr;
+    FPDF_RenderPageBitmap_t      RenderPageBitmap = nullptr;
+    FPDF_GetLastError_t          GetLastError = nullptr;
+    FPDF_GetFileVersion_t        GetFileVersion = nullptr;   // 可选：缺失则降级
+    FPDF_GetMetaText_t           GetMetaText = nullptr;      // 可选：缺失则降级
+    // fpdf_bitmap
+    FPDFBitmap_Create_t          Bitmap_Create = nullptr;
+    FPDFBitmap_FillRect_t        Bitmap_FillRect = nullptr;
+    FPDFBitmap_GetBuffer_t       Bitmap_GetBuffer = nullptr;
+    FPDFBitmap_GetStride_t       Bitmap_GetStride = nullptr;
+    FPDFBitmap_Destroy_t         Bitmap_Destroy = nullptr;
+    // fpdf_doc
+    FPDFBookmark_GetFirstChild_t  Bookmark_GetFirstChild = nullptr;
+    FPDFBookmark_GetNextSibling_t Bookmark_GetNextSibling = nullptr;
+    FPDFBookmark_GetTitle_t       Bookmark_GetTitle = nullptr;
+    FPDFBookmark_GetDest_t        Bookmark_GetDest = nullptr;
+    FPDFBookmark_GetAction_t      Bookmark_GetAction = nullptr; // 可选回退
+    FPDFAction_GetDest_t          Action_GetDest = nullptr;     // 可选回退
+    FPDFDest_GetDestPageIndex_t   Dest_GetDestPageIndex = nullptr;
+    // fpdf_text
+    FPDFText_LoadPage_t          Text_LoadPage = nullptr;
+    FPDFText_ClosePage_t         Text_ClosePage = nullptr;
+    FPDFText_CountChars_t        Text_CountChars = nullptr;
+    FPDFText_GetText_t           Text_GetText = nullptr;
+    // fpdf_dataavail
+    FPDFAvail_Create_t           Avail_Create = nullptr;
+    FPDFAvail_Destroy_t          Avail_Destroy = nullptr;
+    FPDFAvail_IsDocAvail_t       Avail_IsDocAvail = nullptr;
+    FPDFAvail_GetDocument_t      Avail_GetDocument = nullptr;
+
+    // 能力组（缺失时功能降级，不影响 load 成败）
+    bool has_meta = false;         // 文档元数据（Title/Author）
+    bool has_version = false;      // PDF 文件版本
+    bool has_toc = false;          // 书签目录主路径
+    bool has_toc_fallback = false; // 书签目标页 GetAction→GetDest 回退
+    bool has_text = false;         // 页文本提取
+    bool has_dataavail = false;    // dataavail 打开通道
+};
+
+// 加载 DLL 并解析全部函数指针（仅在 call_once 内执行一次）
+void load_pdfium(PdfiumApi& api) {
+    // 安全加载：只从「exe 所在目录」及其 third_party/pdfium 子目录按绝对全路径加载
+    // （平台分支与搜索标志收敛于 plat::DynamicLib::open_pdfium）；不用裸库名或相对
+    // CWD 路径，避免同名库劫持。
+    if (!api.dll.open_pdfium(plat::exe_dir())) {
+        api.err = "未找到 pdfium 库（third_party/pdfium/）";
+        pdf_dbg("%s (%s)", api.err.c_str(), api.dll.last_error().c_str());
+        return;
+    }
+
+    // 2) 解析函数指针（PDF_DEBUG=1 时逐个打印清单）
+    auto proc = [&api](const char* name) -> void* {
+        void* p = api.dll.symbol(name);
+        pdf_dbg("%-32s %s", name, p ? "resolved" : "MISSING");
+        return p;
+    };
+
+    api.InitLibraryWithConfig = (FPDF_InitLibraryWithConfig_t)proc("FPDF_InitLibraryWithConfig");
+    api.DestroyLibrary        = (FPDF_DestroyLibrary_t)proc("FPDF_DestroyLibrary");
+    api.LoadMemDocument       = (FPDF_LoadMemDocument_t)proc("FPDF_LoadMemDocument");
+    api.CloseDocument         = (FPDF_CloseDocument_t)proc("FPDF_CloseDocument");
+    api.GetPageCount          = (FPDF_GetPageCount_t)proc("FPDF_GetPageCount");
+    api.LoadPage              = (FPDF_LoadPage_t)proc("FPDF_LoadPage");
+    api.ClosePage             = (FPDF_ClosePage_t)proc("FPDF_ClosePage");
+    api.GetPageWidth          = (FPDF_GetPageWidth_t)proc("FPDF_GetPageWidth");
+    api.GetPageHeight         = (FPDF_GetPageHeight_t)proc("FPDF_GetPageHeight");
+    api.RenderPageBitmap      = (FPDF_RenderPageBitmap_t)proc("FPDF_RenderPageBitmap");
+    api.GetLastError          = (FPDF_GetLastError_t)proc("FPDF_GetLastError");
+    api.GetFileVersion        = (FPDF_GetFileVersion_t)proc("FPDF_GetFileVersion");
+    api.GetMetaText           = (FPDF_GetMetaText_t)proc("FPDF_GetMetaText");
+    api.Bitmap_Create         = (FPDFBitmap_Create_t)proc("FPDFBitmap_Create");
+    api.Bitmap_FillRect       = (FPDFBitmap_FillRect_t)proc("FPDFBitmap_FillRect");
+    api.Bitmap_GetBuffer      = (FPDFBitmap_GetBuffer_t)proc("FPDFBitmap_GetBuffer");
+    api.Bitmap_GetStride      = (FPDFBitmap_GetStride_t)proc("FPDFBitmap_GetStride");
+    api.Bitmap_Destroy        = (FPDFBitmap_Destroy_t)proc("FPDFBitmap_Destroy");
+    api.Bookmark_GetFirstChild  = (FPDFBookmark_GetFirstChild_t)proc("FPDFBookmark_GetFirstChild");
+    api.Bookmark_GetNextSibling = (FPDFBookmark_GetNextSibling_t)proc("FPDFBookmark_GetNextSibling");
+    api.Bookmark_GetTitle       = (FPDFBookmark_GetTitle_t)proc("FPDFBookmark_GetTitle");
+    api.Bookmark_GetDest        = (FPDFBookmark_GetDest_t)proc("FPDFBookmark_GetDest");
+    api.Bookmark_GetAction      = (FPDFBookmark_GetAction_t)proc("FPDFBookmark_GetAction");
+    api.Action_GetDest          = (FPDFAction_GetDest_t)proc("FPDFAction_GetDest");
+    api.Dest_GetDestPageIndex   = (FPDFDest_GetDestPageIndex_t)proc("FPDFDest_GetDestPageIndex");
+    api.Text_LoadPage     = (FPDFText_LoadPage_t)proc("FPDFText_LoadPage");
+    api.Text_ClosePage    = (FPDFText_ClosePage_t)proc("FPDFText_ClosePage");
+    api.Text_CountChars   = (FPDFText_CountChars_t)proc("FPDFText_CountChars");
+    api.Text_GetText      = (FPDFText_GetText_t)proc("FPDFText_GetText");
+    api.Avail_Create      = (FPDFAvail_Create_t)proc("FPDFAvail_Create");
+    api.Avail_Destroy     = (FPDFAvail_Destroy_t)proc("FPDFAvail_Destroy");
+    api.Avail_IsDocAvail  = (FPDFAvail_IsDocAvail_t)proc("FPDFAvail_IsDocAvail");
+    api.Avail_GetDocument = (FPDFAvail_GetDocument_t)proc("FPDFAvail_GetDocument");
+
+    // 3) 必需组检查：初始化/打开/页数/页面/渲染/位图缺一不可
+    const char* missing = nullptr;
+    if (!api.InitLibraryWithConfig)  missing = "FPDF_InitLibraryWithConfig";
+    else if (!api.LoadMemDocument)   missing = "FPDF_LoadMemDocument";
+    else if (!api.CloseDocument)     missing = "FPDF_CloseDocument";
+    else if (!api.GetPageCount)      missing = "FPDF_GetPageCount";
+    else if (!api.LoadPage)          missing = "FPDF_LoadPage";
+    else if (!api.ClosePage)         missing = "FPDF_ClosePage";
+    else if (!api.GetPageWidth)      missing = "FPDF_GetPageWidth";
+    else if (!api.GetPageHeight)     missing = "FPDF_GetPageHeight";
+    else if (!api.RenderPageBitmap)  missing = "FPDF_RenderPageBitmap";
+    else if (!api.GetLastError)      missing = "FPDF_GetLastError";
+    else if (!api.Bitmap_Create)     missing = "FPDFBitmap_Create";
+    else if (!api.Bitmap_FillRect)   missing = "FPDFBitmap_FillRect";
+    else if (!api.Bitmap_GetBuffer)  missing = "FPDFBitmap_GetBuffer";
+    else if (!api.Bitmap_GetStride)  missing = "FPDFBitmap_GetStride";
+    else if (!api.Bitmap_Destroy)    missing = "FPDFBitmap_Destroy";
+    if (missing) {
+        api.err = std::string("pdfium.dll 缺少必需导出函数：") + missing;
+        pdf_dbg("%s", api.err.c_str());
+        return;
+    }
+
+    // 4) 能力组（缺失时降级：无目录/无文本/无元数据，仍可加载渲染）
+    api.has_meta = api.GetMetaText != nullptr;
+    api.has_version = api.GetFileVersion != nullptr;
+    api.has_toc = api.Bookmark_GetFirstChild && api.Bookmark_GetNextSibling &&
+                  api.Bookmark_GetTitle && api.Bookmark_GetDest &&
+                  api.Dest_GetDestPageIndex;
+    api.has_toc_fallback = api.Bookmark_GetAction && api.Action_GetDest;
+    api.has_text = api.Text_LoadPage && api.Text_ClosePage &&
+                   api.Text_CountChars && api.Text_GetText;
+    api.has_dataavail = api.Avail_Create && api.Avail_Destroy &&
+                        api.Avail_IsDocAvail && api.Avail_GetDocument;
+
+    // 5) 库初始化（进程级一次；对应库销毁 FPDF_DestroyLibrary 永不调用）
+    FPDF_LIB_CONFIG cfg{};
+    cfg.version = 2;                 // 无自定义字体路径，pdfium 自建 isolate
+    api.InitLibraryWithConfig(&cfg);
+    api.ok = true;
+    pdf_dbg("pdfium init ok (config v2)  toc=%d text=%d meta=%d version=%d dataavail=%d",
+            api.has_toc ? 1 : 0, api.has_text ? 1 : 0, api.has_meta ? 1 : 0,
+            api.has_version ? 1 : 0, api.has_dataavail ? 1 : 0);
+}
+
+// 进程级单例：只加载一次、只初始化一次
+const PdfiumApi& pdfium_api() {
+    static PdfiumApi api;
+    static std::once_flag flag;
+    std::call_once(flag, [] { load_pdfium(api); });
+    return api;
+}
+
+// FPDF_GetLastError 错误码含义（fpdfview.h FPDF_ERR_*）
+const char* pdf_err_text(unsigned long e) {
+    switch (e) {
+    case 0: return "成功";
+    case 1: return "未知错误";
+    case 2: return "文件错误（无法读取）";
+    case 3: return "格式错误（不是合法 PDF）";
+    case 4: return "口令错误（加密文档）";
+    case 5: return "安全策略不支持";
+    case 6: return "页错误";
+    default: return "未知错误码";
+    }
+}
+
+// ---------- fpdf_dataavail 通道回调（内存版） ----------
+
+// m_GetBlock：整本已在内存，直接拷贝
+int mem_get_block(void* param, unsigned long position, unsigned char* pBuf, unsigned long size) {
+    const std::vector<uint8_t>* data = static_cast<const std::vector<uint8_t>*>(param);
+    if (!data || !pBuf || position > data->size()) return 0;
+    const uint64_t n = std::min<uint64_t>(size, data->size() - position);
+    memcpy(pBuf, data->data() + position, static_cast<size_t>(n));
+    return 1;
+}
+
+// IsDataAvail：整本常驻内存，任意区段恒可用
+FPDF_BOOL mem_data_avail(PDF_FILEAVAIL* /*pThis*/, size_t /*offset*/, size_t /*size*/) {
+    return 1;
+}
+
+// ---------- UTF-16LE → UTF-8 ----------
+// GetMetaText / FPDFBookmark_GetTitle / FPDFText_GetText 返回的都是 UTF-16LE。
+// 码元拆装收敛在 plat::utf16_bytes_to_utf8，Book 侧不接触平台宽字符类型。
+std::string utf16le_to_utf8(const void* buf, size_t bytes) {
+    if (!buf || bytes < 2) return {};
+    const auto* p = static_cast<const unsigned char*>(buf);
+    size_t units = bytes / 2;
+    while (units > 0 && p[(units - 1) * 2] == 0 && p[(units - 1) * 2 + 1] == 0) --units;
+    if (units == 0) return {};
+    return plat::utf16_bytes_to_utf8(p, units * 2, false);
+}
+
+// ---------- 内置 PNG 编码器 ----------
+//
+// BGRA 像素 → PNG（RGBA/8bit/无隔行）。压缩层使用 zlib 的 stored（无压缩）
+// deflate 块：结果合法且实现极小，不引入 zlib 等第三方代码；页面位图内容
+// 复杂，stored 块仅损失文件体积（约 4B/像素），后续可换外接编码方案。
+
+struct PngCrcTable {
+    uint32_t v[256];
+    constexpr PngCrcTable() : v{} {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k)
+                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            v[i] = c;
+        }
+    }
+};
+constexpr PngCrcTable kPngCrc{};
+
+uint32_t png_crc32(const uint8_t* d, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i)
+        c = kPngCrc.v[(c ^ d[i]) & 0xFFu] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
+uint32_t png_adler32(const uint8_t* d, size_t n) {
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; ++i) {
+        a = (a + d[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+void png_be32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v >> 24));
+    out.push_back(static_cast<uint8_t>(v >> 16));
+    out.push_back(static_cast<uint8_t>(v >> 8));
+    out.push_back(static_cast<uint8_t>(v));
+}
+
+void be32_at(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v >> 24);
+    p[1] = static_cast<uint8_t>(v >> 16);
+    p[2] = static_cast<uint8_t>(v >> 8);
+    p[3] = static_cast<uint8_t>(v);
+}
+
+// 一个 PNG chunk：长度 + 类型 + 数据 + CRC32
+void png_chunk(std::vector<uint8_t>& out, const char* type, const uint8_t* data, size_t n) {
+    png_be32(out, static_cast<uint32_t>(n));
+    const size_t start = out.size();
+    out.insert(out.end(), type, type + 4);
+    if (data && n) out.insert(out.end(), data, data + n);
+    png_be32(out, png_crc32(out.data() + start, n + 4));
+}
+
+// BGRA（w*h*4）→ PNG 字节
+bool png_encode(int w, int h, const uint8_t* bgra, std::vector<uint8_t>& out) {
+    if (w <= 0 || h <= 0 || !bgra) return false;
+    const size_t row = static_cast<size_t>(w) * 4;
+    const size_t raw = row * static_cast<size_t>(h) + static_cast<size_t>(h); // 每行 1 字节过滤头（0 = None）
+
+    // 扫描线：BGRA → RGBA，行首过滤字节 0
+    std::vector<uint8_t> raw_data(raw);
+    uint8_t* dst = raw_data.data();
+    for (int y = 0; y < h; ++y) {
+        *dst++ = 0;
+        const uint8_t* src = bgra + row * static_cast<size_t>(y);
+        for (int x = 0; x < w; ++x) {
+            dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = src[3];
+            dst += 4; src += 4;
+        }
+    }
+
+    out.clear();
+    out.reserve(raw + (raw / 65535 + 2) * 5 + 64);
+    const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    out.insert(out.end(), sig, sig + 8);
+
+    // IHDR：宽、高、位深 8、色型 6（RGBA）、压缩 0、过滤 0、隔行 0
+    uint8_t ihdr[13] = {};
+    be32_at(ihdr, static_cast<uint32_t>(w));
+    be32_at(ihdr + 4, static_cast<uint32_t>(h));
+    ihdr[8] = 8; ihdr[9] = 6;
+    png_chunk(out, "IHDR", ihdr, 13);
+
+    // zlib 流：头（0x78 0x01）+ stored deflate 块（每块 ≤ 65535B）+ adler32
+    std::vector<uint8_t> z;
+    z.reserve(raw + (raw / 65535 + 2) * 5 + 8);
+    z.push_back(0x78); z.push_back(0x01);
+    size_t pos = 0;
+    if (raw == 0) {   // 空数据：单个 final 空 stored 块
+        const uint8_t empty[] = { 0x01, 0x00, 0x00, 0xFF, 0xFF };
+        z.insert(z.end(), empty, empty + 5);
+    }
+    while (pos < raw) {
+        const size_t len = std::min<size_t>(65535, raw - pos);
+        const bool last = (pos + len == raw);
+        z.push_back(last ? 0x01 : 0x00);
+        z.push_back(static_cast<uint8_t>(len & 0xFF));
+        z.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+        z.push_back(static_cast<uint8_t>(~len & 0xFF));
+        z.push_back(static_cast<uint8_t>((~len >> 8) & 0xFF));
+        z.insert(z.end(), raw_data.data() + pos, raw_data.data() + pos + len);
+        pos += len;
+    }
+    png_be32(z, png_adler32(raw_data.data(), raw));
+
+    png_chunk(out, "IDAT", z.data(), z.size());
+    png_chunk(out, "IEND", nullptr, 0);
+    return true;
+}
+
+// ---------- 书签目录递归展开 ----------
+
+// 书签标题（UTF-16LE → UTF-8）
+std::string bookmark_title_utf8(const PdfiumApi& api, FPDF_BOOKMARK bm) {
+    if (!bm) return {};
+    const unsigned long need = api.Bookmark_GetTitle(bm, nullptr, 0);
+    if (need == 0) return {};
+    std::vector<uint8_t> buf(need);
+    const unsigned long got = api.Bookmark_GetTitle(bm, buf.data(), need);
+    return utf16le_to_utf8(buf.data(), got ? got : need);
+}
+
+// 文档元数据（GetMetaText 双次调用模式：先取长度，再取缓冲；UTF-16LE 含 NUL）
+std::string meta_text_utf8_checked(const PdfiumApi& api, FPDF_DOCUMENT doc, const char* tag) {
+    const unsigned long need = api.GetMetaText(doc, tag, nullptr, 0);
+    if (need < 2 || need > 65536) return {};   // 空/异常长度一律视为无元数据
+    std::vector<uint8_t> buf(need);
+    const unsigned long got = api.GetMetaText(doc, tag, buf.data(), need);
+    return utf16le_to_utf8(buf.data(), got ? got : need);
+}
+
+// 先序递归：child → 逐兄弟；层级 = 嵌套深度；条目数/深度设上限防病态文件
+void walk_bookmarks(const PdfiumApi& api, FPDF_DOCUMENT doc, FPDF_BOOKMARK node,
+                    int level, std::vector<PdfTocItem>& out) {
+    while (node) {
+        if (out.size() >= PDF_MAX_TOC || level > PDF_MAX_TOC_DEPTH) return;
+        PdfTocItem item;
+        item.level = level;
+        item.title = bookmark_title_utf8(api, node);
+        FPDF_DEST dest = api.Bookmark_GetDest(doc, node);
+        if (!dest && api.has_toc_fallback) {
+            const FPDF_ACTION act = api.Bookmark_GetAction(node);
+            if (act) dest = api.Action_GetDest(doc, act);
+        }
+        if (dest) {
+            item.page = api.Dest_GetDestPageIndex(doc, dest);
+            if (item.page < 0) item.page = -1;
+        }
+        // href 指向目标页（无有效目标时落到第 1 页，与 CBZ 的 toc 兜底一致）
+        item.href = (item.page >= 0)
+            ? ("#p" + std::to_string(item.page + 1)) : "#p1";
+        out.push_back(std::move(item));
+
+        const FPDF_BOOKMARK child = api.Bookmark_GetFirstChild(doc, node);
+        if (child) walk_bookmarks(api, doc, child, level + 1, out);
+        node = api.Bookmark_GetNextSibling(doc, node);
+    }
+}
+
+} // anonymous namespace
+
+// ==================== Impl ====================
+
+struct PDFBook::Impl {
+    std::string book_path;
+    std::string current_dir;
+    std::string title;
+    std::string author;
+    std::string last_error;
+    int file_version = 0;
+
+    std::vector<uint8_t> file_data;   // 整本常驻（pdfium 内存加载不复制）
+    FPDF_DOCUMENT doc = nullptr;
+    FPDF_AVAIL avail = nullptr;       // dataavail 通道（与 doc 同生命周期）
+    PDF_FILEACCESS file_access{};     // 回调结构须随 doc 存活（parser 随时读块）
+    PDF_FILEAVAIL file_avail{};
+    int page_count = 0;
+
+    std::vector<OCFRef> spine;
+    OCFPackage package;
+    std::vector<PdfTocItem> toc;
+
+    // 页面 PNG 缓存（LRU，front = 最新）
+    std::list<std::pair<int, std::vector<uint8_t>>> img_lru;
+    size_t img_bytes = 0;
+    // 页文本缓存（总量超限整体清空——文本小、重建便宜）
+    std::unordered_map<int, std::string> text_cache;
+    size_t text_bytes = 0;
+
+    // 并发契约（同 EPUBBook::m_zipMtx）：pdfium 文档句柄与两类 LRU 缓存可变，
+    // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
+    mutable std::recursive_mutex mtx;
+
+    void set_error(const std::string& e) {
+        last_error = e;
+        pdf_dbg("load error: %s", e.c_str());
+    }
+
+    // 关闭文档（先 doc 后 avail，回调结构最后失效）
+    void close_doc() {
+        const PdfiumApi& api = pdfium_api();
+        if (doc && api.ok) api.CloseDocument(doc);
+        doc = nullptr;
+        if (avail && api.ok && api.Avail_Destroy) api.Avail_Destroy(avail);
+        avail = nullptr;
+        file_data.clear();
+        file_data.shrink_to_fit();
+    }
+
+    // 渲染第 page0 页（0 基）为 BGRA 位图（不缓存，供 PNG 编码/诊断）
+    bool render_bgra(int page0, int& w, int& h, std::vector<uint8_t>& out, std::string& err) {
+        w = h = 0;
+        const PdfiumApi& api = pdfium_api();
+        if (!api.ok || !doc) { err = "文档未加载"; return false; }
+        if (page0 < 0 || page0 >= page_count) { err = "页码越界"; return false; }
+
+        FPDF_PAGE page = api.LoadPage(doc, page0);
+        if (!page) {
+            const unsigned long e = api.GetLastError();
+            err = "FPDF_LoadPage 失败（页 " + std::to_string(page0 + 1) +
+                  "，err=" + std::to_string(e) + "：" + pdf_err_text(e) + "）";
+            return false;
+        }
+        bool ok = false;
+        do {
+            const double pw = api.GetPageWidth(page);   // pt（1/72 inch）
+            const double ph = api.GetPageHeight(page);
+            if (pw <= 0 || ph <= 0) { err = "页面尺寸异常"; break; }
+
+            // 渲染尺寸：默认 2 倍率，超 1600 边长或 40MP 像素时等比收缩
+            double sw = pw * PDF_RENDER_SCALE;
+            double sh = ph * PDF_RENDER_SCALE;
+            if (sw > PDF_RENDER_MAX_DIM || sh > PDF_RENDER_MAX_DIM) {
+                const double s = PDF_RENDER_MAX_DIM / (sw > sh ? sw : sh);
+                sw *= s; sh *= s;
+            }
+            if (sw * sh > PDF_RENDER_MAX_PIXELS) {
+                const double s = std::sqrt(PDF_RENDER_MAX_PIXELS / (sw * sh));
+                sw *= s; sh *= s;
+            }
+            const int rw = std::max(1, static_cast<int>(std::lround(sw)));
+            const int rh = std::max(1, static_cast<int>(std::lround(sh)));
+
+            FPDF_BITMAP bm = api.Bitmap_Create(rw, rh, 0);
+            if (!bm) { err = "FPDFBitmap_Create 失败"; break; }
+            api.Bitmap_FillRect(bm, 0, 0, rw, rh, 0xFFFFFFFFu);   // 白底（PDF 页可能透明）
+            api.RenderPageBitmap(bm, page, 0, 0, rw, rh, 0, PDF_RENDER_FLAGS);
+
+            const int stride = api.Bitmap_GetStride(bm);
+            void* buf = api.Bitmap_GetBuffer(bm);
+            if (!buf || stride < rw * 4) {
+                err = "FPDFBitmap 缓冲异常";
+                api.Bitmap_Destroy(bm);
+                break;
+            }
+            out.resize(static_cast<size_t>(rw) * rh * 4);
+            for (int y = 0; y < rh; ++y)
+                memcpy(out.data() + static_cast<size_t>(y) * rw * 4,
+                       static_cast<const uint8_t*>(buf) + static_cast<size_t>(y) * stride,
+                       static_cast<size_t>(rw) * 4);
+            api.Bitmap_Destroy(bm);
+            w = rw;
+            h = rh;
+            ok = true;
+        } while (false);
+        api.ClosePage(page);
+        return ok;
+    }
+
+    // 第 page0 页文本（0 基，UTF-8，带缓存）
+    std::string page_text(int page0) {
+        const PdfiumApi& api = pdfium_api();
+        if (!api.ok || !doc || !api.has_text) return {};
+        const auto hit = text_cache.find(page0);
+        if (hit != text_cache.end()) return hit->second;
+
+        std::string out;
+        FPDF_PAGE page = api.LoadPage(doc, page0);
+        if (!page) return {};
+        FPDF_TEXTPAGE tp = api.Text_LoadPage(page);
+        if (tp) {
+            const int n = api.Text_CountChars(tp);
+            if (n > 0) {
+                std::vector<unsigned short> buf(static_cast<size_t>(n) + 1);
+                const int got = api.Text_GetText(tp, 0, n, buf.data());
+                if (got > 1) {   // 返回值含结尾 NUL
+                    const int units = got - 1;
+                    out = plat::utf16_bytes_to_utf8(
+                        reinterpret_cast<const unsigned char*>(buf.data()),
+                        static_cast<size_t>(units) * 2, false);
+                }
+            }
+            api.Text_ClosePage(tp);
+        }
+        api.ClosePage(page);
+
+        text_bytes += out.size();
+        text_cache[page0] = out;
+        if (text_bytes > PDF_TEXT_CACHE_BYTES) {   // 超限整体清空
+            text_cache.clear();
+            text_bytes = 0;
+        }
+        return out;
+    }
+};
+
+// ==================== 加载 ====================
+
+PDFBook::PDFBook() : impl(std::make_unique<Impl>()) {}
+PDFBook::~PDFBook() { clear(); }
+
+bool PDFBook::load(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    clear();
+    const PdfiumApi& api = pdfium_api();
+    if (!api.ok) { impl->set_error(api.err); return false; }
+    if (path.empty()) { impl->set_error("路径为空"); return false; }
+    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存（错误文案同域）
+
+    // 读整本入内存（pdfium 内存加载不复制，file_data 须随 doc 常驻）
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary);   // Win=宽路径 / POSIX=UTF-8 字节透传
+    if (!f) { impl->set_error("无法打开文件：" + path8); return false; }
+    f.seekg(0, std::ios::end);
+    const std::streamoff fsz = f.tellg();
+    if (fsz <= 0) { impl->set_error("文件为空或不可读：" + path8); return false; }
+    if (static_cast<uint64_t>(fsz) > PDF_MAX_FILE) {
+        impl->set_error("文件超过 2GB 上限（" + path8 + "）");
+        return false;
+    }
+    impl->file_data.resize(static_cast<size_t>(fsz));
+    f.seekg(0, std::ios::beg);
+    f.read(reinterpret_cast<char*>(impl->file_data.data()), fsz);
+    if (static_cast<std::streamoff>(f.gcount()) != fsz) {
+        impl->set_error("文件读取不完整：" + path8);
+        return false;
+    }
+    f.close();
+
+    // 打开文档：首选 fpdf_dataavail 通道（内存区段恒可用），导出缺失时回退
+    bool loaded = false;
+    if (api.has_dataavail) {
+        impl->file_access.m_FileLen = static_cast<unsigned long>(impl->file_data.size());
+        impl->file_access.m_GetBlock = &mem_get_block;
+        impl->file_access.m_Param = &impl->file_data;
+        impl->file_avail.version = 1;
+        impl->file_avail.IsDataAvail = &mem_data_avail;
+        impl->avail = api.Avail_Create(&impl->file_avail, &impl->file_access);
+        if (impl->avail) {
+            // hints = nullptr：仅检查当前可用性（内存恒可用 → PDF_DATA_AVAIL）
+            const int st = api.Avail_IsDocAvail(impl->avail, nullptr);
+            if (st != PDF_DATA_ERROR && st != PDF_DATA_NOTAVAIL)
+                impl->doc = api.Avail_GetDocument(impl->avail, nullptr);
+            loaded = impl->doc != nullptr;
+        }
+    }
+    if (!loaded) {
+        impl->doc = api.LoadMemDocument(impl->file_data.data(),
+                                        impl->file_data.size(), nullptr);
+        loaded = impl->doc != nullptr;
+    }
+    if (!loaded) {
+        const unsigned long e = api.GetLastError();
+        impl->set_error("FPDF 打开文档失败（err=" + std::to_string(e) +
+                        "：" + pdf_err_text(e) + "）：" + path8);
+        impl->close_doc();
+        return false;
+    }
+
+    // 页数
+    impl->page_count = api.GetPageCount(impl->doc);
+    if (impl->page_count <= 0) {
+        impl->set_error("PDF 页数为 0：" + path8);
+        impl->close_doc();
+        return false;
+    }
+    if (impl->page_count > PDF_MAX_PAGES) {
+        pdf_dbg("page count %d > cap %d, spine truncated",
+                impl->page_count, PDF_MAX_PAGES);
+        impl->page_count = PDF_MAX_PAGES;
+    }
+
+    // 文件版本与元数据（可选能力）
+    if (api.has_version) {
+        int v = 0;
+        if (api.GetFileVersion(impl->doc, &v)) impl->file_version = v;
+    }
+    if (api.has_meta) {
+        const std::string t = meta_text_utf8_checked(api, impl->doc, "Title");
+        const std::string a = meta_text_utf8_checked(api, impl->doc, "Author");
+        if (!t.empty()) impl->title = t;
+        if (!a.empty()) impl->author = a;
+    }
+
+    // 书签目录（递归展开，层级 = 嵌套深度）
+    if (api.has_toc) {
+        const FPDF_BOOKMARK first = api.Bookmark_GetFirstChild(impl->doc, nullptr);
+        if (first) walk_bookmarks(api, impl->doc, first, 0, impl->toc);
+    }
+
+    // 路径与标题回退（文件名去扩展名，与 CBZBook 一致）
+    impl->book_path = path8;
+    std::string name = path8;
+    const size_t ps = name.find_last_of("/\\");
+    impl->current_dir = (ps != std::string::npos) ? path8.substr(0, ps + 1) : "./";
+    if (ps != std::string::npos) name = name.substr(ps + 1);
+    const size_t dot = name.find_last_of('.');
+    const std::string stem = (dot != std::string::npos) ? name.substr(0, dot) : name;
+    if (impl->title.empty()) impl->title = stem;
+
+    // OCF/spine/toc（对齐 CBZBook：spine = #p1..#pN，目录可跳页）
+    OCFPackage& pkg = impl->package;
+    pkg.rootfile = path8;
+    pkg.opf_dir = impl->current_dir;
+    pkg.version = "PDF";
+    pkg.meta["dc:title"] = impl->title;
+    if (!impl->author.empty()) pkg.meta["dc:creator"] = impl->author;
+
+    OCFItem main_item;
+    main_item.id = "pdf_main";
+    main_item.href = name;
+    main_item.media_type = "application/pdf";
+    pkg.manifest.push_back(main_item);
+
+    for (int i = 0; i < impl->page_count; ++i) {
+        const std::string id = "p" + std::to_string(i + 1);
+        OCFItem it;
+        it.id = id;
+        it.href = "#" + id;
+        it.media_type = "image/png";
+        pkg.manifest.push_back(it);
+
+        OCFRef ref;
+        ref.idref = id;
+        ref.href = "#" + id;
+        ref.linear = "yes";
+        impl->spine.push_back(ref);
+        pkg.spine.push_back(ref);
+    }
+
+    // 层级书签按先序折叠（OCFNavPoint 无层级字段，顺序保留）
+    for (const auto& t : impl->toc) {
+        OCFNavPoint nav;
+        nav.label = t.title.empty()
+            ? ("第 " + std::to_string(t.page + 1) + " 页") : t.title;
+        nav.href = t.href;
+        nav.order = t.level;   // 修复：层级深度入表（此前误用顺序号，导致目录链式阶梯）
+        pkg.toc.push_back(nav);
+    }
+    if (pkg.toc.empty()) {   // 无书签：目录仅标题一项（同 CBZ 兜底）
+        OCFNavPoint nav;
+        nav.label = impl->title;
+        nav.href = "#p1";
+        nav.order = 0;
+        pkg.toc.push_back(nav);
+    }
+    pkg.toc_path = "#toc";
+
+    pdf_dbg("loaded %s: %d pages, %zu bookmarks, pdf version %d",
+            path8.c_str(), impl->page_count, impl->toc.size(), impl->file_version);
+    return true;
+}
+
+// ==================== 页面服务 ====================
+
+std::vector<uint8_t> PDFBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    (void)base_url;
+    const PdfiumApi& api = pdfium_api();
+    if (!api.ok || !impl->doc) return {};
+
+    // "#img=N" → 第 N 页 PNG（LRU 缓存）
+    if (url.compare(0, 5, "#img=") == 0) {
+        const std::string num = url.substr(5);
+        if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
+        const long idx1 = std::atol(num.c_str());
+        if (idx1 < 1 || idx1 > impl->page_count) return {};
+        const int idx = static_cast<int>(idx1 - 1);
+
+        // 缓存命中 → 提到队首
+        for (auto it = impl->img_lru.begin(); it != impl->img_lru.end(); ++it) {
+            if (it->first == idx) {
+                impl->img_lru.splice(impl->img_lru.begin(), impl->img_lru, it);
+                return it->second;
+            }
+        }
+
+        int w = 0, h = 0;
+        std::vector<uint8_t> bgra;
+        std::string err;
+        if (!impl->render_bgra(idx, w, h, bgra, err)) {
+            pdf_dbg("render page %d fail: %s", idx + 1, err.c_str());
+            return {};
+        }
+        std::vector<uint8_t> png;
+        if (!png_encode(w, h, bgra.data(), png)) return {};
+
+        // 入缓存（LRU 淘汰；单页超上限时至少保留最新一页）
+        impl->img_bytes += png.size();
+        impl->img_lru.emplace_front(idx, png);
+        while (impl->img_lru.size() > 1 &&
+               (impl->img_bytes > PDF_IMG_CACHE_BYTES ||
+                impl->img_lru.size() > PDF_IMG_CACHE_COUNT)) {
+            impl->img_bytes -= impl->img_lru.back().second.size();
+            impl->img_lru.pop_back();
+        }
+        return png;
+    }
+
+    // "#text=N" → 第 N 页 UTF-8 文本字节
+    if (url.compare(0, 6, "#text=") == 0) {
+        const std::string num = url.substr(6);
+        if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
+        const long idx1 = std::atol(num.c_str());
+        if (idx1 < 1 || idx1 > impl->page_count) return {};
+        const std::string text = impl->page_text(static_cast<int>(idx1 - 1));
+        return std::vector<uint8_t>(text.begin(), text.end());
+    }
+    return {};
+}
+
+std::string PDFBook::get_string(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    // "#pN" → 单页 HTML（页面 PNG 适宽，同 CBZBook 约定）
+    if (path.compare(0, 2, "#p") != 0) return {};
+    const std::string num = path.substr(2);
+    if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
+    const long idx = std::atol(num.c_str());
+    if (idx < 1 || idx > impl->page_count) return {};
+
+    std::string html =
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
+        "body{margin:0;}img.comic{max-width:100%;height:auto;display:block;"
+        "margin:0 auto;}</style></head><body><img class=\"comic\" src=\"#img=";
+    html += std::to_string(idx);
+    html += "\" alt=\"page ";
+    html += std::to_string(idx);
+    html += "\"></body></html>";
+    return html;
+}
+
+// ==================== 基本信息 ====================
+
+std::string PDFBook::get_book_path() { return impl->book_path; }
+std::string PDFBook::get_current_dir() { return impl->current_dir; }
+std::string PDFBook::get_title() { return impl->title; }
+std::string PDFBook::get_author() { return impl->author; }
+std::string PDFBook::get_version() { return "PDF"; }
+
+std::string PDFBook::get_chapter_name_by_id(int spine_id) {
+    if (spine_id == 0) return impl->title;
+    // spine_id 即 0 基页号：命中书签目标页时返回书签标题（取最后一个声明）
+    std::string best;
+    for (const auto& t : impl->toc)
+        if (t.page == spine_id) best = t.title;
+    return best;
+}
+
+std::vector<OCFRef>& PDFBook::get_spine() { return impl->spine; }
+OCFPackage& PDFBook::get_ocf_package() { return impl->package; }
+
+std::string PDFBook::resolve_path(std::string base_url, std::string href) {
+    (void)href;
+    return base_url;   // 自包含格式，无外部资源（同 CBZBook）
+}
+
+// ==================== PDFBook 扩展接口 ====================
+
+int PDFBook::get_page_count() const { return impl->page_count; }
+
+std::string PDFBook::get_page_text(int page_1based) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (page_1based < 1 || page_1based > impl->page_count) return {};
+    return impl->page_text(page_1based - 1);
+}
+
+bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
+                            std::vector<uint8_t>& out_bgra) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (width) *width = 0;
+    if (height) *height = 0;
+    if (page_1based < 1 || page_1based > impl->page_count) return false;
+    int w = 0, h = 0;
+    std::string err;
+    if (!impl->render_bgra(page_1based - 1, w, h, out_bgra, err)) {
+        pdf_dbg("get_page_bgra(%d) fail: %s", page_1based, err.c_str());
+        return false;
+    }
+    if (width) *width = w;
+    if (height) *height = h;
+    return true;
+}
+
+const std::vector<PdfTocItem>& PDFBook::get_toc() const { return impl->toc; }
+const std::string& PDFBook::last_error() const { return impl->last_error; }
+
+std::string PDFBook::get_error() { return impl->last_error; }
+
+// ==================== 释放 ====================
+
+void PDFBook::clear() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    impl->close_doc();
+    impl->book_path.clear();
+    impl->current_dir.clear();
+    impl->title.clear();
+    impl->author.clear();
+    impl->last_error.clear();
+    impl->file_version = 0;
+    impl->page_count = 0;
+    impl->spine.clear();
+    impl->package = OCFPackage();
+    impl->toc.clear();
+    impl->img_lru.clear();
+    impl->img_bytes = 0;
+    impl->text_cache.clear();
+    impl->text_bytes = 0;
+}

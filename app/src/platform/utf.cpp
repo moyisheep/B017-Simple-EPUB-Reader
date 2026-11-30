@@ -7,7 +7,7 @@
 //   - 孤立代理项在 UTF-16 输入 → 输出 U+FFFD 并继续（不整段失败）
 // 参考：Unicode 15.0 §3.9 / RFC 3629
 // ============================================================
-#include "Platform.h"
+#include "platform.h"
 
 #include <cstdint>
 #include <vector>
