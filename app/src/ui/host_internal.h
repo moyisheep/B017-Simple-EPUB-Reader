@@ -218,7 +218,10 @@ void autoscroll_note_interaction();
 bool reading_comic_spread_active();  // F6：CBZ/CBR/PDF 图像序列双页
 bool reading_flow_spread_active();   // F6：EPUB/TXT 流式书双栏（半宽排版+双切片）
 bool reading_vertical_active();      // F18：流式书竖排
+bool reading_fxl_spread_active();    // F5②：FXL 相邻两 spine 完整双文档并排
 void spread_nav(int delta);          // F6：双页 spread 翻页
+void fxl_spread_nav(int delta);      // F5②：FXL 双 spine spread 翻页（重建主文档）
+bool paint_fxl_spread(int w, int h); // F5②：两 spine 文档绘制到 F6 一致槽位
 void vertical_scroll_by(float dx);   // F18：竖排横向滚动
 bool paint_comic_spread(int w, int h);
 bool paint_flow_spread(int w, int h);
@@ -1251,6 +1254,11 @@ struct HostState {
     int spreadCacheW[2] = {0, 0};
     int spreadCacheH[2] = {0, 0};
     std::vector<std::uint8_t> spreadCacheRgba[2];
+    // F5② FXL 双 spine 并排：次位槽（非当前 spine）litehtml 文档缓存。
+    litehtml::document::ptr fxlDocOther;
+    int fxlDocOtherSpine = -1;
+    int fxlDocOtherLayoutW = 0;
+    const void* fxlDocOtherBook = nullptr;
 };
 
 extern HostState g_host;

@@ -396,6 +396,8 @@ void on_paint(wxPaintEvent&) {
     bool e1DocDrawn = false;
     if (reading_comic_spread_active()) {
         e1DocDrawn = paint_comic_spread(w, h);
+    } else if (reading_fxl_spread_active()) {
+        e1DocDrawn = paint_fxl_spread(w, h);
     } else if (reading_vertical_active()) {
         e1DocDrawn = paint_vertical_reading(w, h);
     } else if (reading_flow_spread_active()) {
@@ -781,6 +783,10 @@ wxWindow* create_host(wxWindow* parent) {
         autoscroll_note_interaction();   // F8：滚轮交互临时暂停
         if (reading_comic_spread_active()) {
             spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
+            return;
+        }
+        if (reading_fxl_spread_active()) {
+            fxl_spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
             return;
         }
         if (reading_vertical_active()) {
@@ -1722,6 +1728,10 @@ void page_delta(int delta) {
         spread_nav(delta);
         return;
     }
+    if (reading_fxl_spread_active()) {
+        fxl_spread_nav(delta);
+        return;
+    }
     if (reading_flow_spread_active()) {
         // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
         const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
@@ -2026,12 +2036,102 @@ bool paint_flow_spread(int w, int h) {
     return true;
 }
 
+// ---------------- F5② FXL 相邻两 spine 完整双文档并排 ----------------
+bool reading_fxl_spread_active() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    // FXL 固定版式书 + F6 双页总开关 + fxl_dual 联动；F18 竖排优先关闭。
+    return g_host.viewPrefs.two_page && g_host.viewPrefs.fxl_dual &&
+           g_host.book && !g_host.homeActive && g_host.book->is_fxl() &&
+           !g_host.viewPrefs.vertical;
+}
+
+void fxl_spread_nav(int delta) {
+    if (!g_host.book || !g_host.canvas) return;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (n <= 0) return;
+    const int cur = std::clamp(g_host.cur_spine, 0, n - 1);
+    const int cnt = reading::spread_count(n, true);
+    int idx = reading::spread_index_for_page(cur, true);
+    idx = std::clamp(idx + delta, 0, cnt - 1);
+    const int first = reading::first_page_of_spread(idx, true);
+    if (first >= 0) g_host.cur_spine = std::clamp(first, 0, n - 1);
+    g_host.scroll_y = 0.0f;
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
+        g_recorder->m_book_record.lastOffset = 0;
+    }
+    // FXL 主文档按当前 spine 重建（render_current_chapter 内按原始 viewport 尺寸排版）。
+    render_current_chapter();
+    sync_nav();
+}
+
+bool paint_fxl_spread(int w, int h) {
+    if (!g_host.book || !g_host.target || !g_host.doc || !g_host.container) return false;
+    float pw = 0.0f, ph = 0.0f;
+    if (!g_host.book->get_fxl_page_size(pw, ph) || pw <= 0.0f || ph <= 0.0f) return false;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (n <= 0) return false;
+    const bool rtl = g_host.book->is_rtl_spine();
+    const int cur = std::clamp(g_host.cur_spine, 0, n - 1);
+    const int cnt = reading::spread_count(n, true);
+    int idx = reading::spread_index_for_page(cur, true);
+    idx = std::clamp(idx, 0, cnt - 1);
+
+    // 次位槽（相邻 spine）文档缓存；主槽直接用 render_current_chapter 建好的 g_host.doc。
+    auto ensure_other = [&](int page) -> litehtml::document* {
+        if (page < 0 || page >= n) return nullptr;
+        const int layoutW = static_cast<int>(std::lround(pw));
+        if (g_host.fxlDocOther && g_host.fxlDocOtherSpine == page &&
+            g_host.fxlDocOtherBook == g_host.book.get() &&
+            g_host.fxlDocOtherLayoutW == layoutW) {
+            return g_host.fxlDocOther.get();
+        }
+        const auto& spine = g_host.book->get_spine();
+        if (page >= static_cast<int>(spine.size())) return nullptr;
+        const std::string html = g_host.book->get_string(spine[page].href);
+        if (html.empty()) return nullptr;
+        g_host.fxlDocOther = litehtml::document::createFromString(
+            { html.c_str(), litehtml::encoding::utf_8 },
+            g_host.container.get(), litehtml::master_css, std::string());
+        if (g_host.fxlDocOther) {
+            g_host.container->sync_private_fonts();
+            g_host.fxlDocOther->render(static_cast<litehtml::pixel_t>(layoutW));
+        }
+        g_host.fxlDocOtherSpine = page;
+        g_host.fxlDocOtherBook = g_host.book.get();
+        g_host.fxlDocOtherLayoutW = layoutW;
+        return g_host.fxlDocOther.get();
+    };
+
+    // 与 F6 漫画双页完全一致的槽位几何：封面单页偏移 + (1,2)(3,4) 配对 + RTL 先读位。
+    auto layout = reading::compute_fxl_spread(n, static_cast<float>(w), static_cast<float>(h),
+                                              pw / ph, /*cover_offset=*/true, rtl, idx);
+    g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    for (size_t i = 0; i < layout.slots.size() && i < 2; ++i) {
+        const auto& s = layout.slots[i];
+        if (s.page < 0) continue;
+        litehtml::document* d = (s.page == cur) ? g_host.doc.get() : ensure_other(s.page);
+        if (!d) continue;
+        const float scale = std::min(s.w / pw, s.h / ph);
+        if (scale <= 0.0f) continue;
+        const float dw = pw * scale, dh = ph * scale;
+        const float dx = s.x + (s.w - dw) * 0.5f;
+        const float dy = s.y + (s.h - dh) * 0.5f;
+        // 变换以原点为中心缩放；draw 的 x/y 为文档坐标，除以 scale 换算到槽位偏移。
+        g_host.target->set_transform_scale(scale, scale, 0.0f, 0.0f);
+        litehtml::position clip{0.0f, 0.0f, pw, ph};
+        d->draw(0, dx / scale, dy / scale, &clip);
+    }
+    return true;
+}
+
 // ---------------- F18 竖排排版 ----------------
 bool reading_vertical_active() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
-    // 竖排仅作用于流式文本书（EPUB/TXT/HTML/MD）；图像漫画走 F6 双页。
+    // 竖排仅作用于流式文本书（EPUB/TXT/HTML/MD）；图像漫画走 F6 双页；
+    // FXL 固定版式走 F5 双 spine 并排，不做竖排重排。
     return g_host.viewPrefs.vertical && g_host.book && !g_host.homeActive &&
-           !g_host.book->is_paged();
+           !g_host.book->is_paged() && !g_host.book->is_fxl();
 }
 
 void vertical_scroll_by(float dx) {

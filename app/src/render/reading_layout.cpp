@@ -229,6 +229,62 @@ bool is_cjk_punctuation(uint32_t cp) {
     }
 }
 
+bool is_kinsoku_no_start(uint32_t cp) {
+    // 行首禁则（不得出现在一列的最顶部）：闭合标点 + 日文小假名 + 长音符号。
+    switch (cp) {
+        // 中文/全角闭合标点
+        case 0x3002:  // 。
+        case 0xFF0C:  // ，
+        case 0x3001:  // 、
+        case 0xFF1B:  // ；
+        case 0xFF1A:  // ：
+        case 0xFF1F:  // ？
+        case 0xFF01:  // ！
+        case 0xFF09:  // ）
+        case 0x3011:  // 】
+        case 0x300B:  // 》
+        case 0x3015:  // 〕
+        case 0x3009:  // 〉
+        case 0x300D:  // 」
+        case 0x300F:  // 』
+        case 0x201D:  // ”
+        case 0x2019:  // ’
+        case 0x2026:  // …
+        case 0x2014:  // —
+        case 0xFF5E:  // ～
+        case 0x30FB:  // ・
+        case 0x30FC:  // ー（长音符号，竖排不居列首）
+        // 日文平假名小假名
+        case 0x3041: case 0x3043: case 0x3045: case 0x3047: case 0x3049:
+        case 0x3063: case 0x3083: case 0x3085: case 0x3087: case 0x308E:
+        // 日文片假名小假名
+        case 0x30A1: case 0x30A3: case 0x30A5: case 0x30A7: case 0x30A9:
+        case 0x30C3: case 0x30E3: case 0x30E5: case 0x30E7: case 0x30EE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_kinsoku_no_end(uint32_t cp) {
+    // 行尾禁则（不得出现在一列的最底部）：开括号/开引号。
+    switch (cp) {
+        case 0xFF08:  // （
+        case 0x3010:  // 【
+        case 0x300A:  // 《
+        case 0x3014:  // 〔
+        case 0x3008:  // 〈
+        case 0x300C:  // 「
+        case 0x300E:  // 『
+        case 0x201C:  // “
+        case 0x2018:  // ‘
+        case 0xFF5B:  // ｛
+            return true;
+        default:
+            return false;
+    }
+}
+
 VerticalLayout layout_vertical(const std::u32string& text,
                                float col_height, float font_size,
                                float line_height, float col_gap,
@@ -250,7 +306,8 @@ VerticalLayout layout_vertical(const std::u32string& text,
         cur.y = topPad;
     };
 
-    for (char32_t ch : text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        char32_t ch = text[i];
         if (ch == U'\n') { new_col(); continue; }
         if (ch == U'\r' || ch == U'\t') continue;
         if (ch == U' ') {
@@ -259,7 +316,33 @@ VerticalLayout layout_vertical(const std::u32string& text,
             if (cur.y > col_height) new_col();
             continue;
         }
-        if (cur.y + stepY > col_height && !cur.glyphs.empty()) new_col();
+
+        // 常规字形：先判断当前列是否已放不下。
+        bool overflow = (cur.y + stepY > col_height) && !cur.glyphs.empty();
+        if (overflow) {
+            if (is_kinsoku_no_start(ch)) {
+                // 行首禁则：闭合标点/小假名不得居列首——追入当前列底部
+                // （允许轻微越过 col_height，由宿主绘制不裁切），不换列。
+            } else {
+                new_col();
+            }
+        } else if (is_kinsoku_no_end(ch) && !cur.glyphs.empty()) {
+            // 行尾禁则：开括号/开引号不得居列尾。若其后首个字形（或换行/文末）
+            // 会使本列溢出，则在该 opening 之前换列，使其位于新列首（列首允许）。
+            bool next_overflow = false;
+            if (i + 1 >= text.size()) {
+                next_overflow = true;
+            } else {
+                char32_t nx = text[i + 1];
+                if (nx == U'\n' || nx == U'\r') {
+                    next_overflow = true;
+                } else {
+                    float nextAdv = (nx == U' ') ? stepY * 0.5f : stepY;
+                    next_overflow = (cur.y + stepY + nextAdv > col_height);
+                }
+            }
+            if (next_overflow) new_col();
+        }
 
         VerticalGlyph g;
         g.cp = static_cast<uint32_t>(ch);
@@ -287,6 +370,80 @@ VerticalLayout layout_vertical(const std::u32string& text,
         }
     }
     out.width = static_cast<float>(cols.size()) * colW +
+                static_cast<float>(cols.size() - 1) * col_gap;
+    out.height = maxBottom;
+    return out;
+}
+
+// ============================================================
+// ① EPUB 流式双栏（水平 LTR 分栏，确定性几何，供离屏断言）
+// ============================================================
+FlowLayout layout_flow_columns(const std::u32string& text,
+                               float col_width, float col_height,
+                               float font_size, float line_height,
+                               float col_gap, float origin_left_x,
+                               bool upright_latin) {
+    FlowLayout out;
+    if (font_size <= 0.0f || col_width <= 0.0f || col_height <= 0.0f) return out;
+    const float lineH = font_size * std::max(1.0f, line_height);
+    const float padX = font_size * 0.10f;
+    const float padY = font_size * 0.10f;
+
+    struct ColBuf { std::vector<FlowGlyph> glyphs; float x = 0.0f; float y = 0.0f; };
+    std::vector<ColBuf> cols;
+    ColBuf cur;
+    cur.x = padX;
+    cur.y = padY;
+    auto new_col = [&]() {
+        if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
+        cur = ColBuf{};
+        cur.x = padX;
+        cur.y = padY;
+    };
+    auto new_line = [&]() {
+        cur.x = padX;
+        cur.y += lineH;
+        if (cur.y + lineH > col_height) new_col();
+    };
+
+    for (char32_t ch : text) {
+        if (ch == U'\n') { new_line(); continue; }
+        if (ch == U'\r' || ch == U'\t') continue;
+        if (ch == U' ') {
+            cur.x += font_size * 0.5f;
+            if (cur.x + font_size * 0.5f > col_width) new_line();
+            continue;
+        }
+        // 字宽：CJK/全角 1em，ASCII 0.5em（与宿主 litehtml 近似口径一致）。
+        const float adv = (ch < 0x80) ? font_size * 0.5f : font_size;
+        if (cur.x + adv > col_width && cur.x > padX) new_line();
+        if (cur.y + lineH > col_height && !cur.glyphs.empty()) new_col();
+
+        FlowGlyph g;
+        g.cp = static_cast<uint32_t>(ch);
+        g.latin = !upright_latin && ch < 0x80;
+        g.x = cur.x;
+        g.y = cur.y;
+        cur.glyphs.push_back(g);
+        cur.x += adv;
+    }
+    if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
+    if (cols.empty()) return out;
+
+    out.columns.resize(cols.size());
+    float maxBottom = 0.0f;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        FlowColumn& fc = out.columns[i];
+        fc.x = origin_left_x + static_cast<float>(i) * (col_width + col_gap);
+        fc.top = padY;
+        fc.bottom = cols[i].y + lineH;
+        maxBottom = std::max(maxBottom, fc.bottom);
+        for (auto& g : cols[i].glyphs) {
+            g.x += fc.x - padX;  // 列内相对 x → 视口绝对 x
+            fc.glyphs.push_back(g);
+        }
+    }
+    out.width = static_cast<float>(cols.size()) * col_width +
                 static_cast<float>(cols.size() - 1) * col_gap;
     out.height = maxBottom;
     return out;
@@ -328,6 +485,16 @@ FxlFit compute_fxl_fit(float page_w, float page_h,
         f.draw_y = margin + (f.slot_h - f.page_h) * 0.5f;
     }
     return f;
+}
+
+SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
+                                float page_aspect, bool cover_offset, bool rtl,
+                                int spread_index, float gap) {
+    // 与 F6 漫画/PDF 双页完全同一套槽位几何：封面单页偏移、(1,2)(3,4) 配对、
+    // RTL 先读位在右、末页奇数空白槽。FXL 每页原始尺寸统一由 page_aspect 表达。
+    return compute_spread(spine_count, view_w, view_h, page_aspect,
+                         cover_offset, rtl, /*fit_width=*/false,
+                         spread_index, gap);
 }
 
 // ============================================================

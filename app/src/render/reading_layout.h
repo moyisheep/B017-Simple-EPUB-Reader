@@ -144,6 +144,13 @@ std::u32string decode_utf8(const std::string& utf8);
 // CJK 标点/全角符号判定（竖排需做标点偏移与全角步进）。
 bool is_cjk_punctuation(uint32_t cp);
 
+// F18 竖排禁则（kinsoku）：
+// 行首禁则——闭合标点/小假名/长音符号不得居列首（column start = 列顶）；
+// 行尾禁则——开括号/开引号不得居列尾（column end = 列底）。
+// 覆盖中文常用标点集（含全角/半角与弯引号）及日文小假名。
+bool is_kinsoku_no_start(uint32_t cp);
+bool is_kinsoku_no_end(uint32_t cp);
+
 // 竖排布局。
 // text：UTF-32 码点；col_height：单列可用高度（DIP）；font_size：字号（DIP）；
 // line_height：行距倍数（如 1.8）；col_gap：列间距（DIP）；
@@ -153,6 +160,40 @@ VerticalLayout layout_vertical(const std::u32string& text,
                                float col_height, float font_size,
                                float line_height, float col_gap,
                                float origin_right_x,
+                               bool upright_latin = true);
+
+// ------------------------------------------------------------
+// F6/① EPUB 流式双栏（horizontal LTR 分栏，供离屏断言与宿主切片契约对照）
+//
+// 宿主真实路径用 litehtml 半宽排版 + 同一文档两次纵切片（paint_flow_spread）；
+// 本中性函数产出确定性的"逐字分栏几何"，使"左右栏内容连续、无重叠/截断"可在
+// 无 GUI 下经 Skia 像素断言验证。阅读顺序：column 0 = 左栏，其后向右；
+// 栏内自上而下、自左而右。CJK/全角按 1em 步进，ASCII 按 0.5em。
+// ------------------------------------------------------------
+struct FlowGlyph {
+    uint32_t cp = 0;
+    float x = 0.0f;   // 字形左上角 x（DIP）
+    float y = 0.0f;   // 字形顶部 y（DIP）
+    bool latin = false;
+};
+
+struct FlowColumn {
+    float x = 0.0f;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    std::vector<FlowGlyph> glyphs;
+};
+
+struct FlowLayout {
+    std::vector<FlowColumn> columns;  // index 0 = 左栏
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
+FlowLayout layout_flow_columns(const std::u32string& text,
+                               float col_width, float col_height,
+                               float font_size, float line_height,
+                               float col_gap, float origin_left_x,
                                bool upright_latin = true);
 
 // ------------------------------------------------------------
@@ -175,6 +216,15 @@ struct FxlFit {
 FxlFit compute_fxl_fit(float page_w, float page_h,
                        float view_w, float view_h,
                        bool dual, float gap = 10.0f);
+
+// F5 ② FXL 相邻两 spine 完整双文档并排的槽位规划。
+// 直接复用 F6 漫画 compute_spread 的槽位几何（封面单页偏移 + RTL 先读位 +
+// 末页奇数空白槽），保证 FXL 双页与漫画双页一致。page_aspect = 原始页宽/高；
+// spine_count = 书的 spine 总数；spread_index 为当前 spread（0 基）。
+// 宿主据此把"当前 spine 文档"与"相邻 spine 文档"分别绘制到 slots[0]/slots[1]。
+SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
+                                float page_aspect, bool cover_offset, bool rtl,
+                                int spread_index, float gap = 10.0f);
 
 // ------------------------------------------------------------
 // 阅读视图偏好（F6 双页 / F18 竖排 / F5 双页联动）
