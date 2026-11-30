@@ -1841,7 +1841,12 @@ struct Rar5Core {
         return true;
     }
     bool copy_string(uint64_t len, uint64_t dist) {
-        if (dist == 0 || dist > (uint64_t)win_size) { set_err("RAR5 距离非法"); return false; }
+        // F4：除距离非 0/不超窗口外，还须 dist<=wpos；否则首记录（新流起点
+        // wpos<dist）下标经 & win_mask 回绕读到陈旧窗口高位数据，应干净拒绝。
+        if (!rarx::rar5_copy_distance_valid(wpos, dist, (uint64_t)win_size)) {
+            set_err("RAR5 距离非法（越界或回绕）");
+            return false;
+        }
         if (entry_written > unp_size || len > unp_size - entry_written) {
             set_err("RAR5 输出超出声明大小");
             return false;

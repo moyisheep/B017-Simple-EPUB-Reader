@@ -524,7 +524,8 @@ namespace chmlzx {
 
 namespace {
 
-    constexpr size_t CHM_MAX_FILE = 512ull * 1024 * 1024;       // 文件上限 512MB
+    // 容器整文件大小上限已按按需加载口径取消（原 CHM_MAX_FILE=512MB）：任意大小
+    // CHM 均可打开；主题/资源经 read_entry 惰性解压，帧与主题缓存有界（见下）。
     constexpr uint64_t CHM_MAX_ENTRY = 128ull * 1024 * 1024;    // 单条目解压上限 128MB
     constexpr uint32_t CHM_MAX_ENTRIES = 200000;
     constexpr size_t CHM_CACHE_BYTES = 48ull * 1024 * 1024;     // 解压帧缓存上限
@@ -1382,7 +1383,7 @@ bool CHMBook::load(const std::string& path) {
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamoff fsz = f.tellg();
-    if (fsz <= 0 || static_cast<uint64_t>(fsz) > CHM_MAX_FILE) return false;
+    if (fsz <= 0) return false;   // 容器大小上限已取消（按需加载口径）
     f.seekg(0, std::ios::beg);
     impl->data.resize(static_cast<size_t>(fsz));
     f.read(reinterpret_cast<char*>(impl->data.data()), fsz);

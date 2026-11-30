@@ -333,6 +333,9 @@ void EPUBBook::clear()
         m_cache.clear();
         m_lru.clear();
         m_cache_bytes = 0;
+        m_gate.reset();
+        m_total_words = 0;
+        m_words_computed = false;
         m_current_html_path = "";
     }
     m_chapter_name_cache.clear();
@@ -413,7 +416,17 @@ OCFPackage& EPUBBook::get_ocf_package()
 
 size_t EPUBBook::get_total_words()
 {
-    // 字数在 load() 末尾（加载线程）预计算，避免 UI 线程全书逐章解压+解析
+    // 按需惰性统计（2026-12-01 按需加载改造）：load() 热路径不再逐章解压全书，
+    // 首次查询时在 zip 锁内逐章统计并缓存；后续调用零成本。统计期间复用
+    // get_string_locked（调用方已持 m_zipMtx），避免重入死锁。
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+    if (!m_words_computed) {
+        m_total_words = 0;
+        for (const auto& spine : m_ocf_pkg.spine) {
+            m_total_words += HtmlWordCounter::count_words(get_string_locked(spine.href));
+        }
+        m_words_computed = true;
+    }
     return m_total_words;
 }
 
@@ -540,6 +553,14 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
     }
     if (stat.m_uncomp_size > MAX_ENTRY_SIZE) { return nullptr; }
 
+    // F5 跨条目累计闸门（调和口径）：单条目上限 + 累计解压字节/压缩比兜底。
+    // 仅在解压取条目路径生效；跳闸后拒绝后续条目解压，但不影响 load() 打开大书，
+    // 已入 LRU 缓存的条目仍可命中读取。
+    if (!m_gate.allow(static_cast<uint64_t>(stat.m_comp_size),
+                      static_cast<uint64_t>(stat.m_uncomp_size))) {
+        return nullptr;
+    }
+
     size_t uncomp_size = 0;
     void* p = mz_zip_reader_extract_file_to_heap(
         const_cast<mz_zip_archive*>(&zip),
@@ -550,6 +571,8 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
         auto mf = std::make_shared<std::vector<uint8_t>>(
             static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
         mz_free(p);
+        m_gate.commit(static_cast<uint64_t>(stat.m_comp_size),
+                     static_cast<uint64_t>(uncomp_size));
 
         // F1 混淆字体解密：命中加密表且为字体混淆算法时，按规格 XOR 还原
         // （入缓存前解密，缓存内始终是明文）。密钥形态按字体魔数自选：
@@ -735,13 +758,12 @@ bool EPUBBook::load(const std::string& epub_path)
         return false;
     }
 
-    // 预计算全书字数（此处仍在加载线程；此前在 UI 线程统计，大书首屏会卡数秒）
+    // 按需加载改造：字数统计移出 load() 打开热路径（原实现在此逐章解压全书，
+    // 大书首屏被拖慢）。改为首次 get_total_words() 时惰性增量统计（见该函数）。
     m_total_words = 0;
-    for (auto& spine : m_ocf_pkg.spine) {
-        m_total_words += HtmlWordCounter::count_words(get_string_locked(spine.href));
-    }
+    m_words_computed = false;
 
-    sr_dbg("[EPUB load] OK words=" + std::to_string(m_total_words));
+    sr_dbg("[EPUB load] OK spine=" + std::to_string(m_ocf_pkg.spine.size()));
     return true;
 }
 std::string EPUBBook::get_current_dir()

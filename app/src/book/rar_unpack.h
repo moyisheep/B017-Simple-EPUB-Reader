@@ -4,6 +4,17 @@
 #include <string>
 #include <vector>
 namespace rarx {
+
+// F4 回归可测谓词：RAR5 copy_string 回溯距离合法性。
+// wpos 为当前条目（solid 链为累计）已输出字节数；win_size 为字典窗口字节数。
+// 合法距离必须：非 0、不超过窗口、且不超过已输出位置（否则 wpos-dist 下溢，
+// 经 & win_mask 回绕读到窗口高位陈旧数据，而非干净拒绝）。
+inline bool rar5_copy_distance_valid(uint64_t wpos, uint64_t dist, uint64_t win_size) {
+    if (dist == 0 || dist > win_size) return false;
+    if (dist > wpos) return false;   // 首记录/新流起点 wpos<dist：拒绝回绕读陈旧窗口
+    return true;
+}
+
 struct UnpackParams {
     int      unpver;         // 解包算法版本：15/20/29（RAR4）、50（RAR5）；store 时可传 0
     uint8_t  method;         // 压缩方式：RAR4 0x30..0x35；RAR5 0..5；0x30/0 = store

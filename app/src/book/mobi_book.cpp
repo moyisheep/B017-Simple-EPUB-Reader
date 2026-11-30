@@ -26,7 +26,8 @@ namespace mobi {
 
     // ==================== 常量与安全上限 ====================
     namespace {
-        constexpr size_t MAX_FILE_SIZE = 512ull * 1024 * 1024;  // 单文件上限 512MB
+        // 整文件大小上限已按按需加载口径取消（原 MAX_FILE_SIZE=512MB）：任意大小
+        // MOBI/AZW/AZW3 均可打开；记录按 PDB 偏移惰性读取，单记录解压上限保留。
         constexpr size_t MAX_RECORD_OUT = 1024 * 1024;          // 单记录解压输出上限 1MB
         constexpr int    HUFF_MAX_DEPTH = 20;                   // HUFF/CDIC 递归深度上限
         constexpr uint32_t HUFF_CODELEN_MAX = 16;               // CDIC 码长上限
@@ -218,8 +219,8 @@ namespace mobi {
         }
 
         std::streamsize size = file.tellg();
-        if (size <= 0 || static_cast<uint64_t>(size) > MAX_FILE_SIZE) {
-            return false;
+        if (size <= 0) {
+            return false;   // 整文件大小上限已取消（按需加载口径）
         }
         file.seekg(0, std::ios::beg);
 

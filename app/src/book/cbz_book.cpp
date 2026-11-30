@@ -1,5 +1,6 @@
 #include "cbz_book.h"
 #include "text_util.h"
+#include "on_demand.h"
 #include <miniz/miniz.h>
 #include <fstream>
 #include <cstdio>
@@ -12,9 +13,12 @@
 
 namespace {
 
-    constexpr size_t CBZ_MAX_FILE = 2ull * 1024 * 1024 * 1024;  // 容器上限 2GB
+    // 单页图像解压上限（安全防线，保留）；容器整文件大小上限已按按需加载口径取消：
+    // 任意大小 CBZ 都可打开，内存由有界 LRU 页缓存 + 累计解压闸门控制。
     constexpr size_t CBZ_MAX_ENTRY = 256ull * 1024 * 1024;      // 单页图像上限 256MB
     constexpr size_t CBZ_MAX_PAGES = 10000;
+    constexpr size_t CBZ_PAGE_CACHE_BYTES = 256ull * 1024 * 1024;  // 页缓存字节预算
+    constexpr size_t CBZ_PAGE_CACHE_ENTRIES = 64;
 
     bool is_image_name(const std::string& name) {
         const size_t dot = name.find_last_of('.');
@@ -70,6 +74,10 @@ struct CBZBook::Impl {
     // 并发契约（同 EPUBBook::m_zipMtx）：miniz 游标/句柄与缓存状态可变，
     // UI 线程章节查询与 worker 线程解压并发访问同一实例时全程持锁。
     mutable std::mutex mtx;
+    // 按需加载：解压页有界 LRU 缓存（字节预算 + 条目数），F5 跨条目累计闸门。
+    bookutil::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
+        CBZ_PAGE_CACHE_BYTES, CBZ_PAGE_CACHE_ENTRIES};
+    bookutil::ArchiveExtractGate gate;
 
     void clear() {
         book_path.clear();
@@ -81,6 +89,8 @@ struct CBZBook::Impl {
         page_names.clear();
         package = OCFPackage();
         spine.clear();
+        page_cache.clear();
+        gate.reset();
     }
 };
 
@@ -97,9 +107,7 @@ bool CBZBook::load(const std::string& path) {
 
     std::ifstream probe(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!probe) return false;
-    const std::streamsize fsz = probe.tellg();
-    if (fsz < 0 || static_cast<uint64_t>(fsz) > CBZ_MAX_FILE) return false;
-    probe.close();
+    probe.close();   // 仅做可读性探测；容器大小不再设上限（按需加载口径）
 
     // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
     // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
@@ -109,7 +117,7 @@ bool CBZBook::load(const std::string& path) {
     bookutil::fseek64(impl->zip_file, 0, SEEK_END);
     const long long zsz = bookutil::ftell64(impl->zip_file);
     bookutil::fseek64(impl->zip_file, 0, SEEK_SET);
-    if (zsz <= 0 || static_cast<uint64_t>(zsz) > CBZ_MAX_FILE ||
+    if (zsz <= 0 ||
         !mz_zip_reader_init_cfile(&impl->zip, impl->zip_file,
             static_cast<mz_uint64>(zsz), 0)) {
         std::fclose(impl->zip_file);
@@ -194,6 +202,11 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
     const long idx = std::atol(num.c_str()) - 1;
     if (idx < 0 || idx >= static_cast<long>(impl->page_names.size())) return {};
 
+    // 有界 LRU 命中：零解压返回副本（shared_ptr 延长数据生命周期）
+    const std::string cache_key = std::to_string(idx);
+    std::shared_ptr<std::vector<uint8_t>> cached;
+    if (impl->page_cache.get(cache_key, cached) && cached) return *cached;
+
     const int fi = mz_zip_reader_locate_file(&impl->zip,
         impl->page_names[idx].c_str(), nullptr, 0);
     if (fi < 0) return {};
@@ -202,16 +215,25 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
     mz_zip_archive_file_stat st{};
     if (!mz_zip_reader_file_stat(&impl->zip, fi, &st)) return {};
     if (st.m_uncomp_size == 0 || st.m_uncomp_size > CBZ_MAX_ENTRY) return {};
+    // F5 跨条目累计闸门：跳闸后拒绝后续页解压（不影响已打开的书与缓存命中）。
+    if (!impl->gate.allow(static_cast<uint64_t>(st.m_comp_size),
+                          static_cast<uint64_t>(st.m_uncomp_size))) return {};
+
     size_t out_len = 0;
     void* data = mz_zip_reader_extract_to_heap(&impl->zip, fi, &out_len, 0);
     if (!data || out_len == 0 || out_len > CBZ_MAX_ENTRY) {
         if (data) mz_free(data);
         return {};
     }
-    std::vector<uint8_t> out(static_cast<uint8_t*>(data),
-                             static_cast<uint8_t*>(data) + out_len);
+    impl->gate.commit(static_cast<uint64_t>(st.m_comp_size),
+                      static_cast<uint64_t>(out_len));
+
+    auto sp = std::make_shared<std::vector<uint8_t>>(
+        static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + out_len);
     mz_free(data);
-    return out;
+    // 入有界 LRU（单页超预算则不入库，本次仍直接返回）
+    impl->page_cache.put(cache_key, sp, out_len);
+    return *sp;
 }
 
 std::string CBZBook::get_string(const std::string& path) {

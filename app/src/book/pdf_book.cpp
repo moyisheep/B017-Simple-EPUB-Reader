@@ -72,7 +72,8 @@ void pdf_dbg(const char* fmt, ...) {
 }
 
 // ---------- 上限常量（对齐 CBZ/DjVu 的既有约定） ----------
-constexpr size_t  PDF_MAX_FILE         = 2ull * 1024 * 1024 * 1024; // 文件上限 2GB
+// 整文件大小上限已按按需加载口径取消（原 PDF_MAX_FILE=2GB）：任意大小 PDF 均可
+// 打开；pdfium 页面惰性渲染（get_string("#pN")/get_binary("#img=N")），页数上限保留。
 constexpr int     PDF_MAX_PAGES        = 20000;                     // 页数上限
 constexpr size_t  PDF_MAX_TOC          = 16384;                     // 书签条目上限
 constexpr int     PDF_MAX_TOC_DEPTH    = 64;                        // 书签嵌套深度上限
@@ -702,10 +703,7 @@ bool PDFBook::load(const std::string& path) {
     f.seekg(0, std::ios::end);
     const std::streamoff fsz = f.tellg();
     if (fsz <= 0) { impl->set_error("文件为空或不可读：" + path8); return false; }
-    if (static_cast<uint64_t>(fsz) > PDF_MAX_FILE) {
-        impl->set_error("文件超过 2GB 上限（" + path8 + "）");
-        return false;
-    }
+    // 整文件大小上限已取消（按需加载口径）；pdfium 经 dataavail/内存通道惰性取页。
     impl->file_data.resize(static_cast<size_t>(fsz));
     f.seekg(0, std::ios::beg);
     f.read(reinterpret_cast<char*>(impl->file_data.data()), fsz);

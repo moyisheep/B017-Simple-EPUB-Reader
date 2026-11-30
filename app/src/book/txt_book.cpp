@@ -1,17 +1,33 @@
 #include "txt_book.h"
 #include "text_util.h"
+#include "on_demand.h"
 #include <fstream>
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
+#include <mutex>
 
 // ==================== 内部实现 ====================
+//
+// 按需加载改造（2026-12-01，F6 + 全格式按需口径）：
+// 旧实现 load() 一次性读入整文件、detect_and_convert 整册转码、build_chunks 再把
+// 全部 HTML 片段驻留 impl->chunks，大 TXT 内存偏高且逐行多次字符串拷贝。
+// 新实现：
+//   1. load() 仅流式扫描文件建立“块字节区间 + 目录标签”索引（O(块数) 内存，
+//      不保留正文），取消 64MB 整文件上限，任意大小 TXT 均可打开；
+//   2. get_string("#cN") 时按区间 seek 读取该块、按需转码、就地转义渲染，
+//      渲染结果进有界 LRU（默认 16MB / 12 块），章节惰性解析；
+//   3. 转义直接写入输出串（append_escaped_html），消除 seg/esc 中间副本（F6）。
 
 namespace {
 
-    constexpr size_t TXT_MAX_FILE = 64ull * 1024 * 1024;   // 文件上限 64MB
-    constexpr size_t TXT_CHUNK_TARGET = 128 * 1024;        // 每块目标大小（UTF-8 字节）
-    constexpr size_t TXT_MAX_CHUNKS = 4096;
-    constexpr size_t TXT_MAX_LINE = 1ull << 20;           // 单行上限 1MB：无换行极端行不得撑爆单段
+    constexpr size_t TXT_INDEX_BLOCK = 256 * 1024;     // 索引扫描读块
+    constexpr size_t TXT_CHUNK_TARGET = 128 * 1024;    // 每块目标原始字节
+    constexpr size_t TXT_CHUNK_HARD_CAP = 512 * 1024;  // 无换行超长行的强制切分上限
+    constexpr size_t TXT_CACHE_BYTES = 16ull * 1024 * 1024;
+    constexpr size_t TXT_CACHE_ENTRIES = 12;
+
+    enum class TxtEnc { Utf8, Utf16Le, Utf16Be, Acp };
 
     // 章节标题探测：短行且形如「第…章/节/回/卷/篇/集」或 "Chapter N"
     bool is_chapter_line(const std::string& line) {
@@ -34,63 +50,50 @@ namespace {
         return false;
     }
 
-    void build_chunks(const std::string& utf8,
-                      std::vector<std::string>& chunks,
-                      std::vector<std::string>& labels) {
-        // 按行切（\n 与孤立 \r）
-        std::vector<std::string> lines;
-        lines.reserve(utf8.size() / 32 + 16);
-        size_t start = 0;
-        const size_t n = utf8.size();
-        while (start < n) {
-            size_t e = utf8.find('\n', start);
-            if (e == std::string::npos) e = n;
-            size_t e2 = e;
-            if (e2 > start && utf8[e2 - 1] == '\r') --e2;
-            lines.emplace_back(utf8.substr(start, e2 - start));
-            start = e + 1;
+    // 解码一段原始字节为 UTF-8（按检测到的编码）。
+    std::string decode_range(const std::vector<uint8_t>& raw, TxtEnc enc) {
+        std::string out;
+        if (enc == TxtEnc::Utf16Le) {
+            bookutil::convert_utf16(raw, 0, false, out);
+        } else if (enc == TxtEnc::Utf16Be) {
+            bookutil::convert_utf16(raw, 0, true, out);
+        } else {
+            // UTF-8 / ACP：无 BOM 时严格 UTF-8 校验，失败分块回退 ACP（text_util）。
+            bookutil::detect_and_convert(raw, out);
         }
+        return out;
+    }
 
-        std::string cur;
-        std::string label;
-        auto flush = [&]() {
-            if (cur.empty()) return;
-            chunks.push_back(std::move(cur));
-            cur.clear();
-            labels.push_back(label.empty()
-                ? ("第 " + std::to_string(chunks.size()) + " 部分")
-                : label);
-            label.clear();
-        };
-
-        for (const auto& line : lines) {
-            if (line.empty()) continue;                    // 空行 = 段落分隔
-            if (chunks.size() + 1 >= TXT_MAX_CHUNKS && !cur.empty()) break; // 保护
-            const bool chapter = is_chapter_line(line);
-            // 超长行按 TXT_MAX_LINE 切分；回退到 UTF-8 边界，避免在续段开头留下半字
-            bool head = true;
-            for (size_t ls = 0; ls < line.size();) {
-                size_t le = std::min(line.size(), ls + TXT_MAX_LINE);
-                while (le > ls && le < line.size() && (line[le] & 0xC0) == 0x80) --le;
-                std::string seg(line, ls, le - ls);
-                ls = le;
-                const std::string esc = bookutil::escape_html_txt(seg);
-                if ((head && chapter) ||
-                    (!cur.empty() && cur.size() + esc.size() > TXT_CHUNK_TARGET)) {
-                    flush();
-                    if (chapter) label = line.substr(0, 48);            // 目录标签
-                }
-                cur += "<p>" + esc + "</p>\n";
-                if (cur.size() >= TXT_CHUNK_TARGET) flush();
-                head = false;
+    // 在当前累积缓冲中找“最后一个换行”的切分位置（换行之后的偏移）；无则 npos。
+    size_t last_newline_cut(const std::vector<uint8_t>& cur, TxtEnc enc) {
+        for (size_t i = cur.size(); i-- > 0;) {
+            if (cur[i] != 0x0A) continue;
+            if (enc == TxtEnc::Utf16Le) {
+                // LE 换行 = 0A 00；块起点为偶数偏移，0A 位于偶数字节。
+                if (i + 1 < cur.size() && cur[i + 1] == 0x00 && (i & 1u) == 0)
+                    return i + 2;
+            } else if (enc == TxtEnc::Utf16Be) {
+                // BE 换行 = 00 0A；0A 位于奇数字节。
+                if (i > 0 && cur[i - 1] == 0x00 && (i & 1u) == 1)
+                    return i + 1;
+            } else {
+                return i + 1;
             }
         }
-        flush();
+        return std::string::npos;
+    }
 
-        if (chunks.empty()) {                              // 全空文件
-            chunks.push_back("<p></p>");
-            labels.push_back("第 1 部分");
+    // 超长无换行行的强制切分对齐：UTF-8 回退到字符边界，UTF-16 对齐偶数字节。
+    size_t aligned_force_cut(const std::vector<uint8_t>& cur, size_t want, TxtEnc enc) {
+        size_t cut = std::min(want, cur.size());
+        if (enc == TxtEnc::Utf16Le || enc == TxtEnc::Utf16Be) {
+            cut &= ~size_t(1);
+            if (cut == 0) cut = std::min<size_t>(2, cur.size());
+            return cut;
         }
+        while (cut > 0 && cut < cur.size() && (cur[cut] & 0xC0) == 0x80) --cut;
+        if (cut == 0) cut = std::min<size_t>(1, cur.size());
+        return cut;
     }
 
 } // anonymous namespace
@@ -98,32 +101,44 @@ namespace {
 // ==================== Impl ====================
 
 struct TextBook::Impl {
+    struct ChunkIndex {
+        uint64_t offset = 0;
+        uint64_t length = 0;
+        std::string label;
+    };
+
     std::string book_path;
     std::string current_dir;
     std::string title;
-    std::vector<std::string> chunks;        // HTML 片段（每段一个 spine 项）
-    std::vector<std::string> chunk_labels;  // 目录标签（与 chunks 对齐）
+    TxtEnc enc = TxtEnc::Utf8;
+    std::vector<ChunkIndex> chunks;        // 块字节区间 + 目录标签（惰性取块）
     OCFPackage package;
     std::vector<OCFRef> spine;
+
+    mutable std::mutex mtx;
+    // 渲染后 HTML 有界 LRU（#cN → 完整文档），章节惰性解析。
+    bookutil::BoundedLruCache<std::string, std::string> html_cache{
+        TXT_CACHE_BYTES, TXT_CACHE_ENTRIES};
 
     void clear() {
         book_path.clear();
         current_dir.clear();
         title.clear();
         chunks.clear();
-        chunk_labels.clear();
         package = OCFPackage();
         spine.clear();
+        html_cache.clear();
     }
 };
 
 TextBook::TextBook() : impl(std::make_unique<Impl>()) {}
 TextBook::~TextBook() = default;
 
-// ==================== 加载 ====================
+// ==================== 加载（流式建索引，不保留正文） ====================
 
 bool TextBook::load(const std::string& path) {
-    clear();
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    impl->clear();   // 已持 impl->mtx，直接清 Impl（公共 clear() 会重复加锁）
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
     impl->book_path = path8;
@@ -131,18 +146,39 @@ bool TextBook::load(const std::string& path) {
     impl->current_dir = (slash != std::string::npos)
         ? path8.substr(0, slash + 1) : "./";
 
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
+    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
     if (!f) return false;
-    const std::streamsize sz = f.tellg();
-    if (sz < 0 || static_cast<uint64_t>(sz) > TXT_MAX_FILE) return false;
-    f.seekg(0, std::ios::beg);
-    std::vector<uint8_t> raw(static_cast<size_t>(sz));
-    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) return false;
+    const std::streamoff fsz = f.tellg();
+    if (fsz < 0) return false;   // 不再设整文件大小上限（按需加载口径）
 
-    std::string utf8;
-    if (!bookutil::detect_and_convert(raw, utf8)) return false;
-    raw.clear();
-    raw.shrink_to_fit();
+    // ---- 编码探测（读头部，不整册读入） ----
+    uint64_t index_start = 0;
+    {
+        std::vector<uint8_t> head(static_cast<size_t>(std::min<std::streamoff>(fsz, 64 * 1024)));
+        if (!head.empty()) {
+            f.seekg(0, std::ios::beg);
+            f.read(reinterpret_cast<char*>(head.data()),
+                   static_cast<std::streamsize>(head.size()));
+        }
+        if (head.size() >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF) {
+            impl->enc = TxtEnc::Utf8;
+            index_start = 3;
+        } else if (head.size() >= 2 && head[0] == 0xFF && head[1] == 0xFE) {
+            impl->enc = TxtEnc::Utf16Le;
+            index_start = 2;
+        } else if (head.size() >= 2 && head[0] == 0xFE && head[1] == 0xFF) {
+            impl->enc = TxtEnc::Utf16Be;
+            index_start = 2;
+        } else {
+            // 无 BOM：头部严格 UTF-8 校验，通过则 UTF-8，否则按 ACP（分块回退）。
+            bool strict_utf8 = false;
+            if (!head.empty()) {
+                strict_utf8 = !plat::utf8_to_utf16(
+                    reinterpret_cast<const char*>(head.data()), head.size()).empty();
+            }
+            impl->enc = strict_utf8 ? TxtEnc::Utf8 : TxtEnc::Acp;
+        }
+    }
 
     // 标题 = 文件名（去扩展名）
     std::string name = path8;
@@ -152,10 +188,61 @@ bool TextBook::load(const std::string& path) {
     if (dot != std::string::npos) name = name.substr(0, dot);
     impl->title = name;
 
-    build_chunks(utf8, impl->chunks, impl->chunk_labels);
-    utf8.clear();
-    utf8.shrink_to_fit();
-    if (impl->chunks.empty()) return false;
+    // ---- 流式扫描：按行边界切块，仅记录区间与标签 ----
+    f.clear();
+    f.seekg(static_cast<std::streamoff>(index_start), std::ios::beg);
+    auto emit_chunk = [&](uint64_t abs_off, size_t len, const uint8_t* data) {
+        if (len == 0) return;
+        // 标签：解码块首行（最多 120 字节）探测章节标题。
+        std::string label;
+        {
+            const size_t probe_len = std::min<size_t>(len, 120);
+            std::vector<uint8_t> probe(data, data + probe_len);
+            std::string head_utf8 = decode_range(probe, impl->enc);
+            size_t le = head_utf8.find('\n');
+            if (le != std::string::npos) head_utf8.resize(le);
+            if (!head_utf8.empty() && head_utf8.back() == '\r') head_utf8.pop_back();
+            if (is_chapter_line(head_utf8)) {
+                label = head_utf8.substr(0, 48);
+            }
+        }
+        if (label.empty())
+            label = "第 " + std::to_string(impl->chunks.size() + 1) + " 部分";
+        impl->chunks.push_back({abs_off, static_cast<uint64_t>(len), std::move(label)});
+    };
+
+    std::vector<uint8_t> cur;
+    cur.reserve(TXT_CHUNK_HARD_CAP + TXT_INDEX_BLOCK);
+    uint64_t cur_start = index_start;
+    std::vector<uint8_t> block(TXT_INDEX_BLOCK);
+
+    while (f) {
+        f.read(reinterpret_cast<char*>(block.data()),
+               static_cast<std::streamsize>(block.size()));
+        const size_t got = static_cast<size_t>(f.gcount());
+        if (got == 0) break;
+        cur.insert(cur.end(), block.begin(), block.begin() + got);
+
+        while (cur.size() >= TXT_CHUNK_TARGET) {
+            size_t cut = last_newline_cut(cur, impl->enc);
+            if (cut == std::string::npos || cut < TXT_CHUNK_TARGET) {
+                if (cur.size() >= TXT_CHUNK_HARD_CAP)
+                    cut = aligned_force_cut(cur, TXT_CHUNK_TARGET, impl->enc);
+                else
+                    break;
+            }
+            if (cut == 0 || cut > cur.size()) break;
+            emit_chunk(cur_start, cut, cur.data());
+            cur.erase(cur.begin(), cur.begin() + static_cast<std::ptrdiff_t>(cut));
+            cur_start += cut;
+        }
+    }
+    if (!cur.empty()) emit_chunk(cur_start, cur.size(), cur.data());
+
+    if (impl->chunks.empty()) {
+        // 全空文件：保留一个空块，get_string 渲染 <p></p>
+        impl->chunks.push_back({0, 0, "第 1 部分"});
+    }
 
     // OCF/spine/toc（目录与块一一对应，扁平层级）
     impl->package.rootfile = path8;
@@ -186,7 +273,7 @@ bool TextBook::load(const std::string& path) {
         impl->package.spine.push_back(ref);
 
         OCFNavPoint nav;
-        nav.label = impl->chunk_labels[i];
+        nav.label = impl->chunks[i].label;
         nav.href = "#" + id;
         nav.order = 0;
         impl->package.toc.push_back(nav);
@@ -203,18 +290,56 @@ std::vector<uint8_t> TextBook::get_binary(std::string base_url, std::string url)
 }
 
 std::string TextBook::get_string(const std::string& path) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     // "#cN" → 第 N 块（完整 HTML 文档，与 DjVu 分页模式一致）
     if (path.compare(0, 2, "#c") == 0) {
         const std::string num = path.substr(2);
         if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos) {
             const unsigned idx = static_cast<unsigned>(std::atoi(num.c_str()));
             if (idx >= 1 && idx <= impl->chunks.size()) {
+                const std::string cache_key = std::to_string(idx);
+                std::string cached;
+                if (impl->html_cache.get(cache_key, cached)) return cached;
+
+                const Impl::ChunkIndex& ci = impl->chunks[idx - 1];
+                std::string body;
+                if (ci.length > 0) {
+                    std::ifstream cf(bookutil::os_path(impl->book_path),
+                                     std::ios::binary);
+                    if (cf) {
+                        cf.seekg(static_cast<std::streamoff>(ci.offset), std::ios::beg);
+                        std::vector<uint8_t> raw(static_cast<size_t>(ci.length));
+                        cf.read(reinterpret_cast<char*>(raw.data()),
+                                static_cast<std::streamsize>(ci.length));
+                        if (static_cast<uint64_t>(cf.gcount()) == ci.length) {
+                            const std::string utf8 = decode_range(raw, impl->enc);
+                            body.reserve(utf8.size() + 32);
+                            size_t start = 0;
+                            while (start < utf8.size()) {
+                                size_t e = utf8.find('\n', start);
+                                if (e == std::string::npos) e = utf8.size();
+                                size_t e2 = e;
+                                if (e2 > start && utf8[e2 - 1] == '\r') --e2;
+                                if (e2 > start) {
+                                    body += "<p>";
+                                    bookutil::append_escaped_html(
+                                        body, utf8.substr(start, e2 - start));
+                                    body += "</p>\n";
+                                }
+                                start = e + 1;
+                            }
+                        }
+                    }
+                }
+                if (body.empty()) body = "<p></p>";
+
                 std::string html =
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
                     "body{margin:1em auto;max-width:48em;}"
                     "p{margin:0.35em 0;}</style></head><body>";
-                html += impl->chunks[idx - 1];
+                html += body;
                 html += "</body></html>";
+                impl->html_cache.put(cache_key, html, html.size());
                 return html;
             }
         }
@@ -222,13 +347,14 @@ std::string TextBook::get_string(const std::string& path) {
     return "";
 }
 
-std::string TextBook::get_book_path() { return impl->book_path; }
-std::string TextBook::get_current_dir() { return impl->current_dir; }
-std::string TextBook::get_title() { return impl->title; }
+std::string TextBook::get_book_path() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->book_path; }
+std::string TextBook::get_current_dir() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->current_dir; }
+std::string TextBook::get_title() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->title; }
 std::string TextBook::get_author() { return {}; }
 std::string TextBook::get_version() { return "TXT"; }
 
 std::string TextBook::get_chapter_name_by_id(int spine_id) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
     if (spine_id >= 0 && spine_id < static_cast<int>(impl->package.toc.size()))
         return impl->package.toc[spine_id].label;
     return "";
@@ -237,7 +363,7 @@ std::string TextBook::get_chapter_name_by_id(int spine_id) {
 std::vector<OCFRef>& TextBook::get_spine() { return impl->spine; }
 OCFPackage& TextBook::get_ocf_package() { return impl->package; }
 
-void TextBook::clear() { impl->clear(); }
+void TextBook::clear() { std::lock_guard<std::mutex> lk(impl->mtx); impl->clear(); }
 
 std::string TextBook::resolve_path(std::string base_url, std::string href) {
     (void)href;

@@ -52,13 +52,25 @@ target_compile_features(debt_s2_probe PRIVATE cxx_std_20)
 # 目录由 argv[1] / SR_TEST_FIXTURES 指定，默认 <temp>/sr_test_fixtures）。
 # fixture 缺失的分区打印 [SKIP] 跳过，存在的分区照常断言；产物在 test-output/。
 # ---------------------------------------------------------------------------
-add_executable(test_formats_and_render
+# 源文件按 EXISTS 过滤：并行 Agent 正在退役 SoftwareBackend（software_backend.cpp
+# 已移入 残留待删/），在途期间该文件可能暂时缺失；过滤可保证 configure/generate
+# 不被域外 render 改动阻塞。test_formats_and_render.cpp 仅依赖 headless_renderer。
+set(SR_FAR_SOURCES
     src/tests/test_formats_and_render.cpp
     src/render/software_backend.cpp
     src/render/headless_renderer.cpp
     src/theme/theme.cpp
     src/math/math_layout.cpp
 )
+set(SR_FAR_SOURCES_KEEP "")
+foreach(_src IN LISTS SR_FAR_SOURCES)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
+        list(APPEND SR_FAR_SOURCES_KEEP "${_src}")
+    else()
+        message(STATUS "tests_parsers: skip missing source ${_src} (in-flight retirement)")
+    endif()
+endforeach()
+add_executable(test_formats_and_render ${SR_FAR_SOURCES_KEEP})
 target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/book
@@ -74,3 +86,27 @@ target_compile_features(test_formats_and_render PRIVATE cxx_std_20)
 add_test(NAME formats_and_render COMMAND test_formats_and_render
          ${SR_TESTDATA_DIR}/fixtures)
 endif()
+
+# ============================================================================
+# 2026-12-01 解析域测试补齐（T1/T2/T3/T4/T5/T7 + 范围一安全回归）
+# 仅链接 core（book/ 全部解析器 + 平台/第三方），不依赖 render/ 与 wx，
+# 在 skia / software 任一后端下均可构建。样本目录经 argv[1] 传入（绝对路径）。
+# ============================================================================
+set(SR_PARSER_TESTS
+    test_parser_fuzz        # T1 畸形输入 fuzz harness（确定性样本 + 种子随机变异）
+    test_rar_unpack         # T2 RarUnpack 独立单测（含 F4 距离回绕回归）
+    test_parser_security    # F6 就地转义 / F8 URL 解码 / HtmlBook 互斥 / TXT 按需
+    test_mobi               # T3 MOBI/AZW/AZW3 独立 CTest
+    test_chm                # T4 CHM 链路
+    test_epub_boundary      # T5 EPUB 边界 + F5 累计闸门/大文件口径
+    test_pdf                # T7 PDF 链路（pdfium 动态加载，缺失则 SKIP）
+)
+foreach(_t IN LISTS SR_PARSER_TESTS)
+    add_executable(${_t} src/tests/${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE core)
+    target_compile_features(${_t} PRIVATE cxx_std_20)
+    target_include_directories(${_t} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/tests)
+    add_test(NAME ${_t} COMMAND ${_t} ${SR_TESTDATA_DIR})
+endforeach()

@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <mutex>
 
 // ==================== 内部实现 ====================
 
 namespace {
 
-    constexpr size_t HTML_MAX_FILE = 64ull * 1024 * 1024;   // 文件上限 64MB
+    // 单个本地资源读取上限（安全防线，保留）；HTML 主文档整文件大小上限已按
+    // 按需加载口径取消：任意大小 HTML 都可打开，大文档走分块（html_chunks）惰性取块。
     constexpr size_t HTML_MAX_RES = 64ull * 1024 * 1024;    // 单个资源上限
 
     // 提取 <title>…</title> 内的纯文本（去内嵌标签），失败返回空
@@ -84,6 +86,9 @@ struct HtmlBook::Impl {
     OCFPackage package;
     std::vector<OCFRef> spine;
     std::vector<std::string> html_chunks;   // 大文档分块（>#thr 时启用，#cN 取块）
+    // 线程安全（debt-s2 P1-5）：UI 线程查询与 worker 线程加载/取块可能并发访问
+    // 同一实例；递归锁允许 load() 持锁后调用 clear()/set_paths()/load_from_html()。
+    std::recursive_mutex mtx;
 
     void clear() {
         book_path.clear();
@@ -104,6 +109,7 @@ HtmlBook::~HtmlBook() = default;
 // ==================== 加载 ====================
 
 bool HtmlBook::load(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
@@ -112,7 +118,7 @@ bool HtmlBook::load(const std::string& path) {
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamsize sz = f.tellg();
-    if (sz < 0 || static_cast<uint64_t>(sz) > HTML_MAX_FILE) return false;
+    if (sz < 0) return false;   // 整文件大小上限已取消（按需加载口径）；读取仍按实际大小分配
     f.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw(static_cast<size_t>(sz));
     if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) return false;
@@ -127,6 +133,7 @@ bool HtmlBook::load(const std::string& path) {
 }
 
 void HtmlBook::set_paths(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->book_path = path;
     const size_t slash = path.find_last_of("/\\");
     impl->current_dir = (slash != std::string::npos)
@@ -135,6 +142,7 @@ void HtmlBook::set_paths(const std::string& path) {
 
 // 由内存中的 UTF-8 HTML 构建（要求 book_path/current_dir 已设置）
 bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_name) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->html = std::move(html_utf8);
     if (impl->html.empty()) return false;
 
@@ -255,6 +263,7 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
 // ==================== Book 接口 ====================
 
 std::vector<uint8_t> HtmlBook::get_binary(std::string base_url, std::string url) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     (void)base_url;
     // 仅本地相对路径；拒绝 URL 与绝对路径
     // 与 resolve_path 共用同一份本地资源白名单（见 TextUtil.h）
@@ -273,6 +282,7 @@ std::vector<uint8_t> HtmlBook::get_binary(std::string base_url, std::string url)
 }
 
 std::string HtmlBook::get_string(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     // 任意 "#..." 锚点都返回整份文档（单文档书）
     // "#cN" → 第 N 块分块文档（大文档拆分渲染）；其余 "#..." → 整册（单文档书）
     if (path.compare(0, 2, "#c") == 0) {
@@ -288,23 +298,25 @@ std::string HtmlBook::get_string(const std::string& path) {
     return {};
 }
 
-std::string HtmlBook::get_book_path() { return impl->book_path; }
-std::string HtmlBook::get_current_dir() { return impl->current_dir; }
-std::string HtmlBook::get_title() { return impl->title; }
+std::string HtmlBook::get_book_path() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->book_path; }
+std::string HtmlBook::get_current_dir() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->current_dir; }
+std::string HtmlBook::get_title() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->title; }
 std::string HtmlBook::get_author() { return {}; }
 std::string HtmlBook::get_version() { return "HTML"; }
 
 std::string HtmlBook::get_chapter_name_by_id(int spine_id) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (spine_id == 0) return impl->title;
     return "";
 }
 
-std::vector<OCFRef>& HtmlBook::get_spine() { return impl->spine; }
-OCFPackage& HtmlBook::get_ocf_package() { return impl->package; }
+std::vector<OCFRef>& HtmlBook::get_spine() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->spine; }
+OCFPackage& HtmlBook::get_ocf_package() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->package; }
 
-void HtmlBook::clear() { impl->clear(); }
+void HtmlBook::clear() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); impl->clear(); }
 
 std::string HtmlBook::resolve_path(std::string base_url, std::string href) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     (void)base_url;
     if (href.empty()) return impl->current_dir;
     if (href.find("://") != std::string::npos) return href;   // 外部链接原样交给调用方
@@ -315,6 +327,7 @@ std::string HtmlBook::resolve_path(std::string base_url, std::string href) {
 }
 
 bool HtmlBook::has_script() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     return impl->html.find("<script") != std::string::npos ||
            impl->html.find("<SCRIPT") != std::string::npos;
 }

@@ -21,6 +21,7 @@
 #include <cstdio>
 
 #include "book.h"
+#include "on_demand.h"
 
 struct FontKey {
     std::string family;
@@ -121,7 +122,11 @@ private:
     std::list<std::string> m_lru;             // 队首 = 最近使用
     size_t m_cache_bytes = 0;                 // 缓存总字节数（带上限淘汰）
 
-    size_t m_total_words = 0;                 // 全书字数（load 末尾在加载线程预计算）
+    size_t m_total_words = 0;                 // 全书字数（按需惰性计算，首次 get_total_words 时统计）
+    bool m_words_computed = false;            // 字数是否已完成惰性统计（load 热路径不再逐章解压）
+
+    // F5：跨条目累计解压闸门（仅在 read_zip_locked 解压路径生效，不参与 load 开书判定）
+    bookutil::ArchiveExtractGate m_gate;
 
     // EPUB3 混淆字体解密（F1）：META-INF/encryption.xml 声明的加密条目
     // URI -> 算法（IDPF 2008 / Adobe RC）；候选密钥取 dc:identifier(unique-identifier)

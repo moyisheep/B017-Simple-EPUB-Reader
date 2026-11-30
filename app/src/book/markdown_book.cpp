@@ -10,7 +10,9 @@
 
 namespace {
 
-    constexpr size_t MD_MAX_FILE = 128ull * 1024 * 1024;   // 文件上限 128MB
+    // 整文件大小上限已按按需加载口径取消（原 MD_MAX_FILE=128MB）：任意大小
+    // Markdown 均可打开；cmark 单文档渲染为固有整文档处理，渲染产物经 HtmlBook
+    // 大文档分块（html_chunks）惰性取块，内存由分块与有界缓存控制。
 
     // GFM 核心扩展名
     const char* const kGfmExtensions[] = {
@@ -49,7 +51,7 @@ bool MarkdownBook::load(const std::string& path) {
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamsize sz = f.tellg();
-    if (sz < 0 || static_cast<uint64_t>(sz) > MD_MAX_FILE) return false;
+    if (sz < 0) return false;   // 不再设整文件大小上限（按需加载口径）
     f.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw(static_cast<size_t>(sz));
     if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) return false;

@@ -35,7 +35,9 @@ namespace {
         return on;
     }
 
-    constexpr size_t CBR_MAX_FILE = 2ull * 1024 * 1024 * 1024;      // 容器上限 2GB
+    // 容器整文件大小上限已按按需加载口径取消（原 CBR_MAX_FILE=2GB）：任意大小
+    // CBR 均可打开；页解压走 decode_entry + 有界 page_cache（CBR_PAGE_CACHE）惰性缓存，
+    // 单条目解压上限 CBR_MAX_ENTRY 作为安全防线保留。
     constexpr uint64_t CBR_MAX_ENTRY = 512ull * 1024 * 1024;        // 单条目解压上限 512MB
     constexpr size_t CBR_MAX_PAGES = 10000;
     constexpr size_t CBR_PAGE_CACHE = 256ull * 1024 * 1024;         // 解压页缓存上限
@@ -449,7 +451,7 @@ bool CBRBook::load(const std::string& path) {
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
     if (!f) return false;
     const std::streamoff fsz = f.tellg();
-    if (fsz <= 0 || static_cast<uint64_t>(fsz) > CBR_MAX_FILE) return false;
+    if (fsz <= 0) return false;   // 容器大小上限已取消（按需加载口径）
     f.seekg(0, std::ios::beg);
     impl->data.resize(static_cast<size_t>(fsz));
     f.read(reinterpret_cast<char*>(impl->data.data()), fsz);

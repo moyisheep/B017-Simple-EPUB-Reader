@@ -123,16 +123,51 @@ inline bool detect_and_convert(const std::vector<uint8_t>& raw, std::string& out
     return convert_mixed_to_utf8(raw, out);
 }
 
-inline std::string escape_html_txt(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 16);
+// F6：把 s 就地转义后追加到 out，避免每行产生 seg/esc 两个中间副本与反复扩容。
+// 调用方通常已为 out 预留容量；转义只在 & < > 三处膨胀，额外预留由调用方决定。
+inline void append_escaped_html(std::string& out, const std::string& s) {
     for (char ch : s) {
         switch (ch) {
         case '&': out += "&amp;"; break;
         case '<': out += "&lt;"; break;
         case '>': out += "&gt;"; break;
-        default: out += ch;
+        default: out.push_back(ch);
         }
+    }
+}
+
+inline std::string escape_html_txt(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    append_escaped_html(out, s);
+    return out;
+}
+
+// 百分号 URL 解码（仅处理 %HH；非法/不完整序列原样保留）。
+// F8 纵深防御：路径穿越/协议判定前先解码，使 %2e%2e%2f、%5c 等编码形态
+// 无法绕过字面 ".." / 盘符 / 协议匹配。当前书内资源均为内存归档条目查找、
+// 不落盘；本函数为后续若出现解码后落盘/外部拼接链路固化前置防线。
+inline std::string url_decode(const std::string& in) {
+    auto hex_val = [](unsigned char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size();) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            const int hi = hex_val(static_cast<unsigned char>(in[i + 1]));
+            const int lo = hex_val(static_cast<unsigned char>(in[i + 2]));
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 3;
+                continue;
+            }
+        }
+        out.push_back(in[i]);
+        ++i;
     }
     return out;
 }
@@ -168,10 +203,14 @@ inline bool checked_advance(size_t& pos, size_t step, size_t size) {
 // 两条消费路径必须共用同一判定，避免策略漂移导致本地文件被越界读取。
 inline bool is_unsafe_local_resource(const std::string& url) {
     if (url.empty()) return true;
-    if (url.find("://") != std::string::npos) return true;
-    if (url[0] == '/' || url[0] == '\\') return true;
-    if (url.size() >= 2 && url[1] == ':') return true;
-    if (url.find("..") != std::string::npos) return true;
+    // F8 纵深防御：先百分号解码再跑字面白/黑名单，避免 %2e%2e%2f、%5c、%3a 等
+    // 编码形态绕过 ".." / 盘符 / 协议 / 绝对路径匹配。解码仅用于安全判定，
+    // 不改变调用方实际使用的原始 url（内存归档条目查找，不落盘）。
+    const std::string decoded = url_decode(url);
+    if (decoded.find("://") != std::string::npos) return true;
+    if (decoded[0] == '/' || decoded[0] == '\\') return true;
+    if (decoded.size() >= 2 && decoded[1] == ':') return true;
+    if (decoded.find("..") != std::string::npos) return true;
     return false;
 }
 
