@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "simplereader",
+  "version-string": "1.0.0",
+  "description": "SimpleReader Win32 阅读器（litehtml/Book/ReadingRecorder/MML2SVG）",
+  "dependencies": [
+    "miniz",
+    "tinyxml2",
+    "gumbo",
+    "lunasvg",
+    "freetype",
+    "sqlite3",
+    "wxwidgets",
+    "blake3",
+    "cmark-gfm",
+    "boost-algorithm",
+    "stb",
+    "quickjs-ng",
+    "unofficial-skia"
+  ]
+}
