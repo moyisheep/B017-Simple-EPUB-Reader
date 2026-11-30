@@ -28,6 +28,8 @@
 #include <stb_image.h>
 #include <lunasvg.h>
 #include <unordered_map>
+#include <atomic>
+#include <thread>
 
 #include <wx/splitter.h>
 #include <wx/treectrl.h>
@@ -107,6 +109,7 @@ class PortableContainer;
 class TocItemData;
 class BookDropTarget;
 class BookChapterSource;
+struct FbsSession;   // B-P1-2：全书搜索后台扫描会话（定义于 find_fullbook.cpp）
 struct BookStat;
 struct StatsDayBucket;
 struct StatsData;
@@ -219,8 +222,7 @@ void refresh_find_state();
 void jump_to_hit_impl();
 void find_next_impl(bool forward);
 void refresh_fullbook_progress();
-void finish_fullbook_impl();
-void on_fbs_timer();
+void finish_fullbook_impl(std::shared_ptr<FbsSession> session);
 void cancel_fullbook_impl();
 void start_fullbook_impl();
 void jump_fullbook_hit_impl(int sel);
@@ -694,6 +696,24 @@ private:
     Book* book_ = nullptr;
 };
 
+// B-P1-2：全书搜索后台扫描会话（定义于此以便 HostState 持有 shared_ptr 时类型完整；
+// worker 线程体在 find_fullbook.cpp）。worker 独占 scanBook/source/searcher，与 UI
+// 线程的 g_host.book 隔离；UI 仅读原子快照，cancel 时 join 后释放。
+struct FbsSession {
+    std::string query;
+    std::string bookPath;
+    std::shared_ptr<Book> scanBook;                  // worker 私有 Book（同路径另开）
+    std::unique_ptr<BookChapterSource> source;
+    std::unique_ptr<fbs::Searcher> searcher;
+    std::thread thread;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> done{false};
+    std::atomic<int> scanned{0};
+    std::atomic<int> total{0};
+    std::atomic<int> hitCount{0};
+    std::atomic<int> hitChapters{0};
+};
+
 struct BookStat
 {
     std::string title;        // books.title（为空回退路径文件名）
@@ -1040,6 +1060,9 @@ struct HostState {
     // 开书事件，直接跳过，避免嵌套开书导致递归（旧版曾经异常对话框模态泵重入
     // 标签登记/排版路径，层层叠加耗尽栈）。
     bool openBookBusy = false;
+    // B-P1-1：异步开书代际令牌。每次 open_book 递增；后台解析完成回投 UI 时，
+    // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
+    uint64_t openGeneration = 0;
 
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::SkiaRenderTarget> target;
@@ -1070,6 +1093,18 @@ struct HostState {
     bool  cacheJustify = false;
     bool  cacheSizeOverride = false;
 
+    // ---- B-P1-3：章节预处理结果缓存（JS/Math/SVG/media 链 + 纯文本），指纹前置 ----
+    // 命中即跳过整条预处理重链并复用 chapterPlain（连带 L10 plain 缓存）。
+    const Book* preBook = nullptr;
+    int preSpine = -1;
+    uint64_t preFp = 0;
+    bool preEnableJS = false;
+    bool preMath = false;
+    uint32_t preFg = 0;
+    std::string preRaw;     // 原始章节 HTML（指纹双比对，防哈希碰撞）
+    std::string preHtml;    // 预处理后 HTML（供文档缓存/排版）
+    std::string prePlain;   // html_to_plain 结果（chapterPlain 复用）
+
     int cur_spine = 0;
     float scroll_y = 0.0f;
     float doc_h = 0.0f;
@@ -1097,10 +1132,10 @@ struct HostState {
     bool          paletteKeepOpen = false;
     std::function<void(const palette::Entry&)> paletteExecutor;
 
-    // ---- A1-1：全书搜索（跨章分片；wxTimer 驱动，取消位章边界检查） ----
-    std::unique_ptr<fbs::Searcher> fbs;
-    std::unique_ptr<BookChapterSource> fbsSource;
-    wxTimer*    fbsTimer = nullptr;
+    // ---- A1-1/B-P1-2：全书搜索（worker 线程分片扫描；会话自持私有 Book+Searcher，
+    //      原子进度节流回投 UI；cancel 时 join 后释放，关书/关窗安全终止） ----
+    std::shared_ptr<FbsSession> fbsSession;
+    wxTimer*    fbsTimer = nullptr;   // 保留字段：扫描线程化后不再启动，destroy/cancel 仍 Stop 兜底
     wxChoice*   fbsMode = nullptr;
     wxStaticText* fbsProgress = nullptr;
     wxButton*   fbsCancel = nullptr;
