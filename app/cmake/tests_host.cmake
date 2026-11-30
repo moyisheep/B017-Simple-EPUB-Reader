@@ -166,3 +166,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                      ${SR_TESTDATA_DIR}
                      ${CMAKE_CURRENT_BINARY_DIR}/linux_smoke_out)
 endif()
+
+# P2-1/P2-5/L8：host 侧 RGBA→wxImage/RGB 共用助手回归（单遍像素转换 + 帧去重谓词）。
+# 仅在构建 wx 主壳时注册；wxImage 原始像素访问无需 wxApp/GUI。
+if(SIMPLEADER_BUILD_WX)
+    add_executable(test_host_image_util
+        src/tests/test_host_image_util.cpp
+        src/ui/host_image_util.cpp
+    )
+    target_include_directories(test_host_image_util PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+    )
+    if(NOT WIN32)
+        target_include_directories(test_host_image_util PRIVATE ${wxWidgets_INCLUDE_DIRS})
+        target_compile_definitions(test_host_image_util PRIVATE ${wxWidgets_DEFINITIONS})
+        target_compile_options(test_host_image_util PRIVATE ${wxWidgets_CXX_FLAGS})
+    endif()
+    target_link_libraries(test_host_image_util PRIVATE ${SR_WX_LIBS})
+    target_compile_features(test_host_image_util PRIVATE cxx_std_20)
+    add_test(NAME host_image_util COMMAND test_host_image_util)
+endif()

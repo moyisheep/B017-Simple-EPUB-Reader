@@ -216,7 +216,9 @@ void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos);
 void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos);
 void hover_leave();
 litehtml::element::ptr ri_find_target(const std::shared_ptr<litehtml::render_item>& ri, int x, int y);
+std::uint64_t ri_find_target_call_count();   // P2-4：全树命中遍历计数（诊断）
 litehtml::element::ptr descendant_anchor(litehtml::element::ptr el);
+litehtml::element::ptr ancestor_anchor(litehtml::element::ptr el);  // P2-4：over_element 父链上溯
 void run_find_impl();
 void refresh_find_state();
 void jump_to_hit_impl();
@@ -1074,6 +1076,11 @@ struct HostState {
     wxImage paintImage;
     int paintW = 0;
     int paintH = 0;
+    // P2-1：host 侧 RGBA→RGB 转换帧去重（消费后端只增的 pixel_sync_count）。
+    bool paintHaveSrc = false;
+    std::uint64_t paintLastSync = 0;
+    std::size_t paintLastSize = 0;
+    std::uint64_t paintConvertCount = 0;   // 诊断：实际执行 host 转换的帧数
 
     // ---- P2：章节文档/排版缓存身份键（命中则跳过 createFromString+render） ----
     const Book* cacheBook = nullptr;

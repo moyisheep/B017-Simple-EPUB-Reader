@@ -66,6 +66,7 @@ if(SIMPLEADER_BUILD_WX)
         src/ui/find_fullbook.cpp
         src/ui/nav_selection.cpp
         src/ui/host_contract.cpp
+        src/ui/host_image_util.cpp
         ${APP_WX_COMMON_SOURCES}
         src/util/tools_text.cpp
         src/render/headless_renderer.cpp
@@ -95,7 +96,9 @@ if(SIMPLEADER_BUILD_WX)
             src/ui/find_fullbook.cpp
             src/ui/nav_selection.cpp
             src/ui/host_contract.cpp
+            src/ui/host_image_util.cpp
             src/ui/host_internal.h
+            src/ui/host_image_util.h
             src/ui/wx_portable_host.h)
         source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
 

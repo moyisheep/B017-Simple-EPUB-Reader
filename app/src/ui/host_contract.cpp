@@ -4,6 +4,8 @@
 #include <thread>
 #include <wx/app.h>   // B-P1-1：wxTheApp->CallAfter 后台开书完成回投 UI 线程
 
+#include "host_image_util.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
+
 namespace ui_portable {
 
 // B-P1-3：章节原始 HTML 的 64 位 FNV-1a 指纹（预处理缓存键之一；另以原文比对防碰撞）。
@@ -387,12 +389,20 @@ void on_paint(wxPaintEvent&) {
         g_host.paintImage.Create(w_phys, h_phys);
         g_host.paintW = w_phys;
         g_host.paintH = h_phys;
+        g_host.paintHaveSrc = false;   // 尺寸变化后强制重新转换
     }
-    unsigned char* dst = g_host.paintImage.GetData();
-    for (int i = 0; i < w_phys * h_phys; ++i) {
-        dst[i * 3 + 0] = rgba[i * 4 + 0];
-        dst[i * 3 + 1] = rgba[i * 4 + 1];
-        dst[i * 3 + 2] = rgba[i * 4 + 2];
+    // P2-1：后端 pixel_sync_count 仅在实际全缓冲同步（premul→straight 读回）时递增；
+    // 若本帧后端缓冲未变（重复 on_paint / 帧内重入），跳过 host 侧 RGBA→RGB 全缓冲
+    // 遍历，直接复用上次已转换的 paintImage 位图落屏。
+    const std::uint64_t syncCount = g_host.target->pixel_sync_count();
+    if (host_image::paint_source_changed(g_host.paintHaveSrc, g_host.paintLastSync,
+                                         g_host.paintLastSize, syncCount, rgba.size())) {
+        unsigned char* dst = g_host.paintImage.GetData();
+        host_image::rgba_to_rgb_into(rgba.data(), w_phys, h_phys, dst);
+        g_host.paintLastSync = syncCount;
+        g_host.paintLastSize = rgba.size();
+        g_host.paintHaveSrc = true;
+        ++g_host.paintConvertCount;
     }
     // 落屏 1:1 校验：位图物理像素与 DC 物理分辨率一致时按原像素贴回（false 不拉伸）。
     // 本 wx 版本 wxDC 未提供 SetDeviceScaleFactor；DC 的内容缩放比由窗口在 DPI 感知
@@ -755,11 +765,15 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.doc) {
             const sel::Point p = doc_point_from_client(e);
             g_host.doc->on_mouse_over(p.x, p.y, e.GetX(), e.GetY(), nullptr);
-            // #39-4：按命中元素变化分派悬停预览（指针未变不重复触发，节流在元素层）。
-            auto target = ri_find_target(g_host.doc->root_render(), static_cast<int>(p.x), static_cast<int>(p.y));
+            // P2-4：on_mouse_over 内部已完成一次渲染树命中并回填 over_element；优先复用
+            // 它并沿父链上溯最近 a/img（O(深度)），避免 MOTION 再跑一遍 ri_find_target
+            // 全树遍历。仅当 over_element 缺失 / 无 a/img 祖先时才用 ri_find_target 兜底。
+            litehtml::element::ptr target;
+            auto ov = std::const_pointer_cast<litehtml::element>(g_host.doc->get_over_element());
+            if (ov) target = ancestor_anchor(ov);
             if (!target) {
-                auto ov = std::const_pointer_cast<litehtml::element>(g_host.doc->get_over_element());
-                target = descendant_anchor(ov);
+                target = ri_find_target(g_host.doc->root_render(),
+                                       static_cast<int>(p.x), static_cast<int>(p.y));
             }
             const wxPoint scr = g_host.canvas->ClientToScreen(e.GetPosition());
             if (target != g_host.lastHoverEl) {
