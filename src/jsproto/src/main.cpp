@@ -7,6 +7,7 @@
 #include "js_engine.h"
 #include "mini_dom.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -238,7 +239,7 @@ static void run_case(const std::string& name, bool eval_ok, Node* root,
         check("eval-ok", eval_ok);
         Node* host = find_by_id(root, "attr-host");
         check("cpp-classlist-writeback",
-              host && std::find(host->classes.begin(), host->classes.end(), "on") !=
+              host && std::find(host->classes.begin(), host->classes.end(), std::string("on")) !=
                           host->classes.end());
         check("cpp-attr-writeback", host && host->attr_get("data-k") == "v2");
         check("js-expectations", expectations_all_ok(engine));

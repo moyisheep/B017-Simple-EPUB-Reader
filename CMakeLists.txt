@@ -791,7 +791,7 @@ add_executable(test_recorder_migration
 target_include_directories(test_recorder_migration PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingRecorder
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
-target_link_libraries(test_recorder_migration PRIVATE recorder unofficial::sqlite3::sqlite3)
+target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_recorder_migration PRIVATE cxx_std_20)
 add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
