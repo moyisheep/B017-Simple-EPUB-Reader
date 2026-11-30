@@ -26,7 +26,9 @@ struct DjVuComponent {
 
 namespace {
 
-    constexpr size_t DJVU_MAX_FILE_SIZE = 256ull * 1024 * 1024;  // 文件上限 256MB
+    // 注：不再设整文件大小上限（旧 256MB 阈值会拒绝大体积扫描版 DjVu）。
+    // 页面图像在 get_binary("#page=N") 时惰性解码，解码产物经 IMG_CACHE_* LRU
+    // 有界缓存（见 cache_touch），内存受控；文件字节仅作 IFF 随机访问 backing store。
     constexpr size_t DJVU_MAX_INFLATE = 64ull * 1024 * 1024;     // 解压上限 64MB
     constexpr int DJVU_MAX_DEPTH = 8;                            // IFF 嵌套深度上限
     constexpr size_t DJVU_MAX_PAGES = 20000;                     // 页数上限
@@ -377,14 +379,18 @@ bool DjVuBook::load(const std::string& book_path) {
     impl->current_dir = (last_slash != std::string::npos)
         ? path8.substr(0, last_slash + 1) : "./";
 
-    // 一次性读入文件（带上限）；Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释）
+    // 一次性读入文件作为 IFF 随机访问 backing store；页面解码惰性触发且有 LRU 缓存，
+    // 故不设整文件 MB 上限（与 PDF 整读 + 页面按需渲染口径一致）。仅保留空文件与
+    // size_t 溢出防御（64 位下约 9EB，非实际功能阈值）。
+    // Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释）。
     std::ifstream file(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
     if (!file) return false;
     std::streamsize fsize = file.tellg();
-    if (fsize < 16 || static_cast<uint64_t>(fsize) > DJVU_MAX_FILE_SIZE) return false;
+    if (fsize < 16 || static_cast<uint64_t>(fsize) > size_t(-1) / 2) return false;
     file.seekg(0, std::ios::beg);
     impl->file_data.resize(static_cast<size_t>(fsize));
-    if (!file.read(reinterpret_cast<char*>(impl->file_data.data()), fsize)) {
+    if (!file.read(reinterpret_cast<char*>(impl->file_data.data()), fsize) ||
+        file.gcount() != fsize) {
         impl->file_data.clear();
         return false;
     }
