@@ -2,12 +2,14 @@
 #include "host_internal.h"
 
 #include "host_image_util.h"
+#include "nav_selection_count.h"
+#include "pg_math.h"
 
 namespace ui_portable {
 
-// P2-4：ri_find_target 全树命中遍历次数（诊断/可复现验证；MOTION 公共路径已改为
-// 优先复用 on_mouse_over 的 over_element，仅在兜底路径调用本函数）。
-std::atomic<std::uint64_t> g_riFindCalls{0};
+// P2-4：ri_find_target 全树命中遍历计数状态见中性头 nav_selection_count.h
+// （诊断/可复现验证；MOTION 公共路径已改为优先复用 on_mouse_over 的
+// over_element，仅在兜底路径调用本函数）。
 
 // ---- moved from wx_portable_host.cpp line 2477 ----
 sel::Point doc_point_from_client(const wxMouseEvent& e)
@@ -264,25 +266,27 @@ int pg_viewport_h() {
     return g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
 }
 
+// D3/§5.6：分页可见文档高（文档 px）= 物理视口红高 / zoom，与连续模式 vh_doc 同口径。
+float pg_viewport_h_doc() {
+    return pgmath::view_h_doc(static_cast<float>(pg_viewport_h()), g_host.zoom);
+}
+
 // ---- moved from wx_portable_host.cpp line 2727 ----
 int pg_page_count() {
-    const int vh = pg_viewport_h();
-    return std::max(1, static_cast<int>(std::ceil(std::max(0.0f, g_host.doc_h) / vh)));
+    return pgmath::page_count(g_host.doc_h, pg_viewport_h_doc());
 }
 
 // ---- moved from wx_portable_host.cpp line 2731 ----
 int pg_current_page() {
-    const int vh = pg_viewport_h();
-    return std::clamp(static_cast<int>(std::floor(g_host.scroll_y / vh)), 0, pg_page_count() - 1);
+    return pgmath::page_for(g_host.scroll_y, pg_viewport_h_doc(), pg_page_count());
 }
 
 // ---- moved from wx_portable_host.cpp line 2735 ----
 void pg_goto_page(int n) {
     if (!g_host.canvas) return;
-    const int vh = pg_viewport_h();
+    const float vh = pg_viewport_h_doc();
     n = std::clamp(n, 0, pg_page_count() - 1);
-    g_host.scroll_y = std::min(static_cast<float>(n * vh),
-                               std::max(0.0f, g_host.doc_h - vh));
+    g_host.scroll_y = pgmath::page_top(n, vh, g_host.doc_h);
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
@@ -415,12 +419,12 @@ void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
 void hover_leave() { hide_tooltip(); }
 
 // ---- moved from wx_portable_host.cpp line 3407 ----
-std::uint64_t ri_find_target_call_count() { return g_riFindCalls.load(std::memory_order_relaxed); }
+std::uint64_t ri_find_target_call_count() { return navcount::find_calls_count(); }
 
 litehtml::element::ptr ri_find_target(const std::shared_ptr<litehtml::render_item>& ri,
                                               int x, int y)
 {
-    g_riFindCalls.fetch_add(1, std::memory_order_relaxed);  // P2-4 遍历计数
+    navcount::inc_find_calls();  // P2-4 遍历计数（中性 TU）
     if (!ri) return nullptr;
     for (const auto& c : ri->children()) {
         if (auto hit = ri_find_target(c, x, y)) return hit;

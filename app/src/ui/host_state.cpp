@@ -7,7 +7,6 @@
 #include "theme.h"           // F7：主题 apply
 #include "custom_theme.h"    // F7：自定义主题派生
 #include "system_appearance.h" // F7：系统深浅色只读探测
-#include "toc_enhance.h"      // F15：目录百分比直达/缩略图惰性增强
 
 namespace ui_portable {
 
@@ -404,6 +403,8 @@ void on_record_tick()
                 theme::apply(sysMode == static_cast<int>(system_appearance::Mode::Dark)
                                 ? theme::DARK : theme::LIGHT);
                 if (g_host.themeChanged) g_host.themeChanged();
+                apply_status_theme();
+                render_current_chapter();
             }
         }
     } else if (g_cfg.theme_mode == 2 && theme::id() != -1) {
@@ -412,6 +413,10 @@ void on_record_tick()
         if (custom_theme::build_from_settings(g_cfg, customTokens)) {
             theme::apply_custom(customTokens);
             if (g_host.themeChanged) g_host.themeChanged();
+            // 首页/书内缓冲在启动时按预设合成；自定义 token 套用后必须重排，
+            // 否则离屏 Skia 目标仍持有旧预设颜色（仅同步 wx 外观不够）。
+            apply_status_theme();
+            render_current_chapter();
         }
     }
 
@@ -426,9 +431,6 @@ void on_record_tick()
             g_cfg.save_global();
         }
     }
-
-    // F15：目录面板百分比直达浮条 + 章节缩略图（幂等、惰性）。
-    ensure_toc_enhancements();
 }
 
 // ---- moved from wx_portable_host.cpp line 2450 ----

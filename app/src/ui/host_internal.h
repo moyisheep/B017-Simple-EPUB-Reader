@@ -25,6 +25,7 @@
 #include "../util/obs_log.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "skia_backend.h"
 #include "reading_layout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
+#include "generation_gate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
 #include <litehtml/render_item.h>
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -203,6 +204,7 @@ std::string extract_selection_text();
 void copy_selection_impl();
 bool pg_is_paged();
 int pg_viewport_h();
+float pg_viewport_h_doc();
 int pg_page_count();
 int pg_current_page();
 void pg_goto_page(int n);
@@ -1086,7 +1088,7 @@ struct HostState {
     bool openBookBusy = false;
     // B-P1-1：异步开书代际令牌。每次 open_book 递增；后台解析完成回投 UI 时，
     // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
-    uint64_t openGeneration = 0;
+    uigate::GenerationGate openGeneration;
 
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::SkiaRenderTarget> target;

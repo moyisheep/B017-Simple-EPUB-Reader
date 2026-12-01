@@ -18,6 +18,7 @@
 #include "palette_catalog.h" // A1-2：命令面板中性目录模型
 #include "host_contract.h"   // B2：中性宿主契约（命令面 host::*）
 #include "theme.h"
+#include "custom_theme.h"   // F7：启动首帧前派生自定义三色 token
 #include "lang.h"
 #include "platform.h"      // B7：exe_dir / 平台边界
 #include "debug_log.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
@@ -296,6 +297,9 @@ public:
     bool OnInit() override {
         if (!wxApp::OnInit()) return false;   // 基类内完成命令行解析
 
+        // 注册 PNG 图像处理器：原生目录栏/位图离屏 Blit 后 SaveFile PNG 取证所需。
+        wxImage::AddHandler(new wxPNGHandler());
+
 #if defined(__WXGTK__)
         // Linux：环境 locale 未生成时 setlocale(LC_ALL,"") 返回 NULL，wxLocale::Init
         // 内部据此弹阻塞式模态警告框挡住整个 GUI。先在标准库层回退到首个可用 locale，
@@ -324,6 +328,13 @@ public:
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
         theme::apply(g_cfg.theme_id);
+        // F7：自定义模式在首帧绘制前先派生三色 token，避免首页/书内缓冲先按预设
+        // 合成、待 recordTimer 兜底才套自定义导致首帧为旧预设。
+        if (g_cfg.theme_mode == 2) {
+            theme::ThemeTokens customTokens;
+            if (custom_theme::build_from_settings(g_cfg, customTokens))
+                theme::apply_custom(customTokens);
+        }
         if (g_cfg.ui_lang == 1) lang::set_preferred("zh-CN");
         else if (g_cfg.ui_lang == 2) lang::set_preferred("en-US");
         lang::init();

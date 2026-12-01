@@ -1,0 +1,46 @@
+#pragma once
+// ============================================================================
+// pg_math.h —— 分页模式视口/页映射的中性计算面（std-only，header-only）。
+//
+// 对齐 D3 坐标模型：scroll_y / doc_h 为文档 CSS 逻辑 px；zoom 为文档→视口缩放比。
+// 可见文档高 vh_doc = 物理视口红高 / zoom。页边界按文档 px 划分，避免分页模式在
+// zoom≠1 时混用物理 px 导致页数 / 当前页 / 跳转错位。
+// 抽到本中性头便于 CTest 直编断言；生产 wx 路径仅经头访问，不引入新 TU。
+// ============================================================================
+
+#include <algorithm>
+#include <cmath>
+
+namespace pgmath {
+
+// 可见文档高（文档 px）。vh_px 为物理视口红高（DIP）；zoom 钳到 ≥0.25 防空除。
+inline float view_h_doc(float vh_px, float zoom)
+{
+    return std::max(1.0f, vh_px / std::max(0.25f, zoom));
+}
+
+// 总页数（1 基计数，0 基页索引 [0, count-1]）。
+inline int page_count(float doc_h, float vh_doc)
+{
+    vh_doc = std::max(1.0f, vh_doc);
+    return std::max(1, static_cast<int>(std::ceil(std::max(0.0f, doc_h) / vh_doc)));
+}
+
+// scroll_y（文档 px）落在第几页（0 基，钳到合法区间）。
+inline int page_for(float scroll_y, float vh_doc, int count)
+{
+    vh_doc = std::max(1.0f, vh_doc);
+    return std::clamp(static_cast<int>(std::floor(std::max(0.0f, scroll_y) / vh_doc)),
+                      0, std::max(0, count - 1));
+}
+
+// 第 n 页顶部对应的 scroll_y（文档 px），钳到末尾可达位置。
+inline float page_top(int n, float vh_doc, float doc_h)
+{
+    vh_doc = std::max(1.0f, vh_doc);
+    n = std::clamp(n, 0, std::max(0, page_count(doc_h, vh_doc) - 1));
+    return std::min(static_cast<float>(n) * vh_doc,
+                    std::max(0.0f, doc_h - vh_doc));
+}
+
+} // namespace pgmath
