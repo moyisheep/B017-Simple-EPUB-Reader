@@ -2,31 +2,31 @@
 # 2026-12-01 src 源码结构重组：目录/文件统一 snake_case 与职责分域（见 docs/src-layout-2026-11-30.md）。
 
 # ---------------------------------------------------------------------------
-# core 静态库 = src/book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
+# core 静态库 = src/Book/*.cpp + litehtml 源码（含内嵌 gumbo）+ MML2SVG 源码
 # 分组沿用现有 vcxproj（litehtml.vcxproj 内嵌 gumbo；MML2SVG.vcxproj 单文件）
 # ---------------------------------------------------------------------------
 set(CORE_BOOK_SOURCES
-    src/book/rar_unpack.cpp
+    src/Book/RarUnpack.cpp
     src/stb_glue/stb_image_impl.cpp
-    src/book/djvu_iw44.cpp
+    src/Book/DjvuIw44.cpp
 )
 
 # Book 全量源集（batch14 起两平台通用：text_util.h 收敛 platform 层，调用点
 # 经 os_path/fopen_utf8 边界，PDFBook 的 pdfium 加载按 _WIN32 分支 dlopen；
 # M-4 时代的 WIN32 门已移除——此前失败清单见 docs/reports/batch13-linux-build.md §4）
 list(APPEND CORE_BOOK_SOURCES
-    src/book/book_factory.cpp
-    src/book/cbz_book.cpp
-    src/book/cbr_book.cpp
-    src/book/pdf_book.cpp
-    src/book/chm_book.cpp
-    src/book/djvu_book.cpp
-    src/book/djvu_codec.cpp
-    src/book/epub_book.cpp
-    src/book/html_book.cpp
-    src/book/markdown_book.cpp
-    src/book/mobi_book.cpp
-    src/book/txt_book.cpp
+    src/Book/BookFactory.cpp
+    src/Book/CbzBook.cpp
+    src/Book/CbrBook.cpp
+    src/Book/PdfBook.cpp
+    src/Book/CHMBook.cpp
+    src/Book/DjvuBook.cpp
+    src/Book/DjvuCodec.cpp
+    src/Book/EPUBBook.cpp
+    src/Book/HtmlBook.cpp
+    src/Book/MarkdownBook.cpp
+    src/Book/MobiBook.cpp
+    src/Book/TxtBook.cpp
 )
 
 set(CORE_LITEHTML_SOURCES
@@ -129,15 +129,15 @@ target_include_directories(core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/visualc/include
         ${STB_INCLUDE_DIR}
 )
 
-# src/book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_wx 经传递自动获得。
-# platform（batch14）：src/book/text_util.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
+# src/Book/litehtml 源码用到的第三方库统一挂在 core 上（PUBLIC），app_wx 经传递自动获得。
+# platform（batch14）：src/Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
 # core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 platform.h 头路径。
 target_link_libraries(core
     PUBLIC
@@ -172,16 +172,16 @@ endif()
 # recorder 静态库 = ReadingRecorder.vcxproj（C++17，依赖 sqlite3）
 # batch15：reading_recorder.cpp 的 windows.h 浅依赖已去除（sqlite3_open16 改
 # u16string、REC_DEBUG 改 std::getenv，见批13 失败清单闭环），目标两平台全量编译。
-# 2026-12-01：StatsModel 随统计域归入 src/stats（源集路径更新，目标名不变）。
+# 2026-12-01：StatsModel 随统计域归入 src/Stats（源集路径更新，目标名不变）。
 # ---------------------------------------------------------------------------
 add_library(recorder STATIC
-    src/recorder/reading_recorder.cpp
-    src/stats/stats_model.cpp
+    src/Stats/ReadingRecorder.cpp
+    src/Stats/StatsModel.cpp
 )
 target_include_directories(recorder
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
 )
 target_link_libraries(recorder
     PUBLIC
@@ -199,15 +199,15 @@ set(SR_RECORDER_TARGET recorder)
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_JS_ENABLED)
     add_library(sr_js STATIC
-        src/jsproto/src/js_engine.cpp
-        src/jsproto/src/js_bindings.cpp
-        src/jsproto/src/mini_dom.cpp
-        src/jsproto/src/dom_html.cpp
-        src/js/js_chapter.cpp
+        src/JsProto/JsEngine.cpp
+        src/JsProto/JsBindings.cpp
+        src/JsProto/MiniDom.cpp
+        src/JsProto/DomHtml.cpp
+        src/JS/JsChapter.cpp
     )
     target_include_directories(sr_js
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/js
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/JS
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto
     )
     target_link_libraries(sr_js PUBLIC qjs)
     target_compile_features(sr_js PUBLIC cxx_std_20)
@@ -219,19 +219,19 @@ endif()
 # ---------------------------------------------------------------------------
 # 平台后端按目标平台择一编译：platform_win32.cpp 内含 #error 硬拒绝非 Windows，
 # 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
-set(PLATFORM_SOURCES src/platform/utf.cpp)
+set(PLATFORM_SOURCES src/Platform/Utf.cpp)
 if(WIN32)
-    list(APPEND PLATFORM_SOURCES src/platform/win32/platform_win32.cpp
-                                 src/platform/win32/dynamic_lib_win32.cpp
-                                 src/platform/win32/crash_handler_win32.cpp)
+    list(APPEND PLATFORM_SOURCES src/Platform/PlatformWin32.cpp
+                                 src/Platform/DynamicLibWin32.cpp
+                                 src/Platform/CrashHandlerWin32.cpp)
 else()
-    list(APPEND PLATFORM_SOURCES src/platform/linux/platform_linux.cpp
-                                 src/platform/linux/dynamic_lib_posix.cpp
-                                 src/platform/linux/crash_handler_linux.cpp)
+    list(APPEND PLATFORM_SOURCES src/Platform/PlatformLinux.cpp
+                                 src/Platform/DynamicLibPosix.cpp
+                                 src/Platform/CrashHandlerLinux.cpp)
 endif()
 
 add_library(platform STATIC ${PLATFORM_SOURCES})
-target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
+target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
 target_compile_features(platform PUBLIC cxx_std_20)
 # 崩溃 meta 静态字段编译期注入（版本/哈希/构建类型；构建时间取 __DATE__/__TIME__）。
 target_compile_definitions(platform PUBLIC

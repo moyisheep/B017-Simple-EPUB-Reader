@@ -4,7 +4,7 @@
 # tests_host.cmake —— 宿主 / UI 模型 / 设置 / 记录 / JS 引擎 / 平台域测试（由 tests.cmake include）
 # 后续并行任务只改本文件即可，避免与其他分域文件冲突。
 
-add_executable(test_utf src/tests/test_utf.cpp)
+add_executable(test_utf src/Tests/test_utf.cpp)
 target_link_libraries(test_utf PRIVATE platform)
 add_test(NAME utf COMMAND test_utf)
 
@@ -12,14 +12,14 @@ add_test(NAME utf COMMAND test_utf)
 # app_settings.cpp 直接编进测试目标；SR_SETTINGS_DIR 环境变量隔离测试配置目录。
 # B7：plat 适配层（config_dir/fopen_utf8/read_legacy_ini 等）随 platform 链入。
 add_executable(test_settings_toml
-    src/tests/test_settings_toml.cpp
-    src/app/app_settings.cpp
-    src/stats/stats_csv.cpp
+    src/Tests/test_settings_toml.cpp
+    src/App/AppSettings.cpp
+    src/Stats/StatsCsv.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/app
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${SR_TOMLPP_INCLUDE_DIR}
 )
 target_link_libraries(test_settings_toml PRIVATE platform)
@@ -28,66 +28,66 @@ add_test(NAME settings_toml COMMAND test_settings_toml)
 
 # UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
 add_executable(test_homepage_template
-    src/tests/test_homepage_template.cpp
-    src/home/homepage_template.cpp
+    src/Tests/test_homepage_template.cpp
+    src/Home/HomepageTemplate.cpp
 )
 target_include_directories(test_homepage_template PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/home
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Home
 )
 target_compile_features(test_homepage_template PRIVATE cxx_std_20)
 add_test(NAME homepage_template COMMAND test_homepage_template)
 
 # A1-1：全书搜索中性引擎回归（多章/多书/空查询/无命中/超长章/取消/上限/大小写）。
 add_executable(test_fullbook_search
-    src/tests/test_fullbook_search.cpp
-    src/search/fullbook_search.cpp
+    src/Tests/test_fullbook_search.cpp
+    src/Core/FullBookSearch.cpp
 )
 target_include_directories(test_fullbook_search PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/search
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_fullbook_search PRIVATE cxx_std_20)
 add_test(NAME fullbook_search COMMAND test_fullbook_search)
 
 # L1-b：选区/链接导航中性模型回归（坐标换算/归一化/相交裁剪/链接分类/跨节点拼接）。
 add_executable(test_selection_model
-    src/tests/test_selection_model.cpp
-    src/util/selection_model.cpp
+    src/Tests/test_selection_model.cpp
+    src/Core/SelectionModel.cpp
 )
 target_include_directories(test_selection_model PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/util
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_selection_model PRIVATE cxx_std_20)
 add_test(NAME selection_model COMMAND test_selection_model)
 
 # A1-2：命令面板中性目录回归（空查询全列 / 子串命中 / 无命中 / 目录完整性）。
 add_executable(test_palette_catalog
-    src/tests/test_palette_catalog.cpp
-    src/app/palette_catalog.cpp
+    src/Tests/test_palette_catalog.cpp
+    src/App/PaletteCatalog.cpp
 )
 target_include_directories(test_palette_catalog PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_palette_catalog PRIVATE cxx_std_20)
 add_test(NAME palette_catalog COMMAND test_palette_catalog)
 
 # 可观测性批：环形面包屑回归（容量 64 / 超量丢弃最旧 / 顺序 / 清空）。
 add_executable(test_breadcrumbs
-    src/tests/test_breadcrumbs.cpp
-    src/util/breadcrumbs.cpp
+    src/Tests/test_breadcrumbs.cpp
+    src/Core/Breadcrumbs.cpp
 )
 target_include_directories(test_breadcrumbs PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/util
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_breadcrumbs PRIVATE cxx_std_20)
 add_test(NAME breadcrumbs COMMAND test_breadcrumbs)
 
 # Locale 回退：启动期默认 locale 不可用时依次回退 C.UTF-8 / C.utf8 / C 的中性选择回归。
 add_executable(test_locale_fallback
-    src/tests/test_locale_fallback.cpp
-    src/i18n/locale_fallback.cpp
+    src/Tests/test_locale_fallback.cpp
+    src/Core/LocaleFallback.cpp
 )
 target_include_directories(test_locale_fallback PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_locale_fallback PRIVATE cxx_std_20)
 add_test(NAME locale_fallback COMMAND test_locale_fallback)
@@ -95,29 +95,29 @@ add_test(NAME locale_fallback COMMAND test_locale_fallback)
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。
 add_executable(test_recorder_migration
-    src/tests/test_recorder_migration.cpp)
+    src/Tests/test_recorder_migration.cpp)
 target_include_directories(test_recorder_migration PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
 target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_recorder_migration PRIVATE cxx_std_20)
 add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
 # jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
 # 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
-if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src/js_bindings.cpp)
+if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto/JsBindings.cpp)
     add_executable(test_jsproto
-        src/jsproto/src/main.cpp
-        src/jsproto/src/mini_dom.cpp
-        src/jsproto/src/dom_html.cpp
-        src/jsproto/src/js_engine.cpp
-        src/jsproto/src/js_bindings.cpp
+        src/JsProto/Main.cpp
+        src/JsProto/MiniDom.cpp
+        src/JsProto/DomHtml.cpp
+        src/JsProto/JsEngine.cpp
+        src/JsProto/JsBindings.cpp
     )
-    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src)
+    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto)
     target_link_libraries(test_jsproto PRIVATE qjs)
     target_compile_features(test_jsproto PRIVATE cxx_std_20)
-    add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/tests)
+    add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto/tests)
     # 瞬态 SEGFAULT 落在定时器/看门狗泵链路（t04/t05）；串行化消除并行调度压力，
     # 单跑偶发仍开放给 js 线跟进（见 docs/tests-count-fuzz-2026-12-01.md §4）。
     set_tests_properties(jsproto PROPERTIES RUN_SERIAL ON TIMEOUT 120)
@@ -125,7 +125,7 @@ endif()
 
 # 主项目 JS 章节接入回归（真实执行、DOM 回写、保真序列化、看门狗）
 if(SIMPLEADER_JS_ENABLED)
-    add_executable(test_js_chapter src/tests/test_js_chapter.cpp)
+    add_executable(test_js_chapter src/Tests/test_js_chapter.cpp)
     target_link_libraries(test_js_chapter PRIVATE sr_js)
     target_compile_features(test_js_chapter PRIVATE cxx_std_20)
     add_test(NAME js_chapter COMMAND test_js_chapter)
@@ -141,22 +141,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Skia 原语（必须先于退役文件迁移，否则 Linux 构建断链；见
     # docs/backend-retirement-2026-11-30.md）。
     add_executable(test_linux_book_smoke
-        src/tests/test_linux_book_smoke.cpp
-        src/render/skia_backend.cpp
-        src/render/skia_metrics.cpp
-        src/render/headless_renderer.cpp
-        src/math/math_layout.cpp
-        src/math/math_raster_skia.cpp
-        src/app/app_settings.cpp
-        src/stats/stats_csv.cpp
+        src/Tests/test_linux_book_smoke.cpp
+        src/Render/SkiaBackend.cpp
+        src/Render/SkiaMetrics.cpp
+        src/Render/HeadlessRenderer.cpp
+        src/Math/MathLayout.cpp
+        src/Math/MathRasterSkia.cpp
+        src/App/AppSettings.cpp
+        src/Stats/StatsCsv.cpp
     )
     target_include_directories(test_linux_book_smoke PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/app
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/math
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
         ${STB_INCLUDE_DIR}
         ${SR_TOMLPP_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
@@ -174,11 +174,11 @@ endif()
 # 仅在构建 wx 主壳时注册；wxImage 原始像素访问无需 wxApp/GUI。
 if(SIMPLEADER_BUILD_WX)
     add_executable(test_host_image_util
-        src/tests/test_host_image_util.cpp
-        src/ui/host_image_util.cpp
+        src/Tests/test_host_image_util.cpp
+        src/UI/HostImageUtil.cpp
     )
     target_include_directories(test_host_image_util PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
     )
     if(NOT WIN32)
         target_include_directories(test_host_image_util PRIVATE ${wxWidgets_INCLUDE_DIRS})
@@ -192,20 +192,20 @@ endif()
 
 # E1 阅读体验功能批：F8 自动滚屏状态机 / F6 双页几何 / F18 竖排布局（含 Skia
 # 离屏真实像素断言）/ F5 FXL 适配 / 视图偏好 ini 持久化。中性模块
-# src/render/reading_layout.cpp 零 wx 依赖，测试直接编入 Skia 后端做像素回归。
+# src/Render/ReadingLayout.cpp 零 wx 依赖，测试直接编入 Skia 后端做像素回归。
 add_executable(test_reading_features
-    src/tests/test_reading_features.cpp
-    src/render/reading_layout.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
-    src/render/headless_renderer.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_reading_features.cpp
+    src/Render/ReadingLayout.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+    src/Render/HeadlessRenderer.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
 )
 target_include_directories(test_reading_features PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     ${STB_INCLUDE_DIR}
 )
@@ -229,22 +229,22 @@ endif()
 
 # G12：开书代际 last-wins 中性门回归（uigate::GenerationGate，std-only 头直编，无链接 TU）。
 add_executable(test_generation_gate
-    src/tests/test_generation_gate.cpp
+    src/Tests/test_generation_gate.cpp
 )
 target_compile_features(test_generation_gate PRIVATE cxx_std_20)
 target_include_directories(test_generation_gate PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
 )
 add_test(NAME generation_gate COMMAND test_generation_gate)
 
 # G12：计数一致性回归——P2-4 遍历计数中性 TU + 全书搜索中性引擎命中计数。
 add_executable(test_count_consistency
-    src/tests/test_count_consistency.cpp
-    src/search/fullbook_search.cpp
+    src/Tests/test_count_consistency.cpp
+    src/Core/FullBookSearch.cpp
 )
 target_include_directories(test_count_consistency PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/search
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
 )
 target_compile_features(test_count_consistency PRIVATE cxx_std_20)
 add_test(NAME count_consistency COMMAND test_count_consistency)

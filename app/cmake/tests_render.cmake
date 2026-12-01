@@ -13,17 +13,17 @@ if(WIN32)
 # TXTBook 书源离屏渲染覆盖（见 docs/backend-retirement-2026-11-30.md）。
 # ---------------------------------------------------------------------------
 add_executable(test_headless_render
-    src/tests/test_headless_render.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
-    src/render/headless_renderer.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_headless_render.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+    src/Render/HeadlessRenderer.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
 )
 target_include_directories(test_headless_render PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_headless_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -40,17 +40,17 @@ endif()
 # 产物 PNG/PPM 写到 <cwd>/test-output/。
 # ---------------------------------------------------------------------------
 add_executable(test_skia_render
-    src/tests/test_skia_render.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
-    src/render/headless_renderer.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_skia_render.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+    src/Render/HeadlessRenderer.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
 )
 target_include_directories(test_skia_render PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -62,15 +62,15 @@ target_compile_definitions(test_skia_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDA
 
 # Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
 add_executable(test_math_raster
-    src/tests/test_math_raster.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_math_raster.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
     src/stb_glue/stb_write_impl.cpp
-    src/render/skia_metrics.cpp
+    src/Render/SkiaMetrics.cpp
 )
 target_include_directories(test_math_raster PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
     ${STB_INCLUDE_DIR}
@@ -85,17 +85,17 @@ add_test(NAME math_raster COMMAND test_math_raster)
 # 渲染后端固定 Skia（与 app_wx 同源），不占用回归用例计数。
 # ---------------------------------------------------------------------------
 add_executable(test_perf_baseline
-    src/tests/test_perf_baseline.cpp
-    src/theme/theme.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
+    src/Tests/test_perf_baseline.cpp
+    src/Theme/Theme.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
 )
 target_include_directories(test_perf_baseline PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/theme
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/app          # app_settings.h（theme.h 传递依赖）
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App          # app_settings.h（theme.h 传递依赖）
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -113,17 +113,17 @@ endif()
 # 平台测试按任务约定也注册在本文件。
 # ---------------------------------------------------------------------------
 add_executable(test_render_fixes
-    src/tests/test_render_fixes.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
-    src/render/headless_renderer.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_render_fixes.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+    src/Render/HeadlessRenderer.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
 )
 target_include_directories(test_render_fixes PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_render_fixes PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -136,18 +136,18 @@ add_test(NAME render_fixes COMMAND test_render_fixes)
 # 布局中性层断言 + 离屏 Skia 样例 PNG。reading_layout.cpp 零 wx 依赖，直接编入。
 # ---------------------------------------------------------------------------
 add_executable(test_vertical_punct
-    src/tests/test_vertical_punct.cpp
-    src/render/reading_layout.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
-    src/render/headless_renderer.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_vertical_punct.cpp
+    src/Render/ReadingLayout.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+    src/Render/HeadlessRenderer.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
 )
 target_include_directories(test_vertical_punct PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -157,10 +157,10 @@ add_test(NAME vertical_punct COMMAND test_vertical_punct)
 
 find_package(Threads REQUIRED)
 add_executable(test_platform_timer
-    src/tests/test_platform_timer.cpp
+    src/Tests/test_platform_timer.cpp
 )
 target_include_directories(test_platform_timer PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
 )
 target_link_libraries(test_platform_timer PRIVATE platform Threads::Threads)
 target_compile_features(test_platform_timer PRIVATE cxx_std_20)

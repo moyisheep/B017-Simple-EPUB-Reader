@@ -6,44 +6,44 @@
 
 # KaTeX 批：MathML → TeX 最小子集转换器回归（纯标准库，无外部依赖）。
 add_executable(test_mathml_to_tex
-    src/tests/test_mathml_to_tex.cpp
-    src/math/mathml_to_tex.cpp
+    src/Tests/test_mathml_to_tex.cpp
+    src/Math/MathMlToTex.cpp
 )
 target_include_directories(test_mathml_to_tex PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
 )
 target_compile_features(test_mathml_to_tex PRIVATE cxx_std_20)
 add_test(NAME mathml_to_tex COMMAND test_mathml_to_tex)
 
 # A5-4：EPUB 字体混淆（IDPF/Adobe）XOR 解密回归（头文件纯算法，无外部依赖）。
 add_executable(test_font_obfuscation
-    src/tests/test_font_obfuscation.cpp
+    src/Tests/test_font_obfuscation.cpp
 )
 target_include_directories(test_font_obfuscation PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_compile_features(test_font_obfuscation PRIVATE cxx_std_20)
 add_test(NAME font_obfuscation COMMAND test_font_obfuscation)
 
 # A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
 add_executable(test_media_fallback
-    src/tests/test_media_fallback.cpp
+    src/Tests/test_media_fallback.cpp
 )
 target_include_directories(test_media_fallback PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_compile_features(test_media_fallback PRIVATE cxx_std_20)
 add_test(NAME media_fallback COMMAND test_media_fallback)
 
 if(WIN32)
-add_executable(test_hardening src/tests/test_hardening.cpp)
-target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/book)
+add_executable(test_hardening src/Tests/test_hardening.cpp)
+target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_compile_features(test_hardening PRIVATE cxx_std_20)
 add_test(NAME hardening COMMAND test_hardening)
 
 # DebtS2 语料复验驱动（非 CTest 目标；手动 `debt_s2_probe <testdata> <out>` 跑证据）
-add_executable(debt_s2_probe src/tests/debt_s2_probe.cpp)
-target_include_directories(debt_s2_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/book)
+add_executable(debt_s2_probe src/Tests/debt_s2_probe.cpp)
+target_include_directories(debt_s2_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_link_libraries(debt_s2_probe PRIVATE core)
 target_compile_features(debt_s2_probe PRIVATE cxx_std_20)
 
@@ -58,22 +58,22 @@ target_compile_features(debt_s2_probe PRIVATE cxx_std_20)
 # render_html_to_ppm/png 与 theme/book 接口），无需改测试主体。
 # ---------------------------------------------------------------------------
 add_executable(test_formats_and_render
-    src/tests/test_formats_and_render.cpp
-    src/render/skia_backend.cpp
-    src/render/skia_metrics.cpp
-    src/render/headless_renderer.cpp
-    src/theme/theme.cpp
-    src/math/math_layout.cpp
-    src/math/math_raster_skia.cpp
+    src/Tests/test_formats_and_render.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+    src/Render/HeadlessRenderer.cpp
+    src/Theme/Theme.cpp
+    src/Math/MathLayout.cpp
+    src/Math/MathRasterSkia.cpp
 )
 target_include_directories(test_formats_and_render PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/app          # app_settings.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/theme        # theme.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n        # lang.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform     # platform.h（test 引用的跨平台工具头）
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App          # app_settings.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme        # theme.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core        # lang.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform     # platform.h（test 引用的跨平台工具头）
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_formats_and_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
@@ -102,11 +102,11 @@ set(SR_PARSER_TESTS
     test_epub_toc           # D6 EPUB 目录/spine/正文/CSS 取证探针
 )
 foreach(_t IN LISTS SR_PARSER_TESTS)
-    add_executable(${_t} src/tests/${_t}.cpp)
+    add_executable(${_t} src/Tests/${_t}.cpp)
     target_link_libraries(${_t} PRIVATE core)
     target_compile_features(${_t} PRIVATE cxx_std_20)
     target_include_directories(${_t} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/tests)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests)
     add_test(NAME ${_t} COMMAND ${_t} ${SR_TESTDATA_DIR})
 endforeach()

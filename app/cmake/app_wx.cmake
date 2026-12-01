@@ -29,30 +29,30 @@ if(SIMPLEADER_BUILD_WX)
     # 2026-12-01：原 SimpleReader 杂烩按域拆分到 app/search/stats/i18n/theme/home/util/math。
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
-        src/theme/theme.cpp
-        src/theme/custom_theme.cpp
-        src/theme/system_appearance.cpp
-        src/app/app_settings.cpp
-        src/stats/stats_csv.cpp
-        src/stats/stats_markdown.cpp
-        src/stats/chapter_stats.cpp
-        src/app/reading_goals.cpp
-        src/app/shortcut_help.cpp
-        src/app/mru_store.cpp
-        src/app/folder_scan.cpp
-        src/app/file_assoc.cpp
-        src/app/app_states.cpp
-        src/app/timer.cpp
-        src/i18n/lang.cpp
-        src/app/commands.cpp
-        src/home/homepage_template.cpp
-        src/home/shelf_list.cpp
-        src/search/fullbook_search.cpp
-        src/util/selection_model.cpp
-        src/app/palette_catalog.cpp
-        src/util/breadcrumbs.cpp
-        src/i18n/locale_fallback.cpp
-        src/math/math_layout.cpp
+        src/Theme/Theme.cpp
+        src/Theme/CustomTheme.cpp
+        src/Theme/SystemAppearance.cpp
+        src/App/AppSettings.cpp
+        src/Stats/StatsCsv.cpp
+        src/Stats/StatsMarkdown.cpp
+        src/Stats/ChapterStats.cpp
+        src/App/ReadingGoals.cpp
+        src/App/ShortcutHelp.cpp
+        src/App/MruStore.cpp
+        src/App/FolderScan.cpp
+        src/App/FileAssoc.cpp
+        src/App/AppStates.cpp
+        src/App/Timer.cpp
+        src/Core/Lang.cpp
+        src/App/Commands.cpp
+        src/Home/HomepageTemplate.cpp
+        src/Home/ShelfList.cpp
+        src/Core/FullBookSearch.cpp
+        src/Core/SelectionModel.cpp
+        src/App/PaletteCatalog.cpp
+        src/Core/Breadcrumbs.cpp
+        src/Core/LocaleFallback.cpp
+        src/Math/MathLayout.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -68,25 +68,25 @@ if(SIMPLEADER_BUILD_WX)
     # dialogs / find_fullbook / nav_selection / host_contract 七个 TU，共享内部头
     # host_internal.h；行为等价（机械搬迁，见 docs/host-split-p1-2026-11-30.md）。
     set(APP_WX_PORTABLE_SOURCES
-        src/ui/wx_main_portable.cpp
-        src/ui/host_state.cpp
-        src/ui/portable_container.cpp
-        src/ui/panels.cpp
-        src/ui/dialogs.cpp
-        src/ui/find_fullbook.cpp
-        src/ui/nav_selection.cpp
-        src/ui/host_contract.cpp
-        src/ui/host_image_util.cpp
+        src/UI/WxMainPortable.cpp
+        src/UI/HostState.cpp
+        src/UI/PortableContainer.cpp
+        src/UI/Panels.cpp
+        src/UI/Dialogs.cpp
+        src/UI/FindFullBook.cpp
+        src/UI/NavSelection.cpp
+        src/UI/HostContract.cpp
+        src/UI/HostImageUtil.cpp
         ${APP_WX_COMMON_SOURCES}
-        src/util/tools_text.cpp
-        src/render/headless_renderer.cpp
+        src/Core/ToolsText.cpp
+        src/Render/HeadlessRenderer.cpp
     )
     # SoftwareBackend 退役后渲染源集固定为 Skia（Windows/Linux 同源，无回退分支）。
     set(APP_WX_PORTABLE_RENDER
-        src/render/skia_backend.cpp
-        src/render/skia_metrics.cpp
-        src/render/reading_layout.cpp
-        src/math/math_raster_skia.cpp
+        src/Render/SkiaBackend.cpp
+        src/Render/SkiaMetrics.cpp
+        src/Render/ReadingLayout.cpp
+        src/Math/MathRasterSkia.cpp
     )
 
     if(WIN32)
@@ -99,36 +99,36 @@ if(SIMPLEADER_BUILD_WX)
         add_executable(app_wx WIN32 ${APP_WX_SOURCES})
 
         source_group("ui" FILES
-            src/ui/wx_main_portable.cpp
-            src/ui/host_state.cpp
-            src/ui/portable_container.cpp
-            src/ui/panels.cpp
-            src/ui/dialogs.cpp
-            src/ui/find_fullbook.cpp
-            src/ui/nav_selection.cpp
-            src/ui/host_contract.cpp
-            src/ui/host_image_util.cpp
-            src/ui/host_internal.h
-            src/ui/host_image_util.h
-            src/ui/wx_portable_host.h)
+            src/UI/WxMainPortable.cpp
+            src/UI/HostState.cpp
+            src/UI/PortableContainer.cpp
+            src/UI/Panels.cpp
+            src/UI/Dialogs.cpp
+            src/UI/FindFullBook.cpp
+            src/UI/NavSelection.cpp
+            src/UI/HostContract.cpp
+            src/UI/HostImageUtil.cpp
+            src/UI/HostInternal.h
+            src/UI/HostImageUtil.h
+            src/UI/WxPortableHost.h)
         source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
 
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/app
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/search
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/theme
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/home
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/math
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/util
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Home
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/JS
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
@@ -149,10 +149,10 @@ if(SIMPLEADER_BUILD_WX)
         # 替代 VS 链接器默认生成清单（默认清单无 dpiAware 条目 → 进程 DPI 未感知，
         # DWM 对客户区位图整体拉伸，菜单/状态栏/文档文字发虚，仅 DWM 原生标题栏清晰）。
         # 清单同时保留 Common-Controls v6 依赖、asInvoker 与 supportedOS 声明，
-        # 内容见 src/ui/res/app.manifest；Linux 分支不参与。
+        # 内容见 src/UI/res/app.manifest；Linux 分支不参与。
         target_link_options(app_wx PRIVATE
             "/MANIFEST:EMBED"
-            "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.manifest"
+            "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/UI/res/app.manifest"
         )
 
         # 运行时部署（lang/res/pdfium/app.ico + 按真实 PE 导入闭包拷贝第三方 DLL）。
@@ -183,7 +183,7 @@ if(SIMPLEADER_BUILD_WX)
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.ico
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI/res/app.ico
                     $<TARGET_FILE_DIR:app_wx>
             COMMAND ${CMAKE_COMMAND}
                     -DOUT_DIR=$<TARGET_FILE_DIR:app_wx>
@@ -209,21 +209,21 @@ if(SIMPLEADER_BUILD_WX)
 
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/render
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/linux
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/app
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/search
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/stats
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/theme
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/home
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/math
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/util
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/js
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Home
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/JS
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
                 ${SR_TOMLPP_INCLUDE_DIR}
@@ -255,7 +255,7 @@ if(SIMPLEADER_BUILD_WX)
                     ${CMAKE_CURRENT_SOURCE_DIR}/res
                     $<TARGET_FILE_DIR:app_wx>/res
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/res/app.ico
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI/res/app.ico
                     $<TARGET_FILE_DIR:app_wx>
             COMMENT "Deploy lang packs + res + app.ico (app_wx portable)"
         )
