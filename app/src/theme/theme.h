@@ -52,6 +52,10 @@ int id();
 // 正文与全部面板（触发重绘）。返回是否发生切换。
 bool apply(int preset_id);
 
+// F7：应用自定义主题 token（custom_theme 派生）。s_id 置 -1 表示当前为自定义；
+// 同步 g_cfg.background_color 与 night_mode（按背景亮度推断，供渲染旧路径使用）。
+bool apply_custom(const ThemeTokens& tokens);
+
 // 菜单名（显示→主题 子菜单文案键）
 const char* preset_name_key(int preset_id);
 

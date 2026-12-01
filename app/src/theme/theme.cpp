@@ -148,4 +148,16 @@ bool apply(int preset_id)
     return changed;
 }
 
+bool apply_custom(const ThemeTokens& tokens)
+{
+    s_tokens = tokens;
+    s_id = -1;   // 自定义：不属于五预设；id() 返回 -1，不回写 g_cfg.theme_id
+    g_cfg.background_color = tokens.content_bg;
+    // 按背景相对亮度推断 night_mode（深色背景 → 1），兼容渲染层旧夜间重映射。
+    const float lum = 0.299f * tokens.content_bg.r + 0.587f * tokens.content_bg.g +
+                      0.114f * tokens.content_bg.b;
+    g_cfg.night_mode = (lum < 0.5f) ? 1 : 0;
+    return true;
+}
+
 } // namespace theme
