@@ -88,8 +88,12 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{total_time}}", v.totalTime);
     replace_all(out, "{{book_count}}", v.bookCount);
     replace_all(out, "{{week_time}}", v.weekTime);
+    replace_all(out, "{{month_time}}", v.monthTime);
+    replace_all(out, "{{today_time}}", v.todayTime);
     replace_all(out, "{{streak}}", v.streak);
     replace_all(out, "{{lab_week}}", v.labWeek);
+    replace_all(out, "{{lab_month}}", v.labMonth);
+    replace_all(out, "{{lab_today}}", v.labToday);
     replace_all(out, "{{lab_streak}}", v.labStreak);
     replace_all(out, "{{lab_books}}", v.labBooks);
     replace_all(out, "{{act_open}}", v.actOpen);
@@ -100,6 +104,10 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{empty_text}}", v.emptyText);
     replace_all(out, "{{empty_cta}}", v.emptyCta);
     replace_all(out, "{{continue_resume}}", v.continueResume);
+    replace_all(out, "{{lab_last}}", v.labLast);
+    replace_all(out, "{{last_time}}", v.lastTime);
+    replace_all(out, "{{last_title}}", v.lastTitle);
+    replace_all(out, "{{last_meta}}", v.lastMeta);
     replace_all(out, "{{guide_menu}}", v.guideMenu);
     replace_all(out, "{{guide_drag}}", v.guideDrag);
     replace_all(out, "{{guide_dblclick}}", v.guideDblclick);

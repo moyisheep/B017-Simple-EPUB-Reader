@@ -203,6 +203,7 @@ home.section.actions|快捷入口
 home.stat.week|本周
 home.stat.streak|连续天数
 home.stat.books|书目
+home.unit.books|本
 home.action.open|打开文件
 home.action.stats|阅读统计
 home.action.prefs|偏好设置
@@ -254,6 +255,7 @@ stats.dur.hours_mins|%lld 小时 %02lld 分
 stats.dur.mins_secs|%lld 分 %02lld 秒
 stats.dur.secs|%lld 秒
 stats.short.zero|0
+stats.short.zero_min|0 分
 stats.short.secs|%.0f 秒
 stats.short.mins|%.0f 分
 stats.short.hours1|%.1f 小时

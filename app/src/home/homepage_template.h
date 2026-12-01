@@ -34,8 +34,12 @@ struct Vars {
     std::string totalTime;
     std::string bookCount;
     std::string weekTime;
+    std::string monthTime;
+    std::string todayTime;
     std::string streak;
     std::string labWeek;
+    std::string labMonth;
+    std::string labToday;
     std::string labStreak;
     std::string labBooks;
     // 入口按钮文案
@@ -49,6 +53,11 @@ struct Vars {
     std::string emptyCta;
     // 续读卡引导词
     std::string continueResume;
+    // 上次阅读（精简首页唯一书目行）：标签 / 时长 / 书名 / 相对时间
+    std::string labLast;
+    std::string lastTime;
+    std::string lastTitle;
+    std::string lastMeta;
     // 使用指引三条（保留兼容；新模板不再渲染指引列表）
     std::string guideMenu;
     std::string guideDrag;

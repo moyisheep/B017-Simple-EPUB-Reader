@@ -205,6 +205,7 @@ home.section.actions|Quick actions
 home.stat.week|This week
 home.stat.streak|Day streak
 home.stat.books|Books
+home.unit.books|books
 home.action.open|Open file
 home.action.stats|Statistics
 home.action.prefs|Preferences
@@ -256,6 +257,7 @@ stats.dur.hours_mins|%lld h %02lld m
 stats.dur.mins_secs|%lld m %02lld s
 stats.dur.secs|%lld s
 stats.short.zero|0
+stats.short.zero_min|0 m
 stats.short.secs|%.0f s
 stats.short.mins|%.0f m
 stats.short.hours1|%.1f h
