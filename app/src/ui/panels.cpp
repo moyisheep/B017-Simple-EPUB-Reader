@@ -3,6 +3,7 @@
 
 #include "toc_thumb_cache.h"   // F15：目录缩略图有界 LRU
 #include "toc_enhance.h"        // F15：目录增强入口声明
+#include "shelf_list.h"         // G1：书架书目过滤
 
 namespace ui_portable {
 
@@ -363,6 +364,24 @@ std::string compose_homepage_html()
         mruBlock += "</div>";
     }
 
+    // G1：书架消费端——扫描勾选导入的书目（[shelf] shelf_paths）首页直达；
+    // 与 MRU 去重、内部去重；空路径与失效文件不渲染死链；无有效条目则不输出空区块。
+    std::string shelfBlock;
+    {
+        const auto entries = shelf_list::filter(g_cfg.shelf_paths, g_cfg.mru);
+        if (!entries.empty()) {
+            shelfBlock += "<div class=\"section\"><div class=\"section-title\">" +
+                escape_html(std::string(lang::tr_or("home.section.shelf", "书架"))) +
+                "</div>";
+            for (const auto& e : entries) {
+                shelfBlock += "<a class=\"row\" href=\"sr://open/" + url_encode(e.path) + "\">";
+                shelfBlock += "<div class=\"row-title\">" + escape_html(e.name) + "</div>";
+                shelfBlock += "</a>";
+            }
+            shelfBlock += "</div>";
+        }
+    }
+
     if (!noRecords) {
         v.statsBlock += "<div class=\"section\"><div class=\"stats-row\">";
         auto add_stat = [&](const std::string& num, const std::string& label) {
@@ -383,6 +402,7 @@ std::string compose_homepage_html()
         v.actionsBlock += "<a class=\"btn btn-ghost\" href=\"sr://font\">" + v.actFont + "</a>";
         v.actionsBlock += "</div></div>";
         v.actionsBlock += mruBlock;
+        v.actionsBlock += shelfBlock;
     } else {
         v.emptyBlock += "<div class=\"section empty\">";
         v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
@@ -390,6 +410,7 @@ std::string compose_homepage_html()
         v.emptyBlock += "<a class=\"btn btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a>";
         v.emptyBlock += "</div>";
         v.emptyBlock += mruBlock;
+        v.emptyBlock += shelfBlock;
     }
 
     return sr_homepage::render(load_homepage_template(), v);

@@ -105,6 +105,17 @@ target_include_directories(test_folder_scan PRIVATE
 target_compile_features(test_folder_scan PRIVATE cxx_std_20)
 add_test(NAME folder_scan COMMAND test_folder_scan)
 
+# G1：书架书目过滤（失效/空串/重复/目录剔除；与 MRU 去重）。
+add_executable(test_shelf_list
+    src/tests/test_shelf_list.cpp
+    src/home/shelf_list.cpp
+)
+target_include_directories(test_shelf_list PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/home
+)
+target_compile_features(test_shelf_list PRIVATE cxx_std_20)
+add_test(NAME shelf_list COMMAND test_shelf_list)
+
 # F12：文件关联脚本生成（只读查询 + HKCU 脚本内容）。
 add_executable(test_file_assoc
     src/tests/test_file_assoc.cpp
