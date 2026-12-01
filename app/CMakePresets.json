@@ -62,14 +62,13 @@
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build-linux",
       "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-linux",
+        "CMAKE_PREFIX_PATH": "${sourceDir}/../.wsl-deps/skia-install",
         "VCPKG_MANIFEST_MODE": "OFF"
       }
     },
     {
       "name": "linux-x64-release",
-      "displayName": "Linux x64 Release (vcpkg x64-linux, Unix Makefiles)",
+      "displayName": "Linux x64 Release (system deps + project skia-install, Unix Makefiles)",
       "inherits": "linux-x64-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
@@ -77,7 +76,7 @@
     },
     {
       "name": "wsl-x64-release",
-      "displayName": "WSL Linux x64 Release (vcpkg x64-linux, build-wsl)",
+      "displayName": "WSL Linux x64 Release (system deps + project skia-install, build-wsl)",
       "inherits": "linux-x64-base",
       "binaryDir": "${sourceDir}/build-wsl",
       "cacheVariables": {
