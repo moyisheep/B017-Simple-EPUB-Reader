@@ -1,8 +1,8 @@
 #include "cbr_book.h"
 #include "rar_unpack.h"
 #include "text_util.h"
+#include "on_demand.h"
 #include <cstdlib>
-#include <fstream>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -113,7 +113,9 @@ struct CBRBook::Impl {
     std::string book_path;
     std::string current_dir;
     std::string title;
-    std::vector<uint8_t> data;         // 整个文件
+    bookutil::RandomAccessFile file;   // 磁盘句柄背衬（按需 seek/read，不常驻整包）
+    uint64_t file_size_ = 0;
+    mutable std::vector<uint8_t> scratch_;   // 头块临时取数缓冲（解析全程持锁）
     bool is_rar5 = false;
     std::vector<Entry> entries;
     std::vector<uint32_t> page_idx;    // 页序 → entries 下标
@@ -138,8 +140,10 @@ struct CBRBook::Impl {
         book_path.clear();
         current_dir.clear();
         title.clear();
-        data.clear();
-        data.shrink_to_fit();
+        file.close();
+        file_size_ = 0;
+        scratch_.clear();
+        scratch_.shrink_to_fit();
         is_rar5 = false;
         entries.clear();
         page_idx.clear();
@@ -150,16 +154,21 @@ struct CBRBook::Impl {
         spine.clear();
     }
 
+    // 按偏移取一段到头块临时缓冲；返回指针在下次 fetch 前有效（解析全程持锁）。
     bool fetch(uint64_t off, uint64_t len, const uint8_t*& p) const {
-        if (off > data.size() || len > data.size() - off) return false;
-        p = data.data() + off;
+        if (!file.range_ok(off, len)) { p = nullptr; return false; }
+        scratch_.resize(static_cast<size_t>(len));
+        if (!file.read_at(off, scratch_.data(), static_cast<size_t>(len))) {
+            p = nullptr; return false;
+        }
+        p = scratch_.data();
         return true;
     }
 
     // ---------- RAR4 ----------
     bool parse_rar4() {
         uint64_t pos = 7;
-        while (pos + 7 <= data.size()) {
+        while (pos + 7 <= file_size_) {
             const uint8_t* bh = nullptr;
             if (!fetch(pos, 7, bh)) break;
             const uint16_t crc = static_cast<uint16_t>(bh[0] | (bh[1] << 8));
@@ -222,15 +231,17 @@ struct CBRBook::Impl {
                 const uint8_t dictbits = static_cast<uint8_t>((flags >> 5) & 0x07);
                 e.dict_size = static_cast<uint32_t>(dictbits < 7 ? 0x10000ull << dictbits : 0);
                 if (!e.is_dir && e.pack_size > 0 &&
-                    e.pack_size <= data.size() - e.pack_off) {
+                    e.pack_size <= file_size_ - e.pack_off) {
                     entries.push_back(std::move(e));
                     if (entries.size() > CBR_MAX_PAGES * 4) break;
                 }
                 data_skip = hpack;                 // unrar: NextBlockPos+=PackSize
             }
             else if (type == 0x7A && head_size >= 11) {   // 服务头同布局（unrar 同分支加 PackSize）
-                data_skip = static_cast<uint64_t>(bh[7]) | (uint64_t(bh[8]) << 8) |
-                            (uint64_t(bh[9]) << 16) | (uint64_t(bh[10]) << 24);
+                const uint8_t* sh = nullptr;
+                if (!fetch(pos + 7, head_size - 7, sh)) break;
+                data_skip = static_cast<uint64_t>(sh[0]) | (uint64_t(sh[1]) << 8) |
+                            (uint64_t(sh[2]) << 16) | (uint64_t(sh[3]) << 24);
             }
 
             // 下一块 = 本头 + 数据区（数据区不计入 head_size；回绕由 while 条件拦截）
@@ -250,48 +261,58 @@ struct CBRBook::Impl {
     bool parse_rar5() {
         uint64_t pos = 8;
         bool archive_solid = false;
-        while (pos + 5 <= data.size()) {
-            const uint64_t blk_start = pos;
-            uint64_t p = pos + 4;                      // 跳过 crc32
+        while (pos + 5 <= file_size_) {
+            // 每个头块先取一个窗口（头块通常很小）；头长度解码后若超出窗口再按头末尾补读。
+            std::vector<uint8_t> hdr;
+            const uint64_t win = std::min<uint64_t>(file_size_ - pos, 65536);
+            hdr = file.read_vec(pos, win);
+            if (hdr.size() < 5) break;
+            uint64_t lp = 4;                          // 跳过 crc32（局部偏移）
             uint64_t head_size = 0, head_type = 0, head_flags = 0, extra_size = 0, data_size = 0;
-            if (!read_vint(data.data(), data.size(), p, head_size)) break;
-            if (head_size < 3 || p > data.size()) break;
-            const uint64_t head_end = p + head_size;   // 头末尾（含 extra 区）
-            if (head_end > data.size()) break;
-            if (!read_vint(data.data(), head_end, p, head_type)) break;
-            if (!read_vint(data.data(), head_end, p, head_flags)) break;
-            if (head_flags & 0x0001) { if (!read_vint(data.data(), head_end, p, extra_size)) break; }
-            if (head_flags & 0x0002) { if (!read_vint(data.data(), head_end, p, data_size)) break; }
+            if (!read_vint(hdr.data(), hdr.size(), lp, head_size)) break;
+            if (head_size < 3 || lp > hdr.size()) break;
+            uint64_t head_end_local = lp + head_size;   // 头末尾（含 extra 区，局部偏移）
+            if (head_end_local > hdr.size()) {
+                // 头跨出初始窗口：按头末尾整体补读
+                hdr = file.read_vec(pos, head_end_local);
+                if (hdr.size() != head_end_local) break;
+            }
+            const uint64_t head_end = pos + head_end_local;
+            if (head_end > file_size_) break;
+            if (!read_vint(hdr.data(), head_end_local, lp, head_type)) break;
+            if (!read_vint(hdr.data(), head_end_local, lp, head_flags)) break;
+            if (head_flags & 0x0001) { if (!read_vint(hdr.data(), head_end_local, lp, extra_size)) break; }
+            if (head_flags & 0x0002) { if (!read_vint(hdr.data(), head_end_local, lp, data_size)) break; }
 
             if (head_type == 1) {              // 主头：solid 标志
                 uint64_t arch_flags = 0;
-                if (read_vint(data.data(), head_end, p, arch_flags) && (arch_flags & 0x0004))
+                if (read_vint(hdr.data(), head_end_local, lp, arch_flags) && (arch_flags & 0x0004))
                     archive_solid = true;
             }
             else if (head_type == 2) {         // 文件头
                 // extra_size 由文件提供：先校验它落在头内，否则 head_end - extra_size
                 // 下溢成巨大值，后续 read_vint 的 limit 失效（QA P0-1）。
-                if (extra_size > head_size || extra_size > head_end - p) break;
-                const uint64_t body_end = head_end - extra_size;   // 主体结束（extra 前）
-                if (body_end < p || body_end > data.size()) break;
-                uint64_t q = p;
+                if (extra_size > head_size || extra_size > head_end_local - lp) break;
+                const uint64_t body_end = head_end_local - extra_size;   // 主体结束（extra 前）
+                if (body_end < lp || body_end > hdr.size()) break;
+                uint64_t q = lp;
                 uint64_t ff = 0, unp_size = 0, attr = 0, comp_info = 0, host = 0;
-                if (!read_vint(data.data(), body_end, q, ff)) break;
-                if (!read_vint(data.data(), body_end, q, unp_size)) break;
-                if (!read_vint(data.data(), body_end, q, attr)) break;
+                if (!read_vint(hdr.data(), body_end, q, ff)) break;
+                if (!read_vint(hdr.data(), body_end, q, unp_size)) break;
+                if (!read_vint(hdr.data(), body_end, q, attr)) break;
                 (void)attr;
                 if (ff & 0x0002) { if (q > body_end || body_end - q < 4) break; q += 4; }   // mtime
                 if (ff & 0x0004) { if (q > body_end || body_end - q < 4) break; q += 4; }   // crc32
-                if (!read_vint(data.data(), body_end, q, comp_info)) break;   // 恒存在
-                if (!read_vint(data.data(), body_end, q, host)) break;        // host OS（忽略值）
+                if (!read_vint(hdr.data(), body_end, q, comp_info)) break;   // 恒存在
+                if (!read_vint(hdr.data(), body_end, q, host)) break;        // host OS（忽略值）
                 (void)host;
                 uint64_t name_len = 0;
-                if (!read_vint(data.data(), body_end, q, name_len)) break;
+                if (!read_vint(hdr.data(), body_end, q, name_len)) break;
                 // 无溢出比较：q <= body_end 已由 read_vint 保证
                 if (name_len == 0 || q > body_end || name_len > body_end - q) break;
 
                 Entry e;
-                e.name.assign(reinterpret_cast<const char*>(data.data() + q),
+                e.name.assign(reinterpret_cast<const char*>(hdr.data() + q),
                               static_cast<size_t>(name_len));   // RAR5 名为 UTF-8
                 e.unp_size = unp_size;
                 e.pack_off = head_end;             // 数据区紧随头块
@@ -306,26 +327,26 @@ struct CBRBook::Impl {
 
                 // extra 区：加密记录（type 0x01）
                 if (extra_size > 0 && extra_size <= head_size) {
-                    const uint64_t es = head_end - extra_size;
+                    const uint64_t es = head_end_local - extra_size;
                     uint64_t ep = es;
-                    while (ep + 2 <= head_end) {
+                    while (ep + 2 <= head_end_local) {
                         uint64_t t = 0, sz = 0;
-                        if (!read_vint(data.data(), head_end, ep, t)) break;
-                        if (!read_vint(data.data(), head_end, ep, sz)) break;
+                        if (!read_vint(hdr.data(), head_end_local, ep, t)) break;
+                        if (!read_vint(hdr.data(), head_end_local, ep, sz)) break;
                         if (t == 0x01) e.encrypted = true;   // file encryption record
-                        if (sz > head_end - ep) break;
+                        if (sz > head_end_local - ep) break;
                         ep += sz;
                     }
                 }
                 if (!e.is_dir && e.pack_size > 0 &&
-                    e.pack_size <= data.size() - e.pack_off) {
+                    e.pack_size <= file_size_ - e.pack_off) {
                     entries.push_back(std::move(e));
                     if (entries.size() > CBR_MAX_PAGES * 4) break;
                 }
             }
 
             // 数据区必须落在文件内（防 head_end + data_size 回绕后死循环）
-            if (data_size > data.size() - head_end) break;
+            if (data_size > file_size_ - head_end) break;
             pos = head_end + data_size;        // 下一块（数据区不计入 head_size）
             if (head_type == 5) break;         // END 块
         }
@@ -339,13 +360,11 @@ struct CBRBook::Impl {
         const Entry& e = entries[idx];
         if (e.encrypted) { last_error = "encrypted"; return out; }
 
-        const uint8_t* src = nullptr;
-        if (!fetch(e.pack_off, e.pack_size, src)) { last_error = "range"; return out; }
-
         const bool store = (is_rar5 && e.method == 0) || (!is_rar5 && e.method == 0x30);
         if (store) {
             if (e.pack_size > CBR_MAX_ENTRY) { last_error = "too_large"; return out; }
-            out.assign(src, src + static_cast<size_t>(e.pack_size));
+            out = file.read_vec(e.pack_off, e.pack_size);
+            if (out.empty()) { last_error = "range"; out.clear(); }
             return out;
         }
 
@@ -364,8 +383,9 @@ struct CBRBook::Impl {
             const Entry& ek = entries[k];
             if (ek.encrypted) { last_error = "encrypted"; return out; }
             if (ek.unp_size > CBR_MAX_ENTRY) { last_error = "too_large"; return out; }
-            const uint8_t* sk = nullptr;
-            if (!fetch(ek.pack_off, ek.pack_size, sk)) { last_error = "range"; return out; }
+            std::vector<uint8_t> packed = file.read_vec(ek.pack_off, ek.pack_size);
+            const uint8_t* sk = packed.empty() ? nullptr : packed.data();
+            if (!sk) { last_error = "range"; return out; }
             if (k > run_start) unpack.begin_next_entry();   // solid 链：保留窗口状态
 
             // 逐条目按各自真实 unpacked_size init（用法与 testdata/rartest.cpp 一致）：
@@ -448,22 +468,20 @@ bool CBRBook::load(const std::string& path) {
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!f) return false;
-    const std::streamoff fsz = f.tellg();
-    if (fsz <= 0) return false;   // 容器大小上限已取消（按需加载口径）
-    f.seekg(0, std::ios::beg);
-    impl->data.resize(static_cast<size_t>(fsz));
-    f.read(reinterpret_cast<char*>(impl->data.data()), fsz);
-    if (!f || impl->data.size() < 16) return false;
+    if (!impl->file.open(path8)) return false;
+    impl->file_size_ = impl->file.size();
+    if (impl->file_size_ < 16) { impl->file.close(); return false; }   // 容器大小上限已取消（按需加载口径）
 
-    if (std::memcmp(impl->data.data(), "Rar!\x1a\x07\x01", 7) == 0) {
+    uint8_t magic[7];
+    if (!impl->file.read_at(0, magic, 7)) { impl->file.close(); return false; }
+    if (std::memcmp(magic, "Rar!\x1a\x07\x01", 7) == 0) {
         impl->is_rar5 = true;
-        if (!impl->parse_rar5()) return false;
-    } else if (std::memcmp(impl->data.data(), "Rar!\x1a\x07\x00", 7) == 0) {
+        if (!impl->parse_rar5()) { impl->file.close(); return false; }
+    } else if (std::memcmp(magic, "Rar!\x1a\x07\x00", 7) == 0) {
         impl->is_rar5 = false;
-        if (!impl->parse_rar4()) return false;
+        if (!impl->parse_rar4()) { impl->file.close(); return false; }
     } else {
+        impl->file.close();
         return false;
     }
 

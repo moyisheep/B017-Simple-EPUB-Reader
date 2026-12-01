@@ -13,13 +13,82 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <cstdio>
 #include <list>
 #include <unordered_map>
 #include <mutex>
 #include <string>
+#include <vector>
 #include <algorithm>
 
+#include "../platform/platform.h"
+
 namespace bookutil {
+
+// ---------------------------------------------------------------------------
+// 只读随机访问文件句柄（按需/分块读取，不把整文件读入内存）。
+//
+// 供 PDF / MOBI / CHM / CBR 等容器解析器作 backing store：load 期只定位目录、
+// 记录索引等小头部；条目/记录/页载荷在 get_* 时按偏移 read_at 按需取回，
+// 进程驻留内存与文件大小解耦。内部互斥锁串行化底层 FILE* 的 seek/read
+// （pdfium 回调与 worker/UI 线程可能并发进入）。
+// ---------------------------------------------------------------------------
+class RandomAccessFile {
+public:
+    RandomAccessFile() = default;
+    ~RandomAccessFile() { close(); }
+    RandomAccessFile(const RandomAccessFile&) = delete;
+    RandomAccessFile& operator=(const RandomAccessFile&) = delete;
+
+    bool open(const std::string& utf8_path) {
+        close();
+        f_ = plat::fopen_utf8(utf8_path, "rb");
+        if (!f_) return false;
+        if (plat::fseek64(f_, 0, SEEK_END) != 0) { close(); return false; }
+        const long long sz = plat::ftell64(f_);
+        if (sz < 0) { close(); return false; }
+        size_ = static_cast<uint64_t>(sz);
+        plat::fseek64(f_, 0, SEEK_SET);
+        return true;
+    }
+
+    void close() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (f_) { std::fclose(f_); f_ = nullptr; }
+        size_ = 0;
+    }
+
+    bool open() const { return f_ != nullptr; }
+    uint64_t size() const { return size_; }
+
+    bool range_ok(uint64_t off, uint64_t len) const {
+        return off <= size_ && len <= size_ - off;
+    }
+
+    // 按偏移读满 len 字节；越界 / 短读返回 false。
+    bool read_at(uint64_t off, void* buf, size_t len) const {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (!f_ || !buf || !range_ok(off, len)) return false;
+        if (len == 0) return true;
+        if (plat::fseek64(f_, static_cast<long long>(off), SEEK_SET) != 0) return false;
+        return std::fread(buf, 1, len, f_) == len;
+    }
+
+    // 按偏移取回一段（越界返回空 vector）。
+    std::vector<uint8_t> read_vec(uint64_t off, uint64_t len) const {
+        std::vector<uint8_t> out;
+        if (!range_ok(off, len)) return out;
+        out.resize(static_cast<size_t>(len));
+        if (!read_at(off, out.data(), out.size())) out.clear();
+        return out;
+    }
+
+private:
+    mutable std::mutex mtx_;
+    FILE* f_ = nullptr;
+    uint64_t size_ = 0;
+};
+
 
 // ---------------------------------------------------------------------------
 // 有界 LRU 缓存（线程安全；按字节预算 + 条目数双上限）。

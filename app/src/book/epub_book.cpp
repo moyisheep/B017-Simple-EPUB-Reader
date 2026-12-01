@@ -349,6 +349,7 @@ void EPUBBook::clear()
     m_fxlH = 0.0f;
 
     m_current_book_path = "";
+    m_error.clear();
 }
 
 std::string EPUBBook::get_chapter_name_by_id(int spine_id)
@@ -701,6 +702,9 @@ bool EPUBBook::load(const std::string& epub_path)
         !mz_zip_reader_init_cfile(&zip, m_zip_file,
             static_cast<mz_uint64>(fsz), 0)) {
         if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // 打开失败也释放句柄
+        const int zerr = mz_zip_get_last_error(&zip);
+        m_error = "zip init failed (fsz=" + std::to_string(fsz) +
+                  ", miniz_err=" + std::to_string(zerr) + ")";
         sr_dbg("[EPUB load] zip init FAILED (fopen fsz=" + std::to_string(fsz) + ")");
         //mz_zip_error err = mz_zip_get_last_error(&zip);
         //std::string err_msg;
@@ -759,9 +763,13 @@ bool EPUBBook::load(const std::string& epub_path)
 
     // 无法定位 OPF 或 spine 为空的文件不是可阅读的 EPUB
     if (m_ocf_pkg.rootfile.empty() || m_ocf_pkg.spine.empty()) {
+        m_error = "reject: rootfile='" + m_ocf_pkg.rootfile +
+                  "' spine=" + std::to_string(m_ocf_pkg.spine.size()) +
+                  " manifest=" + std::to_string(m_ocf_pkg.manifest.size());
         sr_dbg("[EPUB load] reject: rootfile/spine empty");
         return false;
     }
+    m_error.clear();
 
     // 按需加载改造：字数统计移出 load() 打开热路径（原实现在此逐章解压全书，
     // 大书首屏被拖慢）。改为首次 get_total_words() 时惰性增量统计（见该函数）。
@@ -820,9 +828,33 @@ std::string EPUBBook::url_decode(const std::string& in) {
 }
 std::string EPUBBook::resolve_path(std::string base_url, std::string href)
 {
-    // 拼接与归一化全程宽字符（audit B-03）：fs::path 窄构造按 ANSI 解码会损毁
-    // 中文内部路径；CP_UTF8 显式往返保证与 zip 中央目录字节名一致
-    fs::path p = fs_path_from_u8(base_url) / fs_path_from_u8(url_decode(href));
+    if (href.empty()) return {};
+    std::string url = url_decode(href);
+
+    // 外部协议原样透传，不参与包内路径拼接。
+    std::string ulow = url;
+    for (char& c : ulow) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ulow.compare(0, 7, "http://") == 0 || ulow.compare(0, 8, "https://") == 0 ||
+        ulow.compare(0, 7, "mailto:") == 0 || ulow.compare(0, 11, "javascript:") == 0 ||
+        ulow.compare(0, 5, "data:") == 0)
+        return url;
+
+    // 剥离片段锚点与查询串（zip 定位只认文件路径）。
+    size_t h = url.find('#');
+    if (h != std::string::npos) url = url.substr(0, h);
+    size_t q = url.find('?');
+    if (q != std::string::npos) url = url.substr(0, q);
+    if (url.empty()) return {};
+
+    // base_url 通常是当前章节文档 URL（文件），相对 href 须相对其所在目录解析；
+    // 旧实现直接把文件路径当目录拼接，得到 `<file>.xhtml/Styles/x.css>` 这类错误
+    // 路径，导致同目录/子目录的 CSS、图片相对引用全部定位失败（D6 复现）。
+    // 注意：调用方也可能直接传目录基址（如 NCX/nav 所在目录，无扩展名、无尾斜杠），
+    // 此时不能再取 parent_path，否则目录名会被误剥。按扩展名区分文档文件 vs 目录。
+    fs::path b = fs_path_from_u8(base_url);
+    if (!base_url.empty() && base_url.back() != '/' && b.has_extension())
+        b = b.parent_path();
+    fs::path p = b / fs_path_from_u8(url);
     return fs_path_to_u8(p.lexically_normal());
 }
 std::string EPUBBook::get_book_path()

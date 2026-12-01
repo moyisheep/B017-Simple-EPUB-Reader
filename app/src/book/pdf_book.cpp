@@ -1,5 +1,6 @@
 #include "pdf_book.h"
 #include "text_util.h"
+#include "on_demand.h"
 #include "../platform/platform.h"
 #include "../platform/dynamic_lib.h"
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <list>
 #include <mutex>
 #include <string>
@@ -27,10 +27,11 @@
 //    库初始化（FPDF_InitLibraryWithConfig）进程级一次，pdfium 不随 Book 释放
 //    （其他 Book 实例可能仍在使用，FreeLibrary/DestroyLibrary 均不调用）。
 //
-// 2) 文档打开：整本读入内存（file_data 常驻，pdfium 内存加载不复制），
-//    首选 fpdf_dataavail 通道（FPDFAvail_Create/IsDocAvail/GetDocument，
-//    内存版 IsDataAvail 恒真，线性化/非线性化统一处理），该组导出缺失时
-//    回退 FPDF_LoadMemDocument。回调结构随 Impl 存活（doc 可能随时回调读块）。
+// 2) 文档打开：真流式按需读（backing store 为 RandomAccessFile 句柄，不把整册
+//    读入内存）。首选 FPDF_LoadCustomDocument（直接挂 FPDF_FILEACCESS 回调），
+//    导出缺失时回退 fpdf_dataavail 通道（FPDFAvail_Create/IsDocAvail/GetDocument）；
+//    IsDataAvail 恒真（本地盘文件完整可用），m_GetBlock 按 pdfium 请求偏移 seek/read。
+//    最旧 DLL 两者都缺失时才回退 FPDF_LoadMemDocument（整册读入，仅降级路径）。
 //
 // 3) 页面服务（对齐 CBZBook 约定）：
 //      spine = "#p1..#pN"
@@ -171,6 +172,7 @@ typedef FPDF_AVAIL (*FPDFAvail_Create_t)(PDF_FILEAVAIL* file_avail, PDF_FILEACCE
 typedef void (*FPDFAvail_Destroy_t)(FPDF_AVAIL avail);
 typedef int (*FPDFAvail_IsDocAvail_t)(FPDF_AVAIL avail, void* hints);  // hints 可为 nullptr
 typedef FPDF_DOCUMENT (*FPDFAvail_GetDocument_t)(FPDF_AVAIL avail, const char* password);
+typedef FPDF_DOCUMENT (*FPDF_LoadCustomDocument_t)(PDF_FILEACCESS* file, const char* password);
 
 // 函数集合（进程级单例，见 pdfium_api()）
 struct PdfiumApi {
@@ -182,6 +184,7 @@ struct PdfiumApi {
     FPDF_InitLibraryWithConfig_t InitLibraryWithConfig = nullptr;
     FPDF_DestroyLibrary_t        DestroyLibrary = nullptr;   // 解析备用，从不调用
     FPDF_LoadMemDocument_t       LoadMemDocument = nullptr;
+    FPDF_LoadCustomDocument_t    LoadCustomDocument = nullptr;
     FPDF_CloseDocument_t         CloseDocument = nullptr;
     FPDF_GetPageCount_t          GetPageCount = nullptr;
     FPDF_LoadPage_t              LoadPage = nullptr;
@@ -224,6 +227,7 @@ struct PdfiumApi {
     bool has_toc_fallback = false; // 书签目标页 GetAction→GetDest 回退
     bool has_text = false;         // 页文本提取
     bool has_dataavail = false;    // dataavail 打开通道
+    bool has_custom = false;       // FPDF_LoadCustomDocument 直挂回调通道
 };
 
 // 加载 DLL 并解析全部函数指针（仅在 call_once 内执行一次）
@@ -247,6 +251,7 @@ void load_pdfium(PdfiumApi& api) {
     api.InitLibraryWithConfig = (FPDF_InitLibraryWithConfig_t)proc("FPDF_InitLibraryWithConfig");
     api.DestroyLibrary        = (FPDF_DestroyLibrary_t)proc("FPDF_DestroyLibrary");
     api.LoadMemDocument       = (FPDF_LoadMemDocument_t)proc("FPDF_LoadMemDocument");
+    api.LoadCustomDocument   = (FPDF_LoadCustomDocument_t)proc("FPDF_LoadCustomDocument");
     api.CloseDocument         = (FPDF_CloseDocument_t)proc("FPDF_CloseDocument");
     api.GetPageCount          = (FPDF_GetPageCount_t)proc("FPDF_GetPageCount");
     api.LoadPage              = (FPDF_LoadPage_t)proc("FPDF_LoadPage");
@@ -312,6 +317,7 @@ void load_pdfium(PdfiumApi& api) {
                    api.Text_CountChars && api.Text_GetText;
     api.has_dataavail = api.Avail_Create && api.Avail_Destroy &&
                         api.Avail_IsDocAvail && api.Avail_GetDocument;
+    api.has_custom = api.LoadCustomDocument != nullptr;
 
     // 5) 库初始化（进程级一次；对应库销毁 FPDF_DestroyLibrary 永不调用）
     FPDF_LIB_CONFIG cfg{};
@@ -345,19 +351,18 @@ const char* pdf_err_text(unsigned long e) {
     }
 }
 
-// ---------- fpdf_dataavail 通道回调（内存版） ----------
+// ---------- 文件句柄流式回调 ----------
 
-// m_GetBlock：整本已在内存，直接拷贝
-int mem_get_block(void* param, unsigned long position, unsigned char* pBuf, unsigned long size) {
-    const std::vector<uint8_t>* data = static_cast<const std::vector<uint8_t>*>(param);
-    if (!data || !pBuf || position > data->size()) return 0;
-    const uint64_t n = std::min<uint64_t>(size, data->size() - position);
-    memcpy(pBuf, data->data() + position, static_cast<size_t>(n));
-    return 1;
+// m_GetBlock：按 pdfium 请求的偏移从句柄按需 seek/read（背衬为磁盘文件，不常驻整册）。
+int raf_get_block(void* param, unsigned long position, unsigned char* pBuf, unsigned long size) {
+    const bookutil::RandomAccessFile* raf =
+        static_cast<const bookutil::RandomAccessFile*>(param);
+    if (!raf || !pBuf) return 0;
+    return raf->read_at(static_cast<uint64_t>(position), pBuf, static_cast<size_t>(size)) ? 1 : 0;
 }
 
-// IsDataAvail：整本常驻内存，任意区段恒可用
-FPDF_BOOL mem_data_avail(PDF_FILEAVAIL* /*pThis*/, size_t /*offset*/, size_t /*size*/) {
+// IsDataAvail：本地盘文件完整可读，任意区段恒可用。
+FPDF_BOOL raf_data_avail(PDF_FILEAVAIL* /*pThis*/, size_t /*offset*/, size_t /*size*/) {
     return 1;
 }
 
@@ -549,7 +554,9 @@ struct PDFBook::Impl {
     std::string last_error;
     int file_version = 0;
 
-    std::vector<uint8_t> file_data;   // 整本常驻（pdfium 内存加载不复制）
+    bookutil::RandomAccessFile file;   // 磁盘句柄背衬（按需 seek/read，不常驻整册）
+    // 最旧 DLL 无回调通道时的降级背衬：仅 mem 通道使用，随 doc 存活，close_doc 释放。
+    std::vector<uint8_t> mem_doc_keepalive;
     FPDF_DOCUMENT doc = nullptr;
     FPDF_AVAIL avail = nullptr;       // dataavail 通道（与 doc 同生命周期）
     PDF_FILEACCESS file_access{};     // 回调结构须随 doc 存活（parser 随时读块）
@@ -576,15 +583,17 @@ struct PDFBook::Impl {
         pdf_dbg("load error: %s", e.c_str());
     }
 
-    // 关闭文档（先 doc 后 avail，回调结构最后失效）
+    // 关闭文档（先 doc 后 avail/keepalive，回调结构最后失效）
     void close_doc() {
         const PdfiumApi& api = pdfium_api();
         if (doc && api.ok) api.CloseDocument(doc);
         doc = nullptr;
         if (avail && api.ok && api.Avail_Destroy) api.Avail_Destroy(avail);
         avail = nullptr;
-        file_data.clear();
-        file_data.shrink_to_fit();
+        // mem 降级通道不复制缓冲：doc 关闭后再释放 keepalive。
+        mem_doc_keepalive.clear();
+        mem_doc_keepalive.shrink_to_fit();
+        file.close();
     }
 
     // 渲染第 page0 页（0 基）为 BGRA 位图（不缓存，供 PNG 编码/诊断）
@@ -697,43 +706,46 @@ bool PDFBook::load(const std::string& path) {
     if (path.empty()) { impl->set_error("路径为空"); return false; }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存（错误文案同域）
 
-    // 读整本入内存（pdfium 内存加载不复制，file_data 须随 doc 常驻）
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!f) { impl->set_error("无法打开文件：" + path8); return false; }
-    f.seekg(0, std::ios::end);
-    const std::streamoff fsz = f.tellg();
-    if (fsz <= 0) { impl->set_error("文件为空或不可读：" + path8); return false; }
-    // 整文件大小上限已取消（按需加载口径）；pdfium 经 dataavail/内存通道惰性取页。
-    impl->file_data.resize(static_cast<size_t>(fsz));
-    f.seekg(0, std::ios::beg);
-    f.read(reinterpret_cast<char*>(impl->file_data.data()), fsz);
-    if (static_cast<std::streamoff>(f.gcount()) != fsz) {
-        impl->set_error("文件读取不完整：" + path8);
+    // 打开文件句柄：背衬为磁盘文件，pdfium 经回调按需 seek/read，不整册入内存。
+    if (!impl->file.open(path8)) { impl->set_error("无法打开文件：" + path8); return false; }
+    if (impl->file.size() == 0) {
+        impl->set_error("文件为空或不可读：" + path8);
+        impl->close_doc();
         return false;
     }
-    f.close();
+    // 整文件大小上限已取消（按需加载口径）；回调结构须随 doc 存活（parser 随时读块）。
+    impl->file_access.m_FileLen = static_cast<unsigned long>(impl->file.size());
+    impl->file_access.m_GetBlock = &raf_get_block;
+    impl->file_access.m_Param = &impl->file;
+    impl->file_avail.version = 1;
+    impl->file_avail.IsDataAvail = &raf_data_avail;
 
-    // 打开文档：首选 fpdf_dataavail 通道（内存区段恒可用），导出缺失时回退
+    // 通道一：FPDF_LoadCustomDocument 直挂 FPDF_FILEACCESS（真流式）。
     bool loaded = false;
-    if (api.has_dataavail) {
-        impl->file_access.m_FileLen = static_cast<unsigned long>(impl->file_data.size());
-        impl->file_access.m_GetBlock = &mem_get_block;
-        impl->file_access.m_Param = &impl->file_data;
-        impl->file_avail.version = 1;
-        impl->file_avail.IsDataAvail = &mem_data_avail;
+    if (api.has_custom) {
+        impl->doc = api.LoadCustomDocument(&impl->file_access, nullptr);
+        loaded = impl->doc != nullptr;
+    }
+    // 通道二：fpdf_dataavail 包装（线性化/非线性化统一处理，区段恒可用）。
+    if (!loaded && api.has_dataavail) {
         impl->avail = api.Avail_Create(&impl->file_avail, &impl->file_access);
         if (impl->avail) {
-            // hints = nullptr：仅检查当前可用性（内存恒可用 → PDF_DATA_AVAIL）
+            // hints = nullptr：仅检查当前可用性（本地文件恒可用 → PDF_DATA_AVAIL）
             const int st = api.Avail_IsDocAvail(impl->avail, nullptr);
             if (st != PDF_DATA_ERROR && st != PDF_DATA_NOTAVAIL)
                 impl->doc = api.Avail_GetDocument(impl->avail, nullptr);
             loaded = impl->doc != nullptr;
         }
     }
-    if (!loaded) {
-        impl->doc = api.LoadMemDocument(impl->file_data.data(),
-                                        impl->file_data.size(), nullptr);
-        loaded = impl->doc != nullptr;
+    // 通道三（仅最旧 DLL 无回调通道时的降级路径）：整册读入内存常驻；
+    // mem 通道不复制缓冲，keepalive 须随 doc 存活，close_doc 时释放。
+    if (!loaded && api.LoadMemDocument) {
+        impl->mem_doc_keepalive = impl->file.read_vec(0, impl->file.size());
+        if (!impl->mem_doc_keepalive.empty()) {
+            impl->doc = api.LoadMemDocument(impl->mem_doc_keepalive.data(),
+                                            impl->mem_doc_keepalive.size(), nullptr);
+            loaded = impl->doc != nullptr;
+        }
     }
     if (!loaded) {
         const unsigned long e = api.GetLastError();

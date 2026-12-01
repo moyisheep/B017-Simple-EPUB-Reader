@@ -12,6 +12,7 @@
 #include <cstring>
 #include <mutex>
 #include "book.h"
+#include "on_demand.h"
 
 namespace mobi {
 
@@ -518,8 +519,9 @@ namespace mobi {
         bool m_has_mobi_header = false;   // 是否含 MOBI 头（否则为纯 PalmDOC 文本）
         bool m_is_plain_text = false;     // 纯文本模式（TEXt 等）
 
-        // 文件数据
-        std::vector<uint8_t> m_file_data;
+        // 磁盘句柄背衬（按需 seek/read，不常驻整包）；记录载荷按偏移 read_at 取回
+        bookutil::RandomAccessFile m_file;
+        uint64_t m_file_size_ = 0;
 
         // 头部信息
         PDBHeader m_pdb_header{};
@@ -538,7 +540,21 @@ namespace mobi {
         // 记录与内容
         std::vector<RecordInfo> m_record_info_list;
         std::map<uint32_t, std::string> m_exth_records;
-        std::vector<std::vector<uint8_t>> content_records_;  // 解压并转码后的章节内容
+
+        // 章节级惰性解码（2026-12-01 G3）：load 期只定位记录索引，不驻留解压正文；
+        // 章节文档在 get_binary/get_string 时按记录区间惰性解压、转码、改写，
+        // 产物入有界 LRU。
+        struct ChapterRec {
+            uint32_t rec_first = 0;        // 区间首记录（含）
+            uint32_t rec_last = 0;         // 区间末记录（含）；MOBI7 与 rec_first 相同
+            uint64_t stream_begin = 0;     // KF8：章节起点在拼接解压流中的偏移
+            uint64_t stream_end = 0;        // KF8：章节终点（不含）
+            bool valid = false;
+        };
+        std::vector<ChapterRec> m_chapters;
+        std::vector<uint64_t> m_record_cum;             // KF8：各记录解压后累计偏移（含末尾）
+        bookutil::BoundedLruCache<uint32_t, std::shared_ptr<std::vector<uint8_t>>> m_chapter_cache
+            { 48ull * 1024 * 1024, 128 };
         // 资源记录（懒加载：仅存文件内偏移，get_binary 按需切片，避免图像重复占用内存）
         struct ResRec {
             uint64_t off = 0;
@@ -578,7 +594,6 @@ namespace mobi {
 
         // ---------- 安全读取工具（全部带边界检查） ----------
         bool inBounds(uint64_t off, uint64_t len) const;
-        const uint8_t* ptrAt(uint64_t off) const;
         uint16_t readBE16(uint64_t off) const;
         uint32_t readBE32(uint64_t off) const;
         uint64_t readBE64(uint64_t off) const;
@@ -610,6 +625,8 @@ namespace mobi {
         std::vector<uint8_t> decompressPalmDoc(const uint8_t* data, uint32_t length);
         bool decompressHuffCdic(const uint8_t* data, uint32_t length, std::vector<uint8_t>& out, int depth);
         bool decompressRecord(uint32_t record_index, std::vector<uint8_t>& out);
+        // 惰性构建指定章节的完整 HTML 文档（解压→转码→改写→包壳），命中 LRU 则零重建。
+        std::vector<uint8_t> buildChapterDoc(size_t chapter_idx);
         size_t calcExtraSize(const uint8_t* data, uint32_t length, uint16_t flags, bool& ok) const;
 
         // ---------- 文本处理 ----------
@@ -719,9 +736,12 @@ namespace mobi {
         void clear() override;
         std::string resolve_path(std::string base_url, std::string href) override;
 
+        // D4 诊断：记录级分类摘要（测试/取证用，不参与产品链路）。
+        std::string debug_record_summary();
+
         // Mobi特有方法
         bool isLoaded() const { return is_loaded_; }
-        size_t getFileSize() const { return m_file_data.size(); }
+        size_t getFileSize() const { return static_cast<size_t>(m_file_size_); }
         std::string getPublisher() { return getExthRecord(EXTH_PUBLISHER); }
         std::string getISBN() { return getExthRecord(EXTH_ISBN); }
 

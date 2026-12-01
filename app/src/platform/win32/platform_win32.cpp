@@ -168,12 +168,24 @@ std::filesystem::path fs_path_from_utf8(const std::string& utf8)
 
 FILE* fopen_utf8(const std::string& path, const char* mode)
 {
-    const std::wstring w = utf8_to_w(path);
-    if (w.empty()) return nullptr;
     const std::wstring wm = utf8_to_w(mode ? mode : "rb");
+    // 主路径：窄串按 UTF-8 解码（Book 接口契约）。
+    const std::wstring w = utf8_to_w(path);
     FILE* f = nullptr;
-    if (_wfopen_s(&f, w.c_str(), wm.c_str()) != 0) return nullptr;
-    return f;
+    if (!w.empty() && _wfopen_s(&f, w.c_str(), wm.c_str()) == 0) return f;
+
+    // 降级兜底：部分旧调用方/测试枚举器在 Windows 上把路径按 ACP(GBK) 窄化传入，
+    // 此时 UTF-8 解码得到替换符导致打不开；按 CP_ACP 再试一次，保证合法书不因
+    // 路径编码口径差异被误挡（纯 ASCII 两路结果一致，行为不变）。
+    const int al = MultiByteToWideChar(CP_ACP, 0, path.c_str(),
+                                       static_cast<int>(path.size()), nullptr, 0);
+    if (al > 0) {
+        std::wstring wa(static_cast<size_t>(al), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, path.c_str(), static_cast<int>(path.size()),
+                            wa.data(), al);
+        if (_wfopen_s(&f, wa.c_str(), wm.c_str()) == 0) return f;
+    }
+    return nullptr;
 }
 
 int fseek64(FILE* f, long long offset, int origin)

@@ -1,5 +1,6 @@
 #include "chm_book.h"
 #include "text_util.h"
+#include "on_demand.h"
 #include <cstdint>
 #include <cstring>
 #include <cctype>
@@ -10,7 +11,6 @@
 #include <unordered_map>
 #include <map>
 #include <algorithm>
-#include <fstream>
 #include <mutex>
 
 // 解析失败定位输出：设置环境变量 CHM_DEBUG=1 启用
@@ -632,7 +632,8 @@ struct CHMBook::Impl {
     std::string current_dir;
     std::string title;
 
-    std::vector<uint8_t> data;                 // 整个 CHM
+    bookutil::RandomAccessFile file;          // 磁盘句柄背衬（按需 seek/read，不常驻整包）
+    uint64_t file_size_ = 0;
     uint64_t dir_off = 0, dir_len = 0, data_off = 0;
     uint32_t block_len = 0;                    // ITSP chunk 大小
     int32_t index_root = -1, index_head = -1;
@@ -673,16 +674,16 @@ struct CHMBook::Impl {
 
     // ---------- 基础 ----------
     bool fetch(uint64_t off, uint64_t len, uint8_t* out) const {
-        if (off > data.size() || len > data.size() - off) return false;
-        std::memcpy(out, data.data() + off, static_cast<size_t>(len));
-        return true;
+        if (!file.range_ok(off, len)) return false;
+        return file.read_at(off, out, static_cast<size_t>(len));
     }
 
     void clear_state() {
         book_path.clear();
         current_dir.clear();
         title.clear();
-        data.clear();
+        file.close();
+        file_size_ = 0;
         dir_off = dir_len = data_off = 0;
         block_len = 0;
         index_root = index_head = -1;
@@ -707,20 +708,24 @@ struct CHMBook::Impl {
 
     // ---------- 目录解析 ----------
     bool parse_directory() {
-        if (data.size() < 0x60 || std::memcmp(data.data(), "ITSF", 4) != 0) { dbg("magic"); return false; }
-        const uint32_t version = rd32LE(&data[4]);
-        const uint32_t hdr_len = rd32LE(&data[8]);
+        // ITSF 头部：小头部按需读入（≤0x60 字节）
+        std::vector<uint8_t> itsf = file.read_vec(0, 0x60);
+        if (itsf.size() < 0x60 || std::memcmp(itsf.data(), "ITSF", 4) != 0) { dbg("magic"); return false; }
+        const uint32_t version = rd32LE(&itsf[4]);
+        const uint32_t hdr_len = rd32LE(&itsf[8]);
         if (version != 2 && version != 3) { dbg("version"); return false; }
         if (hdr_len < (version == 3 ? 0x60u : 0x58u)) { dbg("hdr_len"); return false; }
-        dir_off = rd64LE(&data[0x48]);
-        dir_len = rd64LE(&data[0x50]);
-        if (version == 3) data_off = rd64LE(&data[0x58]);
+        dir_off = rd64LE(&itsf[0x48]);
+        dir_len = rd64LE(&itsf[0x50]);
+        if (version == 3) data_off = rd64LE(&itsf[0x58]);
         else data_off = dir_off + dir_len;
-        if (dir_off >= data.size() || dir_len > data.size() - dir_off) { dbg("dir_range"); return false; }
+        if (dir_off >= file_size_ || dir_len > file_size_ - dir_off) { dbg("dir_range"); return false; }
 
         // ITSP
-        if (dir_len < 0x54 || std::memcmp(&data[dir_off], "ITSP", 4) != 0) { dbg("itsp"); return false; }
-        const uint8_t* itsp = &data[dir_off];
+        if (dir_len < 0x54) { dbg("itsp"); return false; }
+        std::vector<uint8_t> itspv = file.read_vec(dir_off, 0x54);
+        if (itspv.size() < 0x54 || std::memcmp(itspv.data(), "ITSP", 4) != 0) { dbg("itsp"); return false; }
+        const uint8_t* itsp = itspv.data();
         if (rd32LE(itsp + 4) != 1 || rd32LE(itsp + 8) != 0x54) { dbg("itsp_fields"); return false; }
         block_len = rd32LE(itsp + 0x10);
         index_root = static_cast<int32_t>(rd32LE(itsp + 0x1C));
@@ -737,15 +742,18 @@ struct CHMBook::Impl {
         int32_t cur = index_head;
         uint32_t guard = 0;
         std::vector<bool> seen(static_cast<size_t>(dir_len / block_len) + 2, false);
+        std::vector<uint8_t> chunkv;
         while (cur >= 0 && guard++ < 1000000) {
             const uint64_t chunk_abs = dir_off + static_cast<uint64_t>(cur) * block_len;
-            if (chunk_abs + block_len > data.size()) break;
+            if (chunk_abs + block_len > file_size_) break;
             const size_t ci = static_cast<size_t>(cur);
             if (ci < seen.size()) {
                 if (seen[ci]) break;
                 seen[ci] = true;
             }
-            const uint8_t* chunk = &data[chunk_abs];
+            chunkv = file.read_vec(chunk_abs, block_len);
+            if (chunkv.size() != block_len) break;
+            const uint8_t* chunk = chunkv.data();
             if (std::memcmp(chunk, "PMGL", 4) != 0) break;
 
             const uint32_t free_space = rd32LE(chunk + 4);
@@ -901,12 +909,12 @@ struct CHMBook::Impl {
         content_abs = data_off + cn->start;
         content_len = cn->length;
         frame_len = blk_len;
-        if (content_abs > data.size() || content_len > data.size() - content_abs) {
+        if (content_abs > file_size_ || content_len > file_size_ - content_abs) {
             dbg("content_range");
             if (chm_dbg_enabled())
-                std::fprintf(stderr, "  data_off=%llu cn.start=%llu cn.len=%llu filesize=%zu\n",
+                std::fprintf(stderr, "  data_off=%llu cn.start=%llu cn.len=%llu filesize=%llu\n",
                              (unsigned long long)data_off, (unsigned long long)cn->start,
-                             (unsigned long long)cn->length, data.size());
+                             (unsigned long long)cn->length, (unsigned long long)file_size_);
             return;
         }
 
@@ -928,10 +936,10 @@ struct CHMBook::Impl {
     bool read_section0(uint64_t start, uint64_t length, std::vector<uint8_t>& out) const {
         if (length > CHM_MAX_ENTRY) return false;
         const uint64_t abs = data_off + start;
-        if (abs > data.size() || length > data.size() - abs) return false;
-        out.assign(data.begin() + static_cast<ptrdiff_t>(abs),
-                   data.begin() + static_cast<ptrdiff_t>(abs + length));
-        return true;
+        if (length == 0) { out.clear(); return true; }
+        if (!file.range_ok(abs, length)) return false;
+        out = file.read_vec(abs, length);
+        return out.size() == length;
     }
 
     // ---------- 压缩段读取 ----------
@@ -959,19 +967,16 @@ struct CHMBook::Impl {
                 ? block_offsets[i + 1] : content_len;
             if (cend < cstart || cend - cstart > frame_len + 6144) return false;
             const uint64_t abs_off = content_abs + cstart;
-            if (abs_off > data.size() || cend - cstart > data.size() - abs_off)
+            if (!file.range_ok(abs_off, cend - cstart))
                 return false;
             // LZX 参考实现允许块末尾 16 位以内的悬空读（in_end_+2）；
             // 压缩块可能紧贴 CHM 文件结尾，这里补 2 字节 pad 防真实越界
-            std::vector<uint8_t> padded;
-            const uint8_t* src = data.data() + abs_off;
-            const size_t srcLen = static_cast<size_t>(cend - cstart);
-            if (srcLen >= 2) {
-                padded.assign(src, src + srcLen);
-                padded.push_back(0);
-                padded.push_back(0);
-                src = padded.data();
-            }
+            std::vector<uint8_t> padded = file.read_vec(abs_off, cend - cstart);
+            const size_t srcLen = padded.size();
+            if (srcLen < 2) return false;
+            padded.push_back(0);
+            padded.push_back(0);
+            const uint8_t* src = padded.data();
             if (!lzx.decompress(src,
                                 srcLen,
                                 dst.data(), dst.size()))
@@ -1380,16 +1385,11 @@ bool CHMBook::load(const std::string& path) {
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!f) return false;
-    const std::streamoff fsz = f.tellg();
-    if (fsz <= 0) return false;   // 容器大小上限已取消（按需加载口径）
-    f.seekg(0, std::ios::beg);
-    impl->data.resize(static_cast<size_t>(fsz));
-    f.read(reinterpret_cast<char*>(impl->data.data()), fsz);
-    if (!f) return false;
+    if (!impl->file.open(path8)) return false;
+    impl->file_size_ = impl->file.size();
+    if (impl->file_size_ < 0x60) { impl->file.close(); return false; }   // 容器大小上限已取消（按需加载口径）
 
-    if (!impl->parse_directory()) return false;
+    if (!impl->parse_directory()) { impl->file.close(); return false; }
     impl->init_compression();
 
     impl->book_path = path8;

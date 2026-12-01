@@ -19,8 +19,9 @@ struct PdfTocItem {
 // PDF 书籍：pdfium（pdfium.dll）运行期动态加载封装。
 // - LoadLibraryW + GetProcAddress 解析全部 FPDF_*（fpdfview / fpdf_bitmap /
 //   fpdf_doc / fpdf_text / fpdf_dataavail），链接期零依赖（不引入 .lib）
-// - 整本读入内存，经 fpdf_dataavail 通道（内存版 IsDataAvail 恒真）打开文档，
-//   DLL 缺少该组导出时回退 FPDF_LoadMemDocument
+// - 真流式：RandomAccessFile 句柄背衬，首选 FPDF_LoadCustomDocument 直挂
+//   FPDF_FILEACCESS 回调按需 Seek/Read；缺失时回退 fpdf_dataavail 通道；
+//   最旧 DLL 两者都缺才降级 FPDF_LoadMemDocument（整册读入，仅降级路径）
 // - 页面渲染：FPDF_RenderPageBitmap → BGRA → 内置 PNG 编码（stored deflate，
 //   无第三方代码），get_binary("#img=N") 返回第 N 页 PNG，get_string("#pN")
 //   返回单页 HTML（与 CBZBook 的页面服务约定一致）
