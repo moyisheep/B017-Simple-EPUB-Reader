@@ -14,54 +14,66 @@
   --hover:{{hover}};
 }
 *{margin:0;padding:0;box-sizing:border-box;}
-body{background:var(--bg);color:var(--text);line-height:1.7;padding:32px 20px;font-family:sans-serif;}
-.wrap{max-width:720px;margin:0 auto;}
-header{margin-bottom:24px;}
+body{background:var(--bg);color:var(--text);line-height:1.7;padding:150px 32px 56px;font-family:sans-serif;}
+.wrap{max-width:400px;margin:0 auto;}
+
+/* 标题：保留衬线；数据数字走 UI 无衬线 lining figures */
+header{margin-bottom:44px;}
 h1{font-size:22px;line-height:30px;font-weight:600;}
-.subtitle{font-size:12px;line-height:18px;color:var(--text2);margin-top:4px;}
-.section{margin-bottom:24px;}
-.section-title{font-size:16px;line-height:24px;font-weight:600;margin-bottom:12px;}
-.cont-card{display:block;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:16px;text-decoration:none;color:var(--text);}
-.cont-title{font-size:16px;line-height:24px;font-weight:600;}
-.cont-author{font-size:12px;line-height:18px;color:var(--text2);margin-top:4px;}
-.cont-meta{margin-top:8px;font-size:12px;line-height:18px;color:var(--text2);}
-.cont-resume{color:var(--accent);}
-.stats-row{display:flex;gap:24px 32px;flex-wrap:wrap;}
-.stat{min-width:120px;}
-.stat .num{font-size:16px;line-height:24px;font-weight:600;}
-.stat .label{font-size:12px;line-height:18px;color:var(--text2);margin-top:2px;}
-.row{display:block;border-bottom:1px solid var(--border);padding:10px 4px;text-decoration:none;color:var(--text);}
-.row:hover{background:var(--hover);}
-.row-title{font-size:14px;line-height:22px;}
-.row-meta{font-size:12px;line-height:18px;color:var(--text2);margin-top:2px;}
-.actions{display:flex;gap:12px;flex-wrap:wrap;}
-.btn{display:inline-block;padding:8px 16px;border-radius:8px;font-size:14px;line-height:22px;text-decoration:none;}
-.btn-primary{background:var(--accent);color:#FFFFFF;border:1px solid var(--accent);}
-.btn-ghost{background:transparent;color:var(--text);border:1px solid var(--border);}
-.empty{text-align:center;padding:32px 0;}
-.empty-title{font-size:16px;line-height:24px;font-weight:600;}
-.empty-text{font-size:14px;line-height:22px;color:var(--text2);margin:8px 0 16px;}
-.hint{margin-top:24px;text-align:center;font-size:12px;line-height:18px;color:var(--text2);}
+
+/* 主视觉：今日阅读大数字；caption 以 accent 克制点缀 */
+.hero{margin-bottom:8px;}
+.hero .caption{font-size:12px;line-height:18px;font-weight:600;color:var(--accent);margin-bottom:6px;}
+.hero .num{font-size:36px;line-height:48px;font-weight:600;color:var(--text);}
+.num{font-family:"Segoe UI","Helvetica Neue",sans-serif;}
+
+/* 账本：固定标签列 + 数值列左对齐，两组以 hairline 与间距分组，不垫底 */
+.ledger{margin-top:36px;}
+.group{border-top:1px solid var(--border);}
+.group + .group{margin-top:20px;}
+.row{display:block;width:100%;padding:13px 0;border-bottom:1px solid var(--border);}
+.row .label{display:inline-block;width:104px;font-size:14px;line-height:22px;color:var(--text2);}
+.row .value{display:inline-block;margin-left:16px;font-size:16px;line-height:22px;font-weight:600;color:var(--text);}
+.row.lead .value{font-size:18px;line-height:24px;}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>{{title}}</h1>
-    <div class="subtitle">{{subtitle}}</div>
   </header>
 
-  {{continue_block}}
+  <div class="hero">
+    <div class="caption">{{lab_today}}</div>
+    <div class="num">{{today_time}}</div>
+  </div>
 
-  {{stats_block}}
-
-  {{recent_block}}
-
-  {{actions_block}}
-
-  {{empty_block}}
-
-  <div class="hint">{{hint}}</div>
+  <div class="ledger">
+    <div class="group">
+      <div class="row lead">
+        <span class="label">{{sec_time}}</span>
+        <span class="value num">{{total_time}}</span>
+      </div>
+      <div class="row">
+        <span class="label">{{lab_books}}</span>
+        <span class="value num">{{book_count}}</span>
+      </div>
+    </div>
+    <div class="group">
+      <div class="row">
+        <span class="label">{{lab_month}}</span>
+        <span class="value num">{{month_time}}</span>
+      </div>
+      <div class="row">
+        <span class="label">{{lab_week}}</span>
+        <span class="value num">{{week_time}}</span>
+      </div>
+      <div class="row">
+        <span class="label">{{lab_last}}</span>
+        <span class="value num">{{last_time}}</span>
+      </div>
+    </div>
+  </div>
 </div>
 </body>
 </html>
