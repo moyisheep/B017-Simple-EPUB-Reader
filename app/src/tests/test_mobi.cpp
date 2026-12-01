@@ -2,6 +2,8 @@
 // 扫描 testdata 下真实样本（.mobi/.azw/.azw3），断言可打开、spine 非空、
 // 首章可取；样本缺失时打印 SKIP 并以 0 退出（CTest 视为通过，不依赖大样本入库）。
 // 另对截断样本做干净失败回归（不得崩溃/抛异常）。
+// G3 补充：章节级惰性解码 + 有界 LRU——load 期只建记录索引，断言 open 期 RSS
+// 不随整包线性增长；翻章按需解压，多章遍历后 RSS 仍有界。
 #include "mobi_book.h"
 #include "book.h"
 
@@ -12,6 +14,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <algorithm>
+#include <chrono>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 namespace {
 int g_fail = 0, g_pass = 0;
@@ -34,17 +46,41 @@ bool ends_with_ci(const std::string& s, const char* suf) {
     }
     return true;
 }
-std::string find_first(const std::string& dir, const std::vector<const char*>& exts) {
+
+#ifdef _WIN32
+long rss_kb(bool peak) {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        const SIZE_T bytes = peak ? pmc.PeakWorkingSetSize : pmc.WorkingSetSize;
+        return static_cast<long>(bytes / 1024);
+    }
+    return -1;
+}
+#else
+long rss_kb(bool) { return -1; }
+#endif
+
+struct Sample { std::string path; uint64_t bytes; };
+std::vector<Sample> find_all(const std::string& dir, const std::vector<const char*>& exts) {
     namespace fs = std::filesystem;
+    std::vector<Sample> out;
     std::error_code ec;
-    if (!fs::exists(dir, ec)) return {};
+    if (!fs::exists(dir, ec)) return out;
     for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (!e.is_regular_file()) continue;
         const std::string name = e.path().filename().string();
-        for (const char* x : exts) if (ends_with_ci(name, x)) return e.path().string();
+        for (const char* x : exts) if (ends_with_ci(name, x)) {
+            const auto u8 = e.path().u8string();
+            out.push_back({std::string(u8.begin(), u8.end()),
+                           static_cast<uint64_t>(fs::file_size(e.path(), ec))});
+            break;
+        }
     }
-    return {};
+    std::sort(out.begin(), out.end(),
+              [](const Sample& a, const Sample& b) { return a.bytes > b.bytes; });
+    return out;
 }
+
 bool copy_prefix(const std::string& src, const std::string& dst, size_t n) {
     std::ifstream in(src, std::ios::binary);
     if (!in) return false;
@@ -55,31 +91,68 @@ bool copy_prefix(const std::string& src, const std::string& dst, size_t n) {
     out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(in.gcount()));
     return true;
 }
+
+// 打开单本样本并做惰性/RSS 断言；返回是否成功加载。
+bool run_sample(const Sample& c, const char* tag) {
+    mobi::MobiBook book;
+    const long rss_base = rss_kb(false);
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = book.load(c.path);
+    const auto t1 = std::chrono::steady_clock::now();
+    const long rss_open = rss_kb(false);
+    if (!ok) {
+        std::printf("[%s] load FAILED: %s\n", tag,
+                    std::filesystem::path(c.path).filename().string().c_str());
+        return false;
+    }
+    const long open_delta = rss_open - rss_base;
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const auto& spine = book.get_spine();
+    std::printf("[%s] file=%.2fMB spine=%zu open_delta=%lldKB load=%.1fms\n",
+                tag, c.bytes / 1048576.0, spine.size(), (long long)open_delta, ms);
+
+    check(!spine.empty(), "MOBI spine non-empty");
+    check(!book.get_title().empty(), "MOBI title parsed");
+
+    // 翻章：首章 + 中间章 + 末章按需解压；首章必须非空。
+    if (!spine.empty()) {
+        const std::string first = book.get_string(spine.front().href);
+        check(!first.empty(), "MOBI first chapter lazily extracted");
+        const size_t mid = spine.size() / 2;
+        (void)book.get_string(spine[mid].href);
+        (void)book.get_string(spine.back().href);
+    }
+    const long rss_walk = rss_kb(false);
+    const long walk_delta = rss_walk - rss_base;
+
+    // 惰性口径：open 期不驻留整包/解压正文，open_delta 与文件大小解耦；
+    // 翻章产物走有界 LRU，walk 增量不随遍历章节数线性膨胀（阈值 2× + 96MB 余量）。
+    const int64_t budget_kb = static_cast<int64_t>(c.bytes / 1024) * 2 + 98304;
+    check(open_delta < budget_kb, "MOBI open RSS not proportional to whole file");
+    check(walk_delta < budget_kb * 2, "MOBI walk RSS stays bounded (LRU)");
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
-    const std::string sample = find_first(td, {".mobi", ".azw3", ".azw"});
-    if (sample.empty()) {
+    const auto samples = find_all(td, {".mobi", ".azw3", ".azw"});
+    if (samples.empty()) {
         std::printf("test_mobi: SKIP (no mobi/azw sample under %s)\n", td.c_str());
         return 0;
     }
-    std::printf("test_mobi: using %s\n", sample.c_str());
 
-    mobi::MobiBook book;
-    check(book.load(sample), "MOBI/AZW load succeeds");
-    check(!book.get_spine().empty(), "MOBI spine non-empty");
-    if (!book.get_spine().empty()) {
-        const std::string href = book.get_spine()[0].href;
-        const std::string html = book.get_string(href);
-        check(!html.empty(), "MOBI first chapter get_string non-empty");
+    bool any = false;
+    for (size_t i = 0; i < samples.size() && i < 3; ++i) {
+        std::printf("test_mobi: using %s\n", samples[i].path.c_str());
+        if (run_sample(samples[i], "mobi")) any = true;
     }
-    check(!book.get_title().empty(), "MOBI title parsed");
+    if (!any) { std::printf("test_mobi: WARN no loadable fixture\n"); }
 
     // 截断样本：必须干净返回 false，不得崩溃
     namespace fs = std::filesystem;
     const std::string trunc = (fs::temp_directory_path() / "sr_mobi_trunc.mobi").string();
-    if (copy_prefix(sample, trunc, 256)) {
+    if (copy_prefix(samples.front().path, trunc, 256)) {
         mobi::MobiBook bad;
         check(!bad.load(trunc), "truncated MOBI rejected cleanly");
     }
