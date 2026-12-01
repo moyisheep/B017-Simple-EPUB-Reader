@@ -35,7 +35,7 @@ enum class Cmd {
     // D7 排版
     LayoutParaSpace, LayoutIndent, LayoutJustify, LayoutOverride, LayoutOverrideFont,
     // 滚动/导航/刷新
-    AutoscrollToggle, AutoscrollFaster, AutoscrollSlower, NavBack, Reload,
+    AutoscrollToggle, AutoscrollFaster, AutoscrollSlower, AutoscrollPause, NavBack, Reload,
     // 排版微调（RenderHost 命令面直通）
     FontBigger, FontSmaller, FontReset,
     LineHeightUp, LineHeightDown, LineHeightReset,
@@ -69,6 +69,9 @@ struct Ui {
     std::function<void(const char*)> status; // 状态栏瞬时消息（UTF-8）
     std::function<void()>  view_reset_zoom;    // 容器缩放因子复位（ResetAll）
     std::function<void(bool)> enable_choose_font; // 字体菜单项可用性
+    // F8 自动滚屏「暂停但保留速度」：壳层驱动宿主 AutoScrollController 的
+    // manualPaused（不写 g_cfg.autoscroll_px，恢复后原速度继续）。
+    std::function<void()> autoscroll_pause_toggle;
 };
 
 void set_ui(Ui u);

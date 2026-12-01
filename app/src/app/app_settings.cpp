@@ -140,7 +140,26 @@ namespace {
 
         toml::table theme;
         theme.insert_or_assign("theme_id", s.theme_id);
+        // F7：主题模式 + 自定义三色（hex 字符串，空=未设置）。
+        theme.insert_or_assign("mode", s.theme_mode);
+        theme.insert_or_assign("custom_bg", s.custom_bg);
+        theme.insert_or_assign("custom_fg", s.custom_fg);
+        theme.insert_or_assign("custom_accent", s.custom_accent);
         doc.insert_or_assign("theme", std::move(theme));
+
+        // F14：阅读目标（秒；0=关闭）
+        toml::table goals;
+        goals.insert_or_assign("daily_sec", s.goal_daily_sec);
+        goals.insert_or_assign("weekly_sec", s.goal_weekly_sec);
+        doc.insert_or_assign("goals", std::move(goals));
+
+        // F12：最近打开 MRU（最近在前）与文件夹导入书架路径（去重保序）。
+        toml::array mruArray;
+        for (const auto& p : s.mru) mruArray.emplace_back(p);
+        doc.insert_or_assign("mru", std::move(mruArray));
+        toml::array shelfArray;
+        for (const auto& p : s.shelf_paths) shelfArray.emplace_back(p);
+        doc.insert_or_assign("shelf", std::move(shelfArray));
 
         toml::table statusbar;
         for (const char* k : kStatusKeys) {
@@ -245,6 +264,28 @@ namespace {
         const auto theme = doc["theme"];
         s.theme_id = theme["theme_id"].value_or<int>(-1);
         if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
+        // F7：主题模式（0 手动 / 1 跟随系统 / 2 自定义）与自定义三色。
+        s.theme_mode = std::clamp(theme["mode"].value_or<int>(0), 0, 2);
+        s.custom_bg = theme["custom_bg"].value_or<std::string>("");
+        s.custom_fg = theme["custom_fg"].value_or<std::string>("");
+        s.custom_accent = theme["custom_accent"].value_or<std::string>("");
+
+        // F14：阅读目标（缺省 0 = 关闭；钳制非负）
+        const auto goals = doc["goals"];
+        s.goal_daily_sec = std::max(0, goals["daily_sec"].value_or<int>(0));
+        s.goal_weekly_sec = std::max(0, goals["weekly_sec"].value_or<int>(0));
+
+        // F12：MRU / 书架路径数组（去空、保序；容量在 mru_store 层裁剪）。
+        s.mru.clear();
+        if (const auto* arr = doc["mru"].as_array())
+            for (const auto& e : *arr) {
+                if (auto v = e.value<std::string>(); v && !v->empty()) s.mru.push_back(*v);
+            }
+        s.shelf_paths.clear();
+        if (const auto* arr = doc["shelf"].as_array())
+            for (const auto& e : *arr) {
+                if (auto v = e.value<std::string>(); v && !v->empty()) s.shelf_paths.push_back(*v);
+            }
 
         const auto statusbar = doc["statusbar"];
         s.statusbar_items.clear();

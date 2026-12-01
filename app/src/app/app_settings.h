@@ -159,6 +159,23 @@ struct AppSettings {
     // C2：主题（0=light/1=sepia/2=dark/3=green/4=contrast；night_mode 为 dark 旧别名）
     int theme_id = 0;
 
+    // F7：主题模式（[theme] mode）：0=手动预设（theme_id）；1=跟随 Windows 深浅色；
+    // 2=自定义三色（custom_bg/fg/accent，hex）。auto 模式轮询系统外观并切换预设。
+    int theme_mode = 0;
+    std::string custom_bg;      // 自定义背景色 #rrggbb（空=未设置）
+    std::string custom_fg;      // 自定义前景（正文/主文字）色
+    std::string custom_accent;  // 自定义强调色
+
+    // F14：每日/每周阅读目标（秒；0 = 未设置/关闭），[goals] 段持久化。
+    int goal_daily_sec = 0;
+    int goal_weekly_sec = 0;
+
+    // F12：最近打开 MRU（[mru] 段，按最近在前；容量 mru_max 条）。
+    std::vector<std::string> mru;
+    int mru_max = 10;
+    // F12：文件夹扫描导入后登记的书架路径（[shelf] 段，去重保序）。
+    std::vector<std::string> shelf_paths;
+
     // S-1 阶段 1：标签集合（[tabs] 段持久化）。元素顺序即标签栏顺序；
     // 启动恢复时按 last_active_us 最大者作为激活标签。
     std::vector<TabSession> tabs;

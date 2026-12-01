@@ -158,6 +158,11 @@ bool execute(Cmd c)
         g_cfg.autoscroll_px = std::max(g_cfg.autoscroll_px - 100, 0);
         g_cfg.save_global();
         return true;
+    case Cmd::AutoscrollPause:
+        // 运行态暂停/恢复：速度值 g_cfg.autoscroll_px 保持不变，由壳层 Ui 钩子
+        // 切换宿主控制器 manualPaused；未注册钩子的平台按空操作跳过。
+        if (s_ui.autoscroll_pause_toggle) s_ui.autoscroll_pause_toggle();
+        return true;
     case Cmd::NavBack:
         if (s_ui.doc_nav_back) s_ui.doc_nav_back();
         return true;
