@@ -1,0 +1,562 @@
+// ============================================================
+// SkiaMetrics.cpp —— render::IMetrics 的 Skia 实现（batch26 / 步骤 5 阶段 A）
+// 字体登记表（hFont → SkiaFontRec）为本 TU 全局态：SkiaMetrics 写、
+// SkiaRenderTarget 读（metrics 登记、target 查询模式）。
+// Skia 134：typeface 解析统一走 SkFontMgr（MakeFromName/MakeDefault 已移除）。
+//   Windows: SkFontMgr_New_DirectWrite；Linux: SkFontMgr_New_FontConfig(nullptr)。
+// ============================================================
+#include "SkiaMetrics.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+#include "include/core/SkData.h"
+#include "include/core/SkFont.h"
+#include "include/core/SkFontMetrics.h"
+#include "include/core/SkFontMgr.h"
+#include "include/core/SkFontStyle.h"
+#include "include/core/SkFontTypes.h"
+#include "include/core/SkStream.h"
+
+#include "../Platform/Platform.h"
+
+#if defined(_WIN32)
+#include "include/ports/SkTypeface_win.h"
+#else
+#include "include/ports/SkFontMgr_fontconfig.h"
+#endif
+
+namespace render {
+
+namespace {
+
+// ---- 平台默认字体管理器（惰性单例；Skia 134 无全局 RefDefault）----
+const sk_sp<SkFontMgr>& default_font_mgr()
+{
+    static const sk_sp<SkFontMgr> mgr = []() -> sk_sp<SkFontMgr> {
+#if defined(_WIN32)
+        return SkFontMgr_New_DirectWrite();
+#else
+        // nullptr => fontconfig 默认配置（系统字体全量可见）
+        return SkFontMgr_New_FontConfig(nullptr);
+#endif
+    }();
+    return mgr;
+}
+
+// ---- 字体族拆分（逗号分隔；去引号）----
+std::vector<std::string> split_families(const std::string& src)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : src) {
+        if (c == ',') {
+            if (!cur.empty()) out.push_back(cur);
+            cur.clear();
+        } else if (c == '\'' || c == '"') {
+            continue;
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    // 去首尾空格
+    for (auto& s : out) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    }
+    return out;
+}
+
+bool icase_eq(const std::string& a, const std::string& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+}
+
+// CJK 字体族语义判定：族名本身含 CJK 字符（雅黑/宋体…）或常见 Windows CJK
+// 字体英文别名（Microsoft YaHei/SimSun/SimHei/KaiTi/FangSong/MingLiU…）。
+bool is_cjk_family(const std::string& family)
+{
+    static const char* kCjkKeywords[] = {"yahei", "simsun", "simhei", "kaiti",
+                                         "fangsong", "mingliu", "dengxian",
+                                         "宋", "雅黑", "黑", "楷", "仿宋", "明"};
+    std::string low = family;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* k : kCjkKeywords) {
+        if (low.find(k) != std::string::npos) return true;
+    }
+    // 任意 CJK 码点（CJK 统一表意/兼容区块粗判）
+    for (size_t i = 0; i < family.size();) {
+        unsigned char c = static_cast<unsigned char>(family[i]);
+        if (c < 0x80) { ++i; continue; }
+        if ((c & 0xE0) == 0xC0) {
+            std::uint32_t cp = c & 0x1F;
+            int n = 1;
+            while (i + n < family.size() && (static_cast<unsigned char>(family[i + n]) & 0xC0) == 0x80) {
+                cp = (cp << 6) | (static_cast<unsigned char>(family[i + n]) & 0x3F);
+                ++n;
+            }
+            if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+                (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x3040 && cp <= 0x30FF))
+                return true;
+            i += n;
+        } else {
+            ++i;
+        }
+    }
+    return false;
+}
+
+SkFontStyle to_sk_style(const litehtml::font_description& descr)
+{
+    const int weight = std::clamp(descr.weight, 100, 900);
+    SkFontStyle::Slant slant = SkFontStyle::kUpright_Slant;
+    // litehtml::font_style 仅 normal/italic 两值（无 oblique），斜体统一走 kItalic_Slant
+    if (descr.style == litehtml::font_style_italic) slant = SkFontStyle::kItalic_Slant;
+    return SkFontStyle(weight, SkFontStyle::kNormal_Width, slant);
+}
+
+// ---- hFont 登记表 ----
+struct FontRegistry
+{
+    // P2-13：值为 shared_ptr<SkiaFontRec>；lookup_font 按值返回共享所有权，
+    // 解锁后调用方持有的副本仍保活记录，并发 erase/重哈希不会造成悬垂。
+    std::unordered_map<litehtml::uint_ptr, std::shared_ptr<skia_detail::SkiaFontRec>> map;
+    litehtml::uint_ptr next = 1;
+};
+
+// 进程级字体登记表/互斥锁：生命周期必须覆盖所有 litehtml 文档的析构——
+// document::~document 会回调 delete_font→unregister_font（需 lock + map.erase）。
+// 若用函数内 static 容器/锁，退出阶段它们可能先于持有 document 的全局 HostState
+// 被析构（跨 TU 静态对象析构顺序不确定），随后 erase/lock 访问已销毁对象而触发
+// c0000005（静态析构顺序导致的同类缺陷）。故改为堆上永不
+// 释放的单例：函数内 static 仅持有指针（其析构不 delete 堆对象），存活到进程结束
+// 由 OS 回收，彻底消除静态析构顺序灾难。
+FontRegistry& font_registry()
+{
+    static auto* reg = new FontRegistry();
+    return *reg;
+}
+
+std::mutex& font_registry_mutex()
+{
+    static auto* mtx = new std::mutex();
+    return *mtx;
+}
+
+} // namespace
+
+namespace skia_detail {
+
+std::shared_ptr<const SkiaFontRec> lookup_font(litehtml::uint_ptr hFont)
+{
+    if (!hFont) return nullptr;
+    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    auto& reg = font_registry();
+    auto it = reg.map.find(hFont);
+    // 锁内拷贝 shared_ptr（引用计数 +1）后即解锁；返回对象生命周期独立于 map，
+    // 调用方在锁外使用安全（P2-13）。
+    return it == reg.map.end() ? nullptr : it->second;
+}
+
+std::string make_width_cache_key(std::uint32_t typeface_unique_id, float size_px,
+                                 bool faux_bold, bool faux_italic, const char* text)
+{
+    // P2-3：稳定键 = 字体唯一 ID（Skia 进程内不回收复用）+ 字号 + 仿真样式 + 文本。
+    // 不使用 SkTypeface 裸指针地址：typeface 释放后新对象可能复用同一地址，旧键会
+    // 命中陈旧宽度（地址复用污染）。faux 标志纳入键，避免合成粗/斜体度量差异串键。
+    std::string key;
+    key.reserve(40 + (text ? std::strlen(text) : 0));
+    key += std::to_string(static_cast<unsigned long long>(typeface_unique_id));
+    key += '|';
+    key += std::to_string(size_px);
+    key += '|';
+    key += faux_bold ? '1' : '0';
+    key += faux_italic ? '1' : '0';
+    key += '|';
+    if (text) key.append(text);
+    return key;
+}
+
+litehtml::uint_ptr register_font(skia_detail::SkiaFontRec rec)
+{
+    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    auto& reg = font_registry();
+    const litehtml::uint_ptr h = reg.next++;
+    reg.map[h] = std::make_shared<skia_detail::SkiaFontRec>(std::move(rec));
+    return h;
+}
+
+void unregister_font(litehtml::uint_ptr hFont)
+{
+    if (!hFont) return;
+    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    font_registry().map.erase(hFont);
+}
+
+void clear_font_registry()
+{
+    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    auto& reg = font_registry();
+    reg.map.clear();
+    reg.next = 1;
+}
+
+sk_sp<SkTypeface> default_typeface(SkFontStyle style)
+{
+    const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+    if (!mgr) return nullptr;
+    // matchFamilyStyle(nullptr) 在部分后端（DWrite/FontConfig）可能返回 null；
+    // 先按跨平台常见具体族名解析，再退回 nullptr 默认族，避免空字面导致字形不落墨。
+    for (const char* fam : {"DejaVu Sans", "Arial", "Segoe UI", "Times New Roman"}) {
+        if (auto tf = mgr->matchFamilyStyle(fam, style)) return tf;
+    }
+    return mgr->matchFamilyStyle(nullptr, style);
+}
+
+// ---- CJK 字形覆盖回退（batch32）----
+namespace {
+
+// UTF-8 逐码点扫描：是否含需要覆盖检查的码点（CJK 标点/假名/统一表意/
+// 兼容表意/全角形式；0x2000 起的 dash/引号也在列——部分西文字面缺这些）
+bool text_needs_coverage_check(const char* text)
+{
+    for (size_t i = 0; text[i]; ) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) { ++i; continue; }
+        std::uint32_t cp = 0; int n = 0;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 1; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 2; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 3; }
+        else { ++i; continue; }
+        bool ok = true;
+        for (int k = 1; k <= n; ++k) {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        }
+        if (!ok) { ++i; continue; }
+        if ((cp >= 0x2000 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+            (cp >= 0xFF00 && cp <= 0xFFEF))
+            return true;
+        i += static_cast<size_t>(n) + 1;
+    }
+    return false;
+}
+
+// 收集待查码点（≥0x2000 的全部非 ASCII；latin 扩展等多数西文字面已覆盖，
+// 缺了同样该回退——一次 unicharsToGlyphs 全查）
+size_t collect_codepoints(const char* text, std::vector<SkUnichar>& cps)
+{
+    cps.clear();
+    for (size_t i = 0; text[i]; ) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) { ++i; continue; }
+        std::uint32_t cp = 0; int n = 0;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 1; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 2; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 3; }
+        else { ++i; continue; }
+        bool ok = true;
+        for (int k = 1; k <= n; ++k) {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        }
+        if (!ok) { ++i; continue; }
+        if (cp >= 0x2000) cps.push_back(static_cast<SkUnichar>(cp));
+        i += static_cast<size_t>(n) + 1;
+    }
+    return cps.size();
+}
+
+std::mutex& cjk_fallback_mutex()
+{
+    static std::mutex mtx;
+    return mtx;
+}
+
+sk_sp<SkTypeface>& cjk_fallback_slot()
+{
+    static sk_sp<SkTypeface> tf;   // 进程级 CJK 兜底字面（常规体，含解析失败=nullptr）
+    return tf;
+}
+
+bool& cjk_fallback_resolved()
+{
+    static bool resolved = false;
+    return resolved;
+}
+
+} // namespace
+
+sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text)
+{
+    if (!tf || !text || !*text) return nullptr;
+    if (!text_needs_coverage_check(text)) return nullptr;
+
+    std::vector<SkUnichar> cps;
+    if (collect_codepoints(text, cps) == 0) return nullptr;
+    std::vector<SkGlyphID> gid(cps.size(), 0);
+    tf->unicharsToGlyphs(cps.data(), static_cast<int>(cps.size()), gid.data());
+    bool missing = false;
+    for (const SkGlyphID g : gid) {
+        if (g == 0) { missing = true; break; }
+    }
+    if (!missing) return nullptr;
+
+    // 覆盖不全 → 进程级 CJK 兜底字面（解析一次；跨度量/绘制线程复用）
+    std::lock_guard<std::mutex> lk(cjk_fallback_mutex());
+    if (!cjk_fallback_resolved()) {
+        cjk_fallback_resolved() = true;
+        const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+        if (mgr) {
+            // Windows 常见 CJK 字面 → Linux 常见 CJK 字面 → 系统默认
+            for (const char* fam : {"Microsoft YaHei", "Microsoft YaHei UI", "SimSun",
+                                    "PingFang SC", "Noto Sans CJK SC", "Noto Sans CJK",
+                                    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei"}) {
+                auto cand = mgr->matchFamilyStyle(fam, SkFontStyle::Normal());
+                if (cand) { cjk_fallback_slot() = std::move(cand); break; }
+            }
+            if (!cjk_fallback_slot()) cjk_fallback_slot() = mgr->matchFamilyStyle(nullptr, SkFontStyle::Normal());
+        }
+    }
+    return cjk_fallback_slot();
+}
+
+} // namespace skia_detail
+
+// ------------------------------------------------------------
+// SkiaMetrics::Impl —— 私有字体集合 + 文本宽度缓存
+// ------------------------------------------------------------
+struct SkiaMetrics::Impl
+{
+    std::vector<sk_sp<SkTypeface>> private_fonts;   // add_private_font_* 登记（先于系统族）
+    std::unordered_map<std::string, litehtml::pixel_t> width_cache;
+    std::string default_font_name = "DejaVu Sans";
+    // 族名全部未命中时的缓存默认字面（按默认族名解析；matchFamilyStyle(nullptr)
+    // 在部分 Skia 后端（DWrite）可能返回 null，故先按名解析，再退系统默认）。
+    sk_sp<SkTypeface> default_tf;
+    // EPUB @font-face 别名索引（batch31）：family → 字体文件路径；路径 → 已加载
+    // typeface 缓存（同一文件只解析一次，create_font 高频调用不至于反复读盘）
+    render::FontAliasMap alias;
+    std::unordered_map<std::string, sk_sp<SkTypeface>> alias_file_cache;
+};
+
+SkiaMetrics::SkiaMetrics() : m_impl(std::make_unique<Impl>()) {}
+SkiaMetrics::~SkiaMetrics() = default;
+
+void SkiaMetrics::set_font_alias_map(const FontAliasMap* map)
+{
+    m_impl->alias.clear();
+    m_impl->alias_file_cache.clear();
+    if (map) m_impl->alias = *map;   // 拷贝（容器换书后重新注入）
+}
+
+void SkiaMetrics::clear_private_fonts()
+{
+    m_impl->private_fonts.clear();
+    m_impl->alias.clear();
+    m_impl->alias_file_cache.clear();
+}
+
+litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& descr,
+                                            litehtml::font_metrics* fm)
+{
+    if (!fm) return 0;
+    const float sz = (static_cast<float>(descr.size) > 0.0f)
+        ? static_cast<float>(descr.size) : 16.0f;
+    const SkFontStyle want = to_sk_style(descr);
+    const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+
+    // 1) 字面解析：书内私有字体优先（按族名匹配），否则按系统字体族走 mgr；
+    //    仍未命中时查 @font-face 别名索引（batch31：CSS 族名 ≠ 字体内部族名的场景）
+    sk_sp<SkTypeface> tf;
+    bool matched = false;
+    for (const std::string& fam : split_families(descr.family)) {
+        for (const sk_sp<SkTypeface>& p : m_impl->private_fonts) {
+            SkString name;
+            p->getFamilyName(&name);
+            if (icase_eq(name.c_str(), fam)) { tf = p; matched = true; break; }
+        }
+        if (matched) break;
+        // 显式 @font-face 别名优先于系统匹配：DWrite/Freetype 对未知族名的
+        // matchFamilyStyle 常返回非空回退字面，若先系统匹配会提前命中、使别名落空。
+        if (auto it = m_impl->alias.find(fam); it != m_impl->alias.end()) {
+            for (const std::string& path : it->second) {
+                auto& cached = m_impl->alias_file_cache[path];
+                if (!cached) {
+                    // 与 add_private_font_file 同口径：文件读入内存走 makeFromStream
+                    //（Windows DWrite 后端的 SkFontMgr 不保证支持 makeFromFile）
+                    std::ifstream f(path, std::ios::binary);
+                    if (!f) continue;
+                    std::vector<std::uint8_t> bytes(
+                        (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (bytes.empty()) continue;
+                    auto stream = SkMemoryStream::MakeCopy(bytes.data(), bytes.size());
+                    if (!stream) continue;
+                    cached = mgr ? mgr->makeFromStream(std::move(stream), 0) : nullptr;
+                }
+                if (cached) { tf = cached; matched = true; break; }
+            }
+        }
+        if (matched) break;
+        tf = mgr ? mgr->matchFamilyStyle(fam.c_str(), want) : nullptr;
+        if (tf) break;
+    }
+    // 2) 族名全部未命中时的兜底：先按缓存默认族名解析并缓存默认字面；
+    //    matchFamilyStyle(nullptr) 在部分后端可能返回 null，不能作为唯一兜底。
+    if (!tf && mgr) {
+        const bool familyLooksCjk = is_cjk_family(descr.family);
+        if (familyLooksCjk) {
+            for (const char* cjk : {"Noto Sans CJK SC", "Noto Sans CJK",
+                                    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei"}) {
+                tf = mgr->matchFamilyStyle(cjk, want);
+                if (tf) break;
+            }
+        }
+        if (!tf) {
+            if (!m_impl->default_tf) {
+                m_impl->default_tf = mgr->matchFamilyStyle(m_impl->default_font_name.c_str(), want);
+                if (!m_impl->default_tf) m_impl->default_tf = mgr->matchFamilyStyle(nullptr, want);
+            }
+            tf = m_impl->default_tf;
+        }
+    }
+
+    // 2) 仿真粗/斜体（batch22 缺口 #4）：字面风格不满足请求时合成
+    skia_detail::SkiaFontRec rec;
+    rec.typeface = tf;
+    rec.size = sz;
+    if (tf) {
+        const SkFontStyle got = tf->fontStyle();
+        rec.faux_bold = (want.weight() >= 600 && got.weight() < 600);
+        rec.faux_italic = (want.slant() != SkFontStyle::kUpright_Slant &&
+                           got.slant() == SkFontStyle::kUpright_Slant);
+    }
+
+    // 3) 度量填充（SkFontMetrics → litehtml font_metrics，正号约定与 D2D/SW 一致）
+    SkFont font(tf, sz);
+    SkFontMetrics m;
+    font.getMetrics(&m);
+    fm->font_size = litehtml::pixel_t(sz);
+    fm->ascent    = litehtml::pixel_t(-m.fAscent);                 // 基线上方，正
+    fm->descent   = litehtml::pixel_t(m.fDescent);                 // 基线下方，正
+    fm->height    = litehtml::pixel_t(-m.fAscent + m.fDescent);
+    if (static_cast<float>(fm->height) <= 0.0f) fm->height = litehtml::pixel_t(sz * 1.2f);
+    fm->x_height  = litehtml::pixel_t(m.fXHeight > 0 ? m.fXHeight : sz * 0.5f);
+    fm->ch_width  = litehtml::pixel_t(sz * 0.6f);
+    fm->sub_shift = litehtml::pixel_t(sz / 5.0f);
+    fm->super_shift = litehtml::pixel_t(sz / 3.0f);
+    fm->draw_spaces = true;
+
+    rec.ascent = static_cast<float>(fm->ascent);
+
+    // A2-1：text-decoration 随字体句柄登记（线条绘制在 SkiaRenderTarget::draw_text）。
+    rec.decoration_line = descr.decoration_line;
+    rec.decoration_style = static_cast<int>(descr.decoration_style);
+    rec.decoration_thickness = descr.decoration_thickness.is_predefined()
+        ? 0.0f : descr.decoration_thickness.val();
+    rec.decoration_color = descr.decoration_color;
+
+    return skia_detail::register_font(std::move(rec));
+}
+
+void SkiaMetrics::delete_font(litehtml::uint_ptr hFont)
+{
+    skia_detail::unregister_font(hFont);
+}
+
+litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr hFont)
+{
+    if (!text || !*text || !hFont) return 0;
+    const auto rec = skia_detail::lookup_font(hFont);
+    if (!rec) return 0;
+
+    // batch32：CJK 覆盖回退——换字面后度量与绘制（draw_text 同 helper）保持一致，
+    // 缓存键按生效字面区分
+    const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
+    const SkTypeface* use_tf = tf_swap ? tf_swap.get() : rec->typeface.get();
+    // P2-3：键用 SkTypeface uniqueID（地址无关、进程内不回收），并纳入仿真粗/斜体。
+    const std::uint32_t tf_id = use_tf ? use_tf->uniqueID() : 0u;
+    const std::string use_key = skia_detail::make_width_cache_key(
+        tf_id, rec->size, rec->faux_bold, rec->faux_italic, text);
+    if (auto it = m_impl->width_cache.find(use_key); it != m_impl->width_cache.end())
+        return it->second;
+
+    SkFont font(tf_swap ? tf_swap : rec->typeface, rec->size);
+    font.setEdging(SkFont::Edging::kAntiAlias);
+    font.setSubpixel(true);
+    if (rec->faux_bold) font.setEmbolden(true);
+    if (rec->faux_italic) font.setSkewX(kSkiaFauxItalicSkew);
+
+    const float w = font.measureText(text, std::strlen(text), SkTextEncoding::kUTF8);
+    const litehtml::pixel_t pw = litehtml::pixel_t(w);
+    if (m_impl->width_cache.size() > 8192) m_impl->width_cache.clear();
+    m_impl->width_cache.emplace(use_key, pw);
+    return pw;
+}
+
+litehtml::pixel_t SkiaMetrics::pt_to_px(float pt) const { return pt * 96.0f / 72.0f; }
+litehtml::pixel_t SkiaMetrics::get_default_font_size() const { return litehtml::pixel_t(16.0f); }
+const char* SkiaMetrics::get_default_font_name() const { return m_impl->default_font_name.c_str(); }
+
+bool SkiaMetrics::add_private_font_memory(const std::uint8_t* data, std::size_t size)
+{
+    if (!data || size == 0) return false;
+    const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+    if (!mgr) return false;
+    // mgr->makeFromStream：Linux 走 freetype，Windows 走 DWrite，内存字体与
+    // DWriteMetrics 的 InMemoryFontFile 同语义
+    auto stream = SkMemoryStream::MakeCopy(data, size);
+    if (!stream) return false;
+    auto tf = mgr->makeFromStream(std::move(stream), 0);
+    if (!tf) return false;
+    m_impl->private_fonts.push_back(std::move(tf));
+    return true;
+}
+
+bool SkiaMetrics::add_private_font_file(const char* utf8_path)
+{
+    if (!utf8_path || !*utf8_path) return false;
+    const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+    if (!mgr) return false;
+    // UTF-8 路径经 platform 层转原生路径读入内存，再走 makeFromStream
+    //（与别名表别名缓存同口径；规避 Windows 窄路径按 ANSI 解释丢字符）。
+    std::ifstream f(plat::fs_path_from_utf8(utf8_path), std::ios::binary);
+    if (!f) return false;
+    std::vector<std::uint8_t> bytes(
+        (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (bytes.empty()) return false;
+    auto stream = SkMemoryStream::MakeCopy(bytes.data(), bytes.size());
+    if (!stream) return false;
+    auto tf = mgr->makeFromStream(std::move(stream), 0);
+    if (!tf) return false;
+    m_impl->private_fonts.push_back(std::move(tf));
+    return true;
+}
+
+void SkiaMetrics::reset_font_cache()
+{
+    // 只清文本宽度缓存；hFont 登记表由元素生命周期经 delete_font→unregister_font
+    // 回收。此处绝不能 clear_font_registry()：render 与后续 draw 之间元素仍持有旧句柄，
+    // 清空会使 draw_text 查表落空、回落默认字面导致正文不可见（P3b 回归）。
+    m_impl->width_cache.clear();
+}
+
+std::unique_ptr<IMetrics> create_skia_metrics()
+{
+    return std::make_unique<SkiaMetrics>();
+}
+
+} // namespace render

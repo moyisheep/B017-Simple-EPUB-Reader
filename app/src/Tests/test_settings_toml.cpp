@@ -1,0 +1,343 @@
+// batch23：设置持久化 TOML 引擎回归
+//   1) roundtrip：全 section 写→读→值相等（含 UTF-8 字体名 / [statusbar]）
+//   2) defaults：无配置文件时套全默认值
+// 测试目录经 SR_SETTINGS_DIR 隔离；旧 INI 迁移链路已退役，TOML 为唯一配置源。
+
+#include "../App/AppSettings.h"
+#include "../Stats/StatsCsv.h"
+#include "../Platform/Platform.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+namespace fs = std::filesystem;
+
+static int g_fail = 0;
+#define CHECK(cond) do { if (!(cond)) { \
+    std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
+} } while (0)
+
+static void set_settings_dir(const fs::path& dir)
+{
+    const std::string p = dir.lexically_normal().generic_string();
+    plat::set_env("SR_SETTINGS_DIR", p.c_str());
+}
+
+static fs::path test_dir(const char* name)
+{
+    fs::path dir = fs::temp_directory_path() / name;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+static void fill_all(AppSettings& s)
+{
+    // [view]
+    s.night_mode = 0;   // 0 才能验证 background 自定义值
+    s.page_mode = 1;
+    s.ui_lang = 2;
+    s.page_preset = 1;
+    s.enableCSS = false;
+    s.enableJS = true;
+    s.enableEPUBFonts = false;
+    s.enableGlobalCSS = false;
+    s.enableScrollAnimation = true;
+    s.enableHoverPreview = false;
+    s.enableClickPreview = false;
+    s.enableCustomFont = true;
+    s.enableFontRealtimePreview = false;
+    s.displayTOC = false;
+    s.displayStatusBar = false;
+    s.displayMenuBar = false;
+    s.displayScrollBar = false;
+    s.displayFrameRate = false;
+    s.autoscroll_px = 55;
+    // [comic]
+    s.comic_rtl = true;
+    s.comic_fit_width = false;
+    // [typography]
+    s.font_size = 22;
+    s.line_height = 1.75f;
+    s.document_width = 720;
+    s.page_w_mm = 216;
+    s.page_h_mm = 279;
+    s.page_margin_mm = 12;
+    s.tooltip_width = 640;
+    s.font_name = "微软雅黑";   // UTF-8 中文
+    s.background_color = Color4F{ 10.0f / 255.0f, 20.0f / 255.0f, 30.0f / 255.0f, 1.0f };
+    s.paragraph_spacing_px = 7;
+    s.first_line_indent_em = 2.25f;
+    s.text_align_justify = true;
+    s.body_font_override = true;
+    s.body_font_family_override = true;
+    // [window]
+    s.win_x = 11; s.win_y = 22; s.win_w = 800; s.win_h = 600; s.win_maximized = true;
+    // [theme]
+    s.theme_id = 3;
+    // [statusbar]
+    s.statusbar_items.clear();
+    s.statusbar_items["info"] = 0;
+    s.statusbar_items["progress"] = 0;
+    s.statusbar_items["current"] = 1;
+    s.statusbar_items["format"] = 0;
+    s.statusbar_items["hover_text"] = 0;
+    // E4 [keys]：快捷键自定义（覆盖 + 禁用两种形态）；A4-9 表内动作名一并回环。
+    s.keys["font_bigger"] = "Ctrl+Q";
+    s.keys["tab_close"] = "";        // 空串 = 禁用
+    s.keys["open"] = "Ctrl+P";
+    s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
+    // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
+    s.restore_last_tabs = true;
+    // P5 [storage]：自定义数据保存位置（含中文/空格路径回环）
+    s.data_dir = "D:/Books/SimpleReader 数据";
+    // N3 [background]：自定义背景图（含中文路径回环；居中模式；压暗 0.75）
+    s.bg_image_path = "D:/Books/背景图.png";
+    s.bg_image_mode = 2;
+    s.bg_image_dim = 0.75f;
+}
+
+static void verify_all(const AppSettings& a, const AppSettings& b)
+{
+    CHECK(a.night_mode == b.night_mode);
+    CHECK(a.page_mode == b.page_mode);
+    CHECK(a.ui_lang == b.ui_lang);
+    CHECK(a.page_preset == b.page_preset);
+    CHECK(a.enableCSS == b.enableCSS);
+    CHECK(a.enableJS == b.enableJS);
+    CHECK(a.enableEPUBFonts == b.enableEPUBFonts);
+    CHECK(a.enableGlobalCSS == b.enableGlobalCSS);
+    CHECK(a.enableScrollAnimation == b.enableScrollAnimation);
+    CHECK(a.enableHoverPreview == b.enableHoverPreview);
+    CHECK(a.enableClickPreview == b.enableClickPreview);
+    CHECK(a.enableCustomFont == b.enableCustomFont);
+    CHECK(a.enableFontRealtimePreview == b.enableFontRealtimePreview);
+    CHECK(a.displayTOC == b.displayTOC);
+    CHECK(a.displayStatusBar == b.displayStatusBar);
+    CHECK(a.displayMenuBar == b.displayMenuBar);
+    CHECK(a.displayScrollBar == b.displayScrollBar);
+    CHECK(a.displayFrameRate == b.displayFrameRate);
+    CHECK(a.autoscroll_px == b.autoscroll_px);
+    CHECK(a.comic_rtl == b.comic_rtl);
+    CHECK(a.comic_fit_width == b.comic_fit_width);
+    CHECK(a.font_size == b.font_size);
+    CHECK(a.line_height == b.line_height);
+    CHECK(a.document_width == b.document_width);
+    CHECK(a.page_w_mm == b.page_w_mm);
+    CHECK(a.page_h_mm == b.page_h_mm);
+    CHECK(a.page_margin_mm == b.page_margin_mm);
+    CHECK(a.tooltip_width == b.tooltip_width);
+    CHECK(a.font_name == b.font_name);
+    CHECK(static_cast<int>(a.background_color.r * 255.0f + 0.5f) ==
+          static_cast<int>(b.background_color.r * 255.0f + 0.5f));
+    CHECK(static_cast<int>(a.background_color.g * 255.0f + 0.5f) ==
+          static_cast<int>(b.background_color.g * 255.0f + 0.5f));
+    CHECK(static_cast<int>(a.background_color.b * 255.0f + 0.5f) ==
+          static_cast<int>(b.background_color.b * 255.0f + 0.5f));
+    CHECK(a.paragraph_spacing_px == b.paragraph_spacing_px);
+    CHECK(a.first_line_indent_em == b.first_line_indent_em);
+    CHECK(a.text_align_justify == b.text_align_justify);
+    CHECK(a.body_font_override == b.body_font_override);
+    CHECK(a.body_font_family_override == b.body_font_family_override);
+    CHECK(a.win_x == b.win_x);
+    CHECK(a.win_y == b.win_y);
+    CHECK(a.win_w == b.win_w);
+    CHECK(a.win_h == b.win_h);
+    CHECK(a.win_maximized == b.win_maximized);
+    CHECK(a.theme_id == b.theme_id);
+    static const char* const keys[] = {
+        "info", "progress", "current", "time", "font_name", "font_size",
+        "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
+    for (const char* k : keys)
+        CHECK(a.status_item_visible(k) == b.status_item_visible(k));
+    // E4 [keys]：覆盖值/禁用语义/多手势原样回环（按 a 侧集合对比，迁移用例可为空）
+    CHECK(a.keys.size() == b.keys.size());
+    for (const auto& [k, v] : a.keys)
+    {
+        const auto it = b.keys.find(k);
+        CHECK(it != b.keys.end() && it->second == v);
+    }
+    // B3 [session]：标签会话恢复开关原样回环
+    CHECK(a.restore_last_tabs == b.restore_last_tabs);
+    // P5 [storage]：自定义数据目录原样回环
+    CHECK(a.data_dir == b.data_dir);
+    // N3 [background]：背景图路径 / 模式 / 压暗系数原样回环（系数按百分位取整比对）
+    CHECK(a.bg_image_path == b.bg_image_path);
+    CHECK(a.bg_image_mode == b.bg_image_mode);
+    CHECK(static_cast<int>(a.bg_image_dim * 100.0f + 0.5f) ==
+          static_cast<int>(b.bg_image_dim * 100.0f + 0.5f));
+}
+
+static void test_roundtrip()
+{
+    const fs::path dir = test_dir("sr_settings_toml_roundtrip");
+    set_settings_dir(dir);
+
+    AppSettings a;
+    fill_all(a);
+    a.save_global();
+    CHECK(fs::exists(dir / "settings.toml"));
+
+    AppSettings b;
+    b.load_global();
+    verify_all(a, b);
+    std::printf("[ROUNDTRIP] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+static void test_defaults()
+{
+    const fs::path dir = test_dir("sr_settings_toml_defaults");
+    set_settings_dir(dir);
+
+    AppSettings a;
+    a.load_global();   // 无 toml/ini：全默认值
+    CHECK(a.font_size == 16);
+    CHECK(a.line_height == 1.5f);
+    CHECK(a.document_width == 600);
+    CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
+    CHECK(a.theme_id == 0);
+    CHECK(a.statusbar_items.size() == 12);
+    CHECK(a.status_item_visible("info"));
+    CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
+    CHECK(a.data_dir.empty());      // P5：默认空串 = 默认数据目录
+    CHECK(a.bg_image_path.empty()); // N3：默认无背景图
+    CHECK(a.bg_image_mode == 0);    // N3：默认平铺
+    CHECK(static_cast<int>(a.bg_image_dim * 100.0f + 0.5f) == 60); // N3：默认压暗 0.6
+    std::printf("[DEFAULTS] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+// P5：CSV 拼装回归——BOM / CRLF / RFC4180 转义 / 空数据表头 / 中文不丢字。
+static void test_csv()
+{
+    using namespace stats_csv;
+
+    // 1) 空报表：仍输出 BOM + 各段表头，不崩。
+    const std::string empty = build_report(Report{});
+    CHECK(empty.size() >= 3);
+    CHECK(empty.compare(0, 3, "\xEF\xBB\xBF") == 0);
+    CHECK(empty.find("section,overview") != std::string::npos);
+    CHECK(empty.find("section,books") != std::string::npos);
+    CHECK(empty.find("section,days") != std::string::npos);
+    CHECK(empty.find("\r\n") != std::string::npos);
+    CHECK(empty.find('\n') != std::string::npos);
+    // 空报表不得出现裸 LF（必须全部 CRLF）。
+    for (size_t i = 0; i + 1 < empty.size(); ++i)
+        if (empty[i] == '\n') CHECK(empty[i - 1] == '\r');
+
+    // 2) 转义：逗号 / 双引号 / 换行 / 中文。
+    Report r;
+    r.generatedAt = "2026-11-25 12:00:00";
+    r.totalSec = 3600;
+    BookRow b;
+    b.title = "三体, 全集 \"典藏\" 版";
+    b.author = "刘慈慈\n";
+    b.path = "D:/Books/a,b.epub";
+    b.totalSec = 1800;
+    b.openCount = 3;
+    b.totalWords = 120000;
+    b.lastRead = "2026-11-25";
+    r.books.push_back(b);
+    DayRow d; d.date = "2026-11-25"; d.sec = 600;
+    r.days.push_back(d);
+
+    const std::string csv = build_report(r);
+    CHECK(csv.compare(0, 3, "\xEF\xBB\xBF") == 0);
+    // 含逗号/引号/换行的字段必须被双引号包裹，内部引号翻倍。
+    CHECK(csv.find("\"三体, 全集 \"\"典藏\"\" 版\"") != std::string::npos);
+    CHECK(csv.find("\"刘慈慈\n\"") != std::string::npos);
+    CHECK(csv.find("\"D:/Books/a,b.epub\"") != std::string::npos);
+    // 中文 UTF-8 原样保留。
+    CHECK(csv.find("刘慈慈") != std::string::npos);
+    // 数值列落表。
+    CHECK(csv.find("3600") != std::string::npos);
+    CHECK(csv.find("120000") != std::string::npos);
+    CHECK(csv.find("2026-11-25") != std::string::npos);
+    std::printf("[CSV] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+// 旧 Settings.db（v1）九开关 → g_cfg 字段往返：写→落盘→重载逐键相等。
+static void test_legacy_switches_roundtrip()
+{
+    const fs::path dir = test_dir("sr_settings_toml_legacy_sw");
+    set_settings_dir(dir);
+
+    AppSettings a;
+    a.load_global();
+    a.enableEPUBFonts = false;
+    a.enableScrollAnimation = true;
+    a.enableHoverPreview = false;
+    a.enableClickPreview = false;
+    a.enableFontRealtimePreview = false;
+    a.displayTOC = false;
+    a.displayStatusBar = false;
+    a.displayScrollBar = false;
+    a.displayFrameRate = false;
+    a.save_global();
+
+    AppSettings b;
+    b.load_global();
+    CHECK(b.enableEPUBFonts == false);
+    CHECK(b.enableScrollAnimation == true);
+    CHECK(b.enableHoverPreview == false);
+    CHECK(b.enableClickPreview == false);
+    CHECK(b.enableFontRealtimePreview == false);
+    CHECK(b.displayTOC == false);
+    CHECK(b.displayStatusBar == false);
+    CHECK(b.displayScrollBar == false);
+    CHECK(b.displayFrameRate == false);
+    std::printf("[LEGACY_SWITCHES_ROUNDTRIP] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+// v1 Settings.db → TOML 合并：TOML 已显式存在的键不覆盖；缺失键才取旧库值。
+static void test_merge_legacy_settings()
+{
+    const fs::path dir = test_dir("sr_settings_toml_merge");
+    set_settings_dir(dir);
+    {
+        std::ofstream f(dir / "settings.toml", std::ios::binary);
+        f << "[view]\ndisplay_frame_rate = 0\n";
+    }
+
+    AppSettings a;
+    a.load_global();
+    LegacySettingsV1 legacy;
+    legacy.enableEPUBFonts = false;
+    legacy.enableScrollAnimation = true;
+    legacy.enableHoverPreview = false;
+    legacy.enableClickPreview = true;
+    legacy.enableFontRealtimePreview = false;
+    legacy.displayTOC = false;
+    legacy.displayStatusBar = true;
+    legacy.displayScrollBar = false;
+    legacy.displayFrameRate = true;   // TOML 显式钉为 0：不得被旧库值覆盖
+    a.mergeLegacySettings(legacy);
+
+    AppSettings b;
+    b.load_global();
+    CHECK(b.displayFrameRate == false);   // 显式值保留
+    CHECK(b.enableEPUBFonts == false);
+    CHECK(b.enableScrollAnimation == true);
+    CHECK(b.enableHoverPreview == false);
+    CHECK(b.enableClickPreview == true);
+    CHECK(b.enableFontRealtimePreview == false);
+    CHECK(b.displayTOC == false);
+    CHECK(b.displayStatusBar == true);
+    CHECK(b.displayScrollBar == false);
+    std::printf("[MERGE_LEGACY_SETTINGS] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+int main(int /*argc*/, char** /*argv*/)
+{
+    test_roundtrip();
+    test_defaults();
+    test_csv();
+    test_legacy_switches_roundtrip();
+    test_merge_legacy_settings();
+    std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

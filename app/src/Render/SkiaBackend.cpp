@@ -1,0 +1,854 @@
+// ============================================================
+// SkiaBackend.cpp —— render::IRenderTarget 的 Skia 实现（batch26 / 步骤 5 阶段 A）
+//
+// 离屏光栅（SkSurfaces::Raster→SkCanvas）：begin 分配/复用 Surface，绘制原语
+// 绘制原语覆盖渐变/圆角/边框/列表符号/文本，present 为无操作
+// （无交换链），snapshot_png 复用 stb 落盘。像素读回（rgba()/save_png）把
+// N32 premul 缓冲转 RGBA straight（离屏读回统一 RGBA straight 像素契约）。
+//
+// 注意：本 TU 在 SR skia 目标里定义 STB_IMAGE_WRITE_IMPLEMENTATION（Skia 为唯一
+// 渲染后端，不得与其他后端 TU 混链同一目标）。
+// ============================================================
+#include "SkiaBackend.h"
+#include "SkiaMetrics.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#include "include/core/SkBitmap.h"
+#include "include/core/SkCanvas.h"
+#include "include/core/SkColor.h"
+#include "include/core/SkData.h"
+#include "include/core/SkFont.h"
+#include "include/core/SkFontMetrics.h"
+#include "include/core/SkFontTypes.h"
+#include "include/core/SkImage.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkPaint.h"
+#include "include/core/SkPixmap.h"
+#include "include/core/SkPath.h"
+#include "include/core/SkPathEffect.h"
+#include "include/core/SkRRect.h"
+#include "include/core/SkRect.h"
+#include "include/core/SkStream.h"
+#include "include/core/SkSurface.h"
+#include "include/core/SkTextBlob.h"
+#include "include/effects/SkDashPathEffect.h"
+#include "include/effects/SkGradientShader.h"
+
+#if defined(__has_include)
+#if __has_include(<stb_image_write.h>)
+#define SR_SKIA_HAS_STB_WRITE 1
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+#endif
+#if __has_include(<stb_image.h>)
+#define SR_SKIA_HAS_STB_IMAGE 1
+#define STBI_NO_STDIO
+#include <stb_image.h>
+#endif
+#endif
+
+namespace render {
+
+namespace {
+
+inline SkColor to_sk(const litehtml::web_color& c)
+{
+    return SkColorSetARGB(c.alpha, c.red, c.green, c.blue);
+}
+
+inline SkPoint to_sk(const litehtml::pointF& p)
+{
+    return SkPoint::Make(p.x, p.y);
+}
+
+bool is_all_zero(const litehtml::border_radiuses& r)
+{
+    return static_cast<float>(r.top_left_x) <= 0.0f &&
+        static_cast<float>(r.top_left_y) <= 0.0f &&
+        static_cast<float>(r.top_right_x) <= 0.0f &&
+        static_cast<float>(r.top_right_y) <= 0.0f &&
+        static_cast<float>(r.bottom_right_x) <= 0.0f &&
+        static_cast<float>(r.bottom_right_y) <= 0.0f &&
+        static_cast<float>(r.bottom_left_x) <= 0.0f &&
+        static_cast<float>(r.bottom_left_y) <= 0.0f;
+}
+
+// 边框样式明暗调整（按亮度因子缩放）
+inline void adjust_side_color(const litehtml::web_color& in, float factor, litehtml::web_color& out)
+{
+    out.red   = static_cast<std::uint8_t>(std::clamp<float>(in.red * factor, 0.0f, 255.0f));
+    out.green = static_cast<std::uint8_t>(std::clamp<float>(in.green * factor, 0.0f, 255.0f));
+    out.blue  = static_cast<std::uint8_t>(std::clamp<float>(in.blue * factor, 0.0f, 255.0f));
+    out.alpha = in.alpha;
+}
+
+// 按 offset 升序排列的色标（渐变构造公用；offset 相等保持声明序）
+std::vector<const litehtml::background_layer::color_point*> sorted_stops(
+    const std::vector<litehtml::background_layer::color_point>& src)
+{
+    std::vector<const litehtml::background_layer::color_point*> out;
+    out.reserve(src.size());
+    for (const auto& cp : src) out.push_back(&cp);
+    std::stable_sort(out.begin(), out.end(),
+                     [](const auto* a, const auto* b) { return a->offset < b->offset; });
+    return out;
+}
+
+// 色标数组 → Skia colors/pos（colors 为 ARGB；litehtml straight alpha 直接 ARGB）
+void build_stop_arrays(const std::vector<const litehtml::background_layer::color_point*>& stops,
+                       std::vector<SkColor>& colors, std::vector<SkScalar>& pos)
+{
+    colors.reserve(stops.size());
+    pos.reserve(stops.size());
+    for (const auto* s : stops) {
+        colors.push_back(to_sk(s->color));
+        pos.push_back(std::clamp(s->offset, 0.0f, 1.0f));
+    }
+    // Skia 要求 pos 单调；相邻重复 pos 形成硬停（允许），但 SkGradientShader
+    // 要求严格逻辑：首个 pos 若 >0 以首色 CLAMP 兜底，无需调整。
+}
+
+} // namespace
+
+// ------------------------------------------------------------
+// Impl —— SkSurface/SkCanvas/SkImage 缓存
+// ------------------------------------------------------------
+struct SkiaRenderTarget::Impl
+{
+    sk_sp<SkSurface> surface;
+    sk_sp<SkImage> last_frame;                    // end() 快照（供 present/读回）
+    std::unordered_map<std::string, sk_sp<SkImage>> image_cache;   // draw_image URL 键缓存
+};
+
+SkiaRenderTarget::SkiaRenderTarget(int width_px, int height_px)
+    : m_impl(std::make_unique<Impl>())
+{
+    begin(width_px, height_px);
+}
+
+SkiaRenderTarget::~SkiaRenderTarget() = default;
+
+SkCanvas* SkiaRenderTarget::canvas() {
+    return (m_impl && m_impl->surface) ? m_impl->surface->getCanvas() : nullptr;
+}
+
+bool SkiaRenderTarget::begin(int width_px, int height_px) {
+    width_ = std::max(1, width_px);
+    height_ = std::max(1, height_px);
+    const bool need_rebuild =
+        !m_impl->surface ||
+        m_impl->surface->width() != width_ ||
+        m_impl->surface->height() != height_;
+    if (need_rebuild) {
+        // 显式 kRGBA_8888（不用 N32）：离屏读回契约 = RGBA straight，
+        // 且不同平台/构建配置下 N32 可能落到 BGRA（batch26 Linux 实测：R/B 互换）
+        m_impl->surface = SkSurfaces::Raster(
+            SkImageInfo::Make(width_, height_, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+        if (!m_impl->surface) return false;
+        pixels_.assign(static_cast<std::size_t>(width_) * height_ * 4, 255);
+    }
+    // begin：每帧重置变换与整幅缓冲（视觉一致）
+    SkCanvas* c = m_impl->surface->getCanvas();
+    c->restoreToCount(1);
+    c->clear(SK_ColorTRANSPARENT);   // clear_background 随后覆盖整幅
+    // P2-1：clear 改变了表面像素，标记读回缓冲脏（重建分支同样落到这里）。
+    pixels_dirty_ = true;
+    reset_transform();
+    return true;
+}
+
+void SkiaRenderTarget::end() {
+    if (m_impl && m_impl->surface) {
+        m_impl->last_frame = m_impl->surface->makeImageSnapshot();
+        pixels_dirty_ = true;
+    }
+}
+
+void SkiaRenderTarget::present() {
+    // 离屏通道无交换链（D2D/软件同语义：窗口帧由壳层负责）
+}
+
+void SkiaRenderTarget::set_transform_scale(float sx, float sy, float origin_x, float origin_y) {
+    sx_ = sx; sy_ = sy; ox_ = origin_x; oy_ = origin_y;
+    if (SkCanvas* c = canvas()) {
+        SkMatrix m = SkMatrix::Translate(origin_x, origin_y);
+        m.postScale(sx * rsx_, sy * rsy_);
+        m.postTranslate(-origin_x, -origin_y);
+        c->setMatrix(m);
+    }
+}
+
+void SkiaRenderTarget::set_raster_scale(float sx, float sy) {
+    rsx_ = sx > 0.0f ? sx : 1.0f;
+    rsy_ = sy > 0.0f ? sy : 1.0f;
+}
+
+void SkiaRenderTarget::reset_transform() {
+    sx_ = 1.0f; sy_ = 1.0f; ox_ = 0.0f; oy_ = 0.0f;
+    if (SkCanvas* c = canvas()) c->setMatrix(SkMatrix::I());
+}
+
+void SkiaRenderTarget::set_dpi(float dpi_x, float dpi_y) {
+    // 光栅像素缓冲无 DPI 缩放概念（set_dpi 仅记录，不改变像素缓冲）
+    dpi_x_ = dpi_x; dpi_y_ = dpi_y;
+}
+
+void SkiaRenderTarget::get_desktop_dpi(float& dpi_x, float& dpi_y) {
+    dpi_x = dpi_x_ > 0 ? dpi_x_ : 96.0f;
+    dpi_y = dpi_y_ > 0 ? dpi_y_ : 96.0f;
+}
+
+void SkiaRenderTarget::resize(int width_px, int height_px) {
+    begin(width_px, height_px);
+}
+
+void SkiaRenderTarget::clear_background(const litehtml::web_color& color) {
+    if (SkCanvas* c = canvas()) c->clear(to_sk(color));
+    pixels_dirty_ = true;
+}
+
+void SkiaRenderTarget::clear_now(const litehtml::web_color& color) {
+    clear_background(color);
+}
+
+void SkiaRenderTarget::fill_rect(float x, float y, float w, float h, const litehtml::web_color& color) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    SkPaint p;
+    p.setColor(to_sk(color));
+    p.setAntiAlias(false);          // 软件后端对矩形无 AA（对照口径一致）
+    if (SkCanvas* c = canvas()) c->drawRect(SkRect::MakeLTRB(x, y, x + w, y + h), p);
+    pixels_dirty_ = true;
+}
+
+void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
+                                 const litehtml::web_color& color,
+                                 const litehtml::position& pos) {
+    if (!text || !*text) return;
+    // P2-13：lookup_font 返回 shared_ptr，锁外使用安全（记录保活）。
+    auto rec = skia_detail::lookup_font(hFont);
+    SkFont font;
+    float baseline = 0.0f;
+    if (rec) {
+        // batch32：CJK 覆盖回退（与 SkiaMetrics::text_width 同 helper 同字面）
+        const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
+        font = SkFont(tf_swap ? tf_swap : rec->typeface, rec->size);
+        font.setEmbolden(rec->faux_bold);
+        font.setSkewX(rec->faux_italic ? kSkiaFauxItalicSkew : 0.0f);
+        baseline = static_cast<float>(pos.y) + rec->ascent;
+    } else {
+        // 直调原语（未登记句柄）回退：以 pos.height 反推字号
+        const float sz = std::max(8.0f, static_cast<float>(pos.height) * 0.82f);
+        font = SkFont(skia_detail::default_typeface(SkFontStyle::Normal()), sz);
+        baseline = static_cast<float>(pos.y) + static_cast<float>(pos.height) * 0.8f;
+    }
+    font.setEdging(SkFont::Edging::kAntiAlias);
+    font.setSubpixel(true);
+
+    auto blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
+    if (!blob) return;
+    SkPaint p;
+    p.setColor(to_sk(color));
+    p.setAntiAlias(true);
+    if (SkCanvas* c = canvas()) c->drawTextBlob(blob.get(), static_cast<float>(pos.x), baseline, p);
+
+    // A2-1：text-decoration 下划线 / 删除线 / 上划线。线条色默认随文字色
+    //（decoration_color 为 current_color 时），与 N2 夜间 remap 后的文字色同源；
+    // 几何以基线 + 字体度量定位，宽度 = 文本盒宽。
+    if (rec && rec->decoration_line != 0) {
+        SkCanvas* c = canvas();
+        if (c) {
+            SkFontMetrics fm;
+            font.getMetrics(&fm);
+            const float sz = rec->size;
+            const float thick = rec->decoration_thickness > 0.0f
+                ? rec->decoration_thickness : std::max(1.0f, sz * 0.06f);
+            const litehtml::web_color deco = rec->decoration_color.is_current_color
+                ? color : rec->decoration_color;
+            SkPaint dp;
+            dp.setColor(to_sk(deco));
+            dp.setAntiAlias(false);
+            const float x0 = static_cast<float>(pos.x);
+            const float x1 = x0 + static_cast<float>(pos.width);
+            const bool dbl = rec->decoration_style ==
+                litehtml::text_decoration_style_double;
+            auto draw_line = [&](float y) {
+                c->drawRect(SkRect::MakeLTRB(x0, y, x1, y + thick), dp);
+                if (dbl) c->drawRect(SkRect::MakeLTRB(x0, y + thick * 2.0f, x1, y + thick * 3.0f), dp);
+            };
+            if (rec->decoration_line & litehtml::text_decoration_line_underline)
+                draw_line(baseline + std::max(1.0f, fm.fDescent * 0.25f));
+            if (rec->decoration_line & litehtml::text_decoration_line_line_through)
+                draw_line(baseline - fm.fAscent * 0.4f);
+            if (rec->decoration_line & litehtml::text_decoration_line_overline)
+                draw_line(static_cast<float>(pos.y));
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
+                                  const std::uint8_t* rgba, std::size_t stride,
+                                  int img_w_px, int img_h_px) {
+    if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
+    const litehtml::position& box = layer.border_box;
+    const float bx = static_cast<float>(box.x);
+    const float by = static_cast<float>(box.y);
+    const float bw = static_cast<float>(box.width);
+    const float bh = static_cast<float>(box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+
+    SkCanvas* c = canvas();
+    if (!c) return;
+    sk_sp<SkImage> img;
+    if (auto it = m_impl->image_cache.find(key); it != m_impl->image_cache.end()) {
+        img = it->second;
+    }
+    if (!img) {
+        // straight RGBA → premul N32 复制（SkImage 不接受 unpremul）
+        std::vector<std::uint8_t> premul(static_cast<std::size_t>(img_w_px) * img_h_px * 4, 0);
+        for (int i = 0; i < img_w_px * img_h_px; ++i) {
+            const std::size_t o = static_cast<std::size_t>(i) * 4;
+            const unsigned a = rgba[o + 3];
+            premul[o + 0] = static_cast<std::uint8_t>(rgba[o + 0] * a / 255u);
+            premul[o + 1] = static_cast<std::uint8_t>(rgba[o + 1] * a / 255u);
+            premul[o + 2] = static_cast<std::uint8_t>(rgba[o + 2] * a / 255u);
+            premul[o + 3] = static_cast<std::uint8_t>(a);
+        }
+        const std::size_t row_bytes = static_cast<std::size_t>(img_w_px) * 4;
+        img = SkImages::RasterFromPixmapCopy(SkPixmap(
+            SkImageInfo::Make(img_w_px, img_h_px, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+            premul.data(), row_bytes));
+        if (img) m_impl->image_cache[key] = img;
+    }
+    if (!img) return;
+
+    // batch27 阶段 B：repeat 平铺（no_repeat 保持 cover-fit；<img> 元素恒为
+    // no_repeat，见 litehtml el_image.cpp——现有用例行为零变化）
+    const litehtml::background_repeat rep = layer.repeat;
+    if (rep != litehtml::background_repeat_no_repeat) {
+        draw_image_repeat(layer, img.get(), img_w_px, img_h_px);
+        return;
+    }
+
+    // cover-fit 数学（scale = max，居中）
+    const float scale = std::max(bw / static_cast<float>(img_w_px),
+                                 bh / static_cast<float>(img_h_px));
+    const float bg_w = static_cast<float>(img_w_px) * scale;
+    const float bg_h = static_cast<float>(img_h_px) * scale;
+    const float bg_x = bx + (bw - bg_w) * 0.5f;
+    const float bg_y = by + (bh - bg_h) * 0.5f;
+
+    c->save();
+    c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));  // 背景不外溢 border_box
+    SkPaint p;
+    p.setAntiAlias(false);
+    c->drawImageRect(img.get(), SkRect::MakeXYWH(0, 0, img_w_px, img_h_px),
+                     SkRect::MakeLTRB(bg_x, bg_y, bg_x + bg_w, bg_y + bg_h),
+                     SkSamplingOptions(SkFilterMode::kLinear), &p,
+                     SkCanvas::kFast_SrcRectConstraint);
+    c->restore();
+    pixels_dirty_ = true;   // P2-1：图像绘制改变表面，标记读回缓冲脏
+}
+
+void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer,
+                                         const SkImage* img,
+                                         int img_w_px, int img_h_px) {
+    // batch27 阶段 B：background-repeat 平铺——平铺几何直接采用 litehtml 烘进
+    // layer.origin_box 的结果（background-size 尺寸化 + background-position 定位后
+    // 的图块矩形）；绘制域 = border_box ∩ clip_box。tile 模式：平铺轴 kRepeat，
+    // 非平铺轴限制到单图块（[ax, ax+tw)）。
+    SkCanvas* c = canvas();
+    if (!c) return;
+    const float bx = static_cast<float>(layer.border_box.x);
+    const float by = static_cast<float>(layer.border_box.y);
+    const float bw = static_cast<float>(layer.border_box.width);
+    const float bh = static_cast<float>(layer.border_box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+    const litehtml::background_repeat rep = layer.repeat;
+    const bool tile_x = (rep == litehtml::background_repeat_repeat ||
+                         rep == litehtml::background_repeat_repeat_x);
+    const bool tile_y = (rep == litehtml::background_repeat_repeat ||
+                         rep == litehtml::background_repeat_repeat_y);
+    const float tw = static_cast<float>(layer.origin_box.width);
+    const float th = static_cast<float>(layer.origin_box.height);
+    const float ax = static_cast<float>(layer.origin_box.x);
+    const float ay = static_cast<float>(layer.origin_box.y);
+    if (tw <= 0.0f || th <= 0.0f) return;
+    const float cx0 = static_cast<float>(layer.clip_box.x);
+    const float cy0 = static_cast<float>(layer.clip_box.y);
+    const float cx1 = cx0 + static_cast<float>(layer.clip_box.width);
+    const float cy1 = cy0 + static_cast<float>(layer.clip_box.height);
+
+    float ux0 = std::max(bx, cx0), uy0 = std::max(by, cy0);
+    float ux1 = std::min(bx + bw, cx1), uy1 = std::min(by + bh, cy1);
+    if (!tile_x) { ux0 = std::max(ux0, ax); ux1 = std::min(ux1, ax + tw); }
+    if (!tile_y) { uy0 = std::max(uy0, ay); uy1 = std::min(uy1, ay + th); }
+    if (ux0 >= ux1 || uy0 >= uy1) return;
+
+    SkMatrix m = SkMatrix::Translate(ax, ay);
+    auto shader = img->makeShader(tile_x ? SkTileMode::kRepeat : SkTileMode::kClamp,
+                                  tile_y ? SkTileMode::kRepeat : SkTileMode::kClamp,
+                                  SkSamplingOptions(SkFilterMode::kLinear), &m);
+    if (!shader) return;
+    SkPaint p;
+    p.setAntiAlias(false);
+    p.setShader(std::move(shader));
+    c->save();
+    c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));   // 背景不外溢 border_box
+    c->clipRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1));          // 绘制域（含单图块限制）
+    c->drawRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1), p);
+    c->restore();
+    pixels_dirty_ = true;   // P2-1：平铺绘制改变表面
+}
+
+void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
+                                       const std::uint8_t* rgba, std::size_t stride) {
+    if (!rgba || w <= 0.0f || h <= 0.0f) return;
+    SkCanvas* c = canvas();
+    if (!c) return;
+    // 像素尺寸未知（仅有 stride），按 w/h 假定方形采样网格
+    const int iw = std::max(1, static_cast<int>(w));
+    const int ih = std::max(1, static_cast<int>(h));
+    const std::size_t need = static_cast<std::size_t>(ih) * stride;
+    (void)need;
+    std::vector<std::uint8_t> premul(static_cast<std::size_t>(iw) * ih * 4, 0);
+    for (int r = 0; r < ih; ++r) {
+        for (int col = 0; col < iw; ++col) {
+            const std::size_t so = static_cast<std::size_t>(r) * stride + static_cast<std::size_t>(col) * 4;
+            const unsigned a = rgba[so + 3];
+            const std::size_t doo = (static_cast<std::size_t>(r) * iw + col) * 4;
+            premul[doo + 0] = static_cast<std::uint8_t>(rgba[so + 0] * a / 255u);
+            premul[doo + 1] = static_cast<std::uint8_t>(rgba[so + 1] * a / 255u);
+            premul[doo + 2] = static_cast<std::uint8_t>(rgba[so + 2] * a / 255u);
+            premul[doo + 3] = static_cast<std::uint8_t>(a);
+        }
+    }
+    auto img = SkImages::RasterFromPixmapCopy(SkPixmap(
+        SkImageInfo::Make(iw, ih, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+        premul.data(), static_cast<std::size_t>(iw) * 4));
+    if (!img) return;
+    c->drawImageRect(img.get(), SkRect::MakeXYWH(0, 0, iw, ih),
+                     SkRect::MakeLTRB(x, y, x + w, y + h),
+                     SkSamplingOptions(SkFilterMode::kLinear), nullptr,
+                     SkCanvas::kFast_SrcRectConstraint);
+    pixels_dirty_ = true;   // P2-1：图像绘制改变表面
+}
+
+void SkiaRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
+                                       const litehtml::web_color& color) {
+    const litehtml::position& box = layer.border_box;
+    const float bx = static_cast<float>(box.left());
+    const float by = static_cast<float>(box.top());
+    const float br = static_cast<float>(box.right());
+    const float bb = static_cast<float>(box.bottom());
+    if (br <= bx || bb <= by) return;
+    SkPaint p;
+    p.setColor(to_sk(color));
+    p.setAntiAlias(false);
+    SkCanvas* c = canvas();
+    if (!c) return;
+    if (is_all_zero(layer.border_radius)) {
+        c->drawRect(SkRect::MakeLTRB(bx, by, br, bb), p);
+    } else {
+        SkRRect rrect;
+        const litehtml::border_radiuses& r = layer.border_radius;
+        SkVector radii[4] = {
+            SkPoint::Make(static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y)),
+            SkPoint::Make(static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y)),
+            SkPoint::Make(static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y)),
+            SkPoint::Make(static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)),
+        };
+        rrect.setRectRadii(SkRect::MakeLTRB(bx, by, br, bb), radii);
+        c->drawRRect(rrect, p);
+    }
+    pixels_dirty_ = true;   // P2-1：填充改变表面
+}
+
+void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
+                                    const litehtml::position& draw_pos, bool /*root*/) {
+    struct Side { float width; litehtml::web_color color; litehtml::border_style style; };
+    const Side sides[4] = {
+        { static_cast<float>(bdrs.top.width),    bdrs.top.color,    bdrs.top.style },
+        { static_cast<float>(bdrs.right.width),  bdrs.right.color,  bdrs.right.style },
+        { static_cast<float>(bdrs.bottom.width), bdrs.bottom.color, bdrs.bottom.style },
+        { static_cast<float>(bdrs.left.width),   bdrs.left.color,   bdrs.left.style },
+    };
+    if (std::all_of(std::begin(sides), std::end(sides), [](const Side& s) { return s.width <= 0; }))
+        return;
+
+    SkCanvas* c = canvas();
+    if (!c) return;
+    const float l = static_cast<float>(draw_pos.left());
+    const float t = static_cast<float>(draw_pos.top());
+    const float r = static_cast<float>(draw_pos.right());
+    const float b = static_cast<float>(draw_pos.bottom());
+
+    for (int i = 0; i < 4; ++i) {
+        if (sides[i].width <= 0) continue;
+        litehtml::web_color col = sides[i].color;
+        switch (sides[i].style) {
+        case litehtml::border_style_groove: adjust_side_color(col, 0.75f, col); break;
+        case litehtml::border_style_ridge:  adjust_side_color(col, 1.25f, col); break;
+        case litehtml::border_style_inset:  adjust_side_color(col, 0.60f, col); break;
+        case litehtml::border_style_outset: adjust_side_color(col, 1.40f, col); break;
+        default: break;
+        }
+        // A2-5：double 边框——三等分两条实线条带（外边 + 内边，中间留空带）。
+        if (sides[i].style == litehtml::border_style_double) {
+            const float w3 = sides[i].width / 3.0f;
+            SkPaint fp;
+            fp.setColor(to_sk(col));
+            fp.setAntiAlias(false);
+            switch (i) {
+            case 0: c->drawRect(SkRect::MakeLTRB(l, t, r, t + w3), fp);
+                    c->drawRect(SkRect::MakeLTRB(l, t + 2 * w3, r, t + sides[i].width), fp); break;
+            case 1: c->drawRect(SkRect::MakeLTRB(r - w3, t, r, b), fp);
+                    c->drawRect(SkRect::MakeLTRB(r - sides[i].width, t, r - 2 * w3, b), fp); break;
+            case 2: c->drawRect(SkRect::MakeLTRB(l, b - w3, r, b), fp);
+                    c->drawRect(SkRect::MakeLTRB(l, b - sides[i].width, r, b - 2 * w3), fp); break;
+            case 3: c->drawRect(SkRect::MakeLTRB(l, t, l + w3, b), fp);
+                    c->drawRect(SkRect::MakeLTRB(l + 2 * w3, t, l + sides[i].width, b), fp); break;
+            }
+            continue;
+        }
+        SkPaint p;
+        p.setColor(to_sk(col));
+        p.setStyle(SkPaint::kStroke_Style);
+        p.setStrokeWidth(sides[i].width);
+        p.setAntiAlias(false);
+        if (sides[i].style == litehtml::border_style_dotted ||
+            sides[i].style == litehtml::border_style_dashed) {
+            const SkScalar dash = sides[i].style == litehtml::border_style_dotted
+                ? sides[i].width : sides[i].width * 3.0f;
+            const SkScalar intervals[2] = { dash, dash };
+            p.setPathEffect(SkDashPathEffect::Make(intervals, 2, 0.0f));
+            p.setStrokeCap(SkPaint::kRound_Cap);
+        }
+        SkPath path;
+        switch (i) {
+        case 0: path.moveTo(l + bdrs.radius.top_left_x, t);
+                path.lineTo(r - bdrs.radius.top_right_x, t); break;          // top
+        case 1: path.moveTo(r, t + bdrs.radius.top_right_x);
+                path.lineTo(r, b - bdrs.radius.bottom_right_x); break;        // right
+        case 2: path.moveTo(r - bdrs.radius.bottom_right_x, b);
+                path.lineTo(l + bdrs.radius.bottom_left_x, b); break;         // bottom
+        case 3: path.moveTo(l, b - bdrs.radius.bottom_left_x);
+                path.lineTo(l, t + bdrs.radius.top_left_x); break;            // left
+        }
+        c->drawPath(path, p);
+    }
+    pixels_dirty_ = true;   // P2-1：边框绘制改变表面
+}
+
+void SkiaRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
+    const float x = static_cast<float>(marker.pos.x);
+    const float y = static_cast<float>(marker.pos.y);
+    const float w = static_cast<float>(marker.pos.width);
+    const float h = static_cast<float>(marker.pos.height);
+    if (w <= 0.0f || h <= 0.0f) return;
+    SkCanvas* c = canvas();
+    if (!c) return;
+    SkPaint p;
+    p.setColor(to_sk(marker.color));
+    p.setAntiAlias(true);
+    switch (marker.marker_type) {
+    case litehtml::list_style_type_disc:
+        c->drawCircle(x + w * 0.5f, y + h * 0.5f, w * 0.5f, p);
+        break;
+    case litehtml::list_style_type_circle: {
+        p.setStyle(SkPaint::kStroke_Style);
+        p.setStrokeWidth(w * 0.1f);
+        c->drawCircle(x + w * 0.5f, y + h * 0.5f, w * 0.5f, p);
+        break;
+    }
+    case litehtml::list_style_type_square:
+        p.setAntiAlias(false);
+        c->drawRect(SkRect::MakeLTRB(x, y, x + w, y + h), p);
+        break;
+    default:
+        break;   // decimal 等文本符号由 draw_text 自绘；image 符号两侧同现状（未实现）
+    }
+    pixels_dirty_ = true;   // P2-1：列表符号绘制改变表面
+}
+
+void SkiaRenderTarget::draw_linear_gradient(
+    const litehtml::background_layer::linear_gradient& g,
+    const litehtml::background_layer& layer)
+{
+    if (g.color_points.empty()) return;
+    SkCanvas* c = canvas();
+    if (!c) return;
+    const auto stops = sorted_stops(g.color_points);
+    std::vector<SkColor> colors;
+    std::vector<SkScalar> pos;
+    build_stop_arrays(stops, colors, pos);
+    const SkPoint pts[2] = { to_sk(g.start), to_sk(g.end) };
+    auto shader = SkGradientShader::MakeLinear(pts, colors.data(), pos.data(),
+                                               static_cast<int>(colors.size()),
+                                               SkTileMode::kClamp);
+    if (!shader) return;
+    SkPaint p;
+    p.setShader(std::move(shader));
+    p.setAntiAlias(true);
+    const litehtml::position& box = layer.border_box;
+    const SkRect rc = SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                       static_cast<float>(box.top()),
+                                       static_cast<float>(box.right()),
+                                       static_cast<float>(box.bottom()));
+    if (is_all_zero(layer.border_radius)) {
+        c->drawRect(rc, p);
+    } else {
+        SkRRect rrect;
+        const litehtml::border_radiuses& r = layer.border_radius;
+        SkVector radii[4] = {
+            SkPoint::Make(static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y)),
+            SkPoint::Make(static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y)),
+            SkPoint::Make(static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y)),
+            SkPoint::Make(static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)),
+        };
+        rrect.setRectRadii(rc, radii);
+        c->drawRRect(rrect, p);
+    }
+    pixels_dirty_ = true;   // P2-1：线性渐变绘制改变表面
+}
+
+void SkiaRenderTarget::draw_radial_gradient(
+    const litehtml::background_layer::radial_gradient& g,
+    const litehtml::background_layer& layer)
+{
+    if (g.color_points.empty()) return;
+    SkCanvas* c = canvas();
+    if (!c) return;
+    const auto stops = sorted_stops(g.color_points);
+    std::vector<SkColor> colors;
+    std::vector<SkScalar> pos;
+    build_stop_arrays(stops, colors, pos);
+
+    const SkScalar rx = std::max(g.radius.x, 0.001f);
+    const SkScalar ry = std::max(g.radius.y, 0.001f);
+    const SkPoint center = to_sk(g.position);
+    SkMatrix local;
+    if (std::abs(g.radius.x - g.radius.y) > 1e-6f && g.radius.x > 0.0f) {
+        // 椭圆径向（D2D CreateRadialGradientBrush 支持 rx/ry 双半径）：
+        // 渐变空间 q = T(c)·S(ry/rx, 1)·T(-c)·p，t = |q-c|/ry 与椭圆几何一致
+        local.setTranslate(center.fX, center.fY);
+        local.preScale(ry / rx, 1.0f);
+        local.preTranslate(-center.fX, -center.fY);
+    }
+    auto shader = SkGradientShader::MakeRadial(center, ry, colors.data(), pos.data(),
+                                               static_cast<int>(colors.size()),
+                                               SkTileMode::kClamp,
+                                               0, &local);
+    if (!shader) return;
+    SkPaint p;
+    p.setShader(std::move(shader));
+    p.setAntiAlias(true);
+    const litehtml::position& box = layer.border_box;
+    c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                 static_cast<float>(box.top()),
+                                 static_cast<float>(box.right()),
+                                 static_cast<float>(box.bottom())), p);
+    pixels_dirty_ = true;   // P2-1：渐变绘制改变表面
+}
+
+void SkiaRenderTarget::draw_conic_gradient(
+    const litehtml::background_layer::conic_gradient& g,
+    const litehtml::background_layer& layer)
+{
+    if (g.color_points.empty()) return;
+    SkCanvas* c = canvas();
+    if (!c) return;
+    const auto stops = sorted_stops(g.color_points);
+    std::vector<SkColor> colors;
+    std::vector<SkScalar> pos;
+    build_stop_arrays(stops, colors, pos);
+    // t=0 起始方向为 -x（左侧），随 g.angle 度顺时针旋转。
+    // 注意：Skia sweep 的 t=(θ-start)/(end-start) 不做角度回绕，kClamp 会把
+    // start 一侧的负 t 全部钳到 0（整面首色）；角度环必须用 kRepeat。
+    const SkScalar start = 180.0f + g.angle;
+    const SkScalar end = start + 360.0f;
+    auto shader = SkGradientShader::MakeSweep(g.position.x, g.position.y,
+                                              colors.data(), pos.data(),
+                                              static_cast<int>(colors.size()),
+                                              SkTileMode::kRepeat,
+                                              start, end, 0, nullptr);
+    if (!shader) return;
+    SkPaint p;
+    p.setShader(std::move(shader));
+    p.setAntiAlias(true);
+    const litehtml::position& box = layer.border_box;
+    c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                 static_cast<float>(box.top()),
+                                 static_cast<float>(box.right()),
+                                 static_cast<float>(box.bottom())), p);
+    pixels_dirty_ = true;   // P2-1：渐变绘制改变表面
+}
+
+void SkiaRenderTarget::push_clip(const litehtml::position& pos,
+                                 const litehtml::border_radiuses& radius) {
+    SkCanvas* c = canvas();
+    if (!c) return;
+    c->save();
+    const SkRect rc = SkRect::MakeLTRB(static_cast<float>(pos.left()),
+                                       static_cast<float>(pos.top()),
+                                       static_cast<float>(pos.right()),
+                                       static_cast<float>(pos.bottom()));
+    if (is_all_zero(radius)) {
+        c->clipRect(rc);
+    } else {
+        SkRRect rrect;
+        SkVector radii[4] = {
+            SkPoint::Make(static_cast<float>(radius.top_left_x), static_cast<float>(radius.top_left_y)),
+            SkPoint::Make(static_cast<float>(radius.top_right_x), static_cast<float>(radius.top_right_y)),
+            SkPoint::Make(static_cast<float>(radius.bottom_right_x), static_cast<float>(radius.bottom_right_y)),
+            SkPoint::Make(static_cast<float>(radius.bottom_left_x), static_cast<float>(radius.bottom_left_y)),
+        };
+        rrect.setRectRadii(rc, radii);
+        c->clipRRect(rrect, SkClipOp::kIntersect, true);
+    }
+}
+
+void SkiaRenderTarget::pop_clip() {
+    if (SkCanvas* c = canvas()) c->restore();
+}
+
+void SkiaRenderTarget::clear_device_caches() {
+    // 换书清理：图片缓存（draw_image URL 键）与快照
+    if (m_impl) {
+        m_impl->image_cache.clear();
+        m_impl->last_frame.reset();
+    }
+    pixels_dirty_ = true;
+}
+
+bool SkiaRenderTarget::snapshot_png(const std::string& utf8_path) {
+    return save_png(utf8_path);
+}
+
+// ---- 像素读回 / 导出 ----
+
+void SkiaRenderTarget::sync_pixels() const {
+    if (!m_impl || !m_impl->surface) return;
+    const int w = m_impl->surface->width();
+    const int h = m_impl->surface->height();
+    const std::size_t need = static_cast<std::size_t>(w) * h * 4;
+    // P2-1：转换结果缓存。帧内重复 rgba()/save_ppm/save_png 且缓冲未脏时直接复用
+    // 上一次 straight 结果，不再每次都全缓冲遍历（旧实现无视 pixels_dirty_ 每次重算）。
+    if (!pixels_dirty_ && pixels_.size() == need) return;
+
+    pixels_.assign(need, 255);
+    // 优先“输出即目标格式”：让 Skia 直接读回 kRGBA_8888 + kUnpremul，由 Skia 内部
+    // 完成 premul→straight 转换（原生优化），避免本 TU 逐像素除法循环；失败再回退
+    // 下方手工 peekPixels 转换（保留旧平台字节序判定，行为兜底）。
+    const SkImageInfo straight_info =
+        SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+    if (m_impl->surface->readPixels(straight_info, pixels_.data(),
+                                    static_cast<std::size_t>(w) * 4, 0, 0)) {
+        pixels_dirty_ = false;
+        ++pixel_sync_count_;
+        return;
+    }
+
+    SkPixmap pm;
+    if (!m_impl->surface->peekPixels(&pm)) return;
+    // 按表面实际 colorType 运行期判定字节序（batch27 修复：原编译期 kN32 判定在
+    // Windows（N32=BGRA）上对显式 kRGBA_8888 表面（9136009 引入）多交换了一次
+    // R/B——Linux N32=RGBA 掩盖了该缺陷，Windows skia 树回归实测暴露）
+    const bool bgra = (pm.info().colorType() == kBGRA_8888_SkColorType);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = static_cast<const std::uint8_t*>(pm.addr(0, y));
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* px = row + static_cast<std::size_t>(x) * 4;
+            const std::size_t di = (static_cast<std::size_t>(y) * w + x) * 4;
+            std::uint8_t pr, pg, pb, pa;
+            if (bgra) {
+                pr = px[2]; pg = px[1]; pb = px[0]; pa = px[3];
+            } else {
+                pr = px[0]; pg = px[1]; pb = px[2]; pa = px[3];
+            }
+            // premul → straight（离屏读回 straight 契约）
+            if (pa == 0) {
+                pixels_[di + 0] = pixels_[di + 1] = pixels_[di + 2] = 0;
+                pixels_[di + 3] = 0;
+            } else if (pa != 255) {
+                pixels_[di + 0] = static_cast<std::uint8_t>(pr * 255u / pa);
+                pixels_[di + 1] = static_cast<std::uint8_t>(pg * 255u / pa);
+                pixels_[di + 2] = static_cast<std::uint8_t>(pb * 255u / pa);
+                pixels_[di + 3] = pa;
+            } else {
+                pixels_[di + 0] = pr;
+                pixels_[di + 1] = pg;
+                pixels_[di + 2] = pb;
+                pixels_[di + 3] = pa;
+            }
+        }
+    }
+    pixels_dirty_ = false;
+    ++pixel_sync_count_;
+}
+
+const std::vector<std::uint8_t>& SkiaRenderTarget::rgba() {
+    sync_pixels();
+    return pixels_;
+}
+
+bool SkiaRenderTarget::save_ppm(const std::string& path) const {
+    sync_pixels();
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fprintf(f, "P6\n%d %d\n255\n", width_, height_);
+    for (std::size_t i = 0; i < pixels_.size(); i += 4) {
+        std::fputc(pixels_[i + 0], f);
+        std::fputc(pixels_[i + 1], f);
+        std::fputc(pixels_[i + 2], f);
+    }
+    std::fclose(f);
+    return true;
+}
+
+bool SkiaRenderTarget::save_png(const std::string& path) const {
+    sync_pixels();
+#ifdef SR_SKIA_HAS_STB_WRITE
+    if (pixels_.empty() || width_ <= 0 || height_ <= 0) return false;
+    return stbi_write_png(path.c_str(), width_, height_, 4,
+                          pixels_.data(), width_ * 4) != 0;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+const SkiaDecodedImage* SkiaRenderTarget::get_image(const std::string& url) {
+    if (url.empty()) return nullptr;
+    if (auto it = image_cache_.find(url); it != image_cache_.end())
+        return it->second.width > 0 ? &it->second : nullptr;
+
+    SkiaDecodedImage& img = image_cache_[url];
+#ifdef SR_SKIA_HAS_STB_IMAGE
+    std::vector<std::uint8_t> bytes;
+    if (image_provider_) bytes = image_provider_(url);
+    if (!bytes.empty()) {
+        int w = 0, h = 0, n = 0;
+        if (stbi_uc* dec = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+                                                 &w, &h, &n, 4)) {
+            img.width = w;
+            img.height = h;
+            img.rgba.assign(dec, dec + static_cast<std::size_t>(w) * h * 4);
+            stbi_image_free(dec);
+        }
+    }
+#else
+    (void)image_provider_;
+#endif
+    return img.width > 0 ? &img : nullptr;
+}
+
+std::unique_ptr<SkiaRenderTarget> create_skia_target(int width_px, int height_px) {
+    return std::make_unique<SkiaRenderTarget>(width_px, height_px);
+}
+
+} // namespace render

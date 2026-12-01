@@ -1,0 +1,110 @@
+#pragma once
+// ============================================================================
+// wx 可移植宿主接口（双平台唯一中性宿主：Windows wxMSW / Linux wxGTK3 同源）。
+//
+// B6：本宿主提为双平台唯一 UI 壳；实现体见 wx_portable_host.cpp。
+// 交互面：主页兜底 / 查找浮层 / 目录交互 / tooltip 弹层 / 图片窗 / 偏好与统计
+// 对话框 / 测试钩子 / 截图通道。未落地旧功能在入口菜单标禁用态。
+// ============================================================================
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "../App/PaletteCatalog.h"
+
+class wxWindow;
+class wxMenuBar;
+
+namespace ui_portable {
+
+// 由壳层菜单 / 快捷键调用的宿主命令面（实现体在 cpp 内匿名状态上操作）。
+
+// 创建宿主根面板；返回值供壳层判空。
+wxWindow* create_host(wxWindow* parent);
+
+// 既有命令面（B2 起壳层/命令层调用）。路径为 UTF-8 窄串；wx 边缘调用方自行转换。
+bool open_book(const std::string& path);
+void layout_host();
+void refresh_view();
+void apply_theme_and_relayout();
+void toggle_toc(bool show);
+// 目录联动刷新：首页/无书收起，有书按开关显隐（壳层开关命令回调走此入口）。
+void refresh_toc_visibility();
+void scroll_by(int dy);
+void page_delta(int delta);
+void zoom_delta(float factor);
+void sync_nav();
+void zoom_reset();
+void font_size_delta(int delta);
+
+// 状态栏接入（v2：状态栏行为宿主根面板底部一行自建；壳层不再创建原生 wxStatusBar）。
+void attach_status_bar();
+// 按主开关与字段勾选聚合结果显隐状态栏（全字段关闭时整行隐藏）。
+void apply_status_visibility();
+// 状态栏瞬时消息（加载/报错/导出回执等，UTF-8）。
+void status_text(const std::string& utf8);
+
+// 菜单栏接入（菜单显隐 / 勾选同步需要引用）。
+void attach_menu_bar(wxMenuBar* mb);
+
+// 文件打开对话框（UTF-8 路径直传 BookFactory）。
+void open_file_dialog();
+
+// 主页兜底（无书时渲染说明页；双击画布等价触发）。
+void show_homepage();
+
+// 查找条（#2 控件族随主画布迁移）：章节内文本命中，列表 + 上下跳转。
+void open_find_bar();
+// A1-1：全书搜索入口——打开查找浮层并切到"全书"跨章模式。
+void open_find_full();
+void close_find_bar();
+void find_next(bool forward);
+
+// A1-2：命令面板浮层（Ctrl+K）。打开/收起；执行器由壳层注册，选中项交回壳层派发。
+void open_palette();
+void close_palette();
+void set_palette_executor(std::function<void(const palette::Entry&)> sink);
+
+// 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
+void show_preferences_dialog(int initialPage = 0);
+
+// B8：字体族选择对话框（wx 中性枚举系统字体族 + 实时预览；选中族写入
+// g_cfg.font_name 并经既有排版通道重排，TOML 持久化）。
+void show_font_dialog();
+
+// 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
+void show_stats_dialog(int initialPage = 0);
+
+// 图片窗（#10：章节已解码图片的 wxDialog + wxBitmap 缩放拖拽）。
+void show_image_dialog();
+
+// 截图通道（#39：画布位图落盘到 SR_SETTINGS_DIR）。
+void screenshot_to_file();
+
+// 菜单栏显隐（沉浸模式等价物）。
+void toggle_menubar();
+
+// 当前是否有书（契约 is_book_loaded 的壳层便利入口）。
+bool is_book_loaded();
+
+// 快照标签数 / 当前激活下标（壳层标签循环命令用）。
+int tab_count();
+int tab_active();
+
+// 主题变更回调：宿主内直接套用主题（偏好对话框）后通知壳层同步 wx 外观。
+// SetAppearance 属 wx 应用级 API，调用点留在壳 TU；宿主只发中性通知。
+void set_theme_changed_sink(std::function<void()> sink);
+
+// R4：前台/失焦状态通知（壳层 wxEVT_ACTIVATE / ICONIZE 转发；宿主据此暂停计时）。
+void notify_foreground(bool active);
+
+// 测试钩子（#36）：轮询 SR_SETTINGS_DIR 下 sr_test_open/switch/snapshot 请求文件。
+void poll_test_hooks();
+
+// 可观测性批：有效数据目录（= 崩溃/日志落盘根）；当前书格式扩展名（无书 = none）。
+std::string effective_data_dir();
+std::string current_book_format();
+
+} // namespace ui_portable

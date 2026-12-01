@@ -1,0 +1,644 @@
+// ============================================================================
+// test_reading_features.cpp —— 阅读体验功能批 E1 中性逻辑 + 真实渲染回归
+//
+// 覆盖：
+//   F8 AutoScrollController：速度钳制/恒速步进/亚像素累积/手动暂停恢复/
+//                            交互临时暂停自动恢复/底部边界安全衔接。
+//   F6 compute_spread：封面单页偏移、配对计数、RTL/LTR 槽位顺序、contain 适配。
+//   F18 layout_vertical：UTF-8 解码、列从右向左、列内自上而下、标点判定；
+//                        经 Skia IRenderTarget 真实绘制并做像素级断言。
+//   F5 compute_fxl_fit：单页/双页等比缩放与居中。
+//   ReadingViewPrefs：独立 ini 持久化 roundtrip（SR_SETTINGS_DIR 隔离）。
+//
+// 不创建 wxApp / 不依赖 GUI；F18 像素通道走离屏 Skia 后端。
+// ============================================================================
+#include "../Render/ReadingLayout.h"
+#include "../Render/RenderInterfaces.h"
+#include "../Render/SkiaBackend.h"
+#include "../Render/SkiaMetrics.h"
+#include "../Platform/Platform.h"
+#include "../Book/EPUBBook.h"
+
+#include <miniz/miniz.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace {
+int g_fail = 0;
+int g_checks = 0;
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) { std::printf("[FAIL] %s\n", msg); ++g_fail; }
+}
+
+std::string utf8_of(uint32_t cp) {
+    std::string s;
+    if (cp < 0x80) s.push_back(static_cast<char>(cp));
+    else if (cp < 0x800) {
+        s.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        s.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        s.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    return s;
+}
+
+// 统计矩形区域内暗像素（文字）数量。
+int count_dark(const std::vector<uint8_t>& px, int W, int H,
+               int x0, int y0, int x1, int y1) {
+    int n = 0;
+    x0 = std::max(0, x0); y0 = std::max(0, y0);
+    x1 = std::min(W, x1); y1 = std::min(H, y1);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const uint8_t r = px[(static_cast<size_t>(y) * W + x) * 4 + 0];
+            if (r < 140) ++n;
+        }
+    return n;
+}
+
+// 用 miniz 在 dir 下生成最小合法 EPUB；fxl=true 时写入
+// rendition:layout=pre-paginated 与 viewport 1024x768。返回 epub 路径，失败空串。
+std::string make_minimal_epub(const std::string& dir, bool fxl) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    // FXL 与流式负例用不同文件名，避免首个 EPUBBook 仍持有 zip 句柄时同路径覆写。
+    const std::string path = dir + (fxl ? "/fxl.epub" : "/flow.epub");
+    mz_zip_archive z{};
+    if (!mz_zip_writer_init_file(&z, path.c_str(), 0)) return "";
+    const std::string mimetype = "application/epub+zip";
+    mz_zip_writer_add_mem(&z, "mimetype", mimetype.data(), mimetype.size(), 0);
+    const std::string container =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" "
+        "media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+    mz_zip_writer_add_mem(&z, "META-INF/container.xml", container.data(),
+                           container.size(), MZ_DEFAULT_LEVEL);
+    const std::string layout = fxl ? "<meta property=\"rendition:layout\">pre-paginated</meta>" : "";
+    const std::string viewport = fxl ? "<meta name=\"viewport\" content=\"width=1024, height=768\"/>" : "";
+    const std::string opf =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">"
+        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<dc:identifier id=\"uid\">urn:uuid:test-fxl</dc:identifier>"
+        "<dc:title>FXL Test</dc:title>" + layout + viewport +
+        "</metadata>"
+        "<manifest><item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>"
+        "<spine><itemref idref=\"ch1\"/></spine></package>";
+    mz_zip_writer_add_mem(&z, "OEBPS/content.opf", opf.data(), opf.size(), MZ_DEFAULT_LEVEL);
+    const std::string xhtml =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<body><p>FXL</p></body></html>";
+    mz_zip_writer_add_mem(&z, "OEBPS/ch1.xhtml", xhtml.data(), xhtml.size(), MZ_DEFAULT_LEVEL);
+    mz_zip_writer_finalize_archive(&z);
+    mz_zip_writer_end(&z);
+    return path;
+}
+
+// 双 spine FXL EPUB：ch1=封面（COVER-MARKER-ALPHA），ch2=正文（PAGE2-MARKER-BETA），
+// 用于 F5② 相邻两 spine 完整双文档并排的真实书层断言（get_spine/get_string）。
+std::string make_two_spine_fxl_epub(const std::string& dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string path = dir + "/fxl2.epub";
+    mz_zip_archive z{};
+    if (!mz_zip_writer_init_file(&z, path.c_str(), 0)) return "";
+    const std::string mimetype = "application/epub+zip";
+    mz_zip_writer_add_mem(&z, "mimetype", mimetype.data(), mimetype.size(), 0);
+    const std::string container =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" "
+        "media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+    mz_zip_writer_add_mem(&z, "META-INF/container.xml", container.data(),
+                           container.size(), MZ_DEFAULT_LEVEL);
+    const std::string opf =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">"
+        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<dc:identifier id=\"uid\">urn:uuid:test-fxl2</dc:identifier>"
+        "<dc:title>FXL Two Spine Test</dc:title>"
+        "<meta property=\"rendition:layout\">pre-paginated</meta>"
+        "<meta name=\"viewport\" content=\"width=1024, height=768\"/>"
+        "</metadata>"
+        "<manifest>"
+        "<item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"ch2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "</manifest>"
+        "<spine><itemref idref=\"ch1\"/><itemref idref=\"ch2\"/></spine></package>";
+    mz_zip_writer_add_mem(&z, "OEBPS/content.opf", opf.data(), opf.size(), MZ_DEFAULT_LEVEL);
+    const std::string xhtml1 =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<body><p>COVER-MARKER-ALPHA</p></body></html>";
+    const std::string xhtml2 =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<body><p>PAGE2-MARKER-BETA</p></body></html>";
+    mz_zip_writer_add_mem(&z, "OEBPS/ch1.xhtml", xhtml1.data(), xhtml1.size(), MZ_DEFAULT_LEVEL);
+    mz_zip_writer_add_mem(&z, "OEBPS/ch2.xhtml", xhtml2.data(), xhtml2.size(), MZ_DEFAULT_LEVEL);
+    mz_zip_writer_finalize_archive(&z);
+    mz_zip_writer_end(&z);
+    return path;
+}
+}  // namespace
+
+int main() {
+    // ---------------- F8 自动滚屏状态机 ----------------
+    {
+        reading::AutoScrollController c;
+        c.set_speed_px_per_sec(99999.0f);
+        check(c.speed_px_per_sec() == 4000.0f, "F8 speed clamped upper");
+        c.set_speed_px_per_sec(-5.0f);
+        check(c.speed_px_per_sec() == 0.0f, "F8 speed clamped lower");
+        c.set_speed_px_per_sec(200.0f);
+
+        // 未启用：不滚动。
+        auto t0 = c.tick(0.1, 1000, 600, 2000, 0);
+        check(t0.dy == 0.0f && t0.paused, "F8 disabled yields no dy");
+
+        c.set_enabled(true);
+        auto t1 = c.tick(0.1, 1000, 600, 2000, 0);
+        check(t1.dy == 20.0f, "F8 constant speed 200px/s * 0.1s = 20px");
+        auto t2 = c.tick(0.1, 1100, 600, 2000, 20);
+        check(t2.dy == 20.0f, "F8 second tick accumulates");
+
+        // 手动暂停/恢复。
+        c.pause();
+        auto t3 = c.tick(0.1, 1200, 600, 2000, 40);
+        check(t3.paused && t3.dy == 0.0f, "F8 manual pause stops dy");
+        c.resume();
+        auto t4 = c.tick(0.1, 1300, 600, 2000, 40);
+        check(!t4.paused && t4.dy == 20.0f, "F8 resume restores dy");
+
+        // 交互临时暂停：2.5s 内暂停，超时自动恢复。
+        c.note_interaction(2000);
+        auto t5 = c.tick(0.5, 2300, 600, 2000, 60);
+        check(t5.paused && t5.dy == 0.0f, "F8 interaction pauses within window");
+        auto t6 = c.tick(0.1, 4600, 600, 2000, 60);
+        check(!t6.paused, "F8 interaction auto-resumes after idle window");
+
+        // 底部边界：到达 maxScroll 时 hit_bottom 且不越界。
+        // 注：tick 对 dt>0.1s 做防卡顿钳制，故用 1000px/s * 0.1s = 100px 单帧抵达剩余 100px。
+        c.reset(); c.set_enabled(true); c.set_speed_px_per_sec(1000.0f);
+        auto t7 = c.tick(0.1, 5000, 600, 1000, 300);  // maxScroll=400, remain=100
+        check(t7.hit_bottom && t7.dy == 100.0f, "F8 clamps at bottom and signals");
+        auto t8 = c.tick(0.1, 5100, 600, 1000, 400);
+        check(t8.hit_bottom && t8.dy == 0.0f, "F8 at bottom yields zero dy + signal");
+    }
+
+    // ---------------- F6 双页几何 ----------------
+    {
+        // 封面偏移配对：0 单独，其后 (1,2)(3,4)...
+        check(reading::spread_count(10, true) == 6, "F6 cover spread count n=10");
+        check(reading::first_page_of_spread(0, true) == 0, "F6 cover spread0 first=0");
+        check(reading::first_page_of_spread(1, true) == 1, "F6 cover spread1 first=1");
+        check(reading::first_page_of_spread(2, true) == 3, "F6 cover spread2 first=3");
+        check(reading::first_page_of_spread(5, true) == 9, "F6 cover spread5 first=9");
+        check(reading::spread_index_for_page(0, true) == 0, "F6 page0 -> spread0");
+        check(reading::spread_index_for_page(1, true) == 1, "F6 page1 -> spread1");
+        check(reading::spread_index_for_page(2, true) == 1, "F6 page2 -> spread1");
+        check(reading::spread_index_for_page(9, true) == 5, "F6 page9 -> spread5");
+
+        // 无封面：(0,1)(2,3)...
+        check(reading::spread_count(10, false) == 5, "F6 plain spread count n=10");
+        check(reading::first_page_of_spread(1, false) == 2, "F6 plain spread1 first=2");
+
+        // LTR：较小页在左槽。
+        auto ltr = reading::compute_spread(4, 800, 600, 0.75f, false, false, false, 0);
+        check(ltr.slots.size() == 2, "F6 LTR spread has 2 slots");
+        check(ltr.slots[0].page == 0 && ltr.slots[1].page == 1, "F6 LTR page order");
+        check(ltr.slots[0].x < ltr.slots[1].x, "F6 LTR first page on left");
+
+        // RTL：较小页在先读位（右槽）。
+        auto rtl = reading::compute_spread(4, 800, 600, 0.75f, false, true, false, 0);
+        check(rtl.slots.size() == 2, "F6 RTL spread has 2 slots");
+        check(rtl.slots[0].page == 0 && rtl.slots[1].page == 1, "F6 RTL page order");
+        check(rtl.slots[0].x > rtl.slots[1].x, "F6 RTL first page on right");
+
+        // 封面单页：spread0 仅 1 槽且为封面。
+        auto cov = reading::compute_spread(10, 800, 600, 0.75f, true, false, false, 0);
+        check(cov.slots.size() == 1 && cov.slots[0].cover, "F6 cover single slot");
+        check(cov.slots[0].page == 0, "F6 cover slot page0");
+
+        // 末页奇数：单页槽不越界。
+        auto last = reading::compute_spread(3, 800, 600, 0.75f, false, false, false, 1);
+        check(last.slots.size() == 1 && last.slots[0].page == 2, "F6 odd last page single");
+
+        // contain 适配：宽页（aspect=2）按槽宽适配，高度居中。
+        auto wide = reading::compute_spread(4, 800, 600, 2.0f, false, false, false, 0);
+        check(wide.slots[0].w <= 390.0f + 0.5f, "F6 wide page fits slot width");
+        check(wide.slots[0].h <= 580.0f + 0.5f, "F6 wide page fits slot height");
+        check(wide.slots[0].y >= 10.0f, "F6 wide page vertically centered");
+
+        // 适宽模式：高页按槽高 contain，不裁切。
+        auto tall = reading::compute_spread(4, 800, 600, 0.5f, false, false, true, 0);
+        check(tall.slots[0].h <= 580.0f + 0.5f, "F6 fit-width tall page within height");
+
+        // F6 EPUB 流式双栏：连续文档复用两等宽槽（aspect=0 填满槽），LTR/RTL 槽位序正确。
+        auto flowL = reading::compute_spread(2, 800, 600, 0.0f, false, false, false, 0);
+        check(flowL.slots.size() == 2, "F6 flow dual has 2 column slots");
+        check(std::abs(flowL.slots[0].w - 385.0f) < 0.5f, "F6 flow column width ~half (385)");
+        check(flowL.slots[0].x < flowL.slots[1].x, "F6 flow LTR first column on left");
+        auto flowR = reading::compute_spread(2, 800, 600, 0.0f, false, true, false, 0);
+        check(flowR.slots[0].x > flowR.slots[1].x, "F6 flow RTL first column on right");
+    }
+
+    // ---------------- F18 竖排布局 + 真实 Skia 像素 ----------------
+    {
+        const std::string utf8 =
+            "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰馀成岁律吕调阳云腾致雨露结为霜";
+        std::u32string text = reading::decode_utf8(utf8);
+        check(text.size() == utf8.size() / 3, "F18 UTF-8 decode length");
+        check(reading::is_cjk_punctuation(U'。'), "F18 CJK period recognized");
+        check(reading::is_cjk_punctuation(U'，'), "F18 CJK comma recognized");
+        check(!reading::is_cjk_punctuation(U'A'), "F18 latin not punctuation");
+
+        const float W = 400.0f, H = 600.0f;
+        auto layout = reading::layout_vertical(text, 300.0f, 24.0f, 1.8f, 12.0f, W - 10.0f);
+        check(layout.columns.size() >= 3, "F18 text flows into multiple columns");
+        // 列从右向左：index 0（首列）x 最大，其后严格递减。
+        bool rtlOrder = true;
+        for (size_t i = 1; i < layout.columns.size(); ++i)
+            if (layout.columns[i].x >= layout.columns[i - 1].x) rtlOrder = false;
+        check(rtlOrder, "F18 columns ordered right-to-left");
+        // 列内字形自上而下：y 单调不减。
+        bool topDown = true;
+        for (const auto& col : layout.columns)
+            for (size_t i = 1; i < col.glyphs.size(); ++i)
+                if (col.glyphs[i].y < col.glyphs[i - 1].y) topDown = false;
+        check(topDown, "F18 glyphs flow top-to-bottom within column");
+        check(!layout.columns[0].glyphs.empty(), "F18 first (rightmost) column has glyphs");
+
+        // 真实离屏 Skia 绘制并做像素断言。
+        auto metrics = render::create_skia_metrics();
+        auto target = render::create_skia_target(static_cast<int>(W), static_cast<int>(H));
+        check(metrics && target, "F18 skia metrics/target created");
+        if (metrics && target) {
+            litehtml::font_description fd;
+            fd.family = "sans-serif";
+            fd.size = 24.0f;
+            fd.weight = 400;
+            litehtml::font_metrics fm{};
+            litehtml::uint_ptr hf = metrics->create_font(fd, &fm);
+            check(hf != 0, "F18 font handle created");
+
+            target->begin(static_cast<int>(W), static_cast<int>(H));
+            target->clear_background(litehtml::web_color(255, 255, 255, 255));
+            const litehtml::web_color ink(0, 0, 0, 255);
+            for (const auto& col : layout.columns) {
+                for (const auto& g : col.glyphs) {
+                    const std::string ch = utf8_of(g.cp);
+                    litehtml::position pos(g.x, g.y, 24.0f, 24.0f);
+                    target->draw_text(hf, ch.c_str(), ink, pos);
+                }
+            }
+            target->end();
+
+            const auto& px = target->rgba();
+            check(px.size() == static_cast<size_t>(W) * H * 4, "F18 pixel buffer size");
+            // 最右列带（首列 x≈366..390）应有墨迹；左侧空白带（x<80）应无墨迹。
+            const int rightInk = count_dark(px, (int)W, (int)H, 350, 0, 395, 300);
+            const int leftInk = count_dark(px, (int)W, (int)H, 0, 0, 80, 300);
+            check(rightInk > 20, "F18 rightmost column actually rasterized ink");
+            check(leftInk == 0, "F18 left empty region stays blank (RTL columns)");
+            metrics->delete_font(hf);
+        }
+
+        // 换行强制换列。
+        auto br = reading::layout_vertical(U"甲乙\n丙丁", 1000.0f, 24.0f, 1.8f, 12.0f, 390.0f);
+        check(br.columns.size() == 2, "F18 newline breaks column");
+
+        // ---- F18 基本禁则（kinsoku）：分类覆盖中文常用标点集 ----
+        const char32_t noStartSet[] = {
+            U'。', U'，', U'、', U'；', U'：', U'？', U'！', U'）', U'】', U'》',
+            U'〕', U'〉', U'」', U'』', U'”', U'’', U'…', U'—', U'～', U'・',
+            U'ぁ', U'っ', U'ゃ', U'ァ', U'ッ', U'ャ', U'ー'};
+        const char32_t noEndSet[] = {
+            U'（', U'【', U'《', U'〔', U'〈', U'「', U'『', U'“', U'‘', U'｛'};
+        bool startAll = true, endAll = true;
+        for (char32_t c : noStartSet) if (!reading::is_kinsoku_no_start(c)) startAll = false;
+        for (char32_t c : noEndSet)   if (!reading::is_kinsoku_no_end(c))   endAll = false;
+        check(startAll, "F18 kinsoku no-start covers Chinese closing/small-kana set");
+        check(endAll, "F18 kinsoku no-end covers Chinese opening set");
+        check(!reading::is_kinsoku_no_start(U'甲') && !reading::is_kinsoku_no_end(U'甲'),
+              "F18 normal CJK char is neither kinsoku class");
+        check(!reading::is_kinsoku_no_start(U'（') && !reading::is_kinsoku_no_end(U'。'),
+              "F18 opening not no-start, closing not no-end");
+
+        // 不变量：多列排版下，任何换列产生的列首（index>=1）不得是行首禁则字；
+        // 任何列尾不得是行尾禁则字。覆盖多组含标点的长串与小列高。
+        const std::u32string kinsokuTexts[] = {
+            U"天地玄黄，宇宙洪荒。日月盈昃，辰宿列张。寒来暑往，秋收冬藏。",
+            U"「第一句」第二句『引用』第三句（括号）【注】《书名》",
+            U"甲乙丙丁戊己庚辛壬癸，子丑寅卯辰巳午未申酉戌亥。",
+            U"他说：“你好。”她答：‘再见！’——于是结束了……",
+            U"あいうえおかきくけこさしすせそたちつてとなにぬねの"};
+        bool invariant = true;
+        int checkedCols = 0;
+        for (const auto& t : kinsokuTexts) {
+            auto L = reading::layout_vertical(t, 40.0f, 10.0f, 1.0f, 6.0f, 300.0f);
+            if (L.columns.size() < 2) continue;  // 小列高应多列；若单列则跳过该串
+            for (size_t ci = 0; ci < L.columns.size(); ++ci) {
+                const auto& col = L.columns[ci];
+                if (col.glyphs.empty()) continue;
+                ++checkedCols;
+                if (ci >= 1 && reading::is_kinsoku_no_start(col.glyphs.front().cp)) invariant = false;
+                if (reading::is_kinsoku_no_end(col.glyphs.back().cp)) invariant = false;
+            }
+        }
+        check(checkedCols >= 4, "F18 kinsoku invariant exercised multiple columns");
+        check(invariant, "F18 no wrapped column starts with closing/small-kana or ends with opening");
+
+        // 定向用例 A：闭合句号在列满时被追入当前列底部，而不是居新列首。
+        // font=10/line=1.0 → stepY=10、topPad=1.5；col_height=31.5 恰好容纳 3 字。
+        auto stay = reading::layout_vertical(U"甲乙丙。", 31.5f, 10.0f, 1.0f, 6.0f, 300.0f);
+        check(stay.columns.size() == 1, "F18 closing forced to stay in current column (no wrap)");
+        check(!stay.columns.empty() && stay.columns[0].glyphs.back().cp == U'。',
+              "F18 closing is last glyph of the overflowed column");
+
+        // 定向用例 B：开括号若其后字形会溢出，则在其前换列，opening 居新列首。
+        auto wrapOpen = reading::layout_vertical(U"甲乙「丙", 31.5f, 10.0f, 1.0f, 6.0f, 300.0f);
+        check(wrapOpen.columns.size() == 2, "F18 opening wraps before itself to avoid column end");
+        check(wrapOpen.columns[1].glyphs.front().cp == U'「',
+              "F18 opening starts the new column");
+        check(wrapOpen.columns[0].glyphs.back().cp != U'「',
+              "F18 opening not left at previous column end");
+    }
+
+    // ---------------- ① EPUB 流式双栏：中性分栏几何 + 离屏像素/顺序断言 ----------------
+    {
+        const std::u32string flowText = reading::decode_utf8(
+            "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰馀成岁律吕调阳云腾致雨露结为霜"
+            "金生丽水玉出昆冈剑号巨阙珠称夜光果珍李柰菜重芥姜海咸河淡鳞潜羽翔龙师火帝鸟官人皇");
+        const float cw = 170.0f, ch = 168.0f, fs = 16.0f, lh = 1.6f, gap = 12.0f, ox = 10.0f;
+        auto fl = reading::layout_flow_columns(flowText, cw, ch, fs, lh, gap, ox);
+        check(fl.columns.size() >= 2, "Flow dual: text fills >=2 columns");
+
+        // 阅读顺序连续：按列拼接码点 == 源（剔除空白/换行），无跳过/重复。
+        std::u32string joined;
+        for (const auto& c : fl.columns)
+            for (const auto& g : c.glyphs) joined.push_back(g.cp);
+        std::u32string expected;
+        for (char32_t cp : flowText)
+            if (cp != U' ' && cp != U'\n' && cp != U'\r' && cp != U'\t') expected.push_back(cp);
+        check(joined == expected, "Flow dual: glyph order continuous, no skip/duplicate");
+
+        // 每列字形落在本列矩形内；相邻列矩形不重叠且保留间隙（无截断/越界）。
+        bool bounds = true, disjoint = true;
+        for (size_t i = 0; i < fl.columns.size(); ++i) {
+            const auto& c = fl.columns[i];
+            for (const auto& g : c.glyphs)
+                if (g.x < c.x - 0.5f || g.x + fs > c.x + cw + 0.5f ||
+                    g.y < c.top - 0.5f || g.y > c.bottom + 0.5f)
+                    bounds = false;
+            if (i + 1 < fl.columns.size() &&
+                fl.columns[i + 1].x < c.x + cw + gap - 0.5f)
+                disjoint = false;
+        }
+        check(bounds, "Flow dual: glyphs inside their column rect (no overflow/truncation)");
+        check(disjoint, "Flow dual: column rects disjoint with gap");
+
+        // 宿主 paint_flow_spread 同口径槽位：compute_spread 两等宽槽、LTR 不重叠且在视口内。
+        auto slots = reading::compute_spread(2, 800.0f, 600.0f, 0.0f, false, false, false, 0);
+        check(slots.slots.size() == 2, "Flow dual: compute_spread yields 2 slots");
+        check(slots.slots[0].x + slots.slots[0].w <= slots.slots[1].x + 0.5f,
+              "Flow dual: LTR slots non-overlap");
+        check(slots.slots[0].x >= 0.0f &&
+              slots.slots[1].x + slots.slots[1].w <= 800.0f,
+              "Flow dual: slots within viewport");
+
+        // 真实 Skia 渲染全部栏：左右栏均有墨迹、栏间间隙带空白、栏外无墨迹。
+        const int W = static_cast<int>(std::ceil(fl.width)) + 12;
+        const int H = static_cast<int>(std::ceil(fl.height)) + 12;
+        auto metrics = render::create_skia_metrics();
+        auto target = render::create_skia_target(W, H);
+        check(metrics && target, "Flow dual skia metrics/target created");
+        if (metrics && target && fl.columns.size() >= 2) {
+            litehtml::font_description fd;
+            fd.family = "sans-serif"; fd.size = fs; fd.weight = 400;
+            litehtml::font_metrics fm{};
+            litehtml::uint_ptr hf = metrics->create_font(fd, &fm);
+            check(hf != 0, "Flow dual font handle created");
+            target->begin(W, H);
+            target->clear_background(litehtml::web_color(255, 255, 255, 255));
+            const litehtml::web_color ink(0, 0, 0, 255);
+            for (const auto& c : fl.columns)
+                for (const auto& g : c.glyphs) {
+                    litehtml::position pos(g.x, g.y, fs, fs);
+                    target->draw_text(hf, utf8_of(g.cp).c_str(), ink, pos);
+                }
+            target->end();
+            const auto& px = target->rgba();
+            check(px.size() == static_cast<size_t>(W) * H * 4, "Flow dual pixel buffer size");
+            const auto& c0 = fl.columns[0];
+            const auto& c1 = fl.columns[1];
+            const int leftInk = count_dark(px, W, H,
+                static_cast<int>(c0.x), 0, static_cast<int>(c0.x + cw), H);
+            const int rightInk = count_dark(px, W, H,
+                static_cast<int>(c1.x), 0, static_cast<int>(c1.x + cw), H);
+            const int gapInk = count_dark(px, W, H,
+                static_cast<int>(c0.x + cw), 0, static_cast<int>(c1.x), H);
+            check(leftInk > 20, "Flow dual left column rasterized ink");
+            check(rightInk > 20, "Flow dual right column rasterized ink");
+            check(gapInk == 0, "Flow dual inter-column gap stays blank (no overlap/bleed)");
+            metrics->delete_font(hf);
+        }
+    }
+
+    // ---------------- F5 FXL 适配 ----------------
+    {
+        // 单页 contain：视口扣 10px 边距后 780x580，scale=min(0.78,0.725)=0.725。
+        auto single = reading::compute_fxl_fit(1000.0f, 800.0f, 800.0f, 600.0f, false);
+        check(std::abs(single.scale - 0.725f) < 1e-4f, "F5 single fit scale=min(0.78,0.725)=0.725");
+        check(std::abs(single.page_h - 580.0f) < 1e-3f, "F5 single page height fits slot");
+        check(single.draw_x >= 0.0f && single.draw_y >= 0.0f, "F5 single centered origin");
+
+        auto dual = reading::compute_fxl_fit(1000.0f, 800.0f, 800.0f, 600.0f, true);
+        check(dual.dual, "F5 dual flag");
+        check(std::abs(dual.scale - 0.385f) < 1e-3f, "F5 dual scale fits half-width slot");
+        check(dual.page_w <= dual.slot_w + 0.5f, "F5 dual page within slot width");
+
+        auto bad = reading::compute_fxl_fit(0.0f, 0.0f, 800.0f, 600.0f, false);
+        check(bad.scale == 1.0f, "F5 invalid page size falls back scale 1");
+    }
+
+    // ---------------- F5 EPUB FXL 元数据真实解析 ----------------
+    {
+        const std::string dir = plat::temp_dir() + "sr_e1_fxl_epub";
+        const std::string fxlPath = make_minimal_epub(dir, true);
+        check(!fxlPath.empty(), "F5 夹具 FXL EPUB 生成");
+        EPUBBook book;
+        check(book.load(fxlPath), "F5 EPUBBook::load 成功");
+        check(book.is_fxl(), "F5 识别 rendition:layout=pre-paginated");
+        float pw = 0.0f, ph = 0.0f;
+        check(book.get_fxl_page_size(pw, ph) && pw > 1000.0f && ph > 700.0f,
+              "F5 viewport 原始版面尺寸解析为 1024x768");
+
+        const std::string flowPath = make_minimal_epub(dir, false);
+        EPUBBook flow;
+        check(flow.load(flowPath) && !flow.is_fxl(), "F5 流式 EPUB 不误判为 FXL");
+        float fw = 0.0f, fh = 0.0f;
+        check(!flow.get_fxl_page_size(fw, fh), "F5 流式 EPUB 无 viewport 尺寸");
+
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // ---------------- F5② FXL 相邻两 spine 完整双文档并排 + 离屏槽位像素 ----------------
+    {
+        // 中性槽位几何：n=4，封面单页偏移，与 F6 漫画 compute_spread 同口径。
+        auto s0 = reading::compute_fxl_spread(4, 800.0f, 600.0f, 1024.0f / 768.0f,
+                                              true, false, 0);
+        check(s0.slots.size() == 1 && s0.slots[0].cover && s0.slots[0].page == 0,
+              "FXL spread0 cover single slot");
+        auto s1 = reading::compute_fxl_spread(4, 800.0f, 600.0f, 1024.0f / 768.0f,
+                                              true, false, 1);
+        check(s1.slots.size() == 2 && s1.slots[0].page == 1 && s1.slots[1].page == 2,
+              "FXL spread1 pairs spine1,2");
+        check(s1.slots[0].x < s1.slots[1].x, "FXL LTR primary slot on left");
+        check(s1.slots[0].x + s1.slots[0].w <= s1.slots[1].x + 0.5f,
+              "FXL two slots non-overlap");
+        check(s1.slots[0].x >= 0.0f && s1.slots[1].x + s1.slots[1].w <= 800.0f &&
+              s1.slots[0].y >= 0.0f && s1.slots[0].y + s1.slots[0].h <= 600.0f,
+              "FXL slots within viewport");
+        auto s2 = reading::compute_fxl_spread(4, 800.0f, 600.0f, 1024.0f / 768.0f,
+                                              true, false, 2);
+        // 与 F6 漫画一致：末页奇数时只返回单槽（不补空白槽），宿主循环跳过 page<0。
+        check(s2.slots.size() == 1 && s2.slots[0].page == 3,
+              "FXL last odd spine yields single slot (F6-consistent)");
+        // RTL：先读位（较小页号）在右。
+        auto r1 = reading::compute_fxl_spread(4, 800.0f, 600.0f, 1.333f, true, true, 1);
+        check(r1.slots[0].page == 1 && r1.slots[1].page == 2 &&
+              r1.slots[0].x > r1.slots[1].x, "FXL RTL primary slot on right");
+        // 无封面偏移：直接 (0,1) 配对。
+        auto p0 = reading::compute_fxl_spread(4, 800.0f, 600.0f, 1.333f, false, false, 0);
+        check(p0.slots.size() == 2 && p0.slots[0].page == 0 && p0.slots[1].page == 1,
+              "FXL no-cover offset pairs spine0,1");
+
+        // 真实双 spine FXL EPUB：书层暴露两个 spine，且各自 HTML 文档不同。
+        const std::string dir = plat::temp_dir() + "sr_e1_fxl2_epub";
+        const std::string p = make_two_spine_fxl_epub(dir);
+        check(!p.empty(), "FXL2 fixture generated");
+        EPUBBook b2;
+        check(b2.load(p), "FXL2 EPUBBook::load");
+        check(b2.is_fxl(), "FXL2 recognized pre-paginated");
+        auto& sp = b2.get_spine();
+        check(sp.size() == 2, "FXL2 exposes 2 spines");
+        if (sp.size() == 2) {
+            const std::string h0 = b2.get_string(sp[0].href);
+            const std::string h1 = b2.get_string(sp[1].href);
+            check(h0.find("COVER-MARKER-ALPHA") != std::string::npos,
+                  "FXL2 spine0 cover document html");
+            check(h1.find("PAGE2-MARKER-BETA") != std::string::npos,
+                  "FXL2 spine1 adjacent document html");
+            check(h0 != h1, "FXL2 adjacent spine documents distinct");
+        }
+
+        // 离屏像素合成：两 spine 槽位分别填红/蓝，断言左右槽归属与槽间间隙留白。
+        const int W = 800, H = 600;
+        auto tgt = render::create_skia_target(W, H);
+        check((bool)tgt, "FXL2 skia target created");
+        if (tgt) {
+            tgt->begin(W, H);
+            tgt->clear_background(litehtml::web_color(255, 255, 255, 255));
+            auto lay = reading::compute_fxl_spread(3, W, H, 1024.0f / 768.0f,
+                                                   true, false, 1);  // spread1 = spine1,2
+            check(lay.slots.size() == 2, "FXL2 pixel spread has 2 slots");
+            if (lay.slots.size() == 2) {
+                tgt->fill_rect(lay.slots[0].x, lay.slots[0].y, lay.slots[0].w, lay.slots[0].h,
+                               litehtml::web_color(220, 40, 40, 255));
+                tgt->fill_rect(lay.slots[1].x, lay.slots[1].y, lay.slots[1].w, lay.slots[1].h,
+                               litehtml::web_color(40, 40, 220, 255));
+            }
+            tgt->end();
+            const auto& px = tgt->rgba();
+            auto sample = [&](float fx, float fy) -> std::array<int, 3> {
+                int x = std::clamp(static_cast<int>(fx), 0, W - 1);
+                int y = std::clamp(static_cast<int>(fy), 0, H - 1);
+                size_t o = (static_cast<size_t>(y) * W + x) * 4;
+                return {px[o], px[o + 1], px[o + 2]};
+            };
+            if (lay.slots.size() == 2) {
+                auto c0 = sample(lay.slots[0].x + lay.slots[0].w * 0.5f,
+                                 lay.slots[0].y + lay.slots[0].h * 0.5f);
+                auto c1 = sample(lay.slots[1].x + lay.slots[1].w * 0.5f,
+                                 lay.slots[1].y + lay.slots[1].h * 0.5f);
+                check(c0[0] > 180 && c0[2] < 90, "FXL2 left slot painted red (spine A)");
+                check(c1[2] > 180 && c1[0] < 90, "FXL2 right slot painted blue (spine B)");
+                const float gx = (lay.slots[0].x + lay.slots[0].w + lay.slots[1].x) * 0.5f;
+                auto gc = sample(gx, H * 0.5f);
+                check(gc[0] > 240 && gc[1] > 240 && gc[2] > 240,
+                      "FXL2 inter-slot gap stays background (no overlap)");
+            }
+        }
+
+        // 封面 spread0 单槽：用方形页宽高比使槽位不铺满视口，角落实测为背景白。
+        auto covTgt = render::create_skia_target(W, H);
+        if (covTgt) {
+            covTgt->begin(W, H);
+            covTgt->clear_background(litehtml::web_color(255, 255, 255, 255));
+            auto cov = reading::compute_fxl_spread(3, W, H, 1.0f, true, false, 0);
+            check(cov.slots.size() == 1 && cov.slots[0].cover, "FXL2 cover spread single slot");
+            if (cov.slots.size() == 1) {
+                covTgt->fill_rect(cov.slots[0].x, cov.slots[0].y, cov.slots[0].w, cov.slots[0].h,
+                                  litehtml::web_color(220, 40, 40, 255));
+            }
+            covTgt->end();
+            const auto& cpx = covTgt->rgba();
+            const size_t corner = (static_cast<size_t>(H - 3) * W + (W - 3)) * 4;
+            check(cpx[corner] > 240 && cpx[corner + 1] > 240 && cpx[corner + 2] > 240,
+                  "FXL2 cover single slot leaves opposite corner blank");
+        }
+
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // ---------------- ReadingViewPrefs 持久化 ----------------
+    {
+        const std::string dir =
+            plat::temp_dir() + "sr_e1_reading_prefs_" + std::to_string(
+                std::hash<std::string>{}(plat::temp_dir()));
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        plat::set_env("SR_SETTINGS_DIR", dir.c_str());
+
+        reading::ReadingViewPrefs p;
+        check(!p.two_page && !p.vertical && p.fxl_dual, "Prefs defaults (fxl_dual on)");
+        p.two_page = true;
+        p.vertical = true;
+        p.fxl_dual = false;
+        p.save();
+
+        reading::ReadingViewPrefs p2 = reading::ReadingViewPrefs::load();
+        check(p2.two_page && p2.vertical && !p2.fxl_dual, "Prefs ini roundtrip");
+
+        // 损坏/缺键文件不崩溃，回落默认。
+        plat::set_env("SR_SETTINGS_DIR", (dir + "_missing").c_str());
+        reading::ReadingViewPrefs p3 = reading::ReadingViewPrefs::load();
+        check(!p3.two_page && p3.fxl_dual, "Prefs missing file falls back defaults");
+    }
+
+    if (g_fail != 0) {
+        std::printf("[FAIL] test_reading_features: %d/%d check(s) failed\n", g_fail, g_checks);
+        return 1;
+    }
+    std::printf("[PASS] test_reading_features: %d checks\n", g_checks);
+    return 0;
+}

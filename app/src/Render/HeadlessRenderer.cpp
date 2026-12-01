@@ -1,0 +1,235 @@
+#include "HeadlessRenderer.h"
+#include "../Math/MathLayout.h"
+#include "SkiaBackend.h"
+#include "SkiaMetrics.h"
+
+#include "../Platform/Platform.h"
+
+#include <algorithm>
+#include <memory>
+#include <utility>
+
+namespace render {
+
+namespace {
+
+// 持具体后端类型（get_image 图片通道为后端扩展，不在 IRenderTarget 冻结接口上）。
+// 模板化以同构支持 SkiaRenderTarget（get_image/save_png/save_ppm 具体类型面，
+// ImageT 形状一致）。
+template <class BackendT, class ImageT>
+class HeadlessDocContainerT final : public litehtml::document_container {
+public:
+    HeadlessDocContainerT(IMetrics* m, BackendT* rt, int w, int h,
+                          std::string language, std::string culture)
+        : m_(m), rt_(rt), w_(w), h_(h),
+          language_(std::move(language)), culture_(std::move(culture)) {}
+
+    litehtml::uint_ptr create_font(const litehtml::font_description& descr,
+                                   const litehtml::document*,
+                                   litehtml::font_metrics* fm) override {
+        return m_->create_font(descr, fm);
+    }
+    void delete_font(litehtml::uint_ptr hFont) override { m_->delete_font(hFont); }
+    litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
+        return m_->text_width(text, hFont);
+    }
+    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
+                   litehtml::web_color color, const litehtml::position& pos) override {
+        rt_->draw_text(hFont, text, color, pos);
+    }
+    litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
+    litehtml::pixel_t get_default_font_size() const override { return m_->get_default_font_size(); }
+    const char* get_default_font_name() const override { return m_->get_default_font_name(); }
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
+        rt_->draw_list_marker(marker);
+    }
+    // 图片三回调接线：字节由 provider 注入，解码/缓存在 SkiaRenderTarget（get_image），
+    // 绘制走 IRenderTarget::draw_image cover-fit。
+    void load_image(const char* src, const char* /*baseurl*/, bool /*redraw_on_ready*/) override {
+        // 预热解码缓存（离屏同步，无异步通道）；失败静默（get_image 占位防重拉）
+        if (src && *src) (void)rt_->get_image(src);
+    }
+    void get_image_size(const char* src, const char* /*baseurl*/, litehtml::size& sz) override {
+        sz = { 0, 0 };
+        if (src && *src) {
+            if (const ImageT* im = rt_->get_image(src))
+                sz = { litehtml::pixel_t(static_cast<float>(im->width)),
+                       litehtml::pixel_t(static_cast<float>(im->height)) };
+        }
+    }
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                    const std::string& url, const std::string& /*base_url*/) override {
+        if (url.empty()) return;
+        if (const ImageT* im = rt_->get_image(url))
+            rt_->draw_image(layer, url, im->rgba.data(),
+                            static_cast<std::size_t>(im->width) * 4, im->width, im->height);
+    }
+    void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                         const litehtml::web_color& color) override {
+        // M-2：经 IRenderTarget 同名原语（软件实现仍按 border_box 矩形填充）
+        rt_->draw_solid_fill(layer, color);
+    }
+    void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::linear_gradient& g) override {
+        rt_->draw_linear_gradient(g, layer);
+    }
+    void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::radial_gradient& g) override {
+        rt_->draw_radial_gradient(g, layer);
+    }
+    void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                             const litehtml::background_layer::conic_gradient& g) override {
+        rt_->draw_conic_gradient(g, layer);
+    }
+    void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders,
+                      const litehtml::position& draw_pos, bool root) override {
+        rt_->draw_borders(borders, draw_pos, root);
+    }
+    void set_caption(const char*) override {}
+    void set_base_url(const char*) override {}
+    void link(const std::shared_ptr<litehtml::document>&, const litehtml::element::ptr&) override {}
+    void on_anchor_click(const char*, const litehtml::element::ptr&) override {}
+    void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
+    void set_cursor(const char*) override {}
+    void transform_text(std::string&, litehtml::text_transform) override {}
+    void import_css(std::string&, const std::string&, std::string&) override {}
+    void set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr) override {
+        rt_->push_clip(pos, bdr);
+    }
+    void del_clip() override { rt_->pop_clip(); }
+    void get_viewport(litehtml::position& client) const override {
+        client = { 0, 0, static_cast<float>(w_), static_cast<float>(h_) };
+    }
+    litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
+                                          const std::shared_ptr<litehtml::document>&) override {
+        return nullptr;
+    }
+    void get_media_features(litehtml::media_features& mf) const override {
+        mf.type = litehtml::media_type_screen;
+        mf.width = static_cast<float>(w_);
+        mf.height = static_cast<float>(h_);
+    }
+    void get_language(std::string& language, std::string& culture) const override {
+        // P2-14：语言/地区由调用方参数化注入（默认 zh/CN 兼容历史行为），
+        // 不再在容器内硬编码。
+        language = language_;
+        culture = culture_;
+    }
+
+private:
+    IMetrics* m_;
+    BackendT* rt_;
+    int w_, h_;
+    std::string language_;
+    std::string culture_;
+};
+
+// 固定 Skia 后端（SoftwareBackend 已退役）。
+using HeadlessDocContainer = HeadlessDocContainerT<SkiaRenderTarget, SkiaDecodedImage>;
+
+} // namespace
+
+namespace {
+
+// 排版 + 绘制 + 导出的公共路径；PPM/PNG 仅在最后一步落盘格式不同。
+// SoftwareBackend 退役后固定 Skia；backend 形参保留兼容但忽略。
+bool render_html_impl(const std::string& html,
+                      const std::string& out_path,
+                      bool want_png,
+                      int width_px,
+                      int max_height_px,
+                      const image_bytes_provider& provider,
+                      HeadlessBackend backend,
+                      const std::string& language,
+                      const std::string& culture)
+{
+    if (html.empty() || out_path.empty() || width_px <= 0 || max_height_px <= 0)
+        return false;
+
+    // P2-14：解析语言/地区（空 language 跟随系统；默认 zh/CN 兼容）。
+    const auto [lang, cult] = resolve_headless_language(language, culture);
+
+    // 固定 Skia 后端（SoftwareBackend 已退役）；backend 形参保留兼容调用方但忽略。
+    auto metrics = create_skia_metrics();
+    auto target = create_skia_target(width_px, max_height_px);
+    (void)backend;
+    // 图片通道：先在包装层解析 data:<...>;base64,<payload>（数学栅格位图走内联 URI），
+    // 非 data URI 再透传调用方注入的 provider（文件 / 内存表等）。
+    image_bytes_provider provider_wrapped;
+    if (provider) {
+        provider_wrapped = [&provider](const std::string& url) -> std::vector<std::uint8_t> {
+            std::vector<std::uint8_t> bytes;
+            if (srmath::decode_data_uri(url, bytes)) return bytes;
+            return provider(url);
+        };
+    } else {
+        provider_wrapped = [](const std::string& url) -> std::vector<std::uint8_t> {
+            std::vector<std::uint8_t> bytes;
+            srmath::decode_data_uri(url, bytes);
+            return bytes;
+        };
+    }
+    target->set_image_provider(provider_wrapped);
+    HeadlessDocContainer container(metrics.get(), target.get(), width_px, max_height_px,
+                                   lang, cult);
+
+    auto doc = litehtml::document::createFromString(
+        { html.c_str(), litehtml::encoding::utf_8 }, &container, litehtml::master_css);
+    if (!doc) return false;
+
+    doc->render(static_cast<litehtml::pixel_t>(width_px));
+    const int doc_h = std::clamp(
+        static_cast<int>(static_cast<float>(doc->height()) + 16.0f),
+        1, max_height_px);
+
+    target->begin(width_px, doc_h);
+    target->clear_background({ 255, 255, 255, 255 });
+    litehtml::position clip{ 0, 0, static_cast<float>(width_px), static_cast<float>(doc_h) };
+    doc->draw(0, 0, 0, &clip);
+    target->end();
+
+    return want_png ? target->save_png(out_path) : target->save_ppm(out_path);
+}
+
+} // namespace
+
+std::pair<std::string, std::string> resolve_headless_language(const std::string& language,
+                                                               const std::string& culture)
+{
+    // P2-14：显式 language 优先（culture 缺省补 CN）；空 language 跟随系统 UI 语言。
+    if (!language.empty()) {
+        return { language, culture.empty() ? std::string("CN") : culture };
+    }
+    if (plat::system_lang_is_zh()) {
+        return { "zh", culture.empty() ? std::string("CN") : culture };
+    }
+    return { "en", culture.empty() ? std::string("US") : culture };
+}
+
+bool render_html_to_ppm(const std::string& html,
+                        const std::string& out_ppm,
+                        int width_px,
+                        int max_height_px,
+                        const image_bytes_provider& provider,
+                        HeadlessBackend backend,
+                        const std::string& language,
+                        const std::string& culture)
+{
+    return render_html_impl(html, out_ppm, false, width_px, max_height_px, provider,
+                            backend, language, culture);
+}
+
+bool render_html_to_png(const std::string& html,
+                        const std::string& out_png,
+                        int width_px,
+                        int max_height_px,
+                        const image_bytes_provider& provider,
+                        HeadlessBackend backend,
+                        const std::string& language,
+                        const std::string& culture)
+{
+    return render_html_impl(html, out_png, true, width_px, max_height_px, provider,
+                            backend, language, culture);
+}
+
+} // namespace render
