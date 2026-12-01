@@ -118,6 +118,9 @@ if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/src/
     target_link_libraries(test_jsproto PRIVATE qjs)
     target_compile_features(test_jsproto PRIVATE cxx_std_20)
     add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/src/jsproto/tests)
+    # 瞬态 SEGFAULT 落在定时器/看门狗泵链路（t04/t05）；串行化消除并行调度压力，
+    # 单跑偶发仍开放给 js 线跟进（见 docs/tests-count-fuzz-2026-12-01.md §4）。
+    set_tests_properties(jsproto PROPERTIES RUN_SERIAL ON TIMEOUT 120)
 endif()
 
 # 主项目 JS 章节接入回归（真实执行、DOM 回写、保真序列化、看门狗）
@@ -223,3 +226,25 @@ if(WIN32)
         endif()
     endforeach()
 endif()
+
+# G12：开书代际 last-wins 中性门回归（uigate::GenerationGate，std-only 头直编，无链接 TU）。
+add_executable(test_generation_gate
+    src/tests/test_generation_gate.cpp
+)
+target_compile_features(test_generation_gate PRIVATE cxx_std_20)
+target_include_directories(test_generation_gate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+)
+add_test(NAME generation_gate COMMAND test_generation_gate)
+
+# G12：计数一致性回归——P2-4 遍历计数中性 TU + 全书搜索中性引擎命中计数。
+add_executable(test_count_consistency
+    src/tests/test_count_consistency.cpp
+    src/search/fullbook_search.cpp
+)
+target_include_directories(test_count_consistency PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/search
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+)
+target_compile_features(test_count_consistency PRIVATE cxx_std_20)
+add_test(NAME count_consistency COMMAND test_count_consistency)

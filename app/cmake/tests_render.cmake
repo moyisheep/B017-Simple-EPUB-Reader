@@ -131,6 +131,30 @@ target_link_libraries(test_render_fixes PRIVATE core unofficial::skia::skia plat
 target_compile_features(test_render_fixes PRIVATE cxx_std_20)
 add_test(NAME render_fixes COMMAND test_render_fixes)
 
+# ---------------------------------------------------------------------------
+# F18 竖排标点专项（G8 悬挂 / G9 连续标点压缩 / G10 metrics 居中 + 小假名全量）：
+# 布局中性层断言 + 离屏 Skia 样例 PNG。reading_layout.cpp 零 wx 依赖，直接编入。
+# ---------------------------------------------------------------------------
+add_executable(test_vertical_punct
+    src/tests/test_vertical_punct.cpp
+    src/render/reading_layout.cpp
+    src/render/skia_backend.cpp
+    src/render/skia_metrics.cpp
+    src/render/headless_renderer.cpp
+    src/math/math_layout.cpp
+    src/math/math_raster_skia.cpp
+)
+target_include_directories(test_vertical_punct PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_vertical_punct PRIVATE core unofficial::skia::skia platform)
+target_compile_features(test_vertical_punct PRIVATE cxx_std_20)
+add_test(NAME vertical_punct COMMAND test_vertical_punct)
+
 find_package(Threads REQUIRED)
 add_executable(test_platform_timer
     src/tests/test_platform_timer.cpp

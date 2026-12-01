@@ -96,6 +96,10 @@ set(SR_PARSER_TESTS
     test_chm                # T4 CHM 链路
     test_epub_boundary      # T5 EPUB 边界 + F5 累计闸门/大文件口径
     test_pdf                # T7 PDF 链路（pdfium 动态加载，缺失则 SKIP）
+    test_pdf_stream         # G2 PDF 句柄流式内存有界 + 畸形拒绝
+    test_container_stream   # G3 MOBI/CHM/CBR/CBZ/EPUB 句柄流式内存有界 + 畸形拒绝
+    test_mobi_css           # D4 MOBI 正文 CSS 残留 + flow(CSS/字体) 提取链路回归
+    test_epub_toc           # D6 EPUB 目录/spine/正文/CSS 取证探针
 )
 foreach(_t IN LISTS SR_PARSER_TESTS)
     add_executable(${_t} src/tests/${_t}.cpp)

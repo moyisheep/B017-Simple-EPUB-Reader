@@ -46,7 +46,6 @@ if(SIMPLEADER_BUILD_WX)
         src/i18n/lang.cpp
         src/app/commands.cpp
         src/home/homepage_template.cpp
-        src/home/toc_thumb_cache.cpp
         src/home/shelf_list.cpp
         src/search/fullbook_search.cpp
         src/util/selection_model.cpp

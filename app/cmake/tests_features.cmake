@@ -3,6 +3,16 @@
 # 约定：每个新中性模块配一个独立 test_* 可执行目标，直接编译对应 .cpp，
 # 不依赖 wx / 主壳；需要 sqlite 的模块链接 recorder + ${SR_SQLITE_TARGET}。
 
+# §5.6：分页 pg_* 视口 zoom 感知数学面（纯内存，无 wx）。
+add_executable(test_pg_math
+    src/tests/test_pg_math.cpp
+)
+target_include_directories(test_pg_math PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+)
+target_compile_features(test_pg_math PRIVATE cxx_std_20)
+add_test(NAME pg_math COMMAND test_pg_math)
+
 # F13：统计 Markdown 导出回归（与 CSV 共用 stats_csv::Report 数据面）。
 add_executable(test_stats_markdown
     src/tests/test_stats_markdown.cpp
@@ -71,17 +81,6 @@ target_include_directories(test_shortcut_help PRIVATE
 )
 target_compile_features(test_shortcut_help PRIVATE cxx_std_20)
 add_test(NAME shortcut_help COMMAND test_shortcut_help)
-
-# F15：目录缩略图有界 LRU 缓存。
-add_executable(test_toc_thumb_cache
-    src/tests/test_toc_thumb_cache.cpp
-    src/home/toc_thumb_cache.cpp
-)
-target_include_directories(test_toc_thumb_cache PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/home
-)
-target_compile_features(test_toc_thumb_cache PRIVATE cxx_std_20)
-add_test(NAME toc_thumb_cache COMMAND test_toc_thumb_cache)
 
 # F12：MRU 列表规则。
 add_executable(test_mru_store
