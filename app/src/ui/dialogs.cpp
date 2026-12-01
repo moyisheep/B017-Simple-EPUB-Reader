@@ -2,12 +2,381 @@
 #include "host_internal.h"
 
 #include "host_image_util.h"
+#include "stats_markdown.h"   // F13：统计 Markdown 导出
+#include "reading_goals.h"    // F14：阅读目标进度模型
+#include "chapter_stats.h"   // F14：章节时长聚合只读查询
+#include "custom_theme.h"    // F7：自定义主题派生
+#include "system_appearance.h" // F7：跟随系统深浅色只读探测
+#include "shortcut_help.h"  // F15：快捷键帮助汇总模型
+#include "folder_scan.h"    // F12：文件夹递归扫描
+#include "file_assoc.h"     // F12：文件关联脚本生成（只读查询）
+#include "mru_store.h"      // F12：MRU 规则（导入后可登记）
+
+#include <atomic>
+#include <memory>
+#include <thread>
+#include <vector>
+#include <wx/app.h>        // F12：wxTheApp / CallAfter
+#include <wx/clipbrd.h>    // F12：复制脚本到剪贴板
+#include <wx/clrpicker.h>  // F7：wxColourPickerCtrl（wx 3.3 头名）
+#include <wx/checklst.h>   // F12：wxCheckListBox
+#include <wx/filepicker.h>// F12：wxDirPickerCtrl/wxFilePickerCtrl
+#include <wx/gauge.h>      // F12/F14：wxGauge 进度条
+#include <wx/listctrl.h>   // F14/F15：wxListCtrl
+#include <wx/timer.h>      // F12：扫描脉冲定时器
+#include <wx/file.h>       // F12：保存脚本文件
+#include <wx/stdpaths.h>   // F12：默认 SimpleReader.exe 路径
 
 namespace ui_portable {
 
 // ---- moved from wx_portable_host.cpp line 4878 ----
 static const char* const kStatusItemKeys[] = {
     "progress", "current", "time", "font_size", "line_height", "doc_width", "zoom" };
+
+// F7：自定义主题编辑器（背景/前景/强调三色；保存即持久化并应用）。
+void show_custom_theme_dialog()
+{
+    const theme::ThemeTokens& tt = theme::current();
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("theme.custom.title", "自定义主题")).c_str()),
+        wxDefaultPosition, wxSize(440, -1));
+    dlg.SetBackgroundColour(rgba8(tt.window_bg));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+    auto* grid = new wxFlexGridSizer(2, 12, 12);
+    grid->AddGrowableCol(1, 1);
+    auto mk_label = [&](const char* key, const char* fb) {
+        auto* st = new wxStaticText(&dlg, wxID_ANY,
+            wxString::FromUTF8(std::string(lang::tr_or(key, fb)).c_str()));
+        st->SetForegroundColour(rgba8(tt.text_primary));
+        return st;
+    };
+    auto hex_or = [](const std::string& s, const char* dflt) -> wxColour {
+        if (!s.empty()) {
+            wxColour c(wxString::FromUTF8(s));
+            if (c.IsOk()) return c;
+        }
+        return wxColour(dflt);
+    };
+    auto* pickBg = new wxColourPickerCtrl(&dlg, wxID_ANY, hex_or(g_cfg.custom_bg, "#fafafa"));
+    auto* pickFg = new wxColourPickerCtrl(&dlg, wxID_ANY, hex_or(g_cfg.custom_fg, "#202020"));
+    auto* pickAc = new wxColourPickerCtrl(&dlg, wxID_ANY, hex_or(g_cfg.custom_accent, "#eea566"));
+    grid->Add(mk_label("theme.custom.bg", "背景色"), 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(pickBg, 1, wxEXPAND);
+    grid->Add(mk_label("theme.custom.fg", "前景/正文色"), 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(pickFg, 1, wxEXPAND);
+    grid->Add(mk_label("theme.custom.accent", "强调色"), 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(pickAc, 1, wxEXPAND);
+    root->Add(grid, 0, wxALL | wxEXPAND, 12);
+
+    auto* hint = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("theme.custom.hint",
+            "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")).c_str()));
+    hint->SetForegroundColour(rgba8(tt.text_secondary));
+    hint->Wrap(400);
+    root->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+    auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
+    root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    dlg.SetSizer(root);
+    dlg.Fit();
+    if (dlg.ShowModal() != wxID_OK) return;
+
+    g_cfg.custom_bg = std::string(pickBg->GetColour().GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+    g_cfg.custom_fg = std::string(pickFg->GetColour().GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+    g_cfg.custom_accent = std::string(pickAc->GetColour().GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+    g_cfg.theme_mode = 2;
+    theme::ThemeTokens tokens;
+    if (custom_theme::build_from_settings(g_cfg, tokens)) {
+        theme::apply_custom(tokens);
+        g_cfg.save_global();
+        if (g_host.themeChanged) g_host.themeChanged();
+        set_status_text(std::string(lang::tr_or("theme.custom.saved", "自定义主题已应用")));
+    }
+}
+
+// F15：快捷键帮助对话框（汇总 accel_defs 默认表 + g_cfg.keys 用户覆盖）。
+void show_shortcut_help_dialog()
+{
+    const theme::ThemeTokens& tt = theme::current();
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.title", "快捷键帮助")).c_str()),
+        wxDefaultPosition, wxSize(580, 460));
+    dlg.SetBackgroundColour(rgba8(tt.window_bg));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+    auto* list = new wxListCtrl(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                wxLC_REPORT | wxLC_SINGLE_SEL | wxLC_HRULES);
+    list->SetBackgroundColour(rgba8(tt.window_bg));
+    list->SetForegroundColour(rgba8(tt.text_primary));
+    list->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.col.action", "功能")).c_str()),
+                       wxLIST_FORMAT_LEFT, 270);
+    list->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.col.key", "快捷键")).c_str()),
+                       wxLIST_FORMAT_LEFT, 150);
+    list->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.col.source", "来源")).c_str()),
+                       wxLIST_FORMAT_LEFT, 90);
+
+    std::vector<shortcut_help::Entry> entries;
+    entries.reserve(accel::count());
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        entries.push_back({d.key, d.def, d.labelKey});
+    }
+    const std::vector<shortcut_help::Row> rows = shortcut_help::build(entries, g_cfg.keys);
+    long row = 0;
+    for (const auto& r : rows) {
+        const std::string action = lang::tr(r.labelKey.c_str());
+        std::string key;
+        std::string source;
+        if (r.disabled) {
+            key = std::string(lang::tr_or("shortcut.help.disabled", "已禁用"));
+            source = std::string(lang::tr_or("shortcut.help.custom", "自定义"));
+        } else if (r.gesture.empty()) {
+            key = "\xE2\x80\x94";   // UTF-8 em dash（避免窄字符串从 wchar_t 赋值）
+            source = r.customized ? std::string(lang::tr_or("shortcut.help.custom", "自定义"))
+                                  : std::string(lang::tr_or("shortcut.help.none", "无"));
+        } else {
+            key = r.gesture;
+            source = r.customized ? std::string(lang::tr_or("shortcut.help.custom", "自定义"))
+                                  : std::string(lang::tr_or("shortcut.help.default", "默认"));
+        }
+        list->InsertItem(row, wxString::FromUTF8(action));
+        list->SetItem(row, 1, wxString::FromUTF8(key));
+        list->SetItem(row, 2, wxString::FromUTF8(source));
+        ++row;
+    }
+    root->Add(list, 1, wxALL | wxEXPAND, 10);
+    auto* btns = dlg.CreateButtonSizer(wxOK);
+    root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    dlg.SetSizer(root);
+    dlg.Fit();
+    dlg.ShowModal();
+}
+
+// F12：文件夹递归扫描批量导入（后台线程 + 脉冲进度；结果勾选后持久化到 [shelf]）。
+void show_folder_import_dialog()
+{
+    const theme::ThemeTokens& tt = theme::current();
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("folder.title", "文件夹批量导入")).c_str()),
+        wxDefaultPosition, wxSize(640, 540));
+    dlg.SetBackgroundColour(rgba8(tt.window_bg));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+
+    auto* dirRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* dirPicker = new wxDirPickerCtrl(&dlg, wxID_ANY, wxEmptyString,
+        wxString::FromUTF8(std::string(lang::tr_or("folder.pick", "选择要扫描的文件夹")).c_str()),
+        wxDefaultPosition, wxDefaultSize, wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
+    auto* btnScan = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("folder.scan", "扫描")).c_str()));
+    dirRow->Add(dirPicker, 1, wxEXPAND | wxRIGHT, 6);
+    dirRow->Add(btnScan, 0, wxALIGN_CENTER_VERTICAL);
+    root->Add(dirRow, 0, wxALL | wxEXPAND, 10);
+
+    auto* gauge = new wxGauge(&dlg, wxID_ANY, 100, wxDefaultPosition, wxSize(-1, 14));
+    gauge->SetValue(0);
+    root->Add(gauge, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
+
+    auto* list = new wxCheckListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(-1, 260));
+    list->SetBackgroundColour(rgba8(tt.window_bg));
+    list->SetForegroundColour(rgba8(tt.text_primary));
+    root->Add(list, 1, wxALL | wxEXPAND, 10);
+
+    auto* status = new wxStaticText(&dlg, wxID_ANY, wxEmptyString);
+    status->SetForegroundColour(rgba8(tt.text_secondary));
+    root->Add(status, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnImport = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("folder.import", "导入选中到书架")).c_str()));
+    auto* btnClose = new wxButton(&dlg, wxID_CANCEL,
+        wxString::FromUTF8(std::string(lang::tr_or("folder.close", "关闭")).c_str()));
+    btnRow->AddStretchSpacer(1);
+    btnRow->Add(btnImport, 0, wxRIGHT, 6);
+    btnRow->Add(btnClose, 0);
+    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
+    dlg.SetSizer(root);
+
+    struct ScanState {
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> alive{true};
+        std::vector<std::string> found;
+        std::thread worker;
+    };
+    auto state = std::make_shared<ScanState>();
+    auto* pulseTimer = new wxTimer(&dlg);
+    dlg.Bind(wxEVT_TIMER, [gauge](wxTimerEvent&) { gauge->Pulse(); });
+
+    auto setStatus = [status](const std::string& s) {
+        status->SetLabel(wxString::FromUTF8(s));
+    };
+
+    btnScan->Bind(wxEVT_BUTTON, [&, state](wxCommandEvent&) {
+        const std::string dir = std::string(dirPicker->GetPath().utf8_str());
+        if (dir.empty()) {
+            setStatus(std::string(lang::tr_or("folder.need_dir", "请先选择文件夹")));
+            return;
+        }
+        if (state->worker.joinable()) state->worker.join();
+        list->Clear();
+        gauge->SetValue(0);
+        gauge->Pulse();
+        pulseTimer->Start(120);
+        setStatus(std::string(lang::tr_or("folder.scanning", "正在后台递归扫描…")));
+        state->cancel.store(false);
+        state->found.clear();
+        btnScan->Disable();
+        state->worker = std::thread([state, dir, list, gauge, btnScan, status, pulseTimer]() {
+            folder_scan::Options opt;
+            state->found = folder_scan::scan(dir, opt, nullptr, &state->cancel);
+            if (state->alive.load()) {
+                wxTheApp->CallAfter([state, list, gauge, btnScan, status, pulseTimer]() {
+                    if (!state->alive.load()) return;
+                    pulseTimer->Stop();
+                    gauge->SetValue(100);
+                    btnScan->Enable();
+                    list->Clear();
+                    for (const std::string& p : state->found)
+                        list->Append(wxString::FromUTF8(p));
+                    status->SetLabel(wxString::FromUTF8(
+                        std::string(lang::tr_or("folder.found", "扫描完成，共找到 ")) +
+                        std::to_string(state->found.size()) +
+                        std::string(lang::tr_or("folder.found_tail", " 本图书；勾选后导入。"))));
+                    if (state->worker.joinable()) state->worker.join();
+                });
+            }
+        });
+    });
+
+    btnImport->Bind(wxEVT_BUTTON, [&, state](wxCommandEvent&) {
+        int added = 0;
+        for (unsigned i = 0; i < list->GetCount(); ++i) {
+            if (!list->IsChecked(i)) continue;
+            const std::string p = std::string(list->GetString(i).utf8_str());
+            if (p.empty()) continue;
+            if (std::find(g_cfg.shelf_paths.begin(), g_cfg.shelf_paths.end(), p) ==
+                g_cfg.shelf_paths.end()) {
+                g_cfg.shelf_paths.push_back(p);
+                ++added;
+            }
+        }
+        if (added > 0) g_cfg.save_global();
+        setStatus(std::string(lang::tr_or("folder.imported", "已加入书架 ")) +
+                   std::to_string(added) +
+                   std::string(lang::tr_or("folder.imported_tail", " 本（持久化到 settings.toml [shelf]）。")));
+    });
+
+    // 关闭前取消并 join 后台线程，避免回调触碰已销毁控件。
+    dlg.Bind(wxEVT_CLOSE_WINDOW, [&, state, pulseTimer](wxCloseEvent& e) {
+        state->alive.store(false);
+        state->cancel.store(true);
+        pulseTimer->Stop();
+        if (state->worker.joinable()) state->worker.join();
+        e.Skip();
+    });
+
+    dlg.ShowModal();
+}
+
+// F12：文件关联对话框——应用内仅只读查询 + 生成 HKCU 脚本；实际写注册表由用户执行。
+void show_file_assoc_dialog()
+{
+    const theme::ThemeTokens& tt = theme::current();
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.title", "文件关联")).c_str()),
+        wxDefaultPosition, wxSize(660, 500));
+    dlg.SetBackgroundColour(rgba8(tt.window_bg));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+
+    const file_assoc::AssocStatus st = file_assoc::query(".epub");
+    std::string statusText;
+    if (st.registered) {
+        statusText = std::string(lang::tr_or("assoc.registered", "当前 .epub 关联：")) +
+                     st.progId;
+        if (!st.command.empty()) statusText += "\n" + st.command;
+    } else {
+        statusText = std::string(lang::tr_or("assoc.not_registered",
+            "当前未检测到 .epub 的 HKCU 关联（应用仅只读查询，不会写注册表）。"));
+    }
+    auto* status = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(statusText));
+    status->SetForegroundColour(rgba8(tt.text_primary));
+    status->Wrap(620);
+    root->Add(status, 0, wxALL | wxEXPAND, 10);
+
+    auto* exeRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* exeLab = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.exe", "SimpleReader.exe 路径")).c_str()));
+    exeLab->SetForegroundColour(rgba8(tt.text_primary));
+    auto* exePicker = new wxFilePickerCtrl(&dlg, wxID_ANY,
+        wxStandardPaths::Get().GetExecutablePath(),
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.exe_pick", "选择可执行文件")).c_str()),
+        "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*",
+        wxDefaultPosition, wxDefaultSize, wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
+    exeRow->Add(exeLab, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    exeRow->Add(exePicker, 1, wxEXPAND);
+    root->Add(exeRow, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
+
+    auto* preview = new wxTextCtrl(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition,
+        wxSize(-1, 220), wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP);
+    preview->SetBackgroundColour(rgba8(tt.status_bg));
+    preview->SetForegroundColour(rgba8(tt.text_primary));
+    root->Add(preview, 1, wxALL | wxEXPAND, 10);
+
+    auto refreshPreview = [&]() {
+        const std::string exe = std::string(exePicker->GetPath().utf8_str());
+        preview->SetValue(wxString::FromUTF8(
+            file_assoc::build_ps1(exe, file_assoc::default_extensions())));
+    };
+    exePicker->Bind(wxEVT_FILEPICKER_CHANGED, [&](wxFileDirPickerEvent&) { refreshPreview(); });
+    refreshPreview();
+
+    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnPs1 = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.save_ps1", "保存 PowerShell 脚本")).c_str()));
+    auto* btnReg = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.save_reg", "保存 .reg 文件")).c_str()));
+    auto* btnCopy = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.copy", "复制脚本")).c_str()));
+    auto* btnClose = new wxButton(&dlg, wxID_CANCEL,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.close", "关闭")).c_str()));
+    btnRow->Add(btnPs1, 0, wxRIGHT, 6);
+    btnRow->Add(btnReg, 0, wxRIGHT, 6);
+    btnRow->Add(btnCopy, 0, wxRIGHT, 6);
+    btnRow->AddStretchSpacer(1);
+    btnRow->Add(btnClose, 0);
+    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
+
+    auto saveText = [&](const wxString& defaultName, const wxString& filter, const std::string& content) {
+        wxFileDialog fd(&dlg, wxString::FromUTF8(std::string(lang::tr_or("assoc.save_as", "另存为")).c_str()),
+                        wxEmptyString, defaultName, filter, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (fd.ShowModal() != wxID_OK) return;
+        wxFile f(fd.GetPath(), wxFile::write);
+        if (f.IsOpened()) f.Write(wxString::FromUTF8(content));
+    };
+    btnPs1->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        const std::string exe = std::string(exePicker->GetPath().utf8_str());
+        saveText("register-simplereader-file-assoc.ps1",
+                 "PowerShell 脚本 (*.ps1)|*.ps1|所有文件 (*.*)|*.*",
+                 file_assoc::build_ps1(exe, file_assoc::default_extensions()));
+    });
+    btnReg->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        const std::string exe = std::string(exePicker->GetPath().utf8_str());
+        saveText("register-simplereader-file-assoc.reg",
+                 "注册表脚本 (*.reg)|*.reg|所有文件 (*.*)|*.*",
+                 file_assoc::build_reg(exe, file_assoc::default_extensions()));
+    });
+    btnCopy->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        const std::string exe = std::string(exePicker->GetPath().utf8_str());
+        const std::string content = file_assoc::build_ps1(exe, file_assoc::default_extensions());
+        if (wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(content)));
+            wxTheClipboard->Close();
+            set_status_text(std::string(lang::tr_or("assoc.copied", "脚本已复制到剪贴板")));
+        }
+    });
+
+    dlg.SetSizer(root);
+    dlg.Fit();
+    dlg.ShowModal();
+}
 
 // ---- moved from wx_portable_host.cpp line 4881 ----
 void show_preferences_dialog(int initialPage)
@@ -193,6 +562,31 @@ void show_preferences_dialog(int initialPage)
     auto* comboTheme = new wxChoice(cardTheme, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themes);
     comboTheme->SetSelection(std::clamp(g_cfg.theme_id, 0, 4));
     add_row(gTheme, mk_label(cardTheme, "dlg.prefs.theme"), comboTheme);
+
+    // F7：主题模式（手动预设 / 跟随 Windows 深浅色 / 自定义三色）。
+    const wxString modeNames[3] = {
+        wxString::FromUTF8(std::string(lang::tr_or("theme.mode.manual", "手动预设")).c_str()),
+        wxString::FromUTF8(std::string(lang::tr_or("theme.mode.system", "跟随系统深浅色")).c_str()),
+        wxString::FromUTF8(std::string(lang::tr_or("theme.mode.custom", "自定义颜色")).c_str()) };
+    auto* comboMode = new wxChoice(cardTheme, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, modeNames);
+    comboMode->SetSelection(std::clamp(g_cfg.theme_mode, 0, 2));
+    {
+        auto* modeLab = new wxStaticText(cardTheme, wxID_ANY,
+            wxString::FromUTF8(std::string(lang::tr_or("theme.mode", "主题模式")).c_str()));
+        modeLab->SetForegroundColour(rgba8(pt.text_primary));
+        modeLab->SetMinSize(wxSize(kLabelW, -1));
+        add_row(gTheme, modeLab, comboMode);
+    }
+    auto* btnCustomTheme = new wxButton(cardTheme, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("theme.custom.edit", "编辑自定义主题…")).c_str()));
+    btnCustomTheme->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { show_custom_theme_dialog(); });
+    {
+        auto* customLab = new wxStaticText(cardTheme, wxID_ANY,
+            wxString::FromUTF8(std::string(lang::tr_or("theme.custom.entry", "自定义主题")).c_str()));
+        customLab->SetForegroundColour(rgba8(pt.text_primary));
+        customLab->SetMinSize(wxSize(kLabelW, -1));
+        add_row(gTheme, customLab, btnCustomTheme);
+    }
     appBox->Add(cardTheme, 0, wxALL | wxEXPAND, 8);
 
     // 背景图片卡片。
@@ -251,6 +645,17 @@ void show_preferences_dialog(int initialPage)
     chkRestore->SetValue(g_cfg.restore_last_tabs);
     chkRestore->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    // F12：文件夹批量导入 + 文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
+    auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnFolderImport = new wxButton(cardData, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("folder.entry", "导入文件夹…")).c_str()));
+    btnFolderImport->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_folder_import_dialog(); });
+    auto* btnFileAssoc = new wxButton(cardData, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("assoc.entry", "文件关联…")).c_str()));
+    btnFileAssoc->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_file_assoc_dialog(); });
+    dataBtnRow->Add(btnFolderImport, 0, wxRIGHT, 8);
+    dataBtnRow->Add(btnFileAssoc, 0);
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(dataBtnRow, 0, wxLEFT | wxRIGHT | wxTOP, 8);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(
         mk_hint(cardData, "dlg.prefs.data_dir_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     dataBox->Add(cardData, 0, wxALL | wxEXPAND, 8);
@@ -285,6 +690,12 @@ void show_preferences_dialog(int initialPage)
     });
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
         btnResetKeys, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    // F15：快捷键帮助对话框入口（汇总 accel_defs + 用户覆盖）。
+    auto* btnKeyHelp = new wxButton(cardKeys, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.button", "快捷键帮助…")).c_str()));
+    btnKeyHelp->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { show_shortcut_help_dialog(); });
+    static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
+        btnKeyHelp, 0, wxLEFT | wxRIGHT | wxTOP, 8);
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
         keysConflict, 0, wxLEFT | wxRIGHT | wxTOP, 6);
     keysBox->Add(cardKeys, 0, wxALL | wxEXPAND, 8);
@@ -341,7 +752,19 @@ void show_preferences_dialog(int initialPage)
     g_cfg.text_align_justify = chkJustify->GetValue();
     g_cfg.body_font_override = chkSizeOverride->GetValue();
     g_cfg.body_font_family_override = chkFamilyOverride->GetValue();
-    theme::apply(comboTheme->GetSelection());
+    // F7：按主题模式应用——0 手动预设 / 1 跟随系统深浅色 / 2 自定义三色。
+    g_cfg.theme_mode = comboMode->GetSelection();
+    if (g_cfg.theme_mode == 2) {
+        theme::ThemeTokens customTokens;
+        if (custom_theme::build_from_settings(g_cfg, customTokens))
+            theme::apply_custom(customTokens);
+        else
+            theme::apply(comboTheme->GetSelection());   // 颜色缺失回退预设
+    } else if (g_cfg.theme_mode == 1) {
+        theme::apply(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
+    } else {
+        theme::apply(comboTheme->GetSelection());
+    }
     g_cfg.displayTOC = chkToc->GetValue();
     g_cfg.displayStatusBar = chkStatus->GetValue();
     g_cfg.displayScrollBar = chkScroll->GetValue();
@@ -586,6 +1009,92 @@ void export_stats_csv(const StatsData& data)
     }
 }
 
+// F13：统计 Markdown 导出（与 CSV 共用 build_csv_report 数据面，仅拼装格式不同）。
+void export_stats_markdown(const StatsData& data)
+{
+    const stats_csv::Report rep = build_csv_report(data);
+    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
+    struct tm nowLt {};
+    if (!localtime_port(now, nowLt)) { /* 时间失败沿用空串 */ }
+
+    char name[64]{};
+    std::snprintf(name, sizeof(name), "reading-stats-%04d%02d%02d_%02d%02d%02d.md",
+        nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
+        nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec);
+
+    wxFileDialog dlg(parent_frame(),
+        wxString::FromUTF8(std::string(lang::tr_or("stats.export.md.title", "导出 Markdown 统计")).c_str()),
+        wxEmptyString, wxString::FromUTF8(name),
+        wxString::FromUTF8(std::string(lang::tr_or("stats.export.md.filter", "Markdown 文件 (*.md)|*.md|所有文件 (*.*)|*.*")).c_str()),
+        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dlg.ShowModal() != wxID_OK) return;
+
+    const std::string path8(dlg.GetPath().utf8_str());
+    FILE* f = plat::fopen_utf8(path8, "wb");
+    if (!f) { set_status_text(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：无法写入文件"))); return; }
+    const std::string md = stats_markdown::build_report(rep);
+    const bool ok = std::fwrite(md.data(), 1, md.size(), f) == md.size();
+    std::fclose(f);
+    if (ok) {
+        char msg[640]{};
+        std::snprintf(msg, sizeof(msg),
+            lang::tr_or("stats.export.md.ok", "Markdown 统计已导出：%s"), path8.c_str());
+        set_status_text(msg);
+    } else {
+        set_status_text(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：写入不完整")));
+    }
+}
+
+// F14：每日/每周阅读目标设置对话框（秒持久化到 settings.toml [goals]）。
+void show_goals_dialog()
+{
+    const theme::ThemeTokens& tt = theme::current();
+    wxDialog dlg(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("goals.title", "阅读目标")).c_str()),
+        wxDefaultPosition, wxSize(480, -1));
+    dlg.SetBackgroundColour(rgba8(tt.window_bg));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+
+    auto* grid = new wxFlexGridSizer(2, 12, 12);
+    grid->AddGrowableCol(1, 1);
+    auto mk_label = [&](const char* key, const char* fb) {
+        auto* st = new wxStaticText(&dlg, wxID_ANY,
+            wxString::FromUTF8(std::string(lang::tr_or(key, fb)).c_str()));
+        st->SetForegroundColour(rgba8(tt.text_primary));
+        return st;
+    };
+
+    const int dailyMin = g_cfg.goal_daily_sec / 60;
+    const int weeklyHour = g_cfg.goal_weekly_sec / 3600;
+    auto* spinDaily = new wxSpinCtrl(&dlg, wxID_ANY, std::to_string(dailyMin),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 1440, dailyMin);
+    auto* spinWeekly = new wxSpinCtrl(&dlg, wxID_ANY, std::to_string(weeklyHour),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 168, weeklyHour);
+    grid->Add(mk_label("goals.daily", "每日目标（分钟，0 = 关闭）"), 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(spinDaily, 1, wxEXPAND);
+    grid->Add(mk_label("goals.weekly", "每周目标（小时，0 = 关闭）"), 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(spinWeekly, 1, wxEXPAND);
+    root->Add(grid, 0, wxALL | wxEXPAND, 12);
+
+    auto* hint = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("goals.hint",
+            "目标用于统计面板进度条与达成提示；设为 0 表示关闭该目标。")).c_str()));
+    hint->SetForegroundColour(rgba8(tt.text_secondary));
+    hint->Wrap(440);
+    root->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+    auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
+    root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    dlg.SetSizer(root);
+    dlg.Fit();
+    if (dlg.ShowModal() != wxID_OK) return;
+
+    g_cfg.goal_daily_sec = spinDaily->GetValue() * 60;
+    g_cfg.goal_weekly_sec = spinWeekly->GetValue() * 3600;
+    g_cfg.save_global();
+    set_status_text(std::string(lang::tr_or("goals.saved", "阅读目标已保存")));
+}
+
 // ---- moved from wx_portable_host.cpp line 5459 ----
 void show_stats_dialog(int initialPage)
 {
@@ -643,6 +1152,42 @@ void show_stats_dialog(int initialPage)
         wxString::FromUTF8(stats_fmt_duration(data.longestSessionSec).c_str())));
     v1->Add(cardGrid, 0, wxALL | wxEXPAND, 10);
 
+    // F14：每日/每周阅读目标进度（设置了任一目标才显示）。
+    if (g_cfg.goal_daily_sec > 0 || g_cfg.goal_weekly_sec > 0) {
+        const reading_goals::GoalProgress gp = reading_goals::evaluate(
+            data.todaySec, data.weekTotalSec,
+            reading_goals::GoalSettings{g_cfg.goal_daily_sec, g_cfg.goal_weekly_sec});
+        auto* goalBox = new wxStaticBoxSizer(wxVERTICAL, p1,
+            wxString::FromUTF8(std::string(lang::tr_or("goals.panel.title", "阅读目标")).c_str()));
+        auto* goalGrid = new wxFlexGridSizer(2, 8, 10);
+        goalGrid->AddGrowableCol(1, 1);
+        auto add_goal_row = [&](const wxString& label, int pct, bool met, int goalSec) {
+            auto* lab = new wxStaticText(p1, wxID_ANY, label);
+            lab->SetForegroundColour(rgba8(tt.text_primary));
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            auto* gauge = new wxGauge(p1, wxID_ANY, 100, wxDefaultPosition, wxSize(300, 14));
+            gauge->SetValue(std::clamp(pct, 0, 100));
+            std::string valTxt = reading_goals::pct_text(pct);
+            valTxt += "  ";
+            valTxt += met ? std::string(lang::tr_or("goals.met", "已达成"))
+                          : reading_goals::format_goal(goalSec);
+            auto* val = new wxStaticText(p1, wxID_ANY, wxString::FromUTF8(valTxt));
+            val->SetForegroundColour(rgba8(met ? tt.accent : tt.text_secondary));
+            row->Add(gauge, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+            row->Add(val, 0, wxALIGN_CENTER_VERTICAL);
+            goalGrid->Add(lab, 0, wxALIGN_CENTER_VERTICAL);
+            goalGrid->Add(row, 1, wxEXPAND);
+        };
+        if (g_cfg.goal_daily_sec > 0)
+            add_goal_row(wxString::FromUTF8(std::string(lang::tr_or("goals.daily", "每日目标")).c_str()),
+                         gp.dailyPct, gp.dailyMet, g_cfg.goal_daily_sec);
+        if (g_cfg.goal_weekly_sec > 0)
+            add_goal_row(wxString::FromUTF8(std::string(lang::tr_or("goals.weekly", "每周目标")).c_str()),
+                         gp.weeklyPct, gp.weeklyMet, g_cfg.goal_weekly_sec);
+        goalBox->Add(goalGrid, 0, wxALL | wxEXPAND, 8);
+        v1->Add(goalBox, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
+    }
+
     auto* chart = new StatsChartPanel(p1);
     chart->SetData(&data);
     chart->SetMinSize(wxSize(680, 180));
@@ -690,18 +1235,76 @@ void show_stats_dialog(int initialPage)
     v3->Add(hourBox, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
     p3->SetSizer(v3);
     nb->AddPage(p3, tr_label("stats.tab.calendar"));
-    nb->SetSelection(std::clamp(initialPage, 0, 2));
+
+    // ============ 页 4：章节时长（F14：按 spine/章名聚合当前书阅读时长） ============
+    auto* p4 = new wxPanel(nb, wxID_ANY);
+    p4->SetBackgroundColour(rgba8(tt.window_bg));
+    auto* v4 = new wxBoxSizer(wxVERTICAL);
+    auto* chapList = new wxListCtrl(p4, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                    wxLC_REPORT | wxLC_SINGLE_SEL | wxLC_HRULES);
+    chapList->SetBackgroundColour(rgba8(tt.window_bg));
+    chapList->SetForegroundColour(rgba8(tt.text_primary));
+    chapList->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("stats.chapter.col.title", "章节"))),
+                           wxLIST_FORMAT_LEFT, 360);
+    chapList->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("stats.chapter.col.dur", "阅读时长"))),
+                           wxLIST_FORMAT_LEFT, 160);
+    chapList->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("stats.chapter.col.frag", "会话段数"))),
+                           wxLIST_FORMAT_LEFT, 100);
+    {
+        const std::string bookPath = g_host.book ? g_host.book->get_book_path() : std::string();
+        const std::vector<chapter_stats::ChapterDuration> chapters =
+            chapter_stats::load_for_book(resolve_data_dir(), bookPath);
+        if (chapters.empty()) {
+            chapList->InsertItem(0, wxString::FromUTF8(
+                std::string(lang::tr_or("stats.chapter.empty", "打开一本书后，这里按章节汇总阅读时长。")).c_str()));
+        } else {
+            long row = 0;
+            for (const auto& c : chapters) {
+                std::string title = c.title;
+                if (title.empty()) title = "Chapter " + std::to_string(c.spineId + 1);
+                const int64_t hh = c.sec / 3600;
+                const int64_t mm = (c.sec % 3600) / 60;
+                const int64_t ss = c.sec % 60;
+                char dur[48]{};
+                if (hh > 0) std::snprintf(dur, sizeof(dur), "%lld 小时 %lld 分",
+                                          static_cast<long long>(hh), static_cast<long long>(mm));
+                else if (mm > 0) std::snprintf(dur, sizeof(dur), "%lld 分 %lld 秒",
+                                               static_cast<long long>(mm), static_cast<long long>(ss));
+                else std::snprintf(dur, sizeof(dur), "%lld 秒", static_cast<long long>(ss));
+                chapList->InsertItem(row, wxString::FromUTF8(title));
+                chapList->SetItem(row, 1, wxString::FromUTF8(dur));
+                chapList->SetItem(row, 2, wxString::Format(wxT("%lld"),
+                                                           static_cast<long long>(c.fragments)));
+                ++row;
+            }
+        }
+    }
+    v4->Add(chapList, 1, wxALL | wxEXPAND, 10);
+    p4->SetSizer(v4);
+    nb->AddPage(p4, wxString::FromUTF8(std::string(lang::tr_or("stats.tab.chapters", "章节时长")).c_str()));
+    nb->SetSelection(std::clamp(initialPage, 0, 3));
 
     root->Add(nb, 1, wxALL | wxEXPAND, 10);
 
-    // CSV 导出按钮与 OK 并列。
+    // F14：阅读目标设置入口（与 CSV/MD 导出并列）。
+    auto* btnGoals = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("goals.button", "阅读目标…")).c_str()));
+    btnGoals->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { show_goals_dialog(); });
+
+    // CSV / Markdown 导出按钮与 OK 并列（F13：MD 表格化统计）。
     auto* btnCsv = new wxButton(&dlg, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr("stats.export.csv")).c_str()));
     btnCsv->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { export_stats_csv(data); });
 
+    auto* btnMd = new wxButton(&dlg, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("stats.export.md", "导出 Markdown")).c_str()));
+    btnMd->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { export_stats_markdown(data); });
+
     auto* btns = dlg.CreateButtonSizer(wxOK);
     auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
+    btnRow->Add(btnGoals, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
+    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+    btnRow->Add(btnMd, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
     btnRow->AddStretchSpacer(1);
     btnRow->Add(btns, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL);
     root->Add(btnRow, 0, wxALL | wxEXPAND, 10);

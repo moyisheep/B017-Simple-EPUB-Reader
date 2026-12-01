@@ -30,13 +30,23 @@ if(SIMPLEADER_BUILD_WX)
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
         src/theme/theme.cpp
+        src/theme/custom_theme.cpp
+        src/theme/system_appearance.cpp
         src/app/app_settings.cpp
         src/stats/stats_csv.cpp
+        src/stats/stats_markdown.cpp
+        src/stats/chapter_stats.cpp
+        src/app/reading_goals.cpp
+        src/app/shortcut_help.cpp
+        src/app/mru_store.cpp
+        src/app/folder_scan.cpp
+        src/app/file_assoc.cpp
         src/app/app_states.cpp
         src/app/timer.cpp
         src/i18n/lang.cpp
         src/app/commands.cpp
         src/home/homepage_template.cpp
+        src/home/toc_thumb_cache.cpp
         src/search/fullbook_search.cpp
         src/util/selection_model.cpp
         src/app/palette_catalog.cpp

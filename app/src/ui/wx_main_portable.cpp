@@ -9,6 +9,7 @@
 // 不做静默丢失；补齐批次见 docs/wx-crossplatform-plan.md §2.7 功能核对表。
 
 #include "wx_portable_host.h"
+#include "host_internal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include "accel_defs.h"      // A4-9：可配置快捷键默认表
 
 #include "app_settings.h"
@@ -91,6 +92,7 @@ enum {
     IDM_PORT_PREVIEW,
     IDM_PORT_TYPOGRAPHY,
     IDM_PORT_ABOUT,
+    IDM_PORT_AUTOSCROLL_PAUSE,   // F8：暂停但保留速度（运行态，不写 g_cfg.autoscroll_px）
 };
 
 // B2：视图菜单条目 → cmds::Cmd 映射表。ID 仅作壳层映射键，命令语义以枚举为
@@ -127,6 +129,11 @@ static const CmdEntry kCmdEntries[] = {
     { 5123, cmds::Cmd::ToggleMenuBar },
     { 5124, cmds::Cmd::ToggleScrollbar },
     { IDM_PORT_PAGEMODE, cmds::Cmd::ViewPaged },
+    // E1 阅读体验批：F8 自动滚屏 / F8 暂停 / 漫画 RTL·适宽（命令体写 g_cfg 并持久化）。
+    { IDM_PORT_AUTOSCROLL, cmds::Cmd::AutoscrollToggle },
+    { IDM_PORT_AUTOSCROLL_PAUSE, cmds::Cmd::AutoscrollPause },
+    { IDM_PORT_COMIC_RTL, cmds::Cmd::ComicRtl },
+    { IDM_PORT_COMIC_FIT, cmds::Cmd::ComicFitWidth },
 };
 
 // 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
@@ -402,13 +409,20 @@ public:
         menuLang->Append(5112, L"简体中文");
         menuLang->Append(5113, L"English");
         menuView->AppendSubMenu(menuLang, L"语言");
-        // 未落地旧功能：禁用态占位（补齐批次见计划文档 §2.7）。
+        // F8 自动滚屏：开关（g_cfg.autoscroll_px>0）+ 独立暂停（保留速度值，
+        // 暂停只置宿主控制器 manualPaused，不把 autoscroll_px 清零）。
         menuView->AppendSeparator();
-        AppendDisabled(menuView, IDM_PORT_AUTOSCROLL, L"自动滚屏（未实现·B7）");
+        menuView->AppendCheckItem(IDM_PORT_AUTOSCROLL, L"自动滚屏");
+        menuView->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, L"自动滚屏暂停（保留速度）");
         menuView->AppendCheckItem(IDM_PORT_PAGEMODE,
             wxString::FromUTF8(std::string(lang::tr("dlg.prefs.paged_mode")).c_str()));
-        AppendDisabled(menuView, IDM_PORT_COMIC_RTL,  L"漫画右开（未实现·B8）");
-        AppendDisabled(menuView, IDM_PORT_COMIC_FIT,  L"漫画适宽（未实现·B8）");
+        menuView->AppendCheckItem(IDM_PORT_COMIC_RTL,  L"漫画右开（RTL）");
+        menuView->AppendCheckItem(IDM_PORT_COMIC_FIT,  L"漫画适宽");
+        // E1 阅读体验：双页 / 竖排 / FXL 双页联动（状态存 reading_view.ini，宿主渲染）。
+        menuView->AppendSeparator();
+        menuView->AppendCheckItem(5125, L"双页模式");
+        menuView->AppendCheckItem(5126, L"竖排排版");
+        menuView->AppendCheckItem(5127, L"FXL 双页联动");
 
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, L"偏好设置(&P)...");
@@ -491,6 +505,14 @@ public:
             [](const char* text) { ui_portable::status_text(text ? std::string(text) : std::string()); },
             [] { host::zoom_reset(); },                             // view_reset_zoom
             [](bool) { },                                           // enable_choose_font
+            [] {                                                    // autoscroll_pause_toggle（F8 暂停但保留速度）
+                if (g_cfg.autoscroll_px <= 0) return;               // 滚屏未开启时暂停无意义
+                if (ui_portable::g_host.autoScroll.manual_paused())
+                    ui_portable::g_host.autoScroll.resume();
+                else
+                    ui_portable::g_host.autoScroll.pause();
+                ui_portable::autoscroll_sync();
+            },
         });
 
         BindMenuHandlers(*frame);
@@ -564,6 +586,16 @@ private:
         check(5123, g_cfg.displayMenuBar);
         check(5124, g_cfg.displayScrollBar);
         check(IDM_PORT_PAGEMODE, g_cfg.page_mode == 1);
+        // F8 自动滚屏 / 漫画 RTL·适宽（g_cfg 持久态）。
+        check(IDM_PORT_AUTOSCROLL, g_cfg.autoscroll_px > 0);
+        check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.autoScroll.manual_paused());
+        check(IDM_PORT_COMIC_RTL, g_cfg.comic_rtl);
+        check(IDM_PORT_COMIC_FIT, g_cfg.comic_fit_width);
+        // E1 阅读视图三模式：以 reading_view.ini 持久态为准（启动期宿主未建也可同步）。
+        const reading::ReadingViewPrefs vp = reading::ReadingViewPrefs::load();
+        check(5125, vp.two_page);
+        check(5126, vp.vertical);
+        check(5127, vp.fxl_dual);
     }
 
     void BindMenuHandlers(wxFrame& frame)
@@ -571,8 +603,10 @@ private:
         frame.Bind(wxEVT_MENU, [this, &frame](wxCommandEvent& e) {
             const int id = e.GetId();
 
-            // 禁用态占位条目：无处理器，忽略事件（分页模式已落地，除外）。
-            if (id >= IDM_PORT_DISABLED_BASE && id != IDM_PORT_PAGEMODE) return;
+            // 禁用态占位条目：无处理器，忽略事件（已落地的分页/滚屏/漫画条目除外）。
+            if (id >= IDM_PORT_DISABLED_BASE && id != IDM_PORT_PAGEMODE
+                && id != IDM_PORT_AUTOSCROLL && id != IDM_PORT_AUTOSCROLL_PAUSE
+                && id != IDM_PORT_COMIC_RTL && id != IDM_PORT_COMIC_FIT) return;
 
             switch (id) {
             case IDM_PORT_OPEN:   ui_portable::open_file_dialog(); return;
@@ -589,6 +623,25 @@ private:
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
+            // E1 阅读视图三模式：宿主切换并存 reading_view.ini + 重绘，壳层同步勾选。
+            case 5125:
+                ui_portable::reading_toggle_two_page();
+                ui_portable::reading_features_sync();
+                ui_portable::refresh_view();
+                RefreshMenuChecks();
+                return;
+            case 5126:
+                ui_portable::reading_toggle_vertical();
+                ui_portable::reading_features_sync();
+                ui_portable::refresh_view();
+                RefreshMenuChecks();
+                return;
+            case 5127:
+                ui_portable::reading_toggle_fxl_dual();
+                ui_portable::reading_features_sync();
+                ui_portable::refresh_view();
+                RefreshMenuChecks();
+                return;
             default: break;
             }
 
@@ -602,6 +655,12 @@ private:
                     else if (ent.cmd == cmds::Cmd::ToggleStatusBar) {
                         ui_portable::apply_status_visibility();
                     }
+                    else if (ent.cmd == cmds::Cmd::AutoscrollToggle ||
+                             ent.cmd == cmds::Cmd::AutoscrollPause)
+                        ui_portable::reading_features_sync();
+                    else if (ent.cmd == cmds::Cmd::ComicRtl ||
+                             ent.cmd == cmds::Cmd::ComicFitWidth)
+                        ui_portable::refresh_view();
                     RefreshMenuChecks();
                     return;
                 }
@@ -638,6 +697,12 @@ private:
                     ui_portable::refresh_toc_visibility();
                 else if (ent.cmd == cmds::Cmd::ToggleStatusBar)
                     ui_portable::apply_status_visibility();
+                else if (ent.cmd == cmds::Cmd::AutoscrollToggle ||
+                         ent.cmd == cmds::Cmd::AutoscrollPause)
+                    ui_portable::reading_features_sync();
+                else if (ent.cmd == cmds::Cmd::ComicRtl ||
+                         ent.cmd == cmds::Cmd::ComicFitWidth)
+                    ui_portable::refresh_view();
                 RefreshMenuChecks();
                 return;
             }
