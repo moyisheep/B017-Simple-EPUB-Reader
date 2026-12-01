@@ -1532,7 +1532,7 @@ void litehtml::render_item::get_rendering_boxes(const std::function<void(const p
         scroll_box(box_);
         box_.x += add_x;
         box_.y += add_y;
-        redraw_box(box_);
+        if(redraw_box) redraw_box(box_);
         return true;
     });
 
@@ -1543,7 +1543,7 @@ void litehtml::render_item::get_rendering_boxes(const std::function<void(const p
         pos          += m_borders;
         pos.x        += add_x;
         pos.y        += add_y;
-        redraw_box(pos);
+        if(redraw_box) redraw_box(pos);
     }
 }
 

@@ -118,11 +118,35 @@ SpreadLayout compute_spread(int page_count, float view_w, float view_h,
 // 因此是"真实渲染"而非仅开关。CJK 全角字符直立堆叠；ASCII 拉丁/数字默认也
 // 直立堆叠（text-orientation: upright 兜底），latin 标记供宿主未来做 90° 旋转。
 // ------------------------------------------------------------
+// 竖排标点/字形度量回调（G10①：按字体实际 metrics 精调居中；布局层保持纯函数，
+// 不直接依赖 Skia）。实现方可由 Skia 字形 bounds / 字体度量计算后回填。
+// 口径（均以 em = font_size 为单位的比例）：
+//   advance_em  —— 列内纵向步进占 em 比例（1.0=满 em；连续标点可压缩到 <1）
+//   center_y_em —— 标点在 em 框内的纵向居中偏移（正=下移）；替换旧固定 +0.10em
+//   side_em     —— 列宽方向（横向）偏移（正=向右），供标点靠列侧对齐
+struct VerticalPunctMetrics {
+    float advance_em = 1.0f;
+    float center_y_em = 0.0f;
+    float side_em = 0.0f;
+};
+
+class IVerticalMetrics {
+public:
+    virtual ~IVerticalMetrics() = default;
+    // 返回码点在指定字号下的竖排度量；font_size 为 DIP 字号。
+    virtual VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const = 0;
+};
+
 struct VerticalGlyph {
     uint32_t cp = 0;
     float x = 0.0f;   // 字形左上角 x（DIP，draw_text 口径）
     float y = 0.0f;   // 字形顶部 y（DIP）
     bool latin = false;
+    // G8/G9/G10 附加几何（宿主 draw_text 时叠加到 x/y；未接消费端前默认 0）：
+    float dx = 0.0f;        // 横向附加偏移（DIP，列宽方向：悬挂/靠侧对齐）
+    float dy = 0.0f;        // 纵向附加偏移（DIP，列内方向：metrics 居中/悬挂突出）
+    float advance_em = 1.0f; // 本字形纵向步进占 em 比例（G9 连续标点压缩）
+    int hang = 0;           // 悬挂角色：0=无；1=列首上挂（闭合标点）；2=列底下挂（开括号）
 };
 
 struct VerticalColumn {
@@ -156,11 +180,13 @@ bool is_kinsoku_no_end(uint32_t cp);
 // line_height：行距倍数（如 1.8）；col_gap：列间距（DIP）；
 // origin_right_x：内容区右边缘 x（通常 = 视口宽 - 右边距），首列从该位置向左排；
 // upright_latin：true=拉丁直立堆叠（默认），false=标记 latin 供旋转。
+// metrics：可选字体度量回调（G10①）；nullptr 时走内置 Unicode 类别启发式回退。
 VerticalLayout layout_vertical(const std::u32string& text,
                                float col_height, float font_size,
                                float line_height, float col_gap,
                                float origin_right_x,
-                               bool upright_latin = true);
+                               bool upright_latin = true,
+                               const IVerticalMetrics* metrics = nullptr);
 
 // ------------------------------------------------------------
 // F6/① EPUB 流式双栏（horizontal LTR 分栏，供离屏断言与宿主切片契约对照）

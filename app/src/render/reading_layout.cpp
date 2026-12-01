@@ -254,12 +254,18 @@ bool is_kinsoku_no_start(uint32_t cp) {
         case 0xFF5E:  // ～
         case 0x30FB:  // ・
         case 0x30FC:  // ー（长音符号，竖排不居列首）
-        // 日文平假名小假名
+        // 日文平假名小假名/拗音（全量：あいうえお っ やゆよ わ ゕゖ）
         case 0x3041: case 0x3043: case 0x3045: case 0x3047: case 0x3049:
         case 0x3063: case 0x3083: case 0x3085: case 0x3087: case 0x308E:
-        // 日文片假名小假名
+        case 0x3095: case 0x3096:
+        // 日文片假名小假名/拗音（アイウエオ ッ ヤユヨ ヮ ヵヶ ヷヸヹヺ）
         case 0x30A1: case 0x30A3: case 0x30A5: case 0x30A7: case 0x30A9:
         case 0x30C3: case 0x30E3: case 0x30E5: case 0x30E7: case 0x30EE:
+        case 0x30F5: case 0x30F6: case 0x30F7: case 0x30F8:
+        case 0x30F9: case 0x30FA:
+        // 半角片假名小假名（ｧｨｩｪｫｬｭｮｯ）
+        case 0xFF67: case 0xFF68: case 0xFF69: case 0xFF6A: case 0xFF6B:
+        case 0xFF6C: case 0xFF6D: case 0xFF6E: case 0xFF6F:
             return true;
         default:
             return false;
@@ -285,25 +291,43 @@ bool is_kinsoku_no_end(uint32_t cp) {
     }
 }
 
+namespace {
+// G9：连续全角标点纵向步进压缩比例（首字满 em，后续标点半 em）。
+constexpr float kPunctRepeatAdvanceEm = 0.5f;
+// G8：悬挂突出量（em）。沿列内方向（纵向）突出列边界；优先落在页边留白/列间距内。
+constexpr float kHangEm = 0.35f;
+} // namespace
+
 VerticalLayout layout_vertical(const std::u32string& text,
                                float col_height, float font_size,
                                float line_height, float col_gap,
-                               float origin_right_x, bool upright_latin) {
+                               float origin_right_x, bool upright_latin,
+                               const IVerticalMetrics* metrics) {
     VerticalLayout out;
     if (font_size <= 0.0f || col_height <= 0.0f) return out;
     const float stepY = font_size * std::max(1.0f, line_height);
     const float colW = font_size;                 // 全角 em 列宽
     const float topPad = font_size * 0.15f;
+    const float hangPx = font_size * kHangEm;
+
+    // 启发式步进比例：空格半 em；连续后续标点半 em；其余满 em。
+    auto heuristic_advance_em = [&](char32_t cp, bool prev_punct) -> float {
+        if (cp == U' ') return 0.5f;
+        if (is_cjk_punctuation(cp) && prev_punct) return kPunctRepeatAdvanceEm;
+        return 1.0f;
+    };
 
     // 1) 先按列分段（阅读顺序：第一列 = 最右列）。
     struct ColBuf { std::vector<VerticalGlyph> glyphs; float y = 0.0f; };
     std::vector<ColBuf> cols;
     ColBuf cur;
     cur.y = topPad;
+    bool prevPunct = false;
     auto new_col = [&]() {
         if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
         cur = ColBuf{};
         cur.y = topPad;
+        prevPunct = false;
     };
 
     for (size_t i = 0; i < text.size(); ++i) {
@@ -313,12 +337,16 @@ VerticalLayout layout_vertical(const std::u32string& text,
         if (ch == U' ') {
             // 半角空格：竖排中占半个 em 的纵向步进，不绘制。
             cur.y += stepY * 0.5f;
+            prevPunct = false;
             if (cur.y > col_height) new_col();
             continue;
         }
 
-        // 常规字形：先判断当前列是否已放不下。
-        bool overflow = (cur.y + stepY > col_height) && !cur.glyphs.empty();
+        const bool punct = is_cjk_punctuation(ch);
+        const float advHeuristic = stepY * heuristic_advance_em(ch, prevPunct);
+
+        // 常规字形：先判断当前列是否已放不下（换列判定只用启发式步进）。
+        bool overflow = (cur.y + advHeuristic > col_height) && !cur.glyphs.empty();
         if (overflow) {
             if (is_kinsoku_no_start(ch)) {
                 // 行首禁则：闭合标点/小假名不得居列首——追入当前列底部
@@ -331,29 +359,63 @@ VerticalLayout layout_vertical(const std::u32string& text,
             // 会使本列溢出，则在该 opening 之前换列，使其位于新列首（列首允许）。
             bool next_overflow = false;
             if (i + 1 >= text.size()) {
-                next_overflow = true;
+                // 文末开括号不另起孤列：留在列尾，由 G8 向下悬挂突出列底。
+                next_overflow = false;
             } else {
                 char32_t nx = text[i + 1];
                 if (nx == U'\n' || nx == U'\r') {
                     next_overflow = true;
                 } else {
-                    float nextAdv = (nx == U' ') ? stepY * 0.5f : stepY;
-                    next_overflow = (cur.y + stepY + nextAdv > col_height);
+                    float nextAdv = stepY * heuristic_advance_em(nx, punct);
+                    next_overflow = (cur.y + advHeuristic + nextAdv > col_height);
                 }
             }
             if (next_overflow) new_col();
         }
 
+        // 度量解析：有回调走字体 metrics（G10①）；无回调走 Unicode 类别启发式。
+        VerticalPunctMetrics pm;
+        if (metrics) {
+            pm = metrics->vertical_metrics(static_cast<uint32_t>(ch), font_size);
+        } else {
+            pm.advance_em = heuristic_advance_em(ch, prevPunct);
+            pm.center_y_em = punct ? 0.10f : 0.0f;  // 旧固定偏移作回退默认
+            pm.side_em = 0.0f;
+        }
+        // G9：连续后续标点步进封顶半 em（provider 度量不得放宽压缩）。
+        if (punct && prevPunct) pm.advance_em = std::min(pm.advance_em, kPunctRepeatAdvanceEm);
+        const float adv = stepY * std::max(0.25f, pm.advance_em);
+
         VerticalGlyph g;
         g.cp = static_cast<uint32_t>(ch);
         g.latin = !upright_latin && ch < 0x80;
         g.y = cur.y;
-        if (is_cjk_punctuation(g.cp)) g.y += font_size * 0.10f;  // 竖排标点视觉居中
+        g.dy = font_size * pm.center_y_em;          // G10① 列内居中（metrics 精调）
+        g.dx = font_size * pm.side_em;              // 列宽方向靠侧对齐
+        g.advance_em = pm.advance_em;
         cur.glyphs.push_back(g);
-        cur.y += stepY;
+        cur.y += adv;
+        prevPunct = punct;
     }
     if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
     if (cols.empty()) return out;
+
+    // G8 悬挂：列首闭合标点向上突出列顶外；列尾开括号向下突出列底外。
+    // 突出量记录在 hang/dy；宿主绘制不得裁切（悬挂量落在页边留白/列间距内）。
+    for (auto& c : cols) {
+        if (!c.glyphs.empty()) {
+            auto& first = c.glyphs.front();
+            if (is_kinsoku_no_start(first.cp)) {
+                first.hang = 1;
+                first.dy -= hangPx;
+            }
+            auto& last = c.glyphs.back();
+            if (is_kinsoku_no_end(last.cp)) {
+                last.hang = 2;
+                last.dy += hangPx;
+            }
+        }
+    }
 
     // 2) 从右向左分配列 x（index 0 = 最右）。
     out.columns.resize(cols.size());
