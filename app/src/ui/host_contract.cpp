@@ -2222,7 +2222,7 @@ struct VerticalSkiaMetrics : public reading::IVerticalMetrics {
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
         auto rec = render::skia_detail::lookup_font(hf);
-        if (!rec) { out.center_y_em = 0.10f; return out; }
+        if (!rec) { obs::crumb("vertmetrics", "lookup_font null"); out.center_y_em = 0.10f; return out; }
         const std::string u8 = e1_utf8_encode(cp);
         const sk_sp<SkTypeface> tf =
             render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str());
@@ -2711,6 +2711,7 @@ void poll_test_hooks()
                   << " two_page=" << g_host.viewPrefs.two_page
                   << " fxl_dual=" << g_host.viewPrefs.fxl_dual
                   << " vertical=" << g_host.viewPrefs.vertical
+                  << " vertFont=" << g_host.verticalFont
                   << " book=" << (g_host.book ? 1 : 0)
                   << " paged=" << (g_host.book ? g_host.book->is_paged() : -1)
                   << " fxl=" << (g_host.book ? g_host.book->is_fxl() : -1)
