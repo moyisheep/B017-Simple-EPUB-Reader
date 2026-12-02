@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iomanip>
 #include <cctype>
+#include <chrono>
 
 namespace mobi {
 
@@ -22,6 +23,10 @@ namespace mobi {
     }
     static void dbg(const char* stage) {
         if (mobi_dbg_enabled()) std::fprintf(stderr, "[MOBI] fail at: %s\n", stage);
+    }
+    static double dbg_ms_since(std::chrono::steady_clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
     }
 
     // ==================== 常量与安全上限 ====================
@@ -69,15 +74,32 @@ namespace mobi {
             return n;
         }
 
-        // 大小写无关的 ASCII 子串查找
+        // 已读入内存缓冲的大端整数解析（避免逐字段随机 read_at：HUFF/CDIC/INDX
+        // 字典加载时每条目两次 2 字节寻道读是 load 期主要随机 IO 开销）。
+        inline uint16_t bufBE16(const uint8_t* p) {
+            return static_cast<uint16_t>((uint16_t(p[0]) << 8) | p[1]);
+        }
+        inline uint32_t bufBE32(const uint8_t* p) {
+            return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+                   (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+        }
+
+        // 大小写无关的 ASCII 子串查找：小写查表（C locale 仅折叠 A-Z）+ 首字符快筛，
+        // 替代逐字符双 tolower 的暴力匹配（KF8 拼接流 1.8MB 上多轮扫描的热路径）。
+        inline uint8_t asciiLower(uint8_t c) {
+            return (c >= 'A' && c <= 'Z') ? static_cast<uint8_t>(c + 0x20) : c;
+        }
         size_t findIcase(const std::string& hay, size_t from, const char* needle) {
-            size_t nlen = std::strlen(needle);
+            const size_t nlen = std::strlen(needle);
             if (nlen == 0 || hay.size() < nlen) return std::string::npos;
+            std::string nlow(needle, needle + nlen);
+            for (char& c : nlow) c = static_cast<char>(asciiLower(static_cast<uint8_t>(c)));
+            const uint8_t* h = reinterpret_cast<const uint8_t*>(hay.data());
             for (size_t i = from; i + nlen <= hay.size(); ++i) {
-                size_t j = 0;
+                if (asciiLower(h[i]) != static_cast<uint8_t>(nlow[0])) continue;
+                size_t j = 1;
                 while (j < nlen &&
-                    std::tolower(static_cast<unsigned char>(hay[i + j])) ==
-                    std::tolower(static_cast<unsigned char>(needle[j]))) {
+                       asciiLower(h[i + j]) == static_cast<uint8_t>(nlow[j])) {
                     ++j;
                 }
                 if (j == nlen) return i;
@@ -296,12 +318,20 @@ namespace mobi {
         size_t pos = book_path_.find_last_of('/');
         current_dir_ = (pos != std::string::npos) ? book_path_.substr(0, pos + 1) : "./";
 
+        const auto t_all = std::chrono::steady_clock::now();
+        auto el = [](std::chrono::steady_clock::time_point a,
+                     std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
         if (!parsePDBHeader()) { dbg("pdb_header"); return false; }
         if (!parseRecordIndices()) { dbg("record_indices"); return false; }
         if (m_record_info_list.empty()) { dbg("no_records"); return false; }
+        const auto t1 = std::chrono::steady_clock::now();
         if (!parseRecord0()) { dbg("record0"); return false; }
+        const auto t2 = std::chrono::steady_clock::now();
 
         parseSpecialRecords();
+        const auto t3 = std::chrono::steady_clock::now();
 
         // INDX 解析一次：MOBI7 用于目录；KF8 还用于按 filepos 切分章节
         std::vector<IndxEntry> indx_entries;
@@ -309,22 +339,32 @@ namespace mobi {
         uint32_t cncx_encoding = 1252;
         const bool have_indx = m_has_mobi_header &&
             collectIndxEntries(indx_entries, cncx_data, cncx_encoding);
+        const auto t4 = std::chrono::steady_clock::now();
 
         const bool content_ok = m_is_kf8
             ? buildKf8Content()
             : parseContentRecords();
         if (!content_ok) { dbg(m_is_kf8 ? "kf8_content" : "content_records"); return false; }
+        const auto t5 = std::chrono::steady_clock::now();
         if (mobi_dbg_enabled()) {
             size_t fps = 0;
             for (const auto& e : indx_entries) if (e.filepos != 0xFFFFFFFF) ++fps;
             std::fprintf(stderr, "[MOBI] kf8=%d indx=%d entries=%zu filepos=%zu chapters=%zu\n",
                          (int)m_is_kf8, (int)have_indx, indx_entries.size(), fps, m_chapters.size());
+            std::fprintf(stderr,
+                "[MOBI] stage ms: pdb_idx=%.1f rec0=%.1f special=%.1f indx=%.1f content=%.1f total=%.1f\n",
+                el(t_all, t1), el(t1, t2), el(t2, t3), el(t3, t4), el(t4, t5), el(t_all, t5));
         }
 
         extractFlowResources();
+        const auto t6 = std::chrono::steady_clock::now();
         setupOCFPackage();
         if (have_indx) {
             buildTocFromParsedIndx(indx_entries, cncx_data, cncx_encoding);
+        }
+        if (mobi_dbg_enabled()) {
+            std::fprintf(stderr, "[MOBI] stage ms: flow=%.1f ocf_toc=%.1f\n",
+                         el(t5, t6), el(t6, std::chrono::steady_clock::now()));
         }
 
 #ifdef MOBI_DEBUG
@@ -623,6 +663,7 @@ namespace mobi {
     }
 
     bool MobiBook::loadHuffCdic() {
+        const auto t_huff0 = std::chrono::steady_clock::now();
         uint32_t huff_idx = m_mobi_header.huffman_record_offset;
         uint32_t cdic_count = m_mobi_header.huffman_record_count;
         if (huff_idx == 0 || huff_idx == 0xFFFFFFFF || cdic_count == 0 || cdic_count > 64) {
@@ -634,35 +675,43 @@ namespace mobi {
             return false;
         }
 
-        // ---- HUFF 记录 ----
+        // ---- HUFF 记录：整记录一次读入，表项在本地缓冲解析 ----
         uint32_t hoff = recordOffset(huff_idx);
         uint32_t hlen = recordLengthSafe(huff_idx);
-        if (hlen < 24 || readStr(hoff, 4) != "HUFF") { dbg("huff:magic"); return false; }
-        uint32_t data1 = readBE32(hoff + 8);
-        uint32_t data2 = readBE32(hoff + 12);
+        auto huff = m_file.read_vec(hoff, hlen);
+        if (huff.size() != hlen) { dbg("huff:read"); return false; }
+        if (hlen < 24 || std::memcmp(huff.data(), "HUFF", 4) != 0) { dbg("huff:magic"); return false; }
+        const uint8_t* hp = huff.data();
+        uint32_t data1 = bufBE32(hp + 8);
+        uint32_t data2 = bufBE32(hp + 12);
         if (uint64_t(data1) + 256 * 4 > hlen || uint64_t(data2) + 32 * 8 > hlen) { dbg("huff:tables"); return false; }
 
         for (int i = 0; i < 256; ++i) {
-            m_huffcdic.table1[i] = readBE32(hoff + data1 + i * 4);
+            m_huffcdic.table1[i] = bufBE32(hp + data1 + i * 4);
         }
         m_huffcdic.mincode[0] = 0;
         m_huffcdic.maxcode[0] = 0xFFFFFFFF;
         for (int i = 1; i <= 32; ++i) {
-            uint32_t minc = readBE32(hoff + data2 + (i - 1) * 8);
-            uint32_t maxc = readBE32(hoff + data2 + (i - 1) * 8 + 4);
+            uint32_t minc = bufBE32(hp + data2 + (i - 1) * 8);
+            uint32_t maxc = bufBE32(hp + data2 + (i - 1) * 8 + 4);
             m_huffcdic.mincode[i] = minc << (32 - i);
             m_huffcdic.maxcode[i] = ((maxc + 1) << (32 - i)) - 1;
         }
 
         // ---- CDIC 记录（count 含 HUFF 自身，CDIC 数为 count-1） ----
+        const auto t_cdic0 = std::chrono::steady_clock::now();
         uint32_t index_count = 0, code_length = 0;
         uint32_t index_read = 0;
         for (uint32_t j = 1; j < cdic_count; ++j) {
             uint32_t coff = recordOffset(huff_idx + j);
             uint32_t clen = recordLengthSafe(huff_idx + j);
-            if (clen < 16 || readStr(coff, 4) != "CDIC") { dbg("huff:cdic_magic"); return false; }
-            uint32_t ic = readBE32(coff + 8);
-            uint32_t cl = readBE32(coff + 12);
+            // 整记录一次读入后在缓冲内校验/解析，避免每条目两次随机 2 字节寻道读
+            auto cdic = m_file.read_vec(coff, clen);
+            if (cdic.size() != clen) { dbg("huff:cdic_read"); return false; }
+            if (clen < 16 || std::memcmp(cdic.data(), "CDIC", 4) != 0) { dbg("huff:cdic_magic"); return false; }
+            const uint8_t* cp = cdic.data();
+            uint32_t ic = bufBE32(cp + 8);
+            uint32_t cl = bufBE32(cp + 12);
             if (cl == 0 || cl > HUFF_CODELEN_MAX) { dbg("huff:codelen"); return false; }
             if (j == 1) {
                 index_count = ic;
@@ -680,18 +729,16 @@ namespace mobi {
             if (uint64_t(16) + uint64_t(n) * 2 > clen) { dbg("huff:offsets"); return false; }
 
             for (uint32_t k = 0; k < n; ++k) {
-                uint32_t sym_off = readBE16(coff + 16 + k * 2);
+                uint32_t sym_off = bufBE16(cp + 16 + k * 2);
                 // 校验符号长度字段与数据范围
                 if (uint64_t(16) + sym_off + 2 > clen) { dbg("huff:symoff"); return false; }
-                uint32_t sym_len = readBE16(coff + 16 + sym_off) & 0x7FFF;
+                uint32_t sym_len = bufBE16(cp + 16 + sym_off) & 0x7FFF;
                 if (uint64_t(16) + sym_off + 2 + sym_len > clen) { dbg("huff:symlen"); return false; }
                 m_huffcdic.symbol_offsets.push_back(sym_off);
                 ++index_read;
             }
 
             // 数据区自偏移 16 起（含偏移表本身，符号偏移相对此处）
-            auto cdic = m_file.read_vec(coff, clen);
-            if (cdic.size() != clen) { dbg("huff:cdic_read"); return false; }
             m_huffcdic.symbols.emplace_back(cdic.begin() + 16, cdic.end());
         }
         if (index_read != index_count) { dbg("huff:index_read"); return false; }
@@ -699,6 +746,11 @@ namespace mobi {
         m_huffcdic.code_length = code_length;
         m_huffcdic.index_count = index_count;
         m_huffcdic.valid = true;
+        if (mobi_dbg_enabled()) {
+            std::fprintf(stderr, "[MOBI] huffcdic ms: huff=%.1f cdic=%.1f entries=%u\n",
+                std::chrono::duration<double, std::milli>(t_cdic0 - t_huff0).count(),
+                dbg_ms_since(t_cdic0), index_count);
+        }
         return true;
     }
 
@@ -795,6 +847,8 @@ namespace mobi {
             out = decompressPalmDoc(data, payload);
             return !out.empty() || payload == 0;
         case COMPRESSION_HUFFCDIC:
+            // 按压缩载荷的 4 倍预留输出，避免符号分片多次 insert 触发 vector 扩容搬移。
+            out.reserve(std::min<uint64_t>(payload * 4ull, MAX_RECORD_OUT));
             return decompressHuffCdic(data, payload, out, 0);
         default:
             return false;
@@ -1187,6 +1241,13 @@ namespace mobi {
 
     // 枚举正文记录之后、图像/索引记录之前的 flow 资源（CSS / 内嵌字体 / SVG / JS），
     // 供 manifest 清单与 has_css/has_font 判定对齐 EPUB 通道。
+    //
+    // 2026-12-02 修复：部分 MOBI7/azw3 书把书内 CSS 尾部拼进正文记录区间——HTML 流
+    // 在某条记录内部结束，其后紧接 CSS，且 CSS 跨多条记录逐字节连续。旧实现只扫描
+    // [text_end, first_img/kf8_boundary)，既漏掉区间内的 CSS 主片，又把混合记录整体
+    // 判成正文跳过；本次重构为「Phase A 回扫定位起点 + Phase B 前扫合并区间」：同一
+    // CSS 流的连续记录合并为一条 ResRec（rec_last 前移），首记录内部切片偏移记入
+    // decomp_begin。
     void MobiBook::extractFlowResources() {
         m_flow_records.clear();
         if (!m_has_mobi_header) return;
@@ -1215,53 +1276,52 @@ namespace mobi {
             "INDX", "FLIS", "FCIS", "TAGX", "CNCX", "HUFF", "CDIC",
             "FDST", "RESC", "SRCS", "CMET", "AUDI", "VIDE"
         };
+        static const char* kHtmlMarks[] = {
+            "<html", "<body", "<head", "<!doctype", "<?xml", "<div", "<p>", "<p ",
+            "<a ", "</a>", "<span", "<font", "<sup", "<em", "<guide", "<reference",
+            "<mbp:", "filepos=", "kindle:pos", "id=\"filepos"
+        };
 
-        for (uint32_t i = text_end; i < end; ++i) {
+        // 解压文本缓存：Phase A 回扫与 Phase B 前扫复用，避免重复解压同一记录。
+        std::map<uint32_t, std::string> decomp_text;
+        auto getDecomp = [&](uint32_t i) -> const std::string* {
+            auto it = decomp_text.find(i);
+            if (it != decomp_text.end()) return it->second.empty() ? nullptr : &it->second;
+            std::vector<uint8_t> decomp;
+            if (!decompressRecord(i, decomp) || decomp.empty()) {
+                decomp_text.emplace(i, std::string());
+                return nullptr;
+            }
+            auto res = decomp_text.emplace(
+                i, std::string(reinterpret_cast<const char*>(decomp.data()), decomp.size()));
+            return &res.first->second;
+        };
+
+        enum class RecPrecheck { Ok, BadLen, Padding, Struct, Image };
+        auto precheck = [&](uint32_t i, std::vector<uint8_t>& head) -> RecPrecheck {
             const uint32_t off = recordOffset(i);
             const uint32_t len = recordLengthSafe(i);
-            if (len == 0 || len > 64 * 1024 * 1024) continue;
-            auto magic_head = m_file.read_vec(off, std::min<uint32_t>(len, 8));
-            if (magic_head.empty()) continue;
-            const uint8_t* p = magic_head.data();
-
+            if (len == 0 || len > 64 * 1024 * 1024) return RecPrecheck::BadLen;
+            head = m_file.read_vec(off, std::min<uint32_t>(len, 8));
+            if (head.empty()) return RecPrecheck::BadLen;
             // 空 padding 记录（1~4 字节全零）跳过，不进入 flow 清单
             if (len <= 4) {
                 bool all_zero = true;
-                for (uint32_t z = 0; z < len; ++z) if (p[z] != 0) { all_zero = false; break; }
-                if (all_zero) continue;
+                for (uint32_t z = 0; z < len; ++z) if (head[z] != 0) { all_zero = false; break; }
+                if (all_zero) return RecPrecheck::Padding;
             }
-
             std::string magic = readStr(off, 4);
-            bool structural = false;
-            for (const char* s : kStructMagic) {
-                if (magic == s) { structural = true; break; }
-            }
-            if (structural) continue;
-
+            for (const char* s : kStructMagic) if (magic == s) return RecPrecheck::Struct;
             std::string ext, mime;
-            // 图像记录已由 extractImages 占有，这里跳过图像魔数
-            if (detectImageType(p, magic_head.size(), ext, mime)) continue;
+            if (detectImageType(head.data(), head.size(), ext, mime)) return RecPrecheck::Image;
+            return RecPrecheck::Ok;
+        };
 
-            // 边界记录可能与正文记录重叠：解压后嗅探，区分正文分片 / HTML 锚点碎片与
-            // 真正的 flow 资源（CSS / 字体 / SVG）。旧实现嗅探表过窄，且兜底把所有
-            // 非图像记录都标成 .css，导致 NCX/锚点碎片混入 flow 清单、has_css 误报。
-            std::vector<uint8_t> decomp;
-            const bool decomp_ok = decompressRecord(i, decomp);
-            std::string text;
-            if (decomp_ok && !decomp.empty()) {
-                text.assign(reinterpret_cast<const char*>(decomp.data()), decomp.size());
-            } else {
-                text.assign(reinterpret_cast<const char*>(p), magic_head.size());
-            }
+        // HTML 正文嗅探 + CSS 正向特征（沿用旧 extractFlowResources 口径）。
+        auto classify = [&](const std::string& text, bool& is_text, bool& looks_css) {
             std::string low = text;
             for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-            static const char* kHtmlMarks[] = {
-                "<html", "<body", "<head", "<!doctype", "<?xml", "<div", "<p>", "<p ",
-                "<a ", "</a>", "<span", "<font", "<sup", "<em", "<guide", "<reference",
-                "<mbp:", "filepos=", "kindle:pos", "id=\"filepos"
-            };
-            bool is_text = false;
+            is_text = false;
             for (const char* mark : kHtmlMarks) {
                 if (low.find(mark) != std::string::npos) { is_text = true; break; }
             }
@@ -1277,8 +1337,6 @@ namespace mobi {
                 }
                 if (entity || cjk) is_text = true;
             }
-
-            // CSS 正向特征：at-rule / 规则块 + 属性声明 / url() 引用。
             const bool has_atrule =
                 low.find("@font-face") != std::string::npos ||
                 low.find("@page") != std::string::npos ||
@@ -1289,28 +1347,176 @@ namespace mobi {
                 low.find("{") != std::string::npos &&
                 (low.find(":", 0) != std::string::npos);
             const bool has_url = low.find("url(") != std::string::npos;
-            const bool looks_css = has_atrule || has_rule_block || has_url;
+            looks_css = has_atrule || has_rule_block || has_url;
+        };
 
-            ResRec r;
-            r.off = off;
-            r.len = len;
-            r.rec_index = i;
-            // D4/ASan：magic_head 仅 read 了 min(len,8) 字节，长度必须按缓冲实际大小
-            // 传入，否则 detectFlowType 内部按 len 扫描可越界读堆内存。
-            if (!detectFlowType(p, magic_head.size(), r.ext, r.mime)) continue;
+        // ---- Phase A：从正文尾向前回扫，定位 CSS 区间左边界 ----
+        // 纯 CSS 记录继续向前回扫并更新起点；HTML+CSS 混合记录在记录内部切出 CSS
+        // 起点后停止；纯 HTML / 结构 / 图像 / padding / 解压失败立即停止。
+        uint32_t start_rec = 0, start_begin = 0;
+        bool found_start = false;
+        constexpr uint32_t kBackDepth = 64;
+        uint32_t depth = 0;
+        for (uint32_t i = (text_end > 0 ? text_end - 1 : 0);
+             i >= 1 && depth < kBackDepth; --i, ++depth) {
+            std::vector<uint8_t> head;
+            const RecPrecheck pc = precheck(i, head);
+            if (pc != RecPrecheck::Ok) break;
+            const std::string* textp = getDecomp(i);
+            if (!textp) break;
+            bool is_text = false, looks_css = false;
+            classify(*textp, is_text, looks_css);
 
-            // 字体 / SVG 由 detectFlowType 魔数识别，直接保留；CSS 必须通过正向特征
-            // 校验。正文碎片（HTML/散文/锚点）即便解压失败也不得兜底成 .css。
-            const bool is_font_or_svg =
-                r.ext == ".otf" || r.ext == ".ttc" || r.ext == ".ttf" ||
-                r.ext == ".woff" || r.ext == ".woff2" || r.ext == ".svg";
-            if (!is_font_or_svg) {
-                if (is_text || !looks_css) continue;
-                r.ext = ".css";
-                r.mime = "text/css";
+            if (is_text && looks_css) {
+                // 混合记录：最后一个 `</` 之后的 `>` 再跳过空白，即记录内 CSS 起点。
+                const std::string& text = *textp;
+                size_t last_close = text.rfind("</");
+                size_t cut = std::string::npos;
+                if (last_close != std::string::npos) {
+                    size_t gt = text.find('>', last_close);
+                    if (gt != std::string::npos) {
+                        ++gt;
+                        while (gt < text.size() &&
+                               (text[gt] == ' ' || text[gt] == '\t' ||
+                                text[gt] == '\r' || text[gt] == '\n')) ++gt;
+                        cut = gt;
+                    }
+                }
+                if (cut != std::string::npos && cut < text.size()) {
+                    const std::string slice = text.substr(cut);
+                    bool slice_text = false, slice_css = false;
+                    classify(slice, slice_text, slice_css);
+                    // 切片不得含 HTML 标记，且需通过 CSS 正向特征；额外要求出现
+                    // '}' / ';' / '@' 之一，降低散文片段被误判为 CSS 的置信风险。
+                    const bool css_punct = slice.find('}') != std::string::npos ||
+                                           slice.find(';') != std::string::npos ||
+                                           slice.find('@') != std::string::npos;
+                    if (!slice_text && slice_css && css_punct) {
+                        start_rec = i;
+                        start_begin = static_cast<uint32_t>(cut);
+                        found_start = true;
+                    }
+                }
+                break;
             }
-            m_flow_records.push_back(std::move(r));
+
+            if (!is_text && looks_css) {
+                // 纯 CSS 记录：继续向前回扫，看更早记录是否仍属同一 CSS 流。
+                const bool css_punct = textp->find('}') != std::string::npos ||
+                                       textp->find(';') != std::string::npos ||
+                                       textp->find('@') != std::string::npos;
+                if (!css_punct) break;
+                start_rec = i;
+                start_begin = 0;
+                found_start = true;
+                continue;
+            }
+            break;
         }
+
+        // ---- Phase B：从起点记录前扫到 end，合并连续 CSS 为一条区间 ----
+        ResRec cur;
+        bool cur_open = false;
+        auto closeCur = [&]() {
+            if (cur_open) {
+                m_flow_records.push_back(cur);
+                cur_open = false;
+            }
+        };
+        if (found_start) {
+            cur.rec_index = start_rec;
+            cur.rec_last = start_rec;
+            cur.decomp_begin = start_begin;
+            cur.off = recordOffset(start_rec);
+            cur.len = recordLengthSafe(start_rec);
+            cur.ext = ".css";
+            cur.mime = "text/css";
+            cur_open = true;
+        }
+
+        for (uint32_t i = found_start ? start_rec : text_end; i < end; ++i) {
+            std::vector<uint8_t> head;
+            const RecPrecheck pc = precheck(i, head);
+            if (pc != RecPrecheck::Ok) { closeCur(); continue; }
+
+            // 字体 / SVG 由原始字节头魔数识别，单记录保留旧行为；先于 CSS 合并收口。
+            std::string ext, mime;
+            if (detectFlowType(head.data(), head.size(), ext, mime)) {
+                const bool is_font_or_svg =
+                    ext == ".otf" || ext == ".ttc" || ext == ".ttf" ||
+                    ext == ".woff" || ext == ".woff2" || ext == ".svg";
+                if (is_font_or_svg) {
+                    closeCur();
+                    ResRec r;
+                    r.off = recordOffset(i);
+                    r.len = recordLengthSafe(i);
+                    r.rec_index = i;
+                    r.rec_last = i;
+                    r.decomp_begin = 0;
+                    r.ext = ext;
+                    r.mime = mime;
+                    m_flow_records.push_back(std::move(r));
+                    continue;
+                }
+            }
+
+            const std::string* textp = getDecomp(i);
+            if (!textp) { closeCur(); continue; }
+
+            // 混合首记录（decomp_begin>0）的 CSS 切片已在 Phase A 验证，
+            // 不再按整记录判定，避免被前缀 HTML 误收口。
+            if (cur_open && i == cur.rec_index && cur.decomp_begin > 0) continue;
+
+            bool is_text = false, looks_css = false;
+            classify(*textp, is_text, looks_css);
+            if (!is_text && looks_css) {
+                if (cur_open) {
+                    cur.rec_last = i;
+                } else {
+                    cur = ResRec();
+                    cur.off = recordOffset(i);
+                    cur.len = recordLengthSafe(i);
+                    cur.rec_index = i;
+                    cur.rec_last = i;
+                    cur.decomp_begin = 0;
+                    cur.ext = ".css";
+                    cur.mime = "text/css";
+                    cur_open = true;
+                }
+            } else {
+                closeCur();
+            }
+        }
+        closeCur();
+    }
+
+    // 读取跨记录 flow 资源（书内 CSS 区间）：逐记录解压拼接，再按 decomp_begin
+    // 切去首记录内的 HTML 前缀；单条记录解压失败时回退该记录原始字节。
+    // 单记录且 decomp_begin==0 的资源不走此路径（见 get_binary 快路径）。
+    std::vector<uint8_t> MobiBook::readFlowResource(const ResRec& r) {
+        std::vector<uint8_t> out;
+        const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+        const uint32_t first = r.rec_index;
+        const uint32_t last = (r.rec_last > r.rec_index) ? r.rec_last : r.rec_index;
+        if (first >= rec_count) return {};
+        for (uint32_t i = first; i <= last && i < rec_count; ++i) {
+            std::vector<uint8_t> decomp;
+            if (decompressRecord(i, decomp) && !decomp.empty()) {
+                out.insert(out.end(), decomp.begin(), decomp.end());
+            } else {
+                // 该记录解压失败：回退原始字节，避免区间内出现空洞。
+                const uint32_t off = recordOffset(i);
+                const uint32_t len = recordLengthSafe(i);
+                if (len > 0 && m_file.range_ok(off, len)) {
+                    std::vector<uint8_t> raw = m_file.read_vec(off, len);
+                    out.insert(out.end(), raw.begin(), raw.end());
+                }
+            }
+        }
+        if (r.decomp_begin > 0 && out.size() > r.decomp_begin) {
+            out.erase(out.begin(), out.begin() + r.decomp_begin);
+        }
+        return out;
     }
 
     // ==================== 内容记录解析 ====================
@@ -1394,9 +1600,18 @@ namespace mobi {
         // 拼接流即释放，正文不驻留；章节文档在 buildChapterDoc 中按需重建并入 LRU。
         std::string full;
         m_record_cum.assign(last + 2, 0);
+        // 按头声明的解压文本长度预留容量，避免拼接过程中多次扩容整串搬移；
+        // 声明值缺失/偏小时仅作提示，不足仍按增长策略扩容。
+        {
+            const uint64_t hint = m_palm_doc_header.text_length;
+            const size_t cap = static_cast<size_t>(
+                std::min<uint64_t>(std::max<uint64_t>(hint, 16384), 256ull * 1024 * 1024));
+            full.reserve(cap);
+        }
         size_t ok_records = 0;
         size_t failed_records = 0;
         uint64_t cumulative = 0;
+        const auto t_decomp0 = std::chrono::steady_clock::now();
         for (uint32_t i = first; i <= last; ++i) {
             m_record_cum[i] = cumulative;
             std::vector<uint8_t> raw;
@@ -1423,6 +1638,7 @@ namespace mobi {
             }
         }
 
+        const auto t_scan0 = std::chrono::steady_clock::now();
         // 按顶层文档起点切分（优先 <?xml 声明，无则退回 <html>）
         std::vector<size_t> cuts;
         cuts.push_back(0);
@@ -1434,6 +1650,7 @@ namespace mobi {
             if (p > cuts.back()) cuts.push_back(p);
             search = p + 1;
         }
+        const auto t_orphan0 = std::chrono::steady_clock::now();
 
         // 孤儿声明段防护：文档标记命中的是标记位置而非文档起点（如 docMark=<html
         // 而首文档带 <?xml/DOCTYPE 前缀）时，前缀会自成一个 28~200 字节的"空章"，
@@ -1452,6 +1669,14 @@ namespace mobi {
                 continue;   // 可能连续孤儿，重查当前段
             }
             ++k;
+        }
+        if (mobi_dbg_enabled()) {
+            const double decomp_ms = std::chrono::duration<double, std::milli>(t_scan0 - t_decomp0).count();
+            const double scan_ms = std::chrono::duration<double, std::milli>(t_orphan0 - t_scan0).count();
+            const double orphan_ms = dbg_ms_since(t_orphan0);
+            std::fprintf(stderr,
+                "[MOBI] kf8build ms: decomp=%.1f scan=%.1f orphan=%.1f full=%zu ok=%zu cuts=%zu\n",
+                decomp_ms, scan_ms, orphan_ms, full.size(), ok_records, cuts.size());
         }
 
         // 流坐标 → 记录区间：为每章定位覆盖 [begin,end) 的首末记录。
@@ -1604,16 +1829,23 @@ namespace mobi {
         if (scan_start == 0 || scan_start == 0xFFFFFFFF || scan_start >= rec_count) {
             scan_start = m_mobi_header.orthographic_index;
         }
+        const auto t_scan0 = std::chrono::steady_clock::now();
+        uint32_t scanned = 0;
         if (scan_start > 0 && scan_start < rec_count) {
+            // 逐条读 4 字节魔数：尾部可能是大体积图像记录，整段批量读会把图像
+            // 一并拉入内存/冷盘，seek 虽多但单条仅 4B，实测批量读在大书上回退。
             for (uint32_t i = scan_start; i < rec_count; ++i) {
                 if (readStr(recordOffset(i), 4) == "INDX") candidates.push_back(i);
+                ++scanned;
             }
         }
+        const auto t_parse0 = std::chrono::steady_clock::now();
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         if (mobi_dbg_enabled())
-            std::fprintf(stderr, "[INDX] candidates=%zu first=%u\n", candidates.size(),
-                         candidates.empty() ? 0 : candidates.front());
+            std::fprintf(stderr, "[INDX] candidates=%zu first=%u scanned=%u scan_ms=%.1f\n",
+                         candidates.size(), candidates.empty() ? 0 : candidates.front(), scanned,
+                         std::chrono::duration<double, std::milli>(t_parse0 - t_scan0).count());
 
         std::vector<bool> consumed(rec_count, false);
         bool found = false;
@@ -1663,18 +1895,20 @@ namespace mobi {
                 if (cur >= rec_count) { chain_ok = false; break; }
                 uint32_t roff = recordOffset(cur);
                 uint32_t rlen = recordLengthSafe(cur);
-                if (rlen < 8 || readStr(roff, 4) != "INDX") { chain_ok = false; break; }
-                uint32_t n = readBE32(roff + 24);
-                uint32_t idxt = readBE32(roff + 20);
+                if (rlen < 8) { chain_ok = false; break; }
+                auto rec = m_file.read_vec(roff, rlen);
+                if (rec.size() != rlen) { chain_ok = false; break; }
+                const uint8_t* rp = rec.data();
+                if (std::memcmp(rp, "INDX", 4) != 0) { chain_ok = false; break; }
+                uint32_t n = bufBE32(rp + 24);
+                uint32_t idxt = bufBE32(rp + 20);
                 if (n == 0 || n > MAX_INDX_ENTRIES || idxt < 4 || uint64_t(idxt) + 4 + uint64_t(n) * 2 > rlen) {
                     chain_ok = false; break;
                 }
-                if (readStr(roff + idxt, 4) != "IDXT") { chain_ok = false; break; }
-                auto rec = m_file.read_vec(roff, rlen);
-                if (rec.size() != rlen) { chain_ok = false; break; }
+                if (std::memcmp(rp + idxt, "IDXT", 4) != 0) { chain_ok = false; break; }
                 for (uint32_t e = 0; e < n; ++e) {
-                    uint32_t eoff = readBE16(roff + idxt + 4 + e * 2);
-                    uint32_t eend = (e + 1 < n) ? readBE16(roff + idxt + 4 + (e + 1) * 2) : rlen;
+                    uint32_t eoff = bufBE16(rp + idxt + 4 + e * 2);
+                    uint32_t eend = (e + 1 < n) ? bufBE16(rp + idxt + 4 + (e + 1) * 2) : rlen;
                     if (eoff >= rlen || eend > rlen || eend <= eoff) continue;
                     IndxEntry entry;
                     if (parseEntry(rec.data() + eoff, eend - eoff, meta, entry)) {
@@ -1703,6 +1937,11 @@ namespace mobi {
             found = true;
             break;   // 找到 NCX 即停止
         }
+
+        if (mobi_dbg_enabled())
+            std::fprintf(stderr, "[INDX] parse_ms=%.1f entries=%zu\n",
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t_parse0).count(), entries.size());
 
         if (!found || entries.empty()) return false;
         return true;
@@ -1965,7 +2204,13 @@ namespace mobi {
             if (idx >= 1) {
                 const size_t ord = static_cast<size_t>(idx) - 1;
                 if (ord < m_flow_records.size()) {
-                    rec = m_flow_records[ord].rec_index;
+                    const ResRec& r = m_flow_records[ord];
+                    // 跨记录 CSS 区间（或首记录内部切片）：逐记录解压拼接后切片返回；
+                    // 单记录且 decomp_begin==0 保留下方原始读 + 魔数防护快路径。
+                    if (r.rec_last > r.rec_index || r.decomp_begin > 0) {
+                        return readFlowResource(r);
+                    }
+                    rec = r.rec_index;
                     have_rec = true;
                 } else {
                     const uint32_t first_img = m_mobi_header.first_image_index;
@@ -2048,6 +2293,26 @@ namespace mobi {
             << " first_img=" << m_mobi_header.first_image_index
             << " nonbook=" << m_mobi_header.first_non_book_index
             << " kf8_boundary=" << m_kf8_boundary << "\n";
+        // 取证：MOBI_DUMPREC="140,141,..." 时把指定记录解压全文落盘，
+        // 定位 HTML 流结束 / CSS 流起点的精确字节边界。
+        if (const char* dr = std::getenv("MOBI_DUMPREC"); dr && dr[0]) {
+            std::string spec(dr);
+            size_t sp = 0;
+            while (sp < spec.size()) {
+                size_t comma = spec.find(',', sp);
+                if (comma == std::string::npos) comma = spec.size();
+                uint32_t ri = static_cast<uint32_t>(std::strtoul(spec.c_str() + sp, nullptr, 10));
+                sp = comma + 1;
+                if (ri >= rec_count) continue;
+                std::vector<uint8_t> dc;
+                if (!decompressRecord(ri, dc) || dc.empty()) continue;
+                char fn[64];
+                std::snprintf(fn, sizeof(fn), "mobi-rec%u.txt", ri);
+                std::ofstream rf(fn, std::ios::binary);
+                rf.write(reinterpret_cast<const char*>(dc.data()),
+                         static_cast<std::streamsize>(dc.size()));
+            }
+        }
         for (uint32_t i = 1; i < rec_count; ++i) {
             const uint32_t off = recordOffset(i);
             const uint32_t len = recordLengthSafe(i);
@@ -2064,11 +2329,14 @@ namespace mobi {
                 else {
                     std::vector<uint8_t> decomp;
                     std::string dh;
+                    bool has_html_end = false, has_flow_ref = false;
                     if (decompressRecord(i, decomp) && !decomp.empty()) {
                         dh.assign(reinterpret_cast<const char*>(decomp.data()),
                                   std::min<size_t>(decomp.size(), 3000));
                         std::string low = dh;
                         for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        has_html_end = low.find("</html>") != std::string::npos;
+                        has_flow_ref = low.find("kindle:flow") != std::string::npos;
                         bool css = low.find("{") != std::string::npos ||
                                    low.find("@font-face") != std::string::npos ||
                                    low.find("color:") != std::string::npos ||
@@ -2096,13 +2364,42 @@ namespace mobi {
                         else { char buf[8]; std::snprintf(buf, sizeof(buf), "\\x%02X", c); esc += buf; }
                     }
                     dh.swap(esc);
-                    out << "rec=" << i << " raw=" << len << " magic=" << magic
-                        << " kind=" << kind << " head=" << dh << "\n";
+                    // 尾部 150 字节 + 关键标记：定位 HTML 流结束 / CSS 流起点
+                    std::string tail_src = dh.size() > 600
+                        ? dh.substr(dh.size() - 400) : std::string();
+                    // magic 为原始压缩字节（可含 NUL），必须转义后再进
+                    // printf("%s")，否则首个 \0 会截断整份摘要输出。
+                    std::string mesc;
+                    for (unsigned char c : magic) {
+                        if (c >= 32 && c <= 126) mesc += static_cast<char>(c);
+                        else { char buf[8]; std::snprintf(buf, sizeof(buf), "\\x%02X", c); mesc += buf; }
+                    }
+                    out << "rec=" << i << " raw=" << len << " magic=" << mesc
+                        << " kind=" << kind << " head=" << dh;
+                    if (has_html_end) out << " [HAS</html>]";
+                    if (has_flow_ref) out << " [HAS kindle:flow]";
+                    if (!tail_src.empty() && (has_html_end || kind == "flow-css"))
+                        out << " tail=" << tail_src;
+                    out << "\n";
                     continue;
                 }
             }
-            out << "rec=" << i << " raw=" << len << " magic=" << magic << " kind=" << kind << "\n";
+            {
+                std::string mesc;
+                for (unsigned char c : magic) {
+                    if (c >= 32 && c <= 126) mesc += static_cast<char>(c);
+                    else { char buf[8]; std::snprintf(buf, sizeof(buf), "\\x%02X", c); mesc += buf; }
+                }
+                out << "rec=" << i << " raw=" << len << " magic=" << mesc << " kind=" << kind << "\n";
+            }
         }
+        // flow 资源区间摘要：取证核对 CSS 合并边界（如 FLOW n=1 [141..145] begin=2402 ext=.css）。
+        out << "FLOW n=" << m_flow_records.size();
+        for (const auto& f : m_flow_records) {
+            out << " [" << f.rec_index << ".." << f.rec_last
+                << "] begin=" << f.decomp_begin << " ext=" << f.ext;
+        }
+        out << "\n";
         return out.str();
     }
 

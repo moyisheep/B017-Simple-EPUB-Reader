@@ -14,66 +14,96 @@
   --hover:{{hover}};
 }
 *{margin:0;padding:0;box-sizing:border-box;}
-body{background:var(--bg);color:var(--text);line-height:1.7;padding:150px 32px 56px;font-family:sans-serif;}
-.wrap{max-width:400px;margin:0 auto;}
+body{
+  background:linear-gradient(165deg,var(--inset) 0%,var(--bg) 46%);
+  color:var(--text);
+  line-height:1.6;
+  padding:96px 48px 64px;
+  font-family:sans-serif;
+}
+/* 幽灵引号：文学隐喻的氛围装饰，双语通用；border 色保证任何主题下都足够轻 */
+.ghost{
+  position:absolute;
+  top:6px;
+  right:36px;
+  font-family:Georgia,'Times New Roman',serif;
+  font-size:250px;
+  line-height:1;
+  font-weight:700;
+  color:var(--border);
+}
+.wrap{max-width:640px;margin:0 auto;}
 
-/* 标题：保留衬线；数据数字走 UI 无衬线 lining figures */
-header{margin-bottom:44px;}
-h1{font-size:22px;line-height:30px;font-weight:600;}
+/* 页头：衬线字标 + 一句副标题 */
+header{margin-bottom:30px;}
+h1{font-family:Georgia,'Times New Roman',serif;font-size:23px;line-height:32px;font-weight:700;}
+.subtitle{font-size:13px;line-height:20px;color:var(--text2);margin-top:5px;}
 
-/* 主视觉：今日阅读大数字；caption 以 accent 克制点缀 */
-.hero{margin-bottom:8px;}
-.hero .caption{font-size:12px;line-height:18px;font-weight:600;color:var(--accent);margin-bottom:6px;}
-.hero .num{font-size:36px;line-height:48px;font-weight:600;color:var(--text);}
-.num{font-family:"Segoe UI","Helvetica Neue",sans-serif;}
+/* 续读卡：全页唯一的大胆处——card 底 + 圆角 + accent 左脊 + 实色 CTA。
+   不画 1px 外框：litehtml 圆角+多宽边框的角落接合会留下偏移描边伪影（v3 实证），
+   纯底色 + 单侧 border-left 干净。 */
+.hero,.empty{
+  display:block;
+  background:var(--card);
+  border:none;
+  border-left:4px solid var(--accent);
+  border-radius:10px;
+  padding:24px 28px 26px;
+  text-decoration:none;
+  color:var(--text);
+}
+.hero{border-left:4px solid var(--accent);}
+.hero-title{display:block;font-size:21px;line-height:30px;font-weight:700;}
+.hero-author{display:block;font-size:13px;line-height:19px;color:var(--text2);margin-top:5px;}
+.hero-meta{display:block;font-size:12.5px;line-height:19px;color:var(--text2);margin-top:2px;}
+.hero-cta{
+  display:inline-block;
+  margin-top:16px;
+  background:var(--accent);
+  color:var(--bg);
+  font-size:13px;line-height:18px;font-weight:600;
+  padding:8px 20px;
+  border-radius:10px;
+  text-decoration:none;
+}
 
-/* 账本：固定标签列 + 数值列左对齐，两组以 hairline 与间距分组，不垫底 */
-.ledger{margin-top:36px;}
-.group{border-top:1px solid var(--border);}
-.group + .group{margin-top:20px;}
-.row{display:block;width:100%;padding:13px 0;border-bottom:1px solid var(--border);}
-.row .label{display:inline-block;width:104px;font-size:14px;line-height:22px;color:var(--text2);}
-.row .value{display:inline-block;margin-left:16px;font-size:16px;line-height:22px;font-weight:600;color:var(--text);}
-.row.lead .value{font-size:18px;line-height:24px;}
+/* 空状态：同一卡片几何，行动邀请而非道歉 */
+.empty-title{font-size:18px;line-height:26px;font-weight:700;}
+.empty-text{font-size:13px;line-height:20px;color:var(--text2);margin:8px 0 4px;}
+.empty-cta{
+  display:inline-block;
+  margin-top:12px;
+  background:var(--accent);
+  color:var(--bg);
+  font-size:13px;line-height:18px;font-weight:600;
+  padding:8px 20px;
+  border-radius:10px;
+  text-decoration:none;
+}
+
+/* 统计行：数字升档（26px Segoe UI lining figures），hairline 分组，安静不抢卡 */
+.stats{width:100%;border-collapse:collapse;margin-top:32px;border-top:1px solid var(--border);}
+.stats .stat{width:25%;padding:18px 24px 0 0;vertical-align:top;}
+.stats .num{font-family:Segoe UI,Helvetica Neue,sans-serif;font-size:26px;line-height:34px;font-weight:600;}
+.stats .label{font-size:12px;line-height:18px;color:var(--text2);margin-top:3px;}
+
+/* 页脚 */
+.hint{margin-top:30px;font-size:12px;line-height:18px;color:var(--text2);}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>{{title}}</h1>
-  </header>
+  <div class="ghost">&#8220;</div>
+  <div class="wrap">
+    <header>
+      <h1>{{title}}</h1>
+      <div class="subtitle">{{subtitle}}</div>
+    </header>
 
-  <div class="hero">
-    <div class="caption">{{lab_today}}</div>
-    <div class="num">{{today_time}}</div>
-  </div>
+  {{continue_block}}
+  {{empty_block}}
+  {{stats_block}}
 
-  <div class="ledger">
-    <div class="group">
-      <div class="row lead">
-        <span class="label">{{sec_time}}</span>
-        <span class="value num">{{total_time}}</span>
-      </div>
-      <div class="row">
-        <span class="label">{{lab_books}}</span>
-        <span class="value num">{{book_count}}</span>
-      </div>
-    </div>
-    <div class="group">
-      <div class="row">
-        <span class="label">{{lab_month}}</span>
-        <span class="value num">{{month_time}}</span>
-      </div>
-      <div class="row">
-        <span class="label">{{lab_week}}</span>
-        <span class="value num">{{week_time}}</span>
-      </div>
-      <div class="row">
-        <span class="label">{{lab_last}}</span>
-        <span class="value num">{{last_time}}</span>
-      </div>
-    </div>
-  </div>
+  <div class="hint">{{hint}}</div>
 </div>
 </body>
 </html>

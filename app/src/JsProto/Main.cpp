@@ -249,6 +249,24 @@ static void run_case(const std::string& name, bool eval_ok, Node* root,
         check("cpp-bubble-outer-saw",
               outer && outer->text_content().find("outer-saw") != std::string::npos);
         check("js-expectations", expectations_all_ok(engine));
+    } else if (name == "t13_uaf_reentry") {
+        // UAF 回归：回调内自删（clearTimeout/removeEventListener 自身）。
+        // 修复前 pump_timers/dispatch_event 浅拷贝 JSValue，自删释放表内唯一
+        // 引用后 JS_Call 继续执行 → 间歇 SEGFAULT。
+        check("eval-ok", eval_ok);
+        pump_until_quiet(bindings);
+        check("pump-quiet", bindings.pending_timers() == 0);
+        Node* tlog = find_by_id(root, "timer-log");
+        Node* inner = find_by_id(root, "ev-inner");
+        std::string tl = tlog ? tlog->text_content() : "";
+        check("cpp-self-timeout-fired", tl.find('S') != std::string::npos);
+        int ticks = 0;
+        for (char c : tl) if (c == 'I') ticks++;
+        check("cpp-interval-exact-2", ticks == 2);
+        check("cpp-event-self-removed-once",
+              inner && inner->text_content() == "innerE");
+        check("no-js-error", engine.last_error().empty());
+        check("js-expectations", expectations_all_ok(engine));
     }
 }
 
@@ -309,7 +327,7 @@ int main(int argc, char** argv) {
         "t01_dom_query.js", "t02_style_rw.js", "t03_events.js", "t04_timers.js",
         "t05_watchdog.js",  "t06_memlimit.js", "t07_console.js",
         "t08_inner_html.js", "t09_node_crud.js", "t10_selectors.js",
-        "t11_class_attrs.js", "t12_events_bubble.js",
+        "t11_class_attrs.js", "t12_events_bubble.js", "t13_uaf_reentry.js",
     };
 
     std::printf("=== jsproto tests (quickjs-ng standalone prototype) ===\n");

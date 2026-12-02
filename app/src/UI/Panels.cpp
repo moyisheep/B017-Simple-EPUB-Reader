@@ -259,16 +259,28 @@ std::string compose_homepage_html()
     v.hover  = hex8(tok.hover_bg);
 
     const bool en = (g_cfg.ui_lang == 2);
-    v.title      = escape_html(std::string(lang::tr_or("home.title", "Simple Reader")));
-    v.secTime    = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
+    v.title       = escape_html(std::string(lang::tr_or("home.title", "Simple Reader")));
+    v.subtitle    = escape_html(std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")));
+    v.secTime     = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
+    v.secContinue = escape_html(std::string(lang::tr_or("home.section.continue", "继续阅读")));
+    v.hint        = escape_html(std::string(lang::tr_or("home.hint", "双击主页空白处即可打开文件")));
+
     v.labWeek   = escape_html(std::string(lang::tr_or("home.stat.week", "本周")));
     v.labMonth  = escape_html(std::string(lang::tr_or("home.stat.month", "本月")));
     v.labToday  = escape_html(std::string(lang::tr_or("home.stat.today", "今日")));
-    v.labLast   = escape_html(std::string(lang::tr_or("home.stat.last", "上次阅读")));
     v.labBooks  = escape_html(std::string(lang::tr_or("home.stat.books", "书目")));
+    v.labStreak = escape_html(std::string(lang::tr_or("home.stat.streak", "连续天数")));
+
+    v.emptyTitle  = escape_html(std::string(lang::tr_or("home.empty.title", "翻开第一本书")));
+    v.emptyText   = escape_html(std::string(lang::tr_or("home.empty.text", "从本地选择一本图书，读过的书会留在这一页。")));
+    v.emptyCta    = escape_html(std::string(lang::tr_or("home.empty.cta", "选择文件")));
+    v.continueResume = escape_html(std::string(lang::tr_or("home.continue.resume", "继续阅读")));
 
     const int64_t seconds = g_recorder ? g_recorder->getTotalTime() : 0;
-    v.totalTime = escape_html(sr_homepage::format_total_time(seconds, !en));
+    // 统计条走短格式，避免长时长（如“16 小时 21 分钟”）在窄列内换行。
+    v.totalTime = escape_html(seconds < 1
+        ? std::string(lang::tr_or("stats.short.zero_min", "0 分"))
+        : stats_fmt_short(static_cast<double>(seconds)));
 
     StatsData sd;
     stats_load(sd);
@@ -283,17 +295,62 @@ std::string compose_homepage_html()
     v.weekTime  = escape_html(fmt_min(sd.weekTotalSec));
     v.monthTime = escape_html(fmt_min(sd.monthSec));
     v.todayTime = escape_html(fmt_min(sd.todaySec));
+    v.streak    = std::to_string(sd.streak);
 
-    // 上次阅读时长：最近打开书目的累计阅读时长（数据面无独立“上次会话”字段，沿用旧首页口径）。
+    // 最近书目按最后打开时间倒序；首本进续读卡主视觉。
     std::vector<BookStat> recent = sd.books;
     std::sort(recent.begin(), recent.end(), [](const BookStat& a, const BookStat& b) {
         return a.lastOpenUs > b.lastOpenUs;
     });
+
     if (!recent.empty()) {
-        v.lastTime = escape_html(stats_fmt_duration(recent.front().totalSec));
+        const BookStat& b = recent.front();
+        v.lastTime  = escape_html(stats_fmt_duration(b.totalSec));
+        v.lastTitle = escape_html(b.title);
+        v.lastMeta  = home_meta_line(b, sd, true);
+
+        // 元信息用空格拼短语，不走中点串接；相对时间 + 时长，均为纯文本后统一转义。
+        const std::string rel = stats_fmt_relative(b.lastOpenUs, sd.todayNum);
+        const std::string dur = stats_fmt_duration(b.totalSec);
+        std::string meta;
+        if (!rel.empty()) meta = rel;
+        if (!dur.empty() && dur != std::string(lang::tr("stats.dur.zero")))
+            meta += (meta.empty() ? "" : " ") + dur;
+
+        const std::string href = b.path.empty()
+            ? std::string("sr://open")
+            : "sr://open/" + url_encode(b.path);
+
+        v.continueBlock += "<a class=\"hero\" href=\"" + href + "\">";
+        v.continueBlock += "<span class=\"hero-title\">" + escape_html(b.title) + "</span>";
+        if (!b.author.empty()) {
+            v.continueBlock += "<span class=\"hero-author\">" + escape_html(b.author) + "</span>";
+        }
+        if (!meta.empty()) {
+            v.continueBlock += "<span class=\"hero-meta\">" + escape_html(meta) + "</span>";
+        }
+        v.continueBlock += "<span class=\"hero-cta\">" + v.continueResume + "</span>";
+        v.continueBlock += "</a>";
     } else {
         v.lastTime = escape_html(std::string(lang::tr("stats.dur.zero")));
+        v.emptyBlock += "<div class=\"empty\">";
+        v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
+        v.emptyBlock += "<div class=\"empty-text\">" + v.emptyText + "</div>";
+        v.emptyBlock += "<a class=\"empty-cta\" href=\"sr://open\">" + v.emptyCta + "</a>";
+        v.emptyBlock += "</div>";
     }
+
+    // 统计条：今日 / 本周 / 总时长 / 书目，一行四列（table 布局，不依赖 flex）。
+    v.statsBlock += "<table class=\"stats\"><tr>";
+    auto add_stat = [&](const std::string& num, const std::string& label) {
+        v.statsBlock += "<td class=\"stat\"><div class=\"num\">" + num +
+                        "</div><div class=\"label\">" + label + "</div></td>";
+    };
+    add_stat(v.todayTime, v.labToday);
+    add_stat(v.weekTime, v.labWeek);
+    add_stat(v.totalTime, v.secTime);
+    add_stat(v.bookCount, v.labBooks);
+    v.statsBlock += "</tr></table>";
 
     return sr_homepage::render(load_homepage_template(), v);
 }

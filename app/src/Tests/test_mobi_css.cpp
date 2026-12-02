@@ -129,12 +129,40 @@ int main(int argc, char** argv) {
                 const std::string first = book.get_string(pkg.spine.front().href);
                 check(!first.empty(), "KF8 first chapter non-empty");
             }
-            // 存在 .css flow 条目时，get_binary 必须取回非空字节（链路可用）。
-            for (const auto& m : pkg.manifest) {
-                if (!ends_with_ci(m.href.c_str(), ".css")) continue;
-                auto bin = book.get_binary("", m.href);
+            // 书内 CSS 必须合并为单个 flow_1.css（HTML 里 kindle:flow:0001 只映射
+            // 一个 flow_1.css）；取回字节须覆盖主类规则——旧缺陷只拿到 869B 的
+            // @font-face 尾片，主类规则全丢。
+            const std::string flow1 = "flow_1.css";
+            bool has_flow1 = false;
+            for (const auto& m : pkg.manifest)
+                if (m.href == flow1) { has_flow1 = true; break; }
+            check(has_flow1, "KF8 manifest contains flow_1.css");
+
+            std::string css;
+            if (has_flow1) {
+                auto bin = book.get_binary("", flow1);
                 check(!bin.empty(), "KF8 flow CSS binary non-empty");
-                break;
+                css.assign(reinterpret_cast<const char*>(bin.data()), bin.size());
+                check(css.size() > 8192, "KF8 flow_1.css covers main CSS rules (>8192B)");
+                check(css.find("P19") != std::string::npos, "KF8 flow_1.css contains P19 rule");
+                const bool has_clr1 = css.find(".clr1") != std::string::npos;
+                const bool has_page2 = css.find("page2") != std::string::npos;
+                check(has_clr1 || has_page2, "KF8 flow_1.css contains .clr1 or page2 rule");
+
+                // 取证输出（MOBI_DEBUG=1）：打印 flow_1.css 尺寸与头部字节，
+                // 核对是否存在"头部截断"（首字符为 ; } 即规则中段残片）。
+                if (const char* dbg = std::getenv("MOBI_DEBUG"); dbg && dbg[0] && !bin.empty()) {
+                    std::string head(reinterpret_cast<const char*>(bin.data()),
+                                     std::min<size_t>(bin.size(), 160));
+                    std::string esc;
+                    for (unsigned char c : head)
+                        esc += (c >= 32 && c <= 126) ? static_cast<char>(c) : '.';
+                    std::printf("  [flow] %s size=%zu head=\"%s\"\n",
+                                flow1.c_str(), bin.size(), esc.c_str());
+                }
+            }
+            if (const char* dbg = std::getenv("MOBI_DEBUG"); dbg && dbg[0]) {
+                std::printf("%s", book.debug_record_summary().c_str());
             }
         }
     } else {

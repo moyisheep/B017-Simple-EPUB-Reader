@@ -1072,6 +1072,9 @@ struct HostState {
 
     // v2：TOC 树节点与 spine 下标对齐映射（回写当前章选中态用）。
     std::vector<wxTreeItemId> tocIds;
+    // 页族书（DjVu/PDF/漫画）toc 树模式：spine → 目录项映射（spine 项数 ≠ 树
+    // 节点数，按 spine 查高亮；越界/未映射 = 树中无此章条目，不高亮）。
+    std::vector<wxTreeItemId> tocBySpine;
     bool suppressTocEvent = false;
 
     // batch25：Linux 标签栏接线——快照式标签（路径 + 位置），单渲染宿主复用。

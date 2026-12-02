@@ -83,6 +83,9 @@ enum {
     IDM_PORT_TAB_CLOSE,
     IDM_PORT_FIND_FULL = 19015,
     IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
+    // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
+    IDM_RECENT_BASE = 19500,
+    IDM_RECENT_MAX  = 19599,
     // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
     IDM_PORT_DISABLED_BASE = 19100,
     IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
@@ -384,6 +387,9 @@ public:
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, L"打开(&O)...");
         menuFile->Append(IDM_PORT_HOME, L"回到主页");
+        m_recentMenu = new wxMenu();
+        menuFile->AppendSubMenu(m_recentMenu,
+            wxString::FromUTF8(std::string(lang::tr_or("home.section.recent", "最近书目")).c_str()));
         menuFile->AppendSeparator();
         AppendDisabled(menuFile, IDM_PORT_ABOUT, L"关于 SimpleReader(&A)");
         menuFile->AppendSeparator();
@@ -457,6 +463,7 @@ public:
         m_bar->Append(menuTabs, L"标签(&T)");
         frame->SetMenuBar(m_bar);
         RefreshMenuChecks();
+        RebuildRecentMenu();
         // A4-9：可配置快捷键——加速器表与菜单标签同源构建（g_cfg.keys 覆盖默认）。
         frame->SetAcceleratorTable(build_accel_table());
         sync_accel_labels(m_bar);
@@ -548,6 +555,25 @@ public:
                         wxLogError(wxString::FromUTF8("无法打开书籍文件：%s"), path);
                 }
             });
+        } else {
+            // 启动恢复：无命令行书参数时自动续读最近一本（stats 按 lastOpenUs 倒序
+            // 首项），阅读位置由 recorder 既有开书回放链路恢复；文件缺失/损坏时逐个
+            // 尝试其后各本，全部失败静默停留首页（不弹错误框）。
+            m_openTimer.SetOwner(this);
+            m_openTimer.StartOnce(60);
+            Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+                ui_portable::StatsData sd;
+                ui_portable::stats_load(sd);
+                std::vector<ui_portable::BookStat> books = sd.books;
+                std::sort(books.begin(), books.end(),
+                          [](const ui_portable::BookStat& a, const ui_portable::BookStat& b) {
+                              return a.lastOpenUs > b.lastOpenUs;
+                          });
+                for (const auto& b : books) {
+                    if (b.path.empty()) continue;
+                    if (ui_portable::open_book(b.path)) return;
+                }
+            });
         }
 
         return true;
@@ -609,10 +635,72 @@ private:
         check(5127, vp.fxl_dual);
     }
 
+    // 重建"最近书目"子菜单：stats_load 按 lastOpenUs 倒序取前 10；动态 ID 映射到路径表。
+    void RebuildRecentMenu()
+    {
+        if (!m_recentMenu) return;
+        // wxMenu 无 DeleteAllItems：逐条销毁既有条目后重建。
+        wxMenuItemList& items = m_recentMenu->GetMenuItems();
+        while (!items.IsEmpty()) {
+            wxMenuItem* item = items.GetFirst()->GetData();
+            m_recentMenu->Destroy(item);
+        }
+        m_recentPaths.clear();
+
+        ui_portable::StatsData sd;
+        ui_portable::stats_load(sd);
+        std::vector<ui_portable::BookStat> books = sd.books;
+        std::sort(books.begin(), books.end(),
+                  [](const ui_portable::BookStat& a, const ui_portable::BookStat& b) {
+                      return a.lastOpenUs > b.lastOpenUs;
+                  });
+
+        const size_t limit = 10;
+        for (const auto& b : books) {
+            if (m_recentPaths.size() >= limit) break;
+            if (b.path.empty()) continue;
+
+            // 菜单是原生 wx 控件：home_meta_line 带 HTML 实体，不适合直接用；
+            // 这里取原始格式化结果拼纯文本，& 转义为 wx 助记符字面量 &&。
+            std::string meta;
+            const std::string rel = ui_portable::stats_fmt_relative(b.lastOpenUs, sd.todayNum);
+            const std::string dur = ui_portable::stats_fmt_duration(b.totalSec);
+            if (!b.author.empty()) meta = b.author;
+            if (!rel.empty()) meta += (meta.empty() ? "" : " · ") + rel;
+            if (!dur.empty() && dur != std::string(lang::tr("stats.dur.zero")))
+                meta += (meta.empty() ? "" : " · ") + dur;
+
+            auto wx_text = [](const std::string& s) {
+                std::string out;
+                out.reserve(s.size());
+                for (char c : s) { out += c; if (c == '&') out += '&'; }
+                return wxString::FromUTF8(out.c_str());
+            };
+            wxString label = wx_text(b.title);
+            if (!meta.empty()) label += wxString::FromUTF8("  · ") + wx_text(meta);
+
+            m_recentMenu->Append(IDM_RECENT_BASE + static_cast<int>(m_recentPaths.size()), label);
+            m_recentPaths.push_back(b.path);
+        }
+        if (m_recentPaths.empty()) {
+            wxMenuItem* empty = m_recentMenu->Append(
+                wxID_ANY,
+                wxString::FromUTF8(std::string(lang::tr_or("home.recent.empty", "（暂无最近书目）")).c_str()));
+            if (empty) empty->Enable(false);
+        }
+    }
+
     void BindMenuHandlers(wxFrame& frame)
     {
         frame.Bind(wxEVT_MENU, [this, &frame](wxCommandEvent& e) {
             const int id = e.GetId();
+
+            // 最近书目动态条目：ID → 路径表直开（菜单打开时重建，见 RebuildRecentMenu）。
+            if (id >= IDM_RECENT_BASE && id <= IDM_RECENT_MAX) {
+                const size_t idx = static_cast<size_t>(id - IDM_RECENT_BASE);
+                if (idx < m_recentPaths.size()) ui_portable::open_book(m_recentPaths[idx]);
+                return;
+            }
 
             // 禁用态占位条目：无处理器，忽略事件（已落地的分页/滚屏/漫画条目除外）。
             if (id >= IDM_PORT_DISABLED_BASE && id != IDM_PORT_PAGEMODE
@@ -676,6 +764,12 @@ private:
                     return;
                 }
             }
+        });
+
+        // 子菜单展开前重建最近书目（数据随阅读会话变化，避免陈旧条目）。
+        frame.Bind(wxEVT_MENU_OPEN, [this](wxMenuEvent& e) {
+            if (m_recentMenu && e.GetMenu() == m_recentMenu) RebuildRecentMenu();
+            e.Skip();
         });
     }
 
@@ -742,6 +836,8 @@ private:
     std::vector<wxString> m_bookArgs;   // argv 位置参数收集（带书启动）
     wxTimer m_openTimer;                // 单次定时：首帧绘制后执行 argv 带书
     wxMenuBar* m_bar = nullptr;
+    wxMenu* m_recentMenu = nullptr;     // 文件菜单"最近书目"动态子菜单
+    std::vector<std::string> m_recentPaths;  // 动态 ID → 书籍路径（与子菜单条目同序）
     std::unique_ptr<wxLocale> m_locale; // B7：启动期本地化对象（随 App 存活）
 };
 

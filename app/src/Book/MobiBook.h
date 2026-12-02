@@ -555,11 +555,15 @@ namespace mobi {
         std::vector<uint64_t> m_record_cum;             // KF8：各记录解压后累计偏移（含末尾）
         bookutil::BoundedLruCache<uint32_t, std::shared_ptr<std::vector<uint8_t>>> m_chapter_cache
             { 48ull * 1024 * 1024, 128 };
-        // 资源记录（懒加载：仅存文件内偏移，get_binary 按需切片，避免图像重复占用内存）
+        // 资源记录：图像走 off/len 单记录切片；flow 资源（书内 CSS 等）可跨多条
+        // 连续记录，rec_last 为区间末记录（含，单记录 = rec_index），decomp_begin
+        // 为资源起点在首记录解压流内的偏移（含，纯单记录 = 0）。
         struct ResRec {
             uint64_t off = 0;
             uint32_t len = 0;
             uint32_t rec_index = 0;
+            uint32_t rec_last = 0;
+            uint32_t decomp_begin = 0;
             std::string ext;
             std::string mime;
         };
@@ -645,6 +649,9 @@ namespace mobi {
         // ---------- KF8 flow 资源（CSS / 内嵌字体 / SVG / JS） ----------
         void extractFlowResources();
         static bool detectFlowType(const uint8_t* data, size_t len, std::string& ext, std::string& mime);
+        // 读取 flow 资源：跨记录区间逐记录解压拼接并按 decomp_begin 切片；
+        // 单记录且 decomp_begin==0 的快路径保留在 get_binary 内（原始读 + 魔数防护）。
+        std::vector<uint8_t> readFlowResource(const ResRec& r);
 
         // ---------- INDX/NCX 目录 ----------
         struct IndxEntry { uint32_t filepos = 0xFFFFFFFF, cncx = 0xFFFFFFFF, level = 0; };

@@ -34,7 +34,10 @@ namespace {
     constexpr size_t DJVU_MAX_PAGES = 20000;                     // 页数上限
     constexpr int DJVU_RENDER_MAX_DIM = 16384;                   // 渲染最大边长
     constexpr uint64_t DJVU_RENDER_MAX_PIXELS = 40ull * 1024 * 1024;
-    constexpr int DJVU_PNG_MAX_DIM = 1600;                       // 输出 PNG 最大边长
+    // 输出 PNG 上限：300dpi A4 扫描页 2480×3508 缩到 89% 附近，版心全宽显示时
+    // 有效显示密度接近原生扫描（旧 1600 上限是"模糊"主因）。解码时间随之增加
+    // 约 2 倍，由相邻页预取（HostContract paged_prefetch_neighbors）掩盖。
+    constexpr int DJVU_PNG_MAX_DIM = 2400;                       // 输出 PNG 最大边长
 
     // 页面图像缓存（LRU）
     constexpr size_t IMG_CACHE_MAX_BYTES = 96ull * 1024 * 1024;
@@ -1136,11 +1139,15 @@ std::string DjVuBook::escape_html(const std::string& in) {
 std::string DjVuBook::render_page_html(size_t page_index) const {
     const DjVuPage& page = impl->pages[page_index];
     std::ostringstream html;
+    // 图像页 body 不设 max-width/margin：版心由宿主给页族书全宽（pagedSingleFull），
+    // img max-width:100% 满幅显示（旧 48em 限宽把扫描页压到 768px，观感小而糊）。
+    // 纯文本页走 .djvu-textpage 内层限宽保持行可读性。
     html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-         << "<style>body{margin:1em auto;max-width:48em;}"
+         << "<style>body{margin:0;}"
+         << ".djvu-textpage{max-width:48em;margin:0 auto;}"
          << ".djvu-note{color:#999;font-size:0.85em;margin-top:0.8em;}"
-         << "img.djvu-page{max-width:100%;height:auto;}"
-         << "img.djvu-placeholder{max-width:100%;height:auto;border:1px solid #ddd;}"
+         << "img.djvu-page{max-width:100%;height:auto;display:block;}"
+         << "img.djvu-placeholder{max-width:100%;height:auto;display:block;border:1px solid #ddd;}"
          << ".djvu-page-wrap{position:relative;}"
          << ".djvu-text span{position:absolute;color:transparent;}"
          << "</style></head><body>";
@@ -1196,7 +1203,8 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
         html << "</div>";
     }
     else if (!page.text.empty()) {
-        // 纯文本页：按空行分段，行内换行保留
+        // 纯文本页：按空行分段，行内换行保留；内层 48em 限宽保行可读性。
+        html << "<div class=\"djvu-textpage\">";
         std::istringstream ss(page.text);
         std::string line, para;
         auto flush_para = [&]() {
@@ -1218,6 +1226,7 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
             }
         }
         flush_para();
+        html << "</div>";
     }
     else {
         html << "<img class=\"djvu-placeholder\" src=\"#page=" << (page_index + 1)

@@ -309,6 +309,60 @@ std::string EPUBBook::extract_text(const tinyxml2::XMLElement* a)
         if (!in_tag) plain += c;
     }
 
+    // 4. 实体回解：XMLPrinter 输出会把文本节点里的 & < > " ' 重新转义为实体
+    //    （如 "Polaroid Dust & Scratch" → "Polaroid Dust &amp; Scratch"），
+    //    目录标签要的是原文本，这里做一次回解。数字字符引用一并处理；
+    //    非法/超长/未知实体原样保留（防畸形输入吞字符）。
+    if (plain.find('&') != std::string::npos) {
+        std::string out;
+        out.reserve(plain.size());
+        for (size_t i = 0; i < plain.size(); ) {
+            if (plain[i] == '&') {
+                const size_t semi = plain.find(';', i);
+                const size_t len = (semi == std::string::npos) ? 0 : semi - i - 1;
+                if (len >= 2 && len <= 10) {
+                    const std::string ent = plain.substr(i + 1, len);
+                    bool consumed = false;
+                    if (ent == "amp")      { out += '&';  consumed = true; }
+                    else if (ent == "lt")  { out += '<';  consumed = true; }
+                    else if (ent == "gt")  { out += '>';  consumed = true; }
+                    else if (ent == "quot"){ out += '"';  consumed = true; }
+                    else if (ent == "apos"){ out += '\''; consumed = true; }
+                    else if (ent[0] == '#') {
+                        long cp = -1;
+                        if (ent.size() > 2 && (ent[1] == 'x' || ent[1] == 'X'))
+                            cp = std::strtol(ent.c_str() + 2, nullptr, 16);
+                        else
+                            cp = std::strtol(ent.c_str() + 1, nullptr, 10);
+                        // 拒绝控制字符/代理区/越界码点，UTF-8 编码输出
+                        if (cp >= 0x20 && cp < 0x110000 &&
+                            !(cp >= 0xD800 && cp <= 0xDFFF)) {
+                            if (cp < 0x80) {
+                                out += static_cast<char>(cp);
+                            } else if (cp < 0x800) {
+                                out += static_cast<char>(0xC0 | (cp >> 6));
+                                out += static_cast<char>(0x80 | (cp & 0x3F));
+                            } else if (cp < 0x10000) {
+                                out += static_cast<char>(0xE0 | (cp >> 12));
+                                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                                out += static_cast<char>(0x80 | (cp & 0x3F));
+                            } else {
+                                out += static_cast<char>(0xF0 | (cp >> 18));
+                                out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                                out += static_cast<char>(0x80 | (cp & 0x3F));
+                            }
+                            consumed = true;
+                        }
+                    }
+                    if (consumed) { i = semi + 1; continue; }
+                }
+            }
+            out += plain[i++];
+        }
+        plain.swap(out);
+    }
+
     return plain;   // "I: The Meadow"
 }
 
@@ -763,6 +817,28 @@ bool EPUBBook::load(const std::string& epub_path)
 
     // 无法定位 OPF 或 spine 为空的文件不是可阅读的 EPUB
     if (m_ocf_pkg.rootfile.empty() || m_ocf_pkg.spine.empty()) {
+        // 根因细分：container.xml 存在但解压出来不是合法 XML → 多为平台加密/
+        // 混淆书（实测掌阅 zhangyue-expansion 语料：OPF/图片/container 全是密文）。
+        // 给用户可操作的文案，而不是裸 reject 元数据；标准 encryption.xml 声明
+        // 的书（DRM/字体混淆）也在 META-INF 下可探测。
+        if (m_ocf_pkg.rootfile.empty()) {
+            bool container_garbage = false;
+            const auto c = read_zip_locked("META-INF/container.xml");
+            if (c && !c->empty()) {
+                const std::string cxml(c->begin(), c->end());
+                tinyxml2::XMLDocument probe;
+                container_garbage =
+                    (probe.Parse(cxml.c_str(), cxml.size()) != tinyxml2::XML_SUCCESS);
+            }
+            const auto enc = read_zip_locked("META-INF/encryption.xml");
+            const bool enc_declared = (enc != nullptr && !enc->empty());
+            if (container_garbage || enc_declared) {
+                m_error = "此 EPUB 内容已加密（可能来自掌阅等平台的加密书），"
+                          "阅读器无法解密打开";
+                sr_dbg("[EPUB load] reject: encrypted/garbled container");
+                return false;
+            }
+        }
         m_error = "reject: rootfile='" + m_ocf_pkg.rootfile +
                   "' spine=" + std::to_string(m_ocf_pkg.spine.size()) +
                   " manifest=" + std::to_string(m_ocf_pkg.manifest.size());

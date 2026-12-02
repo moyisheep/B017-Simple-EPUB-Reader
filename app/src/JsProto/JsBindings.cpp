@@ -100,7 +100,14 @@ void JsBindings::purge_subtree(Node* root, bool include_root) {
             JS_FreeValue(ctx_, ss->second);
             style_wraps_.erase(ss);
         }
-        listeners_.erase(n);
+        // 引用泄漏修复：erase 前逐个释放监听器函数对象（对齐 teardown_values），
+        // 否则表内 JSValue 引用永不 Free，回调对象无法被 GC 回收。
+        auto lt = listeners_.find(n);
+        if (lt != listeners_.end()) {
+            for (auto& kv : lt->second)
+                for (JSValue f : kv.second) JS_FreeValue(ctx_, f);
+            listeners_.erase(lt);
+        }
     }
 }
 
@@ -1464,7 +1471,12 @@ void JsBindings::dispatch_event(Node* target, const string& type, JSValue event)
         if (nit != listeners_.end()) {
             auto tit = nit->second.find(type);
             if (tit != nit->second.end()) {
-                std::vector<JSValue> fns = tit->second; // 回调可能改表，复制一份
+                // 回调可能改表（removeEventListener 会 Free 表内引用），浅拷贝
+                // vector 不足以保命：逐个 Dup 持有，全部调用完再统一释放，
+                // 避免回调删除自身/后续监听器后 JS_Call 读到已释放函数对象。
+                std::vector<JSValue> fns;
+                fns.reserve(tit->second.size());
+                for (JSValue f : tit->second) fns.push_back(JS_DupValue(ctx_, f));
                 for (JSValue f : fns) {
                     eng_.begin_phase(JsEngine::kCallbackBudgetMs);
                     JSValue r = JS_Call(ctx_, f, JS_UNDEFINED, 1, &event);
@@ -1472,6 +1484,7 @@ void JsBindings::dispatch_event(Node* target, const string& type, JSValue event)
                     if (JS_HasException(ctx_)) eng_.take_exception("event-callback");
                     JS_FreeValue(ctx_, r);
                 }
+                for (JSValue f : fns) JS_FreeValue(ctx_, f);
             }
         }
         JSValue stop = JS_GetPropertyStr(ctx_, event, "__stop");
@@ -1657,7 +1670,10 @@ int JsBindings::pump_timers() {
         bool repeating = best->repeating;
         int64_t interval = best->interval_ms;
         auto due = best->next_fire;
-        JSValue func = best->func;
+        // UAF 防护：回调可能 clearTimeout(自己) 触发 timer_cancel 释放表内唯一
+        // 引用（quickjs 的 JS_Call 不给 func 增引用），先 Dup 持有再调用，
+        // 返回后统一释放；否则 JS_Call 执行期间函数对象可能已被 Free。
+        JSValue func = JS_DupValue(ctx_, best->func);
 
         eng_.begin_phase(JsEngine::kCallbackBudgetMs);
         JSValue r = JS_Call(ctx_, func, JS_UNDEFINED, 0, nullptr);
@@ -1665,6 +1681,7 @@ int JsBindings::pump_timers() {
         fired++;
         if (JS_HasException(ctx_)) eng_.take_exception("timer-callback");
         JS_FreeValue(ctx_, r);
+        JS_FreeValue(ctx_, func);
 
         auto it2 = std::find_if(timers_.begin(), timers_.end(),
                                 [id](const Timer& t) { return t.id == id; });

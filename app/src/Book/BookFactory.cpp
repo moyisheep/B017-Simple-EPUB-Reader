@@ -10,8 +10,10 @@
 #include "CHMBook.h"
 #include "PdfBook.h"
 #include "TextUtil.h"
+#include <miniz/miniz.h>
 #include <cctype>
 #include <cstring>
+#include <cstdio>
 #include <fstream>
 #include <vector>
 
@@ -49,6 +51,31 @@ namespace {
         return std::memcmp(h.data() + 38, "application/epub+zip", 20) == 0;
     }
 
+    // EPUB OCF 中央目录兜底：规范要求容器必含 META-INF/container.xml。
+    // 实测语料（如出版社工具打包的书）会把 mimetype 排在目录项之后、甚至压缩
+    // 存储，破坏"物理第一"快速嗅探假设——这类书此前被误判为 CBZ（zip 内每个
+    // 图片都成了"章节"，正文 xhtml 永不进 spine → 目录错乱 + 满屏图片无文字）。
+    // 仅在快速嗅探未命中时调用：开销 = 一次中央目录解析（不读条目数据）。
+    // 判据用 container.xml 而非 mimetype 内容：前者是 OCF 强制入口，后者在这类
+    // 包里可能压缩（解压读内容代价高）；CBZ/CBR 漫画包几乎不可能含该固定路径。
+    bool zip_has_container_xml(const std::string& path) {
+        FILE* f = bookutil::fopen_utf8(path, "rb");
+        if (!f) return false;
+        bookutil::fseek64(f, 0, SEEK_END);
+        const long long fsz = bookutil::ftell64(f);
+        bookutil::fseek64(f, 0, SEEK_SET);
+        mz_zip_archive z;
+        std::memset(&z, 0, sizeof(z));
+        bool found = false;
+        if (fsz > 0 && mz_zip_reader_init_cfile(&z, f, static_cast<mz_uint64>(fsz), 0)) {
+            found = mz_zip_reader_locate_file(&z, "META-INF/container.xml",
+                nullptr, 0) >= 0;
+            mz_zip_reader_end(&z);
+        }
+        std::fclose(f);
+        return found;
+    }
+
 } // anonymous namespace
 
 std::shared_ptr<Book> BookFactory::create(const std::string& path) {
@@ -63,7 +90,9 @@ std::shared_ptr<Book> BookFactory::create(const std::string& path) {
         if (starts(head, "%PDF"))     return std::make_shared<PDFBook>();
         if (starts(head, "Rar!"))     return std::make_shared<CBRBook>();   // 第 8 字节区分 RAR4/RAR5
         if (starts(head, "PK\x03\x04") || starts(head, "PK\x05\x06") || starts(head, "PK\x07\x08")) {
-            if (is_epub_zip(head)) return std::make_shared<EPUBBook>();
+            if (is_epub_zip(head) || zip_has_container_xml(path)) {
+                return std::make_shared<EPUBBook>();
+            }
             return std::make_shared<CBZBook>();   // ZIP 而非 EPUB：按 CBZ（覆盖伪装 .cbr/.epub）
         }
         if (head.size() >= 68 && std::memcmp(head.data() + 60, "BOOKMOBI", 8) == 0)
