@@ -483,17 +483,17 @@ litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr h
     const auto rec = skia_detail::lookup_font(hFont);
     if (!rec) return 0;
 
-    // batch32：CJK 覆盖回退——换字面后度量与绘制（draw_text 同 helper）保持一致，
-    // 缓存键按生效字面区分
-    const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
-    const SkTypeface* use_tf = tf_swap ? tf_swap.get() : rec->typeface.get();
-    // P2-3：键用 SkTypeface uniqueID（地址无关、进程内不回收），并纳入仿真粗/斜体。
-    const std::uint32_t tf_id = use_tf ? use_tf->uniqueID() : 0u;
+    // P2-3：稳定键基于原始 typeface（地址无关、进程内不回收）。CJK 回退是
+    // (typeface,text) 的确定性结果，故无需先算回退即可查缓存——命中直接返回，
+    // 未命中才做覆盖回退与 SkFont 构建，避免每次 text_width 都重算 fallback。
+    const std::uint32_t tf_id = rec->typeface ? rec->typeface->uniqueID() : 0u;
     const std::string use_key = skia_detail::make_width_cache_key(
         tf_id, rec->size, rec->faux_bold, rec->faux_italic, text);
     if (auto it = m_impl->width_cache.find(use_key); it != m_impl->width_cache.end())
         return it->second;
 
+    // batch32：CJK 覆盖回退——换字面后度量与绘制（draw_text 同 helper）保持一致。
+    const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
     SkFont font(tf_swap ? tf_swap : rec->typeface, rec->size);
     font.setEdging(SkFont::Edging::kAntiAlias);
     font.setSubpixel(true);

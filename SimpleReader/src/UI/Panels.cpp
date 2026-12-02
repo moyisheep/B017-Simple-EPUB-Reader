@@ -2,8 +2,44 @@
 #include "HostInternal.h"
 
 #include "../Home/ShelfList.h"         // G1：书架书目过滤
+#include <initializer_list>
 
 namespace ui_portable {
+namespace {
+
+// CWE-134：译文永不作 printf 格式串。把译文当数据，按出现顺序把"已按字面
+// 格式生成"的数值串替换进各占位符；%% 折叠为字面 %，落单的 % 原样保留，
+// 因此译文里多余的 % 不会读野参数。
+std::string tr_render(const char* tmpl, std::initializer_list<std::string> vals)
+{
+    auto is_fmt_char = [](char c) {
+        return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == ' ' ||
+               c == '#' || c == '.' || c == 'h' || c == 'l' || c == 'L' ||
+               c == '*' || c == 'j' || c == 'z' || c == 't' || c == 'q';
+    };
+    std::string out;
+    auto it = vals.begin();
+    for (const char* p = tmpl; *p; ) {
+        if (*p != '%') { out.push_back(*p++); continue; }
+        if (p[1] == '%') { out.push_back('%'); p += 2; continue; }
+        const char* q = p + 1;
+        while (*q && is_fmt_char(*q)) ++q;
+        if (*q && it != vals.end()) { out += *it++; p = q + 1; }
+        else { out.push_back(*p++); }
+    }
+    return out;
+}
+
+// 用字面格式串把数值格式化成串（格式串恒为源码字面量，绝不接受译文）。
+template <class... A>
+std::string fmt_num(const char* literal_fmt, A... a)
+{
+    char b[64];
+    std::snprintf(b, sizeof(b), literal_fmt, a...);
+    return b;
+}
+
+} // namespace
 
 // ---- moved from wx_portable_host.cpp line 838 ----
 int64_t stats_now_us()
@@ -34,10 +70,29 @@ std::string stats_fmt_duration(int64_t sec)
     const int64_t hh = (sec % 86400) / 3600;
     const int64_t mm = (sec % 3600) / 60;
     const int64_t ss = sec % 60;
-    if (dd > 0)      std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.days_hours"), (long long)dd, (long long)hh);
-    else if (hh > 0) std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.hours_mins"), (long long)hh, (long long)mm);
-    else if (mm > 0) std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.mins_secs"), (long long)mm, (long long)ss);
-    else             std::snprintf(buf, sizeof(buf), lang::tr("stats.dur.secs"), (long long)ss);
+    if (dd > 0) {
+        const std::string t = tr_render(lang::tr("stats.dur.days_hours"),
+            { std::to_string(static_cast<long long>(dd)),
+              std::to_string(static_cast<long long>(hh)) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+    }
+    else if (hh > 0) {
+        const std::string t = tr_render(lang::tr("stats.dur.hours_mins"),
+            { std::to_string(static_cast<long long>(hh)),
+              fmt_num("%02lld", static_cast<long long>(mm)) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+    }
+    else if (mm > 0) {
+        const std::string t = tr_render(lang::tr("stats.dur.mins_secs"),
+            { std::to_string(static_cast<long long>(mm)),
+              fmt_num("%02lld", static_cast<long long>(ss)) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+    }
+    else {
+        const std::string t = tr_render(lang::tr("stats.dur.secs"),
+            { std::to_string(static_cast<long long>(ss)) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+    }
     return buf;
 }
 
@@ -46,10 +101,23 @@ std::string stats_fmt_short(double sec)
 {
     char buf[64]{};
     if (sec < 1.0)    return lang::tr("stats.short.zero");
-    if (sec < 60.0)   { std::snprintf(buf, sizeof(buf), lang::tr("stats.short.secs"), sec);  return buf; }
-    if (sec < 3600.0) { std::snprintf(buf, sizeof(buf), lang::tr("stats.short.mins"), sec / 60.0); return buf; }
-    if (sec < 36000.0){ std::snprintf(buf, sizeof(buf), lang::tr("stats.short.hours1"), sec / 3600.0); return buf; }
-    std::snprintf(buf, sizeof(buf), lang::tr("stats.short.hours"), sec / 3600.0);
+    if (sec < 60.0) {
+        const std::string t = tr_render(lang::tr("stats.short.secs"), { fmt_num("%.0f", sec) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+        return buf;
+    }
+    if (sec < 3600.0) {
+        const std::string t = tr_render(lang::tr("stats.short.mins"), { fmt_num("%.0f", sec / 60.0) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+        return buf;
+    }
+    if (sec < 36000.0) {
+        const std::string t = tr_render(lang::tr("stats.short.hours1"), { fmt_num("%.1f", sec / 3600.0) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
+        return buf;
+    }
+    const std::string t = tr_render(lang::tr("stats.short.hours"), { fmt_num("%.0f", sec / 3600.0) });
+    std::snprintf(buf, sizeof(buf), "%s", t.c_str());
     return buf;
 }
 
@@ -62,14 +130,20 @@ std::string stats_fmt_relative(int64_t us, int64_t todayNum)
     if (diff == 1) return lang::tr("stats.rel.yesterday");
     if (diff <= 30) {
         char buf[48]{};
-        std::snprintf(buf, sizeof(buf), lang::tr("stats.rel.days_ago"), (long long)diff);
+        const std::string t = tr_render(lang::tr("stats.rel.days_ago"),
+            { std::to_string(static_cast<long long>(diff)) });
+        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
         return buf;
     }
     const time_t secs = static_cast<time_t>(us / 1000000);
     struct tm ltm {};
     if (!localtime_port(secs, ltm)) return lang::tr("stats.rel.unknown");
     char buf[32]{};
-    std::snprintf(buf, sizeof(buf), lang::tr("stats.rel.date"), ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    const std::string t = tr_render(lang::tr("stats.rel.date"),
+        { fmt_num("%04d", ltm.tm_year + 1900),
+          fmt_num("%02d", ltm.tm_mon + 1),
+          fmt_num("%02d", ltm.tm_mday) });
+    std::snprintf(buf, sizeof(buf), "%s", t.c_str());
     return buf;
 }
 

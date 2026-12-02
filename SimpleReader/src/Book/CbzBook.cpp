@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -199,7 +201,13 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
     if (url.compare(0, 5, "#img=") != 0) return {};
     const std::string num = url.substr(5);
     if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
-    const long idx = std::atol(num.c_str()) - 1;
+    // Win32 long 为 32 位：atol 对超长数字溢出为 UB，改 strtol + errno/范围校验，
+    // 越界仍走原有 return {} 分支。
+    errno = 0;
+    char* endp = nullptr;
+    const long n = std::strtol(num.c_str(), &endp, 10);
+    if (errno == ERANGE || endp == num.c_str() || *endp != '\0') return {};
+    const long idx = n - 1;
     if (idx < 0 || idx >= static_cast<long>(impl->page_names.size())) return {};
 
     // 有界 LRU 命中：零解压返回副本（shared_ptr 延长数据生命周期）

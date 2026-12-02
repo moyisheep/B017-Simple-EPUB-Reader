@@ -122,6 +122,7 @@ struct SkiaRenderTarget::Impl
     sk_sp<SkSurface> surface;
     sk_sp<SkImage> last_frame;                    // end() 快照（供 present/读回）
     std::unordered_map<std::string, sk_sp<SkImage>> image_cache;   // draw_image URL 键缓存
+    std::unordered_map<std::string, sk_sp<SkTextBlob>> blob_cache;  // draw_text: 字形参数+文本 → blob
 };
 
 SkiaRenderTarget::SkiaRenderTarget(int width_px, int height_px)
@@ -248,7 +249,28 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     font.setEdging(SkFont::Edging::kAntiAlias);
     font.setSubpixel(true);
 
-    auto blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
+    // 每帧每 run 重建 SkTextBlob 开销大：按 (字形参数 + 文本) 缓存，命中复用。
+    // 键复用 make_width_cache_key（字面 uniqueID + 字号 + 仿真粗/斜 + 文本），
+    // 已覆盖全部影响字形的参数；CJK 回退由 (字面,text) 确定性决定、edging/subpixel
+    // 为固定值，故无需重复入键。未登记句柄路径按原样直建（少见，不入缓存）。
+    sk_sp<SkTextBlob> blob;
+    if (rec) {
+        const std::uint32_t tf_id = rec->typeface ? rec->typeface->uniqueID() : 0u;
+        const std::string key = skia_detail::make_width_cache_key(
+            tf_id, rec->size, rec->faux_bold, rec->faux_italic, text);
+        auto it = m_impl->blob_cache.find(key);
+        if (it != m_impl->blob_cache.end()) {
+            blob = it->second;
+        } else {
+            blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
+            if (blob) {
+                if (m_impl->blob_cache.size() > 4096) m_impl->blob_cache.clear();
+                m_impl->blob_cache.emplace(key, blob);
+            }
+        }
+    } else {
+        blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
+    }
     if (!blob) return;
     SkPaint p;
     p.setColor(to_sk(color));

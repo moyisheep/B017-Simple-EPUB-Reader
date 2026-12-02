@@ -245,7 +245,7 @@ namespace chmlzx {
 
             // Intel E8/E9 相对地址变换
             if (frames_read_++ < 32768 && intel_filesize_ != 0) {
-                if (out_len <= 6 || !intel_started_) {
+                if (out_len <= 10 || !intel_started_) {
                     intel_curpos_ += static_cast<uint32_t>(out_len);
                 } else {
                     uint8_t* data = out;

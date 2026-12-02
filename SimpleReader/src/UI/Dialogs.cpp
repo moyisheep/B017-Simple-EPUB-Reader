@@ -1030,7 +1030,11 @@ void export_stats_csv(const StatsData& data)
     std::fclose(f);
     if (ok) {
         char msg[640]{};
-        std::snprintf(msg, sizeof(msg), lang::tr("stats.export.csv.ok"), path8.c_str());
+        // CWE-134：译文作数据、字面 "%s" 作格式串，避免译文含多余 % 读野参数。
+        std::string t(lang::tr("stats.export.csv.ok"));
+        const std::size_t p = t.find("%s");
+        if (p != std::string::npos) t.replace(p, 2, path8);
+        std::snprintf(msg, sizeof(msg), "%s", t.c_str());
         set_status_text(msg);
     } else {
         set_status_text(std::string(lang::tr("stats.export.csv.fail")));
@@ -1065,8 +1069,11 @@ void export_stats_markdown(const StatsData& data)
     std::fclose(f);
     if (ok) {
         char msg[640]{};
-        std::snprintf(msg, sizeof(msg),
-            lang::tr_or("stats.export.md.ok", "Markdown 统计已导出：%s"), path8.c_str());
+        // CWE-134：译文作数据、字面 "%s" 作格式串，避免译文含多余 % 读野参数。
+        std::string t(lang::tr_or("stats.export.md.ok", "Markdown 统计已导出：%s"));
+        const std::size_t p = t.find("%s");
+        if (p != std::string::npos) t.replace(p, 2, path8);
+        std::snprintf(msg, sizeof(msg), "%s", t.c_str());
         set_status_text(msg);
     } else {
         set_status_text(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：写入不完整")));
@@ -1405,8 +1412,15 @@ void show_image_dialog()
         g_host.imageBmp->Refresh(false);
         if (g_host.imgZoomLabel) {
             char pct[16];
-            std::snprintf(pct, sizeof(pct), lang::tr("image.zoom_pct"),
-                          static_cast<int>(g_host.imageZoom * 100.0f + 0.5f));
+            // CWE-134：译文作数据、字面 "%s" 作格式串；先替换 %d，再把 %% 折叠为字面 %。
+            std::string t(lang::tr("image.zoom_pct"));
+            const std::size_t p = t.find("%d");
+            if (p != std::string::npos)
+                t.replace(p, 2, std::to_string(
+                    static_cast<int>(g_host.imageZoom * 100.0f + 0.5f)));
+            for (std::size_t q; (q = t.find("%%")) != std::string::npos; )
+                t.replace(q, 2, "%");
+            std::snprintf(pct, sizeof(pct), "%s", t.c_str());
             g_host.imgZoomLabel->SetLabel(wxString::FromUTF8(pct));
         }
         if (g_host.imgPrev) g_host.imgPrev->Enable(g_host.imageIndex > 0);

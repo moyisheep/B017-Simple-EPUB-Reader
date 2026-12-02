@@ -426,9 +426,10 @@ VerticalLayout layout_vertical(const std::u32string& text,
         vc.top = topPad;
         vc.bottom = cols[i].y;
         maxBottom = std::max(maxBottom, vc.bottom);
+        vc.glyphs.reserve(cols[i].glyphs.size());
         for (auto& g : cols[i].glyphs) {
             g.x = vc.x;  // 字形左上角 x；宿主 draw_text 基线 = y + ascent
-            vc.glyphs.push_back(g);
+            vc.glyphs.push_back(std::move(g));
         }
     }
     out.width = static_cast<float>(cols.size()) * colW +
@@ -500,9 +501,10 @@ FlowLayout layout_flow_columns(const std::u32string& text,
         fc.top = padY;
         fc.bottom = cols[i].y + lineH;
         maxBottom = std::max(maxBottom, fc.bottom);
+        fc.glyphs.reserve(cols[i].glyphs.size());
         for (auto& g : cols[i].glyphs) {
             g.x += fc.x - padX;  // 列内相对 x → 视口绝对 x
-            fc.glyphs.push_back(g);
+            fc.glyphs.push_back(std::move(g));
         }
     }
     out.width = static_cast<float>(cols.size()) * col_width +

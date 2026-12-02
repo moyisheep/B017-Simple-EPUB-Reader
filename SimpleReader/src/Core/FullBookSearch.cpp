@@ -22,17 +22,25 @@ std::string fold_lower(const std::string& s)
 // 比对（非 ASCII 字节原样保留），避免为每章整章做一次小写拷贝。
 std::size_t ci_find(const std::string& plain, const std::string& q, std::size_t start)
 {
-    if (q.empty()) return std::string::npos;
-    for (std::size_t i = start; i + q.size() <= plain.size(); ++i) {
-        bool match = true;
-        for (std::size_t j = 0; j < q.size(); ++j) {
-            if (std::tolower(static_cast<unsigned char>(plain[i + j])) !=
-                static_cast<unsigned char>(q[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return i;
+    if (q.empty() || start > plain.size()) return std::string::npos;
+    const std::size_t n = plain.size(), m = q.size();
+    if (m > n - start) return std::string::npos;
+
+    // KMP：q 已折叠为小写，仅在扫描 plain 时逐字节 tolower，保持大小写不敏感
+    // 语义；O(n+m) 替代朴素 O(n·m)，返回首个 >= start 的匹配下标。
+    std::vector<std::size_t> lps(m, 0);
+    for (std::size_t i = 1, len = 0; i < m; ) {
+        if (q[i] == q[len]) lps[i++] = ++len;
+        else if (len) len = lps[len - 1];
+        else lps[i++] = 0;
+    }
+    std::size_t j = 0;
+    for (std::size_t i = start; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(
+            std::tolower(static_cast<unsigned char>(plain[i])));
+        while (j && c != static_cast<unsigned char>(q[j])) j = lps[j - 1];
+        if (c == static_cast<unsigned char>(q[j])) ++j;
+        if (j == m) return i + 1 - m;
     }
     return std::string::npos;
 }
