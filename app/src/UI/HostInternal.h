@@ -151,6 +151,7 @@ std::string stats_fmt_short(double sec);
 std::string stats_fmt_relative(int64_t us, int64_t todayNum);
 std::string default_data_dir();
 std::string resolve_data_dir(bool* fellBack = nullptr);
+void ensure_legacy_data_migrated(const std::string& legacyDir);
 std::string stats_data_dir();
 void copy_record_files(const std::string& from8, const std::string& to8);
 void migrate_legacy_settings_db(const std::string& dir8);

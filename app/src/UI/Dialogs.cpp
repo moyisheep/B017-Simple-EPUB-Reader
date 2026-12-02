@@ -26,6 +26,7 @@
 #include <wx/timer.h>      // F12：扫描脉冲定时器
 #include <wx/file.h>       // F12：保存脚本文件
 #include <wx/stdpaths.h>   // F12：默认 SimpleReader.exe 路径
+#include <wx/utils.h>      // P5.2：wxLaunchDefaultBrowser（打开数据目录）
 
 namespace ui_portable {
 
@@ -642,6 +643,14 @@ void show_preferences_dialog(int initialPage)
     auto* dataBox = new wxBoxSizer(wxVERTICAL);
     wxFlexGridSizer* gData = nullptr;
     auto* cardData = mk_card(pageData, "dlg.prefs.section.storage", gData);
+    // P5.2：始终显示当前实际生效的数据根（SR_SETTINGS_DIR/自定义/默认三态解析后
+    // 的落点），长路径椭圆截断、悬浮 tooltip 看全量。
+    const std::string effDir = resolve_data_dir();
+    auto* curDir = new wxStaticText(cardData, wxID_ANY,
+        wxString::FromUTF8(effDir.c_str()), wxDefaultPosition, wxDefaultSize,
+        wxST_ELLIPSIZE_END);
+    curDir->SetToolTip(wxString::FromUTF8(effDir.c_str()));
+    add_row(gData, mk_label(cardData, "dlg.prefs.data_dir_cur"), curDir);
     auto* dirPicker = new wxDirPickerCtrl(cardData, wxID_ANY,
         wxString::FromUTF8(g_cfg.data_dir),
         tr_label("dlg.prefs.data_dir"),
@@ -653,7 +662,18 @@ void show_preferences_dialog(int initialPage)
     chkRestore->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, 8);
     // F12：文件夹批量导入 + 文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
+    // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnOpenData = new wxButton(cardData, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("dlg.prefs.data_dir_open", "打开数据目录")).c_str()));
+    btnOpenData->Bind(wxEVT_BUTTON, [effDir](wxCommandEvent&) {
+        const std::string dir = effDir;
+        if (dir.empty()) return;
+        std::string url = "file:///" + dir;
+        for (char& ch : url) if (ch == '\\') ch = '/';
+        wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
+    });
+    dataBtnRow->Add(btnOpenData, 0, wxRIGHT, 8);
     auto* btnFolderImport = new wxButton(cardData, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr_or("folder.entry", "导入文件夹…")).c_str()));
     btnFolderImport->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_folder_import_dialog(); });

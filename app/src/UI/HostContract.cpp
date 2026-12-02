@@ -720,6 +720,11 @@ wxWindow* create_host(wxWindow* parent) {
     // 主题/字号/状态栏等偏好在 Linux 侧同样保留（与 wx_main.cpp:46 对齐）。
     g_cfg.load_global();
 
+    // P5.2：统一数据根——首启把旧默认位置（文档\SimpleReader\data）的记录库
+    // 一次性安全复制到统一根（含 [storage] data_dir 自定义目录；不覆盖已有
+    // 文件、不删旧文件）。必须在 recorder 打开 Books.db 之前执行。
+    ensure_legacy_data_migrated(default_data_dir());
+
     if (!g_recorder) {
         // P5：记录库目录走解析器（自定义 data_dir 有效则用之，无效/不可写回退默认）。
         bool fellBack = false;
@@ -3141,7 +3146,9 @@ void poll_test_hooks()
                   << " themeMode=" << g_cfg.theme_mode << " themeId=" << g_cfg.theme_id
                   << " curId=" << theme::id()
                   << " cbg=[" << g_cfg.custom_bg << "] cfg=[" << g_cfg.custom_fg
-                  << "] cac=[" << g_cfg.custom_accent << "]";
+                  << "] cac=[" << g_cfg.custom_accent << "]"
+                  << " dataDir=[" << resolve_data_dir()
+                  << "] dataDirCfg=[" << g_cfg.data_dir << "]";
             }
             // D2：最近面包屑尾部，核查缩放 burst 期间是否出现文档重建（render crumb）。
             {

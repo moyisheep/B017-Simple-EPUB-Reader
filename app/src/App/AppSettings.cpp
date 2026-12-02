@@ -411,3 +411,40 @@ void AppSettings::mergeLegacySettings(const LegacySettingsV1& legacy)
     }
     save_global();   // 从 g_cfg 全量重建落盘（其余段不丢）
 }
+
+// ---- P5.2：统一数据根（单点解析；优先级与消费方见 AppSettings.h 声明处） ----
+std::string effective_data_dir(const AppSettings& s, bool* fellBack)
+{
+    if (fellBack) *fellBack = false;
+
+    // 1) 测试/便携钩子：SR_SETTINGS_DIR 最高优先（沙盒隔离与钩子文件语义不变）
+    const std::string env = plat::get_env("SR_SETTINGS_DIR");
+    if (!env.empty()) {
+        std::string d = env;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        return d.empty() ? std::string() : d + "/";
+    }
+
+    // 2) 用户自定义 [storage] data_dir：建目录 + 写探测；失败置 fellBack 回退默认
+    if (!s.data_dir.empty()) {
+        std::string d = s.data_dir;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        std::error_code ec;
+        std::filesystem::create_directories(plat::fs_path_from_utf8(d), ec);
+        const std::string probe = d + "/.sr_write_probe";
+        FILE* f = plat::fopen_utf8(probe, "wb");
+        if (f) {
+            std::fclose(f);
+            std::error_code rmc;
+            std::filesystem::remove(plat::fs_path_from_utf8(probe), rmc);
+        }
+        if (!ec && f) {
+            if (!d.empty() && d.back() != '/') d += "/";
+            return d;
+        }
+        if (fellBack) *fellBack = true;
+    }
+
+    // 3) 默认：与 settings.toml 同目录——配置与数据统一存放
+    return plat::config_dir();
+}

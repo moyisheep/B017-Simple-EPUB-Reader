@@ -302,8 +302,10 @@ stats.export.csv.ok|已导出 CSV：%s
 stats.export.csv.fail|CSV 导出失败：无法写入所选文件
 
 # ---------- P5：偏好设置-数据保存位置 ----------
-dlg.prefs.data_dir|数据保存位置
-dlg.prefs.data_dir_hint|切换后旧记录文件自动复制到新目录（不覆盖已有文件）；下次启动生效
+dlg.prefs.data_dir|自定义数据位置（留空=默认）
+dlg.prefs.data_dir_cur|当前数据位置
+dlg.prefs.data_dir_open|打开数据目录
+dlg.prefs.data_dir_hint|数据（记录库/字体缓存/日志）统一保存到上方目录；留空时默认与设置文件同目录（%APPDATA%\SimpleReader）。切换后旧记录文件自动复制到新目录（不覆盖已有文件）；下次启动生效
 dlg.prefs.data_dir_invalid|所选目录不可写，已沿用默认位置
 
 # ---------- N3：偏好设置-自定义背景图 ----------

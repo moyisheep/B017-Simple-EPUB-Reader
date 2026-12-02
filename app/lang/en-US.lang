@@ -304,8 +304,10 @@ stats.export.csv.ok|CSV exported to: %s
 stats.export.csv.fail|CSV export failed: cannot write the selected file
 
 # ---------- P5: Preferences - data folder ----------
-dlg.prefs.data_dir|Data folder
-dlg.prefs.data_dir_hint|Old record files are copied to the new folder automatically (existing files are not overwritten); takes effect after restart
+dlg.prefs.data_dir|Custom data folder (empty = default)
+dlg.prefs.data_dir_cur|Current data folder
+dlg.prefs.data_dir_open|Open data folder
+dlg.prefs.data_dir_hint|Data (record databases/font cache/logs) is saved under the folder above; when empty it defaults to the settings folder (%APPDATA%\SimpleReader on Windows). Old record files are copied to the new folder automatically (existing files are not overwritten); takes effect after restart
 dlg.prefs.data_dir_invalid|Selected folder is not writable; default location kept
 
 # ---------- N3: Preferences - custom background image ----------

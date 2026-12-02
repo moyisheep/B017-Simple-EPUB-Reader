@@ -331,6 +331,48 @@ static void test_merge_legacy_settings()
     std::printf("[MERGE_LEGACY_SETTINGS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// P5.2：统一数据根三态优先级——SR_SETTINGS_DIR > 自定义 data_dir（可写探测）
+// > 默认 config_dir；不可写自定义目录置 fellBack 并回退。
+static void test_effective_data_dir()
+{
+    const fs::path sandbox = test_dir("sr_eff_data_dir");         // a) 用作 SR_SETTINGS_DIR
+    const fs::path custom  = test_dir("sr_eff_data_dir_custom");  // b) 用作自定义目录
+    const std::string sandboxG = sandbox.lexically_normal().generic_string();
+
+    // a) SR_SETTINGS_DIR 最高优先（即使 data_dir 已设）
+    AppSettings a;
+    a.data_dir = custom.lexically_normal().generic_string();
+    bool fb = true;
+    const std::string viaEnv = effective_data_dir(a, &fb);
+    CHECK(!fb);
+    CHECK(viaEnv == sandboxG + "/");
+    CHECK(!viaEnv.empty() && viaEnv.back() == '/');
+
+    // b) 无 SR_SETTINGS_DIR：自定义 data_dir 生效（探测顺带建目录）
+    plat::set_env("SR_SETTINGS_DIR", "");
+    const std::string viaCustom = effective_data_dir(a, &fb);
+    CHECK(!fb);
+    CHECK(fs::exists(custom));
+    CHECK(viaCustom == custom.lexically_normal().generic_string() + "/");
+
+    // c) 自定义指向已存在文件 → 不可写，fellBack 并回退默认根
+    const fs::path fileAsDir = test_dir("sr_eff_file_as_dir");
+    {
+        std::ofstream f(fileAsDir, std::ios::binary);
+        f << 'x';
+    }
+    a.data_dir = fileAsDir.lexically_normal().generic_string();
+    const std::string viaFallback = effective_data_dir(a, &fb);
+    CHECK(fb);
+    CHECK(viaFallback == plat::config_dir());
+
+    // d) data_dir 空 → 默认与 settings.toml 同目录
+    a.data_dir.clear();
+    CHECK(effective_data_dir(a) == plat::config_dir());
+
+    std::printf("[EFFECTIVE_DATA_DIR] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
@@ -338,6 +380,7 @@ int main(int /*argc*/, char** /*argv*/)
     test_csv();
     test_legacy_switches_roundtrip();
     test_merge_legacy_settings();
+    test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

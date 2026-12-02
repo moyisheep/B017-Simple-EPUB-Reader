@@ -219,3 +219,15 @@ struct AppSettings {
 
 };
 
+// P5.2：统一数据根解析单点（自由函数，带设置实例便于测试工程独立链接）。
+// 优先级：
+//   1) SR_SETTINGS_DIR 环境变量（无头验证/便携部署沙盒，语义不变）；
+//   2) [storage] data_dir 自定义目录（create_directories + 写探测；失败置
+//      *fellBack=true 并回退默认）；
+//   3) 默认 = plat::config_dir()（Windows %APPDATA%\SimpleReader）——与
+//      settings.toml 同目录，配置与数据统一存放。
+// 返回 UTF-8 路径，含尾分隔符。消费方：记录库（Books.db/Time.db）、章节统计、
+// 字体缓存、logs/crashes、无头验证钩子等一切数据落盘；settings.toml 本身仍固定
+// 在 plat::config_dir()（data_dir 设置需要它承载，不能自举到自定义目录）。
+std::string effective_data_dir(const AppSettings& s, bool* fellBack = nullptr);
+

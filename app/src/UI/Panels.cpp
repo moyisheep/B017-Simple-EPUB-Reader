@@ -74,6 +74,8 @@ std::string stats_fmt_relative(int64_t us, int64_t todayNum)
 }
 
 // ---- moved from wx_portable_host.cpp line 906 ----
+// P5.2：旧版默认数据位置（文档\appName\data）。统一数据根后仅作首启迁移源
+// （ensure_legacy_data_migrated），不再是新数据落点。
 std::string default_data_dir()
 {
     const std::string docs = plat::documents_dir();
@@ -84,29 +86,24 @@ std::string default_data_dir()
 }
 
 // ---- moved from wx_portable_host.cpp line 918 ----
+// P5.2：转发 app 层统一数据根单点 effective_data_dir(g_cfg)（SR_SETTINGS_DIR >
+// 自定义 data_dir 可写探测 > 与 settings.toml 同目录的默认根），三态口径全程序一致。
 std::string resolve_data_dir(bool* fellBack)
 {
-    if (fellBack) *fellBack = false;
-    const std::string& ov = g_cfg.data_dir;
-    if (!ov.empty()) {
-        std::string d = ov;
-        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
-        std::error_code ec;
-        std::filesystem::create_directories(plat::fs_path_from_utf8(d), ec);
-        const std::string probe = d + "/.sr_write_probe";
-        FILE* f = plat::fopen_utf8(probe, "wb");
-        if (f) {
-            std::fclose(f);
-            std::error_code rmc;
-            std::filesystem::remove(plat::fs_path_from_utf8(probe), rmc);
-        }
-        if (!ec && f) {
-            if (!d.empty() && d.back() != '/') d += "/";
-            return d;
-        }
-        if (fellBack) *fellBack = true;
-    }
-    return default_data_dir();
+    return effective_data_dir(g_cfg, fellBack);
+}
+
+// P5.2：统一数据根首启迁移。旧默认位置（文档\appName\data）的记录库一次性
+// 安全复制到统一根（copy_record_files 不覆盖已有文件、不删除旧文件）；
+// SR_SETTINGS_DIR 隔离（测试/便携）时跳过，避免把真实用户数据带进沙盒。
+void ensure_legacy_data_migrated(const std::string& legacyDir)
+{
+    if (!plat::get_env("SR_SETTINGS_DIR").empty()) return;
+    const std::string root = resolve_data_dir();
+    if (legacyDir.empty() || legacyDir == root) return;
+    std::error_code ec;
+    if (std::filesystem::exists(plat::fs_path_from_utf8(root + "Books.db"), ec)) return;
+    copy_record_files(legacyDir, root);
 }
 
 // ---- moved from wx_portable_host.cpp line 943 ----
