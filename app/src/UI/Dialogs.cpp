@@ -520,6 +520,12 @@ void show_preferences_dialog(int initialPage)
     auto* chkMenu = new wxCheckBox(cardPanel, wxID_ANY, tr_label("menu.view.menubar"));
     chkMenu->SetValue(g_cfg.displayMenuBar);
     chkMenu->SetForegroundColour(rgba8(pt.text_primary));
+    // 悬浮提示按需显隐开关：启用时仅 Ctrl+hover 显示浮层（默认开）。
+    auto* chkCtrlTip = new wxCheckBox(cardPanel, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or(
+            "dlg.prefs.tooltip_ctrl", "悬浮提示需按住 Ctrl 键（悬停时显示）")).c_str()));
+    chkCtrlTip->SetValue(g_cfg.tooltipCtrlHover);
+    chkCtrlTip->SetForegroundColour(rgba8(pt.text_primary));
 
     auto* panelGrid = new wxFlexGridSizer(2, 8, 12);
     panelGrid->AddGrowableCol(0, 1);
@@ -528,6 +534,7 @@ void show_preferences_dialog(int initialPage)
     panelGrid->Add(chkStatus, 0, wxALL, 4);
     panelGrid->Add(chkScroll, 0, wxALL, 4);
     panelGrid->Add(chkMenu, 0, wxALL, 4);
+    panelGrid->Add(chkCtrlTip, 0, wxALL, 4);
     vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT, 10);
 
     // 状态栏字段内联勾选（二级弹窗已退役）：主开关以下直接列出可出帧字段。
@@ -769,6 +776,7 @@ void show_preferences_dialog(int initialPage)
     g_cfg.displayStatusBar = chkStatus->GetValue();
     g_cfg.displayScrollBar = chkScroll->GetValue();
     g_cfg.displayMenuBar = chkMenu->GetValue();
+    g_cfg.tooltipCtrlHover = chkCtrlTip->GetValue();
     for (size_t i = 0; i < chkStatusItems.size(); ++i)
         g_cfg.statusbar_items[kStatusItemKeys[i]] = chkStatusItems[i]->GetValue() ? 1 : 0;
     g_cfg.restore_last_tabs = chkRestore->GetValue();

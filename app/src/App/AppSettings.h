@@ -69,6 +69,9 @@ struct AppSettings {
     int record_update_interval_ms = 1000;
     int record_flush_interval_ms = 30 * 1000;   // R2：drain 落盘周期（30s 一档）
     int tooltip_delay_ms = 300;
+    // 悬浮提示按需显隐：true（默认）= 仅按住 Ctrl 且鼠标悬停时显示浮层；
+    // false = 保留旧行为（悬停 delay 后即显示）。状态栏完整字段查看同走此开关。
+    bool tooltipCtrlHover = true;
     int update_interval_ms = 20;
     int scroll_update_interval_ms = 16;
 

@@ -84,6 +84,7 @@ namespace {
         view.insert_or_assign("enable_global_css", s.enableGlobalCSS ? 1 : 0);
         view.insert_or_assign("enable_scroll_animation", s.enableScrollAnimation ? 1 : 0);
         view.insert_or_assign("enable_hover_preview", s.enableHoverPreview ? 1 : 0);
+        view.insert_or_assign("tooltip_ctrl_hover", s.tooltipCtrlHover ? 1 : 0);
         view.insert_or_assign("enable_click_preview", s.enableClickPreview ? 1 : 0);
         view.insert_or_assign("enable_custom_font", s.enableCustomFont ? 1 : 0);
         view.insert_or_assign("enable_font_realtime_preview", s.enableFontRealtimePreview ? 1 : 0);
@@ -215,6 +216,7 @@ namespace {
         s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
         s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(0) != 0;
         s.enableHoverPreview        = view["enable_hover_preview"].value_or<int>(1) != 0;
+        s.tooltipCtrlHover          = view["tooltip_ctrl_hover"].value_or<int>(1) != 0;
         s.enableClickPreview        = view["enable_click_preview"].value_or<int>(1) != 0;
         s.enableCustomFont          = view["enable_custom_font"].value_or<int>(0) != 0;
         s.enableFontRealtimePreview = view["enable_font_realtime_preview"].value_or<int>(1) != 0;

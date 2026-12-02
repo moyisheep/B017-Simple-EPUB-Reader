@@ -1076,6 +1076,8 @@ struct HostState {
     // 节点数，按 spine 查高亮；越界/未映射 = 树中无此章条目，不高亮）。
     std::vector<wxTreeItemId> tocBySpine;
     bool suppressTocEvent = false;
+    // 状态栏完整 meta 字段串（空间自适应裁剪前的全量）：Ctrl+hover 悬浮兜底查看。
+    std::string statusMetaFull;
 
     // batch25：Linux 标签栏接线——快照式标签（路径 + 位置），单渲染宿主复用。
     wxNotebook* tabs = nullptr;

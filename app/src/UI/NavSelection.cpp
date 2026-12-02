@@ -5,6 +5,8 @@
 #include "NavSelectionCount.h"
 #include "PgMath.h"
 
+#include <wx/utils.h>   // wxGetKeyState：悬浮提示 Ctrl 门控（tooltip_ctrl_hover）
+
 namespace ui_portable {
 
 // P2-4：ri_find_target 全树命中遍历计数状态见中性头 nav_selection_count.h
@@ -342,6 +344,13 @@ void show_tooltip_now()
 // ---- moved from wx_portable_host.cpp line 3314 ----
 void schedule_tooltip(const std::string& text, const wxPoint& pos)
 {
+    // 悬浮提示按需显隐：启用 Ctrl 门控（tooltip_ctrl_hover，默认开）时，仅按住
+    // Ctrl 且鼠标悬停才调度浮层；未按住时收起既有浮层并拒绝新调度——
+    // “随时都会显示”改为按需查看（链接摘要 / 图片缩略 / 状态栏完整字段）。
+    if (g_cfg.tooltipCtrlHover && !wxGetKeyState(WXK_CONTROL)) {
+        hide_tooltip();
+        return;
+    }
     g_host.tooltipPending = text;
     g_host.tooltipPos = pos;
     if (g_host.tooltipTimer) {
