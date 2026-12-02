@@ -1,4 +1,4 @@
-# 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 由 2026-11-30 结构重组从原单文件 SimpleReader/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
 # 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
 # tests_render.cmake —— 渲染后端 / 排版出图 / 性能探针域测试（由 tests.cmake include）

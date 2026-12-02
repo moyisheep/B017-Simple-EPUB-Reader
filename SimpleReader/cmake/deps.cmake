@@ -1,4 +1,4 @@
-# 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 由 2026-11-30 结构重组从原单文件 SimpleReader/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
 
 # 可观测性批：崩溃 meta 静态快照（版本 / git 短哈希 / 构建类型）编译期注入。
 find_package(Git QUIET)
@@ -46,9 +46,9 @@ endif()
 #   unofficial-skia CONFIG REQUIRED：找不到即 configure 硬失败，不存在运行时
 #   后端切换或 software 降级（后端选择本就是纯编译期机制）。
 #   Windows：混合 triplet 配方（x64-windows-rel 取 skia，CMAKE_PREFIX_PATH 指向
-#            x64-windows 取 wxwidgets/quickjs/cmark-gfm 等），见 app/BUILD-CMAKE.md
+#            x64-windows 取 wxwidgets/quickjs/cmark-gfm 等），见 SimpleReader/BUILD-CMAKE.md
 #            §9 与 CMakePresets.json 的 windows-x64-skia-release preset。
-#   Linux  ：vcpkg x64-linux 源码构建，或直编产物（app/cmake/skia-linux-build.sh，
+#   Linux  ：vcpkg x64-linux 源码构建，或直编产物（SimpleReader/cmake/skia-linux-build.sh，
 #            产出 ~/skia-install）经 -DCMAKE_PREFIX_PATH 接入，见 BUILD-CMAKE.md §9。
 # ---------------------------------------------------------------------------
 set(SIMPLEADER_BACKEND "skia" CACHE STRING "渲染后端（SoftwareBackend 退役后固定 skia）" FORCE)

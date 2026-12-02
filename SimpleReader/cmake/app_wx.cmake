@@ -1,4 +1,4 @@
-# 由 2026-11-30 结构重组从原单文件 app/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
+# 由 2026-11-30 结构重组从原单文件 SimpleReader/CMakeLists.txt 机械拆分（行为等价，目标名不变）。
 # 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
 if(SIMPLEADER_BUILD_WX)
@@ -26,7 +26,7 @@ if(SIMPLEADER_BUILD_WX)
     #                           宿主；旧壳/tools_win/RenderHost 等簇 B7 物理删除）。
     # B2：commands.cpp 升入 COMMON——命令面经 host_contract.h 中性契约（host::*）
     # 调用，便携宿主在 wx_portable_host 注册 g_host 槽位；依赖符号双平台齐备。
-    # 2026-12-01：原 SimpleReader 杂烩按域拆分到 app/search/stats/i18n/theme/home/util/math。
+    # 2026-12-01：原 SimpleReader 杂烩按域拆分到 SimpleReader/search/stats/i18n/theme/home/util/math。
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
         src/Theme/Theme.cpp

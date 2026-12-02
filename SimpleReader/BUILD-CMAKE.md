@@ -1,7 +1,7 @@
 # SimpleReader —— CMake 构建说明（2026-11-30 结构重组后）
 
-本文件对应重组后的 CMake 构建体系。**`app/` 是 CMake 根目录**（`CMakeLists.txt`、
-`CMakePresets.json`、`vcpkg.json` 均在 `app/` 内），源码与第三方依赖也全部在 `app/` 内。
+本文件对应重组后的 CMake 构建体系。**`SimpleReader/` 是 CMake 根目录**（`CMakeLists.txt`、
+`CMakePresets.json`、`vcpkg.json` 均在 `SimpleReader/` 内），源码与第三方依赖也全部在 `SimpleReader/` 内。
 
 > 旧手写 `*.vcxproj` / `*.sln` 已在 CMake 全量构建验证通过后退役到
 > `../残留待删/retired-vcxproj/`（仅移动、未删除），CMake 是唯一构建路线。
@@ -12,8 +12,8 @@
 
 ```
 SimpleReader/
-├─ app/                 # ★ CMake 根：自包含可编译目录
-│  ├─ src/              #   全部源码（app/book/home/i18n/js/jsproto/math/platform/recorder/render/search/stats/stb_glue/tests/theme/ui/util；分类与完整映射见 docs/src-layout-2026-11-30.md）
+├─ SimpleReader/                 # ★ CMake 根：自包含可编译目录
+│  ├─ src/              #   全部源码（SimpleReader/book/home/i18n/js/jsproto/math/platform/recorder/render/search/stats/stb_glue/tests/theme/ui/util；分类与完整映射见 docs/src-layout-2026-11-30.md）
 │  ├─ third_party/      #   litehtml / pdfium / tomlpp / _pdfium_extract
 │  ├─ res/              #   homepage.html 等运行期资源
 │  ├─ lang/             #   en-US.lang / zh-CN.lang
@@ -23,7 +23,7 @@ SimpleReader/
 │  ├─ vcpkg.json
 │  ├─ README.md / LICENSE / NOTICE / BUILD-CMAKE.md / .gitignore
 │  └─ build-win-skia/   #   ★ 主构建树（Skia 唯一后端，gitignore，不入库）；旧 build-win/（software 后端）退役失效
-├─ testdata/            # ★ 测试样本与 fixture（与 app/ 同级，见第 2 节）
+├─ testdata/            # ★ 测试样本与 fixture（与 SimpleReader/ 同级，见第 2 节）
 ├─ docs/                # 项目文档（含 docs/reorg-map-2026-11-30.md 结构映射清单）
 ├─ 残留待删/            # 构建残留 / 旧工程文件归集（只移动、不删除，待后续清理）
 ├─ .git/
@@ -32,15 +32,15 @@ SimpleReader/
 
 ### 2. testdata 布局约定（重要）
 
-- **`app/` 本体编译自包含**：把整个 `app/` 文件夹拷到另一台装好依赖（VS2019 + vcpkg +
+- **`SimpleReader/` 本体编译自包含**：把整个 `SimpleReader/` 文件夹拷到另一台装好依赖（VS2019 + vcpkg +
   wxWidgets 等）的机器，即可 `configure + build` 出 `app_wx.exe` 与全部测试 exe，
   **编译/链接不依赖 `testdata/`**。
-- **测试运行期样本在仓库根 `testdata/`**（与 `app/` 平级，即 `app/../testdata`）。
+- **测试运行期样本在仓库根 `testdata/`**（与 `SimpleReader/` 平级，即 `SimpleReader/../testdata`）。
   CTest 通过 CMake 变量 `SR_TESTDATA_DIR` 定位样本，默认值为
   `${CMAKE_SOURCE_DIR}/../testdata`，可用 `-DSR_TESTDATA_DIR=<绝对路径>` 覆盖。
-- 若只拷贝 `app/` 而没有同级 `testdata/`：`app_wx.exe` 正常构建运行；CTest 中依赖样本的
+- 若只拷贝 `SimpleReader/` 而没有同级 `testdata/`：`app_wx.exe` 正常构建运行；CTest 中依赖样本的
   用例（如 `headless_render`、`formats_and_render`）会因找不到样本而 `[SKIP]`/失败，
-  这是本布局约定下的预期现象；把 `testdata/` 放到 `app/` 同级即可恢复。
+  这是本布局约定下的预期现象；把 `testdata/` 放到 `SimpleReader/` 同级即可恢复。
 - `testdata/fixtures/` 为多格式集成测试 fixture 目录（当前可为空，缺失分区自动 `[SKIP]`）。
 
 ---
@@ -68,7 +68,7 @@ SimpleReader/
   software/auto 回退。Windows 用**混合 triplet**：`x64-windows-rel` 取 unofficial-skia/
   skia.dll 及其伴随 DLL，`CMAKE_PREFIX_PATH` 指向 `x64-windows` 取 wxwidgets/quickjs/
   cmark-gfm（配方见第 9 节，preset `windows-x64-skia-release`）。Linux 用 vcpkg `x64-linux`
-  或直编脚本 `app/cmake/skia-linux-build.sh`（见第 9 节）。
+  或直编脚本 `SimpleReader/cmake/skia-linux-build.sh`（见第 9 节）。
 - **`VCPKG_ROOT` 会话级设置**：仅在当前 PowerShell 窗口设置，**不改系统环境变量、不改 PATH**：
 
   ```powershell
@@ -82,8 +82,8 @@ SimpleReader/
 
 ## 4. 配置 / 构建 / 测试（Windows，PowerShell，Skia 唯一后端）
 
-以下命令均在 **`app/` 目录**内执行；主构建树为 `app/build-win-skia`（已加入 `app/.gitignore`）。
-旧的 `app/build-win`（software 后端）在 SoftwareBackend 退役后**失效**，不再作为主树。
+以下命令均在 **`SimpleReader/` 目录**内执行；主构建树为 `SimpleReader/build-win-skia`（已加入 `SimpleReader/.gitignore`）。
+旧的 `SimpleReader/build-win`（software 后端）在 SoftwareBackend 退役后**失效**，不再作为主树。
 
 ```powershell
 # 0) 会话级环境（每个新 PowerShell 窗口都要先设）
@@ -116,7 +116,7 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
 ### 4.1 使用 Preset（等价写法，推荐）
 
 ```powershell
-# Windows Skia 混合 triplet（构建树 app/build-win-skia；preset 内工具链走 $env:VCPKG_ROOT）
+# Windows Skia 混合 triplet（构建树 SimpleReader/build-win-skia；preset 内工具链走 $env:VCPKG_ROOT）
 & $cmake --preset windows-x64-skia-release
 & $cmake --build --preset windows-x64-skia-release
 & $cmake -E chdir build-win-skia ctest -C Release --output-on-failure
@@ -129,11 +129,11 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
 
 ```bash
 export VCPKG_ROOT=/path/to/vcpkg
-cmake --preset linux-x64-release     # Unix Makefiles，构建树 app/build-linux，triplet x64-linux
+cmake --preset linux-x64-release     # Unix Makefiles，构建树 SimpleReader/build-linux，triplet x64-linux
 cmake --build --preset linux-x64-release
 ctest --test-dir build-linux --output-on-failure
 
-# WSL 专用 preset（构建树 app/build-wsl，其余继承 linux-x64-base）
+# WSL 专用 preset（构建树 SimpleReader/build-wsl，其余继承 linux-x64-base）
 cmake --preset wsl-x64-release
 cmake --build --preset wsl-x64-release
 ```
@@ -145,7 +145,7 @@ cmake --build --preset wsl-x64-release
 
 ## 5. CMake 脚本拆分（行为等价，目标名不变）
 
-顶层 `app/CMakeLists.txt` 只保留 `project()`、选项声明与 `include()`；具体实现拆到 `app/cmake/`：
+顶层 `SimpleReader/CMakeLists.txt` 只保留 `project()`、选项声明与 `include()`；具体实现拆到 `SimpleReader/cmake/`：
 
 | 文件 | 职责 |
 |---|---|
@@ -191,18 +191,18 @@ cmake --build --preset wsl-x64-release
 
 ---
 
-## 7. 本机验证记录（2026-11-30，app/build-win，VS2019 自带 cmake）
+## 7. 本机验证记录（2026-11-30，SimpleReader/build-win，VS2019 自带 cmake）
 
 > 本节由重组验证实际执行后回填，见 `docs/reorg-map-2026-11-30.md` 的构建/CTest 证据摘要。
 >
 > **2026-11-30 退役更新**：本节 software 树（build-win，17/17）为 SoftwareBackend 退役前的历史记录；
 > Skia 唯一后端退役后的实测（构建 / CTest / DLL 闭包 / 挂起项）见
-> `../docs/backend-retirement-2026-11-30.md`，主构建树为 `app/build-win-skia`。
+> `../docs/backend-retirement-2026-11-30.md`，主构建树为 `SimpleReader/build-win-skia`。
 
-- configure：✅ 退出码 0（VS2019 MSVC 19.29，software 后端，`SR_TESTDATA_DIR=app/../testdata`）。
+- configure：✅ 退出码 0（VS2019 MSVC 19.29，software 后端，`SR_TESTDATA_DIR=SimpleReader/../testdata`）。
 - Release 全量构建：✅ EXIT 0；产物 20 个 EXE / 25 个 DLL（见第 10 节）。
-- 全量 CTest：✅ **17/17 通过**，Total Test time 14.94s（日志 `app/build-win/ctest-crashfix-full.log`）。
-- skia 后端另见第 9 节：`app/build-win-skia` 构建 EXIT 0、CTest **19/19**（20.11s）。
+- 全量 CTest：✅ **17/17 通过**，Total Test time 14.94s（日志 `SimpleReader/build-win/ctest-crashfix-full.log`）。
+- skia 后端另见第 9 节：`SimpleReader/build-win-skia` 构建 EXIT 0、CTest **19/19**（20.11s）。
 - 完整旧→新映射、残留清单与证据见 `docs/reorg-map-2026-11-30.md`。
 
 ---
@@ -219,7 +219,7 @@ Phase2 多次启动-优雅退出（覆盖退出析构路径）；Phase3 EPUB/PDF
 - 脚本存为 **UTF-8 with BOM**，Windows PowerShell 5.1（`powershell -File`）与 pwsh 7 均解析通过。
 
 ```powershell
-# software 树（默认 ExeDir=app/build-win/Release）
+# software 树（默认 ExeDir=SimpleReader/build-win/Release）
 powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 -HomeStaySeconds 120
 # 修复后硬验收：
 powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 -StrictHome -HomeStaySeconds 120
@@ -236,7 +236,7 @@ powershell -ExecutionPolicy Bypass -File app\scripts\verify-home-stay.ps1 `
 
 ## 9. Skia 唯一后端：Windows 混合 triplet 配方（主路线）与 Linux 获取
 
-> 2026-11-30 SoftwareBackend 退役后，本节配方即**唯一** Windows 构建路线；`app/build-win-skia`
+> 2026-11-30 SoftwareBackend 退役后，本节配方即**唯一** Windows 构建路线；`SimpleReader/build-win-skia`
 > 为主构建树。等价 preset：`windows-x64-skia-release`（见 §4.1）。
 
 本机 `x64-windows-rel` 有 unofficial-skia/skia.dll + icu/harfbuzz/图像依赖（26 DLL），
@@ -278,7 +278,7 @@ Linux 同样强制 `unofficial-skia CONFIG REQUIRED`。两种获取方式：
 export VCPKG_ROOT=/path/to/vcpkg
 # 经典模式（与 Windows 一致 VCPKG_MANIFEST_MODE=OFF）：先安装 skia 及其依赖
 "$VCPKG_ROOT/vcpkg" install unofficial-skia:x64-linux
-# 配置 / 构建 / 测试（preset 见 §4.2，构建树 app/build-linux）
+# 配置 / 构建 / 测试（preset 见 §4.2，构建树 SimpleReader/build-linux）
 cmake --preset linux-x64-release
 cmake --build --preset linux-x64-release
 ctest --test-dir build-linux --output-on-failure
@@ -286,7 +286,7 @@ ctest --test-dir build-linux --output-on-failure
 
 **方式 B：直编 Skia 134（绕过 vcpkg x64-linux 的依赖构建/磁盘压力）**
 
-活动脚本已固化在 `app/cmake/skia-linux-build.sh`（原 `残留待删/build-cmake/skia-linux-build.sh`）：
+活动脚本已固化在 `SimpleReader/cmake/skia-linux-build.sh`（原 `残留待删/build-cmake/skia-linux-build.sh`）：
 
 ```bash
 # 1) 系统依赖（apt，Debian/Ubuntu）
@@ -294,13 +294,13 @@ sudo apt-get install -y build-essential ninja-build pkg-config \
   libfreetype-dev libfontconfig1-dev zlib1g-dev libpng-dev
 # 2) 准备 ~/skia-src（解包 google-skia aefbd940  tar.gz）与 Linux gn（~/gn-src/out/gn）
 # 3) 直编并安装到 ~/skia-install（include/skia + lib/libskia.a + unofficial-skiaConfig.cmake）
-bash app/cmake/skia-linux-build.sh
+bash SimpleReader/cmake/skia-linux-build.sh
 # 4) 接入 CMake（CMAKE_PREFIX_PATH 指向直编产物；其余 wx/quickjs 等仍由 vcpkg/系统提供）
-cmake -S app -B app/build-linux -G "Unix Makefiles" \
+cmake -S app -B SimpleReader/build-linux -G "Unix Makefiles" \
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
   -DVCPKG_TARGET_TRIPLET=x64-linux -DVCPKG_MANIFEST_MODE=OFF \
   -DCMAKE_PREFIX_PATH="$HOME/skia-install" -DSIMPLEADER_BACKEND=skia
-cmake --build app/build-linux --config Release -j
+cmake --build SimpleReader/build-linux --config Release -j
 ```
 
 > 直编脚本生成的手写 `unofficial-skiaConfig.cmake` 以 `unofficial::skia::skia` 目标名对齐

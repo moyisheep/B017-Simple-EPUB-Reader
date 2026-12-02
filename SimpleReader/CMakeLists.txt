@@ -1,4 +1,4 @@
-# SimpleReader —— CMake 顶层（2026-11-30 结构重组后 app/ 为 CMake 根；Windows + Linux 双平台）
+# SimpleReader —— CMake 顶层（2026-11-30 结构重组后 SimpleReader/ 为 CMake 根；Windows + Linux 双平台）
 # 本文件只保留 project / 选项 / include；依赖、核心源集、app_wx、测试分别在 cmake/ 下。
 cmake_minimum_required(VERSION 3.20)
 
