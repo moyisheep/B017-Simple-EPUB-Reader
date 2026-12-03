@@ -3,6 +3,8 @@
 #include "TextUtil.h"
 #include "../Core/DebugLog.h"
 #include <mutex>
+#include <thread>
+#include <atomic>
 #include <cstdio>
 namespace fs = std::filesystem;
 
@@ -340,14 +342,19 @@ void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
         auto* txt = first_child(lbl, "text");
         auto* con = first_child(pt, "content");
 
-        OCFNavPoint np;
-
-        np.label = txt ? extract_text(txt) : "";
-        np.href = con && con->Attribute("src") ? con->Attribute("src") : "";
-        if (!np.href.empty())
-            np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
-        np.order = level;               // 层级深度
-        out.emplace_back(std::move(np));
+        std::string label = txt ? extract_text(txt) : "";
+        // 空标题（常见于纯图/辅助 navPoint）不产生目录项，但子树照常递归，
+        // 否则其下的真实条目会整段丢失。
+        if (!label.empty())
+        {
+            OCFNavPoint np;
+            np.label = std::move(label);
+            np.href = con && con->Attribute("src") ? con->Attribute("src") : "";
+            if (!np.href.empty())
+                np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
+            np.order = level;               // 层级深度
+            out.emplace_back(std::move(np));
+        }
 
         // 递归子 <navPoint>
         parse_ncx_points(first_child(pt, "navPoint"), level + 1, opf_dir, out);
@@ -363,18 +370,31 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
     for (auto* li = first_child(ol, "li"); li; li = next_sibling(li, "li"))
     {
         auto* a = first_child(li, "a");
-        if (!a) continue;
+        auto* sub = first_child(li, "ol");
 
-        OCFNavPoint np;
-        np.label = extract_text(a);
-        np.href = a->Attribute("href") ? a->Attribute("href") : "";
-        if (!np.href.empty())
-            np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
-        np.order = level;               // 层级深度
-        out.emplace_back(std::move(np));
+        // li 无 <a>（分组标题常用 <span>）时条目本身不可导航，但子 <ol> 必须继续
+        // 解析——此前直接 continue 会把整棵子树丢掉。
+        if (!a)
+        {
+            if (sub)
+                parse_nav_list(sub, level + 1, opf_dir, out);
+            continue;
+        }
+
+        std::string label = extract_text(a);
+        if (!label.empty())
+        {
+            OCFNavPoint np;
+            np.label = std::move(label);
+            np.href = a->Attribute("href") ? a->Attribute("href") : "";
+            if (!np.href.empty())
+                np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
+            np.order = level;               // 层级深度
+            out.emplace_back(std::move(np));
+        }
 
         // 递归子 <ol>
-        if (auto* sub = first_child(li, "ol"))
+        if (sub)
             parse_nav_list(sub, level + 1, opf_dir, out);
     }
 }
@@ -626,16 +646,39 @@ OCFPackage& EPUBBook::get_ocf_package()
 size_t EPUBBook::get_total_words()
 {
     // 按需惰性统计（2026-12-01 按需加载改造）：load() 热路径不再逐章解压全书，
-    // 首次查询时在 zip 锁内逐章统计并缓存；后续调用零成本。统计期间复用
-    // get_string_locked（调用方已持 m_zipMtx），避免重入死锁。
+    // 首次查询时统计并缓存。热点是 Gumbo 解析（实测 61 章 ~380ms），故分两段：
+    //   1) 持 zip 锁逐章抽取正文（zip 访问必须串行，复用 get_string_locked）；
+    //   2) 锁外多线程计数（HtmlWordCounter 无共享状态），结果与串行完全一致。
     std::lock_guard<std::mutex> lk(m_zipMtx);
-    if (!m_words_computed) {
-        m_total_words = 0;
-        for (const auto& spine : m_ocf_pkg.spine) {
-            m_total_words += HtmlWordCounter::count_words(get_string_locked(spine.href));
-        }
-        m_words_computed = true;
+    if (m_words_computed) return m_total_words;
+
+    const size_t n = m_ocf_pkg.spine.size();
+    std::vector<std::string> chapters(n);
+    for (size_t i = 0; i < n; ++i)
+        chapters[i] = get_string_locked(m_ocf_pkg.spine[i].href);
+
+    std::vector<size_t> counts(n, 0);
+    size_t workers = std::thread::hardware_concurrency();
+    workers = std::min<size_t>(std::max<size_t>(workers, 1), 4);
+    workers = std::min(workers, n);
+    if (workers <= 1) {
+        for (size_t i = 0; i < n; ++i)
+            counts[i] = HtmlWordCounter::count_words(chapters[i]);
+    } else {
+        std::atomic<size_t> next{0};
+        auto run = [&] {
+            for (size_t i = next++; i < n; i = next++)
+                counts[i] = HtmlWordCounter::count_words(chapters[i]);
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(workers);
+        for (size_t w = 0; w < workers; ++w) pool.emplace_back(run);
+        for (auto& t : pool) t.join();
     }
+
+    m_total_words = 0;
+    for (size_t c : counts) m_total_words += c;
+    m_words_computed = true;
     return m_total_words;
 }
 
@@ -1415,69 +1458,94 @@ void EPUBBook::parse_fxl_viewport_fallback() {
 }
 
 
+// epub:type 属性是空格分隔的 token 列表，规范允许 "toc" 与其它类型并列。
+static bool epub_type_has_token(const char* attr, const char* token)
+{
+    if (!attr || !token) return false;
+    std::string s(attr);
+    size_t i = 0;
+    while (i < s.size())
+    {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        size_t j = i;
+        while (j < s.size() && !std::isspace(static_cast<unsigned char>(s[j]))) ++j;
+        if (j > i && s.compare(i, j - i, token) == 0) return true;
+        i = j;
+    }
+    return false;
+}
+
 void EPUBBook::parse_toc()
 {
-    std::string toc_path;
+    std::string nav_path, ncx_path;
     for (const auto& it : m_ocf_pkg.manifest)
     {
-        if (it.properties.find("nav") != std::string::npos ||
-            it.id.find("ncx") != std::string::npos ||
-            it.media_type == "application/x-dtbncx+xml")
-        {
-            toc_path = it.href;
-            break;
-        }
+        const bool is_nav = it.properties.find("nav") != std::string::npos;
+        const bool is_ncx = it.media_type == "application/x-dtbncx+xml" ||
+                            it.id.find("ncx") != std::string::npos;
+        if (is_nav && nav_path.empty()) nav_path = it.href;
+        if (is_ncx && ncx_path.empty()) ncx_path = it.href;
     }
-    if (toc_path.empty())
+    if (nav_path.empty() && ncx_path.empty())
     {
         for (const auto& it : m_ocf_pkg.manifest)
-        {
-            if (it.id.find("toc") != std::string::npos)
-            {
-                toc_path = it.href;
-                break;
-            }
-        }
-        if (toc_path.empty()) { return; }
+            if (it.id.find("toc") != std::string::npos) { nav_path = it.href; break; }
+        if (nav_path.empty()) return;
     }
-
-    m_ocf_pkg.toc_path = toc_path;
-    auto toc = read_zip_locked(toc_path);
-    if (!toc || toc->empty()) return;
-
-    tinyxml2::XMLDocument doc;
-    if (doc.Parse((char*)toc->data(), toc->size()) != tinyxml2::XML_SUCCESS) return;
-
-    bool is_nav = is_xhtml(toc_path);
-    std::string opf_dir = m_ocf_pkg.opf_dir;
 
     m_ocf_pkg.toc.clear();
 
-    if (is_nav)
+    // 单个目录文件解析；成功（非空）返回 true。目录基址随文件切换，
+    // 供 resolve_path 相对解析。
+    auto parse_path = [&](const std::string& path) -> bool
     {
-        // P0-1 扩展：html/body/nav/ol 前缀回退；epub:type 属性读取保持原样。
-        auto* body = first_child(doc_first_child(doc, "html"), "body");
-        if (!body) return;
+        if (path.empty()) return false;
+        m_ocf_pkg.toc_path = path;
+        auto toc = read_zip_locked(path);
+        if (!toc || toc->empty()) return false;
 
-        auto* first_nav = first_child(body, "nav");
-        if (!first_nav && body->FirstChildElement()) {
-            first_nav = first_child(body->FirstChildElement(), "nav");
-        }
-        for (auto* nav = first_nav; nav; nav = next_sibling(nav, "nav"))
+        tinyxml2::XMLDocument doc;
+        if (doc.Parse((char*)toc->data(), toc->size()) != tinyxml2::XML_SUCCESS) return false;
+
+        std::vector<OCFNavPoint> out;
+        const std::string opf_dir = m_ocf_pkg.opf_dir;
+
+        if (is_xhtml(path))
         {
-            const char* type = nav->Attribute("epub:type");
-            if (type && std::string(type) == "toc")
+            auto* body = first_child(doc_first_child(doc, "html"), "body");
+            if (!body) return false;
+
+            auto* first_nav = first_child(body, "nav");
+            if (!first_nav && body->FirstChildElement())
+                first_nav = first_child(body->FirstChildElement(), "nav");
+
+            // 优先 epub:type 含 toc 的 nav（token 匹配，允许与其它类型并列）
+            for (auto* nav = first_nav; nav; nav = next_sibling(nav, "nav"))
             {
-                parse_nav_list(first_child(nav, "ol"), 0, opf_dir, m_ocf_pkg.toc);
-                break;   // 找到就停
+                if (epub_type_has_token(nav->Attribute("epub:type"), "toc"))
+                {
+                    parse_nav_list(first_child(nav, "ol"), 0, opf_dir, out);
+                    break;
+                }
             }
+            // 无 toc 标注（或标注但为空）：退化为第一个 nav
+            if (out.empty() && first_nav)
+                parse_nav_list(first_child(first_nav, "ol"), 0, opf_dir, out);
         }
-    }
-    else // NCX
-    {
-        auto* navMap = first_child(doc.RootElement(), "navMap");
-        if (navMap)
-            parse_ncx_points(first_child(navMap, "navPoint"), 0, opf_dir, m_ocf_pkg.toc);
-    }
+        else // NCX
+        {
+            auto* navMap = first_child(doc.RootElement(), "navMap");
+            if (navMap)
+                parse_ncx_points(first_child(navMap, "navPoint"), 0, opf_dir, out);
+        }
+
+        if (out.empty()) return false;
+        m_ocf_pkg.toc = std::move(out);
+        return true;
+    };
+
+    // EPUB3 nav 优先；nav 缺失/解析为空时回退 NCX（部分书 nav 只含 landmarks）。
+    if (parse_path(nav_path)) return;
+    if (ncx_path != nav_path) parse_path(ncx_path);
 }
 

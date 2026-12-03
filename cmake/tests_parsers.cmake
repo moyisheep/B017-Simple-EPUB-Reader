@@ -113,3 +113,10 @@ foreach(_t IN LISTS SR_PARSER_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests)
     add_test(NAME ${_t} COMMAND ${_t} ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/testdata-gen)
 endforeach()
+
+# 诊断工具（非 CTest）：三格式（MOBI/EPUB/DjVu）目录结构核查 + load 耗时。
+# 手动：test_toc_scan <dir> [--verbose]（SR_TOC_FILTER / SR_TOC_REPEAT 可选）。
+add_executable(test_toc_scan src/Tests/test_toc_scan.cpp)
+target_link_libraries(test_toc_scan PRIVATE core)
+target_compile_features(test_toc_scan PRIVATE cxx_std_17)
+target_include_directories(test_toc_scan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)

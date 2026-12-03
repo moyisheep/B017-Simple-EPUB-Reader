@@ -29,6 +29,10 @@ std::string testdata_dir(int argc, char** argv) {
     if (const char* e = std::getenv("SR_TESTDATA_DIR")) return e;
     return "../../data";
 }
+std::string fname_u8(const std::string& p) {
+    const auto u8 = std::filesystem::path(p).filename().u8string();
+    return std::string(u8.begin(), u8.end());
+}
 bool ends_with_ci(const std::string& s, const char* suf) {
     size_t n = std::char_traits<char>::length(suf);
     if (s.size() < n) return false;
@@ -188,11 +192,11 @@ int scan_all_samples(const std::string& td) {
     int bad_files = 0, checked = 0;
     for (const std::string& f : files) {
         try {
-        std::printf("[scan] loading: %s\n", fs::path(f).filename().string().c_str());
+        std::printf("[scan] loading: %s\n", fname_u8(f).c_str());
         mobi::MobiBook book;
         if (!book.load(f)) {
             std::printf("[scan] SKIP load-fail: %s\n",
-                        fs::path(f).filename().string().c_str());
+                        fname_u8(f).c_str());
             continue;
         }
         ++checked;
@@ -214,7 +218,7 @@ int scan_all_samples(const std::string& td) {
         }
         std::printf("[scan] spine=%zu bad_chapters=%zu : %s\n",
                     pkg.spine.size(), bad_ch,
-                    fs::path(f).filename().string().c_str());
+                    fname_u8(f).c_str());
         if (bad_ch > 0) {
             std::printf("        first_ch=%d braces=%d sample=\"%s\"\n",
                         first_ch, first_count, first_sample.c_str());

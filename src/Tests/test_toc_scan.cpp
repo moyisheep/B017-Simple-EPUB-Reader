@@ -1,0 +1,337 @@
+// 诊断工具（非 CTest 注册）：三格式（MOBI/EPUB/DjVu）目录结构核查 + load 耗时。
+// 用法：test_toc_scan <dir> [--verbose]
+// 环境：SR_TOC_FILTER=mobi|epub|djvu 只扫描某格式；SR_TOC_REPEAT=N 重复加载取最小值（默认 3）。
+// 输出：每本书一行 load/spine/toc/depth 统计 + 异常计数（ANOM），末尾按格式汇总。
+// 退出码：存在硬异常（href 越界/目录为空等）时为 1，否则 0。
+#include "../Book/MobiBook.h"
+#include "../Book/EPUBBook.h"
+#include "../Book/DjvuBook.h"
+#include "../Book/Book.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+namespace fs = std::filesystem;
+
+struct Row {
+    std::string file, title;
+    std::string fmt;
+    double load_ms = 0, warm_ms = 0, first_ch_ms = 0, words_ms = 0;
+    size_t spine = 0, toc = 0;
+    int max_depth = 0;
+    size_t empty_label = 0, empty_href = 0;
+    size_t href_oob = 0, href_unmapped = 0, href_not_spine = 0, dup_href = 0, level_jump = 0;
+    size_t mojibake = 0, css_label = 0;
+    bool load_failed = false;
+    std::string note;
+    std::vector<OCFNavPoint> sample;
+    int hard_bad() const {
+        if (load_failed) return 1;
+        return (int)(href_oob + href_unmapped + empty_label + css_label);
+    }
+};
+
+std::string lower(std::string s) {
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+bool ends_with_ci(const std::string& s, const char* suf) {
+    size_t n = std::strlen(suf);
+    if (s.size() < n) return false;
+    return lower(s.substr(s.size() - n)) == lower(std::string(suf));
+}
+// 经 wide 显式转 UTF-8，避免 MSVC 窄路径/无效码位路径在个别环境抛异常。
+std::string native_to_utf8(const fs::path& p) {
+#ifdef _WIN32
+    const std::wstring w = p.native();
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(),
+                                      nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? (size_t)n : 0, '\0');
+    if (n > 0)
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(),
+                            s.data(), n, nullptr, nullptr);
+    return s;
+#else
+    return p.generic_u8string(); // C++17 无此接口时改用字符串直传
+#endif
+}
+std::string fname_u8(const std::string& p) {
+    return native_to_utf8(fs::path(p).filename());
+}
+std::string fname_u8(const fs::path& p) { return native_to_utf8(p.filename()); }
+std::string clip(const std::string& s, size_t n) {
+    std::string o = s;
+    for (char& c : o) if ((unsigned char)c < 0x20) c = ' ';
+    while (!o.empty() && o.back() == ' ') o.pop_back();
+    if (o.size() > n) { o.resize(n); o += "..."; }
+    return o;
+}
+// UTF-8 被按 CP1252 解码的典型 mojibake 前导（Ã/Â/â€）。
+// 仅统计 UTF-8 编码的 'Ã'/'Â'（即字节 C3 83 / C3 82）：
+// 正常拉丁字母 é(C3 A9) 不误报，而 UTF-8 被当 CP1252 再编码的 mojibake 必带 Ã/Â。
+size_t count_mojibake(const std::string& s) {
+    size_t n = 0;
+    for (size_t i = 0; i + 1 < s.size(); ++i)
+        if ((unsigned char)s[i] == 0xC3 &&
+            ((unsigned char)s[i + 1] == 0x83 || (unsigned char)s[i + 1] == 0x82)) ++n;
+    return n;
+}
+double ms_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+}
+
+// 通用统计；kind: "mobi" | "epub" | "djvu"
+template <class BookT>
+void analyze(BookT& book, Row& r, const std::string& kind) {
+    auto& pkg = book.get_ocf_package();
+    r.spine = pkg.spine.size();
+    r.toc = pkg.toc.size();
+
+    std::set<std::string> chapter_set;
+    for (auto& sp : pkg.spine) chapter_set.insert(lower(sp.href));
+
+    std::unordered_set<std::string> manifest_set;
+    for (auto& m : pkg.manifest) manifest_set.insert(lower(m.href));
+
+    std::map<std::string, int> href_count;
+    int prev_order = 0;
+    for (size_t i = 0; i < pkg.toc.size(); ++i) {
+        const auto& np = pkg.toc[i];
+        r.max_depth = std::max(r.max_depth, np.order);
+        if (np.label.empty()) ++r.empty_label;
+        if (np.href.empty()) ++r.empty_href;
+        if (np.order > prev_order + 1) ++r.level_jump;
+        prev_order = np.order;
+        r.mojibake += count_mojibake(np.label);
+        if (kind == "mobi" &&
+            (np.label.find('{') != std::string::npos ||
+             np.label.find("aid=") != std::string::npos ||
+             np.label.find("//*") != std::string::npos)) ++r.css_label;
+        ++href_count[lower(np.href)];
+        if (r.sample.size() < 12 || i + 3 >= pkg.toc.size()) r.sample.push_back(np);
+    }
+    for (auto& kv : href_count) if (kv.second > 1) ++r.dup_href;
+
+    if (kind == "mobi") {
+        for (const auto& np : pkg.toc) {
+            // content_<n>.html
+            const auto p = np.href.find("content_");
+            if (p == std::string::npos) { ++r.href_unmapped; continue; }
+            const auto q = np.href.find(".html", p);
+            if (q == std::string::npos) { ++r.href_unmapped; continue; }
+            const std::string num = np.href.substr(p + 8, q - p - 8);
+            if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos ||
+                std::stoull(num) >= r.spine) ++r.href_oob;
+        }
+    } else if (kind == "epub") {
+        for (const auto& np : pkg.toc) {
+            std::string h = lower(np.href);
+            const auto a = h.find('#');
+            if (a != std::string::npos) h.resize(a);
+            if (h.empty()) continue;
+            if (!manifest_set.count(h)) ++r.href_unmapped;       // 包内不存在：硬异常
+            else if (!chapter_set.count(h)) ++r.href_not_spine;  // 包内存在但不在 spine：软提示
+        }
+    } else if (kind == "djvu") {
+        for (const auto& np : pkg.toc) {
+            const auto p = np.href.find("page=");
+            if (p == std::string::npos) { ++r.href_unmapped; continue; }
+            const std::string num = np.href.substr(p + 5);
+            if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) {
+                ++r.href_unmapped; continue;
+            }
+            const unsigned long long pg = std::strtoull(num.c_str(), nullptr, 10);
+            if (pg == 0 || pg > r.spine) ++r.href_oob;
+        }
+    }
+}
+
+template <class BookT>
+bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbose, Row& r) {
+    const std::string path = native_to_utf8(fp);
+    r.file = fname_u8(fp);
+    r.fmt = kind;
+    std::vector<double> times;
+    for (int i = 0; i < repeat; ++i) {
+        BookT fresh;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = fresh.load(path);
+        const double ms = ms_since(t0);
+        times.push_back(ms);
+        if (!ok) {
+            r.load_failed = true;
+            r.note = fresh.get_error();
+            r.load_ms = ms;
+            return false;
+        }
+        if (i == 0) {
+            r.load_ms = ms;
+            r.title = fresh.get_title();
+            analyze(fresh, r, kind);
+            const auto& spine = fresh.get_spine();
+            if (!spine.empty()) {
+                const auto tc0 = std::chrono::steady_clock::now();
+                (void)fresh.get_string(spine.front().href);
+                r.first_ch_ms = ms_since(tc0);
+            }
+            if (std::getenv("SR_TOC_WORDS")) {
+                const auto tw0 = std::chrono::steady_clock::now();
+                (void)fresh.get_total_words();
+                r.words_ms = ms_since(tw0);
+            }
+            if (verbose) {
+                r.sample.clear();
+                for (size_t k = 0; k < fresh.get_ocf_package().toc.size(); ++k)
+                    r.sample.push_back(fresh.get_ocf_package().toc[k]);
+            }
+        } else {
+            r.warm_ms = r.warm_ms <= 0 ? ms : std::min(r.warm_ms, ms);
+        }
+    }
+    if (r.warm_ms <= 0 && times.size() > 1) r.warm_ms = *std::min_element(times.begin(), times.end());
+    return true;
+}
+
+void print_row(const Row& r, bool verbose) {
+    std::printf("[%-4s] %-6s spine=%-5zu toc=%-5zu depth=%-2d load=%7.1fms warm=%6.1fms ch1=%6.1fms words=%7.1fms%s : %s\n",
+                r.fmt.c_str(), r.load_failed ? "FAIL" : "ok", r.spine, r.toc, r.max_depth,
+                r.load_ms, r.warm_ms, r.first_ch_ms, r.words_ms,
+                r.hard_bad() ? "  ANOM" : "",
+                clip(r.title.empty() ? r.file : r.title, 48).c_str());
+    if (r.load_failed)
+        std::printf("        error: %s\n", clip(r.note, 160).c_str());
+    else if (r.hard_bad() || r.empty_href || r.href_not_spine || r.dup_href || r.level_jump || r.mojibake) {
+        std::printf("        empty_label=%zu empty_href=%zu href_oob=%zu unmapped=%zu not_spine=%zu dup=%zu "
+                    "jump=%zu mojibake=%zu css_label=%zu\n",
+                    r.empty_label, r.empty_href, r.href_oob, r.href_unmapped, r.href_not_spine,
+                    r.dup_href, r.level_jump, r.mojibake, r.css_label);
+    }
+    if (verbose && !r.load_failed) {
+        for (size_t i = 0; i < r.sample.size(); ++i) {
+            const auto& np = r.sample[i];
+            if (np.label.empty())
+                std::printf("    [EMPTY] #%zu L%d -> %s\n", i, np.order, clip(np.href, 60).c_str());
+        }
+        const size_t n = r.sample.size();
+        const size_t head = std::min<size_t>(n, 10);
+        for (size_t i = 0; i < head; ++i) {
+            const auto& np = r.sample[i];
+            std::printf("    #%-3zu L%d \"%s\" -> %s\n", i, np.order,
+                        clip(np.label, 60).c_str(), clip(np.href, 60).c_str());
+        }
+        if (n > head + 3) std::printf("    ... (%zu entries)\n", n);
+        for (size_t i = (n > head + 3 ? n - 3 : head); i < n; ++i) {
+            const auto& np = r.sample[i];
+            std::printf("    #%-3zu L%d \"%s\" -> %s\n", i, np.order,
+                        clip(np.label, 60).c_str(), clip(np.href, 60).c_str());
+        }
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::string dir = argc > 1 ? argv[1] : "../../data";
+    bool verbose = false;
+    for (int i = 2; i < argc; ++i) if (std::strcmp(argv[i], "--verbose") == 0) verbose = true;
+    const char* filt = std::getenv("SR_TOC_FILTER");
+    int repeat = 3;
+    if (const char* rp = std::getenv("SR_TOC_REPEAT")) repeat = std::max(1, std::atoi(rp));
+
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) { std::printf("dir not found: %s\n", dir.c_str()); return 2; }
+    std::vector<fs::path> files;
+    try {
+        fs::directory_iterator it(dir, ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            const auto& e = *it;
+            try {
+                if (e.is_regular_file()) files.push_back(e.path());
+            } catch (const std::exception& ex) {
+                std::printf("[collect] skip: %s\n", ex.what());
+            } catch (...) {
+                std::printf("[collect] skip: unknown\n");
+            }
+        }
+        if (ec) std::printf("[collect] stopped: %s\n", ec.message().c_str());
+    } catch (const std::exception& ex) {
+        std::printf("[collect] fatal: %s\n", ex.what());
+    } catch (...) {
+        std::printf("[collect] fatal: unknown\n");
+    }
+    std::sort(files.begin(), files.end(), [](const fs::path& a, const fs::path& b) {
+        return native_to_utf8(a.filename()) < native_to_utf8(b.filename());
+    });
+
+    size_t totals[3] = {0, 0, 0}, bad[3] = {0, 0, 0};
+    double sum_ms[3] = {0, 0, 0};
+    const char* names[3] = {"mobi", "epub", "djvu"};
+
+    for (const fs::path& fp : files) {
+        const std::string f = native_to_utf8(fp);
+        std::string kind;
+        if (ends_with_ci(f, ".mobi") || ends_with_ci(f, ".azw3") || ends_with_ci(f, ".azw"))
+            kind = "mobi";
+        else if (ends_with_ci(f, ".epub")) kind = "epub";
+        else if (ends_with_ci(f, ".djvu") || ends_with_ci(f, ".djv")) kind = "djvu";
+        else continue;
+        if (filt && *filt && kind != filt) continue;
+
+        Row r;
+        std::printf("[try] %s\n", fname_u8(fp).c_str());
+        try {
+            if (kind == "mobi") run_one<mobi::MobiBook>(fp, kind, repeat, verbose, r);
+            else if (kind == "epub") run_one<EPUBBook>(fp, kind, repeat, verbose, r);
+            else run_one<DjVuBook>(fp, kind, repeat, verbose, r);
+        } catch (const std::exception& ex) {
+            r.load_failed = true;
+            r.file = fname_u8(fp);
+            r.fmt = kind;
+            r.note = std::string("exception: ") + ex.what();
+        } catch (...) {
+            r.load_failed = true;
+            r.file = fname_u8(fp);
+            r.fmt = kind;
+            r.note = "unknown exception";
+        }
+        print_row(r, verbose);
+
+        const int idx = kind == "mobi" ? 0 : (kind == "epub" ? 1 : 2);
+        ++totals[idx];
+        if (r.hard_bad()) ++bad[idx];
+        sum_ms[idx] += r.warm_ms > 0 ? r.warm_ms : r.load_ms;
+    }
+
+    std::printf("\n== summary ==\n");
+    std::fflush(stdout);
+    int rc = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (!totals[i]) continue;
+        std::printf("%-4s books=%-3zu anomalies=%-3zu avg_warm=%7.1fms\n",
+                    names[i], totals[i], bad[i], sum_ms[i] / (double)totals[i]);
+        if (bad[i]) rc = 1;
+    }
+    std::fflush(stdout);
+    std::printf("scan-done rc=%d\n", rc);
+    std::fflush(stdout);
+    return rc;
+}

@@ -33,6 +33,7 @@ public:
     virtual std::string get_title() override;
     virtual std::string get_author() override;
     virtual std::string get_version() override;
+    virtual std::string get_error() override;
     BookFormatInfo format_info() const override;
 
     // 全文查找（ASCII 大小写不敏感；from_page 为 0 基起始页）。
@@ -60,13 +61,16 @@ public:
 private:
     struct Internal;
     std::unique_ptr<Internal> impl;
+    std::string m_last_error;
 
     // IFF 容器解析（全部带边界检查）
     bool parse_buffer();
     bool walk_form(uint64_t off, uint64_t size, const std::string& form_type, int depth);
     bool parse_page_form(uint64_t off, uint64_t size, int depth);
     void parse_info_chunk(uint64_t off, uint32_t size);
-    void parse_text_chunk(uint64_t off, uint32_t size, bool compressed);
+    // 文本层惰性解码：load 只记 TXT 块位置，首次消费（渲染/划选/查找）时解压。
+    void parse_text_chunk(size_t page_index, uint64_t off, uint32_t size, bool compressed);
+    void ensure_page_text(size_t page_index) const;
     void parse_annotation_chunk(uint64_t off, uint32_t size, bool compressed);
     void parse_metadata_chunk(uint64_t off, uint32_t size, bool compressed);
     void apply_dirm_ids();

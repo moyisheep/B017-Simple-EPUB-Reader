@@ -199,6 +199,56 @@ namespace mobi {
             if (tail >= html.size()) return;
             if (looksLikeCssRules(html.substr(tail))) html.erase(tail);
         }
+
+        void appendCodepointUtf8(std::string& out, unsigned long cp) {
+            if (cp < 0x80) out += char(cp);
+            else if (cp < 0x800) {
+                out += char(0xC0 | (cp >> 6));
+                out += char(0x80 | (cp & 0x3F));
+            } else if (cp < 0x10000) {
+                out += char(0xE0 | (cp >> 12));
+                out += char(0x80 | ((cp >> 6) & 0x3F));
+                out += char(0x80 | (cp & 0x3F));
+            } else if (cp < 0x110000) {
+                out += char(0xF0 | (cp >> 18));
+                out += char(0x80 | ((cp >> 12) & 0x3F));
+                out += char(0x80 | ((cp >> 6) & 0x3F));
+                out += char(0x80 | (cp & 0x3F));
+            }
+        }
+
+        // CNCX 目录标题常含实体（如 "MASCULINE &#38; FEMININE"），
+        // 目录要原文本，不是重新转义的实体串。
+        std::string decodeEntityRefs(const std::string& in) {
+            if (in.find('&') == std::string::npos) return in;
+            std::string out;
+            out.reserve(in.size());
+            for (size_t i = 0; i < in.size();) {
+                if (in[i] != '&') { out += in[i++]; continue; }
+                const size_t semi = in.find(';', i + 1);
+                if (semi == std::string::npos || semi - i > 12) { out += in[i++]; continue; }
+                const std::string ent = in.substr(i + 1, semi - i - 1);
+                if (ent == "amp") { out += '&'; i = semi + 1; continue; }
+                if (ent == "lt") { out += '<'; i = semi + 1; continue; }
+                if (ent == "gt") { out += '>'; i = semi + 1; continue; }
+                if (ent == "quot") { out += '"'; i = semi + 1; continue; }
+                if (ent == "apos" || ent == "#39") { out += '\''; i = semi + 1; continue; }
+                if (ent == "nbsp") { out += ' '; i = semi + 1; continue; }
+                if (ent.size() > 1 && ent[0] == '#') {
+                    const bool hex = (ent[1] == 'x' || ent[1] == 'X');
+                    const char* digits = ent.c_str() + (hex ? 2 : 1);
+                    char* endp = nullptr;
+                    const unsigned long cp = std::strtoul(digits, &endp, hex ? 16 : 10);
+                    if (endp && *endp == '\0' && cp > 0 && cp < 0x110000) {
+                        appendUtf8(out, cp);
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+                out += in[i++];   // 未知实体：保留原样
+            }
+            return out;
+        }
     }
 
     // ==================== 安全读取工具 ====================
@@ -1916,51 +1966,36 @@ namespace mobi {
             return true;
         };
 
-        // 候选 INDX 起点：MOBI 头中的各索引指针 + 非文本记录扫描
-        std::vector<uint32_t> candidates;
-        auto addCandidate = [&](uint32_t v) {
-            if (v > 0 && v != 0xFFFFFFFF && v < rec_count) candidates.push_back(v);
+        // 候选 INDX 起点：先只试 MOBI 头里的索引指针。kindlegen 正常书可一次命中，
+        // 免去逐记录探测（实测暖缓存下 250~1075 次 4B 小读要 4~17ms）；
+        // 头指针全部失败时才扫描记录区兜底。
+        std::vector<uint32_t> header_candidates;
+        auto addHeaderCandidate = [&](uint32_t v) {
+            if (v > 0 && v != 0xFFFFFFFF && v < rec_count) header_candidates.push_back(v);
         };
-        addCandidate(m_mobi_header.orthographic_index);
-        addCandidate(m_mobi_header.inflection_index);
-        addCandidate(m_mobi_header.index_names);
-        addCandidate(m_mobi_header.index_keys);
-        addCandidate(m_mobi_header.extra_index0);
-        addCandidate(m_mobi_header.extra_index1);
-        addCandidate(m_mobi_header.extra_index2);
-        addCandidate(m_mobi_header.extra_index3);
-        addCandidate(m_mobi_header.extra_index4);
-        addCandidate(m_mobi_header.extra_index5);
-        uint32_t scan_start = m_mobi_header.first_non_book_index;
-        if (scan_start == 0 || scan_start == 0xFFFFFFFF || scan_start >= rec_count) {
-            scan_start = m_mobi_header.orthographic_index;
-        }
-        const auto t_scan0 = std::chrono::steady_clock::now();
-        uint32_t scanned = 0;
-        if (scan_start > 0 && scan_start < rec_count) {
-            // 逐条读 4 字节魔数：尾部可能是大体积图像记录，整段批量读会把图像
-            // 一并拉入内存/冷盘，seek 虽多但单条仅 4B，实测批量读在大书上回退。
-            for (uint32_t i = scan_start; i < rec_count; ++i) {
-                if (readStr(recordOffset(i), 4) == "INDX") candidates.push_back(i);
-                ++scanned;
-            }
-        }
-        const auto t_parse0 = std::chrono::steady_clock::now();
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-        if (mobi_dbg_enabled())
-            std::fprintf(stderr, "[INDX] candidates=%zu first=%u scanned=%u scan_ms=%.1f\n",
-                         candidates.size(), candidates.empty() ? 0 : candidates.front(), scanned,
-                         std::chrono::duration<double, std::milli>(t_parse0 - t_scan0).count());
+        addHeaderCandidate(m_mobi_header.orthographic_index);
+        addHeaderCandidate(m_mobi_header.inflection_index);
+        addHeaderCandidate(m_mobi_header.index_names);
+        addHeaderCandidate(m_mobi_header.index_keys);
+        addHeaderCandidate(m_mobi_header.extra_index0);
+        addHeaderCandidate(m_mobi_header.extra_index1);
+        addHeaderCandidate(m_mobi_header.extra_index2);
+        addHeaderCandidate(m_mobi_header.extra_index3);
+        addHeaderCandidate(m_mobi_header.extra_index4);
+        addHeaderCandidate(m_mobi_header.extra_index5);
+        std::sort(header_candidates.begin(), header_candidates.end());
+        header_candidates.erase(std::unique(header_candidates.begin(), header_candidates.end()),
+                                header_candidates.end());
 
         std::vector<bool> consumed(rec_count, false);
-        bool found = false;
 
-        for (uint32_t start : candidates) {
-            if (consumed[start]) continue;
+        // 尝试把 start 作为 NCX INDX 链起点解析；成功才把条目/CNCX 提交到输出
+        // （失败尝试的产物留在局部容器，不污染结果）。
+        auto try_candidate = [&](uint32_t start) -> bool {
+            if (start >= rec_count || consumed[start]) return false;
             uint32_t off = recordOffset(start);
             uint32_t len = recordLengthSafe(start);
-            if (len < 56 || readStr(off, 4) != "INDX") continue;
+            if (len < 56 || readStr(off, 4) != "INDX") return false;
 
             IndxMeta meta;
             meta.header_length = readBE32(off + 4);
@@ -1974,15 +2009,15 @@ namespace mobi {
                 std::fprintf(stderr, "[INDX] rec=%u len=%u hdrlen=%u type=%u entries=%u total=%u cncx=%u\n",
                              start, len, meta.header_length, meta.type,
                              meta.entries_count, meta.total, meta.cncx_count);
-            if (meta.header_length < 56 || meta.header_length > len) continue;
+            if (meta.header_length < 56 || meta.header_length > len) return false;
             if (meta.type == 2) {   // 变形索引，跳过
                 consumed[start] = true;
-                continue;
+                return false;
             }
-            if (meta.entries_count > 1000 || meta.total > MAX_INDX_ENTRIES || meta.cncx_count > 64) continue;
+            if (meta.entries_count > 1000 || meta.total > MAX_INDX_ENTRIES || meta.cncx_count > 64) return false;
             if (!parseTagx(off + meta.header_length, len - meta.header_length, meta)) {
                 consumed[start] = true;
-                continue;
+                return false;
             }
 
             // 标记整条索引链占用记录
@@ -1994,6 +2029,7 @@ namespace mobi {
             }
 
             // 逐条解析索引记录中的条目
+            std::vector<IndxEntry> local_entries;
             bool chain_ok = true;
             uint32_t cur = start;
             for (uint32_t k = 0; k < meta.entries_count && chain_ok; ++k) {
@@ -2018,16 +2054,16 @@ namespace mobi {
                     if (eoff >= rlen || eend > rlen || eend <= eoff) continue;
                     IndxEntry entry;
                     if (parseEntry(rec.data() + eoff, eend - eoff, meta, entry)) {
-                        entries.push_back(entry);
+                        local_entries.push_back(entry);
                     }
-                    if (entries.size() > MAX_INDX_ENTRIES) { chain_ok = false; break; }
+                    if (local_entries.size() > MAX_INDX_ENTRIES) { chain_ok = false; break; }
                 }
             }
-            if (!chain_ok || entries.empty()) continue;
+            if (!chain_ok || local_entries.empty()) return false;
 
             // CNCX 字符串记录（紧随索引链之后；kindlegen 文件可能无 CNCX 魔数，
             // 靠结构解析验证，无效内容自然解析为空）
-            cncx_data.clear();
+            std::vector<uint8_t> local_cncx;
             for (uint32_t c = 0; c < meta.cncx_count && r + 1 < rec_count; ++c) {
                 ++r;
                 consumed[r] = true;
@@ -2036,13 +2072,55 @@ namespace mobi {
                 if (clen > 0 && clen <= 4 * 1024 * 1024) {
                     auto rec = m_file.read_vec(coff, clen);
                     if (rec.size() == clen)
-                        cncx_data.insert(cncx_data.end(), rec.begin(), rec.end());
+                        local_cncx.insert(local_cncx.end(), rec.begin(), rec.end());
                 }
             }
+
+            entries = std::move(local_entries);
+            cncx_data = std::move(local_cncx);
             cncx_encoding = (meta.encoding == 65001) ? 65001 : 1252;
-            found = true;
-            break;   // 找到 NCX 即停止
+            return true;
+        };
+
+        const auto t_parse0 = std::chrono::steady_clock::now();
+        bool found = false;
+        for (uint32_t start : header_candidates) {
+            if (try_candidate(start)) { found = true; break; }
         }
+
+        uint32_t scanned = 0;
+        if (!found) {
+            uint32_t scan_start = m_mobi_header.first_non_book_index;
+            const bool bad_start = (scan_start == 0 || scan_start == 0xFFFFFFFF ||
+                                    scan_start >= rec_count);
+            // PalmDoc 文本记录数是 1 基记录号；其后才是非文本（索引）区。
+            // 有些书 first_non_book 指向 1（首个文本记录），取两者较大值可跳过
+            // 整段文本探测（理想国 249 章：1075 → 825 次探测）。
+            const uint32_t after_text = uint32_t(m_palm_doc_header.record_count) + 1;
+            if (!bad_start && after_text < rec_count && after_text > scan_start)
+                scan_start = after_text;
+            else if (bad_start)
+                scan_start = (after_text < rec_count) ? after_text
+                                                      : m_mobi_header.orthographic_index;
+            if (scan_start > 0 && scan_start < rec_count) {
+                // 逐条读 4 字节魔数并在命中时立即尝试解析：一旦找到 NCX 就停止
+                // 扫描（避免为纯 MOBI7 扫完上千条图像/文本记录）。>1MB 的记录
+                // 承载不了 INDX（实测索引记录均 < 64KB），直接跳过。
+                for (uint32_t i = scan_start; i < rec_count; ++i) {
+                    if (recordLengthSafe(i) > (1u << 20)) continue;
+                    ++scanned;
+                    if (readStr(recordOffset(i), 4) == "INDX" && try_candidate(i)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (mobi_dbg_enabled())
+            std::fprintf(stderr, "[INDX] header_candidates=%zu scanned=%u found=%d scan_ms=%.1f\n",
+                         header_candidates.size(), scanned, found ? 1 : 0,
+                         std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - t_parse0).count());
 
         if (mobi_dbg_enabled())
             std::fprintf(stderr, "[INDX] parse_ms=%.1f entries=%zu\n",
@@ -2127,6 +2205,8 @@ namespace mobi {
             if (e.filepos == 0xFFFFFFFF || e.cncx == 0xFFFFFFFF) continue;
             std::string label = cncxString(e.cncx);
             if (label.empty()) continue;
+            label = decodeEntityRefs(label);
+            if (label.find_first_not_of(" \t\r\n") == std::string::npos) continue;
             int chap = chapterByPos(e.filepos);
             if (chap < 0 || chap >= static_cast<int>(m_chapters.size())) continue;
 

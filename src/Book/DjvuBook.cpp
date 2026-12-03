@@ -70,6 +70,7 @@ namespace {
         uint32_t height = 0;
         uint32_t dpi = 300;
         int version_byte = 18;        // INFO 版本（<=18 时 JB2 启用旧版兼容）
+        std::string id, name;         // DIRM 文件 id/name（NAVM 书签 URL 映射用）
         std::string text;             // 提取出的 UTF-8 文本
         bool has_image = false;       // 是否含图像层
         bool has_text_layer = false;
@@ -81,6 +82,8 @@ namespace {
         std::vector<ChunkRef> sjbz, djbz, smmr;
         std::vector<ChunkRef> bg44, fg44, bgjp, fgjp, fgbz;
         std::vector<std::string> incl_ids;   // INCL 共享组件引用
+        struct TextChunkRef { uint64_t off = 0; uint32_t size = 0; bool compressed = false; };
+        std::vector<TextChunkRef> text_chunks;   // 惰性文本块位置（解码后清空）
 
         bool has_image_chunks() const {
             return !sjbz.empty() || !smmr.empty() || !bg44.empty() ||
@@ -270,6 +273,9 @@ struct DjVuBook::Internal {
     std::vector<DjVuComponent> components;   // 共享组件（FORM:DJVI）
     std::vector<uint8_t> dirm_raw;           // DIRM 原始数据（如有）
     std::string dirm_default_id;             // 唯一共享组件时的 id
+    // DIRM 页文件名（小写 id/name）→ 1 基页码；NAVM URL 形如 "#0001.djvu"
+    // 或 "#cover.djvu" 时用于映射到页。
+    std::map<std::string, int> page_name_to_no;
 
     // NAVM 文档书签（旧式大纲块）
     struct NavBookmark {
@@ -312,6 +318,7 @@ struct DjVuBook::Internal {
         components.clear();
         dirm_raw.clear();
         dirm_default_id.clear();
+        page_name_to_no.clear();
         navm_raw.clear();
         nav_entries.clear();
         img_cache.clear();
@@ -386,6 +393,7 @@ std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
 bool DjVuBook::load(const std::string& book_path) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
+    m_last_error.clear();
     if (book_path.empty()) return false;
     const std::string path8 = book_path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
@@ -399,19 +407,29 @@ bool DjVuBook::load(const std::string& book_path) {
     // size_t 溢出防御（64 位下约 9EB，非实际功能阈值）。
     // Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释）。
     std::ifstream file(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
-    if (!file) return false;
+    if (!file) {
+        m_last_error = "无法打开文件（路径或权限问题）";
+        return false;
+    }
     std::streamsize fsize = file.tellg();
-    if (fsize < 16 || static_cast<uint64_t>(fsize) > size_t(-1) / 2) return false;
+    if (fsize < 16 || static_cast<uint64_t>(fsize) > size_t(-1) / 2) {
+        m_last_error = "文件过小或尺寸异常，不是有效的 DjVu";
+        return false;
+    }
     file.seekg(0, std::ios::beg);
     impl->file_data.resize(static_cast<size_t>(fsize));
     if (!file.read(reinterpret_cast<char*>(impl->file_data.data()), fsize) ||
         file.gcount() != fsize) {
         impl->file_data.clear();
+        m_last_error = "文件读取失败";
         return false;
     }
 
-    if (!parse_buffer()) return false;
-    if (impl->pages.empty()) return false;
+    if (!parse_buffer() || impl->pages.empty()) {
+        impl->file_data.clear();
+        m_last_error = "不是有效的 DjVu 文件（IFF 头解析失败或没有页面）";
+        return false;
+    }
     apply_dirm_ids();
     build_package();
     impl->loaded = true;
@@ -526,13 +544,15 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
         else if (id == "TXTa") {
             if (djc::djv_debug_enabled())
                 fprintf(stderr, "  page#%zu TXTa len=%u\n", impl->pages.size(), chunk_size);
-            parse_text_chunk(data_off, chunk_size, false);
+            page.text_chunks.push_back({ data_off, chunk_size, false });
+            page.has_text_layer = true;
         }
         else if (id == "TXTz") {
             if (djc::djv_debug_enabled())
                 fprintf(stderr, "  page#%zu TXTz len=%u @%llu\n", impl->pages.size(),
                         chunk_size, (unsigned long long)data_off);
-            parse_text_chunk(data_off, chunk_size, true);
+            page.text_chunks.push_back({ data_off, chunk_size, true });
+            page.has_text_layer = true;
         }
         else if (id == "ANTa") {
             parse_annotation_chunk(data_off, chunk_size, false);
@@ -727,6 +747,26 @@ void DjVuBook::apply_dirm_ids() {
             impl->components[ci].name = names[e];
             impl->components[ci].type = int(flags[e] & 0x3f);
         }
+
+        // 页条目（type=PAGE=1）按文件顺序对应 pages[]（INCLUDE/THUMBS 不占页序）。
+        // NAVM 的 URL 常引用原始文件名（如 "#0001.djvu"、"#cover.djvu"），
+        // 用 id/name → 页码映射还原书签目标。
+        {
+            auto lower = [](std::string s) {
+                for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            size_t page_no = 0;
+            for (unsigned i = 0; i < files && page_no < impl->pages.size(); ++i) {
+                if ((flags[i] & 0x3f) != 1) continue;
+                DjVuPage& pg = impl->pages[page_no];
+                pg.id = ids[i];
+                pg.name = names[i];
+                ++page_no;
+                if (!pg.name.empty()) impl->page_name_to_no[lower(pg.name)] = int(page_no);
+                if (!pg.id.empty()) impl->page_name_to_no[lower(pg.id)] = int(page_no);
+            }
+        }
     } catch (...) {
         fprintf(stderr, "DIRM parse error\n");
     }
@@ -748,6 +788,8 @@ void DjVuBook::parse_navm() {
     if (raw.size() < 2 || !impl->nav_entries.empty()) return;
     try {
         std::vector<uint8_t> dec = djc::bzz_decode(raw.data(), raw.size());
+        if (djc::djv_debug_enabled())
+            fprintf(stderr, "[NAVM] raw=%zu dec=%zu\n", raw.size(), dec.size());
         size_t p = 0;
         auto rd8 = [&](int& v) {
             if (p >= dec.size()) return false;
@@ -772,8 +814,40 @@ void DjVuBook::parse_navm() {
             p += (size_t)len;
             return true;
         };
+        auto lower = [](std::string s) {
+            for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        };
+        auto ends_ci = [](const std::string& s, const char* suf) {
+            const size_t n = std::strlen(suf);
+            if (s.size() < n) return false;
+            for (size_t i = 0; i < n; ++i) {
+                char a = s[s.size() - n + i], b = suf[i];
+                if (std::tolower(static_cast<unsigned char>(a)) !=
+                    std::tolower(static_cast<unsigned char>(b))) return false;
+            }
+            return true;
+        };
+        auto resolve_page = [&](const std::string& url) -> int {
+            size_t h = url.rfind('#');
+            std::string ref = (h == std::string::npos) ? url : url.substr(h + 1);
+            if (ref.compare(0, 5, "page=") == 0) ref = ref.substr(5);
+            std::string stem = ref;
+            if (ends_ci(stem, ".djvu")) stem.resize(stem.size() - 5);
+            else if (ends_ci(stem, ".djv")) stem.resize(stem.size() - 4);
+            if (!stem.empty() && stem.find_first_not_of("0123456789") == std::string::npos)
+                return std::atoi(stem.c_str());
+            auto it = impl->page_name_to_no.find(lower(ref));
+            if (it == impl->page_name_to_no.end())
+                it = impl->page_name_to_no.find(lower(stem));
+            return it == impl->page_name_to_no.end() ? 0 : it->second;
+        };
         int n = 0;
-        if (!rd16(n) || n <= 0 || n > 100000) return;
+        if (!rd16(n) || n <= 0 || n > 100000) {
+            if (djc::djv_debug_enabled())
+                fprintf(stderr, "[NAVM] bad count n=%d at p=%zu\n", n, p);
+            return;
+        }
         std::vector<int> quota;          // 每层剩余配额（顶层为 n）
         quota.push_back(n);
         for (int i = 0; i < n; ++i) {
@@ -790,17 +864,21 @@ void DjVuBook::parse_navm() {
                 !rd24(ul) || !rdstr(ul, bm.url))
                 break;
             bm.count = (hi << 8) + lo;
+            if (djc::djv_debug_enabled() && impl->nav_entries.size() < 8)
+                fprintf(stderr, "[NAVM] bm#%zu depth=%d count=%d title='%s' url='%s'\n",
+                        impl->nav_entries.size(), bm.depth, bm.count,
+                        bm.title.c_str(), bm.url.c_str());
             quota.back() -= 1;
             quota.push_back(bm.count);   // 子层配额
-            // URL：#N → 页码（1 基）
-            if (bm.url.size() > 1 && bm.url[0] == '#') {
-                std::string num = bm.url.substr(1);
-                if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos)
-                    bm.page = std::atoi(num.c_str());
-            }
+            // URL 形态：#N（经典）、#0001.djvu / #cover.djvu（djvused 导出名）、
+            // file.djvu#12、page=12。解析失败（如无 DIRM 的弱命名）则丢弃该条目。
+            bm.page = resolve_page(bm.url);
             if (bm.page > 0 && bm.page <= (int)impl->pages.size())
                 impl->nav_entries.push_back(std::move(bm));
         }
+        if (djc::djv_debug_enabled())
+            fprintf(stderr, "[NAVM] kept=%zu pages=%zu\n",
+                    impl->nav_entries.size(), impl->pages.size());
     } catch (...) {
         fprintf(stderr, "NAVM parse error\n");
     }
@@ -809,8 +887,8 @@ void DjVuBook::parse_navm() {
 // ==================== 文本/注释/元数据 ====================
 
 // TXTa/TXTz：uint32 文本长度 + UTF-8 文本 + 二进制结构（忽略结构部分）
-void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
-    if (impl->pages.empty()) return;
+void DjVuBook::parse_text_chunk(size_t page_index, uint64_t off, uint32_t size, bool compressed) {
+    if (page_index >= impl->pages.size()) return;
 
     std::vector<uint8_t> buf;
     const uint8_t* data = nullptr;
@@ -847,7 +925,7 @@ void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
         else if (c == '\r') continue;
         else cleaned += c;
     }
-    DjVuPage& page = impl->pages.back();
+    DjVuPage& page = impl->pages[page_index];
     if (!page.text.empty()) page.text += "\n";
     page.text += cleaned;
     page.has_text_layer = true;
@@ -865,7 +943,7 @@ void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
                                      text, lines, nullptr, budget, root_geom);
             if (djc::djv_debug_enabled())
                 fprintf(stderr, "  TXTz zones: page#%zu text_len=%u ok=%s lines=%zu root=\n            %dx%d @(%d,%d) firstline=(%d,%d,%d,%d)\n",
-                        impl->pages.size(), text_len, ok ? "y" : "n", lines.size(),
+                        page_index + 1, text_len, ok ? "y" : "n", lines.size(),
                         root_geom.w, root_geom.h, root_geom.x, root_geom.y,
                         lines.empty() ? 0 : lines[0].x, lines.empty() ? 0 : lines[0].y,
                         lines.empty() ? 0 : lines[0].w, lines.empty() ? 0 : lines[0].h);
@@ -880,6 +958,18 @@ void DjVuBook::parse_text_chunk(uint64_t off, uint32_t size, bool compressed) {
                     impl->pages.size(), text_len, zpos, data_len);
         }
     }
+}
+
+// 惰性文本层：首次消费某页文本（渲染/划选/查找）时解压该页 TXT 块。
+// 调用方需持 impl->mtx（get_string/get_page_text_lines/find_text 均持锁）。
+void DjVuBook::ensure_page_text(size_t page_index) const {
+    if (page_index >= impl->pages.size()) return;
+    DjVuPage& page = impl->pages[page_index];
+    if (page.text_chunks.empty()) return;
+    auto chunks = std::move(page.text_chunks);
+    page.text_chunks.clear();
+    for (const auto& c : chunks)
+        const_cast<DjVuBook*>(this)->parse_text_chunk(page_index, c.off, c.size, c.compressed);
 }
 
 void DjVuBook::parse_annotation_chunk(uint64_t off, uint32_t size, bool compressed) {
@@ -1118,7 +1208,11 @@ void DjVuBook::build_package() {
             impl->package.toc.push_back(nav);
         }
     } else {
+        // 逐页索引回退。文本层惰性解码：仅小文档解出首段做标题预览，
+        // 大部头直接 "Page N"——否则 load 要解压全部 TXTz（千页级 ~1s）。
+        const bool want_preview = impl->pages.size() <= 64;
         for (size_t i = 0; i < impl->pages.size(); ++i) {
+            if (want_preview) ensure_page_text(i);
             OCFNavPoint nav;
             nav.label = "Page " + std::to_string(i + 1);
             if (!impl->pages[i].text.empty()) {
@@ -1151,6 +1245,7 @@ std::string DjVuBook::escape_html(const std::string& in) {
 }
 
 std::string DjVuBook::render_page_html(size_t page_index) const {
+    ensure_page_text(page_index);
     const DjVuPage& page = impl->pages[page_index];
     std::ostringstream html;
     // 图像页 body 不设 max-width/margin：版心由宿主给页族书全宽（pagedSingleFull），
@@ -1598,6 +1693,7 @@ std::string DjVuBook::get_chapter_name_by_id(int spine_id) {
 // ASCII 大小写不敏感匹配；两段式扫描（from_page→末尾、开头→from_page）实现环绕查找
 bool DjVuBook::find_text(const std::string& query, int from_page,
                          int& page_out, int& span_idx_out) const {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (query.empty()) return false;
     auto lower = [](std::string s) {
         for (auto& c : s)
@@ -1612,6 +1708,7 @@ bool DjVuBook::find_text(const std::string& query, int from_page,
         const int begin = (pass == 0) ? from_page : 0;
         const int stop = (pass == 0) ? total : from_page;
         for (int pi = begin; pi < stop; ++pi) {
+            ensure_page_text(static_cast<size_t>(pi));
             const DjVuPage& page = impl->pages[pi];
             if (!page.has_text_zones) continue;
             std::string concat;
@@ -1656,6 +1753,10 @@ std::string DjVuBook::get_author() {
 
 std::string DjVuBook::get_version() {
     return impl->version;
+}
+
+std::string DjVuBook::get_error() {
+    return m_last_error;
 }
 
 BookFormatInfo DjVuBook::format_info() const {
@@ -1735,6 +1836,7 @@ bool DjVuBook::get_page_text_lines(int page_index,
     out.clear();
     if (page_index < 0 || page_index >= static_cast<int>(impl->pages.size()))
         return false;
+    ensure_page_text(static_cast<size_t>(page_index));
     const DjVuPage& page = impl->pages[static_cast<size_t>(page_index)];
     if (!page.has_text_zones || page.lines.empty()) return false;
     const double W = page.text_zone_w > 0 ? page.text_zone_w : page.width;
