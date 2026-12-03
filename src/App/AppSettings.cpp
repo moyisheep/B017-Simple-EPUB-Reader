@@ -42,10 +42,19 @@ namespace {
 
     bool write_file(const std::string& path8, const std::string& data)
     {
-        FILE* f = plat::fopen_utf8(path8, "wb");
+        // 原子写：先落 .tmp 再 rename 覆盖，写一半崩溃不损坏 settings.toml
+        const std::string tmp = path8 + ".tmp";
+        FILE* f = plat::fopen_utf8(tmp.c_str(), "wb");
         if (!f) return false;
         const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
         std::fclose(f);
+        std::error_code ec;
+        if (ok) std::filesystem::rename(plat::fs_path_from_utf8(tmp), plat::fs_path_from_utf8(path8), ec);
+        if (ec) {
+            std::error_code rm_ec;
+            std::filesystem::remove(plat::fs_path_from_utf8(tmp), rm_ec);
+            return false;
+        }
         return ok;
     }
 
@@ -205,6 +214,7 @@ namespace {
 
         // E1：[reading_view] 阅读视图三模式（与 Render 层 ReadingViewPrefs 同节同键）
         toml::table rview;
+        rview.insert_or_assign("layout_mode", std::clamp(s.reading_layout_mode, 0, 3));
         rview.insert_or_assign("two_page", s.reading_two_page ? 1 : 0);
         rview.insert_or_assign("vertical", s.reading_vertical ? 1 : 0);
         rview.insert_or_assign("fxl_dual", s.reading_fxl_dual ? 1 : 0);
@@ -352,6 +362,10 @@ namespace {
         s.reading_two_page = rview["two_page"].value_or<int>(0) != 0;
         s.reading_vertical = rview["vertical"].value_or<int>(0) != 0;
         s.reading_fxl_dual = rview["fxl_dual"].value_or<int>(1) != 0;
+        if (auto lm = rview["layout_mode"].as_integer())
+            s.reading_layout_mode = std::clamp(static_cast<int>(lm->get()), 0, 3);
+        // layout_mode 键缺失（旧文件）时不改写镜像：权威归并在 ReadingViewPrefs::load
+        // 的 legacy 分支（A2 §3.1），避免两处口径不一致。
     }
 
 } // anonymous namespace

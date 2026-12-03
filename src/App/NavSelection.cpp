@@ -260,7 +260,7 @@ static std::string djvu_zone_selection_text()
     find_img(root);
     if (!img_ri) return {};
     const litehtml::position p = absolute_ri_box(img_ri);
-    if (p.width <= 0 || p.height <= 0) return {};
+    if (p.width.value() <= 0.0f || p.height.value() <= 0.0f) return {};
 
     // 选区 ∩ 页图文档盒 → 归一化页面矩形。
     const sel::Rect img_box{ p.x.value(), p.y.value(), p.width.value(), p.height.value() };

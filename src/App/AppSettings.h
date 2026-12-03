@@ -197,6 +197,8 @@ struct AppSettings {
     bool reading_two_page = false;   // F6 双页模式总开关
     bool reading_vertical = false;   // F18 竖排排版
     bool reading_fxl_dual = true;    // F5 FXL 是否联动双页
+    int  reading_layout_mode = 0;    // A1 四模式镜像（0..3，同 ReadingViewPrefs.layout_mode）；
+                                     // 读写镜像齐全后 save_global 重建节不再把 Facing 漂移为其他模式
 
     // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
     // 生效对象：Books.db / Time.db 等记录库与统计读取目录；

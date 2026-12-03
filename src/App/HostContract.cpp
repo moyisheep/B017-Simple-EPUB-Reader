@@ -2250,6 +2250,12 @@ std::string e1_utf8_encode(uint32_t cp) {
 void reading_prefs_reload() {
     g_host.viewPrefs = reading::ReadingViewPrefs::load();
     g_host.viewPrefsLoaded = true;
+    // 权威加载后立即镜像进 g_cfg：save_global 全量重建 [reading_view] 节时
+    // 不因镜像滞后把磁盘 layout_mode 覆盖回默认单页（漂移修复）。
+    g_cfg.reading_layout_mode = g_host.viewPrefs.layout_mode;
+    g_cfg.reading_two_page = g_host.viewPrefs.two_page;
+    g_cfg.reading_vertical = g_host.viewPrefs.vertical;
+    g_cfg.reading_fxl_dual = g_host.viewPrefs.fxl_dual;
 }
 
 void reading_features_sync() {
@@ -2265,6 +2271,7 @@ void reading_set_layout_mode(int mode) {
     g_host.viewPrefs.sync_derived();
     g_host.viewPrefs.save();
     g_cfg.reading_two_page = g_host.viewPrefs.two_page;   // 镜像进 g_cfg：save_global 不回退本节
+    g_cfg.reading_layout_mode = g_host.viewPrefs.layout_mode;
     g_host.spreadIndex = 0;   // 模式切换重置 spread 定位（§2.4 收尾，与旧 toggle 同口径）
     g_host.scroll_y = 0.0f;
     g_host.verticalScrollX = 0.0f;

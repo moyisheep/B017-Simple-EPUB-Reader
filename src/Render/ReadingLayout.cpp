@@ -590,10 +590,20 @@ bool read_text_utf8(const std::string& path, std::string& out) {
 }
 
 bool write_text_utf8(const std::string& path, const std::string& data) {
-    FILE* f = plat::fopen_utf8(path.c_str(), "wb");
+    // 原子写：先落 .tmp 再 rename 覆盖，写一半崩溃不会损坏 settings.toml
+    //（MSVC/Linux 的 fs::rename 均覆盖已有目标）。
+    const std::string tmp = path + ".tmp";
+    FILE* f = plat::fopen_utf8(tmp.c_str(), "wb");
     if (!f) return false;
     const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
     std::fclose(f);
+    std::error_code ec;
+    if (ok) std::filesystem::rename(plat::fs_path_from_utf8(tmp), plat::fs_path_from_utf8(path), ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(plat::fs_path_from_utf8(tmp), rm_ec);
+        return false;
+    }
     return ok;
 }
 
@@ -601,7 +611,15 @@ bool write_text_utf8(const std::string& path, const std::string& data) {
 //（损坏时不得覆写整文件，防止 save() 截断用户其余配置）。
 int load_settings_doc(toml::table& doc) {
     std::string text;
-    if (!read_text_utf8(settings_path(), text) || text.empty()) return 0;
+    if (!read_text_utf8(settings_path(), text)) {
+        // 读失败：仅当文件确实不存在才允许新建（返回 0）；文件存在但读不到
+        // 按损坏处理（返回 2），防止瞬时异常时空 doc 覆盖其余配置节并误删旧 ini。
+        std::error_code ec;
+        const bool exists =
+            std::filesystem::exists(plat::fs_path_from_utf8(settings_path()), ec) && !ec;
+        return exists ? 2 : 0;
+    }
+    if (text.empty()) return 2;   // 存在但为空：坏写残留，不得覆写（配合 .tmp 原子写极罕见）
     try {
         doc = toml::parse(text);
         return 1;
