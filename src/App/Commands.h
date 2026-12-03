@@ -27,6 +27,8 @@ enum class Cmd {
     NightMode,
     ThemeLight, ThemeSepia, ThemeDark, ThemeGreen, ThemeContrast,
     ComicRtl, ComicFitWidth, ViewPaged,
+    // 分页设计 A1：页布局四模式（0=单页 1=双页 Facing 2=书籍视图 3=漫画）
+    LayoutSingle, LayoutFacing, LayoutBookView, LayoutComic,
     // 内容开关
     ToggleCss, ToggleJs, ToggleGlobalCss, ToggleEpubFonts,
     ToggleHoverPreview, ToggleClickPreview, ToggleCustomFont, ToggleScrollAnimation,

@@ -212,6 +212,7 @@ void pg_goto_page(int n);
 // ---- E1 阅读体验功能批（F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL） ----
 void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态
 void reading_prefs_reload();
+void reading_set_layout_mode(int mode);   // A1：页布局四模式 0=单页 1=双页 2=书籍视图 3=漫画
 void reading_toggle_two_page();
 void reading_toggle_vertical();
 void reading_toggle_fxl_dual();

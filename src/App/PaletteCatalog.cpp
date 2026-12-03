@@ -137,6 +137,15 @@ const std::vector<Entry>& table()
             cmds::Cmd::ToggleMenuBar,   "F11",   "toggle menu bar"),
         cmd("cmd.toggle_scrollbar","palette.cmd.toggle_scrollbar","palette.cat.panel",
             cmds::Cmd::ToggleScrollbar, "",      "toggle scroll bar"),
+        // 分页设计 A4：页布局四模式（与菜单单选组 5131-5134 同源接线）。
+        cmd("cmd.layout_single",  "palette.cmd.layout_single",  "palette.cat.view",
+            cmds::Cmd::LayoutSingle,   "",      "page layout single 单页"),
+        cmd("cmd.layout_facing",  "palette.cmd.layout_facing",  "palette.cat.view",
+            cmds::Cmd::LayoutFacing,   "",      "page layout facing two page 双页"),
+        cmd("cmd.layout_book",    "palette.cmd.layout_book",    "palette.cat.view",
+            cmds::Cmd::LayoutBookView, "",      "page layout book view 书籍视图 封面"),
+        cmd("cmd.layout_comic",   "palette.cmd.layout_comic",   "palette.cat.view",
+            cmds::Cmd::LayoutComic,    "",      "page layout comic manga 漫画模式 右开"),
     };
     return entries;
 }

@@ -253,17 +253,36 @@ SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
                                 int spread_index, float gap = 10.0f);
 
 // ------------------------------------------------------------
-// 阅读视图偏好（F6 双页 / F18 竖排 / F5 双页联动）
+// 阅读视图偏好（F6 双页 / F18 竖排 / F5 双页联动 / 分页设计 A1 页布局四模式）
 //
 // 持久化到 settings.toml [reading_view] 节（toml++ 读写，与 AppSettings 同一
 // 配置文件同键；AppSettings 侧镜像同值，保证 save_global 不丢节）。旧独立
 // reading_view.ini 首次 load 时自动迁移并删除。F8 速度与 F6 RTL 复用既有
 // AppSettings.autoscroll_px / comic_rtl（已持久化），不在此重复。
+//
+// 页布局四模式（docs/ui-pagination-design-2026-12-02.md §2.2/§3.1，A1 归一）：
+//   0=单页 Single / 1=双页 Facing / 2=书籍视图 Book / 3=漫画 Comic。
+// two_page/cover_offset/rtl/fit_width 等通道参数由模式派生（two_page_active /
+// cover_offset_active），不再各自为独立开关。旧键 two_page/vertical/fxl_dual
+// 过渡期双写保留（A2）：two_page 镜像 = layout_mode!=0，其余语义不变。
 // ------------------------------------------------------------
 struct ReadingViewPrefs {
-    bool two_page = false;   // F6 双页模式总开关（漫画/PDF/EPUB 双栏）
-    bool vertical = false;   // F18 竖排排版开关
+    // 页布局模式（0..3，钳制）；持久键 [reading_view] layout_mode。
+    int layout_mode = 0;     // 默认单页
+    bool vertical = false;   // F18 竖排排版开关（独立修饰项，不并入模式）
     bool fxl_dual = true;    // F5 FXL 是否联动 F6 双页
+    // 过渡期双写镜像：启动/保存时由 layout_mode 派生（= layout_mode != 0）。
+    // 存量读取路径（诊断/测试）继续可用；新代码请用 two_page_active()。
+    bool two_page = false;
+
+    // A1 派生：三 spread 通道共用的双页总开关（Facing/Book/Comic 均为双页类）。
+    bool two_page_active() const { return layout_mode != 0; }
+    // A1/A3 派生：封面偏移配对（Book/Comic=true：封面单槽 + (2,3)(4,5)…）。
+    // Facing=false：直接 (1,2)(3,4)… 配对。流式双栏通道 v1 恒 false（§8.1）。
+    bool cover_offset_active() const { return layout_mode == 2 || layout_mode == 3; }
+
+    // 派生旧字段镜像（load/save 内部同步用）。
+    void sync_derived() { two_page = (layout_mode != 0); }
 
     static ReadingViewPrefs load();
     void save() const;

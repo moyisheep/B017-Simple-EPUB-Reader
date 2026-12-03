@@ -75,7 +75,10 @@ menu.find|&Find
 menu.view.image|&Image Window
 menu.view.shot|&Screenshot
 menu.autoscroll_pause|Auto-scroll Pause (keeps speed)
-menu.reading.two_page|Two-page Mode
+menu.reading.layout_single|Single Page
+menu.reading.layout_facing|Two Pages (Facing)
+menu.reading.layout_book|Book View
+menu.reading.layout_comic|Comic Mode
 menu.reading.vertical|Vertical Layout
 menu.reading.fxl_dual|FXL Dual-page Sync
 menu.cmd.font_bigger|Bigger Font
@@ -486,5 +489,9 @@ palette.cmd.toggle_toc|Toggle TOC Panel
 palette.cmd.toggle_statusbar|Toggle Status Bar
 palette.cmd.toggle_menubar|Toggle Menu Bar
 palette.cmd.toggle_scrollbar|Toggle Scroll Bar
+palette.cmd.layout_single|Page Layout: Single
+palette.cmd.layout_facing|Page Layout: Facing
+palette.cmd.layout_book|Page Layout: Book View
+palette.cmd.layout_comic|Page Layout: Comic
 tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 

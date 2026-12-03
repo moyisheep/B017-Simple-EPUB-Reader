@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -621,23 +622,38 @@ int main() {
         plat::set_env("SR_SETTINGS_DIR", dir.c_str());
 
         reading::ReadingViewPrefs p;
-        check(!p.two_page && !p.vertical && p.fxl_dual, "Prefs defaults (fxl_dual on)");
-        p.two_page = true;
+        check(p.layout_mode == 0 && !p.two_page && !p.vertical && p.fxl_dual,
+              "Prefs defaults (single, fxl_dual on)");
+        check(!p.two_page_active() && !p.cover_offset_active(),
+              "A1 derived off in default single mode");
+        p.layout_mode = 1;   // Facing：双页配对，无封面偏移
         p.vertical = true;
         p.fxl_dual = false;
         p.save();
 
         reading::ReadingViewPrefs p2 = reading::ReadingViewPrefs::load();
-        check(p2.two_page && p2.vertical && !p2.fxl_dual, "Prefs settings.toml roundtrip");
+        check(p2.layout_mode == 1 && p2.two_page_active() && !p2.cover_offset_active(),
+              "Prefs settings.toml roundtrip (Facing derives two-page)");
+        check(p2.two_page && p2.vertical && !p2.fxl_dual,
+              "Legacy mirror keys double-written (two_page/vertical/fxl_dual)");
 
         // 损坏/缺键文件不崩溃，回落默认。
         plat::set_env("SR_SETTINGS_DIR", (dir + "_missing").c_str());
         reading::ReadingViewPrefs p3 = reading::ReadingViewPrefs::load();
-        check(!p3.two_page && p3.fxl_dual, "Prefs missing file falls back defaults");
+        check(!p3.two_page_active() && p3.fxl_dual, "Prefs missing file falls back defaults");
+
+        // Book/Comic 模式派生封面偏移（A3 内核语义）。
+        p3.layout_mode = 2;
+        check(p3.cover_offset_active(), "Book view derives cover offset");
+        p3.layout_mode = 3;
+        check(p3.cover_offset_active(), "Comic mode derives cover offset");
+        p3.layout_mode = 1;
+        check(!p3.cover_offset_active(), "Facing has no cover offset");
 
         // 旧 reading_view.ini 一次性迁移：无 [reading_view] 节时值并入 settings.toml
-        // 并删除 ini；再读走 toml，不再依赖 ini。
+        // 并删除 ini；two_page=1 就近归并为书籍视图（图像/FXL 通道现状行为，§3.1）。
         const std::string mdir = dir + "_mig";
+        std::filesystem::remove_all(mdir, ec);   // 复跑隔离：清掉上次遗留的 settings.toml/ini
         std::filesystem::create_directories(mdir, ec);
         plat::set_env("SR_SETTINGS_DIR", mdir.c_str());
         {
@@ -648,13 +664,47 @@ int main() {
             }
         }
         reading::ReadingViewPrefs m1 = reading::ReadingViewPrefs::load();
-        check(m1.two_page && m1.vertical && !m1.fxl_dual, "Legacy ini values migrated");
+        check(m1.layout_mode == 2 && m1.two_page && m1.vertical && !m1.fxl_dual,
+              "Legacy ini migrated to book view + modifiers");
         check(!std::filesystem::exists(std::filesystem::path(mdir) / "reading_view.ini"),
               "Legacy ini removed after migration");
         check(std::filesystem::exists(std::filesystem::path(mdir) / "settings.toml"),
               "settings.toml created with [reading_view]");
         reading::ReadingViewPrefs m2 = reading::ReadingViewPrefs::load();
-        check(m2.two_page && m2.vertical && !m2.fxl_dual, "Migrated values reload from toml");
+        check(m2.layout_mode == 2 && m2.two_page && m2.vertical && !m2.fxl_dual,
+              "Migrated values reload from toml");
+
+        // §3.1 漫画右开归并：ini two_page=1 + 同文件 [comic] rtl=1 → 漫画模式。
+        const std::string cdir = dir + "_mig_comic";
+        std::filesystem::remove_all(cdir, ec);
+        std::filesystem::create_directories(cdir, ec);
+        plat::set_env("SR_SETTINGS_DIR", cdir.c_str());
+        {
+            FILE* f = plat::fopen_utf8((cdir + "/reading_view.ini").c_str(), "wb");
+            if (f) { std::fputs("two_page=1\n", f); std::fclose(f); }
+            f = plat::fopen_utf8((cdir + "/settings.toml").c_str(), "wb");
+            if (f) { std::fputs("[comic]\nrtl = 1\n", f); std::fclose(f); }
+        }
+        reading::ReadingViewPrefs m3 = reading::ReadingViewPrefs::load();
+        check(m3.layout_mode == 3 && m3.two_page_active(),
+              "Legacy two_page + comic rtl migrates to comic mode");
+        {
+            // 双写断言：迁移结果应回写 [reading_view] layout_mode=3 到同文件。
+            std::ifstream f(cdir + "/settings.toml");
+            std::string text((std::istreambuf_iterator<char>(f)),
+                             std::istreambuf_iterator<char>());
+            check(text.find("layout_mode") != std::string::npos,
+                  "Comic migration double-writes layout_mode");
+        }
+
+        // 非法 layout_mode 值钳制 0..3。
+        {
+            FILE* f = plat::fopen_utf8((cdir + "/settings.toml").c_str(), "wb");
+            if (f) { std::fputs("[reading_view]\nlayout_mode = 99\n", f); std::fclose(f); }
+        }
+        check(reading::ReadingViewPrefs::load().layout_mode == 3,
+              "Out-of-range layout_mode clamps");
+        std::filesystem::remove_all(cdir, ec);
     }
 
     if (g_fail != 0) {

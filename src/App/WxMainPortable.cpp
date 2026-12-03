@@ -133,6 +133,11 @@ static const CmdEntry kCmdEntries[] = {
     { 5123, cmds::Cmd::ToggleMenuBar },
     { 5124, cmds::Cmd::ToggleScrollbar },
     { IDM_PORT_PAGEMODE, cmds::Cmd::ViewPaged },
+    // 分页设计 A1：页布局单选组（单页/双页 Facing/书籍视图/漫画）。
+    { 5131, cmds::Cmd::LayoutSingle },
+    { 5132, cmds::Cmd::LayoutFacing },
+    { 5133, cmds::Cmd::LayoutBookView },
+    { 5134, cmds::Cmd::LayoutComic },
     // E1 阅读体验批：F8 自动滚屏 / F8 暂停 / 漫画 RTL·适宽（命令体写 g_cfg 并持久化）。
     { IDM_PORT_AUTOSCROLL, cmds::Cmd::AutoscrollToggle },
     { IDM_PORT_AUTOSCROLL_PAUSE, cmds::Cmd::AutoscrollPause },
@@ -594,9 +599,13 @@ private:
         menuView->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
         menuView->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
         menuView->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
-        // E1 阅读体验：双页 / 竖排 / FXL 双页联动（状态存 settings.toml [reading_view]，宿主渲染）。
+        // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
+        //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
         menuView->AppendSeparator();
-        menuView->AppendCheckItem(5125, tr_wx("menu.reading.two_page"));
+        menuView->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
+        menuView->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
+        menuView->AppendRadioItem(5133, tr_wx("menu.reading.layout_book"));
+        menuView->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
         menuView->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
         menuView->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
 
@@ -648,6 +657,9 @@ private:
         auto check = [&](int id, bool on) {
             if (wxMenuItem* it = m_bar->FindItem(id)) it->Check(on);
         };
+        auto enable = [&](int id, bool on) {
+            if (wxMenuItem* it = m_bar->FindItem(id)) it->Enable(on);
+        };
         check(5121, g_cfg.displayTOC);
         check(5122, g_cfg.displayStatusBar);
         check(5123, g_cfg.displayMenuBar);
@@ -658,11 +670,18 @@ private:
         check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.autoScroll.manual_paused());
         check(IDM_PORT_COMIC_RTL, g_cfg.comic_rtl);
         check(IDM_PORT_COMIC_FIT, g_cfg.comic_fit_width);
-        // E1 阅读视图三模式：以 settings.toml [reading_view] 持久态为准（启动期宿主未建也可同步）。
+        // E1 阅读视图三模式 + A4 页布局单选组：以 settings.toml [reading_view] 持久态为准
+        //（启动期宿主未建也可同步）；漫画 RTL·适宽仅在漫画模式可用（其余置灰）。
         const reading::ReadingViewPrefs vp = reading::ReadingViewPrefs::load();
-        check(5125, vp.two_page);
+        const int layoutMode = std::clamp(vp.layout_mode, 0, 3);
+        check(5131, layoutMode == 0);
+        check(5132, layoutMode == 1);
+        check(5133, layoutMode == 2);
+        check(5134, layoutMode == 3);
         check(5126, vp.vertical);
         check(5127, vp.fxl_dual);
+        enable(IDM_PORT_COMIC_RTL, layoutMode == 3);
+        enable(IDM_PORT_COMIC_FIT, layoutMode == 3);
     }
 
     // 重建"最近书目"子菜单：stats_load 按 lastOpenUs 倒序取前 10；动态 ID 映射到路径表。
@@ -752,13 +771,8 @@ private:
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
-            // E1 阅读视图三模式：宿主切换并存 settings.toml [reading_view] + 重绘，壳层同步勾选。
-            case 5125:
-                ui_portable::reading_toggle_two_page();
-                ui_portable::reading_features_sync();
-                ui_portable::refresh_view();
-                RefreshMenuChecks();
-                return;
+            // E1 阅读视图：竖排 / FXL 联动开关宿主切换并存 settings.toml + 重绘；
+            // 页布局单选组 5131-5134 走 kCmdEntries Layout* 命令链路。
             case 5126:
                 ui_portable::reading_toggle_vertical();
                 ui_portable::reading_features_sync();
@@ -790,6 +804,11 @@ private:
                     else if (ent.cmd == cmds::Cmd::ComicRtl ||
                              ent.cmd == cmds::Cmd::ComicFitWidth)
                         ui_portable::refresh_view();
+                    else if (ent.cmd == cmds::Cmd::LayoutSingle ||
+                             ent.cmd == cmds::Cmd::LayoutFacing ||
+                             ent.cmd == cmds::Cmd::LayoutBookView ||
+                             ent.cmd == cmds::Cmd::LayoutComic)
+                        ui_portable::refresh_view();   // A4：宿主 setter 已重排，补一帧落屏
                     RefreshMenuChecks();
                     return;
                 }
@@ -838,6 +857,11 @@ private:
                 else if (ent.cmd == cmds::Cmd::ComicRtl ||
                          ent.cmd == cmds::Cmd::ComicFitWidth)
                     ui_portable::refresh_view();
+                else if (ent.cmd == cmds::Cmd::LayoutSingle ||
+                         ent.cmd == cmds::Cmd::LayoutFacing ||
+                         ent.cmd == cmds::Cmd::LayoutBookView ||
+                         ent.cmd == cmds::Cmd::LayoutComic)
+                    ui_portable::refresh_view();   // A4：页布局单选组同链路收尾
                 RefreshMenuChecks();
                 return;
             }

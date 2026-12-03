@@ -613,7 +613,8 @@ int load_settings_doc(toml::table& doc) {
 
 void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p) {
     toml::table rv;
-    rv.insert_or_assign("two_page", p.two_page ? 1 : 0);
+    rv.insert_or_assign("layout_mode", p.layout_mode);   // A1：页布局四模式 0..3
+    rv.insert_or_assign("two_page", p.two_page ? 1 : 0); // A2：过渡期双写（镜像 layout_mode!=0）
     rv.insert_or_assign("vertical", p.vertical ? 1 : 0);
     rv.insert_or_assign("fxl_dual", p.fxl_dual ? 1 : 0);
     doc.insert_or_assign("reading_view", std::move(rv));
@@ -627,9 +628,23 @@ ReadingViewPrefs ReadingViewPrefs::load() {
     const int st = load_settings_doc(doc);
     if (st == 1) {
         if (const auto* rv = doc["reading_view"].as_table()) {
-            p.two_page = (*rv)["two_page"].value_or<int>(0) != 0;
+            // A1：新键 layout_mode 优先；缺键（老配置）时按 §3.1 由旧键就近归并。
+            const int raw = (*rv)["layout_mode"].value_or<int>(-1);
+            if (raw >= 0) {
+                p.layout_mode = std::clamp(raw, 0, 3);
+            } else {
+                // A2 一次性迁移映射（§3.1）：two_page=0 → M1；=1 且漫画右开 → M4；
+                // 其余（图像族现状即 cover_offset=true）→ M3。竖排保留为修饰项。
+                // [comic] rtl 与本节同文件，直接读取（无键按 0）。
+                const auto* comic = doc["comic"].as_table();
+                const bool comicRtl = comic
+                    ? (*comic)["rtl"].value_or<int>(0) != 0 : false;
+                const bool legacyTwoPage = (*rv)["two_page"].value_or<int>(0) != 0;
+                p.layout_mode = legacyTwoPage ? (comicRtl ? 3 : 2) : 0;
+            }
             p.vertical = (*rv)["vertical"].value_or<int>(0) != 0;
             p.fxl_dual = (*rv)["fxl_dual"].value_or<int>(1) != 0;
+            p.sync_derived();
             return p;
         }
     }
@@ -666,6 +681,13 @@ ReadingViewPrefs ReadingViewPrefs::load() {
     }
     if (!have_legacy) return p;
 
+    // A2：旧 ini 值就近归并为新模式（§3.1；st==1 时可读同文件 [comic] rtl）。
+    {
+        const auto* comic = doc["comic"].as_table();
+        const bool comicRtl = comic ? (*comic)["rtl"].value_or<int>(0) != 0 : false;
+        legacy.layout_mode = legacy.two_page ? (comicRtl ? 3 : 2) : 0;
+    }
+
     if (st == 0) doc = toml::table{};
     put_prefs_section(doc, legacy);
     std::ostringstream oss;
@@ -678,11 +700,15 @@ ReadingViewPrefs ReadingViewPrefs::load() {
 }
 
 void ReadingViewPrefs::save() const {
+    // A1：落盘前派生镜像同步（two_page = layout_mode!=0），防止调用方只改
+    // layout_mode 或只改 two_page 时双写键出现互相矛盾。
+    ReadingViewPrefs p = *this;
+    p.sync_derived();
     toml::table doc;
     const int st = load_settings_doc(doc);
     if (st == 2) return;   // 损坏：跳过保存（等 settings.toml 修复后由 AppSettings 落盘）
     if (st == 0) doc = toml::table{};
-    put_prefs_section(doc, *this);
+    put_prefs_section(doc, p);
     std::ostringstream oss;
     oss << toml::default_formatter(doc);
     write_text_utf8(settings_path(), oss.str());

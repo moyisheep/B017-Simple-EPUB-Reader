@@ -73,7 +73,10 @@ menu.find|查找(&F)
 menu.view.image|图片窗(&I)
 menu.view.shot|截图(&S)
 menu.autoscroll_pause|自动滚屏暂停（保留速度）
-menu.reading.two_page|双页模式
+menu.reading.layout_single|单页
+menu.reading.layout_facing|双页
+menu.reading.layout_book|书籍视图
+menu.reading.layout_comic|漫画模式
 menu.reading.vertical|竖排排版
 menu.reading.fxl_dual|FXL 双页联动
 menu.cmd.font_bigger|字号放大
@@ -486,3 +489,7 @@ palette.cmd.toggle_toc|目录栏
 palette.cmd.toggle_statusbar|状态栏
 palette.cmd.toggle_menubar|菜单栏
 palette.cmd.toggle_scrollbar|滚动条
+palette.cmd.layout_single|页布局：单页
+palette.cmd.layout_facing|页布局：双页
+palette.cmd.layout_book|页布局：书籍视图
+palette.cmd.layout_comic|页布局：漫画模式

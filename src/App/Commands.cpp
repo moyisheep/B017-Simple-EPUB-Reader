@@ -76,6 +76,12 @@ bool execute(Cmd c)
         if (s_ui.refresh_doc_view) s_ui.refresh_doc_view();
         return true;
 
+    // ---------- 分页设计 A1：页布局四模式（宿主 setter 负责派生/落盘/重排） ----------
+    case Cmd::LayoutSingle:   host::set_layout_mode(0); return true;
+    case Cmd::LayoutFacing:   host::set_layout_mode(1); return true;
+    case Cmd::LayoutBookView: host::set_layout_mode(2); return true;
+    case Cmd::LayoutComic:    host::set_layout_mode(3); return true;
+
     // ---------- 内容开关（落盘与否与原 case 体一致） ----------
     case Cmd::ToggleCss:
         g_cfg.enableCSS = !g_cfg.enableCSS;

@@ -291,7 +291,8 @@ void render_current_chapter() {
     if (fxlFixed) {
         // F5：按原始版面尺寸等比缩放；F6 双页开启且 fxl_dual 时按半宽槽适配（双页联动）。
         if (!g_host.viewPrefsLoaded) reading_prefs_reload();
-        const bool dual = g_host.viewPrefs.two_page && g_host.viewPrefs.fxl_dual;
+        // A1：FXL 半宽双槽联动 = 页布局模式派生双页 + fxl_dual 子开关。
+        const bool dual = g_host.viewPrefs.two_page_active() && g_host.viewPrefs.fxl_dual;
         const reading::FxlFit fit = reading::compute_fxl_fit(
             fxlPW, fxlPH, static_cast<float>(w), static_cast<float>(h), dual);
         g_host.zoom = fit.scale;
@@ -576,6 +577,8 @@ void register_portable_contract()
         render_current_chapter();
     };
     c.is_book_loaded = [] { return static_cast<bool>(g_host.book); };
+    // 分页设计 A1：页布局四模式（Commands.cpp Layout* 命令 → 宿主 setter）。
+    c.set_layout_mode = [](int mode) { reading_set_layout_mode(mode); };
 
     // B5：加载失败契约槽位——中性 Payload.message(UTF-8) 接错误页 + 状态栏文案。
     c.on_book_load_error = [](const notify::Payload& p) {
@@ -2247,15 +2250,25 @@ void reading_features_sync() {
     autoscroll_sync();
 }
 
-void reading_toggle_two_page() {
+void reading_set_layout_mode(int mode) {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
-    g_host.viewPrefs.two_page = !g_host.viewPrefs.two_page;
+    mode = std::clamp(mode, 0, 3);   // 0=Single 1=Facing 2=Book 3=Comic（A1 四模式）
+    if (g_host.viewPrefs.layout_mode == mode) return;
+    g_host.viewPrefs.layout_mode = mode;
+    g_host.viewPrefs.sync_derived();
     g_host.viewPrefs.save();
     g_cfg.reading_two_page = g_host.viewPrefs.two_page;   // 镜像进 g_cfg：save_global 不回退本节
-    g_host.spreadIndex = 0;
+    g_host.spreadIndex = 0;   // 模式切换重置 spread 定位（§2.4 收尾，与旧 toggle 同口径）
     g_host.scroll_y = 0.0f;
     g_host.verticalScrollX = 0.0f;
     render_current_chapter();
+}
+
+void reading_toggle_two_page() {
+    // 旧双页总开关（sr_test_two_page 取证钩子仍走此链路）：关→书籍视图
+    //（与现状图像/FXL 通道 cover_offset=true 行为一致），开→单页。
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    reading_set_layout_mode(g_host.viewPrefs.two_page_active() ? 0 : 2);
 }
 
 void reading_toggle_vertical() {
@@ -2366,7 +2379,8 @@ void autoscroll_on_timer() {
 bool reading_comic_spread_active() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     // 漫画（CBZ/CBR）与 PDF 均以 is_paged()=true 标识图像序列页；EPUB 流式不进此分支。
-    return g_host.viewPrefs.two_page && g_host.book && !g_host.homeActive &&
+    // A1：双页总开关由页布局模式派生（Facing/Book/Comic 任一非单页模式激活）。
+    return g_host.viewPrefs.two_page_active() && g_host.book && !g_host.homeActive &&
            g_host.book->is_paged();
 }
 
@@ -2374,9 +2388,11 @@ void spread_nav(int delta) {
     if (!g_host.book || !g_host.canvas) return;
     const int n = static_cast<int>(g_host.book->get_spine().size());
     if (n <= 0) return;
-    const int cnt = reading::spread_count(n, true);
+    // A3：封面偏移由页布局模式派生（Book/Comic=true，Facing=false），不再硬编码。
+    const bool coverOff = g_host.viewPrefs.cover_offset_active();
+    const int cnt = reading::spread_count(n, coverOff);
     g_host.spreadIndex = std::clamp(g_host.spreadIndex + delta, 0, cnt - 1);
-    const int first = reading::first_page_of_spread(g_host.spreadIndex, true);
+    const int first = reading::first_page_of_spread(g_host.spreadIndex, coverOff);
     if (first >= 0) g_host.cur_spine = std::clamp(first, 0, n - 1);
     g_host.scroll_y = 0.0f;
     if (g_recorder) {
@@ -2393,7 +2409,9 @@ bool paint_comic_spread(int w, int h) {
     if (n <= 0) return false;
     const bool rtl = g_cfg.comic_rtl;
     const bool fitW = g_cfg.comic_fit_width;
-    const int cnt = reading::spread_count(n, true);
+    // A3：封面偏移按页布局模式派生（漫画/书籍视图=true，双页 Facing=false）。
+    const bool coverOff = g_host.viewPrefs.cover_offset_active();
+    const int cnt = reading::spread_count(n, coverOff);
     g_host.spreadIndex = std::clamp(g_host.spreadIndex, 0, cnt - 1);
 
     // 解码并缓存槽位图像（CBZ/CBR/PDF 均支持 "#img=N" 1 基原始字节）。
@@ -2425,7 +2443,7 @@ bool paint_comic_spread(int w, int h) {
 
     // 先按未知宽高比取槽位页号并解码，再用首槽真实宽高比重算几何。
     auto prelim = reading::compute_spread(n, static_cast<float>(w), static_cast<float>(h),
-                                          0.0f, true, rtl, fitW, g_host.spreadIndex);
+                                          0.0f, coverOff, rtl, fitW, g_host.spreadIndex);
     float aspect = 0.0f;
     for (size_t i = 0; i < prelim.slots.size() && i < 2; ++i) {
         ensure_slot(static_cast<int>(i), prelim.slots[i].page);
@@ -2434,7 +2452,7 @@ bool paint_comic_spread(int w, int h) {
                      static_cast<float>(g_host.spreadCacheH[i]);
     }
     auto layout = reading::compute_spread(n, static_cast<float>(w), static_cast<float>(h),
-                                         aspect, true, rtl, fitW, g_host.spreadIndex);
+                                         aspect, coverOff, rtl, fitW, g_host.spreadIndex);
     // 槽位矩形已是视口 DIP 坐标（compute_spread 内 contain 适配），变换归零避免与 zoom 双重缩放。
     g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
     for (size_t i = 0; i < layout.slots.size() && i < 2; ++i) {
@@ -2454,7 +2472,8 @@ bool reading_flow_spread_active() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     // 仅流式书（非图像分页、非 FXL 固定版式、非竖排）走双栏切片；
     // FXL 由 F5 fit 缩放 + fxl_dual 处理，竖排由 F18 分支处理，漫画/PDF 走 comic 分支。
-    return g_host.viewPrefs.two_page && g_host.book && !g_host.homeActive &&
+    // A1：双页总开关由页布局模式派生；流式双栏 v1 恒 cover_offset=false（§8.1）。
+    return g_host.viewPrefs.two_page_active() && g_host.book && !g_host.homeActive &&
            !g_host.book->is_paged() && !g_host.book->is_fxl() &&
            !g_host.viewPrefs.vertical;
 }
@@ -2504,8 +2523,9 @@ bool paint_flow_spread(int w, int h) {
 // ---------------- F5② FXL 相邻两 spine 完整双文档并排 ----------------
 bool reading_fxl_spread_active() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
-    // FXL 固定版式书 + F6 双页总开关 + fxl_dual 联动；F18 竖排优先关闭。
-    return g_host.viewPrefs.two_page && g_host.viewPrefs.fxl_dual &&
+    // FXL 固定版式书 + 双页类模式 + fxl_dual 联动；F18 竖排优先关闭。
+    // A1：双页总开关由页布局模式派生。
+    return g_host.viewPrefs.two_page_active() && g_host.viewPrefs.fxl_dual &&
            g_host.book && !g_host.homeActive && g_host.book->is_fxl() &&
            !g_host.viewPrefs.vertical;
 }
@@ -2515,10 +2535,12 @@ void fxl_spread_nav(int delta) {
     const int n = static_cast<int>(g_host.book->get_spine().size());
     if (n <= 0) return;
     const int cur = std::clamp(g_host.cur_spine, 0, n - 1);
-    const int cnt = reading::spread_count(n, true);
-    int idx = reading::spread_index_for_page(cur, true);
+    // A3：封面偏移按页布局模式派生（书籍视图=true，双页 Facing=false）。
+    const bool coverOff = g_host.viewPrefs.cover_offset_active();
+    const int cnt = reading::spread_count(n, coverOff);
+    int idx = reading::spread_index_for_page(cur, coverOff);
     idx = std::clamp(idx + delta, 0, cnt - 1);
-    const int first = reading::first_page_of_spread(idx, true);
+    const int first = reading::first_page_of_spread(idx, coverOff);
     if (first >= 0) g_host.cur_spine = std::clamp(first, 0, n - 1);
     g_host.scroll_y = 0.0f;
     if (g_recorder) {
@@ -2538,8 +2560,10 @@ bool paint_fxl_spread(int w, int h) {
     if (n <= 0) return false;
     const bool rtl = g_host.book->is_rtl_spine();
     const int cur = std::clamp(g_host.cur_spine, 0, n - 1);
-    const int cnt = reading::spread_count(n, true);
-    int idx = reading::spread_index_for_page(cur, true);
+    // A3：封面偏移按页布局模式派生（书籍视图=true，双页 Facing=false）。
+    const bool coverOff = g_host.viewPrefs.cover_offset_active();
+    const int cnt = reading::spread_count(n, coverOff);
+    int idx = reading::spread_index_for_page(cur, coverOff);
     idx = std::clamp(idx, 0, cnt - 1);
 
     // 次位槽（相邻 spine）文档缓存；主槽直接用 render_current_chapter 建好的 g_host.doc。
@@ -2569,8 +2593,9 @@ bool paint_fxl_spread(int w, int h) {
     };
 
     // 与 F6 漫画双页完全一致的槽位几何：封面单页偏移 + (1,2)(3,4) 配对 + RTL 先读位。
+    // A3：封面偏移由页布局模式派生，不再硬编码 true。
     auto layout = reading::compute_fxl_spread(n, static_cast<float>(w), static_cast<float>(h),
-                                              pw / ph, /*cover_offset=*/true, rtl, idx);
+                                              pw / ph, coverOff, rtl, idx);
     g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
     for (size_t i = 0; i < layout.slots.size() && i < 2; ++i) {
         const auto& s = layout.slots[i];
@@ -3128,6 +3153,7 @@ void poll_test_hooks()
                   << " meta=[" << (g_host.statusMeta ? std::string(g_host.statusMeta->GetLabel().utf8_str()) : "") << "]"
                   << " doc_h=" << g_host.doc_h
                   << " pageMode=" << g_cfg.page_mode
+                  << " layoutMode=" << g_host.viewPrefs.layout_mode   // A5：页布局四模式 0..3
                   << " two_page=" << g_host.viewPrefs.two_page
                   << " fxl_dual=" << g_host.viewPrefs.fxl_dual
                   << " vertical=" << g_host.viewPrefs.vertical

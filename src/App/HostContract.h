@@ -42,6 +42,8 @@ struct Contract {
     std::function<void()>          destroy_host;
     std::function<void(int)>       goto_spine;
     std::function<bool()>          is_book_loaded;
+    // 分页设计 A1：页布局四模式切换（0=单页 1=双页 Facing 2=书籍视图 3=漫画）。
+    std::function<void(int)>       set_layout_mode;
 
     // ---- 标签实例 API（B5：中性契约面；Win 适配器委托 TabManager，
     //      Linux 适配器对接快照式标签存储。返回值语义对齐 RenderHost.h） ----
@@ -123,6 +125,10 @@ inline bool is_book_loaded()
 {
     const auto& f = contract_ref().is_book_loaded;
     return f ? f() : false;
+}
+inline void set_layout_mode(int mode)
+{
+    if (contract_ref().set_layout_mode) contract_ref().set_layout_mode(mode);
 }
 
 // ================= 标签实例 API（B5；空槽位返回安全兜底） =================
