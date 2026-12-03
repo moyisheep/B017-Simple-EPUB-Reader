@@ -5,9 +5,39 @@
 #include "types.h"
 #include <algorithm>
 
+namespace
+{
+    // Same traversal as elements_iterator with go_inside_inline and inline_selector, without the indirect calls.
+    template <class Callback> void walk_inlines(const std::shared_ptr<litehtml::render_item>& container, Callback& func)
+    {
+        for(const auto& el : container->children())
+        {
+            const auto& style   = el->src_el()->css();
+            const auto  display = style.get_display();
+            if(display == litehtml::display_inline && style.get_float() == litehtml::float_none)
+            {
+                func(el, litehtml::iterator_item_type_start_parent);
+                walk_inlines(el, func);
+                func(el, litehtml::iterator_item_type_end_parent);
+            } else if(display == litehtml::display_inline_text || display == litehtml::display_inline_table ||
+                      display == litehtml::display_inline_block || display == litehtml::display_inline_flex ||
+                      display == litehtml::display_inline_grid || style.get_float() != litehtml::float_none)
+            {
+                func(el, litehtml::iterator_item_type_child);
+            }
+        }
+    }
+} // namespace
+
 void litehtml::render_item_inline_context::for_each_inline(
     const std::function<void(const std::shared_ptr<render_item>& el, iterator_item_type item_type)>& callback,
     bool const_process) const
+{
+    for_each_inline_impl(callback, const_process);
+}
+
+template <class Callback>
+void litehtml::render_item_inline_context::for_each_inline_impl(Callback&& callback, bool const_process) const
 {
     white_space ws = src_el()->css().get_white_space();
 
@@ -26,60 +56,65 @@ void litehtml::render_item_inline_context::for_each_inline(
     // Whether the last non-space element was a float
     bool after_float = false;
 
-    go_inside_inline  go_inside_inlines_selector;
-    inline_selector   select_inlines;
-    elements_iterator inlines_iter(true, &go_inside_inlines_selector, &select_inlines);
+    auto process = [&](const std::shared_ptr<render_item>& el, iterator_item_type item_type) {
+        switch(item_type)
+        {
+        case iterator_item_type_child:
+            {
+                // skip spaces to make rendering a bit faster
+                if(skip_spaces)
+                {
+                    if(el->src_el()->is_white_space())
+                    {
+                        if(was_space)
+                        {
+                            if(!const_process)
+                            {
+                                el->skip(true);
+                            }
+                            return;
+                        }
+                        last_space = el;
+                        was_space  = true;
+                        return;
+                    }
+                    // skip all spaces after line break
+                    was_space = el->src_el()->is_break();
+                }
+                if(last_space && (!el->src_el()->is_float() || !after_float))
+                {
+                    if(el->src_el()->is_break() && el->css().get_clear() == clear_none)
+                    {
+                        if(!const_process)
+                        {
+                            last_space->skip(true);
+                        }
+                    } else
+                    {
+                        callback(last_space, iterator_item_type_child);
+                    }
+                    last_space = nullptr;
+                }
+                after_float = el->src_el()->is_float();
+                // place element into rendering flow
+                callback(el, item_type);
+            }
+            break;
 
-    inlines_iter.process(std::const_pointer_cast<render_item>(shared_from_this()),
-                         [&](const std::shared_ptr<render_item>& el, iterator_item_type item_type) {
-                             switch(item_type)
-                             {
-                             case iterator_item_type_child:
-                                 {
-                                     // skip spaces to make rendering a bit faster
-                                     if(skip_spaces)
-                                     {
-                                         if(el->src_el()->is_white_space())
-                                         {
-                                             if(was_space)
-                                             {
-                                                 if(!const_process)
-                                                 {
-                                                     el->skip(true);
-                                                 }
-                                                 return;
-                                             }
-                                             last_space = el;
-                                             was_space  = true;
-                                             return;
-                                         }
-                                         // skip all spaces after line break
-                                         was_space = el->src_el()->is_break();
-                                     }
-                                     if(last_space && (!el->src_el()->is_float() || !after_float))
-                                     {
-                                         callback(last_space, iterator_item_type_child);
-                                         last_space = nullptr;
-                                     }
-                                     after_float = el->src_el()->is_float();
-                                     // place element into rendering flow
-                                     callback(el, item_type);
-                                 }
-                                 break;
-
-                             case iterator_item_type_start_parent:
-                             case iterator_item_type_end_parent:
-                                 {
-                                     if(last_space)
-                                     {
-                                         callback(last_space, iterator_item_type_child);
-                                         last_space = nullptr;
-                                     }
-                                     callback(el, item_type);
-                                 }
-                                 break;
-                             }
-                         });
+        case iterator_item_type_start_parent:
+        case iterator_item_type_end_parent:
+            {
+                if(last_space)
+                {
+                    callback(last_space, iterator_item_type_child);
+                    last_space = nullptr;
+                }
+                callback(el, item_type);
+            }
+            break;
+        }
+    };
+    walk_inlines(std::const_pointer_cast<render_item>(shared_from_this()), process);
     if(last_space && !const_process)
     {
         last_space->skip(true);
@@ -94,7 +129,7 @@ litehtml::pixel_t litehtml::render_item_inline_context::_render_content(pixel_t 
     m_line_boxes.clear();
     m_max_line_width = 0;
 
-    for_each_inline(
+    for_each_inline_impl(
         [&](const std::shared_ptr<render_item>& el, iterator_item_type item_type) {
             switch(item_type)
             {
@@ -199,7 +234,8 @@ void litehtml::render_item_inline_context::fix_line_width(element_float flt, con
                     line_left       += sz_font;
                 }
 
-                if(pixel_t(src_el()->css().get_text_indent().val()) != 0_px)
+                if(src_el()->css().get_text_indent().has_percentage() ||
+                   pixel_t(src_el()->css().get_text_indent().val()) != 0_px)
                 {
                     line_left += src_el()->css().get_text_indent().calc_percent(self_size.width);
                 }
@@ -256,7 +292,8 @@ litehtml::pixel_t litehtml::render_item_inline_context::new_box(const std::uniqu
         {
             first_line_margin = src_el()->css().get_font_size();
         }
-        if(pixel_t(src_el()->css().get_text_indent().val()) != 0_px)
+        if(src_el()->css().get_text_indent().has_percentage() ||
+           pixel_t(src_el()->css().get_text_indent().val()) != 0_px)
         {
             text_indent = src_el()->css().get_text_indent().calc_percent(self_size.width);
         }
@@ -270,9 +307,9 @@ litehtml::pixel_t litehtml::render_item_inline_context::new_box(const std::uniqu
     el_pos.el_pos.width    += text_indent + first_line_margin;
     auto new_pos            = fmt_ctx->place_to_left(el_pos);
 
-    m_line_boxes.emplace_back(std::make_unique<line_box>(new_pos.top, new_pos.left + first_line_margin + text_indent,
-                                                         new_pos.left + new_pos.width, css().line_height(),
-                                                         css().get_font_metrics(), css().get_text_align()));
+    m_line_boxes.emplace_back(std::make_unique<line_box>(
+        new_pos.top, new_pos.left + first_line_margin + text_indent, new_pos.left + new_pos.width, css().line_height(),
+        css().get_font_metrics(), css().get_text_align(), src_el()->get_document()->mode()));
 
     // Add items returned by finish_last_box function into the new line
     for(auto& it : items)
@@ -310,7 +347,7 @@ void litehtml::render_item_inline_context::place_inline(std::unique_ptr<line_box
         {
             auto min_rendered_width = item->get_el()->render(0_px, 0_px, self_size, fmt_ctx);
             if(min_rendered_width < item->get_el()->width() &&
-               item->get_el()->src_el()->css().get_width().is_predefined())
+               item->get_el()->src_el()->css().get_width().is_auto_or_none())
             {
                 // Shrink an auto-width inline box to the width its wrapped content actually uses
                 item->get_el()->render(0_px, 0_px, self_size.new_width(min_rendered_width), fmt_ctx);
@@ -374,13 +411,23 @@ void litehtml::render_item_inline_context::place_inline(std::unique_ptr<line_box
     m_line_boxes.back()->add_item(std::move(item));
 }
 
-void litehtml::render_item_inline_context::apply_vertical_align()
+void litehtml::render_item_inline_context::apply_vertical_align(pixel_t baseline_shift)
 {
-    if(!m_line_boxes.empty())
+    if(m_line_boxes.empty())
     {
-        pixel_t add = 0_px;
+        return;
+    }
 
-        pixel_t content_height = m_line_boxes.back()->bottom();
+    pixel_t add = 0_px;
+
+    if(baseline_shift >= 0_px)
+    {
+        // Move the content so that its first baseline lands on the baseline of the row the cell
+        // belongs to (CSS 2.1 17.5.3).
+        add = baseline_shift;
+    } else
+    {
+        const pixel_t content_height = m_line_boxes.back()->bottom();
 
         if(m_pos.height > content_height)
         {
@@ -397,33 +444,40 @@ void litehtml::render_item_inline_context::apply_vertical_align()
                 break;
             }
         }
+    }
 
-        if(add != 0_px)
+    if(add != 0_px)
+    {
+        for(auto& box : m_line_boxes)
         {
-            for(auto& box : m_line_boxes)
-            {
-                box->y_shift(add);
-            }
+            box->y_shift(add);
         }
     }
 }
 
-litehtml::pixel_t litehtml::render_item_inline_context::get_first_baseline()
+std::optional<litehtml::pixel_t> litehtml::render_item_inline_context::get_first_in_flow_baseline()
 {
-    pixel_t bl;
+    ensure_layout();
     if(!m_line_boxes.empty())
     {
         const auto& line = m_line_boxes.front();
-        bl               = line->bottom() - line->baseline() + content_offset_top();
-    } else
-    {
-        bl = height() - margin_bottom();
+        return line->bottom() - line->baseline() + content_offset_top();
     }
-    return bl;
+    return std::nullopt;
+}
+
+litehtml::pixel_t litehtml::render_item_inline_context::get_first_baseline()
+{
+    if(const auto baseline = get_first_in_flow_baseline())
+    {
+        return *baseline;
+    }
+    return height() - margin_bottom();
 }
 
 litehtml::pixel_t litehtml::render_item_inline_context::get_last_baseline()
 {
+    ensure_layout();
     pixel_t bl;
     if(!m_line_boxes.empty())
     {
@@ -441,12 +495,17 @@ void litehtml::render_item_inline_context::calc_intrinsic_size()
     pixel_t line_max_width = 0_px;
     pixel_t line_height    = 0_px;
     pixel_t spaces_width   = 0_px;
+    // Intrinsic minimum width is the widest run of inline items with no line break opportunity between
+    // them, not the widest single item: adjacent text such as a closing quote and the preceding word must
+    // stay together.
+    pixel_t min_run_width = 0_px;
+    pixel_t cloned_width  = 0_px;
 
     white_space ws = src_el()->css().get_white_space();
 
     bool skip_spaces = ws == white_space_normal || ws == white_space_nowrap || ws == white_space_pre_line;
 
-    for_each_inline(
+    for_each_inline_impl(
         [&](const std::shared_ptr<render_item>& el, iterator_item_type item_type) {
             switch(item_type)
             {
@@ -460,6 +519,7 @@ void litehtml::render_item_inline_context::calc_intrinsic_size()
                             {
                                 spaces_width += el->get_intrinsic_max_size().width;
                             }
+                            min_run_width = 0_px;
                             return;
                         }
                     }
@@ -472,20 +532,35 @@ void litehtml::render_item_inline_context::calc_intrinsic_size()
                         m_intrinsic_max_size.width  = std::max(m_intrinsic_max_size.width, line_max_width);
                         m_intrinsic_min_size.height = std::max(m_intrinsic_min_size.height, line_height);
 
-                        line_max_width = 0_px;
+                        line_max_width = cloned_width;
                         line_height    = 0_px;
+                        min_run_width  = 0_px;
                     } else
                     {
                         line_max_width += spaces_width;
                     }
                     spaces_width = 0_px;
-                    m_intrinsic_min_size.width =
-                        std::max(m_intrinsic_min_size.width, el->get_intrinsic_min_size().width);
+                    if(el->src_el()->css().get_display() == display_inline_text && !el->src_el()->is_float())
+                    {
+                        // Plain text can be glued to the adjacent text without a break opportunity.
+                        min_run_width              += el->get_intrinsic_min_size().width;
+                        m_intrinsic_min_size.width = std::max(m_intrinsic_min_size.width, min_run_width + cloned_width);
+                    } else
+                    {
+                        // Atomic inline boxes and floats offer a break opportunity on both sides.
+                        min_run_width = 0_px;
+                        m_intrinsic_min_size.width =
+                            std::max(m_intrinsic_min_size.width, el->get_intrinsic_min_size().width + cloned_width);
+                    }
                     m_intrinsic_max_size.height =
                         std::max(m_intrinsic_max_size.height, el->get_intrinsic_max_size().height);
                 }
                 break;
             case iterator_item_type_start_parent:
+                if(el->css().get_box_decoration_break() == box_decoration_break_clone)
+                {
+                    cloned_width += el->get_intrinsic_min_size().width;
+                }
                 line_max_width += el->get_intrinsic_max_size().width;
                 line_height     = std::max(line_height, el->get_intrinsic_min_size().height);
 
@@ -493,7 +568,11 @@ void litehtml::render_item_inline_context::calc_intrinsic_size()
                 m_intrinsic_max_size.height =
                     std::max(m_intrinsic_max_size.height, el->get_intrinsic_max_size().height);
                 break;
-            default:
+            case iterator_item_type_end_parent:
+                if(el->css().get_box_decoration_break() == box_decoration_break_clone)
+                {
+                    cloned_width -= el->get_intrinsic_min_size().width;
+                }
                 break;
             }
         },
@@ -505,5 +584,39 @@ void litehtml::render_item_inline_context::calc_intrinsic_size()
     if(ws == white_space_nowrap)
     {
         m_intrinsic_min_size = m_intrinsic_max_size;
+    }
+}
+
+void litehtml::render_item_inline_context::fragment_atoms(pixel_t /*x*/, pixel_t y,
+                                                          std::vector<fragment_atom>& atoms) const
+{
+    for(size_t i = 0; i < m_line_boxes.size(); i++)
+    {
+        fragment_atom atom;
+        atom.top    = y + m_line_boxes[i]->top();
+        atom.bottom = y + m_line_boxes[i]->bottom();
+        atom.owner  = const_cast<render_item_inline_context*>(this);
+        atom.index  = i;
+        atoms.push_back(atom);
+    }
+}
+
+void litehtml::render_item_inline_context::apply_fragment_shifts(const fragment_shifts& shifts,
+                                                                 const fragment_shift&  parent_shift)
+{
+    const auto iter = shifts.find(this);
+    if(iter == shifts.end() || iter->second.empty())
+    {
+        return;
+    }
+    // The content box moves with the first line, so the first line keeps its position inside
+    // the box and only the following lines move to their columns.
+    const fragment_shift own_shift  = iter->second.front();
+    m_pos.x                        += own_shift.dx - parent_shift.dx;
+    m_pos.y                        += own_shift.dy - parent_shift.dy;
+    for(size_t i = 0; i < m_line_boxes.size() && i < iter->second.size(); i++)
+    {
+        const fragment_shift& line_shift = iter->second[i];
+        m_line_boxes[i]->shift(line_shift.dx - own_shift.dx, line_shift.dy - own_shift.dy);
     }
 }

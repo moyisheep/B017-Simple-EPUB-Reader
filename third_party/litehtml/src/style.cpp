@@ -4,6 +4,8 @@
 #include "style.h"
 #include "css_parser.h"
 #include "internal.h"
+#include <algorithm>
+#include <cmath>
 #include <set>
 #include "html_tag.h"
 #include "document.h"
@@ -23,8 +25,149 @@ namespace litehtml
                            Args... args);
     int  parse_1234_lengths(const css_token_vector& tokens, css_length len[4], int options, css_values keywords = {});
     bool parse_border_width(const css_token& tok, css_length& width);
+    bool parse_outline_color(const css_token& tok, web_color& color, document_container* container);
     bool parse_font_family(const css_token_vector& tokens, std::string& font_family);
     bool parse_font_weight(const css_token& tok, css_length& weight);
+
+    // Browsers cap the used value of column-count; a larger count only creates degenerate columns.
+    constexpr double max_column_count = 10000;
+
+    namespace
+    {
+        // litehtml implements horizontal-tb/LTR only, so logical properties are aliases of the physical
+        // ones: inline-start/end are left/right and block-start/end are top/bottom.
+        string_id logical_property_alias(string_id name)
+        {
+            switch(name)
+            {
+            case _padding_inline_start_:
+                return _padding_left_;
+            case _padding_inline_end_:
+                return _padding_right_;
+            case _padding_block_start_:
+                return _padding_top_;
+            case _padding_block_end_:
+                return _padding_bottom_;
+
+            case _margin_inline_start_:
+                return _margin_left_;
+            case _margin_inline_end_:
+                return _margin_right_;
+            case _margin_block_start_:
+                return _margin_top_;
+            case _margin_block_end_:
+                return _margin_bottom_;
+
+            case _inset_inline_start_:
+                return _left_;
+            case _inset_inline_end_:
+                return _right_;
+            case _inset_block_start_:
+                return _top_;
+            case _inset_block_end_:
+                return _bottom_;
+
+            case _inline_size_:
+                return _width_;
+            case _block_size_:
+                return _height_;
+            case _min_inline_size_:
+                return _min_width_;
+            case _max_inline_size_:
+                return _max_width_;
+            case _min_block_size_:
+                return _min_height_;
+            case _max_block_size_:
+                return _max_height_;
+
+            case _border_inline_start_:
+                return _border_left_;
+            case _border_inline_end_:
+                return _border_right_;
+            case _border_block_start_:
+                return _border_top_;
+            case _border_block_end_:
+                return _border_bottom_;
+
+            case _border_inline_start_width_:
+                return _border_left_width_;
+            case _border_inline_start_style_:
+                return _border_left_style_;
+            case _border_inline_start_color_:
+                return _border_left_color_;
+            case _border_inline_end_width_:
+                return _border_right_width_;
+            case _border_inline_end_style_:
+                return _border_right_style_;
+            case _border_inline_end_color_:
+                return _border_right_color_;
+            case _border_block_start_width_:
+                return _border_top_width_;
+            case _border_block_start_style_:
+                return _border_top_style_;
+            case _border_block_start_color_:
+                return _border_top_color_;
+            case _border_block_end_width_:
+                return _border_bottom_width_;
+            case _border_block_end_style_:
+                return _border_bottom_style_;
+            case _border_block_end_color_:
+                return _border_bottom_color_;
+
+            default:
+                return name;
+            }
+        }
+
+        struct logical_property_pair
+        {
+            string_id first;
+            string_id second;
+            // true for shorthands whose whole value applies to both sides (border-inline, border-block);
+            // false for 1-2 value pairs (padding-inline, margin-inline, inset-block, border-inline-width...).
+            bool whole_value = false;
+        };
+
+        std::optional<logical_property_pair> logical_property_pair_of(string_id name)
+        {
+            switch(name)
+            {
+            case _padding_inline_:
+                return logical_property_pair{_padding_left_, _padding_right_};
+            case _padding_block_:
+                return logical_property_pair{_padding_top_, _padding_bottom_};
+            case _margin_inline_:
+                return logical_property_pair{_margin_left_, _margin_right_};
+            case _margin_block_:
+                return logical_property_pair{_margin_top_, _margin_bottom_};
+            case _inset_inline_:
+                return logical_property_pair{_left_, _right_};
+            case _inset_block_:
+                return logical_property_pair{_top_, _bottom_};
+
+            case _border_inline_width_:
+                return logical_property_pair{_border_left_width_, _border_right_width_};
+            case _border_inline_style_:
+                return logical_property_pair{_border_left_style_, _border_right_style_};
+            case _border_inline_color_:
+                return logical_property_pair{_border_left_color_, _border_right_color_};
+            case _border_block_width_:
+                return logical_property_pair{_border_top_width_, _border_bottom_width_};
+            case _border_block_style_:
+                return logical_property_pair{_border_top_style_, _border_bottom_style_};
+            case _border_block_color_:
+                return logical_property_pair{_border_top_color_, _border_bottom_color_};
+
+            case _border_inline_:
+                return logical_property_pair{_border_left_, _border_right_, true};
+            case _border_block_:
+                return logical_property_pair{_border_top_, _border_bottom_, true};
+
+            default:
+                return std::nullopt;
+            }
+        }
+    } // namespace
 
     std::map<string_id, css_values> style::m_valid_values = {
         {_display_,                style_display_strings               },
@@ -53,6 +196,8 @@ namespace litehtml
         {_border_top_style_,       border_style_strings                },
         {_border_bottom_style_,    border_style_strings                },
         {_border_collapse_,        border_collapse_strings             },
+        {_table_layout_,           table_layout_strings                },
+        {_empty_cells_,            empty_cells_strings                 },
 
         // these 4 properties are comma-separated lists of keywords, see parse_keyword_comma_list
         {_background_attachment_,  background_attachment_strings       },
@@ -60,14 +205,27 @@ namespace litehtml
         {_background_clip_,        background_box_strings              },
         {_background_origin_,      background_box_strings              },
 
+        {_mask_repeat_,            background_repeat_strings           },
+        {_mask_origin_,            mask_box_strings                    },
+        {_mask_clip_,              mask_clip_strings                   },
+        {_mask_mode_,              mask_mode_strings                   },
+        {_mask_composite_,         mask_composite_strings              },
+
         {_flex_direction_,         flex_direction_strings              },
         {_flex_wrap_,              flex_wrap_strings                   },
+        {_grid_auto_flow_,         grid_auto_flow_strings              },
         {_justify_content_,        flex_justify_content_strings        },
         {_align_content_,          flex_align_content_strings          },
         {_align_items_,            flex_align_items_strings            },
         {_align_self_,             flex_align_items_strings            },
 
         {_caption_side_,           caption_side_strings                },
+        {_container_type_,         container_type_strings              },
+
+        {_box_decoration_break_,   box_decoration_break_strings        },
+        {_column_fill_,            column_fill_strings                 },
+        {_column_span_,            column_span_strings                 },
+        {_column_rule_style_,      border_style_strings                },
 
         {_text_decoration_style_,  style_text_decoration_style_strings },
         {_text_emphasis_position_, style_text_emphasis_position_strings},
@@ -81,10 +239,15 @@ namespace litehtml
           _background_attachment_, _background_image_, _background_image_baseurl_, _background_size_,
           _background_origin_, _background_clip_}                                                                     },
 
+        {_mask_,
+         {_mask_image_, _mask_image_baseurl_, _mask_position_x_, _mask_position_y_, _mask_size_, _mask_repeat_,
+          _mask_origin_, _mask_clip_, _mask_mode_, _mask_composite_}                                                  },
+
         {_list_style_,      {_list_style_image_, _list_style_image_baseurl_, _list_style_position_, _list_style_type_}},
 
         {_margin_,          {_margin_top_, _margin_right_, _margin_bottom_, _margin_left_}                            },
         {_padding_,         {_padding_top_, _padding_right_, _padding_bottom_, _padding_left_}                        },
+        {_inset_,           {_top_, _right_, _bottom_, _left_}                                                         },
 
         {_border_width_,    {_border_top_width_, _border_right_width_, _border_bottom_width_, _border_left_width_}    },
         {_border_style_,    {_border_top_style_, _border_right_style_, _border_bottom_style_, _border_left_style_}    },
@@ -98,12 +261,29 @@ namespace litehtml
           _border_right_style_, _border_bottom_style_, _border_left_style_, _border_top_color_, _border_right_color_,
           _border_bottom_color_, _border_left_color_}                                                                 },
 
+        {_outline_,         {_outline_width_, _outline_style_, _outline_color_}                                       },
+
+        {_box_shadow_,
+         {_box_shadow_color_, _box_shadow_offset_, _box_shadow_blur_, _box_shadow_spread_, _box_shadow_position_}     },
+
         {_flex_,            {_flex_grow_, _flex_shrink_, _flex_basis_}                                                },
         {_flex_flow_,       {_flex_direction_, _flex_wrap_}                                                           },
+
+        {_grid_,
+         {_grid_template_rows_, _grid_template_columns_, _grid_template_areas_, _grid_auto_rows_, _grid_auto_columns_,
+          _grid_auto_flow_}                                                                                           },
+        {_grid_template_,   {_grid_template_rows_, _grid_template_columns_, _grid_template_areas_}                    },
+        {_grid_area_,       {_grid_row_start_, _grid_column_start_, _grid_row_end_, _grid_column_end_}                },
+        {_grid_column_,     {_grid_column_start_, _grid_column_end_}                                                  },
+        {_grid_row_,        {_grid_row_start_, _grid_row_end_}                                                        },
+        {_gap_,             {_row_gap_, _column_gap_}                                                                 },
 
         {_text_decoration_,
          {_text_decoration_color_, _text_decoration_line_, _text_decoration_style_, _text_decoration_thickness_}      },
         {_text_emphasis_,   {_text_emphasis_style_, _text_emphasis_color_}                                            },
+
+        {_columns_,         {_column_count_, _column_width_}                                                          },
+        {_column_rule_,     {_column_rule_width_, _column_rule_style_, _column_rule_color_}                           },
     };
 
     void style::add(const std::string& txt, const std::string& baseurl, document_container* container)
@@ -178,10 +358,86 @@ namespace litehtml
         }
     }
 
+    void style::add_sizing_property(string_id name, const css_token& val, const css_values& keywords, bool important)
+    {
+        if(val.type == CV_FUNCTION && lowcase(val.name()) == "fit-content")
+        {
+            css_length argument;
+            if(val.value.size() == 1 && argument.from_token(val.value[0], f_length_percentage | f_positive))
+            {
+                css_length length;
+                length.set_fit_content(argument);
+                add_parsed_property(name, property_value(length, important));
+            }
+            return;
+        }
+        add_length_property(name, val, keywords, f_length_percentage | f_positive, important);
+    }
+
     // `value` is a list of component values with all whitespace tokens removed, including those inside component values
     void style::add_property(string_id name, const css_token_vector& value, const std::string& baseurl, bool important,
                              document_container* container)
     {
+        if(name == _grid_gap_)
+        {
+            name = _gap_;
+        } else if(name == _grid_row_gap_)
+        {
+            name = _row_gap_;
+        } else if(name == _grid_column_gap_)
+        {
+            name = _column_gap_;
+        }
+
+        name = logical_property_alias(name);
+
+        if(const auto pair = logical_property_pair_of(name))
+        {
+            const auto add_side = [&](string_id side, const css_token_vector& val) {
+                if(pair->whole_value)
+                {
+                    if(has_var(value))
+                    {
+                        // A border shorthand expands to several longhands; store the pending value for each.
+                        property_value pending(value, important, true);
+                        pending.m_var_shorthand = name;
+                        for(auto longhand : shorthands.at(side))
+                        {
+                            add_parsed_property(longhand, pending);
+                        }
+                    } else
+                    {
+                        add_property(side, value, baseurl, important, container);
+                    }
+                } else if(has_var(val))
+                {
+                    property_value pending(val, important, true);
+                    pending.m_var_shorthand = name;
+                    add_parsed_property(side, pending);
+                } else
+                {
+                    add_property(side, val, baseurl, important, container);
+                }
+            };
+
+            if(pair->whole_value || has_var(value))
+            {
+                // A var() may expand to two values, so keep the whole list on both sides and split it
+                // after substitution.
+                add_side(pair->first, value);
+                add_side(pair->second, value);
+            } else if(value.size() == 1)
+            {
+                add_side(pair->first, value);
+                add_side(pair->second, value);
+            } else if(value.size() == 2)
+            {
+                add_side(pair->first, css_token_vector{value[0]});
+                add_side(pair->second, css_token_vector{value[1]});
+            }
+            // Any other component count is invalid and ignored.
+            return;
+        }
         // Note: empty value is a valid value for a custom property.
         if(value.empty() && _s(name).substr(0, 2) != "--")
         {
@@ -190,6 +446,17 @@ namespace litehtml
 
         if(has_var(value))
         {
+            if(is_one_of(name, _grid_, _grid_template_, _grid_area_, _grid_column_, _grid_row_, _gap_, _columns_,
+                         _column_rule_))
+            {
+                property_value pending(value, important, true);
+                pending.m_var_shorthand = name;
+                for(auto longhand : shorthands.at(name))
+                {
+                    add_parsed_property(longhand, pending);
+                }
+                return;
+            }
             return add_parsed_property(name, property_value(value, important, true));
         }
 
@@ -219,10 +486,10 @@ namespace litehtml
         case _clear_:
         case _appearance_:
         case _box_sizing_:
+        case _box_decoration_break_:
         case _overflow_:
 
         case _text_align_:
-        case _vertical_align_:
         case _text_transform_:
         case _white_space_:
 
@@ -238,6 +505,12 @@ namespace litehtml
         case _border_left_style_:
         case _border_right_style_:
         case _border_collapse_:
+        case _table_layout_:
+        case _empty_cells_:
+
+        case _column_fill_:
+        case _column_span_:
+        case _column_rule_style_:
 
         case _flex_direction_:
         case _flex_wrap_:
@@ -245,6 +518,7 @@ namespace litehtml
         case _align_content_:
 
         case _caption_side_:
+        case _container_type_:
 
             if(auto index = m_valid_values.at(name).value_index(ident); index.has_value())
             {
@@ -252,7 +526,53 @@ namespace litehtml
             }
             break;
 
-        //  =============================  LENGTH  =============================
+        // baseline | sub | super | top | text-top | middle | bottom | text-bottom | <length-percentage>
+        // https://www.w3.org/TR/CSS21/visudet.html#propdef-vertical-align
+        case _vertical_align_:
+            if(auto index = m_valid_values.at(name).value_index(ident); index.has_value())
+            {
+                add_parsed_property(name, property_value(*index, important));
+            } else if(css_length offset; offset.from_token(val, f_length_percentage, css_values()))
+            {
+                // Table cells align at the baseline for sub/super/text-top/text-bottom and for
+                // <length>/<percentage> (CSS 2.1 17.5.3). Raising or lowering an inline box by the
+                // given length is not modelled, so the value computes to the baseline everywhere.
+                add_parsed_property(name, property_value(static_cast<int>(va_baseline), important));
+            }
+            break;
+
+            //  =============================  LENGTH  =============================
+
+        case _grid_auto_flow_:
+            {
+                bool has_direction = false;
+                bool dense         = false;
+                bool column        = false;
+                bool valid         = true;
+                for(const auto& token : value)
+                {
+                    const auto keyword = token.ident();
+                    if(keyword == "dense" && !dense)
+                    {
+                        dense = true;
+                    } else if((keyword == "row" || keyword == "column") && !has_direction)
+                    {
+                        has_direction = true;
+                        column        = keyword == "column";
+                    } else
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if(valid)
+                {
+                    const auto flow = dense ? (column ? grid_auto_flow_column_dense : grid_auto_flow_row_dense)
+                                            : (column ? grid_auto_flow_column : grid_auto_flow_row);
+                    add_parsed_property(name, property_value(static_cast<int>(flow), important));
+                }
+            }
+            break;
 
         // auto | <integer>  https://developer.mozilla.org/en-US/docs/Web/CSS/z-index#formal_syntax
         case _z_index_:
@@ -260,6 +580,18 @@ namespace litehtml
                 constexpr auto auto_val = split_css_values<1>("auto");
                 return add_length_property(name, val, auto_val, f_integer, important);
             }
+
+        // <opacity-value> = <number> | <percentage>
+        // https://drafts.csswg.org/css-color-4/#propdef-opacity
+        case _opacity_:
+            if(val.type == NUMBER)
+            {
+                add_parsed_property(name, property_value(static_cast<float>(val.n.number), important));
+            } else if(val.type == PERCENTAGE)
+            {
+                add_parsed_property(name, property_value(static_cast<float>(val.n.number / 100.0), important));
+            }
+            break;
 
         // <length-percentage>  https://developer.mozilla.org/en-US/docs/Web/CSS/text-indent#formal_syntax
         case _text_indent_:
@@ -286,24 +618,22 @@ namespace litehtml
                 return add_length_property(name, val, auto_val, f_length_percentage, important);
             }
 
-        // auto | min-content | max-content | fit-content | <length-percentage [0,∞]>
+        // auto | min-content | max-content | fit-content | fit-content() | <length-percentage [0,∞]>
         // https://developer.mozilla.org/en-US/docs/Web/CSS/width#formal_syntax
         case _width_:
         case _height_:
         case _min_width_:
         case _min_height_:
             {
-                constexpr auto auto_val = split_css_values<1>("auto");
-                return add_length_property(name, val, auto_val, f_length_percentage | f_positive, important);
+                return add_sizing_property(name, val, sizing_auto_strings, important);
             }
 
-        // none | min-content | max-content | fit-content | <length-percentage [0,∞]>
+        // none | min-content | max-content | fit-content | fit-content() | <length-percentage [0,∞]>
         // https://developer.mozilla.org/en-US/docs/Web/CSS/max-width#formal_syntax
         case _max_width_:
         case _max_height_:
             {
-                constexpr auto none_val = split_css_values<1>("none");
-                return add_length_property(name, val, none_val, f_length_percentage | f_positive, important);
+                return add_sizing_property(name, val, sizing_none_strings, important);
             }
 
         //  normal | <number [0,∞]> | <length-percentage [0,∞]>
@@ -319,6 +649,33 @@ namespace litehtml
         // https://developer.mozilla.org/en-US/docs/Web/CSS/font-size#formal_syntax
         case _font_size_:
             return add_length_property(name, val, font_size_strings, f_length_percentage | f_positive, important);
+
+        // column-width = auto | <length [0,∞]>  https://drafts.csswg.org/css-multicol-1/#column-width
+        case _column_width_:
+            {
+                constexpr auto auto_val = split_css_values<1>("auto");
+                return add_length_property(name, val, auto_val, f_length | f_positive, important);
+            }
+
+        // column-count = auto | <integer [1,∞]>  https://drafts.csswg.org/css-multicol-1/#column-count
+        case _column_count_:
+            if(ident == "auto")
+            {
+                add_parsed_property(name, property_value(0, important));
+            } else if(value.size() == 1 && val.type == NUMBER && val.n.number >= 1 &&
+                      val.n.number <= max_column_count && std::fabs(val.n.number - std::floor(val.n.number)) < 0.0001f)
+            {
+                add_parsed_property(name, property_value(static_cast<int>(val.n.number), important));
+            }
+            break;
+
+        // column-rule-width = <line-width>  https://drafts.csswg.org/css-multicol-1/#column-rule-width
+        case _column_rule_width_:
+            if(parse_border_width(val, *len))
+            {
+                add_parsed_property(name, property_value(*len, important));
+            }
+            break;
 
         case _margin_:
             {
@@ -337,6 +694,17 @@ namespace litehtml
             }
             break;
 
+        // inset = <length-percentage> | auto {1,4}  https://developer.mozilla.org/en-US/docs/Web/CSS/inset
+        case _inset_:
+            {
+                constexpr auto auto_val = split_css_values<1>("auto");
+                if(int n = parse_1234_lengths(value, len, f_length_percentage, auto_val))
+                {
+                    add_four_properties(_top_, len, n, important);
+                }
+            }
+            break;
+
             //  =============================  COLOR  =============================
 
         case _color_:
@@ -350,7 +718,16 @@ namespace litehtml
         case _border_bottom_color_:
         case _border_left_color_:
         case _border_right_color_:
+        case _column_rule_color_:
             if(parse_color(val, *clr, container))
+            {
+                add_parsed_property(name, property_value(*clr, important));
+            }
+            break;
+
+        // outline-color = <color> | invert | auto  https://drafts.csswg.org/css-ui/#outline-color
+        case _outline_color_:
+            if(parse_outline_color(val, *clr, container))
             {
                 add_parsed_property(name, property_value(*clr, important));
             }
@@ -378,6 +755,36 @@ namespace litehtml
         case _background_attachment_:
         case _background_origin_:
         case _background_clip_:
+            parse_keyword_comma_list(name, value, important);
+            break;
+
+            //  =============================  MASK  =============================
+
+        // mask = <mask-layer>#  https://drafts.csswg.org/css-masking-1/#propdef-mask
+        case _mask_:
+            parse_mask(value, baseurl, important, container);
+            break;
+
+        // mask-image = <mask-reference>#  https://drafts.csswg.org/css-masking-1/#propdef-mask-image
+        case _mask_image_:
+            parse_mask_image(value, baseurl, important, container);
+            break;
+
+        // mask-position = <position>#  https://drafts.csswg.org/css-masking-1/#propdef-mask-position
+        case _mask_position_:
+            parse_mask_position(value, important);
+            break;
+
+        // mask-size = <bg-size>#  https://drafts.csswg.org/css-masking-1/#propdef-mask-size
+        case _mask_size_:
+            parse_mask_size(value, important);
+            break;
+
+        case _mask_repeat_:
+        case _mask_origin_:
+        case _mask_clip_:
+        case _mask_mode_:
+        case _mask_composite_:
             parse_keyword_comma_list(name, value, important);
             break;
 
@@ -460,6 +867,158 @@ namespace litehtml
             {
                 add_parsed_property(__litehtml_border_spacing_x_, property_value(len[0], important));
                 add_parsed_property(__litehtml_border_spacing_y_, property_value(len[1], important));
+            }
+            break;
+
+            //  =============================  OUTLINE  =============================
+
+        // outline = <'outline-width'> || <'outline-style'> || <'outline-color'>
+        // https://drafts.csswg.org/css-ui/#outline
+        case _outline_:
+            parse_outline(value, important, container);
+            break;
+
+        // outline-width = <line-width>  https://drafts.csswg.org/css-ui/#outline-width
+        case _outline_width_:
+            if(parse_border_width(val, *len))
+            {
+                add_parsed_property(name, property_value(*len, important));
+            }
+            break;
+
+        // outline-style = auto | <line-style>  https://drafts.csswg.org/css-ui/#outline-style
+        case _outline_style_:
+            if(ident == "auto")
+            {
+                add_parsed_property(name, property_value(static_cast<int>(border_style_auto), important));
+            } else if(auto index = css_values(border_style_strings).value_index(ident); index.has_value())
+            {
+                add_parsed_property(name, property_value(*index, important));
+            }
+            break;
+
+        // outline-offset = <length>  https://drafts.csswg.org/css-ui/#outline-offset
+        case _outline_offset_:
+            return add_length_property(name, val, css_values(), f_length, important);
+
+            //  =============================  MULTI-COLUMN  =============================
+
+        // columns = <'column-width'> || <'column-count'>
+        // https://drafts.csswg.org/css-multicol-1/#columns
+        case _columns_:
+            parse_columns(value, important);
+            break;
+
+        // column-rule = <'column-rule-width'> || <'column-rule-style'> || <'column-rule-color'>
+        // https://drafts.csswg.org/css-multicol-1/#column-rule
+        case _column_rule_:
+            parse_column_rule(value, important, container);
+            break;
+
+            //  =============================  BOX SHADOW  =============================
+
+        // box-shadow = <spread-shadow>#; see parse_box_shadow.
+        // https://drafts.csswg.org/css-backgrounds/#box-shadow
+        case _box_shadow_:
+            parse_box_shadow(value, important, container);
+            break;
+
+        // box-shadow-color = <color>#  https://drafts.csswg.org/css-backgrounds/#box-shadow-color
+        case _box_shadow_color_:
+            {
+                color_vector colors;
+                auto         layers = parse_comma_separated_list(value);
+                bool         valid  = !layers.empty();
+                for(const auto& layer : layers)
+                {
+                    web_color color;
+                    if(layer.size() != 1 || !parse_color(layer[0], color, container))
+                    {
+                        valid = false;
+                        break;
+                    }
+                    colors.push_back(color);
+                }
+                if(valid)
+                {
+                    add_parsed_property(name, property_value(colors, important));
+                }
+            }
+            break;
+
+        // box-shadow-offset = none | <length>{2}  (per shadow)
+        // https://drafts.csswg.org/css-backgrounds/#box-shadow-offset
+        case _box_shadow_offset_:
+            {
+                size_vector offsets;
+                if(ident == "none")
+                {
+                    add_parsed_property(name, property_value(offsets, important));
+                    break;
+                }
+                auto layers = parse_comma_separated_list(value);
+                bool valid  = !layers.empty();
+                for(const auto& layer : layers)
+                {
+                    css_length offset[2];
+                    if(!parse_two_lengths(layer, offset, f_length))
+                    {
+                        valid = false;
+                        break;
+                    }
+                    offsets.emplace_back(offset[0], offset[1]);
+                }
+                if(valid)
+                {
+                    add_parsed_property(name, property_value(offsets, important));
+                }
+            }
+            break;
+
+        // box-shadow-blur = <length [0,∞]>#  https://drafts.csswg.org/css-backgrounds/#box-shadow-blur
+        case _box_shadow_blur_:
+        case _box_shadow_spread_:
+            {
+                const int     options = name == _box_shadow_blur_ ? f_length | f_positive : f_length;
+                length_vector lengths;
+                auto          layers = parse_comma_separated_list(value);
+                bool          valid  = !layers.empty();
+                for(const auto& layer : layers)
+                {
+                    css_length length;
+                    if(layer.size() != 1 || !length.from_token(layer[0], options))
+                    {
+                        valid = false;
+                        break;
+                    }
+                    lengths.push_back(length);
+                }
+                if(valid)
+                {
+                    add_parsed_property(name, property_value(lengths, important));
+                }
+            }
+            break;
+
+        // box-shadow-position = [ outset | inset ]#  https://drafts.csswg.org/css-backgrounds/#box-shadow-position
+        case _box_shadow_position_:
+            {
+                int_vector positions;
+                auto       layers = parse_comma_separated_list(value);
+                bool       valid  = !layers.empty();
+                for(const auto& layer : layers)
+                {
+                    if(layer.size() != 1 || !is_one_of(layer[0].ident(), "outset", "inset"))
+                    {
+                        valid = false;
+                        break;
+                    }
+                    positions.push_back(layer[0].ident() == "inset" ? 1 : 0);
+                }
+                if(valid)
+                {
+                    add_parsed_property(name, property_value(positions, important));
+                }
             }
             break;
 
@@ -558,10 +1117,152 @@ namespace litehtml
             parse_align_self(name, value, important);
             break;
 
+        case _justify_items_:
+        case _justify_self_:
+            if(is_one_of(ident, "normal", "stretch", "start", "end", "center") ||
+               (name == _justify_self_ && ident == "auto"))
+            {
+                auto index = css_values(flex_align_items_strings).value_index(ident);
+                add_parsed_property(name, property_value(*index, important));
+            }
+            break;
+
         case _order_: // <integer>
             if(val.type == NUMBER && val.n.number_type == css_number_integer)
             {
                 add_parsed_property(name, property_value(static_cast<int>(val.n.number), important));
+            }
+            break;
+
+        case _grid_:
+        case _grid_template_:
+            parse_grid(name, value, important);
+            break;
+
+        case _grid_template_areas_:
+            {
+                grid_template_areas areas;
+                if(is_one_of(ident, "initial", "unset") || parse_grid_template_areas(value, areas))
+                {
+                    add_parsed_property(name, property_value(areas, important));
+                }
+            }
+            break;
+
+        case _grid_template_columns_:
+        case _grid_template_rows_:
+            {
+                grid_track_list tracks;
+                if(parse_grid_track_list(value, tracks) && tracks.size() <= 1024)
+                {
+                    add_parsed_property(name, property_value(tracks, important));
+                }
+            }
+            break;
+
+        case _grid_auto_columns_:
+        case _grid_auto_rows_:
+            {
+                grid_track_list tracks;
+                const bool      has_repeat = std::any_of(value.begin(), value.end(), [](const css_token& token) {
+                    return token.type == SQUARE_BLOCK ||
+                           (token.type == CV_FUNCTION && lowcase(token.name()) == "repeat");
+                });
+                if(!has_repeat && parse_grid_track_list(value, tracks) && !tracks.empty())
+                {
+                    add_parsed_property(name, property_value(tracks, important));
+                }
+            }
+            break;
+
+        case _grid_column_start_:
+        case _grid_column_end_:
+        case _grid_row_start_:
+        case _grid_row_end_:
+            {
+                grid_line line;
+                if(parse_grid_line(value, line))
+                {
+                    add_parsed_property(name, property_value(line, important));
+                }
+            }
+            break;
+
+        case _grid_area_:
+            {
+                grid_line lines[4];
+                size_t    count = 0;
+                auto      first = value.begin();
+                bool      valid = true;
+                for(auto token = value.begin(); token != value.end(); ++token)
+                {
+                    if(token->ch == '/')
+                    {
+                        if(count == 3 || !parse_grid_line(css_token_vector(first, token), lines[count]))
+                        {
+                            valid = false;
+                            break;
+                        }
+                        ++count;
+                        first = token + 1;
+                    }
+                }
+                if(valid && parse_grid_line(css_token_vector(first, value.end()), lines[count]))
+                {
+                    ++count;
+                    if(count < 2 && lines[0].name_only)
+                    {
+                        lines[1] = lines[0];
+                    }
+                    if(count < 3 && lines[0].name_only)
+                    {
+                        lines[2] = lines[0];
+                    }
+                    if(count < 4 && lines[1].name_only)
+                    {
+                        lines[3] = lines[1];
+                    }
+                    add_parsed_property(_grid_row_start_, property_value(lines[0], important));
+                    add_parsed_property(_grid_column_start_, property_value(lines[1], important));
+                    add_parsed_property(_grid_row_end_, property_value(lines[2], important));
+                    add_parsed_property(_grid_column_end_, property_value(lines[3], important));
+                }
+            }
+            break;
+
+        case _grid_column_:
+        case _grid_row_:
+            {
+                grid_placement placement;
+                if(parse_grid_placement(value, placement))
+                {
+                    const auto start = name == _grid_column_ ? _grid_column_start_ : _grid_row_start_;
+                    const auto end   = name == _grid_column_ ? _grid_column_end_ : _grid_row_end_;
+                    add_parsed_property(start, property_value(placement.start, important));
+                    add_parsed_property(end, property_value(placement.end, important));
+                }
+            }
+            break;
+
+        case _row_gap_:
+        case _column_gap_:
+            {
+                constexpr auto gap_keywords = split_css_values<1>("normal");
+                add_length_property(name, val, gap_keywords, f_length_percentage | f_positive, important);
+            }
+            break;
+
+        case _gap_:
+            {
+                constexpr auto gap_keywords = split_css_values<1>("normal");
+                css_length     gaps[2];
+                if(!value.empty() && value.size() <= 2 &&
+                   gaps[0].from_token(value[0], f_length_percentage | f_positive, gap_keywords) &&
+                   (value.size() == 1 || gaps[1].from_token(value[1], f_length_percentage | f_positive, gap_keywords)))
+                {
+                    add_parsed_property(_row_gap_, property_value(gaps[0], important));
+                    add_parsed_property(_column_gap_, property_value(value.size() == 1 ? gaps[0] : gaps[1], important));
+                }
             }
             break;
 
@@ -584,6 +1285,43 @@ namespace litehtml
             // TODO: parse it properly here
             str = get_repr(value, 0, -1, true);
             add_parsed_property(name, property_value(str, important));
+            break;
+
+        case _quotes_:
+            {
+                // https://drafts.csswg.org/css-content-3/#propdef-quotes
+                // auto | none | [<string> <string>]+
+                if(value.size() == 1)
+                {
+                    const auto ident = value[0].ident();
+                    if(ident == "auto" || ident == "none")
+                    {
+                        add_parsed_property(
+                            name, property_value(ident == "auto" ? css_quotes() : css_quotes::none(), important));
+                    }
+                    break;
+                }
+                if(value.size() < 2 || value.size() % 2 != 0)
+                {
+                    break; // value must contain one or more pairs of strings
+                }
+                std::vector<std::string> strings;
+                strings.reserve(value.size());
+                bool valid = true;
+                for(const auto& tok : value)
+                {
+                    if(tok.type != STRING)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    strings.push_back(tok.str());
+                }
+                if(valid)
+                {
+                    add_parsed_property(name, property_value(css_quotes::from_strings(std::move(strings)), important));
+                }
+            }
             break;
 
             //  ==================================  OTHER  ==================================
@@ -827,6 +1565,236 @@ namespace litehtml
         add_parsed_property(_id(_s(name) + "-width"), property_value(width, important));
         add_parsed_property(_id(_s(name) + "-style"), property_value(style, important));
         add_parsed_property(_id(_s(name) + "-color"), property_value(color, important));
+    }
+
+    // https://drafts.csswg.org/css-ui/#outline-color
+    // <color> | invert | auto
+    bool parse_outline_color(const css_token& tok, web_color& color, document_container* container)
+    {
+        if(tok.ident() == "invert" || tok.ident() == "auto")
+        {
+            color = web_color::current_color;
+            return true;
+        }
+        return parse_color(tok, color, container);
+    }
+
+    // https://drafts.csswg.org/css-ui/#outline-style
+    // auto | <line-style>
+    bool parse_outline_style(const css_token& tok, border_style& style)
+    {
+        if(tok.ident() == "auto")
+        {
+            style = border_style_auto;
+            return true;
+        }
+        return parse_keyword(tok, style, border_style_strings);
+    }
+
+    // https://drafts.csswg.org/css-ui/#outline
+    // <'outline-width'> || <'outline-style'> || <'outline-color'>
+    bool parse_outline_helper(const css_token_vector& tokens, document_container* container, css_length& width,
+                              border_style& style, web_color& color)
+    {
+        // initial values: https://developer.mozilla.org/en-US/docs/Web/CSS/outline#formal_definition
+        css_length   _width = border_width_medium_value;
+        border_style _style = border_style_none;
+        web_color    _color = web_color::current_color;
+
+        bool width_found = false;
+        bool style_found = false;
+        bool color_found = false;
+
+        for(const auto& token : tokens)
+        {
+            if(!width_found && parse_border_width(token, _width))
+            {
+                width_found = true;
+            } else if(!style_found && parse_outline_style(token, _style))
+            {
+                style_found = true;
+            } else if(!color_found && parse_outline_color(token, _color, container))
+            {
+                color_found = true;
+            } else
+            {
+                return false;
+            }
+        }
+
+        width = _width;
+        style = _style;
+        color = _color;
+        return true;
+    }
+
+    void style::parse_outline(const css_token_vector& tokens, bool important, document_container* container)
+    {
+        css_length   width;
+        border_style style;
+        web_color    color;
+
+        if(!parse_outline_helper(tokens, container, width, style, color))
+        {
+            return;
+        }
+
+        add_parsed_property(_outline_width_, property_value(width, important));
+        add_parsed_property(_outline_style_, property_value(style, important));
+        add_parsed_property(_outline_color_, property_value(color, important));
+    }
+
+    // columns = <'column-width'> || <'column-count'>
+    // https://drafts.csswg.org/css-multicol-1/#columns
+    void style::parse_columns(const css_token_vector& tokens, bool important)
+    {
+        constexpr auto auto_val = split_css_values<1>("auto");
+
+        if(tokens.empty() || tokens.size() > 2)
+        {
+            return;
+        }
+
+        css_length width = css_length::predef_value(0); // auto
+        css_length width_value;
+        int        count       = 0; // auto
+        int        count_value = 0;
+        bool       has_width   = false;
+        bool       has_count   = false;
+        bool       valid       = true;
+
+        for(const auto& token : tokens)
+        {
+            if(token.ident() == "auto")
+            {
+                // auto means whichever of the two is not set yet; both may be auto.
+            } else if(!has_count && token.type == NUMBER && token.n.number >= 1 && token.n.number <= max_column_count &&
+                      std::fabs(token.n.number - std::floor(token.n.number)) < 0.0001f)
+            {
+                count_value = static_cast<int>(token.n.number);
+                has_count   = true;
+            } else if(!has_width && width_value.from_token(token, f_length | f_positive, auto_val))
+            {
+                has_width = true;
+            } else
+            {
+                valid = false;
+                break;
+            }
+        }
+
+        // Both a length and an integer leave no room for a third value.
+        if(!valid || (has_width && has_count && tokens.size() > 2))
+        {
+            return;
+        }
+
+        if(has_width)
+        {
+            width = width_value;
+        }
+        if(has_count)
+        {
+            count = count_value;
+        }
+
+        add_parsed_property(_column_width_, property_value(width, important));
+        add_parsed_property(_column_count_, property_value(count, important));
+    }
+
+    // column-rule = <'column-rule-width'> || <'column-rule-style'> || <'column-rule-color'>
+    // https://drafts.csswg.org/css-multicol-1/#column-rule
+    void style::parse_column_rule(const css_token_vector& tokens, bool important, document_container* container)
+    {
+        css_length   width;
+        border_style style;
+        web_color    color;
+
+        if(!parse_border_helper(tokens, container, width, style, color))
+        {
+            return;
+        }
+
+        add_parsed_property(_column_rule_width_, property_value(width, important));
+        add_parsed_property(_column_rule_style_, property_value(style, important));
+        add_parsed_property(_column_rule_color_, property_value(color, important));
+    }
+
+    void style::parse_box_shadow(const css_token_vector& tokens, bool important, document_container* container)
+    {
+        size_vector   offsets;
+        length_vector blurs;
+        length_vector spreads;
+        color_vector  colors;
+        int_vector    positions;
+
+        auto layers = parse_comma_separated_list(tokens);
+        if(layers.empty())
+        {
+            return;
+        }
+
+        // `none` resets every longhand.
+        if(layers.size() == 1 && layers[0].size() == 1 && layers[0][0].ident() == "none")
+        {
+            add_parsed_property(_box_shadow_offset_, property_value(offsets, important));
+            add_parsed_property(_box_shadow_blur_, property_value(blurs, important));
+            add_parsed_property(_box_shadow_spread_, property_value(spreads, important));
+            add_parsed_property(_box_shadow_color_, property_value(colors, important));
+            add_parsed_property(_box_shadow_position_, property_value(positions, important));
+            return;
+        }
+
+        for(const auto& layer : layers)
+        {
+            css_length lengths[4];
+            int        count = 0;
+            web_color  color;
+            bool       has_color    = false;
+            bool       inset        = false;
+            bool       has_position = false;
+
+            for(const auto& token : layer)
+            {
+                if(!has_position && token.type == IDENT && is_one_of(token.ident(), "outset", "inset"))
+                {
+                    inset        = token.ident() == "inset";
+                    has_position = true;
+                    continue;
+                }
+                // The third length is the blur radius, which may not be negative.
+                css_length length;
+                if(count < 4 && length.from_token(token, count == 2 ? f_length | f_positive : f_length))
+                {
+                    lengths[count++] = length;
+                    continue;
+                }
+                if(!has_color && parse_color(token, color, container))
+                {
+                    has_color = true;
+                    continue;
+                }
+                // An invalid shadow invalidates the whole declaration.
+                return;
+            }
+
+            if(count < 2)
+            {
+                return;
+            }
+
+            offsets.emplace_back(lengths[0], lengths[1]);
+            blurs.emplace_back(count > 2 ? lengths[2] : css_length());
+            spreads.emplace_back(count > 3 ? lengths[3] : css_length());
+            colors.push_back(has_color ? color : web_color::current_color);
+            positions.push_back(inset ? 1 : 0);
+        }
+
+        add_parsed_property(_box_shadow_offset_, property_value(offsets, important));
+        add_parsed_property(_box_shadow_blur_, property_value(blurs, important));
+        add_parsed_property(_box_shadow_spread_, property_value(spreads, important));
+        add_parsed_property(_box_shadow_color_, property_value(colors, important));
+        add_parsed_property(_box_shadow_position_, property_value(positions, important));
     }
 
     bool parse_length(const css_token& tok, css_length& length, int options, css_values keywords)
@@ -1307,6 +2275,186 @@ namespace litehtml
         add_parsed_property(_background_size_, property_value(sizes, important));
     }
 
+    // mask = <mask-layer>#  https://drafts.csswg.org/css-masking-1/#propdef-mask
+    void style::parse_mask(const css_token_vector& tokens, const std::string& baseurl, bool important,
+                           document_container* container)
+    {
+        auto layers = parse_comma_separated_list(tokens);
+        if(layers.empty())
+        {
+            return;
+        }
+
+        std::vector<image> images;
+        length_vector      x_positions, y_positions;
+        size_vector        sizes;
+        int_vector         repeats, origins, clips, modes, composites;
+
+        for(const auto& layer_tokens : layers)
+        {
+            mask_layer_value layer;
+            if(!parse_mask_layer(layer_tokens, container, layer))
+            {
+                return;
+            }
+
+            images.push_back(layer.source);
+            x_positions.push_back(layer.position_x);
+            y_positions.push_back(layer.position_y);
+            sizes.push_back(layer.size);
+            repeats.push_back(layer.repeat);
+            origins.push_back(layer.origin);
+            clips.push_back(layer.clip);
+            modes.push_back(layer.mode);
+            composites.push_back(layer.composite);
+        }
+
+        add_parsed_property(_mask_image_, property_value(images, important));
+        add_parsed_property(_mask_image_baseurl_, property_value(baseurl, important));
+        add_parsed_property(_mask_position_x_, property_value(x_positions, important));
+        add_parsed_property(_mask_position_y_, property_value(y_positions, important));
+        add_parsed_property(_mask_size_, property_value(sizes, important));
+        add_parsed_property(_mask_repeat_, property_value(repeats, important));
+        add_parsed_property(_mask_origin_, property_value(origins, important));
+        add_parsed_property(_mask_clip_, property_value(clips, important));
+        add_parsed_property(_mask_mode_, property_value(modes, important));
+        add_parsed_property(_mask_composite_, property_value(composites, important));
+    }
+
+    // <mask-layer> = <mask-reference> || <position> [ / <bg-size> ]? || <repeat-style> ||
+    //   <geometry-box> || [ <geometry-box> | no-clip ] || <compositing-operator> || <masking-mode>
+    bool style::parse_mask_layer(const css_token_vector& tokens, document_container* container, mask_layer_value& layer)
+    {
+        bool image_found     = false;
+        bool position_found  = false;
+        bool repeat_found    = false;
+        bool origin_found    = false;
+        bool clip_found      = false;
+        bool composite_found = false;
+        bool mode_found      = false;
+
+        for(int i = 0; i < static_cast<int>(tokens.size()); i++)
+        {
+            if(!image_found && parse_bg_image(tokens[i], layer.source, container))
+            {
+                image_found = true;
+            } else if(!position_found &&
+                      parse_bg_position_size(tokens, i, layer.position_x, layer.position_y, layer.size))
+            {
+                position_found = true, i--;
+            } else if(!repeat_found && parse_keyword(tokens[i], layer.repeat, background_repeat_strings))
+            {
+                repeat_found = true;
+            }
+            // The first <geometry-box> sets both mask-origin and mask-clip. If mask-clip was already
+            // set to no-clip, the box only sets mask-origin.
+            else if(!origin_found && parse_keyword(tokens[i], layer.origin, mask_box_strings))
+            {
+                origin_found = true;
+                if(layer.clip != mask_box_no_clip)
+                {
+                    layer.clip = layer.origin;
+                }
+            } else if(!clip_found && tokens[i].ident() == "no-clip")
+            {
+                clip_found = true;
+                layer.clip = mask_box_no_clip;
+            }
+            // A second <geometry-box> sets mask-clip.
+            else if(!clip_found && parse_keyword(tokens[i], layer.clip, mask_box_strings))
+            {
+                clip_found = true;
+            } else if(!composite_found && parse_keyword(tokens[i], layer.composite, mask_composite_strings))
+            {
+                composite_found = true;
+            } else if(!mode_found && parse_keyword(tokens[i], layer.mode, mask_mode_strings))
+            {
+                mode_found = true;
+            } else
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void style::parse_mask_image(const css_token_vector& tokens, const std::string& baseurl, bool important,
+                                 document_container* container)
+    {
+        auto layers = parse_comma_separated_list(tokens);
+        if(layers.empty())
+        {
+            return;
+        }
+
+        std::vector<image> images;
+
+        for(const auto& layer : layers)
+        {
+            image image;
+            if(layer.size() != 1 || !parse_bg_image(layer[0], image, container))
+            {
+                return;
+            }
+            images.push_back(image);
+        }
+
+        add_parsed_property(_mask_image_, property_value(images, important));
+        add_parsed_property(_mask_image_baseurl_, property_value(baseurl, important));
+    }
+
+    void style::parse_mask_position(const css_token_vector& tokens, bool important)
+    {
+        auto layers = parse_comma_separated_list(tokens);
+        if(layers.empty())
+        {
+            return;
+        }
+
+        length_vector x_positions, y_positions;
+
+        for(const auto& layer : layers)
+        {
+            css_length x, y;
+            int        index = 0;
+            if(!parse_bg_position(layer, index, x, y, true) || index != static_cast<int>(layer.size()))
+            {
+                return;
+            }
+
+            x_positions.push_back(x);
+            y_positions.push_back(y);
+        }
+
+        add_parsed_property(_mask_position_x_, property_value(x_positions, important));
+        add_parsed_property(_mask_position_y_, property_value(y_positions, important));
+    }
+
+    void style::parse_mask_size(const css_token_vector& tokens, bool important)
+    {
+        auto layers = parse_comma_separated_list(tokens);
+        if(layers.empty())
+        {
+            return;
+        }
+
+        size_vector sizes;
+
+        for(const auto& layer : layers)
+        {
+            css_size size;
+            int      index = 0;
+            if(!parse_bg_size(layer, index, size) || index != static_cast<int>(layer.size()))
+            {
+                return;
+            }
+
+            sizes.push_back(size);
+        }
+
+        add_parsed_property(_mask_size_, property_value(sizes, important));
+    }
+
     bool parse_font_weight(const css_token& tok, css_length& weight)
     {
         if(auto idx = css_values(font_weight_strings).value_index(tok.ident()); idx.has_value())
@@ -1607,6 +2755,152 @@ namespace litehtml
         add_parsed_property(_text_emphasis_position_, property_value(val, important));
     }
 
+    void style::parse_grid(string_id name, const css_token_vector& value, bool important)
+    {
+        grid_track_list     rows;
+        grid_track_list     columns;
+        grid_track_list     auto_rows;
+        grid_track_list     auto_columns;
+        grid_template_areas template_areas;
+        auto_rows.append({grid_track_size{}});
+        auto_columns.append({grid_track_size{}});
+        grid_auto_flow flow  = grid_auto_flow_row;
+        bool           valid = value.size() == 1 && is_one_of(value[0].ident(), "none", "initial", "unset");
+        if(!valid)
+        {
+            auto slash =
+                std::find_if(value.begin(), value.end(), [](const css_token& token) { return token.ch == '/'; });
+            css_token_vector first(value.begin(), slash);
+            css_token_vector second(slash == value.end() ? slash : slash + 1, value.end());
+            const bool       has_area_strings =
+                std::any_of(first.begin(), first.end(), [](const css_token& token) { return token.type == STRING; });
+            if(has_area_strings)
+            {
+                css_token_vector area_tokens;
+                css_token_vector row_tokens;
+                auto             append_names = [&](const css_token& token) {
+                    if(!row_tokens.empty() && row_tokens.back().type == SQUARE_BLOCK)
+                    {
+                        row_tokens.back().value.insert(row_tokens.back().value.end(), token.value.begin(),
+                                                       token.value.end());
+                    } else
+                    {
+                        row_tokens.push_back(token);
+                    }
+                };
+                size_t index = 0;
+                valid        = true;
+                while(index < first.size())
+                {
+                    if(first[index].type == SQUARE_BLOCK)
+                    {
+                        append_names(first[index++]);
+                    }
+                    if(index == first.size() || first[index].type != STRING)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    area_tokens.push_back(first[index++]);
+                    if(index < first.size() && first[index].type != STRING && first[index].type != SQUARE_BLOCK)
+                    {
+                        if(first[index].type == CV_FUNCTION && lowcase(first[index].name()) == "repeat")
+                        {
+                            valid = false;
+                            break;
+                        }
+                        row_tokens.push_back(first[index++]);
+                    } else
+                    {
+                        row_tokens.emplace_back(IDENT, "auto");
+                    }
+                    if(index < first.size() && first[index].type == SQUARE_BLOCK)
+                    {
+                        append_names(first[index++]);
+                    }
+                }
+                if(valid)
+                {
+                    valid = parse_grid_template_areas(area_tokens, template_areas) &&
+                            parse_grid_track_list(row_tokens, rows) && rows.size() <= 1024;
+                }
+                if(valid && slash != value.end())
+                {
+                    const bool has_repeat = std::any_of(second.begin(), second.end(), [](const css_token& token) {
+                        return token.type == CV_FUNCTION && lowcase(token.name()) == "repeat";
+                    });
+                    valid                 = !has_repeat && parse_grid_track_list(second, columns) && !columns.empty() &&
+                                            columns.size() <= 1024;
+                }
+            } else if(slash != value.end())
+            {
+                auto parse_auto = [](const css_token_vector& tokens, grid_track_list& tracks, bool& dense) {
+                    size_t index    = 0;
+                    bool   has_flow = false;
+                    dense           = false;
+                    while(index < tokens.size())
+                    {
+                        const auto keyword = tokens[index].ident();
+                        if(keyword == "auto-flow" && !has_flow)
+                        {
+                            has_flow = true;
+                        } else if(keyword == "dense" && !dense)
+                        {
+                            dense = true;
+                        } else
+                        {
+                            break;
+                        }
+                        ++index;
+                    }
+                    if(!has_flow)
+                    {
+                        return false;
+                    }
+                    if(index == tokens.size())
+                    {
+                        return true;
+                    }
+                    css_token_vector sizes(tokens.begin() + static_cast<ptrdiff_t>(index), tokens.end());
+                    if(std::any_of(sizes.begin(), sizes.end(), [](const css_token& token) {
+                           return token.type == SQUARE_BLOCK ||
+                                  (token.type == CV_FUNCTION && lowcase(token.name()) == "repeat");
+                       }))
+                    {
+                        return false;
+                    }
+                    return parse_grid_track_list(sizes, tracks) && !tracks.empty();
+                };
+                bool dense = false;
+                if(name == _grid_ && parse_auto(first, auto_rows, dense))
+                {
+                    valid = parse_grid_track_list(second, columns) && columns.size() <= 1024;
+                    flow  = dense ? grid_auto_flow_row_dense : grid_auto_flow_row;
+                } else if(name == _grid_ && parse_auto(second, auto_columns, dense))
+                {
+                    valid = parse_grid_track_list(first, rows) && rows.size() <= 1024;
+                    flow  = dense ? grid_auto_flow_column_dense : grid_auto_flow_column;
+                } else
+                {
+                    valid = parse_grid_track_list(first, rows) && rows.size() <= 1024 &&
+                            parse_grid_track_list(second, columns) && columns.size() <= 1024;
+                }
+            }
+        }
+        if(valid)
+        {
+            add_parsed_property(_grid_template_rows_, property_value(rows, important));
+            add_parsed_property(_grid_template_columns_, property_value(columns, important));
+            add_parsed_property(_grid_template_areas_, property_value(template_areas, important));
+            if(name == _grid_)
+            {
+                add_parsed_property(_grid_auto_rows_, property_value(auto_rows, important));
+                add_parsed_property(_grid_auto_columns_, property_value(auto_columns, important));
+                add_parsed_property(_grid_auto_flow_, property_value(static_cast<int>(flow), important));
+            }
+        }
+    }
+
     // https://developer.mozilla.org/en-US/docs/Web/CSS/flex
     // https://drafts.csswg.org/css-flexbox/#flex-property
     // flex = none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]
@@ -1802,18 +3096,40 @@ namespace litehtml
         }
     }
 
+    std::vector<string_id> style::ordered_property_names() const
+    {
+        std::vector<std::pair<std::uint32_t, string_id>> ordered;
+        ordered.reserve(m_properties.size());
+        for(const auto& property : m_properties)
+        {
+            ordered.emplace_back(property.second.m_order, property.first);
+        }
+        std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        std::vector<string_id> names;
+        names.reserve(ordered.size());
+        for(const auto& item : ordered)
+        {
+            names.push_back(item.second);
+        }
+        return names;
+    }
+
     void style::add_parsed_property(string_id name, const property_value& propval)
     {
+        property_value value = propval;
+        value.m_order        = ++m_next_order;
+
         auto prop = m_properties.find(name);
         if(prop != m_properties.end())
         {
-            if(!prop->second.m_important || (propval.m_important && prop->second.m_important))
+            if(!prop->second.m_important || (value.m_important && prop->second.m_important))
             {
-                prop->second = propval;
+                prop->second = value;
             }
         } else
         {
-            m_properties[name] = propval;
+            m_properties[name] = value;
         }
     }
 
@@ -1831,18 +3147,28 @@ namespace litehtml
 
     void style::combine(const style& src)
     {
-        for(const auto& property : src.m_properties)
+        // Copy in declaration order so shorthands and longhands keep their cascade order.
+        for(const auto& name : src.ordered_property_names())
         {
-            add_parsed_property(property.first, property.second);
+            add_parsed_property(name, src.get_property(name));
         }
     }
 
-    const property_value& style::get_property(string_id name) const
+    const property_value* style::find_property(string_id name) const
     {
         auto it = m_properties.find(name);
         if(it != m_properties.end())
         {
-            return it->second;
+            return &it->second;
+        }
+        return nullptr;
+    }
+
+    const property_value& style::get_property(string_id name) const
+    {
+        if(const property_value* value = find_property(name))
+        {
+            return *value;
         }
         static property_value dummy;
         return dummy;
@@ -1876,8 +3202,8 @@ namespace litehtml
 
     // https://drafts.csswg.org/css-variables/#using-variables
     // var( <custom-property-name> , <declaration-value>? )
-    // returns true if one var() was substituted
-    // returns true if there was error or var() was not found
+    // The active dependency path detects cycles without rejecting repeated
+    // references to the same variable in independent calculation operands.
     bool subst_var(css_token_vector& tokens, const html_tag* el, std::set<string_id>& used_vars)
     {
         for(int i = 0; i < static_cast<int>(tokens.size()); i++)
@@ -1886,6 +3212,7 @@ namespace litehtml
             if(tok.type == CV_FUNCTION && lowcase(tok.name()) == "var")
             {
                 auto args = tok.value; // copy is intentional
+                remove_whitespace(args);
                 if(!check_var_syntax(args))
                 {
                     return false;
@@ -1894,55 +3221,130 @@ namespace litehtml
                 auto name = _id(args[0].name());
                 if(name in used_vars)
                 {
-                    return false; // dependency cycle  https://drafts.csswg.org/css-variables/#cycles
+                    return false;
                 }
-                used_vars.insert(name);
-
                 css_token_vector value;
-                if(el->get_custom_property(name, value))
+                bool             available = el->get_custom_property(name, value);
+                if(available)
                 {
-                    remove(tokens, i);
-                    insert(tokens, i, value);
-                } else // custom property not defined
+                    used_vars.insert(name);
+                    available = subst_var(value, el, used_vars);
+                    used_vars.erase(name);
+                }
+                if(!available)
                 {
                     if(args.size() == 1)
                     {
                         return false; // default value not provided
                     }
                     remove(args, 0, 2);
-                    remove(tokens, i);
-                    insert(tokens, i, args);
+                    value = std::move(args);
+                    if(!subst_var(value, el, used_vars))
+                    {
+                        return false;
+                    }
                 }
-                return true;
+                remove(tokens, i);
+                insert(tokens, i, value);
+                i += static_cast<int>(value.size()) - 1;
+                continue;
             }
-            if(tok.is_component_value() && subst_var(tok.value, el, used_vars))
+            if(tok.is_component_value() && !subst_var(tok.value, el, used_vars))
             {
-                return true;
+                return false;
             }
         }
-        return false;
+        return true;
     }
 
-    void subst_vars_(string_id name, css_token_vector& tokens, const html_tag* el)
+    bool subst_vars_(string_id name, css_token_vector& tokens, const html_tag* el)
     {
         std::set<string_id> used_vars = {name};
-        while(subst_var(tokens, el, used_vars))
-            ;
+        return subst_var(tokens, el, used_vars);
     }
 
     void style::subst_vars(const html_tag* el)
     {
-        for(auto& prop : m_properties)
+        std::vector<string_id> var_names;
+        var_names.reserve(m_properties.size());
+        for(const auto& property : m_properties)
         {
-            if(prop.second.m_has_var)
+            if(property.second.m_has_var)
             {
-                auto& value = prop.second.get<css_token_vector>();
-                subst_vars_(prop.first, value, el);
-                // re-adding the same property
-                // if it is a custom property it will be re-added as a css_token_vector
-                // if it is a standard css property it will be parsed and properly added as typed property
-                add_property(prop.first, value, "", prop.second.m_important, el->get_document()->container());
+                var_names.push_back(property.first);
             }
+        }
+
+        // Merges one resolved declaration. Values keep the cascade order they were declared with,
+        // so a shorthand expanded here cannot override a later longhand (for example
+        // `border: var(...) solid` must not override a later `border-color`).
+        const auto merge = [this](string_id name, property_value value, std::uint32_t order) {
+            value.m_order = order;
+
+            auto prop = m_properties.find(name);
+            if(prop == m_properties.end())
+            {
+                m_properties[name] = std::move(value);
+                return;
+            }
+            const bool wins =
+                prop->second.m_important != value.m_important ? value.m_important : order >= prop->second.m_order;
+            if(wins)
+            {
+                prop->second = std::move(value);
+            }
+        };
+
+        for(const auto& name : var_names)
+        {
+            auto prop = m_properties.find(name);
+            if(prop == m_properties.end() || !prop->second.m_has_var)
+            {
+                continue;
+            }
+
+            property_value      pending = prop->second;
+            const std::uint32_t order   = pending.m_order;
+            auto&               value   = pending.get<css_token_vector>();
+
+            if(!subst_vars_(name, value, el))
+            {
+                merge(name, property_value(invalid(), pending.m_important), order);
+                continue;
+            }
+            if(pending.m_var_shorthand)
+            {
+                style expanded;
+                expanded.add_property(*pending.m_var_shorthand, value, "", pending.m_important,
+                                      el->get_document()->container());
+                auto parsed = expanded.get_property(name);
+                if(parsed.m_has_var || parsed.is<invalid>())
+                {
+                    parsed = property_value(invalid(), pending.m_important);
+                }
+                merge(name, parsed, order);
+                continue;
+            }
+
+            style resolved;
+            resolved.add_property(name, value, "", pending.m_important, el->get_document()->container());
+            if(!resolved.m_properties.count(name) && !resolved.m_properties.empty())
+            {
+                // Shorthands such as margin are stored as their longhands. Keep every longhand at
+                // the shorthand's declaration order.
+                m_properties.erase(name);
+                for(const auto& longhand : resolved.ordered_property_names())
+                {
+                    merge(longhand, resolved.get_property(longhand), order);
+                }
+                continue;
+            }
+            auto parsed = resolved.get_property(name);
+            if(parsed.is<invalid>() || parsed.m_has_var)
+            {
+                parsed = property_value(invalid(), pending.m_important);
+            }
+            merge(name, parsed, order);
         }
     }
 

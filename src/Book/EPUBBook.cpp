@@ -591,10 +591,10 @@ BookFormatInfo EPUBBook::format_info() const
     if (!m_encrypted.empty()) info.features.push_back(bookfmt::kEncryption);
     bool has_js = false, has_css = false, has_font = false, cover_prop = false;
     for (const auto& m : m_ocf_pkg.manifest) {
-        if (m.href.ends_with(".js")) has_js = true;
-        if (m.href.ends_with(".css")) has_css = true;
-        if (m.href.ends_with(".ttf") || m.href.ends_with(".otf") ||
-            m.href.ends_with(".woff") || m.href.ends_with(".woff2")) has_font = true;
+        if (((m.href).size() >= 3 && (m.href).compare((m.href).size() - 3, 3, ".js") == 0)) has_js = true;
+        if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".css") == 0)) has_css = true;
+        if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttf") == 0) || ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".otf") == 0) ||
+            ((m.href).size() >= 5 && (m.href).compare((m.href).size() - 5, 5, ".woff") == 0) || ((m.href).size() >= 6 && (m.href).compare((m.href).size() - 6, 6, ".woff2") == 0)) has_font = true;
         if (m.properties.find("cover-image") != std::string::npos) cover_prop = true;
     }
     if (has_js) info.features.push_back(bookfmt::kScript);
@@ -644,7 +644,7 @@ bool EPUBBook::has_script()
 {
     for (auto& m:m_ocf_pkg.manifest)
     {
-        if (m.href.ends_with(".js")) { return true; }
+        if (((m.href).size() >= 3 && (m.href).compare((m.href).size() - 3, 3, ".js") == 0)) { return true; }
     }
     return false;
 }
@@ -653,10 +653,10 @@ bool EPUBBook::has_font()
 {
     for (auto& m : m_ocf_pkg.manifest)
     {
-        if (m.href.ends_with(".ttf") || 
-            m.href.ends_with(".otf") ||
-            m.href.ends_with(".woff") ||
-            m.href.ends_with(".woff2")) { return true; }
+        if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttf") == 0) || 
+            ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".otf") == 0) ||
+            ((m.href).size() >= 5 && (m.href).compare((m.href).size() - 5, 5, ".woff") == 0) ||
+            ((m.href).size() >= 6 && (m.href).compare((m.href).size() - 6, 6, ".woff2") == 0)) { return true; }
     }
     return false;
 }
@@ -665,7 +665,7 @@ bool EPUBBook::has_css()
 {
     for (auto& m : m_ocf_pkg.manifest)
     {
-        if (m.href.ends_with(".css")) { return true; }
+        if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".css") == 0)) { return true; }
     }
     return false;
 }

@@ -92,6 +92,28 @@ set(CORE_LITEHTML_SOURCES
     third_party/litehtml/src/web_color.cpp
 )
 
+# 2026-12-03 litehtml 升级至上游 master（a4df1a0，2026-12-01）：新增 CSS Grid、
+# 表单控件（button/input/select/textarea…）、内联 SVG、box-decoration-break、
+# mask/clipping 等源文件。上游为超集，无删除项。
+list(APPEND CORE_LITEHTML_SOURCES
+    third_party/litehtml/src/control_text_layout.cpp
+    third_party/litehtml/src/css_grid.cpp
+    third_party/litehtml/src/el_button.cpp
+    third_party/litehtml/src/el_form.cpp
+    third_party/litehtml/src/el_input.cpp
+    third_party/litehtml/src/el_label.cpp
+    third_party/litehtml/src/el_optgroup.cpp
+    third_party/litehtml/src/el_option.cpp
+    third_party/litehtml/src/el_select.cpp
+    third_party/litehtml/src/el_svg.cpp
+    third_party/litehtml/src/el_textarea.cpp
+    third_party/litehtml/src/grid_placement.cpp
+    third_party/litehtml/src/grid_sizing.cpp
+    third_party/litehtml/src/mask.cpp
+    third_party/litehtml/src/render_grid.cpp
+    third_party/litehtml/src/render_multicol.cpp
+)
+
 set(CORE_GUMBO_SOURCES
     third_party/litehtml/src/gumbo/src/attribute.c
     third_party/litehtml/src/gumbo/src/char_ref.c
@@ -156,7 +178,7 @@ target_link_libraries(core
 
 # vcxproj 语言标准：Book/SimpleReader=stdcpp20，litehtml/MML2SVG/ReadingRecorder=stdcpp17。
 # 合并进单个 core 后统一用 C++20（C++20 向上兼容 C++17；见 BUILD-CMAKE.md 已知差异）
-target_compile_features(core PUBLIC cxx_std_20)
+target_compile_features(core PUBLIC cxx_std_17)
 set_target_properties(core PROPERTIES C_STANDARD 11)
 
 # Linux：内嵌 gumbo 源码用 MSVC 专属 _stricmp/_strnicmp（litehtml.vcxproj 时代遗留）。
@@ -210,7 +232,9 @@ if(SIMPLEADER_JS_ENABLED)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     )
     target_link_libraries(sr_js PUBLIC qjs)
-    target_compile_features(sr_js PUBLIC cxx_std_20)
+    # quickjs-ng 的 JS_CFUNC_DEF 等宏用 C++20 指定初始化器，只能在 C++20 下展开。
+    # 该要求限定在 sr_js 内部（PRIVATE），不向 app_wx/core 传播，避免 litehtml 被抬回 C++20。
+    target_compile_features(sr_js PRIVATE cxx_std_20)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -232,7 +256,7 @@ endif()
 
 add_library(platform STATIC ${PLATFORM_SOURCES})
 target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
-target_compile_features(platform PUBLIC cxx_std_20)
+target_compile_features(platform PUBLIC cxx_std_17)
 # 崩溃 meta 静态字段编译期注入（版本/哈希/构建类型；构建时间取 __DATE__/__TIME__）。
 target_compile_definitions(platform PUBLIC
     SR_APP_VERSION="${PROJECT_VERSION}"

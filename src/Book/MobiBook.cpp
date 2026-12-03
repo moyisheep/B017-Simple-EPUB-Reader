@@ -2105,12 +2105,12 @@ namespace mobi {
         if (m_palm_doc_header.encryption_type != 0)
             info.features.push_back(bookfmt::kEncryption);
         for (const auto& m : m_ocf_package.manifest) {
-            if (m.href.ends_with(".css")) { info.features.push_back(bookfmt::kCss); break; }
+            if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".css") == 0)) { info.features.push_back(bookfmt::kCss); break; }
         }
         for (const auto& m : m_ocf_package.manifest) {
-            if (m.href.ends_with(".ttf") || m.href.ends_with(".otf") ||
-                m.href.ends_with(".ttc") || m.href.ends_with(".woff") ||
-                m.href.ends_with(".woff2")) {
+            if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttf") == 0) || ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".otf") == 0) ||
+                ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttc") == 0) || ((m.href).size() >= 5 && (m.href).compare((m.href).size() - 5, 5, ".woff") == 0) ||
+                ((m.href).size() >= 6 && (m.href).compare((m.href).size() - 6, 6, ".woff2") == 0)) {
                 info.features.push_back(bookfmt::kFont); break;
             }
         }
@@ -2471,9 +2471,9 @@ namespace mobi {
 
     bool MobiBook::has_font() {
         for (const auto& m : m_ocf_package.manifest) {
-            if (m.href.ends_with(".ttf") || m.href.ends_with(".otf") ||
-                m.href.ends_with(".ttc") || m.href.ends_with(".woff") ||
-                m.href.ends_with(".woff2")) {
+            if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttf") == 0) || ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".otf") == 0) ||
+                ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttc") == 0) || ((m.href).size() >= 5 && (m.href).compare((m.href).size() - 5, 5, ".woff") == 0) ||
+                ((m.href).size() >= 6 && (m.href).compare((m.href).size() - 6, 6, ".woff2") == 0)) {
                 return true;
             }
         }
@@ -2482,7 +2482,7 @@ namespace mobi {
 
     bool MobiBook::has_css() {
         for (const auto& m : m_ocf_package.manifest) {
-            if (m.href.ends_with(".css")) {
+            if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".css") == 0)) {
                 return true;
             }
         }

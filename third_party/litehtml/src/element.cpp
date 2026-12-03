@@ -3,6 +3,7 @@
 #include "document.h"
 #include "render_item.h"
 #include "render_flex.h"
+#include "render_grid.h"
 #include "render_inline.h"
 #include "render_table.h"
 #include "el_before_after.h"
@@ -20,7 +21,14 @@ namespace litehtml
     }
 
     element::element(const document::ptr& doc) :
-        m_doc(doc)
+        m_doc(doc),
+        m_css(std::make_shared<css_properties>())
+    {
+    }
+
+    element::element(const document::ptr& doc, std::shared_ptr<css_properties> css) :
+        m_doc(doc),
+        m_css(std::move(css))
     {
     }
 
@@ -57,12 +65,13 @@ namespace litehtml
     bool element::is_inline() const
     {
         return is_one_of(css().get_display(), display_inline, display_inline_table, display_inline_block,
-                         display_inline_text, display_inline_flex);
+                         display_inline_text, display_inline_flex, display_inline_grid);
     }
 
     bool element::is_inline_box() const
     {
-        return is_one_of(css().get_display(), display_inline_table, display_inline_block, display_inline_flex);
+        return is_one_of(css().get_display(), display_inline_table, display_inline_block, display_inline_flex,
+                         display_inline_grid);
     }
 
     bool element::is_ancestor(const ptr& el) const
@@ -87,7 +96,7 @@ namespace litehtml
 
     std::vector<std::tuple<std::string, std::string>> element::dump_get_attrs()
     {
-        return m_css.dump_get_attrs();
+        return m_css->dump_get_attrs();
     }
 
     void element::dump(dumper& cout)
@@ -116,6 +125,24 @@ namespace litehtml
         }
 
         cout.end_node();
+    }
+
+    void element::append_render_item(const std::shared_ptr<render_item>& parent_ri)
+    {
+        if(css().get_display() == display_none)
+        {
+            return;
+        }
+        if(css().get_display() == display_contents)
+        {
+            for(const auto& child : m_children)
+            {
+                child->append_render_item(parent_ri);
+            }
+        } else if(auto ri = create_render_item(parent_ri))
+        {
+            parent_ri->add_child(ri);
+        }
     }
 
     std::shared_ptr<render_item> element::create_render_item(const std::shared_ptr<render_item>& parent_ri)
@@ -151,25 +178,16 @@ namespace litehtml
         } else if(is_one_of(css().get_display(), display_flex, display_inline_flex))
         {
             ret = std::make_shared<render_item_flex>(shared_from_this());
+        } else if(is_one_of(css().get_display(), display_grid, display_inline_grid))
+        {
+            ret = std::make_shared<render_item_grid>(shared_from_this());
         }
         if(ret)
         {
-            if(is_one_of(css().get_display(), display_table, display_inline_table, display_table_caption,
-                         display_table_cell, display_table_column, display_table_column_group,
-                         display_table_footer_group, display_table_header_group, display_table_row,
-                         display_table_row_group))
-            {
-                get_document()->add_tabular(ret);
-            }
-
             ret->parent(parent_ri);
             for(const auto& el : m_children)
             {
-                auto ri = el->create_render_item(ret);
-                if(ri)
-                {
-                    ret->add_child(ri);
-                }
+                el->append_render_item(ret);
             }
         }
         return ret;
@@ -182,7 +200,7 @@ namespace litehtml
             if(used_style->m_selector->is_media_valid())
             {
                 int res = select(*(used_style->m_selector), true);
-                if((res == select_no_match && used_style->m_used) || (res == select_match && !used_style->m_used))
+                if((res == select_no_match && used_style->m_used) || (res != select_no_match && !used_style->m_used))
                 {
                     return true;
                 }
@@ -196,7 +214,27 @@ namespace litehtml
         m_renders.push_back(ri);
     }
 
-    bool element::find_styles_changes(const std::function<void(const position&)>& redraw_box)
+    void element::clear_renders()
+    {
+        m_renders.clear();
+        for(const auto& child : m_children)
+        {
+            child->clear_renders();
+        }
+    }
+
+    bool element::find_styles_changes(const std::function<void(const position&)>& redraw_box, bool* render_tree_changed)
+    {
+        styles_update update;
+        const bool    ret = find_styles_changes(redraw_box, update);
+        if(render_tree_changed)
+        {
+            *render_tree_changed = *render_tree_changed || update.render_tree_changed;
+        }
+        return ret;
+    }
+
+    bool element::find_styles_changes(const std::function<void(const position&)>& redraw_box, styles_update& update)
     {
         if(css().get_display() == display_inline_text)
         {
@@ -207,29 +245,91 @@ namespace litehtml
 
         if(requires_styles_update())
         {
-            auto process_boxes = [&](const std::shared_ptr<element>& el) {
+            const size_t  first_changed_render = update.changed_renders.size();
+            const pixel_t old_outline_extent   = css().outline_extent();
+
+            auto process_boxes = [&](const std::shared_ptr<element>& el, const auto& self) -> void {
                 for(const auto& weak_ri : el->m_renders)
                 {
                     auto ri = weak_ri.lock();
                     if(ri)
                     {
                         ri->get_rendering_boxes(redraw_box);
+                        update.changed_renders.push_back(ri);
+                    }
+                }
+                if(el->css().get_display() == display_contents)
+                {
+                    for(const auto& child : el->m_children)
+                    {
+                        self(child, self);
                     }
                 }
             };
-            process_boxes(shared_from_this());
-            for(auto& el : m_children)
+            process_boxes(shared_from_this(), process_boxes);
+            if(css().get_display() != display_contents)
             {
-                process_boxes(el);
+                for(const auto& el : m_children)
+                {
+                    process_boxes(el, process_boxes);
+                }
             }
 
+            update.changed_elements.push_back(shared_from_this());
+
+            const size_t old_children = m_children.size();
+            std::string  old_layout;
+            if(!update.layout_changed)
+            {
+                old_layout = css().layout_signature();
+            }
+
+            std::vector<std::pair<element::ptr, style_display>> old_displays;
+            if(!update.render_tree_changed)
+            {
+                const auto save_displays = [&](const auto& self, const element::ptr& el) -> void {
+                    old_displays.emplace_back(el, el->css().get_display());
+                    for(const auto& child : el->m_children)
+                    {
+                        self(self, child);
+                    }
+                };
+                save_displays(save_displays, shared_from_this());
+            }
             refresh_styles();
             compute_styles();
+
+            for(const auto& old_display : old_displays)
+            {
+                if(old_display.first->css().get_display() != old_display.second)
+                {
+                    update.render_tree_changed = true;
+                    break;
+                }
+            }
+            if(m_children.size() != old_children)
+            {
+                // ::before/::after elements can be added or removed by refresh_styles (content: none).
+                update.render_tree_changed = true;
+            }
+            if(!update.layout_changed && css().layout_signature() != old_layout)
+            {
+                update.layout_changed = true;
+            }
+            if(!update.render_tree_changed && css().outline_extent() != old_outline_extent)
+            {
+                // The outline is painted outside the element's boxes. The old area was reported above;
+                // also report the new outline area so a paint-only outline change is fully repainted.
+                for(size_t i = first_changed_render; i < update.changed_renders.size(); i++)
+                {
+                    update.changed_renders[i]->get_rendering_boxes(redraw_box);
+                }
+            }
             ret = true;
         }
         for(auto& el : m_children)
         {
-            if(el->find_styles_changes(redraw_box))
+            if(el->find_styles_changes(redraw_box, update))
             {
                 ret = true;
             }
@@ -255,19 +355,27 @@ namespace litehtml
 
     bool element::is_block_formatting_context() const
     {
-        if(m_css.get_display() == display_block)
+        // A multi-column container establishes an independent block formatting context.
+        // https://drafts.csswg.org/css-multicol-1/#the-multi-column-model
+        if(m_css->is_multicol_container())
         {
-            auto par = parent();
-            if(par && (par->css().get_display() == display_inline_flex || par->css().get_display() == display_flex))
+            return true;
+        }
+        if(m_css->get_display() == display_block)
+        {
+            auto par = layout_parent();
+            if(par && is_one_of(par->css().get_display(), display_inline_flex, display_flex, display_grid,
+                                display_inline_grid))
             {
                 return true;
             }
         }
-        if(m_css.get_display() == display_inline_block || m_css.get_display() == display_table_cell ||
-           m_css.get_display() == display_inline_flex || m_css.get_display() == display_flex ||
-           m_css.get_display() == display_table_caption || is_root() || m_css.get_float() != float_none ||
-           m_css.get_position() == element_position_absolute || m_css.get_position() == element_position_fixed ||
-           m_css.get_overflow() > overflow_visible)
+        if(m_css->get_display() == display_inline_block || m_css->get_display() == display_table_cell ||
+           m_css->get_display() == display_inline_flex || m_css->get_display() == display_flex ||
+           m_css->get_display() == display_grid || m_css->get_display() == display_inline_grid ||
+           m_css->get_display() == display_table_caption || is_root() || m_css->get_float() != float_none ||
+           m_css->get_position() == element_position_absolute || m_css->get_position() == element_position_fixed ||
+           m_css->get_overflow() > overflow_visible)
         {
             return true;
         }
@@ -477,7 +585,7 @@ namespace litehtml
     void        element::set_attr(const char* /*name*/, const char* /*val*/) LITEHTML_EMPTY_FUNC;
     void        element::remove_attr(const char* /*name*/) LITEHTML_EMPTY_FUNC;
     void        element::apply_stylesheet(const litehtml::css& /*stylesheet*/) LITEHTML_EMPTY_FUNC;
-    void        element::refresh_styles() LITEHTML_EMPTY_FUNC;
+    void        element::refresh_styles(bool /*recursive*/) LITEHTML_EMPTY_FUNC;
     void        element::on_click() LITEHTML_EMPTY_FUNC;
     void        element::compute_styles(bool /*recursive*/) LITEHTML_EMPTY_FUNC;
     const char* element::get_attr(const char* /*name*/, const char* def /*= 0*/) const LITEHTML_RETURN_FUNC(def);
@@ -488,16 +596,108 @@ namespace litehtml
     bool        element::is_break() const LITEHTML_RETURN_FUNC(false);
     bool        element::is_text() const LITEHTML_RETURN_FUNC(false);
 
+    bool               element::can_be_focused() const LITEHTML_RETURN_FUNC(false);
+    std::optional<int> element::tab_index() const
+    {
+        return std::nullopt;
+    }
+    bool element::is_inert() const
+    {
+        if(get_attr("inert"))
+        {
+            return true;
+        }
+        auto par = parent();
+        while(par)
+        {
+            if(par->get_attr("inert"))
+            {
+                return true;
+            }
+            par = par->parent();
+        }
+        return false;
+    }
+
+    bool element::is_checked() const
+    {
+        return get_attr("checked") != nullptr;
+    }
+
+    bool element::is_placeholder_shown() const
+    {
+        return false;
+    }
+
+    bool element::is_disabled() const
+    {
+        if(get_attr("disabled"))
+        {
+            return true;
+        }
+        for(auto par = parent(); par; par = par->parent())
+        {
+            if(par->tag() == _fieldset_ && par->get_attr("disabled"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    control_type element::get_control_type() const
+    {
+        return control_type::none;
+    }
+
+    pixel_t element::centered_text_line_height() const
+    {
+        return 0_px;
+    }
+
+    bool element::accepts_keyboard_input() const
+    {
+        switch(get_control_type())
+        {
+        case control_type::text:
+        case control_type::number:
+        case control_type::password:
+        case control_type::search:
+        case control_type::textarea:
+        case control_type::select:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    control_data element::get_control_data() const
+    {
+        return {};
+    }
+
+    bool element::update_focused(const control_data& /*data*/)
+    {
+        return false;
+    }
+
     bool element::on_mouse_over() LITEHTML_RETURN_FUNC(false);
     bool element::on_mouse_leave() LITEHTML_RETURN_FUNC(false);
     bool element::on_lbutton_down() LITEHTML_RETURN_FUNC(false);
-    bool element::on_lbutton_up(const bool /*is_click*/) LITEHTML_RETURN_FUNC(false);
-    bool element::set_pseudo_class(string_id /*cls*/, bool /*add*/) LITEHTML_RETURN_FUNC(false);
-    bool element::set_class(const char* /*pclass*/, bool /*add*/) LITEHTML_RETURN_FUNC(false);
-    bool element::is_replaced() const LITEHTML_RETURN_FUNC(false);
+    bool element::on_lbutton_down_at(pixel_t /*x*/, pixel_t /*y*/)
+    {
+        return on_lbutton_down();
+    }
+    bool    element::can_scroll_content(pixel_t /*dy*/) const LITEHTML_RETURN_FUNC(false);
+    pixel_t element::scroll_content(pixel_t /*dy*/) LITEHTML_RETURN_FUNC(0_px);
+    bool    element::on_lbutton_up(const bool /*is_click*/) LITEHTML_RETURN_FUNC(false);
+    bool    element::set_pseudo_class(string_id /*cls*/, bool /*add*/) LITEHTML_RETURN_FUNC(false);
+    bool    element::set_class(const char* /*pclass*/, bool /*add*/) LITEHTML_RETURN_FUNC(false);
+    bool    element::is_replaced() const LITEHTML_RETURN_FUNC(false);
     void element::draw(uint_ptr /*hdc*/, pixel_t /*x*/, pixel_t /*y*/, const position* /*clip*/,
-                       const std::shared_ptr<render_item>& /*ri*/) LITEHTML_EMPTY_FUNC;
+                       const clipping* /*clip_chain*/, const std::shared_ptr<render_item>& /*ri*/) LITEHTML_EMPTY_FUNC;
     void element::draw_background(uint_ptr /*hdc*/, pixel_t /*x*/, pixel_t /*y*/, const position* /*clip*/,
+                                  const clipping* /*clip_chain*/,
                                   const std::shared_ptr<render_item>& /*ri*/) LITEHTML_EMPTY_FUNC;
     void element::get_text(std::string& /*text*/) const LITEHTML_EMPTY_FUNC;
     void element::parse_attributes() LITEHTML_EMPTY_FUNC;

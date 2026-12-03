@@ -1061,7 +1061,7 @@ wxWindow* create_host(wxWindow* parent) {
         "page", "progress", "current", "format", "zoom", "font_size", "line_height",
         "doc_width", "time" };
     auto status_context_menu = []() {
-        constexpr int kMenuIdBase = wxID_HIGHEST + 100;
+        static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         wxMenu menu;
         wxMenuItem* title = menu.Append(wxID_ANY, tr_label("status.item.menu"));
         title->Enable(false);   // 标题性禁用项
@@ -1348,12 +1348,12 @@ wxWindow* create_host(wxWindow* parent) {
     // 不新造命令；纯 wxMenu 随平台主题渲染，无 Win32 专属分支。
     g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
         wxMenu menu;
-        const int idCopy  = wxID_HIGHEST + 10;
-        const int idOpen  = wxID_HIGHEST + 11;
-        const int idToc   = wxID_HIGHEST + 12;
-        const int idHome  = wxID_HIGHEST + 13;
-        const int idFind  = wxID_HIGHEST + 14;
-        const int idNight = wxID_HIGHEST + 15;
+        static constexpr int idCopy  = wxID_HIGHEST + 10;
+        static constexpr int idOpen  = wxID_HIGHEST + 11;
+        static constexpr int idToc   = wxID_HIGHEST + 12;
+        static constexpr int idHome  = wxID_HIGHEST + 13;
+        static constexpr int idFind  = wxID_HIGHEST + 14;
+        static constexpr int idNight = wxID_HIGHEST + 15;
 
         wxMenuItem* miCopy = menu.Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(!g_host.selection.empty());
@@ -1386,7 +1386,8 @@ wxWindow* create_host(wxWindow* parent) {
             const sel::Point p = doc_point_from_client(e);
             auto root = g_host.doc->root_render();
             auto el = root
-                ? root->get_element_by_point(p.x, p.y, e.GetX(), e.GetY(), nullptr)
+                // 新版 litehtml：命中测试增加 doc_x/doc_y（document.cpp 内部同传 x/y）。
+                ? root->get_element_by_point(p.x, p.y, e.GetX(), e.GetY(), p.x, p.y, nullptr)
                 : nullptr;
             while (el && !el->is_text()) el = el->parent();
             if (el) {
@@ -1434,10 +1435,10 @@ wxWindow* create_host(wxWindow* parent) {
             item.IsOk() ? g_host.toc->GetItemData(item) : nullptr);
 
         wxMenu menu;
-        const int idExpandAll   = wxID_HIGHEST + 1;
-        const int idCollapseAll = wxID_HIGHEST + 2;
-        const int idCopyTitle   = wxID_HIGHEST + 3;
-        const int idCopyLink    = wxID_HIGHEST + 4;
+        static constexpr int idExpandAll   = wxID_HIGHEST + 1;
+        static constexpr int idCollapseAll = wxID_HIGHEST + 2;
+        static constexpr int idCopyTitle   = wxID_HIGHEST + 3;
+        static constexpr int idCopyLink    = wxID_HIGHEST + 4;
         menu.Append(idExpandAll,   tr_label("menu.toc.expand_all"));
         menu.Append(idCollapseAll, tr_label("menu.toc.collapse_all"));
         menu.AppendSeparator();
@@ -1500,10 +1501,10 @@ wxWindow* create_host(wxWindow* parent) {
         if (idx < 0) return;
 
         wxMenu menu;
-        const int idClose = wxID_HIGHEST + 1;
-        const int idOthers = wxID_HIGHEST + 2;
-        const int idRight = wxID_HIGHEST + 3;
-        const int idCopy = wxID_HIGHEST + 4;
+        static constexpr int idClose = wxID_HIGHEST + 1;
+        static constexpr int idOthers = wxID_HIGHEST + 2;
+        static constexpr int idRight = wxID_HIGHEST + 3;
+        static constexpr int idCopy = wxID_HIGHEST + 4;
         menu.Append(idClose, tr_label("tab.close"));
         menu.Append(idOthers, tr_label("tab.close_others"));
         menu.Append(idRight, tr_label("tab.close_right"));
@@ -2625,7 +2626,7 @@ static void paged_prefetch_neighbors() {
     const auto b = std::static_pointer_cast<Book>(dj);
     const int n = static_cast<int>(b->get_spine().size());
     const int cur = g_host.cur_spine;
-    constexpr int kRadius = 3;
+    static constexpr int kRadius = 3;
     std::vector<std::string> fwd, back;
     for (int d = 1; d <= kRadius; ++d) {
         const int f = cur + d;

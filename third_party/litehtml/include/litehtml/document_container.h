@@ -5,8 +5,12 @@
 #include "web_color.h"
 #include "background.h"
 #include "borders.h"
+#include "box_shadow.h"
+#include "clipping.h"
+#include "controls.h"
 #include "element.h"
 #include "font_description.h"
+#include "mask.h"
 #include <memory>
 #include <functional>
 #include <string>
@@ -37,11 +41,11 @@ namespace litehtml
     // 首版不参与匹配/子集降级，见 docs/analysis/litehtml-standards-gap.md）。
     struct font_face_descriptor
     {
-        std::string                       family;       // font-family（归一化后首个族名）
-        std::vector<font_face_source>     sources;      // src 逗号列表，按序回退
-        std::string                       style;        // font-style: normal/italic/oblique
+        std::string                       family;        // font-family（归一化后首个族名）
+        std::vector<font_face_source>     sources;       // src 逗号列表，按序回退
+        std::string                       style;         // font-style: normal/italic/oblique
         std::string                       weight;        // font-weight: normal/bold/<number>
-        std::string                       display;      // font-display（保留，暂不参与行为）
+        std::string                       display;       // font-display（保留，暂不参与行为）
         std::string                       unicode_range; // unicode-range 原始值（保留，暂不子集匹配）
     };
 
@@ -56,28 +60,73 @@ namespace litehtml
     {
       public:
         virtual litehtml::uint_ptr create_font(const font_description& descr, const document* doc,
-                                               litehtml::font_metrics* fm)                                          = 0;
-        virtual void               delete_font(litehtml::uint_ptr hFont)                                            = 0;
-        virtual pixel_t            text_width(const char* text, litehtml::uint_ptr hFont)                           = 0;
+                                               litehtml::font_metrics* fm)                                       = 0;
+        virtual void               delete_font(litehtml::uint_ptr hFont)                                         = 0;
+        virtual pixel_t            text_width(const char* text, litehtml::uint_ptr hFont)                        = 0;
         virtual void               draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
-                                             litehtml::web_color color, const litehtml::position& pos)              = 0;
-        virtual pixel_t            pt_to_px(float pt) const                                                         = 0;
-        virtual pixel_t            get_default_font_size() const                                                    = 0;
-        virtual const char*        get_default_font_name() const                                                    = 0;
-        virtual void               draw_list_marker(litehtml::uint_ptr hdc, const litehtml::list_marker& marker)    = 0;
-        virtual void               load_image(const char* src, const char* baseurl, bool redraw_on_ready)           = 0;
-        virtual void               get_image_size(const char* src, const char* baseurl, litehtml::size& sz)         = 0;
+                                             litehtml::web_color color, const litehtml::position& pos,
+                                             const litehtml::clipping* clip)                                     = 0;
+        virtual pixel_t            pt_to_px(float pt) const                                                      = 0;
+        virtual pixel_t            get_default_font_size() const                                                 = 0;
+        virtual const char*        get_default_font_name() const                                                 = 0;
+        virtual void               draw_list_marker(litehtml::uint_ptr hdc, const litehtml::list_marker& marker,
+                                                    const litehtml::clipping* clip)                              = 0;
+        virtual void               load_image(const char* src, const char* baseurl, bool redraw_on_ready)        = 0;
+        virtual void               get_image_size(const char* src, const char* baseurl, litehtml::size& sz)      = 0;
         virtual void draw_image(litehtml::uint_ptr hdc, const background_layer& layer, const std::string& url,
-                                const std::string& base_url)                                                        = 0;
-        virtual void draw_solid_fill(litehtml::uint_ptr hdc, const background_layer& layer, const web_color& color) = 0;
+                                const std::string& base_url, const litehtml::clipping* clip)                     = 0;
+        virtual void draw_solid_fill(litehtml::uint_ptr hdc, const background_layer& layer, const web_color& color,
+                                     const litehtml::clipping* clip)                                             = 0;
         virtual void draw_linear_gradient(litehtml::uint_ptr hdc, const background_layer& layer,
-                                          const background_layer::linear_gradient& gradient)                        = 0;
+                                          const background_layer::linear_gradient& gradient,
+                                          const litehtml::clipping*                clip)                         = 0;
         virtual void draw_radial_gradient(litehtml::uint_ptr hdc, const background_layer& layer,
-                                          const background_layer::radial_gradient& gradient)                        = 0;
+                                          const background_layer::radial_gradient& gradient,
+                                          const litehtml::clipping*                clip)                         = 0;
         virtual void draw_conic_gradient(litehtml::uint_ptr hdc, const background_layer& layer,
-                                         const background_layer::conic_gradient& gradient)                          = 0;
+                                         const background_layer::conic_gradient& gradient,
+                                         const litehtml::clipping*               clip)                           = 0;
         virtual void draw_borders(litehtml::uint_ptr hdc, const litehtml::borders& borders,
-                                  const litehtml::position& draw_pos, bool root)                                    = 0;
+                                  const litehtml::position& draw_pos, bool root, const litehtml::clipping* clip) = 0;
+
+        // Draws one box shadow. `box` is the border box for outset shadows and the padding box for
+        // inset shadows; `radius` is the border radius of that box. `shadow` holds pixel offsets.
+        // An outset shadow paints outside the rounded `box` only and must be clipped out of it;
+        // an inset shadow paints inside the rounded `box`. Both must honour `clip`.
+        virtual void draw_box_shadow(litehtml::uint_ptr /*hdc*/, const litehtml::position& /*box*/,
+                                     const litehtml::border_radiuses& /*radius*/,
+                                     const litehtml::shadow_paint& /*shadow*/, const litehtml::clipping* /*clip*/)
+        {
+        }
+
+        // Opacity compositing (https://drafts.csswg.org/css-color-4/#propdef-opacity). litehtml
+        // calls push_opacity() before drawing everything an element paints (its own box and its
+        // whole subtree) when the computed opacity is less than 1, and pop_opacity() after it.
+        // The container must paint everything drawn between the two calls into an isolated surface
+        // and composite that surface onto the page with the given opacity. Calls nest, so nested
+        // layers multiply. A container that cannot composite may ignore both calls; such elements
+        // are then drawn fully opaque. Opacity never affects layout, hit testing or focus.
+        virtual void push_opacity(litehtml::uint_ptr /*hdc*/, float /*opacity*/) {}
+        virtual void pop_opacity(litehtml::uint_ptr /*hdc*/) {}
+
+        // CSS masking (https://drafts.csswg.org/css-masking-1/). litehtml calls push_mask() before
+        // drawing everything an element paints (its own box and its whole subtree) when the
+        // computed mask has at least one non-none layer, and pop_mask() after it. The container
+        // must paint everything drawn between the two calls into an isolated surface and composite
+        // that surface through the given mask layers. Layers are ordered from the topmost layer to
+        // the bottom one; each layer's composite operator combines it with the layers below it (the
+        // bottom layer's operator is ignored). A container that cannot composite masks may ignore
+        // both calls; masked elements are then drawn unmasked. Masking never affects layout, hit
+        // testing or focus.
+        virtual void push_mask(litehtml::uint_ptr /*hdc*/, const std::vector<mask_layer>& /*layers*/) {}
+        virtual void pop_mask(litehtml::uint_ptr /*hdc*/) {}
+
+        // Draw the dropdown marker of a one-line select (a down-pointing chevron) inside pos.
+        virtual void draw_combobox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
+                                          const litehtml::web_color& color, const litehtml::clipping* clip) = 0;
+        // Draw the check mark of a checked checkbox inside pos.
+        virtual void draw_checkbox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
+                                          const litehtml::web_color& color, const litehtml::clipping* clip) = 0;
 
         virtual void set_caption(const char* caption)                                                       = 0;
         virtual void set_base_url(const char* base_url)                                                     = 0;
@@ -87,15 +136,13 @@ namespace litehtml
         {
             return false;
         };
-        virtual void on_mouse_event(const litehtml::element::ptr& el, litehtml::mouse_event event)        = 0;
-        virtual void set_cursor(const char* cursor)                                                       = 0;
-        virtual void transform_text(std::string& text, litehtml::text_transform tt)                       = 0;
-        virtual void import_css(std::string& text, const std::string& url, std::string& baseurl)          = 0;
-        virtual void set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr_radius) = 0;
-        virtual void del_clip()                                                                           = 0;
-        virtual void get_viewport(litehtml::position& viewport) const                                     = 0;
+        virtual void on_mouse_event(const litehtml::element::ptr& el, litehtml::mouse_event event)    = 0;
+        virtual void set_cursor(const char* cursor)                                                   = 0;
+        virtual void transform_text(std::string& text, litehtml::text_transform tt)                   = 0;
+        virtual void import_css(std::string& text, const std::string& url, std::string& baseurl)      = 0;
+        virtual void get_viewport(litehtml::position& viewport) const                                 = 0;
         virtual litehtml::element::ptr create_element(const char* tag_name, const litehtml::string_map& attributes,
-                                                      const std::shared_ptr<litehtml::document>& doc)     = 0;
+                                                      const std::shared_ptr<litehtml::document>& doc) = 0;
 
         virtual void        get_media_features(litehtml::media_features& media) const       = 0;
         virtual void        get_language(std::string& language, std::string& culture) const = 0;
@@ -109,6 +156,61 @@ namespace litehtml
         // @font-face 钩子：样式表解析到一条合法 @font-face 时回调容器注册内嵌字体。
         // 默认空实现：未挂接字体加载的容器（离屏/测试）行为不变。baseurl 为当前 CSS 基址。
         virtual void on_font_face(const font_face_descriptor& /*face*/, const std::string& /*baseurl*/) {}
+
+        // Form controls integration. All of these functions have default implementations, so
+        // containers that do not support controls keep working.
+
+        // Called when the focused element changes. el is nullptr when the focus is removed.
+        // element_id is nullptr when the element has no id attribute. control_data contains the
+        // current state of the control: bool for checkbox/radio, text_control_data for text-like
+        // controls, select_control_data for select and monostate for other elements.
+        virtual void on_focus_change(const litehtml::element::ptr& /*el*/, const char* /*element_id*/,
+                                     litehtml::control_type /*type*/, const litehtml::control_data& /*data*/)
+        {
+        }
+
+        // Lets the container provide the authoritative text state of a text-like control. The
+        // control fills data with its cached state before the call; the container may replace it.
+        virtual void get_text_data(const litehtml::element::ptr& /*el*/, litehtml::text_control_data& /*data*/) {}
+
+        // Called when the value of a control changes (not when only the caret moves). The payload is
+        // bool for checkbox/radio, text_control_data for text-like controls and select_control_data
+        // for select.
+        virtual void on_change(const litehtml::element::ptr& /*el*/, const char* /*element_id*/,
+                               const litehtml::control_data& /*data*/)
+        {
+        }
+
+        // Called when a form is submitted.
+        virtual void on_submit(const litehtml::form_data& /*data*/) {}
+
+        // Requests the container to show the option list of a one-line select (dropdown). Listbox selects
+        // (multiple or size > 1) are rendered inline and select their rows directly, so they never call this.
+        // Returns true when the popup was shown; the container applies the chosen item with
+        // document::update_focused.
+        virtual bool show_select_popup(const litehtml::element::ptr& /*el*/, const char* /*element_id*/,
+                                       const litehtml::select_control_data& /*data*/)
+        {
+            return false;
+        }
+
+        // Inline SVG images (<svg> elements). litehtml passes the SVG source to svg_load(), which parses it
+        // and returns an opaque image id (0 on failure). svg_size() returns the intrinsic size in CSS pixels;
+        // svg_draw() paints the image scaled into pos. current_color is the computed CSS color of the element
+        // and should be used to resolve SVG currentColor values. A container that does not implement these
+        // callbacks leaves inline SVG elements blank.
+        virtual uint_ptr svg_load(const char* /*svg_code*/)
+        {
+            return 0;
+        }
+        virtual litehtml::size svg_size(uint_ptr /*svg_id*/)
+        {
+            return {};
+        }
+        virtual void svg_draw(uint_ptr /*hdc*/, uint_ptr /*svg_id*/, const litehtml::position& /*pos*/,
+                              const litehtml::web_color& /*current_color*/, const litehtml::clipping* /*clip*/)
+        {
+        }
 
       protected:
         virtual ~document_container() = default;

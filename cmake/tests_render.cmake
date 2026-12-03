@@ -28,7 +28,7 @@ target_include_directories(test_headless_render PRIVATE
 )
 target_compile_definitions(test_headless_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_headless_render PRIVATE core unofficial::skia::skia)
-target_compile_features(test_headless_render PRIVATE cxx_std_20)
+target_compile_features(test_headless_render PRIVATE cxx_std_17)
 add_test(NAME headless_render COMMAND test_headless_render
          ${SR_TESTDATA_DIR})
 target_compile_definitions(test_headless_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
@@ -55,7 +55,7 @@ target_include_directories(test_skia_render PRIVATE
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_skia_render PRIVATE core unofficial::skia::skia)
-target_compile_features(test_skia_render PRIVATE cxx_std_20)
+target_compile_features(test_skia_render PRIVATE cxx_std_17)
 add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
 target_compile_definitions(test_skia_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
@@ -76,8 +76,10 @@ target_include_directories(test_math_raster PRIVATE
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_math_raster PRIVATE unofficial::skia::skia platform lunasvg::lunasvg)
-target_compile_features(test_math_raster PRIVATE cxx_std_20)
+# 新版 litehtml 把 css_length::val() 从头文件 inline 移到 css_length.cpp，本目标
+# 自身只编 SkiaMetrics 而不带 litehtml 源集，需要链接 core 提供该符号。
+target_link_libraries(test_math_raster PRIVATE core unofficial::skia::skia platform lunasvg::lunasvg)
+target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
 # ---------------------------------------------------------------------------
@@ -100,7 +102,7 @@ target_include_directories(test_perf_baseline PRIVATE
 )
 target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_perf_baseline PRIVATE core unofficial::skia::skia)
-target_compile_features(test_perf_baseline PRIVATE cxx_std_20)
+target_compile_features(test_perf_baseline PRIVATE cxx_std_17)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
 endif()
@@ -128,7 +130,7 @@ target_include_directories(test_render_fixes PRIVATE
 )
 target_compile_definitions(test_render_fixes PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_render_fixes PRIVATE core unofficial::skia::skia platform)
-target_compile_features(test_render_fixes PRIVATE cxx_std_20)
+target_compile_features(test_render_fixes PRIVATE cxx_std_17)
 add_test(NAME render_fixes COMMAND test_render_fixes)
 
 # ---------------------------------------------------------------------------
@@ -153,7 +155,7 @@ target_include_directories(test_vertical_punct PRIVATE
 )
 target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_vertical_punct PRIVATE core unofficial::skia::skia platform)
-target_compile_features(test_vertical_punct PRIVATE cxx_std_20)
+target_compile_features(test_vertical_punct PRIVATE cxx_std_17)
 add_test(NAME vertical_punct COMMAND test_vertical_punct)
 
 find_package(Threads REQUIRED)
@@ -164,5 +166,5 @@ target_include_directories(test_platform_timer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
 )
 target_link_libraries(test_platform_timer PRIVATE platform Threads::Threads)
-target_compile_features(test_platform_timer PRIVATE cxx_std_20)
+target_compile_features(test_platform_timer PRIVATE cxx_std_17)
 add_test(NAME platform_timer COMMAND test_platform_timer)

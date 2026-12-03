@@ -173,7 +173,7 @@ int main()
         std::printf("      lone high surrogate: ours=%s ref=%s\n",
                     hex(ours).c_str(), hex(sys).c_str());
         check(ours == sys, "lone surrogate -> replacement char");
-        check(ours.starts_with("你"), "lone surrogate prefix kept");
+        check(((ours).compare(0, 3, "你") == 0), "lone surrogate prefix kept");
     }
     // 8. 空串 / 尾截断代理
     {

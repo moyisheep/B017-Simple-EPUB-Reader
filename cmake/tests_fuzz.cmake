@@ -5,7 +5,7 @@
 # ---- 大文件端到端：程序化生成 ≥40MB TXT / 数十 MB EPUB/CBZ + data/ 最大真实样本 ----
 add_executable(test_largefile_e2e src/Tests/test_largefile_e2e.cpp)
 target_link_libraries(test_largefile_e2e PRIVATE core)
-target_compile_features(test_largefile_e2e PRIVATE cxx_std_20)
+target_compile_features(test_largefile_e2e PRIVATE cxx_std_17)
 target_include_directories(test_largefile_e2e PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests)
@@ -15,7 +15,7 @@ add_test(NAME largefile_e2e COMMAND test_largefile_e2e
 # ---- 畸形声明 / 压缩比炸弹 / 长度域不符 / 悬空引用 fuzz ----
 add_executable(test_fuzz_parsers src/Tests/test_fuzz_parsers.cpp)
 target_link_libraries(test_fuzz_parsers PRIVATE core)
-target_compile_features(test_fuzz_parsers PRIVATE cxx_std_20)
+target_compile_features(test_fuzz_parsers PRIVATE cxx_std_17)
 target_include_directories(test_fuzz_parsers PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests)

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <map>
@@ -170,10 +171,10 @@ namespace litehtml
 
         void round()
         {
+            width  = std::round(right().value()) - std::round(x.value());
+            height = std::round(bottom().value()) - std::round(y.value());
             x      = std::round(x.value());
             y      = std::round(y.value());
-            width  = std::round(width.value());
-            height = std::round(height.value());
         }
 
         position& operator=(const size& sz)
@@ -353,6 +354,7 @@ namespace litehtml
             size_mode_exact_height      = 0x02,
             size_mode_content           = 0x04,
             size_mode_ignore_css_height = 0x08,
+            size_mode_measure_height    = 0x10,
         };
 
         struct typed_pixel
@@ -391,9 +393,22 @@ namespace litehtml
         typed_pixel height     = {0_px, cbc_value_type_auto}; // height of the containing block
         typed_pixel min_height = {0_px, cbc_value_type_none};
         typed_pixel max_height = {0_px, cbc_value_type_none};
+        // Percentage-height base after skipping eligible auto-height ancestors in quirks mode.
+        typed_pixel quirks_height = {0_px, cbc_value_type_auto};
 
-        int      context_idx = 0;
-        uint32_t size_mode   = size_mode_normal;
+        int                    context_idx = 0;
+        uint32_t               size_mode   = size_mode_normal;
+        std::optional<pixel_t> outline_percentage_width;
+
+        pixel_t outline_width() const
+        {
+            return outline_percentage_width.value_or(width.value);
+        }
+
+        const typed_pixel& height_for_percentages(document_mode mode) const
+        {
+            return height.type == cbc_value_type_auto && mode == quirks_mode ? quirks_height : height;
+        }
 
         containing_block_context new_width(pixel_t w, uint32_t _size_mode = size_mode_normal) const
         {
@@ -455,11 +470,12 @@ namespace litehtml
 
     enum select_result
     {
-        select_no_match           = 0x00,
-        select_match              = 0x01,
-        select_match_pseudo_class = 0x02,
-        select_match_with_before  = 0x10,
-        select_match_with_after   = 0x20,
+        select_no_match               = 0x00,
+        select_match                  = 0x01,
+        select_match_pseudo_class     = 0x02,
+        select_match_with_before      = 0x10,
+        select_match_with_after       = 0x20,
+        select_match_with_placeholder = 0x40,
     };
 
     template <class T> class def_value
@@ -626,7 +642,11 @@ namespace litehtml
                          // use a color lookup table, the value is zero.
         int monochrome;  // The number of bits per pixel in a monochrome frame buffer. If the device is not a monochrome
                          // device, the output device value will be 0.
-        pixel_t resolution; // The resolution of the output device (in DPI)
+        pixel_t       resolution;  // The resolution of the output device (in DPI)
+        media_hover   hover;       // Whether the primary pointing device can hover.
+        media_hover   any_hover;   // Whether any pointing device can hover.
+        media_pointer pointer;     // Accuracy of the primary pointing device.
+        media_pointer any_pointer; // Accuracy of any pointing device.
 
         media_features()
         {
@@ -639,6 +659,10 @@ namespace litehtml
             color_index   = 0;
             monochrome    = 0;
             resolution    = 0;
+            hover         = media_hover_none;
+            any_hover     = media_hover_none;
+            pointer       = media_pointer_none;
+            any_pointer   = media_pointer_none;
         }
     };
 

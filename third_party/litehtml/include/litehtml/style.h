@@ -3,10 +3,16 @@
 
 #include "background.h"
 #include "css_length.h"
+#include "css_grid.h"
 #include "css_position.h"
+#include "css_quotes.h"
 #include "css_tokenizer.h"
 #include "gradient.h"
+#include "mask.h"
 #include "web_color.h"
+#include <cstdint>
+#include <optional>
+#include <unordered_map>
 
 namespace litehtml
 {
@@ -18,11 +24,16 @@ namespace litehtml
     }; // "inherit" was specified as the value of this property
 
     struct property_value
-        : variant<invalid, inherit, int, int_vector, css_length, length_vector, float, web_color, std::vector<image>,
-                  std::string, std::vector<std::string>, size_vector, css_token_vector>
+        : variant<invalid, inherit, int, int_vector, css_length, length_vector, float, web_color, color_vector,
+                  std::vector<image>, std::string, std::vector<std::string>, size_vector, css_token_vector,
+                  grid_track_list, grid_track_size, grid_line, grid_template_areas, css_quotes>
     {
-        bool m_important = false;
-        bool m_has_var   = false; // css_token_vector, parsing is delayed because of var()
+        bool                     m_important = false;
+        bool                     m_has_var   = false; // css_token_vector, parsing is delayed because of var()
+        std::optional<string_id> m_var_shorthand;
+        // Declaration order within the style. It keeps shorthand/longhand cascade order when
+        // styles are combined and when var() declarations are parsed later.
+        std::uint32_t m_order = 0;
 
         property_value() = default;
         template <class T>
@@ -35,7 +46,21 @@ namespace litehtml
     };
 
     class html_tag;
-    using props_map = std::map<string_id, property_value>;
+    using props_map = std::unordered_map<string_id, property_value>;
+
+    // Parsed value of one <mask-layer> in the mask shorthand.
+    struct mask_layer_value
+    {
+        image      source;
+        css_length position_x{0, css_units_percentage};
+        css_length position_y{0, css_units_percentage};
+        css_size   size{css_length::predef_value(background_size_auto), css_length::predef_value(background_size_auto)};
+        background_repeat repeat    = background_repeat_repeat;
+        int               origin    = mask_box_border;
+        int               clip      = mask_box_border;
+        mask_mode         mode      = mask_mode_match_source;
+        mask_composite    composite = mask_composite_add;
+    };
 
     // represents a style block, eg. "color: black; display: inline"
     class style
@@ -46,6 +71,7 @@ namespace litehtml
 
       private:
         props_map                              m_properties;
+        std::uint32_t                          m_next_order = 0;
         static std::map<string_id, css_values> m_valid_values;
 
       public:
@@ -58,6 +84,7 @@ namespace litehtml
         void add_property(string_id name, const std::string& val, const std::string& baseurl = "",
                           bool important = false, document_container* container = nullptr);
 
+        const property_value* find_property(string_id name) const;
         const property_value& get_property(string_id name) const;
 
         bool empty() const
@@ -69,6 +96,7 @@ namespace litehtml
         void clear()
         {
             m_properties.clear();
+            m_next_order = 0;
         }
 
         void subst_vars(const html_tag* el);
@@ -89,10 +117,20 @@ namespace litehtml
         void parse_background_position(const css_token_vector& tokens, bool important);
         void parse_background_size(const css_token_vector& tokens, bool important);
 
+        void parse_mask(const css_token_vector& tokens, const std::string& baseurl, bool important,
+                        document_container* container);
+        bool parse_mask_layer(const css_token_vector& tokens, document_container* container, mask_layer_value& layer);
+        void parse_mask_image(const css_token_vector& tokens, const std::string& baseurl, bool important,
+                              document_container* container);
+        void parse_mask_position(const css_token_vector& tokens, bool important);
+        void parse_mask_size(const css_token_vector& tokens, bool important);
+
         void parse_border(const css_token_vector& tokens, bool important, document_container* container);
         void parse_border_side(string_id name, const css_token_vector& tokens, bool important,
                                document_container* container);
         void parse_border_radius(const css_token_vector& tokens, bool important);
+        void parse_outline(const css_token_vector& tokens, bool important, document_container* container);
+        void parse_box_shadow(const css_token_vector& tokens, bool important, document_container* container);
 
         bool parse_list_style_image(const css_token& tok, std::string& url);
         void parse_list_style(const css_token_vector& tokens, const std::string& baseurl, bool important);
@@ -109,10 +147,15 @@ namespace litehtml
         void parse_flex_flow(const css_token_vector& tokens, bool important);
         void parse_flex(const css_token_vector& tokens, bool important);
         void parse_align_self(string_id name, const css_token_vector& tokens, bool important);
+        void parse_grid(string_id name, const css_token_vector& tokens, bool important);
+        void parse_columns(const css_token_vector& tokens, bool important);
+        void parse_column_rule(const css_token_vector& tokens, bool important, document_container* container);
 
-        void add_parsed_property(string_id name, const property_value& propval);
+        std::vector<string_id> ordered_property_names() const;
+        void                   add_parsed_property(string_id name, const property_value& propval);
         void add_length_property(string_id name, const css_token& val, const css_values& keywords, int options,
                                  bool important);
+        void add_sizing_property(string_id name, const css_token& val, const css_values& keywords, bool important);
         template <class T> void add_four_properties(string_id top_name, T val[4], int n, bool important);
         void                    remove_property(string_id name, bool important);
     };

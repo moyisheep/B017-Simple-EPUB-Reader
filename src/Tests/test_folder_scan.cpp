@@ -48,10 +48,10 @@ int main()
     CHECK(all.size() == 3);
     bool hasEpub = false, hasMobi = false, hasTxt = false, hasJpg = false;
     for (const auto& p : all) {
-        if (p.ends_with("a.epub")) hasEpub = true;
-        if (p.ends_with("d.mobi")) hasMobi = true;
-        if (p.ends_with("b.txt")) hasTxt = true;
-        if (p.ends_with("c.jpg")) hasJpg = true;
+        if (((p).size() >= 6 && (p).compare((p).size() - 6, 6, "a.epub") == 0)) hasEpub = true;
+        if (((p).size() >= 6 && (p).compare((p).size() - 6, 6, "d.mobi") == 0)) hasMobi = true;
+        if (((p).size() >= 5 && (p).compare((p).size() - 5, 5, "b.txt") == 0)) hasTxt = true;
+        if (((p).size() >= 5 && (p).compare((p).size() - 5, 5, "c.jpg") == 0)) hasJpg = true;
     }
     CHECK(hasEpub && hasMobi && hasTxt && !hasJpg);
 

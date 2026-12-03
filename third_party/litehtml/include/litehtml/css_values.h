@@ -69,10 +69,10 @@ namespace litehtml
     // ==========================================================
     // CSS Property: display
     // ==========================================================
-    inline constexpr auto style_display_strings = split_css_values<18>(
+    inline constexpr auto style_display_strings = split_css_values<21>(
         "none;block;inline;inline-block;inline-table;list-item;table;table-caption;table-cell;table-column;"
         "table-column-group;table-footer-group;table-header-group;table-row;table-row-group;inline-text;flex;"
-        "inline-flex");
+        "inline-flex;grid;inline-grid;contents");
 
     enum style_display
     {
@@ -94,6 +94,9 @@ namespace litehtml
         display_inline_text,
         display_flex,
         display_inline_flex,
+        display_grid,
+        display_inline_grid,
+        display_contents,
     };
 
     // ==========================================================
@@ -263,7 +266,8 @@ namespace litehtml
         border_style_groove,
         border_style_ridge,
         border_style_inset,
-        border_style_outset
+        border_style_outset,
+        border_style_auto // only valid for outline-style
     };
 
     // ==========================================================
@@ -450,6 +454,55 @@ namespace litehtml
     };
 
     // ==========================================================
+    // CSS Property: mask-mode
+    // https://drafts.csswg.org/css-masking-1/#propdef-mask-mode
+    // ==========================================================
+    inline constexpr auto mask_mode_strings = split_css_values<3>("alpha;luminance;match-source");
+
+    enum mask_mode
+    {
+        mask_mode_alpha,
+        mask_mode_luminance,
+        mask_mode_match_source,
+    };
+
+    // ==========================================================
+    // CSS Property: mask-composite
+    // https://drafts.csswg.org/css-masking-1/#propdef-mask-composite
+    // ==========================================================
+    inline constexpr auto mask_composite_strings = split_css_values<4>("add;subtract;intersect;exclude");
+
+    enum mask_composite
+    {
+        mask_composite_add,
+        mask_composite_subtract,
+        mask_composite_intersect,
+        mask_composite_exclude,
+    };
+
+    // ==========================================================
+    // CSS Properties: mask-clip, mask-origin
+    // https://drafts.csswg.org/css-masking-1/#propdef-mask-clip
+    // https://drafts.csswg.org/css-masking-1/#propdef-mask-origin
+    // ==========================================================
+    inline constexpr auto mask_box_strings =
+        split_css_values<6>("border-box;padding-box;content-box;fill-box;stroke-box;view-box");
+    // mask-clip additionally accepts no-clip
+    inline constexpr auto mask_clip_strings =
+        split_css_values<7>("border-box;padding-box;content-box;fill-box;stroke-box;view-box;no-clip");
+
+    enum mask_box
+    {
+        mask_box_border,
+        mask_box_padding,
+        mask_box_content,
+        mask_box_fill,
+        mask_box_stroke,
+        mask_box_view,
+        mask_box_no_clip,
+    };
+
+    // ==========================================================
     // CSS Property: visibility
     // ==========================================================
     inline constexpr auto visibility_strings = split_css_values<3>("visible;hidden;collapse");
@@ -470,6 +523,28 @@ namespace litehtml
     {
         border_collapse_collapse,
         border_collapse_separate,
+    };
+
+    // ==========================================================
+    // CSS Property: table-layout
+    // ==========================================================
+    inline constexpr auto table_layout_strings = split_css_values<2>("auto;fixed");
+
+    enum table_layout
+    {
+        table_layout_auto,
+        table_layout_fixed,
+    };
+
+    // ==========================================================
+    // CSS Property: empty-cells
+    // ==========================================================
+    inline constexpr auto empty_cells_strings = split_css_values<2>("show;hide");
+
+    enum empty_cells
+    {
+        empty_cells_show,
+        empty_cells_hide,
     };
 
     // ==========================================================
@@ -516,6 +591,17 @@ namespace litehtml
     };
 
     // ==========================================================
+    // CSS Property: box-decoration-break
+    // ==========================================================
+    inline constexpr auto box_decoration_break_strings = split_css_values<2>("slice;clone");
+
+    enum box_decoration_break
+    {
+        box_decoration_break_slice,
+        box_decoration_break_clone,
+    };
+
+    // ==========================================================
     // CSS Property: box-sizing
     // ==========================================================
     inline constexpr auto box_sizing_strings = split_css_values<2>("content-box;border-box");
@@ -541,6 +627,21 @@ namespace litehtml
         media_type_print,
         media_type_screen,
         media_type_first_deprecated
+    };
+
+    // https://drafts.csswg.org/mediaqueries/#hover
+    enum media_hover
+    {
+        media_hover_none,
+        media_hover_hover
+    };
+
+    // https://drafts.csswg.org/mediaqueries/#pointer
+    enum media_pointer
+    {
+        media_pointer_none,
+        media_pointer_coarse,
+        media_pointer_fine
     };
 
     // ==========================================================
@@ -619,8 +720,8 @@ namespace litehtml
     // ==========================================================
     // CSS Property: flex-align-content
     // ==========================================================
-    inline constexpr auto flex_align_content_strings =
-        split_css_values<8>("flex-start;start;flex-end;end;center;space-between;space-around;stretch");
+    inline constexpr auto flex_align_content_strings = split_css_values<10>(
+        "flex-start;start;flex-end;end;center;space-between;space-around;stretch;normal;space-evenly");
 
     enum flex_align_content
     {
@@ -631,7 +732,21 @@ namespace litehtml
         flex_align_content_center,
         flex_align_content_space_between,
         flex_align_content_space_around,
-        flex_align_content_stretch
+        flex_align_content_stretch,
+        flex_align_content_normal,
+        flex_align_content_space_evenly
+    };
+
+    inline constexpr auto sizing_auto_strings = split_css_values<4>("auto;min-content;max-content;fit-content");
+    inline constexpr auto sizing_none_strings = split_css_values<4>("none;min-content;max-content;fit-content");
+
+    enum sizing_value
+    {
+        sizing_auto,
+        sizing_min_content,
+        sizing_max_content,
+        sizing_fit_content,
+        sizing_fit_content_function
     };
 
     // ==========================================================
@@ -657,6 +772,42 @@ namespace litehtml
     {
         caption_side_top,
         caption_side_bottom
+    };
+
+    // ==========================================================
+    // CSS Property: container-type
+    // ==========================================================
+    inline constexpr auto container_type_strings = split_css_values<4>("normal;none;size;inline-size");
+
+    enum container_type
+    {
+        container_type_normal,
+        container_type_none,
+        container_type_size,
+        container_type_inline_size,
+    };
+
+    // ==========================================================
+    // CSS Property: column-fill
+    // ==========================================================
+    inline constexpr auto column_fill_strings = split_css_values<3>("auto;balance;balance-all");
+
+    enum column_fill
+    {
+        column_fill_auto,
+        column_fill_balance,
+        column_fill_balance_all,
+    };
+
+    // ==========================================================
+    // CSS Property: column-span
+    // ==========================================================
+    inline constexpr auto column_span_strings = split_css_values<2>("none;all");
+
+    enum column_span
+    {
+        column_span_none,
+        column_span_all,
     };
 
     // ==========================================================

@@ -24,6 +24,7 @@
 #include "../Core/Breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "../Render/SkiaBackend.h"
+#include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "GenerationGate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
 #include <litehtml/render_item.h>
@@ -321,7 +322,9 @@ public:
         return m_->text_width(text, hFont);
     }
     void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos) override {
+                   litehtml::web_color color, const litehtml::position& pos,
+                   const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
         rt_->draw_text(hFont, text, nightcolor::remap(color, remap_enabled()), pos);
     }
@@ -333,7 +336,9 @@ public:
         // B8：正文默认族 = 用户选定族（g_cfg.font_name，TOML 持久化）；空值回退系统默认族。
         return !g_cfg.font_name.empty() ? g_cfg.font_name.c_str() : g_cfg.default_font_name.c_str();
     }
-    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                          const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
         litehtml::list_marker m = marker;
         m.color = nightcolor::remap(marker.color, remap_enabled());
@@ -384,7 +389,7 @@ public:
         if (!src || !*src || !book_) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
         const std::string key = base + "|" + src;
-        if (img_cache_.contains(key)) { img_touch(key); return; }
+        if ((img_cache_.find(key) != img_cache_.end())) { img_touch(key); return; }
 
         // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
         std::vector<std::uint8_t> bin;
@@ -441,7 +446,9 @@ public:
     }
 
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string& base_url) override {
+                    const std::string& url, const std::string& base_url,
+                    const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         if (url.empty() || !book_) return;
         const std::string base = !base_url.empty() ? base_url : book_->get_current_dir();
         const std::string key = base + "|" + url;
@@ -457,7 +464,9 @@ public:
                         it->second.w, it->second.h);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                         const litehtml::web_color& color) override {
+                         const litehtml::web_color& color,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         // N2：书内纯色卡片/段落底色随夜间反转（浅底 → 深底）；透明色原样透传。
         const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
         rt_->fill_rect(static_cast<float>(layer.border_box.x),
@@ -466,19 +475,27 @@ public:
                        static_cast<float>(layer.border_box.height), c);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::linear_gradient& g) override {
+                              const litehtml::background_layer::linear_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_linear_gradient(g, layer);
     }
     void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::radial_gradient& g) override {
+                              const litehtml::background_layer::radial_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_radial_gradient(g, layer);
     }
     void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                             const litehtml::background_layer::conic_gradient& g) override {
+                             const litehtml::background_layer::conic_gradient& g,
+                             const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_conic_gradient(g, layer);
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders,
-                      const litehtml::position& draw_pos, bool root) override {
+                      const litehtml::position& draw_pos, bool root,
+                      const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         // N2：四周边框色随夜间反转（复制一份，逐边 remap，不改 litehtml 入参）。
         litehtml::borders bd = borders;
         bd.left.color   = nightcolor::remap(bd.left.color, remap_enabled());
@@ -486,6 +503,30 @@ public:
         bd.right.color  = nightcolor::remap(bd.right.color, remap_enabled());
         bd.bottom.color = nightcolor::remap(bd.bottom.color, remap_enabled());
         rt_->draw_borders(bd, draw_pos, root);
+    }
+    // 新版 litehtml：表单控件的两个标记由容器绘制（最简几何，避免控件空白）。
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const float w = static_cast<float>(pos.width);
+        const float h = static_cast<float>(pos.height);
+        const float s = std::max(2.0f, std::min(w, h) * 0.22f);
+        rt_->fill_rect(static_cast<float>(pos.x) + (w - s * 2.0f) * 0.5f,
+                       static_cast<float>(pos.y) + (h - s) * 0.5f,
+                       s * 2.0f, s, c);
+    }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const float inset = std::max(2.0f, static_cast<float>(pos.width) * 0.22f);
+        rt_->fill_rect(static_cast<float>(pos.x) + inset,
+                       static_cast<float>(pos.y) + inset,
+                       static_cast<float>(pos.width) - inset * 2.0f,
+                       static_cast<float>(pos.height) - inset * 2.0f, c);
     }
     void set_caption(const char*) override {}
     // L1-b：文档基址记录（相对 href 解析口径；宿主导航侧另以 Book 当前目录为准）。
@@ -574,10 +615,6 @@ public:
         auto bin = book_->get_binary(base, url);
         if (!bin.empty()) text.assign(bin.begin(), bin.end());
     }
-    void set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr) override {
-        rt_->push_clip(pos, bdr);
-    }
-    void del_clip() override { rt_->pop_clip(); }
     void get_viewport(litehtml::position& client) const override {
         const float vw = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);
         client = { 0, 0, vw, static_cast<float>(h_) };

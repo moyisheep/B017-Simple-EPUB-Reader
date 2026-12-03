@@ -1,4 +1,5 @@
 #include "HeadlessRenderer.h"
+#include "LitehtmlClip.h"
 #include "../Engine/MathLayout.h"
 #include "SkiaBackend.h"
 #include "SkiaMetrics.h"
@@ -34,13 +35,17 @@ public:
         return m_->text_width(text, hFont);
     }
     void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos) override {
+                   litehtml::web_color color, const litehtml::position& pos,
+                   const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_text(hFont, text, color, pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override { return m_->get_default_font_size(); }
     const char* get_default_font_name() const override { return m_->get_default_font_name(); }
-    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                          const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_list_marker(marker);
     }
     // 图片三回调接线：字节由 provider 注入，解码/缓存在 SkiaRenderTarget（get_image），
@@ -58,32 +63,63 @@ public:
         }
     }
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string& /*base_url*/) override {
+                    const std::string& url, const std::string& /*base_url*/,
+                    const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         if (url.empty()) return;
         if (const ImageT* im = rt_->get_image(url))
             rt_->draw_image(layer, url, im->rgba.data(),
                             static_cast<std::size_t>(im->width) * 4, im->width, im->height);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                         const litehtml::web_color& color) override {
+                         const litehtml::web_color& color,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         // M-2：经 IRenderTarget 同名原语（软件实现仍按 border_box 矩形填充）
         rt_->draw_solid_fill(layer, color);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::linear_gradient& g) override {
+                              const litehtml::background_layer::linear_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_linear_gradient(g, layer);
     }
     void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::radial_gradient& g) override {
+                              const litehtml::background_layer::radial_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_radial_gradient(g, layer);
     }
     void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                             const litehtml::background_layer::conic_gradient& g) override {
+                             const litehtml::background_layer::conic_gradient& g,
+                             const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_conic_gradient(g, layer);
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders,
-                      const litehtml::position& draw_pos, bool root) override {
+                      const litehtml::position& draw_pos, bool root,
+                      const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_borders(borders, draw_pos, root);
+    }
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        const float s = std::max(2.0f, std::min(static_cast<float>(pos.width), static_cast<float>(pos.height)) * 0.22f);
+        rt_->fill_rect(static_cast<float>(pos.x) + (static_cast<float>(pos.width) - s * 2.0f) * 0.5f,
+                       static_cast<float>(pos.y) + (static_cast<float>(pos.height) - s) * 0.5f,
+                       s * 2.0f, s, color);
+    }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        const float inset = std::max(2.0f, static_cast<float>(pos.width) * 0.22f);
+        rt_->fill_rect(static_cast<float>(pos.x) + inset,
+                       static_cast<float>(pos.y) + inset,
+                       static_cast<float>(pos.width) - inset * 2.0f,
+                       static_cast<float>(pos.height) - inset * 2.0f, color);
     }
     void set_caption(const char*) override {}
     void set_base_url(const char*) override {}
@@ -93,10 +129,6 @@ public:
     void set_cursor(const char*) override {}
     void transform_text(std::string&, litehtml::text_transform) override {}
     void import_css(std::string&, const std::string&, std::string&) override {}
-    void set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr) override {
-        rt_->push_clip(pos, bdr);
-    }
-    void del_clip() override { rt_->pop_clip(); }
     void get_viewport(litehtml::position& client) const override {
         client = { 0, 0, static_cast<float>(w_), static_cast<float>(h_) };
     }

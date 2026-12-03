@@ -58,7 +58,7 @@ int main()
         navcount::inc_find_calls();
         check(navcount::find_calls_count() >= after, "counter monotonic non-decrease");
 
-        constexpr int kThreads = 4, kPer = 100;
+        static constexpr int kThreads = 4, kPer = 100;
         std::vector<std::thread> pool;
         for (int t = 0; t < kThreads; ++t)
             pool.emplace_back([]() {

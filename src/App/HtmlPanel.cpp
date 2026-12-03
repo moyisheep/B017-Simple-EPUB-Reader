@@ -5,6 +5,7 @@
 // （HeadlessRenderer.cpp:20 HeadlessDocContainerT 的教训）。
 // ============================================================
 #include "HtmlPanel.h"
+#include "../Render/LitehtmlClip.h"
 
 #include "../Render/SkiaBackend.h"
 #include "../Render/SkiaMetrics.h"
@@ -102,7 +103,9 @@ public:
         return metrics_->get_default_font_name();
     }
     void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos) override {
+                   litehtml::web_color color, const litehtml::position& pos,
+                   const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_text(hFont, text, color, pos);
     }
 
@@ -129,7 +132,9 @@ public:
                    litehtml::pixel_t(static_cast<float>(im->height)) };
     }
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string&) override {
+                    const std::string& url, const std::string&,
+                    const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         if (url.empty()) return;
         if (const DecodedImage* im = get_image(url))
             target_->draw_image(layer, url, im->rgba.data(),
@@ -138,34 +143,60 @@ public:
     }
 
     // ---- 矢量 / 裁剪：转发 IRenderTarget ----
-    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                          const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_list_marker(marker);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                         const litehtml::web_color& color) override {
+                         const litehtml::web_color& color,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_solid_fill(layer, color);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::linear_gradient& g) override {
+                              const litehtml::background_layer::linear_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_linear_gradient(g, layer);
     }
     void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::radial_gradient& g) override {
+                              const litehtml::background_layer::radial_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_radial_gradient(g, layer);
     }
     void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                             const litehtml::background_layer::conic_gradient& g) override {
+                             const litehtml::background_layer::conic_gradient& g,
+                             const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_conic_gradient(g, layer);
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders& bdrs,
-                      const litehtml::position& draw_pos, bool root) override {
+                      const litehtml::position& draw_pos, bool root,
+                      const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
         target_->draw_borders(bdrs, draw_pos, root);
     }
-    void set_clip(const litehtml::position& pos,
-                  const litehtml::border_radiuses& radius) override {
-        target_->push_clip(pos, radius);
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
+        const float s = std::max(2.0f, std::min(static_cast<float>(pos.width), static_cast<float>(pos.height)) * 0.22f);
+        target_->fill_rect(static_cast<float>(pos.x) + (static_cast<float>(pos.width) - s * 2.0f) * 0.5f,
+                           static_cast<float>(pos.y) + (static_cast<float>(pos.height) - s) * 0.5f,
+                           s * 2.0f, s, color);
     }
-    void del_clip() override { target_->pop_clip(); }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
+        const float inset = std::max(2.0f, static_cast<float>(pos.width) * 0.22f);
+        target_->fill_rect(static_cast<float>(pos.x) + inset,
+                           static_cast<float>(pos.y) + inset,
+                           static_cast<float>(pos.width) - inset * 2.0f,
+                           static_cast<float>(pos.height) - inset * 2.0f, color);
+    }
 
     // ---- 链接命中：记录 href 并回调宿主（无头断言可读 last_href）----
     void on_anchor_click(const char* url, const litehtml::element::ptr&) override {

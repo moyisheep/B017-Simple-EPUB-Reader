@@ -13,18 +13,25 @@ namespace litehtml
 {
 
     bool litehtml::background::get_layer(int idx, position pos, const element* el,
-                                         const std::shared_ptr<render_item>& ri, background_layer& layer) const
+                                         const std::shared_ptr<render_item>& ri, background_layer& layer,
+                                         const position* box_override) const
     {
         if(idx < 0 || idx >= get_layers_number())
         {
             return false;
         }
 
-        position content_box  = pos;
-        position padding_box  = pos;
-        padding_box          += ri->get_paddings();
-        position border_box   = padding_box;
-        border_box           += ri->get_borders();
+        position content_box = box_override ? *box_override : pos;
+        position padding_box = content_box;
+        if(!box_override)
+        {
+            padding_box += ri->get_paddings();
+        }
+        position border_box = padding_box;
+        if(!box_override)
+        {
+            border_box += ri->get_borders();
+        }
 
         layer.border_radius = el->css().get_borders().radius.calc_percents(border_box.width, border_box.height);
         layer.border_box    = border_box;
@@ -701,7 +708,7 @@ namespace litehtml
     }
 
     void litehtml::background::draw_layer(uint_ptr hdc, int idx, const background_layer& layer,
-                                          document_container* container) const
+                                          document_container* container, const clipping* clip) const
     {
         switch(get_layer_type(idx))
         {
@@ -710,7 +717,7 @@ namespace litehtml
                 auto color_layer = get_color_layer(idx);
                 if(color_layer)
                 {
-                    container->draw_solid_fill(hdc, layer, color_layer->color);
+                    container->draw_solid_fill(hdc, layer, color_layer->color, clip);
                 }
             }
             break;
@@ -720,7 +727,7 @@ namespace litehtml
                 auto image_layer = get_image_layer(idx);
                 if(image_layer)
                 {
-                    container->draw_image(hdc, layer, image_layer->url, image_layer->base_url);
+                    container->draw_image(hdc, layer, image_layer->url, image_layer->base_url, clip);
                 }
             }
             break;
@@ -730,7 +737,7 @@ namespace litehtml
                 auto gradient_layer = get_linear_gradient_layer(idx, layer);
                 if(gradient_layer)
                 {
-                    container->draw_linear_gradient(hdc, layer, *gradient_layer);
+                    container->draw_linear_gradient(hdc, layer, *gradient_layer, clip);
                 }
             }
             break;
@@ -740,7 +747,7 @@ namespace litehtml
                 auto gradient_layer = get_radial_gradient_layer(idx, layer);
                 if(gradient_layer)
                 {
-                    container->draw_radial_gradient(hdc, layer, *gradient_layer);
+                    container->draw_radial_gradient(hdc, layer, *gradient_layer, clip);
                 }
             }
             break;
@@ -750,7 +757,7 @@ namespace litehtml
                 auto gradient_layer = get_conic_gradient_layer(idx, layer);
                 if(gradient_layer)
                 {
-                    container->draw_conic_gradient(hdc, layer, *gradient_layer);
+                    container->draw_conic_gradient(hdc, layer, *gradient_layer, clip);
                 }
             }
             break;
@@ -857,15 +864,15 @@ namespace litehtml
     }
 
     // normalize length into value between 0 and 1
-    float normalize_length(css_length length, float line_len)
+    float normalize_length(const css_length& length, float line_len)
     {
-        if(length.units() == css_units_percentage)
+        if(length.units() == css_units_percentage && !length.is_expression())
         {
             return length.val() / 100.0f;
         }
         if(pixel_t(line_len) != 0_px)
         {
-            return length.val() / line_len;
+            return length.calc_percent(pixel_t(line_len)).value() / line_len;
         }
         return length.val();
     }

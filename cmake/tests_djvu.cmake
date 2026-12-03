@@ -17,7 +17,7 @@ target_include_directories(test_djvu_decode PRIVATE
     ${STB_INCLUDE_DIR}
 )
 target_link_libraries(test_djvu_decode PRIVATE core)
-target_compile_features(test_djvu_decode PRIVATE cxx_std_20)
+target_compile_features(test_djvu_decode PRIVATE cxx_std_17)
 
 # 编译期注入绝对路径：CTest 工作目录为构建树，样本与导出目录均不依赖 cwd。
 # 运行期仍可用 argv[1]/argv[2] 或 SR_TESTDATA_DIR/SR_TEST_OUT 覆盖（见测试 main）。

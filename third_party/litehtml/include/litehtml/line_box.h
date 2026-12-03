@@ -50,6 +50,7 @@ namespace litehtml
         pixel_t                      m_rendered_min_width;
         pixel_t                      m_items_top;
         pixel_t                      m_items_bottom;
+        bool                         m_has_items_height = false;
 
       public:
         explicit line_box_item(const std::shared_ptr<render_item>& element) :
@@ -86,14 +87,25 @@ namespace litehtml
         }
         virtual void y_shift(pixel_t shift);
 
+        // Moves only this item, without moving the boxes of the element it belongs to (a multi-column
+        // break can move one line of an inline element and leave the others in place).
+        virtual void shift(pixel_t dx, pixel_t dy)
+        {
+            position& p  = pos();
+            p.x         += dx;
+            p.y         += dy;
+        }
+
         void reset_items_height()
         {
             m_items_top = m_items_bottom = 0_px;
+            m_has_items_height           = false;
         }
         void add_item_height(pixel_t item_top, pixel_t item_bottom)
         {
-            m_items_top    = std::min(m_items_top, item_top);
-            m_items_bottom = std::max(m_items_bottom, item_bottom);
+            m_items_top        = m_has_items_height ? std::min(m_items_top, item_top) : item_top;
+            m_items_bottom     = m_has_items_height ? std::max(m_items_bottom, item_bottom) : item_bottom;
+            m_has_items_height = true;
         }
         pixel_t get_items_top() const
         {
@@ -169,6 +181,15 @@ namespace litehtml
 
     class line_box
     {
+        // An inline box (background/border rectangle) added to an element while finishing a line.
+        // The index addresses the box inside the element's inline boxes, so the box can be moved
+        // when only this line moves to another column.
+        struct inline_box_record
+        {
+            std::shared_ptr<render_item> element;
+            size_t                       index = 0;
+        };
+
         struct va_context
         {
             pixel_t        line_height;
@@ -186,13 +207,16 @@ namespace litehtml
         font_metrics      m_font_metrics;
         pixel_t           m_baseline;
         text_align        m_text_align;
+        document_mode     m_mode;
         pixel_t           m_min_width;
+        bool              m_has_cloned_inlines = false;
 
         std::list<std::unique_ptr<line_box_item>> m_items;
+        std::vector<inline_box_record>            m_inline_boxes;
 
       public:
         line_box(pixel_t top, pixel_t left, pixel_t right, const css_line_height_t& line_height, const font_metrics& fm,
-                 text_align align) :
+                 text_align align, document_mode mode) :
             m_top(top),
             m_left(left),
             m_right(right),
@@ -201,7 +225,8 @@ namespace litehtml
             m_default_line_height(line_height),
             m_font_metrics(fm),
             m_baseline(0),
-            m_text_align(align)
+            m_text_align(align),
+            m_mode(mode)
         {
         }
 
@@ -245,6 +270,8 @@ namespace litehtml
         pixel_t top_margin() const;
         pixel_t bottom_margin() const;
         void    y_shift(pixel_t shift);
+        // Moves the line and the inline boxes it added by (dx, dy).
+        void shift(pixel_t dx, pixel_t dy);
 
         std::list<std::unique_ptr<line_box_item>>  finish(bool                            last_box,
                                                           const containing_block_context& containing_block_size);
@@ -257,8 +284,8 @@ namespace litehtml
         }
 
       private:
+        pixel_t        clone_closing_width() const;
         bool           have_last_space() const;
-        bool           is_break_only() const;
         static pixel_t calc_va_baseline(const va_context& current, vertical_align va, const font_metrics& new_font,
                                         pixel_t top, pixel_t bottom);
     };

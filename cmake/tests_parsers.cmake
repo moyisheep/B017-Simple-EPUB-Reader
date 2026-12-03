@@ -12,7 +12,7 @@ add_executable(test_mathml_to_tex
 target_include_directories(test_mathml_to_tex PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
 )
-target_compile_features(test_mathml_to_tex PRIVATE cxx_std_20)
+target_compile_features(test_mathml_to_tex PRIVATE cxx_std_17)
 add_test(NAME mathml_to_tex COMMAND test_mathml_to_tex)
 
 # A5-4：EPUB 字体混淆（IDPF/Adobe）XOR 解密回归（头文件纯算法，无外部依赖）。
@@ -22,7 +22,7 @@ add_executable(test_font_obfuscation
 target_include_directories(test_font_obfuscation PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
-target_compile_features(test_font_obfuscation PRIVATE cxx_std_20)
+target_compile_features(test_font_obfuscation PRIVATE cxx_std_17)
 add_test(NAME font_obfuscation COMMAND test_font_obfuscation)
 
 # A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
@@ -32,13 +32,13 @@ add_executable(test_media_fallback
 target_include_directories(test_media_fallback PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
-target_compile_features(test_media_fallback PRIVATE cxx_std_20)
+target_compile_features(test_media_fallback PRIVATE cxx_std_17)
 add_test(NAME media_fallback COMMAND test_media_fallback)
 
 if(WIN32)
 add_executable(test_hardening src/Tests/test_hardening.cpp)
 target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
-target_compile_features(test_hardening PRIVATE cxx_std_20)
+target_compile_features(test_hardening PRIVATE cxx_std_17)
 add_test(NAME hardening COMMAND test_hardening)
 # hardcode-fix：utf8_clip 断言引用 plat::utf8_to_utf16（platform 层函数），需链接 platform。
 target_link_libraries(test_hardening PRIVATE platform)
@@ -47,7 +47,7 @@ target_link_libraries(test_hardening PRIVATE platform)
 add_executable(debt_s2_probe src/Tests/debt_s2_probe.cpp)
 target_include_directories(debt_s2_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_link_libraries(debt_s2_probe PRIVATE core)
-target_compile_features(debt_s2_probe PRIVATE cxx_std_20)
+target_compile_features(debt_s2_probe PRIVATE cxx_std_17)
 
 # ---------------------------------------------------------------------------
 # 多格式书籍 + 渲染集成回归：fixture 驱动（sample.txt/html/mobi/chm/cbr/djvu/pdf，
@@ -80,7 +80,7 @@ target_include_directories(test_formats_and_render PRIVATE
 )
 target_compile_definitions(test_formats_and_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_formats_and_render PRIVATE core unofficial::skia::skia)
-target_compile_features(test_formats_and_render PRIVATE cxx_std_20)
+target_compile_features(test_formats_and_render PRIVATE cxx_std_17)
 add_test(NAME formats_and_render COMMAND test_formats_and_render
          ${SR_TESTDATA_DIR}/fixtures)
 endif()
@@ -107,7 +107,7 @@ set(SR_PARSER_TESTS
 foreach(_t IN LISTS SR_PARSER_TESTS)
     add_executable(${_t} src/Tests/${_t}.cpp)
     target_link_libraries(${_t} PRIVATE core)
-    target_compile_features(${_t} PRIVATE cxx_std_20)
+    target_compile_features(${_t} PRIVATE cxx_std_17)
     target_include_directories(${_t} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests)

@@ -110,7 +110,8 @@ public:
         return m_->text_width(text, hFont);
     }
     void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos) override {
+                   litehtml::web_color color, const litehtml::position& pos,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->draw_text(hFont, text, color, pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
@@ -118,7 +119,8 @@ public:
         return static_cast<litehtml::pixel_t>(g_cfg.font_size);
     }
     const char* get_default_font_name() const override { return g_cfg.default_font_name.c_str(); }
-    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->draw_list_marker(marker);
     }
 
@@ -126,7 +128,7 @@ public:
         if (!src || !*src || !book_) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
         const std::string key = base + "|" + src;
-        if (img_cache_.contains(key)) return;
+        if ((img_cache_.find(key) != img_cache_.end())) return;
 
         auto bin = book_->get_binary(base, src);
         DecodedImg img;
@@ -174,7 +176,8 @@ public:
     }
 
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string& base_url) override {
+                    const std::string& url, const std::string& base_url,
+                          const litehtml::clipping* /*clip*/) override {
         if (url.empty() || !book_) return;
         const std::string base = !base_url.empty() ? base_url : book_->get_current_dir();
         const std::string key = base + "|" + url;
@@ -186,28 +189,37 @@ public:
                         it->second.w, it->second.h);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                         const litehtml::web_color& color) override {
+                         const litehtml::web_color& color,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->fill_rect(static_cast<float>(layer.border_box.x),
                        static_cast<float>(layer.border_box.y),
                        static_cast<float>(layer.border_box.width),
                        static_cast<float>(layer.border_box.height), color);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::linear_gradient& g) override {
+                              const litehtml::background_layer::linear_gradient& g,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->draw_linear_gradient(g, layer);
     }
     void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                              const litehtml::background_layer::radial_gradient& g) override {
+                              const litehtml::background_layer::radial_gradient& g,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->draw_radial_gradient(g, layer);
     }
     void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                             const litehtml::background_layer::conic_gradient& g) override {
+                             const litehtml::background_layer::conic_gradient& g,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->draw_conic_gradient(g, layer);
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders,
-                      const litehtml::position& draw_pos, bool root) override {
+                      const litehtml::position& draw_pos, bool root,
+                          const litehtml::clipping* /*clip*/) override {
         rt_->draw_borders(borders, draw_pos, root);
     }
+        void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position&,
+                                  const litehtml::web_color&, const litehtml::clipping*) override {}
+        void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position&,
+                                  const litehtml::web_color&, const litehtml::clipping*) override {}
     void set_caption(const char*) override {}
     void set_base_url(const char*) override {}
     void link(const std::shared_ptr<litehtml::document>&, const litehtml::element::ptr&) override {}
@@ -221,10 +233,6 @@ public:
         auto bin = book_->get_binary(base, url);
         if (!bin.empty()) text.assign(bin.begin(), bin.end());
     }
-    void set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr) override {
-        rt_->push_clip(pos, bdr);
-    }
-    void del_clip() override { rt_->pop_clip(); }
     void get_viewport(litehtml::position& client) const override {
         client = { 0, 0, static_cast<float>(w_), static_cast<float>(h_) };
     }

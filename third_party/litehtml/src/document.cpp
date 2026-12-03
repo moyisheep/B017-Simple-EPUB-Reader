@@ -3,21 +3,32 @@
 #include "document_container.h"
 #include "el_anchor.h"
 #include "el_base.h"
+#include "el_before_after.h"
 #include "el_body.h"
 #include "el_break.h"
+#include "el_button.h"
+#include "el_form.h"
 #include "el_cdata.h"
 #include "el_comment.h"
 #include "el_div.h"
+#include "element.h"
 #include "el_font.h"
 #include "el_image.h"
+#include "el_input.h"
+#include "el_label.h"
 #include "el_link.h"
+#include "el_optgroup.h"
+#include "el_option.h"
 #include "el_para.h"
 #include "el_script.h"
+#include "el_select.h"
 #include "el_space.h"
 #include "el_style.h"
+#include "el_svg.h"
 #include "el_table.h"
 #include "el_td.h"
 #include "el_text.h"
+#include "el_textarea.h"
 #include "el_title.h"
 #include "el_tr.h"
 #include "gumbo.h"
@@ -27,26 +38,48 @@
 #include "render_table.h"
 #include "stylesheet.h"
 #include "types.h"
-
-#include <mutex>
-#include <unordered_map>
+#include <algorithm>
+#include <map>
+#include <vector>
 
 namespace litehtml
 {
 
-    // A5-3（litehtml 授权例外）：master CSS 文档级单例。同一 master_styles 字符串只
-    // 解析一次，后续文档浅拷贝共享已解析选择器/样式（shared_ptr 持有、解析后不可变），
-    // 避免每章重复构造默认样式表。媒体列表在 apply 阶段按文档各自登记，不随表共享。
-    std::mutex& g_master_css_mutex()
+    namespace
     {
-        static std::mutex mtx;
-        return mtx;
-    }
-    std::unordered_map<std::string, css>& g_master_css_cache()
-    {
-        static std::unordered_map<std::string, css> cache;
-        return cache;
-    }
+        // Focus navigation order: positive tabindex values first in ascending order, then the elements
+        // with tabindex 0 or without an explicit tabindex in document order.
+        int focus_order_index(const element::ptr& el)
+        {
+            const auto tab_index = el->tab_index();
+            return tab_index && *tab_index > 0 ? *tab_index : 0;
+        }
+
+        // Returns the exact source text of an element, including its end tag. Gumbo keeps offsets into
+        // the parsed buffer, so the SVG markup can be replayed to the container without reserializing
+        // the element tree.
+        std::string get_source_text(const GumboNode* node, const std::string& source)
+        {
+            const auto& element = node->v.element;
+            if(!element.original_tag.data || element.start_pos.offset >= source.size())
+            {
+                return {};
+            }
+
+            size_t end = element.start_pos.offset + element.original_tag.length;
+            if(element.original_end_tag.data && element.original_end_tag.length &&
+               element.end_pos.offset >= element.start_pos.offset)
+            {
+                end = element.end_pos.offset + element.original_end_tag.length;
+            }
+            end = std::min(end, source.size());
+            if(end <= element.start_pos.offset)
+            {
+                return {};
+            }
+            return source.substr(element.start_pos.offset, end - element.start_pos.offset);
+        }
+    } // namespace
 
     document::document(document_container* container)
     {
@@ -90,7 +123,7 @@ namespace litehtml
 
         // Create litehtml::elements.
         elements_list root_elements;
-        doc->create_node(output->root, root_elements, true, true);
+        doc->create_node(output->root, root_elements, true, true, &doc->m_text);
         element::ptr root;
         if(!root_elements.empty())
         {
@@ -127,21 +160,13 @@ namespace litehtml
 
         if(master_styles != "")
         {
-            std::lock_guard<std::mutex> lk(g_master_css_mutex());
-            auto& cache = g_master_css_cache();
-            auto it = cache.find(master_styles);
-            if(it == cache.end())
-            {
-                css parsed;
-                parsed.parse_css_stylesheet(master_styles, "", shared_from_this());
-                parsed.sort_selectors();
-                m_master_css = parsed;
-                cache.emplace(master_styles, std::move(parsed));
-            }
-            else
-            {
-                m_master_css = it->second;   // 浅拷贝：选择器/样式 shared_ptr 共享
-            }
+            m_master_css.parse_css_stylesheet(master_styles, "", shared_from_this());
+            m_master_css.sort_selectors();
+        }
+        if(m_mode == quirks_mode)
+        {
+            m_master_css.parse_css_stylesheet(std::string(quirks_css), "", shared_from_this());
+            m_master_css.sort_selectors();
         }
         if(user_styles != "")
         {
@@ -189,20 +214,9 @@ namespace litehtml
             // Initialize element::m_css
             m_root->compute_styles();
 
-            // Create rendering tree
-            m_root_render = m_root->create_render_item(nullptr);
+            resolve_generated_quotes();
 
-            // Now the m_tabular_elements is filled with tabular elements.
-            // We have to check the tabular elements for missing table elements
-            // and create the anonymous boxes in visual table layout
-            fix_tables_layout();
-
-            // Finally initialize elements
-            // init() returns pointer to the render_init element because it can change its type
-            if(m_root_render)
-            {
-                m_root_render = m_root_render->init();
-            }
+            rebuild_render_tree();
         }
     }
 
@@ -339,7 +353,8 @@ namespace litehtml
         return output;
     }
 
-    void document::create_node(void* gnode, elements_list& elements, bool parseTextNode, bool process_root)
+    void document::create_node(void* gnode, elements_list& elements, bool parseTextNode, bool process_root,
+                               const std::string* source)
     {
         auto* node = static_cast<GumboNode*>(gnode);
         switch(node->type)
@@ -375,6 +390,13 @@ namespace litehtml
                     {
                         parseTextNode = false;
                     }
+                    if(source && node->v.element.tag == GUMBO_TAG_SVG)
+                    {
+                        if(auto svg = std::dynamic_pointer_cast<el_svg>(ret))
+                        {
+                            svg->set_svg_source(get_source_text(node, *source));
+                        }
+                    }
                     if(ret)
                     {
                         elements_list child;
@@ -382,7 +404,7 @@ namespace litehtml
                         {
                             child.clear();
                             create_node(static_cast<GumboNode*>(node->v.element.children.data[i]), child, parseTextNode,
-                                        true);
+                                        true, source);
                             std::for_each(child.begin(), child.end(),
                                           [&ret](element::ptr& el) { ret->appendChild(el); });
                         }
@@ -393,7 +415,7 @@ namespace litehtml
                     for(unsigned int i = 0; i < node->v.element.children.length; i++)
                     {
                         create_node(static_cast<GumboNode*>(node->v.element.children.data[i]), elements, parseTextNode,
-                                    true);
+                                    true, source);
                     }
                 }
             }
@@ -463,6 +485,9 @@ namespace litehtml
             } else if(!strcmp(tag_name, "img"))
             {
                 newTag = std::make_shared<el_image>(this_doc);
+            } else if(!strcmp(tag_name, "svg"))
+            {
+                newTag = std::make_shared<el_svg>(this_doc);
             } else if(!strcmp(tag_name, "table"))
             {
                 newTag = std::make_shared<el_table>(this_doc);
@@ -499,6 +524,30 @@ namespace litehtml
             } else if(!strcmp(tag_name, "font"))
             {
                 newTag = std::make_shared<el_font>(this_doc);
+            } else if(!strcmp(tag_name, "form"))
+            {
+                newTag = std::make_shared<el_form>(this_doc);
+            } else if(!strcmp(tag_name, "input"))
+            {
+                newTag = std::make_shared<el_input>(this_doc);
+            } else if(!strcmp(tag_name, "textarea"))
+            {
+                newTag = std::make_shared<el_textarea>(this_doc);
+            } else if(!strcmp(tag_name, "select"))
+            {
+                newTag = std::make_shared<el_select>(this_doc);
+            } else if(!strcmp(tag_name, "option"))
+            {
+                newTag = std::make_shared<el_option>(this_doc);
+            } else if(!strcmp(tag_name, "optgroup"))
+            {
+                newTag = std::make_shared<el_optgroup>(this_doc);
+            } else if(!strcmp(tag_name, "label"))
+            {
+                newTag = std::make_shared<el_label>(this_doc);
+            } else if(!strcmp(tag_name, "button"))
+            {
+                newTag = std::make_shared<el_button>(this_doc);
             } else
             {
                 newTag = std::make_shared<html_tag>(this_doc);
@@ -562,19 +611,25 @@ namespace litehtml
 
     pixel_t document::render(pixel_t max_width, render_type rt)
     {
+        if(rt != render_fixed_only)
+        {
+            m_render_width = max_width;
+        }
         pixel_t ret = 0_px;
         if(m_root && m_root_render)
         {
             position viewport;
             m_container->get_viewport(viewport);
             containing_block_context cb_context;
-            cb_context.width        = max_width;
-            cb_context.width.type   = containing_block_context::cbc_value_type_absolute;
-            cb_context.height       = viewport.height;
-            cb_context.height.type  = containing_block_context::cbc_value_type_absolute;
-            cb_context.render_width = cb_context.width;
+            cb_context.width         = max_width;
+            cb_context.width.type    = containing_block_context::cbc_value_type_absolute;
+            cb_context.height        = viewport.height;
+            cb_context.height.type   = containing_block_context::cbc_value_type_absolute;
+            cb_context.quirks_height = cb_context.height;
+            cb_context.render_width  = cb_context.width;
 
             m_root_render->update_intrinsic_size();
+            ++m_layout_generation;
 
             if(rt == render_fixed_only)
             {
@@ -583,15 +638,17 @@ namespace litehtml
             } else
             {
                 ret = m_root_render->render(0_px, 0_px, cb_context, nullptr);
-                if(m_root_render->fetch_positioned())
-                {
-                    m_fixed_boxes.clear();
-                    m_root_render->render_positioned(rt);
-                }
+                m_root_render->ensure_layout_tree();
+                m_fixed_boxes.clear();
+                m_root_render->render_positioned(rt);
                 m_size.width  = 0;
                 m_size.height = 0;
                 m_root_render->calc_document_size(m_size);
             }
+        } else if(rt != render_fixed_only)
+        {
+            m_size = {};
+            m_fixed_boxes.clear();
         }
         return ret;
     }
@@ -600,8 +657,35 @@ namespace litehtml
     {
         if(m_root && m_root_render)
         {
-            m_root->draw(hdc, x, y, clip, m_root_render);
-            m_root_render->draw_stacking_context(hdc, x, y, clip, true);
+            // The root always establishes a stacking context; wrap its whole painting (including
+            // its own background) into the opacity and mask layers when it has them.
+            const float root_opacity = m_root->css().get_opacity();
+            const bool  layer        = root_opacity < 1.0f;
+            const mask& root_mask    = m_root->css().get_mask();
+            const bool  masked       = !root_mask.is_empty();
+            if(layer)
+            {
+                m_container->push_opacity(hdc, root_opacity);
+            }
+            if(masked)
+            {
+                std::vector<mask_layer> layers;
+                position                pos  = m_root_render->pos();
+                pos.x                       += x;
+                pos.y                       += y;
+                root_mask.get_layers(pos, m_root.get(), m_root_render, layers);
+                m_container->push_mask(hdc, layers);
+            }
+            m_root->draw(hdc, x, y, clip, nullptr, m_root_render);
+            m_root_render->draw_stacking_context(hdc, x, y, clip, true, nullptr, nullptr);
+            if(masked)
+            {
+                m_container->pop_mask(hdc);
+            }
+            if(layer)
+            {
+                m_container->pop_opacity(hdc);
+            }
         }
     }
 
@@ -610,6 +694,13 @@ namespace litehtml
         if(val.is_predefined())
         {
             return 0_px;
+        }
+        if(val.is_expression())
+        {
+            auto resolved = val;
+            resolved.resolve_units(
+                [&](float value, css_units unit) { return to_pixels(css_length(value, unit), metrics, size).value(); });
+            return resolved.calc_percent(size);
         }
         pixel_t ret;
         switch(val.units())
@@ -668,8 +759,21 @@ namespace litehtml
 
     void document::cvt_units(css_length& val, const font_metrics& metrics, pixel_t size) const
     {
+        if(const auto* argument = val.fit_content_argument())
+        {
+            auto resolved = *argument;
+            cvt_units(resolved, metrics, size);
+            val.set_fit_content(resolved);
+            return;
+        }
         if(val.is_predefined())
         {
+            return;
+        }
+        if(val.is_expression())
+        {
+            val.resolve_units(
+                [&](float value, css_units unit) { return to_pixels(css_length(value, unit), metrics, size).value(); });
             return;
         }
         if(val.units() != css_units_percentage)
@@ -704,7 +808,7 @@ namespace litehtml
             return false;
         }
 
-        element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, nullptr);
+        element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, x, y, nullptr);
 
         bool state_was_changed = false;
 
@@ -737,7 +841,7 @@ namespace litehtml
         if(state_was_changed)
         {
             m_container->on_mouse_event(m_over_element, mouse_event_enter);
-            return m_root->find_styles_changes(redraw_box);
+            return update_styles(redraw_box);
         }
         return false;
     }
@@ -756,14 +860,14 @@ namespace litehtml
         if(dy != 0_px)
         {
             vscroll_el = m_root_render->get_element_by_point(
-                x, y, client_x, client_y,
+                x, y, client_x, client_y, x, y,
                 [dy](const std::shared_ptr<render_item>& el) -> bool { return el->is_v_scrollable(dy); });
         }
 
         if(dx != 0_px)
         {
             hscroll_el = m_root_render->get_element_by_point(
-                x, y, client_x, client_y,
+                x, y, client_x, client_y, x, y,
                 [dx](const std::shared_ptr<render_item>& el) -> bool { return el->is_h_scrollable(dx); });
         }
 
@@ -816,7 +920,7 @@ namespace litehtml
             if(el->on_mouse_leave())
             {
                 m_container->on_mouse_event(el, mouse_event_leave);
-                return m_root->find_styles_changes(redraw_box);
+                return update_styles(redraw_box);
             }
         }
         return false;
@@ -830,7 +934,7 @@ namespace litehtml
             return false;
         }
 
-        element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, nullptr);
+        element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, x, y, nullptr);
         m_active_element     = over_el;
 
         bool state_was_changed = false;
@@ -859,11 +963,25 @@ namespace litehtml
 
         if(m_over_element)
         {
-            if(m_over_element->on_lbutton_down())
+            if(m_over_element->on_lbutton_down_at(x, y))
             {
                 state_was_changed = true;
             }
             cursor = m_over_element->css().get_cursor();
+        }
+
+        element::ptr focus_el;
+        for(auto el = over_el; el; el = el->parent())
+        {
+            if(is_focusable(el))
+            {
+                focus_el = el;
+                break;
+            }
+        }
+        if(change_focus(focus_el, false))
+        {
+            state_was_changed = true;
         }
 
         m_container->set_cursor(cursor.c_str());
@@ -871,7 +989,7 @@ namespace litehtml
         if(state_was_changed)
         {
             m_container->on_mouse_event(m_over_element, mouse_event_enter);
-            return m_root->find_styles_changes(redraw_box);
+            return update_styles(redraw_box);
         }
 
         return false;
@@ -884,20 +1002,320 @@ namespace litehtml
         {
             return false;
         }
+        bool changed = false;
         if(m_over_element)
         {
-            if(m_over_element->on_lbutton_up(m_active_element == m_over_element))
-            {
-                return m_root->find_styles_changes(redraw_box);
-            }
+            changed = m_over_element->on_lbutton_up(m_active_element == m_over_element);
+        }
+        changed = flush_redraw(redraw_box) || changed;
+        if(changed)
+        {
+            return redraw_box ? update_styles(redraw_box) : true;
         }
         return false;
+    }
+
+    bool document::flush_redraw(const std::function<void(const position&)>& redraw_box)
+    {
+        if(!m_redraw_requested)
+        {
+            return false;
+        }
+        m_redraw_requested = false;
+        if(redraw_box)
+        {
+            position viewport(0_px, 0_px, m_size.width, m_size.height);
+            if(m_container)
+            {
+                m_container->get_viewport(viewport);
+            }
+            redraw_box(position(0_px, 0_px, std::max(m_size.width, viewport.right()),
+                                std::max(m_size.height, viewport.bottom())));
+        }
+        return true;
     }
 
     bool document::on_button_cancel(const std::function<void(const position&)>& redraw_box)
     {
         m_active_element = nullptr;
         return on_mouse_leave(redraw_box);
+    }
+
+    bool document::change_focus(const element::ptr& el, bool focus_visible)
+    {
+        const auto current = m_focused_element.lock();
+
+        // Text-entry controls always match :focus-visible while focused, even when the focus was moved
+        // by the mouse or by a script. This matches Chrome's focus-visible heuristic.
+        const bool visible = focus_visible || (el && el->accepts_keyboard_input());
+
+        if(current == el)
+        {
+            if(!el || m_focus_visible == visible)
+            {
+                return false;
+            }
+            m_focus_visible = visible;
+            return el->set_pseudo_class(_focus_visible_, visible);
+        }
+
+        bool changed = false;
+
+        const auto set_focus_within = [&changed](const element::ptr& focused, bool add) {
+            for(auto ancestor = focused; ancestor; ancestor = ancestor->parent())
+            {
+                if(ancestor->set_pseudo_class(_focus_within_, add))
+                {
+                    changed = true;
+                }
+            }
+        };
+
+        if(current)
+        {
+            if(current->set_pseudo_class(_focus_, false))
+            {
+                changed = true;
+            }
+            if(current->set_pseudo_class(_focus_visible_, false))
+            {
+                changed = true;
+            }
+            set_focus_within(current, false);
+        }
+
+        m_focused_element = el;
+        m_focus_visible   = el && visible;
+
+        if(el)
+        {
+            if(el->set_pseudo_class(_focus_, true))
+            {
+                changed = true;
+            }
+            if(el->set_pseudo_class(_focus_visible_, visible))
+            {
+                changed = true;
+            }
+            set_focus_within(el, true);
+        }
+
+        if(m_container)
+        {
+            m_container->on_focus_change(el, el ? el->get_attr("id") : nullptr,
+                                         el ? el->get_control_type() : control_type::none,
+                                         el ? el->get_control_data() : control_data{});
+        }
+
+        return changed;
+    }
+
+    bool document::update_focused(const control_data& data, const std::function<void(const position&)>& redraw_box)
+    {
+        const auto el = m_focused_element.lock();
+        if(!el)
+        {
+            return false;
+        }
+
+        const bool styles_changed = el->update_focused(data);
+        if(styles_changed && redraw_box)
+        {
+            update_styles(redraw_box);
+        }
+        if(redraw_box)
+        {
+            redraw_box(element_document_position(el));
+            flush_redraw(redraw_box);
+        }
+        return true;
+    }
+
+    bool document::submit_form(const std::shared_ptr<element>& form, const std::shared_ptr<element>& submitter)
+    {
+        if(auto form_el = std::dynamic_pointer_cast<el_form>(form))
+        {
+            form_el->submit(submitter);
+            return true;
+        }
+        return false;
+    }
+
+    bool document::submit_focused_form(const std::function<void(const position&)>& redraw_box)
+    {
+        auto el = m_focused_element.lock();
+        if(!el)
+        {
+            return false;
+        }
+        while(el && el->tag() != _form_)
+        {
+            el = el->parent();
+        }
+        if(!el)
+        {
+            return false;
+        }
+        const bool ret = submit_form(el);
+        if(ret && redraw_box)
+        {
+            redraw_box(element_document_position(el));
+        }
+        return ret;
+    }
+
+    bool document::set_focus(const element::ptr& el, bool focus_visible,
+                             const std::function<void(const position&)>& redraw_box)
+    {
+        if(el && !is_focusable(el))
+        {
+            return false;
+        }
+        if(!change_focus(el, focus_visible))
+        {
+            return false;
+        }
+        if(redraw_box)
+        {
+            update_styles(redraw_box);
+        }
+        return true;
+    }
+
+    bool document::is_focusable(const element::ptr& el) const
+    {
+        if(!el->can_be_focused())
+        {
+            return false;
+        }
+        if(is_one_of(el->css().get_display(), display_none, display_contents))
+        {
+            return false;
+        }
+        return el->css().get_visibility() == visibility_visible;
+    }
+
+    void document::collect_tabbable(const element::ptr& el, bool inert, std::vector<element::ptr>& result) const
+    {
+        if(el->css().get_display() == display_none)
+        {
+            return;
+        }
+
+        const bool el_inert = inert || el->get_attr("inert") != nullptr;
+        if(!el_inert && is_focusable(el))
+        {
+            const auto tab_index = el->tab_index();
+            if(!tab_index || *tab_index >= 0)
+            {
+                result.push_back(el);
+            }
+        }
+
+        for(const auto& child : el->children())
+        {
+            collect_tabbable(child, el_inert, result);
+        }
+    }
+
+    std::vector<element::ptr> document::tabbable_elements() const
+    {
+        std::vector<element::ptr> elements;
+        if(m_root)
+        {
+            collect_tabbable(m_root, false, elements);
+            std::stable_sort(elements.begin(), elements.end(), [](const element::ptr& a, const element::ptr& b) {
+                const int a_index = focus_order_index(a);
+                const int b_index = focus_order_index(b);
+                if(a_index == 0 || b_index == 0)
+                {
+                    // Positive tabindex values come first; zero/absent keep document order.
+                    return a_index != 0;
+                }
+                return a_index < b_index;
+            });
+        }
+        return elements;
+    }
+
+    std::optional<position> document::focus_next(const std::function<void(const position&)>& redraw_box)
+    {
+        return focus_step(true, redraw_box);
+    }
+
+    std::optional<position> document::focus_prev(const std::function<void(const position&)>& redraw_box)
+    {
+        return focus_step(false, redraw_box);
+    }
+
+    position document::element_document_position(const element::ptr& el) const
+    {
+        position pos;
+        bool     is_first = true;
+
+        const auto add_box = [&pos, &is_first](const position& box) {
+            if(is_first)
+            {
+                pos      = box;
+                is_first = false;
+            } else
+            {
+                const pixel_t right  = std::max(pos.right(), box.right());
+                const pixel_t bottom = std::max(pos.bottom(), box.bottom());
+                pos.x                = std::min(pos.x, box.x);
+                pos.y                = std::min(pos.y, box.y);
+                pos.width            = right - pos.x;
+                pos.height           = bottom - pos.y;
+            }
+        };
+
+        for(const auto& weak_ri : el->m_renders)
+        {
+            if(const auto ri = weak_ri.lock())
+            {
+                // The focus/caret position is the element box, not the area painted by its outline.
+                ri->get_rendering_boxes(add_box, false);
+            }
+        }
+
+        if(is_first)
+        {
+            return el->get_placement();
+        }
+        return pos;
+    }
+
+    std::optional<position> document::focus_step(bool forward, const std::function<void(const position&)>& redraw_box)
+    {
+        if(!m_root_render || !m_render_width)
+        {
+            return std::nullopt;
+        }
+
+        const auto elements = tabbable_elements();
+        if(elements.empty())
+        {
+            return std::nullopt;
+        }
+
+        size_t     index   = forward ? 0 : elements.size() - 1;
+        const auto current = m_focused_element.lock();
+        const auto it      = std::find(elements.begin(), elements.end(), current);
+        if(it != elements.end())
+        {
+            const auto current_index = static_cast<size_t>(std::distance(elements.begin(), it));
+            if(forward)
+            {
+                index = (current_index + 1) % elements.size();
+            } else
+            {
+                index = (current_index + elements.size() - 1) % elements.size();
+            }
+        }
+
+        const auto& el = elements[index];
+        set_focus(el, true, redraw_box);
+        return element_document_position(el);
     }
 
     void document::get_fixed_boxes(position::vector& fixed_boxes)
@@ -910,6 +1328,287 @@ namespace litehtml
         m_fixed_boxes.push_back(pos);
     }
 
+    bool document::resolve_generated_quotes()
+    {
+        bool regenerated = false;
+        int  quote_depth = 0;
+        if(m_root)
+        {
+            resolve_generated_quotes_in(m_root.get(), quote_depth, regenerated);
+        }
+        return regenerated;
+    }
+
+    void document::resolve_generated_quotes_in(element* el, int& quote_depth, bool& regenerated)
+    {
+        if(el->css().get_display() == display_none)
+        {
+            // Content that is not rendered does not generate quote marks and does not change the nesting level.
+            return;
+        }
+        if(el->tag() == __tag_before_ || el->tag() == __tag_after_)
+        {
+            if(auto* pseudo = dynamic_cast<el_before_after_base*>(el))
+            {
+                if(pseudo->resolve_quotes(quote_depth))
+                {
+                    // The regenerated text nodes need their computed styles before the render tree is built.
+                    pseudo->compute_styles();
+                    regenerated = true;
+                }
+            }
+        }
+        for(const auto& child : el->children())
+        {
+            resolve_generated_quotes_in(child.get(), quote_depth, regenerated);
+        }
+    }
+
+    void document::rebuild_render_tree()
+    {
+        // Reuse scroll state for surviving boxes; layout will clamp it to their new sizes.
+        std::map<element::ptr, std::shared_ptr<scroll_view>> scroll_views;
+        const auto save_scroll_views = [&](const auto& self, const std::shared_ptr<render_item>& item) -> void {
+            if(item->m_scroll_view)
+            {
+                scroll_views.emplace(item->src_el(), item->m_scroll_view);
+            }
+            for(const auto& child : item->children())
+            {
+                self(self, child);
+            }
+        };
+        if(m_root_render)
+        {
+            save_scroll_views(save_scroll_views, m_root_render);
+        }
+        m_root_render.reset();
+        if(!m_root)
+        {
+            return;
+        }
+        m_root->clear_renders();
+        m_root_render = m_root->create_render_item(nullptr);
+        fix_tables_layout();
+        if(m_root_render)
+        {
+            m_root_render = m_root_render->init();
+            if(!scroll_views.empty())
+            {
+                const auto restore_scroll_views = [&](const auto&                         self,
+                                                      const std::shared_ptr<render_item>& item) -> void {
+                    auto saved = scroll_views.find(item->src_el());
+                    if(saved != scroll_views.end() &&
+                       is_one_of(item->css().get_overflow(), overflow_scroll, overflow_auto))
+                    {
+                        item->m_scroll_view = saved->second;
+                    }
+                    for(const auto& child : item->children())
+                    {
+                        self(self, child);
+                    }
+                };
+                restore_scroll_views(restore_scroll_views, m_root_render);
+            }
+        }
+    }
+
+    bool document::update_styles(const std::function<void(const position&)>& redraw_box)
+    {
+        styles_update update;
+        const bool    changed = m_root->find_styles_changes(redraw_box, update);
+        if(changed && resolve_generated_quotes())
+        {
+            // The quote text of the generated content changed, so the render tree has to be rebuilt.
+            update.render_tree_changed = true;
+        }
+
+        const auto redraw_everything = [&]() {
+            const auto old_size = m_size;
+            render(*m_render_width);
+            position viewport;
+            container()->get_viewport(viewport);
+            redraw_box(position(0_px, 0_px, std::max({old_size.width, m_size.width, viewport.right()}),
+                                std::max({old_size.height, m_size.height, viewport.bottom()})));
+        };
+
+        if(update.render_tree_changed)
+        {
+            rebuild_render_tree();
+            if(m_render_width)
+            {
+                redraw_everything();
+            }
+        } else if(update.layout_changed && !relayout_after_style_change(update, redraw_box) && m_render_width)
+        {
+            // The change could not be kept inside a subtree: lay out the whole document again.
+            redraw_everything();
+        }
+        return changed;
+    }
+
+    std::shared_ptr<render_item> document::relayout_root_for(const std::shared_ptr<render_item>& item,
+                                                             const styles_update&                update) const
+    {
+        const auto is_changed = [&update](const std::shared_ptr<render_item>& candidate) {
+            const auto el = candidate->src_el();
+            return std::find(update.changed_elements.begin(), update.changed_elements.end(), el) !=
+                   update.changed_elements.end();
+        };
+        // Out-of-flow boxes are laid out by render_positioned() with a containing block that is not
+        // the one stored on the item, so they can only be laid out again by a full render.
+        for(auto el = item; el; el = el->parent())
+        {
+            if(is_one_of(el->src_el()->css().get_position(), element_position_absolute, element_position_fixed))
+            {
+                return nullptr;
+            }
+        }
+        // The changed element's own border box may change, so its parent is the first candidate.
+        for(auto candidate = item ? item->parent() : nullptr; candidate; candidate = candidate->parent())
+        {
+            if(is_changed(candidate))
+            {
+                continue;
+            }
+            if(candidate->is_flex_item() || candidate->is_grid_item())
+            {
+                // The surrounding flex/grid layout may depend on this item's intrinsic size.
+                continue;
+            }
+            if(is_one_of(candidate->src_el()->css().get_display(), display_table_row_group, display_table_header_group,
+                         display_table_footer_group, display_table_row, display_table_cell, display_table_column,
+                         display_table_column_group, display_table_caption))
+            {
+                // Table boxes are laid out by the table algorithm, not on their own.
+                continue;
+            }
+            if(!candidate->has_definite_size())
+            {
+                continue;
+            }
+            if(!candidate->src_el()->is_block_formatting_context() && candidate->has_outer_floats())
+            {
+                // A fresh formatting context would not flow the content around the outer floats.
+                continue;
+            }
+            return candidate;
+        }
+        return m_root_render;
+    }
+
+    bool document::relayout_after_style_change(styles_update&                              update,
+                                               const std::function<void(const position&)>& redraw_box)
+    {
+        if(!m_root_render || !m_render_width)
+        {
+            return false;
+        }
+
+        std::vector<std::shared_ptr<render_item>> roots;
+        for(const auto& item : update.changed_renders)
+        {
+            if(!item)
+            {
+                continue;
+            }
+            auto root = relayout_root_for(item, update);
+            if(!root)
+            {
+                return false;
+            }
+            if(std::find(roots.begin(), roots.end(), root) == roots.end())
+            {
+                roots.push_back(root);
+            }
+        }
+        if(roots.empty())
+        {
+            // The changed boxes are not part of the render tree (e.g. display: contents).
+            return false;
+        }
+
+        // Drop roots that are covered by another root.
+        std::vector<std::shared_ptr<render_item>> top_roots;
+        for(const auto& root : roots)
+        {
+            bool covered = false;
+            for(auto parent = root->parent(); parent; parent = parent->parent())
+            {
+                if(std::find(roots.begin(), roots.end(), parent) != roots.end())
+                {
+                    covered = true;
+                    break;
+                }
+            }
+            if(!covered)
+            {
+                top_roots.push_back(root);
+            }
+        }
+        roots = std::move(top_roots);
+
+        const auto outline_box = [](const std::shared_ptr<render_item>& item) {
+            position box  = item->pos();
+            box          += item->get_paddings();
+            box          += item->get_borders();
+            box          += item->get_margins();
+            return box;
+        };
+
+        ++m_layout_generation;
+        for(const auto& root : roots)
+        {
+            if(root == m_root_render)
+            {
+                return false;
+            }
+            const position before = outline_box(root);
+            root->update_intrinsic_size();
+            const auto origin = root->render_origin();
+            root->render(origin.x, origin.y, root->cb_context(), nullptr);
+            if(root->src_el()->css().get_position() == element_position_relative)
+            {
+                // The parent applied the relative shift after the original layout.
+                root->apply_relative_shift(root->cb_context());
+            }
+            const position after = outline_box(root);
+            if(after.x != before.x || after.y != before.y || after.width != before.width ||
+               after.height != before.height)
+            {
+                // The change was not contained after all; the caller lays out the document again.
+                return false;
+            }
+        }
+
+        const size old_size = m_size;
+
+        // Positioned descendants and fixed boxes may depend on the new layout of the subtrees.
+        m_fixed_boxes.clear();
+        m_root_render->render_positioned(render_all);
+        m_size = {};
+        m_root_render->calc_document_size(m_size);
+
+        // Report the new areas; the old ones were reported before the styles were recomputed.
+        for(const auto& root : roots)
+        {
+            root->get_rendering_boxes(redraw_box);
+        }
+        for(const auto& item : update.changed_renders)
+        {
+            if(item)
+            {
+                item->get_rendering_boxes(redraw_box);
+            }
+        }
+        if(old_size.width != m_size.width || old_size.height != m_size.height)
+        {
+            redraw_box(position(0_px, 0_px, old_size.width, old_size.height));
+            redraw_box(position(0_px, 0_px, m_size.width, m_size.height));
+        }
+        return true;
+    }
+
     bool document::media_changed()
     {
         container()->get_media_features(m_media);
@@ -917,17 +1616,8 @@ namespace litehtml
         {
             m_root->refresh_styles();
             m_root->compute_styles();
-            // The set of rendered elements can change across a media breakpoint
-            // (e.g. display:none <-> block on responsive nav/hero blocks). The render
-            // tree is built once in createFromString() from the computed display values,
-            // so rebuild it here to add/remove render items for elements whose display
-            // just changed; otherwise a newly-shown element keeps no render item and
-            // never lays out (it collapses to zero).
-            m_root_render = m_root->create_render_item(nullptr);
-            if(m_root_render)
-            {
-                m_root_render = m_root_render->init();
-            }
+            resolve_generated_quotes();
+            rebuild_render_tree();
             return true;
         }
         return false;
@@ -935,7 +1625,7 @@ namespace litehtml
 
     bool document::lang_changed()
     {
-        if(!m_media_lists.empty())
+        if(m_root)
         {
             std::string culture;
             container()->get_language(m_lang, culture);
@@ -948,6 +1638,8 @@ namespace litehtml
             }
             m_root->refresh_styles();
             m_root->compute_styles();
+            resolve_generated_quotes();
+            rebuild_render_tree();
             return true;
         }
         return false;
@@ -975,193 +1667,391 @@ namespace litehtml
         }
     }
 
+    namespace
+    {
+        // https://www.w3.org/TR/CSS21/tables.html#anonymous-boxes
+        bool is_table_box(style_display display)
+        {
+            return is_one_of(display, display_table, display_inline_table);
+        }
+
+        bool is_row_group_box(style_display display)
+        {
+            return is_one_of(display, display_table_row_group, display_table_header_group, display_table_footer_group);
+        }
+
+        // A "proper table child" per CSS 2.1 17.2.1.
+        bool is_proper_table_child(style_display display)
+        {
+            return is_one_of(display, display_table_row, display_table_row_group, display_table_header_group,
+                             display_table_footer_group, display_table_column, display_table_column_group,
+                             display_table_caption);
+        }
+
+        // A box that does not interrupt a sequence of consecutive siblings. Only collapsible white
+        // space may be skipped: with `white-space: pre` the spaces are content and belong to the
+        // anonymous cell generated around them.
+        bool is_skippable_table_sibling(const render_item& el)
+        {
+            const element& src = *el.src_el();
+            return src.is_white_space() || src.is_comment() || src.css().get_display() == display_none;
+        }
+
+        // CSS 2.1 17.2.1 step 3.2: a proper table child is misparented when its parent cannot hold
+        // it, in which case an anonymous table is generated around it.
+        bool is_misparented_table_child(style_display display, const std::shared_ptr<render_item>& parent)
+        {
+            const style_display parent_display = parent->src_el()->css().get_display();
+            switch(display)
+            {
+            case display_table_row:
+                return !is_row_group_box(parent_display) && !is_table_box(parent_display);
+            case display_table_column:
+                return parent_display != display_table_column_group && !is_table_box(parent_display);
+            default:
+                return !is_table_box(parent_display);
+            }
+        }
+
+        // An internal table box or a caption: the boxes white space between which is not rendered
+        // (CSS 2.1 17.2.1 stage 1).
+        bool is_internal_table_box(style_display display)
+        {
+            return is_proper_table_child(display) || display == display_table_cell;
+        }
+
+        // The parent can hold table rows, row groups, columns, column groups and captions, so a
+        // white space only inline box inside it is not part of the content.
+        bool is_tabular_container(style_display display)
+        {
+            return is_table_box(display) || is_row_group_box(display) || display == display_table_row;
+        }
+    } // namespace
+
     void document::fix_tables_layout()
     {
-        for(const auto& el_ptr : m_tabular_elements)
+        if(!m_root_render)
         {
-            switch(el_ptr->src_el()->css().get_display())
+            return;
+        }
+        // The stages of CSS 2.1 17.2.1 run in order and are repeated until the tree stops changing:
+        // a box generated by one stage can make another one necessary (a row around cells still
+        // needs a table, a table row needs its cell wrappers). The stages must not short-circuit
+        // each other, so every one of them always runs.
+        for(int round = 0; round < 100; round++)
+        {
+            bool changed  = walk_render_tree(m_root_render, [this](const std::shared_ptr<render_item>& box) {
+                return drop_irrelevant_table_boxes(box);
+            });
+            changed      |= walk_render_tree(m_root_render, [this](const std::shared_ptr<render_item>& box) {
+                return fix_table_child_wrappers(box);
+            });
+            changed      |= walk_render_tree(
+                m_root_render, [this](const std::shared_ptr<render_item>& box) { return fix_table_cell_rows(box); });
+            changed |= walk_render_tree(
+                m_root_render, [this](const std::shared_ptr<render_item>& box) { return fix_table_parents(box); });
+            if(!changed)
             {
-            case display_inline_table:
-            case display_table:
-                fix_table_children(el_ptr, display_table_row_group, "table-row-group");
-                break;
-            case display_table_footer_group:
-            case display_table_row_group:
-            case display_table_header_group:
-                {
-                    auto parent = el_ptr->parent();
-                    if(parent)
-                    {
-                        if(parent->src_el()->css().get_display() != display_inline_table)
-                        {
-                            fix_table_parent(el_ptr, display_table, "table");
-                        }
-                    }
-                    fix_table_children(el_ptr, display_table_row, "table-row");
-                }
-                break;
-            case display_table_row:
-                fix_table_parent(el_ptr, display_table_row_group, "table-row-group");
-                fix_table_children(el_ptr, display_table_cell, "table-cell");
-                break;
-            case display_table_cell:
-                fix_table_parent(el_ptr, display_table_row, "table-row");
-                break;
-            // TODO: make table layout fix for table-caption, table-column etc. elements
-            case display_table_caption:
-            case display_table_column:
-            case display_table_column_group:
-            default:
                 break;
             }
         }
     }
 
-    void document::fix_table_children(const std::shared_ptr<render_item>& el_ptr, style_display disp,
-                                      const char* disp_str)
+    bool document::walk_render_tree(const std::shared_ptr<render_item>&                             box,
+                                    const std::function<bool(const std::shared_ptr<render_item>&)>& process)
     {
-        std::list<std::shared_ptr<render_item>> tmp;
-        auto                                    first_iter = el_ptr->children().begin();
-        auto                                    cur_iter   = el_ptr->children().begin();
+        bool changed = false;
+        // process() can move children into anonymous wrappers, so walk a snapshot.
+        const std::vector<std::shared_ptr<render_item>> children(box->children().begin(), box->children().end());
+        for(const auto& child : children)
+        {
+            if(walk_render_tree(child, process))
+            {
+                changed = true;
+            }
+        }
+        if(process(box))
+        {
+            changed = true;
+        }
+        return changed;
+    }
 
-        auto flush_elements = [&]() {
-            element::ptr annon_tag = std::make_shared<html_tag>(el_ptr->src_el(), std::string("display:") + disp_str);
-            std::shared_ptr<render_item> annon_ri;
-            if(annon_tag->css().get_display() == display_table_cell)
-            {
-                annon_tag->set_tagName("table_cell");
-                annon_ri = std::make_shared<render_item_block>(annon_tag);
-            } else if(annon_tag->css().get_display() == display_table_row)
-            {
-                annon_ri = std::make_shared<render_item_table_row>(annon_tag);
-            } else
-            {
-                annon_ri = std::make_shared<render_item_table_part>(annon_tag);
-            }
-            for(const auto& el : tmp)
-            {
-                annon_ri->add_child(el);
-            }
-            // add annon item as tabular for future processing
-            add_tabular(annon_ri);
-            annon_ri->parent(el_ptr);
-            first_iter = el_ptr->children().insert(first_iter, annon_ri);
-            cur_iter   = std::next(first_iter);
-            while(cur_iter != el_ptr->children().end() && (*cur_iter)->parent() != el_ptr)
-            {
-                cur_iter = el_ptr->children().erase(cur_iter);
-            }
-            first_iter = cur_iter;
-            tmp.clear();
+    // Stage 1 of CSS 2.1 17.2.1: a white space only inline box that sits between two table boxes
+    // (or next to the boundary of the tabular container) is not rendered. This holds whatever the
+    // white-space property says: the spaces inside a `white-space: pre` table are only the
+    // indentation of the markup, while spaces next to real content stay and become a cell.
+    bool document::drop_irrelevant_table_boxes(const std::shared_ptr<render_item>& box)
+    {
+        if(!is_tabular_container(box->src_el()->css().get_display()))
+        {
+            return false;
+        }
+
+        auto& children = box->children();
+
+        // The rendered children; a run of white space only boxes is looked at as a whole.
+        struct rendered_child
+        {
+            std::shared_ptr<render_item> el;
+            style_display                display;
+            bool                         is_space;
         };
-
-        while(cur_iter != el_ptr->children().end())
+        std::vector<rendered_child> items;
+        for(const auto& el : children)
         {
-            if((*cur_iter)->src_el()->css().get_display() != disp)
+            const element& src = *el->src_el();
+            if(src.is_comment() || src.css().get_display() == display_none)
             {
-                if(!(*cur_iter)->src_el()->is_table_skip() || ((*cur_iter)->src_el()->is_table_skip() && !tmp.empty()))
+                continue;
+            }
+            items.push_back({el, src.css().get_display(), src.is_space()});
+        }
+
+        std::vector<std::shared_ptr<render_item>> to_remove;
+        for(size_t i = 0; i < items.size();)
+        {
+            if(!items[i].is_space)
+            {
+                i++;
+                continue;
+            }
+            const size_t first = i;
+            while(i < items.size() && items[i].is_space)
+            {
+                i++;
+            }
+            const bool previous_is_table_box = first == 0 || is_internal_table_box(items[first - 1].display);
+            const bool next_is_table_box     = i == items.size() || is_internal_table_box(items[i].display);
+            if(previous_is_table_box && next_is_table_box)
+            {
+                for(size_t cur = first; cur < i; cur++)
                 {
-                    if(disp != display_table_row_group ||
-                       !is_one_of((*cur_iter)->src_el()->css().get_display(), display_table_caption,
-                                  display_table_column, display_table_column_group))
-                    {
-                        if(tmp.empty())
-                        {
-                            first_iter = cur_iter;
-                        }
-                        tmp.push_back((*cur_iter));
-                    }
+                    to_remove.push_back(items[cur].el);
                 }
-                cur_iter++;
-            } else if(!tmp.empty())
-            {
-                flush_elements();
-            } else
-            {
-                cur_iter++;
             }
         }
-        if(!tmp.empty())
+
+        for(const auto& el : to_remove)
         {
-            flush_elements();
+            if(auto it = std::find(children.begin(), children.end(), el); it != children.end())
+            {
+                children.erase(it);
+            }
+        }
+        return !to_remove.empty();
+    }
+
+    // Stage 2 of CSS 2.1 17.2.1: generate the missing child wrappers of a table, row group or row.
+    bool document::fix_table_child_wrappers(const std::shared_ptr<render_item>& box)
+    {
+        switch(box->src_el()->css().get_display())
+        {
+        case display_table:
+        case display_inline_table:
+            // A table's improper children are wrapped in an anonymous table-row.
+            return wrap_improper_children(box, is_proper_table_child, display_table_row);
+        case display_table_row_group:
+        case display_table_header_group:
+        case display_table_footer_group:
+            return wrap_improper_children(
+                box, [](style_display child_display) { return child_display == display_table_row; }, display_table_row);
+        case display_table_row:
+            return wrap_improper_children(
+                box, [](style_display child_display) { return child_display == display_table_cell; },
+                display_table_cell);
+        default:
+            return false;
         }
     }
 
-    void document::fix_table_parent(const std::shared_ptr<render_item>& el_ptr, style_display disp,
-                                    const char* disp_str)
+    // Stage 3 of CSS 2.1 17.2.1: a cell outside a row gets an anonymous table-row.
+    bool document::fix_table_cell_rows(const std::shared_ptr<render_item>& box)
     {
-        auto parent = el_ptr->parent();
-
-        if(parent->src_el()->css().get_display() != disp)
+        if(box->src_el()->css().get_display() != display_table_cell)
         {
-            auto this_element = std::find_if(parent->children().begin(), parent->children().end(),
-                                             [&](const std::shared_ptr<render_item>& el) { return el == el_ptr; });
-            if(this_element != parent->children().end())
+            return false;
+        }
+        const auto parent = box->parent();
+        if(!parent || parent->src_el()->css().get_display() == display_table_row)
+        {
+            return false;
+        }
+        return wrap_siblings(
+            box, [](style_display sibling_display) { return sibling_display == display_table_cell; },
+            display_table_row);
+    }
+
+    // Stage 3 of CSS 2.1 17.2.1: a proper table child that cannot stay in its parent gets an
+    // anonymous table around it and its consecutive proper table child siblings.
+    bool document::fix_table_parents(const std::shared_ptr<render_item>& box)
+    {
+        const style_display display = box->src_el()->css().get_display();
+        if(!is_proper_table_child(display))
+        {
+            return false;
+        }
+        const auto parent = box->parent();
+        if(!parent || !is_misparented_table_child(display, parent))
+        {
+            return false;
+        }
+        // The anonymous table is inline-level when it is generated inside an inline box.
+        const style_display table_display =
+            parent->src_el()->css().get_display() == display_inline ? display_inline_table : display_table;
+        return wrap_siblings(box, is_proper_table_child, table_display);
+    }
+
+    std::shared_ptr<render_item> document::create_anonymous_table_box(const std::shared_ptr<render_item>& parent,
+                                                                      style_display                       display)
+    {
+        element::ptr anon_tag = std::make_shared<html_tag>(
+            parent->src_el(), std::string("display:") + std::string(style_display_strings[display]));
+
+        std::shared_ptr<render_item> anon_ri;
+        if(is_table_box(display))
+        {
+            anon_ri = std::make_shared<render_item_table>(anon_tag);
+        } else if(display == display_table_row)
+        {
+            anon_ri = std::make_shared<render_item_table_row>(anon_tag);
+        } else if(display == display_table_cell)
+        {
+            anon_tag->set_tagName("table_cell");
+            anon_ri = std::make_shared<render_item_block>(anon_tag);
+        } else
+        {
+            anon_ri = std::make_shared<render_item_table_part>(anon_tag);
+        }
+        anon_ri->parent(parent);
+        return anon_ri;
+    }
+
+    bool document::wrap_children_in_anonymous_box(const std::shared_ptr<render_item>&              parent,
+                                                  style_display                                    wrapper_display,
+                                                  const std::vector<std::shared_ptr<render_item>>& items)
+    {
+        if(items.empty())
+        {
+            return false;
+        }
+
+        auto& children  = parent->children();
+        auto  insert_at = std::find(children.begin(), children.end(), items.front());
+        if(insert_at == children.end())
+        {
+            return false;
+        }
+
+        auto anon_ri = create_anonymous_table_box(parent, wrapper_display);
+        for(const auto& el : items)
+        {
+            anon_ri->add_child(el);
+        }
+        children.insert(insert_at, anon_ri);
+        for(const auto& el : items)
+        {
+            if(auto it = std::find(children.begin(), children.end(), el); it != children.end())
             {
-                style_display el_disp = el_ptr->src_el()->css().get_display();
-                auto          first   = this_element;
-                auto          last    = this_element;
-                auto          cur     = this_element;
-
-                // find first element with same display
-                while(true)
-                {
-                    if(cur == parent->children().begin())
-                    {
-                        break;
-                    }
-                    cur--;
-                    if((*cur)->src_el()->is_table_skip() || (*cur)->src_el()->css().get_display() == el_disp)
-                    {
-                        first = cur;
-                    } else
-                    {
-                        break;
-                    }
-                }
-
-                // find last element with same display
-                cur = this_element;
-                while(true)
-                {
-                    cur++;
-                    if(cur == parent->children().end())
-                    {
-                        break;
-                    }
-
-                    if((*cur)->src_el()->is_table_skip() || (*cur)->src_el()->css().get_display() == el_disp)
-                    {
-                        last = cur;
-                    } else
-                    {
-                        break;
-                    }
-                }
-
-                // extract elements with the same display and wrap them with anonymous object
-                element::ptr annon_tag =
-                    std::make_shared<html_tag>(parent->src_el(), std::string("display:") + disp_str);
-                std::shared_ptr<render_item> annon_ri;
-                if(annon_tag->css().get_display() == display_table ||
-                   annon_tag->css().get_display() == display_inline_table)
-                {
-                    annon_ri = std::make_shared<render_item_table>(annon_tag);
-                } else if(annon_tag->css().get_display() == display_table_row)
-                {
-                    annon_ri = std::make_shared<render_item_table_row>(annon_tag);
-                } else
-                {
-                    annon_ri = std::make_shared<render_item_table_part>(annon_tag);
-                }
-                std::for_each(first, std::next(last, 1),
-                              [&annon_ri](std::shared_ptr<render_item>& el) { annon_ri->add_child(el); });
-                first = parent->children().erase(first, std::next(last));
-                parent->children().insert(first, annon_ri);
-                add_tabular(annon_ri);
-                annon_ri->parent(parent);
+                children.erase(it);
             }
         }
+        return true;
+    }
+
+    bool document::wrap_improper_children(const std::shared_ptr<render_item>&       box,
+                                          const std::function<bool(style_display)>& is_content,
+                                          style_display                             wrapper_display)
+    {
+        std::vector<std::vector<std::shared_ptr<render_item>>> runs;
+        std::vector<std::shared_ptr<render_item>>              run;
+
+        for(const auto& el : box->children())
+        {
+            if(is_content(el->src_el()->css().get_display()))
+            {
+                if(!run.empty())
+                {
+                    runs.push_back(run);
+                    run.clear();
+                }
+                continue;
+            }
+            if(run.empty() && is_skippable_table_sibling(*el))
+            {
+                continue;
+            }
+            run.push_back(el);
+        }
+        if(!run.empty())
+        {
+            runs.push_back(run);
+        }
+
+        bool changed = false;
+        for(auto& items : runs)
+        {
+            // Skippable boxes at the end of a run stay where they are.
+            while(!items.empty() && is_skippable_table_sibling(*items.back()))
+            {
+                items.pop_back();
+            }
+            changed = wrap_children_in_anonymous_box(box, wrapper_display, items) || changed;
+        }
+        return changed;
+    }
+
+    bool document::wrap_siblings(const std::shared_ptr<render_item>&       el,
+                                 const std::function<bool(style_display)>& in_run, style_display wrapper_display)
+    {
+        const auto parent = el->parent();
+        if(!parent)
+        {
+            return false;
+        }
+
+        auto& children = parent->children();
+        auto  cur      = std::find(children.begin(), children.end(), el);
+        if(cur == children.end())
+        {
+            return false;
+        }
+
+        auto first = cur;
+        for(auto prev = cur; prev != children.begin();)
+        {
+            --prev;
+            if(in_run((*prev)->src_el()->css().get_display()))
+            {
+                first = prev;
+            } else if(!is_skippable_table_sibling(**prev))
+            {
+                break;
+            }
+        }
+
+        auto last = cur;
+        for(auto next = std::next(cur); next != children.end(); ++next)
+        {
+            if(in_run((*next)->src_el()->css().get_display()))
+            {
+                last = next;
+            } else if(!is_skippable_table_sibling(**next))
+            {
+                break;
+            }
+        }
+
+        std::vector<std::shared_ptr<render_item>> items;
+        for(auto it = first;; ++it)
+        {
+            items.push_back(*it);
+            if(it == last)
+            {
+                break;
+            }
+        }
+        return wrap_children_in_anonymous_box(parent, wrapper_display, items);
     }
 
     void document::append_children_from_string(element& parent, const char* str, bool replace_existing)
@@ -1182,17 +2072,15 @@ namespace litehtml
         // Create litehtml::elements.
         elements_list child_elements;
         // Create elements excluding the root node
-        create_node(output->root, child_elements, true, false);
+        const std::string source(str);
+        create_node(output->root, child_elements, true, false, &source);
 
         // Destroy GumboOutput
         gumbo_destroy_output(&kGumboDefaultOptions, output);
 
-        auto parent_render = parent.get_render_item();
-
         if(replace_existing)
         {
             parent.clearRecursive();
-            parent_render->children().clear();
         }
 
         // Let's process created elements tree
@@ -1215,22 +2103,9 @@ namespace litehtml
 
             // Initialize m_css
             child->compute_styles();
-
-            // Finally initialize elements
-            if(parent_render)
-            {
-                auto child_render = child->create_render_item(parent_render);
-                if(child_render)
-                {
-                    child_render = child_render->init();
-                    parent_render->add_child(child_render);
-                }
-            }
         }
-        // Now the m_tabular_elements is filled with tabular elements.
-        // We have to check the tabular elements for missing table elements
-        // and create the anonymous boxes in visual table layout
-        fix_tables_layout();
+        resolve_generated_quotes();
+        rebuild_render_tree();
     }
 
     void document::dump(dumper& cout)

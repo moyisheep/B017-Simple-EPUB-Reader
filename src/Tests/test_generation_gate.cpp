@@ -59,8 +59,8 @@ int main()
     // ---- 4. 并发派发：令牌无重复，总数无丢失 ----
     {
         uigate::GenerationGate gate;
-        constexpr int kThreads = 8;
-        constexpr int kPerThread = 250;
+        static constexpr int kThreads = 8;
+        static constexpr int kPerThread = 250;
         std::vector<std::thread> pool;
         std::vector<std::vector<std::uint64_t>> tokens(kThreads);
         for (int t = 0; t < kThreads; ++t) {

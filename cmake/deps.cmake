@@ -79,6 +79,12 @@ if(WIN32)
     find_package(cmark-gfm CONFIG REQUIRED)             # libcmark-gfm
     find_package(cmark-gfm-extensions CONFIG REQUIRED)  # libcmark-gfm-extensions
     find_package(blake3 CONFIG REQUIRED)                # BLAKE3::blake3
+    # vcpkg 的 blake3 目标声明 INTERFACE_COMPILE_FEATURES=cxx_std_20，会把 core/app_wx
+    # 悄悄抬回 C++20（MSVC 16.11 在 litehtml style.cpp 上会病态编译 10+ 分钟）。
+    # blake3 对外是纯 C API，C++17 完全可用，这里清掉该传递要求。
+    if(TARGET BLAKE3::blake3)
+        set_target_properties(BLAKE3::blake3 PROPERTIES INTERFACE_COMPILE_FEATURES "")
+    endif()
     find_package(Boost CONFIG REQUIRED)                 # Boost::boost（仅头文件用法：boost/algorithm/string.hpp）
     set(SR_SQLITE_TARGET unofficial::sqlite3::sqlite3)
 else()

@@ -34,7 +34,10 @@ struct FontKey {
     int          weight;
     bool         italic;
     int          size;          // px
-    bool operator==(const FontKey& o) const noexcept = default;
+    bool operator==(const FontKey& o) const noexcept {
+        return weight == o.weight && italic == o.italic && size == o.size &&
+               family == o.family;
+    }
 };
 namespace std {
     template<>

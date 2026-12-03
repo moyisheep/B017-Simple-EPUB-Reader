@@ -5,7 +5,7 @@
 litehtml::el_image::el_image(const document::ptr& doc) :
     html_tag(doc)
 {
-    m_css.set_display(display_inline_block);
+    m_css->set_display(display_inline_block);
 }
 
 void litehtml::el_image::get_content_size(size& sz, pixel_t /*max_width*/)
@@ -36,10 +36,10 @@ void litehtml::el_image::parse_attributes()
     }
 }
 
-void litehtml::el_image::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
+void litehtml::el_image::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
                               const std::shared_ptr<render_item>& ri)
 {
-    html_tag::draw(hdc, x, y, clip, ri);
+    html_tag::draw(hdc, x, y, clip, clip_chain, ri);
     position pos  = ri->pos();
     pos.x        += x;
     pos.y        += y;
@@ -59,7 +59,7 @@ void litehtml::el_image::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position
             layer.repeat      = background_repeat_no_repeat;
             layer.border_radius =
                 css().get_borders().radius.calc_percents(layer.border_box.width, layer.border_box.height);
-            get_document()->container()->draw_image(hdc, layer, m_src, {});
+            get_document()->container()->draw_image(hdc, layer, m_src, {}, clip_chain);
         }
     }
 }
@@ -88,6 +88,10 @@ std::string litehtml::el_image::dump_get_name()
 std::shared_ptr<litehtml::render_item> litehtml::el_image::create_render_item(
     const std::shared_ptr<render_item>& parent_ri)
 {
+    if(css().get_display() == display_none)
+    {
+        return nullptr;
+    }
     auto ret = std::make_shared<render_item_image>(shared_from_this());
     ret->parent(parent_ri);
     return ret;

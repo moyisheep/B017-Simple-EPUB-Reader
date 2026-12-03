@@ -332,11 +332,9 @@ namespace litehtml
 
             // https://www.w3.org/TR/css-fonts-3/#at-font-face-rule
             case _font_face_:
-            {
                 parse_font_face_rule(rule, baseurl, doc);
                 import_allowed = false;
                 break;
-            }
 
             default:
                 css_parse_error("unrecognized rule @" + rule->name);

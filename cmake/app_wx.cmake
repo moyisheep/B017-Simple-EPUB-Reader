@@ -136,7 +136,7 @@ if(SIMPLEADER_BUILD_WX)
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
-        target_compile_features(app_wx PRIVATE cxx_std_20)
+        target_compile_features(app_wx PRIVATE cxx_std_17)
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
 
@@ -232,7 +232,7 @@ if(SIMPLEADER_BUILD_WX)
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
-        target_compile_features(app_wx PRIVATE cxx_std_20)
+        target_compile_features(app_wx PRIVATE cxx_std_17)
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
         target_link_libraries(app_wx PRIVATE unofficial::skia::skia)
