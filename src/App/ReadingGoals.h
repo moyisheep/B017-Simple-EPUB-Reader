@@ -32,8 +32,14 @@ GoalProgress evaluate(int64_t todaySec, int64_t weekSec, const GoalSettings& g);
 bool crossed_daily(int64_t prevTodaySec, int64_t nowTodaySec, int dailyGoalSec);
 bool crossed_weekly(int64_t prevWeekSec, int64_t nowWeekSec, int weeklyGoalSec);
 
-// 秒 → 紧凑人话目标文案（如 "30 分钟" / "2 小时" / "1 天"），供对话框/状态栏使用。
-std::string format_goal(int sec);
+// 秒 → 天/时/分分解（sec<=0 全零）。本模块保持语言无关：单位文案由 UI 层
+// 用 lang key 拼接（见 goals.unit.*），模型层不产出任何自然语言。
+struct GoalSpan {
+    int days = 0;
+    int hours = 0;
+    int minutes = 0;
+};
+GoalSpan decompose_goal(int sec);
 
 // 百分比文案（如 "67%"）；目标关闭时返回空串。
 std::string pct_text(int pct);

@@ -206,7 +206,9 @@ bool TextBook::load(const std::string& path) {
             if (le != std::string::npos) head_utf8.resize(le);
             if (!head_utf8.empty() && head_utf8.back() == '\r') head_utf8.pop_back();
             if (is_chapter_line(head_utf8)) {
-                label = head_utf8.substr(0, 48);
+                // 目录标签按字节预算截断：必须停在 UTF-8 字符边界，避免切出半截汉字。
+                constexpr size_t kLabelClipBytes = 48;
+                label = bookutil::utf8_clip(head_utf8, kLabelClipBytes);
             }
         }
         if (label.empty())

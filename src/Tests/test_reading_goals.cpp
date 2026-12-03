@@ -45,11 +45,17 @@ int main()
     CHECK(crossed_weekly(7199, 7200, 7200));
     CHECK(!crossed_weekly(7200, 8000, 7200));
 
-    // 文案。
-    CHECK(format_goal(0) == "0 分钟");
-    CHECK(format_goal(1800) == "30 分钟");
-    CHECK(format_goal(3600) == "1 小时 0 分钟");
-    CHECK(format_goal(86400 + 3600) == "1 天 1 小时");
+    // 目标时长分解（模型层语言无关；单位由 UI 层 lang key 拼接）。
+    {
+        const GoalSpan z = decompose_goal(0);
+        CHECK(z.days == 0 && z.hours == 0 && z.minutes == 0);
+        const GoalSpan m30 = decompose_goal(1800);
+        CHECK(m30.days == 0 && m30.hours == 0 && m30.minutes == 30);
+        const GoalSpan h1 = decompose_goal(3600);
+        CHECK(h1.days == 0 && h1.hours == 1 && h1.minutes == 0);
+        const GoalSpan d1h1 = decompose_goal(86400 + 3600);
+        CHECK(d1h1.days == 1 && d1h1.hours == 1 && d1h1.minutes == 0);
+    }
     CHECK(pct_text(50) == "50%");
     CHECK(pct_text(150) == "100%");
 

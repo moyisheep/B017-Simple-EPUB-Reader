@@ -326,8 +326,10 @@ static void section_real_sample(const fs::path& sample, const fs::path& out_dir)
             std::cout << "    page " << pr.page << " " << img.w << "x" << img.h
                       << " dark=" << st.dark << " nonwhite=" << st.nonwhite
                       << " colorful=" << st.colorful << " mean=" << st.mean << "\n";
-            check(img.w > 0 && img.h > 0 && img.w <= 1600 && img.h <= 1600,
-                  "page " + std::to_string(pr.page) + " decoded dims within 1600");
+            // DjvuBook::DJVU_PNG_MAX_DIM = 2400（2026-12 为清晰度上调；旧 1600 断言随之过期）。
+            constexpr int kPngMaxDim = 2400;
+            check(img.w > 0 && img.h > 0 && img.w <= kPngMaxDim && img.h <= kPngMaxDim,
+                  "page " + std::to_string(pr.page) + " decoded dims within 2400");
 
             // 导出到构建树（不入库），供人工核对。
             const char* ext = is_png(bytes) ? ".png" : ".bmp";

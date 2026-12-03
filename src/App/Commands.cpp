@@ -243,7 +243,7 @@ bool execute(Cmd c)
 
     // 语言族公共尾（break 落到这里）
     g_cfg.save_global();
-    lang::set_preferred(g_cfg.ui_lang == 1 ? "zh-CN" : (g_cfg.ui_lang == 2 ? "en-US" : ""));
+    lang::set_preferred(g_cfg.ui_lang == 1 ? lang::kZhCN : (g_cfg.ui_lang == 2 ? lang::kEnUS : ""));
     lang::reload();
     if (s_ui.rebuild_menus) s_ui.rebuild_menus();
     if (s_ui.sync_menu_state) s_ui.sync_menu_state();

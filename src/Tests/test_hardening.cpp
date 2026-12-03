@@ -47,6 +47,20 @@ int main() {
     // ---- 3. HTML 转义（预览气泡注入面） ----
     check(bookutil::escape_html_txt("<a&b>") == "&lt;a&amp;b&gt;", "html escape");
 
+    // ---- 4. UTF-8 字节预算截断（TXT 目录标签防半截汉字） ----
+    // 预算落在 3 字节汉字中间时回退到字符起点，结果必须仍是合法 UTF-8。
+    const std::string zh = "第一章你好世界";   // 每字 3 字节
+    for (size_t budget = 0; budget <= zh.size() + 2; ++budget) {
+        const std::string clipped = bookutil::utf8_clip(zh, budget);
+        check(clipped.size() <= budget, "utf8_clip respects byte budget");
+        // plat::utf8_to_utf16 对非法序列返回空串：合法（含空串除外）即通过。
+        if (!clipped.empty())
+            check(!plat::utf8_to_utf16(clipped).empty(), "utf8_clip never cuts mid-character");
+    }
+    check(bookutil::utf8_clip(zh, 48) == zh, "utf8_clip no-op within budget");
+    check(bookutil::utf8_clip("abc", 3) == "abc", "utf8_clip exact ascii budget");
+    check(bookutil::utf8_clip("abc", 2) == "ab", "utf8_clip ascii budget");
+
     if (g_fail) { std::printf("hardening: %d FAILED\n", g_fail); return 1; }
     std::printf("hardening: %d checks passed\n", g_pass);
     return 0;

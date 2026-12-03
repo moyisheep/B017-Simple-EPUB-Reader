@@ -78,8 +78,8 @@ std::string exe_dir()
 std::string pick_language()
 {
     // 偏好优先（不受是否设置环境变量影响）
-    if (g_pref_lang == "zh-CN") return "zh-CN";
-    if (g_pref_lang == "en-US") return "en-US";
+    if (g_pref_lang == kZhCN) return kZhCN;
+    if (g_pref_lang == kEnUS) return kEnUS;
 
     const std::string env = plat::get_env("SIMPLEADER_LANG");
     const size_t n = env.size();
@@ -88,10 +88,10 @@ std::string pick_language()
         const bool zh = (n >= 2)
             && (env[0] == 'z' || env[0] == 'Z')
             && (env[1] == 'h' || env[1] == 'H');
-        return zh ? "zh-CN" : "en-US";
+        return zh ? kZhCN : kEnUS;
     }
 
-    return plat::system_lang_is_zh() ? "zh-CN" : "en-US";
+    return plat::system_lang_is_zh() ? kZhCN : kEnUS;
 }
 
 // ---------- 解析一个语言包文件 ----------
@@ -161,7 +161,7 @@ void do_init()
     const std::string dir = exe_dir();
     const std::string want = pick_language();
     const std::string other =
-        (want == "zh-CN") ? std::string("en-US") : std::string("zh-CN");
+        (want == kZhCN) ? std::string(kEnUS) : std::string(kZhCN);
 
     // 语言包目录经 fs::path 拼接（分隔符由平台原生命名规则决定，本层不显式分支）
     const std::filesystem::path lang_dir = std::filesystem::path(

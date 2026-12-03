@@ -1,5 +1,13 @@
 # tests_features.cmake —— 外围功能域测试注册（主题/统计/目标/MRU/目录增强等）。
 # 由 tests.cmake include；本文件由功能批 E2 独占，阅读体验批 E1 用 tests_host.cmake。
+# 语言包完整性守护（两语键集对称 / 本批次新增 key 齐全 / 无重复 key）。
+# python 缺失时跳过注册，不影响 C++ 测试目标。
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME lang_keys
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_lang_keys.py)
+endif()
+
 # 约定：每个新中性模块配一个独立 test_* 可执行目标，直接编译对应 .cpp，
 # 不依赖 wx / 主壳；需要 sqlite 的模块链接 recorder + ${SR_SQLITE_TARGET}。
 
@@ -142,9 +150,13 @@ add_test(NAME shelf_list COMMAND test_shelf_list)
 add_executable(test_file_assoc
     src/Tests/test_file_assoc.cpp
     src/App/FileAssoc.cpp
+    src/Core/Lang.cpp   # 生成脚本内说明文字走 lang（assoc.ps1.*）
 )
 target_include_directories(test_file_assoc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_file_assoc PRIVATE cxx_std_20)
+# Lang.cpp 依赖 platform 的环境/路径探测。
+target_link_libraries(test_file_assoc PRIVATE platform)
 add_test(NAME file_assoc COMMAND test_file_assoc)

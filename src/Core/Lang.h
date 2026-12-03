@@ -28,6 +28,11 @@
 
 namespace lang {
 
+// 语言包代码常量：两处 lang 文件名、html lang 属性、set_preferred 入参、
+// current_code 返回值等十余处复用，避免各处手写 "zh-CN"/"en-US" 漂移。
+inline constexpr const char* kZhCN = "zh-CN";
+inline constexpr const char* kEnUS = "en-US";
+
 // 加载语言包（进程内只加载一次，可重复调用；线程安全）。
 void init();
 

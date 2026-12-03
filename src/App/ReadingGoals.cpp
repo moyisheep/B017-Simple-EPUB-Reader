@@ -37,20 +37,15 @@ bool crossed_weekly(int64_t prevWeekSec, int64_t nowWeekSec, int weeklyGoalSec)
            nowWeekSec >= static_cast<int64_t>(weeklyGoalSec);
 }
 
-std::string format_goal(int sec)
+GoalSpan decompose_goal(int sec)
 {
-    if (sec <= 0) return "0 分钟";
-    const int64_t s = sec;
-    const int64_t dd = s / 86400;
-    const int64_t hh = (s % 86400) / 3600;
-    const int64_t mm = (s % 3600) / 60;
-    char buf[96]{};
-    if (dd > 0)      std::snprintf(buf, sizeof(buf), "%lld 天 %lld 小时",
-                                   static_cast<long long>(dd), static_cast<long long>(hh));
-    else if (hh > 0) std::snprintf(buf, sizeof(buf), "%lld 小时 %lld 分钟",
-                                   static_cast<long long>(hh), static_cast<long long>(mm));
-    else             std::snprintf(buf, sizeof(buf), "%lld 分钟", static_cast<long long>(mm));
-    return buf;
+    GoalSpan s;
+    if (sec <= 0) return s;
+    const int64_t v = sec;
+    s.days    = static_cast<int>(v / 86400);
+    s.hours   = static_cast<int>((v % 86400) / 3600);
+    s.minutes = static_cast<int>((v % 3600) / 60);
+    return s;
 }
 
 std::string pct_text(int pct)

@@ -311,7 +311,7 @@ void show_file_assoc_dialog()
     auto* exePicker = new wxFilePickerCtrl(&dlg, wxID_ANY,
         wxStandardPaths::Get().GetExecutablePath(),
         wxString::FromUTF8(std::string(lang::tr_or("assoc.exe_pick", "选择可执行文件")).c_str()),
-        "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*",
+        wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.exe", "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*")).c_str()),
         wxDefaultPosition, wxDefaultSize, wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
     exeRow->Add(exeLab, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     exeRow->Add(exePicker, 1, wxEXPAND);
@@ -357,13 +357,13 @@ void show_file_assoc_dialog()
     btnPs1->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
         const std::string exe = std::string(exePicker->GetPath().utf8_str());
         saveText("register-simplereader-file-assoc.ps1",
-                 "PowerShell 脚本 (*.ps1)|*.ps1|所有文件 (*.*)|*.*",
+                 wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.ps1", "PowerShell 脚本 (*.ps1)|*.ps1|所有文件 (*.*)|*.*")).c_str()),
                  file_assoc::build_ps1(exe, file_assoc::default_extensions()));
     });
     btnReg->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
         const std::string exe = std::string(exePicker->GetPath().utf8_str());
         saveText("register-simplereader-file-assoc.reg",
-                 "注册表脚本 (*.reg)|*.reg|所有文件 (*.*)|*.*",
+                 wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.reg", "注册表脚本 (*.reg)|*.reg|所有文件 (*.*)|*.*")).c_str()),
                  file_assoc::build_reg(exe, file_assoc::default_extensions()));
     });
     btnCopy->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
@@ -608,7 +608,9 @@ void show_preferences_dialog(int initialPage)
     // 主题卡片。
     wxFlexGridSizer* gTheme = nullptr;
     auto* cardTheme = mk_card(pageAppearance, "dlg.prefs.section.theme", gTheme);
-    const wxString themes[5] = { L"白天", L"棕褐", L"夜间", L"豆沙绿", L"高对比" };
+    const wxString themes[5] = {
+        tr_label("theme.light"), tr_label("theme.sepia"), tr_label("theme.dark"),
+        tr_label("theme.green"), tr_label("theme.contrast") };
     auto* comboTheme = new wxChoice(cardTheme, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themes);
     comboTheme->SetSelection(std::clamp(g_cfg.theme_id, 0, 4));
     add_row(gTheme, mk_label(cardTheme, "dlg.prefs.theme"), comboTheme);
@@ -645,7 +647,7 @@ void show_preferences_dialog(int initialPage)
     auto* bgPicker = new wxFilePickerCtrl(cardBg, wxID_ANY,
         wxString::FromUTF8(g_cfg.bg_image_path),
         tr_label("dlg.prefs.bg_image"),
-        "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*",
+        wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.image", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*")).c_str()),
         wxDefaultPosition, wxDefaultSize,
         wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
     add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_image"), bgPicker);
@@ -1222,7 +1224,7 @@ static std::string stats_overview_html(const StatsData& d)
     auto dur = [&](int64_t sec) { return E(stats_fmt_duration(sec)); };
 
     std::string out =
-        "<!DOCTYPE html><html lang=\"" + std::string(zh ? "zh-CN" : "en-US")
+        "<!DOCTYPE html><html lang=\"" + std::string(zh ? lang::kZhCN : lang::kEnUS)
         + "\"><head><meta charset=\"utf-8\"><style>"
         "*{margin:0;padding:0;box-sizing:border-box;}"
         "body{background:var(--sr-bg);color:var(--sr-text);font-family:sans-serif;"
@@ -1362,6 +1364,18 @@ void show_stats_dialog(int initialPage)
             wxString::FromUTF8(std::string(lang::tr_or("goals.panel.title", "阅读目标")).c_str()));
         auto* goalGrid = new wxFlexGridSizer(2, kPad, kPad - 4);
         goalGrid->AddGrowableCol(1, 1);
+        // 目标时长文案：模型给天/时/分分解，单位走 lang（模型层保持语言无关）。
+        auto goal_text = [](int sec) {
+            const reading_goals::GoalSpan sp = reading_goals::decompose_goal(sec);
+            auto u = [](const char* k, const char* fb) { return std::string(lang::tr_or(k, fb)); };
+            if (sp.days > 0)
+                return std::to_string(sp.days) + " " + u("goals.unit.day", "天") + " " +
+                       std::to_string(sp.hours) + " " + u("goals.unit.hour", "小时");
+            if (sp.hours > 0)
+                return std::to_string(sp.hours) + " " + u("goals.unit.hour", "小时") + " " +
+                       std::to_string(sp.minutes) + " " + u("goals.unit.minute", "分钟");
+            return std::to_string(sp.minutes) + " " + u("goals.unit.minute", "分钟");
+        };
         auto add_goal_row = [&](const wxString& label, int pct, bool met, int goalSec) {
             auto* lab = new wxStaticText(p1, wxID_ANY, label);
             lab->SetForegroundColour(rgba8(tt.text_primary));
@@ -1371,7 +1385,7 @@ void show_stats_dialog(int initialPage)
             std::string valTxt = reading_goals::pct_text(pct);
             valTxt += "  ";
             valTxt += met ? std::string(lang::tr_or("goals.met", "已达成"))
-                          : reading_goals::format_goal(goalSec);
+                          : goal_text(goalSec);
             auto* val = new wxStaticText(p1, wxID_ANY, wxString::FromUTF8(valTxt));
             val->SetForegroundColour(rgba8(met ? tt.accent : tt.text_secondary));
             row->Add(gauge, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, kPad - 4);
@@ -1477,11 +1491,15 @@ void show_stats_dialog(int initialPage)
                 const int64_t mm = (c.sec % 3600) / 60;
                 const int64_t ss = c.sec % 60;
                 char dur[48]{};
-                if (hh > 0) std::snprintf(dur, sizeof(dur), "%lld 小时 %lld 分",
-                                          static_cast<long long>(hh), static_cast<long long>(mm));
-                else if (mm > 0) std::snprintf(dur, sizeof(dur), "%lld 分 %lld 秒",
-                                               static_cast<long long>(mm), static_cast<long long>(ss));
-                else std::snprintf(dur, sizeof(dur), "%lld 秒", static_cast<long long>(ss));
+                // 译文字面作 %s 入参，格式串始终是代码里的字面量（避免 CWE-134）。
+                if (hh > 0) std::snprintf(dur, sizeof(dur), "%lld %s %lld %s",
+                                          static_cast<long long>(hh), lang::tr("stats.chapter.unit.h"),
+                                          static_cast<long long>(mm), lang::tr("stats.chapter.unit.m"));
+                else if (mm > 0) std::snprintf(dur, sizeof(dur), "%lld %s %lld %s",
+                                               static_cast<long long>(mm), lang::tr("stats.chapter.unit.m"),
+                                               static_cast<long long>(ss), lang::tr("stats.chapter.unit.s"));
+                else std::snprintf(dur, sizeof(dur), "%lld %s", static_cast<long long>(ss),
+                                   lang::tr("stats.chapter.unit.s"));
                 chapList->InsertItem(row, wxString::FromUTF8(title));
                 chapList->SetItem(row, 1, wxString::FromUTF8(dur));
                 chapList->SetItem(row, 2, wxString::Format(wxT("%lld"),

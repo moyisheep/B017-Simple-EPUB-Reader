@@ -1058,7 +1058,7 @@ wxWindow* create_host(wxWindow* parent) {
     // 不在 v2 单行渲染故不入菜单，避免无效开关）。勾选态 = status_item_visible，
     // 翻转后写回 [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
-        "page", "progress", "current", "zoom", "font_size", "line_height",
+        "page", "progress", "current", "format", "zoom", "font_size", "line_height",
         "doc_width", "time" };
     auto status_context_menu = []() {
         constexpr int kMenuIdBase = wxID_HIGHEST + 100;
@@ -2148,11 +2148,18 @@ void apply_status_theme()
     if (!g_host.statusRow) return;
     const theme::ThemeTokens& tk = theme::current();
     g_host.statusRow->SetBackgroundColour(rgba8(tk.status_bg));
+    // 重设计：章节名加粗以建立左右信息层级；分隔条用强调色细线替代灰线，
+    // 其余保持主题文字色（克制：颜色不加新值，只复用主题既有 token）。
     g_host.statusChapter->SetBackgroundColour(rgba8(tk.status_bg));
     g_host.statusChapter->SetForegroundColour(rgba8(tk.text_primary));
+    {
+        wxFont f = g_host.statusChapter->GetFont();
+        f.MakeBold();   // MakeBold 幂等；不依赖 IsBold（部分 wx 构建无此成员）
+        g_host.statusChapter->SetFont(f);
+    }
     g_host.statusMeta->SetBackgroundColour(rgba8(tk.status_bg));
     g_host.statusMeta->SetForegroundColour(rgba8(tk.text_secondary));
-    if (g_host.statusSep) g_host.statusSep->SetBackgroundColour(rgba8(tk.border));
+    if (g_host.statusSep) g_host.statusSep->SetBackgroundColour(rgba8(tk.accent));
 }
 
 // ---- moved from wx_portable_host.cpp line 4582 ----
@@ -2210,7 +2217,10 @@ void update_status_context()
         std::vector<const char*> segKeys;   // 与 segs 对齐（窗口窄时按价值丢字段）
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
         // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。
-        if (!continuous_active() && g_cfg.status_item_visible("page")) {
+        // 页码纳入 visible 体系：右键开关优先于模式——连续模式下 current_page_number()
+        // 已是页族口径（cur_spine+1），勾选即显示，不再被 !continuous_active() 短路
+        //（旧缺陷：连续模式下右键勾选页码无任何效果）。
+        if (g_cfg.status_item_visible("page")) {
             const int pageTotal = single_page_geometry_active() && g_host.book
                 ? std::max(1, static_cast<int>(g_host.book->get_spine().size()))
                 : pg_page_count();
@@ -2241,6 +2251,19 @@ void update_status_context()
             const int pct = static_cast<int>(std::clamp(whole, 0.0f, 1.0f) * 100.0f + 0.5f);
             segs.push_back(wxString::Format(wxT("%d%%"), pct));
             segKeys.push_back("progress");
+        }
+        // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
+        //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
+        // 此前从未渲染，属遗漏接线。
+        if (g_cfg.status_item_visible("format") && g_host.book) {
+            const BookFormatInfo fi = g_host.book->format_info();
+            std::string flabel = fi.format_name;
+            if (!fi.format_version.empty()) flabel += " " + fi.format_version;
+            if (!flabel.empty()) {
+                segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.format")).c_str()) +
+                    wxString::FromUTF8(flabel));
+                segKeys.push_back("format");
+            }
         }
         if (g_cfg.status_item_visible("zoom")) {
             segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
@@ -2293,8 +2316,8 @@ void update_status_context()
                 return chapW + metaW + 33 <= rowW;
             };
             // 超窄兜底：仅丢"用户勾选可见但可牺牲"的字段，顺序按重要性逆序
-            //（时长 → 文档宽 → 行距 → 字号 → 缩放）；page/progress 恒保留。
-            const char* dropOrder[] = { "time", "doc_width", "line_height",
+            //（时长 → 格式 → 文档宽 → 行距 → 字号 → 缩放）；page/progress 恒保留。
+            const char* dropOrder[] = { "time", "format", "doc_width", "line_height",
                                         "font_size", "zoom" };
             for (const char* dk : dropOrder) {
                 if (fits()) break;
@@ -3551,10 +3574,13 @@ void notify_foreground(bool active)
 // ---- moved from wx_portable_host.cpp line 4800 ----
 void open_file_dialog()
 {
-    wxFileDialog dlg(parent_frame(), L"打开书籍", wxEmptyString, wxEmptyString,
-        L"支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
-        L"|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr"
-        L"|所有文件 (*.*)|*.*",
+    wxFileDialog dlg(parent_frame(),
+        wxString::FromUTF8(lang::tr_or("dlg.open", "打开书籍")),
+        wxEmptyString, wxEmptyString,
+        wxString::FromUTF8(lang::tr_or("dlg.filter.book",
+            "支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
+            "|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr"
+            "|所有文件 (*.*)|*.*")),
         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() == wxID_OK) open_book(std::string(dlg.GetPath().utf8_str()));
 }

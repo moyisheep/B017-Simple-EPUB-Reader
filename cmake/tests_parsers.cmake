@@ -40,6 +40,8 @@ add_executable(test_hardening src/Tests/test_hardening.cpp)
 target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_compile_features(test_hardening PRIVATE cxx_std_20)
 add_test(NAME hardening COMMAND test_hardening)
+# hardcode-fix：utf8_clip 断言引用 plat::utf8_to_utf16（platform 层函数），需链接 platform。
+target_link_libraries(test_hardening PRIVATE platform)
 
 # DebtS2 语料复验驱动（非 CTest 目标；手动 `debt_s2_probe <data_dir> <out>` 跑证据）
 add_executable(debt_s2_probe src/Tests/debt_s2_probe.cpp)

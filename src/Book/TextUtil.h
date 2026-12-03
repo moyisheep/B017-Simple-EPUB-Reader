@@ -36,9 +36,19 @@ inline bool convert_utf16(const std::vector<uint8_t>& raw, size_t offset,
 
 // OS 文件 API 路径适配：原生 fs::path（Win=宽路径构造；POSIX=UTF-8 字节透传）。
 // ifstream / fs::path / fopen_utf8 的路径入参统一经此函数，调用侧无平台分支。
-inline std::filesystem::path os_path(const std::string& utf8_path) {
-    return plat::fs_path_from_utf8(utf8_path);
-}
+  inline std::filesystem::path os_path(const std::string& utf8_path) {
+      return plat::fs_path_from_utf8(utf8_path);
+  }
+
+  // 按字节预算截断 UTF-8，结果停在完整字符边界：预算恰好落在多字节序列中间时
+  // 回退到该序列起点，绝不产出半截字符（否则目录标签会带非法 UTF-8，wxString::
+  // FromUTF8 转换失败或显示替换符）。与 convert_mixed_to_utf8 的块尾回退同口径。
+  inline std::string utf8_clip(const std::string& s, size_t max_bytes) {
+      if (s.size() <= max_bytes) return s;
+      size_t end = max_bytes;   // s.size() > max_bytes ⇒ s[end] 必在串内
+      while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) --end;
+      return s.substr(0, end);
+  }
 
 // ---------- OS 文件句柄边界（平台后端转原生宽/窄形式） ----------
 // 打开 UTF-8 路径的文件（mode 为 ASCII："rb" 等）；miniz init_cfile 通道用。

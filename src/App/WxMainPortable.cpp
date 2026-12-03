@@ -149,12 +149,16 @@ static const CmdEntry kCmdEntries[] = {
 };
 
 // 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
-const char* const kOpenFilter =
-    "支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;"
-    "*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
-    "|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;"
-    "*.md;*.chm;*.cbz;*.cbr"
-    "|所有文件 (*.*)|*.*";
+// 用函数而非全局 const 对象：lang::tr_or 触发延迟初始化，避免跨 TU 静态初始化顺序问题。
+inline const char* open_filter()
+{
+    return lang::tr_or("dlg.filter.book",
+        "支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;"
+        "*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
+        "|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;"
+        "*.md;*.chm;*.cbz;*.cbr"
+        "|所有文件 (*.*)|*.*");
+}
 
 // 追加禁用态菜单项（未落地功能占位；不接命令处理器）。
 void AppendDisabled(wxMenu* menu, int id, const wxString& label)
@@ -352,8 +356,8 @@ public:
             if (custom_theme::build_from_settings(g_cfg, customTokens))
                 theme::apply_custom(customTokens);
         }
-        if (g_cfg.ui_lang == 1) lang::set_preferred("zh-CN");
-        else if (g_cfg.ui_lang == 2) lang::set_preferred("en-US");
+        if (g_cfg.ui_lang == 1) lang::set_preferred(lang::kZhCN);
+        else if (g_cfg.ui_lang == 2) lang::set_preferred(lang::kEnUS);
         lang::init();
 
         // N1：建窗前按持久化主题设定 wx 应用外观（MSW 须在首个顶层窗口创建前
@@ -491,7 +495,8 @@ public:
                 for (const wxString& path : m_bookArgs) {
                     const std::string path8(path.utf8_str());
                     if (!ui_portable::open_book(path8))
-                        wxLogError(wxString::FromUTF8("无法打开书籍文件：%s"), path);
+                        wxLogError("%s", wxString::FromUTF8(
+                            std::string(lang::tr_or("msg.open_failed_detail", "无法打开书籍文件：")) + path8));
                 }
             });
         } else if (g_cfg.remember_last_file) {

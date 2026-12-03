@@ -197,7 +197,7 @@ inline BookInfoVars vars_from(const BookFormatInfo& info, bool english, bool use
 {
     const LabelSet s = labels(english);
     BookInfoVars v;
-    v.lang = english ? "en-US" : "zh-CN";
+    v.lang = english ? lang::kEnUS : lang::kZhCN;
     v.title           = s.title;
     v.hint            = s.hint;
     v.format_label    = s.format_label;

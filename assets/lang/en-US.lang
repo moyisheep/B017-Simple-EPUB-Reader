@@ -153,6 +153,12 @@ dlg.filter.txt|Plain Text
 dlg.filter.html|HTML Document
 dlg.filter.comic|Comics (CBZ/CBR)
 dlg.filter.all|All Files
+dlg.open|Open Book
+dlg.filter.book|Supported formats (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr|All Files (*.*)|*.*
+dlg.filter.exe|Executables (*.exe)|*.exe|All Files (*.*)|*.*
+dlg.filter.ps1|PowerShell Scripts (*.ps1)|*.ps1|All Files (*.*)|*.*
+dlg.filter.reg|Registry Scripts (*.reg)|*.reg|All Files (*.*)|*.*
+dlg.filter.image|Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All Files (*.*)|*.*
 
 # ---------- One-shot messages (MessageBox title/body, one-shot status-bar errors) ----------
 msg.error|Error
@@ -292,6 +298,9 @@ stats.dur.days_hours|%lld d %lld h
 stats.dur.hours_mins|%lld h %02lld m
 stats.dur.mins_secs|%lld m %02lld s
 stats.dur.secs|%lld s
+stats.chapter.unit.h|h
+stats.chapter.unit.m|m
+stats.chapter.unit.s|s
 stats.short.zero|0
 stats.short.zero_min|0 m
 stats.short.secs|%.0f s
@@ -557,3 +566,82 @@ bookfmt.compression|Compression
 bookfmt.encoding_detect|Encoding detection
 bookfmt.rtl|Right-to-left reading
 bookfmt.gfm|GFM Markdown dialect
+
+# ---------- 硬编码清理批次：tr_or 兜底文案入表（两语对称） ----------
+assoc.close|Close
+assoc.copied|Script copied to clipboard
+assoc.copy|Copy Script
+assoc.entry|File Association…
+assoc.exe|SimpleReader.exe path
+assoc.exe_pick|Choose executable
+assoc.not_registered|No HKCU association for .epub was found (the app only reads the registry).
+assoc.registered|Current .epub association: 
+assoc.save_as|Save As
+assoc.save_ps1|Save PowerShell Script
+assoc.save_reg|Save .reg File
+assoc.title|File Association
+dlg.prefs.tooltip_ctrl|Hold Ctrl to show hover tooltips
+folder.close|Close
+folder.entry|Import Folder…
+folder.found|Scan complete, found 
+folder.found_tail| books; check the ones to import.
+folder.import|Add Selected to Shelf
+folder.imported|Added to shelf: 
+folder.imported_tail| book(s) (saved to settings.toml [shelf]).
+folder.need_dir|Choose a folder first
+folder.pick|Choose a folder to scan
+folder.scan|Scan
+folder.scanning|Scanning recursively in the background…
+folder.title|Import Folder
+goals.button|Reading Goals…
+goals.daily|Daily goal
+goals.hint|Goals drive the progress bars and completion toasts in Stats; set 0 to disable a goal.
+goals.met|Achieved
+goals.panel.title|Reading Goals
+goals.saved|Reading goals saved
+goals.title|Reading Goals
+goals.toast.daily|Daily reading goal achieved!
+goals.toast.weekly|Weekly reading goal achieved!
+goals.weekly|Weekly goal
+home.recent.empty|(No recent books)
+home.stat.month|This Month
+home.stat.today|Today
+msg.load_failed_body|Cannot open this file: unsupported format, corrupted file, or a decoder error.
+msg.load_failed_detail|Details:
+msg.load_failed_title|Failed to Load File
+msg.open_failed_detail|Cannot open book file: 
+shortcut.help.button|Keyboard Shortcuts…
+shortcut.help.col.action|Action
+shortcut.help.col.key|Shortcut
+shortcut.help.col.source|Source
+shortcut.help.custom|Custom
+shortcut.help.default|Default
+shortcut.help.disabled|Disabled
+shortcut.help.none|None
+shortcut.help.title|Keyboard Shortcuts
+stats.chapter.col.dur|Reading time
+stats.chapter.col.frag|Sessions
+stats.chapter.col.title|Chapter
+stats.chapter.empty|Open a book to see per-chapter reading time here.
+stats.export.md|Export Markdown
+stats.export.md.fail|Markdown export failed: cannot write file
+stats.export.md.filter|Markdown Files (*.md)|*.md|All Files (*.*)|*.*
+stats.export.md.ok|Markdown stats exported: %s
+stats.export.md.title|Export Markdown Stats
+stats.tab.chapters|Chapter Time
+theme.custom.edit|Edit Custom Theme…
+theme.custom.entry|Custom Theme
+theme.custom.hint|Applies immediately and saves to settings.toml; pick "Custom" under Appearance in Preferences to activate.
+theme.custom.saved|Custom theme applied
+theme.custom.title|Custom Theme
+theme.mode|Theme mode
+theme.mode.custom|Custom colors
+theme.mode.manual|Manual preset
+theme.mode.system|Follow system light/dark
+goals.unit.day|d
+goals.unit.hour|h
+goals.unit.minute|min
+assoc.ps1.title|SimpleReader file association script (F12)
+assoc.ps1.hint|Writes HKCU only (no admin required); run it in PowerShell:
+assoc.ps1.done|SimpleReader file associations registered
+assoc.ps1.restart|If Explorer does not refresh immediately, restart Explorer or sign in again.

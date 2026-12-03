@@ -1,5 +1,6 @@
 // FileAssoc.cpp — F12 文件关联只读查询 + 脚本生成实现（见 FileAssoc.h）。
 #include "FileAssoc.h"
+#include "../Core/Lang.h"   // 生成脚本内的说明文字随界面语言（key: assoc.ps1.*）
 
 #include <algorithm>
 #include <cctype>
@@ -95,8 +96,8 @@ std::string build_ps1(const std::string& exePath, const std::vector<std::string>
 {
     const std::string progId = "SimpleReader.Book";
     std::ostringstream os;
-    os << "# SimpleReader 文件关联注册脚本（F12）\n";
-    os << "# 仅写入当前用户 HKCU（免管理员）；请在 PowerShell 中运行：\n";
+    os << "# " << lang::tr_or("assoc.ps1.title", "SimpleReader 文件关联注册脚本（F12）") << "\n";
+    os << "# " << lang::tr_or("assoc.ps1.hint", "仅写入当前用户 HKCU（免管理员）；请在 PowerShell 中运行：") << "\n";
     os << "#   powershell -ExecutionPolicy Bypass -File register-simplereader-file-assoc.ps1\n";
     os << "$ErrorActionPreference = 'Stop'\n";
     os << "$exe = '" << exePath << "'\n";
@@ -114,8 +115,8 @@ std::string build_ps1(const std::string& exePath, const std::vector<std::string>
     os << "    New-Item -Path $cmdKey -Force | Out-Null\n";
     os << "    Set-ItemProperty -Path $cmdKey -Name '' -Value ('\"' + $exe + '\" \"%1\"')\n";
     os << "}\n";
-    os << "Write-Host ('SimpleReader 文件关联已注册: ' + ($exts -join ', '))\n";
-    os << "Write-Host '若资源管理器未立即生效，请重启资源管理器或重新登录。'\n";
+    os << "Write-Host ('" << lang::tr_or("assoc.ps1.done", "SimpleReader 文件关联已注册") << ": ' + ($exts -join ', '))\n";
+    os << "Write-Host '" << lang::tr_or("assoc.ps1.restart", "若资源管理器未立即生效，请重启资源管理器或重新登录。") << "'\n";
     return os.str();
 }
 

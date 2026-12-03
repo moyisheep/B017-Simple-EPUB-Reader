@@ -25,7 +25,7 @@ int main()
     {
         const auto empty = palette::query("");
         check(empty.size() == all.size(), "empty query returns full table");
-        check(empty.size() == 39, "catalog total = 13 shell + 26 cmd");
+        check(empty.size() == 44, "catalog total = 13 shell + 31 cmd");
     }
 
     // ---- 2. 子串命中：ASCII 大小写不敏感 ----
@@ -56,7 +56,7 @@ int main()
     // ---- 4. 目录完整性 ----
     {
         check(palette::shell_count() == 13, "shell commands = 13");
-        check(palette::cmd_count() == 26, "semantic commands = 26");
+        check(palette::cmd_count() == 31, "semantic commands = 31");
 
         std::set<std::string> ids;
         bool fieldsOk = true, shellOk = true, cmdOk = true;

@@ -84,7 +84,7 @@ AboutVars make_vars(bool english)
 {
     AboutVars v;
     if (english) {
-        v.lang           = "en-US";
+        v.lang           = lang::kEnUS;
         v.title          = "About SimpleReader";
         v.version_label  = "Version";
         v.build_label    = "Build";
@@ -101,7 +101,7 @@ AboutVars make_vars(bool english)
                            "See NOTICE for full terms.";
         v.copyright      = "SimpleReader - read locally, read freely.";
     } else {
-        v.lang           = "zh-CN";
+        v.lang           = lang::kZhCN;
         v.title          = "关于 SimpleReader";
         v.version_label  = "版本";
         v.build_label    = "构建";

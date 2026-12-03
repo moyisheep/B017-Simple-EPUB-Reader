@@ -1169,7 +1169,7 @@ void show_about_detail(const std::string& which)
         ? esc("about.license") : esc("about.notice");
     const std::string body  = (which == "license") ? v.license : v.notice;
     const std::string html =
-        "<!DOCTYPE html><html lang=\"" + std::string(english ? "en-US" : "zh-CN")
+        "<!DOCTYPE html><html lang=\"" + std::string(english ? lang::kEnUS : lang::kZhCN)
         + "\"><head><meta charset=\"utf-8\"><style>"
         "body{background:var(--sr-bg);color:var(--sr-text);font-family:sans-serif;"
         "line-height:1.8;padding:40px 52px;}"
