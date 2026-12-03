@@ -646,21 +646,29 @@ ReadingViewPrefs ReadingViewPrefs::load() {
     ReadingViewPrefs p;
     toml::table doc;
     const int st = load_settings_doc(doc);
+    // P1：默认阅读模式仅作初始值来源——新装用户或 [reading_view] 缺相应键时，
+    // 用 [general] default_* 初始化；下方显式 [reading_view] 键会覆盖，
+    // 已有用户的现存选择不被改写。
+    if (const auto* general = doc["general"].as_table()) {
+        p.layout_mode = std::clamp(
+            (*general)["default_layout_mode"].value_or<int>(0), 0, 3);
+        p.continuous = (*general)["default_continuous"].value_or<int>(0) != 0;
+        p.sync_derived();
+    }
     if (st == 1) {
         if (const auto* rv = doc["reading_view"].as_table()) {
             // A1：新键 layout_mode 优先；缺键（老配置）时按 §3.1 由旧键就近归并。
             const int raw = (*rv)["layout_mode"].value_or<int>(-1);
             if (raw >= 0) {
                 p.layout_mode = std::clamp(raw, 0, 3);
-            } else {
+            } else if (auto tv = (*rv)["two_page"].value<int>()) {
                 // A2 一次性迁移映射（§3.1）：two_page=0 → M1；=1 且漫画右开 → M4；
                 // 其余（图像族现状即 cover_offset=true）→ M3。竖排保留为修饰项。
-                // [comic] rtl 与本节同文件，直接读取（无键按 0）。
+                // 仅当旧键确实存在时归并；否则保留 P1 [general] 默认值。
                 const auto* comic = doc["comic"].as_table();
                 const bool comicRtl = comic
                     ? (*comic)["rtl"].value_or<int>(0) != 0 : false;
-                const bool legacyTwoPage = (*rv)["two_page"].value_or<int>(0) != 0;
-                p.layout_mode = legacyTwoPage ? (comicRtl ? 3 : 2) : 0;
+                p.layout_mode = (*tv != 0) ? (comicRtl ? 3 : 2) : 0;
             }
             p.vertical = (*rv)["vertical"].value_or<int>(0) != 0;
             p.fxl_dual = (*rv)["fxl_dual"].value_or<int>(1) != 0;
@@ -668,10 +676,11 @@ ReadingViewPrefs ReadingViewPrefs::load() {
             // 派生（0=连续→true，1=分页→false）；有键则以新键为准。
             if (const auto cv = (*rv)["continuous"].value<int>()) {
                 p.continuous = (*cv != 0);
-            } else {
-                const auto* view = doc["view"].as_table();
-                p.continuous = (view ? (*view)["page_mode"].value_or<int>(0) : 0) == 0;
+            } else if (const auto* view = doc["view"].as_table();
+                       view && view->contains("page_mode")) {
+                p.continuous = (*view)["page_mode"].value_or<int>(0) == 0;
             }
+            // 两键均缺 → 保留 P1 [general] default_* 初始值。
             p.sync_derived();
             return p;
         }
@@ -791,5 +800,98 @@ void ReadingViewPrefs::save() const {
     oss << toml::default_formatter(doc);
     write_text_utf8(settings_path(), oss.str());
 }
+
+// ------------------------------------------------------------
+// C5/C6：spread / RTL 槽位矩形反算（纯几何）
+// ------------------------------------------------------------
+std::vector<SlotSel> map_rect_to_slots(const RectF& rect,
+                                       const std::vector<RectF>& slots)
+{
+    std::vector<SlotSel> out;
+    out.reserve(slots.size());
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const RectF& s = slots[i];
+        if (s.w <= 0.0f || s.h <= 0.0f || rect.w <= 0.0f || rect.h <= 0.0f) continue;
+        const float ix1 = std::max(rect.x, s.x);
+        const float iy1 = std::max(rect.y, s.y);
+        const float ix2 = std::min(rect.x + rect.w, s.x + s.w);
+        const float iy2 = std::min(rect.y + rect.h, s.y + s.h);
+        if (ix2 <= ix1 || iy2 <= iy1) continue;
+        out.push_back(SlotSel{ static_cast<int>(i), ix1 - s.x, iy1 - s.y,
+                               ix2 - ix1, iy2 - iy1 });
+    }
+    return out;
+}
+
+// ------------------------------------------------------------
+// cont：跨章无缝滚动纯模型（无 wx / litehtml 依赖，跨章无头断言用）
+// ------------------------------------------------------------
+namespace cont {
+
+BandStep band_scroll_step(const ChapterBand& band, float scroll, float dy)
+{
+    BandStep out;
+    const float eps = 1.0e-4f;
+    // 章带可视边界：书首不可越过 0，书末停在最后一章底部。
+    const float minS = band.prev_h > eps ? -band.prev_h : 0.0f;
+    const float maxS = std::max(minS, band.cur_h + band.next_h - band.vh);
+    const float s = scroll + dy;
+    // 晋升优先于边界钳制：大 dy 可一次跨多章，剩余量由调用方用新章带再迭代。
+    if (s >= band.cur_h - eps && band.next_h > eps) {
+        // 前向晋升：当前章已完全滚出视口顶部，下一章接手章原点；余量无损带入。
+        out.spine_delta = 1;
+        out.promoted = true;
+        out.scroll = s - band.cur_h;
+    } else if (s < 0.0f && band.prev_h > eps) {
+        // 后向晋升：视口顶越过当前章顶部，上一章接手章原点（落在其底部附近）。
+        out.spine_delta = -1;
+        out.promoted = true;
+        out.scroll = s + band.prev_h;
+    } else if (s > maxS + eps) {
+        out.scroll = maxS;   // 书末无下一章：停稳
+        out.at_edge = true;
+    } else if (s < minS - eps) {
+        out.scroll = minS;   // 书首无上一章：停稳
+        out.at_edge = true;
+    } else {
+        out.scroll = s;
+    }
+    return out;
+}
+
+float band_virtual_pos(float before_h, float scroll)
+{
+    return before_h + scroll;
+}
+
+bool band_covers_viewport(const ChapterBand& band, float scroll)
+{
+    const float eps = 1.0e-3f;
+    const float lo = band.prev_h > eps ? -band.prev_h : 0.0f;
+    const float hi = band.cur_h + band.next_h;
+    return scroll >= lo - eps && scroll + band.vh <= hi + eps;
+}
+
+float band_max_scroll(float cur_h, float next_h, float vh, bool continuous_stack)
+{
+    const float h = std::max(1.0f, cur_h);
+    // 跨页滑动窗口含相邻下一页；章内钳制只认当前章。
+    const float span = continuous_stack ? h + std::max(0.0f, next_h) : h;
+    return std::max(0.0f, span - std::max(1.0f, vh));
+}
+
+float band_progress(int spine, float scroll, float cur_h, float vh,
+                    bool has_next, int spine_count)
+{
+    if (spine_count <= 0) return 0.0f;
+    const float h = std::max(1.0f, cur_h);
+    // 末章没有下一页可续，可滚跨度只到章底；中间页按整页高线性插值。
+    const float span = has_next ? h : std::max(1.0f, h - std::max(1.0f, vh));
+    const float local = std::clamp(scroll / span, 0.0f, 1.0f);
+    return std::clamp((static_cast<float>(spine) + local) /
+                      static_cast<float>(spine_count), 0.0f, 1.0f);
+}
+
+} // namespace cont
 
 } // namespace reading

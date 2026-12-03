@@ -2,6 +2,7 @@
 #include "HostInternal.h"
 
 #include "HostImageUtil.h"
+#include "HtmlPanelWx.h"             // HtmlWindow 展示页：统计「大数字 + 列表」HTML 视图
 #include "../Book/StatsMarkdown.h"   // F13：统计 Markdown 导出
 #include "../App/ReadingGoals.h"    // F14：阅读目标进度模型
 #include "../Book/ChapterStats.h"   // F14：章节时长聚合只读查询
@@ -393,6 +394,8 @@ void show_preferences_dialog(int initialPage)
     dlg.SetBackgroundColour(rgba8(pt.window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
     auto* nb = new wxNotebook(&dlg, wxID_ANY);
+    nb->SetBackgroundColour(rgba8(pt.window_bg));
+    nb->SetForegroundColour(rgba8(pt.text_primary));
 
     // D：每个页签独立滚动——虚拟尺寸取 sizer 最小尺寸，窗口小于它时出现滚动条。
     auto setup_scroll = [](wxScrolled<wxPanel>* page) {
@@ -402,10 +405,15 @@ void show_preferences_dialog(int initialPage)
 
     const int kLabelW = 150;   // 标签列固定宽（左缘对齐）
     const int kCtrlW  = 230;   // 控件列统一规格宽（不随内容伸缩）
+    const int kPad    = 12;    // 卡片内边距（统一网格 8/12/16）
+    const int kGap    = 16;    // 卡片之间留白，大于卡内以形成分组节奏
 
     auto mk_title = [&](wxWindow* parent, const wxString& text) {
         auto* st = new wxStaticText(parent, wxID_ANY, text);
-        wxFont f = st->GetFont(); f.SetWeight(wxFONTWEIGHT_BOLD); st->SetFont(f);
+        wxFont f = st->GetFont();
+        f.SetWeight(wxFONTWEIGHT_BOLD);
+        if (f.GetPointSize() > 0) f.SetPointSize(f.GetPointSize() + 2);
+        st->SetFont(f);
         st->SetForegroundColour(rgba8(pt.text_primary));
         return st;
     };
@@ -418,26 +426,27 @@ void show_preferences_dialog(int initialPage)
     auto mk_hint = [&](wxWindow* parent, const char* key) {
         auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
         st->SetForegroundColour(rgba8(pt.text_secondary));
-        st->Wrap(460);
+        st->Wrap(520);
         return st;
     };
     // 两行网格行：标签左缘固定列对齐；控件统一宽、垂直居中、列内伸缩对齐。
     auto add_row = [&](wxFlexGridSizer* g, wxWindow* label, wxWindow* ctrl) {
         ctrl->SetMinSize(wxSize(kCtrlW, -1));
-        ctrl->SetBackgroundColour(rgba8(pt.window_bg));
-        g->Add(label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 2);
+        ctrl->SetBackgroundColour(rgba8(pt.window_bg));   // 输入层亮于卡片层
+        ctrl->SetForegroundColour(rgba8(pt.text_primary));
+        g->Add(label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kPad);
         g->Add(ctrl, 1, wxALIGN_CENTER_VERTICAL | wxEXPAND, 0);
     };
-    // 分组：不垫底、不画框；组间间距 + 加粗 H2 标题表达层级（三层 token，零分类色块）。
+    // 分组卡片：卡片底色取 status_bg，与页底 window_bg 形成层级；卡间留白 > 卡内。
     auto mk_card = [&](wxWindow* parent, const char* titleKey, wxFlexGridSizer*& gridOut) {
         auto* card = new wxPanel(parent, wxID_ANY);
-        card->SetBackgroundColour(rgba8(pt.window_bg));
+        card->SetBackgroundColour(rgba8(pt.status_bg));
         auto* vb = new wxBoxSizer(wxVERTICAL);
-        vb->Add(mk_title(card, tr_label(titleKey)), 0, wxLEFT | wxRIGHT | wxTOP, 10);
-        auto* grid = new wxFlexGridSizer(2, 12, 12);
+        vb->Add(mk_title(card, tr_label(titleKey)), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+        auto* grid = new wxFlexGridSizer(2, kPad, kPad);
         grid->AddGrowableCol(1, 1);
         // D：控件列随卡片纵向伸展，避免缩放后底部留白/控件不跟随。
-        vb->Add(grid, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+        vb->Add(grid, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kPad);
         card->SetSizer(vb);
         gridOut = grid;
         return card;
@@ -478,12 +487,12 @@ void show_preferences_dialog(int initialPage)
                                     2, widthModes);
     widthMode->SetSelection(g_cfg.width_mode == 0 ? 0 : 1);
     add_row(gRead, mk_label(cardType, "dlg.prefs.width_mode"), widthMode);
-    readBox->Add(cardType, 1, wxALL | wxEXPAND, 8);
+    readBox->Add(cardType, 1, wxALL | wxEXPAND, kGap);
 
     auto* cardFont = new wxPanel(pageReading, wxID_ANY);
-    cardFont->SetBackgroundColour(rgba8(pt.window_bg));
+    cardFont->SetBackgroundColour(rgba8(pt.status_bg));
     auto* vFont = new wxBoxSizer(wxVERTICAL);
-    vFont->Add(mk_title(cardFont, tr_label("dlg.prefs.section.font")), 0, wxLEFT | wxRIGHT | wxTOP, 10);
+    vFont->Add(mk_title(cardFont, tr_label("dlg.prefs.section.font")), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
 
     auto* chkJustify = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.justify"));
     chkJustify->SetValue(g_cfg.text_align_justify);
@@ -500,12 +509,34 @@ void show_preferences_dialog(int initialPage)
     btnFamily->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_font_dialog(); });
     familyRow->Add(btnFamily, 0, wxALIGN_CENTER_VERTICAL);
 
-    vFont->Add(chkJustify, 0, wxLEFT | wxRIGHT, 10);
-    vFont->Add(chkSizeOverride, 0, wxLEFT | wxRIGHT | wxTOP, 8);
-    vFont->Add(chkFamilyOverride, 0, wxLEFT | wxRIGHT | wxTOP, 8);
-    vFont->Add(familyRow, 0, wxALL, 10);
+    vFont->Add(chkJustify, 0, wxLEFT | wxRIGHT, kPad);
+    vFont->Add(chkSizeOverride, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vFont->Add(chkFamilyOverride, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vFont->Add(familyRow, 0, wxALL, kPad);
     cardFont->SetSizer(vFont);
-    readBox->Add(cardFont, 1, wxALL | wxEXPAND, 8);
+    readBox->Add(cardFont, 1, wxALL | wxEXPAND, kGap);
+
+    // P1：默认阅读模式——仅作初始值来源（新装/[reading_view] 缺键时生效），
+    // 不覆盖已有用户的当前布局/连续显示选择。
+    wxFlexGridSizer* gDefaultRead = nullptr;
+    auto* cardDefaultRead = mk_card(pageReading, "dlg.prefs.section.default_reading", gDefaultRead);
+    const wxString defaultLayoutModes[4] = {
+        tr_label("menu.reading.layout_single"), tr_label("menu.reading.layout_facing"),
+        tr_label("menu.reading.layout_book"),   tr_label("menu.reading.layout_comic") };
+    auto* choiceDefaultLayout = new wxChoice(cardDefaultRead, wxID_ANY,
+        wxDefaultPosition, wxDefaultSize, 4, defaultLayoutModes);
+    choiceDefaultLayout->SetSelection(std::clamp(g_cfg.default_layout_mode, 0, 3));
+    add_row(gDefaultRead, mk_label(cardDefaultRead, "dlg.prefs.default_layout_mode"),
+            choiceDefaultLayout);
+    auto* chkDefaultContinuous = new wxCheckBox(cardDefaultRead, wxID_ANY,
+        tr_label("dlg.prefs.default_continuous"));
+    chkDefaultContinuous->SetValue(g_cfg.default_continuous);
+    chkDefaultContinuous->SetForegroundColour(rgba8(pt.text_primary));
+    add_row(gDefaultRead, mk_label(cardDefaultRead, "dlg.prefs.default_continuous"),
+            chkDefaultContinuous);
+    gDefaultRead->Add(mk_hint(cardDefaultRead, "dlg.prefs.default_reading_hint"),
+                      0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
+    readBox->Add(cardDefaultRead, 1, wxALL | wxEXPAND, kGap);
     pageReading->SetSizer(readBox);
     setup_scroll(pageReading);
 
@@ -516,9 +547,9 @@ void show_preferences_dialog(int initialPage)
 
     // 高频项前置：面板显隐卡片。
     auto* cardPanel = new wxPanel(pageAppearance, wxID_ANY);
-    cardPanel->SetBackgroundColour(rgba8(pt.window_bg));
+    cardPanel->SetBackgroundColour(rgba8(pt.status_bg));
     auto* vPanel = new wxBoxSizer(wxVERTICAL);
-    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxLEFT | wxRIGHT | wxTOP, 10);
+    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
 
     auto* chkToc = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_toc"));
     chkToc->SetValue(g_cfg.displayTOC);
@@ -539,7 +570,7 @@ void show_preferences_dialog(int initialPage)
     chkCtrlTip->SetValue(g_cfg.tooltipCtrlHover);
     chkCtrlTip->SetForegroundColour(rgba8(pt.text_primary));
 
-    auto* panelGrid = new wxFlexGridSizer(2, 8, 12);
+    auto* panelGrid = new wxFlexGridSizer(2, kPad, kPad);
     panelGrid->AddGrowableCol(0, 1);
     panelGrid->AddGrowableCol(1, 1);
     panelGrid->Add(chkToc, 0, wxALL, 4);
@@ -547,7 +578,7 @@ void show_preferences_dialog(int initialPage)
     panelGrid->Add(chkScroll, 0, wxALL, 4);
     panelGrid->Add(chkMenu, 0, wxALL, 4);
     panelGrid->Add(chkCtrlTip, 0, wxALL, 4);
-    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT, 10);
+    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT, kPad);
 
     // 状态栏字段内联勾选（二级弹窗已退役）：主开关以下直接列出可出帧字段。
     auto* statusItemsTitle = new wxStaticText(cardPanel, wxID_ANY, tr_label("dlg.prefs.statusbar_items"));
@@ -556,8 +587,8 @@ void show_preferences_dialog(int initialPage)
         statusItemsTitle->SetFont(f);
         statusItemsTitle->SetForegroundColour(rgba8(pt.text_primary));
     }
-    vPanel->Add(statusItemsTitle, 0, wxLEFT | wxRIGHT | wxTOP, 10);
-    auto* itemGrid = new wxFlexGridSizer(2, 8, 12);
+    vPanel->Add(statusItemsTitle, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    auto* itemGrid = new wxFlexGridSizer(2, kPad, kPad);
     itemGrid->AddGrowableCol(0, 1);
     itemGrid->AddGrowableCol(1, 1);
     std::vector<wxCheckBox*> chkStatusItems;
@@ -570,9 +601,9 @@ void show_preferences_dialog(int initialPage)
         chkStatusItems.push_back(cb);
         itemGrid->Add(cb, 0, wxALL, 4);
     }
-    vPanel->Add(itemGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+    vPanel->Add(itemGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kPad);
     cardPanel->SetSizer(vPanel);
-    appBox->Add(cardPanel, 1, wxALL | wxEXPAND, 8);
+    appBox->Add(cardPanel, 1, wxALL | wxEXPAND, kGap);
 
     // 主题卡片。
     wxFlexGridSizer* gTheme = nullptr;
@@ -606,7 +637,7 @@ void show_preferences_dialog(int initialPage)
         customLab->SetMinSize(wxSize(kLabelW, -1));
         add_row(gTheme, customLab, btnCustomTheme);
     }
-    appBox->Add(cardTheme, 1, wxALL | wxEXPAND, 8);
+    appBox->Add(cardTheme, 1, wxALL | wxEXPAND, kGap);
 
     // 背景图片卡片。
     wxFlexGridSizer* gBg = nullptr;
@@ -631,8 +662,8 @@ void show_preferences_dialog(int initialPage)
         0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_LABELS);
     add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_dim"), sliderDim);
     static_cast<wxBoxSizer*>(cardBg->GetSizer())->Add(
-        mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    appBox->Add(cardBg, 1, wxALL | wxEXPAND, 8);
+        mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
+    appBox->Add(cardBg, 1, wxALL | wxEXPAND, kGap);
 
     // 数学公式渲染卡片：live=quickjs+KaTeX 实时（遗留占位，当前未通）；static=MathML
     // 子集自有栅格位图（默认可用路径）。切换后随保存重排当前页。
@@ -644,7 +675,7 @@ void show_preferences_dialog(int initialPage)
     auto* mathRender = new wxChoice(cardMath, wxID_ANY, wxDefaultPosition, wxDefaultSize, 2, mathModes);
     mathRender->SetSelection(g_cfg.math_render == "live" ? 0 : 1);
     add_row(gMath, mk_label(cardMath, "dlg.prefs.math_render"), mathRender);
-    appBox->Add(cardMath, 1, wxALL | wxEXPAND, 8);
+    appBox->Add(cardMath, 1, wxALL | wxEXPAND, kGap);
 
     pageAppearance->SetSizer(appBox);
     setup_scroll(pageAppearance);
@@ -672,12 +703,12 @@ void show_preferences_dialog(int initialPage)
     auto* chkRestore = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
     chkRestore->SetValue(g_cfg.restore_last_tabs);
     chkRestore->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     // 启动自动续读总开关（关闭仅跳过自动续读；MRU 菜单与"继续阅读"不受影响）。
     auto* chkRemember = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.remember_last_file"));
     chkRemember->SetValue(g_cfg.remember_last_file);
     chkRemember->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     // F12：文件夹批量导入 + 文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
     // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
@@ -690,19 +721,19 @@ void show_preferences_dialog(int initialPage)
         for (char& ch : url) if (ch == '\\') ch = '/';
         wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
     });
-    dataBtnRow->Add(btnOpenData, 0, wxRIGHT, 8);
+    dataBtnRow->Add(btnOpenData, 0, wxRIGHT, kPad - 4);
     auto* btnFolderImport = new wxButton(cardData, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr_or("folder.entry", "导入文件夹…")).c_str()));
     btnFolderImport->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_folder_import_dialog(); });
     auto* btnFileAssoc = new wxButton(cardData, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr_or("assoc.entry", "文件关联…")).c_str()));
     btnFileAssoc->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_file_assoc_dialog(); });
-    dataBtnRow->Add(btnFolderImport, 0, wxRIGHT, 8);
+    dataBtnRow->Add(btnFolderImport, 0, wxRIGHT, kPad - 4);
     dataBtnRow->Add(btnFileAssoc, 0);
-    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(dataBtnRow, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(dataBtnRow, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(
-        mk_hint(cardData, "dlg.prefs.data_dir_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    dataBox->Add(cardData, 1, wxALL | wxEXPAND, 8);
+        mk_hint(cardData, "dlg.prefs.data_dir_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
+    dataBox->Add(cardData, 1, wxALL | wxEXPAND, kGap);
     pageData->SetSizer(dataBox);
     setup_scroll(pageData);
 
@@ -726,7 +757,7 @@ void show_preferences_dialog(int initialPage)
     auto* keysConflict = new wxStaticText(cardKeys, wxID_ANY, wxEmptyString);
     keysConflict->SetForegroundColour(wxColour(196, 60, 60));
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
-        mk_hint(cardKeys, "dlg.prefs.keys_hint"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
+        mk_hint(cardKeys, "dlg.prefs.keys_hint"), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     auto* btnResetKeys = new wxButton(cardKeys, wxID_ANY, tr_label("dlg.prefs.keys_reset"));
     btnResetKeys->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
         for (std::size_t i = 0; i < accel::count(); ++i)
@@ -734,16 +765,16 @@ void show_preferences_dialog(int initialPage)
         keysConflict->SetLabel(wxEmptyString);
     });
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
-        btnResetKeys, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+        btnResetKeys, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     // F15：快捷键帮助对话框入口（汇总 accel_defs + 用户覆盖）。
     auto* btnKeyHelp = new wxButton(cardKeys, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.button", "快捷键帮助…")).c_str()));
     btnKeyHelp->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { show_shortcut_help_dialog(); });
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
-        btnKeyHelp, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+        btnKeyHelp, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
-        keysConflict, 0, wxLEFT | wxRIGHT | wxTOP, 6);
-    keysBox->Add(cardKeys, 1, wxALL | wxEXPAND, 8);
+        keysConflict, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 6);
+    keysBox->Add(cardKeys, 1, wxALL | wxEXPAND, kGap);
     pageKeys->SetSizer(keysBox);
     setup_scroll(pageKeys);
 
@@ -761,9 +792,23 @@ void show_preferences_dialog(int initialPage)
         e.Skip();
     });
 
-    root->Add(nb, 1, wxALL | wxEXPAND, 10);
+    root->Add(nb, 1, wxALL | wxEXPAND, kGap);
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
-    root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    root->Add(btns, 0, wxALL | wxEXPAND, kGap);
+    // 美观：原生控件统一接主题 token；StaticText 保留各自主/次/警示色。
+    auto theme_controls = [&](auto&& self, wxWindow* w) -> void {
+        if (dynamic_cast<wxTextCtrl*>(w) || dynamic_cast<wxChoice*>(w) ||
+            dynamic_cast<wxSpinCtrl*>(w) || dynamic_cast<wxSpinCtrlDouble*>(w) ||
+            dynamic_cast<wxDirPickerCtrl*>(w) || dynamic_cast<wxFilePickerCtrl*>(w)) {
+            w->SetBackgroundColour(rgba8(pt.window_bg));
+            w->SetForegroundColour(rgba8(pt.text_primary));
+        } else if (dynamic_cast<wxButton*>(w) || dynamic_cast<wxCheckBox*>(w) ||
+                   dynamic_cast<wxSlider*>(w) || dynamic_cast<wxListCtrl*>(w)) {
+            w->SetForegroundColour(rgba8(pt.text_primary));
+        }
+        for (wxWindow* c : w->GetChildren()) self(self, c);
+    };
+    theme_controls(theme_controls, &dlg);
     dlg.SetSizer(root);
     // D：页签可滚动后不再被最长页内容绑架；保留可读的最小可视区。
     dlg.SetMinSize(wxSize(480, 360));
@@ -830,6 +875,9 @@ void show_preferences_dialog(int initialPage)
         g_cfg.statusbar_items[kStatusItemKeys[i]] = chkStatusItems[i]->GetValue() ? 1 : 0;
     g_cfg.restore_last_tabs = chkRestore->GetValue();
     g_cfg.remember_last_file = chkRemember->GetValue();
+    // P1：默认阅读模式（初始值来源；不影响当前会话的布局/连续显示状态）。
+    g_cfg.default_layout_mode = choiceDefaultLayout->GetSelection();
+    g_cfg.default_continuous = chkDefaultContinuous->GetValue();
 
     // N3：背景图设置（空路径 = 清除背景图；模式 0/1/2；压暗系数 0..1）。
     g_cfg.bg_image_path = std::string(bgPicker->GetPath().utf8_str());
@@ -1161,6 +1209,72 @@ void show_goals_dialog()
 }
 
 // ---- moved from wx_portable_host.cpp line 5459 ----
+// HtmlWindow 展示区：从 StatsData 生成「大数字 + 列表」HTML 片段。
+// 纪律：用户数据（书名/作者）与译文一律 escape_html；数字为内部统计值。
+// 主题走 litehtml CSS 自定义属性 var(--sr-*)，与设置/统计既有美化同源。
+static std::string stats_overview_html(const StatsData& d)
+{
+    auto E = [](const std::string& s) { return htmlpanel::escape_html(s); };
+    const bool zh = std::string(lang::current_code()).rfind("zh", 0) == 0;
+    auto L = [&](const char* key, const char* fb) {
+        return E(std::string(lang::tr_or(key, fb)));
+    };
+    auto dur = [&](int64_t sec) { return E(stats_fmt_duration(sec)); };
+
+    std::string out =
+        "<!DOCTYPE html><html lang=\"" + std::string(zh ? "zh-CN" : "en-US")
+        + "\"><head><meta charset=\"utf-8\"><style>"
+        "*{margin:0;padding:0;box-sizing:border-box;}"
+        "body{background:var(--sr-bg);color:var(--sr-text);font-family:sans-serif;"
+        "line-height:1.7;padding:22px 26px;}"
+        ".wrap{max-width:820px;margin:0 auto;}"
+        ".bigs{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;}"
+        ".big{background:var(--sr-inset);border:1px solid var(--sr-border);"
+        "border-radius:10px;padding:14px 18px;min-width:160px;flex:1;}"
+        ".big .v{font-size:26px;font-weight:bold;color:var(--sr-accent);}"
+        ".big .l{font-size:12px;color:var(--sr-text2);margin-top:4px;}"
+        "h2{font-size:15px;color:var(--sr-accent);border-bottom:1px solid var(--sr-border);"
+        "padding-bottom:6px;margin-bottom:10px;}"
+        "ol.books{list-style:none;}"
+        "ol.books li{display:flex;gap:10px;padding:8px 4px;"
+        "border-bottom:1px solid var(--sr-border);font-size:13px;align-items:baseline;}"
+        "ol.books .t{color:var(--sr-text);flex:1;word-break:break-all;}"
+        "ol.books .a{color:var(--sr-text2);font-size:12px;}"
+        "ol.books .d{color:var(--sr-accent);white-space:nowrap;}"
+        ".muted{color:var(--sr-text2);font-size:13px;font-style:italic;}"
+        "</style></head><body><div class=\"wrap\"><div class=\"bigs\">";
+
+    auto big = [&](const char* key, const char* fb, const std::string& value) {
+        out += "<div class=\"big\"><div class=\"v\">" + value
+             + "</div><div class=\"l\">" + L(key, fb) + "</div></div>";
+    };
+    big("stats.summary.total", zh ? "总时长" : "Total", dur(d.totalSec));
+    big("stats.summary.today", zh ? "今日" : "Today", dur(d.todaySec));
+    big("stats.summary.books_count", zh ? "书目数" : "Books", std::to_string(d.bookCount));
+    big("stats.summary.streak", zh ? "连续天数" : "Streak",
+        std::to_string(d.streak) + " " + L("stats.summary.streak_unit", zh ? "天" : "days"));
+    out += "</div><h2>" + L("stats.books.title", zh ? "书目排行" : "Books") + "</h2>";
+
+    if (d.books.empty()) {
+        out += "<p class=\"muted\">"
+             + L("stats.html.no_books", zh ? "暂无阅读数据。" : "No reading data yet.")
+             + "</p>";
+    } else {
+        out += "<ol class=\"books\">";
+        int n = 0;
+        for (const auto& b : d.books) {
+            if (n++ >= 8) break;
+            const std::string title = b.title.empty() ? b.path : b.title;
+            out += "<li><span class=\"t\">" + E(title) + "</span>";
+            if (!b.author.empty()) out += "<span class=\"a\">" + E(b.author) + "</span>";
+            out += "<span class=\"d\">" + dur(b.totalSec) + "</span></li>";
+        }
+        out += "</ol>";
+    }
+    out += "</div></body></html>";
+    return out;
+}
+
 void show_stats_dialog(int initialPage)
 {
     StatsData data;
@@ -1173,26 +1287,40 @@ void show_stats_dialog(int initialPage)
                  wxDefaultPosition, wxSize(800, 600),
                  wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX);
     dlg.SetBackgroundColour(rgba8(tt.window_bg));
+    const int kPad = 12;   // 卡片内边距（与设置页统一 8/12/16 网格）
+    const int kGap = 16;   // 卡片之间留白
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    // 数据摘要：值主文字加粗 / 标签次要文字，裸块 + 间距分组，不垫底（三层 token）。
+    // 数据摘要：卡片底色取 status_bg 形成层级；大数字 + 小标签建立阅读层级。
     auto make_card = [&](wxWindow* parent, const char* labelKey, const wxString& value) {
         auto* p = new wxPanel(parent, wxID_ANY);
-        p->SetBackgroundColour(rgba8(tt.window_bg));
+        p->SetBackgroundColour(rgba8(tt.status_bg));
         auto* vb = new wxBoxSizer(wxVERTICAL);
         auto* v = new wxStaticText(p, wxID_ANY, value);
-        v->SetFont(v->GetFont().Bold());
+        wxFont vf = v->GetFont();
+        vf.SetWeight(wxFONTWEIGHT_BOLD);
+        if (vf.GetPointSize() > 0) vf.SetPointSize(vf.GetPointSize() + 6);
+        v->SetFont(vf);
         v->SetForegroundColour(rgba8(tt.text_primary));
         auto* l = new wxStaticText(p, wxID_ANY, tr_label(labelKey));
+        wxFont lf = l->GetFont();
+        if (lf.GetPointSize() > 2) lf.SetPointSize(lf.GetPointSize() - 1);
+        l->SetFont(lf);
         l->SetForegroundColour(rgba8(tt.text_secondary));
-        vb->Add(v, 0, wxALL, 4);
-        vb->Add(l, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
+        vb->Add(v, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+        vb->Add(l, 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad - 4);
         p->SetSizer(vb);
         return p;
     };
 
     auto* nb = new wxNotebook(&dlg, wxID_ANY);
     nb->SetBackgroundColour(rgba8(tt.window_bg));
+    nb->SetForegroundColour(rgba8(tt.text_primary));
+    // 美观：分组框标题/边框随主题，不用系统灰。
+    auto theme_box = [&](wxStaticBoxSizer* box) {
+        box->GetStaticBox()->SetBackgroundColour(rgba8(tt.window_bg));
+        box->GetStaticBox()->SetForegroundColour(rgba8(tt.text_primary));
+    };
 
     // D：统计页签同样按内容虚拟尺寸滚动，窗口缩小时出滚动条而非裁掉内容。
     auto setup_scroll = [](wxScrolled<wxPanel>* page) {
@@ -1205,7 +1333,7 @@ void show_stats_dialog(int initialPage)
     p1->SetBackgroundColour(rgba8(tt.window_bg));
     auto* v1 = new wxBoxSizer(wxVERTICAL);
 
-    auto* cardGrid = new wxFlexGridSizer(4, 10, 10);
+    auto* cardGrid = new wxFlexGridSizer(4, kPad, kPad);
     for (int c = 0; c < 4; ++c) cardGrid->AddGrowableCol(c, 1);
     cardGrid->Add(make_card(p1, "stats.summary.total",
         wxString::FromUTF8(stats_fmt_duration(data.totalSec).c_str())));
@@ -1223,7 +1351,7 @@ void show_stats_dialog(int initialPage)
         wxString::Format(wxT("%d"), data.bookCount)));
     cardGrid->Add(make_card(p1, "stats.summary.longest",
         wxString::FromUTF8(stats_fmt_duration(data.longestSessionSec).c_str())));
-    v1->Add(cardGrid, 0, wxALL | wxEXPAND, 10);
+    v1->Add(cardGrid, 0, wxALL | wxEXPAND, kGap);
 
     // F14：每日/每周阅读目标进度（设置了任一目标才显示）。
     if (g_cfg.goal_daily_sec > 0 || g_cfg.goal_weekly_sec > 0) {
@@ -1232,7 +1360,7 @@ void show_stats_dialog(int initialPage)
             reading_goals::GoalSettings{g_cfg.goal_daily_sec, g_cfg.goal_weekly_sec});
         auto* goalBox = new wxStaticBoxSizer(wxVERTICAL, p1,
             wxString::FromUTF8(std::string(lang::tr_or("goals.panel.title", "阅读目标")).c_str()));
-        auto* goalGrid = new wxFlexGridSizer(2, 8, 10);
+        auto* goalGrid = new wxFlexGridSizer(2, kPad, kPad - 4);
         goalGrid->AddGrowableCol(1, 1);
         auto add_goal_row = [&](const wxString& label, int pct, bool met, int goalSec) {
             auto* lab = new wxStaticText(p1, wxID_ANY, label);
@@ -1246,7 +1374,7 @@ void show_stats_dialog(int initialPage)
                           : reading_goals::format_goal(goalSec);
             auto* val = new wxStaticText(p1, wxID_ANY, wxString::FromUTF8(valTxt));
             val->SetForegroundColour(rgba8(met ? tt.accent : tt.text_secondary));
-            row->Add(gauge, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+            row->Add(gauge, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, kPad - 4);
             row->Add(val, 0, wxALIGN_CENTER_VERTICAL);
             goalGrid->Add(lab, 0, wxALIGN_CENTER_VERTICAL);
             goalGrid->Add(row, 1, wxEXPAND);
@@ -1257,24 +1385,27 @@ void show_stats_dialog(int initialPage)
         if (g_cfg.goal_weekly_sec > 0)
             add_goal_row(wxString::FromUTF8(std::string(lang::tr_or("goals.weekly", "每周目标")).c_str()),
                          gp.weeklyPct, gp.weeklyMet, g_cfg.goal_weekly_sec);
-        goalBox->Add(goalGrid, 0, wxALL | wxEXPAND, 8);
-        v1->Add(goalBox, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
+        theme_box(goalBox);
+        goalBox->Add(goalGrid, 0, wxALL | wxEXPAND, kPad);
+        v1->Add(goalBox, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kGap);
     }
 
     auto* chart = new StatsChartPanel(p1);
     chart->SetData(&data);
     chart->SetMinSize(wxSize(680, 180));
     auto* chartBox = new wxStaticBoxSizer(wxVERTICAL, p1, tr_label("stats.chart.title"));
-    chartBox->Add(chart, 1, wxEXPAND | wxALL, 6);
+    theme_box(chartBox);
+    chartBox->Add(chart, 1, wxEXPAND | wxALL, kPad - 4);
     // D：图表占据页签剩余纵向空间，窗口拉高时随 sizer 伸展。
-    v1->Add(chartBox, 1, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
+    v1->Add(chartBox, 1, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kGap);
 
     auto* trend = new StatsTrendPanel(p1);
     trend->SetData(&data);
     trend->SetMinSize(wxSize(680, 160));
     auto* trendBox = new wxStaticBoxSizer(wxVERTICAL, p1, tr_label("stats.trend.title"));
-    trendBox->Add(trend, 1, wxEXPAND | wxALL, 6);
-    v1->Add(trendBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+    theme_box(trendBox);
+    trendBox->Add(trend, 1, wxEXPAND | wxALL, kPad - 4);
+    v1->Add(trendBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
     p1->SetSizer(v1);
     setup_scroll(p1);
     nb->AddPage(p1, tr_label("stats.tab.overview"));
@@ -1287,8 +1418,9 @@ void show_stats_dialog(int initialPage)
     books->SetData(&data);
     books->SetMinSize(wxSize(680, 360));
     auto* booksBox = new wxStaticBoxSizer(wxVERTICAL, p2, tr_label("stats.books.title"));
-    booksBox->Add(books, 1, wxEXPAND | wxALL, 6);
-    v2->Add(booksBox, 1, wxALL | wxEXPAND, 10);
+    theme_box(booksBox);
+    booksBox->Add(books, 1, wxEXPAND | wxALL, kPad - 4);
+    v2->Add(booksBox, 1, wxALL | wxEXPAND, kGap);
     p2->SetSizer(v2);
     setup_scroll(p2);
     nb->AddPage(p2, tr_label("stats.tab.books"));
@@ -1301,14 +1433,16 @@ void show_stats_dialog(int initialPage)
     heat->SetData(&data);
     heat->SetMinSize(wxSize(680, 170));
     auto* heatBox = new wxStaticBoxSizer(wxVERTICAL, p3, tr_label("stats.heat.title"));
-    heatBox->Add(heat, 1, wxEXPAND | wxALL, 6);
-    v3->Add(heatBox, 1, wxALL | wxEXPAND, 10);
+    theme_box(heatBox);
+    heatBox->Add(heat, 1, wxEXPAND | wxALL, kPad - 4);
+    v3->Add(heatBox, 1, wxALL | wxEXPAND, kGap);
     auto* hour = new StatsHourPanel(p3);
     hour->SetData(&data);
     hour->SetMinSize(wxSize(680, 150));
     auto* hourBox = new wxStaticBoxSizer(wxVERTICAL, p3, tr_label("stats.hour.title"));
-    hourBox->Add(hour, 1, wxEXPAND | wxALL, 6);
-    v3->Add(hourBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+    theme_box(hourBox);
+    hourBox->Add(hour, 1, wxEXPAND | wxALL, kPad - 4);
+    v3->Add(hourBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
     p3->SetSizer(v3);
     setup_scroll(p3);
     nb->AddPage(p3, tr_label("stats.tab.calendar"));
@@ -1356,11 +1490,25 @@ void show_stats_dialog(int initialPage)
             }
         }
     }
-    v4->Add(chapList, 1, wxALL | wxEXPAND, 10);
+    v4->Add(chapList, 1, wxALL | wxEXPAND, kGap);
     p4->SetSizer(v4);
     setup_scroll(p4);
     nb->AddPage(p4, wxString::FromUTF8(std::string(lang::tr_or("stats.tab.chapters", "章节时长")).c_str()));
-    nb->SetSelection(std::clamp(initialPage, 0, 3));
+
+    // ============ 页 5：数据速览（HtmlPanel 大数字 + 书目列表） ============
+    // 原生概览页（卡片 + 柱图）保留不变；本页作为 HTML 展示区补充，
+    // 导出 CSV/Markdown 按钮仍走原生，彼此不冲突。
+    auto* p5 = new wxPanel(nb, wxID_ANY);
+    p5->SetBackgroundColour(rgba8(tt.window_bg));
+    auto* v5 = new wxBoxSizer(wxVERTICAL);
+    auto* htmlView = new HtmlPanel(p5);
+    htmlView->SetMinSize(wxSize(680, 420));
+    v5->Add(htmlView, 1, wxEXPAND | wxALL, kPad - 4);
+    p5->SetSizer(v5);
+    htmlView->set_html(stats_overview_html(data));
+    nb->AddPage(p5, tr_label("stats.tab.html"));
+
+    nb->SetSelection(std::clamp(initialPage, 0, 4));
     // D：切页后按新页内容重算虚拟尺寸，滚动条随当前页适配。
     nb->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [nb](wxBookCtrlEvent& e) {
         if (wxWindow* page = nb->GetPage(e.GetSelection())) {
@@ -1370,7 +1518,7 @@ void show_stats_dialog(int initialPage)
         e.Skip();
     });
 
-    root->Add(nb, 1, wxALL | wxEXPAND, 10);
+    root->Add(nb, 1, wxALL | wxEXPAND, kGap);
 
     // F14：阅读目标设置入口（与 CSV/MD 导出并列）。
     auto* btnGoals = new wxButton(&dlg, wxID_ANY,
@@ -1389,12 +1537,21 @@ void show_stats_dialog(int initialPage)
     auto* btns = dlg.CreateButtonSizer(wxOK);
     auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
     btnRow->Add(btnGoals, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
-    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
-    btnRow->Add(btnMd, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, kPad - 4);
+    btnRow->Add(btnMd, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, kPad - 4);
     btnRow->AddStretchSpacer(1);
     btnRow->Add(btns, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL);
-    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
+    root->Add(btnRow, 0, wxALL | wxEXPAND, kGap);
 
+    // 美观：按钮/列表控件接主题 token（绘制类面板自有主题绘制，跳过）。
+    auto theme_controls = [&](auto&& self, wxWindow* w) -> void {
+        if (dynamic_cast<wxButton*>(w) || dynamic_cast<wxListCtrl*>(w) ||
+            dynamic_cast<wxGauge*>(w)) {
+            w->SetForegroundColour(rgba8(tt.text_primary));
+        }
+        for (wxWindow* c : w->GetChildren()) self(self, c);
+    };
+    theme_controls(theme_controls, &dlg);
     dlg.SetSizer(root);
     // D：页签可滚动后下限只需保证按钮/标题可读，内容超出由滚动条接管。
     dlg.SetMinSize(wxSize(560, 360));

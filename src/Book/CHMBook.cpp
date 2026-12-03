@@ -634,6 +634,7 @@ struct CHMBook::Impl {
 
     bookutil::RandomAccessFile file;          // 磁盘句柄背衬（按需 seek/read，不常驻整包）
     uint64_t file_size_ = 0;
+    int itsf_version = 0;                      // ITSF 头部版本（2/3），parse_directory 填充
     uint64_t dir_off = 0, dir_len = 0, data_off = 0;
     uint32_t block_len = 0;                    // ITSP chunk 大小
     int32_t index_root = -1, index_head = -1;
@@ -678,12 +679,17 @@ struct CHMBook::Impl {
         return file.read_at(off, out, static_cast<size_t>(len));
     }
 
+    // load() 成功置位；clear_state() 复位（未 load 实例 format_info 返回空）。
+    bool loaded = false;
+
     void clear_state() {
+        loaded = false;
         book_path.clear();
         current_dir.clear();
         title.clear();
         file.close();
         file_size_ = 0;
+        itsf_version = 0;
         dir_off = dir_len = data_off = 0;
         block_len = 0;
         index_root = index_head = -1;
@@ -714,6 +720,7 @@ struct CHMBook::Impl {
         const uint32_t version = rd32LE(&itsf[4]);
         const uint32_t hdr_len = rd32LE(&itsf[8]);
         if (version != 2 && version != 3) { dbg("version"); return false; }
+        itsf_version = static_cast<int>(version);
         if (hdr_len < (version == 3 ? 0x60u : 0x58u)) { dbg("hdr_len"); return false; }
         dir_off = rd64LE(&itsf[0x48]);
         dir_len = rd64LE(&itsf[0x50]);
@@ -1484,6 +1491,7 @@ bool CHMBook::load(const std::string& path) {
 
     // 目录
     impl->build_toc_from_hhc(hhc_html, hhc_dir);
+    impl->loaded = true;
     return true;
 }
 
@@ -1577,6 +1585,34 @@ std::string CHMBook::get_chapter_name_by_id(int spine_id) {
     const std::string& name = impl->entries[impl->topic_entry[spine_id]].name;
     const size_t slash = name.find_last_of('/');
     return (slash == std::string::npos) ? name : name.substr(slash + 1);
+}
+
+BookFormatInfo CHMBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "CHM";
+    if (impl->itsf_version > 0)
+        info.format_version = "v" + std::to_string(impl->itsf_version);
+    info.features.push_back(bookfmt::kTextLayer);
+    info.features.push_back(bookfmt::kReflow);
+    info.features.push_back(bookfmt::kCompression);   // MSCompressed/LZX 段
+    if (!impl->package.toc.empty()) {
+        info.features.push_back(bookfmt::kOutline);
+        bool deep = false;
+        for (const auto& n : impl->package.toc) if (n.order > 0) { deep = true; break; }
+        if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    }
+    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+
+    info.raw_info["itsf_version"] = std::to_string(impl->itsf_version);
+    info.raw_info["topic_count"] = std::to_string(impl->spine.size());
+    info.raw_info["toc_count"] = std::to_string(impl->package.toc.size());
+    info.raw_info["entry_count"] = std::to_string(impl->entries.size());
+    info.raw_info["compressed"] = impl->compressed_ok ? "1" : "0";
+    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    return info;
 }
 
 std::vector<OCFRef>& CHMBook::get_spine() { return impl->spine; }

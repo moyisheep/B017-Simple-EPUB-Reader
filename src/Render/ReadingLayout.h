@@ -338,4 +338,73 @@ struct ReadingViewPrefs {
     void save() const;
 };
 
+// ------------------------------------------------------------
+// C5/C6：spread / RTL 选区槽位反算（纯几何，供宿主把屏幕选区映射到各槽文档坐标）
+// 槽位矩形为视口 DIP；RTL 只影响 page 顺序，不影响矩形相交。
+struct RectF { float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f; };
+struct SlotSel {
+    int   slot = 0;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;   // 槽位局部坐标（相对槽左上角）
+};
+
+// 统一坐标矩形对每个槽位求交，返回槽位局部矩形（无相交的槽不返回）。
+std::vector<SlotSel> map_rect_to_slots(const RectF& rect,
+                                       const std::vector<RectF>& slots);
+
+// ------------------------------------------------------------
+// 跨章无缝连续滚动：章带（chapter band）纯几何模型
+//
+// 无头取证方案（先设计后实现，验收断言见 test_reading_features）：
+//   1) scroll 单调：定义虚拟位置 V = 当前章之前各章高度累计 + 章内 scroll。
+//      对跨越 N 个章边界的正向序列（dy>0）断言 V 严格递增且相邻差 = dy；
+//      反向序列同理递减。晋升章时局部 scroll 重定位不算跳变（章原点平移）。
+//   2) 像素无跳变：章带在虚拟 y 轴首尾相接——上一章 [h_prev] 、当前章 [h_cur]、
+//      下一章 [h_next]，视口 [scroll, scroll+vh] 恒落在已建文档覆盖区间内，
+//      断言 band_covers_viewport 对整段序列为真（无空白行、无回跳）。
+//   3) 往返稳定：正向走 k 章再反向走 k 章回到相同 (章, 章内 scroll, V)。
+//
+// 宿主纪律：晋升只交换已缓存的 prev/current/next 文档指针并重定位 scroll，
+// 不在滚动帧调用 render_current_chapter（无整章重绘/无解码停顿）；基帧与
+// 选区命中缓存随晋升失效（沿用批次 1 的失效钩子）。
+// ------------------------------------------------------------
+namespace cont {
+
+struct ChapterBand {
+    float prev_h = 0.0f;   // 上一章高度；0 = 书首（不可后退）
+    float cur_h  = 0.0f;
+    float next_h = 0.0f;   // 下一章高度；0 = 书末（不可前进）
+    float vh     = 1.0f;   // 视口高（文档 px）
+};
+
+struct BandStep {
+    float scroll = 0.0f;        // 相对（可能已晋升的）当前章的新偏移
+    int   spine_delta = 0;      // +1 晋升下一章 / -1 回退上一章 / 0 不变
+    bool  promoted = false;     // spine_delta != 0
+    bool  at_edge = false;      // 触到书首/书末停稳（余量丢弃）
+};
+
+// 对章带内 scroll 施加 dy（文档 px），必要时晋升相邻章，返回新 scroll / 章增量。
+// 不变量：不丢余量（晋升只平移章原点），视口始终被三章覆盖，书首/书末停稳。
+BandStep band_scroll_step(const ChapterBand& band, float scroll, float dy);
+
+// 虚拟滚动位置（单调判据）：before_h = 当前章之前各章高度累计。
+float band_virtual_pos(float before_h, float scroll);
+
+// 覆盖性判据：视口是否被 prev+cur+next 三段完整覆盖（无缝无空白）。
+bool band_covers_viewport(const ChapterBand& band, float scroll);
+
+// 可滚上限（文档 px）：Single+Continuous 页族书的 scroll_y 是跨页滑动窗口，
+// 上限 = 当前章 + 下一章总高 - 视口高；其余模式（分页/流式/FXL 等）仍是
+// 章内 [0, cur_h - vh]。宿主所有 clamp 出口共用此口径，避免"滚动推进后
+// 又被章内上限吃掉"的真机缺陷（滚轮逐档推进零响应即此因）。
+float band_max_scroll(float cur_h, float next_h, float vh, bool continuous_stack);
+
+// 全书虚拟进度（0..1）：章序号 + 章内虚拟位置比例，除以总章数。
+// scroll 为相对当前章顶的偏移；末章（has_next=false）用章内可滚跨度做分母，
+// 保证末页可达 100%，与 statusbar 既有 (spine+ratio)/n 口径一脉相承。
+float band_progress(int spine, float scroll, float cur_h, float vh,
+                    bool has_next, int spine_count);
+
+} // namespace cont
+
 } // namespace reading

@@ -81,6 +81,17 @@ struct SvgRewriteResult {
 // raster 为空或失败时保留原始内联标记（litehtml 不识别则不绘制，不伪造图形）。
 SvgRewriteResult rewrite_svg(const std::string& html, const SvgRasterFn& raster);
 
+// P0-2（docs/epub-load-diagnosis-2026-12-03.md §2）：lunasvg 的 loadFromData 无
+// base-URI 参数，Calibre 封面等 <svg><image xlink:href="相对路径"/></svg> 无法解析，
+// 整页空白。由宿主提供取图回调（按当前章目录解包），本层把相对 href 转成 data URI。
+// href 为原始属性值（未解析）；返回 false（缺图/不可取）时保留原 href，不崩。
+using SvgImageBytesFn = std::function<bool(const std::string& href, std::vector<uint8_t>& bytes_out)>;
+
+// 仅扫描 <svg>…</svg> 块内 <image> 的 xlink:href / href：
+// 相对路径取字节 → data:<mime>;base64,... 内联；非 SVG 块、绝对 URL、已是 data URI、
+// 取图失败一律原样保留。供 rewrite_svg 前预处理（缓存命中时 data URI 已固化）。
+std::string inline_svg_external_images(const std::string& html, const SvgImageBytesFn& resolver);
+
 // base64 解码（忽略空白；非法字符跳过）；返回解码字节。供图片通道解析 data: URI。
 std::vector<std::uint8_t> b64_decode(const std::string& in);
 

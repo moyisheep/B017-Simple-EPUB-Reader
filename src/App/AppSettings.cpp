@@ -216,9 +216,11 @@ namespace {
         storage.insert_or_assign("data_dir", s.data_dir);
         doc.insert_or_assign("storage", std::move(storage));
 
-        // 启动自动续读总开关（[general] remember_last_file）
+        // 启动自动续读总开关 + P1 默认阅读模式初始值（[general]）
         toml::table general;
         general.insert_or_assign("remember_last_file", s.remember_last_file ? 1 : 0);
+        general.insert_or_assign("default_layout_mode", std::clamp(s.default_layout_mode, 0, 3));
+        general.insert_or_assign("default_continuous", s.default_continuous ? 1 : 0);
         doc.insert_or_assign("general", std::move(general));
 
         // E1：[reading_view] 阅读视图三模式（与 Render 层 ReadingViewPrefs 同节同键）
@@ -383,9 +385,19 @@ namespace {
         const auto general = doc["general"];
         s.remember_last_file = general["remember_last_file"].value_or<int>(1) != 0;
 
+        // P1：默认阅读模式初始值来源。先写入镜像，随后显式 [reading_view] 键覆盖；
+        // 已有用户的选择保持原样，新装/缺键用户得到这里的默认值。
+        s.default_layout_mode = std::clamp(general["default_layout_mode"].value_or<int>(0), 0, 3);
+        s.default_continuous = general["default_continuous"].value_or<int>(0) != 0;
+        s.reading_layout_mode = s.default_layout_mode;
+        s.reading_continuous = s.default_continuous;
+        s.reading_two_page = (s.reading_layout_mode != 0);   // A2 镜像同步
+
         // E1：[reading_view] 阅读视图三模式（缺省 双页/竖排关、FXL 联动开）
         const auto rview = doc["reading_view"];
-        s.reading_two_page = rview["two_page"].value_or<int>(0) != 0;
+        const bool explicitTwoPage = rview["two_page"].as_integer() != nullptr;
+        if (auto tv = rview["two_page"].as_integer())
+            s.reading_two_page = tv->get() != 0;
         s.reading_vertical = rview["vertical"].value_or<int>(0) != 0;
         s.reading_fxl_dual = rview["fxl_dual"].value_or<int>(1) != 0;
         if (auto lm = rview["layout_mode"].as_integer())
@@ -396,6 +408,8 @@ namespace {
             s.reading_continuous = cv->get() != 0;
         // layout_mode 键缺失（旧文件）时不改写镜像：权威归并在 ReadingViewPrefs::load
         // 的 legacy 分支（A2 §3.1），避免两处口径不一致。
+        // A2 镜像：无显式 two_page 键时由最终 layout_mode 派生，防 save_global 写回矛盾值。
+        if (!explicitTwoPage) s.reading_two_page = (s.reading_layout_mode != 0);
     }
 
 } // anonymous namespace

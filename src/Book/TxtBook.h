@@ -23,6 +23,7 @@ public:
     std::string get_title() override;
     std::string get_author() override;
     std::string get_version() override;
+    BookFormatInfo format_info() const override;
     std::vector<OCFRef>& get_spine() override;
     OCFPackage& get_ocf_package() override;
     void clear() override;

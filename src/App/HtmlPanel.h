@@ -1,0 +1,122 @@
+#pragma once
+
+// ============================================================
+// HtmlPanel.h —— 独立可复用 HTML 展示面板的「无头核心」
+// 方案见 docs/html-window-architecture-analysis-2026-12-03.md §6 路径 C。
+//
+// 分层（关键设计）：
+//   * 本文件只含纯 C++ 核心（零 wx 依赖），可以被无头测试直接链接；
+//   * wxPanel 外壳在 HtmlPanelWx.h/.cpp（仅 app_wx 源集，负责落屏/滚轮/滚动条）。
+// 这样「展示页可无头取证」与「组件本身是 wxPanel」两个要求同时成立，
+// 且测试目标无需引入 wx/显示环境。
+//
+// 渲染链复用既有设施（不新建引擎）：
+//   litehtml 排版 → render::IMetrics / render::IRenderTarget（SkiaBackend）
+//   → RGBA8 读回 →（wx 外壳经 host_image::rgba_to_wx_image → DrawBitmap）
+//
+// 容器适配仅依赖 render::IMetrics / render::IRenderTarget 抽象接口，
+// 不模板化到具体后端类型（规避 HeadlessRenderer.cpp:20 HeadlessDocContainerT
+// 对 get_image/save_png 等具体类型面的硬耦合教训）。
+// ============================================================
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace htmlpanel {
+
+// 主题 CSS 自定义属性（HTML 模板以 var(--sr-bg) 等形式引用）。
+// 与 theme::ThemeTokens 的解耦映射：app 侧由 theme_vars_from_current() 生成，
+// 无头侧可直接构造，用于主题注入像素变化断言。
+struct ThemeVars {
+    std::string bg;      // 面板背景
+    std::string text;    // 主文字
+    std::string text2;   // 次要文字
+    std::string accent;  // 强调色
+    std::string border;  // 边框
+    std::string card;    // 卡片背景
+    std::string inset;   // 下陷区背景
+};
+
+// ColorRGBA8 语义为 (A,R,G,B)；输出 litehtml 可解析的 #RRGGBBAA。
+std::string hex8_rgba(std::uint8_t a, std::uint8_t r, std::uint8_t g, std::uint8_t b);
+// Color4F 语义为 (r,g,b,a∈0..1)；输出 #RRGGBBAA。
+std::string hex4f(float r, float g, float b, float a);
+
+// 生成 :root{--sr-bg:...;--sr-text:...;...} 片段（作为 litehtml user_styles 注入）。
+std::string theme_css(const ThemeVars& v);
+
+// HTML 文本转义（& < > " '）——模板数据绑定统一走此函数，防注入。
+std::string escape_html(const std::string& s);
+
+// 解码位图帧：容器图像回调的返回类型，与 SkiaDecodedImage 解耦。
+// rgba 为 straight RGBA8，stride = width*4。
+struct DecodedImage {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+using ImageProvider = std::function<DecodedImage(const std::string& url)>;
+
+// ------------------------------------------------------------
+// HtmlDocumentView —— 无头渲染核心
+// 生命周期：构造时创建 metrics/target/container；set_html 时重建 document；
+//           每次 set_theme_variables / set_viewport 重排 + 重绘一帧（一次性渲染）。
+// ------------------------------------------------------------
+class HtmlDocumentView final {
+public:
+    using LinkClickHandler = std::function<void(const std::string& href)>;
+
+    explicit HtmlDocumentView(int width_px, int height_px);
+    ~HtmlDocumentView();
+    HtmlDocumentView(const HtmlDocumentView&) = delete;
+    HtmlDocumentView& operator=(const HtmlDocumentView&) = delete;
+
+    // 设置 HTML（UTF-8）与附加 CSS；排版 + 光栅一帧。空 HTML 返回 false。
+    // 最终注入的 user_styles = theme_css(vars_) + "\n" + base_css。
+    bool set_html(const std::string& html_utf8, const std::string& base_css = {});
+    // 主题变量变化：用当前 HTML/CSS 重建文档并重绘（不要求重新 set_html）。
+    bool set_theme_variables(const ThemeVars& v);
+    // 视口尺寸变化：更新容器 viewport/media，重排 + 重绘。
+    bool set_viewport(int width_px, int height_px);
+
+    int  viewport_width() const;
+    int  viewport_height() const;
+    int  content_height() const;   // 排版总高（像素），用于滚动范围
+    bool has_document() const;
+
+    const std::string& html() const;
+    const std::string& base_css() const;
+    const std::string& last_hit_href() const;
+
+    // 离屏帧：RGBA8 straight，长度 = viewport_width()*viewport_height()*4。
+    // 首次调用同步 Skia 缓冲（惰性），后续帧未变直接返回缓存。
+    const std::vector<std::uint8_t>& rgba() const;
+    // PNG 导出（无头取证/黄金样本；UTF-8 窄路径）。
+    bool save_png(const std::string& utf8_path) const;
+
+    // 命中测试：入参为视口坐标，内部叠加 scroll_y 映射到文档坐标，
+    // 经 litehtml document::on_lbutton_down/up 派发锚点点击 →
+    // 容器 on_anchor_click → set_link_click_handler 注册的回调。
+    // 命中锚点返回 true；同时记录 last_hit_href() 供无头断言。
+    bool hit_test(int x, int y);
+    void set_link_click_handler(LinkClickHandler handler);
+    void set_image_provider(ImageProvider provider);
+
+    // 滚动（视口像素）；内部 clamp 到 [0, content_height()-viewport_height()]。
+    void set_scroll_y(int y);
+    int  scroll_y() const;
+    int  max_scroll_y() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    ThemeVars vars_;
+    std::string html_;
+    std::string base_css_;
+    std::string last_href_;
+};
+
+} // namespace htmlpanel

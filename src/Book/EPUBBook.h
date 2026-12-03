@@ -23,6 +23,12 @@
 #include "Book.h"
 #include "OnDemand.h"
 
+// P0-1（docs/epub-load-diagnosis-2026-12-03.md）：tinyxml2 不展开命名空间前缀，
+// 带 opf:/ncx: 前缀的 EPUB 元素须按局部名回退匹配。供解析与单测直接调用。
+namespace epubfix {
+std::string xml_local_name(const char* qualified_name);
+}
+
 struct FontKey {
     std::string family;
     int          weight;
@@ -71,6 +77,7 @@ public:
     std::string get_title() override;
     std::string get_author() override;
     std::string get_version() override;
+    BookFormatInfo format_info() const override;
 
     std::vector<OCFRef>& get_spine() override;
     OCFPackage& get_ocf_package() override;
@@ -172,6 +179,7 @@ private:
 
     void parse_ocf(void);                       // 主解析入口
     void parse_opf(void);   // 解析 OPF
+    void parse_fxl_viewport_fallback();          // P1：OPF 无 viewport 时从首章 head 回退
     void parse_toc(void);                        // 解析 TOC
 
     static std::string extract_text(const tinyxml2::XMLElement* a);

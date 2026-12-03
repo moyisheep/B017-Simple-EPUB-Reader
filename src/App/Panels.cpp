@@ -2,6 +2,9 @@
 #include "HostInternal.h"
 
 #include "../App/ShelfList.h"         // G1：书架书目过滤
+#include "AboutPage.h"                // HtmlWindow 展示页：关于页 HTML 模板
+#include "BookInfoPage.h"             // HtmlWindow 展示页：书籍特性页 HTML 模板（header-only）
+#include "HtmlPanelWx.h"              // HtmlWindow 展示页：wxPanel 外壳
 #include <initializer_list>
 
 namespace ui_portable {
@@ -449,6 +452,32 @@ std::string compose_error_html(const std::string& msg)
     html += "<p>" + std::string(lang::tr_or("msg.load_failed_detail", "详细信息：")) + "<b>" +
         escape_html(msg) + "</b></p>";
     html += "<p>EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</p>";
+    html += "</div></body></html>";
+    return html;
+}
+
+// P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时
+// 显示显式提示，不再回退主页伪装成「打开失败/无书」，避免加重空白困惑。
+std::string compose_empty_chapter_html()
+{
+    const theme::ThemeTokens& tok = theme::current();
+    const std::string bg     = hex8(tok.window_bg);
+    const std::string fg     = hex8(tok.text_primary);
+    const std::string fg2    = hex8(tok.text_secondary);
+    const std::string accent = hex8(tok.accent);
+    const std::string border = hex8(tok.border);
+    const std::string cardBg = hex4f(tok.content_bg);
+
+    std::string html;
+    html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
+    html += "body{font-family:sans-serif;background:" + bg + ";color:" + fg + ";margin:0;}";
+    html += ".card{max-width:640px;margin:8vh auto;background:" + cardBg + ";border:1px solid " + border +
+            ";border-radius:10px;padding:32px 40px;}";
+    html += "h1{font-size:20px;color:" + accent + ";margin:0 0 12px;}p{color:" + fg2 + ";line-height:1.7;}";
+    html += "</style></head><body><div class=\"card\">";
+    html += "<h1>" + std::string(lang::tr_or("chapter.empty.title", "本章无内容")) + "</h1>";
+    html += "<p>" + std::string(lang::tr_or("chapter.empty.text",
+             "该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。")) + "</p>";
     html += "</div></body></html>";
     return html;
 }
@@ -1056,6 +1085,136 @@ void activate_palette_row(int idx)
     if (!e) return;
     if (g_host.paletteExecutor) g_host.paletteExecutor(*e);
     close_palette_impl();
+}
+
+// ============================================================
+// HtmlWindow 展示页接线（方案 docs/html-window-architecture-analysis-2026-12-03.md §6 C）
+// 关于 / 书籍特性共用同一个 modeless 对话框与其中的 HtmlPanel：
+//   * 不新增标签页——宿主 tabPaths/tabScroll/tabSpine 体系由 HostContract 独占，
+//     从本模块塞标签会破坏标签循环/关闭的下标一致性；独立对话框是最小代价且
+//     与「不碰 HostContract/NavSelection」的域约束兼容的实现。
+//   * 面板自身处理 sr:// 链接；主题切换在对话框重获焦点时 refresh_theme()。
+// ============================================================
+namespace {
+
+wxDialog* g_displayDlg = nullptr;
+HtmlPanel* g_displayPanel = nullptr;
+
+// 链接文字样式：模板统一走 litehtml CSS var(--sr-*)，与主题体系同源。
+const char* const kDisplayCss =
+    "a{color:var(--sr-accent);text-decoration:underline;cursor:pointer;}"
+    ".kv a{color:var(--sr-accent);font-size:13px;margin-right:18px;}"
+    "pre{font-family:monospace;font-size:13px;color:var(--sr-text);white-space:pre-wrap;}";
+
+void reset_display_refs()
+{
+    g_displayDlg = nullptr;
+    g_displayPanel = nullptr;
+}
+
+HtmlPanel* ensure_display_dialog(const std::string& title_utf8)
+{
+    if (g_displayDlg && g_displayPanel) {
+        g_displayDlg->SetTitle(wxString::FromUTF8(title_utf8.c_str()));
+        return g_displayPanel;
+    }
+    wxDialog* dlg = new wxDialog(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(title_utf8.c_str()), wxDefaultPosition, wxSize(900, 640),
+        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX);
+    dlg->SetBackgroundColour(rgba8(theme::current().window_bg));
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    g_displayPanel = new HtmlPanel(dlg);
+    sizer->Add(g_displayPanel, 1, wxEXPAND);
+    dlg->SetSizer(sizer);
+    // 关闭 / 销毁都清空静态引用，避免后续复用悬垂指针。
+    dlg->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) { reset_display_refs(); e.Skip(); });
+    dlg->Bind(wxEVT_DESTROY, [](wxWindowDestroyEvent&) { reset_display_refs(); });
+    // modeless 对话框：主窗换肤后回到本窗时刷新主题变量（litehtml 文档重建）。
+    dlg->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
+        if (e.GetActive() && g_displayPanel) g_displayPanel->refresh_theme();
+        e.Skip();
+    });
+    g_displayDlg = dlg;
+    return g_displayPanel;
+}
+
+std::string esc(const char* s)
+{
+    return htmlpanel::escape_html(std::string(lang::tr(s)));
+}
+
+// 关于页模板本身无 <a>，按接线约定在此追加 sr:// 快捷链接段（不改 AboutPage 组件）。
+std::string about_html_with_links()
+{
+    std::string html = aboutpage::about_page_html();
+    const std::string marker = "</div></body></html>";
+    const std::size_t pos = html.find(marker);
+    if (pos == std::string::npos) return html;
+    const std::string links =
+        "<section><h2>" + esc("about.links") + "</h2><div class=\"kv\">"
+        "<a href=\"sr://about/license\">" + esc("about.link.license") + "</a>"
+        "<a href=\"sr://about/notice\">"  + esc("about.link.notice")  + "</a>"
+        "<a href=\"sr://about/back\">"    + esc("about.back")         + "</a>"
+        "</div></section>";
+    html.insert(pos, links);
+    return html;
+}
+
+void show_about_detail(const std::string& which)
+{
+    if (!g_displayPanel) return;
+    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const aboutpage::AboutVars v = aboutpage::make_vars(english);
+    const std::string title = (which == "license")
+        ? esc("about.license") : esc("about.notice");
+    const std::string body  = (which == "license") ? v.license : v.notice;
+    const std::string html =
+        "<!DOCTYPE html><html lang=\"" + std::string(english ? "en-US" : "zh-CN")
+        + "\"><head><meta charset=\"utf-8\"><style>"
+        "body{background:var(--sr-bg);color:var(--sr-text);font-family:sans-serif;"
+        "line-height:1.8;padding:40px 52px;}"
+        ".wrap{max-width:760px;margin:0 auto;}"
+        "h1{font-size:22px;color:var(--sr-accent);margin-bottom:16px;}"
+        "p{font-size:14px;}"
+        "</style></head><body><div class=\"wrap\">"
+        "<h1>" + title + "</h1><p>" + htmlpanel::escape_html(body) + "</p>"
+        "<p><a href=\"sr://about/back\">" + esc("about.back") + "</a></p>"
+        "</div></body></html>";
+    g_displayPanel->set_html(html, kDisplayCss);
+}
+
+} // namespace
+
+void show_about_page()
+{
+    HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("about.title")));
+    if (!panel) return;
+    panel->set_html(about_html_with_links(), kDisplayCss);
+    panel->on_link_click([](const std::string& href) {
+        if (href == "sr://about/license" || href == "sr://about/notice") {
+            show_about_detail(href.substr(href.rfind('/') + 1));
+        } else if (href == "sr://about/back") {
+            if (g_displayDlg) g_displayDlg->SetTitle(wxString::FromUTF8(lang::tr("about.title")));
+            if (g_displayPanel) g_displayPanel->set_html(about_html_with_links(), kDisplayCss);
+        }
+    });
+    panel->refresh_theme();
+    g_displayDlg->Show();
+    g_displayDlg->Raise();
+}
+
+void show_book_info_page()
+{
+    BookFormatInfo info;
+    if (g_host.book) info = g_host.book->format_info();  // 空态由模板安全渲染
+
+    HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("ui.bookinfo.title")));
+    if (!panel) return;
+    panel->set_html(bookinfopage::book_info_page_html(info), kDisplayCss);
+    panel->on_link_click(nullptr);   // 本页无 sr:// 链接
+    panel->refresh_theme();
+    g_displayDlg->Show();
+    g_displayDlg->Raise();
 }
 
 } // namespace ui_portable

@@ -1,5 +1,6 @@
 #include "../Render/HeadlessRenderer.h"
 #include "../App/AppSettings.h"
+#include "../App/PgMath.h"        // 页码语义诊断：pgmath 不变量（header-only，只读核对）
 #include "../Core/Theme.h"
 #include "../Core/Lang.h"
 #include "../Book/TextUtil.h"
@@ -7,14 +8,19 @@
 
 #include "../Book/TxtBook.h"
 #include "../Book/HtmlBook.h"
+#include "../Book/MarkdownBook.h"
+#include "../Book/EPUBBook.h"
 #include "../Book/MobiBook.h"
 #include "../Book/CHMBook.h"
 #include "../Book/CbrBook.h"
+#include "../Book/CbzBook.h"
 // DJVUBook.h 仅依赖标准头（miniz/stb 是其 .cpp 的私有依赖，core 已无条件编译该 TU），
 // 这里直接包含；对应分区在 fixture 缺失时打印 [SKIP]。
 #include "../Book/DjvuBook.h"
 #include "../Book/PdfBook.h"
+#include "../Engine/MathLayout.h"   // EPUB 修复批次：SVG 外部图片 data URI 内联工具
 
+#include <algorithm>
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
@@ -247,6 +253,208 @@ int main_impl(const std::vector<std::string>& args) {
     assert(render::render_html_to_ppm(wrap_theme_html(sample_body, theme::DARK, "DARK"),
                                       out + "/08_theme_dark.ppm", 640, 360));
     std::cout << "[PASS] Themes rendered (LIGHT, SEPIA, DARK)\n";
+
+    // 9. BookFormatInfo 数据源断言（data/ 真实样本）
+    // 注意：Release 构建带 NDEBUG，assert 被剥离；这里用显式失败计数保证断言真实生效。
+    {
+        namespace fs = std::filesystem;
+        std::string td;
+        auto pick_dir = [&](const std::string& p) {
+            if (td.empty() && dir_exists(p)) td = p;
+        };
+        if (args.size() > 1) {
+            std::string a = args[1];
+            const std::string suffix = "/fixtures";
+            if (a.size() > suffix.size() &&
+                a.compare(a.size() - suffix.size(), suffix.size(), suffix) == 0)
+                a = a.substr(0, a.size() - suffix.size());
+            pick_dir(a);
+        }
+        if (const char* e = std::getenv("SR_TESTDATA_DIR")) pick_dir(e);
+        pick_dir("data");
+        pick_dir("../data");
+        pick_dir("../../data");
+        std::cout << "format_info testdata: " << (td.empty() ? "<none>" : td) << "\n";
+
+        int fmt_fail = 0;
+        auto req = [&](bool ok, const std::string& what) {
+            if (!ok) { std::cerr << "[FAIL] " << what << "\n"; ++fmt_fail; }
+            else std::cout << "  [ok] " << what << "\n";
+        };
+        auto has_feature = [](const BookFormatInfo& i, const char* key) {
+            return std::find(i.features.begin(), i.features.end(), key) != i.features.end();
+        };
+        auto dump_info = [](const BookFormatInfo& i) {
+            std::cout << "    format_info: name=" << i.format_name
+                      << " version=" << (i.format_version.empty() ? "<empty>" : i.format_version)
+                      << " features=[";
+            for (size_t k = 0; k < i.features.size(); ++k) {
+                if (k) std::cout << ",";
+                std::cout << i.features[k];
+            }
+            std::cout << "] raw=[";
+            for (const auto& kv : i.raw_info)
+                std::cout << kv.first << "=" << kv.second << ";";
+            std::cout << "]\n";
+        };
+        auto verify = [&](Book& b, const std::string& rel, const char* expect_name,
+                          const std::string& expect_ver, const char* must_feature) -> bool {
+            const std::string path = td + "/" + rel;
+            if (!dir_exists(path)) {
+                std::cout << "[SKIP] format_info " << rel << " (no fixture)\n";
+                return false;
+            }
+            if (!b.load(path)) {
+                std::cout << "[SKIP] format_info " << rel
+                          << " (load failed: " << b.get_error() << ")\n";
+                return false;
+            }
+            const BookFormatInfo fi = b.format_info();
+            std::cout << "[INFO] " << rel << "\n";
+            dump_info(fi);
+            req(fi.format_name == expect_name,
+                rel + ": format_name == " + std::string(expect_name));
+            if (!expect_ver.empty())
+                req(fi.format_version == expect_ver,
+                    rel + ": format_version == " + expect_ver);
+            if (must_feature)
+                req(has_feature(fi, must_feature),
+                    rel + ": has feature " + std::string(must_feature));
+            req(!fi.raw_info.empty(), rel + ": raw_info non-empty");
+            return true;
+        };
+
+        if (!td.empty()) {
+            // verify 返回 load 成败：未成功 load 的实例交给 check_page_semantics 走空态分支。
+            TextBook t2;          const bool t2_ok  = verify(t2,  "7z_i.txt",   "TXT",      "",     bookfmt::kTextLayer);
+            MarkdownBook md;      const bool md_ok  = verify(md,  "test.md",    "Markdown", "",     bookfmt::kGfm);
+            HtmlBook h2;          const bool h2_ok  = verify(h2,  "test-debt-s1.html", "HTML", "",  bookfmt::kTextLayer);
+            EPUBBook e3;          const bool e3_ok  = verify(e3,  "p3b_probe.epub", "EPUB", "v3",   bookfmt::kReflow);
+            EPUBBook e2;          verify(e2,  "_t1.epub",   "EPUB",     "v2",   bookfmt::kReflow);
+            mobi::MobiBook m7;    const bool m7_ok  = verify(m7,  "Li Xiang Guo  (Shang Wu Yi Yi S - Bai La Tu  (Plato).mobi",
+                                         "MOBI", "v7", bookfmt::kTextLayer);
+            // 负例：非 DRM 书不得误报 encryption（MOBI 头 DRM 字段为 0xFFFFFFFF 哨兵）。
+            // 未 load 时 format_info 返回空信息，此断言同样成立，兼作空态不崩检查。
+            req(!has_feature(m7.format_info(), bookfmt::kEncryption),
+                "MOBI v7 sample: no encryption false positive");
+            mobi::MobiBook kf8;   verify(kf8, "p3_probe2.azw3", "MOBI", "v8",   bookfmt::kTextLayer);
+            DjVuBook dj;          const bool dj_ok  = verify(dj,  "test.djvu",  "DjVu",     "v2.0", bookfmt::kPaged);
+            std::string chm_file;
+            for (const auto& ent : fs::directory_iterator(td)) {
+                if (ent.path().extension() == ".chm") {
+                    chm_file = ent.path().filename().string();
+                    break;
+                }
+            }
+            if (!chm_file.empty()) {
+                CHMBook ch;
+                verify(ch, chm_file, "CHM", "v3", bookfmt::kCompression);
+            } else {
+                std::cout << "[SKIP] format_info CHM (no .chm sample)\n";
+            }
+            CBRBook cbr;          const bool cbr_ok = verify(cbr, "bobby_make_believe_sample.cbr", "CBR", "v5", bookfmt::kPaged);
+            CBZBook cbz;          const bool cbz_ok = verify(cbz, "Tintin - 01 - Tintin au Pays des Soviets (Ver.cbz",
+                                         "CBZ", "", bookfmt::kPaged);
+            PDFBook pdf2;         verify(pdf2, "sample1.pdf", "PDF", "v1.6", bookfmt::kPaged);
+
+            // 页码语义诊断（只读核对 HostContract.cpp:177 current_page_number /
+            // HostContract.cpp:2170 pageTotal / NavSelection.cpp:543 pg_page_count 的调用前提）。
+            // 页族书（DjVu/CBR/CBZ/PDF）spine 一项=一页，Single 几何下可用 spine.size()
+            // 当页总数；流式书（TXT/HTML/MD/EPUB/MOBI）spine 是章节，不是页。
+            auto check_page_semantics = [&](Book& b, bool want_paged, const char* tag) {
+                req(b.is_paged() == want_paged,
+                    std::string(tag) + ": is_paged() == " + (want_paged ? "true" : "false"));
+                req(!b.get_spine().empty(), std::string(tag) + ": spine non-empty");
+            };
+            check_page_semantics(t2,  false, "TXT");
+            check_page_semantics(md,  false, "Markdown");
+            check_page_semantics(h2,  false, "HTML");
+            check_page_semantics(e3,  false, "EPUB");
+            check_page_semantics(m7,  false, "MOBI");
+            check_page_semantics(dj,  true,  "DjVu");
+            check_page_semantics(cbr, true,  "CBR");
+            check_page_semantics(cbz, true,  "CBZ");
+            // PDF 依 pdfium 运行期可得性决定 load 成败，此处不做环境相关的 spine 断言。
+            // pgmath 不变量：page_count 恒 ≥1，page_for 钳到 [0,count-1]；
+            // 说明 HostContract 的页码分式不会出现 0 作分母，但分母只反映当前章文档高。
+            req(pgmath::page_count(100.0f, 100.0f) == 1, "pgmath page_count exact");
+            req(pgmath::page_count(150.0f, 100.0f) == 2, "pgmath page_count ceil");
+            req(pgmath::page_count(0.0f, 100.0f) == 1,   "pgmath page_count min=1");
+            req(pgmath::page_for(0.0f, 100.0f, 2) == 0,  "pgmath page_for first");
+            req(pgmath::page_for(199.0f, 100.0f, 2) == 1,"pgmath page_for clamp last");
+            req(pgmath::page_for(999.0f, 100.0f, 2) == 1,"pgmath page_for overflow clamp");
+            req(pgmath::page_step(0, 1, 3) == 1 && pgmath::page_step(0, -1, 3) == 0,
+                "pgmath page_step clamps");
+        } else {
+            std::cout << "[SKIP] format_info: no data dir found\n";
+        }
+        if (fmt_fail) {
+            std::cerr << "[FAIL] BookFormatInfo checks: " << fmt_fail << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "[PASS] BookFormatInfo data-source checks\n";
+    }
+
+    // ---------------- EPUB 修复批次：无需 fixture 的工具级断言 ----------------
+    // docs/epub-load-diagnosis-2026-12-03.md：P0-1 前缀局部名、P0-2 SVG data URI
+    // 内联、format_info 空态防护。合成字符串直接测工具，不依赖书库。
+    {
+        int fix_fail = 0;
+        auto fx = [&](bool ok, const char* what) {
+            if (!ok) { std::cerr << "[FAIL] " << what << "\n"; ++fix_fail; }
+        };
+
+        fx(epubfix::xml_local_name("opf:manifest") == "manifest", "xml_local_name strips opf:");
+        fx(epubfix::xml_local_name("ncx:navPoint") == "navPoint", "xml_local_name strips ncx:");
+        fx(epubfix::xml_local_name("manifest") == "manifest", "xml_local_name keeps plain name");
+        fx(epubfix::xml_local_name(nullptr).empty(), "xml_local_name nullptr safe");
+
+        const std::string html =
+            "<p>plain-text-untouched</p>"
+            "<svg viewBox=\"0 0 10 10\"><image xlink:href=\"cover.jpeg\" href='c.png'/></svg>"
+            "<svg><image xlink:href=\"http://host/a.png\" href=\"data:image/png;base64,AAAA\"/></svg>"
+            "<svg><image xlink:href=\"missing.png\"/></svg>";
+        const std::string out = srmath::inline_svg_external_images(
+            html, [](const std::string& href, std::vector<uint8_t>& bytes) {
+                if (href == "cover.jpeg") { bytes = {0xFF, 0xD8, 0xFF, 0xE0}; return true; }
+                if (href == "c.png")      { bytes = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}; return true; }
+                return false;   // http/data 由工具跳过；missing 取图失败
+            });
+        fx(out.find("plain-text-untouched") != std::string::npos,
+           "SVG inline: non-SVG block untouched");
+        fx(out.find("data:image/jpeg;base64,") != std::string::npos,
+           "SVG inline: relative href -> data URI (mime sniffed from JPEG magic)");
+        fx(out.find("data:image/png;base64,") != std::string::npos,
+           "SVG inline: href='...' single quote resolved");
+        fx(out.find("xlink:href=\"http://host/a.png\"") != std::string::npos,
+           "SVG inline: absolute http URL skipped");
+        fx(out.find("data:image/png;base64,AAAA") != std::string::npos,
+           "SVG inline: existing data URI preserved");
+        fx(out.find("xlink:href=\"missing.png\"") != std::string::npos,
+           "SVG inline: missing image keeps original href (no crash)");
+
+        const std::string mixed =
+            "<img src=\"cover.jpeg\"/><svg><image href=\"cover.jpeg\"/></svg>";
+        const std::string mixedOut = srmath::inline_svg_external_images(
+            mixed, [](const std::string&, std::vector<uint8_t>& bytes) {
+                bytes = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}; return true;
+            });
+        fx(mixedOut.find("<img src=\"cover.jpeg\"/>") != std::string::npos,
+           "SVG inline: <img> outside SVG untouched");
+        fx(mixedOut.find("<svg><image href=\"data:image/png;base64,") != std::string::npos,
+           "SVG inline: <image> inside SVG inlined");
+
+        EPUBBook emptyBook;
+        const BookFormatInfo efi = emptyBook.format_info();
+        fx(efi.format_name == "EPUB" && efi.features.empty() && efi.raw_info.empty(),
+           "EPUB format_info on unloaded book returns safe empty info");
+
+        if (fix_fail) {
+            std::cerr << "[FAIL] EPUB fix batch: " << fix_fail << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "[PASS] EPUB fix batch (xml_local_name / SVG data URI / empty format_info)\n";
+    }
 
     return 0;
 }

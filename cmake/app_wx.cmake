@@ -46,6 +46,9 @@ if(SIMPLEADER_BUILD_WX)
         src/Core/Lang.cpp
         src/App/Commands.cpp
         src/App/HomepageTemplate.cpp
+        src/App/HtmlPanel.cpp
+        src/App/HtmlPanelWx.cpp
+        src/App/AboutPage.cpp
         src/App/ShelfList.cpp
         src/Core/FullBookSearch.cpp
         src/Core/SelectionModel.cpp

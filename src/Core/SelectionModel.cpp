@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 
 namespace sel {
 
@@ -10,8 +11,19 @@ Point client_to_doc(float cx, float cy, const ViewMapping& m)
 {
     const float zoom = m.zoom > 0.05f ? m.zoom : 1.0f;
     Point p;
-    p.x = (cx - m.offset_x) / zoom;
-    p.y = (cy + m.scroll_y) / zoom;
+    // C1：offset_x/offset_y/scroll_y 均为文档单位（已除 zoom），先除 zoom 再减。
+    // 旧式 (cx - offset_x)/zoom 把文档单位的 offset 当屏幕像素减，zoom≠1 时选区整体漂移。
+    p.x = cx / zoom - m.offset_x;
+    p.y = cy / zoom + m.scroll_y - m.offset_y;
+    return p;
+}
+
+Point doc_to_client(float dx, float dy, const ViewMapping& m)
+{
+    const float zoom = m.zoom > 0.05f ? m.zoom : 1.0f;
+    Point p;
+    p.x = (dx + m.offset_x) * zoom;
+    p.y = (dy - m.scroll_y + m.offset_y) * zoom;
     return p;
 }
 
@@ -209,23 +221,103 @@ bool latin_head(const std::string& s)
            (c >= '0' && c <= '9');
 }
 
-// UTF-8 字符边界步进（用于按 x 比例截取行内字符）。
-void utf8_advance(const std::string& s, size_t& i)
+// UTF-8 单字符解码：返回码点，next 为下一字符起始字节。非法序列按单字节处理。
+std::uint32_t utf8_decode_at(const std::string& s, size_t i, size_t& next)
 {
-    if (i >= s.size()) return;
     const unsigned char c = static_cast<unsigned char>(s[i]);
     size_t len = 1;
-    if ((c & 0xE0) == 0xC0) len = 2;
-    else if ((c & 0xF0) == 0xE0) len = 3;
-    else if ((c & 0xF8) == 0xF0) len = 4;
-    i += len;
-    if (i > s.size()) i = s.size();
+    std::uint32_t cp = c;
+    if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
+    for (size_t k = 1; k < len && i + k < s.size(); ++k)
+        cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    next = std::min(s.size(), i + len);
+    return cp;
 }
-size_t utf8_char_count(const std::string& s)
+
+// C7：字宽启发式（无字体度量时）。ASCII 字母/数字窄（0.5em），空格更窄，
+// 其余（CJK/全角/标点）按全宽。比例不是精确排版，但避免"等宽假设"切断拉丁词。
+float approx_char_width(std::uint32_t cp)
 {
-    size_t n = 0;
-    for (size_t i = 0; i < s.size(); ++n) utf8_advance(s, i);
-    return n;
+    if (cp < 0x80) {
+        if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+            (cp >= 'a' && cp <= 'z')) return 0.5f;
+        if (cp == ' ') return 0.3f;
+        return 0.35f;
+    }
+    return 1.0f;
+}
+
+bool ascii_alnum(std::uint32_t cp)
+{
+    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+           (cp >= 'a' && cp <= 'z');
+}
+
+struct CharSpan {
+    size_t b = 0, e = 0;   // UTF-8 字节区间 [b, e)
+    float  w = 0.0f;       // 启发式字宽
+};
+
+std::vector<CharSpan> measure_chars(const std::string& text)
+{
+    std::vector<CharSpan> out;
+    out.reserve(text.size());
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t next = i;
+        const std::uint32_t cp = utf8_decode_at(text, i, next);
+        out.push_back(CharSpan{ i, next, approx_char_width(cp) });
+        i = next;
+    }
+    return out;
+}
+
+// C7：按累积字宽把 [f1,f2] 的行宽比例映射为字节区间，UTF-8 边界安全。
+// 含空格的行做拉丁词边界对齐：起点回退到词首、终点推进到词尾，避免切断单词。
+std::pair<size_t, size_t> crop_by_width(const std::string& text, float f1, float f2)
+{
+    const std::vector<CharSpan> chars = measure_chars(text);
+    const size_t n = chars.size();
+    if (n == 0 || f2 <= f1) return { 0, 0 };
+    float total = 0.0f;
+    for (const CharSpan& c : chars) total += c.w;
+    if (total <= 0.0f) return { 0, 0 };
+    const float t1 = std::max(0.0f, std::min(1.0f, f1)) * total;
+    const float t2 = std::max(0.0f, std::min(1.0f, f2)) * total;
+
+    size_t c1 = n, c2 = n;
+    float acc = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        if (c1 == n && acc + chars[i].w > t1 + 1e-4f) c1 = i;
+        if (acc >= t2 - 1e-4f) { c2 = i; break; }
+        acc += chars[i].w;
+    }
+    if (c1 == n) c1 = (t1 >= total - 1e-4f) ? n : 0;
+    if (c2 == n && t2 >= total - 1e-4f) c2 = n;
+    if (c1 >= c2) return { 0, 0 };
+
+    // 仅当行内含空格（多词行）时对齐拉丁词边界；CJK 行/纯数字串不做对齐，
+    // 保持既有"按宽度比例截取"的连续语义。
+    if (text.find(' ') != std::string::npos) {
+        const auto alnum_at = [&](size_t idx) -> bool {
+            if (idx >= n) return false;
+            size_t next = chars[idx].b;
+            return ascii_alnum(utf8_decode_at(text, chars[idx].b, next));
+        };
+        if (c1 > 0 && c1 < n && alnum_at(c1 - 1) && alnum_at(c1)) {
+            size_t j = c1;
+            while (j > 0 && alnum_at(j - 1)) --j;
+            c1 = j;
+        }
+        if (c2 > 0 && c2 < n && alnum_at(c2 - 1) && alnum_at(c2)) {
+            size_t j = c2;
+            while (j < n && alnum_at(j)) ++j;
+            c2 = j;
+        }
+    }
+    return { chars[c1].b, chars[c2 - 1].e };
 }
 
 } // namespace
@@ -254,9 +346,11 @@ std::string extract_zone_text(const std::vector<PageTextLine>& lines,
         hits.push_back(Hit{ ln.y, &ln, ix1, ix2 });
     }
     if (hits.empty()) return {};
-    // 阅读序：行矩形 y 升序（zone 行本身前序序通常已序，排序兜底乱序 zone）。
-    std::sort(hits.begin(), hits.end(),
-              [](const Hit& a, const Hit& b) { return a.y < b.y; });
+    // 阅读序：行矩形 y 升序（zone 行本身前序序通常已序，排序只兜底乱序 zone）。
+    // P4：已序时跳过 sort，避免复制路径每次建 hits 后再付 O(n log n) 比较。
+    const auto y_less = [](const Hit& a, const Hit& b) { return a.y < b.y; };
+    if (!std::is_sorted(hits.begin(), hits.end(), y_less))
+        std::sort(hits.begin(), hits.end(), y_less);
 
     std::string out;
     for (const Hit& h : hits) {
@@ -273,25 +367,13 @@ std::string extract_zone_text(const std::vector<PageTextLine>& lines,
                 piece += wd.text;
             }
         } else {
-            // 无词级数据：按 x 区间占行宽比例截取字符。
-            const size_t total = utf8_char_count(ln.text);
-            if (total > 0) {
-                float f1 = (h.ix1 - ln.x) / ln.w;
-                float f2 = (h.ix2 - ln.x) / ln.w;
-                f1 = std::max(0.0f, std::min(1.0f, f1));
-                f2 = std::max(0.0f, std::min(1.0f, f2));
-                const size_t c1 = static_cast<size_t>(f1 * static_cast<float>(total) + 0.5f);
-                const size_t c2 = static_cast<size_t>(f2 * static_cast<float>(total) + 0.5f);
-                size_t i = 0, ch = 0, b1 = ln.text.size(), b2 = ln.text.size();
-                while (i < ln.text.size()) {
-                    if (ch == c1) b1 = i;
-                    if (ch == c2) { b2 = i; break; }
-                    utf8_advance(ln.text, i);
-                    ++ch;
-                }
-                if (c2 >= total) b2 = ln.text.size();
-                if (b2 > b1) piece = ln.text.substr(b1, b2 - b1);
-            }
+            // C7：无词级数据——按字宽累积（而非等宽字符数）把 x 区间映射为字符，
+            // 拉丁词边界对齐，UTF-8 字节边界安全。纯函数，不依赖字体/平台。
+            const float f1 = std::max(0.0f, std::min(1.0f, (h.ix1 - ln.x) / ln.w));
+            const float f2 = std::max(0.0f, std::min(1.0f, (h.ix2 - ln.x) / ln.w));
+            const auto span = crop_by_width(ln.text, f1, f2);
+            if (span.second > span.first)
+                piece = ln.text.substr(span.first, span.second - span.first);
         }
         if (piece.empty()) continue;
         if (!out.empty()) out.push_back('\n');

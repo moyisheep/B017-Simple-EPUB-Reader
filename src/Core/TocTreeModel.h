@@ -7,7 +7,10 @@
 // ============================================================================
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace toctree {
@@ -34,6 +37,43 @@ inline std::vector<int> build_parents(const std::vector<int>& depths)
         stack.push_back(static_cast<int>(i)); // 本条目成为下一层 depth+1 的父
     }
     return parents;
+}
+
+// 节点是否有子节点（右键菜单/展开态查询共用的纯判定）。
+inline bool has_children(const std::vector<int>& parents, int index)
+{
+    if (index < 0 || index >= static_cast<int>(parents.size())) return false;
+    for (int p : parents) if (p == index) return true;
+    return false;
+}
+
+// 从根到 target（含 target）的下标链；用于"当前阅读章节路径自动展开"。
+inline std::vector<int> path_to_root(const std::vector<int>& parents, int target)
+{
+    std::vector<int> chain;
+    if (target < 0 || target >= static_cast<int>(parents.size())) return chain;
+    for (int i = target; i >= 0; i = parents[static_cast<size_t>(i)])
+        chain.push_back(i);
+    std::reverse(chain.begin(), chain.end());
+    return chain;
+}
+
+// 计算每个节点展开态：
+//   有记忆集合 → 记录集合内所有 id 的展开态（叶子也保留，状态语义完整不丢）；
+//   无集合 → 全部折叠；
+//   无论有无记忆，当前章节路径（含其自身）强制展开以保证选中可见。
+inline std::vector<char> expansion_states(const std::vector<std::string>& keys,
+                                          const std::unordered_set<std::string>& saved,
+                                          int current_index,
+                                          const std::vector<int>& parents)
+{
+    std::vector<char> states(keys.size(), 0);
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (saved.count(keys[i]))
+            states[i] = 1;
+    for (int idx : path_to_root(parents, current_index))
+        states[static_cast<size_t>(idx)] = 1;
+    return states;
 }
 
 } // namespace toctree

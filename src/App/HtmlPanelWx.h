@@ -1,0 +1,68 @@
+#pragma once
+
+// ============================================================
+// HtmlPanelWx.h —— HtmlPanel 的 wxPanel 外壳（仅 app_wx 源集）
+//
+// 无头核心见 HtmlPanel.h（HtmlDocumentView）。本类只负责：
+//   * Skia 离屏 RGBA → wxImage → DrawBitmap 落屏（复用 host_image 助手）
+//   * 鼠标滚轮 + 垂直滚动条 → 核心 set_scroll_y
+//   * 左键点击 → 核心 hit_test → on_link_click 回调
+//   * 尺寸变化 → 核心 set_viewport → 重排 + 重绘
+//   * 主题变化 → theme_vars_from_current() → 核心 set_theme_variables
+// 本文件不进入测试目标（测试只链无头核心）。
+// ============================================================
+
+#include <wx/panel.h>
+#include <wx/image.h>
+
+#include <memory>
+#include <string>
+
+#include "HtmlPanel.h"
+
+class wxScrollBar;
+class wxPaintEvent;
+class wxSizeEvent;
+class wxMouseEvent;
+class wxCommandEvent;
+class wxScrollEvent;
+
+class HtmlPanel : public wxPanel {
+public:
+    using LinkClickHandler = htmlpanel::HtmlDocumentView::LinkClickHandler;
+
+    HtmlPanel(wxWindow* parent, wxWindowID id = wxID_ANY,
+              const wxPoint& pos = wxDefaultPosition,
+              const wxSize& size = wxDefaultSize);
+
+    // 设置展示页 HTML（UTF-8）。base_css 为主题变量之后的附加样式。
+    void set_html(const std::string& html_utf8, const std::string& base_css = {});
+    // 注入主题变量并重绘（主题切换时由宿主调用）。
+    void set_theme_variables(const htmlpanel::ThemeVars& vars);
+    // 从 theme::current() 重新生成变量并重绘。
+    void refresh_theme();
+    // 链接点击回调（容器 on_anchor_click → 此处转发）。
+    void on_link_click(LinkClickHandler handler);
+
+    htmlpanel::HtmlDocumentView& core() { return *core_; }
+
+private:
+    void on_paint(wxPaintEvent& event);
+    void on_size(wxSizeEvent& event);
+    void on_mouse_wheel(wxMouseEvent& event);
+    void on_left_down(wxMouseEvent& event);
+    void on_left_up(wxMouseEvent& event);
+    void on_scroll(wxScrollEvent& event);
+
+    void sync_scrollbar();
+    void rebuild_bitmap();
+    void sync_viewport();
+
+    std::unique_ptr<htmlpanel::HtmlDocumentView> core_;
+    wxImage frame_;
+    wxScrollBar* vscroll_ = nullptr;
+    int scroll_y_ = 0;
+};
+
+// 从 theme::current() 生成 HtmlPanel 主题变量（app 侧桥接；测试不链此函数）。
+htmlpanel::ThemeVars theme_vars_from_current();

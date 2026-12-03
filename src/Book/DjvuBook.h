@@ -33,6 +33,7 @@ public:
     virtual std::string get_title() override;
     virtual std::string get_author() override;
     virtual std::string get_version() override;
+    BookFormatInfo format_info() const override;
 
     // 全文查找（ASCII 大小写不敏感；from_page 为 0 基起始页）。
     // 命中返回 true：page_out 为 1 基页码，span_idx_out 为该页文字层 span 序号
@@ -83,7 +84,8 @@ private:
 
     // 页面渲染
     std::string render_page_html(size_t page_index) const;
-    std::vector<uint8_t> render_page_png(size_t page_index) const;
+    // iw44_slices >= 0 时只解前 N 片 IW44 渐进层（低清先行），<0 解全部（补全）。
+    std::vector<uint8_t> render_page_png(size_t page_index, int iw44_slices = -1) const;
     std::vector<uint8_t> render_placeholder_bmp(size_t page_index) const;
     std::shared_ptr<djc::JB2Content> resolve_shared_dict(size_t page_index) const;
     void cache_page_image(size_t page_index, std::vector<uint8_t> data) const;

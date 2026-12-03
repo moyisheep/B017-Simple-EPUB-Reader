@@ -499,3 +499,61 @@ tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 
 menu.reading.continuous|Continuous
 palette.cmd.continuous|Continuous
+menu.toc.expand_all|Expand All
+menu.toc.collapse_all|Collapse All
+menu.toc.copy_title|Copy Title
+menu.toc.copy_link|Copy Link
+menu.top.reading|&Reading
+menu.top.tools|&Tools
+dlg.prefs.section.default_reading|Default Reading Mode
+dlg.prefs.default_layout_mode|Default Layout Mode
+dlg.prefs.default_continuous|Default Continuous Display
+dlg.prefs.default_reading_hint|Applies only to new installs or when no reading preference exists; existing choices are preserved
+about.title|About SimpleReader
+about.version|Version
+about.build|Build
+about.description|About
+about.license|License
+about.notice|Third-party components
+about.copyright|SimpleReader - read locally, read freely.
+# ---------- EPUB fix batch (docs/epub-load-diagnosis-2026-12-03.md) ----------
+chapter.empty.title|This chapter has no content
+chapter.empty.text|There is no displayable text in this chapter. Try the previous or next chapter, or check whether the book file is complete.
+chapter.js_hint|This chapter needs JavaScript to display. Enable script execution in Preferences.
+# ---------- HtmlWindow display pages wiring (docs/html-window-impl-2026-12-03.md) ----------
+about.links|Quick Links
+about.link.license|View full license
+about.link.notice|View third-party components
+about.back|Back to About
+ui.bookinfo.title|Book Information
+ui.bookinfo.hint|Format details provided by the current book parser, for reading diagnostics only.
+ui.bookinfo.format|Format
+ui.bookinfo.version|Version
+ui.bookinfo.version_unknown|none
+ui.bookinfo.features|Supported Features
+ui.bookinfo.no_features|No recognized features reported by this parser.
+ui.bookinfo.raw|Parser Details
+ui.bookinfo.no_raw|No raw parser data available.
+ui.bookinfo.footer|SimpleReader - read locally, read freely.
+menu.tools.bookinfo|Book Information
+stats.tab.html|Quick View
+stats.html.no_books|No reading data yet.
+bookfmt.encryption|Encryption / DRM
+bookfmt.text_layer|Extractable text layer
+bookfmt.text_zones|Text zones (selectable)
+bookfmt.script|Embedded scripts
+bookfmt.outline|Chapter outline
+bookfmt.toc_hierarchy|Hierarchical TOC
+bookfmt.paged|Paged layout
+bookfmt.reflow|Reflowable layout
+bookfmt.fixed_layout|Fixed layout (FXL)
+bookfmt.progressive|Progressive decoding
+bookfmt.cover|Cover image
+bookfmt.metadata|Metadata
+bookfmt.css|Cascading stylesheets
+bookfmt.font|Embedded fonts
+bookfmt.image_only|Image-only pages
+bookfmt.compression|Compression
+bookfmt.encoding_detect|Encoding detection
+bookfmt.rtl|Right-to-left reading
+bookfmt.gfm|GFM Markdown dialect

@@ -497,3 +497,61 @@ palette.cmd.layout_book|页布局：书籍视图
 palette.cmd.layout_comic|页布局：漫画模式
 menu.reading.continuous|连续显示
 palette.cmd.continuous|连续显示
+menu.toc.expand_all|展开全部
+menu.toc.collapse_all|折叠全部
+menu.toc.copy_title|复制标题
+menu.toc.copy_link|复制链接
+menu.top.reading|阅读(&R)
+menu.top.tools|工具(&G)
+dlg.prefs.section.default_reading|默认阅读模式
+dlg.prefs.default_layout_mode|默认布局模式
+dlg.prefs.default_continuous|默认连续显示
+dlg.prefs.default_reading_hint|仅对新装用户或无阅读偏好记录生效，不覆盖已有选择
+about.title|关于 SimpleReader
+about.version|版本
+about.build|构建
+about.description|项目说明
+about.license|许可协议
+about.notice|第三方组件
+about.copyright|SimpleReader —— 本地阅读，自由阅读。
+# ---------- EPUB 修复批次（docs/epub-load-diagnosis-2026-12-03.md） ----------
+chapter.empty.title|本章无内容
+chapter.empty.text|该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。
+chapter.js_hint|本章内容需要启用 JavaScript 才能显示。可在偏好设置中开启脚本执行。
+# ---------- HtmlWindow 展示页接线（docs/html-window-impl-2026-12-03.md） ----------
+about.links|快捷链接
+about.link.license|查看许可全文
+about.link.notice|查看第三方组件
+about.back|返回关于页
+ui.bookinfo.title|书籍特性
+ui.bookinfo.hint|以下信息由当前书籍解析器提供，仅供阅读诊断参考。
+ui.bookinfo.format|格式
+ui.bookinfo.version|版本
+ui.bookinfo.version_unknown|无
+ui.bookinfo.features|支持特性
+ui.bookinfo.no_features|当前解析器未报告已识别特性。
+ui.bookinfo.raw|解析详情
+ui.bookinfo.no_raw|无解析器原始数据。
+ui.bookinfo.footer|SimpleReader —— 本地阅读，自由阅读。
+menu.tools.bookinfo|书籍特性
+stats.tab.html|数据速览
+stats.html.no_books|暂无阅读数据。
+bookfmt.encryption|内容加密 / DRM
+bookfmt.text_layer|可提取文本层
+bookfmt.text_zones|文本坐标区（可划选）
+bookfmt.script|内嵌脚本
+bookfmt.outline|章节大纲
+bookfmt.toc_hierarchy|多级目录
+bookfmt.paged|分页阅读
+bookfmt.reflow|流式重排
+bookfmt.fixed_layout|固定版式（FXL）
+bookfmt.progressive|渐进解码
+bookfmt.cover|封面
+bookfmt.metadata|元数据
+bookfmt.css|样式表（CSS）
+bookfmt.font|内嵌字体
+bookfmt.image_only|纯图像序列
+bookfmt.compression|内容压缩
+bookfmt.encoding_detect|编码自动探测
+bookfmt.rtl|右开阅读方向
+bookfmt.gfm|GFM Markdown 方言

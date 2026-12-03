@@ -83,6 +83,7 @@ enum {
     IDM_PORT_TAB_CLOSE,
     IDM_PORT_FIND_FULL = 19015,
     IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
+    IDM_PORT_BOOKINFO = 19017, // HtmlWindow 展示页：书籍特性（工具菜单）
     // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
     IDM_RECENT_BASE = 19500,
     IDM_RECENT_MAX  = 19599,
@@ -551,6 +552,8 @@ private:
     }
 
     // 菜单栏构建（初始装配与语言切换重建共用同一函数；文案全部 lang::tr()）。
+    // 方案 B（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 标签。仅重排菜单归属与顺序，
+    // 所有 ID、命令映射与处理器不变；重排前后可达功能项集合逐项一致。
     wxMenuBar* build_menu_bar()
     {
         auto* menuFile = new wxMenu();
@@ -559,69 +562,76 @@ private:
         m_recentMenu = new wxMenu();
         menuFile->AppendSubMenu(m_recentMenu, tr_wx("home.section.recent"));
         menuFile->AppendSeparator();
-        AppendDisabled(menuFile, IDM_PORT_ABOUT, tr_wx("menu.file.about"));
-        menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
+        // 阅读：排版调节（13）─ 页布局/阅读模式（7）─ 滚屏/分页/漫画（5）。
+        auto* menuReading = new wxMenu();
+        // 排版调节平铺（不嵌套，两击内可达）。
+        for (const auto& e : kCmdEntries) {
+            if (e.cmd >= cmds::Cmd::FontBigger && e.cmd <= cmds::Cmd::Reload)
+                menuReading->Append(e.id, view_label(e.cmd));
+        }
+        menuReading->AppendSeparator();
+        // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
+        //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
+        // 四单选必须连续置于同菜单，保持 wxWidgets 单选组语义。
+        menuReading->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
+        menuReading->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
+        menuReading->AppendRadioItem(5133, tr_wx("menu.reading.layout_book"));
+        menuReading->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
+        menuReading->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
+        menuReading->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
+        // 分页设计 B：连续显示 = 正交布尔轴（勾选=滚动渲染；不勾=一页一屏严格分离）。
+        menuReading->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
+        // F8 自动滚屏：开关（g_cfg.autoscroll_px>0）+ 独立暂停（保留速度值，
+        // 暂停只置宿主控制器 manualPaused，不把 autoscroll_px 清零）。
+        menuReading->AppendSeparator();
+        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
+        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
+        menuReading->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
+        menuReading->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
+        menuReading->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
+
+        // 视图：纯显隐四开关（勾选态随 g_cfg 同步）。
         auto* menuView = new wxMenu();
-        menuView->Append(IDM_PORT_FIND, tr_wx("menu.find"));
-        menuView->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
-        menuView->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
-        menuView->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
-        menuView->AppendSeparator();
-        // 面板开关（勾选态随 g_cfg 同步）。
         menuView->AppendCheckItem(5121, tr_wx("menu.view.toc"));
         menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
-        menuView->AppendSeparator();
-        // 排版调节平铺（不嵌套，两击内可达）。
-        for (const auto& e : kCmdEntries) {
-            if (e.cmd >= cmds::Cmd::FontBigger && e.cmd <= cmds::Cmd::Reload)
-                menuView->Append(e.id, view_label(e.cmd));
-        }
-        menuView->AppendSeparator();
+
+        // 工具：查找 / 全书查找 / 图片窗 / 截图 / 阅读统计（统计由设置迁入）。
+        auto* menuTools = new wxMenu();
+        menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
+        menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
+        menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
+        menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
+        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
+        menuTools->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
+
+        auto* menuSettings = new wxMenu();
+        menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
+        menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
+        // B5：主题预设 / 语言子菜单（由视图迁入）。
         auto* menuTheme = new wxMenu();
         menuTheme->Append(5101, tr_wx("theme.light"));
         menuTheme->Append(5102, tr_wx("theme.sepia"));
         menuTheme->Append(5103, tr_wx("theme.dark"));
         menuTheme->Append(5104, tr_wx("theme.green"));
         menuTheme->Append(5105, tr_wx("theme.contrast"));
-        menuView->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
+        menuSettings->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
         auto* menuLang = new wxMenu();
         menuLang->Append(5111, tr_wx("menu.settings.lang_auto"));
         menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
         menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
-        menuView->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
-        // F8 自动滚屏：开关（g_cfg.autoscroll_px>0）+ 独立暂停（保留速度值，
-        // 暂停只置宿主控制器 manualPaused，不把 autoscroll_px 清零）。
-        menuView->AppendSeparator();
-        menuView->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
-        menuView->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
-        menuView->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
-        menuView->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
-        menuView->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
-        // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
-        //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
-        menuView->AppendSeparator();
-        menuView->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
-        menuView->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
-        menuView->AppendRadioItem(5133, tr_wx("menu.reading.layout_book"));
-        menuView->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
-        menuView->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
-        menuView->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
-        // 分页设计 B：连续显示 = 正交布尔轴（勾选=滚动渲染；不勾=一页一屏严格分离）。
-        menuView->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
-
-        auto* menuSettings = new wxMenu();
-        menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
-        menuSettings->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
-        menuSettings->AppendSeparator();
-        menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
+        menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
         // 占位项（保持禁用态）：待分页设计 B 批实现，功能落地时替换为真实命令处理器。
+        menuSettings->AppendSeparator();
         AppendDisabled(menuSettings, IDM_PORT_GLOBALCSS, tr_wx("menu.settings.globalcss"));
         AppendDisabled(menuSettings, IDM_PORT_PREVIEW,   tr_wx("menu.settings.preview"));
         AppendDisabled(menuSettings, IDM_PORT_TYPOGRAPHY, tr_wx("menu.settings.typography"));
+        // 关于页（HtmlWindow 展示页）：已接线，普通菜单项，不再禁用。
+        menuSettings->AppendSeparator();
+        menuSettings->Append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
 
         auto* menuTabs = new wxMenu();
         menuTabs->Append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
@@ -630,7 +640,9 @@ private:
 
         auto* bar = new wxMenuBar();
         bar->Append(menuFile, tr_wx("menu.top.file"));
+        bar->Append(menuReading, tr_wx("menu.top.reading"));
         bar->Append(menuView, tr_wx("menu.top.view"));
+        bar->Append(menuTools, tr_wx("menu.top.tools"));
         bar->Append(menuSettings, tr_wx("menu.top.settings"));
         bar->Append(menuTabs, tr_wx("menu.top.tabs"));
         return bar;
@@ -759,7 +771,8 @@ private:
             // 禁用态占位条目：无处理器，忽略事件（已落地的分页/滚屏/漫画条目除外）。
             if (id >= IDM_PORT_DISABLED_BASE && id != IDM_PORT_PAGEMODE
                 && id != IDM_PORT_AUTOSCROLL && id != IDM_PORT_AUTOSCROLL_PAUSE
-                && id != IDM_PORT_COMIC_RTL && id != IDM_PORT_COMIC_FIT) return;
+                && id != IDM_PORT_COMIC_RTL && id != IDM_PORT_COMIC_FIT
+                && id != IDM_PORT_ABOUT) return;   // 关于页已接线，越过禁用占位守卫
 
             switch (id) {
             case IDM_PORT_OPEN:   ui_portable::open_file_dialog(); return;
@@ -773,6 +786,8 @@ private:
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
+            case IDM_PORT_ABOUT:  ui_portable::show_about_page();   return;
+            case IDM_PORT_BOOKINFO: ui_portable::show_book_info_page(); return;
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
@@ -843,6 +858,8 @@ private:
             case IDM_PORT_PREFS:     ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_FONT:      ui_portable::show_font_dialog();      return;
             case IDM_PORT_STATS:     ui_portable::show_stats_dialog();     return;
+            case IDM_PORT_ABOUT:     ui_portable::show_about_page();       return;
+            case IDM_PORT_BOOKINFO:  ui_portable::show_book_info_page();   return;
             case IDM_PORT_TAB_NEXT:  CycleTab(+1);                        return;
             case IDM_PORT_TAB_PREV:  CycleTab(-1);                        return;
             case IDM_PORT_TAB_CLOSE:  CloseTab();                          return;

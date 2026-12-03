@@ -99,6 +99,9 @@ static void fill_all(AppSettings& s)
     s.restore_last_tabs = true;
     // [general] remember_last_file（启动自动续读总开关）与 [reading_view] 三模式
     s.remember_last_file = false;
+    // P1 [general]：默认阅读模式初始值来源
+    s.default_layout_mode = 2;
+    s.default_continuous = true;
     s.reading_two_page = true;
     s.reading_vertical = true;
     s.reading_fxl_dual = false;
@@ -176,6 +179,9 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.restore_last_tabs == b.restore_last_tabs);
     // [general] / [reading_view]：启动续读总开关与阅读视图三模式原样回环
     CHECK(a.remember_last_file == b.remember_last_file);
+    // P1 [general]：默认阅读模式初始值原样回环
+    CHECK(a.default_layout_mode == b.default_layout_mode);
+    CHECK(a.default_continuous == b.default_continuous);
     CHECK(a.reading_two_page == b.reading_two_page);
     CHECK(a.reading_vertical == b.reading_vertical);
     CHECK(a.reading_fxl_dual == b.reading_fxl_dual);
@@ -221,6 +227,8 @@ static void test_defaults()
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）
     CHECK(a.remember_last_file);            // [general]：默认记住上次打开的文件
+    CHECK(a.default_layout_mode == 0);      // P1：默认布局单页
+    CHECK(!a.default_continuous);           // P1：默认分页（非连续）
     CHECK(!a.reading_two_page);             // [reading_view]：默认单页
     CHECK(!a.reading_vertical);
     CHECK(a.reading_fxl_dual);

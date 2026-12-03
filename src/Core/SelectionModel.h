@@ -14,16 +14,25 @@ struct Point {
     float y = 0.0f;
 };
 
-// 视图口径：与宿主 on_paint 的 zoom / offset_x_doc / scroll_y 同口径。
-// 屏幕 = zoom * doc + offset；docY = 屏幕Y + scroll_y（绘制时 y = -scroll_y）。
+// 视图口径：与宿主 on_paint 的 zoom / offset_x_doc / scroll_y / offset_y_doc 同口径。
+// 四个量均为文档单位（offset 已除 zoom）——on_paint 在 zoom 变换下调用
+// doc->draw(0, offset_x_doc, -scroll_y + offset_y_doc)，故：
+//   屏幕X = zoom * (docX + offset_x)
+//   屏幕Y = zoom * (docY - scroll_y + offset_y)
 struct ViewMapping {
     float zoom = 1.0f;
-    float offset_x = 0.0f;
-    float scroll_y = 0.0f;
+    float offset_x = 0.0f;   // 版心水平居中偏移（文档单位，已除 zoom）
+    float scroll_y = 0.0f;   // 滚动量（文档单位）
+    float offset_y = 0.0f;   // 单页垂直居中偏移（文档单位，已除 zoom）；其余模式恒 0
 };
 
 // 客户区逻辑像素 → 文档坐标。zoom ≤ 0 时按 1 兜底，避免除零。
+// C1：offset 是文档单位，必须先除 zoom 再减；纵向补 offset_y_doc。
 Point client_to_doc(float cx, float cy, const ViewMapping& m);
+
+// 文档坐标 → 客户区逻辑像素（on_paint zoom 变换的逆换算，与 client_to_doc 互逆）。
+// C2：overlay 高亮矩形用它把文档盒映射到屏幕，与 doc->draw 口径统一。
+Point doc_to_client(float dx, float dy, const ViewMapping& m);
 
 // 文档坐标选区：anchor（按下点）/ focus（拖动当前点）。valid=false 表示无选区。
 struct Range {

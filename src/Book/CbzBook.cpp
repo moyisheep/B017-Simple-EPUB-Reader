@@ -76,12 +76,15 @@ struct CBZBook::Impl {
     // 并发契约（同 EPUBBook::m_zipMtx）：miniz 游标/句柄与缓存状态可变，
     // UI 线程章节查询与 worker 线程解压并发访问同一实例时全程持锁。
     mutable std::mutex mtx;
+    // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
+    bool loaded = false;
     // 按需加载：解压页有界 LRU 缓存（字节预算 + 条目数），F5 跨条目累计闸门。
     bookutil::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
         CBZ_PAGE_CACHE_BYTES, CBZ_PAGE_CACHE_ENTRIES};
     bookutil::ArchiveExtractGate gate;
 
     void clear() {
+        loaded = false;
         book_path.clear();
         current_dir.clear();
         title.clear();
@@ -189,6 +192,7 @@ bool CBZBook::load(const std::string& path) {
     nav.order = 0;
     impl->package.toc.push_back(nav);
     impl->package.toc_path = "#toc";
+    impl->loaded = true;
     return true;
 }
 
@@ -273,6 +277,23 @@ std::string CBZBook::get_version() { return "CBZ"; }
 std::string CBZBook::get_chapter_name_by_id(int spine_id) {
     if (spine_id == 0) return impl->title;
     return "";
+}
+
+BookFormatInfo CBZBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "CBZ";
+    // ZIP 容器本身无格式版本；raw_info 保留容器类型与页数。
+    info.features.push_back(bookfmt::kPaged);
+    info.features.push_back(bookfmt::kImageOnly);
+    info.features.push_back(bookfmt::kCompression);
+    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+    info.raw_info["container"] = "ZIP";
+    info.raw_info["page_count"] = std::to_string(impl->page_names.size());
+    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    return info;
 }
 
 std::vector<OCFRef>& CBZBook::get_spine() { return impl->spine; }

@@ -266,6 +266,8 @@ struct PerfRow {
     double frame_p50 = 0.0;
     double frame_p95 = 0.0;
     double frame_max = 0.0;
+    // 拖拽帧代理：缓存基帧 memcpy + 高亮矩形 alpha 混合（与宿主快速路径同操作集）。
+    double drag_frame_mean = 0.0;
     double draw_mean = 0.0;
     // 帧内分段均值（profile 定位热点：begin/clear/draw/end/readback）
     double split_begin = 0.0;
@@ -295,6 +297,38 @@ static double percentile(std::vector<double> v, double p) {
     const int hi = static_cast<int>(std::ceil(idx));
     if (lo == hi) return v[lo];
     return v[lo] + (v[hi] - v[lo]) * static_cast<double>(idx - lo);
+}
+
+// P1 拖拽快速路径代理计时：与 HostContract::on_paint 快速路径同操作集——
+// 缓存基帧一次 memcpy（w*h*3）+ N 条行矩形 alpha 混合（a=96，伪主题色）。
+// 不含 wx DC blit / 事件派发（平台相关），仅量化 host 侧可优化部分的成本。
+static double measure_drag_frame(int frames)
+{
+    const size_t bytes = static_cast<size_t>(kViewW) * kViewH * 3;
+    std::vector<unsigned char> base(bytes, 0x40), frame(bytes);
+    struct R { int x0, y0, x1, y1; };
+    const R rects[8] = {
+        { 24, 96, 640, 112 }, { 24, 140, 610, 156 }, { 24, 184, 660, 200 },
+        { 24, 228, 560, 244 }, { 24, 272, 640, 288 }, { 24, 316, 590, 332 },
+        { 24, 360, 650, 376 }, { 24, 404, 600, 420 },
+    };
+    const auto t0 = steady_clock_t::now();
+    for (int i = 0; i < frames; ++i) {
+        std::memcpy(frame.data(), base.data(), bytes);
+        for (const R& r : rects) {
+            for (int y = r.y0; y < r.y1; ++y) {
+                unsigned char* p = frame.data() + (static_cast<size_t>(y) * kViewW + r.x0) * 3;
+                for (int x = r.x0; x < r.x1; ++x, p += 3) {
+                    p[0] = static_cast<unsigned char>((p[0] * 159 + 96 * 96) / 255);
+                    p[1] = static_cast<unsigned char>((p[1] * 159 + 144 * 96) / 255);
+                    p[2] = static_cast<unsigned char>((p[2] * 159 + 192 * 96) / 255);
+                }
+            }
+        }
+    }
+    const double mean = ms_since(t0) / std::max(1, frames);
+    volatile unsigned char sink = frame[0]; (void)sink;   // 防优化掉结果
+    return mean;
 }
 
 struct FrameSplits {
@@ -467,6 +501,9 @@ static PerfRow run_one(const std::string& fmt, const std::string& utf8_path, int
     if (!switches.empty())
         row.switch_mean = std::accumulate(switches.begin(), switches.end(), 0.0) / switches.size();
 
+    // P1：拖拽快速路径成本代理（基帧 memcpy + 高亮混合），与整帧渲染同单位可比。
+    row.drag_frame_mean = measure_drag_frame(frames);
+
     row.rss_peak_kb = rss_kb(true);
     row.rss_steady_kb = rss_kb(false);
     row.ok = true;
@@ -487,6 +524,7 @@ static void print_row(const PerfRow& r) {
               << " | frame_p50=" << r.frame_p50
               << " | frame_p95=" << r.frame_p95
               << " | frame_max=" << r.frame_max
+              << " | drag_frame_mean=" << r.drag_frame_mean
               << " | draw_mean=" << r.draw_mean
               << " | split_begin=" << r.split_begin
               << " | split_clear=" << r.split_clear
@@ -569,6 +607,7 @@ int main(int argc, char** argv) {
                  << " | first_paint_ms=" << r.first_paint_ms
                  << " | frame_mean=" << r.frame_mean << " | frame_p50=" << r.frame_p50
                  << " | frame_p95=" << r.frame_p95 << " | frame_max=" << r.frame_max
+                 << " | drag_frame_mean=" << r.drag_frame_mean
                  << " | draw_mean=" << r.draw_mean
                  << " | split_begin=" << r.split_begin << " | split_clear=" << r.split_clear
                  << " | split_draw=" << r.split_draw << " | split_end=" << r.split_end

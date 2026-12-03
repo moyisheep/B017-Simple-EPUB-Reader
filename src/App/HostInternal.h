@@ -160,6 +160,10 @@ std::string load_homepage_template();
 std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor);
 std::string compose_homepage_html();
 std::string compose_error_html(const std::string& msg);
+std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（不伪装主页）
+// HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
+void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）
+void show_book_info_page();   // 书籍特性页（菜单 IDM_PORT_BOOKINFO；无书时显示空态）
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
@@ -198,7 +202,28 @@ std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
 void navigate_link(const std::string& href);
 void apply_cursor(const std::string& cursor);
+// P1/P2：选区高亮层。draw_selection_overlay 保留 Skia 通道（常规帧）；
+// selection_hit_rects() 返回本帧缓存的文档坐标命中矩形（供 DC 快速路径叠加）。
 void draw_selection_overlay();
+const std::vector<sel::Rect>& selection_hit_rects();
+// P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
+void blend_selection_highlight(wxImage& frame, float dsf);
+// P1：基帧失效（滚动/翻页/缩放/主题/文档变化/模式切换等钩子调用）。
+void invalidate_base_frame();
+// P3：hover 命中缓存清理（文档/滚动变化）。
+void invalidate_hover_cache();
+// C5/C6：spread / RTL 选区槽位——屏幕→槽文档坐标反算（dx/dy 平移 + scale 缩放）。
+struct SpreadSelSeg {
+    litehtml::document* doc = nullptr;   // 由 g_host 持有（g_host.doc / fxlDocOther）
+    float dx = 0.0f, dy = 0.0f, scale = 1.0f;
+    int   spine = -1;
+};
+// 当前激活的 spread 模式（流式双栏 / FXL 双文档）返回各槽段；否则 false。
+bool spread_selection_segs(std::vector<SpreadSelSeg>& out);
+// C3：按元素找其渲染项并取 absolute_ri_box（双击选词与高亮/复制同口径）。
+litehtml::position absolute_box_for_element(const litehtml::element::ptr& el);
+// 当前视图换算（C1/C2 共用，含 offset_y_doc）。
+sel::ViewMapping current_view_mapping();
 bool is_block_tag(const char* tag);
 litehtml::position absolute_ri_box(const std::shared_ptr<litehtml::render_item>& ri);
 std::string extract_selection_text();
@@ -689,10 +714,15 @@ private:
 
 class TocItemData : public wxTreeItemData {
 public:
-    explicit TocItemData(int idx, const std::string& k = {}) : spine_idx(idx), key(k) {}
+    explicit TocItemData(int idx, const std::string& k = {}, const std::string& h = {}, int i = -1)
+        : spine_idx(idx), key(k), href(h), toc_index(i) {}
     int spine_idx = 0;
     // A2：展开状态稳定 id（np.href 优先，缺则 label）；跨开书重建保持一致。
     std::string key;
+    // A2 增量：右键"复制链接"用的原始 href（#page=N / 章节 URI 等）。
+    std::string href;
+    // A2 增量：平铺序列下标（右键菜单状态查询用；-1=非层级树项）。
+    int toc_index = -1;
 };
 
 class BookDropTarget final : public wxFileDropTarget {
@@ -1197,6 +1227,53 @@ struct HostState {
     std::string pendingFragment;    // 跨章跳转后待定位的锚点名（#id / #name）
     std::string copiedText;         // 最近一次复制内容（测试钩子取证）
 
+    // ---- P1：拖动选区基帧缓存（文档帧与高亮层分离）----
+    // baseFrame 是"无高亮"的干净文档帧（物理像素）。dragging 时直接 blit + 叠加高亮，
+    // 跳过 doc->draw / 背景图 / RGBA 读回 / 下一页绘制。baseFrameKey 命中才可用。
+    wxImage  baseFrame;
+    int      baseFrameW = 0;
+    int      baseFrameH = 0;
+    bool     baseFrameValid = false;
+    wxImage  displayFrame;         // 本帧输出缓冲：baseFrame 副本 + 高亮（跨帧复用）
+    const litehtml::document* baseFrameDoc = nullptr;
+    int      baseFrameSpine = -1;
+    float    baseFrameZoom = 0.0f;
+    float    baseFrameScrollY = 0.0f;
+    float    baseFrameOffsetX = 0.0f;
+    float    baseFrameOffsetY = 0.0f;
+    std::uint64_t baseFrameThemeKey = 0;   // 主题/夜间态指纹（色调变化即失效）
+    wxRect   lastSelRefreshRect;           // 上次局部失效矩形（客户区逻辑像素）
+
+    // ---- P2：选区命中 run 矩形缓存（选区变更算一次，帧内只画矩形）----
+    std::vector<sel::Rect> selHitRects;
+    bool     selHitValid = false;
+    // true = rects 已是客户区坐标（spread 槽位反算后）；false = 文档坐标需 doc_to_client。
+    bool     selHitClientSpace = false;
+    sel::Point selHitAnchor{ -1.0e9f, -1.0e9f };
+    sel::Point selHitFocus { -1.0e9f, -1.0e9f };
+    const litehtml::document* selHitDoc = nullptr;
+    const litehtml::document* selHitPrevDoc = nullptr;
+    const litehtml::document* selHitNextDoc = nullptr;
+    float    selHitPrevH = 0.0f;
+    float    selHitNextH = 0.0f;
+    float    selHitZoom = 0.0f;
+    float    selHitScrollY = 0.0f;
+    float    selHitOffsetX = 0.0f;
+    float    selHitOffsetY = 0.0f;
+    float    selHitLayoutW = 0.0f;
+
+    // ---- P3：hover 命中缓存（dragging 时整段跳过命中测试）----
+    litehtml::element::ptr hoverOverCache;         // 上次 on_mouse_over 回填的 over_element
+    litehtml::element::ptr hoverTargetFromOver;    // 其 a/img 祖先（O(深度) 结果）
+    litehtml::element::ptr hoverRiTarget;          // ri_find_target 兜底结果
+    sel::Point hoverRiPoint{ -1.0e9f, -1.0e9f };   // 兜底结果对应的文档坐标
+    const litehtml::document* hoverRiDoc = nullptr;
+
+    // ---- P4：DjVu zone 行按页缓存（避免每次复制重复 get_page_text_lines）----
+    const Book* zoneBook = nullptr;
+    int         zonePage = -1;
+    std::vector<sel::PageTextLine> zoneLines;
+
     // ---- B5：tooltip 弹层（#11；#39-4 文档悬停：文本摘要 / 图片缩略双形态） ----
     wxFrame* tooltip = nullptr;
     wxStaticText* tooltipLabel = nullptr;
@@ -1278,13 +1355,18 @@ struct HostState {
     int fxlDocOtherLayoutW = 0;
     const void* fxlDocOtherBook = nullptr;
 
-    // 分页设计 B：Single + Continuous 页族书连续页带——相邻下一页文档缓存，
-    // 使当前页与下一页可同时出现在视口（页边界无缝相接）。
+    // 分页设计 B：Single + Continuous 页族书连续页带——相邻上一页/下一页文档缓存，
+    // 使当前页与相邻页可同时进入视口（章/页边界无缝相接），并为无缝晋升提供缓存。
     litehtml::document::ptr contNextDoc;
     int contNextSpine = -1;
     int contNextLayoutW = 0;
     float contNextHeight = 0.0f;
     const void* contNextBook = nullptr;
+    litehtml::document::ptr contPrevDoc;
+    int contPrevSpine = -1;
+    int contPrevLayoutW = 0;
+    float contPrevHeight = 0.0f;
+    const void* contPrevBook = nullptr;
 };
 
 extern HostState g_host;

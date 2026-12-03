@@ -86,7 +86,11 @@ bool MarkdownBook::load(const std::string& path) {
     if (!html_c) return false;
 
     std::string html = html_c;
-    free(html_c);
+    // cmark-gfm 以 DLL 交付：html_c 由 DLL 内的默认 allocator 分配，必须经
+    // 同一 cmark_mem 释放（cmark_mem::free 为单参 void(*)(void*)）。直接
+    // CRT free() 跨模块边界，在 Debug 下触发 _CrtIsValidHeapPointer 断言
+    // （Release 下亦为未定义行为）。
+    mem->free(html_c);
     if (html.empty()) return false;
 
     // 标题：首个 ATX 标题回退文件名
@@ -109,3 +113,15 @@ bool MarkdownBook::load(const std::string& path) {
 }
 
 std::string MarkdownBook::get_version() { return "MARKDOWN"; }
+
+BookFormatInfo MarkdownBook::format_info() const {
+    // 复用 HtmlBook 已完成解析的管线数据（正文/css/script/title），仅改格式标识。
+    // HtmlBook 未成功 load 时返回空信息：此处保持空态，不臆造 GFM 特性。
+    BookFormatInfo info = HtmlBook::format_info();
+    if (info.format_name.empty()) return {};
+    info.format_name = "Markdown";
+    info.features.push_back(bookfmt::kGfm);
+    info.raw_info["markdown_flavor"] = "GFM";
+    info.raw_info["parser"] = "cmark-gfm";
+    return info;
+}

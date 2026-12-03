@@ -1,0 +1,402 @@
+// ============================================================
+// HtmlPanel.cpp —— 无头核心实现（纯 C++，零 wx 依赖）
+// 渲染链：litehtml::document → render::IRenderTarget(SkiaRenderTarget) → RGBA/PNG
+// 容器适配只持有 IMetrics*/IRenderTarget* 抽象指针，不模板化到具体后端
+// （HeadlessRenderer.cpp:20 HeadlessDocContainerT 的教训）。
+// ============================================================
+#include "HtmlPanel.h"
+
+#include "../Render/SkiaBackend.h"
+#include "../Render/SkiaMetrics.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <unordered_map>
+#include <utility>
+
+namespace htmlpanel {
+namespace {
+
+const char* kVarBg     = "--sr-bg";
+const char* kVarText   = "--sr-text";
+const char* kVarText2  = "--sr-text2";
+const char* kVarAccent = "--sr-accent";
+const char* kVarBorder = "--sr-border";
+const char* kVarCard   = "--sr-card";
+const char* kVarInset  = "--sr-inset";
+
+std::string or_default(const std::string& v, const char* fallback)
+{
+    return v.empty() ? std::string(fallback) : v;
+}
+
+// 解析 #RRGGBB / #RRGGBBAA → web_color；失败返回白色不透明。
+litehtml::web_color parse_color(const std::string& hex)
+{
+    if (hex.size() < 7 || hex[0] != '#') return { 255, 255, 255, 255 };
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    auto byte_at = [&](std::size_t i) -> int {
+        const int hi = nibble(hex[i]);
+        const int lo = nibble(hex[i + 1]);
+        return (hi < 0 || lo < 0) ? -1 : (hi * 16 + lo);
+    };
+    const int r = byte_at(1);
+    const int g = byte_at(3);
+    const int b = byte_at(5);
+    if (r < 0 || g < 0 || b < 0) return { 255, 255, 255, 255 };
+    const int a = (hex.size() >= 9) ? byte_at(7) : 255;
+    return { static_cast<litehtml::byte>(r), static_cast<litehtml::byte>(g),
+             static_cast<litehtml::byte>(b),
+             static_cast<litehtml::byte>(a < 0 ? 255 : a) };
+}
+
+std::string make_hex(std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a)
+{
+    char buf[10];
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X%02X", r, g, b, a);
+    return std::string(buf);
+}
+
+// ------------------------------------------------------------
+// HtmlPanelContainer —— 第 5 处 litehtml::document_container 适配。
+// 设计纪律：只依赖 render::IMetrics / render::IRenderTarget 抽象；图片字节由
+// 外部 ImageProvider 注入（返回自定义 DecodedImage），不触碰具体后端类型面。
+// ------------------------------------------------------------
+class HtmlPanelContainer final : public litehtml::document_container {
+public:
+    HtmlPanelContainer(render::IMetrics* metrics, render::IRenderTarget* target,
+                       int w, int h,
+                       const ImageProvider* provider,
+                       const HtmlDocumentView::LinkClickHandler* link,
+                       std::string* last_href,
+                       std::string language, std::string culture)
+        : metrics_(metrics), target_(target), w_(w), h_(h),
+          provider_(provider), link_(link), last_href_(last_href),
+          language_(std::move(language)), culture_(std::move(culture)) {}
+
+    void set_viewport(int w, int h) { w_ = w; h_ = h; }
+    void clear_image_cache() { image_cache_.clear(); }
+
+    // ---- 字体 / 文本：转发 IMetrics ----
+    litehtml::uint_ptr create_font(const litehtml::font_description& descr,
+                                   const litehtml::document*,
+                                   litehtml::font_metrics* fm) override {
+        return metrics_->create_font(descr, fm);
+    }
+    void delete_font(litehtml::uint_ptr hFont) override { metrics_->delete_font(hFont); }
+    litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
+        return metrics_->text_width(text, hFont);
+    }
+    litehtml::pixel_t pt_to_px(float pt) const override { return metrics_->pt_to_px(pt); }
+    litehtml::pixel_t get_default_font_size() const override {
+        return metrics_->get_default_font_size();
+    }
+    const char* get_default_font_name() const override {
+        return metrics_->get_default_font_name();
+    }
+    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
+                   litehtml::web_color color, const litehtml::position& pos) override {
+        target_->draw_text(hFont, text, color, pos);
+    }
+
+    // ---- 图片：外部 provider 解码 → IRenderTarget::draw_image（无具体类型耦合）----
+    const DecodedImage* get_image(const std::string& url) {
+        auto it = image_cache_.find(url);
+        if (it == image_cache_.end() || !it->second.tried) {
+            DecodedImage decoded;
+            if (provider_ && *provider_ && !url.empty()) decoded = (*provider_)(url);
+            it = image_cache_.emplace(url, CacheEntry{ true, std::move(decoded) }).first;
+        }
+        if (it->second.image.width <= 0 || it->second.image.height <= 0 ||
+            it->second.image.rgba.empty()) return nullptr;
+        return &it->second.image;
+    }
+    void load_image(const char* src, const char*, bool) override {
+        if (src && *src) (void)get_image(src);
+    }
+    void get_image_size(const char* src, const char*, litehtml::size& sz) override {
+        sz = { 0, 0 };
+        if (!src || !*src) return;
+        if (const DecodedImage* im = get_image(src))
+            sz = { litehtml::pixel_t(static_cast<float>(im->width)),
+                   litehtml::pixel_t(static_cast<float>(im->height)) };
+    }
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                    const std::string& url, const std::string&) override {
+        if (url.empty()) return;
+        if (const DecodedImage* im = get_image(url))
+            target_->draw_image(layer, url, im->rgba.data(),
+                                static_cast<std::size_t>(im->width) * 4,
+                                im->width, im->height);
+    }
+
+    // ---- 矢量 / 裁剪：转发 IRenderTarget ----
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker) override {
+        target_->draw_list_marker(marker);
+    }
+    void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                         const litehtml::web_color& color) override {
+        target_->draw_solid_fill(layer, color);
+    }
+    void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::linear_gradient& g) override {
+        target_->draw_linear_gradient(g, layer);
+    }
+    void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::radial_gradient& g) override {
+        target_->draw_radial_gradient(g, layer);
+    }
+    void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                             const litehtml::background_layer::conic_gradient& g) override {
+        target_->draw_conic_gradient(g, layer);
+    }
+    void draw_borders(litehtml::uint_ptr, const litehtml::borders& bdrs,
+                      const litehtml::position& draw_pos, bool root) override {
+        target_->draw_borders(bdrs, draw_pos, root);
+    }
+    void set_clip(const litehtml::position& pos,
+                  const litehtml::border_radiuses& radius) override {
+        target_->push_clip(pos, radius);
+    }
+    void del_clip() override { target_->pop_clip(); }
+
+    // ---- 链接命中：记录 href 并回调宿主（无头断言可读 last_href）----
+    void on_anchor_click(const char* url, const litehtml::element::ptr&) override {
+        if (!url) return;
+        if (last_href_) *last_href_ = url;
+        if (link_ && *link_) (*link_)(url);
+    }
+    void set_cursor(const char*) override {}
+    void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
+
+    // ---- 元信息：展示页无分页/复杂字体，精简实现 ----
+    void set_caption(const char*) override {}
+    void set_base_url(const char*) override {}
+    void link(const std::shared_ptr<litehtml::document>&,
+              const litehtml::element::ptr&) override {}
+    bool on_element_click(const litehtml::element::ptr&) override { return false; }
+    void transform_text(std::string&, litehtml::text_transform) override {}
+    void import_css(std::string&, const std::string&, std::string&) override {}
+    litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
+                                          const std::shared_ptr<litehtml::document>&) override {
+        return nullptr;
+    }
+    void get_viewport(litehtml::position& client) const override {
+        client = { 0, 0, static_cast<float>(w_), static_cast<float>(h_) };
+    }
+    void get_media_features(litehtml::media_features& mf) const override {
+        mf.type = litehtml::media_type_screen;
+        mf.width = static_cast<float>(w_);
+        mf.height = static_cast<float>(h_);
+    }
+    void get_language(std::string& language, std::string& culture) const override {
+        language = language_;
+        culture = culture_;
+    }
+
+private:
+    struct CacheEntry {
+        bool tried = false;
+        DecodedImage image;
+    };
+
+    render::IMetrics* metrics_;
+    render::IRenderTarget* target_;
+    int w_, h_;
+    const ImageProvider* provider_;
+    const HtmlDocumentView::LinkClickHandler* link_;
+    std::string* last_href_;
+    std::string language_, culture_;
+    std::unordered_map<std::string, CacheEntry> image_cache_;
+};
+
+} // namespace
+
+// ------------------------------------------------------------
+// HtmlDocumentView::Impl
+// ------------------------------------------------------------
+struct HtmlDocumentView::Impl {
+    std::unique_ptr<render::IMetrics> metrics;
+    std::unique_ptr<render::SkiaRenderTarget> target;
+    std::unique_ptr<HtmlPanelContainer> container;
+    litehtml::document::ptr doc;
+    int w = 0, h = 0;
+    int content_h = 0;
+    int scroll_y = 0;
+    ImageProvider image_provider;
+    LinkClickHandler link_handler;
+};
+
+std::string hex8_rgba(std::uint8_t a, std::uint8_t r, std::uint8_t g, std::uint8_t b)
+{
+    return make_hex(r, g, b, a);
+}
+
+std::string hex4f(float r, float g, float b, float a)
+{
+    auto to_byte = [](float v) -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+    return make_hex(to_byte(r), to_byte(g), to_byte(b), to_byte(a));
+}
+
+std::string theme_css(const ThemeVars& v)
+{
+    std::string css = ":root{";
+    css += std::string(kVarBg) + ":" + or_default(v.bg, "#FFFFFFFF") + ";";
+    css += std::string(kVarText) + ":" + or_default(v.text, "#000000FF") + ";";
+    css += std::string(kVarText2) + ":" + or_default(v.text2, "#666666FF") + ";";
+    css += std::string(kVarAccent) + ":" + or_default(v.accent, "#EEA566FF") + ";";
+    css += std::string(kVarBorder) + ":" + or_default(v.border, "#E2E2E6FF") + ";";
+    css += std::string(kVarCard) + ":" + or_default(v.card, "#FFFFFFFF") + ";";
+    css += std::string(kVarInset) + ":" + or_default(v.inset, "#F2F2F5FF") + ";";
+    css += "}";
+    return css;
+}
+
+std::string escape_html(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '&':  out += "&amp;";  break;
+            case '<':  out += "&lt;";   break;
+            case '>':  out += "&gt;";   break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&#39;";  break;
+            default:   out += c;        break;
+        }
+    }
+    return out;
+}
+
+HtmlDocumentView::HtmlDocumentView(int width_px, int height_px)
+    : impl_(std::make_unique<Impl>())
+{
+    impl_->w = std::max(1, width_px);
+    impl_->h = std::max(1, height_px);
+    impl_->metrics = render::create_skia_metrics();
+    impl_->target = render::create_skia_target(impl_->w, impl_->h);
+    impl_->container = std::make_unique<HtmlPanelContainer>(
+        impl_->metrics.get(), impl_->target.get(), impl_->w, impl_->h,
+        &impl_->image_provider, &impl_->link_handler, &last_href_,
+        std::string("zh"), std::string("CN"));
+}
+
+HtmlDocumentView::~HtmlDocumentView() = default;
+
+bool HtmlDocumentView::set_html(const std::string& html_utf8, const std::string& base_css)
+{
+    if (html_utf8.empty()) return false;
+    html_ = html_utf8;
+    base_css_ = base_css;
+    return set_theme_variables(vars_);
+}
+
+bool HtmlDocumentView::set_theme_variables(const ThemeVars& v)
+{
+    vars_ = v;
+    if (html_.empty()) return false;
+    impl_->container->clear_image_cache();
+
+    const std::string css = theme_css(vars_) + "\n" + base_css_;
+    impl_->doc = litehtml::document::createFromString(
+        { html_.c_str(), litehtml::encoding::utf_8 },
+        impl_->container.get(), litehtml::master_css, css);
+    if (!impl_->doc) return false;
+
+    impl_->doc->render(static_cast<litehtml::pixel_t>(impl_->w));
+    impl_->content_h = static_cast<int>(impl_->doc->height()) + 8;
+    impl_->scroll_y = std::clamp(impl_->scroll_y, 0, max_scroll_y());
+
+    if (!impl_->target->begin(impl_->w, impl_->h)) return false;
+    impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
+    litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
+    impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
+    impl_->target->end();
+    return true;
+}
+
+bool HtmlDocumentView::set_viewport(int width_px, int height_px)
+{
+    if (width_px <= 0 || height_px <= 0) return false;
+    if (width_px == impl_->w && height_px == impl_->h) return true;
+    impl_->w = width_px;
+    impl_->h = height_px;
+    impl_->container->set_viewport(impl_->w, impl_->h);
+    if (!impl_->doc) return true;
+    // 重建文档并重排：视口尺寸参与 media_features/viewport，必须重新 render。
+    return set_theme_variables(vars_);
+}
+
+int HtmlDocumentView::viewport_width() const  { return impl_->w; }
+int HtmlDocumentView::viewport_height() const { return impl_->h; }
+int HtmlDocumentView::content_height() const  { return impl_->content_h; }
+bool HtmlDocumentView::has_document() const   { return impl_->doc != nullptr; }
+
+const std::string& HtmlDocumentView::html() const      { return html_; }
+const std::string& HtmlDocumentView::base_css() const  { return base_css_; }
+const std::string& HtmlDocumentView::last_hit_href() const { return last_href_; }
+
+const std::vector<std::uint8_t>& HtmlDocumentView::rgba() const
+{
+    return impl_->target->rgba();
+}
+
+bool HtmlDocumentView::save_png(const std::string& utf8_path) const
+{
+    return impl_->target->save_png(utf8_path);
+}
+
+bool HtmlDocumentView::hit_test(int x, int y)
+{
+    last_href_.clear();
+    if (!impl_->doc) return false;
+    const float doc_x = static_cast<float>(x);
+    const float doc_y = static_cast<float>(y + impl_->scroll_y);
+    const auto no_redraw = [](const litehtml::position&) {};
+
+    impl_->doc->on_lbutton_down(doc_x, doc_y, static_cast<float>(x), static_cast<float>(y), no_redraw);
+    impl_->doc->on_lbutton_up(doc_x, doc_y, static_cast<float>(x), static_cast<float>(y), no_redraw);
+    return !last_href_.empty();
+}
+
+void HtmlDocumentView::set_link_click_handler(LinkClickHandler handler)
+{
+    impl_->link_handler = std::move(handler);
+}
+
+void HtmlDocumentView::set_image_provider(ImageProvider provider)
+{
+    impl_->image_provider = std::move(provider);
+    impl_->container->clear_image_cache();
+}
+
+void HtmlDocumentView::set_scroll_y(int y)
+{
+    const int next = std::clamp(y, 0, max_scroll_y());
+    if (next == impl_->scroll_y) return;
+    impl_->scroll_y = next;
+    if (!impl_->doc) return;
+    impl_->target->begin(impl_->w, impl_->h);
+    impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
+    litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
+    impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
+    impl_->target->end();
+}
+
+int HtmlDocumentView::scroll_y() const   { return impl_->scroll_y; }
+int HtmlDocumentView::max_scroll_y() const
+{
+    return std::max(0, impl_->content_h - impl_->h);
+}
+
+} // namespace htmlpanel

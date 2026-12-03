@@ -86,6 +86,9 @@ struct HtmlBook::Impl {
     OCFPackage package;
     std::vector<OCFRef> spine;
     std::vector<std::string> html_chunks;   // 大文档分块（>#thr 时启用，#cN 取块）
+    // load_from_html() 成功置位；clear()/load 失败复位。format_info() 据此拒绝
+    // 在未成功 load 的实例上拼装派生数据，避免返回"看似有效"的默认信息。
+    bool loaded = false;
     // 线程安全（debt-s2 P1-5）：UI 线程查询与 worker 线程加载/取块可能并发访问
     // 同一实例；递归锁允许 load() 持锁后调用 clear()/set_paths()/load_from_html()。
     std::recursive_mutex mtx;
@@ -100,6 +103,7 @@ struct HtmlBook::Impl {
         html_chunks.shrink_to_fit();
         package = OCFPackage();
         spine.clear();
+        loaded = false;
     }
 };
 
@@ -257,6 +261,7 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
         impl->package.toc.push_back(nav);
     }
     impl->package.toc_path = "#toc";
+    impl->loaded = true;
     return true;
 }
 
@@ -303,6 +308,32 @@ std::string HtmlBook::get_current_dir() { std::lock_guard<std::recursive_mutex> 
 std::string HtmlBook::get_title() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->title; }
 std::string HtmlBook::get_author() { return {}; }
 std::string HtmlBook::get_version() { return "HTML"; }
+
+BookFormatInfo HtmlBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    // 未成功 load：返回完全空的信息，不拼装"看似有效"的默认值。
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "HTML";
+    info.features.push_back(bookfmt::kTextLayer);
+    info.features.push_back(bookfmt::kReflow);
+    const bool script = impl->html.find("<script") != std::string::npos ||
+                        impl->html.find("<SCRIPT") != std::string::npos;
+    if (script) info.features.push_back(bookfmt::kScript);
+    size_t css_count = 0;
+    for (const auto& m : impl->package.manifest)
+        if (m.media_type == "text/css") ++css_count;
+    if (css_count) info.features.push_back(bookfmt::kCss);
+    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+
+    info.raw_info["dom_style"] = "html";
+    info.raw_info["script"] = script ? "1" : "0";
+    info.raw_info["stylesheet_count"] = std::to_string(css_count);
+    info.raw_info["spine_count"] = std::to_string(impl->spine.size());
+    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    return info;
+}
 
 std::string HtmlBook::get_chapter_name_by_id(int spine_id) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);

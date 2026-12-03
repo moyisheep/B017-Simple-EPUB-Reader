@@ -125,8 +125,10 @@ public:
     IW44Decoder(const IW44Decoder&) = delete;
     IW44Decoder& operator=(const IW44Decoder&) = delete;
 
-    // 顺序调用（首个 chunk 建立图像，后续为渐进精化）
-    void decode_chunk(const uint8_t* data, size_t len);
+    // 顺序调用（首个 chunk 建立图像，后续为渐进精化）。
+    // max_slices >= 0 时，累计解码片数不超过该值——用于先出低清预览，
+    // 余片在补全时由全新解码器一次解完（避免持有 ZP 跨调用状态）。
+    void decode_chunk(const uint8_t* data, size_t len, int max_slices = -1);
 
     // 重建整幅：rgb 为 3 字节/像素，行0=底行；灰度时三通道相同
     void render(std::vector<uint8_t>& rgb, int& w, int& h) const;

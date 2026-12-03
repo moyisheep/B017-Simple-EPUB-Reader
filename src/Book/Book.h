@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <map>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -28,6 +29,40 @@ struct OCFPackage {
     std::string toc_path;
 };
 
+// -------------- 书籍格式/版本/特性数据源 --------------
+// 纯数据，不含任何展示文案；UI 层负责本地化。各派生类从 load() 已解析出的
+// 成员字段拼装，format_info() 不重新打开文件、不重新解析。
+struct BookFormatInfo {
+    std::string format_name;                       // "MOBI"/"EPUB"/"DjVu"/"PDF"/…（ASCII 稳定标识）
+    std::string format_version;                    // "v7"/"v3"/"1.7"；无版本为空串
+    std::vector<std::string> features;             // 真实能力标识，取自 bookfmt::k*
+    std::map<std::string, std::string> raw_info;   // 解析器原始键值（EXTH 类型/OPF version 等）
+};
+
+namespace bookfmt {
+    // 特性键（ASCII 稳定标识，非展示文案）。只列阅读器/格式真实具备的能力，
+    // 由各解析器依据已解析字段判定，禁止按格式名臆造。
+    inline constexpr const char* kEncryption     = "encryption";      // DRM / 内容加密
+    inline constexpr const char* kTextLayer      = "text_layer";      // 可提取文本层
+    inline constexpr const char* kTextZones      = "text_zones";      // 文本带坐标 zone（可划选）
+    inline constexpr const char* kScript         = "script";          // 内嵌/可执行 JS
+    inline constexpr const char* kOutline        = "outline";         // 章节大纲（真实标题）
+    inline constexpr const char* kTocHierarchy   = "toc_hierarchy";   // 多级目录
+    inline constexpr const char* kPaged          = "paged";           // 页面族（按页翻）
+    inline constexpr const char* kReflow         = "reflow";          // 流式重排适配
+    inline constexpr const char* kFixedLayout    = "fixed_layout";    // 固定版式（FXL）
+    inline constexpr const char* kProgressive    = "progressive";     // 渐进解码（IW44 分片）
+    inline constexpr const char* kCover          = "cover";           // 有封面（显式标记）
+    inline constexpr const char* kMetadata       = "metadata";        // 元数据（标题/作者等）
+    inline constexpr const char* kCss            = "css";             // 内嵌/引用 CSS
+    inline constexpr const char* kFont           = "font";            // 内嵌字体
+    inline constexpr const char* kImageOnly      = "image_only";      // 纯图像序列
+    inline constexpr const char* kCompression    = "compression";     // 容器/内容压缩
+    inline constexpr const char* kEncodingDetect = "encoding_detect"; // 编码自动探测
+    inline constexpr const char* kRtl            = "rtl";             // 右开阅读方向
+    inline constexpr const char* kGfm            = "gfm";             // GFM Markdown 方言
+}
+
 
 class Book
 {
@@ -55,6 +90,10 @@ public:
     virtual std::string get_title() = 0;
     virtual std::string get_author() = 0;
     virtual std::string get_version() = 0;
+
+    // 格式/版本/特性数据源：从已解析字段拼装，不重开文件、不重解析。
+    // 默认空实现，派生类逐一覆写；UI 状态栏 "format" 项与「书籍特性」页共用此接口。
+    virtual BookFormatInfo format_info() const { return {}; }
 
     virtual std::vector<OCFRef>& get_spine() = 0;
     virtual OCFPackage& get_ocf_package() = 0;

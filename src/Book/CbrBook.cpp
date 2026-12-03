@@ -136,8 +136,11 @@ struct CBRBook::Impl {
     // 并发契约（同 EPUBBook::m_zipMtx）：解压链状态与 LRU 缓存可变，
     // UI/worker 并发访问同一实例时全程持锁。
     mutable std::mutex mtx;
+    // load() 成功置位；clear_state() 复位（未 load 实例 format_info 返回空）。
+    bool loaded = false;
 
     void clear_state() {
+        loaded = false;
         book_path.clear();
         current_dir.clear();
         title.clear();
@@ -545,6 +548,7 @@ bool CBRBook::load(const std::string& path) {
     nav.order = 0;
     impl->package.toc.push_back(std::move(nav));
     impl->package.toc_path = "#toc";
+    impl->loaded = true;
     return true;
 }
 
@@ -595,6 +599,33 @@ std::string CBRBook::get_version() { return impl->is_rar5 ? "RAR5" : "RAR4"; }
 std::string CBRBook::get_chapter_name_by_id(int spine_id) {
     if (spine_id == 0) return impl->title;
     return "";
+}
+
+BookFormatInfo CBRBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "CBR";
+    info.format_version = impl->is_rar5 ? "v5" : "v4";
+    info.features.push_back(bookfmt::kPaged);
+    info.features.push_back(bookfmt::kImageOnly);
+    info.features.push_back(bookfmt::kCompression);
+    size_t encrypted = 0, solid = 0;
+    for (const auto& e : impl->entries) {
+        if (e.encrypted) ++encrypted;
+        if (e.solid) ++solid;
+    }
+    if (encrypted) info.features.push_back(bookfmt::kEncryption);
+    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+
+    info.raw_info["rar_version"] = impl->is_rar5 ? "RAR5" : "RAR4";
+    info.raw_info["page_count"] = std::to_string(impl->page_idx.size());
+    info.raw_info["archive_entries"] = std::to_string(impl->entries.size());
+    info.raw_info["encrypted_entries"] = std::to_string(encrypted);
+    info.raw_info["solid_entries"] = std::to_string(solid);
+    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    return info;
 }
 
 std::vector<OCFRef>& CBRBook::get_spine() { return impl->spine; }

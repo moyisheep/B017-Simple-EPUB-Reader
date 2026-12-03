@@ -9,6 +9,7 @@ class MarkdownBook : public HtmlBook {
 public:
     bool load(const std::string& utf8_path) override;
     std::string get_version() override;
+    BookFormatInfo format_info() const override;
 };
 
 #endif // MARKDOWN_BOOK_H

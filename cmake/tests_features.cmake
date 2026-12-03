@@ -3,6 +3,29 @@
 # 约定：每个新中性模块配一个独立 test_* 可执行目标，直接编译对应 .cpp，
 # 不依赖 wx / 主壳；需要 sqlite 的模块链接 recorder + ${SR_SQLITE_TARGET}。
 
+# HtmlPanel 无头核心 + 关于页回归（litehtml → Skia → RGBA/PNG，零 wx）。
+# 仅编入无头核心（HtmlPanel.cpp），wxPanel 外壳 HtmlPanelWx.cpp 只在 app_wx 源集。
+add_executable(test_html_panel
+    src/Tests/test_html_panel.cpp
+    src/App/HtmlPanel.cpp
+    src/App/AboutPage.cpp
+    src/Core/Lang.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+)
+target_include_directories(test_html_panel PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_html_panel PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_html_panel PRIVATE core unofficial::skia::skia platform)
+target_compile_features(test_html_panel PRIVATE cxx_std_20)
+add_test(NAME html_panel COMMAND test_html_panel)
+
 # §5.6：分页 pg_* 视口 zoom 感知数学面（纯内存，无 wx）。
 add_executable(test_pg_math
     src/Tests/test_pg_math.cpp

@@ -34,6 +34,102 @@ static std::mutex s_lruMtx;
 #include <cctype>
 #include <gumbo.h>
 
+namespace epubfix {
+std::string xml_local_name(const char* qualified_name) {
+    if (!qualified_name || !*qualified_name) return {};
+    const char* colon = std::strrchr(qualified_name, ':');
+    return (colon && colon[1]) ? std::string(colon + 1) : std::string(qualified_name);
+}
+} // namespace epubfix
+
+namespace {
+// P0-1：先精确、失败按局部名回退——tinyxml2 的 FirstChildElement("manifest") 等
+// 精确匹配不认 opf:/ncx: 前缀，此类书 manifest/spine/navMap 全空（打不开/无目录）。
+// 精确名是局部名的特例，混合文档下精确项优先。
+tinyxml2::XMLElement* doc_first_child(tinyxml2::XMLDocument& doc, const char* tag) {
+    if (auto* e = doc.FirstChildElement(tag)) return e;
+    for (auto* e = doc.FirstChildElement(); e; e = e->NextSiblingElement())
+        if (epubfix::xml_local_name(e->Name()) == tag) return e;
+    return nullptr;
+}
+tinyxml2::XMLElement* first_child(tinyxml2::XMLElement* parent, const char* tag) {
+    if (!parent) return nullptr;
+    if (auto* e = parent->FirstChildElement(tag)) return e;
+    for (auto* e = parent->FirstChildElement(); e; e = e->NextSiblingElement())
+        if (epubfix::xml_local_name(e->Name()) == tag) return e;
+    return nullptr;
+}
+tinyxml2::XMLElement* next_sibling(tinyxml2::XMLElement* from, const char* tag) {
+    if (!from) return nullptr;
+    if (auto* e = from->NextSiblingElement(tag)) return e;
+    for (auto* e = from->NextSiblingElement(); e; e = e->NextSiblingElement())
+        if (epubfix::xml_local_name(e->Name()) == tag) return e;
+    return nullptr;
+}
+
+// 从单个 <meta ...> 标签取属性（属性名大小写不敏感，兼容单/双引号）。
+std::string html_meta_attr(const std::string& tag, const char* wanted) {
+    const size_t wantLen = std::strlen(wanted);
+    for (size_t i = 0; i + 1 < tag.size(); ++i) {
+        const unsigned char c0 = static_cast<unsigned char>(tag[i]);
+        if (!std::isalpha(c0) && tag[i] != '_' && tag[i] != ':') continue;
+        const size_t ns = i;
+        while (i < tag.size() &&
+               (std::isalnum(static_cast<unsigned char>(tag[i])) ||
+                tag[i] == '_' || tag[i] == '-' || tag[i] == ':')) ++i;
+        const std::string name = tag.substr(ns, i - ns);
+        if (name.size() != wantLen) continue;
+        bool eq = true;
+        for (size_t k = 0; k < wantLen; ++k) {
+            if (std::tolower(static_cast<unsigned char>(name[k])) !=
+                std::tolower(static_cast<unsigned char>(wanted[k]))) { eq = false; break; }
+        }
+        if (!eq) continue;
+        size_t j = i;
+        while (j < tag.size() && std::isspace(static_cast<unsigned char>(tag[j]))) ++j;
+        if (j >= tag.size() || tag[j] != '=') continue;
+        ++j;
+        while (j < tag.size() && std::isspace(static_cast<unsigned char>(tag[j]))) ++j;
+        if (j >= tag.size() || (tag[j] != '"' && tag[j] != '\'')) continue;
+        const char q = tag[j++];
+        const size_t vs = j;
+        while (j < tag.size() && tag[j] != q) ++j;
+        return tag.substr(vs, j - vs);
+    }
+    return {};
+}
+
+// P2-b：CRC/解压失败的图片降级为占位图，避免坏图变空白块。
+bool is_image_entry(const std::string& name) {
+    const size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = name.substr(dot);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" ||
+           ext == ".webp" || ext == ".bmp" || ext == ".svg" || ext == ".tif" ||
+           ext == ".tiff" || ext == ".ico";
+}
+std::shared_ptr<const std::vector<uint8_t>> broken_image_placeholder() {
+    // 16x16 浅灰底 + 深灰交叉叉，合法 PNG（stb_image 嗅探魔数解码，与条目扩展名无关）。
+    static const auto ph = [] {
+        static const unsigned char png[] = {
+            0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,
+            0x00,0x00,0x00,0x10,0x00,0x00,0x00,0x10,0x08,0x06,0x00,0x00,0x00,0x1f,0xf3,0xff,
+            0x61,0x00,0x00,0x00,0x5a,0x49,0x44,0x41,0x54,0x78,0x9c,0x63,0x88,0x8a,0x8a,0xfa,
+            0x0f,0xc2,0x77,0xee,0xdc,0x21,0x09,0xc3,0xf4,0x31,0xc0,0x18,0xa4,0x18,0x82,0xac,
+            0x87,0x01,0x5d,0x80,0x14,0xcd,0x20,0x3e,0x03,0x2e,0x09,0x62,0x34,0xa3,0x18,0x40,
+            0xc8,0x10,0x5c,0x72,0x0c,0xc4,0x28,0xc4,0x67,0x30,0x86,0x01,0xe8,0x1a,0x08,0x79,
+            0x0d,0xab,0x01,0xd8,0x0c,0xc1,0xa5,0x8e,0x36,0x06,0x50,0xe4,0x05,0x8a,0x02,0x91,
+            0xa2,0x68,0xa4,0x28,0x21,0x51,0x94,0x94,0x29,0xce,0x4c,0x94,0x66,0x67,0x00,0x30,
+            0xf6,0x0d,0x1e,0xaf,0xff,0x96,0x67,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,
+            0x42,0x60,0x82
+        };
+        return std::make_shared<const std::vector<uint8_t>>(png, png + sizeof(png));
+    }();
+    return ph;
+}
+} // namespace
+
 namespace HtmlWordCounter {
 
     // ============================================================
@@ -237,11 +333,12 @@ void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
     std::vector<OCFNavPoint>& out)
 {
     if (!navPoint || level >= 64) return;   // 深度上限，防恶意深层嵌套递归栈溢出
-    for (auto* pt = navPoint; pt; pt = pt->NextSiblingElement("navPoint"))
+    // P0-1 扩展：ncx: 前缀元素（navMap/navPoint/navLabel/text/content）按局部名回退。
+    for (auto* pt = navPoint; pt; pt = next_sibling(pt, "navPoint"))
     {
-        auto* lbl = pt->FirstChildElement("navLabel");
-        auto* txt = lbl ? lbl->FirstChildElement("text") : nullptr;
-        auto* con = pt->FirstChildElement("content");
+        auto* lbl = first_child(pt, "navLabel");
+        auto* txt = first_child(lbl, "text");
+        auto* con = first_child(pt, "content");
 
         OCFNavPoint np;
 
@@ -253,7 +350,7 @@ void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
         out.emplace_back(std::move(np));
 
         // 递归子 <navPoint>
-        parse_ncx_points(pt->FirstChildElement("navPoint"), level + 1, opf_dir, out);
+        parse_ncx_points(first_child(pt, "navPoint"), level + 1, opf_dir, out);
     }
 }
 
@@ -262,9 +359,10 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
     std::vector<OCFNavPoint>& out)
 {
     if (!ol || level >= 64) return;         // 深度上限，防恶意深层嵌套递归栈溢出
-    for (auto* li = ol->FirstChildElement("li"); li; li = li->NextSiblingElement("li"))
+    // P0-1 扩展：EPUB3 nav 的 html/body/nav/ol/li/a 亦可能有前缀，统一回退。
+    for (auto* li = first_child(ol, "li"); li; li = next_sibling(li, "li"))
     {
-        auto* a = li->FirstChildElement("a");
+        auto* a = first_child(li, "a");
         if (!a) continue;
 
         OCFNavPoint np;
@@ -276,7 +374,7 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
         out.emplace_back(std::move(np));
 
         // 递归子 <ol>
-        if (auto* sub = li->FirstChildElement("ol"))
+        if (auto* sub = first_child(li, "ol"))
             parse_nav_list(sub, level + 1, opf_dir, out);
     }
 }
@@ -462,6 +560,57 @@ std::string EPUBBook::get_author()
 std::string EPUBBook::get_version()
 {
     return m_ocf_pkg.version;
+}
+
+BookFormatInfo EPUBBook::format_info() const
+{
+    BookFormatInfo info;
+    info.format_name = "EPUB";
+    // 空态防护：未成功 load / 已 clear 的实例 m_ocf_pkg 为空，继续走下面的特征
+    // 判定无意义（且有跨 DLL 误用风险）。直接返回安全空信息，不重解析、不重开 zip。
+    if (m_current_book_path.empty() || m_ocf_pkg.rootfile.empty() || m_ocf_pkg.spine.empty())
+        return info;
+    // OPF @version（parse_opf 已解析）："3.0" -> "v3"，"2.0" -> "v2"。
+    if (!m_ocf_pkg.version.empty()) {
+        const std::string major = m_ocf_pkg.version.substr(0, m_ocf_pkg.version.find('.'));
+        if (!major.empty()) info.format_version = "v" + major;
+    }
+    // 能力判定取自 OCF 解析结果/manifest，与 has_script/has_font/has_css 同口径。
+    if (!m_ocf_pkg.spine.empty()) info.features.push_back(bookfmt::kTextLayer);
+    if (is_fxl()) info.features.push_back(bookfmt::kFixedLayout);
+    else info.features.push_back(bookfmt::kReflow);
+    if (is_rtl_spine()) info.features.push_back(bookfmt::kRtl);
+    if (!m_ocf_pkg.toc.empty()) {
+        info.features.push_back(bookfmt::kOutline);
+        bool deep = false;
+        for (const auto& n : m_ocf_pkg.toc) if (n.order > 0) { deep = true; break; }
+        if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    }
+    if (!m_ocf_pkg.meta.empty()) info.features.push_back(bookfmt::kMetadata);
+    if (m_ocf_pkg.meta.count("cover")) info.features.push_back(bookfmt::kCover);
+    if (!m_encrypted.empty()) info.features.push_back(bookfmt::kEncryption);
+    bool has_js = false, has_css = false, has_font = false, cover_prop = false;
+    for (const auto& m : m_ocf_pkg.manifest) {
+        if (m.href.ends_with(".js")) has_js = true;
+        if (m.href.ends_with(".css")) has_css = true;
+        if (m.href.ends_with(".ttf") || m.href.ends_with(".otf") ||
+            m.href.ends_with(".woff") || m.href.ends_with(".woff2")) has_font = true;
+        if (m.properties.find("cover-image") != std::string::npos) cover_prop = true;
+    }
+    if (has_js) info.features.push_back(bookfmt::kScript);
+    if (has_css) info.features.push_back(bookfmt::kCss);
+    if (has_font) info.features.push_back(bookfmt::kFont);
+    if (cover_prop) info.features.push_back(bookfmt::kCover);
+    info.raw_info["opf_version"] = m_ocf_pkg.version;
+    info.raw_info["spine_count"] = std::to_string(m_ocf_pkg.spine.size());
+    info.raw_info["manifest_count"] = std::to_string(m_ocf_pkg.manifest.size());
+    info.raw_info["toc_count"] = std::to_string(m_ocf_pkg.toc.size());
+    info.raw_info["encrypted_entries"] = std::to_string(m_encrypted.size());
+    info.raw_info["page_progression"] = m_ocf_pkg.progression.empty()
+        ? "ltr" : m_ocf_pkg.progression;
+    auto layout = m_ocf_pkg.meta.find("rendition:layout");
+    if (layout != m_ocf_pkg.meta.end()) info.raw_info["rendition_layout"] = layout->second;
+    return info;
 }
 
 std::vector<OCFRef>& EPUBBook::get_spine()
@@ -676,6 +825,10 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
         }
         return mf;
     }
+    // P2-b：CRC 校验失败/解压失败的图片条目降级为占位图（样本 images/00206.jpeg
+    // 坏图），避免图片位空白；非图片条目维持原返回（load 判定不变）。不入缓存、
+    // 不计量解压闸门，纯静态字节，零额外开销。
+    if (is_image_entry(file_name)) return broken_image_placeholder();
     return nullptr;
 }
 
@@ -947,13 +1100,13 @@ void EPUBBook::parse_ocf() {
     tinyxml2::XMLDocument doc;
     if (doc.Parse((char*)container->data(), container->size()) != tinyxml2::XML_SUCCESS) return;
 
-    auto* rootfile = doc.FirstChildElement("container")
-        ? doc.FirstChildElement("container")->FirstChildElement("rootfiles")
-        : nullptr;
-    rootfile = rootfile ? rootfile->FirstChildElement("rootfile") : nullptr;
-    if (!rootfile || !rootfile->Attribute("full-path")) return;
+    // P0-1：container/rootfile 也可能带命名空间前缀，统一走「精确→局部名」回退。
+    auto* container_el = doc_first_child(doc, "container");
+    auto* rootfiles_el = first_child(container_el, "rootfiles");
+    auto* rootfile_el = first_child(rootfiles_el, "rootfile");
+    if (!rootfile_el || !rootfile_el->Attribute("full-path")) return;
 
-    m_ocf_pkg.rootfile = rootfile->Attribute("full-path");
+    m_ocf_pkg.rootfile = rootfile_el->Attribute("full-path");
     m_ocf_pkg.opf_dir = m_ocf_pkg.rootfile.substr(0, m_ocf_pkg.rootfile.find_last_of('/') + 1);
 
 }
@@ -1104,12 +1257,10 @@ void EPUBBook::parse_opf() {
         m_ocf_pkg.version = pkg->Attribute("version") ? pkg->Attribute("version") : "";
     }
 
-    auto* man = doc.RootElement()
-        ? doc.RootElement()->FirstChildElement("manifest")
-        : nullptr;
+    // P0-1：opf:package 的子元素带前缀时精确匹配全失败 → 按局部名回退。
+    auto* man = first_child(pkg, "manifest");
 
-    for (auto* it = man ? man->FirstChildElement("item") : nullptr;
-        it; it = it->NextSiblingElement("item"))
+    for (auto* it = first_child(man, "item"); it; it = next_sibling(it, "item"))
     {
         OCFItem item;
         item.id = it->Attribute("id") ? it->Attribute("id") : "";
@@ -1126,9 +1277,7 @@ void EPUBBook::parse_opf() {
     }
 
     // spine（F2：page-progression-direction；F4：linear="no" 不进阅读主链）
-    auto* spine = doc.RootElement()
-        ? doc.RootElement()->FirstChildElement("spine")
-        : nullptr;
+    auto* spine = first_child(pkg, "spine");
     m_ocf_pkg.progression =
         (spine && spine->Attribute("page-progression-direction"))
             ? spine->Attribute("page-progression-direction") : "";
@@ -1138,8 +1287,7 @@ void EPUBBook::parse_opf() {
         id2href[m.id] = m.href;
 
     // 再解析 spine
-    for (auto* it = spine ? spine->FirstChildElement("itemref") : nullptr;
-        it; it = it->NextSiblingElement("itemref")) {
+    for (auto* it = first_child(spine, "itemref"); it; it = next_sibling(it, "itemref")) {
 
         OCFRef ref;
         ref.idref = it->Attribute("idref") ? it->Attribute("idref") : "";
@@ -1149,15 +1297,14 @@ void EPUBBook::parse_opf() {
         m_ocf_pkg.spine.emplace_back(std::move(ref));
     }
     // meta
-    auto* meta = doc.RootElement()
-        ? doc.RootElement()->FirstChildElement("metadata")
-        : nullptr;
+    auto* meta = first_child(pkg, "metadata");
     for (auto* it = meta ? meta->FirstChildElement() : nullptr;
         it; it = it->NextSiblingElement()) {
         m_ocf_pkg.meta[it->Name()] = it->GetText() ? it->GetText() : "";
         // F3：OPF 封面惯例 <meta name="cover" content="manifest idref"/>（EPUB2
         // 无 properties 声明时的主要来源）。原实现只存元素文本，name/content 丢失。
-        if (strcmp(it->Name(), "meta") == 0) {
+        // P0-1：opf:meta 亦有前缀，按局部名识别（dc:xxx 仍按全名存，get_title 依赖）。
+        if (epubfix::xml_local_name(it->Name()) == "meta") {
             const char* nm = it->Attribute("name");
             const char* ct = it->Attribute("content");
             if (nm && ct && strcmp(nm, "cover") == 0)
@@ -1174,6 +1321,48 @@ void EPUBBook::parse_opf() {
                 parse_viewport_content(vcontent, vw, vh);
                 if (vw > 0.0f && vh > 0.0f) { m_fxlW = vw; m_fxlH = vh; }
             }
+        }
+    }
+    // P1：OPF 无 viewport 但声明 pre-paginated 时，回退首章 XHTML head。
+    parse_fxl_viewport_fallback();
+}
+
+
+// P1（docs/epub-load-diagnosis-2026-12-03.md §3）：部分 FXL 书（如
+// 「版面研究所② 心動版面學」）把 viewport 写在每章 XHTML head 而非 OPF metadata，
+// 原实现 get_fxl_page_size() 返回 false → 整本按流式排版且每章只有 SVG/图片 → 全空白。
+// OPF 未取到尺寸时从首个含 viewport 的正文章 head 回退解析。load() 全程持
+// m_zipMtx，故走 read_zip_locked，不调用会再加锁的 get_string。
+void EPUBBook::parse_fxl_viewport_fallback() {
+    if ((m_fxlW > 0.0f && m_fxlH > 0.0f) || !is_fxl()) return;
+    size_t checked = 0;
+    for (const auto& sp : m_ocf_pkg.spine) {
+        if (sp.href.empty() || ++checked > 5) break;   // 最多探前 5 章，避免拖慢开书
+        auto chapter = read_zip_locked(sp.href);
+        if (!chapter || chapter->empty()) continue;
+        std::string xhtml(chapter->begin(), chapter->end());
+        std::string low = xhtml;   // 大小写不敏感定位 <meta / </head>；索引与原串对齐
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const size_t headEnd = low.find("</head>");
+        if (headEnd == std::string::npos) continue;
+        const std::string head = xhtml.substr(0, headEnd);
+        low.resize(headEnd);
+        for (size_t p = 0; (p = low.find("<meta", p)) != std::string::npos; ) {
+            const size_t gt = low.find('>', p);
+            if (gt == std::string::npos) break;
+            const std::string tag = head.substr(p, gt - p + 1);
+            const std::string name = html_meta_attr(tag, "name");
+            const std::string content = html_meta_attr(tag, "content");
+            if (!content.empty()) {
+                std::string lname = name;
+                for (char& c : lname) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lname == "viewport") {
+                    float w = 0.0f, h = 0.0f;
+                    parse_viewport_content(content.c_str(), w, h);
+                    if (w > 0.0f && h > 0.0f) { m_fxlW = w; m_fxlH = h; return; }
+                }
+            }
+            p = gt + 1;
         }
     }
 }
@@ -1219,34 +1408,29 @@ void EPUBBook::parse_toc()
 
     if (is_nav)
     {
-        auto* body = doc.FirstChildElement("html")
-            ? doc.FirstChildElement("html")->FirstChildElement("body")
-            : nullptr;
+        // P0-1 扩展：html/body/nav/ol 前缀回退；epub:type 属性读取保持原样。
+        auto* body = first_child(doc_first_child(doc, "html"), "body");
         if (!body) return;
 
-        auto* first_nav = body->FirstChildElement("nav");
-        if (!first_nav && body->FirstChild()) {
-            first_nav = body->FirstChild()->FirstChildElement("nav");
+        auto* first_nav = first_child(body, "nav");
+        if (!first_nav && body->FirstChildElement()) {
+            first_nav = first_child(body->FirstChildElement(), "nav");
         }
-        for (auto* nav = first_nav;
-            nav;
-            nav = nav->NextSiblingElement("nav"))
+        for (auto* nav = first_nav; nav; nav = next_sibling(nav, "nav"))
         {
             const char* type = nav->Attribute("epub:type");
             if (type && std::string(type) == "toc")
             {
-                parse_nav_list(nav->FirstChildElement("ol"), 0, opf_dir, m_ocf_pkg.toc);
+                parse_nav_list(first_child(nav, "ol"), 0, opf_dir, m_ocf_pkg.toc);
                 break;   // 找到就停
             }
         }
     }
     else // NCX
     {
-        auto* navMap = doc.RootElement()
-            ? doc.RootElement()->FirstChildElement("navMap")
-            : nullptr;
+        auto* navMap = first_child(doc.RootElement(), "navMap");
         if (navMap)
-            parse_ncx_points(navMap->FirstChildElement("navPoint"), 0, opf_dir, m_ocf_pkg.toc);
+            parse_ncx_points(first_child(navMap, "navPoint"), 0, opf_dir, m_ocf_pkg.toc);
     }
 }
 

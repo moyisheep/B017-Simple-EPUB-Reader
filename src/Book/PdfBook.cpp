@@ -577,6 +577,8 @@ struct PDFBook::Impl {
     // 并发契约（同 EPUBBook::m_zipMtx）：pdfium 文档句柄与两类 LRU 缓存可变，
     // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
     mutable std::recursive_mutex mtx;
+    // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
+    bool loaded = false;
 
     void set_error(const std::string& e) {
         last_error = e;
@@ -846,6 +848,7 @@ bool PDFBook::load(const std::string& path) {
 
     pdf_dbg("loaded %s: %d pages, %zu bookmarks, pdf version %d",
             path8.c_str(), impl->page_count, impl->toc.size(), impl->file_version);
+    impl->loaded = true;
     return true;
 }
 
@@ -944,6 +947,37 @@ std::string PDFBook::get_chapter_name_by_id(int spine_id) {
     return best;
 }
 
+BookFormatInfo PDFBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "PDF";
+    // pdfium FPDF_GetFileVersion 返回整数编码：17 => 1.7（见 load 期 impl->file_version）。
+    if (impl->file_version > 0) {
+        info.format_version = "v" + std::to_string(impl->file_version / 10) + "." +
+                              std::to_string(impl->file_version % 10);
+    }
+    const PdfiumApi& api = pdfium_api();
+    info.features.push_back(bookfmt::kPaged);
+    if (api.has_text) info.features.push_back(bookfmt::kTextLayer);
+    if (!impl->toc.empty()) info.features.push_back(bookfmt::kOutline);
+    bool deep = false;
+    for (const auto& t : impl->toc) if (t.level > 0) { deep = true; break; }
+    if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    if (!impl->title.empty() || !impl->author.empty())
+        info.features.push_back(bookfmt::kMetadata);
+
+    info.raw_info["pdf_file_version"] = std::to_string(impl->file_version);
+    info.raw_info["page_count"] = std::to_string(impl->page_count);
+    info.raw_info["bookmark_count"] = std::to_string(impl->toc.size());
+    info.raw_info["text_api"] = api.has_text ? "1" : "0";
+    info.raw_info["meta_api"] = api.has_meta ? "1" : "0";
+    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    if (!impl->author.empty()) info.raw_info["author"] = impl->author;
+    return info;
+}
+
 std::vector<OCFRef>& PDFBook::get_spine() { return impl->spine; }
 OCFPackage& PDFBook::get_ocf_package() { return impl->package; }
 
@@ -988,6 +1022,7 @@ std::string PDFBook::get_error() { return impl->last_error; }
 
 void PDFBook::clear() {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    impl->loaded = false;
     impl->close_doc();
     impl->book_path.clear();
     impl->current_dir.clear();

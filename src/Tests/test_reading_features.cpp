@@ -161,6 +161,58 @@ std::string make_two_spine_fxl_epub(const std::string& dir) {
     mz_zip_writer_end(&z);
     return path;
 }
+
+// EPUB 修复批次夹具：OPF/NCX/container 全部带命名空间前缀（诊断 §1），且
+// FXL viewport 只写在首章 XHTML head（§3）。用于 P0-1 / P0-1扩展 / P1 回归。
+std::string make_prefixed_epub(const std::string& dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string path = dir + "/prefixed.epub";
+    mz_zip_archive z{};
+    if (!mz_zip_writer_init_file(&z, path.c_str(), 0)) return "";
+    const std::string mimetype = "application/epub+zip";
+    mz_zip_writer_add_mem(&z, "mimetype", mimetype.data(), mimetype.size(), 0);
+    const std::string container =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<c:container xmlns:c=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+        "<c:rootfiles><c:rootfile full-path=\"OEBPS/content.opf\" "
+        "media-type=\"application/oebps-package+xml\"/></c:rootfiles></c:container>";
+    mz_zip_writer_add_mem(&z, "META-INF/container.xml", container.data(), container.size(),
+                           MZ_DEFAULT_LEVEL);
+    const std::string opf =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<opf:package xmlns:opf=\"http://www.idpf.org/2007/opf\" "
+        "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" version=\"3.0\" unique-identifier=\"uid\">"
+        "<opf:metadata>"
+        "<dc:identifier id=\"uid\">urn:uuid:prefixed</dc:identifier>"
+        "<dc:title>Prefixed Book</dc:title>"
+        "<opf:meta property=\"rendition:layout\">pre-paginated</opf:meta>"
+        "</opf:metadata>"
+        "<opf:manifest>"
+        "<opf:item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<opf:item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>"
+        "</opf:manifest>"
+        "<opf:spine><opf:itemref idref=\"ch1\"/></opf:spine></opf:package>";
+    mz_zip_writer_add_mem(&z, "OEBPS/content.opf", opf.data(), opf.size(), MZ_DEFAULT_LEVEL);
+    const std::string ncx =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<ncx:ncx xmlns:ncx=\"http://www.daisy.org/z3986/2005/ncx/\">"
+        "<ncx:navMap><ncx:navPoint id=\"np1\">"
+        "<ncx:navLabel><ncx:text>Prefixed Chapter</ncx:text></ncx:navLabel>"
+        "<ncx:content src=\"ch1.xhtml\"/>"
+        "</ncx:navPoint></ncx:navMap></ncx:ncx>";
+    mz_zip_writer_add_mem(&z, "OEBPS/toc.ncx", ncx.data(), ncx.size(), MZ_DEFAULT_LEVEL);
+    // viewport 仅在章 head，OPF metadata 中没有（P1 回退）。
+    const std::string xhtml =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<head><meta name=\"viewport\" content=\"width=640, height=960\"/></head>"
+        "<body><p>PREFIX-CHAPTER-MARKER</p></body></html>";
+    mz_zip_writer_add_mem(&z, "OEBPS/ch1.xhtml", xhtml.data(), xhtml.size(), MZ_DEFAULT_LEVEL);
+    mz_zip_writer_finalize_archive(&z);
+    mz_zip_writer_end(&z);
+    return path;
+}
 }  // namespace
 
 int main() {
@@ -505,6 +557,37 @@ int main() {
         std::filesystem::remove_all(dir, ec);
     }
 
+    // ---------------- EPUB 修复批次：前缀 OPF/NCX + 章头 viewport 回退 ----------------
+    // docs/epub-load-diagnosis-2026-12-03.md §1/§3：带前缀的 OPF/NCX 此前精确匹配
+    // 全失败 → load 拒绝、目录全空；FXL viewport 只在章 head 时 get_fxl_page_size
+    // 返回 false → 整本按流式排版全空白。
+    {
+        const std::string dir = plat::temp_dir() + "sr_epub_fix_prefix";
+        const std::string path = make_prefixed_epub(dir);
+        check(!path.empty(), "EPUB-fix fixture generated (prefixed OPF/NCX + head viewport)");
+        EPUBBook book;
+        check(book.load(path), "P0-1: prefixed OPF book loads (container/manifest/spine fallback)");
+        check(book.get_spine().size() == 1, "P0-1: prefixed spine parsed");
+        check(book.get_title() == "Prefixed Book", "P0-1: dc:title preserved under prefixed metadata");
+        const auto& pkg = book.get_ocf_package();
+        check(pkg.toc.size() == 1, "P0-1-ext: prefixed NCX navMap/navPoint parsed");
+        if (!pkg.toc.empty())
+            check(pkg.toc[0].label == "Prefixed Chapter", "P0-1-ext: prefixed navLabel/text parsed");
+        check(book.is_fxl(), "P0-1: prefixed opf:meta rendition:layout recognized");
+        float pw = 0.0f, ph = 0.0f;
+        check(book.get_fxl_page_size(pw, ph) && pw == 640.0f && ph == 960.0f,
+              "P1: FXL viewport falls back to first chapter head when OPF has none");
+        const std::string ch = book.get_string(book.get_spine()[0].href);
+        check(ch.find("PREFIX-CHAPTER-MARKER") != std::string::npos,
+              "P0-1: prefixed spine chapter text readable");
+        book.clear();
+        const BookFormatInfo fi = book.format_info();
+        check(fi.format_name == "EPUB" && fi.features.empty() && fi.raw_info.empty(),
+              "EPUB format_info empty-state after clear is safe");
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
     // ---------------- F5② FXL 相邻两 spine 完整双文档并排 + 离屏槽位像素 ----------------
     {
         // 中性槽位几何：n=4，封面单页偏移，与 F6 漫画 compute_spread 同口径。
@@ -710,6 +793,51 @@ int main() {
         std::filesystem::remove_all(cdir, ec);
     }
 
+    // P1：默认阅读模式仅作初始值来源——新装/缺键生效，显式 [reading_view] 不覆盖。
+    {
+        const std::string pdir = plat::temp_dir() + "sr_p1_default_reading_" +
+            std::to_string(std::hash<std::string>{}(plat::temp_dir()));
+        std::error_code ec;
+        std::filesystem::remove_all(pdir, ec);
+        std::filesystem::create_directories(pdir, ec);
+        plat::set_env("SR_SETTINGS_DIR", pdir.c_str());
+
+        // 新装：无 [reading_view]，仅 [general] default_* → 用作初始值。
+        {
+            FILE* f = plat::fopen_utf8((pdir + "/settings.toml").c_str(), "wb");
+            if (f) { std::fputs("[general]\ndefault_layout_mode = 2\ndefault_continuous = 1\n", f);
+                     std::fclose(f); }
+        }
+        const auto fresh = reading::ReadingViewPrefs::load();
+        check(fresh.layout_mode == 2 && fresh.continuous && fresh.two_page_active() &&
+              fresh.cover_offset_active(),
+              "P1: [general] defaults initialize a fresh install");
+
+        // 已有用户：显式 [reading_view] 值优先于默认值。
+        {
+            FILE* f = plat::fopen_utf8((pdir + "/settings.toml").c_str(), "wb");
+            if (f) { std::fputs("[general]\ndefault_layout_mode = 3\ndefault_continuous = 1\n"
+                                "[reading_view]\nlayout_mode = 0\ncontinuous = 0\n", f);
+                     std::fclose(f); }
+        }
+        const auto existing = reading::ReadingViewPrefs::load();
+        check(existing.layout_mode == 0 && !existing.continuous,
+              "P1: explicit [reading_view] values are never overridden");
+
+        // [reading_view] 节存在但缺 layout_mode/continuous 键 → 用默认值。
+        {
+            FILE* f = plat::fopen_utf8((pdir + "/settings.toml").c_str(), "wb");
+            if (f) { std::fputs("[general]\ndefault_layout_mode = 1\ndefault_continuous = 1\n"
+                                "[reading_view]\nfxl_dual = 0\n", f);
+                     std::fclose(f); }
+        }
+        const auto partial = reading::ReadingViewPrefs::load();
+        check(partial.layout_mode == 1 && partial.continuous && partial.two_page_active(),
+              "P1: missing [reading_view] keys take defaults");
+
+        std::filesystem::remove_all(pdir, ec);
+    }
+
     // ---- C 批：DjVu 划选 zone 求交提取纯函数（sel::extract_zone_text）----
     {
         using sel::PageTextLine;
@@ -795,6 +923,48 @@ int main() {
             for (uint32_t i = 0; i < 5; ++i) half += utf8_of(0x4E00 + i);
             check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) == half,
                   "DjVu zone: proportional x-crop respects UTF-8 boundaries");
+        }
+
+        // C7：字宽累积 + 拉丁词边界对齐（无词级 zone 时不再切断单词）。
+        {
+            PageTextLine l; l.x = 0.0f; l.y = 0.0f; l.w = 1.0f; l.h = 0.05f;
+            l.text = "hello world";
+            // 选到 60% 行宽：不再把 world 切成 "hello wo"。
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.6f, 0.05f) == "hello world",
+                  "C7: Latin word not split at crop boundary");
+            // 选到 40%：落在 hello 中间 → 对齐到词尾，仍是完整 hello。
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.4f, 0.05f) == "hello",
+                  "C7: crop aligns to Latin word end");
+            // 从词中间起选：回退到词首，得到完整 world。
+            check(extract_zone_text({l}, 0.55f, 0.0f, 0.45f, 0.05f) == "world",
+                  "C7: crop aligns to Latin word start");
+            // 字宽差异：CJK 全宽 + 拉丁窄，等宽假设会多取 'a'，新口径只取 '中'。
+            l.text = utf8_of(0x4E2D) + "ab";
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) ==
+                      utf8_of(0x4E2D),
+                  "C7: width-aware crop (CJK vs Latin) beats equal-width assumption");
+            // 四字节 UTF-8（emoji）边界安全。
+            l.text = utf8_of(0x1F600) + utf8_of(0x4E2D);
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) == utf8_of(0x1F600),
+                  "C7: 4-byte UTF-8 crop stays on character boundary");
+        }
+
+        // C1/C2：视图换算纯函数（offset 文档单位、先除 zoom、补 offset_y）。
+        {
+            sel::ViewMapping vm{ 2.0f, 30.0f, 200.0f, 15.0f };
+            const sel::Point doc = sel::client_to_doc(160.0f, 410.0f, vm);
+            check(std::fabs(doc.x - 50.0f) < 0.01f &&
+                  std::fabs(doc.y - 390.0f) < 0.01f,
+                  "C1: client_to_doc divides zoom then subtracts doc-unit offsets");
+            const sel::Point scr = sel::doc_to_client(doc.x, doc.y, vm);
+            check(std::fabs(scr.x - 160.0f) < 0.01f &&
+                  std::fabs(scr.y - 410.0f) < 0.01f,
+                  "C2: doc_to_client inverse maps highlight to same screen point");
+            // zoom=1 时退化为 屏幕X-offset_x、屏幕Y+scroll_y-offset_y。
+            const sel::Point doc1 = sel::client_to_doc(100.0f, 80.0f,
+                                                       sel::ViewMapping{1.0f, 10.0f, 40.0f, 5.0f});
+            check(std::fabs(doc1.x - 90.0f) < 0.01f && std::fabs(doc1.y - 115.0f) < 0.01f,
+                  "C1/C2: zoom=1 degenerate mapping");
         }
     }
 
@@ -990,6 +1160,188 @@ int main() {
         const std::vector<int> parents = toctree::build_parents({ 2, -1, 0 });
         const std::vector<int> expected{ -1, -1, -1 };
         check(parents == expected, "A2 TOC: leading deep and negative depth clamp to root");
+    }
+
+    // A2 增量：默认折叠态 / 当前章节路径展开 / 右键菜单状态查询。
+    {
+        const std::vector<int> parents = toctree::build_parents({ 0, 1, 2, 1, 0 });
+        const std::vector<std::string> keys{ "a", "b", "c", "d", "e" };
+        const std::unordered_set<std::string> none;
+        const std::vector<char> allCollapsed =
+            toctree::expansion_states(keys, none, -1, parents);
+        check(allCollapsed == std::vector<char>(5, 0),
+              "A2 TOC: no memory + no current chapter => all collapsed by default");
+
+        const std::vector<char> currentPath =
+            toctree::expansion_states(keys, none, 2, parents);
+        check(currentPath == std::vector<char>({ 1, 1, 1, 0, 0 }),
+              "A2 TOC: current chapter path auto-expanded to root");
+
+        const std::unordered_set<std::string> saved{ "e" };
+        const std::vector<char> remembered =
+            toctree::expansion_states(keys, saved, -1, parents);
+        check(remembered == std::vector<char>({ 0, 0, 0, 0, 1 }),
+              "A2 TOC: saved expanded id restored");
+
+        check(toctree::has_children(parents, 1) && !toctree::has_children(parents, 4),
+              "A2 TOC: context-menu has-children state query");
+        check(toctree::path_to_root(parents, 2) == std::vector<int>({ 0, 1, 2 }),
+              "A2 TOC: path-to-root query for current chapter");
+    }
+
+    // ---------------- 跨章无缝连续：章带纯模型无头取证 ----------------
+    {
+        using reading::cont::ChapterBand;
+        using reading::cont::band_scroll_step;
+        using reading::cont::band_virtual_pos;
+        using reading::cont::band_covers_viewport;
+        const ChapterBand b{ 500.0f, 700.0f, 600.0f, 300.0f };
+
+        auto s1 = band_scroll_step(b, 0.0f, 100.0f);
+        check(!s1.promoted && s1.spine_delta == 0 && s1.scroll == 100.0f,
+              "cont: intra-chapter scroll never promotes");
+        auto s2 = band_scroll_step(b, 650.0f, 100.0f);
+        check(s2.promoted && s2.spine_delta == 1 && s2.scroll == 50.0f,
+              "cont: forward promotion carries overflow without loss (750→50)");
+        auto s3 = band_scroll_step(b, 20.0f, -100.0f);
+        check(s3.promoted && s3.spine_delta == -1 && s3.scroll == 420.0f,
+              "cont: backward promotion lands near previous chapter bottom");
+
+        const ChapterBand first{ 0.0f, 700.0f, 600.0f, 300.0f };
+        auto e1 = band_scroll_step(first, 0.0f, -50.0f);
+        check(!e1.promoted && e1.at_edge && e1.scroll == 0.0f,
+              "cont: book start clamps (no blank above first chapter)");
+        const ChapterBand last{ 500.0f, 700.0f, 0.0f, 300.0f };
+        auto e2 = band_scroll_step(last, 300.0f, 200.0f);
+        check(!e2.promoted && e2.at_edge && e2.scroll == 400.0f,
+              "cont: book end clamps (no blank below last chapter)");
+
+        // scroll 单调：晋升只平移章原点，虚拟位置严格等于 before + dy。
+        float beforeH = 500.0f;
+        const float v0 = band_virtual_pos(beforeH, 650.0f);
+        auto st = band_scroll_step(b, 650.0f, 100.0f);
+        beforeH += b.cur_h;
+        const float v1 = band_virtual_pos(beforeH, st.scroll);
+        check(std::fabs(v1 - (v0 + 100.0f)) < 0.01f,
+              "cont: virtual scroll monotonic across promotion (no jump)");
+        check(band_covers_viewport(b, st.scroll) && band_covers_viewport(b, 0.0f),
+              "cont: viewport covered by band before and after promotion");
+
+        float sc = 0.0f;
+        bool covered = true;
+        for (int i = 0; i < 12; ++i) {
+            sc = band_scroll_step(b, sc, 80.0f).scroll;
+            if (!band_covers_viewport(b, sc)) covered = false;
+        }
+        check(covered, "cont: viewport always covered across scroll sequence (no blank rows)");
+
+        // 往返稳定：正向跨章后再反向跨回，回到同章同章内 scroll。
+        auto fwd = band_scroll_step(b, 100.0f, 600.0f);
+        check(fwd.promoted && fwd.spine_delta == 1 && fwd.scroll == 0.0f,
+              "cont: roundtrip forward promotion (700→0)");
+        const ChapterBand rotated{ 700.0f, 600.0f, 500.0f, 300.0f };
+        auto back = band_scroll_step(rotated, fwd.scroll, -600.0f);
+        check(back.promoted && back.spine_delta == -1 &&
+              std::fabs(back.scroll - 100.0f) < 0.01f,
+              "cont: roundtrip returns to original chapter-local scroll");
+    }
+
+    // ---------------- 真机滚轮等价路径：Single+Continuous 页族书复现 ----------------
+    // 真机 cont-04/05/06：436 页 DjVu（is_paged）+ Single+Continuous，滚轮逐档
+    // 后仍 1/436 · 0%（CPU 55% 是相邻页预取，非滚动推进）。根因不在 band 模型，
+    // 而在宿主 sync_vscroll 把 scroll_y 钳回章内 doc_h-vh：每次滚轮 dy 都被吃掉，
+    // 晋升阈值（scroll>=doc_h）不可达。下列用例用同一 dy 序列跑 band_scroll_step
+    // + 修复后的 band_max_scroll，并保留旧钳制作反例护栏。
+    {
+        using reading::cont::ChapterBand;
+        using reading::cont::band_scroll_step;
+        using reading::cont::band_max_scroll;
+        using reading::cont::band_progress;
+        using reading::cont::band_virtual_pos;
+        using reading::cont::band_covers_viewport;
+
+        const float pageH = 600.0f, vh = 300.0f;
+        const ChapterBand band{ 0.0f, pageH, pageH, vh };
+        const float dy = 80.0f;   // 一滚轮档换算到文档 px（缩放=1）
+
+        // 钳制口径：分页/章内不变；连续页带含相邻下一页；末页退回章内。
+        check(std::fabs(band_max_scroll(pageH, pageH, vh, false) - 300.0f) < 0.01f,
+              "wheel-clamp: paged/chapter-local max unchanged (300)");
+        check(std::fabs(band_max_scroll(pageH, pageH, vh, true) - 900.0f) < 0.01f,
+              "wheel-clamp: continuous stack max includes next page (900)");
+        check(std::fabs(band_max_scroll(pageH, 0.0f, vh, true) - 300.0f) < 0.01f,
+              "wheel-clamp: last page degrades to chapter-local max");
+
+        // 修复后：20 档滚轮 → 虚拟位置单调、视口覆盖、跨章晋升、进度同步。
+        float scroll = 0.0f, beforeH = 0.0f, prevV = -1.0f, prevProgress = -1.0f;
+        int spine = 0, promotions = 0;
+        bool mono = true, covered = true, progressMono = true;
+        for (int i = 0; i < 20; ++i) {
+            const auto st = band_scroll_step(band, scroll, dy);
+            if (st.promoted) {
+                ++promotions;
+                spine += st.spine_delta;
+                beforeH += pageH;
+            }
+            scroll = st.scroll;
+            scroll = std::clamp(scroll, 0.0f,
+                                band_max_scroll(pageH, pageH, vh, true));
+            const float v = band_virtual_pos(beforeH, scroll);
+            if (!(v > prevV)) mono = false;
+            prevV = v;
+            if (!band_covers_viewport(band, scroll)) covered = false;
+            const float p = band_progress(spine, scroll, pageH, vh, true, 436);
+            if (!(p > prevProgress)) progressMono = false;
+            prevProgress = p;
+        }
+        check(mono && covered && progressMono,
+              "wheel: virtual position / coverage / progress monotonic across 20 notches");
+        check(promotions >= 2 && spine >= 2,
+              "wheel: cross-chapter promotion reached with fixed clamp");
+        check(prevProgress > 1.0f / 436.0f,
+              "wheel: progress moves beyond first page after promotion");
+
+        // 反例护栏：旧章内钳制（doc_h-vh）下 45 档仍停第 1 页——真机复现。
+        float oldScroll = 0.0f;
+        int oldPromotions = 0;
+        for (int i = 0; i < 45; ++i) {
+            const auto st = band_scroll_step(band, oldScroll, dy);
+            if (st.promoted) ++oldPromotions;
+            oldScroll = std::clamp(st.scroll, 0.0f,
+                                   band_max_scroll(pageH, pageH, vh, false));
+        }
+        check(oldPromotions == 0 && std::fabs(oldScroll - 300.0f) < 0.01f,
+              "wheel-regression: old chapter-local clamp stalls at 300, never promotes");
+
+        // 进度口径：跨晋升连续不跳变；末章用可滚跨度做分母可到 100%。
+        check(std::fabs(band_progress(0, 0.0f, pageH, vh, true, 436)) < 1.0e-5f,
+              "wheel-progress: start = 0%");
+        const float pBefore = band_progress(0, 590.0f, pageH, vh, true, 436);
+        const float pAfter = band_progress(1, 30.0f, pageH, vh, true, 436);
+        check(pAfter > pBefore && pAfter < 2.0f / 436.0f,
+              "wheel-progress: monotonic across promotion, no jump to next chapter");
+        check(std::fabs(band_progress(435, 500.0f, pageH, vh, false, 436) - 1.0f) < 1.0e-5f,
+              "wheel-progress: last page reaches 100%");
+    }
+
+    // ---------------- C5/C6：spread / RTL 槽位矩形反算（无头） ----------------
+    {
+        using reading::RectF;
+        const std::vector<RectF> slots{ {0.0f, 0.0f, 400.0f, 600.0f},
+                                        {410.0f, 0.0f, 400.0f, 600.0f} };
+        // 跨两槽的选区：各自得到槽局部矩形。
+        auto both = reading::map_rect_to_slots({100.0f, 100.0f, 500.0f, 200.0f}, slots);
+        check(both.size() == 2 && both[0].slot == 0 && both[1].slot == 1,
+              "C5: selection spanning two slots maps to both");
+        check(std::fabs(both[0].x - 100.0f) < 0.01f && std::fabs(both[0].w - 300.0f) < 0.01f &&
+              std::fabs(both[1].x - 0.0f) < 0.01f && std::fabs(both[1].w - 190.0f) < 0.01f,
+              "C5: slot-local coordinates are inverse-mapped correctly");
+        // 只命中第二槽（RTL 先读位在右时由调用方换 page，几何不变）。
+        auto right = reading::map_rect_to_slots({500.0f, 100.0f, 100.0f, 200.0f}, slots);
+        check(right.size() == 1 && right[0].slot == 1 && std::fabs(right[0].x - 90.0f) < 0.01f,
+              "C6: right-slot-only selection maps locally (RTL geometry agnostic)");
+        const auto none = reading::map_rect_to_slots({0.0f, 700.0f, 100.0f, 20.0f}, slots);
+        check(none.empty(), "C5/C6: selection outside all slots yields no mapping");
     }
 
     if (g_fail != 0) {

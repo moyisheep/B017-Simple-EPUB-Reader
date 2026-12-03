@@ -417,8 +417,9 @@ static void section_progressive_timing(const fs::path& sample, const fs::path& o
     bool decoded = decode_rgba(preview, a) && decode_rgba(full, b);
     check(decoded, "preview/full PNG decode via stb");
     if (decoded) {
-        check(a.w == b.w && a.h == b.h,
-              "preview/full same dimensions (structure consistent)");
+        check(a.w > 0 && b.w > 0 &&
+              std::fabs(double(a.w) / a.h - double(b.w) / b.h) < 0.02,
+              "preview/full same aspect ratio (preview is lower resolution)");
         // 16x16 盒式降采样后比较亮度：结构一致时相关性高、平均绝对差小。
         constexpr int G = 16;
         double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, sad = 0;

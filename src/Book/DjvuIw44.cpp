@@ -632,7 +632,7 @@ static inline uint32_t iw_be(const uint8_t* p, int n) {
     return v;
 }
 
-void IW44Decoder::decode_chunk(const uint8_t* d, size_t n) {
+void IW44Decoder::decode_chunk(const uint8_t* d, size_t n, int max_slices) {
     size_t pos = 0;
     if (n < 2) throw DjVuCodecError{ "IW44: chunk too small" };
     unsigned serial = d[pos++];
@@ -640,6 +640,8 @@ void IW44Decoder::decode_chunk(const uint8_t* d, size_t n) {
     if (serial != unsigned(cserial_))
         throw DjVuCodecError{ "IW44: wrong serial" };
     int nslices = cslice_ + int(slices);
+    // 渐进预览：只解前若干片，render() 会从已解的低频系数重建结构正确的低清图。
+    if (max_slices >= 0 && nslices > max_slices) nslices = max_slices;
     if (cserial_ == 0) {
         if (n < pos + 6) throw DjVuCodecError{ "IW44: truncated header" };
         unsigned major = d[pos++];
@@ -935,9 +937,12 @@ std::vector<uint8_t> rgba_to_png(const std::vector<uint8_t>& rgba,
         buf = rgba;
     }
 
+    // 压缩级别 1（1 次字典探测）：PNG 无损，质量不变；实测 1350×2025 页编码
+    // 由约 490ms 降至约 140ms，是页面出图的最大单项收益。级别 0（纯 Huffman）
+    // 反而因输出膨胀拖慢整链，故取 1。
     size_t png_len = 0;
-    void* png_data = tdefl_write_image_to_png_file_in_memory(
-        buf.data(), dw, dh, 4, &png_len);
+    void* png_data = tdefl_write_image_to_png_file_in_memory_ex(
+        buf.data(), dw, dh, 4, &png_len, 1, 0);
     if (!png_data) throw DjVuCodecError{ "PNG encode failed" };
     std::vector<uint8_t> outv((uint8_t*)png_data, (uint8_t*)png_data + png_len);
     mz_free(png_data);

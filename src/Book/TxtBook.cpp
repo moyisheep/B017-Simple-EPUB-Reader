@@ -116,6 +116,8 @@ struct TextBook::Impl {
     std::vector<OCFRef> spine;
 
     mutable std::mutex mtx;
+    // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
+    bool loaded = false;
     // 渲染后 HTML 有界 LRU（#cN → 完整文档），章节惰性解析。
     bookutil::BoundedLruCache<std::string, std::string> html_cache{
         TXT_CACHE_BYTES, TXT_CACHE_ENTRIES};
@@ -128,6 +130,7 @@ struct TextBook::Impl {
         package = OCFPackage();
         spine.clear();
         html_cache.clear();
+        loaded = false;
     }
 };
 
@@ -279,6 +282,7 @@ bool TextBook::load(const std::string& path) {
         impl->package.toc.push_back(nav);
     }
     impl->package.toc_path = "#toc";
+    impl->loaded = true;
     return true;
 }
 
@@ -352,6 +356,36 @@ std::string TextBook::get_current_dir() { std::lock_guard<std::mutex> lk(impl->m
 std::string TextBook::get_title() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->title; }
 std::string TextBook::get_author() { return {}; }
 std::string TextBook::get_version() { return "TXT"; }
+
+BookFormatInfo TextBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "TXT";
+    info.features.push_back(bookfmt::kTextLayer);
+    info.features.push_back(bookfmt::kReflow);
+    info.features.push_back(bookfmt::kEncodingDetect);
+    if (!impl->package.toc.empty()) {
+        info.features.push_back(bookfmt::kOutline);
+        bool deep = false;
+        for (const auto& n : impl->package.toc) if (n.order > 0) { deep = true; break; }
+        if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    }
+    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+    const char* enc = "UTF-8";
+    switch (impl->enc) {
+        case TxtEnc::Utf8:    enc = "UTF-8";   break;
+        case TxtEnc::Utf16Le: enc = "UTF-16LE"; break;
+        case TxtEnc::Utf16Be: enc = "UTF-16BE"; break;
+        case TxtEnc::Acp:     enc = "ACP";     break;
+    }
+    info.raw_info["encoding"] = enc;
+    info.raw_info["chunk_count"] = std::to_string(impl->chunks.size());
+    info.raw_info["toc_count"] = std::to_string(impl->package.toc.size());
+    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    return info;
+}
 
 std::string TextBook::get_chapter_name_by_id(int spine_id) {
     std::lock_guard<std::mutex> lk(impl->mtx);

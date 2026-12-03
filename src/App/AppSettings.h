@@ -196,6 +196,12 @@ struct AppSettings {
     // stats lastOpenUs 自动续读最近一本（MRU 菜单与"继续阅读"不受影响）。默认 true。
     bool remember_last_file = true;
 
+    // P1：默认阅读模式（[general] default_layout_mode / default_continuous）。
+    // 仅作初始值来源：新装用户或 [reading_view] 缺相应键时用于初始化；
+    // 已有显式 [reading_view] 值不覆盖。default_layout_mode 0..3。
+    int default_layout_mode = 0;
+    bool default_continuous = false;
+
     // E1 阅读视图三模式（[reading_view] 段）：双页 / 竖排 / FXL 双页联动。
     // 持久态原落在独立 reading_view.ini，已并入 settings.toml（Render 层
     // ReadingViewPrefs 读写同一节；此处持有同值，保证 save_global 不丢节）。

@@ -22,11 +22,19 @@ int main()
 {
     // ---- 1. 客户区 → 文档坐标换算（zoom / 版心偏移 / 滚动同 on_paint 口径） ----
     {
-        sel::ViewMapping vm{ 2.0f, 40.0f, 100.0f };
+        // C1：offset_x 是文档单位（已除 zoom），必须先除 zoom 再减；offset_y 同理。
+        sel::ViewMapping vm{ 2.0f, 40.0f, 100.0f, 10.0f };
         const sel::Point p = sel::client_to_doc(120.0f, 300.0f, vm);
-        check(near(p.x, 40.0f) && near(p.y, 200.0f), "client_to_doc maps zoom/offset/scroll");
+        check(near(p.x, 20.0f) && near(p.y, 240.0f),
+              "client_to_doc divides zoom before subtracting doc-unit offsets");
+        // 与 doc_to_client 互逆（overlay 与 doc->draw 共用口径）。
+        const sel::Point back = sel::doc_to_client(p.x, p.y, vm);
+        check(near(back.x, 120.0f) && near(back.y, 300.0f),
+              "doc_to_client is inverse of client_to_doc");
+        const sel::Point p0 = sel::client_to_doc(120.0f, 300.0f, sel::ViewMapping{2.0f, 40.0f, 100.0f, 0.0f});
+        check(near(p0.y, 250.0f), "client_to_doc adds offset_y_doc on top of scroll");
         // zoom 兜底：非法 ≤0 按 1 处理，不除零。
-        sel::ViewMapping bad{ 0.0f, 0.0f, 0.0f };
+        sel::ViewMapping bad{ 0.0f, 0.0f, 0.0f, 0.0f };
         const sel::Point q = sel::client_to_doc(50.0f, 60.0f, bad);
         check(near(q.x, 50.0f) && near(q.y, 60.0f), "client_to_doc guards non-positive zoom");
     }

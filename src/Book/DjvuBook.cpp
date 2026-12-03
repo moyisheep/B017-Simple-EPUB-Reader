@@ -39,9 +39,15 @@ namespace {
     // 约 2 倍，由相邻页预取（HostContract paged_prefetch_neighbors）掩盖。
     constexpr int DJVU_PNG_MAX_DIM = 2400;                       // 输出 PNG 最大边长
 
-    // 页面图像缓存（LRU）
-    constexpr size_t IMG_CACHE_MAX_BYTES = 96ull * 1024 * 1024;
-    constexpr size_t IMG_CACHE_MAX_COUNT = 6;
+    // IW44 渐进预览片数：实测 40 片已还原封面主色与标题结构（对比全片
+    // 16×16 亮度相关 ~0.99），再少的片数色度不足会退化为灰图。余片在重取同页时补全。
+    constexpr int DJVU_IW44_PREVIEW_SLICES = 40;
+
+    // 页面图像缓存（LRU）：6→16 页，覆盖连续翻页与 ±1 预取的可复用窗口。
+    // 权衡：快速 PNG 级别下单页约 0.1–3MB，16 页典型 20–50MB；
+    // 字节上限 256MB 为畸形超大页兜底，先于页数上限触发淘汰，内存可控。
+    constexpr size_t IMG_CACHE_MAX_BYTES = 256ull * 1024 * 1024;
+    constexpr size_t IMG_CACHE_MAX_COUNT = 16;
 
     struct ChunkRef {
         uint64_t off = 0;
@@ -277,6 +283,7 @@ struct DjVuBook::Internal {
     struct PageImageEntry {
         std::vector<uint8_t> data;
         bool png = false;
+        bool progressive = false;   // true = IW44 前 N 片预览，重取同页时补全
     };
     std::map<int, PageImageEntry> img_cache;
     size_t img_bytes = 0;
@@ -285,8 +292,11 @@ struct DjVuBook::Internal {
     // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
     mutable std::recursive_mutex mtx;
     std::vector<int> img_order;              // 旧 → 新
+    // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
+    bool loaded = false;
 
     void clear() {
+        loaded = false;
         book_path.clear();
         current_dir.clear();
         package = OCFPackage();
@@ -309,12 +319,14 @@ struct DjVuBook::Internal {
         img_bytes = 0;
     }
 
-    void cache_touch(int idx, std::vector<uint8_t> data, bool png) {
+    void cache_touch(int idx, std::vector<uint8_t> data, bool png,
+                     bool progressive = false) {
         auto it = img_cache.find(idx);
         if (it != img_cache.end()) {
             img_bytes -= it->second.data.size();
             it->second.data = std::move(data);
             it->second.png = png;
+            it->second.progressive = progressive;
             img_bytes += it->second.data.size();
             // 移到最新
             auto oi = std::find(img_order.begin(), img_order.end(), idx);
@@ -322,7 +334,7 @@ struct DjVuBook::Internal {
             img_order.push_back(idx);
         } else {
             img_bytes += data.size();
-            img_cache.emplace(idx, PageImageEntry{ std::move(data), png });
+            img_cache.emplace(idx, PageImageEntry{ std::move(data), png, progressive });
             img_order.push_back(idx);
         }
         while ((img_bytes > IMG_CACHE_MAX_BYTES && img_cache.size() > 1) ||
@@ -402,6 +414,7 @@ bool DjVuBook::load(const std::string& book_path) {
     if (impl->pages.empty()) return false;
     apply_dirm_ids();
     build_package();
+    impl->loaded = true;
     return true;
 }
 
@@ -1239,7 +1252,7 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
 }
 
 // 解码并合成页面 → PNG 字节（行序与缩放由 DjVuCodec 处理）
-std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
+std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slices) const {
     const DjVuPage& page = impl->pages[page_index];
     int w = int(page.width), h = int(page.height);
     if (w <= 0 || h <= 0 || w > DJVU_RENDER_MAX_DIM || h > DJVU_RENDER_MAX_DIM ||
@@ -1248,7 +1261,10 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
     // 直接按输出尺寸合成：最终 PNG 限制在 DJVU_PNG_MAX_DIM 内。
     // 避免“大尺寸合成→再缩到 1600px”的中间内存与时间开销
     //（背景/前景/JB2 掩码均已支持按比例采样与形状缩放）
-    constexpr int kOutMax = DJVU_PNG_MAX_DIM;
+    // 渐进预览（iw44_slices>=0）走半分辨率：PNG 编码按像素数线性下降，
+    // 首显瓶颈在编码而非解码；补全时仍按全分辨率输出。
+    constexpr int kPreviewMax = 1200;
+    const int kOutMax = (iw44_slices >= 0) ? kPreviewMax : DJVU_PNG_MAX_DIM;
     if (w > kOutMax || h > kOutMax) {
         const double s = (std::min)(double(kOutMax) / w, double(kOutMax) / h);
         w = (std::max)(1, int(double(w) * s));
@@ -1312,7 +1328,7 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
         djc::IW44Decoder dec(true);
         for (const ChunkRef& c : page.bg44) {
             auto [p, n] = chunk(c);
-            dec.decode_chunk(p, n);
+            dec.decode_chunk(p, n, iw44_slices);
         }
         dec.render(layers.bg, layers.bg_w, layers.bg_h);
         // 背景分辨率可低于页面（IW44 降采样存储），compose_page 会按比例采样
@@ -1358,7 +1374,7 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
         djc::IW44Decoder dec(true);
         for (const ChunkRef& c : page.fg44) {
             auto [p, n] = chunk(c);
-            dec.decode_chunk(p, n);
+            dec.decode_chunk(p, n, iw44_slices);
         }
         dec.render(layers.fg, layers.fg_w, layers.fg_h);
         // 前景分辨率可与页面不同，compose_page 会按比例采样
@@ -1376,6 +1392,7 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index) const {
     // ---- 合成 + PNG ----
     std::vector<uint8_t> rgba = djc::compose_page(layers);
     return djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
+
 }
 
 // 生成占位 BMP（24 位，含页码点阵），尺寸按页面比例缩放
@@ -1488,16 +1505,38 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
                 impl->img_order.erase(oi);
                 impl->img_order.push_back(idx);
             }
-            return it->second.data;
+            // 余块补全：预览图被再次请求时，用全新解码器解完所有 IW44 片并替换缓存。
+            // 失败时保留预览图，避免页面空白。
+            if (it->second.progressive) {
+                try {
+                    std::vector<uint8_t> full =
+                        render_page_png(static_cast<size_t>(idx), -1);
+                    impl->cache_touch(idx, std::move(full), true, false);
+                } catch (const std::exception& e) {
+                    fprintf(stderr, "DjVu: page %d refine failed: %s\n", idx + 1, e.what());
+                } catch (...) {
+                    fprintf(stderr, "DjVu: page %d refine failed (unknown)\n", idx + 1);
+                }
+            }
+            return impl->img_cache[idx].data;
         }
 
         // 解码整页图像；任何失败回退为占位图
         std::vector<uint8_t> result;
         bool is_png = false;
+        bool progressive = false;
         const DjVuPage& page = impl->pages[idx];
         if (page.has_image_chunks()) {
             try {
-                result = render_page_png(static_cast<size_t>(idx));
+                // 含 IW44 渐进层的页：先解前 N 片出低清图，余片在缓存命中时补全。
+                // 纯二值/JPEG 页无渐进片，维持原全量解码。
+                if (!page.bg44.empty() || !page.fg44.empty()) {
+                    result = render_page_png(static_cast<size_t>(idx),
+                                             DJVU_IW44_PREVIEW_SLICES);
+                    progressive = true;
+                } else {
+                    result = render_page_png(static_cast<size_t>(idx), -1);
+                }
                 is_png = true;
             } catch (const std::exception& e) {
                 fprintf(stderr, "DjVu: page %d decode failed: %s\n", idx + 1, e.what());
@@ -1511,7 +1550,7 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
             result = render_placeholder_bmp(static_cast<size_t>(idx));
             is_png = false;
         }
-        impl->cache_touch(idx, std::move(result), is_png);
+        impl->cache_touch(idx, std::move(result), is_png, progressive);
         return impl->img_cache[idx].data;
     }
     // DjVu 为自包含格式，不读取外部文件（避免任意路径读取）
@@ -1617,6 +1656,53 @@ std::string DjVuBook::get_author() {
 
 std::string DjVuBook::get_version() {
     return impl->version;
+}
+
+BookFormatInfo DjVuBook::format_info() const {
+    if (!impl) return {};
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->loaded) return {};
+    BookFormatInfo info;
+    info.format_name = "DjVu";
+    // impl->version 由 parse_buffer 的 FORM 类型设定（"DJVU/2.0" / "DJVM/2.0"）。
+    const std::string& v = impl->version;
+    const size_t slash = v.find('/');
+    if (slash != std::string::npos && slash + 1 < v.size())
+        info.format_version = "v" + v.substr(slash + 1);
+
+    info.features.push_back(bookfmt::kPaged);
+    info.features.push_back(bookfmt::kCompression);
+    size_t text_pages = 0, zone_pages = 0, image_pages = 0;
+    bool progressive = false;
+    for (const auto& p : impl->pages) {
+        if (p.has_text_layer) ++text_pages;
+        if (p.has_text_zones) ++zone_pages;
+        if (p.has_image || p.has_image_chunks()) ++image_pages;
+        if (!p.bg44.empty() || !p.fg44.empty()) progressive = true;
+    }
+    if (text_pages) info.features.push_back(bookfmt::kTextLayer);
+    if (zone_pages) info.features.push_back(bookfmt::kTextZones);
+    if (progressive) info.features.push_back(bookfmt::kProgressive);
+    if (!impl->nav_entries.empty()) info.features.push_back(bookfmt::kOutline);
+    if (!impl->package.toc.empty()) {
+        bool deep = false;
+        for (const auto& n : impl->package.toc) if (n.order > 0) { deep = true; break; }
+        if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    }
+    if (!impl->title.empty() || !impl->author.empty() || !impl->publisher.empty() ||
+        !impl->date.empty() || !impl->language.empty())
+        info.features.push_back(bookfmt::kMetadata);
+
+    info.raw_info["iff_version"] = impl->version;
+    info.raw_info["page_count"] = std::to_string(impl->pages.size());
+    info.raw_info["text_layer_pages"] = std::to_string(text_pages);
+    info.raw_info["text_zone_pages"] = std::to_string(zone_pages);
+    info.raw_info["image_pages"] = std::to_string(image_pages);
+    info.raw_info["outline_entries"] = std::to_string(impl->nav_entries.size());
+    info.raw_info["shared_components"] = std::to_string(impl->components.size());
+    if (!impl->pages.empty())
+        info.raw_info["first_page_info_version"] = std::to_string(impl->pages.front().version_byte);
+    return info;
 }
 
 std::vector<OCFRef>& DjVuBook::get_spine() {

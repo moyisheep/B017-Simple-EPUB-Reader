@@ -484,6 +484,145 @@ SvgRewriteResult rewrite_svg(const std::string& html, const SvgRasterFn& raster)
     return r;
 }
 
+namespace {
+
+// 只有相对包内路径需要内联：data:/http(s)/file/协议相对/绝对路径/盘符路径跳过。
+bool href_needs_inline(const std::string& href) {
+    if (href.empty()) return false;
+    const std::string low = lower_tag(href);
+    if (low.compare(0, 5, "data:") == 0) return false;
+    if (low.compare(0, 7, "http://") == 0 || low.compare(0, 8, "https://") == 0 ||
+        low.compare(0, 5, "file:") == 0 || low.compare(0, 7, "mailto:") == 0 ||
+        low.compare(0, 11, "javascript:") == 0 || low.compare(0, 5, "blob:") == 0) return false;
+    if (href.compare(0, 2, "//") == 0) return false;
+    if (href.front() == '/' || href.front() == '\\') return false;
+    if (href.size() >= 2 && std::isalpha(static_cast<unsigned char>(href[0])) && href[1] == ':')
+        return false;
+    return true;
+}
+
+std::string svg_image_mime(const std::string& href) {
+    std::string low = lower_tag(href);
+    const size_t q = low.find_first_of("?#");
+    if (q != std::string::npos) low.resize(q);
+    auto ends = [&](const char* suf) {
+        const size_t n = std::strlen(suf);
+        return low.size() >= n && low.compare(low.size() - n, n, suf) == 0;
+    };
+    if (ends(".jpg") || ends(".jpeg")) return "image/jpeg";
+    if (ends(".gif"))  return "image/gif";
+    if (ends(".svg"))  return "image/svg+xml";
+    if (ends(".webp")) return "image/webp";
+    if (ends(".bmp"))  return "image/bmp";
+    if (ends(".ico"))  return "image/x-icon";
+    if (ends(".tif") || ends(".tiff")) return "image/tiff";
+    return "image/png";
+}
+
+// 扩展名缺失/写错时按魔数嗅探，保证 lunasvg 能识别图像格式。
+std::string sniff_image_mime(const std::vector<uint8_t>& b) {
+    if (b.size() >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G')
+        return "image/png";
+    if (b.size() >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
+        return "image/jpeg";
+    if (b.size() >= 4 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8')
+        return "image/gif";
+    if (b.size() >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
+        b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P')
+        return "image/webp";
+    if (b.size() >= 2 && b[0] == 'B' && b[1] == 'M') return "image/bmp";
+    return {};
+}
+
+bool is_image_open_tag(const std::string& s, size_t p) {
+    if (p + 6 > s.size() || s[p] != '<' || s[p + 1] == '/' ||
+        s[p + 1] == '!' || s[p + 1] == '?') return false;
+    if (lower_tag(s.substr(p + 1, 5)) != "image") return false;
+    const char nxt = (p + 6 < s.size()) ? s[p + 6] : '>';
+    return nxt == ' ' || nxt == '\t' || nxt == '\r' || nxt == '\n' ||
+           nxt == '/' || nxt == '>';
+}
+
+// 单个 SVG 块：仅改 <image> 开标签的 href / xlink:href，其他标签与文本零改动。
+std::string inline_images_in_block(const std::string& block, const SvgImageBytesFn& resolver) {
+    struct Replacement { size_t begin, end; std::string text; };
+    std::string out;
+    size_t from = 0;
+    for (size_t p = 0; p + 1 < block.size(); ++p) {
+        if (block[p] != '<' || !is_image_open_tag(block, p)) continue;
+        const size_t gt = block.find('>', p);
+        if (gt == std::string::npos) break;
+        std::string tag = block.substr(p, gt - p + 1);
+
+        std::vector<Replacement> reps;
+        size_t i = 6;   // 跳过 "<image"
+        while (i < tag.size()) {
+            while (i < tag.size() &&
+                   (std::isspace(static_cast<unsigned char>(tag[i])) || tag[i] == '/')) ++i;
+            if (i >= tag.size() || tag[i] == '>') break;
+            const size_t ns = i;
+            while (i < tag.size() &&
+                   (std::isalnum(static_cast<unsigned char>(tag[i])) ||
+                    tag[i] == '_' || tag[i] == '-' || tag[i] == ':')) ++i;
+            if (i == ns) { ++i; continue; }
+            const std::string name = lower_tag(tag.substr(ns, i - ns));
+            size_t j = i;
+            while (j < tag.size() && std::isspace(static_cast<unsigned char>(tag[j]))) ++j;
+            if (j >= tag.size() || tag[j] != '=') continue;   // 无值属性，跳过
+            ++j;
+            while (j < tag.size() && std::isspace(static_cast<unsigned char>(tag[j]))) ++j;
+            if (j >= tag.size() || (tag[j] != '"' && tag[j] != '\'')) continue;
+            const char quote = tag[j++];
+            const size_t vs = j;
+            while (j < tag.size() && tag[j] != quote) ++j;
+            if (j >= tag.size()) break;
+            if (name == "href" || name == "xlink:href") {
+                const std::string href = tag.substr(vs, j - vs);
+                if (href_needs_inline(href)) {
+                    std::vector<uint8_t> bytes;
+                    if (resolver(href, bytes) && !bytes.empty()) {
+                        std::string mime = sniff_image_mime(bytes);
+                        if (mime.empty()) mime = svg_image_mime(href);
+                        const std::string payload(bytes.begin(), bytes.end());
+                        reps.push_back({ vs, j, "data:" + mime + ";base64," + b64_encode(payload) });
+                    }
+                }
+            }
+            i = j + 1;
+        }
+        for (auto it = reps.rbegin(); it != reps.rend(); ++it)
+            tag.replace(it->begin, it->end - it->begin, it->text);
+        out.append(block, from, p - from);
+        out += tag;
+        from = gt + 1;
+        p = gt;
+    }
+    out.append(block, from, block.size() - from);
+    return out;
+}
+
+} // namespace
+
+std::string inline_svg_external_images(const std::string& html, const SvgImageBytesFn& resolver) {
+    if (!resolver || html.empty()) return html;
+    std::string out;
+    size_t from = 0;
+    while (true) {
+        const size_t o = find_svg_open(html, from);
+        if (o == std::string::npos) break;
+        const size_t open_end = html.find('>', o);
+        if (open_end == std::string::npos) break;
+        const size_t c = find_svg_close(html, open_end + 1);
+        if (c == std::string::npos) break;
+        const size_t close_end = c + 6;
+        out.append(html, from, o - from);
+        out += inline_images_in_block(html.substr(o, close_end - o), resolver);
+        from = close_end;
+    }
+    out.append(html, from, html.size() - from);
+    return out;
+}
+
 std::vector<std::uint8_t> b64_decode(const std::string& in) {
     static int T[256];
     static bool T_init = false;

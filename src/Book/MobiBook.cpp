@@ -2079,6 +2079,57 @@ namespace mobi {
         return name;
     }
 
+    BookFormatInfo MobiBook::format_info() const {
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
+        // 未成功 load：返回完全空的信息，不暴露默认/哨兵解析字段。
+        if (!is_loaded_) return {};
+        BookFormatInfo info;
+        info.format_name = "MOBI";
+        if (m_has_mobi_header) {
+            info.format_version = "v" + std::to_string(m_mobi_header.file_version);
+        }
+        // 能力判定全部取自已解析字段（m_* / m_ocf_package），不重开文件。
+        info.features.push_back(bookfmt::kTextLayer);
+        info.features.push_back(bookfmt::kReflow);
+        if (!m_ocf_package.meta.empty()) info.features.push_back(bookfmt::kMetadata);
+        if (!m_ocf_package.toc.empty()) {
+            info.features.push_back(bookfmt::kOutline);
+            bool deep = false;
+            for (const auto& n : m_ocf_package.toc) if (n.order > 0) { deep = true; break; }
+            if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+        }
+        if (m_has_mobi_header && m_exth_records.count(EXTH_COVER_OFFSET))
+            info.features.push_back(bookfmt::kCover);
+        // 加密权威标志是 PalmDOC encryption_type；MOBI 头 drm_offset/drm_count
+        // 无 DRM 时常为 0xFFFFFFFF 哨兵值，不可直接当布尔判断（避免误报）。
+        if (m_palm_doc_header.encryption_type != 0)
+            info.features.push_back(bookfmt::kEncryption);
+        for (const auto& m : m_ocf_package.manifest) {
+            if (m.href.ends_with(".css")) { info.features.push_back(bookfmt::kCss); break; }
+        }
+        for (const auto& m : m_ocf_package.manifest) {
+            if (m.href.ends_with(".ttf") || m.href.ends_with(".otf") ||
+                m.href.ends_with(".ttc") || m.href.ends_with(".woff") ||
+                m.href.ends_with(".woff2")) {
+                info.features.push_back(bookfmt::kFont); break;
+            }
+        }
+        // 原始解析数据（EXTH 类型编号按 mobi::ExthRecordType 定义）
+        info.raw_info["mobi_file_version"] = std::to_string(m_mobi_header.file_version);
+        info.raw_info["mobi_type"] = std::to_string(m_mobi_header.mobi_type);
+        info.raw_info["compression"] = std::to_string(m_palm_doc_header.compression);
+        info.raw_info["encryption_type"] = std::to_string(m_palm_doc_header.encryption_type);
+        info.raw_info["text_encoding"] = std::to_string(m_mobi_header.text_encoding);
+        info.raw_info["exth_record_count"] = std::to_string(m_exth_records.size());
+        info.raw_info["kf8"] = m_is_kf8 ? "1" : "0";
+        info.raw_info["palm_doc"] = m_has_mobi_header ? "0" : "1";
+        auto ev = m_exth_records.find(EXTH_VERSION_NUMBER);
+        if (ev != m_exth_records.end()) info.raw_info["exth_114_version_number"] = ev->second;
+        auto pd = m_exth_records.find(EXTH_PUBLISHING_DATE);
+        if (pd != m_exth_records.end()) info.raw_info["exth_106_publishing_date"] = pd->second;
+        return info;
+    }
+
     void MobiBook::setupOCFPackage() {
         m_ocf_package = OCFPackage();
         m_ocf_package.rootfile = book_path_;
