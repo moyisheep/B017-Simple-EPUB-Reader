@@ -9,6 +9,10 @@ build-tomltest/
 build-verify/
 build-skia-rwdi/
 build-wsl/
+# 并行阶段各自独立构建树（build-t 为全量活跃树；通配覆盖其余）
+build-win/
+build-win-skia/
+build-*/
 Testing/
 test-output/
 vcpkg_installed/

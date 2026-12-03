@@ -1,0 +1,108 @@
+# Simple Reader
+
+一个简单的阅读器，支持 EPUB / MOBI / DjVu / CHM / CBR / CBZ
+
+## 开发说明
+使用AI辅助开发（当贝AI，Kimi K2, DeepSeekV3/R1，问小白, DeepSeekV3.2），人工调试加优化功能，估计可能存在许多问题，暂时懒优化了
+
+## 📌 功能
+- 分页模式（A4/Letter/自定义页型 + 20mm 边距，块边界吸附切页；菜单「设置→分页模式」切换，连续模式保留）
+- PDF 阅读（pdfium 动态加载，third_party/pdfium/pdfium.dll 随程序分发）
+- 阅读统计（设置→阅读统计：总时长/今日/连续天数/近 7 日柱状图/每本书 Top10）
+- 多语言界面（assets/lang/ 语言包，按系统语言自动加载）
+- TXT 大文件虚拟化（128KB 分块）、目录层级树（EPUB/MOBI/CHM）
+- EPUB 阅读器
+- MOBI 阅读器（无压缩 / PalmDOC / HUFF-CDIC；真实目录；插图；CP1252/UTF-8；支持 .mobi/.azw/.azw3/.prc；DRM 文件除外）
+- MOBI/AZW3 完善（纯 KF8 独立支持；HUFF/CDIC 记录计数修复；CNCX 目录标题；kindle:flow 资源；图像懒加载）
+- CHM 帮助文档阅读器（.chm：ITSF v2/v3 容器；自研 LZX 解压；.hhc 目录；主题内图像/ CSS 服务；GBK/UTF-8 编码自动转换；主题间跳转）
+- CBR 漫画阅读器（.cbr：RAR4/RAR5 容器解析；store 直通；LZSS/PPMd 压缩解包；solid 顺序链；加密条目明确拒绝）
+- CBZ 漫画阅读器
+- DjVu 阅读器（文本层渲染、元数据、多页；纯扫描页显示占位图，JB2/IW44 图像解码暂未支持）
+- 可指定字体、调整字体大小、行高、页面宽度和页面缩放
+- 支持SVG渲染
+- 支持MathML渲染（有点慢）
+- 点击预览（点击图片弹出窗口查看大图， 右键取消）
+- 悬浮预览（鼠标悬停某些页内跳转链接时，弹出窗口预览）
+- 性能优化（滚动动画 60fps、EPUB 资源缓存 LRU 零拷贝、字数统计移至加载线程、章节拼接内存预留）
+
+
+## ⌨️ 快捷键
+
+### 文档操作
+| 快捷键               | 功能                |
+|----------------------|---------------------|
+| `F5`                 | 重新加载文档        |
+| `Ctrl + O`           | 打开文件            |
+| `Tab`                | 切换目录窗口        |
+
+### 字体调整
+| 快捷键               | 功能                |
+|----------------------|---------------------|
+| `Ctrl + +`/`Ctrl + =`| 增大字体            |
+| `Ctrl + -`           | 减小字体            |
+| `Ctrl + Backspace`   | 重置字体大小        |
+
+### 行高调整
+| 快捷键                     | 功能                |
+|----------------------------|---------------------|
+| `Ctrl + Shift + +`         | 增加行高            |
+| `Ctrl + Shift + -`         | 减少行高            |
+| `Ctrl + Shift + Backspace` | 重置行高            |
+
+### 页面宽度
+| 快捷键               | 功能                |
+|----------------------|---------------------|
+| `Alt + +`            | 增加页面宽度        |
+| `Alt + -`            | 减少页面宽度        |
+| `Alt + Backspace`    | 重置页面宽度        |
+
+### 视图缩放
+| 操作方式               | 功能                |
+|-----------------------|---------------------|
+| `Ctrl + 鼠标滚轮上`   | 放大文档            |
+| `Ctrl + 鼠标滚轮下`   | 缩小文档            |
+| `Ctrl + 鼠标中键点击`        | 重置缩放比例        |
+
+### 编辑
+| 快捷键       | 功能        |
+|--------------|-------------|
+| `Ctrl + C`   | 复制文本    |
+
+
+### 使用到的第三方库
+| 库名称       | 许可证            | 简介                  | 源码地址 |
+|---------------|--------------------|------------------------------|--------|
+| [miniz](https://github.com/richgel999/miniz) | MIT | ZIP compression | [GitHub](https://github.com/richgel999/miniz) |
+| [tinyxml2](https://github.com/leethomason/tinyxml2) | MIT | XML parsing | [GitHub](https://github.com/leethomason/tinyxml2) |
+| [LunaSVG](https://github.com/sammycage/lunasvg) | MIT | SVG rendering | [GitHub](https://github.com/sammycage/lunasvg) |
+| [litehtml](https://github.com/litehtml/litehtml) | BSD 3-Clause | HTML rendering | [GitHub](https://github.com/litehtml/litehtml) |
+| [Gumbo](https://github.com/google/gumbo-parser) | Apache 2.0 | HTML5 parsing | [GitHub](https://github.com/google/gumbo-parser) |
+| [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | CC0 1.0 or Apache 2.0 | Cryptographic hashing | [GitHub](https://github.com/BLAKE3-team/BLAKE3) |
+| [stb_image](https://github.com/nothings/stb) | Public Domain/MIT | Image loading | [GitHub](https://github.com/nothings/stb) |
+| [FreeType](https://www.freetype.org/) | FTL (FreeType License) | Font rendering | [Website](https://www.freetype.org/) |
+| [SQLite](https://www.sqlite.org/) | Public Domain | Embedded database | [Website](https://www.sqlite.org/) |
+| [Boost.Algorithm](https://www.boost.org/) | Boost Software License 1.0 | String utilities | [Website](https://www.boost.org/) |
+
+### 使用到的Windows库
+| 库名称              | 许可证       | 简介                  |
+|------------------------|---------------|------------------------------|
+| Windows SDK            | Proprietary   | Core Windows API             |
+| DirectX 11/Direct2D    | Proprietary   | Graphics rendering           |
+| GDI+                   | Proprietary   | Legacy graphics              |
+| WIC (Windows Imaging)  | Proprietary   | Image codecs                 |
+| MSVC Runtime           | Proprietary   | C++ standard library         |
+
+
+## 其他
+- 阅读统计以及设置保存在 文档/Simple EPUB Reader/data/*.db
+- 若启用epub自带字体，会把epub字体临时解压在 AppData/Local/Temp/epub_book/
+
+
+## 许可证
+See [LICENSE](LICENSE) for details.
+
+Third-party library licenses are listed in [NOTICE](NOTICE).
+
+*最后更新时间: 2026-11-18*
+
+> 本次更新：新增 CHM 与 CBR 支持，完善 MOBI/AZW3（纯 KF8）支持，性能与结构优化，详见 [优化说明.md](优化说明.md)。
