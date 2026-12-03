@@ -39,12 +39,15 @@ struct Row {
     size_t empty_label = 0, empty_href = 0;
     size_t href_oob = 0, href_unmapped = 0, href_not_spine = 0, dup_href = 0, level_jump = 0;
     size_t mojibake = 0, css_label = 0;
+    size_t empty_ch = 0, sampled_ch = 0;
     bool load_failed = false;
     std::string note;
+    std::string first_unmapped;
     std::vector<OCFNavPoint> sample;
     int hard_bad() const {
         if (load_failed) return 1;
-        return (int)(href_oob + href_unmapped + empty_label + css_label);
+        const int n = (int)(href_oob + href_unmapped + empty_label + css_label);
+        return n + (sampled_ch > 0 && empty_ch == sampled_ch ? 1 : 0);
     }
 };
 
@@ -98,6 +101,23 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
 }
+size_t plain_text_len(const std::string& html) {
+    size_t n = 0;
+    bool in_tag = false;
+    for (unsigned char c : html) {
+        if (c == '<') in_tag = true;
+        else if (c == '>') in_tag = false;
+        else if (!in_tag && c > 32) ++n;
+    }
+    return n;
+}
+// 图片/SVG 页可合法无文字（封面、图版书）；判断“空章节”时把它们视为有内容。
+bool chapter_has_content(const std::string& html) {
+    if (plain_text_len(html) > 0) return true;
+    const std::string low = lower(html);
+    return low.find("<img") != std::string::npos || low.find("<svg") != std::string::npos ||
+           low.find("<image") != std::string::npos || low.find("<object") != std::string::npos;
+}
 
 // 通用统计；kind: "mobi" | "epub" | "djvu"
 template <class BookT>
@@ -148,7 +168,10 @@ void analyze(BookT& book, Row& r, const std::string& kind) {
             const auto a = h.find('#');
             if (a != std::string::npos) h.resize(a);
             if (h.empty()) continue;
-            if (!manifest_set.count(h)) ++r.href_unmapped;       // 包内不存在：硬异常
+            if (!manifest_set.count(h)) {
+                ++r.href_unmapped;
+                if (r.first_unmapped.empty()) r.first_unmapped = np.href;  // 包内不存在：硬异常
+            }
             else if (!chapter_set.count(h)) ++r.href_not_spine;  // 包内存在但不在 spine：软提示
         }
     } else if (kind == "djvu") {
@@ -192,6 +215,17 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                 const auto tc0 = std::chrono::steady_clock::now();
                 (void)fresh.get_string(spine.front().href);
                 r.first_ch_ms = ms_since(tc0);
+                // 正文可用性抽样：前 3 章可见文本（图片页可合法为空，全部为空才判异常）。
+                const size_t ns = std::min<size_t>(3, spine.size());
+                for (size_t ci = 0; ci < ns; ++ci) {
+                    try {
+                        ++r.sampled_ch;
+                        if (!chapter_has_content(fresh.get_string(spine[ci].href)))
+                            ++r.empty_ch;
+                    } catch (...) {
+                        ++r.empty_ch;
+                    }
+                }
             }
             if (std::getenv("SR_TOC_WORDS")) {
                 const auto tw0 = std::chrono::steady_clock::now();
@@ -219,11 +253,14 @@ void print_row(const Row& r, bool verbose) {
                 clip(r.title.empty() ? r.file : r.title, 48).c_str());
     if (r.load_failed)
         std::printf("        error: %s\n", clip(r.note, 160).c_str());
-    else if (r.hard_bad() || r.empty_href || r.href_not_spine || r.dup_href || r.level_jump || r.mojibake) {
+    else if (r.hard_bad() || r.empty_href || r.href_not_spine || r.dup_href || r.level_jump ||
+             r.mojibake || r.empty_ch) {
         std::printf("        empty_label=%zu empty_href=%zu href_oob=%zu unmapped=%zu not_spine=%zu dup=%zu "
-                    "jump=%zu mojibake=%zu css_label=%zu\n",
+                    "jump=%zu mojibake=%zu css_label=%zu empty_ch=%zu/%zu\n",
                     r.empty_label, r.empty_href, r.href_oob, r.href_unmapped, r.href_not_spine,
-                    r.dup_href, r.level_jump, r.mojibake, r.css_label);
+                    r.dup_href, r.level_jump, r.mojibake, r.css_label, r.empty_ch, r.sampled_ch);
+        if (!r.first_unmapped.empty())
+            std::printf("        first unmapped href: %s\n", clip(r.first_unmapped, 120).c_str());
     }
     if (verbose && !r.load_failed) {
         for (size_t i = 0; i < r.sample.size(); ++i) {
@@ -260,26 +297,35 @@ int main(int argc, char** argv) {
     std::error_code ec;
     if (!fs::exists(dir, ec)) { std::printf("dir not found: %s\n", dir.c_str()); return 2; }
     std::vector<fs::path> files;
+    const bool recursive = [] {
+        const char* v = std::getenv("SR_TOC_RECURSIVE");
+        return v && v[0] != '\0' && v[0] != '0';
+    }();
     try {
-        fs::directory_iterator it(dir, ec), end;
-        for (; !ec && it != end; it.increment(ec)) {
-            const auto& e = *it;
-            try {
-                if (e.is_regular_file()) files.push_back(e.path());
-            } catch (const std::exception& ex) {
-                std::printf("[collect] skip: %s\n", ex.what());
-            } catch (...) {
-                std::printf("[collect] skip: unknown\n");
+        std::error_code it_ec;
+        if (recursive) {
+            fs::recursive_directory_iterator it(dir, it_ec), end;
+            for (; !it_ec && it != end; it.increment(it_ec)) {
+                try {
+                    if (it->is_regular_file()) files.push_back(it->path());
+                } catch (...) {}
+            }
+        } else {
+            fs::directory_iterator it(dir, it_ec), end;
+            for (; !it_ec && it != end; it.increment(it_ec)) {
+                try {
+                    if (it->is_regular_file()) files.push_back(it->path());
+                } catch (...) {}
             }
         }
-        if (ec) std::printf("[collect] stopped: %s\n", ec.message().c_str());
+        if (it_ec) std::printf("[collect] stopped: %s\n", it_ec.message().c_str());
     } catch (const std::exception& ex) {
         std::printf("[collect] fatal: %s\n", ex.what());
     } catch (...) {
         std::printf("[collect] fatal: unknown\n");
     }
     std::sort(files.begin(), files.end(), [](const fs::path& a, const fs::path& b) {
-        return native_to_utf8(a.filename()) < native_to_utf8(b.filename());
+        return native_to_utf8(a) < native_to_utf8(b);
     });
 
     size_t totals[3] = {0, 0, 0}, bad[3] = {0, 0, 0};
