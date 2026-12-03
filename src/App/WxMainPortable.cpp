@@ -146,6 +146,13 @@ static const CmdEntry kCmdEntries[] = {
     { IDM_PORT_AUTOSCROLL_PAUSE, cmds::Cmd::AutoscrollPause },
     { IDM_PORT_COMIC_RTL, cmds::Cmd::ComicRtl },
     { IDM_PORT_COMIC_FIT, cmds::Cmd::ComicFitWidth },
+    // D7 排版：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖（阅读 →「排版」二级子菜单）。
+    // 5141-5145 为本次新增菜单 ID；既有 5001-5135 / IDM_PORT_* 均未改动。
+    { 5141, cmds::Cmd::LayoutParaSpace },
+    { 5142, cmds::Cmd::LayoutIndent },
+    { 5143, cmds::Cmd::LayoutJustify },
+    { 5144, cmds::Cmd::LayoutOverride },
+    { 5145, cmds::Cmd::LayoutOverrideFont },
 };
 
 // 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
@@ -558,7 +565,7 @@ private:
 
     // 菜单栏构建（初始装配与语言切换重建共用同一函数；文案全部 lang::tr()）。
     // 方案 B（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 标签。仅重排菜单归属与顺序，
-    // 所有 ID、命令映射与处理器不变；重排前后可达功能项集合逐项一致。
+    // 既有 ID、命令映射与处理器不变；本次 D7 仅新增 5141-5145（阅读 →「排版」二级）。
     wxMenuBar* build_menu_bar()
     {
         auto* menuFile = new wxMenu();
@@ -569,13 +576,23 @@ private:
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
-        // 阅读：排版调节（13）─ 页布局/阅读模式（7）─ 滚屏/分页/漫画（5）。
+        // 阅读：高频微调（13）─「排版」二级（5）─ 页布局/阅读模式（7）─ 滚屏/分页/漫画（5）。
         auto* menuReading = new wxMenu();
-        // 排版调节平铺（不嵌套，两击内可达）。
+        // 高频排版微调平铺（字号/行距/宽度/缩放/重排，两击内可达）。
         for (const auto& e : kCmdEntries) {
             if (e.cmd >= cmds::Cmd::FontBigger && e.cmd <= cmds::Cmd::Reload)
                 menuReading->Append(e.id, view_label(e.cmd));
         }
+        menuReading->AppendSeparator();
+        // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
+        // 低频参数收进二级，主菜单保持短；勾选态随 g_cfg（见 RefreshMenuChecks）。
+        auto* menuTypeset = new wxMenu();
+        menuTypeset->AppendCheckItem(5141, tr_wx("layout.para_space"));
+        menuTypeset->AppendCheckItem(5142, tr_wx("layout.indent"));
+        menuTypeset->AppendCheckItem(5143, tr_wx("layout.justify"));
+        menuTypeset->AppendCheckItem(5144, tr_wx("layout.override_size"));
+        menuTypeset->AppendCheckItem(5145, tr_wx("layout.override_font"));
+        menuReading->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
         menuReading->AppendSeparator();
         // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
         //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
@@ -691,6 +708,12 @@ private:
         check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.autoScroll.manual_paused());
         check(IDM_PORT_COMIC_RTL, g_cfg.comic_rtl);
         check(IDM_PORT_COMIC_FIT, g_cfg.comic_fit_width);
+        // D7 排版二级子菜单：段距 / 缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
+        check(5141, g_cfg.paragraph_spacing_px > 0);
+        check(5142, g_cfg.first_line_indent_em > 0);
+        check(5143, g_cfg.text_align_justify);
+        check(5144, g_cfg.body_font_override);
+        check(5145, g_cfg.body_font_family_override);
         // E1 阅读视图三模式 + A4 页布局单选组：以 settings.toml [reading_view] 持久态为准
         //（启动期宿主未建也可同步）；漫画 RTL·适宽仅在漫画模式可用（其余置灰）。
         const reading::ReadingViewPrefs vp = reading::ReadingViewPrefs::load();

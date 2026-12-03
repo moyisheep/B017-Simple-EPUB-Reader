@@ -505,6 +505,7 @@ palette.cmd.layout_facing|页布局：双页
 palette.cmd.layout_book|页布局：书籍视图
 palette.cmd.layout_comic|页布局：漫画模式
 menu.reading.continuous|连续显示
+menu.reading.typeset|排版
 palette.cmd.continuous|连续显示
 menu.toc.expand_all|展开全部
 menu.toc.collapse_all|折叠全部

@@ -1,0 +1,315 @@
+// 方案 C 阶段 0：连续滚动章节高度索引（scrollmetrics::BookMetrics）中性回归。
+// 纯内存、无 wx / 零 litehtml：覆盖 prefix/locate 边界、估算单调与 px/字 学习、
+// 实测锚定（内容不动 / 锚点章变矮 local 钳制）、重复实测不抖动、失效回估算。
+// 对应 docs/continuous-scroll-plan-c-2026-12-03.md §2/§4/§5/§7。
+#include "../App/ScrollMetrics.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+
+static int g_check = 0;
+static int g_fail = 0;
+
+static void check(bool ok, const char* expr, int line)
+{
+    ++g_check;
+    if (!ok) {
+        std::printf("FAIL %s:%d: %s\n", __FILE__, line, expr);
+        ++g_fail;
+    }
+}
+#define CHECK(cond) check((cond), #cond, __LINE__)
+
+// 相对容差比较：高度/prefix 均为 float 计算后升到 double，1e-5 相对量足够紧。
+static bool feq(double a, double b)
+{
+    const double scale = std::max(1.0, std::max(std::fabs(a), std::fabs(b)));
+    return std::fabs(a - b) <= 1e-5 * scale;
+}
+
+using scrollmetrics::Anchor;
+using scrollmetrics::BookMetrics;
+using scrollmetrics::ChapterPos;
+using scrollmetrics::MeasureState;
+
+// 空表：total/prefix/height 全 0，locate 返回 index=-1，越界写入静默忽略。
+static void test_empty()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    CHECK(bm.count() == 0);
+    CHECK(feq(bm.total(), 0.0));
+    CHECK(feq(bm.prefix(0), 0.0));
+    CHECK(feq(bm.prefix(-5), 0.0));
+    CHECK(feq(bm.prefix(9), 0.0));
+    CHECK(feq(bm.height(0), 0.0));
+
+    const ChapterPos at = bm.locate(0.0);
+    CHECK(at.spine == -1);
+    CHECK(feq(at.local, 0.0));
+
+    Anchor a{0, 0.0, 0.0};
+    bm.set_measured(0, 100.0f);          // 越界：忽略
+    bm.apply_measurement(0, 100.0f, a);  // 越界：不崩、不动锚点
+    CHECK(bm.count() == 0);
+    CHECK(feq(bm.total(), 0.0));
+    CHECK(feq(a.global, 0.0));
+}
+
+// 单章：估算高度 = chars × fontSize × lineHeight × 0.55；prefix 钳到 [0,n]。
+static void test_single_chapter()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(1, {1000});
+    const float h = 1000.0f * (20.0f * 1.5f * 0.55f);  // 16500
+
+    CHECK(bm.count() == 1);
+    CHECK(feq(bm.estimate(0), h));
+    CHECK(feq(bm.height(0), h));
+    CHECK(feq(bm.chapter(0).height, h));
+    CHECK(bm.chapter(0).spine == 0);
+    CHECK(bm.chapter(0).chars == 1000u);
+    CHECK(bm.chapter(0).imgEpoch == 0u);
+    CHECK(bm.chapter(0).state == MeasureState::Estimated);
+    CHECK(feq(bm.chapter(0).estErr, 1.0));
+
+    CHECK(feq(bm.prefix(0), 0.0));
+    CHECK(feq(bm.prefix(1), h));
+    CHECK(feq(bm.prefix(2), h));   // 越界钳到 count
+    CHECK(feq(bm.prefix(-1), 0.0));
+    CHECK(feq(bm.total(), h));
+
+    const ChapterPos top = bm.locate(0.0);
+    CHECK(top.spine == 0);
+    CHECK(feq(top.local, 0.0));
+
+    const ChapterPos mid = bm.locate(h * 0.5);
+    CHECK(mid.spine == 0);
+    CHECK(feq(mid.local, h * 0.5));
+
+    const ChapterPos end = bm.locate(h);
+    CHECK(end.spine == 0);
+    CHECK(feq(end.local, h));
+
+    const ChapterPos neg = bm.locate(-10.0);
+    CHECK(neg.spine == 0);
+    CHECK(feq(neg.local, 0.0));
+
+    const ChapterPos over = bm.locate(h + 1.0e6);
+    CHECK(over.spine == 0);
+    CHECK(feq(over.local, h));
+}
+
+// 多章：prefix 累加正确；locate 在章界/章内/越界处的二分结果精确。
+static void test_multi_prefix_locate()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(3, {100, 200, 300});  // 1650 / 3300 / 4950
+
+    const double h0 = 1650.0, h1 = 3300.0, h2 = 4950.0;
+    CHECK(feq(bm.prefix(0), 0.0));
+    CHECK(feq(bm.prefix(1), h0));
+    CHECK(feq(bm.prefix(2), h0 + h1));
+    CHECK(feq(bm.prefix(3), h0 + h1 + h2));
+    CHECK(feq(bm.prefix(99), h0 + h1 + h2));
+    CHECK(feq(bm.prefix(-1), 0.0));
+    CHECK(feq(bm.total(), h0 + h1 + h2));
+
+    struct Case { double g; int spine; double local; };
+    const Case cases[] = {
+        { 0.0,     0, 0.0 },
+        { 1649.5,  0, 1649.5 },
+        { 1650.0,  1, 0.0 },        // 章界精确落在下一章顶
+        { 4949.5,  1, 3299.5 },
+        { 4950.0,  2, 0.0 },
+        { 9899.5,  2, 4949.5 },
+        { 9900.0,  2, 4950.0 },     // 末尾 = 末章底
+        { -50.0,   0, 0.0 },        // 负坐标钳到 0
+        { 1.0e9,   2, 4950.0 },     // 超出总高钳到末尾
+    };
+    for (const Case& c : cases) {
+        const ChapterPos p = bm.locate(c.g);
+        CHECK(p.spine == c.spine);
+        CHECK(feq(p.local, c.local));
+    }
+}
+
+// 估算：仅由字符数决定且单调；实测后 px/字 学自 Σh/Σchars（chars>0 的章）。
+static void test_estimate_monotonic_and_learning()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(4, {0, 100, 200, 400});
+
+    CHECK(feq(bm.estimate(0), 10.0));   // 0 字符 = minLine 兜底
+    CHECK(feq(bm.estimate(1), 1650.0));
+    CHECK(bm.estimate(1) < bm.estimate(2));
+    CHECK(bm.estimate(2) < bm.estimate(3));
+    CHECK(feq(bm.height(3), bm.estimate(3)));
+
+    // 实测 100 字章 3000px → px/字 = 30，后续估算随之提高。
+    bm.set_measured(1, 3000.0f);
+    CHECK(bm.chapter(1).state == MeasureState::Measured);
+    CHECK(feq(bm.chapter(1).estErr, 0.0));
+    CHECK(feq(bm.estimate(2), 6000.0));
+    CHECK(feq(bm.estimate(3), 12000.0));
+
+    // estimate() 是纯查询：未测章的已入表高度不因查询漂移（避免滚动条抖动）。
+    CHECK(feq(bm.height(3), 6600.0));
+
+    // 再测一章：Σh/Σchars = (3000+4000)/(100+200)。
+    bm.set_measured(2, 4000.0f);
+    CHECK(feq(bm.estimate(3), 400.0 * (7000.0 / 300.0)));
+
+    // 0 字符章（图片章）不计入 px/字 样本，避免拉高纯文本估算。
+    bm.set_measured(0, 5000.0f);
+    CHECK(feq(bm.estimate(3), 400.0 * (7000.0 / 300.0)));
+}
+
+// 锚定：实测不改变屏幕内容——锚点前章变高则 global 平移，锚点后章变化不动。
+static void test_anchor_content_stable()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(4, {1000, 1000, 1000, 1000});  // 每章估算 16500
+    const double p2 = bm.prefix(2);
+    Anchor a{2, 500.0, p2 + 500.0};
+    const double gAnchor = a.global;
+
+    // 锚点之前的第 0 章实测变高：global 应平移同样增量，local/spine 不动。
+    bm.apply_measurement(0, 20000.0f, a);
+    CHECK(a.spine == 2);
+    CHECK(feq(a.local, 500.0));
+    CHECK(feq(a.global, bm.prefix(2) + 500.0));
+    CHECK(feq(a.global, gAnchor + (20000.0 - 16500.0)));
+
+    ChapterPos p = bm.locate(a.global);
+    CHECK(p.spine == 2);
+    CHECK(feq(p.local, 500.0));
+
+    // 锚点之后的章变化：锚点内容完全不动。
+    const double gBefore = a.global;
+    bm.apply_measurement(3, 9000.0f, a);
+    CHECK(a.spine == 2);
+    CHECK(feq(a.local, 500.0));
+    CHECK(feq(a.global, gBefore));
+
+    p = bm.locate(a.global);
+    CHECK(p.spine == 2);
+    CHECK(feq(p.local, 500.0));
+}
+
+// 锚点章自身变矮：local 钳到新章高；变高/同高则 local 保持。
+static void test_anchor_clamp_on_shrink()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(3, {1000, 1000, 1000});
+
+    Anchor a{1, 10000.0, bm.prefix(1) + 10000.0};
+    bm.apply_measurement(1, 6000.0f, a);   // 16500 → 6000，local 越界
+    CHECK(a.spine == 1);                   // 不跳到下一章
+    CHECK(feq(a.local, 6000.0));
+    CHECK(feq(a.global, bm.prefix(1) + 6000.0));
+
+    Anchor within{1, 1000.0, bm.prefix(1) + 1000.0};
+    bm.apply_measurement(1, 6000.0f, within);  // 同高重复
+    CHECK(feq(within.local, 1000.0));
+    CHECK(feq(within.global, bm.prefix(1) + 1000.0));
+
+    Anchor grew{1, 5000.0, bm.prefix(1) + 5000.0};
+    bm.apply_measurement(1, 20000.0f, grew);   // 变高：local 保持
+    CHECK(feq(grew.local, 5000.0));
+    CHECK(feq(grew.global, bm.prefix(1) + 5000.0));
+    CHECK(feq(bm.height(1), 20000.0));
+}
+
+// 重复回投同一高度：total/prefix/px 字比均不漂移（不重复计入 Σh/Σchars）。
+static void test_repeat_measurement_stable()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(4, {1000, 1000, 1000, 1000});
+
+    bm.set_measured(1, 12345.5f);
+    const double total1 = bm.total();
+    const double p2 = bm.prefix(2);
+    const float est3 = bm.estimate(3);
+
+    bm.set_measured(1, 12345.5f);
+    CHECK(bm.total() == total1);
+    CHECK(bm.prefix(2) == p2);
+    CHECK(bm.estimate(3) == est3);
+
+    Anchor a{2, 321.0, bm.prefix(2) + 321.0};
+    bm.apply_measurement(1, 12345.5f, a);
+    CHECK(bm.total() == total1);
+    CHECK(feq(a.local, 321.0));
+    CHECK(feq(a.global, p2 + 321.0));
+}
+
+// 失效：整表回 Estimated + 初值估算，total 回到打开时的估算总高。
+static void test_invalidate_all()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(3, {100, 200, 300});
+    const double total0 = bm.total();
+    const float e0 = bm.estimate(0);
+    const float e1 = bm.estimate(1);
+    const float e2 = bm.estimate(2);
+
+    bm.set_measured(0, 9000.0f);
+    bm.set_measured(1, 7000.0f);
+    CHECK(bm.chapter(0).state == MeasureState::Measured);
+    CHECK(bm.total() != total0);
+
+    bm.invalidate_all();
+    CHECK(feq(bm.total(), total0));
+    CHECK(feq(bm.height(0), e0));
+    CHECK(feq(bm.height(1), e1));
+    CHECK(feq(bm.height(2), e2));
+    for (int i = 0; i < bm.count(); ++i) {
+        CHECK(bm.chapter(i).state == MeasureState::Estimated);
+        CHECK(feq(bm.chapter(i).estErr, 1.0));
+        CHECK(feq(bm.height(i), bm.estimate(i)));
+    }
+}
+
+// 坏高度（负数 / NaN）：未测章标 Failed 并保留估算高度；已测章不被降级。
+static void test_failed_measurement()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(2, {100, 100});
+    const float h0 = bm.height(0);
+
+    bm.set_measured(0, -1.0f);
+    CHECK(bm.chapter(0).state == MeasureState::Failed);
+    CHECK(feq(bm.height(0), h0));
+    CHECK(feq(bm.total(), 2.0 * h0));
+
+    bm.set_measured(0, std::numeric_limits<float>::quiet_NaN());
+    CHECK(bm.chapter(0).state == MeasureState::Failed);
+    CHECK(feq(bm.height(0), h0));
+
+    bm.set_measured(1, 5000.0f);
+    bm.set_measured(1, -2.0f);
+    CHECK(bm.chapter(1).state == MeasureState::Measured);
+    CHECK(feq(bm.height(1), 5000.0));
+}
+
+int main()
+{
+    test_empty();
+    test_single_chapter();
+    test_multi_prefix_locate();
+    test_estimate_monotonic_and_learning();
+    test_anchor_content_stable();
+    test_anchor_clamp_on_shrink();
+    test_repeat_measurement_stable();
+    test_invalidate_all();
+    test_failed_measurement();
+
+    if (g_fail) {
+        std::printf("scroll_metrics: %d/%d FAIL\n", g_fail, g_check);
+        return 1;
+    }
+    std::printf("scroll_metrics: OK (%d checks)\n", g_check);
+    return 0;
+}

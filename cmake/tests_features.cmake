@@ -100,6 +100,12 @@ target_include_directories(test_system_appearance PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_system_appearance PRIVATE cxx_std_17)
+
+# 方案 C 阶段 0：连续滚动高度索引（纯算法）
+add_executable(test_scroll_metrics src/Tests/test_scroll_metrics.cpp)
+target_link_libraries(test_scroll_metrics PRIVATE core platform)
+target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
+add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
 add_test(NAME system_appearance COMMAND test_system_appearance)
 
 # F15：快捷键帮助汇总（默认/覆盖/禁用）。

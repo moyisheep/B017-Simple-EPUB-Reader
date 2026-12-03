@@ -42,8 +42,24 @@
 #include <map>
 #include <vector>
 
+#include <mutex>
+#include <unordered_map>
+
 namespace litehtml
 {
+    namespace
+    {
+        std::mutex& master_css_mutex()
+        {
+            static std::mutex mtx;
+            return mtx;
+        }
+        std::unordered_map<std::string, css>& master_css_cache()
+        {
+            static std::unordered_map<std::string, css> cache;
+            return cache;
+        }
+    }
 
     namespace
     {
@@ -160,8 +176,24 @@ namespace litehtml
 
         if(master_styles != "")
         {
-            m_master_css.parse_css_stylesheet(master_styles, "", shared_from_this());
-            m_master_css.sort_selectors();
+            // A5-3：master CSS 进程级缓存。master_styles 是固定字符串（litehtml::master_css），
+            // 每章新建文档都要重新词法/语法/选择器排序；缓存后浅拷贝选择器 shared_ptr，
+            // 媒体查询在 apply 阶段按文档各自登记，不随表共享。
+            std::lock_guard<std::mutex> lk(master_css_mutex());
+            auto& cache = master_css_cache();
+            auto it = cache.find(master_styles);
+            if(it == cache.end())
+            {
+                css parsed;
+                parsed.parse_css_stylesheet(master_styles, "", shared_from_this());
+                parsed.sort_selectors();
+                m_master_css = parsed;
+                cache.emplace(master_styles, std::move(parsed));
+            }
+            else
+            {
+                m_master_css = it->second;
+            }
         }
         if(m_mode == quirks_mode)
         {

@@ -138,6 +138,8 @@ add_library(core STATIC
     ${CORE_LITEHTML_SOURCES}
     ${CORE_GUMBO_SOURCES}
     ${CORE_MML2SVG_SOURCES}
+    # 方案 C：连续滚动章节高度索引（std-only 中性模块，单测直编）
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App/ScrollMetrics.cpp
 )
 
 source_group("book" FILES ${CORE_BOOK_SOURCES})

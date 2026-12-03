@@ -507,6 +507,7 @@ palette.cmd.layout_comic|Page Layout: Comic
 tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 
 menu.reading.continuous|Continuous
+menu.reading.typeset|Typography
 palette.cmd.continuous|Continuous
 menu.toc.expand_all|Expand All
 menu.toc.collapse_all|Collapse All
