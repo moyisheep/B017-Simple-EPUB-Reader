@@ -3,6 +3,7 @@
 #include <unordered_map>
 #include <string>
 #include <vector>
+#include "../Core/SelectionModel.h"   // sel::PageTextLine（C 批页族书划选接入，纯 stdlib）
 
 // -------------- 新增数据结构 --------------
 struct OCFItem {
@@ -87,5 +88,12 @@ public:
     // 返回 true 且 w/h>0 表示可用；默认不支持（只增 API，既有派生类无需改动）。
     virtual bool get_fxl_page_size(float& width_px, float& height_px) const {
         width_px = 0.0f; height_px = 0.0f; return false;
+    }
+
+    // C 批划选接入：按页取归一化文本行（矩形 [0,1] 左上原点 + 文本，DjVu TXT zone）。
+    // 返回 false = 该页无 zone 文本数据（划选保持既有空行为）；其余格式默认不支持。
+    virtual bool get_page_text_lines(int page_index,
+                                     std::vector<sel::PageTextLine>& out) const {
+        return false;
     }
 };

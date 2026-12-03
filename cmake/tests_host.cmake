@@ -194,6 +194,7 @@ endif()
 # src/Render/ReadingLayout.cpp 零 wx 依赖，测试直接编入 Skia 后端做像素回归。
 add_executable(test_reading_features
     src/Tests/test_reading_features.cpp
+    src/Core/SelectionModel.cpp   # C 批：DjVu 划选 zone 提取纯函数直测
     src/Render/ReadingLayout.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp

@@ -1,5 +1,6 @@
 #include "SelectionModel.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 
@@ -183,6 +184,118 @@ std::string join_selected_text(const std::vector<std::pair<std::string, bool>>& 
         if (!out.empty() && out.back() != ' ' && !starts_with_punct(text))
             out.push_back(' ');
         out += text;
+    }
+    return out;
+}
+
+// ---- C 批：页族书（DjVu）划选 zone 求交提取 ----
+
+namespace {
+
+// 两侧均为 ASCII 字母/数字（或行尾词与下一行首词相邻）时词间补空格；
+// CJK 词区间直接拼接（中文 TXT zone 词/字块间不留空格）。
+bool latin_tail(const std::string& s)
+{
+    if (s.empty()) return false;
+    const unsigned char c = static_cast<unsigned char>(s.back());
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9');
+}
+bool latin_head(const std::string& s)
+{
+    if (s.empty()) return false;
+    const unsigned char c = static_cast<unsigned char>(s[0]);
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9');
+}
+
+// UTF-8 字符边界步进（用于按 x 比例截取行内字符）。
+void utf8_advance(const std::string& s, size_t& i)
+{
+    if (i >= s.size()) return;
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if ((c & 0xF8) == 0xF0) len = 4;
+    i += len;
+    if (i > s.size()) i = s.size();
+}
+size_t utf8_char_count(const std::string& s)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < s.size(); ++n) utf8_advance(s, i);
+    return n;
+}
+
+} // namespace
+
+std::string extract_zone_text(const std::vector<PageTextLine>& lines,
+                              float nx, float ny, float nw, float nh)
+{
+    if (nw <= 0.0f || nh <= 0.0f || lines.empty()) return {};
+    const float sx1 = nx, sy1 = ny, sx2 = nx + nw, sy2 = ny + nh;
+
+    struct Hit {
+        float y;
+        const PageTextLine* line;
+        float ix1, ix2;
+    };
+    std::vector<Hit> hits;
+    hits.reserve(lines.size());
+    for (const auto& ln : lines) {
+        if (ln.text.empty() || ln.w <= 0.0f || ln.h <= 0.0f) continue;
+        const float iy1 = std::max(sy1, ln.y);
+        const float iy2 = std::min(sy2, ln.y + ln.h);
+        if (iy2 <= iy1) continue;
+        const float ix1 = std::max(sx1, ln.x);
+        const float ix2 = std::min(sx2, ln.x + ln.w);
+        if (ix2 <= ix1) continue;
+        hits.push_back(Hit{ ln.y, &ln, ix1, ix2 });
+    }
+    if (hits.empty()) return {};
+    // 阅读序：行矩形 y 升序（zone 行本身前序序通常已序，排序兜底乱序 zone）。
+    std::sort(hits.begin(), hits.end(),
+              [](const Hit& a, const Hit& b) { return a.y < b.y; });
+
+    std::string out;
+    for (const Hit& h : hits) {
+        const PageTextLine& ln = *h.line;
+        std::string piece;
+        if (!ln.words.empty()) {
+            // 行内按词矩形 x 区间取词。
+            for (const auto& wd : ln.words) {
+                if (wd.text.empty()) continue;
+                const float wx1 = wd.x, wx2 = wd.x + wd.w;
+                if (wx2 <= h.ix1 || wx1 >= h.ix2) continue;
+                if (!piece.empty() && latin_tail(piece) && latin_head(wd.text))
+                    piece.push_back(' ');
+                piece += wd.text;
+            }
+        } else {
+            // 无词级数据：按 x 区间占行宽比例截取字符。
+            const size_t total = utf8_char_count(ln.text);
+            if (total > 0) {
+                float f1 = (h.ix1 - ln.x) / ln.w;
+                float f2 = (h.ix2 - ln.x) / ln.w;
+                f1 = std::max(0.0f, std::min(1.0f, f1));
+                f2 = std::max(0.0f, std::min(1.0f, f2));
+                const size_t c1 = static_cast<size_t>(f1 * static_cast<float>(total) + 0.5f);
+                const size_t c2 = static_cast<size_t>(f2 * static_cast<float>(total) + 0.5f);
+                size_t i = 0, ch = 0, b1 = ln.text.size(), b2 = ln.text.size();
+                while (i < ln.text.size()) {
+                    if (ch == c1) b1 = i;
+                    if (ch == c2) { b2 = i; break; }
+                    utf8_advance(ln.text, i);
+                    ++ch;
+                }
+                if (c2 >= total) b2 = ln.text.size();
+                if (b2 > b1) piece = ln.text.substr(b1, b2 - b1);
+            }
+        }
+        if (piece.empty()) continue;
+        if (!out.empty()) out.push_back('\n');
+        out += piece;
     }
     return out;
 }

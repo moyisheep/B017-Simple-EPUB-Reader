@@ -76,4 +76,22 @@ LinkTarget parse_link(const std::string& href);
 // 段内连续空白折叠为单空格；首尾空白裁剪。与浏览器选区复制口径一致。
 std::string join_selected_text(const std::vector<std::pair<std::string, bool>>& segments);
 
+// ---- C 批：页族书（DjVu）划选接入 ----
+// 页面文本行（TXT zone）：矩形为归一化页面坐标（左上原点，[0,1]），无单位。
+struct PageTextWord {
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    std::string text;
+};
+struct PageTextLine {
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    std::string text;
+    std::vector<PageTextWord> words;   // 词级区域（可选，DjVu TXTa/TXTz 有 WORD 子区时填充）
+};
+
+// 选区（归一化页面矩形 nx/ny/nw/nh）与行矩形求交提取文本：
+// y 优先命中行，按阅读序（y 升序）排列；行内按 words 的 x 区间取词
+//（拉丁词间补空格），无词级数据时按 x 区间比例截取字符；行间 \n 连接。
+std::string extract_zone_text(const std::vector<PageTextLine>& lines,
+                              float nx, float ny, float nw, float nh);
+
 } // namespace sel

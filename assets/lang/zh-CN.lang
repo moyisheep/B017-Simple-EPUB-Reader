@@ -417,6 +417,7 @@ menu.find_full|全书查找(&W)…
 # ---------- L1-b：选区 / 链接导航 ----------
 ui.link.external|外部链接不在书内打开
 ui.link.copied|已复制 %d 字
+ui.toc.djvu.page_index|本书无内置目录，以下为页面索引
 
 # ---------- v2：书签管理 ----------
 bookmark.manager|书签管理…

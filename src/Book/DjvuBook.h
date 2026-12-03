@@ -39,6 +39,14 @@ public:
     // （与 HTML 覆盖层 span 的 id "dj<pageno>i<idx>" 对应，供锚点滚动定位）。
     bool find_text(const std::string& query, int from_page,
                    int& page_out, int& span_idx_out) const;
+
+    // C 批划选接入：按页取 TXT zone 文本行（归一化 [0,1] 左上原点矩形 + 文本）。
+    // 无 zone 数据（has_text_zones=false）或页码越界返回 false。
+    bool get_page_text_lines(int page_index,
+                             std::vector<sel::PageTextLine>& out) const override;
+
+    // 是否存在 NAVM 文档大纲（false = 目录为逐页索引回退，供目录面板插说明行）。
+    bool has_outline() const;
     virtual std::vector<OCFRef>& get_spine() override;
     virtual OCFPackage& get_ocf_package() override;
     virtual bool has_script() override;

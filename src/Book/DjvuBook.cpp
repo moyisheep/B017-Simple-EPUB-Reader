@@ -1639,6 +1639,47 @@ bool DjVuBook::has_css() {
     return false;
 }
 
+// C 批划选接入：当前页 TXT zone 行 → 归一化 [0,1] 左上原点矩形。
+// TXT zone 坐标为左下原点（y 向上），基准 text_zone_w/h（zone 根尺寸，
+// 回退 INFO 尺寸）——与 render_page_html 的百分比换算同口径。
+bool DjVuBook::get_page_text_lines(int page_index,
+                                   std::vector<sel::PageTextLine>& out) const {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    out.clear();
+    if (page_index < 0 || page_index >= static_cast<int>(impl->pages.size()))
+        return false;
+    const DjVuPage& page = impl->pages[static_cast<size_t>(page_index)];
+    if (!page.has_text_zones || page.lines.empty()) return false;
+    const double W = page.text_zone_w > 0 ? page.text_zone_w : page.width;
+    const double H = page.text_zone_h > 0 ? page.text_zone_h : page.height;
+    if (W <= 0 || H <= 0) return false;
+    for (const auto& line : page.lines) {
+        if (line.text.empty()) continue;
+        sel::PageTextLine l;
+        l.x = static_cast<float>(line.x / W);
+        l.y = static_cast<float>((H - line.y - line.h) / H);
+        l.w = static_cast<float>(line.w / W);
+        l.h = static_cast<float>(line.h / H);
+        l.text = line.text;
+        for (const auto& wd : line.words) {
+            if (wd.text.empty()) continue;
+            sel::PageTextWord w;
+            w.x = static_cast<float>(wd.x / W);
+            w.y = static_cast<float>((H - wd.y - wd.h) / H);
+            w.w = static_cast<float>(wd.w / W);
+            w.h = static_cast<float>(wd.h / H);
+            w.text = wd.text;
+            l.words.push_back(std::move(w));
+        }
+        out.push_back(std::move(l));
+    }
+    return !out.empty();
+}
+
+bool DjVuBook::has_outline() const {
+    return !impl->nav_entries.empty();
+}
+
 void DjVuBook::clear() {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->clear();

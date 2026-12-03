@@ -19,6 +19,7 @@
 #include "../Render/SkiaMetrics.h"
 #include "../Platform/Platform.h"
 #include "../Book/EPUBBook.h"
+#include "../Core/SelectionModel.h"   // C 批：DjVu 划选 zone 提取纯函数
 
 #include <miniz/miniz.h>
 
@@ -705,6 +706,94 @@ int main() {
         check(reading::ReadingViewPrefs::load().layout_mode == 3,
               "Out-of-range layout_mode clamps");
         std::filesystem::remove_all(cdir, ec);
+    }
+
+    // ---- C 批：DjVu 划选 zone 求交提取纯函数（sel::extract_zone_text）----
+    {
+        using sel::PageTextLine;
+        using sel::PageTextWord;
+        using sel::extract_zone_text;
+
+        // 两行 zone（归一化左上原点）：整页选区 → y 序拼接，行间 \n。
+        std::vector<PageTextLine> two;
+        {
+            PageTextLine l1; l1.x = 0.1f; l1.y = 0.10f; l1.w = 0.8f; l1.h = 0.04f;
+            l1.text = utf8_of(0x7B2C) + utf8_of(0x4E00) + utf8_of(0x884C); // 第一行
+            PageTextLine l2; l2.x = 0.1f; l2.y = 0.20f; l2.w = 0.8f; l2.h = 0.04f;
+            l2.text = utf8_of(0x7B2C) + utf8_of(0x4E8C) + utf8_of(0x884C); // 第二行
+            two.push_back(l1); two.push_back(l2);
+        }
+        check(extract_zone_text(two, 0.0f, 0.0f, 1.0f, 1.0f) ==
+                  (utf8_of(0x7B2C) + utf8_of(0x4E00) + utf8_of(0x884C) + "\n" +
+                   utf8_of(0x7B2C) + utf8_of(0x4E8C) + utf8_of(0x884C)),
+              "DjVu zone: full-page select joins lines with \\n");
+        check(extract_zone_text(two, 0.0f, 0.15f, 1.0f, 0.2f) ==
+                  (utf8_of(0x7B2C) + utf8_of(0x4E8C) + utf8_of(0x884C)),
+              "DjVu zone: selection on line 2 only picks line 2");
+        check(extract_zone_text(two, 0.0f, 0.5f, 1.0f, 0.2f).empty(),
+              "DjVu zone: selection off lines yields empty text");
+        check(extract_zone_text(two, 0.5f, 0.1f, 0.0f, 0.2f).empty(),
+              "DjVu zone: zero-width selection yields empty text");
+        check(extract_zone_text({}, 0.0f, 0.0f, 1.0f, 1.0f).empty(),
+              "DjVu zone: empty zone data yields empty text");
+
+        // 乱序 zone 行：按 y 升序输出（阅读序）。
+        {
+            std::vector<PageTextLine> rev = two;
+            std::reverse(rev.begin(), rev.end());
+            check(extract_zone_text(rev, 0.0f, 0.0f, 1.0f, 1.0f) ==
+                      (utf8_of(0x7B2C) + utf8_of(0x4E00) + utf8_of(0x884C) + "\n" +
+                       utf8_of(0x7B2C) + utf8_of(0x4E8C) + utf8_of(0x884C)),
+                  "DjVu zone: out-of-order lines sorted by y");
+        }
+
+        // 词级 x 区间取词：拉丁词间补空格。
+        {
+            PageTextLine l; l.x = 0.0f; l.y = 0.0f; l.w = 1.0f; l.h = 0.05f;
+            PageTextWord w1; w1.x = 0.00f; w1.w = 0.30f; w1.h = 0.05f; w1.y = 0.0f;
+            w1.text = "hello";
+            PageTextWord w2; w2.x = 0.35f; w2.w = 0.30f; w2.h = 0.05f; w2.y = 0.0f;
+            w2.text = "world";
+            PageTextWord w3; w3.x = 0.75f; w3.w = 0.25f; w3.h = 0.05f; w3.y = 0.0f;
+            w3.text = "end";
+            l.text = "hello world end";
+            l.words = {w1, w2, w3};
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) == "hello world",
+                  "DjVu zone: word-level x-range crops words with spaces");
+            check(extract_zone_text({l}, 0.0f, 0.0f, 1.0f, 0.05f) == "hello world end",
+                  "DjVu zone: word-level full select keeps all words");
+        }
+
+        // CJK 词块：相邻词无拉丁词尾/词首时不补空格。
+        {
+            PageTextLine l; l.x = 0.0f; l.y = 0.0f; l.w = 1.0f; l.h = 0.05f;
+            PageTextWord w1; w1.x = 0.0f; w1.w = 0.5f; w1.h = 0.05f; w1.y = 0.0f;
+            w1.text = utf8_of(0x4E2D) + utf8_of(0x6587);   // 中文
+            PageTextWord w2; w2.x = 0.5f; w2.w = 0.5f; w2.h = 0.05f; w2.y = 0.0f;
+            w2.text = utf8_of(0x6D4B) + utf8_of(0x8BD5);   // 测试
+            l.text = w1.text + w2.text;
+            l.words = {w1, w2};
+            // 词级取词口径：与选区相交的整个词块入文（同浏览器选区），
+            // CJK 块间无拉丁词尾/词首不补空格。
+            check(extract_zone_text({l}, 0.25f, 0.0f, 0.5f, 0.05f) ==
+                      (utf8_of(0x4E2D) + utf8_of(0x6587) + utf8_of(0x6D4B) + utf8_of(0x8BD5)),
+                  "DjVu zone: CJK word blocks join without space");
+        }
+
+        // 无词级数据：按 x 区间占行宽比例截取字符（UTF-8 边界安全）。
+        {
+            PageTextLine l; l.x = 0.0f; l.y = 0.0f; l.w = 1.0f; l.h = 0.05f;
+            l.text = "0123456789";
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) == "01234",
+                  "DjVu zone: proportional x-crop without word data");
+            std::string cjk10;
+            for (uint32_t i = 0; i < 10; ++i) cjk10 += utf8_of(0x4E00 + i);
+            l.text = cjk10;
+            std::string half;
+            for (uint32_t i = 0; i < 5; ++i) half += utf8_of(0x4E00 + i);
+            check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) == half,
+                  "DjVu zone: proportional x-crop respects UTF-8 boundaries");
+        }
     }
 
     if (g_fail != 0) {

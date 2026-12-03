@@ -199,6 +199,25 @@ int main_impl(const std::vector<std::string>& args) {
                       << " version=" << djvu.get_version()
                       << " page1_png_bytes=" << png.size() << "\n";
         }
+        // C 批划选接入：get_page_text_lines 查询接口。fixture 无 zone 数据时
+        // 返回 false（保持既有空行为）；有 zone 时行矩形必须落在 [0,1] 且带文本。
+        {
+            std::vector<sel::PageTextLine> plines;
+            const bool have = djvu.get_page_text_lines(0, plines);
+            if (have) {
+                assert(!plines.empty());
+                for (const auto& l : plines) {
+                    assert(!l.text.empty());
+                    assert(l.x >= 0.0f && l.x <= 1.0f && l.w >= 0.0f && l.x + l.w <= 1.0f + 1e-3f);
+                    assert(l.y >= 0.0f && l.y <= 1.0f && l.h >= 0.0f && l.y + l.h <= 1.0f + 1e-3f);
+                }
+            }
+            std::vector<sel::PageTextLine> oob;
+            assert(!djvu.get_page_text_lines(-1, oob) && oob.empty());
+            assert(!djvu.get_page_text_lines(99, oob) && oob.empty());
+            std::cout << "[PASS] DJVUBook get_page_text_lines: zone=" << (have ? "yes" : "no")
+                      << " lines=" << plines.size() << "\n";
+        }
     } else {
         std::cout << "[SKIP] DJVUBook (no " << fix << "/sample.djvu)\n";
     }

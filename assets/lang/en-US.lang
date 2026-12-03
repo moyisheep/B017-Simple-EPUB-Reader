@@ -417,6 +417,7 @@ menu.find_full|Search whole book(&W)…
 # ---------- L1-b: selection / link navigation ----------
 ui.link.external|External link (not opened in reader)
 ui.link.copied|Copied %d characters
+ui.toc.djvu.page_index|No embedded outline; items below are a page index
 
 # ---------- v2: bookmark manager ----------
 bookmark.manager|Bookmark Manager…

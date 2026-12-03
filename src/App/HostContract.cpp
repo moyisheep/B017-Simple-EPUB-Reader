@@ -1619,6 +1619,13 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         bool tocTreeBuilt = false;
         if (b->is_paged() && !b->is_fxl()) {
             const auto& pkg = b->get_ocf_package();
+            // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
+            // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
+            if (auto dj = std::dynamic_pointer_cast<DjVuBook>(b);
+                dj && !dj->has_outline()) {
+                g_host.toc->AppendItem(root, tr_label("ui.toc.djvu.page_index"),
+                                       -1, -1, nullptr);
+            }
             if (!pkg.toc.empty()) {
                 std::map<std::string, int> href2spine;
                 for (size_t i = 0; i < spine.size(); ++i)
