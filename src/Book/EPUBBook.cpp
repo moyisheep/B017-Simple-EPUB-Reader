@@ -964,6 +964,13 @@ bool EPUBBook::load(const std::string& epub_path)
     parse_ocf();
     parse_opf();
     parse_encryption();   // F1：混淆字体解密准备（需在 parse_opf 之后取 dc:identifier）
+    // 标准 DRM：OPF/container 明文，仅正文条目密文。此前会"成功"打开并把密文
+    // 交给排版器（整本乱码/空白）；此处明确拒绝，文案可操作。
+    if (m_content_encrypted) {
+        m_error = "此 EPUB 含内容加密（DRM，如 Adobe/掌阅），阅读器无法解密打开";
+        sr_dbg("[EPUB load] reject: content encryption declared");
+        return false;
+    }
     parse_toc();
     sr_dbg("[EPUB load] parsed: rootfile='" + m_ocf_pkg.rootfile + "' spine=" +
           std::to_string(m_ocf_pkg.spine.size()));
@@ -1119,46 +1126,80 @@ void EPUBBook::parse_ocf() {
 void EPUBBook::parse_encryption() {
     m_encrypted.clear();
     m_obf_keys.clear();
+    m_content_encrypted = false;
 
     auto enc = read_zip_locked("META-INF/encryption.xml");
     if (!enc || enc->empty()) return;
 
     tinyxml2::XMLDocument doc;
-    if (doc.Parse((const char*)enc->data(), enc->size()) != tinyxml2::XML_SUCCESS) return;
+    if (doc.Parse((const char*)enc->data(), enc->size()) != tinyxml2::XML_SUCCESS) {
+        sr_dbg("[EPUB enc] XML parse failed");
+        return;
+    }
 
-    // 命名空间前缀不固定（enc:/encryption:），按元素名后缀匹配
+    // 命名空间前缀不固定（enc:/encryption:），且规范元素名是驼峰
+    // EncryptedData / CipherReference——旧实现按小写 encryptedData 精确比较，
+    // 标准 encryption.xml 一条都匹配不到（字体混淆与 DRM 声明全部被静默忽略）。
+    // 统一走"局部名 + ASCII 忽略大小写"。
+    auto ilower = [](const char* s) {
+        std::string out;
+        if (!s) return out;
+        for (const char* p = s; *p; ++p)
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+        return out;
+    };
+    std::vector<std::string> enc_content_uris;   // 非字体算法的加密目标（待判是否正文）
     for (auto* ed = doc.RootElement(); ed; ed = ed->NextSiblingElement())
     {
         for (auto* node = ed->FirstChildElement(); node; node = node->NextSiblingElement())
         {
-            const char* nm = node->Name();
-            if (!nm) continue;
-            std::string name = nm;
-            const size_t edPos = name.rfind("encryptedData");
-            if (edPos == std::string::npos || edPos + std::string("encryptedData").size() != name.size())
+            if (ilower(epubfix::xml_local_name(node->Name()).c_str()) != "encrypteddata")
                 continue;
 
             std::string algorithm, uri;
-            for (auto* ch = node->FirstChildElement(); ch; ch = ch->NextSiblingElement())
-            {
-                const char* cn = ch->Name();
-                if (!cn) continue;
-                std::string cname = cn;
-                if (cname.size() >= 16 &&
-                    cname.compare(cname.size() - 16, 16, "encryptionMethod") == 0) {
+            // CipherReference 在 <CipherData> 里（规范结构），不是 EncryptedData
+            // 的直接子元素；向下递归查找，兼容直接子元素与多层包裹两种写法。
+            auto find_desc = [&](auto&& self, tinyxml2::XMLElement* el,
+                                 const char* want) -> tinyxml2::XMLElement* {
+                for (auto* c = el->FirstChildElement(); c; c = c->NextSiblingElement()) {
+                    if (ilower(epubfix::xml_local_name(c->Name()).c_str()) == want) return c;
+                    if (auto* r = self(self, c, want)) return r;
+                }
+                return nullptr;
+            };
+            for (auto* ch = node->FirstChildElement(); ch; ch = ch->NextSiblingElement()) {
+                const std::string cname = ilower(epubfix::xml_local_name(ch->Name()).c_str());
+                if (cname == "encryptionmethod")
                     algorithm = ch->Attribute("Algorithm") ? ch->Attribute("Algorithm") : "";
-                }
-                const size_t crPos = cname.rfind("CipherReference");
-                if (crPos != std::string::npos &&
-                    crPos + std::string("CipherReference").size() == cname.size()) {
-                    uri = ch->Attribute("URI") ? ch->Attribute("URI") : "";
-                }
             }
-            if (!uri.empty() && !algorithm.empty())
+            if (auto* cr = find_desc(find_desc, node, "cipherreference"))
+                uri = cr->Attribute("URI") ? cr->Attribute("URI") : "";
+            if (!uri.empty() && !algorithm.empty()) {
                 m_encrypted[uri] = algorithm;
+                // 只认两种字体混淆算法；其它（aes128-ctr 等）是真正的内容加密。
+                const bool is_font_obf =
+                    algorithm.find("idpf.org/2008/embedding") != std::string::npos ||
+                    algorithm.find("ns.adobe.com/pdf/enc#RC") != std::string::npos;
+                if (!is_font_obf) enc_content_uris.push_back(uri);
+            }
         }
     }
     if (m_encrypted.empty()) return;
+
+    // 仅当被加密的是 spine 正文条目才判定为不可读 DRM：若只加密了图片/附属
+    // 资源，正文仍可读，"降级显示"比整本拒绝更合理。
+    for (const auto& u : enc_content_uris) {
+        for (const auto& sp : m_ocf_pkg.spine) {
+            auto same = [](const std::string& a, const std::string& b) {
+                if (a == b) return true;
+                return a.size() > b.size() &&
+                       a.compare(a.size() - b.size(), b.size(), b) == 0 &&
+                       a[a.size() - b.size() - 1] == '/';
+            };
+            if (same(sp.href, u) || same(u, sp.href)) { m_content_encrypted = true; break; }
+        }
+        if (m_content_encrypted) break;
+    }
 
     // 密钥：package@unique-identifier 指向的 dc:identifier 文本（去空白）。
     // 实测（2026-11-20，语料 6 本 Adobe #RC 全部验证）：真实书籍的密钥是
@@ -1172,14 +1213,17 @@ void EPUBBook::parse_encryption() {
     const char* uid = pkgEl ? pkgEl->Attribute("unique-identifier") : nullptr;
     if (!uid || !*uid) return;
 
-    for (auto* el = pkgEl->FirstChildElement(); el; el = el->NextSiblingElement())
+    // identifier 在 <metadata> 内，不是 <package> 的直接子元素（旧实现从 package
+    // 直接子元素里找 dc:identifier，永远找不到 → 密钥候选恒空）。
+    auto* metaEl = first_child(pkgEl, "metadata");
+    for (auto* el = metaEl ? metaEl->FirstChildElement() : nullptr; el; el = el->NextSiblingElement())
     {
-        const char* en = el->Name();
-        if (!en) continue;
-        std::string name = en;
-        if (name.size() < 14 || name.compare(name.size() - 14, 14, "dc:identifier") != 0)
-            continue;
-        if (!el->Attribute("id") || uid != el->Attribute("id")) continue;
+        // dc:identifier 的前缀不固定（dc:/dcterms:/无前缀默认命名空间），按局部名比较。
+        if (!el->Name() || epubfix::xml_local_name(el->Name()) != "identifier") continue;
+        // 必须按内容比较：tinyxml2 的 Attribute() 返回各自缓冲区指针，指针相等
+        // 永远不成立（旧写法 uid != el->Attribute("id") 恒真 → 密钥候选恒空 →
+        // 混淆字体一律未解密，正文显示为乱码/方框）。
+        if (!el->Attribute("id") || std::strcmp(uid, el->Attribute("id")) != 0) continue;
         const char* txt = el->GetText();
         if (!txt) break;
         // 去除全部空白字符（规范要求）
@@ -1218,6 +1262,9 @@ void EPUBBook::parse_encryption() {
         }
         break;
     }
+    sr_dbg("[EPUB enc] entries=" + std::to_string(m_encrypted.size()) +
+           " obf_keys=" + std::to_string(m_obf_keys.size()) +
+           " content_drm=" + (m_content_encrypted ? "1" : "0"));
 }
 
 

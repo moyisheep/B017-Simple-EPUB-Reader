@@ -158,6 +158,10 @@ private:
     // （ASCII 直用 + 去 urn:uuid:/连字符 + hex 解码三种形态，解密时按字体魔数自选）
     std::map<std::string, std::string> m_encrypted;
     std::vector<std::string> m_obf_keys;
+    // 内容级加密（非字体混淆算法，如 xmlenc aes128-ctr）→ 无法解密，load 直接
+    // 给出 DRM 文案；旧实现只在 spine/container 损坏时才提示，标准 DRM 书
+    // （OPF 明文、仅正文密文）会解析成功但每章渲染为乱码。
+    bool m_content_encrypted = false;
     void parse_encryption();
 
     // 章节名查询缓存（href -> 最近的目录标签）

@@ -20,6 +20,7 @@
 #include "../Platform/Platform.h"
 #include "../App/PgMath.h"        // 分页设计 B：整页 ±1 步进（pgmath::page_step）
 #include "../Book/EPUBBook.h"
+#include "../Book/FontObfuscation.h"   // 混淆字体解密夹具（IDPF/Adobe XOR）
 #include "../Core/SelectionModel.h"   // C 批：DjVu 划选 zone 提取纯函数
 #include "../Core/TocTreeModel.h"     // A2：目录层级化纯函数（build_parents）
 
@@ -209,6 +210,71 @@ std::string make_prefixed_epub(const std::string& dir) {
         "<head><meta name=\"viewport\" content=\"width=640, height=960\"/></head>"
         "<body><p>PREFIX-CHAPTER-MARKER</p></body></html>";
     mz_zip_writer_add_mem(&z, "OEBPS/ch1.xhtml", xhtml.data(), xhtml.size(), MZ_DEFAULT_LEVEL);
+    mz_zip_writer_finalize_archive(&z);
+    mz_zip_writer_end(&z);
+    return path;
+}
+
+// 加密夹具：默认命名空间 OPF（<identifier> 无前缀）+ 规范驼峰 encryption.xml。
+// drm=true 声明 aes128-ctr（内容加密，load 必须明确拒绝）；否则 IDPF 字体混淆
+// （load 成功且 get_binary 返回解密后的 TTF）。标识符故意用 urn:uuid: 形态，
+// 覆盖"去前缀/去连字符/hex 解码"三种候选密钥之外的 ASCII 直用路径。
+std::string make_encrypted_epub(const std::string& dir, bool drm) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string path = dir + (drm ? "/drm.epub" : "/obf.epub");
+    const std::string ident = "urn:uuid:00112233445566778899aabbccddeeff";
+
+    // 伪 TTF：OTTO 魔数 + 固定填充；按 IDPF 规则 XOR 后写盘（XOR 对称）。
+    std::vector<uint8_t> font(1200, 0x5A);
+    font[0] = 'O'; font[1] = 'T'; font[2] = 'T'; font[3] = 'O';
+    std::vector<uint8_t> fontObf = font;
+    obf::deobfuscate(fontObf, ident, true);
+
+    mz_zip_archive z{};
+    if (!mz_zip_writer_init_file(&z, path.c_str(), 0)) return "";
+    const std::string mimetype = "application/epub+zip";
+    mz_zip_writer_add_mem(&z, "mimetype", mimetype.data(), mimetype.size(), 0);
+    const std::string container = R"XML(<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>)XML";
+    mz_zip_writer_add_mem(&z, "META-INF/container.xml", container.data(), container.size(),
+                           MZ_DEFAULT_LEVEL);
+    const std::string opf = R"XML(<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<identifier id="uid">urn:uuid:00112233445566778899aabbccddeeff</identifier>
+<dc:title>Enc Test</dc:title>
+</metadata>
+<manifest>
+<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+<item id="f1" href="font.otf" media-type="application/vnd.ms-opentype"/>
+</manifest>
+<spine><itemref idref="ch1"/></spine></package>)XML";
+    mz_zip_writer_add_mem(&z, "OEBPS/content.opf", opf.data(), opf.size(), MZ_DEFAULT_LEVEL);
+    const std::string target = drm ? "OEBPS/ch1.xhtml" : "OEBPS/font.otf";
+    const std::string enc = std::string(R"XML(<?xml version="1.0" encoding="UTF-8"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" 
+xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+<enc:EncryptedData>
+<enc:EncryptionMethod Algorithm=")XML") +
+        (drm ? "http://www.w3.org/2001/04/xmlenc#aes128-ctr"
+             : "http://www.idpf.org/2008/embedding") +
+        R"XML("/>)XML" +
+        std::string("<enc:CipherData><enc:CipherReference URI=\"" + target +
+                    "\"/></enc:CipherData>") +
+        std::string(R"XML(
+</enc:EncryptedData>
+</encryption>)XML");
+    mz_zip_writer_add_mem(&z, "META-INF/encryption.xml", enc.data(), enc.size(),
+                           MZ_DEFAULT_LEVEL);
+    const std::string xhtml =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<body><p>ENC-MARKER</p></body></html>";
+    mz_zip_writer_add_mem(&z, "OEBPS/ch1.xhtml", xhtml.data(), xhtml.size(), MZ_DEFAULT_LEVEL);
+    mz_zip_writer_add_mem(&z, "OEBPS/font.otf", fontObf.data(), fontObf.size(), 0);
     mz_zip_writer_finalize_archive(&z);
     mz_zip_writer_end(&z);
     return path;
@@ -588,6 +654,31 @@ int main() {
         std::filesystem::remove_all(dir, ec);
     }
 
+    // ---------------- EPUB 加密声明：字体混淆解密 / DRM 明确拒绝 ----------------
+    // 回归三处旧缺陷：encryption.xml 驼峰元素名不匹配（小写精确比较）、
+    // identifier 指针比较恒真（密钥候选恒空）、无 dc: 前缀时局部名失配。
+    {
+        const std::string dir = plat::temp_dir() + "sr_epub_enc";
+        const std::string obfPath = make_encrypted_epub(dir, false);
+        check(!obfPath.empty(), "EPUB-enc fixture generated");
+        EPUBBook b;
+        check(b.load(obfPath), "EPUB-enc: font-obfuscated book opens");
+        check(b.get_spine().size() == 1, "EPUB-enc: spine parsed");
+        const std::vector<uint8_t> font = b.get_binary("OEBPS/", "font.otf");
+        check(font.size() == 1200 && font[0] == 'O' && font[1] == 'T' &&
+              font[2] == 'T' && font[3] == 'O',
+              "EPUB-enc: <identifier> without dc: prefix yields key and decrypts font");
+
+        const std::string drmPath = make_encrypted_epub(dir, true);
+        check(!drmPath.empty(), "EPUB-drm fixture generated");
+        EPUBBook d;
+        check(!d.load(drmPath), "EPUB-drm: content encryption rejected at load");
+        check(d.get_error().find("加密") != std::string::npos,
+              "EPUB-drm: actionable DRM message instead of garbled text");
+
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
     // ---------------- F5② FXL 相邻两 spine 完整双文档并排 + 离屏槽位像素 ----------------
     {
         // 中性槽位几何：n=4，封面单页偏移，与 F6 漫画 compute_spread 同口径。

@@ -147,15 +147,21 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
     if (need_rebuild) {
         // 显式 kRGBA_8888（不用 N32）：离屏读回契约 = RGBA straight，
         // 且不同平台/构建配置下 N32 可能落到 BGRA（batch26 Linux 实测：R/B 互换）
+        // kOpaque：窗口帧恒为不透明（begin 清成白底，clear_background 再整幅覆盖），
+        // 读回契约同为不透明。旧 kPremul 让 readPixels(kUnpremul) 走 Skia 逐像素
+        // premul→straight 软转换（900x680 实测 ~42ms/帧，占整帧 2/3）；不透明表面
+        // 的读回退化为直接拷贝，语义不变（屏幕/AI 导出均无透明通道需求）。
         m_impl->surface = SkSurfaces::Raster(
-            SkImageInfo::Make(width_, height_, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+            SkImageInfo::Make(width_, height_, kRGBA_8888_SkColorType, kOpaque_SkAlphaType));
         if (!m_impl->surface) return false;
         pixels_.assign(static_cast<std::size_t>(width_) * height_ * 4, 255);
     }
     // begin：每帧重置变换与整幅缓冲（视觉一致）
     SkCanvas* c = m_impl->surface->getCanvas();
     c->restoreToCount(1);
-    c->clear(SK_ColorTRANSPARENT);   // clear_background 随后覆盖整幅
+    // 不透明表面下透明清屏等价于黑色，改为白底：未被 clear_background 覆盖的
+    // 区域与旧实现（pixels_ 预填 255）观感一致。
+    c->clear(SK_ColorWHITE);   // clear_background 随后覆盖整幅
     // P2-1：clear 改变了表面像素，标记读回缓冲脏（重建分支同样落到这里）。
     pixels_dirty_ = true;
     reset_transform();
@@ -766,8 +772,9 @@ void SkiaRenderTarget::sync_pixels() const {
     // 优先“输出即目标格式”：让 Skia 直接读回 kRGBA_8888 + kUnpremul，由 Skia 内部
     // 完成 premul→straight 转换（原生优化），避免本 TU 逐像素除法循环；失败再回退
     // 下方手工 peekPixels 转换（保留旧平台字节序判定，行为兜底）。
+    // 表面为 kOpaque：直接请求不透明读回（无 premul→straight 逐像素转换）。
     const SkImageInfo straight_info =
-        SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+        SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
     if (m_impl->surface->readPixels(straight_info, pixels_.data(),
                                     static_cast<std::size_t>(w) * 4, 0, 0)) {
         pixels_dirty_ = false;
