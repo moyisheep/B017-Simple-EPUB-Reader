@@ -661,6 +661,11 @@ void show_preferences_dialog(int initialPage)
     chkRestore->SetValue(g_cfg.restore_last_tabs);
     chkRestore->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    // 启动自动续读总开关（关闭仅跳过自动续读；MRU 菜单与"继续阅读"不受影响）。
+    auto* chkRemember = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.remember_last_file"));
+    chkRemember->SetValue(g_cfg.remember_last_file);
+    chkRemember->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, 8);
     // F12：文件夹批量导入 + 文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
     // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
@@ -800,6 +805,7 @@ void show_preferences_dialog(int initialPage)
     for (size_t i = 0; i < chkStatusItems.size(); ++i)
         g_cfg.statusbar_items[kStatusItemKeys[i]] = chkStatusItems[i]->GetValue() ? 1 : 0;
     g_cfg.restore_last_tabs = chkRestore->GetValue();
+    g_cfg.remember_last_file = chkRemember->GetValue();
 
     // N3：背景图设置（空路径 = 清除背景图；模式 0/1/2；压暗系数 0..1）。
     g_cfg.bg_image_path = std::string(bgPicker->GetPath().utf8_str());

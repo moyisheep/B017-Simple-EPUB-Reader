@@ -66,6 +66,37 @@ menu.view.scrollbar|Scroll Bar
 menu.view.menubar|Menu Bar
 menu.view.frame_rate|Show Frame Rate
 menu.view.night_mode|Night Mode
+menu.top.file|&File
+menu.top.view|&View
+menu.top.settings|&Settings
+menu.top.tabs|&Tabs
+menu.file.home|Home
+menu.find|&Find
+menu.view.image|&Image Window
+menu.view.shot|&Screenshot
+menu.autoscroll_pause|Auto-scroll Pause (keeps speed)
+menu.reading.two_page|Two-page Mode
+menu.reading.vertical|Vertical Layout
+menu.reading.fxl_dual|FXL Dual-page Sync
+menu.cmd.font_bigger|Bigger Font
+menu.cmd.font_smaller|Smaller Font
+menu.cmd.font_reset|Reset Font Size
+menu.cmd.line_up|More Line Spacing
+menu.cmd.line_down|Less Line Spacing
+menu.cmd.line_reset|Reset Line Spacing
+menu.cmd.width_up|Wider Text
+menu.cmd.width_down|Narrower Text
+menu.cmd.width_reset|Reset Text Width
+menu.cmd.zoom_up|Zoom In
+menu.cmd.zoom_down|Zoom Out
+menu.cmd.zoom_reset|Reset Zoom
+menu.cmd.reload|Re-layout
+menu.settings.globalcss|Global / Book CSS Toggle
+menu.settings.preview|Hover / Click Preview
+menu.settings.typography|Typography Parameters...
+menu.tab.next|Next Tab
+menu.tab.prev|Previous Tab
+menu.tab.close|Close Current Tab
 
 # ---------- Context menu (resource.rc IDR_POPUP; "Choose Font" reuses menu.settings.choose_font) ----------
 popup.copy|Copy
@@ -105,6 +136,7 @@ dlg.prefs.show_statusbar|Show status bar
 dlg.prefs.show_scrollbar|Show scroll bar
 dlg.prefs.autoscroll|Auto-scroll speed (px/s, 0=off)
 dlg.prefs.restore_tabs|Restore previously open tabs on startup
+dlg.prefs.remember_last_file|Remember last opened file (auto-resume at startup)
 dlg.about.body|SimpleReader — Lightweight local e-book reader\r\n\r\nFormats: EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\nRendering: litehtml + Direct2D / DirectWrite\r\nDecoders: MOBI (PalmDOC/HUFF/CDIC), DjVu (BZZ/ZP/JB2/IW44/MMR) — all implemented in-house\r\n\r\nThird-party components:\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\nPositioning: High performance · Fast startup · Lightweight\r\n(F1 opens this page; Ctrl+F finds text; Ctrl+C copies the selection)
 
 # ---------- Open-file dialog (title and filter labels of GetOpenFileName in Tools.cpp) ----------
@@ -145,6 +177,7 @@ status.doc_zoom|Document zoom:
 status.page|Page: 
 status.hover_char|Character under cursor: 
 status.hover_font|, font: 
+status.full_fields|All fields:
 status.frame_rate|FPS: 
 
 # ---------- Find bar button (ViewWindow.cpp) ----------

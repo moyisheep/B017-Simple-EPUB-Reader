@@ -1820,8 +1820,9 @@ void update_status_context()
             segKeys.push_back("page");
         }
         // 空间自适应：窗口窄时 meta 长串被右缘截断（“字段显示不全”根因）。
-        // 按价值从低到高依次丢弃低优先级字段重拼，直到放得下；progress/page 始终保留。
-        // 完整字段列表经状态栏悬浮提示（Ctrl+hover）兜底查看。
+        // 按宽度收益从大到小依次丢弃长字段重拼，直到放得下；位置/进度类关键字段
+        //（页码 page、总进度 progress）与左侧章节始终保留。完整字段列表经状态栏
+        // 悬浮提示（Ctrl+hover）兜底查看。
         auto join_meta = [](const std::vector<wxString>& ss) {
             wxString out;
             for (size_t i = 0; i < ss.size(); ++i) {
@@ -1840,9 +1841,10 @@ void update_status_context()
                 const int rowW = std::max(0, g_host.statusRow->GetClientSize().x);
                 return chapW + metaW + 48 <= rowW;   // 48px ≈ 内边距 + 分隔条余量
             };
-            // 低价值字段先丢：行距 → 文档宽 → 字号 → 阅读时长 → 缩放。
-            const char* dropOrder[] = { "line_height", "doc_width", "font_size",
-                                        "time", "zoom" };
+            // 长字段先丢（宽度收益最大）：阅读时长（带单位串）→ 缩放（长前缀）→
+            // 文档宽 → 字号 → 行距（短值留到最后）。
+            const char* dropOrder[] = { "time", "zoom", "doc_width", "font_size",
+                                        "line_height" };
             for (const char* dk : dropOrder) {
                 if (fits()) break;
                 for (size_t i = 0; i < segKeys.size(); ++i) {
@@ -1858,8 +1860,11 @@ void update_status_context()
     g_host.statusChapter->SetLabel(chapter);
     g_host.statusMeta->SetLabel(meta);
     // Ctrl+hover 悬浮兜底：状态栏被裁剪/任何时候都可查看完整字段列表
-    //（走 schedule_tooltip 统一 Ctrl 门控）。
-    g_host.statusMetaFull = std::string(fullMeta.utf8_str());
+    //（走 schedule_tooltip 统一 Ctrl 门控；提示头文案走 tr()；书外无字段不挂提示）。
+    g_host.statusMetaFull = fullMeta.empty()
+        ? std::string()
+        : std::string(lang::tr("status.full_fields")) + "\n" +
+          std::string(fullMeta.utf8_str());
     if (g_host.statusSep) g_host.statusSep->Show(!meta.empty());
     apply_status_theme();
     apply_status_visibility();
@@ -2246,6 +2251,7 @@ void reading_toggle_two_page() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     g_host.viewPrefs.two_page = !g_host.viewPrefs.two_page;
     g_host.viewPrefs.save();
+    g_cfg.reading_two_page = g_host.viewPrefs.two_page;   // 镜像进 g_cfg：save_global 不回退本节
     g_host.spreadIndex = 0;
     g_host.scroll_y = 0.0f;
     g_host.verticalScrollX = 0.0f;
@@ -2256,6 +2262,7 @@ void reading_toggle_vertical() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     g_host.viewPrefs.vertical = !g_host.viewPrefs.vertical;
     g_host.viewPrefs.save();
+    g_cfg.reading_vertical = g_host.viewPrefs.vertical;   // 镜像进 g_cfg：save_global 不回退本节
     g_host.scroll_y = 0.0f;
     g_host.verticalScrollX = 0.0f;
     if (g_host.verticalFont && g_host.metrics) {
@@ -2271,6 +2278,7 @@ void reading_toggle_fxl_dual() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     g_host.viewPrefs.fxl_dual = !g_host.viewPrefs.fxl_dual;
     g_host.viewPrefs.save();
+    g_cfg.reading_fxl_dual = g_host.viewPrefs.fxl_dual;   // 镜像进 g_cfg：save_global 不回退本节
     render_current_chapter();
 }
 

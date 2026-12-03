@@ -5,12 +5,16 @@
 #include "ReadingLayout.h"
 
 #include "../Platform/Platform.h"
+#include <toml.hpp>   // ReadingViewPrefs 持久化走 settings.toml（toml++，与 AppSettings 同源）
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <system_error>
 
 namespace reading {
 
@@ -562,51 +566,126 @@ SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
 }
 
 // ============================================================
-// ReadingViewPrefs（独立 ini，plat::config_dir）
+// ReadingViewPrefs（settings.toml [reading_view] 节，plat::config_dir）
 // ============================================================
 namespace {
-std::string prefs_path() {
+
+std::string settings_path() {
+    return plat::config_dir() + "settings.toml";
+}
+
+// 遗留独立 ini（迁移源；迁移成功后删除）
+std::string legacy_prefs_path() {
     return plat::config_dir() + "reading_view.ini";
 }
+
+bool read_text_utf8(const std::string& path, std::string& out) {
+    FILE* f = plat::fopen_utf8(path.c_str(), "rb");
+    if (!f) return false;
+    char buf[4096];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+    std::fclose(f);
+    return true;
+}
+
+bool write_text_utf8(const std::string& path, const std::string& data) {
+    FILE* f = plat::fopen_utf8(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    std::fclose(f);
+    return ok;
+}
+
+// 读 + 解析 settings.toml。返回：0=文件缺失（可新建）；1=解析成功；2=损坏
+//（损坏时不得覆写整文件，防止 save() 截断用户其余配置）。
+int load_settings_doc(toml::table& doc) {
+    std::string text;
+    if (!read_text_utf8(settings_path(), text) || text.empty()) return 0;
+    try {
+        doc = toml::parse(text);
+        return 1;
+    }
+    catch (const std::exception&) {
+        return 2;
+    }
+}
+
+void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p) {
+    toml::table rv;
+    rv.insert_or_assign("two_page", p.two_page ? 1 : 0);
+    rv.insert_or_assign("vertical", p.vertical ? 1 : 0);
+    rv.insert_or_assign("fxl_dual", p.fxl_dual ? 1 : 0);
+    doc.insert_or_assign("reading_view", std::move(rv));
+}
+
 }  // namespace
 
 ReadingViewPrefs ReadingViewPrefs::load() {
     ReadingViewPrefs p;
-    FILE* f = plat::fopen_utf8(prefs_path().c_str(), "rb");
-    if (!f) return p;
-    char line[256];
-    while (std::fgets(line, sizeof(line), f)) {
-        std::string s(line);
-        // 去首尾空白/换行。
-        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' ||
-                             s.back() == ' ' || s.back() == '\t')) s.pop_back();
-        size_t eq = s.find('=');
-        if (eq == std::string::npos) continue;
-        std::string k = s.substr(0, eq);
-        std::string v = s.substr(eq + 1);
-        auto trim = [](std::string t) {
-            size_t a = t.find_first_not_of(" \t");
-            size_t b = t.find_last_not_of(" \t");
-            if (a == std::string::npos) return std::string();
-            return t.substr(a, b - a + 1);
-        };
-        k = trim(k); v = trim(v);
-        const bool on = (v == "1" || v == "true" || v == "yes");
-        if (k == "two_page") p.two_page = on;
-        else if (k == "vertical") p.vertical = on;
-        else if (k == "fxl_dual") p.fxl_dual = on;
+    toml::table doc;
+    const int st = load_settings_doc(doc);
+    if (st == 1) {
+        if (const auto* rv = doc["reading_view"].as_table()) {
+            p.two_page = (*rv)["two_page"].value_or<int>(0) != 0;
+            p.vertical = (*rv)["vertical"].value_or<int>(0) != 0;
+            p.fxl_dual = (*rv)["fxl_dual"].value_or<int>(1) != 0;
+            return p;
+        }
     }
-    std::fclose(f);
-    return p;
+    if (st == 2) return p;   // 配置损坏：按默认值，不做迁移（防覆写）
+
+    // 一次性迁移：settings.toml 无 [reading_view] 节时读旧 reading_view.ini，
+    // 值并入 toml 后删除 ini（设置数据文件，位于用户配置目录）。
+    ReadingViewPrefs legacy;
+    bool have_legacy = false;
+    if (FILE* f = plat::fopen_utf8(legacy_prefs_path().c_str(), "rb")) {
+        char line[256];
+        while (std::fgets(line, sizeof(line), f)) {
+            std::string s(line);
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' ||
+                                 s.back() == ' ' || s.back() == '\t')) s.pop_back();
+            size_t eq = s.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = s.substr(0, eq);
+            auto trim = [](std::string t) {
+                size_t a = t.find_first_not_of(" \t");
+                size_t b = t.find_last_not_of(" \t");
+                if (a == std::string::npos) return std::string();
+                return t.substr(a, b - a + 1);
+            };
+            k = trim(k);
+            const bool on = (trim(s.substr(eq + 1)) == "1" ||
+                             trim(s.substr(eq + 1)) == "true" ||
+                             trim(s.substr(eq + 1)) == "yes");
+            if (k == "two_page") { legacy.two_page = on; have_legacy = true; }
+            else if (k == "vertical") { legacy.vertical = on; have_legacy = true; }
+            else if (k == "fxl_dual") { legacy.fxl_dual = on; have_legacy = true; }
+        }
+        std::fclose(f);
+    }
+    if (!have_legacy) return p;
+
+    if (st == 0) doc = toml::table{};
+    put_prefs_section(doc, legacy);
+    std::ostringstream oss;
+    oss << toml::default_formatter(doc);
+    if (write_text_utf8(settings_path(), oss.str())) {
+        std::error_code ec;
+        std::filesystem::remove(plat::fs_path_from_utf8(legacy_prefs_path()), ec);
+    }
+    return legacy;
 }
 
 void ReadingViewPrefs::save() const {
-    FILE* f = plat::fopen_utf8(prefs_path().c_str(), "wb");
-    if (!f) return;
-    std::fprintf(f, "two_page=%d\n", two_page ? 1 : 0);
-    std::fprintf(f, "vertical=%d\n", vertical ? 1 : 0);
-    std::fprintf(f, "fxl_dual=%d\n", fxl_dual ? 1 : 0);
-    std::fclose(f);
+    toml::table doc;
+    const int st = load_settings_doc(doc);
+    if (st == 2) return;   // 损坏：跳过保存（等 settings.toml 修复后由 AppSettings 落盘）
+    if (st == 0) doc = toml::table{};
+    put_prefs_section(doc, *this);
+    std::ostringstream oss;
+    oss << toml::default_formatter(doc);
+    write_text_utf8(settings_path(), oss.str());
 }
 
 } // namespace reading

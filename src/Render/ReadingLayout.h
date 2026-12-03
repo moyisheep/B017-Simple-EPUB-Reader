@@ -6,7 +6,7 @@
 //   F6 双页模式：compute_spread 漫画/PDF 双页并排几何（封面单页偏移 + RTL 顺序）
 //   F18 竖排排版：layout_vertical 中文 vertical-rl 列布局（列从右向左、标点行距）
 //   F5 EPUB FXL：compute_fxl_fit 固定版式原始尺寸缩放（单页/双页联动）
-//   视图偏好：ReadingViewPrefs 独立 ini 持久化（app_settings 属 app/ 域，本批不改）
+//   视图偏好：ReadingViewPrefs 持久化（settings.toml [reading_view] 节）
 //
 // 设计约束：
 //   - 零 wx 依赖、零 litehtml 依赖；F18 的实际像素绘制由宿主/测试经
@@ -255,8 +255,9 @@ SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
 // ------------------------------------------------------------
 // 阅读视图偏好（F6 双页 / F18 竖排 / F5 双页联动）
 //
-// AppSettings（app/ 域）本批不可改，且其 TOML 保存会丢弃未知键，故独立 ini
-// 持久化到 plat::config_dir()/reading_view.ini。F8 速度与 F6 RTL 复用既有
+// 持久化到 settings.toml [reading_view] 节（toml++ 读写，与 AppSettings 同一
+// 配置文件同键；AppSettings 侧镜像同值，保证 save_global 不丢节）。旧独立
+// reading_view.ini 首次 load 时自动迁移并删除。F8 速度与 F6 RTL 复用既有
 // AppSettings.autoscroll_px / comic_rtl（已持久化），不在此重复。
 // ------------------------------------------------------------
 struct ReadingViewPrefs {

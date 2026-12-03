@@ -64,6 +64,37 @@ menu.view.scrollbar|滚动条
 menu.view.menubar|菜单栏
 menu.view.frame_rate|显示 帧率
 menu.view.night_mode|夜间模式
+menu.top.file|文件(&F)
+menu.top.view|视图(&V)
+menu.top.settings|设置(&S)
+menu.top.tabs|标签(&T)
+menu.file.home|回到主页
+menu.find|查找(&F)
+menu.view.image|图片窗(&I)
+menu.view.shot|截图(&S)
+menu.autoscroll_pause|自动滚屏暂停（保留速度）
+menu.reading.two_page|双页模式
+menu.reading.vertical|竖排排版
+menu.reading.fxl_dual|FXL 双页联动
+menu.cmd.font_bigger|字号放大
+menu.cmd.font_smaller|字号缩小
+menu.cmd.font_reset|字号复位
+menu.cmd.line_up|行距加大
+menu.cmd.line_down|行距减小
+menu.cmd.line_reset|行距复位
+menu.cmd.width_up|宽度加大
+menu.cmd.width_down|宽度减小
+menu.cmd.width_reset|宽度复位
+menu.cmd.zoom_up|缩放放大
+menu.cmd.zoom_down|缩放缩小
+menu.cmd.zoom_reset|缩放复位
+menu.cmd.reload|重排
+menu.settings.globalcss|全局 CSS / 书目 CSS 开关
+menu.settings.preview|悬停 / 点击预览
+menu.settings.typography|排版参数…
+menu.tab.next|下一标签
+menu.tab.prev|上一标签
+menu.tab.close|关闭当前标签
 
 # ---------- 右键菜单（resource.rc IDR_POPUP；"选择字体"复用 menu.settings.choose_font） ----------
 popup.copy|复制
@@ -103,6 +134,7 @@ dlg.prefs.show_statusbar|显示状态栏
 dlg.prefs.show_scrollbar|显示滚动条
 dlg.prefs.autoscroll|自动滚屏速度（px/s，0=关）
 dlg.prefs.restore_tabs|记住并恢复上次打开的标签
+dlg.prefs.remember_last_file|记住上次打开的文件（启动自动续读）
 dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n渲染管线：litehtml + Direct2D / DirectWrite\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
 
 # ---------- 对话框：打开文件对话框（Tools.cpp GetOpenFileName 的标题与过滤器标签） ----------
@@ -143,6 +175,7 @@ status.doc_zoom|文档缩放倍数：
 status.page|页：
 status.hover_char|当前指向的文字：
 status.hover_font|, 对应字体：
+status.full_fields|全部字段：
 status.frame_rate|帧率：
 
 # ---------- 查找条按钮（ViewWindow.cpp） ----------

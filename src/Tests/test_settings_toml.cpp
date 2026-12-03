@@ -94,6 +94,11 @@ static void fill_all(AppSettings& s)
     s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
     // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
     s.restore_last_tabs = true;
+    // [general] remember_last_file（启动自动续读总开关）与 [reading_view] 三模式
+    s.remember_last_file = false;
+    s.reading_two_page = true;
+    s.reading_vertical = true;
+    s.reading_fxl_dual = false;
     // P5 [storage]：自定义数据保存位置（含中文/空格路径回环）
     s.data_dir = "D:/Books/SimpleReader 数据";
     // N3 [background]：自定义背景图（含中文路径回环；居中模式；压暗 0.75）
@@ -164,6 +169,11 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     }
     // B3 [session]：标签会话恢复开关原样回环
     CHECK(a.restore_last_tabs == b.restore_last_tabs);
+    // [general] / [reading_view]：启动续读总开关与阅读视图三模式原样回环
+    CHECK(a.remember_last_file == b.remember_last_file);
+    CHECK(a.reading_two_page == b.reading_two_page);
+    CHECK(a.reading_vertical == b.reading_vertical);
+    CHECK(a.reading_fxl_dual == b.reading_fxl_dual);
     // P5 [storage]：自定义数据目录原样回环
     CHECK(a.data_dir == b.data_dir);
     // N3 [background]：背景图路径 / 模式 / 压暗系数原样回环（系数按百分位取整比对）
@@ -204,6 +214,10 @@ static void test_defaults()
     CHECK(a.statusbar_items.size() == 12);
     CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
+    CHECK(a.remember_last_file);            // [general]：默认记住上次打开的文件
+    CHECK(!a.reading_two_page);             // [reading_view]：默认单页
+    CHECK(!a.reading_vertical);
+    CHECK(a.reading_fxl_dual);
     CHECK(a.data_dir.empty());      // P5：默认空串 = 默认数据目录
     CHECK(a.bg_image_path.empty()); // N3：默认无背景图
     CHECK(a.bg_image_mode == 0);    // N3：默认平铺
@@ -340,6 +354,7 @@ static void test_effective_data_dir()
     const std::string sandboxG = sandbox.lexically_normal().generic_string();
 
     // a) SR_SETTINGS_DIR 最高优先（即使 data_dir 已设）
+    set_settings_dir(sandbox);   // 用例自身显式钉住沙盒（此前缺失：依赖前一用例遗留 env）
     AppSettings a;
     a.data_dir = custom.lexically_normal().generic_string();
     bool fb = true;
@@ -356,7 +371,10 @@ static void test_effective_data_dir()
     CHECK(viaCustom == custom.lexically_normal().generic_string() + "/");
 
     // c) 自定义指向已存在文件 → 不可写，fellBack 并回退默认根
-    const fs::path fileAsDir = test_dir("sr_eff_file_as_dir");
+    //    （直接把该路径造成文件：先移除同名目录，ofstream 才能建出文件）
+    const fs::path fileAsDir = fs::temp_directory_path() / "sr_eff_file_as_dir";
+    std::error_code ec;
+    fs::remove_all(fileAsDir, ec);
     {
         std::ofstream f(fileAsDir, std::ios::binary);
         f << 'x';

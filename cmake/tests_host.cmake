@@ -207,6 +207,7 @@ target_include_directories(test_reading_features PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     ${STB_INCLUDE_DIR}
+    ${SR_TOMLPP_INCLUDE_DIR}   # ReadingViewPrefs 持久化走 settings.toml（toml++）
 )
 target_compile_definitions(test_reading_features PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_reading_features PRIVATE core unofficial::skia::skia platform)

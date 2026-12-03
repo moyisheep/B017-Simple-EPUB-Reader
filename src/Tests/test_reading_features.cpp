@@ -8,7 +8,8 @@
 //   F18 layout_vertical：UTF-8 解码、列从右向左、列内自上而下、标点判定；
 //                        经 Skia IRenderTarget 真实绘制并做像素级断言。
 //   F5 compute_fxl_fit：单页/双页等比缩放与居中。
-//   ReadingViewPrefs：独立 ini 持久化 roundtrip（SR_SETTINGS_DIR 隔离）。
+//   ReadingViewPrefs：settings.toml [reading_view] 持久化 roundtrip + 旧
+//                     reading_view.ini 一次性迁移（SR_SETTINGS_DIR 隔离）。
 //
 // 不创建 wxApp / 不依赖 GUI；F18 像素通道走离屏 Skia 后端。
 // ============================================================================
@@ -627,12 +628,33 @@ int main() {
         p.save();
 
         reading::ReadingViewPrefs p2 = reading::ReadingViewPrefs::load();
-        check(p2.two_page && p2.vertical && !p2.fxl_dual, "Prefs ini roundtrip");
+        check(p2.two_page && p2.vertical && !p2.fxl_dual, "Prefs settings.toml roundtrip");
 
         // 损坏/缺键文件不崩溃，回落默认。
         plat::set_env("SR_SETTINGS_DIR", (dir + "_missing").c_str());
         reading::ReadingViewPrefs p3 = reading::ReadingViewPrefs::load();
         check(!p3.two_page && p3.fxl_dual, "Prefs missing file falls back defaults");
+
+        // 旧 reading_view.ini 一次性迁移：无 [reading_view] 节时值并入 settings.toml
+        // 并删除 ini；再读走 toml，不再依赖 ini。
+        const std::string mdir = dir + "_mig";
+        std::filesystem::create_directories(mdir, ec);
+        plat::set_env("SR_SETTINGS_DIR", mdir.c_str());
+        {
+            FILE* f = plat::fopen_utf8((mdir + "/reading_view.ini").c_str(), "wb");
+            if (f) {
+                std::fputs("two_page=1\nvertical=1\nfxl_dual=0\n", f);
+                std::fclose(f);
+            }
+        }
+        reading::ReadingViewPrefs m1 = reading::ReadingViewPrefs::load();
+        check(m1.two_page && m1.vertical && !m1.fxl_dual, "Legacy ini values migrated");
+        check(!std::filesystem::exists(std::filesystem::path(mdir) / "reading_view.ini"),
+              "Legacy ini removed after migration");
+        check(std::filesystem::exists(std::filesystem::path(mdir) / "settings.toml"),
+              "settings.toml created with [reading_view]");
+        reading::ReadingViewPrefs m2 = reading::ReadingViewPrefs::load();
+        check(m2.two_page && m2.vertical && !m2.fxl_dual, "Migrated values reload from toml");
     }
 
     if (g_fail != 0) {

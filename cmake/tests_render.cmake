@@ -149,6 +149,7 @@ target_include_directories(test_vertical_punct PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     ${STB_INCLUDE_DIR}
+    ${SR_TOMLPP_INCLUDE_DIR}   # ReadingLayout.cpp 的 ReadingViewPrefs 走 toml++ 持久化
 )
 target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_vertical_punct PRIVATE core unofficial::skia::skia platform)

@@ -198,6 +198,18 @@ namespace {
         storage.insert_or_assign("data_dir", s.data_dir);
         doc.insert_or_assign("storage", std::move(storage));
 
+        // 启动自动续读总开关（[general] remember_last_file）
+        toml::table general;
+        general.insert_or_assign("remember_last_file", s.remember_last_file ? 1 : 0);
+        doc.insert_or_assign("general", std::move(general));
+
+        // E1：[reading_view] 阅读视图三模式（与 Render 层 ReadingViewPrefs 同节同键）
+        toml::table rview;
+        rview.insert_or_assign("two_page", s.reading_two_page ? 1 : 0);
+        rview.insert_or_assign("vertical", s.reading_vertical ? 1 : 0);
+        rview.insert_or_assign("fxl_dual", s.reading_fxl_dual ? 1 : 0);
+        doc.insert_or_assign("reading_view", std::move(rview));
+
         return doc;
     }
 
@@ -330,6 +342,16 @@ namespace {
         // P5：[storage] 自定义数据保存位置（缺省空串 = 默认目录）
         const auto storage = doc["storage"];
         s.data_dir = storage["data_dir"].value_or<std::string>("");
+
+        // 启动自动续读总开关（缺省开）
+        const auto general = doc["general"];
+        s.remember_last_file = general["remember_last_file"].value_or<int>(1) != 0;
+
+        // E1：[reading_view] 阅读视图三模式（缺省 双页/竖排关、FXL 联动开）
+        const auto rview = doc["reading_view"];
+        s.reading_two_page = rview["two_page"].value_or<int>(0) != 0;
+        s.reading_vertical = rview["vertical"].value_or<int>(0) != 0;
+        s.reading_fxl_dual = rview["fxl_dual"].value_or<int>(1) != 0;
     }
 
 } // anonymous namespace
