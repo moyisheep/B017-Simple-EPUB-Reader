@@ -162,6 +162,43 @@ namespace mobi {
             const size_t cut = (gt == std::string::npos) ? pre.size() : gt + 1;
             html.erase(k, cut);
         }
+
+        // 裸文本形态的 CSS 规则片段（不含 '<'）。正文散文几乎不含 '{'，据此区分。
+        // 也覆盖记录边界切开规则块后、只剩声明与 '}' 的块尾（无 '{'）。
+        bool looksLikeCssRules(const std::string& s) {
+            if (s.find('<') != std::string::npos) return false;
+            if (s.find('{') != std::string::npos)
+                return s.find('}') != std::string::npos ||
+                       s.find(';') != std::string::npos ||
+                       s.find('@') != std::string::npos;
+            return s.find('}') != std::string::npos &&
+                   s.find(':') != std::string::npos &&
+                   s.find(';') != std::string::npos;
+        }
+
+        // 记录边界切在 <style> 内时，下一记录的头部是裸 CSS，会被当正文渲染。
+        void stripLeadingCssResidue(std::string& html) {
+            size_t k = 0;
+            while (k < html.size() && (html[k] == ' ' || html[k] == '\t' ||
+                                       html[k] == '\r' || html[k] == '\n')) ++k;
+            const size_t first_tag = html.find('<', k);
+            if (first_tag == std::string::npos || first_tag == k) return;
+            if (looksLikeCssRules(html.substr(k, first_tag - k)))
+                html.erase(k, first_tag - k);
+        }
+
+        // kindlegen 把书内 flow CSS 以裸文本追加在最后一个标签之后（无 <style> 包裹），
+        // 逐记录成章时会被当正文渲染成可见规则；保守裁掉该尾巴。
+        void stripTrailingCssResidue(std::string& html) {
+            const size_t gt = html.rfind('>');
+            if (gt == std::string::npos) {
+                if (looksLikeCssRules(html)) html.clear();
+                return;
+            }
+            const size_t tail = gt + 1;
+            if (tail >= html.size()) return;
+            if (looksLikeCssRules(html.substr(tail))) html.erase(tail);
+        }
     }
 
     // ==================== 安全读取工具 ====================
@@ -357,6 +394,7 @@ namespace mobi {
         }
 
         extractFlowResources();
+        pruneFlowCssChapters();   // MOBI7/混合 azw：裁掉正文流尾部被当作章节的裸 CSS
         const auto t6 = std::chrono::steady_clock::now();
         setupOCFPackage();
         if (have_indx) {
@@ -870,6 +908,8 @@ namespace mobi {
         if (!m_is_kf8) {
             std::vector<uint8_t> raw;
             if (!decompressRecord(ch.rec_first, raw) || raw.empty()) return {};
+            // 混合记录（HTML + 尾部裸 CSS）：只保留 CSS 起点之前的 HTML 部分。
+            if (ch.content_cut < raw.size()) raw.resize(ch.content_cut);
             std::string text = decodeText(raw.data(), static_cast<uint32_t>(raw.size()));
             body = m_is_plain_text
                 ? "<pre>" + escapeHtml(text) + "</pre>"
@@ -888,6 +928,11 @@ namespace mobi {
             const size_t endpos = static_cast<size_t>(ch.stream_end - base);
             if (endpos <= begin || begin >= full.size()) return {};
             body = full.substr(begin, std::min(endpos, full.size()) - begin);
+
+            // KF8 同样会把书内 flow CSS 以裸文本追加在流末尾：该段多在 </html>
+            // 之后（偶有片段在 CSS 之前）。骨架重建会把片段移进 body，CSS 若
+            // 不先裁掉就会落在 <body> 内被渲染成正文。
+            stripTrailingCssResidue(body);
 
             // KF8 skeleton/fragment 重建（KF8 正文全白的根因）：kindlegen 把每个
             // spine 条目存为 `<html>...<body aid="X"></body></html>` + 真实内容片段，
@@ -914,6 +959,13 @@ namespace mobi {
                 }
             }
             body = rewriteHtml(body);
+        }
+
+        // MOBI7 兜底：flow 枚举漏掉时，仍清掉记录头/尾的裸 CSS 残片，
+        // 避免 CSS 规则作为正文可见文本渲染。
+        if (!m_is_kf8 && !m_is_plain_text) {
+            stripLeadingCssResidue(body);
+            stripTrailingCssResidue(body);
         }
 
         trimLeadingOrphanFragment(body);   // D4：切除章节头部孤儿标签残片
@@ -1488,6 +1540,53 @@ namespace mobi {
             }
         }
         closeCur();
+    }
+
+    // extractFlowResources 之后调用：MOBI7/混合 azw 的书内 flow CSS 以裸文本追加在
+    // 正文记录流末尾。逐记录成章时，混合记录（HTML + CSS）的后半段和其后的纯 CSS
+    // 记录都会被当作章节正文渲染成可见的 CSS 规则。只在尾部收缩：纯 CSS 记录从
+    // 章节表移除，混合记录记下截断点（buildChapterDoc 只保留 HTML 前缀）。
+    void MobiBook::pruneFlowCssChapters() {
+        if (m_is_kf8 || m_chapters.empty() || m_flow_records.empty()) return;
+
+        std::map<uint32_t, uint32_t> cut;   // 混合记录号 → 保留的解压字节数
+        std::map<uint32_t, char> pure_css;  // 整条记录都是 CSS
+        for (const ResRec& r : m_flow_records) {
+            if (r.ext != ".css") continue;
+            if (r.decomp_begin > 0) cut[r.rec_index] = r.decomp_begin;
+            else pure_css[r.rec_index] = 1;
+            for (uint32_t i = r.rec_index + 1; i <= r.rec_last && i > r.rec_index; ++i)
+                pure_css[i] = 1;
+        }
+        if (cut.empty() && pure_css.empty()) return;
+
+        auto tagFreeCss = [&](uint32_t rec) {
+            std::vector<uint8_t> raw;
+            if (!decompressRecord(rec, raw) || raw.empty()) return false;
+            const std::string text = decodeText(raw.data(), static_cast<uint32_t>(raw.size()));
+            return text.find('<') == std::string::npos && looksLikeCssRules(text);
+        };
+
+        // 只裁尾部连续记录，前面章节的 filepos→章节映射不受影响。
+        while (m_chapters.size() > 1 && pure_css.count(m_chapters.back().rec_first)) {
+            if (!tagFreeCss(m_chapters.back().rec_first)) break;
+            m_chapters.pop_back();
+        }
+        if (m_chapters.empty()) return;
+
+        auto it = cut.find(m_chapters.back().rec_first);
+        if (it != cut.end() && it->second > 0) {
+            std::vector<uint8_t> raw;
+            if (decompressRecord(m_chapters.back().rec_first, raw) &&
+                it->second < raw.size()) {
+                const uint8_t* p = raw.data() + it->second;
+                if (std::memchr(p, '<', raw.size() - it->second) == nullptr)
+                    m_chapters.back().content_cut = it->second;
+            }
+        }
+
+        if (m_text_offsets.size() > m_chapters.size() + 1)
+            m_text_offsets.resize(m_chapters.size() + 1);
     }
 
     // 读取跨记录 flow 资源（书内 CSS 区间）：逐记录解压拼接，再按 decomp_begin

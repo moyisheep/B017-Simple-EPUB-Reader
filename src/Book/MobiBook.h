@@ -547,6 +547,7 @@ namespace mobi {
         struct ChapterRec {
             uint32_t rec_first = 0;        // 区间首记录（含）
             uint32_t rec_last = 0;         // 区间末记录（含）；MOBI7 与 rec_first 相同
+            uint32_t content_cut = 0xFFFFFFFF; // MOBI7 混合记录：仅保留解压流前 N 字节（裁掉尾部裸 CSS）
             uint64_t stream_begin = 0;     // KF8：章节起点在拼接解压流中的偏移
             uint64_t stream_end = 0;        // KF8：章节终点（不含）
             bool valid = false;
@@ -648,6 +649,9 @@ namespace mobi {
 
         // ---------- KF8 flow 资源（CSS / 内嵌字体 / SVG / JS） ----------
         void extractFlowResources();
+        // MOBI7/混合 azw：把追加在正文流末尾的裸 CSS 记录从章节表中裁掉
+        //（混合记录记下截断点），避免 CSS 规则被当正文渲染。
+        void pruneFlowCssChapters();
         static bool detectFlowType(const uint8_t* data, size_t len, std::string& ext, std::string& mime);
         // 读取 flow 资源：跨记录区间逐记录解压拼接并按 decomp_begin 切片；
         // 单记录且 decomp_begin==0 的快路径保留在 get_binary 内（原始读 + 魔数防护）。
