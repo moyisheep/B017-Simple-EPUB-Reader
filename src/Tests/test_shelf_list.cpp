@@ -1,5 +1,5 @@
 // G1：书架书目过滤回归（失效路径/空串/重复/目录剔除；与 MRU 去重；顺序保留）。
-#include "../Home/ShelfList.h"
+#include "../App/ShelfList.h"
 
 #include <cstdio>
 #include <filesystem>

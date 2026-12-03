@@ -13,12 +13,12 @@
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 
 #include "../App/AppSettings.h"
-#include "../Stats/ReadingRecorder.h"
+#include "../Book/ReadingRecorder.h"
 #include "../App/Commands.h"       // B2：命令语义层（菜单事件 → cmds::execute）
 #include "../App/PaletteCatalog.h" // A1-2：命令面板中性目录模型
 #include "../App/HostContract.h"   // B2：中性宿主契约（命令面 host::*）
-#include "../Theme/Theme.h"
-#include "../Theme/CustomTheme.h"   // F7：启动首帧前派生自定义三色 token
+#include "../Core/Theme.h"
+#include "../Core/CustomTheme.h"   // F7：启动首帧前派生自定义三色 token
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"      // B7：exe_dir / 平台边界
 #include "../Core/DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）

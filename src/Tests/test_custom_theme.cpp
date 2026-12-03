@@ -1,5 +1,5 @@
 // F7：自定义主题 hex 解析与 token 派生回归（纯内存，无 wx）。
-#include "../Theme/CustomTheme.h"
+#include "../Core/CustomTheme.h"
 
 #include <cstdio>
 #include <string>

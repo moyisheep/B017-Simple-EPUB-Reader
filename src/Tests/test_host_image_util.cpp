@@ -6,7 +6,7 @@
 //   3) paint_source_changed：P2-1 帧去重谓词（首帧/同步计数推进/尺寸变化）。
 // 纯像素与纯函数断言，不创建 wxApp / 不依赖 GUI。
 // ============================================================================
-#include "../UI/HostImageUtil.h"
+#include "../App/HostImageUtil.h"
 
 #include <cstdint>
 #include <cstdio>

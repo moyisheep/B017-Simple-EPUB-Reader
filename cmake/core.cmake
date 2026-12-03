@@ -7,7 +7,7 @@
 # ---------------------------------------------------------------------------
 set(CORE_BOOK_SOURCES
     src/Book/RarUnpack.cpp
-    src/stb_glue/stb_image_impl.cpp
+    src/Engine/stb_image_impl.cpp
     src/Book/DjvuIw44.cpp
 )
 
@@ -175,13 +175,13 @@ endif()
 # 2026-12-01：StatsModel 随统计域归入 src/Stats（源集路径更新，目标名不变）。
 # ---------------------------------------------------------------------------
 add_library(recorder STATIC
-    src/Stats/ReadingRecorder.cpp
-    src/Stats/StatsModel.cpp
+    src/Book/ReadingRecorder.cpp
+    src/Book/StatsModel.cpp
 )
 target_include_directories(recorder
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_link_libraries(recorder
     PUBLIC
@@ -199,15 +199,15 @@ set(SR_RECORDER_TARGET recorder)
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_JS_ENABLED)
     add_library(sr_js STATIC
-        src/JsProto/JsEngine.cpp
-        src/JsProto/JsBindings.cpp
-        src/JsProto/MiniDom.cpp
-        src/JsProto/DomHtml.cpp
-        src/JS/JsChapter.cpp
+        src/Engine/JsEngine.cpp
+        src/Engine/JsBindings.cpp
+        src/Engine/MiniDom.cpp
+        src/Engine/DomHtml.cpp
+        src/Engine/JsChapter.cpp
     )
     target_include_directories(sr_js
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/JS
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     )
     target_link_libraries(sr_js PUBLIC qjs)
     target_compile_features(sr_js PUBLIC cxx_std_20)

@@ -1,5 +1,5 @@
 // F14：章节时长聚合回归（纯内存合并/排序 + 只读库缺失容错）。
-#include "../Stats/ChapterStats.h"
+#include "../Book/ChapterStats.h"
 
 #include <cstdio>
 #include <string>

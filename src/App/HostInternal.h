@@ -9,12 +9,12 @@
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
 #include "../App/AppSettings.h"
-#include "../JS/JsChapter.h"
-#include "../Theme/Theme.h"
-#include "../Math/MathLayout.h"
-#include "../Math/MathRasterSkia.h"
+#include "../Engine/JsChapter.h"
+#include "../Core/Theme.h"
+#include "../Engine/MathLayout.h"
+#include "../Engine/MathRasterSkia.h"
 #include "../Book/MediaFallback.h"
-#include "../Theme/NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
+#include "../Core/NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "../Core/Lang.h"
 #include "AccelDefs.h"
 #include "../Core/FullBookSearch.h"  // A1-1：全书搜索中性引擎
@@ -92,12 +92,12 @@
 #include <cctype>
 
 #include <sqlite3.h>
-#include "../Stats/ReadingRecorder.h"
+#include "../Book/ReadingRecorder.h"
 #include "../Platform/Platform.h"
-#include "../Stats/StatsCsv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）
-#include "../Stats/StatsModel.h"    // 统计中性数据面（Books.db/Time.db 只读聚合，双平台同源）
+#include "../Book/StatsCsv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）
+#include "../Book/StatsModel.h"    // 统计中性数据面（Books.db/Time.db 只读聚合，双平台同源）
 #include "../Core/Tools.h"          // seconds2string / to_lower（纯算法，Linux 可编）
-#include "../Home/HomepageTemplate.h"  // 首页模板占位符注入 + 内置兜底（纯标准库）
+#include "../App/HomepageTemplate.h"  // 首页模板占位符注入 + 内置兜底（纯标准库）
 #include <filesystem>
 
 extern AppSettings g_cfg;

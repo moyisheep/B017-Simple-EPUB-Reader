@@ -2,12 +2,12 @@
 #include "HostInternal.h"
 #include <cctype>
 
-#include "../Stats/ChapterStats.h"   // F14：今日/本周时长只读汇总
+#include "../Book/ChapterStats.h"   // F14：今日/本周时长只读汇总
 #include "../App/ReadingGoals.h"   // F14：目标跨阈值边沿检测
 #include "../App/MruStore.h"       // F12：最近打开 MRU（见 on_record_tick）
-#include "../Theme/Theme.h"           // F7：主题 apply
-#include "../Theme/CustomTheme.h"    // F7：自定义主题派生
-#include "../Theme/SystemAppearance.h" // F7：系统深浅色只读探测
+#include "../Core/Theme.h"           // F7：主题 apply
+#include "../Core/CustomTheme.h"    // F7：自定义主题派生
+#include "../Core/SystemAppearance.h" // F7：系统深浅色只读探测
 
 namespace ui_portable {
 

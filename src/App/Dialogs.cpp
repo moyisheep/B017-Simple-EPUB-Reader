@@ -2,11 +2,11 @@
 #include "HostInternal.h"
 
 #include "HostImageUtil.h"
-#include "../Stats/StatsMarkdown.h"   // F13：统计 Markdown 导出
+#include "../Book/StatsMarkdown.h"   // F13：统计 Markdown 导出
 #include "../App/ReadingGoals.h"    // F14：阅读目标进度模型
-#include "../Stats/ChapterStats.h"   // F14：章节时长聚合只读查询
-#include "../Theme/CustomTheme.h"    // F7：自定义主题派生
-#include "../Theme/SystemAppearance.h" // F7：跟随系统深浅色只读探测
+#include "../Book/ChapterStats.h"   // F14：章节时长聚合只读查询
+#include "../Core/CustomTheme.h"    // F7：自定义主题派生
+#include "../Core/SystemAppearance.h" // F7：跟随系统深浅色只读探测
 #include "../App/ShortcutHelp.h"  // F15：快捷键帮助汇总模型
 #include "../App/FolderScan.h"    // F12：文件夹递归扫描
 #include "../App/FileAssoc.h"     // F12：文件关联脚本生成（只读查询）

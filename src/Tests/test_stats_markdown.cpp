@@ -3,8 +3,8 @@
 //   2) 表格单元格竖线被转义，不破坏列结构；
 //   3) 空 Report 不崩且仍输出表头。
 
-#include "../Stats/StatsMarkdown.h"
-#include "../Stats/StatsCsv.h"
+#include "../Book/StatsMarkdown.h"
+#include "../Book/StatsCsv.h"
 
 #include <cstdio>
 #include <string>

@@ -8,7 +8,7 @@ add_executable(test_pg_math
     src/Tests/test_pg_math.cpp
 )
 target_include_directories(test_pg_math PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_pg_math PRIVATE cxx_std_20)
 add_test(NAME pg_math COMMAND test_pg_math)
@@ -16,11 +16,11 @@ add_test(NAME pg_math COMMAND test_pg_math)
 # F13：统计 Markdown 导出回归（与 CSV 共用 stats_csv::Report 数据面）。
 add_executable(test_stats_markdown
     src/Tests/test_stats_markdown.cpp
-    src/Stats/StatsMarkdown.cpp
-    src/Stats/StatsCsv.cpp
+    src/Book/StatsMarkdown.cpp
+    src/Book/StatsCsv.cpp
 )
 target_include_directories(test_stats_markdown PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_compile_features(test_stats_markdown PRIVATE cxx_std_20)
 add_test(NAME stats_markdown COMMAND test_stats_markdown)
@@ -39,10 +39,10 @@ add_test(NAME reading_goals COMMAND test_reading_goals)
 # F14：章节时长聚合（纯聚合 + 只读 sqlite 容错；链接 recorder 取 sqlite 头/库）。
 add_executable(test_chapter_stats
     src/Tests/test_chapter_stats.cpp
-    src/Stats/ChapterStats.cpp
+    src/Book/ChapterStats.cpp
 )
 target_include_directories(test_chapter_stats PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_link_libraries(test_chapter_stats PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_chapter_stats PRIVATE cxx_std_20)
@@ -51,10 +51,10 @@ add_test(NAME chapter_stats COMMAND test_chapter_stats)
 # F7：自定义主题 hex 解析/token 派生（纯内存）。
 add_executable(test_custom_theme
     src/Tests/test_custom_theme.cpp
-    src/Theme/CustomTheme.cpp
+    src/Core/CustomTheme.cpp
 )
 target_include_directories(test_custom_theme PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_custom_theme PRIVATE cxx_std_20)
@@ -63,10 +63,10 @@ add_test(NAME custom_theme COMMAND test_custom_theme)
 # F7：系统深浅色只读探测冒烟（Windows 注册表只读；非 Windows Unknown）。
 add_executable(test_system_appearance
     src/Tests/test_system_appearance.cpp
-    src/Theme/SystemAppearance.cpp
+    src/Core/SystemAppearance.cpp
 )
 target_include_directories(test_system_appearance PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
 )
 target_compile_features(test_system_appearance PRIVATE cxx_std_20)
 add_test(NAME system_appearance COMMAND test_system_appearance)
@@ -107,10 +107,10 @@ add_test(NAME folder_scan COMMAND test_folder_scan)
 # G1：书架书目过滤（失效/空串/重复/目录剔除；与 MRU 去重）。
 add_executable(test_shelf_list
     src/Tests/test_shelf_list.cpp
-    src/Home/ShelfList.cpp
+    src/App/ShelfList.cpp
 )
 target_include_directories(test_shelf_list PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Home
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_shelf_list PRIVATE cxx_std_20)
 add_test(NAME shelf_list COMMAND test_shelf_list)

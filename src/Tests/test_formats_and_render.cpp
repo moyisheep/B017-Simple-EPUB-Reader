@@ -1,6 +1,6 @@
 #include "../Render/HeadlessRenderer.h"
 #include "../App/AppSettings.h"
-#include "../Theme/Theme.h"
+#include "../Core/Theme.h"
 #include "../Core/Lang.h"
 #include "../Book/TextUtil.h"
 #include "../Platform/Platform.h"

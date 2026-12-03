@@ -1,7 +1,7 @@
 // §5.6：分页 pg_* 视口 zoom 感知口径回归（中性数学面 pg_math，无 wx）。
 // 断言页映射在文档 px 口径下随 zoom 正确缩放：放大后可见文档高变小、总页数增大；
 // 当前页/页顶位置钳制到合法区间。修复前 pg_* 混用物理 px，放大后页数偏小、末尾不可达。
-#include "../UI/PgMath.h"
+#include "../App/PgMath.h"
 
 #include <cmath>
 #include <cstdio>

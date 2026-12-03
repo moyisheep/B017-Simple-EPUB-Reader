@@ -18,8 +18,8 @@
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SkiaBackend.h"
-#include "../Math/MathLayout.h"
-#include "../Math/MathRasterSkia.h"
+#include "../Engine/MathLayout.h"
+#include "../Engine/MathRasterSkia.h"
 
 #include <algorithm>
 #include <cmath>

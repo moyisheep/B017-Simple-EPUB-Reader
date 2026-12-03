@@ -14,11 +14,11 @@ add_test(NAME utf COMMAND test_utf)
 add_executable(test_settings_toml
     src/Tests/test_settings_toml.cpp
     src/App/AppSettings.cpp
-    src/Stats/StatsCsv.cpp
+    src/Book/StatsCsv.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${SR_TOMLPP_INCLUDE_DIR}
 )
@@ -29,10 +29,10 @@ add_test(NAME settings_toml COMMAND test_settings_toml)
 # UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
 add_executable(test_homepage_template
     src/Tests/test_homepage_template.cpp
-    src/Home/HomepageTemplate.cpp
+    src/App/HomepageTemplate.cpp
 )
 target_include_directories(test_homepage_template PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Home
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_homepage_template PRIVATE cxx_std_20)
 add_test(NAME homepage_template COMMAND test_homepage_template)
@@ -97,8 +97,7 @@ add_test(NAME locale_fallback COMMAND test_locale_fallback)
 add_executable(test_recorder_migration
     src/Tests/test_recorder_migration.cpp)
 target_include_directories(test_recorder_migration PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
 target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_recorder_migration PRIVATE cxx_std_20)
@@ -106,18 +105,18 @@ add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
 # jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
 # 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
-if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto/JsBindings.cpp)
+if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine/JsBindings.cpp)
     add_executable(test_jsproto
-        src/JsProto/Main.cpp
-        src/JsProto/MiniDom.cpp
-        src/JsProto/DomHtml.cpp
-        src/JsProto/JsEngine.cpp
-        src/JsProto/JsBindings.cpp
+        src/Engine/Main.cpp
+        src/Engine/MiniDom.cpp
+        src/Engine/DomHtml.cpp
+        src/Engine/JsEngine.cpp
+        src/Engine/JsBindings.cpp
     )
-    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto)
+    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine)
     target_link_libraries(test_jsproto PRIVATE qjs)
     target_compile_features(test_jsproto PRIVATE cxx_std_20)
-    add_test(NAME jsproto COMMAND test_jsproto ${CMAKE_CURRENT_SOURCE_DIR}/src/JsProto/tests)
+    add_test(NAME jsproto COMMAND test_jsproto ${SR_TESTDATA_DIR}/jstests)
     # 瞬态 SEGFAULT 落在定时器/看门狗泵链路（t04/t05）；串行化消除并行调度压力，
     # 单跑偶发仍开放给 js 线跟进（见 docs/tests-count-fuzz-2026-12-01.md §4）。
     set_tests_properties(jsproto PROPERTIES RUN_SERIAL ON TIMEOUT 120)
@@ -145,17 +144,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/Render/SkiaBackend.cpp
         src/Render/SkiaMetrics.cpp
         src/Render/HeadlessRenderer.cpp
-        src/Math/MathLayout.cpp
-        src/Math/MathRasterSkia.cpp
+        src/Engine/MathLayout.cpp
+        src/Engine/MathRasterSkia.cpp
         src/App/AppSettings.cpp
-        src/Stats/StatsCsv.cpp
+        src/Book/StatsCsv.cpp
     )
     target_include_directories(test_linux_book_smoke PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
         ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Stats
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
         ${STB_INCLUDE_DIR}
         ${SR_TOMLPP_INCLUDE_DIR}
@@ -175,10 +174,10 @@ endif()
 if(SIMPLEADER_BUILD_WX)
     add_executable(test_host_image_util
         src/Tests/test_host_image_util.cpp
-        src/UI/HostImageUtil.cpp
+        src/App/HostImageUtil.cpp
     )
     target_include_directories(test_host_image_util PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/App
     )
     if(NOT WIN32)
         target_include_directories(test_host_image_util PRIVATE ${wxWidgets_INCLUDE_DIRS})
@@ -199,12 +198,12 @@ add_executable(test_reading_features
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
-    src/Math/MathLayout.cpp
-    src/Math/MathRasterSkia.cpp
+    src/Engine/MathLayout.cpp
+    src/Engine/MathRasterSkia.cpp
 )
 target_include_directories(test_reading_features PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     ${STB_INCLUDE_DIR}
@@ -233,7 +232,7 @@ add_executable(test_generation_gate
 )
 target_compile_features(test_generation_gate PRIVATE cxx_std_20)
 target_include_directories(test_generation_gate PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 add_test(NAME generation_gate COMMAND test_generation_gate)
 
@@ -244,7 +243,7 @@ add_executable(test_count_consistency
 )
 target_include_directories(test_count_consistency PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/UI
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_count_consistency PRIVATE cxx_std_20)
 add_test(NAME count_consistency COMMAND test_count_consistency)

@@ -4,7 +4,7 @@
 // 测试目录经 SR_SETTINGS_DIR 隔离；旧 INI 迁移链路已退役，TOML 为唯一配置源。
 
 #include "../App/AppSettings.h"
-#include "../Stats/StatsCsv.h"
+#include "../Book/StatsCsv.h"
 #include "../Platform/Platform.h"
 
 #include <cstdio>

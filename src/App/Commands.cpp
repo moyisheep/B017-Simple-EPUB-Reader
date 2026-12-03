@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
-#include "../Theme/Theme.h"
+#include "../Core/Theme.h"
 #include "HostContract.h"   // B2：命令面经中性宿主契约（host::*），不直连平台宿主
 #include "../Core/Lang.h"
 

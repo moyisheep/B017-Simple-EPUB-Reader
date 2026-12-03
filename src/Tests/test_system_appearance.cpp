@@ -1,6 +1,6 @@
 // F7：系统深浅色只读探测冒烟（Windows 读注册表；非 Windows 返回 Unknown）。
 // 不写注册表；仅校验返回枚举合法且 is_dark 与 detect 一致。
-#include "../Theme/SystemAppearance.h"
+#include "../Core/SystemAppearance.h"
 
 #include <cstdio>
 

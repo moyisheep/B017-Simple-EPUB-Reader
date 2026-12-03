@@ -10,10 +10,10 @@
 // 沙箱不注册文件/网络/进程绑定；脚本错误不致命，阅读器继续渲染。
 #include "JsChapter.h"
 
-#include "../JsProto/DomHtml.h"
-#include "../JsProto/JsBindings.h"
-#include "../JsProto/JsEngine.h"
-#include "../JsProto/MiniDom.h"
+#include "../Engine/DomHtml.h"
+#include "../Engine/JsBindings.h"
+#include "../Engine/JsEngine.h"
+#include "../Engine/MiniDom.h"
 
 #include <algorithm>
 #include <cctype>

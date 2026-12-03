@@ -7,10 +7,10 @@
 # KaTeX 批：MathML → TeX 最小子集转换器回归（纯标准库，无外部依赖）。
 add_executable(test_mathml_to_tex
     src/Tests/test_mathml_to_tex.cpp
-    src/Math/MathMlToTex.cpp
+    src/Engine/MathMlToTex.cpp
 )
 target_include_directories(test_mathml_to_tex PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
 )
 target_compile_features(test_mathml_to_tex PRIVATE cxx_std_20)
 add_test(NAME mathml_to_tex COMMAND test_mathml_to_tex)
@@ -62,17 +62,17 @@ add_executable(test_formats_and_render
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
-    src/Theme/Theme.cpp
-    src/Math/MathLayout.cpp
-    src/Math/MathRasterSkia.cpp
+    src/Core/Theme.cpp
+    src/Engine/MathLayout.cpp
+    src/Engine/MathRasterSkia.cpp
 )
 target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App          # app_settings.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Theme        # theme.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core        # theme.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core        # lang.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform     # platform.h（test 引用的跨平台工具头）
     ${STB_INCLUDE_DIR}
 )

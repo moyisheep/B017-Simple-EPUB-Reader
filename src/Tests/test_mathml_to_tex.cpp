@@ -3,7 +3,7 @@
 //   2) 嵌套结构分组正确
 //   3) 超子集标签降级为纯文本并计数，不崩
 //   4) 空 / 非法输入不崩，ok=false
-#include "../Math/MathMlToTex.h"
+#include "../Engine/MathMlToTex.h"
 
 #include <cstdio>
 #include <string>

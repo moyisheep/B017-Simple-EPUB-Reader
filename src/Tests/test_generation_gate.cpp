@@ -2,7 +2,7 @@
 // 覆盖：初始代际、next 单调递增、仅最新代际非过期、invalidate 作废在途令牌、
 // 并发派发令牌互不相同且无丢失。
 #define NOMINMAX
-#include "../UI/GenerationGate.h"
+#include "../App/GenerationGate.h"
 
 #include <cstdio>
 #include <cstdint>

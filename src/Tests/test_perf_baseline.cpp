@@ -20,7 +20,7 @@
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
 #include "../App/AppSettings.h"
-#include "../Theme/Theme.h"
+#include "../Core/Theme.h"
 #include "../Book/TextUtil.h"
 
 #include <stb_image.h>

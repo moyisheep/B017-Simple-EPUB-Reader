@@ -5,7 +5,7 @@
 //     重启查询清空旧结果、完成后步进不重复累计。
 #define NOMINMAX
 #include "../Core/FullBookSearch.h"
-#include "../UI/NavSelectionCount.h"
+#include "../App/NavSelectionCount.h"
 
 #include <cstdio>
 #include <cstdint>
