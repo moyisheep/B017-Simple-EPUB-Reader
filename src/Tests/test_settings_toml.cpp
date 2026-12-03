@@ -92,6 +92,9 @@ static void fill_all(AppSettings& s)
     s.keys["tab_close"] = "";        // 空串 = 禁用
     s.keys["open"] = "Ctrl+P";
     s.keys["nav_back"] = "Alt+Left;Ctrl+[";   // 多手势
+    // A2 [toc_state]：按书目录展开节点（哈希键 + UTF-8 id 数组回环）
+    s.toc_state["1a2b3c4d5e6f7890"] = { "OEBPS/chapter1.xhtml", "OEBPS/chapter2.xhtml#s1" };
+    s.toc_state["0f0f0f0f0f0f0f0f"] = { "第一章" };
     // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
     s.restore_last_tabs = true;
     // [general] remember_last_file（启动自动续读总开关）与 [reading_view] 三模式
@@ -167,6 +170,8 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
         const auto it = b.keys.find(k);
         CHECK(it != b.keys.end() && it->second == v);
     }
+    // A2 [toc_state]：按书展开节点集合原样回环
+    CHECK(a.toc_state == b.toc_state);
     // B3 [session]：标签会话恢复开关原样回环
     CHECK(a.restore_last_tabs == b.restore_last_tabs);
     // [general] / [reading_view]：启动续读总开关与阅读视图三模式原样回环
@@ -211,9 +216,10 @@ static void test_defaults()
     CHECK(a.document_width == 600);
     CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);
-    CHECK(a.statusbar_items.size() == 12);
+    CHECK(a.statusbar_items.size() == 13);   // 含 page（页码纳入 visible 体系）
     CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
+    CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）
     CHECK(a.remember_last_file);            // [general]：默认记住上次打开的文件
     CHECK(!a.reading_two_page);             // [reading_view]：默认单页
     CHECK(!a.reading_vertical);

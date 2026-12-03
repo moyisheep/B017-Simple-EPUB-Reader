@@ -635,6 +635,8 @@ void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p) {
     rv.insert_or_assign("two_page", p.two_page ? 1 : 0); // A2：过渡期双写（镜像 layout_mode!=0）
     rv.insert_or_assign("vertical", p.vertical ? 1 : 0);
     rv.insert_or_assign("fxl_dual", p.fxl_dual ? 1 : 0);
+    // 分页设计 B：连续/分页正交布尔轴（缺键迁移见 load()）。
+    rv.insert_or_assign("continuous", p.continuous ? 1 : 0);
     doc.insert_or_assign("reading_view", std::move(rv));
 }
 
@@ -662,6 +664,14 @@ ReadingViewPrefs ReadingViewPrefs::load() {
             }
             p.vertical = (*rv)["vertical"].value_or<int>(0) != 0;
             p.fxl_dual = (*rv)["fxl_dual"].value_or<int>(1) != 0;
+            // 分页设计 B：continuous 缺键（旧配置）按 A2 惯例从旧 [view] page_mode
+            // 派生（0=连续→true，1=分页→false）；有键则以新键为准。
+            if (const auto cv = (*rv)["continuous"].value<int>()) {
+                p.continuous = (*cv != 0);
+            } else {
+                const auto* view = doc["view"].as_table();
+                p.continuous = (view ? (*view)["page_mode"].value_or<int>(0) : 0) == 0;
+            }
             p.sync_derived();
             return p;
         }
@@ -715,6 +725,56 @@ ReadingViewPrefs ReadingViewPrefs::load() {
         std::filesystem::remove(plat::fs_path_from_utf8(legacy_prefs_path()), ec);
     }
     return legacy;
+}
+
+// ============================================================
+// 分页设计 B：单页严格分离 / 连续页带几何
+// ============================================================
+PageViewFit compute_single_page_view(float page_w, float page_h,
+                                     float view_w, float view_h,
+                                     float margin) {
+    PageViewFit r;
+    const float m = std::max(0.0f, margin);
+    const float avail_w = std::max(1.0f, view_w - 2.0f * m);
+    const float avail_h = std::max(1.0f, view_h - 2.0f * m);
+    const float pw = std::max(1.0f, page_w);
+    const float ph = std::max(1.0f, page_h);
+    r.scale = std::min(avail_w / pw, avail_h / ph);   // contain：整页可见不裁剪
+    r.w = pw * r.scale;
+    r.h = ph * r.scale;
+    // 在完整视口内居中（页小于视口时四周留白由背景填充，SumatraPDF 单页口径）。
+    r.x = (view_w - r.w) * 0.5f;
+    r.y = (view_h - r.h) * 0.5f;
+    return r;
+}
+
+ContinuousStrip compute_continuous_strip(const std::vector<float>& page_heights) {
+    ContinuousStrip s;
+    s.pages.reserve(page_heights.size());
+    float y = 0.0f;
+    for (float h : page_heights) {
+        const float hh = std::max(0.0f, h);   // 0 高页不产生空隙，边界仍严格相接
+        s.pages.push_back(ContinuousPage{ y, hh });
+        y += hh;
+    }
+    s.total_height = y;
+    return s;
+}
+
+int continuous_page_at(const ContinuousStrip& strip, float y) {
+    if (strip.pages.empty()) return 0;
+    if (y <= 0.0f) return 0;
+    for (size_t i = 0; i < strip.pages.size(); ++i) {
+        const ContinuousPage& p = strip.pages[i];
+        if (y < p.top + p.height) return static_cast<int>(i);
+    }
+    return static_cast<int>(strip.pages.size()) - 1;
+}
+
+float continuous_page_top(const ContinuousStrip& strip, int index) {
+    if (strip.pages.empty()) return 0.0f;
+    const int i = std::clamp(index, 0, static_cast<int>(strip.pages.size()) - 1);
+    return strip.pages[i].top;
 }
 
 void ReadingViewPrefs::save() const {

@@ -253,6 +253,49 @@ SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
                                 int spread_index, float gap = 10.0f);
 
 // ------------------------------------------------------------
+// 分页设计 B：单页严格分离 / 连续页带（两轴组合的中性几何；零 wx/litehtml 依赖）
+//
+// 页布局四模式（layout_mode）与翻页轴（[reading_view] continuous 布尔键）正交，
+// 组合语义固定如下（旧 [view] page_mode 只作镜像：continuous=0→1、=1→0）：
+//   layout_mode=0 Single：本节几何生效，上方三条 spread 通道全部不激活。
+//     - continuous=false Paged → compute_single_page_view：当前页 contain 居中适配视口，
+//       视口只含这一页（相邻页不绘制、背景填留白），翻页 ±1 页（spine）。
+//     - continuous=true Continuous → compute_continuous_strip：所有页按文档高度纵向
+//       无缝堆叠（top[i+1]==top[i]+height[i]），可连续滚动跨页。
+//   layout_mode=1/2/3 Facing/Book/Comic：仍走上方 compute_spread /
+//     compute_fxl_spread 双页通道（含封面偏移/RTL/适宽派生），不读本节几何；
+//     continuous 只决定整 spread 定位还是连续滚动（宿主既有行为，语义不变）。
+// 页族书（CBZ/CBR/PDF/DjVu）每 spine = 一页；流式书单页仍按视口高切页。
+// ------------------------------------------------------------
+// 单页 contain 适配：返回页在视口中的矩形（DIP）。margin 只在可用区内限制缩放，
+// 页始终在完整视口内居中；保证 x>=0 && y>=0 && x+w<=view_w && y+h<=view_h。
+struct PageViewFit {
+    float scale = 1.0f;   // 页原始尺寸 → 视口缩放（contain，不裁剪）
+    float x = 0.0f;       // 视口内页矩形左上角
+    float y = 0.0f;
+    float w = 0.0f;       // 视口内页矩形尺寸
+    float h = 0.0f;
+};
+PageViewFit compute_single_page_view(float page_w, float page_h,
+                                     float view_w, float view_h,
+                                     float margin = 0.0f);
+
+// 连续页带：页按顺序自上而下无缝堆叠，相邻页边界无空隙（gap 恒 0）。
+struct ContinuousPage {
+    float top = 0.0f;     // 文档纵向坐标（0 基）
+    float height = 0.0f;  // 该页在条带中的高度
+};
+struct ContinuousStrip {
+    std::vector<ContinuousPage> pages;
+    float total_height = 0.0f;
+};
+ContinuousStrip compute_continuous_strip(const std::vector<float>& page_heights);
+// 文档 y 落在第几页（0 基；负 y→0，越过末页→末页索引）。
+int continuous_page_at(const ContinuousStrip& strip, float y);
+// 第 index 页顶部的文档 y（越界钳到首/末页）。
+float continuous_page_top(const ContinuousStrip& strip, int index);
+
+// ------------------------------------------------------------
 // 阅读视图偏好（F6 双页 / F18 竖排 / F5 双页联动 / 分页设计 A1 页布局四模式）
 //
 // 持久化到 settings.toml [reading_view] 节（toml++ 读写，与 AppSettings 同一
@@ -274,6 +317,13 @@ struct ReadingViewPrefs {
     // 过渡期双写镜像：启动/保存时由 layout_mode 派生（= layout_mode != 0）。
     // 存量读取路径（诊断/测试）继续可用；新代码请用 two_page_active()。
     bool two_page = false;
+
+    // 分页设计 B：连续/分页正交布尔轴（settings.toml [reading_view] continuous）。
+    // false=分页（一页一屏严格分离）；true=连续（滚动渲染、页连续排布）。
+    // 与四模式自由组合：Single+Paged=SumatraPDF 单页，Single+Continuous=连续页带。
+    // 缺键时 A2 迁移从旧 [view] page_mode 派生（0→continuous）；新档默认 false。
+    bool continuous = false;
+    bool paged() const { return !continuous; }
 
     // A1 派生：三 spread 通道共用的双页总开关（Facing/Book/Comic 均为双页类）。
     bool two_page_active() const { return layout_mode != 0; }

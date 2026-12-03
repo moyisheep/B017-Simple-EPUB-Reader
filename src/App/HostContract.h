@@ -44,6 +44,8 @@ struct Contract {
     std::function<bool()>          is_book_loaded;
     // 分页设计 A1：页布局四模式切换（0=单页 1=双页 Facing 2=书籍视图 3=漫画）。
     std::function<void(int)>       set_layout_mode;
+    // 分页设计 B：连续/分页正交布尔轴（与四模式自由组合）。
+    std::function<void(bool)>      set_continuous;
 
     // ---- 标签实例 API（B5：中性契约面；Win 适配器委托 TabManager，
     //      Linux 适配器对接快照式标签存储。返回值语义对齐 RenderHost.h） ----
@@ -129,6 +131,10 @@ inline bool is_book_loaded()
 inline void set_layout_mode(int mode)
 {
     if (contract_ref().set_layout_mode) contract_ref().set_layout_mode(mode);
+}
+inline void set_continuous(bool on)
+{
+    if (contract_ref().set_continuous) contract_ref().set_continuous(on);
 }
 
 // ================= 标签实例 API（B5；空槽位返回安全兜底） =================

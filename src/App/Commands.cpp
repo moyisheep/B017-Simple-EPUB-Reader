@@ -69,18 +69,25 @@ bool execute(Cmd c)
     case Cmd::ComicRtl:      g_cfg.comic_rtl = !g_cfg.comic_rtl;        g_cfg.save_global(); return true;
     case Cmd::ComicFitWidth: g_cfg.comic_fit_width = !g_cfg.comic_fit_width; g_cfg.save_global(); return true;
 
-    case Cmd::ViewPaged:
-        g_cfg.page_mode = g_cfg.page_mode ? 0 : 1;
+    case Cmd::ViewPaged: {
+        // 分页设计 B：旧 Ctrl+P 勾选与新 continuous 键同源，避免两轴漂移。
+        const bool target = !g_cfg.reading_continuous;
+        host::set_continuous(target);
+        g_cfg.reading_continuous = target;   // 宿主未注册槽位时仍同步镜像
+        g_cfg.page_mode = target ? 0 : 1;
         g_cfg.save_global();
         if (s_ui.doc_reload) s_ui.doc_reload();
         if (s_ui.refresh_doc_view) s_ui.refresh_doc_view();
         return true;
+    }
 
     // ---------- 分页设计 A1：页布局四模式（宿主 setter 负责派生/落盘/重排） ----------
     case Cmd::LayoutSingle:   host::set_layout_mode(0); return true;
     case Cmd::LayoutFacing:   host::set_layout_mode(1); return true;
     case Cmd::LayoutBookView: host::set_layout_mode(2); return true;
     case Cmd::LayoutComic:    host::set_layout_mode(3); return true;
+    // 分页设计 B：连续显示 = 布尔轴翻转（四模式不变，单选组互不干扰）。
+    case Cmd::ViewContinuous: host::set_continuous(!g_cfg.reading_continuous); return true;
 
     // ---------- 内容开关（落盘与否与原 case 体一致） ----------
     case Cmd::ToggleCss:

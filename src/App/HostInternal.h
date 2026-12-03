@@ -213,6 +213,7 @@ void pg_goto_page(int n);
 void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态
 void reading_prefs_reload();
 void reading_set_layout_mode(int mode);   // A1：页布局四模式 0=单页 1=双页 2=书籍视图 3=漫画
+void reading_set_continuous(bool on);     // B：连续/分页正交轴（settings.toml [reading_view] continuous）
 void reading_toggle_two_page();
 void reading_toggle_vertical();
 void reading_toggle_fxl_dual();
@@ -688,8 +689,10 @@ private:
 
 class TocItemData : public wxTreeItemData {
 public:
-    explicit TocItemData(int idx) : spine_idx(idx) {}
+    explicit TocItemData(int idx, const std::string& k = {}) : spine_idx(idx), key(k) {}
     int spine_idx = 0;
+    // A2：展开状态稳定 id（np.href 优先，缺则 label）；跨开书重建保持一致。
+    std::string key;
 };
 
 class BookDropTarget final : public wxFileDropTarget {
@@ -1077,6 +1080,9 @@ struct HostState {
     // 页族书（DjVu/PDF/漫画）toc 树模式：spine → 目录项映射（spine 项数 ≠ 树
     // 节点数，按 spine 查高亮；越界/未映射 = 树中无此章条目，不高亮）。
     std::vector<wxTreeItemId> tocBySpine;
+    // A2：目录展开状态按书记忆。tocStateBookPath = 当前树的书路径；
+    // 切书/退出时由 flush_toc_state() 扫描树收集展开节点写入 g_cfg.toc_state。
+    std::string tocStateBookPath;
     bool suppressTocEvent = false;
     // 状态栏完整 meta 字段串（空间自适应裁剪前的全量）：Ctrl+hover 悬浮兜底查看。
     std::string statusMetaFull;
@@ -1149,6 +1155,9 @@ struct HostState {
     float zoom = 1.0f;
     // 版心水平居中偏移（文档坐标，已除 zoom）；窄窗（画布宽 ≤ 版心宽）时为 0。
     float offset_x_doc = 0.0f;
+    // 分页设计 B：Single 单页居中适配时的垂直居中偏移（文档坐标，已除 zoom）；
+    // 其他模式恒 0。on_paint 以 -scroll_y + offset_y_doc 作为文档绘制 y 原点。
+    float offset_y_doc = 0.0f;
 
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
@@ -1268,6 +1277,14 @@ struct HostState {
     int fxlDocOtherSpine = -1;
     int fxlDocOtherLayoutW = 0;
     const void* fxlDocOtherBook = nullptr;
+
+    // 分页设计 B：Single + Continuous 页族书连续页带——相邻下一页文档缓存，
+    // 使当前页与下一页可同时出现在视口（页边界无缝相接）。
+    litehtml::document::ptr contNextDoc;
+    int contNextSpine = -1;
+    int contNextLayoutW = 0;
+    float contNextHeight = 0.0f;
+    const void* contNextBook = nullptr;
 };
 
 extern HostState g_host;

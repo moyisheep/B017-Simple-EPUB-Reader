@@ -299,6 +299,7 @@ stats.short.hours|%.0f 小时
 # ---------- F2.4 状态栏增强（格式项前缀 + 12 类信息位名称；右键菜单/偏好设置共用） ----------
 status.format|格式：
 status.item.menu|状态栏项
+status.item.page|页码
 status.item.info|提示信息
 status.item.progress|总进度
 status.item.current|章节名
@@ -494,3 +495,5 @@ palette.cmd.layout_single|页布局：单页
 palette.cmd.layout_facing|页布局：双页
 palette.cmd.layout_book|页布局：书籍视图
 palette.cmd.layout_comic|页布局：漫画模式
+menu.reading.continuous|连续显示
+palette.cmd.continuous|连续显示

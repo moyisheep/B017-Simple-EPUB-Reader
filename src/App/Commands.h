@@ -29,6 +29,8 @@ enum class Cmd {
     ComicRtl, ComicFitWidth, ViewPaged,
     // 分页设计 A1：页布局四模式（0=单页 1=双页 Facing 2=书籍视图 3=漫画）
     LayoutSingle, LayoutFacing, LayoutBookView, LayoutComic,
+    // 分页设计 B：连续/分页正交轴（与四模式自由组合）
+    ViewContinuous,
     // 内容开关
     ToggleCss, ToggleJs, ToggleGlobalCss, ToggleEpubFonts,
     ToggleHoverPreview, ToggleClickPreview, ToggleCustomFont, ToggleScrollAnimation,

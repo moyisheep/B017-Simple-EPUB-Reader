@@ -146,6 +146,9 @@ const std::vector<Entry>& table()
             cmds::Cmd::LayoutBookView, "",      "page layout book view 书籍视图 封面"),
         cmd("cmd.layout_comic",   "palette.cmd.layout_comic",   "palette.cat.view",
             cmds::Cmd::LayoutComic,    "",      "page layout comic manga 漫画模式 右开"),
+        // 分页设计 B：连续显示（与四模式正交的布尔轴）。
+        cmd("cmd.continuous",     "palette.cmd.continuous",     "palette.cat.view",
+            cmds::Cmd::ViewContinuous, "",      "continuous 连续显示 滚动 分页"),
     };
     return entries;
 }

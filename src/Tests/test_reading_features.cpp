@@ -18,8 +18,10 @@
 #include "../Render/SkiaBackend.h"
 #include "../Render/SkiaMetrics.h"
 #include "../Platform/Platform.h"
+#include "../App/PgMath.h"        // 分页设计 B：整页 ±1 步进（pgmath::page_step）
 #include "../Book/EPUBBook.h"
 #include "../Core/SelectionModel.h"   // C 批：DjVu 划选 zone 提取纯函数
+#include "../Core/TocTreeModel.h"     // A2：目录层级化纯函数（build_parents）
 
 #include <miniz/miniz.h>
 
@@ -794,6 +796,200 @@ int main() {
             check(extract_zone_text({l}, 0.0f, 0.0f, 0.5f, 0.05f) == half,
                   "DjVu zone: proportional x-crop respects UTF-8 boundaries");
         }
+    }
+
+    // ---------------- 分页设计 B：Single 严格分页 + 连续页带（无头取证） ----------------
+    {
+        // B0：两轴正交——continuous 是 [reading_view] 独立布尔键，与四模式互不改写；
+        //      新档默认 false=分页；缺键时 A2 从旧 [view] page_mode 派生。
+        {
+            // 独立于上一持久化测试块的 SR_SETTINGS_DIR（上一块结束时落在已删除目录）。
+            const std::string bdir = plat::temp_dir() + "sr_b_paging_base_" +
+                std::to_string(std::hash<std::string>{}(plat::temp_dir()));
+            std::error_code bec;
+            std::filesystem::remove_all(bdir, bec);
+            std::filesystem::create_directories(bdir, bec);
+            plat::set_env("SR_SETTINGS_DIR", bdir.c_str());
+            reading::ReadingViewPrefs d;
+            check(!d.continuous && d.paged(), "Paging axis default = Paged (new config)");
+            d.layout_mode = 3; d.continuous = true; d.save();
+            reading::ReadingViewPrefs q = reading::ReadingViewPrefs::load();
+            check(q.layout_mode == 3 && q.continuous,
+                  "Orthogonal roundtrip: Comic + Continuous");
+            d.layout_mode = 0; d.continuous = false; d.save();
+            q = reading::ReadingViewPrefs::load();
+            check(q.layout_mode == 0 && q.paged(),
+                  "Orthogonal roundtrip: Single + Paged");
+
+            const std::string mdir = plat::temp_dir() + "sr_b_paging_mig_" +
+                std::to_string(std::hash<std::string>{}(plat::temp_dir()));
+            std::error_code ec;
+            std::filesystem::remove_all(mdir, ec);
+            std::filesystem::create_directories(mdir, ec);
+            plat::set_env("SR_SETTINGS_DIR", mdir.c_str());
+            {
+                FILE* f = plat::fopen_utf8((mdir + "/settings.toml").c_str(), "wb");
+                if (f) { std::fputs("[reading_view]\nlayout_mode = 1\n[view]\npage_mode = 0\n", f); std::fclose(f); }
+            }
+            check(reading::ReadingViewPrefs::load().continuous,
+                  "A2 migration: missing continuous derives from page_mode=0 (continuous)");
+            {
+                FILE* f = plat::fopen_utf8((mdir + "/settings.toml").c_str(), "wb");
+                if (f) { std::fputs("[reading_view]\nlayout_mode = 1\n[view]\npage_mode = 1\n", f); std::fclose(f); }
+            }
+            check(!reading::ReadingViewPrefs::load().continuous,
+                  "A2 migration: page_mode=1 derives Paged");
+            // 回归：连续轴不改变四模式的 spread 派生语义。
+            reading::ReadingViewPrefs r;
+            r.continuous = true;
+            r.layout_mode = 1;
+            check(r.two_page_active() && !r.cover_offset_active(),
+                  "Regression: Facing derivation unchanged by Continuous");
+            r.layout_mode = 2;
+            check(r.two_page_active() && r.cover_offset_active(),
+                  "Regression: Book derivation unchanged by Continuous");
+            r.layout_mode = 3;
+            check(r.cover_offset_active(),
+                  "Regression: Comic derivation unchanged by Continuous");
+            std::filesystem::remove_all(mdir, ec);
+        }
+
+        // B1：单页几何——contain 居中，页矩形严格落在视口内（相邻页不可能残留）。
+        {
+            const auto fit = reading::compute_single_page_view(400.0f, 600.0f, 800.0f, 600.0f);
+            check(std::abs(fit.scale - 1.0f) < 1e-4f && std::abs(fit.w - 400.0f) < 0.01f,
+                  "Single fit: tall page scaled to viewport height");
+            check(std::abs(fit.x - 200.0f) < 0.01f && std::abs(fit.y) < 0.01f,
+                  "Single fit: page horizontally centered");
+            const auto letter = reading::compute_single_page_view(200.0f, 150.0f, 800.0f, 600.0f, 20.0f);
+            check(letter.x >= 0.0f && letter.y >= 0.0f &&
+                  letter.x + letter.w <= 800.0f && letter.y + letter.h <= 600.0f,
+                  "Single fit: small page letterboxed inside viewport (SumatraPDF margin)");
+            check(std::abs(letter.x - (800.0f - letter.w) * 0.5f) < 0.01f &&
+                  std::abs(letter.y - (600.0f - letter.h) * 0.5f) < 0.01f,
+                  "Single fit: small page centered both axes");
+            check(letter.w <= 760.01f && letter.h <= 560.01f,
+                  "Single fit: margin honored");
+        }
+
+        // B2：连续页带——页边界严格相接（无空隙断裂），y→页索引映射可逆。
+        {
+            const auto strip = reading::compute_continuous_strip({ 100.0f, 120.0f, 80.0f });
+            check(strip.pages.size() == 3 && std::abs(strip.total_height - 300.0f) < 0.01f,
+                  "Continuous strip: total height equals sum of pages");
+            bool seamless = true;
+            for (size_t i = 1; i < strip.pages.size(); ++i)
+                if (std::abs(strip.pages[i].top -
+                             (strip.pages[i - 1].top + strip.pages[i - 1].height)) > 1e-4f)
+                    seamless = false;
+            check(seamless, "Continuous strip: adjacent page tops touch (no gap)");
+            check(reading::continuous_page_at(strip, 99.9f) == 0 &&
+                  reading::continuous_page_at(strip, 100.0f) == 1 &&
+                  reading::continuous_page_at(strip, 219.9f) == 1 &&
+                  reading::continuous_page_at(strip, 220.0f) == 2,
+                  "Continuous strip: y maps to correct page across boundaries");
+            check(std::abs(reading::continuous_page_top(strip, 2) - 220.0f) < 0.01f,
+                  "Continuous strip: page top lookup");
+        }
+
+        // B3：翻页键/点击翻页整页 ±1，钳到首尾不跳页。
+        {
+            check(pgmath::page_step(0, 1, 5) == 1 && pgmath::page_step(2, -1, 5) == 1,
+                  "Paging: step moves exactly one page each direction");
+            check(pgmath::page_step(4, 1, 5) == 4 && pgmath::page_step(0, -1, 5) == 0,
+                  "Paging: clamped at last/first page");
+            check(pgmath::page_step(2, 7, 5) == 3 && pgmath::page_step(2, -7, 5) == 1,
+                  "Paging: direction-only (no multi-page jump on one key)");
+        }
+
+        // B4：单页像素取证——视口内只有当前页的墨迹，四周留白为背景。
+        {
+            const int W = 800, H = 600;
+            auto target = render::create_skia_target(W, H);
+            check(target != nullptr, "Single pixel: skia target created");
+            if (target) {
+                const auto fit = reading::compute_single_page_view(200.0f, 150.0f, W, H, 20.0f);
+                target->begin(W, H);
+                target->clear_background(litehtml::web_color(255, 255, 255, 255));
+                target->fill_rect(fit.x, fit.y, fit.w, fit.h,
+                                  litehtml::web_color(30, 30, 30, 255));
+                target->end();
+                const auto& px = target->rgba();
+                check(px.size() == static_cast<size_t>(W) * H * 4,
+                      "Single pixel: buffer size");
+                // 页矩形边界为浮点：空白带用 floor/ceil 取安全边界，避免把页边缘
+                // 抗锯齿像素误算进"相邻页区域"。
+                const int x0 = static_cast<int>(std::ceil(fit.x)) + 2;
+                const int y0 = static_cast<int>(std::ceil(fit.y)) + 2;
+                const int x1 = static_cast<int>(std::floor(fit.x + fit.w)) - 2;
+                const int y1 = static_cast<int>(std::floor(fit.y + fit.h)) - 2;
+                const int leftEnd = static_cast<int>(std::floor(fit.x));
+                const int topEnd = static_cast<int>(std::floor(fit.y));
+                const int rightStart = static_cast<int>(std::ceil(fit.x + fit.w)) + 1;
+                const int bottomStart = static_cast<int>(std::ceil(fit.y + fit.h)) + 1;
+                check(count_dark(px, W, H, x0, y0, x1, y1) > 100,
+                      "Single pixel: current page actually rasterized");
+                check(count_dark(px, W, H, 0, 0, W, topEnd) == 0 &&
+                      count_dark(px, W, H, 0, bottomStart, W, H) == 0,
+                      "Single pixel: adjacent-page regions stay blank (no residual)");
+                check(count_dark(px, W, H, 0, 0, leftEnd, H) == 0 &&
+                      count_dark(px, W, H, rightStart, 0, W, H) == 0,
+                      "Single pixel: side margins filled with background");
+            }
+        }
+
+        // B5：连续像素取证——相邻两页同屏可见，页边界行无空白带。
+        {
+            const int W = 400, H = 240;
+            const float scrollY = 80.0f;
+            const auto strip = reading::compute_continuous_strip({ 100.0f, 100.0f, 100.0f });
+            auto target = render::create_skia_target(W, H);
+            check(target != nullptr, "Continuous pixel: skia target created");
+            if (target) {
+                target->begin(W, H);
+                target->clear_background(litehtml::web_color(255, 255, 255, 255));
+                const litehtml::web_color pages[3] = {
+                    { 40, 40, 40, 255 }, { 100, 60, 60, 255 }, { 60, 100, 60, 255 }
+                };
+                for (size_t i = 0; i < strip.pages.size(); ++i) {
+                    const float y = strip.pages[i].top - scrollY;
+                    target->fill_rect(0.0f, y, static_cast<float>(W),
+                                      strip.pages[i].height, pages[i]);
+                }
+                target->end();
+                const auto& px = target->rgba();
+                auto red = [&](int y) {
+                    return px[(static_cast<size_t>(y) * W + W / 2) * 4];
+                };
+                check(count_dark(px, W, H, 0, 0, W, 19) > 0 &&
+                      count_dark(px, W, H, 0, 21, W, 119) > 0,
+                      "Continuous pixel: two adjacent pages visible in one viewport");
+                check(red(19) != 255 && red(20) != 255 && red(119) != 255 && red(120) != 255,
+                      "Continuous pixel: no blank band at either page boundary");
+                check(reading::continuous_page_at(strip, scrollY + 20.0f) == 1 &&
+                      reading::continuous_page_at(strip, scrollY + 120.0f) == 2,
+                      "Continuous pixel: visible bands match page index mapping");
+            }
+        }
+    }
+
+    // A2：目录层级化——平铺 depth 序列 → 父子下标；跳跃钳制防孤儿。
+    {
+        const std::vector<int> depths{ 0, 1, 2, 1, 0 };
+        const std::vector<int> parents = toctree::build_parents(depths);
+        const std::vector<int> expected{ -1, 0, 1, 0, -1 };
+        check(parents == expected, "A2 TOC: depth 0/1/2/1/0 builds parent chain");
+    }
+    {
+        // 从 0 直接跳到 3：钳制到当前最深+1(=1)，不产生悬空父。
+        const std::vector<int> parents = toctree::build_parents({ 0, 3, 1 });
+        const std::vector<int> expected{ -1, 0, 0 };
+        check(parents == expected, "A2 TOC: depth jump clamped to deepest+1");
+    }
+    {
+        const std::vector<int> parents = toctree::build_parents({ 2, -1, 0 });
+        const std::vector<int> expected{ -1, -1, -1 };
+        check(parents == expected, "A2 TOC: leading deep and negative depth clamp to root");
     }
 
     if (g_fail != 0) {

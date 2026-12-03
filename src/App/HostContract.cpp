@@ -3,9 +3,11 @@
 
 #include "../Book/TextUtil.h"   // os_path：UTF-8→宽字符路径边界（audit B-03 同源修复）
 #include "../Book/DjvuBook.h"   // 页族书相邻页预取（DjVu 解码线程安全，pdfium 除外）
+#include "../Core/TocTreeModel.h" // A2：目录层级化纯函数（build_parents）
 
 #include <thread>
 #include <chrono>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
@@ -15,6 +17,7 @@
 #endif
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
+#include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
 #include "../Render/SkiaMetrics.h"      // G10①：skia_detail::lookup_font / cjk_fallback_for
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
@@ -57,6 +60,63 @@ static uint64_t fnv1a64(const std::string& s) {
     return h;
 }
 
+// ---- A2：目录展开状态（按书）------------------------------------------------
+// 书路径哈希做 [toc_state] 键，避免路径中的中文/分隔符污染 TOML bare key。
+static std::string toc_state_key(const std::string& book_path) {
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx",
+                  static_cast<unsigned long long>(fnv1a64(book_path)));
+    return std::string(buf);
+}
+
+// 节点稳定 id：href 优先（去锚点后仍可区分），缺则用 label。
+static std::string toc_node_key(const std::string& label, const std::string& href) {
+    return href.empty() ? ("label:" + label) : href;
+}
+
+// 扫描当前树，回收已展开节点 id 并按书写入 g_cfg.toc_state。
+// 只在切书/退出调用（脏写节流），不在每次点击时落盘。
+static void flush_toc_state() {
+    const std::string& path = g_host.tocStateBookPath;
+    if (path.empty() || !g_host.toc) return;
+    std::vector<std::string> expanded;
+    auto walk = [&](auto&& self, const wxTreeItemId& parent) -> void {
+        wxTreeItemIdValue cookie;
+        for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
+             ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
+            auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
+            if (d && g_host.toc->ItemHasChildren(ch) && g_host.toc->IsExpanded(ch))
+                expanded.push_back(d->key);
+            self(self, ch);
+        }
+    };
+    walk(walk, g_host.toc->GetRootItem());
+    g_cfg.toc_state[toc_state_key(path)] = std::move(expanded);
+    g_cfg.save_global();
+}
+
+// 开书重建后应用展开状态：有记录则按 id 精确展开；无记录则全部展开（默认）。
+static void apply_toc_expansion(const std::string& book_path) {
+    if (!g_host.toc) return;
+    const auto it = g_cfg.toc_state.find(toc_state_key(book_path));
+    const bool hasSaved = it != g_cfg.toc_state.end();
+    std::unordered_set<std::string> saved;
+    if (hasSaved) saved.insert(it->second.begin(), it->second.end());
+    auto walk = [&](auto&& self, const wxTreeItemId& parent) -> void {
+        wxTreeItemIdValue cookie;
+        for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
+             ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
+            if (g_host.toc->ItemHasChildren(ch)) {
+                auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
+                if (!hasSaved || (d && saved.count(d->key)))
+                    g_host.toc->Expand(ch);
+            }
+            self(self, ch);
+        }
+    };
+    walk(walk, g_host.toc->GetRootItem());
+}
+
 // 文档系可见视口尺寸（文档 CSS px）：客户端 DIP / zoom。D3 单一坐标口径。
 static float viewport_w_doc() {
     const int w = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().x) : 1;
@@ -67,6 +127,77 @@ static float viewport_h_doc() {
     return std::max(1.0f, static_cast<float>(h) / std::max(0.25f, g_host.zoom));
 }
 static void update_viewport_geometry();  // 定义于 sync_vscroll 之后
+
+// 分页设计 B：连续/分页正交轴（settings.toml [reading_view] continuous 为权威）。
+// 与四模式自由组合；page_mode 只是本轴向既有 pg_*/scroll 链路的镜像。
+static bool continuous_active() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    return g_host.viewPrefs.continuous;
+}
+
+// ============================================================
+// 分页设计 B：Single（layout_mode=0）页维度几何门控
+//
+// 四模式 × 翻页轴组合语义（与 ReadingLayout.h「分页设计 B」注释同源）：
+//   Single + Paged      → 当前页 contain 居中占满视口，视口只含这一页；翻页 ±1 spine。
+//   Single + Continuous → 页按文档高度纵向无缝堆叠，跨 spine 滚动衔接（余量携带）。
+//   Facing/Book/Comic   → 三条 spread 通道原样生效，本几何不介入；翻页仍整 spread。
+// 门控限定：Single 布局 + 页族书（每 spine = 一页，非 FXL）+ 无竖排/双页修饰。
+// 流式书的单页仍沿用既有 pg_* 视口切页口径（layout_w 文档高按视口切分）。
+// ============================================================
+static bool single_page_geometry_active() {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    if (g_host.viewPrefs.layout_mode != 0) return false;
+    if (!g_host.book || g_host.homeActive) return false;
+    if (!g_host.book->is_paged() || g_host.book->is_fxl()) return false;
+    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
+        reading_vertical_active() || reading_flow_spread_active()) return false;
+    return true;
+}
+
+// 把当前页 contain 适配进视口并居中：缩放写回 zoom，水平/垂直居中偏移写回
+// offset_x_doc/offset_y_doc，scroll_y 归零（相邻页不进入视口）。
+// 复用既有 zoom 变换通道，不改 litehtml 文档，不重建排版缓存。
+static void apply_single_page_fit() {
+    if (!single_page_geometry_active()) {
+        g_host.offset_y_doc = 0.0f;
+        return;
+    }
+    if (continuous_active()) {
+        // 连续页带：页按视口全宽排版（zoom=1），相邻页文档纵向无缝拼接；
+        // 此模式下 scroll_y 是"相对当前页顶"的滑动窗口偏移，可越过 doc_h 进入下一页。
+        g_host.zoom = 1.0f;
+        g_host.offset_y_doc = 0.0f;
+        return;
+    }
+    if (!g_host.canvas) return;
+    const int cw = std::max(1, g_host.canvas->GetClientSize().x);
+    const int ch = std::max(1, g_host.canvas->GetClientSize().y);
+    const float layout_w = std::max(1.0f, g_host.container
+        ? g_host.container->layout_width() : static_cast<float>(cw));
+    const float page_h = std::max(1.0f, g_host.doc_h);
+    // 页原始尺寸 = layout_w × doc_h（页族书版心=全宽，img max-width:100% 等比）。
+    const float scale = std::min(static_cast<float>(cw) / layout_w,
+                                 static_cast<float>(ch) / page_h);
+    g_host.zoom = std::clamp(scale, 0.25f, 5.0f);
+    const float vw = viewport_w_doc();
+    const float vh = viewport_h_doc();
+    g_host.offset_x_doc = std::max(0.0f, (vw - layout_w) * 0.5f);
+    g_host.offset_y_doc = std::max(0.0f, (vh - page_h) * 0.5f);
+    g_host.scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
+}
+
+static float cont_stack_height();          // 定义于连续页带区块（render_current_chapter 出口调用）
+static void paint_cont_next_page(int w, int h);  // 定义于连续页带区块（on_paint 调用）
+
+// 页族书 Single 模式下状态栏/诊断口径：每 spine 一页 → 真实页码 ±1。
+static int current_page_number() {
+    if (single_page_geometry_active() && g_host.book) {
+        const int n = static_cast<int>(g_host.book->get_spine().size());
+        return n > 0 ? std::clamp(g_host.cur_spine + 1, 1, n) : 1;
+    }
+    return pg_current_page() + 1;
+}
 
 // D2 无头性能探针：flow 缩放路径（纯视口变换）累计耗时，单位 µs。
 static struct { int calls = 0; long long totalUs = 0; long long maxUs = 0; } gZoomPerf;
@@ -218,9 +349,12 @@ void render_current_chapter() {
     // B8：用户选定正文字体族（g_cfg.font_name，TOML [typography] font_name 持久化）。
     // 非覆盖态：body 规则带 font-family（书内 CSS 显式指定族名处仍以书内为准）；
     // 覆盖态（body_font_family_override）：追加 legacy 同口径 !important 强制规则。
+    // 分页设计 B：Single 页族书每 spine 一页，body margin 归零——连续模式下页与页
+    // 边界严格相接（无 16px 空隙断裂），单页模式下页矩形可精确 contain 适配视口。
+    const char* bodyMargin = single_page_geometry_active() ? "0" : "16px";
     std::string user_css =
         "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
-        std::to_string(g_cfg.line_height) + ";margin:16px;";
+        std::to_string(g_cfg.line_height) + ";margin:" + bodyMargin + ";";
     if (!g_cfg.font_name.empty()) {
         user_css += "font-family:\"" + css_escape(g_cfg.font_name) + "\",serif;";
     }
@@ -372,6 +506,9 @@ void render_current_chapter() {
         g_host.pendingFragment.clear();
         scroll_to_fragment(frag);
     }
+    // 分页设计 B：Single + Paged 页族书——当前页 contain 居中适配视口并归零 scroll_y，
+    // 使视口严格只含当前页（相邻页不残留）；随后 pg_* 边界对齐在 page_h<=vh 时保持 0。
+    apply_single_page_fit();
     // 分页模式：排版/恢复阅读位置后，纵向定位对齐到最近页边界（vh_doc 文档 px 口径）。
     if (pg_is_paged()) {
         const float vh = pg_viewport_h_doc();
@@ -382,7 +519,12 @@ void render_current_chapter() {
     }
     // D1/§5.6：连续与分页的可见文档高统一 vh_doc=h/zoom；物理 px 不再混入纵向范围。
     const float vhFinal = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
-    g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - vhFinal));
+    // 分页设计 B：Single + Continuous 页族书的 scroll_y 是跨页滑动窗口，
+    // 可越过当前页 doc_h 进入下一页，故上限取"当前页 + 相邻下一页"总高。
+    const float maxYFinal = (continuous_active() && single_page_geometry_active())
+        ? std::max(0.0f, cont_stack_height() - vhFinal)
+        : std::max(0.0f, g_host.doc_h - vhFinal);
+    g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, maxYFinal);
     g_host.canvas->Refresh(false);
     sync_nav();
     // 页族书排版出口预取相邻页：DjVu 翻页同步解码 200~500ms 是卡顿主因，
@@ -493,10 +635,15 @@ void on_paint(wxPaintEvent&) {
             static_cast<float>(w) / g_host.zoom,
             static_cast<float>(h) / g_host.zoom
         };
-        // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y。
-        g_host.doc->draw(0, g_host.offset_x_doc, -g_host.scroll_y, &clip);
+        // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y + 单页居中偏移。
+        // offset_y_doc 仅 Single + Paged 页族书非零，其余模式恒 0（行为不变）。
+        g_host.doc->draw(0, g_host.offset_x_doc,
+                         -g_host.scroll_y + g_host.offset_y_doc, &clip);
         // L1-b：选区高亮叠加层（文档内容之上、离屏缓冲结束之前；同 zoom 变换通道）。
         draw_selection_overlay();
+        // 分页设计 B：Single + Continuous 页族书——下一页接在当前页正下方，
+        // 与当前页同帧绘制，页边界无空隙；Paged/双页/FXL/流式书不进入本分支。
+        paint_cont_next_page(w, h);
     }
     g_host.target->end();
 
@@ -579,6 +726,7 @@ void register_portable_contract()
     c.is_book_loaded = [] { return static_cast<bool>(g_host.book); };
     // 分页设计 A1：页布局四模式（Commands.cpp Layout* 命令 → 宿主 setter）。
     c.set_layout_mode = [](int mode) { reading_set_layout_mode(mode); };
+    c.set_continuous = [](bool on) { reading_set_continuous(on); };
 
     // B5：加载失败契约槽位——中性 Payload.message(UTF-8) 接错误页 + 状态栏文案。
     c.on_book_load_error = [](const notify::Payload& p) {
@@ -664,6 +812,9 @@ void register_portable_contract()
     c.tabs_last_switch_us = [] { return 0; };   // 快照存储无实例切换计时
 
     c.destroy_host = [] {
+        // A2：退出前冲刷当前书目录展开状态（随后壳层 save_global 一并落盘）。
+        flush_toc_state();
+        g_host.tocStateBookPath.clear();
         // B7：退出前先停全部定时器，避免销毁后仍有 timer 事件回调触达已析构控件。
         if (g_host.relayoutTimer) g_host.relayoutTimer->Stop();
         if (g_host.recordTimer)    g_host.recordTimer->Stop();
@@ -757,10 +908,15 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.statusRow = new wxPanel(root, wxID_ANY);
     g_host.statusRow->SetMinSize(wxSize(-1, 22));
     auto* statusSizer = new wxBoxSizer(wxHORIZONTAL);
-    g_host.statusChapter = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString);
+    // wxST_ELLIPSIZE_END：chapter 在 sizer 中 proportion=1 弹性占位，窗口窄时
+    // 先于 meta 省略截断，右侧排版元信息关键字段不再被挤成省略号（显示不全根因）；
+    // 完整章节名仍走 Ctrl+hover 兜底。
+    g_host.statusChapter = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString,
+                                            wxDefaultPosition, wxDefaultSize,
+                                            wxST_ELLIPSIZE_END);
     g_host.statusSep = new wxPanel(g_host.statusRow, wxID_ANY);
     g_host.statusSep->SetMinSize(wxSize(1, 14));
-    // wxST_ELLIPSIZE_END：空间自适应裁剪后仍有残余溢出时以 … 兜底（不再硬截）。
+    // meta 固定宽（proportion=0）：空间自适应裁剪后仍有残余溢出时以 … 兜底。
     g_host.statusMeta = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString,
                                          wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
     // Ctrl+hover 查看完整字段：状态栏两段均挂悬浮提示（走 schedule_tooltip
@@ -773,6 +929,44 @@ wxWindow* create_host(wxWindow* parent) {
         if (!g_host.statusMetaFull.empty())
             schedule_tooltip(g_host.statusMetaFull, wxGetMousePosition());
     });
+    // 状态栏右键菜单：逐字段勾选显隐。菜单只列本行实际渲染的字段（持久化键集
+    // = AppSettings.cpp kStatusKeys；info/font_name/format/frame_rate/hover_text
+    // 不在 v2 单行渲染故不入菜单，避免无效开关）。勾选态 = status_item_visible，
+    // 翻转后写回 [statusbar] 并 save_global 原子落盘，再重排状态行。
+    static const char* const kStatusMenuKeys[] = {
+        "page", "progress", "current", "zoom", "font_size", "line_height",
+        "doc_width", "time" };
+    auto status_context_menu = []() {
+        constexpr int kMenuIdBase = wxID_HIGHEST + 100;
+        wxMenu menu;
+        wxMenuItem* title = menu.Append(wxID_ANY, tr_label("status.item.menu"));
+        title->Enable(false);   // 标题性禁用项
+        menu.AppendSeparator();
+        for (size_t i = 0; i < sizeof(kStatusMenuKeys) / sizeof(kStatusMenuKeys[0]); ++i) {
+            wxMenuItem* it = menu.AppendCheckItem(
+                kMenuIdBase + static_cast<int>(i),
+                tr_label((std::string("status.item.") + kStatusMenuKeys[i]).c_str()));
+            it->Check(g_cfg.status_item_visible(kStatusMenuKeys[i]));
+        }
+        menu.Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
+            const int idx = ev.GetId() - kMenuIdBase;
+            if (idx < 0 ||
+                idx >= static_cast<int>(sizeof(kStatusMenuKeys) / sizeof(kStatusMenuKeys[0])))
+                return;
+            const char* key = kStatusMenuKeys[idx];
+            g_cfg.statusbar_items[key] = g_cfg.status_item_visible(key) ? 0 : 1;
+            g_cfg.save_global();   // settings.toml .tmp+rename 原子写（AppSettings.cpp:43）
+            apply_status_visibility();
+            update_status_context();
+        });
+        g_host.statusRow->PopupMenu(&menu);
+    };
+    g_host.statusRow->Bind(wxEVT_CONTEXT_MENU,
+                           [&](wxContextMenuEvent&) { status_context_menu(); });
+    g_host.statusChapter->Bind(wxEVT_CONTEXT_MENU,
+                               [&](wxContextMenuEvent&) { status_context_menu(); });
+    g_host.statusMeta->Bind(wxEVT_CONTEXT_MENU,
+                            [&](wxContextMenuEvent&) { status_context_menu(); });
     statusSizer->Add(g_host.statusChapter, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
     statusSizer->Add(g_host.statusSep, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
     statusSizer->Add(g_host.statusMeta, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
@@ -1607,17 +1801,21 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     if (g_host.container) g_host.container->set_book(b);
 
     if (g_host.toc) {
+        // A2：切书前冲刷上一本书的目录展开状态（脏写节流：只在切书/退出落盘）。
+        if (!g_host.tocStateBookPath.empty() && g_host.tocStateBookPath != path)
+            flush_toc_state();
+        g_host.tocStateBookPath = path;
+
         g_host.toc->DeleteAllItems();
         g_host.tocIds.clear();
         g_host.tocBySpine.clear();
         wxTreeItemId root = g_host.toc->AddRoot(L"TOC");
         const auto& spine = b->get_spine();
-        // 页族书（DjVu/PDF/漫画）目录 = package.toc 树（DjVu NAVM 大纲 / PDF 书签 /
-        // 漫画标题项），nav.order 为层级深度，href 反查 spine 下标跳转。旧链路按
-        // spine 逐项查名：NAVM/PDF 大纲只覆盖部分页，其余页落 "Chapter N" 伪名且
-        // 层级全丢（DjVu 目录错乱根因）。
+        // A2三来源共用层级化构建：EPUB(递归 level)/MOBI(INDX tag4)/DjVu(NAVM
+        // 嵌套配额)/PDF 书签/漫画标题 的 OCFNavPoint.order 均为真实深度，
+        // 经 toctree::build_parents 还原父子（跳跃钳制防孤儿），按 href 反查 spine。
         bool tocTreeBuilt = false;
-        if (b->is_paged() && !b->is_fxl()) {
+        {
             const auto& pkg = b->get_ocf_package();
             // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
             // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
@@ -1627,27 +1825,39 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                                        -1, -1, nullptr);
             }
             if (!pkg.toc.empty()) {
+                std::vector<int> depths;
+                depths.reserve(pkg.toc.size());
+                for (const auto& np : pkg.toc) depths.push_back(np.order);
+                const std::vector<int> parents = toctree::build_parents(depths);
+
                 std::map<std::string, int> href2spine;
-                for (size_t i = 0; i < spine.size(); ++i)
+                for (size_t i = 0; i < spine.size(); ++i) {
                     href2spine.emplace(spine[i].href, static_cast<int>(i));
-                std::vector<wxTreeItemId> stack{root};
-                for (const auto& np : pkg.toc) {
-                    // 深度回退/同层推进共用栈顶；跳过无法映射到 spine 的条目
-                    //（点了也跳不过去，不入树）。
-                    const int depth = std::clamp(np.order, 0,
-                        static_cast<int>(stack.size()) - 1);
-                    stack.resize(static_cast<size_t>(depth) + 1);
-                    int sid = -1;
+                    const size_t hash = spine[i].href.find('#');
+                    if (hash != std::string::npos)
+                        href2spine.emplace(spine[i].href.substr(0, hash), static_cast<int>(i));
+                }
+                std::vector<wxTreeItemId> ids(pkg.toc.size());
+                for (size_t i = 0; i < pkg.toc.size(); ++i) {
+                    const auto& np = pkg.toc[i];
+                    // 精确匹配 → 去锚点匹配（EPUB nav 常带 #fragment）。
                     auto hit = href2spine.find(np.href);
-                    if (hit != href2spine.end()) sid = hit->second;
-                    if (sid < 0) continue;
-                    wxTreeItemId item = g_host.toc->AppendItem(
-                        stack.back(), wxString::FromUTF8(np.label.c_str()),
-                        -1, -1, new TocItemData(sid));
-                    stack.push_back(item);
+                    if (hit == href2spine.end()) {
+                        const size_t hash = np.href.find('#');
+                        if (hash != std::string::npos)
+                            hit = href2spine.find(np.href.substr(0, hash));
+                    }
+                    if (hit == href2spine.end()) continue;   // 跳不过去，不入树
+                    const int sid = hit->second;
+                    wxTreeItemId parent = parents[i] < 0 ? root : ids[static_cast<size_t>(parents[i])];
+                    if (!parent.IsOk()) parent = root;       // 父条目被跳过时兜底挂根
+                    const std::string key = toc_node_key(np.label, np.href);
+                    ids[i] = g_host.toc->AppendItem(parent,
+                        wxString::FromUTF8(np.label.c_str()), -1, -1,
+                        new TocItemData(sid, key));
                     if (static_cast<int>(g_host.tocBySpine.size()) <= sid)
                         g_host.tocBySpine.resize(static_cast<size_t>(sid) + 1);
-                    g_host.tocBySpine[static_cast<size_t>(sid)] = item;
+                    g_host.tocBySpine[static_cast<size_t>(sid)] = ids[i];
                     tocTreeBuilt = true;
                 }
             }
@@ -1657,10 +1867,12 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             std::string label = b->get_chapter_name_by_id(static_cast<int>(i));
             if (label.empty()) label = "Chapter " + std::to_string(i + 1);
             wxTreeItemId item = g_host.toc->AppendItem(root, wxString::FromUTF8(label.c_str()),
-                                   -1, -1, new TocItemData(static_cast<int>(i)));
+                                   -1, -1, new TocItemData(static_cast<int>(i),
+                                                           toc_node_key(label, "")));
             g_host.tocIds.push_back(item);
         }
         }
+        apply_toc_expansion(path);   // 有记录按 id 恢复；无记录默认全展开
     }
     render_current_chapter();
     // batch17：立即冲刷挂起的重绘（gdk_window_process_updates）。wxGTK 下
@@ -1707,7 +1919,7 @@ void refresh_view() {
 
 // ---- moved from wx_portable_host.cpp line 4558 ----
 static const char* const kStatusV2Keys[] = {
-    "current", "progress", "time", "font_size", "line_height", "doc_width", "zoom" };
+    "page", "current", "progress", "time", "font_size", "line_height", "doc_width", "zoom" };
 
 // ---- moved from wx_portable_host.cpp line 4561 ----
 bool statusbar_any_field_visible()
@@ -1782,6 +1994,16 @@ void update_status_context()
         }
         std::vector<wxString> segs;
         std::vector<const char*> segKeys;   // 与 segs 对齐（窗口窄时按价值丢字段）
+        // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
+        // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。
+        if (!continuous_active() && g_cfg.status_item_visible("page")) {
+            const int pageTotal = single_page_geometry_active() && g_host.book
+                ? std::max(1, static_cast<int>(g_host.book->get_spine().size()))
+                : pg_page_count();
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) +
+                wxString::Format(wxT("%d/%d"), current_page_number(), pageTotal));
+            segKeys.push_back("page");
+        }
         if (g_cfg.status_item_visible("progress") && g_host.doc_h > 1.0f) {
             const float vh = viewport_h_doc();
             const float avail = std::max(1.0f, g_host.doc_h - vh);
@@ -1796,12 +2018,10 @@ void update_status_context()
             segs.push_back(wxString::Format(wxT("%d%%"), pct));
             segKeys.push_back("progress");
         }
-        if (g_cfg.status_item_visible("time") && g_recorder) {
-            const int64_t sec = g_recorder->getBookTotalTime();
-            const bool en = (g_cfg.ui_lang == 2);
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
-                wxString::FromUTF8(sr_homepage::format_total_time(sec, !en)));
-            segKeys.push_back("time");
+        if (g_cfg.status_item_visible("zoom")) {
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
+                wxString::Format(wxT("%.0f%%"), g_host.zoom * 100.0f));
+            segKeys.push_back("zoom");
         }
         if (g_cfg.status_item_visible("font_size")) {
             segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.font_size")).c_str()) +
@@ -1819,20 +2039,16 @@ void update_status_context()
                 std::to_string(g_cfg.document_width));
             segKeys.push_back("doc_width");
         }
-        if (g_cfg.status_item_visible("zoom")) {
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
-                wxString::Format(wxT("%.0f%%"), g_host.zoom * 100.0f));
-            segKeys.push_back("zoom");
+        if (g_cfg.status_item_visible("time") && g_recorder) {
+            const int64_t sec = g_recorder->getBookTotalTime();
+            const bool en = (g_cfg.ui_lang == 2);
+            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
+                wxString::FromUTF8(sr_homepage::format_total_time(sec, !en)));
+            segKeys.push_back("time");
         }
-        if (pg_is_paged()) {
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) +
-                wxString::Format(wxT("%d/%d"), pg_current_page() + 1, pg_page_count()));
-            segKeys.push_back("page");
-        }
-        // 空间自适应：窗口窄时 meta 长串被右缘截断（“字段显示不全”根因）。
-        // 按宽度收益从大到小依次丢弃长字段重拼，直到放得下；位置/进度类关键字段
-        //（页码 page、总进度 progress）与左侧章节始终保留。完整字段列表经状态栏
-        // 悬浮提示（Ctrl+hover）兜底查看。
+        // 空间自适应：窗口窄时按重要性丢弃可牺牲字段重拼，直到放得下。
+        // 关键字段（页码 page、总进度 progress）不进 dropOrder、恒保留；左侧
+        // 章节经 wxST_ELLIPSIZE_END 先省略。完整字段列表经 Ctrl+hover 兜底查看。
         auto join_meta = [](const std::vector<wxString>& ss) {
             wxString out;
             for (size_t i = 0; i < ss.size(); ++i) {
@@ -1849,12 +2065,13 @@ void update_status_context()
                 const int chapW = dc.GetTextExtent(chapter).x;
                 const int metaW = dc.GetTextExtent(meta).x;
                 const int rowW = std::max(0, g_host.statusRow->GetClientSize().x);
-                return chapW + metaW + 48 <= rowW;   // 48px ≈ 内边距 + 分隔条余量
+                // 真实可用宽 = 行宽 − chapter 实测 − 分隔条 1px − 左右内边距 32px。
+                return chapW + metaW + 33 <= rowW;
             };
-            // 长字段先丢（宽度收益最大）：阅读时长（带单位串）→ 缩放（长前缀）→
-            // 文档宽 → 字号 → 行距（短值留到最后）。
-            const char* dropOrder[] = { "time", "zoom", "doc_width", "font_size",
-                                        "line_height" };
+            // 超窄兜底：仅丢"用户勾选可见但可牺牲"的字段，顺序按重要性逆序
+            //（时长 → 文档宽 → 行距 → 字号 → 缩放）；page/progress 恒保留。
+            const char* dropOrder[] = { "time", "doc_width", "line_height",
+                                        "font_size", "zoom" };
             for (const char* dk : dropOrder) {
                 if (fits()) break;
                 for (size_t i = 0; i < segKeys.size(); ++i) {
@@ -1902,6 +2119,9 @@ void sync_vscroll()
 void sync_nav();  // 前向声明（定义于本文件后部）
 static void update_viewport_geometry() {
     if (!g_host.canvas) return;
+    // 分页设计 B：Single + Paged 页族书缩放/窗口变化后重算整页 contain 适配，
+    // 保证用户缩放或 resize 不会重新露出相邻页。
+    apply_single_page_fit();
     const bool fxl = g_host.book && g_host.book->is_fxl();
     if (fxl) { render_current_chapter(); return; }
     if (g_host.book) {
@@ -1913,7 +2133,11 @@ static void update_viewport_geometry() {
     const float vh = pg_is_paged()
         ? static_cast<float>(std::max(1, g_host.canvas->GetClientSize().GetHeight()))
         : viewport_h_doc();
-    g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, std::max(0.0f, g_host.doc_h - vh));
+    // 分页设计 B：连续页带的 scroll_y 跨页滑动，上限含相邻下一页高度。
+    const float maxY = (continuous_active() && single_page_geometry_active())
+        ? std::max(0.0f, cont_stack_height() - vh)
+        : std::max(0.0f, g_host.doc_h - vh);
+    g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, maxY);
     g_host.canvas->Refresh(false);
     sync_nav();
 }
@@ -1979,35 +2203,64 @@ static bool continuous_handoff_eligible() {
 // 竖排 / 流式双栏 / 分页态各走既有专用通道。
 static bool paged_single_handoff(float dyDoc) {
     if (!g_host.book || g_host.homeActive) return false;
-    if (pg_is_paged()) return false;            // 分页口径由 page_delta 处理
+    if (!continuous_active()) return false;     // 分页口径由 page_delta 处理
     if (reading_comic_spread_active() || reading_fxl_spread_active() ||
         reading_vertical_active() || reading_flow_spread_active()) return false;
     if (!g_host.book->is_paged() || g_host.book->is_fxl()) return false;
     const int n = static_cast<int>(g_host.book->get_spine().size());
     const float vh = viewport_h_doc();
-    const float maxY = std::max(0.0f, g_host.doc_h - vh);
-    float overflow = 0.0f;                      // 越界文档 px（向下≥0 / 向上≤0）
-    if (dyDoc > 0.0f) {
-        if (g_host.scroll_y < maxY - 1.0f) return false;   // 章内余量，正常滚
-        if (g_host.cur_spine + 1 >= n) return false;       // 末页停稳
-        overflow = dyDoc - (maxY - g_host.scroll_y);
-        g_host.cur_spine++;
-    } else if (dyDoc < 0.0f) {
-        if (g_host.scroll_y > 0.5f) return false;
-        if (g_host.cur_spine <= 0) return false;           // 首页停稳
-        overflow = dyDoc - g_host.scroll_y;                // scroll_y=0 → overflow=dyDoc
-        g_host.cur_spine--;
+    if (single_page_geometry_active()) {
+        // 分页设计 B：Single + Continuous 连续页带——滑动窗口可跨入下一页，
+        // 两页同帧绘制、边界无缝；越过当前页底（doc_h）才切换 spine 并携带余量。
+        float pos = g_host.scroll_y + dyDoc;
+        const bool atTop = g_host.scroll_y <= 0.5f;
+        int guard = 0;
+        while (guard++ <= n) {
+            const float pageH = std::max(1.0f, g_host.doc_h);
+            const float my = std::max(0.0f, cont_stack_height() - vh);
+            pos = std::clamp(pos, 0.0f, my);
+            if (pos < pageH || g_host.cur_spine + 1 >= n) break;
+            pos -= pageH;
+            g_host.cur_spine++;
+            g_host.verticalScrollX = 0.0f;
+            render_current_chapter();   // 重建当前页文档，下一页缓存按 spine 失效
+        }
+        if (pos <= 0.0f && dyDoc < 0.0f && atTop && g_host.cur_spine > 0) {
+            // 向上越界：回退上一页，从其底部按 |余量| 定位（跨页滚动可逆）。
+            const float carry = pos;
+            g_host.cur_spine--;
+            g_host.verticalScrollX = 0.0f;
+            render_current_chapter();
+            const float prevH = std::max(1.0f, g_host.doc_h);
+            pos = std::clamp(prevH + carry, 0.0f,
+                             std::max(0.0f, cont_stack_height() - vh));
+        }
+        g_host.scroll_y = pos;
     } else {
-        return false;
+        // 旧口径（布局非 Single）：章内钳制，越界才携带余量推进相邻 spine。
+        const float maxY = std::max(0.0f, g_host.doc_h - vh);
+        float overflow = 0.0f;
+        if (dyDoc > 0.0f) {
+            if (g_host.scroll_y < maxY - 1.0f) return false;
+            if (g_host.cur_spine + 1 >= n) return false;
+            overflow = dyDoc - (maxY - g_host.scroll_y);
+            g_host.cur_spine++;
+        } else if (dyDoc < 0.0f) {
+            if (g_host.scroll_y > 0.5f) return false;
+            if (g_host.cur_spine <= 0) return false;
+            overflow = dyDoc - g_host.scroll_y;
+            g_host.cur_spine--;
+        } else {
+            return false;
+        }
+        g_host.verticalScrollX = 0.0f;
+        render_current_chapter();
+        const float vh2 = viewport_h_doc();
+        const float newMax = std::max(0.0f, g_host.doc_h - vh2);
+        g_host.scroll_y = (dyDoc > 0.0f)
+            ? std::clamp(overflow, 0.0f, newMax)
+            : std::clamp(newMax + overflow, 0.0f, newMax);
     }
-    g_host.verticalScrollX = 0.0f;
-    render_current_chapter();
-    const float vh2 = viewport_h_doc();
-    const float newMax = std::max(0.0f, g_host.doc_h - vh2);
-    // 向下：从新页顶部滚 overflow；向上：从新页底部回退 |overflow|。
-    g_host.scroll_y = (dyDoc > 0.0f)
-        ? std::clamp(overflow, 0.0f, newMax)
-        : std::clamp(newMax + overflow, 0.0f, newMax);
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
@@ -2189,7 +2442,8 @@ void page_delta(int delta) {
             pg_goto_page(pg_page_count() - 1);   // 上一章末页（page_top 钳到章底）
             return;
         }
-        pg_goto_page(target);
+        // 整页 ±1（不因一次按键跳多页），章内页索引钳制由 page_step 统一口径。
+        pg_goto_page(pgmath::page_step(target, 0, pages));
         return;
     }
     const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
@@ -2256,6 +2510,10 @@ void reading_prefs_reload() {
     g_cfg.reading_two_page = g_host.viewPrefs.two_page;
     g_cfg.reading_vertical = g_host.viewPrefs.vertical;
     g_cfg.reading_fxl_dual = g_host.viewPrefs.fxl_dual;
+    // 分页设计 B：新布尔轴 continuous 为权威，镜像回 [view] page_mode（0=连续/1=分页），
+    // 使既有 pg_* / scroll / page_delta 链路自动跟随四模式 × continuous 组合。
+    g_cfg.reading_continuous = g_host.viewPrefs.continuous;
+    g_cfg.page_mode = g_host.viewPrefs.continuous ? 0 : 1;
 }
 
 void reading_features_sync() {
@@ -2275,6 +2533,23 @@ void reading_set_layout_mode(int mode) {
     g_host.spreadIndex = 0;   // 模式切换重置 spread 定位（§2.4 收尾，与旧 toggle 同口径）
     g_host.scroll_y = 0.0f;
     g_host.verticalScrollX = 0.0f;
+    render_current_chapter();
+}
+
+// 分页设计 B：连续/分页正交轴切换（与四模式单选组互不干涉）。
+void reading_set_continuous(bool on) {
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    if (g_host.viewPrefs.continuous == on) return;
+    g_host.viewPrefs.continuous = on;
+    g_host.viewPrefs.save();
+    g_cfg.reading_continuous = on;
+    g_cfg.page_mode = on ? 0 : 1;   // 既有 pg_*/scroll 链路镜像
+    g_host.scroll_y = 0.0f;
+    g_host.offset_y_doc = 0.0f;
+    g_host.spreadIndex = 0;
+    g_host.verticalScrollX = 0.0f;
+    g_host.contNextSpine = -1;      // 连续页带相邻页缓存按模式切换失效
+    g_host.contNextHeight = 0.0f;
     render_current_chapter();
 }
 
@@ -2415,6 +2690,65 @@ void spread_nav(int delta) {
     }
     g_host.canvas->Refresh(false);
     sync_nav();
+}
+
+// ============================================================
+// 分页设计 B：Single + Continuous 页族书连续页带
+// 每 spine = 一页；相邻下一页文档按需解码/排版并缓存（含真实高度），绘制时接在
+// 当前页正下方（y = doc_h - scroll_y），因此两页可同时进入视口且边界无空隙。
+// 书名/布局宽/书指针任一变化即失效；末页无下一页返回 nullptr。
+// ============================================================
+static litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
+    out_height = 0.0f;
+    if (!g_host.book || !g_host.container || spine < 0) return nullptr;
+    const auto& spineVec = g_host.book->get_spine();
+    if (spine >= static_cast<int>(spineVec.size())) return nullptr;
+    const int layoutW = g_host.container->layout_width();
+    if (g_host.contNextDoc && g_host.contNextSpine == spine &&
+        g_host.contNextBook == g_host.book.get() &&
+        g_host.contNextLayoutW == layoutW) {
+        out_height = g_host.contNextHeight;
+        return g_host.contNextDoc.get();
+    }
+    const std::string html = g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href);
+    if (html.empty()) return nullptr;
+    g_host.contNextDoc = litehtml::document::createFromString(
+        { html.c_str(), litehtml::encoding::utf_8 },
+        g_host.container.get(), litehtml::master_css, std::string());
+    if (g_host.contNextDoc) {
+        g_host.container->sync_private_fonts();
+        g_host.contNextDoc->render(static_cast<litehtml::pixel_t>(layoutW));
+        g_host.contNextHeight = static_cast<float>(g_host.contNextDoc->height());
+    } else {
+        g_host.contNextHeight = 0.0f;
+    }
+    g_host.contNextSpine = spine;
+    g_host.contNextBook = g_host.book.get();
+    g_host.contNextLayoutW = layoutW;
+    out_height = g_host.contNextHeight;
+    return g_host.contNextDoc.get();
+}
+
+// 当前页与下一页的拼接总高（文档 px）；末页只有当前页。
+static float cont_stack_height() {
+    if (!single_page_geometry_active() || !g_host.book) return 0.0f;
+    float nextH = 0.0f;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (g_host.cur_spine + 1 < n) (void)ensure_cont_next_doc(g_host.cur_spine + 1, nextH);
+    return std::max(1.0f, g_host.doc_h) + std::max(0.0f, nextH);
+}
+
+// 在既有文档绘制之后叠加"下一页"切片（仅当它已进入视口）。
+static void paint_cont_next_page(int w, int h) {
+    if (!single_page_geometry_active() || !continuous_active() || !g_host.target) return;
+    const float vh = viewport_h_doc();   // 连续页带 zoom=1 → vh == h
+    if (g_host.scroll_y + vh <= g_host.doc_h + 1.0f) return;
+    float nextH = 0.0f;
+    litehtml::document* d = ensure_cont_next_doc(g_host.cur_spine + 1, nextH);
+    if (!d || nextH <= 0.0f) return;
+    g_host.target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    litehtml::position clip{ 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h) };
+    d->draw(0, 0.0f, g_host.doc_h - g_host.scroll_y, &clip);
 }
 
 bool paint_comic_spread(int w, int h) {
@@ -3102,6 +3436,14 @@ void poll_test_hooks()
             if (targetMode >= 0 && g_cfg.page_mode != targetMode)
                 cmds::execute(cmds::Cmd::ViewPaged);
         }
+        // 分页设计 B：continuous 正交轴无头钩子（0=分页 / 1=连续），
+        // 走与菜单 5135 / Ctrl+K 同一 setter 链路，供端到端像素取证。
+        int targetContinuous = -1;
+        if (std::filesystem::exists(dir + "sr_test_continuous.txt")) {
+            { std::ifstream f(dir + "sr_test_continuous.txt"); if (f) f >> targetContinuous; }
+            std::filesystem::remove(dir + "sr_test_continuous.txt", hookEc);
+            if (targetContinuous >= 0) reading_set_continuous(targetContinuous != 0);
+        }
     }
     {
         // G7 冒烟钩子：回主页（清书/选区/扫描，验证无残留位图）。
@@ -3186,6 +3528,12 @@ void poll_test_hooks()
                   << " vhDoc=" << viewport_h_doc()
                   << " pgCur=" << (pg_is_paged() ? pg_current_page() : -1)
                   << " pgTotal=" << (pg_is_paged() ? pg_page_count() : -1)
+                  << " pgNo=" << (pg_is_paged() ? current_page_number() : -1)
+                  << " continuous=" << (continuous_active() ? 1 : 0)
+                  << " singleGeom=" << (single_page_geometry_active() ? 1 : 0)
+                  << " offY=" << g_host.offset_y_doc
+                  << " contNextSpine=" << g_host.contNextSpine
+                  << " contNextH=" << g_host.contNextHeight
                   << " maxScroll=" << std::max(0.0f, g_host.doc_h - viewport_h_doc())
                   << " scrollY=" << g_host.scroll_y
                   << " zoomCalls=" << gZoomPerf.calls

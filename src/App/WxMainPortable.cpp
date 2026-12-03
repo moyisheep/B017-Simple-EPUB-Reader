@@ -138,6 +138,8 @@ static const CmdEntry kCmdEntries[] = {
     { 5132, cmds::Cmd::LayoutFacing },
     { 5133, cmds::Cmd::LayoutBookView },
     { 5134, cmds::Cmd::LayoutComic },
+    // 分页设计 B：连续显示（与四模式单选组正交的独立勾选）。
+    { 5135, cmds::Cmd::ViewContinuous },
     // E1 阅读体验批：F8 自动滚屏 / F8 暂停 / 漫画 RTL·适宽（命令体写 g_cfg 并持久化）。
     { IDM_PORT_AUTOSCROLL, cmds::Cmd::AutoscrollToggle },
     { IDM_PORT_AUTOSCROLL_PAUSE, cmds::Cmd::AutoscrollPause },
@@ -608,6 +610,8 @@ private:
         menuView->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
         menuView->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
         menuView->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
+        // 分页设计 B：连续显示 = 正交布尔轴（勾选=滚动渲染；不勾=一页一屏严格分离）。
+        menuView->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
 
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
@@ -680,6 +684,7 @@ private:
         check(5134, layoutMode == 3);
         check(5126, vp.vertical);
         check(5127, vp.fxl_dual);
+        check(5135, vp.continuous);   // 分页设计 B：连续/分页正交轴
         enable(IDM_PORT_COMIC_RTL, layoutMode == 3);
         enable(IDM_PORT_COMIC_FIT, layoutMode == 3);
     }

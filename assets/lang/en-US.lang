@@ -301,6 +301,7 @@ stats.short.hours|%.0f h
 # ---------- F2.4 Status bar (format prefix + per-item names; context menu / preferences) ----------
 status.format|Format: 
 status.item.menu|Status Bar Items
+status.item.page|Page
 status.item.info|Messages
 status.item.progress|Total progress
 status.item.current|Chapter
@@ -496,3 +497,5 @@ palette.cmd.layout_book|Page Layout: Book View
 palette.cmd.layout_comic|Page Layout: Comic
 tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 
+menu.reading.continuous|Continuous
+palette.cmd.continuous|Continuous

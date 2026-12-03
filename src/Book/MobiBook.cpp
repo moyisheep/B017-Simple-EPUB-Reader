@@ -1731,7 +1731,7 @@ namespace mobi {
             uint32_t entries_count = 0, encoding = 1252, total = 0, cncx_count = 0;
             uint32_t control_bytes = 0;
             std::vector<TagxTag> tags;
-            bool is_ncx = false;
+            bool has_filepos = false, has_label = false, has_level = false, has_parent = false;
         };
 
         auto parseTagx = [&](uint32_t off, uint32_t len, IndxMeta& meta) -> bool {
@@ -1745,9 +1745,16 @@ namespace mobi {
                 uint32_t t = readBE32(off + 12 + i * 4);
                 TagxTag tag{ uint8_t(t >> 24), uint8_t(t >> 16), uint8_t(t >> 8), uint8_t(t) };
                 meta.tags.push_back(tag);
-                if (tag.tag == 4) meta.is_ncx = true;   // 含 level 标签 → NCX 目录
+                if (tag.tag == 1) meta.has_filepos = true;  // link target byte offset
+                if (tag.tag == 3) meta.has_label = true;    // title offset into CNCX
+                if (tag.tag == 4) meta.has_level = true;    // hierarchy level (0-based)
+                // 21/22/23 = parent / first child / last child（显式父子链）
+                if (tag.tag == 21 || tag.tag == 22 || tag.tag == 23) meta.has_parent = true;
             }
-            return meta.is_ncx;
+            // NCX 必须同时具备 label(3) / level(4) 以及 filepos(1) 或父子链(21/22/23)。
+            // 仅凭 tag4 会误判 KF8 的 SKEL 索引（tag4 是 fragment 序号，
+            // 标题为 "P-//*[@aid='..']" 选择器），导致目录退化为扁平章节。
+            return meta.has_label && meta.has_level && (meta.has_filepos || meta.has_parent);
         };
 
         // 解析单条索引条目，提取 tag1(filepos)/tag3(cncx)/tag4(level)；base 指向条目本地缓冲

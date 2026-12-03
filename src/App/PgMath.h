@@ -34,6 +34,15 @@ inline int page_for(float scroll_y, float vh_doc, int count)
                       0, std::max(0, count - 1));
 }
 
+// 翻页键/点击翻页的整页步进：按方向移动恰好 ±1 页并钳到 [0,count-1]；
+// delta 只取符号，避免一次按键跳多页（分页设计 B：Single 严格 ±1 页）。
+inline int page_step(int page, int delta, int count)
+{
+    if (count <= 0) return 0;
+    const int d = (delta > 0) ? 1 : ((delta < 0) ? -1 : 0);
+    return std::clamp(page + d, 0, count - 1);
+}
+
 // 第 n 页顶部对应的 scroll_y（文档 px），钳到末尾可达位置。
 inline float page_top(int n, float vh_doc, float doc_h)
 {

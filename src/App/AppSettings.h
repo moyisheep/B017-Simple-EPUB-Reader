@@ -183,6 +183,11 @@ struct AppSettings {
     // 启动恢复时按 last_active_us 最大者作为激活标签。
     std::vector<TabSession> tabs;
 
+    // A2：[toc_state] 按书记忆目录树展开节点。
+    // 键 = 书路径的 FNV-1a64 十六进制串；值 = 展开节点的稳定 id 列表
+    // （np.href 优先，缺则用 label）。切书/退出时由宿主一次性冲刷。
+    std::map<std::string, std::vector<std::string>> toc_state;
+
     // B3：启动时是否恢复上次退出时保留的标签会话（[session] restore_last_tabs）。
     // 退出时 [tabs] 快照照常写入；仅当此开关为 true，启动才恢复上次标签。默认 false。
     bool restore_last_tabs = false;
@@ -199,6 +204,8 @@ struct AppSettings {
     bool reading_fxl_dual = true;    // F5 FXL 是否联动双页
     int  reading_layout_mode = 0;    // A1 四模式镜像（0..3，同 ReadingViewPrefs.layout_mode）；
                                      // 读写镜像齐全后 save_global 重建节不再把 Facing 漂移为其他模式
+    bool reading_continuous = false; // 分页设计 B：连续/分页正交轴镜像（同 ReadingViewPrefs.continuous）；
+                                     // 缺镜像会让 save_global 重建 [reading_view] 时丢掉 continuous 键
 
     // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
     // 生效对象：Books.db / Time.db 等记录库与统计读取目录；

@@ -60,7 +60,7 @@ namespace {
 
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
     const char* const kStatusKeys[] = {
-        "info", "progress", "current", "time", "font_name", "font_size",
+        "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
 
     // background = "r,g,b" 字符串解析；夜间模式下沿用深色（与原逻辑一致）
@@ -197,6 +197,15 @@ namespace {
             keysTable.insert_or_assign(k, v);
         doc.insert_or_assign("keys", std::move(keysTable));
 
+        // A2：[toc_state] 按书记忆目录展开节点（键=书路径哈希串，值=id 数组）
+        toml::table tocStateTable;
+        for (const auto& [k, ids] : s.toc_state) {
+            toml::array arr;
+            for (const auto& id : ids) arr.emplace_back(id);
+            tocStateTable.insert_or_assign(k, std::move(arr));
+        }
+        doc.insert_or_assign("toc_state", std::move(tocStateTable));
+
         // B3：[session] 会话恢复开关（退出快照仍写入 [tabs]，此处仅控制启动是否恢复）
         toml::table session;
         session.insert_or_assign("restore_last_tabs", s.restore_last_tabs ? 1 : 0);
@@ -218,6 +227,7 @@ namespace {
         rview.insert_or_assign("two_page", s.reading_two_page ? 1 : 0);
         rview.insert_or_assign("vertical", s.reading_vertical ? 1 : 0);
         rview.insert_or_assign("fxl_dual", s.reading_fxl_dual ? 1 : 0);
+        rview.insert_or_assign("continuous", s.reading_continuous ? 1 : 0);
         doc.insert_or_assign("reading_view", std::move(rview));
 
         return doc;
@@ -345,6 +355,22 @@ namespace {
             }
         }
 
+        // A2：[toc_state] 按书目录展开节点（键=书路径哈希串，值=id 数组）
+        s.toc_state.clear();
+        if (const auto* kv = doc["toc_state"].as_table())
+        {
+            for (const auto& [k, v] : *kv)
+            {
+                if (const auto* arr = v.as_array()) {
+                    std::vector<std::string> ids;
+                    for (const auto& e : *arr)
+                        if (auto sv = e.value<std::string>(); sv && !sv->empty())
+                            ids.push_back(*sv);
+                    s.toc_state[std::string(k.str())] = std::move(ids);
+                }
+            }
+        }
+
         // B3：[session] 会话恢复开关（缺省 0 = 不恢复上次标签）
         const auto session = doc["session"];
         s.restore_last_tabs = session["restore_last_tabs"].value_or<int>(0) != 0;
@@ -364,6 +390,10 @@ namespace {
         s.reading_fxl_dual = rview["fxl_dual"].value_or<int>(1) != 0;
         if (auto lm = rview["layout_mode"].as_integer())
             s.reading_layout_mode = std::clamp(static_cast<int>(lm->get()), 0, 3);
+        // 分页设计 B：continuous 键缺失（旧文件）不改写镜像，权威归并在
+        // ReadingViewPrefs::load 的 A2 分支（由 [view] page_mode 派生）。
+        if (auto cv = rview["continuous"].as_integer())
+            s.reading_continuous = cv->get() != 0;
         // layout_mode 键缺失（旧文件）时不改写镜像：权威归并在 ReadingViewPrefs::load
         // 的 legacy 分支（A2 §3.1），避免两处口径不一致。
     }

@@ -18,6 +18,8 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -380,6 +382,93 @@ static void section_real_sample(const fs::path& sample, const fs::path& out_dir)
     }
 }
 
+// ---------------- 第 2.5 节：渐进解码计时 + 首块/全块像素一致性 ----------------
+// 冷页 get_binary → 预览图；再次 get_binary → 补全图。两图结构一致仅清晰度差。
+// 计时口径：test_djvu_decode 逐页 PNG 的 mtime 差与本节 TIMING 行互补。
+static void section_progressive_timing(const fs::path& sample, const fs::path& out_dir) {
+    std::cout << "\n== [2.5] progressive decode timing + pixel consistency ==\n";
+    if (!fs::exists(sample)) {
+        std::cout << "  [SKIP] sample not found\n";
+        return;
+    }
+    using clock = std::chrono::steady_clock;
+    auto ms = [](clock::time_point a, clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+
+    DjVuBook book;
+    if (!book.load(sample.string())) {
+        check(false, "progressive timing: load sample");
+        return;
+    }
+    // 冷页首显（封面 BG44 彩页，最坏项）
+    auto t0 = clock::now();
+    std::vector<uint8_t> preview = book.get_binary("", "#page=1");
+    auto t1 = clock::now();
+    // 再次取同页（余块补全路径）
+    std::vector<uint8_t> full = book.get_binary("", "#page=1");
+    auto t2 = clock::now();
+    const double first_ms = ms(t0, t1);
+    const double refine_ms = ms(t1, t2);
+    write_file_bytes(out_dir / "perf_page1_preview.png", preview);
+    write_file_bytes(out_dir / "perf_page1_full.png", full);
+
+    DecodedImg a, b;
+    bool decoded = decode_rgba(preview, a) && decode_rgba(full, b);
+    check(decoded, "preview/full PNG decode via stb");
+    if (decoded) {
+        check(a.w == b.w && a.h == b.h,
+              "preview/full same dimensions (structure consistent)");
+        // 16x16 盒式降采样后比较亮度：结构一致时相关性高、平均绝对差小。
+        constexpr int G = 16;
+        double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, sad = 0;
+        for (int gy = 0; gy < G; ++gy) {
+            for (int gx = 0; gx < G; ++gx) {
+                auto luma = [&](const DecodedImg& im) {
+                    long long sum = 0, cnt = 0;
+                    int x0 = gx * im.w / G, x1 = std::max(x0 + 1, (gx + 1) * im.w / G);
+                    int y0 = gy * im.h / G, y1 = std::max(y0 + 1, (gy + 1) * im.h / G);
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) {
+                            const uint8_t* p = &im.rgba[(static_cast<size_t>(y) * im.w + x) * 4];
+                            sum += (p[0] * 77 + p[1] * 150 + p[2] * 29) / 256;
+                            ++cnt;
+                        }
+                    return double(sum) / cnt;
+                };
+                double va = luma(a), vb = luma(b);
+                sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
+                sad += std::fabs(va - vb);
+            }
+        }
+        const int n = G * G;
+        double cov = sab / n - (sa / n) * (sb / n);
+        double va = saa / n - (sa / n) * (sa / n);
+        double vb = sbb / n - (sb / n) * (sb / n);
+        double corr = (va > 1 && vb > 1) ? cov / std::sqrt(va * vb) : 1.0;
+        std::cout << "    preview/full luma corr=" << corr
+                  << " mean_abs_diff=" << sad / n << "\n";
+        check(corr > 0.75, "preview/full structure correlates (>0.75)");
+    }
+
+    // 12 页顺序翻页总时长（冷书，覆盖 LRU 容量）
+    DjVuBook seq;
+    if (seq.load(sample.string())) {
+        auto t3 = clock::now();
+        bool ok = true;
+        for (int p = 1; p <= 12; ++p) {
+            std::vector<uint8_t> v = seq.get_binary("", "#page=" + std::to_string(p));
+            if (v.empty()) ok = false;
+        }
+        auto t4 = clock::now();
+        const double seq_ms = ms(t3, t4);
+        std::cout << "TIMING| first_page_ms=" << first_ms
+                  << " refine_page_ms=" << refine_ms
+                  << " seq12_ms=" << seq_ms << "\n";
+        check(ok, "12-page cold sequence all pages returned bytes");
+    }
+}
+
 // ---------------- 第 3 节：截断 / 坏块端到端健壮性 ----------------
 static void section_corruption(const fs::path& sample, const fs::path& out_dir) {
     std::cout << "\n== [3] truncation / bad-block end-to-end robustness ==\n";
@@ -500,6 +589,7 @@ int main(int argc, char** argv) {
 
     fs::path sample = fs::path(testdata_dir) / kSampleName;
     section_real_sample(sample, out_dir);
+    section_progressive_timing(sample, out_dir);
     section_corruption(sample, out_dir);
 
     std::cout << "\n== summary: " << g_checks << " checks, " << g_failures << " failures ==\n";

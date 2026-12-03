@@ -765,8 +765,9 @@ void DjVuBook::parse_navm() {
         quota.push_back(n);
         for (int i = 0; i < n; ++i) {
             while (!quota.empty() && quota.back() == 0) {
+                // 子层配额归零说明该子树已读完；父层配额在读取子层节点时
+                // 已逐项扣减，此处不能再扣，否则会提前清空父层配额并误判层级。
                 quota.pop_back();
-                if (!quota.empty()) --quota.back();
             }
             if (quota.empty()) break;    // 配额耗尽（数据不一致，截断）
             Internal::NavBookmark bm;
