@@ -14,6 +14,7 @@ add_test(NAME utf COMMAND test_utf)
 add_executable(test_settings_toml
     src/Tests/test_settings_toml.cpp
     src/App/AppSettings.cpp
+    src/App/UiStateStore.cpp
     src/Book/StatsCsv.cpp
 )
 target_include_directories(test_settings_toml PRIVATE
@@ -22,7 +23,7 @@ target_include_directories(test_settings_toml PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${SR_TOMLPP_INCLUDE_DIR}
 )
-target_link_libraries(test_settings_toml PRIVATE platform)
+target_link_libraries(test_settings_toml PRIVATE platform ${SR_SQLITE_TARGET})
 target_compile_features(test_settings_toml PRIVATE cxx_std_17)
 add_test(NAME settings_toml COMMAND test_settings_toml)
 
@@ -147,6 +148,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/Engine/MathLayout.cpp
         src/Engine/MathRasterSkia.cpp
         src/App/AppSettings.cpp
+        src/App/UiStateStore.cpp
         src/Book/StatsCsv.cpp
     )
     target_include_directories(test_linux_book_smoke PRIVATE

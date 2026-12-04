@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -405,6 +406,58 @@ static void test_effective_data_dir()
     std::printf("[EFFECTIVE_DATA_DIR] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// C3：tabs/toc_state 从 TOML 迁 State.db；TOML 旧键一次性迁移后消失；
+// toc_state 超 64 本按 updated_us 截断（GC）；字段转义回环。
+static void test_state_store_migration_gc()
+{
+    const fs::path dir = test_dir("sr_settings_toml_state_db");
+    set_settings_dir(dir);
+    {
+        std::ofstream f(dir / "settings.toml", std::ios::binary);
+        f << "[[tabs]]\n"
+             "path = \"C:/Books/a\\\\tb.epub\"\n"
+             "spine = 3\n"
+             "offset_ratio = 0.25\n"
+             "last_active_us = 42\n"
+             "[toc_state]\n"
+             "1a2b3c4d5e6f7890 = [\"ch1.xhtml\", \"ch2.xhtml#s1\"]\n";
+    }
+
+    AppSettings a;
+    a.load_global();
+    CHECK(a.tabs.size() == 1);
+    CHECK(a.toc_state.size() == 1);
+    a.save_global();
+
+    std::string tomlText;
+    {
+        std::ifstream f(dir / "settings.toml", std::ios::binary);
+        tomlText.assign(std::istreambuf_iterator<char>(f),
+                        std::istreambuf_iterator<char>());
+    }
+    CHECK(tomlText.find("[tabs]") == std::string::npos);
+    CHECK(tomlText.find("[toc_state]") == std::string::npos);
+    CHECK(fs::exists(dir / "State.db"));
+
+    AppSettings b;
+    b.load_global();
+    CHECK(b.tabs.size() == 1);
+    CHECK(b.tabs[0].book_path == "C:/Books/a\\tb.epub");
+    CHECK(b.tabs[0].spine_id == 3);
+    CHECK(b.toc_state.at("1a2b3c4d5e6f7890").size() == 2);
+
+    AppSettings c;
+    c.toc_state.clear();
+    for (int i = 0; i < 80; ++i)
+        c.toc_state["book" + std::to_string(i)] = { "n" + std::to_string(i) };
+    c.save_global();
+    AppSettings d;
+    d.load_global();
+    CHECK(d.toc_state.size() == 64);
+    CHECK(d.toc_state.count("book79") == 1);   // 最新写入的行保留
+    std::printf("[STATE_STORE_MIGRATION_GC] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
@@ -412,6 +465,7 @@ int main(int /*argc*/, char** /*argv*/)
     test_csv();
     test_legacy_switches_roundtrip();
     test_merge_legacy_settings();
+    test_state_store_migration_gc();
     test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;

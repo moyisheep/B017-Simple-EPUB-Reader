@@ -1,4 +1,5 @@
 #include "AppSettings.h"
+#include "UiStateStore.h"   // C3：tabs/toc_state 迁出 TOML，落 State.db + GC
 
 // 全局设置持久化：TOML（toml++ v3.4.0 单头，third_party/tomlpp/toml.hpp）。
 // 结构沿用原 INI 的 section/键名（view/comic/typography/window/theme/statusbar）。
@@ -22,6 +23,118 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+    // C3：State.db 行格式（字段转义，避免路径中的制表/换行破坏分隔）。
+    std::string esc_field(const std::string& s)
+    {
+        std::string o;
+        o.reserve(s.size());
+        for (char c : s) {
+            switch (c) {
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default: o += c;
+            }
+        }
+        return o;
+    }
+
+    std::string unesc_field(const std::string& s)
+    {
+        std::string o;
+        o.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] != '\\' || i + 1 >= s.size()) {
+                o += s[i];
+                continue;
+            }
+            const char n = s[++i];
+            if (n == 'n') o += '\n';
+            else if (n == 'r') o += '\r';
+            else if (n == 't') o += '\t';
+            else o += n;
+        }
+        return o;
+    }
+
+    std::vector<std::string> split_lines(const std::string& s)
+    {
+        std::vector<std::string> lines;
+        size_t pos = 0;
+        while (pos <= s.size()) {
+            const size_t nl = s.find('\n', pos);
+            lines.push_back(s.substr(pos, nl == std::string::npos ? std::string::npos
+                                                                  : nl - pos));
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        return lines;
+    }
+
+    // 每行：path \t spine \t offset_ratio \t last_active_us
+    std::string serialize_tabs(const std::vector<TabSession>& tabs)
+    {
+        std::string out;
+        for (const auto& ts : tabs) {
+            if (ts.book_path.empty()) continue;
+            char ratio[32] = {};
+            std::snprintf(ratio, sizeof(ratio), "%.9g",
+                          static_cast<double>(ts.offset_ratio));
+            out += esc_field(ts.book_path);
+            out += '\t';
+            out += std::to_string(ts.spine_id);
+            out += '\t';
+            out += ratio;
+            out += '\t';
+            out += std::to_string(ts.last_active_us);
+            out += '\n';
+        }
+        return out;
+    }
+
+    bool parse_tabs(const std::string& text, std::vector<TabSession>& out)
+    {
+        std::vector<TabSession> tabs;
+        for (const auto& line : split_lines(text)) {
+            if (line.empty()) continue;
+            const size_t p1 = line.find('\t');
+            if (p1 == std::string::npos) return false;
+            const size_t p2 = line.find('\t', p1 + 1);
+            if (p2 == std::string::npos) return false;
+            const size_t p3 = line.find('\t', p2 + 1);
+            if (p3 == std::string::npos) return false;
+            TabSession ts;
+            ts.book_path = unesc_field(line.substr(0, p1));
+            ts.spine_id = std::atoi(line.substr(p1 + 1, p2 - p1 - 1).c_str());
+            ts.offset_ratio = static_cast<float>(
+                std::atof(line.substr(p2 + 1, p3 - p2 - 1).c_str()));
+            ts.last_active_us = std::strtoll(line.substr(p3 + 1).c_str(), nullptr, 10);
+            if (!ts.book_path.empty()) tabs.push_back(std::move(ts));
+        }
+        out = std::move(tabs);
+        return true;
+    }
+
+    std::string serialize_ids(const std::vector<std::string>& ids)
+    {
+        std::string out;
+        for (const auto& id : ids) {
+            if (id.empty()) continue;
+            out += esc_field(id);
+            out += '\n';
+        }
+        return out;
+    }
+
+    std::vector<std::string> parse_ids(const std::string& text)
+    {
+        std::vector<std::string> ids;
+        for (const auto& line : split_lines(text))
+            if (!line.empty()) ids.push_back(unesc_field(line));
+        return ids;
+    }
 
     // 配置目录 UTF-8（plat 后端：SR_SETTINGS_DIR > APPDATA/XDG/HOME）
     std::string settings_dir8()
@@ -178,18 +291,7 @@ namespace {
         }
         doc.insert_or_assign("statusbar", std::move(statusbar));
 
-        // S-1 阶段 1：[tabs] = 数组 of table，逐条保存快照会话（book_path 即 UTF-8）
-        toml::array tabArray;
-        for (const auto& ts : s.tabs)
-        {
-            toml::table tab;
-            tab.insert_or_assign("path", ts.book_path);
-            tab.insert_or_assign("spine", ts.spine_id);
-            tab.insert_or_assign("offset_ratio", static_cast<double>(ts.offset_ratio));
-            tab.insert_or_assign("last_active_us", ts.last_active_us);
-            tabArray.emplace_back(std::move(tab));
-        }
-        doc.insert_or_assign("tabs", std::move(tabArray));
+        // C3：[tabs]/[toc_state] 不再写入 TOML（迁 State.db；旧键在下次保存时消失）。
 
         // E4：[keys] 快捷键自定义（用户改动必须回写，否则 save_global 抹掉）
         toml::table keysTable;
@@ -197,16 +299,7 @@ namespace {
             keysTable.insert_or_assign(k, v);
         doc.insert_or_assign("keys", std::move(keysTable));
 
-        // A2：[toc_state] 按书记忆目录展开节点（键=书路径哈希串，值=id 数组）
-        toml::table tocStateTable;
-        for (const auto& [k, ids] : s.toc_state) {
-            toml::array arr;
-            for (const auto& id : ids) arr.emplace_back(id);
-            tocStateTable.insert_or_assign(k, std::move(arr));
-        }
-        doc.insert_or_assign("toc_state", std::move(tocStateTable));
-
-        // B3：[session] 会话恢复开关（退出快照仍写入 [tabs]，此处仅控制启动是否恢复）
+        // B3：[session] 会话恢复开关（退出快照在 State.db，此处仅控制启动是否恢复）
         toml::table session;
         session.insert_or_assign("restore_last_tabs", s.restore_last_tabs ? 1 : 0);
         doc.insert_or_assign("session", std::move(session));
@@ -437,6 +530,26 @@ void AppSettings::load_global()
     }
 
     apply_doc(*this, doc);
+
+    // C3：State.db 为 tabs/toc_state 权威；TOML 旧键仅作一次性迁移源。
+    auto& store = ui_portable::UiStateStore::get();
+    std::string tabsText;
+    if (store.get("tabs", tabsText)) {
+        std::vector<TabSession> loaded;
+        if (parse_tabs(tabsText, loaded)) tabs = std::move(loaded);
+    } else if (!tabs.empty()) {
+        store.put("tabs", serialize_tabs(tabs));
+    }
+    std::map<std::string, std::vector<std::string>> tocFromDb;
+    store.for_each_prefix("toc/", [&](const std::string& key, const std::string& val) {
+        tocFromDb[key.substr(4)] = parse_ids(val);
+    });
+    if (!tocFromDb.empty()) {
+        toc_state = std::move(tocFromDb);
+    } else if (!toc_state.empty()) {
+        for (const auto& [k, ids] : toc_state)
+            store.put("toc/" + k, serialize_ids(ids));
+    }
 }
 
 void AppSettings::save_global()
@@ -449,6 +562,13 @@ void AppSettings::save_global()
     std::ostringstream oss;
     oss << toml::default_formatter(doc);
     write_file(dir8 + "settings.toml", oss.str());
+
+    // C3：状态写 State.db；toc_state 只保留最新 64 本（与宿主内存上限一致）。
+    auto& store = ui_portable::UiStateStore::get();
+    store.put("tabs", serialize_tabs(tabs));
+    for (const auto& [k, ids] : toc_state)
+        store.put("toc/" + k, serialize_ids(ids));
+    store.prune_prefix("toc/", 64);
 }
 
 void AppSettings::mergeLegacySettings(const LegacySettingsV1& legacy)

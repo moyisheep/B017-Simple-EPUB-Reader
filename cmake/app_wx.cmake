@@ -80,6 +80,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
         src/App/JobQueue.cpp
+        src/App/UiStateStore.cpp
         src/App/OpenController.cpp
         src/App/PrelayoutController.cpp
         src/App/TocPanel.cpp
@@ -117,6 +118,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/NavSelection.cpp
             src/App/HostContract.cpp
             src/App/JobQueue.cpp
+            src/App/UiStateStore.cpp
             src/App/OpenController.cpp
             src/App/PrelayoutController.cpp
             src/App/TocPanel.cpp
@@ -125,6 +127,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/HostImageUtil.cpp
             src/App/HostInternal.h
             src/App/JobQueue.h
+            src/App/UiStateStore.h
             src/App/HostImageUtil.h
             src/App/WxPortableHost.h)
         source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
