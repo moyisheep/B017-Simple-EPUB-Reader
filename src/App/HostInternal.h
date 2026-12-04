@@ -314,6 +314,48 @@ public:
     void set_layout_w(int w) { layout_w_ = w; }
     int layout_width() const { return layout_w_; }
 
+    // ---- 阶段 3：worker 预排版支持 ----
+    // 绘制目标切换：worker 建好的文档在 UI 绘制前把容器 rt_ 指回主 target。
+    void set_target(render::IRenderTarget* rt) { rt_ = rt; }
+    // 显式资源基址：worker 不读 book_->get_current_dir()（与 UI 线程竞争），
+    // 由 job 携带章节目录；空则回落 Book 当前目录（UI 旧行为）。
+    void set_resource_base(std::string base) { resource_base_ = std::move(base); }
+    std::string resource_base() const {
+        return !resource_base_.empty() ? resource_base_
+             : (book_ ? book_->get_current_dir() : std::string());
+    }
+    // 布局配置快照：worker 容器在后台只读快照，不碰 UI 线程的 g_cfg。
+    void set_config_snapshot(int font_size, std::string font_name,
+                             std::string default_family, bool enable_css) {
+        snap_font_size_ = font_size;
+        snap_font_name_ = std::move(font_name);
+        snap_default_family_ = std::move(default_family);
+        snap_enable_css_ = enable_css;
+        cfg_snapshot_ = true;
+    }
+    // 克隆字体表/交互 sinks/宿主页态到 worker 容器（只在 UI 线程创建容器时调用）。
+    void mirror_context_from(const PortableContainer& src) {
+        pending_fonts_ = src.pending_fonts_;
+        pending_alias_ = src.pending_alias_;
+        seen_font_urls_ = src.seen_font_urls_;
+        host_page_ = src.host_page_;
+        anchor_sink_ = src.anchor_sink_;
+        cursor_sink_ = src.cursor_sink_;
+        hover_anchor_sink_ = src.hover_anchor_sink_;
+        hover_image_sink_ = src.hover_image_sink_;
+        hover_leave_sink_ = src.hover_leave_sink_;
+        sync_private_fonts();
+    }
+    // 采纳 worker 文档后补交互 sinks（字体/资源已在工作线程完成）。
+    void adopt_interaction_from(const PortableContainer& src) {
+        anchor_sink_ = src.anchor_sink_;
+        cursor_sink_ = src.cursor_sink_;
+        hover_anchor_sink_ = src.hover_anchor_sink_;
+        hover_image_sink_ = src.hover_image_sink_;
+        hover_leave_sink_ = src.hover_leave_sink_;
+        host_page_ = src.host_page_;
+    }
+
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
                                    const litehtml::document*,
                                    litehtml::font_metrics* fm) override {
@@ -332,10 +374,13 @@ public:
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {
-        return static_cast<litehtml::pixel_t>(g_cfg.font_size);
+        return static_cast<litehtml::pixel_t>(cfg_snapshot_ ? snap_font_size_ : g_cfg.font_size);
     }
     const char* get_default_font_name() const override {
         // B8：正文默认族 = 用户选定族（g_cfg.font_name，TOML 持久化）；空值回退系统默认族。
+        if (cfg_snapshot_)
+            return !snap_font_name_.empty() ? snap_font_name_.c_str()
+                                            : snap_default_family_.c_str();
         return !g_cfg.font_name.empty() ? g_cfg.font_name.c_str() : g_cfg.default_font_name.c_str();
     }
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
@@ -348,7 +393,7 @@ public:
         // 未命中/无图时回落圆点/序号符号通道。
         if (!marker.image.empty() && book_) {
             const std::string base = (marker.baseurl && *marker.baseurl)
-                ? marker.baseurl : book_->get_current_dir();
+                ? marker.baseurl : resource_base();
             const std::string key = base + "|" + marker.image;
             auto it = img_cache_.find(key);
             if (it == img_cache_.end()) {
@@ -389,7 +434,7 @@ public:
 
     void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
         if (!src || !*src || !book_) return;
-        const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
+        const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         if ((img_cache_.find(key) != img_cache_.end())) { img_touch(key); return; }
 
@@ -460,7 +505,7 @@ public:
     void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
         sz = { 0, 0 };
         if (!src || !*src || !book_) return;
-        const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
+        const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         auto it = img_cache_.find(key);
         if (it == img_cache_.end()) {
@@ -479,7 +524,7 @@ public:
                     const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         if (url.empty() || !book_) return;
-        const std::string base = !base_url.empty() ? base_url : book_->get_current_dir();
+        const std::string base = !base_url.empty() ? base_url : resource_base();
         const std::string key = base + "|" + url;
         auto it = img_cache_.find(key);
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0 || it->second.rgba.empty())
@@ -668,8 +713,9 @@ public:
         flush_word();
     }
     void import_css(std::string& text, const std::string& url, std::string& baseurl) override {
-        if (!book_ || !g_cfg.enableCSS) return;
-        const std::string base = baseurl.empty() ? book_->get_current_dir() : baseurl;
+        const bool cssOn = cfg_snapshot_ ? snap_enable_css_ : g_cfg.enableCSS;
+        if (!book_ || !cssOn) return;
+        const std::string base = baseurl.empty() ? resource_base() : baseurl;
         auto bin = book_->get_binary(base, url);
         if (!bin.empty()) text.assign(bin.begin(), bin.end());
     }
@@ -717,7 +763,7 @@ public:
     void register_manifest_fonts() {
         if (!book_) return;
         const auto& items = book_->get_ocf_package().manifest;
-        const std::string base = book_->get_current_dir();
+        const std::string base = resource_base();
         for (const auto& it : items) {
             if (!looks_like_font(it.href)) continue;
             auto bin = book_->get_binary(base, it.href);
@@ -731,7 +777,7 @@ public:
     void on_font_face(const litehtml::font_face_descriptor& face,
                       const std::string& baseurl) override {
         if (!book_ || face.family.empty()) return;
-        const std::string base = baseurl.empty() ? book_->get_current_dir() : baseurl;
+        const std::string base = baseurl.empty() ? resource_base() : baseurl;
         for (const auto& src : face.sources) {
             if (src.url.empty()) continue;
             if (!seen_font_urls_.insert(src.url).second) continue;
@@ -791,6 +837,12 @@ private:
     std::shared_ptr<Book> book_;
     bool host_page_ = false;
     std::string base_url_;
+    std::string resource_base_;   // worker job 显式章节目录（空 = Book 当前目录）
+    bool cfg_snapshot_ = false;
+    int snap_font_size_ = 16;
+    std::string snap_font_name_;
+    std::string snap_default_family_;
+    bool snap_enable_css_ = true;
     std::function<void(const std::string&, const litehtml::element::ptr&)> anchor_sink_;
     std::function<void(const std::string&)> cursor_sink_;
     std::function<void(const litehtml::element::ptr&)> hover_anchor_sink_;
@@ -1297,6 +1349,7 @@ struct HostState {
     bool bookMetricsEnableJS = false;
     std::string bookMetricsMath;
     bool bookMetricsCont = false;
+    std::string bookMetricsLoadedFile;   // 已加载高度表路径（防同键重复读取）
     // 版心水平居中偏移（文档坐标，已除 zoom）；窄窗（画布宽 ≤ 版心宽）时为 0。
     float offset_x_doc = 0.0f;
     // 分页设计 B：Single 单页居中适配时的垂直居中偏移（文档坐标，已除 zoom）；
