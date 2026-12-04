@@ -1067,6 +1067,14 @@ namespace mobi {
         }
     }
 
+    // UTF-8 序列总长（按首字节），非前导字节返回 0。
+    static size_t utf8SeqLen(uint8_t c) {
+        if ((c & 0xE0) == 0xC0) return 2;
+        if ((c & 0xF0) == 0xE0) return 3;
+        if ((c & 0xF8) == 0xF0) return 4;
+        return 0;
+    }
+
     // 隐藏锚点插入点若落在标签内部（INDX 流坐标不保证对齐标记边界），回退到
     // 该标签起始的 '<'，否则会把标签截成可见文本（如 <mbp:pagebreak/> → “ak/>”）。
     static void snapInsertOutsideTag(const std::string& s, size_t& local) {
@@ -1094,7 +1102,51 @@ namespace mobi {
             if (!decompressRecord(ch.rec_first, raw) || raw.empty()) return {};
             // 混合记录（HTML + 尾部裸 CSS）：只保留 CSS 起点之前的 HTML 部分。
             if (ch.content_cut < raw.size()) raw.resize(ch.content_cut);
-            std::string text = decodeText(raw.data(), static_cast<uint32_t>(raw.size()));
+            // 记录切分可能劈开 UTF-8 多字节字符：本章以续字节开头时，从上一记录
+            // 尾部取回前导字节补全；本章尾部残缺序列丢弃（由下一章开头补全）。
+            // 否则 sanitizeUtf8 会在每章首尾各渲染一个 U+FFFD（显示为“?”）。
+            const uint32_t enc = m_has_mobi_header ? m_mobi_header.text_encoding : 1252;
+            std::string text;
+            if (enc == 65001 && !raw.empty()) {
+                size_t head_cont = 0;
+                while (head_cont < raw.size() && head_cont < 3 &&
+                       (raw[head_cont] & 0xC0) == 0x80)
+                    ++head_cont;
+                size_t tail_cut = 0;
+                for (size_t back = 1; back <= 3 && back <= raw.size(); ++back) {
+                    const uint8_t c = raw[raw.size() - back];
+                    if ((c & 0xC0) == 0x80) continue;
+                    const size_t need = utf8SeqLen(c);
+                    if (need && need > back) tail_cut = back;
+                    break;
+                }
+                std::string joined;
+                if (head_cont > 0 && ch.rec_first > 1) {
+                    std::vector<uint8_t> prev;
+                    if (decompressRecord(ch.rec_first - 1, prev) && !prev.empty()) {
+                        for (size_t back = 1; back <= 3 && back <= prev.size(); ++back) {
+                            const uint8_t c = prev[prev.size() - back];
+                            const size_t need = utf8SeqLen(c);
+                            if (need == 0) continue;
+                            bool ok = true;
+                            for (size_t k = prev.size() - back + 1; k < prev.size(); ++k)
+                                if ((prev[k] & 0xC0) != 0x80) { ok = false; break; }
+                            if (ok && need == back + head_cont)
+                                joined.assign(reinterpret_cast<const char*>(
+                                                  prev.data() + prev.size() - back), back);
+                            break;
+                        }
+                    }
+                }
+                const size_t head_skip = (head_cont > 0 && joined.empty()) ? head_cont : 0;
+                const size_t keep = raw.size() > head_skip + tail_cut
+                    ? raw.size() - head_skip - tail_cut : 0;
+                joined.append(reinterpret_cast<const char*>(raw.data() + head_skip), keep);
+                text = decodeText(reinterpret_cast<const uint8_t*>(joined.data()),
+                                  static_cast<uint32_t>(joined.size()));
+            } else {
+                text = decodeText(raw.data(), static_cast<uint32_t>(raw.size()));
+            }
             // 同章多目录项且源 HTML 无锚点：按 filepos 局部偏移注入隐藏锚点
             // （从后往前插入，避免先插入的标签移动后续偏移）。
             auto inj = m_toc_inject_filepos.find(static_cast<int>(chapter_idx));
@@ -3117,7 +3169,8 @@ namespace mobi {
             for (size_t i = 0; i < toc_chaps.size() && i < toc.size(); ++i)
                 by_chap[toc_chaps[i]].push_back(i);
             for (auto& [chap, idxs] : by_chap) {
-                if (idxs.size() <= 1) continue;   // 单条目录 = 章首，无需片段
+                if (idxs.empty() || chap < 0 || chap >= static_cast<int>(m_chapters.size()))
+                    continue;
                 std::vector<uint8_t> bin = buildChapterDoc(static_cast<size_t>(chap));
                 if (bin.empty()) continue;
                 const std::string html(bin.begin(), bin.end());
@@ -3141,14 +3194,17 @@ namespace mobi {
                 }
                 if (anchors.empty()) {
                     if (!m_is_kf8) {
-                        // MOBI7 源 HTML 无 id=filepos 锚点：在记录解码文本的 filepos
-                        // 偏移处注入隐藏锚点，目录链接直接使用该 filepos。
+                        // MOBI6/7 源 HTML 无 id=filepos 锚点：在记录解码文本的 filepos
+                        // 偏移处注入隐藏锚点，目录链接直接使用该 filepos。单条目章
+                        // 也必须处理——章边界是记录切分而非逻辑节，条目常落在章节
+                        // 中部（如“第六章”在本章 1772 字节处），裸链接会跳到章首。
                         const uint32_t chap_start2 = (static_cast<size_t>(chap) < m_text_offsets.size())
                             ? static_cast<uint32_t>(m_text_offsets[static_cast<size_t>(chap)]) : 0u;
                         auto& inj = m_toc_inject_filepos[chap];
                         for (size_t idx : idxs) {
                             const uint32_t fp = toc_pos[idx];
                             if (fp < chap_start2) continue;
+                            if (fp - chap_start2 <= 64u) continue;   // 章首条目：裸链接即可
                             char frag[32];
                             std::snprintf(frag, sizeof(frag), "#filepos%010u", fp);
                             toc[idx].href = "content_" + std::to_string(chap) + ".html" + frag;
@@ -3161,6 +3217,7 @@ namespace mobi {
                     // 保留裸章链接（章首），不做不可靠的标题猜测。
                     continue;
                 }
+                if (idxs.size() <= 1) continue;   // 有真实锚点时单条目录 = 章首，无需片段
                 std::sort(idxs.begin(), idxs.end(), [&](size_t a, size_t b) {
                     return toc_pos[a] < toc_pos[b];
                 });
