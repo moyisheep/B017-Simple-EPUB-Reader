@@ -915,12 +915,11 @@ private:
 };
 
 // B-P1-2：全书搜索后台扫描会话（定义于此以便 HostState 持有 shared_ptr 时类型完整；
-// worker 线程体在 find_fullbook.cpp）。worker 独占 scanBook/source/searcher，与 UI
-// 线程的 g_host.book 隔离；UI 仅读原子快照，cancel 时 join 后释放。
+// worker 线程体在 find_fullbook.cpp）。B2：scanBook 与主 Book 共享（只读并发），
+// cancel/换书先 join 再释放；UI 仅读原子快照。
 struct FbsSession {
     std::string query;
-    std::string bookPath;
-    std::shared_ptr<Book> scanBook;                  // worker 私有 Book（同路径另开）
+    std::shared_ptr<Book> scanBook;                  // 主 Book（共享所有权，防换书悬空）
     std::unique_ptr<BookChapterSource> source;
     std::unique_ptr<fbs::Searcher> searcher;
     std::thread thread;

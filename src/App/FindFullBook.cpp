@@ -8,13 +8,11 @@
 
 namespace ui_portable {
 
-// worker 线程体：create+load 私有 Book → 建 Searcher → step 分片循环；进度节流回投，
+// worker 线程体：复用主 Book 建 Searcher → step 分片循环；进度节流回投，
 // 结束（正常/失败/取消）统一 CallAfter 到 UI 线程收尾。
 static void fbs_scan_worker(std::shared_ptr<FbsSession> s) {
     try {
-        auto b = BookFactory::create(s->bookPath);
-        if (b && b->load(s->bookPath)) {
-            s->scanBook = std::move(b);
+        if (s->scanBook) {
             s->source = std::make_unique<BookChapterSource>(s->scanBook.get());
             s->searcher = std::make_unique<fbs::Searcher>(*s->source);
             s->searcher->start(s->query);
@@ -226,11 +224,11 @@ void start_fullbook_impl()
     const std::string q = std::string(g_host.findText->GetValue().utf8_str());
     if (q.empty()) { refresh_find_state(); return; }
 
-    // B-P1-2：扫描线程化。会话自持 worker 私有 Book（同路径另开），与 UI 的
-    // g_host.book 隔离；worker 后台 create+load+step，进度经原子快照节流回投。
+    // B2：扫描线程复用主 Book（load 后只读访问线程安全），去掉第二份解析。
+    // 取消/换书路径先 join，保证 clear/析构不与扫描并发。
     auto session = std::make_shared<FbsSession>();
     session->query = q;
-    session->bookPath = g_host.book->get_book_path();
+    session->scanBook = g_host.book;
     g_host.fbsSession = session;
 
     if (g_host.fbsCancel) g_host.fbsCancel->Show();

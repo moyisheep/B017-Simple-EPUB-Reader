@@ -30,6 +30,7 @@ public:
     void clear() override;
     std::string resolve_path(std::string base_url, std::string href) override;
     bool is_paged() const override { return true; }
+    bool is_image_paged() const override { return true; }
 
 private:
     struct Impl;

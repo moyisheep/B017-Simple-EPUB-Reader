@@ -1107,6 +1107,9 @@ bool EPUBBook::load(const std::string& epub_path)
     }
     m_error.clear();
 
+    // B2：章节名缓存 load 期一次建好，之后只读（避免搜索/UI 并发惰性写）。
+    build_chapter_name_cache();
+
     // 按需加载改造：字数统计移出 load() 打开热路径（原实现在此逐章解压全书，
     // 大书首屏被拖慢）。改为首次 get_total_words() 时惰性增量统计（见该函数）。
     m_total_words = 0;

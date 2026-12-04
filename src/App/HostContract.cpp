@@ -2,7 +2,7 @@
 #include "HostInternal.h"
 
 #include "../Book/TextUtil.h"   // os_path：UTF-8→宽字符路径边界（audit B-03 同源修复）
-#include "../Book/DjvuBook.h"   // 页族书相邻页预取（DjVu 解码线程安全，pdfium 除外）
+#include "../Book/Book.h"
 #include "../Core/TocTreeModel.h" // A2：目录层级化纯函数（build_parents）
 
 #include <atomic>   // P1-B：预取在途计数（峰值并发上限）
@@ -472,16 +472,14 @@ public:
     }
     ~PrelayoutService() { stop(); }
 
-    void submit(std::shared_ptr<PlContext> ctx, int spine, std::string raw_html,
-                std::string chapter_dir, PrepConfig prep, std::string user_css,
-                PlPurpose purpose) {
+    void submit(std::shared_ptr<PlContext> ctx, int spine, std::string href,
+                PrepConfig prep, std::string user_css, PlPurpose purpose) {
         std::lock_guard<std::mutex> lk(mu_);
         if (stop_) stop_ = false;   // 宿主销毁后重建：允许重新起线程
         Job job;
         job.ctx = std::move(ctx);
         job.spine = spine;
-        job.raw_html = std::move(raw_html);
-        job.chapter_dir = std::move(chapter_dir);
+        job.href = std::move(href);
         job.prep = std::move(prep);
         job.user_css = std::move(user_css);
         job.purpose = purpose;
@@ -508,8 +506,7 @@ private:
     struct Job {
         std::shared_ptr<PlContext> ctx;
         int spine = -1;
-        std::string raw_html;
-        std::string chapter_dir;
+        std::string href;          // B2：worker 内取章（get_content），UI 不再解压正文
         PrepConfig prep;
         std::string user_css;
         PlPurpose purpose = PlPurpose::Prefetch;
@@ -530,31 +527,39 @@ private:
             res->target = std::make_shared<NullRenderTarget>();
             res->container = std::make_shared<PortableContainer>(
                 res->metrics.get(), res->target.get(), job.ctx->vw, job.ctx->vh);
-            res->container->set_book_at(job.ctx->book, job.chapter_dir);
-            res->container->mirror_context_from(*job.ctx->templ);
-            res->container->set_config_snapshot(job.ctx->font_size, job.ctx->font_name,
-                                                job.ctx->default_family, job.ctx->enable_css);
-            res->container->set_resource_base(job.chapter_dir);
-            res->container->set_viewport(job.ctx->vw, job.ctx->vh);
-            res->container->set_layout_w(job.ctx->layout_w);
-            // 章节 HTML 预处理（JS/Math/SVG/media/连续样式）也在 worker 完成。
-            std::string html = prepare_chapter_html_cfg(
-                job.ctx->book.get(), std::move(job.raw_html), job.chapter_dir, job.prep);
-            std::string plain = html_to_plain(html);
-            auto doc = litehtml::document::createFromString(
-                { html.c_str(), litehtml::encoding::utf_8 },
-                res->container.get(), litehtml::master_css, job.user_css);
-            if (doc) {
-                res->container->sync_private_fonts();
-                doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
-                res->height = static_cast<float>(doc->height());
-                res->doc = std::move(doc);
-            }
             res->spine = job.spine;
             res->key = job.ctx->key;
             res->book = job.ctx->book.get();
-            res->plain = std::move(plain);
             res->purpose = job.purpose;
+            // B2：正文解压/预处理全部在 worker；load 后 Book 只读访问线程安全。
+            ChapterContent cc;
+            if (job.ctx->book) cc = job.ctx->book->get_content(job.href);
+            std::string html = std::move(cc.html);
+            std::string base = std::move(cc.base_dir);
+            if (html.empty() && job.purpose == PlPurpose::Current)
+                html = compose_empty_chapter_html();
+            res->container->set_book_at(job.ctx->book, base);
+            res->container->mirror_context_from(*job.ctx->templ);
+            res->container->set_config_snapshot(job.ctx->font_size, job.ctx->font_name,
+                                                job.ctx->default_family, job.ctx->enable_css);
+            res->container->set_resource_base(base);
+            res->container->set_viewport(job.ctx->vw, job.ctx->vh);
+            res->container->set_layout_w(job.ctx->layout_w);
+            if (!html.empty()) {
+                // 章节 HTML 预处理（JS/Math/SVG/media/连续样式）也在 worker 完成。
+                html = prepare_chapter_html_cfg(
+                    job.ctx->book.get(), std::move(html), base, job.prep);
+                res->plain = html_to_plain(html);
+                auto doc = litehtml::document::createFromString(
+                    { html.c_str(), litehtml::encoding::utf_8 },
+                    res->container.get(), litehtml::master_css, job.user_css);
+                if (doc) {
+                    res->container->sync_private_fonts();
+                    doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
+                    res->height = static_cast<float>(doc->height());
+                    res->doc = std::move(doc);
+                }
+            }
             g_workerLayoutCount.fetch_add(1, std::memory_order_relaxed);
             if (wxTheApp) {
                 wxTheApp->CallAfter([res] { prelayout_on_ready(res); });
@@ -2679,8 +2684,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             const auto& pkg = b->get_ocf_package();
             // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
             // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
-            if (auto dj = std::dynamic_pointer_cast<DjVuBook>(b);
-                dj && !dj->has_outline()) {
+            if (b->toc_is_page_index()) {
                 g_host.toc->AppendItem(root, tr_label("ui.toc.djvu.page_index"),
                                        -1, -1, nullptr);
             }
@@ -3666,15 +3670,11 @@ static void prelayout_submit_spine(int spine, bool jump) {
     auto req = g_prelaidRequested.find(spine);
     if (req != g_prelaidRequested.end() && req->second == key) return;
 
-    // B1：预排版章节的 HTML 与资源基址一次取得，不再回取当前章“恢复目录”。
-    ChapterContent cc = g_host.book->get_content(sv[static_cast<size_t>(spine)].href);
-    if (cc.html.empty()) return;
-    std::string raw = std::move(cc.html);
-    const std::string base = std::move(cc.base_dir);
-
+    // B2：正文与资源基址均由 worker 内 get_content 取得，UI 只登记在途请求。
     g_prelaidRequested[spine] = key;
     PrelayoutService::get().submit(
-        g_plCtx, spine, std::move(raw), base, prep_config_for_book(g_host.book.get()),
+        g_plCtx, spine, sv[static_cast<size_t>(spine)].href,
+        prep_config_for_book(g_host.book.get()),
         build_user_css(false), jump ? PlPurpose::Jump : PlPurpose::Prefetch);
 }
 
@@ -3694,11 +3694,9 @@ static void request_current_chapter_worker() {
     const int cur = g_host.cur_spine;
 
     g_host.container->set_viewport(w, h);
-    // B1：当前章 HTML 与资源基址一次取得（纯内容访问，无隐式目录回读）。
-    ChapterContent cc = g_host.book->get_content(sv[static_cast<size_t>(cur)].href);
-    std::string raw = std::move(cc.html);
-    const std::string base = std::move(cc.base_dir);
-    if (raw.empty()) raw = compose_empty_chapter_html();
+    // B2：资源基址是章节路径的纯函数（无解压），正文由 worker 内 get_content 取得。
+    const std::string curHref = sv[static_cast<size_t>(cur)].href;
+    const std::string base = g_host.book->content_base(curHref);
     g_host.container->set_resource_base(base);
     g_host.container->set_host_page(false);
     g_host.homeActive = false;
@@ -3748,7 +3746,7 @@ static void request_current_chapter_worker() {
         invalidate_hover_cache();
     }
     PrelayoutService::get().submit(
-        g_plCtx, cur, std::move(raw), base, prep_config_for_book(g_host.book.get()),
+        g_plCtx, cur, curHref, prep_config_for_book(g_host.book.get()),
         build_user_css(false), PlPurpose::Current);
     sync_nav();
     if (g_host.canvas) g_host.canvas->Refresh(false);
@@ -4329,9 +4327,8 @@ static void text_prefetch_neighbors() {
 static void paged_prefetch_neighbors() {
     if (!g_host.book || g_host.homeActive) return;
     if (!g_host.book->is_paged() || g_host.book->is_fxl()) return;
-    auto dj = std::dynamic_pointer_cast<DjVuBook>(g_host.book);
-    if (!dj) return;
-    const auto b = std::static_pointer_cast<Book>(dj);
+    if (!g_host.book->is_image_paged()) return;   // B5：能力查询替代格式强转
+    const auto b = g_host.book;
     const int n = static_cast<int>(b->get_spine().size());
     const int cur = g_host.cur_spine;
     static constexpr int kRadius = 3;

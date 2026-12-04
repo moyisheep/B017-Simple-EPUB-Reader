@@ -57,6 +57,8 @@ public:
     virtual bool has_font() override;
     virtual bool has_css() override;
     bool is_paged() const override { return true; }   // DjVu：页面族
+    bool is_image_paged() const override { return true; }
+    bool toc_is_page_index() const override { return !has_outline(); }
     virtual void clear() override;
     virtual std::string resolve_path(std::string base_url, std::string href) override;
 

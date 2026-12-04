@@ -75,6 +75,9 @@ struct ChapterContent {
 class Book
 {
 public:
+    // 线程契约（B2）：load() 完成后，只读访问（get_content/get_string/get_binary/
+    // get_chapter_name_by_id/get_spine 等）可从多个线程并发调用；load()/clear()
+    // 必须独占，不得与任何只读访问重叠（宿主先停后台任务再换书/清理）。
     // 基类必须提供虚析构函数，保证通过 Book* 删除派生类对象时行为正确
     virtual ~Book() = default;
 
@@ -140,6 +143,13 @@ public:
 
     // 分页族格式（DjVu/CBZ/PDF…）：页面可作为独立单元翻页
     virtual bool is_paged() const { return false; }
+
+    // 能力查询（B5）：页面内容为整页位图的页族（DjVu/CBZ/CBR），
+    // 宿主可安全预取相邻页图像；PDF 等惰性渲染页族不在此列。
+    virtual bool is_image_paged() const { return false; }
+
+    // TOC 是否为逐页索引回退（DjVu 无 NAVM/OUTL 大纲时）：UI 据此插入说明行。
+    virtual bool toc_is_page_index() const { return false; }
 
     // EPUB3 spine 声明为右开（page-progression-direction="rtl"）：翻页方向反转
     virtual bool is_rtl_spine() const { return false; }
