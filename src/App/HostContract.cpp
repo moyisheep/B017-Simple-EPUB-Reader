@@ -301,6 +301,7 @@ static bool g_plJumpPending = false;
 static int g_plJumpSpine = -1;
 static double g_plJumpLocal = 0.0;
 static double g_plJumpDesired = 0.0;   // 用户请求的全局目标（实测修正后二次校正）
+static double g_plJumpRatio = 0.0;     // 滚动条语义：目标占总可滚高度的比例
 static int g_plJumpAttempts = 0;
 // 当前章 worker 任务（开书首章 / 字号版宽变化的重排）。
 static bool g_plCurrentPending = false;
@@ -329,6 +330,7 @@ static std::string build_user_css(bool body_margin_zero);
 static void request_current_chapter_worker();
 static bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res);
 static void jump_to_global_impl(double g, bool refining);
+static void jump_to_ratio(double ratio);
 static void jump_maybe_refine();
 
 class PrelayoutService {
@@ -3152,6 +3154,7 @@ static void prelayout_clear_unadopted() {
     g_plJumpPending = false;
     g_plJumpSpine = -1;
     g_plJumpDesired = 0.0;
+    g_plJumpRatio = 0.0;
     g_plJumpAttempts = 0;
     g_plCurrentPending = false;
     g_plCurrentSpine = -1;
@@ -3554,6 +3557,9 @@ static void jump_to_global_impl(double g, bool refining) {
     if (!refining) {
         g_plJumpDesired = g;
         g_plJumpAttempts = 0;
+        const double total0 = std::max(1.0, g_host.bookMetrics.total());
+        const double maxG0 = std::max(0.0, total0 - static_cast<double>(viewport_h_doc()));
+        g_plJumpRatio = maxG0 > 0.0 ? std::clamp(g / maxG0, 0.0, 1.0) : 0.0;
     }
     g_plCurrentPending = false;   // 远跳取代在途首章/重排任务
     g_plCurrentSubmittedKey = 0;
@@ -3639,19 +3645,33 @@ static void jump_to_global(double g) {
     jump_to_global_impl(g, false);
 }
 
-// 实测回投后 prefix/total 变化 → 按原全局目标重新定位，最多 8 次，误差 <0.5%。
+// 滚动条比例跳转（探针/拖动语义）：目标 = ratio × 当前最大滚动。
+static void jump_to_ratio(double ratio) {
+    if (!book_metrics_active()) return;
+    ensure_book_metrics();
+    const double total = std::max(1.0, g_host.bookMetrics.total());
+    const double maxG = std::max(0.0, total - static_cast<double>(viewport_h_doc()));
+    g_plJumpRatio = std::clamp(ratio, 0.0, 1.0);
+    g_plJumpDesired = g_plJumpRatio * maxG;
+    g_plJumpAttempts = 0;
+    jump_to_global_impl(g_plJumpDesired, true);
+}
+
+// 实测回投后 prefix/total 变化 → 按滚动条目标比例重新定位，最多 8 次。
 static void jump_maybe_refine() {
     if (!book_metrics_active() || !g_host.doc || g_plJumpPending) return;
     ensure_book_metrics();
     if (g_host.bookMetrics.count() <= 0) return;
     const double total = std::max(1.0, g_host.bookMetrics.total());
+    const double maxG = std::max(0.0, total - static_cast<double>(viewport_h_doc()));
+    const double target = g_plJumpRatio * maxG;
     const double curG = g_host.bookMetrics.prefix(g_host.cur_spine) +
                         static_cast<double>(g_host.scroll_y);
     const double tol = std::max(800.0, total * 0.005);
-    if (std::fabs(curG - g_plJumpDesired) <= tol) return;
+    if (std::fabs(curG - target) <= tol) return;
     if (g_plJumpAttempts >= 8) return;
     ++g_plJumpAttempts;
-    jump_to_global_impl(g_plJumpDesired, true);
+    jump_to_global_impl(target, true);
 }
 
 static bool paged_single_handoff(float dyDoc) {
@@ -5233,14 +5253,25 @@ void poll_test_hooks()
     {
         // 阶段 2 冒烟钩子：按全书虚拟坐标 g 跳转（滚动条拖拽/直达章）。
         if (std::filesystem::exists(dir + "sr_test_jump.txt")) {
-            double g = 0.0;
-            { std::ifstream f(dir + "sr_test_jump.txt"); f >> g; }
+            std::string token;
+            { std::ifstream f(dir + "sr_test_jump.txt"); f >> token; }
             std::filesystem::remove(dir + "sr_test_jump.txt", hookEc);
-            jump_to_global(g);
+            const bool percent = !token.empty() && token.back() == '%';
+            const double val = token.empty() ? 0.0
+                : std::atof((percent ? token.substr(0, token.size() - 1) : token).c_str());
+            if (percent) jump_to_ratio(val / 100.0);
+            else jump_to_global(val);
             // 异步远跳：让 worker 回投/采纳在钩子内完成，便于无头断言（最多 ~5s）。
             for (int i = 0; i < 500 && g_plJumpPending && wxTheApp; ++i) {
                 wxTheApp->Yield(true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            // 比例校正可能在采纳回调内继续排队下一跳：等到稳定或尝试耗尽。
+            for (int i = 0; i < 500 && (g_plJumpPending || g_plJumpAttempts > 0) && wxTheApp; ++i) {
+                const int before = g_plJumpAttempts;
+                wxTheApp->Yield(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                if (g_plJumpAttempts == before && !g_plJumpPending) break;
             }
             std::ofstream rf(dir + "sr_test_jump_done.txt", std::ios::trunc);
             if (rf) {

@@ -2899,6 +2899,8 @@ namespace mobi {
         };
 
         std::vector<OCFNavPoint> toc;
+        std::vector<int> toc_chaps;          // 与 toc 对齐：目标章索引
+        std::vector<uint32_t> toc_pos;       // 与 toc 对齐：INDX filepos
         std::vector<bool> labeled(m_chapters.size(), false);
         size_t dbg_i = 0;
         auto add_nav = [&](const IndxEntry& e, int depth) -> bool {
@@ -2919,6 +2921,8 @@ namespace mobi {
             nav.href = "content_" + std::to_string(chap) + ".html";
             nav.order = depth;
             toc.push_back(std::move(nav));
+            toc_chaps.push_back(chap);
+            toc_pos.push_back(e.filepos);
             if (!labeled[chap]) {
                 labeled[chap] = true;
                 m_chapter_labels[chap] = label;
@@ -2972,6 +2976,58 @@ namespace mobi {
                              });
             for (const IndxEntry* pe : ordered)
                 add_nav(*pe, static_cast<int>(pe->level));
+        }
+        // 同章多个目录项（扉页/版权页/卷首等）：INDX filepos 坐标与正文
+        // id="fileposNNNN" 锚点编号存在整体偏移，不能直接把 filepos 拼成片段。
+        // 这里读取该章 HTML 的真实锚点序列，按目录项在章内的先后顺序对齐。
+        {
+            std::map<int, std::vector<size_t>> by_chap;
+            for (size_t i = 0; i < toc_chaps.size() && i < toc.size(); ++i)
+                by_chap[toc_chaps[i]].push_back(i);
+            for (auto& [chap, idxs] : by_chap) {
+                if (idxs.size() <= 1) continue;   // 单条目录 = 章首，无需片段
+                std::vector<uint8_t> bin = buildChapterDoc(static_cast<size_t>(chap));
+                if (bin.empty()) continue;
+                const std::string html(bin.begin(), bin.end());
+                std::vector<std::string> anchors;
+                for (const char* pat : { "id=\"filepos", "id='filepos" }) {
+                    const size_t plen = std::strlen(pat);
+                    size_t p = 0;
+                    while ((p = html.find(pat, p)) != std::string::npos) {
+                        const size_t d0 = p + plen;
+                        size_t d1 = d0;
+                        while (d1 < html.size() && std::isdigit(
+                                   static_cast<unsigned char>(html[d1])))
+                            ++d1;
+                        if (d1 > d0) {
+                            std::string id = html.substr(d0, d1 - d0);
+                            if (std::find(anchors.begin(), anchors.end(), id) == anchors.end())
+                                anchors.push_back(std::move(id));
+                        }
+                        p = d0;
+                    }
+                }
+                if (anchors.empty()) continue;
+                std::sort(idxs.begin(), idxs.end(), [&](size_t a, size_t b) {
+                    return toc_pos[a] < toc_pos[b];
+                });
+                // 章首附近的目录项保持裸章链接（章节本身就从该处开始）。
+                size_t first = 0;
+                const uint32_t chap_start = (static_cast<size_t>(chap) < m_text_offsets.size())
+                    ? static_cast<uint32_t>(m_text_offsets[static_cast<size_t>(chap)]) : 0u;
+                while (first < idxs.size() && toc_pos[idxs[first]] <= chap_start + 64u)
+                    ++first;
+                const size_t k = idxs.size() - first;
+                const size_t m = anchors.size();
+                // 目录项多于锚点数时，多出的前导项（如“目录”自身）保持章首链接；
+                // 其余条目与真实锚点按文档顺序一一对应（取前 min(k,m) 个）。
+                const size_t drop = (k > m) ? (k - m) : 0;
+                const size_t mapk = std::min(k - drop, m);
+                for (size_t j = 0; j < mapk; ++j) {
+                    OCFNavPoint& nav = toc[idxs[first + drop + j]];
+                    nav.href = "content_" + std::to_string(chap) + ".html#filepos" + anchors[j];
+                }
+            }
         }
         if (!toc.empty()) {
             m_ocf_package.toc = std::move(toc);
