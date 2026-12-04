@@ -570,8 +570,17 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
                            ? (doc_font_size * value).value()
                            : doc->to_pixels(css_length(value, unit), fm, parent_sz).value();
             });
+            font_size = doc->to_pixels(sz, fm, parent_sz);
+        } else if(!el_parent && sz.units() == css_units_rem)
+        {
+            // The root element's own font-size in rem cannot resolve against itself:
+            // m_root->css().get_font_size() is still 0 here, so to_pixels() would collapse
+            // all rem-based text to zero. Use the container default (reader body size).
+            font_size = doc_font_size * sz.val();
+        } else
+        {
+            font_size = doc->to_pixels(sz, fm, parent_sz);
         }
-        font_size = doc->to_pixels(sz, fm, parent_sz);
     }
 
     m_font_size = static_cast<float>(font_size);

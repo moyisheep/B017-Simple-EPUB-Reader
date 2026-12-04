@@ -601,6 +601,8 @@ namespace mobi {
         };
         std::vector<Kf8Frag> m_kf8_frags;
         std::vector<Kf8Skel> m_kf8_skels;
+        // 骨架(part)下标 → 章节下标；空骨架会被跳过，两者并非天然 1:1。
+        std::vector<int> m_kf8_part_to_chapter;
         bool m_kf8_parts_ready = false;       // 骨架/片段表可用（否则回退文档切分）
         // kindle:pos 锚点定位用的 part 文本缓存（按需重建，最多保留 8 个 part）。
         mutable std::map<uint32_t, std::string> m_kf8_part_cache;
@@ -610,6 +612,9 @@ namespace mobi {
         // MOBI7 同章多目录项：章节 HTML 无 id=filepos 锚点时，在解码后的记录文本
         // 对应偏移注入隐藏锚点（chapter → 全局 filepos 列表）。
         std::map<int, std::vector<uint32_t>> m_toc_inject_filepos;
+        // KF8 同章多目录项：按 TAGX6 的 [fragment 行, 偏移] 换算成组装文档内的
+        // 局部偏移，注入隐藏锚点（chapter → (local offset, filepos) 升序）。
+        std::map<int, std::vector<std::pair<uint64_t, uint32_t>>> m_toc_inject_kf8pos;
         bool m_is_kf8 = false;                               // 纯 KF8（azw3）文件
 
         // HUFF/CDIC 压缩表
@@ -694,6 +699,12 @@ namespace mobi {
         bool kf8ResolvePos(const std::string& fid, const std::string& off,
                            int& part, std::string& anchor);
         static long long kf8Base32(const std::string& s);
+        // 片段行 → 所属 part（骨架）序号；无有效归属返回 -1。
+        int kf8PartOfFrag(uint32_t row) const;
+        // 片段 (row, off) 在 assembleKf8Part 产物中的字节偏移（与插入次序同口径）。
+        bool kf8FragLocal(uint32_t part, uint32_t row, uint32_t off, uint64_t& local) const;
+        // 绝对 rawML 位置 → 该 part 组装文档内的字节偏移。
+        bool kf8LocalFromPos(uint32_t part, uint64_t pos, uint64_t& local) const;
 
         // ---------- 图像 ----------
         void extractImages();
@@ -716,6 +727,10 @@ namespace mobi {
             // 显式父子链（TAGX 21/22/23；无此链时为 -1）。kindlegen 的 NCX
             // 条目按层级分组存放，必须用该链（或 filepos）还原树序。
             int32_t parent = -1, child1 = -1, childn = -1;
+            // KF8 导航坐标（TAGX 6 = [fragment 行号, 行内偏移]）：与正文
+            // kindle:pos:fid/off 同一坐标系，filepos 在 KF8 下不可直接用作锚点。
+            int32_t nav_row = -1;
+            uint32_t nav_off = 0xFFFFFFFF;
         };
         bool collectIndxEntries(std::vector<IndxEntry>& entries,
                                 std::vector<uint8_t>& cncx_data, uint32_t& cncx_encoding);

@@ -252,13 +252,14 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                     if (it != base2spine.end()) groups[it->second].push_back(i);
                 }
                 size_t multiGroups = 0, multiEntries = 0, multiOk = 0, multiMiss = 0,
-                       multiDup = 0, emptyNotFirst = 0;
+                       multiDup = 0, emptyNotFirst = 0, orderPairs = 0, orderInv = 0;
                 for (const auto& [spineIdx, idxs] : groups) {
                     if (idxs.size() <= 1) continue;
                     ++multiGroups;
                     multiEntries += idxs.size();
                     const std::string html = fresh.get_string(sp[static_cast<size_t>(spineIdx)].href);
                     std::set<std::string> seen;
+                    std::vector<std::pair<uint64_t, size_t>> byPos;   // filepos → HTML 字节位置
                     for (size_t k = 0; k < idxs.size(); ++k) {
                         const std::string& href = toc2[idxs[k]].href;
                         const auto a = href.find('#');
@@ -272,25 +273,167 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                         const std::string p2 = "id='" + frag + "'";
                         const std::string p3 = "name=\"" + frag + "\"";
                         const std::string p4 = "name='" + frag + "'";
-                        if (html.find(p1) != std::string::npos || html.find(p2) != std::string::npos ||
-                            html.find(p3) != std::string::npos || html.find(p4) != std::string::npos)
-                            ++multiOk;
-                        else
-                            ++multiMiss;
+                        size_t hp = html.find(p1);
+                        for (const std::string& q : { p2, p3, p4 }) {
+                            const size_t r = html.find(q);
+                            if (r != std::string::npos && (hp == std::string::npos || r < hp)) hp = r;
+                        }
+                        if (hp == std::string::npos) ++multiMiss;
+                        else ++multiOk;
+                        // 数值型片段（kf8pos/filepos）的文档顺序必须与目录坐标同序，
+                        // 否则同章多条目在页面上会互相倒置（跳转落到上一节之前）。
+                        size_t dg = frag.find_last_not_of("0123456789");
+                        const std::string digits = frag.substr(dg + 1);
+                        if (hp != std::string::npos && digits.size() >= 6 && digits.size() <= 10)
+                            byPos.emplace_back(std::strtoull(digits.c_str(), nullptr, 10), hp);
+                    }
+                    std::sort(byPos.begin(), byPos.end());
+                    for (size_t k = 1; k < byPos.size(); ++k) {
+                        ++orderPairs;
+                        if (byPos[k].second < byPos[k - 1].second) ++orderInv;
                     }
                 }
                 std::printf("@@ANCHOR book=%s multiGroups=%zu multiEntries=%zu ok=%zu miss=%zu "
-                            "dup=%zu emptyNotFirst=%zu\n",
+                            "dup=%zu emptyNotFirst=%zu orderPairs=%zu orderInv=%zu\n",
                             tsv_sanitize(native_to_utf8(fp)).c_str(),
                             multiGroups, multiEntries, multiOk, multiMiss,
-                            multiDup, emptyNotFirst);
+                            multiDup, emptyNotFirst, orderPairs, orderInv);
+            }
+            if (std::getenv("SR_TOC_LABELS") && kind == "mobi") {
+                // 锚点内容校验：片段锚点之后的可见文本是否以该目录项标题开头
+                // （证明 fid/off → 偏移换算落在正确位置，而不只是 id 存在）。
+                auto strip_tags = [](std::string s) {
+                    std::string out;
+                    out.reserve(s.size());
+                    bool in = false;
+                    for (char c : s) {
+                        if (c == '<') in = true;
+                        else if (c == '>') in = false;
+                        else if (!in) out.push_back(c);
+                    }
+                    return out;
+                };
+                auto norm = [&](std::string s) {
+                    s = strip_tags(std::move(s));
+                    // 实体引用丢弃：&nbsp;/&rsquo; 会拆断词形（don&rsquo;t ↔ dont）
+                    for (size_t p = 0; (p = s.find('&', p)) != std::string::npos;) {
+                        const size_t q = s.find(';', p + 1);
+                        if (q == std::string::npos || q - p > 11) { ++p; continue; }
+                        bool ent = false;
+                        for (size_t k = p + 1; k < q; ++k) {
+                            const unsigned char c = static_cast<unsigned char>(s[k]);
+                            if (!(std::isalnum(c) || c == '#')) { ent = false; break; }
+                            ent = true;
+                        }
+                        if (!ent) { ++p; continue; }
+                        s.erase(p, q - p + 1);
+                    }
+                    std::string out;
+                    for (size_t i = 0; i < s.size();) {
+                        const unsigned char c = static_cast<unsigned char>(s[i]);
+                        if (c < 0x80) {
+                            if (std::isalnum(c)) out.push_back(char(std::tolower(c)));
+                            ++i;
+                            continue;
+                        }
+                        const size_t len = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : 2;
+                        const size_t adv = std::min(len, s.size() - i);
+                        auto at = [&](size_t k) {
+                            return i + k < s.size()
+                                ? static_cast<unsigned char>(s[i + k]) : 0u;
+                        };
+                        const bool sep = (c == 0xE3 && at(1) == 0x80 && at(2) == 0x80) ||  // U+3000
+                                         (c == 0xC2 && at(1) == 0xA0) ||                  // NBSP
+                                         (c == 0xEF && at(1) == 0xBB && at(2) == 0xBF);   // BOM
+                        if (!sep) out.append(s, i, adv);
+                        i += adv;
+                    }
+                    return out;
+                };
+                const auto& sp = fresh.get_spine();
+                const auto& toc2 = fresh.get_ocf_package().toc;
+                std::map<std::string, int> base2spine;
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    std::string h = sp[i].href;
+                    const auto a = h.find('#');
+                    if (a != std::string::npos) h.resize(a);
+                    base2spine[h] = static_cast<int>(i);
+                }
+                std::map<std::string, std::string> htmlCache;
+                size_t withFrag = 0, anchored = 0, hit = 0, miss = 0, shown = 0;
+                for (const auto& e : toc2) {
+                    const auto a = e.href.find('#');
+                    if (a == std::string::npos || a + 1 >= e.href.size()) continue;
+                    ++withFrag;
+                    std::string base = e.href.substr(0, a);
+                    const auto rel = [](std::string h) {
+                        while (h.size() > 3 && h.compare(0, 3, "../") == 0) h.erase(0, 3);
+                        return h;
+                    };
+                    auto it = base2spine.find(base);
+                    if (it == base2spine.end()) it = base2spine.find(rel(base));
+                    if (it == base2spine.end()) continue;
+                    auto cit = htmlCache.find(base);
+                    if (cit == htmlCache.end()) {
+                        cit = htmlCache.emplace(base,
+                            fresh.get_string(sp[static_cast<size_t>(it->second)].href)).first;
+                    }
+                    const std::string& html = cit->second;
+                    const std::string frag = e.href.substr(a + 1);
+                    size_t pos = std::string::npos;
+                    for (const std::string& pat : { "id=\"" + frag + "\"", "id='" + frag + "'",
+                                                   "name=\"" + frag + "\"", "name='" + frag + "'" }) {
+                        const size_t q = html.find(pat);
+                        if (q != std::string::npos && (pos == std::string::npos || q < pos)) pos = q;
+                    }
+                    if (pos == std::string::npos) continue;
+                    ++anchored;
+                    const size_t gt = html.find('>', pos);
+                    if (gt == std::string::npos) continue;
+                    const std::string text = norm(html.substr(gt + 1,
+                        std::min<size_t>(html.size() - gt - 1, 4000)));
+                    const std::string lab = norm(e.label);
+                    if (lab.empty() || text.empty()) continue;
+                    const std::string key = lab.substr(0, std::min<size_t>(lab.size(), 16));
+                    const std::string win = text.substr(0, std::min<size_t>(text.size(), 260));
+                    if (win.find(key) != std::string::npos ||
+                        (lab.size() > 12 && win.find(lab.substr(lab.size() - 12)) != std::string::npos)) {
+                        ++hit;
+                    } else {
+                        ++miss;
+                        if (shown++ < 12)
+                            std::printf("@@LABELMISS book=%s key=%s label=%s near=%s\n",
+                                        tsv_sanitize(native_to_utf8(fp)).c_str(),
+                                        tsv_sanitize(key).c_str(),
+                                        tsv_sanitize(e.label).c_str(),
+                                        tsv_sanitize(win.substr(0, 90)).c_str());
+                    }
+                }
+                std::printf("@@LABELS book=%s withFrag=%zu anchored=%zu hit=%zu miss=%zu\n",
+                            tsv_sanitize(native_to_utf8(fp)).c_str(),
+                            withFrag, anchored, hit, miss);
+            }
+            if (std::getenv("SR_TOC_HREFS") && kind == "mobi") {
+                // 目录 href 清单（供应用内无头跳转取证直接取用）
+                for (const auto& e : fresh.get_ocf_package().toc)
+                    std::printf("@@HREF\t%s\t%s\n", tsv_sanitize(e.href).c_str(),
+                                tsv_sanitize(e.label).c_str());
+            }
+            if (std::getenv("SR_TOC_SIZES") && kind == "mobi") {
+                // 章节 HTML 体量：应用内 doc_h 异常时用于对照“跳错章/空章”
+                const auto& sp = fresh.get_spine();
+                for (size_t i = 0; i < sp.size() && i < 80; ++i)
+                    std::printf("@@SIZE\t%zu\t%s\t%zu\n", i, tsv_sanitize(sp[i].href).c_str(),
+                                fresh.get_string(sp[i].href).size());
             }
             if (g_dump_css) {
                 for (const auto& m : fresh.get_ocf_package().manifest) {
                     if (m.href.size() < 4 || lower(m.href).substr(m.href.size() - 4) != ".css") continue;
                     auto bin = fresh.get_binary("", m.href);
                     std::printf("@@CSS %s size=%zu\n", m.href.c_str(), bin.size());
-                    const std::string head(bin.begin(), bin.begin() + std::min<size_t>(bin.size(), 160));
+                    const size_t css_lim = std::getenv("SR_TOC_CSS_FULL")
+                        ? bin.size() : std::min<size_t>(bin.size(), 160);
+                    const std::string head(bin.begin(), bin.begin() + css_lim);
                     std::printf("%s\n@@CSS-END\n", tsv_sanitize(head).c_str());
                 }
             }
