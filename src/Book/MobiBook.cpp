@@ -3383,6 +3383,8 @@ namespace mobi {
             ++m_cache_epoch;   // 丢弃无锚点版本，首次打开按注入表重建
         if (!toc.empty()) {
             m_ocf_package.toc = std::move(toc);
+            // B3：锚点片段最终化后统一归一化 spine/fragment。
+            booktoc::resolve_targets(m_ocf_package.toc, m_ocf_package.spine);
         }
     }
 
@@ -3514,6 +3516,8 @@ namespace mobi {
             nav.order = 0;
             m_ocf_package.toc.push_back(nav);
         }
+        // B3：无 INDX 目录时的逐章兜底目录同样解析期归一化。
+        booktoc::resolve_targets(m_ocf_package.toc, m_ocf_package.spine);
 
         for (size_t i = 0; i < m_res_records.size(); ++i) {
             OCFItem item;

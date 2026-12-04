@@ -1648,9 +1648,12 @@ void EPUBBook::parse_toc()
     };
 
     // 顺序：EPUB3 nav(toc) → NCX → 无标注 nav 兜底（部分书 nav 只有 landmarks，
-    // 若直接当目录会多出封面/版权等非章节条目）。
-    if (parse_path(nav_path, false)) return;
-    if (nav_path != ncx_path && parse_path(ncx_path, false)) return;
-    parse_path(nav_path, true);
+    // 若直接当目录会多出封面/版权等非章节条目）。成功后解析期归一化 spine/fragment。
+    const auto finish = [&]() {
+        booktoc::resolve_targets(m_ocf_pkg.toc, m_ocf_pkg.spine);
+    };
+    if (parse_path(nav_path, false)) { finish(); return; }
+    if (nav_path != ncx_path && parse_path(ncx_path, false)) { finish(); return; }
+    if (parse_path(nav_path, true)) finish();
 }
 

@@ -514,26 +514,28 @@ std::string meta_text_utf8_checked(const PdfiumApi& api, FPDF_DOCUMENT doc, cons
     return utf16le_to_utf8(buf.data(), got ? got : need);
 }
 
-// 先序递归：child → 逐兄弟；层级 = 嵌套深度；条目数/深度设上限防病态文件
+// 先序递归：child → 逐兄弟；层级 = 嵌套深度；条目数/深度设上限防病态文件。
+// B3：直接产出 OCFNavPoint（order=深度），不再保留 PdfTocItem 副本。
 void walk_bookmarks(const PdfiumApi& api, FPDF_DOCUMENT doc, FPDF_BOOKMARK node,
-                    int level, std::vector<PdfTocItem>& out) {
+                    int level, std::vector<OCFNavPoint>& out) {
     while (node) {
         if (out.size() >= PDF_MAX_TOC || level > PDF_MAX_TOC_DEPTH) return;
-        PdfTocItem item;
-        item.level = level;
-        item.title = bookmark_title_utf8(api, node);
+        int page = -1;
         FPDF_DEST dest = api.Bookmark_GetDest(doc, node);
         if (!dest && api.has_toc_fallback) {
             const FPDF_ACTION act = api.Bookmark_GetAction(node);
             if (act) dest = api.Action_GetDest(doc, act);
         }
         if (dest) {
-            item.page = api.Dest_GetDestPageIndex(doc, dest);
-            if (item.page < 0) item.page = -1;
+            page = api.Dest_GetDestPageIndex(doc, dest);
+            if (page < 0) page = -1;
         }
+        OCFNavPoint item;
+        item.label = bookmark_title_utf8(api, node);
         // href 指向目标页（无有效目标时落到第 1 页，与 CBZ 的 toc 兜底一致）
-        item.href = (item.page >= 0)
-            ? ("#p" + std::to_string(item.page + 1)) : "#p1";
+        item.href = (page >= 0)
+            ? ("#p" + std::to_string(page + 1)) : "#p1";
+        item.order = level;
         out.push_back(std::move(item));
 
         const FPDF_BOOKMARK child = api.Bookmark_GetFirstChild(doc, node);
@@ -565,7 +567,8 @@ struct PDFBook::Impl {
 
     std::vector<OCFRef> spine;
     OCFPackage package;
-    std::vector<PdfTocItem> toc;
+    int bookmark_count = 0;   // 真实书签条数（package.toc 含无书签兜底项）
+    int bookmark_depth = 0;   // 最大书签嵌套深度
 
     // 页面 PNG 缓存（LRU，front = 最新）
     std::list<std::pair<int, std::vector<uint8_t>>> img_lru;
@@ -783,10 +786,14 @@ bool PDFBook::load(const std::string& path) {
     }
 
     // 书签目录（递归展开，层级 = 嵌套深度）
+    std::vector<OCFNavPoint> bookmark_toc;
     if (api.has_toc) {
         const FPDF_BOOKMARK first = api.Bookmark_GetFirstChild(impl->doc, nullptr);
-        if (first) walk_bookmarks(api, impl->doc, first, 0, impl->toc);
+        if (first) walk_bookmarks(api, impl->doc, first, 0, bookmark_toc);
     }
+    impl->bookmark_count = static_cast<int>(bookmark_toc.size());
+    for (const auto& nav : bookmark_toc)
+        impl->bookmark_depth = std::max(impl->bookmark_depth, nav.order);
 
     // 路径与标题回退（文件名去扩展名，与 CBZBook 一致）
     impl->book_path = path8;
@@ -828,14 +835,14 @@ bool PDFBook::load(const std::string& path) {
         pkg.spine.push_back(ref);
     }
 
-    // 层级书签按先序折叠（OCFNavPoint 无层级字段，顺序保留）
-    for (const auto& t : impl->toc) {
-        OCFNavPoint nav;
-        nav.label = t.title.empty()
-            ? ("第 " + std::to_string(t.page + 1) + " 页") : t.title;
-        nav.href = t.href;
-        nav.order = t.level;   // 修复：层级深度入表（此前误用顺序号，导致目录链式阶梯）
-        pkg.toc.push_back(nav);
+    // 层级书签直接入 package.toc（order=深度），不再保留格式私有副本。
+    for (auto& nav : bookmark_toc) {
+        if (nav.label.empty()) {
+            const int page = (nav.href.size() > 2)
+                ? std::atoi(nav.href.c_str() + 2) : 0;
+            nav.label = "第 " + std::to_string(std::max(1, page)) + " 页";
+        }
+        pkg.toc.push_back(std::move(nav));
     }
     if (pkg.toc.empty()) {   // 无书签：目录仅标题一项（同 CBZ 兜底）
         OCFNavPoint nav;
@@ -845,9 +852,10 @@ bool PDFBook::load(const std::string& path) {
         pkg.toc.push_back(nav);
     }
     pkg.toc_path = "#toc";
+    booktoc::resolve_targets(pkg.toc, pkg.spine);
 
     pdf_dbg("loaded %s: %d pages, %zu bookmarks, pdf version %d",
-            path8.c_str(), impl->page_count, impl->toc.size(), impl->file_version);
+            path8.c_str(), impl->page_count, pkg.toc.size(), impl->file_version);
     impl->loaded = true;
     return true;
 }
@@ -940,10 +948,11 @@ std::string PDFBook::get_version() { return "PDF"; }
 
 std::string PDFBook::get_chapter_name_by_id(int spine_id) {
     if (spine_id == 0) return impl->title;
-    // spine_id 即 0 基页号：命中书签目标页时返回书签标题（取最后一个声明）
+    // spine_id 即 0 基页号：命中书签目标页时返回书签标题（取最后一个声明）。
+    // package.toc 已在 load 末尾归一化 spine（#pN → 页下标）。
     std::string best;
-    for (const auto& t : impl->toc)
-        if (t.page == spine_id) best = t.title;
+    for (const auto& t : impl->package.toc)
+        if (t.spine == spine_id) best = t.label;
     return best;
 }
 
@@ -961,16 +970,14 @@ BookFormatInfo PDFBook::format_info() const {
     const PdfiumApi& api = pdfium_api();
     info.features.push_back(bookfmt::kPaged);
     if (api.has_text) info.features.push_back(bookfmt::kTextLayer);
-    if (!impl->toc.empty()) info.features.push_back(bookfmt::kOutline);
-    bool deep = false;
-    for (const auto& t : impl->toc) if (t.level > 0) { deep = true; break; }
-    if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    if (impl->bookmark_count > 0) info.features.push_back(bookfmt::kOutline);
+    if (impl->bookmark_depth > 0) info.features.push_back(bookfmt::kTocHierarchy);
     if (!impl->title.empty() || !impl->author.empty())
         info.features.push_back(bookfmt::kMetadata);
 
     info.raw_info["pdf_file_version"] = std::to_string(impl->file_version);
     info.raw_info["page_count"] = std::to_string(impl->page_count);
-    info.raw_info["bookmark_count"] = std::to_string(impl->toc.size());
+    info.raw_info["bookmark_count"] = std::to_string(impl->bookmark_count);
     info.raw_info["text_api"] = api.has_text ? "1" : "0";
     info.raw_info["meta_api"] = api.has_meta ? "1" : "0";
     if (!impl->title.empty()) info.raw_info["title"] = impl->title;
@@ -1013,7 +1020,7 @@ bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
     return true;
 }
 
-const std::vector<PdfTocItem>& PDFBook::get_toc() const { return impl->toc; }
+
 const std::string& PDFBook::last_error() const { return impl->last_error; }
 
 std::string PDFBook::get_error() { return impl->last_error; }
@@ -1033,7 +1040,8 @@ void PDFBook::clear() {
     impl->page_count = 0;
     impl->spine.clear();
     impl->package = OCFPackage();
-    impl->toc.clear();
+    impl->bookmark_count = 0;
+    impl->bookmark_depth = 0;
     impl->img_lru.clear();
     impl->img_bytes = 0;
     impl->text_cache.clear();

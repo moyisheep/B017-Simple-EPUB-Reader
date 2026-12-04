@@ -261,6 +261,7 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
         impl->package.toc.push_back(nav);
     }
     impl->package.toc_path = "#toc";
+    booktoc::resolve_targets(impl->package.toc, impl->package.spine);
     impl->loaded = true;
     return true;
 }

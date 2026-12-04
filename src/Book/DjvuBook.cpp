@@ -1251,6 +1251,8 @@ void DjVuBook::build_package() {
         }
     }
     impl->package.toc_path = "#toc";
+    // B3：NAVM 大纲/逐页回退均在 spine 就绪后构建。
+    booktoc::resolve_targets(impl->package.toc, impl->package.spine);
 }
 
 // ==================== 页面渲染 ====================

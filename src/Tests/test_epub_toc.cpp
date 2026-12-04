@@ -110,6 +110,31 @@ int main(int argc, char** argv) {
         if (nav.href.find('#') != std::string::npos) ++toc_frag;
     check(toc_frag > 0, "toc preserves #fragment anchors");
 
+    // B3：解析期目标归一化——spine 必须在范围内且指向 href 的章；fragment 与
+    // href 的 '#' 后片段一致；至少有一条命中（树构建直接消费 np.spine）。
+    int b3_bad = 0, b3_hit = 0;
+    for (const auto& nav : pkg.toc) {
+        if (nav.spine < -1 || nav.spine >= static_cast<int>(pkg.spine.size())) {
+            ++b3_bad;
+            continue;
+        }
+        const size_t h = nav.href.find('#');
+        const std::string frag =
+            (h == std::string::npos) ? std::string() : nav.href.substr(h + 1);
+        if (frag != nav.fragment) ++b3_bad;
+        if (nav.spine >= 0) {
+            ++b3_hit;
+            const std::string& sh = pkg.spine[static_cast<size_t>(nav.spine)].href;
+            const bool direct = (nav.href == sh);
+            const bool anchored = nav.href.size() > sh.size() &&
+                nav.href.compare(0, sh.size(), sh) == 0 &&
+                nav.href[sh.size()] == '#';
+            if (!direct && !anchored) ++b3_bad;
+        }
+    }
+    check(b3_bad == 0, "toc targets normalized (spine/fragment consistent)");
+    check(b3_hit > 0, "toc targets resolve to spine indices");
+
     // 正文可取：首 8 章非空且有可见文本。
     const size_t n = std::min<size_t>(8, pkg.spine.size());
     int empty_ch = 0;

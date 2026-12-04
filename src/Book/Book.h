@@ -16,6 +16,10 @@ struct OCFRef {
 struct OCFNavPoint {
     std::string label, href;
     int order = 0;
+    // B3：解析期归一化的目录目标。spine = href 命中的 spine 下标（-1=未命中，
+    // 上层不入树）；fragment = '#' 后片段（filepos/kf8pos/#id/page=N 语义）。
+    int spine = -1;
+    std::string fragment;
 };
 struct OCFPackage {
     std::string rootfile;                // OPF 绝对路径
@@ -28,6 +32,31 @@ struct OCFPackage {
     std::unordered_map<std::string, std::string> meta;
     std::string toc_path;
 };
+
+namespace booktoc {
+// B3：解析期把目录 href 归一化为 spine 下标 + 章内片段。各解析器在 TOC 与
+// spine 均就绪后调用；匹配口径 = 精确 href → 去 '#' 前缀（与旧 App 侧一致）。
+inline void resolve_targets(std::vector<OCFNavPoint>& toc,
+                            const std::vector<OCFRef>& spine) {
+    std::unordered_map<std::string, int> href2spine;
+    href2spine.reserve(spine.size() * 2);
+    for (int i = 0; i < static_cast<int>(spine.size()); ++i) {
+        href2spine.emplace(spine[static_cast<size_t>(i)].href, i);
+        const size_t hash = spine[static_cast<size_t>(i)].href.find('#');
+        if (hash != std::string::npos)
+            href2spine.emplace(spine[static_cast<size_t>(i)].href.substr(0, hash), i);
+    }
+    for (auto& np : toc) {
+        const size_t hash = np.href.find('#');
+        np.fragment = (hash == std::string::npos) ? std::string()
+                                                  : np.href.substr(hash + 1);
+        auto hit = href2spine.find(np.href);
+        if (hit == href2spine.end() && hash != std::string::npos)
+            hit = href2spine.find(np.href.substr(0, hash));
+        np.spine = (hit == href2spine.end()) ? -1 : hit->second;
+    }
+}
+} // namespace booktoc
 
 // -------------- 书籍格式/版本/特性数据源 --------------
 // 纯数据，不含任何展示文案；UI 层负责本地化。各派生类从 load() 已解析出的

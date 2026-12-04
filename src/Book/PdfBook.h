@@ -6,16 +6,6 @@
 #include <string>
 #include <vector>
 
-// PDF 书签条目（层级化书签/目录）。
-// level 为嵌套深度（0 = 顶层），page 为目标页（0 基，-1 = 无效/外部目标），
-// href 与 spine 页 URL（"#pN"，N 为 1 基页号）一致，可直接交给上层导航。
-struct PdfTocItem {
-    std::string title;   // UTF-8 标题
-    std::string href;    // "#pN"
-    int page = -1;       // 0 基目标页
-    int level = 0;       // 嵌套深度
-};
-
 // PDF 书籍：pdfium（pdfium.dll）运行期动态加载封装。
 // - LoadLibraryW + GetProcAddress 解析全部 FPDF_*（fpdfview / fpdf_bitmap /
 //   fpdf_doc / fpdf_text / fpdf_dataavail），链接期零依赖（不引入 .lib）
@@ -26,7 +16,8 @@ struct PdfTocItem {
 //   无第三方代码），get_binary("#img=N") 返回第 N 页 PNG，get_string("#pN")
 //   返回单页 HTML（与 CBZBook 的页面服务约定一致）
 // - 书签目录：FPDFBookmark_GetFirstChild/GetNextSibling 递归展开，
-//   层级 = 嵌套深度；同时按先序折叠进 package.toc（OCFNavPoint）供通用 UI 使用
+//   层级 = 嵌套深度；直接产出 package.toc（OCFNavPoint，order=深度，
+//   解析期归一化 spine/fragment），不保留格式私有副本
 // - 页面文本：FPDFText_* 提取 UTF-8 纯文本（get_page_text / get_binary("#text=N")），
 //   供上层搜索/划选；Book 基类没有对应虚方法，作为 PDFBook 扩展接口提供
 // - pdfium.dll 缺失/必需导出不齐时 load 返回 false，last_error 说明原因
@@ -57,7 +48,6 @@ public:
     std::string get_page_text(int page_1based);          // 页文本（UTF-8，1 基页号）
     bool get_page_bgra(int page_1based, int* width, int* height,
                        std::vector<uint8_t>& out_bgra);  // BGRA 位图（诊断/上层自绘）
-    const std::vector<PdfTocItem>& get_toc() const;      // 层级书签
     const std::string& last_error() const;               // load 失败原因（UTF-8）
 
 private:

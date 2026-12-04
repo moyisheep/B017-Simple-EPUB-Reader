@@ -254,6 +254,8 @@ bool open_book(const std::string& path) {
                         np.label = n.label;
                         np.href = n.href;
                         np.order = n.order;
+                        np.spine = n.spine;
+                        np.fragment = n.fragment;
                         job->toc.push_back(std::move(np));
                     }
                     job->tocCached = true;
@@ -271,6 +273,8 @@ bool open_book(const std::string& path) {
                         n.label = np.label;
                         n.href = np.href;
                         n.order = np.order;
+                        n.spine = np.spine;
+                        n.fragment = np.fragment;
                         out.toc.push_back(std::move(n));
                     }
                     ui_portable::book_cache_save(job->path, fileSize, fileMtime, out);
@@ -558,13 +562,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 }
                 const std::vector<int> parents = toctree::build_parents(depths);
 
-                std::map<std::string, int> href2spine;
-                for (size_t i = 0; i < spine.size(); ++i) {
-                    href2spine.emplace(spine[i].href, static_cast<int>(i));
-                    const size_t hash = spine[i].href.find('#');
-                    if (hash != std::string::npos)
-                        href2spine.emplace(spine[i].href.substr(0, hash), static_cast<int>(i));
-                }
+                // B3：目标已在解析期归一化（href→spine/fragment），App 不再建映射。
                 std::unordered_set<std::string> saved;
                 if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
                     it != g_cfg.toc_state.end())
@@ -576,17 +574,11 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                     g_tocLazy.spineFirst.assign(spine.size(), -1);
                     for (size_t i = 0; i < tocPts.size(); ++i) {
                         const auto& np = tocPts[i];
-                        auto hit = href2spine.find(np.href);
-                        if (hit == href2spine.end()) {
-                            const size_t hash = np.href.find('#');
-                            if (hash != std::string::npos)
-                                hit = href2spine.find(np.href.substr(0, hash));
-                        }
-                        if (hit == href2spine.end()) continue;   // 跳不过去，不入树
+                        if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
                         TocLazyNode n;
                         const int p = parents[i];
                         n.parent = (p >= 0) ? orig2node[static_cast<size_t>(p)] : -1;
-                        n.spine = hit->second;
+                        n.spine = np.spine;
                         n.toc_index = static_cast<int>(i);
                         n.label = np.label;
                         n.key = keys[i];
@@ -627,15 +619,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 std::map<int, int> spine2toc;
                 for (size_t i = 0; i < tocPts.size(); ++i) {
                     const auto& np = tocPts[i];
-                    // 精确匹配 → 去锚点匹配（EPUB nav 常带 #fragment）。
-                    auto hit = href2spine.find(np.href);
-                    if (hit == href2spine.end()) {
-                        const size_t hash = np.href.find('#');
-                        if (hash != std::string::npos)
-                            hit = href2spine.find(np.href.substr(0, hash));
-                    }
-                    if (hit == href2spine.end()) continue;   // 跳不过去，不入树
-                    const int sid = hit->second;
+                    if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
+                    const int sid = np.spine;
                     wxTreeItemId parent = parents[i] < 0 ? root : ids[static_cast<size_t>(parents[i])];
                     if (!parent.IsOk()) parent = root;       // 父条目被跳过时兜底挂根
                     ids[i] = g_host.toc->AppendItem(parent,

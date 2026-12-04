@@ -548,6 +548,7 @@ bool CBRBook::load(const std::string& path) {
     nav.order = 0;
     impl->package.toc.push_back(std::move(nav));
     impl->package.toc_path = "#toc";
+    booktoc::resolve_targets(impl->package.toc, impl->package.spine);
     impl->loaded = true;
     return true;
 }

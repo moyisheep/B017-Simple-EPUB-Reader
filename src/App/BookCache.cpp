@@ -33,7 +33,6 @@ std::string cache_db_path() {
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
-// ---- 序列化：chapter_chars = u32 LE 数组；toc = count + [order,label,href] ----
 void put_u32(std::string& b, uint32_t v) {
     b.push_back(static_cast<char>(v & 0xFF));
     b.push_back(static_cast<char>((v >> 8) & 0xFF));
@@ -72,37 +71,51 @@ bool parse_chars(const std::string& b, size_t expect, std::vector<uint32_t>& out
     return true;
 }
 
+// ---- 序列化：chapter_chars = u32 LE 数组；toc = "SRT2" + count +
+//      [order,spine,label,href,fragment]。旧格式（无魔数）读取即视为未命中。 ----
 std::string serialize_toc(const std::vector<CachedNavPoint>& toc) {
     std::string b;
+    b.reserve(16 + toc.size() * 32);
+    b += "SRT2";
     put_u32(b, static_cast<uint32_t>(toc.size()));
     for (const auto& n : toc) {
         put_u32(b, static_cast<uint32_t>(n.order));
+        put_u32(b, static_cast<uint32_t>(n.spine));
         put_u32(b, static_cast<uint32_t>(n.label.size()));
         b += n.label;
         put_u32(b, static_cast<uint32_t>(n.href.size()));
         b += n.href;
+        put_u32(b, static_cast<uint32_t>(n.fragment.size()));
+        b += n.fragment;
     }
     return b;
 }
 
 bool parse_toc(const std::string& b, std::vector<CachedNavPoint>& out) {
-    size_t pos = 0;
+    if (b.size() < 8 || b.compare(0, 4, "SRT2") != 0) return false;
+    size_t pos = 4;
     uint32_t count = 0;
     if (!get_u32(b, pos, count)) return false;
     if (count > 100000) return false;
     std::vector<CachedNavPoint> toc;
     toc.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
-        uint32_t order = 0, llen = 0, hlen = 0;
-        if (!get_u32(b, pos, order) || !get_u32(b, pos, llen)) return false;
+        uint32_t order = 0, spine = 0, llen = 0, hlen = 0, flen = 0;
+        if (!get_u32(b, pos, order) || !get_u32(b, pos, spine) ||
+            !get_u32(b, pos, llen))
+            return false;
         if (pos + llen > b.size()) return false;
         CachedNavPoint n;
         n.order = static_cast<int>(order);
+        n.spine = static_cast<int>(static_cast<int32_t>(spine));
         n.label.assign(b, pos, llen);
         pos += llen;
         if (!get_u32(b, pos, hlen) || pos + hlen > b.size()) return false;
         n.href.assign(b, pos, hlen);
         pos += hlen;
+        if (!get_u32(b, pos, flen) || pos + flen > b.size()) return false;
+        n.fragment.assign(b, pos, flen);
+        pos += flen;
         toc.push_back(std::move(n));
     }
     out = std::move(toc);

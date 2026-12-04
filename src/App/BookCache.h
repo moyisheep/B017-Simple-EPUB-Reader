@@ -12,6 +12,8 @@ struct CachedNavPoint {
     std::string label;
     std::string href;
     int order = 0;
+    int spine = -1;        // B3：解析期归一化的 spine 下标（-1=未命中）
+    std::string fragment;  // B3：章内片段（不含 '#'）
 };
 
 struct BookCacheData {

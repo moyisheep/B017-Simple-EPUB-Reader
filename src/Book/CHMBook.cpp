@@ -1369,6 +1369,8 @@ struct CHMBook::Impl {
             }
             pos = tag_end + 1;
         }
+        // B3：spine 已就绪（load 中先建 manifest/spine 后调本函数）。
+        booktoc::resolve_targets(package.toc, package.spine);
     }
     std::string extract_title_text(const std::string& html) {
         std::string lower = bookutil::ascii_lower(html);
