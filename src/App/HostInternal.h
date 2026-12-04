@@ -1269,6 +1269,7 @@ struct HostState {
     uint64_t preFp = 0;
     bool preEnableJS = false;
     bool preMath = false;
+    bool preCont = false;   // 连续滚动样式注入态（切换后预处理结果需重生）
     uint32_t preFg = 0;
     std::string preRaw;     // 原始章节 HTML（指纹双比对，防哈希碰撞）
     std::string preHtml;    // 预处理后 HTML（供文档缓存/排版）
