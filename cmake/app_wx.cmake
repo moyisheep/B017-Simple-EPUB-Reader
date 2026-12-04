@@ -80,6 +80,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
         src/App/OpenController.cpp
+        src/App/PrelayoutController.cpp
         src/App/TocPanel.cpp
         src/App/TabsController.cpp
         src/App/TestHooks.cpp
@@ -115,6 +116,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/NavSelection.cpp
             src/App/HostContract.cpp
             src/App/OpenController.cpp
+            src/App/PrelayoutController.cpp
             src/App/TocPanel.cpp
             src/App/TabsController.cpp
             src/App/TestHooks.cpp

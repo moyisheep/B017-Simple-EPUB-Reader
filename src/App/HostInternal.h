@@ -128,6 +128,87 @@ class StatsHourPanel;
 class StatsHeatPanel;
 struct HostState;
 
+// C1：prelayout_controller 状态/配置类型（自 HostContract.cpp 迁出）。
+struct PlContext {
+    std::shared_ptr<Book> book;
+    std::shared_ptr<render::IMetrics> metrics;
+    std::shared_ptr<render::IRenderTarget> target;
+    std::shared_ptr<PortableContainer> templ;
+    int font_size = 16;
+    std::string font_name;
+    std::string default_family;
+    bool enable_css = true;
+    int vw = 1;
+    int vh = 1;
+    int layout_w = 1;
+    uint64_t key = 0;
+};
+struct PrepConfig {
+    bool enable_js = false;
+    bool math_static = false;
+    uint32_t math_fg = 0;
+    bool svg_raster = false;
+    bool continuous_css = false;
+    std::string js_hint;
+};
+enum class PlPurpose : int {
+    Prefetch = 0,
+    Jump = 1,
+    Current = 2,
+};
+struct PrelaidDoc {
+    std::shared_ptr<render::IMetrics> metrics;
+    std::shared_ptr<render::IRenderTarget> target;
+    std::shared_ptr<PortableContainer> container;
+    litehtml::document::ptr doc;
+    litehtml::document* doc_raw = nullptr;
+    float height = 0.0f;
+    int spine = -1;
+    uint64_t key = 0;
+    Book* book = nullptr;
+    std::string plain;
+    PlPurpose purpose = PlPurpose::Prefetch;
+};
+extern std::map<int, std::shared_ptr<PrelaidDoc>> g_prelaidDocs;
+extern std::map<int, uint64_t> g_prelaidRequested;
+extern std::vector<std::shared_ptr<PrelaidDoc>> g_prelaidAlive;
+extern std::shared_ptr<PlContext> g_plCtx;
+extern bool g_plJumpPending;
+extern int g_plJumpSpine;
+extern double g_plJumpLocal;
+extern double g_plJumpDesired;
+extern double g_plJumpRatio;
+extern int g_plJumpAttempts;
+extern bool g_plCurrentPending;
+extern int g_plCurrentSpine;
+extern uint64_t g_plCurrentKey;
+extern uint64_t g_plCurrentSubmittedKey;
+extern double g_plCurrentRatio;
+extern double g_plCurrentLocal;
+extern bool g_plCurrentUseRatio;
+extern std::atomic<int> g_uiLayoutCount;
+extern std::atomic<int> g_workerLayoutCount;
+void prelayout_service_stop();
+std::string prepare_chapter_html_cfg(Book* book, std::string html,
+                                     const std::string& chapterDir,
+                                     const PrepConfig& cfg);
+PrepConfig prep_config_for_book(Book* book);
+std::string build_user_css(bool body_margin_zero);
+void prelayout_trim_caches();
+void prelayout_clear_unadopted();
+void prelayout_refresh_context();
+void prelayout_submit_spine(int spine, bool jump);
+void request_current_chapter_worker();
+bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res);
+void prelayout_prepare_container(PrelaidDoc& d);
+void prelayout_install_neighbor(int spine);
+bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local);
+void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res);
+void ensure_render_objects(int w, int h);
+void metrics_record_measurement(int spine, float h);
+uint64_t metrics_typography_hash(int layoutW);
+void jump_maybe_refine();
+
 // ---- internal free-function declarations (shared across modules) ----
 bool night_remap_on();
 std::string css_escape(const std::string& s);
