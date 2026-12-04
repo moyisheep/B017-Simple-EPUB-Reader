@@ -555,8 +555,8 @@ namespace mobi {
         };
         std::vector<ChapterRec> m_chapters;
         std::vector<uint64_t> m_record_cum;             // KF8：各记录解压后累计偏移（含末尾）
-        bookutil::BoundedLruCache<uint32_t, std::shared_ptr<std::vector<uint8_t>>> m_chapter_cache
-            { 48ull * 1024 * 1024, 128 };
+        uint64_t m_cache_mtime = 0;    // 共享章节缓存键：文件修改时间
+        uint64_t m_cache_epoch = 0;    // 共享章节缓存键：失效代号（clear/TOC 注入后递增）
         // 资源记录：图像走 off/len 单记录切片；flow 资源（书内 CSS 等）可跨多条
         // 连续记录，rec_last 为区间末记录（含，单记录 = rec_index），decomp_begin
         // 为资源起点在首记录解压流内的偏移（含，纯单记录 = 0）。
@@ -673,6 +673,7 @@ namespace mobi {
         bool decompressRecord(uint32_t record_index, std::vector<uint8_t>& out);
         // 惰性构建指定章节的完整 HTML 文档（解压→转码→改写→包壳），命中 LRU 则零重建。
         std::vector<uint8_t> buildChapterDoc(size_t chapter_idx);
+        std::string chapterCacheKey(size_t chapter_idx) const;
         size_t calcExtraSize(const uint8_t* data, uint32_t length, uint16_t flags, bool& ok) const;
 
         // ---------- 文本处理 ----------

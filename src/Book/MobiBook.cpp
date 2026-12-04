@@ -1,5 +1,7 @@
 #include "MobiBook.h"
+#include "SharedChapterCache.h"
 #include "TextUtil.h"
+#include <filesystem>
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
@@ -493,6 +495,11 @@ namespace mobi {
         }
 
         book_path_ = normalizePath(mobi_path);   // 入参即 UTF-8，内部统一 UTF-8 保存
+        {
+            std::error_code ec;
+            const auto ft = std::filesystem::last_write_time(std::filesystem::u8path(mobi_path), ec);
+            m_cache_mtime = ec ? 0 : static_cast<uint64_t>(ft.time_since_epoch().count());
+        }
         size_t pos = book_path_.find_last_of('/');
         current_dir_ = (pos != std::string::npos) ? book_path_.substr(0, pos + 1) : "./";
 
@@ -1101,8 +1108,10 @@ namespace mobi {
         const ChapterRec& ch = m_chapters[chapter_idx];
         if (!ch.valid) return {};
 
+        const std::string cacheKey = chapterCacheKey(chapter_idx);
+        auto& chapterCache = bookutil::sharedChapterCache();
         std::shared_ptr<std::vector<uint8_t>> cached;
-        if (m_chapter_cache.get(static_cast<uint32_t>(chapter_idx), cached) && cached)
+        if (chapterCache.get(cacheKey, cached) && cached)
             return *cached;
 
         std::string body;
@@ -1332,8 +1341,14 @@ namespace mobi {
         if (!m_is_plain_text) doc = injectKf8Styles(std::move(doc));
 
         auto sp = std::make_shared<std::vector<uint8_t>>(doc.begin(), doc.end());
-        m_chapter_cache.put(static_cast<uint32_t>(chapter_idx), sp, sp->size());
+        chapterCache.put(cacheKey, sp, sp->size());
         return *sp;
+    }
+
+    std::string MobiBook::chapterCacheKey(size_t chapter_idx) const {
+        return book_path_ + "|" + std::to_string(m_file_size_) + "|" +
+               std::to_string(m_cache_mtime) + "|" + std::to_string(m_cache_epoch) +
+               "|" + std::to_string(chapter_idx);
     }
 
     // ==================== 文本转码与 HTML 处理 ====================
@@ -3365,7 +3380,7 @@ namespace mobi {
                 m_toc_inject_kf8pos = std::move(inj);
         }
         if (!m_toc_inject_filepos.empty() || !m_toc_inject_kf8pos.empty())
-            m_chapter_cache.clear();   // 丢弃无锚点版本，首次打开按注入表重建
+            ++m_cache_epoch;   // 丢弃无锚点版本，首次打开按注入表重建
         if (!toc.empty()) {
             m_ocf_package.toc = std::move(toc);
         }
@@ -3865,7 +3880,8 @@ namespace mobi {
         m_exth_records.clear();
         m_chapters.clear();
         m_record_cum.clear();
-        m_chapter_cache.clear();
+        ++m_cache_epoch;   // 共享缓存按代号失效，不做全表清理
+        m_cache_mtime = 0;
         m_res_records.clear();
         m_flow_records.clear();
         m_text_offsets.clear();

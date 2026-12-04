@@ -2,6 +2,7 @@
 // C2：开书加载/延迟字数改投统一 JobQueue（Background 优先级）。
 #include "HostInternal.h"
 #include "JobQueue.h"
+#include "BookCache.h"   // B4：冷启动 TOC/字符数/字数缓存
 
 #include "../Core/TocTreeModel.h"
 #include <chrono>
@@ -24,6 +25,8 @@ struct OpenBookJob {
     std::string error;
     int totalWords = 0;
     std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
+    std::vector<OCFNavPoint> toc;         // B4：冷启动缓存命中的目录（省解析）
+    bool tocCached = false;
     // C4：SR_TRACE=open 阶段计时（提交/解析/统计/建树/首帧）。
     std::chrono::steady_clock::time_point tSubmit{};
     double loadMs = -1.0;
@@ -193,6 +196,8 @@ bool open_book(const std::string& path) {
         return true;
     }
     job_queue().submit(JobPriority::Background, [job](const JobToken&) {
+        uint64_t fileSize = 0, fileMtime = 0;
+        bool haveStamp = false;
         try {
             const auto tLoad = std::chrono::steady_clock::now();
             auto b = BookFactory::create(job->path);
@@ -204,16 +209,29 @@ bool open_book(const std::string& path) {
                 job->ok = true;
                 job->book = std::move(b);
                 const auto tStats = std::chrono::steady_clock::now();
-                // 字数统计可能需全章解压（EPUB）；昂贵的格式延后到首屏后后台补算。
-                job->wordsDeferred = job->book->defer_word_count();
-                if (!job->wordsDeferred)
-                    job->totalWords = static_cast<int>(job->book->get_total_words());
+                haveStamp = file_stamp(job->path, fileSize, fileMtime);
+                const auto& sp = job->book->get_spine();
+                ui_portable::BookCacheData cached;
+                const bool cacheHit = haveStamp &&
+                    ui_portable::book_cache_load(job->path, fileSize, fileMtime, cached) &&
+                    cached.spineCount == static_cast<int>(sp.size());
+                // 字数统计可能需全章解压（EPUB）；冷启动缓存命中则直接复用，
+                // 否则昂贵的格式延后到首屏后后台补算。
+                if (cacheHit && cached.totalWords > 0) {
+                    job->totalWords = cached.totalWords;
+                    job->wordsDeferred = false;
+                } else {
+                    job->wordsDeferred = job->book->defer_word_count();
+                    if (!job->wordsDeferred)
+                        job->totalWords = static_cast<int>(job->book->get_total_words());
+                }
                 // 阶段 2：流式书逐章纯文本字节数，供 BookMetrics 估算全书高度。
-                // 只查容器元数据，不解压正文（MOBI/KF8/EPUB/TXT/HTML 已实现）；
-                // 其余格式按文件大小平均分摊兜底，避免首开全章扫描。
+                // 冷启动缓存命中先复用；未命中再查容器元数据，最后按文件大小摊分。
                 if (!job->book->is_paged() && !job->book->is_fxl()) {
-                    const auto& sp = job->book->get_spine();
-                    job->chapterChars = job->book->get_chapter_text_sizes();
+                    if (cacheHit && cached.chapterChars.size() == sp.size())
+                        job->chapterChars = cached.chapterChars;
+                    else
+                        job->chapterChars = job->book->get_chapter_text_sizes();
                     bool allZero = !job->chapterChars.empty();
                     for (uint32_t v : job->chapterChars)
                         if (v != 0) { allZero = false; break; }
@@ -227,6 +245,35 @@ bool open_book(const std::string& path) {
                         job->chapterChars.assign(sp.size(),
                             static_cast<uint32_t>(std::min<uint64_t>(per, 0xFFFFFFFFu)));
                     }
+                }
+                // B4：目录冷缓存命中时跳过 pkg.toc 遍历（解析器差异由缓存统一）。
+                if (cacheHit && !cached.toc.empty()) {
+                    job->toc.reserve(cached.toc.size());
+                    for (const auto& n : cached.toc) {
+                        OCFNavPoint np;
+                        np.label = n.label;
+                        np.href = n.href;
+                        np.order = n.order;
+                        job->toc.push_back(std::move(np));
+                    }
+                    job->tocCached = true;
+                }
+                // 回写缓存：TOC 总是取解析结果，供下次冷启动使用。
+                if (haveStamp) {
+                    ui_portable::BookCacheData out;
+                    out.spineCount = static_cast<int>(sp.size());
+                    out.chapterChars = job->chapterChars;
+                    out.totalWords = job->totalWords;
+                    const auto& pkg = job->book->get_ocf_package();
+                    out.toc.reserve(pkg.toc.size());
+                    for (const auto& np : pkg.toc) {
+                        ui_portable::CachedNavPoint n;
+                        n.label = np.label;
+                        n.href = np.href;
+                        n.order = np.order;
+                        out.toc.push_back(std::move(n));
+                    }
+                    ui_portable::book_cache_save(job->path, fileSize, fileMtime, out);
                 }
                 job->statsMs = elapsed_ms(tStats);
             }
@@ -266,6 +313,11 @@ static void start_deferred_word_count(uint64_t gen, const std::string& open_path
             if (wb && wb->load(open_path))
                 words = static_cast<int>(wb->get_total_words());
         } catch (...) {
+        }
+        if (words > 0) {
+            uint64_t sz = 0, mt = 0;
+            if (file_stamp(open_path, sz, mt))
+                ui_portable::book_cache_update_words(open_path, sz, mt, words);
         }
         if (words <= 0 || token.cancelled() || !wxTheApp) return;
         wxTheApp->CallAfter([gen, identity_path, words]() {
@@ -485,19 +537,22 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         bool tocTreeBuilt = false;
         {
             const auto& pkg = b->get_ocf_package();
+            // B4：冷缓存命中的目录直接使用，避免再次遍历解析器 TOC 结构。
+            const std::vector<OCFNavPoint>& tocPts =
+                (job->tocCached && !job->toc.empty()) ? job->toc : pkg.toc;
             // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
             // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
             if (b->toc_is_page_index()) {
                 g_host.toc->AppendItem(root, tr_label("ui.toc.djvu.page_index"),
                                        -1, -1, nullptr);
             }
-            if (!pkg.toc.empty()) {
+            if (!tocPts.empty()) {
                 std::vector<int> depths;
                 std::vector<std::string> keys, hrefs;
-                depths.reserve(pkg.toc.size());
-                keys.reserve(pkg.toc.size());
-                hrefs.reserve(pkg.toc.size());
-                for (const auto& np : pkg.toc) {
+                depths.reserve(tocPts.size());
+                keys.reserve(tocPts.size());
+                hrefs.reserve(tocPts.size());
+                for (const auto& np : tocPts) {
                     depths.push_back(np.order);
                     keys.push_back(toc_node_key(np.label, np.href));
                     hrefs.push_back(np.href);
@@ -516,12 +571,12 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                     it != g_cfg.toc_state.end())
                     saved.insert(it->second.begin(), it->second.end());
 
-                if (pkg.toc.size() > toc_lazy_threshold()) {
+                if (tocPts.size() > toc_lazy_threshold()) {
                     // A3：大目录懒加载——只建根/已展开/当前章路径，其余首次展开补建。
-                    std::vector<int> orig2node(pkg.toc.size(), -1);
+                    std::vector<int> orig2node(tocPts.size(), -1);
                     g_tocLazy.spineFirst.assign(spine.size(), -1);
-                    for (size_t i = 0; i < pkg.toc.size(); ++i) {
-                        const auto& np = pkg.toc[i];
+                    for (size_t i = 0; i < tocPts.size(); ++i) {
+                        const auto& np = tocPts[i];
                         auto hit = href2spine.find(np.href);
                         if (hit == href2spine.end()) {
                             const size_t hash = np.href.find('#');
@@ -569,10 +624,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                         g_tocLazy.building = false;
                     }
                 } else {
-                std::vector<wxTreeItemId> ids(pkg.toc.size());
+                std::vector<wxTreeItemId> ids(tocPts.size());
                 std::map<int, int> spine2toc;
-                for (size_t i = 0; i < pkg.toc.size(); ++i) {
-                    const auto& np = pkg.toc[i];
+                for (size_t i = 0; i < tocPts.size(); ++i) {
+                    const auto& np = tocPts[i];
                     // 精确匹配 → 去锚点匹配（EPUB nav 常带 #fragment）。
                     auto hit = href2spine.find(np.href);
                     if (hit == href2spine.end()) {
