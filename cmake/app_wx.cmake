@@ -82,6 +82,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/JobQueue.cpp
         src/App/UiStateStore.cpp
         src/App/BookCache.cpp
+        src/App/ChapterTextCache.cpp
         src/App/OpenController.cpp
         src/App/PrelayoutController.cpp
         src/App/TocPanel.cpp
@@ -121,6 +122,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/JobQueue.cpp
             src/App/UiStateStore.cpp
             src/App/BookCache.cpp
+        src/App/ChapterTextCache.cpp
             src/App/OpenController.cpp
             src/App/PrelayoutController.cpp
             src/App/TocPanel.cpp

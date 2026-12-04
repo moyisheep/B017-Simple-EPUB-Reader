@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <wx/app.h>   // B-P1-2：worker 进度/完成经 CallAfter 回投 UI 线程
 
 namespace ui_portable {
@@ -14,11 +15,12 @@ namespace ui_portable {
 static void fbs_scan_worker(std::shared_ptr<FbsSession> s, const JobToken& token) {
     try {
         if (s->scanBook) {
-            s->source = std::make_unique<BookChapterSource>(s->scanBook.get());
+            s->source = std::make_unique<BookChapterSource>(s->scanBook);
             s->searcher = std::make_unique<fbs::Searcher>(*s->source);
+            using clk = std::chrono::steady_clock;
+            const auto t0 = clk::now();
             s->searcher->start(s->query);
             s->total.store(s->searcher->total());
-            using clk = std::chrono::steady_clock;
             auto lastPost = clk::now();
             bool more = true;
             while (more && !s->stop.load() && !token.cancelled()) {
@@ -32,6 +34,19 @@ static void fbs_scan_worker(std::shared_ptr<FbsSession> s, const JobToken& token
                     wxTheApp->CallAfter([]() { refresh_fullbook_progress(); });
                 }
             }
+            s->elapsedUs.store(std::chrono::duration_cast<std::chrono::microseconds>(
+                                   clk::now() - t0).count());
+            // C4：扫描耗时与章节文本缓存命中（SR_TRACE=open 时落 trace）。
+            char ms[32];
+            std::snprintf(ms, sizeof(ms), "%.1f",
+                          static_cast<double>(s->elapsedUs.load()) / 1000.0);
+            open_trace_line("[fbs] scan " + std::string(ms) + "ms chapters=" +
+                            std::to_string(s->scanned.load()) + "/" +
+                            std::to_string(s->total.load()) + " hits=" +
+                            std::to_string(s->hitCount.load()) + " cacheHits=" +
+                            std::to_string(s->source ? s->source->cache_hits() : 0) +
+                            " cacheMisses=" +
+                            std::to_string(s->source ? s->source->cache_misses() : 0));
         }
         s->done.store(true);
     } catch (...) {

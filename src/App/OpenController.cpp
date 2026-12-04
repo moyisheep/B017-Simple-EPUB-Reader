@@ -43,7 +43,7 @@ static bool open_trace_enabled() {
     return on;
 }
 static std::mutex g_openTraceMtx;
-static void open_trace_line(const std::string& line) {
+void open_trace_line(const std::string& line) {
     if (!open_trace_enabled()) return;
     std::lock_guard<std::mutex> lk(g_openTraceMtx);
     std::fprintf(stderr, "%s\n", line.c_str());

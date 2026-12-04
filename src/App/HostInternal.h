@@ -29,6 +29,7 @@
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
 #include "GenerationGate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
+#include "ChapterTextCache.h"  // B4：全书搜索章节纯文本共享缓存
 #include <litehtml/render_item.h>
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -408,6 +409,8 @@ void toc_lazy_roots(std::vector<int>& out);
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
 void open_trace_first_frame();
+// C4：SR_TRACE=open 门控的通用 trace 行（互斥保护，可自 worker 线程调用）。
+void open_trace_line(const std::string& line);
 // C1：tabs_controller（HostContract 注册为契约槽位）。
 void tabs_rebuild_impl(const std::vector<std::string>& paths);
 int tabs_add_instance_impl(const std::string& p);
@@ -1065,8 +1068,7 @@ public:
 
 class BookChapterSource : public fbs::IChapterSource {
 public:
-    explicit BookChapterSource(Book* b) : book_(b) {}
-    void reset(Book* b) { book_ = b; }
+    explicit BookChapterSource(std::shared_ptr<Book> b) : book_(std::move(b)) {}
 
     int chapter_count() const override {
         if (!book_) return 0;
@@ -1076,14 +1078,27 @@ public:
         if (!book_) return {};
         return book_->get_chapter_name_by_id(i);
     }
+    // B4：章节纯文本走进程级共享缓存（解压 + html_to_plain 每章只做一次）。
     std::string chapter_plain(int i) const override {
         if (!book_) return {};
         const auto& spine = book_->get_spine();
         if (i < 0 || i >= static_cast<int>(spine.size())) return {};
-        return html_to_plain(book_->get_string(spine[i].href));
+        if (auto hit = chapter_text_cache_get(book_.get(), i)) {
+            ++cacheHits_;
+            return *hit;
+        }
+        std::string plain = html_to_plain(book_->get_string(spine[i].href));
+        chapter_text_cache_put(book_, i,
+                               std::make_shared<const std::string>(plain));
+        ++cacheMisses_;
+        return plain;
     }
+    int cache_hits() const { return cacheHits_; }
+    int cache_misses() const { return cacheMisses_; }
 private:
-    Book* book_ = nullptr;
+    std::shared_ptr<Book> book_;
+    mutable int cacheHits_ = 0;
+    mutable int cacheMisses_ = 0;
 };
 
 // B-P1-2：全书搜索后台扫描会话（定义于此以便 HostState 持有 shared_ptr 时类型完整；
@@ -1101,6 +1116,7 @@ struct FbsSession {
     std::atomic<int> total{0};
     std::atomic<int> hitCount{0};
     std::atomic<int> hitChapters{0};
+    std::atomic<long long> elapsedUs{0};   // B4：扫描墙钟（worker 结束回填，trace 用）
 };
 
 struct BookStat
