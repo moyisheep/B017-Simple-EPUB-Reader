@@ -80,6 +80,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
         src/App/OpenController.cpp
+        src/App/TocPanel.cpp
         src/App/TestHooks.cpp
         src/App/HostImageUtil.cpp
         ${APP_WX_COMMON_SOURCES}
@@ -113,6 +114,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/NavSelection.cpp
             src/App/HostContract.cpp
             src/App/OpenController.cpp
+            src/App/TocPanel.cpp
             src/App/TestHooks.cpp
             src/App/HostImageUtil.cpp
             src/App/HostInternal.h
