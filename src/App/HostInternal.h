@@ -323,6 +323,47 @@ bool toc_lazy_active();
 void toc_lazy_roots(std::vector<int>& out);
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
+void open_trace_first_frame();
+// C1：open/toc 跨模块共享的懒目录模型与助手（类型自 HostContract.cpp 迁出）。
+struct TocLazyNode {
+    int parent = -1;
+    int spine = -1;
+    int toc_index = -1;
+    std::string label, key, href;
+    std::vector<int> children;
+    wxTreeItemId item;
+    bool hasDummy = false;
+};
+struct TocLazyModel {
+    std::vector<TocLazyNode> nodes;
+    std::vector<int> roots;
+    std::vector<int> spineFirst;
+    std::unordered_map<std::string, int> keyFirst;
+    std::unordered_set<std::string> expandedKeys;
+    bool active = false;
+    bool building = false;
+    void clear() {
+        nodes.clear(); roots.clear(); spineFirst.clear();
+        keyFirst.clear(); expandedKeys.clear();
+        active = false; building = false;
+    }
+};
+extern TocLazyModel g_tocLazy;
+inline constexpr size_t kTocStateMaxKeys = 512;
+inline constexpr size_t kTocStateMaxBooks = 64;
+std::string fs_filename_u8(const std::string& p);
+bool file_stamp(const std::string& path, uint64_t& size, uint64_t& mtime);
+size_t toc_lazy_threshold();
+std::string toc_state_key(const std::string& book_path);
+std::string toc_node_key(const std::string& label, const std::string& href);
+void toc_lazy_append(int ni);
+void toc_lazy_reveal(int ni, bool expandSelf);
+wxTreeItemId toc_lazy_ensure_spine(int sid);
+void flush_toc_state();
+void metrics_save_now();
+void book_metrics_reset_for_book(const Book* book,
+                                 const std::vector<uint32_t>& chars);
+void prelayout_clear_all();
 std::string stats_date_ymd(int64_t us);
 stats_csv::Report build_csv_report(const StatsData& data);
 void export_stats_csv(const StatsData& data);
