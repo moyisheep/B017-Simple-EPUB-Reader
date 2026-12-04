@@ -115,6 +115,7 @@ class TocItemData;
 class BookDropTarget;
 class BookChapterSource;
 struct FbsSession;   // B-P1-2：全书搜索后台扫描会话（定义于 find_fullbook.cpp）
+class JobToken;      // C2：统一任务队列令牌
 struct BookStat;
 struct StatsDayBucket;
 struct StatsData;
@@ -1076,7 +1077,7 @@ struct FbsSession {
     std::shared_ptr<Book> scanBook;                  // 主 Book（共享所有权，防换书悬空）
     std::unique_ptr<BookChapterSource> source;
     std::unique_ptr<fbs::Searcher> searcher;
-    std::thread thread;
+    std::shared_ptr<JobToken> jobToken;              // C2：统一队列任务（wait 等价原 join）
     std::atomic<bool> stop{false};
     std::atomic<bool> done{false};
     std::atomic<int> scanned{0};

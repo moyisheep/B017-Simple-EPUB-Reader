@@ -1,12 +1,11 @@
 // C1：从 HostContract.cpp 拆出的预排版控制器（worker 服务 + UI 提交/采纳）。
+// C2：任务改投统一 JobQueue（Jump/Current=Interactive，Prefetch=Normal），
+//     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
+#include "JobQueue.h"
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
-#include <deque>
-#include <mutex>
-#include <thread>
 #include <wx/app.h>
 
 namespace ui_portable {
@@ -76,8 +75,6 @@ public:
 
     void submit(std::shared_ptr<PlContext> ctx, int spine, std::string href,
                 PrepConfig prep, std::string user_css, PlPurpose purpose) {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (stop_) stop_ = false;   // 宿主销毁后重建：允许重新起线程
         Job job;
         job.ctx = std::move(ctx);
         job.spine = spine;
@@ -85,24 +82,16 @@ public:
         job.prep = std::move(prep);
         job.user_css = std::move(user_css);
         job.purpose = purpose;
-        if (purpose == PlPurpose::Jump || purpose == PlPurpose::Current)
-            q_.push_front(std::move(job));
-        else
-            q_.push_back(std::move(job));
-        if (!thread_.joinable())
-            thread_ = std::thread([this] { loop(); });
-        cv_.notify_one();
+        const JobPriority prio = (purpose == PlPurpose::Jump ||
+                                  purpose == PlPurpose::Current)
+                                     ? JobPriority::Interactive
+                                     : JobPriority::Normal;
+        job_queue().submit(prio, [this, job = std::move(job)](const JobToken& token) {
+            run(job, token);
+        });
     }
 
-    void stop() {
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            stop_ = true;
-            q_.clear();
-        }
-        cv_.notify_all();
-        if (thread_.joinable()) thread_.join();
-    }
+    void stop() { job_queue_stop(); }
 
 private:
     struct Job {
@@ -114,16 +103,8 @@ private:
         PlPurpose purpose = PlPurpose::Prefetch;
     };
 
-    void loop() {
-        for (;;) {
-            Job job;
-            {
-                std::unique_lock<std::mutex> lk(mu_);
-                cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
-                if (stop_) return;
-                job = std::move(q_.front());
-                q_.pop_front();
-            }
+    void run(const Job& job, const JobToken& token) {
+            if (token.cancelled()) return;
             auto res = std::make_shared<PrelaidDoc>();
             res->metrics = std::shared_ptr<render::IMetrics>(render::create_skia_metrics());
             res->target = std::make_shared<NullRenderTarget>();
@@ -163,17 +144,11 @@ private:
                 }
             }
             g_workerLayoutCount.fetch_add(1, std::memory_order_relaxed);
+            if (token.cancelled()) return;   // 宿主关停：结果不再回投
             if (wxTheApp) {
                 wxTheApp->CallAfter([res] { prelayout_on_ready(res); });
             }
-        }
     }
-
-    std::mutex mu_;
-    std::condition_variable cv_;
-    std::deque<Job> q_;
-    std::thread thread_;
-    bool stop_ = false;
 };
 
 void prelayout_service_stop() { PrelayoutService::get().stop(); }

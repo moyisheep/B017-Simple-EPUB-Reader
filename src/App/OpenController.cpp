@@ -1,5 +1,7 @@
 // C1：从 HostContract.cpp 机械搬迁的开书控制器（纯搬迁，行为不变）。
+// C2：开书加载/延迟字数改投统一 JobQueue（Background 优先级）。
 #include "HostInternal.h"
+#include "JobQueue.h"
 
 #include "../Core/TocTreeModel.h"
 #include <chrono>
@@ -190,7 +192,7 @@ bool open_book(const std::string& path) {
         wxTheApp->CallAfter([job]() { apply_open_book(job); });
         return true;
     }
-    std::thread([job]() {
+    job_queue().submit(JobPriority::Background, [job](const JobToken&) {
         try {
             const auto tLoad = std::chrono::steady_clock::now();
             auto b = BookFactory::create(job->path);
@@ -248,7 +250,7 @@ bool open_book(const std::string& path) {
         }
         // CallAfter 线程安全：把结果投递到 wx 主循环（UI 线程）执行。
         wxTheApp->CallAfter([job]() { apply_open_book(job); });
-    }).detach();
+    });
     return true;
 }
 
@@ -256,7 +258,8 @@ bool open_book(const std::string& path) {
 // 独立 Book 实例在后台线程统计，主 Book 仍归 UI 线程独用。
 static void start_deferred_word_count(uint64_t gen, const std::string& open_path,
                                       const std::string& identity_path) {
-    std::thread([gen, open_path, identity_path]() {
+    job_queue().submit(JobPriority::Background,
+                       [gen, open_path, identity_path](const JobToken& token) {
         int words = 0;
         try {
             auto wb = BookFactory::create(open_path);
@@ -264,7 +267,7 @@ static void start_deferred_word_count(uint64_t gen, const std::string& open_path
                 words = static_cast<int>(wb->get_total_words());
         } catch (...) {
         }
-        if (words <= 0 || !wxTheApp) return;
+        if (words <= 0 || token.cancelled() || !wxTheApp) return;
         wxTheApp->CallAfter([gen, identity_path, words]() {
             if (g_host.openGeneration.current() != gen) return;
             if (!g_host.book || g_host.book->get_book_path() != identity_path) return;
@@ -278,7 +281,7 @@ static void start_deferred_word_count(uint64_t gen, const std::string& open_path
                                 std::to_string(words) + " total=1");
             }
         });
-    }).detach();
+    });
 }
 
 static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
