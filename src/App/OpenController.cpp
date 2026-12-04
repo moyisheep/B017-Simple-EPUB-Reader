@@ -302,27 +302,26 @@ bool open_book(const std::string& path) {
 }
 
 // 首屏后补算字数：EPUB 首次统计需全章解压（Gumbo 热点），不阻塞首帧。
-// 独立 Book 实例在后台线程统计，主 Book 仍归 UI 线程独用。
-static void start_deferred_word_count(uint64_t gen, const std::string& open_path,
+// 复用主 Book 只读统计（EPUB 逐章放锁，翻页解压可穿插），不再二次解析全书。
+static void start_deferred_word_count(uint64_t gen, std::shared_ptr<Book> book,
                                       const std::string& identity_path) {
+    if (!book) return;
     job_queue().submit(JobPriority::Background,
-                       [gen, open_path, identity_path](const JobToken& token) {
+                       [gen, book = std::move(book), identity_path](const JobToken& token) {
         int words = 0;
         try {
-            auto wb = BookFactory::create(open_path);
-            if (wb && wb->load(open_path))
-                words = static_cast<int>(wb->get_total_words());
+            words = static_cast<int>(book->get_total_words());
         } catch (...) {
         }
         if (words > 0) {
             uint64_t sz = 0, mt = 0;
-            if (file_stamp(open_path, sz, mt))
-                ui_portable::book_cache_update_words(open_path, sz, mt, words);
+            if (file_stamp(identity_path, sz, mt))
+                ui_portable::book_cache_update_words(identity_path, sz, mt, words);
         }
         if (words <= 0 || token.cancelled() || !wxTheApp) return;
-        wxTheApp->CallAfter([gen, identity_path, words]() {
+        wxTheApp->CallAfter([gen, book, identity_path, words]() {
             if (g_host.openGeneration.current() != gen) return;
-            if (!g_host.book || g_host.book->get_book_path() != identity_path) return;
+            if (g_host.book != book) return;
             if (!g_recorder) return;
             auto& rec = g_recorder->m_book_record;
             if (rec.totalWords == 0) {
@@ -474,7 +473,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         if (rec.author.empty()) rec.author = b->get_author();
         if (rec.totalWords == 0) {
             if (b->defer_word_count())
-                start_deferred_word_count(job->gen, path, b->get_book_path());
+                start_deferred_word_count(job->gen, b, b->get_book_path());
             else
                 rec.totalWords = job->totalWords;
         }

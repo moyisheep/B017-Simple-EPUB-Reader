@@ -17,6 +17,7 @@
 #include <string>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace {
 int g_fail = 0, g_pass = 0;
@@ -92,9 +93,14 @@ int main(int argc, char** argv) {
             const std::string html = book.get_string(href);
             check(!html.empty(), "EPUB first spine chapter lazily extracted");
         }
-        // 字数统计已移出 load 热路径：首次查询惰性计算且不崩溃
+        // 字数统计已移出 load 热路径：惰性计算且 UI/后台并发查询一致（共享主 Book 口径）。
+        size_t w1 = 0, w2 = 0;
+        std::thread t1([&] { w1 = book.get_total_words(); });
+        std::thread t2([&] { w2 = book.get_total_words(); });
+        t1.join();
+        t2.join();
         const size_t words = book.get_total_words();
-        check(words >= 0, "EPUB lazy get_total_words works");
+        check(w1 == w2 && words == w1, "EPUB concurrent get_total_words consistent");
     }
 
     if (g_fail) { std::printf("test_epub_boundary: %d FAILED\n", g_fail); return 1; }

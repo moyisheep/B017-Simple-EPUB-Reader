@@ -136,6 +136,28 @@ static void apply_single_page_fit() {
     g_host.scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
 }
 
+// 文本书版心宽（连续/分页、UI/worker 共用口径）：双栏取半宽槽，
+// 否则版心 = min(document_width, 可用宽)；窗口 resize 不改变宽窗口下的版心。
+int reading_text_layout_w(int w) {
+    if (reading_flow_spread_active()) {
+        return std::max(200, static_cast<int>(std::lround(
+            (static_cast<float>(w) - 30.0f) * 0.5f)));
+    }
+    return std::min(std::max(200, g_cfg.document_width), std::max(200, w));
+}
+
+// 分页排版出口（UI 同步排版与 worker 采纳共用）：单页 contain 适配 + 页边界对齐。
+void apply_paged_layout_snap() {
+    apply_single_page_fit();
+    if (pg_is_paged()) {
+        const float vh = pg_viewport_h_doc();
+        const int pg = std::clamp(static_cast<int>(std::floor(g_host.scroll_y / vh)),
+                                  0, pg_page_count() - 1);
+        g_host.scroll_y = std::min(static_cast<float>(pg) * vh,
+                                   std::max(0.0f, g_host.doc_h - vh));
+    }
+}
+
 // 文本书相邻章预排版（空闲帧执行，滚动帧不排版）。
 static void text_prefetch_neighbors();
 float cont_next_height();                  // 相邻下一章高度（文档 px），带缓存判重
@@ -229,6 +251,14 @@ void render_current_chapter() {
     // 阶段 4：流式连续文本书——预处理与排版全部移交 worker，UI 不建文档。
     if (g_host.book && !g_host.homeActive && continuous_active() &&
         continuous_handoff_eligible()) {
+        request_current_chapter_worker();
+        return;
+    }
+    // 阶段 11：分页模式新书首章同样下放 worker（流式书、无旧文档、非竖排/FXL）。
+    // 章内翻页与已有文档的换章/重排仍走下方同步路径，保持翻页即时与页目标语义。
+    if (g_host.book && !g_host.homeActive && !g_host.doc && !continuous_active() &&
+        !g_host.book->get_spine().empty() && !g_host.book->is_paged() &&
+        !g_host.book->is_fxl() && !reading_vertical_active()) {
         request_current_chapter_worker();
         return;
     }
@@ -349,9 +379,6 @@ void render_current_chapter() {
                           fxlPW > 0.0f && fxlPH > 0.0f;
     // F6 EPUB 流式双栏：版心按半宽排版（两侧各 10px 边距、两槽间 10px 间隙），
     // on_paint 再把同一文档的两个纵切片并排绘制（见 paint_flow_spread）。
-    const bool flowDual = reading_flow_spread_active();
-    const int flowDualW =
-        std::max(200, static_cast<int>(std::lround((static_cast<float>(w) - 30.0f) * 0.5f)));
     // D3 宽度独立于窗口：流式书版心宽由 document_width 决定，不取客户端 w；
     // 窗口 resize 只改视口（居中/裁切/滚动范围），不触发文档重排。
     // D3-b 窄窗例外：可用宽 < 版心时版心收缩为可用宽，避免正文右缘被窗口
@@ -364,11 +391,7 @@ void render_current_chapter() {
     const int layout_w = g_host.book
         ? (fxlFixed
                ? std::max(200, static_cast<int>(std::lround(fxlPW)))
-               : (flowDual
-                      ? flowDualW
-                      : (pagedSingleFull
-                             ? std::max(200, w)
-                             : std::min(std::max(200, g_cfg.document_width), std::max(200, w)))))
+               : (pagedSingleFull ? std::max(200, w) : reading_text_layout_w(w)))
         : std::max(200, w);
 
     // 版心居中：容器 viewport/media_features 与排版同口径报 layout_w；版心在逻辑画布中
@@ -464,15 +487,7 @@ void render_current_chapter() {
     }
     // 分页设计 B：Single + Paged 页族书——当前页 contain 居中适配视口并归零 scroll_y，
     // 使视口严格只含当前页（相邻页不残留）；随后 pg_* 边界对齐在 page_h<=vh 时保持 0。
-    apply_single_page_fit();
-    // 分页模式：排版/恢复阅读位置后，纵向定位对齐到最近页边界（vh_doc 文档 px 口径）。
-    if (pg_is_paged()) {
-        const float vh = pg_viewport_h_doc();
-        const int pg = std::clamp(static_cast<int>(std::floor(g_host.scroll_y / vh)),
-                                  0, pg_page_count() - 1);
-        g_host.scroll_y = std::min(static_cast<float>(pg) * vh,
-                                   std::max(0.0f, g_host.doc_h - vh));
-    }
+    apply_paged_layout_snap();
     // D1/§5.6：连续与分页的可见文档高统一 vh_doc=h/zoom；物理 px 不再混入纵向范围。
     const float vhFinal = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
     // 分页设计 B：Single + Continuous 页族书的 scroll_y 是跨页滑动窗口，

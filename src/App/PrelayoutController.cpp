@@ -409,9 +409,10 @@ void request_current_chapter_worker() {
     g_host.container->set_resource_base(base);
     g_host.container->set_host_page(false);
     g_host.homeActive = false;
+    apply_toc_visibility();
 
-    // 连续文本书单栏：版心 = min(document_width, 可用宽)，与 UI 旧口径一致。
-    const int layout_w = std::min(std::max(200, g_cfg.document_width), std::max(200, w));
+    // 文本书版心：与 UI 排版同口径（含流式双栏半宽槽），连续/分页共用。
+    const int layout_w = reading_text_layout_w(w);
     g_host.container->set_layout_w(layout_w);
     const float avail_w = viewport_w_doc();
     g_host.offset_x_doc = avail_w > static_cast<float>(layout_w)
@@ -504,6 +505,8 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
         g_host.pendingFragment.clear();
         (void)scroll_to_fragment(frag);
     }
+    // 阶段 11：分页模式采纳后与 UI 排版出口同口径做单页 fit 与页边界对齐。
+    apply_paged_layout_snap();
 
     const bool band = cont_band_active();
     const float vh = viewport_h_doc();

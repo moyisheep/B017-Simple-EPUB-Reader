@@ -658,15 +658,22 @@ size_t EPUBBook::get_total_words()
 {
     // 按需惰性统计（2026-12-01 按需加载改造）：load() 热路径不再逐章解压全书，
     // 首次查询时统计并缓存。热点是 Gumbo 解析（实测 61 章 ~380ms），故分两段：
-    //   1) 持 zip 锁逐章抽取正文（zip 访问必须串行，复用 get_string_locked）；
+    //   1) 逐章持 zip 锁抽取正文（zip 访问必须串行，复用 get_string_locked）；
+    //      逐章放锁让 UI 章节解压可穿插，避免字数统计长占 zip 锁拖慢翻页；
     //   2) 锁外多线程计数（HtmlWordCounter 无共享状态），结果与串行完全一致。
-    std::lock_guard<std::mutex> lk(m_zipMtx);
-    if (m_words_computed) return m_total_words;
-
+    // 本函数允许在后台线程与 UI 调用方共享同一 Book 实例并发执行。
     const size_t n = m_ocf_pkg.spine.size();
+    {
+        std::lock_guard<std::mutex> lk(m_zipMtx);
+        if (m_words_computed) return m_total_words;
+    }
+
     std::vector<std::string> chapters(n);
-    for (size_t i = 0; i < n; ++i)
+    for (size_t i = 0; i < n; ++i) {
+        std::lock_guard<std::mutex> lk(m_zipMtx);
+        if (m_words_computed) return m_total_words;   // 并发调用已先完成
         chapters[i] = get_string_locked(m_ocf_pkg.spine[i].href);
+    }
 
     std::vector<size_t> counts(n, 0);
     size_t workers = std::thread::hardware_concurrency();
@@ -687,9 +694,13 @@ size_t EPUBBook::get_total_words()
         for (auto& t : pool) t.join();
     }
 
-    m_total_words = 0;
-    for (size_t c : counts) m_total_words += c;
-    m_words_computed = true;
+    size_t total = 0;
+    for (size_t c : counts) total += c;
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+    if (!m_words_computed) {
+        m_total_words = total;
+        m_words_computed = true;
+    }
     return m_total_words;
 }
 
