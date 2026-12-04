@@ -550,6 +550,7 @@ namespace mobi {
             uint32_t content_cut = 0xFFFFFFFF; // MOBI7 混合记录：仅保留解压流前 N 字节（裁掉尾部裸 CSS）
             uint64_t stream_begin = 0;     // KF8：章节起点在拼接解压流中的偏移
             uint64_t stream_end = 0;        // KF8：章节终点（不含）
+            uint32_t kf8_part = 0xFFFFFFFF; // KF8 骨架 part 序号（有效时按骨架+片段重建）
             bool valid = false;
         };
         std::vector<ChapterRec> m_chapters;
@@ -571,6 +572,38 @@ namespace mobi {
         std::vector<ResRec> m_res_records;                   // 图像资源（原 image_records_）
         std::vector<ResRec> m_flow_records;                  // KF8 flow 资源（书内 CSS / 内嵌字体 / SVG 等）
         std::vector<size_t> m_text_offsets;                  // 各章节在全文中的累计偏移（INDX 定位用）
+
+        // ---------- KF8（mobi8 头）FDST / 骨架 / 片段索引 ----------
+        // 依据 KindleUnpack mobi_k8proc：rawML 由 FDST 切成流片（[0]=正文，
+        // 1..N=CSS/SVG/字体），章节 = 骨架 + 按位置插入的片段。
+        uint32_t m_fdst_index = 0xFFFFFFFF;   // FDST 记录号（mobi8: 0xC0）
+        uint32_t m_fdst_count = 0;            // FDST 流片数（0xC4）
+        uint32_t m_frag_index = 0xFFFFFFFF;   // Fragment Index（0xF8）
+        uint32_t m_skel_index = 0xFFFFFFFF;   // Skeleton Index（0xFC）
+        struct Kf8Flow {
+            std::vector<uint8_t> data;
+            std::string ext;
+            std::string mime;
+        };
+        std::vector<Kf8Flow> m_kf8_flows;     // [0] 为正文流（运行时置空），1.. 为资源
+        struct Kf8Frag {
+            uint32_t insertpos = 0;           // rawML 中的插入位置（绝对）
+            uint32_t start = 0;               // 片段内容起点（rawML）
+            uint32_t len = 0;
+            uint32_t fileno = 0;              // 所属 part（骨架）序号
+            uint32_t seq = 0;
+        };
+        struct Kf8Skel {
+            uint32_t start = 0;               // 骨架内容起点（rawML）
+            uint32_t len = 0;
+            uint32_t frag_first = 0;          // m_kf8_frags 起始下标
+            uint32_t frag_count = 0;
+        };
+        std::vector<Kf8Frag> m_kf8_frags;
+        std::vector<Kf8Skel> m_kf8_skels;
+        bool m_kf8_parts_ready = false;       // 骨架/片段表可用（否则回退文档切分）
+        // kindle:pos 锚点定位用的 part 文本缓存（按需重建，最多保留 8 个 part）。
+        mutable std::map<uint32_t, std::string> m_kf8_part_cache;
         std::vector<std::string> m_image_names;              // image_N.ext
         std::map<uint32_t, std::string> m_image_hrefs;       // recindex(1基) -> image_N.ext
         std::vector<std::string> m_chapter_labels;           // 各章节显示名称
@@ -641,6 +674,23 @@ namespace mobi {
         static std::string escapeHtml(const std::string& in);
         std::string rewriteHtml(const std::string& html);
         static std::string wrapHtmlDocument(const std::string& body);
+
+        // ---------- KF8 骨架/片段（KindleUnpack mobi_k8proc 口径） ----------
+        struct GenericIndxEntry {
+            std::string name;                          // 条目名字段（骨架名/片段插入位置等）
+            std::map<uint8_t, std::vector<uint32_t>> tags;
+        };
+        bool readIndexEntries(uint32_t start_rec, std::vector<GenericIndxEntry>& out);
+        // 从 rawML 构建骨架/片段表（成功置 m_kf8_parts_ready）。
+        void buildKf8Parts(const std::string& rawml, size_t text_end);
+        // 惰性重建指定 part 的 XHTML（按骨架区间解压 + 片段插入）。
+        std::string assembleKf8Part(size_t part_idx);
+        // 把全部 CSS flow 以 <link> 注入文档 head（缺 head 时补壳）。
+        std::string injectKf8Styles(std::string doc) const;
+        // kindle:pos:fid:XXXX:off:YYYY → part 序号 + 最近锚点（id/name/aid-X）。
+        bool kf8ResolvePos(const std::string& fid, const std::string& off,
+                           int& part, std::string& anchor);
+        static long long kf8Base32(const std::string& s);
 
         // ---------- 图像 ----------
         void extractImages();

@@ -30,6 +30,8 @@
 namespace {
 namespace fs = std::filesystem;
 bool g_dump_toc = false;   // SR_TOC_DUMP=1：输出全量目录条目（供离线逐条对比）
+bool g_dump_html = false;  // SR_TOC_HTML=N：输出前 N 章 HTML（供 CSS/锚点取证）
+bool g_dump_css = false;   // SR_TOC_CSS=1：输出 manifest 中 CSS 资源长度/头部
 
 struct Row {
     std::string file, title;
@@ -78,7 +80,9 @@ std::string native_to_utf8(const fs::path& p) {
 #endif
 }
 std::string fname_u8(const std::string& p) {
-    return native_to_utf8(fs::path(p).filename());
+    // 纯字节取 basename（避免 fs::path(UTF-8) 在 Windows 走 ACP 抛异常）。
+    const size_t k = p.find_last_of("/\\");
+    return k == std::string::npos ? p : p.substr(k + 1);
 }
 std::string fname_u8(const fs::path& p) { return native_to_utf8(p.filename()); }
 // TSV 字段清洗：制表/换行替换为空格。
@@ -226,6 +230,25 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                                 tsv_sanitize(np.label).c_str(),
                                 tsv_sanitize(np.href).c_str());
             }
+            if (g_dump_css) {
+                for (const auto& m : fresh.get_ocf_package().manifest) {
+                    if (m.href.size() < 4 || lower(m.href).substr(m.href.size() - 4) != ".css") continue;
+                    auto bin = fresh.get_binary("", m.href);
+                    std::printf("@@CSS %s size=%zu\n", m.href.c_str(), bin.size());
+                    const std::string head(bin.begin(), bin.begin() + std::min<size_t>(bin.size(), 160));
+                    std::printf("%s\n@@CSS-END\n", tsv_sanitize(head).c_str());
+                }
+            }
+            if (g_dump_html) {
+                const auto& spine2 = fresh.get_spine();
+                const size_t nh = std::min<size_t>(spine2.size(), 3);
+                for (size_t hi = 0; hi < nh; ++hi) {
+                    const std::string h = fresh.get_string(spine2[hi].href);
+                    std::printf("@@HTML chapter=%zu len=%zu\n", hi, h.size());
+                    const std::string head = h.substr(0, std::min<size_t>(h.size(), 4000));
+                    std::printf("%s\n@@HTML-END\n", tsv_sanitize(head).c_str());
+                }
+            }
             const auto& spine = fresh.get_spine();
             if (!spine.empty()) {
                 const auto tc0 = std::chrono::steady_clock::now();
@@ -307,7 +330,12 @@ int main(int argc, char** argv) {
     bool verbose = false;
     for (int i = 2; i < argc; ++i) if (std::strcmp(argv[i], "--verbose") == 0) verbose = true;
     const char* filt = std::getenv("SR_TOC_FILTER");
-    if (const char* d = std::getenv("SR_TOC_DUMP")) g_dump_toc = (d && d[0] != '\0' && d[0] != '0');
+    if (const char* d = std::getenv("SR_TOC_DUMP"))
+        g_dump_toc = (d && d[0] != '\0' && d[0] != '0');
+    if (const char* d = std::getenv("SR_TOC_HTML"))
+        g_dump_html = (d && d[0] != '\0' && d[0] != '0');
+    if (const char* d = std::getenv("SR_TOC_CSS"))
+        g_dump_css = (d && d[0] != '\0' && d[0] != '0');
     int repeat = 3;
     if (const char* rp = std::getenv("SR_TOC_REPEAT")) repeat = std::max(1, std::atoi(rp));
 

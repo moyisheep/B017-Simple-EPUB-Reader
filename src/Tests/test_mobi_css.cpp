@@ -18,6 +18,13 @@
 #include <cctype>
 #include <algorithm>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 int g_fail = 0, g_pass = 0;
 void check(bool ok, const char* what) {
@@ -29,9 +36,27 @@ std::string testdata_dir(int argc, char** argv) {
     if (const char* e = std::getenv("SR_TESTDATA_DIR")) return e;
     return "../../data";
 }
+// 路径 → UTF-8：Win 下经宽字符显式转换，避免 u8string() 在个别中文名上崩溃。
+std::string path_u8(const std::filesystem::path& p) {
+#ifdef _WIN32
+    const std::wstring w = p.native();
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(),
+                                      nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? (size_t)n : 0, '\0');
+    if (n > 0)
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(),
+                            s.data(), n, nullptr, nullptr);
+    return s;
+#else
+    return p.string();
+#endif
+}
 std::string fname_u8(const std::string& p) {
-    const auto u8 = std::filesystem::path(p).filename().u8string();
-    return std::string(u8.begin(), u8.end());
+    // 纯字节取 basename：不能用 fs::path(UTF-8 串)（Windows 窄构造走 ACP，
+    // 生僻中文/特殊字符会抛 “没有将 Unicode 字符映射到该字符”）。
+    const size_t k = p.find_last_of("/\\");
+    return k == std::string::npos ? p : p.substr(k + 1);
 }
 bool ends_with_ci(const std::string& s, const char* suf) {
     size_t n = std::char_traits<char>::length(suf);
@@ -179,18 +204,41 @@ int scan_all_samples(const std::string& td) {
     for (const auto& e : fs::directory_iterator(td, ec)) {
         try {
             if (!e.is_regular_file()) continue;
-            const std::string name = e.path().filename().string();
+            const std::string name = path_u8(e.path().filename());
             if (ends_with_ci(name, ".mobi") || ends_with_ci(name, ".azw3") ||
                 ends_with_ci(name, ".azw")) {
-                const auto u8 = e.path().u8string();
-                files.push_back(std::string(u8.begin(), u8.end()));
+                files.push_back(path_u8(e.path()));
             }
         } catch (const std::exception& ex) {
             std::printf("[scan] skip unreadable entry: %s\n", ex.what());
         }
     }
+#ifdef _WIN32
+    // std::filesystem::directory_iterator 在本机外部目录会在第 39 项后静默停止
+    //（疑似异常文件名的枚举错误）；Win32 通配枚举确保中文/超长名书籍全部覆盖。
+    if (files.size() < 64) {
+        files.clear();
+        const std::wstring dir = fs::u8path(td).native();
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                const std::wstring name16 = fd.cFileName;
+                const std::string name = path_u8(fs::path(name16));
+                if (ends_with_ci(name, ".mobi") || ends_with_ci(name, ".azw3") ||
+                    ends_with_ci(name, ".azw")) {
+                    files.push_back(path_u8(fs::path(dir + L"\\" + name16)));
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+#endif
+    std::printf("scan: collected=%zu files\n", files.size());
     int bad_files = 0, checked = 0;
-    for (const std::string& f : files) {
+    for (size_t fi = 0; fi < files.size(); ++fi) {
+        const std::string& f = files[fi];
         try {
         std::printf("[scan] loading: %s\n", fname_u8(f).c_str());
         mobi::MobiBook book;
@@ -225,9 +273,9 @@ int scan_all_samples(const std::string& td) {
             ++bad_files;
         }
         } catch (const std::exception& ex) {
-            std::printf("[scan] exception: %s\n", ex.what());
+            std::printf("[scan] exception: %s : %s\n", fname_u8(f).c_str(), ex.what());
         } catch (...) {
-            std::printf("[scan] unknown exception\n");
+            std::printf("[scan] unknown exception : %s\n", fname_u8(f).c_str());
         }
     }
     std::printf("scan: %d samples checked, %d with raw CSS residue\n", checked, bad_files);

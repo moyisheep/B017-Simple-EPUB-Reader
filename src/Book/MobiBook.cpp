@@ -188,6 +188,96 @@ namespace mobi {
                 html.erase(k, first_tag - k);
         }
 
+        // KF8 链接目标用 aid 定位（KindleUnpack getIDTag 会造 "aid-<value>" 锚点）。
+        // 给带 aid="X" 的标签补 id="aid-X"（已有 id 的跳过），使目录/脚注链接可跳。
+        void addAidAnchors(std::string& html) {
+            std::string out;
+            out.reserve(html.size() + 64);
+            for (size_t i = 0; i < html.size();) {
+                if (html[i] != '<') { out += html[i++]; continue; }
+                const size_t e = html.find('>', i);
+                if (e == std::string::npos) { out.append(html, i, std::string::npos); break; }
+                std::string tag = html.substr(i, e - i + 1);
+                if (tag.find("aid=") != std::string::npos &&
+                    tag.find("id=") == std::string::npos) {
+                    const size_t p = tag.find("aid=");
+                    const char q = (p + 4 < tag.size() &&
+                                    (tag[p + 4] == '"' || tag[p + 4] == '\'')) ? tag[p + 4] : '\0';
+                    std::string val;
+                    if (q) {
+                        const size_t v1 = p + 5, v2 = tag.find(q, v1);
+                        if (v2 != std::string::npos) val = tag.substr(v1, v2 - v1);
+                    } else {
+                        const size_t v1 = p + 4;
+                        const size_t v2 = tag.find_first_of(" \t>/", v1);
+                        val = tag.substr(v1, v2 == std::string::npos ? std::string::npos : v2 - v1);
+                    }
+                    if (!val.empty() && val.size() < 64)
+                        tag.insert(tag.size() - 1, " id=\"aid-" + val + "\"");
+                }
+                out += tag;
+                i = e + 1;
+            }
+            html.swap(out);
+        }
+
+        // 记录本身可能带完整/半截文档脚手架（<html><head>…<body>…）。
+        // 逐标签剥掉 html/body/head 包裹（记录在 </body> 前被切断时也能生效），
+        // 避免 head/body 嵌套导致 CSS link 不生效、正文被截断；head 里的样式
+        // 由 injectKf8Styles 统一补回。
+        void unwrapBodyIfDocument(std::string& html) {
+            auto stripTagAll = [&](const char* tag) {
+                for (int guard = 0; guard < 128; ++guard) {
+                    const size_t p = findIcase(html, 0, tag);
+                    if (p == std::string::npos) break;
+                    const size_t e = html.find('>', p);
+                    if (e == std::string::npos) break;
+                    html.erase(p, e - p + 1);
+                }
+            };
+            auto stripBlock = [&](const char* open, const char* close) {
+                for (int guard = 0; guard < 32; ++guard) {
+                    const size_t p = findIcase(html, 0, open);
+                    if (p == std::string::npos) break;
+                    const size_t q = findIcase(html, p, close);
+                    if (q == std::string::npos) {
+                        const size_t e = html.find('>', p);
+                        if (e == std::string::npos) break;
+                        html.erase(p, e - p + 1);
+                        break;
+                    }
+                    const size_t qe = html.find('>', q);
+                    html.erase(p, (qe == std::string::npos ? html.size() : qe + 1) - p);
+                }
+            };
+            // 保留 head 中的内联样式与 link（展开后贴回正文前部，样式不丢）。
+            std::string keep;
+            for (int guard = 0; guard < 64; ++guard) {
+                const size_t p = findIcase(html, 0, "<style");
+                if (p == std::string::npos) break;
+                const size_t q = findIcase(html, p, "</style");
+                if (q == std::string::npos) break;
+                const size_t qe = html.find('>', q);
+                keep += html.substr(p, (qe == std::string::npos ? html.size() : qe + 1) - p);
+                html.erase(p, (qe == std::string::npos ? html.size() : qe + 1) - p);
+            }
+            for (int guard = 0; guard < 64; ++guard) {
+                const size_t p = findIcase(html, 0, "<link");
+                if (p == std::string::npos) break;
+                const size_t e = html.find('>', p);
+                if (e == std::string::npos) break;
+                keep += html.substr(p, e - p + 1);
+                html.erase(p, e - p + 1);
+            }
+            stripBlock("<?xml", "?>");
+            stripBlock("<head", "</head");
+            stripTagAll("<html");
+            stripTagAll("</html");
+            stripTagAll("<body");
+            stripTagAll("</body");
+            if (!keep.empty()) html = keep + html;
+        }
+
         // kindlegen 把书内 flow CSS 以裸文本追加在最后一个标签之后（无 <style> 包裹），
         // 逐记录成章时会被当正文渲染成可见规则；保守裁掉该尾巴。
         void stripTrailingCssResidue(std::string& html) {
@@ -575,6 +665,25 @@ namespace mobi {
         m_mobi_header = swapMobiHeader(raw);
         m_has_mobi_header = true;
 
+        // mobi8 头布局（version>=8，偏移相对 record0 起点，见 KindleUnpack
+        // mobi_header.py 的 mobi8_header 表）：0xC0=FDST 记录号, 0xC4=流片数,
+        // 0xF4=NCX, 0xF8=Fragment Index, 0xFC=Skeleton Index。
+        // 旧结构把 0xC0 当 first/last_content（mobi6 字段），v8 下不可用。
+        if (m_mobi_header.file_version >= 8 && rec0_len >= 0x108) {
+            auto rd32 = [&](uint32_t abs_off) {
+                return readBE32(static_cast<uint64_t>(rec0_off) + abs_off);
+            };
+            const uint32_t fdst = rd32(0xC0), cnt = rd32(0xC4);
+            const uint32_t frag = rd32(0xF8), skel = rd32(0xFC);
+            if (fdst != 0xFFFFFFFF && fdst < m_record_info_list.size()) m_fdst_index = fdst;
+            if (cnt > 0 && cnt <= 4096) m_fdst_count = cnt;
+            if (frag != 0xFFFFFFFF && frag < m_record_info_list.size()) m_frag_index = frag;
+            if (skel != 0xFFFFFFFF && skel < m_record_info_list.size()) m_skel_index = skel;
+            if (mobi_dbg_enabled())
+                std::fprintf(stderr, "[MOBI] mobi8 fdst=%u cnt=%u frag=%u skel=%u\n",
+                             fdst, cnt, frag, skel);
+        }
+
         // EXTH 元数据
         if (m_mobi_header.exth_flags & 0x40) {
             uint64_t exth_off = uint64_t(m_mobi_header_offset) + m_mobi_header.header_length;
@@ -594,10 +703,24 @@ namespace mobi {
             }
         }
 
-        // KF8 边界（EXTH 121）：双格式文件只读 MOBI7 部分
+        // KF8 边界（EXTH 121）：双格式文件的 KF8 部分从该记录开始（该记录应带
+        // 自己的 MOBI 头，KindleUnpack 同口径）。部分书（kindlegen 2.8 混排导出）
+        // EXTH121 残留旧值、指向图像等非头记录，此时忽略边界按 version>=8 走 KF8，
+        // 否则会把 KF8 文本当 MOBI7 逐记录渲染（CSS/锚点全部失效）。
         uint32_t boundary = getExthRecordU32(EXTH_KF8_BOUNDARY_OFFSET);
         if (boundary > 1 && boundary < m_record_info_list.size()) {
-            m_kf8_boundary = boundary;
+            const uint32_t boff = recordOffset(boundary);
+            const uint32_t blen = recordLengthSafe(boundary);
+            bool looks_like_header = false;
+            if (blen >= 20 && inBounds(boff, 20)) {
+                auto head = m_file.read_vec(boff, std::min<uint32_t>(blen, 256));
+                if (head.size() >= 20) {
+                    if (std::memcmp(head.data() + 16, "MOBI", 4) == 0) looks_like_header = true;
+                    if (!looks_like_header && std::memcmp(head.data(), "TEXt", 4) == 0)
+                        looks_like_header = true;
+                }
+            }
+            if (looks_like_header) m_kf8_boundary = boundary;
         }
 
         // 纯 KF8（azw3）：主格式即 KF8 且无 EXTH121 边界；文本记录为同一 HTML 流的分片
@@ -968,6 +1091,14 @@ namespace mobi {
         }
         else {
             // KF8：重新解压章节覆盖的记录区间，拼回拼接流后按章节坐标切片。
+            if (ch.kf8_part != 0xFFFFFFFF) {
+                // 骨架+片段重建（KindleUnpack parts 口径）：得到完整 XHTML 文档，
+                // 片段按原始插入位置进入 body；flow 资源已在 load 期从正文裁掉。
+                body = assembleKf8Part(ch.kf8_part);
+                if (body.empty()) return {};
+                addAidAnchors(body);       // aid → id="aid-X"，供链接定位
+                body = rewriteHtml(body);
+            } else {
             std::string full;
             for (uint32_t r = ch.rec_first; r <= ch.rec_last; ++r) {
                 std::vector<uint8_t> raw;
@@ -1010,11 +1141,13 @@ namespace mobi {
                 }
             }
             body = rewriteHtml(body);
+            }
         }
 
-        // MOBI7 兜底：flow 枚举漏掉时，仍清掉记录头/尾的裸 CSS 残片，
-        // 避免 CSS 规则作为正文可见文本渲染。
+        // MOBI7 兜底：记录本身可能是完整文档（嵌套 html/body），先展开；
+        // 再清掉记录头/尾的裸 CSS 残片，避免 CSS 规则作为正文可见文本渲染。
         if (!m_is_kf8 && !m_is_plain_text) {
+            unwrapBodyIfDocument(body);
             stripLeadingCssResidue(body);
             stripTrailingCssResidue(body);
         }
@@ -1023,9 +1156,14 @@ namespace mobi {
 
         // 骨架本身已是完整文档（含 <body>）时直接使用；纯片段才包壳，
         // 避免出现双层 <html>/<body> 令 get_body_blocks 取错 body。
-        const std::string doc = (m_is_kf8 && findIcase(body, 0, "<body") != std::string::npos)
+        std::string doc = (m_is_kf8 && findIcase(body, 0, "<body") != std::string::npos)
             ? std::move(body)
             : wrapHtmlDocument(body);
+
+        // KF8：把全部 CSS flow 以 <link> 注入 head（源文档缺 link 或 link
+        // 指向被丢弃的嵌套 head 时仍能应用样式；flow 内容由 get_binary 供给）。
+        // MOBI7 追加式 flow CSS 同样在此注入，保证样式真正生效。
+        if (!m_is_plain_text) doc = injectKf8Styles(std::move(doc));
 
         auto sp = std::make_shared<std::vector<uint8_t>>(doc.begin(), doc.end());
         m_chapter_cache.put(static_cast<uint32_t>(chapter_idx), sp, sp->size());
@@ -1116,6 +1254,180 @@ namespace mobi {
             + body + "</body></html>";
     }
 
+    // KF8 part 重建：骨架切片 + 按 rawML 绝对插入位置依次嵌入片段
+    //（与 KindleUnpack buildParts 的 insertpos - skelpos + 累计增量 同口径）。
+    std::string MobiBook::assembleKf8Part(size_t part_idx) {
+        if (part_idx >= m_kf8_skels.size() || m_record_cum.empty()) return {};
+        const Kf8Skel& s = m_kf8_skels[part_idx];
+        const uint64_t begin = s.start;
+        uint64_t end = uint64_t(s.start) + s.len;
+        for (uint32_t i = 0; i < s.frag_count; ++i) {
+            const Kf8Frag& f = m_kf8_frags[s.frag_first + i];
+            end = (std::max)(end, uint64_t(f.start) + f.len);
+        }
+        if (end <= begin) return {};
+
+        auto recAt = [&](uint64_t pos) -> uint32_t {
+            uint32_t lo = 1;
+            uint32_t hi = static_cast<uint32_t>(m_record_cum.size()) - 2;
+            while (lo < hi) {
+                const uint32_t mid = lo + (hi - lo) / 2;
+                if (m_record_cum[mid + 1] <= pos) lo = mid + 1; else hi = mid;
+            }
+            return lo;
+        };
+        const uint32_t r0 = recAt(begin);
+        const uint32_t r1 = recAt(end - 1);
+        std::string buf;
+        for (uint32_t r = r0; r <= r1; ++r) {
+            std::vector<uint8_t> raw;
+            if (!decompressRecord(r, raw) || raw.empty()) continue;
+            buf.append(reinterpret_cast<const char*>(raw.data()), raw.size());
+        }
+        const uint64_t base = m_record_cum[r0];
+        if (s.start < base || s.start - base + s.len > buf.size()) return {};
+        std::string doc = buf.substr(static_cast<size_t>(s.start - base), s.len);
+
+        size_t delta = 0;
+        for (uint32_t i = 0; i < s.frag_count; ++i) {
+            const Kf8Frag& f = m_kf8_frags[s.frag_first + i];
+            if (f.start < base || f.start - base + f.len > buf.size()) continue;
+            int64_t rel = int64_t(f.insertpos) - int64_t(s.start) + int64_t(delta);
+            if (rel < 0) rel = 0;
+            if (rel > int64_t(doc.size())) rel = int64_t(doc.size());
+            doc.insert(static_cast<size_t>(rel), buf,
+                       static_cast<size_t>(f.start - base), f.len);
+            delta += f.len;
+        }
+        return doc;
+    }
+
+    std::string MobiBook::injectKf8Styles(std::string doc) const {
+        std::string links;
+        if (m_kf8_flows.size() > 1) {
+            for (size_t j = 1; j < m_kf8_flows.size(); ++j) {
+                const Kf8Flow& fl = m_kf8_flows[j];
+                if (fl.ext != ".css" || fl.data.empty()) continue;
+                const std::string href = "flow_" + std::to_string(j) + ".css";
+                if (doc.find(href) != std::string::npos) continue;   // 源文档已带该 link
+                links += "<link rel=\"stylesheet\" type=\"text/css\" href=\"" + href + "\"/>";
+            }
+        } else {
+            // MOBI7/混合：flow CSS 记录（manifest 编号 flow_{i+1}）。
+            for (size_t i = 0; i < m_flow_records.size(); ++i) {
+                if (m_flow_records[i].ext != ".css") continue;
+                const std::string href = "flow_" + std::to_string(i + 1) + ".css";
+                if (doc.find(href) != std::string::npos) continue;
+                links += "<link rel=\"stylesheet\" type=\"text/css\" href=\"" + href + "\"/>";
+            }
+        }
+        if (links.empty()) return doc;
+        const size_t hp = findIcase(doc, 0, "</head");
+        if (hp != std::string::npos) {
+            doc.insert(hp, links);
+            return doc;
+        }
+        const size_t bp = findIcase(doc, 0, "<body");
+        if (bp != std::string::npos) {
+            doc.insert(bp, "<head>" + links + "</head>");
+            return doc;
+        }
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" + links +
+               "</head><body>" + doc + "</body></html>";
+    }
+
+    // Kindle Base32（0-9A-V，大小写不敏感）。
+    long long MobiBook::kf8Base32(const std::string& s) {
+        long long v = 0;
+        for (char c : s) {
+            int d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'A' && c <= 'V') d = c - 'A' + 10;
+            else if (c >= 'a' && c <= 'v') d = c - 'a' + 10;
+            else return -1;
+            v = v * 32 + d;
+            if (v > 0x7FFFFFFF) return -1;
+        }
+        return v;
+    }
+
+    bool MobiBook::kf8ResolvePos(const std::string& fid, const std::string& off,
+                                 int& part, std::string& anchor) {
+        anchor.clear();
+        const long long row = kf8Base32(fid);
+        const long long o = kf8Base32(off);
+        if (row < 0 || row >= static_cast<long long>(m_kf8_frags.size()) || o < 0) return false;
+        const uint64_t pos = uint64_t(m_kf8_frags[static_cast<size_t>(row)].insertpos) +
+                             uint64_t(o);
+        int chosen = -1;
+        for (size_t i = 0; i < m_kf8_skels.size(); ++i) {
+            const Kf8Skel& s = m_kf8_skels[i];
+            uint64_t end = uint64_t(s.start) + s.len;
+            for (uint32_t k = 0; k < s.frag_count; ++k) {
+                const Kf8Frag& f = m_kf8_frags[s.frag_first + k];
+                end = (std::max)(end, uint64_t(f.start) + f.len);
+            }
+            if (pos >= s.start && pos < end) { chosen = int(i); break; }
+        }
+        if (chosen < 0) {
+            for (size_t i = m_kf8_skels.size(); i-- > 0;) {
+                if (m_kf8_skels[i].start <= pos) { chosen = int(i); break; }
+            }
+        }
+        if (chosen < 0) return false;
+        part = chosen;
+
+        // KindleUnpack getIDTag 口径：在目标 part 的已重建文本中，从 pos 向前
+        // 找最近的 id=/name=/aid= 标签；aid 统一映射到 id="aid-X"。
+        const Kf8Skel& s = m_kf8_skels[static_cast<size_t>(chosen)];
+        std::string doc;
+        auto it = m_kf8_part_cache.find(static_cast<uint32_t>(chosen));
+        if (it != m_kf8_part_cache.end()) {
+            doc = it->second;
+        } else {
+            doc = assembleKf8Part(static_cast<size_t>(chosen));
+            if (m_kf8_part_cache.size() >= 8) m_kf8_part_cache.erase(m_kf8_part_cache.begin());
+            m_kf8_part_cache.emplace(static_cast<uint32_t>(chosen), doc);
+        }
+        if (doc.empty()) return true;
+        size_t scan = static_cast<size_t>(
+            (std::min)(uint64_t(doc.size()), pos >= s.start ? pos - s.start : 0));
+        auto attr = [&](const std::string& tag, const char* name) -> std::string {
+            size_t p = findIcase(tag, 0, name);
+            if (p == std::string::npos) return {};
+            p += std::char_traits<char>::length(name);
+            while (p < tag.size() && (tag[p] == ' ' || tag[p] == '\t')) ++p;
+            if (p >= tag.size() || tag[p] != '=') return {};
+            ++p;
+            while (p < tag.size() && (tag[p] == ' ' || tag[p] == '\t')) ++p;
+            char quote = (p < tag.size() && (tag[p] == '"' || tag[p] == '\'')) ? tag[p] : '\0';
+            if (quote) ++p;
+            const size_t vs = p;
+            while (p < tag.size() && (quote ? tag[p] != quote
+                                            : (tag[p] != ' ' && tag[p] != '>' &&
+                                               tag[p] != '/' && tag[p] != '\t'))) ++p;
+            return tag.substr(vs, p - vs);
+        };
+        while (scan > 0) {
+            const size_t lt = doc.rfind('<', scan - 1);
+            if (lt == std::string::npos) break;
+            const size_t gt = doc.find('>', lt);
+            if (gt == std::string::npos) break;
+            const std::string tag = doc.substr(lt, gt - lt + 1);
+            if (findIcase(tag, 0, "<body") == 0) break;   // 正文内无更近锚点
+            if (findIcase(tag, 0, "<meta") != 0) {
+                std::string v = attr(tag, "id");
+                if (!v.empty()) { anchor = v; break; }
+                v = attr(tag, "name");
+                if (!v.empty()) { anchor = v; break; }
+                v = attr(tag, "aid");
+                if (!v.empty()) { anchor = "aid-" + v; break; }
+            }
+            scan = lt;
+        }
+        return true;
+    }
+
     // 将 MOBI 专有图像引用（recindex / kindle:embed / kindle:flow）改写为标准引用
     static std::string mimeToExt(const std::string& mime) {
         if (mime.find("css") != std::string::npos) return ".css";
@@ -1131,10 +1443,23 @@ namespace mobi {
     std::string MobiBook::rewriteHtml(const std::string& src) {
         std::string html = src;
         stripGuideReferences(html);   // D4：剔除 guide/reference 导航元数据
-        if (!m_is_kf8 && m_image_hrefs.empty()) return html;
         std::string out;
         out.reserve(html.size());
         size_t i = 0, n = html.size();
+        auto base32ch = [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'V') ||
+                   (c >= 'a' && c <= 'v');
+        };
+        // MOBI7 filepos 字节偏移 → 章节（m_text_offsets 为各章起点）。
+        auto chapAt = [&](uint64_t fp) -> int {
+            if (m_text_offsets.size() < 2) return 0;
+            size_t lo = 0, hi = m_text_offsets.size() - 1;
+            while (lo + 1 < hi) {
+                const size_t mid = (lo + hi) / 2;
+                if (m_text_offsets[mid] <= fp) lo = mid; else hi = mid;
+            }
+            return static_cast<int>(lo);
+        };
 
         while (i < n) {
             // 1) recindex="NNNNN" 属性
@@ -1143,9 +1468,16 @@ namespace mobi {
             size_t embed = findIcase(html, i, "kindle:embed:");
             // 3) kindle:flow:NNNN?mime=... 引用（KF8 的 CSS/字体等资源）
             size_t flow = findIcase(html, i, "kindle:flow:");
+            // 4) kindle:pos:fid:XXXX:off:YYYY 锚点（KF8 内部链接）
+            size_t kpos = m_is_kf8 ? findIcase(html, i, "kindle:pos:") : std::string::npos;
+            // 5) MOBI7 的 <a filepos=NNNN> 锚点（无 href 属性）
+            size_t fpos = (!m_is_kf8 && !m_is_plain_text)
+                ? findIcase(html, i, "filepos") : std::string::npos;
 
             size_t next = (std::min)(attr, embed);
             next = (std::min)(next, flow);
+            next = (std::min)(next, kpos);
+            next = (std::min)(next, fpos);
             if (next == std::string::npos) {
                 out.append(html, i, n - i);
                 break;
@@ -1185,6 +1517,68 @@ namespace mobi {
                 }
                 i = p;
             }
+            else if (next == kpos) {
+                // kindle:pos:fid:<b32>:off:<b32> → 目标 part（章节）。fid 是 fragment
+                // 索引行号，off 为片段内偏移；映射到 part 后按章节跳转（KindleUnpack
+                // getIDTagByPosFid 的 pos 定位同口径，锚点粒度先到 part 起点）。
+                size_t p = next + 11;   // len("kindle:pos:")
+                bool ok = false;
+                std::string fid, off;
+                if (p + 4 <= n && html.compare(p, 4, "fid:") == 0) {
+                    p += 4;
+                    const size_t vs = p;
+                    while (p < n && base32ch(html[p])) ++p;
+                    fid = html.substr(vs, p - vs);
+                    if (p + 5 <= n && html.compare(p, 5, ":off:") == 0) {
+                        p += 5;
+                        const size_t os = p;
+                        while (p < n && base32ch(html[p])) ++p;
+                        off = html.substr(os, p - os);
+                        ok = !fid.empty() && !off.empty();
+                    }
+                }
+                int part = -1;
+                std::string anchor;
+                if (ok && kf8ResolvePos(fid, off, part, anchor)) {
+                    out += "content_" + std::to_string(part) + ".html";
+                    if (!anchor.empty()) out += "#" + anchor;
+                } else {
+                    out.append(html, next, p - next);   // 映射失败保留原样
+                }
+                i = p;
+            }
+            else if (next == fpos) {
+                // <a filepos=0000005376>：无 href 的 MOBI7 内部链接。改写为目标章节
+                //（content_N.html）；同章内精确偏移暂不注入锚点。
+                size_t p = next + 7;   // len("filepos")
+                size_t q = p;
+                while (q < n && (html[q] == ' ' || html[q] == '\t')) ++q;
+                if (q < n && html[q] == '=') {
+                    size_t vs = q + 1;
+                    while (vs < n && (html[vs] == ' ' || html[vs] == '\t')) ++vs;
+                    char quote = (vs < n && (html[vs] == '"' || html[vs] == '\'')) ? html[vs] : '\0';
+                    if (quote) ++vs;
+                    size_t ve = vs;
+                    while (ve < n && html[ve] >= '0' && html[ve] <= '9') ++ve;
+                    if (ve > vs) {
+                        const std::string digits = html.substr(vs, ve - vs);
+                        const uint64_t fp = std::strtoull(digits.c_str(), nullptr, 10);
+                        const int chap = chapAt(fp);
+                        // 目标章节内通常已有 id="filepos<原数字串>"（kindlegen 锚点），
+                        // 保留 #fragment 可精确跳到段落而不是章首。
+                        out += "href=\"content_" + std::to_string(chap) +
+                               ".html#filepos" + digits + "\"";
+                        if (quote && ve < n && html[ve] == quote) ++ve;
+                        i = ve;
+                    } else {
+                        out.append(html, next, p - next);
+                        i = p;
+                    }
+                } else {
+                    out.append(html, next, p - next);
+                    i = p;
+                }
+            }
             else {
                 // kindle:embed:NNNN[?mime=...] 或 kindle:flow:NNNN?mime=...
                 const bool is_flow = (next == flow);
@@ -1220,7 +1614,11 @@ namespace mobi {
                                html[me] != '\'' && html[me] != ' ' && html[me] != '>') ++me;
                         mime = html.substr(ms, me - ms);
                     }
-                    out += "flow_" + std::to_string(recindex) + mimeToExt(mime);
+                    std::string ext;
+                    if (static_cast<size_t>(recindex) < m_kf8_flows.size())
+                        ext = m_kf8_flows[static_cast<size_t>(recindex)].ext;
+                    if (ext.empty() || ext == ".bin") ext = mimeToExt(mime);
+                    out += "flow_" + std::to_string(recindex) + ext;
                     i = p_end;
                     continue;
                 }
@@ -1720,6 +2118,211 @@ namespace mobi {
 
     // ==================== 纯 KF8（azw3）内容构建 ====================
 
+    // 通用 INDX 链读取（NCX 之外的 KF8 Skeleton/Fragment 索引共用）：
+    // 主记录 TAGX/entries_count 描述后续链记录数；每个链记录含 n 个条目。
+    // 条目名字段（骨架名 / 片段插入位置）保留在 GenericIndxEntry::name。
+    bool MobiBook::readIndexEntries(uint32_t start_rec, std::vector<GenericIndxEntry>& out) {
+        out.clear();
+        const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
+        if (start_rec == 0xFFFFFFFF || start_rec >= rec_count) return false;
+
+        struct Tag { uint8_t tag, values, bitmask, control; };
+        const uint32_t off = recordOffset(start_rec);
+        const uint32_t len = recordLengthSafe(start_rec);
+        if (len < 56 || readStr(off, 4) != "INDX") return false;
+
+        const uint32_t header_length = readBE32(off + 4);
+        const uint32_t entries_count = readBE32(off + 24);
+        if (header_length < 56 || header_length > len ||
+            entries_count == 0 || entries_count > 4096) return false;
+
+        const uint32_t txoff = off + header_length;
+        const uint32_t txlen = len - header_length;
+        if (txlen < 12 || readStr(txoff, 4) != "TAGX") return false;
+        const uint32_t tagx_len = readBE32(txoff + 4);
+        const uint32_t control_bytes = readBE32(txoff + 8);
+        if (tagx_len < 12 || tagx_len > txlen || control_bytes > 16) return false;
+        const uint32_t tag_count = (tagx_len - 12) / 4;
+        if (tag_count > 256) return false;
+        std::vector<Tag> tags;
+        tags.reserve(tag_count);
+        for (uint32_t i = 0; i < tag_count; ++i) {
+            const uint32_t t = readBE32(txoff + 12 + i * 4);
+            tags.push_back(Tag{ uint8_t(t >> 24), uint8_t(t >> 16),
+                                uint8_t(t >> 8), uint8_t(t) });
+        }
+
+        uint32_t cur = start_rec;
+        for (uint32_t k = 0; k < entries_count; ++k) {
+            if (++cur >= rec_count) break;
+            const uint32_t roff = recordOffset(cur);
+            const uint32_t rlen = recordLengthSafe(cur);
+            if (rlen < 8) break;
+            auto rec = m_file.read_vec(roff, rlen);
+            if (rec.size() != rlen) break;
+            const uint8_t* rp = rec.data();
+            if (std::memcmp(rp, "INDX", 4) != 0) break;
+            const uint32_t n = bufBE32(rp + 24);
+            const uint32_t idxt = bufBE32(rp + 20);
+            if (n == 0 || n > MAX_INDX_ENTRIES || idxt < 4 ||
+                uint64_t(idxt) + 4 + uint64_t(n) * 2 > rlen) break;
+            if (std::memcmp(rp + idxt, "IDXT", 4) != 0) break;
+
+            for (uint32_t e = 0; e < n; ++e) {
+                const uint32_t eoff = bufBE16(rp + idxt + 4 + e * 2);
+                const uint32_t eend = (e + 1 < n) ? bufBE16(rp + idxt + 4 + (e + 1) * 2) : rlen;
+                if (eoff >= rlen || eend > rlen || eend <= eoff) continue;
+                const uint8_t* base = rp + eoff;
+                const uint32_t elen = eend - eoff;
+                if (elen < 1) continue;
+                const uint32_t label_len = base[0];
+                if (uint64_t(1) + label_len + control_bytes > elen) continue;
+
+                GenericIndxEntry ge;
+                ge.name.assign(reinterpret_cast<const char*>(base + 1), label_len);
+                const uint8_t* ctrl = base + 1 + label_len;
+                uint32_t pos = 1 + label_len + control_bytes;
+                uint32_t ctrl_idx = 0;
+                for (const Tag& tag : tags) {
+                    if (tag.control == 1) { ++ctrl_idx; continue; }
+                    if (ctrl_idx >= control_bytes) break;
+                    uint32_t value = ctrl[ctrl_idx] & tag.bitmask;
+                    if (value == 0) continue;
+                    uint32_t value_count = 0xFFFFFFFF;
+                    uint32_t value_bytes = 0;
+                    if (value == tag.bitmask) {
+                        if (popcount32(tag.bitmask) > 1) {
+                            if (!readVarIntFwd(base, elen, pos, value_bytes)) break;
+                        } else {
+                            value_count = 1;
+                        }
+                    } else {
+                        uint8_t mask = tag.bitmask;
+                        while ((mask & 1) == 0) { mask >>= 1; value >>= 1; }
+                        value_count = value;
+                    }
+                    std::vector<uint32_t> vals;
+                    if (value_count != 0xFFFFFFFF) {
+                        const uint32_t total = value_count * tag.values;
+                        if (total > 100) break;
+                        for (uint32_t q = 0; q < total; ++q) {
+                            uint32_t v = 0;
+                            if (!readVarIntFwd(base, elen, pos, v)) break;
+                            vals.push_back(v);
+                        }
+                    } else {
+                        uint32_t consumed = 0;
+                        while (consumed < value_bytes && vals.size() < 100) {
+                            uint32_t v = 0, before = pos;
+                            if (!readVarIntFwd(base, elen, pos, v)) break;
+                            consumed += pos - before;
+                            vals.push_back(v);
+                        }
+                    }
+                    auto& dst = ge.tags[tag.tag];
+                    dst.insert(dst.end(), vals.begin(), vals.end());
+                }
+                out.push_back(std::move(ge));
+            }
+        }
+        return !out.empty();
+    }
+
+    void MobiBook::buildKf8Parts(const std::string& rawml, size_t text_end) {
+        m_kf8_skels.clear();
+        m_kf8_frags.clear();
+        m_kf8_parts_ready = false;
+        if (m_skel_index == 0xFFFFFFFF || m_frag_index == 0xFFFFFFFF) return;
+
+        std::vector<GenericIndxEntry> skel_entries, frag_entries;
+        if (!readIndexEntries(m_skel_index, skel_entries) ||
+            !readIndexEntries(m_frag_index, frag_entries)) {
+            if (mobi_dbg_enabled()) std::fprintf(stderr, "[KF8] index parse failed\n");
+            return;
+        }
+
+        if (mobi_dbg_enabled()) {
+            for (size_t i = 0; i < skel_entries.size() && i < 6; ++i) {
+                const auto& e = skel_entries[i];
+                std::fprintf(stderr, "[KF8] skel[%zu] name='%s'", i, e.name.c_str());
+                for (const auto& kv : e.tags) {
+                    std::fprintf(stderr, " t%u=[", unsigned(kv.first));
+                    for (uint32_t v : kv.second) std::fprintf(stderr, "%u,", v);
+                    std::fprintf(stderr, "]");
+                }
+                std::fprintf(stderr, "\n");
+            }
+            for (size_t i = 0; i < frag_entries.size() && i < 6; ++i) {
+                const auto& e = frag_entries[i];
+                std::fprintf(stderr, "[KF8] frag[%zu] name='%s'", i, e.name.c_str());
+                for (const auto& kv : e.tags) {
+                    std::fprintf(stderr, " t%u=[", unsigned(kv.first));
+                    for (uint32_t v : kv.second) std::fprintf(stderr, "%u,", v);
+                    std::fprintf(stderr, "]");
+                }
+                std::fprintf(stderr, "\n");
+            }
+        }
+        m_kf8_frags.reserve(frag_entries.size());
+        for (const auto& e : frag_entries) {
+            if (e.name.empty()) return;   // 片段名是十进制插入位置
+            Kf8Frag f;
+            f.insertpos = static_cast<uint32_t>(std::strtoull(e.name.c_str(), nullptr, 10));
+            auto t3 = e.tags.find(3);
+            auto t4 = e.tags.find(4);
+            auto t6 = e.tags.find(6);
+            if (t6 == e.tags.end() || t6->second.size() < 2) return;
+            f.fileno = (t3 != e.tags.end() && !t3->second.empty()) ? t3->second[0] : 0;
+            f.seq = (t4 != e.tags.end() && !t4->second.empty()) ? t4->second[0] : 0;
+            // KindleUnpack buildParts：片段内容在 rawML 中紧接各骨架顺序排布，
+            // tag6 的 [start,len] 此处不可靠（start 常与骨架重叠）；内容起点在
+            // 下面按骨架顺序累计得到，这里只取长度。
+            f.start = 0;
+            f.len = t6->second[1];
+            if (f.len == 0 || f.len > 16u * 1024 * 1024) return;
+            m_kf8_frags.push_back(f);
+        }
+
+        uint32_t frag_ptr = 0;
+        for (const auto& e : skel_entries) {
+            auto t1 = e.tags.find(1);
+            auto t6 = e.tags.find(6);
+            if (t6 == e.tags.end() || t6->second.size() < 2) return;
+            Kf8Skel s;
+            s.start = t6->second[0];
+            s.len = t6->second[1];
+            s.frag_count = (t1 != e.tags.end() && !t1->second.empty()) ? t1->second[0] : 0;
+            s.frag_first = frag_ptr;
+            if (uint64_t(s.start) + s.len > text_end) return;
+            if (uint64_t(frag_ptr) + s.frag_count > m_kf8_frags.size()) return;
+            frag_ptr += s.frag_count;
+            m_kf8_skels.push_back(s);
+        }
+        if (m_kf8_skels.empty()) return;
+
+        // 片段内容按 “骨架, 本骨架的片段…” 顺序连续排布（KindleUnpack baseptr 口径）。
+        uint64_t bp = 0;
+        for (auto& s : m_kf8_skels) {
+            bp = std::max<uint64_t>(bp, uint64_t(s.start) + s.len);
+            for (uint32_t i = 0; i < s.frag_count; ++i) {
+                Kf8Frag& f = m_kf8_frags[s.frag_first + i];
+                f.start = static_cast<uint32_t>(bp);
+                bp += f.len;
+                if (bp > text_end) {
+                    if (mobi_dbg_enabled())
+                        std::fprintf(stderr, "[KF8] frag content overrun at %llu > %zu\n",
+                                     (unsigned long long)bp, text_end);
+                    return;
+                }
+            }
+        }
+        m_kf8_parts_ready = true;
+        if (mobi_dbg_enabled())
+            std::fprintf(stderr, "[KF8] parts: skels=%zu frags=%zu flows=%zu text_end=%zu\n",
+                         m_kf8_skels.size(), m_kf8_frags.size(),
+                         m_kf8_flows.size() > 0 ? m_kf8_flows.size() - 1 : 0, text_end);
+    }
+
     // KF8 文本记录是同一 HTML 流的分片：拼接后按顶层文档边界切分章节
     //（kindlegen 把每个 spine 条目存为完整 XHTML 文档，NCX 的 filepos 指向
     //  片段起点，需要 skel/frag 重建才能精确映射；按文档切分等效且稳健）
@@ -1789,6 +2392,86 @@ namespace mobi {
         }
 
         const auto t_scan0 = std::chrono::steady_clock::now();
+
+        // FDST：rawML = 正文流 [0] + 资源流片 [1..N]（CSS/SVG/字体）。
+        // KindleUnpack k8proc 同口径；资源流必须从正文裁掉（否则 CSS 会混入
+        // 最后一章正文），并由 get_binary(flow_N) 按流片供给。
+        size_t text_end = full.size();
+        if (m_fdst_index != 0xFFFFFFFF && m_fdst_count >= 2) {
+            const uint32_t roff = recordOffset(m_fdst_index);
+            const uint32_t rlen = recordLengthSafe(m_fdst_index);
+            auto fd = m_file.read_vec(roff, rlen);
+            if (fd.size() >= 12 && std::memcmp(fd.data(), "FDST", 4) == 0) {
+                const uint32_t n = bufBE32(fd.data() + 8);
+                if (n == m_fdst_count && 12ull + 8ull * n <= fd.size()) {
+                    std::vector<uint32_t> starts(n);
+                    bool ok = true;
+                    for (uint32_t j = 0; j < n; ++j) {
+                        starts[j] = bufBE32(fd.data() + 12 + j * 8);
+                        if (starts[j] > full.size() ||
+                            (j > 0 && starts[j] < starts[j - 1])) { ok = false; break; }
+                    }
+                    if (ok) {
+                        m_kf8_flows.assign(n, Kf8Flow{});
+                        for (uint32_t j = 0; j < n; ++j) {
+                            const uint32_t s = starts[j];
+                            const uint32_t e = (j + 1 < n) ? starts[j + 1]
+                                                           : static_cast<uint32_t>(full.size());
+                            if (e > s) {
+                                auto& fl = m_kf8_flows[j];
+                                fl.data.assign(full.begin() + s, full.begin() + e);
+                                detectFlowType(fl.data.data(), fl.data.size(), fl.ext, fl.mime);
+                            }
+                        }
+                        m_kf8_flows[0].data.clear();   // 正文流由骨架/片段提供
+                        text_end = starts[1];
+                        full.resize(text_end);         // 资源流已搬出，正文不再包含 CSS
+                    }
+                }
+            }
+        }
+
+        buildKf8Parts(full, text_end);
+        if (m_kf8_parts_ready) {
+            // 章节 = 骨架 + 该骨架的全部片段（KindleUnpack "parts"）。
+            auto recAt = [&](uint64_t pos) -> uint32_t {
+                uint32_t lo = first, hi = last;
+                while (lo < hi) {
+                    const uint32_t mid = lo + (hi - lo) / 2;
+                    if (m_record_cum[mid + 1] <= pos) lo = mid + 1; else hi = mid;
+                }
+                return lo;
+            };
+            for (size_t k = 0; k < m_kf8_skels.size(); ++k) {
+                const Kf8Skel& s = m_kf8_skels[k];
+                uint64_t begin = s.start;
+                uint64_t end = uint64_t(s.start) + s.len;
+                for (uint32_t i = 0; i < s.frag_count; ++i) {
+                    const Kf8Frag& f = m_kf8_frags[s.frag_first + i];
+                    end = (std::max)(end, uint64_t(f.start) + f.len);
+                }
+                end = (std::min)(end, uint64_t(text_end));
+                if (end <= begin) continue;
+                ChapterRec ch;
+                ch.kf8_part = static_cast<uint32_t>(k);
+                ch.rec_first = recAt(begin);
+                ch.rec_last = recAt(end - 1);
+                ch.stream_begin = begin;
+                ch.stream_end = end;
+                ch.valid = true;
+                m_chapters.push_back(std::move(ch));
+                m_text_offsets.push_back(static_cast<size_t>(begin));
+            }
+            m_text_offsets.push_back(text_end);
+            if (m_chapters.empty()) return false;
+            if (mobi_dbg_enabled())
+                std::fprintf(stderr,
+                    "[MOBI] kf8build(parts) full=%zu skels=%zu frags=%zu flows=%zu chapters=%zu\n",
+                    full.size(), m_kf8_skels.size(), m_kf8_frags.size(),
+                    m_kf8_flows.empty() ? 0 : m_kf8_flows.size() - 1, m_chapters.size());
+            return true;
+        }
+
         // 按顶层文档起点切分（优先 <?xml 声明，无则退回 <html>）
         std::vector<size_t> cuts;
         cuts.push_back(0);
@@ -2432,7 +3115,19 @@ namespace mobi {
             m_ocf_package.manifest.push_back(item);
         }
 
-        // KF8 flow 资源（书内 CSS / 内嵌字体 / SVG）列入 manifest，对齐 EPUB 清单通道
+        // KF8 flow 资源（书内 CSS / 内嵌字体 / SVG）列入 manifest，对齐 EPUB 清单通道。
+        // mobi8：资源来自 FDST 流片（[0]=正文），编号与 kindle:flow:N 一致。
+        if (m_kf8_flows.size() > 1) {
+            for (size_t j = 1; j < m_kf8_flows.size(); ++j) {
+                const Kf8Flow& fl = m_kf8_flows[j];
+                if (fl.data.empty()) continue;
+                OCFItem item;
+                item.id = "flow_" + std::to_string(j);
+                item.href = "flow_" + std::to_string(j) + fl.ext;
+                item.media_type = fl.mime.empty() ? "text/css" : fl.mime;
+                m_ocf_package.manifest.push_back(item);
+            }
+        }
         for (size_t i = 0; i < m_flow_records.size(); ++i) {
             OCFItem item;
             item.id = "flow_" + std::to_string(i);
@@ -2504,6 +3199,11 @@ namespace mobi {
             // KF8 flow 资源（CSS/内嵌字体/SVG 等）：先按 enumerate 出的 flow 序号定位
             //（与 manifest 清单同序）；enumeration 未覆盖时再用正文尾记录基址兜底。
             long long idx = parseIndex(url, 5);
+            // mobi8：kindle:flow:N 的 N 即 FDST 流片号（KindleUnpack flowinfo 同序）。
+            if (idx >= 1 && static_cast<size_t>(idx) < m_kf8_flows.size() &&
+                !m_kf8_flows[static_cast<size_t>(idx)].data.empty()) {
+                return m_kf8_flows[static_cast<size_t>(idx)].data;
+            }
             const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
             uint32_t rec = 0;
             bool have_rec = false;
@@ -2752,6 +3452,15 @@ namespace mobi {
         m_res_records.clear();
         m_flow_records.clear();
         m_text_offsets.clear();
+        m_fdst_index = 0xFFFFFFFF;
+        m_fdst_count = 0;
+        m_frag_index = 0xFFFFFFFF;
+        m_skel_index = 0xFFFFFFFF;
+        m_kf8_flows.clear();
+        m_kf8_frags.clear();
+        m_kf8_skels.clear();
+        m_kf8_parts_ready = false;
+        m_kf8_part_cache.clear();
         m_image_names.clear();
         m_image_hrefs.clear();
         m_chapter_labels.clear();
