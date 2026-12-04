@@ -104,6 +104,10 @@ public:
     // 全部章回 Estimated + 初值估算，prefix 重建。imgEpoch 与 chars 保留。
     void invalidate_all();
 
+    // 学习到新实测样本后，用当前 px/字 重估所有未测章（Measured/Failed 保持），
+    // 使未读章的估算随已测样本收敛；prefix/total 重建。
+    void reestimate_all();
+
 private:
     float base_px_per_char() const;
     float px_per_char() const;

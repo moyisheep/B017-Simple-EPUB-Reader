@@ -294,6 +294,29 @@ static void test_failed_measurement()
     CHECK(feq(bm.height(1), 5000.0));
 }
 
+// 学习到实测样本后重估未测章：px/字 收敛到实测比例，已测章不动。
+static void test_reestimate_all()
+{
+    BookMetrics bm(20.0f, 1.5f, 10.0f);
+    bm.set_chapters(3, {100, 100, 100});
+    const float est = bm.height(1);
+
+    bm.set_measured(0, 600.0f);          // 实测 px/字 = 6.0
+    CHECK(feq(bm.height(1), est));       // set_measured 不改未测章
+    CHECK(feq(bm.total(), 600.0 + est * 2.0));
+
+    bm.reestimate_all();
+    CHECK(feq(bm.height(0), 600.0));     // 已测保持
+    CHECK(feq(bm.height(1), 600.0));     // 100 chars × 6.0
+    CHECK(feq(bm.height(2), 600.0));
+    CHECK(feq(bm.total(), 1800.0));
+    CHECK(bm.chapter(1).state == MeasureState::Estimated);
+    CHECK(bm.chapter(0).state == MeasureState::Measured);
+
+    bm.reestimate_all();                 // 幂等
+    CHECK(feq(bm.total(), 1800.0));
+}
+
 int main()
 {
     test_empty();
@@ -305,6 +328,7 @@ int main()
     test_repeat_measurement_stable();
     test_invalidate_all();
     test_failed_measurement();
+    test_reestimate_all();
 
     if (g_fail) {
         std::printf("scroll_metrics: %d/%d FAIL\n", g_fail, g_check);

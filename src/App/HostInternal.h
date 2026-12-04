@@ -27,6 +27,7 @@
 #include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
+#include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
 #include "GenerationGate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
 #include <litehtml/render_item.h>
 #include <stb_image.h>
@@ -1279,6 +1280,23 @@ struct HostState {
     float scroll_y = 0.0f;
     float doc_h = 0.0f;
     float zoom = 1.0f;
+
+    // ---- 阶段 2：全书高度索引（BookMetrics）与虚拟滚动条 ----
+    // 仅流式连续阅读接线；页族继续用 prev/current/next 页带。chars 在开书后台线程
+    // 统计（html_to_plain 字节数），排版参数变化时整表回估算。
+    scrollmetrics::BookMetrics bookMetrics;
+    std::vector<uint32_t> bookMetricChars;
+    bool bookMetricsReady = false;
+    const Book* bookMetricsBook = nullptr;
+    int bookMetricsFontSize = -1;
+    float bookMetricsLineHeight = -1.0f;
+    int bookMetricsLayoutW = -1;
+    std::string bookMetricsFontFamily;
+    bool bookMetricsBodyFont = false;
+    bool bookMetricsBodyFamily = false;
+    bool bookMetricsEnableJS = false;
+    std::string bookMetricsMath;
+    bool bookMetricsCont = false;
     // 版心水平居中偏移（文档坐标，已除 zoom）；窄窗（画布宽 ≤ 版心宽）时为 0。
     float offset_x_doc = 0.0f;
     // 分页设计 B：Single 单页居中适配时的垂直居中偏移（文档坐标，已除 zoom）；

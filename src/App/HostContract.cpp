@@ -185,6 +185,16 @@ static bool cont_band_active() {
 // 供当前章渲染与相邻章预排版共用，保证两条链路产物一致。
 static std::string prepare_chapter_html(Book* book, int spine, std::string html);
 
+// 阶段 2：全书高度索引（仅流式连续阅读）。建表/实测回投/虚拟滚动条共用。
+static bool book_metrics_active();
+static void ensure_book_metrics();
+static void book_metrics_reset_for_book(const Book* book,
+                                        const std::vector<uint32_t>& chars);
+static void metrics_record_measurement(int spine, float h);
+static void metrics_measure_current();
+static void jump_to_global(double g);          // 虚拟滚动条：全局坐标 → 章内定位
+static int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向上
+
 // 页族书 Single 模式下状态栏/诊断口径：每 spine 一页 → 真实页码 ±1。
 static int current_page_number() {
     if (single_page_geometry_active() && g_host.book) {
@@ -514,6 +524,8 @@ void render_current_chapter() {
     const float maxYFinal = reading::cont::band_max_scroll(
         g_host.doc_h, contStack ? cont_next_height() : 0.0f, vhFinal, contStack);
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, maxYFinal);
+    // 阶段 2：当前章实测回投（只改虚拟总高，不动可视内容）。
+    metrics_measure_current();
     g_host.canvas->Refresh(false);
     sync_nav();
     // 页族书排版出口预取相邻页：DjVu 翻页同步解码 200~500ms 是卡顿主因，
@@ -1116,13 +1128,24 @@ wxWindow* create_host(wxWindow* parent) {
             page_delta(+1); return;
         }
         if (t == wxEVT_SCROLL_TOP) {
-            g_host.scroll_y = 0.0f;
+            if (book_metrics_active()) jump_to_global(0.0);
+            else g_host.scroll_y = 0.0f;
         } else if (t == wxEVT_SCROLL_BOTTOM) {
-            g_host.scroll_y = static_cast<float>(total);
+            if (book_metrics_active()) {
+                ensure_book_metrics();
+                jump_to_global(std::max(0.0, g_host.bookMetrics.total() -
+                                              static_cast<double>(vh)));
+            } else {
+                g_host.scroll_y = static_cast<float>(total);
+            }
         } else if (t == wxEVT_SCROLL_THUMBTRACK || t == wxEVT_SCROLL_THUMBRELEASE) {
-            g_host.scroll_y = std::clamp(
-                static_cast<float>(g_host.vscroll->GetThumbPosition()), 0.0f,
-                static_cast<float>(total));
+            if (book_metrics_active()) {
+                jump_to_global(static_cast<double>(g_host.vscroll->GetThumbPosition()));
+            } else {
+                g_host.scroll_y = std::clamp(
+                    static_cast<float>(g_host.vscroll->GetThumbPosition()), 0.0f,
+                    static_cast<float>(total));
+            }
         } else {
             return;
         }
@@ -1803,6 +1826,7 @@ struct OpenBookJob {
     bool ok = false;
     std::string error;
     int totalWords = 0;
+    std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
 };
 
 static void apply_open_book(std::shared_ptr<OpenBookJob> job);
@@ -1833,6 +1857,21 @@ bool open_book(const std::string& path) {
                 job->book = std::move(b);
                 // 字数统计虽已惰性化，首次调用仍可能遍历章节；放后台避免卡 UI。
                 job->totalWords = static_cast<int>(job->book->get_total_words());
+                // 阶段 2：流式书逐章纯文本字节数，供 BookMetrics 估算全书高度。
+                // 与开书同在后台线程，UI 首次渲染前完成；页族/固定版式不需要。
+                if (!job->book->is_paged() && !job->book->is_fxl()) {
+                    const auto& sp = job->book->get_spine();
+                    job->chapterChars.resize(sp.size());
+                    for (size_t i = 0; i < sp.size(); ++i) {
+                        try {
+                            const std::string h = job->book->get_string(sp[i].href);
+                            job->chapterChars[i] =
+                                static_cast<uint32_t>(html_to_plain(h).size());
+                        } catch (...) {
+                            job->chapterChars[i] = 0;
+                        }
+                    }
+                }
             }
         } catch (const std::exception& e) {
             job->ok = false;
@@ -1919,6 +1958,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
 
     g_host.book = b;
+    book_metrics_reset_for_book(b.get(), job->chapterChars);
     if (g_host.container) g_host.container->clear_svg_cache();   // 换书释放 SVG 文档/位图
     cancel_fullbook_impl();  // A1-1：换书终止旧书在扫的全书扫描，防悬空回调
     // 换书后先清排版缓存身份键（cacheBook 指针比较兜底，此处显式失效防串章）。
@@ -2216,7 +2256,14 @@ void update_status_context()
             const int n = static_cast<int>(g_host.book->get_spine().size());
             float whole = ratio;
             if (n > 0) {
-                if (cont_band_active()) {
+                if (book_metrics_active()) {
+                    // 阶段 2：全书虚拟轴进度 = 全局 g /（总高 - 视口高）。
+                    const double total = std::max(1.0, g_host.bookMetrics.total());
+                    const double denom = std::max(1.0, total - static_cast<double>(vh));
+                    const double g = g_host.bookMetrics.prefix(g_host.cur_spine) +
+                                     static_cast<double>(g_host.scroll_y);
+                    whole = static_cast<float>(std::clamp(g / denom, 0.0, 1.0));
+                } else if (cont_band_active()) {
                     // 连续页带：虚拟位置 = 当前 spine + 章内 scroll 比例，
                     // 晋升后 spine 递增、scroll 重定位，进度不会停在上页口径。
                     whole = reading::cont::band_progress(
@@ -2328,6 +2375,21 @@ void sync_vscroll()
     if (!g_host.vscroll || !g_host.canvas) return;
     // §5.6：连续/分页滑块/范围统一 vh_doc=h/zoom（文档 px）。
     const float vh = viewport_h_doc();
+    const int thumb = std::max(1, static_cast<int>(vh));
+    // 阶段 2：流式连续阅读——滑块 = 全书虚拟总高（BookMetrics），位置 =
+    // prefix(cur) + scroll_y。实测/重估只改 total，不移动当前可视内容。
+    if (book_metrics_active()) {
+        ensure_book_metrics();
+        const double total = std::max(1.0, g_host.bookMetrics.total());
+        const double maxG = std::max(0.0, total - static_cast<double>(vh));
+        const double g = g_host.bookMetrics.prefix(g_host.cur_spine) +
+                         static_cast<double>(g_host.scroll_y);
+        const int pos = std::clamp(static_cast<int>(std::llround(g)), 0,
+                                   std::max(0, static_cast<int>(maxG)));
+        const int range = std::max(thumb, static_cast<int>(total));
+        g_host.vscroll->SetScrollbar(pos, thumb, range, thumb);
+        return;
+    }
     // 真机滚轮零响应根因：Single+Continuous 页族书的 scroll_y 是跨页滑动窗口，
     // 而此处旧口径把它钳回章内 [0, doc_h-vh]——每次滚轮 dy 都被 sync_nav 吃掉，
     // 既到不了晋升阈值（scroll_y>=doc_h），页码/进度也恒停 1/436 · 0%。
@@ -2336,7 +2398,6 @@ void sync_vscroll()
     const float nextH = contStack ? cont_next_height() : 0.0f;
     const float maxY = reading::cont::band_max_scroll(g_host.doc_h, nextH, vh, contStack);
     const int total = std::max(0, static_cast<int>(maxY));
-    const int thumb = std::max(1, static_cast<int>(vh));
     // D1：视口红高变化后按当前范围重钳制，避免残留越界 scroll_y。
     g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, maxY);
     const int pos = std::clamp(static_cast<int>(g_host.scroll_y), 0, total);
@@ -2430,6 +2491,118 @@ static bool continuous_handoff_eligible() {
         reading_vertical_active() || reading_flow_spread_active()) return false;
     if (g_host.book->is_paged() || g_host.book->is_fxl()) return false;
     return true;
+}
+
+// ---- 阶段 2：全书高度索引（BookMetrics） -----------------------------------
+// 仅流式连续阅读启用；页族书（每 spine 一页）继续用页带，不改既有滚动条口径。
+static bool book_metrics_active() {
+    return g_host.bookMetricsReady && g_host.book &&
+           g_host.bookMetricsBook == g_host.book.get() &&
+           continuous_active() && continuous_handoff_eligible();
+}
+
+static bool book_metrics_key_current(int layoutW) {
+    return g_host.bookMetricsFontSize == g_cfg.font_size &&
+           g_host.bookMetricsLineHeight == g_cfg.line_height &&
+           g_host.bookMetricsLayoutW == layoutW &&
+           g_host.bookMetricsFontFamily == g_cfg.font_name &&
+           g_host.bookMetricsBodyFont == g_cfg.body_font_override &&
+           g_host.bookMetricsBodyFamily == g_cfg.body_font_family_override &&
+           g_host.bookMetricsEnableJS == g_cfg.enableJS &&
+           g_host.bookMetricsMath == g_cfg.math_render &&
+           g_host.bookMetricsCont == continuous_active();
+}
+
+static void book_metrics_store_key(int layoutW) {
+    g_host.bookMetricsFontSize = g_cfg.font_size;
+    g_host.bookMetricsLineHeight = g_cfg.line_height;
+    g_host.bookMetricsLayoutW = layoutW;
+    g_host.bookMetricsFontFamily = g_cfg.font_name;
+    g_host.bookMetricsBodyFont = g_cfg.body_font_override;
+    g_host.bookMetricsBodyFamily = g_cfg.body_font_family_override;
+    g_host.bookMetricsEnableJS = g_cfg.enableJS;
+    g_host.bookMetricsMath = g_cfg.math_render;
+    g_host.bookMetricsCont = continuous_active();
+}
+
+static void book_metrics_rebuild_table() {
+    const int n = static_cast<int>(g_host.bookMetricChars.size());
+    g_host.bookMetrics = scrollmetrics::BookMetrics(
+        static_cast<float>(std::max(8, g_cfg.font_size)),
+        std::max(0.5f, g_cfg.line_height));
+    g_host.bookMetrics.set_chapters(n, g_host.bookMetricChars);
+}
+
+// 开书后台统计完字符数后登记；ensure_book_metrics 在首次渲染时按当前排版参数建表。
+static void book_metrics_reset_for_book(const Book* book,
+                                        const std::vector<uint32_t>& chars) {
+    g_host.bookMetricsBook = book;
+    g_host.bookMetricChars = chars;
+    g_host.bookMetricsReady = false;
+    g_host.bookMetricsFontSize = -1;
+    g_host.bookMetricsLineHeight = -1.0f;
+    g_host.bookMetricsLayoutW = -1;
+    g_host.bookMetricsFontFamily.clear();
+    g_host.bookMetricsBodyFont = false;
+    g_host.bookMetricsBodyFamily = false;
+    g_host.bookMetricsEnableJS = false;
+    g_host.bookMetricsMath.clear();
+    g_host.bookMetricsCont = false;
+}
+
+// 排版参数/版宽/连续态变化 → 整表回估算并换 px/字 初值；换书/字符数不符 → 重建。
+static void ensure_book_metrics() {
+    if (!g_host.book) {
+        g_host.bookMetricsReady = false;
+        return;
+    }
+    if (!book_metrics_active() && g_host.bookMetricsBook != g_host.book.get()) {
+        g_host.bookMetricsReady = false;
+        return;
+    }
+    if (!continuous_handoff_eligible()) return;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    const int layoutW = g_host.container ? g_host.container->layout_width() : 0;
+    const bool sameBook = g_host.bookMetricsBook == g_host.book.get();
+    if (!sameBook || static_cast<int>(g_host.bookMetricChars.size()) != n) {
+        // 字符表缺失（异常路径）：用 0 建表，实测仍可逐章修正。
+        if (!sameBook || g_host.bookMetricChars.size() != static_cast<size_t>(n))
+            g_host.bookMetricChars.assign(static_cast<size_t>(n), 0u);
+        book_metrics_rebuild_table();
+        g_host.bookMetricsBook = g_host.book.get();
+        g_host.bookMetricsReady = true;
+        book_metrics_store_key(layoutW);
+        return;
+    }
+    if (!g_host.bookMetricsReady || g_host.bookMetrics.count() != n ||
+        !book_metrics_key_current(layoutW)) {
+        book_metrics_rebuild_table();
+        g_host.bookMetricsReady = true;
+        book_metrics_store_key(layoutW);
+    }
+}
+
+// 实测回投 + 锚定：锚点内容保持不动（scroll_y 为章内偏移，天然稳定），
+// 未测章按新 px/字 重估，只改 total/滚动条长度。
+static void metrics_record_measurement(int spine, float h) {
+    ensure_book_metrics();
+    if (!book_metrics_active() || !std::isfinite(h) || h <= 0.0f) return;
+    if (spine < 0 || spine >= g_host.bookMetrics.count()) return;
+    scrollmetrics::Anchor a;
+    a.spine = std::clamp(g_host.cur_spine, 0, std::max(0, g_host.bookMetrics.count() - 1));
+    a.local = g_host.scroll_y;
+    a.global = g_host.bookMetrics.prefix(a.spine) + a.local;
+    g_host.bookMetrics.apply_measurement(spine, h, a);
+    g_host.bookMetrics.reestimate_all();
+    if (spine == g_host.cur_spine)
+        g_host.scroll_y = static_cast<float>(std::max(0.0, a.local));
+}
+
+static void metrics_measure_current() {
+    if (!g_host.book || g_host.homeActive || g_host.doc_h <= 0.0f) return;
+    ensure_book_metrics();
+    if (!book_metrics_active()) return;
+    metrics_record_measurement(g_host.cur_spine, g_host.doc_h);
 }
 
 // 章节预处理：当前章渲染与相邻章预排版共用（行为与旧内联块一致）。
@@ -2562,6 +2735,8 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
     g_host.cur_spine = new_spine;
     g_host.scroll_y = new_scroll;
     g_host.verticalScrollX = 0.0f;
+    // 晋升文档已排版：实测回投（章内偏移不变 → 可视内容不跳）。
+    metrics_record_measurement(g_host.cur_spine, g_host.doc_h);
     // 晋升文档的预处理口径与 render_current_chapter 不同：使章缓存失效，
     // 后续显式重排（字号/主题/字体）走完整重建，不误复用晋升文档。
     g_host.cacheSpine = -1;
@@ -2584,6 +2759,59 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
             if (g_host.canvas) g_host.canvas->Refresh(false);
         });
     }
+}
+
+// 虚拟滚动条入口：全局坐标 g（文档 px，全书虚拟轴）→ 章内偏移。
+// 同章只改 scroll_y；相邻章优先晋升已预排文档（cont_promote）；远章走
+// render_current_chapter（唯一允许在拖拽释放/远跳时排版的位置）。
+static void jump_to_global(double g) {
+    if (!book_metrics_active() || !std::isfinite(g)) return;
+    ensure_book_metrics();
+    const int n = g_host.bookMetrics.count();
+    if (n <= 0) return;
+    const float vh = viewport_h_doc();
+    const double maxG = std::max(0.0, g_host.bookMetrics.total() - static_cast<double>(vh));
+    g = std::clamp(g, 0.0, maxG);
+    const scrollmetrics::ChapterPos pos = g_host.bookMetrics.locate(g);
+    if (pos.spine < 0) return;
+    const int target = std::clamp(pos.spine, 0, n - 1);
+    if (target != g_host.cur_spine)
+        gPrefetchDirection = target > g_host.cur_spine ? 1 : -1;
+    const float targetH = std::max(0.0f, g_host.bookMetrics.height(target));
+    float local = static_cast<float>(
+        std::clamp(pos.local, 0.0, static_cast<double>(targetH)));
+
+    bool promoted = false;
+    if (target == g_host.cur_spine) {
+        g_host.scroll_y = std::clamp(local, 0.0f, std::max(0.0f, targetH));
+    } else if (target == g_host.cur_spine + 1) {
+        float h = 0.0f;
+        if (ensure_cont_next_doc(target, h) && h > 0.0f) {
+            cont_promote(+1, std::clamp(local, 0.0f, h), target);
+            promoted = true;
+        }
+    } else if (target == g_host.cur_spine - 1) {
+        float h = 0.0f;
+        if (ensure_cont_prev_doc(target, h) && h > 0.0f) {
+            cont_promote(-1, std::clamp(local, 0.0f, h), target);
+            promoted = true;
+        }
+    }
+    if (!promoted && target != g_host.cur_spine) {
+        g_host.cur_spine = target;
+        g_host.verticalScrollX = 0.0f;
+        g_host.scroll_y = local;
+        render_current_chapter();
+    } else if (target == g_host.cur_spine && !promoted) {
+        // 同章：按当前页带口径钳制（越过章底进入下一章的预览区间合法）。
+        const float maxY = reading::cont::band_max_scroll(
+            g_host.doc_h, cont_band_active() ? cont_next_height() : 0.0f,
+            vh, cont_band_active());
+        g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f, maxY);
+    }
+    sync_nav();
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    text_prefetch_neighbors();
 }
 
 static bool paged_single_handoff(float dyDoc) {
@@ -2685,22 +2913,124 @@ static std::atomic<int> gPrefetchInFlight{ 0 };
 
 // 文本书相邻章预排版：CallAfter 空闲帧执行，避免在滚动/绘制栈内
 // createFromString+render。ensure_cont_* 自带缓存判重；已排队则跳过。
+// 文本书相邻章预处理缓存（±2 预排版队列使用）：预处理（JS/Math/SVG/media）
+// 比纯 HTML 取串贵一个量级，命中后 ensure_cont_* 只需 createFromString+render。
+namespace {
+struct PrepChapterEntry {
+    uint64_t rawFp = 0;
+    std::string html;
+};
+std::unordered_map<int, PrepChapterEntry> gPrepChapters;
+const Book* gPrepBook = nullptr;
+bool gPrepCont = false;
+uint32_t gPrepFg = 0;
+
+uint32_t prep_foreground_key() {
+    if (g_cfg.math_render == "live") return 0;
+    const auto& tc = theme::current().text_primary;
+    return (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |
+           (uint32_t(tc.g) << 8) | uint32_t(tc.b);
+}
+
+void prep_cache_sync_key() {
+    const bool cont = continuous_active();
+    const uint32_t fg = prep_foreground_key();
+    if (gPrepBook != g_host.book.get() || gPrepCont != cont || gPrepFg != fg) {
+        gPrepChapters.clear();
+        gPrepBook = g_host.book.get();
+        gPrepCont = cont;
+        gPrepFg = fg;
+    }
+}
+
+std::string prepare_chapter_cached(Book* book, int spine) {
+    if (!book) return std::string();
+    const auto& sv = book->get_spine();
+    if (spine < 0 || spine >= static_cast<int>(sv.size())) return std::string();
+    prep_cache_sync_key();
+    const std::string raw = book->get_string(sv[static_cast<size_t>(spine)].href);
+    if (raw.empty()) return raw;
+    // get_string 会切换书的资源解析基准；非当前章处理后恢复当前章目录。
+    const auto restore_current = [book, spine, &sv] {
+        if (book != g_host.book.get() || spine == g_host.cur_spine || sv.empty()) return;
+        const int cur = std::clamp(g_host.cur_spine, 0, static_cast<int>(sv.size()) - 1);
+        (void)book->get_string(sv[static_cast<size_t>(cur)].href);
+    };
+    const uint64_t fp = fnv1a64(raw);
+    auto it = gPrepChapters.find(spine);
+    if (it != gPrepChapters.end() && it->second.rawFp == fp) {
+        restore_current();
+        return it->second.html;
+    }
+    std::string html = prepare_chapter_html(book, spine, raw);
+    gPrepChapters[spine] = PrepChapterEntry{fp, html};
+    if (gPrepChapters.size() > 8) {
+        // 上限 8 章：淘汰离当前章最远的一项，窗口固定不随章数增长。
+        auto victim = gPrepChapters.begin();
+        int victimDist = -1;
+        for (auto jt = gPrepChapters.begin(); jt != gPrepChapters.end(); ++jt) {
+            const int d = std::abs(jt->first - g_host.cur_spine);
+            if (d > victimDist) { victimDist = d; victim = jt; }
+        }
+        gPrepChapters.erase(victim);
+    }
+    restore_current();
+    return html;
+}
+}  // namespace
+
+// 方向优先预排版队列：±1 建 litehtml 文档（可立即晋升），±2 只做预处理缓存；
+// 每帧处理一项，避免单个空闲帧被 4 章排版占满。
+static void text_prefetch_step();
+static bool gPrefetchScheduled = false;
+static int gPrefetchQueue[4] = {0, 0, 0, 0};
+static int gPrefetchCount = 0;
+static int gPrefetchPos = 0;
+
+static void schedule_prefetch_step() {
+    if (!wxTheApp) return;
+    gPrefetchScheduled = true;
+    wxTheApp->CallAfter([] { text_prefetch_step(); });
+}
+
+static void text_prefetch_step() {
+    gPrefetchScheduled = false;
+    if (!continuous_active() || !continuous_handoff_eligible() || !g_host.book) return;
+    if (gPrefetchPos >= gPrefetchCount) return;
+    const int spine = gPrefetchQueue[gPrefetchPos++];
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (spine >= 0 && spine < n) {
+        if (std::abs(spine - g_host.cur_spine) == 1) {
+            float h = 0.0f;
+            if (spine == g_host.cur_spine + 1) (void)ensure_cont_next_doc(spine, h);
+            else (void)ensure_cont_prev_doc(spine, h);
+        } else {
+            (void)prepare_chapter_cached(g_host.book.get(), spine);
+        }
+    }
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    sync_nav();
+    if (gPrefetchPos < gPrefetchCount) schedule_prefetch_step();
+}
+
 static void text_prefetch_neighbors() {
     if (!continuous_active() || !continuous_handoff_eligible() || !g_host.book) return;
-    static std::atomic<bool> queued{false};
-    bool expect = false;
-    if (!queued.compare_exchange_strong(expect, true)) return;
-    if (!wxTheApp) { queued.store(false); return; }
-    wxTheApp->CallAfter([] {
-        queued.store(false);
-        if (!continuous_active() || !continuous_handoff_eligible() || !g_host.book) return;
-        const int n = static_cast<int>(g_host.book->get_spine().size());
-        float h = 0.0f;
-        if (g_host.cur_spine + 1 < n) (void)ensure_cont_next_doc(g_host.cur_spine + 1, h);
-        if (g_host.cur_spine > 0) (void)ensure_cont_prev_doc(g_host.cur_spine - 1, h);
-        if (g_host.canvas) g_host.canvas->Refresh(false);
-        sync_nav();
-    });
+    if (gPrefetchScheduled) return;   // 队列执行中：当前批完成后再按新方向重建
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    const int cur = g_host.cur_spine;
+    const int dir = gPrefetchDirection >= 0 ? 1 : -1;
+    gPrefetchCount = 0;
+    const int candidates[4] = {cur + dir, cur - dir, cur + 2 * dir, cur - 2 * dir};
+    for (int cand : candidates) {
+        if (cand < 0 || cand >= n || cand == cur) continue;
+        bool dup = false;
+        for (int i = 0; i < gPrefetchCount; ++i)
+            if (gPrefetchQueue[i] == cand) { dup = true; break; }
+        if (!dup) gPrefetchQueue[gPrefetchCount++] = cand;
+    }
+    gPrefetchPos = 0;
+    if (gPrefetchCount == 0) return;
+    schedule_prefetch_step();
 }
 
 static void paged_prefetch_neighbors() {
@@ -2747,6 +3077,7 @@ static void continuous_scroll(float dyDoc) {
     const int n = static_cast<int>(g_host.book->get_spine().size());
     if (n <= 0) return;
     if (std::fabs(dyDoc) < 1.0e-4f) return;
+    gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
     const float vh = viewport_h_doc();
     float remain = dyDoc;
     int guard = 0;
@@ -3132,13 +3463,12 @@ static litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
         out_height = g_host.contNextHeight;
         return g_host.contNextDoc.get();
     }
-    const std::string htmlRaw = g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href);
-    if (htmlRaw.empty()) return nullptr;
-    // 文本书：相邻章与当前章走同一条预处理（JS/Math/SVG/media/连续样式）；
-    // 页族书保持原始 HTML（无需预处理）。
+    // 文本书：相邻章与当前章走同一条预处理（JS/Math/SVG/media/连续样式），
+    // 并命中预排版队列的 ±2 预处理缓存；页族书保持原始 HTML（无需预处理）。
     const std::string html = g_host.book->is_paged()
-        ? htmlRaw
-        : prepare_chapter_html(g_host.book.get(), spine, htmlRaw);
+        ? g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href)
+        : prepare_chapter_cached(g_host.book.get(), spine);
+    if (html.empty()) return nullptr;
     g_host.contNextDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
         g_host.container.get(), litehtml::master_css, std::string());
@@ -3149,6 +3479,8 @@ static litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
     } else {
         g_host.contNextHeight = 0.0f;
     }
+    if (!g_host.book->is_paged())
+        metrics_record_measurement(spine, g_host.contNextHeight);
     // 预排版访问了相邻章路径（影响 get_current_dir 资源解析基准），恢复当前章路径。
     if (!g_host.book->is_paged()) {
         const auto& sv = g_host.book->get_spine();
@@ -3177,11 +3509,10 @@ static litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
         out_height = g_host.contPrevHeight;
         return g_host.contPrevDoc.get();
     }
-    const std::string htmlRaw = g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href);
-    if (htmlRaw.empty()) return nullptr;
     const std::string html = g_host.book->is_paged()
-        ? htmlRaw
-        : prepare_chapter_html(g_host.book.get(), spine, htmlRaw);
+        ? g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href)
+        : prepare_chapter_cached(g_host.book.get(), spine);
+    if (html.empty()) return nullptr;
     g_host.contPrevDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
         g_host.container.get(), litehtml::master_css, std::string());
@@ -3192,6 +3523,8 @@ static litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
     } else {
         g_host.contPrevHeight = 0.0f;
     }
+    if (!g_host.book->is_paged())
+        metrics_record_measurement(spine, g_host.contPrevHeight);
     if (!g_host.book->is_paged()) {
         const auto& sv = g_host.book->get_spine();
         if (!sv.empty()) {
@@ -3970,6 +4303,36 @@ void poll_test_hooks()
                    << " band=" << (cont_band_active() ? 1 : 0)
                    << " n=" << (g_host.book
                        ? static_cast<int>(g_host.book->get_spine().size()) : 0)
+                   << " metrics=" << (book_metrics_active() ? 1 : 0)
+                   << " total=" << (book_metrics_active()
+                       ? g_host.bookMetrics.total() : 0.0)
+                   << " prefix=" << (book_metrics_active()
+                       ? g_host.bookMetrics.prefix(g_host.cur_spine) : 0.0)
+                   << " prep=" << gPrepChapters.size()
+                   << "\n";
+            }
+        }
+    }
+    {
+        // 阶段 2 冒烟钩子：按全书虚拟坐标 g 跳转（滚动条拖拽/直达章）。
+        if (std::filesystem::exists(dir + "sr_test_jump.txt")) {
+            double g = 0.0;
+            { std::ifstream f(dir + "sr_test_jump.txt"); f >> g; }
+            std::filesystem::remove(dir + "sr_test_jump.txt", hookEc);
+            jump_to_global(g);
+            std::ofstream rf(dir + "sr_test_jump_done.txt", std::ios::trunc);
+            if (rf) {
+                rf << "spine=" << g_host.cur_spine
+                   << " scroll=" << g_host.scroll_y
+                   << " doc_h=" << g_host.doc_h
+                   << " metrics=" << (book_metrics_active() ? 1 : 0)
+                   << " total=" << g_host.bookMetrics.total()
+                   << " prefix=" << g_host.bookMetrics.prefix(g_host.cur_spine)
+                   << " height=" << g_host.bookMetrics.height(g_host.cur_spine)
+                   << " state=" << static_cast<int>(
+                       g_host.bookMetrics.chapter(g_host.cur_spine).state)
+                   << " range=" << (g_host.vscroll ? g_host.vscroll->GetRange() : 0)
+                   << " thumb=" << (g_host.vscroll ? g_host.vscroll->GetThumbPosition() : 0)
                    << "\n";
             }
         }

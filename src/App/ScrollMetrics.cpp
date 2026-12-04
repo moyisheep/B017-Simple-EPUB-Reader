@@ -162,6 +162,16 @@ void BookMetrics::invalidate_all()
     rebuild_prefix();
 }
 
+void BookMetrics::reestimate_all()
+{
+    for (ChapterMetric& c : ch_) {
+        if (c.state != MeasureState::Estimated) continue;
+        c.height = std::max(minLine_, static_cast<float>(c.chars) * px_per_char());
+        c.estErr = 1.0f;
+    }
+    rebuild_prefix();
+}
+
 void BookMetrics::rebuild_prefix()
 {
     prefix_.resize(ch_.size() + 1);
