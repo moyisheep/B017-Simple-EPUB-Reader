@@ -1083,6 +1083,7 @@ void register_portable_contract()
         g_host.tabScroll.clear();
         g_host.tabSpine.clear();
         g_host.tabLoaded.clear();
+        g_host.tabPosKnown.clear();
         if (g_host.tabs) {
             g_host.suppressTabEvent = true;
             g_host.tabs->DeleteAllPages();
@@ -1130,6 +1131,15 @@ void register_portable_contract()
     };
     c.tabs_close = [](int idx) {
         if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return;
+        const bool wasActive = (g_host.activeTab == idx);
+        const std::string closedPath = g_host.tabPaths[idx];
+        g_host.tabPosKnown.erase(closedPath);
+        // 关闭正在开书的标签：作废在途代际，否则回投会把已关闭标签重新登记复活。
+        if (!g_host.openPendingPath.empty() && g_host.openPendingPath == closedPath) {
+            g_host.openGeneration.next();
+            g_host.openBookBusy = false;
+            g_host.openPendingPath.clear();
+        }
         g_host.tabPaths.erase(g_host.tabPaths.begin() + idx);
         g_host.tabScroll.erase(g_host.tabScroll.begin() + idx);
         g_host.tabSpine.erase(g_host.tabSpine.begin() + idx);
@@ -1139,8 +1149,37 @@ void register_portable_contract()
             g_host.tabs->DeletePage(idx);
             g_host.suppressTabEvent = false;
         }
-        if (g_host.activeTab == idx) g_host.activeTab = -1;
-        else if (g_host.activeTab > idx) --g_host.activeTab;
+        if (wasActive) {
+            // 关闭的是当前标签：必须切到邻居（或回首页），否则宿主继续显示已关闭
+            // 的书，且 activeTab=-1 让后续位置快照写不进任何标签。
+            g_host.activeTab = -1;
+            snapshot_save_active();          // 关闭书的阅读位置仍写回 recorder
+            if (g_recorder) g_recorder->flushAsync();
+            if (!g_host.tabPaths.empty()) {
+                const int next = (std::min)(idx, static_cast<int>(g_host.tabPaths.size()) - 1);
+                host::tabs_switch(next);
+            } else {
+                g_host.doc.reset();
+                g_host.contNextDoc.reset();
+                g_host.contNextSpine = -1;
+                g_host.contPrevDoc.reset();
+                g_host.contPrevSpine = -1;
+                prelayout_clear_all();
+                g_host.hitOffsets.clear();
+                g_host.findSel = -1;
+                g_host.imageKeys.clear();
+                g_host.imageIndex = -1;
+                g_host.pendingHit = false;
+                g_host.pendingHitOffset = 0;
+                show_homepage();
+            }
+        } else if (g_host.activeTab > idx) {
+            --g_host.activeTab;
+        }
+        if (g_host.tabs && g_host.tabPaths.size() <= 1 && g_host.tabs->IsShown()) {
+            g_host.tabs->Hide();
+            if (auto* par = g_host.tabs->GetParent()) par->Layout();
+        }
     };
     c.tabs_find_path = [](const std::string& p) -> int {
         for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
@@ -1153,6 +1192,18 @@ void register_portable_contract()
         // A2：退出前冲刷当前书目录展开状态（随后壳层 save_global 一并落盘）。
         flush_toc_state();
         g_host.tocStateBookPath.clear();
+        // S-1：退出前把标签会话写回 g_cfg（随后壳层 save_global 落盘 [tabs]），
+        // 供 restore_last_tabs 启动恢复；此前 g_cfg.tabs 恒空，持久化形同虚设。
+        snapshot_save_active();
+        g_cfg.tabs.clear();
+        for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
+            TabSession ts;
+            ts.book_path = g_host.tabPaths[i];
+            ts.spine_id = i < g_host.tabSpine.size() ? g_host.tabSpine[i] : 0;
+            ts.offset_ratio = 0.0f;
+            ts.last_active_us = 0;
+            g_cfg.tabs.push_back(std::move(ts));
+        }
         // B7：退出前先停全部定时器，避免销毁后仍有 timer 事件回调触达已析构控件。
         if (g_host.relayoutTimer) g_host.relayoutTimer->Stop();
         if (g_host.recordTimer)    g_host.recordTimer->Stop();
@@ -1770,7 +1821,6 @@ wxWindow* create_host(wxWindow* parent) {
             }
             std::sort(toClose.rbegin(), toClose.rend());
             for (int i : toClose) host::tabs_close(i);
-            if (g_host.activeTab < 0 && !g_host.tabPaths.empty()) host::tabs_switch(0);
         });
         g_host.tabs->PopupMenu(&menu);
     });
@@ -2081,6 +2131,7 @@ bool open_book(const std::string& path) {
     // 开书中关窗：destroy_host 递增代际，在途回调不再触碰任何控件。
     const uint64_t gen = g_host.openGeneration.next();
     g_host.openBookBusy = true;
+    g_host.openPendingPath = path;
     const std::string path8 = path;
     {
         const std::string leaf = fs_filename_u8(path8);
@@ -2139,7 +2190,12 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
     struct BusyGuard {
         uint64_t gen;
-        ~BusyGuard() { if (g_host.openGeneration.current() == gen) g_host.openBookBusy = false; }
+        ~BusyGuard() {
+            if (g_host.openGeneration.current() == gen) {
+                g_host.openBookBusy = false;
+                g_host.openPendingPath.clear();
+            }
+        }
     } busyGuard{job->gen};
     try {
     if (!job->ok || !job->book) {
@@ -2176,12 +2232,15 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             g_host.suppressTabEvent = false;
             existing = static_cast<int>(g_host.tabPaths.size()) - 1;
         }
-        if (existing >= 0 && g_host.tabs->GetSelection() != existing)
-        {
-            g_host.suppressTabEvent = true;
-            g_host.tabs->SetSelection(existing);
+        if (existing >= 0) {
+            if (g_host.tabs->GetSelection() != existing) {
+                g_host.suppressTabEvent = true;
+                g_host.tabs->SetSelection(existing);
+                g_host.suppressTabEvent = false;
+            }
+            // 选中页已一致时也必须置位：首本打开走 AddPage（选择已是 0），
+            // activeTab 若停在 -1，位置快照与 recorder 写入都会被跳过。
             g_host.activeTab = existing;
-            g_host.suppressTabEvent = false;
         }
         if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
         {
@@ -2236,6 +2295,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     g_host.findSel = -1;
     g_host.imageKeys.clear();
     g_host.imageIndex = -1;
+    // 跨章命中偏移属于上一本书：切书/切标签后不得套用到新书首帧。
+    g_host.pendingHit = false;
+    g_host.pendingHitOffset = 0;
     // L1-b：换书清空选区与待定位锚点，防旧书坐标残留。
     clear_selection();
     g_host.pendingFragment.clear();
@@ -2261,6 +2323,24 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         g_host.pendingFingerprint = rec.anchorFingerprint;
         g_host.pendingLastOffset = rec.lastOffset;
         g_host.scroll_y = static_cast<float>(std::max(0, rec.lastOffset));
+    }
+    // 标签内存快照优先：本会话已写过位置快照的标签（tabPosKnown）切回时，
+    // tabSpine/tabScroll 是即时值，而 recorder 落库异步（flushAsync）可能落后于
+    // 最近一次滚动。首次开书/会话恢复的标签仍走 recorder 记录。
+    for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
+        if (g_host.tabPaths[i] != path) continue;
+        if (g_host.tabPosKnown.count(path) > 0 &&
+            i < g_host.tabSpine.size() && i < g_host.tabScroll.size()) {
+            const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
+            g_host.cur_spine = std::clamp(g_host.tabSpine[i], 0, max_sp);
+            g_host.scroll_y = std::max(0.0f, g_host.tabScroll[i]);
+            g_host.pendingAnchor = false;
+            g_host.pendingRatio = -1.0f;
+            g_host.pendingSnippet.clear();
+            g_host.pendingFingerprint.clear();
+            g_host.pendingLastOffset = 0;
+        }
+        break;
     }
     if (g_host.container) g_host.container->set_book(b);
 
@@ -3453,10 +3533,12 @@ static bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
 static void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
     if (!res || res->spine < 0) return;
     const int spine = res->spine;
+    // 先校验书身份再动在途请求表：旧书的迟到结果不得抹掉新书同 spine 的在途项，
+    // 否则新书邻居预取会被“已在途”判据永久跳过。
+    if (!g_host.book || res->book != g_host.book.get()) return;
     auto req = g_prelaidRequested.find(spine);
     if (req != g_prelaidRequested.end() && req->second == res->key)
         g_prelaidRequested.erase(req);
-    if (!g_host.book || res->book != g_host.book.get()) return;
     if (!res->doc) return;
     if (res->purpose == PlPurpose::Current) {
         if (g_plCurrentPending && spine == g_plCurrentSpine &&
@@ -4874,11 +4956,18 @@ void write_test_snapshot()
     if (dir.empty()) return;
     std::ofstream f(dir + "sr_tab_snapshot.txt");
     if (!f) return;
+    // 列：idx path scroll spine loaded | 汇总：active sel book spine scroll_y
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
         f << i << '\t' << g_host.tabPaths[i] << '\t'
-          << g_host.tabScroll[i] << '\t' << "0\t0\t"
+          << g_host.tabScroll[i] << '\t'
+          << (i < g_host.tabSpine.size() ? g_host.tabSpine[i] : 0) << '\t'
           << (i < g_host.tabLoaded.size() && g_host.tabLoaded[i] ? 1 : 0) << '\n';
     }
+    f << "#active=" << g_host.activeTab
+      << " sel=" << (g_host.tabs ? g_host.tabs->GetSelection() : -1)
+      << " book=" << (g_host.book ? g_host.book->get_book_path() : std::string())
+      << " spine=" << g_host.cur_spine
+      << " scroll_y=" << g_host.scroll_y << '\n';
 }
 
 // ---- moved from wx_portable_host.cpp line 4780 ----
@@ -5074,6 +5163,16 @@ void poll_test_hooks()
         }
         f.close();
         std::filesystem::remove(dir + "sr_test_switch.txt", hookEc);
+    }
+    {
+        std::ifstream f(dir + "sr_test_close_tab.txt");
+        if (f) {
+            int target = -1;
+            f >> target;
+            if (target >= 0) host::tabs_close(target);
+        }
+        f.close();
+        std::filesystem::remove(dir + "sr_test_close_tab.txt", hookEc);
     }
     {
         if (std::filesystem::exists(dir + "sr_test_snapshot.txt")) {

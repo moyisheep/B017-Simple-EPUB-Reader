@@ -284,6 +284,7 @@ void snapshot_save_active()
     if (g_host.activeTab >= 0 && g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
         g_host.tabScroll[g_host.activeTab] = g_host.scroll_y;
         g_host.tabSpine[g_host.activeTab] = g_host.cur_spine;
+        g_host.tabPosKnown.insert(g_host.tabPaths[static_cast<size_t>(g_host.activeTab)]);
     }
     if (g_recorder && g_recorder->m_book_record.id >= 0) {
         g_recorder->m_book_record.lastSpineId = g_host.cur_spine;

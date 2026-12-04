@@ -1277,11 +1277,17 @@ struct HostState {
     std::vector<float> tabScroll;
     std::vector<int> tabSpine;
     std::vector<bool> tabLoaded;
+    // 本会话内已写过位置快照的标签路径：切回这些标签时用内存快照恢复，
+    // 不受 recorder 异步落库滞后影响。
+    std::set<std::string> tabPosKnown;
     int activeTab = -1;
     // CrashFix：open_book 重入抑制位。开书过程中若定时器/模态消息泵再次投递
     // 开书事件，直接跳过，避免嵌套开书导致递归（旧版曾经异常对话框模态泵重入
     // 标签登记/排版路径，层层叠加耗尽栈）。
     bool openBookBusy = false;
+    // 在途开书请求的路径：关闭该标签时据此作废代际，否则回投会把已关闭的标签
+    // 重新登记成“幽灵标签”。
+    std::string openPendingPath;
     // B-P1-1：异步开书代际令牌。每次 open_book 递增；后台解析完成回投 UI 时，
     // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
     uigate::GenerationGate openGeneration;

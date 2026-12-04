@@ -506,6 +506,17 @@ public:
                             std::string(lang::tr_or("msg.open_failed_detail", "无法打开书籍文件：")) + path8));
                 }
             });
+        } else if (g_cfg.restore_last_tabs && !g_cfg.tabs.empty()) {
+            // B3：恢复上次退出时保留的标签会话（[session] restore_last_tabs + [tabs]）。
+            // 仅重建标签并打开首本，其余标签按需切换；各书位置由 recorder 记录恢复。
+            m_openTimer.SetOwner(this);
+            m_openTimer.StartOnce(60);
+            Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+                std::vector<std::string> paths;
+                for (const auto& ts : g_cfg.tabs)
+                    if (!ts.book_path.empty()) paths.push_back(ts.book_path);
+                if (!paths.empty()) host::tabs_rebuild(paths);
+            });
         } else if (g_cfg.remember_last_file) {
             // 启动恢复：无命令行书参数且 [general] remember_last_file 开启时，
             // 自动续读最近一本（stats 按 lastOpenUs 倒序首项），阅读位置由 recorder
@@ -931,10 +942,8 @@ private:
     {
         const int n = ui_portable::tab_count();
         if (n <= 0) return;
-        const int cur = ui_portable::tab_active();
-        host::tabs_close(cur);
-        const int remain = ui_portable::tab_count();
-        if (remain > 0) host::tabs_switch(std::clamp(cur, 0, remain - 1));
+        // 关闭当前标签；活动标签被关时由 tabs_close 负责切到邻居或回首页。
+        host::tabs_close(ui_portable::tab_active());
     }
 
     std::vector<wxString> m_bookArgs;   // argv 位置参数收集（带书启动）
