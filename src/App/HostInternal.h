@@ -216,11 +216,8 @@ std::string css_escape(const std::string& s);
 wxString tr_label(const char* key);
 wxColor rgba8(const ColorRGBA8& c);
 std::string settings_dir();
-std::string fnv1a_hex(const std::string& s);
 bool looks_like_font(const std::string& href);
-std::string font_suffix(const std::string& href);
-std::string write_font_temp(const std::vector<std::uint8_t>& bin, const std::string& href, const std::string& book_key);
-std::string html_to_plain(const std::string& html);
+void cleanup_legacy_font_cache();std::string html_to_plain(const std::string& html);
 std::string hex8(const ColorRGBA8& c);
 std::string hex4f(const Color4F& c);
 std::string escape_html(const std::string& s);
@@ -914,12 +911,14 @@ public:
 
     // ---- P3b：内嵌字体注册链路（manifest 枚举 + @font-face 钩子）----
     void reset_fonts() {
+        cleanup_legacy_font_cache();
         pending_fonts_.clear();
         pending_alias_.clear();
         seen_font_urls_.clear();
     }
 
-    // 开书后遍历 manifest 字体资源（EPUB/MOBI 通吃），字节落临时目录并登记待加载。
+    // 开书后遍历 manifest 字体资源（EPUB/MOBI 通吃），字节留内存待登记；
+    // 仅内存解析失败时才落临时目录回退。
     void register_manifest_fonts() {
         if (!book_) return;
         const auto& items = book_->get_ocf_package().manifest;
@@ -928,12 +927,12 @@ public:
             if (!looks_like_font(it.href)) continue;
             auto bin = book_->get_binary(base, it.href);
             if (bin.empty()) continue;
-            add_pending_font(bin, it.href);
+            add_pending_font(std::move(bin), it.href);
         }
     }
 
-    // @font-face 钩子（litehtml 解析 CSS 时回调）：包内 url() 源落盘登记，
-    // 并把 CSS 族名 → 字体路径写入别名表；local() 为系统族名，跳过由系统回退。
+    // @font-face 钩子（litehtml 解析 CSS 时回调）：包内 url() 源登记待加载，
+    // 并把 CSS 族名 → 待加载字体索引写入别名表；local() 为系统族名，跳过由系统回退。
     void on_font_face(const litehtml::font_face_descriptor& face,
                       const std::string& baseurl) override {
         if (!book_ || face.family.empty()) return;
@@ -943,8 +942,9 @@ public:
             if (!seen_font_urls_.insert(src.url).second) continue;
             auto bin = book_->get_binary(base, src.url);
             if (bin.empty()) continue;
-            const std::string path = add_pending_font(bin, src.url);
-            if (!path.empty()) pending_alias_[face.family].push_back(path);
+            const std::size_t idx = add_pending_font(std::move(bin), src.url);
+            if (idx != static_cast<std::size_t>(-1))
+                pending_alias_[face.family].push_back(idx);
         }
         // 解析期即刻同步：createFromString 内部会在下方显式 sync 之前就触发
         // create_font，@font-face 别名若此时未进度量，会被系统回退字面抢先命中。
@@ -961,27 +961,34 @@ public:
         if (!skipPrivate) {
             // A5-6：先走内存通道（字节不落盘直解析）；失败回落临时文件；两者皆败时
             // 给出明确提示（区分 woff/woff2 编码——当前 Skia/freetype 不保证解压）。
-            for (const auto& pf : pending_fonts_) {
-                bool ok = m_->add_private_font_memory(pf.bin.data(), pf.bin.size());
-                if (!ok && !pf.temp_path.empty())
-                    ok = m_->add_private_font_file(pf.temp_path.c_str());
-                if (!ok) {
-                    const bool woff2 = pf.href.size() >= 5 &&
-                        pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
-                    sr_dbg("private font load failed: " + pf.href +
-                           (woff2 ? " (woff2 未解码)" : " (woff/ttf/otf 解析失败)"));
+            for (auto& pf : pending_fonts_) {
+                pf.memory_ok = pf.bin && !pf.bin->empty() &&
+                    m_->add_private_font_memory(pf.bin->data(), pf.bin->size());
+                if (pf.memory_ok) continue;
+                // 落盘回退无意义：文件通道同样读字节进 makeFromStream。
+                const bool woff2 = pf.href.size() >= 5 &&
+                    pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
+                sr_dbg("private font load failed: " + pf.href +
+                       (woff2 ? " (woff2 未解码)" : " (woff/ttf/otf 解析失败)"));
+            }
+            render::FontMemoryAliasMap aliasMem;
+            for (const auto& entry : pending_alias_) {
+                for (std::size_t idx : entry.second) {
+                    if (idx >= pending_fonts_.size()) continue;
+                    const PendingFont& pf = pending_fonts_[idx];
+                    if (pf.memory_ok && pf.bin) aliasMem[entry.first].push_back(pf.bin);
                 }
             }
-            m_->set_font_alias_map(&pending_alias_);
+            m_->set_font_memory_alias_map(&aliasMem);
         }
         m_->reset_font_cache();
     }
 
-    std::string add_pending_font(const std::vector<std::uint8_t>& bin, const std::string& href) {
-        if (!book_ || bin.empty()) return {};
-        const std::string path = write_font_temp(bin, href, book_->get_book_path());
-        pending_fonts_.push_back(PendingFont{ bin, href, path });
-        return path;
+    std::size_t add_pending_font(std::vector<std::uint8_t>&& bin, const std::string& href) {
+        if (!book_ || bin.empty()) return static_cast<std::size_t>(-1);
+        auto bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(bin));
+        pending_fonts_.push_back(PendingFont{ std::move(bytes), href, false });
+        return pending_fonts_.size() - 1;
     }
 
     // B5：图片窗枚举章节已解码图片（只读视图；key = base|src）。
@@ -1014,9 +1021,14 @@ private:
     int layout_w_ = 0;
     // A5-6：待登记内嵌字体——字节保留走内存通道（add_private_font_memory），
     // temp_path 仅作内存解析失败时的文件回退（临时文件仍由 write_font_temp 落盘）。
-    struct PendingFont { std::vector<std::uint8_t> bin; std::string href; std::string temp_path; };
+    // 字体字节常驻内存；解析失败不落盘（文件回退与内存通道等价）。
+    struct PendingFont {
+        std::shared_ptr<const std::vector<std::uint8_t>> bin;
+        std::string href;
+        bool memory_ok = false;
+    };
     std::vector<PendingFont> pending_fonts_;
-    render::FontAliasMap pending_alias_;
+    std::unordered_map<std::string, std::vector<std::size_t>> pending_alias_;   // family → 待加载字体索引
     std::unordered_set<std::string> seen_font_urls_;
 };
 

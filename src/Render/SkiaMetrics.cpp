@@ -351,6 +351,9 @@ struct SkiaMetrics::Impl
     // typeface 缓存（同一文件只解析一次，create_font 高频调用不至于反复读盘）
     render::FontAliasMap alias;
     std::unordered_map<std::string, sk_sp<SkTypeface>> alias_file_cache;
+    // 内存别名通道：family → 内嵌字节；字节对象指针 → 已解析字面缓存
+    render::FontMemoryAliasMap alias_memory;
+    std::unordered_map<const void*, sk_sp<SkTypeface>> alias_memory_cache;
 };
 
 SkiaMetrics::SkiaMetrics() : m_impl(std::make_unique<Impl>()) {}
@@ -363,11 +366,20 @@ void SkiaMetrics::set_font_alias_map(const FontAliasMap* map)
     if (map) m_impl->alias = *map;   // 拷贝（容器换书后重新注入）
 }
 
+void SkiaMetrics::set_font_memory_alias_map(const FontMemoryAliasMap* map)
+{
+    m_impl->alias_memory.clear();
+    m_impl->alias_memory_cache.clear();
+    if (map) m_impl->alias_memory = *map;
+}
+
 void SkiaMetrics::clear_private_fonts()
 {
     m_impl->private_fonts.clear();
     m_impl->alias.clear();
     m_impl->alias_file_cache.clear();
+    m_impl->alias_memory.clear();
+    m_impl->alias_memory_cache.clear();
 }
 
 litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& descr,
@@ -388,6 +400,20 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
             SkString name;
             p->getFamilyName(&name);
             if (icase_eq(name.c_str(), fam)) { tf = p; matched = true; break; }
+        }
+        if (matched) break;
+        // 内存别名优先：字节不落盘直接解析；失败再走路径别名。
+        if (auto mit = m_impl->alias_memory.find(fam); mit != m_impl->alias_memory.end()) {
+            for (const auto& bytes : mit->second) {
+                if (!bytes || bytes->empty()) continue;
+                auto& cached = m_impl->alias_memory_cache[bytes.get()];
+                if (!cached) {
+                    auto stream = SkMemoryStream::MakeCopy(bytes->data(), bytes->size());
+                    if (!stream) continue;
+                    cached = mgr ? mgr->makeFromStream(std::move(stream), 0) : nullptr;
+                }
+                if (cached) { tf = cached; matched = true; break; }
+            }
         }
         if (matched) break;
         // 显式 @font-face 别名优先于系统匹配：DWrite/Freetype 对未知族名的

@@ -103,6 +103,7 @@ public:
     // family → 字体文件路径列表；CSS 族名在系统/私有字体中未命中时，逐路径加载
     // 别名字体文件解析字面。set 时拷贝，容器换书后重新注入。
     void set_font_alias_map(const FontAliasMap* map) override;
+    void set_font_memory_alias_map(const FontMemoryAliasMap* map) override;
     // 换书隔离：清空后端登记的私有字体与别名表。
     void clear_private_fonts() override;
 

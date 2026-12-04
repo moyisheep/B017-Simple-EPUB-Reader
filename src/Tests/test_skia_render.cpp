@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -639,6 +640,40 @@ int main(int argc, char** argv) {
             check(true, "skia faux bold metrics path ok");
         }
     }
+
+    // ---- 7a-2. 内存别名通道：CSS 族名 ≠ 内部族名，字节不落盘直解析 ----
+#ifdef SR_TESTDATA_DIR
+    {
+        auto metrics = render::create_skia_metrics();
+        std::ifstream f(fs::path(SR_TESTDATA_DIR) / "tests/katex/fonts/KaTeX_Main-Regular.ttf",
+                        std::ios::binary);
+        std::vector<std::uint8_t> raw((std::istreambuf_iterator<char>(f)),
+                                      std::istreambuf_iterator<char>());
+        auto bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(raw));
+        check(!bytes->empty(), "font alias memory: fixture readable");
+        check(metrics->add_private_font_memory(bytes->data(), bytes->size()),
+              "font alias memory: bytes registered");
+        render::FontMemoryAliasMap aliases;
+        aliases["AliasProbe"].push_back(bytes);
+        metrics->set_font_memory_alias_map(&aliases);
+
+        litehtml::font_description d;
+        d.size = 20.0f;
+        d.weight = 400;
+        d.style = litehtml::font_style_normal;
+        litehtml::font_metrics fm{};
+        d.family = "KaTeX_Main";
+        const litehtml::uint_ptr hDirect = metrics->create_font(d, &fm);
+        d.family = "AliasProbe";
+        const litehtml::uint_ptr hAlias = metrics->create_font(d, &fm);
+        const float wDirect = static_cast<float>(metrics->text_width("Alias probe 123", hDirect));
+        const float wAlias = static_cast<float>(metrics->text_width("Alias probe 123", hAlias));
+        check(wDirect > 0 && std::fabs(wAlias - wDirect) < 0.01f,
+              "font alias memory: width matches direct family");
+        metrics->delete_font(hDirect);
+        metrics->delete_font(hAlias);
+    }
+#endif
 
     // ---- 7b. faux bold 渲染墨量对比（缺口 #4 可视验证）----
     {

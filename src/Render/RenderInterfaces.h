@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +27,10 @@ namespace render {
 // CSS 族名 → 内嵌字体文件路径列表（@font-face 别名索引；CSS 族名 ≠ 字体内部族名时
 // 经此表按路径加载字面）。应用侧宿主开书时从 manifest / @font-face 收集后注入。
 using FontAliasMap = std::unordered_map<std::string, std::vector<std::string>>;
+
+// CSS 族名 → 内嵌字体字节列表（内存别名通道，优先于路径通道；避免为别名重复落盘）。
+using FontBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
+using FontMemoryAliasMap = std::unordered_map<std::string, std::vector<FontBytes>>;
 
 // ------------------------------------------------------------
 // IMetrics —— 字体度量（布局输入，唯一实现跨平台共享）
@@ -71,6 +76,7 @@ struct IMetrics
     // 默认空实现：不维护私有集合的后端忽略。换书时由宿主先 clear_private_fonts()
     // 再注入新书别名表。
     virtual void set_font_alias_map(const FontAliasMap* /*map*/) {}
+    virtual void set_font_memory_alias_map(const FontMemoryAliasMap* /*map*/) {}
     // 清空当前后端登记的私有字体与别名表（换书隔离；默认空实现）。
     virtual void clear_private_fonts() {}
 };
