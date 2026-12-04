@@ -12,7 +12,9 @@
 //   5. 翻章成本：后续若干章 createFromString+render 均值（switch_mean）。
 //
 // 用法：test_perf_baseline [testdata_dir] [out_dir]
+//       test_perf_baseline --open-trace <sr_open_trace.txt>
 // 环境：SR_PERF_FRAMES=N（默认 30）；SR_PERF_FILTER=格式名（可选，单格式复测）。
+//       --open-trace 模式：SR_BUDGET_FIRST_FRAME_MS / SR_BUDGET_TOTAL_MS 超限退出码 1。
 // 本目标不注册进 CTest（不占用回归用例计数，不拖慢常规 CTest）。
 // ============================================================
 #include "../Render/HeadlessRenderer.h"
@@ -549,7 +551,61 @@ static void print_row(const PerfRow& r) {
 
 } // namespace
 
+// ---------------- C4：GUI 开书 trace 阈值检查（--open-trace <file>） ----------------
+// 解析 `SR_TRACE=open` 产出的 sr_open_trace.txt（[open#N] stage Xms ...），
+// 校验 first_frame / total 阶段预算；超限返回 1，供 nightly/手动回归。
+static int check_open_trace(const fs::path& file, double budgetFirstFrameMs,
+                            double budgetTotalMs) {
+    std::ifstream f(file);
+    if (!f) {
+        std::cerr << "open-trace: cannot open " << file.u8string() << "\n";
+        return 2;
+    }
+    std::unordered_map<std::string, double> stageMs;
+    std::string line;
+    int recs = 0;
+    while (std::getline(f, line)) {
+        const size_t rb = line.find(']');
+        if (rb == std::string::npos) continue;
+        const size_t sp = line.find(' ', rb + 2);
+        if (sp == std::string::npos) continue;
+        const std::string stage = line.substr(rb + 2, sp - (rb + 2));
+        const size_t msPos = line.find("ms", sp + 1);
+        if (msPos == std::string::npos) continue;
+        const double ms = std::atof(line.substr(sp + 1, msPos - sp - 1).c_str());
+        stageMs[stage] = std::max(stageMs[stage], ms);   // 多本取最差
+        ++recs;
+    }
+    std::cout << "open-trace: " << file.u8string() << " records=" << recs << "\n";
+    for (const char* k : { "load", "stats", "toc_build", "apply", "first_frame", "words" }) {
+        auto it = stageMs.find(k);
+        if (it != stageMs.end())
+            std::cout << "  " << k << "=" << it->second << "ms\n";
+    }
+    int bad = 0;
+    const auto fail = [&](const char* k, double budget) {
+        if (budget <= 0.0) return;
+        auto it = stageMs.find(k);
+        if (it == stageMs.end()) return;
+        if (it->second > budget) {
+            std::cerr << "open-trace: BUDGET EXCEEDED " << k << "=" << it->second
+                      << "ms > " << budget << "ms\n";
+            ++bad;
+        }
+    };
+    fail("first_frame", budgetFirstFrameMs);
+    fail("first_frame", budgetTotalMs);
+    return bad == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 2 && std::strcmp(argv[1], "--open-trace") == 0) {
+        const double bFirst = std::getenv("SR_BUDGET_FIRST_FRAME_MS")
+            ? std::atof(std::getenv("SR_BUDGET_FIRST_FRAME_MS")) : 0.0;
+        const double bTotal = std::getenv("SR_BUDGET_TOTAL_MS")
+            ? std::atof(std::getenv("SR_BUDGET_TOTAL_MS")) : 0.0;
+        return check_open_trace(fs::path(argv[2]), bFirst, bTotal);
+    }
     const std::string td = argc > 1 ? argv[1] : "data";
     const fs::path out = argc > 2 ? fs::path(argv[2]) : fs::path("test-output");
     int frames = 30;

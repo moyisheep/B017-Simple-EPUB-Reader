@@ -2309,7 +2309,62 @@ struct OpenBookJob {
     std::string error;
     int totalWords = 0;
     std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
+    // C4：SR_TRACE=open 阶段计时（提交/解析/统计/建树/首帧）。
+    std::chrono::steady_clock::time_point tSubmit{};
+    double loadMs = -1.0;
+    double statsMs = -1.0;
+    bool wordsDeferred = false;
 };
+
+// ---- C4：开书阶段 trace（SR_TRACE=open → stderr + settings 目录 sr_open_trace.txt）----
+static bool open_trace_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("SR_TRACE");
+        return v && std::strstr(v, "open");
+    }();
+    return on;
+}
+static std::mutex g_openTraceMtx;
+static void open_trace_line(const std::string& line) {
+    if (!open_trace_enabled()) return;
+    std::lock_guard<std::mutex> lk(g_openTraceMtx);
+    std::fprintf(stderr, "%s\n", line.c_str());
+    std::fflush(stderr);
+    const std::string dir = settings_dir();
+    if (dir.empty()) return;
+    std::ofstream f(dir + "sr_open_trace.txt", std::ios::app);
+    if (f) f << line << '\n';
+}
+static double elapsed_ms(std::chrono::steady_clock::time_point t0,
+                         std::chrono::steady_clock::time_point t1
+                             = std::chrono::steady_clock::now()) {
+    return std::chrono::duration<double, std::milli>(t1 - t0).count();
+}
+static void open_trace_stage(const OpenBookJob& job, const char* stage,
+                             double ms, const std::string& extra = {}) {
+    if (!open_trace_enabled()) return;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", ms);
+    open_trace_line("[open#" + std::to_string(job.gen) + "] " + stage + " " + buf +
+                    "ms" + (extra.empty() ? std::string() : " " + extra));
+}
+// 首帧只记一次：apply 后同步有文档则立即记；连续模式由 worker 采纳时记。
+static bool g_openTraceFirstFramePending = false;
+static uint64_t g_openTraceGen = 0;
+static std::chrono::steady_clock::time_point g_openTraceSubmit{};
+static void open_trace_mark_apply(uint64_t gen, std::chrono::steady_clock::time_point submit) {
+    g_openTraceFirstFramePending = open_trace_enabled();
+    g_openTraceGen = gen;
+    g_openTraceSubmit = submit;
+}
+static void open_trace_first_frame() {
+    if (!g_openTraceFirstFramePending) return;
+    g_openTraceFirstFramePending = false;
+    OpenBookJob j;
+    j.gen = g_openTraceGen;
+    open_trace_stage(j, "first_frame", elapsed_ms(g_openTraceSubmit),
+                     "total=1");
+}
 
 // ---- A4：标签热切换缓存 -----------------------------------------------------
 // 切标签时若同一路径的 Book 仍驻留且文件 size/mtime 未变，直接复用解析结果
@@ -2399,21 +2454,32 @@ bool open_book(const std::string& path) {
     auto job = std::make_shared<OpenBookJob>();
     job->gen = gen;
     job->path = path8;
+    job->tSubmit = std::chrono::steady_clock::now();
     // A4：热切换命中驻留 Book（同路径且 size/mtime 未变）——跳过解析与统计。
     if (auto cached = tab_book_cache_take(path8, job->chapterChars)) {
         job->book = std::move(cached);
         job->ok = true;
         job->cached = true;
-        if (!job->book->defer_word_count())
+        job->loadMs = 0.0;
+        job->statsMs = 0.0;
+        open_trace_stage(*job, "load", 0.0,
+                         "cache=1 spine=" + std::to_string(job->book->get_spine().size()));
+        job->wordsDeferred = job->book->defer_word_count();
+        if (!job->wordsDeferred)
             job->totalWords = static_cast<int>(job->book->get_total_words());
         if (!job->book->is_paged() && !job->book->is_fxl() &&
             job->chapterChars.size() != job->book->get_spine().size())
             job->chapterChars = job->book->get_chapter_text_sizes();
+        open_trace_stage(*job, "stats", 0.0,
+                         std::string("words=") +
+                             (job->wordsDeferred ? "deferred"
+                                                 : std::to_string(job->totalWords)));
         wxTheApp->CallAfter([job]() { apply_open_book(job); });
         return true;
     }
     std::thread([job]() {
         try {
+            const auto tLoad = std::chrono::steady_clock::now();
             auto b = BookFactory::create(job->path);
             if (!b || !b->load(job->path)) {
                 job->ok = false;
@@ -2422,8 +2488,10 @@ bool open_book(const std::string& path) {
             } else {
                 job->ok = true;
                 job->book = std::move(b);
+                const auto tStats = std::chrono::steady_clock::now();
                 // 字数统计可能需全章解压（EPUB）；昂贵的格式延后到首屏后后台补算。
-                if (!job->book->defer_word_count())
+                job->wordsDeferred = job->book->defer_word_count();
+                if (!job->wordsDeferred)
                     job->totalWords = static_cast<int>(job->book->get_total_words());
                 // 阶段 2：流式书逐章纯文本字节数，供 BookMetrics 估算全书高度。
                 // 只查容器元数据，不解压正文（MOBI/KF8/EPUB/TXT/HTML 已实现）；
@@ -2445,13 +2513,25 @@ bool open_book(const std::string& path) {
                             static_cast<uint32_t>(std::min<uint64_t>(per, 0xFFFFFFFFu)));
                     }
                 }
+                job->statsMs = elapsed_ms(tStats);
             }
+            job->loadMs = elapsed_ms(tLoad);
         } catch (const std::exception& e) {
             job->ok = false;
             job->error = e.what() ? e.what() : "open book failed";
         } catch (...) {
             job->ok = false;
             job->error = "open book failed";
+        }
+        if (job->ok) {
+            open_trace_stage(*job, "load", job->loadMs,
+                             "spine=" + std::to_string(job->book->get_spine().size()));
+            open_trace_stage(*job, "stats", job->statsMs,
+                             std::string("words=") +
+                                 (job->wordsDeferred ? "deferred"
+                                                     : std::to_string(job->totalWords)));
+        } else {
+            open_trace_stage(*job, "load", job->loadMs, "fail=" + job->error);
         }
         // CallAfter 线程安全：把结果投递到 wx 主循环（UI 线程）执行。
         wxTheApp->CallAfter([job]() { apply_open_book(job); });
@@ -2481,6 +2561,8 @@ static void start_deferred_word_count(uint64_t gen, const std::string& open_path
                 rec.totalWords = words;
                 g_recorder->flushAsync();
                 obs::crumb("book", "deferred words " + std::to_string(words));
+                open_trace_line("[open#" + std::to_string(gen) + "] words " +
+                                std::to_string(words) + " total=1");
             }
         });
     }).detach();
@@ -2502,9 +2584,11 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             }
         }
     } busyGuard{job->gen};
+    const auto tApply = std::chrono::steady_clock::now();
     try {
     if (!job->ok || !job->book) {
         // B5：失败文案经契约 on_book_load_error 通道落错误页（Payload.message）。
+        open_trace_stage(*job, "apply", elapsed_ms(tApply), "fail");
         notify::Payload p;
         p.message = job->error.empty() ? std::string("load failed") : job->error;
         obs::crumb("book", "load failed: " + p.message);
@@ -2657,7 +2741,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
     if (g_host.container) g_host.container->set_book(b);
 
+    double tocMs = 0.0;
+    std::chrono::steady_clock::time_point tToc{};
     if (g_host.toc) {
+        tToc = std::chrono::steady_clock::now();
         // A2：切书前冲刷上一本书的目录展开状态（脏写节流：只在切书/退出落盘）。
         if (!g_host.tocStateBookPath.empty() && g_host.tocStateBookPath != path)
             flush_toc_state();
@@ -2813,12 +2900,15 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         }
         }
     }
+    if (g_host.toc) tocMs = elapsed_ms(tToc);
+    open_trace_mark_apply(job->gen, job->tSubmit);
     render_current_chapter();
     // batch17：立即冲刷挂起的重绘（gdk_window_process_updates）。wxGTK 下
     // Refresh 排队的 damage 若并入 GTK 首轮全量绘制周期，实测可能被裁剪
     // 丢弃，画布停留在未绘制状态；Update() 强制同步出图，三种开书入口
     // （argv/菜单/拖放）统一受益。
     if (g_host.canvas) g_host.canvas->Update();
+    if (g_host.doc) open_trace_first_frame();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
     // 三种入口统一在此生效）
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
@@ -2828,6 +2918,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             break;
         }
     }
+    open_trace_stage(*job, "toc_build", tocMs);
+    open_trace_stage(*job, "apply", elapsed_ms(tApply),
+                     std::string("first_doc=") + (g_host.doc ? "1" : "0"));
     return;
     } catch (const std::exception&) {
         notify::Payload pe;
@@ -3243,6 +3336,32 @@ static std::string metrics_cache_dir() {
     p /= "metrics";
     std::error_code ec;
     std::filesystem::create_directories(p, ec);
+    // C3 首片：高度表缓存 GC（每次启动一次）。删除残留 .tmp；只保留最近
+    // 256 个 .bin（按 mtime），避免长期阅读后 cache 目录无限增长。
+    static bool gcDone = false;
+    if (!gcDone) {
+        gcDone = true;
+        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> bins;
+        for (auto it = std::filesystem::directory_iterator(p, ec);
+             !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            const auto& entry = *it;
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string ext = entry.path().extension().u8string();
+            if (ext == ".tmp") {
+                std::filesystem::remove(entry.path(), ec);
+            } else if (ext == ".bin") {
+                const auto mt = entry.last_write_time(ec);
+                if (!ec) bins.emplace_back(mt, entry.path());
+            }
+        }
+        static constexpr size_t kKeep = 256;
+        if (bins.size() > kKeep) {
+            std::sort(bins.begin(), bins.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (size_t i = kKeep; i < bins.size(); ++i)
+                std::filesystem::remove(bins[i].second, ec);
+        }
+    }
     const auto u8 = p.generic_u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()) + "/";
 }
@@ -3820,6 +3939,7 @@ static bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     if (g_host.canvas) g_host.canvas->Refresh(false);
     reading_features_sync();
     update_status_context();
+    open_trace_first_frame();   // C4：连续模式首个 worker 文档落地即首帧
     return true;
 }
 
