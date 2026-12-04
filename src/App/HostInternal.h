@@ -741,7 +741,12 @@ public:
     }
 
     void set_book(std::shared_ptr<Book> b) {
+        set_book_at(std::move(b), std::string());
+    }
+    // worker 用：绑定书同时显式给出资源基址，manifest 字体枚举不读 Book 当前目录。
+    void set_book_at(std::shared_ptr<Book> b, std::string base) {
         book_ = std::move(b);
+        resource_base_ = std::move(base);
         img_cache_.clear();
         img_order_.clear();
         reset_fonts();
