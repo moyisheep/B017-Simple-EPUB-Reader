@@ -1067,6 +1067,16 @@ namespace mobi {
         }
     }
 
+    // 隐藏锚点插入点若落在标签内部（INDX 流坐标不保证对齐标记边界），回退到
+    // 该标签起始的 '<'，否则会把标签截成可见文本（如 <mbp:pagebreak/> → “ak/>”）。
+    static void snapInsertOutsideTag(const std::string& s, size_t& local) {
+        if (local > s.size()) local = s.size();
+        const size_t lt = s.rfind('<', local ? local - 1 : 0);
+        if (lt == std::string::npos || lt > local) return;
+        const size_t gt = s.find('>', lt);
+        if (gt == std::string::npos || gt >= local) local = lt;
+    }
+
     // 惰性章节构建：命中 LRU 零重建；否则按记录区间解压、转码、改写、包壳后入缓存。
     std::vector<uint8_t> MobiBook::buildChapterDoc(size_t chapter_idx) {
         std::lock_guard<std::recursive_mutex> lk(mtx_);
@@ -1099,7 +1109,9 @@ namespace mobi {
                 }
                 std::sort(ins.begin(), ins.end(),
                           [](const auto& a, const auto& b) { return a.first > b.first; });
-                for (const auto& [local, fp] : ins) {
+                for (const auto& [local0, fp] : ins) {
+                    size_t local = local0;
+                    snapInsertOutsideTag(text, local);
                     char tag[56];
                     std::snprintf(tag, sizeof(tag), "<a id=\"filepos%010u\"></a>", fp);
                     text.insert(local, tag);
@@ -1126,12 +1138,7 @@ namespace mobi {
                     for (const auto& [local0, fp] : ins) {
                         size_t local = static_cast<size_t>(
                             (std::min)(local0, static_cast<uint64_t>(body.size())));
-                        // 落点若在标签内部，退到该标签起始的 '<'，避免切断属性
-                        const size_t lt = body.rfind('<', local ? local - 1 : 0);
-                        if (lt != std::string::npos && lt <= local) {
-                            const size_t gt = body.find('>', lt);
-                            if (gt == std::string::npos || gt > local) local = lt;
-                        }
+                        snapInsertOutsideTag(body, local);
                         char tag[64];
                         std::snprintf(tag, sizeof(tag),
                                       "<a id=\"kf8pos%010u\"></a>", fp);
