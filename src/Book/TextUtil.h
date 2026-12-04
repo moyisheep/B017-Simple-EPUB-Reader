@@ -224,6 +224,52 @@ inline bool is_unsafe_local_resource(const std::string& url) {
     return false;
 }
 
+// 目录标题归一化：去首尾空白、折叠连续空白，覆盖 ASCII 与 Unicode 空白
+// （NBSP、全角空格 U+3000、en/em 空格 U+2000–200A、U+202F、U+205F 等）。
+// 源 NCX/nav/CNCX/NAVM 常用缩进或全角空格排版，原样入库会让目录树出现
+// 前导空白造成的“假缩进”，看起来像层级错乱。
+inline std::string normalize_toc_label(const std::string& in) {
+    auto is_ws = [](unsigned long cp) {
+        return cp == 0x20 || (cp >= 0x09 && cp <= 0x0D) ||
+               cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
+               (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+               cp == 0x202F || cp == 0x205F || cp == 0x3000;
+    };
+    std::string out;
+    out.reserve(in.size());
+    bool prev_space = true;
+    for (size_t i = 0; i < in.size();) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        size_t len = 1;
+        unsigned long cp = c;
+        auto cont = [&](size_t k) {
+            return i + k < in.size() &&
+                   (static_cast<unsigned char>(in[i + k]) & 0xC0) == 0x80;
+        };
+        if (c >= 0xF0 && cont(1) && cont(2) && cont(3)) {
+            cp = (unsigned long(c & 0x07) << 18) | (unsigned long(in[i + 1] & 0x3F) << 12) |
+                 (unsigned long(in[i + 2] & 0x3F) << 6) | unsigned long(in[i + 3] & 0x3F);
+            len = 4;
+        } else if (c >= 0xE0 && cont(1) && cont(2)) {
+            cp = (unsigned long(c & 0x0F) << 12) | (unsigned long(in[i + 1] & 0x3F) << 6) |
+                 unsigned long(in[i + 2] & 0x3F);
+            len = 3;
+        } else if (c >= 0xC0 && cont(1)) {
+            cp = (unsigned long(c & 0x1F) << 6) | unsigned long(in[i + 1] & 0x3F);
+            len = 2;
+        }
+        if (is_ws(cp)) {
+            if (!prev_space && !out.empty()) { out += ' '; prev_space = true; }
+        } else {
+            out.append(in, i, len);
+            prev_space = false;
+        }
+        i += len;
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 } // namespace bookutil
 
 #endif // BOOK_TEXT_UTIL_H

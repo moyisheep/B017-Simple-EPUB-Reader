@@ -322,19 +322,22 @@ bool EPUBBook::is_xhtml(const std::string& file_path)
     return ext == "xhtml" || ext == "html";
 }
 
-
-
-
-
-
-
-
-
 void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
     const std::string& opf_dir,
     std::vector<OCFNavPoint>& out)
 {
     if (!navPoint || level >= 64) return;   // 深度上限，防恶意深层嵌套递归栈溢出
+    // 目录 href 必须保留 #fragment：同文件内多个条目靠锚点区分（UI 侧
+    // parse_link 会用 fragment 定位）；resolve_path 负责路径部分，锚点回贴。
+    auto resolve_ref = [&](const std::string& src) -> std::string {
+        if (src.empty()) return {};
+        const size_t h = src.find('#');
+        const std::string path = (h == std::string::npos) ? src : src.substr(0, h);
+        const std::string frag = (h == std::string::npos) ? std::string() : src.substr(h);
+        std::string r = resolve_path(
+            fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), path);
+        return r + frag;
+    };
     // P0-1 扩展：ncx: 前缀元素（navMap/navPoint/navLabel/text/content）按局部名回退。
     for (auto* pt = navPoint; pt; pt = next_sibling(pt, "navPoint"))
     {
@@ -342,22 +345,21 @@ void EPUBBook::parse_ncx_points(tinyxml2::XMLElement* navPoint, int level,
         auto* txt = first_child(lbl, "text");
         auto* con = first_child(pt, "content");
 
-        std::string label = txt ? extract_text(txt) : "";
-        // 空标题（常见于纯图/辅助 navPoint）不产生目录项，但子树照常递归，
-        // 否则其下的真实条目会整段丢失。
-        if (!label.empty())
+        std::string label = txt ? bookutil::normalize_toc_label(extract_text(txt)) : "";
+        const bool emitted = !label.empty();
+        if (emitted)
         {
             OCFNavPoint np;
             np.label = std::move(label);
-            np.href = con && con->Attribute("src") ? con->Attribute("src") : "";
-            if (!np.href.empty())
-                np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
+            np.href = con && con->Attribute("src") ? resolve_ref(con->Attribute("src")) : "";
             np.order = level;               // 层级深度
             out.emplace_back(std::move(np));
         }
 
-        // 递归子 <navPoint>
-        parse_ncx_points(first_child(pt, "navPoint"), level + 1, opf_dir, out);
+        // 递归子 <navPoint>；父项因空标题被丢弃时子项提升到父层级，
+        // 避免目录出现凭空跳级。
+        parse_ncx_points(first_child(pt, "navPoint"), emitted ? level + 1 : level,
+                         opf_dir, out);
     }
 }
 
@@ -366,6 +368,15 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
     std::vector<OCFNavPoint>& out)
 {
     if (!ol || level >= 64) return;         // 深度上限，防恶意深层嵌套递归栈溢出
+    auto resolve_ref = [&](const std::string& src) -> std::string {
+        if (src.empty()) return {};
+        const size_t h = src.find('#');
+        const std::string path = (h == std::string::npos) ? src : src.substr(0, h);
+        const std::string frag = (h == std::string::npos) ? std::string() : src.substr(h);
+        std::string r = resolve_path(
+            fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), path);
+        return r + frag;
+    };
     // P0-1 扩展：EPUB3 nav 的 html/body/nav/ol/li/a 亦可能有前缀，统一回退。
     for (auto* li = first_child(ol, "li"); li; li = next_sibling(li, "li"))
     {
@@ -373,29 +384,28 @@ void EPUBBook::parse_nav_list(tinyxml2::XMLElement* ol, int level,
         auto* sub = first_child(li, "ol");
 
         // li 无 <a>（分组标题常用 <span>）时条目本身不可导航，但子 <ol> 必须继续
-        // 解析——此前直接 continue 会把整棵子树丢掉。
+        // 解析——此前直接 continue 会把整棵子树丢掉。子项提升到当前层级。
         if (!a)
         {
             if (sub)
-                parse_nav_list(sub, level + 1, opf_dir, out);
+                parse_nav_list(sub, level, opf_dir, out);
             continue;
         }
 
-        std::string label = extract_text(a);
-        if (!label.empty())
+        std::string label = bookutil::normalize_toc_label(extract_text(a));
+        const bool emitted = !label.empty();
+        if (emitted)
         {
             OCFNavPoint np;
             np.label = std::move(label);
-            np.href = a->Attribute("href") ? a->Attribute("href") : "";
-            if (!np.href.empty())
-                np.href = resolve_path(fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.toc_path).parent_path()), np.href);
+            np.href = a->Attribute("href") ? resolve_ref(a->Attribute("href")) : "";
             np.order = level;               // 层级深度
             out.emplace_back(std::move(np));
         }
 
-        // 递归子 <ol>
+        // 递归子 <ol>；父项因空标题被丢弃时子项提升到父层级。
         if (sub)
-            parse_nav_list(sub, level + 1, opf_dir, out);
+            parse_nav_list(sub, emitted ? level + 1 : level, opf_dir, out);
     }
 }
 
@@ -1475,6 +1485,30 @@ static bool epub_type_has_token(const char* attr, const char* token)
     return false;
 }
 
+// 在子树中按局部名收集元素（nav 常被包在 body > div > nav 而非 body 直接子节点）。
+static void collect_descendants(tinyxml2::XMLElement* parent, const char* tag,
+                                int depth, std::vector<tinyxml2::XMLElement*>& out)
+{
+    if (!parent || depth > 8 || out.size() >= 64) return;
+    for (auto* e = parent->FirstChildElement(); e && out.size() < 64; e = e->NextSiblingElement())
+    {
+        if (epubfix::xml_local_name(e->Name()) == tag) { out.push_back(e); continue; }
+        collect_descendants(e, tag, depth + 1, out);
+    }
+}
+
+static tinyxml2::XMLElement* find_first_descendant(tinyxml2::XMLElement* parent,
+                                                   const char* tag, int depth = 0)
+{
+    if (!parent || depth > 8) return nullptr;
+    for (auto* e = parent->FirstChildElement(); e; e = e->NextSiblingElement())
+    {
+        if (epubfix::xml_local_name(e->Name()) == tag) return e;
+        if (auto* r = find_first_descendant(e, tag, depth + 1)) return r;
+    }
+    return nullptr;
+}
+
 void EPUBBook::parse_toc()
 {
     std::string nav_path, ncx_path;
@@ -1496,8 +1530,9 @@ void EPUBBook::parse_toc()
     m_ocf_pkg.toc.clear();
 
     // 单个目录文件解析；成功（非空）返回 true。目录基址随文件切换，
-    // 供 resolve_path 相对解析。
-    auto parse_path = [&](const std::string& path) -> bool
+    // 供 resolve_path 相对解析。allow_any_nav=false 时只接受 epub:type=toc 的
+    // nav（landmarks/page-list 不是目录，混入会造成“多出来的条目”）。
+    auto parse_path = [&](const std::string& path, bool allow_any_nav) -> bool
     {
         if (path.empty()) return false;
         m_ocf_pkg.toc_path = path;
@@ -1515,26 +1550,33 @@ void EPUBBook::parse_toc()
             auto* body = first_child(doc_first_child(doc, "html"), "body");
             if (!body) return false;
 
-            auto* first_nav = first_child(body, "nav");
-            if (!first_nav && body->FirstChildElement())
-                first_nav = first_child(body->FirstChildElement(), "nav");
+            // nav 常包在 body > div > nav（而非 body 直接子节点），须按子树收集；
+            // 只找直接子节点会漏掉整份目录（曾导致 4 本 EPUB3 错退到 NCX）。
+            std::vector<tinyxml2::XMLElement*> navs;
+            collect_descendants(body, "nav", 0, navs);
+
+            auto first_ol_of = [&](tinyxml2::XMLElement* nav) -> tinyxml2::XMLElement* {
+                auto* ol = first_child(nav, "ol");
+                return ol ? ol : find_first_descendant(nav, "ol");
+            };
 
             // 优先 epub:type 含 toc 的 nav（token 匹配，允许与其它类型并列）
-            for (auto* nav = first_nav; nav; nav = next_sibling(nav, "nav"))
+            for (auto* nav : navs)
             {
                 if (epub_type_has_token(nav->Attribute("epub:type"), "toc"))
                 {
-                    parse_nav_list(first_child(nav, "ol"), 0, opf_dir, out);
+                    parse_nav_list(first_ol_of(nav), 0, opf_dir, out);
                     break;
                 }
             }
-            // 无 toc 标注（或标注但为空）：退化为第一个 nav
-            if (out.empty() && first_nav)
-                parse_nav_list(first_child(first_nav, "ol"), 0, opf_dir, out);
+            // 最后兜底才允许无标注 nav（通常是 landmarks），避免压过 NCX。
+            if (out.empty() && allow_any_nav && !navs.empty())
+                parse_nav_list(first_ol_of(navs.front()), 0, opf_dir, out);
         }
         else // NCX
         {
             auto* navMap = first_child(doc.RootElement(), "navMap");
+            if (!navMap) navMap = find_first_descendant(doc.RootElement(), "navMap");
             if (navMap)
                 parse_ncx_points(first_child(navMap, "navPoint"), 0, opf_dir, out);
         }
@@ -1544,8 +1586,10 @@ void EPUBBook::parse_toc()
         return true;
     };
 
-    // EPUB3 nav 优先；nav 缺失/解析为空时回退 NCX（部分书 nav 只含 landmarks）。
-    if (parse_path(nav_path)) return;
-    if (ncx_path != nav_path) parse_path(ncx_path);
+    // 顺序：EPUB3 nav(toc) → NCX → 无标注 nav 兜底（部分书 nav 只有 landmarks，
+    // 若直接当目录会多出封面/版权等非章节条目）。
+    if (parse_path(nav_path, false)) return;
+    if (nav_path != ncx_path && parse_path(ncx_path, false)) return;
+    parse_path(nav_path, true);
 }
 

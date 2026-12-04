@@ -29,6 +29,7 @@
 
 namespace {
 namespace fs = std::filesystem;
+bool g_dump_toc = false;   // SR_TOC_DUMP=1：输出全量目录条目（供离线逐条对比）
 
 struct Row {
     std::string file, title;
@@ -80,6 +81,12 @@ std::string fname_u8(const std::string& p) {
     return native_to_utf8(fs::path(p).filename());
 }
 std::string fname_u8(const fs::path& p) { return native_to_utf8(p.filename()); }
+// TSV 字段清洗：制表/换行替换为空格。
+std::string tsv_sanitize(const std::string& s) {
+    std::string o = s;
+    for (char& c : o) if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+    return o;
+}
 std::string clip(const std::string& s, size_t n) {
     std::string o = s;
     for (char& c : o) if ((unsigned char)c < 0x20) c = ' ';
@@ -210,6 +217,15 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
             r.load_ms = ms;
             r.title = fresh.get_title();
             analyze(fresh, r, kind);
+            if (g_dump_toc) {
+                const auto& pkg2 = fresh.get_ocf_package();
+                std::printf("@@BOOK %s\n", tsv_sanitize(native_to_utf8(fp)).c_str());
+                std::printf("@@PATH %s\n", tsv_sanitize(pkg2.toc_path).c_str());
+                for (const auto& np : pkg2.toc)
+                    std::printf("@@E\t%d\t%s\t%s\n", np.order,
+                                tsv_sanitize(np.label).c_str(),
+                                tsv_sanitize(np.href).c_str());
+            }
             const auto& spine = fresh.get_spine();
             if (!spine.empty()) {
                 const auto tc0 = std::chrono::steady_clock::now();
@@ -291,6 +307,7 @@ int main(int argc, char** argv) {
     bool verbose = false;
     for (int i = 2; i < argc; ++i) if (std::strcmp(argv[i], "--verbose") == 0) verbose = true;
     const char* filt = std::getenv("SR_TOC_FILTER");
+    if (const char* d = std::getenv("SR_TOC_DUMP")) g_dump_toc = (d && d[0] != '\0' && d[0] != '0');
     int repeat = 3;
     if (const char* rp = std::getenv("SR_TOC_REPEAT")) repeat = std::max(1, std::atoi(rp));
 

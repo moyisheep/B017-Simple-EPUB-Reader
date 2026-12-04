@@ -103,6 +103,13 @@ int main(int argc, char** argv) {
     }
     check(toc_bad == 0, "toc hrefs resolve to manifest entries");
 
+    // 回归：NCX/nav 条目的 #fragment 必须保留（UI 用锚点定位同文件内的小节）；
+    // 旧实现 resolve_path 会剥掉 fragment，同文件多条目全部塌缩到章首。
+    size_t toc_frag = 0;
+    for (const auto& nav : pkg.toc)
+        if (nav.href.find('#') != std::string::npos) ++toc_frag;
+    check(toc_frag > 0, "toc preserves #fragment anchors");
+
     // 正文可取：首 8 章非空且有可见文本。
     const size_t n = std::min<size_t>(8, pkg.spine.size());
     int empty_ch = 0;

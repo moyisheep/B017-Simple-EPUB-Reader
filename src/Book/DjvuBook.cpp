@@ -1202,7 +1202,7 @@ void DjVuBook::build_package() {
     if (!impl->nav_entries.empty()) {
         for (const auto& bm : impl->nav_entries) {
             OCFNavPoint nav;
-            nav.label = bm.title;
+            nav.label = bookutil::normalize_toc_label(bm.title);
             nav.href = "#page=" + std::to_string(bm.page);
             nav.order = bm.depth;
             impl->package.toc.push_back(nav);

@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <cctype>
 #include <chrono>
+#include <functional>
 
 namespace mobi {
 
@@ -1962,6 +1963,9 @@ namespace mobi {
                 if (tag.tag == 1 && !vals.empty()) e.filepos = vals[0];
                 else if (tag.tag == 3 && !vals.empty()) e.cncx = vals[0];
                 else if (tag.tag == 4 && !vals.empty()) e.level = vals[0];
+                else if (tag.tag == 21 && !vals.empty()) e.parent = int32_t(vals[0]);
+                else if (tag.tag == 22 && !vals.empty()) e.child1 = int32_t(vals[0]);
+                else if (tag.tag == 23 && !vals.empty()) e.childn = int32_t(vals[0]);
             }
             return true;
         };
@@ -2018,6 +2022,15 @@ namespace mobi {
             if (!parseTagx(off + meta.header_length, len - meta.header_length, meta)) {
                 consumed[start] = true;
                 return false;
+            }
+            if (mobi_dbg_enabled()) {
+                std::fprintf(stderr, "[INDX] tags=");
+                for (const auto& t : meta.tags)
+                    std::fprintf(stderr, "%u(v%u,m%02x,c%u),", unsigned(t.tag),
+                                 unsigned(t.values), unsigned(t.bitmask), unsigned(t.control));
+                std::fprintf(stderr, " (filepos=%d label=%d level=%d parent=%d)\n",
+                             meta.has_filepos ? 1 : 0, meta.has_label ? 1 : 0,
+                             meta.has_level ? 1 : 0, meta.has_parent ? 1 : 0);
             }
 
             // 标记整条索引链占用记录
@@ -2079,6 +2092,9 @@ namespace mobi {
             entries = std::move(local_entries);
             cncx_data = std::move(local_cncx);
             cncx_encoding = (meta.encoding == 65001) ? 65001 : 1252;
+            if (mobi_dbg_enabled())
+                std::fprintf(stderr, "[INDX] chosen start=%u chain_recs=%u total=%u entries=%zu\n",
+                             start, meta.entries_count, meta.total, entries.size());
             return true;
         };
 
@@ -2201,25 +2217,78 @@ namespace mobi {
 
         std::vector<OCFNavPoint> toc;
         std::vector<bool> labeled(m_chapters.size(), false);
-        for (const auto& e : entries) {
-            if (e.filepos == 0xFFFFFFFF || e.cncx == 0xFFFFFFFF) continue;
+        size_t dbg_i = 0;
+        auto add_nav = [&](const IndxEntry& e, int depth) -> bool {
+            if (e.filepos == 0xFFFFFFFF || e.cncx == 0xFFFFFFFF) return false;
             std::string label = cncxString(e.cncx);
-            if (label.empty()) continue;
-            label = decodeEntityRefs(label);
-            if (label.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            if (mobi_dbg_enabled() && dbg_i++ < 120)
+                std::fprintf(stderr, "[TOC] e#%zu L%u fp=%u par=%d c1=%d cn=%d label='%s'\n",
+                             dbg_i, e.level, e.filepos, e.parent, e.child1, e.childn,
+                             label.c_str());
+            if (label.empty()) return false;
+            label = bookutil::normalize_toc_label(decodeEntityRefs(label));
+            if (label.empty()) return false;
             int chap = chapterByPos(e.filepos);
-            if (chap < 0 || chap >= static_cast<int>(m_chapters.size())) continue;
+            if (chap < 0 || chap >= static_cast<int>(m_chapters.size())) return false;
 
             OCFNavPoint nav;
             nav.label = label;
             nav.href = "content_" + std::to_string(chap) + ".html";
-            nav.order = static_cast<int>(e.level);
+            nav.order = depth;
             toc.push_back(std::move(nav));
-
             if (!labeled[chap]) {
                 labeled[chap] = true;
                 m_chapter_labels[chap] = label;
             }
+            return true;
+        };
+
+        // kindlegen 的 NCX INDX 条目按层级分组存放（先全部 L0，再全部 L1…），
+        // 不是阅读序；tag21/22/23 给出 0 基的 parent/child1/childn 下标。
+        // 有父子链时按链前序遍历（与 KindleUnpack 一致，回退 NoC），
+        // 无链时退化为按 filepos 稳定排序（TOC 前序 ≈ 位置升序）。
+        const size_t n = entries.size();
+        bool has_chain = false;
+        for (const auto& e : entries) {
+            if (e.parent >= 0 || e.child1 >= 0) { has_chain = true; break; }
+        }
+        if (has_chain) {
+            std::vector<char> visited(n, 0);
+            std::function<void(size_t, int)> walk = [&](size_t idx, int depth) {
+                if (idx >= n || visited[idx] || depth > 63) return;
+                visited[idx] = 1;
+                const IndxEntry& e = entries[idx];
+                const bool emitted = add_nav(e, depth);
+                const int child_depth = emitted ? depth + 1 : depth;
+                if (e.child1 >= 0 && e.childn >= e.child1) {
+                    const size_t c1 = static_cast<size_t>(e.child1);
+                    const size_t cn = std::min<size_t>(static_cast<size_t>(e.childn), n - 1);
+                    for (size_t c = c1; c <= cn; ++c)
+                        walk(c, child_depth);
+                }
+            };
+            for (size_t i = 0; i < n; ++i) {
+                if (entries[i].parent < 0 || static_cast<size_t>(entries[i].parent) >= n)
+                    walk(i, 0);
+            }
+            // 链条异常（范围越界/成环）漏掉的条目兜底，避免目录缺项。
+            for (size_t i = 0; i < n; ++i) {
+                if (visited[i]) continue;
+                add_nav(entries[i], std::max(0, static_cast<int>(entries[i].level)));
+            }
+        } else {
+            std::vector<const IndxEntry*> ordered;
+            ordered.reserve(entries.size());
+            for (const auto& e : entries) {
+                if (e.filepos == 0xFFFFFFFF || e.cncx == 0xFFFFFFFF) continue;
+                ordered.push_back(&e);
+            }
+            std::stable_sort(ordered.begin(), ordered.end(),
+                             [](const IndxEntry* a, const IndxEntry* b) {
+                                 return a->filepos < b->filepos;
+                             });
+            for (const IndxEntry* pe : ordered)
+                add_nav(*pe, static_cast<int>(pe->level));
         }
         if (!toc.empty()) {
             m_ocf_package.toc = std::move(toc);

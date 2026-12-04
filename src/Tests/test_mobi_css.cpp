@@ -297,6 +297,16 @@ int main(int argc, char** argv) {
         } else {
             auto& pkg = book.get_ocf_package();
             check(!pkg.spine.empty(), "KF8 spine non-empty");
+            // 回归：kindlegen 的 NCX INDX 条目按层级分组存放（先 L0 再 L1…），
+            // 必须按 tag21/22/23 父子链还原为前序；若按存储序输出，首条 L1
+            // 会落在目录尾部（Animated 样本曾在 #42/45 才出现子项）。
+            check(!pkg.toc.empty(), "KF8 TOC non-empty");
+            size_t first_l1 = pkg.toc.size();
+            for (size_t i = 0; i < pkg.toc.size(); ++i) {
+                if (pkg.toc[i].order > 0) { first_l1 = i; break; }
+            }
+            check(first_l1 < pkg.toc.size(), "KF8 TOC has hierarchy");
+            check(first_l1 < 20, "KF8 TOC hierarchy interleaved (parent-chain order)");
             if (!pkg.spine.empty()) {
                 const std::string first = book.get_string(pkg.spine.front().href);
                 check(!first.empty(), "KF8 first chapter non-empty");

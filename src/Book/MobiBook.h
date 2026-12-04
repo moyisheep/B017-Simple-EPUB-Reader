@@ -658,7 +658,12 @@ namespace mobi {
         std::vector<uint8_t> readFlowResource(const ResRec& r);
 
         // ---------- INDX/NCX 目录 ----------
-        struct IndxEntry { uint32_t filepos = 0xFFFFFFFF, cncx = 0xFFFFFFFF, level = 0; };
+        struct IndxEntry {
+            uint32_t filepos = 0xFFFFFFFF, cncx = 0xFFFFFFFF, level = 0;
+            // 显式父子链（TAGX 21/22/23；无此链时为 -1）。kindlegen 的 NCX
+            // 条目按层级分组存放，必须用该链（或 filepos）还原树序。
+            int32_t parent = -1, child1 = -1, childn = -1;
+        };
         bool collectIndxEntries(std::vector<IndxEntry>& entries,
                                 std::vector<uint8_t>& cncx_data, uint32_t& cncx_encoding);
         void buildTocFromParsedIndx(const std::vector<IndxEntry>& entries,
