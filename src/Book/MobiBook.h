@@ -812,6 +812,7 @@ namespace mobi {
         std::string get_title() override;
         std::string get_author() override { return getExthRecord(EXTH_AUTHOR); }
         std::string get_version() override { return m_ocf_package.meta["version"]; }
+        std::vector<uint32_t> get_chapter_text_sizes() override;
         BookFormatInfo format_info() const override;
         std::vector<OCFRef>& get_spine() override { return m_ocf_package.spine; }
         OCFPackage& get_ocf_package() override { return m_ocf_package; }

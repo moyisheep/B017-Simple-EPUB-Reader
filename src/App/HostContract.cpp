@@ -79,24 +79,159 @@ static std::string toc_node_key(const std::string& label, const std::string& hre
     return href.empty() ? ("label:" + label) : href;
 }
 
-// 扫描当前树，回收已展开节点 id 并按书写入 g_cfg.toc_state。
-// 只在切书/退出调用（脏写节流），不在每次点击时落盘。
+// ---- A3：目录树懒加载模型 ---------------------------------------------------
+// 巨型目录（PDF 书签/大型合集）一次性 AppendItem 会阻塞首帧并占用内存。
+// 小目录（≤ kTocLazyThreshold）维持整树构建；大目录只建根与“已展开/当前章”
+// 路径，子项在首次展开时按模型补建（dummy 占位保证展开箭头），展开状态用
+// 键集合记账，避免 flush 时全树扫描。
+namespace {
+struct TocLazyNode {
+    int parent = -1;
+    int spine = -1;
+    int toc_index = -1;
+    std::string label, key, href;
+    std::vector<int> children;
+    wxTreeItemId item;
+    bool hasDummy = false;
+};
+struct TocLazyModel {
+    std::vector<TocLazyNode> nodes;
+    std::vector<int> roots;
+    std::vector<int> spineFirst;
+    std::unordered_map<std::string, int> keyFirst;
+    std::unordered_set<std::string> expandedKeys;
+    bool active = false;
+    bool building = false;
+    void clear() {
+        nodes.clear(); roots.clear(); spineFirst.clear();
+        keyFirst.clear(); expandedKeys.clear();
+        active = false; building = false;
+    }
+};
+} // namespace
+
+static TocLazyModel g_tocLazy;
+static constexpr size_t kTocStateMaxKeys = 512;
+static constexpr size_t kTocStateMaxBooks = 64;
+
+// 懒加载阈值；SR_TOC_LAZY_THRESHOLD 可下调以覆盖懒路径冒烟（0/未设 = 400）。
+static size_t toc_lazy_threshold() {
+    static const size_t v = [] {
+        const char* e = std::getenv("SR_TOC_LAZY_THRESHOLD");
+        const int n = e ? std::atoi(e) : 0;
+        return n > 0 ? static_cast<size_t>(n) : size_t(400);
+    }();
+    return v;
+}
+
+static void toc_lazy_append(int ni) {
+    if (!g_host.toc || ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
+    TocLazyNode& n = g_tocLazy.nodes[static_cast<size_t>(ni)];
+    if (n.item.IsOk()) return;
+    wxTreeItemId parentItem = g_host.toc->GetRootItem();
+    if (n.parent >= 0) {
+        toc_lazy_append(n.parent);
+        parentItem = g_tocLazy.nodes[static_cast<size_t>(n.parent)].item;
+        if (!parentItem.IsOk()) parentItem = g_host.toc->GetRootItem();
+    }
+    n.item = g_host.toc->AppendItem(parentItem, wxString::FromUTF8(n.label.c_str()),
+                                    -1, -1,
+                                    new TocItemData(n.spine, n.key, n.href, n.toc_index, ni, false));
+    if (n.spine >= 0) {
+        if (static_cast<int>(g_host.tocBySpine.size()) <= n.spine)
+            g_host.tocBySpine.resize(static_cast<size_t>(n.spine) + 1);
+        g_host.tocBySpine[static_cast<size_t>(n.spine)] = n.item;
+    }
+    if (!n.children.empty()) {
+        g_host.toc->AppendItem(n.item, wxString(), -1, -1,
+                               new TocItemData(-1, {}, {}, -1, ni, true));
+        n.hasDummy = true;
+    }
+}
+
+static void toc_lazy_fill(int ni) {
+    if (!g_host.toc || ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
+    TocLazyNode& n = g_tocLazy.nodes[static_cast<size_t>(ni)];
+    if (!n.item.IsOk()) toc_lazy_append(ni);
+    if (!n.item.IsOk()) return;
+    if (n.hasDummy) {
+        g_host.toc->DeleteChildren(n.item);
+        n.hasDummy = false;
+    }
+    for (int ci : n.children) toc_lazy_append(ci);
+}
+
+static void toc_lazy_materialize_all(int ni) {
+    if (ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
+    toc_lazy_append(ni);
+    toc_lazy_fill(ni);
+    const std::vector<int> kids = g_tocLazy.nodes[static_cast<size_t>(ni)].children;
+    for (int ci : kids) toc_lazy_materialize_all(ci);
+}
+
+// 建出根到 ni 的路径并逐级展开；expandSelf=false 时目标项本身保持折叠。
+static void toc_lazy_reveal(int ni, bool expandSelf) {
+    if (!g_host.toc || ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
+    std::vector<int> path;
+    for (int p = ni; p >= 0; p = g_tocLazy.nodes[static_cast<size_t>(p)].parent)
+        path.push_back(p);
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        const int cur = *it;
+        toc_lazy_append(cur);
+        if (cur != ni || expandSelf) {
+            toc_lazy_fill(cur);
+            TocLazyNode& n = g_tocLazy.nodes[static_cast<size_t>(cur)];
+            if (n.item.IsOk()) g_host.toc->Expand(n.item);
+            if (!n.key.empty()) g_tocLazy.expandedKeys.insert(n.key);
+        }
+    }
+}
+
+// 当前阅读章的懒项：建出并展开祖先，返回可选中项（未映射返回空）。
+static wxTreeItemId toc_lazy_ensure_spine(int sid) {
+    if (!g_tocLazy.active || !g_host.toc) return {};
+    if (sid < 0 || sid >= static_cast<int>(g_tocLazy.spineFirst.size())) return {};
+    const int ni = g_tocLazy.spineFirst[static_cast<size_t>(sid)];
+    if (ni < 0) return {};
+    toc_lazy_reveal(ni, false);
+    return g_tocLazy.nodes[static_cast<size_t>(ni)].item;
+}
+
+// 扫描当前树（懒加载模型走展开键集合），按书写入 g_cfg.toc_state。
+// 只在切书/退出调用（脏写节流），不在每次点击时落盘；键数/书数有界。
 static void flush_toc_state() {
     const std::string& path = g_host.tocStateBookPath;
     if (path.empty() || !g_host.toc) return;
     std::vector<std::string> expanded;
-    auto walk = [&](auto&& self, const wxTreeItemId& parent) -> void {
-        wxTreeItemIdValue cookie;
-        for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
-             ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
-            auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
-            if (d && g_host.toc->ItemHasChildren(ch) && g_host.toc->IsExpanded(ch))
-                expanded.push_back(d->key);
-            self(self, ch);
+    if (g_tocLazy.active) {
+        expanded.assign(g_tocLazy.expandedKeys.begin(), g_tocLazy.expandedKeys.end());
+        std::sort(expanded.begin(), expanded.end());
+    } else {
+        auto walk = [&](auto&& self, const wxTreeItemId& parent) -> void {
+            wxTreeItemIdValue cookie;
+            for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
+                 ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
+                auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
+                if (d && !d->dummy && g_host.toc->ItemHasChildren(ch) &&
+                    g_host.toc->IsExpanded(ch))
+                    expanded.push_back(d->key);
+                self(self, ch);
+            }
+        };
+        walk(walk, g_host.toc->GetRootItem());
+    }
+    if (expanded.size() > kTocStateMaxKeys)
+        expanded.resize(kTocStateMaxKeys);
+    const std::string key = toc_state_key(path);
+    g_cfg.toc_state[key] = std::move(expanded);
+    while (g_cfg.toc_state.size() > kTocStateMaxBooks) {
+        auto victim = g_cfg.toc_state.begin();
+        if (victim->first == key) {
+            ++victim;
+            if (victim == g_cfg.toc_state.end()) break;
         }
-    };
-    walk(walk, g_host.toc->GetRootItem());
-    g_cfg.toc_state[toc_state_key(path)] = std::move(expanded);
+        g_cfg.toc_state.erase(victim);
+    }
     g_cfg.save_global();
 }
 
@@ -184,10 +319,6 @@ static bool cont_band_active() {
     return continuous_active() &&
            (single_page_geometry_active() || continuous_handoff_eligible());
 }
-// 章节预处理（原始 HTML → 可排版 HTML：JS/Math/SVG/media/连续模式样式）。
-// 供当前章渲染与相邻章预排版共用，保证两条链路产物一致。
-static std::string prepare_chapter_html(Book* book, int spine, std::string html);
-
 // 阶段 2：全书高度索引（仅流式连续阅读）。建表/实测回投/虚拟滚动条共用。
 static bool book_metrics_active();
 static void ensure_book_metrics();
@@ -527,16 +658,21 @@ void render_current_chapter() {
     g_host.container->set_viewport(w, h);
 
     std::string html;
+    std::string contentBase;
     if (g_host.book) {
         const auto& spine = g_host.book->get_spine();
         if (!spine.empty()) {
             const int idx = std::clamp(g_host.cur_spine, 0, static_cast<int>(spine.size()) - 1);
-            html = g_host.book->get_string(spine[idx].href);
-            // 显式资源基址：worker 容器不读 Book 可变当前目录；UI 容器同口径固定本节目录。
-            g_host.container->set_resource_base(g_host.book->get_current_dir());
+            // B1：章节 HTML 与资源基址一次取得，不再依赖取章后的隐式当前目录。
+            ChapterContent cc = g_host.book->get_content(spine[idx].href);
+            html = std::move(cc.html);
+            contentBase = std::move(cc.base_dir);
+            g_host.container->set_resource_base(contentBase);
         }
         g_host.homeActive = false;
     }
+    if (contentBase.empty() && g_host.book)
+        contentBase = g_host.book->get_current_dir();
     if (html.empty()) {
         // B5：无书兜底 = 主页（或错误页）；有书但本章解包为空 = 显式「本章无内容」
         // 提示，不再伪装成主页（诊断 §5：空章被误表现为主页，加重空白困惑）。
@@ -581,7 +717,8 @@ void render_current_chapter() {
         g_host.chapterPlain = html_to_plain(html);
         // JS 提示 / JS 预渲染 / Math / SVG / media 统一走章节预处理函数
         //（与相邻章预排版共用，避免两条链路产物不一致）。
-        html = prepare_chapter_html(g_host.book.get(), g_host.cur_spine, std::move(html));
+        html = prepare_chapter_html_cfg(g_host.book.get(), std::move(html), contentBase,
+                                        prep_config_for_book(g_host.book.get()));
 
         // 仅缓存书章（无书主页/错误页为合成内容，不进预处理缓存）。
         if (g_host.book) {
@@ -1700,10 +1837,42 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.toc->Bind(wxEVT_TREE_SEL_CHANGED, [](wxTreeEvent& e) {
         if (g_host.suppressTocEvent) return;
         if (auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(e.GetItem()))) {
+            if (d->dummy) return;
+            // B3：目录项保留完整 href；同章多条目（扉页/版权页/卷首）按片段
+            // 落到真实锚点，而不是一律回到章首。片段等于 spine 自身 href 的
+            // 页族书（#pN/#page=N/#cN）不当作章内锚点。
+            std::string frag;
+            if (g_host.book && d->spine_idx >= 0) {
+                const auto& spine = g_host.book->get_spine();
+                if (d->spine_idx < static_cast<int>(spine.size()) &&
+                    d->href != spine[static_cast<size_t>(d->spine_idx)].href) {
+                    const size_t hash = d->href.find('#');
+                    if (hash != std::string::npos && hash + 1 < d->href.size())
+                        frag = d->href.substr(hash + 1);
+                }
+            }
+            const bool paged = g_host.book &&
+                (g_host.book->is_paged() || g_host.book->is_fxl());
+            g_host.pendingFragment = (!paged && !frag.empty()) ? frag : std::string();
             g_host.cur_spine = d->spine_idx;
             g_host.scroll_y = 0.0f;
-            render_current_chapter();
+            render_current_chapter();   // 排版挂接点应用 pendingFragment
         }
+    });
+    // A3：懒加载目录首次展开时补建真子项（替换 dummy 占位）。
+    g_host.toc->Bind(wxEVT_TREE_ITEM_EXPANDING, [](wxTreeEvent& e) {
+        if (!g_tocLazy.active || g_tocLazy.building) { e.Skip(); return; }
+        auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(e.GetItem()));
+        if (!d || d->dummy || d->node_index < 0) { e.Skip(); return; }
+        toc_lazy_fill(d->node_index);
+        if (!d->key.empty()) g_tocLazy.expandedKeys.insert(d->key);
+        e.Skip();
+    });
+    g_host.toc->Bind(wxEVT_TREE_ITEM_COLLAPSED, [](wxTreeEvent& e) {
+        if (!g_tocLazy.active) { e.Skip(); return; }
+        auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(e.GetItem()));
+        if (d && !d->dummy && !d->key.empty()) g_tocLazy.expandedKeys.erase(d->key);
+        e.Skip();
     });
     // B5：目录悬停 → 状态栏章节名 + tooltip 延迟弹层（#4/#11 通道接线）。
     g_host.toc->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
@@ -1751,8 +1920,21 @@ wxWindow* create_host(wxWindow* parent) {
                     tr_label("ui.link.copied"), static_cast<int>(text.size())).utf8_str()));
             };
             switch (ev.GetId()) {
-            case idExpandAll:   g_host.toc->ExpandAll(); break;
-            case idCollapseAll: g_host.toc->CollapseAll(); break;
+            case idExpandAll:
+                if (g_tocLazy.active) {
+                    g_tocLazy.building = true;
+                    for (int ri : g_tocLazy.roots) toc_lazy_materialize_all(ri);
+                    for (auto& n : g_tocLazy.nodes)
+                        if (!n.key.empty() && !n.children.empty())
+                            g_tocLazy.expandedKeys.insert(n.key);
+                }
+                g_host.toc->ExpandAll();
+                g_tocLazy.building = false;
+                break;
+            case idCollapseAll:
+                g_tocLazy.expandedKeys.clear();
+                g_host.toc->CollapseAll();
+                break;
             case idCopyTitle:
                 if (item.IsOk())
                     copy(std::string(g_host.toc->GetItemText(item).utf8_str()));
@@ -2118,10 +2300,82 @@ struct OpenBookJob {
     std::string path;
     std::shared_ptr<Book> book;
     bool ok = false;
+    bool cached = false;   // A4：来自标签热切换缓存（跳过 load/统计）
     std::string error;
     int totalWords = 0;
     std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
 };
+
+// ---- A4：标签热切换缓存 -----------------------------------------------------
+// 切标签时若同一路径的 Book 仍驻留且文件 size/mtime 未变，直接复用解析结果
+//（解析器内部章/图 LRU 一并保留），跳过 load/统计/建树。上限 2 本（活跃书不
+// 计入），LRU 淘汰；文件变化即时失效，缓存缺失自动回退完整开书。
+namespace {
+struct TabBookCacheEntry {
+    uint64_t size = 0;
+    uint64_t mtime = 0;
+    uint64_t lastUse = 0;
+    std::vector<uint32_t> chars;
+    std::shared_ptr<Book> book;
+};
+} // namespace
+static std::map<std::string, TabBookCacheEntry> g_tabBookCache;
+static constexpr size_t kTabBookCacheMax = 2;
+static uint64_t g_tabBookUseTick = 0;
+
+static bool file_stamp(const std::string& path, uint64_t& size, uint64_t& mtime) {
+    std::error_code ec;
+    const auto p = plat::fs_path_from_utf8(path);
+    const auto sz = std::filesystem::file_size(p, ec);
+    if (ec) return false;
+    const auto mt = std::filesystem::last_write_time(p, ec);
+    if (ec) return false;
+    size = static_cast<uint64_t>(sz);
+    mtime = static_cast<uint64_t>(mt.time_since_epoch().count());
+    return true;
+}
+
+static void tab_book_cache_put(const std::shared_ptr<Book>& b,
+                               const std::vector<uint32_t>& chars) {
+    if (!b) return;
+    const std::string path = b->get_book_path();
+    if (path.empty()) return;
+    uint64_t sz = 0, mt = 0;
+    if (!file_stamp(path, sz, mt)) return;
+    TabBookCacheEntry& e = g_tabBookCache[path];
+    e.size = sz;
+    e.mtime = mt;
+    e.lastUse = ++g_tabBookUseTick;
+    e.chars = chars;
+    e.book = b;
+    while (g_tabBookCache.size() > kTabBookCacheMax) {
+        auto victim = g_tabBookCache.end();
+        for (auto it = g_tabBookCache.begin(); it != g_tabBookCache.end(); ++it) {
+            if (it->first == path) continue;
+            if (victim == g_tabBookCache.end() ||
+                it->second.lastUse < victim->second.lastUse)
+                victim = it;
+        }
+        if (victim == g_tabBookCache.end()) break;
+        g_tabBookCache.erase(victim);
+    }
+}
+
+static std::shared_ptr<Book> tab_book_cache_take(const std::string& path,
+                                                 std::vector<uint32_t>& chars) {
+    auto it = g_tabBookCache.find(path);
+    if (it == g_tabBookCache.end()) return {};
+    uint64_t sz = 0, mt = 0;
+    if (!file_stamp(path, sz, mt) ||
+        sz != it->second.size || mt != it->second.mtime) {
+        g_tabBookCache.erase(it);
+        return {};
+    }
+    chars = std::move(it->second.chars);
+    std::shared_ptr<Book> b = std::move(it->second.book);
+    g_tabBookCache.erase(it);
+    return b;
+}
 
 static void apply_open_book(std::shared_ptr<OpenBookJob> job);
 
@@ -2140,6 +2394,19 @@ bool open_book(const std::string& path) {
     auto job = std::make_shared<OpenBookJob>();
     job->gen = gen;
     job->path = path8;
+    // A4：热切换命中驻留 Book（同路径且 size/mtime 未变）——跳过解析与统计。
+    if (auto cached = tab_book_cache_take(path8, job->chapterChars)) {
+        job->book = std::move(cached);
+        job->ok = true;
+        job->cached = true;
+        if (!job->book->defer_word_count())
+            job->totalWords = static_cast<int>(job->book->get_total_words());
+        if (!job->book->is_paged() && !job->book->is_fxl() &&
+            job->chapterChars.size() != job->book->get_spine().size())
+            job->chapterChars = job->book->get_chapter_text_sizes();
+        wxTheApp->CallAfter([job]() { apply_open_book(job); });
+        return true;
+    }
     std::thread([job]() {
         try {
             auto b = BookFactory::create(job->path);
@@ -2150,21 +2417,27 @@ bool open_book(const std::string& path) {
             } else {
                 job->ok = true;
                 job->book = std::move(b);
-                // 字数统计虽已惰性化，首次调用仍可能遍历章节；放后台避免卡 UI。
-                job->totalWords = static_cast<int>(job->book->get_total_words());
+                // 字数统计可能需全章解压（EPUB）；昂贵的格式延后到首屏后后台补算。
+                if (!job->book->defer_word_count())
+                    job->totalWords = static_cast<int>(job->book->get_total_words());
                 // 阶段 2：流式书逐章纯文本字节数，供 BookMetrics 估算全书高度。
-                // 与开书同在后台线程，UI 首次渲染前完成；页族/固定版式不需要。
+                // 只查容器元数据，不解压正文（MOBI/KF8/EPUB/TXT/HTML 已实现）；
+                // 其余格式按文件大小平均分摊兜底，避免首开全章扫描。
                 if (!job->book->is_paged() && !job->book->is_fxl()) {
                     const auto& sp = job->book->get_spine();
-                    job->chapterChars.resize(sp.size());
-                    for (size_t i = 0; i < sp.size(); ++i) {
-                        try {
-                            const std::string h = job->book->get_string(sp[i].href);
-                            job->chapterChars[i] =
-                                static_cast<uint32_t>(html_to_plain(h).size());
-                        } catch (...) {
-                            job->chapterChars[i] = 0;
-                        }
+                    job->chapterChars = job->book->get_chapter_text_sizes();
+                    bool allZero = !job->chapterChars.empty();
+                    for (uint32_t v : job->chapterChars)
+                        if (v != 0) { allZero = false; break; }
+                    if (job->chapterChars.size() != sp.size() || allZero) {
+                        uint64_t per = 0;
+                        std::error_code ec;
+                        const auto sz = std::filesystem::file_size(
+                            plat::fs_path_from_utf8(job->path), ec);
+                        if (!ec && !sp.empty())
+                            per = static_cast<uint64_t>(sz) / sp.size();
+                        job->chapterChars.assign(sp.size(),
+                            static_cast<uint32_t>(std::min<uint64_t>(per, 0xFFFFFFFFu)));
                     }
                 }
             }
@@ -2179,6 +2452,33 @@ bool open_book(const std::string& path) {
         wxTheApp->CallAfter([job]() { apply_open_book(job); });
     }).detach();
     return true;
+}
+
+// 首屏后补算字数：EPUB 首次统计需全章解压（Gumbo 热点），不阻塞首帧。
+// 独立 Book 实例在后台线程统计，主 Book 仍归 UI 线程独用。
+static void start_deferred_word_count(uint64_t gen, const std::string& open_path,
+                                      const std::string& identity_path) {
+    std::thread([gen, open_path, identity_path]() {
+        int words = 0;
+        try {
+            auto wb = BookFactory::create(open_path);
+            if (wb && wb->load(open_path))
+                words = static_cast<int>(wb->get_total_words());
+        } catch (...) {
+        }
+        if (words <= 0 || !wxTheApp) return;
+        wxTheApp->CallAfter([gen, identity_path, words]() {
+            if (g_host.openGeneration.current() != gen) return;
+            if (!g_host.book || g_host.book->get_book_path() != identity_path) return;
+            if (!g_recorder) return;
+            auto& rec = g_recorder->m_book_record;
+            if (rec.totalWords == 0) {
+                rec.totalWords = words;
+                g_recorder->flushAsync();
+                obs::crumb("book", "deferred words " + std::to_string(words));
+            }
+        });
+    }).detach();
 }
 
 static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
@@ -2208,7 +2508,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
     auto b = job->book;
     const std::string& path = job->path;
-    obs::crumb("book", "parsed " + std::to_string(b->get_spine().size()) + " chapters");
+    obs::crumb("book", (job->cached ? "warm " : "parsed ") +
+               std::to_string(b->get_spine().size()) + " chapters");
     g_host.lastError.clear();
     g_host.homeActive = false;
 
@@ -2261,6 +2562,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
 
     metrics_save_now();   // 换书前落盘上一书高度表（实测章）
+    // A4：旧书留驻热切换缓存（最多 2 本），切回时跳过解析/统计。
+    tab_book_cache_put(g_host.book, g_host.bookMetricChars);
     // 先释放旧书文档/worker 容器（worker 文档由独立容器支撑），再换书；
     // 否则 g_prelaidAlive 会把旧书 shared_ptr 及字体/图片缓存一直持有到退出。
     g_host.doc.reset();
@@ -2312,7 +2615,12 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         // 新书元信息补缺（标题/作者/字数），供统计与孤儿快照列使用。
         if (rec.title.empty()) rec.title = b->get_title();
         if (rec.author.empty()) rec.author = b->get_author();
-        if (rec.totalWords == 0) rec.totalWords = job->totalWords;
+        if (rec.totalWords == 0) {
+            if (b->defer_word_count())
+                start_deferred_word_count(job->gen, path, b->get_book_path());
+            else
+                rec.totalWords = job->totalWords;
+        }
         rec.spineCount = static_cast<int>(b->get_spine().size());
         const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
         g_host.cur_spine = std::clamp(rec.lastSpineId, 0, max_sp);
@@ -2349,6 +2657,14 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         if (!g_host.tocStateBookPath.empty() && g_host.tocStateBookPath != path)
             flush_toc_state();
         g_host.tocStateBookPath = path;
+
+        // A3：整树构建/恢复期间冻结重绘；懒模型随书清空。
+        struct TocFrozen {
+            explicit TocFrozen(wxTreeCtrl* t) : t(t) { if (t) t->Freeze(); }
+            ~TocFrozen() { if (t) t->Thaw(); }
+            wxTreeCtrl* t;
+        } tocFrozen(g_host.toc);
+        g_tocLazy.clear();
 
         g_host.toc->DeleteAllItems();
         g_host.tocIds.clear();
@@ -2388,6 +2704,64 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                     if (hash != std::string::npos)
                         href2spine.emplace(spine[i].href.substr(0, hash), static_cast<int>(i));
                 }
+                std::unordered_set<std::string> saved;
+                if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
+                    it != g_cfg.toc_state.end())
+                    saved.insert(it->second.begin(), it->second.end());
+
+                if (pkg.toc.size() > toc_lazy_threshold()) {
+                    // A3：大目录懒加载——只建根/已展开/当前章路径，其余首次展开补建。
+                    std::vector<int> orig2node(pkg.toc.size(), -1);
+                    g_tocLazy.spineFirst.assign(spine.size(), -1);
+                    for (size_t i = 0; i < pkg.toc.size(); ++i) {
+                        const auto& np = pkg.toc[i];
+                        auto hit = href2spine.find(np.href);
+                        if (hit == href2spine.end()) {
+                            const size_t hash = np.href.find('#');
+                            if (hash != std::string::npos)
+                                hit = href2spine.find(np.href.substr(0, hash));
+                        }
+                        if (hit == href2spine.end()) continue;   // 跳不过去，不入树
+                        TocLazyNode n;
+                        const int p = parents[i];
+                        n.parent = (p >= 0) ? orig2node[static_cast<size_t>(p)] : -1;
+                        n.spine = hit->second;
+                        n.toc_index = static_cast<int>(i);
+                        n.label = np.label;
+                        n.key = keys[i];
+                        n.href = hrefs[i];
+                        const int ni = static_cast<int>(g_tocLazy.nodes.size());
+                        orig2node[i] = ni;
+                        if (n.parent >= 0)
+                            g_tocLazy.nodes[static_cast<size_t>(n.parent)].children.push_back(ni);
+                        else
+                            g_tocLazy.roots.push_back(ni);
+                        g_tocLazy.keyFirst.emplace(n.key, ni);
+                        if (n.spine >= 0 &&
+                            n.spine < static_cast<int>(g_tocLazy.spineFirst.size()) &&
+                            g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] < 0)
+                            g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] = ni;
+                        g_tocLazy.nodes.push_back(std::move(n));
+                        tocTreeBuilt = true;
+                    }
+                    if (tocTreeBuilt) {
+                        obs::crumb("toc", "lazy nodes=" +
+                            std::to_string(g_tocLazy.nodes.size()) + " roots=" +
+                            std::to_string(g_tocLazy.roots.size()));
+                        g_tocLazy.active = true;
+                        g_tocLazy.building = true;
+                        for (int ri : g_tocLazy.roots) toc_lazy_append(ri);
+                        size_t restored = 0;
+                        for (const auto& k : saved) {
+                            if (restored++ >= kTocStateMaxKeys) break;
+                            const auto kit = g_tocLazy.keyFirst.find(k);
+                            if (kit != g_tocLazy.keyFirst.end())
+                                toc_lazy_reveal(kit->second, true);
+                        }
+                        toc_lazy_ensure_spine(g_host.cur_spine);
+                        g_tocLazy.building = false;
+                    }
+                } else {
                 std::vector<wxTreeItemId> ids(pkg.toc.size());
                 std::map<int, int> spine2toc;
                 for (size_t i = 0; i < pkg.toc.size(); ++i) {
@@ -2414,10 +2788,6 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 }
                 // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
                 // 当前阅读章节路径强制展开，保证选中项可见。
-                std::unordered_set<std::string> saved;
-                if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
-                    it != g_cfg.toc_state.end())
-                    saved.insert(it->second.begin(), it->second.end());
                 int currentIndex = -1;
                 if (const auto cit = spine2toc.find(g_host.cur_spine);
                     cit != spine2toc.end()) currentIndex = cit->second;
@@ -2425,6 +2795,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                     toctree::expansion_states(keys, saved, currentIndex, parents);
                 for (size_t i = 0; i < ids.size(); ++i)
                     if (ids[i].IsOk() && flags[i]) g_host.toc->Expand(ids[i]);
+                }
             }
         }
         if (!tocTreeBuilt) {
@@ -2786,10 +3157,12 @@ void sync_nav()
     // 页族书 toc 树模式按 spine→项映射查；普通书按 tocIds 下标查。
     if (g_host.toc && g_host.cur_spine >= 0) {
         wxTreeItemId hi;
-        if (g_host.cur_spine < static_cast<int>(g_host.tocBySpine.size()) &&
+        if (g_tocLazy.active)
+            hi = toc_lazy_ensure_spine(g_host.cur_spine);
+        if (!hi.IsOk() && g_host.cur_spine < static_cast<int>(g_host.tocBySpine.size()) &&
             g_host.tocBySpine[static_cast<size_t>(g_host.cur_spine)].IsOk())
             hi = g_host.tocBySpine[static_cast<size_t>(g_host.cur_spine)];
-        else if (g_host.cur_spine < static_cast<int>(g_host.tocIds.size()))
+        else if (!hi.IsOk() && g_host.cur_spine < static_cast<int>(g_host.tocIds.size()))
             hi = g_host.tocIds[static_cast<size_t>(g_host.cur_spine)];
         if (hi.IsOk()) {
             g_host.suppressTocEvent = true;
@@ -2873,10 +3246,10 @@ static std::string metrics_cache_dir() {
 static uint64_t metrics_book_hash(Book* b) {
     if (!b) return 0;
     std::string s = b->get_book_path();
-    std::error_code ec;
-    const auto sz = std::filesystem::file_size(
-        plat::fs_path_from_utf8(b->get_book_path()), ec);
-    if (!ec) s += "|" + std::to_string(static_cast<uint64_t>(sz));
+    // B4：size+mtime 双键，文件被替换但尺寸相同也能失效旧高度表。
+    uint64_t sz = 0, mt = 0;
+    if (file_stamp(b->get_book_path(), sz, mt))
+        s += "|" + std::to_string(sz) + "|" + std::to_string(mt);
     return fnv1a64(s);
 }
 
@@ -3161,12 +3534,6 @@ static PrepConfig prep_config_for_book(Book* book) {
     return cfg;
 }
 
-// UI 侧兼容包装：当前目录 + 全局配置；旧渲染路径/单测沿用。
-static std::string prepare_chapter_html(Book* book, int /*spine*/, std::string html) {
-    const std::string dir = book ? book->get_current_dir() : std::string();
-    return prepare_chapter_html_cfg(book, std::move(html), dir, prep_config_for_book(book));
-}
-
 // 正文 user CSS：UI 生成后随任务传给 worker（避免 worker 读 g_cfg）。
 static std::string build_user_css(bool body_margin_zero) {
     const char* bodyMargin = body_margin_zero ? "0" : "16px";
@@ -3299,13 +3666,11 @@ static void prelayout_submit_spine(int spine, bool jump) {
     auto req = g_prelaidRequested.find(spine);
     if (req != g_prelaidRequested.end() && req->second == key) return;
 
-    std::string raw = g_host.book->get_string(sv[static_cast<size_t>(spine)].href);
-    if (raw.empty()) return;
-    const std::string base = g_host.book->get_current_dir();
-    // 预处理与排版都在 worker：UI 只取原始 HTML（Book 解包锁内）并恢复当前目录。
-    const int cur = std::clamp(g_host.cur_spine, 0, n - 1);
-    (void)g_host.book->get_string(sv[static_cast<size_t>(cur)].href);
-    g_host.container->set_resource_base(g_host.book->get_current_dir());
+    // B1：预排版章节的 HTML 与资源基址一次取得，不再回取当前章“恢复目录”。
+    ChapterContent cc = g_host.book->get_content(sv[static_cast<size_t>(spine)].href);
+    if (cc.html.empty()) return;
+    std::string raw = std::move(cc.html);
+    const std::string base = std::move(cc.base_dir);
 
     g_prelaidRequested[spine] = key;
     PrelayoutService::get().submit(
@@ -3329,8 +3694,10 @@ static void request_current_chapter_worker() {
     const int cur = g_host.cur_spine;
 
     g_host.container->set_viewport(w, h);
-    std::string raw = g_host.book->get_string(sv[static_cast<size_t>(cur)].href);
-    const std::string base = g_host.book->get_current_dir();
+    // B1：当前章 HTML 与资源基址一次取得（纯内容访问，无隐式目录回读）。
+    ChapterContent cc = g_host.book->get_content(sv[static_cast<size_t>(cur)].href);
+    std::string raw = std::move(cc.html);
+    const std::string base = std::move(cc.base_dir);
     if (raw.empty()) raw = compose_empty_chapter_html();
     g_host.container->set_resource_base(base);
     g_host.container->set_host_page(false);
@@ -3890,21 +4257,17 @@ std::string prepare_chapter_cached(Book* book, int spine) {
     const auto& sv = book->get_spine();
     if (spine < 0 || spine >= static_cast<int>(sv.size())) return std::string();
     prep_cache_sync_key();
-    const std::string raw = book->get_string(sv[static_cast<size_t>(spine)].href);
+    // B1：HTML 与资源基址一次取得，预处理直接使用章节自己的基址；
+    // 不再在取邻章后回取当前章“恢复目录”。
+    ChapterContent cc = book->get_content(sv[static_cast<size_t>(spine)].href);
+    const std::string raw = std::move(cc.html);
     if (raw.empty()) return raw;
-    // get_string 会切换书的资源解析基准；非当前章处理后恢复当前章目录。
-    const auto restore_current = [book, spine, &sv] {
-        if (book != g_host.book.get() || spine == g_host.cur_spine || sv.empty()) return;
-        const int cur = std::clamp(g_host.cur_spine, 0, static_cast<int>(sv.size()) - 1);
-        (void)book->get_string(sv[static_cast<size_t>(cur)].href);
-    };
     const uint64_t fp = fnv1a64(raw);
     auto it = gPrepChapters.find(spine);
-    if (it != gPrepChapters.end() && it->second.rawFp == fp) {
-        restore_current();
+    if (it != gPrepChapters.end() && it->second.rawFp == fp)
         return it->second.html;
-    }
-    std::string html = prepare_chapter_html(book, spine, raw);
+    std::string html = prepare_chapter_html_cfg(book, raw, cc.base_dir,
+                                                prep_config_for_book(book));
     gPrepChapters[spine] = PrepChapterEntry{fp, html};
     if (gPrepChapters.size() > 8) {
         // 上限 8 章：淘汰离当前章最远的一项，窗口固定不随章数增长。
@@ -3916,7 +4279,6 @@ std::string prepare_chapter_cached(Book* book, int spine) {
         }
         gPrepChapters.erase(victim);
     }
-    restore_current();
     return html;
 }
 }  // namespace
@@ -4424,9 +4786,14 @@ static litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
     // 文本书：相邻章与当前章走同一条预处理（JS/Math/SVG/media/连续样式），
     // 并命中预排版队列的 ±2 预处理缓存；页族书保持原始 HTML（无需预处理）。
     const std::string html = g_host.book->is_paged()
-        ? g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href)
+        ? g_host.book->get_content(spineVec[static_cast<size_t>(spine)].href).html
         : prepare_chapter_cached(g_host.book.get(), spine);
     if (html.empty()) return nullptr;
+    // B1：邻章文档按自己的资源基址建/排，完成后恢复容器原基址。
+    const std::string prevBase = g_host.container->resource_base();
+    const std::string pageBase =
+        g_host.book->content_base(spineVec[static_cast<size_t>(spine)].href);
+    if (!pageBase.empty()) g_host.container->set_resource_base(pageBase);
     g_host.contNextDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
         g_host.container.get(), litehtml::master_css, std::string());
@@ -4437,16 +4804,9 @@ static litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
     } else {
         g_host.contNextHeight = 0.0f;
     }
+    if (!pageBase.empty()) g_host.container->set_resource_base(prevBase);
     if (!g_host.book->is_paged())
         metrics_record_measurement(spine, g_host.contNextHeight);
-    // 预排版访问了相邻章路径（影响 get_current_dir 资源解析基准），恢复当前章路径。
-    if (!g_host.book->is_paged()) {
-        const auto& sv = g_host.book->get_spine();
-        if (!sv.empty()) {
-            const int cur = std::clamp(g_host.cur_spine, 0, static_cast<int>(sv.size()) - 1);
-            (void)g_host.book->get_string(sv[static_cast<size_t>(cur)].href);
-        }
-    }
     g_host.contNextSpine = spine;
     g_host.contNextBook = g_host.book.get();
     g_host.contNextLayoutW = layoutW;
@@ -4480,9 +4840,14 @@ static litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
         return nullptr;
     }
     const std::string html = g_host.book->is_paged()
-        ? g_host.book->get_string(spineVec[static_cast<size_t>(spine)].href)
+        ? g_host.book->get_content(spineVec[static_cast<size_t>(spine)].href).html
         : prepare_chapter_cached(g_host.book.get(), spine);
     if (html.empty()) return nullptr;
+    // B1：邻章文档按自己的资源基址建/排，完成后恢复容器原基址。
+    const std::string prevBase = g_host.container->resource_base();
+    const std::string pageBase =
+        g_host.book->content_base(spineVec[static_cast<size_t>(spine)].href);
+    if (!pageBase.empty()) g_host.container->set_resource_base(pageBase);
     g_host.contPrevDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
         g_host.container.get(), litehtml::master_css, std::string());
@@ -4493,15 +4858,9 @@ static litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
     } else {
         g_host.contPrevHeight = 0.0f;
     }
+    if (!pageBase.empty()) g_host.container->set_resource_base(prevBase);
     if (!g_host.book->is_paged())
         metrics_record_measurement(spine, g_host.contPrevHeight);
-    if (!g_host.book->is_paged()) {
-        const auto& sv = g_host.book->get_spine();
-        if (!sv.empty()) {
-            const int cur = std::clamp(g_host.cur_spine, 0, static_cast<int>(sv.size()) - 1);
-            (void)g_host.book->get_string(sv[static_cast<size_t>(cur)].href);
-        }
-    }
     g_host.contPrevSpine = spine;
     g_host.contPrevBook = g_host.book.get();
     g_host.contPrevLayoutW = layoutW;
@@ -4754,8 +5113,11 @@ bool paint_fxl_spread(int w, int h) {
         }
         const auto& spine = g_host.book->get_spine();
         if (page >= static_cast<int>(spine.size())) return nullptr;
-        const std::string html = g_host.book->get_string(spine[page].href);
+        const std::string html = g_host.book->get_content(spine[page].href).html;
         if (html.empty()) return nullptr;
+        const std::string prevBase = g_host.container->resource_base();
+        const std::string pageBase = g_host.book->content_base(spine[page].href);
+        if (!pageBase.empty()) g_host.container->set_resource_base(pageBase);
         g_host.fxlDocOther = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.container.get(), litehtml::master_css, std::string());
@@ -4763,6 +5125,7 @@ bool paint_fxl_spread(int w, int h) {
             g_host.container->sync_private_fonts();
             g_host.fxlDocOther->render(static_cast<litehtml::pixel_t>(layoutW));
         }
+        if (!pageBase.empty()) g_host.container->set_resource_base(prevBase);
         g_host.fxlDocOtherSpine = page;
         g_host.fxlDocOtherBook = g_host.book.get();
         g_host.fxlDocOtherLayoutW = layoutW;
@@ -5562,6 +5925,9 @@ void poll_test_hooks()
             std::filesystem::remove(dir + "sr_test_toc.txt", hookEc);
             std::ofstream f(dir + "sr_test_toc_dump.txt");
             if (f && g_host.toc) {
+                // A3：懒模型先补齐全树，保持取证转储与旧版一致。
+                if (g_tocLazy.active)
+                    for (int ri : g_tocLazy.roots) toc_lazy_materialize_all(ri);
                 std::function<void(wxTreeItemId, int)> walk =
                     [&](wxTreeItemId item, int depth) {
                     wxTreeItemIdValue cookie;
@@ -5579,6 +5945,61 @@ void poll_test_hooks()
                 f << "tocIds=" << g_host.tocIds.size()
                   << " tocBySpine=" << g_host.tocBySpine.size() << "\n";
             }
+        }
+    }
+    {
+        // B3 冒烟钩子：按标题子串点击目录项，验证同章多条目落到真实锚点。
+        if (std::filesystem::exists(dir + "sr_test_toc_click.txt")) {
+            std::string needle;
+            { std::ifstream f(dir + "sr_test_toc_click.txt"); std::getline(f, needle); }
+            while (!needle.empty() && (needle.back() == '\r' || needle.back() == '\n'))
+                needle.pop_back();
+            std::filesystem::remove(dir + "sr_test_toc_click.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_click_result.txt", std::ios::trunc);
+            int matched = 0;
+            if (g_host.toc && !needle.empty()) {
+                if (g_tocLazy.active)
+                    for (int ri : g_tocLazy.roots) toc_lazy_materialize_all(ri);
+                wxTreeItemId found;
+                std::function<void(wxTreeItemId)> find = [&](wxTreeItemId item) {
+                    if (found.IsOk()) return;
+                    wxTreeItemIdValue cookie;
+                    for (wxTreeItemId ch = g_host.toc->GetFirstChild(item, cookie);
+                         ch.IsOk() && !found.IsOk();
+                         ch = g_host.toc->GetNextChild(item, cookie)) {
+                        auto* d = dynamic_cast<TocItemData*>(
+                            g_host.toc->GetItemData(ch));
+                        if (d && !d->dummy) {
+                            const std::string label(
+                                g_host.toc->GetItemText(ch).utf8_str());
+                            if (label.find(needle) != std::string::npos) {
+                                found = ch;
+                                return;
+                            }
+                        }
+                        find(ch);
+                    }
+                };
+                find(g_host.toc->GetRootItem());
+                if (found.IsOk()) {
+                    matched = 1;
+                    g_host.suppressTocEvent = false;
+                    g_host.toc->UnselectAll();
+                    g_host.toc->SelectItem(found);
+                    g_host.toc->EnsureVisible(found);
+                    // 连续模式走 worker 采纳：等 pendingFragment 落地再取证。
+                    for (int i = 0;
+                         i < 300 && !g_host.pendingFragment.empty() && wxTheApp; ++i) {
+                        wxTheApp->Yield(true);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                }
+            }
+            if (rf)
+                rf << "matched=" << matched
+                   << " spine=" << g_host.cur_spine
+                   << " scroll=" << g_host.scroll_y
+                   << " doc_h=" << g_host.doc_h << "\n";
         }
     }
     {

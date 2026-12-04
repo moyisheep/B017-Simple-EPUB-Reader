@@ -70,6 +70,9 @@ public:
 
 
     std::string get_string(const std::string& path) override;
+    // 基址直接取章节路径父目录（纯函数），不再依赖 m_current_html_path。
+    ChapterContent get_content(const std::string& path) override;
+    std::string content_base(const std::string& path) override;
 
 
     std::string get_book_path() override;
@@ -86,6 +89,8 @@ public:
     OCFPackage& get_ocf_package() override;
 
     size_t get_total_words() override;
+    std::vector<uint32_t> get_chapter_text_sizes() override;
+    bool defer_word_count() const override { return true; }
  
     bool has_script() override;
     bool has_font() override;

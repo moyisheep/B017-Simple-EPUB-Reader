@@ -359,6 +359,15 @@ std::string TextBook::get_title() { std::lock_guard<std::mutex> lk(impl->mtx); r
 std::string TextBook::get_author() { return {}; }
 std::string TextBook::get_version() { return "TXT"; }
 
+std::vector<uint32_t> TextBook::get_chapter_text_sizes() {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    std::vector<uint32_t> out;
+    out.reserve(impl->chunks.size());
+    for (const auto& c : impl->chunks)
+        out.push_back(static_cast<uint32_t>(std::min<uint64_t>(c.length, 0xFFFFFFFFu)));
+    return out;
+}
+
 BookFormatInfo TextBook::format_info() const {
     if (!impl) return {};
     std::lock_guard<std::mutex> lk(impl->mtx);

@@ -64,6 +64,14 @@ namespace bookfmt {
 }
 
 
+// 纯内容访问结果：章节 HTML 与相对资源基址的原子配对。
+// 旧接口 get_string + get_current_dir 依赖“最后一次取章”的隐式状态，跨章预取
+// 并行时会串基址；新链路一律走 get_content，不再回读隐式当前目录。
+struct ChapterContent {
+    std::string html;
+    std::string base_dir;
+};
+
 class Book
 {
 public:
@@ -82,6 +90,20 @@ public:
 
     virtual std::string get_string(const std::string& path) = 0;
 
+    // 纯内容访问：一次返回章节 HTML 与其资源基址。默认实现兼容旧解析器
+    //（取章后立即读当前目录），格式可覆盖为无共享状态实现。
+    virtual ChapterContent get_content(const std::string& path) {
+        ChapterContent c;
+        c.html = get_string(path);
+        c.base_dir = get_current_dir();
+        return c;
+    }
+
+    // 仅解析某章节的资源基址（不取正文、不改隐式当前目录）。
+    virtual std::string content_base(const std::string& path) {
+        (void)path;
+        return get_current_dir();
+    }
 
     virtual std::string get_book_path() = 0;
     virtual std::string get_current_dir() = 0;
@@ -104,6 +126,13 @@ public:
     virtual std::string resolve_path(std::string base_url, std::string href) = 0;
 
     virtual size_t get_total_words() { return 0; }
+
+    // 各章纯文本字节数估算（与 html_to_plain 输出同域，供 BookMetrics 估高）。
+    // 只读容器索引/压缩元数据，不解压正文；返回空或尺寸不符 = 不提供廉价估算。
+    virtual std::vector<uint32_t> get_chapter_text_sizes() { return {}; }
+
+    // 字数统计是否昂贵（需全章解压/解析）。true 时宿主在首屏后再后台补算。
+    virtual bool defer_word_count() const { return false; }
 
     virtual bool has_script() { return false; }
     virtual bool has_font() { return false; }

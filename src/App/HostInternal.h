@@ -867,8 +867,9 @@ private:
 
 class TocItemData : public wxTreeItemData {
 public:
-    explicit TocItemData(int idx, const std::string& k = {}, const std::string& h = {}, int i = -1)
-        : spine_idx(idx), key(k), href(h), toc_index(i) {}
+    explicit TocItemData(int idx, const std::string& k = {}, const std::string& h = {},
+                         int i = -1, int ni = -1, bool dum = false)
+        : spine_idx(idx), key(k), href(h), toc_index(i), node_index(ni), dummy(dum) {}
     int spine_idx = 0;
     // A2：展开状态稳定 id（np.href 优先，缺则 label）；跨开书重建保持一致。
     std::string key;
@@ -876,6 +877,9 @@ public:
     std::string href;
     // A2 增量：平铺序列下标（右键菜单状态查询用；-1=非层级树项）。
     int toc_index = -1;
+    // A3：懒加载模型节点下标；dummy=true 表示占位子项（首次展开时替换为真子项）。
+    int node_index = -1;
+    bool dummy = false;
 };
 
 class BookDropTarget final : public wxFileDropTarget {

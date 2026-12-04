@@ -126,7 +126,13 @@ void navigate_link(const std::string& href)
     const auto& spine = g_host.book->get_spine();
     int target_spine = -1;
     if (!t.path.empty()) {
-        const std::string base = g_host.book->get_current_dir();
+        // B1：相对链接按当前章自己的基址解析（不依赖“最后一次取章”的隐式目录）。
+        std::string base;
+        if (g_host.cur_spine >= 0 &&
+            g_host.cur_spine < static_cast<int>(spine.size()))
+            base = g_host.book->content_base(
+                spine[static_cast<size_t>(g_host.cur_spine)].href);
+        if (base.empty()) base = g_host.book->get_current_dir();
         const std::string resolved = g_host.book->resolve_path(base, t.path);
         for (int i = 0; i < static_cast<int>(spine.size()); ++i) {
             if (spine[i].href == resolved ||

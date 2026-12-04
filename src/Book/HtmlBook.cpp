@@ -309,6 +309,21 @@ std::string HtmlBook::get_title() { std::lock_guard<std::recursive_mutex> lk(imp
 std::string HtmlBook::get_author() { return {}; }
 std::string HtmlBook::get_version() { return "HTML"; }
 
+std::vector<uint32_t> HtmlBook::get_chapter_text_sizes() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    std::vector<uint32_t> out;
+    const auto add = [&out](size_t raw) {
+        out.push_back(static_cast<uint32_t>(std::min<uint64_t>(raw * 3 / 4, 0xFFFFFFFFu)));
+    };
+    if (impl->html_chunks.empty()) {
+        if (!impl->html.empty()) add(impl->html.size());
+    } else {
+        out.reserve(impl->html_chunks.size());
+        for (const auto& s : impl->html_chunks) add(s.size());
+    }
+    return out;
+}
+
 BookFormatInfo HtmlBook::format_info() const {
     if (!impl) return {};
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);

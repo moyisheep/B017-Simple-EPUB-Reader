@@ -3810,6 +3810,30 @@ namespace mobi {
         return "Chapter " + std::to_string(spine_id + 1);
     }
 
+    // 廉价尺寸：KF8 用记录累计偏移差（解压流字节数，精确）；MOBI7 每条正文记录
+    // 解压上限为 record_size（4096），按记录数估算，content_cut 章节取裁剪后上限。
+    std::vector<uint32_t> MobiBook::get_chapter_text_sizes() {
+        std::vector<uint32_t> out(m_chapters.size(), 0);
+        const uint32_t rec_size = m_palm_doc_header.record_size
+                                      ? m_palm_doc_header.record_size : 4096u;
+        for (size_t i = 0; i < m_chapters.size(); ++i) {
+            const ChapterRec& ch = m_chapters[i];
+            uint64_t est = 0;
+            if (ch.stream_end > ch.stream_begin) {
+                est = ch.stream_end - ch.stream_begin;
+            } else {
+                const uint64_t nrec = (ch.rec_last >= ch.rec_first)
+                                          ? static_cast<uint64_t>(ch.rec_last - ch.rec_first + 1)
+                                          : 1u;
+                est = nrec * rec_size;
+                if (ch.content_cut != 0xFFFFFFFFu)
+                    est = std::min<uint64_t>(est, ch.content_cut);
+            }
+            out[i] = static_cast<uint32_t>(std::min<uint64_t>(est, 0xFFFFFFFFu));
+        }
+        return out;
+    }
+
     bool MobiBook::has_font() {
         for (const auto& m : m_ocf_package.manifest) {
             if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".ttf") == 0) || ((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".otf") == 0) ||

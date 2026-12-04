@@ -3,6 +3,7 @@
 #include "TextUtil.h"
 #include "../Core/DebugLog.h"
 #include <mutex>
+#include <set>
 #include <thread>
 #include <atomic>
 #include <cstdio>
@@ -692,6 +693,37 @@ size_t EPUBBook::get_total_words()
     return m_total_words;
 }
 
+// 廉价尺寸：只查 zip 中央目录的未压缩大小，不解压。SVG spine 项按 get_string
+// 的包壳口径给极小值（真实正文是 <img> 壳，不是 SVG 源大小）。
+std::vector<uint32_t> EPUBBook::get_chapter_text_sizes()
+{
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+    std::vector<uint32_t> out(m_ocf_pkg.spine.size(), 0);
+    if (out.empty()) return out;
+
+    std::set<std::string> svg_hrefs;
+    for (const auto& item : m_ocf_pkg.manifest) {
+        if (item.media_type != "image/svg+xml") continue;
+        svg_hrefs.insert(fs_path_to_u8(fs_path_from_u8(item.href).lexically_normal()));
+    }
+
+    for (size_t i = 0; i < out.size(); ++i) {
+        const std::string norm =
+            fs_path_to_u8(fs_path_from_u8(m_ocf_pkg.spine[i].href).lexically_normal());
+        if (svg_hrefs.count(norm) > 0) {
+            out[i] = 256;
+            continue;
+        }
+        const int fi = mz_zip_reader_locate_file(&zip, norm.c_str(), nullptr, 0);
+        mz_zip_archive_file_stat st;
+        if (fi < 0 || !mz_zip_reader_file_stat(&zip, fi, &st)) continue;
+        // 原始 HTML 字节 → html_to_plain 同域估算（标签约占两成）。
+        const uint64_t est = st.m_uncomp_size * 4 / 5;
+        out[i] = static_cast<uint32_t>(std::min<uint64_t>(est, 0xFFFFFFFFu));
+    }
+    return out;
+}
+
 
 bool EPUBBook::has_script()
 {
@@ -889,6 +921,21 @@ std::string EPUBBook::get_string(const std::string& path)
 {
     std::lock_guard<std::mutex> lk(m_zipMtx);
     return get_string_locked(path);
+}
+
+std::string EPUBBook::content_base(const std::string& path)
+{
+    const std::string norm = fs_path_to_u8(fs_path_from_u8(path).lexically_normal());
+    return fs_path_to_u8(fs_path_from_u8(norm).parent_path());
+}
+
+ChapterContent EPUBBook::get_content(const std::string& path)
+{
+    ChapterContent c;
+    c.base_dir = content_base(path);
+    std::lock_guard<std::mutex> lk(m_zipMtx);
+    c.html = get_string_locked(path);
+    return c;
 }
 
 // 调用方须已持有 m_zipMtx
