@@ -356,10 +356,19 @@ void render_current_chapter() {
                     bytes = g_host.book->get_binary(chapterDir, href);
                     return !bytes.empty();
                 });
-            auto sw = srmath::rewrite_svg(svgReady, [](const std::string& svg, std::string& uri) {
-                return srmath::raster_svg_png(svg, uri);
-            });
-            html = std::move(sw.html);
+            // 原生内联 SVG：默认保留 <svg> 交给 litehtml 的 svg_* 三钩子（解析一次 +
+            // 按尺寸/currentColor 栅格缓存，避免每章把 SVG 重新光栅成 PNG data URI）。
+            // SR_SVG=raster 可回退旧路径（调试/兼容用）。
+            const char* svg_mode = std::getenv("SR_SVG");
+            const bool raster_svg = svg_mode && std::strcmp(svg_mode, "raster") == 0;
+            if (raster_svg) {
+                auto sw = srmath::rewrite_svg(svgReady, [](const std::string& svg, std::string& uri) {
+                    return srmath::raster_svg_png(svg, uri);
+                });
+                html = std::move(sw.html);
+            } else {
+                html = std::move(svgReady);
+            }
         }
 
         // A5-5：video/audio/iframe 无后端播放器/浏览器，整体降级为可读占位 span，不留空白块。
@@ -1955,6 +1964,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
 
     g_host.book = b;
+    if (g_host.container) g_host.container->clear_svg_cache();   // 换书释放 SVG 文档/位图
     cancel_fullbook_impl();  // A1-1：换书终止旧书在扫的全书扫描，防悬空回调
     // 换书后先清排版缓存身份键（cacheBook 指针比较兜底，此处显式失效防串章）。
     g_host.cacheBook = nullptr;

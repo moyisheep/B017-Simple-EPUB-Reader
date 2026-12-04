@@ -31,7 +31,8 @@ namespace {
 namespace fs = std::filesystem;
 bool g_dump_toc = false;   // SR_TOC_DUMP=1：输出全量目录条目（供离线逐条对比）
 bool g_dump_html = false;  // SR_TOC_HTML=N：输出前 N 章 HTML（供 CSS/锚点取证）
-bool g_dump_css = false;   // SR_TOC_CSS=1：输出 manifest 中 CSS 资源长度/头部
+bool g_dump_css = false;   // SR_TOC_CSS=1
+bool g_djvu_probe = false; // SR_TOC_DJVU_PROBE=1：抽样解码首/中/末页   // SR_TOC_CSS=1：输出 manifest 中 CSS 资源长度/头部
 
 struct Row {
     std::string file, title;
@@ -239,6 +240,48 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                     std::printf("%s\n@@CSS-END\n", tsv_sanitize(head).c_str());
                 }
             }
+            if (g_djvu_probe && kind == "djvu") {
+                const auto& sp = fresh.get_spine();
+                const size_t total = sp.size();
+                const size_t idxs[3] = {0, total / 2, total ? total - 1 : 0};
+                for (size_t k = 0; k < 3; ++k) {
+                    const size_t pg = idxs[k];
+                    if (pg >= total) continue;
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const std::string html = fresh.get_string(sp[pg].href);
+                    const double html_ms = ms_since(t0);
+                    const auto b0 = std::chrono::steady_clock::now();
+                    auto bin = fresh.get_binary("", "#page=" + std::to_string(pg + 1));
+                    const double bin_ms = ms_since(b0);
+                    const char* kindstr = "empty";
+                    int pw = 0, ph = 0;
+                    if (bin.size() >= 24 && bin[0] == 0x89 && bin[1] == 'P' && bin[2] == 'N' && bin[3] == 'G') {
+                        kindstr = "png";
+                        pw = (int(bin[16]) << 24) | (int(bin[17]) << 16) | (int(bin[18]) << 8) | int(bin[19]);
+                        ph = (int(bin[20]) << 24) | (int(bin[21]) << 16) | (int(bin[22]) << 8) | int(bin[23]);
+                    } else if (bin.size() >= 2 && bin[0] == 'B' && bin[1] == 'M') {
+                        kindstr = "bmp-placeholder";
+                    }
+                    int rot = 0;
+                    if (auto* dj = dynamic_cast<DjVuBook*>(&fresh))
+                        rot = dj->page_rotation(static_cast<int>(pg));
+                    std::printf("@@PAGE book=%s page=%zu/%zu kind=%s %dx%d rot=%d html=%.1fms bin=%.1fms bytes=%zu htmlbytes=%zu\n",
+                                fname_u8(fp).c_str(), pg + 1, total, kindstr, pw, ph, rot,
+                                html_ms, bin_ms, bin.size(), html.size());
+                }
+                // 全页旋转统计（不触发解码）：0/1/2/3 → 0/90/180/270。
+                if (auto* dj = dynamic_cast<DjVuBook*>(&fresh)) {
+                    size_t rot_pages = 0, first_rot = 0;
+                    for (size_t pi = 0; pi < total; ++pi) {
+                        if (dj->page_rotation(static_cast<int>(pi)) != 0) {
+                            if (rot_pages == 0) first_rot = pi + 1;
+                            ++rot_pages;
+                        }
+                    }
+                    std::printf("@@ROT book=%s rot_pages=%zu/%zu first=%zu\n",
+                                fname_u8(fp).c_str(), rot_pages, total, first_rot);
+                }
+            }
             if (g_dump_html) {
                 const auto& spine2 = fresh.get_spine();
                 const size_t nh = std::min<size_t>(spine2.size(), 3);
@@ -336,6 +379,8 @@ int main(int argc, char** argv) {
         g_dump_html = (d && d[0] != '\0' && d[0] != '0');
     if (const char* d = std::getenv("SR_TOC_CSS"))
         g_dump_css = (d && d[0] != '\0' && d[0] != '0');
+    if (const char* d = std::getenv("SR_TOC_DJVU_PROBE"))
+        g_djvu_probe = (d && d[0] != '\0' && d[0] != '0');
     int repeat = 3;
     if (const char* rp = std::getenv("SR_TOC_REPEAT")) repeat = std::max(1, std::atoi(rp));
 

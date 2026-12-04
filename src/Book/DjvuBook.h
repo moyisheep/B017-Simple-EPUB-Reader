@@ -49,6 +49,8 @@ public:
 
     // 是否存在 NAVM 文档大纲（false = 目录为逐页索引回退，供目录面板插说明行）。
     bool has_outline() const;
+    // 页旋转（INFO flags 低 3 位：0/1/2/3 → 0/90/180/270 度），供渲染与诊断。
+    int page_rotation(int page_index) const;
     virtual std::vector<OCFRef>& get_spine() override;
     virtual OCFPackage& get_ocf_package() override;
     virtual bool has_script() override;

@@ -82,6 +82,12 @@ target_link_libraries(test_math_raster PRIVATE core unofficial::skia::skia platf
 target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
+# 原生内联 SVG：SvgCache 解析/尺寸/aspect-fit/currentColor/通道序
+add_executable(test_svg_cache src/Tests/test_svg_cache.cpp)
+target_link_libraries(test_svg_cache PRIVATE core lunasvg::lunasvg)
+target_compile_features(test_svg_cache PRIVATE cxx_std_17)
+add_test(NAME svg_cache COMMAND test_svg_cache)
+
 # ---------------------------------------------------------------------------
 # P2 性能基线探针（离线，不注册进 CTest）：五格式打开/首屏/滚动帧时序 + 内存。
 # 渲染后端固定 Skia（与 app_wx 同源），不占用回归用例计数。

@@ -140,6 +140,8 @@ add_library(core STATIC
     ${CORE_MML2SVG_SOURCES}
     # 方案 C：连续滚动章节高度索引（std-only 中性模块，单测直编）
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App/ScrollMetrics.cpp
+    # 原生内联 SVG：lunasvg 解析 + 位图 LRU（core 已 PUBLIC 链接 lunasvg）
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/SvgCache.cpp
 )
 
 source_group("book" FILES ${CORE_BOOK_SOURCES})

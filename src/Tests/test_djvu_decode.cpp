@@ -352,7 +352,11 @@ static void section_real_sample(const fs::path& sample, const fs::path& out_dir)
                 check(st.dark > 300 || st.colorful > 100,
                       "composite page171 has ink or palette color");
             } else if (pr.page == 3) {
-                check(is_bmp(bytes), "blank page3 falls back to placeholder BMP");
+                // 无图像块/无文本层的空白页：与 DjVuLibre 一致输出白底 PNG
+                //（旧实现退化为“解码失败”占位 BMP）。
+                check(is_png(bytes), "blank page3 renders white PNG (not placeholder BMP)");
+                check(st.nonwhite == 0 && st.mean > 250,
+                      "blank page3 is a clean white page");
             }
         } else {
             check(false, "page " + std::to_string(pr.page) + " stb decode failed");

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cctype>
 #include <mutex>
+#include <chrono>
 
 // ==================== 内部数据结构 ====================
 
@@ -49,6 +50,13 @@ namespace {
     constexpr size_t IMG_CACHE_MAX_BYTES = 256ull * 1024 * 1024;
     constexpr size_t IMG_CACHE_MAX_COUNT = 16;
 
+    // 诊断：DJVU_DEBUG_PAGE=N 时只打印第 N 页（1 基）块清单；缺省打印前 3 页。
+    static bool djv_dbg_page(size_t page_no) {
+        const char* v = std::getenv("DJVU_DEBUG_PAGE");
+        if (!v || !*v) return page_no <= 3;
+        return page_no == static_cast<size_t>(std::atoi(v));
+    }
+
     struct ChunkRef {
         uint64_t off = 0;
         uint32_t len = 0;
@@ -70,6 +78,8 @@ namespace {
         uint32_t height = 0;
         uint32_t dpi = 300;
         int version_byte = 18;        // INFO 版本（<=18 时 JB2 启用旧版兼容）
+        uint8_t info_flags = 0;       // INFO flags（原样）
+        int orientation = 0;          // 0/1/2/3 → ROTATE 0/270/180/90（DjVuLibre 口径）
         std::string id, name;         // DIRM 文件 id/name（NAVM 书签 URL 映射用）
         std::string text;             // 提取出的 UTF-8 文本
         bool has_image = false;       // 是否含图像层
@@ -534,7 +544,7 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
         uint32_t chunk_size = read_be32(pos + 4);
         uint64_t data_off = pos + 8;
         if (data_off + chunk_size > end) break;
-        if (djc::djv_debug_enabled() && impl->pages.size() <= 3)
+        if (djc::djv_debug_enabled() && djv_dbg_page(impl->pages.size()))
             fprintf(stderr, "  p%zu chunk '%s' len=%u\n",
                     impl->pages.size(), id.c_str(), chunk_size);
 
@@ -542,13 +552,13 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
             parse_info_chunk(data_off, chunk_size);
         }
         else if (id == "TXTa") {
-            if (djc::djv_debug_enabled())
+            if (djc::djv_debug_enabled() && djv_dbg_page(impl->pages.size()))
                 fprintf(stderr, "  page#%zu TXTa len=%u\n", impl->pages.size(), chunk_size);
             page.text_chunks.push_back({ data_off, chunk_size, false });
             page.has_text_layer = true;
         }
         else if (id == "TXTz") {
-            if (djc::djv_debug_enabled())
+            if (djc::djv_debug_enabled() && djv_dbg_page(impl->pages.size()))
                 fprintf(stderr, "  page#%zu TXTz len=%u @%llu\n", impl->pages.size(),
                         chunk_size, (unsigned long long)data_off);
             page.text_chunks.push_back({ data_off, chunk_size, true });
@@ -617,11 +627,27 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
 void DjVuBook::parse_info_chunk(uint64_t off, uint32_t size) {
     if (size < 8 || impl->pages.empty()) return;
     DjVuPage& page = impl->pages.back();
+    // DjVuLibre DjVuInfo::decode 布局：
+    //   width u16 @0, height u16 @2, version u8 @4（可选扩展 u8 @5）,
+    //   dpi u16 @6（0xFFFF 表示缺省）, gamma u8 @8, flags u8 @9。
+    // 旧实现从 @4 读 dpi、@6 读 version、@7 读 flags，整体错位（rotation 实为 dpi 高位）。
+    if (!in_bounds(off, (std::min)(size, 10u))) return;
+    const uint8_t* b = impl->file_data.data() + off;
     page.width = read_be16(off);
     page.height = read_be16(off + 2);
-    page.dpi = read_be16(off + 4);
-    page.version_byte = impl->file_data[off + 6];
-    // off+7: flags
+    page.dpi = 300;
+    page.version_byte = b[4];
+    if (size >= 6 && b[5] != 0xFF) page.version_byte = (b[5] << 8) | b[4];
+    if (size >= 8 && b[7] != 0xFF) {
+        const uint32_t dpi = (uint32_t(b[7]) << 8) | b[6];
+        if (dpi >= 25 && dpi <= 6000) page.dpi = dpi;
+    }
+    uint8_t flags = 0;
+    if (size >= 10) flags = b[9];
+    // orientation：flags 低 3 位按 DjVuLibre 映射（6→1, 2→2, 5→3，其余 0）。
+    const uint8_t bits = flags & 0x7;
+    page.info_flags = flags;
+    page.orientation = (bits == 6) ? 1 : (bits == 2) ? 2 : (bits == 5) ? 3 : 0;
 }
 
 // DIRM：文档目录（bundled 文档记录各组件的 id/name/类型/偏移）
@@ -1348,6 +1374,7 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
 
 // 解码并合成页面 → PNG 字节（行序与缩放由 DjVuCodec 处理）
 std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slices) const {
+    const auto t_start = std::chrono::steady_clock::now();
     const DjVuPage& page = impl->pages[page_index];
     int w = int(page.width), h = int(page.height);
     if (w <= 0 || h <= 0 || w > DJVU_RENDER_MAX_DIM || h > DJVU_RENDER_MAX_DIM ||
@@ -1385,6 +1412,7 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
         layers.jb2 = jb2.get();
     }
 
+    const auto t_jb2 = std::chrono::steady_clock::now();
     // ---- Smmr（G4）掩码 ----
     std::vector<uint8_t> mmr;
     if (!page.smmr.empty()) {
@@ -1418,14 +1446,25 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
         }
     }
 
+    const auto t_mask = std::chrono::steady_clock::now();
     // ---- 背景 ----
+    // 高 DPI 扫描页：小波只需重建到 ≥ 输出尺寸的最低分辨率（DjVuLibre 多分辨率口径），
+    // 例如 2400×3500 源图 → 800×1200 显示可 1/2 重建，IDWT/合成成本降数倍。
+    auto pick_sub = [&](int sw, int sh) {
+        int best = 1;
+        for (int s = 2; s <= 8; s <<= 1)
+            if (sw / s >= w && sh / s >= h) best = s;
+        return best;
+    };
     if (!page.bg44.empty()) {
         djc::IW44Decoder dec(true);
         for (const ChunkRef& c : page.bg44) {
             auto [p, n] = chunk(c);
             dec.decode_chunk(p, n, iw44_slices);
         }
-        dec.render(layers.bg, layers.bg_w, layers.bg_h);
+        int sw = 0, sh = 0;
+        dec.source_size(sw, sh);
+        dec.render(layers.bg, layers.bg_w, layers.bg_h, pick_sub(sw, sh));
         // 背景分辨率可低于页面（IW44 降采样存储），compose_page 会按比例采样
         if (layers.bg_w <= 0 || layers.bg_h <= 0) layers.bg.clear();
     } else if (!page.bgjp.empty()) {
@@ -1434,6 +1473,7 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
         if (layers.bg_w <= 0 || layers.bg_h <= 0) layers.bg.clear();
     }
 
+    const auto t_bg = std::chrono::steady_clock::now();
     // ---- 前景：FGbz（调色板）优先，其次 FG44 / FGjp ----
     if (!page.fgbz.empty() && layers.jb2) {
         auto [p, n] = chunk(page.fgbz[0]);
@@ -1471,7 +1511,9 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
             auto [p, n] = chunk(c);
             dec.decode_chunk(p, n, iw44_slices);
         }
-        dec.render(layers.fg, layers.fg_w, layers.fg_h);
+        int sw = 0, sh = 0;
+        dec.source_size(sw, sh);
+        dec.render(layers.fg, layers.fg_w, layers.fg_h, pick_sub(sw, sh));
         // 前景分辨率可与页面不同，compose_page 会按比例采样
         if (layers.fg_w <= 0 || layers.fg_h <= 0) {
             layers.fg.clear();
@@ -1484,9 +1526,26 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
         }
     }
 
+    const auto t_fg = std::chrono::steady_clock::now();
     // ---- 合成 + PNG ----
     std::vector<uint8_t> rgba = djc::compose_page(layers);
-    return djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
+    const auto t_compose = std::chrono::steady_clock::now();
+    auto png = djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
+    if (djc::djv_debug_enabled() && djv_dbg_page(page_index + 1)) {
+        auto dur = [](std::chrono::steady_clock::time_point a,
+                      std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const auto t_end = std::chrono::steady_clock::now();
+        std::fprintf(stderr,
+            "[DJVU] page %zu render %dx%d jb2=%d mmr=%d bg=%dx%d fg=%dx%d rgba=%zu png=%zu "
+            "ms jb2=%.1f mask=%.1f bg=%.1f fg=%.1f compose=%.1f png=%.1f total=%.1f\n",
+            page_index + 1, w, h, layers.jb2 ? 1 : 0, layers.mmr_mask ? 1 : 0,
+            layers.bg_w, layers.bg_h, layers.fg_w, layers.fg_h, rgba.size(), png.size(),
+            dur(t_start, t_jb2), dur(t_jb2, t_mask), dur(t_mask, t_bg), dur(t_bg, t_fg),
+            dur(t_fg, t_compose), dur(t_compose, t_end), dur(t_start, t_end));
+    }
+    return png;
 
 }
 
@@ -1639,6 +1698,32 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
             } catch (...) {
                 fprintf(stderr, "DjVu: page %d decode failed (unknown)\n", idx + 1);
                 result.clear();
+            }
+        }
+        if (result.empty()) {
+            if (djc::djv_debug_enabled() && djv_dbg_page(static_cast<size_t>(idx) + 1)) {
+                std::fprintf(stderr,
+                    "[DJVU] page %d fallback: size=%ux%u chunks sjbz=%zu smmr=%zu bg44=%zu fg44=%zu "
+                    "bgjp=%zu fgjp=%zu fgbz=%zu\n",
+                    idx + 1, page.width, page.height, page.sjbz.size(), page.smmr.size(),
+                    page.bg44.size(), page.fg44.size(), page.bgjp.size(), page.fgjp.size(),
+                    page.fgbz.size());
+            }
+            // 无任何图像块、也无文本层：这是扫描书里的“空白页”（DjVuLibre 同样输出
+            // 空白画布）。按小尺寸白底 PNG 输出，不用占位花纹误导为解码失败。
+            if (!page.has_image_chunks() && !page.has_text_layer &&
+                page.width > 0 && page.height > 0) {
+                uint32_t bw = page.width, bh = page.height;
+                constexpr uint32_t kBlankMax = 1200;
+                if (bw > kBlankMax || bh > kBlankMax) {
+                    const double s = (std::min)(double(kBlankMax) / bw, double(kBlankMax) / bh);
+                    bw = (std::max)(1u, uint32_t(bw * s));
+                    bh = (std::max)(1u, uint32_t(bh * s));
+                }
+                std::vector<uint8_t> white(static_cast<size_t>(bw) * bh * 4u, 255);
+                result = djc::rgba_to_png(white, static_cast<int>(bw), static_cast<int>(bh),
+                                          DJVU_PNG_MAX_DIM);
+                is_png = !result.empty();
             }
         }
         if (result.empty()) {
@@ -1863,6 +1948,12 @@ bool DjVuBook::get_page_text_lines(int page_index,
         out.push_back(std::move(l));
     }
     return !out.empty();
+}
+
+int DjVuBook::page_rotation(int page_index) const {
+    if (!impl || page_index < 0 || page_index >= static_cast<int>(impl->pages.size()))
+        return 0;
+    return impl->pages[static_cast<size_t>(page_index)].orientation;
 }
 
 bool DjVuBook::has_outline() const {

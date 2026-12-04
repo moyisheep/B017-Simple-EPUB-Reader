@@ -25,6 +25,7 @@
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "../Render/SkiaBackend.h"
 #include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
+#include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "GenerationGate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
 #include <litehtml/render_item.h>
@@ -403,13 +404,40 @@ public:
             std::string low = src;
             for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0) {
-                if (auto doc = lunasvg::Document::loadFromData(reinterpret_cast<const char*>(bin.data()), bin.size())) {
-                    auto bmp = doc->renderToBitmap();
+                // 外部 .svg：先按 SVG 文件所在目录内联 <image xlink:href> 相对位图
+                //（Calibre 封面等写法），否则 lunasvg 无 base-URI 解析 → 空白。
+                std::string svg(bin.begin(), bin.end());
+                std::string svg_abs = book_->resolve_path(base, src);
+                const size_t sl = svg_abs.find_last_of("/\\");
+                const std::string svg_dir = (sl == std::string::npos) ? std::string()
+                                                                      : svg_abs.substr(0, sl);
+                svg = srmath::inline_svg_external_images(
+                    svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
+                        if (href.empty()) return false;
+                        bytes = book_->get_binary(svg_dir, href);
+                        return !bytes.empty();
+                    });
+                if (auto doc = lunasvg::Document::loadFromData(svg.data(), svg.size())) {
+                    int tw = static_cast<int>(doc->width() + 0.5f);
+                    int th = static_cast<int>(doc->height() + 0.5f);
+                    if (tw <= 0 || th <= 0) { tw = 300; th = 300; }   // 无固有尺寸兜底
+                    // 解码上限：单边 ≤4096，避免超大 SVG 按原始尺寸光栅拖垮首屏。
+                    constexpr int kMaxDim = 4096;
+                    if (tw > kMaxDim || th > kMaxDim) {
+                        const float s = std::min(static_cast<float>(kMaxDim) / tw,
+                                                 static_cast<float>(kMaxDim) / th);
+                        tw = std::max(1, static_cast<int>(tw * s));
+                        th = std::max(1, static_cast<int>(th * s));
+                    }
+                    auto bmp = doc->renderToBitmap(tw, th);
                     if (bmp.valid() && bmp.width() > 0 && bmp.height() > 0) {
                         img.w = static_cast<int>(bmp.width());
                         img.h = static_cast<int>(bmp.height());
-                        const std::size_t bytes = static_cast<std::size_t>(img.w) * img.h * 4;
-                        img.rgba.assign(bmp.data(), bmp.data() + bytes);
+                        const std::size_t pixels =
+                            static_cast<std::size_t>(img.w) * static_cast<std::size_t>(img.h);
+                        img.rgba.resize(pixels * 4u);
+                        // lunasvg 输出 ARGB32 预乘；与 SvgCache 同口径转直通 RGBA。
+                        render::argb_premul_to_rgba(bmp.data(), pixels, img.rgba.data());
                     }
                 }
             } else {
@@ -528,6 +556,35 @@ public:
                        static_cast<float>(pos.width) - inset * 2.0f,
                        static_cast<float>(pos.height) - inset * 2.0f, c);
     }
+    // ---- 原生内联 SVG（新版 litehtml 的 svg_* 三钩子）----
+    litehtml::uint_ptr svg_load(const char* code) override {
+        if (!code || !*code) return 0;
+        return static_cast<litehtml::uint_ptr>(svg_cache_.load(code));
+    }
+    litehtml::size svg_size(litehtml::uint_ptr id) override {
+        litehtml::size sz{0, 0};
+        int w = 0, h = 0;
+        if (svg_cache_.size(static_cast<std::uint64_t>(id), w, h)) {
+            sz.width = static_cast<litehtml::pixel_t>(w);
+            sz.height = static_cast<litehtml::pixel_t>(h);
+        }
+        return sz;
+    }
+    void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position& pos,
+                  const litehtml::web_color& color, const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        // 夜间模式与其它文本/图形一致做亮度重映射（否则黑图标在深底上不可见）。
+        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const render::SvgCache::Raster* r = svg_cache_.render(
+            static_cast<std::uint64_t>(id),
+            static_cast<int>(pos.width), static_cast<int>(pos.height), c.to_string());
+        if (!r) return;
+        const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
+        const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;
+        rt_->draw_image_rgba(ox, oy, static_cast<float>(r->width), static_cast<float>(r->height),
+                             r->rgba.data(), static_cast<std::size_t>(r->width) * 4u);
+    }
+    void clear_svg_cache() { svg_cache_.clear(); }
     void set_caption(const char*) override {}
     // L1-b：文档基址记录（相对 href 解析口径；宿主导航侧另以 Book 当前目录为准）。
     void set_base_url(const char* url) override {
@@ -729,6 +786,7 @@ private:
 
     render::IMetrics* m_;
     render::IRenderTarget* rt_;
+    render::SvgCache svg_cache_;
     std::shared_ptr<Book> book_;
     bool host_page_ = false;
     std::string base_url_;

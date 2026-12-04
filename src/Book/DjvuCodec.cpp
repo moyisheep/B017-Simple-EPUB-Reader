@@ -1,6 +1,7 @@
 // DjVu 解码器 · 第一部分：BZZ 块排序流、JB2 二值图像、MMR(G4)
 // 行序约定见 DjVuCodec.h（内部自底向上，与 DjVu 参考实现一致）。
 #include "DjvuCodec.h"
+#include <chrono>
 #include "DjvuZp.h"
 #include <cstring>
 #include <cstdlib>
@@ -386,7 +387,19 @@ private:
     }
 
     // ---- 位图解码 ----
+    double t_direct_ = 0, t_cross_ = 0;
+    size_t n_direct_ = 0, n_cross_ = 0, px_direct_ = 0, px_cross_ = 0;
     void code_bitmap_directly(Bits& bm) {
+        const auto t0 = std::chrono::steady_clock::now();
+        struct Guard {
+            double& acc; size_t& n; size_t& px; std::chrono::steady_clock::time_point t0;
+            int w, h;
+            ~Guard() {
+                acc += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                ++n; px += size_t(w) * h;
+            }
+        } guard{ t_direct_, n_direct_, px_direct_, t0, bm.w, bm.h };
         bm.ensure_border(3);
         int dy = bm.h - 1;
         uint8_t* up2 = bm.row(dy + 2);
@@ -406,6 +419,16 @@ private:
         }
     }
     void code_bitmap_by_cross_coding(Bits& bm, Bits& cbm, int libno) {
+        const auto t0 = std::chrono::steady_clock::now();
+        struct Guard {
+            double& acc; size_t& n; size_t& px; std::chrono::steady_clock::time_point t0;
+            int w, h;
+            ~Guard() {
+                acc += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                ++n; px += size_t(w) * h;
+            }
+        } guard{ t_cross_, n_cross_, px_cross_, t0, bm.w, bm.h };
         const int cw = cbm.w;
         const int dw = bm.w, dh = bm.h;
         const JB2LibRect& l = libinfo_[libno];
@@ -547,6 +570,12 @@ private:
                         recidx++, rectype, zp_.pos_, cur_ncell_);
             code_record(rectype, out, shared_dict);
         } while (rectype != END_OF_DATA_);
+        if (djv_debug_enabled())
+            fprintf(stderr,
+                "[JB2] direct=%.1fms/%zu shapes/%zu px cross=%.1fms/%zu shapes/%zu px "
+                "shapes=%zu blits=%zu\n",
+                t_direct_, n_direct_, px_direct_, t_cross_, n_cross_, px_cross_,
+                out.shapes.size(), out.blits.size());
         if (!gotstartrecordp_) throw DjVuCodecError{ "JB2: missing start record" };
     }
 
@@ -636,7 +665,9 @@ private:
             break;
         }
         case MATCHED_REFINE_LIBRARY_ONLY_: {       // 5：匹配精化（仅入库）
-            // 参考实现：字典模式交叉编码位图；页面模式仅解码尺寸（空形状）
+            // 说明：DjVuLibre 参考实现对字典模式的该记录只解尺寸；但实测语料
+            // （didjvu 生成）存在后续形状引用其位图的链，完全跳过会丢字。
+            // 保留交叉编码以保证渲染正确；共享字典按组件缓存，成本只在首次页面。
             bm = std::make_shared<Bits>();
             int match = code_match_index(out);
             int parent = lib2shape_[match];

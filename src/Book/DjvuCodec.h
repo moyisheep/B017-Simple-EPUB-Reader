@@ -130,8 +130,13 @@ public:
     // 余片在补全时由全新解码器一次解完（避免持有 ZP 跨调用状态）。
     void decode_chunk(const uint8_t* data, size_t len, int max_slices = -1);
 
-    // 重建整幅：rgb 为 3 字节/像素，行0=底行；灰度时三通道相同
-    void render(std::vector<uint8_t>& rgb, int& w, int& h) const;
+    // 重建整幅：rgb 为 3 字节/像素，行0=底行；灰度时三通道相同。
+    // subsample>1 时按 DjVuLibre 多分辨率口径只重建到 1/subsample 分辨率
+    //（小波反变换提前结束 + 隔点采样），w/h 返回实际输出尺寸。
+    // 色度平面尺寸小于亮度（crcb_half）时按最近邻上采样对齐。
+    void render(std::vector<uint8_t>& rgb, int& w, int& h, int subsample = 1) const;
+    // 原始（full）平面尺寸；未解码时返回 0。
+    void source_size(int& w, int& h) const;
 
     bool valid() const { return ymap_ != nullptr; }
 private:

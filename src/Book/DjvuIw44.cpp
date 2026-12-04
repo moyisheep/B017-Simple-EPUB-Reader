@@ -379,6 +379,59 @@ struct IW44Decoder::Map {
             p += bw;
         }
     }
+
+    // 多分辨率重建（DjVuLibre IW44Image::Map::image(fast=1) 口径）：
+    // 小波反变换提前在 scale=subsample 结束，再按 subsample 网格采样。
+    // sub 必须为 2 的幂（1/2/4/8…）；输出为紧凑 row-major（pixsep=1）。
+    void image_scaled(signed char* out, int& ow, int& oh, int sub) const {
+        if (sub < 1) sub = 1;
+        // sub 规整到 2 的幂，最大 32（5 级分解上限）
+        int s = 1;
+        while (s * 2 <= sub && s < 32) s <<= 1;
+        sub = s;
+        std::vector<short> data16(size_t(bw) * bh, 0);
+        short* p = data16.data();
+        const Block* block = blocks.data();
+        for (int i = 0; i < bh; i += 32) {
+            for (int j = 0; j < bw; j += 32) {
+                short liftblock[1024];
+                write_liftblock(*block, liftblock, 0, 64);
+                ++block;
+                short* pp = p + j;
+                const short* pl = liftblock;
+                for (int ii = 0; ii < 32; ++ii, pp += bw, pl += 32)
+                    memcpy(pp, pl, 32 * sizeof(short));
+            }
+            p += 32 * bw;
+        }
+        if (sub <= 1) {
+            iw_backward(data16.data(), iw, ih, bw, 32, 1);
+            ow = iw; oh = ih;
+            p = data16.data();
+            for (int i = 0; i < ih; ++i) {
+                signed char* row = out + size_t(i) * iw;
+                for (int j = 0; j < iw; ++j) {
+                    int x = (p[j] + iw_round) >> iw_shift;
+                    if (x < -128) x = -128; else if (x > 127) x = 127;
+                    row[j] = (signed char)x;
+                }
+                p += bw;
+            }
+            return;
+        }
+        iw_backward(data16.data(), iw, ih, bw, 32, sub);
+        ow = (iw + sub - 1) / sub;
+        oh = (ih + sub - 1) / sub;
+        for (int i = 0; i < oh; ++i) {
+            const short* rowp = data16.data() + size_t(i) * sub * bw;
+            signed char* row = out + size_t(i) * ow;
+            for (int j = 0; j < ow; ++j) {
+                int x = (rowp[size_t(j) * sub] + iw_round) >> iw_shift;
+                if (x < -128) x = -128; else if (x > 127) x = 127;
+                row[j] = (signed char)x;
+            }
+        }
+    }
 };
 
 struct IW44Decoder::Codec {
@@ -690,27 +743,92 @@ void IW44Decoder::decode_chunk(const uint8_t* d, size_t n, int max_slices) {
     cserial_ += 1;
 }
 
-void IW44Decoder::render(std::vector<uint8_t>& rgb, int& w, int& h) const {
+void IW44Decoder::render(std::vector<uint8_t>& rgb, int& w, int& h, int subsample) const {
     if (!ymap_) throw DjVuCodecError{ "IW44: nothing decoded" };
-    w = ymap_->iw;
-    h = ymap_->ih;
-    rgb.assign(size_t(w) * h * 3, 0);
-    signed char* ptr = (signed char*)rgb.data();
-    int rowsize = w * 3;
-    ymap_->image(ptr, rowsize, 3);
-    if (cbmap_ && crmap_ && crcb_delay_ >= 0) {
-        cbmap_->image(ptr + 1, rowsize, 3);
-        crmap_->image(ptr + 2, rowsize, 3);
-        iw_ycc_to_rgb(rgb.data(), w, h, rowsize);
+    if (djv_debug_enabled()) {
+        std::fprintf(stderr, "[IW44] render y=%dx%d cb=%dx%d cr=%dx%d half=%d delay=%d sub=%d\n",
+                     ymap_->iw, ymap_->ih,
+                     cbmap_ ? cbmap_->iw : 0, cbmap_ ? cbmap_->ih : 0,
+                     crmap_ ? crmap_->iw : 0, crmap_ ? crmap_->ih : 0,
+                     crcb_half_, crcb_delay_, subsample);
+    }
+    int sub = subsample < 1 ? 1 : subsample;
+    int s = 1;
+    while (s * 2 <= sub && s < 32) s <<= 1;
+    sub = s;
+    const int yw = ymap_->iw, yh = ymap_->ih;
+    const bool color = cbmap_ && crmap_ && crcb_delay_ >= 0;
+    const bool chroma_same = color && cbmap_->iw == yw && cbmap_->ih == yh;
+    // 单分辨率 + 全尺寸色度：走旧的交错写出快路径（少一遍缓冲/拷贝）。
+    if (sub == 1 && (!color || chroma_same)) {
+        w = yw;
+        h = yh;
+        rgb.assign(size_t(w) * h * 3, 0);
+        signed char* ptr = (signed char*)rgb.data();
+        const int rowsize = w * 3;
+        ymap_->image(ptr, rowsize, 3);
+        if (color) {
+            cbmap_->image(ptr + 1, rowsize, 3);
+            crmap_->image(ptr + 2, rowsize, 3);
+            iw_ycc_to_rgb(rgb.data(), w, h, rowsize);
+        } else {
+            for (size_t i = 0; i < rgb.size(); i += 3) {
+                int v = 127 - int(((signed char*)rgb.data())[i]);
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                rgb[i] = rgb[i + 1] = rgb[i + 2] = uint8_t(v);
+            }
+        }
+        return;
+    }
+    w = (yw + sub - 1) / sub;
+    h = (yh + sub - 1) / sub;
+    std::vector<signed char> ybuf(size_t(w) * h);
+    ymap_->image_scaled(ybuf.data(), w, h, sub);
+
+    if (color) {
+        int cw = 0, ch = 0;
+        std::vector<signed char> cbbuf, crbuf;
+        cbmap_->image_scaled((cbbuf.resize(size_t((cbmap_->iw + sub - 1) / sub) *
+                                           ((cbmap_->ih + sub - 1) / sub)),
+                              cbbuf.data()), cw, ch, sub);
+        crmap_->image_scaled((crbuf.resize(size_t((crmap_->iw + sub - 1) / sub) *
+                                           ((crmap_->ih + sub - 1) / sub)),
+                              crbuf.data()), cw, ch, sub);
+        rgb.assign(size_t(w) * h * 3, 0);
+        for (int i = 0; i < h; ++i) {
+            const int cy = ch > 0 ? (std::min)(ch - 1, int(int64_t(i) * ch / h)) : 0;
+            for (int j = 0; j < w; ++j) {
+                const int cx = cw > 0 ? (std::min)(cw - 1, int(int64_t(j) * cw / w)) : 0;
+                const int yv = ybuf[size_t(i) * w + j];
+                const int b = cw > 0 ? int(cbbuf[size_t(cy) * cw + cx]) : 0;
+                const int r = cw > 0 ? int(crbuf[size_t(cy) * cw + cx]) : 0;
+                const int t1 = b >> 2;
+                const int t2 = r + (r >> 1);
+                const int t3 = yv + 128 - t1;
+                uint8_t* q = rgb.data() + (size_t(i) * w + j) * 3;
+                q[0] = uint8_t(std::min(255, std::max(0, yv + 128 + t2)));
+                q[1] = uint8_t(std::min(255, std::max(0, t3 - (t2 >> 1))));
+                q[2] = uint8_t(std::min(255, std::max(0, t3 + (b << 1))));
+            }
+        }
     } else {
         // 灰度：v = 127 - y
-        for (size_t i = 0; i < rgb.size(); i += 3) {
-            int v = 127 - int(((signed char*)rgb.data())[i]);
+        rgb.assign(size_t(w) * h * 3, 0);
+        for (size_t i = 0; i < size_t(w) * h; ++i) {
+            int v = 127 - int(ybuf[i]);
             if (v < 0) v = 0;
             if (v > 255) v = 255;
-            rgb[i] = rgb[i + 1] = rgb[i + 2] = uint8_t(v);
+            uint8_t* q = rgb.data() + i * 3;
+            q[0] = q[1] = q[2] = uint8_t(v);
         }
     }
+}
+
+void IW44Decoder::source_size(int& w, int& h) const {
+    if (!ymap_) { w = h = 0; return; }
+    w = ymap_->iw;
+    h = ymap_->ih;
 }
 
 // ==================== 页面多层合成 ====================
@@ -775,7 +893,13 @@ std::vector<uint8_t> compose_page(const PageLayers& layers) {
             jb_scaled.boxes = layers.jb2->boxes;
             jb_scaled.width = w;
             jb_scaled.height = h;
+            // 仅缩放 blit 实际引用的形状：共享字典可能有数万形状，整表缩放会
+            // 把一次页面合成拖到数百 ms（实测 Modern Compiler 205ms → 个位数）。
+            std::vector<char> used(layers.jb2->shapes.size(), 0);
+            for (const JB2Blit& bl : layers.jb2->blits)
+                if (bl.shapeno < used.size()) used[bl.shapeno] = 1;
             for (size_t i = 0; i < layers.jb2->shapes.size(); ++i) {
+                if (!used[i] || !layers.jb2->shapes[i]) continue;
                 const Bits& sb = *layers.jb2->shapes[i];
                 if (sb.w <= 0 || sb.h <= 0) continue;
                 int dw = std::max(1, (int)((int64_t)sb.w * w / layers.jb2->width));
@@ -853,17 +977,43 @@ std::vector<uint8_t> compose_page(const PageLayers& layers) {
     }
 
     // 输出 RGBA（行 0 = 顶）
+    // 预计算 x→源列映射与行指针：最近邻缩放不再逐像素做 64 位除法。
+    std::vector<int> bg_xmap, fg_xmap;
+    if (!layers.bg.empty() && layers.bg_w > 0) {
+        bg_xmap.resize(static_cast<size_t>(w));
+        for (int x = 0; x < w; ++x) {
+            int fx = int(int64_t(x) * layers.bg_w / w);
+            bg_xmap[static_cast<size_t>(x)] = std::clamp(fx, 0, layers.bg_w - 1);
+        }
+    }
+    if (!layers.fg.empty() && layers.fg_w > 0) {
+        fg_xmap.resize(static_cast<size_t>(w));
+        for (int x = 0; x < w; ++x) {
+            int fx = int(int64_t(x) * layers.fg_w / w);
+            fg_xmap[static_cast<size_t>(x)] = std::clamp(fx, 0, layers.fg_w - 1);
+        }
+    }
     std::vector<uint8_t> out(size_t(w) * h * 4, 0);
     for (int ytop = 0; ytop < h; ++ytop) {
         int ybot = h - 1 - ytop;
         uint8_t* dst = out.data() + size_t(ytop) * w * 4;
         const uint8_t* maskrow = has_mask ? mask.data() + size_t(ybot) * w : nullptr;
         const int* crow = two_layer ? colidx.data() + size_t(ybot) * w : nullptr;
+        const uint8_t* bgrow = nullptr;
+        if (!layers.bg.empty() && layers.bg_h > 0) {
+            const int fy = std::clamp(int(int64_t(ybot) * layers.bg_h / h), 0, layers.bg_h - 1);
+            bgrow = layers.bg.data() + size_t(fy) * layers.bg_w * 3;
+        }
+        const uint8_t* fgrow = nullptr;
+        if (!layers.fg.empty() && layers.fg_h > 0) {
+            const int fy = std::clamp(int(int64_t(ybot) * layers.fg_h / h), 0, layers.fg_h - 1);
+            fgrow = layers.fg.data() + size_t(fy) * layers.fg_w * 3;
+        }
         for (int x = 0; x < w; ++x) {
             uint8_t r, g, b;
-            bool ink = has_mask && maskrow[x] != 0;
+            const bool ink = maskrow && maskrow[x] != 0;
             if (ink && two_layer) {
-                int ci = crow[x];
+                const int ci = crow[x];
                 if (ci >= 0 && size_t(ci) * 3 + 2 < layers.palette.size()) {
                     r = layers.palette[size_t(ci) * 3];
                     g = layers.palette[size_t(ci) * 3 + 1];
@@ -871,18 +1021,14 @@ std::vector<uint8_t> compose_page(const PageLayers& layers) {
                 } else {
                     r = g = b = 0;   // 无色墨迹 → 黑
                 }
-            } else if (ink && three_layer) {
-                uint8_t fg[3];
-                fetch_rgb2(layers.fg, layers.fg_w, layers.fg_h,
-                           x, ybot, w, h, fg);
-                r = fg[0]; g = fg[1]; b = fg[2];
+            } else if (ink && three_layer && fgrow) {
+                const uint8_t* p = fgrow + size_t(fg_xmap[size_t(x)]) * 3;
+                r = p[0]; g = p[1]; b = p[2];
             } else if (ink) {
                 r = g = b = 0;       // 仅掩码 → 黑墨
-            } else if (!layers.bg.empty()) {
-                uint8_t bg[3];
-                fetch_rgb2(layers.bg, layers.bg_w, layers.bg_h,
-                           x, ybot, w, h, bg);
-                r = bg[0]; g = bg[1]; b = bg[2];
+            } else if (bgrow) {
+                const uint8_t* p = bgrow + size_t(bg_xmap[size_t(x)]) * 3;
+                r = p[0]; g = p[1]; b = p[2];
             } else {
                 r = g = b = 255;     // 白底
             }
