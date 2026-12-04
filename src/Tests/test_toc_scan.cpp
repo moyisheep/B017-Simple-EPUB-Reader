@@ -479,6 +479,15 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                                 fname_u8(fp).c_str(), rot_pages, total, first_rot);
                 }
             }
+            if (const char* at = std::getenv("SR_TOC_HTML_AT")) {
+                const auto& spine2 = fresh.get_spine();
+                const size_t idx = static_cast<size_t>(std::strtoull(at, nullptr, 10));
+                if (idx < spine2.size()) {
+                    const std::string h = fresh.get_string(spine2[idx].href);
+                    std::printf("@@HTML chapter=%zu len=%zu\n", idx, h.size());
+                    std::printf("%s\n@@HTML-END\n", h.c_str());
+                }
+            }
             if (g_dump_html) {
                 const auto& spine2 = fresh.get_spine();
                 const size_t nh = std::getenv("SR_TOC_HTML_ALL")

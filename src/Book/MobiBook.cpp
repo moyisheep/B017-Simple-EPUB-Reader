@@ -1085,6 +1085,15 @@ namespace mobi {
         if (gt == std::string::npos || gt >= local) local = lt;
     }
 
+    // 从串尾回扫，判断是否停在未闭合的 '<' 之后（记录/章节边界劈开标签）。
+    static bool endsInsideTag(const uint8_t* p, size_t n) {
+        for (size_t i = n; i-- > 0;) {
+            if (p[i] == '>') return false;
+            if (p[i] == '<') return true;
+        }
+        return false;
+    }
+
     // 惰性章节构建：命中 LRU 零重建；否则按记录区间解压、转码、改写、包壳后入缓存。
     std::vector<uint8_t> MobiBook::buildChapterDoc(size_t chapter_idx) {
         std::lock_guard<std::recursive_mutex> lk(mtx_);
@@ -1102,6 +1111,37 @@ namespace mobi {
             if (!decompressRecord(ch.rec_first, raw) || raw.empty()) return {};
             // 混合记录（HTML + 尾部裸 CSS）：只保留 CSS 起点之前的 HTML 部分。
             if (ch.content_cut < raw.size()) raw.resize(ch.content_cut);
+            // 记录切分也会劈开 HTML 标签：上一记录停在标签内部时，本章开头的属性
+            // 残片（如 "m\">"）会被当作正文渲染；同理本章结尾的残缺标签。两侧
+            // 各修一刀：头部丢弃到首个 '>'，尾部截到最近 '<' 处。
+            size_t head_erased = 0;    // 开头的标签残片丢弃字节数（影响 filepos 映射）
+            size_t text_head_skip = 0; // 开头被丢弃的 UTF-8 残字节数
+            size_t text_prefix = 0;    // 从上一记录补入的前导字节数
+            if (!m_is_plain_text && !raw.empty()) {
+                bool head_in_tag = false;
+                if (ch.rec_first > 1) {
+                    std::vector<uint8_t> prev;
+                    if (decompressRecord(ch.rec_first - 1, prev) && !prev.empty())
+                        head_in_tag = endsInsideTag(prev.data(), prev.size());
+                }
+                if (head_in_tag) {
+                    // 残片里出现 '<' 说明不在标签内部（误判），放弃丢弃。
+                    for (size_t i = 0; i < raw.size() && i < 256; ++i) {
+                        if (raw[i] == '<') break;
+                        if (raw[i] == '>') {
+                            head_erased = i + 1;
+                            raw.erase(raw.begin(), raw.begin() + head_erased);
+                            break;
+                        }
+                    }
+                }
+                if (endsInsideTag(raw.data(), raw.size())) {
+                    size_t lt = raw.size();
+                    while (lt-- > 0)
+                        if (raw[lt] == '<') break;
+                    raw.resize(lt);
+                }
+            }
             // 记录切分可能劈开 UTF-8 多字节字符：本章以续字节开头时，从上一记录
             // 尾部取回前导字节补全；本章尾部残缺序列丢弃（由下一章开头补全）。
             // 否则 sanitizeUtf8 会在每章首尾各渲染一个 U+FFFD（显示为“?”）。
@@ -1139,6 +1179,8 @@ namespace mobi {
                     }
                 }
                 const size_t head_skip = (head_cont > 0 && joined.empty()) ? head_cont : 0;
+                text_head_skip = head_skip;
+                text_prefix = joined.size();
                 const size_t keep = raw.size() > head_skip + tail_cut
                     ? raw.size() - head_skip - tail_cut : 0;
                 joined.append(reinterpret_cast<const char*>(raw.data() + head_skip), keep);
@@ -1153,10 +1195,13 @@ namespace mobi {
             if (inj != m_toc_inject_filepos.end() && !m_is_plain_text &&
                 static_cast<size_t>(chapter_idx) < m_text_offsets.size()) {
                 const uint64_t base = m_text_offsets[static_cast<size_t>(chapter_idx)];
+                const uint64_t drop = head_erased + text_head_skip;
                 std::vector<std::pair<size_t, uint32_t>> ins;
                 for (uint32_t fp : inj->second) {
                     if (fp < base) continue;
-                    const size_t local = static_cast<size_t>(fp - base);
+                    const uint64_t lr = fp - base;
+                    const size_t local = lr >= drop
+                        ? static_cast<size_t>(lr - drop) + text_prefix : 0u;
                     if (local <= text.size()) ins.emplace_back(local, fp);
                 }
                 std::sort(ins.begin(), ins.end(),
@@ -1207,8 +1252,28 @@ namespace mobi {
                 full.append(reinterpret_cast<const char*>(raw.data()), raw.size());
             }
             const uint64_t base = m_record_cum[ch.rec_first];
-            const size_t begin = static_cast<size_t>(ch.stream_begin - base);
-            const size_t endpos = static_cast<size_t>(ch.stream_end - base);
+            size_t begin = static_cast<size_t>(ch.stream_begin - base);
+            size_t endpos = static_cast<size_t>(ch.stream_end - base);
+            if (endpos <= begin || begin >= full.size()) return {};
+            // 流坐标（filepos）同样不保证落在标签边界：与 MOBI6 记录切片一致，
+            // 头部残片跳到首个 '>' 之后，尾部残缺标签截到最近 '<'。
+            if (!m_is_plain_text) {
+                if (begin > 0 && endsInsideTag(
+                        reinterpret_cast<const uint8_t*>(full.data()), begin)) {
+                    for (size_t i = begin; i < full.size() && i < begin + 4096; ++i) {
+                        if (full[i] == '>') { begin = i + 1; break; }
+                    }
+                }
+                const size_t lim = std::min(endpos, full.size());
+                if (lim > begin && endsInsideTag(
+                        reinterpret_cast<const uint8_t*>(full.data()) + begin,
+                        lim - begin)) {
+                    size_t lt = lim;
+                    while (lt-- > begin)
+                        if (full[lt] == '<') break;
+                    endpos = lt;
+                }
+            }
             if (endpos <= begin || begin >= full.size()) return {};
             body = full.substr(begin, std::min(endpos, full.size()) - begin);
 
