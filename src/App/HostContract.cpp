@@ -213,8 +213,20 @@ void render_current_chapter() {
     if (!g_host.container) {
         g_host.container = std::make_unique<PortableContainer>(g_host.metrics.get(), g_host.target.get(), w, h);
         // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。
+        // ⚠️ 点击回调发生在 litehtml 的 on_mouse 内部；navigate_link 可能触发
+        // render_current_chapter 同步替换 g_host.doc。若在此直接调用，返回
+        // litehtml 时会继续访问已销毁的旧文档（跳转后闪退）。统一延后到事件
+        // 循环（CallAfter），确保 litehtml 调用栈退出后再重建文档。
         g_host.container->set_nav_sinks(
-            [](const std::string& url, const litehtml::element::ptr&) { navigate_link(url); },
+            [](const std::string& url, const litehtml::element::ptr&) {
+                // 必须延后：navigate_link 可能同步重建 g_host.doc，而本回调仍在
+                // litehtml on_mouse 栈内；直接调用会在返回后访问已销毁文档（跳转后闪退）。
+                if (wxTheApp) {
+                    wxTheApp->CallAfter([url] { navigate_link(url); });
+                } else {
+                    navigate_link(url);
+                }
+            },
             [](const std::string& c) { apply_cursor(c); });
         // #39-4：文档悬停预览 sink（锚点摘要 / 图片缩略 / 离开收起）。
         g_host.container->set_hover_sinks(
@@ -3826,6 +3838,62 @@ void poll_test_hooks()
             { std::ifstream f(dir + "sr_test_nav.txt"); std::getline(f, href); }
             std::filesystem::remove(dir + "sr_test_nav.txt", hookEc);
             if (!href.empty()) navigate_link(href);
+        }
+    }
+    {
+        // 冒烟钩子：合成左键点击文档中 href 含指定子串的链接（覆盖 litehtml 锚点
+        // 点击 → 导航链路；回归“点击后跳转/不崩溃”）。结果写 sr_test_clicklink_done.txt。
+        if (std::filesystem::exists(dir + "sr_test_clicklink.txt")) {
+            std::string needle;
+            { std::ifstream f(dir + "sr_test_clicklink.txt"); std::getline(f, needle); }
+            std::filesystem::remove(dir + "sr_test_clicklink.txt", hookEc);
+            if (!needle.empty() && g_host.doc && g_host.canvas) {
+                litehtml::element::ptr hit;
+                std::function<void(const litehtml::element::ptr&)> find =
+                    [&](const litehtml::element::ptr& el) {
+                    if (!el) return;
+                    const char* href = el->get_attr("href");
+                    if (!hit && href && std::string(href).find(needle) != std::string::npos)
+                        hit = el;
+                    for (const auto& c : el->children()) find(c);
+                };
+                find(g_host.doc->root());
+                if (hit) {
+                    // 内联 <a> 的 placement 可能为 0；取后代第一个有尺寸的盒子点击。
+                    litehtml::element::ptr clickable = hit;
+                    if (clickable->get_placement().width.value() <= 0 ||
+                        clickable->get_placement().height.value() <= 0) {
+                        std::function<litehtml::element::ptr(const litehtml::element::ptr&)> pick =
+                            [&](const litehtml::element::ptr& el) -> litehtml::element::ptr {
+                            if (!el) return nullptr;
+                            const auto& r = el->get_placement();
+                            if (r.width.value() > 0 && r.height.value() > 0) return el;
+                            for (const auto& c : el->children())
+                                if (auto p = pick(c)) return p;
+                            return nullptr;
+                        };
+                        for (const auto& c : clickable->children())
+                            if (auto p = pick(c)) { clickable = p; break; }
+                    }
+                    const litehtml::position pos = clickable->get_placement();
+                    const sel::ViewMapping vm = current_view_mapping();
+                    const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
+                                                             pos.y + pos.height / 2, vm);
+                    const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
+                    wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
+                    g_host.canvas->GetEventHandler()->ProcessEvent(mv);
+                    wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(at);
+                    g_host.canvas->GetEventHandler()->ProcessEvent(down);
+                    wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(at);
+                    g_host.canvas->GetEventHandler()->ProcessEvent(up);
+                    std::ofstream rf(dir + "sr_test_clicklink_done.txt", std::ios::trunc);
+                    if (rf) rf << "href=" << (hit->get_attr("href") ? hit->get_attr("href") : "")
+                               << "\n";
+                } else {
+                    std::ofstream rf(dir + "sr_test_clicklink_done.txt", std::ios::trunc);
+                    if (rf) rf << "no-hit\n";
+                }
+            }
         }
     }
     {
