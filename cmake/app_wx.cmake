@@ -79,6 +79,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/FindFullBook.cpp
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
+        src/App/TestHooks.cpp
         src/App/HostImageUtil.cpp
         ${APP_WX_COMMON_SOURCES}
         src/Core/ToolsText.cpp
@@ -110,6 +111,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/FindFullBook.cpp
             src/App/NavSelection.cpp
             src/App/HostContract.cpp
+            src/App/TestHooks.cpp
             src/App/HostImageUtil.cpp
             src/App/HostInternal.h
             src/App/HostImageUtil.h

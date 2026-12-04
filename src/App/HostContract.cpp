@@ -44,7 +44,7 @@ static std::string fs_extension_u8(const std::string& p) {
     auto u8 = fp.extension().generic_u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
-static std::string fs_parent_u8(const std::string& p) {
+std::string fs_parent_u8(const std::string& p) {
     const std::filesystem::path fp(bookutil::os_path(p));
     auto u8 = fp.parent_path().generic_u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
@@ -161,7 +161,7 @@ static void toc_lazy_fill(int ni) {
     for (int ci : n.children) toc_lazy_append(ci);
 }
 
-static void toc_lazy_materialize_all(int ni) {
+void toc_lazy_materialize_all(int ni) {
     if (ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
     toc_lazy_append(ni);
     toc_lazy_fill(ni);
@@ -236,11 +236,11 @@ static void flush_toc_state() {
 }
 
 // 文档系可见视口尺寸（文档 CSS px）：客户端 DIP / zoom。D3 单一坐标口径。
-static float viewport_w_doc() {
+float viewport_w_doc() {
     const int w = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().x) : 1;
     return std::max(1.0f, static_cast<float>(w) / std::max(0.25f, g_host.zoom));
 }
-static float viewport_h_doc() {
+float viewport_h_doc() {
     const int h = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().y) : 1;
     return std::max(1.0f, static_cast<float>(h) / std::max(0.25f, g_host.zoom));
 }
@@ -248,7 +248,7 @@ static void update_viewport_geometry();  // 定义于 sync_vscroll 之后
 
 // 分页设计 B：连续/分页正交轴（settings.toml [reading_view] continuous 为权威）。
 // 与四模式自由组合；page_mode 只是本轴向既有 pg_*/scroll 链路的镜像。
-static bool continuous_active() {
+bool continuous_active() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     return g_host.viewPrefs.continuous;
 }
@@ -263,7 +263,7 @@ static bool continuous_active() {
 // 门控限定：Single 布局 + 页族书（每 spine = 一页，非 FXL）+ 无竖排/双页修饰。
 // 流式书的单页仍沿用既有 pg_* 视口切页口径（layout_w 文档高按视口切分）。
 // ============================================================
-static bool single_page_geometry_active() {
+bool single_page_geometry_active() {
     if (!g_host.viewPrefsLoaded) reading_prefs_reload();
     if (g_host.viewPrefs.layout_mode != 0) return false;
     if (!g_host.book || g_host.homeActive) return false;
@@ -307,27 +307,27 @@ static void apply_single_page_fit() {
 
 // 文本书相邻章预排版（空闲帧执行，滚动帧不排版）。
 static void text_prefetch_neighbors();
-static float cont_next_height();           // 相邻下一章高度（文档 px），带缓存判重
+float cont_next_height();                  // 相邻下一章高度（文档 px），带缓存判重
 static float cont_prev_height();           // 相邻上一章高度
 static void paint_cont_next_page(int w, int h);  // 定义于连续页带区块（on_paint 调用）
 static void paint_cont_prev_page(int w, int h);  // 无缝连续：视口越过当前章顶部时补绘上一章底部
 static litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 static litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
-static bool continuous_handoff_eligible();
+bool continuous_handoff_eligible();
 // 连续页带（页族三页带 + 文本书三章带）统一门控。
-static bool cont_band_active() {
+bool cont_band_active() {
     return continuous_active() &&
            (single_page_geometry_active() || continuous_handoff_eligible());
 }
 // 阶段 2：全书高度索引（仅流式连续阅读）。建表/实测回投/虚拟滚动条共用。
-static bool book_metrics_active();
+bool book_metrics_active();
 static void ensure_book_metrics();
 static void book_metrics_reset_for_book(const Book* book,
                                         const std::vector<uint32_t>& chars);
 static void metrics_record_measurement(int spine, float h);
 static void metrics_measure_current();
 static void metrics_save_now();               // 高度表落盘（退出/换书）
-static void jump_to_global(double g);          // 虚拟滚动条：全局坐标 → 章内定位
+void jump_to_global(double g);                 // 虚拟滚动条：全局坐标 → 章内定位
 static int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向上
 static uint64_t metrics_typography_hash(int layoutW);
 
@@ -461,7 +461,7 @@ static std::string build_user_css(bool body_margin_zero);
 static void request_current_chapter_worker();
 static bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res);
 static void jump_to_global_impl(double g, bool refining);
-static void jump_to_ratio(double ratio);
+void jump_to_ratio(double ratio);
 static void jump_maybe_refine();
 
 class PrelayoutService {
@@ -576,7 +576,7 @@ private:
 
 
 // 页族书 Single 模式下状态栏/诊断口径：每 spine 一页 → 真实页码 ±1。
-static int current_page_number() {
+int current_page_number() {
     if (single_page_geometry_active() && g_host.book) {
         const int n = static_cast<int>(g_host.book->get_spine().size());
         return n > 0 ? std::clamp(g_host.cur_spine + 1, 1, n) : 1;
@@ -3287,7 +3287,7 @@ void sync_nav()
 // 门控：仅普通流式文本书启用；分页(paged)、FXL 固定版式、漫画/PDF 图像序列、
 //       竖排、流式双栏各走既有专用通道，衔接逻辑不介入。
 // ============================================================
-static bool continuous_handoff_eligible() {
+bool continuous_handoff_eligible() {
     if (!g_host.book || g_host.homeActive) return false;
     if (pg_is_paged()) return false;
     if (reading_comic_spread_active() || reading_fxl_spread_active() ||
@@ -3298,7 +3298,7 @@ static bool continuous_handoff_eligible() {
 
 // ---- 阶段 2：全书高度索引（BookMetrics） -----------------------------------
 // 仅流式连续阅读启用；页族书（每 spine 一页）继续用页带，不改既有滚动条口径。
-static bool book_metrics_active() {
+bool book_metrics_active() {
     return g_host.bookMetricsReady && g_host.book &&
            g_host.bookMetricsBook == g_host.book.get() &&
            continuous_active() && continuous_handoff_eligible();
@@ -4208,12 +4208,12 @@ static void jump_to_global_impl(double g, bool refining) {
     }
 }
 
-static void jump_to_global(double g) {
+void jump_to_global(double g) {
     jump_to_global_impl(g, false);
 }
 
 // 滚动条比例跳转（探针/拖动语义）：目标 = ratio × 当前最大滚动。
-static void jump_to_ratio(double ratio) {
+void jump_to_ratio(double ratio) {
     if (!book_metrics_active()) return;
     ensure_book_metrics();
     const double total = std::max(1.0, g_host.bookMetrics.total());
@@ -4987,7 +4987,7 @@ static litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
 
 // 相邻下一章高度（文档 px）；末章为 0。ensure_cont_next_doc 自带缓存判重，
 // 逐滚轮档调用只是一次指针/尺寸比对，不触发解码/排版（已预取时）。
-static float cont_next_height() {
+float cont_next_height() {
     if (!cont_band_active() || !g_host.book) return 0.0f;
     const int n = static_cast<int>(g_host.book->get_spine().size());
     if (g_host.cur_spine + 1 >= n) return 0.0f;
@@ -5612,697 +5612,23 @@ std::string current_book_format()
     return ext.empty() ? "none" : ext.substr(1);
 }
 
-// ---- moved from wx_portable_host.cpp line 5766 ----
-void poll_test_hooks()
-{
-    const std::string dir = settings_dir();
-    if (dir.empty()) return;
-    // 钩子文件清理一律走 error_code 重载：Windows 下流未关/句柄占用时删除会触发
-    // 共享违例，抛 filesystem_error；本回调在 wx 定时器线程，逃逸异常会冒泡到主循环
-    // 弹模态异常框（模态泵重入定时器叠加成栈溢出）。清理失败静默忽略即可。
-    std::error_code hookEc;
-
-    {
-        std::ifstream f(dir + "sr_test_open.txt");
-        if (f) {
-            std::string path;
-            std::getline(f, path);
-            while (!path.empty() && (path.back() == '\r' || path.back() == '\n')) path.pop_back();
-            if (!path.empty()) open_book(path);
-        }
-        f.close();
-        std::filesystem::remove(dir + "sr_test_open.txt", hookEc);
-    }
-    {
-        std::ifstream f(dir + "sr_test_switch.txt");
-        if (f) {
-            int target = -1;
-            f >> target;
-            if (target >= 0 && target < static_cast<int>(g_host.tabPaths.size()))
-                host::tabs_switch(target);
-        }
-        f.close();
-        std::filesystem::remove(dir + "sr_test_switch.txt", hookEc);
-    }
-    {
-        std::ifstream f(dir + "sr_test_close_tab.txt");
-        if (f) {
-            int target = -1;
-            f >> target;
-            if (target >= 0) host::tabs_close(target);
-        }
-        f.close();
-        std::filesystem::remove(dir + "sr_test_close_tab.txt", hookEc);
-    }
-    {
-        if (std::filesystem::exists(dir + "sr_test_snapshot.txt")) {
-            write_test_snapshot();
-            std::filesystem::remove(dir + "sr_test_snapshot.txt", hookEc);
-        }
-    }
-    // P5 冒烟钩子：统计对话框 / 偏好对话框 / 无头 CSV 落盘（独立 SR_SETTINGS_DIR 隔离）。
-    {
-        if (std::filesystem::exists(dir + "sr_test_stats.txt")) {
-            int statsPage = 0;
-            { std::ifstream f(dir + "sr_test_stats.txt"); if (f) f >> statsPage; }
-            std::filesystem::remove(dir + "sr_test_stats.txt", hookEc);
-            show_stats_dialog(statsPage);
-        }
-    }
-    {
-        if (std::filesystem::exists(dir + "sr_test_prefs.txt")) {
-            int prefsPage = 0;
-            { std::ifstream f(dir + "sr_test_prefs.txt"); if (f) f >> prefsPage; }
-            std::filesystem::remove(dir + "sr_test_prefs.txt", hookEc);
-            show_preferences_dialog(prefsPage);
-        }
-    }
-    {
-        // B8 冒烟钩子：字体族对话框（独立 SR_SETTINGS_DIR 隔离，不触达真实设置库）。
-        if (std::filesystem::exists(dir + "sr_test_font.txt")) {
-            std::filesystem::remove(dir + "sr_test_font.txt", hookEc);
-            show_font_dialog();
-        }
-    }
-    {
-        // v2 冒烟钩子：查找条 / 图片窗（独立 SR_SETTINGS_DIR 隔离）。
-        // 文件首行可选为查询词：预填并立即执行，便于无头/采帧验证浮层命中列表。
-        if (std::filesystem::exists(dir + "sr_test_find.txt")) {
-            std::string findQuery;
-            { std::ifstream f(dir + "sr_test_find.txt"); std::getline(f, findQuery); }
-            std::filesystem::remove(dir + "sr_test_find.txt", hookEc);
-            g_host.findKeepOpen = true;  // 采帧通道：浮层保持可见，不随失焦收起
-            open_find_bar();
-            if (!findQuery.empty() && g_host.findText) {
-                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
-                run_find_impl();
-            }
-        }
-    }
-    {
-        // A1-1 冒烟钩子：全书搜索浮层（独立 SR_SETTINGS_DIR 隔离）。
-        // 文件首行可选查询词：预填并立即跨章扫描，供无头/采帧验证结果列表。
-        if (std::filesystem::exists(dir + "sr_test_find_full.txt")) {
-            std::ifstream f(dir + "sr_test_find_full.txt");
-            std::string findQuery, second;
-            std::getline(f, findQuery);
-            std::getline(f, second);
-            f.close();  // Windows：先关流再删，避免共享违例导致钩子残留重复触发
-            std::filesystem::remove(dir + "sr_test_find_full.txt", hookEc);
-            g_host.findKeepOpen = true;
-            g_host.fbsAutoJump = second.find("jump") != std::string::npos;
-            open_find_full();
-            if (!findQuery.empty() && g_host.findText) {
-                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
-                run_find_impl();  // 显式触发：SetValue 在控件未 realize 时可能不发 TEXT
-            }
-        }
-    }
-    {
-        if (std::filesystem::exists(dir + "sr_test_image.txt")) {
-            std::filesystem::remove(dir + "sr_test_image.txt", hookEc);
-            show_image_dialog();
-        }
-    }
-    {
-        if (std::filesystem::exists(dir + "sr_test_csv.txt")) {
-            std::filesystem::remove(dir + "sr_test_csv.txt", hookEc);
-            StatsData sd;
-            stats_load(sd);
-            const stats_csv::Report rep = build_csv_report(sd);
-            const std::string csv = stats_csv::build_report(rep);
-            FILE* fp = plat::fopen_utf8(dir + "smoke_export.csv", "wb");
-            if (fp) {
-                std::fwrite(csv.data(), 1, csv.size(), fp);
-                std::fclose(fp);
-            }
-        }
-    }
-    {
-        // L1-b 冒烟钩子：触发书内链接导航（href 单行），供无头采帧验证锚跳转后帧。
-        if (std::filesystem::exists(dir + "sr_test_nav.txt")) {
-            std::string href;
-            { std::ifstream f(dir + "sr_test_nav.txt"); std::getline(f, href); }
-            std::filesystem::remove(dir + "sr_test_nav.txt", hookEc);
-            if (!href.empty()) navigate_link(href);
-        }
-    }
-    {
-        // 冒烟钩子：合成滚轮滚动（首行步数、次行每步 dy），每步 wxYield 让
-        // 预取/绘制按真实事件循环推进；结果写 sr_test_scroll_done.txt。
-        if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
-            int steps = 10;
-            int dy = 200;
-            {
-                std::ifstream f(dir + "sr_test_scroll.txt");
-                if (f) { f >> steps >> dy; }
-            }
-            std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
-            const bool noYield = std::getenv("SR_SCROLL_NOYIELD") != nullptr;
-            for (int i = 0; i < steps; ++i) {
-                scroll_by(dy);
-                if (!noYield && wxTheApp) wxTheApp->Yield(true);
-            }
-            std::ofstream rf(dir + "sr_test_scroll_done.txt", std::ios::trunc);
-            if (rf) {
-                rf << "spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h
-                   << " next_h=" << cont_next_height()
-                   << " cont=" << (continuous_active() ? 1 : 0)
-                   << " elig=" << (continuous_handoff_eligible() ? 1 : 0)
-                   << " band=" << (cont_band_active() ? 1 : 0)
-                   << " n=" << (g_host.book
-                       ? static_cast<int>(g_host.book->get_spine().size()) : 0)
-                   << " metrics=" << (book_metrics_active() ? 1 : 0)
-                   << " total=" << (book_metrics_active()
-                       ? g_host.bookMetrics.total() : 0.0)
-                   << " prefix=" << (book_metrics_active()
-                       ? g_host.bookMetrics.prefix(g_host.cur_spine) : 0.0)
-                   << " prep=" << gPrepChapters.size()
-                   << " uiL=" << g_uiLayoutCount.load(std::memory_order_relaxed)
-                   << " wkL=" << g_workerLayoutCount.load(std::memory_order_relaxed)
-                   << "\n";
-            }
-        }
-    }
-    {
-        // 阶段 4 冒烟钩子：字号/版宽变化触发整章重排（worker 路径验证）。
-        for (const char* name : {"sr_test_fontsize.txt", "sr_test_docwidth.txt"}) {
-            if (!std::filesystem::exists(dir + name)) continue;
-            int val = 0;
-            { std::ifstream f(dir + name); f >> val; }
-            std::filesystem::remove(dir + name, hookEc);
-            if (std::strcmp(name, "sr_test_fontsize.txt") == 0)
-                g_cfg.font_size = std::clamp(val, 8, 72);
-            else
-                g_cfg.document_width = std::clamp(val, 200, 4000);
-            render_current_chapter();
-            for (int i = 0; i < 500 && g_plCurrentPending && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            std::ofstream rf(dir + "sr_test_relayout_done.txt", std::ios::trunc);
-            if (rf) {
-                rf << "font=" << g_cfg.font_size
-                   << " width=" << g_cfg.document_width
-                   << " spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h
-                   << " pending=" << (g_plCurrentPending ? 1 : 0)
-                   << " uiL=" << g_uiLayoutCount.load(std::memory_order_relaxed)
-                   << " wkL=" << g_workerLayoutCount.load(std::memory_order_relaxed)
-                   << "\n";
-            }
-        }
-    }
-    {
-        // 阶段 4 冒烟钩子：当前章纯文本落盘（验证 worker JS/Math 预处理产物）。
-        if (std::filesystem::exists(dir + "sr_test_plain.txt")) {
-            std::filesystem::remove(dir + "sr_test_plain.txt", hookEc);
-            std::ofstream rf(dir + "sr_test_plain_out.txt", std::ios::trunc);
-            if (rf) {
-                rf << "spine=" << g_host.cur_spine
-                   << " size=" << g_host.chapterPlain.size() << "\n";
-                rf.write(g_host.chapterPlain.data(),
-                         static_cast<std::streamsize>(g_host.chapterPlain.size()));
-            }
-        }
-    }
-    {
-        // 阶段 2 冒烟钩子：按全书虚拟坐标 g 跳转（滚动条拖拽/直达章）。
-        if (std::filesystem::exists(dir + "sr_test_jump.txt")) {
-            std::string token;
-            { std::ifstream f(dir + "sr_test_jump.txt"); f >> token; }
-            std::filesystem::remove(dir + "sr_test_jump.txt", hookEc);
-            const bool percent = !token.empty() && token.back() == '%';
-            const double val = token.empty() ? 0.0
-                : std::atof((percent ? token.substr(0, token.size() - 1) : token).c_str());
-            if (percent) jump_to_ratio(val / 100.0);
-            else jump_to_global(val);
-            // 异步远跳：让 worker 回投/采纳在钩子内完成，便于无头断言（最多 ~5s）。
-            for (int i = 0; i < 500 && g_plJumpPending && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            // 比例校正可能在采纳回调内继续排队下一跳：等到稳定或尝试耗尽。
-            for (int i = 0; i < 500 && (g_plJumpPending || g_plJumpAttempts > 0) && wxTheApp; ++i) {
-                const int before = g_plJumpAttempts;
-                wxTheApp->Yield(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                if (g_plJumpAttempts == before && !g_plJumpPending) break;
-            }
-            std::ofstream rf(dir + "sr_test_jump_done.txt", std::ios::trunc);
-            if (rf) {
-                rf << "spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h
-                   << " metrics=" << (book_metrics_active() ? 1 : 0)
-                   << " total=" << g_host.bookMetrics.total()
-                   << " prefix=" << g_host.bookMetrics.prefix(g_host.cur_spine)
-                   << " height=" << g_host.bookMetrics.height(g_host.cur_spine)
-                   << " state=" << static_cast<int>(
-                       g_host.bookMetrics.chapter(g_host.cur_spine).state)
-                   << " range=" << (g_host.vscroll ? g_host.vscroll->GetRange() : 0)
-                   << " thumb=" << (g_host.vscroll ? g_host.vscroll->GetThumbPosition() : 0)
-                   << " pending=" << (g_plJumpPending ? 1 : 0)
-                   << " uiL=" << g_uiLayoutCount.load(std::memory_order_relaxed)
-                   << " wkL=" << g_workerLayoutCount.load(std::memory_order_relaxed)
-                   << "\n";
-            }
-        }
-    }
-    {
-        // 冒烟钩子：合成左键点击文档中 href 含指定子串的链接（覆盖 litehtml 锚点
-        // 点击 → 导航链路；回归“点击后跳转/不崩溃”）。结果写 sr_test_clicklink_done.txt。
-        if (std::filesystem::exists(dir + "sr_test_clicklink.txt")) {
-            std::string needle;
-            { std::ifstream f(dir + "sr_test_clicklink.txt"); std::getline(f, needle); }
-            std::filesystem::remove(dir + "sr_test_clicklink.txt", hookEc);
-            if (!needle.empty() && g_host.doc && g_host.canvas) {
-                litehtml::element::ptr hit;
-                std::function<void(const litehtml::element::ptr&)> find =
-                    [&](const litehtml::element::ptr& el) {
-                    if (!el) return;
-                    const char* href = el->get_attr("href");
-                    if (!hit && href && std::string(href).find(needle) != std::string::npos)
-                        hit = el;
-                    for (const auto& c : el->children()) find(c);
-                };
-                find(g_host.doc->root());
-                if (hit) {
-                    // 内联 <a> 的 placement 可能为 0；取后代第一个有尺寸的盒子点击。
-                    litehtml::element::ptr clickable = hit;
-                    if (clickable->get_placement().width.value() <= 0 ||
-                        clickable->get_placement().height.value() <= 0) {
-                        std::function<litehtml::element::ptr(const litehtml::element::ptr&)> pick =
-                            [&](const litehtml::element::ptr& el) -> litehtml::element::ptr {
-                            if (!el) return nullptr;
-                            const auto& r = el->get_placement();
-                            if (r.width.value() > 0 && r.height.value() > 0) return el;
-                            for (const auto& c : el->children())
-                                if (auto p = pick(c)) return p;
-                            return nullptr;
-                        };
-                        for (const auto& c : clickable->children())
-                            if (auto p = pick(c)) { clickable = p; break; }
-                    }
-                    const litehtml::position pos = clickable->get_placement();
-                    const sel::ViewMapping vm = current_view_mapping();
-                    const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
-                                                             pos.y + pos.height / 2, vm);
-                    const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
-                    wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
-                    g_host.canvas->GetEventHandler()->ProcessEvent(mv);
-                    wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(at);
-                    g_host.canvas->GetEventHandler()->ProcessEvent(down);
-                    wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(at);
-                    g_host.canvas->GetEventHandler()->ProcessEvent(up);
-                    std::ofstream rf(dir + "sr_test_clicklink_done.txt", std::ios::trunc);
-                    if (rf) rf << "href=" << (hit->get_attr("href") ? hit->get_attr("href") : "")
-                               << "\n";
-                } else {
-                    std::ofstream rf(dir + "sr_test_clicklink_done.txt", std::ios::trunc);
-                    if (rf) rf << "no-hit\n";
-                }
-            }
-        }
-    }
-    {
-        // L1-b 冒烟钩子：合成选区（四个客户区逻辑坐标 x1 y1 x2 y2），供无头采帧验证高亮叠加。
-        if (std::filesystem::exists(dir + "sr_test_select.txt")) {
-            float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-            { std::ifstream f(dir + "sr_test_select.txt"); if (f) f >> x1 >> y1 >> x2 >> y2; }
-            std::filesystem::remove(dir + "sr_test_select.txt", hookEc);
-            sel::ViewMapping vm{ g_host.zoom, g_host.offset_x_doc, g_host.scroll_y };
-            g_host.selection.begin(sel::client_to_doc(x1, y1, vm));
-            g_host.selection.update(sel::client_to_doc(x2, y2, vm));
-            g_host.selection.end();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
-        }
-    }
-    {
-        // 取证钩子：在画布中心投递右键事件，弹起上下文菜单（与用户右键同一绑定链路）。
-        if (std::filesystem::exists(dir + "sr_test_rightclick.txt")) {
-            std::filesystem::remove(dir + "sr_test_rightclick.txt", hookEc);
-            if (g_host.canvas) {
-                wxMouseEvent ev(wxEVT_RIGHT_DOWN);
-                const int cw = g_host.canvas->GetClientSize().x;
-                const int ch = g_host.canvas->GetClientSize().y;
-                ev.SetPosition(wxPoint(std::max(20, cw / 2), std::max(20, ch / 2)));
-                g_host.canvas->GetEventHandler()->ProcessEvent(ev);
-            }
-        }
-    }
-    {
-        // L1-b 冒烟钩子：触发复制并把选区文本落盘，供逐字一致断言。
-        if (std::filesystem::exists(dir + "sr_test_copy.txt")) {
-            std::filesystem::remove(dir + "sr_test_copy.txt", hookEc);
-            copy_selection_impl();
-            FILE* fp = plat::fopen_utf8(dir + "sr_test_copied.txt", "wb");
-            if (fp) {
-                std::fwrite(g_host.copiedText.data(), 1, g_host.copiedText.size(), fp);
-                std::fclose(fp);
-            }
-        }
-    }
-    {
-        // 取证钩子：滚动指定像素 dy（与滚轮/方向键同一 scroll_by 链路）。
-        if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
-            int dy = 0;
-            { std::ifstream f(dir + "sr_test_scroll.txt"); if (f) f >> dy; }
-            std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
-            scroll_by(dy);
-        }
-    }
-    {
-        // 取证钩子：翻页 delta（与 PgUp/PgDn/分页滚轮同一 page_delta 链路）。
-        if (std::filesystem::exists(dir + "sr_test_page.txt")) {
-            int delta = 0;
-            { std::ifstream f(dir + "sr_test_page.txt"); if (f) f >> delta; }
-            std::filesystem::remove(dir + "sr_test_page.txt", hookEc);
-            page_delta(delta);
-        }
-    }
-    {
-        // G6/G7 冒烟钩子：F6 双页总开关（与菜单同一 toggle 链路）。
-        if (std::filesystem::exists(dir + "sr_test_two_page.txt")) {
-            std::filesystem::remove(dir + "sr_test_two_page.txt", hookEc);
-            reading_toggle_two_page();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
-        }
-    }
-    {
-        // D5 无头钩子：连续滚动(0)/分页(1) 模式切换，走与菜单 Ctrl+P 同一命令链路。
-        int targetMode = -1;
-        if (std::filesystem::exists(dir + "sr_test_pagemode.txt")) {
-            { std::ifstream f(dir + "sr_test_pagemode.txt"); if (f) f >> targetMode; }
-            std::filesystem::remove(dir + "sr_test_pagemode.txt", hookEc);
-            if (targetMode >= 0 && g_cfg.page_mode != targetMode)
-                cmds::execute(cmds::Cmd::ViewPaged);
-        }
-        // 分页设计 B：continuous 正交轴无头钩子（0=分页 / 1=连续），
-        // 走与菜单 5135 / Ctrl+K 同一 setter 链路，供端到端像素取证。
-        int targetContinuous = -1;
-        if (std::filesystem::exists(dir + "sr_test_continuous.txt")) {
-            { std::ifstream f(dir + "sr_test_continuous.txt"); if (f) f >> targetContinuous; }
-            std::filesystem::remove(dir + "sr_test_continuous.txt", hookEc);
-            if (targetContinuous >= 0) reading_set_continuous(targetContinuous != 0);
-        }
-    }
-    {
-        // G7 冒烟钩子：回主页（清书/选区/扫描，验证无残留位图）。
-        if (std::filesystem::exists(dir + "sr_test_home.txt")) {
-            std::filesystem::remove(dir + "sr_test_home.txt", hookEc);
-            show_homepage();
-        }
-    }
-    {
-        // G7 冒烟钩子：F5 FXL 双页联动开关。
-        if (std::filesystem::exists(dir + "sr_test_fxl_dual.txt")) {
-            std::filesystem::remove(dir + "sr_test_fxl_dual.txt", hookEc);
-            reading_toggle_fxl_dual();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
-        }
-    }
-    {
-        // 取证钩子：缩放倍率因子（与滚轮缩放同一 zoom_delta 链路）。
-        if (std::filesystem::exists(dir + "sr_test_zoom.txt")) {
-            float factor = 1.0f;
-            { std::ifstream f(dir + "sr_test_zoom.txt"); if (f) f >> factor; }
-            std::filesystem::remove(dir + "sr_test_zoom.txt", hookEc);
-            if (factor > 0.0f) zoom_delta(factor);
-            if (g_host.canvas) g_host.canvas->Refresh(false);
-        }
-    }
-    {
-        // 目录树取证钩子：转储 TOC 树（depth|spine|label 每行一项），
-        // 验证页族书（DjVu NAVM / PDF 书签 / 漫画标题）toc 树构建与跳转映射。
-        if (std::filesystem::exists(dir + "sr_test_toc.txt")) {
-            std::filesystem::remove(dir + "sr_test_toc.txt", hookEc);
-            std::ofstream f(dir + "sr_test_toc_dump.txt");
-            if (f && g_host.toc) {
-                // A3：懒模型先补齐全树，保持取证转储与旧版一致。
-                if (g_tocLazy.active)
-                    for (int ri : g_tocLazy.roots) toc_lazy_materialize_all(ri);
-                std::function<void(wxTreeItemId, int)> walk =
-                    [&](wxTreeItemId item, int depth) {
-                    wxTreeItemIdValue cookie;
-                    for (wxTreeItemId ch = g_host.toc->GetFirstChild(item, cookie);
-                         ch.IsOk(); ch = g_host.toc->GetNextChild(item, cookie)) {
-                        int sid = -1;
-                        if (auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch)))
-                            sid = d->spine_idx;
-                        f << depth << "|" << sid << "|"
-                          << std::string(g_host.toc->GetItemText(ch).utf8_str()) << "\n";
-                        walk(ch, depth + 1);
-                    }
-                };
-                walk(g_host.toc->GetRootItem(), 0);
-                f << "tocIds=" << g_host.tocIds.size()
-                  << " tocBySpine=" << g_host.tocBySpine.size() << "\n";
-            }
-        }
-    }
-    {
-        // B3 冒烟钩子：按标题子串点击目录项，验证同章多条目落到真实锚点。
-        if (std::filesystem::exists(dir + "sr_test_toc_click.txt")) {
-            std::string needle;
-            { std::ifstream f(dir + "sr_test_toc_click.txt"); std::getline(f, needle); }
-            while (!needle.empty() && (needle.back() == '\r' || needle.back() == '\n'))
-                needle.pop_back();
-            std::filesystem::remove(dir + "sr_test_toc_click.txt", hookEc);
-            std::ofstream rf(dir + "sr_test_toc_click_result.txt", std::ios::trunc);
-            int matched = 0;
-            if (g_host.toc && !needle.empty()) {
-                if (g_tocLazy.active)
-                    for (int ri : g_tocLazy.roots) toc_lazy_materialize_all(ri);
-                wxTreeItemId found;
-                std::function<void(wxTreeItemId)> find = [&](wxTreeItemId item) {
-                    if (found.IsOk()) return;
-                    wxTreeItemIdValue cookie;
-                    for (wxTreeItemId ch = g_host.toc->GetFirstChild(item, cookie);
-                         ch.IsOk() && !found.IsOk();
-                         ch = g_host.toc->GetNextChild(item, cookie)) {
-                        auto* d = dynamic_cast<TocItemData*>(
-                            g_host.toc->GetItemData(ch));
-                        if (d && !d->dummy) {
-                            const std::string label(
-                                g_host.toc->GetItemText(ch).utf8_str());
-                            if (label.find(needle) != std::string::npos) {
-                                found = ch;
-                                return;
-                            }
-                        }
-                        find(ch);
-                    }
-                };
-                find(g_host.toc->GetRootItem());
-                if (found.IsOk()) {
-                    matched = 1;
-                    g_host.suppressTocEvent = false;
-                    g_host.toc->UnselectAll();
-                    g_host.toc->SelectItem(found);
-                    g_host.toc->EnsureVisible(found);
-                    // 连续模式走 worker 采纳：等 pendingFragment 落地再取证。
-                    for (int i = 0;
-                         i < 300 && !g_host.pendingFragment.empty() && wxTheApp; ++i) {
-                        wxTheApp->Yield(true);
-                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                    }
-                }
-            }
-            if (rf)
-                rf << "matched=" << matched
-                   << " spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h << "\n";
-        }
-    }
-    {
-        // 取证钩子：转储状态栏显隐判定与标签内容（诊断状态栏/页码不可见）。
-        if (std::filesystem::exists(dir + "sr_test_status.txt")) {
-            std::filesystem::remove(dir + "sr_test_status.txt", hookEc);
-            std::ofstream f(dir + "sr_test_status_dump.txt");
-            if (f) {
-                f << "displayStatusBar=" << g_cfg.displayStatusBar
-                  << " anyField=" << statusbar_any_field_visible()
-                  << " rowShown=" << (g_host.statusRow ? g_host.statusRow->IsShown() : -1)
-                  << " chapter=[" << (g_host.statusChapter ? std::string(g_host.statusChapter->GetLabel().utf8_str()) : "") << "]"
-                  << " meta=[" << (g_host.statusMeta ? std::string(g_host.statusMeta->GetLabel().utf8_str()) : "") << "]"
-                  << " doc_h=" << g_host.doc_h
-                  << " pageMode=" << g_cfg.page_mode
-                  << " layoutMode=" << g_host.viewPrefs.layout_mode   // A5：页布局四模式 0..3
-                  << " two_page=" << g_host.viewPrefs.two_page
-                  << " fxl_dual=" << g_host.viewPrefs.fxl_dual
-                  << " vertical=" << g_host.viewPrefs.vertical
-                  << " vertFont=" << g_host.verticalFont
-                  << " book=" << (g_host.book ? 1 : 0)
-                  << " paged=" << (g_host.book ? g_host.book->is_paged() : -1)
-                  << " fxl=" << (g_host.book ? g_host.book->is_fxl() : -1)
-                  << " flowActive=" << reading_flow_spread_active()
-                  << " comicActive=" << reading_comic_spread_active()
-                  << " fxlActive=" << reading_fxl_spread_active()
-                  << " layoutW=" << (g_host.container ? g_host.container->layout_width() : -1)
-                  << " canvasW=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : -1)
-                  << " availW=" << static_cast<int>(viewport_w_doc())
-                  << " offX=" << static_cast<int>(g_host.offset_x_doc)
-                  << " zoom=" << g_host.zoom
-                  << " vhDoc=" << viewport_h_doc()
-                  << " pgCur=" << (pg_is_paged() ? pg_current_page() : -1)
-                  << " pgTotal=" << (pg_is_paged() ? pg_page_count() : -1)
-                  << " pgNo=" << (pg_is_paged() ? current_page_number() : -1)
-                  << " continuous=" << (continuous_active() ? 1 : 0)
-                  << " singleGeom=" << (single_page_geometry_active() ? 1 : 0)
-                  << " offY=" << g_host.offset_y_doc
-                  << " contNextSpine=" << g_host.contNextSpine
-                  << " contNextH=" << g_host.contNextHeight
-                  << " maxScroll=" << std::max(0.0f, g_host.doc_h - viewport_h_doc())
-                  << " scrollY=" << g_host.scroll_y
-                  << " zoomCalls=" << gZoomPerf.calls
-                  << " zoomAvgUs=" << (gZoomPerf.calls ? gZoomPerf.totalUs / gZoomPerf.calls : 0)
-                  << " zoomMaxUs=" << gZoomPerf.maxUs
-                  << " themeMode=" << g_cfg.theme_mode << " themeId=" << g_cfg.theme_id
-                  << " curId=" << theme::id()
-                  << " cbg=[" << g_cfg.custom_bg << "] cfg=[" << g_cfg.custom_fg
-                  << "] cac=[" << g_cfg.custom_accent << "]"
-                  << " dataDir=[" << resolve_data_dir()
-                  << "] dataDirCfg=[" << g_cfg.data_dir << "]";
-            }
-            // D2：最近面包屑尾部，核查缩放 burst 期间是否出现文档重建（render crumb）。
-            {
-                auto ring = obs::crumb_snapshot();
-                std::ofstream cf(dir + "sr_test_crumbs.txt");
-                for (const auto& l : ring) cf << l << '\n';
-            }
-        }
-    }
-    {
-        // 首页无头取证：离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
-        // 钩子文件首行 = 输出文件名（存 smoke/shots/）；另可转储合成后首页 HTML 做元素断言。
-        if (std::filesystem::exists(dir + "sr_test_home_png.txt")) {
-            std::string name;
-            { std::ifstream f(dir + "sr_test_home_png.txt"); std::getline(f, name); }
-            std::filesystem::remove(dir + "sr_test_home_png.txt", hookEc);
-            if (g_host.target && !name.empty()) {
-                while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
-                std::string d = dir;
-                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
-                const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.target->save_png(out);
-                std::ofstream rd(dir + "sr_test_home_png_result.txt", std::ios::trunc);
-                if (rd) {
-                    rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.target->width()
-                       << " h=" << g_host.target->height()
-                       << " rgba=" << g_host.target->rgba().size()
-                       << " out=" << out;
-                }
-            }
-        }
-        if (std::filesystem::exists(dir + "sr_test_home_html.txt")) {
-            std::filesystem::remove(dir + "sr_test_home_html.txt", hookEc);
-            std::ofstream f(dir + "sr_test_home_dump.html", std::ios::binary);
-            if (f) { const std::string html = compose_homepage_html(); f.write(html.data(), static_cast<std::streamsize>(html.size())); }
-        }
-        // 阅读器正文无头取证：共享离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
-        // 钩子文件首行 = 输出文件名（存 smoke/shots/）；仅书已加载时出帧。
-        if (std::filesystem::exists(dir + "sr_test_reader_png.txt")) {
-            std::string name;
-            { std::ifstream f(dir + "sr_test_reader_png.txt"); std::getline(f, name); }
-            std::filesystem::remove(dir + "sr_test_reader_png.txt", hookEc);
-            if (g_host.book && g_host.target && !name.empty()) {
-                while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
-                std::string d = dir;
-                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
-                const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.target->save_png(out);
-                std::ofstream rd(dir + "sr_test_reader_png_result.txt", std::ios::trunc);
-                if (rd) {
-                    rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.target->width()
-                       << " h=" << g_host.target->height()
-                       << " rgba=" << g_host.target->rgba().size()
-                       << " out=" << out;
-                }
-            }
-        }
-        // 目录栏无头取证：原生 wxTreeCtrl 离屏 ClientDC Blit 落 PNG（非屏幕拷贝、无输入注入）。
-        if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
-            std::string name;
-            { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
-            std::filesystem::remove(dir + "sr_test_toc_png.txt", hookEc);
-            if (g_host.toc && !name.empty()) {
-                while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
-                std::string d = dir;
-                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
-                const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const wxSize sz = g_host.toc->GetClientSize();
-                g_host.toc->Refresh(false);
-                g_host.toc->Update();
-                wxTheApp->Yield(true);
-                wxBitmap bmp(sz);
-                wxMemoryDC mem;
-                mem.SelectObject(bmp);
-                // 原生 wxTreeCtrl 不走 Skia；ClientDC Blit 只抓到选中行。改用 Win32
-                // PrintWindow 强制控件把客户区绘制到离屏 DC（非屏幕拷贝、无输入注入）。
-                bool printed = false;
-#ifdef __WXMSW__
-                {
-                    HDC hdc = mem.GetHDC();
-                    HWND hwnd = g_host.toc->GetHWND();
-                    // SysTreeView32 仅客户区标志不画非选中行；PW_RENDERFULLCONTENT 强制全内容离屏绘制。
-                    const UINT pwFlags = PW_CLIENTONLY | 0x00000002 /*PW_RENDERFULLCONTENT*/;
-                    if (hwnd && hdc) printed = (::PrintWindow(hwnd, hdc, pwFlags) != 0);
-                }
-#else
-                wxClientDC tdc(g_host.toc);
-                mem.Blit(wxPoint(0, 0), sz, &tdc, wxPoint(0, 0));
-                printed = true;
-#endif
-                mem.SelectObject(wxNullBitmap);
-                const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
-                std::ofstream rd(dir + "sr_test_toc_png_result.txt", std::ios::trunc);
-                if (rd) {
-                    rd << "ok=" << (ok ? 1 : 0) << " paint=" << (printed ? 1 : 0)
-                       << " w=" << sz.x << " h=" << sz.y
-                       << " items=" << g_host.tocIds.size() << " out=" << out;
-                }
-            }
-        }
-    }
-    {
-        // L1-b 补丁冒烟钩子：走与 Esc 键相同的清除路径（清空选区 + 重绘）。
-        if (std::filesystem::exists(dir + "sr_test_esc.txt")) {
-            std::filesystem::remove(dir + "sr_test_esc.txt", hookEc);
-            esc_clear_selection();
-        }
-    }
-    {
-        // A1-2 冒烟钩子：命令面板浮层（独立 SR_SETTINGS_DIR 隔离）。
-        // 文件首行可选为过滤词：预填并刷新结果列表；采帧期间禁用失焦自动收起。
-        if (std::filesystem::exists(dir + "sr_test_palette.txt")) {
-            std::string query;
-            { std::ifstream f(dir + "sr_test_palette.txt"); std::getline(f, query); }
-            std::filesystem::remove(dir + "sr_test_palette.txt", hookEc);
-            g_host.paletteKeepOpen = true;
-            open_palette();
-            if (!query.empty() && g_host.paletteText) {
-                g_host.paletteText->SetValue(wxString::FromUTF8(query));
-                refresh_palette_rows();
-            }
-        }
-    }
-    {
-        // 可观测性批取证钩子：主动触发一次访问违例，走崩溃保全过滤器落 dmp + meta。
-        // 仅测试钩子通道使用；release 下 volatile 阻止空指针写被优化消除。
-        if (std::filesystem::exists(dir + "sr_test_crash.txt")) {
-            std::filesystem::remove(dir + "sr_test_crash.txt", hookEc);
-            obs::crumb("test", "forced crash via sr_test_crash.txt");
-            volatile int* bad = nullptr;
-            *bad = 0x29;
-        }
-    }
+// C1：test_hooks 模块只读访问器（定义留在此 TU，钩子模块只依赖中性签名）。
+size_t prep_chapter_count() { return gPrepChapters.size(); }
+int ui_layout_count() {
+    return g_uiLayoutCount.load(std::memory_order_relaxed);
+}
+int worker_layout_count() {
+    return g_workerLayoutCount.load(std::memory_order_relaxed);
+}
+bool pl_current_pending() { return g_plCurrentPending; }
+bool pl_jump_pending() { return g_plJumpPending; }
+int pl_jump_attempts() { return g_plJumpAttempts; }
+bool toc_lazy_active() { return g_tocLazy.active; }
+void toc_lazy_roots(std::vector<int>& out) { out = g_tocLazy.roots; }
+void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
+    calls = gZoomPerf.calls;
+    totalUs = gZoomPerf.totalUs;
+    maxUs = gZoomPerf.maxUs;
 }
 
 } // namespace ui_portable
