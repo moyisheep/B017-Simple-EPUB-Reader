@@ -505,6 +505,11 @@ void render_current_chapter() {
     paged_prefetch_neighbors();
     // 文本书：空闲帧预排版 ±1 章，滚动跨章只做指针晋升，不在滚动帧排版。
     text_prefetch_neighbors();
+    // 阶段 12：分页文本书 ±1 章 worker 预排版，翻章命中即零排版采纳。
+    if (paged_text_prefetch_active()) {
+        prelayout_submit_spine(g_host.cur_spine + 1, false);
+        prelayout_submit_spine(g_host.cur_spine - 1, false);
+    }
     reading_features_sync();   // E1：开书/换章/重排后同步 F8 定时器与视图偏好
 }
 
@@ -2141,6 +2146,19 @@ bool continuous_handoff_eligible() {
     return true;
 }
 
+// 阶段 12：分页模式文本书——相邻章可 worker 预排版，翻章命中零 UI 排版。
+// 页族书/FXL/竖排不适用（页图像解码与版式 fit 各有专用通道）。
+bool paged_text_prefetch_active() {
+    if (!g_host.book || g_host.homeActive) return false;
+    if (!g_host.viewPrefsLoaded) reading_prefs_reload();
+    if (g_host.viewPrefs.continuous) return false;
+    if (!pg_is_paged()) return false;
+    if (g_host.book->is_paged() || g_host.book->is_fxl()) return false;
+    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
+        reading_vertical_active()) return false;
+    return true;
+}
+
 // ---- 阶段 2：全书高度索引（BookMetrics） -----------------------------------
 // 仅流式连续阅读启用；页族书（每 spine 一页）继续用页带，不改既有滚动条口径。
 bool book_metrics_active() {
@@ -2957,14 +2975,15 @@ void page_delta(int delta) {
         if (crossable && delta > 0 && (target >= pages || atEnd) && g_host.cur_spine + 1 < n) {
             g_host.cur_spine++;
             g_host.verticalScrollX = 0.0f;
-            render_current_chapter();
+            // 阶段 12：命中预排版文档零 UI 排版采纳，未命中同步排版兜底。
+            if (!prelayout_try_adopt_paged(g_host.cur_spine)) render_current_chapter();
             pg_goto_page(0);                     // 下一章第 1 页（含 recorder/sync_nav）
             return;
         }
         if (crossable && delta < 0 && target < 0 && g_host.cur_spine > 0) {
             g_host.cur_spine--;
             g_host.verticalScrollX = 0.0f;
-            render_current_chapter();
+            if (!prelayout_try_adopt_paged(g_host.cur_spine)) render_current_chapter();
             pg_goto_page(pg_page_count() - 1);   // 上一章末页（page_top 钳到章底）
             return;
         }
@@ -3076,6 +3095,8 @@ void reading_set_continuous(bool on) {
     g_host.verticalScrollX = 0.0f;
     g_host.contNextSpine = -1;      // 连续页带相邻页缓存按模式切换失效
     g_host.contNextHeight = 0.0f;
+    // 阶段 12：连续/分页两轴的预处理样式（continuous_css）不同，未采纳文档作废。
+    prelayout_clear_unadopted();
     render_current_chapter();
 }
 

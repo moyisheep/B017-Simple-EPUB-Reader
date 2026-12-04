@@ -540,6 +540,10 @@ void poll_test_hooks()
                   << " chapter=[" << (g_host.statusChapter ? std::string(g_host.statusChapter->GetLabel().utf8_str()) : "") << "]"
                   << " meta=[" << (g_host.statusMeta ? std::string(g_host.statusMeta->GetLabel().utf8_str()) : "") << "]"
                   << " doc_h=" << g_host.doc_h
+                  << " spine=" << g_host.cur_spine
+                  << " uiL=" << ui_layout_count()
+                  << " wkL=" << worker_layout_count()
+                  << " plDocs=" << static_cast<int>(g_prelaidDocs.size())
                   << " pageMode=" << g_cfg.page_mode
                   << " layoutMode=" << g_host.viewPrefs.layout_mode   // A5：页布局四模式 0..3
                   << " two_page=" << g_host.viewPrefs.two_page

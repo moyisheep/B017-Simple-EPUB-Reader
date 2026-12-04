@@ -204,6 +204,7 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res);
 void prelayout_prepare_container(PrelaidDoc& d);
 void prelayout_install_neighbor(int spine);
 bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local);
+bool prelayout_try_adopt_paged(int spine);   // 阶段12：分页翻章零排版采纳
 void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res);
 void ensure_render_objects(int w, int h);
 void metrics_record_measurement(int spine, float h);
@@ -390,6 +391,7 @@ bool continuous_active();
 bool single_page_geometry_active();
 float cont_next_height();
 bool continuous_handoff_eligible();
+bool paged_text_prefetch_active();   // 阶段12：分页文本书邻居 worker 预排版
 bool cont_band_active();
 bool book_metrics_active();
 void jump_to_global(double g);

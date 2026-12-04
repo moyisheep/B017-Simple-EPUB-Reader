@@ -331,7 +331,11 @@ void prelayout_clear_all() {
 void prelayout_refresh_context() {
     if (!g_host.book || !g_host.container || !g_host.canvas) return;
     const int layoutW = g_host.container->layout_width();
-    const uint64_t key = metrics_typography_hash(layoutW);
+    // 阶段 12：预处理样式（continuous_css 边距归零）随连续/分页而异，
+    // 键上带模式标记，两轴预排版文档不互相采纳。
+    const uint64_t modeKey = (continuous_active() && continuous_handoff_eligible())
+        ? 0x9e3779b97f4a7c15ull : 0ull;
+    const uint64_t key = metrics_typography_hash(layoutW) ^ modeKey;
     if (g_plCtx && g_plCtx->book == g_host.book && g_plCtx->key == key) return;
 
     const wxSize sz = g_host.canvas->GetClientSize();
@@ -362,18 +366,23 @@ void prelayout_refresh_context() {
 
 // 提交一章预排版：HTML 预处理仍在 UI（JS/Math/SVG），createFromString+render 在 worker。
 void prelayout_submit_spine(int spine, bool jump) {
-    if (!g_host.book || !continuous_active() || !continuous_handoff_eligible()) return;
+    if (!g_host.book) return;
+    const bool cont = continuous_active() && continuous_handoff_eligible();
+    // 阶段 12：分页文本书同样预排版 ±1 邻居（命中零排版翻章）。
+    if (!cont && !paged_text_prefetch_active()) return;
     const auto& sv = g_host.book->get_spine();
     const int n = static_cast<int>(sv.size());
     if (spine < 0 || spine >= n) return;
     prelayout_refresh_context();
     if (!g_plCtx) return;
     const uint64_t key = g_plCtx->key;
-    // 已在页带槽位（worker 或既有缓存）则不重复排版。
-    if (spine == g_host.cur_spine + 1 && g_host.contNextDoc &&
-        g_host.contNextSpine == spine) return;
-    if (spine == g_host.cur_spine - 1 && g_host.contPrevDoc &&
-        g_host.contPrevSpine == spine) return;
+    if (cont) {
+        // 已在页带槽位（worker 或既有缓存）则不重复排版。
+        if (spine == g_host.cur_spine + 1 && g_host.contNextDoc &&
+            g_host.contNextSpine == spine) return;
+        if (spine == g_host.cur_spine - 1 && g_host.contPrevDoc &&
+            g_host.contPrevSpine == spine) return;
+    }
     auto cached = g_prelaidDocs.find(spine);
     if (cached != g_prelaidDocs.end() && cached->second && cached->second->key == key) return;
     auto req = g_prelaidRequested.find(spine);
@@ -544,6 +553,8 @@ void prelayout_prepare_container(PrelaidDoc& d) {
 
 // 相邻章 worker 文档入 contNext/contPrev 槽（不触发整章重排）。
 void prelayout_install_neighbor(int spine) {
+    // 连续页带专用槽位；分页文档留在 g_prelaidDocs 供翻章采纳。
+    if (!continuous_active() || !continuous_handoff_eligible()) return;
     auto it = g_prelaidDocs.find(spine);
     if (it == g_prelaidDocs.end() || !it->second || !it->second->doc) return;
     auto res = it->second;
@@ -608,6 +619,46 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     return true;
 }
 
+// 阶段 12：分页翻章命中 worker 预排版文档——只换指针不做 UI 排版；
+// scroll 归零，页定位（下一章第 1 页/上一章末页）由调用方 pg_goto_page 完成。
+bool prelayout_try_adopt_paged(int spine) {
+    if (!paged_text_prefetch_active()) return false;
+    if (!g_host.book || g_host.homeActive || spine < 0) return false;
+    auto it = g_prelaidDocs.find(spine);
+    if (it == g_prelaidDocs.end() || !it->second || !it->second->doc) return false;
+    auto res = it->second;
+    if (res->book != g_host.book.get() || !g_plCtx || res->key != g_plCtx->key) {
+        g_prelaidDocs.erase(it);
+        return false;
+    }
+    prelayout_prepare_container(*res);
+    g_host.doc = std::move(res->doc);
+    g_host.doc_h = res->height;
+    g_host.cur_spine = res->spine;
+    g_host.verticalScrollX = 0.0f;
+    g_host.chapterPlain = res->plain;
+    g_host.cacheBook = nullptr;
+    g_host.cacheSpine = -1;
+    g_host.preBook = nullptr;
+    g_host.preSpine = -1;
+    clear_selection();
+    invalidate_base_frame();
+    invalidate_hover_cache();
+    g_host.scroll_y = 0.0f;
+    metrics_record_measurement(res->spine, res->height);
+    res->doc_raw = g_host.doc.get();
+    g_prelaidAlive.push_back(std::move(res));
+    g_prelaidDocs.erase(it);
+    prelayout_trim_caches();
+    prelayout_submit_spine(spine + 1, false);
+    prelayout_submit_spine(spine - 1, false);
+    sync_nav();
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    reading_features_sync();
+    update_status_context();
+    return true;
+}
+
 void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
     if (!res || res->spine < 0) return;
     const int spine = res->spine;
@@ -630,13 +681,15 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
         return;
     }
-    if (spine == g_host.cur_spine + 1 || spine == g_host.cur_spine - 1) {
+    if (continuous_active() && continuous_handoff_eligible() &&
+        (spine == g_host.cur_spine + 1 || spine == g_host.cur_spine - 1)) {
         g_prelaidDocs[spine] = std::move(res);
         prelayout_install_neighbor(spine);
         sync_nav();
         if (g_host.canvas) g_host.canvas->Refresh(false);
         return;
     }
+    // 分页文本书：只入缓存等翻章采纳；其余离位章节同样缓存后裁剪。
     g_prelaidDocs[spine] = std::move(res);
     prelayout_trim_caches();
 }
