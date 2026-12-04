@@ -607,6 +607,9 @@ namespace mobi {
         std::vector<std::string> m_image_names;              // image_N.ext
         std::map<uint32_t, std::string> m_image_hrefs;       // recindex(1基) -> image_N.ext
         std::vector<std::string> m_chapter_labels;           // 各章节显示名称
+        // MOBI7 同章多目录项：章节 HTML 无 id=filepos 锚点时，在解码后的记录文本
+        // 对应偏移注入隐藏锚点（chapter → 全局 filepos 列表）。
+        std::map<int, std::vector<uint32_t>> m_toc_inject_filepos;
         bool m_is_kf8 = false;                               // 纯 KF8（azw3）文件
 
         // HUFF/CDIC 压缩表

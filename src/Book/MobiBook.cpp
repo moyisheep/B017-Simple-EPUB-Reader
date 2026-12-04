@@ -1085,6 +1085,26 @@ namespace mobi {
             // 混合记录（HTML + 尾部裸 CSS）：只保留 CSS 起点之前的 HTML 部分。
             if (ch.content_cut < raw.size()) raw.resize(ch.content_cut);
             std::string text = decodeText(raw.data(), static_cast<uint32_t>(raw.size()));
+            // 同章多目录项且源 HTML 无锚点：按 filepos 局部偏移注入隐藏锚点
+            // （从后往前插入，避免先插入的标签移动后续偏移）。
+            auto inj = m_toc_inject_filepos.find(static_cast<int>(chapter_idx));
+            if (inj != m_toc_inject_filepos.end() && !m_is_plain_text &&
+                static_cast<size_t>(chapter_idx) < m_text_offsets.size()) {
+                const uint64_t base = m_text_offsets[static_cast<size_t>(chapter_idx)];
+                std::vector<std::pair<size_t, uint32_t>> ins;
+                for (uint32_t fp : inj->second) {
+                    if (fp < base) continue;
+                    const size_t local = static_cast<size_t>(fp - base);
+                    if (local <= text.size()) ins.emplace_back(local, fp);
+                }
+                std::sort(ins.begin(), ins.end(),
+                          [](const auto& a, const auto& b) { return a.first > b.first; });
+                for (const auto& [local, fp] : ins) {
+                    char tag[56];
+                    std::snprintf(tag, sizeof(tag), "<a id=\"filepos%010u\"></a>", fp);
+                    text.insert(local, tag);
+                }
+            }
             body = m_is_plain_text
                 ? "<pre>" + escapeHtml(text) + "</pre>"
                 : rewriteHtml(text);
@@ -2635,8 +2655,7 @@ namespace mobi {
                 }
                 else {
                     uint32_t consumed = 0;
-                    while (consumed < value_bytes && vals.size() < 100) {
-                        uint32_t v = 0, before = pos;
+                    while (consumed < value_bytes && vals.size() < 100) {                        uint32_t v = 0, before = pos;
                         if (!readVarIntFwd(base, len, pos, v)) return false;
                         consumed += pos - before;
                         vals.push_back(v);
@@ -3007,7 +3026,28 @@ namespace mobi {
                         p = d0;
                     }
                 }
-                if (anchors.empty()) continue;
+                if (anchors.empty()) {
+                    if (!m_is_kf8) {
+                        // MOBI7 源 HTML 无 id=filepos 锚点：在记录解码文本的 filepos
+                        // 偏移处注入隐藏锚点，目录链接直接使用该 filepos。
+                        const uint32_t chap_start2 = (static_cast<size_t>(chap) < m_text_offsets.size())
+                            ? static_cast<uint32_t>(m_text_offsets[static_cast<size_t>(chap)]) : 0u;
+                        auto& inj = m_toc_inject_filepos[chap];
+                        for (size_t idx : idxs) {
+                            const uint32_t fp = toc_pos[idx];
+                            if (fp < chap_start2) continue;
+                            char frag[32];
+                            std::snprintf(frag, sizeof(frag), "#filepos%010u", fp);
+                            toc[idx].href = "content_" + std::to_string(chap) + ".html" + frag;
+                            inj.push_back(fp);
+                        }
+                        std::sort(inj.begin(), inj.end());
+                        inj.erase(std::unique(inj.begin(), inj.end()), inj.end());
+                    }
+                    // KF8（v8）使用 fid/off 坐标系，源 HTML 无 filepos 锚点：
+                    // 保留裸章链接（章首），不做不可靠的标题猜测。
+                    continue;
+                }
                 std::sort(idxs.begin(), idxs.end(), [&](size_t a, size_t b) {
                     return toc_pos[a] < toc_pos[b];
                 });
@@ -3029,6 +3069,8 @@ namespace mobi {
                 }
             }
         }
+        if (!m_toc_inject_filepos.empty())
+            m_chapter_cache.clear();   // 丢弃无锚点版本，首次打开按注入表重建
         if (!toc.empty()) {
             m_ocf_package.toc = std::move(toc);
         }
@@ -3520,6 +3562,7 @@ namespace mobi {
         m_image_names.clear();
         m_image_hrefs.clear();
         m_chapter_labels.clear();
+        m_toc_inject_filepos.clear();
         m_huffcdic = HuffCdic();
 
         m_ocf_package = OCFPackage();

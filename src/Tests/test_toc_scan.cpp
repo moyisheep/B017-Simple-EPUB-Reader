@@ -231,6 +231,60 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                                 tsv_sanitize(np.label).c_str(),
                                 tsv_sanitize(np.href).c_str());
             }
+            if (std::getenv("SR_TOC_ANCHORS") && kind == "mobi") {
+                // 同章多目录项锚点校验：分组→目标章 HTML 中 id/name 是否存在、
+                // 组内片段是否唯一、无片段项是否仅限组首（章首）。
+                const auto& sp = fresh.get_spine();
+                std::map<std::string, int> base2spine;
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    std::string h = sp[i].href;
+                    const auto a = h.find('#');
+                    if (a != std::string::npos) h.resize(a);
+                    base2spine[h] = static_cast<int>(i);
+                }
+                const auto& toc2 = fresh.get_ocf_package().toc;
+                std::map<int, std::vector<size_t>> groups;
+                for (size_t i = 0; i < toc2.size(); ++i) {
+                    std::string base = toc2[i].href;
+                    const auto a = base.find('#');
+                    if (a != std::string::npos) base.resize(a);
+                    auto it = base2spine.find(base);
+                    if (it != base2spine.end()) groups[it->second].push_back(i);
+                }
+                size_t multiGroups = 0, multiEntries = 0, multiOk = 0, multiMiss = 0,
+                       multiDup = 0, emptyNotFirst = 0;
+                for (const auto& [spineIdx, idxs] : groups) {
+                    if (idxs.size() <= 1) continue;
+                    ++multiGroups;
+                    multiEntries += idxs.size();
+                    const std::string html = fresh.get_string(sp[static_cast<size_t>(spineIdx)].href);
+                    std::set<std::string> seen;
+                    for (size_t k = 0; k < idxs.size(); ++k) {
+                        const std::string& href = toc2[idxs[k]].href;
+                        const auto a = href.find('#');
+                        if (a == std::string::npos || a + 1 >= href.size()) {
+                            if (k > 0) ++emptyNotFirst;
+                            continue;
+                        }
+                        const std::string frag = href.substr(a + 1);
+                        if (!seen.insert(frag).second) ++multiDup;
+                        const std::string p1 = "id=\"" + frag + "\"";
+                        const std::string p2 = "id='" + frag + "'";
+                        const std::string p3 = "name=\"" + frag + "\"";
+                        const std::string p4 = "name='" + frag + "'";
+                        if (html.find(p1) != std::string::npos || html.find(p2) != std::string::npos ||
+                            html.find(p3) != std::string::npos || html.find(p4) != std::string::npos)
+                            ++multiOk;
+                        else
+                            ++multiMiss;
+                    }
+                }
+                std::printf("@@ANCHOR book=%s multiGroups=%zu multiEntries=%zu ok=%zu miss=%zu "
+                            "dup=%zu emptyNotFirst=%zu\n",
+                            tsv_sanitize(native_to_utf8(fp)).c_str(),
+                            multiGroups, multiEntries, multiOk, multiMiss,
+                            multiDup, emptyNotFirst);
+            }
             if (g_dump_css) {
                 for (const auto& m : fresh.get_ocf_package().manifest) {
                     if (m.href.size() < 4 || lower(m.href).substr(m.href.size() - 4) != ".css") continue;
@@ -284,11 +338,13 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
             }
             if (g_dump_html) {
                 const auto& spine2 = fresh.get_spine();
-                const size_t nh = std::min<size_t>(spine2.size(), 3);
+                const size_t nh = std::getenv("SR_TOC_HTML_ALL")
+                    ? spine2.size() : std::min<size_t>(spine2.size(), 3);
                 for (size_t hi = 0; hi < nh; ++hi) {
                     const std::string h = fresh.get_string(spine2[hi].href);
                     std::printf("@@HTML chapter=%zu len=%zu\n", hi, h.size());
-                    const std::string head = h.substr(0, std::min<size_t>(h.size(), 4000));
+                    const size_t lim = std::getenv("SR_TOC_HTML_FULL") ? h.size() : 4000;
+                    const std::string head = h.substr(0, std::min<size_t>(h.size(), lim));
                     std::printf("%s\n@@HTML-END\n", tsv_sanitize(head).c_str());
                 }
             }
