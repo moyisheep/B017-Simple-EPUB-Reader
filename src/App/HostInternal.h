@@ -324,6 +324,12 @@ void toc_lazy_roots(std::vector<int>& out);
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
 void open_trace_first_frame();
+// C1：tabs_controller（HostContract 注册为契约槽位）。
+void tabs_rebuild_impl(const std::vector<std::string>& paths);
+int tabs_add_instance_impl(const std::string& p);
+bool tabs_switch_impl(int idx);
+void tabs_close_impl(int idx);
+int tabs_find_path_impl(const std::string& p);
 // C1：open/toc 跨模块共享的懒目录模型与助手（类型自 HostContract.cpp 迁出）。
 struct TocLazyNode {
     int parent = -1;
