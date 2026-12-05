@@ -9,8 +9,7 @@
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
 #include "../App/AppSettings.h"
-#include "../Engine/JsChapter.h"
-#include "../Engine/JsBrowser.h"   // 常驻 JS 引擎（点击派发/重建）
+#include "../Engine/JsBrowser.h"   // JS 引擎（真实 DOM 执行/点击派发/重建）
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"
 #include "../Engine/MathRasterSkia.h"

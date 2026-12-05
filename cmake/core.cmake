@@ -227,12 +227,7 @@ set(SR_RECORDER_TARGET recorder)
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_JS_ENABLED)
     add_library(sr_js STATIC
-        src/Engine/JsEngine.cpp
-        src/Engine/JsBindings.cpp
-        src/Engine/MiniDom.cpp
-        src/Engine/DomHtml.cpp
-        src/Engine/JsChapter.cpp
-        src/Engine/JsBrowser.cpp   # 新引擎：真实 litehtml DOM + 全语言特性
+        src/Engine/JsBrowser.cpp   # 真实 litehtml DOM + 全语言特性（旧 jsproto 已退役）
     )
     target_include_directories(sr_js
         PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine

@@ -104,32 +104,9 @@ target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGE
 target_compile_features(test_recorder_migration PRIVATE cxx_std_17)
 add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
-# jsproto 原型回归（DOM/样式/事件/定时器/看门狗/内存墙/console 7 组用例）
-# 与主项目 sr_js 同一 quickjs-ng 依赖，保证引擎行为基线不回退。
-if(SIMPLEADER_JS_ENABLED AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine/JsBindings.cpp)
-    add_executable(test_jsproto
-        src/Engine/Main.cpp
-        src/Engine/MiniDom.cpp
-        src/Engine/DomHtml.cpp
-        src/Engine/JsEngine.cpp
-        src/Engine/JsBindings.cpp
-    )
-    target_include_directories(test_jsproto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine)
-    target_link_libraries(test_jsproto PRIVATE qjs)
-    target_compile_features(test_jsproto PRIVATE cxx_std_17)
-    add_test(NAME jsproto COMMAND test_jsproto ${SR_TESTDATA_DIR}/jstests)
-    # 瞬态 SEGFAULT 落在定时器/看门狗泵链路（t04/t05）；串行化消除并行调度压力，
-    # 单跑偶发仍开放给 js 线跟进（见 docs/tests-count-fuzz-2026-12-01.md §4）。
-    set_tests_properties(jsproto PROPERTIES RUN_SERIAL ON TIMEOUT 120)
-endif()
-
-# 主项目 JS 章节接入回归（真实执行、DOM 回写、保真序列化、看门狗）
-if(SIMPLEADER_JS_ENABLED)
-    add_executable(test_js_chapter src/Tests/test_js_chapter.cpp)
-    target_link_libraries(test_js_chapter PRIVATE sr_js)
-    target_compile_features(test_js_chapter PRIVATE cxx_std_17)
-    add_test(NAME js_chapter COMMAND test_js_chapter)
-endif()
+# JS：旧 jsproto（JsEngine/JsBindings/MiniDom/JsChapter）已随新引擎退役删除。
+# 新引擎（src/Engine/JsBrowser.cpp）依赖真实 litehtml 文档，暂无无头 CTest 容器；
+# 回归由 app 冒烟覆盖（_js.epub 样式/textContent、_jsloop 死循环中断、jsclick 点击闭环）。
 
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）
