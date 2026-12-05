@@ -100,6 +100,10 @@ else()
     find_package(SQLite3 REQUIRED)                      # apt libsqlite3-dev 无 config → FindSQLite3 → SQLite::SQLite3
     set(SR_SQLITE_TARGET SQLite::SQLite3)
 endif()
+# 容器字体解码（woff/woff2 → sfnt）：FontDecode 直接使用 FreeType 的 sfnt 表接口，
+# 解压能力取决于 freetype 构建（vcpkg 与 apt 均默认带 zlib/brotli，覆盖 WOFF/WOFF2）。
+find_package(Freetype REQUIRED)
+
 # stb 无 CMake config，仅头文件；PATH_SUFFIXES stb 兼容 apt libstb-dev 的 /usr/include/stb 布局
 find_path(STB_INCLUDE_DIR stb_image.h PATH_SUFFIXES stb REQUIRED)
 

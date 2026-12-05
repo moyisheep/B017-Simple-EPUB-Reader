@@ -8,6 +8,7 @@
 set(CORE_BOOK_SOURCES
     src/Book/RarUnpack.cpp
     src/Engine/stb_image_impl.cpp
+    src/Engine/FontDecode.cpp
     src/Book/DjvuIw44.cpp
 )
 
@@ -171,8 +172,8 @@ target_link_libraries(core
         miniz::miniz
         tinyxml2::tinyxml2
         lunasvg::lunasvg
-        # SoftwareBackend 退役后应用自身不再直接使用 FreeType（无 ft2build.h 包含）；
-        # freetype 由 skia → harfbuzz 传递链接/部署，故移除 Freetype::Freetype 直接链接。
+        # FontDecode（woff/woff2 → sfnt）直接调 FreeType sfnt 表接口。
+        Freetype::Freetype
         BLAKE3::blake3
         libcmark-gfm
         libcmark-gfm-extensions

@@ -25,6 +25,21 @@ target_include_directories(test_font_obfuscation PRIVATE
 target_compile_features(test_font_obfuscation PRIVATE cxx_std_17)
 add_test(NAME font_obfuscation COMMAND test_font_obfuscation)
 
+# 容器字体解码：woff/woff2 → sfnt（FreeType 表重建；样本 data/tests/katex/fonts）。
+add_executable(test_font_decode
+    src/Tests/test_font_decode.cpp
+    src/Engine/FontDecode.cpp
+)
+target_include_directories(test_font_decode PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+)
+target_link_libraries(test_font_decode PRIVATE Freetype::Freetype)
+target_compile_definitions(test_font_decode PRIVATE
+    SR_FONT_TESTDATA_DIR="${SR_TESTDATA_DIR}"
+)
+target_compile_features(test_font_decode PRIVATE cxx_std_17)
+add_test(NAME font_decode COMMAND test_font_decode)
+
 # A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
 add_executable(test_media_fallback
     src/Tests/test_media_fallback.cpp

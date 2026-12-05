@@ -13,6 +13,7 @@
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"
 #include "../Engine/MathRasterSkia.h"
+#include "../Engine/FontDecode.h"   // woff/woff2 容器字体 → sfnt 解码
 #include "../Book/MediaFallback.h"
 #include "../Core/NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "../Core/Lang.h"
@@ -969,17 +970,32 @@ public:
         // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
         const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
         if (!skipPrivate) {
-            // A5-6：先走内存通道（字节不落盘直解析）；失败回落临时文件；两者皆败时
-            // 给出明确提示（区分 woff/woff2 编码——当前 Skia/freetype 不保证解压）。
+            // A5-6：先走内存通道（字节不落盘直解析）；woff/woff2 先在内存解码为
+            // sfnt（FreeType 表重建）再登记；解析失败给出明确提示。
             for (auto& pf : pending_fonts_) {
-                pf.memory_ok = pf.bin && !pf.bin->empty() &&
-                    m_->add_private_font_memory(pf.bin->data(), pf.bin->size());
-                if (pf.memory_ok) continue;
-                // 落盘回退无意义：文件通道同样读字节进 makeFromStream。
+                std::shared_ptr<const std::vector<std::uint8_t>> bytes = pf.bin;
+                if (bytes && srfont::is_container_font(bytes->data(), bytes->size())) {
+                    std::vector<std::uint8_t> sfnt;
+                    std::string derr;
+                    if (srfont::decode_container_font(*bytes, sfnt, &derr)) {
+                        sr_dbg("woff decoded: " + pf.href + " -> sfnt " +
+                               std::to_string(sfnt.size()) + " bytes");
+                        bytes = std::make_shared<const std::vector<std::uint8_t>>(
+                            std::move(sfnt));
+                    } else {
+                        sr_dbg("woff decode failed: " + pf.href + " (" + derr + ")");
+                    }
+                }
+                pf.memory_ok = bytes && !bytes->empty() &&
+                    m_->add_private_font_memory(bytes->data(), bytes->size());
+                if (pf.memory_ok) {
+                    pf.bin = std::move(bytes);   // 别名表按登记字节匹配
+                    continue;
+                }
                 const bool woff2 = pf.href.size() >= 5 &&
                     pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
                 sr_dbg("private font load failed: " + pf.href +
-                       (woff2 ? " (woff2 未解码)" : " (woff/ttf/otf 解析失败)"));
+                       (woff2 ? " (woff2 解码/解析失败)" : " (woff/ttf/otf 解析失败)"));
             }
             render::FontMemoryAliasMap aliasMem;
             for (const auto& entry : pending_alias_) {
