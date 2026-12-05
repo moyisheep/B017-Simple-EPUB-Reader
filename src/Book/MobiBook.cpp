@@ -3507,6 +3507,8 @@ namespace mobi {
         info.raw_info["compression"] = std::to_string(m_palm_doc_header.compression);
         info.raw_info["encryption_type"] = std::to_string(m_palm_doc_header.encryption_type);
         info.raw_info["text_encoding"] = std::to_string(m_mobi_header.text_encoding);
+        info.raw_info["encoding"] = m_has_mobi_header
+            ? getEncodingName(m_mobi_header.text_encoding) : "CP1252";
         info.raw_info["exth_record_count"] = std::to_string(m_exth_records.size());
         info.raw_info["kf8"] = m_is_kf8 ? "1" : "0";
         info.raw_info["palm_doc"] = m_has_mobi_header ? "0" : "1";

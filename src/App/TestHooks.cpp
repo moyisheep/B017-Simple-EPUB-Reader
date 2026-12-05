@@ -565,6 +565,12 @@ void poll_test_hooks()
                   << " pgCur=" << (pg_is_paged() ? pg_current_page() : -1)
                   << " pgTotal=" << (pg_is_paged() ? pg_page_count() : -1)
                   << " pgNo=" << (pg_is_paged() ? current_page_number() : -1)
+                  << " pgSpan=[" << [&] {
+                         int a = 0, b = 0, t = 0;
+                         if (!status_page_span(a, b, t)) return std::string("-");
+                         return std::to_string(a) + "-" + std::to_string(b) + "/" + std::to_string(t);
+                     }() << "]"
+                  << " enc=[" << (g_host.book ? status_text_encoding(*g_host.book) : std::string()) << "]"
                   << " continuous=" << (continuous_active() ? 1 : 0)
                   << " singleGeom=" << (single_page_geometry_active() ? 1 : 0)
                   << " offY=" << g_host.offset_y_doc

@@ -194,6 +194,55 @@ int current_page_number() {
     return pg_current_page() + 1;
 }
 
+// 状态栏页码（1 基）：按阅读模式给出当前可见页跨度 [first,last] 与总数 total。
+//   spread（漫画/PDF 双页、FXL 双页）→ 当前 spread 的页对，total=spine 数；
+//   Single 页几何 / FXL 单页        → cur_spine+1，total=spine 数；
+//   流式分页/滚动                    → 章内视口切页（pg_* 口径）。
+// 旧实现 spread/FXL 下 pg_* 恒为 1/1，状态栏页码不动；spread 用 cur_spine 反推
+// spread 索引，避免 TOC 跳转后 spreadIndex 未同步。
+bool status_page_span(int& first, int& last, int& total) {
+    first = last = total = 1;
+    if (!g_host.book) return false;
+    const int n = static_cast<int>(g_host.book->get_spine().size());
+    if (n <= 0) return false;
+    total = n;
+    if (reading_comic_spread_active() || reading_fxl_spread_active()) {
+        const bool coverOff = g_host.viewPrefs.cover_offset_active();
+        const int idx = reading::spread_index_for_page(
+            std::clamp(g_host.cur_spine, 0, n - 1), coverOff);
+        const int f = reading::first_page_of_spread(idx, coverOff);
+        if (f < 0) return false;
+        first = f + 1;
+        // 封面偏移下 spread 0 只有封面一页；末页奇数/总数不足时也退化为单页。
+        const bool coverAlone = coverOff && idx == 0;
+        last = (coverAlone || first >= n) ? first : first + 1;
+        return true;
+    }
+    if (single_page_geometry_active() || g_host.book->is_fxl()) {
+        first = last = std::clamp(g_host.cur_spine + 1, 1, n);
+        return true;
+    }
+    const int pages = std::max(1, pg_page_count());
+    total = pages;
+    first = last = std::clamp(pg_current_page() + 1, 1, pages);
+    return true;
+}
+
+// 状态栏文本编码：优先解析器上报的 raw_info（TXT: encoding；MOBI: encoding），
+// EPUB/HTML/Markdown 内部统一 UTF-8；无编码概念（图像/PDF/DjVu）返回空串。
+std::string status_text_encoding(Book& book) {
+    const BookFormatInfo fi = book.format_info();
+    std::string enc;
+    const auto it = fi.raw_info.find("encoding");
+    if (it != fi.raw_info.end()) enc = it->second;
+    else if (fi.format_name == "EPUB" || fi.format_name == "HTML" ||
+             fi.format_name == "Markdown") enc = "UTF-8";
+    // 紧凑展示：MOBI 编码名带括号注释（"UTF-8 (Unicode)"），状态栏只留主名。
+    const size_t sp = enc.find(" (");
+    if (sp != std::string::npos) enc.resize(sp);
+    return enc;
+}
+
 // D2 无头性能探针：flow 缩放路径（纯视口变换）累计耗时，单位 µs。
 static struct { int calls = 0; long long totalUs = 0; long long maxUs = 0; } gZoomPerf;
 
@@ -1823,7 +1872,8 @@ void refresh_view() {
 
 // ---- moved from wx_portable_host.cpp line 4558 ----
 static const char* const kStatusV2Keys[] = {
-    "page", "current", "progress", "time", "font_size", "line_height", "doc_width", "zoom" };
+    "page", "current", "progress", "time", "font_size", "line_height", "doc_width",
+    "zoom", "encoding" };
 
 // ---- moved from wx_portable_host.cpp line 4561 ----
 bool statusbar_any_field_visible()
@@ -1893,12 +1943,14 @@ void update_status_context()
         // 已是页族口径（cur_spine+1），勾选即显示，不再被 !continuous_active() 短路
         //（旧缺陷：连续模式下右键勾选页码无任何效果）。
         if (g_cfg.status_item_visible("page")) {
-            const int pageTotal = single_page_geometry_active() && g_host.book
-                ? std::max(1, static_cast<int>(g_host.book->get_spine().size()))
-                : pg_page_count();
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) +
-                wxString::Format(wxT("%d/%d"), current_page_number(), pageTotal));
-            segKeys.push_back("page");
+            int pf = 1, pl = 1, pt = 1;
+            if (status_page_span(pf, pl, pt)) {
+                const wxString num = pl > pf
+                    ? wxString::Format(wxT("%d-%d/%d"), pf, pl, pt)
+                    : wxString::Format(wxT("%d/%d"), pf, pt);
+                segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) + num);
+                segKeys.push_back("page");
+            }
         }
         if (g_cfg.status_item_visible("progress") && g_host.doc_h > 1.0f) {
             const float vh = viewport_h_doc();
@@ -1942,6 +1994,15 @@ void update_status_context()
                 segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.format")).c_str()) +
                     wxString::FromUTF8(flabel));
                 segKeys.push_back("format");
+            }
+        }
+        // 文本编码（TXT/MOBI 上报；EPUB/HTML/MD 固定 UTF-8；图像类无此概念则隐藏）。
+        if (g_cfg.status_item_visible("encoding") && g_host.book) {
+            const std::string enc = status_text_encoding(*g_host.book);
+            if (!enc.empty()) {
+                segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.encoding")).c_str()) +
+                    wxString::FromUTF8(enc));
+                segKeys.push_back("encoding");
             }
         }
         if (g_cfg.status_item_visible("zoom")) {
@@ -1995,9 +2056,9 @@ void update_status_context()
                 return chapW + metaW + 33 <= rowW;
             };
             // 超窄兜底：仅丢"用户勾选可见但可牺牲"的字段，顺序按重要性逆序
-            //（时长 → 格式 → 文档宽 → 行距 → 字号 → 缩放）；page/progress 恒保留。
-            const char* dropOrder[] = { "time", "format", "doc_width", "line_height",
-                                        "font_size", "zoom" };
+            //（时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放）；page/progress 恒保留。
+            const char* dropOrder[] = { "time", "format", "encoding", "doc_width",
+                                        "line_height", "font_size", "zoom" };
             for (const char* dk : dropOrder) {
                 if (fits()) break;
                 for (size_t i = 0; i < segKeys.size(); ++i) {

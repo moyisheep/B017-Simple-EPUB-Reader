@@ -24,8 +24,6 @@ menu.file.about|关于 SimpleReader(&A)
 menu.settings|设置
 menu.settings.preferences|偏好设置(&P)...	Ctrl+,
 menu.settings.epub_fonts|加载 EPUB 自带字体
-menu.settings.hover_preview|启用 悬停预览
-menu.settings.click_preview|启用 点击预览
 menu.settings.scroll_animation|启用 滚动动画
 menu.settings.language|语言(&L)
 menu.settings.lang_auto|自动（跟随系统）
@@ -307,6 +305,7 @@ stats.short.hours1|%.1f 小时
 stats.short.hours|%.0f 小时
 # ---------- F2.4 状态栏增强（格式项前缀 + 12 类信息位名称；右键菜单/偏好设置共用） ----------
 status.format|格式：
+status.encoding|编码：
 status.item.menu|状态栏项
 status.item.page|页码
 status.item.info|提示信息
@@ -321,6 +320,7 @@ status.item.zoom|缩放
 status.item.format|文件格式
 status.item.frame_rate|帧率
 status.item.hover_text|悬停预览
+status.item.encoding|文本编码
 dlg.prefs.statusbar_items|状态栏显示项
 
 # ---------- F2.5 导出阅读统计（StatsPanel 导出按钮 / Markdown 报告） ----------

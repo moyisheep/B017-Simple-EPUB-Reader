@@ -33,7 +33,8 @@ namespace ui_portable {
 
 // ---- moved from wx_portable_host.cpp line 4878 ----
 static const char* const kStatusItemKeys[] = {
-    "page", "progress", "current", "time", "font_size", "line_height", "doc_width", "zoom" };
+    "page", "progress", "current", "time", "font_size", "line_height", "doc_width",
+    "zoom", "encoding" };
 
 // F7：自定义主题编辑器（背景/前景/强调三色；保存即持久化并应用）。
 void show_custom_theme_dialog()

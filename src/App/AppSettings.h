@@ -72,8 +72,6 @@ struct AppSettings {
     // 悬浮提示按需显隐：true（默认）= 仅按住 Ctrl 且鼠标悬停时显示浮层；
     // false = 保留旧行为（悬停 delay 后即显示）。状态栏完整字段查看同走此开关。
     bool tooltipCtrlHover = true;
-    int update_interval_ms = 20;
-    int scroll_update_interval_ms = 16;
 
     int font_size = 16;
     float line_height = 1.5f; //倍数
@@ -101,11 +99,8 @@ struct AppSettings {
     float default_line_height = 1.5;
     int default_document_width = 600;   // 与 document_width 初始值一致，否则"重置宽度"会跳到 800
     std::string font_name = "Georgia";
-    float zoom_factor = 1.0f;
 
     std::string default_font_name = "Microsoft YaHei";
-
-    std::string temp_dir = "SimpleReaderTemp";
 
     // E4：快捷键自定义（settings.toml [keys]：动作名 → 手势串，如 "Ctrl+Shift+T"；
     // 多手势 ';' 分隔；空串=禁用该项。动作名清单见 wx_shell kAccelDefs）
@@ -113,10 +108,6 @@ struct AppSettings {
 
     int tooltip_width = 500;
     std::string appName = "Simple Reader";
-    int split_space_height = 300; // 单位:px
-    std::string default_serif = "Georgia";
-    std::string default_sans_serif = "Verdana";
-    std::string default_monospace = "Consolas";
 
     // B1：目录高亮/悬停底色收口为可移植 ColorRGBA8（A,R,G,B 序）；
     // 消费点在使用处转中性 UI 类型。

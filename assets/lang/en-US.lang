@@ -26,8 +26,6 @@ menu.file.about|&About SimpleReader
 menu.settings|&Settings
 menu.settings.preferences|&Preferences...	Ctrl+,
 menu.settings.epub_fonts|Load EPUB Embedded Fonts
-menu.settings.hover_preview|Enable Hover Preview
-menu.settings.click_preview|Enable Click Preview
 menu.settings.scroll_animation|Enable Scroll Animation
 menu.settings.language|&Language
 menu.settings.lang_auto|Automatic (System)
@@ -309,6 +307,7 @@ stats.short.hours1|%.1f h
 stats.short.hours|%.0f h
 # ---------- F2.4 Status bar (format prefix + per-item names; context menu / preferences) ----------
 status.format|Format: 
+status.encoding|Encoding: 
 status.item.menu|Status Bar Items
 status.item.page|Page
 status.item.info|Messages
@@ -323,6 +322,7 @@ status.item.zoom|Zoom
 status.item.format|File format
 status.item.frame_rate|Frame rate
 status.item.hover_text|Hover preview
+status.item.encoding|Text encoding
 dlg.prefs.statusbar_items|Status bar items
 
 # ---------- F2.5 Export reading statistics (StatsPanel export button / Markdown report) ----------

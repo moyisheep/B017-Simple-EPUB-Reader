@@ -223,7 +223,7 @@ static void test_defaults()
     CHECK(a.document_width == 600);
     CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);
-    CHECK(a.statusbar_items.size() == 13);   // 含 page（页码纳入 visible 体系）
+    CHECK(a.statusbar_items.size() == 14);   // 含 page/encoding（编码纳入 visible 体系）
     CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）

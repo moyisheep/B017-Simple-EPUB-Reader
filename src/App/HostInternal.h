@@ -408,6 +408,8 @@ bool toc_lazy_active();
 void toc_lazy_roots(std::vector<int>& out);
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
+bool status_page_span(int& first, int& last, int& total);
+std::string status_text_encoding(Book& book);
 void open_trace_first_frame();
 // C4：SR_TRACE=open 门控的通用 trace 行（互斥保护，可自 worker 线程调用）。
 void open_trace_line(const std::string& line);
