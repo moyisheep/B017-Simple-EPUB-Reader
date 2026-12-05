@@ -9,6 +9,7 @@ set(CORE_BOOK_SOURCES
     src/Book/RarUnpack.cpp
     src/Engine/stb_image_impl.cpp
     src/Engine/FontDecode.cpp
+    src/Engine/FootnoteNotes.cpp
     src/Book/DjvuIw44.cpp
 )
 

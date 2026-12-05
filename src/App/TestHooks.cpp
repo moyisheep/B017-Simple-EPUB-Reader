@@ -1,6 +1,8 @@
 // C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
 #include "HostInternal.h"
 #include "HostImageUtil.h"
+#include "FootnotePopup.h"
+#include "../Engine/FootnoteNotes.h"
 
 #include <chrono>
 #include <cstdio>
@@ -594,6 +596,31 @@ void poll_test_hooks()
                 std::ofstream cf(dir + "sr_test_crumbs.txt");
                 for (const auto& l : ring) cf << l << '\n';
             }
+        }
+    }
+    {
+        // 脚注取证：首行 = 目标 id；序列化后的脚注 HTML 落 sr_test_note_dump.txt。
+        if (std::filesystem::exists(dir + "sr_test_note.txt")) {
+            std::string id;
+            { std::ifstream f(dir + "sr_test_note.txt"); std::getline(f, id); }
+            while (!id.empty() && (id.back() == '\r' || id.back() == '\n')) id.pop_back();
+            std::filesystem::remove(dir + "sr_test_note.txt", hookEc);
+            std::ofstream f(dir + "sr_test_note_dump.txt", std::ios::trunc);
+            if (f) {
+                const std::string html = (g_host.doc && !id.empty())
+                    ? footnote::note_html_by_id(g_host.doc.get(), id) : std::string();
+                f << "id=" << id << " len=" << html.size() << "\n" << html;
+            }
+        }
+        // 脚注浮层冒烟：首行 = 目标 id；直接走展示链路（不依赖鼠标点击命中）。
+        if (std::filesystem::exists(dir + "sr_test_note_popup.txt")) {
+            std::string id;
+            { std::ifstream f(dir + "sr_test_note_popup.txt"); std::getline(f, id); }
+            while (!id.empty() && (id.back() == '\r' || id.back() == '\n')) id.pop_back();
+            std::filesystem::remove(dir + "sr_test_note_popup.txt", hookEc);
+            const std::string html = (g_host.doc && !id.empty())
+                ? footnote::note_html_by_id(g_host.doc.get(), id) : std::string();
+            if (!html.empty()) footnoteui::show(html, 420, 320);
         }
     }
     {

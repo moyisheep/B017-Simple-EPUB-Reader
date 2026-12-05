@@ -40,6 +40,12 @@ target_compile_definitions(test_font_decode PRIVATE
 target_compile_features(test_font_decode PRIVATE cxx_std_17)
 add_test(NAME font_decode COMMAND test_font_decode)
 
+# epub:type 脚注纯函数回归（token 匹配 / 同章片段解析；litehtml 序列化由冒烟覆盖）。
+add_executable(test_footnote_notes src/Tests/test_footnote_notes.cpp)
+target_link_libraries(test_footnote_notes PRIVATE core)
+target_compile_features(test_footnote_notes PRIVATE cxx_std_17)
+add_test(NAME footnote_notes COMMAND test_footnote_notes)
+
 # A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
 add_executable(test_media_fallback
     src/Tests/test_media_fallback.cpp

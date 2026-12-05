@@ -23,6 +23,8 @@
 #endif
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
+#include "../Engine/FootnoteNotes.h"   // epub:type 脚注识别/序列化
+#include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
 #include "../Render/SkiaMetrics.h"      // G10①：skia_detail::lookup_font / cjk_fallback_for
 #include "include/core/SkFont.h"
@@ -263,7 +265,21 @@ void ensure_render_objects(int w, int h) {
         // litehtml 时会继续访问已销毁的旧文档（跳转后闪退）。统一延后到事件
         // 循环（CallAfter），确保 litehtml 调用栈退出后再重建文档。
         g_host.container->set_nav_sinks(
-            [](const std::string& url, const litehtml::element::ptr&) {
+            [](const std::string& url, const litehtml::element::ptr& el) {
+                // epub:type 脚注：noteref（或 role=doc-noteref）指向本章锚点时
+                // 弹浮层而非跳转；目标缺失则回落常规锚点导航。
+                const std::string frag = footnote::same_doc_fragment(url);
+                if (el && !frag.empty() && footnote::is_noteref(el)) {
+                    const wxPoint mp = wxGetMousePosition();
+                    if (wxTheApp) {
+                        wxTheApp->CallAfter([url, frag, mp] {
+                            std::string note = footnote::note_html_by_id(g_host.doc.get(), frag);
+                            if (!note.empty()) footnoteui::show(note, mp.x, mp.y);
+                            else navigate_link(url);
+                        });
+                    }
+                    return;
+                }
                 if (wxTheApp) {
                     wxTheApp->CallAfter([url] { navigate_link(url); });
                 } else {
@@ -283,6 +299,7 @@ void render_current_chapter() {
     if (!g_host.canvas) return;
     invalidate_base_frame();    // P1：换章 / 重排 / 文档重建 → 基帧与 hover 缓存失效
     invalidate_hover_cache();
+    footnoteui::close();        // 文档重建后脚注浮层的目标元素已失效
     // 验收口径：SR_ZOOM 环境变量在首次渲染前注入初始缩放（只应用一次，不覆盖后续
     // 滚轮缩放），用于无头/截图取证，避免运行期二次重排。
     static bool srZoomApplied = false;
