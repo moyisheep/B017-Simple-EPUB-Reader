@@ -430,8 +430,42 @@ std::string compose_homepage_html()
 }
 
 // ---- moved from wx_portable_host.cpp line 1211 ----
-std::string compose_error_html(const std::string& msg)
+std::string compose_error_html(int errorKind, const std::string& msg)
 {
+    // B6：按 LoadErrorKind 分派标题/说明文案（None 保持原通用文案）。
+    const char* titleKey = "msg.load_failed_title";
+    const char* titleDef = "文件加载失败";
+    const char* bodyKey  = "msg.load_failed_body";
+    const char* bodyDef  = "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。";
+    switch (static_cast<LoadErrorKind>(errorKind)) {
+    case LoadErrorKind::NotFound:
+        titleKey = "msg.err_notfound_title"; titleDef = "文件不存在";
+        bodyKey = "msg.err_notfound_body";
+        bodyDef = "找不到该文件，或没有读取权限。请确认文件仍在原位置且可访问。";
+        break;
+    case LoadErrorKind::Unsupported:
+        titleKey = "msg.err_unsupported_title"; titleDef = "格式不支持";
+        bodyKey = "msg.err_unsupported_body";
+        bodyDef = "该文件的容器或编码无法解析，可能使用了尚未支持的格式特性。";
+        break;
+    case LoadErrorKind::Corrupt:
+        titleKey = "msg.err_corrupt_title"; titleDef = "文件已损坏";
+        bodyKey = "msg.err_corrupt_body";
+        bodyDef = "文件结构损坏或内容不完整，解析中途失败。可尝试重新获取一份文件副本。";
+        break;
+    case LoadErrorKind::Encrypted:
+        titleKey = "msg.err_encrypted_title"; titleDef = "内容受 DRM 保护";
+        bodyKey = "msg.err_encrypted_body";
+        bodyDef = "该文件含加密（DRM）内容，SimpleReader 无法解密，请使用未加密的文件。";
+        break;
+    case LoadErrorKind::Io:
+        titleKey = "msg.err_io_title"; titleDef = "读取失败";
+        bodyKey = "msg.err_io_body";
+        bodyDef = "读取文件时发生 IO 错误，可能是存储设备或运行环境问题，请稍后重试。";
+        break;
+    default:
+        break;
+    }
     const theme::ThemeTokens& tok = theme::current();
     const std::string bg     = hex8(tok.window_bg);
     const std::string fg     = hex8(tok.text_primary);
@@ -447,8 +481,8 @@ std::string compose_error_html(const std::string& msg)
             ";border-radius:10px;padding:32px 40px;}";
     html += "h1{font-size:22px;color:" + accent + ";margin:0 0 12px;}p{color:" + fg2 + ";line-height:1.7;}";
     html += "</style></head><body><div class=\"card\">";
-    html += "<h1>&#9888; " + std::string(lang::tr_or("msg.load_failed_title", "文件加载失败")) + "</h1>";
-    html += "<p>" + std::string(lang::tr_or("msg.load_failed_body", "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。")) + "</p>";
+    html += "<h1>&#9888; " + std::string(lang::tr_or(titleKey, titleDef)) + "</h1>";
+    html += std::string("<p>") + lang::tr_or(bodyKey, bodyDef) + "</p>";
     html += "<p>" + std::string(lang::tr_or("msg.load_failed_detail", "详细信息：")) + "<b>" +
         escape_html(msg) + "</b></p>";
     html += "<p>EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</p>";

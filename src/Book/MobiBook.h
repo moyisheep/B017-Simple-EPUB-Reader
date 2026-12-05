@@ -557,6 +557,8 @@ namespace mobi {
         std::vector<uint64_t> m_record_cum;             // KF8：各记录解压后累计偏移（含末尾）
         uint64_t m_cache_mtime = 0;    // 共享章节缓存键：文件修改时间
         uint64_t m_cache_epoch = 0;    // 共享章节缓存键：失效代号（clear/TOC 注入后递增）
+        std::string m_load_error;      // B6：最近一次 load 失败细节
+        LoadErrorKind m_load_error_kind = LoadErrorKind::None;  // B6：失败类别
         // 资源记录：图像走 off/len 单记录切片；flow 资源（书内 CSS 等）可跨多条
         // 连续记录，rec_last 为区间末记录（含，单记录 = rec_index），decomp_begin
         // 为资源起点在首记录解压流内的偏移（含，纯单记录 = 0）。
@@ -813,6 +815,9 @@ namespace mobi {
         std::string get_title() override;
         std::string get_author() override { return getExthRecord(EXTH_AUTHOR); }
         std::string get_version() override { return m_ocf_package.meta["version"]; }
+        // B6：load 失败细节与类别（DRM/损坏/不支持的压缩）。
+        std::string get_error() override { return m_load_error; }
+        LoadErrorKind load_error_kind() const override { return m_load_error_kind; }
         std::vector<uint32_t> get_chapter_text_sizes() override;
         BookFormatInfo format_info() const override;
         std::vector<OCFRef>& get_spine() override { return m_ocf_package.spine; }

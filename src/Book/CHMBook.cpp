@@ -1391,14 +1391,30 @@ CHMBook::~CHMBook() = default;
 bool CHMBook::load(const std::string& path) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->clear_state();
+    m_error.clear();
+    m_errorKind = LoadErrorKind::None;
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
-    if (!impl->file.open(path8)) return false;
+    if (!impl->file.open(path8)) {
+        m_error = "无法打开 CHM 文件（路径、权限或占用）：" + path8;
+        m_errorKind = LoadErrorKind::NotFound;
+        return false;
+    }
     impl->file_size_ = impl->file.size();
-    if (impl->file_size_ < 0x60) { impl->file.close(); return false; }   // 容器大小上限已取消（按需加载口径）
+    if (impl->file_size_ < 0x60) {   // 容器大小上限已取消（按需加载口径）
+        impl->file.close();
+        m_error = "文件过小，不是有效的 CHM 容器";
+        m_errorKind = LoadErrorKind::Corrupt;
+        return false;
+    }
 
-    if (!impl->parse_directory()) { impl->file.close(); return false; }
+    if (!impl->parse_directory()) {
+        impl->file.close();
+        m_error = "CHM 目录结构解析失败（文件损坏或不是 CHM）";
+        m_errorKind = LoadErrorKind::Corrupt;
+        return false;
+    }
     impl->init_compression();
 
     impl->book_path = path8;
@@ -1427,7 +1443,12 @@ bool CHMBook::load(const std::string& path) {
     const std::string hhc_dir = hhc ? parent_dir(hhc->lower) : std::string();
     impl->build_topics_from_hhc(hhc_html, hhc_dir);
     if (impl->topic_entry.empty()) impl->build_topics_fallback();
-    if (impl->topic_entry.empty()) { impl->clear_state(); return false; }
+    if (impl->topic_entry.empty()) {
+        impl->clear_state();
+        m_error = "CHM 中没有可显示的 HTML 页面（目录/数据损坏）";
+        m_errorKind = LoadErrorKind::Corrupt;
+        return false;
+    }
 
     // OCF
     std::string name = path8;
@@ -1488,6 +1509,8 @@ bool CHMBook::load(const std::string& path) {
     // 首主题必须可解码（截断/损坏的 CHM 直接拒开，而不是打开一本空书）
     if (get_string(impl->spine[0].href).empty()) {
         impl->clear_state();
+        m_error = "CHM 首主题解码失败（内容截断或压缩数据损坏）";
+        m_errorKind = LoadErrorKind::Corrupt;
         return false;
     }
 

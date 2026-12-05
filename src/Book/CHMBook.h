@@ -30,10 +30,15 @@ public:
     void clear() override;
     std::string resolve_path(std::string base_url, std::string href) override;
     bool has_css() override { return true; }
+    // B6：load 失败细节与类别（容器损坏/首主题不可解码）。
+    std::string get_error() override { return m_error; }
+    LoadErrorKind load_error_kind() const override { return m_errorKind; }
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
+    std::string m_error;
+    LoadErrorKind m_errorKind = LoadErrorKind::None;
 };
 
 #endif // CHM_BOOK_H

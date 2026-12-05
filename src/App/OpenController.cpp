@@ -23,6 +23,7 @@ struct OpenBookJob {
     bool ok = false;
     bool cached = false;   // A4：来自标签热切换缓存（跳过 load/统计）
     std::string error;
+    int errorKind = 0;     // B6：LoadErrorKind（错误页文案分派）
     int totalWords = 0;
     std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
     std::vector<OCFNavPoint> toc;         // B4：冷启动缓存命中的目录（省解析）
@@ -203,6 +204,9 @@ bool open_book(const std::string& path) {
             auto b = BookFactory::create(job->path);
             if (!b || !b->load(job->path)) {
                 job->ok = false;
+                // B6：格式不支持由工厂判定；其余类别由解析器在失败点标注。
+                job->errorKind = b ? static_cast<int>(b->load_error_kind())
+                                   : static_cast<int>(LoadErrorKind::Unsupported);
                 job->error = b ? b->get_error() : std::string("unsupported format");
                 if (job->error.empty()) job->error = "load failed";
             } else {
@@ -359,9 +363,11 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     try {
     if (!job->ok || !job->book) {
         // B5：失败文案经契约 on_book_load_error 通道落错误页（Payload.message）。
-        open_trace_stage(*job, "apply", elapsed_ms(tApply), "fail");
+        open_trace_stage(*job, "apply", elapsed_ms(tApply),
+                         "fail kind=" + std::to_string(job->errorKind));
         notify::Payload p;
         p.message = job->error.empty() ? std::string("load failed") : job->error;
+        p.loadErrorKind = job->errorKind;
         obs::crumb("book", "load failed: " + p.message);
         host::on_book_load_error(p);
         return;
@@ -371,6 +377,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     obs::crumb("book", (job->cached ? "warm " : "parsed ") +
                std::to_string(b->get_spine().size()) + " chapters");
     g_host.lastError.clear();
+    g_host.lastErrorKind = 0;
     g_host.homeActive = false;
 
     // batch25：登记标签（快照语义）。同一路径只登记一次；程序性页切换不重入。

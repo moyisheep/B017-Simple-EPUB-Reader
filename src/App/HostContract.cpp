@@ -303,7 +303,8 @@ void render_current_chapter() {
             html = compose_empty_chapter_html();
             // homeActive 已在上面 book 分支置 false，此处不覆盖。
         } else {
-            html = g_host.lastError.empty() ? compose_homepage_html() : compose_error_html(g_host.lastError);
+            html = g_host.lastError.empty() ? compose_homepage_html()
+                   : compose_error_html(g_host.lastErrorKind, g_host.lastError);
             g_host.homeActive = g_host.lastError.empty();
         }
     }
@@ -819,6 +820,7 @@ void register_portable_contract()
     // B5：加载失败契约槽位——中性 Payload.message(UTF-8) 接错误页 + 状态栏文案。
     c.on_book_load_error = [](const notify::Payload& p) {
         g_host.lastError = p.message.empty() ? std::string("load failed") : p.message;
+        g_host.lastErrorKind = p.loadErrorKind;
         cancel_fullbook_impl();  // A1-1：开书失败终止在扫的全书扫描
         g_host.book.reset();
         g_host.homeActive = false;
@@ -903,6 +905,7 @@ void register_portable_contract()
         g_host.zoom = 1.0f;
         g_host.homeActive = false;
         g_host.lastError.clear();
+        g_host.lastErrorKind = 0;
         g_host.pendingAnchor = false;
         g_host.lastTickUs = 0;
         g_host.inactiveSinceUs = 0;
@@ -3878,6 +3881,7 @@ void show_homepage()
     clear_selection();       // L1-b：回主页清空选区
     g_host.pendingFragment.clear();
     g_host.lastError.clear();
+    g_host.lastErrorKind = 0;
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
         if (auto* frame = dynamic_cast<wxFrame*>(w)) {
             frame->SetTitle(wxString::FromUTF8(g_cfg.appName));

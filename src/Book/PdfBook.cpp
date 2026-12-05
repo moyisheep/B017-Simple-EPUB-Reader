@@ -554,6 +554,7 @@ struct PDFBook::Impl {
     std::string title;
     std::string author;
     std::string last_error;
+    LoadErrorKind error_kind = LoadErrorKind::None;   // B6：类别（UI 文案分派）
     int file_version = 0;
 
     bookutil::RandomAccessFile file;   // 磁盘句柄背衬（按需 seek/read，不常驻整册）
@@ -583,8 +584,9 @@ struct PDFBook::Impl {
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
 
-    void set_error(const std::string& e) {
+    void set_error(const std::string& e, LoadErrorKind kind = LoadErrorKind::None) {
         last_error = e;
+        error_kind = kind;
         pdf_dbg("load error: %s", e.c_str());
     }
 
@@ -707,14 +709,17 @@ bool PDFBook::load(const std::string& path) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     const PdfiumApi& api = pdfium_api();
-    if (!api.ok) { impl->set_error(api.err); return false; }
+    if (!api.ok) { impl->set_error(api.err, LoadErrorKind::Io); return false; }
     if (path.empty()) { impl->set_error("路径为空"); return false; }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存（错误文案同域）
 
     // 打开文件句柄：背衬为磁盘文件，pdfium 经回调按需 seek/read，不整册入内存。
-    if (!impl->file.open(path8)) { impl->set_error("无法打开文件：" + path8); return false; }
+    if (!impl->file.open(path8)) {
+        impl->set_error("无法打开文件：" + path8, LoadErrorKind::NotFound);
+        return false;
+    }
     if (impl->file.size() == 0) {
-        impl->set_error("文件为空或不可读：" + path8);
+        impl->set_error("文件为空或不可读：" + path8, LoadErrorKind::Corrupt);
         impl->close_doc();
         return false;
     }
@@ -754,8 +759,12 @@ bool PDFBook::load(const std::string& path) {
     }
     if (!loaded) {
         const unsigned long e = api.GetLastError();
+        const LoadErrorKind kind =
+            (e == 4 || e == 5) ? LoadErrorKind::Encrypted      // PASSWORD / SECURITY
+          : (e == 2)           ? LoadErrorKind::NotFound       // FILE
+                               : LoadErrorKind::Corrupt;       // FORMAT/UNKNOWN/其它
         impl->set_error("FPDF 打开文档失败（err=" + std::to_string(e) +
-                        "：" + pdf_err_text(e) + "）：" + path8);
+                        "：" + pdf_err_text(e) + "）：" + path8, kind);
         impl->close_doc();
         return false;
     }
@@ -763,7 +772,7 @@ bool PDFBook::load(const std::string& path) {
     // 页数
     impl->page_count = api.GetPageCount(impl->doc);
     if (impl->page_count <= 0) {
-        impl->set_error("PDF 页数为 0：" + path8);
+        impl->set_error("PDF 页数为 0：" + path8, LoadErrorKind::Corrupt);
         impl->close_doc();
         return false;
     }
@@ -1024,6 +1033,7 @@ bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
 const std::string& PDFBook::last_error() const { return impl->last_error; }
 
 std::string PDFBook::get_error() { return impl->last_error; }
+LoadErrorKind PDFBook::load_error_kind() const { return impl->error_kind; }
 
 // ==================== 释放 ====================
 
@@ -1036,6 +1046,7 @@ void PDFBook::clear() {
     impl->title.clear();
     impl->author.clear();
     impl->last_error.clear();
+    impl->error_kind = LoadErrorKind::None;
     impl->file_version = 0;
     impl->page_count = 0;
     impl->spine.clear();

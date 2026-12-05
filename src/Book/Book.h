@@ -101,6 +101,17 @@ struct ChapterContent {
     std::string base_dir;
 };
 
+// B6：打开失败类别。解析器在 load() 失败点标注，宿主据此选本地化文案与排障提示；
+// None = 无细分（宿主通用文案 + get_error() 细节）。
+enum class LoadErrorKind : int {
+    None = 0,
+    NotFound,     // 文件不存在或无读取权限
+    Unsupported,  // 容器/编码等格式能力不支持
+    Corrupt,      // 容器/结构损坏、解析失败
+    Encrypted,    // DRM/内容加密，无法解密
+    Io            // 读取 IO/运行环境失败
+};
+
 class Book
 {
 public:
@@ -116,6 +127,8 @@ public:
 
     // 最近一次 load() 失败的细粒度原因（UTF-8；空串 = 无细节，壳层回退通用文案）。
     virtual std::string get_error() { return ""; }
+    // B6：最近一次 load() 失败类别（load 成功后应为 None）。
+    virtual LoadErrorKind load_error_kind() const { return LoadErrorKind::None; }
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) = 0;
 
 

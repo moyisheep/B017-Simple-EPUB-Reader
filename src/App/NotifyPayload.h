@@ -44,6 +44,7 @@ struct Payload {
     float         delta      = 0.0f;
     int           ownerTag  = -1;
     std::string   message;
+    int           loadErrorKind = 0;   // B6：LoadErrorKind（0=None），LoadError 事件用
 };
 
 } // namespace notify

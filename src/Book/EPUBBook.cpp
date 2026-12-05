@@ -533,6 +533,7 @@ void EPUBBook::clear()
 
     m_current_book_path = "";
     m_error.clear();
+    m_errorKind = LoadErrorKind::None;
 }
 
 std::string EPUBBook::get_chapter_name_by_id(int spine_id)
@@ -1023,6 +1024,8 @@ bool EPUBBook::load(const std::string& epub_path)
         const int zerr = mz_zip_get_last_error(&zip);
         m_error = "zip init failed (fsz=" + std::to_string(fsz) +
                   ", miniz_err=" + std::to_string(zerr) + ")";
+        m_errorKind = !m_zip_file && fsz < 0 ? LoadErrorKind::NotFound
+                                             : LoadErrorKind::Corrupt;
         sr_dbg("[EPUB load] zip init FAILED (fopen fsz=" + std::to_string(fsz) + ")");
         //mz_zip_error err = mz_zip_get_last_error(&zip);
         //std::string err_msg;
@@ -1079,6 +1082,7 @@ bool EPUBBook::load(const std::string& epub_path)
     // 交给排版器（整本乱码/空白）；此处明确拒绝，文案可操作。
     if (m_content_encrypted) {
         m_error = "此 EPUB 含内容加密（DRM，如 Adobe/掌阅），阅读器无法解密打开";
+        m_errorKind = LoadErrorKind::Encrypted;
         sr_dbg("[EPUB load] reject: content encryption declared");
         return false;
     }
@@ -1106,6 +1110,7 @@ bool EPUBBook::load(const std::string& epub_path)
             if (container_garbage || enc_declared) {
                 m_error = "此 EPUB 内容已加密（可能来自掌阅等平台的加密书），"
                           "阅读器无法解密打开";
+                m_errorKind = LoadErrorKind::Encrypted;
                 sr_dbg("[EPUB load] reject: encrypted/garbled container");
                 return false;
             }
@@ -1113,10 +1118,12 @@ bool EPUBBook::load(const std::string& epub_path)
         m_error = "reject: rootfile='" + m_ocf_pkg.rootfile +
                   "' spine=" + std::to_string(m_ocf_pkg.spine.size()) +
                   " manifest=" + std::to_string(m_ocf_pkg.manifest.size());
+        m_errorKind = LoadErrorKind::Corrupt;
         sr_dbg("[EPUB load] reject: rootfile/spine empty");
         return false;
     }
     m_error.clear();
+    m_errorKind = LoadErrorKind::None;
 
     // B2：章节名缓存 load 期一次建好，之后只读（避免搜索/UI 并发惰性写）。
     build_chapter_name_cache();

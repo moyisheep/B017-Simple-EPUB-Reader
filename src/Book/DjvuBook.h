@@ -34,6 +34,7 @@ public:
     virtual std::string get_author() override;
     virtual std::string get_version() override;
     virtual std::string get_error() override;
+    LoadErrorKind load_error_kind() const override;   // B6：失败类别
     BookFormatInfo format_info() const override;
 
     // 全文查找（ASCII 大小写不敏感；from_page 为 0 基起始页）。
@@ -66,6 +67,7 @@ private:
     struct Internal;
     std::unique_ptr<Internal> impl;
     std::string m_last_error;
+    LoadErrorKind m_last_error_kind = LoadErrorKind::None;   // B6：失败类别
 
     // IFF 容器解析（全部带边界检查）
     bool parse_buffer();

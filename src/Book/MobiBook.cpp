@@ -488,9 +488,16 @@ namespace mobi {
         clear();
 
         if (!readFile(mobi_path)) {
+            std::error_code ec;
+            const bool exists = std::filesystem::exists(std::filesystem::u8path(mobi_path), ec);
+            m_load_error_kind = exists ? LoadErrorKind::Corrupt : LoadErrorKind::NotFound;
+            m_load_error = exists ? std::string("MOBI/PRC 文件为空或不可读")
+                                  : std::string("文件不存在或无法访问：") + mobi_path;
             return false;
         }
         if (m_file_size_ < 100) {
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = "文件过小，不是有效的 MOBI/PRC 容器";
             return false;
         }
 
@@ -508,11 +515,33 @@ namespace mobi {
                      std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
-        if (!parsePDBHeader()) { dbg("pdb_header"); return false; }
-        if (!parseRecordIndices()) { dbg("record_indices"); return false; }
-        if (m_record_info_list.empty()) { dbg("no_records"); return false; }
+        if (!parsePDBHeader()) {
+            dbg("pdb_header");
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = "PalmDB 头解析失败（不是有效的 MOBI/PRC 容器）";
+            return false;
+        }
+        if (!parseRecordIndices()) {
+            dbg("record_indices");
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = "记录索引表解析失败（容器损坏）";
+            return false;
+        }
+        if (m_record_info_list.empty()) {
+            dbg("no_records");
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = "容器没有记录（文件损坏）";
+            return false;
+        }
         const auto t1 = std::chrono::steady_clock::now();
-        if (!parseRecord0()) { dbg("record0"); return false; }
+        if (!parseRecord0()) {
+            dbg("record0");
+            if (m_load_error_kind == LoadErrorKind::None) {   // 未细分时兜底
+                m_load_error_kind = LoadErrorKind::Corrupt;
+                m_load_error = "MOBI 记录 0（头记录）解析失败";
+            }
+            return false;
+        }
         const auto t2 = std::chrono::steady_clock::now();
 
         parseSpecialRecords();
@@ -529,7 +558,13 @@ namespace mobi {
         const bool content_ok = m_is_kf8
             ? buildKf8Content()
             : parseContentRecords();
-        if (!content_ok) { dbg(m_is_kf8 ? "kf8_content" : "content_records"); return false; }
+        if (!content_ok) {
+            dbg(m_is_kf8 ? "kf8_content" : "content_records");
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = m_is_kf8 ? "KF8 内容重建失败（骨架/片段索引异常）"
+                                    : "正文记录解析失败（内容损坏）";
+            return false;
+        }
         const auto t5 = std::chrono::steady_clock::now();
         if (mobi_dbg_enabled()) {
             size_t fps = 0;
@@ -558,6 +593,8 @@ namespace mobi {
         printRecord0();
 #endif
 
+        m_load_error.clear();
+        m_load_error_kind = LoadErrorKind::None;
         is_loaded_ = true;
         return true;
     }
@@ -637,15 +674,24 @@ namespace mobi {
             m_palm_doc_header.compression != COMPRESSION_PALMDOC &&
             m_palm_doc_header.compression != COMPRESSION_HUFFCDIC) {
             dbg("compression");
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = "不支持的 PalmDOC 压缩类型（" +
+                           std::to_string(m_palm_doc_header.compression) + "）";
             return false;
         }
         // DRM 加密文件无法阅读，直接拒绝（而不是输出乱码）
         if (m_palm_doc_header.encryption_type != ENCRYPTION_NONE) {
             dbg("encryption");
+            m_load_error_kind = LoadErrorKind::Encrypted;
+            m_load_error = "此 MOBI/AZW3 含 DRM 加密（encryption_type=" +
+                           std::to_string(m_palm_doc_header.encryption_type) +
+                           "），阅读器无法解密打开";
             return false;
         }
         if (m_palm_doc_header.record_count == 0) {
             dbg("record_count0");
+            m_load_error_kind = LoadErrorKind::Corrupt;
+            m_load_error = "PalmDOC 头记录数为 0（文件损坏）";
             return false;
         }
 
@@ -3886,6 +3932,8 @@ namespace mobi {
         m_record_cum.clear();
         ++m_cache_epoch;   // 共享缓存按代号失效，不做全表清理
         m_cache_mtime = 0;
+        m_load_error.clear();
+        m_load_error_kind = LoadErrorKind::None;
         m_res_records.clear();
         m_flow_records.clear();
         m_text_offsets.clear();

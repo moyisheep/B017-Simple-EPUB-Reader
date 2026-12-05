@@ -244,7 +244,7 @@ void stats_load(StatsData& d);
 std::string load_homepage_template();
 std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor);
 std::string compose_homepage_html();
-std::string compose_error_html(const std::string& msg);
+std::string compose_error_html(int errorKind, const std::string& msg);   // B6：按类别分派文案
 std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（不伪装主页）
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
 void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）
@@ -1700,6 +1700,7 @@ struct HostState {
     // ---- B5：状态位 ----
     bool homeActive = false;
     std::string lastError;
+    int lastErrorKind = 0;   // B6：LoadErrorKind（错误页按类别分派文案）
     std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
 
     // ---- E1 阅读体验功能批：F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL ----

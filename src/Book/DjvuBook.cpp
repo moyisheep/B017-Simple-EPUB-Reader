@@ -404,6 +404,7 @@ bool DjVuBook::load(const std::string& book_path) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     m_last_error.clear();
+    m_last_error_kind = LoadErrorKind::None;
     if (book_path.empty()) return false;
     const std::string path8 = book_path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
@@ -419,11 +420,13 @@ bool DjVuBook::load(const std::string& book_path) {
     std::ifstream file(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
     if (!file) {
         m_last_error = "无法打开文件（路径或权限问题）";
+        m_last_error_kind = LoadErrorKind::NotFound;
         return false;
     }
     std::streamsize fsize = file.tellg();
     if (fsize < 16 || static_cast<uint64_t>(fsize) > size_t(-1) / 2) {
         m_last_error = "文件过小或尺寸异常，不是有效的 DjVu";
+        m_last_error_kind = LoadErrorKind::Corrupt;
         return false;
     }
     file.seekg(0, std::ios::beg);
@@ -432,12 +435,14 @@ bool DjVuBook::load(const std::string& book_path) {
         file.gcount() != fsize) {
         impl->file_data.clear();
         m_last_error = "文件读取失败";
+        m_last_error_kind = LoadErrorKind::Io;
         return false;
     }
 
     if (!parse_buffer() || impl->pages.empty()) {
         impl->file_data.clear();
         m_last_error = "不是有效的 DjVu 文件（IFF 头解析失败或没有页面）";
+        m_last_error_kind = LoadErrorKind::Corrupt;
         return false;
     }
     apply_dirm_ids();
@@ -1844,6 +1849,10 @@ std::string DjVuBook::get_version() {
 
 std::string DjVuBook::get_error() {
     return m_last_error;
+}
+
+LoadErrorKind DjVuBook::load_error_kind() const {
+    return m_last_error_kind;
 }
 
 BookFormatInfo DjVuBook::format_info() const {
