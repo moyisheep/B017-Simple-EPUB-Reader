@@ -276,13 +276,10 @@ namespace {
         goals.insert_or_assign("weekly_sec", s.goal_weekly_sec);
         doc.insert_or_assign("goals", std::move(goals));
 
-        // F12：最近打开 MRU（最近在前）与文件夹导入书架路径（去重保序）。
+        // F12：最近打开 MRU（最近在前；去重保序）。
         toml::array mruArray;
         for (const auto& p : s.mru) mruArray.emplace_back(p);
         doc.insert_or_assign("mru", std::move(mruArray));
-        toml::array shelfArray;
-        for (const auto& p : s.shelf_paths) shelfArray.emplace_back(p);
-        doc.insert_or_assign("shelf", std::move(shelfArray));
 
         toml::table statusbar;
         for (const char* k : kStatusKeys) {
@@ -404,16 +401,11 @@ namespace {
         s.goal_daily_sec = std::max(0, goals["daily_sec"].value_or<int>(0));
         s.goal_weekly_sec = std::max(0, goals["weekly_sec"].value_or<int>(0));
 
-        // F12：MRU / 书架路径数组（去空、保序；容量在 mru_store 层裁剪）。
+        // F12：MRU 数组（去空、保序；容量在 mru_store 层裁剪）。
         s.mru.clear();
         if (const auto* arr = doc["mru"].as_array())
             for (const auto& e : *arr) {
                 if (auto v = e.value<std::string>(); v && !v->empty()) s.mru.push_back(*v);
-            }
-        s.shelf_paths.clear();
-        if (const auto* arr = doc["shelf"].as_array())
-            for (const auto& e : *arr) {
-                if (auto v = e.value<std::string>(); v && !v->empty()) s.shelf_paths.push_back(*v);
             }
 
         const auto statusbar = doc["statusbar"];

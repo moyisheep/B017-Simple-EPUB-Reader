@@ -176,8 +176,6 @@ struct AppSettings {
     // F12：最近打开 MRU（[mru] 段，按最近在前；容量 mru_max 条）。
     std::vector<std::string> mru;
     int mru_max = 10;
-    // F12：文件夹扫描导入后登记的书架路径（[shelf] 段，去重保序）。
-    std::vector<std::string> shelf_paths;
 
     // S-1 阶段 1：标签集合（[tabs] 段持久化）。元素顺序即标签栏顺序；
     // 启动恢复时按 last_active_us 最大者作为激活标签。

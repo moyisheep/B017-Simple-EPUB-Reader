@@ -39,7 +39,6 @@ if(SIMPLEADER_BUILD_WX)
         src/App/ReadingGoals.cpp
         src/App/ShortcutHelp.cpp
         src/App/MruStore.cpp
-        src/App/FolderScan.cpp
         src/App/FileAssoc.cpp
         src/App/AppStates.cpp
         src/App/Timer.cpp
@@ -49,7 +48,6 @@ if(SIMPLEADER_BUILD_WX)
         src/App/HtmlPanel.cpp
         src/App/HtmlPanelWx.cpp
         src/App/AboutPage.cpp
-        src/App/ShelfList.cpp
         src/Core/FullBookSearch.cpp
         src/Core/SelectionModel.cpp
         src/App/PaletteCatalog.cpp

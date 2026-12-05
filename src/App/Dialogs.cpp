@@ -9,7 +9,6 @@
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
 #include "../Core/SystemAppearance.h" // F7：跟随系统深浅色只读探测
 #include "../App/ShortcutHelp.h"  // F15：快捷键帮助汇总模型
-#include "../App/FolderScan.h"    // F12：文件夹递归扫描
 #include "../App/FileAssoc.h"     // F12：文件关联脚本生成（只读查询）
 #include "../App/MruStore.h"      // F12：MRU 规则（导入后可登记）
 
@@ -151,131 +150,6 @@ void show_shortcut_help_dialog()
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
     dlg.SetSizer(root);
     dlg.Fit();
-    dlg.ShowModal();
-}
-
-// F12：文件夹递归扫描批量导入（后台线程 + 脉冲进度；结果勾选后持久化到 [shelf]）。
-void show_folder_import_dialog()
-{
-    const theme::ThemeTokens& tt = theme::current();
-    wxDialog dlg(parent_frame(), wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("folder.title", "文件夹批量导入")).c_str()),
-        wxDefaultPosition, wxSize(640, 540));
-    dlg.SetBackgroundColour(rgba8(tt.window_bg));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-
-    auto* dirRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* dirPicker = new wxDirPickerCtrl(&dlg, wxID_ANY, wxEmptyString,
-        wxString::FromUTF8(std::string(lang::tr_or("folder.pick", "选择要扫描的文件夹")).c_str()),
-        wxDefaultPosition, wxDefaultSize, wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
-    auto* btnScan = new wxButton(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("folder.scan", "扫描")).c_str()));
-    dirRow->Add(dirPicker, 1, wxEXPAND | wxRIGHT, 6);
-    dirRow->Add(btnScan, 0, wxALIGN_CENTER_VERTICAL);
-    root->Add(dirRow, 0, wxALL | wxEXPAND, 10);
-
-    auto* gauge = new wxGauge(&dlg, wxID_ANY, 100, wxDefaultPosition, wxSize(-1, 14));
-    gauge->SetValue(0);
-    root->Add(gauge, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
-
-    auto* list = new wxCheckListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(-1, 260));
-    list->SetBackgroundColour(rgba8(tt.window_bg));
-    list->SetForegroundColour(rgba8(tt.text_primary));
-    root->Add(list, 1, wxALL | wxEXPAND, 10);
-
-    auto* status = new wxStaticText(&dlg, wxID_ANY, wxEmptyString);
-    status->SetForegroundColour(rgba8(tt.text_secondary));
-    root->Add(status, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
-
-    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* btnImport = new wxButton(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("folder.import", "导入选中到书架")).c_str()));
-    auto* btnClose = new wxButton(&dlg, wxID_CANCEL,
-        wxString::FromUTF8(std::string(lang::tr_or("folder.close", "关闭")).c_str()));
-    btnRow->AddStretchSpacer(1);
-    btnRow->Add(btnImport, 0, wxRIGHT, 6);
-    btnRow->Add(btnClose, 0);
-    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
-    dlg.SetSizer(root);
-
-    struct ScanState {
-        std::atomic<bool> cancel{false};
-        std::atomic<bool> alive{true};
-        std::vector<std::string> found;
-        std::thread worker;
-    };
-    auto state = std::make_shared<ScanState>();
-    auto* pulseTimer = new wxTimer(&dlg);
-    dlg.Bind(wxEVT_TIMER, [gauge](wxTimerEvent&) { gauge->Pulse(); });
-
-    auto setStatus = [status](const std::string& s) {
-        status->SetLabel(wxString::FromUTF8(s));
-    };
-
-    btnScan->Bind(wxEVT_BUTTON, [&, state](wxCommandEvent&) {
-        const std::string dir = std::string(dirPicker->GetPath().utf8_str());
-        if (dir.empty()) {
-            setStatus(std::string(lang::tr_or("folder.need_dir", "请先选择文件夹")));
-            return;
-        }
-        if (state->worker.joinable()) state->worker.join();
-        list->Clear();
-        gauge->SetValue(0);
-        gauge->Pulse();
-        pulseTimer->Start(120);
-        setStatus(std::string(lang::tr_or("folder.scanning", "正在后台递归扫描…")));
-        state->cancel.store(false);
-        state->found.clear();
-        btnScan->Disable();
-        state->worker = std::thread([state, dir, list, gauge, btnScan, status, pulseTimer]() {
-            folder_scan::Options opt;
-            state->found = folder_scan::scan(dir, opt, nullptr, &state->cancel);
-            if (state->alive.load()) {
-                wxTheApp->CallAfter([state, list, gauge, btnScan, status, pulseTimer]() {
-                    if (!state->alive.load()) return;
-                    pulseTimer->Stop();
-                    gauge->SetValue(100);
-                    btnScan->Enable();
-                    list->Clear();
-                    for (const std::string& p : state->found)
-                        list->Append(wxString::FromUTF8(p));
-                    status->SetLabel(wxString::FromUTF8(
-                        std::string(lang::tr_or("folder.found", "扫描完成，共找到 ")) +
-                        std::to_string(state->found.size()) +
-                        std::string(lang::tr_or("folder.found_tail", " 本图书；勾选后导入。"))));
-                    if (state->worker.joinable()) state->worker.join();
-                });
-            }
-        });
-    });
-
-    btnImport->Bind(wxEVT_BUTTON, [&, state](wxCommandEvent&) {
-        int added = 0;
-        for (unsigned i = 0; i < list->GetCount(); ++i) {
-            if (!list->IsChecked(i)) continue;
-            const std::string p = std::string(list->GetString(i).utf8_str());
-            if (p.empty()) continue;
-            if (std::find(g_cfg.shelf_paths.begin(), g_cfg.shelf_paths.end(), p) ==
-                g_cfg.shelf_paths.end()) {
-                g_cfg.shelf_paths.push_back(p);
-                ++added;
-            }
-        }
-        if (added > 0) g_cfg.save_global();
-        setStatus(std::string(lang::tr_or("folder.imported", "已加入书架 ")) +
-                   std::to_string(added) +
-                   std::string(lang::tr_or("folder.imported_tail", " 本（持久化到 settings.toml [shelf]）。")));
-    });
-
-    // 关闭前取消并 join 后台线程，避免回调触碰已销毁控件。
-    dlg.Bind(wxEVT_CLOSE_WINDOW, [&, state, pulseTimer](wxCloseEvent& e) {
-        state->alive.store(false);
-        state->cancel.store(true);
-        pulseTimer->Stop();
-        if (state->worker.joinable()) state->worker.join();
-        e.Skip();
-    });
-
     dlg.ShowModal();
 }
 
@@ -711,7 +585,7 @@ void show_preferences_dialog(int initialPage)
     chkRemember->SetValue(g_cfg.remember_last_file);
     chkRemember->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    // F12：文件夹批量导入 + 文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
+    // F12：文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
     // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
     auto* btnOpenData = new wxButton(cardData, wxID_ANY,
@@ -724,13 +598,9 @@ void show_preferences_dialog(int initialPage)
         wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
     });
     dataBtnRow->Add(btnOpenData, 0, wxRIGHT, kPad - 4);
-    auto* btnFolderImport = new wxButton(cardData, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("folder.entry", "导入文件夹…")).c_str()));
-    btnFolderImport->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_folder_import_dialog(); });
     auto* btnFileAssoc = new wxButton(cardData, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr_or("assoc.entry", "文件关联…")).c_str()));
     btnFileAssoc->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_file_assoc_dialog(); });
-    dataBtnRow->Add(btnFolderImport, 0, wxRIGHT, kPad - 4);
     dataBtnRow->Add(btnFileAssoc, 0);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(dataBtnRow, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(

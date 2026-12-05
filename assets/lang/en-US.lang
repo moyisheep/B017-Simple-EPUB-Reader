@@ -582,18 +582,6 @@ assoc.save_ps1|Save PowerShell Script
 assoc.save_reg|Save .reg File
 assoc.title|File Association
 dlg.prefs.tooltip_ctrl|Hold Ctrl to show hover tooltips
-folder.close|Close
-folder.entry|Import Folder…
-folder.found|Scan complete, found 
-folder.found_tail| books; check the ones to import.
-folder.import|Add Selected to Shelf
-folder.imported|Added to shelf: 
-folder.imported_tail| book(s) (saved to settings.toml [shelf]).
-folder.need_dir|Choose a folder first
-folder.pick|Choose a folder to scan
-folder.scan|Scan
-folder.scanning|Scanning recursively in the background…
-folder.title|Import Folder
 goals.button|Reading Goals…
 goals.daily|Daily goal
 goals.hint|Goals drive the progress bars and completion toasts in Stats; set 0 to disable a goal.

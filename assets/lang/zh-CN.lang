@@ -580,18 +580,6 @@ assoc.save_ps1|保存 PowerShell 脚本
 assoc.save_reg|保存 .reg 文件
 assoc.title|文件关联
 dlg.prefs.tooltip_ctrl|悬浮提示需按住 Ctrl 键（悬停时显示）
-folder.close|关闭
-folder.entry|导入文件夹…
-folder.found|扫描完成，共找到 
-folder.found_tail| 本图书；勾选后导入。
-folder.import|导入选中到书架
-folder.imported|已加入书架 
-folder.imported_tail| 本（持久化到 settings.toml [shelf]）。
-folder.need_dir|请先选择文件夹
-folder.pick|选择要扫描的文件夹
-folder.scan|扫描
-folder.scanning|正在后台递归扫描…
-folder.title|文件夹批量导入
 goals.button|阅读目标…
 goals.daily|每日目标
 goals.hint|目标用于统计面板进度条与达成提示；设为 0 表示关闭该目标。

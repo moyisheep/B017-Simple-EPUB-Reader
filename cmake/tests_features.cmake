@@ -130,28 +130,6 @@ target_include_directories(test_mru_store PRIVATE
 target_compile_features(test_mru_store PRIVATE cxx_std_17)
 add_test(NAME mru_store COMMAND test_mru_store)
 
-# F12：文件夹递归扫描（std::filesystem 临时目录）。
-add_executable(test_folder_scan
-    src/Tests/test_folder_scan.cpp
-    src/App/FolderScan.cpp
-)
-target_include_directories(test_folder_scan PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-)
-target_compile_features(test_folder_scan PRIVATE cxx_std_17)
-add_test(NAME folder_scan COMMAND test_folder_scan)
-
-# G1：书架书目过滤（失效/空串/重复/目录剔除；与 MRU 去重）。
-add_executable(test_shelf_list
-    src/Tests/test_shelf_list.cpp
-    src/App/ShelfList.cpp
-)
-target_include_directories(test_shelf_list PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-)
-target_compile_features(test_shelf_list PRIVATE cxx_std_17)
-add_test(NAME shelf_list COMMAND test_shelf_list)
-
 # F12：文件关联脚本生成（只读查询 + HKCU 脚本内容）。
 add_executable(test_file_assoc
     src/Tests/test_file_assoc.cpp
