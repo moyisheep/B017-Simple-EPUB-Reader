@@ -7,6 +7,7 @@
 #include "../Core/TocTreeModel.h" // A2：目录层级化纯函数（build_parents）
 
 #include <atomic>   // P1-B：预取在途计数（峰值并发上限）
+#include <cmath>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
@@ -645,6 +646,50 @@ static void ensure_doc_target(litehtml::document* doc) {
     }
 }
 
+// 预解码视野下方一段（下一页）的图片：后台线程解码进暂存，翻页绘制直接取用，
+// 避免大扫描页翻页时在 UI 线程同步解码数百毫秒。节流 250ms 且仅在滚动位置变化时触发。
+static void prefetch_ahead_images() {
+    if (!g_host.doc || g_host.homeActive) return;
+    // 注意：worker 文档由它自己的 PortableContainer 绘制（rt_ 仅被改指主 target），
+    // 预解码必须挂在该容器上，否则暂存与 draw 的缓存不是同一份。
+    auto* pc = dynamic_cast<PortableContainer*>(g_host.doc->container());
+    if (!pc) pc = g_host.container.get();
+    if (!pc) return;
+    const auto now = std::chrono::steady_clock::now();
+    static std::chrono::steady_clock::time_point last{};
+    static float lastY = -1e30f;
+    if (now - last < std::chrono::milliseconds(250) &&
+        std::abs(g_host.scroll_y - lastY) < 1.0f) {
+        return;
+    }
+    last = now;
+    lastY = g_host.scroll_y;
+
+    const float vh = viewport_h_doc();
+    const float y0 = g_host.scroll_y + vh;          // 视野下沿
+    const float y1 = y0 + vh * 1.25f;               // 向前看约一页
+    int budget = 3;                                 // 每次最多 3 张（并发/内存可控）
+    std::function<void(const litehtml::element::ptr&)> walk =
+        [&](const litehtml::element::ptr& el) {
+            if (!el || budget <= 0) return;
+            const char* tag = el->get_tagName();
+            if (tag && std::strcmp(tag, "img") == 0) {
+                const litehtml::position p = el->get_placement();
+                const float top = static_cast<float>(p.y);
+                const float bot = top + static_cast<float>(p.height);
+                if (bot > y0 && top < y1) {
+                    const char* src = el->get_attr("src");
+                    if (src && *src) {
+                        pc->prefetch_image(src);
+                        --budget;
+                    }
+                }
+            }
+            for (const auto& c : el->children()) walk(c);
+        };
+    walk(g_host.doc->root());
+}
+
 // ---- moved from wx_portable_host.cpp line 2982 ----
 void on_paint(wxPaintEvent&) {
     if (!g_host.canvas) return;
@@ -776,6 +821,7 @@ void on_paint(wxPaintEvent&) {
         // 分页设计 B：Single + Continuous 页族书——下一页接在当前页正下方，
         // 与当前页同帧绘制，页边界无空隙；Paged/双页/FXL/流式书不进入本分支。
         paint_cont_next_page(w, h);
+        prefetch_ahead_images();
     }
     g_host.target->end();
 

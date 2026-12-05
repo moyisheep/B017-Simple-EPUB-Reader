@@ -37,6 +37,7 @@
 #include <lunasvg.h>
 #include <unordered_map>
 #include <atomic>
+#include <mutex>
 #include <thread>
 
 #include <wx/splitter.h>
@@ -472,6 +473,9 @@ class PortableContainer final : public litehtml::document_container {
 public:
     PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
         : m_(m), rt_(rt), w_(w), h_(h) {}
+    ~PortableContainer() override {
+        if (pf_) pf_->alive.store(false, std::memory_order_relaxed);
+    }
 
     void set_viewport(int w, int h) { w_ = w; h_ = h; }
     // 版心宽（排版实际使用的 layout_w）；viewport/media_features 与 doc->render 同口径。
@@ -644,6 +648,102 @@ public:
         return decode_full(it->second, key.substr(0, bar).c_str(), key.substr(bar + 1));
     }
 
+    // ---- 下一页图片预解码（后台线程 → 暂存 → 绘制时取走）----
+    // 状态挂在 shared_ptr 上：容器析构/换书后线程只碰状态对象，不碰容器成员。
+    struct PrefetchState {
+        std::mutex mtx;
+        std::atomic<int> inflight{0};
+        std::atomic<uint64_t> gen{0};
+        std::atomic<bool> alive{true};
+        std::unordered_map<std::string, std::vector<std::uint8_t>> ready;
+        std::unordered_map<std::string, std::pair<int, int>> dims;
+        std::unordered_set<std::string> queued;
+    };
+    std::shared_ptr<PrefetchState> pf_ = std::make_shared<PrefetchState>();
+
+    // UI 线程调用：后台解码 src 像素放入暂存（并发上限 2、暂存上限 4 张）。
+    void prefetch_image(const char* src) {
+        if (!src || !*src || !book_ || !pf_) return;
+        const std::string base = resource_base();
+        const std::string key = base + "|" + src;
+        {
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            auto cit = img_cache_.find(key);
+            if (cit != img_cache_.end() && !cit->second.rgba.empty()) return;
+            if (pf_->inflight.load(std::memory_order_relaxed) >= 2) return;
+            if (pf_->queued.count(key) || pf_->ready.count(key)) return;
+            pf_->queued.insert(key);
+            pf_->inflight.fetch_add(1, std::memory_order_relaxed);
+        }
+        sr_dbg("[pf] queue " + key);
+        auto state = pf_;
+        auto book = book_;
+        const uint64_t gen = state->gen.load();
+        std::thread([state, book, base, src = std::string(src), key, gen] {
+            std::vector<std::uint8_t> bin;
+            if (book) {
+                std::vector<std::uint8_t> du;
+                if (srmath::decode_data_uri(src, du)) bin = std::move(du);
+                else bin = book->get_binary(base, src);
+            }
+            int w = 0, h = 0, comp = 0;
+            std::vector<std::uint8_t> rgba;
+            if (!bin.empty()) {
+                unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                            &w, &h, &comp, 4);
+                if (data && w > 0 && h > 0)
+                    rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                if (data) stbi_image_free(data);
+            }
+            std::lock_guard<std::mutex> lk(state->mtx);
+            state->inflight.fetch_sub(1, std::memory_order_relaxed);
+            state->queued.erase(key);
+            if (!state->alive.load() || gen != state->gen.load() || rgba.empty()) return;
+            if (state->ready.size() >= 4) { state->ready.clear(); state->dims.clear(); }
+            state->dims[key] = { w, h };
+            state->ready[key] = std::move(rgba);
+            sr_dbg("[pf] ready " + key);
+        }).detach();
+    }
+
+    // UI 线程绘制前取走预解码结果（写入像素缓存）。
+    bool take_prefetched(const std::string& key) {
+        if (!pf_) return false;
+        std::vector<std::uint8_t> rgba;
+        int w = 0, h = 0;
+        {
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            auto r = pf_->ready.find(key);
+            if (r == pf_->ready.end()) return false;
+            auto d = pf_->dims.find(key);
+            if (d != pf_->dims.end()) { w = d->second.first; h = d->second.second; }
+            rgba = std::move(r->second);
+            pf_->ready.erase(r);
+            if (d != pf_->dims.end()) pf_->dims.erase(d);
+        }
+        if (rgba.empty() || w <= 0 || h <= 0) return false;
+        auto it = img_cache_.find(key);
+        if (it != img_cache_.end()) {
+            img_bytes_ -= it->second.rgba.size();
+            it->second.w = w;
+            it->second.h = h;
+            it->second.rgba = std::move(rgba);
+        } else {
+            DecodedImg img;
+            img.w = w;
+            img.h = h;
+            img.rgba = std::move(rgba);
+            img_cache_.emplace(key, std::move(img));
+            img_order_.push_back(key);
+        }
+        img_touch(key);
+        auto cit = img_cache_.find(key);
+        if (cit != img_cache_.end()) img_bytes_ += cit->second.rgba.size();
+        img_evict();
+        sr_dbg("[pf] take " + key);
+        return true;
+    }
+
     void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
         if (!src || !*src || !book_) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
@@ -752,9 +852,15 @@ public:
         }
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0)
             return;
-        // 头信息命中但像素未解码（或被 LRU 清掉像素）：绘制时再解一次。
-        if (it->second.rgba.empty() && !ensure_image_full(key))
-            return;
+        // 头信息命中但像素未解码：先取后台预解码结果，未命中再同步解。
+        if (it->second.rgba.empty()) {
+            if (take_prefetched(key)) {
+                it = img_cache_.find(key);
+            } else if (!ensure_image_full(key)) {
+                return;
+            }
+            if (it == img_cache_.end() || it->second.rgba.empty()) return;
+        }
         img_touch(key);
         // 必须走带源像素尺寸的 draw_image 通道：draw_image_rgba 原语仅有目标盒 w/h，
         // 按目标网格假定源尺寸；图片被 CSS 缩放（如 DjVu 整页扫描 max-width:100%）时
@@ -1034,6 +1140,13 @@ public:
         img_cache_.clear();
         img_order_.clear();
         img_bytes_ = 0;
+        if (pf_) {
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            pf_->gen.fetch_add(1);   // 在途预解码结果作废
+            pf_->ready.clear();
+            pf_->dims.clear();
+            pf_->queued.clear();
+        }
         reset_fonts();
         register_manifest_fonts();
     }
