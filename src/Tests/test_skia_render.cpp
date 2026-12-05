@@ -618,6 +618,85 @@ int main(int argc, char** argv) {
         check(lum_of(rt->rgba().data(), 32, 62, 100, 4) > 120,
               "skia rounded clip: outside arc untouched");
 
+        // 容器合成钩子：opacity 隔离层（50% 红叠白 ≈ 128 灰红）
+        rt->clear_background({ 255, 255, 255, 255 });
+        rt->push_opacity(0.5f);
+        rt->fill_rect(10, 10, 20, 20, litehtml::web_color(255, 0, 0, 255));
+        rt->pop_opacity();
+        check(rt_px(20, 20, 255, 128, 128, 4), "skia opacity: 50% red over white");
+        check(rt_px(60, 60, 255, 255, 255, 0), "skia opacity: outside untouched");
+
+        // 容器合成钩子：box-shadow outset（盒外着色；盒内与远处不受影响）
+        rt->clear_background({ 255, 255, 255, 255 });
+        {
+            litehtml::position sbox(30, 30, 40, 40);
+            litehtml::border_radiuses srad{};
+            litehtml::shadow_paint sp;
+            sp.x = 6; sp.y = 6; sp.blur = 0; sp.spread = 0;
+            sp.color = litehtml::web_color(0, 0, 0, 128);
+            sp.inset = false;
+            rt->draw_box_shadow(sbox, srad, sp);
+            check(rt_px(74, 74, 127, 127, 127, 10), "skia box-shadow: outset paints outside box");
+            check(rt_px(50, 50, 255, 255, 255, 0), "skia box-shadow: inside box untouched");
+            check(rt_px(20, 20, 255, 255, 255, 0), "skia box-shadow: far away untouched");
+        }
+        // 容器合成钩子：box-shadow inset（内环着色；中心不受影响）
+        rt->clear_background({ 255, 255, 255, 255 });
+        {
+            litehtml::position sbox(30, 30, 40, 40);
+            litehtml::border_radiuses srad{};
+            litehtml::shadow_paint sp;
+            sp.x = 0; sp.y = 0; sp.blur = 0; sp.spread = 8;
+            sp.color = litehtml::web_color(0, 0, 0, 128);
+            sp.inset = true;
+            rt->draw_box_shadow(sbox, srad, sp);
+            check(rt_px(34, 50, 127, 127, 127, 10), "skia box-shadow: inset ring painted");
+            check(rt_px(50, 50, 255, 255, 255, 0), "skia box-shadow: inset center untouched");
+        }
+
+        // 容器合成钩子：mask 图像（左半不透明保留内容，右半透明剔除）
+        rt->clear_background({ 255, 255, 255, 255 });
+        {
+            const std::uint8_t mask_rgba[2 * 4] = {
+                255, 255, 255, 255,   // 左：不透明
+                255, 255, 255, 0,     // 右：透明
+            };
+            render::MaskLayerPaint ml;
+            ml.border_box = litehtml::position(10, 10, 20, 20);
+            ml.origin_box = ml.border_box;
+            ml.clip_box = ml.border_box;
+            ml.repeat = litehtml::background_repeat_no_repeat;
+            ml.mode = litehtml::mask_mode_alpha;
+            ml.rgba = mask_rgba;
+            ml.img_w = 2;
+            ml.img_h = 1;
+            ml.stride = 8;
+            rt->push_mask({ ml });
+            rt->fill_rect(10, 10, 20, 20, litehtml::web_color(255, 0, 0, 255));
+            rt->pop_mask();
+            check(rt_px(14, 20, 255, 0, 0, 6), "skia mask image: opaque half keeps content");
+            check(rt_px(26, 20, 255, 255, 255, 0), "skia mask image: transparent half removed");
+        }
+        // 容器合成钩子：mask luminance（50% 灰 → 内容半透明合成）
+        rt->clear_background({ 255, 255, 255, 255 });
+        {
+            const std::uint8_t mask_rgba[1 * 4] = { 128, 128, 128, 255 };
+            render::MaskLayerPaint ml;
+            ml.border_box = litehtml::position(10, 10, 20, 20);
+            ml.origin_box = ml.border_box;
+            ml.clip_box = ml.border_box;
+            ml.repeat = litehtml::background_repeat_no_repeat;
+            ml.mode = litehtml::mask_mode_luminance;
+            ml.rgba = mask_rgba;
+            ml.img_w = 1;
+            ml.img_h = 1;
+            ml.stride = 4;
+            rt->push_mask({ ml });
+            rt->fill_rect(10, 10, 20, 20, litehtml::web_color(255, 0, 0, 255));
+            rt->pop_mask();
+            check(rt_px(20, 20, 255, 127, 127, 12), "skia mask luminance: 50% gray halves content");
+        }
+
         // 粗体合成（缺口 #4）：同字号 faux bold 墨量显著大于 regular
         {
             auto metrics = render::create_skia_metrics();

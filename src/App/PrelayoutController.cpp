@@ -61,6 +61,12 @@ public:
                              const litehtml::background_layer&) override {}
     void push_clip(const litehtml::position&, const litehtml::border_radiuses&) override {}
     void pop_clip() override {}
+    void push_opacity(float) override {}
+    void pop_opacity() override {}
+    void push_mask(const std::vector<render::MaskLayerPaint>&) override {}
+    void pop_mask() override {}
+    void draw_box_shadow(const litehtml::position&, const litehtml::border_radiuses&,
+                         const litehtml::shadow_paint&) override {}
     void clear_device_caches() override {}
     bool snapshot_png(const std::string&) override { return false; }
 };

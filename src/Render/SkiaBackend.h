@@ -87,6 +87,14 @@ public:
                    const litehtml::border_radiuses& radius) override;
     void pop_clip() override;
 
+    void push_opacity(float opacity) override;
+    void pop_opacity() override;
+    void push_mask(const std::vector<MaskLayerPaint>& layers) override;
+    void pop_mask() override;
+    void draw_box_shadow(const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow) override;
+
     void clear_device_caches() override;
     bool snapshot_png(const std::string& utf8_path) override;
 

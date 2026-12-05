@@ -21,6 +21,8 @@
 #include <vector>
 #include "litehtml.h"          // litehtml/include（CMake PUBLIC include，与 SimpleContainer.h 同风格）
 #include "document_container.h"
+#include "box_shadow.h"
+#include "mask.h"
 
 namespace render {
 
@@ -86,6 +88,22 @@ struct IMetrics
 // 唯一实现：SkiaRenderTarget（render/skia_backend.cpp，Skia 光栅，无交换链）。
 // 绘制回调变纯转发：实现自持渲染目标（Skia: SkSurface）。
 // ------------------------------------------------------------
+// CSS mask 单层图案源：url 图源由容器解码为 RGBA8 straight；渐变源经 source 交给后端解释。
+struct MaskLayerPaint {
+    litehtml::position border_box;                  // 蒙版绘制外边界（元素 border box）
+    litehtml::position origin_box;                  // mask-size/position 解析后的绘制区
+    litehtml::position clip_box;                    // mask-clip 绘制区
+    bool no_clip = false;                           // mask-clip: no-clip
+    litehtml::background_repeat repeat = litehtml::background_repeat_repeat;
+    litehtml::mask_mode mode = litehtml::mask_mode_match_source;
+    litehtml::mask_composite composite = litehtml::mask_composite_add;
+    const std::uint8_t* rgba = nullptr;             // url 图源（容器解码缓存）
+    int img_w = 0;
+    int img_h = 0;
+    std::size_t stride = 0;
+    const litehtml::image* source = nullptr;        // 非 url 源（渐变等）
+};
+
 struct IRenderTarget
 {
     virtual ~IRenderTarget() = default;
@@ -150,6 +168,22 @@ struct IRenderTarget
     virtual void push_clip(const litehtml::position& pos,
                            const litehtml::border_radiuses& radius) = 0;
     virtual void pop_clip() = 0;
+
+    // ---- CSS opacity 合成层（litehtml push/pop 成对，可嵌套）----
+    // 两者之间的所有绘制进入隔离层，pop 时按 opacity 合成到下层；嵌套乘法叠加。
+    virtual void push_opacity(float opacity) = 0;
+    virtual void pop_opacity() = 0;
+
+    // ---- CSS mask 合成层 ----
+    // 层序为最上层 → 最下层；底层 composite 忽略（与 litehtml 契约一致）。
+    virtual void push_mask(const std::vector<MaskLayerPaint>& layers) = 0;
+    virtual void pop_mask() = 0;
+
+    // ---- box-shadow ----
+    // outset：只画圆角盒外（盒内被抠除）；inset：只画盒内。blur/spread/偏移按像素。
+    virtual void draw_box_shadow(const litehtml::position& box,
+                                 const litehtml::border_radiuses& radius,
+                                 const litehtml::shadow_paint& shadow) = 0;
 
     // ---- 换书清理（原 SimpleContainer::clear() 的位图/画刷/裁剪栈清理行）----
     virtual void clear_device_caches() = 0;

@@ -741,6 +741,61 @@ public:
         bd.bottom.color = nightcolor::remap(bd.bottom.color, remap_enabled());
         rt_->draw_borders(bd, draw_pos, root);
     }
+    // CSS opacity：litehtml 在 <1 且建立层叠上下文时成对调用。
+    void push_opacity(litehtml::uint_ptr, float opacity) override {
+        if (rt_) rt_->push_opacity(opacity);
+    }
+    void pop_opacity(litehtml::uint_ptr) override {
+        if (rt_) rt_->pop_opacity();
+    }
+    // CSS mask：url 图源在此经图片缓存解码为 RGBA，渐变源交后端解释。
+    void push_mask(litehtml::uint_ptr,
+                   const std::vector<litehtml::mask_layer>& layers) override {
+        if (!rt_) return;
+        std::vector<render::MaskLayerPaint> paints;
+        paints.reserve(layers.size());
+        for (const auto& L : layers) {
+            render::MaskLayerPaint p;
+            p.border_box = L.border_box;
+            p.origin_box = L.origin_box;
+            p.clip_box = L.clip_box;
+            p.no_clip = L.no_clip;
+            p.repeat = L.repeat;
+            p.mode = L.mode;
+            p.composite = L.composite;
+            p.source = &L.source;
+            if (L.source.type == litehtml::image::type_url && !L.source.url.empty()) {
+                const std::string base = L.base_url.empty() ? resource_base() : L.base_url;
+                const std::string key = base + "|" + L.source.url;
+                auto it = img_cache_.find(key);
+                if (it == img_cache_.end()) {
+                    load_image(L.source.url.c_str(), L.base_url.c_str(), false);
+                    it = img_cache_.find(key);
+                }
+                if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
+                    p.rgba = it->second.rgba.data();
+                    p.img_w = it->second.w;
+                    p.img_h = it->second.h;
+                    p.stride = static_cast<std::size_t>(it->second.w) * 4;
+                }
+            }
+            paints.push_back(std::move(p));
+        }
+        rt_->push_mask(paints);
+    }
+    void pop_mask(litehtml::uint_ptr) override {
+        if (rt_) rt_->pop_mask();
+    }
+    // CSS box-shadow：颜色随夜间反转，几何由后端按圆角盒外/盒内绘制。
+    void draw_box_shadow(litehtml::uint_ptr, const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        litehtml::shadow_paint sp = shadow;
+        sp.color = nightcolor::remap(sp.color, remap_enabled());
+        rt_->draw_box_shadow(box, radius, sp);
+    }
     // 新版 litehtml：表单控件的两个标记由容器绘制（最简几何，避免控件空白）。
     void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
                               const litehtml::web_color& color,

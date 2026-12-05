@@ -18,8 +18,13 @@
 #include <cstring>
 
 #include "include/core/SkBitmap.h"
+#include "include/core/SkBlendMode.h"
+#include "include/core/SkBlurTypes.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
+#include "include/core/SkColorFilter.h"
+#include "include/core/SkMaskFilter.h"
+#include "include/core/SkShader.h"
 #include "include/core/SkData.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
@@ -112,6 +117,137 @@ void build_stop_arrays(const std::vector<const litehtml::background_layer::color
     // 要求严格逻辑：首个 pos 若 >0 以首色 CLAMP 兜底，无需调整。
 }
 
+inline SkRect to_sk_rect(const litehtml::position& p)
+{
+    return SkRect::MakeLTRB(static_cast<float>(p.left()), static_cast<float>(p.top()),
+                            static_cast<float>(p.right()), static_cast<float>(p.bottom()));
+}
+
+SkRect intersect_rect(const SkRect& a, const SkRect& b)
+{
+    return a.isEmpty() ? a : SkRect::MakeLTRB(std::max(a.fLeft, b.fLeft), std::max(a.fTop, b.fTop),
+                                              std::min(a.fRight, b.fRight), std::min(a.fBottom, b.fBottom));
+}
+
+// mask-mode: luminance 把图像亮度移入 alpha 通道（DstIn 只看 alpha）。
+sk_sp<SkColorFilter> luminance_to_alpha_filter()
+{
+    const float row[20] = {
+        1, 0, 0, 0, 0,
+        0, 1, 0, 0, 0,
+        0, 0, 1, 0, 0,
+        0.2126f, 0.7152f, 0.0722f, 0, 0};
+    return SkColorFilters::Matrix(row);
+}
+
+SkBlendMode mask_composite_blend(litehtml::mask_composite c)
+{
+    switch (c) {
+    case litehtml::mask_composite_subtract: return SkBlendMode::kDstOut;
+    case litehtml::mask_composite_intersect: return SkBlendMode::kDstIn;
+    case litehtml::mask_composite_exclude: return SkBlendMode::kXor;
+    case litehtml::mask_composite_add:
+    default: return SkBlendMode::kSrcOver;
+    }
+}
+
+sk_sp<SkShader> make_mask_image_shader(const render::MaskLayerPaint& L,
+                                       SkTileMode tx, SkTileMode ty)
+{
+    if (!L.rgba || L.img_w <= 0 || L.img_h <= 0) return nullptr;
+    const std::size_t stride = L.stride ? L.stride : static_cast<std::size_t>(L.img_w) * 4;
+    std::vector<std::uint8_t> premul(static_cast<std::size_t>(L.img_w) * L.img_h * 4, 0);
+    for (int y = 0; y < L.img_h; ++y) {
+        const std::uint8_t* src = L.rgba + static_cast<std::size_t>(y) * stride;
+        std::uint8_t* dst = premul.data() + static_cast<std::size_t>(y) * L.img_w * 4;
+        for (int x = 0; x < L.img_w; ++x) {
+            const unsigned a = src[x * 4 + 3];
+            dst[x * 4 + 0] = static_cast<std::uint8_t>(src[x * 4 + 0] * a / 255u);
+            dst[x * 4 + 1] = static_cast<std::uint8_t>(src[x * 4 + 1] * a / 255u);
+            dst[x * 4 + 2] = static_cast<std::uint8_t>(src[x * 4 + 2] * a / 255u);
+            dst[x * 4 + 3] = static_cast<std::uint8_t>(a);
+        }
+    }
+    auto img = SkImages::RasterFromPixmapCopy(SkPixmap(
+        SkImageInfo::Make(L.img_w, L.img_h, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+        premul.data(), static_cast<std::size_t>(L.img_w) * 4));
+    if (!img) return nullptr;
+    SkMatrix m;
+    m.setScale(static_cast<float>(L.origin_box.width) / L.img_w,
+               static_cast<float>(L.origin_box.height) / L.img_h);
+    m.postTranslate(static_cast<float>(L.origin_box.x), static_cast<float>(L.origin_box.y));
+    return img->makeShader(tx, ty, SkSamplingOptions(SkFilterMode::kLinear), &m);
+}
+
+// 渐变 mask：借 litehtml::background 的解析结果（origin 已在绝对文档坐标）。
+sk_sp<SkShader> make_mask_gradient_shader(const litehtml::image& source,
+                                          const litehtml::position& origin)
+{
+    if (source.type != litehtml::image::type_gradient || source.m_gradient.is_empty())
+        return nullptr;
+    litehtml::background bg;
+    bg.m_image = { source };
+    litehtml::background_layer layer;
+    layer.origin_box = origin;
+    layer.border_box = origin;
+    const litehtml::gradient& g = source.m_gradient;
+    if (g.is_linear()) {
+        auto resolved = bg.get_linear_gradient_layer(0, layer);
+        if (!resolved || resolved->color_points.empty()) return nullptr;
+        const auto stops = sorted_stops(resolved->color_points);
+        std::vector<SkColor> colors;
+        std::vector<SkScalar> pos;
+        build_stop_arrays(stops, colors, pos);
+        const SkPoint pts[2] = { to_sk(resolved->start), to_sk(resolved->end) };
+        return SkGradientShader::MakeLinear(pts, colors.data(), pos.data(),
+                                            static_cast<int>(colors.size()), SkTileMode::kClamp);
+    }
+    if (g.is_radial()) {
+        auto resolved = bg.get_radial_gradient_layer(0, layer);
+        if (!resolved || resolved->color_points.empty()) return nullptr;
+        const auto stops = sorted_stops(resolved->color_points);
+        std::vector<SkColor> colors;
+        std::vector<SkScalar> pos;
+        build_stop_arrays(stops, colors, pos);
+        const SkScalar rx = std::max(resolved->radius.x, 0.001f);
+        const SkScalar ry = std::max(resolved->radius.y, 0.001f);
+        const SkPoint center = to_sk(resolved->position);
+        SkMatrix local;
+        if (std::abs(resolved->radius.x - resolved->radius.y) > 1e-6f && resolved->radius.x > 0.0f) {
+            local.setTranslate(center.fX, center.fY);
+            local.preScale(ry / rx, 1.0f);
+            local.preTranslate(-center.fX, -center.fY);
+        }
+        return SkGradientShader::MakeRadial(center, ry, colors.data(), pos.data(),
+                                            static_cast<int>(colors.size()),
+                                            SkTileMode::kClamp, 0, &local);
+    }
+    if (g.is_conic()) {
+        auto resolved = bg.get_conic_gradient_layer(0, layer);
+        if (!resolved || resolved->color_points.empty()) return nullptr;
+        const auto stops = sorted_stops(resolved->color_points);
+        std::vector<SkColor> colors;
+        std::vector<SkScalar> pos;
+        build_stop_arrays(stops, colors, pos);
+        const SkScalar start = 180.0f + resolved->angle;
+        return SkGradientShader::MakeSweep(resolved->position.x, resolved->position.y,
+                                           colors.data(), pos.data(),
+                                           static_cast<int>(colors.size()),
+                                           SkTileMode::kRepeat, start, start + 360.0f, 0, nullptr);
+    }
+    return nullptr;
+}
+
+bool mask_repeat_x(litehtml::background_repeat r)
+{
+    return r == litehtml::background_repeat_repeat || r == litehtml::background_repeat_repeat_x;
+}
+
+bool mask_repeat_y(litehtml::background_repeat r)
+{
+    return r == litehtml::background_repeat_repeat || r == litehtml::background_repeat_repeat_y;
+}
+
 } // namespace
 
 // ------------------------------------------------------------
@@ -123,6 +259,21 @@ struct SkiaRenderTarget::Impl
     sk_sp<SkImage> last_frame;                    // end() 快照（供 present/读回）
     std::unordered_map<std::string, sk_sp<SkImage>> image_cache;   // draw_image URL 键缓存
     std::unordered_map<std::string, sk_sp<SkTextBlob>> blob_cache;  // draw_text: 字形参数+文本 → blob
+
+    // CSS opacity/mask 合成栈（push/pop 成对；begin() 重置）
+    struct MaskLayerShader {
+        sk_sp<SkShader> shader;
+        SkRect origin;                              // origin_box（渐变/非重复限域用）
+        SkRect area;                                // 实际绘制域（border∩clip∩非重复轴）
+        SkBlendMode composite = SkBlendMode::kSrcOver;
+        bool luminance = false;
+    };
+    struct MaskFrame {
+        std::vector<MaskLayerShader> layers;        // 最上 → 最下
+        bool saved = false;                         // 是否已为内容开层
+    };
+    std::vector<MaskFrame> mask_stack;
+    int opacity_depth = 0;
 };
 
 SkiaRenderTarget::SkiaRenderTarget(int width_px, int height_px)
@@ -159,6 +310,8 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
     // begin：每帧重置变换与整幅缓冲（视觉一致）
     SkCanvas* c = m_impl->surface->getCanvas();
     c->restoreToCount(1);
+    m_impl->mask_stack.clear();   // restoreToCount 已弹掉未配对层，栈同步清空
+    m_impl->opacity_depth = 0;
     // 不透明表面下透明清屏等价于黑色，改为白底：未被 clear_background 覆盖的
     // 区域与旧实现（pixels_ 预填 255）观感一致。
     c->clear(SK_ColorWHITE);   // clear_background 随后覆盖整幅
@@ -834,6 +987,152 @@ void SkiaRenderTarget::push_clip(const litehtml::position& pos,
 
 void SkiaRenderTarget::pop_clip() {
     if (SkCanvas* c = canvas()) c->restore();
+}
+
+void SkiaRenderTarget::push_opacity(float opacity) {
+    SkCanvas* c = canvas();
+    if (!c) return;
+    SkPaint p;
+    p.setAlphaf(std::clamp(opacity, 0.0f, 1.0f));
+    c->saveLayer(nullptr, &p);
+    ++m_impl->opacity_depth;
+}
+
+void SkiaRenderTarget::pop_opacity() {
+    if (!m_impl || m_impl->opacity_depth <= 0) return;
+    --m_impl->opacity_depth;
+    if (SkCanvas* c = canvas()) c->restore();
+    pixels_dirty_ = true;
+}
+
+void SkiaRenderTarget::push_mask(const std::vector<MaskLayerPaint>& layers) {
+    Impl::MaskFrame frame;
+    if (SkCanvas* c = canvas()) {
+        for (const auto& L : layers) {
+            Impl::MaskLayerShader ml;
+            ml.origin = to_sk_rect(L.origin_box);
+            ml.area = to_sk_rect(L.border_box);   // 蒙版只在元素 border box 内绘制
+            if (!L.no_clip) ml.area = intersect_rect(ml.area, to_sk_rect(L.clip_box));
+            const bool rx = mask_repeat_x(L.repeat);
+            const bool ry = mask_repeat_y(L.repeat);
+            if (!rx) {
+                ml.area.fLeft = std::max(ml.area.fLeft, ml.origin.fLeft);
+                ml.area.fRight = std::min(ml.area.fRight, ml.origin.fRight);
+            }
+            if (!ry) {
+                ml.area.fTop = std::max(ml.area.fTop, ml.origin.fTop);
+                ml.area.fBottom = std::min(ml.area.fBottom, ml.origin.fBottom);
+            }
+            if (L.rgba) {
+                ml.shader = make_mask_image_shader(L, rx ? SkTileMode::kRepeat : SkTileMode::kClamp,
+                                                   ry ? SkTileMode::kRepeat : SkTileMode::kClamp);
+            } else if (L.source) {
+                // 渐变 shader 只在 origin_box 内有效，绘制域同步收窄。
+                ml.shader = make_mask_gradient_shader(*L.source, L.origin_box);
+                ml.area = intersect_rect(ml.area, ml.origin);
+            }
+            if (!ml.shader || ml.area.isEmpty()) continue;
+            ml.composite = mask_composite_blend(L.composite);
+            ml.luminance = (L.mode == litehtml::mask_mode_luminance);
+            frame.layers.push_back(std::move(ml));
+        }
+        if (!frame.layers.empty()) {
+            c->saveLayer(nullptr, nullptr);   // 内容层：随后被 mask 以 DstIn 裁切
+            frame.saved = true;
+        }
+    }
+    m_impl->mask_stack.push_back(std::move(frame));
+}
+
+void SkiaRenderTarget::pop_mask() {
+    if (!m_impl || m_impl->mask_stack.empty()) return;
+    Impl::MaskFrame frame = std::move(m_impl->mask_stack.back());
+    m_impl->mask_stack.pop_back();
+    SkCanvas* c = canvas();
+    if (!c || !frame.saved) return;
+
+    // 蒙版单独成层，以 DstIn 合成到内容层；层间复合从底到顶累加。
+    SkPaint layerPaint;
+    layerPaint.setBlendMode(SkBlendMode::kDstIn);
+    c->saveLayer(nullptr, &layerPaint);
+    for (std::size_t i = frame.layers.size(); i-- > 0;) {
+        const Impl::MaskLayerShader& L = frame.layers[i];
+        const bool bottom = (i + 1 == frame.layers.size());
+        SkPaint p;
+        p.setAntiAlias(true);
+        p.setShader(L.shader);
+        p.setBlendMode(bottom ? SkBlendMode::kSrcOver : L.composite);
+        if (L.luminance) p.setColorFilter(luminance_to_alpha_filter());
+        c->save();
+        c->clipRect(L.area);
+        c->drawRect(L.area, p);
+        c->restore();
+    }
+    c->restore();   // 蒙版层 → DstIn 到内容层
+    c->restore();   // 内容层 → 正常合成回页面
+    pixels_dirty_ = true;
+}
+
+void SkiaRenderTarget::draw_box_shadow(const litehtml::position& box,
+                                       const litehtml::border_radiuses& radius,
+                                       const litehtml::shadow_paint& shadow) {
+    if (shadow.color.alpha == 0) return;
+    const float bw = static_cast<float>(box.width);
+    const float bh = static_cast<float>(box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+    SkCanvas* c = canvas();
+    if (!c) return;
+
+    auto make_rrect = [](const SkRect& rc, const litehtml::border_radiuses& r, float delta) {
+        SkVector radii[4] = {
+            SkPoint::Make(std::max(0.0f, static_cast<float>(r.top_left_x) + delta),
+                          std::max(0.0f, static_cast<float>(r.top_left_y) + delta)),
+            SkPoint::Make(std::max(0.0f, static_cast<float>(r.top_right_x) + delta),
+                          std::max(0.0f, static_cast<float>(r.top_right_y) + delta)),
+            SkPoint::Make(std::max(0.0f, static_cast<float>(r.bottom_right_x) + delta),
+                          std::max(0.0f, static_cast<float>(r.bottom_right_y) + delta)),
+            SkPoint::Make(std::max(0.0f, static_cast<float>(r.bottom_left_x) + delta),
+                          std::max(0.0f, static_cast<float>(r.bottom_left_y) + delta)),
+        };
+        SkRRect rr;
+        rr.setRectRadii(rc, radii);
+        return rr;
+    };
+
+    const SkRect boxRc = to_sk_rect(box);
+    const SkRRect boxRr = make_rrect(boxRc, radius, 0.0f);
+    const float ox = static_cast<float>(shadow.x);
+    const float oy = static_cast<float>(shadow.y);
+    const float spread = static_cast<float>(shadow.spread);
+    const float blur = static_cast<float>(shadow.blur);
+
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setColor(to_sk(shadow.color));
+    if (blur > 0.01f) p.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, blur * 0.5f));
+
+    if (!shadow.inset) {
+        // outset：盒外可见，盒内被抠除（CSS 语义）。
+        const SkRect sr = SkRect::MakeLTRB(boxRc.left() + ox - spread, boxRc.top() + oy - spread,
+                                           boxRc.right() + ox + spread, boxRc.bottom() + oy + spread);
+        c->save();
+        c->clipRRect(boxRr, SkClipOp::kDifference, true);
+        c->drawRRect(make_rrect(sr, radius, spread), p);
+        c->restore();
+    } else {
+        // inset：盒内可见；外盒与内盒（偏移+spread 收缩）之间成环。
+        const SkRect inner = SkRect::MakeLTRB(boxRc.left() + ox + spread, boxRc.top() + oy + spread,
+                                              boxRc.right() + ox - spread, boxRc.bottom() + oy - spread);
+        SkPath path;
+        path.setFillType(SkPathFillType::kEvenOdd);
+        path.addRRect(boxRr);
+        if (!inner.isEmpty()) path.addRRect(make_rrect(inner, radius, -spread));
+        c->save();
+        c->clipRRect(boxRr, SkClipOp::kIntersect, true);
+        c->drawPath(path, p);
+        c->restore();
+    }
+    pixels_dirty_ = true;
 }
 
 void SkiaRenderTarget::clear_device_caches() {
