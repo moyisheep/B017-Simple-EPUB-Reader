@@ -51,6 +51,11 @@ namespace litehtml
         const char*                   get_tagName() const override;
         void                          set_tagName(const char* tag) override;
         void                          set_data(const char* data) override;
+        // 全部 HTML 属性（名字已小写，值保持原样）——供宿主 HTML 序列化/原生 DOM 绑定。
+        const string_map& attrs() const
+        {
+            return m_attrs;
+        }
         const std::vector<string_id>& classes() const
         {
             return m_classes;

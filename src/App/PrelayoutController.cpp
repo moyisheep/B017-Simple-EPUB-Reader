@@ -3,6 +3,7 @@
 //     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
 #include "JobQueue.h"
+#include "../Engine/JsBrowser.h"   // 新 JS 引擎（真实 DOM + 全语言特性）
 
 #include <atomic>
 #include <chrono>
@@ -144,6 +145,23 @@ private:
                     res->container.get(), litehtml::master_css, job.user_css);
                 if (doc) {
                     res->container->sync_private_fonts();
+                    // 新 JS 引擎：脚本在真实 litehtml DOM 上执行；DOM 被改则序列化重建。
+                    if (job.prep.enable_js && job.ctx->book && !html.empty()) {
+                        srjs2::RunOptions ro;
+                        auto book = job.ctx->book;
+                        ro.resolver = [book, base](const std::string& href, std::string& out) {
+                            out = book ? book->get_string(book->resolve_path(base, href))
+                                       : std::string();
+                            return !out.empty();
+                        };
+                        auto jr = srjs2::run_on_document(doc.get(), html, ro);
+                        if (jr.dirty && !jr.html.empty()) {
+                            auto doc2 = litehtml::document::createFromString(
+                                { jr.html.c_str(), litehtml::encoding::utf_8 },
+                                res->container.get(), litehtml::master_css, job.user_css);
+                            if (doc2) doc = std::move(doc2);
+                        }
+                    }
                     doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
                     res->height = static_cast<float>(doc->height());
                     res->doc = std::move(doc);
@@ -184,11 +202,6 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
         }
     }
 
-    // DOM 绑定批：quickjs 预渲染（JS 修改序列化回 HTML）。
-    if (cfg.enable_js && book) {
-        auto sr = srjs::run_chapter_scripts(html, true);
-        html = std::move(sr.html);
-    }
 
     // Math 子集栅格化。
     if (cfg.math_static) {

@@ -1,0 +1,906 @@
+// JsBrowser.cpp — 见 JsBrowser.h。
+#include "JsBrowser.h"
+
+#include <quickjs.h>
+
+#include <litehtml/document.h>
+#include <litehtml/document_container.h>
+#include <litehtml/element.h>
+#include <litehtml/el_text.h>
+#include <litehtml/html_tag.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace srjs2 {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using litehtml::element;
+using ptr = litehtml::element::ptr;
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string js_string(JSContext* ctx, JSValueConst v) {
+    const char* s = JS_ToCString(ctx, v);
+    std::string out = s ? s : std::string();
+    if (s) JS_FreeCString(ctx, s);
+    return out;
+}
+
+int64_t js_int(JSContext* ctx, JSValueConst v) {
+    int64_t n = 0;
+    JS_ToInt64(ctx, &n, v);
+    return n;
+}
+
+void esc_text(std::string& out, const std::string& s) {
+    for (char c : s) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        default: out.push_back(c);
+        }
+    }
+}
+
+void esc_attr(std::string& out, const std::string& s) {
+    for (char c : s) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out.push_back(c);
+        }
+    }
+}
+
+bool is_void_tag(const std::string& t) {
+    return t == "br" || t == "img" || t == "hr" || t == "meta" || t == "link" ||
+           t == "input" || t == "area" || t == "base" || t == "col" || t == "embed" ||
+           t == "source" || t == "track" || t == "wbr";
+}
+
+struct Engine;
+void serialize_node(const ptr& el, std::string& out);
+
+void serialize_children(const ptr& el, std::string& out) {
+    if (!el) return;
+    for (const auto& c : el->children()) serialize_node(c, out);
+}
+
+void serialize_node(const ptr& el, std::string& out) {
+    if (!el) return;
+    if (el->is_text()) {
+        std::string t;
+        el->get_text(t);
+        esc_text(out, t);
+        return;
+    }
+    if (el->is_comment()) return;
+    const char* tagC = el->get_tagName();
+    if (!tagC || !*tagC) return;
+    const std::string tag = lower(tagC);
+    if (tag == "script") return;   // 已执行，不进入重建文档
+    out += '<';
+    out += tag;
+    if (auto* ht = dynamic_cast<litehtml::html_tag*>(el.get())) {
+        for (const auto& kv : ht->attrs()) {
+            out += ' ';
+            out += kv.first;
+            out += "=\"";
+            esc_attr(out, kv.second);
+            out += '"';
+        }
+    }
+    out += '>';
+    if (is_void_tag(tag)) return;
+    serialize_children(el, out);
+    out += "</";
+    out += tag;
+    out += '>';
+}
+
+// ---- 脚本提取（保持文档顺序） ----
+struct ScriptSrc {
+    std::string code;
+    std::string name;
+    std::string href;
+    bool external = false;
+    bool module = false;
+};
+
+size_t find_ci(const std::string& hay, const std::string& needle, size_t from) {
+    if (needle.empty()) return std::string::npos;
+    const std::string ln = lower(needle);
+    std::string low = hay;   // 简化：整体小写一次（脚本章节文本量可控）
+    (void)low;
+    for (size_t i = from; i + needle.size() <= hay.size(); ++i) {
+        bool ok = true;
+        for (size_t k = 0; k < needle.size(); ++k) {
+            if (std::tolower(static_cast<unsigned char>(hay[i + k])) !=
+                static_cast<unsigned char>(ln[k])) { ok = false; break; }
+        }
+        if (ok) return i;
+    }
+    return std::string::npos;
+}
+
+std::map<std::string, std::string> parse_tag_attrs(const std::string& s, size_t begin, size_t end) {
+    std::map<std::string, std::string> out;
+    size_t i = begin;
+    while (i < end) {
+        while (i < end && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        if (i >= end) break;
+        size_t ns = i;
+        while (i < end && s[i] != '=' && !std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        std::string name = lower(s.substr(ns, i - ns));
+        while (i < end && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        std::string val;
+        if (i < end && s[i] == '=') {
+            ++i;
+            while (i < end && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+            if (i < end && (s[i] == '"' || s[i] == '\'')) {
+                const char q = s[i++];
+                const size_t vs = i;
+                while (i < end && s[i] != q) ++i;
+                val = s.substr(vs, i - vs);
+                if (i < end) ++i;
+            } else {
+                const size_t vs = i;
+                while (i < end && !std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+                val = s.substr(vs, i - vs);
+            }
+        }
+        if (!name.empty()) out[name] = val;
+    }
+    return out;
+}
+
+std::vector<ScriptSrc> collect_scripts(const std::string& html) {
+    std::vector<ScriptSrc> out;
+    size_t from = 0;
+    while (true) {
+        const size_t o = find_ci(html, "<script", from);
+        if (o == std::string::npos) break;
+        // 找开标签 '>'（引号内不截断）
+        size_t k = o + 7;
+        char quote = 0;
+        for (; k < html.size(); ++k) {
+            const char c = html[k];
+            if (quote) { if (c == quote) quote = 0; }
+            else if (c == '"' || c == '\'') quote = c;
+            else if (c == '>') break;
+        }
+        if (k >= html.size()) break;
+        const auto attrs = parse_tag_attrs(html, o + 7, k);
+        const size_t open_end = k + 1;
+        const size_t close = find_ci(html, "</script>", open_end);
+        const size_t body_end = (close == std::string::npos) ? html.size() : close;
+
+        std::string type = lower(attrs.count("type") ? attrs.at("type") : std::string());
+        const bool module = type.find("module") != std::string::npos;
+        const bool js_type = type.empty() || module ||
+            type.find("javascript") != std::string::npos || type.find("ecmascript") != std::string::npos;
+        if (js_type) {
+            ScriptSrc src;
+            src.module = module;
+            if (attrs.count("src") && !attrs.at("src").empty()) {
+                src.external = true;
+                src.href = attrs.at("src");
+                src.name = src.href;
+            } else {
+                src.code = html.substr(open_end, body_end - open_end);
+                src.name = "inline";
+            }
+            out.push_back(std::move(src));
+        }
+        from = (close == std::string::npos) ? html.size() : close + 9;
+    }
+    return out;
+}
+
+// ---- 引擎状态 ----
+struct Engine {
+    litehtml::document* doc = nullptr;
+    JSContext* ctx = nullptr;
+    RunOptions opts;
+    RunResult* result = nullptr;
+    bool dirty = false;
+    Clock::time_point deadline = Clock::time_point::max();
+
+    std::map<int64_t, ptr> els;
+    int64_t next_handle = 1;
+    std::unordered_map<const element*, int64_t> rev;
+
+    struct Timer {
+        JSValue fn = JS_UNDEFINED;
+        Clock::time_point due;
+        int64_t interval_ms = 0;
+    };
+    std::vector<Timer> timers;
+
+    std::unordered_map<const element*, std::map<std::string, std::string>> styles;
+
+    int64_t reg(const ptr& el) {
+        if (!el) return -1;
+        const auto it = rev.find(el.get());
+        if (it != rev.end()) return it->second;
+        const int64_t h = next_handle++;
+        els[h] = el;
+        rev[el.get()] = h;
+        return h;
+    }
+    ptr by_handle(int64_t h) const {
+        const auto it = els.find(h);
+        return it == els.end() ? nullptr : it->second;
+    }
+    void set_deadline(int ms) {
+        deadline = Clock::now() + std::chrono::milliseconds(ms);
+    }
+    void clear_deadline() { deadline = Clock::time_point::max(); }
+};
+
+Engine& eng(JSContext* ctx) { return *static_cast<Engine*>(JS_GetContextOpaque(ctx)); }
+
+int interrupt_cb(JSRuntime*, void* opaque) {
+    auto* e = static_cast<Engine*>(opaque);
+    return Clock::now() > e->deadline ? 1 : 0;
+}
+
+void take_exception(Engine& e) {
+    if (!JS_HasException(e.ctx)) return;
+    JSContext* ctx = e.ctx;
+    JSValue exc = JS_GetException(ctx);
+    std::string msg;
+    if (JS_IsError(ctx, exc)) {
+        JSValue m = JS_GetPropertyStr(ctx, exc, "message");
+        msg = js_string(ctx, m);
+        JS_FreeValue(ctx, m);
+        JSValue st = JS_GetPropertyStr(ctx, exc, "stack");
+        const std::string stack = js_string(ctx, st);
+        JS_FreeValue(ctx, st);
+        if (!stack.empty()) msg += "\n" + stack;
+    } else {
+        msg = js_string(ctx, exc);
+    }
+    JS_FreeValue(ctx, exc);
+    if (e.result && e.result->error.empty())
+        e.result->error = msg.empty() ? "<js exception>" : msg;
+}
+
+void drain_jobs(Engine& e, int max_jobs = 4096) {
+    JSContext* pctx = nullptr;
+    while (max_jobs-- > 0 && JS_IsJobPending(JS_GetRuntime(e.ctx))) {
+        e.set_deadline(e.opts.callback_budget_ms);
+        if (JS_ExecutePendingJob(JS_GetRuntime(e.ctx), &pctx) <= 0) {
+            take_exception(e);
+            e.clear_deadline();
+            break;
+        }
+        e.clear_deadline();
+    }
+}
+
+// ---- 样式（inline style 合并；序列化回 style 属性） ----
+std::map<std::string, std::string>& style_of(Engine& e, element* el) {
+    auto it = e.styles.find(el);
+    if (it != e.styles.end()) return it->second;
+    auto& m = e.styles[el];
+    if (auto* ht = dynamic_cast<litehtml::html_tag*>(el)) {
+        const char* s = ht->get_attr("style");
+        std::string txt = s ? s : "";
+        size_t pos = 0;
+        while (pos < txt.size()) {
+            const size_t semi = txt.find(';', pos);
+            const std::string item = txt.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+            const size_t colon = item.find(':');
+            if (colon != std::string::npos) {
+                std::string name = lower(item.substr(0, colon));
+                std::string val = item.substr(colon + 1);
+                while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.erase(name.begin());
+                while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+                while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) val.erase(val.begin());
+                while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) val.pop_back();
+                if (!name.empty()) m[name] = val;
+            }
+            if (semi == std::string::npos) break;
+            pos = semi + 1;
+        }
+    }
+    return m;
+}
+
+void apply_style(Engine& e, element* el, const std::map<std::string, std::string>& m) {
+    auto* ht = dynamic_cast<litehtml::html_tag*>(el);
+    if (!ht) return;
+    std::string joined;
+    for (const auto& kv : m) {
+        if (!joined.empty()) joined += ';';
+        joined += kv.first;
+        joined += ':';
+        joined += kv.second;
+    }
+    ht->set_attr("style", joined.c_str());
+    e.dirty = true;
+}
+
+// ---- 原生函数 ----
+JSValue js_by_id(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (argc < 1 || !e.doc) return JS_NewInt64(ctx, -1);
+    const std::string id = js_string(ctx, argv[0]);
+    std::vector<ptr> stack{e.doc->root()};
+    while (!stack.empty()) {
+        ptr el = stack.back();
+        stack.pop_back();
+        if (!el) continue;
+        if (!el->is_text() && !el->is_comment()) {
+            const char* v = el->get_attr("id");
+            if (v && id == v) return JS_NewInt64(ctx, e.reg(el));
+        }
+        for (const auto& c : el->children()) stack.push_back(c);
+    }
+    return JS_NewInt64(ctx, -1);
+}
+
+JSValue js_query(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (argc < 2 || !e.doc) return JS_UNDEFINED;
+    const int64_t root_h = js_int(ctx, argv[0]);
+    const std::string sel = js_string(ctx, argv[1]);
+    const bool all = argc > 2 ? (JS_ToBool(ctx, argv[2]) == 1) : false;
+    ptr root = root_h < 0 ? e.doc->root() : e.by_handle(root_h);
+    if (!root || sel.empty()) return all ? JS_NewArray(ctx) : JS_NewInt64(ctx, -1);
+    litehtml::elements_list hits;
+    try {
+        hits = root->select_all(sel);
+    } catch (...) {
+        return all ? JS_NewArray(ctx) : JS_NewInt64(ctx, -1);
+    }
+    if (!all) {
+        return JS_NewInt64(ctx, hits.empty() ? -1 : e.reg(hits.front()));
+    }
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t i = 0;
+    for (const auto& h : hits) {
+        JS_SetPropertyUint32(ctx, arr, i++, JS_NewInt64(ctx, e.reg(h)));
+    }
+    return arr;
+}
+
+JSValue js_tag(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el) return JS_UNDEFINED;
+    const char* t = el->get_tagName();
+    return JS_NewString(ctx, t ? lower(t).c_str() : "");
+}
+
+JSValue js_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_UNDEFINED;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    const char* v = el->get_attr(name.c_str());
+    return v ? JS_NewString(ctx, v) : JS_UNDEFINED;
+}
+
+JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 3) return JS_UNDEFINED;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    const std::string val = js_string(ctx, argv[2]);
+    el->set_attr(name.c_str(), val.c_str());
+    e.dirty = true;
+    return JS_UNDEFINED;
+}
+
+JSValue js_has_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_FALSE;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    return JS_NewBool(ctx, el->get_attr(name.c_str()) != nullptr);
+}
+
+JSValue js_remove_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_UNDEFINED;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    el->remove_attr(name.c_str());
+    e.dirty = true;
+    return JS_UNDEFINED;
+}
+
+JSValue js_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el) return JS_UNDEFINED;
+    std::string t;
+    el->get_text(t);
+    return JS_NewStringLen(ctx, t.data(), t.size());
+}
+
+JSValue js_set_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_UNDEFINED;
+    const std::string text = js_string(ctx, argv[1]);
+    auto doc = el->get_document();
+    if (!doc || el->is_text()) { e.dirty = true; return JS_UNDEFINED; }
+    el->clearRecursive();
+    auto tn = std::make_shared<litehtml::el_text>(text.c_str(), doc);
+    el->appendChild(tn);
+    e.dirty = true;
+    return JS_UNDEFINED;
+}
+
+JSValue js_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el) return JS_UNDEFINED;
+    std::string out;
+    serialize_children(el, out);
+    return JS_NewStringLen(ctx, out.data(), out.size());
+}
+
+JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (argc > 0) e.by_handle(js_int(ctx, argv[0]));
+    return JS_FALSE;   // 片段解析暂不支持（宿主序列化重建模型）
+}
+
+JSValue js_append(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr parent = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    ptr child = argc > 1 ? e.by_handle(js_int(ctx, argv[1])) : nullptr;
+    if (!parent || !child) return JS_FALSE;
+    const bool ok = parent->appendChild(child);
+    if (ok) e.dirty = true;
+    return JS_NewBool(ctx, ok);
+}
+
+JSValue js_remove_child(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr parent = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    ptr child = argc > 1 ? e.by_handle(js_int(ctx, argv[1])) : nullptr;
+    if (!parent || !child) return JS_FALSE;
+    const bool ok = parent->removeChild(child);
+    if (ok) e.dirty = true;
+    return JS_NewBool(ctx, ok);
+}
+
+JSValue js_remove_self(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el) return JS_FALSE;
+    auto parent = el->parent();
+    if (!parent) return JS_FALSE;
+    const bool ok = parent->removeChild(el);
+    if (ok) e.dirty = true;
+    return JS_NewBool(ctx, ok);
+}
+
+JSValue js_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (!e.doc || argc < 1) return JS_NewInt64(ctx, -1);
+    const std::string tag = lower(js_string(ctx, argv[0]));
+    litehtml::string_map attrs;
+    auto el = e.doc->create_element(tag.c_str(), attrs);
+    return JS_NewInt64(ctx, el ? e.reg(el) : -1);
+}
+
+JSValue js_create_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (!e.doc || argc < 1) return JS_NewInt64(ctx, -1);
+    auto doc = e.doc->root() ? e.doc->root()->get_document() : nullptr;
+    if (!doc) return JS_NewInt64(ctx, -1);
+    const std::string text = js_string(ctx, argv[0]);
+    auto el = std::make_shared<litehtml::el_text>(text.c_str(), doc);
+    return JS_NewInt64(ctx, e.reg(el));
+}
+
+JSValue js_parent(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el) return JS_NewInt64(ctx, -1);
+    auto p = el->parent();
+    return JS_NewInt64(ctx, p ? e.reg(p) : -1);
+}
+
+JSValue js_children(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    const bool only_elements = argc > 1 ? (JS_ToBool(ctx, argv[1]) == 1) : true;
+    JSValue arr = JS_NewArray(ctx);
+    if (!el) return arr;
+    uint32_t i = 0;
+    for (const auto& c : el->children()) {
+        if (!c) continue;
+        if (only_elements && (c->is_text() || c->is_comment())) continue;
+        JS_SetPropertyUint32(ctx, arr, i++, JS_NewInt64(ctx, e.reg(c)));
+    }
+    return arr;
+}
+
+JSValue js_style_get(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_UNDEFINED;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    auto& m = style_of(e, el.get());
+    const auto it = m.find(name);
+    return it == m.end() ? JS_UNDEFINED : JS_NewString(ctx, it->second.c_str());
+}
+
+JSValue js_style_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 3) return JS_UNDEFINED;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    const std::string val = js_string(ctx, argv[2]);
+    auto& m = style_of(e, el.get());
+    if (val.empty()) m.erase(name);
+    else m[name] = val;
+    apply_style(e, el.get(), m);
+    return JS_UNDEFINED;
+}
+
+JSValue js_style_remove(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_UNDEFINED;
+    const std::string name = lower(js_string(ctx, argv[1]));
+    auto& m = style_of(e, el.get());
+    m.erase(name);
+    apply_style(e, el.get(), m);
+    return JS_UNDEFINED;
+}
+
+JSValue js_timer(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_NewInt64(ctx, 0);
+    const int64_t ms = argc > 1 ? std::max<int64_t>(0, js_int(ctx, argv[1])) : 0;
+    const bool repeat = argc > 2 ? (JS_ToBool(ctx, argv[2]) == 1) : false;
+    Engine::Timer t;
+    t.fn = JS_DupValue(ctx, argv[0]);
+    t.due = Clock::now() + std::chrono::milliseconds(ms);
+    t.interval_ms = repeat ? ms : 0;
+    e.timers.push_back(t);
+    return JS_NewInt64(ctx, static_cast<int64_t>(e.timers.size()));
+}
+
+JSValue js_timer_clear(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    const int64_t id = argc > 0 ? js_int(ctx, argv[0]) : 0;
+    if (id >= 1 && id <= static_cast<int64_t>(e.timers.size())) {
+        auto& t = e.timers[static_cast<size_t>(id - 1)];
+        if (!JS_IsUndefined(t.fn)) {
+            JS_FreeValue(ctx, t.fn);
+            t.fn = JS_UNDEFINED;
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+JSValue js_console(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    if (e.result) ++e.result->console_lines;
+    (void)argc; (void)argv;
+    return JS_UNDEFINED;
+}
+
+JSValue js_dirty(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    eng(ctx).dirty = true;
+    return JS_UNDEFINED;
+}
+
+static const char* kPrelude = R"JS(
+(function(g){
+'use strict';
+const H = new Map();
+const EV = new Map();
+function mkEvent(t, h){ return { type:t, target:null, currentTarget:null, defaultPrevented:false,
+  preventDefault(){ this.defaultPrevented = true; }, stopPropagation(){} }; }
+function fire(h, ev){
+  const m = EV.get(h);
+  if (m && ev.type) {
+    const l = m.get(ev.type);
+    if (l) for (const fn of l.slice()) { try { fn.call(ev.currentTarget, ev); } catch (e) { try { console.error(e); } catch (_) {} } }
+  }
+  return !ev.defaultPrevented;
+}
+class ClassList {
+  constructor(el){ this.el = el; }
+  _list(){ const c = this.el.className || ''; return c.split(/\s+/).filter(Boolean); }
+  _set(a){ this.el.className = a.join(' '); }
+  add(...cs){ const a = this._list(); for (const c of cs) if (c && !a.includes(c)) a.push(c); this._set(a); }
+  remove(...cs){ const s = new Set(cs); this._set(this._list().filter(c => !s.has(c))); }
+  toggle(c, force){ const has = this.contains(c); const want = (force === undefined) ? !has : !!force; if (want) this.add(c); else this.remove(c); return want; }
+  contains(c){ return this._list().includes(c); }
+  get length(){ return this._list().length; }
+  item(i){ return this._list()[i] || null; }
+}
+function kebab(s){ return String(s).replace(/[A-Z]/g, m => '-' + m.toLowerCase()); }
+function styleProxy(el){
+  const t = {
+    setProperty(n, v){ __sr_style_set(el.__h, kebab(n), String(v)); },
+    removeProperty(n){ __sr_style_remove(el.__h, kebab(n)); },
+    getPropertyValue(n){ const v = __sr_style_get(el.__h, kebab(n)); return v === undefined ? '' : v; }
+  };
+  return new Proxy(t, {
+    get(o, p){ if (p in o) return o[p]; if (typeof p !== 'string') return undefined;
+      if (p === 'cssText') return ''; const v = __sr_style_get(el.__h, kebab(p)); return v === undefined ? '' : v; },
+    set(o, p, v){ if (typeof p === 'string') { __sr_style_set(el.__h, kebab(p), String(v)); return true; } return false; }
+  });
+}
+class Element {
+  constructor(h){ this.__h = h; }
+  get nodeType(){ return 1; }
+  get tagName(){ return (__sr_tag(this.__h) || '').toUpperCase(); }
+  get nodeName(){ return this.tagName; }
+  get id(){ return __sr_attr(this.__h, 'id') || ''; }
+  set id(v){ __sr_set_attr(this.__h, 'id', String(v)); }
+  get className(){ return __sr_attr(this.__h, 'class') || ''; }
+  set className(v){ __sr_set_attr(this.__h, 'class', String(v)); }
+  get classList(){ return new ClassList(this); }
+  getAttribute(n){ const v = __sr_attr(this.__h, String(n)); return v === undefined ? null : v; }
+  setAttribute(n, v){ __sr_set_attr(this.__h, String(n), String(v)); }
+  removeAttribute(n){ __sr_remove_attr(this.__h, String(n)); }
+  hasAttribute(n){ return __sr_has_attr(this.__h, String(n)); }
+  get textContent(){ return __sr_text(this.__h) || ''; }
+  set textContent(v){ __sr_set_text(this.__h, String(v)); }
+  get innerText(){ return this.textContent; }
+  set innerText(v){ this.textContent = v; }
+  get innerHTML(){ return __sr_inner_html(this.__h) || ''; }
+  set innerHTML(v){ if (!__sr_set_inner_html(this.__h, String(v))) { console.warn('innerHTML set unsupported'); } }
+  get style(){ if (!this.__style) this.__style = styleProxy(this); return this.__style; }
+  appendChild(c){ if (c && c.__h) { __sr_append(this.__h, c.__h); return c; } return null; }
+  insertBefore(c, ref){ if (c && c.__h) { __sr_append(this.__h, c.__h); return c; } return null; }
+  removeChild(c){ if (c && c.__h) { __sr_remove_child(this.__h, c.__h); return c; } return null; }
+  append(...cs){ for (const c of cs) this.appendChild(c); }
+  remove(){ __sr_remove_self(this.__h); }
+  get parentNode(){ const h = __sr_parent(this.__h); return h > 0 ? wrap(h) : null; }
+  get parentElement(){ return this.parentNode; }
+  get childNodes(){ return __sr_children(this.__h, false).map(wrap); }
+  get children(){ return __sr_children(this.__h, true).map(wrap); }
+  get firstChild(){ const a = __sr_children(this.__h, false); return a.length ? wrap(a[0]) : null; }
+  get firstElementChild(){ const a = __sr_children(this.__h, true); return a.length ? wrap(a[0]) : null; }
+  get lastChild(){ const a = __sr_children(this.__h, false); return a.length ? wrap(a[a.length-1]) : null; }
+  querySelector(s){ const h = __sr_query(this.__h, String(s), false); return h > 0 ? wrap(h) : null; }
+  querySelectorAll(s){ return __sr_query(this.__h, String(s), true).map(wrap); }
+  getElementsByTagName(t){ return __sr_query(this.__h, String(t), true).map(wrap); }
+  getElementsByClassName(c){ const sel = '.' + String(c).trim().split(/\s+/).join('.'); return this.querySelectorAll(sel); }
+  addEventListener(t, fn){ if (typeof fn !== 'function') return; let m = EV.get(this.__h); if (!m) { m = new Map(); EV.set(this.__h, m); } let l = m.get(String(t)); if (!l) { l = []; m.set(String(t), l); } if (!l.includes(fn)) l.push(fn); }
+  removeEventListener(t, fn){ const m = EV.get(this.__h); if (!m) return; const l = m.get(String(t)); if (!l) return; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); }
+  dispatchEvent(ev){ if (!ev || !ev.type) return true; if (!ev.target) ev.target = this; ev.currentTarget = this; return fire(this.__h, ev); }
+  click(){ this.dispatchEvent(mkEvent('click', this.__h)); }
+  getBoundingClientRect(){ return { x:0, y:0, top:0, left:0, right:0, bottom:0, width:0, height:0 }; }
+  contains(o){ let h = o && o.__h; while (h > 0) { if (h === this.__h) return true; h = __sr_parent(h); } return false; }
+  scrollIntoView(){}
+  focus(){}
+  blur(){}
+}
+let DOC = null;
+function wrap(h){ if (h === 0) return DOC; if (!(h > 0)) return null; let e = H.get(h); if (!e) { e = new Element(h); H.set(h, e); } return e; }
+class Document extends Element {
+  constructor(){ super(0); }
+  get nodeType(){ return 9; }
+  get documentElement(){ return wrap(__sr_query(-1, 'html', false)); }
+  get head(){ const h = __sr_query(-1, 'head', false); return h > 0 ? wrap(h) : null; }
+  get body(){ const h = __sr_query(-1, 'body', false); return h > 0 ? wrap(h) : null; }
+  getElementById(id){ const h = __sr_by_id(String(id)); return h > 0 ? wrap(h) : null; }
+  createElement(t){ const h = __sr_create(String(t)); return h > 0 ? wrap(h) : null; }
+  createTextNode(t){ const h = __sr_create_text(String(t)); return h > 0 ? wrap(h) : null; }
+  createComment(){ return null; }
+  createDocumentFragment(){ return null; }
+  get readyState(){ return 'complete'; }
+  get title(){ return ''; }
+  set title(v){ }
+}
+DOC = new Document();
+g.document = DOC;
+g.window = g; g.self = g;
+g.navigator = { userAgent: 'SimpleReader', language: 'zh-CN', platform: 'win32' };
+g.location = { href: '', protocol: 'file:', host: '', pathname: '' };
+g.console = {
+  log(...a){ __sr_console('log', a.map(fmt).join(' ')); },
+  info(...a){ __sr_console('info', a.map(fmt).join(' ')); },
+  warn(...a){ __sr_console('warn', a.map(fmt).join(' ')); },
+  error(...a){ __sr_console('error', a.map(fmt).join(' ')); }
+};
+function fmt(v){ try { return typeof v === 'string' ? v : JSON.stringify(v); } catch (e) { return String(v); } }
+g.setTimeout = function(fn, ms){ return typeof fn === 'function' ? __sr_timer(fn, ms | 0, false) : 0; };
+g.setInterval = function(fn, ms){ return typeof fn === 'function' ? __sr_timer(fn, ms | 0, true) : 0; };
+g.clearTimeout = g.clearInterval = function(id){ __sr_timer_clear(id | 0); };
+g.requestAnimationFrame = function(fn){ return g.setTimeout(function(){ fn(0); }, 16); };
+g.cancelAnimationFrame = function(id){ g.clearTimeout(id); };
+g.getComputedStyle = function(el){ return el && el.style ? el.style : { getPropertyValue(){ return ''; } }; };
+g.addEventListener = function(t, fn){ DOC.addEventListener(t, fn); };
+g.removeEventListener = function(t, fn){ DOC.removeEventListener(t, fn); };
+g.dispatchEvent = function(ev){ return DOC.dispatchEvent(ev); };
+try { g.localStorage = { getItem(){ return null; }, setItem(){}, removeItem(){}, clear(){} }; } catch (e) {}
+g.__sr_wrap = wrap;
+g.__sr_fire_doc = function(type){ const ev = mkEvent(type, 0); ev.target = DOC; ev.currentTarget = DOC; return fire(0, ev); };
+})(globalThis);
+)JS";
+
+void register_native(JSContext* ctx, JSValue global, const char* name, JSCFunction* fn, int argc) {
+    JS_SetPropertyStr(ctx, global, name, JS_NewCFunction(ctx, fn, name, argc));
+}
+
+bool run_script(Engine& e, const ScriptSrc& script) {
+    std::string code = script.code;
+    std::string name = script.name;
+    if (script.external) {
+        code.clear();
+        if (!e.opts.resolver || !e.opts.resolver(script.href, code) || code.empty())
+            return false;
+    }
+    if (code.empty()) return false;
+    e.set_deadline(e.opts.script_budget_ms);
+    const int flags = script.module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    JSValue v = JS_Eval(e.ctx, code.data(), code.size(), name.c_str(), flags);
+    e.clear_deadline();
+    const bool exc = JS_HasException(e.ctx);
+    if (exc) take_exception(e);
+    JS_FreeValue(e.ctx, v);
+    drain_jobs(e);
+    if (e.result) ++e.result->scripts;
+    return true;
+}
+
+bool pump_one_timer(Engine& e) {
+    const auto now = Clock::now();
+    std::size_t idx = e.timers.size();
+    for (std::size_t i = 0; i < e.timers.size(); ++i) {
+        if (JS_IsUndefined(e.timers[i].fn)) continue;
+        if (e.timers[i].due <= now) { idx = i; break; }
+    }
+    if (idx >= e.timers.size()) return false;
+    Engine::Timer t = e.timers[idx];
+    e.timers[idx].fn = JS_UNDEFINED;   // 防重入：先摘除
+    e.set_deadline(e.opts.callback_budget_ms);
+    JSValue ret = JS_Call(e.ctx, t.fn, JS_UNDEFINED, 0, nullptr);
+    if (JS_HasException(e.ctx)) take_exception(e);
+    JS_FreeValue(e.ctx, ret);
+    e.clear_deadline();
+    if (t.interval_ms > 0 && !JS_IsUndefined(t.fn)) {
+        t.due = Clock::now() + std::chrono::milliseconds(t.interval_ms);
+        e.timers[idx] = t;
+    } else {
+        JS_FreeValue(e.ctx, t.fn);
+        e.timers[idx].fn = JS_UNDEFINED;
+    }
+    drain_jobs(e);
+    return true;
+}
+
+} // namespace
+
+std::string serialize_document(litehtml::document* doc) {
+    if (!doc || !doc->root()) return {};
+    std::string out;
+    serialize_node(doc->root(), out);
+    return out;
+}
+
+RunResult run_on_document(litehtml::document* doc, const std::string& html,
+                          const RunOptions& opts) {
+    RunResult result;
+    if (!doc || !doc->root()) return result;
+    const auto scripts = collect_scripts(html);
+    if (scripts.empty()) return result;
+
+    Engine e;
+    e.doc = doc;
+    e.opts = opts;
+    e.result = &result;
+
+    JSRuntime* rt = JS_NewRuntime();
+    if (!rt) {
+        result.error = "JS_NewRuntime failed";
+        return result;
+    }
+    JS_SetMemoryLimit(rt, opts.mem_limit);
+    JS_SetMaxStackSize(rt, opts.stack_limit);
+    JS_SetInterruptHandler(rt, interrupt_cb, &e);
+    // 注：当前 quickjs-ng 的 module loader 为 C 模块形态，暂不支持本地 import；
+    // <script type="module"> 本身可执行，import 报错按脚本错误记录。
+    e.ctx = JS_NewContext(rt);
+    if (!e.ctx) {
+        JS_FreeRuntime(rt);
+        result.error = "JS_NewContext failed";
+        return result;
+    }
+    JS_SetContextOpaque(e.ctx, &e);
+    result.ran = true;
+
+    JSValue global = JS_GetGlobalObject(e.ctx);
+    register_native(e.ctx, global, "__sr_by_id", js_by_id, 1);
+    register_native(e.ctx, global, "__sr_query", js_query, 3);
+    register_native(e.ctx, global, "__sr_tag", js_tag, 1);
+    register_native(e.ctx, global, "__sr_attr", js_attr, 2);
+    register_native(e.ctx, global, "__sr_set_attr", js_set_attr, 3);
+    register_native(e.ctx, global, "__sr_has_attr", js_has_attr, 2);
+    register_native(e.ctx, global, "__sr_remove_attr", js_remove_attr, 2);
+    register_native(e.ctx, global, "__sr_text", js_text, 1);
+    register_native(e.ctx, global, "__sr_set_text", js_set_text, 2);
+    register_native(e.ctx, global, "__sr_inner_html", js_inner_html, 1);
+    register_native(e.ctx, global, "__sr_set_inner_html", js_set_inner_html, 2);
+    register_native(e.ctx, global, "__sr_append", js_append, 2);
+    register_native(e.ctx, global, "__sr_remove_child", js_remove_child, 2);
+    register_native(e.ctx, global, "__sr_remove_self", js_remove_self, 1);
+    register_native(e.ctx, global, "__sr_create", js_create, 1);
+    register_native(e.ctx, global, "__sr_create_text", js_create_text, 1);
+    register_native(e.ctx, global, "__sr_parent", js_parent, 1);
+    register_native(e.ctx, global, "__sr_children", js_children, 2);
+    register_native(e.ctx, global, "__sr_style_get", js_style_get, 2);
+    register_native(e.ctx, global, "__sr_style_set", js_style_set, 3);
+    register_native(e.ctx, global, "__sr_style_remove", js_style_remove, 2);
+    register_native(e.ctx, global, "__sr_timer", js_timer, 3);
+    register_native(e.ctx, global, "__sr_timer_clear", js_timer_clear, 1);
+    register_native(e.ctx, global, "__sr_console", js_console, 2);
+    register_native(e.ctx, global, "__sr_dirty", js_dirty, 0);
+
+    {
+        e.set_deadline(e.opts.script_budget_ms);
+        JSValue pv = JS_Eval(e.ctx, kPrelude, std::strlen(kPrelude),
+                             "<sr-prelude>", JS_EVAL_TYPE_GLOBAL);
+        e.clear_deadline();
+        if (JS_HasException(e.ctx)) take_exception(e);
+        JS_FreeValue(e.ctx, pv);
+    }
+
+    for (const auto& s : scripts) run_script(e, s);
+
+    // DOMContentLoaded / load 事件，再泵到期定时器（setTimeout(0) 生效）。
+    auto fire_doc = [&](const char* ev) {
+        JSValue fn = JS_GetPropertyStr(e.ctx, global, "__sr_fire_doc");
+        if (JS_IsFunction(e.ctx, fn)) {
+            JSValue arg = JS_NewString(e.ctx, ev);
+            JSValueConst args[1] = { arg };
+            e.set_deadline(e.opts.callback_budget_ms);
+            JSValue r = JS_Call(e.ctx, fn, JS_UNDEFINED, 1, args);
+            if (JS_HasException(e.ctx)) take_exception(e);
+            JS_FreeValue(e.ctx, r);
+            e.clear_deadline();
+            JS_FreeValue(e.ctx, arg);
+        }
+        JS_FreeValue(e.ctx, fn);
+        drain_jobs(e);
+    };
+    fire_doc("DOMContentLoaded");
+    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    fire_doc("load");
+    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+
+    JS_FreeValue(e.ctx, global);
+
+    result.dirty = e.dirty || result.dirty;
+    if (result.dirty) result.html = serialize_document(doc);
+
+    for (auto& t : e.timers) {
+        if (!JS_IsUndefined(t.fn)) JS_FreeValue(e.ctx, t.fn);
+    }
+    JS_FreeContext(e.ctx);
+    JS_FreeRuntime(rt);
+    return result;
+}
+
+} // namespace srjs2

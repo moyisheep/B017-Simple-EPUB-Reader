@@ -232,12 +232,14 @@ if(SIMPLEADER_JS_ENABLED)
         src/Engine/MiniDom.cpp
         src/Engine/DomHtml.cpp
         src/Engine/JsChapter.cpp
+        src/Engine/JsBrowser.cpp   # 新引擎：真实 litehtml DOM + 全语言特性
     )
     target_include_directories(sr_js
         PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     )
-    target_link_libraries(sr_js PUBLIC qjs)
+    # core 提供 litehtml 文档/元素 API（新引擎直接在真实 DOM 上执行脚本）。
+    target_link_libraries(sr_js PUBLIC qjs PRIVATE core)
     # quickjs-ng 的 JS_CFUNC_DEF 等宏用 C++20 指定初始化器，只能在 C++20 下展开。
     # 该要求限定在 sr_js 内部（PRIVATE），不向 app_wx/core 传播，避免 litehtml 被抬回 C++20。
     target_compile_features(sr_js PRIVATE cxx_std_20)

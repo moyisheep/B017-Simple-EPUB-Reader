@@ -25,6 +25,7 @@
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
 #include "../Engine/FootnoteNotes.h"   // epub:type 脚注识别/序列化
+#include "../Engine/JsBrowser.h"       // 新 JS 引擎（真实 DOM）
 #include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
 #include "../Render/SkiaMetrics.h"      // G10①：skia_detail::lookup_font / cjk_fallback_for
@@ -509,6 +510,23 @@ void render_current_chapter() {
         if (g_host.doc) {
             // CSS 解析期 @font-face 钩子已把包内字体归入 pending；排版前同步进后端度量。
             g_host.container->sync_private_fonts();
+            // 新 JS 引擎：真实 litehtml DOM 上执行章节脚本；改 DOM 则序列化重建。
+            if (g_cfg.enableJS && g_host.book && !html.empty()) {
+                srjs2::RunOptions ro;
+                ro.resolver = [book = g_host.book, base = contentBase](
+                                  const std::string& href, std::string& out) {
+                    out = book ? book->get_string(book->resolve_path(base, href))
+                               : std::string();
+                    return !out.empty();
+                };
+                auto jr = srjs2::run_on_document(g_host.doc.get(), html, ro);
+                if (jr.dirty && !jr.html.empty()) {
+                    auto doc2 = litehtml::document::createFromString(
+                        { jr.html.c_str(), litehtml::encoding::utf_8 },
+                        g_host.container.get(), litehtml::master_css, user_css);
+                    if (doc2) g_host.doc = std::move(doc2);
+                }
+            }
             g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
             obs::crumb("render", "spine=" + std::to_string(g_host.cur_spine) +
                                  " w=" + std::to_string(layout_w));
