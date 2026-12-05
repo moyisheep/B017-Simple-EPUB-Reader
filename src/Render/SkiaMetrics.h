@@ -44,6 +44,11 @@ struct SkiaFontRec
     int         decoration_style = 0;  // text_decoration_style（solid/double/…）
     float       decoration_thickness = 0.0f;
     litehtml::web_color decoration_color;
+    // 阶段16：text-emphasis 着重号通道（create_font 登记，draw_text 按码点绘制）。
+    // style 为空或 "none" = 不绘制；position 为 text_emphasis_position 位掩码。
+    std::string emphasis_style;
+    litehtml::web_color emphasis_color;
+    int         emphasis_position = litehtml::text_emphasis_position_over;
 };
 
 // hFont → 登记记录的安全共享所有权句柄（未登记返回空 shared_ptr）。

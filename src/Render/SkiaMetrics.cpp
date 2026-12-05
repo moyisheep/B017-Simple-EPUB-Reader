@@ -495,6 +495,11 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
         ? 0.0f : descr.decoration_thickness.val();
     rec.decoration_color = descr.decoration_color;
 
+    // 阶段16：text-emphasis 随字体句柄登记（着重号绘制在 SkiaRenderTarget::draw_text）。
+    rec.emphasis_style = descr.emphasis_style;
+    rec.emphasis_color = descr.emphasis_color;
+    rec.emphasis_position = descr.emphasis_position;
+
     return skia_detail::register_font(std::move(rec));
 }
 

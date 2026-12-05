@@ -776,6 +776,64 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- 9b. 阶段16：text-emphasis 着重号（红点出现 / none 不画 / over-under 位置差 / 拉丁逐字符）----
+    {
+        auto render_em = [&](const std::string& span_css, const std::string& inner,
+                             const fs::path& p) {
+            const std::string html =
+                "<html><body style='background:#ffffff;color:#000000;font-size:24px;"
+                "padding:12px;'><p>字<span style='" + span_css + "'>" + inner +
+                "</span>点</p></body></html>";
+            return render::render_html_to_ppm(html, p.string(), 400, 160, nullptr,
+                                              render::HeadlessBackend::Skia);
+        };
+        struct RedStat { int count = 0; double sum_y = 0.0; };
+        auto count_red = [](const fs::path& p, RedStat& st) {
+            int w = 0, h = 0;
+            std::vector<std::uint8_t> rgb;
+            if (!load_ppm(p, w, h, rgb)) return false;
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 3;
+                    if (rgb[i] > 160 && rgb[i + 1] < 100 && rgb[i + 2] < 100) {
+                        ++st.count;
+                        st.sum_y += y;
+                    }
+                }
+            }
+            return true;
+        };
+        auto centroid_y = [](const RedStat& st) {
+            return st.count > 0 ? st.sum_y / st.count : 0.0;
+        };
+        const fs::path em_over = out / "12_emphasis_over.ppm";
+        const fs::path em_none = out / "12_emphasis_none.ppm";
+        const fs::path em_under = out / "12_emphasis_under.ppm";
+        const fs::path em_latin = out / "12_emphasis_latin.ppm";
+        const std::string dot_red = "text-emphasis: filled dot; text-emphasis-color:#ff0000";
+        check(render_em(dot_red, "重", em_over), "emphasis over-dot render (skia)");
+        check(render_em("text-emphasis: none", "重", em_none), "emphasis none render (skia)");
+        check(render_em(dot_red + "; text-emphasis-position: under", "重", em_under),
+              "emphasis under-dot render (skia)");
+        check(render_em(dot_red, "abc", em_latin), "emphasis latin render (skia)");
+        RedStat r_over, r_none, r_under, r_latin;
+        if (count_red(em_over, r_over) && count_red(em_none, r_none) &&
+            count_red(em_under, r_under) && count_red(em_latin, r_latin)) {
+            std::cout << "  [info] emphasis red over=" << r_over.count << "@"
+                      << centroid_y(r_over) << " under=" << r_under.count << "@"
+                      << centroid_y(r_under) << " none=" << r_none.count
+                      << " latin=" << r_latin.count << "\n";
+            check(r_over.count > 8, "emphasis over: red mark pixels present");
+            check(r_none.count == 0, "emphasis none: no mark pixels");
+            check(r_under.count > 8, "emphasis under: red mark pixels present");
+            check(centroid_y(r_under) > centroid_y(r_over) + 6.0,
+                  "emphasis under mark sits below over mark");
+            check(r_latin.count > 30, "emphasis latin: multiple per-char marks");
+        } else {
+            check(false, "emphasis PPM parseable");
+        }
+    }
+
     // ---- 10. Math 自有子集栅格化端到端：探针 MathML → rewrite → 内联 PNG <img> → litehtml 合成 ----
     {
         const fs::path probe = testdata_dir(args) / "tests" / "mathml" / "probe_a_mathjax.xhtml";

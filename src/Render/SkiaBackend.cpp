@@ -315,6 +315,98 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 draw_line(static_cast<float>(pos.y));
         }
     }
+
+    // 阶段16：text-emphasis 着重号（水平排版；竖排走 ReadingLayout 独立通道）。
+    // 每个非空白码点画一个标记：dot/circle 用圆、triangle 用三角、sesame 用小椭圆
+    // 近似、double-circle 用双圆近似；open 走描边。位置贴行盒上/下缘（近似排版，
+    // 不撑开行高），颜色默认随文字色（N2 夜间 remap 同源）。
+    if (rec && !rec->emphasis_style.empty() && rec->emphasis_style != "none") {
+        if (SkCanvas* c = canvas()) {
+            const std::string& es = rec->emphasis_style;
+            const bool open = es.find("open") != std::string::npos;
+            enum EmpShape { EmpDot, EmpCircle, EmpDoubleCircle, EmpTriangle, EmpSesame };
+            EmpShape shape = EmpDot;
+            if (es.find("triangle") != std::string::npos) shape = EmpTriangle;
+            else if (es.find("double-circle") != std::string::npos) shape = EmpDoubleCircle;
+            else if (es.find("circle") != std::string::npos) shape = EmpCircle;
+            else if (es.find("sesame") != std::string::npos) shape = EmpSesame;
+            const float sz = rec->size;
+            float r = 0.10f * sz;
+            if (shape == EmpCircle || shape == EmpDoubleCircle) r = 0.16f * sz;
+            else if (shape == EmpTriangle) r = 0.18f * sz;
+            const litehtml::web_color mc = rec->emphasis_color.is_current_color
+                ? color : rec->emphasis_color;
+            const bool under =
+                (rec->emphasis_position & litehtml::text_emphasis_position_under) != 0;
+            const float edge = std::max(2.0f, 0.14f * sz);
+            const float cy = under
+                ? static_cast<float>(pos.y) + static_cast<float>(pos.height) - edge
+                : static_cast<float>(pos.y) + edge;
+            SkPaint mp;
+            mp.setColor(to_sk(mc));
+            mp.setAntiAlias(true);
+            if (open || shape == EmpDoubleCircle) {
+                mp.setStyle(SkPaint::kStroke_Style);
+                mp.setStrokeWidth(std::max(1.0f, 0.05f * sz));
+            }
+            // 单码点推进（含多字节 UTF-8）；拉丁字内逐字符，CJK 通常一段一码点。
+            const char* t = text;
+            const char* t_end = text + std::strlen(text);
+            float pen = static_cast<float>(pos.x);
+            while (t < t_end) {
+                const unsigned char b0 = static_cast<unsigned char>(t[0]);
+                int n = 1;
+                SkUnichar cp = b0;
+                if (b0 >= 0xF0) { n = 4; cp = b0 & 0x07; }
+                else if (b0 >= 0xE0) { n = 3; cp = b0 & 0x0F; }
+                else if (b0 >= 0xC0) { n = 2; cp = b0 & 0x1F; }
+                if (t + n > t_end) n = 1;
+                else {
+                    for (int i = 1; i < n; ++i)
+                        cp = (cp << 6) | (static_cast<unsigned char>(t[i]) & 0x3F);
+                }
+                const float adv = font.measureText(t, static_cast<std::size_t>(n),
+                                                   SkTextEncoding::kUTF8);
+                const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
+                                cp == 0xA0 || cp == 0x3000;
+                if (!ws) {
+                    const float cx = pen + adv * 0.5f;
+                    switch (shape) {
+                        case EmpTriangle: {
+                            SkPath tri;
+                            tri.moveTo(cx, cy - r);
+                            tri.lineTo(cx + r, cy + r);
+                            tri.lineTo(cx - r, cy + r);
+                            tri.close();
+                            c->drawPath(tri, mp);
+                            break;
+                        }
+                        case EmpDoubleCircle: {
+                            c->drawCircle(cx, cy, r, mp);
+                            SkPaint inner = mp;
+                            inner.setStyle(SkPaint::kFill_Style);
+                            c->drawCircle(cx, cy, r * 0.45f, inner);
+                            break;
+                        }
+                        case EmpSesame: {
+                            SkPaint sp = mp;
+                            sp.setStyle(SkPaint::kFill_Style);
+                            c->drawOval(SkRect::MakeLTRB(cx - r * 0.7f, cy - r * 1.4f,
+                                                         cx + r * 0.7f, cy + r * 1.4f), sp);
+                            break;
+                        }
+                        case EmpCircle:
+                        case EmpDot:
+                        default:
+                            c->drawCircle(cx, cy, r, mp);
+                            break;
+                    }
+                }
+                pen += adv;
+                t += n;
+            }
+        }
+    }
     pixels_dirty_ = true;
 }
 
