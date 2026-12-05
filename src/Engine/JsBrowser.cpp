@@ -1,6 +1,8 @@
 // JsBrowser.cpp — 见 JsBrowser.h。
 #include "JsBrowser.h"
 
+#include "../Core/DebugLog.h"
+
 #include <quickjs.h>
 
 #include <litehtml/document.h>
@@ -15,6 +17,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -215,10 +218,15 @@ std::vector<ScriptSrc> collect_scripts(const std::string& html) {
 // ---- 引擎状态 ----
 struct Engine {
     litehtml::document* doc = nullptr;
+    JSRuntime* rt = nullptr;
     JSContext* ctx = nullptr;
+    JSValue global = JS_UNDEFINED;
+    std::string source_html;
     RunOptions opts;
     RunResult* result = nullptr;
     bool dirty = false;
+    bool suppress = false;             // 初始脚本阶段屏蔽 DOM 写（仅注册监听器）
+    std::atomic<bool> in_use{false};   // 事件派发中：禁止跨线程析构
     Clock::time_point deadline = Clock::time_point::max();
 
     std::map<int64_t, ptr> els;
@@ -404,6 +412,7 @@ JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     if (!el || argc < 3) return JS_UNDEFINED;
     const std::string name = lower(js_string(ctx, argv[1]));
     const std::string val = js_string(ctx, argv[2]);
+    if (e.suppress) return JS_UNDEFINED;
     el->set_attr(name.c_str(), val.c_str());
     e.dirty = true;
     return JS_UNDEFINED;
@@ -422,6 +431,7 @@ JSValue js_remove_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
     if (!el || argc < 2) return JS_UNDEFINED;
     const std::string name = lower(js_string(ctx, argv[1]));
+    if (e.suppress) return JS_UNDEFINED;
     el->remove_attr(name.c_str());
     e.dirty = true;
     return JS_UNDEFINED;
@@ -441,6 +451,7 @@ JSValue js_set_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
     if (!el || argc < 2) return JS_UNDEFINED;
     const std::string text = js_string(ctx, argv[1]);
+    if (e.suppress) return JS_UNDEFINED;
     auto doc = el->get_document();
     if (!doc || el->is_text()) { e.dirty = true; return JS_UNDEFINED; }
     el->clearRecursive();
@@ -470,6 +481,7 @@ JSValue js_append(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     ptr parent = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
     ptr child = argc > 1 ? e.by_handle(js_int(ctx, argv[1])) : nullptr;
     if (!parent || !child) return JS_FALSE;
+    if (e.suppress) return JS_TRUE;
     const bool ok = parent->appendChild(child);
     if (ok) e.dirty = true;
     return JS_NewBool(ctx, ok);
@@ -480,6 +492,7 @@ JSValue js_remove_child(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     ptr parent = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
     ptr child = argc > 1 ? e.by_handle(js_int(ctx, argv[1])) : nullptr;
     if (!parent || !child) return JS_FALSE;
+    if (e.suppress) return JS_TRUE;
     const bool ok = parent->removeChild(child);
     if (ok) e.dirty = true;
     return JS_NewBool(ctx, ok);
@@ -491,6 +504,7 @@ JSValue js_remove_self(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     if (!el) return JS_FALSE;
     auto parent = el->parent();
     if (!parent) return JS_FALSE;
+    if (e.suppress) return JS_TRUE;
     const bool ok = parent->removeChild(el);
     if (ok) e.dirty = true;
     return JS_NewBool(ctx, ok);
@@ -554,6 +568,7 @@ JSValue js_style_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
     if (!el || argc < 3) return JS_UNDEFINED;
     const std::string name = lower(js_string(ctx, argv[1]));
     const std::string val = js_string(ctx, argv[2]);
+    if (e.suppress) return JS_UNDEFINED;
     auto& m = style_of(e, el.get());
     if (val.empty()) m.erase(name);
     else m[name] = val;
@@ -566,6 +581,7 @@ JSValue js_style_remove(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
     if (!el || argc < 2) return JS_UNDEFINED;
     const std::string name = lower(js_string(ctx, argv[1]));
+    if (e.suppress) return JS_UNDEFINED;
     auto& m = style_of(e, el.get());
     m.erase(name);
     apply_style(e, el.get(), m);
@@ -615,8 +631,8 @@ static const char* kPrelude = R"JS(
 'use strict';
 const H = new Map();
 const EV = new Map();
-function mkEvent(t, h){ return { type:t, target:null, currentTarget:null, defaultPrevented:false,
-  preventDefault(){ this.defaultPrevented = true; }, stopPropagation(){} }; }
+function mkEvent(t, h){ return { type:t, target:null, currentTarget:null, defaultPrevented:false, __stop:false,
+  preventDefault(){ this.defaultPrevented = true; }, stopPropagation(){ this.__stop = true; } }; }
 function fire(h, ev){
   const m = EV.get(h);
   if (m && ev.type) {
@@ -736,7 +752,18 @@ g.removeEventListener = function(t, fn){ DOC.removeEventListener(t, fn); };
 g.dispatchEvent = function(ev){ return DOC.dispatchEvent(ev); };
 try { g.localStorage = { getItem(){ return null; }, setItem(){}, removeItem(){}, clear(){} }; } catch (e) {}
 g.__sr_wrap = wrap;
+g.__sr_has = function(h, type){ const m = EV.get(h); const l = m && m.get(type); return !!(l && l.length); };
 g.__sr_fire_doc = function(type){ const ev = mkEvent(type, 0); ev.target = DOC; ev.currentTarget = DOC; return fire(0, ev); };
+g.__sr_dispatch = function(h, type){
+  let prevented = false; let cur = h;
+  while (cur > 0) {
+    const ev = mkEvent(type, cur); ev.target = wrap(h); ev.currentTarget = wrap(cur);
+    if (!fire(cur, ev)) prevented = true;
+    if (ev.__stop) break;
+    cur = __sr_parent(cur);
+  }
+  return !prevented;
+};
 })(globalThis);
 )JS";
 
@@ -810,6 +837,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     Engine e;
     e.doc = doc;
     e.opts = opts;
+    e.suppress = opts.suppress_mutations;
     e.result = &result;
 
     JSRuntime* rt = JS_NewRuntime();
@@ -901,6 +929,274 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     JS_FreeContext(e.ctx);
     JS_FreeRuntime(rt);
     return result;
+}
+
+// ============================================================================
+// 常驻引擎（J2）：保留 runtime/context 与监听器注册，供用户点击时派发事件。
+// ============================================================================
+namespace {
+
+std::mutex g_persistMtx;
+std::map<litehtml::document*, std::shared_ptr<Engine>> g_persist;
+
+std::shared_ptr<Engine> persist_lookup(litehtml::document* doc) {
+    if (!doc) return nullptr;
+    std::lock_guard<std::mutex> lk(g_persistMtx);
+    const auto it = g_persist.find(doc);
+    return it == g_persist.end() ? nullptr : it->second;
+}
+
+void persist_shutdown(Engine& e) {
+    if (!e.ctx) return;
+    for (auto& t : e.timers) {
+        if (!JS_IsUndefined(t.fn)) JS_FreeValue(e.ctx, t.fn);
+    }
+    e.timers.clear();
+    if (!JS_IsUndefined(e.global)) JS_FreeValue(e.ctx, e.global);
+    e.global = JS_UNDEFINED;
+    JS_FreeContext(e.ctx);
+    e.ctx = nullptr;
+    if (e.rt) {
+        JS_FreeRuntime(e.rt);
+        e.rt = nullptr;
+    }
+}
+
+bool persist_init(Engine& e, const RunOptions& opts) {
+    e.opts = opts;
+    e.suppress = opts.suppress_mutations;
+    e.rt = JS_NewRuntime();
+    if (!e.rt) return false;
+    JS_SetMemoryLimit(e.rt, opts.mem_limit);
+    JS_SetMaxStackSize(e.rt, opts.stack_limit);
+    JS_SetInterruptHandler(e.rt, interrupt_cb, &e);
+    e.ctx = JS_NewContext(e.rt);
+    if (!e.ctx) {
+        JS_FreeRuntime(e.rt);
+        e.rt = nullptr;
+        return false;
+    }
+    JS_SetContextOpaque(e.ctx, &e);
+    e.global = JS_GetGlobalObject(e.ctx);
+
+    JSContext* ctx = e.ctx;
+    JSValue global = e.global;
+    register_native(ctx, global, "__sr_by_id", js_by_id, 1);
+    register_native(ctx, global, "__sr_query", js_query, 3);
+    register_native(ctx, global, "__sr_tag", js_tag, 1);
+    register_native(ctx, global, "__sr_attr", js_attr, 2);
+    register_native(ctx, global, "__sr_set_attr", js_set_attr, 3);
+    register_native(ctx, global, "__sr_has_attr", js_has_attr, 2);
+    register_native(ctx, global, "__sr_remove_attr", js_remove_attr, 2);
+    register_native(ctx, global, "__sr_text", js_text, 1);
+    register_native(ctx, global, "__sr_set_text", js_set_text, 2);
+    register_native(ctx, global, "__sr_inner_html", js_inner_html, 1);
+    register_native(ctx, global, "__sr_set_inner_html", js_set_inner_html, 2);
+    register_native(ctx, global, "__sr_append", js_append, 2);
+    register_native(ctx, global, "__sr_remove_child", js_remove_child, 2);
+    register_native(ctx, global, "__sr_remove_self", js_remove_self, 1);
+    register_native(ctx, global, "__sr_create", js_create, 1);
+    register_native(ctx, global, "__sr_create_text", js_create_text, 1);
+    register_native(ctx, global, "__sr_parent", js_parent, 1);
+    register_native(ctx, global, "__sr_children", js_children, 2);
+    register_native(ctx, global, "__sr_style_get", js_style_get, 2);
+    register_native(ctx, global, "__sr_style_set", js_style_set, 3);
+    register_native(ctx, global, "__sr_style_remove", js_style_remove, 2);
+    register_native(ctx, global, "__sr_timer", js_timer, 3);
+    register_native(ctx, global, "__sr_timer_clear", js_timer_clear, 1);
+    register_native(ctx, global, "__sr_console", js_console, 2);
+    register_native(ctx, global, "__sr_dirty", js_dirty, 0);
+
+    e.set_deadline(opts.script_budget_ms);
+    JSValue pv = JS_Eval(ctx, kPrelude, std::strlen(kPrelude), "<sr-prelude>",
+                         JS_EVAL_TYPE_GLOBAL);
+    e.clear_deadline();
+    if (JS_HasException(ctx)) take_exception(e);
+    JS_FreeValue(ctx, pv);
+    return true;
+}
+
+void persist_run_events(Engine& e) {
+    JSContext* ctx = e.ctx;
+    auto fire_doc = [&](const char* ev) {
+        JSValue fn = JS_GetPropertyStr(ctx, e.global, "__sr_fire_doc");
+        if (JS_IsFunction(ctx, fn)) {
+            JSValue arg = JS_NewString(ctx, ev);
+            JSValueConst args[1] = { arg };
+            e.set_deadline(e.opts.callback_budget_ms);
+            JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, args);
+            if (JS_HasException(ctx)) take_exception(e);
+            JS_FreeValue(ctx, r);
+            e.clear_deadline();
+            JS_FreeValue(ctx, arg);
+        }
+        JS_FreeValue(ctx, fn);
+        drain_jobs(e);
+    };
+    fire_doc("DOMContentLoaded");
+    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    fire_doc("load");
+    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+}
+
+} // namespace
+
+bool run_and_persist(litehtml::document* doc, const std::string& html,
+                     const RunOptions& opts, RunResult* out) {
+    RunResult none;
+    RunResult& result = out ? *out : none;
+    if (!doc || !doc->root()) return false;
+    const auto scripts = collect_scripts(html);
+    if (scripts.empty()) return false;
+
+    auto e = std::make_shared<Engine>();
+    e->doc = doc;
+    e->source_html = html;
+    e->result = &result;
+    if (!persist_init(*e, opts)) {
+        persist_shutdown(*e);
+        result.error = "js init failed";
+        e->result = nullptr;
+        return false;
+    }
+    result.ran = true;
+    for (const auto& s : scripts) run_script(*e, s);
+    persist_run_events(*e);
+    result.dirty = e->dirty;
+    e->result = nullptr;
+    sr_dbg("[js] persist doc=" + std::to_string(reinterpret_cast<uintptr_t>(doc)) +
+           " scripts=" + std::to_string(scripts.size()) + " dirty=" + (result.dirty ? "1" : "0") + " err=" + result.error);
+
+    std::lock_guard<std::mutex> lk(g_persistMtx);
+    const auto old = g_persist.find(doc);
+    if (old != g_persist.end()) {
+        persist_shutdown(*old->second);
+        g_persist.erase(old);
+    }
+    while (g_persist.size() >= 4) {   // 引擎限流（每引擎最多 64MB 堆；跳过派发中的引擎）
+        auto victim = g_persist.end();
+        for (auto it = g_persist.begin(); it != g_persist.end(); ++it) {
+            if (&it->second->doc && it->first != doc && !it->second->in_use.load()) {
+                victim = it;
+                break;
+            }
+        }
+        if (victim == g_persist.end()) break;
+        persist_shutdown(*victim->second);
+        g_persist.erase(victim);
+    }
+    g_persist[doc] = std::move(e);
+    return true;
+}
+
+bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::element>& target) {
+    auto e = persist_lookup(doc);
+    if (!e || !e->ctx || !target) return false;
+    JSContext* ctx = e->ctx;
+    int64_t h = -1;
+    litehtml::element::ptr cur = target;
+    while (cur) {
+        const auto it = e->rev.find(cur.get());
+        if (it != e->rev.end()) { h = it->second; break; }
+        cur = cur->parent();
+    }
+    if (h < 0) return false;
+
+    {
+        JSValue hf = JS_GetPropertyStr(ctx, e->global, "__sr_has");
+        if (JS_IsFunction(ctx, hf)) {
+            JSValue av[2] = { JS_NewInt64(ctx, h), JS_NewString(ctx, "click") };
+            JSValue hv = JS_Call(ctx, hf, JS_UNDEFINED, 2, av);
+            std::string hx;
+            if (JS_HasException(ctx)) {
+                JSValue exc = JS_GetException(ctx);
+                hx = js_string(ctx, exc);
+                JS_FreeValue(ctx, exc);
+            }
+            sr_dbg("[js] has_listener=" + std::to_string(JS_ToBool(ctx, hv)) +
+                   " h=" + std::to_string(h) + " exc=" + hx);
+            JS_FreeValue(ctx, hv); JS_FreeValue(ctx, av[0]); JS_FreeValue(ctx, av[1]);
+        }
+        JS_FreeValue(ctx, hf);
+    }
+    JSValue fn = JS_GetPropertyStr(ctx, e->global, "__sr_dispatch");
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        return false;
+    }
+    JSValue args[2] = { JS_NewInt64(ctx, h), JS_NewString(ctx, "click") };
+    const bool prev_suppress = e->suppress;
+    e->suppress = false;                    // 事件回调允许改 DOM（随后重建）
+    e->in_use.store(true);
+    e->set_deadline(e->opts.callback_budget_ms);
+    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+    e->clear_deadline();
+    e->in_use.store(false);
+    e->suppress = prev_suppress;
+    bool prevented = false;
+    e->result = nullptr;
+    if (JS_HasException(ctx)) {
+        take_exception(*e);
+    } else {
+        prevented = JS_ToBool(ctx, r) == 0;   // JS 返回 false ⇒ preventDefault
+    }
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, args[1]);
+    JS_FreeValue(ctx, fn);
+    drain_jobs(*e);
+    sr_dbg("[js] click doc=" + std::to_string(reinterpret_cast<uintptr_t>(doc)) +
+           " h=" + std::to_string(h) + " prevented=" + (prevented ? "1" : "0") +
+           " dirty=" + (e->dirty ? "1" : "0"));
+    return prevented;
+}
+
+bool is_dirty(litehtml::document* doc) {
+    auto e = persist_lookup(doc);
+    return e && e->dirty;
+}
+
+bool take_serialized(litehtml::document* doc, std::string& html) {
+    auto e = persist_lookup(doc);
+    if (!e) return false;
+    html = serialize_document(doc);
+    e->dirty = false;
+    return true;
+}
+
+std::string source_html(litehtml::document* doc) {
+    auto e = persist_lookup(doc);
+    return e ? e->source_html : std::string();
+}
+
+RunOptions options_of(litehtml::document* doc) {
+    auto e = persist_lookup(doc);
+    return e ? e->opts : RunOptions{};
+}
+
+void drop(litehtml::document* doc) {
+    std::shared_ptr<Engine> e;
+    {
+        std::lock_guard<std::mutex> lk(g_persistMtx);
+        const auto it = g_persist.find(doc);
+        if (it == g_persist.end()) return;
+        e = std::move(it->second);
+        g_persist.erase(it);
+    }
+    if (e && e->ctx) persist_shutdown(*e);
+}
+
+void drop_others(litehtml::document* keep) {
+    std::vector<std::shared_ptr<Engine>> dead;
+    {
+        std::lock_guard<std::mutex> lk(g_persistMtx);
+        for (auto it = g_persist.begin(); it != g_persist.end();) {
+            if (it->first == keep) { ++it; continue; }
+            dead.push_back(std::move(it->second));
+            it = g_persist.erase(it);
+        }
+    }
+    for (auto& e : dead) if (e && e->ctx) persist_shutdown(*e);
 }
 
 } // namespace srjs2

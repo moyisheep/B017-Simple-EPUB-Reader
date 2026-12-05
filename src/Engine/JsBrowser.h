@@ -13,8 +13,11 @@
 #include <functional>
 #include <string>
 
+#include <memory>
+
 namespace litehtml {
 class document;
+class element;
 }
 
 namespace srjs2 {
@@ -26,6 +29,9 @@ struct RunOptions {
     int callback_budget_ms = 500;    // 定时器/事件回调
     std::size_t mem_limit = 64ull << 20;
     std::size_t stack_limit = 1ull << 20;
+    // true：初始脚本/定时器阶段的 DOM 写操作不落盘（仅注册监听器）。
+    // 用于“标记已含脚本结果”的最终文档二次附着引擎，避免再次改动已排版的 DOM。
+    bool suppress_mutations = false;
 };
 
 struct RunResult {
@@ -43,5 +49,25 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
 
 // 整文档 → HTML（跳过已执行的 script；属性来自 html_tag 的完整属性表）。
 std::string serialize_document(litehtml::document* doc);
+
+// ---- 常驻引擎（J2：点击事件闭环）----
+// 与 run_on_document 的区别：runtime/context 与监听器注册在文档生命周期内保留，
+// 供宿主在用户点击时派发事件。以文档指针为键，宿主在文档销毁/替换时 drop。
+bool run_and_persist(litehtml::document* doc, const std::string& html,
+                     const RunOptions& opts, RunResult* out = nullptr);
+
+// 向目标元素（及其祖先链）派发 click；返回 true = preventDefault（宿主应阻断默认行为）。
+bool dispatch_click(litehtml::document* doc,
+                    const std::shared_ptr<litehtml::element>& target);
+
+// 事件导致的 DOM 变更查询/序列化。
+bool is_dirty(litehtml::document* doc);
+bool take_serialized(litehtml::document* doc, std::string& html);
+std::string source_html(litehtml::document* doc);
+RunOptions options_of(litehtml::document* doc);
+
+// 释放绑定到该文档的常驻引擎；drop_others 保留 keep 对应项（限流，防引擎堆积）。
+void drop(litehtml::document* doc);
+void drop_others(litehtml::document* keep);
 
 } // namespace srjs2

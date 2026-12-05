@@ -145,23 +145,12 @@ private:
                     res->container.get(), litehtml::master_css, job.user_css);
                 if (doc) {
                     res->container->sync_private_fonts();
-                    // 新 JS 引擎：脚本在真实 litehtml DOM 上执行；DOM 被改则序列化重建。
-                    if (job.prep.enable_js && job.ctx->book && !html.empty()) {
-                        srjs2::RunOptions ro;
-                        auto book = job.ctx->book;
-                        ro.resolver = [book, base](const std::string& href, std::string& out) {
-                            out = book ? book->get_string(book->resolve_path(base, href))
-                                       : std::string();
-                            return !out.empty();
-                        };
-                        auto jr = srjs2::run_on_document(doc.get(), html, ro);
-                        if (jr.dirty && !jr.html.empty()) {
-                            auto doc2 = litehtml::document::createFromString(
-                                { jr.html.c_str(), litehtml::encoding::utf_8 },
-                                res->container.get(), litehtml::master_css, job.user_css);
-                            if (doc2) doc = std::move(doc2);
-                        }
-                    }
+                    // JS 不在此执行：quickjs 运行时线程亲和，统一在 UI 线程采纳时运行
+                    // （run_js_for_adopted），worker 只负责建文档/排版。
+                    res->source_html = html;
+                    res->user_css = job.user_css;
+                    res->layout_w = job.ctx->layout_w;
+                    res->book_keep = job.ctx->book;
                     doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
                     res->height = static_cast<float>(doc->height());
                     res->doc = std::move(doc);
@@ -477,6 +466,7 @@ void request_current_chapter_worker() {
     }
     if (!hasOld) {
         // 首开占位：清旧文档，按估算高显示滚动范围；worker 完成后采纳。
+        srjs2::drop(g_host.doc.get());
         g_host.doc.reset();
         g_host.chapterPlain.clear();
         g_host.doc_h = std::max(1.0f, g_host.bookMetrics.height(cur));
@@ -490,9 +480,43 @@ void request_current_chapter_worker() {
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
+// JS 只能在创建 quickjs 运行时的线程执行：worker 只排版，采纳到 UI 线程时跑章节脚本；
+// DOM 被改则在这条线程上序列化重建并重跑脚本（监听器重新注册）。
+static void run_js_for_adopted(PrelaidDoc& res) {
+    if (!g_cfg.enableJS || !res.doc || !res.book_keep || !res.container ||
+        res.source_html.empty()) {
+        return;
+    }
+    srjs2::RunOptions ro;
+    auto bk = res.book_keep;
+    const std::string base = res.container->resource_base();
+    ro.resolver = [bk, base](const std::string& href, std::string& out) {
+        out = bk ? bk->get_string(bk->resolve_path(base, href)) : std::string();
+        return !out.empty();
+    };
+    srjs2::RunResult jr;
+    if (!srjs2::run_and_persist(res.doc.get(), res.source_html, ro, &jr) || !jr.dirty) return;
+    std::string ser;
+    if (!srjs2::take_serialized(res.doc.get(), ser) || ser.empty()) return;
+    auto doc2 = litehtml::document::createFromString(
+        { ser.c_str(), litehtml::encoding::utf_8 },
+        res.container.get(), litehtml::master_css, res.user_css);
+    if (!doc2) return;
+    srjs2::drop(res.doc.get());
+    res.doc = std::move(doc2);
+    // 最终文档已含脚本结果：二次附着引擎时屏蔽初始写操作，只注册监听器。
+    srjs2::RunOptions ro2 = ro;
+    ro2.suppress_mutations = true;
+    srjs2::run_and_persist(res.doc.get(), res.source_html, ro2, nullptr);
+    const int lw = res.layout_w > 0 ? res.layout_w : res.container->layout_width();
+    res.doc->render(static_cast<litehtml::pixel_t>(lw));
+    res.height = static_cast<float>(res.doc->height());
+}
+
 // 采纳 worker 当前章：恢复锚点/命中/片段后只刷新绘制，不做任何 UI 排版。
 bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     if (!res || !res->doc) return false;
+    run_js_for_adopted(*res);
     const double ratio = g_plCurrentRatio;
     const double local = g_plCurrentLocal;
     const bool useRatio = g_plCurrentUseRatio;
@@ -605,6 +629,7 @@ void prelayout_install_neighbor(int spine) {
 // 采纳 worker 文档为当前章：零 createFromString/render；只替换指针与状态。
 bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     if (!res || !res->doc) return false;
+    run_js_for_adopted(*res);
     prelayout_prepare_container(*res);
     g_host.doc = std::move(res->doc);
     g_host.doc_h = res->height;

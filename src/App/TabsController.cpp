@@ -87,6 +87,7 @@ void tabs_close_impl(int idx) {
                 const int next = (std::min)(idx, static_cast<int>(g_host.tabPaths.size()) - 1);
                 host::tabs_switch(next);
             } else {
+                srjs2::drop(g_host.doc.get());
                 g_host.doc.reset();
                 g_host.contNextDoc.reset();
                 g_host.contNextSpine = -1;

@@ -504,6 +504,7 @@ void render_current_chapter() {
 
     if (!cache_hit) {
         g_uiLayoutCount.fetch_add(1, std::memory_order_relaxed);
+        srjs2::drop(g_host.doc.get());   // 旧文档的常驻 JS 引擎一并释放
         g_host.doc = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.container.get(), litehtml::master_css, user_css);
@@ -519,12 +520,21 @@ void render_current_chapter() {
                                : std::string();
                     return !out.empty();
                 };
-                auto jr = srjs2::run_on_document(g_host.doc.get(), html, ro);
-                if (jr.dirty && !jr.html.empty()) {
-                    auto doc2 = litehtml::document::createFromString(
-                        { jr.html.c_str(), litehtml::encoding::utf_8 },
-                        g_host.container.get(), litehtml::master_css, user_css);
-                    if (doc2) g_host.doc = std::move(doc2);
+                srjs2::RunResult jr;
+                if (srjs2::run_and_persist(g_host.doc.get(), html, ro, &jr) && jr.dirty) {
+                    std::string ser;
+                    if (srjs2::take_serialized(g_host.doc.get(), ser) && !ser.empty()) {
+                        auto doc2 = litehtml::document::createFromString(
+                            { ser.c_str(), litehtml::encoding::utf_8 },
+                            g_host.container.get(), litehtml::master_css, user_css);
+                        if (doc2) {
+                            srjs2::drop(g_host.doc.get());
+                            g_host.doc = std::move(doc2);
+                            srjs2::RunOptions ro2 = ro;
+                            ro2.suppress_mutations = true;   // 已含脚本结果，仅附着监听器
+                            srjs2::run_and_persist(g_host.doc.get(), html, ro2, nullptr);
+                        }
+                    }
                 }
             }
             g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
@@ -657,6 +667,46 @@ void refresh_selection_region()
 } // namespace
 
 // worker 创建的文档绑定其独立 PortableContainer；绘制前把容器目标切回主 target。
+// 点击回调改动了 DOM：取快照并在事件循环中重建文档（litehtml 调用栈退出后），
+// 重建后重跑初始脚本，保证后续点击的监听器仍有效。
+static void js_rebuild_after_event() {
+    if (!g_host.doc || !g_host.container) return;
+    if (!srjs2::is_dirty(g_host.doc.get())) return;
+    auto docRef = g_host.doc;
+    std::string ser;
+    if (!srjs2::take_serialized(g_host.doc.get(), ser) || ser.empty()) return;
+    const std::string src = srjs2::source_html(g_host.doc.get());
+    const srjs2::RunOptions ro = srjs2::options_of(g_host.doc.get());
+    if (wxTheApp) {
+        wxTheApp->CallAfter([docRef, ser, src, ro] {
+            if (g_host.doc != docRef || !g_host.container) return;
+            auto doc2 = litehtml::document::createFromString(
+                { ser.c_str(), litehtml::encoding::utf_8 }, g_host.container.get(),
+                litehtml::master_css, build_user_css(false));
+            if (!doc2) return;
+            srjs2::drop(g_host.doc.get());
+            g_host.doc = std::move(doc2);
+            // 最终文档已含事件结果：屏蔽初始写，仅重新注册监听器。
+            if (!src.empty()) {
+                srjs2::RunOptions ro2 = ro;
+                ro2.suppress_mutations = true;
+                srjs2::run_and_persist(g_host.doc.get(), src, ro2, nullptr);
+            }
+            const int layout_w = std::max(1, static_cast<int>(g_host.container->layout_width()));
+            g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
+            g_host.doc_h = g_host.doc->height();
+            apply_paged_layout_snap();
+            const float vh = viewport_h_doc();
+            g_host.scroll_y = std::clamp(g_host.scroll_y, 0.0f,
+                                         std::max(0.0f, g_host.doc_h - vh));
+            invalidate_base_frame();
+            invalidate_hover_cache();
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            sync_nav();
+        });
+    }
+}
+
 static void ensure_doc_target(litehtml::document* doc) {
     if (!doc || !g_host.target) return;
     if (auto* pc = dynamic_cast<PortableContainer*>(doc->container())) {
@@ -1010,6 +1060,7 @@ void register_portable_contract()
         g_host.contPrevSpine = -1;
         prelayout_clear_all();   // 先放文档，再放 worker 文档容器/字体
         g_host.book.reset();
+        srjs2::drop(g_host.doc.get());
         g_host.doc.reset();
         g_host.container.reset();
         g_host.target.reset();
@@ -1360,9 +1411,26 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) { hide_tooltip(); });
     // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
     g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
+        bool js_prevented = false;
         if (g_host.doc) {
             const sel::Point p = doc_point_from_client(e);
-            g_host.doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
+            // J2：先把点击派发给章节脚本（命中命中元素及其祖先链的 click 监听）。
+            litehtml::element::ptr over = std::const_pointer_cast<litehtml::element>(
+                g_host.doc->get_over_element());
+            if (!over && g_host.doc->root_render()) {
+                over = ri_find_target(g_host.doc->root_render(),
+                                      static_cast<int>(p.x), static_cast<int>(p.y));
+            }
+            if (over) {
+                js_prevented = srjs2::dispatch_click(g_host.doc.get(), over);
+                sr_dbg(std::string("[js] up over=") + (over->get_tagName() ? over->get_tagName() : "?") +
+                       " prevented=" + (js_prevented ? "1" : "0"));
+            }
+            // preventDefault：跳过 litehtml 默认动作（锚点导航）。
+            if (!js_prevented) {
+                g_host.doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
+            }
+            js_rebuild_after_event();
         }
         g_host.selection.end();
         if (g_host.selection.empty()) g_host.selection.clear();
@@ -2696,6 +2764,7 @@ static void jump_to_global_impl(double g, bool refining) {
         g_host.scroll_y = std::clamp(local, 0.0f, targetH);
         g_host.doc_h = std::max(1.0f, targetH);
         g_host.chapterPlain.clear();
+        srjs2::drop(g_host.doc.get());
         g_host.doc.reset();
         g_host.cacheBook = nullptr;
         g_host.cacheSpine = -1;

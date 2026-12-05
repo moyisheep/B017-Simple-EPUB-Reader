@@ -433,6 +433,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     tab_book_cache_put(g_host.book, g_host.bookMetricChars);
     // 先释放旧书文档/worker 容器（worker 文档由独立容器支撑），再换书；
     // 否则 g_prelaidAlive 会把旧书 shared_ptr 及字体/图片缓存一直持有到退出。
+    srjs2::drop(g_host.doc.get());
     g_host.doc.reset();
     g_host.contNextDoc.reset();
     g_host.contNextSpine = -1;
