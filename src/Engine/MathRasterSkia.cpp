@@ -62,9 +62,12 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
 #else
     if (!layout.ok || layout.width <= 0 || layout.height <= 0) return false;
 
-    const int pad = 6;
-    const int W = layout.width + pad * 2;
-    const int H = layout.height + pad * 2;
+    // 2× 超采样：PNG 以双倍分辨率绘制，rewrite_math 的 img width/height 用
+    // 逻辑尺寸（layout + 2*kRasterPad），显示端缩回一半 → 文字/线条更平滑。
+    constexpr int kSS = 2;
+    const int pad = kRasterPad;
+    const int W = (layout.width + pad * 2) * kSS;
+    const int H = (layout.height + pad * 2) * kSS;
 
     auto surface = SkSurfaces::Raster(
         SkImageInfo::Make(W, H, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType));
@@ -77,46 +80,68 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
     const uint8_t g = static_cast<uint8_t>((fg >> 8) & 0xFF);
     const uint8_t b = static_cast<uint8_t>(fg & 0xFF);
 
-    SkPaint paint;
-    paint.setColor(SkColorSetARGB(a, r, g, b));
-    paint.setAntiAlias(true);
+    SkPaint text_paint;
+    text_paint.setColor(SkColorSetARGB(a, r, g, b));
+    text_paint.setAntiAlias(true);
+    SkPaint line_paint = text_paint;
+    line_paint.setStyle(SkPaint::kStroke_Style);
 
-    sk_sp<SkTypeface> tf = render::skia_detail::default_typeface(SkFontStyle::Normal());
-    SkFont font(tf);
+    // mathvariant 近似：常规 / 粗 / 斜 / 粗斜 四种字面。
+    sk_sp<SkTypeface> tfs[2][2];
+    for (int bold = 0; bold < 2; ++bold) {
+        for (int italic = 0; italic < 2; ++italic) {
+            SkFontStyle style = bold ? (italic ? SkFontStyle::BoldItalic() : SkFontStyle::Bold())
+                                     : (italic ? SkFontStyle::Italic() : SkFontStyle::Normal());
+            tfs[bold][italic] = render::skia_detail::default_typeface(style);
+        }
+    }
 
     // 布局图元基线坐标在嵌套 seq/分式对齐时会出现负值（相对各自盒子原点）；
     // 光栅侧归一化到非负，避免整段被画布顶部/左侧裁掉。
+    // 仅统计该图元实际使用的坐标（Text 的线段字段未初始化，混入会污染包围盒）。
     int minX = 0, minY = 0;
     for (const auto& op : layout.ops) {
-        minX = std::min(minX, std::min(op.x, std::min(op.x1, op.x2)));
-        minY = std::min(minY, std::min(op.y, std::min(op.y1, op.y2)));
+        switch (op.kind) {
+            case OpKind::Text:
+                minX = std::min(minX, op.x);
+                minY = std::min(minY, op.y);
+                break;
+            case OpKind::HLine:
+                minX = std::min(minX, std::min(op.x1, op.x2));
+                minY = std::min(minY, std::min(op.y1, op.y2));
+                break;
+            case OpKind::Radical:
+                minX = std::min(minX, std::min(op.x, op.x2));
+                minY = std::min(minY, std::min(op.y, op.y2));
+                break;
+        }
     }
+    auto sx = [&](int x) { return SkIntToScalar((x - minX + pad) * kSS); };
+    auto sy = [&](int y) { return SkIntToScalar((y - minY + pad) * kSS); };
 
     for (const auto& op : layout.ops) {
         switch (op.kind) {
             case OpKind::Text: {
-                font.setSize(SkIntToScalar(op.size));
+                SkFont font(tfs[op.bold ? 1 : 0][op.italic ? 1 : 0]);
+                font.setSize(SkIntToScalar(op.size * kSS));
                 auto blob = SkTextBlob::MakeFromText(op.text.data(), op.text.size(),
                                                      font, SkTextEncoding::kUTF8);
-                if (blob)
-                    c->drawTextBlob(blob.get(), SkIntToScalar(op.x - minX + pad),
-                                    SkIntToScalar(op.y - minY + pad), paint);
+                if (blob) c->drawTextBlob(blob.get(), sx(op.x), sy(op.y), text_paint);
                 break;
             }
             case OpKind::HLine: {
-                c->drawLine(SkIntToScalar(op.x1 - minX + pad), SkIntToScalar(op.y1 - minY + pad),
-                            SkIntToScalar(op.x2 - minX + pad), SkIntToScalar(op.y2 - minY + pad), paint);
+                line_paint.setStrokeWidth(SkIntToScalar(std::max(1, op.thick) * kSS));
+                c->drawLine(sx(op.x1), sy(op.y1), sx(op.x2), sy(op.y2), line_paint);
                 break;
             }
             case OpKind::Radical: {
                 // √ 字形 + 覆盖被开方体的顶线。
-                font.setSize(SkIntToScalar(layout.height));
+                SkFont font(tfs[0][0]);
+                font.setSize(SkIntToScalar(layout.height * kSS));
                 auto blob = SkTextBlob::MakeFromText("√", 3, font, SkTextEncoding::kUTF8);
-                if (blob)
-                    c->drawTextBlob(blob.get(), SkIntToScalar(op.x - minX + pad),
-                                    SkIntToScalar(op.y2 - minY + pad - 4), paint);
-                c->drawLine(SkIntToScalar(op.x - minX + pad + 14), SkIntToScalar(op.y - minY + pad),
-                            SkIntToScalar(op.x2 - minX + pad), SkIntToScalar(op.y - minY + pad), paint);
+                if (blob) c->drawTextBlob(blob.get(), sx(op.x), sy(op.y2 - 4), text_paint);
+                line_paint.setStrokeWidth(SkIntToScalar(kSS));
+                c->drawLine(sx(op.x + 14), sy(op.y), sx(op.x2), sy(op.y), line_paint);
                 break;
             }
         }

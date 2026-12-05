@@ -367,6 +367,7 @@ dlg.prefs.bg_hint|Dim the image so text stays readable; leave the path empty for
 dlg.prefs.math_render|Math rendering
 dlg.prefs.math_render_live|quickjs + KaTeX (live)
 dlg.prefs.math_render_static|MathML to SVG (static)
+dlg.prefs.math_render_native|Native elements (selectable, font-scaled)
 
 # ---------- S-1 stage 1: multi-tab tab bar ----------
 tab.untitled|Untitled

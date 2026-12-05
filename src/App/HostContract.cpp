@@ -379,7 +379,8 @@ void render_current_chapter() {
     // B-P1-3：预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关（JS、
     // Math 栅格前景色）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
     // html_to_plain / JS / Math / SVG / media 整条重链（连带 L10 plain 缓存复用）。
-    const bool preMathEnabled = (g_host.book != nullptr) && g_cfg.math_render != "live";
+    const bool preMathEnabled = (g_host.book != nullptr) && g_cfg.math_render != "live" &&
+                                g_cfg.math_render != "native";
     uint32_t preFg = 0;
     if (preMathEnabled) {
         const auto tok = theme::current();

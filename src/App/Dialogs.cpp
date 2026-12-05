@@ -546,11 +546,13 @@ void show_preferences_dialog(int initialPage)
     // 子集自有栅格位图（默认可用路径）。切换后随保存重排当前页。
     wxFlexGridSizer* gMath = nullptr;
     auto* cardMath = mk_card(pageAppearance, "dlg.prefs.section.math", gMath);
-    const wxString mathModes[2] = {
+    const wxString mathModes[3] = {
         tr_label("dlg.prefs.math_render_live"),
-        tr_label("dlg.prefs.math_render_static") };
-    auto* mathRender = new wxChoice(cardMath, wxID_ANY, wxDefaultPosition, wxDefaultSize, 2, mathModes);
-    mathRender->SetSelection(g_cfg.math_render == "live" ? 0 : 1);
+        tr_label("dlg.prefs.math_render_static"),
+        tr_label("dlg.prefs.math_render_native") };
+    auto* mathRender = new wxChoice(cardMath, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, mathModes);
+    mathRender->SetSelection(g_cfg.math_render == "live" ? 0
+                             : (g_cfg.math_render == "native" ? 2 : 1));
     add_row(gMath, mk_label(cardMath, "dlg.prefs.math_render"), mathRender);
     appBox->Add(cardMath, 1, wxALL | wxEXPAND, kGap);
 
@@ -756,7 +758,8 @@ void show_preferences_dialog(int initialPage)
     g_cfg.bg_image_path = std::string(bgPicker->GetPath().utf8_str());
     g_cfg.bg_image_mode = bgMode->GetSelection();
     g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
-    g_cfg.math_render = mathRender->GetSelection() == 0 ? "live" : "static";
+    g_cfg.math_render = mathRender->GetSelection() == 0 ? "live"
+                       : (mathRender->GetSelection() == 2 ? "native" : "static");
     g_cfg.width_mode = widthMode->GetSelection() == 0 ? 0 : 1;
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。

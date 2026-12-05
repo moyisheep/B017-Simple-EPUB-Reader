@@ -4,8 +4,14 @@
 // 由后端注入的 RasterFn 完成（Skia 实现见 src/render/MathRasterSkia）。超出子集的
 // 结构降级为可读纯文本并计数，不伪造图形。
 //
-// 支持子集：mrow / mfrac / msqrt / msup / msub / msubsup / munderover /
-//           mtable / mtr / mtd / mi / mn / mo / mtext。
+// 支持子集：mrow / mfrac / msqrt / mroot / msup / msub / msubsup /
+//           munder / mover / munderover / mtable / mtr / mtd / mfenced /
+//           mspace / mstyle / mphantom / mpadded / menclose / mmultiscripts /
+//           semantics / maction / merror / ms / mi / mn / mo / mtext。
+// 属性：display（块级由 rewrite_math 处理）/ mathvariant / scriptlevel /
+//       linethickness / open/close/separators / width/height/depth /
+//       columnalign / rowspan / columnspan。
+// 超子集结构：rewrite_math 不栅格化，按 alt 文本降级（不伪图）。
 #pragma once
 
 #include <cstdint>
@@ -15,9 +21,12 @@
 
 namespace srmath {
 
+// 栅格 PNG 内边距（逻辑 px）；rewrite_math 的 img width/height 与本常量同源。
+constexpr int kRasterPad = 6;
+
 enum class OpKind {
     Text,     // 文本：x,y=基线；text；size=字号
-    HLine,    // 分数线 / 根号顶线：x1,y1,x2,y2
+    HLine,    // 分数线 / 根号顶线 / menclose 边：x1,y1,x2,y2；thick=线宽
     Radical,  // 根号：x,yTop,w,h（painter 画 √ 与覆盖顶线）
 };
 
@@ -27,6 +36,9 @@ struct MathOp {
     int x1 = 0, y1 = 0;     // 线段起点
     int x2 = 0, y2 = 0;     // 线段终点 / 根号右下角
     int size = 18;
+    int thick = 1;          // HLine 线宽
+    bool bold = false;      // 文本粗体（mathvariant bold 类）
+    bool italic = false;    // 文本斜体（mi 单字符默认 / mathvariant italic）
     std::string text;
 };
 
@@ -40,9 +52,19 @@ struct MathLayout {
     bool ok = false;          // 是否产出了可绘制内容
 };
 
+// 可选真实字体度量（原生 el_math 用）：未提供时沿用内置估算字宽。
+// width(text,fs,bold,italic) 返回文本宽度；ascent/descent 为基线上下高度。
+struct TextMetrics {
+    std::function<int(const std::string& text, int fs, bool bold, bool italic)> width;
+    std::function<int(int fs, bool bold, bool italic)> ascent;
+    std::function<int(int fs, bool bold, bool italic)> descent;
+};
+
 // 解析单段 MathML 片段（不含外层 <math> 标签亦可）并排版为图元。
+// metrics 非空时按真实字体度量排版；root_fs 为根字号（默认 18）。
 // 空 / 非法输入返回 ok=false、alt 回填可得文本，不抛异常。
-MathLayout layout_mathml(const std::string& mathml);
+MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics = nullptr,
+                         int root_fs = 18);
 
 struct MathRewriteStats {
     int mathml_blocks = 0;

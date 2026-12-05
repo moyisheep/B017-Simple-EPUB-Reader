@@ -54,6 +54,7 @@ if(SIMPLEADER_BUILD_WX)
         src/Core/Breadcrumbs.cpp
         src/Core/LocaleFallback.cpp
         src/Engine/MathLayout.cpp
+        src/App/MathElement.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的

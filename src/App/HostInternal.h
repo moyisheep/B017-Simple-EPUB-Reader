@@ -14,6 +14,7 @@
 #include "../Engine/MathLayout.h"
 #include "../Engine/MathRasterSkia.h"
 #include "../Engine/FontDecode.h"   // woff/woff2 容器字体 → sfnt 解码
+#include "MathElement.h"            // 原生 MathML 元素（math_render=native）
 #include "../Book/MediaFallback.h"
 #include "../Core/NightColor.h"   // N2：夜间文档颜色亮度反转（中性纯算法，图片通道排除）
 #include "../Core/Lang.h"
@@ -941,8 +942,11 @@ public:
         const float vw = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);
         client = { 0, 0, vw, static_cast<float>(h_) };
     }
-    litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
-                                          const std::shared_ptr<litehtml::document>&) override {
+    litehtml::element::ptr create_element(const char* tag, const litehtml::string_map&,
+                                          const std::shared_ptr<litehtml::document>& doc) override {
+        // 原生 MathML：<math> 交给 el_math（其余标签仍走内置元素）。
+        if (tag && std::strcmp(tag, "math") == 0 && g_cfg.math_render == "native")
+            return std::make_shared<srmath::el_math>(doc);
         return nullptr;
     }
     void get_media_features(litehtml::media_features& mf) const override {

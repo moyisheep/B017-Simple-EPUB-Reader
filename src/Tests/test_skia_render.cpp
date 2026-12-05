@@ -960,10 +960,10 @@ int main(int argc, char** argv) {
             std::cout << "[SKIP] math probe not found at " << probe.string() << "\n";
         }
 
-        // 降级：超子集（mroot）+ 空光栅回调 → 可读文本 span；不崩，帧与日志留档。
+        // 降级：未知标签（mfoo）+ 空光栅回调 → 可读文本 span；不崩，帧与日志留档。
         {
             const std::string bad =
-                "<html><body><math><mroot><mi>x</mi><mn>3</mn></mroot></math></body></html>";
+                "<html><body><math><mfoo><mi>x</mi><mn>3</mn></mfoo></math></body></html>";
             auto rw = srmath::rewrite_math(bad, nullptr);
             check(rw.stats.fallback_text >= 1, "math fallback: unsupported block -> text span");
             check(rw.html.find("sr-math-fallback") != std::string::npos,

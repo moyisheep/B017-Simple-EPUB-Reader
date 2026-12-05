@@ -238,7 +238,7 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
 PrepConfig prep_config_for_book(Book* book) {
     PrepConfig cfg;
     cfg.enable_js = g_cfg.enableJS;
-    cfg.math_static = book && g_cfg.math_render != "live";
+    cfg.math_static = book && g_cfg.math_render != "live" && g_cfg.math_render != "native";
     if (cfg.math_static) {
         const auto& tc = theme::current().text_primary;
         cfg.math_fg = (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |

@@ -365,6 +365,7 @@ dlg.prefs.bg_hint|压暗用于避免背景图干扰正文阅读；留空路径�
 dlg.prefs.math_render|公式渲染
 dlg.prefs.math_render_live|quickjs+KaTeX（实时）
 dlg.prefs.math_render_static|MathML转SVG（静态）
+dlg.prefs.math_render_native|原生元素（可选中/随字号缩放）
 
 # ---------- S-1 阶段 1：多标签标签栏 ----------
 tab.untitled|未命名
