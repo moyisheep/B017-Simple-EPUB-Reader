@@ -564,7 +564,12 @@ public:
                 load_image(marker.image.c_str(), marker.baseurl, false);
                 it = img_cache_.find(key);
             }
-            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
+            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
+                it->second.rgba.empty()) {
+                (void)ensure_image_full(key);
+            }
+            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
+                !it->second.rgba.empty()) {
                 rt_->draw_image_rgba(static_cast<float>(marker.pos.x),
                                      static_cast<float>(marker.pos.y),
                                      static_cast<float>(marker.pos.width),
@@ -579,21 +584,64 @@ public:
     struct DecodedImg {
         int w = 0;
         int h = 0;
-        std::vector<std::uint8_t> rgba;
+        std::vector<std::uint8_t> rgba;   // 空 = 仅头信息（像素在首次绘制时解码）
     };
 
-    // 解码位图 LRU 上限：翻页/长图滚动时淘汰最久未用，防整本书 RGBA 常驻失控。
-    static constexpr std::size_t IMG_CACHE_MAX = 16;
+    // 缓存双重上限：条目数（头信息条目很便宜，可多留）+ RGBA 总字节（防大图常驻）。
+    static constexpr std::size_t IMG_CACHE_MAX = 256;
+    static constexpr std::size_t IMG_CACHE_BYTES_MAX = 192ull << 20;   // 192MB
+    std::size_t img_bytes_ = 0;
     void img_touch(const std::string& key) {
         auto it = std::find(img_order_.begin(), img_order_.end(), key);
         if (it != img_order_.end()) { img_order_.erase(it); img_order_.push_back(key); }
     }
     void img_evict() {
-        while (img_order_.size() > IMG_CACHE_MAX) {
+        while (!img_order_.empty() &&
+               (img_order_.size() > IMG_CACHE_MAX || img_bytes_ > IMG_CACHE_BYTES_MAX)) {
             const std::string f = img_order_.front();
             img_order_.erase(img_order_.begin());
-            img_cache_.erase(f);
+            auto it = img_cache_.find(f);
+            if (it != img_cache_.end()) {
+                img_bytes_ -= it->second.rgba.size();
+                img_cache_.erase(it);
+            }
         }
+    }
+    bool fetch_image_bytes(const std::string& src, const char* baseurl,
+                           std::vector<std::uint8_t>& bin) {
+        const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
+        std::vector<std::uint8_t> du;
+        if (srmath::decode_data_uri(src, du)) { bin = std::move(du); return !bin.empty(); }
+        bin = book_->get_binary(base, src);
+        return !bin.empty();
+    }
+    // 按需整图解码（布局阶段只取了头信息）：成功后缓存像素并计入字节预算。
+    bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src) {
+        std::vector<std::uint8_t> bin;
+        if (!fetch_image_bytes(src, baseurl, bin)) return false;
+        int w = 0, h = 0, comp = 0;
+        unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                    &w, &h, &comp, 4);
+        if (!data || w <= 0 || h <= 0) {
+            if (data) stbi_image_free(data);
+            return false;
+        }
+        img_bytes_ -= img.rgba.size();
+        img.w = w;
+        img.h = h;
+        img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+        img_bytes_ += img.rgba.size();
+        stbi_image_free(data);
+        return true;
+    }
+    // key = "base|src"（与 load_image/draw_image 同源）。
+    bool ensure_image_full(const std::string& key) {
+        auto it = img_cache_.find(key);
+        if (it == img_cache_.end()) return false;
+        if (!it->second.rgba.empty()) return true;
+        const size_t bar = key.rfind('|');
+        if (bar == std::string::npos) return false;
+        return decode_full(it->second, key.substr(0, bar).c_str(), key.substr(bar + 1));
     }
 
     void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
@@ -604,11 +652,7 @@ public:
 
         // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
         std::vector<std::uint8_t> bin;
-        {
-            std::vector<std::uint8_t> du;
-            if (src && srmath::decode_data_uri(src, du)) bin = std::move(du);
-            else bin = book_->get_binary(base, src);
-        }
+        fetch_image_bytes(src, baseurl, bin);
         DecodedImg img;
         if (!bin.empty()) {
             std::string low = src;
@@ -648,17 +692,28 @@ public:
                         img.rgba.resize(pixels * 4u);
                         // lunasvg 输出 ARGB32 预乘；与 SvgCache 同口径转直通 RGBA。
                         render::argb_premul_to_rgba(bmp.data(), pixels, img.rgba.data());
+                        img_bytes_ += img.rgba.size();
                     }
                 }
             } else {
+                // 布局阶段仅读头信息取固有尺寸（扫描版图册 181 张大图全解码 ≈10s+）；
+                // 像素延迟到首次绘制（ensure_image_full）。头不可识别的格式退回整图。
                 int w = 0, h = 0, comp = 0;
-                unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()), &w, &h, &comp, 4);
-                if (data && w > 0 && h > 0) {
+                if (stbi_info_from_memory(bin.data(), static_cast<int>(bin.size()), &w, &h, &comp) &&
+                    w > 0 && h > 0) {
                     img.w = w;
                     img.h = h;
-                    img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                } else {
+                    unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                                &w, &h, &comp, 4);
+                    if (data && w > 0 && h > 0) {
+                        img.w = w;
+                        img.h = h;
+                        img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                        img_bytes_ += img.rgba.size();
+                    }
+                    if (data) stbi_image_free(data);
                 }
-                if (data) stbi_image_free(data);
             }
         }
         img_cache_.emplace(key, std::move(img));
@@ -691,7 +746,14 @@ public:
         const std::string base = !base_url.empty() ? base_url : resource_base();
         const std::string key = base + "|" + url;
         auto it = img_cache_.find(key);
-        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0 || it->second.rgba.empty())
+        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0) {
+            load_image(url.c_str(), base_url.c_str(), false);
+            it = img_cache_.find(key);
+        }
+        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0)
+            return;
+        // 头信息命中但像素未解码（或被 LRU 清掉像素）：绘制时再解一次。
+        if (it->second.rgba.empty() && !ensure_image_full(key))
             return;
         img_touch(key);
         // 必须走带源像素尺寸的 draw_image 通道：draw_image_rgba 原语仅有目标盒 w/h，
@@ -971,6 +1033,7 @@ public:
         resource_base_ = std::move(base);
         img_cache_.clear();
         img_order_.clear();
+        img_bytes_ = 0;
         reset_fonts();
         register_manifest_fonts();
     }

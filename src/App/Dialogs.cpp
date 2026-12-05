@@ -1496,6 +1496,9 @@ void show_image_dialog()
         if (idx < 0 || idx >= static_cast<int>(g_host.imageKeys.size())) return false;
         const auto it = imgs.find(g_host.imageKeys[idx]);
         if (it == imgs.end()) return false;
+        if (it->second.rgba.empty()) {
+            (void)g_host.container->ensure_image_full(g_host.imageKeys[idx]);
+        }
         const auto& src = it->second;
         if (src.w <= 0 || src.h <= 0 || src.rgba.empty()) return false;
         // P2-5/L8：单遍 RGBA→wxImage（RGB+Alpha 同循环），替代原先两遍全分辨率循环。

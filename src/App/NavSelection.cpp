@@ -716,6 +716,9 @@ void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
         }
     }
     if (it == imgs.end()) return;
+    if (it->second.rgba.empty()) {
+        (void)g_host.container->ensure_image_full(it->first);   // 头信息条目按需取像素
+    }
     const auto& im = it->second;
     if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) return;
 
