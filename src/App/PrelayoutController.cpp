@@ -481,7 +481,7 @@ void request_current_chapter_worker() {
 }
 
 // JS 只能在创建 quickjs 运行时的线程执行：worker 只排版，采纳到 UI 线程时跑章节脚本；
-// DOM 被改则在这条线程上序列化重建并重跑脚本（监听器重新注册）。
+// J5：DOM 被改则同文档增量 reflow（脚本状态/监听器保留），随后 render 一次完成布局。
 static void run_js_for_adopted(PrelaidDoc& res) {
     if (!g_cfg.enableJS || !res.doc || !res.book_keep || !res.container ||
         res.source_html.empty()) {
@@ -496,18 +496,7 @@ static void run_js_for_adopted(PrelaidDoc& res) {
     };
     srjs2::RunResult jr;
     if (!srjs2::run_and_persist(res.doc.get(), res.source_html, ro, &jr) || !jr.dirty) return;
-    std::string ser;
-    if (!srjs2::take_serialized(res.doc.get(), ser) || ser.empty()) return;
-    auto doc2 = litehtml::document::createFromString(
-        { ser.c_str(), litehtml::encoding::utf_8 },
-        res.container.get(), litehtml::master_css, res.user_css);
-    if (!doc2) return;
-    srjs2::drop(res.doc.get());
-    res.doc = std::move(doc2);
-    // 最终文档已含脚本结果：二次附着引擎时屏蔽初始写操作，只注册监听器。
-    srjs2::RunOptions ro2 = ro;
-    ro2.suppress_mutations = true;
-    srjs2::run_and_persist(res.doc.get(), res.source_html, ro2, nullptr);
+    if (!srjs2::reflow(res.doc.get())) return;
     const int lw = res.layout_w > 0 ? res.layout_w : res.container->layout_width();
     res.doc->render(static_cast<litehtml::pixel_t>(lw));
     res.height = static_cast<float>(res.doc->height());

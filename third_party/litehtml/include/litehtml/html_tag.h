@@ -72,6 +72,14 @@ namespace litehtml
         const char* get_attr(const char* name, const char* def = nullptr) const override;
         void        apply_stylesheet(const litehtml::css& stylesheet) override;
         void        refresh_styles(bool recursive = true) override;
+        // J5：DOM 变更 reflow 前清累计声明（m_style/m_attr_style），配合
+        // m_used_styles.clear() 后按三表完整重建级联；不影响属性/伪类/子节点。
+        void        clear_style()
+        {
+            m_style.clear();
+            m_attr_style.clear();
+            m_attr_style_position = 0;
+        }
 
         bool is_white_space() const override;
         bool is_body() const override;

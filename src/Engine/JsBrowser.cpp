@@ -280,6 +280,9 @@ struct Engine {
 
     std::unordered_map<const element*, std::map<std::string, std::string>> styles;
     int inline_seq = 0;   // 内联 module 脚本的合成模块名序号
+    // J5：本轮 DOM 写触碰的子树根（append/insert/innerHTML/textContent 的父元素）。
+    // reflow 时对这些子树做 finalize 序样式初始化；全树级联刷新另行统一做。
+    std::vector<ptr> touched;
 
     int64_t reg(const ptr& el) {
         if (!el) return -1;
@@ -298,6 +301,10 @@ struct Engine {
         deadline = Clock::now() + std::chrono::milliseconds(ms);
     }
     void clear_deadline() { deadline = Clock::time_point::max(); }
+    void touch(const ptr& el) {
+        dirty = true;
+        if (el) touched.push_back(el);
+    }
 };
 
 Engine& eng(JSContext* ctx) { return *static_cast<Engine*>(JS_GetContextOpaque(ctx)); }
@@ -461,7 +468,7 @@ void apply_style(Engine& e, element* el, const std::map<std::string, std::string
         joined += kv.second;
     }
     ht->set_attr("style", joined.c_str());
-    e.dirty = true;
+    e.dirty = true;   // 属性级变更：全树 refresh 即可，无需子树初始化
 }
 
 // ---- 原生函数 ----
@@ -535,7 +542,7 @@ JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     const std::string val = js_string(ctx, argv[2]);
     if (e.suppress) return JS_UNDEFINED;
     el->set_attr(name.c_str(), val.c_str());
-    e.dirty = true;
+    e.touch(el);
     return JS_UNDEFINED;
 }
 
@@ -554,7 +561,7 @@ JSValue js_remove_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     const std::string name = lower(js_string(ctx, argv[1]));
     if (e.suppress) return JS_UNDEFINED;
     el->remove_attr(name.c_str());
-    e.dirty = true;
+    e.touch(el);
     return JS_UNDEFINED;
 }
 
@@ -578,7 +585,7 @@ JSValue js_set_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     el->clearRecursive();
     auto tn = std::make_shared<litehtml::el_text>(text.c_str(), doc);
     el->appendChild(tn);
-    e.dirty = true;
+    e.touch(el);
     return JS_UNDEFINED;
 }
 
@@ -686,7 +693,7 @@ JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
     auto nodes = parse_fragment(e, frag);
     el->clearRecursive();
     for (auto& n : nodes) if (n) el->appendChild(n);
-    e.dirty = true;
+    e.touch(el);
     return JS_TRUE;
 }
 
@@ -699,7 +706,7 @@ JSValue js_insert_before(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
     const int64_t ref_h = argc > 2 ? js_int(ctx, argv[2]) : -1;
     ptr ref = ref_h > 0 ? e.by_handle(ref_h) : nullptr;
     const bool ok = parent->insertBefore(child, ref);
-    if (ok) e.dirty = true;
+    if (ok) { e.touch(parent); e.touched.push_back(child); }
     return JS_NewBool(ctx, ok);
 }
 
@@ -710,7 +717,7 @@ JSValue js_append(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!parent || !child) return JS_FALSE;
     if (e.suppress) return JS_TRUE;
     const bool ok = parent->appendChild(child);
-    if (ok) e.dirty = true;
+    if (ok) { e.touch(parent); e.touched.push_back(child); }
     return JS_NewBool(ctx, ok);
 }
 
@@ -721,7 +728,7 @@ JSValue js_remove_child(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     if (!parent || !child) return JS_FALSE;
     if (e.suppress) return JS_TRUE;
     const bool ok = parent->removeChild(child);
-    if (ok) e.dirty = true;
+    if (ok) e.touch(parent);
     return JS_NewBool(ctx, ok);
 }
 
@@ -733,7 +740,7 @@ JSValue js_remove_self(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     if (!parent) return JS_FALSE;
     if (e.suppress) return JS_TRUE;
     const bool ok = parent->removeChild(el);
-    if (ok) e.dirty = true;
+    if (ok) e.touch(parent);
     return JS_NewBool(ctx, ok);
 }
 
@@ -1524,6 +1531,23 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
 bool is_dirty(litehtml::document* doc) {
     auto e = persist_lookup(doc);
     return e && e->dirty;
+}
+
+// J5：同文档增量 reflow。touched 子树按 finalize 序初始化（新元素吃到 CSS），
+// 然后全树刷新级联 + 重建渲染树；元素指针与 quickjs 状态全程有效。
+// 布局（render）留给调用方：宿主知道版心宽与容器口径。
+bool reflow(litehtml::document* doc) {
+    auto e = persist_lookup(doc);
+    if (!e || !e->dirty || !doc) return false;
+    for (const auto& t : e->touched) {
+        // 已从树上摘除的节点跳过（remove 后又被丢弃的旧子树）。
+        if (t && (t == doc->root() || t->parent())) doc->restyle_subtree(t);
+    }
+    e->touched.clear();
+    doc->reflow_after_dom_mutation();
+    e->dirty = false;
+    sr_dbg("[js] reflow doc=" + std::to_string(reinterpret_cast<uintptr_t>(doc)));
+    return true;
 }
 
 bool take_serialized(litehtml::document* doc, std::string& html) {

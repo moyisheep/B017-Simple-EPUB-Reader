@@ -511,7 +511,8 @@ void render_current_chapter() {
         if (g_host.doc) {
             // CSS 解析期 @font-face 钩子已把包内字体归入 pending；排版前同步进后端度量。
             g_host.container->sync_private_fonts();
-            // 新 JS 引擎：真实 litehtml DOM 上执行章节脚本；改 DOM 则序列化重建。
+            // 新 JS 引擎：真实 litehtml DOM 上执行章节脚本；改 DOM 则同文档增量
+            // reflow（J5：脚本状态/监听器保留，随后 render 一次完成布局）。
             if (g_cfg.enableJS && g_host.book && !html.empty()) {
                 srjs2::RunOptions ro;
                 ro.resolver = [book = g_host.book, base = contentBase](
@@ -522,19 +523,7 @@ void render_current_chapter() {
                 };
                 srjs2::RunResult jr;
                 if (srjs2::run_and_persist(g_host.doc.get(), html, ro, &jr) && jr.dirty) {
-                    std::string ser;
-                    if (srjs2::take_serialized(g_host.doc.get(), ser) && !ser.empty()) {
-                        auto doc2 = litehtml::document::createFromString(
-                            { ser.c_str(), litehtml::encoding::utf_8 },
-                            g_host.container.get(), litehtml::master_css, user_css);
-                        if (doc2) {
-                            srjs2::drop(g_host.doc.get());
-                            g_host.doc = std::move(doc2);
-                            srjs2::RunOptions ro2 = ro;
-                            ro2.suppress_mutations = true;   // 已含脚本结果，仅附着监听器
-                            srjs2::run_and_persist(g_host.doc.get(), html, ro2, nullptr);
-                        }
-                    }
+                    srjs2::reflow(g_host.doc.get());
                 }
             }
             g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
@@ -667,31 +656,16 @@ void refresh_selection_region()
 } // namespace
 
 // worker 创建的文档绑定其独立 PortableContainer；绘制前把容器目标切回主 target。
-// 点击回调改动了 DOM：取快照并在事件循环中重建文档（litehtml 调用栈退出后），
-// 重建后重跑初始脚本，保证后续点击的监听器仍有效。
+// J5：点击回调改动了 DOM → 同文档增量 reflow（事件循环中执行，litehtml 调用栈已退出）。
+// quickjs 运行时/监听器/脚本状态全部保留，不再序列化重建、不重跑初始脚本。
 static void js_rebuild_after_event() {
     if (!g_host.doc || !g_host.container) return;
     if (!srjs2::is_dirty(g_host.doc.get())) return;
     auto docRef = g_host.doc;
-    std::string ser;
-    if (!srjs2::take_serialized(g_host.doc.get(), ser) || ser.empty()) return;
-    const std::string src = srjs2::source_html(g_host.doc.get());
-    const srjs2::RunOptions ro = srjs2::options_of(g_host.doc.get());
     if (wxTheApp) {
-        wxTheApp->CallAfter([docRef, ser, src, ro] {
+        wxTheApp->CallAfter([docRef] {
             if (g_host.doc != docRef || !g_host.container) return;
-            auto doc2 = litehtml::document::createFromString(
-                { ser.c_str(), litehtml::encoding::utf_8 }, g_host.container.get(),
-                litehtml::master_css, build_user_css(false));
-            if (!doc2) return;
-            srjs2::drop(g_host.doc.get());
-            g_host.doc = std::move(doc2);
-            // 最终文档已含事件结果：屏蔽初始写，仅重新注册监听器。
-            if (!src.empty()) {
-                srjs2::RunOptions ro2 = ro;
-                ro2.suppress_mutations = true;
-                srjs2::run_and_persist(g_host.doc.get(), src, ro2, nullptr);
-            }
+            if (!srjs2::reflow(g_host.doc.get())) return;
             const int layout_w = std::max(1, static_cast<int>(g_host.container->layout_width()));
             g_host.doc->render(static_cast<litehtml::pixel_t>(layout_w));
             g_host.doc_h = g_host.doc->height();

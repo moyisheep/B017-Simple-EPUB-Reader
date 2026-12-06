@@ -1,8 +1,9 @@
 // JsBrowser.h — 章节 JavaScript 执行（quickjs-ng 全语言特性 + litehtml 真实 DOM）
 //
 // 取代旧 jsproto（MiniDom 预渲染）：脚本直接在 litehtml 文档树上执行，
-// document.querySelector 走 litehtml Selectors 引擎；DOM 修改后由宿主把整棵
-// 文档序列化回 HTML 重建一次（新元素经正常 CSS 级联重新排版）。
+// document.querySelector 走 litehtml Selectors 引擎；DOM 修改后同文档增量
+// reflow（J5：新子树按 finalize 序吃 CSS，全树重级联+重建渲染树），元素指针
+// 与 quickjs 运行时全程有效——脚本状态/监听器不重置，不做 HTML 序列化往返。
 //
 // 支持：内联/外部(<script src>)/module(type=module，含本地 import) 脚本、
 // 定时器与微任务泵、完整 ES2023（quickjs-ng 原生）；无 IO/网络绑定。
@@ -30,17 +31,17 @@ struct RunOptions {
     std::size_t mem_limit = 64ull << 20;
     std::size_t stack_limit = 1ull << 20;
     // true：初始脚本/定时器阶段的 DOM 写操作不落盘（仅注册监听器）。
-    // 用于“标记已含脚本结果”的最终文档二次附着引擎，避免再次改动已排版的 DOM。
+    // J5 后主链路不再使用（同文档 reflow 无需二次附着）；保留给序列化回退路径。
     bool suppress_mutations = false;
 };
 
 struct RunResult {
     bool ran = false;          // 章节内确有脚本并执行
-    bool dirty = false;        // DOM 被修改（需要宿主按 html 重建文档）
+    bool dirty = false;        // DOM 被修改（宿主应调 reflow + render）
     int scripts = 0;           // 已执行脚本数
     int console_lines = 0;
     std::string error;         // 首个脚本错误（非致命）
-    std::string html;          // dirty 时的整文档序列化结果
+    std::string html;          // run_on_document（临时引擎）dirty 时的序列化结果
 };
 
 // 在已创建的 litehtml 文档上执行章节脚本（原始 html 用于提取脚本顺序与内容）。
@@ -67,6 +68,12 @@ bool is_dirty(litehtml::document* doc);
 bool take_serialized(litehtml::document* doc, std::string& html);
 std::string source_html(litehtml::document* doc);
 RunOptions options_of(litehtml::document* doc);
+
+// J5：同文档增量 reflow——DOM 写操作后调用（脚本/事件回调结束时自动调）。
+// 新增子树按 finalize 序初始化样式，全树刷新级联并重建渲染树；元素指针与
+// quickjs 运行时保持有效（脚本状态不重置）。返回 true = 确有变更并已 reflow；
+// 调用方随后 doc->render(width) 完成布局。dirty 标记随之清除。
+bool reflow(litehtml::document* doc);
 
 // 释放绑定到该文档的常驻引擎；drop_others 保留 keep 对应项（限流，防引擎堆积）。
 void drop(litehtml::document* doc);

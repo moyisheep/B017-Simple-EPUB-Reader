@@ -112,6 +112,8 @@ namespace litehtml
         pixel_t                    content_width() const;
         pixel_t                    content_height() const;
         void                       add_stylesheet(const char* str, const char* baseurl, const char* media);
+        // J5：脚本改动 DOM 后重解析 author 表（新增 <style>/<link> 已入 m_css）。
+        void                       rebuild_author_styles();
         bool                       on_mouse_over(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
                                                  const std::function<void(const position&)>& redraw_box);
         std::vector<scroll_values> on_scroll(pixel_t dx, pixel_t dy, pixel_t x, pixel_t y, pixel_t client_x,
@@ -168,6 +170,13 @@ namespace litehtml
 
         void append_children_from_string(element& parent, const char* str, bool replace_existing);
         void dump(dumper& cout);
+
+        // J5：DOM 变更后的同文档增量 reflow（脚本引擎/元素指针不失效，脚本状态保留）。
+        // restyle_subtree 对新增/移动子树做与 finalize 相同的初始化；
+        // reflow_after_dom_mutation 重解析 author 表 + 全树刷新级联 + 重建渲染树，
+        // 调用方随后 render(width) 完成布局。不做 HTML 序列化往返。
+        void restyle_subtree(const std::shared_ptr<element>& el);
+        void reflow_after_dom_mutation();
 
         // see doc/document_createFromString.txt
         static document::ptr createFromString(const estring& str, document_container* container,
