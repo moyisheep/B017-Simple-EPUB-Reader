@@ -232,6 +232,7 @@ if(SIMPLEADER_JS_ENABLED)
     target_include_directories(sr_js
         PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
     )
     # core 提供 litehtml 文档/元素 API（新引擎直接在真实 DOM 上执行脚本）。
     target_link_libraries(sr_js PUBLIC qjs PRIVATE core)

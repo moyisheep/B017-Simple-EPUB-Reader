@@ -11,6 +11,8 @@
 #include <litehtml/el_text.h>
 #include <litehtml/html_tag.h>
 
+#include "gumbo.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -470,10 +472,116 @@ JSValue js_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     return JS_NewStringLen(ctx, out.data(), out.size());
 }
 
+// ---- innerHTML 片段：gumbo 解析 → litehtml 元素树 ----
+void collect_frag(const Engine& e, const GumboNode* n, std::vector<ptr>& out);
+
+ptr build_frag_element(const Engine& e, const GumboNode* n) {
+    if (!n || n->type != GUMBO_NODE_ELEMENT || !e.doc) return nullptr;
+    const GumboElement* gel = &n->v.element;
+    if (gel->tag == GUMBO_TAG_SCRIPT) return nullptr;   // innerHTML 插入的脚本不执行
+    std::string tag = gumbo_normalized_tagname(gel->tag);
+    if (tag.empty()) {
+        std::string orig;
+        for (unsigned i = 0; i < gel->original_tag.length; ++i)
+            orig.push_back(gel->original_tag.data[i]);
+        tag = lower(orig);
+    }
+    if (tag.empty()) return nullptr;
+    litehtml::string_map attrs;
+    for (unsigned i = 0; i < gel->attributes.length; ++i) {
+        auto* a = static_cast<GumboAttribute*>(gel->attributes.data[i]);
+        if (a && a->name) {
+            std::string name = lower(a->name);
+            attrs[name] = a->value ? a->value : "";
+        }
+    }
+    auto el = e.doc->create_element(tag.c_str(), attrs);
+    if (!el) return nullptr;
+    std::vector<ptr> kids;
+    for (unsigned i = 0; i < gel->children.length; ++i)
+        collect_frag(e, static_cast<const GumboNode*>(gel->children.data[i]), kids);
+    for (auto& k : kids) if (k) el->appendChild(k);
+    return el;
+}
+
+void collect_frag(const Engine& e, const GumboNode* n, std::vector<ptr>& out) {
+    if (!n || !n->type) return;
+    if (n->type == GUMBO_NODE_ELEMENT) {
+        auto el = build_frag_element(e, n);
+        if (el) out.push_back(std::move(el));
+        return;
+    }
+    if (n->type == GUMBO_NODE_TEXT || n->type == GUMBO_NODE_WHITESPACE ||
+        n->type == GUMBO_NODE_CDATA) {
+        const char* text = n->v.text.text;
+        if (text && *text) {
+            auto doc = e.doc && e.doc->root() ? e.doc->root()->get_document() : nullptr;
+            if (doc) out.push_back(std::make_shared<litehtml::el_text>(text, doc));
+        }
+    }
+    // GUMBO_NODE_COMMENT 丢弃
+}
+
+std::vector<ptr> parse_fragment(const Engine& e, const std::string& frag) {
+    std::vector<ptr> out;
+    if (!e.doc || frag.empty()) return out;
+    const std::string wrapped =
+        "<html><body><div id=\"__sr_frag_root\">" + frag + "</div></body></html>";
+    GumboOutput* g = gumbo_parse(wrapped.c_str());
+    if (!g) return out;
+    std::vector<const GumboNode*> stack;
+    if (g->root) stack.push_back(g->root);   // gumbo: root = <html> 元素
+    const GumboNode* host = nullptr;
+    while (!stack.empty()) {
+        const GumboNode* n = stack.back();
+        stack.pop_back();
+        if (!n || n->type != GUMBO_NODE_ELEMENT) continue;
+        const GumboElement* gel = &n->v.element;
+        for (unsigned i = 0; i < gel->attributes.length; ++i) {
+            auto* a = static_cast<GumboAttribute*>(gel->attributes.data[i]);
+            if (a && a->name && std::string(a->name) == "id" && a->value &&
+                std::string(a->value) == "__sr_frag_root") {
+                host = n;
+                break;
+            }
+        }
+        if (host) break;
+        for (unsigned i = 0; i < gel->children.length; ++i)
+            stack.push_back(static_cast<GumboNode*>(gel->children.data[i]));
+    }
+    if (host) {
+        const GumboElement* hg = &host->v.element;
+        for (unsigned i = 0; i < hg->children.length; ++i)
+            collect_frag(e, static_cast<const GumboNode*>(hg->children.data[i]), out);
+    }
+    gumbo_destroy_output(&kGumboDefaultOptions, g);
+    return out;
+}
+
 JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Engine& e = eng(ctx);
-    if (argc > 0) e.by_handle(js_int(ctx, argv[0]));
-    return JS_FALSE;   // 片段解析暂不支持（宿主序列化重建模型）
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    if (!el || argc < 2) return JS_FALSE;
+    if (e.suppress) return JS_TRUE;
+    const std::string frag = js_string(ctx, argv[1]);
+    auto nodes = parse_fragment(e, frag);
+    el->clearRecursive();
+    for (auto& n : nodes) if (n) el->appendChild(n);
+    e.dirty = true;
+    return JS_TRUE;
+}
+
+JSValue js_insert_before(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr parent = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    ptr child = argc > 1 ? e.by_handle(js_int(ctx, argv[1])) : nullptr;
+    if (!parent || !child) return JS_FALSE;
+    if (e.suppress) return JS_TRUE;
+    const int64_t ref_h = argc > 2 ? js_int(ctx, argv[2]) : -1;
+    ptr ref = ref_h > 0 ? e.by_handle(ref_h) : nullptr;
+    const bool ok = parent->insertBefore(child, ref);
+    if (ok) e.dirty = true;
+    return JS_NewBool(ctx, ok);
 }
 
 JSValue js_append(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -687,7 +795,7 @@ class Element {
   set innerHTML(v){ if (!__sr_set_inner_html(this.__h, String(v))) { console.warn('innerHTML set unsupported'); } }
   get style(){ if (!this.__style) this.__style = styleProxy(this); return this.__style; }
   appendChild(c){ if (c && c.__h) { __sr_append(this.__h, c.__h); return c; } return null; }
-  insertBefore(c, ref){ if (c && c.__h) { __sr_append(this.__h, c.__h); return c; } return null; }
+  insertBefore(c, ref){ if (c && c.__h) { if (!__sr_insert_before(this.__h, c.__h, (ref && ref.__h) ? ref.__h : -1)) __sr_append(this.__h, c.__h); return c; } return null; }
   removeChild(c){ if (c && c.__h) { __sr_remove_child(this.__h, c.__h); return c; } return null; }
   append(...cs){ for (const c of cs) this.appendChild(c); }
   remove(){ __sr_remove_self(this.__h); }
@@ -871,6 +979,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     register_native(e.ctx, global, "__sr_set_text", js_set_text, 2);
     register_native(e.ctx, global, "__sr_inner_html", js_inner_html, 1);
     register_native(e.ctx, global, "__sr_set_inner_html", js_set_inner_html, 2);
+    register_native(e.ctx, global, "__sr_insert_before", js_insert_before, 3);
     register_native(e.ctx, global, "__sr_append", js_append, 2);
     register_native(e.ctx, global, "__sr_remove_child", js_remove_child, 2);
     register_native(e.ctx, global, "__sr_remove_self", js_remove_self, 1);
@@ -992,6 +1101,7 @@ bool persist_init(Engine& e, const RunOptions& opts) {
     register_native(ctx, global, "__sr_set_text", js_set_text, 2);
     register_native(ctx, global, "__sr_inner_html", js_inner_html, 1);
     register_native(ctx, global, "__sr_set_inner_html", js_set_inner_html, 2);
+    register_native(ctx, global, "__sr_insert_before", js_insert_before, 3);
     register_native(ctx, global, "__sr_append", js_append, 2);
     register_native(ctx, global, "__sr_remove_child", js_remove_child, 2);
     register_native(ctx, global, "__sr_remove_self", js_remove_self, 1);

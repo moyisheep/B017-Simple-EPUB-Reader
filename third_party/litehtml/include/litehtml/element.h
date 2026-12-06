@@ -101,6 +101,8 @@ namespace litehtml
 
         virtual bool appendChild(const ptr& el);
         virtual bool removeChild(const ptr& el);
+        // 在 ref 之前插入 el；ref 为空等价 appendChild（JS insertBefore 支持）。
+        virtual bool insertBefore(const ptr& el, const ptr& ref);
         virtual void clearRecursive();
 
         virtual string_id   id() const;

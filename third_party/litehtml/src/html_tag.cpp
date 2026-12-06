@@ -44,6 +44,26 @@ namespace litehtml
         return false;
     }
 
+    bool litehtml::html_tag::insertBefore(const element::ptr& el, const element::ptr& ref)
+    {
+        if(!el)
+        {
+            return false;
+        }
+        if(!ref)
+        {
+            return appendChild(el);
+        }
+        auto it = std::find(m_children.begin(), m_children.end(), ref);
+        if(it == m_children.end())
+        {
+            return false;
+        }
+        el->parent(shared_from_this());
+        m_children.insert(it, el);
+        return true;
+    }
+
     bool litehtml::html_tag::removeChild(const element::ptr& el)
     {
         if(el && el->parent() == shared_from_this())

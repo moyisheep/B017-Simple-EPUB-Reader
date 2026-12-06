@@ -45,6 +45,8 @@ namespace litehtml
 
         bool                          appendChild(const element::ptr& el) override;
         bool                          removeChild(const element::ptr& el) override;
+        bool                          insertBefore(const element::ptr& el,
+                                                   const element::ptr& ref) override;
         void                          clearRecursive() override;
         string_id                     tag() const override;
         string_id                     id() const override;
