@@ -60,6 +60,29 @@ add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
 target_compile_definitions(test_skia_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
 
+# ---------------------------------------------------------------------------
+# J6：新 JS 引擎（srjs2::JsBrowser）无头回归。测试用 litehtml 容器 + SkiaMetrics
+# 真实排版（绘制 no-op，断言 DOM 文本/属性/几何）；固化 jsdom/jsmutation/jsclick/
+# jsoffset/jsstate/jsattr 冒烟 + module import/看门狗/事件定时器。依赖 qjs，
+# SIMPLEADER_JS_ENABLED=OFF 时不注册。
+# ---------------------------------------------------------------------------
+if(SIMPLEADER_JS_ENABLED)
+    add_executable(test_js_browser
+        src/Tests/test_js_browser.cpp
+        src/Render/SkiaMetrics.cpp
+    )
+    target_include_directories(test_js_browser PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+        ${STB_INCLUDE_DIR}
+    )
+    target_compile_definitions(test_js_browser PRIVATE
+        SR_RENDER_BACKEND_SKIA=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+    target_link_libraries(test_js_browser PRIVATE sr_js core unofficial::skia::skia platform)
+    target_compile_features(test_js_browser PRIVATE cxx_std_17)
+    add_test(NAME js_browser COMMAND test_js_browser ${SR_TESTDATA_DIR})
+endif()
+
 # Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
 add_executable(test_math_raster
     src/Tests/test_math_raster.cpp
