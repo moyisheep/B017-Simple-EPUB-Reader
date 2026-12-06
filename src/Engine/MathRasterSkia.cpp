@@ -92,7 +92,7 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
         for (int italic = 0; italic < 2; ++italic) {
             SkFontStyle style = bold ? (italic ? SkFontStyle::BoldItalic() : SkFontStyle::Bold())
                                      : (italic ? SkFontStyle::Italic() : SkFontStyle::Normal());
-            tfs[bold][italic] = render::skia_detail::default_typeface(style);
+            tfs[bold][italic] = render::skia_detail::math_typeface(style);
         }
     }
 

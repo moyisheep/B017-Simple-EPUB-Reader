@@ -336,7 +336,7 @@ void poll_test_hooks()
             float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
             { std::ifstream f(dir + "sr_test_select.txt"); if (f) f >> x1 >> y1 >> x2 >> y2; }
             std::filesystem::remove(dir + "sr_test_select.txt", hookEc);
-            sel::ViewMapping vm{ g_host.active->zoom, g_host.active->offset_x_doc, g_host.active->scroll_y };
+            sel::ViewMapping vm = current_view_mapping();
             g_host.active->selection.begin(sel::client_to_doc(x1, y1, vm));
             g_host.active->selection.update(sel::client_to_doc(x2, y2, vm));
             g_host.active->selection.end();
@@ -662,7 +662,27 @@ void poll_test_hooks()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.active->target->save_png(out);
+                // 选区高亮在落屏帧（displayFrame）叠加，离屏 target 不含；
+                // 有有效选区时把高亮混入 target 副本再落盘（取证与用户所见一致）。
+                bool ok = false;
+                if (g_host.active->selection.valid && !g_host.active->selection.empty() &&
+                    !reading_comic_spread_active() && !reading_vertical_active()) {
+                    const auto& rects = selection_hit_rects();
+                    if (!rects.empty()) {
+                        const theme::ThemeTokens& tk = theme::current();
+                        const litehtml::web_color col(tk.selection_bg.r, tk.selection_bg.g,
+                                                      tk.selection_bg.b, 96);
+                        const sel::ViewMapping vm = current_view_mapping();
+                        for (const sel::Rect& hit : rects) {
+                            const sel::Point scr = g_host.active->selHitClientSpace
+                                ? sel::Point{ hit.x, hit.y }
+                                : sel::doc_to_client(hit.x, hit.y, vm);
+                            const float s = g_host.active->selHitClientSpace ? 1.0f : vm.zoom;
+                            g_host.active->target->fill_rect(scr.x, scr.y, hit.w * s, hit.h * s, col);
+                        }
+                    }
+                }
+                ok = g_host.active->target->save_png(out);
                 std::ofstream rd(dir + "sr_test_reader_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0)

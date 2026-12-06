@@ -226,6 +226,61 @@ sk_sp<SkTypeface> default_typeface(SkFontStyle style)
     return mgr->matchFamilyStyle(nullptr, style);
 }
 
+// ---- 数学字面（STIX General，OFL）----
+// 四样式进程级缓存；从 exe_dir/fonts 加载（随应用部署，不依赖系统安装）。
+// 加载失败回退 default_typeface（数学符号可能缺字形，但不至于整段空白）。
+namespace {
+struct MathFontSet {
+    sk_sp<SkTypeface> tf[2][2];   // [bold][italic]
+    bool loaded = false;
+    bool tried = false;
+};
+MathFontSet& math_font_set()
+{
+    static MathFontSet s;
+    if (s.tried) return s;
+    s.tried = true;
+    const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+    if (!mgr) return s;
+    const char* files[2][2] = {
+        { "STIXGeneral-Regular.otf", "STIXGeneral-Italic.otf" },
+        { "STIXGeneral-Bold.otf", "STIXGeneral-BoldItalic.otf" },
+    };
+    const std::string dir = plat::exe_dir() + "fonts/";
+    bool any = false;
+    for (int b = 0; b < 2; ++b) {
+        for (int i = 0; i < 2; ++i) {
+            std::ifstream f(dir + files[b][i], std::ios::binary);
+            if (!f) continue;
+            std::vector<std::uint8_t> bytes(
+                (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (bytes.empty()) continue;
+            auto stream = SkMemoryStream::MakeCopy(bytes.data(), bytes.size());
+            if (!stream) continue;
+            s.tf[b][i] = mgr->makeFromStream(std::move(stream), 0);
+            if (s.tf[b][i]) any = true;
+        }
+    }
+    s.loaded = any;
+    return s;
+}
+} // namespace
+
+bool math_font_available()
+{
+    return math_font_set().loaded;
+}
+
+sk_sp<SkTypeface> math_typeface(SkFontStyle style)
+{
+    MathFontSet& s = math_font_set();
+    const int b = style.weight() >= 600 ? 1 : 0;
+    const int i = style.slant() != SkFontStyle::kUpright_Slant ? 1 : 0;
+    if (s.tf[b][i]) return s.tf[b][i];
+    if (s.tf[0][0]) return s.tf[0][0];   // 缺样式回退 regular（Skia 可仿真粗斜）
+    return default_typeface(style);
+}
+
 // ---- CJK 字形覆盖回退（batch32）----
 namespace {
 
@@ -396,6 +451,12 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
     sk_sp<SkTypeface> tf;
     bool matched = false;
     for (const std::string& fam : split_families(descr.family)) {
+        // 数学字面直通：STIXGeneral 族名直接取进程级数学字面（不依赖系统安装/
+        // 私有字体登记，el_math 与栅格路径同字面）。
+        if (icase_eq(fam.c_str(), "STIXGeneral") || icase_eq(fam.c_str(), "STIX General")) {
+            tf = skia_detail::math_typeface(want);
+            if (tf) { matched = true; break; }
+        }
         for (const sk_sp<SkTypeface>& p : m_impl->private_fonts) {
             SkString name;
             p->getFamilyName(&name);

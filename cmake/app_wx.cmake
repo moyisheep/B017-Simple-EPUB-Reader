@@ -202,6 +202,9 @@ if(SIMPLEADER_BUILD_WX)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/res
                     $<TARGET_FILE_DIR:app_wx>/res
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
+                    $<TARGET_FILE_DIR:app_wx>/fonts
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
@@ -277,6 +280,9 @@ if(SIMPLEADER_BUILD_WX)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/res
                     $<TARGET_FILE_DIR:app_wx>/res
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
+                    $<TARGET_FILE_DIR:app_wx>/fonts
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/res/app.ico
                     $<TARGET_FILE_DIR:app_wx>

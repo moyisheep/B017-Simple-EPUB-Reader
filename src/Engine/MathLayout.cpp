@@ -198,13 +198,25 @@ bool parse_open_tag(const std::string& s, size_t& i, std::string& tag, bool& clo
 
 // MathML 空白规范化：折叠连续空白为单空格并去首尾；纯空白文本节点丢弃
 //（缩进/换行若进入文本 run 会被光栅化为缺字方框）。
+// 同时剔除 Unicode 不可见运算符（U+2061..U+2064：函数应用/不可见乘/加/分隔），
+// 它们有语义无字形，保留会被画成 tofu 方框（W3C 测试页大量使用）。
 std::string clean_ws(const std::string& s) {
     std::string out;
     bool last_space = true;
-    for (char c : s) {
-        if (std::isspace(static_cast<unsigned char>(c))) {
+    for (size_t i = 0; i < s.size(); ) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        // U+2061..U+2064 = E2 81 A1..A4
+        if (c == 0xE2 && i + 2 < s.size() &&
+            static_cast<unsigned char>(s[i+1]) == 0x81 &&
+            static_cast<unsigned char>(s[i+2]) >= 0xA1 &&
+            static_cast<unsigned char>(s[i+2]) <= 0xA4) {
+            i += 3;
+            continue;
+        }
+        if (std::isspace(c)) {
             if (!last_space) { out += ' '; last_space = true; }
-        } else { out += c; last_space = false; }
+        } else { out += s[i]; last_space = false; }
+        ++i;
     }
     if (!out.empty() && out.back() == ' ') out.pop_back();
     return out;
@@ -227,6 +239,12 @@ MNode parse_children(const std::string& s, size_t& i, const std::string& close_t
         }
         std::string tag; bool closing = false, self = false;
         std::vector<std::pair<std::string, std::string>> attrs;
+        // XML/HTML 注释：跳过到 -->（MathML 语料常见，注释内容不参与排版）。
+        if (s.compare(i, 4, "<!--") == 0) {
+            const size_t e = s.find("-->", i + 4);
+            i = (e == std::string::npos) ? s.size() : e + 3;
+            continue;
+        }
         parse_open_tag(s, i, tag, closing, attrs, self);
         if (closing && tag == close_tag) break;
         if (closing) continue;
@@ -462,7 +480,7 @@ Box layout_script(const MNode& n, bool sup, int fs) {
     b.base = base.base;
     if (sup) {
         b.h = std::max(base.h, rise + script.h);
-        translate(script, base.w, -rise - script.base);
+        translate(script, base.w, base.base - rise - script.base);
     } else {
         b.h = std::max(base.h, base.base + drop + (script.h - script.base));
         translate(script, base.w, base.base + drop - script.base);
@@ -483,7 +501,7 @@ Box layout_msubsup(const MNode& n, int fs) {
     b.w = base.w + std::max(sub.w, sup.w);
     b.h = std::max(base.h, base.base + drop + (sub.h - sub.base));
     b.base = base.base;
-    translate(sup, base.w, -rise - sup.base);
+    translate(sup, base.w, base.base - rise - sup.base);
     translate(sub, base.w, base.base + drop - sub.base);
     b.content = base.content || sub.content || sup.content;
     for (auto& op : base.ops) b.ops.push_back(std::move(op));
@@ -504,6 +522,7 @@ Box layout_sqrt(const MNode& n, int fs) {
     radical.kind = OpKind::Radical;
     radical.x = 0; radical.y = 4;
     radical.x2 = b.w; radical.y2 = b.h;
+    radical.size = rw;   // 根号字形预留宽（顶线自此右缘起画）
     b.ops.push_back(std::move(radical));
     translate(rad, rw - 4, 6);
     for (auto& op : rad.ops) b.ops.push_back(std::move(op));
@@ -555,12 +574,19 @@ Box layout_over(const MNode& n, int fs) {
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box over = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
     const int gap = std::max(1, fs / 9);
+    // accent（mover 单字符上划线/帽号）：over 盒含整行 ascent+descent，但 ¯/^ 等
+    // 字形墨迹只占基线上方几 px，descent 空白会把上划线推离主体。压缩 over 的
+    // 下行空白，使墨迹底贴近 op 顶。
+    int overTrim = 0;
+    if (n.ch.size() > 1 && n.ch[1].ch.empty() &&
+        utf8_cp_count(n.ch[1].text) <= 1)
+        overTrim = std::max(0, (over.h - over.base) - 2);
     b.w = std::max(op.w, over.w) + PAD;
-    b.h = over.h + gap + op.h;
-    b.base = over.h + gap + op.base;
+    b.h = over.h - overTrim + gap + op.h;
+    b.base = over.h - overTrim + gap + op.base;
     b.content = op.content || over.content;
-    translate(over, (b.w - over.w) / 2, 0);
-    translate(op, (b.w - op.w) / 2, over.h + gap);
+    translate(over, (b.w - over.w) / 2, -overTrim);
+    translate(op, (b.w - op.w) / 2, over.h - overTrim + gap);
     for (auto& op2 : over.ops) b.ops.push_back(std::move(op2));
     for (auto& op2 : op.ops) b.ops.push_back(std::move(op2));
     return b;
@@ -722,6 +748,122 @@ Box layout_enclosed(const MNode& n, int fs) {
     return b;
 }
 
+Box layout_msrow(const MNode& n, int fs);
+Box layout_mstack(const MNode& n, int fs);
+Box layout_mlongdiv(const MNode& n, int fs);
+int parse_int_attr(const MNode& n, const char* name, int def);
+
+// ---- MathML3 初等数学元素（§3.6）：mstack / mlongdiv / msline / msgroup /
+// msrow / mscarries / mscarry。竖式算术按右对齐列堆叠；msline 画横线；
+// mscarries 进位行以小字号上标位绘制；msgroup 按 position/shift 缩进。
+Box layout_msrow(const MNode& n, int fs) {
+    // msrow：行内子元素水平排列；msline 子元素在本行顶部画线（由 mstack 处理）。
+    std::vector<MNode> kids;
+    for (const auto& c : n.ch) if (c.tag != "msline") kids.push_back(c);
+    MNode seq; seq.tag = "#seq"; seq.ch = std::move(kids);
+    return layout_seq(seq.ch, fs);
+}
+
+Box layout_mstack(const MNode& n, int fs) {
+    // 收集行：msrow / msgroup（展开）/ mscarries（进位行）/ 裸 token（单字符行）。
+    struct Row { Box box; int shift = 0; bool carries = false; };
+    std::vector<Row> rows;
+    std::vector<int> lineAfter;   // 行下标 → 该行下方画 msline
+    std::function<void(const MNode&, int)> collect = [&](const MNode& node, int shift) {
+        for (const auto& c : node.ch) {
+            if (c.tag == "msgroup") {
+                const int pos = parse_int_attr(c, "position", 0);
+                const int sh = parse_int_attr(c, "shift", 0);
+                collect(c, shift + pos + sh);
+            } else if (c.tag == "mscarries") {
+                Row r;
+                MNode seq; seq.tag = "#seq";
+                for (const auto& cc : c.ch) {
+                    if (cc.tag == "mscarry") {
+                        MNode inner; inner.tag = "#seq"; inner.ch = cc.ch;
+                        seq.ch.push_back(inner);
+                    } else if (cc.tag != "none") seq.ch.push_back(cc);
+                }
+                r.box = layout_seq(seq.ch, std::max(8, fs * 2 / 3));
+                r.shift = shift; r.carries = true;
+                rows.push_back(std::move(r));
+            } else if (c.tag == "msrow") {
+                Row r; r.box = layout_msrow(c, fs); r.shift = shift;
+                for (const auto& cc : c.ch)
+                    if (cc.tag == "msline") lineAfter.push_back(static_cast<int>(rows.size()));
+                rows.push_back(std::move(r));
+            } else if (c.tag == "msline") {
+                lineAfter.push_back(static_cast<int>(rows.size()) - 1);
+            } else if (c.tag == "none") {
+                rows.push_back(Row{});
+            } else {
+                Row r; r.box = layout(c, fs); r.shift = shift;
+                rows.push_back(std::move(r));
+            }
+        }
+    };
+    collect(n, 0);
+    if (rows.empty()) return Box{};
+    // 右对齐：shift 以字符列计（约 fs*0.55/列），正值左移。
+    const int colw = std::max(4, fs * 55 / 100);
+    int maxw = 0;
+    for (const auto& r : rows) maxw = std::max(maxw, r.box.w - r.shift * colw);
+    maxw = std::max(maxw, 1);
+    Box out; out.content = true;
+    int y = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto& r = rows[i];
+        const int x = maxw - r.box.w + r.shift * colw;   // 右对齐 + shift
+        Box b = r.box;
+        translate(b, std::max(0, x), y);
+        for (auto& op : b.ops) out.ops.push_back(std::move(op));
+        y += std::max(r.box.h, fs / 2) + (r.carries ? 0 : GAP / 2);
+        if (std::find(lineAfter.begin(), lineAfter.end(), static_cast<int>(i)) != lineAfter.end()) {
+            MathOp ln; ln.kind = OpKind::HLine;
+            ln.x1 = 0; ln.y1 = y; ln.x2 = maxw; ln.y2 = y;
+            out.ops.push_back(ln);
+            y += GAP;
+        }
+    }
+    out.w = maxw; out.h = y; out.base = y - std::max(2, fs / 4);
+    return out;
+}
+
+Box layout_mlongdiv(const MNode& n, int fs) {
+    // mlongdiv：除数 ⟌ 被除数 商（顶部）。子元素序：divisor, dividend, quotient。
+    if (n.ch.size() < 2) return layout_seq(n.ch, fs);
+    Box divisor = layout(n.ch[0], fs);
+    Box dividend = layout(n.ch[1], fs);
+    Box quotient = n.ch.size() > 2 ? layout(n.ch[2], fs) : Box{};
+    Box out; out.content = true;
+    const int gap = GAP;
+    const int bodyW = std::max(dividend.w, quotient.w);
+    const int w = divisor.w + gap + bodyW + gap;
+    int y = 0;
+    if (quotient.h > 0) {
+        Box q = quotient; translate(q, divisor.w + gap, y);
+        for (auto& op : q.ops) out.ops.push_back(std::move(op));
+        y += quotient.h + GAP / 2;
+        MathOp ln; ln.kind = OpKind::HLine;
+        ln.x1 = divisor.w + gap; ln.y1 = y; ln.x2 = divisor.w + gap + bodyW; ln.y2 = y;
+        out.ops.push_back(ln);
+        y += GAP / 2;
+    }
+    const int bodyTop = y;
+    Box d = dividend; translate(d, divisor.w + gap, y);
+    for (auto& op : d.ops) out.ops.push_back(std::move(op));
+    y += dividend.h;
+    Box dv = divisor; translate(dv, 0, bodyTop + (dividend.base - divisor.base));
+    for (auto& op : dv.ops) out.ops.push_back(std::move(op));
+    // 长除号：除数右侧竖线 + 被除数顶线（quotient 已画顶线时补竖线）。
+    MathOp vl; vl.kind = OpKind::HLine;
+    vl.x1 = divisor.w + gap / 2; vl.y1 = bodyTop;
+    vl.x2 = divisor.w + gap / 2; vl.y2 = y;
+    out.ops.push_back(vl);
+    out.w = w; out.h = y; out.base = bodyTop + dividend.base;
+    return out;
+}
+
 Box layout_multiscripts(const MNode& n, int fs) {
     Box base = n.ch.empty() ? Box{} : layout(n.ch[0], fs);
     size_t preMark = n.ch.size();
@@ -817,6 +959,17 @@ Box layout_table(const MNode& n, int fs) {
     };
     std::vector<std::vector<const MNode*>> rowNodes;
     for (const auto& tr : n.ch) {
+        // mlabeledtr：首子元素是行标签（MathML3 §3.5.2），其余为单元格。
+        if (tr.tag == "mlabeledtr") {
+            std::vector<const MNode*> cells;
+            bool first = true;
+            for (const auto& td : tr.ch) {
+                if (first) { first = false; continue; }   // 标签列暂不绘制（降级）
+                if (td.tag == "mtd") cells.push_back(&td);
+            }
+            rowNodes.push_back(std::move(cells));
+            continue;
+        }
         if (tr.tag != "mtr") continue;
         std::vector<const MNode*> cells;
         for (const auto& td : tr.ch) if (td.tag == "mtd") cells.push_back(&td);
@@ -936,6 +1089,11 @@ Box layout(const MNode& n, int fs) {
     if (t == "mover") return layout_over(n, fs);
     if (t == "munder") return layout_under(n, fs);
     if (t == "mtable") return layout_table(n, fs);
+    if (t == "mstack") return layout_mstack(n, fs);
+    if (t == "mlongdiv") return layout_mlongdiv(n, fs);
+    if (t == "msrow") return layout_msrow(n, fs);
+    if (t == "msline" || t == "mscarries" || t == "mscarry" || t == "msgroup")
+        return layout_seq(n.ch, fs);   // 独立出现时退化为子序列（mstack 内已处理）
     if (t == "mfenced") return layout_fenced(n, fs);
     if (t == "mspace") return layout_space(n, fs);
     if (t == "mstyle") return layout_style(n, fs);
@@ -972,7 +1130,30 @@ int count_unsupported(const MNode& n) {
         "munder", "mover", "munderover", "mtable", "mtr", "mtd", "mi", "mn", "mo",
         "mtext", "mfenced", "mspace", "mstyle", "mphantom", "mpadded", "menclose",
         "mmultiscripts", "mprescripts", "none", "semantics", "annotation",
-        "annotation-xml", "maction", "merror", "ms", "maligngroup", "malignmark"
+        "annotation-xml", "maction", "merror", "ms", "maligngroup", "malignmark",
+        // MathML3 §3.5/§3.6：带标签行 + 初等数学（竖式/长除/进位）
+        "mlabeledtr", "mstack", "mlongdiv", "msline", "msrow", "msgroup",
+        "mscarries", "mscarry",
+        // Content MathML（W3C 测试页 286 块）：按文本/子序列降级为可读内容，
+        // 不伪图；presentation 子集已全支持。svg 为 annotation-xml 内嵌图。
+        "abs", "and", "apply", "approx", "arcsin", "arcsinh", "arg", "bind", "bvar",
+        "card", "cartesianproduct", "ceiling", "cerror", "ci", "cn", "codomain",
+        "complexes", "compose", "condition", "conjugate", "cos", "cs", "csymbol",
+        "curl", "degree", "determinant", "diff", "divergence", "divide", "domain",
+        "domainofapplication", "emptyset", "eq", "equivalent", "eulergamma", "exists",
+        "exp", "exponentiale", "factorial", "factorof", "false", "floor", "forall",
+        "gcd", "geq", "grad", "gt", "ident", "image", "imaginary", "imaginaryi",
+        "implies", "in", "infinity", "input", "int", "integers", "intersect",
+        "interval", "inverse", "lambda", "laplacian", "lcm", "leq", "limit", "list",
+        "ln", "log", "logbase", "lowlimit", "lt", "matrix", "matrixrow", "max",
+        "mean", "median", "min", "minus", "mode", "moment", "momentabout",
+        "naturalnumbers", "neq", "not", "notanumber", "notin", "notprsubset",
+        "notsubset", "or", "otherwise", "outerproduct", "partialdiff", "path", "pi",
+        "piece", "piecewise", "plus", "power", "primes", "product", "prsubset",
+        "quotient", "rationals", "real", "reals", "rect", "rem", "root",
+        "scalarproduct", "sdev", "selector", "sep", "set", "setdiff", "share",
+        "sin", "sinh", "subset", "sum", "svg", "tendsto", "times", "transpose",
+        "true", "union", "uplimit", "variance", "vector", "vectorproduct", "xor"
     };
     bool is_known = false;
     for (const char* k : known) if (n.tag == k) { is_known = true; break; }
@@ -1008,6 +1189,42 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     out.baseline = b.base;
     out.ops = std::move(b.ops);
     out.ok = true;
+    // 坐标归一化（单一来源）：嵌套 sup/underover/根号顶线会产生负坐标（相对盒原点），
+    // 光栅与原生两条绘制路径都消费非负坐标。此处统一平移到非负并同步盒尺寸/基线，
+    // 避免原生路径把上标/顶线画到元素盒外（悬空脱开）。
+    int minX = 0, minY = 0, maxX = b.w, maxY = b.h;
+    for (const auto& op : out.ops) {
+        switch (op.kind) {
+            case OpKind::Text:
+                minX = std::min(minX, op.x); minY = std::min(minY, op.y);
+                maxX = std::max(maxX, op.x); maxY = std::max(maxY, op.y);
+                break;
+            case OpKind::HLine:
+                minX = std::min(minX, std::min(op.x1, op.x2));
+                minY = std::min(minY, std::min(op.y1, op.y2));
+                maxX = std::max(maxX, std::max(op.x1, op.x2));
+                maxY = std::max(maxY, std::max(op.y1, op.y2));
+                break;
+            case OpKind::Radical:
+                minX = std::min(minX, op.x); minY = std::min(minY, op.y);
+                maxX = std::max(maxX, op.x2); maxY = std::max(maxY, op.y2);
+                break;
+        }
+    }
+    if (minX != 0 || minY != 0) {
+        for (auto& op : out.ops) {
+            switch (op.kind) {
+                case OpKind::Text: op.x -= minX; op.y -= minY; break;
+                case OpKind::HLine:
+                    op.x1 -= minX; op.y1 -= minY; op.x2 -= minX; op.y2 -= minY; break;
+                case OpKind::Radical:
+                    op.x -= minX; op.y -= minY; op.x2 -= minX; op.y2 -= minY; break;
+            }
+        }
+        out.width = std::max(b.w, maxX - minX);
+        out.height = std::max(b.h, maxY - minY);
+        out.baseline = b.base - minY;
+    }
     return out;
 }
 

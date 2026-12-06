@@ -74,6 +74,13 @@ std::string make_width_cache_key(std::uint32_t typeface_unique_id, float size_px
 // 平台默认字面（Skia 134 无 SkTypeface::MakeDefault；经 SkFontMgr 解析）
 sk_sp<SkTypeface> default_typeface(SkFontStyle style);
 
+// 数学字面（STIX General，OFL 免费可商用；随应用部署于 exe_dir/fonts）。
+// 进程级缓存四样式（regular/bold/italic/bolditalic）；文件缺失时回退 default_typeface。
+// MathML 原生 el_math 与栅格 MathRasterSkia 共用，保证度量/绘制同字面。
+sk_sp<SkTypeface> math_typeface(SkFontStyle style);
+// 数学字体是否可用（STIX 文件成功加载）；el_math 据此决定族名优先级。
+bool math_font_available();
+
 // CJK 字形覆盖回退（batch32）：文本含 CJK 码点且字面无覆盖时返回进程级缓存
 // 的 CJK 兜底字面（常规体），否则返回 nullptr（按原字面使用）。
 // 度量（SkiaMetrics::text_width）与绘制（SkiaRenderTarget::draw_text）同源调用，

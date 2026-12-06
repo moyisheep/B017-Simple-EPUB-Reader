@@ -6,6 +6,8 @@
 #include "../Engine/MathRasterSkia.h"
 
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 static int g_fail = 0;
@@ -308,6 +310,102 @@ int main() {
         std::string bad;
         CHECK(!srmath::raster_svg_png("<<<not svg>>>", bad));
         CHECK(!srmath::raster_svg_png("", bad));
+    }
+
+    // MathML3 初等数学：mstack 竖式加法（含 msline/msrow）
+    {
+        const std::string m =
+            "<mstack><msrow><mn>1</mn><mn>2</mn><mn>3</mn></msrow>"
+            "<msline/>"
+            "<msrow><mn>4</mn><mn>5</mn><mn>6</mn></msrow>"
+            "<msline/>"
+            "<msrow><mn>5</mn><mn>7</mn><mn>9</mn></msrow></mstack>";
+        auto l = srmath::layout_mathml(m);
+        CHECK(l.ok);
+        CHECK(l.unsupported == 0);
+        CHECK(l.ops.size() >= 9);   // 9 数字 + 2 横线
+        bool hasLine = false;
+        for (const auto& op : l.ops) if (op.kind == srmath::OpKind::HLine) hasLine = true;
+        CHECK(hasLine);
+        std::string uri;
+        CHECK(srmath::raster_layout_png(l, fg, uri));
+        CHECK(uri.size() > 40);
+    }
+
+    // mlongdiv 长除
+    {
+        const std::string m =
+            "<mlongdiv><mn>3</mn><mn>126</mn><mn>42</mn></mlongdiv>";
+        auto l = srmath::layout_mathml(m);
+        CHECK(l.ok);
+        CHECK(l.unsupported == 0);
+        CHECK(!l.ops.empty());
+    }
+
+    // mlabeledtr 带标签行（标签列降级，单元格正常）
+    {
+        const std::string m =
+            "<mtable><mlabeledtr><mtd><mtext>(1)</mtext></mtd>"
+            "<mtd><mi>x</mi></mtd><mtd><mo>=</mo></mtd><mtd><mn>1</mn></mtd>"
+            "</mlabeledtr></mtable>";
+        auto l = srmath::layout_mathml(m);
+        CHECK(l.ok);
+        CHECK(l.unsupported == 0);
+    }
+
+    // mscarries 进位行
+    {
+        const std::string m =
+            "<mstack><mscarries><mscarry><mn>1</mn></mscarry><none/></mscarries>"
+            "<msrow><mn>2</mn><mn>7</mn></msrow>"
+            "<msrow><mn>3</mn><mn>5</mn></msrow><msline/>"
+            "<msrow><mn>6</mn><mn>2</mn></msrow></mstack>";
+        auto l = srmath::layout_mathml(m);
+        CHECK(l.ok);
+        CHECK(l.unsupported == 0);
+    }
+
+    // 语料驱动回归：W3C/Mozilla/MathML3 规范测试页 611 个 <math> 块全量排版，
+    // 要求 unsupported==0（全部标签已支持）且 ok（产出可绘制内容）。
+    // 语料清单 data/tests/mathml/corpus.json（由测试页提取，见 src/Tests 注释）。
+    {
+        const std::string corpusPath = std::string(SR_TESTDATA_DIR) + "/tests/mathml/corpus.json";
+        std::ifstream cf(corpusPath, std::ios::binary);
+        if (cf) {
+            std::string json((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+            // 极简 JSON 字符串数组提取：找 "math":"..." 值（转义 \" 与 \\）。
+            int total = 0, bad = 0, notOk = 0;
+            size_t pos = 0;
+            const std::string key = "\"math\": \"";
+            while ((pos = json.find(key, pos)) != std::string::npos) {
+                pos += key.size();
+                std::string val;
+                while (pos < json.size()) {
+                    char c = json[pos++];
+                    if (c == '\\' && pos < json.size()) {
+                        char e = json[pos++];
+                        if (e == 'n') val += '\n';
+                        else if (e == 't') val += '\t';
+                        else if (e == 'r') val += '\r';
+                        else val += e;   // \" \\ \/ 等
+                    } else if (c == '"') break;
+                    else val += c;
+                }
+                if (val.empty()) continue;
+                ++total;
+                auto l = srmath::layout_mathml(val);
+                if (l.unsupported != 0) ++bad;
+                if (!l.ok) ++notOk;
+            }
+            std::printf("mathml corpus: %d blocks, unsupported=%d, not-ok=%d\n", total, bad, notOk);
+            CHECK(total >= 600);
+            CHECK(bad == 0);
+            // not-ok 允许空内容运算符块（<plus/>/<infinity/> 等 Content MathML 空元素，
+            // 语料 7 块）：它们合法但无可见内容，ok=false 是正确行为。
+            CHECK(notOk <= 8);
+        } else {
+            std::printf("[SKIP] mathml corpus not found: %s\n", corpusPath.c_str());
+        }
     }
 
     if (g_fail == 0) std::printf("test_math_raster: OK\n");

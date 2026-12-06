@@ -1,6 +1,8 @@
 // MathElement.cpp — 见 MathElement.h。
 #include "MathElement.h"
 
+#include "../Render/SkiaMetrics.h"
+
 #include <litehtml/document.h>
 #include <litehtml/document_container.h>
 #include <litehtml/render_item.h>
@@ -156,8 +158,14 @@ el_math::FontRec el_math::font_rec(int size, bool bold, bool italic) {
     litehtml::document_container* cont = doc ? doc->container() : nullptr;
     if (!cont) return rec;
     litehtml::font_description d;
-    const char* fam = cont->get_default_font_name();
-    if (fam && *fam) d.family = fam;
+    // 数学字面优先 STIX General（OFL，随应用部署）：数学符号/希腊字母全覆盖，
+    // 度量与栅格路径同源；缺失时回退容器默认族。
+    if (render::skia_detail::math_font_available()) {
+        d.family = "STIXGeneral";
+    } else {
+        const char* fam = cont->get_default_font_name();
+        if (fam && *fam) d.family = fam;
+    }
     d.size = litehtml::pixel_t(size);
     d.weight = bold ? 700 : 400;
     d.style = italic ? litehtml::font_style_italic : litehtml::font_style_normal;
@@ -251,6 +259,10 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
         if (op.kind == OpKind::Text) {
             const FontRec f = font_rec(op.size, op.bold, op.italic);
             if (!f.h) continue;
+            // draw_text 基线 = tp.y + ascent；op.y 已是基线 → tp.y = op.y - ascent
+            // 会使基线落在 op.y（与光栅路径同口径）。此前误用 op.y - asc 作 tp.y
+            // 再被 draw_text 加 asc，基线落在 op.y（正确）——但 asc 用的是 op.size
+            // 对应字体的 asc，与 tp 高度字段无关，保持。
             const litehtml::position tp(pos.x + op.x, pos.y + op.y - f.asc,
                                         litehtml::pixel_t(0),
                                         litehtml::pixel_t(f.asc + f.desc));
@@ -266,18 +278,30 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             layer.repeat = litehtml::background_repeat_no_repeat;
             cont->draw_solid_fill(hdc, layer, color, clip_chain);
         } else if (op.kind == OpKind::Radical) {
-            const FontRec f = font_rec(layout_.height, false, false);
+            // 根号：√ 字形按被开方体高度缩放，基线对齐盒底（op.y2）。
+            // 顶线 y = 盒顶（op.y），从 √ 右缘画到盒右端（op.x2）。
+            const int radH = std::max(8, op.y2 - op.y);
+            // √ 高度匹配被开方盒（基线对齐盒底），宽度自然；顶线自布局预留宽右缘起。
+            const int glyphFs = std::max(10, radH);
+            const FontRec f = font_rec(glyphFs, false, false);
+            int glyphW = std::max(8, glyphFs * 2 / 3);
             if (f.h) {
-                const litehtml::position tp(pos.x + op.x, pos.y + op.y2 - 4 - f.asc,
+                const litehtml::position tp(pos.x + op.x, pos.y + op.y2 - f.asc,
                                             litehtml::pixel_t(0),
                                             litehtml::pixel_t(f.asc + f.desc));
-                cont->draw_text(hdc, "√", f.h, color, tp, clip_chain);
+                cont->draw_text(hdc, "\xE2\x88\x9A", f.h, color, tp, clip_chain);
+                glyphW = std::max(glyphW, static_cast<int>(cont->text_width("\xE2\x88\x9A", f.h)));
             }
-            const int off = std::max(8, layout_.height / 3);
+            // 顶线自预留宽（op.size，=布局 rw）与字形宽较大者右缘，画到盒右端，
+            // 保证覆盖整个被开方体（不依赖字形测量导致线过短）。
+            const int reserved = std::max(op.size, glyphW);
+            const int x1 = op.x + reserved - 2;
+            const int x2 = std::max(x1 + 1, op.x2);
+            const int lineY = f.h ? (op.y2 - f.asc) : op.y;
             litehtml::background_layer layer;
             layer.border_box = litehtml::position(
-                pos.x + op.x + off, pos.y + op.y - litehtml::pixel_t(0.5f),
-                litehtml::pixel_t(op.x2 - op.x - off), litehtml::pixel_t(1));
+                pos.x + x1, pos.y + lineY,
+                litehtml::pixel_t(x2 - x1), litehtml::pixel_t(1));
             layer.origin_box = layer.border_box;
             layer.clip_box = layer.border_box;
             layer.repeat = litehtml::background_repeat_no_repeat;

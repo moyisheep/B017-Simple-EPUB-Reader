@@ -121,7 +121,7 @@ target_include_directories(test_math_raster PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SKIA=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
 # 新版 litehtml 把 css_length::val() 从头文件 inline 移到 css_length.cpp，本目标
 # 自身只编 SkiaMetrics 而不带 litehtml 源集，需要链接 core 提供该符号。
 target_link_libraries(test_math_raster PRIVATE core unofficial::skia::skia platform lunasvg::lunasvg)
