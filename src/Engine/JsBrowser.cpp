@@ -1035,6 +1035,9 @@ class Document extends Element {
 DOC = new Document();
 g.document = DOC;
 g.window = g; g.self = g;
+// 视口尺寸：排版容器口径由宿主设置；此处给文档版心近似（脚本响应式判定用）。
+g.innerWidth = 600; g.innerHeight = 800;
+g.devicePixelRatio = 1;
 g.navigator = { userAgent: 'SimpleReader', language: 'zh-CN', platform: 'win32' };
 g.location = { href: '', protocol: 'file:', host: '', pathname: '' };
 g.console = {
@@ -1063,6 +1066,21 @@ class MutationObserver {
   takeRecords(){ const r = this.recs; this.recs = []; return r; }
 }
 g.MutationObserver = MutationObserver;
+// 浏览器全局构造器面：书内脚本常做 `X.prototype.foo = ...` 扩展或 instanceof 判定，
+// 缺失会 ReferenceError 中断整段脚本（语料实测：Feedback Control 的 HTMLElement.prototype.wrap）。
+g.Element = Element;
+g.HTMLElement = Element;
+g.HTMLDivElement = Element; g.HTMLSpanElement = Element; g.HTMLParagraphElement = Element;
+g.HTMLAnchorElement = Element; g.HTMLImageElement = Element; g.HTMLTableElement = Element;
+g.HTMLInputElement = Element; g.HTMLButtonElement = Element; g.HTMLSelectElement = Element;
+g.HTMLTextAreaElement = Element; g.HTMLFormElement = Element; g.HTMLLIElement = Element;
+g.HTMLUListElement = Element; g.HTMLOListElement = Element; g.HTMLHeadingElement = Element;
+g.Document = Document;
+g.Node = Element;
+g.Event = class Event { constructor(t, o){ this.type = String(t); o = o || {};
+  this.bubbles = !!o.bubbles; this.cancelable = !!o.cancelable; this.defaultPrevented = false; }
+  preventDefault(){ this.defaultPrevented = true; } stopPropagation(){} };
+g.CustomEvent = class CustomEvent extends g.Event { constructor(t, o){ super(t, o); this.detail = (o || {}).detail; } };
 g.__sr_flush_mo = function(){
   for (const o of OBSERVERS.slice()) {
     if (!o.recs.length) continue;

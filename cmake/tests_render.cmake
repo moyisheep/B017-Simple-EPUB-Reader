@@ -83,6 +83,29 @@ if(SIMPLEADER_JS_ENABLED)
     add_test(NAME js_browser COMMAND test_js_browser ${SR_TESTDATA_DIR})
 endif()
 
+# ---------------------------------------------------------------------------
+# EPUB 语料批量审计探针（非 CTest）：脚本执行/CSS 命中/包内字体登记/排版计时。
+# 手动 `epub_audit <语料目录> <输出目录> [--scripts-only] [--limit N] [--chapters N]`。
+# ---------------------------------------------------------------------------
+if(SIMPLEADER_JS_ENABLED)
+    add_executable(epub_audit
+        src/Tests/epub_audit.cpp
+        src/Render/SkiaBackend.cpp
+        src/Render/SkiaMetrics.cpp
+        src/Render/SvgCache.cpp
+        src/Engine/MathLayout.cpp
+    )
+    target_include_directories(epub_audit PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+        ${STB_INCLUDE_DIR}
+    )
+    target_compile_definitions(epub_audit PRIVATE SR_RENDER_BACKEND_SKIA=1)
+    target_link_libraries(epub_audit PRIVATE sr_js core unofficial::skia::skia platform lunasvg::lunasvg)
+    target_compile_features(epub_audit PRIVATE cxx_std_17)
+endif()
+
 # Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
 add_executable(test_math_raster
     src/Tests/test_math_raster.cpp
@@ -197,3 +220,4 @@ target_include_directories(test_platform_timer PRIVATE
 target_link_libraries(test_platform_timer PRIVATE platform Threads::Threads)
 target_compile_features(test_platform_timer PRIVATE cxx_std_17)
 add_test(NAME platform_timer COMMAND test_platform_timer)
+

@@ -413,6 +413,49 @@ static void case_events_timers()
     check(text_of(d.by_id("q")) == "MDTL", "events load fired last");
 }
 
+// 语料回归：XHTML 自闭合 <script/>/<style/> 不得吞掉正文（gumbo HTML 解析兼容）。
+static void case_xhtml_self_closing()
+{
+    Doc d;
+    check(d.open("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                 "<!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\"><head>"
+                 "<title>t</title>"
+                 "<script type=\"text/javascript\" src=\"x.js\"/>"
+                 "<style type=\"text/css\">.k { color: #123456; }</style>"
+                 "</head><body><p id=\"p\">kept text</p></body></html>"), "xhtml open");
+    check(text_of(d.by_id("p")) == "kept text", "self-closing script does not swallow body");
+    check(static_cast<float>(d.doc->height()) > 10.0f, "xhtml chapter has positive height");
+    // 自闭合 style 同样展开；后续元素存活
+    Doc d2;
+    check(d2.open("<!DOCTYPE html><html><head><style/>.k{color:#123456;}</style></head>"
+                  "<body><p id=\"q\">after style</p></body></html>"), "xhtml style open");
+    check(text_of(d2.by_id("q")) == "after style", "self-closing style does not swallow body");
+    // void 元素自闭合不受影响
+    Doc d3;
+    check(d3.open("<!DOCTYPE html><html><body><p>a<br/>b<img src=\"x.png\"/>c</p></body></html>"),
+          "void open");
+    check(static_cast<float>(d3.doc->height()) > 0.0f, "void self-closing intact");
+}
+
+// 语料回归：HTMLElement 等全局构造器存在（书内脚本做 prototype 扩展不抛 ReferenceError）。
+static void case_global_ctors()
+{
+    Doc d;
+    check(d.open("<!DOCTYPE html><html><body><p id=\"p\">-</p><script>"
+                 "HTMLElement.prototype.wrap = function(x){ return x; };"
+                 "var ok = (typeof HTMLElement === 'function')"
+                 "  && (typeof Element === 'function')"
+                 "  && (typeof Document === 'function')"
+                 "  && (typeof Event === 'function')"
+                 "  && (typeof window.innerWidth === 'number');"
+                 "document.getElementById('p').textContent = ok ? 'CTOR-OK' : 'CTOR-MISSING';"
+                 "</script></body></html>"), "ctors open");
+    auto r = d.run();
+    check(r.ran && r.error.empty(), "ctors script no ReferenceError");
+    check(d.reflow_render(), "ctors reflow");
+    check(text_of(d.by_id("p")) == "CTOR-OK", "global constructors exposed");
+}
+
 int main(int argc, char** argv)
 {
     g_testdata = (argc > 1) ? argv[1] : SR_TESTDATA_DIR;
@@ -428,6 +471,8 @@ int main(int argc, char** argv)
     case_module();
     case_watchdog();
     case_events_timers();
+    case_xhtml_self_closing();
+    case_global_ctors();
 
     std::printf("js_browser: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

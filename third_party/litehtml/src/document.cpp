@@ -40,6 +40,7 @@
 #include "types.h"
 #include <algorithm>
 #include <map>
+#include <set>
 #include <vector>
 
 #include <mutex>
@@ -331,6 +332,88 @@ namespace litehtml
         return encoding::null;
     }
 
+    // XHTML 兼容预处理：EPUB 的 XHTML 章常见 XML 自闭合写法 <script .../>、<style .../>。
+    // gumbo 是 HTML 解析器，不认非 void 元素的自闭合斜杠——<script src=x/> 会被当作
+    // 开标签，把后续整章内容吞成脚本文本（语料实测 19 本书 body 全空）。
+    // 这里把非 void 元素的自闭合标签展开为 <tag ...></tag>；void 元素（img/br/…）
+    // 与注释/CDATA 不动。只处理 script/style/title/textarea/iframe 等「文本吞没型」
+    // 与常见非 void 容器（div/span/p/a/h1-6/ul/ol/li/table/tr/td/…）。
+    static std::string expand_self_closing(const std::string& html)
+    {
+        // 快速短路：无 "/>" 直接返回。
+        if(html.find("/>") == std::string::npos) return html;
+        static const std::set<std::string> void_tags = {
+            "area","base","br","col","embed","hr","img","input","link","meta",
+            "param","source","track","wbr"
+        };
+        std::string out;
+        out.reserve(html.size() + 64);
+        size_t i = 0;
+        while(i < html.size())
+        {
+            const size_t lt = html.find('<', i);
+            if(lt == std::string::npos) { out.append(html, i, std::string::npos); break; }
+            out.append(html, i, lt - i);
+            // 注释/DOCTYPE/CDATA/处理指令原样跳过
+            if(html.compare(lt, 4, "<!--") == 0)
+            {
+                const size_t end = html.find("-->", lt + 4);
+                const size_t stop = (end == std::string::npos) ? html.size() : end + 3;
+                out.append(html, lt, stop - lt);
+                i = stop;
+                continue;
+            }
+            if(html.compare(lt, 2, "<!") == 0 || html.compare(lt, 2, "<?") == 0)
+            {
+                const size_t end = html.find('>', lt + 2);
+                const size_t stop = (end == std::string::npos) ? html.size() : end + 1;
+                out.append(html, lt, stop - lt);
+                i = stop;
+                continue;
+            }
+            if(html.compare(lt, 2, "</") == 0)
+            {
+                const size_t end = html.find('>', lt + 2);
+                const size_t stop = (end == std::string::npos) ? html.size() : end + 1;
+                out.append(html, lt, stop - lt);
+                i = stop;
+                continue;
+            }
+            // 开标签：找 '>'（引号内不截断）
+            size_t k = lt + 1;
+            char quote = 0;
+            for(; k < html.size(); ++k)
+            {
+                const char c = html[k];
+                if(quote) { if(c == quote) quote = 0; }
+                else if(c == '"' || c == '\'') quote = c;
+                else if(c == '>') break;
+            }
+            if(k >= html.size()) { out.append(html, lt, std::string::npos); break; }
+            // 标签名
+            size_t ns = lt + 1;
+            while(ns < k && !std::isspace(static_cast<unsigned char>(html[ns])) && html[ns] != '/' && html[ns] != '>') ++ns;
+            std::string tag = html.substr(lt + 1, ns - lt - 1);
+            for(auto& c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const bool self_closed = (k > lt + 1 && html[k - 1] == '/');
+            if(self_closed && !tag.empty() && void_tags.find(tag) == void_tags.end())
+            {
+                // <tag attrs/> → <tag attrs></tag>（去掉自闭合斜杠）
+                out.append(html, lt, k - 1 - lt);   // 不含 '/'
+                out += '>';
+                out += "</";
+                out += tag;
+                out += '>';
+            }
+            else
+            {
+                out.append(html, lt, k + 1 - lt);
+            }
+            i = k + 1;
+        }
+        return out;
+    }
+
     // substitute for gumbo_parse that handles encodings
     GumboOutput* document::parse_html(estring str)
     {
@@ -345,6 +428,7 @@ namespace litehtml
         {
             decode(str, str.encoding, m_text);
         }
+        m_text = expand_self_closing(m_text);
 
         // Gumbo does not support callbacks on node creation, so we cannot change encoding while parsing.
         // Instead, we parse entire file and then handle <meta> tags.
@@ -378,6 +462,7 @@ namespace litehtml
                 {
                     decode(str, new_encoding, m_text);
                 }
+                m_text = expand_self_closing(m_text);
                 output = gumbo_parse_with_options(&kGumboDefaultOptions, m_text.data(), m_text.size());
             }
         }

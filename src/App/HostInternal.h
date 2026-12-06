@@ -996,7 +996,20 @@ public:
     // ---- 原生内联 SVG（新版 litehtml 的 svg_* 三钩子）----
     litehtml::uint_ptr svg_load(const char* code) override {
         if (!code || !*code) return 0;
-        return static_cast<litehtml::uint_ptr>(svg_cache_.load(code));
+        // 内联 <svg><image xlink:href=相对路径>：lunasvg 无 base-URI，先把包内
+        // 位图内联为 data URI（与外部 .svg 文件同口径）。fixed-layout 日文书
+        // 整章就是一个包图 SVG，不内联则整章空白。
+        std::string svg(code);
+        if (book_ && svg.find("href") != std::string::npos) {
+            const std::string base = resource_base();
+            svg = srmath::inline_svg_external_images(
+                svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
+                    if (href.empty()) return false;
+                    bytes = book_->get_binary(base, href);
+                    return !bytes.empty();
+                });
+        }
+        return static_cast<litehtml::uint_ptr>(svg_cache_.load(svg));
     }
     litehtml::size svg_size(litehtml::uint_ptr id) override {
         litehtml::size sz{0, 0};
@@ -1108,7 +1121,13 @@ public:
         if (!book_ || !cssOn) return;
         const std::string base = baseurl.empty() ? resource_base() : baseurl;
         auto bin = book_->get_binary(base, url);
-        if (!bin.empty()) text.assign(bin.begin(), bin.end());
+        if (!bin.empty()) {
+            text.assign(bin.begin(), bin.end());
+            // 回填解析后的 CSS 文件路径：后续 @import/@font-face/url() 须相对
+            // CSS 所在目录解析（litehtml 契约：baseurl 为 in/out）。不回填则
+            // 嵌套资源按调用方基址（常为章节目录）解析，跨目录字体/子表全部丢失。
+            baseurl = book_->resolve_path(base, url);
+        }
     }
     void get_viewport(litehtml::position& client) const override {
         const float vw = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);

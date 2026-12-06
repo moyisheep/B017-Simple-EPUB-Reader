@@ -115,6 +115,8 @@ public:
     void set_image_provider(ImageProvider provider) { image_provider_ = std::move(provider); }
     // 取/解码（provider 拉字节 → stb 解码 → 按 URL 缓存）。失败返回 nullptr。
     const SkiaDecodedImage* get_image(const std::string& url);
+    // 换书清零图片解码缓存（审计/批量场景防跨书累积；宿主单书阅读无需调）。
+    void clear_image_cache() { image_cache_.clear(); }
 
 private:
     void sync_pixels() const;   // N32 premul → RGBA straight 读回
