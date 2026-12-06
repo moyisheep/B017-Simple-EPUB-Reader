@@ -6,12 +6,30 @@
 
 namespace ui_portable {
 
+// ---- 方案 A：per-tab TabState 生命周期 ----
+// 与 tabPaths 同下标平行；切换标签=重指 g_host.active（零重建）。
+static TabState* tab_state_at(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(g_host.tabStates.size())) return nullptr;
+    return g_host.tabStates[static_cast<size_t>(idx)].get();
+}
+static void tab_state_ensure(int idx) {
+    if (idx < 0) return;
+    while (static_cast<int>(g_host.tabStates.size()) <= idx)
+        g_host.tabStates.push_back(std::make_unique<TabState>());
+}
+static void tab_state_activate(int idx) {
+    TabState* ts = tab_state_at(idx);
+    g_host.active = ts ? ts : &g_host.defaultTab;
+}
+
 void tabs_rebuild_impl(const std::vector<std::string>& paths) {
         g_host.tabPaths.clear();
         g_host.tabScroll.clear();
         g_host.tabSpine.clear();
         g_host.tabLoaded.clear();
         g_host.tabPosKnown.clear();
+        g_host.tabStates.clear();
+        g_host.active = &g_host.defaultTab;
         if (g_host.tabs) {
             g_host.suppressTabEvent = true;
             g_host.tabs->DeleteAllPages();
@@ -22,11 +40,15 @@ void tabs_rebuild_impl(const std::vector<std::string>& paths) {
             g_host.tabScroll.push_back(0.0f);
             g_host.tabSpine.push_back(0);
             g_host.tabLoaded.push_back(false);
+            tab_state_ensure(static_cast<int>(g_host.tabPaths.size()) - 1);
             if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
                 wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
         }
         g_host.activeTab = paths.empty() ? -1 : 0;
-        if (!paths.empty()) open_book(paths.front());
+        if (!paths.empty()) {
+            tab_state_activate(0);
+            open_book(paths.front());
+        }
     }
 int tabs_add_instance_impl(const std::string& p) {
         for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
@@ -36,6 +58,7 @@ int tabs_add_instance_impl(const std::string& p) {
         g_host.tabScroll.push_back(0.0f);
         g_host.tabSpine.push_back(0);
         g_host.tabLoaded.push_back(false);
+        tab_state_ensure(static_cast<int>(g_host.tabPaths.size()) - 1);
         if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
             wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
         return static_cast<int>(g_host.tabPaths.size()) - 1;
@@ -45,6 +68,37 @@ bool tabs_switch_impl(int idx) {
         try {
             snapshot_save_active();
             if (g_recorder) g_recorder->flushAsync();
+            // 方案 A：切标签=重指 active 到该标签的 TabState。
+            tab_state_ensure(idx);
+            tab_state_activate(idx);
+            // 已加载标签：文档/JS 引擎/位置/渲染对象全在 TabState 保活，
+            // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
+            if (g_host.tabLoaded[idx] && g_host.active->doc && g_host.active->book) {
+                g_host.activeTab = idx;
+                if (g_host.tabs && g_host.tabs->GetSelection() != idx) {
+                    g_host.suppressTabEvent = true;
+                    g_host.tabs->SetSelection(idx);
+                    g_host.suppressTabEvent = false;
+                }
+                // 恢复该标签的离屏渲染目标到共享画布尺寸。
+                if (g_host.canvas && g_host.active->target) {
+                    const wxSize sz = g_host.canvas->GetClientSize();
+                    if (sz.GetWidth() > 0 && sz.GetHeight() > 0) {
+                        g_host.active->target->begin(sz.GetWidth(), sz.GetHeight());
+                        g_host.active->target->end();
+                        if (g_host.active->container)
+                            g_host.active->container->set_viewport(sz.GetWidth(), sz.GetHeight());
+                    }
+                }
+                // 位置快照恢复（tabScroll/tabSpine 与 TabState 内 scroll_y 同源）。
+                g_host.active->cur_spine = g_host.tabSpine[idx];
+                g_host.active->scroll_y = g_host.tabScroll[idx];
+                invalidate_base_frame();
+                invalidate_hover_cache();
+                if (g_host.canvas) g_host.canvas->Refresh(false);
+                sync_nav();
+                return true;
+            }
             if (!open_book(g_host.tabPaths[idx])) return false;
             g_host.tabLoaded[idx] = true;
             g_host.activeTab = idx;
@@ -72,6 +126,16 @@ void tabs_close_impl(int idx) {
         g_host.tabScroll.erase(g_host.tabScroll.begin() + idx);
         g_host.tabSpine.erase(g_host.tabSpine.begin() + idx);
         g_host.tabLoaded.erase(g_host.tabLoaded.begin() + idx);
+        // 方案 A：销毁该标签的 TabState（书/文档/JS 引擎随 unique_ptr 释放）。
+        if (idx < static_cast<int>(g_host.tabStates.size())) {
+            // 先 drop 该标签文档的 JS 引擎（引擎注册表按文档指针键控）。
+            if (auto* ts = tab_state_at(idx)) {
+                if (ts->doc) srjs2::drop(ts->doc.get());
+                if (ts->contNextDoc) srjs2::drop(ts->contNextDoc.get());
+                if (ts->contPrevDoc) srjs2::drop(ts->contPrevDoc.get());
+            }
+            g_host.tabStates.erase(g_host.tabStates.begin() + idx);
+        }
         if (g_host.tabs) {
             g_host.suppressTabEvent = true;
             g_host.tabs->DeletePage(idx);
@@ -87,23 +151,25 @@ void tabs_close_impl(int idx) {
                 const int next = (std::min)(idx, static_cast<int>(g_host.tabPaths.size()) - 1);
                 host::tabs_switch(next);
             } else {
-                srjs2::drop(g_host.doc.get());
-                g_host.doc.reset();
-                g_host.contNextDoc.reset();
-                g_host.contNextSpine = -1;
-                g_host.contPrevDoc.reset();
-                g_host.contPrevSpine = -1;
+                g_host.active = &g_host.defaultTab;
+                srjs2::drop(g_host.active->doc.get());
+                g_host.active->doc.reset();
+                g_host.active->contNextDoc.reset();
+                g_host.active->contNextSpine = -1;
+                g_host.active->contPrevDoc.reset();
+                g_host.active->contPrevSpine = -1;
                 prelayout_clear_all();
-                g_host.hitOffsets.clear();
-                g_host.findSel = -1;
-                g_host.imageKeys.clear();
-                g_host.imageIndex = -1;
-                g_host.pendingHit = false;
-                g_host.pendingHitOffset = 0;
+                g_host.active->hitOffsets.clear();
+                g_host.active->findSel = -1;
+                g_host.active->imageKeys.clear();
+                g_host.active->imageIndex = -1;
+                g_host.active->pendingHit = false;
+                g_host.active->pendingHitOffset = 0;
                 show_homepage();
             }
         } else if (g_host.activeTab > idx) {
             --g_host.activeTab;
+            tab_state_activate(g_host.activeTab);
         }
         if (g_host.tabs && g_host.tabPaths.size() <= 1 && g_host.tabs->IsShown()) {
             g_host.tabs->Hide();

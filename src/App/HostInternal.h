@@ -133,6 +133,175 @@ class StatsHourPanel;
 class StatsHeatPanel;
 struct HostState;
 
+// ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
+// 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
+// 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
+// 计时）仍留 HostState。g_host.active 指向当前标签的 TabState；标签切换=换指针。
+struct TabState {
+    std::unique_ptr<render::IMetrics> metrics;
+    std::unique_ptr<render::SkiaRenderTarget> target;
+    std::unique_ptr<PortableContainer> container;
+    std::shared_ptr<Book> book;
+    litehtml::document::ptr doc;
+
+    // 章节文档/排版缓存身份键
+    const Book* cacheBook = nullptr;
+    int cacheSpine = -1;
+    std::string cacheHtml;
+    int cacheFontSize = -1;
+    float cacheLineHeight = -1.0f;
+    int cacheDocWidth = -1;
+    int cacheLayoutW = -1;
+    int cacheWidthMode = -1;
+    std::string cacheFontFamily;
+    bool cacheFamilyOverride = false;
+    int   cacheParaSpacing = -1;
+    float cacheIndentEm = -1.0f;
+    bool  cacheJustify = false;
+    bool  cacheSizeOverride = false;
+
+    // 章节预处理结果缓存
+    const Book* preBook = nullptr;
+    int preSpine = -1;
+    uint64_t preFp = 0;
+    bool preEnableJS = false;
+    bool preMath = false;
+    bool preCont = false;
+    uint32_t preFg = 0;
+    std::string preRaw;
+    std::string preHtml;
+    std::string prePlain;
+
+    int cur_spine = 0;
+    float scroll_y = 0.0f;
+    float doc_h = 0.0f;
+    float zoom = 1.0f;
+
+    // 全书高度索引与虚拟滚动条
+    scrollmetrics::BookMetrics bookMetrics;
+    std::vector<uint32_t> bookMetricChars;
+    bool bookMetricsReady = false;
+    const Book* bookMetricsBook = nullptr;
+    int bookMetricsFontSize = -1;
+    float bookMetricsLineHeight = -1.0f;
+    int bookMetricsLayoutW = -1;
+    std::string bookMetricsFontFamily;
+    bool bookMetricsBodyFont = false;
+    bool bookMetricsBodyFamily = false;
+    bool bookMetricsEnableJS = false;
+    std::string bookMetricsMath;
+    bool bookMetricsCont = false;
+    std::string bookMetricsLoadedFile;
+    float offset_x_doc = 0.0f;
+    float offset_y_doc = 0.0f;
+
+    // 查找/选区
+    std::vector<size_t> hitOffsets;
+    std::string chapterPlain;
+    int findSel = -1;
+    sel::Range  selection;
+    std::string pendingFragment;
+    std::string copiedText;
+    bool pendingHit = false;
+    size_t pendingHitOffset = 0;
+
+    // 拖动选区基帧缓存
+    wxImage  baseFrame;
+    int      baseFrameW = 0;
+    int      baseFrameH = 0;
+    bool     baseFrameValid = false;
+    wxImage  displayFrame;
+    const litehtml::document* baseFrameDoc = nullptr;
+    int      baseFrameSpine = -1;
+    float    baseFrameZoom = 0.0f;
+    float    baseFrameScrollY = 0.0f;
+    float    baseFrameOffsetX = 0.0f;
+    float    baseFrameOffsetY = 0.0f;
+    std::uint64_t baseFrameThemeKey = 0;
+    wxRect   lastSelRefreshRect;
+
+    // 选区命中 run 矩形缓存
+    std::vector<sel::Rect> selHitRects;
+    bool     selHitValid = false;
+    bool     selHitClientSpace = false;
+    sel::Point selHitAnchor{ -1.0e9f, -1.0e9f };
+    sel::Point selHitFocus { -1.0e9f, -1.0e9f };
+    const litehtml::document* selHitDoc = nullptr;
+    const litehtml::document* selHitPrevDoc = nullptr;
+    const litehtml::document* selHitNextDoc = nullptr;
+    float    selHitPrevH = 0.0f;
+    float    selHitNextH = 0.0f;
+    float    selHitZoom = 0.0f;
+    float    selHitScrollY = 0.0f;
+    float    selHitOffsetX = 0.0f;
+    float    selHitOffsetY = 0.0f;
+    float    selHitLayoutW = 0.0f;
+
+    // hover 命中缓存
+    litehtml::element::ptr hoverOverCache;
+    litehtml::element::ptr hoverTargetFromOver;
+    litehtml::element::ptr hoverRiTarget;
+    sel::Point hoverRiPoint{ -1.0e9f, -1.0e9f };
+    const litehtml::document* hoverRiDoc = nullptr;
+
+    // DjVu zone 行按页缓存
+    const Book* zoneBook = nullptr;
+    int         zonePage = -1;
+    std::vector<sel::PageTextLine> zoneLines;
+
+    // 图片窗多图切换（本章图片表快照）
+    std::vector<std::string> imageKeys;
+    int            imageIndex = -1;
+
+    // 进度锚点
+    bool        pendingAnchor = false;
+    float       pendingRatio = -1.0f;
+    std::string pendingSnippet;
+    std::string pendingFingerprint;
+    int         pendingLastOffset = 0;
+
+    // 状态位
+    bool homeActive = false;
+    std::string lastError;
+    int lastErrorKind = 0;
+
+    // E1 阅读体验（per-book）
+    reading::AutoScrollController autoScroll;
+    reading::ReadingViewPrefs viewPrefs;
+    bool viewPrefsLoaded = false;
+    int spreadIndex = 0;
+    float verticalScrollX = 0.0f;
+    float verticalContentW = 0.0f;
+    litehtml::uint_ptr verticalFont = 0;
+    int verticalFontSize = -1;
+    std::string verticalFontFamily;
+    int spreadCachePage[2] = {-1, -1};
+    int spreadCacheW[2] = {0, 0};
+    int spreadCacheH[2] = {0, 0};
+    std::vector<std::uint8_t> spreadCacheRgba[2];
+    litehtml::document::ptr fxlDocOther;
+    int fxlDocOtherSpine = -1;
+    int fxlDocOtherLayoutW = 0;
+    const void* fxlDocOtherBook = nullptr;
+
+    // 连续页带相邻章缓存
+    litehtml::document::ptr contNextDoc;
+    int contNextSpine = -1;
+    int contNextLayoutW = 0;
+    float contNextHeight = 0.0f;
+    const void* contNextBook = nullptr;
+    litehtml::document::ptr contPrevDoc;
+    int contPrevSpine = -1;
+    int contPrevLayoutW = 0;
+    float contPrevHeight = 0.0f;
+    const void* contPrevBook = nullptr;
+
+    // TOC 映射（per-book）
+    std::vector<wxTreeItemId> tocIds;
+    std::vector<wxTreeItemId> tocBySpine;
+    bool suppressTocEvent = false;
+};
+
 // C1：prelayout_controller 状态/配置类型（自 HostContract.cpp 迁出）。
 struct PlContext {
     std::shared_ptr<Book> book;
@@ -306,7 +475,7 @@ void invalidate_base_frame();
 void invalidate_hover_cache();
 // C5/C6：spread / RTL 选区槽位——屏幕→槽文档坐标反算（dx/dy 平移 + scale 缩放）。
 struct SpreadSelSeg {
-    litehtml::document* doc = nullptr;   // 由 g_host 持有（g_host.doc / fxlDocOther）
+    litehtml::document* doc = nullptr;   // 由 g_host 持有（g_host.active->doc / fxlDocOther）
     float dx = 0.0f, dy = 0.0f, scale = 1.0f;
     int   spine = -1;
 };
@@ -1175,7 +1344,7 @@ public:
     }
 
     // N2：宿主合成页（主页/错误页，颜色已按 Theme token 适配）不参与夜间重映射；
-    // 仅书内文档走颜色反转。由 render_current_chapter 按 g_host.book 是否在位设置。
+    // 仅书内文档走颜色反转。由 render_current_chapter 按 g_host.active->book 是否在位设置。
     void set_host_page(bool host_page) { host_page_ = host_page; }
 
     // ---- P3b：内嵌字体注册链路（manifest 枚举 + @font-face 钩子）----
@@ -1713,6 +1882,19 @@ private:
 };
 
 struct HostState {
+    // ---- 方案 A：per-tab 阅读状态池 ----
+    // tabStates 与 tabPaths 平行（同下标）；active 指向当前标签。
+    // 兼容层：下方 per-tab 字段以「转发引用」暴露——实际存储已迁 TabState，
+    // HostState 保留同名访问函数不可行（字段是数据成员），故采用指针代理：
+    // 每个 per-tab 字段在 HostState 中是 TabState* 的偏移访问。
+    // 为保持 1297 处 g_host.xxx 语法不变，这里用匿名联合+引用成员不可重绑，
+    // 最终方案：HostState 不再持有 per-tab 数据成员，改为 active 指针 +
+    // 批量脚本把 g_host.<per-tab> 改写为 g_host.active-><per-tab>。
+    std::vector<std::unique_ptr<TabState>> tabStates;
+    TabState* active = nullptr;
+    // 单标签/首页兜底：无标签时 active 指向这里（行为与旧单例等价）。
+    TabState defaultTab;
+
     wxSplitterWindow* splitter = nullptr;
     wxTreeCtrl* toc = nullptr;
     wxWindow* canvas = nullptr;
@@ -1725,15 +1907,10 @@ struct HostState {
     wxPanel* statusSep = nullptr;
     wxMenuBar* menubar = nullptr;
 
-    // v2：TOC 树节点与 spine 下标对齐映射（回写当前章选中态用）。
-    std::vector<wxTreeItemId> tocIds;
-    // 页族书（DjVu/PDF/漫画）toc 树模式：spine → 目录项映射（spine 项数 ≠ 树
-    // 节点数，按 spine 查高亮；越界/未映射 = 树中无此章条目，不高亮）。
-    std::vector<wxTreeItemId> tocBySpine;
+    // v2：TOC 树节点与 spine 下标对齐映射已迁 TabState（per-book）。
     // A2：目录展开状态按书记忆。tocStateBookPath = 当前树的书路径；
     // 切书/退出时由 flush_toc_state() 扫描树收集展开节点写入 g_cfg.toc_state。
     std::string tocStateBookPath;
-    bool suppressTocEvent = false;
     // 状态栏完整 meta 字段串（空间自适应裁剪前的全量）：Ctrl+hover 悬浮兜底查看。
     std::string statusMetaFull;
 
@@ -1759,11 +1936,8 @@ struct HostState {
     // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
     uigate::GenerationGate openGeneration;
 
-    std::unique_ptr<render::IMetrics> metrics;
-    std::unique_ptr<render::SkiaRenderTarget> target;
-    std::unique_ptr<PortableContainer> container;
-    std::shared_ptr<Book> book;
-    litehtml::document::ptr doc;
+    // ---- per-tab 数据已迁 TabState（见结构体顶部 tabStates/active/defaultTab）----
+    // 以下共享帧缓冲/应用级字段保留 HostState。
 
     // ---- P2：跨帧复用的离屏位图缓冲（on_paint 不再每帧分配 w*h*3 字节） ----
     wxImage paintImage;
@@ -1775,74 +1949,12 @@ struct HostState {
     std::size_t paintLastSize = 0;
     std::uint64_t paintConvertCount = 0;   // 诊断：实际执行 host 转换的帧数
 
-    // ---- P2：章节文档/排版缓存身份键（命中则跳过 createFromString+render） ----
-    const Book* cacheBook = nullptr;
-    int cacheSpine = -1;
-    std::string cacheHtml;
-    int cacheFontSize = -1;
-    float cacheLineHeight = -1.0f;
-    int cacheDocWidth = -1;
-    int cacheLayoutW = -1;
-    int cacheWidthMode = -1;
-    // B8：字体族 / 族覆盖开关同为排版缓存身份键（换族须重建文档，不沿用旧排版）。
-    std::string cacheFontFamily;
-    bool cacheFamilyOverride = false;
-    // v2：D7 排版参数同为排版缓存身份键（段距/缩进/两端对齐/字号覆盖）。
-    int   cacheParaSpacing = -1;
-    float cacheIndentEm = -1.0f;
-    bool  cacheJustify = false;
-    bool  cacheSizeOverride = false;
-
-    // ---- B-P1-3：章节预处理结果缓存（JS/Math/SVG/media 链 + 纯文本），指纹前置 ----
-    // 命中即跳过整条预处理重链并复用 chapterPlain（连带 L10 plain 缓存）。
-    const Book* preBook = nullptr;
-    int preSpine = -1;
-    uint64_t preFp = 0;
-    bool preEnableJS = false;
-    bool preMath = false;
-    bool preCont = false;   // 连续滚动样式注入态（切换后预处理结果需重生）
-    uint32_t preFg = 0;
-    std::string preRaw;     // 原始章节 HTML（指纹双比对，防哈希碰撞）
-    std::string preHtml;    // 预处理后 HTML（供文档缓存/排版）
-    std::string prePlain;   // html_to_plain 结果（chapterPlain 复用）
-
-    int cur_spine = 0;
-    float scroll_y = 0.0f;
-    float doc_h = 0.0f;
-    float zoom = 1.0f;
-
-    // ---- 阶段 2：全书高度索引（BookMetrics）与虚拟滚动条 ----
-    // 仅流式连续阅读接线；页族继续用 prev/current/next 页带。chars 在开书后台线程
-    // 统计（html_to_plain 字节数），排版参数变化时整表回估算。
-    scrollmetrics::BookMetrics bookMetrics;
-    std::vector<uint32_t> bookMetricChars;
-    bool bookMetricsReady = false;
-    const Book* bookMetricsBook = nullptr;
-    int bookMetricsFontSize = -1;
-    float bookMetricsLineHeight = -1.0f;
-    int bookMetricsLayoutW = -1;
-    std::string bookMetricsFontFamily;
-    bool bookMetricsBodyFont = false;
-    bool bookMetricsBodyFamily = false;
-    bool bookMetricsEnableJS = false;
-    std::string bookMetricsMath;
-    bool bookMetricsCont = false;
-    std::string bookMetricsLoadedFile;   // 已加载高度表路径（防同键重复读取）
-    // 版心水平居中偏移（文档坐标，已除 zoom）；窄窗（画布宽 ≤ 版心宽）时为 0。
-    float offset_x_doc = 0.0f;
-    // 分页设计 B：Single 单页居中适配时的垂直居中偏移（文档坐标，已除 zoom）；
-    // 其他模式恒 0。on_paint 以 -scroll_y + offset_y_doc 作为文档绘制 y 原点。
-    float offset_y_doc = 0.0f;
-
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
     wxTextCtrl* findText = nullptr;
     FindHitList* findHits = nullptr;
     wxStaticText* findCount = nullptr;
     wxTimer*    findFocusTimer = nullptr;  // 失焦延迟收起浮层
-    std::vector<size_t> hitOffsets;
-    std::string chapterPlain;
-    int findSel = -1;
     bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
 
     // ---- A1-2：命令面板浮层（Ctrl+K；复用查找浮层主题 token 与失焦收起口径） ----
@@ -1864,60 +1976,6 @@ struct HostState {
     std::vector<fbs::Hit> fbsHits;
     bool fbsModeFull = false;
     bool fbsAutoJump = false;       // 测试钩子：扫描完成后自动选中首条命中并跳转
-    bool pendingHit = false;        // 跨章跳转后待应用的章内定位偏移
-    size_t pendingHitOffset = 0;
-
-    // ---- L1-b：文本选区 / 链接锚导航 ----
-    sel::Range  selection;          // 文档坐标选区（锚点 / 焦点）
-    std::string pendingFragment;    // 跨章跳转后待定位的锚点名（#id / #name）
-    std::string copiedText;         // 最近一次复制内容（测试钩子取证）
-
-    // ---- P1：拖动选区基帧缓存（文档帧与高亮层分离）----
-    // baseFrame 是"无高亮"的干净文档帧（物理像素）。dragging 时直接 blit + 叠加高亮，
-    // 跳过 doc->draw / 背景图 / RGBA 读回 / 下一页绘制。baseFrameKey 命中才可用。
-    wxImage  baseFrame;
-    int      baseFrameW = 0;
-    int      baseFrameH = 0;
-    bool     baseFrameValid = false;
-    wxImage  displayFrame;         // 本帧输出缓冲：baseFrame 副本 + 高亮（跨帧复用）
-    const litehtml::document* baseFrameDoc = nullptr;
-    int      baseFrameSpine = -1;
-    float    baseFrameZoom = 0.0f;
-    float    baseFrameScrollY = 0.0f;
-    float    baseFrameOffsetX = 0.0f;
-    float    baseFrameOffsetY = 0.0f;
-    std::uint64_t baseFrameThemeKey = 0;   // 主题/夜间态指纹（色调变化即失效）
-    wxRect   lastSelRefreshRect;           // 上次局部失效矩形（客户区逻辑像素）
-
-    // ---- P2：选区命中 run 矩形缓存（选区变更算一次，帧内只画矩形）----
-    std::vector<sel::Rect> selHitRects;
-    bool     selHitValid = false;
-    // true = rects 已是客户区坐标（spread 槽位反算后）；false = 文档坐标需 doc_to_client。
-    bool     selHitClientSpace = false;
-    sel::Point selHitAnchor{ -1.0e9f, -1.0e9f };
-    sel::Point selHitFocus { -1.0e9f, -1.0e9f };
-    const litehtml::document* selHitDoc = nullptr;
-    const litehtml::document* selHitPrevDoc = nullptr;
-    const litehtml::document* selHitNextDoc = nullptr;
-    float    selHitPrevH = 0.0f;
-    float    selHitNextH = 0.0f;
-    float    selHitZoom = 0.0f;
-    float    selHitScrollY = 0.0f;
-    float    selHitOffsetX = 0.0f;
-    float    selHitOffsetY = 0.0f;
-    float    selHitLayoutW = 0.0f;
-
-    // ---- P3：hover 命中缓存（dragging 时整段跳过命中测试）----
-    litehtml::element::ptr hoverOverCache;         // 上次 on_mouse_over 回填的 over_element
-    litehtml::element::ptr hoverTargetFromOver;    // 其 a/img 祖先（O(深度) 结果）
-    litehtml::element::ptr hoverRiTarget;          // ri_find_target 兜底结果
-    sel::Point hoverRiPoint{ -1.0e9f, -1.0e9f };   // 兜底结果对应的文档坐标
-    const litehtml::document* hoverRiDoc = nullptr;
-
-    // ---- P4：DjVu zone 行按页缓存（避免每次复制重复 get_page_text_lines）----
-    const Book* zoneBook = nullptr;
-    int         zonePage = -1;
-    std::vector<sel::PageTextLine> zoneLines;
 
     // ---- B5：tooltip 弹层（#11；#39-4 文档悬停：文本摘要 / 图片缩略双形态） ----
     wxFrame* tooltip = nullptr;
@@ -1937,9 +1995,6 @@ struct HostState {
     double         imageZoom = 1.0;
     wxPoint        imageDrag;
     bool           imageDragging = false;
-    // v2：多图切换（本章图片表顺序快照 + 当前下标）。
-    std::vector<std::string> imageKeys;
-    int            imageIndex = -1;
     wxButton*      imgPrev = nullptr;
     wxButton*      imgNext = nullptr;
     wxStaticText*  imgZoomLabel = nullptr;
@@ -1966,55 +2021,19 @@ struct HostState {
     bool appActive = true;
     int64_t inactiveSinceUs = 0;
 
-    // ---- R3：待应用的进度锚点（首帧排版完成后按三级降级定位） ----
-    bool        pendingAnchor = false;
-    float       pendingRatio = -1.0f;
-    std::string pendingSnippet;
-    std::string pendingFingerprint;
-    int         pendingLastOffset = 0;
-
-    // ---- B5：状态位 ----
-    bool homeActive = false;
-    std::string lastError;
-    int lastErrorKind = 0;   // B6：LoadErrorKind（错误页按类别分派文案）
+    // ---- B5：状态位（per-tab 部分已迁 TabState；themeChanged 为应用级） ----
     std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
 
-    // ---- E1 阅读体验功能批：F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL ----
+    // ---- E1 阅读体验功能批：F8 自动滚屏定时器（应用级）；其余 per-book 态已迁 TabState ----
     wxTimer* autoScrollTimer = nullptr;
-    reading::AutoScrollController autoScroll;
-    reading::ReadingViewPrefs viewPrefs;
-    bool viewPrefsLoaded = false;
-    int spreadIndex = 0;                 // F6 当前 spread（0 基）
-    float verticalScrollX = 0.0f;         // F18 竖排横向滚动偏移（复用 scroll_y 口径外的独立态）
-    float verticalContentW = 0.0f;        // F18 竖排内容总宽（列宽+间距），用于横向滚动钳制
-    litehtml::uint_ptr verticalFont = 0;  // F18 竖排字形字体句柄（缓存）
-    int verticalFontSize = -1;
-    std::string verticalFontFamily;
-    // F6 漫画/PDF 双页图像解码缓存（槽位 0/1，按页号失效）。
-    int spreadCachePage[2] = {-1, -1};
-    int spreadCacheW[2] = {0, 0};
-    int spreadCacheH[2] = {0, 0};
-    std::vector<std::uint8_t> spreadCacheRgba[2];
-    // F5② FXL 双 spine 并排：次位槽（非当前 spine）litehtml 文档缓存。
-    litehtml::document::ptr fxlDocOther;
-    int fxlDocOtherSpine = -1;
-    int fxlDocOtherLayoutW = 0;
-    const void* fxlDocOtherBook = nullptr;
-
-    // 分页设计 B：Single + Continuous 页族书连续页带——相邻上一页/下一页文档缓存，
-    // 使当前页与相邻页可同时进入视口（章/页边界无缝相接），并为无缝晋升提供缓存。
-    litehtml::document::ptr contNextDoc;
-    int contNextSpine = -1;
-    int contNextLayoutW = 0;
-    float contNextHeight = 0.0f;
-    const void* contNextBook = nullptr;
-    litehtml::document::ptr contPrevDoc;
-    int contPrevSpine = -1;
-    int contPrevLayoutW = 0;
-    float contPrevHeight = 0.0f;
-    const void* contPrevBook = nullptr;
 };
 
 extern HostState g_host;
+
+// ---- 方案 A 兼容层初始化：active 兜底指向 defaultTab（单标签/首页路径等价旧单例）----
+// 在 HostState.cpp 定义处调用；标签切换时由 TabsController 重指 active。
+inline void host_init_active() {
+    if (!g_host.active) g_host.active = &g_host.defaultTab;
+}
 
 } // namespace ui_portable

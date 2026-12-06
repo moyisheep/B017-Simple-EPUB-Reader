@@ -329,7 +329,7 @@ static void start_deferred_word_count(uint64_t gen, std::shared_ptr<Book> book,
         if (words <= 0 || token.cancelled() || !wxTheApp) return;
         wxTheApp->CallAfter([gen, book, identity_path, words]() {
             if (g_host.openGeneration.current() != gen) return;
-            if (g_host.book != book) return;
+            if (g_host.active->book != book) return;
             if (!g_recorder) return;
             auto& rec = g_recorder->m_book_record;
             if (rec.totalWords == 0) {
@@ -376,9 +376,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     const std::string& path = job->path;
     obs::crumb("book", (job->cached ? "warm " : "parsed ") +
                std::to_string(b->get_spine().size()) + " chapters");
-    g_host.lastError.clear();
-    g_host.lastErrorKind = 0;
-    g_host.homeActive = false;
+    g_host.active->lastError.clear();
+    g_host.active->lastErrorKind = 0;
+    g_host.active->homeActive = false;
 
     // batch25：登记标签（快照语义）。同一路径只登记一次；程序性页切换不重入。
     if (g_host.tabs)
@@ -392,6 +392,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             g_host.tabScroll.push_back(0.0f);
             g_host.tabSpine.push_back(0);
             g_host.tabLoaded.push_back(false);
+            // 方案 A：新标签同步建 TabState（与 tabPaths 同下标）。
+            while (static_cast<int>(g_host.tabStates.size()) <
+                   static_cast<int>(g_host.tabPaths.size()))
+                g_host.tabStates.push_back(std::make_unique<TabState>());
             const wxString leaf = wxFileName(path).GetFullName();
             // AddPage 首页会把选择从 -1 切到 0 并触发 PAGE_CHANGED；抑制重入，
             // 避免事件回调内再次 open_book 形成递归开书路径。
@@ -409,6 +413,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             // 选中页已一致时也必须置位：首本打开走 AddPage（选择已是 0），
             // activeTab 若停在 -1，位置快照与 recorder 写入都会被跳过。
             g_host.activeTab = existing;
+            // 方案 A：active 重指到该标签的 TabState（开书路径同书缓存命中）。
+            if (existing < static_cast<int>(g_host.tabStates.size()))
+                g_host.active = g_host.tabStates[static_cast<size_t>(existing)].get();
         }
         if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
         {
@@ -430,50 +437,50 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
 
     metrics_save_now();   // 换书前落盘上一书高度表（实测章）
     // A4：旧书留驻热切换缓存（最多 2 本），切回时跳过解析/统计。
-    tab_book_cache_put(g_host.book, g_host.bookMetricChars);
+    tab_book_cache_put(g_host.active->book, g_host.active->bookMetricChars);
     // 先释放旧书文档/worker 容器（worker 文档由独立容器支撑），再换书；
     // 否则 g_prelaidAlive 会把旧书 shared_ptr 及字体/图片缓存一直持有到退出。
-    srjs2::drop(g_host.doc.get());
-    g_host.doc.reset();
-    g_host.contNextDoc.reset();
-    g_host.contNextSpine = -1;
-    g_host.contPrevDoc.reset();
-    g_host.contPrevSpine = -1;
+    srjs2::drop(g_host.active->doc.get());
+    g_host.active->doc.reset();
+    g_host.active->contNextDoc.reset();
+    g_host.active->contNextSpine = -1;
+    g_host.active->contPrevDoc.reset();
+    g_host.active->contPrevSpine = -1;
     prelayout_clear_all();
-    g_host.book = b;
+    g_host.active->book = b;
     book_metrics_reset_for_book(b.get(), job->chapterChars);
-    if (g_host.container) g_host.container->clear_svg_cache();   // 换书释放 SVG 文档/位图
+    if (g_host.active->container) g_host.active->container->clear_svg_cache();   // 换书释放 SVG 文档/位图
     cancel_fullbook_impl();  // A1-1：换书终止旧书在扫的全书扫描，防悬空回调
     // 换书后先清排版缓存身份键（cacheBook 指针比较兜底，此处显式失效防串章）。
-    g_host.cacheBook = nullptr;
-    g_host.cacheSpine = -1;
-    g_host.cacheHtml.clear();
-    g_host.cacheFontSize = -1;
-    g_host.cacheLineHeight = -1.0f;
-    g_host.cacheDocWidth = -1;
-    g_host.cacheLayoutW = -1;
-    g_host.cacheFontFamily.clear();
-    g_host.cacheFamilyOverride = false;
+    g_host.active->cacheBook = nullptr;
+    g_host.active->cacheSpine = -1;
+    g_host.active->cacheHtml.clear();
+    g_host.active->cacheFontSize = -1;
+    g_host.active->cacheLineHeight = -1.0f;
+    g_host.active->cacheDocWidth = -1;
+    g_host.active->cacheLayoutW = -1;
+    g_host.active->cacheFontFamily.clear();
+    g_host.active->cacheFamilyOverride = false;
     // B-P1-3：换书同步失效预处理缓存（preBook 指针比较兜底，此处显式清空防串章）。
-    g_host.preBook = nullptr;
-    g_host.preSpine = -1;
-    g_host.preFp = 0;
-    g_host.preRaw.clear();
-    g_host.preHtml.clear();
-    g_host.prePlain.clear();
+    g_host.active->preBook = nullptr;
+    g_host.active->preSpine = -1;
+    g_host.active->preFp = 0;
+    g_host.active->preRaw.clear();
+    g_host.active->preHtml.clear();
+    g_host.active->prePlain.clear();
     // 换书清零上一书残留的章节内状态（查找命中 / 图片表下标），防越界引用旧书数据。
-    g_host.hitOffsets.clear();
-    g_host.findSel = -1;
-    g_host.imageKeys.clear();
-    g_host.imageIndex = -1;
+    g_host.active->hitOffsets.clear();
+    g_host.active->findSel = -1;
+    g_host.active->imageKeys.clear();
+    g_host.active->imageIndex = -1;
     // 跨章命中偏移属于上一本书：切书/切标签后不得套用到新书首帧。
-    g_host.pendingHit = false;
-    g_host.pendingHitOffset = 0;
+    g_host.active->pendingHit = false;
+    g_host.active->pendingHitOffset = 0;
     // L1-b：换书清空选区与待定位锚点，防旧书坐标残留。
     clear_selection();
-    g_host.pendingFragment.clear();
-    g_host.cur_spine = 0;
-    g_host.scroll_y = 0.0f;
+    g_host.active->pendingFragment.clear();
+    g_host.active->cur_spine = 0;
+    g_host.active->scroll_y = 0.0f;
     for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
         if (g_host.tabPaths[i] == path && i < g_host.tabLoaded.size())
             g_host.tabLoaded[i] = true;
@@ -491,14 +498,14 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         }
         rec.spineCount = static_cast<int>(b->get_spine().size());
         const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
-        g_host.cur_spine = std::clamp(rec.lastSpineId, 0, max_sp);
+        g_host.active->cur_spine = std::clamp(rec.lastSpineId, 0, max_sp);
         // R3：登记待应用锚点；像素偏移先作三级兜底，首帧排版后按三级降级定位。
-        g_host.pendingAnchor = true;
-        g_host.pendingRatio = rec.anchorRatio;
-        g_host.pendingSnippet = rec.anchorSnippet;
-        g_host.pendingFingerprint = rec.anchorFingerprint;
-        g_host.pendingLastOffset = rec.lastOffset;
-        g_host.scroll_y = static_cast<float>(std::max(0, rec.lastOffset));
+        g_host.active->pendingAnchor = true;
+        g_host.active->pendingRatio = rec.anchorRatio;
+        g_host.active->pendingSnippet = rec.anchorSnippet;
+        g_host.active->pendingFingerprint = rec.anchorFingerprint;
+        g_host.active->pendingLastOffset = rec.lastOffset;
+        g_host.active->scroll_y = static_cast<float>(std::max(0, rec.lastOffset));
     }
     // 标签内存快照优先：本会话已写过位置快照的标签（tabPosKnown）切回时，
     // tabSpine/tabScroll 是即时值，而 recorder 落库异步（flushAsync）可能落后于
@@ -508,17 +515,17 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         if (g_host.tabPosKnown.count(path) > 0 &&
             i < g_host.tabSpine.size() && i < g_host.tabScroll.size()) {
             const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
-            g_host.cur_spine = std::clamp(g_host.tabSpine[i], 0, max_sp);
-            g_host.scroll_y = std::max(0.0f, g_host.tabScroll[i]);
-            g_host.pendingAnchor = false;
-            g_host.pendingRatio = -1.0f;
-            g_host.pendingSnippet.clear();
-            g_host.pendingFingerprint.clear();
-            g_host.pendingLastOffset = 0;
+            g_host.active->cur_spine = std::clamp(g_host.tabSpine[i], 0, max_sp);
+            g_host.active->scroll_y = std::max(0.0f, g_host.tabScroll[i]);
+            g_host.active->pendingAnchor = false;
+            g_host.active->pendingRatio = -1.0f;
+            g_host.active->pendingSnippet.clear();
+            g_host.active->pendingFingerprint.clear();
+            g_host.active->pendingLastOffset = 0;
         }
         break;
     }
-    if (g_host.container) g_host.container->set_book(b);
+    if (g_host.active->container) g_host.active->container->set_book(b);
 
     double tocMs = 0.0;
     std::chrono::steady_clock::time_point tToc{};
@@ -538,8 +545,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         g_tocLazy.clear();
 
         g_host.toc->DeleteAllItems();
-        g_host.tocIds.clear();
-        g_host.tocBySpine.clear();
+        g_host.active->tocIds.clear();
+        g_host.active->tocBySpine.clear();
         wxTreeItemId root = g_host.toc->AddRoot(L"TOC");
         const auto& spine = b->get_spine();
         // A2三来源共用层级化构建：EPUB(递归 level)/MOBI(INDX tag4)/DjVu(NAVM
@@ -619,7 +626,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                             if (kit != g_tocLazy.keyFirst.end())
                                 toc_lazy_reveal(kit->second, true);
                         }
-                        toc_lazy_ensure_spine(g_host.cur_spine);
+                        toc_lazy_ensure_spine(g_host.active->cur_spine);
                         g_tocLazy.building = false;
                     }
                 } else {
@@ -635,15 +642,15 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                         wxString::FromUTF8(np.label.c_str()), -1, -1,
                         new TocItemData(sid, keys[i], hrefs[i], static_cast<int>(i)));
                     spine2toc.emplace(sid, static_cast<int>(i));
-                    if (static_cast<int>(g_host.tocBySpine.size()) <= sid)
-                        g_host.tocBySpine.resize(static_cast<size_t>(sid) + 1);
-                    g_host.tocBySpine[static_cast<size_t>(sid)] = ids[i];
+                    if (static_cast<int>(g_host.active->tocBySpine.size()) <= sid)
+                        g_host.active->tocBySpine.resize(static_cast<size_t>(sid) + 1);
+                    g_host.active->tocBySpine[static_cast<size_t>(sid)] = ids[i];
                     tocTreeBuilt = true;
                 }
                 // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
                 // 当前阅读章节路径强制展开，保证选中项可见。
                 int currentIndex = -1;
-                if (const auto cit = spine2toc.find(g_host.cur_spine);
+                if (const auto cit = spine2toc.find(g_host.active->cur_spine);
                     cit != spine2toc.end()) currentIndex = cit->second;
                 const std::vector<char> flags =
                     toctree::expansion_states(keys, saved, currentIndex, parents);
@@ -659,7 +666,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             wxTreeItemId item = g_host.toc->AppendItem(root, wxString::FromUTF8(label.c_str()),
                                    -1, -1, new TocItemData(static_cast<int>(i),
                                        toc_node_key(label, ""), spine[i].href));
-            g_host.tocIds.push_back(item);
+            g_host.active->tocIds.push_back(item);
         }
         }
     }
@@ -671,7 +678,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // 丢弃，画布停留在未绘制状态；Update() 强制同步出图，三种开书入口
     // （argv/菜单/拖放）统一受益。
     if (g_host.canvas) g_host.canvas->Update();
-    if (g_host.doc) open_trace_first_frame();
+    if (g_host.active->doc) open_trace_first_frame();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
     // 三种入口统一在此生效）
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
@@ -683,7 +690,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }
     open_trace_stage(*job, "toc_build", tocMs);
     open_trace_stage(*job, "apply", elapsed_ms(tApply),
-                     std::string("first_doc=") + (g_host.doc ? "1" : "0"));
+                     std::string("first_doc=") + (g_host.active->doc ? "1" : "0"));
     return;
     } catch (const std::exception&) {
         notify::Payload pe;

@@ -167,20 +167,20 @@ void poll_test_hooks()
             }
             std::ofstream rf(dir + "sr_test_scroll_done.txt", std::ios::trunc);
             if (rf) {
-                rf << "spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h
+                rf << "spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y
+                   << " doc_h=" << g_host.active->doc_h
                    << " next_h=" << cont_next_height()
                    << " cont=" << (continuous_active() ? 1 : 0)
                    << " elig=" << (continuous_handoff_eligible() ? 1 : 0)
                    << " band=" << (cont_band_active() ? 1 : 0)
-                   << " n=" << (g_host.book
-                       ? static_cast<int>(g_host.book->get_spine().size()) : 0)
+                   << " n=" << (g_host.active->book
+                       ? static_cast<int>(g_host.active->book->get_spine().size()) : 0)
                    << " metrics=" << (book_metrics_active() ? 1 : 0)
                    << " total=" << (book_metrics_active()
-                       ? g_host.bookMetrics.total() : 0.0)
+                       ? g_host.active->bookMetrics.total() : 0.0)
                    << " prefix=" << (book_metrics_active()
-                       ? g_host.bookMetrics.prefix(g_host.cur_spine) : 0.0)
+                       ? g_host.active->bookMetrics.prefix(g_host.active->cur_spine) : 0.0)
                    << " prep=" << prep_chapter_count()
                    << " uiL=" << ui_layout_count()
                    << " wkL=" << worker_layout_count()
@@ -208,9 +208,9 @@ void poll_test_hooks()
             if (rf) {
                 rf << "font=" << g_cfg.font_size
                    << " width=" << g_cfg.document_width
-                   << " spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h
+                   << " spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y
+                   << " doc_h=" << g_host.active->doc_h
                    << " pending=" << (pl_current_pending() ? 1 : 0)
                    << " uiL=" << ui_layout_count()
                    << " wkL=" << worker_layout_count()
@@ -224,10 +224,10 @@ void poll_test_hooks()
             std::filesystem::remove(dir + "sr_test_plain.txt", hookEc);
             std::ofstream rf(dir + "sr_test_plain_out.txt", std::ios::trunc);
             if (rf) {
-                rf << "spine=" << g_host.cur_spine
-                   << " size=" << g_host.chapterPlain.size() << "\n";
-                rf.write(g_host.chapterPlain.data(),
-                         static_cast<std::streamsize>(g_host.chapterPlain.size()));
+                rf << "spine=" << g_host.active->cur_spine
+                   << " size=" << g_host.active->chapterPlain.size() << "\n";
+                rf.write(g_host.active->chapterPlain.data(),
+                         static_cast<std::streamsize>(g_host.active->chapterPlain.size()));
             }
         }
     }
@@ -256,15 +256,15 @@ void poll_test_hooks()
             }
             std::ofstream rf(dir + "sr_test_jump_done.txt", std::ios::trunc);
             if (rf) {
-                rf << "spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h
+                rf << "spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y
+                   << " doc_h=" << g_host.active->doc_h
                    << " metrics=" << (book_metrics_active() ? 1 : 0)
-                   << " total=" << g_host.bookMetrics.total()
-                   << " prefix=" << g_host.bookMetrics.prefix(g_host.cur_spine)
-                   << " height=" << g_host.bookMetrics.height(g_host.cur_spine)
+                   << " total=" << g_host.active->bookMetrics.total()
+                   << " prefix=" << g_host.active->bookMetrics.prefix(g_host.active->cur_spine)
+                   << " height=" << g_host.active->bookMetrics.height(g_host.active->cur_spine)
                    << " state=" << static_cast<int>(
-                       g_host.bookMetrics.chapter(g_host.cur_spine).state)
+                       g_host.active->bookMetrics.chapter(g_host.active->cur_spine).state)
                    << " range=" << (g_host.vscroll ? g_host.vscroll->GetRange() : 0)
                    << " thumb=" << (g_host.vscroll ? g_host.vscroll->GetThumbPosition() : 0)
                    << " pending=" << (pl_jump_pending() ? 1 : 0)
@@ -281,7 +281,7 @@ void poll_test_hooks()
             std::string needle;
             { std::ifstream f(dir + "sr_test_clicklink.txt"); std::getline(f, needle); }
             std::filesystem::remove(dir + "sr_test_clicklink.txt", hookEc);
-            if (!needle.empty() && g_host.doc && g_host.canvas) {
+            if (!needle.empty() && g_host.active->doc && g_host.canvas) {
                 litehtml::element::ptr hit;
                 std::function<void(const litehtml::element::ptr&)> find =
                     [&](const litehtml::element::ptr& el) {
@@ -291,7 +291,7 @@ void poll_test_hooks()
                         hit = el;
                     for (const auto& c : el->children()) find(c);
                 };
-                find(g_host.doc->root());
+                find(g_host.active->doc->root());
                 if (hit) {
                     // 内联 <a> 的 placement 可能为 0；取后代第一个有尺寸的盒子点击。
                     litehtml::element::ptr clickable = hit;
@@ -336,10 +336,10 @@ void poll_test_hooks()
             float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
             { std::ifstream f(dir + "sr_test_select.txt"); if (f) f >> x1 >> y1 >> x2 >> y2; }
             std::filesystem::remove(dir + "sr_test_select.txt", hookEc);
-            sel::ViewMapping vm{ g_host.zoom, g_host.offset_x_doc, g_host.scroll_y };
-            g_host.selection.begin(sel::client_to_doc(x1, y1, vm));
-            g_host.selection.update(sel::client_to_doc(x2, y2, vm));
-            g_host.selection.end();
+            sel::ViewMapping vm{ g_host.active->zoom, g_host.active->offset_x_doc, g_host.active->scroll_y };
+            g_host.active->selection.begin(sel::client_to_doc(x1, y1, vm));
+            g_host.active->selection.update(sel::client_to_doc(x2, y2, vm));
+            g_host.active->selection.end();
             if (g_host.canvas) g_host.canvas->Refresh(false);
         }
     }
@@ -363,7 +363,7 @@ void poll_test_hooks()
             copy_selection_impl();
             FILE* fp = plat::fopen_utf8(dir + "sr_test_copied.txt", "wb");
             if (fp) {
-                std::fwrite(g_host.copiedText.data(), 1, g_host.copiedText.size(), fp);
+                std::fwrite(g_host.active->copiedText.data(), 1, g_host.active->copiedText.size(), fp);
                 std::fclose(fp);
             }
         }
@@ -464,8 +464,8 @@ void poll_test_hooks()
                     }
                 };
                 walk(g_host.toc->GetRootItem(), 0);
-                f << "tocIds=" << g_host.tocIds.size()
-                  << " tocBySpine=" << g_host.tocBySpine.size() << "\n";
+                f << "tocIds=" << g_host.active->tocIds.size()
+                  << " tocBySpine=" << g_host.active->tocBySpine.size() << "\n";
             }
         }
     }
@@ -508,13 +508,13 @@ void poll_test_hooks()
                 find(g_host.toc->GetRootItem());
                 if (found.IsOk()) {
                     matched = 1;
-                    g_host.suppressTocEvent = false;
+                    g_host.active->suppressTocEvent = false;
                     g_host.toc->UnselectAll();
                     g_host.toc->SelectItem(found);
                     g_host.toc->EnsureVisible(found);
                     // 连续模式走 worker 采纳：等 pendingFragment 落地再取证。
                     for (int i = 0;
-                         i < 300 && !g_host.pendingFragment.empty() && wxTheApp; ++i) {
+                         i < 300 && !g_host.active->pendingFragment.empty() && wxTheApp; ++i) {
                         wxTheApp->Yield(true);
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
@@ -522,9 +522,9 @@ void poll_test_hooks()
             }
             if (rf)
                 rf << "matched=" << matched
-                   << " spine=" << g_host.cur_spine
-                   << " scroll=" << g_host.scroll_y
-                   << " doc_h=" << g_host.doc_h << "\n";
+                   << " spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y
+                   << " doc_h=" << g_host.active->doc_h << "\n";
         }
     }
     {
@@ -541,28 +541,28 @@ void poll_test_hooks()
                   << " rowShown=" << (g_host.statusRow ? g_host.statusRow->IsShown() : -1)
                   << " chapter=[" << (g_host.statusChapter ? std::string(g_host.statusChapter->GetLabel().utf8_str()) : "") << "]"
                   << " meta=[" << (g_host.statusMeta ? std::string(g_host.statusMeta->GetLabel().utf8_str()) : "") << "]"
-                  << " doc_h=" << g_host.doc_h
-                  << " spine=" << g_host.cur_spine
+                  << " doc_h=" << g_host.active->doc_h
+                  << " spine=" << g_host.active->cur_spine
                   << " uiL=" << ui_layout_count()
                   << " wkL=" << worker_layout_count()
                   << " plDocs=" << static_cast<int>(g_prelaidDocs.size())
                   << " pageMode=" << g_cfg.page_mode
-                  << " layoutMode=" << g_host.viewPrefs.layout_mode   // A5：页布局四模式 0..3
-                  << " two_page=" << g_host.viewPrefs.two_page
-                  << " fxl_dual=" << g_host.viewPrefs.fxl_dual
-                  << " vertical=" << g_host.viewPrefs.vertical
-                  << " vertFont=" << g_host.verticalFont
-                  << " book=" << (g_host.book ? 1 : 0)
-                  << " paged=" << (g_host.book ? g_host.book->is_paged() : -1)
-                  << " fxl=" << (g_host.book ? g_host.book->is_fxl() : -1)
+                  << " layoutMode=" << g_host.active->viewPrefs.layout_mode   // A5：页布局四模式 0..3
+                  << " two_page=" << g_host.active->viewPrefs.two_page
+                  << " fxl_dual=" << g_host.active->viewPrefs.fxl_dual
+                  << " vertical=" << g_host.active->viewPrefs.vertical
+                  << " vertFont=" << g_host.active->verticalFont
+                  << " book=" << (g_host.active->book ? 1 : 0)
+                  << " paged=" << (g_host.active->book ? g_host.active->book->is_paged() : -1)
+                  << " fxl=" << (g_host.active->book ? g_host.active->book->is_fxl() : -1)
                   << " flowActive=" << reading_flow_spread_active()
                   << " comicActive=" << reading_comic_spread_active()
                   << " fxlActive=" << reading_fxl_spread_active()
-                  << " layoutW=" << (g_host.container ? g_host.container->layout_width() : -1)
+                  << " layoutW=" << (g_host.active->container ? g_host.active->container->layout_width() : -1)
                   << " canvasW=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : -1)
                   << " availW=" << static_cast<int>(viewport_w_doc())
-                  << " offX=" << static_cast<int>(g_host.offset_x_doc)
-                  << " zoom=" << g_host.zoom
+                  << " offX=" << static_cast<int>(g_host.active->offset_x_doc)
+                  << " zoom=" << g_host.active->zoom
                   << " vhDoc=" << viewport_h_doc()
                   << " pgCur=" << (pg_is_paged() ? pg_current_page() : -1)
                   << " pgTotal=" << (pg_is_paged() ? pg_page_count() : -1)
@@ -572,14 +572,14 @@ void poll_test_hooks()
                          if (!status_page_span(a, b, t)) return std::string("-");
                          return std::to_string(a) + "-" + std::to_string(b) + "/" + std::to_string(t);
                      }() << "]"
-                  << " enc=[" << (g_host.book ? status_text_encoding(*g_host.book) : std::string()) << "]"
+                  << " enc=[" << (g_host.active->book ? status_text_encoding(*g_host.active->book) : std::string()) << "]"
                   << " continuous=" << (continuous_active() ? 1 : 0)
                   << " singleGeom=" << (single_page_geometry_active() ? 1 : 0)
-                  << " offY=" << g_host.offset_y_doc
-                  << " contNextSpine=" << g_host.contNextSpine
-                  << " contNextH=" << g_host.contNextHeight
-                  << " maxScroll=" << std::max(0.0f, g_host.doc_h - viewport_h_doc())
-                  << " scrollY=" << g_host.scroll_y
+                  << " offY=" << g_host.active->offset_y_doc
+                  << " contNextSpine=" << g_host.active->contNextSpine
+                  << " contNextH=" << g_host.active->contNextHeight
+                  << " maxScroll=" << std::max(0.0f, g_host.active->doc_h - viewport_h_doc())
+                  << " scrollY=" << g_host.active->scroll_y
                   << " zoomCalls=" << zoomCalls
                   << " zoomAvgUs=" << (zoomCalls ? zoomTotalUs / zoomCalls : 0)
                   << " zoomMaxUs=" << zoomMaxUs
@@ -607,8 +607,8 @@ void poll_test_hooks()
             std::filesystem::remove(dir + "sr_test_note.txt", hookEc);
             std::ofstream f(dir + "sr_test_note_dump.txt", std::ios::trunc);
             if (f) {
-                const std::string html = (g_host.doc && !id.empty())
-                    ? footnote::note_html_by_id(g_host.doc.get(), id) : std::string();
+                const std::string html = (g_host.active->doc && !id.empty())
+                    ? footnote::note_html_by_id(g_host.active->doc.get(), id) : std::string();
                 f << "id=" << id << " len=" << html.size() << "\n" << html;
             }
         }
@@ -618,8 +618,8 @@ void poll_test_hooks()
             { std::ifstream f(dir + "sr_test_note_popup.txt"); std::getline(f, id); }
             while (!id.empty() && (id.back() == '\r' || id.back() == '\n')) id.pop_back();
             std::filesystem::remove(dir + "sr_test_note_popup.txt", hookEc);
-            const std::string html = (g_host.doc && !id.empty())
-                ? footnote::note_html_by_id(g_host.doc.get(), id) : std::string();
+            const std::string html = (g_host.active->doc && !id.empty())
+                ? footnote::note_html_by_id(g_host.active->doc.get(), id) : std::string();
             if (!html.empty()) footnoteui::show(html, 420, 320);
         }
     }
@@ -630,18 +630,18 @@ void poll_test_hooks()
             std::string name;
             { std::ifstream f(dir + "sr_test_home_png.txt"); std::getline(f, name); }
             std::filesystem::remove(dir + "sr_test_home_png.txt", hookEc);
-            if (g_host.target && !name.empty()) {
+            if (g_host.active->target && !name.empty()) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.target->save_png(out);
+                const bool ok = g_host.active->target->save_png(out);
                 std::ofstream rd(dir + "sr_test_home_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.target->width()
-                       << " h=" << g_host.target->height()
-                       << " rgba=" << g_host.target->rgba().size()
+                       << " w=" << g_host.active->target->width()
+                       << " h=" << g_host.active->target->height()
+                       << " rgba=" << g_host.active->target->rgba().size()
                        << " out=" << out;
                 }
             }
@@ -657,18 +657,18 @@ void poll_test_hooks()
             std::string name;
             { std::ifstream f(dir + "sr_test_reader_png.txt"); std::getline(f, name); }
             std::filesystem::remove(dir + "sr_test_reader_png.txt", hookEc);
-            if (g_host.book && g_host.target && !name.empty()) {
+            if (g_host.active->book && g_host.active->target && !name.empty()) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.target->save_png(out);
+                const bool ok = g_host.active->target->save_png(out);
                 std::ofstream rd(dir + "sr_test_reader_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.target->width()
-                       << " h=" << g_host.target->height()
-                       << " rgba=" << g_host.target->rgba().size()
+                       << " w=" << g_host.active->target->width()
+                       << " h=" << g_host.active->target->height()
+                       << " rgba=" << g_host.active->target->rgba().size()
                        << " out=" << out;
                 }
             }
@@ -712,7 +712,7 @@ void poll_test_hooks()
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0) << " paint=" << (printed ? 1 : 0)
                        << " w=" << sz.x << " h=" << sz.y
-                       << " items=" << g_host.tocIds.size() << " out=" << out;
+                       << " items=" << g_host.active->tocIds.size() << " out=" << out;
                 }
             }
         }

@@ -18,24 +18,24 @@ namespace ui_portable {
 // C1/C2：宿主视图换算唯一来源——on_paint 的 draw 变换、选区 overlay、鼠标命中共用。
 sel::ViewMapping current_view_mapping()
 {
-    return sel::ViewMapping{ g_host.zoom, g_host.offset_x_doc,
-                             g_host.scroll_y, g_host.offset_y_doc };
+    return sel::ViewMapping{ g_host.active->zoom, g_host.active->offset_x_doc,
+                             g_host.active->scroll_y, g_host.active->offset_y_doc };
 }
 
 // P1：基帧失效。滚动/翻页/缩放/主题/文档变化/模式切换等钩子调用。
 void invalidate_base_frame()
 {
-    g_host.baseFrameValid = false;
+    g_host.active->baseFrameValid = false;
 }
 
 // P3：hover 命中缓存失效（文档重建 / 滚动后旧结果不可复用）。
 void invalidate_hover_cache()
 {
-    g_host.hoverOverCache.reset();
-    g_host.hoverTargetFromOver.reset();
-    g_host.hoverRiTarget.reset();
-    g_host.hoverRiDoc = nullptr;
-    g_host.hoverRiPoint = { -1.0e9f, -1.0e9f };
+    g_host.active->hoverOverCache.reset();
+    g_host.active->hoverTargetFromOver.reset();
+    g_host.active->hoverRiTarget.reset();
+    g_host.active->hoverRiDoc = nullptr;
+    g_host.active->hoverRiPoint = { -1.0e9f, -1.0e9f };
 }
 
 // ---- moved from wx_portable_host.cpp line 2477 ----
@@ -48,16 +48,16 @@ sel::Point doc_point_from_client(const wxMouseEvent& e)
 // ---- moved from wx_portable_host.cpp line 2483 ----
 void clear_selection()
 {
-    g_host.selection.clear();
-    g_host.copiedText.clear();
-    g_host.lastSelRefreshRect = wxRect();   // P1：局部失效区域复位
-    g_host.selHitValid = false;
+    g_host.active->selection.clear();
+    g_host.active->copiedText.clear();
+    g_host.active->lastSelRefreshRect = wxRect();   // P1：局部失效区域复位
+    g_host.active->selHitValid = false;
 }
 
 // ---- moved from wx_portable_host.cpp line 2490 ----
 void esc_clear_selection()
 {
-    if (g_host.selection.empty()) return;
+    if (g_host.active->selection.empty()) return;
     clear_selection();
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
@@ -72,7 +72,7 @@ std::string basename_of(const std::string& p)
 // ---- moved from wx_portable_host.cpp line 2504 ----
 bool scroll_to_fragment(const std::string& fragment)
 {
-    if (!g_host.doc || fragment.empty()) return false;
+    if (!g_host.active->doc || fragment.empty()) return false;
     invalidate_base_frame();     // P1：锚点跳转改变滚动位置
     invalidate_hover_cache();
     std::shared_ptr<litehtml::element> found;
@@ -84,12 +84,12 @@ bool scroll_to_fragment(const std::string& fragment)
         if ((id && *id && fragment == id) || (nm && *nm && fragment == nm)) { found = el; return; }
         for (const auto& c : el->children()) walk(c);
     };
-    walk(g_host.doc->root());
+    walk(g_host.active->doc->root());
     if (!found) return false;
     const litehtml::position pos = found->get_placement();
     const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
-    g_host.scroll_y = std::clamp(static_cast<float>(pos.y), 0.0f,
-                                 std::max(0.0f, g_host.doc_h - vh));
+    g_host.active->scroll_y = std::clamp(static_cast<float>(pos.y), 0.0f,
+                                 std::max(0.0f, g_host.active->doc_h - vh));
     return true;
 }
 
@@ -120,19 +120,19 @@ void navigate_link(const std::string& href)
         set_status_text(std::string(tr_label("ui.link.external").utf8_str()) + "：" + t.raw);
         return;
     }
-    if (!g_host.book) return;
+    if (!g_host.active->book) return;
 
-    const auto& spine = g_host.book->get_spine();
+    const auto& spine = g_host.active->book->get_spine();
     int target_spine = -1;
     if (!t.path.empty()) {
         // B1：相对链接按当前章自己的基址解析（不依赖“最后一次取章”的隐式目录）。
         std::string base;
-        if (g_host.cur_spine >= 0 &&
-            g_host.cur_spine < static_cast<int>(spine.size()))
-            base = g_host.book->content_base(
-                spine[static_cast<size_t>(g_host.cur_spine)].href);
-        if (base.empty()) base = g_host.book->get_current_dir();
-        const std::string resolved = g_host.book->resolve_path(base, t.path);
+        if (g_host.active->cur_spine >= 0 &&
+            g_host.active->cur_spine < static_cast<int>(spine.size()))
+            base = g_host.active->book->content_base(
+                spine[static_cast<size_t>(g_host.active->cur_spine)].href);
+        if (base.empty()) base = g_host.active->book->get_current_dir();
+        const std::string resolved = g_host.active->book->resolve_path(base, t.path);
         for (int i = 0; i < static_cast<int>(spine.size()); ++i) {
             if (spine[i].href == resolved ||
                 basename_of(spine[i].href) == basename_of(resolved)) {
@@ -143,11 +143,11 @@ void navigate_link(const std::string& href)
     }
 
     clear_selection();
-    g_host.pendingFragment = t.fragment;
+    g_host.active->pendingFragment = t.fragment;
 
-    if (target_spine >= 0 && target_spine != g_host.cur_spine) {
-        g_host.cur_spine = target_spine;
-        g_host.scroll_y = 0.0f;
+    if (target_spine >= 0 && target_spine != g_host.active->cur_spine) {
+        g_host.active->cur_spine = target_spine;
+        g_host.active->scroll_y = 0.0f;
         render_current_chapter();  // 排版完成后在挂接点应用 pendingFragment
     } else {
         if (!t.fragment.empty()) scroll_to_fragment(t.fragment);
@@ -183,7 +183,7 @@ struct BandSeg {
 std::vector<BandSeg> selection_band_segments()
 {
     std::vector<BandSeg> segs;
-    if (!g_host.doc || !g_host.selection.valid || g_host.selection.empty())
+    if (!g_host.active->doc || !g_host.active->selection.valid || g_host.active->selection.empty())
         return segs;
     // C5/C6：spread / RTL 槽位反算优先（各槽独立 doc / 切片 / 缩放）。
     std::vector<SpreadSelSeg> spread;
@@ -194,24 +194,24 @@ std::vector<BandSeg> selection_band_segments()
         return segs;
     }
     // 仅连续页带（相邻章文档已缓存）启用跨段映射；其余仍走单 doc 路径。
-    const bool band = g_host.viewPrefs.continuous &&
-                      (g_host.contPrevDoc || g_host.contNextDoc);
+    const bool band = g_host.active->viewPrefs.continuous &&
+                      (g_host.active->contPrevDoc || g_host.active->contNextDoc);
     if (!band) {
-        segs.push_back(BandSeg{ g_host.doc.get(), 0.0f, 0.0f, 1.0f,
-                                g_host.doc_h, g_host.cur_spine });
+        segs.push_back(BandSeg{ g_host.active->doc.get(), 0.0f, 0.0f, 1.0f,
+                                g_host.active->doc_h, g_host.active->cur_spine });
         return segs;
     }
-    const float prevH = std::max(0.0f, g_host.contPrevHeight);
-    const float curH  = std::max(0.0f, g_host.doc_h);
-    const float nextH = std::max(0.0f, g_host.contNextHeight);
-    if (g_host.contPrevDoc && prevH > 0.0f)
-        segs.push_back(BandSeg{ g_host.contPrevDoc.get(), 0.0f, -prevH, 1.0f,
-                                prevH, g_host.cur_spine - 1 });
-    segs.push_back(BandSeg{ g_host.doc.get(), 0.0f, 0.0f, 1.0f,
-                            curH, g_host.cur_spine });
-    if (g_host.contNextDoc && nextH > 0.0f)
-        segs.push_back(BandSeg{ g_host.contNextDoc.get(), 0.0f, curH, 1.0f,
-                                nextH, g_host.cur_spine + 1 });
+    const float prevH = std::max(0.0f, g_host.active->contPrevHeight);
+    const float curH  = std::max(0.0f, g_host.active->doc_h);
+    const float nextH = std::max(0.0f, g_host.active->contNextHeight);
+    if (g_host.active->contPrevDoc && prevH > 0.0f)
+        segs.push_back(BandSeg{ g_host.active->contPrevDoc.get(), 0.0f, -prevH, 1.0f,
+                                prevH, g_host.active->cur_spine - 1 });
+    segs.push_back(BandSeg{ g_host.active->doc.get(), 0.0f, 0.0f, 1.0f,
+                            curH, g_host.active->cur_spine });
+    if (g_host.active->contNextDoc && nextH > 0.0f)
+        segs.push_back(BandSeg{ g_host.active->contNextDoc.get(), 0.0f, curH, 1.0f,
+                                nextH, g_host.active->cur_spine + 1 });
     return segs;
 }
 
@@ -235,46 +235,46 @@ bool spread_selection_active()
 
 bool selection_cache_key_current()
 {
-    if (!g_host.doc || !g_host.selection.valid || g_host.selection.empty())
+    if (!g_host.active->doc || !g_host.active->selection.valid || g_host.active->selection.empty())
         return false;
-    const float zoom = g_host.zoom > 0.05f ? g_host.zoom : 1.0f;
+    const float zoom = g_host.active->zoom > 0.05f ? g_host.active->zoom : 1.0f;
     const int client_h = g_host.canvas
         ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
     const float layout_w = static_cast<float>(
-        g_host.container ? g_host.container->layout_width() : client_h);
-    return g_host.selHitValid &&
-           g_host.selHitClientSpace == spread_selection_active() &&
-           g_host.selHitDoc == g_host.doc.get() &&
-           g_host.selHitPrevDoc == g_host.contPrevDoc.get() &&
-           g_host.selHitNextDoc == g_host.contNextDoc.get() &&
-           g_host.selHitPrevH == g_host.contPrevHeight &&
-           g_host.selHitNextH == g_host.contNextHeight &&
-           g_host.selHitAnchor.x == g_host.selection.anchor.x &&
-           g_host.selHitAnchor.y == g_host.selection.anchor.y &&
-           g_host.selHitFocus.x == g_host.selection.focus.x &&
-           g_host.selHitFocus.y == g_host.selection.focus.y &&
-           g_host.selHitZoom == zoom &&
-           g_host.selHitScrollY == g_host.scroll_y &&
-           g_host.selHitOffsetX == g_host.offset_x_doc &&
-           g_host.selHitOffsetY == g_host.offset_y_doc &&
-           g_host.selHitLayoutW == layout_w / zoom;
+        g_host.active->container ? g_host.active->container->layout_width() : client_h);
+    return g_host.active->selHitValid &&
+           g_host.active->selHitClientSpace == spread_selection_active() &&
+           g_host.active->selHitDoc == g_host.active->doc.get() &&
+           g_host.active->selHitPrevDoc == g_host.active->contPrevDoc.get() &&
+           g_host.active->selHitNextDoc == g_host.active->contNextDoc.get() &&
+           g_host.active->selHitPrevH == g_host.active->contPrevHeight &&
+           g_host.active->selHitNextH == g_host.active->contNextHeight &&
+           g_host.active->selHitAnchor.x == g_host.active->selection.anchor.x &&
+           g_host.active->selHitAnchor.y == g_host.active->selection.anchor.y &&
+           g_host.active->selHitFocus.x == g_host.active->selection.focus.x &&
+           g_host.active->selHitFocus.y == g_host.active->selection.focus.y &&
+           g_host.active->selHitZoom == zoom &&
+           g_host.active->selHitScrollY == g_host.active->scroll_y &&
+           g_host.active->selHitOffsetX == g_host.active->offset_x_doc &&
+           g_host.active->selHitOffsetY == g_host.active->offset_y_doc &&
+           g_host.active->selHitLayoutW == layout_w / zoom;
 }
 } // namespace
 
 const std::vector<sel::Rect>& selection_hit_rects()
 {
-    if (selection_cache_key_current()) return g_host.selHitRects;
-    g_host.selHitRects.clear();
-    g_host.selHitValid = false;
-    if (!g_host.doc || !g_host.selection.valid || g_host.selection.empty())
-        return g_host.selHitRects;
-    const float zoom = g_host.zoom > 0.05f ? g_host.zoom : 1.0f;
+    if (selection_cache_key_current()) return g_host.active->selHitRects;
+    g_host.active->selHitRects.clear();
+    g_host.active->selHitValid = false;
+    if (!g_host.active->doc || !g_host.active->selection.valid || g_host.active->selection.empty())
+        return g_host.active->selHitRects;
+    const float zoom = g_host.active->zoom > 0.05f ? g_host.active->zoom : 1.0f;
     const int client_h = g_host.canvas
         ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
     const float layout_w = static_cast<float>(
-        g_host.container ? g_host.container->layout_width() : client_h);
+        g_host.active->container ? g_host.active->container->layout_width() : client_h);
     // 视口可见文档矩形（与 on_paint clip 同口径）。
-    const sel::Rect viewport{ 0.0f, g_host.scroll_y, layout_w / zoom,
+    const sel::Rect viewport{ 0.0f, g_host.active->scroll_y, layout_w / zoom,
                               static_cast<float>(client_h) / zoom };
     const auto clip_view = [&](const sel::Rect& r) -> sel::Rect {
         sel::Rect out;
@@ -291,7 +291,7 @@ const std::vector<sel::Rect>& selection_hit_rects()
     for (const BandSeg& seg : selection_band_segments()) {
         auto root = seg.doc ? seg.doc->root_render() : nullptr;
         if (!root) continue;
-        const sel::Range local = shift_range(g_host.selection, seg);
+        const sel::Range local = shift_range(g_host.active->selection, seg);
         std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
             [&](const std::shared_ptr<litehtml::render_item>& ri) {
             if (!ri) return;
@@ -309,33 +309,33 @@ const std::vector<sel::Rect>& selection_hit_rects()
                     hit.h *= seg.scale;
                     hit = clip_view(hit);
                 }
-                if (hit.valid) g_host.selHitRects.push_back(hit);
+                if (hit.valid) g_host.active->selHitRects.push_back(hit);
             }
             for (const auto& c : ri->children()) walk(c);
         };
         walk(root);
     }
-    g_host.selHitAnchor = g_host.selection.anchor;
-    g_host.selHitFocus = g_host.selection.focus;
-    g_host.selHitDoc = g_host.doc.get();
-    g_host.selHitPrevDoc = g_host.contPrevDoc.get();
-    g_host.selHitNextDoc = g_host.contNextDoc.get();
-    g_host.selHitPrevH = g_host.contPrevHeight;
-    g_host.selHitNextH = g_host.contNextHeight;
-    g_host.selHitZoom = zoom;
-    g_host.selHitScrollY = g_host.scroll_y;
-    g_host.selHitOffsetX = g_host.offset_x_doc;
-    g_host.selHitOffsetY = g_host.offset_y_doc;
-    g_host.selHitLayoutW = layout_w / zoom;
-    g_host.selHitClientSpace = spread_selection_active();
-    g_host.selHitValid = true;
-    return g_host.selHitRects;
+    g_host.active->selHitAnchor = g_host.active->selection.anchor;
+    g_host.active->selHitFocus = g_host.active->selection.focus;
+    g_host.active->selHitDoc = g_host.active->doc.get();
+    g_host.active->selHitPrevDoc = g_host.active->contPrevDoc.get();
+    g_host.active->selHitNextDoc = g_host.active->contNextDoc.get();
+    g_host.active->selHitPrevH = g_host.active->contPrevHeight;
+    g_host.active->selHitNextH = g_host.active->contNextHeight;
+    g_host.active->selHitZoom = zoom;
+    g_host.active->selHitScrollY = g_host.active->scroll_y;
+    g_host.active->selHitOffsetX = g_host.active->offset_x_doc;
+    g_host.active->selHitOffsetY = g_host.active->offset_y_doc;
+    g_host.active->selHitLayoutW = layout_w / zoom;
+    g_host.active->selHitClientSpace = spread_selection_active();
+    g_host.active->selHitValid = true;
+    return g_host.active->selHitRects;
 }
 
 void draw_selection_overlay()
 {
     // 常规帧：Skia 通道，矩形复用 P2 缓存；C2 用 doc_to_client 同口径换算。
-    if (!g_host.doc || !g_host.target) return;
+    if (!g_host.active->doc || !g_host.active->target) return;
     const auto& rects = selection_hit_rects();
     if (rects.empty()) return;
     const theme::ThemeTokens& tk = theme::current();
@@ -345,11 +345,11 @@ void draw_selection_overlay()
     for (const sel::Rect& hit : rects) {
         // C2：非 spread 时补 +offset_y_doc（与 doc->draw 同口径）；
         // C5/C6：spread 段命中矩形已经是客户区坐标（槽位反算时完成），不再二次变换。
-        const sel::Point scr = g_host.selHitClientSpace
+        const sel::Point scr = g_host.active->selHitClientSpace
             ? sel::Point{ hit.x, hit.y }
             : sel::doc_to_client(hit.x, hit.y, vm);
-        const float s = g_host.selHitClientSpace ? 1.0f : vm.zoom;
-        g_host.target->fill_rect(scr.x, scr.y, hit.w * s, hit.h * s, col);
+        const float s = g_host.active->selHitClientSpace ? 1.0f : vm.zoom;
+        g_host.active->target->fill_rect(scr.x, scr.y, hit.w * s, hit.h * s, col);
     }
 }
 
@@ -367,10 +367,10 @@ void blend_selection_highlight(wxImage& frame, float dsf)
     const int iw = frame.GetWidth(), ih = frame.GetHeight();
 
     for (const sel::Rect& hit : rects) {
-        const sel::Point tl = g_host.selHitClientSpace
+        const sel::Point tl = g_host.active->selHitClientSpace
             ? sel::Point{ hit.x, hit.y }
             : sel::doc_to_client(hit.x, hit.y, vm);
-        const float s = g_host.selHitClientSpace ? 1.0f : vm.zoom;
+        const float s = g_host.active->selHitClientSpace ? 1.0f : vm.zoom;
         int x0 = static_cast<int>(std::llround(tl.x * dsf));
         int y0 = static_cast<int>(std::llround(tl.y * dsf));
         int x1 = static_cast<int>(std::llround((tl.x + hit.w * s) * dsf));
@@ -417,8 +417,8 @@ litehtml::position absolute_ri_box(const std::shared_ptr<litehtml::render_item>&
 // 与高亮/复制口径一致（element::get_placement 只是局部盒，嵌套时选区错位）。
 litehtml::position absolute_box_for_element(const litehtml::element::ptr& el)
 {
-    if (!el || !g_host.doc) return litehtml::position{};
-    auto root = g_host.doc->root_render();
+    if (!el || !g_host.active->doc) return litehtml::position{};
+    auto root = g_host.active->doc->root_render();
     if (!root) return litehtml::position{};
     std::shared_ptr<litehtml::render_item> found;
     std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
@@ -439,14 +439,14 @@ litehtml::position absolute_box_for_element(const litehtml::element::ptr& el)
 static std::string djvu_zone_selection_text_in(litehtml::document* doc,
                                                int spine_idx, const sel::Range& range)
 {
-    if (!g_host.book || !g_host.book->is_paged()) return {};
+    if (!g_host.active->book || !g_host.active->book->is_paged()) return {};
     if (!doc || range.empty() || !range.valid) return {};
     auto root = doc->root_render();
     if (!root) return {};
 
     // 页页码：spine href "#page=N"（DjVuBook::build_package 生成，1 基）。
     int page_index = spine_idx;
-    const auto& spine = g_host.book->get_spine();
+    const auto& spine = g_host.active->book->get_spine();
     if (spine_idx >= 0 && spine_idx < static_cast<int>(spine.size())) {
         const std::string& href = spine[static_cast<size_t>(spine_idx)].href;
         if (href.rfind("#page=", 0) == 0) {
@@ -455,14 +455,14 @@ static std::string djvu_zone_selection_text_in(litehtml::document* doc,
         }
     }
     // P4：按页缓存归一化行（含字宽/words），复制时不再每次全量重建+排序+计数。
-    if (g_host.zoneBook != g_host.book.get() || g_host.zonePage != page_index) {
+    if (g_host.active->zoneBook != g_host.active->book.get() || g_host.active->zonePage != page_index) {
         std::vector<sel::PageTextLine> fresh;
-        if (!g_host.book->get_page_text_lines(page_index, fresh) || fresh.empty()) return {};
-        g_host.zoneLines = std::move(fresh);
-        g_host.zoneBook = g_host.book.get();
-        g_host.zonePage = page_index;
+        if (!g_host.active->book->get_page_text_lines(page_index, fresh) || fresh.empty()) return {};
+        g_host.active->zoneLines = std::move(fresh);
+        g_host.active->zoneBook = g_host.active->book.get();
+        g_host.active->zonePage = page_index;
     }
-    const std::vector<sel::PageTextLine>& lines = g_host.zoneLines;
+    const std::vector<sel::PageTextLine>& lines = g_host.active->zoneLines;
 
     // 页面位图 <img src="#page=N"> 的文档盒（与 draw_selection_overlay 同口径）。
     std::shared_ptr<litehtml::render_item> img_ri;
@@ -532,13 +532,13 @@ static std::string selection_text_in(const BandSeg& seg, const sel::Range& local
 // ---- moved from wx_portable_host.cpp line 2676 ----
 std::string extract_selection_text()
 {
-    if (!g_host.doc || g_host.selection.empty() || !g_host.selection.valid) return {};
+    if (!g_host.active->doc || g_host.active->selection.empty() || !g_host.active->selection.valid) return {};
     // C4：章带模式——按段映射选区、逐段提取、按阅读序（prev→cur→next）合并。
     const auto band = selection_band_segments();
     if (band.size() > 1) {
         std::string out;
         for (const BandSeg& seg : band) {
-            const sel::Range local = shift_range(g_host.selection, seg);
+            const sel::Range local = shift_range(g_host.active->selection, seg);
             std::string part = selection_text_in(seg, local);
             if (part.empty()) continue;
             if (!out.empty()) out += "\n";
@@ -548,8 +548,8 @@ std::string extract_selection_text()
     }
     // 单 doc 路径（行为与批次 1 一致）。
     return selection_text_in(band.empty()
-        ? BandSeg{ g_host.doc.get(), 0.0f, 0.0f, 1.0f, g_host.doc_h, g_host.cur_spine }
-        : band.front(), g_host.selection);
+        ? BandSeg{ g_host.active->doc.get(), 0.0f, 0.0f, 1.0f, g_host.active->doc_h, g_host.active->cur_spine }
+        : band.front(), g_host.active->selection);
 }
 
 // ---- moved from wx_portable_host.cpp line 2708 ----
@@ -557,7 +557,7 @@ void copy_selection_impl()
 {
     const std::string text = extract_selection_text();
     if (text.empty()) return;
-    g_host.copiedText = text;
+    g_host.active->copiedText = text;
     if (wxTheClipboard->Open()) {
         wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
         wxTheClipboard->Close();
@@ -577,17 +577,17 @@ int pg_viewport_h() {
 
 // D3/§5.6：分页可见文档高（文档 px）= 物理视口红高 / zoom，与连续模式 vh_doc 同口径。
 float pg_viewport_h_doc() {
-    return pgmath::view_h_doc(static_cast<float>(pg_viewport_h()), g_host.zoom);
+    return pgmath::view_h_doc(static_cast<float>(pg_viewport_h()), g_host.active->zoom);
 }
 
 // ---- moved from wx_portable_host.cpp line 2727 ----
 int pg_page_count() {
-    return pgmath::page_count(g_host.doc_h, pg_viewport_h_doc());
+    return pgmath::page_count(g_host.active->doc_h, pg_viewport_h_doc());
 }
 
 // ---- moved from wx_portable_host.cpp line 2731 ----
 int pg_current_page() {
-    return pgmath::page_for(g_host.scroll_y, pg_viewport_h_doc(), pg_page_count());
+    return pgmath::page_for(g_host.active->scroll_y, pg_viewport_h_doc(), pg_page_count());
 }
 
 // ---- moved from wx_portable_host.cpp line 2735 ----
@@ -597,10 +597,10 @@ void pg_goto_page(int n) {
     invalidate_hover_cache();
     const float vh = pg_viewport_h_doc();
     n = std::clamp(n, 0, pg_page_count() - 1);
-    g_host.scroll_y = pgmath::page_top(n, vh, g_host.doc_h);
+    g_host.active->scroll_y = pgmath::page_top(n, vh, g_host.active->doc_h);
     if (g_recorder) {
-        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
     g_host.canvas->Refresh(false);
     sync_nav();
@@ -680,10 +680,10 @@ void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
 
     std::string preview;
     const size_t h = href.find('#');
-    if (h != std::string::npos && g_host.doc) {
+    if (h != std::string::npos && g_host.active->doc) {
         const std::string id = href.substr(h + 1);
         if (!id.empty()) {
-            if (auto target = g_host.doc->root()->select_one(("#" + id).c_str())) {
+            if (auto target = g_host.active->doc->root()->select_one(("#" + id).c_str())) {
                 std::string t;
                 target->get_text(t);
                 preview = tip_normalize_ws(t);
@@ -702,12 +702,12 @@ void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
 // ---- moved from wx_portable_host.cpp line 3356 ----
 void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
 {
-    if (!g_cfg.enableHoverPreview || !el || !g_host.container) return;
+    if (!g_cfg.enableHoverPreview || !el || !g_host.active->container) return;
     const char* srcC = el->get_attr("src");
     if (!srcC || !*srcC) return;
     const std::string src = srcC;
-    const std::string key = g_host.container->current_base_url() + "|" + src;
-    const auto& imgs = g_host.container->images();
+    const std::string key = g_host.active->container->current_base_url() + "|" + src;
+    const auto& imgs = g_host.active->container->images();
     auto it = imgs.find(key);
     if (it == imgs.end()) {
         for (const auto& kv : imgs) {
@@ -717,7 +717,7 @@ void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
     }
     if (it == imgs.end()) return;
     if (it->second.rgba.empty()) {
-        (void)g_host.container->ensure_image_full(it->first);   // 头信息条目按需取像素
+        (void)g_host.active->container->ensure_image_full(it->first);   // 头信息条目按需取像素
     }
     const auto& im = it->second;
     if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) return;

@@ -1382,7 +1382,7 @@ void show_stats_dialog(int initialPage)
     chapList->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("stats.chapter.col.frag", "会话段数"))),
                            wxLIST_FORMAT_LEFT, 100);
     {
-        const std::string bookPath = g_host.book ? g_host.book->get_book_path() : std::string();
+        const std::string bookPath = g_host.active->book ? g_host.active->book->get_book_path() : std::string();
         const std::vector<chapter_stats::ChapterDuration> chapters =
             chapter_stats::load_for_book(resolve_data_dir(), bookPath);
         if (chapters.empty()) {
@@ -1486,14 +1486,14 @@ void show_stats_dialog(int initialPage)
 // ---- moved from wx_portable_host.cpp line 5585 ----
 void show_image_dialog()
 {
-    if (!g_host.container) { wxMessageBox(tr_label("image.empty"), tr_label("image.title")); return; }
-    const auto& imgs = g_host.container->images();
+    if (!g_host.active->container) { wxMessageBox(tr_label("image.empty"), tr_label("image.title")); return; }
+    const auto& imgs = g_host.active->container->images();
     if (imgs.empty()) { set_status_text(std::string(lang::tr("image.empty"))); return; }
 
     std::vector<std::string> keys;
     for (const auto& kv : imgs) keys.push_back(kv.first);
-    g_host.imageKeys = std::move(keys);
-    g_host.imageIndex = -1;
+    g_host.active->imageKeys = std::move(keys);
+    g_host.active->imageIndex = -1;
 
     g_host.imageDlg = new wxDialog(parent_frame(), wxID_ANY, tr_label("image.title"),
         wxDefaultPosition, wxSize(640, 480));
@@ -1525,17 +1525,17 @@ void show_image_dialog()
     g_host.imageDlg->SetSizer(root);
 
     auto decode_at = [&](int idx) -> bool {
-        if (idx < 0 || idx >= static_cast<int>(g_host.imageKeys.size())) return false;
-        const auto it = imgs.find(g_host.imageKeys[idx]);
+        if (idx < 0 || idx >= static_cast<int>(g_host.active->imageKeys.size())) return false;
+        const auto it = imgs.find(g_host.active->imageKeys[idx]);
         if (it == imgs.end()) return false;
         if (it->second.rgba.empty()) {
-            (void)g_host.container->ensure_image_full(g_host.imageKeys[idx]);
+            (void)g_host.active->container->ensure_image_full(g_host.active->imageKeys[idx]);
         }
         const auto& src = it->second;
         if (src.w <= 0 || src.h <= 0 || src.rgba.empty()) return false;
         // P2-5/L8：单遍 RGBA→wxImage（RGB+Alpha 同循环），替代原先两遍全分辨率循环。
         g_host.image = host_image::rgba_to_wx_image(src.rgba.data(), src.w, src.h);
-        g_host.imageIndex = idx;
+        g_host.active->imageIndex = idx;
         return true;
     };
 
@@ -1559,9 +1559,9 @@ void show_image_dialog()
             std::snprintf(pct, sizeof(pct), "%s", t.c_str());
             g_host.imgZoomLabel->SetLabel(wxString::FromUTF8(pct));
         }
-        if (g_host.imgPrev) g_host.imgPrev->Enable(g_host.imageIndex > 0);
+        if (g_host.imgPrev) g_host.imgPrev->Enable(g_host.active->imageIndex > 0);
         if (g_host.imgNext)
-            g_host.imgNext->Enable(g_host.imageIndex < static_cast<int>(g_host.imageKeys.size()) - 1);
+            g_host.imgNext->Enable(g_host.active->imageIndex < static_cast<int>(g_host.active->imageKeys.size()) - 1);
     };
 
     auto load_at = [&](int idx) {
@@ -1572,8 +1572,8 @@ void show_image_dialog()
         repaint_image();
     };
 
-    g_host.imgPrev->Bind(wxEVT_BUTTON, [load_at](wxCommandEvent&) { load_at(g_host.imageIndex - 1); });
-    g_host.imgNext->Bind(wxEVT_BUTTON, [load_at](wxCommandEvent&) { load_at(g_host.imageIndex + 1); });
+    g_host.imgPrev->Bind(wxEVT_BUTTON, [load_at](wxCommandEvent&) { load_at(g_host.active->imageIndex - 1); });
+    g_host.imgNext->Bind(wxEVT_BUTTON, [load_at](wxCommandEvent&) { load_at(g_host.active->imageIndex + 1); });
     btnActual->Bind(wxEVT_BUTTON, [repaint_image](wxCommandEvent&) {
         g_host.imageZoom = 1.0; repaint_image();
     });
@@ -1614,8 +1614,8 @@ void show_image_dialog()
     g_host.imageBmp = nullptr;
     g_host.imgPrev = g_host.imgNext = nullptr;
     g_host.imgZoomLabel = nullptr;
-    g_host.imageKeys.clear();
-    g_host.imageIndex = -1;
+    g_host.active->imageKeys.clear();
+    g_host.active->imageIndex = -1;
 }
 
 } // namespace ui_portable

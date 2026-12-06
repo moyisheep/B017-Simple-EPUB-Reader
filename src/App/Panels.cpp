@@ -1239,7 +1239,7 @@ void show_about_page()
 void show_book_info_page()
 {
     BookFormatInfo info;
-    if (g_host.book) info = g_host.book->format_info();  // 空态由模板安全渲染
+    if (g_host.active->book) info = g_host.active->book->format_info();  // 空态由模板安全渲染
 
     HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("ui.bookinfo.title")));
     if (!panel) return;

@@ -61,16 +61,16 @@ void run_find_impl()
     if (!g_host.findText || !g_host.findHits) return;
     if (g_host.fbsModeFull) { start_fullbook_impl(); return; }
     const std::string q = to_lower(std::string(g_host.findText->GetValue().utf8_str()));
-    g_host.hitOffsets.clear();
+    g_host.active->hitOffsets.clear();
     g_host.findHits->Clear();
-    g_host.findSel = -1;
+    g_host.active->findSel = -1;
     if (q.empty()) return;
 
     std::string chap;
-    if (g_host.book) chap = g_host.book->get_chapter_name_by_id(g_host.cur_spine);
-    if (chap.empty()) chap = "Chapter " + std::to_string(g_host.cur_spine + 1);
+    if (g_host.active->book) chap = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
+    if (chap.empty()) chap = "Chapter " + std::to_string(g_host.active->cur_spine + 1);
 
-    const std::string plain = g_host.chapterPlain;
+    const std::string plain = g_host.active->chapterPlain;
     const std::string hay = to_lower(plain);
     std::vector<FindHit> hits;
     std::vector<size_t> offsets;
@@ -88,10 +88,10 @@ void run_find_impl()
         hits.push_back(std::move(h));
         pos += q.size();
     }
-    g_host.hitOffsets = std::move(offsets);
-    g_host.findHits->SetHits(std::move(hits), g_host.hitOffsets);
-    if (!g_host.hitOffsets.empty()) {
-        g_host.findSel = 0;
+    g_host.active->hitOffsets = std::move(offsets);
+    g_host.findHits->SetHits(std::move(hits), g_host.active->hitOffsets);
+    if (!g_host.active->hitOffsets.empty()) {
+        g_host.active->findSel = 0;
         g_host.findHits->SetSelection(0);
         jump_to_hit_impl();
     }
@@ -102,11 +102,11 @@ void run_find_impl()
 void refresh_find_state()
 {
     if (!g_host.findHits) return;
-    const int n = static_cast<int>(g_host.hitOffsets.size());
+    const int n = static_cast<int>(g_host.active->hitOffsets.size());
     if (g_host.findCount) {
         if (n > 0) {
             const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
-            g_host.findCount->SetLabel(wxString::Format(fmt, g_host.findSel + 1, n));
+            g_host.findCount->SetLabel(wxString::Format(fmt, g_host.active->findSel + 1, n));
         } else {
             g_host.findCount->SetLabel(wxEmptyString);
         }
@@ -116,27 +116,27 @@ void refresh_find_state()
 // ---- moved from wx_portable_host.cpp line 3498 ----
 void jump_to_hit_impl()
 {
-    if (!g_host.findHits || g_host.hitOffsets.empty()) return;
+    if (!g_host.findHits || g_host.active->hitOffsets.empty()) return;
     const int sel = g_host.findHits->GetSelection();
     if (sel < 0) return;
-    g_host.findSel = sel;
-    const size_t off = g_host.hitOffsets[sel];
-    const size_t total = std::max<size_t>(1, g_host.chapterPlain.size());
+    g_host.active->findSel = sel;
+    const size_t off = g_host.active->hitOffsets[sel];
+    const size_t total = std::max<size_t>(1, g_host.active->chapterPlain.size());
     const float ratio = static_cast<float>(off) / static_cast<float>(total);
     const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
-    g_host.scroll_y = std::clamp(ratio * g_host.doc_h, 0.0f,
-        std::max(0.0f, g_host.doc_h - vh));
+    g_host.active->scroll_y = std::clamp(ratio * g_host.active->doc_h, 0.0f,
+        std::max(0.0f, g_host.active->doc_h - vh));
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
 // ---- moved from wx_portable_host.cpp line 3513 ----
 void find_next_impl(bool forward)
 {
-    if (g_host.hitOffsets.empty()) { run_find_impl(); return; }
-    const int n = static_cast<int>(g_host.hitOffsets.size());
-    int next = g_host.findSel;
+    if (g_host.active->hitOffsets.empty()) { run_find_impl(); return; }
+    const int n = static_cast<int>(g_host.active->hitOffsets.size());
+    int next = g_host.active->findSel;
     next = forward ? (next + 1) % n : (next - 1 + n) % n;
-    g_host.findSel = next;
+    g_host.active->findSel = next;
     g_host.findHits->SetSelection(next);
     jump_to_hit_impl();
     refresh_find_state();
@@ -230,7 +230,7 @@ void cancel_fullbook_impl()
     if (g_host.findHits) g_host.findHits->Clear();
     if (g_host.fbsProgress) g_host.fbsProgress->SetLabel(wxEmptyString);
     if (g_host.fbsCancel) g_host.fbsCancel->Hide();
-    g_host.pendingHit = false;
+    g_host.active->pendingHit = false;
 }
 
 // ---- moved from wx_portable_host.cpp line 3598 ----
@@ -238,7 +238,7 @@ void start_fullbook_impl()
 {
     if (!g_host.findText) return;
     cancel_fullbook_impl();
-    if (!g_host.book) { refresh_find_state(); return; }
+    if (!g_host.active->book) { refresh_find_state(); return; }
 
     const std::string q = std::string(g_host.findText->GetValue().utf8_str());
     if (q.empty()) { refresh_find_state(); return; }
@@ -247,7 +247,7 @@ void start_fullbook_impl()
     // 取消/换书路径先 join，保证 clear/析构不与扫描并发。
     auto session = std::make_shared<FbsSession>();
     session->query = q;
-    session->scanBook = g_host.book;
+    session->scanBook = g_host.active->book;
     g_host.fbsSession = session;
 
     if (g_host.fbsCancel) g_host.fbsCancel->Show();
@@ -263,22 +263,22 @@ void jump_fullbook_hit_impl(int sel)
     if (sel < 0 || sel >= static_cast<int>(g_host.fbsHits.size())) return;
     const fbs::Hit& h = g_host.fbsHits[sel];
     if (h.spine < 0) return;
-    if (g_host.cur_spine != h.spine) {
+    if (g_host.active->cur_spine != h.spine) {
         // 跨章跳转：切章后由 render_current_chapter 按 pendingHit 偏移定位。
-        g_host.cur_spine = h.spine;
-        g_host.scroll_y = 0.0f;
-        g_host.pendingHit = true;
-        g_host.pendingHitOffset = h.chapter_offset;
+        g_host.active->cur_spine = h.spine;
+        g_host.active->scroll_y = 0.0f;
+        g_host.active->pendingHit = true;
+        g_host.active->pendingHitOffset = h.chapter_offset;
         render_current_chapter();
     } else {
-        g_host.pendingHit = false;
-        const size_t total = std::max<size_t>(1, g_host.chapterPlain.size());
+        g_host.active->pendingHit = false;
+        const size_t total = std::max<size_t>(1, g_host.active->chapterPlain.size());
         const size_t off = std::min(h.chapter_offset, total - 1);
         const float ratio = static_cast<float>(off) / static_cast<float>(total);
         const int vh = g_host.canvas
             ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
-        g_host.scroll_y = std::clamp(ratio * g_host.doc_h, 0.0f,
-            std::max(0.0f, g_host.doc_h - vh));
+        g_host.active->scroll_y = std::clamp(ratio * g_host.active->doc_h, 0.0f,
+            std::max(0.0f, g_host.active->doc_h - vh));
         if (g_host.canvas) g_host.canvas->Refresh(false);
     }
 }

@@ -475,10 +475,10 @@ public:
             [](bool) { },                                           // enable_choose_font
             [] {                                                    // autoscroll_pause_toggle（F8 暂停但保留速度）
                 if (g_cfg.autoscroll_px <= 0) return;               // 滚屏未开启时暂停无意义
-                if (ui_portable::g_host.autoScroll.manual_paused())
-                    ui_portable::g_host.autoScroll.resume();
+                if (ui_portable::g_host.active->autoScroll.manual_paused())
+                    ui_portable::g_host.active->autoScroll.resume();
                 else
-                    ui_portable::g_host.autoScroll.pause();
+                    ui_portable::g_host.active->autoScroll.pause();
                 ui_portable::autoscroll_sync();
             },
         });
@@ -716,7 +716,7 @@ private:
         check(IDM_PORT_PAGEMODE, g_cfg.page_mode == 1);
         // F8 自动滚屏 / 漫画 RTL·适宽（g_cfg 持久态）。
         check(IDM_PORT_AUTOSCROLL, g_cfg.autoscroll_px > 0);
-        check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.autoScroll.manual_paused());
+        check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.active->autoScroll.manual_paused());
         check(IDM_PORT_COMIC_RTL, g_cfg.comic_rtl);
         check(IDM_PORT_COMIC_FIT, g_cfg.comic_fit_width);
         // D7 排版二级子菜单：段距 / 缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。

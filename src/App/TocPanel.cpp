@@ -53,9 +53,9 @@ void toc_lazy_append(int ni) {
                                     -1, -1,
                                     new TocItemData(n.spine, n.key, n.href, n.toc_index, ni, false));
     if (n.spine >= 0) {
-        if (static_cast<int>(g_host.tocBySpine.size()) <= n.spine)
-            g_host.tocBySpine.resize(static_cast<size_t>(n.spine) + 1);
-        g_host.tocBySpine[static_cast<size_t>(n.spine)] = n.item;
+        if (static_cast<int>(g_host.active->tocBySpine.size()) <= n.spine)
+            g_host.active->tocBySpine.resize(static_cast<size_t>(n.spine) + 1);
+        g_host.active->tocBySpine[static_cast<size_t>(n.spine)] = n.item;
     }
     if (!n.children.empty()) {
         g_host.toc->AppendItem(n.item, wxString(), -1, -1,
@@ -162,7 +162,7 @@ void toggle_toc(bool show) {
 
 // ---- moved from wx_portable_host.cpp line 4608 ----
 void apply_toc_visibility() {
-    const bool inBook = g_host.book != nullptr;
+    const bool inBook = g_host.active->book != nullptr;
     toggle_toc(inBook && g_cfg.displayTOC);
     if (g_host.vscroll) g_host.vscroll->Show(inBook && g_cfg.displayScrollBar);
 }

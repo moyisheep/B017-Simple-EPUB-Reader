@@ -15,6 +15,13 @@ namespace ui_portable {
 // 跨模块共享定义，extern 声明见 host_internal.h）。
 HostState g_host;
 
+// 方案 A：per-tab 阅读状态兼容层——active 兜底指向 defaultTab。
+// 标签切换时 TabsController 把 active 重指到对应 TabState。
+static const bool s_hostActiveInit = [] {
+    g_host.active = &g_host.defaultTab;
+    return true;
+}();
+
 // ---- moved from wx_portable_host.cpp line 116 ----
 bool night_remap_on() { return g_cfg.night_mode != 0; }
 
@@ -282,13 +289,13 @@ void set_status_text(const std::string& utf8)
 void snapshot_save_active()
 {
     if (g_host.activeTab >= 0 && g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
-        g_host.tabScroll[g_host.activeTab] = g_host.scroll_y;
-        g_host.tabSpine[g_host.activeTab] = g_host.cur_spine;
+        g_host.tabScroll[g_host.activeTab] = g_host.active->scroll_y;
+        g_host.tabSpine[g_host.activeTab] = g_host.active->cur_spine;
         g_host.tabPosKnown.insert(g_host.tabPaths[static_cast<size_t>(g_host.activeTab)]);
     }
     if (g_recorder && g_recorder->m_book_record.id >= 0) {
-        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
 }
 
@@ -308,12 +315,12 @@ void update_anchor_record()
     if (!g_recorder) return;
     auto& rec = g_recorder->m_book_record;
     const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
-    const float avail = std::max(0.0f, g_host.doc_h - static_cast<float>(vh));
-    float ratio = avail > 1.0f ? g_host.scroll_y / avail : 0.0f;
+    const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
+    float ratio = avail > 1.0f ? g_host.active->scroll_y / avail : 0.0f;
     ratio = std::clamp(ratio, 0.0f, 1.0f);
     rec.anchorRatio = ratio;
 
-    const std::string& plain = g_host.chapterPlain;
+    const std::string& plain = g_host.active->chapterPlain;
     std::string snippet;
     if (!plain.empty()) {
         const size_t center = std::min(plain.size() - 1,
@@ -334,33 +341,33 @@ void update_anchor_record()
 // ---- moved from wx_portable_host.cpp line 2359 ----
 void apply_pending_anchor()
 {
-    if (!g_host.pendingAnchor) return;
-    g_host.pendingAnchor = false;
-    if (!g_host.book) return;
+    if (!g_host.active->pendingAnchor) return;
+    g_host.active->pendingAnchor = false;
+    if (!g_host.active->book) return;
     const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
-    const float avail = std::max(0.0f, g_host.doc_h - static_cast<float>(vh));
+    const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
     if (avail <= 1.0f) return;
 
     float ratio = -1.0f;
     // 一级：片段回搜命中且指纹相符 → 按字符占比重定位。
-    if (!g_host.pendingSnippet.empty() && !g_host.chapterPlain.empty()) {
-        const auto pos = g_host.chapterPlain.find(g_host.pendingSnippet);
+    if (!g_host.active->pendingSnippet.empty() && !g_host.active->chapterPlain.empty()) {
+        const auto pos = g_host.active->chapterPlain.find(g_host.active->pendingSnippet);
         if (pos != std::string::npos) {
-            const std::string fp = blade16(g_host.pendingSnippet);
-            if (g_host.pendingFingerprint.empty() || fp == g_host.pendingFingerprint) {
+            const std::string fp = blade16(g_host.active->pendingSnippet);
+            if (g_host.active->pendingFingerprint.empty() || fp == g_host.active->pendingFingerprint) {
                 ratio = static_cast<float>(pos) /
-                        static_cast<float>(g_host.chapterPlain.size());
+                        static_cast<float>(g_host.active->chapterPlain.size());
             }
         }
     }
     // 二级：保存的章内比例。
-    if (ratio < 0.0f && g_host.pendingRatio >= 0.0f) ratio = g_host.pendingRatio;
+    if (ratio < 0.0f && g_host.active->pendingRatio >= 0.0f) ratio = g_host.active->pendingRatio;
     // 三级：旧像素偏移折算比例（兼容老库）。
     if (ratio < 0.0f)
-        ratio = avail > 0.0f ? static_cast<float>(g_host.pendingLastOffset) / avail : 0.0f;
+        ratio = avail > 0.0f ? static_cast<float>(g_host.active->pendingLastOffset) / avail : 0.0f;
 
     ratio = std::clamp(ratio, 0.0f, 1.0f);
-    g_host.scroll_y = ratio * avail;
+    g_host.active->scroll_y = ratio * avail;
 }
 
 // run_timer_guarded 是函数模板，定义已移入 host_internal.h（跨 TU 实例化要求）。
@@ -388,14 +395,14 @@ void on_record_tick()
 
     snapshot_save_active();   // 标签位置内存快照（内含记录内存字段更新）
 
-    if (g_recorder && g_recorder->m_book_record.id >= 0 && g_host.book) {
-        g_recorder->m_book_record.lastSpineId = g_host.cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.scroll_y);
+    if (g_recorder && g_recorder->m_book_record.id >= 0 && g_host.active->book) {
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
         update_anchor_record();
         if (counted) {
             const std::string chapter =
-                g_host.book->get_chapter_name_by_id(g_host.cur_spine);
-            g_recorder->accumulateTick(g_host.cur_spine, chapter, elapsed);
+                g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
+            g_recorder->accumulateTick(g_host.active->cur_spine, chapter, elapsed);
         }
     }
 
@@ -435,7 +442,7 @@ void on_record_tick()
     {
         static std::string s_lastMruPath;
         std::string curPath;
-        if (g_host.book) curPath = g_host.book->get_book_path();
+        if (g_host.active->book) curPath = g_host.active->book->get_book_path();
         if (!curPath.empty() && curPath != s_lastMruPath) {
             s_lastMruPath = curPath;
             mru_store::push(g_cfg.mru, curPath, g_cfg.mru_max);
