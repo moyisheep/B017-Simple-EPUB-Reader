@@ -3261,7 +3261,7 @@ void reading_set_layout_mode(int mode) {
     if (g_host.active->viewPrefs.layout_mode == mode) return;
     g_host.active->viewPrefs.layout_mode = mode;
     g_host.active->viewPrefs.sync_derived();
-    g_host.active->viewPrefs.save();
+    // A3：per-tab 内存快照，落盘延迟（防全局 [reading_view] 串标签）
     g_cfg.reading_two_page = g_host.active->viewPrefs.two_page;   // 镜像进 g_cfg：save_global 不回退本节
     g_cfg.reading_layout_mode = g_host.active->viewPrefs.layout_mode;
     g_host.active->spreadIndex = 0;   // 模式切换重置 spread 定位（§2.4 收尾，与旧 toggle 同口径）
@@ -3275,7 +3275,8 @@ void reading_set_continuous(bool on) {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     if (g_host.active->viewPrefs.continuous == on) return;
     g_host.active->viewPrefs.continuous = on;
-    g_host.active->viewPrefs.save();
+    // A3：per-tab 模式下 save() 写全局 [reading_view] 会串标签——只保留内存
+    // 快照（TabState.viewPrefs），落盘延迟到关标签/退出（snapshot_save_active）。
     g_cfg.reading_continuous = on;
     g_cfg.page_mode = on ? 0 : 1;   // 既有 pg_*/scroll 链路镜像
     g_host.active->scroll_y = 0.0f;
@@ -3299,7 +3300,7 @@ void reading_toggle_two_page() {
 void reading_toggle_vertical() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     g_host.active->viewPrefs.vertical = !g_host.active->viewPrefs.vertical;
-    g_host.active->viewPrefs.save();
+    // A3：per-tab 内存快照，落盘延迟
     g_cfg.reading_vertical = g_host.active->viewPrefs.vertical;   // 镜像进 g_cfg：save_global 不回退本节
     g_host.active->scroll_y = 0.0f;
     g_host.active->verticalScrollX = 0.0f;
@@ -3315,7 +3316,7 @@ void reading_toggle_vertical() {
 void reading_toggle_fxl_dual() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     g_host.active->viewPrefs.fxl_dual = !g_host.active->viewPrefs.fxl_dual;
-    g_host.active->viewPrefs.save();
+    // A3：per-tab 内存快照，落盘延迟
     g_cfg.reading_fxl_dual = g_host.active->viewPrefs.fxl_dual;   // 镜像进 g_cfg：save_global 不回退本节
     render_current_chapter();
 }

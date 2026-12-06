@@ -376,6 +376,37 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     const std::string& path = job->path;
     obs::crumb("book", (job->cached ? "warm " : "parsed ") +
                std::to_string(b->get_spine().size()) + " chapters");
+    // A3：开书结果落到「该路径对应的标签」的 TabState，而非当前 active——
+    // 异步开书期间用户可能已切标签，active 已指向别的书。先按路径定位标签
+    // 并重指 active/预排版池，再走后续登记/排版（与 tabs_switch 同口径）。
+    {
+        int targetTab = -1;
+        for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
+            if (g_host.tabPaths[i] == path) { targetTab = static_cast<int>(i); break; }
+        if (targetTab < 0 && static_cast<int>(g_host.tabPaths.size()) < 8) {
+            // 尚未登记（首本/命令行开书）：下方登记块会补建；此处先确保池存在。
+        }
+        if (targetTab >= 0) {
+            while (static_cast<int>(g_host.tabStates.size()) <= targetTab)
+                g_host.tabStates.push_back(std::make_unique<TabState>());
+            g_host.active = g_host.tabStates[static_cast<size_t>(targetTab)].get();
+            rebind_pl_globals(pl_pool_for(targetTab));
+            // A3：未加载标签强制重载阅读偏好（防 defaultTab/旧标签内存快照串给新书）；
+            // 已加载标签保留其快照并重镜像 g_cfg。
+            if (targetTab < static_cast<int>(g_host.tabLoaded.size()) &&
+                !g_host.tabLoaded[targetTab]) {
+                g_host.active->viewPrefsLoaded = false;
+            } else if (g_host.active->viewPrefsLoaded) {
+                const auto& vp = g_host.active->viewPrefs;
+                g_cfg.reading_layout_mode = vp.layout_mode;
+                g_cfg.reading_two_page = vp.two_page;
+                g_cfg.reading_vertical = vp.vertical;
+                g_cfg.reading_fxl_dual = vp.fxl_dual;
+                g_cfg.reading_continuous = vp.continuous;
+                g_cfg.page_mode = vp.continuous ? 0 : 1;
+            }
+        }
+    }
     g_host.active->lastError.clear();
     g_host.active->lastErrorKind = 0;
     g_host.active->homeActive = false;
@@ -417,6 +448,12 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             if (existing < static_cast<int>(g_host.tabStates.size()))
                 g_host.active = g_host.tabStates[static_cast<size_t>(existing)].get();
             rebind_pl_globals(pl_pool_for(existing));
+            // A3：新标签强制重载阅读偏好（defaultTab 的内存快照不得串给新书）；
+            // 已加载标签保留其快照（tab_state_activate 已重镜像）。
+            if (existing >= 0 && existing < static_cast<int>(g_host.tabLoaded.size()) &&
+                !g_host.tabLoaded[existing] && g_host.active) {
+                g_host.active->viewPrefsLoaded = false;
+            }
         }
         if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
         {

@@ -17,11 +17,33 @@ static void tab_state_ensure(int idx) {
     while (static_cast<int>(g_host.tabStates.size()) <= idx)
         g_host.tabStates.push_back(std::make_unique<TabState>());
 }
+
+// 方案 A3：per-book 阅读设置快照随标签存取。viewPrefs 已迁 TabState（每标签
+// 一份），但 g_cfg 的镜像键（reading_continuous/page_mode/layout_mode 等）是
+// 全局的——切标签时若不重镜像，pg_*/scroll 链路会沿用上一标签的模式。
+static void tab_mirror_reading_cfg() {
+    if (!g_host.active) return;
+    if (!g_host.active->viewPrefsLoaded) return;
+    const auto& vp = g_host.active->viewPrefs;
+    g_cfg.reading_layout_mode = vp.layout_mode;
+    g_cfg.reading_two_page = vp.two_page;
+    g_cfg.reading_vertical = vp.vertical;
+    g_cfg.reading_fxl_dual = vp.fxl_dual;
+    g_cfg.reading_continuous = vp.continuous;
+    g_cfg.page_mode = vp.continuous ? 0 : 1;
+}
+
 static void tab_state_activate(int idx) {
     TabState* ts = tab_state_at(idx);
     g_host.active = ts ? ts : &g_host.defaultTab;
     // A2：预排版池随标签切换（旧池状态保存，新池载入全局镜像）。
     rebind_pl_globals(pl_pool_for(ts ? idx : -1));
+    // A3：阅读模式随标签恢复。viewPrefs.save() 写全局 [reading_view] 节，
+    // 后开标签会覆盖先开标签的落盘值——未加载的标签强制重载会读到别人的模式。
+    // 已加载标签直接用其 TabState 内存快照重镜像 g_cfg，不重读磁盘。
+    if (g_host.active->viewPrefsLoaded) {
+        tab_mirror_reading_cfg();
+    }
 }
 
 void tabs_rebuild_impl(const std::vector<std::string>& paths) {
@@ -68,6 +90,7 @@ int tabs_add_instance_impl(const std::string& p) {
 bool tabs_switch_impl(int idx) {
         if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return false;
         try {
+            // A3：先落盘旧标签的阅读偏好（snapshot 内 viewPrefs.save），再切池/重指。
             snapshot_save_active();
             if (g_recorder) g_recorder->flushAsync();
             // 方案 A：切标签=重指 active 到该标签的 TabState。
@@ -95,6 +118,7 @@ bool tabs_switch_impl(int idx) {
                 // 位置快照恢复（tabScroll/tabSpine 与 TabState 内 scroll_y 同源）。
                 g_host.active->cur_spine = g_host.tabSpine[idx];
                 g_host.active->scroll_y = g_host.tabScroll[idx];
+                tab_mirror_reading_cfg();   // A3：阅读模式镜像随标签恢复
                 invalidate_base_frame();
                 invalidate_hover_cache();
                 if (g_host.canvas) g_host.canvas->Refresh(false);

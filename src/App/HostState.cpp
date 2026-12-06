@@ -293,6 +293,11 @@ void snapshot_save_active()
         g_host.tabSpine[g_host.activeTab] = g_host.active->cur_spine;
         g_host.tabPosKnown.insert(g_host.tabPaths[static_cast<size_t>(g_host.activeTab)]);
     }
+    // A3：当前标签的阅读偏好落盘（per-tab 内存快照 → 全局 [reading_view]）。
+    // 只落当前活跃标签：切标签时旧标签的模式已在此前 tick/切换时落盘，
+    // 新标签重载磁盘会读到最近活跃值（首次开书默认），之后各标签内存独立。
+    if (g_host.active && g_host.active->viewPrefsLoaded)
+        g_host.active->viewPrefs.save();
     if (g_recorder && g_recorder->m_book_record.id >= 0) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
