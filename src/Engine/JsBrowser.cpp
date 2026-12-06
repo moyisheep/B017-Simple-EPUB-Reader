@@ -79,6 +79,12 @@ bool is_void_tag(const std::string& t) {
 }
 
 struct Engine;
+// <style> 原文按文档顺序回填（el_style 树内取不到 CSS 文本，见 serialize_node）。
+// 仅在 UI 线程序列化重建时使用；worker 不序列化，无跨线程共享。
+const std::vector<std::string>* style_src = nullptr;
+size_t style_idx = 0;
+std::vector<std::string> extract_style_blocks(const std::string& html);
+
 void serialize_node(const ptr& el, std::string& out);
 
 void serialize_children(const ptr& el, std::string& out) {
@@ -99,6 +105,20 @@ void serialize_node(const ptr& el, std::string& out) {
     if (!tagC || !*tagC) return;
     const std::string tag = lower(tagC);
     if (tag == "script") return;   // 已执行，不进入重建文档
+    if (tag == "style") {
+        // el_style 把文本存在私有 m_children（children() 恒空、get_text 基类空实现），
+        // litehtml 树内取不到 CSS 文本；从原始 HTML 按序回填第 N 个 <style> 块原文，
+        // 既保内容又不做 HTML 转义（esc_text 会转义 `>`，破坏子选择器）。
+        if (style_src && style_idx < style_src->size()) {
+            out += "<style>";
+            out += (*style_src)[style_idx];
+            out += "</style>";
+        } else {
+            out += "<style></style>";
+        }
+        ++style_idx;
+        return;
+    }
     out += '<';
     out += tag;
     if (auto* ht = dynamic_cast<litehtml::html_tag*>(el.get())) {
@@ -217,6 +237,22 @@ std::vector<ScriptSrc> collect_scripts(const std::string& html) {
     return out;
 }
 
+std::vector<std::string> extract_style_blocks(const std::string& html) {
+    std::vector<std::string> out;
+    size_t from = 0;
+    while (true) {
+        const size_t o = find_ci(html, "<style", from);
+        if (o == std::string::npos) break;
+        const size_t k = html.find('>', o + 6);
+        if (k == std::string::npos) break;
+        const size_t close = find_ci(html, "</style>", k + 1);
+        const size_t body_end = (close == std::string::npos) ? html.size() : close;
+        out.push_back(html.substr(k + 1, body_end - k - 1));
+        from = (close == std::string::npos) ? html.size() : close + 8;
+    }
+    return out;
+}
+
 // ---- 引擎状态 ----
 struct Engine {
     litehtml::document* doc = nullptr;
@@ -243,6 +279,7 @@ struct Engine {
     std::vector<Timer> timers;
 
     std::unordered_map<const element*, std::map<std::string, std::string>> styles;
+    int inline_seq = 0;   // 内联 module 脚本的合成模块名序号
 
     int64_t reg(const ptr& el) {
         if (!el) return -1;
@@ -268,6 +305,86 @@ Engine& eng(JSContext* ctx) { return *static_cast<Engine*>(JS_GetContextOpaque(c
 int interrupt_cb(JSRuntime*, void* opaque) {
     auto* e = static_cast<Engine*>(opaque);
     return Clock::now() > e->deadline ? 1 : 0;
+}
+
+// ---- ES module 本地 import ----
+// 模块名统一为 "sr:/<路径>"，路径相对章节目录（与 RunOptions::resolver 的 href 口径一致）；
+// import 说明符按导入方模块 URL 解析（./ ../ 与 /），再交给宿主 resolver 取源码。
+std::string normalize_module_path(const std::string& path) {
+    std::vector<std::string> segs;
+    size_t i = 0;
+    while (true) {
+        const size_t j = path.find('/', i);
+        const std::string seg =
+            path.substr(i, j == std::string::npos ? std::string::npos : j - i);
+        if (seg == "..") {
+            if (!segs.empty()) segs.pop_back();
+        } else if (!seg.empty() && seg != ".") {
+            segs.push_back(seg);
+        }
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    std::string out;
+    for (const auto& s : segs) {
+        out += '/';
+        out += s;
+    }
+    return out.empty() ? std::string("/") : out;
+}
+
+std::string module_name_of(const std::string& path) {
+    return "sr:" + normalize_module_path(path);
+}
+
+char* module_normalize_cb(JSContext* ctx, const char* base_name, const char* module_name,
+                          void*) {
+    std::string spec = module_name ? module_name : "";
+    const size_t cut = spec.find_first_of("?#");
+    if (cut != std::string::npos) spec.erase(cut);
+    std::string path;
+    if (spec.rfind("sr:", 0) == 0) {
+        path = spec.substr(3);
+    } else if (!spec.empty() && spec[0] == '/') {
+        path = spec;
+    } else {
+        std::string base = base_name ? base_name : "sr:/";
+        if (base.rfind("sr:", 0) == 0) base = base.substr(3);
+        const size_t slash = base.find_last_of('/');
+        const std::string dir = (slash == std::string::npos) ? std::string() : base.substr(0, slash + 1);
+        path = dir + spec;
+    }
+    const std::string name = module_name_of(path);
+    char* out = static_cast<char*>(js_malloc(ctx, name.size() + 1));
+    if (!out) return nullptr;
+    std::memcpy(out, name.c_str(), name.size() + 1);
+    return out;
+}
+
+JSModuleDef* module_loader_cb(JSContext* ctx, const char* module_name, void* opaque) {
+    auto* e = static_cast<Engine*>(opaque);
+    std::string name = module_name ? module_name : "";
+    if (name.rfind("sr:", 0) != 0) {
+        JS_ThrowReferenceError(ctx, "unsupported module scheme '%s'", name.c_str());
+        return nullptr;
+    }
+    std::string path = name.substr(3);
+    while (!path.empty() && path.front() == '/') path.erase(0, 1);
+    std::string code;
+    if (path.empty() || !e || !e->opts.resolver || !e->opts.resolver(path, code) ||
+        code.empty()) {
+        JS_ThrowReferenceError(ctx, "could not load module '%s'", path.c_str());
+        return nullptr;
+    }
+    // COMPILE_ONLY 返回 JS_TAG_MODULE 值（引用计数 2：创建 1 + 返回 dup 1）。
+    // FreeValue 后剩 1，由 ctx->loaded_modules 列表持有，随上下文销毁统一回收；
+    // 依赖模块在 js_resolve_module 内按名查找复用，不会重复编译。
+    JSValue fv = JS_Eval(ctx, code.data(), code.size(), name.c_str(),
+                         JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(fv)) return nullptr;
+    auto* m = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(fv));
+    JS_FreeValue(ctx, fv);   // 释放编译句柄，模块本体留在 loaded_modules
+    return m;
 }
 
 void take_exception(Engine& e) {
@@ -372,7 +489,9 @@ JSValue js_query(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     const int64_t root_h = js_int(ctx, argv[0]);
     const std::string sel = js_string(ctx, argv[1]);
     const bool all = argc > 2 ? (JS_ToBool(ctx, argv[2]) == 1) : false;
-    ptr root = root_h < 0 ? e.doc->root() : e.by_handle(root_h);
+    // 句柄 0 = Document（prelude 里 DOC.__h=0）：与 -1 同走文档根。
+    // 此前 0 走 by_handle 查不到 → document.querySelector 恒 null（module 冒烟 PENDING 根因）。
+    ptr root = root_h <= 0 ? e.doc->root() : e.by_handle(root_h);
     if (!root || sel.empty()) return all ? JS_NewArray(ctx) : JS_NewInt64(ctx, -1);
     litehtml::elements_list hits;
     try {
@@ -975,10 +1094,28 @@ bool run_script(Engine& e, const ScriptSrc& script) {
             return false;
     }
     if (code.empty()) return false;
+    if (script.module) {
+        // 模块名决定 import 相对解析的基准；内联模块基准为章节目录（"/"）。
+        name = script.external
+                   ? module_name_of(script.href)
+                   : "sr:/__inline" + std::to_string(++e.inline_seq) + ".js";
+    }
     e.set_deadline(e.opts.script_budget_ms);
     const int flags = script.module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     JSValue v = JS_Eval(e.ctx, code.data(), code.size(), name.c_str(), flags);
     e.clear_deadline();
+    // quickjs-ng v0.10.1：module 求值返回 promise（含 TLA 的模块为 pending），
+    // 同步异常已转成 rejected promise，JS_HasException 抓不到；这里显式收割。
+    if (script.module && !JS_IsException(v) && JS_IsObject(v)) {
+        const JSPromiseStateEnum ps = JS_PromiseState(e.ctx, v);
+        if (ps == JS_PROMISE_REJECTED && e.result && e.result->error.empty()) {
+            JSValue reason = JS_PromiseResult(e.ctx, v);
+            const std::string msg = js_string(e.ctx, reason);
+            JS_FreeValue(e.ctx, reason);
+            e.result->error = msg.empty() ? "<module rejected>" : msg;
+        }
+        // pending（TLA）交给 drain_jobs 的微任务泵继续推进。
+    }
     const bool exc = JS_HasException(e.ctx);
     if (exc) take_exception(e);
     JS_FreeValue(e.ctx, v);
@@ -1038,6 +1175,18 @@ std::string serialize_document(litehtml::document* doc) {
     return out;
 }
 
+// 带原始 HTML 的序列化：<style> 文本按序原文回填（树内取不到，见 serialize_node）。
+std::string serialize_document(litehtml::document* doc, const std::string& src_html) {
+    if (!doc || !doc->root()) return {};
+    const auto blocks = extract_style_blocks(src_html);
+    style_src = &blocks;
+    style_idx = 0;
+    std::string out;
+    serialize_node(doc->root(), out);
+    style_src = nullptr;
+    return out;
+}
+
 RunResult run_on_document(litehtml::document* doc, const std::string& html,
                           const RunOptions& opts) {
     RunResult result;
@@ -1059,8 +1208,8 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     JS_SetMemoryLimit(rt, opts.mem_limit);
     JS_SetMaxStackSize(rt, opts.stack_limit);
     JS_SetInterruptHandler(rt, interrupt_cb, &e);
-    // 注：当前 quickjs-ng 的 module loader 为 C 模块形态，暂不支持本地 import；
-    // <script type="module"> 本身可执行，import 报错按脚本错误记录。
+    // <script type="module"> 的本地 import：说明符按导入方模块路径解析后经 resolver 取源码。
+    JS_SetModuleLoaderFunc(rt, module_normalize_cb, module_loader_cb, &e);
     e.ctx = JS_NewContext(rt);
     if (!e.ctx) {
         JS_FreeRuntime(rt);
@@ -1136,7 +1285,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     JS_FreeValue(e.ctx, global);
 
     result.dirty = e.dirty || result.dirty;
-    if (result.dirty) result.html = serialize_document(doc);
+    if (result.dirty) result.html = serialize_document(doc, html);
 
     for (auto& t : e.timers) {
         if (!JS_IsUndefined(t.fn)) JS_FreeValue(e.ctx, t.fn);
@@ -1185,6 +1334,7 @@ bool persist_init(Engine& e, const RunOptions& opts) {
     JS_SetMemoryLimit(e.rt, opts.mem_limit);
     JS_SetMaxStackSize(e.rt, opts.stack_limit);
     JS_SetInterruptHandler(e.rt, interrupt_cb, &e);
+    JS_SetModuleLoaderFunc(e.rt, module_normalize_cb, module_loader_cb, &e);
     e.ctx = JS_NewContext(e.rt);
     if (!e.ctx) {
         JS_FreeRuntime(e.rt);
@@ -1379,7 +1529,7 @@ bool is_dirty(litehtml::document* doc) {
 bool take_serialized(litehtml::document* doc, std::string& html) {
     auto e = persist_lookup(doc);
     if (!e) return false;
-    html = serialize_document(doc);
+    html = serialize_document(doc, e->source_html);
     e->dirty = false;
     return true;
 }

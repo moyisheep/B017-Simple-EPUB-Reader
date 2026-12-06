@@ -49,6 +49,8 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
 
 // 整文档 → HTML（跳过已执行的 script；属性来自 html_tag 的完整属性表）。
 std::string serialize_document(litehtml::document* doc);
+// 带原始 HTML 的重载：<style> 块按文档顺序原文回填（el_style 树内取不到 CSS 文本）。
+std::string serialize_document(litehtml::document* doc, const std::string& src_html);
 
 // ---- 常驻引擎（J2：点击事件闭环）----
 // 与 run_on_document 的区别：runtime/context 与监听器注册在文档生命周期内保留，
