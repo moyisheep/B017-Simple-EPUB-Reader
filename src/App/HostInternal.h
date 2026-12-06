@@ -347,6 +347,29 @@ struct PrelaidDoc {
     std::string plain;
     PlPurpose purpose = PlPurpose::Prefetch;
 };
+// ---- 方案 A 批次 A2：预排版服务 per-tab 分池 ----
+// 每标签一份预排版上下文/缓存/在途请求/跳转与当前章状态；g_pl* 全局名保留为
+// 当前标签池的引用代理（切换标签时 rebind_pl_globals 重指），既有 54+25 处
+// 引用零改写。后台标签的预排版结果留在其池中，切回即命中。
+struct PlPool {
+    std::map<int, std::shared_ptr<PrelaidDoc>> docs;
+    std::map<int, uint64_t> requested;
+    std::vector<std::shared_ptr<PrelaidDoc>> alive;
+    std::shared_ptr<PlContext> ctx;
+    bool jumpPending = false;
+    int jumpSpine = -1;
+    double jumpLocal = 0.0;
+    double jumpDesired = 0.0;
+    double jumpRatio = 0.0;
+    int jumpAttempts = 0;
+    bool currentPending = false;
+    int currentSpine = -1;
+    uint64_t currentKey = 0;
+    uint64_t currentSubmittedKey = 0;
+    double currentRatio = 0.0;
+    double currentLocal = 0.0;
+    bool currentUseRatio = false;
+};
 extern std::map<int, std::shared_ptr<PrelaidDoc>> g_prelaidDocs;
 extern std::map<int, uint64_t> g_prelaidRequested;
 extern std::vector<std::shared_ptr<PrelaidDoc>> g_prelaidAlive;
@@ -364,6 +387,12 @@ extern uint64_t g_plCurrentSubmittedKey;
 extern double g_plCurrentRatio;
 extern double g_plCurrentLocal;
 extern bool g_plCurrentUseRatio;
+// 当前标签池指针与重绑（TabsController 切换标签时调用）。
+extern PlPool* g_plPool;
+void rebind_pl_globals(PlPool& pool);
+// 取/建某标签的池（与 tabStates 同下标；defaultTab 用 index -1 槽）。
+PlPool& pl_pool_for(int tabIndex);
+void pl_pool_erase(int tabIndex);
 extern std::atomic<int> g_uiLayoutCount;
 extern std::atomic<int> g_workerLayoutCount;
 void prelayout_service_stop();

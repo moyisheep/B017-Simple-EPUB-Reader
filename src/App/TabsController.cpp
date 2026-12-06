@@ -20,6 +20,8 @@ static void tab_state_ensure(int idx) {
 static void tab_state_activate(int idx) {
     TabState* ts = tab_state_at(idx);
     g_host.active = ts ? ts : &g_host.defaultTab;
+    // A2：预排版池随标签切换（旧池状态保存，新池载入全局镜像）。
+    rebind_pl_globals(pl_pool_for(ts ? idx : -1));
 }
 
 void tabs_rebuild_impl(const std::vector<std::string>& paths) {
@@ -136,6 +138,7 @@ void tabs_close_impl(int idx) {
             }
             g_host.tabStates.erase(g_host.tabStates.begin() + idx);
         }
+        pl_pool_erase(idx);   // A2：该标签预排版池一并销毁
         if (g_host.tabs) {
             g_host.suppressTabEvent = true;
             g_host.tabs->DeletePage(idx);
@@ -152,6 +155,7 @@ void tabs_close_impl(int idx) {
                 host::tabs_switch(next);
             } else {
                 g_host.active = &g_host.defaultTab;
+                rebind_pl_globals(pl_pool_for(-1));
                 srjs2::drop(g_host.active->doc.get());
                 g_host.active->doc.reset();
                 g_host.active->contNextDoc.reset();

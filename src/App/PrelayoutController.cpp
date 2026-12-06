@@ -31,6 +31,72 @@ bool g_plCurrentUseRatio = false;
 std::atomic<int> g_uiLayoutCount{ 0 };
 std::atomic<int> g_workerLayoutCount{ 0 };
 
+// ---- 方案 A2：per-tab 预排版池 ----
+// g_pl* 全局是「当前标签池」的快照镜像：rebind 时把池值拷入全局（出向），
+// 并把全局旧值写回旧池（入向）。既有代码读写 g_pl* 不变；切换标签时
+// save→rebind→load 三步保证各标签状态独立。池按标签下标存（-1=defaultTab）。
+static std::map<int, PlPool> s_plPools;
+PlPool* g_plPool = nullptr;
+
+static void pl_save_to_pool(PlPool& p) {
+    p.docs = std::move(g_prelaidDocs);
+    p.requested = std::move(g_prelaidRequested);
+    p.alive = std::move(g_prelaidAlive);
+    p.ctx = g_plCtx;
+    p.jumpPending = g_plJumpPending;
+    p.jumpSpine = g_plJumpSpine;
+    p.jumpLocal = g_plJumpLocal;
+    p.jumpDesired = g_plJumpDesired;
+    p.jumpRatio = g_plJumpRatio;
+    p.jumpAttempts = g_plJumpAttempts;
+    p.currentPending = g_plCurrentPending;
+    p.currentSpine = g_plCurrentSpine;
+    p.currentKey = g_plCurrentKey;
+    p.currentSubmittedKey = g_plCurrentSubmittedKey;
+    p.currentRatio = g_plCurrentRatio;
+    p.currentLocal = g_plCurrentLocal;
+    p.currentUseRatio = g_plCurrentUseRatio;
+}
+static void pl_load_from_pool(PlPool& p) {
+    g_prelaidDocs = std::move(p.docs);
+    g_prelaidRequested = std::move(p.requested);
+    g_prelaidAlive = std::move(p.alive);
+    g_plCtx = p.ctx;
+    g_plJumpPending = p.jumpPending;
+    g_plJumpSpine = p.jumpSpine;
+    g_plJumpLocal = p.jumpLocal;
+    g_plJumpDesired = p.jumpDesired;
+    g_plJumpRatio = p.jumpRatio;
+    g_plJumpAttempts = p.jumpAttempts;
+    g_plCurrentPending = p.currentPending;
+    g_plCurrentSpine = p.currentSpine;
+    g_plCurrentKey = p.currentKey;
+    g_plCurrentSubmittedKey = p.currentSubmittedKey;
+    g_plCurrentRatio = p.currentRatio;
+    g_plCurrentLocal = p.currentLocal;
+    g_plCurrentUseRatio = p.currentUseRatio;
+}
+PlPool& pl_pool_for(int tabIndex) {
+    return s_plPools[tabIndex];
+}
+void pl_pool_erase(int tabIndex) {
+    auto it = s_plPools.find(tabIndex);
+    if (it == s_plPools.end()) return;
+    if (g_plPool == &it->second) g_plPool = nullptr;
+    s_plPools.erase(it);
+}
+void rebind_pl_globals(PlPool& pool) {
+    if (g_plPool == &pool) return;
+    if (g_plPool) pl_save_to_pool(*g_plPool);
+    g_plPool = &pool;
+    pl_load_from_pool(pool);
+}
+// 初始：defaultTab 池（index -1）接管全局，行为与旧单例等价。
+static const bool s_plPoolInit = [] {
+    g_plPool = &s_plPools[-1];
+    return true;
+}();
+
 // 排版期不绘制；提供空目标避免 litehtml 回调空指针（仅防御，不产生像素）。
 class NullRenderTarget final : public render::IRenderTarget {
 public:

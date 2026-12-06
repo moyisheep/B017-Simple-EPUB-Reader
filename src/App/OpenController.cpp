@@ -416,6 +416,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             // 方案 A：active 重指到该标签的 TabState（开书路径同书缓存命中）。
             if (existing < static_cast<int>(g_host.tabStates.size()))
                 g_host.active = g_host.tabStates[static_cast<size_t>(existing)].get();
+            rebind_pl_globals(pl_pool_for(existing));
         }
         if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
         {
