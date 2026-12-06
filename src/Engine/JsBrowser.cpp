@@ -660,6 +660,10 @@ JSValue js_children(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     return arr;
 }
 
+JSValue js_suppress_on(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    return JS_NewBool(ctx, eng(ctx).suppress);
+}
+
 JSValue js_rect(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Engine& e = eng(ctx);
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
@@ -755,6 +759,35 @@ static const char* kPrelude = R"JS(
 'use strict';
 const H = new Map();
 const EV = new Map();
+const OBSERVERS = [];
+function dsKey(p){ return 'data-' + String(p).replace(/[A-Z]/g, m => '-' + m.toLowerCase()); }
+function moTypeOk(o, kind){ return (kind === 'childList') ? !!o.opt.childList
+  : (kind === 'attributes') ? !!o.opt.attributes
+  : (kind === 'characterData') ? !!o.opt.characterData : false; }
+function moMatch(o, h){
+  if (o.target === h) return true;
+  if (o.target === 0) return true;
+  if (!o.opt.subtree) return false;
+  let p = h;
+  while (p > 0) { if (p === o.target) return true; p = __sr_parent(p); }
+  return false;
+}
+function mo(kind, h, extra){
+  if (!OBSERVERS.length || __sr_suppress_on()) return;
+  for (const o of OBSERVERS.slice()) {
+    if (o.target === null) continue;
+    if (!moTypeOk(o, kind) || !moMatch(o, h)) continue;
+    if (kind === 'attributes' && o.opt.attributeFilter && extra && extra.attributeName &&
+        !o.opt.attributeFilter.includes(extra.attributeName)) continue;
+    const rec = { type: kind, target: wrap(h) };
+    if (kind === 'attributes') rec.attributeName = extra && extra.attributeName;
+    if (kind === 'childList') {
+      rec.addedNodes = ((extra && extra.added) || []).map(wrap);
+      rec.removedNodes = ((extra && extra.removed) || []).map(wrap);
+    }
+    o.recs.push(rec);
+  }
+}
 function mkEvent(t, h){ return { type:t, target:null, currentTarget:null, defaultPrevented:false, __stop:false,
   preventDefault(){ this.defaultPrevented = true; }, stopPropagation(){ this.__stop = true; } }; }
 function fire(h, ev){
@@ -786,7 +819,20 @@ function styleProxy(el){
   return new Proxy(t, {
     get(o, p){ if (p in o) return o[p]; if (typeof p !== 'string') return undefined;
       if (p === 'cssText') return ''; const v = __sr_style_get(el.__h, kebab(p)); return v === undefined ? '' : v; },
-    set(o, p, v){ if (typeof p === 'string') { __sr_style_set(el.__h, kebab(p), String(v)); return true; } return false; }
+    set(o, p, v){ if (typeof p === 'string') { __sr_style_set(el.__h, kebab(p), String(v)); mo('attributes', el.__h, { attributeName: 'style' }); return true; } return false; }
+  });
+}
+function datasetProxy(el){
+  return new Proxy({}, {
+    get(t, p){ if (typeof p !== 'string') return undefined;
+      const v = __sr_attr(el.__h, dsKey(p)); return v === undefined ? undefined : v; },
+    set(t, p, v){ if (typeof p !== 'string') return false; const k = dsKey(p);
+      if (v === undefined || v === null) __sr_remove_attr(el.__h, k);
+      else __sr_set_attr(el.__h, k, String(v));
+      mo('attributes', el.__h, { attributeName: k }); return true; },
+    deleteProperty(t, p){ if (typeof p !== 'string') return false; const k = dsKey(p);
+      __sr_remove_attr(el.__h, k); mo('attributes', el.__h, { attributeName: k }); return true; },
+    has(t, p){ return typeof p === 'string' && __sr_has_attr(el.__h, dsKey(p)); }
   });
 }
 class Element {
@@ -795,26 +841,27 @@ class Element {
   get tagName(){ return (__sr_tag(this.__h) || '').toUpperCase(); }
   get nodeName(){ return this.tagName; }
   get id(){ return __sr_attr(this.__h, 'id') || ''; }
-  set id(v){ __sr_set_attr(this.__h, 'id', String(v)); }
+  set id(v){ __sr_set_attr(this.__h, 'id', String(v)); mo('attributes', this.__h, { attributeName: 'id' }); }
   get className(){ return __sr_attr(this.__h, 'class') || ''; }
-  set className(v){ __sr_set_attr(this.__h, 'class', String(v)); }
+  set className(v){ __sr_set_attr(this.__h, 'class', String(v)); mo('attributes', this.__h, { attributeName: 'class' }); }
   get classList(){ return new ClassList(this); }
+  get dataset(){ if (!this.__dataset) this.__dataset = datasetProxy(this); return this.__dataset; }
   getAttribute(n){ const v = __sr_attr(this.__h, String(n)); return v === undefined ? null : v; }
-  setAttribute(n, v){ __sr_set_attr(this.__h, String(n), String(v)); }
-  removeAttribute(n){ __sr_remove_attr(this.__h, String(n)); }
+  setAttribute(n, v){ __sr_set_attr(this.__h, String(n), String(v)); mo('attributes', this.__h, { attributeName: String(n).toLowerCase() }); }
+  removeAttribute(n){ __sr_remove_attr(this.__h, String(n)); mo('attributes', this.__h, { attributeName: String(n).toLowerCase() }); }
   hasAttribute(n){ return __sr_has_attr(this.__h, String(n)); }
   get textContent(){ return __sr_text(this.__h) || ''; }
-  set textContent(v){ __sr_set_text(this.__h, String(v)); }
+  set textContent(v){ __sr_set_text(this.__h, String(v)); mo('childList', this.__h, {}); }
   get innerText(){ return this.textContent; }
   set innerText(v){ this.textContent = v; }
   get innerHTML(){ return __sr_inner_html(this.__h) || ''; }
-  set innerHTML(v){ if (!__sr_set_inner_html(this.__h, String(v))) { console.warn('innerHTML set unsupported'); } }
+  set innerHTML(v){ if (!__sr_set_inner_html(this.__h, String(v))) { console.warn('innerHTML set unsupported'); } mo('childList', this.__h, {}); }
   get style(){ if (!this.__style) this.__style = styleProxy(this); return this.__style; }
-  appendChild(c){ if (c && c.__h) { __sr_append(this.__h, c.__h); return c; } return null; }
-  insertBefore(c, ref){ if (c && c.__h) { if (!__sr_insert_before(this.__h, c.__h, (ref && ref.__h) ? ref.__h : -1)) __sr_append(this.__h, c.__h); return c; } return null; }
-  removeChild(c){ if (c && c.__h) { __sr_remove_child(this.__h, c.__h); return c; } return null; }
+  appendChild(c){ if (c && c.__h) { __sr_append(this.__h, c.__h); mo('childList', this.__h, { added: [c.__h] }); return c; } return null; }
+  insertBefore(c, ref){ if (c && c.__h) { if (!__sr_insert_before(this.__h, c.__h, (ref && ref.__h) ? ref.__h : -1)) __sr_append(this.__h, c.__h); mo('childList', this.__h, { added: [c.__h] }); return c; } return null; }
+  removeChild(c){ if (c && c.__h) { __sr_remove_child(this.__h, c.__h); mo('childList', this.__h, { removed: [c.__h] }); return c; } return null; }
   append(...cs){ for (const c of cs) this.appendChild(c); }
-  remove(){ __sr_remove_self(this.__h); }
+  remove(){ __sr_remove_self(this.__h); mo('childList', this.__h, { removed: [this.__h] }); }
   get parentNode(){ const h = __sr_parent(this.__h); return h > 0 ? wrap(h) : null; }
   get parentElement(){ return this.parentNode; }
   get childNodes(){ return __sr_children(this.__h, false).map(wrap); }
@@ -881,6 +928,22 @@ g.addEventListener = function(t, fn){ DOC.addEventListener(t, fn); };
 g.removeEventListener = function(t, fn){ DOC.removeEventListener(t, fn); };
 g.dispatchEvent = function(ev){ return DOC.dispatchEvent(ev); };
 try { g.localStorage = { getItem(){ return null; }, setItem(){}, removeItem(){}, clear(){} }; } catch (e) {}
+class MutationObserver {
+  constructor(cb){ this.__cb = cb; this.target = null; this.opt = {}; this.recs = []; }
+  observe(target, opt){ this.target = (target && typeof target.__h === 'number') ? target.__h : 0;
+    this.opt = opt || {}; if (!OBSERVERS.includes(this)) OBSERVERS.push(this); }
+  disconnect(){ this.target = null; const i = OBSERVERS.indexOf(this);
+    if (i >= 0) OBSERVERS.splice(i, 1); this.recs = []; }
+  takeRecords(){ const r = this.recs; this.recs = []; return r; }
+}
+g.MutationObserver = MutationObserver;
+g.__sr_flush_mo = function(){
+  for (const o of OBSERVERS.slice()) {
+    if (!o.recs.length) continue;
+    const recs = o.recs; o.recs = [];
+    try { o.__cb.call(o, recs, o); } catch (e) { try { console.error(e); } catch (_) {} }
+  }
+};
 g.__sr_wrap = wrap;
 g.__sr_has = function(h, type){ const m = EV.get(h); const l = m && m.get(type); return !!(l && l.length); };
 g.__sr_fire_doc = function(type){ const ev = mkEvent(type, 0); ev.target = DOC; ev.currentTarget = DOC; return fire(0, ev); };
@@ -901,6 +964,8 @@ void register_native(JSContext* ctx, JSValue global, const char* name, JSCFuncti
     JS_SetPropertyStr(ctx, global, name, JS_NewCFunction(ctx, fn, name, argc));
 }
 
+void flush_mo(Engine& e);   // 定义于定时器泵之后
+
 bool run_script(Engine& e, const ScriptSrc& script) {
     std::string code = script.code;
     std::string name = script.name;
@@ -919,7 +984,22 @@ bool run_script(Engine& e, const ScriptSrc& script) {
     JS_FreeValue(e.ctx, v);
     drain_jobs(e);
     if (e.result) ++e.result->scripts;
+    flush_mo(e);
     return true;
+}
+
+void flush_mo(Engine& e) {
+    if (!e.ctx || JS_IsUndefined(e.global)) return;
+    JSValue fn = JS_GetPropertyStr(e.ctx, e.global, "__sr_flush_mo");
+    if (JS_IsFunction(e.ctx, fn)) {
+        e.set_deadline(e.opts.callback_budget_ms);
+        JSValue r = JS_Call(e.ctx, fn, JS_UNDEFINED, 0, nullptr);
+        if (JS_HasException(e.ctx)) take_exception(e);
+        JS_FreeValue(e.ctx, r);
+        e.clear_deadline();
+        drain_jobs(e);
+    }
+    JS_FreeValue(e.ctx, fn);
 }
 
 bool pump_one_timer(Engine& e) {
@@ -945,6 +1025,7 @@ bool pump_one_timer(Engine& e) {
         e.timers[idx].fn = JS_UNDEFINED;
     }
     drain_jobs(e);
+    flush_mo(e);
     return true;
 }
 
@@ -1010,6 +1091,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     register_native(e.ctx, global, "__sr_parent", js_parent, 1);
     register_native(e.ctx, global, "__sr_children", js_children, 2);
     register_native(e.ctx, global, "__sr_rect", js_rect, 1);
+    register_native(e.ctx, global, "__sr_suppress_on", js_suppress_on, 0);
     register_native(e.ctx, global, "__sr_style_get", js_style_get, 2);
     register_native(e.ctx, global, "__sr_style_set", js_style_set, 3);
     register_native(e.ctx, global, "__sr_style_remove", js_style_remove, 2);
@@ -1049,6 +1131,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
     fire_doc("load");
     for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    flush_mo(e);
 
     JS_FreeValue(e.ctx, global);
 
@@ -1133,6 +1216,7 @@ bool persist_init(Engine& e, const RunOptions& opts) {
     register_native(ctx, global, "__sr_parent", js_parent, 1);
     register_native(ctx, global, "__sr_children", js_children, 2);
     register_native(ctx, global, "__sr_rect", js_rect, 1);
+    register_native(ctx, global, "__sr_suppress_on", js_suppress_on, 0);
     register_native(ctx, global, "__sr_style_get", js_style_get, 2);
     register_native(ctx, global, "__sr_style_set", js_style_set, 3);
     register_native(ctx, global, "__sr_style_remove", js_style_remove, 2);
@@ -1171,6 +1255,7 @@ void persist_run_events(Engine& e) {
     for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
     fire_doc("load");
     for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    flush_mo(e);
 }
 
 } // namespace
@@ -1279,6 +1364,7 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
     JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, fn);
     drain_jobs(*e);
+    flush_mo(*e);
     sr_dbg("[js] click doc=" + std::to_string(reinterpret_cast<uintptr_t>(doc)) +
            " h=" + std::to_string(h) + " prevented=" + (prevented ? "1" : "0") +
            " dirty=" + (e->dirty ? "1" : "0"));
