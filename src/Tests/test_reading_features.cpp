@@ -1335,6 +1335,22 @@ int main() {
         check(back.promoted && back.spine_delta == -1 &&
               std::fabs(back.scroll - 100.0f) < 0.01f,
               "cont: roundtrip returns to original chapter-local scroll");
+
+        // 短章回归（Dramatic Portrait 扉页章卡死）：next_h < vh 时钳制上限
+        // 不得低于晋升阈值 cur_h，否则 scroll 停在 maxS < cur_h 永远无法晋升。
+        const ChapterBand shortNext{ 500.0f, 512.757f, 303.256f, 638.0f };
+        float ss = 0.0f;
+        bool promotedShort = false;
+        for (int i = 0; i < 40 && !promotedShort; ++i) {
+            auto st = band_scroll_step(shortNext, ss, 80.0f);
+            if (st.promoted) { promotedShort = true; break; }
+            ss = st.scroll;
+        }
+        check(promotedShort, "cont: short next chapter (next_h < vh) still promotes");
+        // 钳制上限本身：有下一章时 maxS >= cur_h（可滚到晋升点）。
+        auto clampProbe = band_scroll_step(shortNext, 400.0f, 10000.0f);
+        check(clampProbe.promoted && clampProbe.spine_delta == 1,
+              "cont: large dy past short chapter promotes instead of clamping");
     }
 
     // ---------------- 真机滚轮等价路径：Single+Continuous 页族书复现 ----------------

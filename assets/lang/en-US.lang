@@ -390,6 +390,12 @@ dlg.prefs.section.panel|Panel Visibility
 dlg.prefs.section.theme|Theme
 dlg.prefs.section.background|Background Image
 dlg.prefs.section.math|Math
+dlg.prefs.section.content|Content Loading
+dlg.prefs.enable_css|Load EPUB book CSS
+dlg.prefs.enable_js|Run EPUB book scripts (JS)
+dlg.prefs.enable_global_css|Load global custom CSS
+dlg.prefs.enable_epub_fonts|Load EPUB embedded fonts
+dlg.prefs.enable_js_hint|Scripts run in a sandbox (memory/time limited, no network or file access). Off by default; enable for in-book interaction and dynamic layout.
 dlg.prefs.section.storage|Storage & Session
 dlg.prefs.section.keys|Shortcut Keys
 dlg.prefs.keys_hint|Format: Ctrl+Shift+letter/function key/arrow; leave empty to disable; duplicates conflict. Changes apply after restart.

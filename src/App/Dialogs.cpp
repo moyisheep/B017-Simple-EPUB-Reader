@@ -556,6 +556,33 @@ void show_preferences_dialog(int initialPage)
     add_row(gMath, mk_label(cardMath, "dlg.prefs.math_render"), mathRender);
     appBox->Add(cardMath, 1, wxALL | wxEXPAND, kGap);
 
+    // 内容加载卡片：书内 CSS/JS/全局 CSS/包内字体四开关（持久化键早已存在，
+    // 此前仅 Cmd::Toggle* 命令面可达、无 UI；此处补齐偏好设置入口）。
+    // 保存后随 render_current_chapter 重排生效；JS 默认关（沙箱执行书内脚本）。
+    wxFlexGridSizer* gContent = nullptr;
+    auto* cardContent = mk_card(pageAppearance, "dlg.prefs.section.content", gContent);
+    auto* chkCss = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_css"));
+    chkCss->SetValue(g_cfg.enableCSS);
+    chkCss->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* chkJs = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js"));
+    chkJs->SetValue(g_cfg.enableJS);
+    chkJs->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkJs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* chkGlobalCss = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_global_css"));
+    chkGlobalCss->SetValue(g_cfg.enableGlobalCSS);
+    chkGlobalCss->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkGlobalCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* chkEpubFonts = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_epub_fonts"));
+    chkEpubFonts->SetValue(g_cfg.enableEPUBFonts);
+    chkEpubFonts->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkEpubFonts, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* hintJs = new wxStaticText(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js_hint"));
+    hintJs->SetForegroundColour(rgba8(pt.text_secondary));
+    hintJs->Wrap(480);
+    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(hintJs, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, kPad - 4);
+    appBox->Add(cardContent, 1, wxALL | wxEXPAND, kGap);
+
     pageAppearance->SetSizer(appBox);
     setup_scroll(pageAppearance);
 
@@ -761,6 +788,11 @@ void show_preferences_dialog(int initialPage)
     g_cfg.math_render = mathRender->GetSelection() == 0 ? "live"
                        : (mathRender->GetSelection() == 2 ? "native" : "static");
     g_cfg.width_mode = widthMode->GetSelection() == 0 ? 0 : 1;
+    // 内容加载四开关（随下方 render_current_chapter 重排生效）。
+    g_cfg.enableCSS = chkCss->GetValue();
+    g_cfg.enableJS = chkJs->GetValue();
+    g_cfg.enableGlobalCSS = chkGlobalCss->GetValue();
+    g_cfg.enableEPUBFonts = chkEpubFonts->GetValue();
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
     // A4-2：有效切换时把旧目录记录文件安全复制到新目录（不移动、不覆盖；下次启动生效）。
