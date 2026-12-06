@@ -2193,9 +2193,14 @@ namespace litehtml
         // m_css；重解析 author 表让新规则参与级联。
         rebuild_author_styles();
         // 全树重级联（与 finalize 同口径）：清 m_used_styles 旧登记与 m_style，
-        // 按 master → author → user 完整 apply 重建（新 class/id/元素能吃到此前
-        // 未命中的规则；不清登记则多次 reflow 后线性膨胀），最后 compute。
+        // 按 master → hint 回放 → author → user 完整重建（新 class/id/元素能吃到
+        // 此前未命中的规则；不清登记则多次 reflow 后线性膨胀），最后 compute。
         // 伪类（:hover/:active）保存在 m_pseudo_classes，apply 时照常参与匹配。
+        // m_attr_style（表现性 hint）只在 parse_attributes 构建、此处保留，
+        // 经 reapply_attr_hints 按 finalize 优先级回放。已知限制：遗留直写
+        // m_style 的旧 hint（el_div/el_para 的 align、td/tr 的 bgcolor 等）
+        // 不重跑 parse_attributes（el_style/el_link 会重复登记样式表），
+        // 这类属性在 reflow 后失效——EPUB 以 CSS 为主，影响面小。
         const auto reset_cascade = [](const auto& self, const element::ptr& el) -> void {
             el->m_used_styles.clear();
             if(auto* ht = dynamic_cast<html_tag*>(el.get()))
@@ -2209,6 +2214,19 @@ namespace litehtml
         };
         reset_cascade(reset_cascade, m_root);
         m_root->apply_stylesheet(m_master_css);
+        // 表现性属性 hint（width/bgcolor/align…）按 finalize 优先级回放：
+        // UA 之后、author 之前（refresh_styles 同口径）。
+        const auto reapply_hints = [](const auto& self, const element::ptr& el) -> void {
+            if(auto* ht = dynamic_cast<html_tag*>(el.get()))
+            {
+                ht->reapply_attr_hints();
+            }
+            for(const auto& child : el->m_children)
+            {
+                self(self, child);
+            }
+        };
+        reapply_hints(reapply_hints, m_root);
         m_root->apply_stylesheet(m_styles);
         m_root->apply_stylesheet(m_user_css);
         m_root->compute_styles();

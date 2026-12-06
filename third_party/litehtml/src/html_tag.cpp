@@ -2152,6 +2152,16 @@ namespace litehtml
         m_style.add_property(prop_name, tokens);
     }
 
+    void html_tag::add_attr_property(string_id prop_name, const std::string& value, document_container* container)
+    {
+        if(m_attr_style.empty())
+        {
+            m_attr_style_position = m_used_styles.size();
+        }
+        m_attr_style.add_property(prop_name, value, "", false, container);
+        m_style.add_property(prop_name, value, "", false, container);
+    }
+
     void html_tag::map_to_pixel_length_property(string_id prop_name, const std::string& attr_value)
     {
         int n;
