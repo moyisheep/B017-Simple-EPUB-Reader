@@ -660,6 +660,22 @@ JSValue js_children(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     return arr;
 }
 
+JSValue js_rect(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Engine& e = eng(ctx);
+    ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
+    JSValue arr = JS_NewArray(ctx);
+    if (!el) {
+        for (uint32_t i = 0; i < 4; ++i) JS_SetPropertyUint32(ctx, arr, i, JS_NewInt64(ctx, 0));
+        return arr;
+    }
+    const litehtml::position p = el->get_placement();
+    JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt64(ctx, static_cast<int64_t>(static_cast<int>(p.x))));
+    JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt64(ctx, static_cast<int64_t>(static_cast<int>(p.y))));
+    JS_SetPropertyUint32(ctx, arr, 2, JS_NewInt64(ctx, static_cast<int64_t>(static_cast<int>(p.width))));
+    JS_SetPropertyUint32(ctx, arr, 3, JS_NewInt64(ctx, static_cast<int64_t>(static_cast<int>(p.height))));
+    return arr;
+}
+
 JSValue js_style_get(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Engine& e = eng(ctx);
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
@@ -814,7 +830,13 @@ class Element {
   removeEventListener(t, fn){ const m = EV.get(this.__h); if (!m) return; const l = m.get(String(t)); if (!l) return; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); }
   dispatchEvent(ev){ if (!ev || !ev.type) return true; if (!ev.target) ev.target = this; ev.currentTarget = this; return fire(this.__h, ev); }
   click(){ this.dispatchEvent(mkEvent('click', this.__h)); }
-  getBoundingClientRect(){ return { x:0, y:0, top:0, left:0, right:0, bottom:0, width:0, height:0 }; }
+  getBoundingClientRect(){ const r = __sr_rect(this.__h);
+    return { x:r[0], y:r[1], left:r[0], top:r[1], width:r[2], height:r[3],
+             right:r[0]+r[2], bottom:r[1]+r[3] }; }
+  get offsetWidth(){ return __sr_rect(this.__h)[2]; }
+  get offsetHeight(){ return __sr_rect(this.__h)[3]; }
+  get clientWidth(){ return __sr_rect(this.__h)[2]; }
+  get clientHeight(){ return __sr_rect(this.__h)[3]; }
   contains(o){ let h = o && o.__h; while (h > 0) { if (h === this.__h) return true; h = __sr_parent(h); } return false; }
   scrollIntoView(){}
   focus(){}
@@ -987,6 +1009,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     register_native(e.ctx, global, "__sr_create_text", js_create_text, 1);
     register_native(e.ctx, global, "__sr_parent", js_parent, 1);
     register_native(e.ctx, global, "__sr_children", js_children, 2);
+    register_native(e.ctx, global, "__sr_rect", js_rect, 1);
     register_native(e.ctx, global, "__sr_style_get", js_style_get, 2);
     register_native(e.ctx, global, "__sr_style_set", js_style_set, 3);
     register_native(e.ctx, global, "__sr_style_remove", js_style_remove, 2);
@@ -1109,6 +1132,7 @@ bool persist_init(Engine& e, const RunOptions& opts) {
     register_native(ctx, global, "__sr_create_text", js_create_text, 1);
     register_native(ctx, global, "__sr_parent", js_parent, 1);
     register_native(ctx, global, "__sr_children", js_children, 2);
+    register_native(ctx, global, "__sr_rect", js_rect, 1);
     register_native(ctx, global, "__sr_style_get", js_style_get, 2);
     register_native(ctx, global, "__sr_style_set", js_style_set, 3);
     register_native(ctx, global, "__sr_style_remove", js_style_remove, 2);
