@@ -29,6 +29,7 @@
 #include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）
+#include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -1970,18 +1971,13 @@ struct HostState {
     wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
     wxScrollBar* vscroll = nullptr;  // 文档区原生标准纵向滚动条（wx 平台绘制，随 Appearance 亮暗适配）
     // v2 状态栏：宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），不用原生 wxStatusBar。
-    wxPanel* statusRow = nullptr;
-    wxStaticText* statusChapter = nullptr;
-    wxStaticText* statusMeta = nullptr;
-    wxPanel* statusSep = nullptr;
+    StatusBarView* statusRow = nullptr;   // 状态栏 v3 自绘行（进度线 + 分段指标）
     wxMenuBar* menubar = nullptr;
 
     // v2：TOC 树节点与 spine 下标对齐映射已迁 TabState（per-book）。
     // A2：目录展开状态按书记忆。tocStateBookPath = 当前树的书路径；
     // 切书/退出时由 flush_toc_state() 扫描树收集展开节点写入 g_cfg.toc_state。
     std::string tocStateBookPath;
-    // 状态栏完整 meta 字段串（空间自适应裁剪前的全量）：Ctrl+hover 悬浮兜底查看。
-    std::string statusMetaFull;
 
     // batch25：Linux 标签栏接线——标签状态唯一真源是 tabStates（见结构体顶部）。
     wxNotebook* tabs = nullptr;

@@ -1122,29 +1122,11 @@ wxWindow* create_host(wxWindow* parent) {
 
     // v2 状态栏：底部一行自建——章节主字段左侧自然伸展，右侧排版元信息贴边，
     // 中间一条细竖分隔；高度紧凑（不高于工具栏行高），左右内边距统一 8px。
-    g_host.statusRow = new wxPanel(root, wxID_ANY);
-    g_host.statusRow->SetMinSize(wxSize(-1, 22));
-    auto* statusSizer = new wxBoxSizer(wxHORIZONTAL);
-    // wxST_ELLIPSIZE_END：chapter 在 sizer 中 proportion=1 弹性占位，窗口窄时
-    // 先于 meta 省略截断，右侧排版元信息关键字段不再被挤成省略号（显示不全根因）；
-    // 完整章节名仍走 Ctrl+hover 兜底。
-    g_host.statusChapter = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString,
-                                            wxDefaultPosition, wxDefaultSize,
-                                            wxST_ELLIPSIZE_END);
-    g_host.statusSep = new wxPanel(g_host.statusRow, wxID_ANY);
-    g_host.statusSep->SetMinSize(wxSize(1, 14));
-    // meta 固定宽（proportion=0）：空间自适应裁剪后仍有残余溢出时以 … 兜底。
-    g_host.statusMeta = new wxStaticText(g_host.statusRow, wxID_ANY, wxEmptyString,
-                                         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-    // Ctrl+hover 查看完整字段：状态栏两段均挂悬浮提示（走 schedule_tooltip
-    // 统一 tooltip_ctrl_hover 门控，未按 Ctrl 不显示）。
-    g_host.statusChapter->Bind(wxEVT_MOTION, [](wxMouseEvent&) {
-        if (!g_host.statusMetaFull.empty())
-            schedule_tooltip(g_host.statusMetaFull, wxGetMousePosition());
-    });
-    g_host.statusMeta->Bind(wxEVT_MOTION, [](wxMouseEvent&) {
-        if (!g_host.statusMetaFull.empty())
-            schedule_tooltip(g_host.statusMetaFull, wxGetMousePosition());
+    g_host.statusRow = new StatusBarView(root);
+    // Ctrl+hover 查看完整字段：走 schedule_tooltip 统一 tooltip_ctrl_hover 门控。
+    g_host.statusRow->Bind(wxEVT_MOTION, [](wxMouseEvent&) {
+        if (g_host.statusRow && !g_host.statusRow->FullMeta().empty())
+            schedule_tooltip(g_host.statusRow->FullMeta(), wxGetMousePosition());
     });
     // 状态栏右键菜单：逐字段勾选显隐。菜单只列本行实际渲染的字段（持久化键集
     // = AppSettings.cpp kStatusKeys；info/font_name/format/frame_rate/hover_text
@@ -1180,14 +1162,6 @@ wxWindow* create_host(wxWindow* parent) {
     };
     g_host.statusRow->Bind(wxEVT_CONTEXT_MENU,
                            [&](wxContextMenuEvent&) { status_context_menu(); });
-    g_host.statusChapter->Bind(wxEVT_CONTEXT_MENU,
-                               [&](wxContextMenuEvent&) { status_context_menu(); });
-    g_host.statusMeta->Bind(wxEVT_CONTEXT_MENU,
-                            [&](wxContextMenuEvent&) { status_context_menu(); });
-    statusSizer->Add(g_host.statusChapter, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
-    statusSizer->Add(g_host.statusSep, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
-    statusSizer->Add(g_host.statusMeta, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-    g_host.statusRow->SetSizer(statusSizer);
     rootSizer->Add(g_host.statusRow, 0, wxEXPAND);
 
     // v2：底部工具条已退役——打开/查找/目录/状态栏/字号 ± 全部由菜单栏与快捷键承担
@@ -2044,20 +2018,8 @@ bool statusbar_any_field_visible()
 void apply_status_theme()
 {
     if (!g_host.statusRow) return;
-    const theme::ThemeTokens& tk = theme::current();
-    g_host.statusRow->SetBackgroundColour(rgba8(tk.status_bg));
-    // 重设计：章节名加粗以建立左右信息层级；分隔条用强调色细线替代灰线，
-    // 其余保持主题文字色（克制：颜色不加新值，只复用主题既有 token）。
-    g_host.statusChapter->SetBackgroundColour(rgba8(tk.status_bg));
-    g_host.statusChapter->SetForegroundColour(rgba8(tk.text_primary));
-    {
-        wxFont f = g_host.statusChapter->GetFont();
-        f.MakeBold();   // MakeBold 幂等；不依赖 IsBold（部分 wx 构建无此成员）
-        g_host.statusChapter->SetFont(f);
-    }
-    g_host.statusMeta->SetBackgroundColour(rgba8(tk.status_bg));
-    g_host.statusMeta->SetForegroundColour(rgba8(tk.text_secondary));
-    if (g_host.statusSep) g_host.statusSep->SetBackgroundColour(rgba8(tk.accent));
+    // v3 自绘行：颜色在绘制时直接读 theme::current()，此处只需触发重绘。
+    g_host.statusRow->ApplyTheme();
 }
 
 // ---- moved from wx_portable_host.cpp line 4582 ----
@@ -2099,7 +2061,9 @@ void apply_theme_and_relayout() {
 void update_status_context()
 {
     if (!g_host.statusRow) return;
-    wxString chapter, meta, fullMeta;
+    wxString chapter;
+    std::vector<status_fields::Seg> segs;   // 窄窗口自适应丢弃由 StatusBarView 负责
+    float lineProgress = 0.0f;              // 顶边进度线（与 progress 字段同源口径）
     const bool inBook = g_host.active->book && !g_host.active->homeActive;
     if (inBook) {
         if (g_cfg.status_item_visible("current")) {
@@ -2112,8 +2076,6 @@ void update_status_context()
             chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
             if (!name.empty()) chapter = wxString::FromUTF8(name) + wxT("  ") + chapter;
         }
-        std::vector<wxString> segs;
-        std::vector<const char*> segKeys;   // 与 segs 对齐（窗口窄时按价值丢字段）
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
         // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。
         // 页码纳入 visible 体系：右键开关优先于模式——连续模式下 current_page_number()
@@ -2125,11 +2087,11 @@ void update_status_context()
                 const wxString num = pl > pf
                     ? wxString::Format(wxT("%d-%d/%d"), pf, pl, pt)
                     : wxString::Format(wxT("%d/%d"), pf, pt);
-                segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) + num);
-                segKeys.push_back("page");
+                segs.push_back({"page", (wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) + num).utf8_string()});
             }
         }
-        if (g_cfg.status_item_visible("progress") && g_host.active->doc_h > 1.0f) {
+        // 全书进度：无论 progress 字段是否勾选都先算出来——顶边进度线始终用它。
+        if (g_host.active->doc_h > 1.0f) {
             const float vh = viewport_h_doc();
             const float avail = std::max(1.0f, g_host.active->doc_h - vh);
             // A4-1：全书进度 =（当前章序号 + 章内比例）/ spine 总数；章内比例沿用
@@ -2156,9 +2118,11 @@ void update_status_context()
                     whole = (g_host.active->cur_spine + ratio) / static_cast<float>(n);
                 }
             }
-            const int pct = static_cast<int>(std::clamp(whole, 0.0f, 1.0f) * 100.0f + 0.5f);
-            segs.push_back(wxString::Format(wxT("%d%%"), pct));
-            segKeys.push_back("progress");
+            lineProgress = std::clamp(whole, 0.0f, 1.0f);
+            if (g_cfg.status_item_visible("progress")) {
+                const int pct = static_cast<int>(lineProgress * 100.0f + 0.5f);
+                segs.push_back({"progress", wxString::Format(wxT("%d%%"), pct).utf8_string()});
+            }
         }
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
@@ -2168,96 +2132,53 @@ void update_status_context()
             std::string flabel = fi.format_name;
             if (!fi.format_version.empty()) flabel += " " + fi.format_version;
             if (!flabel.empty()) {
-                segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.format")).c_str()) +
-                    wxString::FromUTF8(flabel));
-                segKeys.push_back("format");
+                segs.push_back({"format", (wxString::FromUTF8(std::string(lang::tr("status.format")).c_str()) +
+                    wxString::FromUTF8(flabel)).utf8_string()});
             }
         }
         // 文本编码（TXT/MOBI 上报；EPUB/HTML/MD 固定 UTF-8；图像类无此概念则隐藏）。
         if (g_cfg.status_item_visible("encoding") && g_host.active->book) {
             const std::string enc = status_text_encoding(*g_host.active->book);
             if (!enc.empty()) {
-                segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.encoding")).c_str()) +
-                    wxString::FromUTF8(enc));
-                segKeys.push_back("encoding");
+                segs.push_back({"encoding", (wxString::FromUTF8(std::string(lang::tr("status.encoding")).c_str()) +
+                    wxString::FromUTF8(enc)).utf8_string()});
             }
         }
         if (g_cfg.status_item_visible("zoom")) {
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
-                wxString::Format(wxT("%.0f%%"), g_host.active->zoom * 100.0f));
-            segKeys.push_back("zoom");
+            segs.push_back({"zoom", (wxString::FromUTF8(std::string(lang::tr("status.doc_zoom")).c_str()) +
+                wxString::Format(wxT("%.0f%%"), g_host.active->zoom * 100.0f)).utf8_string()});
         }
         if (g_cfg.status_item_visible("font_size")) {
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.font_size")).c_str()) +
-                std::to_string(g_cfg.font_size));
-            segKeys.push_back("font_size");
+            segs.push_back({"font_size", (wxString::FromUTF8(std::string(lang::tr("status.font_size")).c_str()) +
+                std::to_string(g_cfg.font_size)).utf8_string()});
         }
         if (g_cfg.status_item_visible("line_height")) {
             char lh[16]; std::snprintf(lh, sizeof(lh), "%.1f", g_cfg.line_height);
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.line_height")).c_str()) +
-                wxString::FromUTF8(lh));
-            segKeys.push_back("line_height");
+            segs.push_back({"line_height", (wxString::FromUTF8(std::string(lang::tr("status.line_height")).c_str()) +
+                wxString::FromUTF8(lh)).utf8_string()});
         }
         if (g_cfg.status_item_visible("doc_width")) {
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.doc_width")).c_str()) +
-                std::to_string(g_cfg.document_width));
-            segKeys.push_back("doc_width");
+            segs.push_back({"doc_width", (wxString::FromUTF8(std::string(lang::tr("status.doc_width")).c_str()) +
+                std::to_string(g_cfg.document_width)).utf8_string()});
         }
         if (g_cfg.status_item_visible("time") && g_recorder) {
             const int64_t sec = g_recorder->getBookTotalTime();
             const bool en = (g_cfg.ui_lang == 2);
-            segs.push_back(wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
-                wxString::FromUTF8(sr_homepage::format_total_time(sec, !en)));
-            segKeys.push_back("time");
-        }
-        // 空间自适应：窗口窄时按重要性丢弃可牺牲字段重拼，直到放得下。
-        // 关键字段（页码 page、总进度 progress）不进 dropOrder、恒保留；左侧
-        // 章节经 wxST_ELLIPSIZE_END 先省略。完整字段列表经 Ctrl+hover 兜底查看。
-        auto join_meta = [](const std::vector<wxString>& ss) {
-            wxString out;
-            for (size_t i = 0; i < ss.size(); ++i) {
-                if (!out.empty()) out += wxT("  ·  ");
-                out += ss[i];
-            }
-            return out;
-        };
-        fullMeta = join_meta(segs);
-        meta = fullMeta;
-        if (g_host.statusRow && g_host.statusMeta && !meta.empty()) {
-            auto fits = [&]() {
-                wxClientDC dc(g_host.statusRow);
-                const int chapW = dc.GetTextExtent(chapter).x;
-                const int metaW = dc.GetTextExtent(meta).x;
-                const int rowW = std::max(0, g_host.statusRow->GetClientSize().x);
-                // 真实可用宽 = 行宽 − chapter 实测 − 分隔条 1px − 左右内边距 32px。
-                return chapW + metaW + 33 <= rowW;
-            };
-            // 超窄兜底：仅丢"用户勾选可见但可牺牲"的字段，顺序按重要性逆序
-            //（时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放）；page/progress 恒保留。
-            const char* dropOrder[] = { "time", "format", "encoding", "doc_width",
-                                        "line_height", "font_size", "zoom" };
-            for (const char* dk : dropOrder) {
-                if (fits()) break;
-                for (size_t i = 0; i < segKeys.size(); ++i) {
-                    if (std::strcmp(segKeys[i], dk) != 0) continue;
-                    segs.erase(segs.begin() + static_cast<long>(i));
-                    segKeys.erase(segKeys.begin() + static_cast<long>(i));
-                    break;
-                }
-                meta = join_meta(segs);
-            }
+            segs.push_back({"time", (wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
+                wxString::FromUTF8(sr_homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
-    g_host.statusChapter->SetLabel(chapter);
-    g_host.statusMeta->SetLabel(meta);
-    // Ctrl+hover 悬浮兜底：状态栏被裁剪/任何时候都可查看完整字段列表
-    //（走 schedule_tooltip 统一 Ctrl 门控；提示头文案走 tr()；书外无字段不挂提示）。
-    g_host.statusMetaFull = fullMeta.empty()
+    // Ctrl+hover 悬浮兜底：任何时候可查看完整字段列表（裁剪由视图按实测宽度决定）。
+    std::string fullMeta;
+    for (size_t i = 0; i < segs.size(); ++i) {
+        if (i) fullMeta += "  ·  ";
+        fullMeta += segs[i].text;
+    }
+    const std::string full = fullMeta.empty()
         ? std::string()
-        : std::string(lang::tr("status.full_fields")) + "\n" +
-          std::string(fullMeta.utf8_str());
-    if (g_host.statusSep) g_host.statusSep->Show(!meta.empty());
-    apply_status_theme();
+        : std::string(lang::tr("status.full_fields")) + "\n" + fullMeta;
+    if (g_host.statusRow)
+        g_host.statusRow->SetContent(std::string(chapter.utf8_str()), segs, lineProgress, full);
     apply_status_visibility();
 }
 

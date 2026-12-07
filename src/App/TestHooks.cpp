@@ -540,8 +540,8 @@ void poll_test_hooks()
                 f << "displayStatusBar=" << g_cfg.displayStatusBar
                   << " anyField=" << statusbar_any_field_visible()
                   << " rowShown=" << (g_host.statusRow ? g_host.statusRow->IsShown() : -1)
-                  << " chapter=[" << (g_host.statusChapter ? std::string(g_host.statusChapter->GetLabel().utf8_str()) : "") << "]"
-                  << " meta=[" << (g_host.statusMeta ? std::string(g_host.statusMeta->GetLabel().utf8_str()) : "") << "]"
+                  << " chapter=[" << (g_host.statusRow ? g_host.statusRow->ChapterText() : std::string()) << "]"
+                  << " meta=[" << (g_host.statusRow ? g_host.statusRow->MetaText() : std::string()) << "]"
                   << " doc_h=" << g_host.active->doc_h
                   << " spine=" << g_host.active->cur_spine
                   << " uiL=" << ui_layout_count()

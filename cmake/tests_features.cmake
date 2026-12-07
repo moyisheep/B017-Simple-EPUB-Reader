@@ -91,6 +91,16 @@ target_include_directories(test_ui_css PRIVATE
 target_compile_features(test_ui_css PRIVATE cxx_std_17)
 add_test(NAME ui_css COMMAND test_ui_css)
 
+# UI 重设计批 5：状态栏字段自适应裁剪（纯标准库头文件，零 wx）。
+add_executable(test_status_fields
+    src/Tests/test_status_fields.cpp
+)
+target_include_directories(test_status_fields PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_status_fields PRIVATE cxx_std_17)
+add_test(NAME status_fields COMMAND test_status_fields)
+
 # F7：自定义主题 hex 解析/token 派生（纯内存）。
 add_executable(test_custom_theme
     src/Tests/test_custom_theme.cpp

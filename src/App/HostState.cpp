@@ -281,8 +281,8 @@ void ensure_bg_scaled(int dst_w, int dst_h)
 // ---- moved from wx_portable_host.cpp line 2299 ----
 void set_status_text(const std::string& utf8)
 {
-    if (g_host.statusChapter)
-        g_host.statusChapter->SetLabel(wxString::FromUTF8(utf8.c_str()));
+    if (g_host.statusRow)
+        g_host.statusRow->SetChapterText(utf8);
 }
 
 // P1a：当前活跃标签对应书的偏好分节键。
