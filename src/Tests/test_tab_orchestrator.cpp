@@ -2,6 +2,7 @@
 // 覆盖：身份键查找、切换快/慢/越界、新增去重/上限、关闭邻居/在途作废、
 // 开书回投代际过期/登记/满员。
 #include "../App/TabOrchestrator.h"
+#include "../App/BookSessionState.h"
 
 #include <cstdio>
 #include <initializer_list>
@@ -142,6 +143,31 @@ int main()
         auto fullDup = uitabs::plan_apply(full, 9, "k0");
         check(fullDup.targetIndex == 0 && !fullDup.needRegister,
               "apply existing at capacity -> target 0");
+    }
+
+    // ---- 6. B-3 会话快照与位置恢复单一规则 ----
+    {
+        BookSessionState s;
+        check(!s.valid(), "session default invalid");
+        s.identityKey = "d:/books/a.epub";
+        check(s.valid(), "session valid with identity key");
+
+        // 内存快照优先于记录库，并钳制越界章节。
+        auto mem = resolve_session_restore({true, 5, 42.5f, 1, 10, 3});
+        check(mem.spine == 3 && mem.scroll == 42.5f,
+              "mem snapshot wins and clamps spine");
+        // 无内存快照 → 用记录库值。
+        auto rec = resolve_session_restore({false, 5, 42.5f, 2, 77, 9});
+        check(rec.spine == 2 && rec.scroll == 77.0f,
+              "recorder used when no mem snapshot");
+        // 记录库越界章节钳制、负像素偏移归零。
+        auto recBad = resolve_session_restore({false, 0, 0.0f, 12, -5, 9});
+        check(recBad.spine == 9 && recBad.scroll == 0.0f,
+              "recorder out-of-range spine clamps, negative offset zeroed");
+        // 内存快照负值同样归零。
+        auto memBad = resolve_session_restore({true, -2, -9.0f, 0, 0, 0});
+        check(memBad.spine == 0 && memBad.scroll == 0.0f,
+              "mem negative spine/scroll clamp to zero");
     }
 
     if (g_fail) {

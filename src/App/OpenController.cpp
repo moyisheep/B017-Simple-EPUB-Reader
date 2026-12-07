@@ -648,13 +648,13 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // L1-b：换书清空选区与待定位锚点，防旧书坐标残留。
     clear_selection();
     g_host.active->pendingFragment.clear();
-    // R3：重载同一标签时先留住其内存位置（TabState 是唯一真源，下面会清零重算）。
-    const bool hadPos = g_host.active->posKnown;
-    const int savedSpine = g_host.active->cur_spine;
-    const float savedScroll = g_host.active->scroll_y;
+    // R3/B-3：重载同一标签时先取会话快照（TabState 是唯一真源，下面会清零重算）。
+    const BookSessionState memSess = book_session_capture(*g_host.active);
     g_host.active->cur_spine = 0;
     g_host.active->scroll_y = 0.0f;
     g_host.active->loaded = true;
+    int recSpine = 0;
+    int recOffset = 0;
     if (g_recorder) {
         // B-2：同时传身份键，同一本书不同路径写法复用同一条记录（旧行惰性回填）。
         g_recorder->openBook(b->get_book_path(), bookKey);
@@ -669,22 +669,24 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 rec.totalWords = job->totalWords;
         }
         rec.spineCount = static_cast<int>(b->get_spine().size());
-        const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
-        g_host.active->cur_spine = std::clamp(rec.lastSpineId, 0, max_sp);
+        recSpine = rec.lastSpineId;
+        recOffset = rec.lastOffset;
         // R3：登记待应用锚点；像素偏移先作三级兜底，首帧排版后按三级降级定位。
         g_host.active->pendingAnchor = true;
         g_host.active->pendingRatio = rec.anchorRatio;
         g_host.active->pendingSnippet = rec.anchorSnippet;
         g_host.active->pendingFingerprint = rec.anchorFingerprint;
         g_host.active->pendingLastOffset = rec.lastOffset;
-        g_host.active->scroll_y = static_cast<float>(std::max(0, rec.lastOffset));
     }
-    // 标签内存快照优先（TabState 即真源）：本会话已有位置的书，内存值比 recorder
-    // 异步落库（flushAsync）新；首次开书/会话恢复仍走 recorder 记录。
-    if (hadPos) {
-        const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
-        g_host.active->cur_spine = std::clamp(savedSpine, 0, max_sp);
-        g_host.active->scroll_y = std::max(0.0f, savedScroll);
+    // B-3：位置恢复单一规则——本会话内存快照优先（比 recorder 异步落库新），
+    // 否则用记录库；章节钳制与负偏移归零统一在 resolve_session_restore。
+    const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
+    const SessionRestore restored =
+        resolve_session_restore({memSess.posKnown, memSess.spine, memSess.scroll,
+                                 recSpine, recOffset, max_sp});
+    g_host.active->cur_spine = restored.spine;
+    g_host.active->scroll_y = restored.scroll;
+    if (memSess.posKnown) {
         g_host.active->pendingAnchor = false;
         g_host.active->pendingRatio = -1.0f;
         g_host.active->pendingSnippet.clear();

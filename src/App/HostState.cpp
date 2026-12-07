@@ -306,6 +306,23 @@ std::string current_book_prefs_legacy_key() {
     return {};
 }
 
+// B-3：TabState → 会话快照（纯字段搬运，不持有文档/渲染资源）。
+BookSessionState book_session_capture(const TabState& ts) {
+    BookSessionState s;
+    s.identityKey = ts.identityKey;
+    // 兼容无标签壳/旧路径：身份键缺失时按 path（再退 book 路径）现算。
+    if (s.identityKey.empty() && !ts.path.empty())
+        s.identityKey = book_identity_key(ts.path);
+    if (s.identityKey.empty() && ts.book)
+        s.identityKey = book_identity_key(ts.book->get_book_path());
+    s.spine = ts.cur_spine;
+    s.scroll = ts.scroll_y;
+    s.posKnown = ts.posKnown;
+    s.viewPrefs = ts.viewPrefs;
+    s.viewPrefsLoaded = ts.viewPrefsLoaded;
+    return s;
+}
+
 // ---- moved from wx_portable_host.cpp line 2306 ----
 void snapshot_save_active()
 {
@@ -313,14 +330,14 @@ void snapshot_save_active()
     // R3：位置（scroll_y/cur_spine）常驻 TabState，不再抄平行数组；这里只标记
     // 本会话已有内存位置快照（open_book 重载时优先于 recorder 异步落库）。
     if (tab_index_of(g_host.active) >= 0) g_host.active->posKnown = true;
-    // P1a：当前标签的阅读偏好按书分节落盘。仅 dirty（用户经 setter 改过）时写，
-    // 消除每 tick 全量重写 settings.toml 与「全局键被活跃标签覆写」的串扰；
-    // 未改过的书 dirty=false → 不建自己的节，始终继承全局默认。
-    if (g_host.active->viewPrefsLoaded && g_host.active->viewPrefs.dirty)
-        g_host.active->viewPrefs.save(current_book_prefs_key());
+    // B-3：一次性取会话快照，偏好与位置都从同一份数据落盘，避免多处分别读
+    // TabState 造成口径漂移。偏好仅 dirty（用户经 setter 改过）时写。
+    const BookSessionState sess = book_session_capture(*g_host.active);
+    if (sess.viewPrefsLoaded && sess.viewPrefs.dirty)
+        sess.viewPrefs.save(sess.identityKey);
     if (g_recorder && g_host.active->book && g_recorder->m_book_record.id >= 0) {
-        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
+        g_recorder->m_book_record.lastSpineId = sess.spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(sess.scroll);
     }
 }
 

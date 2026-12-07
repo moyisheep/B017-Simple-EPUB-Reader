@@ -29,6 +29,7 @@
 #include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
+#include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
 #include "GenerationGate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
 #include "TabOrchestrator.h"  // A-2：标签编排纯状态机（std-only 快照→意图）
@@ -542,6 +543,8 @@ void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时
 void reading_prefs_reload();
 std::string current_book_prefs_key();  // P1a/B-1：当前活跃书的偏好分节键（书身份），无书返回空
 std::string current_book_prefs_legacy_key();  // B-1：旧版原始路径键（仅升级回落读取）
+// B-3：TabState → BookSessionState 聚合（纯字段搬运，不动资源）。
+BookSessionState book_session_capture(const TabState& ts);
 void reading_set_layout_mode(int mode);   // A1：页布局四模式 0=单页 1=双页 2=书籍视图 3=漫画
 void reading_set_continuous(bool on);     // B：连续/分页正交轴（settings.toml [reading_view] continuous）
 void reading_toggle_two_page();
