@@ -258,6 +258,27 @@ void show_file_assoc_dialog()
     dlg.ShowModal();
 }
 
+// 对话框页签页的「首帧布局补算」：Fit() 时页签页还没有真实客户区，wxScrolled 页的
+// 虚拟尺寸与子控件布局都停在构造期尺寸，表现为打开后看不到设置项、手动拖一下窗口
+// 才出现。这里用对话框自有的单次定时器在进入模态循环后补一次 Layout + FitInside；
+// 定时器由对话框持有并随其销毁，不存在回调悬挂引用。
+static void relayout_notebook_pages_after_show(wxDialog& dlg, wxNotebook* nb) {
+    if (!nb) return;
+    auto* timer = new wxTimer(&dlg);
+    dlg.Bind(wxEVT_TIMER, [&dlg, nb, timer](wxTimerEvent& e) {
+        timer->Stop();
+        dlg.Layout();
+        for (size_t i = 0; i < nb->GetPageCount(); ++i) {
+            wxWindow* p = nb->GetPage(i);
+            if (!p) continue;
+            p->Layout();
+            if (auto* sp = dynamic_cast<wxScrolled<wxPanel>*>(p)) sp->FitInside();
+        }
+        e.Skip();
+    });
+    timer->StartOnce(1);
+}
+
 // ---- moved from wx_portable_host.cpp line 4881 ----
 void show_preferences_dialog(int initialPage)
 {
@@ -722,6 +743,8 @@ void show_preferences_dialog(int initialPage)
     // D：页签可滚动后不再被最长页内容绑架；保留可读的最小可视区。
     dlg.SetMinSize(wxSize(480, 360));
     dlg.Fit();
+    dlg.Layout();
+    relayout_notebook_pages_after_show(dlg, nb);
 
     // A4-9：OK 前校验——手势可解析 + 归一化签名（修饰键 + 键码）不重复；
     // 失败则阻止关闭并在页内标红提示。
@@ -1484,6 +1507,8 @@ void show_stats_dialog(int initialPage)
     // D：页签可滚动后下限只需保证按钮/标题可读，内容超出由滚动条接管。
     dlg.SetMinSize(wxSize(560, 360));
     dlg.Fit();
+    dlg.Layout();
+    relayout_notebook_pages_after_show(dlg, nb);
     dlg.ShowModal();
 }
 

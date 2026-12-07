@@ -27,7 +27,6 @@ struct Vars {
     std::string secBooks;
     std::string secGuide;
     std::string secContinue;
-    std::string secRecent;
     std::string secActions;
     std::string hint;
     // 动态统计
@@ -62,10 +61,9 @@ struct Vars {
     std::string guideMenu;
     std::string guideDrag;
     std::string guideDblclick;
-    // HTML 片段（宿主构建并转义，可空串）：续读卡 / 统计条 / 最近列表 / 入口区 / 空状态
+    // HTML 片段（宿主构建并转义，可空串）：续读卡 / 统计条 / 入口区 / 空状态
     std::string continueBlock;
     std::string statsBlock;
-    std::string recentBlock;
     std::string actionsBlock;
     std::string emptyBlock;
     // 样式片段（UI 重设计批 2）：:root 变量块 + 共享 UI CSS（ui_css::base()）。

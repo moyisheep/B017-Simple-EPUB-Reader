@@ -346,7 +346,6 @@ std::string compose_homepage_html()
     v.subtitle    = escape_html(std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")));
     v.secTime     = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
     v.secContinue = escape_html(std::string(lang::tr_or("home.section.continue", "继续阅读")));
-    v.secRecent   = escape_html(std::string(lang::tr_or("home.section.recent", "最近阅读")));
     v.hint        = escape_html(std::string(lang::tr_or("home.hint", "双击主页空白处即可打开文件")));
 
     v.labWeek   = escape_html(std::string(lang::tr_or("home.stat.week", "本周")));
@@ -435,24 +434,6 @@ std::string compose_homepage_html()
     add_stat(v.totalTime, v.secTime);
     add_stat(v.bookCount, v.labBooks);
     v.statsBlock += "</tr></table>";
-
-    // 最近书目：续读卡之外最多 5 行，行式列表 + hover 淡底。
-    if (recent.size() > 1) {
-        v.recentBlock += "<div class=\"sr-recent\"><div class=\"sr-section\">" + v.secRecent + "</div>";
-        for (size_t i = 1; i < recent.size() && i <= 5; ++i) {
-            const BookStat& b = recent[i];
-            const std::string href = b.path.empty()
-                ? std::string("sr://open")
-                : "sr://open/" + url_encode(b.path);
-            v.recentBlock += "<a class=\"sr-recent-row\" href=\"" + href + "\">";
-            v.recentBlock += "<span class=\"sr-recent-name\">" + escape_html(b.title) + "</span>";
-            const std::string rowMeta = home_meta_line(b, sd, true);
-            if (!rowMeta.empty())
-                v.recentBlock += "<span class=\"sr-recent-meta\">" + rowMeta + "</span>";
-            v.recentBlock += "</a>";
-        }
-        v.recentBlock += "</div>";
-    }
 
     return sr_homepage::render(load_homepage_template(), v);
 }

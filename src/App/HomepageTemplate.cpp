@@ -83,7 +83,6 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{sec_books}}", v.secBooks);
     replace_all(out, "{{sec_guide}}", v.secGuide);
     replace_all(out, "{{sec_continue}}", v.secContinue);
-    replace_all(out, "{{sec_recent}}", v.secRecent);
     replace_all(out, "{{sec_actions}}", v.secActions);
     replace_all(out, "{{total_time}}", v.totalTime);
     replace_all(out, "{{book_count}}", v.bookCount);
@@ -113,7 +112,6 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{guide_dblclick}}", v.guideDblclick);
     replace_all(out, "{{continue_block}}", v.continueBlock);
     replace_all(out, "{{stats_block}}", v.statsBlock);
-    replace_all(out, "{{recent_block}}", v.recentBlock);
     replace_all(out, "{{actions_block}}", v.actionsBlock);
     replace_all(out, "{{empty_block}}", v.emptyBlock);
     replace_all(out, "{{theme_vars}}", v.themeVars);

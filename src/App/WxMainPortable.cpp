@@ -517,7 +517,7 @@ public:
             [](bool) { },                                           // framerate_timer（B4）
             [] { ui_portable::prelayout_clear_unadopted(); },        // rebuild_global_css（旧 CSS 邻居文档作废）
             [] { },                                                 // font_cache_refresh
-            [] { },                                                 // sync_menu_state
+            [this] { RefreshMenuChecks(); },                        // sync_menu_state
             [this, frame] { rebuild_menu_bar(frame); },             // rebuild_menus（语言切换后整栏重建）
             [] {                                                    // homepage_rebuild（仅主页在位时重建）
                 // 语言切换的公共尾会调用本槽；若正在读书则不得回退主页，
@@ -783,9 +783,12 @@ private:
         check(5143, g_cfg.text_align_justify);
         check(5144, g_cfg.body_font_override);
         check(5145, g_cfg.body_font_family_override);
-        // E1 阅读视图三模式 + A4 页布局单选组：以 settings.toml [reading_view] 持久态为准
-        //（启动期宿主未建也可同步）；漫画 RTL·适宽仅在漫画模式可用（其余置灰）。
-        const reading::ReadingViewPrefs vp = reading::ReadingViewPrefs::load();
+        // E1 阅读视图三模式 + A4 页布局单选组：优先取当前标签的内存态（按书分节、关标签
+        // 才落盘），否则读磁盘持久态（启动期宿主未建）。旧实现只读磁盘，点击后勾选态
+        // 常常不跟着变。漫画 RTL·适宽仅在漫画模式可用（其余置灰）。
+        const reading::ReadingViewPrefs vp = ui_portable::g_host.active->viewPrefsLoaded
+            ? ui_portable::g_host.active->viewPrefs
+            : reading::ReadingViewPrefs::load();
         const int layoutMode = std::clamp(vp.layout_mode, 0, 3);
         check(5131, layoutMode == 0);
         check(5132, layoutMode == 1);

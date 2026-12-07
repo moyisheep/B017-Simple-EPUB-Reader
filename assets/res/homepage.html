@@ -20,15 +20,6 @@
 .sr-empty-title{font-size:17px;line-height:24px;font-weight:600;}
 .sr-empty-text{font-size:13px;line-height:20px;color:var(--sr-text2);margin:6px 0 14px;}
 
-/* 最近书目：行式列表，hover 淡底 */
-.sr-recent{margin-top:28px;}
-.sr-recent-row{display:block;padding:10px 0;border-bottom:1px solid var(--sr-border);
-  text-decoration:none;color:var(--sr-text);}
-.sr-recent-row:last-child{border-bottom:none;}
-.sr-recent-row:hover{background:var(--sr-hover);}
-.sr-recent-name{display:block;font-size:14px;line-height:20px;}
-.sr-recent-meta{display:block;font-size:12px;line-height:18px;color:var(--sr-text2);margin-top:2px;}
-
 .sr-hint{margin-top:28px;font-size:12px;line-height:18px;color:var(--sr-text2);}
 </style>
 </head>
@@ -40,7 +31,6 @@
   {{continue_block}}
   {{empty_block}}
   {{stats_block}}
-  {{recent_block}}
 
   <div class="sr-hint">{{hint}}</div>
 </div>

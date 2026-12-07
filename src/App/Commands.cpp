@@ -31,7 +31,7 @@ void after_layout_toggle()
 
 } // namespace
 
-bool execute(Cmd c)
+bool execute_impl(Cmd c)
 {
     switch (c)
     {
@@ -240,6 +240,15 @@ bool execute(Cmd c)
     if (s_ui.sync_menu_state) s_ui.sync_menu_state();
     if (s_ui.homepage_rebuild) s_ui.homepage_rebuild();
     return true;
+}
+
+// 统一出口：任何入口（菜单 / 命令面板 / 画布右键 / 快捷键 / 测试钩子）派发命令后都
+// 同步一次菜单勾选态，避免只有菜单路径刷新、其余路径勾选状态滞留。
+bool execute(Cmd c)
+{
+    const bool ok = execute_impl(c);
+    if (s_ui.sync_menu_state) s_ui.sync_menu_state();
+    return ok;
 }
 
 } // namespace cmds
