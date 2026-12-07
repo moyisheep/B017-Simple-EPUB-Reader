@@ -663,20 +663,25 @@ private:
         menuReading->AppendSeparator();
         // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
         //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
-        // 四单选必须连续置于同菜单，保持 wxWidgets 单选组语义。
-        menuReading->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
-        menuReading->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
-        menuReading->AppendRadioItem(5133, tr_wx("menu.reading.layout_book"));
-        menuReading->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
-        menuReading->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
-        menuReading->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
+        // 四单选必须连续置于同菜单，保持 wxWidgets 单选组语义；整组收进「页面布局」
+        // 二级菜单，主菜单每组不超过 6 项（UI 重设计批 4）。
+        auto* menuLayout = new wxMenu();
+        menuLayout->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
+        menuLayout->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
+        menuLayout->AppendRadioItem(5133, tr_wx("menu.reading.layout_book"));
+        menuLayout->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
+        menuLayout->AppendSeparator();
+        menuLayout->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
+        menuLayout->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
         // 分页设计 B：连续显示 = 正交布尔轴（勾选=滚动渲染；不勾=一页一屏严格分离）。
-        menuReading->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
+        menuLayout->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
+        menuReading->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
         // F8 自动滚屏：开关（g_cfg.autoscroll_px>0）+ 独立暂停（保留速度值，
         // 暂停只置宿主控制器 manualPaused，不把 autoscroll_px 清零）。
         menuReading->AppendSeparator();
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
+        menuReading->AppendSeparator();
         menuReading->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
         menuReading->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
         menuReading->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
@@ -688,12 +693,14 @@ private:
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
 
-        // 工具：查找 / 全书查找 / 图片窗 / 截图 / 阅读统计（统计由设置迁入）。
+        // 工具：查找组 / 画面组 / 统计组（每组 ≤6 项 + 单条分隔线）。
         auto* menuTools = new wxMenu();
         menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
         menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
+        menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
         menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
+        menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
         menuTools->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
 
