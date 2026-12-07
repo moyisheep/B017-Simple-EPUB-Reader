@@ -656,7 +656,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     g_host.active->scroll_y = 0.0f;
     g_host.active->loaded = true;
     if (g_recorder) {
-        g_recorder->openBook(b->get_book_path());
+        // B-2：同时传身份键，同一本书不同路径写法复用同一条记录（旧行惰性回填）。
+        g_recorder->openBook(b->get_book_path(), bookKey);
         BookRecord& rec = g_recorder->m_book_record;
         // 新书元信息补缺（标题/作者/字数），供统计与孤儿快照列使用。
         if (rec.title.empty()) rec.title = b->get_title();

@@ -925,6 +925,19 @@ int main() {
         check(la2.layout_mode == 2 && la2.continuous,
               "P1a per-book key is stable across loads");
 
+        // B-1：旧版本按原始路径写的节，在身份键缺节时仍可读（升级兼容），
+        // 且不会污染只按身份键的正常读取。
+        reading::ReadingViewPrefs oldraw;
+        oldraw.layout_mode = 3; oldraw.vertical = true; oldraw.sync_derived();
+        oldraw.save("D:/books/legacy.epub");   // 模拟旧版原始路径键
+        const auto lold = reading::ReadingViewPrefs::load(
+            "d:/books/legacy.epub", "D:/books/legacy.epub");
+        check(lold.layout_mode == 3 && lold.vertical,
+              "B-1 legacy raw-path section is read as fallback");
+        const auto lnold = reading::ReadingViewPrefs::load("d:/books/legacy.epub");
+        check(lnold.layout_mode == 1 && !lnold.continuous,
+              "B-1 identity-only load ignores legacy raw-path section");
+
         std::filesystem::remove_all(bdir, ec);
     }
 

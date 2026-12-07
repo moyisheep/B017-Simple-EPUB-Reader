@@ -285,9 +285,20 @@ void set_status_text(const std::string& utf8)
         g_host.statusChapter->SetLabel(wxString::FromUTF8(utf8.c_str()));
 }
 
-// P1a：当前活跃标签对应书的文件路径，作为 ReadingViewPrefs per-book 分节键。
-// R3：路径直接取自 TabState（唯一真源）；无活跃书时返回空 → 走全局节。
+// P1a：当前活跃标签对应书的偏好分节键。
+// B-1：统一为稳定书身份键（与标签去重/记录库同源），同一本书的不同路径写法
+// 落到同一偏好节；无活跃书时返回空 → 走全局节。
 std::string current_book_prefs_key() {
+    if (g_host.active && !g_host.active->path.empty())
+        return book_identity_key(g_host.active->path);
+    if (g_host.active && g_host.active->book)
+        return book_identity_key(g_host.active->book->get_book_path());
+    return {};
+}
+
+// B-1：旧版本的偏好分节键（原始路径）。只用于升级时机回落读取历史
+// [reading_view_<hash>] 节，避免老用户已改过的 per-book 偏好在升级后丢失。
+std::string current_book_prefs_legacy_key() {
     if (g_host.active && !g_host.active->path.empty())
         return g_host.active->path;
     if (g_host.active && g_host.active->book)

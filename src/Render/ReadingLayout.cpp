@@ -678,7 +678,8 @@ void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p,
 
 }  // namespace
 
-ReadingViewPrefs ReadingViewPrefs::load(const std::string& book_key) {
+ReadingViewPrefs ReadingViewPrefs::load(const std::string& book_key,
+                                        const std::string& legacy_key) {
     ReadingViewPrefs p;
     toml::table doc;
     const int st = load_settings_doc(doc);
@@ -697,6 +698,13 @@ ReadingViewPrefs ReadingViewPrefs::load(const std::string& book_key) {
     const std::string section = prefs_section_for(book_key);
     if (st == 1) {
         if (apply_rv_table(doc, doc[section].as_table(), p)) return p;
+        // B-1：身份键缺节时回落读旧版本按原始路径生成的节（升级兼容只读，
+        // 不迁移不删除；下次用户改设置时 save() 自然写身份键新节）。
+        if (!legacy_key.empty() && legacy_key != book_key) {
+            const std::string legacy_section = prefs_section_for(legacy_key);
+            if (legacy_section != section &&
+                apply_rv_table(doc, doc[legacy_section].as_table(), p)) return p;
+        }
         if (!book_key.empty() &&
             apply_rv_table(doc, doc["reading_view"].as_table(), p)) return p;
     }

@@ -34,7 +34,9 @@ std::string e1_utf8_encode(uint32_t cp) {
 }  // namespace
 
 void reading_prefs_reload() {
-    g_host.active->viewPrefs = reading::ReadingViewPrefs::load(current_book_prefs_key());
+    // B-1：按书身份键读新节；缺节时回落旧版原始路径节（升级兼容），再回落全局。
+    g_host.active->viewPrefs = reading::ReadingViewPrefs::load(
+        current_book_prefs_key(), current_book_prefs_legacy_key());
     g_host.active->viewPrefsLoaded = true;
     // 权威加载后立即镜像进 g_cfg：save_global 全量重建 [reading_view] 节时
     // 不因镜像滞后把磁盘 layout_mode 覆盖回默认单页（漂移修复）。

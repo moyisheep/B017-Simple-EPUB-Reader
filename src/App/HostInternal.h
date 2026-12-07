@@ -540,7 +540,8 @@ void apply_paged_layout_snap();        // 分页排版出口：单页 fit + 页�
 // ---- E1 阅读体验功能批（F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL） ----
 void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态
 void reading_prefs_reload();
-std::string current_book_prefs_key();  // P1a：当前活跃书的偏好分节键（路径），无书返回空
+std::string current_book_prefs_key();  // P1a/B-1：当前活跃书的偏好分节键（书身份），无书返回空
+std::string current_book_prefs_legacy_key();  // B-1：旧版原始路径键（仅升级回落读取）
 void reading_set_layout_mode(int mode);   // A1：页布局四模式 0=单页 1=双页 2=书籍视图 3=漫画
 void reading_set_continuous(bool on);     // B：连续/分页正交轴（settings.toml [reading_view] continuous）
 void reading_toggle_two_page();

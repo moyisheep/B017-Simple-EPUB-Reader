@@ -341,7 +341,10 @@ struct ReadingViewPrefs {
 
     // book_key 为空 → 全局 [reading_view] 节（默认/迁移口径，旧调用零改动）；
     // 非空 → [reading_view_<fnv1a>] 分节，实现 per-book 偏好隔离。
-    static ReadingViewPrefs load(const std::string& book_key = std::string());
+    // legacy_key：旧版本按原始路径生成的节键。新键缺节时回落读取历史节
+    // （升级兼容读；不迁移不删旧节，用户下次改设置时自然写新节）。
+    static ReadingViewPrefs load(const std::string& book_key = std::string(),
+                                 const std::string& legacy_key = std::string());
     void save(const std::string& book_key = std::string()) const;
 };
 

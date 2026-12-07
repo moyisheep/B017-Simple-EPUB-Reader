@@ -116,7 +116,8 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             anchor_ratio           REAL    DEFAULT -1.0,
             anchor_fingerprint     TEXT,
             anchor_snippet         TEXT,
-            spine_count            INTEGER DEFAULT 0
+            spine_count            INTEGER DEFAULT 0,
+            identity_key           TEXT
         );
     )";
     sqlite3_exec(m_dbBook, sql, nullptr, nullptr, nullptr);
@@ -353,6 +354,8 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
         { "anchor_fingerprint", "ALTER TABLE books ADD COLUMN anchor_fingerprint TEXT;" },
         { "anchor_snippet",     "ALTER TABLE books ADD COLUMN anchor_snippet TEXT;" },
         { "spine_count",        "ALTER TABLE books ADD COLUMN spine_count INTEGER DEFAULT 0;" },
+        // B-2：书身份键（尾列追加，旧版本按固定下标 SELECT * 不受影响）。
+        { "identity_key",       "ALTER TABLE books ADD COLUMN identity_key TEXT;" },
     };
     bool missing = false;
     for (const auto& w : want)
@@ -417,6 +420,10 @@ void ReadingRecorder::ensureIndexes()
             ? "CREATE INDEX IF NOT EXISTS idx_books_path ON books(path);"
             : "CREATE UNIQUE INDEX IF NOT EXISTS idx_books_path ON books(path);";
         sqlite3_exec(m_dbBook, idxSql, nullptr, nullptr, nullptr);
+        // B-2：身份键非唯一索引（历史 NULL 行允许并存，查询走索引即可）。
+        sqlite3_exec(m_dbBook,
+            "CREATE INDEX IF NOT EXISTS idx_books_identity ON books(identity_key);",
+            nullptr, nullptr, nullptr);
     }
     if (m_dbTime) {
         // 统计区间查询走 start_time 索引。
@@ -436,7 +443,8 @@ void ReadingRecorder::checkpointWalIfDue()
 }
 
 /* ---------- 打开书 ---------- */
-void ReadingRecorder::openBook(const std::string absolutePath) {
+void ReadingRecorder::openBook(const std::string absolutePath,
+                               const std::string identityKey) {
     // batch26/F-1：A→B→A 往返时，该书可能仍有未落盘的切换快照（flushAsync 投递）。
     // 直接在内存里取回其记录与碎片，避免为此在切换路径上做 SQLite 写盘/读盘。
     // 取回后从队列移除——下次后台 flush() 会把当前 m_book_record 重新写入 DB。
@@ -446,7 +454,11 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
     {
         std::lock_guard<std::mutex> lk(m_flushMtx);
         for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
-            if (it->book.path == absolutePath) {
+            // B-2：优先身份键匹配（同一本书不同路径写法）；无身份键时退回路径
+            // 逐字节匹配，保持旧调用/测试行为不变。
+            const bool keyHit = !identityKey.empty() &&
+                                it->book.identityKey == identityKey;
+            if (keyHit || it->book.path == absolutePath) {
                 stashedBook = std::move(it->book);
                 stashedFrags = std::move(it->frags);
                 m_pending.erase(it);
@@ -460,16 +472,32 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
     m_time_frag = {};
     BookRecord rec;
     rec.path = absolutePath;
+    rec.identityKey = identityKey;
 
-    const char* select = "SELECT * FROM books WHERE path=?;";
+    // B-2：先按身份键查（同一本书不同路径写法复用同一行）；未命中再按原始
+    // 路径查历史行（旧库/旧调用兼容）。
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_dbBook, select, -1, &stmt, nullptr) != SQLITE_OK || !stmt) {
-        if (stmt) sqlite3_finalize(stmt);
-        return;   // DB 损坏/锁冲突时不再对野指针 bind/step
+    bool found = false;
+    if (!identityKey.empty()) {
+        if (sqlite3_prepare_v2(m_dbBook,
+                "SELECT * FROM books WHERE identity_key=? LIMIT 1;",
+                -1, &stmt, nullptr) == SQLITE_OK && stmt) {
+            sqlite3_bind_text(stmt, 1, identityKey.c_str(), -1, SQLITE_STATIC);
+            found = sqlite3_step(stmt) == SQLITE_ROW;
+        }
+        if (!found && stmt) { sqlite3_finalize(stmt); stmt = nullptr; }
     }
-    sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
+    if (!found) {
+        if (sqlite3_prepare_v2(m_dbBook, "SELECT * FROM books WHERE path=?;",
+                                -1, &stmt, nullptr) != SQLITE_OK || !stmt) {
+            if (stmt) sqlite3_finalize(stmt);
+            return;   // DB 损坏/锁冲突时不再对野指针 bind/step
+        }
+        sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
+        found = sqlite3_step(stmt) == SQLITE_ROW;
+    }
 
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
+    if (found) {
         // 已存在
         rec.id = sqlite3_column_int64(stmt, 0);
         auto colText = [](sqlite3_stmt* s, int idx) -> std::string {
@@ -500,25 +528,64 @@ void ReadingRecorder::openBook(const std::string absolutePath) {
             rec.anchorSnippet = colText(stmt, 20);
         if (sqlite3_column_count(stmt) >= 22)
             rec.spineCount = sqlite3_column_int(stmt, 21);
+        // B-2 身份键（尾列；迁移前旧库无此列时按空串兜底）。
+        if (sqlite3_column_count(stmt) >= 23)
+            rec.identityKey = colText(stmt, 22);
     }
     else {
         // 新书：用当前 g_book 状态插入（先 finalize 上面的 SELECT，避免 stmt 泄漏）
         if (stmt) { sqlite3_finalize(stmt); stmt = nullptr; }
-        const char* insert = R"(
-            INSERT INTO books(path, first_open_us, last_open_us)
-            VALUES(?, ?, ?);
-        )";
-        if (sqlite3_prepare_v2(m_dbBook, insert, -1, &stmt, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
-            sqlite3_bind_int64(stmt, 2, nowUs());
-            sqlite3_bind_int64(stmt, 3, nowUs());
-            sqlite3_step(stmt);
-
-            rec.id = sqlite3_last_insert_rowid(m_dbBook);
+        const int64_t t = nowUs();
+        if (!identityKey.empty()) {
+            const char* insert = R"(
+                INSERT INTO books(path, identity_key, first_open_us, last_open_us)
+                VALUES(?, ?, ?, ?);
+            )";
+            if (sqlite3_prepare_v2(m_dbBook, insert, -1, &stmt, nullptr) == SQLITE_OK && stmt) {
+                sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
+                sqlite3_bind_text(stmt, 2, identityKey.c_str(), -1, SQLITE_STATIC);
+                sqlite3_bind_int64(stmt, 3, t);
+                sqlite3_bind_int64(stmt, 4, t);
+                sqlite3_step(stmt);
+                rec.id = sqlite3_last_insert_rowid(m_dbBook);
+                sqlite3_finalize(stmt);
+                stmt = nullptr;
+            } else if (stmt) {
+                // 旧库迁移失败（无 identity_key 列）：退回旧 INSERT，开书不失败。
+                sqlite3_finalize(stmt);
+                stmt = nullptr;
+            }
         }
-
+        if (rec.id < 0) {
+            const char* insert = R"(
+                INSERT INTO books(path, first_open_us, last_open_us)
+                VALUES(?, ?, ?);
+            )";
+            if (sqlite3_prepare_v2(m_dbBook, insert, -1, &stmt, nullptr) == SQLITE_OK && stmt) {
+                sqlite3_bind_text(stmt, 1, absolutePath.c_str(), -1, SQLITE_STATIC);
+                sqlite3_bind_int64(stmt, 2, t);
+                sqlite3_bind_int64(stmt, 3, t);
+                sqlite3_step(stmt);
+                rec.id = sqlite3_last_insert_rowid(m_dbBook);
+            }
+        }
     }
     if (stmt) { sqlite3_finalize(stmt); stmt = nullptr; }
+
+    // B-2：历史行按 path 命中且尚无身份键 → 惰性回填（幂等；绝不重写 path）。
+    if (found && !identityKey.empty() && rec.identityKey.empty()) {
+        sqlite3_stmt* backfill = nullptr;
+        if (sqlite3_prepare_v2(m_dbBook,
+                "UPDATE books SET identity_key=? WHERE id=? AND "
+                "(identity_key IS NULL OR identity_key='');",
+                -1, &backfill, nullptr) == SQLITE_OK && backfill) {
+            sqlite3_bind_text(backfill, 1, identityKey.c_str(), -1, SQLITE_STATIC);
+            sqlite3_bind_int64(backfill, 2, rec.id);
+            sqlite3_step(backfill);
+            sqlite3_finalize(backfill);
+        }
+    }
+    if (found && !identityKey.empty()) rec.identityKey = identityKey;
 
     // 更新打开次数 & 最后打开时间
     const char* update = "UPDATE books SET open_count=open_count+1, last_open_us=? WHERE id=?;";
@@ -674,7 +741,8 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             anchor_ratio          = ?,
             anchor_fingerprint    = ?,
             anchor_snippet        = ?,
-            spine_count           = ?
+            spine_count           = ?,
+            identity_key          = ?
         WHERE id = ?;
     )";
     sqlite3_stmt* stmt = nullptr;
@@ -700,7 +768,8 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
     sqlite3_bind_text(stmt, 15, rec.anchorFingerprint.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 16, rec.anchorSnippet.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_int(stmt, 17, rec.spineCount);
-    sqlite3_bind_int64(stmt, 18, rec.id);
+    sqlite3_bind_text(stmt, 18, rec.identityKey.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 19, rec.id);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }

@@ -665,12 +665,93 @@ static void test_stats_empty()
     std::printf("[STATS_EMPTY] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// B-2：旧库（无 identity_key 列）升级后按身份键复用同一行并回填身份键；
+// 同一本书换路径写法仍命中同一行（id/进度保留），path 列不被重写。
+static void test_identity_compat()
+{
+    const fs::path dir = fs::temp_directory_path() / "sr_rec_identity_compat";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    // 旧结构 Books.db：无 identity_key / anchor / spine_count 列，已有一行。
+    sqlite3* book = open_rw(dir / "Books.db");
+    exec(book, R"(
+        CREATE TABLE books(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, title TEXT, author TEXT,
+            open_count INTEGER DEFAULT 0, total_words INTEGER DEFAULT 0,
+            last_spine_id INTEGER DEFAULT 0, last_offset INTEGER DEFAULT 0,
+            font_size INTEGER DEFAULT 0, line_height_mul REAL DEFAULT 0.0,
+            doc_width INTEGER DEFAULT 0, total_time_s INTEGER DEFAULT 0,
+            first_open_us INTEGER DEFAULT 0, last_open_us INTEGER DEFAULT 0,
+            enable_epub_css INTEGER DEFAULT 1, enable_global_css INTEGER DEFAULT 0,
+            enable_custom_font INTEGER DEFAULT 0, custom_font_name TEXT);
+    )");
+    exec(book, "INSERT INTO books(path,title,author,open_count)"
+               " VALUES('D:/books/a.epub','Book A','Alpha',5);");
+    sqlite3_close(book);
+
+    const std::string idKey = "d:/books/a.epub";
+    int64_t id1 = -1;
+    {
+        ReadingRecorder rec(dir);   // initDB：迁移补列 + 建身份索引
+        rec.openBook(kPathA, idKey);   // 旧行按 path 命中 → 回填身份键
+        id1 = rec.m_book_record.id;
+        CHECK(id1 > 0);
+        CHECK(rec.m_book_record.identityKey == idKey);
+        CHECK(rec.m_book_record.openCount == 5);   // 复用旧行，未新建
+        rec.m_book_record.title = "Book A";
+        rec.m_book_record.lastSpineId = 7;
+        rec.m_book_record.lastOffset = 888;
+        rec.flush();
+    }
+
+    // 换路径写法（反斜杠）但同一身份键：仍命中同一行且进度一致。
+    {
+        ReadingRecorder rec(dir);
+        rec.openBook("D:\\books\\a.epub", idKey);
+        CHECK(rec.m_book_record.id == id1);
+        CHECK(rec.m_book_record.lastSpineId == 7);
+        CHECK(rec.m_book_record.lastOffset == 888);
+    }
+
+    sqlite3* db = open_rw(dir / "Books.db");
+    CHECK(db != nullptr);
+    CHECK(has_column(db, "books", "identity_key"));
+    CHECK(has_index(db, "idx_books_identity"));
+    int rows = 0;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db,
+            "SELECT COUNT(*), SUM(CASE WHEN path='D:/books/a.epub' AND identity_key=?"
+            " THEN 1 ELSE 0 END) FROM books;", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, idKey.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            rows = static_cast<int>(col_int64(st, 0));
+            CHECK(col_int64(st, 1) == 1);   // path 原样保留且身份键已回填
+        }
+        sqlite3_finalize(st);
+    }
+    CHECK(rows == 1);   // 两种路径写法只对应一行
+    sqlite3_close(db);
+
+    // 新书带身份键插入：落库后按身份键可再读回。
+    {
+        ReadingRecorder rec(dir);
+        rec.openBook("D:/books/new.epub", "d:/books/new.epub");
+        CHECK(rec.m_book_record.id > 0);
+        CHECK(rec.m_book_record.identityKey == "d:/books/new.epub");
+    }
+
+    std::printf("[IDENTITY_COMPAT] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main()
 {
     test_migrate_legacy();
     test_fresh_install();
     test_roundtrip_persistence();
     test_anchor_roundtrip();
+    test_identity_compat();
     test_stats_multibook();
     test_stats_empty();
     std::printf("TEST_RECORDER_MIGRATION: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);

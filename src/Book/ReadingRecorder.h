@@ -12,6 +12,7 @@
 struct BookRecord {
     int64_t id = -1;                       // 数据库主键；-1 表示未找到
     std::string path;
+    std::string identityKey;               // B-2：稳定书身份键（Books.db 尾列，旧库迁移补齐）
     std::string title;
     std::string author;
     int         openCount = 0;
@@ -68,7 +69,10 @@ public:
 
     // path 为 UTF-8 字节串（Book 实现内经 CP_UTF8 从宽路径转换而来，见 TextUtil.h）：
     // 此处按字节绑定 SQLite 存储、消费方按 CP_UTF8 解码，全程不经 ANSI，中文不丢字
-    void openBook(const std::string absolutePath); // 返回记录（读或建）
+    // identityKey：稳定书身份键（B-2）。非空时优先按它查行，兼容同一本书的
+    // 不同路径写法；旧调用/测试不传时行为与旧版完全一致（按 path）。
+    void openBook(const std::string absolutePath,
+                  const std::string identityKey = std::string()); // 返回记录（读或建）
     void flush();
     // batch26/F-1：非阻塞"投递式"落盘。把当前 m_book_record /
     // m_time_frag 的快照压入待写队列后立即返回，不做任何 SQLite I/O；由后台
