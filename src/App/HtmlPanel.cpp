@@ -5,6 +5,7 @@
 // （HeadlessRenderer.cpp:20 HeadlessDocContainerT 的教训）。
 // ============================================================
 #include "HtmlPanel.h"
+#include "UiCss.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/LitehtmlContainerBase.h"
 
@@ -30,6 +31,7 @@ const char* kVarCard   = "--sr-card";
 const char* kVarInset  = "--sr-inset";
 const char* kVarAccentSoft = "--sr-accent-soft";   // 选中淡底
 const char* kVarTrack      = "--sr-track";         // 进度轨/未选中指示
+const char* kVarHover      = "--sr-hover";         // 悬停行底色
 
 std::string or_default(const std::string& v, const char* fallback)
 {
@@ -296,7 +298,11 @@ std::string theme_css(const ThemeVars& v)
     css += std::string(kVarInset) + ":" + or_default(v.inset, "#F2F2F5FF") + ";";
     css += std::string(kVarAccentSoft) + ":" + or_default(v.accent_soft, "#F7E9DCFF") + ";";
     css += std::string(kVarTrack) + ":" + or_default(v.track_bg, "#E4E4E4FF") + ";";
+    css += std::string(kVarHover) + ":" + or_default(v.hover, "#00000014") + ";";
     css += "}";
+    // 共享 UI 样式片段（批 2）：所有 HtmlPanel 页面自动获得统一基础排版与
+    // .sr-* 通用类，页面模板只需写结构，不必各自重复 CSS。
+    css += ui_css::base();
     return css;
 }
 

@@ -3,107 +3,46 @@
 <head>
 <meta charset="utf-8">
 <style>
-:root{
-  --bg:{{bg}};
-  --text:{{text}};
-  --text2:{{text2}};
-  --accent:{{accent}};
-  --border:{{border}};
-  --card:{{card}};
-  --inset:{{inset}};
-  --hover:{{hover}};
-}
+/* 主题变量与共享 UI 样式由宿主注入（见 compose_homepage_html / ui_css::base）。 */
+{{theme_vars}}
+{{ui_css}}
 *{margin:0;padding:0;box-sizing:border-box;}
-body{
-  background:linear-gradient(165deg,var(--inset) 0%,var(--bg) 46%);
-  color:var(--text);
-  line-height:1.6;
-  padding:96px 48px 64px;
-  font-family:sans-serif;
-}
-/* 幽灵引号：文学隐喻的氛围装饰，双语通用；border 色保证任何主题下都足够轻 */
-.ghost{
-  position:absolute;
-  top:6px;
-  right:36px;
-  font-family:Georgia,'Times New Roman',serif;
-  font-size:250px;
-  line-height:1;
-  font-weight:700;
-  color:var(--border);
-}
-.wrap{max-width:640px;margin:0 auto;}
 
-/* 页头：衬线字标 + 一句副标题 */
-header{margin-bottom:30px;}
-h1{font-family:Georgia,'Times New Roman',serif;font-size:23px;line-height:32px;font-weight:700;}
-.subtitle{font-size:13px;line-height:20px;color:var(--text2);margin-top:5px;}
+/* 续读卡：L2 底 + 2px accent 左脊 + 文本型 CTA（不再实心块） */
+.sr-hero{display:block;text-decoration:none;color:var(--sr-text);
+  border-left:2px solid var(--sr-accent);}
+.sr-hero-title{display:block;font-size:20px;line-height:28px;font-weight:600;}
+.sr-hero-author{display:block;font-size:13px;line-height:19px;color:var(--sr-text2);margin-top:4px;}
+.sr-hero-meta{display:block;font-size:12px;line-height:18px;color:var(--sr-text2);margin-top:2px;}
+.sr-hero-cta{display:inline-block;margin-top:14px;font-size:13px;color:var(--sr-accent);}
 
-/* 续读卡：全页唯一的大胆处——card 底 + 圆角 + accent 左脊 + 实色 CTA。
-   不画 1px 外框：litehtml 圆角+多宽边框的角落接合会留下偏移描边伪影（v3 实证），
-   纯底色 + 单侧 border-left 干净。 */
-.hero,.empty{
-  display:block;
-  background:var(--card);
-  border:none;
-  border-left:4px solid var(--accent);
-  border-radius:10px;
-  padding:24px 28px 26px;
-  text-decoration:none;
-  color:var(--text);
-}
-.hero{border-left:4px solid var(--accent);}
-.hero-title{display:block;font-size:21px;line-height:30px;font-weight:700;}
-.hero-author{display:block;font-size:13px;line-height:19px;color:var(--text2);margin-top:5px;}
-.hero-meta{display:block;font-size:12.5px;line-height:19px;color:var(--text2);margin-top:2px;}
-.hero-cta{
-  display:inline-block;
-  margin-top:16px;
-  background:var(--accent);
-  color:var(--bg);
-  font-size:13px;line-height:18px;font-weight:600;
-  padding:8px 20px;
-  border-radius:10px;
-  text-decoration:none;
-}
+/* 空状态：同几何，唯一实心主按钮只出现在这里 */
+.sr-empty-title{font-size:17px;line-height:24px;font-weight:600;}
+.sr-empty-text{font-size:13px;line-height:20px;color:var(--sr-text2);margin:6px 0 14px;}
 
-/* 空状态：同一卡片几何，行动邀请而非道歉 */
-.empty-title{font-size:18px;line-height:26px;font-weight:700;}
-.empty-text{font-size:13px;line-height:20px;color:var(--text2);margin:8px 0 4px;}
-.empty-cta{
-  display:inline-block;
-  margin-top:12px;
-  background:var(--accent);
-  color:var(--bg);
-  font-size:13px;line-height:18px;font-weight:600;
-  padding:8px 20px;
-  border-radius:10px;
-  text-decoration:none;
-}
+/* 最近书目：行式列表，hover 淡底 */
+.sr-recent{margin-top:28px;}
+.sr-recent-row{display:block;padding:10px 0;border-bottom:1px solid var(--sr-border);
+  text-decoration:none;color:var(--sr-text);}
+.sr-recent-row:last-child{border-bottom:none;}
+.sr-recent-row:hover{background:var(--sr-hover);}
+.sr-recent-name{display:block;font-size:14px;line-height:20px;}
+.sr-recent-meta{display:block;font-size:12px;line-height:18px;color:var(--sr-text2);margin-top:2px;}
 
-/* 统计行：数字升档（26px Segoe UI lining figures），hairline 分组，安静不抢卡 */
-.stats{width:100%;border-collapse:collapse;margin-top:32px;border-top:1px solid var(--border);}
-.stats .stat{width:25%;padding:18px 24px 0 0;vertical-align:top;}
-.stats .num{font-family:Segoe UI,Helvetica Neue,sans-serif;font-size:26px;line-height:34px;font-weight:600;}
-.stats .label{font-size:12px;line-height:18px;color:var(--text2);margin-top:3px;}
-
-/* 页脚 */
-.hint{margin-top:30px;font-size:12px;line-height:18px;color:var(--text2);}
+.sr-hint{margin-top:28px;font-size:12px;line-height:18px;color:var(--sr-text2);}
 </style>
 </head>
 <body>
-  <div class="ghost">&#8220;</div>
-  <div class="wrap">
-    <header>
-      <h1>{{title}}</h1>
-      <div class="subtitle">{{subtitle}}</div>
-    </header>
+<div class="sr-page">
+  <div class="sr-h1">{{title}}</div>
+  <div class="sr-sub">{{subtitle}}</div>
 
   {{continue_block}}
   {{empty_block}}
   {{stats_block}}
+  {{recent_block}}
 
-  <div class="hint">{{hint}}</div>
+  <div class="sr-hint">{{hint}}</div>
 </div>
 </body>
 </html>

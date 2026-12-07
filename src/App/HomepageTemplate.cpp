@@ -116,6 +116,8 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{recent_block}}", v.recentBlock);
     replace_all(out, "{{actions_block}}", v.actionsBlock);
     replace_all(out, "{{empty_block}}", v.emptyBlock);
+    replace_all(out, "{{theme_vars}}", v.themeVars);
+    replace_all(out, "{{ui_css}}", v.uiCss);
     replace_all(out, "{{hint}}", v.hint);
     return out;
 }

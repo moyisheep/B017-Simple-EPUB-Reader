@@ -1134,55 +1134,47 @@ static std::string stats_overview_html(const StatsData& d)
     };
     auto dur = [&](int64_t sec) { return E(stats_fmt_duration(sec)); };
 
+    // 视觉口径（UI 重设计批 2）：大数字用细线分列（.sr-stats），书目用行式列表；
+    // 强调色只留给进度，数字与时长一律走两级文字色。
     std::string out =
         "<!DOCTYPE html><html lang=\"" + std::string(zh ? lang::kZhCN : lang::kEnUS)
         + "\"><head><meta charset=\"utf-8\"><style>"
         "*{margin:0;padding:0;box-sizing:border-box;}"
-        "body{background:var(--sr-bg);color:var(--sr-text);font-family:sans-serif;"
-        "line-height:1.7;padding:22px 26px;}"
-        ".wrap{max-width:820px;margin:0 auto;}"
-        ".bigs{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;}"
-        ".big{background:var(--sr-inset);border:1px solid var(--sr-border);"
-        "border-radius:10px;padding:14px 18px;min-width:160px;flex:1;}"
-        ".big .v{font-size:26px;font-weight:bold;color:var(--sr-accent);}"
-        ".big .l{font-size:12px;color:var(--sr-text2);margin-top:4px;}"
-        "h2{font-size:15px;color:var(--sr-accent);border-bottom:1px solid var(--sr-border);"
-        "padding-bottom:6px;margin-bottom:10px;}"
-        "ol.books{list-style:none;}"
-        "ol.books li{display:flex;gap:10px;padding:8px 4px;"
-        "border-bottom:1px solid var(--sr-border);font-size:13px;align-items:baseline;}"
-        "ol.books .t{color:var(--sr-text);flex:1;word-break:break-all;}"
-        "ol.books .a{color:var(--sr-text2);font-size:12px;}"
-        "ol.books .d{color:var(--sr-accent);white-space:nowrap;}"
-        ".muted{color:var(--sr-text2);font-size:13px;font-style:italic;}"
-        "</style></head><body><div class=\"wrap\"><div class=\"bigs\">";
+        ".sr-page{max-width:820px;}"
+        ".sr-book .sr-t{font-size:14px;line-height:20px;color:var(--sr-text);}"
+        ".sr-book .sr-m{font-size:12px;line-height:18px;color:var(--sr-text2);margin-top:2px;}"
+        "</style></head><body><div class=\"sr-page\">"
+        "<table class=\"sr-stats\"><tr>";
 
     auto big = [&](const char* key, const char* fb, const std::string& value) {
-        out += "<div class=\"big\"><div class=\"v\">" + value
-             + "</div><div class=\"l\">" + L(key, fb) + "</div></div>";
+        out += "<td><div class=\"sr-num\">" + value
+             + "</div><div class=\"sr-label\">" + L(key, fb) + "</div></td>";
     };
     big("stats.summary.total", zh ? "总时长" : "Total", dur(d.totalSec));
     big("stats.summary.today", zh ? "今日" : "Today", dur(d.todaySec));
     big("stats.summary.books_count", zh ? "书目数" : "Books", std::to_string(d.bookCount));
     big("stats.summary.streak", zh ? "连续天数" : "Streak",
         std::to_string(d.streak) + " " + L("stats.summary.streak_unit", zh ? "天" : "days"));
-    out += "</div><h2>" + L("stats.books.title", zh ? "书目排行" : "Books") + "</h2>";
+    out += "</tr></table><div class=\"sr-section\">"
+         + L("stats.books.title", zh ? "书目排行" : "Books") + "</div>";
 
     if (d.books.empty()) {
-        out += "<p class=\"muted\">"
+        out += "<div class=\"sr-muted\">"
              + L("stats.html.no_books", zh ? "暂无阅读数据。" : "No reading data yet.")
-             + "</p>";
+             + "</div>";
     } else {
-        out += "<ol class=\"books\">";
         int n = 0;
         for (const auto& b : d.books) {
             if (n++ >= 8) break;
             const std::string title = b.title.empty() ? b.path : b.title;
-            out += "<li><span class=\"t\">" + E(title) + "</span>";
-            if (!b.author.empty()) out += "<span class=\"a\">" + E(b.author) + "</span>";
-            out += "<span class=\"d\">" + dur(b.totalSec) + "</span></li>";
+            out += "<div class=\"sr-row sr-book\"><div class=\"sr-t\">" + E(title) + "</div>";
+            std::string meta;
+            if (!b.author.empty()) meta = E(b.author);
+            const std::string dd = dur(b.totalSec);
+            if (!dd.empty()) meta += (meta.empty() ? "" : " · ") + dd;
+            if (!meta.empty()) out += "<div class=\"sr-m\">" + meta + "</div>";
+            out += "</div>";
         }
-        out += "</ol>";
     }
     out += "</div></body></html>";
     return out;

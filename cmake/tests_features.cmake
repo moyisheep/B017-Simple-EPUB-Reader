@@ -16,6 +16,7 @@ endif()
 add_executable(test_html_panel
     src/Tests/test_html_panel.cpp
     src/App/HtmlPanel.cpp
+    src/App/UiCss.cpp
     src/App/AboutPage.cpp
     src/Core/Lang.cpp
     src/Render/SkiaBackend.cpp

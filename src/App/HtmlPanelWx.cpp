@@ -166,5 +166,6 @@ htmlpanel::ThemeVars theme_vars_from_current()
     v.inset  = htmlpanel::hex8_rgba(t.status_bg.a, t.status_bg.r, t.status_bg.g, t.status_bg.b);
     v.accent_soft = htmlpanel::hex8_rgba(t.accent_soft.a, t.accent_soft.r, t.accent_soft.g, t.accent_soft.b);
     v.track_bg    = htmlpanel::hex8_rgba(t.track_bg.a, t.track_bg.r, t.track_bg.g, t.track_bg.b);
+    v.hover  = htmlpanel::hex8_rgba(t.hover_bg.a, t.hover_bg.r, t.hover_bg.g, t.hover_bg.b);
     return v;
 }

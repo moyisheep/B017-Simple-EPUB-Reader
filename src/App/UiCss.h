@@ -15,7 +15,9 @@
 namespace ui_css {
 
 // 基础排版 + 通用类（.sr-page/.sr-h1/.sr-sub/.sr-label/.sr-hairline/.sr-card/
-// .sr-row/.sr-kv/.sr-num/.sr-btn/.sr-btn-primary/.sr-track/.sr-bar/.sr-list/.sr-selected）。
+// .sr-inset/.sr-row/.sr-kv/.sr-num/.sr-muted/.sr-btn/.sr-btn-primary/.sr-track/
+// .sr-bar/.sr-list/.sr-selected/.sr-section/.sr-stats）。
+// HtmlPanel::theme_css() 会自动追加本片段，页面模板直接使用上述类名即可。
 std::string base();
 
 } // namespace ui_css

@@ -4,6 +4,7 @@
 #include "AboutPage.h"                // HtmlWindow 展示页：关于页 HTML 模板
 #include "BookInfoPage.h"             // HtmlWindow 展示页：书籍特性页 HTML 模板（header-only）
 #include "HtmlPanelWx.h"              // HtmlWindow 展示页：wxPanel 外壳
+#include "UiCss.h"                   // 共享 UI 样式片段（首页直接注入）
 #include <initializer_list>
 
 namespace ui_portable {
@@ -330,12 +331,22 @@ std::string compose_homepage_html()
     v.card   = hex4f(tok.content_bg);
     v.inset  = hex8(tok.status_bg);
     v.hover  = hex8(tok.hover_bg);
+    // 样式片段：变量名与 HtmlPanel::theme_css() 完全一致，页面共享同一套口径。
+    v.themeVars = ":root{--sr-bg:" + v.bg + ";--sr-text:" + v.text +
+                  ";--sr-text2:" + v.text2 + ";--sr-accent:" + v.accent +
+                  ";--sr-border:" + v.border + ";--sr-card:" + v.card +
+                  ";--sr-inset:" + v.inset +
+                  ";--sr-accent-soft:" + hex8(tok.accent_soft) +
+                  ";--sr-track:" + hex8(tok.track_bg) +
+                  ";--sr-hover:" + v.hover + ";}";
+    v.uiCss = ui_css::base();
 
     const bool en = (g_cfg.ui_lang == 2);
     v.title       = escape_html(std::string(lang::tr_or("home.title", "Simple Reader")));
     v.subtitle    = escape_html(std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")));
     v.secTime     = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
     v.secContinue = escape_html(std::string(lang::tr_or("home.section.continue", "继续阅读")));
+    v.secRecent   = escape_html(std::string(lang::tr_or("home.section.recent", "最近阅读")));
     v.hint        = escape_html(std::string(lang::tr_or("home.hint", "双击主页空白处即可打开文件")));
 
     v.labWeek   = escape_html(std::string(lang::tr_or("home.stat.week", "本周")));
@@ -394,36 +405,54 @@ std::string compose_homepage_html()
             ? std::string("sr://open")
             : "sr://open/" + url_encode(b.path);
 
-        v.continueBlock += "<a class=\"hero\" href=\"" + href + "\">";
-        v.continueBlock += "<span class=\"hero-title\">" + escape_html(b.title) + "</span>";
+        v.continueBlock += "<a class=\"sr-card sr-hero\" href=\"" + href + "\">";
+        v.continueBlock += "<span class=\"sr-hero-title\">" + escape_html(b.title) + "</span>";
         if (!b.author.empty()) {
-            v.continueBlock += "<span class=\"hero-author\">" + escape_html(b.author) + "</span>";
+            v.continueBlock += "<span class=\"sr-hero-author\">" + escape_html(b.author) + "</span>";
         }
         if (!meta.empty()) {
-            v.continueBlock += "<span class=\"hero-meta\">" + escape_html(meta) + "</span>";
+            v.continueBlock += "<span class=\"sr-hero-meta\">" + escape_html(meta) + "</span>";
         }
-        v.continueBlock += "<span class=\"hero-cta\">" + v.continueResume + "</span>";
+        v.continueBlock += "<span class=\"sr-hero-cta\">" + v.continueResume + "</span>";
         v.continueBlock += "</a>";
     } else {
         v.lastTime = escape_html(std::string(lang::tr("stats.dur.zero")));
-        v.emptyBlock += "<div class=\"empty\">";
-        v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
-        v.emptyBlock += "<div class=\"empty-text\">" + v.emptyText + "</div>";
-        v.emptyBlock += "<a class=\"empty-cta\" href=\"sr://open\">" + v.emptyCta + "</a>";
+        v.emptyBlock += "<div class=\"sr-card\">";
+        v.emptyBlock += "<div class=\"sr-empty-title\">" + v.emptyTitle + "</div>";
+        v.emptyBlock += "<div class=\"sr-empty-text\">" + v.emptyText + "</div>";
+        v.emptyBlock += "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a>";
         v.emptyBlock += "</div>";
     }
 
-    // 统计条：今日 / 本周 / 总时长 / 书目，一行四列（table 布局，不依赖 flex）。
-    v.statsBlock += "<table class=\"stats\"><tr>";
+    // 统计条：今日 / 本周 / 总时长 / 书目，一行四列（table 布局，竖向细线分隔）。
+    v.statsBlock += "<table class=\"sr-stats\"><tr>";
     auto add_stat = [&](const std::string& num, const std::string& label) {
-        v.statsBlock += "<td class=\"stat\"><div class=\"num\">" + num +
-                        "</div><div class=\"label\">" + label + "</div></td>";
+        v.statsBlock += "<td><div class=\"sr-num\">" + num +
+                        "</div><div class=\"sr-label\">" + label + "</div></td>";
     };
     add_stat(v.todayTime, v.labToday);
     add_stat(v.weekTime, v.labWeek);
     add_stat(v.totalTime, v.secTime);
     add_stat(v.bookCount, v.labBooks);
     v.statsBlock += "</tr></table>";
+
+    // 最近书目：续读卡之外最多 5 行，行式列表 + hover 淡底。
+    if (recent.size() > 1) {
+        v.recentBlock += "<div class=\"sr-recent\"><div class=\"sr-section\">" + v.secRecent + "</div>";
+        for (size_t i = 1; i < recent.size() && i <= 5; ++i) {
+            const BookStat& b = recent[i];
+            const std::string href = b.path.empty()
+                ? std::string("sr://open")
+                : "sr://open/" + url_encode(b.path);
+            v.recentBlock += "<a class=\"sr-recent-row\" href=\"" + href + "\">";
+            v.recentBlock += "<span class=\"sr-recent-name\">" + escape_html(b.title) + "</span>";
+            const std::string rowMeta = home_meta_line(b, sd, true);
+            if (!rowMeta.empty())
+                v.recentBlock += "<span class=\"sr-recent-meta\">" + rowMeta + "</span>";
+            v.recentBlock += "</a>";
+        }
+        v.recentBlock += "</div>";
+    }
 
     return sr_homepage::render(load_homepage_template(), v);
 }

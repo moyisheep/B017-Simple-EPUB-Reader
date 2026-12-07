@@ -68,6 +68,9 @@ struct Vars {
     std::string recentBlock;
     std::string actionsBlock;
     std::string emptyBlock;
+    // 样式片段（UI 重设计批 2）：:root 变量块 + 共享 UI CSS（ui_css::base()）。
+    std::string themeVars;
+    std::string uiCss;
 };
 
 // 人话时长：zh=true → "X 小时 Y 分钟"（零值分段省略）；否则英文 "Xh Ym"。
