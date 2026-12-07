@@ -381,7 +381,9 @@ void render_current_chapter() {
     // B-P1-3：预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关（JS、
     // Math 栅格前景色）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
     // html_to_plain / JS / Math / SVG / media 整条重链（连带 L10 plain 缓存复用）。
-    const bool preMathEnabled = (g_host.active->book != nullptr) && g_cfg.math_render != "live" &&
+    // live/static 都在预处理阶段栅格化（native 走 el_math 原生元素）；两者以
+    // preMath 布尔区分缓存身份，切换模式即失效重排。
+    const bool preMathEnabled = (g_host.active->book != nullptr) &&
                                 g_cfg.math_render != "native";
     uint32_t preFg = 0;
     if (preMathEnabled) {
@@ -2087,7 +2089,11 @@ void update_status_context()
     if (inBook) {
         if (g_cfg.status_item_visible("current")) {
             const int n = static_cast<int>(g_host.active->book->get_spine().size());
-            std::string name = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
+            // 章名与目录高亮同源：优先取当前视口锚点所在项的顶级章标题，
+            // 取不到再回退 Book 的 spine→章名映射（修复状态栏与正文/目录不一致）。
+            std::string name = toc_chapter_label_for_viewport();
+            if (name.empty())
+                name = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
             chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
             if (!name.empty()) chapter = wxString::FromUTF8(name) + wxT("  ") + chapter;
         }
@@ -2326,6 +2332,9 @@ void sync_nav()
         wxTreeItemId hi;
         if (g_tocLazy.active)
             hi = toc_lazy_ensure_spine(g_host.active->cur_spine);
+        // 章内锚点优先：同 spine 多小节时按视口位置选当前 §N，而非固定取首/末项。
+        const wxTreeItemId atPos = toc_item_for_viewport();
+        if (atPos.IsOk()) hi = atPos;
         if (!hi.IsOk() && g_host.active->cur_spine < static_cast<int>(g_host.active->tocBySpine.size()) &&
             g_host.active->tocBySpine[static_cast<size_t>(g_host.active->cur_spine)].IsOk())
             hi = g_host.active->tocBySpine[static_cast<size_t>(g_host.active->cur_spine)];
@@ -2944,7 +2953,7 @@ bool gPrepCont = false;
 uint32_t gPrepFg = 0;
 
 uint32_t prep_foreground_key() {
-    if (g_cfg.math_render == "live") return 0;
+    if (g_cfg.math_render == "native") return 0;   // 原生元素颜色随主题绘制时取
     const auto& tc = theme::current().text_primary;
     return (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |
            (uint32_t(tc.g) << 8) | uint32_t(tc.b);

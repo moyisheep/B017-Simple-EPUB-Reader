@@ -28,6 +28,7 @@
 #include "../Render/SkiaBackend.h"
 #include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
+#include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -335,6 +336,7 @@ struct PlContext {
 struct PrepConfig {
     bool enable_js = false;
     bool math_static = false;
+    bool math_live = false;   // live：按当前主题色现栅格（与 static 共用栅格器）
     uint32_t math_fg = 0;
     bool svg_raster = false;
     bool continuous_css = false;
@@ -703,6 +705,9 @@ void toc_lazy_append(int ni);
 void toc_lazy_fill(int ni);
 void toc_lazy_reveal(int ni, bool expandSelf);
 wxTreeItemId toc_lazy_ensure_spine(int sid);
+// 当前视口锚点对应的目录项（同 spine 多小节时按锚点 Y 选择）；及其实章标题（状态栏）。
+wxTreeItemId toc_item_for_viewport();
+std::string toc_chapter_label_for_viewport();
 void flush_toc_state();
 void metrics_save_now();
 void book_metrics_reset_for_book(const Book* book,
@@ -713,7 +718,7 @@ stats_csv::Report build_csv_report(const StatsData& data);
 void export_stats_csv(const StatsData& data);
 
 // ---- internal widget / state type definitions ----
-class PortableContainer final : public litehtml::document_container {
+class PortableContainer final : public render::LitehtmlContainerBase {
 public:
     PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
         : m_(m), rt_(rt), w_(w), h_(h) {}
@@ -1251,15 +1256,9 @@ public:
         }
         return static_cast<litehtml::uint_ptr>(svg_cache_.load(svg));
     }
-    litehtml::size svg_size(litehtml::uint_ptr id) override {
-        litehtml::size sz{0, 0};
-        int w = 0, h = 0;
-        if (svg_cache_.size(static_cast<std::uint64_t>(id), w, h)) {
-            sz.width = static_cast<litehtml::pixel_t>(w);
-            sz.height = static_cast<litehtml::pixel_t>(h);
-        }
-        return sz;
-    }
+    // 原生内联 SVG：共享 LitehtmlContainerBase 的缓存/尺寸/绘制；此处仅覆盖
+    // 夜间亮度重映射（黑图标在深底上需反色）。
+    render::IRenderTarget* svg_target() override { return rt_; }
     void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position& pos,
                   const litehtml::web_color& color, const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
@@ -1524,7 +1523,6 @@ private:
 
     render::IMetrics* m_;
     render::IRenderTarget* rt_;
-    render::SvgCache svg_cache_;
     std::shared_ptr<Book> book_;
     bool host_page_ = false;
     std::string base_url_;

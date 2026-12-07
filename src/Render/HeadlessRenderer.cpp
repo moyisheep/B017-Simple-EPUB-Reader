@@ -1,5 +1,6 @@
 #include "HeadlessRenderer.h"
 #include "LitehtmlClip.h"
+#include "LitehtmlContainerBase.h"
 #include "../Engine/MathLayout.h"
 #include "SkiaBackend.h"
 #include "SkiaMetrics.h"
@@ -18,7 +19,7 @@ namespace {
 // 模板化以同构支持 SkiaRenderTarget（get_image/save_png/save_ppm 具体类型面，
 // ImageT 形状一致）。
 template <class BackendT, class ImageT>
-class HeadlessDocContainerT final : public litehtml::document_container {
+class HeadlessDocContainerT final : public render::LitehtmlContainerBase {
 public:
     HeadlessDocContainerT(IMetrics* m, BackendT* rt, int w, int h,
                           std::string language, std::string culture)
@@ -71,6 +72,8 @@ public:
             rt_->draw_image(layer, url, im->rgba.data(),
                             static_cast<std::size_t>(im->width) * 4, im->width, im->height);
     }
+    // 原生内联 SVG：离屏快照/测试同口径走 LitehtmlContainerBase。
+    render::IRenderTarget* svg_target() override { return rt_; }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color,
                          const litehtml::clipping* clip) override {

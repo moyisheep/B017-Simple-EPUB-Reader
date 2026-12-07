@@ -544,8 +544,9 @@ void show_preferences_dialog(int initialPage)
         mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
     appBox->Add(cardBg, 1, wxALL | wxEXPAND, kGap);
 
-    // 数学公式渲染卡片：live=quickjs+KaTeX 实时（遗留占位，当前未通）；static=MathML
-    // 子集自有栅格位图（默认可用路径）。切换后随保存重排当前页。
+    // 数学公式渲染卡片：live=按当前主题前景实时栅格（无需 KaTeX/JS 运行时）；static=
+    // 预处理阶段栅格缓存；native=原生 MathElement（可选中/随字号缩放）。
+    // 三者均可用，切换后随保存重排当前页。
     wxFlexGridSizer* gMath = nullptr;
     auto* cardMath = mk_card(pageAppearance, "dlg.prefs.section.math", gMath);
     const wxString mathModes[3] = {

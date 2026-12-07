@@ -262,8 +262,10 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
     }
 
 
-    // Math 子集栅格化。
-    if (cfg.math_static) {
+    // Math 子集栅格化。live 与 static 共用同一 Skia 栅格器，区别只在缓存身份
+    //（见 render_current_chapter 的 preMath 键）：live 按当前主题前景现栅格，
+    // 不依赖旧 KaTeX/JS 实时路径（该路径从未接通）。
+    if (cfg.math_static || cfg.math_live) {
         auto rw = srmath::rewrite_math(html, [&cfg](const srmath::MathLayout& l, std::string& uri) {
             return srmath::raster_layout_png(l, cfg.math_fg, uri);
         });
@@ -310,8 +312,9 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
 PrepConfig prep_config_for_book(Book* book) {
     PrepConfig cfg;
     cfg.enable_js = g_cfg.enableJS;
-    cfg.math_static = book && g_cfg.math_render != "live" && g_cfg.math_render != "native";
-    if (cfg.math_static) {
+    cfg.math_static = book && g_cfg.math_render == "static";
+    cfg.math_live = book && g_cfg.math_render == "live";
+    if (cfg.math_static || cfg.math_live) {
         const auto& tc = theme::current().text_primary;
         cfg.math_fg = (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |
                       (uint32_t(tc.g) << 8) | uint32_t(tc.b);

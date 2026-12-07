@@ -32,6 +32,9 @@
 #include <wx/filedlg.h>
 #include <wx/intl.h>
 #include <wx/image.h>
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>   // 运行期深色标题栏/菜单（DWM + uxtheme）
+#endif
 
 #include <algorithm>
 #include <clocale>
@@ -172,7 +175,6 @@ wxString tr_wx(const char* key)
 
 // N1：主题预设 → wx 应用外观映射。按正文背景相对亮度判定明暗，覆盖五套预设与
 // 自定义主题（自定义 id 为 -1，旧实现按 id 判断会恒判为 Light）。
-// 纯 wx API（wxApp::SetAppearance），不含任何平台特定调用。
 wxApp::Appearance appearance_for_theme()
 {
     const auto& bg = theme::current().content_bg;
@@ -180,14 +182,74 @@ wxApp::Appearance appearance_for_theme()
     return lum < 0.5f ? wxApp::Appearance::Dark : wxApp::Appearance::Light;
 }
 
-// 按当前主题同步 wx 应用外观。非 Ok 结果（如 MSW 已有顶层窗口后运行期切换返回
-// CannotChange）仅留 SR_DEBUG 轨迹，不抛错、不回退到平台 API。
+#ifdef __WXMSW__
+// 运行期切换标题栏/菜单深色：wxApp::SetAppearance 在首个顶层窗口创建后返回
+// CannotChange（MSW 限制），必须走 Win32 侧两条独立通道：
+//   1) DWM 沉浸式深色标题栏（DWMWA_USE_IMMERSIVE_DARK_MODE）；
+//   2) uxtheme 未公开序号：SetPreferredAppMode(135) / FlushMenuThemes(105)
+//      + SetWindowTheme("DarkMode_Explorer")，让菜单栏/滚动条跟随。
+// 全部动态取址，不新增链接依赖；调用失败静默（旧系统无该能力）。
+void apply_msw_dark_mode(bool dark)
+{
+    using SetPreferredAppModeFn = int(WINAPI*)(int);
+    using FlushMenuThemesFn = void(WINAPI*)(void);
+    using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+
+    static HMODULE ux = ::LoadLibraryW(L"uxtheme.dll");
+    static HMODULE dwm = ::LoadLibraryW(L"dwmapi.dll");
+    static auto setPreferred = ux ? reinterpret_cast<SetPreferredAppModeFn>(
+        ::GetProcAddress(ux, MAKEINTRESOURCEA(135))) : nullptr;
+    static auto flushThemes = ux ? reinterpret_cast<FlushMenuThemesFn>(
+        ::GetProcAddress(ux, MAKEINTRESOURCEA(105))) : nullptr;
+    static auto setWindowTheme = ux ? reinterpret_cast<SetWindowThemeFn>(
+        ::GetProcAddress(ux, "SetWindowTheme")) : nullptr;
+    static auto dwmSetAttr = dwm ? reinterpret_cast<DwmSetWindowAttributeFn>(
+        ::GetProcAddress(dwm, "DwmSetWindowAttribute")) : nullptr;
+
+    if (setPreferred) setPreferred(dark ? 2 : 3);   // 2=ForceDark 3=ForceLight
+    if (flushThemes) flushThemes();
+
+    const BOOL on = dark ? TRUE : FALSE;
+    for (auto* node = wxTopLevelWindows.GetFirst(); node; node = node->GetNext()) {
+        wxWindow* w = node->GetData();
+        if (!w) continue;
+        HWND hwnd = static_cast<HWND>(w->GetHandle());
+        if (!hwnd) continue;
+        if (dwmSetAttr && FAILED(dwmSetAttr(hwnd, 20, &on, sizeof(on))))
+            dwmSetAttr(hwnd, 19, &on, sizeof(on));   // Win10 1809-1903 用 19
+        if (setWindowTheme) {
+            setWindowTheme(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+            if (auto* fr = dynamic_cast<wxFrame*>(w)) {
+                if (wxMenuBar* mb = fr->GetMenuBar()) {
+                    if (HWND mh = static_cast<HWND>(mb->GetHandle()))
+                        setWindowTheme(mh, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+                }
+            }
+        }
+        // 标题栏由 DWM 绘制，需触发非客户区重绘才不会停留在旧配色。
+        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                       SWP_FRAMECHANGED);
+        ::RedrawWindow(hwnd, nullptr, nullptr,
+                       RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+}
+#endif
+
+// 按当前主题同步 wx 应用外观：启动期走 SetAppearance；运行期 MSW 返回
+// CannotChange 时由 apply_msw_dark_mode 兜底切换标题栏/菜单。
 void sync_wx_appearance()
 {
     if (!wxTheApp) return;
-    const auto result = wxTheApp->SetAppearance(appearance_for_theme());
+    const bool dark = appearance_for_theme() == wxApp::Appearance::Dark;
+    const auto result = wxTheApp->SetAppearance(dark ? wxApp::Appearance::Dark
+                                                     : wxApp::Appearance::Light);
     if (result != wxApp::AppearanceResult::Ok)
         sr_dbg("N1 SetAppearance non-Ok result=" + std::to_string(static_cast<int>(result)));
+#ifdef __WXMSW__
+    apply_msw_dark_mode(dark);
+#endif
 }
 
 // ---- A4-9：可配置快捷键（默认表 + g_cfg.keys 覆盖） ----
@@ -484,6 +546,7 @@ public:
         });
 
         frame->Show(true);
+        sync_wx_appearance();   // 顶层窗口已存在：补一次 DWM/标题栏深色
         ui_portable::layout_host();
 
         // ---- 命令行带书启动（相对/绝对路径均可，交 BookFactory 处理）。

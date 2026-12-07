@@ -461,7 +461,10 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
                 spine2toc.emplace(sid, static_cast<int>(i));
                 if (static_cast<int>(g_host.active->tocBySpine.size()) <= sid)
                     g_host.active->tocBySpine.resize(static_cast<size_t>(sid) + 1);
-                g_host.active->tocBySpine[static_cast<size_t>(sid)] = ids[i];
+                // 同 spine 多个小节时保留首项作兜底（不能用最后一项覆盖，
+                // 否则 §1 会被高亮成该章最后一个 §N）。
+                if (!g_host.active->tocBySpine[static_cast<size_t>(sid)].IsOk())
+                    g_host.active->tocBySpine[static_cast<size_t>(sid)] = ids[i];
                 tocTreeBuilt = true;
             }
             // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；

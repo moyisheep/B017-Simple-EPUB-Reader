@@ -6,6 +6,7 @@
 // ============================================================
 #include "HtmlPanel.h"
 #include "../Render/LitehtmlClip.h"
+#include "../Render/LitehtmlContainerBase.h"
 
 #include "../Render/SkiaBackend.h"
 #include "../Render/SkiaMetrics.h"
@@ -70,7 +71,7 @@ std::string make_hex(std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_
 // 设计纪律：只依赖 render::IMetrics / render::IRenderTarget 抽象；图片字节由
 // 外部 ImageProvider 注入（返回自定义 DecodedImage），不触碰具体后端类型面。
 // ------------------------------------------------------------
-class HtmlPanelContainer final : public litehtml::document_container {
+class HtmlPanelContainer final : public render::LitehtmlContainerBase {
 public:
     HtmlPanelContainer(render::IMetrics* metrics, render::IRenderTarget* target,
                        int w, int h,
@@ -141,6 +142,9 @@ public:
                                 static_cast<std::size_t>(im->width) * 4,
                                 im->width, im->height);
     }
+
+    // 原生内联 SVG：解析/尺寸/绘制统一走 LitehtmlContainerBase（含位图 LRU）。
+    render::IRenderTarget* svg_target() override { return target_; }
 
     // ---- 矢量 / 裁剪：转发 IRenderTarget ----
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,

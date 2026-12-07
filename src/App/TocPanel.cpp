@@ -55,7 +55,9 @@ void toc_lazy_append(int ni) {
     if (n.spine >= 0) {
         if (static_cast<int>(g_host.active->tocBySpine.size()) <= n.spine)
             g_host.active->tocBySpine.resize(static_cast<size_t>(n.spine) + 1);
-        g_host.active->tocBySpine[static_cast<size_t>(n.spine)] = n.item;
+        // 同 spine 多个小节：保留首项作兜底，避免最后一项覆盖导致高亮漂移。
+        if (!g_host.active->tocBySpine[static_cast<size_t>(n.spine)].IsOk())
+            g_host.active->tocBySpine[static_cast<size_t>(n.spine)] = n.item;
     }
     if (!n.children.empty()) {
         g_host.toc->AppendItem(n.item, wxString(), -1, -1,
@@ -169,5 +171,78 @@ void apply_toc_visibility() {
 
 // ---- moved from wx_portable_host.cpp line 4614 ----
 void refresh_toc_visibility() { apply_toc_visibility(); }
+
+// ---- 章内目录项定位 ----------------------------------------------------------
+// 多个目录项映射到同一 spine（章内 §1/§2… 小节）时，按当前视口锚点选择：
+// 取锚点 Y 最后一个 <= scroll_y 的项。旧实现用 tocBySpine[spine]（写入时最后
+// 一项覆盖），会把 §1 高亮成该章最后一个小节（如 §7）。
+namespace {
+std::string fragment_of_href(const std::string& href) {
+    const size_t p = href.find('#');
+    return p == std::string::npos ? std::string() : href.substr(p + 1);
+}
+void collect_anchor_ys(const litehtml::element::ptr& el,
+                       std::unordered_map<std::string, float>& out) {
+    if (!el) return;
+    const char* id = el->get_attr("id");
+    if (id && *id) out.emplace(id, static_cast<float>(el->get_placement().y));
+    const char* nm = el->get_attr("name");
+    if (nm && *nm) out.emplace(nm, static_cast<float>(el->get_placement().y));
+    for (const auto& ch : el->children()) collect_anchor_ys(ch, out);
+}
+}
+
+wxTreeItemId toc_item_for_viewport() {
+    if (!g_host.toc || !g_host.active->doc) return {};
+    const int sid = g_host.active->cur_spine;
+    if (sid < 0) return {};
+
+    std::unordered_map<std::string, float> anchorY;
+    collect_anchor_ys(g_host.active->doc->root(), anchorY);
+
+    const float y = g_host.active->scroll_y;
+    wxTreeItemId best, first;
+    float bestY = -1.0f, firstY = 0.0f;
+    std::function<void(const wxTreeItemId&)> walk = [&](const wxTreeItemId& parent) {
+        wxTreeItemIdValue cookie;
+        for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
+             ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
+            auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
+            if (d && !d->dummy && d->spine_idx == sid) {
+                const std::string frag = fragment_of_href(d->href);
+                const auto it = frag.empty() ? anchorY.end() : anchorY.find(frag);
+                if (it != anchorY.end()) {
+                    if (!first.IsOk() || it->second < firstY) { first = ch; firstY = it->second; }
+                    // +2px 容差：滚动落在标题底边时仍归入该小节。
+                    if (it->second <= y + 2.0f && it->second >= bestY) {
+                        best = ch;
+                        bestY = it->second;
+                    }
+                }
+            }
+            if (g_host.toc->ItemHasChildren(ch)) walk(ch);
+        }
+    };
+    walk(g_host.toc->GetRootItem());
+    if (best.IsOk()) return best;
+    if (first.IsOk()) return first;   // 视口在首个锚点上方
+    if (sid < static_cast<int>(g_host.active->tocBySpine.size()) &&
+        g_host.active->tocBySpine[static_cast<size_t>(sid)].IsOk())
+        return g_host.active->tocBySpine[static_cast<size_t>(sid)];
+    return {};
+}
+
+std::string toc_chapter_label_for_viewport() {
+    wxTreeItemId it = toc_item_for_viewport();
+    if (!it.IsOk() || !g_host.toc) return {};
+    const wxTreeItemId root = g_host.toc->GetRootItem();
+    wxTreeItemId top = it;
+    for (;;) {
+        const wxTreeItemId p = g_host.toc->GetItemParent(top);
+        if (!p.IsOk() || p == root) break;
+        top = p;
+    }
+    return g_host.toc->GetItemText(top).utf8_string();
+}
 
 } // namespace ui_portable
