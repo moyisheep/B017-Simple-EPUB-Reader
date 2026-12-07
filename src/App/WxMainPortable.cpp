@@ -87,17 +87,16 @@ enum {
     // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
     IDM_RECENT_BASE = 19500,
     IDM_RECENT_MAX  = 19599,
-    // ---- 禁用态占位（未落地旧功能；补齐批次见计划文档 §2.7） ----
-    IDM_PORT_DISABLED_BASE = 19100,
-    IDM_PORT_AUTOSCROLL = IDM_PORT_DISABLED_BASE,
+    // ---- 阅读/设置菜单已落地项（独立 ID 段，不再与「禁用占位」混编）----
+    // 这些 ID 均有真实 AppendCheckItem/Append 与命令处理器，事件守卫不再拦截。
+    IDM_PORT_AUTOSCROLL = 19110,
     IDM_PORT_PAGEMODE,
     IDM_PORT_COMIC_RTL,
     IDM_PORT_COMIC_FIT,
-    IDM_PORT_GLOBALCSS,
-    IDM_PORT_PREVIEW,
-    IDM_PORT_TYPOGRAPHY,
     IDM_PORT_ABOUT,
     IDM_PORT_AUTOSCROLL_PAUSE,   // F8：暂停但保留速度（运行态，不写 g_cfg.autoscroll_px）
+    // ---- 禁用态占位（未落地旧功能；当前仅剩全局 CSS）----
+    IDM_PORT_GLOBALCSS = 19100,
 };
 
 // B2：视图菜单条目 → cmds::Cmd 映射表。ID 仅作壳层映射键，命令语义以枚举为
@@ -657,11 +656,11 @@ private:
         menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
         menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
         menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
-        // 占位项（保持禁用态）：待分页设计 B 批实现，功能落地时替换为真实命令处理器。
+        // 占位项（保持禁用态）：全局 CSS 尚未落地，功能实现时替换为真实命令处理器。
+        // 打印/导出预览（未实现）与排版参数（已由「阅读 → 排版」二级子菜单承载）的
+        // 重复占位已删除，避免误导。
         menuSettings->AppendSeparator();
         AppendDisabled(menuSettings, IDM_PORT_GLOBALCSS, tr_wx("menu.settings.globalcss"));
-        AppendDisabled(menuSettings, IDM_PORT_PREVIEW,   tr_wx("menu.settings.preview"));
-        AppendDisabled(menuSettings, IDM_PORT_TYPOGRAPHY, tr_wx("menu.settings.typography"));
         // 关于页（HtmlWindow 展示页）：已接线，普通菜单项，不再禁用。
         menuSettings->AppendSeparator();
         menuSettings->Append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
@@ -807,11 +806,8 @@ private:
                 return;
             }
 
-            // 禁用态占位条目：无处理器，忽略事件（已落地的分页/滚屏/漫画条目除外）。
-            if (id >= IDM_PORT_DISABLED_BASE && id != IDM_PORT_PAGEMODE
-                && id != IDM_PORT_AUTOSCROLL && id != IDM_PORT_AUTOSCROLL_PAUSE
-                && id != IDM_PORT_COMIC_RTL && id != IDM_PORT_COMIC_FIT
-                && id != IDM_PORT_ABOUT) return;   // 关于页已接线，越过禁用占位守卫
+            // 禁用态占位条目：无处理器，忽略事件（当前仅「全局 CSS」未落地）。
+            if (id == IDM_PORT_GLOBALCSS) return;
 
             switch (id) {
             case IDM_PORT_OPEN:   ui_portable::open_file_dialog(); return;
