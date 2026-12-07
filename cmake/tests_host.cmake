@@ -228,3 +228,16 @@ target_include_directories(test_count_consistency PRIVATE
 )
 target_compile_features(test_count_consistency PRIVATE cxx_std_17)
 add_test(NAME count_consistency COMMAND test_count_consistency)
+
+# A-1：标签编排事件注入自测（真实 app_wx + 文件钩子驱动；Win 桌面会话可用）。
+# 无头/无显示环境无法拉起 GUI 主壳，故仅 WIN32 注册；Linux 侧由 xvfb 用例另覆盖。
+if(WIN32 AND TARGET app_wx)
+    add_test(NAME tabs_orchestrator
+             COMMAND ${CMAKE_COMMAND}
+                     -DAPP=$<TARGET_FILE:app_wx>
+                     -DDIR=${CMAKE_CURRENT_BINARY_DIR}/test-tabs-orchestrator
+                     -DBOOK_A=${SR_TESTDATA_DIR}/srm/v0.2_sample_reading_media/test_book_epub.epub
+                     -DBOOK_B=${SR_TESTDATA_DIR}/srm/v0.2_sample_reading_media/test_book_epub_more_detail.epub
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/drive_tabs_selftest.cmake)
+    set_tests_properties(tabs_orchestrator PROPERTIES TIMEOUT 240 LABELS "host;gui")
+endif()

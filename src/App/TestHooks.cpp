@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <thread>
 #include <wx/app.h>
 #include <wx/dcclient.h>
@@ -767,6 +768,155 @@ void poll_test_hooks()
             obs::crumb("test", "forced crash via sr_test_crash.txt");
             volatile int* bad = nullptr;
             *bad = 0x29;
+        }
+    }
+    {
+        // A-1：标签编排事件注入自测（真实主循环 + 异步开书链路，不依赖输入注入）。
+        // 输入 sr_test_tabs_selftest.txt：第 1 行书 A、第 2 行书 B。
+        // 输出 sr_tabs_selftest_result.txt：逐项 PASS/FAIL，末行 PASS 或 FAIL n；
+        // 跑完写 sr_tab_snapshot.txt 并 ExitMainLoop，供 CTest 无人值守驱动。
+        // 静态防重入：等待期间 Yield 会重入 hookTimer，必须以标志位挡住二次执行。
+        static bool g_tabsSelfTestRan = false;
+        if (!g_tabsSelfTestRan &&
+            std::filesystem::exists(dir + "sr_test_tabs_selftest.txt")) {
+            g_tabsSelfTestRan = true;
+            std::string bookA, bookB;
+            {
+                std::ifstream f(dir + "sr_test_tabs_selftest.txt");
+                std::getline(f, bookA);
+                std::getline(f, bookB);
+            }
+            std::filesystem::remove(dir + "sr_test_tabs_selftest.txt", hookEc);
+            auto trim_ws = [](std::string s) {
+                while (!s.empty() && (s.back() == '\r' || s.back() == '\n' ||
+                                      s.back() == ' ' || s.back() == '\t'))
+                    s.pop_back();
+                size_t b = 0;
+                while (b < s.size() && (s[b] == ' ' || s[b] == '\t')) ++b;
+                return s.substr(b);
+            };
+            bookA = trim_ws(bookA);
+            bookB = trim_ws(bookB);
+
+            std::vector<std::string> results;
+            auto check = [&results](bool ok, const std::string& what) {
+                results.push_back(std::string(ok ? "PASS " : "FAIL ") + what);
+            };
+            auto wait_for = [](const std::function<bool()>& pred, int iters) {
+                for (int i = 0; i < iters; ++i) {
+                    if (pred()) return true;
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                return pred();
+            };
+            auto tab_ready = [](size_t i) {
+                return i < g_host.tabStates.size() && g_host.tabStates[i]->loaded &&
+                       g_host.tabStates[i]->doc && g_host.tabStates[i]->book;
+            };
+            auto settle = [](int iters) {
+                for (int i = 0; i < iters; ++i) {
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            };
+
+            check(!bookA.empty() && !bookB.empty(), "input_paths");
+            check(wait_for([] { return g_host.canvas != nullptr; }, 200), "canvas_ready");
+
+            litehtml::document* docA = nullptr;
+            const Book* bookPtrA = nullptr;
+            litehtml::document* docB = nullptr;
+            const Book* bookPtrB = nullptr;
+            bool aReady = false;
+            bool bReady = false;
+            if (!bookA.empty() && !bookB.empty()) {
+                // 1) 开书 A：唯一标签且加载完成（异步解析 → CallAfter 应用）。
+                open_book(bookA);
+                aReady = wait_for([&] {
+                    return g_host.tabStates.size() == 1 && tab_ready(0);
+                }, 2000);
+                check(aReady, "open_A_loaded");
+                if (aReady) docA = g_host.tabStates[0]->doc.get();
+                // 2) 开书 B：第二个标签，A 文档原地保活。
+                if (aReady) {
+                    open_book(bookB);
+                    bReady = wait_for([&] {
+                        return g_host.tabStates.size() == 2 && tab_ready(1);
+                    }, 2000);
+                    check(bReady, "open_B_second_tab_loaded");
+                    if (bReady)
+                        check(g_host.tabStates[0]->doc.get() == docA,
+                              "A_doc_survives_open_B");
+                }
+                // 预热：新书首章由 worker 采纳（prelayout_adopt_current 按设计清空
+                // 同步排版缓存），先来回各切一次，让两本书都落到同步排版并建立缓存；
+                // 后续断言针对稳态切换（用户反复切换的真实路径）零重建。
+                if (bReady) {
+                    host::tabs_switch(0);
+                    settle(20);
+                    host::tabs_switch(1);
+                    settle(20);
+                    docA = g_host.tabStates[0]->doc.get();
+                    bookPtrA = g_host.tabStates[0]->book.get();
+                    docB = g_host.tabStates[1]->doc.get();
+                    bookPtrB = g_host.tabStates[1]->book.get();
+                    check(docA && docB, "warmup_docs_alive");
+                }
+                // 3) 切回 A：零重建快路径（active 重指且 doc/Book 指针不变）。
+                if (bReady) {
+                    const bool sw = host::tabs_switch(0);
+                    check(sw && tab_index_of(g_host.active) == 0, "switch_to_A_active");
+                    check(g_host.active->doc.get() == docA, "switch_to_A_zero_rebuild_doc");
+                    check(g_host.active->book.get() == bookPtrA,
+                          "switch_to_A_zero_rebuild_book");
+                }
+                // 4) 身份去重：同一本书再次登记命中既有标签，不新增标签。
+                if (aReady) {
+                    const int dup = host::tabs_add_instance(bookA);
+                    check(dup == 0 && g_host.tabStates.size() == 2,
+                          "identity_dedupe_same_path");
+#ifdef _WIN32
+                    std::string variant = bookA;
+                    for (char& c : variant)
+                        if (c == '/') c = '\\';
+                    const int dup2 = host::tabs_add_instance(variant);
+                    check(dup2 == 0 && g_host.tabStates.size() == 2,
+                          "identity_dedupe_backslash_variant");
+#endif
+                }
+                // 5) 切到 B：B 文档/书指针不变。
+                if (bReady) {
+                    const bool sw = host::tabs_switch(1);
+                    check(sw && tab_index_of(g_host.active) == 1, "switch_to_B_active");
+                    check(g_host.active->doc.get() == docB, "switch_to_B_doc_preserved");
+                    check(g_host.active->book.get() == bookPtrB,
+                          "switch_to_B_book_preserved");
+                }
+                // 6) 关闭 B：回落 A，A 文档/书指针不变（零重建）。
+                if (bReady) {
+                    host::tabs_close(1);
+                    check(g_host.tabStates.size() == 1, "close_B_tab_count");
+                    wait_for([] { return tab_index_of(g_host.active) == 0; }, 200);
+                    check(tab_index_of(g_host.active) == 0, "close_B_fallback_active_A");
+                    check(g_host.active->doc.get() == docA, "close_B_A_doc_preserved");
+                    check(g_host.tabStates[0]->book.get() == bookPtrA,
+                          "close_B_A_book_preserved");
+                }
+            }
+
+            int fails = 0;
+            for (const auto& r : results)
+                if (r.rfind("FAIL ", 0) == 0) ++fails;
+            {
+                std::ofstream rf(dir + "sr_tabs_selftest_result.txt", std::ios::trunc);
+                if (rf) {
+                    for (const auto& r : results) rf << r << '\n';
+                    rf << (fails == 0 ? "PASS" : "FAIL " + std::to_string(fails)) << '\n';
+                }
+            }
+            write_test_snapshot();
+            if (wxTheApp) wxTheApp->ExitMainLoop();
         }
     }
 }
