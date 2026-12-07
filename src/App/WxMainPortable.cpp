@@ -170,16 +170,14 @@ wxString tr_wx(const char* key)
     return wxString::FromUTF8(lang::tr(key));
 }
 
-// N1：主题预设 → wx 应用外观映射。深底浅字预设（夜间 / 高对比）→ Dark；
-// 其余（白天/棕褐/豆沙绿）→ Light。正文与面板颜色仍走现有 Theme token 体系，
-// 此处只驱动 wx 自带控件（标题栏 / 菜单栏 / 状态栏 / 对话框 / 目录树等）的明暗。
+// N1：主题预设 → wx 应用外观映射。按正文背景相对亮度判定明暗，覆盖五套预设与
+// 自定义主题（自定义 id 为 -1，旧实现按 id 判断会恒判为 Light）。
 // 纯 wx API（wxApp::SetAppearance），不含任何平台特定调用。
 wxApp::Appearance appearance_for_theme()
 {
-    const int preset = theme::id();
-    return (preset == theme::DARK || preset == theme::CONTRAST)
-        ? wxApp::Appearance::Dark
-        : wxApp::Appearance::Light;
+    const auto& bg = theme::current().content_bg;
+    const float lum = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
+    return lum < 0.5f ? wxApp::Appearance::Dark : wxApp::Appearance::Light;
 }
 
 // 按当前主题同步 wx 应用外观。非 Ok 结果（如 MSW 已有顶层窗口后运行期切换返回
@@ -459,7 +457,12 @@ public:
             [] { },                                                 // font_cache_refresh
             [] { },                                                 // sync_menu_state
             [this, frame] { rebuild_menu_bar(frame); },             // rebuild_menus（语言切换后整栏重建）
-            [] { ui_portable::show_homepage(); },                   // homepage_rebuild
+            [] {                                                    // homepage_rebuild（仅主页在位时重建）
+                // 语言切换的公共尾会调用本槽；若正在读书则不得回退主页，
+                // 否则切语言会丢失当前书与阅读位置。
+                if (!ui_portable::g_host.active->book || ui_portable::g_host.active->homeActive)
+                    ui_portable::show_homepage();
+            },
             [](const char* text) { ui_portable::status_text(text ? std::string(text) : std::string()); },
             [] { host::zoom_reset(); },                             // view_reset_zoom
             [](bool) { },                                           // enable_choose_font

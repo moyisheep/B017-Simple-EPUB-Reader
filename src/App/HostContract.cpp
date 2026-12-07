@@ -688,6 +688,17 @@ void ensure_doc_target(litehtml::document* doc) {
     }
 }
 
+// 当前文档实际使用的容器（绘制/图片缓存均挂在文档自己的容器上）。worker 预排版
+// 文档由独立 PortableContainer 绘制，此时 g_host.active->container 并未加载本章图片，
+// 图片浏览/悬停缩略若查它会得到空缓存（图片对话框“无图片”根因）。
+PortableContainer* active_doc_container() {
+    if (g_host.active->doc) {
+        if (auto* pc = dynamic_cast<PortableContainer*>(g_host.active->doc->container()))
+            return pc;
+    }
+    return g_host.active->container.get();
+}
+
 // 预解码视野下方一段（下一页）的图片：后台线程解码进暂存，翻页绘制直接取用，
 // 避免大扫描页翻页时在 UI 线程同步解码数百毫秒。节流 250ms 且仅在滚动位置变化时触发。
 static void prefetch_ahead_images() {
@@ -2040,11 +2051,27 @@ void apply_status_visibility()
 }
 
 // ---- moved from wx_portable_host.cpp line 4590 ----
+// 目录树/画布容器是 wx 控件，颜色在建窗时一次性写入；主题切换须重新下发。
+void apply_panel_theme() {
+    const theme::ThemeTokens& tk = theme::current();
+    if (g_host.toc) {
+        g_host.toc->SetBackgroundColour(rgba8(tk.window_bg));
+        g_host.toc->SetForegroundColour(rgba8(tk.text_primary));
+        g_host.toc->Refresh(false);
+    }
+    if (g_host.canvasWrap) {
+        g_host.canvasWrap->SetBackgroundColour(rgba8(tk.window_bg));
+        g_host.canvasWrap->Refresh(false);
+    }
+}
+
 void apply_theme_and_relayout() {
     obs::crumb("theme", "id=" + std::to_string(g_cfg.theme_id));
     apply_status_theme();
+    apply_panel_theme();
     invalidate_base_frame();   // P1：主题色变化 → 基帧重建
-    prelayout_clear_unadopted();   // Math 前景色随主题变化：未采纳 worker 文档作废    render_current_chapter();
+    prelayout_clear_unadopted();   // Math 前景色随主题变化：未采纳 worker 文档作废
+    render_current_chapter();      // 首页/书内文档按新 token 重建（旧实现误并入注释）
 }
 
 // ---- moved from wx_portable_host.cpp line 4596 ----

@@ -19,13 +19,6 @@ static Ui s_ui;
 
 void set_ui(Ui u) { s_ui = std::move(u); }
 
-void night_bg_sync()
-{
-    g_cfg.background_color = g_cfg.night_mode
-        ? Color4F{ 0.118f, 0.118f, 0.118f, 1.0f }   // #1e1e1e
-        : g_cfg.default_background_color;
-}
-
 namespace {
 
 // 布排版开关通用收尾：全局 CSS 重取 + 落盘 + 全文重排
@@ -46,7 +39,6 @@ bool execute(Cmd c)
     case Cmd::NightMode:
         // 夜间模式 = dark 主题的快捷开关（与主题子菜单互为同源）
         theme::apply(theme::id() == theme::DARK ? theme::LIGHT : theme::DARK);
-        night_bg_sync();
         g_cfg.save_global();
         if (s_ui.after_theme_change) s_ui.after_theme_change(false);
         return true;
@@ -59,7 +51,6 @@ bool execute(Cmd c)
         // token 刷新 + 全量重绘 + 持久化
         const int preset = (int)c - (int)Cmd::ThemeLight + theme::LIGHT;
         theme::apply(preset);
-        night_bg_sync();
         g_cfg.save_global();
         if (s_ui.after_theme_change) s_ui.after_theme_change(true);
         return true;

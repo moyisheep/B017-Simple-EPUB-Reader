@@ -83,9 +83,6 @@ void set_ui(Ui u);
 // 执行命令。返回是否识别（壳对未移植命令自行处理）。
 bool execute(Cmd c);
 
-// night_mode 背景同步（wx_shell apply_night_mode 的可移植核心）
-void night_bg_sync();
-
 // ============================================================================
 // E4 键盘层可移植件：中性键码 + 手势串解析。
 // 各壳把原生键码翻译为中性码后走统一手势表（settings.toml [keys] 自定义）。

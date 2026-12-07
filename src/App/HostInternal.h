@@ -601,6 +601,7 @@ void activate_palette_row(int idx);
 std::string window_book_title(Book* b, const std::string& path);
 bool statusbar_any_field_visible();
 void apply_status_theme();
+void apply_panel_theme();   // 目录树/画布容器底色随主题刷新
 void apply_toc_visibility();
 void update_status_context();
 void sync_vscroll();
@@ -620,6 +621,9 @@ litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
 void paint_cont_prev_page(int w, int h);
 void paint_cont_next_page(int w, int h);
 void ensure_doc_target(litehtml::document* doc);
+// 当前文档实际使用的容器：worker 预排版文档自带容器，可能不是 g_host.active->container。
+// 图片列表/悬停缩略/整图解码必须查该容器，否则图片缓存查空。
+PortableContainer* active_doc_container();
 float continuous_max_y();
 bool continuous_handoff_eligible();
 bool paged_text_prefetch_active();   // 阶段12：分页文本书邻居 worker 预排版
@@ -1104,7 +1108,7 @@ public:
         // 必须走带源像素尺寸的 draw_image 通道：draw_image_rgba 原语仅有目标盒 w/h，
         // 按目标网格假定源尺寸；图片被 CSS 缩放（如 DjVu 整页扫描 max-width:100%）时
         // 源缓冲与盒尺寸不一致，会误采样为左上裁剪块（GUI 整幅暗块根因）。
-        rt_->draw_image(layer, url, it->second.rgba.data(),
+        rt_->draw_image(layer, key, it->second.rgba.data(),
                         static_cast<std::size_t>(it->second.w) * 4,
                         it->second.w, it->second.h);
     }

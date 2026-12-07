@@ -702,12 +702,13 @@ void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
 // ---- moved from wx_portable_host.cpp line 3356 ----
 void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
 {
-    if (!g_cfg.enableHoverPreview || !el || !g_host.active->container) return;
+    PortableContainer* pc = active_doc_container();
+    if (!g_cfg.enableHoverPreview || !el || !pc) return;
     const char* srcC = el->get_attr("src");
     if (!srcC || !*srcC) return;
     const std::string src = srcC;
-    const std::string key = g_host.active->container->current_base_url() + "|" + src;
-    const auto& imgs = g_host.active->container->images();
+    const std::string key = pc->current_base_url() + "|" + src;
+    const auto& imgs = pc->images();
     auto it = imgs.find(key);
     if (it == imgs.end()) {
         for (const auto& kv : imgs) {
@@ -717,7 +718,7 @@ void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
     }
     if (it == imgs.end()) return;
     if (it->second.rgba.empty()) {
-        (void)g_host.active->container->ensure_image_full(it->first);   // 头信息条目按需取像素
+        (void)pc->ensure_image_full(it->first);   // 头信息条目按需取像素
     }
     const auto& im = it->second;
     if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) return;

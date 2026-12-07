@@ -92,6 +92,8 @@ void show_custom_theme_dialog()
     if (custom_theme::build_from_settings(g_cfg, tokens)) {
         theme::apply_custom(tokens);
         g_cfg.save_global();
+        apply_panel_theme();
+        render_current_chapter();
         if (g_host.themeChanged) g_host.themeChanged();
         set_status_text(std::string(lang::tr_or("theme.custom.saved", "自定义主题已应用")));
     }
@@ -817,6 +819,7 @@ void show_preferences_dialog(int initialPage)
     apply_toc_visibility();
     if (g_host.menubar) g_host.menubar->Show(g_cfg.displayMenuBar);
     apply_status_visibility();
+    apply_panel_theme();
     if (g_host.canvasWrap) g_host.canvasWrap->Layout();
     render_current_chapter();
 
@@ -1481,8 +1484,11 @@ void show_stats_dialog(int initialPage)
 // ---- moved from wx_portable_host.cpp line 5585 ----
 void show_image_dialog()
 {
-    if (!g_host.active->container) { wxMessageBox(tr_label("image.empty"), tr_label("image.title")); return; }
-    const auto& imgs = g_host.active->container->images();
+    // 图片解码缓存挂在文档实际容器上：worker 预排版文档由独立容器绘制，
+    // g_host.active->container 不含本章图片（旧实现查它 → 图片列表恒为空）。
+    PortableContainer* pc = active_doc_container();
+    if (!pc) { wxMessageBox(tr_label("image.empty"), tr_label("image.title")); return; }
+    const auto& imgs = pc->images();
     if (imgs.empty()) { set_status_text(std::string(lang::tr("image.empty"))); return; }
 
     std::vector<std::string> keys;
@@ -1524,7 +1530,7 @@ void show_image_dialog()
         const auto it = imgs.find(g_host.active->imageKeys[idx]);
         if (it == imgs.end()) return false;
         if (it->second.rgba.empty()) {
-            (void)g_host.active->container->ensure_image_full(g_host.active->imageKeys[idx]);
+            (void)pc->ensure_image_full(g_host.active->imageKeys[idx]);
         }
         const auto& src = it->second;
         if (src.w <= 0 || src.h <= 0 || src.rgba.empty()) return false;

@@ -139,10 +139,13 @@ bool apply(int preset_id)
     default:       s_tokens = make_light();    break;
     }
 
-    // 与既有设置路径同步：night_mode 作为 dark 的旧别名；
-    // background_color 跟随主题正文色（apply_night_mode/渲染直接读它）
+    // 与既有设置路径同步：night_mode 作为深色主题的旧别名。按正文背景相对亮度
+    // 推断（与 apply_custom 同口径），使 CONTRAST 等深底浅字预设同样启用
+    // 夜间颜色重映射，避免“黑底黑字”不可读。
     if (g_cfg.theme_id != preset_id) g_cfg.theme_id = preset_id;
-    g_cfg.night_mode = (preset_id == DARK) ? 1 : 0;
+    const float lum = 0.299f * s_tokens.content_bg.r + 0.587f * s_tokens.content_bg.g +
+                      0.114f * s_tokens.content_bg.b;
+    g_cfg.night_mode = (lum < 0.5f) ? 1 : 0;
     g_cfg.background_color = Color4F(s_tokens.content_bg.r, s_tokens.content_bg.g,
         s_tokens.content_bg.b, s_tokens.content_bg.a);
     return changed;
