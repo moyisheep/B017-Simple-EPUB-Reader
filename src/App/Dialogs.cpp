@@ -280,19 +280,26 @@ void show_preferences_dialog(int initialPage)
         page->FitInside();
     };
 
-    const int kLabelW = 150;   // 标签列固定宽（左缘对齐）
+    const int kLabelW = 168;   // 标签列固定宽（左缘对齐）
     const int kCtrlW  = 230;   // 控件列统一规格宽（不随内容伸缩）
     const int kPad    = 12;    // 卡片内边距（统一网格 8/12/16）
-    const int kGap    = 16;    // 卡片之间留白，大于卡内以形成分组节奏
+    const int kGap    = 20;    // 分组之间留白，大于组内以形成节奏
 
+    // 分组标题（UI 重设计批 3）：弱化为次要色小字 + 下方 1px 细线，不再加粗放大；
+    // 卡片不再画底色，靠细线与留白分组（极简三层 + 细线分隔）。
     auto mk_title = [&](wxWindow* parent, const wxString& text) {
         auto* st = new wxStaticText(parent, wxID_ANY, text);
         wxFont f = st->GetFont();
-        f.SetWeight(wxFONTWEIGHT_BOLD);
-        if (f.GetPointSize() > 0) f.SetPointSize(f.GetPointSize() + 2);
+        f.SetWeight(wxFONTWEIGHT_NORMAL);
+        if (f.GetPointSize() > 9) f.SetPointSize(f.GetPointSize() - 1);
         st->SetFont(f);
-        st->SetForegroundColour(rgba8(pt.text_primary));
+        st->SetForegroundColour(rgba8(pt.text_secondary));
         return st;
+    };
+    auto mk_hairline = [&](wxWindow* parent) {
+        auto* ln = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
+        ln->SetBackgroundColour(rgba8(pt.border));
+        return ln;
     };
     auto mk_label = [&](wxWindow* parent, const char* key) {
         auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
@@ -314,12 +321,13 @@ void show_preferences_dialog(int initialPage)
         g->Add(label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kPad);
         g->Add(ctrl, 1, wxALIGN_CENTER_VERTICAL | wxEXPAND, 0);
     };
-    // 分组卡片：卡片底色取 status_bg，与页底 window_bg 形成层级；卡间留白 > 卡内。
+    // 分组：平铺（不画卡片底色），标题 + 细线 + 网格行。
     auto mk_card = [&](wxWindow* parent, const char* titleKey, wxFlexGridSizer*& gridOut) {
         auto* card = new wxPanel(parent, wxID_ANY);
-        card->SetBackgroundColour(rgba8(pt.status_bg));
+        card->SetBackgroundColour(rgba8(pt.window_bg));
         auto* vb = new wxBoxSizer(wxVERTICAL);
         vb->Add(mk_title(card, tr_label(titleKey)), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+        vb->Add(mk_hairline(card), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
         auto* grid = new wxFlexGridSizer(2, kPad, kPad);
         grid->AddGrowableCol(1, 1);
         // D：控件列随卡片纵向伸展，避免缩放后底部留白/控件不跟随。
@@ -422,11 +430,12 @@ void show_preferences_dialog(int initialPage)
     pageAppearance->SetBackgroundColour(rgba8(pt.window_bg));
     auto* appBox = new wxBoxSizer(wxVERTICAL);
 
-    // 高频项前置：面板显隐卡片。
+    // 高频项前置：面板显隐分组（平铺 + 细线，勾选项单列排布）。
     auto* cardPanel = new wxPanel(pageAppearance, wxID_ANY);
-    cardPanel->SetBackgroundColour(rgba8(pt.status_bg));
+    cardPanel->SetBackgroundColour(rgba8(pt.window_bg));
     auto* vPanel = new wxBoxSizer(wxVERTICAL);
     vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    vPanel->Add(mk_hairline(cardPanel), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
 
     auto* chkToc = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_toc"));
     chkToc->SetValue(g_cfg.displayTOC);
@@ -447,9 +456,8 @@ void show_preferences_dialog(int initialPage)
     chkCtrlTip->SetValue(g_cfg.tooltipCtrlHover);
     chkCtrlTip->SetForegroundColour(rgba8(pt.text_primary));
 
-    auto* panelGrid = new wxFlexGridSizer(2, kPad, kPad);
+    auto* panelGrid = new wxFlexGridSizer(1, kPad, kPad - 4);
     panelGrid->AddGrowableCol(0, 1);
-    panelGrid->AddGrowableCol(1, 1);
     panelGrid->Add(chkToc, 0, wxALL, 4);
     panelGrid->Add(chkStatus, 0, wxALL, 4);
     panelGrid->Add(chkScroll, 0, wxALL, 4);
@@ -458,16 +466,11 @@ void show_preferences_dialog(int initialPage)
     vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT, kPad);
 
     // 状态栏字段内联勾选（二级弹窗已退役）：主开关以下直接列出可出帧字段。
-    auto* statusItemsTitle = new wxStaticText(cardPanel, wxID_ANY, tr_label("dlg.prefs.statusbar_items"));
-    {
-        wxFont f = statusItemsTitle->GetFont(); f.SetWeight(wxFONTWEIGHT_BOLD);
-        statusItemsTitle->SetFont(f);
-        statusItemsTitle->SetForegroundColour(rgba8(pt.text_primary));
-    }
-    vPanel->Add(statusItemsTitle, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
-    auto* itemGrid = new wxFlexGridSizer(2, kPad, kPad);
+    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.statusbar_items")),
+                0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    vPanel->Add(mk_hairline(cardPanel), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
+    auto* itemGrid = new wxFlexGridSizer(1, kPad, kPad - 4);
     itemGrid->AddGrowableCol(0, 1);
-    itemGrid->AddGrowableCol(1, 1);
     std::vector<wxCheckBox*> chkStatusItems;
     for (const char* k : kStatusItemKeys) {
         const std::string item_key = std::string("status.item.") + k;
@@ -1221,10 +1224,20 @@ void show_stats_dialog(int initialPage)
     auto* nb = new wxNotebook(&dlg, wxID_ANY);
     nb->SetBackgroundColour(rgba8(tt.window_bg));
     nb->SetForegroundColour(rgba8(tt.text_primary));
-    // 美观：分组框标题/边框随主题，不用系统灰。
-    auto theme_box = [&](wxStaticBoxSizer* box) {
-        box->GetStaticBox()->SetBackgroundColour(rgba8(tt.window_bg));
-        box->GetStaticBox()->SetForegroundColour(rgba8(tt.text_primary));
+    // 分组：次要色小标题 + 1px 细线（UI 重设计批 3），不再用 wxStaticBox 画边框。
+    auto mk_group = [&](wxWindow* parent, const wxString& title) {
+        auto* box = new wxBoxSizer(wxVERTICAL);
+        auto* t = new wxStaticText(parent, wxID_ANY, title);
+        wxFont f = t->GetFont();
+        f.SetWeight(wxFONTWEIGHT_NORMAL);
+        if (f.GetPointSize() > 9) f.SetPointSize(f.GetPointSize() - 1);
+        t->SetFont(f);
+        t->SetForegroundColour(rgba8(tt.text_secondary));
+        box->Add(t, 0, wxBOTTOM, 4);
+        auto* ln = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
+        ln->SetBackgroundColour(rgba8(tt.border));
+        box->Add(ln, 0, wxBOTTOM | wxEXPAND, 8);
+        return box;
     };
 
     // D：统计页签同样按内容虚拟尺寸滚动，窗口缩小时出滚动条而非裁掉内容。
@@ -1263,7 +1276,7 @@ void show_stats_dialog(int initialPage)
         const reading_goals::GoalProgress gp = reading_goals::evaluate(
             data.todaySec, data.weekTotalSec,
             reading_goals::GoalSettings{g_cfg.goal_daily_sec, g_cfg.goal_weekly_sec});
-        auto* goalBox = new wxStaticBoxSizer(wxVERTICAL, p1,
+        auto* goalBox = mk_group(p1,
             wxString::FromUTF8(std::string(lang::tr_or("goals.panel.title", "阅读目标")).c_str()));
         auto* goalGrid = new wxFlexGridSizer(2, kPad, kPad - 4);
         goalGrid->AddGrowableCol(1, 1);
@@ -1283,14 +1296,14 @@ void show_stats_dialog(int initialPage)
             auto* lab = new wxStaticText(p1, wxID_ANY, label);
             lab->SetForegroundColour(rgba8(tt.text_primary));
             auto* row = new wxBoxSizer(wxHORIZONTAL);
-            auto* gauge = new wxGauge(p1, wxID_ANY, 100, wxDefaultPosition, wxSize(300, 14));
+            auto* gauge = new wxGauge(p1, wxID_ANY, 100, wxDefaultPosition, wxSize(300, 4));   // 4px 细条进度
             gauge->SetValue(std::clamp(pct, 0, 100));
             std::string valTxt = reading_goals::pct_text(pct);
             valTxt += "  ";
             valTxt += met ? std::string(lang::tr_or("goals.met", "已达成"))
                           : goal_text(goalSec);
             auto* val = new wxStaticText(p1, wxID_ANY, wxString::FromUTF8(valTxt));
-            val->SetForegroundColour(rgba8(met ? tt.accent : tt.text_secondary));
+            val->SetForegroundColour(rgba8(met ? tt.text_primary : tt.text_secondary));
             row->Add(gauge, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, kPad - 4);
             row->Add(val, 0, wxALIGN_CENTER_VERTICAL);
             goalGrid->Add(lab, 0, wxALIGN_CENTER_VERTICAL);
@@ -1302,7 +1315,6 @@ void show_stats_dialog(int initialPage)
         if (g_cfg.goal_weekly_sec > 0)
             add_goal_row(wxString::FromUTF8(std::string(lang::tr_or("goals.weekly", "每周目标")).c_str()),
                          gp.weeklyPct, gp.weeklyMet, g_cfg.goal_weekly_sec);
-        theme_box(goalBox);
         goalBox->Add(goalGrid, 0, wxALL | wxEXPAND, kPad);
         v1->Add(goalBox, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kGap);
     }
@@ -1310,8 +1322,7 @@ void show_stats_dialog(int initialPage)
     auto* chart = new StatsChartPanel(p1);
     chart->SetData(&data);
     chart->SetMinSize(wxSize(680, 180));
-    auto* chartBox = new wxStaticBoxSizer(wxVERTICAL, p1, tr_label("stats.chart.title"));
-    theme_box(chartBox);
+    auto* chartBox = mk_group(p1, tr_label("stats.chart.title"));
     chartBox->Add(chart, 1, wxEXPAND | wxALL, kPad - 4);
     // D：图表占据页签剩余纵向空间，窗口拉高时随 sizer 伸展。
     v1->Add(chartBox, 1, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kGap);
@@ -1319,8 +1330,7 @@ void show_stats_dialog(int initialPage)
     auto* trend = new StatsTrendPanel(p1);
     trend->SetData(&data);
     trend->SetMinSize(wxSize(680, 160));
-    auto* trendBox = new wxStaticBoxSizer(wxVERTICAL, p1, tr_label("stats.trend.title"));
-    theme_box(trendBox);
+    auto* trendBox = mk_group(p1, tr_label("stats.trend.title"));
     trendBox->Add(trend, 1, wxEXPAND | wxALL, kPad - 4);
     v1->Add(trendBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
     p1->SetSizer(v1);
@@ -1334,8 +1344,7 @@ void show_stats_dialog(int initialPage)
     auto* books = new StatsBookList(p2);
     books->SetData(&data);
     books->SetMinSize(wxSize(680, 360));
-    auto* booksBox = new wxStaticBoxSizer(wxVERTICAL, p2, tr_label("stats.books.title"));
-    theme_box(booksBox);
+    auto* booksBox = mk_group(p2, tr_label("stats.books.title"));
     booksBox->Add(books, 1, wxEXPAND | wxALL, kPad - 4);
     v2->Add(booksBox, 1, wxALL | wxEXPAND, kGap);
     p2->SetSizer(v2);
@@ -1349,15 +1358,13 @@ void show_stats_dialog(int initialPage)
     auto* heat = new StatsHeatPanel(p3);
     heat->SetData(&data);
     heat->SetMinSize(wxSize(680, 170));
-    auto* heatBox = new wxStaticBoxSizer(wxVERTICAL, p3, tr_label("stats.heat.title"));
-    theme_box(heatBox);
+    auto* heatBox = mk_group(p3, tr_label("stats.heat.title"));
     heatBox->Add(heat, 1, wxEXPAND | wxALL, kPad - 4);
     v3->Add(heatBox, 1, wxALL | wxEXPAND, kGap);
     auto* hour = new StatsHourPanel(p3);
     hour->SetData(&data);
     hour->SetMinSize(wxSize(680, 150));
-    auto* hourBox = new wxStaticBoxSizer(wxVERTICAL, p3, tr_label("stats.hour.title"));
-    theme_box(hourBox);
+    auto* hourBox = mk_group(p3, tr_label("stats.hour.title"));
     hourBox->Add(hour, 1, wxEXPAND | wxALL, kPad - 4);
     v3->Add(hourBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
     p3->SetSizer(v3);
