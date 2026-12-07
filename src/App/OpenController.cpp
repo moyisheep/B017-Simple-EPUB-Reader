@@ -592,6 +592,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     g_host.active->path = path;
     g_host.active->identityKey = bookKey;
     if (g_host.active->title.empty()) g_host.active->title = fs_filename_u8(path);
+    // C：登记本次激活（保活池 LRU 驱逐据此判定最久未激活标签）。
+    tab_mark_activated(g_host.active);
 
     // batch25 验证探针：SR_SETTINGS_DIR 存在时写标签数 + load_global 后的字号，
     // 供 xvfb 自动化断言"标签栏接线 + 设置保留生效"。
@@ -694,6 +696,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         g_host.active->pendingLastOffset = 0;
     }
     if (g_host.active->container) g_host.active->container->set_book(b);
+    // C：新标签已完成 open_book；若保活标签数超上限，驱逐最久未激活的后台标签
+    // （释放 doc/容器/渲染对象，保留位置/偏好快照；切回走冷启动重载）。
+    tabs_evict_lru_if_needed();
 
     double tocMs = 0.0;
     std::chrono::steady_clock::time_point tToc{};

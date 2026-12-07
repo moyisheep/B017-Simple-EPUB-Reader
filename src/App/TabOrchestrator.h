@@ -134,4 +134,38 @@ inline ApplyPlan plan_apply(const View& v, std::uint64_t gen,
     return {ApplyKind::Apply, found, found < 0 && !atCap, atCap};
 }
 
+// ---- C：标签保活池 LRU 驱逐 ----
+// 全量保活（持有书/文档/渲染对象等）的标签数上限。超过后驱逐最久未激活的
+// 后台标签，仅保留 path + spine + scroll + viewPrefs 快照，切回走冷启动重载。
+inline constexpr int kMaxLiveTabs = 5;
+
+// 一个标签的保活信息（只读）。
+struct EvictEntry {
+    bool live = false;             // 已加载且持有全量资源
+    std::uint64_t lastActive = 0;  // 最近激活序号（单调递增，越大越新）
+};
+
+// 选择应释放全量资源（转冷启动）的标签下标；-1 表示无需驱逐。
+// 规则：live 数量 <= capacity 不驱逐；跳过 active（当前阅读不可驱逐）；
+// 返回 lastActive 最小者（最久未激活）。capacity 至少为 1。
+inline int pick_eviction_index(const std::vector<EvictEntry>& tabs, int active,
+                               int capacity)
+{
+    if (capacity < 1) capacity = 1;
+    int live = 0;
+    for (const auto& t : tabs)
+        if (t.live) ++live;
+    if (live <= capacity) return -1;
+    int victim = -1;
+    std::uint64_t oldest = 0;
+    for (int i = 0; i < static_cast<int>(tabs.size()); ++i) {
+        if (i == active || !tabs[i].live) continue;
+        if (victim < 0 || tabs[i].lastActive < oldest) {
+            victim = i;
+            oldest = tabs[i].lastActive;
+        }
+    }
+    return victim;
+}
+
 } // namespace uitabs

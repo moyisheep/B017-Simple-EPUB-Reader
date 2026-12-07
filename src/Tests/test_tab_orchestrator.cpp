@@ -170,6 +170,39 @@ int main()
               "mem negative spine/scroll clamp to zero");
     }
 
+    // ---- 7. C：保活池 LRU 驱逐选择 ----
+    {
+        // 未超上限：不驱逐。
+        std::vector<uitabs::EvictEntry> under = {
+            {true, 1}, {true, 2}, {true, 3}};
+        check(uitabs::pick_eviction_index(under, 2, uitabs::kMaxLiveTabs) == -1,
+              "evict under capacity -> -1");
+
+        // 超上限：驱逐最久未激活（lastActive 最小）的后台标签。
+        std::vector<uitabs::EvictEntry> over;
+        for (int i = 0; i < uitabs::kMaxLiveTabs + 1; ++i)
+            over.push_back({true, static_cast<std::uint64_t>(i + 1)});
+        check(uitabs::pick_eviction_index(over, uitabs::kMaxLiveTabs,
+                                          uitabs::kMaxLiveTabs) == 0,
+              "evict over capacity -> oldest idx 0");
+
+        // 最久未激活的是 active：必须跳过，改选次旧。
+        std::vector<uitabs::EvictEntry> actOld = over;
+        check(uitabs::pick_eviction_index(actOld, 0, uitabs::kMaxLiveTabs) == 1,
+              "evict skips active, picks next oldest");
+
+        // 未加载（live=false）不计入保活数量，也不作为驱逐候选。
+        std::vector<uitabs::EvictEntry> shell = {
+            {true, 1}, {false, 2}, {false, 3}, {true, 4}, {true, 5}, {true, 6}};
+        check(uitabs::pick_eviction_index(shell, 5, uitabs::kMaxLiveTabs) == -1,
+              "evict ignores non-live shells");
+
+        // capacity < 1 钳制为 1。
+        std::vector<uitabs::EvictEntry> two = {{true, 1}, {true, 2}};
+        check(uitabs::pick_eviction_index(two, 1, 0) == 0,
+              "evict capacity clamped to 1");
+    }
+
     if (g_fail) {
         std::printf("tab_orchestrator: %d FAILED\n", g_fail);
         return 1;

@@ -149,6 +149,8 @@ struct TabState {
     std::string identityKey;
     bool loaded = false;     // 本标签是否已完成 open_book
     bool posKnown = false;   // 本会话已有内存位置快照（优先于 recorder 异步落库）
+    // C：最近激活序号（单调递增）。保活池超限时据此选最久未激活的后台标签驱逐。
+    std::uint64_t lastActiveSeq = 0;
 
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::SkiaRenderTarget> target;
@@ -650,6 +652,10 @@ std::string book_identity_key(const std::string& path);
 int tab_index_of(const TabState* ts);
 // A-2：用 TabState 只读快照构造编排视图（不复制书/文档数据）。
 uitabs::View make_tab_view();
+// C：登记某标签为本轮最近激活（defaultTab 不参与保活池，自动忽略）。
+void tab_mark_activated(TabState* ts);
+// C：保活标签数超限时驱逐最久未激活的后台标签（释放全量资源，保留位置/偏好快照）。
+void tabs_evict_lru_if_needed();
 void tabs_rebuild_impl(const std::vector<std::string>& paths);
 int tabs_add_instance_impl(const std::string& p);
 bool tabs_switch_impl(int idx);
@@ -1988,6 +1994,8 @@ struct HostState {
     // B-P1-1：异步开书代际令牌。每次 open_book 递增；后台解析完成回投 UI 时，
     // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
     uigate::GenerationGate openGeneration;
+    // C：标签激活单调序号（只增），供保活池 LRU 驱逐判定最久未激活者。
+    std::uint64_t tabActiveSeq = 0;
 
     // ---- per-tab 数据已迁 TabState（见结构体顶部 tabStates/active/defaultTab）----
     // 以下共享帧缓冲/应用级字段保留 HostState。
