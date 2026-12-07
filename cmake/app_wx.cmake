@@ -48,6 +48,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/HtmlPanelWx.cpp
         src/App/FootnotePopup.cpp
         src/App/AboutPage.cpp
+        src/App/UiCss.cpp
         src/Core/FullBookSearch.cpp
         src/Core/SelectionModel.cpp
         src/App/PaletteCatalog.cpp

@@ -79,6 +79,17 @@ target_link_libraries(test_chapter_stats PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_chapter_stats PRIVATE cxx_std_17)
 add_test(NAME chapter_stats COMMAND test_chapter_stats)
 
+# UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
+add_executable(test_ui_css
+    src/Tests/test_ui_css.cpp
+    src/App/UiCss.cpp
+)
+target_include_directories(test_ui_css PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_ui_css PRIVATE cxx_std_17)
+add_test(NAME ui_css COMMAND test_ui_css)
+
 # F7：自定义主题 hex 解析/token 派生（纯内存）。
 add_executable(test_custom_theme
     src/Tests/test_custom_theme.cpp

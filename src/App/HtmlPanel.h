@@ -38,6 +38,8 @@ struct ThemeVars {
     std::string border;  // 边框
     std::string card;    // 卡片背景
     std::string inset;   // 下陷区背景
+    std::string accent_soft;  // 选中淡底（派生）
+    std::string track_bg;     // 进度轨/未选中指示（派生）
 };
 
 // ColorRGBA8 语义为 (A,R,G,B)；输出 litehtml 可解析的 #RRGGBBAA。

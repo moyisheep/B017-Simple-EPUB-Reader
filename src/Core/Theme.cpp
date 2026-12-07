@@ -106,14 +106,32 @@ ThemeTokens make_contrast() {
     };
 }
 
-ThemeTokens s_tokens = make_light();
+ThemeTokens s_tokens = [] {
+    ThemeTokens t = make_light();
+    derive_surface_tokens(t);
+    return t;
+}();
 int s_id = LIGHT;
 
 } // anonymous namespace
 
+// 派生面色：选中淡底与进度轨只由 window_bg / accent / text_primary 决定，
+// 避免五套预设与自定义主题各写一份而漂移。
+void derive_surface_tokens(ThemeTokens& t)
+{
+    auto mix = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) -> ColorRGBA8 {
+        auto ch = [k](int x, int y) -> std::uint8_t {
+            const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
+            return static_cast<std::uint8_t>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
+        };
+        return ColorRGBA8{ a.a, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
+    };
+    t.accent_soft = mix(t.window_bg, t.accent, 0.14f);
+    t.track_bg = mix(t.window_bg, t.text_primary, 0.10f);
+}
+
 const ThemeTokens& current() { return s_tokens; }
 int id() { return s_id; }
-
 const char* preset_name_key(int preset_id)
 {
     switch (preset_id) {
@@ -138,6 +156,7 @@ bool apply(int preset_id)
     case DARK:     s_tokens = make_dark();     break;
     default:       s_tokens = make_light();    break;
     }
+    derive_surface_tokens(s_tokens);
 
     // 与既有设置路径同步：night_mode 作为深色主题的旧别名。按正文背景相对亮度
     // 推断（与 apply_custom 同口径），使 CONTRAST 等深底浅字预设同样启用
@@ -154,6 +173,7 @@ bool apply(int preset_id)
 bool apply_custom(const ThemeTokens& tokens)
 {
     s_tokens = tokens;
+    derive_surface_tokens(s_tokens);
     s_id = -1;   // 自定义：不属于五预设；id() 返回 -1，不回写 g_cfg.theme_id
     g_cfg.background_color = tokens.content_bg;
     // 按背景相对亮度推断 night_mode（深色背景 → 1），兼容渲染层旧夜间重映射。

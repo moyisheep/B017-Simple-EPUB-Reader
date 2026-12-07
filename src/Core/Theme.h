@@ -31,7 +31,15 @@ struct ThemeTokens {
     // text_primary（章节/主字段）与 text_secondary（右侧排版元信息）。
     ColorRGBA8 status_bg;
     Color4F content_bg;        // 正文背景（可移植渲染色）
+    // UI 重设计批 1：派生面色（由 derive_surface_tokens 按 window_bg/accent/
+    // text_primary 计算，五套预设与自定义主题口径一致，不需各自手写）。
+    ColorRGBA8 accent_soft;    // 选中行淡底 = mix(window_bg, accent, 0.14)
+    ColorRGBA8 track_bg;       // 进度轨/未选中指示 = mix(window_bg, text_primary, 0.10)
 };
+
+// 填充派生 token（accent_soft / track_bg）。预设与自定义主题统一走此函数，
+// 保证「单一强调色 + 细轨」在各主题下的一致性。
+void derive_surface_tokens(ThemeTokens& t);
 
 // 预设 ID（持久化到 settings.ini [theme] theme_id）
 enum Preset : int {

@@ -28,6 +28,8 @@ const char* kVarAccent = "--sr-accent";
 const char* kVarBorder = "--sr-border";
 const char* kVarCard   = "--sr-card";
 const char* kVarInset  = "--sr-inset";
+const char* kVarAccentSoft = "--sr-accent-soft";   // 选中淡底
+const char* kVarTrack      = "--sr-track";         // 进度轨/未选中指示
 
 std::string or_default(const std::string& v, const char* fallback)
 {
@@ -292,6 +294,8 @@ std::string theme_css(const ThemeVars& v)
     css += std::string(kVarBorder) + ":" + or_default(v.border, "#E2E2E6FF") + ";";
     css += std::string(kVarCard) + ":" + or_default(v.card, "#FFFFFFFF") + ";";
     css += std::string(kVarInset) + ":" + or_default(v.inset, "#F2F2F5FF") + ";";
+    css += std::string(kVarAccentSoft) + ":" + or_default(v.accent_soft, "#F7E9DCFF") + ";";
+    css += std::string(kVarTrack) + ":" + or_default(v.track_bg, "#E4E4E4FF") + ";";
     css += "}";
     return css;
 }
