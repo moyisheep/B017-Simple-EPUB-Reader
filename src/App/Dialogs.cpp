@@ -569,10 +569,6 @@ void show_preferences_dialog(int initialPage)
     chkJs->SetValue(g_cfg.enableJS);
     chkJs->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkJs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    auto* chkGlobalCss = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_global_css"));
-    chkGlobalCss->SetValue(g_cfg.enableGlobalCSS);
-    chkGlobalCss->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkGlobalCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* chkEpubFonts = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_epub_fonts"));
     chkEpubFonts->SetValue(g_cfg.enableEPUBFonts);
     chkEpubFonts->SetForegroundColour(rgba8(pt.text_primary));
@@ -791,7 +787,6 @@ void show_preferences_dialog(int initialPage)
     // 内容加载四开关（随下方 render_current_chapter 重排生效）。
     g_cfg.enableCSS = chkCss->GetValue();
     g_cfg.enableJS = chkJs->GetValue();
-    g_cfg.enableGlobalCSS = chkGlobalCss->GetValue();
     g_cfg.enableEPUBFonts = chkEpubFonts->GetValue();
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。

@@ -95,8 +95,6 @@ enum {
     IDM_PORT_COMIC_FIT,
     IDM_PORT_ABOUT,
     IDM_PORT_AUTOSCROLL_PAUSE,   // F8：暂停但保留速度（运行态，不写 g_cfg.autoscroll_px）
-    // ---- 禁用态占位（未落地旧功能；当前仅剩全局 CSS）----
-    IDM_PORT_GLOBALCSS = 19100,
 };
 
 // B2：视图菜单条目 → cmds::Cmd 映射表。ID 仅作壳层映射键，命令语义以枚举为
@@ -164,13 +162,6 @@ inline const char* open_filter()
         "|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;"
         "*.md;*.chm;*.cbz;*.cbr"
         "|所有文件 (*.*)|*.*");
-}
-
-// 追加禁用态菜单项（未落地功能占位；不接命令处理器）。
-void AppendDisabled(wxMenu* menu, int id, const wxString& label)
-{
-    wxMenuItem* item = menu->Append(id, label);
-    if (item) item->Enable(false);
 }
 
 // 语言包文案 → wx 宽串（菜单标签共用；tr 未命中返回 key 本身）。
@@ -656,11 +647,6 @@ private:
         menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
         menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
         menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
-        // 占位项（保持禁用态）：全局 CSS 尚未落地，功能实现时替换为真实命令处理器。
-        // 打印/导出预览（未实现）与排版参数（已由「阅读 → 排版」二级子菜单承载）的
-        // 重复占位已删除，避免误导。
-        menuSettings->AppendSeparator();
-        AppendDisabled(menuSettings, IDM_PORT_GLOBALCSS, tr_wx("menu.settings.globalcss"));
         // 关于页（HtmlWindow 展示页）：已接线，普通菜单项，不再禁用。
         menuSettings->AppendSeparator();
         menuSettings->Append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
@@ -805,9 +791,6 @@ private:
                 if (idx < m_recentPaths.size()) ui_portable::open_book(m_recentPaths[idx]);
                 return;
             }
-
-            // 禁用态占位条目：无处理器，忽略事件（当前仅「全局 CSS」未落地）。
-            if (id == IDM_PORT_GLOBALCSS) return;
 
             switch (id) {
             case IDM_PORT_OPEN:   ui_portable::open_file_dialog(); return;
