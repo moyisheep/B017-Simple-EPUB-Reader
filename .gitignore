@@ -39,3 +39,10 @@ output/
 
 # W 线本机依赖树（项目内挂载，不入库）
 .wsl-deps/
+
+# 2026-12-07：Agent 工具工作区与冒烟产物不入库
+# （本机截图/临时样本/对话产物，smoke 约 150MB；需要长期保留的内容请移到 docs/ 或 data/tests/）
+.box-agent-scratch/
+.qoder/
+.trae/
+smoke/
