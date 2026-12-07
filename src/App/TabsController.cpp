@@ -1,21 +1,61 @@
 // C1：从 HostContract.cpp 拆出的标签控制器（逻辑等价，lambda→自由函数）。
 #include "HostInternal.h"
+#include "../Book/TextUtil.h"
 
 #include <algorithm>
-#include <wx/filename.h>
 
 namespace ui_portable {
 
+// R3：统一书身份键。同一本书的不同写法（相对/绝对、正反斜杠、大小写）必须
+// 落到同一键，否则 loaded/去重判定逐字节比较失败，切标签退化为全量重开。
+std::string book_identity_key(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code ec;
+    std::filesystem::path p = bookutil::os_path(path);
+    std::filesystem::path abs = std::filesystem::absolute(p, ec);
+    if (ec) abs = p;
+    ec.clear();
+    std::filesystem::path canon = std::filesystem::weakly_canonical(abs, ec);
+    std::filesystem::path norm = (ec ? abs : canon).lexically_normal();
+    std::string s = norm.generic_u8string();
+#ifdef _WIN32
+    // Windows 路径大小写不敏感：ASCII 折叠即可覆盖盘符/常见路径差异。
+    for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+    return s;
+}
+
+// R3：TabState → 下标（当前标签下标不单独维护，读时反查单一真源）。
+int tab_index_of(const TabState* ts) {
+    if (!ts) return -1;
+    for (size_t i = 0; i < g_host.tabStates.size(); ++i)
+        if (g_host.tabStates[i].get() == ts) return static_cast<int>(i);
+    return -1;
+}
+
 // ---- 方案 A：per-tab TabState 生命周期 ----
-// 与 tabPaths 同下标平行；切换标签=重指 g_host.active（零重建）。
+// tabStates 是标签的唯一真源（路径/标题/身份键/已载/位置/偏好全在 TabState）；
+// 切换标签=重指 g_host.active，不存在可失配的平行数组。
 static TabState* tab_state_at(int idx) {
     if (idx < 0 || idx >= static_cast<int>(g_host.tabStates.size())) return nullptr;
     return g_host.tabStates[static_cast<size_t>(idx)].get();
 }
-static void tab_state_ensure(int idx) {
-    if (idx < 0) return;
-    while (static_cast<int>(g_host.tabStates.size()) <= idx)
-        g_host.tabStates.push_back(std::make_unique<TabState>());
+
+// R3：登记新标签（路径/标题/身份键一次写全），返回下标。
+static int tab_state_add(const std::string& path) {
+    auto ts = std::make_unique<TabState>();
+    ts->path = path;
+    ts->title = fs_filename_u8(path);
+    ts->identityKey = book_identity_key(path);
+    g_host.tabStates.push_back(std::move(ts));
+    return static_cast<int>(g_host.tabStates.size()) - 1;
+}
+
+static void tab_add_page(const TabState& ts) {
+    if (!g_host.tabs) return;
+    g_host.tabs->AddPage(new wxPanel(g_host.tabs),
+                         wxString::FromUTF8(ts.title), false);
 }
 
 // 方案 A3：per-book 阅读设置快照随标签存取。viewPrefs 已迁 TabState（每标签
@@ -47,173 +87,152 @@ static void tab_state_activate(int idx) {
 }
 
 void tabs_rebuild_impl(const std::vector<std::string>& paths) {
-        g_host.tabPaths.clear();
-        g_host.tabScroll.clear();
-        g_host.tabSpine.clear();
-        g_host.tabLoaded.clear();
-        g_host.tabPosKnown.clear();
-        g_host.tabStates.clear();
-        g_host.active = &g_host.defaultTab;
-        if (g_host.tabs) {
-            g_host.suppressTabEvent = true;
-            g_host.tabs->DeleteAllPages();
-            g_host.suppressTabEvent = false;
-        }
-        for (const auto& p : paths) {
-            g_host.tabPaths.push_back(p);
-            g_host.tabScroll.push_back(0.0f);
-            g_host.tabSpine.push_back(0);
-            g_host.tabLoaded.push_back(false);
-            tab_state_ensure(static_cast<int>(g_host.tabPaths.size()) - 1);
-            if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-                wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
-        }
-        g_host.activeTab = paths.empty() ? -1 : 0;
-        if (!paths.empty()) {
-            tab_state_activate(0);
-            open_book(paths.front());
-        }
+    g_host.tabStates.clear();
+    g_host.active = &g_host.defaultTab;
+    if (g_host.tabs) {
+        g_host.suppressTabEvent = true;
+        g_host.tabs->DeleteAllPages();
+        g_host.suppressTabEvent = false;
     }
+    for (const auto& p : paths) {
+        tab_state_add(p);
+        tab_add_page(*g_host.tabStates.back());
+    }
+    if (!paths.empty()) {
+        tab_state_activate(0);
+        open_book(g_host.tabStates.front()->path);
+    }
+}
+
 int tabs_add_instance_impl(const std::string& p) {
-        for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
-            if (g_host.tabPaths[i] == p) return static_cast<int>(i);
-        if (static_cast<int>(g_host.tabPaths.size()) >= 8) return -1;
-        g_host.tabPaths.push_back(p);
-        g_host.tabScroll.push_back(0.0f);
-        g_host.tabSpine.push_back(0);
-        g_host.tabLoaded.push_back(false);
-        tab_state_ensure(static_cast<int>(g_host.tabPaths.size()) - 1);
-        if (g_host.tabs) g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-            wxFileName(wxString::FromUTF8(p)).GetFullName(), false);
-        return static_cast<int>(g_host.tabPaths.size()) - 1;
-    }
+    const std::string key = book_identity_key(p);
+    for (size_t i = 0; i < g_host.tabStates.size(); ++i)
+        if (g_host.tabStates[i]->identityKey == key) return static_cast<int>(i);
+    if (static_cast<int>(g_host.tabStates.size()) >= 8) return -1;
+    const int idx = tab_state_add(p);
+    tab_add_page(*g_host.tabStates[static_cast<size_t>(idx)]);
+    return idx;
+}
+
 bool tabs_switch_impl(int idx) {
-        if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return false;
-        try {
-            // P1a：先把旧标签的阅读偏好按书分节落盘（仅 dirty 时写，见 snapshot_save_active），再切池/重指。
-            snapshot_save_active();
-            if (g_recorder) g_recorder->flushAsync();
-            // 方案 A：切标签=重指 active 到该标签的 TabState。
-            tab_state_ensure(idx);
-            tab_state_activate(idx);
-            // 已加载标签：文档/JS 引擎/位置/渲染对象全在 TabState 保活，
-            // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
-            if (g_host.tabLoaded[idx] && g_host.active->doc && g_host.active->book) {
-                g_host.activeTab = idx;
-                if (g_host.tabs && g_host.tabs->GetSelection() != idx) {
-                    g_host.suppressTabEvent = true;
-                    g_host.tabs->SetSelection(idx);
-                    g_host.suppressTabEvent = false;
-                }
-                // 恢复该标签的离屏渲染目标到共享画布尺寸。
-                if (g_host.canvas && g_host.active->target) {
-                    const wxSize sz = g_host.canvas->GetClientSize();
-                    if (sz.GetWidth() > 0 && sz.GetHeight() > 0) {
-                        g_host.active->target->begin(sz.GetWidth(), sz.GetHeight());
-                        g_host.active->target->end();
-                        if (g_host.active->container)
-                            g_host.active->container->set_viewport(sz.GetWidth(), sz.GetHeight());
-                    }
-                }
-                // 位置快照恢复（tabScroll/tabSpine 与 TabState 内 scroll_y 同源）。
-                g_host.active->cur_spine = g_host.tabSpine[idx];
-                g_host.active->scroll_y = g_host.tabScroll[idx];
-                tab_mirror_reading_cfg();   // A3：阅读模式镜像随标签恢复
-                invalidate_base_frame();
-                invalidate_hover_cache();
-                if (g_host.canvas) g_host.canvas->Refresh(false);
-                sync_nav();
-                return true;
+    if (idx < 0 || idx >= static_cast<int>(g_host.tabStates.size())) return false;
+    try {
+        // P1a：先把旧标签的阅读偏好按书分节落盘（仅 dirty 时写，见 snapshot_save_active），再切池/重指。
+        snapshot_save_active();
+        if (g_recorder) g_recorder->flushAsync();
+        // 方案 A：切标签=重指 active 到该标签的 TabState。
+        tab_state_activate(idx);
+        TabState* ts = g_host.active;
+        // 已加载标签：文档/JS 引擎/位置/渲染对象全在 TabState 保活，
+        // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
+        if (ts->loaded && ts->doc && ts->book) {
+            if (g_host.tabs && g_host.tabs->GetSelection() != idx) {
+                g_host.suppressTabEvent = true;
+                g_host.tabs->SetSelection(idx);
+                g_host.suppressTabEvent = false;
             }
-            if (!open_book(g_host.tabPaths[idx])) return false;
-            g_host.tabLoaded[idx] = true;
-            g_host.activeTab = idx;
+            // 恢复该标签的离屏渲染目标到共享画布尺寸。
+            if (g_host.canvas && ts->target) {
+                const wxSize sz = g_host.canvas->GetClientSize();
+                if (sz.GetWidth() > 0 && sz.GetHeight() > 0) {
+                    ts->target->begin(sz.GetWidth(), sz.GetHeight());
+                    ts->target->end();
+                    if (ts->container)
+                        ts->container->set_viewport(sz.GetWidth(), sz.GetHeight());
+                }
+            }
+            // 位置（cur_spine/scroll_y）常驻 TabState，无需从平行数组回填。
+            tab_mirror_reading_cfg();   // A3：阅读模式镜像随标签恢复
+            // R3-2：目录树是控件级共享资源，切标签后仍停在上本书；按本标签的
+            // 书重建整树（懒模型/展开状态一并切换），再同步当前章选中。
+            toc_rebuild_tree(ts->book, ts->path, nullptr);
+            invalidate_base_frame();
+            invalidate_hover_cache();
+            // 离屏目标 begin() 会清屏，必须重绘当前文档（文档/排版缓存均在
+            // TabState，命中缓存不重建文档，远轻于 open_book）。
+            render_current_chapter();
+            sync_nav();
             return true;
-        } catch (const std::exception& e) {
-            // 切换链路逃逸异常在此收敛，不再冒泡到 wx 主循环弹模态异常框
-            // （旧版该模态泵会重入开书/排版，叠加成栈溢出）。
-            // P1b：静默吞异常改为可观测记录（SR_DEBUG>=1 落 sr_obs.log + 面包屑），
-            // 便于复盘“切标签失败但无提示”的现场。
-            obs::log(1, std::string("tabs_switch failed idx=") + std::to_string(idx) + " : " + e.what());
-            obs::crumb("tabs_switch", e.what());
-            return false;
-        } catch (...) {
-            obs::log(1, std::string("tabs_switch failed idx=") + std::to_string(idx) + " : unknown exception");
-            obs::crumb("tabs_switch", "unknown exception");
-            return false;
         }
+        // 未加载标签才走 open_book（异步；loaded 由 apply_open_book 置位）。
+        return open_book(ts->path);
+    } catch (const std::exception& e) {
+        // 切换链路逃逸异常在此收敛，不再冒泡到 wx 主循环弹模态异常框
+        // （旧版该模态泵会重入开书/排版，叠加成栈溢出）。
+        // P1b：静默吞异常改为可观测记录（SR_DEBUG>=1 落 sr_obs.log + 面包屑），
+        // 便于复盘“切标签失败但无提示”的现场。
+        obs::log(1, std::string("tabs_switch failed idx=") + std::to_string(idx) + " : " + e.what());
+        obs::crumb("tabs_switch", e.what());
+        return false;
+    } catch (...) {
+        obs::log(1, std::string("tabs_switch failed idx=") + std::to_string(idx) + " : unknown exception");
+        obs::crumb("tabs_switch", "unknown exception");
+        return false;
     }
+}
+
 void tabs_close_impl(int idx) {
-        if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return;
-        const bool wasActive = (g_host.activeTab == idx);
-        const std::string closedPath = g_host.tabPaths[idx];
-        g_host.tabPosKnown.erase(closedPath);
-        // 关闭正在开书的标签：作废在途代际，否则回投会把已关闭标签重新登记复活。
-        if (!g_host.openPendingPath.empty() && g_host.openPendingPath == closedPath) {
-            g_host.openGeneration.next();
-            g_host.openBookBusy = false;
-            g_host.openPendingPath.clear();
-        }
-        g_host.tabPaths.erase(g_host.tabPaths.begin() + idx);
-        g_host.tabScroll.erase(g_host.tabScroll.begin() + idx);
-        g_host.tabSpine.erase(g_host.tabSpine.begin() + idx);
-        g_host.tabLoaded.erase(g_host.tabLoaded.begin() + idx);
-        // 方案 A：销毁该标签的 TabState（书/文档/JS 引擎随 unique_ptr 释放）。
-        if (idx < static_cast<int>(g_host.tabStates.size())) {
-            // 先 drop 该标签文档的 JS 引擎（引擎注册表按文档指针键控）。
-            if (auto* ts = tab_state_at(idx)) {
-                if (ts->doc) srjs2::drop(ts->doc.get());
-                if (ts->contNextDoc) srjs2::drop(ts->contNextDoc.get());
-                if (ts->contPrevDoc) srjs2::drop(ts->contPrevDoc.get());
-            }
-            g_host.tabStates.erase(g_host.tabStates.begin() + idx);
-        }
-        pl_pool_erase(idx);   // A2：该标签预排版池一并销毁
-        if (g_host.tabs) {
-            g_host.suppressTabEvent = true;
-            g_host.tabs->DeletePage(idx);
-            g_host.suppressTabEvent = false;
-        }
-        if (wasActive) {
-            // 关闭的是当前标签：必须切到邻居（或回首页），否则宿主继续显示已关闭
-            // 的书，且 activeTab=-1 让后续位置快照写不进任何标签。
-            g_host.activeTab = -1;
-            snapshot_save_active();          // 关闭书的阅读位置仍写回 recorder
-            if (g_recorder) g_recorder->flushAsync();
-            if (!g_host.tabPaths.empty()) {
-                const int next = (std::min)(idx, static_cast<int>(g_host.tabPaths.size()) - 1);
-                host::tabs_switch(next);
-            } else {
-                g_host.active = &g_host.defaultTab;
-                rebind_pl_globals(pl_pool_for(-1));
-                srjs2::drop(g_host.active->doc.get());
-                g_host.active->doc.reset();
-                g_host.active->contNextDoc.reset();
-                g_host.active->contNextSpine = -1;
-                g_host.active->contPrevDoc.reset();
-                g_host.active->contPrevSpine = -1;
-                prelayout_clear_all();
-                g_host.active->hitOffsets.clear();
-                g_host.active->findSel = -1;
-                g_host.active->imageKeys.clear();
-                g_host.active->imageIndex = -1;
-                g_host.active->pendingHit = false;
-                g_host.active->pendingHitOffset = 0;
-                show_homepage();
-            }
-        } else if (g_host.activeTab > idx) {
-            --g_host.activeTab;
-            tab_state_activate(g_host.activeTab);
-        }
-        if (g_host.tabs && g_host.tabPaths.size() <= 1 && g_host.tabs->IsShown()) {
-            g_host.tabs->Hide();
-            if (auto* par = g_host.tabs->GetParent()) par->Layout();
+    if (idx < 0 || idx >= static_cast<int>(g_host.tabStates.size())) return;
+    TabState* closing = tab_state_at(idx);
+    const bool wasActive = (g_host.active == closing);
+    // 关闭正在开书的标签：作废在途代际，否则回投会把已关闭标签重新登记复活。
+    if (!g_host.openPendingPath.empty() &&
+        book_identity_key(g_host.openPendingPath) == closing->identityKey) {
+        g_host.openGeneration.next();
+        g_host.openBookBusy = false;
+        g_host.openPendingPath.clear();
+    }
+    // 关闭前先把该标签的位置/偏好写回 recorder（此时指针仍有效；旧版先擦数组后
+    // 再读 active 会用到已释放对象）。
+    if (wasActive) snapshot_save_active();
+    if (g_recorder) g_recorder->flushAsync();
+    // 先 drop 该标签文档的 JS 引擎（引擎注册表按文档指针键控）。
+    if (closing->doc) srjs2::drop(closing->doc.get());
+    if (closing->contNextDoc) srjs2::drop(closing->contNextDoc.get());
+    if (closing->contPrevDoc) srjs2::drop(closing->contPrevDoc.get());
+    g_host.tabStates.erase(g_host.tabStates.begin() + idx);
+    pl_pool_erase(idx);   // A2：该标签预排版池一并销毁
+    if (g_host.tabs) {
+        g_host.suppressTabEvent = true;
+        g_host.tabs->DeletePage(idx);
+        g_host.suppressTabEvent = false;
+    }
+    if (wasActive) {
+        // 关闭的是当前标签：必须切到邻居（或回首页），否则宿主继续显示已关闭的书。
+        g_host.active = &g_host.defaultTab;
+        if (!g_host.tabStates.empty()) {
+            const int next = (std::min)(idx, static_cast<int>(g_host.tabStates.size()) - 1);
+            host::tabs_switch(next);
+        } else {
+            rebind_pl_globals(pl_pool_for(-1));
+            srjs2::drop(g_host.active->doc.get());
+            g_host.active->doc.reset();
+            g_host.active->contNextDoc.reset();
+            g_host.active->contNextSpine = -1;
+            g_host.active->contPrevDoc.reset();
+            g_host.active->contPrevSpine = -1;
+            prelayout_clear_all();
+            g_host.active->hitOffsets.clear();
+            g_host.active->findSel = -1;
+            g_host.active->imageKeys.clear();
+            g_host.active->imageIndex = -1;
+            g_host.active->pendingHit = false;
+            g_host.active->pendingHitOffset = 0;
+            show_homepage();
         }
     }
+    // 关闭非活跃标签时，active 指针不变、其下标由 tabStates 自动前移，无需维护。
+    if (g_host.tabs && g_host.tabStates.size() <= 1 && g_host.tabs->IsShown()) {
+        g_host.tabs->Hide();
+        if (auto* par = g_host.tabs->GetParent()) par->Layout();
+    }
+}
+
 int tabs_find_path_impl(const std::string& p) {
-        for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
-            if (g_host.tabPaths[i] == p) return static_cast<int>(i);
-        return -1;
-    }
+    const std::string key = book_identity_key(p);
+    for (size_t i = 0; i < g_host.tabStates.size(); ++i)
+        if (g_host.tabStates[i]->identityKey == key) return static_cast<int>(i);
+    return -1;
+}
 
 } // namespace ui_portable

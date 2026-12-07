@@ -286,29 +286,28 @@ void set_status_text(const std::string& utf8)
 }
 
 // P1a：当前活跃标签对应书的文件路径，作为 ReadingViewPrefs per-book 分节键。
-// 与 tabPosKnown / 位置快照同口径（按路径）；无活跃书时返回空 → 走全局节。
+// R3：路径直接取自 TabState（唯一真源）；无活跃书时返回空 → 走全局节。
 std::string current_book_prefs_key() {
-    if (g_host.activeTab >= 0 &&
-        g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
-        return g_host.tabPaths[static_cast<size_t>(g_host.activeTab)];
-    }
+    if (g_host.active && !g_host.active->path.empty())
+        return g_host.active->path;
+    if (g_host.active && g_host.active->book)
+        return g_host.active->book->get_book_path();
     return {};
 }
 
 // ---- moved from wx_portable_host.cpp line 2306 ----
 void snapshot_save_active()
 {
-    if (g_host.activeTab >= 0 && g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
-        g_host.tabScroll[g_host.activeTab] = g_host.active->scroll_y;
-        g_host.tabSpine[g_host.activeTab] = g_host.active->cur_spine;
-        g_host.tabPosKnown.insert(g_host.tabPaths[static_cast<size_t>(g_host.activeTab)]);
-    }
+    if (!g_host.active) return;
+    // R3：位置（scroll_y/cur_spine）常驻 TabState，不再抄平行数组；这里只标记
+    // 本会话已有内存位置快照（open_book 重载时优先于 recorder 异步落库）。
+    if (tab_index_of(g_host.active) >= 0) g_host.active->posKnown = true;
     // P1a：当前标签的阅读偏好按书分节落盘。仅 dirty（用户经 setter 改过）时写，
     // 消除每 tick 全量重写 settings.toml 与「全局键被活跃标签覆写」的串扰；
     // 未改过的书 dirty=false → 不建自己的节，始终继承全局默认。
-    if (g_host.active && g_host.active->viewPrefsLoaded && g_host.active->viewPrefs.dirty)
+    if (g_host.active->viewPrefsLoaded && g_host.active->viewPrefs.dirty)
         g_host.active->viewPrefs.save(current_book_prefs_key());
-    if (g_recorder && g_recorder->m_book_record.id >= 0) {
+    if (g_recorder && g_host.active->book && g_recorder->m_book_record.id >= 0) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }

@@ -40,7 +40,7 @@ void poll_test_hooks()
         if (f) {
             int target = -1;
             f >> target;
-            if (target >= 0 && target < static_cast<int>(g_host.tabPaths.size()))
+            if (target >= 0 && target < static_cast<int>(g_host.tabStates.size()))
                 host::tabs_switch(target);
         }
         f.close();

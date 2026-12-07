@@ -1123,7 +1123,7 @@ void activate_palette_row(int idx)
 // ============================================================
 // HtmlWindow 展示页接线（方案 docs/html-window-architecture-analysis-2026-12-03.md §6 C）
 // 关于 / 书籍特性共用同一个 modeless 对话框与其中的 HtmlPanel：
-//   * 不新增标签页——宿主 tabPaths/tabScroll/tabSpine 体系由 HostContract 独占，
+//   * 不新增标签页——宿主标签状态（TabState）体系由 HostContract 独占，
 //     从本模块塞标签会破坏标签循环/关闭的下标一致性；独立对话框是最小代价且
 //     与「不碰 HostContract/NavSelection」的域约束兼容的实现。
 //   * 面板自身处理 sr:// 链接；主题切换在对话框重获焦点时 refresh_theme()。

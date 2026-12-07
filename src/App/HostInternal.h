@@ -138,6 +138,16 @@ struct HostState;
 // 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
 // 计时）仍留 HostState。g_host.active 指向当前标签的 TabState；标签切换=换指针。
 struct TabState {
+    // ---- R3：统一书身份（标签唯一真源）----
+    // path 为打开时的原始 UTF-8 路径（显示/recorder 用）；identityKey 是
+    // book_identity_key(path) 的规范化结果（绝对化+lexically_normal+generic 斜杠+
+    // Win 大小写折叠），同书不同写法（大小写/斜杠/相对绝对）得到同一键。
+    std::string path;
+    std::string title;
+    std::string identityKey;
+    bool loaded = false;     // 本标签是否已完成 open_book
+    bool posKnown = false;   // 本会话已有内存位置快照（优先于 recorder 异步落库）
+
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::SkiaRenderTarget> target;
     std::unique_ptr<PortableContainer> container;
@@ -627,7 +637,12 @@ std::string status_text_encoding(Book& book);
 void open_trace_first_frame();
 // C4：SR_TRACE=open 门控的通用 trace 行（互斥保护，可自 worker 线程调用）。
 void open_trace_line(const std::string& line);
+// R3-2：按书重建目录树（open_book 与切标签快路径共用；tocOverride 为冷缓存目录）。
+void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path,
+                      const std::vector<OCFNavPoint>* tocOverride);
 // C1：tabs_controller（HostContract 注册为契约槽位）。
+std::string book_identity_key(const std::string& path);
+int tab_index_of(const TabState* ts);
 void tabs_rebuild_impl(const std::vector<std::string>& paths);
 int tabs_add_instance_impl(const std::string& p);
 bool tabs_switch_impl(int idx);
@@ -1921,7 +1936,7 @@ private:
 
 struct HostState {
     // ---- 方案 A：per-tab 阅读状态池 ----
-    // tabStates 与 tabPaths 平行（同下标）；active 指向当前标签。
+    // R3：tabStates 是标签状态的唯一真源（无平行数组）；active 指向当前标签。
     // 兼容层：下方 per-tab 字段以「转发引用」暴露——实际存储已迁 TabState，
     // HostState 保留同名访问函数不可行（字段是数据成员），故采用指针代理：
     // 每个 per-tab 字段在 HostState 中是 TabState* 的偏移访问。
@@ -1952,17 +1967,10 @@ struct HostState {
     // 状态栏完整 meta 字段串（空间自适应裁剪前的全量）：Ctrl+hover 悬浮兜底查看。
     std::string statusMetaFull;
 
-    // batch25：Linux 标签栏接线——快照式标签（路径 + 位置），单渲染宿主复用。
+    // batch25：Linux 标签栏接线——标签状态唯一真源是 tabStates（见结构体顶部）。
     wxNotebook* tabs = nullptr;
     bool suppressTabEvent = false;
-    std::vector<std::string> tabPaths;
-    std::vector<float> tabScroll;
-    std::vector<int> tabSpine;
-    std::vector<bool> tabLoaded;
-    // 本会话内已写过位置快照的标签路径：切回这些标签时用内存快照恢复，
-    // 不受 recorder 异步落库滞后影响。
-    std::set<std::string> tabPosKnown;
-    int activeTab = -1;
+    // 当前标签下标不再单独维护：读时用 tab_index_of(g_host.active) 反查。
     // CrashFix：open_book 重入抑制位。开书过程中若定时器/模态消息泵再次投递
     // 开书事件，直接跳过，避免嵌套开书导致递归（旧版曾经异常对话框模态泵重入
     // 标签登记/排版路径，层层叠加耗尽栈）。

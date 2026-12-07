@@ -343,6 +343,151 @@ static void start_deferred_word_count(uint64_t gen, std::shared_ptr<Book> book,
     });
 }
 
+// R3-2：按书重建目录树。open_book 与切标签快路径共用——TOC 控件项句柄是控件级
+// 资源，换书 DeleteAllItems 后必须整树重建；只切标签而不重建会让目录停在上本书。
+// tocOverride 为冷启动缓存命中的目录（nullptr 时读解析器 TOC）。
+void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path,
+                      const std::vector<OCFNavPoint>* tocOverride) {
+    if (!g_host.toc || !book) return;
+    // A2：切书前冲刷上一本书的目录展开状态（脏写节流：只在切书/退出落盘）。
+    if (!g_host.tocStateBookPath.empty() && g_host.tocStateBookPath != path)
+        flush_toc_state();
+    g_host.tocStateBookPath = path;
+
+    // A3：整树构建/恢复期间冻结重绘；懒模型随书清空。
+    struct TocFrozen {
+        explicit TocFrozen(wxTreeCtrl* t) : t(t) { if (t) t->Freeze(); }
+        ~TocFrozen() { if (t) t->Thaw(); }
+        wxTreeCtrl* t;
+    } tocFrozen(g_host.toc);
+    g_tocLazy.clear();
+
+    g_host.toc->DeleteAllItems();
+    g_host.active->tocIds.clear();
+    g_host.active->tocBySpine.clear();
+    wxTreeItemId root = g_host.toc->AddRoot(L"TOC");
+    const auto& spine = book->get_spine();
+    // A2三来源共用层级化构建：EPUB(递归 level)/MOBI(INDX tag4)/DjVu(NAVM
+    // 嵌套配额)/PDF 书签/漫画标题 的 OCFNavPoint.order 均为真实深度，
+    // 经 toctree::build_parents 还原父子（跳跃钳制防孤儿），按 href 反查 spine。
+    bool tocTreeBuilt = false;
+    {
+        const auto& pkg = book->get_ocf_package();
+        // B4：冷缓存命中的目录直接使用，避免再次遍历解析器 TOC 结构。
+        const std::vector<OCFNavPoint>& tocPts = tocOverride ? *tocOverride : pkg.toc;
+        // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
+        // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
+        if (book->toc_is_page_index()) {
+            g_host.toc->AppendItem(root, tr_label("ui.toc.djvu.page_index"),
+                                   -1, -1, nullptr);
+        }
+        if (!tocPts.empty()) {
+            std::vector<int> depths;
+            std::vector<std::string> keys, hrefs;
+            depths.reserve(tocPts.size());
+            keys.reserve(tocPts.size());
+            hrefs.reserve(tocPts.size());
+            for (const auto& np : tocPts) {
+                depths.push_back(np.order);
+                keys.push_back(toc_node_key(np.label, np.href));
+                hrefs.push_back(np.href);
+            }
+            const std::vector<int> parents = toctree::build_parents(depths);
+
+            // B3：目标已在解析期归一化（href→spine/fragment），App 不再建映射。
+            std::unordered_set<std::string> saved;
+            if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
+                it != g_cfg.toc_state.end())
+                saved.insert(it->second.begin(), it->second.end());
+
+            if (tocPts.size() > toc_lazy_threshold()) {
+                // A3：大目录懒加载——只建根/已展开/当前章路径，其余首次展开补建。
+                std::vector<int> orig2node(tocPts.size(), -1);
+                g_tocLazy.spineFirst.assign(spine.size(), -1);
+                for (size_t i = 0; i < tocPts.size(); ++i) {
+                    const auto& np = tocPts[i];
+                    if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
+                    TocLazyNode n;
+                    const int p = parents[i];
+                    n.parent = (p >= 0) ? orig2node[static_cast<size_t>(p)] : -1;
+                    n.spine = np.spine;
+                    n.toc_index = static_cast<int>(i);
+                    n.label = np.label;
+                    n.key = keys[i];
+                    n.href = hrefs[i];
+                    const int ni = static_cast<int>(g_tocLazy.nodes.size());
+                    orig2node[i] = ni;
+                    if (n.parent >= 0)
+                        g_tocLazy.nodes[static_cast<size_t>(n.parent)].children.push_back(ni);
+                    else
+                        g_tocLazy.roots.push_back(ni);
+                    g_tocLazy.keyFirst.emplace(n.key, ni);
+                    if (n.spine >= 0 &&
+                        n.spine < static_cast<int>(g_tocLazy.spineFirst.size()) &&
+                        g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] < 0)
+                        g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] = ni;
+                    g_tocLazy.nodes.push_back(std::move(n));
+                    tocTreeBuilt = true;
+                }
+                if (tocTreeBuilt) {
+                    obs::crumb("toc", "lazy nodes=" +
+                        std::to_string(g_tocLazy.nodes.size()) + " roots=" +
+                        std::to_string(g_tocLazy.roots.size()));
+                    g_tocLazy.active = true;
+                    g_tocLazy.building = true;
+                    for (int ri : g_tocLazy.roots) toc_lazy_append(ri);
+                    size_t restored = 0;
+                    for (const auto& k : saved) {
+                        if (restored++ >= kTocStateMaxKeys) break;
+                        const auto kit = g_tocLazy.keyFirst.find(k);
+                        if (kit != g_tocLazy.keyFirst.end())
+                            toc_lazy_reveal(kit->second, true);
+                    }
+                    toc_lazy_ensure_spine(g_host.active->cur_spine);
+                    g_tocLazy.building = false;
+                }
+            } else {
+            std::vector<wxTreeItemId> ids(tocPts.size());
+            std::map<int, int> spine2toc;
+            for (size_t i = 0; i < tocPts.size(); ++i) {
+                const auto& np = tocPts[i];
+                if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
+                const int sid = np.spine;
+                wxTreeItemId parent = parents[i] < 0 ? root : ids[static_cast<size_t>(parents[i])];
+                if (!parent.IsOk()) parent = root;       // 父条目被跳过时兜底挂根
+                ids[i] = g_host.toc->AppendItem(parent,
+                    wxString::FromUTF8(np.label.c_str()), -1, -1,
+                    new TocItemData(sid, keys[i], hrefs[i], static_cast<int>(i)));
+                spine2toc.emplace(sid, static_cast<int>(i));
+                if (static_cast<int>(g_host.active->tocBySpine.size()) <= sid)
+                    g_host.active->tocBySpine.resize(static_cast<size_t>(sid) + 1);
+                g_host.active->tocBySpine[static_cast<size_t>(sid)] = ids[i];
+                tocTreeBuilt = true;
+            }
+            // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
+            // 当前阅读章节路径强制展开，保证选中项可见。
+            int currentIndex = -1;
+            if (const auto cit = spine2toc.find(g_host.active->cur_spine);
+                cit != spine2toc.end()) currentIndex = cit->second;
+            const std::vector<char> flags =
+                toctree::expansion_states(keys, saved, currentIndex, parents);
+            for (size_t i = 0; i < ids.size(); ++i)
+                if (ids[i].IsOk() && flags[i]) g_host.toc->Expand(ids[i]);
+            }
+        }
+    }
+    if (!tocTreeBuilt) {
+    for (size_t i = 0; i < spine.size(); ++i) {
+        std::string label = book->get_chapter_name_by_id(static_cast<int>(i));
+        if (label.empty()) label = "Chapter " + std::to_string(i + 1);
+        wxTreeItemId item = g_host.toc->AppendItem(root, wxString::FromUTF8(label.c_str()),
+                               -1, -1, new TocItemData(static_cast<int>(i),
+                                   toc_node_key(label, ""), spine[i].href));
+        g_host.active->tocIds.push_back(item);
+    }
+    }
+}
+
 static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // 代际过期：被更新的开书请求取代，或宿主已销毁（destroy_host 递增代际）。
     // 旧结果在此（UI 线程）析构其 Book，不触碰任何 wx 控件。
@@ -379,22 +524,20 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // A3：开书结果落到「该路径对应的标签」的 TabState，而非当前 active——
     // 异步开书期间用户可能已切标签，active 已指向别的书。先按路径定位标签
     // 并重指 active/预排版池，再走后续登记/排版（与 tabs_switch 同口径）。
+    const std::string bookKey = book_identity_key(path);
     {
         int targetTab = -1;
-        for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
-            if (g_host.tabPaths[i] == path) { targetTab = static_cast<int>(i); break; }
-        if (targetTab < 0 && static_cast<int>(g_host.tabPaths.size()) < 8) {
-            // 尚未登记（首本/命令行开书）：下方登记块会补建；此处先确保池存在。
-        }
+        for (size_t i = 0; i < g_host.tabStates.size(); ++i)
+            if (g_host.tabStates[i]->identityKey == bookKey) {
+                targetTab = static_cast<int>(i);
+                break;
+            }
         if (targetTab >= 0) {
-            while (static_cast<int>(g_host.tabStates.size()) <= targetTab)
-                g_host.tabStates.push_back(std::make_unique<TabState>());
             g_host.active = g_host.tabStates[static_cast<size_t>(targetTab)].get();
             rebind_pl_globals(pl_pool_for(targetTab));
             // A3：未加载标签强制重载阅读偏好（防 defaultTab/旧标签内存快照串给新书）；
             // 已加载标签保留其快照并重镜像 g_cfg。
-            if (targetTab < static_cast<int>(g_host.tabLoaded.size()) &&
-                !g_host.tabLoaded[targetTab]) {
+            if (!g_host.active->loaded) {
                 g_host.active->viewPrefsLoaded = false;
             } else if (g_host.active->viewPrefsLoaded) {
                 const auto& vp = g_host.active->viewPrefs;
@@ -411,29 +554,29 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     g_host.active->lastErrorKind = 0;
     g_host.active->homeActive = false;
 
-    // batch25：登记标签（快照语义）。同一路径只登记一次；程序性页切换不重入。
+    // batch25：登记标签（快照语义）。同一身份键只登记一次；程序性页切换不重入。
     if (g_host.tabs)
     {
         int existing = -1;
-        for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
-            if (g_host.tabPaths[i] == path) { existing = static_cast<int>(i); break; }
-        if (existing < 0 && static_cast<int>(g_host.tabPaths.size()) < 8)
+        for (size_t i = 0; i < g_host.tabStates.size(); ++i)
+            if (g_host.tabStates[i]->identityKey == bookKey) {
+                existing = static_cast<int>(i);
+                break;
+            }
+        if (existing < 0 && static_cast<int>(g_host.tabStates.size()) < 8)
         {
-            g_host.tabPaths.push_back(path);
-            g_host.tabScroll.push_back(0.0f);
-            g_host.tabSpine.push_back(0);
-            g_host.tabLoaded.push_back(false);
-            // 方案 A：新标签同步建 TabState（与 tabPaths 同下标）。
-            while (static_cast<int>(g_host.tabStates.size()) <
-                   static_cast<int>(g_host.tabPaths.size()))
-                g_host.tabStates.push_back(std::make_unique<TabState>());
-            const wxString leaf = wxFileName(path).GetFullName();
+            auto ts = std::make_unique<TabState>();
+            ts->path = path;
+            ts->title = fs_filename_u8(path);
+            ts->identityKey = bookKey;
+            g_host.tabStates.push_back(std::move(ts));
             // AddPage 首页会把选择从 -1 切到 0 并触发 PAGE_CHANGED；抑制重入，
             // 避免事件回调内再次 open_book 形成递归开书路径。
             g_host.suppressTabEvent = true;
-            g_host.tabs->AddPage(new wxPanel(g_host.tabs), leaf, false);
+            g_host.tabs->AddPage(new wxPanel(g_host.tabs),
+                wxString::FromUTF8(g_host.tabStates.back()->title), false);
             g_host.suppressTabEvent = false;
-            existing = static_cast<int>(g_host.tabPaths.size()) - 1;
+            existing = static_cast<int>(g_host.tabStates.size()) - 1;
         }
         if (existing >= 0) {
             if (g_host.tabs->GetSelection() != existing) {
@@ -441,26 +584,23 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 g_host.tabs->SetSelection(existing);
                 g_host.suppressTabEvent = false;
             }
-            // 选中页已一致时也必须置位：首本打开走 AddPage（选择已是 0），
-            // activeTab 若停在 -1，位置快照与 recorder 写入都会被跳过。
-            g_host.activeTab = existing;
             // 方案 A：active 重指到该标签的 TabState（开书路径同书缓存命中）。
-            if (existing < static_cast<int>(g_host.tabStates.size()))
-                g_host.active = g_host.tabStates[static_cast<size_t>(existing)].get();
+            g_host.active = g_host.tabStates[static_cast<size_t>(existing)].get();
             rebind_pl_globals(pl_pool_for(existing));
             // A3：新标签强制重载阅读偏好（defaultTab 的内存快照不得串给新书）；
             // 已加载标签保留其快照（tab_state_activate 已重镜像）。
-            if (existing >= 0 && existing < static_cast<int>(g_host.tabLoaded.size()) &&
-                !g_host.tabLoaded[existing] && g_host.active) {
-                g_host.active->viewPrefsLoaded = false;
-            }
+            if (!g_host.active->loaded) g_host.active->viewPrefsLoaded = false;
         }
-        if (g_host.tabPaths.size() > 1 && !g_host.tabs->IsShown())
+        if (g_host.tabStates.size() > 1 && !g_host.tabs->IsShown())
         {
             g_host.tabs->Show();
             if (auto* par = g_host.tabs->GetParent()) par->Layout();
         }
     }
+    // 无标签壳（defaultTab）也写全身份，保证 path/identityKey 单一真源。
+    g_host.active->path = path;
+    g_host.active->identityKey = bookKey;
+    if (g_host.active->title.empty()) g_host.active->title = fs_filename_u8(path);
 
     // batch25 验证探针：SR_SETTINGS_DIR 存在时写标签数 + load_global 后的字号，
     // 供 xvfb 自动化断言"标签栏接线 + 设置保留生效"。
@@ -468,7 +608,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         const std::string probe = std::string(dir) + "/sr_linux_tabs.txt";
         if (FILE* f = std::fopen(probe.c_str(), "w")) {
             std::fprintf(f, "tabs=%zu font_size=%d\n",
-                         g_host.tabPaths.size(), static_cast<int>(g_cfg.font_size));
+                         g_host.tabStates.size(), static_cast<int>(g_cfg.font_size));
             std::fclose(f);
         }
     }
@@ -517,11 +657,13 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // L1-b：换书清空选区与待定位锚点，防旧书坐标残留。
     clear_selection();
     g_host.active->pendingFragment.clear();
+    // R3：重载同一标签时先留住其内存位置（TabState 是唯一真源，下面会清零重算）。
+    const bool hadPos = g_host.active->posKnown;
+    const int savedSpine = g_host.active->cur_spine;
+    const float savedScroll = g_host.active->scroll_y;
     g_host.active->cur_spine = 0;
     g_host.active->scroll_y = 0.0f;
-    for (size_t i = 0; i < g_host.tabPaths.size(); ++i)
-        if (g_host.tabPaths[i] == path && i < g_host.tabLoaded.size())
-            g_host.tabLoaded[i] = true;
+    g_host.active->loaded = true;
     if (g_recorder) {
         g_recorder->openBook(b->get_book_path());
         BookRecord& rec = g_recorder->m_book_record;
@@ -545,23 +687,17 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         g_host.active->pendingLastOffset = rec.lastOffset;
         g_host.active->scroll_y = static_cast<float>(std::max(0, rec.lastOffset));
     }
-    // 标签内存快照优先：本会话已写过位置快照的标签（tabPosKnown）切回时，
-    // tabSpine/tabScroll 是即时值，而 recorder 落库异步（flushAsync）可能落后于
-    // 最近一次滚动。首次开书/会话恢复的标签仍走 recorder 记录。
-    for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
-        if (g_host.tabPaths[i] != path) continue;
-        if (g_host.tabPosKnown.count(path) > 0 &&
-            i < g_host.tabSpine.size() && i < g_host.tabScroll.size()) {
-            const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
-            g_host.active->cur_spine = std::clamp(g_host.tabSpine[i], 0, max_sp);
-            g_host.active->scroll_y = std::max(0.0f, g_host.tabScroll[i]);
-            g_host.active->pendingAnchor = false;
-            g_host.active->pendingRatio = -1.0f;
-            g_host.active->pendingSnippet.clear();
-            g_host.active->pendingFingerprint.clear();
-            g_host.active->pendingLastOffset = 0;
-        }
-        break;
+    // 标签内存快照优先（TabState 即真源）：本会话已有位置的书，内存值比 recorder
+    // 异步落库（flushAsync）新；首次开书/会话恢复仍走 recorder 记录。
+    if (hadPos) {
+        const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
+        g_host.active->cur_spine = std::clamp(savedSpine, 0, max_sp);
+        g_host.active->scroll_y = std::max(0.0f, savedScroll);
+        g_host.active->pendingAnchor = false;
+        g_host.active->pendingRatio = -1.0f;
+        g_host.active->pendingSnippet.clear();
+        g_host.active->pendingFingerprint.clear();
+        g_host.active->pendingLastOffset = 0;
     }
     if (g_host.active->container) g_host.active->container->set_book(b);
 
@@ -569,146 +705,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     std::chrono::steady_clock::time_point tToc{};
     if (g_host.toc) {
         tToc = std::chrono::steady_clock::now();
-        // A2：切书前冲刷上一本书的目录展开状态（脏写节流：只在切书/退出落盘）。
-        if (!g_host.tocStateBookPath.empty() && g_host.tocStateBookPath != path)
-            flush_toc_state();
-        g_host.tocStateBookPath = path;
-
-        // A3：整树构建/恢复期间冻结重绘；懒模型随书清空。
-        struct TocFrozen {
-            explicit TocFrozen(wxTreeCtrl* t) : t(t) { if (t) t->Freeze(); }
-            ~TocFrozen() { if (t) t->Thaw(); }
-            wxTreeCtrl* t;
-        } tocFrozen(g_host.toc);
-        g_tocLazy.clear();
-
-        g_host.toc->DeleteAllItems();
-        g_host.active->tocIds.clear();
-        g_host.active->tocBySpine.clear();
-        wxTreeItemId root = g_host.toc->AddRoot(L"TOC");
-        const auto& spine = b->get_spine();
-        // A2三来源共用层级化构建：EPUB(递归 level)/MOBI(INDX tag4)/DjVu(NAVM
-        // 嵌套配额)/PDF 书签/漫画标题 的 OCFNavPoint.order 均为真实深度，
-        // 经 toctree::build_parents 还原父子（跳跃钳制防孤儿），按 href 反查 spine。
-        bool tocTreeBuilt = false;
-        {
-            const auto& pkg = b->get_ocf_package();
-            // B4：冷缓存命中的目录直接使用，避免再次遍历解析器 TOC 结构。
-            const std::vector<OCFNavPoint>& tocPts =
-                (job->tocCached && !job->toc.empty()) ? job->toc : pkg.toc;
-            // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
-            // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
-            if (b->toc_is_page_index()) {
-                g_host.toc->AppendItem(root, tr_label("ui.toc.djvu.page_index"),
-                                       -1, -1, nullptr);
-            }
-            if (!tocPts.empty()) {
-                std::vector<int> depths;
-                std::vector<std::string> keys, hrefs;
-                depths.reserve(tocPts.size());
-                keys.reserve(tocPts.size());
-                hrefs.reserve(tocPts.size());
-                for (const auto& np : tocPts) {
-                    depths.push_back(np.order);
-                    keys.push_back(toc_node_key(np.label, np.href));
-                    hrefs.push_back(np.href);
-                }
-                const std::vector<int> parents = toctree::build_parents(depths);
-
-                // B3：目标已在解析期归一化（href→spine/fragment），App 不再建映射。
-                std::unordered_set<std::string> saved;
-                if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
-                    it != g_cfg.toc_state.end())
-                    saved.insert(it->second.begin(), it->second.end());
-
-                if (tocPts.size() > toc_lazy_threshold()) {
-                    // A3：大目录懒加载——只建根/已展开/当前章路径，其余首次展开补建。
-                    std::vector<int> orig2node(tocPts.size(), -1);
-                    g_tocLazy.spineFirst.assign(spine.size(), -1);
-                    for (size_t i = 0; i < tocPts.size(); ++i) {
-                        const auto& np = tocPts[i];
-                        if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
-                        TocLazyNode n;
-                        const int p = parents[i];
-                        n.parent = (p >= 0) ? orig2node[static_cast<size_t>(p)] : -1;
-                        n.spine = np.spine;
-                        n.toc_index = static_cast<int>(i);
-                        n.label = np.label;
-                        n.key = keys[i];
-                        n.href = hrefs[i];
-                        const int ni = static_cast<int>(g_tocLazy.nodes.size());
-                        orig2node[i] = ni;
-                        if (n.parent >= 0)
-                            g_tocLazy.nodes[static_cast<size_t>(n.parent)].children.push_back(ni);
-                        else
-                            g_tocLazy.roots.push_back(ni);
-                        g_tocLazy.keyFirst.emplace(n.key, ni);
-                        if (n.spine >= 0 &&
-                            n.spine < static_cast<int>(g_tocLazy.spineFirst.size()) &&
-                            g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] < 0)
-                            g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] = ni;
-                        g_tocLazy.nodes.push_back(std::move(n));
-                        tocTreeBuilt = true;
-                    }
-                    if (tocTreeBuilt) {
-                        obs::crumb("toc", "lazy nodes=" +
-                            std::to_string(g_tocLazy.nodes.size()) + " roots=" +
-                            std::to_string(g_tocLazy.roots.size()));
-                        g_tocLazy.active = true;
-                        g_tocLazy.building = true;
-                        for (int ri : g_tocLazy.roots) toc_lazy_append(ri);
-                        size_t restored = 0;
-                        for (const auto& k : saved) {
-                            if (restored++ >= kTocStateMaxKeys) break;
-                            const auto kit = g_tocLazy.keyFirst.find(k);
-                            if (kit != g_tocLazy.keyFirst.end())
-                                toc_lazy_reveal(kit->second, true);
-                        }
-                        toc_lazy_ensure_spine(g_host.active->cur_spine);
-                        g_tocLazy.building = false;
-                    }
-                } else {
-                std::vector<wxTreeItemId> ids(tocPts.size());
-                std::map<int, int> spine2toc;
-                for (size_t i = 0; i < tocPts.size(); ++i) {
-                    const auto& np = tocPts[i];
-                    if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
-                    const int sid = np.spine;
-                    wxTreeItemId parent = parents[i] < 0 ? root : ids[static_cast<size_t>(parents[i])];
-                    if (!parent.IsOk()) parent = root;       // 父条目被跳过时兜底挂根
-                    ids[i] = g_host.toc->AppendItem(parent,
-                        wxString::FromUTF8(np.label.c_str()), -1, -1,
-                        new TocItemData(sid, keys[i], hrefs[i], static_cast<int>(i)));
-                    spine2toc.emplace(sid, static_cast<int>(i));
-                    if (static_cast<int>(g_host.active->tocBySpine.size()) <= sid)
-                        g_host.active->tocBySpine.resize(static_cast<size_t>(sid) + 1);
-                    g_host.active->tocBySpine[static_cast<size_t>(sid)] = ids[i];
-                    tocTreeBuilt = true;
-                }
-                // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
-                // 当前阅读章节路径强制展开，保证选中项可见。
-                int currentIndex = -1;
-                if (const auto cit = spine2toc.find(g_host.active->cur_spine);
-                    cit != spine2toc.end()) currentIndex = cit->second;
-                const std::vector<char> flags =
-                    toctree::expansion_states(keys, saved, currentIndex, parents);
-                for (size_t i = 0; i < ids.size(); ++i)
-                    if (ids[i].IsOk() && flags[i]) g_host.toc->Expand(ids[i]);
-                }
-            }
-        }
-        if (!tocTreeBuilt) {
-        for (size_t i = 0; i < spine.size(); ++i) {
-            std::string label = b->get_chapter_name_by_id(static_cast<int>(i));
-            if (label.empty()) label = "Chapter " + std::to_string(i + 1);
-            wxTreeItemId item = g_host.toc->AppendItem(root, wxString::FromUTF8(label.c_str()),
-                                   -1, -1, new TocItemData(static_cast<int>(i),
-                                       toc_node_key(label, ""), spine[i].href));
-            g_host.active->tocIds.push_back(item);
-        }
-        }
+        toc_rebuild_tree(b, path,
+                         (job->tocCached && !job->toc.empty()) ? &job->toc : nullptr);
+        tocMs = elapsed_ms(tToc);
     }
-    if (g_host.toc) tocMs = elapsed_ms(tToc);
     open_trace_mark_apply(job->gen, job->tSubmit);
     render_current_chapter();
     // batch17：立即冲刷挂起的重绘（gdk_window_process_updates）。wxGTK 下

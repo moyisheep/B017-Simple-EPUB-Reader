@@ -1000,10 +1000,10 @@ void register_portable_contract()
         // 供 restore_last_tabs 启动恢复；此前 g_cfg.tabs 恒空，持久化形同虚设。
         snapshot_save_active();
         g_cfg.tabs.clear();
-        for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
+        for (size_t i = 0; i < g_host.tabStates.size(); ++i) {
             TabSession ts;
-            ts.book_path = g_host.tabPaths[i];
-            ts.spine_id = i < g_host.tabSpine.size() ? g_host.tabSpine[i] : 0;
+            ts.book_path = g_host.tabStates[i]->path;
+            ts.spine_id = g_host.tabStates[i]->cur_spine;
             ts.offset_ratio = 0.0f;
             ts.last_active_us = 0;
             g_cfg.tabs.push_back(std::move(ts));
@@ -1642,11 +1642,11 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [](wxBookCtrlEvent& e) {
         if (g_host.suppressTabEvent) { e.Skip(); return; }
         const int sel = static_cast<int>(e.GetSelection());
-        if (sel < 0 || sel >= static_cast<int>(g_host.tabPaths.size())) { e.Skip(); return; }
+        if (sel < 0 || sel >= static_cast<int>(g_host.tabStates.size())) { e.Skip(); return; }
         if (!host::tabs_switch(sel)) {
             const int oldSel = e.GetOldSelection();
             if (g_host.tabs && oldSel >= 0
-                && oldSel < static_cast<int>(g_host.tabPaths.size())
+                && oldSel < static_cast<int>(g_host.tabStates.size())
                 && oldSel != sel && g_host.tabs->GetSelection() != oldSel) {
                 g_host.suppressTabEvent = true;
                 g_host.tabs->SetSelection(oldSel);
@@ -1658,11 +1658,11 @@ wxWindow* create_host(wxWindow* parent) {
 
     // v2：标签栏右键上下文菜单——关闭当前/其他/右侧 + 复制路径（入口不埋深）。
     g_host.tabs->Bind(wxEVT_CONTEXT_MENU, [](wxContextMenuEvent& e) {
-        const int n = static_cast<int>(g_host.tabPaths.size());
+        const int n = static_cast<int>(g_host.tabStates.size());
         if (n == 0) return;
         const wxPoint hit = g_host.tabs->ScreenToClient(e.GetPosition());
         int idx = g_host.tabs->HitTest(hit);
-        if (idx < 0) idx = g_host.activeTab;
+        if (idx < 0) idx = tab_index_of(g_host.active);
         if (idx < 0) return;
 
         wxMenu menu;
@@ -1679,7 +1679,7 @@ wxWindow* create_host(wxWindow* parent) {
             if (ev.GetId() == idCopy) {
                 if (wxTheClipboard->Open()) {
                     wxTheClipboard->SetData(new wxTextDataObject(
-                        wxString::FromUTF8(g_host.tabPaths[idx])));
+                        wxString::FromUTF8(g_host.tabStates[static_cast<size_t>(idx)]->path)));
                     wxTheClipboard->Close();
                 }
                 return;
@@ -3231,13 +3231,14 @@ void write_test_snapshot()
     std::ofstream f(dir + "sr_tab_snapshot.txt");
     if (!f) return;
     // 列：idx path scroll spine loaded | 汇总：active sel book spine scroll_y
-    for (size_t i = 0; i < g_host.tabPaths.size(); ++i) {
-        f << i << '\t' << g_host.tabPaths[i] << '\t'
-          << g_host.tabScroll[i] << '\t'
-          << (i < g_host.tabSpine.size() ? g_host.tabSpine[i] : 0) << '\t'
-          << (i < g_host.tabLoaded.size() && g_host.tabLoaded[i] ? 1 : 0) << '\n';
+    for (size_t i = 0; i < g_host.tabStates.size(); ++i) {
+        const TabState& ts = *g_host.tabStates[i];
+        f << i << '\t' << ts.path << '\t'
+          << ts.scroll_y << '\t'
+          << ts.cur_spine << '\t'
+          << (ts.loaded ? 1 : 0) << '\n';
     }
-    f << "#active=" << g_host.activeTab
+    f << "#active=" << tab_index_of(g_host.active)
       << " sel=" << (g_host.tabs ? g_host.tabs->GetSelection() : -1)
       << " book=" << (g_host.active->book ? g_host.active->book->get_book_path() : std::string())
       << " spine=" << g_host.active->cur_spine
@@ -3257,10 +3258,10 @@ void attach_menu_bar(wxMenuBar* mb) { g_host.menubar = mb; }
 bool is_book_loaded() { return static_cast<bool>(g_host.active->book); }
 
 // ---- moved from wx_portable_host.cpp line 4786 ----
-int tab_count() { return static_cast<int>(g_host.tabPaths.size()); }
+int tab_count() { return static_cast<int>(g_host.tabStates.size()); }
 
 // ---- moved from wx_portable_host.cpp line 4787 ----
-int tab_active() { return g_host.activeTab; }
+int tab_active() { return tab_index_of(g_host.active); }
 
 // ---- moved from wx_portable_host.cpp line 4789 ----
 void set_theme_changed_sink(std::function<void()> sink)
