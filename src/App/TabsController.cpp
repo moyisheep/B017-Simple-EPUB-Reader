@@ -385,8 +385,6 @@ static void tab_state_release_full(TabState& ts) {
     ts.autoScroll.reset();
     ts.lastError.clear();
     ts.lastErrorKind = 0;
-    ts.tocIds.clear();
-    ts.tocBySpine.clear();
 }
 
 // C：保活标签数超限时驱逐最久未激活的后台标签。只释放资源、不删标签，

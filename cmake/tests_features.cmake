@@ -101,6 +101,17 @@ target_include_directories(test_status_fields PRIVATE
 target_compile_features(test_status_fields PRIVATE cxx_std_17)
 add_test(NAME status_fields COMMAND test_status_fields)
 
+# UI 重设计批 6：目录栏扁平分级模型（纯标准库，零 wx）。
+add_executable(test_toc_model
+    src/Tests/test_toc_model.cpp
+    src/App/TocModel.cpp
+)
+target_include_directories(test_toc_model PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_toc_model PRIVATE cxx_std_17)
+add_test(NAME toc_model COMMAND test_toc_model)
+
 # F7：自定义主题 hex 解析/token 派生（纯内存）。
 add_executable(test_custom_theme
     src/Tests/test_custom_theme.cpp

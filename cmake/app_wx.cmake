@@ -86,6 +86,8 @@ if(SIMPLEADER_BUILD_WX)
         src/App/ChapterTextCache.cpp
         src/App/OpenController.cpp
         src/App/PrelayoutController.cpp
+        src/App/TocModel.cpp
+        src/App/TocListView.cpp
         src/App/TocPanel.cpp
         src/App/TabsController.cpp
         src/App/TestHooks.cpp

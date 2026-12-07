@@ -1,0 +1,227 @@
+// TocModel.cpp —— 目录栏扁平分级模型实现（纯标准库，零 wx）。
+#include "TocModel.h"
+
+#include <algorithm>
+
+namespace toc_model {
+
+namespace {
+
+int parent_at(const std::vector<int>& parents, size_t i)
+{
+    return i < parents.size() ? parents[i] : -1;
+}
+
+void dfs(const Model& m, int node, std::vector<Row>& out)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
+    const Node& n = m.nodes[static_cast<size_t>(node)];
+    out.push_back({node, n.depth});
+    if (!n.expanded) return;
+    for (int c : n.children) dfs(m, c, out);
+}
+
+// 层级编号只保留末三段：深层目录（10.1.10.1）编号过长会挤压标签宽度。
+constexpr size_t kMaxNumberSegments = 3;
+
+std::string join_number(const std::vector<int>& path)
+{
+    const size_t start = path.size() > kMaxNumberSegments
+                             ? path.size() - kMaxNumberSegments : 0;
+    std::string s;
+    for (size_t i = start; i < path.size(); ++i) {
+        if (!s.empty()) s += ".";
+        s += std::to_string(path[i]);
+    }
+    return s;
+}
+
+void number_dfs(Model& m, int node, int depth, std::vector<int> path)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
+    Node& n = m.nodes[static_cast<size_t>(node)];
+    n.depth = depth;
+    n.number = n.note ? std::string() : join_number(path);
+    int ord = 0;
+    for (int c : n.children) {
+        if (m.nodes[static_cast<size_t>(c)].note) {
+            number_dfs(m, c, depth + 1, {});
+            continue;
+        }
+        path.push_back(++ord);
+        number_dfs(m, c, depth + 1, path);
+        path.pop_back();
+    }
+}
+
+} // namespace
+
+void build(Model& m, const std::vector<int>& parents, const std::vector<int>& spines,
+           const std::vector<std::string>& labels, const std::vector<std::string>& keys,
+           const std::vector<std::string>& hrefs, int spineCount)
+{
+    m.clear();
+    if (spineCount > 0) m.spineFirst.assign(static_cast<size_t>(spineCount), -1);
+    std::vector<int> orig2node(parents.size(), -1);
+    for (size_t i = 0; i < parents.size(); ++i) {
+        const int sp = i < spines.size() ? spines[i] : -1;
+        if (sp < 0) continue;   // 解析期未命中 spine，不入模型
+        Node n;
+        n.spine = sp;
+        n.toc_index = static_cast<int>(i);
+        n.label = i < labels.size() ? labels[i] : std::string();
+        n.key = i < keys.size() ? keys[i] : std::string();
+        n.href = i < hrefs.size() ? hrefs[i] : std::string();
+        // 父条目被跳过时兜底挂根（与旧整树构建口径一致）。
+        const int p = parent_at(parents, i);
+        n.parent = (p >= 0 && orig2node[static_cast<size_t>(p)] >= 0)
+                       ? orig2node[static_cast<size_t>(p)]
+                       : -1;
+        const int ni = static_cast<int>(m.nodes.size());
+        orig2node[i] = ni;
+        if (n.parent >= 0)
+            m.nodes[static_cast<size_t>(n.parent)].children.push_back(ni);
+        else
+            m.roots.push_back(ni);
+        if (!n.key.empty()) m.keyFirst.emplace(n.key, ni);
+        if (sp >= 0 && sp < static_cast<int>(m.spineFirst.size()) &&
+            m.spineFirst[static_cast<size_t>(sp)] < 0)
+            m.spineFirst[static_cast<size_t>(sp)] = ni;
+        m.nodes.push_back(std::move(n));
+    }
+}
+
+int add_note(Model& m, const std::string& label)
+{
+    Node n;
+    n.note = true;
+    n.label = label;
+    const int ni = static_cast<int>(m.nodes.size());
+    m.nodes.push_back(std::move(n));
+    m.roots.insert(m.roots.begin(), ni);
+    return ni;
+}
+
+int add_root(Model& m, int spine, const std::string& label, const std::string& key,
+             const std::string& href)
+{
+    Node n;
+    n.spine = spine;
+    n.label = label;
+    n.key = key;
+    n.href = href;
+    const int ni = static_cast<int>(m.nodes.size());
+    m.roots.push_back(ni);
+    if (!key.empty()) m.keyFirst.emplace(key, ni);
+    if (spine >= 0) {
+        if (static_cast<int>(m.spineFirst.size()) <= spine)
+            m.spineFirst.resize(static_cast<size_t>(spine) + 1, -1);
+        if (m.spineFirst[static_cast<size_t>(spine)] < 0)
+            m.spineFirst[static_cast<size_t>(spine)] = ni;
+    }
+    m.nodes.push_back(std::move(n));
+    return ni;
+}
+
+void finalize(Model& m)
+{
+    int ord = 0;
+    for (int r : m.roots) {
+        if (m.nodes[static_cast<size_t>(r)].note) {
+            number_dfs(m, r, 0, {});
+            continue;
+        }
+        number_dfs(m, r, 0, { ++ord });
+    }
+}
+
+void visible_rows(const Model& m, std::vector<Row>& out)
+{
+    out.clear();
+    for (int r : m.roots) dfs(m, r, out);
+}
+
+void set_expanded(Model& m, int node, bool on)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
+    m.nodes[static_cast<size_t>(node)].expanded = on;
+}
+
+void expand_all(Model& m)
+{
+    for (auto& n : m.nodes) n.expanded = !n.children.empty();
+}
+
+void collapse_all(Model& m)
+{
+    for (auto& n : m.nodes) n.expanded = false;
+}
+
+void reveal(Model& m, int node, bool expandSelf)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
+    std::vector<int> chain;
+    for (int p = node; p >= 0; p = m.nodes[static_cast<size_t>(p)].parent) chain.push_back(p);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        if (*it == node && !expandSelf) continue;
+        m.nodes[static_cast<size_t>(*it)].expanded = true;
+    }
+}
+
+int first_for_spine(const Model& m, int spine)
+{
+    if (spine < 0 || spine >= static_cast<int>(m.spineFirst.size())) return -1;
+    return m.spineFirst[static_cast<size_t>(spine)];
+}
+
+int find_key(const Model& m, const std::string& key)
+{
+    const auto it = m.keyFirst.find(key);
+    return it == m.keyFirst.end() ? -1 : it->second;
+}
+
+int top_ancestor(const Model& m, int node)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return -1;
+    int cur = node;
+    for (int p = m.nodes[static_cast<size_t>(cur)].parent; p >= 0;
+         p = m.nodes[static_cast<size_t>(cur)].parent)
+        cur = p;
+    return cur;
+}
+
+bool has_children(const Model& m, int node)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return false;
+    return !m.nodes[static_cast<size_t>(node)].children.empty();
+}
+
+std::vector<std::string> expanded_keys(const Model& m)
+{
+    std::vector<std::string> out;
+    for (const auto& n : m.nodes)
+        if (!n.children.empty() && n.expanded && !n.key.empty()) out.push_back(n.key);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void apply_expanded_keys(Model& m, const std::vector<std::string>& keys, size_t maxKeys,
+                         int current)
+{
+    size_t restored = 0;
+    for (const auto& k : keys) {
+        if (restored++ >= maxKeys) break;
+        const int ni = find_key(m, k);
+        if (ni >= 0) set_expanded(m, ni, true);
+    }
+    if (current >= 0) reveal(m, current, true);
+}
+
+int row_of_node(const std::vector<Row>& rows, int node)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].node == node) return static_cast<int>(i);
+    return -1;
+}
+
+} // namespace toc_model

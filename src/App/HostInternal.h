@@ -30,6 +30,7 @@
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
+#include "TocListView.h"               // 目录栏自绘扁平分级列表（HostState.toc）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -45,7 +46,6 @@
 #include <thread>
 
 #include <wx/splitter.h>
-#include <wx/treectrl.h>
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
 #include <wx/image.h>
@@ -119,7 +119,6 @@ using lang::tr;
 
 // ---- forward declarations of internal types ----
 class PortableContainer;
-class TocItemData;
 class BookDropTarget;
 class BookChapterSource;
 struct FbsSession;   // B-P1-2：全书搜索后台扫描会话（定义于 find_fullbook.cpp）
@@ -313,10 +312,8 @@ struct TabState {
     float contPrevHeight = 0.0f;
     const void* contPrevBook = nullptr;
 
-    // TOC 映射（per-book）
-    std::vector<wxTreeItemId> tocIds;
-    std::vector<wxTreeItemId> tocBySpine;
-    bool suppressTocEvent = false;
+    // 目录映射（per-book）：批 6 后目录模型统一由 TocListView 持有，
+    // 选中回写不再需要 suppressTocEvent（程序化选择不触发 OnActivate）。
 };
 
 // C1：prelayout_controller 状态/配置类型（自 HostContract.cpp 迁出）。
@@ -613,7 +610,6 @@ wxFrame* parent_frame();
 void write_test_snapshot();
 // C1：test_hooks 模块所需内部助手（原 HostContract.cpp 文件级 static）。
 std::string fs_parent_u8(const std::string& p);
-void toc_lazy_materialize_all(int ni);
 float viewport_w_doc();
 float viewport_h_doc();
 bool continuous_active();
@@ -643,8 +639,6 @@ int worker_layout_count();
 bool pl_current_pending();
 bool pl_jump_pending();
 int pl_jump_attempts();
-bool toc_lazy_active();
-void toc_lazy_roots(std::vector<int>& out);
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
 bool status_page_span(int& first, int& last, int& total);
@@ -669,45 +663,16 @@ int tabs_add_instance_impl(const std::string& p);
 bool tabs_switch_impl(int idx);
 void tabs_close_impl(int idx);
 int tabs_find_path_impl(const std::string& p);
-// C1：open/toc 跨模块共享的懒目录模型与助手（类型自 HostContract.cpp 迁出）。
-struct TocLazyNode {
-    int parent = -1;
-    int spine = -1;
-    int toc_index = -1;
-    std::string label, key, href;
-    std::vector<int> children;
-    wxTreeItemId item;
-    bool hasDummy = false;
-};
-struct TocLazyModel {
-    std::vector<TocLazyNode> nodes;
-    std::vector<int> roots;
-    std::vector<int> spineFirst;
-    std::unordered_map<std::string, int> keyFirst;
-    std::unordered_set<std::string> expandedKeys;
-    bool active = false;
-    bool building = false;
-    void clear() {
-        nodes.clear(); roots.clear(); spineFirst.clear();
-        keyFirst.clear(); expandedKeys.clear();
-        active = false; building = false;
-    }
-};
-extern TocLazyModel g_tocLazy;
+// 目录展开状态按书记忆（[toc_state] 键集上限）。
 inline constexpr size_t kTocStateMaxKeys = 512;
 inline constexpr size_t kTocStateMaxBooks = 64;
 std::string fs_filename_u8(const std::string& p);
 uint64_t fnv1a64(const std::string& s);
 bool file_stamp(const std::string& path, uint64_t& size, uint64_t& mtime);
-size_t toc_lazy_threshold();
 std::string toc_state_key(const std::string& book_path);
 std::string toc_node_key(const std::string& label, const std::string& href);
-void toc_lazy_append(int ni);
-void toc_lazy_fill(int ni);
-void toc_lazy_reveal(int ni, bool expandSelf);
-wxTreeItemId toc_lazy_ensure_spine(int sid);
-// 当前视口锚点对应的目录项（同 spine 多小节时按锚点 Y 选择）；及其实章标题（状态栏）。
-wxTreeItemId toc_item_for_viewport();
+// 当前视口锚点对应的目录节点下标（同 spine 多小节时按锚点 Y 选择）；及其实章标题（状态栏）。
+int toc_item_for_viewport();
 std::string toc_chapter_label_for_viewport();
 void flush_toc_state();
 void metrics_save_now();
@@ -1555,23 +1520,6 @@ private:
     std::unordered_set<std::string> seen_font_urls_;
 };
 
-class TocItemData : public wxTreeItemData {
-public:
-    explicit TocItemData(int idx, const std::string& k = {}, const std::string& h = {},
-                         int i = -1, int ni = -1, bool dum = false)
-        : spine_idx(idx), key(k), href(h), toc_index(i), node_index(ni), dummy(dum) {}
-    int spine_idx = 0;
-    // A2：展开状态稳定 id（np.href 优先，缺则 label）；跨开书重建保持一致。
-    std::string key;
-    // A2 增量：右键"复制链接"用的原始 href（#page=N / 章节 URI 等）。
-    std::string href;
-    // A2 增量：平铺序列下标（右键菜单状态查询用；-1=非层级树项）。
-    int toc_index = -1;
-    // A3：懒加载模型节点下标；dummy=true 表示占位子项（首次展开时替换为真子项）。
-    int node_index = -1;
-    bool dummy = false;
-};
-
 class BookDropTarget final : public wxFileDropTarget {
 public:
     bool OnDropFiles(wxCoord, wxCoord, const wxArrayString& files) override {
@@ -1966,7 +1914,7 @@ struct HostState {
     TabState defaultTab;
 
     wxSplitterWindow* splitter = nullptr;
-    wxTreeCtrl* toc = nullptr;
+    TocListView* toc = nullptr;   // 目录栏自绘扁平分级列表（批 6）
     wxWindow* canvas = nullptr;
     wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
     wxScrollBar* vscroll = nullptr;  // 文档区原生标准纵向滚动条（wx 平台绘制，随 Appearance 亮暗适配）
@@ -1974,9 +1922,8 @@ struct HostState {
     StatusBarView* statusRow = nullptr;   // 状态栏 v3 自绘行（进度线 + 分段指标）
     wxMenuBar* menubar = nullptr;
 
-    // v2：TOC 树节点与 spine 下标对齐映射已迁 TabState（per-book）。
-    // A2：目录展开状态按书记忆。tocStateBookPath = 当前树的书路径；
-    // 切书/退出时由 flush_toc_state() 扫描树收集展开节点写入 g_cfg.toc_state。
+    // A2：目录展开状态按书记忆。tocStateBookPath = 当前目录模型的书路径；
+    // 切书/退出时由 flush_toc_state() 收集展开节点写入 g_cfg.toc_state。
     std::string tocStateBookPath;
 
     // batch25：Linux 标签栏接线——标签状态唯一真源是 tabStates（见结构体顶部）。

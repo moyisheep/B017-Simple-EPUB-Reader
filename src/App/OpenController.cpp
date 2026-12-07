@@ -343,8 +343,8 @@ static void start_deferred_word_count(uint64_t gen, std::shared_ptr<Book> book,
     });
 }
 
-// R3-2：按书重建目录树。open_book 与切标签快路径共用——TOC 控件项句柄是控件级
-// 资源，换书 DeleteAllItems 后必须整树重建；只切标签而不重建会让目录停在上本书。
+// R3-2：按书重建目录模型。open_book 与切标签快路径共用——目录栏是控件级资源，
+// 换书必须整模型重建；只切标签而不重建会让目录停在上本书。
 // tocOverride 为冷启动缓存命中的目录（nullptr 时读解析器 TOC）。
 void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path,
                       const std::vector<OCFNavPoint>* tocOverride) {
@@ -354,141 +354,66 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
         flush_toc_state();
     g_host.tocStateBookPath = path;
 
-    // A3：整树构建/恢复期间冻结重绘；懒模型随书清空。
-    struct TocFrozen {
-        explicit TocFrozen(wxTreeCtrl* t) : t(t) { if (t) t->Freeze(); }
-        ~TocFrozen() { if (t) t->Thaw(); }
-        wxTreeCtrl* t;
-    } tocFrozen(g_host.toc);
-    g_tocLazy.clear();
-
-    g_host.toc->DeleteAllItems();
-    g_host.active->tocIds.clear();
-    g_host.active->tocBySpine.clear();
-    wxTreeItemId root = g_host.toc->AddRoot(L"TOC");
     const auto& spine = book->get_spine();
     // A2三来源共用层级化构建：EPUB(递归 level)/MOBI(INDX tag4)/DjVu(NAVM
     // 嵌套配额)/PDF 书签/漫画标题 的 OCFNavPoint.order 均为真实深度，
     // 经 toctree::build_parents 还原父子（跳跃钳制防孤儿），按 href 反查 spine。
+    toc_model::Model model;
     bool tocTreeBuilt = false;
     {
         const auto& pkg = book->get_ocf_package();
         // B4：冷缓存命中的目录直接使用，避免再次遍历解析器 TOC 结构。
         const std::vector<OCFNavPoint>& tocPts = tocOverride ? *tocOverride : pkg.toc;
-        // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入
-        // 说明行（无 TocItemData，点击无动作；文案走两份 lang）。
-        if (book->toc_is_page_index()) {
-            g_host.toc->AppendItem(root, tr_label("ui.toc.djvu.page_index"),
-                                   -1, -1, nullptr);
-        }
         if (!tocPts.empty()) {
-            std::vector<int> depths;
-            std::vector<std::string> keys, hrefs;
+            std::vector<int> depths, spines;
+            std::vector<std::string> labels, keys, hrefs;
             depths.reserve(tocPts.size());
+            spines.reserve(tocPts.size());
+            labels.reserve(tocPts.size());
             keys.reserve(tocPts.size());
             hrefs.reserve(tocPts.size());
             for (const auto& np : tocPts) {
                 depths.push_back(np.order);
+                spines.push_back(np.spine);
+                labels.push_back(np.label);
                 keys.push_back(toc_node_key(np.label, np.href));
                 hrefs.push_back(np.href);
             }
             const std::vector<int> parents = toctree::build_parents(depths);
-
             // B3：目标已在解析期归一化（href→spine/fragment），App 不再建映射。
-            std::unordered_set<std::string> saved;
-            if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
-                it != g_cfg.toc_state.end())
-                saved.insert(it->second.begin(), it->second.end());
-
-            if (tocPts.size() > toc_lazy_threshold()) {
-                // A3：大目录懒加载——只建根/已展开/当前章路径，其余首次展开补建。
-                std::vector<int> orig2node(tocPts.size(), -1);
-                g_tocLazy.spineFirst.assign(spine.size(), -1);
-                for (size_t i = 0; i < tocPts.size(); ++i) {
-                    const auto& np = tocPts[i];
-                    if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
-                    TocLazyNode n;
-                    const int p = parents[i];
-                    n.parent = (p >= 0) ? orig2node[static_cast<size_t>(p)] : -1;
-                    n.spine = np.spine;
-                    n.toc_index = static_cast<int>(i);
-                    n.label = np.label;
-                    n.key = keys[i];
-                    n.href = hrefs[i];
-                    const int ni = static_cast<int>(g_tocLazy.nodes.size());
-                    orig2node[i] = ni;
-                    if (n.parent >= 0)
-                        g_tocLazy.nodes[static_cast<size_t>(n.parent)].children.push_back(ni);
-                    else
-                        g_tocLazy.roots.push_back(ni);
-                    g_tocLazy.keyFirst.emplace(n.key, ni);
-                    if (n.spine >= 0 &&
-                        n.spine < static_cast<int>(g_tocLazy.spineFirst.size()) &&
-                        g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] < 0)
-                        g_tocLazy.spineFirst[static_cast<size_t>(n.spine)] = ni;
-                    g_tocLazy.nodes.push_back(std::move(n));
-                    tocTreeBuilt = true;
-                }
-                if (tocTreeBuilt) {
-                    obs::crumb("toc", "lazy nodes=" +
-                        std::to_string(g_tocLazy.nodes.size()) + " roots=" +
-                        std::to_string(g_tocLazy.roots.size()));
-                    g_tocLazy.active = true;
-                    g_tocLazy.building = true;
-                    for (int ri : g_tocLazy.roots) toc_lazy_append(ri);
-                    size_t restored = 0;
-                    for (const auto& k : saved) {
-                        if (restored++ >= kTocStateMaxKeys) break;
-                        const auto kit = g_tocLazy.keyFirst.find(k);
-                        if (kit != g_tocLazy.keyFirst.end())
-                            toc_lazy_reveal(kit->second, true);
-                    }
-                    toc_lazy_ensure_spine(g_host.active->cur_spine);
-                    g_tocLazy.building = false;
-                }
-            } else {
-            std::vector<wxTreeItemId> ids(tocPts.size());
-            std::map<int, int> spine2toc;
-            for (size_t i = 0; i < tocPts.size(); ++i) {
-                const auto& np = tocPts[i];
-                if (np.spine < 0) continue;   // 解析期未命中 spine，不入树
-                const int sid = np.spine;
-                wxTreeItemId parent = parents[i] < 0 ? root : ids[static_cast<size_t>(parents[i])];
-                if (!parent.IsOk()) parent = root;       // 父条目被跳过时兜底挂根
-                ids[i] = g_host.toc->AppendItem(parent,
-                    wxString::FromUTF8(np.label.c_str()), -1, -1,
-                    new TocItemData(sid, keys[i], hrefs[i], static_cast<int>(i)));
-                spine2toc.emplace(sid, static_cast<int>(i));
-                if (static_cast<int>(g_host.active->tocBySpine.size()) <= sid)
-                    g_host.active->tocBySpine.resize(static_cast<size_t>(sid) + 1);
-                // 同 spine 多个小节时保留首项作兜底（不能用最后一项覆盖，
-                // 否则 §1 会被高亮成该章最后一个 §N）。
-                if (!g_host.active->tocBySpine[static_cast<size_t>(sid)].IsOk())
-                    g_host.active->tocBySpine[static_cast<size_t>(sid)] = ids[i];
-                tocTreeBuilt = true;
-            }
-            // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
-            // 当前阅读章节路径强制展开，保证选中项可见。
-            int currentIndex = -1;
-            if (const auto cit = spine2toc.find(g_host.active->cur_spine);
-                cit != spine2toc.end()) currentIndex = cit->second;
-            const std::vector<char> flags =
-                toctree::expansion_states(keys, saved, currentIndex, parents);
-            for (size_t i = 0; i < ids.size(); ++i)
-                if (ids[i].IsOk() && flags[i]) g_host.toc->Expand(ids[i]);
-            }
+            toc_model::build(model, parents, spines, labels, keys, hrefs,
+                             static_cast<int>(spine.size()));
+            tocTreeBuilt = !model.nodes.empty();
         }
     }
     if (!tocTreeBuilt) {
-    for (size_t i = 0; i < spine.size(); ++i) {
-        std::string label = book->get_chapter_name_by_id(static_cast<int>(i));
-        if (label.empty()) label = "Chapter " + std::to_string(i + 1);
-        wxTreeItemId item = g_host.toc->AppendItem(root, wxString::FromUTF8(label.c_str()),
-                               -1, -1, new TocItemData(static_cast<int>(i),
-                                   toc_node_key(label, ""), spine[i].href));
-        g_host.active->tocIds.push_back(item);
+        // 无目录点（或全部未命中 spine）：逐章回退为顶级行。
+        model.clear();
+        for (size_t i = 0; i < spine.size(); ++i) {
+            std::string label = book->get_chapter_name_by_id(static_cast<int>(i));
+            if (label.empty()) label = "Chapter " + std::to_string(i + 1);
+            toc_model::add_root(model, static_cast<int>(i), label,
+                                toc_node_key(label, ""), spine[i].href);
+        }
     }
-    }
+    // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入说明行
+    //（不可导航、无编号；文案走两份 lang）。
+    if (book->toc_is_page_index())
+        toc_model::add_note(model, std::string(tr_label("ui.toc.djvu.page_index").utf8_str()));
+    toc_model::finalize(model);
+
+    // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
+    // 当前阅读章节路径强制展开，保证选中项可见。
+    std::vector<std::string> saved;
+    if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
+        it != g_cfg.toc_state.end())
+        saved = it->second;
+    const int current = toc_model::first_for_spine(model, g_host.active->cur_spine);
+    toc_model::apply_expanded_keys(model, saved, kTocStateMaxKeys, current);
+
+    obs::crumb("toc", "nodes=" + std::to_string(model.nodes.size()) +
+                      " roots=" + std::to_string(model.roots.size()));
+    g_host.toc->SetModel(std::move(model));
 }
 
 static void apply_open_book(std::shared_ptr<OpenBookJob> job) {

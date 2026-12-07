@@ -439,34 +439,18 @@ void poll_test_hooks()
         }
     }
     {
-        // 目录树取证钩子：转储 TOC 树（depth|spine|label 每行一项），
-        // 验证页族书（DjVu NAVM / PDF 书签 / 漫画标题）toc 树构建与跳转映射。
+        // 目录取证钩子：转储目录模型（depth|spine|label 每行一项），
+        // 验证页族书（DjVu NAVM / PDF 书签 / 漫画标题）目录构建与跳转映射。
         if (std::filesystem::exists(dir + "sr_test_toc.txt")) {
             std::filesystem::remove(dir + "sr_test_toc.txt", hookEc);
             std::ofstream f(dir + "sr_test_toc_dump.txt");
             if (f && g_host.toc) {
-                // A3：懒模型先补齐全树，保持取证转储与旧版一致。
-                if (toc_lazy_active()) {
-                    std::vector<int> roots;
-                    toc_lazy_roots(roots);
-                    for (int ri : roots) toc_lazy_materialize_all(ri);
-                }
-                std::function<void(wxTreeItemId, int)> walk =
-                    [&](wxTreeItemId item, int depth) {
-                    wxTreeItemIdValue cookie;
-                    for (wxTreeItemId ch = g_host.toc->GetFirstChild(item, cookie);
-                         ch.IsOk(); ch = g_host.toc->GetNextChild(item, cookie)) {
-                        int sid = -1;
-                        if (auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch)))
-                            sid = d->spine_idx;
-                        f << depth << "|" << sid << "|"
-                          << std::string(g_host.toc->GetItemText(ch).utf8_str()) << "\n";
-                        walk(ch, depth + 1);
-                    }
-                };
-                walk(g_host.toc->GetRootItem(), 0);
-                f << "tocIds=" << g_host.active->tocIds.size()
-                  << " tocBySpine=" << g_host.active->tocBySpine.size() << "\n";
+                const toc_model::Model& m = g_host.toc->GetModel();
+                for (const auto& n : m.nodes)
+                    f << n.depth << "|" << n.spine << "|" << n.label << "\n";
+                f << "nodes=" << m.nodes.size()
+                  << " roots=" << m.roots.size()
+                  << " spineFirst=" << m.spineFirst.size() << "\n";
             }
         }
     }
@@ -481,38 +465,19 @@ void poll_test_hooks()
             std::ofstream rf(dir + "sr_test_toc_click_result.txt", std::ios::trunc);
             int matched = 0;
             if (g_host.toc && !needle.empty()) {
-                if (toc_lazy_active()) {
-                    std::vector<int> roots;
-                    toc_lazy_roots(roots);
-                    for (int ri : roots) toc_lazy_materialize_all(ri);
-                }
-                wxTreeItemId found;
-                std::function<void(wxTreeItemId)> find = [&](wxTreeItemId item) {
-                    if (found.IsOk()) return;
-                    wxTreeItemIdValue cookie;
-                    for (wxTreeItemId ch = g_host.toc->GetFirstChild(item, cookie);
-                         ch.IsOk() && !found.IsOk();
-                         ch = g_host.toc->GetNextChild(item, cookie)) {
-                        auto* d = dynamic_cast<TocItemData*>(
-                            g_host.toc->GetItemData(ch));
-                        if (d && !d->dummy) {
-                            const std::string label(
-                                g_host.toc->GetItemText(ch).utf8_str());
-                            if (label.find(needle) != std::string::npos) {
-                                found = ch;
-                                return;
-                            }
-                        }
-                        find(ch);
+                const toc_model::Model& m = g_host.toc->GetModel();
+                int found = -1;
+                for (size_t i = 0; i < m.nodes.size(); ++i) {
+                    if (m.nodes[i].note) continue;
+                    if (m.nodes[i].label.find(needle) != std::string::npos) {
+                        found = static_cast<int>(i);
+                        break;
                     }
-                };
-                find(g_host.toc->GetRootItem());
-                if (found.IsOk()) {
+                }
+                if (found >= 0) {
                     matched = 1;
-                    g_host.active->suppressTocEvent = false;
-                    g_host.toc->UnselectAll();
-                    g_host.toc->SelectItem(found);
-                    g_host.toc->EnsureVisible(found);
+                    g_host.toc->SetSelectedNode(found, true);
+                    if (g_host.toc->OnActivate) g_host.toc->OnActivate(found);
                     // 连续模式走 worker 采纳：等 pendingFragment 落地再取证。
                     for (int i = 0;
                          i < 300 && !g_host.active->pendingFragment.empty() && wxTheApp; ++i) {
@@ -694,7 +659,7 @@ void poll_test_hooks()
                 }
             }
         }
-        // 目录栏无头取证：原生 wxTreeCtrl 离屏 ClientDC Blit 落 PNG（非屏幕拷贝、无输入注入）。
+        // 目录栏无头取证：自绘列表可直接离屏重绘到内存 DC（跨平台，无 PrintWindow）。
         if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
             std::string name;
             { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
@@ -711,29 +676,17 @@ void poll_test_hooks()
                 wxBitmap bmp(sz);
                 wxMemoryDC mem;
                 mem.SelectObject(bmp);
-                // 原生 wxTreeCtrl 不走 Skia；ClientDC Blit 只抓到选中行。改用 Win32
-                // PrintWindow 强制控件把客户区绘制到离屏 DC（非屏幕拷贝、无输入注入）。
-                bool printed = false;
-#ifdef __WXMSW__
-                {
-                    HDC hdc = mem.GetHDC();
-                    HWND hwnd = g_host.toc->GetHWND();
-                    // SysTreeView32 仅客户区标志不画非选中行；PW_RENDERFULLCONTENT 强制全内容离屏绘制。
-                    const UINT pwFlags = PW_CLIENTONLY | 0x00000002 /*PW_RENDERFULLCONTENT*/;
-                    if (hwnd && hdc) printed = (::PrintWindow(hwnd, hdc, pwFlags) != 0);
-                }
-#else
+                // 自绘控件：把窗口内容 Blit 到离屏位图即可（与平台无关）。
                 wxClientDC tdc(g_host.toc);
-                mem.Blit(wxPoint(0, 0), sz, &tdc, wxPoint(0, 0));
-                printed = true;
-#endif
+                const bool printed = mem.Blit(wxPoint(0, 0), sz, &tdc, wxPoint(0, 0));
                 mem.SelectObject(wxNullBitmap);
                 const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
                 std::ofstream rd(dir + "sr_test_toc_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0) << " paint=" << (printed ? 1 : 0)
                        << " w=" << sz.x << " h=" << sz.y
-                       << " items=" << g_host.active->tocIds.size() << " out=" << out;
+                       << " items=" << g_host.toc->GetModel().nodes.size()
+                       << " rows=" << g_host.toc->RowCount() << " out=" << out;
                 }
             }
         }

@@ -1,4 +1,4 @@
-// C1：从 HostContract.cpp 机械搬迁的目录面板/懒加载模块（纯搬迁，行为不变）。
+// 目录面板模块：目录栏自绘列表（批 6）的模型辅助、展开态持久化与视口锚点定位。
 #include "HostInternal.h"
 
 #include <algorithm>
@@ -22,121 +22,12 @@ std::string toc_node_key(const std::string& label, const std::string& href) {
     return href.empty() ? ("label:" + label) : href;
 }
 
-// ---- A3：目录树懒加载模型 ---------------------------------------------------
-// 巨型目录（PDF 书签/大型合集）一次性 AppendItem 会阻塞首帧并占用内存。
-// 小目录（≤ kTocLazyThreshold）维持整树构建；大目录只建根与“已展开/当前章”
-// 路径，子项在首次展开时按模型补建（dummy 占位保证展开箭头），展开状态用
-// 键集合记账，避免 flush 时全树扫描。
-TocLazyModel g_tocLazy;
-
-// 懒加载阈值；SR_TOC_LAZY_THRESHOLD 可下调以覆盖懒路径冒烟（0/未设 = 400）。
-size_t toc_lazy_threshold() {
-    static const size_t v = [] {
-        const char* e = std::getenv("SR_TOC_LAZY_THRESHOLD");
-        const int n = e ? std::atoi(e) : 0;
-        return n > 0 ? static_cast<size_t>(n) : size_t(400);
-    }();
-    return v;
-}
-
-void toc_lazy_append(int ni) {
-    if (!g_host.toc || ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
-    TocLazyNode& n = g_tocLazy.nodes[static_cast<size_t>(ni)];
-    if (n.item.IsOk()) return;
-    wxTreeItemId parentItem = g_host.toc->GetRootItem();
-    if (n.parent >= 0) {
-        toc_lazy_append(n.parent);
-        parentItem = g_tocLazy.nodes[static_cast<size_t>(n.parent)].item;
-        if (!parentItem.IsOk()) parentItem = g_host.toc->GetRootItem();
-    }
-    n.item = g_host.toc->AppendItem(parentItem, wxString::FromUTF8(n.label.c_str()),
-                                    -1, -1,
-                                    new TocItemData(n.spine, n.key, n.href, n.toc_index, ni, false));
-    if (n.spine >= 0) {
-        if (static_cast<int>(g_host.active->tocBySpine.size()) <= n.spine)
-            g_host.active->tocBySpine.resize(static_cast<size_t>(n.spine) + 1);
-        // 同 spine 多个小节：保留首项作兜底，避免最后一项覆盖导致高亮漂移。
-        if (!g_host.active->tocBySpine[static_cast<size_t>(n.spine)].IsOk())
-            g_host.active->tocBySpine[static_cast<size_t>(n.spine)] = n.item;
-    }
-    if (!n.children.empty()) {
-        g_host.toc->AppendItem(n.item, wxString(), -1, -1,
-                               new TocItemData(-1, {}, {}, -1, ni, true));
-        n.hasDummy = true;
-    }
-}
-
-void toc_lazy_fill(int ni) {
-    if (!g_host.toc || ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
-    TocLazyNode& n = g_tocLazy.nodes[static_cast<size_t>(ni)];
-    if (!n.item.IsOk()) toc_lazy_append(ni);
-    if (!n.item.IsOk()) return;
-    if (n.hasDummy) {
-        g_host.toc->DeleteChildren(n.item);
-        n.hasDummy = false;
-    }
-    for (int ci : n.children) toc_lazy_append(ci);
-}
-
-void toc_lazy_materialize_all(int ni) {
-    if (ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
-    toc_lazy_append(ni);
-    toc_lazy_fill(ni);
-    const std::vector<int> kids = g_tocLazy.nodes[static_cast<size_t>(ni)].children;
-    for (int ci : kids) toc_lazy_materialize_all(ci);
-}
-
-// 建出根到 ni 的路径并逐级展开；expandSelf=false 时目标项本身保持折叠。
-void toc_lazy_reveal(int ni, bool expandSelf) {
-    if (!g_host.toc || ni < 0 || ni >= static_cast<int>(g_tocLazy.nodes.size())) return;
-    std::vector<int> path;
-    for (int p = ni; p >= 0; p = g_tocLazy.nodes[static_cast<size_t>(p)].parent)
-        path.push_back(p);
-    for (auto it = path.rbegin(); it != path.rend(); ++it) {
-        const int cur = *it;
-        toc_lazy_append(cur);
-        if (cur != ni || expandSelf) {
-            toc_lazy_fill(cur);
-            TocLazyNode& n = g_tocLazy.nodes[static_cast<size_t>(cur)];
-            if (n.item.IsOk()) g_host.toc->Expand(n.item);
-            if (!n.key.empty()) g_tocLazy.expandedKeys.insert(n.key);
-        }
-    }
-}
-
-// 当前阅读章的懒项：建出并展开祖先，返回可选中项（未映射返回空）。
-wxTreeItemId toc_lazy_ensure_spine(int sid) {
-    if (!g_tocLazy.active || !g_host.toc) return {};
-    if (sid < 0 || sid >= static_cast<int>(g_tocLazy.spineFirst.size())) return {};
-    const int ni = g_tocLazy.spineFirst[static_cast<size_t>(sid)];
-    if (ni < 0) return {};
-    toc_lazy_reveal(ni, false);
-    return g_tocLazy.nodes[static_cast<size_t>(ni)].item;
-}
-
-// 扫描当前树（懒加载模型走展开键集合），按书写入 g_cfg.toc_state。
+// 收集当前目录模型的展开节点写入 g_cfg.toc_state。
 // 只在切书/退出调用（脏写节流），不在每次点击时落盘；键数/书数有界。
 void flush_toc_state() {
     const std::string& path = g_host.tocStateBookPath;
     if (path.empty() || !g_host.toc) return;
-    std::vector<std::string> expanded;
-    if (g_tocLazy.active) {
-        expanded.assign(g_tocLazy.expandedKeys.begin(), g_tocLazy.expandedKeys.end());
-        std::sort(expanded.begin(), expanded.end());
-    } else {
-        auto walk = [&](auto&& self, const wxTreeItemId& parent) -> void {
-            wxTreeItemIdValue cookie;
-            for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
-                 ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
-                auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
-                if (d && !d->dummy && g_host.toc->ItemHasChildren(ch) &&
-                    g_host.toc->IsExpanded(ch))
-                    expanded.push_back(d->key);
-                self(self, ch);
-            }
-        };
-        walk(walk, g_host.toc->GetRootItem());
-    }
+    std::vector<std::string> expanded = toc_model::expanded_keys(g_host.toc->GetModel());
     if (expanded.size() > kTocStateMaxKeys)
         expanded.resize(kTocStateMaxKeys);
     const std::string key = toc_state_key(path);
@@ -192,57 +83,44 @@ void collect_anchor_ys(const litehtml::element::ptr& el,
 }
 }
 
-wxTreeItemId toc_item_for_viewport() {
-    if (!g_host.toc || !g_host.active->doc) return {};
+int toc_item_for_viewport() {
+    if (!g_host.toc || !g_host.active->doc) return -1;
     const int sid = g_host.active->cur_spine;
-    if (sid < 0) return {};
+    if (sid < 0) return -1;
 
     std::unordered_map<std::string, float> anchorY;
     collect_anchor_ys(g_host.active->doc->root(), anchorY);
 
     const float y = g_host.active->scroll_y;
-    wxTreeItemId best, first;
+    const toc_model::Model& m = g_host.toc->GetModel();
+    int best = -1, first = -1;
     float bestY = -1.0f, firstY = 0.0f;
-    std::function<void(const wxTreeItemId&)> walk = [&](const wxTreeItemId& parent) {
-        wxTreeItemIdValue cookie;
-        for (wxTreeItemId ch = g_host.toc->GetFirstChild(parent, cookie);
-             ch.IsOk(); ch = g_host.toc->GetNextChild(parent, cookie)) {
-            auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(ch));
-            if (d && !d->dummy && d->spine_idx == sid) {
-                const std::string frag = fragment_of_href(d->href);
-                const auto it = frag.empty() ? anchorY.end() : anchorY.find(frag);
-                if (it != anchorY.end()) {
-                    if (!first.IsOk() || it->second < firstY) { first = ch; firstY = it->second; }
-                    // +2px 容差：滚动落在标题底边时仍归入该小节。
-                    if (it->second <= y + 2.0f && it->second >= bestY) {
-                        best = ch;
-                        bestY = it->second;
-                    }
-                }
-            }
-            if (g_host.toc->ItemHasChildren(ch)) walk(ch);
+    for (size_t i = 0; i < m.nodes.size(); ++i) {
+        const toc_model::Node& n = m.nodes[i];
+        if (n.note || n.spine != sid) continue;
+        const std::string frag = fragment_of_href(n.href);
+        const auto it = frag.empty() ? anchorY.end() : anchorY.find(frag);
+        if (it == anchorY.end()) continue;
+        if (first < 0 || it->second < firstY) { first = static_cast<int>(i); firstY = it->second; }
+        // +2px 容差：滚动落在标题底边时仍归入该小节。
+        if (it->second <= y + 2.0f && it->second >= bestY) {
+            best = static_cast<int>(i);
+            bestY = it->second;
         }
-    };
-    walk(g_host.toc->GetRootItem());
-    if (best.IsOk()) return best;
-    if (first.IsOk()) return first;   // 视口在首个锚点上方
-    if (sid < static_cast<int>(g_host.active->tocBySpine.size()) &&
-        g_host.active->tocBySpine[static_cast<size_t>(sid)].IsOk())
-        return g_host.active->tocBySpine[static_cast<size_t>(sid)];
-    return {};
+    }
+    if (best >= 0) return best;
+    if (first >= 0) return first;   // 视口在首个锚点上方
+    return toc_model::first_for_spine(m, sid);
 }
 
 std::string toc_chapter_label_for_viewport() {
-    wxTreeItemId it = toc_item_for_viewport();
-    if (!it.IsOk() || !g_host.toc) return {};
-    const wxTreeItemId root = g_host.toc->GetRootItem();
-    wxTreeItemId top = it;
-    for (;;) {
-        const wxTreeItemId p = g_host.toc->GetItemParent(top);
-        if (!p.IsOk() || p == root) break;
-        top = p;
-    }
-    return g_host.toc->GetItemText(top).utf8_string();
+    if (!g_host.toc) return {};
+    const int it = toc_item_for_viewport();
+    if (it < 0) return {};
+    const toc_model::Model& m = g_host.toc->GetModel();
+    const int top = toc_model::top_ancestor(m, it);
+    if (top < 0) return {};
+    return m.nodes[static_cast<size_t>(top)].label;
 }
 
 } // namespace ui_portable

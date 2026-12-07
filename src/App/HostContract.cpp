@@ -4,7 +4,6 @@
 
 #include "../Book/TextUtil.h"   // os_path：UTF-8→宽字符路径边界（audit B-03 同源修复）
 #include "../Book/Book.h"
-#include "../Core/TocTreeModel.h" // A2：目录层级化纯函数（build_parents）
 
 #include <atomic>   // P1-B：预取在途计数（峰值并发上限）
 #include <cmath>
@@ -19,9 +18,6 @@
 #include <map>
 #include <memory>
 #include <wx/app.h>   // B-P1-1：wxTheApp->CallAfter 后台开书完成回投 UI 线程
-#ifdef __WXMSW__
-#include <wx/msw/wrapwin.h>   // TOC 无头取证：PrintWindow 离屏绘制原生树控件
-#endif
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
 #include "../Engine/FootnoteNotes.h"   // epub:type 脚注识别/序列化
@@ -1174,10 +1170,8 @@ wxWindow* create_host(wxWindow* parent) {
     frameSizer->Add(root, 1, wxEXPAND);
     parent->SetSizer(frameSizer);
 
-    g_host.toc = new wxTreeCtrl(g_host.splitter, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                                wxTR_DEFAULT_STYLE | wxTR_HIDE_ROOT);
-    g_host.toc->SetBackgroundColour(rgba8(theme::current().window_bg));
-    g_host.toc->SetForegroundColour(rgba8(theme::current().text_primary));
+    // 批 6：目录栏改为自绘扁平分级列表（层级编号 + 字重 + 左侧细轨，不用缩进）。
+    g_host.toc = new TocListView(g_host.splitter);
     // B6 #5：画布 + 圆点导航条横向容器（导航条作为分栏第二窗的右侧窄条）。
     g_host.canvasWrap = new wxPanel(g_host.splitter, wxID_ANY);
     g_host.canvasWrap->SetBackgroundColour(rgba8(theme::current().window_bg));
@@ -1509,83 +1503,63 @@ wxWindow* create_host(wxWindow* parent) {
         e.Skip();
     });
 
-    g_host.toc->Bind(wxEVT_TREE_SEL_CHANGED, [](wxTreeEvent& e) {
-        if (g_host.active->suppressTocEvent) return;
-        if (auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(e.GetItem()))) {
-            if (d->dummy) return;
-            // B3：目录项保留完整 href；同章多条目（扉页/版权页/卷首）按片段
-            // 落到真实锚点，而不是一律回到章首。片段等于 spine 自身 href 的
-            // 页族书（#pN/#page=N/#cN）不当作章内锚点。
-            std::string frag;
-            if (g_host.active->book && d->spine_idx >= 0) {
-                const auto& spine = g_host.active->book->get_spine();
-                if (d->spine_idx < static_cast<int>(spine.size()) &&
-                    d->href != spine[static_cast<size_t>(d->spine_idx)].href) {
-                    const size_t hash = d->href.find('#');
-                    if (hash != std::string::npos && hash + 1 < d->href.size())
-                        frag = d->href.substr(hash + 1);
-                }
+    // 目录栏回调注入（批 6）：激活/悬停/右键全部走视图回调，程序化选择不触发激活。
+    g_host.toc->OnActivate = [](int node) {
+        const toc_model::Model& m = g_host.toc->GetModel();
+        if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
+        const toc_model::Node& n = m.nodes[static_cast<size_t>(node)];
+        if (n.note || n.spine < 0) return;
+        // B3：目录项保留完整 href；同章多条目（扉页/版权页/卷首）按片段
+        // 落到真实锚点，而不是一律回到章首。片段等于 spine 自身 href 的
+        // 页族书（#pN/#page=N/#cN）不当作章内锚点。
+        std::string frag;
+        if (g_host.active->book) {
+            const auto& spine = g_host.active->book->get_spine();
+            if (n.spine < static_cast<int>(spine.size()) &&
+                n.href != spine[static_cast<size_t>(n.spine)].href) {
+                const size_t hash = n.href.find('#');
+                if (hash != std::string::npos && hash + 1 < n.href.size())
+                    frag = n.href.substr(hash + 1);
             }
-            // 同章小节（§1…§N）：直接滚动到锚点，不走重排版/worker——
-            // 否则会先以 scroll=0 绘一帧旧内容（看起来先跳回章首）。
-            if (g_host.active->book && d->spine_idx == g_host.active->cur_spine) {
-                if (!frag.empty()) {
-                    g_host.active->pendingFragment.clear();
-                    scroll_to_fragment(frag);
-                } else {
-                    g_host.active->scroll_y = 0.0f;
-                }
-                if (g_host.canvas) g_host.canvas->Refresh(false);
-                sync_nav();
-                return;
-            }
-            const bool paged = g_host.active->book &&
-                (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
-            g_host.active->pendingFragment = (!paged && !frag.empty()) ? frag : std::string();
-            g_host.active->cur_spine = d->spine_idx;
-            // 有片段时保留旧滚动位置：worker 采纳前不重绘，避免先闪到章首。
-            if (g_host.active->pendingFragment.empty())
+        }
+        // 同章小节（§1…§N）：直接滚动到锚点，不走重排版/worker——
+        // 否则会先以 scroll=0 绘一帧旧内容（看起来先跳回章首）。
+        if (g_host.active->book && n.spine == g_host.active->cur_spine) {
+            if (!frag.empty()) {
+                g_host.active->pendingFragment.clear();
+                scroll_to_fragment(frag);
+            } else {
                 g_host.active->scroll_y = 0.0f;
-            render_current_chapter();   // 排版挂接点应用 pendingFragment
+            }
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            sync_nav();
+            return;
         }
-    });
-    // A3：懒加载目录首次展开时补建真子项（替换 dummy 占位）。
-    g_host.toc->Bind(wxEVT_TREE_ITEM_EXPANDING, [](wxTreeEvent& e) {
-        if (!g_tocLazy.active || g_tocLazy.building) { e.Skip(); return; }
-        auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(e.GetItem()));
-        if (!d || d->dummy || d->node_index < 0) { e.Skip(); return; }
-        toc_lazy_fill(d->node_index);
-        if (!d->key.empty()) g_tocLazy.expandedKeys.insert(d->key);
-        e.Skip();
-    });
-    g_host.toc->Bind(wxEVT_TREE_ITEM_COLLAPSED, [](wxTreeEvent& e) {
-        if (!g_tocLazy.active) { e.Skip(); return; }
-        auto* d = dynamic_cast<TocItemData*>(g_host.toc->GetItemData(e.GetItem()));
-        if (d && !d->dummy && !d->key.empty()) g_tocLazy.expandedKeys.erase(d->key);
-        e.Skip();
-    });
+        const bool paged = g_host.active->book &&
+            (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
+        g_host.active->pendingFragment = (!paged && !frag.empty()) ? frag : std::string();
+        g_host.active->cur_spine = n.spine;
+        // 有片段时保留旧滚动位置：worker 采纳前不重绘，避免先闪到章首。
+        if (g_host.active->pendingFragment.empty())
+            g_host.active->scroll_y = 0.0f;
+        render_current_chapter();   // 排版挂接点应用 pendingFragment
+    };
     // B5：目录悬停 → 状态栏章节名 + tooltip 延迟弹层（#4/#11 通道接线）。
-    g_host.toc->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
-        wxTreeItemId item = g_host.toc->HitTest(e.GetPosition());
-        if (!item.IsOk()) { hide_tooltip(); e.Skip(); return; }
-        if (g_host.toc->GetItemData(item)) {
-            const wxString label = g_host.toc->GetItemText(item);
-            set_status_text(std::string(label.utf8_str()));
-            schedule_tooltip(std::string(label.utf8_str()), g_host.toc->ClientToScreen(e.GetPosition()));
-        }
-        e.Skip();
-    });
-    g_host.toc->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) { hide_tooltip(); });
+    g_host.toc->OnHover = [](const std::string& label, const wxPoint& screenPos) {
+        set_status_text(label);
+        schedule_tooltip(label, screenPos);
+    };
+    g_host.toc->OnLeave = []() { hide_tooltip(); };
 
-    // A2 增量：目录树右键菜单——展开全部/折叠全部/复制标题/复制链接。
-    g_host.toc->Bind(wxEVT_CONTEXT_MENU, [](wxContextMenuEvent& e) {
-        const wxPoint raw = e.GetPosition();
-        const wxPoint hit = raw == wxDefaultPosition ? wxPoint(0, 0)
-                                                    : g_host.toc->ScreenToClient(raw);
-        wxTreeItemId item = g_host.toc->HitTest(hit);
-        if (!item.IsOk()) item = g_host.toc->GetSelection();
-        auto* d = dynamic_cast<TocItemData*>(
-            item.IsOk() ? g_host.toc->GetItemData(item) : nullptr);
+    // A2 增量：目录右键菜单——展开全部/折叠全部/复制标题/复制链接。
+    g_host.toc->OnContextMenu = [](int node, const wxPoint& screenPos) {
+        const toc_model::Model& m = g_host.toc->GetModel();
+        const bool hasNode = node >= 0 && node < static_cast<int>(m.nodes.size());
+        std::string label, href;
+        if (hasNode) {
+            label = m.nodes[static_cast<size_t>(node)].label;
+            href = m.nodes[static_cast<size_t>(node)].href;
+        }
 
         wxMenu menu;
         static constexpr int idExpandAll   = wxID_HIGHEST + 1;
@@ -1597,9 +1571,9 @@ wxWindow* create_host(wxWindow* parent) {
         menu.AppendSeparator();
         menu.Append(idCopyTitle, tr_label("menu.toc.copy_title"));
         menu.Append(idCopyLink,  tr_label("menu.toc.copy_link"));
-        menu.Enable(idCopyTitle, d != nullptr);
-        menu.Enable(idCopyLink,  d != nullptr && !d->href.empty());
-        menu.Bind(wxEVT_MENU, [item, d](wxCommandEvent& ev) {
+        menu.Enable(idCopyTitle, hasNode);
+        menu.Enable(idCopyLink,  hasNode && !href.empty());
+        menu.Bind(wxEVT_MENU, [label, href](wxCommandEvent& ev) {
             auto copy = [](const std::string& text) {
                 if (text.empty()) return;
                 if (wxTheClipboard->Open()) {
@@ -1610,33 +1584,15 @@ wxWindow* create_host(wxWindow* parent) {
                     tr_label("ui.link.copied"), static_cast<int>(text.size())).utf8_str()));
             };
             switch (ev.GetId()) {
-            case idExpandAll:
-                if (g_tocLazy.active) {
-                    g_tocLazy.building = true;
-                    for (int ri : g_tocLazy.roots) toc_lazy_materialize_all(ri);
-                    for (auto& n : g_tocLazy.nodes)
-                        if (!n.key.empty() && !n.children.empty())
-                            g_tocLazy.expandedKeys.insert(n.key);
-                }
-                g_host.toc->ExpandAll();
-                g_tocLazy.building = false;
-                break;
-            case idCollapseAll:
-                g_tocLazy.expandedKeys.clear();
-                g_host.toc->CollapseAll();
-                break;
-            case idCopyTitle:
-                if (item.IsOk())
-                    copy(std::string(g_host.toc->GetItemText(item).utf8_str()));
-                break;
-            case idCopyLink:
-                if (d) copy(d->href);
-                break;
+            case idExpandAll:   g_host.toc->ExpandAll(); break;
+            case idCollapseAll: g_host.toc->CollapseAll(); break;
+            case idCopyTitle:   copy(label); break;
+            case idCopyLink:    copy(href); break;
             default: break;
             }
         });
-        g_host.toc->PopupMenu(&menu, hit);
-    });
+        g_host.toc->PopupMenu(&menu, g_host.toc->ScreenToClient(screenPos));
+    };
 
     // 标签页切换统一入口：委托 tabs_switch_impl。已加载标签走零重建快路径
     // （重指 active + 恢复位置/预排版，不丢 JS 闭包），未加载标签才 open_book。
@@ -2032,14 +1988,10 @@ void apply_status_visibility()
 }
 
 // ---- moved from wx_portable_host.cpp line 4590 ----
-// 目录树/画布容器是 wx 控件，颜色在建窗时一次性写入；主题切换须重新下发。
+// 目录栏/画布容器是 wx 控件，颜色在建窗时一次性写入；主题切换须重新下发。
 void apply_panel_theme() {
     const theme::ThemeTokens& tk = theme::current();
-    if (g_host.toc) {
-        g_host.toc->SetBackgroundColour(rgba8(tk.window_bg));
-        g_host.toc->SetForegroundColour(rgba8(tk.text_primary));
-        g_host.toc->Refresh(false);
-    }
+    if (g_host.toc) g_host.toc->ApplyTheme();   // 自绘列表：颜色取自 theme::current()
     if (g_host.canvasWrap) {
         g_host.canvasWrap->SetBackgroundColour(rgba8(tk.window_bg));
         g_host.canvasWrap->Refresh(false);
@@ -2257,31 +2209,19 @@ void sync_nav()
 {
     if (!g_host.active->book || g_host.active->homeActive) {
         if (g_host.vscroll) g_host.vscroll->SetScrollbar(0, 1, 0, 1);
-        if (g_host.toc) { g_host.active->suppressTocEvent = true; g_host.toc->UnselectAll(); g_host.active->suppressTocEvent = false; }
+        if (g_host.toc) g_host.toc->ClearSelection();
         update_status_context();
         return;
     }
     sync_vscroll();
-    // TOC 回写当前章选中 + 滚到可见位置（程序化选择不触发 SEL_CHANGED 回环）。
-    // 页族书 toc 树模式按 spine→项映射查；普通书按 tocIds 下标查。
+    // 目录回写当前章选中 + 滚到可见位置（程序化选择不触发 OnActivate，无回环）。
+    // 章内锚点优先：同 spine 多小节时按视口位置选当前 §N，而非固定取首/末项。
     if (g_host.toc && g_host.active->cur_spine >= 0) {
-        wxTreeItemId hi;
-        if (g_tocLazy.active)
-            hi = toc_lazy_ensure_spine(g_host.active->cur_spine);
-        // 章内锚点优先：同 spine 多小节时按视口位置选当前 §N，而非固定取首/末项。
-        const wxTreeItemId atPos = toc_item_for_viewport();
-        if (atPos.IsOk()) hi = atPos;
-        if (!hi.IsOk() && g_host.active->cur_spine < static_cast<int>(g_host.active->tocBySpine.size()) &&
-            g_host.active->tocBySpine[static_cast<size_t>(g_host.active->cur_spine)].IsOk())
-            hi = g_host.active->tocBySpine[static_cast<size_t>(g_host.active->cur_spine)];
-        else if (!hi.IsOk() && g_host.active->cur_spine < static_cast<int>(g_host.active->tocIds.size()))
-            hi = g_host.active->tocIds[static_cast<size_t>(g_host.active->cur_spine)];
-        if (hi.IsOk()) {
-            g_host.active->suppressTocEvent = true;
-            g_host.toc->SelectItem(hi);
-            g_host.toc->EnsureVisible(hi);
-            g_host.active->suppressTocEvent = false;
-        }
+        int hi = toc_item_for_viewport();
+        if (hi < 0)
+            hi = toc_model::first_for_spine(g_host.toc->GetModel(),
+                                            g_host.active->cur_spine);
+        if (hi >= 0) g_host.toc->SetSelectedNode(hi, true);
     }
     update_status_context();
 }
@@ -3393,8 +3333,6 @@ int worker_layout_count() {
 bool pl_current_pending() { return g_plCurrentPending; }
 bool pl_jump_pending() { return g_plJumpPending; }
 int pl_jump_attempts() { return g_plJumpAttempts; }
-bool toc_lazy_active() { return g_tocLazy.active; }
-void toc_lazy_roots(std::vector<int>& out) { out = g_tocLazy.roots; }
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
     calls = gZoomPerf.calls;
     totalUs = gZoomPerf.totalUs;
