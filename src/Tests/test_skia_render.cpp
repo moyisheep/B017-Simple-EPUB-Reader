@@ -548,6 +548,36 @@ int main(int argc, char** argv) {
               "skia rounded rect: corner cut (outside arc)");
         check(rt_px(52, 42, 200, 30, 30, 60), "skia rounded rect: inside corner arc filled");
 
+        // A2-6 圆角边框环：四角弧必须连续（旧实现直边偏移留角缺口）。
+        // 新表面 100x100，border-radius 12、border 4 黑色，中心透明。
+        {
+            auto rt2 = render::create_skia_target(100, 100);
+            rt2->begin(100, 100);
+            rt2->clear_background({255, 255, 255, 255});
+            litehtml::borders bd;
+            bd.top.width = bd.right.width = bd.bottom.width = bd.left.width = litehtml::pixel_t(4);
+            bd.top.color = bd.right.color = bd.bottom.color = bd.left.color =
+                litehtml::web_color(0, 0, 0, 255);
+            bd.top.style = bd.right.style = bd.bottom.style = bd.left.style =
+                litehtml::border_style_solid;
+            bd.radius.top_left_x = bd.radius.top_left_y = 12;
+            bd.radius.top_right_x = bd.radius.top_right_y = 12;
+            bd.radius.bottom_right_x = bd.radius.bottom_right_y = 12;
+            bd.radius.bottom_left_x = bd.radius.bottom_left_y = 12;
+            rt2->draw_borders(bd, litehtml::position(10, 10, 80, 80), false);
+            rt2->end();
+            auto px2 = [&](int x, int y) {
+                const std::uint8_t* p = rt2->rgba().data() + (y * 100 + x) * 4;
+                return (int)p[0];
+            };
+            // 顶边中点黑；左上角弧中点（约 (10+12-12/√2, ...)≈(13.5,13.5)）黑（角闭合）；
+            // 中心白（环内空）。
+            check(px2(50, 12) < 100, "rounded border: top edge black");
+            check(px2(15, 15) < 120, "rounded border: top-left corner arc closed (no gap)");
+            check(px2(85, 85) < 120, "rounded border: bottom-right corner arc closed");
+            check(px2(50, 50) > 200, "rounded border: center hollow");
+        }
+
         // 多色线性渐变：红→绿→蓝 竖直覆盖整幅（sRGB 插值，中点混合）
         litehtml::background_layer lg;
         lg.border_box = litehtml::position(0, 0, 100, 100);

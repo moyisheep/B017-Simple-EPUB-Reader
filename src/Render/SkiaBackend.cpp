@@ -258,6 +258,44 @@ struct SkiaRenderTarget::Impl
     sk_sp<SkSurface> surface;
     sk_sp<SkImage> last_frame;                    // end() 快照（供 present/读回）
     std::unordered_map<std::string, sk_sp<SkImage>> image_cache;   // draw_image URL 键缓存
+    // A2-7 图片性能：image_cache 字节预算 + LRU（此前无界，图册书第二份全分辨率
+    // premul 副本随滚动无限增长 → 内存压力/换页拖慢）。与容器 RGBA 缓存同量级上限。
+    std::unordered_map<std::string, std::size_t> image_cache_bytes;
+    std::vector<std::string> image_cache_order;
+    std::size_t image_cache_total = 0;
+    static constexpr std::size_t kImageCacheBytesMax = 128ull << 20;   // 128MB
+    void image_cache_evict() {
+        while (!image_cache_order.empty() && image_cache_total > kImageCacheBytesMax) {
+            const std::string k = image_cache_order.front();
+            image_cache_order.erase(image_cache_order.begin());
+            auto b = image_cache_bytes.find(k);
+            if (b != image_cache_bytes.end()) {
+                image_cache_total -= std::min(image_cache_total, b->second);
+                image_cache_bytes.erase(b);
+            }
+            image_cache.erase(k);
+        }
+    }
+    void image_cache_put(const std::string& k, sk_sp<SkImage> img, std::size_t bytes) {
+        auto old = image_cache_bytes.find(k);
+        if (old != image_cache_bytes.end()) {
+            image_cache_total -= std::min(image_cache_total, old->second);
+            image_cache_bytes.erase(old);
+            // 移除旧 LRU 位置
+            for (auto it = image_cache_order.begin(); it != image_cache_order.end(); ++it)
+                if (*it == k) { image_cache_order.erase(it); break; }
+        }
+        image_cache[k] = std::move(img);
+        image_cache_bytes[k] = bytes;
+        image_cache_total += bytes;
+        image_cache_order.push_back(k);
+        image_cache_evict();
+    }
+    void image_cache_touch(const std::string& k) {
+        for (auto it = image_cache_order.begin(); it != image_cache_order.end(); ++it)
+            if (*it == k) { image_cache_order.erase(it); break; }
+        image_cache_order.push_back(k);
+    }
     std::unordered_map<std::string, sk_sp<SkTextBlob>> blob_cache;  // draw_text: 字形参数+文本 → blob
 
     // CSS opacity/mask 合成栈（push/pop 成对；begin() 重置）
@@ -579,23 +617,33 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     sk_sp<SkImage> img;
     if (auto it = m_impl->image_cache.find(key); it != m_impl->image_cache.end()) {
         img = it->second;
+        m_impl->image_cache_touch(key);
     }
     if (!img) {
-        // straight RGBA → premul N32 复制（SkImage 不接受 unpremul）
-        std::vector<std::uint8_t> premul(static_cast<std::size_t>(img_w_px) * img_h_px * 4, 0);
-        for (int i = 0; i < img_w_px * img_h_px; ++i) {
-            const std::size_t o = static_cast<std::size_t>(i) * 4;
-            const unsigned a = rgba[o + 3];
-            premul[o + 0] = static_cast<std::uint8_t>(rgba[o + 0] * a / 255u);
-            premul[o + 1] = static_cast<std::uint8_t>(rgba[o + 1] * a / 255u);
-            premul[o + 2] = static_cast<std::uint8_t>(rgba[o + 2] * a / 255u);
-            premul[o + 3] = static_cast<std::uint8_t>(a);
+        // straight RGBA → premul N32 复制（SkImage 不接受 unpremul）。
+        // 不透明图（a==255 恒成立，扫描/照片常见）premul==straight，跳过逐像素乘除。
+        const std::size_t px = static_cast<std::size_t>(img_w_px) * img_h_px;
+        std::vector<std::uint8_t> premul(px * 4, 0);
+        bool opaque = true;
+        for (std::size_t i = 0; i < px; ++i)
+            if (rgba[i * 4 + 3] != 255) { opaque = false; break; }
+        if (opaque) {
+            std::memcpy(premul.data(), rgba, px * 4);
+        } else {
+            for (std::size_t i = 0; i < px; ++i) {
+                const std::size_t o = i * 4;
+                const unsigned a = rgba[o + 3];
+                premul[o + 0] = static_cast<std::uint8_t>(rgba[o + 0] * a / 255u);
+                premul[o + 1] = static_cast<std::uint8_t>(rgba[o + 1] * a / 255u);
+                premul[o + 2] = static_cast<std::uint8_t>(rgba[o + 2] * a / 255u);
+                premul[o + 3] = static_cast<std::uint8_t>(a);
+            }
         }
         const std::size_t row_bytes = static_cast<std::size_t>(img_w_px) * 4;
         img = SkImages::RasterFromPixmapCopy(SkPixmap(
             SkImageInfo::Make(img_w_px, img_h_px, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
             premul.data(), row_bytes));
-        if (img) m_impl->image_cache[key] = img;
+        if (img) m_impl->image_cache_put(key, img, px * 4);
     }
     if (!img) return;
 
@@ -759,6 +807,45 @@ void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
     const float t = static_cast<float>(draw_pos.top());
     const float r = static_cast<float>(draw_pos.right());
     const float b = static_cast<float>(draw_pos.bottom());
+
+    // A2-6 圆角修复：有 border-radius 时直边+角弧必须连续。旧实现只画偏移直边、
+    // 不画角弧 → 四角缺口。改为整环 rounded-rect（外 RRect − 内 RRect，even-odd）
+    // 一次填充，角部自然闭合。仅处理四边同宽同色的常见圆角场景；逐边异色/虚线
+    // 仍走下方直边路径（圆角+异色组合少见，保持旧行为不回归）。
+    const bool has_radius = !is_all_zero(bdrs.radius);
+    bool uniform = true;
+    for (int i = 1; i < 4; ++i)
+        if (sides[i].width != sides[0].width ||
+            sides[i].color != sides[0].color ||
+            sides[i].style != sides[0].style) uniform = false;
+    const bool simple_style = sides[0].style == litehtml::border_style_solid ||
+                              sides[0].style == litehtml::border_style_none;
+    if (has_radius && uniform && simple_style && sides[0].width > 0) {
+        const float w = sides[0].width;
+        const litehtml::border_radiuses& rr = bdrs.radius;
+        SkVector outer[4] = {
+            SkPoint::Make((float)rr.top_left_x, (float)rr.top_left_y),
+            SkPoint::Make((float)rr.top_right_x, (float)rr.top_right_y),
+            SkPoint::Make((float)rr.bottom_right_x, (float)rr.bottom_right_y),
+            SkPoint::Make((float)rr.bottom_left_x, (float)rr.bottom_left_y),
+        };
+        SkRRect ro; ro.setRectRadii(SkRect::MakeLTRB(l, t, r, b), outer);
+        SkVector inner[4];
+        for (int i = 0; i < 4; ++i)
+            inner[i] = SkPoint::Make(std::max(0.0f, outer[i].fX - w),
+                                     std::max(0.0f, outer[i].fY - w));
+        SkRRect ri; ri.setRectRadii(SkRect::MakeLTRB(l + w, t + w, r - w, b - w), inner);
+        SkPath ring;
+        ring.addRRect(ro);
+        ring.addRRect(ri);
+        ring.setFillType(SkPathFillType::kEvenOdd);
+        SkPaint fp;
+        fp.setColor(to_sk(sides[0].color));
+        fp.setAntiAlias(true);
+        c->drawPath(ring, fp);
+        pixels_dirty_ = true;
+        return;
+    }
 
     for (int i = 0; i < 4; ++i) {
         if (sides[i].width <= 0) continue;
@@ -1139,6 +1226,9 @@ void SkiaRenderTarget::clear_device_caches() {
     // 换书清理：图片缓存（draw_image URL 键）与快照
     if (m_impl) {
         m_impl->image_cache.clear();
+        m_impl->image_cache_bytes.clear();
+        m_impl->image_cache_order.clear();
+        m_impl->image_cache_total = 0;
         m_impl->last_frame.reset();
     }
     pixels_dirty_ = true;
