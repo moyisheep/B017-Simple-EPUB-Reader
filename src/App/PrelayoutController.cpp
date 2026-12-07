@@ -568,7 +568,10 @@ void request_current_chapter_worker() {
         g_plCtx, cur, curHref, prep_config_for_book(g_host.active->book.get()),
         build_user_css(false), PlPurpose::Current);
     sync_nav();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    // 带待应用片段（目录/跨章锚点）时先保持旧帧，采纳时一次性落到锚点；
+    // 此处若刷新会先显示 scroll 位置（常见为章首），形成“先跳章首再跳锚点”。
+    if (g_host.active->pendingFragment.empty() && g_host.canvas)
+        g_host.canvas->Refresh(false);
 }
 
 // JS 只能在创建 quickjs 运行时的线程执行：worker 只排版，采纳到 UI 线程时跑章节脚本；

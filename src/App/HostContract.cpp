@@ -1552,11 +1552,26 @@ wxWindow* create_host(wxWindow* parent) {
                         frag = d->href.substr(hash + 1);
                 }
             }
+            // 同章小节（§1…§N）：直接滚动到锚点，不走重排版/worker——
+            // 否则会先以 scroll=0 绘一帧旧内容（看起来先跳回章首）。
+            if (g_host.active->book && d->spine_idx == g_host.active->cur_spine) {
+                if (!frag.empty()) {
+                    g_host.active->pendingFragment.clear();
+                    scroll_to_fragment(frag);
+                } else {
+                    g_host.active->scroll_y = 0.0f;
+                }
+                if (g_host.canvas) g_host.canvas->Refresh(false);
+                sync_nav();
+                return;
+            }
             const bool paged = g_host.active->book &&
                 (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
             g_host.active->pendingFragment = (!paged && !frag.empty()) ? frag : std::string();
             g_host.active->cur_spine = d->spine_idx;
-            g_host.active->scroll_y = 0.0f;
+            // 有片段时保留旧滚动位置：worker 采纳前不重绘，避免先闪到章首。
+            if (g_host.active->pendingFragment.empty())
+                g_host.active->scroll_y = 0.0f;
             render_current_chapter();   // 排版挂接点应用 pendingFragment
         }
     });

@@ -147,7 +147,10 @@ void navigate_link(const std::string& href)
 
     if (target_spine >= 0 && target_spine != g_host.active->cur_spine) {
         g_host.active->cur_spine = target_spine;
-        g_host.active->scroll_y = 0.0f;
+        // 带片段：保留旧滚动位置，由 worker/排版挂接点一次性落到锚点；
+        // 无片段才归零。避免中途先绘一帧章首。
+        if (g_host.active->pendingFragment.empty())
+            g_host.active->scroll_y = 0.0f;
         render_current_chapter();  // 排版完成后在挂接点应用 pendingFragment
     } else {
         if (!t.fragment.empty()) scroll_to_fragment(t.fragment);
