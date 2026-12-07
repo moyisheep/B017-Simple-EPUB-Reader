@@ -453,7 +453,7 @@ public:
             [this](bool show) { if (m_bar) m_bar->Show(show); },    // show_menubar
             [](bool) { },                                           // scroll_timer（B4）
             [](bool) { },                                           // framerate_timer（B4）
-            [] { },                                                 // rebuild_global_css
+            [] { ui_portable::prelayout_clear_unadopted(); },        // rebuild_global_css（旧 CSS 邻居文档作废）
             [] { },                                                 // font_cache_refresh
             [] { },                                                 // sync_menu_state
             [this, frame] { rebuild_menu_bar(frame); },             // rebuild_menus（语言切换后整栏重建）

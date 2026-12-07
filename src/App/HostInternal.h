@@ -162,6 +162,7 @@ struct TabState {
     const Book* cacheBook = nullptr;
     int cacheSpine = -1;
     std::string cacheHtml;
+    std::string cacheUserCss;   // 注入的 user CSS（data/user.css）；变化即需重建文档
     int cacheFontSize = -1;
     float cacheLineHeight = -1.0f;
     int cacheDocWidth = -1;

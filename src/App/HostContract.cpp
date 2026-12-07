@@ -490,6 +490,7 @@ void render_current_chapter() {
         g_host.active->cacheBook == g_host.active->book.get() &&
         g_host.active->cacheSpine == g_host.active->cur_spine &&
         g_host.active->cacheHtml == html &&
+        g_host.active->cacheUserCss == user_css &&
         g_host.active->cacheFontSize == g_cfg.font_size &&
         g_host.active->cacheLineHeight == g_cfg.line_height &&
         g_host.active->cacheDocWidth == g_cfg.document_width &&
@@ -533,6 +534,7 @@ void render_current_chapter() {
         g_host.active->cacheBook = g_host.active->book.get();
         g_host.active->cacheSpine = g_host.active->cur_spine;
         g_host.active->cacheHtml = html;
+        g_host.active->cacheUserCss = user_css;
         g_host.active->cacheFontSize = g_cfg.font_size;
         g_host.active->cacheLineHeight = g_cfg.line_height;
         g_host.active->cacheDocWidth = g_cfg.document_width;

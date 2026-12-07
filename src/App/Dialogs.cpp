@@ -575,6 +575,11 @@ void show_preferences_dialog(int initialPage)
     chkEpubFonts->SetValue(g_cfg.enableEPUBFonts);
     chkEpubFonts->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkEpubFonts, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    // N4：全局 CSS（数据目录 user.css）——文档层排版叠加，不接管主题配色。
+    auto* chkGlobalCss = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_global_css"));
+    chkGlobalCss->SetValue(g_cfg.enableGlobalCSS);
+    chkGlobalCss->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkGlobalCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* hintJs = new wxStaticText(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js_hint"));
     hintJs->SetForegroundColour(rgba8(pt.text_secondary));
     hintJs->Wrap(480);
@@ -790,6 +795,7 @@ void show_preferences_dialog(int initialPage)
     g_cfg.enableCSS = chkCss->GetValue();
     g_cfg.enableJS = chkJs->GetValue();
     g_cfg.enableEPUBFonts = chkEpubFonts->GetValue();
+    g_cfg.enableGlobalCSS = chkGlobalCss->GetValue();
 
     // P5：数据目录变更——先探测可写性；无效/不可写则回退旧值并状态栏提示，不持久化坏路径。
     // A4-2：有效切换时把旧目录记录文件安全复制到新目录（不移动、不覆盖；下次启动生效）。

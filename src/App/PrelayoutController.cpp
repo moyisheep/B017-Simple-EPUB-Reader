@@ -7,6 +7,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <wx/app.h>
 
 namespace ui_portable {
@@ -322,6 +326,23 @@ PrepConfig prep_config_for_book(Book* book) {
 }
 
 // 正文 user CSS：UI 生成后随任务传给 worker（避免 worker 读 g_cfg）。
+// 末尾按开关叠加数据目录下的 user.css（全局 CSS，仅正文文档生效，不参与主题配色——
+// 夜间/深色主题由绘制期亮度重映射负责，用户 CSS 写 color 会被二次反色）。
+static void append_user_css(std::string& out) {
+    if (!g_cfg.enableGlobalCSS) return;
+    if (!g_host.active->book || g_host.active->homeActive) return;
+    const std::string path = resolve_data_dir() + "user.css";
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    if (!f) return;
+    std::string css((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (css.rfind("\xEF\xBB\xBF", 0) == 0) css.erase(0, 3);   // 去 UTF-8 BOM
+    constexpr std::size_t kMaxUserCss = 1u << 20;              // 1MB 上限，防误放大文件
+    if (css.size() > kMaxUserCss) css.resize(kMaxUserCss);
+    if (css.empty()) return;
+    out += "\n";
+    out += css;
+}
+
 std::string build_user_css(bool body_margin_zero) {
     const char* bodyMargin = body_margin_zero ? "0" : "16px";
     std::string user_css =
@@ -351,6 +372,7 @@ std::string build_user_css(bool body_margin_zero) {
     if (g_host.active->book && !g_host.active->book->is_fxl()) {
         user_css += "img{max-width:100%;height:auto;}";
     }
+    append_user_css(user_css);
     return user_css;
 }
 
