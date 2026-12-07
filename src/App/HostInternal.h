@@ -597,6 +597,13 @@ float viewport_h_doc();
 bool continuous_active();
 bool single_page_geometry_active();
 float cont_next_height();
+float cont_prev_height();
+litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
+litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
+void paint_cont_prev_page(int w, int h);
+void paint_cont_next_page(int w, int h);
+void ensure_doc_target(litehtml::document* doc);
+float continuous_max_y();
 bool continuous_handoff_eligible();
 bool paged_text_prefetch_active();   // 阶段12：分页文本书邻居 worker 预排版
 bool cont_band_active();
@@ -605,6 +612,7 @@ void jump_to_global(double g);
 void jump_to_ratio(double ratio);
 // C1：test_hooks 只读状态访问器（类型留在 HostContract.cpp）。
 size_t prep_chapter_count();
+std::string prepare_chapter_cached(Book* book, int spine);  // 文本书相邻章预处理缓存（HostContract_Reading.cpp 跨 TU 调用）
 int ui_layout_count();
 int worker_layout_count();
 bool pl_current_pending();

@@ -129,11 +129,17 @@ bool tabs_switch_impl(int idx) {
             g_host.tabLoaded[idx] = true;
             g_host.activeTab = idx;
             return true;
-        } catch (const std::exception&) {
+        } catch (const std::exception& e) {
             // 切换链路逃逸异常在此收敛，不再冒泡到 wx 主循环弹模态异常框
             // （旧版该模态泵会重入开书/排版，叠加成栈溢出）。
+            // P1b：静默吞异常改为可观测记录（SR_DEBUG>=1 落 sr_obs.log + 面包屑），
+            // 便于复盘“切标签失败但无提示”的现场。
+            obs::log(1, std::string("tabs_switch failed idx=") + std::to_string(idx) + " : " + e.what());
+            obs::crumb("tabs_switch", e.what());
             return false;
         } catch (...) {
+            obs::log(1, std::string("tabs_switch failed idx=") + std::to_string(idx) + " : unknown exception");
+            obs::crumb("tabs_switch", "unknown exception");
             return false;
         }
     }

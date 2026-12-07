@@ -78,6 +78,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/FindFullBook.cpp
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
+        src/App/HostContract_Reading.cpp
         src/App/JobQueue.cpp
         src/App/UiStateStore.cpp
         src/App/BookCache.cpp
@@ -118,6 +119,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/FindFullBook.cpp
             src/App/NavSelection.cpp
             src/App/HostContract.cpp
+            src/App/HostContract_Reading.cpp
             src/App/JobQueue.cpp
             src/App/UiStateStore.cpp
             src/App/BookCache.cpp
