@@ -884,6 +884,50 @@ int main() {
         std::filesystem::remove_all(cdir, ec);
     }
 
+    // P1a：per-book 偏好分节隔离 + 缺节回落全局。
+    {
+        const std::string bdir = plat::temp_dir() + "sr_p1a_book_prefs_" +
+            std::to_string(std::hash<std::string>{}(plat::temp_dir()));
+        std::error_code ec;
+        std::filesystem::remove_all(bdir, ec);
+        std::filesystem::create_directories(bdir, ec);
+        plat::set_env("SR_SETTINGS_DIR", bdir.c_str());
+
+        // 先写一个全局默认（layout_mode=1, continuous=false）。
+        reading::ReadingViewPrefs g;
+        g.layout_mode = 1; g.continuous = false; g.sync_derived();
+        g.save();   // 空键 → 全局 [reading_view]
+
+        // 两本书各自存不同偏好。
+        reading::ReadingViewPrefs a;
+        a.layout_mode = 2; a.continuous = true; a.vertical = true; a.sync_derived();
+        a.save("book_A");
+        reading::ReadingViewPrefs b;
+        b.layout_mode = 0; b.continuous = false; b.fxl_dual = false; b.sync_derived();
+        b.save("book_B");
+
+        const auto la = reading::ReadingViewPrefs::load("book_A");
+        check(la.layout_mode == 2 && la.continuous && la.vertical,
+              "P1a per-book A keeps its own prefs (no cross-talk)");
+        const auto lb = reading::ReadingViewPrefs::load("book_B");
+        check(lb.layout_mode == 0 && !lb.continuous && !lb.fxl_dual,
+              "P1a per-book B keeps its own prefs (no cross-talk)");
+        // 全局节未被 A/B 覆写。
+        const auto lg = reading::ReadingViewPrefs::load();
+        check(lg.layout_mode == 1 && !lg.continuous,
+              "P1a global section untouched by per-book saves");
+        // 未写过的书 C：缺节回落读全局默认。
+        const auto lc = reading::ReadingViewPrefs::load("book_C");
+        check(lc.layout_mode == 1 && !lc.continuous,
+              "P1a unmodified book C falls back to global default");
+        // 分节键稳定：同键再 load 结果一致。
+        const auto la2 = reading::ReadingViewPrefs::load("book_A");
+        check(la2.layout_mode == 2 && la2.continuous,
+              "P1a per-book key is stable across loads");
+
+        std::filesystem::remove_all(bdir, ec);
+    }
+
     // P1：默认阅读模式仅作初始值来源——新装/缺键生效，显式 [reading_view] 不覆盖。
     {
         const std::string pdir = plat::temp_dir() + "sr_p1_default_reading_" +

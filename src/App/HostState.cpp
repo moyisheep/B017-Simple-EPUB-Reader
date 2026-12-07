@@ -285,6 +285,16 @@ void set_status_text(const std::string& utf8)
         g_host.statusChapter->SetLabel(wxString::FromUTF8(utf8.c_str()));
 }
 
+// P1a：当前活跃标签对应书的文件路径，作为 ReadingViewPrefs per-book 分节键。
+// 与 tabPosKnown / 位置快照同口径（按路径）；无活跃书时返回空 → 走全局节。
+std::string current_book_prefs_key() {
+    if (g_host.activeTab >= 0 &&
+        g_host.activeTab < static_cast<int>(g_host.tabPaths.size())) {
+        return g_host.tabPaths[static_cast<size_t>(g_host.activeTab)];
+    }
+    return {};
+}
+
 // ---- moved from wx_portable_host.cpp line 2306 ----
 void snapshot_save_active()
 {
@@ -293,11 +303,11 @@ void snapshot_save_active()
         g_host.tabSpine[g_host.activeTab] = g_host.active->cur_spine;
         g_host.tabPosKnown.insert(g_host.tabPaths[static_cast<size_t>(g_host.activeTab)]);
     }
-    // A3：当前标签的阅读偏好落盘（per-tab 内存快照 → 全局 [reading_view]）。
-    // 只落当前活跃标签：切标签时旧标签的模式已在此前 tick/切换时落盘，
-    // 新标签重载磁盘会读到最近活跃值（首次开书默认），之后各标签内存独立。
-    if (g_host.active && g_host.active->viewPrefsLoaded)
-        g_host.active->viewPrefs.save();
+    // P1a：当前标签的阅读偏好按书分节落盘。仅 dirty（用户经 setter 改过）时写，
+    // 消除每 tick 全量重写 settings.toml 与「全局键被活跃标签覆写」的串扰；
+    // 未改过的书 dirty=false → 不建自己的节，始终继承全局默认。
+    if (g_host.active && g_host.active->viewPrefsLoaded && g_host.active->viewPrefs.dirty)
+        g_host.active->viewPrefs.save(current_book_prefs_key());
     if (g_recorder && g_recorder->m_book_record.id >= 0) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);

@@ -38,9 +38,9 @@ static void tab_state_activate(int idx) {
     g_host.active = ts ? ts : &g_host.defaultTab;
     // A2：预排版池随标签切换（旧池状态保存，新池载入全局镜像）。
     rebind_pl_globals(pl_pool_for(ts ? idx : -1));
-    // A3：阅读模式随标签恢复。viewPrefs.save() 写全局 [reading_view] 节，
-    // 后开标签会覆盖先开标签的落盘值——未加载的标签强制重载会读到别人的模式。
-    // 已加载标签直接用其 TabState 内存快照重镜像 g_cfg，不重读磁盘。
+    // P1a：阅读模式随标签恢复。偏好按书分节持久化（[reading_view_<hash>]），
+    // 且仅在用户经 setter 改过（dirty）时落盘，未加载标签重载读到该书自己的模式，
+    // 不会被活跃标签覆写。已加载标签直接用其 TabState 内存快照重镜像 g_cfg，不重读磁盘。
     if (g_host.active->viewPrefsLoaded) {
         tab_mirror_reading_cfg();
     }
@@ -90,7 +90,7 @@ int tabs_add_instance_impl(const std::string& p) {
 bool tabs_switch_impl(int idx) {
         if (idx < 0 || idx >= static_cast<int>(g_host.tabPaths.size())) return false;
         try {
-            // A3：先落盘旧标签的阅读偏好（snapshot 内 viewPrefs.save），再切池/重指。
+            // P1a：先把旧标签的阅读偏好按书分节落盘（仅 dirty 时写，见 snapshot_save_active），再切池/重指。
             snapshot_save_active();
             if (g_recorder) g_recorder->flushAsync();
             // 方案 A：切标签=重指 active 到该标签的 TabState。

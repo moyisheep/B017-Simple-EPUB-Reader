@@ -629,7 +629,43 @@ int load_settings_doc(toml::table& doc) {
     }
 }
 
-void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p) {
+std::string prefs_section_for(const std::string& book_key) {
+    if (book_key.empty()) return "reading_view";
+    // FNV-1a 64-bit → 小写 hex：跨运行稳定、TOML bare key 安全（无路径分隔符）。
+    unsigned long long h = 1469598103934665603ULL;
+    for (unsigned char c : book_key) { h ^= c; h *= 1099511628211ULL; }
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", h);
+    return std::string("reading_view_") + buf;
+}
+
+// 从 [reading_view*] 表解析进 p（layout_mode 优先，缺键由 two_page/comic 归并；
+// continuous 缺键从 [view] page_mode 派生）。返回是否命中表。
+bool apply_rv_table(const toml::table& doc, const toml::table* rv,
+                    ReadingViewPrefs& p) {
+    if (!rv) return false;
+    const int raw = (*rv)["layout_mode"].value_or<int>(-1);
+    if (raw >= 0) {
+        p.layout_mode = std::clamp(raw, 0, 3);
+    } else if (auto tv = (*rv)["two_page"].value<int>()) {
+        const auto* comic = doc["comic"].as_table();
+        const bool comicRtl = comic ? (*comic)["rtl"].value_or<int>(0) != 0 : false;
+        p.layout_mode = (*tv != 0) ? (comicRtl ? 3 : 2) : 0;
+    }
+    p.vertical = (*rv)["vertical"].value_or<int>(0) != 0;
+    p.fxl_dual = (*rv)["fxl_dual"].value_or<int>(1) != 0;
+    if (const auto cv = (*rv)["continuous"].value<int>()) {
+        p.continuous = (*cv != 0);
+    } else if (const auto* view = doc["view"].as_table();
+               view && view->contains("page_mode")) {
+        p.continuous = (*view)["page_mode"].value_or<int>(0) == 0;
+    }
+    p.sync_derived();
+    return true;
+}
+
+void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p,
+                       const std::string& section) {
     toml::table rv;
     rv.insert_or_assign("layout_mode", p.layout_mode);   // A1：页布局四模式 0..3
     rv.insert_or_assign("two_page", p.two_page ? 1 : 0); // A2：过渡期双写（镜像 layout_mode!=0）
@@ -637,12 +673,12 @@ void put_prefs_section(toml::table& doc, const ReadingViewPrefs& p) {
     rv.insert_or_assign("fxl_dual", p.fxl_dual ? 1 : 0);
     // 分页设计 B：连续/分页正交布尔轴（缺键迁移见 load()）。
     rv.insert_or_assign("continuous", p.continuous ? 1 : 0);
-    doc.insert_or_assign("reading_view", std::move(rv));
+    doc.insert_or_assign(section, std::move(rv));
 }
 
 }  // namespace
 
-ReadingViewPrefs ReadingViewPrefs::load() {
+ReadingViewPrefs ReadingViewPrefs::load(const std::string& book_key) {
     ReadingViewPrefs p;
     toml::table doc;
     const int st = load_settings_doc(doc);
@@ -655,37 +691,18 @@ ReadingViewPrefs ReadingViewPrefs::load() {
         p.continuous = (*general)["default_continuous"].value_or<int>(0) != 0;
         p.sync_derived();
     }
+    // P1a：per-book 分节。空键 → 全局 [reading_view]（旧口径不变）；
+    // 非空键 → [reading_view_<hash>]，缺节时回落读全局节作初值（未改过的书
+    // 继承全局默认，且 dirty 保持 false 不会反向覆写）。
+    const std::string section = prefs_section_for(book_key);
     if (st == 1) {
-        if (const auto* rv = doc["reading_view"].as_table()) {
-            // A1：新键 layout_mode 优先；缺键（老配置）时按 §3.1 由旧键就近归并。
-            const int raw = (*rv)["layout_mode"].value_or<int>(-1);
-            if (raw >= 0) {
-                p.layout_mode = std::clamp(raw, 0, 3);
-            } else if (auto tv = (*rv)["two_page"].value<int>()) {
-                // A2 一次性迁移映射（§3.1）：two_page=0 → M1；=1 且漫画右开 → M4；
-                // 其余（图像族现状即 cover_offset=true）→ M3。竖排保留为修饰项。
-                // 仅当旧键确实存在时归并；否则保留 P1 [general] 默认值。
-                const auto* comic = doc["comic"].as_table();
-                const bool comicRtl = comic
-                    ? (*comic)["rtl"].value_or<int>(0) != 0 : false;
-                p.layout_mode = (*tv != 0) ? (comicRtl ? 3 : 2) : 0;
-            }
-            p.vertical = (*rv)["vertical"].value_or<int>(0) != 0;
-            p.fxl_dual = (*rv)["fxl_dual"].value_or<int>(1) != 0;
-            // 分页设计 B：continuous 缺键（旧配置）按 A2 惯例从旧 [view] page_mode
-            // 派生（0=连续→true，1=分页→false）；有键则以新键为准。
-            if (const auto cv = (*rv)["continuous"].value<int>()) {
-                p.continuous = (*cv != 0);
-            } else if (const auto* view = doc["view"].as_table();
-                       view && view->contains("page_mode")) {
-                p.continuous = (*view)["page_mode"].value_or<int>(0) == 0;
-            }
-            // 两键均缺 → 保留 P1 [general] default_* 初始值。
-            p.sync_derived();
-            return p;
-        }
+        if (apply_rv_table(doc, doc[section].as_table(), p)) return p;
+        if (!book_key.empty() &&
+            apply_rv_table(doc, doc["reading_view"].as_table(), p)) return p;
     }
     if (st == 2) return p;   // 配置损坏：按默认值，不做迁移（防覆写）
+    // 旧 ini → toml 一次性迁移仅对全局（空键）执行；per-book 不做全局迁移。
+    if (!book_key.empty()) return p;
 
     // 一次性迁移：settings.toml 无 [reading_view] 节时读旧 reading_view.ini，
     // 值并入 toml 后删除 ini（设置数据文件，位于用户配置目录）。
@@ -726,7 +743,7 @@ ReadingViewPrefs ReadingViewPrefs::load() {
     }
 
     if (st == 0) doc = toml::table{};
-    put_prefs_section(doc, legacy);
+    put_prefs_section(doc, legacy, "reading_view");
     std::ostringstream oss;
     oss << toml::default_formatter(doc);
     if (write_text_utf8(settings_path(), oss.str())) {
@@ -786,7 +803,7 @@ float continuous_page_top(const ContinuousStrip& strip, int index) {
     return strip.pages[i].top;
 }
 
-void ReadingViewPrefs::save() const {
+void ReadingViewPrefs::save(const std::string& book_key) const {
     // A1：落盘前派生镜像同步（two_page = layout_mode!=0），防止调用方只改
     // layout_mode 或只改 two_page 时双写键出现互相矛盾。
     ReadingViewPrefs p = *this;
@@ -795,10 +812,12 @@ void ReadingViewPrefs::save() const {
     const int st = load_settings_doc(doc);
     if (st == 2) return;   // 损坏：跳过保存（等 settings.toml 修复后由 AppSettings 落盘）
     if (st == 0) doc = toml::table{};
-    put_prefs_section(doc, p);
+    put_prefs_section(doc, p, prefs_section_for(book_key));
     std::ostringstream oss;
     oss << toml::default_formatter(doc);
-    write_text_utf8(settings_path(), oss.str());
+    // P1a：成功落盘后清脏；生产调用方 snapshot_save_active 仅在 dirty 时调 save，
+    // 失败则保留 dirty 等下轮重试。save() 本身不检查 dirty（测试可直接调）。
+    if (write_text_utf8(settings_path(), oss.str())) dirty = false;
 }
 
 // ------------------------------------------------------------

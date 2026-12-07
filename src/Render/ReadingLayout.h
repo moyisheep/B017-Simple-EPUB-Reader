@@ -334,8 +334,15 @@ struct ReadingViewPrefs {
     // 派生旧字段镜像（load/save 内部同步用）。
     void sync_derived() { two_page = (layout_mode != 0); }
 
-    static ReadingViewPrefs load();
-    void save() const;
+    // P1a：脏标志——仅生产调用方 snapshot_save_active 依此决定是否落盘，
+    // 消除每 tick 全量重写 settings.toml 与跨标签覆写。load() 返回的对象
+    // dirty 恒为 false（加载不算用户改动）；setter 置 true，save() 成功后清零。
+    mutable bool dirty = false;
+
+    // book_key 为空 → 全局 [reading_view] 节（默认/迁移口径，旧调用零改动）；
+    // 非空 → [reading_view_<fnv1a>] 分节，实现 per-book 偏好隔离。
+    static ReadingViewPrefs load(const std::string& book_key = std::string());
+    void save(const std::string& book_key = std::string()) const;
 };
 
 // ------------------------------------------------------------

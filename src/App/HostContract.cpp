@@ -1634,21 +1634,24 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.toc->PopupMenu(&menu, hit);
     });
 
-    // batch25：标签页切换——快照当前位置，重新 open_book 目标（快照语义，
-    // Linux 无 VirtualDoc 实例层，沿用阶段 1 record 恢复链）。
+    // 标签页切换统一入口：委托 tabs_switch_impl。已加载标签走零重建快路径
+    // （重指 active + 恢复位置/预排版，不丢 JS 闭包），未加载标签才 open_book。
+    // 旧的 PAGE_CHANGED 内联 open_book 路径会全量 teardown（drop JS / 清预排版），
+    // 导致鼠标点击与 Ctrl+Tab 行为分叉，已删除。切换失败时回滚 notebook 选中，
+    // 避免「选中已变但内容没切」的 UI 不一致。
     g_host.tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [](wxBookCtrlEvent& e) {
         if (g_host.suppressTabEvent) { e.Skip(); return; }
         const int sel = static_cast<int>(e.GetSelection());
         if (sel < 0 || sel >= static_cast<int>(g_host.tabPaths.size())) { e.Skip(); return; }
-        try {
-            snapshot_save_active();
-            if (g_recorder) g_recorder->flushAsync();
-            g_host.activeTab = sel;
-            open_book(g_host.tabPaths[sel]);
-        } catch (const std::exception&) {
-            // 切换事件链路逃逸异常在此收敛，避免冒泡到 wx 主循环弹模态异常框
-            // （模态泵重入开书/排版是旧版栈溢出放大器）。
-        } catch (...) {
+        if (!host::tabs_switch(sel)) {
+            const int oldSel = e.GetOldSelection();
+            if (g_host.tabs && oldSel >= 0
+                && oldSel < static_cast<int>(g_host.tabPaths.size())
+                && oldSel != sel && g_host.tabs->GetSelection() != oldSel) {
+                g_host.suppressTabEvent = true;
+                g_host.tabs->SetSelection(oldSel);
+                g_host.suppressTabEvent = false;
+            }
         }
         e.Skip();
     });
@@ -3236,7 +3239,7 @@ std::string e1_utf8_encode(uint32_t cp) {
 }  // namespace
 
 void reading_prefs_reload() {
-    g_host.active->viewPrefs = reading::ReadingViewPrefs::load();
+    g_host.active->viewPrefs = reading::ReadingViewPrefs::load(current_book_prefs_key());
     g_host.active->viewPrefsLoaded = true;
     // 权威加载后立即镜像进 g_cfg：save_global 全量重建 [reading_view] 节时
     // 不因镜像滞后把磁盘 layout_mode 覆盖回默认单页（漂移修复）。
@@ -3261,6 +3264,7 @@ void reading_set_layout_mode(int mode) {
     if (g_host.active->viewPrefs.layout_mode == mode) return;
     g_host.active->viewPrefs.layout_mode = mode;
     g_host.active->viewPrefs.sync_derived();
+    g_host.active->viewPrefs.dirty = true;   // P1a：标记脏，按书分节落盘
     // A3：per-tab 内存快照，落盘延迟（防全局 [reading_view] 串标签）
     g_cfg.reading_two_page = g_host.active->viewPrefs.two_page;   // 镜像进 g_cfg：save_global 不回退本节
     g_cfg.reading_layout_mode = g_host.active->viewPrefs.layout_mode;
@@ -3275,6 +3279,7 @@ void reading_set_continuous(bool on) {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     if (g_host.active->viewPrefs.continuous == on) return;
     g_host.active->viewPrefs.continuous = on;
+    g_host.active->viewPrefs.dirty = true;   // P1a：标记脏，按书分节落盘
     // A3：per-tab 模式下 save() 写全局 [reading_view] 会串标签——只保留内存
     // 快照（TabState.viewPrefs），落盘延迟到关标签/退出（snapshot_save_active）。
     g_cfg.reading_continuous = on;
@@ -3300,6 +3305,7 @@ void reading_toggle_two_page() {
 void reading_toggle_vertical() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     g_host.active->viewPrefs.vertical = !g_host.active->viewPrefs.vertical;
+    g_host.active->viewPrefs.dirty = true;   // P1a：标记脏，按书分节落盘
     // A3：per-tab 内存快照，落盘延迟
     g_cfg.reading_vertical = g_host.active->viewPrefs.vertical;   // 镜像进 g_cfg：save_global 不回退本节
     g_host.active->scroll_y = 0.0f;
@@ -3316,6 +3322,7 @@ void reading_toggle_vertical() {
 void reading_toggle_fxl_dual() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     g_host.active->viewPrefs.fxl_dual = !g_host.active->viewPrefs.fxl_dual;
+    g_host.active->viewPrefs.dirty = true;   // P1a：标记脏，按书分节落盘
     // A3：per-tab 内存快照，落盘延迟
     g_cfg.reading_fxl_dual = g_host.active->viewPrefs.fxl_dual;   // 镜像进 g_cfg：save_global 不回退本节
     render_current_chapter();
