@@ -780,11 +780,12 @@ void poll_test_hooks()
         if (!g_tabsSelfTestRan &&
             std::filesystem::exists(dir + "sr_test_tabs_selftest.txt")) {
             g_tabsSelfTestRan = true;
-            std::string bookA, bookB;
+            std::string bookA, bookB, bookC;
             {
                 std::ifstream f(dir + "sr_test_tabs_selftest.txt");
                 std::getline(f, bookA);
                 std::getline(f, bookB);
+                std::getline(f, bookC);   // A-3：可选第三本（带脚本，验证引擎释放）
             }
             std::filesystem::remove(dir + "sr_test_tabs_selftest.txt", hookEc);
             auto trim_ws = [](std::string s) {
@@ -797,6 +798,7 @@ void poll_test_hooks()
             };
             bookA = trim_ws(bookA);
             bookB = trim_ws(bookB);
+            bookC = trim_ws(bookC);
 
             std::vector<std::string> results;
             auto check = [&results](bool ok, const std::string& what) {
@@ -895,13 +897,58 @@ void poll_test_hooks()
                 }
                 // 6) 关闭 B：回落 A，A 文档/书指针不变（零重建）。
                 if (bReady) {
+                    // A-3：关闭前用弱引用观察 B 的文档，关闭后应无残留持有者。
+                    std::weak_ptr<litehtml::document> weakDocB = g_host.tabStates[1]->doc;
+                    const std::size_t enginesBase = srjs2::live_engine_count();
                     host::tabs_close(1);
                     check(g_host.tabStates.size() == 1, "close_B_tab_count");
                     wait_for([] { return tab_index_of(g_host.active) == 0; }, 200);
                     check(tab_index_of(g_host.active) == 0, "close_B_fallback_active_A");
+                    check(weakDocB.expired(), "close_B_doc_released");
+                    check(srjs2::live_engine_count() == enginesBase,
+                          "close_B_engine_unchanged");
                     check(g_host.active->doc.get() == docA, "close_B_A_doc_preserved");
                     check(g_host.tabStates[0]->book.get() == bookPtrA,
                           "close_B_A_book_preserved");
+                }
+                // 7) A-3：切换失败不改变 active / 选中（失败回滚不变量）。
+                if (aReady) {
+                    const int selBefore = g_host.tabs ? g_host.tabs->GetSelection() : -1;
+                    TabState* activeBefore = g_host.active;
+                    const bool bad = host::tabs_switch(
+                        static_cast<int>(g_host.tabStates.size()) + 5);
+                    check(!bad, "switch_invalid_returns_false");
+                    check(g_host.active == activeBefore, "switch_invalid_active_unchanged");
+                    if (g_host.tabs)
+                        check(g_host.tabs->GetSelection() == selBefore,
+                              "switch_invalid_selection_unchanged");
+                }
+                // 8) A-3：带脚本书的常驻引擎随标签关闭释放（无残留）。
+                if (aReady && !bookC.empty()) {
+                    const std::size_t enginesBase = srjs2::live_engine_count();
+                    // 隔离设置目录默认 enable_js=false；本次仅验证引擎生命周期，
+                    // 打开 C 前临时启用，关闭后恢复，避免影响其它断言。
+                    const bool jsWas = g_cfg.enableJS;
+                    g_cfg.enableJS = true;
+                    open_book(bookC);
+                    const bool cReady = wait_for([&] {
+                        return g_host.tabStates.size() == 2 && tab_ready(1);
+                    }, 2000);
+                    check(cReady, "open_C_js_loaded");
+                    if (cReady) {
+                        wait_for([&] { return srjs2::live_engine_count() > enginesBase; },
+                                 300);
+                        check(srjs2::live_engine_count() > enginesBase,
+                              "open_C_js_engine_alive");
+                        std::weak_ptr<litehtml::document> weakDocC =
+                            g_host.tabStates[1]->doc;
+                        host::tabs_close(1);
+                        wait_for([&] { return tab_index_of(g_host.active) == 0; }, 200);
+                        check(weakDocC.expired(), "close_C_doc_released");
+                        check(srjs2::live_engine_count() == enginesBase,
+                              "close_C_js_engine_released");
+                    }
+                    g_cfg.enableJS = jsWas;
                 }
             }
 

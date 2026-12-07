@@ -1,11 +1,12 @@
 # A-1：标签编排事件注入自测驱动（真实 app_wx 进程 + 文件钩子，无输入注入）。
 # 用法：
 #   -DAPP=<app_wx 可执行文件> -DDIR=<隔离设置目录>
-#   -DBOOK_A=<书 A 路径> -DBOOK_B=<书 B 路径>
-# 行为：建隔离目录并写钩子文件（两行书路径），以 SR_SETTINGS_DIR 隔离 +
+#   -DBOOK_A=<书 A 路径> -DBOOK_B=<书 B 路径> [-DBOOK_C=<带脚本书路径>]
+# 行为：建隔离目录并写钩子文件（2~3 行书路径），以 SR_SETTINGS_DIR 隔离 +
 #       SR_TRACE=open 启动 app；应用内自测跑完自行退出。随后断言：
 #       1) 结果文件末行 PASS（逐项检查全通过）；
-#       2) sr_open_trace.txt 中去重后的开书代际恰为 2（切标签未触发重新开书）。
+#       2) sr_open_trace.txt 中去重后的开书代际恰为 2（无 BOOK_C）/3（含 C），
+#          切标签未触发重新开书。
 # 失败时把结果文件/追踪尾部打到 stderr，便于定位。
 
 if(NOT APP OR NOT DIR OR NOT BOOK_A OR NOT BOOK_B)
@@ -14,7 +15,11 @@ endif()
 
 file(REMOVE_RECURSE "${DIR}")
 file(MAKE_DIRECTORY "${DIR}")
-file(WRITE "${DIR}/sr_test_tabs_selftest.txt" "${BOOK_A}\n${BOOK_B}\n")
+if(BOOK_C)
+    file(WRITE "${DIR}/sr_test_tabs_selftest.txt" "${BOOK_A}\n${BOOK_B}\n${BOOK_C}\n")
+else()
+    file(WRITE "${DIR}/sr_test_tabs_selftest.txt" "${BOOK_A}\n${BOOK_B}\n")
+endif()
 
 set(ENV{SR_SETTINGS_DIR} "${DIR}/")
 set(ENV{SR_TRACE} "open")
@@ -51,8 +56,13 @@ if(NOT _verdict STREQUAL "PASS")
     message(FATAL_ERROR "自测未全通过（末行: ${_verdict}）")
 endif()
 
-# 开书代际校验：open_book 每次递增 generation，仅 A/B 两次开书；
+# 开书代际校验：open_book 每次递增 generation，A/B（及可选 C）各一次；
 # 事件注入的切标签/关标签不得产生新代际（否则说明退化为全量重开）。
+if(BOOK_C)
+    set(_expect_opens 3)
+else()
+    set(_expect_opens 2)
+endif()
 set(_trace "${DIR}/sr_open_trace.txt")
 if(NOT EXISTS "${_trace}")
     message(FATAL_ERROR "缺少开书追踪文件: ${_trace}")
@@ -69,8 +79,8 @@ foreach(_l IN LISTS _trace_lines)
 endforeach()
 list(LENGTH _gens _open_count)
 message(STATUS "开书代际: ${_gens} (count=${_open_count})")
-if(NOT _open_count EQUAL 2)
+if(NOT _open_count EQUAL _expect_opens)
     file(STRINGS "${_trace}" _tail)
     list(LENGTH _tail _tn)
-    message(FATAL_ERROR "期望恰 2 次开书（A/B），实际 ${_open_count} 次\n追踪行数=${_tn}")
+    message(FATAL_ERROR "期望恰 ${_expect_opens} 次开书，实际 ${_open_count} 次\n追踪行数=${_tn}")
 endif()

@@ -248,6 +248,7 @@ if(WIN32 AND TARGET app_wx)
                      -DDIR=${CMAKE_CURRENT_BINARY_DIR}/test-tabs-orchestrator
                      -DBOOK_A=${SR_TESTDATA_DIR}/srm/v0.2_sample_reading_media/test_book_epub.epub
                      -DBOOK_B=${SR_TESTDATA_DIR}/srm/v0.2_sample_reading_media/test_book_epub_more_detail.epub
+                     -DBOOK_C=${SR_TESTDATA_DIR}/_js.epub
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/drive_tabs_selftest.cmake)
     set_tests_properties(tabs_orchestrator PROPERTIES TIMEOUT 240 LABELS "host;gui")
 endif()

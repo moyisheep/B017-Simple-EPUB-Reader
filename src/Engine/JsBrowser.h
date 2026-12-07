@@ -79,4 +79,7 @@ bool reflow(litehtml::document* doc);
 void drop(litehtml::document* doc);
 void drop_others(litehtml::document* keep);
 
+// A-3：常驻引擎注册表条目数（测试/诊断；锁内读取，不暴露内部表）。
+std::size_t live_engine_count();
+
 } // namespace srjs2

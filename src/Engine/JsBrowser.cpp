@@ -1611,4 +1611,9 @@ void drop_others(litehtml::document* keep) {
     for (auto& e : dead) if (e && e->ctx) persist_shutdown(*e);
 }
 
+std::size_t live_engine_count() {
+    std::lock_guard<std::mutex> lk(g_persistMtx);
+    return g_persist.size();
+}
+
 } // namespace srjs2
