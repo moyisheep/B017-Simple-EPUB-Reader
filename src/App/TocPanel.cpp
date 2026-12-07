@@ -72,14 +72,41 @@ std::string fragment_of_href(const std::string& href) {
     const size_t p = href.find('#');
     return p == std::string::npos ? std::string() : href.substr(p + 1);
 }
-void collect_anchor_ys(const litehtml::element::ptr& el,
+
+// 锚点 Y 必须取渲染树绝对盒（absolute_ri_box）：element::get_placement() 是相对
+// 父级的局部盒，嵌套小节锚点会被判成“接近章首”，目录高亮因此长期错位。
+void collect_anchor_ys(const std::shared_ptr<litehtml::render_item>& ri,
                        std::unordered_map<std::string, float>& out) {
-    if (!el) return;
-    const char* id = el->get_attr("id");
-    if (id && *id) out.emplace(id, static_cast<float>(el->get_placement().y));
-    const char* nm = el->get_attr("name");
-    if (nm && *nm) out.emplace(nm, static_cast<float>(el->get_placement().y));
-    for (const auto& ch : el->children()) collect_anchor_ys(ch, out);
+    if (!ri) return;
+    const litehtml::element::ptr el = ri->src_el();
+    if (el) {
+        const float y = static_cast<float>(absolute_ri_box(ri).y);
+        const char* id = el->get_attr("id");
+        if (id && *id) out.emplace(id, y);
+        const char* nm = el->get_attr("name");
+        if (nm && *nm) out.emplace(nm, y);
+    }
+    for (const auto& ch : ri->children()) collect_anchor_ys(ch, out);
+}
+
+// 锚点表按（文档指针, 文档高）缓存：sync_nav 每滚动帧都会调用，原实现每帧全 DOM
+// 遍历一次，既贵又与排版不同步。文档或高度变化即重建。
+struct AnchorCache {
+    litehtml::document* doc = nullptr;
+    float doc_h = -1.0f;
+    std::unordered_map<std::string, float> ys;
+};
+AnchorCache g_anchorCache;
+
+const std::unordered_map<std::string, float>& anchor_ys_for_current_doc() {
+    litehtml::document* doc = g_host.active->doc.get();
+    if (g_anchorCache.doc != doc || g_anchorCache.doc_h != g_host.active->doc_h) {
+        g_anchorCache.ys.clear();
+        g_anchorCache.doc = doc;
+        g_anchorCache.doc_h = g_host.active->doc_h;
+        if (doc) collect_anchor_ys(doc->root_render(), g_anchorCache.ys);
+    }
+    return g_anchorCache.ys;
 }
 }
 
@@ -88,8 +115,7 @@ int toc_item_for_viewport() {
     const int sid = g_host.active->cur_spine;
     if (sid < 0) return -1;
 
-    std::unordered_map<std::string, float> anchorY;
-    collect_anchor_ys(g_host.active->doc->root(), anchorY);
+    const std::unordered_map<std::string, float>& anchorY = anchor_ys_for_current_doc();
 
     const float y = g_host.active->scroll_y;
     const toc_model::Model& m = g_host.toc->GetModel();

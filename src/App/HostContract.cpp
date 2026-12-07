@@ -3009,8 +3009,10 @@ static void continuous_scroll(float dyDoc) {
 // ---- moved from wx_portable_host.cpp line 4714 ----
 void scroll_by(int dy) {
     if (!g_host.canvas) return;
-    if (g_plCurrentPending) {
-        // 首章/重排在途：忽略滚轮输入，避免在占位/旧文档上漂移；采纳后恢复。
+    if (g_plCurrentPending && !g_host.active->doc) {
+        // 首章在途且尚无文档：忽略滚轮输入，避免在占位高度上漂移；采纳后恢复。
+        // 已有文档时不再吞输入——旧文档上滚动无副作用，采纳会按提交时的比例/锚点
+        // 重新定位（否则在途标记一旦滞留就永久滚不动）。
         return;
     }
     if (g_plJumpPending) {

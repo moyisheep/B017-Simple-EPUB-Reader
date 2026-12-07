@@ -89,9 +89,14 @@ void TocListView::ScrollTo(int top)
 
 void TocListView::SetSelectedNode(int node, bool ensureVisible)
 {
-    m_sel = (node >= 0 && node < static_cast<int>(m_model.nodes.size())) ? node : -1;
-    if (ensureVisible && m_sel >= 0) EnsureVisible(m_sel);
-    Refresh(false);
+    const int sel = (node >= 0 && node < static_cast<int>(m_model.nodes.size())) ? node : -1;
+    const bool changed = sel != m_sel;
+    const int topBefore = m_top;
+    m_sel = sel;
+    // sync_nav 每滚动帧都会回写选中：只有选中或可视位置真的变化才重绘，
+    // 否则目录栏每帧整栏重画（滚动卡顿来源之一）。
+    if (ensureVisible && m_sel >= 0) EnsureVisible(m_sel);   // 内部按需 Refresh
+    if (changed && m_top == topBefore) Refresh(false);
 }
 
 void TocListView::ClearSelection()

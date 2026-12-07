@@ -35,6 +35,19 @@ bool g_plCurrentUseRatio = false;
 std::atomic<int> g_uiLayoutCount{ 0 };
 std::atomic<int> g_workerLayoutCount{ 0 };
 
+// 在途请求提交时刻（毫秒）。worker 任务被取消/丢弃时不会回投，g_prelaidRequested
+// 与 g_plCurrentPending 会永久滞留：相邻章永不安装（章末滚不动）、滚轮被永久吞掉。
+// 超过阈值即视为丢失并允许重新提交。
+namespace {
+std::map<int, int64_t> s_reqSubmitMs;
+int64_t s_currentSubmitMs = 0;
+constexpr int64_t kPlStaleMs = 5000;
+int64_t pl_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
 // ---- 方案 A2：per-tab 预排版池 ----
 // g_pl* 全局是「当前标签池」的快照镜像：rebind 时把池值拷入全局（出向），
 // 并把全局旧值写回旧池（入向）。既有代码读写 g_pl* 不变；切换标签时
@@ -409,6 +422,7 @@ void prelayout_trim_caches() {
 void prelayout_clear_unadopted() {
     g_prelaidDocs.clear();
     g_prelaidRequested.clear();
+    s_reqSubmitMs.clear();
     g_plCtx.reset();
     g_plJumpPending = false;
     g_plJumpSpine = -1;
@@ -461,6 +475,7 @@ void prelayout_refresh_context() {
     g_plCtx = std::move(ctx);
     g_prelaidDocs.clear();
     g_prelaidRequested.clear();
+    s_reqSubmitMs.clear();
 }
 
 // 提交一章预排版：HTML 预处理仍在 UI（JS/Math/SVG），createFromString+render 在 worker。
@@ -485,10 +500,15 @@ void prelayout_submit_spine(int spine, bool jump) {
     auto cached = g_prelaidDocs.find(spine);
     if (cached != g_prelaidDocs.end() && cached->second && cached->second->key == key) return;
     auto req = g_prelaidRequested.find(spine);
-    if (req != g_prelaidRequested.end() && req->second == key) return;
+    if (req != g_prelaidRequested.end() && req->second == key) {
+        const auto at = s_reqSubmitMs.find(spine);
+        if (at != s_reqSubmitMs.end() && pl_now_ms() - at->second < kPlStaleMs) return;
+        g_prelaidRequested.erase(req);   // 在途结果已丢失：重新提交，避免永久卡住
+    }
 
     // B2：正文与资源基址均由 worker 内 get_content 取得，UI 只登记在途请求。
     g_prelaidRequested[spine] = key;
+    s_reqSubmitMs[spine] = pl_now_ms();
     PrelayoutService::get().submit(
         g_plCtx, spine, sv[static_cast<size_t>(spine)].href,
         prep_config_for_book(g_host.active->book.get()),
@@ -530,7 +550,8 @@ void request_current_chapter_worker() {
     if (!g_plCtx) return;
     if (g_plCurrentPending && g_plCurrentSpine == cur &&
         g_plCurrentKey == g_plCtx->key && g_plCurrentSubmittedKey == g_plCtx->key) {
-        return;   // 同配置任务在途：避免重复提交
+        if (pl_now_ms() - s_currentSubmitMs < kPlStaleMs) return;   // 同配置任务在途：避免重复提交
+        g_plCurrentPending = false;   // 在途结果已丢失：重新提交，避免永久卡住
     }
 
     // 位置锚：有旧文档按比例保留（字号变化不跳段落）；首开沿用 recorder 锚点。
@@ -567,6 +588,7 @@ void request_current_chapter_worker() {
     PrelayoutService::get().submit(
         g_plCtx, cur, curHref, prep_config_for_book(g_host.active->book.get()),
         build_user_css(false), PlPurpose::Current);
+    s_currentSubmitMs = pl_now_ms();
     sync_nav();
     // 带待应用片段（目录/跨章锚点）时先保持旧帧，采纳时一次性落到锚点；
     // 此处若刷新会先显示 scroll 位置（常见为章首），形成“先跳章首再跳锚点”。
@@ -793,13 +815,21 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
     // 否则新书邻居预取会被“已在途”判据永久跳过。
     if (!g_host.active->book || res->book != g_host.active->book.get()) return;
     auto req = g_prelaidRequested.find(spine);
-    if (req != g_prelaidRequested.end() && req->second == res->key)
+    if (req != g_prelaidRequested.end() && req->second == res->key) {
         g_prelaidRequested.erase(req);
+        s_reqSubmitMs.erase(spine);
+    }
     if (!res->doc) return;
     if (res->purpose == PlPurpose::Current) {
-        if (g_plCurrentPending && spine == g_plCurrentSpine &&
-            res->key == g_plCurrentKey) {
-            (void)prelayout_adopt_current(std::move(res));
+        if (g_plCurrentPending && spine == g_plCurrentSpine) {
+            if (res->doc && res->key == g_plCurrentKey) {
+                (void)prelayout_adopt_current(std::move(res));
+            } else {
+                // 过期（排版键已变）或建档失败的结果必须清在途标记：否则
+                // g_plCurrentPending 永久为真，scroll_by 会一直吞掉滚轮输入。
+                g_plCurrentPending = false;
+                g_plCurrentSubmittedKey = 0;
+            }
         }
         return;
     }

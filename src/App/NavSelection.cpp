@@ -86,8 +86,11 @@ bool scroll_to_fragment(const std::string& fragment)
     };
     walk(g_host.active->doc->root());
     if (!found) return false;
-    const litehtml::position pos = found->get_placement();
-    const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+    // 锚点必须取渲染树绝对盒：element::get_placement() 是相对父级的局部盒，
+    // 嵌套锚点（章内 §N）会落到接近章首的位置（表现为“先跳章首再跳锚点”）。
+    // 钳制上限同口径用文档系视口高 vh_doc（物理 px 与 doc_h 不同量纲）。
+    const litehtml::position pos = absolute_box_for_element(found);
+    const float vh = viewport_h_doc();
     g_host.active->scroll_y = std::clamp(static_cast<float>(pos.y), 0.0f,
                                  std::max(0.0f, g_host.active->doc_h - vh));
     return true;
