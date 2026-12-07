@@ -34,6 +34,21 @@ int tab_index_of(const TabState* ts) {
     return -1;
 }
 
+// A-2：把单一真源 TabState 投影成编排视图（只读；不持有书/文档副本）。
+// ready = 旧快路径判定 loaded && doc && book，满足即可零重建激活。
+uitabs::View make_tab_view() {
+    uitabs::View v;
+    v.tabs.reserve(g_host.tabStates.size());
+    for (const auto& ts : g_host.tabStates)
+        v.tabs.push_back({ts->identityKey,
+                          ts->loaded && ts->doc && ts->book != nullptr});
+    v.active = tab_index_of(g_host.active);
+    v.openGen = g_host.openGeneration.current();
+    if (!g_host.openPendingPath.empty())
+        v.pendingKey = book_identity_key(g_host.openPendingPath);
+    return v;
+}
+
 // ---- 方案 A：per-tab TabState 生命周期 ----
 // tabStates 是标签的唯一真源（路径/标题/身份键/已载/位置/偏好全在 TabState）；
 // 切换标签=重指 g_host.active，不存在可失配的平行数组。
@@ -105,17 +120,17 @@ void tabs_rebuild_impl(const std::vector<std::string>& paths) {
 }
 
 int tabs_add_instance_impl(const std::string& p) {
-    const std::string key = book_identity_key(p);
-    for (size_t i = 0; i < g_host.tabStates.size(); ++i)
-        if (g_host.tabStates[i]->identityKey == key) return static_cast<int>(i);
-    if (static_cast<int>(g_host.tabStates.size()) >= 8) return -1;
+    const auto plan = uitabs::plan_add(make_tab_view(), book_identity_key(p));
+    if (plan.kind == uitabs::AddKind::Existing) return plan.existing;
+    if (plan.kind != uitabs::AddKind::Created) return -1;
     const int idx = tab_state_add(p);
     tab_add_page(*g_host.tabStates[static_cast<size_t>(idx)]);
     return idx;
 }
 
 bool tabs_switch_impl(int idx) {
-    if (idx < 0 || idx >= static_cast<int>(g_host.tabStates.size())) return false;
+    const auto plan = uitabs::plan_switch(make_tab_view(), idx);
+    if (plan.kind == uitabs::SwitchKind::Invalid) return false;
     try {
         // P1a：先把旧标签的阅读偏好按书分节落盘（仅 dirty 时写，见 snapshot_save_active），再切池/重指。
         snapshot_save_active();
@@ -125,7 +140,7 @@ bool tabs_switch_impl(int idx) {
         TabState* ts = g_host.active;
         // 已加载标签：文档/JS 引擎/位置/渲染对象全在 TabState 保活，
         // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
-        if (ts->loaded && ts->doc && ts->book) {
+        if (plan.kind == uitabs::SwitchKind::Fast) {
             if (g_host.tabs && g_host.tabs->GetSelection() != idx) {
                 g_host.suppressTabEvent = true;
                 g_host.tabs->SetSelection(idx);
@@ -172,12 +187,12 @@ bool tabs_switch_impl(int idx) {
 }
 
 void tabs_close_impl(int idx) {
-    if (idx < 0 || idx >= static_cast<int>(g_host.tabStates.size())) return;
+    const auto plan = uitabs::plan_close(make_tab_view(), idx);
+    if (!plan.valid) return;
     TabState* closing = tab_state_at(idx);
-    const bool wasActive = (g_host.active == closing);
+    const bool wasActive = plan.wasActive;
     // 关闭正在开书的标签：作废在途代际，否则回投会把已关闭标签重新登记复活。
-    if (!g_host.openPendingPath.empty() &&
-        book_identity_key(g_host.openPendingPath) == closing->identityKey) {
+    if (plan.cancelPending) {
         g_host.openGeneration.next();
         g_host.openBookBusy = false;
         g_host.openPendingPath.clear();
@@ -200,9 +215,8 @@ void tabs_close_impl(int idx) {
     if (wasActive) {
         // 关闭的是当前标签：必须切到邻居（或回首页），否则宿主继续显示已关闭的书。
         g_host.active = &g_host.defaultTab;
-        if (!g_host.tabStates.empty()) {
-            const int next = (std::min)(idx, static_cast<int>(g_host.tabStates.size()) - 1);
-            host::tabs_switch(next);
+        if (plan.nextIndex >= 0) {
+            host::tabs_switch(plan.nextIndex);
         } else {
             rebind_pl_globals(pl_pool_for(-1));
             srjs2::drop(g_host.active->doc.get());

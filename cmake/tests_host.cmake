@@ -217,6 +217,16 @@ target_include_directories(test_generation_gate PRIVATE
 )
 add_test(NAME generation_gate COMMAND test_generation_gate)
 
+# A-2：标签编排纯状态机回归（uitabs::plan_*，std-only 头直编，无链接 TU）。
+add_executable(test_tab_orchestrator
+    src/Tests/test_tab_orchestrator.cpp
+)
+target_compile_features(test_tab_orchestrator PRIVATE cxx_std_17)
+target_include_directories(test_tab_orchestrator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+add_test(NAME tab_orchestrator COMMAND test_tab_orchestrator)
+
 # G12：计数一致性回归——P2-4 遍历计数中性 TU + 全书搜索中性引擎命中计数。
 add_executable(test_count_consistency
     src/Tests/test_count_consistency.cpp

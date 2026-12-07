@@ -31,6 +31,7 @@
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
 #include "GenerationGate.h"  // G12：异步开书代际令牌门（std-only 中性模块）
+#include "TabOrchestrator.h"  // A-2：标签编排纯状态机（std-only 快照→意图）
 #include "ChapterTextCache.h"  // B4：全书搜索章节纯文本共享缓存
 #include <litehtml/render_item.h>
 #include <stb_image.h>
@@ -643,6 +644,8 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
 // C1：tabs_controller（HostContract 注册为契约槽位）。
 std::string book_identity_key(const std::string& path);
 int tab_index_of(const TabState* ts);
+// A-2：用 TabState 只读快照构造编排视图（不复制书/文档数据）。
+uitabs::View make_tab_view();
 void tabs_rebuild_impl(const std::vector<std::string>& paths);
 int tabs_add_instance_impl(const std::string& p);
 bool tabs_switch_impl(int idx);

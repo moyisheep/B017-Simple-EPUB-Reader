@@ -489,9 +489,12 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
 }
 
 static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
-    // 代际过期：被更新的开书请求取代，或宿主已销毁（destroy_host 递增代际）。
-    // 旧结果在此（UI 线程）析构其 Book，不触碰任何 wx 控件。
-    if (g_host.openGeneration.is_stale(job->gen)) {
+    const std::string& path = job->path;
+    const std::string bookKey = book_identity_key(path);
+    // A-2：代际/目标标签判定收敛到纯状态机；代际过期（被更新请求取代或宿主
+    // 已销毁）在此（UI 线程）析构其 Book，不触碰任何 wx 控件。
+    const auto plan = uitabs::plan_apply(make_tab_view(), job->gen, bookKey);
+    if (plan.kind == uitabs::ApplyKind::Stale) {
         job->book.reset();
         return;
     }
@@ -518,20 +521,13 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         return;
     }
     auto b = job->book;
-    const std::string& path = job->path;
     obs::crumb("book", (job->cached ? "warm " : "parsed ") +
                std::to_string(b->get_spine().size()) + " chapters");
     // A3：开书结果落到「该路径对应的标签」的 TabState，而非当前 active——
     // 异步开书期间用户可能已切标签，active 已指向别的书。先按路径定位标签
     // 并重指 active/预排版池，再走后续登记/排版（与 tabs_switch 同口径）。
-    const std::string bookKey = book_identity_key(path);
     {
-        int targetTab = -1;
-        for (size_t i = 0; i < g_host.tabStates.size(); ++i)
-            if (g_host.tabStates[i]->identityKey == bookKey) {
-                targetTab = static_cast<int>(i);
-                break;
-            }
+        const int targetTab = plan.targetIndex;
         if (targetTab >= 0) {
             g_host.active = g_host.tabStates[static_cast<size_t>(targetTab)].get();
             rebind_pl_globals(pl_pool_for(targetTab));
@@ -557,13 +553,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // batch25：登记标签（快照语义）。同一身份键只登记一次；程序性页切换不重入。
     if (g_host.tabs)
     {
-        int existing = -1;
-        for (size_t i = 0; i < g_host.tabStates.size(); ++i)
-            if (g_host.tabStates[i]->identityKey == bookKey) {
-                existing = static_cast<int>(i);
-                break;
-            }
-        if (existing < 0 && static_cast<int>(g_host.tabStates.size()) < 8)
+        int existing = plan.targetIndex;
+        if (plan.needRegister)
         {
             auto ts = std::make_unique<TabState>();
             ts->path = path;
