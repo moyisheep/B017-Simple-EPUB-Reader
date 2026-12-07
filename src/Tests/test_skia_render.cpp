@@ -84,7 +84,10 @@ bool load_ppm(const fs::path& p, int& w, int& h, std::vector<std::uint8_t>& rgb)
     int maxv = 0;
     f >> w >> h >> maxv;
     if (w <= 0 || h <= 0 || maxv != 255) return false;
-    f.get();
+    // 头部结束符：PPM 规范只要求一个空白字符。Windows（core.autocrlf=true）检出
+    // 的基线可能带 CRLF，若只吞一个字符会把 '\n' 当成首像素，整体错位 1 字节。
+    int sep = f.get();
+    if (sep == '\r' && f.peek() == '\n') f.get();
     rgb.resize(static_cast<std::size_t>(w) * h * 3);
     f.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
     return static_cast<std::size_t>(f.gcount()) == rgb.size();
