@@ -34,6 +34,7 @@ namespace ui_portable {
 
 // B 平滑滚动帧节拍（定义见文件尾部 scroll_by 附近；create_host 内定时器绑定引用）。
 static void on_scroll_anim_tick();
+static void on_scroll_prefetch_tick();
 
 // UTF-8 字节串安全取文件名/扩展名/父目录：Windows 下 fs::path 窄构造按 ANSI(ACP)
 // 解码，中文路径被误读出 U+FFFD，随后 .string() 往返抛 "no mapping"（《Harry Potter》
@@ -759,13 +760,17 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
         fp = plat::fopen_utf8(settings_dir() + "sr_paint_stats.txt", "wb");
     }
     if (fp) {
+        static const auto t_start = std::chrono::steady_clock::now();
+        const double ts = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t_start)
+                              .count();
         const render::DrawProfile prof = render::take_draw_profile();
-        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f B %d\n",
+        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f B %d @%.1f\n",
                      frames, auto_ms, dc_ms, begin_ms, bg_ms, doc_ms, read_ms, present_ms,
                      prof.text_ms, prof.text_calls, prof.image_ms, prof.image_calls,
                      prof.last_image_key, prof.last_image_src_w, prof.last_image_src_h,
                      prof.last_image_dst_w, prof.last_image_dst_h, prof.last_image_prescaled,
-                     prof.text_pre_ms, prof.text_blit_ms, band);
+                     prof.text_pre_ms, prof.text_blit_ms, band, ts);
         std::fflush(fp);
     }
 }
@@ -909,35 +914,62 @@ static bool band_cache_eligible() {
     return g_host.active->doc_h > 0.0f;
 }
 
-static bool band_meta_current(int w_phys, int h_phys, float dsf) {
+// 连续文本书虚拟滚动区间 [vmin, vmax]：三章窗口 prev/cur/next；其余模式按本章。
+// 邻章高度走既有 ensure_cont_* 缓存判重（预取命中时只是指针/尺寸比对）。
+static void band_virtual_bounds(float& vmin, float& vmax) {
     TabState* a = g_host.active;
-    return g_host.bandValid && g_host.bandW == w_phys && g_host.bandViewHPhys == h_phys &&
-           g_host.bandDsf == dsf && g_host.bandDoc == a->doc.get() &&
-           g_host.bandSpine == a->cur_spine && g_host.bandZoom == a->zoom &&
-           g_host.bandOffsetX == a->offset_x_doc && g_host.bandOffsetY == a->offset_y_doc &&
-           g_host.bandTheme == selection_theme_key();
+    vmin = 0.0f;
+    vmax = a->doc_h;
+    if (!a->book || !continuous_handoff_eligible()) return;
+    if (a->cur_spine > 0) vmin = -std::max(0.0f, cont_prev_height());
+    if (a->cur_spine + 1 < static_cast<int>(a->book->get_spine().size()))
+        vmax = a->doc_h + std::max(0.0f, cont_next_height());
 }
 
-static bool band_covers(float scroll, float dsf) {
+static int band_rows_for(int h_phys) {
+    return std::min(8192, std::max(h_phys * 4, h_phys + 1));
+}
+
+static bool band_slot_meta_current(const BandSlotState& b, int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    return b.valid && b.w == w_phys && b.viewHPhys == h_phys && b.dsf == dsf &&
+           b.doc == a->doc.get() && b.spine == a->cur_spine && b.zoom == a->zoom &&
+           b.offsetX == a->offset_x_doc && b.offsetY == a->offset_y_doc &&
+           b.theme == selection_theme_key();
+}
+
+// 覆盖 scroll 视口的已就绪带槽（元数据/渲染上下文一致）。
+static int band_find_slot(float scroll, float dsf, int w_phys, int h_phys) {
     TabState* a = g_host.active;
     const float scale = a->zoom * dsf;
-    if (scale <= 0.0f || g_host.bandRows <= 0) return false;
+    if (scale <= 0.0f) return -1;
     const float vh = viewport_h_doc();
-    const float span = static_cast<float>(g_host.bandRows) / scale;
-    return scroll >= g_host.bandBaseY - 0.01f &&
-           scroll + vh <= g_host.bandBaseY + span + 0.01f;
+    for (int i = 0; i < 2; ++i) {
+        const BandSlotState& b = g_host.bands[i];
+        if (!band_slot_meta_current(b, w_phys, h_phys, dsf) || b.rows <= 0) continue;
+        const float span = static_cast<float>(b.rows) / scale;
+        if (scroll >= b.base - 0.01f && scroll + vh <= b.base + span + 0.01f) return i;
+    }
+    return -1;
 }
 
-static bool band_render(int w, int h, int w_phys, int h_phys, float dsf) {
+// 渲染一个带槽：desired_base 为期望带顶（虚拟三章窗口坐标），按 [vmin, vmax-span]
+// 钳制；require_view=true 时要求结果覆盖当前视口，否则放弃（调用方回退常规绘制）。
+static bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, float dsf,
+                             float desired_base, bool require_view) {
     TabState* a = g_host.active;
     const float vh = viewport_h_doc();
     const float scale = a->zoom * dsf;
     if (scale <= 0.0f || !a->target) return false;
-    int rows = std::min(8192, std::max(h_phys * 4, h_phys + 1));
+    const int rows = band_rows_for(h_phys);
     const float span = static_cast<float>(rows) / scale;
-    float base = a->scroll_y - (span - vh) * 0.25f;
-    base = std::clamp(base, 0.0f, std::max(0.0f, a->doc_h - span));
-    if (a->scroll_y < base - 0.01f || a->scroll_y + vh > base + span + 0.01f) return false;
+    float vmin = 0.0f, vmax = a->doc_h;
+    band_virtual_bounds(vmin, vmax);
+    const float base = std::clamp(desired_base, vmin, std::max(vmin, vmax - span));
+    if (require_view &&
+        (a->scroll_y < base - 0.01f || a->scroll_y + vh > base + span + 0.01f))
+        return false;
+    BandSlotState& b = g_host.bands[slot];
     const int band_log_h = std::max(h, static_cast<int>(std::lround(rows / dsf)));
     // 带窗口以 base 为 scroll 原点绘制：文档/邻页切片的几何全部跟随 scroll_y。
     const float saved = a->scroll_y;
@@ -946,43 +978,51 @@ static bool band_render(int w, int h, int w_phys, int h_phys, float dsf) {
     a->scroll_y = saved;
     const auto& rgba = a->target->rgba();
     if (rgba.size() < static_cast<std::size_t>(w_phys) * rows * 4) return false;
-    if (!g_host.bandImage.Ok() || g_host.bandImage.GetWidth() != w_phys ||
-        g_host.bandImage.GetHeight() != rows)
-        g_host.bandImage.Create(w_phys, rows);
-    if (!g_host.bandImage.GetData()) return false;
-    host_image::rgba_to_rgb_into(rgba.data(), w_phys, rows, g_host.bandImage.GetData());
-    g_host.bandW = w_phys;
-    g_host.bandRows = rows;
-    g_host.bandBaseY = base;
-    g_host.bandViewHPhys = h_phys;
-    g_host.bandDsf = dsf;
-    g_host.bandDoc = a->doc.get();
-    g_host.bandSpine = a->cur_spine;
-    g_host.bandZoom = a->zoom;
-    g_host.bandOffsetX = a->offset_x_doc;
-    g_host.bandOffsetY = a->offset_y_doc;
-    g_host.bandTheme = selection_theme_key();
-    g_host.bandValid = true;
+    if (!b.image.Ok() || b.image.GetWidth() != w_phys || b.image.GetHeight() != rows)
+        b.image.Create(w_phys, rows);
+    if (!b.image.GetData()) return false;
+    host_image::rgba_to_rgb_into(rgba.data(), w_phys, rows, b.image.GetData());
+    b.w = w_phys;
+    b.rows = rows;
+    b.base = base;
+    b.viewHPhys = h_phys;
+    b.dsf = dsf;
+    b.doc = a->doc.get();
+    b.spine = a->cur_spine;
+    b.zoom = a->zoom;
+    b.offsetX = a->offset_x_doc;
+    b.offsetY = a->offset_y_doc;
+    b.theme = selection_theme_key();
+    b.valid = true;
     return true;
 }
 
 static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     if (!band_cache_eligible()) {
-        g_host.bandValid = false;
+        g_host.bands[0].valid = false;
+        g_host.bands[1].valid = false;
         return false;
     }
     TabState* a = g_host.active;
-    const float vh = viewport_h_doc();
-    // 章界交给常规路径（连续带邻页切片/章切换），负偏移同样不缓存。
-    if (a->scroll_y < -0.5f) return false;
-    if (a->scroll_y + vh > a->doc_h + 0.5f) return false;
-    if (!band_meta_current(w_phys, h_phys, dsf) || !band_covers(a->scroll_y, dsf)) {
-        if (!band_render(w, h, w_phys, h_phys, dsf)) return false;
+    // 章界不再回退常规路径：虚拟三章窗口内（prev 尾 / 本章 / next 头）照常带内落屏。
+    int slot = band_find_slot(a->scroll_y, dsf, w_phys, h_phys);
+    if (slot < 0) {
+        const int target = !g_host.bands[0].valid ? 0
+                         : (!g_host.bands[1].valid ? 1 : g_host.bandRenderSlot);
+        const float vh = viewport_h_doc();
+        const float scale = std::max(0.001f, a->zoom * dsf);
+        const float span = static_cast<float>(band_rows_for(h_phys)) / scale;
+        if (!band_render_slot(target, w, h, w_phys, h_phys, dsf,
+                              a->scroll_y - (span - vh) * 0.25f, true))
+            return false;
+        g_host.bandRenderSlot = 1 - target;
+        slot = target;
     }
+    const BandSlotState& b = g_host.bands[slot];
     const float scale = a->zoom * dsf;
-    int row0 = static_cast<int>(std::lround((a->scroll_y - g_host.bandBaseY) * scale));
-    row0 = std::clamp(row0, 0, std::max(0, g_host.bandRows - h_phys));
-    const unsigned char* src = g_host.bandImage.GetData() +
+    int row0 = static_cast<int>(std::lround((a->scroll_y - b.base) * scale));
+    row0 = std::clamp(row0, 0, std::max(0, b.rows - h_phys));
+    const unsigned char* src = b.image.GetData() +
         static_cast<std::size_t>(row0) * static_cast<std::size_t>(w_phys) * 3;
     if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
         a->baseFrame.GetHeight() != h_phys)
@@ -1012,6 +1052,15 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
         blend_selection_highlight(a->displayFrame, dsf);
     dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
     return true;
+}
+
+static void scroll_prefetch_schedule() {
+    if (!g_host.scrollPrefetchTimer || !g_host.canvas) return;
+    if (!g_host.active || !g_host.active->doc) return;
+    g_host.prefetchScrollY = g_host.active->scroll_y;
+    g_host.prefetchSpine = g_host.active->cur_spine;
+    g_host.prefetchDoc = g_host.active->doc.get();
+    g_host.scrollPrefetchTimer->StartOnce(180);
 }
 
 // ---- moved from wx_portable_host.cpp line 2982 ----
@@ -2134,6 +2183,12 @@ wxWindow* create_host(wxWindow* parent) {
         run_timer_guarded("scrollAnimTimer", [] { on_scroll_anim_tick(); });
     }, g_host.scrollAnimTimer->GetId());
 
+    // 空闲预渲染：滚动停稳后单次触发，用空闲带槽渲染前向邻带（见 on_scroll_prefetch_tick）。
+    g_host.scrollPrefetchTimer = new wxTimer(g_host.canvas);
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        run_timer_guarded("scrollPrefetchTimer", [] { on_scroll_prefetch_tick(); });
+    }, g_host.scrollPrefetchTimer->GetId());
+
     if (g_cfg.displayTOC) {
         g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
     } else {
@@ -2753,6 +2808,11 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
 {
     if (!g_host.active->book) return;
     const int layoutW = g_host.active->container ? g_host.active->container->layout_width() : 0;
+    // 带重锚上下文：晋升前旧文档的指针/章号/高度（晋升后旧文档转为邻页文档，
+    // 指针不变，故带槽只需平移坐标与改写章号即可延续复用）。
+    const void* old_doc = g_host.active->doc.get();
+    const int old_spine = g_host.active->cur_spine;
+    const float old_h = g_host.active->doc_h;
     if (delta > 0) {
         g_host.active->contPrevDoc = std::move(g_host.active->doc);
         g_host.active->contPrevSpine = g_host.active->cur_spine;
@@ -2783,6 +2843,15 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
     g_host.active->cur_spine = new_spine;
     g_host.active->scroll_y = new_scroll;
     g_host.active->verticalScrollX = 0.0f;
+    // 带重锚：虚拟窗口原点随晋升平移（前向 -旧章高 / 后向 +新章高），两槽带在
+    // 晋升帧继续命中带内拷贝，不必整场重绘。旧文档已转为邻页文档、指针不变。
+    const float shift = delta > 0 ? -old_h : g_host.active->doc_h;
+    for (auto& b : g_host.bands) {
+        if (!b.valid || b.doc != old_doc || b.spine != old_spine) continue;
+        b.base += shift;
+        b.spine = g_host.active->cur_spine;
+        b.doc = g_host.active->doc.get();
+    }
     // 晋升文档已排版：实测回投（章内偏移不变 → 可视内容不跳）。
     metrics_record_measurement(g_host.active->cur_spine, g_host.active->doc_h);
     // 晋升文档的预处理口径与 render_current_chapter 不同：使章缓存失效，
@@ -3218,6 +3287,8 @@ static void continuous_scroll(float dyDoc) {
 // light=true：平滑滚动帧内路径，跳过 recorder/sync_nav，落定时统一提交一次。
 static void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
+    if (dy != 0) g_host.lastBandDir = dy > 0 ? 1 : -1;
+    scroll_prefetch_schedule();   // 每次滚动入口重排：静置 180ms 后才空闲预渲染
     if (g_plCurrentPending && !g_host.active->doc) {
         // 首章在途且尚无文档：忽略滚轮输入，避免在占位高度上漂移；采纳后恢复。
         // 已有文档时不再吞输入——旧文档上滚动无副作用，采纳会按提交时的比例/锚点
@@ -3274,6 +3345,18 @@ static double smooth_now_ms() {
         .count();
 }
 
+// SR_SMOOTH_DBG：平滑滚动节拍诊断（env 存在才生效），记录每 tick 的 dt/步进/落点。
+static void smooth_dbg_log(const char* tag, double dt, int step, float y) {
+    static const bool enabled = std::getenv("SR_SMOOTH_DBG") != nullptr;
+    if (!enabled) return;
+    static double t0 = smooth_now_ms();
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "sr_smooth_dbg.txt", "wb");
+    if (!fp) return;
+    std::fprintf(fp, "%s dt=%.1f step=%d y=%.1f @%.1f\n", tag, dt, step, y,
+                 smooth_now_ms() - t0);
+    std::fflush(fp);
+}
+
 static bool smooth_scroll_allowed() {
     if (!g_cfg.enableScrollAnimation) return false;
     if (!g_host.canvas || !g_host.active || !g_host.active->doc) return false;
@@ -3290,6 +3373,7 @@ static bool smooth_scroll_allowed() {
 static void scroll_anim_stop(bool commit) {
     auto& ss = g_host.smoothScroll;
     if (!ss.active) return;
+    smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
     ss.active = false;
     if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
     if (!commit || !g_host.active || !g_host.canvas) return;
@@ -3321,14 +3405,26 @@ void smooth_scroll_wheel(int dy_px) {
         ss.spine = g_host.active->cur_spine;
         ss.doc = g_host.active->doc.get();
         ss.lastMs = smooth_now_ms();
+        ss.nextDeadlineMs = ss.lastMs + 16.0;
         if (g_host.scrollAnimTimer && !g_host.scrollAnimTimer->IsRunning())
-            g_host.scrollAnimTimer->Start(16);
+            g_host.scrollAnimTimer->StartOnce(16);
     }
     const float zoom = std::max(0.25f, ss.zoom);
-    const float vh = viewport_h_doc();
-    const float maxY = std::max(0.0f, g_host.active->doc_h - vh);
+    // 目标可越出本章：连续文本书用三章虚拟窗口（带缓存已覆盖该区间），
+    // 上限与 band_scroll_step 同口径（短下一章时不低于晋升阈值 doc_h）。
+    float minY = 0.0f;
+    float maxY = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
+    if (continuous_handoff_eligible()) {
+        float vmin = 0.0f, vmax = 0.0f;
+        band_virtual_bounds(vmin, vmax);
+        const float nextH = vmax - g_host.active->doc_h;
+        minY = vmin;
+        maxY = std::max(maxY, vmax - viewport_h_doc());
+        if (nextH > 0.0f) maxY = std::max(maxY, g_host.active->doc_h);
+    }
     ss.target += static_cast<float>(dy_px) / zoom;
-    if (ss.target < 0.0f || ss.target > maxY) {
+    smooth_dbg_log("wheel", 0.0, dy_px, ss.target);
+    if (ss.target < minY - 1.0e-3f || ss.target > maxY + 1.0e-3f) {
         // 越界：剩余距离一次性交给既有链路（含跨章余量携带/单页推进/钳制）。
         const float cur = g_host.active->scroll_y;
         const int flush = static_cast<int>(std::lround((ss.target - cur) * zoom));
@@ -3369,11 +3465,73 @@ static void on_scroll_anim_tick() {
         if (step != 0) scroll_by_impl(step, true);
         return;
     }
-    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 70.0f);
-    int step = static_cast<int>(std::lround(remain * k * zoom));
+    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 80.0f);
+    // 单帧步进上限 20%：长帧（定时器抖动/带补渲染）时避免一次跳过一大截。
+    const float frac = std::min(k, 0.20f);
+    int step = static_cast<int>(std::lround(remain * frac * zoom));
     if (step == 0) step = remain > 0.0f ? 1 : -1;
+    const int old_spine = g_host.active->cur_spine;
+    const void* old_doc = g_host.active->doc.get();
+    const float old_h = g_host.active->doc_h;
     scroll_by_impl(step, true);
     ss.expected = g_host.active->scroll_y;
+    if (g_host.active->doc.get() != old_doc && g_host.active->cur_spine != old_spine) {
+        // 动画中晋升：目标坐标随虚拟窗口原点平移（与带重锚同口径），动画不中断。
+        ss.target += g_host.active->cur_spine > old_spine ? -old_h : g_host.active->doc_h;
+        ss.spine = g_host.active->cur_spine;
+        ss.doc = g_host.active->doc.get();
+        smooth_dbg_log("promo", 0.0, step, ss.expected);
+    }
+    smooth_dbg_log("tick", dt, step, ss.expected);
+    // 动画期强制同步落屏：仅 Refresh 时 WM_PAINT 会被 16ms 定时器节拍饿死，
+    // 实际显示帧率掉到个别帧（“一卡一卡”的直接原因）。
+    if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+    // 跨平台节拍补偿：按绝对截止时间（16ms 网格）链式排下一帧，落后时逐帧追回
+    // 而不重锚相位，把平台定时器量化误差平均掉。
+    const double now2 = smooth_now_ms();
+    ss.nextDeadlineMs += 16.0;
+    if (ss.nextDeadlineMs < now2 - 32.0)
+        ss.nextDeadlineMs =
+            now2 + 16.0 * std::ceil((now2 - ss.nextDeadlineMs) / 16.0);
+    const int nextMs = std::clamp(
+        static_cast<int>(std::lround(ss.nextDeadlineMs - now2)), 1, 32);
+    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->StartOnce(nextMs);
+}
+
+// 空闲预渲染：滚动停稳 180ms 且位置未变时，用空闲槽渲染紧邻当前带的前向邻带，
+// 连续滚动可先消费两槽带再同步补渲染（同步卡顿频率减半）。
+static void on_scroll_prefetch_tick() {
+    if (!g_host.canvas || !g_host.active || !g_host.active->doc) return;
+    if (g_host.smoothScroll.active) return;
+    if (!band_cache_eligible() || !continuous_handoff_eligible()) return;
+    TabState* a = g_host.active;
+    if (a->doc.get() != g_host.prefetchDoc || a->cur_spine != g_host.prefetchSpine ||
+        std::fabs(a->scroll_y - g_host.prefetchScrollY) > 0.5f ||
+        !g_host.canvas->IsShownOnScreen())
+        return;
+    const wxSize sz = g_host.canvas->GetClientSize();
+    const int w = std::max(1, sz.GetWidth());
+    const int h = std::max(1, sz.GetHeight());
+    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
+    const int w_phys = std::max(1, static_cast<int>(std::lround(static_cast<float>(w) * dsf)));
+    const int h_phys = std::max(1, static_cast<int>(std::lround(static_cast<float>(h) * dsf)));
+    const int cur = band_find_slot(a->scroll_y, dsf, w_phys, h_phys);
+    if (cur < 0) return;   // 当前带未覆盖视口：交给常规绘制重建
+    const BandSlotState& cb = g_host.bands[cur];
+    const float scale = std::max(0.001f, a->zoom * dsf);
+    const float span = static_cast<float>(cb.rows) / scale;
+    const int other = 1 - cur;
+    const float desired = g_host.lastBandDir >= 0 ? cb.base + span : cb.base - span;
+    const BandSlotState& ob = g_host.bands[other];
+    if (band_slot_meta_current(ob, w_phys, h_phys, dsf) && ob.rows > 0) {
+        // 另一槽也覆盖视口（重叠）或已是目标邻带：不覆盖。
+        const float ospan = static_cast<float>(ob.rows) / scale;
+        const float vh = viewport_h_doc();
+        if ((a->scroll_y >= ob.base - 0.01f && a->scroll_y + vh <= ob.base + ospan + 0.01f) ||
+            std::fabs(ob.base - desired) < span * 0.5f)
+            return;
+    }
+    (void)band_render_slot(other, w, h, w_phys, h_phys, dsf, desired, false);
 }
 
 // ---- moved from wx_portable_host.cpp line 4727 ----

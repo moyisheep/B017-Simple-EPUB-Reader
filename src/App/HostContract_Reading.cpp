@@ -412,8 +412,11 @@ void paint_cont_next_page(int w, int h) {
     if (!continuous_active() || !g_host.active->target) return;
     const bool textBand = continuous_handoff_eligible();
     if (!textBand && !single_page_geometry_active()) return;
-    const float vh = viewport_h_doc();
-    if (g_host.active->scroll_y + vh <= g_host.active->doc_h + 1.0f) return;
+    // 可见性按场景高判定（带缓存整带绘制时 h 为整带逻辑高，需绘出下一章头部，
+    // 否则带内跨章区段会缺内容）。
+    const float sceneH = textBand ? static_cast<float>(h) / g_host.active->zoom
+                                  : viewport_h_doc();
+    if (g_host.active->scroll_y + sceneH <= g_host.active->doc_h + 1.0f) return;
     float nextH = 0.0f;
     litehtml::document* d = ensure_cont_next_doc(g_host.active->cur_spine + 1, nextH);
     if (!d || nextH <= 0.0f) return;

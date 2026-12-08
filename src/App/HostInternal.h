@@ -2011,6 +2011,24 @@ private:
     void OnPaint(wxPaintEvent&);
 };
 
+// 滚动高带缓存槽：一块按设备像素渲染的位图 + 其虚拟文档坐标/渲染上下文。
+// 双槽轮换：当前视口带 + 空闲预渲染的前向邻带，连续滚动可先消费两槽再同步补渲染。
+struct BandSlotState {
+    wxImage image;              // RGB24：w × rows
+    int w = 0;
+    int rows = 0;
+    float base = 0.0f;          // 带顶的虚拟文档坐标（三章窗口口径，可为负）
+    bool valid = false;
+    const void* doc = nullptr;
+    int spine = -1;
+    float zoom = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float dsf = 0.0f;
+    std::uint64_t theme = 0;
+    int viewHPhys = 0;
+};
+
 struct HostState {
     // ---- 方案 A：per-tab 阅读状态池 ----
     // R3：tabStates 是标签状态的唯一真源（无平行数组）；active 指向当前标签。
@@ -2070,20 +2088,17 @@ struct HostState {
 
     // ---- 滚动高带缓存：一次按设备像素渲染约 4 屏高的位图，带内滚动帧仅做行拷贝 ----
     // 大章场景绘制（litehtml 文本栅格/图片）约 40–60ms/帧，是滚动卡顿的主因；
-    // 带内命中时单帧 ≈ 2 次 memcpy + 落屏。章界、背景图、单页居中偏移等场景不启用。
-    wxImage bandImage;          // RGB24：bandW × bandRows
-    int bandW = 0;
-    int bandRows = 0;
-    float bandBaseY = 0.0f;     // 带顶的文档坐标（scroll_y 同口径）
-    bool bandValid = false;
-    const void* bandDoc = nullptr;
-    int bandSpine = -1;
-    float bandZoom = 0.0f;
-    float bandOffsetX = 0.0f;
-    float bandOffsetY = 0.0f;
-    float bandDsf = 0.0f;
-    std::uint64_t bandTheme = 0;
-    int bandViewHPhys = 0;
+    // 带内命中时单帧 ≈ 2 次 memcpy + 落屏。章界走虚拟三章窗口（prev/cur/next），
+    // 背景图、单页居中偏移等场景不启用。
+    BandSlotState bands[2];
+    int bandRenderSlot = 0;     // 下次整带渲染优先覆盖的槽（双槽轮换）
+
+    // 空闲预渲染：滚动停稳 180ms 且位置未变时，用空闲槽渲染紧邻的前向邻带。
+    wxTimer* scrollPrefetchTimer = nullptr;
+    float prefetchScrollY = 0.0f;
+    int prefetchSpine = -1;
+    const void* prefetchDoc = nullptr;
+    int lastBandDir = 1;        // 最近滚动方向（+1 向下 / -1 向上）
 
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
@@ -2175,6 +2190,7 @@ struct HostState {
         int         spine = 0;
         const void* doc = nullptr;
         double      lastMs = 0.0;
+        double      nextDeadlineMs = 0.0;  // 链式节拍的下个理想截止时刻（吸收定时器抖动）
     } smoothScroll;
 };
 
