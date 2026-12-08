@@ -70,6 +70,9 @@ void set_palette_executor(std::function<void(const palette::Entry&)> sink);
 // 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
 void show_preferences_dialog(int initialPage = 0);
 
+// 高级设置：用系统默认编辑器打开 settings.toml（不存在先落一份当前配置）。
+void open_advanced_settings();
+
 // B8：字体族选择对话框（wx 中性枚举系统字体族 + 实时预览；选中族写入
 // g_cfg.font_name 并经既有排版通道重排，TOML 持久化）。
 void show_font_dialog();

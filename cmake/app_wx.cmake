@@ -36,7 +36,6 @@ if(SIMPLEADER_BUILD_WX)
         src/Book/StatsCsv.cpp
         src/Book/StatsMarkdown.cpp
         src/Book/ChapterStats.cpp
-        src/App/ReadingGoals.cpp
         src/App/ShortcutHelp.cpp
         src/App/MruStore.cpp
         src/App/FileAssoc.cpp

@@ -229,9 +229,7 @@ struct TabState {
     int preSpine = -1;
     uint64_t preFp = 0;
     bool preEnableJS = false;
-    bool preMath = false;
     bool preCont = false;
-    uint32_t preFg = 0;
     std::string preRaw;
     std::string preHtml;
     std::string prePlain;
@@ -253,7 +251,6 @@ struct TabState {
     bool bookMetricsBodyFont = false;
     bool bookMetricsBodyFamily = false;
     bool bookMetricsEnableJS = false;
-    std::string bookMetricsMath;
     bool bookMetricsCont = false;
     std::string bookMetricsLoadedFile;
     float offset_x_doc = 0.0f;
@@ -395,9 +392,6 @@ struct PlContext {
 };
 struct PrepConfig {
     bool enable_js = false;
-    bool math_static = false;
-    bool math_live = false;   // live：按当前主题色现栅格（与 static 共用栅格器）
-    uint32_t math_fg = 0;
     bool svg_raster = false;
     bool continuous_css = false;
     std::string js_hint;
@@ -1459,7 +1453,7 @@ public:
     litehtml::element::ptr create_element(const char* tag, const litehtml::string_map&,
                                           const std::shared_ptr<litehtml::document>& doc) override {
         // 原生 MathML：<math> 交给 el_math（其余标签仍走内置元素）。
-        if (tag && std::strcmp(tag, "math") == 0 && g_cfg.math_render == "native")
+        if (tag && std::strcmp(tag, "math") == 0)
             return std::make_shared<srmath::el_math>(doc);
         return nullptr;
     }

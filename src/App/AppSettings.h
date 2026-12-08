@@ -48,12 +48,8 @@ struct LegacySettingsV1 {
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
     bool enableJS = false;   // 默认禁用 JS
-    // 公式渲染：native=原生 el_math 排版（默认，随字号/主题/可选中）；
-    // static=自有子集栅格化为位图；live=KaTeX HTML 实时排版（遗留路径，当前未通）。
-    std::string math_render = "native";
-    // 旧版本默认 static，设置文件会持久化该值；此标记保证升级后首次加载把
-    // 未主动改过的 static 迁移到 native（用户之后在偏好里切回不受影响）。
-    bool math_native_default = false;
+    // 公式渲染固定走原生 el_math（可选中/随字号与主题）；旧 math_render 键仅
+    // 兼容读取后忽略，settings.toml 保存时不再写回。
     bool enableEPUBFonts = true;
     bool enableGlobalCSS = true;
     bool enableScrollAnimation = false;
@@ -163,10 +159,6 @@ struct AppSettings {
     std::string custom_fg;      // 自定义前景（正文/主文字）色
     std::string custom_accent;  // 自定义强调色
 
-    // F14：每日/每周阅读目标（秒；0 = 未设置/关闭），[goals] 段持久化。
-    int goal_daily_sec = 0;
-    int goal_weekly_sec = 0;
-
     // F12：最近打开 MRU（[mru] 段，按最近在前；容量 mru_max 条）。
     std::vector<std::string> mru;
     int mru_max = 10;
@@ -248,4 +240,8 @@ struct AppSettings {
 // 字体缓存、logs/crashes、无头验证钩子等一切数据落盘；settings.toml 本身仍固定
 // 在 plat::config_dir()（data_dir 设置需要它承载，不能自举到自定义目录）。
 std::string effective_data_dir(const AppSettings& s, bool* fellBack = nullptr);
+
+// settings.toml 的绝对 UTF-8 路径（固定落在 plat::config_dir()，与 SR_SETTINGS_DIR
+// 沙盒一致）。供「高级设置」菜单用系统默认编辑器直接打开。
+std::string settings_file_path();
 

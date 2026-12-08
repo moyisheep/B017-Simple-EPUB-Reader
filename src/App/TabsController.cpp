@@ -310,9 +310,7 @@ static void tab_state_release_full(TabState& ts) {
     ts.preSpine = -1;
     ts.preFp = 0;
     ts.preEnableJS = false;
-    ts.preMath = false;
     ts.preCont = false;
-    ts.preFg = 0;
     ts.preRaw.clear();
     ts.preHtml.clear();
     ts.prePlain.clear();
@@ -326,7 +324,6 @@ static void tab_state_release_full(TabState& ts) {
     ts.bookMetricsBodyFont = false;
     ts.bookMetricsBodyFamily = false;
     ts.bookMetricsEnableJS = false;
-    ts.bookMetricsMath.clear();
     ts.bookMetricsCont = false;
     ts.bookMetricsLoadedFile.clear();
     // 4) 文档派生缓存：查找/选区/基帧/hover/zone/图片，全部指向已释放文档。

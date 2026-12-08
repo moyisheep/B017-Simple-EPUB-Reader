@@ -57,17 +57,6 @@ target_include_directories(test_stats_markdown PRIVATE
 target_compile_features(test_stats_markdown PRIVATE cxx_std_17)
 add_test(NAME stats_markdown COMMAND test_stats_markdown)
 
-# F14：每日/每周阅读目标模型（纯内存，无 wx/sqlite）。
-add_executable(test_reading_goals
-    src/Tests/test_reading_goals.cpp
-    src/App/ReadingGoals.cpp
-)
-target_include_directories(test_reading_goals PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-)
-target_compile_features(test_reading_goals PRIVATE cxx_std_17)
-add_test(NAME reading_goals COMMAND test_reading_goals)
-
 # F14：章节时长聚合（纯聚合 + 只读 sqlite 容错；链接 recorder 取 sqlite 头/库）。
 add_executable(test_chapter_stats
     src/Tests/test_chapter_stats.cpp

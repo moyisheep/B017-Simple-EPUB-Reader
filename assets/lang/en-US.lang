@@ -25,6 +25,7 @@ menu.file.exit|E&xit
 menu.file.about|&About SimpleReader
 menu.settings|&Settings
 menu.settings.preferences|&Preferences...	Ctrl+,
+menu.settings.advanced|Advanced settings (edit settings.toml)…
 menu.settings.epub_fonts|Load EPUB Embedded Fonts
 menu.settings.scroll_animation|Enable Scroll Animation
 menu.settings.language|&Language
@@ -126,6 +127,7 @@ dlg.prefs.indent|First-line indent (em)
 dlg.prefs.width_mode|Page width
 dlg.prefs.width_mode_follow|Follow window
 dlg.prefs.width_mode_fixed|Fixed width
+dlg.prefs.doc_width|Content width (px)
 dlg.prefs.justify|Justify text
 dlg.prefs.override_size|Override body font size (ignore book CSS)
 dlg.prefs.override_font|Override body font family (ignore book CSS)
@@ -364,10 +366,6 @@ dlg.prefs.bg_mode_stretch|Stretch
 dlg.prefs.bg_mode_center|Center
 dlg.prefs.bg_dim|Dim level
 dlg.prefs.bg_hint|Dim the image so text stays readable; leave the path empty for no background image; night mode darkens it further
-dlg.prefs.math_render|Math rendering
-dlg.prefs.math_render_live|Live raster (current theme colour)
-dlg.prefs.math_render_static|MathML to SVG (static)
-dlg.prefs.math_render_native|Native elements (selectable, font-scaled)
 
 # ---------- S-1 stage 1: multi-tab tab bar ----------
 tab.untitled|Untitled
@@ -391,6 +389,8 @@ dlg.prefs.section.theme|Theme
 dlg.prefs.section.background|Background Image
 dlg.prefs.section.math|Math
 dlg.prefs.section.content|Content Loading
+dlg.prefs.section.autoscroll|Auto-scroll
+dlg.prefs.section.interact|Interaction & hints
 dlg.prefs.enable_css|Load EPUB book CSS
 dlg.prefs.enable_js|Run EPUB book scripts (JS)
 dlg.prefs.enable_global_css|Load global custom CSS
@@ -590,16 +590,11 @@ assoc.save_ps1|Save PowerShell Script
 assoc.save_reg|Save .reg File
 assoc.title|File Association
 dlg.prefs.tooltip_ctrl|Hold Ctrl to show hover tooltips
-goals.button|Reading Goals…
-goals.daily|Daily goal
-goals.hint|Goals drive the progress bars and completion toasts in Stats; set 0 to disable a goal.
-goals.met|Achieved
-goals.panel.title|Reading Goals
-goals.saved|Reading goals saved
-goals.title|Reading Goals
-goals.toast.daily|Daily reading goal achieved!
-goals.toast.weekly|Weekly reading goal achieved!
-goals.weekly|Weekly goal
+dlg.prefs.hover_preview|Hover preview (Ctrl+hover shows popup)
+dlg.prefs.tooltip_delay|Tooltip delay (ms)
+dlg.prefs.mru_max|Recent books limit
+dlg.prefs.autoscroll_speed|Scroll speed (px/s, 0 = off)
+dlg.prefs.advanced_fail|Could not open settings.toml with the default editor
 home.recent.empty|(No recent books)
 home.stat.month|This Month
 home.stat.today|Today
@@ -635,9 +630,6 @@ theme.mode|Theme mode
 theme.mode.custom|Custom colors
 theme.mode.manual|Manual preset
 theme.mode.system|Follow system light/dark
-goals.unit.day|d
-goals.unit.hour|h
-goals.unit.minute|min
 assoc.ps1.title|SimpleReader file association script (F12)
 assoc.ps1.hint|Writes HKCU only (no admin required); run it in PowerShell:
 assoc.ps1.done|SimpleReader file associations registered

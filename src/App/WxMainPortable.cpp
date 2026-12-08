@@ -87,6 +87,7 @@ enum {
     IDM_PORT_FIND_FULL = 19015,
     IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
     IDM_PORT_BOOKINFO = 19017, // HtmlWindow 展示页：书籍特性（工具菜单）
+    IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 settings.toml
     // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
     IDM_RECENT_BASE = 19500,
     IDM_RECENT_MAX  = 19599,
@@ -706,6 +707,7 @@ private:
 
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
+        menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
         menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
         // B5：主题预设 / 语言子菜单（由视图迁入）。
         auto* menuTheme = new wxMenu();
@@ -878,6 +880,7 @@ private:
             case IDM_PORT_IMAGE:  ui_portable::show_image_dialog(); return;
             case IDM_PORT_SHOT:   ui_portable::screenshot_to_file(); return;
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
+            case IDM_PORT_ADVANCED: ui_portable::open_advanced_settings(); return;
             case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
             case IDM_PORT_ABOUT:  ui_portable::show_about_page();   return;

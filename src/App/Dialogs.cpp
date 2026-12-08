@@ -4,7 +4,6 @@
 #include "HostImageUtil.h"
 #include "HtmlPanelWx.h"             // HtmlWindow 展示页：统计「大数字 + 列表」HTML 视图
 #include "../Book/StatsMarkdown.h"   // F13：统计 Markdown 导出
-#include "../App/ReadingGoals.h"    // F14：阅读目标进度模型
 #include "../Book/ChapterStats.h"   // F14：章节时长聚合只读查询
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
 #include "../Core/SystemAppearance.h" // F7：跟随系统深浅色只读探测
@@ -13,6 +12,7 @@
 #include "../App/MruStore.h"      // F12：MRU 规则（导入后可登记）
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -393,6 +393,14 @@ void show_preferences_dialog(int initialPage)
                                     2, widthModes);
     widthMode->SetSelection(g_cfg.width_mode == 0 ? 0 : 1);
     add_row(gRead, mk_label(cardType, "dlg.prefs.width_mode"), widthMode);
+
+    // 版心宽度（固定宽度模式生效；跟随窗口时置灰，仅显示记忆值）。
+    auto* spinDocW = new wxSpinCtrl(cardType, wxID_ANY, std::to_string(g_cfg.document_width),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 300, 2000, g_cfg.document_width);
+    add_row(gRead, mk_label(cardType, "dlg.prefs.doc_width"), spinDocW);
+    auto syncDocW = [spinDocW, widthMode] { spinDocW->Enable(widthMode->GetSelection() == 1); };
+    widthMode->Bind(wxEVT_CHOICE, [syncDocW](wxCommandEvent&) { syncDocW(); });
+    syncDocW();
     readBox->Add(cardType, 1, wxALL | wxEXPAND, kGap);
 
     auto* cardFont = new wxPanel(pageReading, wxID_ANY);
@@ -443,6 +451,21 @@ void show_preferences_dialog(int initialPage)
     gDefaultRead->Add(mk_hint(cardDefaultRead, "dlg.prefs.default_reading_hint"),
                       0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
     readBox->Add(cardDefaultRead, 1, wxALL | wxEXPAND, kGap);
+
+    // 自动滚屏速度（0 = 关闭；菜单开关仍可一键启停，此处补速度入口）。
+    wxFlexGridSizer* gAutoScroll = nullptr;
+    auto* cardAutoScroll = mk_card(pageReading, "dlg.prefs.section.autoscroll", gAutoScroll);
+    auto* spinAutoScroll = new wxSpinCtrl(cardAutoScroll, wxID_ANY,
+        std::to_string(g_cfg.autoscroll_px),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 3000, g_cfg.autoscroll_px);
+    // 标签含「0 = 关闭」说明，超过固定标签列宽时折行而不是截断。
+    auto* lblAutoScroll = new wxStaticText(cardAutoScroll, wxID_ANY,
+        tr_label("dlg.prefs.autoscroll_speed"));
+    lblAutoScroll->SetForegroundColour(rgba8(pt.text_primary));
+    lblAutoScroll->SetMinSize(wxSize(kLabelW, -1));
+    lblAutoScroll->Wrap(kLabelW - 4);
+    add_row(gAutoScroll, lblAutoScroll, spinAutoScroll);
+    readBox->Add(cardAutoScroll, 1, wxALL | wxEXPAND, kGap);
     pageReading->SetSizer(readBox);
     setup_scroll(pageReading);
 
@@ -568,20 +591,20 @@ void show_preferences_dialog(int initialPage)
         mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
     appBox->Add(cardBg, 1, wxALL | wxEXPAND, kGap);
 
-    // 数学公式渲染卡片：live=按当前主题前景实时栅格（无需 KaTeX/JS 运行时）；static=
-    // 预处理阶段栅格缓存；native=原生 MathElement（可选中/随字号缩放）。
-    // 三者均可用，切换后随保存重排当前页。
-    wxFlexGridSizer* gMath = nullptr;
-    auto* cardMath = mk_card(pageAppearance, "dlg.prefs.section.math", gMath);
-    const wxString mathModes[3] = {
-        tr_label("dlg.prefs.math_render_live"),
-        tr_label("dlg.prefs.math_render_static"),
-        tr_label("dlg.prefs.math_render_native") };
-    auto* mathRender = new wxChoice(cardMath, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, mathModes);
-    mathRender->SetSelection(g_cfg.math_render == "live" ? 0
-                             : (g_cfg.math_render == "native" ? 2 : 1));
-    add_row(gMath, mk_label(cardMath, "dlg.prefs.math_render"), mathRender);
-    appBox->Add(cardMath, 1, wxALL | wxEXPAND, kGap);
+    // 交互卡片：悬停预览开关与悬浮提示延迟（此前仅命令面可达）。
+    // 勾选行插在网格之前：网格带伸展比例，追加在外侧会被挤到卡片底部。
+    wxFlexGridSizer* gInteract = nullptr;
+    auto* cardInteract = mk_card(pageAppearance, "dlg.prefs.section.interact", gInteract);
+    auto* chkHover = new wxCheckBox(cardInteract, wxID_ANY, tr_label("dlg.prefs.hover_preview"));
+    chkHover->SetValue(g_cfg.enableHoverPreview);
+    chkHover->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardInteract->GetSizer())->Insert(
+        2, chkHover, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* spinTooltipDelay = new wxSpinCtrl(cardInteract, wxID_ANY,
+        std::to_string(g_cfg.tooltip_delay_ms),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 2000, g_cfg.tooltip_delay_ms);
+    add_row(gInteract, mk_label(cardInteract, "dlg.prefs.tooltip_delay"), spinTooltipDelay);
+    appBox->Add(cardInteract, 1, wxALL | wxEXPAND, kGap);
 
     // 内容加载卡片：书内 CSS/JS/全局 CSS/包内字体四开关（持久化键早已存在，
     // 此前仅 Cmd::Toggle* 命令面可达、无 UI；此处补齐偏好设置入口）。
@@ -643,6 +666,10 @@ void show_preferences_dialog(int initialPage)
     chkRemember->SetValue(g_cfg.remember_last_file);
     chkRemember->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    // 最近书目容量（MRU 菜单与首页最近列表共用的裁剪上限）。
+    auto* spinMruMax = new wxSpinCtrl(cardData, wxID_ANY, std::to_string(g_cfg.mru_max),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 30, g_cfg.mru_max);
+    add_row(gData, mk_label(cardData, "dlg.prefs.mru_max"), spinMruMax);
     // F12：文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
     // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
@@ -807,6 +834,10 @@ void show_preferences_dialog(int initialPage)
         g_cfg.statusbar_items[kStatusItemKeys[i]] = chkStatusItems[i]->GetValue() ? 1 : 0;
     g_cfg.restore_last_tabs = chkRestore->GetValue();
     g_cfg.remember_last_file = chkRemember->GetValue();
+    // 最近书目容量：缩小后立即裁剪已存列表（MRU 菜单/首页同源）。
+    g_cfg.mru_max = spinMruMax->GetValue();
+    if (g_cfg.mru.size() > static_cast<size_t>(g_cfg.mru_max))
+        g_cfg.mru.resize(static_cast<size_t>(g_cfg.mru_max));
     // P1：默认阅读模式（初始值来源；不影响当前会话的布局/连续显示状态）。
     g_cfg.default_layout_mode = choiceDefaultLayout->GetSelection();
     g_cfg.default_continuous = chkDefaultContinuous->GetValue();
@@ -815,9 +846,14 @@ void show_preferences_dialog(int initialPage)
     g_cfg.bg_image_path = std::string(bgPicker->GetPath().utf8_str());
     g_cfg.bg_image_mode = bgMode->GetSelection();
     g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
-    g_cfg.math_render = mathRender->GetSelection() == 0 ? "live"
-                       : (mathRender->GetSelection() == 2 ? "native" : "static");
     g_cfg.width_mode = widthMode->GetSelection() == 0 ? 0 : 1;
+    g_cfg.document_width = spinDocW->GetValue();
+    // 交互：悬停预览与悬浮提示延迟（读 g_cfg 的消费点即时生效）。
+    g_cfg.enableHoverPreview = chkHover->GetValue();
+    g_cfg.tooltip_delay_ms = spinTooltipDelay->GetValue();
+    // 自动滚屏速度（0=关闭；运行态定时器按新速度立即重同步）。
+    g_cfg.autoscroll_px = spinAutoScroll->GetValue();
+    autoscroll_sync();
     // 内容加载四开关（随下方 render_current_chapter 重排生效）。
     g_cfg.enableCSS = chkCss->GetValue();
     g_cfg.enableJS = chkJs->GetValue();
@@ -858,6 +894,19 @@ void show_preferences_dialog(int initialPage)
 
     // N1：通知壳层按新主题同步 wx 应用外观（标题栏/菜单栏/对话框等 wx 自带控件）。
     if (g_host.themeChanged) g_host.themeChanged();
+}
+
+// 高级设置：settings.toml 交给系统默认关联程序（编辑器）打开，便于直接改全部键。
+// 文件不存在时先按当前 g_cfg 落一份，避免落到空文件或编辑器新建。
+void open_advanced_settings()
+{
+    const std::string path = settings_file_path();
+    std::error_code ec;
+    if (!std::filesystem::exists(plat::fs_path_from_utf8(path), ec)) g_cfg.save_global();
+    if (!wxLaunchDefaultApplication(wxString::FromUTF8(path.c_str()))) {
+        set_status_text(std::string(lang::tr_or(
+            "dlg.prefs.advanced_fail", "无法用系统默认编辑器打开 settings.toml")));
+    }
 }
 
 // ---- moved from wx_portable_host.cpp line 5264 ----
@@ -1097,56 +1146,6 @@ void export_stats_markdown(const StatsData& data)
     }
 }
 
-// F14：每日/每周阅读目标设置对话框（秒持久化到 settings.toml [goals]）。
-void show_goals_dialog()
-{
-    const theme::ThemeTokens& tt = theme::current();
-    wxDialog dlg(parent_frame(), wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("goals.title", "阅读目标")).c_str()),
-        wxDefaultPosition, wxSize(480, -1));
-    dlg.SetBackgroundColour(rgba8(tt.window_bg));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-
-    auto* grid = new wxFlexGridSizer(2, 12, 12);
-    grid->AddGrowableCol(1, 1);
-    auto mk_label = [&](const char* key, const char* fb) {
-        auto* st = new wxStaticText(&dlg, wxID_ANY,
-            wxString::FromUTF8(std::string(lang::tr_or(key, fb)).c_str()));
-        st->SetForegroundColour(rgba8(tt.text_primary));
-        return st;
-    };
-
-    const int dailyMin = g_cfg.goal_daily_sec / 60;
-    const int weeklyHour = g_cfg.goal_weekly_sec / 3600;
-    auto* spinDaily = new wxSpinCtrl(&dlg, wxID_ANY, std::to_string(dailyMin),
-        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 1440, dailyMin);
-    auto* spinWeekly = new wxSpinCtrl(&dlg, wxID_ANY, std::to_string(weeklyHour),
-        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 168, weeklyHour);
-    grid->Add(mk_label("goals.daily", "每日目标（分钟，0 = 关闭）"), 0, wxALIGN_CENTER_VERTICAL);
-    grid->Add(spinDaily, 1, wxEXPAND);
-    grid->Add(mk_label("goals.weekly", "每周目标（小时，0 = 关闭）"), 0, wxALIGN_CENTER_VERTICAL);
-    grid->Add(spinWeekly, 1, wxEXPAND);
-    root->Add(grid, 0, wxALL | wxEXPAND, 12);
-
-    auto* hint = new wxStaticText(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("goals.hint",
-            "目标用于统计面板进度条与达成提示；设为 0 表示关闭该目标。")).c_str()));
-    hint->SetForegroundColour(rgba8(tt.text_secondary));
-    hint->Wrap(440);
-    root->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
-
-    auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
-    root->Add(btns, 0, wxALL | wxEXPAND, 10);
-    dlg.SetSizer(root);
-    dlg.Fit();
-    if (dlg.ShowModal() != wxID_OK) return;
-
-    g_cfg.goal_daily_sec = spinDaily->GetValue() * 60;
-    g_cfg.goal_weekly_sec = spinWeekly->GetValue() * 3600;
-    g_cfg.save_global();
-    set_status_text(std::string(lang::tr_or("goals.saved", "阅读目标已保存")));
-}
-
 // ---- moved from wx_portable_host.cpp line 5459 ----
 // HtmlWindow 展示区：从 StatsData 生成「大数字 + 列表」HTML 片段。
 // 纪律：用户数据（书名/作者）与译文一律 escape_html；数字为内部统计值。
@@ -1294,54 +1293,6 @@ void show_stats_dialog(int initialPage)
         wxString::FromUTF8(stats_fmt_duration(data.longestSessionSec).c_str())));
     v1->Add(cardGrid, 0, wxALL | wxEXPAND, kGap);
 
-    // F14：每日/每周阅读目标进度（设置了任一目标才显示）。
-    if (g_cfg.goal_daily_sec > 0 || g_cfg.goal_weekly_sec > 0) {
-        const reading_goals::GoalProgress gp = reading_goals::evaluate(
-            data.todaySec, data.weekTotalSec,
-            reading_goals::GoalSettings{g_cfg.goal_daily_sec, g_cfg.goal_weekly_sec});
-        auto* goalBox = mk_group(p1,
-            wxString::FromUTF8(std::string(lang::tr_or("goals.panel.title", "阅读目标")).c_str()));
-        auto* goalGrid = new wxFlexGridSizer(2, kPad, kPad - 4);
-        goalGrid->AddGrowableCol(1, 1);
-        // 目标时长文案：模型给天/时/分分解，单位走 lang（模型层保持语言无关）。
-        auto goal_text = [](int sec) {
-            const reading_goals::GoalSpan sp = reading_goals::decompose_goal(sec);
-            auto u = [](const char* k, const char* fb) { return std::string(lang::tr_or(k, fb)); };
-            if (sp.days > 0)
-                return std::to_string(sp.days) + " " + u("goals.unit.day", "天") + " " +
-                       std::to_string(sp.hours) + " " + u("goals.unit.hour", "小时");
-            if (sp.hours > 0)
-                return std::to_string(sp.hours) + " " + u("goals.unit.hour", "小时") + " " +
-                       std::to_string(sp.minutes) + " " + u("goals.unit.minute", "分钟");
-            return std::to_string(sp.minutes) + " " + u("goals.unit.minute", "分钟");
-        };
-        auto add_goal_row = [&](const wxString& label, int pct, bool met, int goalSec) {
-            auto* lab = new wxStaticText(p1, wxID_ANY, label);
-            lab->SetForegroundColour(rgba8(tt.text_primary));
-            auto* row = new wxBoxSizer(wxHORIZONTAL);
-            auto* gauge = new wxGauge(p1, wxID_ANY, 100, wxDefaultPosition, wxSize(300, 4));   // 4px 细条进度
-            gauge->SetValue(std::clamp(pct, 0, 100));
-            std::string valTxt = reading_goals::pct_text(pct);
-            valTxt += "  ";
-            valTxt += met ? std::string(lang::tr_or("goals.met", "已达成"))
-                          : goal_text(goalSec);
-            auto* val = new wxStaticText(p1, wxID_ANY, wxString::FromUTF8(valTxt));
-            val->SetForegroundColour(rgba8(met ? tt.text_primary : tt.text_secondary));
-            row->Add(gauge, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, kPad - 4);
-            row->Add(val, 0, wxALIGN_CENTER_VERTICAL);
-            goalGrid->Add(lab, 0, wxALIGN_CENTER_VERTICAL);
-            goalGrid->Add(row, 1, wxEXPAND);
-        };
-        if (g_cfg.goal_daily_sec > 0)
-            add_goal_row(wxString::FromUTF8(std::string(lang::tr_or("goals.daily", "每日目标")).c_str()),
-                         gp.dailyPct, gp.dailyMet, g_cfg.goal_daily_sec);
-        if (g_cfg.goal_weekly_sec > 0)
-            add_goal_row(wxString::FromUTF8(std::string(lang::tr_or("goals.weekly", "每周目标")).c_str()),
-                         gp.weeklyPct, gp.weeklyMet, g_cfg.goal_weekly_sec);
-        goalBox->Add(goalGrid, 0, wxALL | wxEXPAND, kPad);
-        v1->Add(goalBox, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kGap);
-    }
-
     auto* chart = new StatsChartPanel(p1);
     chart->SetData(&data);
     chart->SetMinSize(wxSize(680, 180));
@@ -1471,11 +1422,6 @@ void show_stats_dialog(int initialPage)
 
     root->Add(nb, 1, wxALL | wxEXPAND, kGap);
 
-    // F14：阅读目标设置入口（与 CSV/MD 导出并列）。
-    auto* btnGoals = new wxButton(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("goals.button", "阅读目标…")).c_str()));
-    btnGoals->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { show_goals_dialog(); });
-
     // CSV / Markdown 导出按钮与 OK 并列（F13：MD 表格化统计）。
     auto* btnCsv = new wxButton(&dlg, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr("stats.export.csv")).c_str()));
@@ -1487,8 +1433,7 @@ void show_stats_dialog(int initialPage)
 
     auto* btns = dlg.CreateButtonSizer(wxOK);
     auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-    btnRow->Add(btnGoals, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
-    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, kPad - 4);
+    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
     btnRow->Add(btnMd, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, kPad - 4);
     btnRow->AddStretchSpacer(1);
     btnRow->Add(btns, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL);

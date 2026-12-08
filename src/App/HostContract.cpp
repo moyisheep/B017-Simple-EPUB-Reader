@@ -377,17 +377,9 @@ void render_current_chapter() {
     // B-P1-3：预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关（JS、
     // Math 栅格前景色）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
     // html_to_plain / JS / Math / SVG / media 整条重链（连带 L10 plain 缓存复用）。
-    // live/static 都在预处理阶段栅格化（native 走 el_math 原生元素）；两者以
-    // preMath 布尔区分缓存身份，切换模式即失效重排。
-    const bool preMathEnabled = (g_host.active->book != nullptr) &&
-                                g_cfg.math_render != "native";
-    uint32_t preFg = 0;
-    if (preMathEnabled) {
-        const auto tok = theme::current();
-        const auto& tc = tok.text_primary;
-        preFg = (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |
-                (uint32_t(tc.g) << 8) | uint32_t(tc.b);
-    }
+    // 预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关（JS、
+    // 连续样式）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
+    // html_to_plain / JS / SVG / media 整条重链（连带 L10 plain 缓存复用）。
     const uint64_t preFp = fnv1a64(html);
     const bool preContNow = continuous_active() && continuous_handoff_eligible();
     const bool preHit =
@@ -396,9 +388,7 @@ void render_current_chapter() {
         g_host.active->preSpine == g_host.active->cur_spine &&
         g_host.active->preFp == preFp &&
         g_host.active->preEnableJS == g_cfg.enableJS &&
-        g_host.active->preMath == preMathEnabled &&
         g_host.active->preCont == preContNow &&
-        g_host.active->preFg == preFg &&
         g_host.active->preRaw == html;
     if (preHit) {
         html = g_host.active->preHtml;
@@ -417,9 +407,7 @@ void render_current_chapter() {
             g_host.active->preSpine = g_host.active->cur_spine;
             g_host.active->preFp = preFp;
             g_host.active->preEnableJS = g_cfg.enableJS;
-            g_host.active->preMath = preMathEnabled;
             g_host.active->preCont = preContNow;
-            g_host.active->preFg = preFg;
             g_host.active->preRaw = rawHtml;
             g_host.active->preHtml = html;
             g_host.active->prePlain = g_host.active->chapterPlain;
@@ -2312,7 +2300,6 @@ static bool book_metrics_key_current(int layoutW) {
            g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
            g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
            g_host.active->bookMetricsEnableJS == g_cfg.enableJS &&
-           g_host.active->bookMetricsMath == g_cfg.math_render &&
            g_host.active->bookMetricsCont == continuous_active();
 }
 
@@ -2324,7 +2311,6 @@ static void book_metrics_store_key(int layoutW) {
     g_host.active->bookMetricsBodyFont = g_cfg.body_font_override;
     g_host.active->bookMetricsBodyFamily = g_cfg.body_font_family_override;
     g_host.active->bookMetricsEnableJS = g_cfg.enableJS;
-    g_host.active->bookMetricsMath = g_cfg.math_render;
     g_host.active->bookMetricsCont = continuous_active();
 }
 
@@ -2382,7 +2368,7 @@ uint64_t metrics_typography_hash(int layoutW) {
                     std::to_string(layoutW) + "|" + g_cfg.font_name + "|" +
                     (g_cfg.body_font_override ? "1" : "0") +
                     (g_cfg.body_font_family_override ? "1" : "0") +
-                    (g_cfg.enableJS ? "1" : "0") + "|" + g_cfg.math_render + "|" +
+                    (g_cfg.enableJS ? "1" : "0") + "|" +
                     std::to_string(g_cfg.paragraph_spacing_px) + "|" +
                     std::to_string(static_cast<int>(g_cfg.first_line_indent_em * 100.0f + 0.5f)) + "|" +
                     (g_cfg.text_align_justify ? "1" : "0") + "|" +
@@ -2498,7 +2484,6 @@ void book_metrics_reset_for_book(const Book* book,
     g_host.active->bookMetricsBodyFont = false;
     g_host.active->bookMetricsBodyFamily = false;
     g_host.active->bookMetricsEnableJS = false;
-    g_host.active->bookMetricsMath.clear();
     g_host.active->bookMetricsCont = false;
     g_host.active->bookMetricsLoadedFile.clear();
 }
@@ -2858,23 +2843,13 @@ struct PrepChapterEntry {
 std::unordered_map<int, PrepChapterEntry> gPrepChapters;
 const Book* gPrepBook = nullptr;
 bool gPrepCont = false;
-uint32_t gPrepFg = 0;
-
-uint32_t prep_foreground_key() {
-    if (g_cfg.math_render == "native") return 0;   // 原生元素颜色随主题绘制时取
-    const auto& tc = theme::current().text_primary;
-    return (uint32_t(tc.a) << 24) | (uint32_t(tc.r) << 16) |
-           (uint32_t(tc.g) << 8) | uint32_t(tc.b);
-}
 
 void prep_cache_sync_key() {
     const bool cont = continuous_active();
-    const uint32_t fg = prep_foreground_key();
-    if (gPrepBook != g_host.active->book.get() || gPrepCont != cont || gPrepFg != fg) {
+    if (gPrepBook != g_host.active->book.get() || gPrepCont != cont) {
         gPrepChapters.clear();
         gPrepBook = g_host.active->book.get();
         gPrepCont = cont;
-        gPrepFg = fg;
     }
 }
 

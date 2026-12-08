@@ -201,13 +201,12 @@ namespace {
         view.insert_or_assign("page_preset", s.page_preset);
         view.insert_or_assign("enable_css", s.enableCSS ? 1 : 0);
         view.insert_or_assign("enable_js", s.enableJS ? 1 : 0);
-        view.insert_or_assign("math_render", s.math_render);
-        view.insert_or_assign("math_native_default", s.math_native_default ? 1 : 0);
         view.insert_or_assign("enable_epub_fonts", s.enableEPUBFonts ? 1 : 0);
         view.insert_or_assign("enable_global_css", s.enableGlobalCSS ? 1 : 0);
         view.insert_or_assign("enable_scroll_animation", s.enableScrollAnimation ? 1 : 0);
         view.insert_or_assign("enable_hover_preview", s.enableHoverPreview ? 1 : 0);
         view.insert_or_assign("tooltip_ctrl_hover", s.tooltipCtrlHover ? 1 : 0);
+        view.insert_or_assign("tooltip_delay_ms", s.tooltip_delay_ms);
         view.insert_or_assign("enable_click_preview", s.enableClickPreview ? 1 : 0);
         view.insert_or_assign("enable_custom_font", s.enableCustomFont ? 1 : 0);
         view.insert_or_assign("enable_font_realtime_preview", s.enableFontRealtimePreview ? 1 : 0);
@@ -271,16 +270,11 @@ namespace {
         theme.insert_or_assign("custom_accent", s.custom_accent);
         doc.insert_or_assign("theme", std::move(theme));
 
-        // F14：阅读目标（秒；0=关闭）
-        toml::table goals;
-        goals.insert_or_assign("daily_sec", s.goal_daily_sec);
-        goals.insert_or_assign("weekly_sec", s.goal_weekly_sec);
-        doc.insert_or_assign("goals", std::move(goals));
-
         // F12：最近打开 MRU（最近在前；去重保序）。
         toml::array mruArray;
         for (const auto& p : s.mru) mruArray.emplace_back(p);
         doc.insert_or_assign("mru", std::move(mruArray));
+        doc.insert_or_assign("mru_max", s.mru_max);
 
         toml::table statusbar;
         for (const char* k : kStatusKeys) {
@@ -336,19 +330,12 @@ namespace {
         s.page_preset = view["page_preset"].value_or<int>(0);
         s.enableCSS                 = view["enable_css"].value_or<int>(1) != 0;
         s.enableJS                  = view["enable_js"].value_or<int>(0) != 0;
-        s.math_render                = view["math_render"].value_or<std::string>("native");
-        s.math_native_default        = view["math_native_default"].value_or<int>(0) != 0;
-        if (!s.math_native_default) {
-            // 一次性迁移：旧默认 static（位图）→ native（可选中的原生排版）；
-            // 用户此后再选 static 由标记挡住，不会被反复覆盖。
-            if (s.math_render == "static") s.math_render = "native";
-            s.math_native_default = true;
-        }
         s.enableEPUBFonts           = view["enable_epub_fonts"].value_or<int>(1) != 0;
         s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
         s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(0) != 0;
         s.enableHoverPreview        = view["enable_hover_preview"].value_or<int>(1) != 0;
         s.tooltipCtrlHover          = view["tooltip_ctrl_hover"].value_or<int>(1) != 0;
+        s.tooltip_delay_ms          = std::clamp(view["tooltip_delay_ms"].value_or<int>(300), 0, 2000);
         s.enableClickPreview        = view["enable_click_preview"].value_or<int>(1) != 0;
         s.enableCustomFont          = view["enable_custom_font"].value_or<int>(0) != 0;
         s.enableFontRealtimePreview = view["enable_font_realtime_preview"].value_or<int>(1) != 0;
@@ -404,17 +391,13 @@ namespace {
         s.custom_fg = theme["custom_fg"].value_or<std::string>("");
         s.custom_accent = theme["custom_accent"].value_or<std::string>("");
 
-        // F14：阅读目标（缺省 0 = 关闭；钳制非负）
-        const auto goals = doc["goals"];
-        s.goal_daily_sec = std::max(0, goals["daily_sec"].value_or<int>(0));
-        s.goal_weekly_sec = std::max(0, goals["weekly_sec"].value_or<int>(0));
-
         // F12：MRU 数组（去空、保序；容量在 mru_store 层裁剪）。
         s.mru.clear();
         if (const auto* arr = doc["mru"].as_array())
             for (const auto& e : *arr) {
                 if (auto v = e.value<std::string>(); v && !v->empty()) s.mru.push_back(*v);
             }
+        s.mru_max = std::clamp(doc["mru_max"].value_or<int>(10), 1, 30);
 
         const auto statusbar = doc["statusbar"];
         s.statusbar_items.clear();
@@ -647,4 +630,9 @@ std::string effective_data_dir(const AppSettings& s, bool* fellBack)
 
     // 3) 默认：与 settings.toml 同目录——配置与数据统一存放
     return plat::config_dir();
+}
+
+std::string settings_file_path()
+{
+    return settings_dir8() + "settings.toml";
 }

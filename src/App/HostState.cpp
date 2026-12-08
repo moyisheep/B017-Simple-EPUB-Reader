@@ -2,8 +2,6 @@
 #include "HostInternal.h"
 #include <cctype>
 
-#include "../Book/ChapterStats.h"   // F14：今日/本周时长只读汇总
-#include "../App/ReadingGoals.h"   // F14：目标跨阈值边沿检测
 #include "../App/MruStore.h"       // F12：最近打开 MRU（见 on_record_tick）
 #include "../Core/Theme.h"           // F7：主题 apply
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
@@ -497,30 +495,6 @@ void on_record_tick()
 void on_flush_tick()
 {
     if (g_recorder) g_recorder->flush();
-
-    // F14：阅读目标达成提示。flush 节拍约 30s 一档，只读汇总今日/本周秒数；
-    // 跨阈值时仅在状态栏提示一次（不弹模态打断阅读），统计面板另有进度条/已达成徽标。
-    static int64_t s_lastTodaySec = -1;
-    static int64_t s_lastWeekSec = -1;
-    if (g_cfg.goal_daily_sec > 0 || g_cfg.goal_weekly_sec > 0) {
-        const std::string dir = resolve_data_dir();
-        if (g_cfg.goal_daily_sec > 0) {
-            const int64_t today = chapter_stats::today_seconds(dir);
-            if (s_lastTodaySec >= 0 &&
-                reading_goals::crossed_daily(s_lastTodaySec, today, g_cfg.goal_daily_sec)) {
-                set_status_text(std::string(lang::tr_or("goals.toast.daily", "恭喜达成今日阅读目标！")));
-            }
-            s_lastTodaySec = today;
-        }
-        if (g_cfg.goal_weekly_sec > 0) {
-            const int64_t week = chapter_stats::week_seconds(dir);
-            if (s_lastWeekSec >= 0 &&
-                reading_goals::crossed_weekly(s_lastWeekSec, week, g_cfg.goal_weekly_sec)) {
-                set_status_text(std::string(lang::tr_or("goals.toast.weekly", "恭喜达成本周阅读目标！")));
-            }
-            s_lastWeekSec = week;
-        }
-    }
 }
 
 } // namespace ui_portable

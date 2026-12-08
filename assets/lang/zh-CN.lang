@@ -23,6 +23,7 @@ menu.file.exit|退出(&X)
 menu.file.about|关于 SimpleReader(&A)
 menu.settings|设置
 menu.settings.preferences|偏好设置(&P)...	Ctrl+,
+menu.settings.advanced|高级设置（编辑 settings.toml）...
 menu.settings.epub_fonts|加载 EPUB 自带字体
 menu.settings.scroll_animation|启用 滚动动画
 menu.settings.language|语言(&L)
@@ -124,6 +125,7 @@ dlg.prefs.indent|首行缩进（em）
 dlg.prefs.width_mode|版心宽度
 dlg.prefs.width_mode_follow|跟随窗口
 dlg.prefs.width_mode_fixed|固定宽度
+dlg.prefs.doc_width|版心宽度（像素）
 dlg.prefs.justify|两端对齐
 dlg.prefs.override_size|正文字号覆盖（忽略书内字号）
 dlg.prefs.override_font|正文字体覆盖（忽略书内字体）
@@ -362,10 +364,6 @@ dlg.prefs.bg_mode_stretch|拉伸
 dlg.prefs.bg_mode_center|居中
 dlg.prefs.bg_dim|压暗程度
 dlg.prefs.bg_hint|压暗用于避免背景图干扰正文阅读；留空路径则不使用背景图；夜间模式会自动再压暗一层
-dlg.prefs.math_render|公式渲染
-dlg.prefs.math_render_live|实时栅格（按当前主题色）
-dlg.prefs.math_render_static|MathML转SVG（静态）
-dlg.prefs.math_render_native|原生元素（可选中/随字号缩放）
 
 # ---------- S-1 阶段 1：多标签标签栏 ----------
 tab.untitled|未命名
@@ -391,6 +389,8 @@ dlg.prefs.section.theme|主题配色
 dlg.prefs.section.background|背景图片
 dlg.prefs.section.math|数学公式
 dlg.prefs.section.content|内容加载
+dlg.prefs.section.autoscroll|自动滚屏
+dlg.prefs.section.interact|交互与提示
 dlg.prefs.enable_css|加载 EPUB 书内 CSS
 dlg.prefs.enable_js|执行 EPUB 书内脚本（JS）
 dlg.prefs.enable_global_css|加载 全局自定义 CSS
@@ -588,16 +588,11 @@ assoc.save_ps1|保存 PowerShell 脚本
 assoc.save_reg|保存 .reg 文件
 assoc.title|文件关联
 dlg.prefs.tooltip_ctrl|悬浮提示需按住 Ctrl 键（悬停时显示）
-goals.button|阅读目标…
-goals.daily|每日目标
-goals.hint|目标用于统计面板进度条与达成提示；设为 0 表示关闭该目标。
-goals.met|已达成
-goals.panel.title|阅读目标
-goals.saved|阅读目标已保存
-goals.title|阅读目标
-goals.toast.daily|恭喜达成今日阅读目标！
-goals.toast.weekly|恭喜达成本周阅读目标！
-goals.weekly|每周目标
+dlg.prefs.hover_preview|悬停预览（Ctrl+悬停显示浮层内容）
+dlg.prefs.tooltip_delay|悬浮提示延迟（毫秒）
+dlg.prefs.mru_max|最近书目条数
+dlg.prefs.autoscroll_speed|滚屏速度（像素/秒，0 = 关闭）
+dlg.prefs.advanced_fail|无法用系统默认编辑器打开 settings.toml
 home.recent.empty|（暂无最近书目）
 home.stat.month|本月
 home.stat.today|今日
@@ -633,9 +628,6 @@ theme.mode|主题模式
 theme.mode.custom|自定义颜色
 theme.mode.manual|手动预设
 theme.mode.system|跟随系统深浅色
-goals.unit.day|天
-goals.unit.hour|小时
-goals.unit.minute|分钟
 assoc.ps1.title|SimpleReader 文件关联注册脚本（F12）
 assoc.ps1.hint|仅写入当前用户 HKCU（免管理员）；请在 PowerShell 中运行：
 assoc.ps1.done|SimpleReader 文件关联已注册
