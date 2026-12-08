@@ -102,6 +102,17 @@ int main() {
         CHECK(bogus.unsupported >= 1);  // 未知标签计数；空元素无文本不崩即可
     }
 
+    // 5c) 选择/复制的文本口径：alt = 子树文本拼接（等同浏览器 textContent），
+    //     字符级选择把公式当原子项，复制内容即 alt。
+    {
+        auto frac = srmath::layout_mathml("<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>");
+        CHECK(frac.ok && frac.alt == "12");
+
+        auto root = srmath::layout_mathml(
+            "<math><msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt></math>");
+        CHECK(root.ok && root.alt == "x+1");
+    }
+
     // 5b) 属性与新增元素：script 缩放 / mathvariant / mspace / mfenced / mover /
     //     mphantom / menclose / mmultiscripts / semantics
     {
@@ -406,6 +417,56 @@ int main() {
         } else {
             std::printf("[SKIP] mathml corpus not found: %s\n", corpusPath.c_str());
         }
+    }
+
+    // 5d) 修复回归：分式基线=分数线；msqrt 多子元素隐式 mrow；文本实体解码；
+    //     可伸展围栏（高行括号放大）。
+    {
+        auto frac = srmath::layout_mathml("<mfrac><mi>a</mi><mi>b</mi></mfrac>");
+        CHECK(frac.ok);
+        CHECK(frac.baseline <= frac.height / 2 + 2);   // 基线在轴线上（上半）
+
+        // 连分式：外层基线不得随嵌套累加（旧实现取分母基线会累加到整塔底部）
+        auto cf = srmath::layout_mathml(
+            "<mfrac><mn>1</mn><mrow><msub><mi>a</mi><mn>1</mn></msub><mo>+</mo>"
+            "<mfrac><mn>1</mn><mrow><msub><mi>a</mi><mn>2</mn></msub><mo>+</mo>"
+            "<mfrac><mn>1</mn><msub><mi>a</mi><mn>3</mn></msub></mfrac>"
+            "</mrow></mfrac></mrow></mfrac>");
+        CHECK(cf.ok);
+        CHECK(cf.baseline < 40);
+        CHECK(cf.height > 90);
+
+        // msqrt：多子元素按隐式 mrow，不得丢 1+x
+        auto sq = srmath::layout_mathml("<msqrt><mn>1</mn><mo>+</mo><mi>x</mi></msqrt>");
+        CHECK(sq.ok);
+        int sqTexts = 0;
+        for (const auto& op : sq.ops) if (op.kind == srmath::OpKind::Text) ++sqTexts;
+        CHECK(sqTexts == 3);
+
+        // 文本实体解码：&lt; → '<'
+        auto ent = srmath::layout_mathml("<mo>&lt;</mo>");
+        CHECK(ent.ok && ent.ops.size() == 1 && ent.ops[0].text == "<");
+
+        // 伸展围栏：含分式的高行内括号字号放大
+        auto st = srmath::layout_mathml(
+            "<mrow><mo>(</mo><mfrac><mi>a</mi><mi>b</mi></mfrac><mo>)</mo></mrow>");
+        CHECK(st.ok);
+        int maxParen = 0;
+        for (const auto& op : st.ops)
+            if (op.kind == srmath::OpKind::Text && (op.text == "(" || op.text == ")"))
+                maxParen = std::max(maxParen, op.size);
+        CHECK(maxParen > 18);
+
+        // stretchy="false" 不放大
+        auto st2 = srmath::layout_mathml(
+            "<mrow><mo stretchy=\"false\">(</mo>"
+            "<mfrac><mi>a</mi><mi>b</mi></mfrac><mo stretchy=\"false\">)</mo></mrow>");
+        CHECK(st2.ok);
+        int maxParen2 = 0;
+        for (const auto& op : st2.ops)
+            if (op.kind == srmath::OpKind::Text && (op.text == "(" || op.text == ")"))
+                maxParen2 = std::max(maxParen2, op.size);
+        CHECK(maxParen2 == 18);
     }
 
     if (g_fail == 0) std::printf("test_math_raster: OK\n");

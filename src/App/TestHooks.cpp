@@ -407,6 +407,34 @@ void poll_test_hooks()
         }
     }
     {
+        // 文本索引取证：dump 扁平章节索引的项表（字节区间 / 类型 / 盒 / 字体 / 文本），
+        // 供字符级选择命中与复制的逐项核对。
+        if (std::filesystem::exists(dir + "sr_test_textindex.txt")) {
+            std::filesystem::remove(dir + "sr_test_textindex.txt", hookEc);
+            ensure_text_index();
+            const ChapterTextIndex& ix = g_host.active->textIndex;
+            std::ofstream f(dir + "sr_textindex_dump.txt", std::ios::binary);
+            if (f) {
+                f << "items=" << ix.item_count() << " bytes=" << ix.text.size()
+                  << " ready=" << (ix.ready ? 1 : 0) << "\n";
+                for (std::size_t i = 0; i < ix.item_count(); ++i) {
+                    const std::uint32_t b0 = ix.item_begin[i], b1 = ix.item_end(i);
+                    f << i << '\t' << b0 << '\t' << b1 << '\t'
+                      << static_cast<int>(ix.item_kind[i]) << '\t'
+                      << ix.bx[i] << '\t' << ix.by[i] << '\t' << ix.bw[i] << '\t' << ix.bh[i]
+                      << '\t' << (ix.item_font[i] ? 1 : 0) << '\t';
+                    for (std::uint32_t k = b0; k < b1; ++k) {
+                        const unsigned char c = static_cast<unsigned char>(ix.text[k]);
+                        if (c == '\n') f << "\\n";
+                        else if (c == '\t') f << "\\t";
+                        else f << static_cast<char>(c);
+                    }
+                    f << '\n';
+                }
+            }
+        }
+    }
+    {
         // L1-b 冒烟钩子：触发复制并把选区文本落盘，供逐字一致断言。
         if (std::filesystem::exists(dir + "sr_test_copy.txt")) {
             std::filesystem::remove(dir + "sr_test_copy.txt", hookEc);

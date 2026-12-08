@@ -214,8 +214,12 @@ void el_math::measure() {
     }
 }
 
-void el_math::compute_styles(bool recursive) {
-    litehtml::html_tag::compute_styles(recursive);
+std::string el_math::selection_text() {
+    measure();
+    return alt_;
+}
+
+void el_math::compute_styles(bool recursive) {    litehtml::html_tag::compute_styles(recursive);
     measured_ = false;
     measure();
 }
@@ -278,34 +282,47 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             layer.repeat = litehtml::background_repeat_no_repeat;
             cont->draw_solid_fill(hdc, layer, color, clip_chain);
         } else if (op.kind == OpKind::Radical) {
-            // 根号：√ 字形按被开方体高度缩放，基线对齐盒底（op.y2）。
-            // 顶线 y = 盒顶（op.y），从 √ 右缘画到盒右端（op.x2）。
-            const int radH = std::max(8, op.y2 - op.y);
-            // √ 高度匹配被开方盒（基线对齐盒底），宽度自然；顶线自布局预留宽右缘起。
-            const int glyphFs = std::max(10, radH);
+            // 根号：√ 钩子字形按头部预留宽限幅（大字号字形会溢出到被开方体上），
+            // 顶部横线覆盖被开方体，竖干补齐字形顶到横线之间的间隙。
+            const int boxH = std::max(8, op.y2 - op.y);
+            const int headW = std::max(10, op.size > 0 ? op.size : boxH);
+            // 钩子字形上限须小于头部预留宽：嵌套根号每层右移 headW-4，
+            // 字形 advance 一旦超过该值就会压到被开方体的首字上。
+            const int glyphFs = std::clamp(boxH, 10, headW * 4 / 5);
             const FontRec f = font_rec(glyphFs, false, false);
-            int glyphW = std::max(8, glyphFs * 2 / 3);
+            int glyphW = std::max(6, glyphFs / 2);
             if (f.h) {
                 const litehtml::position tp(pos.x + op.x, pos.y + op.y2 - f.asc,
                                             litehtml::pixel_t(0),
                                             litehtml::pixel_t(f.asc + f.desc));
                 cont->draw_text(hdc, "\xE2\x88\x9A", f.h, color, tp, clip_chain);
-                glyphW = std::max(glyphW, static_cast<int>(cont->text_width("\xE2\x88\x9A", f.h)));
+                glyphW = std::max(glyphW,
+                                  static_cast<int>(cont->text_width("\xE2\x88\x9A", f.h)));
             }
-            // 顶线自预留宽（op.size，=布局 rw）与字形宽较大者右缘，画到盒右端，
-            // 保证覆盖整个被开方体（不依赖字形测量导致线过短）。
-            const int reserved = std::max(op.size, glyphW);
-            const int x1 = op.x + reserved - 2;
-            const int x2 = std::max(x1 + 1, op.x2);
-            const int lineY = f.h ? (op.y2 - f.asc) : op.y;
-            litehtml::background_layer layer;
-            layer.border_box = litehtml::position(
-                pos.x + x1, pos.y + lineY,
-                litehtml::pixel_t(x2 - x1), litehtml::pixel_t(1));
-            layer.origin_box = layer.border_box;
-            layer.clip_box = layer.border_box;
-            layer.repeat = litehtml::background_repeat_no_repeat;
-            cont->draw_solid_fill(hdc, layer, color, clip_chain);
+            auto fill_h = [&](int x1, int y1, int x2) {
+                litehtml::background_layer layer;
+                layer.border_box = litehtml::position(
+                    pos.x + x1, pos.y + y1, litehtml::pixel_t(std::max(1, x2 - x1)),
+                    litehtml::pixel_t(1));
+                layer.origin_box = layer.border_box;
+                layer.clip_box = layer.border_box;
+                layer.repeat = litehtml::background_repeat_no_repeat;
+                cont->draw_solid_fill(hdc, layer, color, clip_chain);
+            };
+            const int stemX = op.x + std::min(headW - 2, std::max(2, glyphW - 1));
+            const int lineY = op.y + 1;
+            fill_h(stemX, lineY, op.x2);
+            const int glyphTop = op.y2 - (f.h ? f.asc : glyphFs);
+            if (glyphTop > lineY + 2) {
+                litehtml::background_layer layer;
+                layer.border_box = litehtml::position(
+                    pos.x + stemX, pos.y + lineY, litehtml::pixel_t(1),
+                    litehtml::pixel_t(glyphTop - lineY));
+                layer.origin_box = layer.border_box;
+                layer.clip_box = layer.border_box;
+                layer.repeat = litehtml::background_repeat_no_repeat;
+                cont->draw_solid_fill(hdc, layer, color, clip_chain);
+            }
         }
     }
 }

@@ -2,6 +2,7 @@
 #include "MathRasterSkia.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "include/core/SkColor.h"
 #include "../Render/SkiaMetrics.h"
 #include "include/core/SkFont.h"
+#include "include/core/SkFontMetrics.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkRect.h"
@@ -135,13 +137,28 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
                 break;
             }
             case OpKind::Radical: {
-                // √ 字形 + 覆盖被开方体的顶线。
+                // √ 钩子字形 + 竖干 + 覆盖被开方体的顶线（与原生绘制同口径）。
+                const int boxH = std::max(8, op.y2 - op.y);
+                const int headW = std::max(10, op.size > 0 ? op.size : boxH);
+                // 与原生绘制同口径：钩子字形不得吃掉紧邻被开方体的首位。
+                const int glyphFs = std::clamp(boxH, 10, headW * 4 / 5);
                 SkFont font(tfs[0][0]);
-                font.setSize(SkIntToScalar(layout.height * kSS));
-                auto blob = SkTextBlob::MakeFromText("√", 3, font, SkTextEncoding::kUTF8);
-                if (blob) c->drawTextBlob(blob.get(), sx(op.x), sy(op.y2 - 4), text_paint);
+                font.setSize(SkIntToScalar(glyphFs * kSS));
+                auto blob = SkTextBlob::MakeFromText("\xE2\x88\x9A", 3, font,
+                                                     SkTextEncoding::kUTF8);
+                const SkScalar gw = font.measureText("\xE2\x88\x9A", 3, SkTextEncoding::kUTF8);
+                const int glyphW = std::max(6, static_cast<int>(std::ceil(gw / kSS)));
+                if (blob) c->drawTextBlob(blob.get(), sx(op.x), sy(op.y2), text_paint);
+                const int stemX = op.x + std::min(headW - 2, std::max(2, glyphW - 1));
+                const int lineY = op.y + 1;
+                SkFontMetrics fm{};
+                font.getMetrics(&fm);
+                const int ascPx = static_cast<int>(std::ceil(-fm.fAscent / kSS));
                 line_paint.setStrokeWidth(SkIntToScalar(kSS));
-                c->drawLine(sx(op.x + 14), sy(op.y), sx(op.x2), sy(op.y), line_paint);
+                c->drawLine(sx(stemX), sy(lineY), sx(op.x2), sy(lineY), line_paint);
+                const int glyphTop = op.y2 - std::max(2, ascPx);
+                if (glyphTop > lineY + 2)
+                    c->drawLine(sx(stemX), sy(lineY), sx(stemX), sy(glyphTop), line_paint);
                 break;
             }
         }

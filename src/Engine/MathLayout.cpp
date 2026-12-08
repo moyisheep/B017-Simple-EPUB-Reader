@@ -112,6 +112,27 @@ std::string decode_entities(const std::string& s) {
         else if (name == "gt") o.push_back('>');
         else if (name == "quot") o.push_back('"');
         else if (name == "apos") o.push_back('\'');
+        else if (name == "nbsp") append_utf8(o, 0xA0);
+        else if (name == "thinsp") append_utf8(o, 0x2009);
+        else if (name == "minus") append_utf8(o, 0x2212);
+        else if (name == "times") append_utf8(o, 0xD7);
+        else if (name == "divide") append_utf8(o, 0xF7);
+        else if (name == "middot") append_utf8(o, 0xB7);
+        else if (name == "plusmn" || name == "plusminus") append_utf8(o, 0xB1);
+        else if (name == "le" || name == "leq") append_utf8(o, 0x2264);
+        else if (name == "ge" || name == "geq") append_utf8(o, 0x2265);
+        else if (name == "ne" || name == "neq") append_utf8(o, 0x2260);
+        else if (name == "infin") append_utf8(o, 0x221E);
+        else if (name == "sum") append_utf8(o, 0x2211);
+        else if (name == "prod") append_utf8(o, 0x220F);
+        else if (name == "int") append_utf8(o, 0x222B);
+        else if (name == "radic") append_utf8(o, 0x221A);
+        else if (name == "part") append_utf8(o, 0x2202);
+        else if (name == "nabla") append_utf8(o, 0x2207);
+        else if (name == "hellip") append_utf8(o, 0x2026);
+        else if (name == "prime") append_utf8(o, 0x2032);
+        else if (name == "larr") append_utf8(o, 0x2190);
+        else if (name == "rarr") append_utf8(o, 0x2192);
         else if (!name.empty() && name[0] == '#') {
             bool hex = name.size() > 1 && (name[1] == 'x' || name[1] == 'X');
             unsigned long cp = 0;
@@ -213,6 +234,19 @@ std::string clean_ws(const std::string& s) {
             i += 3;
             continue;
         }
+        // U+00A0（&nbsp;）= C2 A0、U+2009（&thinsp;）= E2 80 89：按空白折叠。
+        if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i+1]) == 0xA0) {
+            if (!last_space) { out += ' '; last_space = true; }
+            i += 2;
+            continue;
+        }
+        if (c == 0xE2 && i + 2 < s.size() &&
+            static_cast<unsigned char>(s[i+1]) == 0x80 &&
+            static_cast<unsigned char>(s[i+2]) == 0x89) {
+            if (!last_space) { out += ' '; last_space = true; }
+            i += 3;
+            continue;
+        }
         if (std::isspace(c)) {
             if (!last_space) { out += ' '; last_space = true; }
         } else { out += s[i]; last_space = false; }
@@ -232,7 +266,9 @@ MNode parse_children(const std::string& s, size_t& i, const std::string& close_t
         if (s[i] != '<') {
             size_t j = i;
             while (j < s.size() && s[j] != '<') ++j;
-            std::string t = clean_ws(s.substr(i, j - i));
+            // 文本节点同样需要解实体：&lt;/&gt;/&nbsp;/&#8722; 等在 MathML 正文常见，
+            // 不解会把 "&lt;" 当字面量排版（原生路径序列化时文本已被转义回实体）。
+            std::string t = clean_ws(decode_entities(s.substr(i, j - i)));
             if (!t.empty()) { MNode tx; tx.tag = "#text"; tx.text = t; root.ch.push_back(std::move(tx)); }
             i = j;
             continue;
@@ -285,7 +321,7 @@ std::string attr_val(const MNode& n, const char* name, const std::string& def = 
 
 constexpr int FS_MAIN = 18;
 constexpr int PAD = 6;
-constexpr int GAP = 4;
+constexpr int GAP = 3;
 
 struct Box {
     int w = 0, h = 0, base = 0;
@@ -357,6 +393,19 @@ int parse_len_px(const std::string& raw, int fs, int percent_base, int def) {
 Box layout(const MNode& n, int fs);
 Box layout_seq(const std::vector<MNode>& ch, int fs);
 
+// 默认可伸展的围栏字符（MathML 中 <mo> 的 stretchy 默认 true）。
+bool is_stretch_delim_char(const std::string& t) {
+    static const char* kDelims[] = {
+        "(", ")", "[", "]", "{", "}", "|",
+        "\xE2\x80\x96",                       // ‖ U+2016
+        "\xE2\x9F\xA8", "\xE2\x9F\xA9",       // ⟨ ⟩ U+27E8/9
+        "\xE2\x8C\x88", "\xE2\x8C\x89",       // ⌈ ⌉ U+2308/9
+        "\xE2\x8C\x8A", "\xE2\x8C\x8B",       // ⌊ ⌋ U+230A/B
+    };
+    for (const char* d : kDelims) if (t == d) return true;
+    return false;
+}
+
 // 原生测量上下文（layout_mathml 期间有效；thread_local 支持并发排版）。
 thread_local const TextMetrics* t_metrics = nullptr;
 
@@ -404,6 +453,53 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
         maxBase = std::max(maxBase, boxes.back().base);
     }
     b.base = maxBase;
+    // 可伸展围栏（MathML 中 <mo> 括号/竖线默认 stretchy）：行内有高盒（分式、根号、
+    // 矩阵）时按内容高度放大字号，使其覆盖整行；stretchy="false" 保持原样。
+    int rowH = 0;
+    for (const auto& cb : boxes) rowH = std::max(rowH, (maxBase - cb.base) + cb.h);
+    for (size_t k = 0; k < boxes.size(); ++k) {
+        const MNode& node = ch[k];
+        if (node.tag != "mo" || utf8_cp_count(node.text) != 1) continue;
+        const std::string* st = find_attr(node, "stretchy");
+        if (st && lower_tag(*st) == "false") continue;
+        if (!is_stretch_delim_char(node.text)) continue;
+        int contentH = 0;
+        for (size_t j = 0; j < boxes.size(); ++j)
+            if (j != k) contentH = std::max(contentH, (maxBase - boxes[j].base) + boxes[j].h);
+        if (contentH <= fs * 3 / 2) continue;
+        Box d;
+        d.base = maxBase;
+        d.h = std::max(rowH, contentH);
+        d.content = true;
+        // 竖线（|、‖）等比放大字形会变成粗黑条：直接画细线（与 TeX 大竖线一致）。
+        if (node.text == "|" || node.text == "\xE2\x80\x96") {
+            const bool dbl = node.text.size() > 1;
+            d.w = dbl ? 6 : 4;
+            auto add_bar = [&](int x) {
+                MathOp ln;
+                ln.kind = OpKind::HLine;
+                ln.x1 = x; ln.y1 = 0; ln.x2 = x; ln.y2 = d.h - 1;
+                d.ops.push_back(std::move(ln));
+            };
+            add_bar(1);
+            if (dbl) add_bar(4);
+            boxes[k] = std::move(d);
+            continue;
+        }
+        const int S = std::max(fs, contentH);
+        // 伸展字形的宽度远小于等比字号（大括号在 TeX 中是窄长条）：0.2S+2 近似。
+        d.w = std::max(5, S / 5 + 2);
+        MathOp op;
+        op.kind = OpKind::Text;
+        op.x = 0;
+        // 字形墨迹约在 [0.03S, 1.03S]（ascent≈0.75S / descent≈0.25S），基线取 0.78S
+        // 使视觉上下居中于行内容。
+        op.y = static_cast<int>(std::lround(static_cast<double>(S) * 0.78));
+        op.size = S;
+        op.text = node.text;
+        d.ops.push_back(std::move(op));
+        boxes[k] = std::move(d);
+    }
     int x = 0;
     for (auto& cb : boxes) {
         const int dy = maxBase - cb.base;
@@ -417,7 +513,7 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
     return b;
 }
 
-// 分隔符/括号：按内容高度放大字号（视觉伸展），基线对齐内容基线。
+// 分隔符/括号：按内容高度放大字号（视觉伸展）；高度正常时基线对齐内容基线。
 Box make_delim(const std::string& s, int inner_h, int baseline, int fs) {
     Box b;
     if (s.empty()) return b;
@@ -428,7 +524,10 @@ Box make_delim(const std::string& s, int inner_h, int baseline, int fs) {
     b.content = true;
     MathOp op;
     op.kind = OpKind::Text;
-    op.x = 0; op.y = baseline;
+    op.x = 0;
+    // 高内容（分式/矩阵）时按行内容垂直居中字形墨迹（≈[0.03S, 1.03S]）。
+    op.y = inner_h > fs * 3 / 2 ? static_cast<int>(std::lround(static_cast<double>(dsize) * 0.78))
+                                : baseline;
     op.size = dsize;
     op.text = s;
     b.ops.push_back(std::move(op));
@@ -453,7 +552,9 @@ Box layout_frac(const MNode& n, int fs) {
     b.w = std::max(num.w, den.w) + PAD;
     const int bar_y = num.h + GAP;
     b.h = num.h + GAP + den.h + extra;
-    b.base = num.h + GAP + extra + den.base;
+    // MathML：分式基线在分数线（轴）上，而不是分母基线。若取分母基线，嵌套连分式
+    // 每层基线累加（1/(a1+1/(a2+…))），行内 a_i+ 会被全部压到整塔底部而错位。
+    b.base = bar_y;
     translate(num, (b.w - num.w) / 2, 0);
     translate(den, (b.w - den.w) / 2, num.h + GAP + extra);
     b.content = num.content || den.content;
@@ -474,7 +575,7 @@ Box layout_script(const MNode& n, bool sup, int fs) {
     Box b;
     Box base = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box script = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
-    const int rise = std::max(3, fs / 4);
+    const int rise = std::max(4, fs * 2 / 5);
     const int drop = std::max(3, fs / 3);
     b.w = base.w + script.w;
     b.base = base.base;
@@ -496,7 +597,7 @@ Box layout_msubsup(const MNode& n, int fs) {
     Box base = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box sub = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
     Box sup = n.ch.size() > 2 ? layout(n.ch[2], scaled(fs, 0.7)) : Box{};
-    const int rise = std::max(3, fs / 4);
+    const int rise = std::max(4, fs * 2 / 5);
     const int drop = std::max(3, fs / 3);
     b.w = base.w + std::max(sub.w, sup.w);
     b.h = std::max(base.h, base.base + drop + (sub.h - sub.base));
@@ -512,7 +613,9 @@ Box layout_msubsup(const MNode& n, int fs) {
 
 Box layout_sqrt(const MNode& n, int fs) {
     Box b;
-    Box rad = n.ch.empty() ? Box{} : layout(n.ch[0], fs);
+    // MathML 规范：msqrt 的多个子元素按隐式 mrow 处理（测试页大量使用
+    // <msqrt>1+<msqrt>1+x</msqrt></msqrt>），只取首子会丢掉其余内容。
+    Box rad = n.ch.empty() ? Box{} : layout_seq(n.ch, fs);
     const int rw = std::max(18, fs + 6);
     b.w = rad.w + rw;
     b.h = rad.h + 8;
@@ -543,6 +646,7 @@ Box layout_root(const MNode& n, int fs) {
     radical.kind = OpKind::Radical;
     radical.x = 0; radical.y = 4;
     radical.x2 = rw + rad.w; radical.y2 = b.h;
+    radical.size = rw;   // 与 msqrt 一致：画家按预留头部宽限幅钩子字形
     b.ops.push_back(std::move(radical));
     translate(rad, rw - 4, 6);
     translate(idx, b.w - idx.w, 0);
@@ -554,8 +658,9 @@ Box layout_root(const MNode& n, int fs) {
 Box layout_underover(const MNode& n, int fs) {
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
-    Box under = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
-    Box over = n.ch.size() > 2 ? layout(n.ch[2], fs) : Box{};
+    // 上下限类（∑/∏ 的 limits）按 TeX 口径用小一号字排版。
+    Box under = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
+    Box over = n.ch.size() > 2 ? layout(n.ch[2], scaled(fs, 0.7)) : Box{};
     const int gap = std::max(1, fs / 9);
     b.w = std::max({op.w, under.w, over.w}) + PAD;
     b.h = over.h + gap + op.h + gap + under.h;
@@ -595,7 +700,7 @@ Box layout_over(const MNode& n, int fs) {
 Box layout_under(const MNode& n, int fs) {
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
-    Box under = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
+    Box under = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
     const int gap = std::max(1, fs / 9);
     b.w = std::max(op.w, under.w) + PAD;
     b.h = op.h + gap + under.h;
@@ -886,7 +991,7 @@ Box layout_multiscripts(const MNode& n, int fs) {
     const std::vector<Pair> post = build_pairs(1, preMark);
     const std::vector<Pair> pre =
         preMark < n.ch.size() ? build_pairs(preMark + 1, n.ch.size()) : std::vector<Pair>{};
-    const int rise = std::max(3, fs / 4);
+    const int rise = std::max(4, fs * 2 / 5);
     const int drop = std::max(3, fs / 3);
     int preW = 0, postW = 0, maxBottom = 0;
     for (const auto& p : pre) preW += p.w + GAP;

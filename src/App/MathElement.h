@@ -38,6 +38,10 @@ public:
     // render_item_math 用于行内基线对齐。
     int baseline_px() const { return layout_baseline_; }
 
+    // 字符级选择索引用：公式的可读纯文本（MathLayout::alt，等同浏览器 textContent）。
+    // 索引在排版完成后构建，measure() 幂等，此处再调一次保证 alt_ 就绪。
+    std::string selection_text();
+
 private:
     struct FontRec {
         litehtml::uint_ptr h = 0;

@@ -48,9 +48,12 @@ struct LegacySettingsV1 {
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
     bool enableJS = false;   // 默认禁用 JS
-    // 公式渲染：static=自有子集栅格化位图兜底（默认，可用路径）；
-    // live=KaTeX HTML 实时排版（遗留路径，待真实排版引擎，当前未通）。
-    std::string math_render = "static";
+    // 公式渲染：native=原生 el_math 排版（默认，随字号/主题/可选中）；
+    // static=自有子集栅格化为位图；live=KaTeX HTML 实时排版（遗留路径，当前未通）。
+    std::string math_render = "native";
+    // 旧版本默认 static，设置文件会持久化该值；此标记保证升级后首次加载把
+    // 未主动改过的 static 迁移到 native（用户之后在偏好里切回不受影响）。
+    bool math_native_default = false;
     bool enableEPUBFonts = true;
     bool enableGlobalCSS = true;
     bool enableScrollAnimation = false;

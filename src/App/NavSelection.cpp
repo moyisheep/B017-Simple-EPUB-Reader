@@ -549,14 +549,20 @@ bool hit_item(float doc_x, float doc_y, bool allow_nearest, std::size_t& item_ou
             }
             if (!allow_nearest || best_contain) continue;
             const bool below = doc_y > y1;
+            // 二维距离（曼哈顿）：行内右侧越界时按水平间距取最近的项，
+            // 只按纵向会退化成"行首项"，拖到行末反而选回行首。
             const float dy = doc_y < y0 ? y0 - doc_y : (below ? doc_y - y1 : 0.0f);
+            const float bx1 = ix.bx[i] + ix.bw[i];
+            const float dx = doc_x < ix.bx[i] ? ix.bx[i] - doc_x
+                           : (doc_x > bx1 ? doc_x - bx1 : 0.0f);
+            const float dist = dx + dy;
             // 同距并列时按方向取行末端/行首（拖到页尾选到章节末，拖到页首选到章节首）。
-            const bool take = best < 0 || dy < best_dy - 0.5f ||
-                (std::fabs(dy - best_dy) <= 0.5f &&
+            const bool take = best < 0 || dist < best_dy - 0.5f ||
+                (std::fabs(dist - best_dy) <= 0.5f &&
                  (below ? static_cast<long long>(i) > best : static_cast<long long>(i) < best));
             if (take) {
                 best = static_cast<long long>(i);
-                best_dy = dy;
+                best_dy = dist;
             }
         }
     }
@@ -591,10 +597,30 @@ void ensure_text_index()
             const char* tag = el->get_tagName();
             if (tag && std::strcmp(tag, "br") == 0) {
                 append_newline(ix.text);
-            } else if (el->is_text() && !ri->skip()) {
-                auto t = std::dynamic_pointer_cast<litehtml::el_text>(el);
-                auto par = el->parent();
-                if (t && par) {
+            } else if (!ri->skip()) {
+                // 文本项与原生公式项统一走"绝对盒 + 块边界"：
+                // - el_text：绘制串（text-transform/空白折叠后的实际绘制内容）；
+                // - srmath::el_math：原子公式项，文本取 MathLayout::alt（浏览器
+                //   textContent 口径），无项内字宽 → 命中按盒中点二选一。
+                std::string item_text;
+                litehtml::uint_ptr item_font = 0;
+                std::uint8_t kind = ChapterTextIndex::kText;
+                bool is_item = false;
+                if (el->is_text()) {
+                    auto t = std::dynamic_pointer_cast<litehtml::el_text>(el);
+                    auto par = el->parent();
+                    if (t && par) {
+                        item_text = t->drawn_text();
+                        item_font = par->css().get_font();
+                        if (el->is_white_space() && !t->draws_spaces()) kind = ChapterTextIndex::kHidden;
+                        is_item = true;
+                    }
+                } else if (auto* m = dynamic_cast<srmath::el_math*>(el.get())) {
+                    item_text = m->selection_text();
+                    is_item = true;
+                }
+                const auto par = el->parent();
+                if (is_item && !item_text.empty() && par) {
                     const litehtml::position p = absolute_ri_box(ri);
                     const float w = p.width.value(), h = p.height.value();
                     if (w > 0.0f && h > 0.0f) {
@@ -605,15 +631,13 @@ void ensure_text_index()
                             prev_block = blk;
                         }
                         ix.item_begin.push_back(static_cast<std::uint32_t>(ix.text.size()));
-                        ix.item_kind.push_back(
-                            (el->is_white_space() && !t->draws_spaces())
-                                ? ChapterTextIndex::kHidden : ChapterTextIndex::kText);
-                        ix.text += t->drawn_text();
+                        ix.item_kind.push_back(kind);
+                        ix.text += item_text;
                         ix.bx.push_back(p.x.value());
                         ix.by.push_back(p.y.value());
                         ix.bw.push_back(w);
                         ix.bh.push_back(h);
-                        ix.item_font.push_back(par->css().get_font());
+                        ix.item_font.push_back(item_font);
                         max_h = std::max(max_h, h);
                     }
                 }
@@ -719,8 +743,8 @@ void build_text_rects(std::vector<sel::Rect>& out)
         float x1 = ix.bx[i] + ix.bw[i];
         const bool cut_lo = (i == i0 && b > ib);
         const bool cut_hi = (i == i1 && e < ie);
-        if (cut_lo || cut_hi) {
-            if (!m || !ix.item_font[i]) continue;
+        // 公式等原子项无字体句柄：不做项内切分，整盒高亮。
+        if ((cut_lo || cut_hi) && m && ix.item_font[i]) {
             const std::string item(ix.text, ib, ie - ib);
             if (cut_lo)
                 x0 = ix.bx[i] + static_cast<float>(
