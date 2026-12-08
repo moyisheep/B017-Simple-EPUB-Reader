@@ -207,7 +207,7 @@ void filter_bh(short* p, int w, int h, int rowsize, int scale) {
             if (q + s < e) a2 = q[s];
             if (q + s3 < e) a3 = q[s3];
             b2 = b3 = q[0] - short((((a1 + a2) << 3) + (a1 + a2) - a0 - a3 + 16) >> 5);
-            q[0] = b3;
+            q[0] = static_cast<short>(b3);
             q += s + s;
         }
         if (q < e) {
@@ -215,7 +215,7 @@ void filter_bh(short* p, int w, int h, int rowsize, int scale) {
             a0 = a1; a1 = a2; a2 = a3;
             if (q + s3 < e) a3 = q[s3];
             b3 = q[0] - short((((a1 + a2) << 3) + (a1 + a2) - a0 - a3 + 16) >> 5);
-            q[0] = b3;
+            q[0] = static_cast<short>(b3);
             q += s + s;
         }
         if (q < e) {
@@ -224,7 +224,7 @@ void filter_bh(short* p, int w, int h, int rowsize, int scale) {
             a0 = a1; a1 = a2; a2 = a3;
             if (q + s3 < e) a3 = q[s3];
             b3 = q[0] - short((((a1 + a2) << 3) + (a1 + a2) - a0 - a3 + 16) >> 5);
-            q[0] = b3;
+            q[0] = static_cast<short>(b3);
             q[-s3] = q[-s3] + short((b1 + b2 + 1) >> 1);
             q += s + s;
         }
@@ -234,7 +234,7 @@ void filter_bh(short* p, int w, int h, int rowsize, int scale) {
             a3 = q[s3];
             b0 = b1; b1 = b2; b2 = b3;
             b3 = q[0] - short((((a1 + a2) << 3) + (a1 + a2) - a0 - a3 + 16) >> 5);
-            q[0] = b3;
+            q[0] = static_cast<short>(b3);
             q[-s3] = q[-s3] + short((((b1 + b2) << 3) + (b1 + b2) - b0 - b3 + 8) >> 4);
             q += s + s;
         }
@@ -244,7 +244,7 @@ void filter_bh(short* p, int w, int h, int rowsize, int scale) {
             a3 = 0;
             b0 = b1; b1 = b2; b2 = b3;
             b3 = q[0] - short((((a1 + a2) << 3) + (a1 + a2) - a0 - a3 + 16) >> 5);
-            q[0] = b3;
+            q[0] = static_cast<short>(b3);
             q[-s3] = q[-s3] + short((((b1 + b2) << 3) + (b1 + b2) - b0 - b3 + 8) >> 4);
             q += s + s;
         }

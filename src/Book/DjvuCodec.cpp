@@ -336,7 +336,7 @@ private:
         }
         return negative ? (-cutoff - 1) : cutoff;
     }
-    int get_diff(int diff, int& rel_loc) {
+    int get_diff(int /*diff*/, int& rel_loc) {
         return code_num(BIGNEGATIVE_, BIGPOSITIVE_, rel_loc);
     }
     void code_eventual_lossless_refinement() {
@@ -365,7 +365,7 @@ private:
     }
     static int shift_direct_context(int context, int next,
                                     const uint8_t* up2, const uint8_t* up1,
-                                    const uint8_t* up0, int col) {
+                                    const uint8_t* /*up0*/, int col) {
         return (((context << 1) & 0x37a) |
                 (up1[col + 2] << 2) | (up2[col + 1] << 7) | (next << 0));
     }
@@ -378,7 +378,7 @@ private:
                 (xdn1[col - 1] << 2) | (xdn1[col] << 1) | (xdn1[col + 1] << 0));
     }
     static int shift_cross_context(int context, int n,
-                                   const uint8_t* up1, const uint8_t* up0,
+                                   const uint8_t* up1, const uint8_t* /*up0*/,
                                    const uint8_t* xup1, const uint8_t* xup0,
                                    const uint8_t* xdn1, int col) {
         return (((context << 1) & 0x636) |
@@ -495,7 +495,7 @@ private:
             libinfo_[i] = out.boxes[i];
         }
     }
-    int code_match_index(JB2Content& out) {
+    int code_match_index(JB2Content& /*out*/) {
         int hi = int(lib2shape_.size()) - 1;
         int match = code_num(0, hi, dist_match_index_);
         if (match < 0 || match >= int(lib2shape_.size()))

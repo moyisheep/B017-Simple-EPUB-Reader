@@ -8,7 +8,9 @@
 // ============================================================================
 #if defined(_WIN32)
 
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <Windows.h>
 #include <dbghelp.h>
 
@@ -49,6 +51,10 @@ std::string basename_utf8(const std::string& path)
 
 std::string os_version_string()
 {
+    // GetVersionEx 自 Windows 8.1 起被标记弃用（C4996），但这里仅用于崩溃报告元信息，
+    // 且需要兼容旧系统 / 无 Manifest 场景；显式抑制该单条弃用告警，不整体关闭。
+#pragma warning(push)
+#pragma warning(disable: 4996)
     OSVERSIONINFOEXA info{};
     info.dwOSVersionInfoSize = sizeof(info);
     if (GetVersionExA(reinterpret_cast<LPOSVERSIONINFOA>(&info))) {
@@ -58,6 +64,7 @@ std::string os_version_string()
                       info.wServicePackMajor, info.wServicePackMinor);
         return buf;
     }
+#pragma warning(pop)
     return "unknown";
 }
 

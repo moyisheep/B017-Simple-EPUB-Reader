@@ -602,7 +602,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 }
 
 void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
-                                  const std::uint8_t* rgba, std::size_t stride,
+                                  const std::uint8_t* rgba, std::size_t /*stride*/,
                                   int img_w_px, int img_h_px) {
     if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
     const litehtml::position& box = layer.border_box;
@@ -667,7 +667,8 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));  // 背景不外溢 border_box
     SkPaint p;
     p.setAntiAlias(false);
-    c->drawImageRect(img.get(), SkRect::MakeXYWH(0, 0, img_w_px, img_h_px),
+    c->drawImageRect(img.get(), SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(img_w_px),
+                                                 static_cast<float>(img_h_px)),
                      SkRect::MakeLTRB(bg_x, bg_y, bg_x + bg_w, bg_y + bg_h),
                      SkSamplingOptions(SkFilterMode::kLinear), &p,
                      SkCanvas::kFast_SrcRectConstraint);
@@ -677,7 +678,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
 
 void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer,
                                          const SkImage* img,
-                                         int img_w_px, int img_h_px) {
+                                         int /*img_w_px*/, int /*img_h_px*/) {
     // batch27 阶段 B：background-repeat 平铺——平铺几何直接采用 litehtml 烘进
     // layer.origin_box 的结果（background-size 尺寸化 + background-position 定位后
     // 的图块矩形）；绘制域 = border_box ∩ clip_box。tile 模式：平铺轴 kRepeat，
@@ -752,7 +753,8 @@ void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
         SkImageInfo::Make(iw, ih, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
         premul.data(), static_cast<std::size_t>(iw) * 4));
     if (!img) return;
-    c->drawImageRect(img.get(), SkRect::MakeXYWH(0, 0, iw, ih),
+    c->drawImageRect(img.get(), SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(iw),
+                                                 static_cast<float>(ih)),
                      SkRect::MakeLTRB(x, y, x + w, y + h),
                      SkSamplingOptions(SkFilterMode::kLinear), nullptr,
                      SkCanvas::kFast_SrcRectConstraint);

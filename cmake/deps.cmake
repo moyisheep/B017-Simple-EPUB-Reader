@@ -56,6 +56,32 @@ find_package(unofficial-skia CONFIG REQUIRED)
 set(SIMPLEADER_SKIA ON)
 message(STATUS "SimpleReader render backend: skia (unofficial-skia: ${unofficial-skia_DIR})")
 
+# 第三方头告警隔离（仅 MSVC）：把 vcpkg 各 triplet 的 include 与 skia include 登记为
+# /external:I，配合顶层 /external:W0，使 vendored 头内告警不进入构建日志；自有 src/
+# 源码告警仍完整可见。CMake 3.21 的 SYSTEM 关键字对 MSVC 不生成 /external:I，故显式登记。
+if(MSVC)
+    set(SR_EXTERNAL_INCLUDE_DIRS "")
+    if(DEFINED VCPKG_INSTALLED_DIR)
+        foreach(_sr_triplet "${VCPKG_TARGET_TRIPLET}" x64-windows x64-windows-rel)
+            if(_sr_triplet AND IS_DIRECTORY "${VCPKG_INSTALLED_DIR}/${_sr_triplet}/include")
+                list(APPEND SR_EXTERNAL_INCLUDE_DIRS "${VCPKG_INSTALLED_DIR}/${_sr_triplet}/include")
+            endif()
+        endforeach()
+    endif()
+    get_target_property(_sr_skia_includes unofficial::skia::skia INTERFACE_INCLUDE_DIRECTORIES)
+    if(_sr_skia_includes)
+        foreach(_sr_inc IN LISTS _sr_skia_includes)
+            if(IS_ABSOLUTE "${_sr_inc}" AND IS_DIRECTORY "${_sr_inc}")
+                list(APPEND SR_EXTERNAL_INCLUDE_DIRS "${_sr_inc}")
+            endif()
+        endforeach()
+    endif()
+    list(REMOVE_DUPLICATES SR_EXTERNAL_INCLUDE_DIRS)
+    foreach(_sr_dir IN LISTS SR_EXTERNAL_INCLUDE_DIRS)
+        add_compile_options("/external:I${_sr_dir}")
+    endforeach()
+endif()
+
 # ---- 依赖 ----
 # miniz / tinyxml2 / lunasvg / BLAKE3 / Boost.Algorithm / cmark-gfm / stb 在仓库中没有源码副本
 # （已全树确认），与现有 vcxproj 时代的构建一致，全部经 vcpkg 提供；gumbo 例外：

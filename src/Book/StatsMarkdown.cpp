@@ -1,4 +1,4 @@
-// StatsMarkdown.cpp — F13：阅读统计 Markdown 导出拼装（见 StatsMarkdown.h 口径）。
+﻿// StatsMarkdown.cpp — F13：阅读统计 Markdown 导出拼装（见 StatsMarkdown.h 口径）。
 #include "StatsMarkdown.h"
 
 #include <cstdio>

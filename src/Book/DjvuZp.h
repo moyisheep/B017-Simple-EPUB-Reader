@@ -210,7 +210,7 @@ private:
             code_ += z;
             ctx = dn_[ctx];
             int shift = ffz(a_);
-            scount_ -= shift;
+            scount_ = static_cast<unsigned char>(scount_ - shift);
             a_ = uint16_t(a_ << shift);
             code_ = (uint16_t(code_ << shift)) | ((buffer_ >> scount_) & ((1u << shift) - 1));
             if (scount_ < 16) preload();
@@ -232,7 +232,7 @@ private:
             a_ += z;
             code_ += z;
             int shift = ffz(a_);
-            scount_ -= shift;
+            scount_ = static_cast<unsigned char>(scount_ - shift);
             a_ = uint16_t(a_ << shift);
             code_ = (uint16_t(code_ << shift)) | ((buffer_ >> scount_) & ((1u << shift) - 1));
             if (scount_ < 16) preload();

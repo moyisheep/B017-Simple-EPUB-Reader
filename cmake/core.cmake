@@ -151,6 +151,17 @@ source_group("litehtml" FILES ${CORE_LITEHTML_SOURCES})
 source_group("third_party/litehtml/gumbo" FILES ${CORE_GUMBO_SOURCES})
 source_group("MML2SVG" FILES ${CORE_MML2SVG_SOURCES})
 
+# vendored 源码（litehtml / 内嵌 gumbo）保持与上游一致，不在本项目内改写；其存量
+# 告警按源文件抑制（COMPILE_OPTIONS 只作用于这些 TU），自有 src/ 源码不受影响。
+if(MSVC)
+    set_source_files_properties(
+        ${CORE_LITEHTML_SOURCES}
+        ${CORE_GUMBO_SOURCES}
+        PROPERTIES COMPILE_OPTIONS
+        "/wd4005;/wd4100;/wd4132;/wd4189;/wd4244;/wd4245;/wd4267;/wd4306;/wd4456;/wd4505;/wd4701;/wd4702"
+    )
+endif()
+
 # 包含目录对齐 litehtml.vcxproj：src/gumbo/visualc/include、src/gumbo/src、include/litehtml、include
 # 以及 SimpleReader.vcxproj 引用的 book / recorder / MML2SVG 目录
 target_include_directories(core

@@ -83,15 +83,15 @@ ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& 
     ThemeTokens t;
     t.window_bg = bg;
     t.text_primary = fg;
-    t.text_secondary = mix(fg, bg, 0.45);
+    t.text_secondary = mix(fg, bg, 0.45f);
     t.accent = accent;
-    t.border = mix(bg, fg, 0.18);
-    t.hover_bg = mix(bg, accent, 0.12);
-    t.selection_bg = mix(bg, accent, 0.32);
+    t.border = mix(bg, fg, 0.18f);
+    t.hover_bg = mix(bg, accent, 0.12f);
+    t.selection_bg = mix(bg, accent, 0.32f);
     t.find_popup_bg = bg;
-    t.find_popup_border = mix(bg, fg, 0.22);
+    t.find_popup_border = mix(bg, fg, 0.22f);
     t.find_popup_focus = accent;
-    t.status_bg = mix(bg, fg, 0.06);
+    t.status_bg = mix(bg, fg, 0.06f);
     t.content_bg = Color4F{bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f};
     return t;
 }

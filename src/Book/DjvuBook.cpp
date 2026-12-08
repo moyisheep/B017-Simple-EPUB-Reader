@@ -480,7 +480,7 @@ bool DjVuBook::parse_buffer() {
 }
 
 // 遍历 DJVM 顶层：FORM:DJVU → 页面；FORM:DJVI → 共享组件；DIRM → 文档目录
-bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& form_type, int depth) {
+bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& /*form_type*/, int depth) {
     if (depth > DJVU_MAX_DEPTH) return false;
     uint64_t end = off + size;
     uint64_t pos = off;

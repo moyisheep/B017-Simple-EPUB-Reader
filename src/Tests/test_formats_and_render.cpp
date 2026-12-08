@@ -38,7 +38,8 @@ static bool dir_exists(const std::string& p) {
     return std::filesystem::exists(p, ec);
 }
 
-static std::string wrap_theme_html(const std::string& body_html, int theme_id, const std::string& label) {
+// assert 在 NDEBUG(Release) 下被编译掉时本函数会变成未引用，显式标注避免 C4505。
+[[maybe_unused]] static std::string wrap_theme_html(const std::string& body_html, int theme_id, const std::string& label) {
     theme::apply(theme_id);
     const ColorRGBA8 bg = theme::current().window_bg;
     const ColorRGBA8 fg = theme::current().text_primary;
@@ -213,6 +214,7 @@ int main_impl(const std::vector<std::string>& args) {
             if (have) {
                 assert(!plines.empty());
                 for (const auto& l : plines) {
+                    (void)l;   // NDEBUG 下 assert 被裁剪，保持变量被引用
                     assert(!l.text.empty());
                     assert(l.x >= 0.0f && l.x <= 1.0f && l.w >= 0.0f && l.x + l.w <= 1.0f + 1e-3f);
                     assert(l.y >= 0.0f && l.y <= 1.0f && l.h >= 0.0f && l.y + l.h <= 1.0f + 1e-3f);
@@ -414,23 +416,23 @@ int main_impl(const std::vector<std::string>& args) {
             "<svg viewBox=\"0 0 10 10\"><image xlink:href=\"cover.jpeg\" href='c.png'/></svg>"
             "<svg><image xlink:href=\"http://host/a.png\" href=\"data:image/png;base64,AAAA\"/></svg>"
             "<svg><image xlink:href=\"missing.png\"/></svg>";
-        const std::string out = srmath::inline_svg_external_images(
+        const std::string svgOut = srmath::inline_svg_external_images(
             html, [](const std::string& href, std::vector<uint8_t>& bytes) {
                 if (href == "cover.jpeg") { bytes = {0xFF, 0xD8, 0xFF, 0xE0}; return true; }
                 if (href == "c.png")      { bytes = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}; return true; }
                 return false;   // http/data 由工具跳过；missing 取图失败
             });
-        fx(out.find("plain-text-untouched") != std::string::npos,
+        fx(svgOut.find("plain-text-untouched") != std::string::npos,
            "SVG inline: non-SVG block untouched");
-        fx(out.find("data:image/jpeg;base64,") != std::string::npos,
+        fx(svgOut.find("data:image/jpeg;base64,") != std::string::npos,
            "SVG inline: relative href -> data URI (mime sniffed from JPEG magic)");
-        fx(out.find("data:image/png;base64,") != std::string::npos,
+        fx(svgOut.find("data:image/png;base64,") != std::string::npos,
            "SVG inline: href='...' single quote resolved");
-        fx(out.find("xlink:href=\"http://host/a.png\"") != std::string::npos,
+        fx(svgOut.find("xlink:href=\"http://host/a.png\"") != std::string::npos,
            "SVG inline: absolute http URL skipped");
-        fx(out.find("data:image/png;base64,AAAA") != std::string::npos,
+        fx(svgOut.find("data:image/png;base64,AAAA") != std::string::npos,
            "SVG inline: existing data URI preserved");
-        fx(out.find("xlink:href=\"missing.png\"") != std::string::npos,
+        fx(svgOut.find("xlink:href=\"missing.png\"") != std::string::npos,
            "SVG inline: missing image keeps original href (no crash)");
 
         const std::string mixed =

@@ -9,7 +9,9 @@
 // 平台择一由 CMake `if(WIN32)` 源集排除保证（见 CMakeLists.txt PLATFORM_SOURCES），
 // 本文件不再内置 #ifndef _WIN32 #error 守卫。
 
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <Windows.h>
 #include <ShlObj.h>        // SHGetKnownFolderPath
 #include <cstdio>

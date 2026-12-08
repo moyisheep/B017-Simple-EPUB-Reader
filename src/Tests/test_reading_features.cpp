@@ -1399,9 +1399,9 @@ int main() {
         float ss = 0.0f;
         bool promotedShort = false;
         for (int i = 0; i < 40 && !promotedShort; ++i) {
-            auto st = band_scroll_step(shortNext, ss, 80.0f);
-            if (st.promoted) { promotedShort = true; break; }
-            ss = st.scroll;
+            auto stepShort = band_scroll_step(shortNext, ss, 80.0f);
+            if (stepShort.promoted) { promotedShort = true; break; }
+            ss = stepShort.scroll;
         }
         check(promotedShort, "cont: short next chapter (next_h < vh) still promotes");
         // 钳制上限本身：有下一章时 maxS >= cur_h（可滚到晋升点）。

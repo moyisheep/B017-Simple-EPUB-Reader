@@ -56,7 +56,7 @@ std::function<void(int kind, bool on)> g_timer_sink = nullptr;
 
 // 可观测性批：wx 断言重定向——记分级日志 + 面包屑并计数，Release 下不弹框 / 不 abort。
 static int g_wxAssertCount = 0;
-static void sr_wx_assert_handler(const wxString& file, int line, const wxString& func,
+static void sr_wx_assert_handler(const wxString& file, int line, const wxString& /*func*/,
                                  const wxString& cond, const wxString& msg)
 {
     ++g_wxAssertCount;

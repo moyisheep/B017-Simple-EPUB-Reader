@@ -2527,7 +2527,7 @@ namespace mobi {
         return !out.empty();
     }
 
-    void MobiBook::buildKf8Parts(const std::string& rawml, size_t text_end) {
+    void MobiBook::buildKf8Parts(const std::string& /*rawml*/, size_t text_end) {
         m_kf8_skels.clear();
         m_kf8_frags.clear();
         m_kf8_part_to_chapter.clear();

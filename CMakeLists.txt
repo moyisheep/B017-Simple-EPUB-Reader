@@ -16,6 +16,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 全量重建时间降到 ~1/4。仅 MSVC；其他编译器忽略。
 if(MSVC)
     add_compile_options(/MP)
+    # MSVC CRT 弃用告警（getenv 等 C4996）：项目统一用 std::getenv 保持两平台同源，
+    # 不引入 Windows 专属 _dupenv_s；在公共编译层关闭该组弃用提示。
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+    # 第三方头统一按外部头处理：/external:W0 抑制其内部告警（具体目录登记见
+    # cmake/deps.cmake 的 /external:I），自有 src/ 源码保持默认告警等级。
+    add_compile_options(/external:W0)
+    # 源码统一 UTF-8（无 BOM 也不会按本地代码页误判，避免 C4819 截断多字节字符）。
+    add_compile_options(/utf-8)
+    # 已强制 /utf-8 后 C4819（源字符集不可表示）不再有诊断价值；C4005 为 vendored
+    # 头（winsock2.h / gumbo.h）的宏重定义噪声，两平台行为一致、无实际风险。
+    add_compile_options(/wd4819 /wd4005)
+    # Skia 头固有告警（/external:W0 对以下码不生效）：C4251 dll 接口、C4201 匿名
+    # 联合、C4244 int32→float 常量、C4267 size_t 窄化。自有源码的窄化转换均已
+    # 在代码中显式 static_cast；全部 target（含测试）共用同一第三方头口径。
+    add_compile_options(/wd4251 /wd4201 /wd4244 /wd4267)
+    # winsock2.h 需先于 windows.h 进入 TU（见 cmake/app_wx.cmake 的 /FI），而
+    # windows.h 的 min/max 宏会破坏 std::max/clamp；统一关掉这两个宏。
+    add_compile_definitions(NOMINMAX)
 endif()
 
 # ---- 选项（声明处；后端解析与依赖见 cmake/deps.cmake）----

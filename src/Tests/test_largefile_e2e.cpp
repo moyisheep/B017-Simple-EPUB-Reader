@@ -215,7 +215,7 @@ bool run_book(Book& book, const std::string& path, uint64_t bytes,
     const long rss_base = rss_kb(false);
     const bool ok = book.load(path);
     if (!ok) {
-        std::printf("[%s] load FAILED (%s): %s\n", tag,
+        std::printf("[%s] load FAILED (%s): %s\n", tag.c_str(),
                     fs::path(path).filename().string().c_str(),
                     book.get_error().c_str());
         return false;
@@ -237,7 +237,7 @@ bool run_book(Book& book, const std::string& path, uint64_t bytes,
     const int64_t open_delta = rss_open - rss_base;
     const int64_t walk_delta = rss_walk - rss_base;
     std::printf("[%s] file=%.2fMB spine=%zu open_delta=%lldKB walk_delta=%lldKB peak=%ldKB\n",
-                tag, bytes / 1048576.0, book.get_spine().size(),
+                tag.c_str(), bytes / 1048576.0, book.get_spine().size(),
                 (long long)open_delta, (long long)walk_delta, peak);
 
     check(!book.get_spine().empty(), "spine non-empty on loaded book");

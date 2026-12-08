@@ -212,8 +212,8 @@ public:
 
     // C 批划选接入：按页取归一化文本行（矩形 [0,1] 左上原点 + 文本，DjVu TXT zone）。
     // 返回 false = 该页无 zone 文本数据（划选保持既有空行为）；其余格式默认不支持。
-    virtual bool get_page_text_lines(int page_index,
-                                     std::vector<sel::PageTextLine>& out) const {
+    virtual bool get_page_text_lines(int /*page_index*/,
+                                     std::vector<sel::PageTextLine>& /*out*/) const {
         return false;
     }
 };

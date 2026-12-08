@@ -211,7 +211,6 @@ namespace HtmlWordCounter {
 
         unsigned char b1 = text[pos];
         unsigned char b2 = text[pos + 1];
-        unsigned char b3 = text[pos + 2];
 
         // CJK Unified Ideographs (4E00-9FFF) -> E4 B8 80 - E9 BF BF
         // 这是一个简化判断，覆盖了绝大多数字符

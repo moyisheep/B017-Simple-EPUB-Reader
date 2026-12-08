@@ -137,8 +137,9 @@ int main(int argc, char** argv) {
             const long peak = rss_kb(true);
             const int64_t open_delta_kb = rss_open - rss_base;
             const int64_t walk_delta_kb = rss_walk - rss_base;
-            std::printf("test_pdf_stream: file=%.2fMB open_delta=%ldKB walk_delta=%ldKB peak=%ldKB\n",
-                        pdf_bytes / 1048576.0, open_delta_kb, walk_delta_kb, peak);
+            std::printf("test_pdf_stream: file=%.2fMB open_delta=%lldKB walk_delta=%lldKB peak=%ldKB\n",
+                        pdf_bytes / 1048576.0, (long long)open_delta_kb,
+                        (long long)walk_delta_kb, peak);
             // 背衬不常驻整包：打开后驻留增量应明显小于整包大小（留 1.5× + 64MB 余量给
             // pdfium 内部页缓存/堆）。流式背衬下 RSS 与文件大小解耦。
             const int64_t budget_kb = static_cast<int64_t>(pdf_bytes / 1024) * 3 / 2 + 65536;

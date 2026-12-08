@@ -236,20 +236,20 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                 // 组内片段是否唯一、无片段项是否仅限组首（章首）。
                 const auto& sp = fresh.get_spine();
                 std::map<std::string, int> base2spine;
-                for (size_t i = 0; i < sp.size(); ++i) {
-                    std::string h = sp[i].href;
+                for (size_t si = 0; si < sp.size(); ++si) {
+                    std::string h = sp[si].href;
                     const auto a = h.find('#');
                     if (a != std::string::npos) h.resize(a);
-                    base2spine[h] = static_cast<int>(i);
+                    base2spine[h] = static_cast<int>(si);
                 }
                 const auto& toc2 = fresh.get_ocf_package().toc;
                 std::map<int, std::vector<size_t>> groups;
-                for (size_t i = 0; i < toc2.size(); ++i) {
-                    std::string base = toc2[i].href;
+                for (size_t ti = 0; ti < toc2.size(); ++ti) {
+                    std::string base = toc2[ti].href;
                     const auto a = base.find('#');
                     if (a != std::string::npos) base.resize(a);
                     auto it = base2spine.find(base);
-                    if (it != base2spine.end()) groups[it->second].push_back(i);
+                    if (it != base2spine.end()) groups[it->second].push_back(ti);
                 }
                 size_t multiGroups = 0, multiEntries = 0, multiOk = 0, multiMiss = 0,
                        multiDup = 0, emptyNotFirst = 0, orderPairs = 0, orderInv = 0;
@@ -275,8 +275,8 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                         const std::string p4 = "name='" + frag + "'";
                         size_t hp = html.find(p1);
                         for (const std::string& q : { p2, p3, p4 }) {
-                            const size_t r = html.find(q);
-                            if (r != std::string::npos && (hp == std::string::npos || r < hp)) hp = r;
+                            const size_t rpos = html.find(q);
+                            if (rpos != std::string::npos && (hp == std::string::npos || rpos < hp)) hp = rpos;
                         }
                         if (hp == std::string::npos) ++multiMiss;
                         else ++multiOk;
@@ -353,11 +353,11 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                 const auto& sp = fresh.get_spine();
                 const auto& toc2 = fresh.get_ocf_package().toc;
                 std::map<std::string, int> base2spine;
-                for (size_t i = 0; i < sp.size(); ++i) {
-                    std::string h = sp[i].href;
+                for (size_t si = 0; si < sp.size(); ++si) {
+                    std::string h = sp[si].href;
                     const auto a = h.find('#');
                     if (a != std::string::npos) h.resize(a);
-                    base2spine[h] = static_cast<int>(i);
+                    base2spine[h] = static_cast<int>(si);
                 }
                 std::map<std::string, std::string> htmlCache;
                 size_t withFrag = 0, anchored = 0, hit = 0, miss = 0, shown = 0;
@@ -422,9 +422,9 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
             if (std::getenv("SR_TOC_SIZES") && kind == "mobi") {
                 // 章节 HTML 体量：应用内 doc_h 异常时用于对照“跳错章/空章”
                 const auto& sp = fresh.get_spine();
-                for (size_t i = 0; i < sp.size() && i < 80; ++i)
-                    std::printf("@@SIZE\t%zu\t%s\t%zu\n", i, tsv_sanitize(sp[i].href).c_str(),
-                                fresh.get_string(sp[i].href).size());
+                for (size_t si = 0; si < sp.size() && si < 80; ++si)
+                    std::printf("@@SIZE\t%zu\t%s\t%zu\n", si, tsv_sanitize(sp[si].href).c_str(),
+                                fresh.get_string(sp[si].href).size());
             }
             if (g_dump_css) {
                 for (const auto& m : fresh.get_ocf_package().manifest) {
@@ -444,9 +444,9 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                 for (size_t k = 0; k < 3; ++k) {
                     const size_t pg = idxs[k];
                     if (pg >= total) continue;
-                    const auto t0 = std::chrono::steady_clock::now();
+                    const auto tSize = std::chrono::steady_clock::now();
                     const std::string html = fresh.get_string(sp[pg].href);
-                    const double html_ms = ms_since(t0);
+                    const double html_ms = ms_since(tSize);
                     const auto b0 = std::chrono::steady_clock::now();
                     auto bin = fresh.get_binary("", "#page=" + std::to_string(pg + 1));
                     const double bin_ms = ms_since(b0);

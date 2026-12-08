@@ -2325,13 +2325,13 @@ bool RarUnpacker::unpack(const uint8_t* in, size_t in_size, std::vector<uint8_t>
                             memcpy(&addr, data + cur, 4);   // LE
                             if (addr & 0x80000000u) {
                                 if (((uint32_t)(addr + offset) & 0x80000000u) == 0) {
-                                    uint32_t v = (uint32_t)(addr + 0x1000000u);
-                                    memcpy(data + cur, &v, 4);
+                                    uint32_t patched = (uint32_t)(addr + 0x1000000u);
+                                    memcpy(data + cur, &patched, 4);
                                 }
                             } else {
                                 if ((uint32_t)(addr - 0x1000000u) & 0x80000000u) {
-                                    uint32_t v = (uint32_t)(addr - offset);
-                                    memcpy(data + cur, &v, 4);
+                                    uint32_t patched = (uint32_t)(addr - offset);
+                                    memcpy(data + cur, &patched, 4);
                                 }
                             }
                             cur += 4;
