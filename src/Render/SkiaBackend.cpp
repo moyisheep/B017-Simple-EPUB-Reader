@@ -566,7 +566,8 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         } else {
             blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
             if (blob) {
-                if (m_impl->blob_cache.size() > 4096) m_impl->blob_cache.clear();
+                // 带缓存下每屏带渲染有上千 run；跨带复用 blob 免重复建形。
+                if (m_impl->blob_cache.size() > 16384) m_impl->blob_cache.clear();
                 m_impl->blob_cache.emplace(key, blob);
             }
         }
