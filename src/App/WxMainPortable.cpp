@@ -406,6 +406,16 @@ public:
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
+        // 修复历史坏配置：自定义模式但三色缺失/无效时该模式不可用；旧回退分支
+        // 会静默套用某个预设（曾把外观切到高对比度/夜间）。归位浅色手动预设，
+        // 下次保存即自愈。
+        if (g_cfg.theme_mode == 2) {
+            theme::ThemeTokens probe;
+            if (!custom_theme::build_from_settings(g_cfg, probe)) {
+                g_cfg.theme_mode = 0;
+                g_cfg.theme_id = theme::LIGHT;
+            }
+        }
         theme::apply(g_cfg.theme_id);
         // F7：自定义模式在首帧绘制前先派生三色 token，避免首页/书内缓冲先按预设
         // 合成、待 recordTimer 兜底才套自定义导致首帧为旧预设。

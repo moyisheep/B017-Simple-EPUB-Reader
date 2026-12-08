@@ -1323,9 +1323,10 @@ void register_portable_contract()
 
 // ---- moved from wx_portable_host.cpp line 3749 ----
 wxWindow* create_host(wxWindow* parent) {
-    // batch23 遗留 / batch25：portable host 启动即载入全局设置（TOML），确保
-    // 主题/字号/状态栏等偏好在 Linux 侧同样保留（与 wx_main.cpp:46 对齐）。
-    g_cfg.load_global();
+    // 注意：不得在此再次 g_cfg.load_global()。宿主壳 OnInit 已先 load_global 并按
+    // 配置应用/修复主题（见 WxMainPortable）；此处二次读盘会把内存里的已应用状态
+    // 覆盖回文件旧值（自定义模式缺色修复被抹掉、主题 token 与 g_cfg.theme_id
+    // 脱节），偏好设置“确定”随后就会在无关设置上连带换肤。
 
     // P5.2：统一数据根——首启把旧默认位置（文档\SimpleReader\data）的记录库
     // 一次性安全复制到统一根（含 [storage] data_dir 自定义目录；不覆盖已有
@@ -3459,17 +3460,34 @@ static void on_scroll_anim_tick() {
     }
     const float zoom = std::max(0.25f, ss.zoom);
     const float remain = ss.target - cur;
-    if (std::fabs(remain) * zoom < 0.75f) {        // 收敛（<1 物理 px）
+    if (std::fabs(remain) * zoom <= 4.0f) {
+        // 收敛：末段 ≤4 物理 px 一次到位。逐帧 1px 爬行时速度量化严重——16/33/44ms
+        // 的定时器节拍都只走 1px，速度差近 3 倍，肉眼就是收尾抖动。
+        // 先落最终位置再停表：record/滚动条同步落在最终坐标，末步若触发跨章
+        // 晋升也不会留下旧章滚条残留；强制 Update 让末帧立即落屏。
         const int step = static_cast<int>(std::lround(remain * zoom));
-        scroll_anim_stop(true);
         if (step != 0) scroll_by_impl(step, true);
+        if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+        scroll_anim_stop(true);
         return;
     }
     const float k = 1.0f - std::exp(-static_cast<float>(dt) / 80.0f);
     // 单帧步进上限 20%：长帧（定时器抖动/带补渲染）时避免一次跳过一大截。
     const float frac = std::min(k, 0.20f);
-    int step = static_cast<int>(std::lround(remain * frac * zoom));
-    if (step == 0) step = remain > 0.0f ? 1 : -1;
+    const float dev = std::fabs(remain) * zoom;
+    int step = 0;
+    if (dev <= 12.0f) {
+        // 尾段 12 物理 px：指数衰减已不足 1px/帧，而平台定时器 16/31/47ms 的
+        // 量化会让“1px 一步、步距却忽长忽短”的爬行持续若干帧，肉眼即收尾抖动。
+        // 改为按 dt 摊派的匀速收口（约 110ms 走完）：每帧位移与真实间隔成正比，
+        // 定时器抖动只改帧数不改速度；末帧 ≤4px 一次到位与之速度衔接。
+        int s = static_cast<int>(std::lround(static_cast<double>(dev) * dt / 110.0));
+        if (s < 1) s = 1;
+        step = remain > 0.0f ? s : -s;
+    } else {
+        step = static_cast<int>(std::lround(remain * frac * zoom));
+        if (step == 0) step = remain > 0.0f ? 1 : -1;
+    }
     const int old_spine = g_host.active->cur_spine;
     const void* old_doc = g_host.active->doc.get();
     const float old_h = g_host.active->doc_h;

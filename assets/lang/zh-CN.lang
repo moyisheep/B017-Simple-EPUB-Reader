@@ -623,6 +623,7 @@ stats.tab.chapters|章节时长
 theme.custom.edit|编辑自定义主题…
 theme.custom.entry|自定义主题
 theme.custom.hint|保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。
+theme.custom.missing_colors|自定义主题颜色未设置：保持当前主题（可在外观页编辑自定义主题）
 theme.custom.saved|自定义主题已应用
 theme.custom.title|自定义主题
 theme.mode|主题模式

@@ -625,6 +625,7 @@ stats.tab.chapters|Chapter Time
 theme.custom.edit|Edit Custom Theme…
 theme.custom.entry|Custom Theme
 theme.custom.hint|Applies immediately and saves to settings.toml; pick "Custom" under Appearance in Preferences to activate.
+theme.custom.missing_colors|Custom theme colors are not set: keeping the current theme (edit them on the Appearance page)
 theme.custom.saved|Custom theme applied
 theme.custom.title|Custom Theme
 theme.mode|Theme mode

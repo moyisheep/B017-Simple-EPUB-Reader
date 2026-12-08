@@ -538,6 +538,9 @@ void show_preferences_dialog(int initialPage)
     auto* comboTheme = new wxChoice(cardTheme, wxID_ANY, wxDefaultPosition, wxDefaultSize, 5, themes);
     comboTheme->SetSelection(std::clamp(g_cfg.theme_id, 0, 4));
     add_row(gTheme, mk_label(cardTheme, "dlg.prefs.theme"), comboTheme);
+    // 打开时的外观初值：确定时仅在外观确有改动时才重导主题，见下方应用段。
+    const int initThemeMode = std::clamp(g_cfg.theme_mode, 0, 2);
+    const int initThemeId = std::clamp(g_cfg.theme_id, 0, 4);
 
     // F7：主题模式（手动预设 / 跟随 Windows 深浅色 / 自定义三色）。
     const wxString modeNames[3] = {
@@ -819,17 +822,25 @@ void show_preferences_dialog(int initialPage)
     g_cfg.body_font_override = chkSizeOverride->GetValue();
     g_cfg.body_font_family_override = chkFamilyOverride->GetValue();
     // F7：按主题模式应用——0 手动预设 / 1 跟随系统深浅色 / 2 自定义三色。
-    g_cfg.theme_mode = comboMode->GetSelection();
-    if (g_cfg.theme_mode == 2) {
-        theme::ThemeTokens customTokens;
-        if (custom_theme::build_from_settings(g_cfg, customTokens))
-            theme::apply_custom(customTokens);
-        else
-            theme::apply(comboTheme->GetSelection());   // 颜色缺失回退预设
-    } else if (g_cfg.theme_mode == 1) {
-        theme::apply(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
-    } else {
-        theme::apply(comboTheme->GetSelection());
+    // 仅当外观控件确有改动时才重导主题：修改平滑滚动等无关设置不得连带换肤。
+    // （历史 bug：自定义模式三色缺失时回退分支会静默套用预设——用户看到
+    // “取消平滑滚动后变成夜间模式”。）
+    const int newThemeMode = std::clamp(comboMode->GetSelection(), 0, 2);
+    const int newThemeId = std::clamp(comboTheme->GetSelection(), 0, 4);
+    g_cfg.theme_mode = newThemeMode;
+    if (newThemeMode != initThemeMode || newThemeId != initThemeId) {
+        if (newThemeMode == 2) {
+            theme::ThemeTokens customTokens;
+            if (custom_theme::build_from_settings(g_cfg, customTokens))
+                theme::apply_custom(customTokens);
+            else
+                set_status_text(std::string(lang::tr_or("theme.custom.missing_colors",
+                    "自定义主题颜色未设置：保持当前主题（可在外观页编辑自定义主题）")));
+        } else if (newThemeMode == 1) {
+            theme::apply(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
+        } else {
+            theme::apply(newThemeId);
+        }
     }
     g_cfg.displayTOC = chkToc->GetValue();
     g_cfg.displayStatusBar = chkStatus->GetValue();

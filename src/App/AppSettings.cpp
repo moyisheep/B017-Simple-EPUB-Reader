@@ -385,6 +385,7 @@ namespace {
         const auto theme = doc["theme"];
         s.theme_id = theme["theme_id"].value_or<int>(-1);
         if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
+        s.theme_id = std::clamp(s.theme_id, 0, 4);   // 预设上界 CONTRAST；越界值不得留在内存里驱动后续 apply
         // F7：主题模式（0 手动 / 1 跟随系统 / 2 自定义）与自定义三色。
         s.theme_mode = std::clamp(theme["mode"].value_or<int>(0), 0, 2);
         s.custom_bg = theme["custom_bg"].value_or<std::string>("");
