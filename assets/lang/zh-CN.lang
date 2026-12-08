@@ -589,6 +589,7 @@ assoc.save_reg|保存 .reg 文件
 assoc.title|文件关联
 dlg.prefs.tooltip_ctrl|悬浮提示需按住 Ctrl 键（悬停时显示）
 dlg.prefs.hover_preview|悬停预览（Ctrl+悬停显示浮层内容）
+dlg.prefs.smooth_scroll|平滑滚动（滚轮缓动，大文档更顺滑）
 dlg.prefs.tooltip_delay|悬浮提示延迟（毫秒）
 dlg.prefs.mru_max|最近书目条数
 dlg.prefs.autoscroll_speed|滚屏速度（像素/秒，0 = 关闭）

@@ -24,12 +24,16 @@
 #include "../Engine/JsBrowser.h"       // 新 JS 引擎（真实 DOM）
 #include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
+#include "../Render/SkiaBackend.h"   // SR_PAINT_STATS：draw_text/draw_image 分项计时
 #include "../Render/SkiaMetrics.h"      // G10①：skia_detail::lookup_font / cjk_fallback_for
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
 #include "include/core/SkRect.h"
 
 namespace ui_portable {
+
+// B 平滑滚动帧节拍（定义见文件尾部 scroll_by 附近；create_host 内定时器绑定引用）。
+static void on_scroll_anim_tick();
 
 // UTF-8 字节串安全取文件名/扩展名/父目录：Windows 下 fs::path 窄构造按 ANSI(ACP)
 // 解码，中文路径被误读出 U+FFFD，随后 .string() 往返抛 "no mapping"（《Harry Potter》
@@ -740,40 +744,51 @@ static void prefetch_ahead_images() {
     walk(g_host.active->doc->root());
 }
 
-// ---- moved from wx_portable_host.cpp line 2982 ----
-void on_paint(wxPaintEvent&) {
-    if (!g_host.canvas) return;
-    autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
-    wxPaintDC dc(g_host.canvas);
-    const wxSize sz = g_host.canvas->GetClientSize();
-    const int w = std::max(1, sz.GetWidth());    // 逻辑 DIP
-    const int h = std::max(1, sz.GetHeight());
-
-    // DPI 物理分辨率：缓冲尺寸 = 逻辑 ClientSize × 内容缩放比取整；文字在物理分辨率
-    // 下矢量栅格化，避免低分辨率栅格再被显示缩放拉伸糊化。
-    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
-    const int w_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * dsf)));
-    const int h_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * dsf)));
-
-    // P1 拖拽快速路径：基帧有效 + 拖动态 + 模式安全 → 跳过 doc->draw / 背景图 /
-    // RGBA 读回 / 下一页绘制，只做一次基帧 memcpy + 高亮矩形 alpha 混合后落屏。
-    if (g_host.active->selDragging && g_host.active->baseFrameValid &&
-        base_frame_key_current(w_phys, h_phys) && selection_fast_path_ok() &&
-        g_host.active->baseFrame.Ok()) {
-        if (!g_host.active->displayFrame.Ok() || g_host.active->displayFrame.GetWidth() != w_phys ||
-            g_host.active->displayFrame.GetHeight() != h_phys)
-            g_host.active->displayFrame.Create(w_phys, h_phys);
-        if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
-            std::memcpy(dst, g_host.active->baseFrame.GetData(),
-                        static_cast<std::size_t>(w_phys) * h_phys * 3);
-            blend_selection_highlight(g_host.active->displayFrame, dsf);
-            dc.DrawBitmap(wxBitmap(g_host.active->displayFrame), 0, 0, false);
-        }
-        return;
+// SR_PAINT_STATS：滚动性能诊断钩子（env 存在才生效）。每帧一行：
+// 序号 prep_ms doc_ms readback_ms present_ms —— prep=画布初始化+背景图，doc=litehtml 正文
+// （含连续带邻页），readback=Skia 像素读回，present=拷贝/wxBitmap 落屏。
+static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, double bg_ms, double doc_ms, double read_ms, double present_ms, int band) {
+    static const bool enabled = std::getenv("SR_PAINT_STATS") != nullptr;
+    if (!enabled) return;
+    static int frames = 0;
+    if (++frames > 4000) return;
+    static FILE* fp = nullptr;
+    static bool opened = false;
+    if (!opened) {
+        opened = true;
+        fp = plat::fopen_utf8(settings_dir() + "sr_paint_stats.txt", "wb");
     }
+    if (fp) {
+        const render::DrawProfile prof = render::take_draw_profile();
+        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f B %d\n",
+                     frames, auto_ms, dc_ms, begin_ms, bg_ms, doc_ms, read_ms, present_ms,
+                     prof.text_ms, prof.text_calls, prof.image_ms, prof.image_calls,
+                     prof.last_image_key, prof.last_image_src_w, prof.last_image_src_h,
+                     prof.last_image_dst_w, prof.last_image_dst_h, prof.last_image_prescaled,
+                     prof.text_pre_ms, prof.text_blit_ms, band);
+        std::fflush(fp);
+    }
+}
 
-    if (!g_host.active->target) return;
+// ---------------- 场景绘制 & 滚动高带缓存 ----------------
+// 高带缓存：按设备像素渲染约 4 屏高的场景位图。带内滚动帧跳过 litehtml 场景
+// 绘制（实测 40–60ms/帧），只做整数行拷贝 + 落屏（≈5ms）；平滑滚动同样受益。
+// 章界（scroll 越界）、连续带邻页切片、背景图/单页居中偏移等场景不启用。
+
+struct SceneTiming {
+    double begin_ms = 0.0;
+    double bg_ms = 0.0;
+    double draw_ms = 0.0;
+};
+
+// 把当前场景（背景 + E1 专用分支 + 正文 + 连续带邻页 + 图片预取）绘制到离屏
+// target（begin/end 内部完成）。w/h 为逻辑窗口（或高带窗口）尺寸。
+static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, float dsf) {
+    SceneTiming tm;
+    auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    const auto t_begin = std::chrono::steady_clock::now();
     g_host.active->target->begin(w_phys, h_phys);
+    const auto t_begun = std::chrono::steady_clock::now();
     const auto& tok = theme::current();
     g_host.active->target->clear_background({
         static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
@@ -847,6 +862,7 @@ void on_paint(wxPaintEvent&) {
         e1DocDrawn = paint_flow_spread(w, h);
     }
 
+    const auto t_bg = std::chrono::steady_clock::now();
     if (!e1DocDrawn && g_host.active->doc) {
         // worker 文档由其创建容器绘制：绘制前把该容器 rt_ 指回主 target。
         ensure_doc_target(g_host.active->doc.get());
@@ -876,8 +892,179 @@ void on_paint(wxPaintEvent&) {
         prefetch_ahead_images();
     }
     g_host.active->target->end();
+    const auto t_end = std::chrono::steady_clock::now();
+    tm.begin_ms = ms(t_begun - t_begin);
+    tm.bg_ms = ms(t_bg - t_begun);
+    tm.draw_ms = ms(t_end - t_bg);
+    return tm;
+}
+
+static bool band_cache_eligible() {
+    if (!g_host.active->doc || g_host.active->homeActive) return false;
+    if (!g_host.active->target) return false;
+    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
+        reading_vertical_active() || reading_flow_spread_active()) return false;
+    if (!g_host.bgCacheRgba.empty()) return false;          // 背景图随窗口尺寸拉伸/居中
+    if (g_host.active->offset_y_doc != 0.0f) return false;  // 单页居中偏移帧
+    return g_host.active->doc_h > 0.0f;
+}
+
+static bool band_meta_current(int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    return g_host.bandValid && g_host.bandW == w_phys && g_host.bandViewHPhys == h_phys &&
+           g_host.bandDsf == dsf && g_host.bandDoc == a->doc.get() &&
+           g_host.bandSpine == a->cur_spine && g_host.bandZoom == a->zoom &&
+           g_host.bandOffsetX == a->offset_x_doc && g_host.bandOffsetY == a->offset_y_doc &&
+           g_host.bandTheme == selection_theme_key();
+}
+
+static bool band_covers(float scroll, float dsf) {
+    TabState* a = g_host.active;
+    const float scale = a->zoom * dsf;
+    if (scale <= 0.0f || g_host.bandRows <= 0) return false;
+    const float vh = viewport_h_doc();
+    const float span = static_cast<float>(g_host.bandRows) / scale;
+    return scroll >= g_host.bandBaseY - 0.01f &&
+           scroll + vh <= g_host.bandBaseY + span + 0.01f;
+}
+
+static bool band_render(int w, int h, int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    const float vh = viewport_h_doc();
+    const float scale = a->zoom * dsf;
+    if (scale <= 0.0f || !a->target) return false;
+    int rows = std::min(8192, std::max(h_phys * 4, h_phys + 1));
+    const float span = static_cast<float>(rows) / scale;
+    float base = a->scroll_y - (span - vh) * 0.25f;
+    base = std::clamp(base, 0.0f, std::max(0.0f, a->doc_h - span));
+    if (a->scroll_y < base - 0.01f || a->scroll_y + vh > base + span + 0.01f) return false;
+    const int band_log_h = std::max(h, static_cast<int>(std::lround(rows / dsf)));
+    // 带窗口以 base 为 scroll 原点绘制：文档/邻页切片的几何全部跟随 scroll_y。
+    const float saved = a->scroll_y;
+    a->scroll_y = base;
+    paint_scene_to_target(w, band_log_h, w_phys, rows, dsf);
+    a->scroll_y = saved;
+    const auto& rgba = a->target->rgba();
+    if (rgba.size() < static_cast<std::size_t>(w_phys) * rows * 4) return false;
+    if (!g_host.bandImage.Ok() || g_host.bandImage.GetWidth() != w_phys ||
+        g_host.bandImage.GetHeight() != rows)
+        g_host.bandImage.Create(w_phys, rows);
+    if (!g_host.bandImage.GetData()) return false;
+    host_image::rgba_to_rgb_into(rgba.data(), w_phys, rows, g_host.bandImage.GetData());
+    g_host.bandW = w_phys;
+    g_host.bandRows = rows;
+    g_host.bandBaseY = base;
+    g_host.bandViewHPhys = h_phys;
+    g_host.bandDsf = dsf;
+    g_host.bandDoc = a->doc.get();
+    g_host.bandSpine = a->cur_spine;
+    g_host.bandZoom = a->zoom;
+    g_host.bandOffsetX = a->offset_x_doc;
+    g_host.bandOffsetY = a->offset_y_doc;
+    g_host.bandTheme = selection_theme_key();
+    g_host.bandValid = true;
+    return true;
+}
+
+static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
+    if (!band_cache_eligible()) {
+        g_host.bandValid = false;
+        return false;
+    }
+    TabState* a = g_host.active;
+    const float vh = viewport_h_doc();
+    // 章界交给常规路径（连续带邻页切片/章切换），负偏移同样不缓存。
+    if (a->scroll_y < -0.5f) return false;
+    if (a->scroll_y + vh > a->doc_h + 0.5f) return false;
+    if (!band_meta_current(w_phys, h_phys, dsf) || !band_covers(a->scroll_y, dsf)) {
+        if (!band_render(w, h, w_phys, h_phys, dsf)) return false;
+    }
+    const float scale = a->zoom * dsf;
+    int row0 = static_cast<int>(std::lround((a->scroll_y - g_host.bandBaseY) * scale));
+    row0 = std::clamp(row0, 0, std::max(0, g_host.bandRows - h_phys));
+    const unsigned char* src = g_host.bandImage.GetData() +
+        static_cast<std::size_t>(row0) * static_cast<std::size_t>(w_phys) * 3;
+    if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
+        a->baseFrame.GetHeight() != h_phys)
+        a->baseFrame.Create(w_phys, h_phys);
+    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
+        a->displayFrame.GetHeight() != h_phys)
+        a->displayFrame.Create(w_phys, h_phys);
+    unsigned char* bf = a->baseFrame.GetData();
+    unsigned char* df = a->displayFrame.GetData();
+    if (!bf || !df) return false;
+    const std::size_t bytes = static_cast<std::size_t>(w_phys) * h_phys * 3;
+    std::memcpy(bf, src, bytes);
+    std::memcpy(df, bf, bytes);
+    // 基帧元数据与常规路径同口径：拖拽快速路径 / 高亮混合依赖这些字段。
+    a->baseFrameW = w_phys;
+    a->baseFrameH = h_phys;
+    a->baseFrameDoc = a->doc.get();
+    a->baseFrameSpine = a->cur_spine;
+    a->baseFrameZoom = a->zoom;
+    a->baseFrameScrollY = a->scroll_y;
+    a->baseFrameOffsetX = a->offset_x_doc;
+    a->baseFrameOffsetY = a->offset_y_doc;
+    a->baseFrameThemeKey = selection_theme_key();
+    a->baseFrameValid = true;
+    if (selection_fast_path_ok() && (text_selection_active() ||
+        (a->selection.valid && !a->selection.empty())))
+        blend_selection_highlight(a->displayFrame, dsf);
+    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    return true;
+}
+
+// ---- moved from wx_portable_host.cpp line 2982 ----
+void on_paint(wxPaintEvent&) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!g_host.canvas) return;
+    autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
+    const auto t_auto = std::chrono::steady_clock::now();
+    wxPaintDC dc(g_host.canvas);
+    const auto t_dc = std::chrono::steady_clock::now();
+    const wxSize sz = g_host.canvas->GetClientSize();
+    const int w = std::max(1, sz.GetWidth());    // 逻辑 DIP
+    const int h = std::max(1, sz.GetHeight());
+
+    // DPI 物理分辨率：缓冲尺寸 = 逻辑 ClientSize × 内容缩放比取整；文字在物理分辨率
+    // 下矢量栅格化，避免低分辨率栅格再被显示缩放拉伸糊化。
+    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
+    const int w_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * dsf)));
+    const int h_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * dsf)));
+
+    // P1 拖拽快速路径：基帧有效 + 拖动态 + 模式安全 → 跳过 doc->draw / 背景图 /
+    // RGBA 读回 / 下一页绘制，只做一次基帧 memcpy + 高亮矩形 alpha 混合后落屏。
+    if (g_host.active->selDragging && g_host.active->baseFrameValid &&
+        base_frame_key_current(w_phys, h_phys) && selection_fast_path_ok() &&
+        g_host.active->baseFrame.Ok()) {
+        if (!g_host.active->displayFrame.Ok() || g_host.active->displayFrame.GetWidth() != w_phys ||
+            g_host.active->displayFrame.GetHeight() != h_phys)
+            g_host.active->displayFrame.Create(w_phys, h_phys);
+        if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
+            std::memcpy(dst, g_host.active->baseFrame.GetData(),
+                        static_cast<std::size_t>(w_phys) * h_phys * 3);
+            blend_selection_highlight(g_host.active->displayFrame, dsf);
+            dc.DrawBitmap(wxBitmap(g_host.active->displayFrame), 0, 0, false);
+        }
+        return;
+    }
+
+    if (!g_host.active->target) return;
+
+    // ---- 滚动高带缓存：命中时仅做整数行拷贝 + 落屏，跳过整场景绘制 ----
+    if (band_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
+        const auto t_end = std::chrono::steady_clock::now();
+        auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
+                        bms(t_end - t_dc), 0.0, 1);
+        return;
+    }
+
+    const SceneTiming scene = paint_scene_to_target(w, h, w_phys, h_phys, dsf);
+    const auto t_draw = std::chrono::steady_clock::now();
 
     const auto& rgba = g_host.active->target->rgba();
+    const auto t_read = std::chrono::steady_clock::now();
     if (rgba.size() < static_cast<std::size_t>(w_phys) * h_phys * 4) return;
 
     // P2：离屏位图缓冲跨帧复用——仅在物理尺寸变化时重建，避免每帧分配堆内存。
@@ -930,6 +1117,10 @@ void on_paint(wxPaintEvent&) {
             (g_host.active->selection.valid && !g_host.active->selection.empty())))
             blend_selection_highlight(g_host.active->displayFrame, dsf);
         dc.DrawBitmap(wxBitmap(g_host.active->displayFrame), 0, 0, false);
+        const auto t_end = std::chrono::steady_clock::now();
+        auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        paint_stats_log(ms(t_auto - t0), ms(t_dc - t_auto), scene.begin_ms, scene.bg_ms,
+                        scene.draw_ms, ms(t_read - t_draw), ms(t_end - t_read), 0);
     }
 }
 
@@ -1296,7 +1487,11 @@ wxWindow* create_host(wxWindow* parent) {
         } else if (pg_is_paged()) {
             page_delta(e.GetWheelRotation() > 0 ? -1 : 1);
         } else {
-            scroll_by(e.GetWheelRotation() > 0 ? -80 : 80);
+            // B：滚轮增量按比例换算物理 px（Windows 单格 120 → 80px），交给平滑滚动入口。
+            const int rot = e.GetWheelRotation();
+            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
+            if (rot == 0) step = 80;                       // 无轴向增量：沿用旧兜底
+            smooth_scroll_wheel(step);
         }
     };
     g_host.canvas->Bind(wxEVT_MOUSEWHEEL, on_wheel);
@@ -1932,6 +2127,12 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
         run_timer_guarded("autoScrollTimer", [] { autoscroll_on_timer(); });
     }, g_host.autoScrollTimer->GetId());
+
+    // B 平滑滚动：16ms 帧节拍逼近目标偏移（帧内走带缓存轻量路径，单帧 ~3ms）。
+    g_host.scrollAnimTimer = new wxTimer(g_host.canvas);
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        run_timer_guarded("scrollAnimTimer", [] { on_scroll_anim_tick(); });
+    }, g_host.scrollAnimTimer->GetId());
 
     if (g_cfg.displayTOC) {
         g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
@@ -3014,7 +3215,8 @@ static void continuous_scroll(float dyDoc) {
 }
 
 // ---- moved from wx_portable_host.cpp line 4714 ----
-void scroll_by(int dy) {
+// light=true：平滑滚动帧内路径，跳过 recorder/sync_nav，落定时统一提交一次。
+static void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
     if (g_plCurrentPending && !g_host.active->doc) {
         // 首章在途且尚无文档：忽略滚轮输入，避免在占位高度上漂移；采纳后恢复。
@@ -3052,12 +3254,126 @@ void scroll_by(int dy) {
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + dyDoc,
                                      0.0f, std::max(0.0f, g_host.active->doc_h - vh));
     }
-    if (g_recorder) {
+    if (g_recorder && !light) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
     g_host.canvas->Refresh(false);
+    if (!light) sync_nav();
+}
+
+void scroll_by(int dy) { scroll_by_impl(dy, false); }
+
+// ---- B 平滑滚动：滚轮目标偏移 + 16ms 指数趋近（τ≈70ms） ----
+// 帧内轻量滚动（无 recorder/sync_nav、无分页），配合带缓存单帧 ~3ms；
+// 章节边界/触顶触底越界量立即交给既有 scroll_by 链路（连续章界衔接/单页推进）。
+
+static double smooth_now_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+static bool smooth_scroll_allowed() {
+    if (!g_cfg.enableScrollAnimation) return false;
+    if (!g_host.canvas || !g_host.active || !g_host.active->doc) return false;
+    if (g_host.active->homeActive) return false;
+    if (g_cfg.autoscroll_px > 0) return false;          // F8 自动滚屏期间直连
+    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
+        reading_vertical_active()) return false;        // 整页/竖排模式直连
+    if (pg_is_paged()) return false;
+    if (g_plJumpPending) return false;
+    if (g_plCurrentPending && !g_host.active->doc) return false;
+    return true;
+}
+
+static void scroll_anim_stop(bool commit) {
+    auto& ss = g_host.smoothScroll;
+    if (!ss.active) return;
+    ss.active = false;
+    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+    if (!commit || !g_host.active || !g_host.canvas) return;
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
+    }
     sync_nav();
+}
+
+void smooth_scroll_wheel(int dy_px) {
+    if (dy_px == 0) return;
+    auto& ss = g_host.smoothScroll;
+    if (!smooth_scroll_allowed()) {
+        scroll_anim_stop(true);
+        scroll_by(dy_px);
+        return;
+    }
+    const bool same_ctx =
+        ss.active && ss.doc == g_host.active->doc.get() &&
+        ss.spine == g_host.active->cur_spine &&
+        std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f;
+    if (!same_ctx) {
+        scroll_anim_stop(true);
+        ss.active = true;
+        ss.target = g_host.active->scroll_y;
+        ss.expected = g_host.active->scroll_y;
+        ss.zoom = g_host.active->zoom;
+        ss.spine = g_host.active->cur_spine;
+        ss.doc = g_host.active->doc.get();
+        ss.lastMs = smooth_now_ms();
+        if (g_host.scrollAnimTimer && !g_host.scrollAnimTimer->IsRunning())
+            g_host.scrollAnimTimer->Start(16);
+    }
+    const float zoom = std::max(0.25f, ss.zoom);
+    const float vh = viewport_h_doc();
+    const float maxY = std::max(0.0f, g_host.active->doc_h - vh);
+    ss.target += static_cast<float>(dy_px) / zoom;
+    if (ss.target < 0.0f || ss.target > maxY) {
+        // 越界：剩余距离一次性交给既有链路（含跨章余量携带/单页推进/钳制）。
+        const float cur = g_host.active->scroll_y;
+        const int flush = static_cast<int>(std::lround((ss.target - cur) * zoom));
+        ss.target = cur;
+        if (flush != 0) {
+            scroll_anim_stop(true);
+            scroll_by(flush);
+        }
+    }
+}
+
+static void on_scroll_anim_tick() {
+    auto& ss = g_host.smoothScroll;
+    if (!ss.active) {
+        if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+        return;
+    }
+    if (!g_host.active || !g_host.canvas || !g_host.active->doc ||
+        ss.doc != g_host.active->doc.get() || ss.spine != g_host.active->cur_spine ||
+        std::fabs(ss.zoom - g_host.active->zoom) > 1.0e-4f || !smooth_scroll_allowed()) {
+        scroll_anim_stop(true);
+        return;
+    }
+    const double now = smooth_now_ms();
+    double dt = now - ss.lastMs;
+    ss.lastMs = now;
+    dt = std::clamp(dt, 1.0, 64.0);
+    const float cur = g_host.active->scroll_y;
+    if (std::fabs(cur - ss.expected) > 0.75f) {   // 滚条拖拽/跳转等外部写入
+        scroll_anim_stop(true);
+        return;
+    }
+    const float zoom = std::max(0.25f, ss.zoom);
+    const float remain = ss.target - cur;
+    if (std::fabs(remain) * zoom < 0.75f) {        // 收敛（<1 物理 px）
+        const int step = static_cast<int>(std::lround(remain * zoom));
+        scroll_anim_stop(true);
+        if (step != 0) scroll_by_impl(step, true);
+        return;
+    }
+    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 70.0f);
+    int step = static_cast<int>(std::lround(remain * k * zoom));
+    if (step == 0) step = remain > 0.0f ? 1 : -1;
+    scroll_by_impl(step, true);
+    ss.expected = g_host.active->scroll_y;
 }
 
 // ---- moved from wx_portable_host.cpp line 4727 ----

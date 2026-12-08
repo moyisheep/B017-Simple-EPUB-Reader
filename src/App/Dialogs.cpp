@@ -600,6 +600,12 @@ void show_preferences_dialog(int initialPage)
     chkHover->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardInteract->GetSizer())->Insert(
         2, chkHover, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    // B 平滑滚动开关（请求：设置里可开关；关闭时滚轮恢复即时步进）。
+    auto* chkSmooth = new wxCheckBox(cardInteract, wxID_ANY, tr_label("dlg.prefs.smooth_scroll"));
+    chkSmooth->SetValue(g_cfg.enableScrollAnimation);
+    chkSmooth->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardInteract->GetSizer())->Insert(
+        3, chkSmooth, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* spinTooltipDelay = new wxSpinCtrl(cardInteract, wxID_ANY,
         std::to_string(g_cfg.tooltip_delay_ms),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 2000, g_cfg.tooltip_delay_ms);
@@ -850,6 +856,7 @@ void show_preferences_dialog(int initialPage)
     g_cfg.document_width = spinDocW->GetValue();
     // 交互：悬停预览与悬浮提示延迟（读 g_cfg 的消费点即时生效）。
     g_cfg.enableHoverPreview = chkHover->GetValue();
+    g_cfg.enableScrollAnimation = chkSmooth->GetValue();
     g_cfg.tooltip_delay_ms = spinTooltipDelay->GetValue();
     // 自动滚屏速度（0=关闭；运行态定时器按新速度立即重同步）。
     g_cfg.autoscroll_px = spinAutoScroll->GetValue();

@@ -13,8 +13,10 @@
 #include "SkiaMetrics.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "include/core/SkBitmap.h"
@@ -57,6 +59,55 @@
 #endif
 
 namespace render {
+
+namespace {
+struct DrawProfState
+{
+    double text_ms = 0.0;
+    double text_pre_ms = 0.0;
+    double text_blit_ms = 0.0;
+    double image_ms = 0.0;
+    long long text_calls = 0;
+    long long image_calls = 0;
+    char last_image_key[96] = {0};
+    int last_image_src_w = 0, last_image_src_h = 0;
+    int last_image_dst_w = 0, last_image_dst_h = 0;
+    int last_image_prescaled = 0;
+    bool enabled = std::getenv("SR_PAINT_STATS") != nullptr;
+};
+DrawProfState& draw_prof()
+{
+    static DrawProfState st;
+    return st;
+}
+inline double prof_now_ms()
+{
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+DrawProfile take_draw_profile()
+{
+    DrawProfile out;
+    if (!draw_prof().enabled) return out;
+    DrawProfState& st = draw_prof();
+    out.text_ms = st.text_ms;
+    out.text_pre_ms = st.text_pre_ms;
+    out.text_blit_ms = st.text_blit_ms;
+    out.image_ms = st.image_ms;
+    out.text_calls = st.text_calls;
+    out.image_calls = st.image_calls;
+    std::memcpy(out.last_image_key, st.last_image_key, sizeof(out.last_image_key));
+    out.last_image_src_w = st.last_image_src_w;
+    out.last_image_src_h = st.last_image_src_h;
+    out.last_image_dst_w = st.last_image_dst_w;
+    out.last_image_dst_h = st.last_image_dst_h;
+    out.last_image_prescaled = st.last_image_prescaled;
+    st.text_ms = st.text_pre_ms = st.text_blit_ms = st.image_ms = 0.0;
+    st.text_calls = st.image_calls = 0;
+    return out;
+}
 
 namespace {
 
@@ -296,6 +347,50 @@ struct SkiaRenderTarget::Impl
             if (*it == k) { image_cache_order.erase(it); break; }
         image_cache_order.push_back(k);
     }
+    // 图片性能：设备像素级预缩放缓存——大图按 cover-fit 缩小显示时每帧线性重采样
+    // 是 doc 绘制段的头号开销（实测单张 ≈22ms/帧）。按 (URL 键, 设备宽, 设备高)
+    // 缓存一次缩放结果，滚动/重绘帧直接 1:1 落位（kNone 采样，不再重采样）。
+    struct ScaledImg {
+        sk_sp<SkImage> img;
+        std::size_t bytes = 0;
+    };
+    std::unordered_map<std::string, ScaledImg> scaled_cache;
+    std::vector<std::string> scaled_order;
+    std::size_t scaled_total = 0;
+    static constexpr std::size_t kScaledCacheBytesMax = 96ull << 20;   // 96MB
+    void scaled_cache_evict() {
+        while (!scaled_order.empty() && scaled_total > kScaledCacheBytesMax) {
+            const std::string k = scaled_order.front();
+            scaled_order.erase(scaled_order.begin());
+            auto it = scaled_cache.find(k);
+            if (it != scaled_cache.end()) {
+                scaled_total -= std::min(scaled_total, it->second.bytes);
+                scaled_cache.erase(it);
+            }
+        }
+    }
+    sk_sp<SkImage> scaled_cache_get(const std::string& k) {
+        auto it = scaled_cache.find(k);
+        if (it == scaled_cache.end()) return nullptr;
+        for (auto o = scaled_order.begin(); o != scaled_order.end(); ++o)
+            if (*o == k) { scaled_order.erase(o); break; }
+        scaled_order.push_back(k);
+        return it->second.img;
+    }
+    void scaled_cache_put(const std::string& k, sk_sp<SkImage> img, std::size_t bytes) {
+        auto it = scaled_cache.find(k);
+        if (it != scaled_cache.end()) {
+            scaled_total -= std::min(scaled_total, it->second.bytes);
+            scaled_cache.erase(it);
+            for (auto o = scaled_order.begin(); o != scaled_order.end(); ++o)
+                if (*o == k) { scaled_order.erase(o); break; }
+        }
+        scaled_cache[k] = ScaledImg{ std::move(img), bytes };
+        scaled_total += bytes;
+        scaled_order.push_back(k);
+        scaled_cache_evict();
+    }
+
     std::unordered_map<std::string, sk_sp<SkTextBlob>> blob_cache;  // draw_text: 字形参数+文本 → blob
 
     // CSS opacity/mask 合成栈（push/pop 成对；begin() 重置）
@@ -426,6 +521,16 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                                  const litehtml::web_color& color,
                                  const litehtml::position& pos) {
     if (!text || !*text) return;
+    const double prof_t0 = draw_prof().enabled ? prof_now_ms() : 0.0;
+    struct ProfScope {
+        double t0;
+        ~ProfScope() {
+            if (!draw_prof().enabled) return;
+            draw_prof().text_ms += prof_now_ms() - t0;
+            ++draw_prof().text_calls;
+        }
+    } prof_scope{prof_t0};
+    const double prof_pre_t0 = draw_prof().enabled ? prof_now_ms() : 0.0;
     // P2-13：lookup_font 返回 shared_ptr，锁外使用安全（记录保活）。
     auto rec = skia_detail::lookup_font(hFont);
     SkFont font;
@@ -469,10 +574,15 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
     }
     if (!blob) return;
-    SkPaint p;
-    p.setColor(to_sk(color));
-    p.setAntiAlias(true);
-    if (SkCanvas* c = canvas()) c->drawTextBlob(blob.get(), static_cast<float>(pos.x), baseline, p);
+    if (draw_prof().enabled) draw_prof().text_pre_ms += prof_now_ms() - prof_pre_t0;
+    const double prof_blit_t0 = draw_prof().enabled ? prof_now_ms() : 0.0;
+    {
+        SkPaint p;
+        p.setColor(to_sk(color));
+        p.setAntiAlias(true);
+        if (SkCanvas* c = canvas()) c->drawTextBlob(blob.get(), static_cast<float>(pos.x), baseline, p);
+    }
+    if (draw_prof().enabled) draw_prof().text_blit_ms += prof_now_ms() - prof_blit_t0;
 
     // A2-1：text-decoration 下划线 / 删除线 / 上划线。线条色默认随文字色
     //（decoration_color 为 current_color 时），与 N2 夜间 remap 后的文字色同源；
@@ -605,6 +715,15 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
                                   const std::uint8_t* rgba, std::size_t /*stride*/,
                                   int img_w_px, int img_h_px) {
     if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
+    const double prof_t0 = draw_prof().enabled ? prof_now_ms() : 0.0;
+    struct ProfScope {
+        double t0;
+        ~ProfScope() {
+            if (!draw_prof().enabled) return;
+            draw_prof().image_ms += prof_now_ms() - t0;
+            ++draw_prof().image_calls;
+        }
+    } prof_scope{prof_t0};
     const litehtml::position& box = layer.border_box;
     const float bx = static_cast<float>(box.x);
     const float by = static_cast<float>(box.y);
@@ -667,17 +786,81 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     const float bg_x = bx + (bw - bg_w) * 0.5f;
     const float bg_y = by + (bh - bg_h) * 0.5f;
 
+    // 设备像素预缩放：大图缩小显示时先缩一次再 1:1 落位，避免每帧全尺寸重采样。
+    const SkRect dst = SkRect::MakeLTRB(bg_x, bg_y, bg_x + bg_w, bg_y + bg_h);
+    const SkRect src = SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(img_w_px),
+                                        static_cast<float>(img_h_px));
+    const float eff_sx = std::abs(sx_ * rsx_);
+    const float eff_sy = std::abs(sy_ * rsy_);
+    const int dev_w = std::max(1, static_cast<int>(std::lround(bg_w * eff_sx)));
+    const int dev_h = std::max(1, static_cast<int>(std::lround(bg_h * eff_sy)));
+    const bool downscaled = img_w_px >= static_cast<int>(dev_w * 1.25f) ||
+                            img_h_px >= static_cast<int>(dev_h * 1.25f);
+    bool preScaled = false;
+    if (downscaled) {
+        const std::string skey = key + "@" + std::to_string(dev_w) + "x" + std::to_string(dev_h);
+        sk_sp<SkImage> small = m_impl->scaled_cache_get(skey);
+        if (!small) {
+            auto surf = SkSurfaces::Raster(
+                SkImageInfo::Make(dev_w, dev_h, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+            if (surf) {
+                SkPaint sp;
+                sp.setAntiAlias(true);
+                surf->getCanvas()->drawImageRect(
+                    img.get(), src,
+                    SkRect::MakeWH(static_cast<float>(dev_w), static_cast<float>(dev_h)),
+                    SkSamplingOptions(SkFilterMode::kLinear), &sp,
+                    SkCanvas::kFast_SrcRectConstraint);
+                small = surf->makeImageSnapshot();
+                if (small)
+                    m_impl->scaled_cache_put(skey, small,
+                        static_cast<std::size_t>(dev_w) * dev_h * 4);
+            }
+        }
+        if (small) {
+            c->save();
+            c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));
+            SkPaint p;
+            p.setAntiAlias(false);
+            c->drawImageRect(small.get(),
+                             SkRect::MakeWH(static_cast<float>(small->width()),
+                                            static_cast<float>(small->height())),
+                             dst, SkSamplingOptions(SkFilterMode::kNearest), &p,
+                             SkCanvas::kFast_SrcRectConstraint);
+            c->restore();
+            pixels_dirty_ = true;
+            preScaled = true;
+            if (draw_prof().enabled) {
+                std::snprintf(draw_prof().last_image_key, sizeof(draw_prof().last_image_key),
+                              "%s", key.c_str());
+                draw_prof().last_image_src_w = img_w_px;
+                draw_prof().last_image_src_h = img_h_px;
+                draw_prof().last_image_dst_w = dev_w;
+                draw_prof().last_image_dst_h = dev_h;
+                draw_prof().last_image_prescaled = 1;
+            }
+        }
+    }
+    if (preScaled) return;
+
     c->save();
     c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));  // 背景不外溢 border_box
     SkPaint p;
     p.setAntiAlias(false);
-    c->drawImageRect(img.get(), SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(img_w_px),
-                                                 static_cast<float>(img_h_px)),
-                     SkRect::MakeLTRB(bg_x, bg_y, bg_x + bg_w, bg_y + bg_h),
+    c->drawImageRect(img.get(), src, dst,
                      SkSamplingOptions(SkFilterMode::kLinear), &p,
                      SkCanvas::kFast_SrcRectConstraint);
     c->restore();
     pixels_dirty_ = true;   // P2-1：图像绘制改变表面，标记读回缓冲脏
+    if (draw_prof().enabled) {
+        std::snprintf(draw_prof().last_image_key, sizeof(draw_prof().last_image_key),
+                      "%s", key.c_str());
+        draw_prof().last_image_src_w = img_w_px;
+        draw_prof().last_image_src_h = img_h_px;
+        draw_prof().last_image_dst_w = dev_w;
+        draw_prof().last_image_dst_h = dev_h;
+        draw_prof().last_image_prescaled = preScaled ? 1 : 0;
+    }
 }
 
 void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer,
@@ -1241,6 +1424,9 @@ void SkiaRenderTarget::clear_device_caches() {
     if (m_impl) {
         m_impl->image_cache.clear();
         m_impl->image_cache_bytes.clear();
+        m_impl->scaled_cache.clear();
+        m_impl->scaled_order.clear();
+        m_impl->scaled_total = 0;
         m_impl->image_cache_order.clear();
         m_impl->image_cache_total = 0;
         m_impl->last_frame.reset();

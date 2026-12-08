@@ -2068,6 +2068,23 @@ struct HostState {
     std::size_t paintLastSize = 0;
     std::uint64_t paintConvertCount = 0;   // 诊断：实际执行 host 转换的帧数
 
+    // ---- 滚动高带缓存：一次按设备像素渲染约 4 屏高的位图，带内滚动帧仅做行拷贝 ----
+    // 大章场景绘制（litehtml 文本栅格/图片）约 40–60ms/帧，是滚动卡顿的主因；
+    // 带内命中时单帧 ≈ 2 次 memcpy + 落屏。章界、背景图、单页居中偏移等场景不启用。
+    wxImage bandImage;          // RGB24：bandW × bandRows
+    int bandW = 0;
+    int bandRows = 0;
+    float bandBaseY = 0.0f;     // 带顶的文档坐标（scroll_y 同口径）
+    bool bandValid = false;
+    const void* bandDoc = nullptr;
+    int bandSpine = -1;
+    float bandZoom = 0.0f;
+    float bandOffsetX = 0.0f;
+    float bandOffsetY = 0.0f;
+    float bandDsf = 0.0f;
+    std::uint64_t bandTheme = 0;
+    int bandViewHPhys = 0;
+
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
     wxTextCtrl* findText = nullptr;
@@ -2145,6 +2162,20 @@ struct HostState {
 
     // ---- E1 阅读体验功能批：F8 自动滚屏定时器（应用级）；其余 per-book 态已迁 TabState ----
     wxTimer* autoScrollTimer = nullptr;
+
+    // ---- B 平滑滚动：滚轮累积目标偏移，16ms 节拍按指数趋近（τ≈70ms）逼近；
+    //      帧内走轻量滚动（跳过 recorder/sync_nav），落定时统一提交一次。
+    //      文档/章/缩放切换或外部滚动改写 scroll_y 即取消动画。
+    wxTimer* scrollAnimTimer = nullptr;
+    struct SmoothScrollState {
+        bool        active = false;
+        float       target = 0.0f;     // 目标 scroll_y（文档 px）
+        float       expected = 0.0f;   // 上帧写回的 scroll_y（检测外部滚动介入）
+        float       zoom = 1.0f;
+        int         spine = 0;
+        const void* doc = nullptr;
+        double      lastMs = 0.0;
+    } smoothScroll;
 };
 
 extern HostState g_host;

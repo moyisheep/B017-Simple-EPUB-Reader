@@ -591,6 +591,7 @@ assoc.save_reg|Save .reg File
 assoc.title|File Association
 dlg.prefs.tooltip_ctrl|Hold Ctrl to show hover tooltips
 dlg.prefs.hover_preview|Hover preview (Ctrl+hover shows popup)
+dlg.prefs.smooth_scroll|Smooth scrolling (wheel easing)
 dlg.prefs.tooltip_delay|Tooltip delay (ms)
 dlg.prefs.mru_max|Recent books limit
 dlg.prefs.autoscroll_speed|Scroll speed (px/s, 0 = off)

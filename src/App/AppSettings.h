@@ -52,7 +52,8 @@ struct AppSettings {
     // 兼容读取后忽略，settings.toml 保存时不再写回。
     bool enableEPUBFonts = true;
     bool enableGlobalCSS = true;
-    bool enableScrollAnimation = false;
+    // B 平滑滚动：默认开启（设置 → 交互卡片可关；关闭即恢复滚轮即时步进）。
+    bool enableScrollAnimation = true;
 
     bool enableHoverPreview = true;
     bool enableClickPreview = true;

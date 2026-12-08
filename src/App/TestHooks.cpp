@@ -456,6 +456,24 @@ void poll_test_hooks()
         }
     }
     {
+        // B 平滑滚动取证：写目标像素步进（滚轮增量口径），动画在 16ms 定时器上推进；
+        // 收敛后写 done 供脚本截图（armed 标记区分“未请求”与“已落定”）。
+        if (std::filesystem::exists(dir + "sr_test_wheel.txt")) {
+            int dy = 0;
+            { std::ifstream f(dir + "sr_test_wheel.txt"); if (f) f >> dy; }
+            std::filesystem::remove(dir + "sr_test_wheel.txt", hookEc);
+            std::filesystem::remove(dir + "sr_test_wheel_done.txt", hookEc);
+            { std::ofstream af(dir + "sr_test_wheel_armed.txt", std::ios::trunc); }
+            smooth_scroll_wheel(dy);
+        }
+        if (!g_host.smoothScroll.active &&
+            std::filesystem::exists(dir + "sr_test_wheel_armed.txt")) {
+            std::filesystem::remove(dir + "sr_test_wheel_armed.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_wheel_done.txt", std::ios::trunc);
+            if (rf) rf << "scroll_y=" << (g_host.active ? g_host.active->scroll_y : -1.0f) << "\n";
+        }
+    }
+    {
         // 取证钩子：翻页 delta（与 PgUp/PgDn/分页滚轮同一 page_delta 链路）。
         if (std::filesystem::exists(dir + "sr_test_page.txt")) {
             int delta = 0;
@@ -735,13 +753,21 @@ void poll_test_hooks()
                         }
                     }
                 }
-                ok = g_host.active->target->save_png(out);
+                // 优先落屏帧（displayFrame = 用户所见窗口内容，含高亮叠加；高带缓存
+                // 启用时离屏 target 保存的是整条带，不能代表窗口）。基帧无效时回落离屏缓冲。
+                bool fromWindow = false;
+                const wxImage& win = g_host.active->displayFrame;
+                if (g_host.active->baseFrameValid && win.Ok() && win.GetData()) {
+                    ok = win.SaveFile(wxString::FromUTF8(out), wxBITMAP_TYPE_PNG);
+                    fromWindow = ok;
+                }
+                if (!fromWindow) ok = g_host.active->target->save_png(out);
                 std::ofstream rd(dir + "sr_test_reader_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.active->target->width()
-                       << " h=" << g_host.active->target->height()
-                       << " rgba=" << g_host.active->target->rgba().size()
+                       << " src=" << (fromWindow ? "window" : "target")
+                       << " w=" << (fromWindow ? win.GetWidth() : g_host.active->target->width())
+                       << " h=" << (fromWindow ? win.GetHeight() : g_host.active->target->height())
                        << " out=" << out << dbg.str();
                 }
             }

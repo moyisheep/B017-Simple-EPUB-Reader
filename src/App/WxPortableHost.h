@@ -33,6 +33,8 @@ void toggle_toc(bool show);
 // 目录联动刷新：首页/无书收起，有书按开关显隐（壳层开关命令回调走此入口）。
 void refresh_toc_visibility();
 void scroll_by(int dy);
+// B 平滑滚动：滚轮入口。开关开启时启动/续接趋近动画，否则等价 scroll_by。
+void smooth_scroll_wheel(int dy_px);
 void page_delta(int delta);
 void zoom_delta(float factor);
 void sync_nav();

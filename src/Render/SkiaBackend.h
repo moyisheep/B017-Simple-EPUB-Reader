@@ -26,6 +26,24 @@ class SkImage;    // 前置声明（draw_image_repeat 平铺参数；batch27 阶
 
 namespace render {
 
+// SR_PAINT_STATS 诊断：doc 绘制段内文本/图片耗时累计（毫秒），仅统计当前帧。
+// 取走后清零；未开启 env 时各调用只做一次 static 判定，开销可忽略。
+struct DrawProfile
+{
+    double text_ms = 0.0;      // draw_text 总耗时
+    double text_pre_ms = 0.0;  // 其中：取字面/建键/查 blob 缓存
+    double text_blit_ms = 0.0; // 其中：drawTextBlob 栅格落位
+    double image_ms = 0.0;
+    long long text_calls = 0;
+    long long image_calls = 0;
+    // 诊断：最近一次图片绘制的 URL 键与源/目标尺寸（定位慢图）
+    char last_image_key[96] = {0};
+    int last_image_src_w = 0, last_image_src_h = 0;
+    int last_image_dst_w = 0, last_image_dst_h = 0;
+    int last_image_prescaled = 0;
+};
+DrawProfile take_draw_profile();
+
 // 解码后的位图帧（RGBA8，straight alpha，stride = width*4）。
 // 解码后的位图帧（RGBA8，straight alpha，stride = width*4），由本头提供定义。
 struct SkiaDecodedImage

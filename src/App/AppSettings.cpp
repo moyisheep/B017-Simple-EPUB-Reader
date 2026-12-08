@@ -332,7 +332,7 @@ namespace {
         s.enableJS                  = view["enable_js"].value_or<int>(0) != 0;
         s.enableEPUBFonts           = view["enable_epub_fonts"].value_or<int>(1) != 0;
         s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
-        s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(0) != 0;
+        s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(1) != 0;
         s.enableHoverPreview        = view["enable_hover_preview"].value_or<int>(1) != 0;
         s.tooltipCtrlHover          = view["tooltip_ctrl_hover"].value_or<int>(1) != 0;
         s.tooltip_delay_ms          = std::clamp(view["tooltip_delay_ms"].value_or<int>(300), 0, 2000);
