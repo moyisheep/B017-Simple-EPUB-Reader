@@ -3376,6 +3376,7 @@ static void scroll_anim_stop(bool commit) {
     if (!ss.active) return;
     smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
     ss.active = false;
+    ss.accum = 0.0f;
     if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
     if (!commit || !g_host.active || !g_host.canvas) return;
     if (g_recorder) {
@@ -3406,9 +3407,13 @@ void smooth_scroll_wheel(int dy_px) {
         ss.spine = g_host.active->cur_spine;
         ss.doc = g_host.active->doc.get();
         ss.lastMs = smooth_now_ms();
-        ss.nextDeadlineMs = ss.lastMs + 16.0;
+        ss.accum = 0.0f;
+        // 连续定时器（非一次性链式排拍）：WM_TIMER 的 15.6ms 系统节拍下，一次性
+        // 重启会让下一帧落点随机偏移一整个节拍，实测帧间隔在 14~57ms 间跳动，
+        // 动画呈“一卡一卡”。常驻 15ms 定时器由系统按节拍稳定投递，实测稳定在
+        // 14~24ms，无需再追截止时间。
         if (g_host.scrollAnimTimer && !g_host.scrollAnimTimer->IsRunning())
-            g_host.scrollAnimTimer->StartOnce(16);
+            g_host.scrollAnimTimer->Start(15);
     }
     const float zoom = std::max(0.25f, ss.zoom);
     // 目标可越出本章：连续文本书用三章虚拟窗口（带缓存已覆盖该区间），
@@ -3460,9 +3465,8 @@ static void on_scroll_anim_tick() {
     }
     const float zoom = std::max(0.25f, ss.zoom);
     const float remain = ss.target - cur;
-    if (std::fabs(remain) * zoom <= 4.0f) {
-        // 收敛：末段 ≤4 物理 px 一次到位。逐帧 1px 爬行时速度量化严重——16/33/44ms
-        // 的定时器节拍都只走 1px，速度差近 3 倍，肉眼就是收尾抖动。
+    if (std::fabs(remain) * zoom <= 2.0f) {
+        // 收敛：末段 ≤2 物理 px 一次到位，避免低于 1px 的量化爬行。
         // 先落最终位置再停表：record/滚动条同步落在最终坐标，末步若触发跨章
         // 晋升也不会留下旧章滚条残留；强制 Update 让末帧立即落屏。
         const int step = static_cast<int>(std::lround(remain * zoom));
@@ -3472,21 +3476,19 @@ static void on_scroll_anim_tick() {
         return;
     }
     const float k = 1.0f - std::exp(-static_cast<float>(dt) / 80.0f);
-    // 单帧步进上限 20%：长帧（定时器抖动/带补渲染）时避免一次跳过一大截。
-    const float frac = std::min(k, 0.20f);
-    const float dev = std::fabs(remain) * zoom;
-    int step = 0;
-    if (dev <= 12.0f) {
-        // 尾段 12 物理 px：指数衰减已不足 1px/帧，而平台定时器 16/31/47ms 的
-        // 量化会让“1px 一步、步距却忽长忽短”的爬行持续若干帧，肉眼即收尾抖动。
-        // 改为按 dt 摊派的匀速收口（约 110ms 走完）：每帧位移与真实间隔成正比，
-        // 定时器抖动只改帧数不改速度；末帧 ≤4px 一次到位与之速度衔接。
-        int s = static_cast<int>(std::lround(static_cast<double>(dev) * dt / 110.0));
-        if (s < 1) s = 1;
-        step = remain > 0.0f ? s : -s;
-    } else {
-        step = static_cast<int>(std::lround(remain * frac * zoom));
-        if (step == 0) step = remain > 0.0f ? 1 : -1;
+    // 步长按实测 dt 取完整指数比例（不再封顶 20%）。封顶会让“晚到帧”反而少走
+    // （dt=33ms 只走 20% 而非 34%），把定时器抖动放大成速度骤降；指数本身 <1，
+    // 不会越过目标，晚帧多走恰是把位移补回来的正确行为。
+    const float frac = k;
+    // 取整余量跨帧结转：落屏只能整数像素，round 会吃掉/多走路程——尾段表现为
+    // “2,2,2,1,1,1”的阶梯速度突变。结转后平均速度严格贴合指数曲线，帧序列
+    // 变为 2,1,2,1 这类匀速交替。
+    const float want = remain * frac * zoom + ss.accum;
+    int step = static_cast<int>(std::lround(want));
+    ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
+    if (step == 0) {
+        step = remain > 0.0f ? 1 : -1;
+        ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
     }
     const int old_spine = g_host.active->cur_spine;
     const void* old_doc = g_host.active->doc.get();
@@ -3498,22 +3500,14 @@ static void on_scroll_anim_tick() {
         ss.target += g_host.active->cur_spine > old_spine ? -old_h : g_host.active->doc_h;
         ss.spine = g_host.active->cur_spine;
         ss.doc = g_host.active->doc.get();
+        ss.accum = 0.0f;
         smooth_dbg_log("promo", 0.0, step, ss.expected);
     }
     smooth_dbg_log("tick", dt, step, ss.expected);
     // 动画期强制同步落屏：仅 Refresh 时 WM_PAINT 会被 16ms 定时器节拍饿死，
     // 实际显示帧率掉到个别帧（“一卡一卡”的直接原因）。
     if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
-    // 跨平台节拍补偿：按绝对截止时间（16ms 网格）链式排下一帧，落后时逐帧追回
-    // 而不重锚相位，把平台定时器量化误差平均掉。
-    const double now2 = smooth_now_ms();
-    ss.nextDeadlineMs += 16.0;
-    if (ss.nextDeadlineMs < now2 - 32.0)
-        ss.nextDeadlineMs =
-            now2 + 16.0 * std::ceil((now2 - ss.nextDeadlineMs) / 16.0);
-    const int nextMs = std::clamp(
-        static_cast<int>(std::lround(ss.nextDeadlineMs - now2)), 1, 32);
-    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->StartOnce(nextMs);
+    // 连续定时器由 smooth_scroll_wheel 启动、scroll_anim_stop 停止；此处不重排。
 }
 
 // 空闲预渲染：滚动停稳 180ms 且位置未变时，用空闲槽渲染紧邻当前带的前向邻带，

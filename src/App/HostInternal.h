@@ -2190,7 +2190,7 @@ struct HostState {
         int         spine = 0;
         const void* doc = nullptr;
         double      lastMs = 0.0;
-        double      nextDeadlineMs = 0.0;  // 链式节拍的下个理想截止时刻（吸收定时器抖动）
+        float       accum = 0.0f;      // 帧步进取整的亚像素余量（跨帧结转，保持平均速度）
     } smoothScroll;
 };
 
