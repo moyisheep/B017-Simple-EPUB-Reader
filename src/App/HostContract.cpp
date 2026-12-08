@@ -853,8 +853,6 @@ void on_paint(wxPaintEvent&) {
     if (!e1DocDrawn && g_host.active->doc) {
         // worker 文档由其创建容器绘制：绘制前把该容器 rt_ 指回主 target。
         ensure_doc_target(g_host.active->doc.get());
-        // 无缝连续：视口顶越过当前章顶部时先补绘上一章底部（在其上再画当前章）。
-        paint_cont_prev_page(w, h);
         // 文档层：zoom 变换下发后再绘制正文。
         g_host.active->target->set_transform_scale(g_host.active->zoom, g_host.active->zoom, 0.0f, 0.0f);
 
@@ -870,6 +868,10 @@ void on_paint(wxPaintEvent&) {
         // offset_y_doc 仅 Single + Paged 页族书非零，其余模式恒 0（行为不变）。
         g_host.active->doc->draw(0, g_host.active->offset_x_doc,
                          -g_host.active->scroll_y + g_host.active->offset_y_doc, &clip);
+        // 无缝连续：视口顶越过当前章顶部时补绘上一章底部。必须排在当前章之后——
+        // 当前章 clip 是整个视口，litehtml 根元素背景按 clip 整幅铺开，先画上一章
+        // 切片会被它整片刷白（往回滚交界处空白根因；往后滚的下一章切片在其后画，无此问题）。
+        paint_cont_prev_page(w, h);
         // P1：高亮不再烘进文档帧（改由 DC 侧混合），基帧保持干净供拖拽快速路径复用。
         // 分页设计 B：Single + Continuous 页族书——下一页接在当前页正下方，
         // 与当前页同帧绘制，页边界无空隙；Paged/双页/FXL/流式书不进入本分支。

@@ -874,8 +874,11 @@ BandStep band_scroll_step(const ChapterBand& band, float scroll, float dy)
         out.spine_delta = 1;
         out.promoted = true;
         out.scroll = s - band.cur_h;
-    } else if (s < 0.0f && band.prev_h > eps) {
+    } else if (s < 0.0f && band.prev_h > eps && s + band.vh <= band.cur_h + eps) {
         // 后向晋升：视口顶越过当前章顶部，上一章接手章原点（落在其底部附近）。
+        // 前提是晋升后视口仍落在新章带内——后向晋升会把 next-next 丢出章带，若视口底
+        // 还压着它（s + vh > cur_h）就晋升，新章带下沿盖不住视口、底部整片留白。
+        // 这种情况下保持负 scroll，由 prev 切片承接上一章尾部。
         out.spine_delta = -1;
         out.promoted = true;
         out.scroll = s + band.prev_h;
