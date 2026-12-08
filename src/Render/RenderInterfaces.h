@@ -14,7 +14,9 @@
 // ============================================================
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -54,6 +56,23 @@ struct IMetrics
     // 文本宽度（DIP，96 基准）。实现必须带缓存；缓存键不得包含句柄地址
     //（D9：键 = create_font 登记的 size/family + 字重/斜体 + text，地址无关）。
     virtual litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) = 0;
+
+    // 文本前缀宽度：text 的 [0, byte) 累积 advance（DIP）。字符级选区几何用。
+    // byte 非 UTF-8 字符边界时向前落回最近的边界；越界按整串宽度返回。
+    // 默认实现逐前缀调 text_width（正确但每个字符一次调用）；后端可覆盖为
+    // 「整串解析一次字面回退 + 一次 glyph advance 展开」，与 draw_text 的
+    // advance 口径严格一致，且不受 text_width 缓存键抖动影响。
+    virtual litehtml::pixel_t text_advance_prefix(const char* text, litehtml::uint_ptr hFont,
+                                                  std::size_t byte)
+    {
+        if (!text || byte == 0) return 0;
+        const std::size_t n = std::strlen(text);
+        if (byte >= n) return text_width(text, hFont);
+        while (byte > 0 && (static_cast<unsigned char>(text[byte]) & 0xC0) == 0x80) --byte;
+        if (byte == 0) return 0;
+        const std::string prefix(text, byte);
+        return text_width(prefix.c_str(), hFont);
+    }
 
     // pt → px，统一 96 基准（14pt = 18.67px，不随屏幕 DPI 放大——M4 修复口径）
     virtual litehtml::pixel_t pt_to_px(float pt) const = 0;

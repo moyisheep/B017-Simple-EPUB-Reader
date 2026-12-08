@@ -49,15 +49,17 @@ sel::Point doc_point_from_client(const wxMouseEvent& e)
 void clear_selection()
 {
     g_host.active->selection.clear();
+    g_host.active->textSel.clear();
     g_host.active->copiedText.clear();
     g_host.active->lastSelRefreshRect = wxRect();   // P1：局部失效区域复位
     g_host.active->selHitValid = false;
+    g_host.active->selHitTextValid = false;
 }
 
 // ---- moved from wx_portable_host.cpp line 2490 ----
 void esc_clear_selection()
 {
-    if (g_host.active->selection.empty()) return;
+    if (g_host.active->selection.empty() && g_host.active->textSel.empty()) return;
     clear_selection();
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
@@ -267,8 +269,27 @@ bool selection_cache_key_current()
 }
 } // namespace
 
+namespace { void build_text_rects(std::vector<sel::Rect>& out); }
+
 const std::vector<sel::Rect>& selection_hit_rects()
 {
+    // 字符级路径：矩形只依赖 (begin, end) 与几何，滚动 / zoom 都不改变文档坐标，
+    // 故缓存键只需 begin/end/doc。
+    if (text_selection_active()) {
+        const sel::TextRange& tr = g_host.active->textSel;
+        if (g_host.active->selHitTextValid && g_host.active->selHitDoc == g_host.active->textIndex.doc &&
+            g_host.active->selHitTextBegin == tr.begin && g_host.active->selHitTextEnd == tr.end)
+            return g_host.active->selHitRects;
+        build_text_rects(g_host.active->selHitRects);
+        g_host.active->selHitDoc = g_host.active->textIndex.doc;
+        g_host.active->selHitTextBegin = tr.begin;
+        g_host.active->selHitTextEnd = tr.end;
+        g_host.active->selHitTextValid = true;
+        g_host.active->selHitValid = false;
+        g_host.active->selHitClientSpace = false;
+        return g_host.active->selHitRects;
+    }
+    g_host.active->selHitTextValid = false;
     if (selection_cache_key_current()) return g_host.active->selHitRects;
     g_host.active->selHitRects.clear();
     g_host.active->selHitValid = false;
@@ -336,27 +357,6 @@ const std::vector<sel::Rect>& selection_hit_rects()
     g_host.active->selHitClientSpace = spread_selection_active();
     g_host.active->selHitValid = true;
     return g_host.active->selHitRects;
-}
-
-void draw_selection_overlay()
-{
-    // 常规帧：Skia 通道，矩形复用 P2 缓存；C2 用 doc_to_client 同口径换算。
-    if (!g_host.active->doc || !g_host.active->target) return;
-    const auto& rects = selection_hit_rects();
-    if (rects.empty()) return;
-    const theme::ThemeTokens& tk = theme::current();
-    const litehtml::web_color col(
-        tk.selection_bg.r, tk.selection_bg.g, tk.selection_bg.b, 96);
-    const sel::ViewMapping vm = current_view_mapping();
-    for (const sel::Rect& hit : rects) {
-        // C2：非 spread 时补 +offset_y_doc（与 doc->draw 同口径）；
-        // C5/C6：spread 段命中矩形已经是客户区坐标（槽位反算时完成），不再二次变换。
-        const sel::Point scr = g_host.active->selHitClientSpace
-            ? sel::Point{ hit.x, hit.y }
-            : sel::doc_to_client(hit.x, hit.y, vm);
-        const float s = g_host.active->selHitClientSpace ? 1.0f : vm.zoom;
-        g_host.active->target->fill_rect(scr.x, scr.y, hit.w * s, hit.h * s, col);
-    }
 }
 
 void blend_selection_highlight(wxImage& frame, float dsf)
@@ -437,6 +437,316 @@ litehtml::position absolute_box_for_element(const litehtml::element::ptr& el)
     return found ? absolute_ri_box(found) : el->get_placement();
 }
 
+// ====================================================================
+// 字符级文本选择：扁平章节索引 + 双整数选区
+// --------------------------------------------------------------------
+// 文本项几何取 absolute_ri_box（父链累加），与 litehtml 自身 get_element_by_point
+// 递归时传 el_pos 的口径完全一致；fork 不支持 CSS transform，故无变换发散。
+// 一个文本项恒落在一行（无 word_break 拆分，line_box 只为 inline 元素造
+// lbi_continue），所以每项恰好一个矩形。
+// ====================================================================
+namespace {
+
+const litehtml::element* nearest_block_el(const litehtml::element* el)
+{
+    for (auto e = el; e;) {
+        const char* t = e->get_tagName();
+        if (t && is_block_tag(t)) return e;
+        const litehtml::element::ptr p = e->parent();
+        e = p.get();
+    }
+    return nullptr;
+}
+
+void append_newline(std::string& text)
+{
+    if (text.empty() || text.back() == '\n') return;
+    text.push_back('\n');
+}
+
+// 最大的 i 使 item_begin[i] <= off。
+std::size_t item_of_offset(const ChapterTextIndex& ix, std::uint32_t off)
+{
+    const auto it = std::upper_bound(ix.item_begin.begin(), ix.item_begin.end(), off);
+    if (it == ix.item_begin.begin()) return 0;
+    return static_cast<std::size_t>(it - ix.item_begin.begin()) - 1;
+}
+
+// 项内字符定位：doc_x 落在哪个字符边界上（前半归字符首、后半归字符尾）。
+std::uint32_t item_byte_at(const ChapterTextIndex& ix, std::size_t i, float doc_x)
+{
+    const std::uint32_t b0 = ix.item_begin[i];
+    const std::uint32_t b1 = ix.item_end(i);
+    const std::size_t len = b1 - b0;
+    const float x0 = ix.bx[i];
+    const float x1 = x0 + ix.bw[i];
+    if (len == 0 || doc_x <= x0) return b0;
+    if (doc_x >= x1) return b1;
+
+    render::IMetrics* m = g_host.active->metrics.get();
+    const litehtml::uint_ptr font = ix.item_font[i];
+    if (!m || !font || len == 1) return (doc_x < (x0 + x1) * 0.5f) ? b0 : b1;
+
+    // text_advance_prefix 以 NUL 结尾串为输入（字面回退按整串判定），故按项切片。
+    const std::string item(ix.text, b0, len);
+    // 字符边界（项内字节偏移）：0, 各字符首字节, len。前缀度量可能把字节落回
+    // 字符首，若在原始字节上二分会产生非边界 lo；改在边界表上二分保证结果合法。
+    std::vector<std::size_t> bounds;
+    bounds.reserve(len + 1);
+    for (std::size_t k = 0; k < len; ++k)
+        if ((static_cast<unsigned char>(item[k]) & 0xC0) != 0x80) bounds.push_back(k);
+    bounds.push_back(len);
+    const auto adv = [&](std::size_t k) {
+        return x0 + static_cast<float>(m->text_advance_prefix(item.c_str(), font, k));
+    };
+    // 最大的 k 使 adv(bounds[k]) <= doc_x。
+    std::size_t lo = 0, hi = bounds.size() - 1;
+    if (adv(bounds[hi]) <= doc_x) return b1;
+    while (lo + 1 < hi) {
+        const std::size_t mid = (lo + hi) / 2;
+        if (adv(bounds[mid]) <= doc_x) lo = mid; else hi = mid;
+    }
+    const float xa = adv(bounds[lo]);
+    const float xb = adv(bounds[hi]);
+    return (doc_x < (xa + xb) * 0.5f) ? b0 + static_cast<std::uint32_t>(bounds[lo])
+                                      : b0 + static_cast<std::uint32_t>(bounds[hi]);
+}
+
+// 命中项；allow_nearest=true 时未命中取纵向最近的项（拖到页边/空白处仍能续选）。
+bool hit_item(float doc_x, float doc_y, bool allow_nearest, std::size_t& item_out)
+{
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    if (!ix.ready || ix.item_count() == 0 || ix.bucket_start.size() < 2) return false;
+    const long long b = doc_y < ix.row_base
+        ? -1 : static_cast<long long>((doc_y - ix.row_base) / ix.row_h);
+    const long long nb = static_cast<long long>(ix.bucket_start.size()) - 1;
+    if (nb <= 0) return false;
+    // 竖直方向远离内容时（拖出页首/页尾）把扫描窗夹到最外侧行桶，
+    // 否则 ±1 窗全落在范围外、兜底近邻永远不命中。
+    const long long k0 = std::min(std::max(0LL, b - 1), nb - 1);
+    const long long k1 = std::min(std::max(0LL, b + 1), nb - 1);
+
+    long long best = -1;
+    bool best_contain = false;
+    float best_area = 0.0f;
+    float best_dy = 0.0f;
+    for (long long k = k0; k <= k1; ++k) {
+        const std::uint32_t lo = ix.bucket_start[static_cast<std::size_t>(k)];
+        const std::uint32_t hi = ix.bucket_start[static_cast<std::size_t>(k) + 1];
+        for (std::uint32_t s = lo; s < hi; ++s) {
+            const std::uint32_t i = ix.bucket_items[s];
+            const float y0 = ix.by[i], y1 = y0 + ix.bh[i];
+            const bool in_x = doc_x >= ix.bx[i] && doc_x <= ix.bx[i] + ix.bw[i];
+            if (in_x && doc_y >= y0 && doc_y <= y1) {
+                const float area = ix.bw[i] * ix.bh[i];
+                // 命中项恒优先于兜底近邻项（与扫描顺序无关）。
+                if (!best_contain || area < best_area) {
+                    best = static_cast<long long>(i);
+                    best_contain = true;
+                    best_area = area;
+                }
+                continue;
+            }
+            if (!allow_nearest || best_contain) continue;
+            const bool below = doc_y > y1;
+            const float dy = doc_y < y0 ? y0 - doc_y : (below ? doc_y - y1 : 0.0f);
+            // 同距并列时按方向取行末端/行首（拖到页尾选到章节末，拖到页首选到章节首）。
+            const bool take = best < 0 || dy < best_dy - 0.5f ||
+                (std::fabs(dy - best_dy) <= 0.5f &&
+                 (below ? static_cast<long long>(i) > best : static_cast<long long>(i) < best));
+            if (take) {
+                best = static_cast<long long>(i);
+                best_dy = dy;
+            }
+        }
+    }
+    if (best < 0) return false;
+    item_out = static_cast<std::size_t>(best);
+    return true;
+}
+
+} // namespace
+
+void ensure_text_index()
+{
+    ChapterTextIndex& ix = g_host.active->textIndex;
+    litehtml::document* doc = g_host.active->doc.get();
+    if (ix.ready && ix.doc == doc) return;
+    if (ix.ready && ix.doc != doc) {     // 换文档：旧选区的字节偏移不再有意义
+        g_host.active->textSel.clear();
+        g_host.active->selHitTextValid = false;
+    }
+    ix.clear();
+    if (!doc) return;
+    auto root = doc->root_render();
+    if (!root) return;
+
+    const litehtml::element* prev_block = nullptr;
+    float max_h = 0.0f;
+    std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
+        [&](const std::shared_ptr<litehtml::render_item>& ri) {
+        if (!ri) return;
+        auto el = ri->src_el();
+        if (el) {
+            const char* tag = el->get_tagName();
+            if (tag && std::strcmp(tag, "br") == 0) {
+                append_newline(ix.text);
+            } else if (el->is_text() && !ri->skip()) {
+                auto t = std::dynamic_pointer_cast<litehtml::el_text>(el);
+                auto par = el->parent();
+                if (t && par) {
+                    const litehtml::position p = absolute_ri_box(ri);
+                    const float w = p.width.value(), h = p.height.value();
+                    if (w > 0.0f && h > 0.0f) {
+                        // 块边界插 '\n'；软换行不插（与浏览器复制口径一致）。
+                        const litehtml::element* blk = nearest_block_el(par.get());
+                        if (blk != prev_block) {
+                            if (prev_block) append_newline(ix.text);
+                            prev_block = blk;
+                        }
+                        ix.item_begin.push_back(static_cast<std::uint32_t>(ix.text.size()));
+                        ix.item_kind.push_back(
+                            (el->is_white_space() && !t->draws_spaces())
+                                ? ChapterTextIndex::kHidden : ChapterTextIndex::kText);
+                        ix.text += t->drawn_text();
+                        ix.bx.push_back(p.x.value());
+                        ix.by.push_back(p.y.value());
+                        ix.bw.push_back(w);
+                        ix.bh.push_back(h);
+                        ix.item_font.push_back(par->css().get_font());
+                        max_h = std::max(max_h, h);
+                    }
+                }
+            }
+        }
+        for (const auto& c : ri->children()) walk(c);
+    };
+    walk(root);
+
+    const std::size_t n = ix.item_count();
+    if (n > 0) {
+        float min_y = ix.by[0], max_y = ix.by[0];
+        for (std::size_t i = 1; i < n; ++i) {
+            min_y = std::min(min_y, ix.by[i]);
+            max_y = std::max(max_y, ix.by[i]);
+        }
+        ix.row_base = min_y;
+        // row_h >= 最大项高：点落在项内时该项的 by 必在 [y - row_h, y]，只需查两桶。
+        ix.row_h = std::max(64.0f, max_h);
+        const std::size_t nb = static_cast<std::size_t>((max_y - min_y) / ix.row_h) + 1;
+        std::vector<std::uint32_t> counts(nb, 0);
+        const auto bucket_of = [&](float y) {
+            return std::min(nb - 1, static_cast<std::size_t>((y - min_y) / ix.row_h));
+        };
+        for (std::size_t i = 0; i < n; ++i) ++counts[bucket_of(ix.by[i])];
+        ix.bucket_start.assign(nb + 1, 0);
+        for (std::size_t k = 0; k < nb; ++k)
+            ix.bucket_start[k + 1] = ix.bucket_start[k] + counts[k];
+        ix.bucket_items.assign(n, 0);
+        std::vector<std::uint32_t> fill(ix.bucket_start.begin(), ix.bucket_start.end() - 1);
+        for (std::size_t i = 0; i < n; ++i)
+            ix.bucket_items[fill[bucket_of(ix.by[i])]++] = static_cast<std::uint32_t>(i);
+    }
+    ix.doc = doc;
+    ix.ready = true;
+}
+
+bool text_selection_active()
+{
+    ChapterTextIndex& ix = g_host.active->textIndex;
+    if (!ix.ready || ix.item_count() == 0 || !g_host.active->textSel.valid) return false;
+    // 换章/改宽度后旧索引与选区字节偏移即失效（章节切换不走 clear_selection 的路径也存在）。
+    if (ix.doc != g_host.active->doc.get()) {
+        g_host.active->textSel.clear();
+        g_host.active->selHitTextValid = false;
+        return false;
+    }
+    return true;
+}
+
+bool text_hit_at(float doc_x, float doc_y, std::uint32_t& byte_out)
+{
+    ensure_text_index();
+    std::size_t item = 0;
+    if (!hit_item(doc_x, doc_y, false, item)) return false;
+    byte_out = item_byte_at(g_host.active->textIndex, item, doc_x);
+    return true;
+}
+
+bool text_item_range_at(float doc_x, float doc_y, std::uint32_t& b, std::uint32_t& e)
+{
+    ensure_text_index();
+    std::size_t item = 0;
+    if (!hit_item(doc_x, doc_y, false, item)) return false;
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    b = ix.item_begin[item];
+    e = ix.item_end(item);
+    return true;
+}
+
+void selection_set_from_points(float ax, float ay, float fx, float fy)
+{
+    ensure_text_index();
+    std::uint32_t ba = 0, bf = 0;
+    std::size_t ia = 0, ifo = 0;
+    const bool ha = hit_item(ax, ay, true, ia);
+    const bool hf = hit_item(fx, fy, true, ifo);
+    if (!ha && !hf) { g_host.active->textSel.clear(); return; }
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    ba = ha ? item_byte_at(ix, ia, ax) : item_byte_at(ix, ifo, fx);
+    bf = hf ? item_byte_at(ix, ifo, fx) : item_byte_at(ix, ia, ax);
+    g_host.active->textSel.set(ba, bf);
+    g_host.active->textSel.dragging = g_host.active->selDragging;
+}
+
+// 字符级高亮矩形：只有首/末两个端点项需要项内测量，中间项整盒。
+namespace {
+void build_text_rects(std::vector<sel::Rect>& out)
+{
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    const sel::TextRange& tr = g_host.active->textSel;
+    out.clear();
+    if (ix.item_count() == 0 || tr.empty()) return;
+    const std::uint32_t b = tr.begin, e = tr.end;
+    const std::size_t i0 = item_of_offset(ix, b);
+    const std::size_t i1 = item_of_offset(ix, e > 0 ? e - 1 : 0);
+    render::IMetrics* m = g_host.active->metrics.get();
+    for (std::size_t i = i0; i <= i1 && i < ix.item_count(); ++i) {
+        if (ix.item_kind[i] == ChapterTextIndex::kHidden) continue;
+        const std::uint32_t ib = ix.item_begin[i];
+        const std::uint32_t ie = ix.item_end(i);
+        float x0 = ix.bx[i];
+        float x1 = ix.bx[i] + ix.bw[i];
+        const bool cut_lo = (i == i0 && b > ib);
+        const bool cut_hi = (i == i1 && e < ie);
+        if (cut_lo || cut_hi) {
+            if (!m || !ix.item_font[i]) continue;
+            const std::string item(ix.text, ib, ie - ib);
+            if (cut_lo)
+                x0 = ix.bx[i] + static_cast<float>(
+                    m->text_advance_prefix(item.c_str(), ix.item_font[i], b - ib));
+            if (cut_hi)
+                x1 = ix.bx[i] + static_cast<float>(
+                    m->text_advance_prefix(item.c_str(), ix.item_font[i], e - ib));
+        }
+        if (x1 <= x0) continue;
+        const sel::Rect r{ x0, ix.by[i], x1 - x0, ix.bh[i] };
+        // 同行相邻矩形合并：避免半透明叠色加深，同时减少绘制调用。
+        if (!out.empty()) {
+            sel::Rect& p = out.back();
+            if (std::fabs(p.y - r.y) < 1.0f && std::fabs(p.h - r.h) < 1.0f &&
+                r.x >= p.x && r.x <= p.x + p.w + 1.0f) {
+                const float nx = std::min(p.x, r.x);
+                p.w = std::max(p.x + p.w, r.x + r.w) - nx;
+                p.x = nx;
+                continue;
+            }
+        }
+        out.push_back(r);
+    }
+}
+} // namespace
+
 // C 批：DjVu 位图页划选接入。DjVu 页面以整页 PNG 位图呈现（litehtml DOM 无
 // 可命中的正文文本元素），选区文本不走渲染树，改为：当前页 TXT zone 行
 // （Book::get_page_text_lines，归一化 [0,1]）与「选区 ∩ 页面 <img> 文档盒」
@@ -503,42 +813,24 @@ static std::string djvu_zone_selection_text_in(litehtml::document* doc,
     return sel::extract_zone_text(lines, nx, ny, nw, nh);
 }
 
-// C4 单段文本提取：优先 DjVu zone，再回落 litehtml 渲染树（段局部选区）。
+// C4 单段文本提取：矩形语义路径（DjVu zone / 无文本项的页图章节）。
 static std::string selection_text_in(const BandSeg& seg, const sel::Range& local)
 {
     if (local.empty() || !local.valid) return {};
-    if (std::string zone = djvu_zone_selection_text_in(seg.doc, seg.spine, local); !zone.empty())
-        return zone;
-    auto root = seg.doc ? seg.doc->root_render() : nullptr;
-    if (!root) return {};
-    std::vector<std::pair<std::string, bool>> segs;
-    std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
-        [&](const std::shared_ptr<litehtml::render_item>& ri) {
-        if (!ri) return;
-        auto el = ri->src_el();
-        if (el && el->is_text()) {
-            const litehtml::position p = absolute_ri_box(ri);
-            const sel::Rect rb{ p.x.value(), p.y.value(), p.width.value(), p.height.value() };
-            if (sel::intersect_box(rb, local).valid) {
-                std::string text;
-                el->get_text(text);
-                if (!text.empty()) {
-                    bool block = false;
-                    if (auto par = el->parent()) block = is_block_tag(par->get_tagName());
-                    segs.emplace_back(std::move(text), block);
-                }
-            }
-        }
-        for (const auto& c : ri->children()) walk(c);
-    };
-    walk(root);
-    return sel::join_selected_text(segs);
+    return djvu_zone_selection_text_in(seg.doc, seg.spine, local);
 }
 
 // ---- moved from wx_portable_host.cpp line 2676 ----
 std::string extract_selection_text()
 {
-    if (!g_host.active->doc || g_host.active->selection.empty() || !g_host.active->selection.valid) return {};
+    if (!g_host.active->doc) return {};
+    // 字符级路径：扁平文本子串，零测量。
+    if (text_selection_active()) {
+        const ChapterTextIndex& ix = g_host.active->textIndex;
+        const sel::TextRange& tr = g_host.active->textSel;
+        return ix.text.substr(tr.begin, tr.end - tr.begin);
+    }
+    if (g_host.active->selection.empty() || !g_host.active->selection.valid) return {};
     // C4：章带模式——按段映射选区、逐段提取、按阅读序（prev→cur→next）合并。
     const auto band = selection_band_segments();
     if (band.size() > 1) {

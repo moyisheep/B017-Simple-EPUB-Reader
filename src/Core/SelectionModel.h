@@ -3,6 +3,8 @@
 // 可在 CTest 中性目标直编直测；宿主 wx 层只负责事件采集与渲染回写。
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +37,7 @@ Point client_to_doc(float cx, float cy, const ViewMapping& m);
 Point doc_to_client(float dx, float dy, const ViewMapping& m);
 
 // 文档坐标选区：anchor（按下点）/ focus（拖动当前点）。valid=false 表示无选区。
+// 仅用于矩形语义路径（DjVu 页图 zone 划选、spread 槽位反算）；正文文本走 TextRange。
 struct Range {
     Point anchor;
     Point focus;
@@ -49,6 +52,33 @@ struct Range {
     Point top_left() const;
     Point bottom_right() const;
     bool empty() const;    // 零长度（锚 / 焦点重合）
+};
+
+// 字符级文本选区：begin/end 是章节扁平文本的字节偏移，恒有 begin <= end。
+// 扁平文本 = 全章文本项的绘制串按文档序拼接（块边界就地插 '\n'），见 ChapterTextIndex。
+// 用两个整数而不是 (元素, 偏移) 对：复制 = 子串、方向 = 整数比较、键盘扩展 = ±1，
+// 跨项 / 跨行 / 跨段不需要任何特殊分支。
+struct TextRange {
+    std::uint32_t begin = 0;
+    std::uint32_t end = 0;
+    bool valid = false;
+    bool dragging = false;
+
+    void clear()
+    {
+        begin = 0;
+        end = 0;
+        valid = false;
+        dragging = false;
+    }
+    bool empty() const { return !valid || begin >= end; }
+    // 按方向无关地写入：b/e 任意先后。
+    void set(std::uint32_t b, std::uint32_t e)
+    {
+        begin = std::min(b, e);
+        end = std::max(b, e);
+        valid = true;
+    }
 };
 
 struct Rect {
@@ -80,10 +110,6 @@ bool is_external_scheme(const std::string& href);
 
 // 解析 href：拆分路径 / 锚点，分类为书内相对链接 / 仅锚点 / 外部链接。
 LinkTarget parse_link(const std::string& href);
-
-// 跨节点选区文本拼接：段 = (文本, 是否块级元素)。块级段间补单空格；
-// 段内连续空白折叠为单空格；首尾空白裁剪。与浏览器选区复制口径一致。
-std::string join_selected_text(const std::vector<std::pair<std::string, bool>>& segments);
 
 // ---- C 批：页族书（DjVu）划选接入 ----
 // 页面文本行（TXT zone）：矩形为归一化页面坐标（左上原点，[0,1]），无单位。

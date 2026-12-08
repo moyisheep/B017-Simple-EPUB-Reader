@@ -151,55 +151,6 @@ LinkTarget parse_link(const std::string& href_in)
     return t;
 }
 
-namespace {
-
-std::string normalize_ws(const std::string& in)
-{
-    std::string out;
-    bool lastSpace = true;  // 丢弃首段空白
-    for (char c : in) {
-        if (std::isspace(static_cast<unsigned char>(c))) {
-            if (!lastSpace) { out.push_back(' '); lastSpace = true; }
-        } else {
-            out.push_back(c);
-            lastSpace = false;
-        }
-    }
-    if (!out.empty() && out.back() == ' ') out.pop_back();
-    return out;
-}
-
-} // namespace
-
-namespace {
-
-// 西文紧贴标点：下一段以标点开头时不补空格（", . ; : ! ? ) ] }" 等）。
-bool starts_with_punct(const std::string& s)
-{
-    if (s.empty()) return false;
-    switch (s[0]) {
-        case ',': case '.': case ';': case ':': case '!': case '?':
-        case ')': case ']': case '}': case '%':
-            return true;
-        default: return false;
-    }
-}
-
-} // namespace
-
-std::string join_selected_text(const std::vector<std::pair<std::string, bool>>& segments)
-{
-    std::string out;
-    for (const auto& seg : segments) {
-        const std::string text = normalize_ws(seg.first);
-        if (text.empty()) continue;
-        if (!out.empty() && out.back() != ' ' && !starts_with_punct(text))
-            out.push_back(' ');
-        out += text;
-    }
-    return out;
-}
-
 // ---- C 批：页族书（DjVu）划选 zone 求交提取 ----
 
 namespace {

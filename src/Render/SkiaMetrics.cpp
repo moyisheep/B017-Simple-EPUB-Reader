@@ -398,6 +398,13 @@ struct SkiaMetrics::Impl
 {
     std::vector<sk_sp<SkTypeface>> private_fonts;   // add_private_font_* 登记（先于系统族）
     std::unordered_map<std::string, litehtml::pixel_t> width_cache;
+    // 字符级选区用：整串一次 glyph advance 展开。byte_end[k] = 第 k 个 UTF-8 字符的
+    // 结束字节；cum[k] = [0, byte_end[k-1]) 的累积 advance，cum[0] = 0。
+    struct AdvRun {
+        std::vector<std::uint32_t> byte_end;
+        std::vector<float>         cum;
+    };
+    std::unordered_map<std::string, AdvRun> adv_cache;
     std::string default_font_name = "DejaVu Sans";
     // 族名全部未命中时的缓存默认字面（按默认族名解析；matchFamilyStyle(nullptr)
     // 在部分 Skia 后端（DWrite）可能返回 null，故先按名解析，再退系统默认）。
@@ -644,6 +651,74 @@ void SkiaMetrics::reset_font_cache()
     // 回收。此处绝不能 clear_font_registry()：render 与后续 draw 之间元素仍持有旧句柄，
     // 清空会使 draw_text 查表落空、回落默认字面导致正文不可见（P3b 回归）。
     m_impl->width_cache.clear();
+    m_impl->adv_cache.clear();
+}
+
+litehtml::pixel_t SkiaMetrics::text_advance_prefix(const char* text, litehtml::uint_ptr hFont,
+                                                   std::size_t byte)
+{
+    if (!text || !*text || !hFont || byte == 0) return 0;
+    const auto rec = skia_detail::lookup_font(hFont);
+    if (!rec) return 0;
+    const std::size_t n = std::strlen(text);
+    if (byte >= n) return text_width(text, hFont);
+    while (byte > 0 && (static_cast<unsigned char>(text[byte]) & 0xC0) == 0x80) --byte;
+    if (byte == 0) return 0;
+
+    const std::uint32_t tf_id = rec->typeface ? rec->typeface->uniqueID() : 0u;
+    const std::string key = skia_detail::make_width_cache_key(
+        tf_id, rec->size, rec->faux_bold, rec->faux_italic, text) + "|adv";
+
+    auto it = m_impl->adv_cache.find(key);
+    if (it == m_impl->adv_cache.end()) {
+        // 与 text_width / draw_text 同 helper 同字面：整串解析一次回退，前缀不再各自
+        // 选字面（cjk_fallback_for 按整串判定，前缀测量会与绘制漂移）。
+        const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
+        SkFont font(tf_swap ? tf_swap : rec->typeface, rec->size);
+        font.setEdging(SkFont::Edging::kAntiAlias);
+        font.setSubpixel(true);
+        if (rec->faux_bold) font.setEmbolden(true);
+        if (rec->faux_italic) font.setSkewX(kSkiaFauxItalicSkew);
+
+        Impl::AdvRun run;
+        for (std::size_t i = 0; i < n;) {
+            const unsigned char c = static_cast<unsigned char>(text[i]);
+            std::size_t len = 1;
+            if ((c & 0xE0) == 0xC0) len = 2;
+            else if ((c & 0xF0) == 0xE0) len = 3;
+            else if ((c & 0xF8) == 0xF0) len = 4;
+            i += std::min(len, n - i);
+            run.byte_end.push_back(static_cast<std::uint32_t>(i));
+        }
+        const int glyph_count = font.countText(text, n, SkTextEncoding::kUTF8);
+        if (glyph_count > 0 && static_cast<std::size_t>(glyph_count) == run.byte_end.size()) {
+            std::vector<SkGlyphID> glyphs(static_cast<std::size_t>(glyph_count));
+            font.textToGlyphs(text, n, SkTextEncoding::kUTF8, glyphs.data(), glyph_count);
+            std::vector<SkScalar> widths(static_cast<std::size_t>(glyph_count));
+            font.getWidths(glyphs.data(), glyph_count, widths.data());
+            run.cum.reserve(run.byte_end.size() + 1);
+            run.cum.push_back(0.0f);
+            float acc = 0.0f;
+            for (SkScalar w : widths) {
+                acc += static_cast<float>(w);
+                run.cum.push_back(acc);
+            }
+        }
+        if (run.cum.empty()) {
+            // 字形数与字符数不一致（组合字符等）：回落逐前缀 text_width，不入缓存。
+            const std::string prefix(text, byte);
+            return text_width(prefix.c_str(), hFont);
+        }
+        if (m_impl->adv_cache.size() > 2048) m_impl->adv_cache.clear();
+        it = m_impl->adv_cache.emplace(key, std::move(run)).first;
+    }
+
+    // byte 落在字符边界上：找最大的 k 使 byte_end[k] <= byte，取 cum[k+1]。
+    const Impl::AdvRun& run = it->second;
+    const auto ub = std::upper_bound(run.byte_end.begin(), run.byte_end.end(),
+                                     static_cast<std::uint32_t>(byte));
+    const std::size_t k = static_cast<std::size_t>(ub - run.byte_end.begin());
+    return litehtml::pixel_t(run.cum[k]);
 }
 
 std::unique_ptr<IMetrics> create_skia_metrics()

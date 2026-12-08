@@ -103,25 +103,17 @@ int main()
         check(sel::is_external_scheme("javascript:alert(1)"), "javascript scheme external");
     }
 
-    // ---- 5. 跨节点选区文本拼接：段间补空格 / 空白折叠 / 块级分隔 ----
+    // ---- 5. 字符级文本选区：两个字节偏移，方向无关 ----
     {
-        const std::vector<std::pair<std::string, bool>> segs = {
-            { "Hello", false }, { "  world\t", false },
-            { "First para", true }, { "Second para", true },
-        };
-        const std::string out = sel::join_selected_text(segs);
-        check(out == "Hello world First para Second para", "segments joined with single spaces");
-
-        const std::vector<std::pair<std::string, bool>> blank = {
-            { "   ", false }, { "\t\n", false }
-        };
-        check(sel::join_selected_text(blank).empty(), "whitespace-only segments collapse empty");
-
-        // 标点紧贴：下一段以 , . ; : ! ? 开头时不补前导空格。
-        const std::vector<std::pair<std::string, bool>> punct = {
-            { "chapter", false }, { ",", false }, { " go", false }, { ".", false }
-        };
-        check(sel::join_selected_text(punct) == "chapter, go.", "punctuation keeps tight spacing");
+        sel::TextRange t;
+        check(t.empty(), "default text range is empty");
+        t.set(40, 12);
+        check(t.valid && t.begin == 12 && t.end == 40, "text range normalizes begin/end");
+        check(!t.empty(), "non-zero text range not empty");
+        t.set(7, 7);
+        check(t.empty(), "zero-length text range is empty");
+        t.clear();
+        check(!t.valid && t.empty(), "clear invalidates text range");
     }
 
     std::printf("selection_model: %d passed, %d failed\n", g_pass, g_fail);

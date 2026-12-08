@@ -29,6 +29,12 @@ namespace litehtml
                          const std::shared_ptr<render_item>& ri) override;
         std::string dump_get_name() override;
 
+        // 绘制串（draw() 实际交给容器的那个串）：text-transform / 空白折叠生效时
+        // 与 get_text() 返回的 m_text 长度不同，宿主按字符做几何/复制必须用这个。
+        const std::string& drawn_text() const { return m_use_transformed ? m_transformed_text : m_text; }
+        // 空白项是否参与绘制（false 时 draw() 直接 return，但仍占排版宽度）。
+        bool draws_spaces() const { return m_draw_spaces; }
+
         std::vector<std::tuple<std::string, std::string>> dump_get_attrs() override;
 
       protected:

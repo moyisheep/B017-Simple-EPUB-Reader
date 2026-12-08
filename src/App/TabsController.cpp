@@ -334,6 +334,10 @@ static void tab_state_release_full(TabState& ts) {
     ts.chapterPlain.clear();
     ts.findSel = -1;
     ts.selection.clear();
+    ts.textSel.clear();
+    ts.textIndex.clear();
+    ts.selArmed = false;
+    ts.selDragging = false;
     ts.pendingFragment.clear();
     ts.copiedText.clear();
     ts.pendingHit = false;
@@ -353,6 +357,9 @@ static void tab_state_release_full(TabState& ts) {
     ts.lastSelRefreshRect = wxRect();
     ts.selHitRects.clear();
     ts.selHitValid = false;
+    ts.selHitTextValid = false;
+    ts.selHitTextBegin = 0;
+    ts.selHitTextEnd = 0;
     ts.selHitDoc = nullptr;
     ts.selHitPrevDoc = nullptr;
     ts.selHitNextDoc = nullptr;

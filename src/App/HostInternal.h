@@ -38,6 +38,7 @@
 #include "TabOrchestrator.h"  // A-2：标签编排纯状态机（std-only 快照→意图）
 #include "ChapterTextCache.h"  // B4：全书搜索章节纯文本共享缓存
 #include <litehtml/render_item.h>
+#include <litehtml/el_text.h>
 #include <stb_image.h>
 #include <lunasvg.h>
 #include <unordered_map>
@@ -138,6 +139,51 @@ class StatsHourPanel;
 class StatsHeatPanel;
 struct HostState;
 
+// ---- 字符级文本索引（扁平章节文本 + SoA 几何）----
+// 一次 DFS 走 render_item 树收集全部文本项，绘制串按文档序拼成一个扁平串，
+// 选区退化为该串上的两个字节偏移（见 sel::TextRange）。生命周期 = litehtml::document
+// 对象：zoom 只是 canvas 变换不重排，索引跨 zoom 稳定；改宽度/换章会新建 document。
+struct ChapterTextIndex {
+    enum Kind : std::uint8_t {
+        kText = 0,    // 正常绘制并参与高亮
+        kHidden = 1,  // 空白项且 !draws_spaces：占排版宽度、计入复制，但不画不高亮
+    };
+
+    const litehtml::document* doc = nullptr;
+    std::string                    text;        // 全章绘制串（块边界就地插 '\n'）
+    std::vector<std::uint32_t>     item_begin;  // 每项在 text 中的起始字节
+    std::vector<std::uint8_t>      item_kind;   // Kind
+    std::vector<float>             bx, by, bw, bh;   // SoA 文档坐标盒（命中扫描连续访存）
+    std::vector<litehtml::uint_ptr> item_font;
+    // 按 by 分桶的 CSR 索引：命中只需扫 1–2 个桶，不必线性扫全章。
+    std::vector<std::uint32_t>     bucket_start;   // size = 桶数 + 1
+    std::vector<std::uint32_t>     bucket_items;
+    float row_base = 0.0f;
+    float row_h = 64.0f;   // >= 最大项高，保证命中只需查 [b-1, b] 两个桶
+    bool  ready = false;
+
+    std::size_t item_count() const { return item_begin.size(); }
+    std::uint32_t item_end(std::size_t i) const
+    {
+        return i + 1 < item_begin.size() ? item_begin[i + 1]
+                                         : static_cast<std::uint32_t>(text.size());
+    }
+    void clear()
+    {
+        doc = nullptr;
+        text.clear();
+        item_begin.clear();
+        item_kind.clear();
+        bx.clear(); by.clear(); bw.clear(); bh.clear();
+        item_font.clear();
+        bucket_start.clear();
+        bucket_items.clear();
+        row_base = 0.0f;
+        row_h = 64.0f;
+        ready = false;
+    }
+};
+
 // ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
 // 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
 // 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
@@ -217,11 +263,21 @@ struct TabState {
     std::vector<size_t> hitOffsets;
     std::string chapterPlain;
     int findSel = -1;
-    sel::Range  selection;
+    sel::Range  selection;   // 矩形语义：DjVu zone 划选 / spread 槽位反算
+    sel::TextRange textSel;  // 字符级：章节扁平文本的字节区间（正文默认路径）
     std::string pendingFragment;
     std::string copiedText;
     bool pendingHit = false;
     size_t pendingHitOffset = 0;
+
+    // 左键手势：按下点（客户区）+ 是否已越过拖动阈值。点击与拖动分离后，
+    // 单击不再清选区/起选区，链接点击与 JS click 派发不受影响。
+    bool      selArmed = false;
+    bool      selDragging = false;
+    sel::Point selDownClient{ 0.0f, 0.0f };
+
+    // 字符级文本索引（每 litehtml::document 一份；zoom 不重排，故跨 zoom 稳定）
+    ChapterTextIndex textIndex;
 
     // 拖动选区基帧缓存
     wxImage  baseFrame;
@@ -241,6 +297,10 @@ struct TabState {
     // 选区命中 run 矩形缓存
     std::vector<sel::Rect> selHitRects;
     bool     selHitValid = false;
+    // 字符级路径的缓存键（矩形只依赖 begin/end 与几何，滚动不改变文档坐标）。
+    bool     selHitTextValid = false;
+    std::uint32_t selHitTextBegin = 0;
+    std::uint32_t selHitTextEnd = 0;
     bool     selHitClientSpace = false;
     sel::Point selHitAnchor{ -1.0e9f, -1.0e9f };
     sel::Point selHitFocus { -1.0e9f, -1.0e9f };
@@ -511,12 +571,22 @@ std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
 void navigate_link(const std::string& href);
 void apply_cursor(const std::string& cursor);
-// P1/P2：选区高亮层。draw_selection_overlay 保留 Skia 通道（常规帧）；
-// selection_hit_rects() 返回本帧缓存的文档坐标命中矩形（供 DC 快速路径叠加）。
-void draw_selection_overlay();
+// P1/P2：选区高亮层。selection_hit_rects() 返回本帧缓存的命中矩形（文档坐标；
+// spread 槽位路径为客户区坐标），供 DC 快速路径叠加与取证钩子使用。
 const std::vector<sel::Rect>& selection_hit_rects();
 // P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
 void blend_selection_highlight(wxImage& frame, float dsf);
+// ---- 字符级文本选择（扁平章节索引，见 ChapterTextIndex）----
+// 惰性构建；document 对象变化（换章 / 改宽度）即重建，zoom 不触发。
+void ensure_text_index();
+// 文档坐标 → 扁平文本字节偏移；未命中任何文本项返回 false。
+bool text_hit_at(float doc_x, float doc_y, std::uint32_t& byte_out);
+// 文档坐标 → 所在文本项的 [begin,end)（双击选词）；未命中返回 false。
+bool text_item_range_at(float doc_x, float doc_y, std::uint32_t& b, std::uint32_t& e);
+// 两端点各自命中后写入 TextRange（拖动 / 钩子共用）；两端都未命中则清空。
+void selection_set_from_points(float ax, float ay, float fx, float fy);
+// 当前是否走字符级文本路径（索引有内容且 textSel 有效）。
+bool text_selection_active();
 // P1：基帧失效（滚动/翻页/缩放/主题/文档变化/模式切换等钩子调用）。
 void invalidate_base_frame();
 // P3：hover 命中缓存清理（文档/滚动变化）。

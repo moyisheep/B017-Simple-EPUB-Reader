@@ -333,15 +333,64 @@ void poll_test_hooks()
     }
     {
         // L1-b 冒烟钩子：合成选区（四个客户区逻辑坐标 x1 y1 x2 y2），供无头采帧验证高亮叠加。
+        // 走与真实拖动相同的 selection_set_from_points（两端点各自字符级命中）。
         if (std::filesystem::exists(dir + "sr_test_select.txt")) {
             float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
             { std::ifstream f(dir + "sr_test_select.txt"); if (f) f >> x1 >> y1 >> x2 >> y2; }
             std::filesystem::remove(dir + "sr_test_select.txt", hookEc);
             sel::ViewMapping vm = current_view_mapping();
-            g_host.active->selection.begin(sel::client_to_doc(x1, y1, vm));
-            g_host.active->selection.update(sel::client_to_doc(x2, y2, vm));
+            const sel::Point a = sel::client_to_doc(x1, y1, vm);
+            const sel::Point b = sel::client_to_doc(x2, y2, vm);
+            clear_selection();
+            g_host.active->selection.begin(a);
+            g_host.active->selection.update(b);
             g_host.active->selection.end();
+            selection_set_from_points(a.x, a.y, b.x, b.y);
             if (g_host.canvas) g_host.canvas->Refresh(false);
+        }
+    }
+    {
+        // 拖动全生命周期取证：合成真实 wx 鼠标事件（down → motion×N → up），
+        // 走与用户完全相同的绑定链路（含 click/drag 阈值判定）。
+        // 文件格式：x1 y1 x2 y2 steps
+        if (std::filesystem::exists(dir + "sr_test_drag.txt")) {
+            float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            int steps = 8;
+            { std::ifstream f(dir + "sr_test_drag.txt"); if (f) f >> x1 >> y1 >> x2 >> y2 >> steps; }
+            std::filesystem::remove(dir + "sr_test_drag.txt", hookEc);
+            if (g_host.canvas && steps > 0) {
+                auto* h = g_host.canvas->GetEventHandler();
+                wxMouseEvent down(wxEVT_LEFT_DOWN);
+                down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
+                down.m_leftDown = true;
+                h->ProcessEvent(down);
+                for (int i = 1; i <= steps; ++i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(steps);
+                    wxMouseEvent mv(wxEVT_MOTION);
+                    mv.SetPosition(wxPoint(static_cast<int>(x1 + (x2 - x1) * t),
+                                           static_cast<int>(y1 + (y2 - y1) * t)));
+                    mv.m_leftDown = true;
+                    h->ProcessEvent(mv);
+                }
+                wxMouseEvent up(wxEVT_LEFT_UP);
+                up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
+                h->ProcessEvent(up);
+            }
+        }
+    }
+    {
+        // 双击取证：合成 wxEVT_LEFT_DCLICK（词选择走与用户相同的绑定链路）。
+        // 文件格式：x y
+        if (std::filesystem::exists(dir + "sr_test_dclick.txt")) {
+            float x = 0, y = 0;
+            { std::ifstream f(dir + "sr_test_dclick.txt"); if (f) f >> x >> y; }
+            std::filesystem::remove(dir + "sr_test_dclick.txt", hookEc);
+            if (g_host.canvas) {
+                wxMouseEvent dc(wxEVT_LEFT_DCLICK);
+                dc.SetPosition(wxPoint(static_cast<int>(x), static_cast<int>(y)));
+                dc.m_leftDown = true;
+                g_host.canvas->GetEventHandler()->ProcessEvent(dc);
+            }
         }
     }
     {
@@ -631,9 +680,19 @@ void poll_test_hooks()
                 // 选区高亮在落屏帧（displayFrame）叠加，离屏 target 不含；
                 // 有有效选区时把高亮混入 target 副本再落盘（取证与用户所见一致）。
                 bool ok = false;
-                if (g_host.active->selection.valid && !g_host.active->selection.empty() &&
+                std::ostringstream dbg;
+                if ((text_selection_active() ||
+                     (g_host.active->selection.valid && !g_host.active->selection.empty())) &&
                     !reading_comic_spread_active() && !reading_vertical_active()) {
                     const auto& rects = selection_hit_rects();
+                    dbg << " tsa=" << (text_selection_active() ? 1 : 0)
+                         << " n=" << rects.size()
+                         << " b=" << g_host.active->textSel.begin
+                         << " e=" << g_host.active->textSel.end
+                         << " items=" << g_host.active->textIndex.item_count()
+                         << " ixReady=" << (g_host.active->textIndex.ready ? 1 : 0);
+                    for (const sel::Rect& r : rects)
+                        dbg << " [" << r.x << "," << r.y << "," << r.w << "," << r.h << "]";
                     if (!rects.empty()) {
                         const theme::ThemeTokens& tk = theme::current();
                         const litehtml::web_color col(tk.selection_bg.r, tk.selection_bg.g,
@@ -655,7 +714,7 @@ void poll_test_hooks()
                        << " w=" << g_host.active->target->width()
                        << " h=" << g_host.active->target->height()
                        << " rgba=" << g_host.active->target->rgba().size()
-                       << " out=" << out;
+                       << " out=" << out << dbg.str();
                 }
             }
         }

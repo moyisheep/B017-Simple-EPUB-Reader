@@ -104,6 +104,10 @@ public:
                                    litehtml::font_metrics* fm) override;
     void delete_font(litehtml::uint_ptr hFont) override;
     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override;
+    // 整串解析一次字面回退 + 一次 textToGlyphs/getWidths，前缀 advance 走数组查表。
+    // 与 draw_text 的 advance 口径一致（无 shaping/kerning），不受 width_cache 抖动影响。
+    litehtml::pixel_t text_advance_prefix(const char* text, litehtml::uint_ptr hFont,
+                                          std::size_t byte) override;
     litehtml::pixel_t pt_to_px(float pt) const override;
     litehtml::pixel_t get_default_font_size() const override;
     const char* get_default_font_name() const override;

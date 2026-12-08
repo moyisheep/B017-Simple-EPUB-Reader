@@ -639,8 +639,17 @@ void refresh_selection_region()
 {
     if (!g_host.canvas) return;
     wxRect r = g_host.active->lastSelRefreshRect;
-    if (g_host.active->selection.valid && !g_host.active->selection.empty()) {
-        const sel::ViewMapping vm = current_view_mapping();
+    const sel::ViewMapping vm = current_view_mapping();
+    if (text_selection_active()) {
+        // 字符级：包围盒取本帧命中矩形的客户区并集（矩形列表本身跨滚动有效）。
+        for (const sel::Rect& hit : selection_hit_rects()) {
+            const sel::Point a = sel::doc_to_client(hit.x, hit.y, vm);
+            const sel::Point b = sel::doc_to_client(hit.x + hit.w, hit.y + hit.h, vm);
+            const wxRect cur(static_cast<int>(a.x) - 2, static_cast<int>(a.y) - 2,
+                             static_cast<int>(b.x - a.x) + 4, static_cast<int>(b.y - a.y) + 4);
+            r = r.IsEmpty() ? cur : r.Union(cur);
+        }
+    } else if (g_host.active->selection.valid && !g_host.active->selection.empty()) {
         const sel::Point a = sel::doc_to_client(g_host.active->selection.top_left().x,
                                                 g_host.active->selection.top_left().y, vm);
         const sel::Point b = sel::doc_to_client(g_host.active->selection.bottom_right().x,
@@ -760,7 +769,7 @@ void on_paint(wxPaintEvent&) {
 
     // P1 拖拽快速路径：基帧有效 + 拖动态 + 模式安全 → 跳过 doc->draw / 背景图 /
     // RGBA 读回 / 下一页绘制，只做一次基帧 memcpy + 高亮矩形 alpha 混合后落屏。
-    if (g_host.active->selection.dragging && g_host.active->baseFrameValid &&
+    if (g_host.active->selDragging && g_host.active->baseFrameValid &&
         base_frame_key_current(w_phys, h_phys) && selection_fast_path_ok() &&
         g_host.active->baseFrame.Ok()) {
         if (!g_host.active->displayFrame.Ok() || g_host.active->displayFrame.GetWidth() != w_phys ||
@@ -929,7 +938,8 @@ void on_paint(wxPaintEvent&) {
     if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
         const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame : g_host.paintImage;
         std::memcpy(dst, clean.GetData(), static_cast<std::size_t>(w_phys) * h_phys * 3);
-        if (selection_fast_path_ok() && g_host.active->selection.valid && !g_host.active->selection.empty())
+        if (selection_fast_path_ok() && (text_selection_active() ||
+            (g_host.active->selection.valid && !g_host.active->selection.empty())))
             blend_selection_highlight(g_host.active->displayFrame, dsf);
         dc.DrawBitmap(wxBitmap(g_host.active->displayFrame), 0, 0, false);
     }
@@ -1306,26 +1316,49 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.splitter->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     root->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
-    // L1-b：按下起选区锚点；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
+    // L1-b：按下只"备选"（记录客户区按下点），越过阈值才起选区——单击不再清选区，
+    // 链接点击与 JS click 派发不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
         hide_tooltip();
         autoscroll_note_interaction();   // F8：鼠标按下交互临时暂停
         if (g_host.canvas) g_host.canvas->SetFocus();
+        g_host.active->selArmed = true;
+        g_host.active->selDragging = false;
+        g_host.active->selDownClient = sel::Point{ static_cast<float>(e.GetX()),
+                                                  static_cast<float>(e.GetY()) };
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
-            g_host.active->selection.begin(p);
             g_host.active->doc->on_lbutton_down(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
         }
         e.Skip();
     });
-    // L1-b：拖动更新选区焦点；悬停命中（手型光标 / 锚点激活）走 litehtml 既有命中测试。
+    // L1-b：拖动更新选区；悬停命中（手型光标 / 锚点激活）走 litehtml 既有命中测试。
     g_host.canvas->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
-            // P3：拖动态整段跳过 hover 命中（含 ri_find_target 全树递归），
-            // 只更新选区 + 局部失效——这是拖动帧成本的大头。
-            if (g_host.active->selection.dragging) {
+            if (!e.LeftIsDown()) {
+                // 按钮已松开却仍在拖动态（焦点丢失 / 窗口外抬起）：收敛为抬起。
+                if (g_host.active->selDragging || g_host.active->selArmed) {
+                    g_host.active->selArmed = false;
+                    g_host.active->selDragging = false;
+                    g_host.active->textSel.dragging = false;
+                    g_host.active->selection.end();
+                }
+            } else if (g_host.active->selArmed || g_host.active->selDragging) {
+                if (!g_host.active->selDragging) {
+                    const float dx = static_cast<float>(e.GetX()) - g_host.active->selDownClient.x;
+                    const float dy = static_cast<float>(e.GetY()) - g_host.active->selDownClient.y;
+                    if (dx * dx + dy * dy < 16.0f) { e.Skip(); return; }   // 4px 阈值
+                    g_host.active->selDragging = true;
+                    clear_selection();
+                    const sel::Point a = sel::client_to_doc(
+                        g_host.active->selDownClient.x, g_host.active->selDownClient.y,
+                        current_view_mapping());
+                    g_host.active->selection.begin(a);
+                }
                 g_host.active->selection.update(p);
+                selection_set_from_points(g_host.active->selection.anchor.x,
+                                          g_host.active->selection.anchor.y, p.x, p.y);
                 refresh_selection_region();
                 e.Skip();
                 return;
@@ -1391,8 +1424,13 @@ wxWindow* create_host(wxWindow* parent) {
             }
             js_rebuild_after_event();
         }
+        // 未越过阈值 = 单击：清选区（点空白处取消选中），不产生任何拖动态副作用。
+        if (!g_host.active->selDragging) clear_selection();
+        g_host.active->selArmed = false;
+        g_host.active->selDragging = false;
         g_host.active->selection.end();
-        if (g_host.active->selection.empty()) g_host.active->selection.clear();
+        g_host.active->textSel.dragging = false;
+        if (g_host.canvas) g_host.canvas->Refresh(false);
         e.Skip();
     });
     // B5：画布键盘导航（PgUp/PgDn/Home/End/方向键/空格）；快捷键由帧加速器表映射。
@@ -1405,7 +1443,7 @@ wxWindow* create_host(wxWindow* parent) {
         // L1-b 补丁：Esc 有选区时清除选区并重绘；无选区放行（e.Skip），不吃事件，
         // 不干扰查找浮层自身的 Esc 关闭路径。
         if (e.GetKeyCode() == WXK_ESCAPE) {
-            if (!g_host.active->selection.empty()) {
+            if (!g_host.active->selection.empty() || !g_host.active->textSel.empty()) {
                 esc_clear_selection();
                 return;
             }
@@ -1458,7 +1496,7 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idNight = wxID_HIGHEST + 15;
 
         wxMenuItem* miCopy = menu.Append(idCopy, tr_label("menu.ctx.copy"));
-        miCopy->Enable(!g_host.active->selection.empty());
+        miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
         menu.AppendSeparator();
         menu.Append(idOpen,  tr_label("menu.file.open"));
         menu.Append(idToc,   tr_label("menu.view.toc"));
@@ -1481,25 +1519,17 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.canvas->PopupMenu(&menu, wxPoint(e.GetX(), e.GetY()));
     });
     // B5：主页双击 → 打开文件对话框（对齐 Win 首页双击链路）。
-    // L1-b：书内双击选词——命中文本元素后取其排版盒作为选区（元素/行级粒度，见报告 §5）。
+    // L1-b：书内双击选词——split_text 已把词切成独立文本项（拉丁词 / 单个 CJK 字），
+    // 直接取命中项的 [begin,end) 区间，比按元素盒取整块精确。
     g_host.canvas->Bind(wxEVT_LEFT_DCLICK, [](wxMouseEvent& e) {
         if (!g_host.active->book) { open_file_dialog(); return; }
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
-            auto root = g_host.active->doc->root_render();
-            auto el = root
-                // 新版 litehtml：命中测试增加 doc_x/doc_y（document.cpp 内部同传 x/y）。
-                ? root->get_element_by_point(p.x, p.y, e.GetX(), e.GetY(), p.x, p.y, nullptr)
-                : nullptr;
-            while (el && !el->is_text()) el = el->parent();
-            if (el) {
-                // C3：用 absolute_ri_box 与高亮/复制同口径，element::get_placement 是局部盒。
-                const litehtml::position pos = absolute_box_for_element(el);
-                g_host.active->selection.begin({ static_cast<float>(pos.x), static_cast<float>(pos.y) });
-                g_host.active->selection.update({ static_cast<float>(pos.right()),
-                                          static_cast<float>(pos.bottom()) });
-                g_host.active->selection.end();
-                refresh_selection_region();
+            std::uint32_t b = 0, en = 0;
+            if (text_item_range_at(p.x, p.y, b, en)) {
+                clear_selection();
+                g_host.active->textSel.set(b, en);
+                if (g_host.canvas) g_host.canvas->Refresh(false);
             }
         }
         e.Skip();
