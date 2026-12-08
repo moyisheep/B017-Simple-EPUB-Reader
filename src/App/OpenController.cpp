@@ -449,6 +449,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         return;
     }
     auto b = job->book;
+    // 换书清空后端位图缓存：image_cache 的键只有 "base|src"，两本书同相对路径的
+    // 图片会互相命中上一本留下的像素。
+    if (g_host.active && g_host.active->target) g_host.active->target->clear_device_caches();
     obs::crumb("book", (job->cached ? "warm " : "parsed ") +
                std::to_string(b->get_spine().size()) + " chapters");
     // A3：开书结果落到「该路径对应的标签」的 TabState，而非当前 active——

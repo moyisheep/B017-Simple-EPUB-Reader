@@ -69,7 +69,8 @@ public:
     void draw_image_repeat(const litehtml::background_layer& layer, const SkImage* img,
                            int img_w_px, int img_h_px);
     void draw_image_rgba(float x, float y, float w, float h,
-                         const std::uint8_t* rgba, std::size_t stride) override;
+                         const std::uint8_t* rgba, std::size_t stride,
+                         int src_h) override;
 
     void draw_solid_fill(const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override;

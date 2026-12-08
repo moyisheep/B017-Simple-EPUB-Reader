@@ -133,7 +133,8 @@ public:
                    const litehtml::web_color&, const litehtml::position&) override {}
     void draw_image(const litehtml::background_layer&, const std::string&,
                     const std::uint8_t*, std::size_t, int, int) override {}
-    void draw_image_rgba(float, float, float, float, const std::uint8_t*, std::size_t) override {}
+    void draw_image_rgba(float, float, float, float, const std::uint8_t*, std::size_t,
+                         int) override {}
     void draw_solid_fill(const litehtml::background_layer&, const litehtml::web_color&) override {}
     void draw_borders(const litehtml::borders&, const litehtml::position&, bool) override {}
     void draw_list_marker(const litehtml::list_marker&) override {}
@@ -407,9 +408,11 @@ void prelayout_trim_caches() {
     while (g_prelaidAlive.size() > 12) {
         bool removed = false;
         for (auto it = g_prelaidAlive.begin(); it != g_prelaidAlive.end(); ++it) {
-            litehtml::document* d = (*it) ? (*it)->doc_raw : nullptr;
-            if (d && d != g_host.active->doc.get() &&
-                d != g_host.active->contNextDoc.get() && d != g_host.active->contPrevDoc.get()) {
+            litehtml::document::ptr d = (*it) ? (*it)->doc_weak.lock()
+                                              : litehtml::document::ptr();
+            // 弱引用已失效 = 文档被换下并析构；仍在安装位上的条目强引用未断，lock 必非空。
+            if (!d || (d != g_host.active->doc && d != g_host.active->contNextDoc &&
+                       d != g_host.active->contPrevDoc)) {
                 g_prelaidAlive.erase(it);
                 removed = true;
                 break;
@@ -672,7 +675,7 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxY);
 
     metrics_record_measurement(res->spine, res->height);
-    res->doc_raw = g_host.active->doc.get();
+    res->doc_weak = g_host.active->doc;
     g_prelaidAlive.push_back(res);
     g_plCurrentPending = false;
     g_plCurrentSubmittedKey = 0;
@@ -723,8 +726,8 @@ void prelayout_install_neighbor(int spine) {
     } else {
         return;
     }
-    res->doc_raw = (spine == g_host.active->cur_spine + 1)
-        ? g_host.active->contNextDoc.get() : g_host.active->contPrevDoc.get();
+    res->doc_weak = (spine == g_host.active->cur_spine + 1)
+        ? g_host.active->contNextDoc : g_host.active->contPrevDoc;
     metrics_record_measurement(spine, res->height);
     g_prelaidAlive.push_back(std::move(res));
     g_prelaidDocs.erase(it);
@@ -753,7 +756,7 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     g_plJumpPending = false;
     g_plJumpSpine = -1;
     metrics_record_measurement(res->spine, res->height);
-    res->doc_raw = g_host.active->doc.get();
+    res->doc_weak = g_host.active->doc;
     g_prelaidAlive.push_back(res);
     // 安装两侧已缓存的 worker 文档，供后续页带晋升零排版。
     prelayout_install_neighbor(res->spine + 1);
@@ -795,7 +798,7 @@ bool prelayout_try_adopt_paged(int spine) {
     invalidate_hover_cache();
     g_host.active->scroll_y = 0.0f;
     metrics_record_measurement(res->spine, res->height);
-    res->doc_raw = g_host.active->doc.get();
+    res->doc_weak = g_host.active->doc;
     g_prelaidAlive.push_back(std::move(res));
     g_prelaidDocs.erase(it);
     prelayout_trim_caches();

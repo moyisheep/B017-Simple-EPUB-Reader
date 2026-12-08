@@ -640,10 +640,14 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
             }
         }
         const std::size_t row_bytes = static_cast<std::size_t>(img_w_px) * 4;
-        img = SkImages::RasterFromPixmapCopy(SkPixmap(
-            SkImageInfo::Make(img_w_px, img_h_px, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
-            premul.data(), row_bytes));
-        if (img) m_impl->image_cache_put(key, img, px * 4);
+        // 缓冲所有权交给 SkImage，省掉一次整幅 memcpy（FromPixmapCopy 会再拷一遍）。
+        auto* buf = new std::vector<std::uint8_t>(std::move(premul));
+        img = SkImages::RasterFromPixmap(
+            SkPixmap(SkImageInfo::Make(img_w_px, img_h_px, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+                     buf->data(), row_bytes),
+            [](const void*, void* ctx) { delete static_cast<std::vector<std::uint8_t>*>(ctx); }, buf);
+        if (!img) delete buf;
+        else m_impl->image_cache_put(key, img, px * 4);
     }
     if (!img) return;
 
@@ -728,31 +732,39 @@ void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer
 }
 
 void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
-                                       const std::uint8_t* rgba, std::size_t stride) {
-    if (!rgba || w <= 0.0f || h <= 0.0f) return;
+                                       const std::uint8_t* rgba, std::size_t stride,
+                                       int src_h) {
+    if (!rgba || w <= 0.0f || h <= 0.0f || stride < 4 || src_h <= 0) return;
     SkCanvas* c = canvas();
     if (!c) return;
-    // 像素尺寸未知（仅有 stride），按 w/h 假定方形采样网格
-    const int iw = std::max(1, static_cast<int>(w));
-    const int ih = std::max(1, static_cast<int>(h));
-    const std::size_t need = static_cast<std::size_t>(ih) * stride;
-    (void)need;
-    std::vector<std::uint8_t> premul(static_cast<std::size_t>(iw) * ih * 4, 0);
-    for (int r = 0; r < ih; ++r) {
-        for (int col = 0; col < iw; ++col) {
-            const std::size_t so = static_cast<std::size_t>(r) * stride + static_cast<std::size_t>(col) * 4;
-            const unsigned a = rgba[so + 3];
-            const std::size_t doo = (static_cast<std::size_t>(r) * iw + col) * 4;
-            premul[doo + 0] = static_cast<std::uint8_t>(rgba[so + 0] * a / 255u);
-            premul[doo + 1] = static_cast<std::uint8_t>(rgba[so + 1] * a / 255u);
-            premul[doo + 2] = static_cast<std::uint8_t>(rgba[so + 2] * a / 255u);
-            premul[doo + 3] = static_cast<std::uint8_t>(a);
+    // 源网格只能由 stride（= 源宽×4）与 src_h 决定。用目标盒 w/h 反推会让 CSS 放大
+    // 绘制（marker 图标、整页扫描）按目标网格索引源缓冲，读越界。
+    const int iw = static_cast<int>(stride / 4);
+    const int ih = src_h;
+    const std::size_t px = static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih);
+    std::vector<std::uint8_t> premul(px * 4, 0);
+    bool opaque = true;
+    for (std::size_t i = 0; i < px; ++i)
+        if (rgba[i * 4 + 3] != 255) { opaque = false; break; }
+    if (opaque) {
+        std::memcpy(premul.data(), rgba, px * 4);
+    } else {
+        for (std::size_t i = 0; i < px; ++i) {
+            const std::size_t o = i * 4;
+            const unsigned a = rgba[o + 3];
+            premul[o + 0] = static_cast<std::uint8_t>(rgba[o + 0] * a / 255u);
+            premul[o + 1] = static_cast<std::uint8_t>(rgba[o + 1] * a / 255u);
+            premul[o + 2] = static_cast<std::uint8_t>(rgba[o + 2] * a / 255u);
+            premul[o + 3] = static_cast<std::uint8_t>(a);
         }
     }
-    auto img = SkImages::RasterFromPixmapCopy(SkPixmap(
-        SkImageInfo::Make(iw, ih, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
-        premul.data(), static_cast<std::size_t>(iw) * 4));
-    if (!img) return;
+    // 缓冲所有权交给 SkImage，省掉一次整幅 memcpy（FromPixmapCopy 会再拷一遍）。
+    auto* buf = new std::vector<std::uint8_t>(std::move(premul));
+    auto img = SkImages::RasterFromPixmap(
+        SkPixmap(SkImageInfo::Make(iw, ih, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+                 buf->data(), static_cast<std::size_t>(iw) * 4),
+        [](const void*, void* ctx) { delete static_cast<std::vector<std::uint8_t>*>(ctx); }, buf);
+    if (!img) { delete buf; return; }
     c->drawImageRect(img.get(), SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(iw),
                                                  static_cast<float>(ih)),
                      SkRect::MakeLTRB(x, y, x + w, y + h),

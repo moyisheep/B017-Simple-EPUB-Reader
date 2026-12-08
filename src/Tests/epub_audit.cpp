@@ -266,7 +266,8 @@ public:
         const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
         const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;
         rt_->draw_image_rgba(ox, oy, static_cast<float>(r->width), static_cast<float>(r->height),
-                             r->rgba.data(), static_cast<std::size_t>(r->width) * 4);
+                             r->rgba.data(), static_cast<std::size_t>(r->width) * 4,
+                             static_cast<int>(r->height));
     }
 
     // 换书清零（私有字体集合 + 别名 + seen 表）。

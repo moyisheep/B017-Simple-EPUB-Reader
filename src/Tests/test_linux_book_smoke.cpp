@@ -155,7 +155,8 @@ public:
             static_cast<float>(layer.border_box.width),
             static_cast<float>(layer.border_box.height),
             it->second.rgba.data(),
-            static_cast<std::size_t>(it->second.w) * 4);
+            static_cast<std::size_t>(it->second.w) * 4,
+            it->second.h);
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color,

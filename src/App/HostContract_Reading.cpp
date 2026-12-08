@@ -385,18 +385,26 @@ void paint_cont_prev_page(int w, int h) {
     litehtml::document* d = ensure_cont_prev_doc(g_host.active->cur_spine - 1, prevH);
     if (!d || prevH <= 0.0f) return;
     ensure_doc_target(d);
+    // litehtml 把根元素背景按传入 clip 整幅铺开（html_tag.cpp is_root 分支），切片若用
+    // 整个视口当 clip 会把已绘制的当前章尾部整片刷白；clip 必须只覆盖切片自身可见带。
+    const float drawY = -prevH - g_host.active->scroll_y;   // 上一章文档顶在屏上的 y
+    const float screenH = textBand ? static_cast<float>(h) / g_host.active->zoom
+                                   : static_cast<float>(h);
+    const float bandTop = std::max(0.0f, drawY);
+    const float bandBottom = std::min(screenH, -g_host.active->scroll_y);
+    if (bandBottom <= bandTop) return;
     if (textBand) {
         // 文本书：与当前章同属 zoom/版心变换，纵向按文档 px 平移到上一章底部。
         g_host.active->target->set_transform_scale(g_host.active->zoom, g_host.active->zoom, 0.0f, 0.0f);
-        litehtml::position clip{ 0.0f, 0.0f,
+        litehtml::position clip{ 0.0f, bandTop,
                                  static_cast<float>(w) / g_host.active->zoom,
-                                 static_cast<float>(h) / g_host.active->zoom };
-        d->draw(0, g_host.active->offset_x_doc, -prevH - g_host.active->scroll_y, &clip);
+                                 bandBottom - bandTop };
+        d->draw(0, g_host.active->offset_x_doc, drawY, &clip);
         return;
     }
     g_host.active->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
-    litehtml::position clip{ 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h) };
-    d->draw(0, 0.0f, -prevH - g_host.active->scroll_y, &clip);
+    litehtml::position clip{ 0.0f, bandTop, static_cast<float>(w), bandBottom - bandTop };
+    d->draw(0, 0.0f, drawY, &clip);
 }
 
 // 在既有文档绘制之后叠加"下一页"切片（仅当它已进入视口）。
@@ -410,18 +418,23 @@ void paint_cont_next_page(int w, int h) {
     litehtml::document* d = ensure_cont_next_doc(g_host.active->cur_spine + 1, nextH);
     if (!d || nextH <= 0.0f) return;
     ensure_doc_target(d);
+    // 同上：clip 只覆盖下一章切片可见带，否则其根背景会刷掉当前章尾部。
+    const float sliceTop = g_host.active->doc_h - g_host.active->scroll_y;   // 下一章顶在屏上的 y
     if (textBand) {
         // 文本书：下一章接在当前章正下方，同帧绘制（章界无空隙）。
         g_host.active->target->set_transform_scale(g_host.active->zoom, g_host.active->zoom, 0.0f, 0.0f);
-        litehtml::position clip{ 0.0f, 0.0f,
+        const float vhScreen = static_cast<float>(h) / g_host.active->zoom;
+        if (sliceTop >= vhScreen) return;
+        litehtml::position clip{ 0.0f, sliceTop,
                                  static_cast<float>(w) / g_host.active->zoom,
-                                 static_cast<float>(h) / g_host.active->zoom };
-        d->draw(0, g_host.active->offset_x_doc, g_host.active->doc_h - g_host.active->scroll_y, &clip);
+                                 vhScreen - sliceTop };
+        d->draw(0, g_host.active->offset_x_doc, sliceTop, &clip);
         return;
     }
+    if (sliceTop >= static_cast<float>(h)) return;
     g_host.active->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
-    litehtml::position clip{ 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h) };
-    d->draw(0, 0.0f, g_host.active->doc_h - g_host.active->scroll_y, &clip);
+    litehtml::position clip{ 0.0f, sliceTop, static_cast<float>(w), static_cast<float>(h) - sliceTop };
+    d->draw(0, 0.0f, sliceTop, &clip);
 }
 
 bool paint_comic_spread(int w, int h) {
@@ -483,7 +496,8 @@ bool paint_comic_spread(int w, int h) {
         if (g_host.active->spreadCacheRgba[i].empty()) continue;
         g_host.active->target->draw_image_rgba(
             s.x, s.y, s.w, s.h, g_host.active->spreadCacheRgba[i].data(),
-            static_cast<std::size_t>(g_host.active->spreadCacheW[i]) * 4);
+            static_cast<std::size_t>(g_host.active->spreadCacheW[i]) * 4,
+            g_host.active->spreadCacheH[i]);
     }
     return true;
 }

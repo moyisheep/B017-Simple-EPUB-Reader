@@ -147,9 +147,11 @@ struct IRenderTarget
     virtual void draw_image(const litehtml::background_layer& layer, const std::string& key,
                             const std::uint8_t* rgba, std::size_t stride,
                             int img_w_px, int img_h_px) = 0;
-    // 基础原语：无缓存、无 cover-fit，直接拉伸绘制到 (x,y,w,h)（HeadlessRenderer/导出通道用）
+    // 基础原语：无缓存、无 cover-fit，直接拉伸绘制到 (x,y,w,h)（HeadlessRenderer/导出通道用）。
+    // 源网格 = stride/4 × src_h；目标盒只决定落点，不得反推源尺寸（CSS 放大时会越界读）。
     virtual void draw_image_rgba(float x, float y, float w, float h,
-                                 const std::uint8_t* rgba, std::size_t stride) = 0;
+                                 const std::uint8_t* rgba, std::size_t stride,
+                                 int src_h) = 0;
 
     // ---- 矢量装饰（litehtml 类型参数保持）----
     virtual void draw_solid_fill(const litehtml::background_layer& layer,

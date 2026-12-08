@@ -41,6 +41,8 @@
 #include <stb_image.h>
 #include <lunasvg.h>
 #include <unordered_map>
+#include <list>
+#include <deque>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -350,7 +352,9 @@ struct PrelaidDoc {
     std::shared_ptr<render::IRenderTarget> target;
     std::shared_ptr<PortableContainer> container;
     litehtml::document::ptr doc;
-    litehtml::document* doc_raw = nullptr;
+    // 采纳后 doc 被 move 进宿主，这里留弱引用供 trim 判活；裸指针会在宿主换章后悬垂，
+    // 地址一旦被新文档复用就永远裁不掉。
+    std::weak_ptr<litehtml::document> doc_weak;
     float height = 0.0f;
     int spine = -1;
     uint64_t key = 0;
@@ -794,7 +798,8 @@ public:
                                      static_cast<float>(marker.pos.width),
                                      static_cast<float>(marker.pos.height),
                                      it->second.rgba.data(),
-                                     static_cast<std::size_t>(it->second.w) * 4);
+                                     static_cast<std::size_t>(it->second.w) * 4,
+                                     it->second.h);
                 return;
             }
         }
@@ -804,22 +809,40 @@ public:
         int w = 0;
         int h = 0;
         std::vector<std::uint8_t> rgba;   // 空 = 仅头信息（像素在首次绘制时解码）
+        std::list<std::string>::iterator lru_it{};   // img_order_ 中的位置（O(1) touch）
     };
 
     // 缓存双重上限：条目数（头信息条目很便宜，可多留）+ RGBA 总字节（防大图常驻）。
     static constexpr std::size_t IMG_CACHE_MAX = 256;
     static constexpr std::size_t IMG_CACHE_BYTES_MAX = 192ull << 20;   // 192MB
+    static constexpr int IMG_RETRY_MAX = 2;   // 取图失败重试预算（防每帧重试打 zip）
     std::size_t img_bytes_ = 0;
+    std::unordered_map<std::string, int> img_fail_;
     void img_touch(const std::string& key) {
-        auto it = std::find(img_order_.begin(), img_order_.end(), key);
-        if (it != img_order_.end()) { img_order_.erase(it); img_order_.push_back(key); }
+        auto it = img_cache_.find(key);
+        if (it != img_cache_.end())
+            img_order_.splice(img_order_.end(), img_order_, it->second.lru_it);
+    }
+    // 写入/覆盖一条并置为最近使用；img_bytes_ 记账统一在此做。
+    void img_put(const std::string& key, DecodedImg img) {
+        auto it = img_cache_.find(key);
+        if (it != img_cache_.end()) {
+            img_bytes_ -= it->second.rgba.size();
+            img.lru_it = it->second.lru_it;
+            img_order_.splice(img_order_.end(), img_order_, img.lru_it);
+            it->second = std::move(img);
+        } else {
+            img_order_.push_back(key);
+            img.lru_it = std::prev(img_order_.end());
+            img_cache_.emplace(key, std::move(img));
+        }
+        img_bytes_ += img_cache_.find(key)->second.rgba.size();
     }
     void img_evict() {
         while (!img_order_.empty() &&
                (img_order_.size() > IMG_CACHE_MAX || img_bytes_ > IMG_CACHE_BYTES_MAX)) {
-            const std::string f = img_order_.front();
-            img_order_.erase(img_order_.begin());
-            auto it = img_cache_.find(f);
+            auto it = img_cache_.find(img_order_.front());
+            img_order_.pop_front();
             if (it != img_cache_.end()) {
                 img_bytes_ -= it->second.rgba.size();
                 img_cache_.erase(it);
@@ -872,6 +895,7 @@ public:
         std::atomic<bool> alive{true};
         std::unordered_map<std::string, std::vector<std::uint8_t>> ready;
         std::unordered_map<std::string, std::pair<int, int>> dims;
+        std::deque<std::string> ready_order;   // FIFO：暂存满时淘汰最旧一张
         std::unordered_set<std::string> queued;
     };
     std::shared_ptr<PrefetchState> pf_ = std::make_shared<PrefetchState>();
@@ -894,31 +918,46 @@ public:
         auto state = pf_;
         auto book = book_;
         const uint64_t gen = state->gen.load();
-        std::thread([state, book, base, src = std::string(src), key, gen] {
-            std::vector<std::uint8_t> bin;
-            if (book) {
-                std::vector<std::uint8_t> du;
-                if (srmath::decode_data_uri(src, du)) bin = std::move(du);
-                else bin = book->get_binary(base, src);
-            }
-            int w = 0, h = 0, comp = 0;
-            std::vector<std::uint8_t> rgba;
-            if (!bin.empty()) {
-                unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
-                                                            &w, &h, &comp, 4);
-                if (data && w > 0 && h > 0)
-                    rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
-                if (data) stbi_image_free(data);
-            }
-            std::lock_guard<std::mutex> lk(state->mtx);
-            state->inflight.fetch_sub(1, std::memory_order_relaxed);
-            state->queued.erase(key);
-            if (!state->alive.load() || gen != state->gen.load() || rgba.empty()) return;
-            if (state->ready.size() >= 4) { state->ready.clear(); state->dims.clear(); }
-            state->dims[key] = { w, h };
-            state->ready[key] = std::move(rgba);
-            sr_dbg("[pf] ready " + key);
-        }).detach();
+        try {
+            std::thread([state, book, base, src = std::string(src), key, gen] {
+                std::vector<std::uint8_t> bin;
+                if (book) {
+                    std::vector<std::uint8_t> du;
+                    if (srmath::decode_data_uri(src, du)) bin = std::move(du);
+                    else bin = book->get_binary(base, src);
+                }
+                int w = 0, h = 0, comp = 0;
+                std::vector<std::uint8_t> rgba;
+                if (!bin.empty()) {
+                    unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                                &w, &h, &comp, 4);
+                    if (data && w > 0 && h > 0)
+                        rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                    if (data) stbi_image_free(data);
+                }
+                std::lock_guard<std::mutex> lk(state->mtx);
+                state->inflight.fetch_sub(1, std::memory_order_relaxed);
+                state->queued.erase(key);
+                if (!state->alive.load() || gen != state->gen.load() || rgba.empty()) return;
+                // 暂存满：只淘汰最旧一张。整体 clear 会把已解码好的图全丢掉，
+                // 下一帧被迫回落到 UI 线程同步解码——正是预取要避免的开销。
+                while (state->ready.size() >= 4 && !state->ready_order.empty()) {
+                    const std::string old = state->ready_order.front();
+                    state->ready_order.pop_front();
+                    state->ready.erase(old);
+                    state->dims.erase(old);
+                }
+                state->dims[key] = { w, h };
+                state->ready[key] = std::move(rgba);
+                state->ready_order.push_back(key);
+                sr_dbg("[pf] ready " + key);
+            }).detach();
+        } catch (const std::system_error&) {
+            // 线程建不出来（资源耗尽）：归还并发配额，否则该容器预取永久停摆。
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            pf_->queued.erase(key);
+            pf_->inflight.fetch_sub(1, std::memory_order_relaxed);
+        }
     }
 
     // UI 线程绘制前取走预解码结果（写入像素缓存）。
@@ -935,25 +974,16 @@ public:
             rgba = std::move(r->second);
             pf_->ready.erase(r);
             if (d != pf_->dims.end()) pf_->dims.erase(d);
+            pf_->ready_order.erase(std::remove(pf_->ready_order.begin(),
+                                               pf_->ready_order.end(), key),
+                                   pf_->ready_order.end());
         }
         if (rgba.empty() || w <= 0 || h <= 0) return false;
-        auto it = img_cache_.find(key);
-        if (it != img_cache_.end()) {
-            img_bytes_ -= it->second.rgba.size();
-            it->second.w = w;
-            it->second.h = h;
-            it->second.rgba = std::move(rgba);
-        } else {
-            DecodedImg img;
-            img.w = w;
-            img.h = h;
-            img.rgba = std::move(rgba);
-            img_cache_.emplace(key, std::move(img));
-            img_order_.push_back(key);
-        }
-        img_touch(key);
-        auto cit = img_cache_.find(key);
-        if (cit != img_cache_.end()) img_bytes_ += cit->second.rgba.size();
+        DecodedImg img;
+        img.w = w;
+        img.h = h;
+        img.rgba = std::move(rgba);
+        img_put(key, std::move(img));
         img_evict();
         sr_dbg("[pf] take " + key);
         return true;
@@ -964,6 +994,10 @@ public:
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         if ((img_cache_.find(key) != img_cache_.end())) { img_touch(key); return; }
+        {   // 取图失败预算用尽：不再每帧重打 zip。
+            auto f = img_fail_.find(key);
+            if (f != img_fail_.end() && f->second >= IMG_RETRY_MAX) return;
+        }
 
         // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
         std::vector<std::uint8_t> bin;
@@ -1007,7 +1041,6 @@ public:
                         img.rgba.resize(pixels * 4u);
                         // lunasvg 输出 ARGB32 预乘；与 SvgCache 同口径转直通 RGBA。
                         render::argb_premul_to_rgba(bmp.data(), pixels, img.rgba.data());
-                        img_bytes_ += img.rgba.size();
                     }
                 }
             } else {
@@ -1025,14 +1058,19 @@ public:
                         img.w = w;
                         img.h = h;
                         img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
-                        img_bytes_ += img.rgba.size();
                     }
                     if (data) stbi_image_free(data);
                 }
             }
         }
-        img_cache_.emplace(key, std::move(img));
-        img_order_.push_back(key);
+        if (img.w <= 0 || img.h <= 0) {
+            // 失败条目不入缓存：0×0 条目会让 load_image/draw_image 永久短路，
+            // 一次瞬时失败（base 未就绪、zip 读错）就让该图整本空白。
+            ++img_fail_[key];
+            return;
+        }
+        img_fail_.erase(key);
+        img_put(key, std::move(img));
         img_evict();
     }
 
@@ -1157,10 +1195,19 @@ public:
                     it = img_cache_.find(key);
                 }
                 if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
-                    p.rgba = it->second.rgba.data();
-                    p.img_w = it->second.w;
-                    p.img_h = it->second.h;
-                    p.stride = static_cast<std::size_t>(it->second.w) * 4;
+                    // 布局期只取了头信息，这里必须把像素解出来，否则 rgba 为空、
+                    // 后端 make_mask_image_shader 拿到 nullptr 整个遮罩层被丢弃。
+                    if (it->second.rgba.empty()) {
+                        if (!take_prefetched(key)) (void)ensure_image_full(key);
+                        it = img_cache_.find(key);   // 取图可能触发淘汰，迭代器需重取
+                    }
+                    if (it != img_cache_.end() && !it->second.rgba.empty()) {
+                        img_touch(key);
+                        p.rgba = it->second.rgba.data();
+                        p.img_w = it->second.w;
+                        p.img_h = it->second.h;
+                        p.stride = static_cast<std::size_t>(it->second.w) * 4;
+                    }
                 }
             }
             paints.push_back(std::move(p));
@@ -1237,7 +1284,8 @@ public:
         const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
         const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;
         rt_->draw_image_rgba(ox, oy, static_cast<float>(r->width), static_cast<float>(r->height),
-                             r->rgba.data(), static_cast<std::size_t>(r->width) * 4u);
+                             r->rgba.data(), static_cast<std::size_t>(r->width) * 4u,
+                             static_cast<int>(r->height));
     }
     void clear_svg_cache() { svg_cache_.clear(); }
     void set_caption(const char*) override {}
@@ -1504,7 +1552,7 @@ private:
     std::function<void(const litehtml::element::ptr&)> hover_image_sink_;
     std::function<void()> hover_leave_sink_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
-    std::vector<std::string> img_order_;   // LRU 顺序：front 最久未用
+    std::list<std::string> img_order_;   // LRU 顺序：front 最久未用
     int w_, h_;
     int layout_w_ = 0;
     // A5-6：待登记内嵌字体——字节保留走内存通道（add_private_font_memory），
