@@ -134,6 +134,39 @@ inline ApplyPlan plan_apply(const View& v, std::uint64_t gen,
     return {ApplyKind::Apply, found, found < 0 && !atCap, atCap};
 }
 
+// ---- S-2：开书落点（多标签开关门控）----
+// multi=true（多标签模式）：同身份键复用已有标签；否则追加新标签，达 kMaxTabs 报满。
+// multi=false（单标签模式，默认）：同身份键复用已有标签；否则复用当前标签槽
+// （开新书=替换当前书），一个标签都没有时建首个标签。
+struct OpenTargetPlan {
+    int  target = -1;       // 目标标签下标（复用槽位时为该槽下标）
+    bool create = false;    // 需要新建标签
+    bool capacity = false;  // 多标签模式已达上限（仍可激活已有标签）
+};
+
+inline OpenTargetPlan plan_open_target(const View& v, const std::string& key,
+                                       bool multi)
+{
+    OpenTargetPlan p;
+    const int found = find_index(v, key);
+    if (found >= 0) { p.target = found; return p; }
+    if (!multi) {
+        // 单标签模式：复用当前标签槽；无标签则建首个。
+        if (!v.tabs.empty()) {
+            p.target = (v.active >= 0 && v.active < static_cast<int>(v.tabs.size()))
+                        ? v.active : 0;
+            return p;
+        }
+        p.create = true;
+        p.target = 0;
+        return p;
+    }
+    if (static_cast<int>(v.tabs.size()) >= kMaxTabs) { p.capacity = true; return p; }
+    p.create = true;
+    p.target = static_cast<int>(v.tabs.size());
+    return p;
+}
+
 // ---- C：标签保活池 LRU 驱逐 ----
 // 全量保活（持有书/文档/渲染对象等）的标签数上限。超过后驱逐最久未激活的
 // 后台标签，仅保留 path + spine + scroll + viewPrefs 快照，切回走冷启动重载。

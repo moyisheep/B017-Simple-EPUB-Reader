@@ -98,6 +98,8 @@ static void fill_all(AppSettings& s)
     s.toc_state["0f0f0f0f0f0f0f0f"] = { "第一章" };
     // B3 [session]：标签会话恢复开关（与 [keys] 等段共存回环）
     s.restore_last_tabs = true;
+    // S-2 [session]：多标签页总开关（默认关，此处置开验证回环）
+    s.enable_tabs = true;
     // [general] remember_last_file（启动自动续读总开关）与 [reading_view] 三模式
     s.remember_last_file = false;
     // P1 [general]：默认阅读模式初始值来源
@@ -178,6 +180,8 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.toc_state == b.toc_state);
     // B3 [session]：标签会话恢复开关原样回环
     CHECK(a.restore_last_tabs == b.restore_last_tabs);
+    // S-2 [session]：多标签页总开关原样回环
+    CHECK(a.enable_tabs == b.enable_tabs);
     // [general] / [reading_view]：启动续读总开关与阅读视图三模式原样回环
     CHECK(a.remember_last_file == b.remember_last_file);
     // P1 [general]：默认阅读模式初始值原样回环
@@ -226,6 +230,7 @@ static void test_defaults()
     CHECK(a.statusbar_items.size() == 14);   // 含 page/encoding（编码纳入 visible 体系）
     CHECK(a.status_item_visible("info"));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
+    CHECK(!a.enable_tabs);         // S-2：默认关闭多标签页（单阅读视图）
     CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）
     CHECK(a.remember_last_file);            // [general]：默认记住上次打开的文件
     CHECK(a.default_layout_mode == 0);      // P1：默认布局单页

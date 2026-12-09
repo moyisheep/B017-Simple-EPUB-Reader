@@ -136,6 +136,38 @@ int tabs_add_instance_impl(const std::string& p) {
     return idx;
 }
 
+// S-2：多标签页总开关运行时切换。
+//   开→关：保留当前标签、关闭其余标签并隐藏标签栏（回到单阅读视图，当前书不重载）。
+//   关→开：单标签视图下当前书已在标签 0；首页（无标签）时补登记首个标签，
+//           之后开书各自成标签。
+void tabs_set_mode_impl(bool enabled)
+{
+    if (g_cfg.enable_tabs == enabled) return;
+    g_cfg.enable_tabs = enabled;
+    const int keep = tab_index_of(g_host.active);
+    if (!enabled) {
+        // 从后往前关，避免下标位移；关闭非活跃标签不触发视图切换。
+        for (int i = static_cast<int>(g_host.tabStates.size()) - 1; i >= 0; --i) {
+            if (i == keep) continue;
+            tabs_close_impl(i);
+        }
+        // 只剩一个标签（或没有）：标签栏隐藏。
+        if (g_host.tabs && g_host.tabs->IsShown()) {
+            g_host.tabs->Hide();
+            if (auto* par = g_host.tabs->GetParent()) par->Layout();
+        }
+        return;
+    }
+    // 关→开：当前书若尚无标签则登记为标签 0（首页场景）。
+    if (g_host.tabStates.empty()) {
+        const std::string path = g_host.active ? g_host.active->path : std::string();
+        if (!path.empty()) {
+            const int idx = tab_state_add(path);
+            tab_add_page(*g_host.tabStates[static_cast<size_t>(idx)]);
+        }
+    }
+}
+
 bool tabs_switch_impl(int idx) {
     const auto plan = uitabs::plan_switch(make_tab_view(), idx);
     if (plan.kind == uitabs::SwitchKind::Invalid) return false;

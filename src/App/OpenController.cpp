@@ -426,6 +426,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         job->book.reset();
         return;
     }
+    // S-2：多标签开关门控——单标签模式（默认）开新书=替换当前标签槽（全局只留一个
+    // 阅读视图，标签栏隐藏）；多标签模式沿用「同身份键复用 / 否则新增（上限 8）」。
+    const bool multiTabs = g_cfg.enable_tabs;
+    const auto openPlan = uitabs::plan_open_target(make_tab_view(), bookKey, multiTabs);
     struct BusyGuard {
         uint64_t gen;
         ~BusyGuard() {
@@ -458,8 +462,21 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // 异步开书期间用户可能已切标签，active 已指向别的书。先按路径定位标签
     // 并重指 active/预排版池，再走后续登记/排版（与 tabs_switch 同口径）。
     {
-        const int targetTab = plan.targetIndex;
+        // 新建标签时 openPlan.target 是「即将创建」的下标（此刻尚不存在），
+        // 不能按已有标签处理——登记分支会在下方创建它并重指 active。
+        const int targetTab = openPlan.create ? -1 : openPlan.target;
         if (targetTab >= 0) {
+            // S-2：单标签模式复用槽位装入新书——先改写身份/标题并置 loaded=false，
+            // 让下方换书重置与「按书重载阅读偏好」照常发生（否则旧书偏好串到新书）。
+            if (!multiTabs) {
+                TabState* reuse = g_host.tabStates[static_cast<size_t>(targetTab)].get();
+                if (reuse && reuse->identityKey != bookKey) {
+                    reuse->path = path;
+                    reuse->title = fs_filename_u8(path);
+                    reuse->identityKey = bookKey;
+                    reuse->loaded = false;
+                }
+            }
             g_host.active = g_host.tabStates[static_cast<size_t>(targetTab)].get();
             rebind_pl_globals(pl_pool_for(targetTab));
             // A3：未加载标签强制重载阅读偏好（防 defaultTab/旧标签内存快照串给新书）；
@@ -484,8 +501,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // batch25：登记标签（快照语义）。同一身份键只登记一次；程序性页切换不重入。
     if (g_host.tabs)
     {
-        int existing = plan.targetIndex;
-        if (plan.needRegister)
+        int existing = openPlan.target;
+        if (openPlan.create)
         {
             auto ts = std::make_unique<TabState>();
             ts->path = path;
@@ -499,6 +516,14 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 wxString::FromUTF8(g_host.tabStates.back()->title), false);
             g_host.suppressTabEvent = false;
             existing = static_cast<int>(g_host.tabStates.size()) - 1;
+        }
+        else if (!multiTabs && existing >= 0 &&
+                 g_host.tabs->GetPageCount() > existing)
+        {
+            // S-2：单标签模式复用槽位——页签标题同步为新书名（页签隐藏时也保持一致）。
+            g_host.suppressTabEvent = true;
+            g_host.tabs->SetPageText(existing, wxString::FromUTF8(fs_filename_u8(path)));
+            g_host.suppressTabEvent = false;
         }
         if (existing >= 0) {
             if (g_host.tabs->GetSelection() != existing) {
@@ -531,8 +556,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     if (const char* dir = std::getenv("SR_SETTINGS_DIR")) {
         const std::string probe = std::string(dir) + "/sr_linux_tabs.txt";
         if (FILE* f = std::fopen(probe.c_str(), "w")) {
-            std::fprintf(f, "tabs=%zu font_size=%d\n",
-                         g_host.tabStates.size(), static_cast<int>(g_cfg.font_size));
+            std::fprintf(f, "tabs=%zu font_size=%d active=%s\n",
+                         g_host.tabStates.size(), static_cast<int>(g_cfg.font_size),
+                         g_host.active ? g_host.active->title.c_str() : "");
             std::fclose(f);
         }
     }

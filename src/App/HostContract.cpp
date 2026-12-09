@@ -1289,6 +1289,7 @@ void register_portable_contract()
     c.tabs_add_instance = tabs_add_instance_impl;
     c.tabs_switch = tabs_switch_impl;
     c.tabs_close = tabs_close_impl;
+    c.tabs_set_mode = tabs_set_mode_impl;
     c.tabs_find_path = tabs_find_path_impl;
     c.tabs_last_switch_us = [] { return 0; };   // 快照存储无实例切换计时
 
@@ -1299,14 +1300,18 @@ void register_portable_contract()
         // S-1：退出前把标签会话写回 g_cfg（随后壳层 save_global 落盘 [tabs]），
         // 供 restore_last_tabs 启动恢复；此前 g_cfg.tabs 恒空，持久化形同虚设。
         snapshot_save_active();
-        g_cfg.tabs.clear();
-        for (size_t i = 0; i < g_host.tabStates.size(); ++i) {
-            TabSession ts;
-            ts.book_path = g_host.tabStates[i]->path;
-            ts.spine_id = g_host.tabStates[i]->cur_spine;
-            ts.offset_ratio = 0.0f;
-            ts.last_active_us = 0;
-            g_cfg.tabs.push_back(std::move(ts));
+        // S-2：多标签关闭时不覆写 [tabs]——单标签视图只有一本在读，覆盖会丢掉
+        // 上次的多标签会话快照（重新开启后仍可由 restore_last_tabs 恢复）。
+        if (g_cfg.enable_tabs) {
+            g_cfg.tabs.clear();
+            for (size_t i = 0; i < g_host.tabStates.size(); ++i) {
+                TabSession ts;
+                ts.book_path = g_host.tabStates[i]->path;
+                ts.spine_id = g_host.tabStates[i]->cur_spine;
+                ts.offset_ratio = 0.0f;
+                ts.last_active_us = 0;
+                g_cfg.tabs.push_back(std::move(ts));
+            }
         }
         // B7：退出前先停全部定时器，避免销毁后仍有 timer 事件回调触达已析构控件。
         if (g_host.relayoutTimer) g_host.relayoutTimer->Stop();

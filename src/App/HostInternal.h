@@ -732,6 +732,8 @@ void tabs_rebuild_impl(const std::vector<std::string>& paths);
 int tabs_add_instance_impl(const std::string& p);
 bool tabs_switch_impl(int idx);
 void tabs_close_impl(int idx);
+// S-2：多标签页总开关运行时切换（收敛为单阅读视图 / 展开为多标签视图）。
+void tabs_set_mode_impl(bool enabled);
 int tabs_find_path_impl(const std::string& p);
 // 目录展开状态按书记忆（[toc_state] 键集上限）。
 inline constexpr size_t kTocStateMaxKeys = 512;

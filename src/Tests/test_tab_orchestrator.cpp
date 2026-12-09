@@ -203,6 +203,45 @@ int main()
               "evict capacity clamped to 1");
     }
 
+    // ---- 8. S-2：开书落点（多标签开关门控）----
+    {
+        // 多标签模式：同身份键复用；新书追加；满员报容量。
+        auto v = make_view({{"a", true}, {"b", false}}, 0);
+        auto sameMulti = uitabs::plan_open_target(v, "b", true);
+        check(sameMulti.target == 1 && !sameMulti.create && !sameMulti.capacity,
+              "open multi existing -> reuse index");
+        auto newMulti = uitabs::plan_open_target(v, "c", true);
+        check(newMulti.target == 2 && newMulti.create && !newMulti.capacity,
+              "open multi new -> create appended");
+        uitabs::View full;
+        for (int i = 0; i < uitabs::kMaxTabs; ++i)
+            full.tabs.push_back({std::string("k") + std::to_string(i), true});
+        full.active = 0;
+        auto capMulti = uitabs::plan_open_target(full, "zz", true);
+        check(capMulti.capacity && !capMulti.create && capMulti.target == -1,
+              "open multi at capacity -> capacity");
+
+        // 单标签模式（默认）：新书复用当前标签槽（开新书=替换当前书），不新增。
+        auto one = make_view({{"a", true}}, 0);
+        auto reuse = uitabs::plan_open_target(one, "c", false);
+        check(reuse.target == 0 && !reuse.create && !reuse.capacity,
+              "open single new -> reuse current slot");
+        auto two = make_view({{"a", true}, {"b", false}}, 1);
+        auto reuse2 = uitabs::plan_open_target(two, "c", false);
+        check(reuse2.target == 1 && !reuse2.create,
+              "open single new -> reuse active slot");
+        // 单标签模式下同身份键仍复用该标签（不替换内容）。
+        auto sameSingle = uitabs::plan_open_target(one, "a", false);
+        check(sameSingle.target == 0 && !sameSingle.create,
+              "open single existing -> reuse index");
+        // 一个标签都没有时建首个标签。
+        uitabs::View empty;
+        empty.active = -1;
+        auto first = uitabs::plan_open_target(empty, "a", false);
+        check(first.create && first.target == 0 && !first.capacity,
+              "open single with no tab -> create first");
+    }
+
     if (g_fail) {
         std::printf("tab_orchestrator: %d FAILED\n", g_fail);
         return 1;

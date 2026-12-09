@@ -97,6 +97,7 @@ menu.settings.typography|排版参数…
 menu.tab.next|下一标签
 menu.tab.prev|上一标签
 menu.tab.close|关闭当前标签
+menu.tab.enable|启用多标签页
 
 # ---------- 右键菜单（resource.rc IDR_POPUP；"选择字体"复用 menu.settings.choose_font） ----------
 popup.copy|复制
@@ -136,6 +137,7 @@ dlg.prefs.show_toc|显示目录栏
 dlg.prefs.show_statusbar|显示状态栏
 dlg.prefs.show_scrollbar|显示滚动条
 dlg.prefs.autoscroll|自动滚屏速度（px/s，0=关）
+dlg.prefs.enable_tabs|启用多标签页（关闭时开新书替换当前书，标签栏隐藏）
 dlg.prefs.restore_tabs|记住并恢复上次打开的标签
 dlg.prefs.remember_last_file|记住上次打开的文件（启动自动续读）
 dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n渲染管线：litehtml + Direct2D / DirectWrite\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）

@@ -866,6 +866,10 @@ void poll_test_hooks()
             bookA = trim_ws(bookA);
             bookB = trim_ws(bookB);
             bookC = trim_ws(bookC);
+            // S-2：本自检覆盖多标签编排——显式打开多标签开关（产品默认关闭，
+            // 否则开第二本书不再新增标签，后续断言全部落空）。
+            const bool tabsWas = g_cfg.enable_tabs;
+            g_cfg.enable_tabs = true;
 
             std::vector<std::string> results;
             auto check = [&results](bool ok, const std::string& what) {
@@ -1019,6 +1023,17 @@ void poll_test_hooks()
                 }
             }
 
+            // 9) S-2：关闭多标签开关——标签集合收敛为单个（单阅读视图）、标签栏隐藏。
+            // 本步刻意不额外开书：开书代际断言要求切标签/关标签不得触发重新开书。
+            {
+                tabs_set_mode_impl(false);
+                check(!g_cfg.enable_tabs, "single_mode_flag_off");
+                check(static_cast<int>(g_host.tabStates.size()) <= 1,
+                      "single_mode_collapsed_to_one_tab");
+                check(g_host.tabs == nullptr || !g_host.tabs->IsShown(),
+                      "single_mode_tabbar_hidden");
+            }
+            g_cfg.enable_tabs = tabsWas;
             int fails = 0;
             for (const auto& r : results)
                 if (r.rfind("FAIL ", 0) == 0) ++fails;

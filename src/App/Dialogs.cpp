@@ -666,6 +666,12 @@ void show_preferences_dialog(int initialPage)
         wxDefaultPosition, wxDefaultSize,
         wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
     add_row(gData, mk_label(cardData, "dlg.prefs.data_dir"), dirPicker);
+    // S-2：多标签页总开关（默认关闭）。关闭时开新书替换当前书、标签栏隐藏、
+    // 启动不恢复上次标签；开启后每本书各占一个标签。
+    auto* chkTabs = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.enable_tabs"));
+    chkTabs->SetValue(g_cfg.enable_tabs);
+    chkTabs->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkTabs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* chkRestore = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
     chkRestore->SetValue(g_cfg.restore_last_tabs);
     chkRestore->SetForegroundColour(rgba8(pt.text_primary));
@@ -850,6 +856,10 @@ void show_preferences_dialog(int initialPage)
     for (size_t i = 0; i < chkStatusItems.size(); ++i)
         g_cfg.statusbar_items[kStatusItemKeys[i]] = chkStatusItems[i]->GetValue() ? 1 : 0;
     g_cfg.restore_last_tabs = chkRestore->GetValue();
+    // S-2：多标签页总开关——运行时切换（开→关收敛为单阅读视图；关→开把当前书
+    // 登记为标签 0）。宿主侧改写 g_cfg.enable_tabs 并调整标签集合。
+    if (chkTabs->GetValue() != g_cfg.enable_tabs)
+        tabs_set_mode_impl(chkTabs->GetValue());
     g_cfg.remember_last_file = chkRemember->GetValue();
     // 最近书目容量：缩小后立即裁剪已存列表（MRU 菜单/首页同源）。
     g_cfg.mru_max = spinMruMax->GetValue();

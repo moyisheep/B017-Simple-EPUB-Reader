@@ -55,6 +55,8 @@ struct Contract {
     std::function<void(int)>                             tabs_close;
     std::function<int(const std::string&)>              tabs_find_path;
     std::function<long long()>                           tabs_last_switch_us;
+    // S-2：多标签页总开关（true=多标签视图；false=单阅读视图，默认）。
+    std::function<void(bool)>                              tabs_set_mode;
 
     // ---- 异步完成回调（host → 壳；中性载荷）。worker 链路 B4 接线；
     //      B2 Linux 侧留空桩，Win 侧仍走既有投递层，不经本面转发。 ----
@@ -163,6 +165,12 @@ inline int tabs_find_path(const std::string& path)
 {
     const auto& f = contract_ref().tabs_find_path;
     return f ? f(path) : -1;
+}
+// S-2：多标签页总开关（宿主侧收敛/展开标签视图并改写 g_cfg.enable_tabs）。
+inline void tabs_set_mode(bool enabled)
+{
+    const auto& f = contract_ref().tabs_set_mode;
+    if (f) f(enabled);
 }
 inline long long tabs_last_switch_us()
 {

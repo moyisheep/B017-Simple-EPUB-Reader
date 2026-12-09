@@ -88,6 +88,7 @@ enum {
     IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
     IDM_PORT_BOOKINFO = 19017, // HtmlWindow 展示页：书籍特性（工具菜单）
     IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 settings.toml
+    IDM_PORT_TABS_TOGGLE = 19019, // S-2：多标签页总开关（标签菜单勾选项，默认关）
     // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
     IDM_RECENT_BASE = 19500,
     IDM_RECENT_MAX  = 19599,
@@ -573,7 +574,7 @@ public:
                             std::string(lang::tr_or("msg.open_failed_detail", "无法打开书籍文件：")) + path8));
                 }
             });
-        } else if (g_cfg.restore_last_tabs && !g_cfg.tabs.empty()) {
+        } else if (g_cfg.enable_tabs && g_cfg.restore_last_tabs && !g_cfg.tabs.empty()) {
             // B3：恢复上次退出时保留的标签会话（[session] restore_last_tabs + [tabs]）。
             // 仅重建标签并打开首本，其余标签按需切换；各书位置由 recorder 记录恢复。
             m_openTimer.SetOwner(this);
@@ -740,6 +741,9 @@ private:
         menuTabs->Append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
         menuTabs->Append(IDM_PORT_TAB_PREV, tr_wx("menu.tab.prev"));
         menuTabs->Append(IDM_PORT_TAB_CLOSE, tr_wx("menu.tab.close"));
+        // S-2：多标签页总开关（勾选项，默认关闭 = 单阅读视图）。
+        menuTabs->AppendSeparator();
+        menuTabs->AppendCheckItem(IDM_PORT_TABS_TOGGLE, tr_wx("menu.tab.enable"));
 
         auto* bar = new wxMenuBar();
         bar->Append(menuFile, tr_wx("menu.top.file"));
@@ -811,6 +815,11 @@ private:
         check(5135, vp.continuous);   // 分页设计 B：连续/分页正交轴
         enable(IDM_PORT_COMIC_RTL, layoutMode == 3);
         enable(IDM_PORT_COMIC_FIT, layoutMode == 3);
+        // S-2：多标签页总开关——关闭时标签栏隐藏、标签切换项置灰（关闭标签仍可用：
+        // 单标签视图下等价于「关闭当前书回首页」）。
+        check(IDM_PORT_TABS_TOGGLE, g_cfg.enable_tabs);
+        enable(IDM_PORT_TAB_NEXT, g_cfg.enable_tabs);
+        enable(IDM_PORT_TAB_PREV, g_cfg.enable_tabs);
     }
 
     // 重建"最近书目"子菜单：stats_load 按 lastOpenUs 倒序取前 10；动态 ID 映射到路径表。
@@ -898,6 +907,7 @@ private:
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
+            case IDM_PORT_TABS_TOGGLE: ToggleMultiTabs();          return;
             // E1 阅读视图：竖排 / FXL 联动开关宿主切换并存 settings.toml + 重绘；
             // 页布局单选组 5131-5134 走 kCmdEntries Layout* 命令链路。
             case 5126:
@@ -1012,6 +1022,16 @@ private:
         if (n <= 0) return;
         // 关闭当前标签；活动标签被关时由 tabs_close 负责切到邻居或回首页。
         host::tabs_close(ui_portable::tab_active());
+    }
+
+    // S-2：多标签页总开关切换（标签菜单勾选项）。宿主侧收敛/展开标签视图，
+    // 随后落盘 settings.toml 并刷新菜单勾选态。
+    void ToggleMultiTabs()
+    {
+        const bool on = !g_cfg.enable_tabs;
+        host::tabs_set_mode(on);
+        g_cfg.save_global();
+        RefreshMenuChecks();
     }
 
     std::vector<wxString> m_bookArgs;   // argv 位置参数收集（带书启动）

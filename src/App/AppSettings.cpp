@@ -294,6 +294,8 @@ namespace {
         // B3：[session] 会话恢复开关（退出快照在 State.db，此处仅控制启动是否恢复）
         toml::table session;
         session.insert_or_assign("restore_last_tabs", s.restore_last_tabs ? 1 : 0);
+        // S-2：多标签页总开关（缺省 0 = 关闭）
+        session.insert_or_assign("enable_tabs", s.enable_tabs ? 1 : 0);
         doc.insert_or_assign("session", std::move(session));
 
         // P5：[storage] 自定义数据保存位置（空串 = 默认文档目录下 appName/data）
@@ -453,6 +455,8 @@ namespace {
         // B3：[session] 会话恢复开关（缺省 0 = 不恢复上次标签）
         const auto session = doc["session"];
         s.restore_last_tabs = session["restore_last_tabs"].value_or<int>(0) != 0;
+        // S-2：多标签页总开关（缺省 0 = 关闭，单标签模式）
+        s.enable_tabs = session["enable_tabs"].value_or<int>(0) != 0;
 
         // P5：[storage] 自定义数据保存位置（缺省空串 = 默认目录）
         const auto storage = doc["storage"];

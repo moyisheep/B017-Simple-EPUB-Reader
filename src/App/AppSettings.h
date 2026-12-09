@@ -177,6 +177,11 @@ struct AppSettings {
     // 退出时 [tabs] 快照照常写入；仅当此开关为 true，启动才恢复上次标签。默认 false。
     bool restore_last_tabs = false;
 
+    // S-2：多标签页总开关（[session] enable_tabs）。默认关闭：关闭时全局只保留
+    // 一个阅读视图——开新书替换当前书、标签栏隐藏、启动不恢复上次标签；
+    // 开启后每本书各占一个标签（标签栏在 ≥2 个标签时显示）。
+    bool enable_tabs = false;
+
     // 启动自动续读总开关（[general] remember_last_file）：关闭时启动不再按
     // stats lastOpenUs 自动续读最近一本（MRU 菜单与"继续阅读"不受影响）。默认 true。
     bool remember_last_file = true;
