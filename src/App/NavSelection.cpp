@@ -969,6 +969,10 @@ void show_tooltip_now()
         if (g_host.tooltipBitmap) g_host.tooltipBitmap->Hide();
         g_host.tooltipLabel->Show();
         g_host.tooltipLabel->SetLabel(wxString::FromUTF8(g_host.tooltipPending.c_str()));
+        // 提示宽度可配（设置—界面）：SetLabel 会清掉折行，Wrap 必须每次重做。
+        const int tipW = std::clamp(g_cfg.tooltip_width, 200, 900);
+        g_host.tooltipLabel->SetMaxSize(wxSize(tipW, -1));
+        g_host.tooltipLabel->Wrap(tipW);
     }
     g_host.tooltip->Fit();
     g_host.tooltip->SetPosition(g_host.tooltipPos + wxPoint(12, 16));

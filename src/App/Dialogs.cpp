@@ -489,10 +489,21 @@ void show_preferences_dialog(int initialPage)
     const int kPad    = 12;    // 卡片内边距（统一网格 8/12/16）
     const int kGap    = 20;    // 分组之间留白，大于组内以形成节奏
 
+    // wxStaticText 把单个 '&' 当助记符处理（"A & B" 会显示成 "A _B"）。标题、
+    // 标签、说明都是纯展示文本，统一转义为 "&&"；菜单/按钮的助记符不经过这些
+    // helper，保留原样。
+    auto esc_amp = [](const wxString& s) {
+        wxString out;
+        out.reserve(s.size());
+        for (auto ch : s)
+            out += (ch == '&') ? wxString("&&") : wxString(ch);
+        return out;
+    };
+
     // 分组标题（UI 重设计批 3）：弱化为次要色小字 + 下方 1px 细线，不再加粗放大；
     // 卡片不再画底色，靠细线与留白分组（极简三层 + 细线分隔）。
     auto mk_title = [&](wxWindow* parent, const wxString& text) {
-        auto* st = new wxStaticText(parent, wxID_ANY, text);
+        auto* st = new wxStaticText(parent, wxID_ANY, esc_amp(text));
         wxFont f = st->GetFont();
         f.SetWeight(wxFONTWEIGHT_NORMAL);
         if (f.GetPointSize() > 9) f.SetPointSize(f.GetPointSize() - 1);
@@ -506,13 +517,15 @@ void show_preferences_dialog(int initialPage)
         return ln;
     };
     auto mk_label = [&](wxWindow* parent, const char* key) {
-        auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
+        auto* st = new wxStaticText(parent, wxID_ANY, esc_amp(tr_label(key)));
         st->SetForegroundColour(rgba8(pt.text_primary));
         st->SetMinSize(wxSize(kLabelW, -1));
+        // 长标签（如“自定义数据位置（留空=默认）”）按列宽折行，避免截断。
+        wrap_static_text(st, kLabelW - 4);
         return st;
     };
     auto mk_hint = [&](wxWindow* parent, const char* key) {
-        auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
+        auto* st = new wxStaticText(parent, wxID_ANY, esc_amp(tr_label(key)));
         st->SetForegroundColour(rgba8(pt.text_secondary));
         wrap_static_text(st, 520);
         return st;
@@ -540,54 +553,104 @@ void show_preferences_dialog(int initialPage)
         gridOut = grid;
         return card;
     };
+    // 纯勾选组：标题 + 细线 + 纵向内容，不建网格（空网格会撑出额外留白）。
+    auto mk_stack_card = [&](wxWindow* parent, const char* titleKey, wxBoxSizer*& bodyOut) {
+        auto* card = new wxPanel(parent, wxID_ANY);
+        card->SetBackgroundColour(rgba8(pt.window_bg));
+        auto* vb = new wxBoxSizer(wxVERTICAL);
+        vb->Add(mk_title(card, tr_label(titleKey)), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+        vb->Add(mk_hairline(card), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
+        card->SetSizer(vb);
+        bodyOut = vb;
+        return card;
+    };
 
-    // ============ 页 1：通用（启动 / 标签页 / 高级入口） ============
+    // 页头：页面标题（主文字加粗加大）+ 一句话说明（次要色）。6 页统一，
+    // 让每页第一屏先回答“这页管什么”。
+    auto mk_page_header = [&](wxWindow* parent, wxBoxSizer* box,
+                              const char* titleKey, const char* descKey) {
+        auto* title = new wxStaticText(parent, wxID_ANY, esc_amp(tr_label(titleKey)));
+        wxFont tf = title->GetFont();
+        tf.SetWeight(wxFONTWEIGHT_BOLD);
+        tf.SetPointSize(tf.GetPointSize() + 3);
+        title->SetFont(tf);
+        title->SetForegroundColour(rgba8(pt.text_primary));
+        box->Add(title, 0, wxLEFT | wxRIGHT | wxTOP, kGap);
+        auto* desc = new wxStaticText(parent, wxID_ANY, esc_amp(tr_label(descKey)));
+        desc->SetForegroundColour(rgba8(pt.text_secondary));
+        wrap_static_text(desc, 520);
+        box->Add(desc, 0, wxLEFT | wxRIGHT | wxTOP, 4);
+    };
+
+    // ============ 页 1：常规（多标签页 / 启动 / 新书默认） ============
     auto* pageGeneral = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageGeneral->SetBackgroundColour(rgba8(pt.window_bg));
     auto* genBox = new wxBoxSizer(wxVERTICAL);
+    mk_page_header(pageGeneral, genBox, "dlg.nav.general", "dlg.prefs.page.general_desc");
+
+    // 多标签页总开关（默认关闭）。关闭时开新书替换当前书、标签栏隐藏、
+    // 启动不恢复上次标签；开启后每本书各占一个标签。
+    wxBoxSizer* vTabs = nullptr;
+    auto* cardTabs = mk_stack_card(pageGeneral, "dlg.prefs.section.tabs", vTabs);
+    auto* chkTabs = new wxCheckBox(cardTabs, wxID_ANY, tr_label("dlg.prefs.enable_tabs"));
+    chkTabs->SetValue(g_cfg.enable_tabs);
+    chkTabs->SetForegroundColour(rgba8(pt.text_primary));
+    vTabs->Add(chkTabs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vTabs->Add(mk_hint(cardTabs, "dlg.prefs.enable_tabs_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
+    genBox->Add(cardTabs, 0, wxALL | wxEXPAND, kGap);
 
     wxFlexGridSizer* gSession = nullptr;
     auto* cardSession = mk_card(pageGeneral, "dlg.prefs.section.session", gSession);
-    // S-2：多标签页总开关（默认关闭）。关闭时开新书替换当前书、标签栏隐藏、
-    // 启动不恢复上次标签；开启后每本书各占一个标签。
-    auto* chkTabs = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.enable_tabs"));
-    chkTabs->SetValue(g_cfg.enable_tabs);
-    chkTabs->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Add(chkTabs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    auto* chkRestore = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
-    chkRestore->SetValue(g_cfg.restore_last_tabs);
-    chkRestore->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    // 启动自动续读总开关（关闭仅跳过自动续读；MRU 菜单与"继续阅读"不受影响）。
+    // 勾选行插在网格之前：网格行是卡片尾部的数值行，追加在外侧会排到勾选之上。
     auto* chkRemember = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.remember_last_file"));
     chkRemember->SetValue(g_cfg.remember_last_file);
     chkRemember->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Insert(
+        2, chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* chkRestore = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
+    chkRestore->SetValue(g_cfg.restore_last_tabs);
+    chkRestore->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Insert(
+        3, chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     // 最近书目容量（MRU 菜单与首页最近列表共用的裁剪上限）。
     auto* spinMruMax = new wxSpinCtrl(cardSession, wxID_ANY, std::to_string(g_cfg.mru_max),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 30, g_cfg.mru_max);
     add_row(gSession, mk_label(cardSession, "dlg.prefs.mru_max"), spinMruMax);
-    genBox->Add(cardSession, 1, wxALL | wxEXPAND, kGap);
+    // 联动：多标签关闭时“恢复上次标签”无意义（标签栏与标签集合都不存在），置灰。
+    auto syncRestore = [chkTabs, chkRestore] { chkRestore->Enable(chkTabs->GetValue()); };
+    chkTabs->Bind(wxEVT_CHECKBOX, [syncRestore](wxCommandEvent&) { syncRestore(); });
+    syncRestore();
+    genBox->Add(cardSession, 0, wxALL | wxEXPAND, kGap);
 
-    // 高级：settings.toml 直编入口（原仅菜单可达，归入「通用」更贴合心智）。
-    auto* cardAdvanced = new wxPanel(pageGeneral, wxID_ANY);
-    cardAdvanced->SetBackgroundColour(rgba8(pt.window_bg));
-    auto* vAdvanced = new wxBoxSizer(wxVERTICAL);
-    vAdvanced->Add(mk_title(cardAdvanced, tr_label("dlg.prefs.section.advanced")),
-                   0, wxLEFT | wxRIGHT | wxTOP, kPad);
-    vAdvanced->Add(mk_hairline(cardAdvanced), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
-    auto* btnAdvanced = new wxButton(cardAdvanced, wxID_ANY, tr_label("menu.settings.advanced"));
-    btnAdvanced->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { open_advanced_settings(); });
-    vAdvanced->Add(btnAdvanced, 0, wxALL, kPad);
-    cardAdvanced->SetSizer(vAdvanced);
-    genBox->Add(cardAdvanced, 1, wxALL | wxEXPAND, kGap);
+    // P1：新书默认阅读模式——仅作初始值来源（新装/[reading_view] 缺键时生效），
+    // 不覆盖已有用户的当前布局/连续显示选择。
+    wxFlexGridSizer* gDefaultRead = nullptr;
+    auto* cardDefaultRead = mk_card(pageGeneral, "dlg.prefs.section.default_reading", gDefaultRead);
+    const wxString defaultLayoutModes[4] = {
+        tr_label("menu.reading.layout_single"), tr_label("menu.reading.layout_facing"),
+        tr_label("menu.reading.layout_book"),   tr_label("menu.reading.layout_comic") };
+    auto* choiceDefaultLayout = new wxChoice(cardDefaultRead, wxID_ANY,
+        wxDefaultPosition, wxDefaultSize, 4, defaultLayoutModes);
+    choiceDefaultLayout->SetSelection(std::clamp(g_cfg.default_layout_mode, 0, 3));
+    add_row(gDefaultRead, mk_label(cardDefaultRead, "dlg.prefs.default_layout_mode"),
+            choiceDefaultLayout);
+    auto* chkDefaultContinuous = new wxCheckBox(cardDefaultRead, wxID_ANY,
+        tr_label("dlg.prefs.default_continuous"));
+    chkDefaultContinuous->SetValue(g_cfg.default_continuous);
+    chkDefaultContinuous->SetForegroundColour(rgba8(pt.text_primary));
+    add_row(gDefaultRead, mk_label(cardDefaultRead, "dlg.prefs.default_continuous"),
+            chkDefaultContinuous);
+    gDefaultRead->Add(mk_hint(cardDefaultRead, "dlg.prefs.default_reading_hint"),
+                      0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
+    genBox->Add(cardDefaultRead, 0, wxALL | wxEXPAND, kGap);
     pageGeneral->SetSizer(genBox);
     setup_scroll(pageGeneral);
 
-    // ============ 页 2：排版阅读 ============
+    // ============ 页 2：阅读（文字 / 页面 / 字体 / 滚动） ============
     auto* pageReading = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageReading->SetBackgroundColour(rgba8(pt.window_bg));
     auto* readBox = new wxBoxSizer(wxVERTICAL);
+    mk_page_header(pageReading, readBox, "dlg.nav.reading", "dlg.prefs.page.reading_desc");
     wxFlexGridSizer* gRead = nullptr;
 
     auto* cardType = mk_card(pageReading, "dlg.prefs.section.type_size", gRead);
@@ -612,150 +675,81 @@ void show_preferences_dialog(int initialPage)
     spinIndent->SetIncrement(0.5);
     add_row(gRead, mk_label(cardType, "dlg.prefs.indent"), spinIndent);
 
+    auto* chkJustify = new wxCheckBox(cardType, wxID_ANY, tr_label("dlg.prefs.justify"));
+    chkJustify->SetValue(g_cfg.text_align_justify);
+    chkJustify->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardType->GetSizer())->Add(
+        chkJustify, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    readBox->Add(cardType, 0, wxALL | wxEXPAND, kGap);
+
+    // 页面：版心宽度模式与固定宽度（跟随窗口时宽度选择置灰，仅显示记忆值）。
+    wxFlexGridSizer* gPage = nullptr;
+    auto* cardPage = mk_card(pageReading, "dlg.prefs.section.page", gPage);
     const wxString widthModes[2] = {
         tr_label("dlg.prefs.width_mode_follow"),
         tr_label("dlg.prefs.width_mode_fixed") };
-    auto* widthMode = new wxChoice(cardType, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+    auto* widthMode = new wxChoice(cardPage, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                     2, widthModes);
     widthMode->SetSelection(g_cfg.width_mode == 0 ? 0 : 1);
-    add_row(gRead, mk_label(cardType, "dlg.prefs.width_mode"), widthMode);
-
-    // 版心宽度（固定宽度模式生效；跟随窗口时置灰，仅显示记忆值）。
-    auto* spinDocW = new wxSpinCtrl(cardType, wxID_ANY, std::to_string(g_cfg.document_width),
+    add_row(gPage, mk_label(cardPage, "dlg.prefs.width_mode"), widthMode);
+    auto* spinDocW = new wxSpinCtrl(cardPage, wxID_ANY, std::to_string(g_cfg.document_width),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 300, 2000, g_cfg.document_width);
-    add_row(gRead, mk_label(cardType, "dlg.prefs.doc_width"), spinDocW);
+    add_row(gPage, mk_label(cardPage, "dlg.prefs.doc_width"), spinDocW);
     auto syncDocW = [spinDocW, widthMode] { spinDocW->Enable(widthMode->GetSelection() == 1); };
     widthMode->Bind(wxEVT_CHOICE, [syncDocW](wxCommandEvent&) { syncDocW(); });
     syncDocW();
-    readBox->Add(cardType, 1, wxALL | wxEXPAND, kGap);
+    readBox->Add(cardPage, 0, wxALL | wxEXPAND, kGap);
 
-    auto* cardFont = new wxPanel(pageReading, wxID_ANY);
-    cardFont->SetBackgroundColour(rgba8(pt.status_bg));
-    auto* vFont = new wxBoxSizer(wxVERTICAL);
-    vFont->Add(mk_title(cardFont, tr_label("dlg.prefs.section.font")), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
-
-    auto* chkJustify = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.justify"));
-    chkJustify->SetValue(g_cfg.text_align_justify);
-    chkJustify->SetForegroundColour(rgba8(pt.text_primary));
+    // 字体：内嵌字体与两路覆盖开关归入此页（原散落在“外观—内容加载”）。
+    // 勾选行插在网格之前：网格行是卡片尾部的选择行，追加在外侧会排到勾选之上。
+    wxFlexGridSizer* gFont = nullptr;
+    auto* cardFont = mk_card(pageReading, "dlg.prefs.section.font", gFont);
+    auto* chkEpubFonts = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.enable_epub_fonts"));
+    chkEpubFonts->SetValue(g_cfg.enableEPUBFonts);
+    chkEpubFonts->SetForegroundColour(rgba8(pt.text_primary));
     auto* chkSizeOverride = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.override_size"));
     chkSizeOverride->SetValue(g_cfg.body_font_override);
     chkSizeOverride->SetForegroundColour(rgba8(pt.text_primary));
     auto* chkFamilyOverride = new wxCheckBox(cardFont, wxID_ANY, tr_label("dlg.prefs.override_font"));
     chkFamilyOverride->SetValue(g_cfg.body_font_family_override);
     chkFamilyOverride->SetForegroundColour(rgba8(pt.text_primary));
-
-    auto* familyRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* vFont = static_cast<wxBoxSizer*>(cardFont->GetSizer());
+    vFont->Insert(2, chkEpubFonts, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vFont->Insert(3, chkSizeOverride, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vFont->Insert(4, chkFamilyOverride, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* btnFamily = new wxButton(cardFont, wxID_ANY, tr_label("dlg.prefs.choose_family"));
     btnFamily->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_font_dialog(); });
-    familyRow->Add(btnFamily, 0, wxALIGN_CENTER_VERTICAL);
+    add_row(gFont, mk_label(cardFont, "dlg.prefs.font_family"), btnFamily);
+    readBox->Add(cardFont, 0, wxALL | wxEXPAND, kGap);
 
-    vFont->Add(chkJustify, 0, wxLEFT | wxRIGHT, kPad);
-    vFont->Add(chkSizeOverride, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    vFont->Add(chkFamilyOverride, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    vFont->Add(familyRow, 0, wxALL, kPad);
-    cardFont->SetSizer(vFont);
-    readBox->Add(cardFont, 1, wxALL | wxEXPAND, kGap);
-
-    // P1：默认阅读模式——仅作初始值来源（新装/[reading_view] 缺键时生效），
-    // 不覆盖已有用户的当前布局/连续显示选择。
-    wxFlexGridSizer* gDefaultRead = nullptr;
-    auto* cardDefaultRead = mk_card(pageReading, "dlg.prefs.section.default_reading", gDefaultRead);
-    const wxString defaultLayoutModes[4] = {
-        tr_label("menu.reading.layout_single"), tr_label("menu.reading.layout_facing"),
-        tr_label("menu.reading.layout_book"),   tr_label("menu.reading.layout_comic") };
-    auto* choiceDefaultLayout = new wxChoice(cardDefaultRead, wxID_ANY,
-        wxDefaultPosition, wxDefaultSize, 4, defaultLayoutModes);
-    choiceDefaultLayout->SetSelection(std::clamp(g_cfg.default_layout_mode, 0, 3));
-    add_row(gDefaultRead, mk_label(cardDefaultRead, "dlg.prefs.default_layout_mode"),
-            choiceDefaultLayout);
-    auto* chkDefaultContinuous = new wxCheckBox(cardDefaultRead, wxID_ANY,
-        tr_label("dlg.prefs.default_continuous"));
-    chkDefaultContinuous->SetValue(g_cfg.default_continuous);
-    chkDefaultContinuous->SetForegroundColour(rgba8(pt.text_primary));
-    add_row(gDefaultRead, mk_label(cardDefaultRead, "dlg.prefs.default_continuous"),
-            chkDefaultContinuous);
-    gDefaultRead->Add(mk_hint(cardDefaultRead, "dlg.prefs.default_reading_hint"),
-                      0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
-    readBox->Add(cardDefaultRead, 1, wxALL | wxEXPAND, kGap);
-
-    // 自动滚屏速度（0 = 关闭；菜单开关仍可一键启停，此处补速度入口）。
-    wxFlexGridSizer* gAutoScroll = nullptr;
-    auto* cardAutoScroll = mk_card(pageReading, "dlg.prefs.section.autoscroll", gAutoScroll);
-    auto* spinAutoScroll = new wxSpinCtrl(cardAutoScroll, wxID_ANY,
+    // 滚动：平滑滚动与自动滚屏速度（0 = 关闭；菜单开关仍可一键启停）。
+    wxFlexGridSizer* gScroll = nullptr;
+    auto* cardScroll = mk_card(pageReading, "dlg.prefs.section.scroll", gScroll);
+    auto* chkSmooth = new wxCheckBox(cardScroll, wxID_ANY, tr_label("dlg.prefs.smooth_scroll"));
+    chkSmooth->SetValue(g_cfg.enableScrollAnimation);
+    chkSmooth->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardScroll->GetSizer())->Insert(
+        2, chkSmooth, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* spinAutoScroll = new wxSpinCtrl(cardScroll, wxID_ANY,
         std::to_string(g_cfg.autoscroll_px),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 3000, g_cfg.autoscroll_px);
     // 标签含「0 = 关闭」说明，超过固定标签列宽时折行而不是截断。
-    auto* lblAutoScroll = new wxStaticText(cardAutoScroll, wxID_ANY,
+    auto* lblAutoScroll = new wxStaticText(cardScroll, wxID_ANY,
         tr_label("dlg.prefs.autoscroll_speed"));
     lblAutoScroll->SetForegroundColour(rgba8(pt.text_primary));
     lblAutoScroll->SetMinSize(wxSize(kLabelW, -1));
     wrap_static_text(lblAutoScroll, kLabelW - 4);
-    add_row(gAutoScroll, lblAutoScroll, spinAutoScroll);
-    readBox->Add(cardAutoScroll, 1, wxALL | wxEXPAND, kGap);
+    add_row(gScroll, lblAutoScroll, spinAutoScroll);
+    readBox->Add(cardScroll, 0, wxALL | wxEXPAND, kGap);
     pageReading->SetSizer(readBox);
     setup_scroll(pageReading);
 
-    // ============ 页 3：外观与面板 ============
+    // ============ 页 3：外观（主题 / 背景） ============
     auto* pageAppearance = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageAppearance->SetBackgroundColour(rgba8(pt.window_bg));
     auto* appBox = new wxBoxSizer(wxVERTICAL);
+    mk_page_header(pageAppearance, appBox, "dlg.nav.appearance", "dlg.prefs.page.appearance_desc");
 
-    // 高频项前置：面板显隐分组（平铺 + 细线，勾选项单列排布）。
-    auto* cardPanel = new wxPanel(pageAppearance, wxID_ANY);
-    cardPanel->SetBackgroundColour(rgba8(pt.window_bg));
-    auto* vPanel = new wxBoxSizer(wxVERTICAL);
-    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
-    vPanel->Add(mk_hairline(cardPanel), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
-
-    auto* chkToc = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_toc"));
-    chkToc->SetValue(g_cfg.displayTOC);
-    chkToc->SetForegroundColour(rgba8(pt.text_primary));
-    auto* chkStatus = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_statusbar"));
-    chkStatus->SetValue(g_cfg.displayStatusBar);
-    chkStatus->SetForegroundColour(rgba8(pt.text_primary));
-    auto* chkScroll = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_scrollbar"));
-    chkScroll->SetValue(g_cfg.displayScrollBar);
-    chkScroll->SetForegroundColour(rgba8(pt.text_primary));
-    auto* chkMenu = new wxCheckBox(cardPanel, wxID_ANY, tr_label("menu.view.menubar"));
-    chkMenu->SetValue(g_cfg.displayMenuBar);
-    chkMenu->SetForegroundColour(rgba8(pt.text_primary));
-    // 悬浮提示按需显隐开关：启用时仅 Ctrl+hover 显示浮层（默认开）。
-    auto* chkCtrlTip = new wxCheckBox(cardPanel, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or(
-            "dlg.prefs.tooltip_ctrl", "悬浮提示需按住 Ctrl 键（悬停时显示）")).c_str()));
-    chkCtrlTip->SetValue(g_cfg.tooltipCtrlHover);
-    chkCtrlTip->SetForegroundColour(rgba8(pt.text_primary));
-
-    auto* panelGrid = new wxFlexGridSizer(1, kPad, kPad - 4);
-    panelGrid->AddGrowableCol(0, 1);
-    panelGrid->Add(chkToc, 0, wxALL, 4);
-    panelGrid->Add(chkStatus, 0, wxALL, 4);
-    panelGrid->Add(chkScroll, 0, wxALL, 4);
-    panelGrid->Add(chkMenu, 0, wxALL, 4);
-    panelGrid->Add(chkCtrlTip, 0, wxALL, 4);
-    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT, kPad);
-
-    // 状态栏字段内联勾选（二级弹窗已退役）：主开关以下直接列出可出帧字段。
-    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.statusbar_items")),
-                0, wxLEFT | wxRIGHT | wxTOP, kPad);
-    vPanel->Add(mk_hairline(cardPanel), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
-    auto* itemGrid = new wxFlexGridSizer(1, kPad, kPad - 4);
-    itemGrid->AddGrowableCol(0, 1);
-    std::vector<wxCheckBox*> chkStatusItems;
-    for (const char* k : kStatusItemKeys) {
-        const std::string item_key = std::string("status.item.") + k;
-        auto* cb = new wxCheckBox(cardPanel, wxID_ANY,
-            wxString::FromUTF8(std::string(lang::tr(item_key.c_str())).c_str()));
-        cb->SetValue(g_cfg.status_item_visible(k));
-        cb->SetForegroundColour(rgba8(pt.text_primary));
-        chkStatusItems.push_back(cb);
-        itemGrid->Add(cb, 0, wxALL, 4);
-    }
-    vPanel->Add(itemGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kPad);
-    cardPanel->SetSizer(vPanel);
-    appBox->Add(cardPanel, 1, wxALL | wxEXPAND, kGap);
-
-    // 主题卡片。
     wxFlexGridSizer* gTheme = nullptr;
     auto* cardTheme = mk_card(pageAppearance, "dlg.prefs.section.theme", gTheme);
     const wxString themes[5] = {
@@ -792,9 +786,9 @@ void show_preferences_dialog(int initialPage)
         customLab->SetMinSize(wxSize(kLabelW, -1));
         add_row(gTheme, customLab, btnCustomTheme);
     }
-    appBox->Add(cardTheme, 1, wxALL | wxEXPAND, kGap);
+    appBox->Add(cardTheme, 0, wxALL | wxEXPAND, kGap);
 
-    // 背景图片卡片。
+    // 背景图片：路径为空时填充方式与压暗无从谈起，联动置灰。
     wxFlexGridSizer* gBg = nullptr;
     auto* cardBg = mk_card(pageAppearance, "dlg.prefs.section.background", gBg);
     auto* bgPicker = new wxFilePickerCtrl(cardBg, wxID_ANY,
@@ -819,66 +813,143 @@ void show_preferences_dialog(int initialPage)
     add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_dim"), sliderDim);
     static_cast<wxBoxSizer*>(cardBg->GetSizer())->Add(
         mk_hint(cardBg, "dlg.prefs.bg_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
-    appBox->Add(cardBg, 1, wxALL | wxEXPAND, kGap);
+    auto syncBg = [bgPicker, bgMode, sliderDim] {
+        const bool on = !bgPicker->GetPath().empty();
+        bgMode->Enable(on);
+        sliderDim->Enable(on);
+    };
+    bgPicker->Bind(wxEVT_FILEPICKER_CHANGED, [syncBg](wxFileDirPickerEvent&) { syncBg(); });
+    syncBg();
+    appBox->Add(cardBg, 0, wxALL | wxEXPAND, kGap);
+    pageAppearance->SetSizer(appBox);
+    setup_scroll(pageAppearance);
 
-    // 交互卡片：悬停预览开关与悬浮提示延迟（此前仅命令面可达）。
-    // 勾选行插在网格之前：网格带伸展比例，追加在外侧会被挤到卡片底部。
+    // ============ 页 4：界面（面板 / 状态栏项目 / 悬浮与预览） ============
+    auto* pageInterface = new wxScrolled<wxPanel>(book, wxID_ANY);
+    pageInterface->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* uiBox = new wxBoxSizer(wxVERTICAL);
+    mk_page_header(pageInterface, uiBox, "dlg.nav.interface", "dlg.prefs.page.interface_desc");
+
+    // 面板显隐（2 列：四块壳层面板，高频项前置）。
+    auto* cardPanel = new wxPanel(pageInterface, wxID_ANY);
+    cardPanel->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* vPanel = new wxBoxSizer(wxVERTICAL);
+    vPanel->Add(mk_title(cardPanel, tr_label("dlg.prefs.section.panel")), 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    vPanel->Add(mk_hairline(cardPanel), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
+
+    auto* chkMenu = new wxCheckBox(cardPanel, wxID_ANY, tr_label("menu.view.menubar"));
+    chkMenu->SetValue(g_cfg.displayMenuBar);
+    chkMenu->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkToc = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_toc"));
+    chkToc->SetValue(g_cfg.displayTOC);
+    chkToc->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkStatus = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_statusbar"));
+    chkStatus->SetValue(g_cfg.displayStatusBar);
+    chkStatus->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkScroll = new wxCheckBox(cardPanel, wxID_ANY, tr_label("dlg.prefs.show_scrollbar"));
+    chkScroll->SetValue(g_cfg.displayScrollBar);
+    chkScroll->SetForegroundColour(rgba8(pt.text_primary));
+
+    auto* panelGrid = new wxFlexGridSizer(2, kPad, kPad - 4);
+    panelGrid->AddGrowableCol(0, 1);
+    panelGrid->AddGrowableCol(1, 1);
+    panelGrid->Add(chkMenu, 0, wxALL, 4);
+    panelGrid->Add(chkToc, 0, wxALL, 4);
+    panelGrid->Add(chkStatus, 0, wxALL, 4);
+    panelGrid->Add(chkScroll, 0, wxALL, 4);
+    vPanel->Add(panelGrid, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kPad);
+    cardPanel->SetSizer(vPanel);
+    uiBox->Add(cardPanel, 0, wxALL | wxEXPAND, kGap);
+
+    // 状态栏项目：主开关以下直接列出可出帧字段（2 列）；状态栏隐藏时整组置灰。
+    wxFlexGridSizer* gItems = nullptr;
+    auto* cardItems = mk_card(pageInterface, "dlg.prefs.statusbar_items", gItems);
+    std::vector<wxCheckBox*> chkStatusItems;
+    for (const char* k : kStatusItemKeys) {
+        const std::string item_key = std::string("status.item.") + k;
+        auto* cb = new wxCheckBox(cardItems, wxID_ANY,
+            wxString::FromUTF8(std::string(lang::tr(item_key.c_str())).c_str()));
+        cb->SetValue(g_cfg.status_item_visible(k));
+        cb->SetForegroundColour(rgba8(pt.text_primary));
+        chkStatusItems.push_back(cb);
+        gItems->Add(cb, 0, wxALL, 4);
+    }
+    gItems->AddGrowableCol(0, 1);
+    gItems->AddGrowableCol(1, 1);
+    uiBox->Add(cardItems, 0, wxALL | wxEXPAND, kGap);
+    auto syncStatusItems = [chkStatus, chkStatusItems] {
+        for (auto* cb : chkStatusItems) cb->Enable(chkStatus->GetValue());
+    };
+    chkStatus->Bind(wxEVT_CHECKBOX, [syncStatusItems](wxCommandEvent&) { syncStatusItems(); });
+    syncStatusItems();
+
+    // 悬浮与预览：悬停预览总开关 + Ctrl 门控 + 延迟/宽度（此前延迟仅命令面可达）。
     wxFlexGridSizer* gInteract = nullptr;
-    auto* cardInteract = mk_card(pageAppearance, "dlg.prefs.section.interact", gInteract);
+    auto* cardInteract = mk_card(pageInterface, "dlg.prefs.section.interact", gInteract);
     auto* chkHover = new wxCheckBox(cardInteract, wxID_ANY, tr_label("dlg.prefs.hover_preview"));
     chkHover->SetValue(g_cfg.enableHoverPreview);
     chkHover->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardInteract->GetSizer())->Insert(
         2, chkHover, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    // B 平滑滚动开关（请求：设置里可开关；关闭时滚轮恢复即时步进）。
-    auto* chkSmooth = new wxCheckBox(cardInteract, wxID_ANY, tr_label("dlg.prefs.smooth_scroll"));
-    chkSmooth->SetValue(g_cfg.enableScrollAnimation);
-    chkSmooth->SetForegroundColour(rgba8(pt.text_primary));
+    auto* chkCtrlTip = new wxCheckBox(cardInteract, wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or(
+            "dlg.prefs.tooltip_ctrl", "悬浮提示需按住 Ctrl 键（悬停时显示）")).c_str()));
+    chkCtrlTip->SetValue(g_cfg.tooltipCtrlHover);
+    chkCtrlTip->SetForegroundColour(rgba8(pt.text_primary));
     static_cast<wxBoxSizer*>(cardInteract->GetSizer())->Insert(
-        3, chkSmooth, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+        3, chkCtrlTip, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* spinTooltipDelay = new wxSpinCtrl(cardInteract, wxID_ANY,
         std::to_string(g_cfg.tooltip_delay_ms),
         wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 2000, g_cfg.tooltip_delay_ms);
     add_row(gInteract, mk_label(cardInteract, "dlg.prefs.tooltip_delay"), spinTooltipDelay);
-    appBox->Add(cardInteract, 1, wxALL | wxEXPAND, kGap);
+    auto* spinTooltipWidth = new wxSpinCtrl(cardInteract, wxID_ANY,
+        std::to_string(g_cfg.tooltip_width),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 200, 900, g_cfg.tooltip_width);
+    add_row(gInteract, mk_label(cardInteract, "dlg.prefs.tooltip_width"), spinTooltipWidth);
+    // 联动：悬停预览关闭时，其下三个细化项均无意义，置灰。
+    auto syncTip = [chkHover, chkCtrlTip, spinTooltipDelay, spinTooltipWidth] {
+        const bool on = chkHover->GetValue();
+        chkCtrlTip->Enable(on);
+        spinTooltipDelay->Enable(on);
+        spinTooltipWidth->Enable(on);
+    };
+    chkHover->Bind(wxEVT_CHECKBOX, [syncTip](wxCommandEvent&) { syncTip(); });
+    syncTip();
+    uiBox->Add(cardInteract, 0, wxALL | wxEXPAND, kGap);
+    pageInterface->SetSizer(uiBox);
+    setup_scroll(pageInterface);
 
-    // 内容加载卡片：书内 CSS/JS/全局 CSS/包内字体四开关（持久化键早已存在，
-    // 此前仅 Cmd::Toggle* 命令面可达、无 UI；此处补齐偏好设置入口）。
-    // 保存后随 render_current_chapter 重排生效；JS 默认关（沙箱执行书内脚本）。
-    wxFlexGridSizer* gContent = nullptr;
-    auto* cardContent = mk_card(pageAppearance, "dlg.prefs.section.content", gContent);
+    // ============ 页 5：内容与数据（内容渲染 / 存储 / 高级） ============
+    auto* pageContent = new wxScrolled<wxPanel>(book, wxID_ANY);
+    pageContent->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* dataBox = new wxBoxSizer(wxVERTICAL);
+    mk_page_header(pageContent, dataBox, "dlg.nav.content", "dlg.prefs.page.content_desc");
+
+    // 内容渲染：书内 CSS/全局 CSS/JS 三开关。保存后随 render_current_chapter
+    // 重排生效；JS 默认关（沙箱执行书内脚本）。包内字体已归「阅读—字体」。
+    wxBoxSizer* vContent = nullptr;
+    auto* cardContent = mk_stack_card(pageContent, "dlg.prefs.section.content", vContent);
     auto* chkCss = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_css"));
     chkCss->SetValue(g_cfg.enableCSS);
     chkCss->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    auto* chkJs = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js"));
-    chkJs->SetValue(g_cfg.enableJS);
-    chkJs->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkJs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    auto* chkEpubFonts = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_epub_fonts"));
-    chkEpubFonts->SetValue(g_cfg.enableEPUBFonts);
-    chkEpubFonts->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkEpubFonts, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vContent->Add(chkCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     // N4：全局 CSS（数据目录 user.css）——文档层排版叠加，不接管主题配色。
     auto* chkGlobalCss = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_global_css"));
     chkGlobalCss->SetValue(g_cfg.enableGlobalCSS);
     chkGlobalCss->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkGlobalCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    vContent->Add(chkGlobalCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* chkJs = new wxCheckBox(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js"));
+    chkJs->SetValue(g_cfg.enableJS);
+    chkJs->SetForegroundColour(rgba8(pt.text_primary));
+    vContent->Add(chkJs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* hintJs = new wxStaticText(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js_hint"));
     hintJs->SetForegroundColour(rgba8(pt.text_secondary));
     wrap_static_text(hintJs, 480);
-    static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(hintJs, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, kPad - 4);
-    appBox->Add(cardContent, 1, wxALL | wxEXPAND, kGap);
+    vContent->Add(hintJs, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, kPad - 4);
+    dataBox->Add(cardContent, 0, wxALL | wxEXPAND, kGap);
 
-    pageAppearance->SetSizer(appBox);
-    setup_scroll(pageAppearance);
-
-    // ============ 页 4：数据与存储 ============
-    auto* pageData = new wxScrolled<wxPanel>(book, wxID_ANY);
-    pageData->SetBackgroundColour(rgba8(pt.window_bg));
-    auto* dataBox = new wxBoxSizer(wxVERTICAL);
     wxFlexGridSizer* gData = nullptr;
-    auto* cardData = mk_card(pageData, "dlg.prefs.section.storage", gData);
+    auto* cardData = mk_card(pageContent, "dlg.prefs.section.storage", gData);
     // P5.2：始终显示当前实际生效的数据根（SR_SETTINGS_DIR/自定义/默认三态解析后
     // 的落点），长路径椭圆截断、悬浮 tooltip 看全量。
     const std::string effDir = resolve_data_dir();
@@ -916,14 +987,30 @@ void show_preferences_dialog(int initialPage)
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(dataBtnRow, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(
         mk_hint(cardData, "dlg.prefs.data_dir_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);
-    dataBox->Add(cardData, 1, wxALL | wxEXPAND, kGap);
-    pageData->SetSizer(dataBox);
-    setup_scroll(pageData);
+    dataBox->Add(cardData, 0, wxALL | wxEXPAND, kGap);
 
-    // ============ 页 5：快捷键（A4-9：默认表 + g_cfg.keys 覆盖） ============
+    // 高级：settings.toml 直编入口（全键位兜底，重启生效）。
+    auto* cardAdvanced = new wxPanel(pageContent, wxID_ANY);
+    cardAdvanced->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* vAdvanced = new wxBoxSizer(wxVERTICAL);
+    vAdvanced->Add(mk_title(cardAdvanced, tr_label("dlg.prefs.section.advanced")),
+                   0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    vAdvanced->Add(mk_hairline(cardAdvanced), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
+    auto* btnAdvanced = new wxButton(cardAdvanced, wxID_ANY, tr_label("menu.settings.advanced"));
+    btnAdvanced->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { open_advanced_settings(); });
+    vAdvanced->Add(btnAdvanced, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    vAdvanced->Add(mk_hint(cardAdvanced, "dlg.prefs.advanced_hint"),
+                   0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, kPad);
+    cardAdvanced->SetSizer(vAdvanced);
+    dataBox->Add(cardAdvanced, 0, wxALL | wxEXPAND, kGap);
+    pageContent->SetSizer(dataBox);
+    setup_scroll(pageContent);
+
+    // ============ 页 6：快捷键（A4-9：默认表 + g_cfg.keys 覆盖） ============
     auto* pageKeys = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageKeys->SetBackgroundColour(rgba8(pt.window_bg));
     auto* keysBox = new wxBoxSizer(wxVERTICAL);
+    mk_page_header(pageKeys, keysBox, "dlg.nav.keys", "dlg.prefs.page.keys_desc");
     wxFlexGridSizer* gKeysGrid = nullptr;
     auto* cardKeys = mk_card(pageKeys, "dlg.prefs.section.keys", gKeysGrid);
     std::vector<wxTextCtrl*> keyCtrls;
@@ -957,21 +1044,22 @@ void show_preferences_dialog(int initialPage)
         btnKeyHelp, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     static_cast<wxBoxSizer*>(cardKeys->GetSizer())->Add(
         keysConflict, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 6);
-    keysBox->Add(cardKeys, 1, wxALL | wxEXPAND, kGap);
+    keysBox->Add(cardKeys, 0, wxALL | wxEXPAND, kGap);
     pageKeys->SetSizer(keysBox);
     setup_scroll(pageKeys);
 
     book->AddPage(pageGeneral, wxEmptyString);
     book->AddPage(pageReading, wxEmptyString);
     book->AddPage(pageAppearance, wxEmptyString);
-    book->AddPage(pageData, wxEmptyString);
+    book->AddPage(pageInterface, wxEmptyString);
+    book->AddPage(pageContent, wxEmptyString);
     book->AddPage(pageKeys, wxEmptyString);
 
-    const int startPage = std::clamp(initialPage, 0, 4);
+    const int startPage = std::clamp(initialPage, 0, 5);
     auto* nav = new SideNav(&dlg, {
         tr_label("dlg.nav.general"), tr_label("dlg.nav.reading"),
-        tr_label("dlg.nav.appearance"), tr_label("dlg.nav.data"),
-        tr_label("dlg.nav.keys") }, startPage);
+        tr_label("dlg.nav.appearance"), tr_label("dlg.nav.interface"),
+        tr_label("dlg.nav.content"), tr_label("dlg.nav.keys") }, startPage);
     auto show_page = [book, nav](int i) {
         const int idx = std::clamp(i, 0, static_cast<int>(book->GetPageCount()) - 1);
         book->SetSelection(idx);
@@ -1099,10 +1187,11 @@ void show_preferences_dialog(int initialPage)
     g_cfg.bg_image_dim = sliderDim->GetValue() / 100.0f;
     g_cfg.width_mode = widthMode->GetSelection() == 0 ? 0 : 1;
     g_cfg.document_width = spinDocW->GetValue();
-    // 交互：悬停预览与悬浮提示延迟（读 g_cfg 的消费点即时生效）。
+    // 交互：悬停预览与悬浮提示延迟/宽度（读 g_cfg 的消费点即时生效）。
     g_cfg.enableHoverPreview = chkHover->GetValue();
     g_cfg.enableScrollAnimation = chkSmooth->GetValue();
     g_cfg.tooltip_delay_ms = spinTooltipDelay->GetValue();
+    g_cfg.tooltip_width = spinTooltipWidth->GetValue();
     // 自动滚屏速度（0=关闭；运行态定时器按新速度立即重同步）。
     g_cfg.autoscroll_px = spinAutoScroll->GetValue();
     autoscroll_sync();

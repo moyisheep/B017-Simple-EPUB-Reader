@@ -143,7 +143,8 @@ dlg.prefs.show_toc|Show TOC panel
 dlg.prefs.show_statusbar|Show status bar
 dlg.prefs.show_scrollbar|Show scroll bar
 dlg.prefs.autoscroll|Auto-scroll speed (px/s, 0=off)
-dlg.prefs.enable_tabs|Enable multi-tab (off: a new book replaces the current one)
+dlg.prefs.enable_tabs|Enable tabs
+dlg.prefs.enable_tabs_hint|When off, opening a book replaces the current one and the tab bar is hidden; when on, each book gets its own tab.
 dlg.prefs.restore_tabs|Restore previously open tabs on startup
 dlg.prefs.remember_last_file|Remember last opened file (auto-resume at startup)
 dlg.about.body|SimpleReader — Lightweight local e-book reader\r\n\r\nFormats: EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\nRendering: litehtml + Direct2D / DirectWrite\r\nDecoders: MOBI (PalmDOC/HUFF/CDIC), DjVu (BZZ/ZP/JB2/IW44/MMR) — all implemented in-house\r\n\r\nThird-party components:\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\nPositioning: High performance · Fast startup · Lightweight\r\n(F1 opens this page; Ctrl+F finds text; Ctrl+C copies the selection)
@@ -387,24 +388,37 @@ tab.limit_reached|Tab limit reached (max 8); cannot open another book
 dlg.nav.general|General
 dlg.nav.reading|Reading
 dlg.nav.appearance|Appearance
-dlg.nav.data|Data
+dlg.nav.interface|Interface
+dlg.nav.content|Content & Data
 dlg.nav.keys|Shortcuts
-dlg.prefs.section.session|Startup & Tabs
+dlg.nav.data|Data
+dlg.prefs.page.general_desc|Startup behavior and defaults for newly opened books
+dlg.prefs.page.reading_desc|Body text style, page width and scrolling
+dlg.prefs.page.appearance_desc|Theme colors and reading background
+dlg.prefs.page.interface_desc|Visibility of UI elements and hover preview
+dlg.prefs.page.content_desc|Content loading, storage location and advanced settings
+dlg.prefs.page.keys_desc|Keyboard gestures for menu commands; changes apply on next launch
+dlg.prefs.section.session|Startup
 dlg.prefs.section.advanced|Advanced
+dlg.prefs.section.tabs|Tabs
+dlg.prefs.section.page|Page & Width
+dlg.prefs.section.scroll|Scrolling
+dlg.prefs.advanced_hint|settings.toml holds every setting key (including ones not shown here); restart the app to apply.
 dlg.prefs.tab.reading|Reading
 dlg.prefs.tab.appearance|Appearance & Panels
 dlg.prefs.tab.data|Data & Session
 dlg.prefs.tab.keys|Shortcuts
 dlg.prefs.choose_family|Choose font family…
+dlg.prefs.font_family|Font family
 dlg.prefs.section.type_size|Type & Paragraph
 dlg.prefs.section.font|Font Override
 dlg.prefs.section.panel|Panel Visibility
 dlg.prefs.section.theme|Theme
 dlg.prefs.section.background|Background Image
 dlg.prefs.section.math|Math
-dlg.prefs.section.content|Content Loading
+dlg.prefs.section.content|Content Rendering
 dlg.prefs.section.autoscroll|Auto-scroll
-dlg.prefs.section.interact|Interaction & hints
+dlg.prefs.section.interact|Hover & Preview
 dlg.prefs.enable_css|Load EPUB book CSS
 dlg.prefs.enable_js|Run EPUB book scripts (JS)
 dlg.prefs.enable_global_css|Load global custom CSS
@@ -610,6 +624,7 @@ dlg.prefs.tooltip_ctrl|Hold Ctrl to show hover tooltips
 dlg.prefs.hover_preview|Hover preview (Ctrl+hover shows popup)
 dlg.prefs.smooth_scroll|Smooth scrolling (wheel easing)
 dlg.prefs.tooltip_delay|Tooltip delay (ms)
+dlg.prefs.tooltip_width|Tooltip width (px)
 dlg.prefs.mru_max|Recent books limit
 dlg.prefs.autoscroll_speed|Scroll speed (px/s, 0 = off)
 dlg.prefs.advanced_fail|Could not open settings.toml with the default editor

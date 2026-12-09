@@ -141,7 +141,8 @@ dlg.prefs.show_toc|显示目录栏
 dlg.prefs.show_statusbar|显示状态栏
 dlg.prefs.show_scrollbar|显示滚动条
 dlg.prefs.autoscroll|自动滚屏速度（px/s，0=关）
-dlg.prefs.enable_tabs|启用多标签页（关闭时开新书替换当前书，标签栏隐藏）
+dlg.prefs.enable_tabs|启用多标签页
+dlg.prefs.enable_tabs_hint|关闭时打开新书直接替换当前书，标签栏隐藏；开启后每本书各占一个标签。
 dlg.prefs.restore_tabs|记住并恢复上次打开的标签
 dlg.prefs.remember_last_file|记住上次打开的文件（启动自动续读）
 dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n渲染管线：litehtml + Direct2D / DirectWrite\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
@@ -384,27 +385,40 @@ tab.file_missing|标签对应文件不存在，请重新打开
 tab.switch_done|标签切换：
 
 # ---------- v2：偏好设置分页 ----------
-dlg.nav.general|通用
+dlg.nav.general|常规
 dlg.nav.reading|阅读
 dlg.nav.appearance|外观
-dlg.nav.data|数据
+dlg.nav.interface|界面
+dlg.nav.content|内容与数据
 dlg.nav.keys|快捷键
-dlg.prefs.section.session|启动与标签页
+dlg.nav.data|数据
+dlg.prefs.page.general_desc|决定启动行为与新书的初始阅读方式
+dlg.prefs.page.reading_desc|控制正文的文字样式、页面宽度与滚动方式
+dlg.prefs.page.appearance_desc|主题配色与阅读背景图
+dlg.prefs.page.interface_desc|界面元素显隐与悬浮预览
+dlg.prefs.page.content_desc|内容加载开关、存储位置与高级设置
+dlg.prefs.page.keys_desc|自定义菜单命令的键盘手势，改动下次启动生效
+dlg.prefs.section.session|启动行为
 dlg.prefs.section.advanced|高级
+dlg.prefs.section.tabs|多标签页
+dlg.prefs.section.page|页面与版心
+dlg.prefs.section.scroll|滚动
+dlg.prefs.advanced_hint|settings.toml 包含全部设置键（含此处未列出的项）；保存后需重启应用生效。
 dlg.prefs.tab.reading|排版阅读
 dlg.prefs.tab.appearance|外观与面板
 dlg.prefs.tab.data|数据与会话
 dlg.prefs.tab.keys|快捷键
 dlg.prefs.choose_family|选择字体族…
+dlg.prefs.font_family|字体族
 dlg.prefs.section.type_size|字号与段落
 dlg.prefs.section.font|字体覆盖
 dlg.prefs.section.panel|面板显隐
 dlg.prefs.section.theme|主题配色
 dlg.prefs.section.background|背景图片
 dlg.prefs.section.math|数学公式
-dlg.prefs.section.content|内容加载
+dlg.prefs.section.content|内容渲染
 dlg.prefs.section.autoscroll|自动滚屏
-dlg.prefs.section.interact|交互与提示
+dlg.prefs.section.interact|悬浮与预览
 dlg.prefs.enable_css|加载 EPUB 书内 CSS
 dlg.prefs.enable_js|执行 EPUB 书内脚本（JS）
 dlg.prefs.enable_global_css|加载 全局自定义 CSS
@@ -608,6 +622,7 @@ dlg.prefs.tooltip_ctrl|悬浮提示需按住 Ctrl 键（悬停时显示）
 dlg.prefs.hover_preview|悬停预览（Ctrl+悬停显示浮层内容）
 dlg.prefs.smooth_scroll|平滑滚动（滚轮缓动，大文档更顺滑）
 dlg.prefs.tooltip_delay|悬浮提示延迟（毫秒）
+dlg.prefs.tooltip_width|悬浮提示宽度（像素）
 dlg.prefs.mru_max|最近书目条数
 dlg.prefs.autoscroll_speed|滚屏速度（像素/秒，0 = 关闭）
 dlg.prefs.advanced_fail|无法用系统默认编辑器打开 settings.toml
