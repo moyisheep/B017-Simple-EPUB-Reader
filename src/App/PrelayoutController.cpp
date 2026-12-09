@@ -715,6 +715,9 @@ void prelayout_install_neighbor(int spine) {
     g_prelaidAlive.push_back(std::move(res));
     g_prelaidDocs.erase(it);
     prelayout_trim_caches();
+    // 邻章就绪后必须重绘：带缓存会按邻章快照失配，但没有事件会主动触发下一次
+    // 绘制；不刷新则“邻章 pending 时烘出的空白带”会一直贴在屏上。
+    if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
 // 采纳 worker 文档为当前章：零 createFromString/render；只替换指针与状态。

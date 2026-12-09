@@ -981,10 +981,19 @@ static int band_rows_for(int h_phys) {
 
 static bool band_slot_meta_current(const BandSlotState& b, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
-    return b.valid && b.w == w_phys && b.viewHPhys == h_phys && b.dsf == dsf &&
-           b.doc == a->doc.get() && b.spine == a->cur_spine && b.zoom == a->zoom &&
-           b.offsetX == a->offset_x_doc && b.offsetY == a->offset_y_doc &&
-           b.theme == selection_theme_key();
+    if (!(b.valid && b.w == w_phys && b.viewHPhys == h_phys && b.dsf == dsf &&
+          b.doc == a->doc.get() && b.spine == a->cur_spine && b.zoom == a->zoom &&
+          b.offsetX == a->offset_x_doc && b.offsetY == a->offset_y_doc &&
+          b.theme == selection_theme_key()))
+        return false;
+    // 邻章快照也要一致：prev/next 切片像素在烘焙时就固定了，邻章 pending 时
+    // 烘出的空白区域若继续命中，会表现为整屏空白直到 resize/主题等外部失效。
+    const float nextH = cont_next_height();
+    const float prevH = cont_prev_height();
+    const void* nextDoc = nextH > 0.0f ? a->contNextDoc.get() : nullptr;
+    const void* prevDoc = prevH > 0.0f ? a->contPrevDoc.get() : nullptr;
+    return b.nextH == nextH && b.prevH == prevH &&
+           b.nextDoc == nextDoc && b.prevDoc == prevDoc;
 }
 
 // 覆盖 scroll 视口的已就绪带槽（元数据/渲染上下文一致）。
@@ -1042,6 +1051,12 @@ static bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, flo
     b.offsetX = a->offset_x_doc;
     b.offsetY = a->offset_y_doc;
     b.theme = selection_theme_key();
+    // 快照必须取绘制完成后的口径：同步创建路径（页族书）会在绘制中装入邻章，
+    // 像素包含它们，快照也要包含。
+    b.nextH = cont_next_height();
+    b.nextDoc = b.nextH > 0.0f ? a->contNextDoc.get() : nullptr;
+    b.prevH = cont_prev_height();
+    b.prevDoc = b.prevH > 0.0f ? a->contPrevDoc.get() : nullptr;
     b.valid = true;
     return true;
 }
@@ -2879,11 +2894,6 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
 {
     if (!g_host.active->book) return;
     const int layoutW = g_host.active->container ? g_host.active->container->layout_width() : 0;
-    // 带重锚上下文：晋升前旧文档的指针/章号/高度（晋升后旧文档转为邻页文档，
-    // 指针不变，故带槽只需平移坐标与改写章号即可延续复用）。
-    const void* old_doc = g_host.active->doc.get();
-    const int old_spine = g_host.active->cur_spine;
-    const float old_h = g_host.active->doc_h;
     if (delta > 0) {
         g_host.active->contPrevDoc = std::move(g_host.active->doc);
         g_host.active->contPrevSpine = g_host.active->cur_spine;
@@ -2924,15 +2934,11 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
             if (!base.empty()) g_host.active->container->set_resource_base(base);
         }
     }
-    // 带重锚：虚拟窗口原点随晋升平移（前向 -旧章高 / 后向 +新章高），两槽带在
-    // 晋升帧继续命中带内拷贝，不必整场重绘。旧文档已转为邻页文档、指针不变。
-    const float shift = delta > 0 ? -old_h : g_host.active->doc_h;
-    for (auto& b : g_host.bands) {
-        if (!b.valid || b.doc != old_doc || b.spine != old_spine) continue;
-        b.base += shift;
-        b.spine = g_host.active->cur_spine;
-        b.doc = g_host.active->doc.get();
-    }
+    // 晋升即失效旧带：带像素对应晋升前的 prev/cur/next 三章组合，平移 base
+    // 并改写 doc/spine 的“重锚复用”会把邻章未就绪时烘出的空白像素洗成新章
+    // 内容（连续滚动整屏空白的直接来源）。整带重烘成本远低于正确性风险。
+    g_host.bands[0].valid = false;
+    g_host.bands[1].valid = false;
     // 晋升文档已排版：实测回投（章内偏移不变 → 可视内容不跳）。
     metrics_record_measurement(g_host.active->cur_spine, g_host.active->doc_h);
     // 晋升文档的预处理口径与 render_current_chapter 不同：使章缓存失效，

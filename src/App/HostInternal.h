@@ -2046,6 +2046,13 @@ struct BandSlotState {
     float dsf = 0.0f;
     std::uint64_t theme = 0;
     int viewHPhys = 0;
+    // 烘焙时邻章快照：带像素里的 prev/next 切片由它们决定。邻章身份或高度
+    // 变化必须令带失配重烘，否则会把“邻章未就绪时烘出的空白区域”当作
+    // 新章内容长期复用（连续滚动整屏空白的根因）。
+    const void* prevDoc = nullptr;
+    const void* nextDoc = nullptr;
+    float prevH = 0.0f;
+    float nextH = 0.0f;
 };
 
 struct HostState {
