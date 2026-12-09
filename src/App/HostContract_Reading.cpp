@@ -742,7 +742,8 @@ struct VerticalSkiaMetrics : public reading::IVerticalMetrics {
         if (!rec) { obs::crumb("vertmetrics", "lookup_font null"); out.center_y_em = 0.10f; return out; }
         const std::string u8 = e1_utf8_encode(cp);
         const sk_sp<SkTypeface> tf =
-            render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str());
+            render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str(),
+                                                  &rec->css_chain);
         SkFont font(tf ? tf : rec->typeface, rec->size);
         SkFontMetrics fm;
         font.getMetrics(&fm);

@@ -2652,7 +2652,7 @@ static void metrics_try_load(int layoutW) {
     std::ifstream f(plat::fs_path_from_utf8(path), std::ios::binary);
     if (!f) return;
     char magic[6] = {};
-    if (!f.read(magic, 6) || std::memcmp(magic, "SRMET1", 6) != 0) return;
+    if (!f.read(magic, 6) || std::memcmp(magic, "SRMET2", 6) != 0) return;
     uint32_t n = 0;
     if (!f.read(reinterpret_cast<char*>(&n), sizeof(n))) return;
     if (static_cast<int>(n) != g_host.active->bookMetrics.count()) return;
@@ -2686,7 +2686,7 @@ void metrics_save_now() {
     {
         std::ofstream f(plat::fs_path_from_utf8(tmp), std::ios::binary | std::ios::trunc);
         if (!f) return;
-        f.write("SRMET1", 6);
+        f.write("SRMET2", 6);
         const uint32_t un = static_cast<uint32_t>(n);
         f.write(reinterpret_cast<const char*>(&un), sizeof(un));
         f.write(reinterpret_cast<const char*>(g_host.active->bookMetricChars.data()),

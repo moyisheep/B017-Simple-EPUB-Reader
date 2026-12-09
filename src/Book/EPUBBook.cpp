@@ -21,6 +21,67 @@ static std::string fs_path_to_u8(const fs::path& p) {
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
+// ---- 包内路径拼接（纯字符串，不经 std::filesystem）----
+// 不用 fs::path 的原因：MSVC 的 path 对含 ':' 的文件名 extension() 返回空，
+// has_extension() 随之误判为目录——多看/Calibre 导出的资源名普遍含 ':' '*' '|'，
+// 会让 CSS 内的 @import / @font-face 相对路径解析到错误目录（整张字体表丢失）。
+static bool zip_base_is_file(const std::string& base)
+{
+    if (base.empty() || base.back() == '/') return false;
+    const std::size_t pos = base.find_last_of('/');
+    const std::string last = (pos == std::string::npos) ? base : base.substr(pos + 1);
+    return last.find('.') != std::string::npos;
+}
+
+static std::string zip_join_path(const std::string& base, const std::string& url, bool base_is_file)
+{
+    std::string dir = base;
+    if (base_is_file) {
+        const std::size_t pos = dir.find_last_of('/');
+        dir = (pos == std::string::npos) ? std::string() : dir.substr(0, pos);
+    }
+    std::string joined;
+    if (!url.empty() && url.front() == '/') joined = url;         // 绝对路径：忽略 base
+    else if (dir.empty()) joined = url;
+    else joined = dir + "/" + url;
+
+    std::vector<std::string> parts;
+    std::size_t i = 0;
+    while (i <= joined.size()) {
+        std::size_t j = joined.find('/', i);
+        if (j == std::string::npos) j = joined.size();
+        const std::string seg = joined.substr(i, j - i);
+        if (seg == "..") { if (!parts.empty()) parts.pop_back(); }
+        else if (!seg.empty() && seg != ".") parts.push_back(seg);
+        if (j == joined.size()) break;
+        i = j + 1;
+    }
+    std::string out;
+    for (const std::string& p : parts) {
+        if (!out.empty()) out += '/';
+        out += p;
+    }
+    return out;
+}
+
+static bool zip_is_external_url(const std::string& url)
+{
+    std::string low = url;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return low.compare(0, 7, "http://") == 0 || low.compare(0, 8, "https://") == 0 ||
+           low.compare(0, 7, "mailto:") == 0 || low.compare(0, 11, "javascript:") == 0 ||
+           low.compare(0, 5, "data:") == 0;
+}
+
+// 剥离片段锚点与查询串（zip 定位只认文件路径）。
+static void zip_strip_fragment_query(std::string& url)
+{
+    const std::size_t h = url.find('#');
+    if (h != std::string::npos) url = url.substr(0, h);
+    const std::size_t q = url.find('?');
+    if (q != std::string::npos) url = url.substr(0, q);
+}
+
 // LRU 资源缓存互斥锁（审计 B-02）：保护 m_cache / m_lru / m_cache_bytes /
 // m_current_html_path。只锁缓存表操作本身；zip 定位与解压等重活全部在锁外完成。
 // 多个 EPUBBook 实例并存时共用此锁，仅降低并发度、不影响正确性。
@@ -771,8 +832,16 @@ bool EPUBBook::has_css()
 
 std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 {
-    auto path = resolve_path(base_url, url);
-    auto data = read_zip(path);
+    if (url.empty()) return {};
+    std::string u = url_decode(url);
+    if (zip_is_external_url(u)) return {};
+    zip_strip_fragment_query(u);
+    if (u.empty()) return {};
+
+    // base 既可能是文件也可能是目录（无扩展名文件 / 带点的目录名），两种解释依次尝试。
+    const bool as_file = zip_base_is_file(base_url);
+    auto data = read_zip(zip_join_path(base_url, u, as_file));
+    if (!data && !base_url.empty()) data = read_zip(zip_join_path(base_url, u, !as_file));
     if (!data) return {};
     return *data;
 }
@@ -1188,30 +1257,15 @@ std::string EPUBBook::resolve_path(std::string base_url, std::string href)
     std::string url = url_decode(href);
 
     // 外部协议原样透传，不参与包内路径拼接。
-    std::string ulow = url;
-    for (char& c : ulow) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (ulow.compare(0, 7, "http://") == 0 || ulow.compare(0, 8, "https://") == 0 ||
-        ulow.compare(0, 7, "mailto:") == 0 || ulow.compare(0, 11, "javascript:") == 0 ||
-        ulow.compare(0, 5, "data:") == 0)
-        return url;
+    if (zip_is_external_url(url)) return url;
 
-    // 剥离片段锚点与查询串（zip 定位只认文件路径）。
-    size_t h = url.find('#');
-    if (h != std::string::npos) url = url.substr(0, h);
-    size_t q = url.find('?');
-    if (q != std::string::npos) url = url.substr(0, q);
+    zip_strip_fragment_query(url);
     if (url.empty()) return {};
 
     // base_url 通常是当前章节文档 URL（文件），相对 href 须相对其所在目录解析；
-    // 旧实现直接把文件路径当目录拼接，得到 `<file>.xhtml/Styles/x.css>` 这类错误
-    // 路径，导致同目录/子目录的 CSS、图片相对引用全部定位失败（D6 复现）。
-    // 注意：调用方也可能直接传目录基址（如 NCX/nav 所在目录，无扩展名、无尾斜杠），
-    // 此时不能再取 parent_path，否则目录名会被误剥。按扩展名区分文档文件 vs 目录。
-    fs::path b = fs_path_from_u8(base_url);
-    if (!base_url.empty() && base_url.back() != '/' && b.has_extension())
-        b = b.parent_path();
-    fs::path p = b / fs_path_from_u8(url);
-    return fs_path_to_u8(p.lexically_normal());
+    // 调用方也可能直接传目录基址（如 NCX/nav 所在目录，无扩展名、无尾斜杠），
+    // 此时不能取父目录。按"末段是否含 '.'"区分文档文件 vs 目录。
+    return zip_join_path(base_url, url, zip_base_is_file(base_url));
 }
 std::string EPUBBook::get_book_path()
 {

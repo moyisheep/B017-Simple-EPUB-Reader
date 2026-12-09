@@ -37,6 +37,13 @@ struct SkiaFontRec
     float ascent = 0.0f;          // 基线以上（正数），draw_text 基线 = pos.y + ascent
     bool  faux_bold = false;      // 字面无粗体时由 SkPaint/embolden 合成
     bool  faux_italic = false;   // 字面无斜体时由 skewX 合成
+    // CSS font-family 列表中排在 typeface 之后的候选字面（按声明顺序，去重）。
+    // 缺字时先按此链逐个找覆盖该码点的字面，再退系统级回退——CSS 语义是
+    // "逐字符取首个能显示的族"，只取列表第一项会让后续族（如包内宋体）永远不生效。
+    std::vector<sk_sp<SkTypeface>> css_chain;
+    // css_chain 的进程内唯一编号；参与宽度/blob 缓存键（同 base 字面但链不同的
+    // 两个句柄分段结果不同，键必须区分）。
+    std::uint32_t chain_id = 0;
     // A2-1：text-decoration 通道（create_font 时随描述登记，draw_text 消费）。
     // decoration_line 为 text_decoration_line 位掩码；thickness 0 = auto（1px）；
     // decoration_color.is_current_color 时线条色跟随文字色（N2 夜间 remap 兼容）。
@@ -68,8 +75,13 @@ void clear_font_registry();
 // P2-3：文本宽度缓存稳定键（地址无关）。typeface_unique_id 取 SkTypeface::uniqueID()
 // （Skia 进程内单调分配、不回收复用），叠加字号 / 仿真粗斜体 / 文本内容；
 // 禁止再拼接 SkTypeface 裸指针地址（释放后地址复用会污染宽度缓存）。
+// chain_id 为 CSS 族名链编号（同 base 字面、不同链 → 分段不同，键须区分）。
 std::string make_width_cache_key(std::uint32_t typeface_unique_id, float size_px,
-                                 bool faux_bold, bool faux_italic, const char* text);
+                                 bool faux_bold, bool faux_italic, const char* text,
+                                 std::uint32_t chain_id = 0);
+
+// CSS 族名链 → 进程内唯一编号（按链上字面 uniqueID 序列去重登记；空链恒为 0）。
+std::uint32_t font_chain_id(const std::vector<sk_sp<SkTypeface>>& chain);
 
 // 平台默认字面（Skia 134 无 SkTypeface::MakeDefault；经 SkFontMgr 解析）
 sk_sp<SkTypeface> default_typeface(SkFontStyle style);
@@ -84,15 +96,17 @@ bool math_font_available();
 // CJK 字形覆盖回退（batch32）的兼容入口：整串在 base 字面下存在缺字码点时，返回
 // 其中第一个缺字码点的回退字面，否则返回 nullptr。单码点调用方（竖排标点度量）
 // 仍可用；整串度量/绘制请改用 plan_font_segments（按码点分段，不再整词换字）。
-sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text);
+// chain 为 CSS font-family 后续候选字面（可空），优先于系统级回退。
+sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text,
+                                   const std::vector<sk_sp<SkTypeface>>* chain = nullptr);
 
 // 单码点回退字面：base 缺该码点时返回覆盖它的字面（进程级缓存；可能为 nullptr，
 // 表示系统内找不到任何含该字形的字体，此时仍按 base 绘制 .notdef）。
 sk_sp<SkTypeface> fallback_typeface_for(const SkTypeface* base, SkUnichar cp);
 
 // 覆盖感知的字体分段：把 [text, text+len) 按码点切成若干 (字面, 字节区间) 段，
-// 每个码点使用首个能覆盖它的字面（base 优先）。base 全覆盖时返回空 vector，
-// 调用方沿用单字面快路径（零额外开销）。
+// 每个码点使用首个能覆盖它的字面（base 优先，其次 chain，再次系统回退）。base 全覆盖
+// 时返回空 vector，调用方沿用单字面快路径（零额外开销）。
 // 度量（text_width / text_advance_prefix）与绘制（draw_text）必须同用此 helper，
 // 否则换字面后布局宽度与落墨位置漂移。
 struct FontSegment
@@ -102,7 +116,8 @@ struct FontSegment
     std::uint32_t end = 0;        // 字节终点（不含）
 };
 std::vector<FontSegment> plan_font_segments(const SkTypeface* base, const char* text,
-                                            std::size_t len);
+                                            std::size_t len,
+                                            const std::vector<sk_sp<SkTypeface>>* chain = nullptr);
 
 } // namespace render::skia_detail
 
@@ -136,6 +151,7 @@ public:
     // 别名字体文件解析字面。set 时拷贝，容器换书后重新注入。
     void set_font_alias_map(const FontAliasMap* map) override;
     void set_font_memory_alias_map(const FontMemoryAliasMap* map) override;
+    void set_font_local_alias_map(const FontLocalAliasMap* map) override;
     // 换书隔离：清空后端登记的私有字体与别名表。
     void clear_private_fonts() override;
 

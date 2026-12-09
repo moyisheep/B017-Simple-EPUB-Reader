@@ -100,7 +100,8 @@ struct SkiaBoundsMetrics : public reading::IVerticalMetrics {
         if (!rec) { out.center_y_em = 0.10f; return out; }
         const std::string u8 = utf8_of(cp);
         const sk_sp<SkTypeface> tf =
-            render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str());
+            render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str(),
+                                                  &rec->css_chain);
         SkFont font(tf ? tf : rec->typeface, rec->size);
         SkFontMetrics fm;
         font.getMetrics(&fm);

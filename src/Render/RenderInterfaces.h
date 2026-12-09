@@ -36,6 +36,11 @@ using FontAliasMap = std::unordered_map<std::string, std::vector<std::string>>;
 using FontBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
 using FontMemoryAliasMap = std::unordered_map<std::string, std::vector<FontBytes>>;
 
+// CSS 族名 → @font-face src 中 local() 的系统族名列表（按声明顺序）。
+// url() 源全部缺失时按此列表匹配系统已安装字体（须族名严格相等，避免后端对未知
+// 族名返回通用回退字面而被误判为命中）。
+using FontLocalAliasMap = std::unordered_map<std::string, std::vector<std::string>>;
+
 // ------------------------------------------------------------
 // IMetrics —— 字体度量（布局输入，唯一实现跨平台共享）
 // 唯一实现：SkiaMetrics（render/skia_metrics.cpp，Skia 光栅，Windows/Linux 同源）
@@ -98,6 +103,7 @@ struct IMetrics
     // 再注入新书别名表。
     virtual void set_font_alias_map(const FontAliasMap* /*map*/) {}
     virtual void set_font_memory_alias_map(const FontMemoryAliasMap* /*map*/) {}
+    virtual void set_font_local_alias_map(const FontLocalAliasMap* /*map*/) {}
     // 清空当前后端登记的私有字体与别名表（换书隔离；默认空实现）。
     virtual void clear_private_fonts() {}
 };

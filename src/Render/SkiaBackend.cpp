@@ -568,7 +568,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     if (rec) {
         const std::uint32_t tf_id = rec->typeface ? rec->typeface->uniqueID() : 0u;
         const std::string key = skia_detail::make_width_cache_key(
-            tf_id, rec->size, rec->faux_bold, rec->faux_italic, text);
+            tf_id, rec->size, rec->faux_bold, rec->faux_italic, text, rec->chain_id);
         auto it = m_impl->blob_cache.find(key);
         if (it != m_impl->blob_cache.end()) {
             blob = it->second;
@@ -577,7 +577,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         } else {
             const std::size_t n = std::strlen(text);
             const std::vector<skia_detail::FontSegment> segs =
-                skia_detail::plan_font_segments(rec->typeface.get(), text, n);
+                skia_detail::plan_font_segments(rec->typeface.get(), text, n, &rec->css_chain);
             if (segs.empty()) {
                 blob = SkTextBlob::MakeFromText(text, n, font, SkTextEncoding::kUTF8);
                 if (blob) {

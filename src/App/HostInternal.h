@@ -788,6 +788,7 @@ public:
     void mirror_context_from(const PortableContainer& src) {
         pending_fonts_ = src.pending_fonts_;
         pending_alias_ = src.pending_alias_;
+        pending_local_ = src.pending_local_;
         seen_font_urls_ = src.seen_font_urls_;
         host_page_ = src.host_page_;
         anchor_sink_ = src.anchor_sink_;
@@ -1500,6 +1501,7 @@ public:
         cleanup_legacy_font_cache();
         pending_fonts_.clear();
         pending_alias_.clear();
+        pending_local_.clear();
         seen_font_urls_.clear();
     }
 
@@ -1511,7 +1513,10 @@ public:
         const std::string base = resource_base();
         for (const auto& it : items) {
             if (!looks_like_font(it.href)) continue;
-            auto bin = book_->get_binary(base, it.href);
+            // EPUB 的 manifest href 已是包内绝对路径（OPF 解析期拼好），须按绝对路径
+            // 取；仍按当前基址相对取一次作兜底（MOBI 等相对 href 形态）。
+            auto bin = book_->get_binary("", it.href);
+            if (bin.empty()) bin = book_->get_binary(base, it.href);
             if (bin.empty()) continue;
             add_pending_font(std::move(bin), it.href);
         }
@@ -1524,6 +1529,10 @@ public:
         if (!book_ || face.family.empty()) return;
         const std::string base = baseurl.empty() ? resource_base() : baseurl;
         for (const auto& src : face.sources) {
+            if (!src.local.empty()) {
+                pending_local_[face.family].push_back(src.local);
+                continue;
+            }
             if (src.url.empty()) continue;
             if (!seen_font_urls_.insert(src.url).second) continue;
             auto bin = book_->get_binary(base, src.url);
@@ -1582,6 +1591,8 @@ public:
             }
             m_->set_font_memory_alias_map(&aliasMem);
         }
+        // local() 系统族名表：不受 SR_NO_PRIVATE_FONTS 影响（不涉及包内资源）。
+        m_->set_font_local_alias_map(&pending_local_);
         m_->reset_font_cache();
     }
 
@@ -1629,6 +1640,7 @@ private:
     };
     std::vector<PendingFont> pending_fonts_;
     std::unordered_map<std::string, std::vector<std::size_t>> pending_alias_;   // family → 待加载字体索引
+    std::unordered_map<std::string, std::vector<std::string>> pending_local_;   // family → local() 系统族名
     std::unordered_set<std::string> seen_font_urls_;
 };
 
