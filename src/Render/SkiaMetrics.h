@@ -81,12 +81,28 @@ sk_sp<SkTypeface> math_typeface(SkFontStyle style);
 // 数学字体是否可用（STIX 文件成功加载）；el_math 据此决定族名优先级。
 bool math_font_available();
 
-// CJK 字形覆盖回退（batch32）：文本含 CJK 码点且字面无覆盖时返回进程级缓存
-// 的 CJK 兜底字面（常规体），否则返回 nullptr（按原字面使用）。
-// 度量（SkiaMetrics::text_width）与绘制（SkiaRenderTarget::draw_text）同源调用，
-// 保证换字面后布局与显示一致。DWrite 侧由 IDWriteFontFallback 自动完成，
-// Skia 直绘无此机制，此处按 run 粒度补齐。
+// CJK 字形覆盖回退（batch32）的兼容入口：整串在 base 字面下存在缺字码点时，返回
+// 其中第一个缺字码点的回退字面，否则返回 nullptr。单码点调用方（竖排标点度量）
+// 仍可用；整串度量/绘制请改用 plan_font_segments（按码点分段，不再整词换字）。
 sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text);
+
+// 单码点回退字面：base 缺该码点时返回覆盖它的字面（进程级缓存；可能为 nullptr，
+// 表示系统内找不到任何含该字形的字体，此时仍按 base 绘制 .notdef）。
+sk_sp<SkTypeface> fallback_typeface_for(const SkTypeface* base, SkUnichar cp);
+
+// 覆盖感知的字体分段：把 [text, text+len) 按码点切成若干 (字面, 字节区间) 段，
+// 每个码点使用首个能覆盖它的字面（base 优先）。base 全覆盖时返回空 vector，
+// 调用方沿用单字面快路径（零额外开销）。
+// 度量（text_width / text_advance_prefix）与绘制（draw_text）必须同用此 helper，
+// 否则换字面后布局宽度与落墨位置漂移。
+struct FontSegment
+{
+    sk_sp<SkTypeface> typeface;   // nullptr = 使用 base 字面
+    std::uint32_t begin = 0;      // 字节起点
+    std::uint32_t end = 0;        // 字节终点（不含）
+};
+std::vector<FontSegment> plan_font_segments(const SkTypeface* base, const char* text,
+                                            std::size_t len);
 
 } // namespace render::skia_detail
 

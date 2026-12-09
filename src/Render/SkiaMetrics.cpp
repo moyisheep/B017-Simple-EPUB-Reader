@@ -281,113 +281,204 @@ sk_sp<SkTypeface> math_typeface(SkFontStyle style)
     return default_typeface(style);
 }
 
-// ---- CJK 字形覆盖回退（batch32）----
+// ---- 字形覆盖回退（按码点；batch32 的整词换字已被按码点分段取代）----
 namespace {
 
-// UTF-8 逐码点扫描：是否含需要覆盖检查的码点（CJK 标点/假名/统一表意/
-// 兼容表意/全角形式；0x2000 起的 dash/引号也在列——部分西文字面缺这些）
-bool text_needs_coverage_check(const char* text)
+struct DecodedCp
 {
-    for (size_t i = 0; text[i]; ) {
+    SkUnichar cp;
+    std::uint32_t begin;
+    std::uint32_t end;
+};
+
+// UTF-8 解码；非法字节按单字节原样保留（交给字面自行处理，不吞字符）。
+std::vector<DecodedCp> decode_utf8(const char* text, std::size_t len)
+{
+    std::vector<DecodedCp> out;
+    out.reserve(len);
+    std::size_t i = 0;
+    while (i < len) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80) { ++i; continue; }
-        std::uint32_t cp = 0; int n = 0;
-        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 1; }
-        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 2; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 3; }
-        else { ++i; continue; }
-        bool ok = true;
-        for (int k = 1; k <= n; ++k) {
-            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { ok = false; break; }
-            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        std::uint32_t cp = c;
+        int n = 1;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 2; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 3; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 4; }
+        if (n > 1) {
+            if (i + static_cast<std::size_t>(n) > len) { n = 1; cp = c; }
+            else {
+                bool ok = true;
+                std::uint32_t acc = cp;
+                for (int k = 1; k < n; ++k) {
+                    const unsigned char cc = static_cast<unsigned char>(text[i + static_cast<std::size_t>(k)]);
+                    if ((cc & 0xC0) != 0x80) { ok = false; break; }
+                    acc = (acc << 6) | (cc & 0x3F);
+                }
+                if (ok) cp = acc; else { n = 1; cp = c; }
+            }
         }
-        if (!ok) { ++i; continue; }
-        if ((cp >= 0x2000 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
-            (cp >= 0xFF00 && cp <= 0xFFEF))
-            return true;
-        i += static_cast<size_t>(n) + 1;
+        const std::size_t next = i + static_cast<std::size_t>(n);
+        out.push_back(DecodedCp{ static_cast<SkUnichar>(cp),
+                                 static_cast<std::uint32_t>(i),
+                                 static_cast<std::uint32_t>(next) });
+        i = next;
     }
-    return false;
+    return out;
 }
 
-// 收集待查码点（≥0x2000 的全部非 ASCII；latin 扩展等多数西文字面已覆盖，
-// 缺了同样该回退——一次 unicharsToGlyphs 全查）
-size_t collect_codepoints(const char* text, std::vector<SkUnichar>& cps)
+// CJK/假名/谚文/全角等范围：优先走中文兜底族，避免系统回退落到日/韩文字面。
+bool is_cjk_cp(SkUnichar cp)
 {
-    cps.clear();
-    for (size_t i = 0; text[i]; ) {
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80) { ++i; continue; }
-        std::uint32_t cp = 0; int n = 0;
-        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 1; }
-        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 2; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 3; }
-        else { ++i; continue; }
-        bool ok = true;
-        for (int k = 1; k <= n; ++k) {
-            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { ok = false; break; }
-            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
-        }
-        if (!ok) { ++i; continue; }
-        if (cp >= 0x2000) cps.push_back(static_cast<SkUnichar>(cp));
-        i += static_cast<size_t>(n) + 1;
+    return (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) ||
+           (cp >= 0xFF00 && cp <= 0xFFEF) || (cp >= 0x3000 && cp <= 0x30FF);
+}
+
+const char* const kCjkFamilies[] = {
+    "Microsoft YaHei", "Microsoft YaHei UI", "SimSun", "PingFang SC",
+    "Noto Sans CJK SC", "Noto Sans CJK", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei"
+};
+const char* const kTypoFamilies[] = {
+    "Segoe UI", "Segoe UI Symbol", "Arial", "Times New Roman", "Calibri", "Cambria",
+    "DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif",
+    "Noto Sans", "Noto Serif", "Noto Sans Symbols", "Noto Sans Symbols2"
+};
+
+struct FallbackCache
+{
+    std::mutex mtx;
+    std::unordered_map<std::uint64_t, sk_sp<SkTypeface>> by_cp;      // (baseID<<32|cp) → 字面
+    std::unordered_map<std::string, sk_sp<SkTypeface>> by_family;   // 族名 → 字面
+};
+
+FallbackCache& fallback_cache()
+{
+    static FallbackCache c;
+    return c;
+}
+
+bool typeface_has(const SkTypeface* tf, SkUnichar cp)
+{
+    return tf && tf->unicharToGlyph(cp) != 0;
+}
+
+sk_sp<SkTypeface> family_typeface(const char* family)
+{
+    auto& c = fallback_cache();
+    {
+        std::lock_guard<std::mutex> lk(c.mtx);
+        auto it = c.by_family.find(family);
+        if (it != c.by_family.end()) return it->second;
     }
-    return cps.size();
-}
-
-std::mutex& cjk_fallback_mutex()
-{
-    static std::mutex mtx;
-    return mtx;
-}
-
-sk_sp<SkTypeface>& cjk_fallback_slot()
-{
-    static sk_sp<SkTypeface> tf;   // 进程级 CJK 兜底字面（常规体，含解析失败=nullptr）
+    const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+    sk_sp<SkTypeface> tf = mgr ? mgr->matchFamilyStyle(family, SkFontStyle::Normal()) : nullptr;
+    std::lock_guard<std::mutex> lk(c.mtx);
+    c.by_family[family] = tf;
     return tf;
 }
 
-bool& cjk_fallback_resolved()
+sk_sp<SkTypeface> pick_covering(SkUnichar cp, const char* const* families, std::size_t count)
 {
-    static bool resolved = false;
-    return resolved;
+    for (std::size_t i = 0; i < count; ++i) {
+        sk_sp<SkTypeface> tf = family_typeface(families[i]);
+        if (typeface_has(tf.get(), cp)) return tf;
+    }
+    return nullptr;
 }
 
 } // namespace
 
+sk_sp<SkTypeface> fallback_typeface_for(const SkTypeface* base, SkUnichar cp)
+{
+    if (!base || typeface_has(base, cp)) return nullptr;
+    auto& c = fallback_cache();
+    const std::uint64_t key = (static_cast<std::uint64_t>(base->uniqueID()) << 32) | cp;
+    {
+        std::lock_guard<std::mutex> lk(c.mtx);
+        auto it = c.by_cp.find(key);
+        if (it != c.by_cp.end()) return it->second;
+    }
+    const bool cjk = is_cjk_cp(cp);
+    const char* const* first = cjk ? kCjkFamilies : kTypoFamilies;
+    const std::size_t first_n = cjk ? std::size(kCjkFamilies) : std::size(kTypoFamilies);
+    const char* const* second = cjk ? kTypoFamilies : kCjkFamilies;
+    const std::size_t second_n = cjk ? std::size(kTypoFamilies) : std::size(kCjkFamilies);
+
+    sk_sp<SkTypeface> found = pick_covering(cp, first, first_n);
+    if (!found) {
+        // 系统级字符回退（DWrite/FontConfig 各自实现），命中后再核一次覆盖。
+        const sk_sp<SkFontMgr>& mgr = default_font_mgr();
+        if (mgr) {
+            sk_sp<SkTypeface> tf = mgr->matchFamilyStyleCharacter(
+                nullptr, SkFontStyle::Normal(), nullptr, 0, cp);
+            if (typeface_has(tf.get(), cp)) found = std::move(tf);
+        }
+    }
+    if (!found) found = pick_covering(cp, second, second_n);
+
+    std::lock_guard<std::mutex> lk(c.mtx);
+    c.by_cp[key] = found;
+    return found;
+}
+
+std::vector<FontSegment> plan_font_segments(const SkTypeface* base, const char* text,
+                                            std::size_t len)
+{
+    std::vector<FontSegment> segs;
+    if (!base || !text || len == 0) return segs;
+    const std::vector<DecodedCp> cps = decode_utf8(text, len);
+
+    std::vector<SkUnichar> uni;
+    uni.reserve(cps.size());
+    for (const DecodedCp& d : cps) {
+        if (d.cp >= 0x80) uni.push_back(d.cp);
+    }
+    // 纯 ASCII：任何正常字面都覆盖，直接走单字面快路径（零额外开销）。
+    if (uni.empty()) return segs;
+
+    std::vector<SkGlyphID> gid(uni.size(), 0);
+    base->unicharsToGlyphs(uni.data(), static_cast<int>(uni.size()), gid.data());
+
+    std::size_t ui = 0;
+    const SkTypeface* cur_tf = base;
+    sk_sp<SkTypeface> cur_hold;      // nullptr = base
+    std::uint32_t seg_begin = 0;
+    bool used_fallback = false;
+    for (std::size_t i = 0; i < cps.size(); ++i) {
+        const DecodedCp& d = cps[i];
+        const SkTypeface* tf = base;
+        sk_sp<SkTypeface> hold;
+        if (d.cp >= 0x80) {
+            const SkGlyphID g = gid[ui++];
+            if (g == 0) {
+                hold = fallback_typeface_for(base, d.cp);
+                if (hold) { tf = hold.get(); used_fallback = true; }
+            }
+        }
+        if (i == 0) { cur_tf = tf; cur_hold = hold; seg_begin = d.begin; continue; }
+        if (tf != cur_tf) {
+            segs.push_back(FontSegment{ cur_hold, seg_begin, d.begin });
+            cur_tf = tf;
+            cur_hold = hold;
+            seg_begin = d.begin;
+        }
+    }
+    segs.push_back(FontSegment{ cur_hold, seg_begin, static_cast<std::uint32_t>(len) });
+    if (!used_fallback) segs.clear();   // base 全覆盖 → 调用方走单字面快路径
+    return segs;
+}
+
 sk_sp<SkTypeface> cjk_fallback_for(const SkTypeface* tf, const char* text)
 {
     if (!tf || !text || !*text) return nullptr;
-    if (!text_needs_coverage_check(text)) return nullptr;
-
-    std::vector<SkUnichar> cps;
-    if (collect_codepoints(text, cps) == 0) return nullptr;
-    std::vector<SkGlyphID> gid(cps.size(), 0);
-    tf->unicharsToGlyphs(cps.data(), static_cast<int>(cps.size()), gid.data());
-    bool missing = false;
-    for (const SkGlyphID g : gid) {
-        if (g == 0) { missing = true; break; }
+    const std::vector<DecodedCp> cps = decode_utf8(text, std::strlen(text));
+    for (const DecodedCp& d : cps) {
+        if (d.cp < 0x80) continue;
+        if (tf->unicharToGlyph(d.cp) == 0) return fallback_typeface_for(tf, d.cp);
     }
-    if (!missing) return nullptr;
-
-    // 覆盖不全 → 进程级 CJK 兜底字面（解析一次；跨度量/绘制线程复用）
-    std::lock_guard<std::mutex> lk(cjk_fallback_mutex());
-    if (!cjk_fallback_resolved()) {
-        cjk_fallback_resolved() = true;
-        const sk_sp<SkFontMgr>& mgr = default_font_mgr();
-        if (mgr) {
-            // Windows 常见 CJK 字面 → Linux 常见 CJK 字面 → 系统默认
-            for (const char* fam : {"Microsoft YaHei", "Microsoft YaHei UI", "SimSun",
-                                    "PingFang SC", "Noto Sans CJK SC", "Noto Sans CJK",
-                                    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei"}) {
-                auto cand = mgr->matchFamilyStyle(fam, SkFontStyle::Normal());
-                if (cand) { cjk_fallback_slot() = std::move(cand); break; }
-            }
-            if (!cjk_fallback_slot()) cjk_fallback_slot() = mgr->matchFamilyStyle(nullptr, SkFontStyle::Normal());
-        }
-    }
-    return cjk_fallback_slot();
+    return nullptr;
 }
+
 
 } // namespace skia_detail
 
@@ -582,24 +673,36 @@ litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr h
     const auto rec = skia_detail::lookup_font(hFont);
     if (!rec) return 0;
 
-    // P2-3：稳定键基于原始 typeface（地址无关、进程内不回收）。CJK 回退是
-    // (typeface,text) 的确定性结果，故无需先算回退即可查缓存——命中直接返回，
-    // 未命中才做覆盖回退与 SkFont 构建，避免每次 text_width 都重算 fallback。
+    // P2-3：稳定键基于原始 typeface（地址无关、进程内不回收）。分段回退是
+    // (typeface,text) 的确定性结果，故无需先算分段即可查缓存——命中直接返回，
+    // 未命中才做覆盖分段与 SkFont 构建，避免每次 text_width 都重算 fallback。
     const std::uint32_t tf_id = rec->typeface ? rec->typeface->uniqueID() : 0u;
     const std::string use_key = skia_detail::make_width_cache_key(
         tf_id, rec->size, rec->faux_bold, rec->faux_italic, text);
     if (auto it = m_impl->width_cache.find(use_key); it != m_impl->width_cache.end())
         return it->second;
 
-    // batch32：CJK 覆盖回退——换字面后度量与绘制（draw_text 同 helper）保持一致。
-    const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
-    SkFont font(tf_swap ? tf_swap : rec->typeface, rec->size);
-    font.setEdging(SkFont::Edging::kAntiAlias);
-    font.setSubpixel(true);
-    if (rec->faux_bold) font.setEmbolden(true);
-    if (rec->faux_italic) font.setSkewX(kSkiaFauxItalicSkew);
-
-    const float w = font.measureText(text, std::strlen(text), SkTextEncoding::kUTF8);
+    const std::size_t n = std::strlen(text);
+    const std::vector<skia_detail::FontSegment> segs =
+        skia_detail::plan_font_segments(rec->typeface.get(), text, n);
+    float w = 0.0f;
+    if (segs.empty()) {
+        SkFont font(rec->typeface, rec->size);
+        font.setEdging(SkFont::Edging::kAntiAlias);
+        font.setSubpixel(true);
+        if (rec->faux_bold) font.setEmbolden(true);
+        if (rec->faux_italic) font.setSkewX(kSkiaFauxItalicSkew);
+        w = font.measureText(text, n, SkTextEncoding::kUTF8);
+    } else {
+        for (const skia_detail::FontSegment& seg : segs) {
+            SkFont font(seg.typeface ? seg.typeface : rec->typeface, rec->size);
+            font.setEdging(SkFont::Edging::kAntiAlias);
+            font.setSubpixel(true);
+            if (rec->faux_bold) font.setEmbolden(true);
+            if (rec->faux_italic) font.setSkewX(kSkiaFauxItalicSkew);
+            w += font.measureText(text + seg.begin, seg.end - seg.begin, SkTextEncoding::kUTF8);
+        }
+    }
     const litehtml::pixel_t pw = litehtml::pixel_t(w);
     if (m_impl->width_cache.size() > 8192) m_impl->width_cache.clear();
     m_impl->width_cache.emplace(use_key, pw);
@@ -671,14 +774,10 @@ litehtml::pixel_t SkiaMetrics::text_advance_prefix(const char* text, litehtml::u
 
     auto it = m_impl->adv_cache.find(key);
     if (it == m_impl->adv_cache.end()) {
-        // 与 text_width / draw_text 同 helper 同字面：整串解析一次回退，前缀不再各自
-        // 选字面（cjk_fallback_for 按整串判定，前缀测量会与绘制漂移）。
-        const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
-        SkFont font(tf_swap ? tf_swap : rec->typeface, rec->size);
-        font.setEdging(SkFont::Edging::kAntiAlias);
-        font.setSubpixel(true);
-        if (rec->faux_bold) font.setEmbolden(true);
-        if (rec->faux_italic) font.setSkewX(kSkiaFauxItalicSkew);
+        // 与 text_width / draw_text 同 helper 同分段：整串解析一次覆盖分段，前缀不再
+        // 各自选字面（否则前缀测量会与绘制漂移）。
+        const std::vector<skia_detail::FontSegment> segs =
+            skia_detail::plan_font_segments(rec->typeface.get(), text, n);
 
         Impl::AdvRun run;
         for (std::size_t i = 0; i < n;) {
@@ -690,21 +789,48 @@ litehtml::pixel_t SkiaMetrics::text_advance_prefix(const char* text, litehtml::u
             i += std::min(len, n - i);
             run.byte_end.push_back(static_cast<std::uint32_t>(i));
         }
-        const int glyph_count = font.countText(text, n, SkTextEncoding::kUTF8);
-        if (glyph_count > 0 && static_cast<std::size_t>(glyph_count) == run.byte_end.size()) {
+
+        auto make_font = [&](const sk_sp<SkTypeface>& tf) {
+            SkFont f(tf ? tf : rec->typeface, rec->size);
+            f.setEdging(SkFont::Edging::kAntiAlias);
+            f.setSubpixel(true);
+            if (rec->faux_bold) f.setEmbolden(true);
+            if (rec->faux_italic) f.setSkewX(kSkiaFauxItalicSkew);
+            return f;
+        };
+
+        float acc = 0.0f;
+        bool ok = true;
+        run.cum.reserve(run.byte_end.size() + 1);
+        run.cum.push_back(0.0f);
+        auto append_run = [&](const SkFont& f, const char* s, std::size_t len,
+                              std::size_t expect_chars) {
+            const int glyph_count = f.countText(s, len, SkTextEncoding::kUTF8);
+            if (glyph_count <= 0 || static_cast<std::size_t>(glyph_count) != expect_chars) return false;
             std::vector<SkGlyphID> glyphs(static_cast<std::size_t>(glyph_count));
-            font.textToGlyphs(text, n, SkTextEncoding::kUTF8, glyphs.data(), glyph_count);
+            f.textToGlyphs(s, len, SkTextEncoding::kUTF8, glyphs.data(), glyph_count);
             std::vector<SkScalar> widths(static_cast<std::size_t>(glyph_count));
-            font.getWidths(glyphs.data(), glyph_count, widths.data());
-            run.cum.reserve(run.byte_end.size() + 1);
-            run.cum.push_back(0.0f);
-            float acc = 0.0f;
+            f.getWidths(glyphs.data(), glyph_count, widths.data());
             for (SkScalar w : widths) {
                 acc += static_cast<float>(w);
                 run.cum.push_back(acc);
             }
+            return true;
+        };
+
+        if (segs.empty()) {
+            ok = append_run(make_font(rec->typeface), text, n, run.byte_end.size());
+        } else {
+            for (const skia_detail::FontSegment& seg : segs) {
+                std::size_t chars = 0;
+                for (std::uint32_t b = seg.begin; b < seg.end; ++b) {
+                    if ((static_cast<unsigned char>(text[b]) & 0xC0) != 0x80) ++chars;
+                }
+                if (!append_run(make_font(seg.typeface), text + seg.begin,
+                                seg.end - seg.begin, chars)) { ok = false; break; }
+            }
         }
-        if (run.cum.empty()) {
+        if (!ok) {
             // 字形数与字符数不一致（组合字符等）：回落逐前缀 text_width，不入缓存。
             const std::string prefix(text, byte);
             return text_width(prefix.c_str(), hFont);

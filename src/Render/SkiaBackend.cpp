@@ -393,6 +393,16 @@ struct SkiaRenderTarget::Impl
 
     std::unordered_map<std::string, sk_sp<SkTextBlob>> blob_cache;  // draw_text: 字形参数+文本 → blob
 
+    // draw_text 覆盖分段路径：同一 run 内不同码点用不同字面时，按段缓存 blob/起点。
+    struct SegDraw {
+        std::vector<sk_sp<SkTextBlob>> blobs;
+        std::vector<float> x;                // 段起点相对 pos.x 的偏移
+        std::vector<std::uint32_t> begin;    // 段字节起点（着重号逐码点 advance 定位用）
+        std::vector<std::uint32_t> end;
+        std::vector<SkFont> fonts;
+    };
+    std::unordered_map<std::string, SegDraw> seg_cache;
+
     // CSS opacity/mask 合成栈（push/pop 成对；begin() 重置）
     struct MaskLayerShader {
         sk_sp<SkShader> shader;
@@ -536,9 +546,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     SkFont font;
     float baseline = 0.0f;
     if (rec) {
-        // batch32：CJK 覆盖回退（与 SkiaMetrics::text_width 同 helper 同字面）
-        const sk_sp<SkTypeface> tf_swap = skia_detail::cjk_fallback_for(rec->typeface.get(), text);
-        font = SkFont(tf_swap ? tf_swap : rec->typeface, rec->size);
+        font = SkFont(rec->typeface, rec->size);
         font.setEmbolden(rec->faux_bold);
         font.setSkewX(rec->faux_italic ? kSkiaFauxItalicSkew : 0.0f);
         baseline = static_cast<float>(pos.y) + rec->ascent;
@@ -553,9 +561,10 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 
     // 每帧每 run 重建 SkTextBlob 开销大：按 (字形参数 + 文本) 缓存，命中复用。
     // 键复用 make_width_cache_key（字面 uniqueID + 字号 + 仿真粗/斜 + 文本），
-    // 已覆盖全部影响字形的参数；CJK 回退由 (字面,text) 确定性决定、edging/subpixel
+    // 已覆盖全部影响字形的参数；覆盖分段由 (字面,text) 确定性决定、edging/subpixel
     // 为固定值，故无需重复入键。未登记句柄路径按原样直建（少见，不入缓存）。
     sk_sp<SkTextBlob> blob;
+    const Impl::SegDraw* seg = nullptr;
     if (rec) {
         const std::uint32_t tf_id = rec->typeface ? rec->typeface->uniqueID() : 0u;
         const std::string key = skia_detail::make_width_cache_key(
@@ -563,25 +572,63 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         auto it = m_impl->blob_cache.find(key);
         if (it != m_impl->blob_cache.end()) {
             blob = it->second;
+        } else if (auto sit = m_impl->seg_cache.find(key); sit != m_impl->seg_cache.end()) {
+            seg = &sit->second;
         } else {
-            blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
-            if (blob) {
-                // 带缓存下每屏带渲染有上千 run；跨带复用 blob 免重复建形。
-                if (m_impl->blob_cache.size() > 16384) m_impl->blob_cache.clear();
-                m_impl->blob_cache.emplace(key, blob);
+            const std::size_t n = std::strlen(text);
+            const std::vector<skia_detail::FontSegment> segs =
+                skia_detail::plan_font_segments(rec->typeface.get(), text, n);
+            if (segs.empty()) {
+                blob = SkTextBlob::MakeFromText(text, n, font, SkTextEncoding::kUTF8);
+                if (blob) {
+                    // 带缓存下每屏带渲染有上千 run；跨带复用 blob 免重复建形。
+                    if (m_impl->blob_cache.size() > 16384) m_impl->blob_cache.clear();
+                    m_impl->blob_cache.emplace(key, blob);
+                }
+            } else {
+                Impl::SegDraw entry;
+                float acc = 0.0f;
+                for (const skia_detail::FontSegment& s : segs) {
+                    SkFont f(s.typeface ? s.typeface : rec->typeface, rec->size);
+                    f.setEmbolden(rec->faux_bold);
+                    f.setSkewX(rec->faux_italic ? kSkiaFauxItalicSkew : 0.0f);
+                    f.setEdging(SkFont::Edging::kAntiAlias);
+                    f.setSubpixel(true);
+                    sk_sp<SkTextBlob> b = SkTextBlob::MakeFromText(
+                        text + s.begin, s.end - s.begin, f, SkTextEncoding::kUTF8);
+                    entry.x.push_back(acc);
+                    entry.begin.push_back(s.begin);
+                    entry.end.push_back(s.end);
+                    entry.fonts.push_back(f);
+                    entry.blobs.push_back(std::move(b));
+                    acc += f.measureText(text + s.begin, s.end - s.begin, SkTextEncoding::kUTF8);
+                }
+                if (m_impl->seg_cache.size() > 8192) m_impl->seg_cache.clear();
+                auto res = m_impl->seg_cache.emplace(key, std::move(entry));
+                seg = &res.first->second;
             }
         }
     } else {
         blob = SkTextBlob::MakeFromText(text, std::strlen(text), font, SkTextEncoding::kUTF8);
     }
-    if (!blob) return;
+    if (!blob && !seg) return;
     if (draw_prof().enabled) draw_prof().text_pre_ms += prof_now_ms() - prof_pre_t0;
     const double prof_blit_t0 = draw_prof().enabled ? prof_now_ms() : 0.0;
     {
         SkPaint p;
         p.setColor(to_sk(color));
         p.setAntiAlias(true);
-        if (SkCanvas* c = canvas()) c->drawTextBlob(blob.get(), static_cast<float>(pos.x), baseline, p);
+        if (SkCanvas* c = canvas()) {
+            if (seg) {
+                for (std::size_t i = 0; i < seg->blobs.size(); ++i) {
+                    if (!seg->blobs[i]) continue;
+                    c->drawTextBlob(seg->blobs[i].get(),
+                                    static_cast<float>(pos.x) + seg->x[i], baseline, p);
+                }
+            } else {
+                c->drawTextBlob(blob.get(), static_cast<float>(pos.x), baseline, p);
+            }
+        }
     }
     if (draw_prof().enabled) draw_prof().text_blit_ms += prof_now_ms() - prof_blit_t0;
 
@@ -652,6 +699,16 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 mp.setStrokeWidth(std::max(1.0f, 0.05f * sz));
             }
             // 单码点推进（含多字节 UTF-8）；拉丁字内逐字符，CJK 通常一段一码点。
+            // 分段路径下 advance 必须取该码点所属段的字面，否则标记会与字形错位。
+            auto adv_of = [&](std::ptrdiff_t off, const char* t, std::size_t len) -> float {
+                for (std::size_t i = 0; i < seg->fonts.size(); ++i) {
+                    const std::uint32_t o = static_cast<std::uint32_t>(off);
+                    if (o >= seg->begin[i] && o < seg->end[i]) {
+                        return seg->fonts[i].measureText(t, len, SkTextEncoding::kUTF8);
+                    }
+                }
+                return font.measureText(t, len, SkTextEncoding::kUTF8);
+            };
             const char* t = text;
             const char* t_end = text + std::strlen(text);
             float pen = static_cast<float>(pos.x);
@@ -667,8 +724,9 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                     for (int i = 1; i < n; ++i)
                         cp = (cp << 6) | (static_cast<unsigned char>(t[i]) & 0x3F);
                 }
-                const float adv = font.measureText(t, static_cast<std::size_t>(n),
-                                                   SkTextEncoding::kUTF8);
+                const float adv = (seg ? adv_of(t - text, t, static_cast<std::size_t>(n))
+                                       : font.measureText(t, static_cast<std::size_t>(n),
+                                                         SkTextEncoding::kUTF8));
                 const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
                                 cp == 0xA0 || cp == 0x3000;
                 if (!ws) {
