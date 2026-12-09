@@ -28,11 +28,16 @@ int main()
 
     // 1) 类名齐全
     const char* const kClasses[] = {
-        ".sr-page", ".sr-h1", ".sr-sub", ".sr-label", ".sr-hairline", ".sr-card",
-        ".sr-inset", ".sr-row", ".sr-kv", ".sr-num", ".sr-muted", ".sr-btn",
-        ".sr-btn-primary", ".sr-track", ".sr-bar", ".sr-list", ".sr-selected",
+        ".sr-page", ".sr-h1", ".sr-h2", ".sr-display", ".sr-eyebrow", ".sr-sub",
+        ".sr-label", ".sr-hairline", ".sr-card", ".sr-inset", ".sr-row", ".sr-kv",
+        ".sr-num", ".sr-muted", ".sr-btn", ".sr-btn-primary", ".sr-track", ".sr-bar",
+        ".sr-list", ".sr-selected", ".sr-chip", ".sr-stats", ".sr-hint",
     };
     for (const char* cls : kClasses) CHECK(contains(css, cls));
+
+    // 1b) 统一 UI 字体栈（无裸 sans-serif；Windows 落到 Segoe UI 系）。
+    CHECK(contains(css, "Segoe UI Variable Text"));
+    CHECK(!contains(css, "font-family:sans-serif"));
 
     // 2) 变量口径：三层背景 / 两级文字 / 单一强调色 / 派生色 / 细线
     const char* const kVars[] = {

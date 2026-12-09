@@ -19,29 +19,35 @@ namespace aboutpage {
 namespace {
 
 // 模板：展示型页面，零 JS，纯 CSS；占位符 {{key}} 由 about_page_html 全量替换。
-// 视觉口径（UI 重设计批 2）：基础排版与 .sr-* 通用类由 HtmlPanel::theme_css()
-// 注入的共享样式提供；本页只写「小标题 + 细线 + 键值行」结构，不画卡片底色。
+// 视觉口径（静墨）：版式按“版权页/扉页”处理——标题 + 导语 + 版本信息 +
+// 许可/组件正文，全部靠字号与 1px 细线分层，不用彩色标题与卡片底色。
 const char* kTemplate =
     "<!DOCTYPE html><html lang=\"{{lang}}\"><head><meta charset=\"utf-8\">"
     "<style>"
     "*{margin:0;padding:0;box-sizing:border-box;}"
     "p{font-size:14px;line-height:1.75;color:var(--sr-text);white-space:pre-wrap;}"
-    ".sr-kv .sr-k{display:inline-block;min-width:72px;}"
-    ".sr-kv .sr-v{display:inline-block;}"
-    ".sr-foot{margin-top:24px;font-size:12px;color:var(--sr-text2);text-align:center;}"
+    ".about-head{padding:0 0 24px;border-bottom:1px solid var(--sr-border);}"
+    ".about-kv{padding:7px 0;}"
+    ".about-kv .k{display:inline-block;min-width:96px;font-size:12px;"
+    "color:var(--sr-text2);}"
+    ".about-kv .v{font-size:14px;color:var(--sr-text);}"
+    "h2{font-size:12px;font-weight:600;letter-spacing:0.8px;color:var(--sr-text2);"
+    "margin:28px 0 10px;padding-bottom:8px;border-bottom:1px solid var(--sr-border);}"
+    ".sr-links a{display:inline-block;margin:2px 18px 2px 0;font-size:13px;}"
+    ".about-foot{margin-top:40px;padding-top:20px;border-top:1px solid var(--sr-border);"
+    "font-size:12px;color:var(--sr-text2);text-align:center;letter-spacing:0.3px;}"
     "</style></head><body><div class=\"sr-page\">"
+    "<div class=\"about-head\">"
     "<div class=\"sr-h1\">{{title}}</div>"
-    "<div class=\"sr-sub\">{{description}}</div>"
-    "<div class=\"sr-section\">{{version_label}}</div>"
-    "<div class=\"sr-kv\"><span class=\"sr-k\">{{version_label}}</span>"
-    "<span class=\"sr-v\">{{version}}</span></div>"
-    "<div class=\"sr-kv\"><span class=\"sr-k\">{{build_label}}</span>"
-    "<span class=\"sr-v\">{{build}}</span></div>"
-    "<div class=\"sr-section\">{{description_label}}</div><p>{{description}}</p>"
-    "<div class=\"sr-section\">{{license_label}}</div><p>{{license}}</p>"
-    "<div class=\"sr-section\">{{notice_label}}</div><p>{{notice}}</p>"
-    "<div class=\"sr-hairline\"></div>"
-    "<div class=\"sr-foot\">{{copyright}}</div>"
+    "<p class=\"sr-sub\" style=\"margin:6px 0 0\">{{description}}</p>"
+    "</div>"
+    "<div class=\"about-kv\"><span class=\"k\">{{version_label}}</span>"
+    "<span class=\"v\">{{version}}</span></div>"
+    "<div class=\"about-kv\"><span class=\"k\">{{build_label}}</span>"
+    "<span class=\"v\">{{build}}</span></div>"
+    "<h2>{{license_label}}</h2><p>{{license}}</p>"
+    "<h2>{{notice_label}}</h2><p>{{notice}}</p>"
+    "<div class=\"about-foot\">{{copyright}}</div>"
     "</div></body></html>";
 
 void replace_all(std::string& src, const std::string& key, const std::string& value)

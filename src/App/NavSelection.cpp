@@ -109,6 +109,9 @@ void navigate_link(const std::string& href)
         if (rest == "prefs")       { show_preferences_dialog(); return; }
         if (rest == "font")        { show_font_dialog(); return; }
         if (rest == "open")        { open_file_dialog(); return; }
+        if (rest == "home")        { show_homepage(); return; }
+        if (rest == "prev")        { page_delta(-1); return; }
+        if (rest == "next")        { page_delta(+1); return; }
         if (rest.rfind("open/", 0) == 0) {
             const std::string path = url_decode(rest.substr(5));
             if (!path.empty()) open_book(path);

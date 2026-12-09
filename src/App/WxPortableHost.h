@@ -72,6 +72,9 @@ void set_palette_executor(std::function<void(const palette::Entry&)> sink);
 // 偏好设置对话框（TOML 持久化与全局 g_cfg 同源）。
 void show_preferences_dialog(int initialPage = 0);
 
+// F15：快捷键帮助对话框（accel_defs 默认表 + 用户覆盖；帮助菜单入口）。
+void show_shortcut_help_dialog();
+
 // 高级设置：用系统默认编辑器打开 settings.toml（不存在先落一份当前配置）。
 void open_advanced_settings();
 

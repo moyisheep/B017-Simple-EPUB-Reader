@@ -67,6 +67,9 @@ menu.top.file|文件(&F)
 menu.top.view|视图(&V)
 menu.top.settings|设置(&S)
 menu.top.tabs|标签(&T)
+menu.top.help|帮助(&H)
+menu.help.shortcuts|快捷键帮助…
+menu.tools.palette|命令面板…
 menu.file.home|回到主页
 menu.find|查找(&F)
 menu.view.image|图片窗(&I)
@@ -110,6 +113,7 @@ popup.background_color.beige|米色
 # ---------- 对话框：字体对话框 / 关于框 / 确定取消按钮 ----------
 dlg.ok|确定
 dlg.cancel|取消
+dlg.browse|浏览
 dlg.font.caption|选择字体
 dlg.font.available|可用字体:
 dlg.font.realtime_preview|启用实时预览
@@ -310,7 +314,8 @@ stats.short.hours|%.0f 小时
 # ---------- F2.4 状态栏增强（格式项前缀 + 12 类信息位名称；右键菜单/偏好设置共用） ----------
 status.format|格式：
 status.encoding|编码：
-status.item.menu|状态栏项
+status.item.menu|字段
+status.hide|隐藏状态栏
 status.item.page|页码
 status.item.info|提示信息
 status.item.progress|总进度
@@ -379,6 +384,13 @@ tab.file_missing|标签对应文件不存在，请重新打开
 tab.switch_done|标签切换：
 
 # ---------- v2：偏好设置分页 ----------
+dlg.nav.general|通用
+dlg.nav.reading|阅读
+dlg.nav.appearance|外观
+dlg.nav.data|数据
+dlg.nav.keys|快捷键
+dlg.prefs.section.session|启动与标签页
+dlg.prefs.section.advanced|高级
 dlg.prefs.tab.reading|排版阅读
 dlg.prefs.tab.appearance|外观与面板
 dlg.prefs.tab.data|数据与会话
@@ -483,6 +495,9 @@ palette.shell.font|选择字体
 palette.shell.tab_next|下一标签
 palette.shell.tab_prev|上一标签
 palette.shell.tab_close|关闭当前标签
+palette.shell.bookinfo|书籍特性
+palette.shell.keyhelp|快捷键帮助
+palette.shell.about|关于 SimpleReader
 palette.cmd.font_bigger|字号增大
 palette.cmd.font_smaller|字号减小
 palette.cmd.font_reset|字号复位

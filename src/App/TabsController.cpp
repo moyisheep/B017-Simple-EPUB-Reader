@@ -34,6 +34,22 @@ int tab_index_of(const TabState* ts) {
     return -1;
 }
 
+// 标签条投影：标题/激活/显隐全部从 tabStates 单一真源派生。
+// 显隐口径 = 多标签才显示（与旧 wxNotebook 页签一致，单标签阅读时零占用）。
+void tabs_sync_strip() {
+    if (!g_host.tabStrip) return;
+    std::vector<wxString> titles;
+    titles.reserve(g_host.tabStates.size());
+    for (const auto& ts : g_host.tabStates)
+        titles.push_back(wxString::FromUTF8(ts->title));
+    g_host.tabStrip->SetTabs(std::move(titles), tab_index_of(g_host.active));
+    const bool show = g_host.tabStates.size() > 1;
+    if (g_host.tabStrip->IsShown() != show) {
+        g_host.tabStrip->Show(show);
+        if (auto* par = g_host.tabStrip->GetParent()) par->Layout();
+    }
+}
+
 // A-2：把单一真源 TabState 投影成编排视图（只读；不持有书/文档副本）。
 // ready = 旧快路径判定 loaded && doc && book，满足即可零重建激活。
 uitabs::View make_tab_view() {
@@ -121,6 +137,7 @@ void tabs_rebuild_impl(const std::vector<std::string>& paths) {
         tab_state_add(p);
         tab_add_page(*g_host.tabStates.back());
     }
+    tabs_sync_strip();
     if (!paths.empty()) {
         tab_state_activate(0);
         open_book(g_host.tabStates.front()->path);
@@ -133,6 +150,7 @@ int tabs_add_instance_impl(const std::string& p) {
     if (plan.kind != uitabs::AddKind::Created) return -1;
     const int idx = tab_state_add(p);
     tab_add_page(*g_host.tabStates[static_cast<size_t>(idx)]);
+    tabs_sync_strip();
     return idx;
 }
 
@@ -151,11 +169,8 @@ void tabs_set_mode_impl(bool enabled)
             if (i == keep) continue;
             tabs_close_impl(i);
         }
-        // 只剩一个标签（或没有）：标签栏隐藏。
-        if (g_host.tabs && g_host.tabs->IsShown()) {
-            g_host.tabs->Hide();
-            if (auto* par = g_host.tabs->GetParent()) par->Layout();
-        }
+        // 只剩一个标签（或没有）：标签条随真源收敛隐藏。
+        tabs_sync_strip();
         return;
     }
     // 关→开：当前书若尚无标签则登记为标签 0（首页场景）。
@@ -166,6 +181,7 @@ void tabs_set_mode_impl(bool enabled)
             tab_add_page(*g_host.tabStates[static_cast<size_t>(idx)]);
         }
     }
+    tabs_sync_strip();
 }
 
 bool tabs_switch_impl(int idx) {
@@ -186,6 +202,7 @@ bool tabs_switch_impl(int idx) {
                 g_host.tabs->SetSelection(idx);
                 g_host.suppressTabEvent = false;
             }
+            tabs_sync_strip();
             // 恢复该标签的离屏渲染目标到共享画布尺寸。
             if (g_host.canvas && ts->target) {
                 const wxSize sz = g_host.canvas->GetClientSize();
@@ -276,10 +293,7 @@ void tabs_close_impl(int idx) {
         }
     }
     // 关闭非活跃标签时，active 指针不变、其下标由 tabStates 自动前移，无需维护。
-    if (g_host.tabs && g_host.tabStates.size() <= 1 && g_host.tabs->IsShown()) {
-        g_host.tabs->Hide();
-        if (auto* par = g_host.tabs->GetParent()) par->Layout();
-    }
+    tabs_sync_strip();
 }
 
 int tabs_find_path_impl(const std::string& p) {

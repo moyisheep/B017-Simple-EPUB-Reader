@@ -292,7 +292,7 @@ std::string theme_css(const ThemeVars& v)
     css += std::string(kVarBg) + ":" + or_default(v.bg, "#FFFFFFFF") + ";";
     css += std::string(kVarText) + ":" + or_default(v.text, "#000000FF") + ";";
     css += std::string(kVarText2) + ":" + or_default(v.text2, "#666666FF") + ";";
-    css += std::string(kVarAccent) + ":" + or_default(v.accent, "#EEA566FF") + ";";
+    css += std::string(kVarAccent) + ":" + or_default(v.accent, "#6B5B3EFF") + ";";
     css += std::string(kVarBorder) + ":" + or_default(v.border, "#E2E2E6FF") + ";";
     css += std::string(kVarCard) + ":" + or_default(v.card, "#FFFFFFFF") + ";";
     css += std::string(kVarInset) + ":" + or_default(v.inset, "#F2F2F5FF") + ";";

@@ -2,7 +2,6 @@
 #include "HostInternal.h"
 
 #include "HostImageUtil.h"
-#include "HtmlPanelWx.h"             // HtmlWindow 展示页：统计「大数字 + 列表」HTML 视图
 #include "../Book/StatsMarkdown.h"   // F13：统计 Markdown 导出
 #include "../Book/ChapterStats.h"   // F14：章节时长聚合只读查询
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
@@ -24,6 +23,7 @@
 #include <wx/gauge.h>      // F12/F14：wxGauge 进度条
 #include <wx/listctrl.h>   // F14/F15：wxListCtrl
 #include <wx/scrolwin.h>   // D：wxScrolled<wxPanel> 页签滚动
+#include <wx/simplebook.h> // 静墨：左侧导航内容页（无原生页签）
 #include <wx/timer.h>      // F12：扫描脉冲定时器
 #include <wx/file.h>       // F12：保存脚本文件
 #include <wx/stdpaths.h>   // F12：默认 SimpleReader.exe 路径
@@ -31,6 +31,79 @@
 
 namespace ui_portable {
 
+// wxStaticText::Wrap 只在空格/连字符处断词；中文长句不含空格，会被当成一个
+// 超长单词，把控件 best size 撑到上千像素（对话框 Fit 后满屏/需手动缩放）。
+// 这里按像素宽度逐字符断行：优先回退到最近的空格，否则在当前字符处断开。
+static void wrap_static_text(wxStaticText* st, int widthPx)
+{
+    if (!st || widthPx <= 0) return;
+    wxString text = st->GetLabel();
+    text.Replace(wxT("\r\n"), wxT("\n"));
+    text.Replace(wxT("\r"), wxT("\n"));
+    wxClientDC dc(st);
+    dc.SetFont(st->GetFont());
+    auto width_of = [&dc](const wxString& s) -> long {
+        return dc.GetTextExtent(s).GetWidth();
+    };
+    wxString out;
+    wxString line;
+    long lineW = 0;
+    int lastSpace = -1;
+    long lastSpaceW = 0;
+    for (wxString::const_iterator it = text.begin(); it != text.end(); ++it) {
+        const wxUniChar ch = *it;
+        if (ch == '\n') {
+            out += line;
+            out += '\n';
+            line.clear();
+            lineW = 0;
+            lastSpace = -1;
+            lastSpaceW = 0;
+            continue;
+        }
+        const wxString piece(ch);
+        const long cw = width_of(piece);
+        if (lineW + cw > widthPx && !line.empty()) {
+            if (lastSpace > 0 && lastSpaceW >= widthPx / 2) {
+                out += line.Left(static_cast<size_t>(lastSpace));
+                out += '\n';
+                line = line.Mid(static_cast<size_t>(lastSpace) + 1) + piece;
+            } else {
+                out += line;
+                out += '\n';
+                line = piece;
+            }
+            lineW = width_of(line);
+            lastSpace = -1;
+            lastSpaceW = 0;
+        } else {
+            if (ch == ' ') {
+                lastSpace = static_cast<int>(line.length());
+                lastSpaceW = lineW;
+            }
+            line += piece;
+            lineW += cw;
+        }
+    }
+    out += line;
+    st->SetLabel(out);
+}
+
+// wx 原生按钮文案来自 wxstd.mo；发行包未随附该翻译（且系统语言非中文时也未必有
+// 资源），OK/Cancel/Browse 会显示英文。统一改为应用内文案，跟随语言切换。
+static void localize_stock_buttons(wxWindow* w)
+{
+    if (auto* b = dynamic_cast<wxButton*>(w->FindWindowById(wxID_OK, w)))
+        b->SetLabel(tr_label("dlg.ok"));
+    if (auto* b = dynamic_cast<wxButton*>(w->FindWindowById(wxID_CANCEL, w)))
+        b->SetLabel(tr_label("dlg.cancel"));
+}
+
+static void localize_picker_button(wxFileDirPickerCtrlBase* picker)
+{
+    if (!picker) return;
+    if (wxControl* pc = picker->GetPickerCtrl()) pc->SetLabel(tr_label("dlg.browse"));
+}
 // ---- moved from wx_portable_host.cpp line 4878 ----
 static const char* const kStatusItemKeys[] = {
     "page", "progress", "current", "time", "font_size", "line_height", "doc_width",
@@ -75,11 +148,12 @@ void show_custom_theme_dialog()
         wxString::FromUTF8(std::string(lang::tr_or("theme.custom.hint",
             "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")).c_str()));
     hint->SetForegroundColour(rgba8(tt.text_secondary));
-    hint->Wrap(400);
+    wrap_static_text(hint, 400);
     root->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
 
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    localize_stock_buttons(&dlg);
     dlg.SetSizer(root);
     dlg.Fit();
     if (dlg.ShowModal() != wxID_OK) return;
@@ -151,6 +225,7 @@ void show_shortcut_help_dialog()
     root->Add(list, 1, wxALL | wxEXPAND, 10);
     auto* btns = dlg.CreateButtonSizer(wxOK);
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    localize_stock_buttons(&dlg);
     dlg.SetSizer(root);
     dlg.Fit();
     dlg.ShowModal();
@@ -178,7 +253,7 @@ void show_file_assoc_dialog()
     }
     auto* status = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(statusText));
     status->SetForegroundColour(rgba8(tt.text_primary));
-    status->Wrap(620);
+    wrap_static_text(status, 620);
     root->Add(status, 0, wxALL | wxEXPAND, 10);
 
     auto* exeRow = new wxBoxSizer(wxHORIZONTAL);
@@ -190,6 +265,7 @@ void show_file_assoc_dialog()
         wxString::FromUTF8(std::string(lang::tr_or("assoc.exe_pick", "选择可执行文件")).c_str()),
         wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.exe", "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*")).c_str()),
         wxDefaultPosition, wxDefaultSize, wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
+    localize_picker_button(exePicker);
     exeRow->Add(exeLab, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     exeRow->Add(exePicker, 1, wxEXPAND);
     root->Add(exeRow, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
@@ -258,46 +334,153 @@ void show_file_assoc_dialog()
     dlg.ShowModal();
 }
 
-// 对话框页签页的「首帧布局补算」：Fit() 时页签页还没有真实客户区，wxScrolled 页的
-// 虚拟尺寸与子控件布局都停在构造期尺寸，表现为打开后看不到设置项、手动拖一下窗口
-// 才出现。这里用对话框自有的单次定时器在进入模态循环后补一次 Layout + FitInside；
-// 定时器由对话框持有并随其销毁，不存在回调悬挂引用。
-static void relayout_notebook_pages_after_show(wxDialog& dlg, wxNotebook* nb) {
-    if (!nb) return;
-    auto* timer = new wxTimer(&dlg);
-    dlg.Bind(wxEVT_TIMER, [&dlg, nb, timer](wxTimerEvent& e) {
-        timer->Stop();
-        dlg.Layout();
-        for (size_t i = 0; i < nb->GetPageCount(); ++i) {
-            wxWindow* p = nb->GetPage(i);
-            if (!p) continue;
-            p->Layout();
-            if (auto* sp = dynamic_cast<wxScrolled<wxPanel>*>(p)) sp->FitInside();
-        }
-        e.Skip();
-    });
-    timer->StartOnce(1);
-}
 
 // ---- moved from wx_portable_host.cpp line 4881 ----
+namespace {
+
+// 左导航（设置/统计共用）：自绘竖排章节，选中 = accent_soft 淡底 + 2px accent
+// 左脊，悬停 = hover_bg；右侧 1px hairline 分隔内容区。零平台特定 API。
+class SideNav final : public wxPanel {
+public:
+    std::function<void(int)> OnSelect;
+
+    SideNav(wxWindow* parent, std::vector<wxString> items, int sel)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                  wxBORDER_NONE | wxWANTS_CHARS),
+          m_items(std::move(items)), m_sel(sel)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetMinSize(wxSize(FromDIP(168), -1));
+        Bind(wxEVT_PAINT, &SideNav::OnPaint, this);
+        Bind(wxEVT_LEFT_DOWN, &SideNav::OnDown, this);
+        Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
+            const int row = RowAt(e.GetPosition());
+            if (row != m_hover) { m_hover = row; Refresh(false); }
+        });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
+            if (m_hover != -1) { m_hover = -1; Refresh(false); }
+        });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+            if (e.GetKeyCode() == WXK_DOWN) Select(m_sel + 1);
+            else if (e.GetKeyCode() == WXK_UP) Select(m_sel - 1);
+            else { e.Skip(); return; }
+        });
+    }
+
+    int Selection() const { return m_sel; }
+    void SetSelection(int i)
+    {
+        m_sel = std::clamp(i, 0, static_cast<int>(m_items.size()) - 1);
+        Refresh(false);
+    }
+
+private:
+    int RowH() const { return FromDIP(36); }
+    int PadTop() const { return FromDIP(10); }
+    int RowAt(const wxPoint& p) const
+    {
+        if (p.y < PadTop()) return -1;
+        const int row = (p.y - PadTop()) / RowH();
+        return row >= 0 && row < static_cast<int>(m_items.size()) ? row : -1;
+    }
+    void Select(int i)
+    {
+        if (i < 0 || i >= static_cast<int>(m_items.size()) || i == m_sel) return;
+        m_sel = i;
+        Refresh(false);
+        if (OnSelect) OnSelect(i);
+    }
+    void OnDown(wxMouseEvent& e)
+    {
+        SetFocus();
+        const int row = RowAt(e.GetPosition());
+        if (row >= 0) Select(row);
+    }
+    void OnPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        const theme::ThemeTokens& tk = theme::current();
+        const wxSize sz = GetClientSize();
+        dc.SetBackground(wxBrush(rgba8(tk.window_bg)));
+        dc.Clear();
+
+        wxFont base = GetFont();
+        wxFont bold = base;
+        bold.MakeBold();
+        const int rowH = RowH();
+        const int padTop = PadTop();
+        const int textH = dc.GetCharHeight();
+
+        for (int i = 0; i < static_cast<int>(m_items.size()); ++i) {
+            const int y = padTop + i * rowH;
+            if (i == m_sel) {
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.SetBrush(wxBrush(rgba8(tk.accent_soft)));
+                dc.DrawRectangle(0, y, sz.x, rowH);
+                dc.SetBrush(wxBrush(rgba8(tk.accent)));
+                dc.DrawRectangle(0, y, 2, rowH);
+            } else if (i == m_hover) {
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.SetBrush(wxBrush(rgba8(tk.hover_bg)));
+                dc.DrawRectangle(0, y, sz.x, rowH);
+            }
+            dc.SetFont(i == m_sel ? bold : base);
+            dc.SetTextForeground(rgba8(i == m_sel ? tk.text_primary : tk.text_secondary));
+            dc.DrawText(m_items[static_cast<size_t>(i)], FromDIP(18),
+                        y + (rowH - textH) / 2);
+        }
+        // 内容区边界细线。
+        dc.SetPen(wxPen(rgba8(tk.border), 1));
+        dc.DrawLine(sz.x - 1, 0, sz.x - 1, sz.y);
+    }
+
+    std::vector<wxString> m_items;
+    int m_sel = 0;
+    int m_hover = -1;
+};
+
+// 侧栏页定尺：滚动页的最小宽 = 内容最小宽（打开即不横向裁切），最小高取
+// 可视下限（纵向溢出交给页内滚动）。wxScrolled 的 best size 不反映内容，
+// 若不显式给出 min size，对话框 Fit 后会缩到仅剩标题，须手动缩放才重排。
+static void finalize_book_pages(wxSimplebook* book, int minPageH)
+{
+    if (!book) return;
+    for (size_t i = 0; i < book->GetPageCount(); ++i) {
+        wxWindow* p = book->GetPage(i);
+        if (!p) continue;
+        wxSizer* sz = p->GetSizer();
+        if (!sz) continue;
+        sz->Layout();
+        const wxSize content = sz->GetMinSize();
+        p->SetVirtualSize(content);
+        p->SetMinSize(wxSize(content.x, book->FromDIP(minPageH)));
+    }
+}
+
+} // namespace
+
 void show_preferences_dialog(int initialPage)
 {
     // v2 专项修整：页面/分组卡片/控件三层背景统一取 Theme token；标题加粗主文字、
     // 说明文字次要色弱化；标签列固定宽度、控件列统一规格宽度，严格网格对齐。
+    // 静墨结构：左侧自绘章节导航 + 右侧内容页（wxSimplebook，无原生页签），
+    // 底部仅「取消 / 确定」；导出等动作归页头/页内。
     const theme::ThemeTokens& pt = theme::current();
-    // D：允许拖拽缩放/最大化；wxDialog 默认 style 不含 wxRESIZE_BORDER。
     wxDialog dlg(parent_frame(), wxID_ANY, tr_label("dlg.prefs.title"),
-                 wxDefaultPosition, wxSize(520, -1),
+                 wxDefaultPosition, wxSize(780, 580),
                  wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX);
     dlg.SetBackgroundColour(rgba8(pt.window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
-    auto* nb = new wxNotebook(&dlg, wxID_ANY);
-    nb->SetBackgroundColour(rgba8(pt.window_bg));
-    nb->SetForegroundColour(rgba8(pt.text_primary));
+    auto* body = new wxBoxSizer(wxHORIZONTAL);
+    auto* book = new wxSimplebook(&dlg, wxID_ANY);
+    book->SetBackgroundColour(rgba8(pt.window_bg));
+    book->SetForegroundColour(rgba8(pt.text_primary));
 
     // D：每个页签独立滚动——虚拟尺寸取 sizer 最小尺寸，窗口小于它时出现滚动条。
+    // 横向不滚动：宽度已由 min-size 保证不裁切；若保留横向速率，纵向滚动条占宽
+    // 会引发 17px 假横向滚动条。
     auto setup_scroll = [](wxScrolled<wxPanel>* page) {
-        page->SetScrollRate(10, 10);
+        page->SetScrollRate(0, 10);
         page->FitInside();
     };
 
@@ -331,7 +514,7 @@ void show_preferences_dialog(int initialPage)
     auto mk_hint = [&](wxWindow* parent, const char* key) {
         auto* st = new wxStaticText(parent, wxID_ANY, tr_label(key));
         st->SetForegroundColour(rgba8(pt.text_secondary));
-        st->Wrap(520);
+        wrap_static_text(st, 520);
         return st;
     };
     // 两行网格行：标签左缘固定列对齐；控件统一宽、垂直居中、列内伸缩对齐。
@@ -358,8 +541,51 @@ void show_preferences_dialog(int initialPage)
         return card;
     };
 
-    // ============ 页 1：排版阅读 ============
-    auto* pageReading = new wxScrolled<wxPanel>(nb, wxID_ANY);
+    // ============ 页 1：通用（启动 / 标签页 / 高级入口） ============
+    auto* pageGeneral = new wxScrolled<wxPanel>(book, wxID_ANY);
+    pageGeneral->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* genBox = new wxBoxSizer(wxVERTICAL);
+
+    wxFlexGridSizer* gSession = nullptr;
+    auto* cardSession = mk_card(pageGeneral, "dlg.prefs.section.session", gSession);
+    // S-2：多标签页总开关（默认关闭）。关闭时开新书替换当前书、标签栏隐藏、
+    // 启动不恢复上次标签；开启后每本书各占一个标签。
+    auto* chkTabs = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.enable_tabs"));
+    chkTabs->SetValue(g_cfg.enable_tabs);
+    chkTabs->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Add(chkTabs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    auto* chkRestore = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
+    chkRestore->SetValue(g_cfg.restore_last_tabs);
+    chkRestore->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    // 启动自动续读总开关（关闭仅跳过自动续读；MRU 菜单与"继续阅读"不受影响）。
+    auto* chkRemember = new wxCheckBox(cardSession, wxID_ANY, tr_label("dlg.prefs.remember_last_file"));
+    chkRemember->SetValue(g_cfg.remember_last_file);
+    chkRemember->SetForegroundColour(rgba8(pt.text_primary));
+    static_cast<wxBoxSizer*>(cardSession->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
+    // 最近书目容量（MRU 菜单与首页最近列表共用的裁剪上限）。
+    auto* spinMruMax = new wxSpinCtrl(cardSession, wxID_ANY, std::to_string(g_cfg.mru_max),
+        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 30, g_cfg.mru_max);
+    add_row(gSession, mk_label(cardSession, "dlg.prefs.mru_max"), spinMruMax);
+    genBox->Add(cardSession, 1, wxALL | wxEXPAND, kGap);
+
+    // 高级：settings.toml 直编入口（原仅菜单可达，归入「通用」更贴合心智）。
+    auto* cardAdvanced = new wxPanel(pageGeneral, wxID_ANY);
+    cardAdvanced->SetBackgroundColour(rgba8(pt.window_bg));
+    auto* vAdvanced = new wxBoxSizer(wxVERTICAL);
+    vAdvanced->Add(mk_title(cardAdvanced, tr_label("dlg.prefs.section.advanced")),
+                   0, wxLEFT | wxRIGHT | wxTOP, kPad);
+    vAdvanced->Add(mk_hairline(cardAdvanced), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kPad);
+    auto* btnAdvanced = new wxButton(cardAdvanced, wxID_ANY, tr_label("menu.settings.advanced"));
+    btnAdvanced->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { open_advanced_settings(); });
+    vAdvanced->Add(btnAdvanced, 0, wxALL, kPad);
+    cardAdvanced->SetSizer(vAdvanced);
+    genBox->Add(cardAdvanced, 1, wxALL | wxEXPAND, kGap);
+    pageGeneral->SetSizer(genBox);
+    setup_scroll(pageGeneral);
+
+    // ============ 页 2：排版阅读 ============
+    auto* pageReading = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageReading->SetBackgroundColour(rgba8(pt.window_bg));
     auto* readBox = new wxBoxSizer(wxVERTICAL);
     wxFlexGridSizer* gRead = nullptr;
@@ -463,14 +689,14 @@ void show_preferences_dialog(int initialPage)
         tr_label("dlg.prefs.autoscroll_speed"));
     lblAutoScroll->SetForegroundColour(rgba8(pt.text_primary));
     lblAutoScroll->SetMinSize(wxSize(kLabelW, -1));
-    lblAutoScroll->Wrap(kLabelW - 4);
+    wrap_static_text(lblAutoScroll, kLabelW - 4);
     add_row(gAutoScroll, lblAutoScroll, spinAutoScroll);
     readBox->Add(cardAutoScroll, 1, wxALL | wxEXPAND, kGap);
     pageReading->SetSizer(readBox);
     setup_scroll(pageReading);
 
-    // ============ 页 2：外观与面板 ============
-    auto* pageAppearance = new wxScrolled<wxPanel>(nb, wxID_ANY);
+    // ============ 页 3：外观与面板 ============
+    auto* pageAppearance = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageAppearance->SetBackgroundColour(rgba8(pt.window_bg));
     auto* appBox = new wxBoxSizer(wxVERTICAL);
 
@@ -577,6 +803,7 @@ void show_preferences_dialog(int initialPage)
         wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.image", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*")).c_str()),
         wxDefaultPosition, wxDefaultSize,
         wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
+    localize_picker_button(bgPicker);
     add_row(gBg, mk_label(cardBg, "dlg.prefs.bg_image"), bgPicker);
 
     const wxString bgModes[3] = {
@@ -639,15 +866,15 @@ void show_preferences_dialog(int initialPage)
     static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(chkGlobalCss, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
     auto* hintJs = new wxStaticText(cardContent, wxID_ANY, tr_label("dlg.prefs.enable_js_hint"));
     hintJs->SetForegroundColour(rgba8(pt.text_secondary));
-    hintJs->Wrap(480);
+    wrap_static_text(hintJs, 480);
     static_cast<wxBoxSizer*>(cardContent->GetSizer())->Add(hintJs, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, kPad - 4);
     appBox->Add(cardContent, 1, wxALL | wxEXPAND, kGap);
 
     pageAppearance->SetSizer(appBox);
     setup_scroll(pageAppearance);
 
-    // ============ 页 3：数据与会话 ============
-    auto* pageData = new wxScrolled<wxPanel>(nb, wxID_ANY);
+    // ============ 页 4：数据与存储 ============
+    auto* pageData = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageData->SetBackgroundColour(rgba8(pt.window_bg));
     auto* dataBox = new wxBoxSizer(wxVERTICAL);
     wxFlexGridSizer* gData = nullptr;
@@ -655,9 +882,11 @@ void show_preferences_dialog(int initialPage)
     // P5.2：始终显示当前实际生效的数据根（SR_SETTINGS_DIR/自定义/默认三态解析后
     // 的落点），长路径椭圆截断、悬浮 tooltip 看全量。
     const std::string effDir = resolve_data_dir();
-    auto* curDir = new wxStaticText(cardData, wxID_ANY,
+    // 只读文本框而非 StaticText：长路径的 best size 会把对话框撑到屏宽外，
+    // 文本框宽度受控件列约束、可选中复制，悬浮 tooltip 仍是全量。
+    auto* curDir = new wxTextCtrl(cardData, wxID_ANY,
         wxString::FromUTF8(effDir.c_str()), wxDefaultPosition, wxDefaultSize,
-        wxST_ELLIPSIZE_END);
+        wxTE_READONLY);
     curDir->SetToolTip(wxString::FromUTF8(effDir.c_str()));
     add_row(gData, mk_label(cardData, "dlg.prefs.data_dir_cur"), curDir);
     auto* dirPicker = new wxDirPickerCtrl(cardData, wxID_ANY,
@@ -665,26 +894,8 @@ void show_preferences_dialog(int initialPage)
         tr_label("dlg.prefs.data_dir"),
         wxDefaultPosition, wxDefaultSize,
         wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
+    localize_picker_button(dirPicker);
     add_row(gData, mk_label(cardData, "dlg.prefs.data_dir"), dirPicker);
-    // S-2：多标签页总开关（默认关闭）。关闭时开新书替换当前书、标签栏隐藏、
-    // 启动不恢复上次标签；开启后每本书各占一个标签。
-    auto* chkTabs = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.enable_tabs"));
-    chkTabs->SetValue(g_cfg.enable_tabs);
-    chkTabs->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkTabs, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    auto* chkRestore = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.restore_tabs"));
-    chkRestore->SetValue(g_cfg.restore_last_tabs);
-    chkRestore->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRestore, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    // 启动自动续读总开关（关闭仅跳过自动续读；MRU 菜单与"继续阅读"不受影响）。
-    auto* chkRemember = new wxCheckBox(cardData, wxID_ANY, tr_label("dlg.prefs.remember_last_file"));
-    chkRemember->SetValue(g_cfg.remember_last_file);
-    chkRemember->SetForegroundColour(rgba8(pt.text_primary));
-    static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(chkRemember, 0, wxLEFT | wxRIGHT | wxTOP, kPad - 4);
-    // 最近书目容量（MRU 菜单与首页最近列表共用的裁剪上限）。
-    auto* spinMruMax = new wxSpinCtrl(cardData, wxID_ANY, std::to_string(g_cfg.mru_max),
-        wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 30, g_cfg.mru_max);
-    add_row(gData, mk_label(cardData, "dlg.prefs.mru_max"), spinMruMax);
     // F12：文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
     // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
@@ -709,8 +920,8 @@ void show_preferences_dialog(int initialPage)
     pageData->SetSizer(dataBox);
     setup_scroll(pageData);
 
-    // ============ 页 4：快捷键（A4-9：默认表 + g_cfg.keys 覆盖） ============
-    auto* pageKeys = new wxScrolled<wxPanel>(nb, wxID_ANY);
+    // ============ 页 5：快捷键（A4-9：默认表 + g_cfg.keys 覆盖） ============
+    auto* pageKeys = new wxScrolled<wxPanel>(book, wxID_ANY);
     pageKeys->SetBackgroundColour(rgba8(pt.window_bg));
     auto* keysBox = new wxBoxSizer(wxVERTICAL);
     wxFlexGridSizer* gKeysGrid = nullptr;
@@ -750,23 +961,34 @@ void show_preferences_dialog(int initialPage)
     pageKeys->SetSizer(keysBox);
     setup_scroll(pageKeys);
 
-    nb->AddPage(pageReading, tr_label("dlg.prefs.tab.reading"));
-    nb->AddPage(pageAppearance, tr_label("dlg.prefs.tab.appearance"));
-    nb->AddPage(pageData, tr_label("dlg.prefs.tab.data"));
-    nb->AddPage(pageKeys, tr_label("dlg.prefs.tab.keys"));
-    nb->SetSelection(std::clamp(initialPage, 0, 3));
-    // D：切换页签时按新页内容重算虚拟尺寸，滚动范围与当前页一致。
-    nb->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [nb](wxBookCtrlEvent& e) {
-        if (wxWindow* page = nb->GetPage(e.GetSelection())) {
-            page->Layout();
-            page->FitInside();
-        }
-        e.Skip();
-    });
+    book->AddPage(pageGeneral, wxEmptyString);
+    book->AddPage(pageReading, wxEmptyString);
+    book->AddPage(pageAppearance, wxEmptyString);
+    book->AddPage(pageData, wxEmptyString);
+    book->AddPage(pageKeys, wxEmptyString);
 
-    root->Add(nb, 1, wxALL | wxEXPAND, kGap);
+    const int startPage = std::clamp(initialPage, 0, 4);
+    auto* nav = new SideNav(&dlg, {
+        tr_label("dlg.nav.general"), tr_label("dlg.nav.reading"),
+        tr_label("dlg.nav.appearance"), tr_label("dlg.nav.data"),
+        tr_label("dlg.nav.keys") }, startPage);
+    auto show_page = [book, nav](int i) {
+        const int idx = std::clamp(i, 0, static_cast<int>(book->GetPageCount()) - 1);
+        book->SetSelection(idx);
+        nav->SetSelection(idx);
+        if (wxWindow* p = book->GetPage(idx)) {
+            p->Layout();
+            if (auto* sp = dynamic_cast<wxScrolled<wxPanel>*>(p)) sp->FitInside();
+        }
+    };
+    nav->OnSelect = [show_page](int i) { show_page(i); };
+    book->SetSelection(startPage);
+    body->Add(nav, 0, wxEXPAND | wxRIGHT, kGap);
+    body->Add(book, 1, wxEXPAND);
+    root->Add(body, 1, wxALL | wxEXPAND, kGap);
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
     root->Add(btns, 0, wxALL | wxEXPAND, kGap);
+    localize_stock_buttons(&dlg);
     // 美观：原生控件统一接主题 token；StaticText 保留各自主/次/警示色。
     auto theme_controls = [&](auto&& self, wxWindow* w) -> void {
         if (dynamic_cast<wxTextCtrl*>(w) || dynamic_cast<wxChoice*>(w) ||
@@ -782,11 +1004,13 @@ void show_preferences_dialog(int initialPage)
     };
     theme_controls(theme_controls, &dlg);
     dlg.SetSizer(root);
-    // D：页签可滚动后不再被最长页内容绑架；保留可读的最小可视区。
-    dlg.SetMinSize(wxSize(480, 360));
+    // 侧栏 + 滚动页：打开即按内容定宽（不横向裁切），高度给足可视下限；
+    // 更小的窗口由页内滚动接管。
+    finalize_book_pages(book, 500);
+    dlg.SetMinSize(wxSize(640, 460));
     dlg.Fit();
     dlg.Layout();
-    relayout_notebook_pages_after_show(dlg, nb);
+    dlg.Centre();
 
     // A4-9：OK 前校验——手势可解析 + 归一化签名（修饰键 + 键码）不重复；
     // 失败则阻止关闭并在页内标红提示。
@@ -1023,6 +1247,7 @@ void show_font_dialog()
 
     auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
     root->Add(btns, 0, wxALL | wxEXPAND, 10);
+    localize_stock_buttons(&dlg);
     dlg.SetSizer(root);
     dlg.Fit();
 
@@ -1174,64 +1399,6 @@ void export_stats_markdown(const StatsData& data)
     }
 }
 
-// ---- moved from wx_portable_host.cpp line 5459 ----
-// HtmlWindow 展示区：从 StatsData 生成「大数字 + 列表」HTML 片段。
-// 纪律：用户数据（书名/作者）与译文一律 escape_html；数字为内部统计值。
-// 主题走 litehtml CSS 自定义属性 var(--sr-*)，与设置/统计既有美化同源。
-static std::string stats_overview_html(const StatsData& d)
-{
-    auto E = [](const std::string& s) { return htmlpanel::escape_html(s); };
-    const bool zh = std::string(lang::current_code()).rfind("zh", 0) == 0;
-    auto L = [&](const char* key, const char* fb) {
-        return E(std::string(lang::tr_or(key, fb)));
-    };
-    auto dur = [&](int64_t sec) { return E(stats_fmt_duration(sec)); };
-
-    // 视觉口径（UI 重设计批 2）：大数字用细线分列（.sr-stats），书目用行式列表；
-    // 强调色只留给进度，数字与时长一律走两级文字色。
-    std::string out =
-        "<!DOCTYPE html><html lang=\"" + std::string(zh ? lang::kZhCN : lang::kEnUS)
-        + "\"><head><meta charset=\"utf-8\"><style>"
-        "*{margin:0;padding:0;box-sizing:border-box;}"
-        ".sr-page{max-width:820px;}"
-        ".sr-book .sr-t{font-size:14px;line-height:20px;color:var(--sr-text);}"
-        ".sr-book .sr-m{font-size:12px;line-height:18px;color:var(--sr-text2);margin-top:2px;}"
-        "</style></head><body><div class=\"sr-page\">"
-        "<table class=\"sr-stats\"><tr>";
-
-    auto big = [&](const char* key, const char* fb, const std::string& value) {
-        out += "<td><div class=\"sr-num\">" + value
-             + "</div><div class=\"sr-label\">" + L(key, fb) + "</div></td>";
-    };
-    big("stats.summary.total", zh ? "总时长" : "Total", dur(d.totalSec));
-    big("stats.summary.today", zh ? "今日" : "Today", dur(d.todaySec));
-    big("stats.summary.books_count", zh ? "书目数" : "Books", std::to_string(d.bookCount));
-    big("stats.summary.streak", zh ? "连续天数" : "Streak",
-        std::to_string(d.streak) + " " + L("stats.summary.streak_unit", zh ? "天" : "days"));
-    out += "</tr></table><div class=\"sr-section\">"
-         + L("stats.books.title", zh ? "书目排行" : "Books") + "</div>";
-
-    if (d.books.empty()) {
-        out += "<div class=\"sr-muted\">"
-             + L("stats.html.no_books", zh ? "暂无阅读数据。" : "No reading data yet.")
-             + "</div>";
-    } else {
-        int n = 0;
-        for (const auto& b : d.books) {
-            if (n++ >= 8) break;
-            const std::string title = b.title.empty() ? b.path : b.title;
-            out += "<div class=\"sr-row sr-book\"><div class=\"sr-t\">" + E(title) + "</div>";
-            std::string meta;
-            if (!b.author.empty()) meta = E(b.author);
-            const std::string dd = dur(b.totalSec);
-            if (!dd.empty()) meta += (meta.empty() ? "" : " · ") + dd;
-            if (!meta.empty()) out += "<div class=\"sr-m\">" + meta + "</div>";
-            out += "</div>";
-        }
-    }
-    out += "</div></body></html>";
-    return out;
-}
 
 void show_stats_dialog(int initialPage)
 {
@@ -1271,9 +1438,10 @@ void show_stats_dialog(int initialPage)
         return p;
     };
 
-    auto* nb = new wxNotebook(&dlg, wxID_ANY);
-    nb->SetBackgroundColour(rgba8(tt.window_bg));
-    nb->SetForegroundColour(rgba8(tt.text_primary));
+    auto* body = new wxBoxSizer(wxHORIZONTAL);
+    auto* book = new wxSimplebook(&dlg, wxID_ANY);
+    book->SetBackgroundColour(rgba8(tt.window_bg));
+    book->SetForegroundColour(rgba8(tt.text_primary));
     // 分组：次要色小标题 + 1px 细线（UI 重设计批 3），不再用 wxStaticBox 画边框。
     auto mk_group = [&](wxWindow* parent, const wxString& title) {
         auto* box = new wxBoxSizer(wxVERTICAL);
@@ -1291,13 +1459,14 @@ void show_stats_dialog(int initialPage)
     };
 
     // D：统计页签同样按内容虚拟尺寸滚动，窗口缩小时出滚动条而非裁掉内容。
+    // 横向不滚动，理由同偏好设置页。
     auto setup_scroll = [](wxScrolled<wxPanel>* page) {
-        page->SetScrollRate(10, 10);
+        page->SetScrollRate(0, 10);
         page->FitInside();
     };
 
     // ============ 页 1：概览（汇总卡片 + 近 7 日柱图 + 近 30 天趋势） ============
-    auto* p1 = new wxScrolled<wxPanel>(nb, wxID_ANY);
+    auto* p1 = new wxScrolled<wxPanel>(book, wxID_ANY);
     p1->SetBackgroundColour(rgba8(tt.window_bg));
     auto* v1 = new wxBoxSizer(wxVERTICAL);
 
@@ -1337,47 +1506,20 @@ void show_stats_dialog(int initialPage)
     v1->Add(trendBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
     p1->SetSizer(v1);
     setup_scroll(p1);
-    nb->AddPage(p1, tr_label("stats.tab.overview"));
+    book->AddPage(p1, wxEmptyString);
 
-    // ============ 页 2：书目排行（时长 / 占比 / 开书次数 / 均单次 / 最后阅读） ============
-    auto* p2 = new wxScrolled<wxPanel>(nb, wxID_ANY);
+    // ============ 页 2：书目（排行列表 + 当前书章节时长） ============
+    auto* p2 = new wxScrolled<wxPanel>(book, wxID_ANY);
     p2->SetBackgroundColour(rgba8(tt.window_bg));
     auto* v2 = new wxBoxSizer(wxVERTICAL);
     auto* books = new StatsBookList(p2);
     books->SetData(&data);
-    books->SetMinSize(wxSize(680, 360));
+    books->SetMinSize(wxSize(680, 300));
     auto* booksBox = mk_group(p2, tr_label("stats.books.title"));
     booksBox->Add(books, 1, wxEXPAND | wxALL, kPad - 4);
     v2->Add(booksBox, 1, wxALL | wxEXPAND, kGap);
-    p2->SetSizer(v2);
-    setup_scroll(p2);
-    nb->AddPage(p2, tr_label("stats.tab.books"));
-
-    // ============ 页 3：日历 / 行为（阅读日历热力图 + 24h 时段分布） ============
-    auto* p3 = new wxScrolled<wxPanel>(nb, wxID_ANY);
-    p3->SetBackgroundColour(rgba8(tt.window_bg));
-    auto* v3 = new wxBoxSizer(wxVERTICAL);
-    auto* heat = new StatsHeatPanel(p3);
-    heat->SetData(&data);
-    heat->SetMinSize(wxSize(680, 170));
-    auto* heatBox = mk_group(p3, tr_label("stats.heat.title"));
-    heatBox->Add(heat, 1, wxEXPAND | wxALL, kPad - 4);
-    v3->Add(heatBox, 1, wxALL | wxEXPAND, kGap);
-    auto* hour = new StatsHourPanel(p3);
-    hour->SetData(&data);
-    hour->SetMinSize(wxSize(680, 150));
-    auto* hourBox = mk_group(p3, tr_label("stats.hour.title"));
-    hourBox->Add(hour, 1, wxEXPAND | wxALL, kPad - 4);
-    v3->Add(hourBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
-    p3->SetSizer(v3);
-    setup_scroll(p3);
-    nb->AddPage(p3, tr_label("stats.tab.calendar"));
-
-    // ============ 页 4：章节时长（F14：按 spine/章名聚合当前书阅读时长） ============
-    auto* p4 = new wxScrolled<wxPanel>(nb, wxID_ANY);
-    p4->SetBackgroundColour(rgba8(tt.window_bg));
-    auto* v4 = new wxBoxSizer(wxVERTICAL);
-    auto* chapList = new wxListCtrl(p4, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+    // F14：章节时长（按 spine/章名聚合当前书阅读时长）并入书目页。
+    auto* chapList = new wxListCtrl(p2, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                     wxLC_REPORT | wxLC_SINGLE_SEL | wxLC_HRULES);
     chapList->SetBackgroundColour(rgba8(tt.window_bg));
     chapList->SetForegroundColour(rgba8(tt.text_primary));
@@ -1420,37 +1562,54 @@ void show_stats_dialog(int initialPage)
             }
         }
     }
-    v4->Add(chapList, 1, wxALL | wxEXPAND, kGap);
-    p4->SetSizer(v4);
-    setup_scroll(p4);
-    nb->AddPage(p4, wxString::FromUTF8(std::string(lang::tr_or("stats.tab.chapters", "章节时长")).c_str()));
+    auto* chapBox = mk_group(p2, wxString::FromUTF8(
+        std::string(lang::tr_or("stats.tab.chapters", "章节时长")).c_str()));
+    chapBox->Add(chapList, 1, wxEXPAND | wxALL, kPad - 4);
+    v2->Add(chapBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
+    p2->SetSizer(v2);
+    setup_scroll(p2);
+    book->AddPage(p2, wxEmptyString);
 
-    // ============ 页 5：数据速览（HtmlPanel 大数字 + 书目列表） ============
-    // 原生概览页（卡片 + 柱图）保留不变；本页作为 HTML 展示区补充，
-    // 导出 CSV/Markdown 按钮仍走原生，彼此不冲突。
-    auto* p5 = new wxPanel(nb, wxID_ANY);
-    p5->SetBackgroundColour(rgba8(tt.window_bg));
-    auto* v5 = new wxBoxSizer(wxVERTICAL);
-    auto* htmlView = new HtmlPanel(p5);
-    htmlView->SetMinSize(wxSize(680, 420));
-    v5->Add(htmlView, 1, wxEXPAND | wxALL, kPad - 4);
-    p5->SetSizer(v5);
-    htmlView->set_html(stats_overview_html(data));
-    nb->AddPage(p5, tr_label("stats.tab.html"));
+    // ============ 页 3：习惯（阅读日历热力图 + 24h 时段分布） ============
+    auto* p3 = new wxScrolled<wxPanel>(book, wxID_ANY);
+    p3->SetBackgroundColour(rgba8(tt.window_bg));
+    auto* v3 = new wxBoxSizer(wxVERTICAL);
+    auto* heat = new StatsHeatPanel(p3);
+    heat->SetData(&data);
+    heat->SetMinSize(wxSize(680, 170));
+    auto* heatBox = mk_group(p3, tr_label("stats.heat.title"));
+    heatBox->Add(heat, 1, wxEXPAND | wxALL, kPad - 4);
+    v3->Add(heatBox, 1, wxALL | wxEXPAND, kGap);
+    auto* hour = new StatsHourPanel(p3);
+    hour->SetData(&data);
+    hour->SetMinSize(wxSize(680, 150));
+    auto* hourBox = mk_group(p3, tr_label("stats.hour.title"));
+    hourBox->Add(hour, 1, wxEXPAND | wxALL, kPad - 4);
+    v3->Add(hourBox, 1, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, kGap);
+    p3->SetSizer(v3);
+    setup_scroll(p3);
+    book->AddPage(p3, wxEmptyString);
 
-    nb->SetSelection(std::clamp(initialPage, 0, 4));
-    // D：切页后按新页内容重算虚拟尺寸，滚动条随当前页适配。
-    nb->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [nb](wxBookCtrlEvent& e) {
-        if (wxWindow* page = nb->GetPage(e.GetSelection())) {
-            page->Layout();
-            page->FitInside();
+    const int startPage = std::clamp(initialPage, 0, 2);
+    auto* nav = new SideNav(&dlg, {
+        tr_label("stats.tab.overview"), tr_label("stats.tab.books"),
+        tr_label("stats.tab.calendar") }, startPage);
+    auto show_page = [book, nav](int i) {
+        const int idx = std::clamp(i, 0, static_cast<int>(book->GetPageCount()) - 1);
+        book->SetSelection(idx);
+        nav->SetSelection(idx);
+        if (wxWindow* p = book->GetPage(idx)) {
+            p->Layout();
+            if (auto* sp = dynamic_cast<wxScrolled<wxPanel>*>(p)) sp->FitInside();
         }
-        e.Skip();
-    });
+    };
+    nav->OnSelect = [show_page](int i) { show_page(i); };
+    book->SetSelection(startPage);
+    body->Add(nav, 0, wxEXPAND | wxRIGHT, kGap);
+    body->Add(book, 1, wxEXPAND);
+    root->Add(body, 1, wxALL | wxEXPAND, kGap);
 
-    root->Add(nb, 1, wxALL | wxEXPAND, kGap);
-
-    // CSV / Markdown 导出按钮与 OK 并列（F13：MD 表格化统计）。
+    // 页头：右上角导出动作（F13：MD 表格化统计）——与页面内容解耦。
     auto* btnCsv = new wxButton(&dlg, wxID_ANY,
         wxString::FromUTF8(std::string(lang::tr("stats.export.csv")).c_str()));
     btnCsv->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { export_stats_csv(data); });
@@ -1459,13 +1618,15 @@ void show_stats_dialog(int initialPage)
         wxString::FromUTF8(std::string(lang::tr_or("stats.export.md", "导出 Markdown")).c_str()));
     btnMd->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { export_stats_markdown(data); });
 
+    auto* headRow = new wxBoxSizer(wxHORIZONTAL);
+    headRow->AddStretchSpacer(1);
+    headRow->Add(btnCsv, 0, wxALIGN_CENTER_VERTICAL);
+    headRow->Add(btnMd, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, kPad - 4);
+    root->Insert(0, headRow, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, kGap);
+
     auto* btns = dlg.CreateButtonSizer(wxOK);
-    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-    btnRow->Add(btnCsv, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL);
-    btnRow->Add(btnMd, 0, wxALIGN_LEFT | wxALIGN_CENTER_VERTICAL | wxLEFT, kPad - 4);
-    btnRow->AddStretchSpacer(1);
-    btnRow->Add(btns, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL);
-    root->Add(btnRow, 0, wxALL | wxEXPAND, kGap);
+    root->Add(btns, 0, wxALL | wxEXPAND, kGap);
+    localize_stock_buttons(&dlg);
 
     // 美观：按钮/列表控件接主题 token（绘制类面板自有主题绘制，跳过）。
     auto theme_controls = [&](auto&& self, wxWindow* w) -> void {
@@ -1477,11 +1638,12 @@ void show_stats_dialog(int initialPage)
     };
     theme_controls(theme_controls, &dlg);
     dlg.SetSizer(root);
-    // D：页签可滚动后下限只需保证按钮/标题可读，内容超出由滚动条接管。
-    dlg.SetMinSize(wxSize(560, 360));
+    // 同上：内容定宽 + 可视下限，窗口缩小时滚动条接管。
+    finalize_book_pages(book, 500);
+    dlg.SetMinSize(wxSize(620, 420));
     dlg.Fit();
     dlg.Layout();
-    relayout_notebook_pages_after_show(dlg, nb);
+    dlg.Centre();
     dlg.ShowModal();
 }
 

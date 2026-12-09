@@ -30,7 +30,8 @@
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
-#include "TocListView.h"               // 目录栏自绘扁平分级列表（HostState.toc）
+#include "TocListView.h"
+#include "TabStripView.h"          // 自绘标签条（HostState.tabStrip）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -55,7 +56,7 @@
 #include <wx/bitmap.h>
 #include <wx/dnd.h>       // batch17：wxFileDropTarget（拖放打开）
 #include <wx/frame.h>     // batch17：open_book 成功后沿父链更新窗口标题
-#include <wx/notebook.h>  // batch25：Linux 标签栏接线（wxNotebook 页签）
+#include <wx/simplebook.h>  // 自绘标签条：无原生页签的内容页容器
 #include <wx/panel.h>
 #include <wx/sizer.h>
 #include <wx/filename.h>
@@ -735,6 +736,8 @@ void tabs_close_impl(int idx);
 // S-2：多标签页总开关运行时切换（收敛为单阅读视图 / 展开为多标签视图）。
 void tabs_set_mode_impl(bool enabled);
 int tabs_find_path_impl(const std::string& p);
+// 标签条同步：标题/激活/显隐（多标签才显示）从 tabStates 单一真源投影。
+void tabs_sync_strip();
 // 目录展开状态按书记忆（[toc_state] 键集上限）。
 inline constexpr size_t kTocStateMaxKeys = 512;
 inline constexpr size_t kTocStateMaxBooks = 64;
@@ -2072,8 +2075,10 @@ struct HostState {
     // 切书/退出时由 flush_toc_state() 收集展开节点写入 g_cfg.toc_state。
     std::string tocStateBookPath;
 
-    // batch25：Linux 标签栏接线——标签状态唯一真源是 tabStates（见结构体顶部）。
-    wxNotebook* tabs = nullptr;
+    // batch25：标签状态唯一真源是 tabStates（见结构体顶部）；tabs 仅是内容页
+    // 容器（wxSimplebook，无原生页签），可见标签条由 tabStrip 自绘。
+    wxSimplebook* tabs = nullptr;
+    TabStripView* tabStrip = nullptr;   // 自绘标签条（多标签时显示）
     bool suppressTabEvent = false;
     // 当前标签下标不再单独维护：读时用 tab_index_of(g_host.active) 反查。
     // CrashFix：open_book 重入抑制位。开书过程中若定时器/模态消息泵再次投递

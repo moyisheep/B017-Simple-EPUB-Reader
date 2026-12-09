@@ -520,10 +520,11 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         else if (!multiTabs && existing >= 0 &&
                  g_host.tabs->GetPageCount() > existing)
         {
-            // S-2：单标签模式复用槽位——页签标题同步为新书名（页签隐藏时也保持一致）。
+            // S-2：单标签模式复用槽位——标签标题同步为新书名（标签条一并更新）。
             g_host.suppressTabEvent = true;
             g_host.tabs->SetPageText(existing, wxString::FromUTF8(fs_filename_u8(path)));
             g_host.suppressTabEvent = false;
+            g_host.tabStates[static_cast<size_t>(existing)]->title = fs_filename_u8(path);
         }
         if (existing >= 0) {
             if (g_host.tabs->GetSelection() != existing) {
@@ -538,11 +539,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             // 已加载标签保留其快照（tab_state_activate 已重镜像）。
             if (!g_host.active->loaded) g_host.active->viewPrefsLoaded = false;
         }
-        if (g_host.tabStates.size() > 1 && !g_host.tabs->IsShown())
-        {
-            g_host.tabs->Show();
-            if (auto* par = g_host.tabs->GetParent()) par->Layout();
-        }
+        // 标签条显隐/标题/高亮统一走单一真源投影（多标签才显示）。
+        tabs_sync_strip();
     }
     // 无标签壳（defaultTab）也写全身份，保证 path/identityKey 单一真源。
     g_host.active->path = path;

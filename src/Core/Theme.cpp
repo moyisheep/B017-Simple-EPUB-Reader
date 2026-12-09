@@ -22,74 +22,80 @@ inline ColorRGBA8 rgb(int r, int g, int b)
 }
 
 ThemeTokens make_light() {
+    // 纯白：白色主面 + 石墨墨色。期刊式层级靠字号/留白/1px 细线建立，
+    // accent 用中性石墨（非彩色），只做进度/选中/焦点；与多数白底书页无缝衔接。
     return ThemeTokens{
-        rgb(250, 250, 250),   // window_bg
-        rgb(32, 32, 32),      // text_primary
-        rgb(110, 110, 110),   // text_secondary
-        rgb(238, 165, 102),   // accent (#eea566)
-        rgb(224, 224, 224),   // border
-        rgb(240, 240, 240),   // hover_bg
-        rgb(238, 165, 102),   // selection_bg
-        rgb(255, 255, 255),   // find_popup_bg
-        rgb(224, 224, 224),   // find_popup_border
-        rgb(238, 165, 102),   // find_popup_focus
-        rgb(242, 242, 242),   // status_bg
-        Color4F{ 1.f, 1.f, 1.f, 1.f },   // content_bg 白
+        rgb(255, 255, 255),   // window_bg  #FFFFFF
+        rgb(24, 24, 24),      // text_primary #181818
+        rgb(106, 106, 106),   // text_secondary #6A6A6A（对白底 5.3:1）
+        rgb(60, 60, 60),      // accent #3C3C3C（石墨，中性）
+        rgb(229, 229, 229),   // border #E5E5E5
+        rgb(246, 246, 246),   // hover_bg #F6F6F6
+        rgb(232, 232, 232),   // selection_bg（selection 由派生覆盖）
+        rgb(255, 255, 255),   // find_popup_bg #FFFFFF
+        rgb(222, 222, 222),   // find_popup_border #DEDEDE
+        rgb(60, 60, 60),      // find_popup_focus
+        rgb(250, 250, 250),   // status_bg #FAFAFA
+        Color4F{ 1.f, 1.f, 1.f, 1.f },   // content_bg #FFFFFF
     };
 }
 
 ThemeTokens make_sepia() {
+    // 羊皮纸：保留暖调身份，强调色用焦糖褐，保证 5:1 以上对比。
     return ThemeTokens{
-        rgb(246, 243, 233),
-        rgb(70, 60, 42),
-        rgb(140, 128, 108),
-        rgb(191, 144, 80),
-        rgb(228, 220, 205),
-        rgb(238, 232, 218),
-        rgb(222, 198, 160),
-        rgb(246, 243, 233),
-        rgb(228, 220, 205),
-        rgb(191, 144, 80),
-        rgb(238, 232, 218),   // status_bg
-        Color4F{ 246.f / 255.f, 243.f / 255.f, 233.f / 255.f, 1.f },
+        rgb(241, 233, 216),   // window_bg #F1E9D8
+        rgb(59, 50, 38),      // text_primary #3B3226
+        rgb(122, 108, 85),    // text_secondary #7A6C55（4.6:1）
+        rgb(140, 90, 36),     // accent #8C5A24（5.2:1）
+        rgb(222, 211, 188),   // border #DED3BC
+        rgb(235, 226, 206),   // hover_bg #EBE2CE
+        rgb(232, 220, 196),   // selection_bg
+        rgb(247, 241, 227),   // find_popup_bg
+        rgb(216, 203, 176),   // find_popup_border
+        rgb(140, 90, 36),     // find_popup_focus
+        rgb(234, 225, 204),   // status_bg #EAE1CC
+        Color4F{ 247.f / 255.f, 241.f / 255.f, 227.f / 255.f, 1.f },   // content_bg
     };
 }
 
 ThemeTokens make_dark() {
+    // 墨夜：非纯黑的中性深灰 + 古铜强调，夜间阅读不刺眼。
     return ThemeTokens{
-        rgb(30, 30, 30),      // #1e1e1e
-        rgb(220, 220, 220),
-        rgb(140, 140, 140),
-        rgb(238, 165, 102),
-        rgb(64, 64, 64),
-        rgb(48, 48, 48),
-        rgb(90, 70, 46),
-        rgb(42, 42, 42),
-        rgb(64, 64, 64),
-        rgb(238, 165, 102),
-        rgb(38, 38, 38),      // status_bg
-        Color4F{ 0.118f, 0.118f, 0.118f, 1.f },
+        rgb(22, 23, 25),      // window_bg #161719
+        rgb(231, 228, 222),   // text_primary #E7E4DE
+        rgb(158, 154, 147),   // text_secondary #9E9A93（6.1:1）
+        rgb(201, 160, 99),    // accent #C9A063（7.0:1）
+        rgb(43, 44, 48),      // border #2B2C30
+        rgb(35, 36, 39),      // hover_bg #232427
+        rgb(56, 48, 36),      // selection_bg
+        rgb(30, 31, 34),      // find_popup_bg #1E1F22
+        rgb(57, 58, 63),      // find_popup_border #393A3F
+        rgb(201, 160, 99),    // find_popup_focus
+        rgb(26, 27, 29),      // status_bg #1A1B1D
+        Color4F{ 28.f / 255.f, 29.f / 255.f, 32.f / 255.f, 1.f },      // content_bg #1C1D20
     };
 }
 
 ThemeTokens make_green() {
+    // 豆沙绿：保留抹茶底身份，强调色改苔绿，避免旧棕色发灰。
     return ThemeTokens{
-        rgb(206, 222, 200),   // 豆沙绿
-        rgb(40, 56, 44),
-        rgb(110, 126, 110),
-        rgb(170, 120, 70),
-        rgb(184, 200, 182),
-        rgb(216, 230, 212),
-        rgb(180, 205, 178),
-        rgb(206, 222, 200),
-        rgb(184, 200, 182),
-        rgb(170, 120, 70),
-        rgb(196, 214, 192),   // status_bg
-        Color4F{ 206.f / 255.f, 222.f / 255.f, 200.f / 255.f, 1.f },
+        rgb(230, 234, 223),   // window_bg #E6EADF
+        rgb(39, 48, 42),      // text_primary #27302A
+        rgb(92, 107, 92),     // text_secondary #5C6B5C（5.0:1）
+        rgb(79, 94, 58),      // accent #4F5E3A（6.1:1）
+        rgb(207, 216, 197),   // border #CFD8C5
+        rgb(224, 230, 216),   // hover_bg #E0E6D8
+        rgb(217, 224, 207),   // selection_bg
+        rgb(237, 240, 230),   // find_popup_bg #EDF0E6
+        rgb(198, 208, 187),   // find_popup_border #C6D0BB
+        rgb(79, 94, 58),      // find_popup_focus
+        rgb(223, 229, 215),   // status_bg #DFE5D7
+        Color4F{ 237.f / 255.f, 240.f / 255.f, 230.f / 255.f, 1.f },   // content_bg
     };
 }
 
 ThemeTokens make_contrast() {
+    // 高对比度：无障碍规范保留纯黑/白/黄，不做审美弱化。
     return ThemeTokens{
         rgb(0, 0, 0),
         rgb(255, 255, 255),
@@ -128,6 +134,9 @@ void derive_surface_tokens(ThemeTokens& t)
     };
     t.accent_soft = mix(t.window_bg, t.accent, 0.14f);
     t.track_bg = mix(t.window_bg, t.text_primary, 0.10f);
+    // 选中态统一为淡底 + 2px accent 竖轨（竖轨由绘图层补，token 只给淡底）：
+    // selection_bg 从“整块实色 accent”改为派生淡底，消除列表里的色块噪声。
+    t.selection_bg = t.accent_soft;
 }
 
 const ThemeTokens& current() { return s_tokens; }

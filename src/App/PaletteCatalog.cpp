@@ -83,6 +83,13 @@ const std::vector<Entry>& table()
               19013, "Ctrl+Shift+Tab",  "previous tab"),
         shell("shell.tab_close",  "palette.shell.tab_close",  "palette.cat.tabs",
               19014, "Ctrl+W",          "close tab"),
+        // 帮助组（文件菜单书籍信息 / 帮助菜单快捷键与关于；静墨 IA 后补全目录）。
+        shell("shell.bookinfo",   "palette.shell.bookinfo",   "palette.cat.file",
+              19017, "",               "book information format details"),
+        shell("shell.keyhelp",    "palette.shell.keyhelp",    "palette.cat.settings",
+              19020, "",               "keyboard shortcuts help keys"),
+        shell("shell.about",      "palette.shell.about",      "palette.cat.settings",
+              19114, "",               "about version license"),
 
         // ---- 语义命令（kCmdEntries 映射表，与 wx_main_portable.cpp 对齐） ----
         cmd("cmd.font_bigger",   "palette.cmd.font_bigger",   "palette.cat.layout",

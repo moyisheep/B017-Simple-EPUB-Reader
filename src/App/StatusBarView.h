@@ -1,9 +1,9 @@
-// StatusBarView.h —— 状态栏 v3 自绘行（UI 重设计批 5）。
+// StatusBarView.h —— 状态栏自绘行（静墨版）。
 //
-// 显示模式：顶边 2px 进度线（轨 track_bg / 已读 accent）+ 一行文本——
-// 左侧章节名（加粗、text_primary、超长省略），右侧分段指标（text_secondary，
-// 当前进度段用 text_primary，段间 1px border 竖线）。不再使用原生控件与
-// 强调色竖分隔条；颜色全部取自 theme::current()，主题切换后重绘即可。
+// 显示模式：顶边 1px 发丝线（border），已读进度以 2px accent 段叠加其上；
+// 一行文本——左侧章节名（主文字、超长省略），右侧分段指标（次要文字，
+// “ · ”圆点分隔；当前进度段用主文字）。高度 24，与标题行同紧凑。
+// 颜色全部取自 theme::current()，主题切换后重绘即可。
 #pragma once
 
 #include <wx/wx.h>
@@ -19,10 +19,10 @@
 class StatusBarView : public wxPanel {
 public:
     explicit StatusBarView(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 26))
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 24))
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetMinSize(wxSize(-1, 26));
+        SetMinSize(wxSize(-1, 24));
         Bind(wxEVT_PAINT, &StatusBarView::OnPaint, this);
     }
 
@@ -84,56 +84,64 @@ private:
         dc.SetBackground(wxBrush(col(tk.status_bg)));
         dc.Clear();
 
-        // 顶边进度线：轨 + 已读。
+        // 顶边发丝线 + 2px accent 进度段（进度不再用独立粗线，视觉更安静）。
         dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.SetBrush(wxBrush(col(tk.track_bg)));
-        dc.DrawRectangle(0, 0, sz.x, kLineH);
+        dc.SetBrush(wxBrush(col(tk.border)));
+        dc.DrawRectangle(0, 0, sz.x, 1);
         const int fill = static_cast<int>(static_cast<float>(sz.x) * m_progress + 0.5f);
         if (fill > 0) {
             dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRectangle(0, 0, fill, kLineH);
+            dc.DrawRectangle(0, 0, fill, 2);
         }
 
-        const int textTop = kLineH;
-        const int textH = sz.y - kLineH;
+        const int textTop = 2;
+        const int textH = sz.y - textTop;
         wxFont segFont = GetFont();
         wxFont chapFont = GetFont();
         chapFont.MakeBold();
+
+        // 右侧可用宽先量：每段宽 + “ · ”分隔宽。
+        dc.SetFont(segFont);
+        const auto measure = [&dc](const std::string& t) {
+            return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x;
+        };
+        const int sepW = dc.GetTextExtent(wxT("  ·  ")).x;
 
         // 章节宽度（决定右侧可用宽）。
         dc.SetFont(chapFont);
         const wxString chap = wxString::FromUTF8(m_chapter.c_str());
         const int chapW = chap.empty() ? 0 : dc.GetTextExtent(chap).x;
 
-        // 右侧字段：按重要性逆序丢弃，直到放得下。
         dc.SetFont(segFont);
-        const auto measure = [&dc](const std::string& t) {
-            return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x;
-        };
         const int availMeta = sz.x - kPadX * 2 - chapW - kGap;
         const std::vector<status_fields::Seg> kept = status_fields::fit(
-            m_segs, std::max(0, availMeta), measure, drop_order(), keep_keys(), kGap);
+            m_segs, std::max(0, availMeta), measure,
+            drop_order(), keep_keys(), kGap);
 
-        // 自右向左排布，段间画 1px 竖线。
-        int x = sz.x - kPadX;
-        for (size_t i = kept.size(); i-- > 0;) {
-            const wxString t = wxString::FromUTF8(kept[i].text.c_str());
-            const int w = dc.GetTextExtent(t).x;
-            x -= w;
+        // 自右向左定位总宽，再从左向右绘制（保持段序与圆点分隔）。
+        int metaW = 0;
+        for (size_t i = 0; i < kept.size(); ++i) {
+            metaW += measure(kept[i].text);
+            if (i + 1 < kept.size()) metaW += sepW;
+        }
+        int x = std::max(kPadX, sz.x - kPadX - metaW);
+        const int metaLeft = x;
+        for (size_t i = 0; i < kept.size(); ++i) {
             const bool primary = kept[i].key == "progress";
             dc.SetTextForeground(col(primary ? tk.text_primary : tk.text_secondary));
-            dc.DrawText(t, x, textTop + (textH - dc.GetCharHeight()) / 2);
-            if (i > 0) {
-                const int lineX = x - kGap / 2;
-                dc.SetPen(wxPen(col(tk.border), 1));
-                dc.DrawLine(lineX, textTop + 3, lineX, sz.y - 3);
-                x -= kGap;
+            dc.DrawText(wxString::FromUTF8(kept[i].text.c_str()),
+                        x, textTop + (textH - dc.GetCharHeight()) / 2);
+            x += measure(kept[i].text);
+            if (i + 1 < kept.size()) {
+                dc.SetTextForeground(col(tk.text_secondary));
+                dc.DrawText(wxT("  ·  "), x, textTop + (textH - dc.GetCharHeight()) / 2);
+                x += sepW;
             }
         }
 
         // 左侧章节：可用宽不足时尾部省略。
         if (!chap.empty()) {
-            const int availChap = sz.x - kPadX * 2 - (sz.x - x) - kGap;
+            const int availChap = metaLeft - kPadX - kGap;
             dc.SetFont(chapFont);
             wxString shown = chap;
             while (shown.length() > 1 &&
@@ -146,9 +154,8 @@ private:
         }
     }
 
-    static constexpr int kLineH = 2;
     static constexpr int kPadX = 12;
-    static constexpr int kGap = 18;
+    static constexpr int kGap = 20;
 
     std::string m_chapter;
     std::vector<status_fields::Seg> m_segs;

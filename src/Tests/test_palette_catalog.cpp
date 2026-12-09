@@ -1,5 +1,5 @@
 // A1-2 命令面板中性目录回归：空查询全列 / ASCII 大小写不敏感子串命中 / 无命中 /
-// 目录完整性（壳层 13 + 语义命令 26 全覆盖；id 唯一；文案键/分类键非空）。
+// 目录完整性（壳层 16 + 语义命令 31 全覆盖；id 唯一；文案键/分类键非空）。
 #define NOMINMAX
 #include "../App/PaletteCatalog.h"
 
@@ -25,7 +25,7 @@ int main()
     {
         const auto empty = palette::query("");
         check(empty.size() == all.size(), "empty query returns full table");
-        check(empty.size() == 44, "catalog total = 13 shell + 31 cmd");
+        check(empty.size() == 47, "catalog total = 16 shell + 31 cmd");
     }
 
     // ---- 2. 子串命中：ASCII 大小写不敏感 ----
@@ -55,7 +55,7 @@ int main()
 
     // ---- 4. 目录完整性 ----
     {
-        check(palette::shell_count() == 13, "shell commands = 13");
+        check(palette::shell_count() == 16, "shell commands = 16");
         check(palette::cmd_count() == 31, "semantic commands = 31");
 
         std::set<std::string> ids;

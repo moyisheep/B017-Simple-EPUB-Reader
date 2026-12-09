@@ -1404,8 +1404,12 @@ wxWindow* create_host(wxWindow* parent) {
     wxPanel* root = new wxPanel(parent, wxID_ANY);
     root->SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* rootSizer = new wxBoxSizer(wxVERTICAL);
-    g_host.tabs = new wxNotebook(root, wxID_ANY);
-    g_host.tabs->Hide();   // 单标签自动隐藏
+    // 自绘标签条（静墨：替代原生页签）+ 内容页容器（wxSimplebook 仅作页注册表）。
+    g_host.tabStrip = new TabStripView(root);
+    g_host.tabStrip->Hide();   // 多标签才显示（tabs_sync_strip 统一投影显隐）
+    rootSizer->Add(g_host.tabStrip, 0, wxEXPAND);
+    g_host.tabs = new wxSimplebook(root, wxID_ANY);
+    g_host.tabs->Hide();
     rootSizer->Add(g_host.tabs, 0, wxEXPAND);
 
     g_host.splitter = new wxSplitterWindow(root, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSP_LIVE_UPDATE);
@@ -1419,26 +1423,36 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.statusRow && !g_host.statusRow->FullMeta().empty())
             schedule_tooltip(g_host.statusRow->FullMeta(), wxGetMousePosition());
     });
-    // 状态栏右键菜单：逐字段勾选显隐。菜单只列本行实际渲染的字段（持久化键集
-    // = AppSettings.cpp kStatusKeys；info/font_name/format/frame_rate/hover_text
-    // 不在 v2 单行渲染故不入菜单，避免无效开关）。勾选态 = status_item_visible，
-    // 翻转后写回 [statusbar] 并 save_global 原子落盘，再重排状态行。
+    // 状态栏右键菜单：静墨 IA——「字段」二级子菜单（逐字段勾选显隐）+
+    // 「隐藏状态栏」；菜单只列本行实际渲染的字段（持久化键集 = AppSettings.cpp
+    // kStatusKeys；info/font_name/format/frame_rate/hover_text 不在 v2 单行渲染
+    // 故不入菜单，避免无效开关）。勾选态 = status_item_visible，翻转后写回
+    // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
         "page", "progress", "current", "format", "zoom", "font_size", "line_height",
         "doc_width", "time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
+        static constexpr int kHideId = wxID_HIGHEST + 120;
         wxMenu menu;
-        wxMenuItem* title = menu.Append(wxID_ANY, tr_label("status.item.menu"));
-        title->Enable(false);   // 标题性禁用项
-        menu.AppendSeparator();
+        auto* fields = new wxMenu();
         for (size_t i = 0; i < sizeof(kStatusMenuKeys) / sizeof(kStatusMenuKeys[0]); ++i) {
-            wxMenuItem* it = menu.AppendCheckItem(
+            wxMenuItem* it = fields->AppendCheckItem(
                 kMenuIdBase + static_cast<int>(i),
                 tr_label((std::string("status.item.") + kStatusMenuKeys[i]).c_str()));
             it->Check(g_cfg.status_item_visible(kStatusMenuKeys[i]));
         }
-        menu.Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
+        menu.AppendSubMenu(fields, tr_label("status.item.menu"));
+        menu.AppendSeparator();
+        menu.Append(kHideId, tr_label("status.hide"));
+
+        auto handler = [](wxCommandEvent& ev) {
+            if (ev.GetId() == kHideId) {
+                cmds::execute(cmds::Cmd::ToggleStatusBar);
+                apply_status_visibility();
+                update_status_context();
+                return;
+            }
             const int idx = ev.GetId() - kMenuIdBase;
             if (idx < 0 ||
                 idx >= static_cast<int>(sizeof(kStatusMenuKeys) / sizeof(kStatusMenuKeys[0])))
@@ -1448,7 +1462,9 @@ wxWindow* create_host(wxWindow* parent) {
             g_cfg.save_global();   // settings.toml .tmp+rename 原子写（AppSettings.cpp:43）
             apply_status_visibility();
             update_status_context();
-        });
+        };
+        menu.Bind(wxEVT_MENU, handler);
+        fields->Bind(wxEVT_MENU, handler);   // 子菜单项事件派发回子菜单自身
         g_host.statusRow->PopupMenu(&menu);
     };
     g_host.statusRow->Bind(wxEVT_CONTEXT_MENU,
@@ -1783,8 +1799,8 @@ wxWindow* create_host(wxWindow* parent) {
         }
         e.Skip();
     });
-    // #5：画布右键上下文菜单。条目对齐既有中性命令通道（cmds::Cmd）与壳层入口，
-    // 不新造命令；纯 wxMenu 随平台主题渲染，无 Win32 专属分支。
+    // #5：画布右键上下文菜单。静墨 IA：选择 → 文档动作 → 查看动作 → 书籍信息；
+    // 夜间模式不再入右键（属主题体系，入口在视图 ▸ 主题与命令面板）。
     g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
         wxMenu menu;
         static constexpr int idCopy  = wxID_HIGHEST + 10;
@@ -1792,27 +1808,27 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idToc   = wxID_HIGHEST + 12;
         static constexpr int idHome  = wxID_HIGHEST + 13;
         static constexpr int idFind  = wxID_HIGHEST + 14;
-        static constexpr int idNight = wxID_HIGHEST + 15;
+        static constexpr int idInfo  = wxID_HIGHEST + 15;
 
         wxMenuItem* miCopy = menu.Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
         menu.AppendSeparator();
         menu.Append(idOpen,  tr_label("menu.file.open"));
-        menu.Append(idToc,   tr_label("menu.view.toc"));
         menu.Append(idHome,  tr_label("palette.shell.home"));
-        menu.Append(idFind,  tr_label("ui.find"));
+        menu.Append(idToc,   tr_label("menu.view.toc"));
+        menu.Append(idFind,  tr_label("menu.find"));
         menu.AppendSeparator();
-        menu.Append(idNight, tr_label("menu.view.night_mode"));
+        menu.Append(idInfo,  tr_label("menu.tools.bookinfo"));
 
         menu.Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
             switch (ev.GetId()) {
             case idCopy:  copy_selection_impl(); return;
             case idOpen:  open_file_dialog();    return;
+            case idHome:  show_homepage();       return;
             case idToc:   cmds::execute(cmds::Cmd::ToggleToc);
                           refresh_toc_visibility(); return;
-            case idHome:  show_homepage();       return;
             case idFind:  open_find_bar();       return;
-            case idNight: cmds::execute(cmds::Cmd::NightMode); return;
+            case idInfo:  show_book_info_page(); return;
             }
         });
         g_host.canvas->PopupMenu(&menu, wxPoint(e.GetX(), e.GetY()));
@@ -1927,32 +1943,19 @@ wxWindow* create_host(wxWindow* parent) {
 
     // 标签页切换统一入口：委托 tabs_switch_impl。已加载标签走零重建快路径
     // （重指 active + 恢复位置/预排版，不丢 JS 闭包），未加载标签才 open_book。
-    // 旧的 PAGE_CHANGED 内联 open_book 路径会全量 teardown（drop JS / 清预排版），
-    // 导致鼠标点击与 Ctrl+Tab 行为分叉，已删除。切换失败时回滚 notebook 选中，
-    // 避免「选中已变但内容没切」的 UI 不一致。
-    g_host.tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [](wxBookCtrlEvent& e) {
-        if (g_host.suppressTabEvent) { e.Skip(); return; }
-        const int sel = static_cast<int>(e.GetSelection());
-        if (sel < 0 || sel >= static_cast<int>(g_host.tabStates.size())) { e.Skip(); return; }
-        if (!host::tabs_switch(sel)) {
-            const int oldSel = e.GetOldSelection();
-            if (g_host.tabs && oldSel >= 0
-                && oldSel < static_cast<int>(g_host.tabStates.size())
-                && oldSel != sel && g_host.tabs->GetSelection() != oldSel) {
-                g_host.suppressTabEvent = true;
-                g_host.tabs->SetSelection(oldSel);
-                g_host.suppressTabEvent = false;
-            }
-        }
-        e.Skip();
-    });
+    // 自绘标签条点击/× /右键全部走视图回调；切换失败或异步路径统一由
+    // tabs_sync_strip() 从 tabStates 单一真源回投影（高亮回滚不靠事件旧值）。
+    g_host.tabStrip->OnSelect = [](int idx) {
+        host::tabs_switch(idx);
+        tabs_sync_strip();
+    };
+    g_host.tabStrip->OnClose = [](int idx) { host::tabs_close(idx); };
 
-    // v2：标签栏右键上下文菜单——关闭当前/其他/右侧 + 复制路径（入口不埋深）。
-    g_host.tabs->Bind(wxEVT_CONTEXT_MENU, [](wxContextMenuEvent& e) {
+    // 标签右键上下文菜单——关闭/其他/右侧 + 复制路径（入口不埋深）。
+    g_host.tabStrip->OnContextMenu = [](int hit, const wxPoint& screenPos) {
         const int n = static_cast<int>(g_host.tabStates.size());
         if (n == 0) return;
-        const wxPoint hit = g_host.tabs->ScreenToClient(e.GetPosition());
-        int idx = g_host.tabs->HitTest(hit);
+        int idx = hit;
         if (idx < 0) idx = tab_index_of(g_host.active);
         if (idx < 0) return;
 
@@ -1984,8 +1987,9 @@ wxWindow* create_host(wxWindow* parent) {
             std::sort(toClose.rbegin(), toClose.rend());
             for (int i : toClose) host::tabs_close(i);
         });
-        g_host.tabs->PopupMenu(&menu);
-    });
+        g_host.tabStrip->PopupMenu(&menu,
+            g_host.tabStrip->ScreenToClient(screenPos));
+    };
 
     // batch17：拖放目标挂在画布/目录树/分栏窗口三处（GTK 按最深注册窗口
     // 命中，children 未注册时事件落到父窗口）

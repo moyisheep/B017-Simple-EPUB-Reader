@@ -346,7 +346,11 @@ std::string compose_homepage_html()
     v.subtitle    = escape_html(std::string(lang::tr_or("home.subtitle", "轻量本地图书阅读器")));
     v.secTime     = escape_html(std::string(lang::tr_or("home.section.time", "总阅读时长")));
     v.secContinue = escape_html(std::string(lang::tr_or("home.section.continue", "继续阅读")));
+    v.secRecent   = escape_html(std::string(lang::tr_or("home.section.recent", "最近阅读")));
     v.hint        = escape_html(std::string(lang::tr_or("home.hint", "双击主页空白处即可打开文件")));
+    v.actOpen     = escape_html(std::string(lang::tr_or("home.action.open", "打开文件")));
+    v.actStats    = escape_html(std::string(lang::tr_or("home.action.stats", "阅读统计")));
+    v.actPrefs    = escape_html(std::string(lang::tr_or("home.action.prefs", "设置")));
 
     v.labWeek   = escape_html(std::string(lang::tr_or("home.stat.week", "本周")));
     v.labMonth  = escape_html(std::string(lang::tr_or("home.stat.month", "本月")));
@@ -392,48 +396,79 @@ std::string compose_homepage_html()
         v.lastTitle = escape_html(b.title);
         v.lastMeta  = home_meta_line(b, sd, true);
 
-        // 元信息用空格拼短语，不走中点串接；相对时间 + 时长，均为纯文本后统一转义。
         const std::string rel = stats_fmt_relative(b.lastOpenUs, sd.todayNum);
         const std::string dur = stats_fmt_duration(b.totalSec);
         std::string meta;
-        if (!rel.empty()) meta = rel;
+        if (!b.author.empty()) meta = escape_html(b.author);
+        if (!rel.empty()) meta += (meta.empty() ? "" : " · ") + escape_html(rel);
         if (!dur.empty() && dur != std::string(lang::tr("stats.dur.zero")))
-            meta += (meta.empty() ? "" : " ") + dur;
+            meta += (meta.empty() ? "" : " · ") + escape_html(dur);
 
         const std::string href = b.path.empty()
             ? std::string("sr://open")
             : "sr://open/" + url_encode(b.path);
 
-        v.continueBlock += "<a class=\"sr-card sr-hero\" href=\"" + href + "\">";
-        v.continueBlock += "<span class=\"sr-hero-title\">" + escape_html(b.title) + "</span>";
-        if (!b.author.empty()) {
-            v.continueBlock += "<span class=\"sr-hero-author\">" + escape_html(b.author) + "</span>";
-        }
+        // 续读主视觉：眉题「继续阅读」+ 大标题左对齐、箭头贴右，整行可点。
+        v.continueBlock += "<div class=\"home-sec\">"
+                           "<div class=\"h-eyebrow\">" + v.secContinue + "</div></div>";
+        v.continueBlock += "<a class=\"hero\" href=\"" + href + "\">";
+        v.continueBlock += "<table class=\"hero-t\"><tr>";
+        v.continueBlock += "<td class=\"hero-main\">";
+        v.continueBlock += "<span class=\"hero-title\">" + escape_html(b.title) + "</span>";
         if (!meta.empty()) {
-            v.continueBlock += "<span class=\"sr-hero-meta\">" + escape_html(meta) + "</span>";
+            v.continueBlock += "<span class=\"hero-meta\">" + meta + "</span>";
         }
-        v.continueBlock += "<span class=\"sr-hero-cta\">" + v.continueResume + "</span>";
+        v.continueBlock += "</td>";
+        v.continueBlock += "<td class=\"hero-go\">&rarr;</td>";
+        v.continueBlock += "</tr></table>";
         v.continueBlock += "</a>";
     } else {
         v.lastTime = escape_html(std::string(lang::tr("stats.dur.zero")));
-        v.emptyBlock += "<div class=\"sr-card\">";
-        v.emptyBlock += "<div class=\"sr-empty-title\">" + v.emptyTitle + "</div>";
-        v.emptyBlock += "<div class=\"sr-empty-text\">" + v.emptyText + "</div>";
+        v.emptyBlock += "<div class=\"empty\">";
+        v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
+        v.emptyBlock += "<div class=\"empty-text\">" + v.emptyText + "</div>";
         v.emptyBlock += "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a>";
+        v.emptyBlock += "<div class=\"empty-formats\">EPUB &middot; MOBI &middot; AZW3 &middot; "
+                        "PDF &middot; CBZ &middot; TXT &middot; HTML &middot; MD</div>";
         v.emptyBlock += "</div>";
     }
 
-    // 统计条：今日 / 本周 / 总时长 / 书目，一行四列（table 布局，竖向细线分隔）。
-    v.statsBlock += "<table class=\"sr-stats\"><tr>";
-    auto add_stat = [&](const std::string& num, const std::string& label) {
-        v.statsBlock += "<td><div class=\"sr-num\">" + num +
-                        "</div><div class=\"sr-label\">" + label + "</div></td>";
-    };
-    add_stat(v.todayTime, v.labToday);
-    add_stat(v.weekTime, v.labWeek);
-    add_stat(v.totalTime, v.secTime);
-    add_stat(v.bookCount, v.labBooks);
-    v.statsBlock += "</tr></table>";
+    // 统计条：今日 / 本周 / 总时长 / 书目，一行四列（竖向细线分隔）。
+    // 无书目时不渲染一行 0，空状态只留引导。
+    if (!recent.empty()) {
+        v.statsBlock += "<table class=\"sr-stats\"><tr>";
+        bool firstStat = true;
+        auto add_stat = [&](const std::string& num, const std::string& label) {
+            v.statsBlock += std::string("<td") + (firstStat ? " class=\"first\"" : "") + ">"
+                            "<span class=\"stat-num\">" + num +
+                            "</span><span class=\"stat-label\">" + label + "</span></td>";
+            firstStat = false;
+        };
+        add_stat(v.todayTime, v.labToday);
+        add_stat(v.weekTime, v.labWeek);
+        add_stat(v.totalTime, v.secTime);
+        add_stat(v.bookCount, v.labBooks);
+        v.statsBlock += "</tr></table>";
+    }
+
+    // 最近阅读账本：排除已进续读卡的首本，最多 6 行；标题左、元信息右对齐。
+    if (recent.size() > 1) {
+        v.recentBlock += "<div class=\"sec\">" + v.secRecent + "</div>";
+        const size_t n = std::min<size_t>(recent.size(), 7);
+        for (size_t i = 1; i < n; ++i) {
+            const BookStat& b = recent[i];
+            const std::string href = b.path.empty()
+                ? std::string("sr://open")
+                : "sr://open/" + url_encode(b.path);
+            v.recentBlock += std::string("<a class=\"book-row") + (i == 1 ? " first" : "") +
+                             "\" href=\"" + href + "\">";
+            v.recentBlock += "<table class=\"row-t\"><tr>";
+            v.recentBlock += "<td class=\"row-title\">" + escape_html(b.title) + "</td>";
+            v.recentBlock += "<td class=\"row-meta\">" + home_meta_line(b, sd, true) + "</td>";
+            v.recentBlock += "</tr></table>";
+            v.recentBlock += "</a>";
+        }
+    }
 
     return sr_homepage::render(load_homepage_template(), v);
 }
@@ -475,26 +510,32 @@ std::string compose_error_html(int errorKind, const std::string& msg)
     default:
         break;
     }
-    const theme::ThemeTokens& tok = theme::current();
-    const std::string bg     = hex8(tok.window_bg);
-    const std::string fg     = hex8(tok.text_primary);
-    const std::string fg2    = hex8(tok.text_secondary);
-    const std::string accent = hex8(tok.accent);
-    const std::string border = hex8(tok.border);
-    const std::string cardBg = hex4f(tok.content_bg);
 
+    // 与其余 HTML 表面同一套设计口径：变量取 HtmlPanel 注入的 --sr-*，
+    // 基础排版复用 ui_css::base()，错误详情收进等宽下陷块，出口给两个动作。
     std::string html;
     html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
-    html += "body{font-family:sans-serif;background:" + bg + ";color:" + fg + ";margin:0;}";
-    html += ".card{max-width:640px;margin:8vh auto;background:" + cardBg + ";border:1px solid " + border +
-            ";border-radius:10px;padding:32px 40px;}";
-    html += "h1{font-size:22px;color:" + accent + ";margin:0 0 12px;}p{color:" + fg2 + ";line-height:1.7;}";
-    html += "</style></head><body><div class=\"card\">";
-    html += "<h1>&#9888; " + std::string(lang::tr_or(titleKey, titleDef)) + "</h1>";
-    html += std::string("<p>") + lang::tr_or(bodyKey, bodyDef) + "</p>";
-    html += "<p>" + std::string(lang::tr_or("msg.load_failed_detail", "详细信息：")) + "<b>" +
-        escape_html(msg) + "</b></p>";
-    html += "<p>EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</p>";
+    html += ui_css::base();
+    html += "body{margin:0;}"
+           ".err-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}"
+           ".err-detail{background:var(--sr-inset);border-radius:6px;padding:12px 14px;"
+           "font-size:12.5px;color:var(--sr-text);word-break:break-all;margin:16px 0 0;}"
+           ".err-formats{font-size:12px;color:var(--sr-text2);margin-top:18px;"
+           "letter-spacing:0.4px;}"
+           ".err-actions{margin-top:26px;}";
+    html += "</style></head><body><div class=\"err-wrap\">";
+    html += "<div class=\"sr-eyebrow\">" +
+             std::string(lang::tr_or("msg.err_eyebrow", "无法打开")) + "</div>";
+    html += "<div class=\"sr-h1\">" + std::string(lang::tr_or(titleKey, titleDef)) + "</div>";
+    html += "<p class=\"sr-sub\">" + std::string(lang::tr_or(bodyKey, bodyDef)) + "</p>";
+    html += "<div class=\"err-detail\">" + escape_html(msg) + "</div>";
+    html += "<div class=\"err-formats\">EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / "
+            "TXT / HTML / MD</div>";
+    html += "<div class=\"err-actions\">"
+            "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" +
+            std::string(lang::tr_or("msg.err.action_open", "打开其他文件")) + "</a>"
+            "<a class=\"sr-btn\" href=\"sr://home\">" +
+            std::string(lang::tr_or("msg.err.action_home", "返回首页")) + "</a></div>";
     html += "</div></body></html>";
     return html;
 }
@@ -503,24 +544,25 @@ std::string compose_error_html(int errorKind, const std::string& msg)
 // 显示显式提示，不再回退主页伪装成「打开失败/无书」，避免加重空白困惑。
 std::string compose_empty_chapter_html()
 {
-    const theme::ThemeTokens& tok = theme::current();
-    const std::string bg     = hex8(tok.window_bg);
-    const std::string fg     = hex8(tok.text_primary);
-    const std::string fg2    = hex8(tok.text_secondary);
-    const std::string accent = hex8(tok.accent);
-    const std::string border = hex8(tok.border);
-    const std::string cardBg = hex4f(tok.content_bg);
-
     std::string html;
     html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
-    html += "body{font-family:sans-serif;background:" + bg + ";color:" + fg + ";margin:0;}";
-    html += ".card{max-width:640px;margin:8vh auto;background:" + cardBg + ";border:1px solid " + border +
-            ";border-radius:10px;padding:32px 40px;}";
-    html += "h1{font-size:20px;color:" + accent + ";margin:0 0 12px;}p{color:" + fg2 + ";line-height:1.7;}";
-    html += "</style></head><body><div class=\"card\">";
-    html += "<h1>" + std::string(lang::tr_or("chapter.empty.title", "本章无内容")) + "</h1>";
-    html += "<p>" + std::string(lang::tr_or("chapter.empty.text",
-             "该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。")) + "</p>";
+    html += ui_css::base();
+    html += "body{margin:0;}"
+           ".empty-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}"
+           ".empty-actions{margin-top:26px;}";
+    html += "</style></head><body><div class=\"empty-wrap\">";
+    html += "<div class=\"sr-eyebrow\">" +
+             std::string(lang::tr_or("chapter.empty.eyebrow", "空章节")) + "</div>";
+    html += "<div class=\"sr-h1\">" +
+             std::string(lang::tr_or("chapter.empty.title", "本章无内容")) + "</div>";
+    html += "<p class=\"sr-sub\">" + std::string(lang::tr_or("chapter.empty.text",
+             "该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。")) +
+            "</p>";
+    html += "<div class=\"empty-actions\">"
+            "<a class=\"sr-btn\" href=\"sr://prev\">" +
+            std::string(lang::tr_or("chapter.empty.prev", "上一章")) + "</a>"
+            "<a class=\"sr-btn\" href=\"sr://next\">" +
+            std::string(lang::tr_or("chapter.empty.next", "下一章")) + "</a></div>";
     html += "</div></body></html>";
     return html;
 }
@@ -1194,11 +1236,11 @@ std::string about_html_with_links()
     const std::size_t pos = html.find(marker);
     if (pos == std::string::npos) return html;
     const std::string links =
-        "<section><h2>" + esc("about.links") + "</h2><div class=\"kv\">"
+        "<section class=\"sr-links\"><h2>" + esc("about.links") + "</h2>"
         "<a href=\"sr://about/license\">" + esc("about.link.license") + "</a>"
         "<a href=\"sr://about/notice\">"  + esc("about.link.notice")  + "</a>"
         "<a href=\"sr://about/back\">"    + esc("about.back")         + "</a>"
-        "</div></section>";
+        "</section>";
     html.insert(pos, links);
     return html;
 }
@@ -1214,14 +1256,14 @@ void show_about_detail(const std::string& which)
     const std::string html =
         "<!DOCTYPE html><html lang=\"" + std::string(english ? lang::kEnUS : lang::kZhCN)
         + "\"><head><meta charset=\"utf-8\"><style>"
-        "body{background:var(--sr-bg);color:var(--sr-text);font-family:sans-serif;"
-        "line-height:1.8;padding:40px 52px;}"
-        ".wrap{max-width:760px;margin:0 auto;}"
-        "h1{font-size:22px;color:var(--sr-accent);margin-bottom:16px;}"
-        "p{font-size:14px;}"
-        "</style></head><body><div class=\"wrap\">"
-        "<h1>" + title + "</h1><p>" + htmlpanel::escape_html(body) + "</p>"
-        "<p><a href=\"sr://about/back\">" + esc("about.back") + "</a></p>"
+        "body{margin:0;}"
+        ".doc-wrap{max-width:640px;margin:0 auto;padding:40px 24px 56px;}"
+        "p{font-size:14px;line-height:1.8;color:var(--sr-text);white-space:pre-wrap;}"
+        ".doc-actions{margin-top:32px;padding-top:20px;border-top:1px solid var(--sr-border);}"
+        "</style></head><body><div class=\"doc-wrap\">"
+        "<div class=\"sr-h1\">" + title + "</div><p>" + htmlpanel::escape_html(body) + "</p>"
+        "<div class=\"doc-actions\"><a class=\"sr-btn\" href=\"sr://about/back\">"
+        + esc("about.back") + "</a></div>"
         "</div></body></html>";
     g_displayPanel->set_html(html, kDisplayCss);
 }

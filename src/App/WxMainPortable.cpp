@@ -89,6 +89,7 @@ enum {
     IDM_PORT_BOOKINFO = 19017, // HtmlWindow 展示页：书籍特性（工具菜单）
     IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 settings.toml
     IDM_PORT_TABS_TOGGLE = 19019, // S-2：多标签页总开关（标签菜单勾选项，默认关）
+    IDM_PORT_KEYHELP = 19020,     // 帮助菜单：快捷键帮助对话框（原仅偏好设置可达）
     // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
     IDM_RECENT_BASE = 19500,
     IDM_RECENT_MAX  = 19599,
@@ -643,8 +644,9 @@ private:
     }
 
     // 菜单栏构建（初始装配与语言切换重建共用同一函数；文案全部 lang::tr()）。
-    // 方案 B（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 标签。仅重排菜单归属与顺序，
-    // 既有 ID、命令映射与处理器不变；本次 D7 仅新增 5141-5145（阅读 →「排版」二级）。
+    // 静墨 IA（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 帮助。按「对象 → 动作 →
+    // 帮助」归位：书籍信息属文档 → 文件；主题/标签属显示 → 视图；命令面板属工具；
+    // 快捷键帮助与关于 → 帮助。既有 ID 全部保留（加速器与勾选同步零改动）。
     wxMenuBar* build_menu_bar()
     {
         auto* menuFile = new wxMenu();
@@ -652,6 +654,8 @@ private:
         menuFile->Append(IDM_PORT_HOME, tr_wx("menu.file.home"));
         m_recentMenu = new wxMenu();
         menuFile->AppendSubMenu(m_recentMenu, tr_wx("home.section.recent"));
+        menuFile->AppendSeparator();
+        menuFile->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
@@ -698,45 +702,23 @@ private:
         menuReading->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
         menuReading->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
 
-        // 视图：纯显隐四开关（勾选态随 g_cfg 同步）。
+        // 视图：显示开关（4）─ 主题二级（5）─ 标签页二级（4）。
         auto* menuView = new wxMenu();
         menuView->AppendCheckItem(5121, tr_wx("menu.view.toc"));
         menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
-
-        // 工具：查找组 / 画面组 / 统计组（每组 ≤6 项 + 单条分隔线）。
-        auto* menuTools = new wxMenu();
-        menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
-        menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
-        menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
-        menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
-        menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
-        menuTools->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
-
-        auto* menuSettings = new wxMenu();
-        menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
-        menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
-        menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
-        // B5：主题预设 / 语言子菜单（由视图迁入）。
+        // B5：主题预设由设置迁入视图（显示属性归显示菜单）。
+        menuView->AppendSeparator();
         auto* menuTheme = new wxMenu();
         menuTheme->Append(5101, tr_wx("theme.light"));
         menuTheme->Append(5102, tr_wx("theme.sepia"));
         menuTheme->Append(5103, tr_wx("theme.dark"));
         menuTheme->Append(5104, tr_wx("theme.green"));
         menuTheme->Append(5105, tr_wx("theme.contrast"));
-        menuSettings->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
-        auto* menuLang = new wxMenu();
-        menuLang->Append(5111, tr_wx("menu.settings.lang_auto"));
-        menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
-        menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
-        menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
-        // 关于页（HtmlWindow 展示页）：已接线，普通菜单项，不再禁用。
-        menuSettings->AppendSeparator();
-        menuSettings->Append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
-
+        menuView->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
+        // 标签页操作由顶级「标签」收进视图二级（顶级菜单只放稳定分类）。
+        menuView->AppendSeparator();
         auto* menuTabs = new wxMenu();
         menuTabs->Append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
         menuTabs->Append(IDM_PORT_TAB_PREV, tr_wx("menu.tab.prev"));
@@ -744,6 +726,35 @@ private:
         // S-2：多标签页总开关（勾选项，默认关闭 = 单阅读视图）。
         menuTabs->AppendSeparator();
         menuTabs->AppendCheckItem(IDM_PORT_TABS_TOGGLE, tr_wx("menu.tab.enable"));
+        menuView->AppendSubMenu(menuTabs, tr_wx("menu.top.tabs"));
+
+        // 工具：查找组（含命令面板）/ 画面组 / 统计。
+        auto* menuTools = new wxMenu();
+        menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
+        menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
+        menuTools->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
+        menuTools->AppendSeparator();
+        menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
+        menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
+        menuTools->AppendSeparator();
+        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
+
+        // 设置：偏好 / 高级 / 字体 / 语言（主题已迁入视图，关于已迁入帮助）。
+        auto* menuSettings = new wxMenu();
+        menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
+        menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
+        menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
+        auto* menuLang = new wxMenu();
+        menuLang->Append(5111, tr_wx("menu.settings.lang_auto"));
+        menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
+        menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
+        menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
+
+        // 帮助：快捷键帮助（原仅偏好设置可达）/ 关于。
+        auto* menuHelp = new wxMenu();
+        menuHelp->Append(IDM_PORT_KEYHELP, tr_wx("menu.help.shortcuts"));
+        menuHelp->AppendSeparator();
+        menuHelp->Append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
 
         auto* bar = new wxMenuBar();
         bar->Append(menuFile, tr_wx("menu.top.file"));
@@ -751,7 +762,7 @@ private:
         bar->Append(menuView, tr_wx("menu.top.view"));
         bar->Append(menuTools, tr_wx("menu.top.tools"));
         bar->Append(menuSettings, tr_wx("menu.top.settings"));
-        bar->Append(menuTabs, tr_wx("menu.top.tabs"));
+        bar->Append(menuHelp, tr_wx("menu.top.help"));
         return bar;
     }
 
@@ -903,6 +914,7 @@ private:
             case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
             case IDM_PORT_ABOUT:  ui_portable::show_about_page();   return;
+            case IDM_PORT_KEYHELP: ui_portable::show_shortcut_help_dialog(); return;
             case IDM_PORT_BOOKINFO: ui_portable::show_book_info_page(); return;
             case IDM_PORT_TAB_NEXT: CycleTab(+1);                 return;
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
@@ -976,6 +988,7 @@ private:
             case IDM_PORT_FONT:      ui_portable::show_font_dialog();      return;
             case IDM_PORT_STATS:     ui_portable::show_stats_dialog();     return;
             case IDM_PORT_ABOUT:     ui_portable::show_about_page();       return;
+            case IDM_PORT_KEYHELP:   ui_portable::show_shortcut_help_dialog(); return;
             case IDM_PORT_BOOKINFO:  ui_portable::show_book_info_page();   return;
             case IDM_PORT_TAB_NEXT:  CycleTab(+1);                        return;
             case IDM_PORT_TAB_PREV:  CycleTab(-1);                        return;
