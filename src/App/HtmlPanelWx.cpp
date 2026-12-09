@@ -29,6 +29,10 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     Bind(wxEVT_MOUSEWHEEL, &HtmlPanel::on_mouse_wheel, this);
     Bind(wxEVT_LEFT_DOWN, &HtmlPanel::on_left_down, this);
     Bind(wxEVT_LEFT_UP, &HtmlPanel::on_left_up, this);
+    // 悬停：派发 litehtml on_mouse_over，:hover 伪类才有机会生效
+    // （此前无 MOTION 绑定，展示页的 :hover 永远不触发）。
+    Bind(wxEVT_MOTION, &HtmlPanel::on_motion, this);
+    Bind(wxEVT_LEAVE_WINDOW, &HtmlPanel::on_leave_window, this);
 
     vscroll_->Bind(wxEVT_SCROLL_TOP, &HtmlPanel::on_scroll, this);
     vscroll_->Bind(wxEVT_SCROLL_BOTTOM, &HtmlPanel::on_scroll, this);
@@ -111,6 +115,25 @@ void HtmlPanel::on_left_up(wxMouseEvent& event)
     // 核心 hit_test 内部完成 down+up 派发（litehtml 锚点点击链）。
     const wxPoint pt = event.GetPosition();
     core_->hit_test(pt.x, pt.y);
+}
+
+void HtmlPanel::on_motion(wxMouseEvent& event)
+{
+    const wxPoint pt = event.GetPosition();
+    // 样式变化时核心已重绘离屏帧 → 重建位图并落屏。
+    if (core_->mouse_over(pt.x, pt.y)) {
+        rebuild_bitmap();
+        Refresh(false);
+    }
+}
+
+void HtmlPanel::on_leave_window(wxMouseEvent&)
+{
+    // 离开面板：清除 :hover 伪类，避免悬停态残留。
+    if (core_->mouse_leave()) {
+        rebuild_bitmap();
+        Refresh(false);
+    }
 }
 
 void HtmlPanel::on_scroll(wxScrollEvent& event)

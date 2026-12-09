@@ -174,6 +174,7 @@ void poll_test_hooks()
                    << " next_h=" << cont_next_height()
                    << " cont=" << (continuous_active() ? 1 : 0)
                    << " elig=" << (continuous_handoff_eligible() ? 1 : 0)
+                   << " fxl=" << (fxl_continuous_active() ? 1 : 0)
                    << " band=" << (cont_band_active() ? 1 : 0)
                    << " n=" << (g_host.active->book
                        ? static_cast<int>(g_host.active->book->get_spine().size()) : 0)

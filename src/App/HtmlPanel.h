@@ -105,6 +105,11 @@ public:
     // 容器 on_anchor_click → set_link_click_handler 注册的回调。
     // 命中锚点返回 true；同时记录 last_hit_href() 供无头断言。
     bool hit_test(int x, int y);
+    // 鼠标悬停：派发 litehtml on_mouse_over，切换 :hover 伪类。
+    // 返回 true 表示样式发生变化——此时核心已重绘当前帧，调用方需重建位图。
+    bool mouse_over(int x, int y);
+    // 鼠标移出：清除 :hover 伪类。返回 true 表示样式发生变化（同上）。
+    bool mouse_leave();
     void set_link_click_handler(LinkClickHandler handler);
     void set_image_provider(ImageProvider provider);
 
@@ -115,6 +120,8 @@ public:
 
 private:
     struct Impl;
+    // 按当前 HTML/主题/滚动位置重绘一帧到离屏目标（:hover 等状态变化后复用）。
+    bool render_frame();
     std::unique_ptr<Impl> impl_;
     ThemeVars vars_;
     std::string html_;

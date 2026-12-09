@@ -13,6 +13,7 @@
 #include "../Book/Book.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -173,6 +174,56 @@ static void test_link_hit()
                 g_fail == fail_before ? "OK" : "FAIL", view.scroll_y(), view.max_scroll_y());
 }
 
+// :hover 伪类：litehtml 切换伪类后必须真的重绘出悬停态。
+// 回归口径——此前展示页既无 MOTION 派发，样式变化本身也不回吐重绘区，
+// 结果悬停底色改了却看不见（表现为"hover 有时不起作用"）。
+static void test_hover_pseudo_class()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(200, 120);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        ".row{width:120px;height:40px;background:#0000FF;}"
+        ".row:hover{background:#FF0000;}"
+        "</style></head><body><div class='row'>row</div></body></html>";
+    CHECK(view.set_html(html));
+
+    auto px = [&](int x, int y) {
+        const auto& buf = view.rgba();
+        const std::size_t o = (static_cast<std::size_t>(y) * 200 + x) * 4;
+        return std::array<int, 4>{ buf[o], buf[o + 1], buf[o + 2], buf[o + 3] };
+    };
+    // 在帧内找一个蓝底采样点（不依赖具体排版坐标，避免被文字像素抢先命中）。
+    int sx = -1, sy = -1;
+    for (int y = 0; y < 120 && sx < 0; ++y) {
+        for (int x = 0; x < 200; ++x) {
+            const auto c = px(x, y);
+            if (c[2] > 150 && c[0] < 100) { sx = x; sy = y; break; }
+        }
+    }
+    CHECK(sx >= 0);
+    if (sx < 0) { std::printf("[HOVER_PSEUDO] FAIL (no sample point)\n"); return; }
+
+    const auto idle = px(sx, sy);
+    CHECK(idle[2] > 150 && idle[0] < 100);        // 未悬停：蓝底
+
+    CHECK(view.mouse_over(sx, sy));               // 悬停 → 样式变化
+    const auto hot = px(sx, sy);
+    CHECK(hot[0] > 150 && hot[2] < 100);          // 悬停：红底
+
+    CHECK(view.mouse_leave());                    // 移出 → 清除 :hover
+    const auto back = px(sx, sy);
+    CHECK(back[2] > 150 && back[0] < 100);        // 恢复蓝底
+
+    // 重复悬停（同一元素）不应再报样式变化。
+    CHECK(view.mouse_over(sx, sy));
+    CHECK(!view.mouse_over(sx, sy));
+    std::printf("[HOVER_PSEUDO] %s (idle=%d,%d,%d hot=%d,%d,%d at %d,%d)\n",
+                g_fail == fail_before ? "OK" : "FAIL",
+                idle[0], idle[1], idle[2], hot[0], hot[1], hot[2], sx, sy);
+}
+
 static void test_about_page()
 {
     const int fail_before = g_fail;
@@ -300,6 +351,7 @@ int main()
     test_set_html_renders();
     test_theme_variables_change_pixels();
     test_link_hit();
+    test_hover_pseudo_class();
     test_about_page();
     test_book_info_page();
     test_png_export();

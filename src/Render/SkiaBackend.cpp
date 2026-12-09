@@ -133,6 +133,26 @@ bool is_all_zero(const litehtml::border_radiuses& r)
         static_cast<float>(r.bottom_left_y) <= 0.0f;
 }
 
+// 边框盒 + 每角半径 → SkRRect。半径全零时返回 false（调用方走直角路径）。
+// 统一出口：纯色填充 / 各类渐变 / 图片裁剪 / 裁剪栈共用同一套每角半径口径，
+// 避免「背景圆了、渐变却是方角」「图片不裁圆角」这类同页不一致。
+bool make_rrect(const litehtml::position& box, const litehtml::border_radiuses& r, SkRRect& out)
+{
+    if (is_all_zero(r)) return false;
+    const SkRect rc = SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                       static_cast<float>(box.top()),
+                                       static_cast<float>(box.right()),
+                                       static_cast<float>(box.bottom()));
+    SkVector radii[4] = {
+        SkPoint::Make(static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y)),
+        SkPoint::Make(static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y)),
+        SkPoint::Make(static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y)),
+        SkPoint::Make(static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)),
+    };
+    out.setRectRadii(rc, radii);
+    return true;
+}
+
 // 边框样式明暗调整（按亮度因子缩放）
 inline void adjust_side_color(const litehtml::web_color& in, float factor, litehtml::web_color& out)
 {
@@ -770,6 +790,23 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     pixels_dirty_ = true;
 }
 
+namespace {
+// 图片背景裁剪：直角走 clipRect，圆角走 clipRRect（CSS 背景图按 border-radius 裁切）。
+void clip_to_box_radius(SkCanvas* c, const litehtml::background_layer& layer)
+{
+    const litehtml::position& box = layer.border_box;
+    SkRRect rrect;
+    if (!make_rrect(box, layer.border_radius, rrect)) {
+        c->clipRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                     static_cast<float>(box.top()),
+                                     static_cast<float>(box.right()),
+                                     static_cast<float>(box.bottom())));
+        return;
+    }
+    c->clipRRect(rrect, SkClipOp::kIntersect, true);
+}
+} // namespace
+
 void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
                                   const std::uint8_t* rgba, std::size_t /*stride*/,
                                   int img_w_px, int img_h_px) {
@@ -878,7 +915,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
         }
         if (small) {
             c->save();
-            c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));
+            clip_to_box_radius(c, layer);
             SkPaint p;
             p.setAntiAlias(false);
             c->drawImageRect(small.get(),
@@ -903,7 +940,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     if (preScaled) return;
 
     c->save();
-    c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));  // 背景不外溢 border_box
+    clip_to_box_radius(c, layer);   // 背景不外溢 border_box（圆角时按半径裁角）
     SkPaint p;
     p.setAntiAlias(false);
     c->drawImageRect(img.get(), src, dst,
@@ -1028,18 +1065,12 @@ void SkiaRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
     p.setAntiAlias(false);
     SkCanvas* c = canvas();
     if (!c) return;
-    if (is_all_zero(layer.border_radius)) {
+    SkRRect rrect;
+    if (!make_rrect(layer.border_box, layer.border_radius, rrect)) {
         c->drawRect(SkRect::MakeLTRB(bx, by, br, bb), p);
     } else {
-        SkRRect rrect;
-        const litehtml::border_radiuses& r = layer.border_radius;
-        SkVector radii[4] = {
-            SkPoint::Make(static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y)),
-            SkPoint::Make(static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y)),
-            SkPoint::Make(static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y)),
-            SkPoint::Make(static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)),
-        };
-        rrect.setRectRadii(SkRect::MakeLTRB(bx, by, br, bb), radii);
+        // 圆角边缘走抗锯齿：非整数半径在无 AA 时呈锯齿状角点（圆角"看起来不圆"）。
+        p.setAntiAlias(true);
         c->drawRRect(rrect, p);
     }
     pixels_dirty_ = true;   // P2-1：填充改变表面
@@ -1211,22 +1242,13 @@ void SkiaRenderTarget::draw_linear_gradient(
     p.setShader(std::move(shader));
     p.setAntiAlias(true);
     const litehtml::position& box = layer.border_box;
-    const SkRect rc = SkRect::MakeLTRB(static_cast<float>(box.left()),
-                                       static_cast<float>(box.top()),
-                                       static_cast<float>(box.right()),
-                                       static_cast<float>(box.bottom()));
-    if (is_all_zero(layer.border_radius)) {
-        c->drawRect(rc, p);
+    SkRRect rrect;
+    if (!make_rrect(box, layer.border_radius, rrect)) {
+        c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                     static_cast<float>(box.top()),
+                                     static_cast<float>(box.right()),
+                                     static_cast<float>(box.bottom())), p);
     } else {
-        SkRRect rrect;
-        const litehtml::border_radiuses& r = layer.border_radius;
-        SkVector radii[4] = {
-            SkPoint::Make(static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y)),
-            SkPoint::Make(static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y)),
-            SkPoint::Make(static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y)),
-            SkPoint::Make(static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)),
-        };
-        rrect.setRectRadii(rc, radii);
         c->drawRRect(rrect, p);
     }
     pixels_dirty_ = true;   // P2-1：线性渐变绘制改变表面
@@ -1264,10 +1286,17 @@ void SkiaRenderTarget::draw_radial_gradient(
     p.setShader(std::move(shader));
     p.setAntiAlias(true);
     const litehtml::position& box = layer.border_box;
-    c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
-                                 static_cast<float>(box.top()),
-                                 static_cast<float>(box.right()),
-                                 static_cast<float>(box.bottom())), p);
+    // 圆角背景：渐变同样按 border-radius 裁圆角（旧实现恒为方角，
+    // 同一张卡片换渐变后四角突变）。
+    SkRRect rrect;
+    if (!make_rrect(box, layer.border_radius, rrect)) {
+        c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                     static_cast<float>(box.top()),
+                                     static_cast<float>(box.right()),
+                                     static_cast<float>(box.bottom())), p);
+    } else {
+        c->drawRRect(rrect, p);
+    }
     pixels_dirty_ = true;   // P2-1：渐变绘制改变表面
 }
 
@@ -1297,10 +1326,17 @@ void SkiaRenderTarget::draw_conic_gradient(
     p.setShader(std::move(shader));
     p.setAntiAlias(true);
     const litehtml::position& box = layer.border_box;
-    c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
-                                 static_cast<float>(box.top()),
-                                 static_cast<float>(box.right()),
-                                 static_cast<float>(box.bottom())), p);
+    // 圆角背景：渐变同样按 border-radius 裁圆角（旧实现恒为方角，
+    // 同一张卡片换渐变后四角突变）。
+    SkRRect rrect;
+    if (!make_rrect(box, layer.border_radius, rrect)) {
+        c->drawRect(SkRect::MakeLTRB(static_cast<float>(box.left()),
+                                     static_cast<float>(box.top()),
+                                     static_cast<float>(box.right()),
+                                     static_cast<float>(box.bottom())), p);
+    } else {
+        c->drawRRect(rrect, p);
+    }
     pixels_dirty_ = true;   // P2-1：渐变绘制改变表面
 }
 
@@ -1313,17 +1349,10 @@ void SkiaRenderTarget::push_clip(const litehtml::position& pos,
                                        static_cast<float>(pos.top()),
                                        static_cast<float>(pos.right()),
                                        static_cast<float>(pos.bottom()));
-    if (is_all_zero(radius)) {
+    SkRRect rrect;
+    if (!make_rrect(pos, radius, rrect)) {
         c->clipRect(rc);
     } else {
-        SkRRect rrect;
-        SkVector radii[4] = {
-            SkPoint::Make(static_cast<float>(radius.top_left_x), static_cast<float>(radius.top_left_y)),
-            SkPoint::Make(static_cast<float>(radius.top_right_x), static_cast<float>(radius.top_right_y)),
-            SkPoint::Make(static_cast<float>(radius.bottom_right_x), static_cast<float>(radius.bottom_right_y)),
-            SkPoint::Make(static_cast<float>(radius.bottom_left_x), static_cast<float>(radius.bottom_left_y)),
-        };
-        rrect.setRectRadii(rc, radii);
         c->clipRRect(rrect, SkClipOp::kIntersect, true);
     }
 }

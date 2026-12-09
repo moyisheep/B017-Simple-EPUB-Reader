@@ -551,6 +551,56 @@ int main(int argc, char** argv) {
               "skia rounded rect: corner cut (outside arc)");
         check(rt_px(52, 42, 200, 30, 30, 60), "skia rounded rect: inside corner arc filled");
 
+        // 圆角渐变背景：radial / conic 也必须按 border-radius 裁圆角。
+        // 旧实现恒为 drawRect → 同一张卡片从纯色换成渐变后四角突变成方角。
+        {
+            auto rtg = render::create_skia_target(100, 100);
+            rtg->begin(100, 100);
+            rtg->clear_background({ 255, 255, 255, 255 });
+            litehtml::background_layer gl2;
+            gl2.border_box = litehtml::position(10, 10, 80, 80);
+            gl2.border_radius.top_left_x = gl2.border_radius.top_left_y = 20;
+            gl2.border_radius.top_right_x = gl2.border_radius.top_right_y = 20;
+            gl2.border_radius.bottom_right_x = gl2.border_radius.bottom_right_y = 20;
+            gl2.border_radius.bottom_left_x = gl2.border_radius.bottom_left_y = 20;
+            // 渐变整体取黑：黑=被渐变覆盖，白=圆角切掉露出的底色。
+            litehtml::background_layer::radial_gradient rg2;
+            rg2.position = litehtml::pointF(50.0f, 50.0f);
+            rg2.radius = litehtml::pointF(40.0f, 40.0f);
+            rg2.color_points = {
+                { 0.0f, litehtml::web_color(0, 0, 0, 255) },
+                { 1.0f, litehtml::web_color(0, 0, 0, 255) },
+            };
+            rtg->draw_radial_gradient(rg2, gl2);
+            rtg->end();
+            auto gpx = [&](int x, int y) {
+                const std::uint8_t* p = rtg->rgba().data() + (y * 100 + x) * 4;
+                return (int)p[0];
+            };
+            check(gpx(12, 12) > 200, "radial gradient rounded: corner cut (background shows)");
+            check(gpx(50, 50) < 60, "radial gradient rounded: center painted by gradient");
+            check(gpx(28, 12) < 60, "radial gradient rounded: inside corner arc painted");
+
+            auto rtc = render::create_skia_target(100, 100);
+            rtc->begin(100, 100);
+            rtc->clear_background({ 255, 255, 255, 255 });
+            litehtml::background_layer::conic_gradient cg2;
+            cg2.position = litehtml::pointF(50.0f, 50.0f);
+            cg2.angle = 0.0f;
+            cg2.color_points = {
+                { 0.0f, litehtml::web_color(0, 0, 0, 255) },
+                { 1.0f, litehtml::web_color(0, 0, 0, 255) },
+            };
+            rtc->draw_conic_gradient(cg2, gl2);
+            rtc->end();
+            auto cpx = [&](int x, int y) {
+                const std::uint8_t* p = rtc->rgba().data() + (y * 100 + x) * 4;
+                return (int)p[0];
+            };
+            check(cpx(12, 12) > 200, "conic gradient rounded: corner cut (background shows)");
+            check(cpx(50, 50) < 60, "conic gradient rounded: center painted by gradient");
+        }
+
         // A2-6 圆角边框环：四角弧必须连续（旧实现直边偏移留角缺口）。
         // 新表面 100x100，border-radius 12、border 4 黑色，中心透明。
         {

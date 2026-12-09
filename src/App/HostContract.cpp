@@ -61,6 +61,21 @@ std::string fs_parent_u8(const std::string& p) {
 // 空函数，抛 std::bad_function_call（首页空闲反复弹 Unhandled exception 的根因）。
 static const auto g_noop_redraw_box = [](const litehtml::position&) {};
 
+// :hover 伪类切换后的落屏动作。
+// litehtml 在 on_mouse_over 里已经改好了内部样式，但样式变化本身不会通知宿主
+// （纯 background-color 变化既不改布局也不改渲染树，redraw_box 不会被调用），
+// 必须由宿主主动重绘，否则悬停态改了却看不见——表现为"hover 有时不起作用"
+// （只有碰巧发生别的事件触发重绘时才偶然显现）。
+// 同时必须失效基帧与滚动高带缓存：带缓存命中时会直接贴旧位图，跳过整场景绘制。
+static void hover_styles_refresh()
+{
+    if (!g_host.active) return;
+    invalidate_base_frame();
+    g_host.bands[0].valid = false;
+    g_host.bands[1].valid = false;
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+}
+
 // B-P1-3：章节原始 HTML 的 64 位 FNV-1a 指纹（预处理缓存键之一；另以原文比对防碰撞）。
 uint64_t fnv1a64(const std::string& s) {
     uint64_t h = 1469598103934665603ULL;
@@ -105,6 +120,30 @@ bool single_page_geometry_active() {
     if (!g_host.active->book || g_host.active->homeActive) return false;
     if (!g_host.active->book->is_paged() || g_host.active->book->is_fxl()) return false;
     if (reading_comic_spread_active() || reading_fxl_spread_active() ||
+        reading_vertical_active() || reading_flow_spread_active()) return false;
+    return true;
+}
+
+// ============================================================
+// FXL 固定版式书的连续滚动（跨页纵向平铺）
+//
+// 旧实现把 FXL 同时排除在两条连续通道之外：single_page_geometry_active 只认
+// is_paged（图像序列书），continuous_handoff_eligible 显式排除 is_fxl。于是
+// "连续"开关对 FXL 书完全无效——页面按整页 contain 适配视口后 doc_h-vh≈0，
+// 滚轮 dy 被钳回 0（scroll_by_impl 旧注释："其余连续态（FXL 等）沿用本章内钳制
+// 旧行为"），真机表现为"连续滚动不起作用"。
+//
+// 本门控：FXL 书 + Single 布局 + 连续开启 + 无双页/竖排修饰 → 页按页宽缩放，
+// 相邻页纵向平铺，滚轮跨页无缝衔接（复用 reading::cont 章带模型，与页族书同款，
+// 章带坐标统一为文档 px：当前页 [0,cur_h)、下一页 [cur_h,cur_h+next_h)）。
+// ============================================================
+bool fxl_continuous_active() {
+    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
+    if (!continuous_active()) return false;
+    if (!g_host.active->book || g_host.active->homeActive) return false;
+    if (!g_host.active->book->is_fxl()) return false;
+    if (g_host.active->viewPrefs.layout_mode != 0) return false;   // 仅单页布局
+    if (reading_fxl_spread_active() || reading_comic_spread_active() ||
         reading_vertical_active() || reading_flow_spread_active()) return false;
     return true;
 }
@@ -175,7 +214,8 @@ bool continuous_handoff_eligible();
 // 连续页带（页族三页带 + 文本书三章带）统一门控。
 bool cont_band_active() {
     return continuous_active() &&
-           (single_page_geometry_active() || continuous_handoff_eligible());
+           (single_page_geometry_active() || continuous_handoff_eligible() ||
+            fxl_continuous_active());
 }
 // 阶段 2：全书高度索引（仅流式连续阅读）。建表/实测回投/虚拟滚动条共用。
 bool book_metrics_active();
@@ -464,13 +504,22 @@ void render_current_chapter() {
     if (fxlFixed) {
         // F5：按原始版面尺寸等比缩放；F6 双页开启且 fxl_dual 时按半宽槽适配（双页联动）。
         if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
-        // A1：FXL 半宽双槽联动 = 页布局模式派生双页 + fxl_dual 子开关。
-        const bool dual = g_host.active->viewPrefs.two_page_active() && g_host.active->viewPrefs.fxl_dual;
-        const reading::FxlFit fit = reading::compute_fxl_fit(
-            fxlPW, fxlPH, static_cast<float>(w), static_cast<float>(h), dual);
-        g_host.active->zoom = fit.scale;
-        // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
-        g_host.active->offset_x_doc = fit.draw_x / fit.scale;
+        if (fxl_continuous_active()) {
+            // FXL 连续：页宽贴合视口（fit-width）。整页 contain 适配时页高恰好等于
+            // 视口高（doc_h-vh≈0），页内没有任何滚动空间；按页宽缩放后页高于视口，
+            // 才能连续滚过整页并接续下一页（章带坐标统一为文档 px）。
+            g_host.active->zoom = std::clamp(static_cast<float>(w) / fxlPW, 0.05f, 5.0f);
+            g_host.active->offset_x_doc = 0.0f;
+            g_host.active->offset_y_doc = 0.0f;
+        } else {
+            // A1：FXL 半宽双槽联动 = 页布局模式派生双页 + fxl_dual 子开关。
+            const bool dual = g_host.active->viewPrefs.two_page_active() && g_host.active->viewPrefs.fxl_dual;
+            const reading::FxlFit fit = reading::compute_fxl_fit(
+                fxlPW, fxlPH, static_cast<float>(w), static_cast<float>(h), dual);
+            g_host.active->zoom = fit.scale;
+            // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
+            g_host.active->offset_x_doc = fit.draw_x / fit.scale;
+        }
     }
 
     // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
@@ -1567,6 +1616,7 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // L1-b：拖动更新选区；悬停命中（手型光标 / 锚点激活）走 litehtml 既有命中测试。
     g_host.canvas->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
+        bool hover_styles_changed = false;
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
             if (!e.LeftIsDown()) {
@@ -1596,7 +1646,8 @@ wxWindow* create_host(wxWindow* parent) {
                 e.Skip();
                 return;
             }
-            g_host.active->doc->on_mouse_over(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
+            hover_styles_changed =
+                g_host.active->doc->on_mouse_over(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
             // P3：缓存 over_element → a/img 祖先（同元素复用，O(1)），
             // ri_find_target 兜底结果按 (文档, 文档坐标) 缓存，重复点不重跑全树。
             litehtml::element::ptr target;
@@ -1631,9 +1682,19 @@ wxWindow* create_host(wxWindow* parent) {
                 else hover_anchor_el(target, scr);
             }
         }
+        // :hover 样式已变 → 失效基帧/带缓存并整窗重绘，让悬停态真正落屏。
+        if (hover_styles_changed) hover_styles_refresh();
         e.Skip();
     });
-    g_host.canvas->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) { hide_tooltip(); });
+    g_host.canvas->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) {
+        hide_tooltip();
+        // 鼠标移出客户区：清除 :hover 伪类，否则悬停态会一直残留到下次进入。
+        bool changed = false;
+        if (g_host.active->doc) {
+            changed = g_host.active->doc->on_mouse_leave(g_noop_redraw_box);
+        }
+        if (changed) hover_styles_refresh();
+    });
     // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
     g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
         bool js_prevented = false;
@@ -2844,6 +2905,16 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
     g_host.active->cur_spine = new_spine;
     g_host.active->scroll_y = new_scroll;
     g_host.active->verticalScrollX = 0.0f;
+    // FXL 连续：晋升后当前页换人，容器资源基址同步到新页（相对资源解析口径）。
+    // SVG 外链图在排版期已内联为 data URI，此处保证其余相对资源同样正确。
+    if (g_host.active->book && g_host.active->book->is_fxl() && g_host.active->container) {
+        const auto& sv = g_host.active->book->get_spine();
+        if (new_spine >= 0 && new_spine < static_cast<int>(sv.size())) {
+            const std::string base =
+                g_host.active->book->content_base(sv[static_cast<size_t>(new_spine)].href);
+            if (!base.empty()) g_host.active->container->set_resource_base(base);
+        }
+    }
     // 带重锚：虚拟窗口原点随晋升平移（前向 -旧章高 / 后向 +新章高），两槽带在
     // 晋升帧继续命中带内拷贝，不必整场重绘。旧文档已转为邻页文档、指针不变。
     const float shift = delta > 0 ? -old_h : g_host.active->doc_h;
@@ -3315,10 +3386,11 @@ static void scroll_by_impl(int dy, bool light) {
     } else {
         const float vh = viewport_h_doc();
         const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
-        // 连续流式书：到底/到顶自动衔接相邻章（余量携带）；页族书单页口径
-        //（漫画 CBZ/CBR、DjVu、PDF）滚到底/到顶整页推进相邻 spine；其余连续态
-        //（FXL 等）沿用本章内钳制旧行为。
-        if (continuous_handoff_eligible()) {
+        // 连续流式书：到底/到顶自动衔接相邻章（余量携带）；FXL 连续：页带跨页
+        //平铺（同一章带模型，页高按实测 doc_h），滚轮可连续滚过整本书；
+        //页族书单页口径（漫画 CBZ/CBR、DjVu、PDF）滚到底/到顶整页推进相邻 spine；
+        //其余连续态沿用本章内钳制旧行为。
+        if (continuous_handoff_eligible() || fxl_continuous_active()) {
             continuous_scroll(dyDoc);
             return;
         }

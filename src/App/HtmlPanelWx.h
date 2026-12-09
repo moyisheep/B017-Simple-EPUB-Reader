@@ -52,6 +52,8 @@ private:
     void on_mouse_wheel(wxMouseEvent& event);
     void on_left_down(wxMouseEvent& event);
     void on_left_up(wxMouseEvent& event);
+    void on_motion(wxMouseEvent& event);
+    void on_leave_window(wxMouseEvent& event);
     void on_scroll(wxScrollEvent& event);
 
     void sync_scrollbar();

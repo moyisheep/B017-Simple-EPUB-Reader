@@ -362,12 +362,7 @@ bool HtmlDocumentView::set_theme_variables(const ThemeVars& v)
     impl_->content_h = static_cast<int>(impl_->doc->height()) + 8;
     impl_->scroll_y = std::clamp(impl_->scroll_y, 0, max_scroll_y());
 
-    if (!impl_->target->begin(impl_->w, impl_->h)) return false;
-    impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
-    litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
-    impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
-    impl_->target->end();
-    return true;
+    return render_frame();
 }
 
 bool HtmlDocumentView::set_viewport(int width_px, int height_px)
@@ -414,6 +409,45 @@ bool HtmlDocumentView::hit_test(int x, int y)
     return !last_href_.empty();
 }
 
+// :hover 派发：litehtml 在 on_mouse_over 内切换伪类并重算样式，但样式变化本身
+// 不会回吐重绘区（纯背景色变化不改布局/渲染树），故由本类重绘一帧后返回 true，
+// 让调用方（wx 外壳）重建位图。
+bool HtmlDocumentView::mouse_over(int x, int y)
+{
+    if (!impl_->doc) return false;
+    const float doc_x = static_cast<float>(x);
+    const float doc_y = static_cast<float>(y + impl_->scroll_y);
+    const auto no_redraw = [](const litehtml::position&) {};
+
+    if (!impl_->doc->on_mouse_over(doc_x, doc_y, static_cast<float>(x), static_cast<float>(y), no_redraw))
+        return false;
+    render_frame();
+    return true;
+}
+
+// 鼠标移出：清除 :hover 伪类并重绘（否则悬停态残留）。
+bool HtmlDocumentView::mouse_leave()
+{
+    if (!impl_->doc) return false;
+    const auto no_redraw = [](const litehtml::position&) {};
+
+    if (!impl_->doc->on_mouse_leave(no_redraw)) return false;
+    render_frame();
+    return true;
+}
+
+// 按当前 HTML/主题/滚动位置重绘一帧到离屏目标。
+bool HtmlDocumentView::render_frame()
+{
+    if (!impl_->doc) return false;
+    if (!impl_->target->begin(impl_->w, impl_->h)) return false;
+    impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
+    litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
+    impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
+    impl_->target->end();
+    return true;
+}
+
 void HtmlDocumentView::set_link_click_handler(LinkClickHandler handler)
 {
     impl_->link_handler = std::move(handler);
@@ -431,11 +465,7 @@ void HtmlDocumentView::set_scroll_y(int y)
     if (next == impl_->scroll_y) return;
     impl_->scroll_y = next;
     if (!impl_->doc) return;
-    impl_->target->begin(impl_->w, impl_->h);
-    impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
-    litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
-    impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
-    impl_->target->end();
+    render_frame();
 }
 
 int HtmlDocumentView::scroll_y() const   { return impl_->scroll_y; }

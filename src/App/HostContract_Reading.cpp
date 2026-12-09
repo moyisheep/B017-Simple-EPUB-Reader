@@ -282,7 +282,7 @@ litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
     if (!pageBase.empty()) g_host.active->container->set_resource_base(pageBase);
     g_host.active->contNextDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
-        g_host.active->container.get(), litehtml::master_css, std::string());
+        g_host.active->container.get(), litehtml::master_css, build_user_css(single_page_geometry_active()));
     if (g_host.active->contNextDoc) {
         g_host.active->container->sync_private_fonts();
         g_host.active->contNextDoc->render(static_cast<litehtml::pixel_t>(layoutW));
@@ -336,7 +336,7 @@ litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
     if (!pageBase.empty()) g_host.active->container->set_resource_base(pageBase);
     g_host.active->contPrevDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
-        g_host.active->container.get(), litehtml::master_css, std::string());
+        g_host.active->container.get(), litehtml::master_css, build_user_css(single_page_geometry_active()));
     if (g_host.active->contPrevDoc) {
         g_host.active->container->sync_private_fonts();
         g_host.active->contPrevDoc->render(static_cast<litehtml::pixel_t>(layoutW));
@@ -378,7 +378,9 @@ float cont_prev_height() {
 // 上一章虚拟区间 [-prev_h, 0)，屏 y = 虚拟 y - scroll_y，故绘制 y = -prev_h - scroll_y。
 void paint_cont_prev_page(int w, int h) {
     if (!continuous_active() || !g_host.active->target) return;
-    const bool textBand = continuous_handoff_eligible();
+    // FXL 连续与文本书同口径：章带坐标统一为文档 px，绘制经 zoom 变换
+    // （FXL 连续按页宽缩放，zoom≠1，必须走此分支而非直角路径）。
+    const bool textBand = continuous_handoff_eligible() || fxl_continuous_active();
     if (!textBand && !single_page_geometry_active()) return;
     if (g_host.active->scroll_y >= -1.0f) return;
     float prevH = 0.0f;
@@ -410,7 +412,9 @@ void paint_cont_prev_page(int w, int h) {
 // 在既有文档绘制之后叠加"下一页"切片（仅当它已进入视口）。
 void paint_cont_next_page(int w, int h) {
     if (!continuous_active() || !g_host.active->target) return;
-    const bool textBand = continuous_handoff_eligible();
+    // FXL 连续与文本书同口径：章带坐标统一为文档 px，绘制经 zoom 变换
+    // （FXL 连续按页宽缩放，zoom≠1，必须走此分支而非直角路径）。
+    const bool textBand = continuous_handoff_eligible() || fxl_continuous_active();
     if (!textBand && !single_page_geometry_active()) return;
     // 可见性按场景高判定（带缓存整带绘制时 h 为整带逻辑高，需绘出下一章头部，
     // 否则带内跨章区段会缺内容）。
@@ -623,7 +627,7 @@ bool paint_fxl_spread(int w, int h) {
         if (!pageBase.empty()) g_host.active->container->set_resource_base(pageBase);
         g_host.active->fxlDocOther = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
-            g_host.active->container.get(), litehtml::master_css, std::string());
+            g_host.active->container.get(), litehtml::master_css, build_user_css(single_page_geometry_active()));
         if (g_host.active->fxlDocOther) {
             g_host.active->container->sync_private_fonts();
             g_host.active->fxlDocOther->render(static_cast<litehtml::pixel_t>(layoutW));

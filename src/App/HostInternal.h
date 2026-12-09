@@ -682,6 +682,8 @@ float viewport_w_doc();
 float viewport_h_doc();
 bool continuous_active();
 bool single_page_geometry_active();
+// FXL 固定版式书的连续滚动（跨页纵向平铺）：与页族书同一章带模型。
+bool fxl_continuous_active();
 float cont_next_height();
 float cont_prev_height();
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
@@ -1193,10 +1195,10 @@ public:
         render::ScopedClip clip_scope(rt_, clip);
         // N2：书内纯色卡片/段落底色随夜间反转（浅底 → 深底）；透明色原样透传。
         const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
-        rt_->fill_rect(static_cast<float>(layer.border_box.x),
-                       static_cast<float>(layer.border_box.y),
-                       static_cast<float>(layer.border_box.width),
-                       static_cast<float>(layer.border_box.height), c);
+        // 圆角：必须走 draw_solid_fill（按 layer.border_radius 裁圆角）。旧实现用
+        // fill_rect 的纯矩形，书籍内 CSS 的 border-radius 底色一律渲染成方角，
+        // 与同一页里走圆角路径的渐变/图片不一致。
+        rt_->draw_solid_fill(layer, c);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
                               const litehtml::background_layer::linear_gradient& g,
