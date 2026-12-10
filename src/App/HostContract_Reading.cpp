@@ -292,7 +292,7 @@ static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
     if (!a || !a->book || !a->container || spine < 0) return nullptr;
     const auto& sv = a->book->get_spine();
     if (spine >= static_cast<int>(sv.size())) return nullptr;
-    const std::string html = a->book->is_paged()
+    const std::string html = (a->book->is_paged() || a->book->is_fxl())
         ? a->book->get_content(sv[static_cast<size_t>(spine)].href).html
         : prepare_chapter_cached(a->book.get(), spine);
     if (html.empty()) return nullptr;
@@ -357,7 +357,9 @@ static void stream_pool_put(int spine, litehtml::document::ptr doc,
     a->contStream[spine] = std::move(slot);
     ++a->contStreamEpoch;
     // 实测回投：单元高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
-    metrics_record_measurement(spine, height);
+    // 跨页连续（SpreadStack）单元 = 行：spine 与文档高都不对应行单元，
+    // 行高只由 paint_spread_stream / paint_fxl_spread_stream 实测回投。
+    if (!spread_units_active()) metrics_record_measurement(spine, height);
     // 窗口外旧单元释放（只保留锚点附近，内存不随书增长）。
     const int cur = a->cur_spine;
     const int keep = std::max(2, stream_window_radius() + 1);
@@ -633,11 +635,75 @@ static TabState::SpreadPageImage* spread_stream_image(int page) {
     return slot;
 }
 
-// P3 跨页连续绘制：按 visible_range 逐行绘制（单元 = 行，行内 1~2 页按槽宽适配）。
+// P3 跨页连续（FXL）：单元 = 行，行内各页为独立 litehtml 文档。
+// 行几何与漫画行一致（fit-width 槽位 + 封面单页）；文档取窗口池、未就绪同步排版。
+// 设计宽优先取 OPF viewport（get_fxl_page_size）；缺 meta 的 pre-paginated 书
+// 按文档实际排版宽高（container layout_w × doc height）回退取宽高比。
+static bool paint_fxl_spread_stream(int w, int h) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->target || !a->container) return false;
+    float pw = 0.0f, ph = 0.0f;
+    const bool fixed = a->book->get_fxl_page_size(pw, ph) && pw > 0.0f && ph > 0.0f;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (n <= 0 || !book_metrics_active()) return false;
+    const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
+                                             : (reading_prefs_reload(), a->viewPrefs.cover_offset_active());
+    const bool rtl = a->book->is_rtl_spine();
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    a->bookMetrics.visible_range(g, static_cast<double>(h), first, last);
+    if (first < 0 || last < first) return false;
+    a->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    const int units = a->bookMetrics.count();
+    for (int row = first; row <= last && row < units; ++row) {
+        int pages[2] = {-1, -1};
+        const int cnt = reading::spread_row_pages(row, n, coverOff, pages);
+        if (cnt <= 0) continue;
+        litehtml::document* docs[2] = {nullptr, nullptr};
+        float dw[2] = {0.0f, 0.0f};
+        float dh[2] = {0.0f, 0.0f};
+        float aspects[2] = {0.0f, 0.0f};
+        for (int i = 0; i < cnt; ++i) {
+            float hgt = 0.0f;
+            docs[i] = stream_ensure_doc(pages[i], hgt);
+            if (!docs[i] || hgt <= 0.0f) { docs[i] = nullptr; continue; }
+            dw[i] = fixed ? pw
+                          : static_cast<float>(std::max(1, a->container->layout_width()));
+            // 不能用池里的 out_height：当前页池高就是 a->doc_h，已被本函数改写成行高，
+            // 再当文档高用会自引用（行高逐帧收缩）。文档高取自渲染结果本身。
+            dh[i] = fixed ? ph : static_cast<float>(docs[i]->height());
+            if (dh[i] <= 0.0f) { docs[i] = nullptr; continue; }
+            aspects[i] = dw[i] / dh[i];
+        }
+        const auto lay = reading::compute_spread_row(static_cast<float>(w), pages, aspects, cnt, rtl);
+        if (lay.row_h > 0.0f &&
+            std::fabs(lay.row_h - a->bookMetrics.height(row)) > 0.5f)
+            metrics_record_measurement(row, lay.row_h);
+        const float top = static_cast<float>(a->bookMetrics.prefix(row) - g);
+        for (int i = 0; i < cnt; ++i) {
+            const auto& sl = lay.slots[i];
+            if (!docs[i] || sl.w <= 0.0f || sl.h <= 0.0f) continue;
+            const float scale = std::min(sl.w / dw[i], sl.h / dh[i]);
+            if (scale <= 0.0f) continue;
+            const float dx = sl.x + (sl.w - dw[i] * scale) * 0.5f;
+            const float dy = top + sl.y + (sl.h - dh[i] * scale) * 0.5f;
+            a->target->set_transform_scale(scale, scale, 0.0f, 0.0f);
+            // clip 与 draw 的 x/y 同处平移后坐标：litehtml 用 bounds+(x,y) 与 clip 相交裁剔除，
+            // 传文档本地 {0,0,dw,dh} 会把右槽（x 偏移 > 文档宽）整页裁掉。
+            litehtml::position clip{dx / scale, dy / scale, dw[i], dh[i]};
+            ensure_doc_target(docs[i]);
+            docs[i]->draw(0, dx / scale, dy / scale, &clip);
+        }
+    }
+    a->doc_h = static_cast<float>(a->bookMetrics.height(stream_anchor_unit()));
+    return true;
+}
+
 bool paint_spread_stream(int w, int h) {
     TabState* a = g_host.active;
     if (!a || !a->book || !a->target || !g_host.canvas) return false;
     if (!book_metrics_active()) return false;
+    if (a->book->is_fxl()) return paint_fxl_spread_stream(w, h);
     const int n = static_cast<int>(a->book->get_spine().size());
     if (n <= 0) return false;
     const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
@@ -888,7 +954,9 @@ bool paint_fxl_spread(int w, int h) {
         const float dy = s.y + (s.h - dh) * 0.5f;
         // 变换以原点为中心缩放；draw 的 x/y 为文档坐标，除以 scale 换算到槽位偏移。
         g_host.active->target->set_transform_scale(scale, scale, 0.0f, 0.0f);
-        litehtml::position clip{0.0f, 0.0f, pw, ph};
+        // clip 需与 draw 平移同坐标系（litehtml 以 bounds+(x,y) 相交剔除），
+        // 否则右槽整页落在 {0,0,pw,ph} 之外被裁掉。
+        litehtml::position clip{dx / scale, dy / scale, pw, ph};
         ensure_doc_target(d);
         d->draw(0, dx / scale, dy / scale, &clip);
     }
