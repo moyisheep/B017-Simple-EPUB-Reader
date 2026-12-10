@@ -3644,43 +3644,13 @@ void jump_maybe_refine() {
 }
 
 static bool paged_single_handoff(float dyDoc) {
-    if (!g_host.active->book || g_host.active->homeActive) return false;
     if (!continuous_active()) return false;     // 分页口径由 page_delta 处理
-    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
-        reading_vertical_active() || reading_flow_spread_active()) return false;
-    if (!g_host.active->book->is_paged() || g_host.active->book->is_fxl()) return false;
-    const int n = static_cast<int>(g_host.active->book->get_spine().size());
-    const float vh = viewport_h_doc();
-    if (single_page_geometry_active()) {
-        if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return true; }
-        gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
-        continuous_scroll_stream(dyDoc);
-        return true;
-    } else {
-        // 旧口径（布局非 Single）：章内钳制，越界才携带余量推进相邻 spine。
-        const float maxY = std::max(0.0f, g_host.active->doc_h - vh);
-        float overflow = 0.0f;
-        if (dyDoc > 0.0f) {
-            if (g_host.active->scroll_y < maxY - 1.0f) return false;
-            if (g_host.active->cur_spine + 1 >= n) return false;
-            overflow = dyDoc - (maxY - g_host.active->scroll_y);
-            g_host.active->cur_spine++;
-        } else if (dyDoc < 0.0f) {
-            if (g_host.active->scroll_y > 0.5f) return false;
-            if (g_host.active->cur_spine <= 0) return false;
-            overflow = dyDoc - g_host.active->scroll_y;
-            g_host.active->cur_spine--;
-        } else {
-            return false;
-        }
-        g_host.active->verticalScrollX = 0.0f;
-        render_current_chapter();
-        const float vh2 = viewport_h_doc();
-        const float newMax = std::max(0.0f, g_host.active->doc_h - vh2);
-        g_host.active->scroll_y = (dyDoc > 0.0f)
-            ? std::clamp(overflow, 0.0f, newMax)
-            : std::clamp(newMax + overflow, 0.0f, newMax);
-    }
+    // 仅 Single 布局可达：非 Single 的页族书 two_page_active() ⇒ 漫画双页通道，
+    // 已在上方 spread 分支接管（旧「章内钳制+越界携带」分支为不可达死代码）。
+    if (!single_page_geometry_active()) return false;
+    if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return true; }
+    gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
+    continuous_scroll_stream(dyDoc);
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
