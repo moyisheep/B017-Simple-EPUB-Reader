@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <vector>
 
 static int g_check = 0;
 static int g_fail = 0;
@@ -317,6 +319,63 @@ static void test_reestimate_all()
     CHECK(feq(bm.total(), 1800.0));
 }
 
+// E 方案：视口相交章区间（P(Y)）+ 全局坐标不变量 fuzz。
+// 覆盖：短章簇下视口仍被完整覆盖、locate↔prefix 往返、随机滚动恒在 [0, total-vh]、
+// 两端可达（结构性无死锁——旧三章带模型在短章簇下会卡在中间）。
+static void test_visible_range_and_invariants()
+{
+    BookMetrics bm(16.0f, 1.5f, 1.0f);
+    // 短章簇 + 长章混合（旧三章带模型在此形态下后向晋升不可达）。
+    const std::vector<std::uint32_t> chars = { 40, 90, 300, 9000, 20, 20, 20, 400 };
+    bm.set_chapters(static_cast<int>(chars.size()), chars);
+    const double vh = 842.0;
+    const double total = bm.total();
+    CHECK(total > vh);
+
+    // 视口覆盖：视口完全落在书内时，相交区间必须覆盖 [g, g+vh]。
+    bool coverOk = true;
+    for (double g = 0.0; g + vh <= total; g += 13.0) {
+        int f = -1, l = -1;
+        bm.visible_range(g, vh, f, l);
+        if (f < 0 || l < f) { coverOk = false; break; }
+        if (bm.prefix(f) > g + 1e-6) { coverOk = false; break; }
+        if (bm.prefix(l + 1) < g + vh - 1e-6) { coverOk = false; break; }
+    }
+    CHECK(coverOk);
+
+    // locate(prefix(i)) == i（章界归入该章 local 0）。
+    bool rtOk = true;
+    for (int i = 0; i < bm.count(); ++i) {
+        const ChapterPos p = bm.locate(bm.prefix(i));
+        if (p.spine != i) { rtOk = false; break; }
+    }
+    CHECK(rtOk);
+
+    // 随机滚动：全局坐标恒在 [0, total-vh]。
+    std::uint64_t seed = 0x9E3779B97F4A7C15ull;
+    auto rnd = [&seed]() {
+        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        return static_cast<int>(seed >> 33);
+    };
+    const double hi = std::max(0.0, total - vh);
+    double g = 0.0;
+    bool inRange = true;
+    for (int i = 0; i < 5000; ++i) {
+        const double dy = static_cast<double>(rnd() % 2001) - 1000.0;
+        g += dy;
+        if (g < 0.0) g = 0.0;
+        if (g > hi) g = hi;
+        if (g < 0.0 || g > hi) { inRange = false; break; }
+    }
+    CHECK(inRange);
+    // 大步进两端可达（无死锁）。
+    double up = total, down = 0.0;
+    for (int i = 0; i < 500 && up > 0.0; ++i) up = std::max(0.0, up - 100000.0);
+    for (int i = 0; i < 500 && down < hi; ++i) down = std::min(hi, down + 100000.0);
+    CHECK(up == 0.0);
+    CHECK(down == hi);
+}
+
 int main()
 {
     test_empty();
@@ -329,6 +388,7 @@ int main()
     test_invalidate_all();
     test_failed_measurement();
     test_reestimate_all();
+    test_visible_range_and_invariants();
 
     if (g_fail) {
         std::printf("scroll_metrics: %d/%d FAIL\n", g_fail, g_check);

@@ -172,6 +172,25 @@ void BookMetrics::reestimate_all()
     rebuild_prefix();
 }
 
+void BookMetrics::visible_range(double g, double vh, int& first, int& last) const
+{
+    first = -1;
+    last = -1;
+    if (ch_.empty()) return;
+    const double v = vh > 0.0 ? vh : 1.0;
+    const double gg = std::max(0.0, std::min(g, total()));
+    const ChapterPos a = locate(gg);
+    if (a.spine < 0) return;
+    first = a.spine;
+    last = a.spine;
+    const ChapterPos b = locate(gg + v);
+    if (b.spine > first) {
+        // 视口下沿恰好落在章界时不含该章（半开区间）→ 取其前章末尾。
+        last = (b.local <= 0.0) ? b.spine - 1 : b.spine;
+        if (last < first) last = first;
+    }
+}
+
 void BookMetrics::rebuild_prefix()
 {
     prefix_.resize(ch_.size() + 1);

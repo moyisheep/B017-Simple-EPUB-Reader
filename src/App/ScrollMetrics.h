@@ -104,6 +104,11 @@ public:
     // 全部章回 Estimated + 初值估算，prefix 重建。imgEpoch 与 chars 保留。
     void invalidate_all();
 
+    // 视口相交章区间（E 方案 P(Y)）：全局坐标 g、视口高 vh 时与视口 [g, g+vh)
+    // 相交的首末章下标。章界恰好命中时不含其后的章（半开区间）。
+    // 空表或越界时 first=-1。该查询不改表，只读 prefix/locate。
+    void visible_range(double g, double vh, int& first, int& last) const;
+
     // 学习到新实测样本后，用当前 px/字 重估所有未测章（Measured/Failed 保持），
     // 使未读章的估算随已测样本收敛；prefix/total 重建。
     void reestimate_all();

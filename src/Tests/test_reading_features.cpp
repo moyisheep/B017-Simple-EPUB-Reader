@@ -14,7 +14,6 @@
 // 不创建 wxApp / 不依赖 GUI；F18 像素通道走离屏 Skia 后端。
 // ============================================================================
 #include "../Render/ReadingLayout.h"
-#include "../Render/ChapterFlow.h"
 #include "../Render/RenderInterfaces.h"
 #include "../Render/SkiaBackend.h"
 #include "../Render/SkiaMetrics.h"
@@ -1530,64 +1529,6 @@ int main() {
         check(std::fabs(reading::cont::band_max_scroll(1000.0f, 500.0f, 400.0f, true) - 1100.0f) < 0.01f &&
               std::fabs(reading::cont::band_max_scroll(1000.0f, 500.0f, 400.0f, false) - 600.0f) < 0.01f,
               "S3: legacy band_max_scroll keeps its semantics");
-    }
-
-    // ---------------- E：全局坐标模型（ChapterFlow）+ 不变量 fuzz ----------------
-    {
-        using namespace reading::flow;
-        Index ix;
-        // 短章簇 + 长章混合（旧三章带模型在此形态下后向晋升不可达）。
-        ix.height = { 101, 195, 519, 2200, 40, 40, 40, 900 };
-        ix.rebuild();
-        check(ix.offset.size() == ix.height.size() + 1, "E: offset size = height + 1");
-        check(ix.offset[1] - ix.offset[0] == 101, "E: offset is prefix sum");
-        const int64_t total = ix.total();
-        check(total == 101 + 195 + 519 + 2200 + 40 + 40 + 40 + 900, "E: total = sum of heights");
-        const int vh = 842;
-        check(limit(ix, vh) == total - vh, "E: limit = total - vh");
-
-        // 视口覆盖：任意 y 下 visible 必须覆盖 [y, y+vh]。
-        bool coverOk = true;
-        // 仅在视口完全落在书内时要求全覆盖（书末之后无内容可覆盖，属正常）。
-        for (int64_t y = 0; y + vh <= total; y += 37) {
-            const Span sp = visible(ix, y, vh);
-            if (sp.empty()) { coverOk = false; break; }
-            if (ix.offset[static_cast<std::size_t>(sp.first)] > y) { coverOk = false; break; }
-            if (ix.offset[static_cast<std::size_t>(sp.last + 1)] < y + vh) { coverOk = false; break; }
-        }
-        check(coverOk, "E: visible covers viewport for every y");
-
-        // 锚点 ↔ Y 互转（坐标真身 = 锚点）。
-        bool anchorOk = true;
-        for (int64_t y = 0; y <= total; y += 53) {
-            const Anchor a = to_anchor(ix, y);
-            if (!a.valid()) { anchorOk = false; break; }
-            if (to_y(ix, a) != y) { anchorOk = false; break; }
-            if (to_anchor(ix, to_y(ix, a)).seg != a.seg) { anchorOk = false; break; }
-        }
-        check(anchorOk, "E: anchor <-> Y roundtrip");
-
-        // 不变量 fuzz：随机 dy 序列下 Y 恒在 [0, limit]。
-        std::uint64_t seed = 0x9E3779B97F4A7C15ull;
-        auto rnd = [&seed]() {
-            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
-            return static_cast<int>(seed >> 33);
-        };
-        int64_t y = 0;
-        bool inRange = true;
-        for (int i = 0; i < 5000; ++i) {
-            const int64_t dy = static_cast<int64_t>(rnd() % 2001) - 1000;
-            y = scroll_by(ix, y, dy, vh);
-            if (y < 0 || y > limit(ix, vh)) { inRange = false; break; }
-        }
-        check(inRange, "E: fuzz keeps Y within [0, limit]");
-        // 两端可达（结构性无死锁：旧三章带在短章簇下会卡在中间）。
-        int64_t up = total;
-        for (int i = 0; i < 200 && up > 0; ++i) up = scroll_by(ix, up, -100000, vh);
-        check(up == 0, "E: large upward steps reach top");
-        int64_t down = 0;
-        for (int i = 0; i < 200 && down < limit(ix, vh); ++i) down = scroll_by(ix, down, 100000, vh);
-        check(down == limit(ix, vh), "E: large downward steps reach bottom");
     }
 
     if (g_fail != 0) {
