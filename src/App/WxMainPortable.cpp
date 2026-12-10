@@ -799,6 +799,8 @@ private:
         check(5123, g_cfg.displayMenuBar);
         check(5124, g_cfg.displayScrollBar);
         check(IDM_PORT_PAGEMODE, g_cfg.page_mode == 1);
+        // 旧「分页模式」勾选与 5135 同轴：竖排书禁用（同上）。
+        enable(IDM_PORT_PAGEMODE, !ui_portable::reading_vertical_active());
         // F8 自动滚屏 / 漫画 RTL·适宽（g_cfg 持久态）。
         check(IDM_PORT_AUTOSCROLL, g_cfg.autoscroll_px > 0);
         check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.active->autoScroll.manual_paused());
@@ -824,6 +826,9 @@ private:
         check(5126, vp.vertical);
         check(5127, vp.fxl_dual);
         check(5135, vp.continuous);   // 分页设计 B：连续/分页正交轴
+        // 竖排流式书走独立横滚渲染（paint_vertical_reading），连续轴无意义：
+        // 菜单置灰表示明确不支持（方案 A 收尾，文档见 handoff §15）。
+        enable(5135, !ui_portable::reading_vertical_active());
         enable(IDM_PORT_COMIC_RTL, layoutMode == 3);
         enable(IDM_PORT_COMIC_FIT, layoutMode == 3);
         // S-2：多标签页总开关——关闭时标签栏隐藏、标签切换项置灰（关闭标签仍可用：
