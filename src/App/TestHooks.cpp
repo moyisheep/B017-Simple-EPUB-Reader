@@ -186,6 +186,14 @@ void poll_test_hooks()
                    << " prep=" << prep_chapter_count()
                    << " uiL=" << ui_layout_count()
                    << " wkL=" << worker_layout_count()
+                   << " spread=" << (spread_units_active() ? 1 : 0)
+                   << " units=" << (book_metrics_active()
+                       ? g_host.active->bookMetrics.count() : 0)
+                   << " aidx=" << (book_metrics_active() ? stream_anchor_unit() : -1)
+                   << " ah=" << (book_metrics_active()
+                       ? g_host.active->bookMetrics.height(stream_anchor_unit()) : 0.0)
+                   << " cw=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : 0)
+                   << " ch=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 0)
                    << "\n";
             }
         }

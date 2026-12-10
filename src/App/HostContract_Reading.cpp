@@ -257,7 +257,7 @@ double stream_global_y() {
     TabState* a = g_host.active;
     if (!a) return 0.0;
     if (!book_metrics_active()) return static_cast<double>(a->scroll_y);
-    return a->bookMetrics.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
+    return a->bookMetrics.prefix(stream_anchor_unit()) + static_cast<double>(a->scroll_y);
 }
 
 // 只查窗口池（不触发 worker 提交）：绘制路径用，避免在绘制帧提交任务。
@@ -598,6 +598,84 @@ float cont_prev_height() {
 
 // 视口顶越过当前章顶部时，在文档层之前补绘"上一章"底部切片：
 // 上一章虚拟区间 [-prev_h, 0)，屏 y = 虚拟 y - scroll_y，故绘制 y = -prev_h - scroll_y。
+// P3 跨页连续：行内页图像 LRU 解码（key = 页号）。
+static TabState::SpreadPageImage* spread_stream_image(int page) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || page < 0) return nullptr;
+    for (auto& s : a->spreadStreamImages) {
+        if (s.page == page && !s.rgba.empty()) { s.tick = ++a->spreadStreamTick; return &s; }
+    }
+    TabState::SpreadPageImage* slot = nullptr;
+    for (auto& s : a->spreadStreamImages) {
+        if (s.page < 0 || s.rgba.empty()) { slot = &s; break; }
+    }
+    if (!slot) {
+        slot = &a->spreadStreamImages[0];
+        for (auto& s : a->spreadStreamImages) if (s.tick < slot->tick) slot = &s;
+    }
+    slot->page = page;
+    slot->w = slot->h = 0;
+    slot->rgba.clear();
+    const std::string url = "#img=" + std::to_string(page + 1);
+    std::vector<std::uint8_t> bytes = a->book->get_binary("", url);
+    if (!bytes.empty()) {
+        int iw = 0, ih = 0;
+        unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+                                                  &iw, &ih, nullptr, 4);
+        if (px && iw > 0 && ih > 0) {
+            slot->rgba.assign(px, px + static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih) * 4);
+            slot->w = iw;
+            slot->h = ih;
+        }
+        if (px) stbi_image_free(px);
+    }
+    slot->tick = ++a->spreadStreamTick;
+    return slot;
+}
+
+// P3 跨页连续绘制：按 visible_range 逐行绘制（单元 = 行，行内 1~2 页按槽宽适配）。
+bool paint_spread_stream(int w, int h) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->target || !g_host.canvas) return false;
+    if (!book_metrics_active()) return false;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (n <= 0) return false;
+    const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
+                                             : (reading_prefs_reload(), a->viewPrefs.cover_offset_active());
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    a->bookMetrics.visible_range(g, static_cast<double>(h), first, last);
+    if (first < 0 || last < first) return false;
+    a->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    const int units = a->bookMetrics.count();
+    for (int row = first; row <= last && row < units; ++row) {
+        int pages[2] = {-1, -1};
+        const int cnt = reading::spread_row_pages(row, n, coverOff, pages);
+        if (cnt <= 0) continue;
+        float aspects[2] = {0.0f, 0.0f};
+        TabState::SpreadPageImage* imgs[2] = {nullptr, nullptr};
+        for (int i = 0; i < cnt; ++i) {
+            imgs[i] = spread_stream_image(pages[i]);
+            if (imgs[i] && imgs[i]->h > 0)
+                aspects[i] = static_cast<float>(imgs[i]->w) / static_cast<float>(imgs[i]->h);
+        }
+        const auto lay = reading::compute_spread_row(static_cast<float>(w), pages, aspects,
+                                                     cnt, g_cfg.comic_rtl);
+        if (lay.row_h > 0.0f &&
+            std::fabs(lay.row_h - a->bookMetrics.height(row)) > 0.5f)
+            metrics_record_measurement(row, lay.row_h);
+        const float top = static_cast<float>(a->bookMetrics.prefix(row) - g);
+        for (int i = 0; i < cnt; ++i) {
+            const auto& sl = lay.slots[i];
+            if (!imgs[i] || imgs[i]->rgba.empty() || sl.w <= 0.0f || sl.h <= 0.0f) continue;
+            a->target->draw_image_rgba(sl.x, top + sl.y, sl.w, sl.h, imgs[i]->rgba.data(),
+                                       static_cast<std::size_t>(imgs[i]->w) * 4, imgs[i]->h);
+        }
+    }
+    a->doc_h = static_cast<float>(a->bookMetrics.height(stream_anchor_unit()));
+    return true;
+}
+
 bool paint_comic_spread(int w, int h) {
     if (!g_host.active->book || !g_host.active->target || !g_host.canvas) return false;
     const int n = static_cast<int>(g_host.active->book->get_spine().size());

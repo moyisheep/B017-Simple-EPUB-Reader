@@ -116,6 +116,52 @@ int spread_index_for_page(int page, bool cover_offset) {
     return page / 2;
 }
 
+int spread_row_pages(int row_index, int page_count, bool cover_offset, int out_pages[2]) {
+    out_pages[0] = out_pages[1] = -1;
+    if (page_count <= 0 || row_index < 0) return 0;
+    const int first = first_page_of_spread(row_index, cover_offset);
+    if (first < 0 || first >= page_count) return 0;
+    int n = 0;
+    out_pages[n++] = first;
+    // 封面行不与第 1 页配对（second 置为越界值即可）。
+    const int second = (cover_offset && row_index == 0) ? page_count : first + 1;
+    if (second < page_count) out_pages[n++] = second;
+    return n;
+}
+
+SpreadRowLayout compute_spread_row(float view_w, const int pages[2], const float aspects[2],
+                                   int slot_count, bool rtl, float gap) {
+    SpreadRowLayout out;
+    const float margin = std::max(4.0f, gap);
+    const float availW = std::max(1.0f, view_w - 2.0f * margin);
+    const float slotW = (availW - gap) * 0.5f;
+    const int n = std::clamp(slot_count, 0, 2);
+    out.slot_count = n;
+    float drawH[2] = {0.0f, 0.0f};
+    float maxH = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float a = aspects[i];
+        drawH[i] = a > 0.0f ? slotW / a : 0.0f;
+        maxH = std::max(maxH, drawH[i]);
+    }
+    out.row_h = maxH + 2.0f * margin;
+    for (int i = 0; i < n; ++i) {
+        SpreadSlot s;
+        s.page = pages[i];
+        s.primary = (i == 0);
+        const bool known = drawH[i] > 0.0f;
+        s.w = known ? slotW : 0.0f;
+        s.h = drawH[i];
+        // 先读位：LTR 左槽 / RTL 右槽；单页行恒占先读位。
+        const float slotX = rtl ? (i == 0 ? margin + slotW + gap : margin)
+                                : (i == 0 ? margin : margin + slotW + gap);
+        s.x = slotX;
+        s.y = margin + (maxH - drawH[i]) * 0.5f;
+        out.slots[i] = s;
+    }
+    return out;
+}
+
 SpreadLayout compute_spread(int page_count, float view_w, float view_h,
                             float page_aspect, bool cover_offset, bool rtl,
                             bool fit_width, int spread_index, float gap) {
@@ -129,17 +175,10 @@ SpreadLayout compute_spread(int page_count, float view_w, float view_h,
     const float slotW = (availW - gap) * 0.5f;
     const float slotH = availH;
 
-    const int first = first_page_of_spread(out.spread_index, cover_offset);
     // 收集本 spread 的页（最多 2 页）；末页奇数时对侧为 -1 空白。
     // 封面偏移模式下 spread0 仅封面单页（其后才是 (1,2)(3,4)… 配对），不与第 1 页配对。
     int pages[2] = {-1, -1};
-    int n = 0;
-    if (first >= 0 && first < page_count) {
-        pages[n++] = first;
-        const bool coverSpread0 = cover_offset && out.spread_index == 0;
-        const int second = coverSpread0 ? page_count : first + 1;
-        if (second < page_count) pages[n++] = second;
-    }
+    const int n = spread_row_pages(out.spread_index, page_count, cover_offset, pages);
     const bool single = (n == 1);
     out.cover_single = single && cover_offset && out.spread_index == 0;
 

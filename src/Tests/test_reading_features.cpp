@@ -1531,6 +1531,60 @@ int main() {
               "S3: legacy band_max_scroll keeps its semantics");
     }
 
+    // ---------------- P3 跨页连续：行单元几何 ----------------
+    {
+        int pg[2] = {-1, -1};
+        // 封面偏移：第 0 行仅封面；其后 (1,2)(3,4)…；越界行返回 0。
+        check(reading::spread_row_pages(0, 5, true, pg) == 1 && pg[0] == 0 && pg[1] == -1,
+              "P3 cover row0 is single");
+        check(reading::spread_row_pages(1, 5, true, pg) == 2 && pg[0] == 1 && pg[1] == 2,
+              "P3 cover row1 pairs (1,2)");
+        check(reading::spread_row_pages(2, 5, true, pg) == 2 && pg[0] == 3 && pg[1] == 4,
+              "P3 cover row2 pairs (3,4)");
+        check(reading::spread_row_pages(3, 5, true, pg) == 0, "P3 row out of range");
+        // 无封面偏移：(0,1)(2,3)(4,-1)。
+        check(reading::spread_row_pages(0, 5, false, pg) == 2 && pg[0] == 0 && pg[1] == 1,
+              "P3 plain row0 pairs (0,1)");
+        check(reading::spread_row_pages(2, 5, false, pg) == 1 && pg[0] == 4 && pg[1] == -1,
+              "P3 plain last odd row is single");
+        // compute_spread 改用同一配对函数后口径不变。
+        auto lay = reading::compute_spread(5, 800.0f, 600.0f, 0.7f, true, false, false, 1);
+        check(lay.slots.size() == 2 && lay.slots[0].page == 1 && lay.slots[1].page == 2,
+              "P3 compute_spread pairing unchanged");
+
+        const int pages[2] = {1, 2};
+        const float same[2] = {0.7f, 0.7f};
+        const float slotW = (800.0f - 20.0f - 10.0f) * 0.5f;
+        auto row = reading::compute_spread_row(800.0f, pages, same, 2, false);
+        check(row.slot_count == 2, "P3 row slot count");
+        check(std::fabs(row.slots[0].w - slotW) < 0.01f && std::fabs(row.slots[1].w - slotW) < 0.01f,
+              "P3 fit-width fills slot width");
+        check(std::fabs(row.slots[0].h - slotW / 0.7f) < 0.01f, "P3 slot height follows aspect");
+        check(std::fabs(row.row_h - (slotW / 0.7f + 20.0f)) < 0.01f,
+              "P3 row height = tallest slot + margins");
+        check(row.slots[0].x < row.slots[1].x, "P3 LTR primary slot on the left");
+        check(row.slots[0].x + row.slots[0].w <= row.slots[1].x + 0.01f, "P3 slots do not overlap");
+        auto rowR = reading::compute_spread_row(800.0f, pages, same, 2, true);
+        check(rowR.slots[0].x > rowR.slots[1].x, "P3 RTL primary slot on the right");
+
+        const float mixed[2] = {0.7f, 1.4f};
+        auto rowM = reading::compute_spread_row(800.0f, pages, mixed, 2, false);
+        check(rowM.slots[0].h > rowM.slots[1].h, "P3 taller slot by aspect");
+        check(std::fabs(rowM.row_h - (rowM.slots[0].h + 20.0f)) < 0.01f,
+              "P3 row height takes the tallest slot");
+        check(rowM.slots[1].y > rowM.slots[0].y, "P3 shorter slot vertically centred");
+
+        const float unknown[2] = {0.0f, 0.7f};
+        auto rowU = reading::compute_spread_row(800.0f, pages, unknown, 2, false);
+        check(rowU.slots[0].h == 0.0f && rowU.slots[0].w == 0.0f,
+              "P3 unknown aspect contributes nothing");
+        check(std::fabs(rowU.row_h - (rowU.slots[1].h + 20.0f)) < 0.01f,
+              "P3 unknown aspect excluded from row height");
+
+        auto rowS = reading::compute_spread_row(800.0f, pages, same, 1, false);
+        check(rowS.slot_count == 1 && rowS.slots[0].primary, "P3 single-slot row uses primary position");
+    }
+
     if (g_fail != 0) {
         std::printf("[FAIL] test_reading_features: %d/%d check(s) failed\n", g_fail, g_checks);
         return 1;

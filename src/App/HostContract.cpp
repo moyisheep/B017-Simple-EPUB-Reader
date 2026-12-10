@@ -156,7 +156,42 @@ ScrollMode resolve_scroll_mode() {
     if (single_page_geometry_active()) return ScrollMode::PagedStack;
     if (continuous_handoff_eligible()) return ScrollMode::ChapterStream;
     if (fxl_continuous_active()) return ScrollMode::FxlStack;
+    // P3：跨页连续（单元 = 行）。三个跨页谓词与上面三条通道互斥，故此处无需再判书类型。
+    if (reading_comic_spread_active() || reading_fxl_spread_active())
+        return ScrollMode::SpreadStack;
     return ScrollMode::None;
+}
+
+// ============================================================
+// P3 跨页连续：单元 = 行（1~2 个 spine）。其余模式单元 = spine。
+// 锚点行由 cur_spine 反推（单一真源），spreadIndex 只是缓存副本。
+// ============================================================
+static bool spread_cover_offset() {
+    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
+    return g_host.active->viewPrefs.cover_offset_active();
+}
+
+bool spread_units_active() { return resolve_scroll_mode() == ScrollMode::SpreadStack; }
+
+int spread_unit_count() {
+    if (!g_host.active->book) return 0;
+    return reading::spread_count(static_cast<int>(g_host.active->book->get_spine().size()),
+                                 spread_cover_offset());
+}
+
+int spread_unit_of_spine(int spine) {
+    return reading::spread_index_for_page(std::max(0, spine), spread_cover_offset());
+}
+
+int spread_unit_first_spine(int unit) {
+    return reading::first_page_of_spread(unit, spread_cover_offset());
+}
+
+int stream_anchor_unit() {
+    if (!spread_units_active()) return g_host.active->cur_spine;
+    const int cnt = spread_unit_count();
+    if (cnt <= 0) return 0;
+    return std::clamp(spread_unit_of_spine(g_host.active->cur_spine), 0, cnt - 1);
 }
 
 // 把当前页 contain 适配进视口并居中：缩放写回 zoom，水平/垂直居中偏移写回
@@ -913,7 +948,9 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     // E1：F6 漫画/PDF 双页、F18 竖排走专用绘制分支（内部自管变换）；
     // 其余走既有 litehtml 文档绘制链。
     bool e1DocDrawn = false;
-    if (reading_comic_spread_active()) {
+    if (spread_units_active()) {
+        e1DocDrawn = paint_spread_stream(w, h);
+    } else if (reading_comic_spread_active()) {
         e1DocDrawn = paint_comic_spread(w, h);
     } else if (reading_fxl_spread_active()) {
         e1DocDrawn = paint_fxl_spread(w, h);
@@ -1782,6 +1819,13 @@ wxWindow* create_host(wxWindow* parent) {
     auto on_wheel = [](wxMouseEvent& e) {
         hide_tooltip();
         autoscroll_note_interaction();   // F8：滚轮交互临时暂停
+        if (spread_units_active()) {
+            const int rot = e.GetWheelRotation();
+            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
+            if (rot == 0) step = 80;
+            scroll_by(step);
+            return;
+        }
         if (reading_comic_spread_active()) {
             spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
             return;
@@ -2991,14 +3035,20 @@ static void metrics_save_throttled() {
 }
 
 static void book_metrics_rebuild_table() {
-    const int n = static_cast<int>(g_host.active->bookMetricChars.size());
+    const bool spread = spread_units_active();
+    const int n = spread ? spread_unit_count()
+                         : static_cast<int>(g_host.active->bookMetricChars.size());
     g_host.active->bookMetrics = scrollmetrics::BookMetrics(
         static_cast<float>(std::max(8, g_cfg.font_size)),
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, g_host.active->bookMetricChars);
     if (resolve_scroll_mode() != ScrollMode::ChapterStream) {
-        const float seed = g_host.active->doc_h > 0.0f ? g_host.active->doc_h
-                                                       : viewport_h_doc();
+        // 跨页行高按视口 DIP 计（行几何不做 zoom 变换），兜底取画布高。
+        const float canvasH = g_host.canvas
+            ? static_cast<float>(g_host.canvas->GetClientSize().y) : 0.0f;
+        const float seed = spread ? canvasH
+                                  : (g_host.active->doc_h > 0.0f ? g_host.active->doc_h
+                                                                 : viewport_h_doc());
         g_host.active->bookMetrics.set_fallback_height(std::max(1.0f, seed));
     }
 }
@@ -3031,12 +3081,20 @@ static void ensure_book_metrics() {
         return;
     }
     if (!reading::cont::mode_continuous(resolve_scroll_mode())) return;
-    const int n = static_cast<int>(g_host.active->book->get_spine().size());
-    const int layoutW = g_host.active->container ? g_host.active->container->layout_width() : 0;
+    const bool spread = spread_units_active();
+    const int n = spread ? spread_unit_count()
+                         : static_cast<int>(g_host.active->book->get_spine().size());
+    // 跨页行高取决于视口宽（槽宽适配），故键用画布宽而非版心宽。
+    const int layoutW = spread
+        ? (g_host.canvas ? g_host.canvas->GetClientSize().x : 0)
+        : (g_host.active->container ? g_host.active->container->layout_width() : 0);
     const bool sameBook = g_host.active->bookMetricsBook == g_host.active->book.get();
-    if (!sameBook || static_cast<int>(g_host.active->bookMetricChars.size()) != n) {
+    const bool charsMismatch = !spread &&
+        static_cast<int>(g_host.active->bookMetricChars.size()) != n;
+    if (!sameBook || charsMismatch) {
         // 字符表缺失（异常路径）：用 0 建表，实测仍可逐章修正。
-        if (!sameBook || g_host.active->bookMetricChars.size() != static_cast<size_t>(n))
+        if (!spread && (!sameBook ||
+            g_host.active->bookMetricChars.size() != static_cast<size_t>(n)))
             g_host.active->bookMetricChars.assign(static_cast<size_t>(n), 0u);
         book_metrics_rebuild_table();
         g_host.active->bookMetricsBook = g_host.active->book.get();
@@ -3061,18 +3119,22 @@ void metrics_record_measurement(int spine, float h) {
     if (!book_metrics_active() || !std::isfinite(h) || h <= 0.0f) return;
     if (spine < 0 || spine >= g_host.active->bookMetrics.count()) return;
     scrollmetrics::Anchor a;
-    a.spine = std::clamp(g_host.active->cur_spine, 0, std::max(0, g_host.active->bookMetrics.count() - 1));
+    const int anchorUnit = stream_anchor_unit();
+    a.spine = std::clamp(anchorUnit, 0, std::max(0, g_host.active->bookMetrics.count() - 1));
     a.local = g_host.active->scroll_y;
     a.global = g_host.active->bookMetrics.prefix(a.spine) + a.local;
     g_host.active->bookMetrics.apply_measurement(spine, h, a);
     g_host.active->bookMetrics.reestimate_all();
-    if (spine == g_host.active->cur_spine)
+    if (spine == anchorUnit)
         g_host.active->scroll_y = static_cast<float>(std::max(0.0, a.local));
     metrics_save_throttled();
 }
 
 static void metrics_measure_current() {
     if (!g_host.active->book || g_host.active->homeActive || g_host.active->doc_h <= 0.0f) return;
+    // 跨页连续：表单元 = 行，cur_spine 是行首页号，doc_h 也不一定是该行高；
+    // 行高只由 paint_spread_stream 按解码宽高实测回投，此处记会写错行。
+    if (spread_units_active()) return;
     ensure_book_metrics();
     if (!book_metrics_active()) return;
     metrics_record_measurement(g_host.active->cur_spine, g_host.active->doc_h);
@@ -3156,6 +3218,24 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
 // render_current_chapter（唯一允许在拖拽释放/远跳时排版的位置）。
 static void jump_to_global_impl(double g, bool refining) {
     if (!book_metrics_active() || !std::isfinite(g)) return;
+    if (spread_units_active()) {
+        TabState* a = g_host.active;
+        const float vh = g_host.canvas
+            ? static_cast<float>(g_host.canvas->GetClientSize().y) : viewport_h_doc();
+        const double maxG = std::max(0.0, a->bookMetrics.total() - static_cast<double>(vh));
+        const double gg = std::clamp(g, 0.0, maxG);
+        const scrollmetrics::ChapterPos pos = a->bookMetrics.locate(gg);
+        if (pos.spine < 0) return;
+        const int unit = std::clamp(pos.spine, 0, std::max(0, a->bookMetrics.count() - 1));
+        a->spreadIndex = unit;
+        const int first = spread_unit_first_spine(unit);
+        if (first >= 0) a->cur_spine = first;
+        a->scroll_y = static_cast<float>(std::max(0.0, gg - a->bookMetrics.prefix(unit)));
+        a->doc_h = static_cast<float>(a->bookMetrics.height(unit));
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        sync_nav();
+        return;
+    }
     if (!refining) {
         g_plJumpDesired = g;
         g_plJumpAttempts = 0;
@@ -3509,6 +3589,41 @@ float continuous_max_y() {
 // stream_apply_pending 继续推进——绝不把 scroll 夹死（旧三章带的后向晋升
 // 守卫 s + vh <= cur_h 在短章簇下永远不成立，是向上滚动永久卡死的根因）。
 // ============================================================
+// P3 跨页连续滚动：锚点 (行, 行内偏移)，g = prefix(行) + scroll_y。
+// 行几何是视口 DIP（不做 zoom 变换），故视口高取画布高、dy 直接按 DIP 计。
+void spread_scroll_stream(float dy) {
+    TabState* a = g_host.active;
+    if (!a || !a->book) return;
+    ensure_book_metrics();
+    if (!book_metrics_active()) return;
+    scrollmetrics::BookMetrics& bm = a->bookMetrics;
+    const int units = bm.count();
+    if (units <= 0) return;
+    const float vh = g_host.canvas
+        ? static_cast<float>(g_host.canvas->GetClientSize().y) : viewport_h_doc();
+    const double maxG = std::max(0.0, bm.total() - static_cast<double>(vh));
+    const int unit = std::clamp(stream_anchor_unit(), 0, units - 1);
+    const double g = bm.prefix(unit) + static_cast<double>(a->scroll_y);
+    const double g2 = std::clamp(g + static_cast<double>(dy), 0.0, maxG);
+    const scrollmetrics::ChapterPos pos = bm.locate(g2);
+    if (pos.spine < 0) return;
+    const int target = std::clamp(pos.spine, 0, units - 1);
+    a->spreadIndex = target;
+    const int first = spread_unit_first_spine(target);
+    if (first >= 0) {
+        const int n = static_cast<int>(a->book->get_spine().size());
+        a->cur_spine = std::clamp(first, 0, std::max(0, n - 1));
+    }
+    a->scroll_y = static_cast<float>(std::max(0.0, g2 - bm.prefix(target)));
+    a->doc_h = static_cast<float>(bm.height(target));
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = a->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
+    }
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
 void continuous_scroll_stream(float dyDoc) {
     TabState* a = g_host.active;
     if (!a || !a->book) return;
@@ -3590,6 +3705,10 @@ static void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
     if (dy != 0) g_host.lastBandDir = dy > 0 ? 1 : -1;
     scroll_prefetch_schedule();   // 每次滚动入口重排：静置 180ms 后才空闲预渲染
+    if (spread_units_active()) {   // P3：跨页连续按全局坐标推进（单元 = 行）
+        spread_scroll_stream(static_cast<float>(dy));
+        return;
+    }
     if (g_plCurrentPending && !g_host.active->doc) {
         // 首章在途且尚无文档：忽略滚轮输入，避免在占位高度上漂移；采纳后恢复。
         // 已有文档时不再吞输入——旧文档上滚动无副作用，采纳会按提交时的比例/锚点

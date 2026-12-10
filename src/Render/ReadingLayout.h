@@ -111,6 +111,23 @@ SpreadLayout compute_spread(int page_count, float view_w, float view_h,
                             bool fit_width, int spread_index,
                             float gap = 10.0f);
 
+// ---- P3 跨页连续：行单元（连续滚动把一行两页当作一个单元）----
+// 行成员（0 基页号；out_pages[1] = -1 表示空槽）。封面偏移时第 0 行仅封面，
+// 末页奇数时对侧为空。返回成员数（0/1/2）。compute_spread 复用同一配对规则。
+int spread_row_pages(int row_index, int page_count, bool cover_offset, int out_pages[2]);
+
+// 连续行矩形：两槽按槽宽适配（fit-width，不做 contain——contain 会让每行高等于
+// 视口高，连续滚动即失去意义），行高 = max(槽内绘制高) + 2*margin。
+// aspects[i] 对应第 i 个成员（0 = 先读位）；aspect <= 0 表示未知，该槽不占高度。
+// 槽的 y 相对行顶；行在全局坐标中的位置由调用方按 prefix(row) - g 决定。
+struct SpreadRowLayout {
+    SpreadSlot slots[2];
+    int slot_count = 0;
+    float row_h = 0.0f;
+};
+SpreadRowLayout compute_spread_row(float view_w, const int pages[2], const float aspects[2],
+                                   int slot_count, bool rtl, float gap = 10.0f);
+
 // ------------------------------------------------------------
 // F18 竖排排版（vertical-rl 语义：列从右向左，列内自上而下）
 //
@@ -423,7 +440,8 @@ enum class ScrollMode {
     None,          // 非连续：滚动被当前章/页高钳制（章内口径）
     PagedStack,    // 页族书连续：每 spine 一页，页按页高平铺（跨页窗口）
     ChapterStream, // 流式文本连续：三章带坐标搬运（跨章窗口）
-    FxlStack       // FXL 固定版式连续：页按 fit-width 平铺（跨页窗口）
+    FxlStack,      // FXL 固定版式连续：页按 fit-width 平铺（跨页窗口）
+    SpreadStack    // P3 跨页连续：单元 = 行（1~2 个 spine），行按槽宽适配纵向平铺
 };
 
 inline bool mode_continuous(ScrollMode m) { return m != ScrollMode::None; }
