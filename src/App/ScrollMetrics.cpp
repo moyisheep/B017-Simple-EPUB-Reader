@@ -46,7 +46,7 @@ void BookMetrics::set_chapters(int count, const std::vector<std::uint32_t>& char
         ChapterMetric& c = ch_[static_cast<std::size_t>(i)];
         c.spine = i;
         c.chars = (static_cast<std::size_t>(i) < chars.size()) ? chars[static_cast<std::size_t>(i)] : 0u;
-        c.height = std::max(minLine_, static_cast<float>(c.chars) * base_px_per_char());
+        c.height = estimate_for(c.chars);
         c.state = MeasureState::Estimated;
         c.estErr = 1.0f;
     }
@@ -92,11 +92,22 @@ ChapterPos BookMetrics::locate(double g) const
     return ChapterPos{idx, local};
 }
 
+void BookMetrics::set_fallback_height(float h)
+{
+    fallback_ = (h > 0.0f && std::isfinite(h)) ? h : 0.0f;
+}
+
+float BookMetrics::estimate_for(std::uint32_t chars) const
+{
+    if (chars == 0u && fallback_ > 0.0f) return std::max(minLine_, fallback_);
+    return std::max(minLine_, static_cast<float>(chars) * px_per_char());
+}
+
 float BookMetrics::estimate(int i) const
 {
     if (i < 0 || i >= count()) return 0.0f;
     const ChapterMetric& c = ch_[static_cast<std::size_t>(i)];
-    return std::max(minLine_, static_cast<float>(c.chars) * px_per_char());
+    return estimate_for(c.chars);
 }
 
 void BookMetrics::set_measured(int i, float h)
@@ -155,7 +166,7 @@ void BookMetrics::invalidate_all()
     measured_chars_ = 0.0;
 
     for (ChapterMetric& c : ch_) {
-        c.height = std::max(minLine_, static_cast<float>(c.chars) * base_px_per_char());
+        c.height = estimate_for(c.chars);
         c.state = MeasureState::Estimated;
         c.estErr = 1.0f;
     }
@@ -166,7 +177,7 @@ void BookMetrics::reestimate_all()
 {
     for (ChapterMetric& c : ch_) {
         if (c.state != MeasureState::Estimated) continue;
-        c.height = std::max(minLine_, static_cast<float>(c.chars) * px_per_char());
+        c.height = estimate_for(c.chars);
         c.estErr = 1.0f;
     }
     rebuild_prefix();

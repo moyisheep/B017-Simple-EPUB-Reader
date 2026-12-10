@@ -249,7 +249,7 @@ void spread_nav(int delta) {
 // ============================================================
 
 bool stream_scroll_active() {
-    return resolve_scroll_mode() == ScrollMode::ChapterStream;
+    return reading::cont::mode_continuous(resolve_scroll_mode());
 }
 
 // 锚点派生的全局坐标（视口顶）。无高度索引时退化为章内偏移。
@@ -282,7 +282,38 @@ bool stream_pool_holds(const void* doc) {
     return false;
 }
 
-// 取窗口章文档：命中池直接返回；未就绪向 worker 申请预排版（UI 线程不排版）。
+static void stream_pool_put(int spine, litehtml::document::ptr doc,
+                            std::shared_ptr<PortableContainer> container, float height);
+
+// 页族/FXL 单元按需同步排版（口径与旧页带一致：页族原始 HTML，文本走预处理）。
+static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
+    out_height = 0.0f;
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->container || spine < 0) return nullptr;
+    const auto& sv = a->book->get_spine();
+    if (spine >= static_cast<int>(sv.size())) return nullptr;
+    const std::string html = a->book->is_paged()
+        ? a->book->get_content(sv[static_cast<size_t>(spine)].href).html
+        : prepare_chapter_cached(a->book.get(), spine);
+    if (html.empty()) return nullptr;
+    const int layoutW = a->container->layout_width();
+    const std::string prevBase = a->container->resource_base();
+    const std::string pageBase = a->book->content_base(sv[static_cast<size_t>(spine)].href);
+    if (!pageBase.empty()) a->container->set_resource_base(pageBase);
+    litehtml::document::ptr doc = litehtml::document::createFromString(
+        { html.c_str(), litehtml::encoding::utf_8 },
+        a->container.get(), litehtml::master_css,
+        build_user_css(single_page_geometry_active()));
+    if (doc) {
+        a->container->sync_private_fonts();
+        doc->render(static_cast<litehtml::pixel_t>(layoutW));
+        out_height = static_cast<float>(doc->height());
+    }
+    if (!pageBase.empty()) a->container->set_resource_base(prevBase);
+    return doc;
+}
+
+// 取窗口单元文档：命中池直接返回；未就绪按模式获取（文本→worker，页族/FXL→同步）。
 litehtml::document* stream_ensure_doc(int spine, float& out_height) {
     litehtml::document* d = stream_pool_doc(spine, out_height);
     if (d) return d;
@@ -290,14 +321,22 @@ litehtml::document* stream_ensure_doc(int spine, float& out_height) {
     if (!a || !a->book) return nullptr;
     const int n = static_cast<int>(a->book->get_spine().size());
     if (spine < 0 || spine >= n) return nullptr;
-    // 流式书邻章必须走 worker（UI 线程禁止同步排版）。
-    prelayout_submit_spine(spine, false);
-    return nullptr;
+    if (resolve_scroll_mode() == ScrollMode::ChapterStream) {
+        // 流式文本邻章必须走 worker（UI 线程禁止同步排版）。
+        prelayout_submit_spine(spine, false);
+        return nullptr;
+    }
+    float h = 0.0f;
+    litehtml::document::ptr doc = sync_layout_unit(spine, h);
+    if (!doc || h <= 0.0f) return nullptr;
+    stream_pool_put(spine, std::move(doc), nullptr, h);
+    return stream_pool_doc(spine, out_height);
 }
 
-// 装入窗口章文档（worker 回投时调用）。container 随文档保活。
-void stream_install_doc(int spine, litehtml::document::ptr doc,
-                        std::shared_ptr<PortableContainer> container, float height) {
+// 装入窗口单元文档（worker 回投 / 同步排版共用）。container 随文档保活；
+// 同步排版的文档建在 tab 级容器上，container 传空即可。
+static void stream_pool_put(int spine, litehtml::document::ptr doc,
+                            std::shared_ptr<PortableContainer> container, float height) {
     TabState* a = g_host.active;
     if (!doc || !a || !a->book) return;
     ContStreamDoc slot;
@@ -308,15 +347,20 @@ void stream_install_doc(int spine, litehtml::document::ptr doc,
     slot.book = a->book.get();
     a->contStream[spine] = std::move(slot);
     ++a->contStreamEpoch;
-    // 实测回投：章高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
+    // 实测回投：单元高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
     metrics_record_measurement(spine, height);
-    // 窗口外旧章释放（只保留锚点附近，内存不随书增长；保留半径随视口跨章数自适应）。
+    // 窗口外旧单元释放（只保留锚点附近，内存不随书增长）。
     const int cur = a->cur_spine;
     const int keep = std::max(2, stream_window_radius() + 1);
     for (auto it = a->contStream.begin(); it != a->contStream.end(); ) {
         if (std::abs(it->first - cur) > keep) it = a->contStream.erase(it);
         else ++it;
     }
+}
+
+void stream_install_doc(int spine, litehtml::document::ptr doc,
+                        std::shared_ptr<PortableContainer> container, float height) {
+    stream_pool_put(spine, std::move(doc), std::move(container), height);
 }
 
 // 需要的窗口半径：按高度索引估算视口跨越的章数（短章簇 → 半径自动变大）。
@@ -335,6 +379,9 @@ void stream_request_window() {
     TabState* a = g_host.active;
     if (!a || !a->book) return;
     if (!stream_scroll_active()) return;
+    // 页族/FXL 单元走按需同步排版（stream_ensure_doc），此处不急切请求，
+    // 避免滚动帧内同步排版抖动。
+    if (resolve_scroll_mode() != ScrollMode::ChapterStream) return;
     const int n = static_cast<int>(a->book->get_spine().size());
     const int cur = a->cur_spine;
     const int r = stream_window_radius();

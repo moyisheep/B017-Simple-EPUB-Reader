@@ -376,6 +376,27 @@ static void test_visible_range_and_invariants()
     CHECK(down == hi);
 }
 
+
+// 非文本单元（页族/FXL）兜底高度：chars==0 的章按 fallback 估算，
+// 实测回投后 prefix/total 收敛到真实页高。
+static void test_fallback_height_for_non_text_units()
+{
+    scrollmetrics::BookMetrics bm;
+    bm.set_chapters(3, std::vector<std::uint32_t>{0u, 0u, 0u});
+    bm.set_fallback_height(1200.0f);
+    CHECK(bm.height(0) < 10.0f);                 // 建表快照仍是 minLine（不主动改表）
+    CHECK(bm.estimate(0) >= 1200.0f);            // 查询走兜底
+    bm.reestimate_all();
+    CHECK(bm.height(1) >= 1200.0f);
+    CHECK(bm.prefix(2) >= 2400.0);
+    bm.set_measured(1, 900.0f);
+    CHECK(bm.height(1) == 900.0f);
+    CHECK(bm.prefix(2) >= 2100.0);
+    int first = -1, last = -1;
+    bm.visible_range(0.0, 1500.0, first, last);
+    CHECK(first == 0 && last >= 1);             // 兜底高度下视口可跨多单元
+}
+
 int main()
 {
     test_empty();
@@ -389,6 +410,7 @@ int main()
     test_failed_measurement();
     test_reestimate_all();
     test_visible_range_and_invariants();
+    test_fallback_height_for_non_text_units();
 
     if (g_fail) {
         std::printf("scroll_metrics: %d/%d FAIL\n", g_fail, g_check);

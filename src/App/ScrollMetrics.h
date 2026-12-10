@@ -65,6 +65,10 @@ public:
     // 全部章按初值估算，实测样本清零。
     void set_chapters(int count, const std::vector<std::uint32_t>& chars);
 
+    // 非文本单元（页族/FXL 页）的高度兜底：chars==0 的章按此高度估算，
+    // 避免「无字符数 → 估算成一行」把未测页压成极矮单元。
+    void set_fallback_height(float h);
+
     int count() const { return static_cast<int>(ch_.size()); }
 
     // 全书总高 = prefix[n]（空表 0）。
@@ -116,6 +120,7 @@ public:
 private:
     float base_px_per_char() const;
     float px_per_char() const;
+    float estimate_for(std::uint32_t chars) const;
     void rebuild_prefix();
 
     std::vector<ChapterMetric> ch_;
@@ -123,6 +128,7 @@ private:
     float fontSize_ = 16.0f;
     float lineHeight_ = 1.5f;
     float minLine_ = 1.0f;
+    float fallback_ = 0.0f;         // 非文本单元兜底高度（0 = 不启用）
     double measured_h_ = 0.0;      // 已测且 chars>0 章的高度和
     double measured_chars_ = 0.0;  // 对应字符数和
 };

@@ -2654,7 +2654,7 @@ bool paged_text_prefetch_active() {
 bool book_metrics_active() {
     return g_host.active->bookMetricsReady && g_host.active->book &&
            g_host.active->bookMetricsBook == g_host.active->book.get() &&
-           continuous_active() && continuous_handoff_eligible();
+           continuous_active() && reading::cont::mode_continuous(resolve_scroll_mode());
 }
 
 static bool book_metrics_key_current(int layoutW) {
@@ -2752,6 +2752,7 @@ static std::string metrics_file_path(Book* b, int layoutW) {
 }
 
 static void metrics_try_load(int layoutW) {
+    if (resolve_scroll_mode() != ScrollMode::ChapterStream) return;
     if (!g_host.active->book || !g_host.active->bookMetricsReady) return;
     const std::string path = metrics_file_path(g_host.active->book.get(), layoutW);
     if (g_host.active->bookMetricsLoadedFile == path) return;
@@ -2783,6 +2784,10 @@ static void metrics_try_load(int layoutW) {
 }
 
 void metrics_save_now() {
+    // 落盘按书类型而非当前滚动模式：退出时若活动书已切到页族/FXL，
+    // 文本高度表仍须保存（只禁写非文本书，避免与文本表串味）。
+    if (!g_host.active->book || g_host.active->book->is_paged() ||
+        g_host.active->book->is_fxl()) return;
     if (!g_host.active->bookMetricsReady || !g_host.active->book ||
         g_host.active->bookMetricsBook != g_host.active->book.get() ||
         g_host.active->bookMetrics.count() <= 0) return;
@@ -2834,6 +2839,11 @@ static void book_metrics_rebuild_table() {
         static_cast<float>(std::max(8, g_cfg.font_size)),
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, g_host.active->bookMetricChars);
+    if (resolve_scroll_mode() != ScrollMode::ChapterStream) {
+        const float seed = g_host.active->doc_h > 0.0f ? g_host.active->doc_h
+                                                       : viewport_h_doc();
+        g_host.active->bookMetrics.set_fallback_height(std::max(1.0f, seed));
+    }
 }
 
 // 开书后台统计完字符数后登记；ensure_book_metrics 在首次渲染时按当前排版参数建表。
@@ -2863,7 +2873,7 @@ static void ensure_book_metrics() {
         g_host.active->bookMetricsReady = false;
         return;
     }
-    if (!continuous_handoff_eligible()) return;
+    if (!reading::cont::mode_continuous(resolve_scroll_mode())) return;
     const int n = static_cast<int>(g_host.active->book->get_spine().size());
     const int layoutW = g_host.active->container ? g_host.active->container->layout_width() : 0;
     const bool sameBook = g_host.active->bookMetricsBook == g_host.active->book.get();
@@ -2939,39 +2949,13 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
         g_host.active->doc = std::move(newDoc);
         g_host.active->doc_h = newH;
         g_host.active->contDocContainer = std::move(newContainer);
-    } else if (delta > 0) {
-        g_host.active->contPrevDoc = std::move(g_host.active->doc);
-        g_host.active->contPrevSpine = g_host.active->cur_spine;
-        g_host.active->contPrevHeight = g_host.active->doc_h;
-        g_host.active->contPrevBook = g_host.active->book.get();
-        g_host.active->contPrevLayoutW = layoutW;
-        g_host.active->doc = std::move(g_host.active->contNextDoc);
-        g_host.active->doc_h = g_host.active->contNextHeight;
-        g_host.active->contNextDoc.reset();
-        g_host.active->contNextSpine = -1;
-        g_host.active->contNextHeight = 0.0f;
-        g_host.active->contNextBook = nullptr;
-    } else if (delta < 0) {
-        g_host.active->contNextDoc = std::move(g_host.active->doc);
-        g_host.active->contNextSpine = g_host.active->cur_spine;
-        g_host.active->contNextHeight = g_host.active->doc_h;
-        g_host.active->contNextBook = g_host.active->book.get();
-        g_host.active->contNextLayoutW = layoutW;
-        g_host.active->doc = std::move(g_host.active->contPrevDoc);
-        g_host.active->doc_h = g_host.active->contPrevHeight;
-        g_host.active->contPrevDoc.reset();
-        g_host.active->contPrevSpine = -1;
-        g_host.active->contPrevHeight = 0.0f;
-        g_host.active->contPrevBook = nullptr;
-    } else {
-        return;
     }
     g_host.active->cur_spine = new_spine;
     g_host.active->scroll_y = new_scroll;
     g_host.active->verticalScrollX = 0.0f;
     // FXL 连续：晋升后当前页换人，容器资源基址同步到新页（相对资源解析口径）。
     // SVG 外链图在排版期已内联为 data URI，此处保证其余相对资源同样正确。
-    if (g_host.active->book && g_host.active->book->is_fxl() && g_host.active->container) {
+    if (g_host.active->book && g_host.active->container) {
         const auto& sv = g_host.active->book->get_spine();
         if (new_spine >= 0 && new_spine < static_cast<int>(sv.size())) {
             const std::string base =
@@ -3148,50 +3132,9 @@ static bool paged_single_handoff(float dyDoc) {
     const int n = static_cast<int>(g_host.active->book->get_spine().size());
     const float vh = viewport_h_doc();
     if (single_page_geometry_active()) {
-        // 无缝连续：章带纯模型——prev/current/next 三章首尾相接，越界只晋升
-        // 已缓存文档指针（cont_promote），不在滚动帧调 render_current_chapter。
-        if (std::fabs(dyDoc) < 1.0e-4f) return false;
-        float remain = dyDoc;
-        int guard = 0;
-        while (guard++ <= n && std::fabs(remain) > 1.0e-4f) {
-            reading::cont::ChapterBand band;
-            band.cur_h = std::max(1.0f, g_host.active->doc_h);
-            band.vh = vh;
-            if (g_host.active->cur_spine + 1 < n) {
-                float h = 0.0f;
-                (void)ensure_cont_next_doc(g_host.active->cur_spine + 1, h);
-                band.next_h = std::max(0.0f, h);
-            }
-            if (g_host.active->cur_spine > 0) {
-                float h = 0.0f;
-                (void)ensure_cont_prev_doc(g_host.active->cur_spine - 1, h);
-                band.prev_h = std::max(0.0f, h);
-            }
-            const reading::cont::BandStep step =
-                reading::cont::band_scroll_step(band, g_host.active->scroll_y, remain);
-            if (step.promoted) {
-                // 晋升保持虚拟位置：dy 已全部消化，余量落在 step.scroll（相对新章）。
-                cont_promote(step.spine_delta, step.scroll,
-                             g_host.active->cur_spine + step.spine_delta);
-                remain = 0.0f;
-                // 极大 dy 跨多章时，下一轮以 dy=0 继续晋升（band_scroll_step 仍判定越界）。
-                if (guard < n) {
-                    const float newCur = std::max(1.0f, g_host.active->doc_h);
-                    if (g_host.active->scroll_y >= newCur || g_host.active->scroll_y < 0.0f) {
-                        remain = 1.0e-3f * (g_host.active->scroll_y > 0.0f ? 1.0f : -1.0f);
-                    }
-                }
-            } else {
-                g_host.active->scroll_y = step.scroll;
-                remain = 0.0f;
-            }
-        }
-        if (g_recorder) {
-            g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
-            g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
-        }
-        g_host.canvas->Refresh(false);
-        sync_nav();
+        if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return true; }
+        gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
+        continuous_scroll_stream(dyDoc);
         return true;
     } else {
         // 旧口径（布局非 Single）：章内钳制，越界才携带余量推进相邻 spine。
@@ -3379,7 +3322,7 @@ float scroll_limit_doc() {
     const float vh = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
     // P1b 连续流式：上限是全书全局坐标口径（视口顶 ∈ [0, total - vh]），
     // 不再是章内口径；锚点 scroll_y 的合法区间另由 stream_anchor_max_y 给出。
-    if (mode == ScrollMode::ChapterStream) {
+    if (reading::cont::mode_continuous(mode)) {
         if (!book_metrics_active()) return std::max(0.0f, g_host.active->doc_h - vh);
         return static_cast<float>(std::max(
             0.0, g_host.active->bookMetrics.total() - static_cast<double>(vh)));
@@ -3478,53 +3421,10 @@ void continuous_scroll_stream(float dyDoc) {
 // 越界只晋升已预排文档（cont_promote），滚动帧内不调 render_current_chapter。
 // 相邻章未预取时 ensure_cont_* 会就地补排（仅首次/快速滚动偶发）。
 static void continuous_scroll(float dyDoc) {
-    // P1b 连续流式：全局坐标推进（短章簇不再卡死）；FXL 仍走旧章带路径。
-    if (stream_scroll_active()) {
-        if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return; }
-        gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
-        continuous_scroll_stream(dyDoc);
-        return;
-    }
-    if (!g_host.active->book) return;
-    const int n = static_cast<int>(g_host.active->book->get_spine().size());
-    if (n <= 0) return;
-    if (std::fabs(dyDoc) < 1.0e-4f) return;
+    if (!stream_scroll_active()) return;
+    if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return; }
     gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
-    const float vh = viewport_h_doc();
-    float remain = dyDoc;
-    int guard = 0;
-    while (guard++ <= n && std::fabs(remain) > 1.0e-4f) {
-        reading::cont::ChapterBand band;
-        band.cur_h = std::max(1.0f, g_host.active->doc_h);
-        band.vh = vh;
-        if (g_host.active->cur_spine + 1 < n)
-            band.next_h = std::max(0.0f, cont_next_height());
-        if (g_host.active->cur_spine > 0)
-            band.prev_h = std::max(0.0f, cont_prev_height());
-
-        const reading::cont::BandStep step =
-            reading::cont::band_scroll_step(band, g_host.active->scroll_y, remain);
-        if (step.promoted) {
-            cont_promote(step.spine_delta, step.scroll,
-                         g_host.active->cur_spine + step.spine_delta);
-            remain = 0.0f;
-            // 极大 dy 跨多章：下一轮以极小 dy 继续晋升。
-            if (guard < n) {
-                const float newCur = std::max(1.0f, g_host.active->doc_h);
-                if (g_host.active->scroll_y >= newCur || g_host.active->scroll_y < 0.0f)
-                    remain = 1.0e-3f * (g_host.active->scroll_y > 0.0f ? 1.0f : -1.0f);
-            }
-        } else {
-            g_host.active->scroll_y = step.scroll;
-            remain = 0.0f;
-        }
-    }
-    if (g_recorder) {
-        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
-    }
-    g_host.canvas->Refresh(false);
-    sync_nav();
+    continuous_scroll_stream(dyDoc);
 }
 
 // ---- moved from wx_portable_host.cpp line 4714 ----
@@ -3562,7 +3462,7 @@ static void scroll_by_impl(int dy, bool light) {
         //页族书单页口径（漫画 CBZ/CBR、DjVu、PDF）滚到底/到顶整页推进相邻 spine；
         //其余连续态沿用本章内钳制旧行为。
         // S-3：模式单点判定——章节流与 FXL 走同一连续滚动入口。
-        if (reading::cont::mode_text_band(resolve_scroll_mode())) {
+        if (stream_scroll_active()) {
             continuous_scroll(dyDoc);
             return;
         }
