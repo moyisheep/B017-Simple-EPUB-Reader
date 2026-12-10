@@ -872,13 +872,17 @@ bool paint_flow_stream(int w, int h) {
             r0 = static_cast<int>(rr);
             f = static_cast<float>(local - rr * static_cast<double>(slotH));
         }
-        const double top = a->bookMetrics.prefix(i) - g;   // 章顶屏幕 y
+        // 行内偏移 f 只作用于锚点行的命中：屏幕 0 显示的面板 = 2rS+f（flow_row_at 口径）。
+        // 行本身按 f 上移（rowTop = (r−r0)·S − f），其余行切片固定 2rS——
+        // 若每行切片都 +f，则视觉位移 2px/滚轮 px（两栏各 2px），1:1 手感丢失。
+        const float rowBase = (local >= 0.0)
+            ? (-f - static_cast<float>(r0) * slotH) : -static_cast<float>(local);
         ensure_doc_target(d);
         for (int r = std::max(0, r0); r < rows; ++r) {
-            const float rowTop = static_cast<float>(top + static_cast<double>(r) * slotH);
+            const float rowTop = rowBase + static_cast<float>(r) * slotH;
             if (rowTop >= vh) break;
             if (rowTop + slotH <= 0.0f) continue;
-            const float s0 = 2.0f * static_cast<float>(r) * slotH + f;
+            const float s0 = 2.0f * static_cast<float>(r) * slotH;
             if (s0 >= H) break;
             for (int c = 0; c < 2; ++c) {
                 const float slice = s0 + static_cast<float>(c) * slotH;
@@ -1007,6 +1011,51 @@ bool spread_selection_segs(std::vector<SpreadSelSeg>& out)
     if (!g_host.canvas || !g_host.active->book || g_host.active->homeActive || !g_host.active->doc) return false;
     const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
     const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+
+    if (flow_stream_active() && book_metrics_active()) {
+        // 连续双栏：与 paint_flow_stream 同几何，逐章逐行两槽落段（可跨章）。
+        const bool rtl = g_host.active->book->is_rtl_spine();
+        float sw = 0.0f, sh = 0.0f, x0 = 0.0f, x1 = 0.0f, y0 = 0.0f;
+        e1_flow_slots(w, h, rtl, sw, sh, x0, x1, y0);
+        if (sw <= 1.0f || sh <= 1.0f) return false;
+        const float vh = static_cast<float>(h);
+        const double g = stream_global_y();
+        int first = -1, last = -1;
+        g_host.active->bookMetrics.visible_range(g, vh, first, last);
+        if (first < 0 || last < first) return false;
+        const int n = static_cast<int>(g_host.active->book->get_spine().size());
+        for (int i = std::max(0, first); i <= std::min(last, n - 1); ++i) {
+            float th = 0.0f;
+            litehtml::document* d = stream_pool_doc(i, th);
+            if (!d) continue;
+            const float H = static_cast<float>(d->height());
+            if (H <= 0.0f) continue;
+            const double local = g - g_host.active->bookMetrics.prefix(i);
+            float f = 0.0f;
+            int r0 = 0;
+            if (local >= 0.0) {
+                const double rr = std::floor(local / sh);
+                r0 = static_cast<int>(rr);
+                f = static_cast<float>(local - rr * static_cast<double>(sh));
+            }
+            const int rows = static_cast<int>(std::ceil(H / (2.0f * sh)));
+            const float rowBase = (local >= 0.0)
+                ? (-f - static_cast<float>(r0) * sh) : -static_cast<float>(local);
+            for (int r = std::max(0, r0); r < rows; ++r) {
+                const float rowTop = rowBase + static_cast<float>(r) * sh;
+                if (rowTop >= vh) break;
+                if (rowTop + sh <= 0.0f) continue;
+                for (int c = 0; c < 2; ++c) {
+                    const float slice = 2.0f * static_cast<float>(r) * sh
+                                        + static_cast<float>(c) * sh;
+                    if (slice >= H) continue;
+                    const float slotX = (c == 0) ? x0 : x1;
+                    out.push_back(SpreadSelSeg{ d, slotX, rowTop - slice, 1.0f, i });
+                }
+            }
+        }
+        return !out.empty();
+    }
 
     if (reading_flow_spread_active()) {
         const bool rtl = g_host.active->book->is_rtl_spine();

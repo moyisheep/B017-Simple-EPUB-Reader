@@ -609,6 +609,10 @@ void run_timer_guarded(const char* timer_name, F&& fn)
 void on_record_tick();
 void on_flush_tick();
 sel::Point doc_point_from_client(const wxMouseEvent& e);
+// F6 流式双栏连续：线性映射无法表达两列错位切片，这两个入口按行/列换算；
+// 其他模式与 client_to_doc/doc_to_client 等价。
+sel::Point doc_point_at_client(float cx, float cy);
+sel::Point doc_point_to_client(float dx, float dy);
 void clear_selection();
 void esc_clear_selection();
 std::string basename_of(const std::string& p);

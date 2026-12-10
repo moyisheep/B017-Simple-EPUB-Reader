@@ -340,6 +340,16 @@ bool status_page_span(int& first, int& last, int& total) {
         first = last = std::clamp(g_host.active->cur_spine + 1, 1, n);
         return true;
     }
+    // FlowStack：滚动单位是行（一屏双栏），页码按行计，与滚动±S同步。
+    if (flow_stream_active()) {
+        const float S = flow_slot_h();
+        const float U = std::max(S, g_host.active->doc_h);
+        const int rows = std::max(1, static_cast<int>(std::lround(U / S)));
+        const int r = static_cast<int>(std::floor(std::max(0.0f, g_host.active->scroll_y) / S));
+        total = rows;
+        first = last = std::clamp(r + 1, 1, rows);
+        return true;
+    }
     const int pages = std::max(1, pg_page_count());
     total = pages;
     first = last = std::clamp(pg_current_page() + 1, 1, pages);
@@ -760,8 +770,8 @@ void refresh_selection_region()
     if (text_selection_active()) {
         // 字符级：包围盒取本帧命中矩形的客户区并集（矩形列表本身跨滚动有效）。
         for (const sel::Rect& hit : selection_hit_rects()) {
-            const sel::Point a = sel::doc_to_client(hit.x, hit.y, vm);
-            const sel::Point b = sel::doc_to_client(hit.x + hit.w, hit.y + hit.h, vm);
+            const sel::Point a = doc_point_to_client(hit.x, hit.y);
+            const sel::Point b = doc_point_to_client(hit.x + hit.w, hit.y + hit.h);
             const wxRect cur(static_cast<int>(a.x) - 2, static_cast<int>(a.y) - 2,
                              static_cast<int>(b.x - a.x) + 4, static_cast<int>(b.y - a.y) + 4);
             r = r.IsEmpty() ? cur : r.Union(cur);
@@ -1928,9 +1938,8 @@ wxWindow* create_host(wxWindow* parent) {
                     if (dx * dx + dy * dy < 16.0f) { e.Skip(); return; }   // 4px 阈值
                     g_host.active->selDragging = true;
                     clear_selection();
-                    const sel::Point a = sel::client_to_doc(
-                        g_host.active->selDownClient.x, g_host.active->selDownClient.y,
-                        current_view_mapping());
+                    const sel::Point a = doc_point_at_client(
+                        g_host.active->selDownClient.x, g_host.active->selDownClient.y);
                     g_host.active->selection.begin(a);
                 }
                 g_host.active->selection.update(p);

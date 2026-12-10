@@ -22,6 +22,76 @@ sel::ViewMapping current_view_mapping()
                              g_host.active->scroll_y, g_host.active->offset_y_doc };
 }
 
+// F6 流式双栏连续：两列是同一文档的错位切片，线性 ViewMapping 无法表达，
+// 命中/高亮需按行、列逐点换算。几何与 paint_flow_stream 同口径：
+// docY = rS + cS + clientY + scrollY，r = r0 + floor((clientY+f)/S)。
+namespace {
+struct FlowMap {
+    float S = 0.0f, slotW = 0.0f, x0 = 0.0f, x1 = 0.0f;
+    float f = 0.0f, scrollY = 0.0f;
+    int r0 = 0;
+    bool valid = false;
+};
+
+FlowMap flow_map()
+{
+    FlowMap m;
+    if (!flow_stream_active() || !g_host.canvas || !g_host.active->book) return m;
+    const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
+    const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+    const bool rtl = g_host.active->book->is_rtl_spine();
+    const auto lay = reading::compute_spread(2, static_cast<float>(w), static_cast<float>(h),
+                                             0.0f, false, rtl, false, 0);
+    if (lay.slots.empty() || lay.slots[0].w <= 1.0f || lay.slots[0].h <= 1.0f) return m;
+    m.slotW = lay.slots[0].w;
+    m.S = lay.slots[0].h;
+    m.x0 = lay.slots[0].x;
+    m.x1 = lay.slots.size() > 1 ? lay.slots[1].x : m.x0 + m.slotW + 10.0f;
+    m.scrollY = std::max(0.0f, g_host.active->scroll_y);
+    m.r0 = static_cast<int>(std::floor(m.scrollY / m.S));
+    m.f = m.scrollY - static_cast<float>(m.r0) * m.S;
+    m.valid = true;
+    return m;
+}
+
+sel::Point flow_client_to_doc(float cx, float cy, const FlowMap& m)
+{
+    const int c = std::fabs(cx - m.x0) <= std::fabs(cx - m.x1) ? 0 : 1;
+    const float slotX = (c == 0) ? m.x0 : m.x1;
+    const int k = static_cast<int>(std::floor((cy + m.f) / m.S));
+    const int r = m.r0 + std::max(0, k);
+    return sel::Point{ cx - slotX,
+                       static_cast<float>(r) * m.S + static_cast<float>(c) * m.S
+                           + cy + m.scrollY };
+}
+
+sel::Point flow_doc_to_client(float dx, float dy, const FlowMap& m)
+{
+    if (dy < 0.0f) return sel::Point{ 0.0f, -1.0e9f };
+    const int r = static_cast<int>(std::floor(dy / (2.0f * m.S)));
+    const float inRow = dy - static_cast<float>(r) * 2.0f * m.S;
+    const int c = inRow >= m.S ? 1 : 0;
+    const float slotX = (c == 0) ? m.x0 : m.x1;
+    const float rowTop = static_cast<float>(r - m.r0) * m.S - m.f;
+    return sel::Point{ dx + slotX,
+                       rowTop + (inRow - static_cast<float>(c) * m.S) };
+}
+} // namespace
+
+sel::Point doc_point_at_client(float cx, float cy)
+{
+    const FlowMap m = flow_map();
+    if (m.valid) return flow_client_to_doc(cx, cy, m);
+    return sel::client_to_doc(cx, cy, current_view_mapping());
+}
+
+sel::Point doc_point_to_client(float dx, float dy)
+{
+    const FlowMap m = flow_map();
+    if (m.valid) return flow_doc_to_client(dx, dy, m);
+    return sel::doc_to_client(dx, dy, current_view_mapping());
+}
+
 // P1：基帧失效。滚动/翻页/缩放/主题/文档变化/模式切换等钩子调用。
 void invalidate_base_frame()
 {
@@ -41,8 +111,8 @@ void invalidate_hover_cache()
 // ---- moved from wx_portable_host.cpp line 2477 ----
 sel::Point doc_point_from_client(const wxMouseEvent& e)
 {
-    return sel::client_to_doc(static_cast<float>(e.GetX()),
-                              static_cast<float>(e.GetY()), current_view_mapping());
+    return doc_point_at_client(static_cast<float>(e.GetX()),
+                               static_cast<float>(e.GetY()));
 }
 
 // ---- moved from wx_portable_host.cpp line 2483 ----
@@ -372,14 +442,22 @@ void blend_selection_highlight(wxImage& frame, float dsf)
     const int sr = tk.selection_bg.r, sg = tk.selection_bg.g, sb = tk.selection_bg.b;
     const int a = 96;   // 与 Skia overlay 同透明度
     const sel::ViewMapping vm = current_view_mapping();
+    const FlowMap fm = flow_map();
     unsigned char* data = frame.GetData();
     const int iw = frame.GetWidth(), ih = frame.GetHeight();
 
     for (const sel::Rect& hit : rects) {
-        const sel::Point tl = g_host.active->selHitClientSpace
-            ? sel::Point{ hit.x, hit.y }
-            : sel::doc_to_client(hit.x, hit.y, vm);
-        const float s = g_host.active->selHitClientSpace ? 1.0f : vm.zoom;
+        sel::Point tl;
+        float s = vm.zoom;
+        if (g_host.active->selHitClientSpace) {
+            tl = sel::Point{ hit.x, hit.y };
+            s = 1.0f;
+        } else if (fm.valid) {
+            tl = flow_doc_to_client(hit.x, hit.y, fm);
+            s = 1.0f;
+        } else {
+            tl = sel::doc_to_client(hit.x, hit.y, vm);
+        }
         int x0 = static_cast<int>(std::llround(tl.x * dsf));
         int y0 = static_cast<int>(std::llround(tl.y * dsf));
         int x1 = static_cast<int>(std::llround((tl.x + hit.w * s) * dsf));
