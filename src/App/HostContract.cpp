@@ -71,6 +71,7 @@ static void hover_styles_refresh()
 {
     if (!g_host.active) return;
     invalidate_base_frame();
+    unit_raster_invalidate();
     g_host.bands[0].valid = false;
     g_host.bands[1].valid = false;
     if (g_host.canvas) g_host.canvas->Refresh(false);
@@ -1085,6 +1086,159 @@ static bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, flo
     return true;
 }
 
+
+// ============================================================
+// P2 按单元条带缓存（页族/FXL 连续流式）
+// 单元文档不可变 → 烘一次跨晋升复用；呈现只做整数行拷贝。
+// 只服务图像密集的 PagedStack / FxlStack：实测这两类每帧重绘整页大图
+// （image_ms ≈ 70ms），文本流式（≈23ms/帧）不走本路径。
+// 失效口径：doc 指针 + spine + 书 + 单元高 + 几何（zoom/偏移/dsf/物理宽）+ 主题键。
+// 已知取舍：文档内容若被 :hover/JS 原地改写不会触发重烘（图像页极少出现）。
+// ============================================================
+void unit_raster_invalidate() {
+    TabState* a = g_host.active;
+    if (!a) return;
+    for (auto& r : a->unitRasters) r.valid = false;
+}
+
+static bool unit_raster_key_current(const UnitRasterState& r, const void* doc, int spine,
+                                    float unitH, int w_phys, float dsf) {
+    const TabState* a = g_host.active;
+    return r.valid && r.doc == doc && r.spine == spine && r.book == a->book.get() &&
+           std::fabs(r.unitH - unitH) < 0.01f && r.w == w_phys && r.dsf == dsf &&
+           r.zoom == a->zoom && r.offsetX == a->offset_x_doc &&
+           r.offsetY == a->offset_y_doc && r.theme == selection_theme_key();
+}
+
+static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float unitH,
+                                        int w, int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    if (!d || !a->target || unitH <= 0.0f) return nullptr;
+    for (auto& r : a->unitRasters) {
+        if (unit_raster_key_current(r, d, spine, unitH, w_phys, dsf)) {
+            r.tick = ++a->unitRasterTick;
+            return &r;
+        }
+    }
+    const float scale = a->zoom * dsf;
+    if (scale <= 0.0f) return nullptr;
+    const long long rows = std::llround(static_cast<double>(unitH) * scale);
+    if (rows <= 0 || rows > 3LL * h_phys) return nullptr;   // 超高单元不缓存（内存上限）
+    UnitRasterState* slot = nullptr;
+    for (auto& r : a->unitRasters) if (!r.valid) { slot = &r; break; }
+    if (!slot) {
+        slot = &a->unitRasters[0];
+        for (auto& r : a->unitRasters) if (r.tick < slot->tick) slot = &r;
+    }
+    ensure_doc_target(d);
+    a->target->begin(w_phys, static_cast<int>(rows));
+    const auto& tok = theme::current();
+    a->target->clear_background({
+        static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
+        static_cast<std::uint8_t>(tok.content_bg.g * 255.0f),
+        static_cast<std::uint8_t>(tok.content_bg.b * 255.0f),
+        255 });
+    a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);
+    litehtml::position clip{ 0.0f, 0.0f, static_cast<float>(w) / a->zoom, unitH };
+    d->draw(0, a->offset_x_doc, a->offset_y_doc, &clip);
+    a->target->end();
+    const auto& rgba = a->target->rgba();
+    if (rgba.size() < static_cast<std::size_t>(w_phys) * static_cast<std::size_t>(rows) * 4) {
+        slot->valid = false;
+        return nullptr;
+    }
+    if (!slot->image.Ok() || slot->image.GetWidth() != w_phys ||
+        slot->image.GetHeight() != static_cast<int>(rows))
+        slot->image.Create(w_phys, static_cast<int>(rows));
+    if (!slot->image.GetData()) { slot->valid = false; return nullptr; }
+    host_image::rgba_to_rgb_into(rgba.data(), w_phys, static_cast<int>(rows),
+                                 slot->image.GetData());
+    slot->w = w_phys;
+    slot->rows = static_cast<int>(rows);
+    slot->doc = d;
+    slot->book = a->book.get();
+    slot->spine = spine;
+    slot->unitH = unitH;
+    slot->zoom = a->zoom;
+    slot->offsetX = a->offset_x_doc;
+    slot->offsetY = a->offset_y_doc;
+    slot->dsf = dsf;
+    slot->theme = selection_theme_key();
+    slot->tick = ++a->unitRasterTick;
+    slot->valid = true;
+    return slot;
+}
+
+// 命中即整帧落屏；任一可视单元未就绪/超高 → 整帧回退常规绘制（不留半帧）。
+bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->target) return false;
+    const ScrollMode mode = resolve_scroll_mode();
+    if (mode != ScrollMode::PagedStack && mode != ScrollMode::FxlStack) return false;
+    if (!book_metrics_active() || !g_host.bgCacheRgba.empty()) return false;
+    const float scale = a->zoom * dsf;
+    if (scale <= 0.0f) return false;
+    const float vh = viewport_h_doc();
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    a->bookMetrics.visible_range(g, vh, first, last);
+    if (first < 0 || last < first) return false;
+    if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
+        a->baseFrame.GetHeight() != h_phys)
+        a->baseFrame.Create(w_phys, h_phys);
+    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
+        a->displayFrame.GetHeight() != h_phys)
+        a->displayFrame.Create(w_phys, h_phys);
+    unsigned char* bf = a->baseFrame.GetData();
+    unsigned char* df = a->displayFrame.GetData();
+    if (!bf || !df) return false;
+
+    // 先按主题底色铺满（单元之间的缝隙/未覆盖行不留黑）。
+    const auto& tok = theme::current();
+    const unsigned char bg[3] = {
+        static_cast<unsigned char>(tok.content_bg.r * 255.0f),
+        static_cast<unsigned char>(tok.content_bg.g * 255.0f),
+        static_cast<unsigned char>(tok.content_bg.b * 255.0f) };
+    const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
+    for (int x = 0; x < w_phys; ++x) std::memcpy(bf + static_cast<std::size_t>(x) * 3, bg, 3);
+    for (int y = 1; y < h_phys; ++y)
+        std::memcpy(bf + static_cast<std::size_t>(y) * rowBytes, bf, rowBytes);
+
+    for (int i = first; i <= last; ++i) {
+        float hh = 0.0f;
+        litehtml::document* d = stream_unit_doc(i, hh);
+        if (!d || hh <= 0.0f) return false;         // 单元未就绪 → 整帧回退
+        UnitRasterState* r = unit_raster_get(d, i, hh, w, w_phys, h_phys, dsf);
+        if (!r) return false;
+        const double top = a->bookMetrics.prefix(i) - g;
+        int dstRow = static_cast<int>(std::lround(top * scale));
+        int srcRow = 0;
+        if (dstRow < 0) { srcRow = -dstRow; dstRow = 0; }
+        const int rows = std::min(r->rows - srcRow, h_phys - dstRow);
+        if (rows <= 0) continue;
+        std::memcpy(bf + static_cast<std::size_t>(dstRow) * rowBytes,
+                    r->image.GetData() + static_cast<std::size_t>(srcRow) * rowBytes,
+                    static_cast<std::size_t>(rows) * rowBytes);
+    }
+
+    std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
+    a->baseFrameW = w_phys;
+    a->baseFrameH = h_phys;
+    a->baseFrameDoc = a->doc.get();
+    a->baseFrameSpine = a->cur_spine;
+    a->baseFrameZoom = a->zoom;
+    a->baseFrameScrollY = a->scroll_y;
+    a->baseFrameOffsetX = a->offset_x_doc;
+    a->baseFrameOffsetY = a->offset_y_doc;
+    a->baseFrameThemeKey = selection_theme_key();
+    a->baseFrameValid = true;
+    if (selection_fast_path_ok() && (text_selection_active() ||
+        (a->selection.valid && !a->selection.empty())))
+        blend_selection_highlight(a->displayFrame, dsf);
+    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    return true;
+}
+
 static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     if (!band_cache_eligible()) {
         g_host.bands[0].valid = false;
@@ -1187,6 +1341,15 @@ void on_paint(wxPaintEvent&) {
     }
 
     if (!g_host.active->target) return;
+
+    // ---- P2 按单元条带缓存（页族/FXL 连续）：命中只做整数行拷贝 ----
+    if (unit_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
+        const auto t_end = std::chrono::steady_clock::now();
+        auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
+                        bms(t_end - t_dc), 0.0, 2);
+        return;
+    }
 
     // ---- 滚动高带缓存：命中时仅做整数行拷贝 + 落屏，跳过整场景绘制 ----
     if (band_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {

@@ -313,6 +313,15 @@ static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
     return doc;
 }
 
+// 绘制/呈现侧取可视单元：页族/FXL 同步排版（否则新进入视口的单元要等下一次
+// 晋升才进池，边界后半屏长期空白）；文本流式仍只查池，由 worker 补齐后重绘。
+litehtml::document* stream_unit_doc(int spine, float& out_height) {
+    const ScrollMode m = resolve_scroll_mode();
+    if (m == ScrollMode::PagedStack || m == ScrollMode::FxlStack)
+        return stream_ensure_doc(spine, out_height);
+    return stream_pool_doc(spine, out_height);
+}
+
 // 取窗口单元文档：命中池直接返回；未就绪按模式获取（文本→worker，页族/FXL→同步）。
 litehtml::document* stream_ensure_doc(int spine, float& out_height) {
     litehtml::document* d = stream_pool_doc(spine, out_height);
@@ -432,7 +441,7 @@ void paint_cont_stream(int w, int h) {
         const double bandBottom = std::min(static_cast<double>(vh), top + hgt);
         if (bandBottom > bandTop) {
             float hh = 0.0f;
-            litehtml::document* d = stream_pool_doc(i, hh);
+            litehtml::document* d = stream_unit_doc(i, hh);
             if (d) {
                 ensure_doc_target(d);
                 a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);

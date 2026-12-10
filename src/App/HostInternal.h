@@ -200,6 +200,27 @@ struct ContStreamDoc {
 // 连续流式窗口半径（章）：锚点两侧各保留/预排版的最大章数。
 constexpr int kStreamWindowRadius = 8;
 
+// ---- P2 按单元条带缓存（页族/FXL 连续流式）----
+// 单元文档不可变 → 按 (doc, spine, 书, 几何, 主题) 烘一次即可跨晋升复用；
+// 呈现只做整数行拷贝，避免每帧重绘整页大图（实测 image_ms ≈ 70ms/帧）。
+struct UnitRasterState {
+    wxImage image;              // RGB24：w_phys × rows
+    int w = 0;
+    int rows = 0;
+    const void* doc = nullptr;
+    const void* book = nullptr;
+    int spine = -1;
+    float unitH = 0.0f;         // 单元文档高（文档 px）
+    float zoom = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float dsf = 0.0f;
+    std::uint64_t theme = 0;
+    unsigned long long tick = 0;    // LRU
+    bool valid = false;
+};
+constexpr int kUnitRasterSlots = 3;
+
 // ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
 // 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
 // 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
@@ -392,6 +413,8 @@ struct TabState {
     // contPendingG：邻章文档未就绪时挂起的目标全局坐标，文档到位后继续推进。
     std::map<int, ContStreamDoc> contStream;
     int contStreamEpoch = 0;
+    UnitRasterState unitRasters[kUnitRasterSlots];
+    unsigned long long unitRasterTick = 0;
     double contPendingG = -1.0;
     // 锚点章文档的容器（保活：litehtml 文档只持容器裸指针）。
     std::shared_ptr<PortableContainer> contDocContainer;
@@ -721,6 +744,9 @@ float cont_prev_height();
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
 void paint_cont_prev_page(int w, int h);
+litehtml::document* stream_unit_doc(int spine, float& out_height);
+bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf);
+void unit_raster_invalidate();
 void paint_cont_next_page(int w, int h);
 // P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
 bool stream_scroll_active();                       // 模式 == ChapterStream
