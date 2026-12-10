@@ -819,16 +819,22 @@ private:
             ? ui_portable::g_host.active->viewPrefs
             : reading::ReadingViewPrefs::load();
         const int layoutMode = std::clamp(vp.layout_mode, 0, 3);
-        check(5131, layoutMode == 0);
-        check(5132, layoutMode == 1);
-        check(5133, layoutMode == 2);
-        check(5134, layoutMode == 3);
+        // 方案 A：流式书连续模式恒单栏——双页单选既无效也不代表当前呈现，
+        // 勾选态回落到「单页」并置灰；分页模式下双页照常可用。
+        const bool flowCont = ui_portable::reading_flow_continuous_active();
+        check(5131, flowCont || layoutMode == 0);
+        check(5132, !flowCont && layoutMode == 1);
+        check(5133, !flowCont && layoutMode == 2);
+        check(5134, !flowCont && layoutMode == 3);
         check(5126, vp.vertical);
         check(5127, vp.fxl_dual);
         check(5135, vp.continuous);   // 分页设计 B：连续/分页正交轴
         // 竖排流式书走独立横滚渲染（paint_vertical_reading），连续轴无意义：
         // 菜单置灰表示明确不支持（方案 A 收尾，文档见 handoff §15）。
         enable(5135, !ui_portable::reading_vertical_active());
+        enable(5132, !flowCont);
+        enable(5133, !flowCont);
+        enable(5134, !flowCont);
         enable(IDM_PORT_COMIC_RTL, layoutMode == 3);
         enable(IDM_PORT_COMIC_FIT, layoutMode == 3);
         // S-2：多标签页总开关——关闭时标签栏隐藏、标签切换项置灰（关闭标签仍可用：

@@ -787,6 +787,16 @@ bool reading_flow_spread_active() {
            !g_host.active->viewPrefs.vertical;
 }
 
+// 方案 A：流式书连续模式恒单栏（ChapterStream），双页布局单选在该状态下
+// 静默无效——菜单层据此置灰。判定与 reading_flow_spread_active 的连续提前
+// 返回同源：连续开启且是流式书（非图像分页、非 FXL）。
+bool reading_flow_continuous_active() {
+    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
+    if (!continuous_active()) return false;
+    return g_host.active->book && !g_host.active->homeActive &&
+           !g_host.active->book->is_paged() && !g_host.active->book->is_fxl();
+}
+
 // 两等宽槽几何（RTL 时先读位在右）；与中性 compute_spread 同口径。
 static void e1_flow_slots(int w, int h, bool rtl,
                           float& slotW, float& slotH,

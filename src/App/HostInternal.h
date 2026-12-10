@@ -679,6 +679,7 @@ void autoscroll_on_timer();
 void autoscroll_note_interaction();
 bool reading_comic_spread_active();  // F6：CBZ/CBR/PDF 图像序列双页
 bool reading_flow_spread_active();   // F6：EPUB/TXT 流式书双栏（半宽排版+双切片）
+bool reading_flow_continuous_active();  // 方案 A：流式书连续恒单栏（双页布局无效，菜单置灰用）
 bool reading_vertical_active();      // F18：流式书竖排
 bool reading_fxl_spread_active();    // F5②：FXL 相邻两 spine 完整双文档并排
 void spread_nav(int delta);          // F6：双页 spread 翻页
