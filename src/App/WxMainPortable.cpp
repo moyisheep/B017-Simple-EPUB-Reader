@@ -19,6 +19,7 @@
 #include "../App/HostContract.h"   // B2：中性宿主契约（命令面 host::*）
 #include "../Core/Theme.h"
 #include "../Core/CustomTheme.h"   // F7：启动首帧前派生自定义三色 token
+#include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"      // B7：exe_dir / 平台边界
 #include "../Core/DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
@@ -418,13 +419,13 @@ public:
                 g_cfg.theme_id = theme::LIGHT;
             }
         }
-        theme::apply(g_cfg.theme_id);
+        app_theme::apply_preset(g_cfg.theme_id);
         // F7：自定义模式在首帧绘制前先派生三色 token，避免首页/书内缓冲先按预设
         // 合成、待 recordTimer 兜底才套自定义导致首帧为旧预设。
         if (g_cfg.theme_mode == 2) {
             theme::ThemeTokens customTokens;
             if (custom_theme::build_from_settings(g_cfg, customTokens))
-                theme::apply_custom(customTokens);
+                app_theme::apply_custom(customTokens);
         }
         if (g_cfg.ui_lang == 1) lang::set_preferred(lang::kZhCN);
         else if (g_cfg.ui_lang == 2) lang::set_preferred(lang::kEnUS);

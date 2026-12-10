@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include "../Core/Theme.h"
+#include "AppTheme.h"       // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "HostContract.h"   // B2：命令面经中性宿主契约（host::*），不直连平台宿主
 #include "../Core/Lang.h"
 
@@ -38,7 +39,7 @@ bool execute_impl(Cmd c)
     // ---------- 主题 / 夜间（C2） ----------
     case Cmd::NightMode:
         // 夜间模式 = dark 主题的快捷开关（与主题子菜单互为同源）
-        theme::apply(theme::id() == theme::DARK ? theme::LIGHT : theme::DARK);
+        app_theme::apply_preset(theme::id() == theme::DARK ? theme::LIGHT : theme::DARK);
         g_cfg.save_global();
         if (s_ui.after_theme_change) s_ui.after_theme_change();
         return true;
@@ -50,7 +51,7 @@ bool execute_impl(Cmd c)
     case Cmd::ThemeContrast: {
         // token 刷新 + 全量重绘 + 持久化
         const int preset = (int)c - (int)Cmd::ThemeLight + theme::LIGHT;
-        theme::apply(preset);
+        app_theme::apply_preset(preset);
         g_cfg.save_global();
         if (s_ui.after_theme_change) s_ui.after_theme_change();
         return true;

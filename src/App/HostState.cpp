@@ -5,6 +5,7 @@
 #include "../App/MruStore.h"       // F12：最近打开 MRU（见 on_record_tick）
 #include "../Core/Theme.h"           // F7：主题 apply
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
+#include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../Core/SystemAppearance.h" // F7：系统深浅色只读探测
 
 namespace ui_portable {
@@ -458,7 +459,7 @@ void on_record_tick()
             if (sysMode != static_cast<int>(system_appearance::Mode::Unknown) &&
                 sysMode != s_lastSysMode) {
                 s_lastSysMode = sysMode;
-                theme::apply(sysMode == static_cast<int>(system_appearance::Mode::Dark)
+                app_theme::apply_preset(sysMode == static_cast<int>(system_appearance::Mode::Dark)
                                 ? theme::DARK : theme::LIGHT);
                 commit_theme_change();
             }
@@ -467,7 +468,7 @@ void on_record_tick()
         // 自定义模式：启动后或从手动切回时，若当前不是自定义 token 则应用一次。
         theme::ThemeTokens customTokens;
         if (custom_theme::build_from_settings(g_cfg, customTokens)) {
-            theme::apply_custom(customTokens);
+            app_theme::apply_custom(customTokens);
             // 首页/书内缓冲在启动时按预设合成；自定义 token 套用后必须重排，
             // 否则离屏 Skia 目标仍持有旧预设颜色（仅同步 wx 外观不够）。
             commit_theme_change();

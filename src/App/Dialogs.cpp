@@ -6,6 +6,7 @@
 #include "../Book/ChapterStats.h"   // F14：章节时长聚合只读查询
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
 #include "../Core/SystemAppearance.h" // F7：跟随系统深浅色只读探测
+#include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../App/ShortcutHelp.h"  // F15：快捷键帮助汇总模型
 #include "../App/FileAssoc.h"     // F12：文件关联脚本生成（只读查询）
 #include "../App/MruStore.h"      // F12：MRU 规则（导入后可登记）
@@ -164,7 +165,7 @@ void show_custom_theme_dialog()
     g_cfg.theme_mode = 2;
     theme::ThemeTokens tokens;
     if (custom_theme::build_from_settings(g_cfg, tokens)) {
-        theme::apply_custom(tokens);
+        app_theme::apply_custom(tokens);
         g_cfg.save_global();
         // 统一提交口：外观同步 + 全量重绘（含基帧失效/预排版作废/状态栏换肤）。
         commit_theme_change();
@@ -1149,14 +1150,14 @@ void show_preferences_dialog(int initialPage)
         if (newThemeMode == 2) {
             theme::ThemeTokens customTokens;
             if (custom_theme::build_from_settings(g_cfg, customTokens))
-                theme::apply_custom(customTokens);
+                app_theme::apply_custom(customTokens);
             else
                 set_status_text(std::string(lang::tr_or("theme.custom.missing_colors",
                     "自定义主题颜色未设置：保持当前主题（可在外观页编辑自定义主题）")));
         } else if (newThemeMode == 1) {
-            theme::apply(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
+            app_theme::apply_preset(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
         } else {
-            theme::apply(newThemeId);
+            app_theme::apply_preset(newThemeId);
         }
     }
     g_cfg.displayTOC = chkToc->GetValue();

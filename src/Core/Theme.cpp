@@ -1,14 +1,9 @@
 #include "Theme.h"
-#include "../App/AppSettings.h"
-// 注：不再 include Constants.h——本 TU 只用其中的 g_cfg 声明（原经 Constants.h:
-// 177 传递），而 Constants.h 无条件引入 Windows.h/CommCtrl.h/mmsystem.h
-// （批13 失败清单），是 Linux 编译的唯一障碍。g_cfg 在此显式 extern（与
-// main.cpp / ui/wx_main.cpp / ui/wx_main_linux.cpp 的定义配对），Win32 消息
-// 协议符号本 TU 一概未用，Windows 下行为零变化。
-extern AppSettings g_cfg;
 
-// C2 主题系统实现。五套预设覆盖报告 05 的 token 清单；
-// g_cfg.background_color / night_mode 同步更新以兼容既有渲染路径。
+// C2 主题系统实现。五套预设覆盖报告 05 的 token 清单。
+// 阶段 B 分层解耦：本 TU 只做纯 token 派生（s_tokens / s_id），不再依赖
+// AppSettings 全局、不回写 g_cfg；全局配置镜像（theme_id/night_mode/
+// background_color）由 App 层 app_theme 适配器负责回写。
 
 namespace theme {
 
@@ -157,8 +152,8 @@ bool apply(int preset_id)
     if (preset_id < LIGHT || preset_id > CONTRAST) return false;
     const bool changed = (preset_id != s_id);
     s_id = preset_id;
-
-    switch (preset_id) {
+    switch (preset_id)
+    {
     case SEPIA:    s_tokens = make_sepia();    break;
     case GREEN:    s_tokens = make_green();    break;
     case CONTRAST: s_tokens = make_contrast(); break;
@@ -166,16 +161,8 @@ bool apply(int preset_id)
     default:       s_tokens = make_light();    break;
     }
     derive_surface_tokens(s_tokens);
-
-    // 与既有设置路径同步：night_mode 作为深色主题的旧别名。按正文背景相对亮度
-    // 推断（与 apply_custom 同口径），使 CONTRAST 等深底浅字预设同样启用
-    // 夜间颜色重映射，避免“黑底黑字”不可读。
-    if (g_cfg.theme_id != preset_id) g_cfg.theme_id = preset_id;
-    const float lum = 0.299f * s_tokens.content_bg.r + 0.587f * s_tokens.content_bg.g +
-                      0.114f * s_tokens.content_bg.b;
-    g_cfg.night_mode = (lum < 0.5f) ? 1 : 0;
-    g_cfg.background_color = Color4F(s_tokens.content_bg.r, s_tokens.content_bg.g,
-        s_tokens.content_bg.b, s_tokens.content_bg.a);
+    // 纯 token 刷新：不写 g_cfg。夜间标志/背景色镜像由 App 层 app_theme 统一回写
+    // （其夜判口径与本处 content_bg 亮度一致，见 app_theme::night_of）。
     return changed;
 }
 
@@ -183,12 +170,8 @@ bool apply_custom(const ThemeTokens& tokens)
 {
     s_tokens = tokens;
     derive_surface_tokens(s_tokens);
-    s_id = -1;   // 自定义：不属于五预设；id() 返回 -1，不回写 g_cfg.theme_id
-    g_cfg.background_color = tokens.content_bg;
-    // 按背景相对亮度推断 night_mode（深色背景 → 1），兼容渲染层旧夜间重映射。
-    const float lum = 0.299f * tokens.content_bg.r + 0.587f * tokens.content_bg.g +
-                      0.114f * tokens.content_bg.b;
-    g_cfg.night_mode = (lum < 0.5f) ? 1 : 0;
+    s_id = -1;   // 自定义：不属于五预设；id() 返回 -1
+    // 纯 token 刷新：不写 g_cfg；配置镜像由 App 层 app_theme::apply_custom 回写。
     return true;
 }
 
