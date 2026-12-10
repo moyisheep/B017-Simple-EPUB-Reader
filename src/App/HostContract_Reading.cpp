@@ -598,6 +598,21 @@ float cont_prev_height() {
     return std::max(0.0f, prevH);
 }
 
+// 页族页 HTML 里的图片地址（漫画/PDF 为 #img=N，DjVu 为 #page=N）。
+// 只做字符串提取，不排版文档——供邻行预解码使用。
+static std::string page_image_src(int spine) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || spine < 0) return {};
+    const auto& sv = a->book->get_spine();
+    if (spine >= static_cast<int>(sv.size())) return {};
+    const std::string html = a->book->get_content(sv[static_cast<size_t>(spine)].href).html;
+    const size_t p = html.find("src=\"");
+    if (p == std::string::npos) return {};
+    const size_t q = html.find('"', p + 5);
+    if (q == std::string::npos) return {};
+    return html.substr(p + 5, q - p - 5);
+}
+
 // P3 跨页连续（行单元）：单元 = 行，行内各页为独立 litehtml 文档，文档取窗口池、
 // 未就绪同步排版。宽高比来源两档：FXL 有 OPF viewport 用固定页尺寸；其余（缺 meta
 // 的 pre-paginated FXL、页族漫画/PDF/DjVu 的 <img> 页）用文档实际排版高——页族
@@ -662,6 +677,25 @@ static bool paint_doc_row_stream(int w, int h) {
             litehtml::position clip{dx / scale, dy / scale, dw[i], dh[i]};
             ensure_doc_target(docs[i]);
             docs[i]->draw(0, dx / scale, dy / scale, &clip);
+        }
+    }
+    // 邻行预解码：快速滚动时下一行两页通常整行未解码，等 draw 同步解码/光栅化
+    // （PDF 每次取图 = pdfium 光栅化）会闪白。只排布局外一行，不建文档。
+    {
+        static auto lastTick = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastTick >= std::chrono::milliseconds(250)) {
+            lastTick = now;
+            const int cand[2] = {last + 1, first - 1};
+            for (int r : cand) {
+                if (r < 0 || r >= units) continue;
+                int pg[2] = {-1, -1};
+                const int c = reading::spread_row_pages(r, n, coverOff, pg);
+                for (int i = 0; i < c; ++i) {
+                    const std::string src = page_image_src(pg[i]);
+                    if (!src.empty()) a->container->prefetch_image(src.c_str());
+                }
+            }
         }
     }
     a->doc_h = static_cast<float>(a->bookMetrics.height(stream_anchor_unit()));
