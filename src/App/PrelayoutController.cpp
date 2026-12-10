@@ -319,7 +319,7 @@ PrepConfig prep_config_for_book(Book* book) {
     const char* svg_mode = std::getenv("SR_SVG");
     cfg.svg_raster = svg_mode && std::strcmp(svg_mode, "raster") == 0;
     cfg.continuous_css = book && !book->is_paged() && !book->is_fxl() &&
-                         continuous_active() && (continuous_handoff_eligible() || flow_stream_active());
+                         continuous_active() && continuous_handoff_eligible();
     cfg.js_hint = lang::tr_or("chapter.js_hint",
         "本章内容需要启用 JavaScript 才能显示。可在偏好设置中开启脚本执行。");
     return cfg;
@@ -443,7 +443,7 @@ void prelayout_refresh_context() {
     const int layoutW = g_host.active->container->layout_width();
     // 阶段 12：预处理样式（continuous_css 边距归零）随连续/分页而异，
     // 键上带模式标记，两轴预排版文档不互相采纳。
-    const uint64_t modeKey = (continuous_active() && (continuous_handoff_eligible() || flow_stream_active()))
+    const uint64_t modeKey = (continuous_active() && continuous_handoff_eligible())
         ? 0x9e3779b97f4a7c15ull : 0ull;
     const uint64_t key = metrics_typography_hash(layoutW) ^ modeKey;
     if (g_plCtx && g_plCtx->book == g_host.active->book && g_plCtx->key == key) return;
@@ -478,7 +478,7 @@ void prelayout_refresh_context() {
 // 提交一章预排版：HTML 预处理仍在 UI（JS/Math/SVG），createFromString+render 在 worker。
 void prelayout_submit_spine(int spine, bool jump) {
     if (!g_host.active->book) return;
-    const bool cont = continuous_active() && (continuous_handoff_eligible() || flow_stream_active());
+    const bool cont = continuous_active() && continuous_handoff_eligible();
     // 阶段 12：分页文本书同样预排版 ±1 邻居（命中零排版翻章）。
     if (!cont && !paged_text_prefetch_active()) return;
     const auto& sv = g_host.active->book->get_spine();
@@ -708,7 +708,7 @@ void prelayout_prepare_container(PrelaidDoc& d) {
 // 相邻章 worker 文档入 contNext/contPrev 槽（不触发整章重排）。
 void prelayout_install_neighbor(int spine) {
     // 连续页带专用槽位；分页文档留在 g_prelaidDocs 供翻章采纳。
-    if (!continuous_active() || !(continuous_handoff_eligible() || flow_stream_active())) return;
+    if (!continuous_active() || !continuous_handoff_eligible()) return;
     auto it = g_prelaidDocs.find(spine);
     if (it == g_prelaidDocs.end() || !it->second || !it->second->doc) return;
     auto res = it->second;
@@ -872,7 +872,7 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
         return;
     }
-    if (continuous_active() && (continuous_handoff_eligible() || flow_stream_active()) &&
+    if (continuous_active() && continuous_handoff_eligible() &&
         (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1 ||
          // P1b 连续流式：窗口半径内的章都装进视口窗口池（视口可跨多章）。
          (stream_scroll_active() &&

@@ -149,28 +149,9 @@ bool fxl_continuous_active() {
     return true;
 }
 
-// F6 流式双栏 + 连续：单元 = 章，但显示高按行单元（两列一屏）取整，
-// 滚动语义是「行单元整屏携带」，与单栏章流共用锚点/窗口池机制。
-bool flow_stream_active() {
-    return continuous_active() && reading_flow_spread_active();
-}
-
-// 行槽高 S：与 e1_flow_slots / compute_spread 同口径（上下各 10 边距）。
-float flow_slot_h() {
-    if (!g_host.canvas) return 1.0f;
-    const wxSize sz = g_host.canvas->GetClientSize();
-    const int w = std::max(1, sz.GetWidth());
-    const int h = std::max(1, sz.GetHeight());
-    const auto lay = reading::compute_spread(2, static_cast<float>(w),
-                                             static_cast<float>(h), 0.0f,
-                                             false, false, false, 0);
-    return lay.slots.empty() ? 1.0f : std::max(1.0f, lay.slots[0].h);
-}
-
-// 文档高 → 单元显示高：FlowStack 按整行（2S 内容/行）向上取整。
+// 文档高 → 单元显示高：非双栏连续模式即文档真实高。
 float unit_height_from_doc(float docH) {
-    if (!flow_stream_active()) return docH;
-    return reading::flow_display_height(docH, flow_slot_h());
+    return docH;
 }
 
 // S-3：滚动模式单点判定（唯一真源）。旧实现三条并列门控散落各处各写一遍，
@@ -178,7 +159,6 @@ float unit_height_from_doc(float docH) {
 ScrollMode resolve_scroll_mode() {
     if (!continuous_active()) return ScrollMode::None;
     if (single_page_geometry_active()) return ScrollMode::PagedStack;
-    if (flow_stream_active()) return ScrollMode::FlowStack;
     if (continuous_handoff_eligible()) return ScrollMode::ChapterStream;
     if (fxl_continuous_active()) return ScrollMode::FxlStack;
     // P3：跨页连续（单元 = 行）。三个跨页谓词与上面三条通道互斥，故此处无需再判书类型。
@@ -263,12 +243,6 @@ int reading_text_layout_w(int w) {
 
 // 分页排版出口（UI 同步排版与 worker 采纳共用）：单页 contain 适配 + 页边界对齐。
 void apply_paged_layout_snap() {
-    if (flow_stream_active()) {
-        // 双栏行单元几何是视口 DIP：不走 contain 缩放/单页对齐。
-        g_host.active->zoom = 1.0f;
-        g_host.active->offset_y_doc = 0.0f;
-        return;
-    }
     apply_single_page_fit();
     if (pg_is_paged()) {
         const float vh = pg_viewport_h_doc();
@@ -338,16 +312,6 @@ bool status_page_span(int& first, int& last, int& total) {
     }
     if (single_page_geometry_active() || g_host.active->book->is_fxl()) {
         first = last = std::clamp(g_host.active->cur_spine + 1, 1, n);
-        return true;
-    }
-    // FlowStack：滚动单位是行（一屏双栏），页码按行计，与滚动±S同步。
-    if (flow_stream_active()) {
-        const float S = flow_slot_h();
-        const float U = std::max(S, g_host.active->doc_h);
-        const int rows = std::max(1, static_cast<int>(std::lround(U / S)));
-        const int r = static_cast<int>(std::floor(std::max(0.0f, g_host.active->scroll_y) / S));
-        total = rows;
-        first = last = std::clamp(r + 1, 1, rows);
         return true;
     }
     const int pages = std::max(1, pg_page_count());
@@ -442,7 +406,7 @@ void render_current_chapter() {
 
     // 阶段 4：流式连续文本书——预处理与排版全部移交 worker，UI 不建文档。
     if (g_host.active->book && !g_host.active->homeActive && continuous_active() &&
-        (continuous_handoff_eligible() || flow_stream_active())) {
+        (continuous_handoff_eligible())) {
         request_current_chapter_worker();
         return;
     }
@@ -510,7 +474,7 @@ void render_current_chapter() {
     // html_to_plain / JS / SVG / media 整条重链（连带 L10 plain 缓存复用）。
     const uint64_t preFp = fnv1a64(html);
     const bool preContNow =
-        continuous_active() && (continuous_handoff_eligible() || flow_stream_active());
+        continuous_active() && (continuous_handoff_eligible());
     const bool preHit =
         g_host.active->book != nullptr &&
         g_host.active->preBook == g_host.active->book.get() &&
@@ -992,9 +956,7 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     // E1：F6 漫画/PDF 双页、F18 竖排走专用绘制分支（内部自管变换）；
     // 其余走既有 litehtml 文档绘制链。
     bool e1DocDrawn = false;
-    if (flow_stream_active()) {
-        e1DocDrawn = paint_flow_stream(w, h);
-    } else if (spread_units_active()) {
+    if (spread_units_active()) {
         e1DocDrawn = paint_spread_stream(w, h);
     } else if (reading_comic_spread_active()) {
         e1DocDrawn = paint_comic_spread(w, h);
@@ -1030,8 +992,8 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
         // 旧「邻页补绘」分支（paint_cont_prev_page/next_page）已删除：它只在
         // stream_scroll_active()==false 时被调用，而其内部守卫要求模式非 None，
         // 两者互斥 → 恒早退，属死代码。
-        // FlowStack 由 paint_flow_stream 全权绘制（含锚点与跨章行单元）。
-        if (stream_scroll_active() && !flow_stream_active()) paint_cont_stream(w, h);
+        // FlowStack 已停用（方案 A）：仅单栏 ChapterStream 交集补绘。
+        if (stream_scroll_active()) paint_cont_stream(w, h);
         prefetch_ahead_images();
     }
     g_host.active->target->end();
@@ -1176,9 +1138,9 @@ void unit_raster_invalidate() {
 }
 
 static bool unit_raster_key_current(const UnitRasterState& r, const void* doc, int spine,
-                                    int row, float unitH, int w_phys, float dsf) {
+                                    float unitH, int w_phys, float dsf) {
     const TabState* a = g_host.active;
-    return r.valid && r.doc == doc && r.spine == spine && r.row == row &&
+    return r.valid && r.doc == doc && r.spine == spine &&
            r.book == a->book.get() &&
            std::fabs(r.unitH - unitH) < 0.01f && r.w == w_phys && r.dsf == dsf &&
            r.zoom == a->zoom && r.offsetX == a->offset_x_doc &&
@@ -1190,7 +1152,7 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     TabState* a = g_host.active;
     if (!d || !a->target || unitH <= 0.0f) return nullptr;
     for (auto& r : a->unitRasters) {
-        if (unit_raster_key_current(r, d, spine, -1, unitH, w_phys, dsf)) {
+        if (unit_raster_key_current(r, d, spine, unitH, w_phys, dsf)) {
             r.tick = ++a->unitRasterTick;
             return &r;
         }
@@ -1233,7 +1195,6 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     slot->doc = d;
     slot->book = a->book.get();
     slot->spine = spine;
-    slot->row = -1;
     slot->unitH = unitH;
     slot->zoom = a->zoom;
     slot->offsetX = a->offset_x_doc;
@@ -1297,184 +1258,6 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
                     static_cast<std::size_t>(rows) * rowBytes);
     }
 
-    std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
-    a->baseFrameW = w_phys;
-    a->baseFrameH = h_phys;
-    a->baseFrameDoc = a->doc.get();
-    a->baseFrameSpine = a->cur_spine;
-    a->baseFrameZoom = a->zoom;
-    a->baseFrameScrollY = a->scroll_y;
-    a->baseFrameOffsetX = a->offset_x_doc;
-    a->baseFrameOffsetY = a->offset_y_doc;
-    a->baseFrameThemeKey = selection_theme_key();
-    a->baseFrameValid = true;
-    if (selection_fast_path_ok() && (text_selection_active() ||
-        (a->selection.valid && !a->selection.empty())))
-        blend_selection_highlight(a->displayFrame, dsf);
-    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
-    return true;
-}
-
-// ============================================================
-// P2 行带缓存（FlowStack 双栏连续）：行 = 一屏双栏切片。
-// 几何与 paint_flow_stream 同口径：左槽切片 [2rS, 2rS+S)、右槽
-// [2rS+S, 2rS+2S)；行带按 rowTop=0 烘一次，呈现按行顶整数行拷贝。
-// 键含 row，与页单元缓存共用槽池（LRU）。
-// ============================================================
-static UnitRasterState* flow_row_raster_get(litehtml::document* d, int spine, int row,
-                                            float S, int w, int h,
-                                            int w_phys, int h_phys, float dsf) {
-    TabState* a = g_host.active;
-    if (!d || !a || !a->book || !a->target || S <= 0.0f || row < 0) return nullptr;
-    for (auto& r : a->unitRasters) {
-        if (unit_raster_key_current(r, d, spine, row, S, w_phys, dsf)) {
-            r.tick = ++a->unitRasterTick;
-            return &r;
-        }
-    }
-    const long long rowsPhys = std::llround(static_cast<double>(S) * dsf);
-    if (rowsPhys <= 0 || rowsPhys > 3LL * h_phys) return nullptr;
-    UnitRasterState* slot = nullptr;
-    for (auto& r : a->unitRasters) if (!r.valid) { slot = &r; break; }
-    if (!slot) {
-        slot = &a->unitRasters[0];
-        for (auto& r : a->unitRasters) if (r.tick < slot->tick) slot = &r;
-    }
-    const bool rtl = a->book->is_rtl_spine();
-    const auto lay = reading::compute_spread(2, static_cast<float>(w), static_cast<float>(h),
-                                             0.0f, false, rtl, false, 0);
-    if (lay.slots.empty() || lay.slots[0].w <= 1.0f || lay.slots[0].h <= 1.0f)
-        return nullptr;
-    const float slotW = lay.slots[0].w;
-    const float slotH = lay.slots[0].h;
-    const float x0 = lay.slots[0].x;
-    const float x1 = lay.slots.size() > 1 ? lay.slots[1].x : x0 + slotW + 10.0f;
-    const int colW = std::max(1, static_cast<int>(std::lround(slotW)));
-    const int colH = std::max(1, static_cast<int>(std::lround(slotH)));
-    ensure_doc_target(d);
-    a->target->begin(w_phys, static_cast<int>(rowsPhys));
-    const auto& tok = theme::current();
-    a->target->clear_background({
-        static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
-        static_cast<std::uint8_t>(tok.content_bg.g * 255.0f),
-        static_cast<std::uint8_t>(tok.content_bg.b * 255.0f),
-        255 });
-    a->target->set_transform_scale(dsf, dsf, 0.0f, 0.0f);
-    const float H = static_cast<float>(d->height());
-    for (int c = 0; c < 2; ++c) {
-        const float slice = 2.0f * static_cast<float>(row) * slotH +
-                            static_cast<float>(c) * slotH;
-        if (slice >= H) continue;
-        const float slotX = (c == 0) ? x0 : x1;
-        litehtml::position slotRect{slotX, 0.0f, slotW, slotH};
-        const litehtml::border_radiuses noRadius;
-        a->target->push_clip(slotRect, noRadius);
-        litehtml::position clip{slotX, 0.0f, static_cast<float>(colW),
-                                static_cast<float>(colH)};
-        d->draw(0, slotX, -slice, &clip);
-        a->target->pop_clip();
-    }
-    a->target->end();
-    const auto& rgba = a->target->rgba();
-    if (rgba.size() < static_cast<std::size_t>(w_phys) *
-                          static_cast<std::size_t>(rowsPhys) * 4) {
-        slot->valid = false;
-        return nullptr;
-    }
-    if (!slot->image.Ok() || slot->image.GetWidth() != w_phys ||
-        slot->image.GetHeight() != static_cast<int>(rowsPhys))
-        slot->image.Create(w_phys, static_cast<int>(rowsPhys));
-    if (!slot->image.GetData()) { slot->valid = false; return nullptr; }
-    host_image::rgba_to_rgb_into(rgba.data(), w_phys, static_cast<int>(rowsPhys),
-                                 slot->image.GetData());
-    slot->w = w_phys;
-    slot->rows = static_cast<int>(rowsPhys);
-    slot->doc = d;
-    slot->book = a->book.get();
-    slot->spine = spine;
-    slot->row = row;
-    slot->unitH = S;
-    slot->zoom = a->zoom;
-    slot->offsetX = a->offset_x_doc;
-    slot->offsetY = a->offset_y_doc;
-    slot->dsf = dsf;
-    slot->theme = selection_theme_key();
-    slot->tick = ++a->unitRasterTick;
-    slot->valid = true;
-    return slot;
-}
-
-static bool flow_row_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys,
-                                       float dsf) {
-    TabState* a = g_host.active;
-    if (!a || !a->book || !a->target) return false;
-    if (resolve_scroll_mode() != ScrollMode::FlowStack) return false;
-    if (!book_metrics_active() || !g_host.bgCacheRgba.empty()) return false;
-    if (a->zoom <= 0.0f) return false;
-    const float S = flow_slot_h();
-    if (S <= 1.0f) return false;
-    const float vh = static_cast<float>(h);
-    const double g = stream_global_y();
-    int first = -1, last = -1;
-    a->bookMetrics.visible_range(g, vh, first, last);
-    if (first < 0 || last < first) return false;
-    if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
-        a->baseFrame.GetHeight() != h_phys)
-        a->baseFrame.Create(w_phys, h_phys);
-    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
-        a->displayFrame.GetHeight() != h_phys)
-        a->displayFrame.Create(w_phys, h_phys);
-    unsigned char* bf = a->baseFrame.GetData();
-    unsigned char* df = a->displayFrame.GetData();
-    if (!bf || !df) return false;
-    const auto& tok = theme::current();
-    const unsigned char bg[3] = {
-        static_cast<unsigned char>(tok.content_bg.r * 255.0f),
-        static_cast<unsigned char>(tok.content_bg.g * 255.0f),
-        static_cast<unsigned char>(tok.content_bg.b * 255.0f) };
-    const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
-    for (int x = 0; x < w_phys; ++x) std::memcpy(bf + static_cast<std::size_t>(x) * 3, bg, 3);
-    for (int y = 1; y < h_phys; ++y)
-        std::memcpy(bf + static_cast<std::size_t>(y) * rowBytes, bf, rowBytes);
-    const int n = static_cast<int>(a->book->get_spine().size());
-    bool drew = false;
-    for (int i = std::max(0, first); i <= std::min(last, n - 1); ++i) {
-        float hh = 0.0f;
-        litehtml::document* d = stream_unit_doc(i, hh);
-        if (!d) return false;
-        const float H = static_cast<float>(d->height());
-        if (H <= 0.0f) return false;
-        const double local = g - a->bookMetrics.prefix(i);
-        float f = 0.0f;
-        int r0 = 0;
-        const int rows = static_cast<int>(std::ceil(H / (2.0f * S)));
-        if (local >= 0.0) {
-            const double rr = std::floor(local / S);
-            r0 = static_cast<int>(rr);
-            f = static_cast<float>(local - rr * static_cast<double>(S));
-        }
-        const float rowBase = (local >= 0.0)
-            ? (-f - static_cast<float>(r0) * S) : -static_cast<float>(local);
-        for (int r = std::max(0, r0); r < rows; ++r) {
-            const float rowTop = rowBase + static_cast<float>(r) * S;
-            if (rowTop >= vh) break;
-            if (rowTop + S <= 0.0f) continue;
-            UnitRasterState* strip = flow_row_raster_get(d, i, r, S, w, h,
-                                                         w_phys, h_phys, dsf);
-            if (!strip) return false;
-            int dstRow = static_cast<int>(std::lround(rowTop * dsf));
-            int srcRow = 0;
-            if (dstRow < 0) { srcRow = -dstRow; dstRow = 0; }
-            const int copyRows = std::min(strip->rows - srcRow, h_phys - dstRow);
-            if (copyRows <= 0) continue;
-            std::memcpy(bf + static_cast<std::size_t>(dstRow) * rowBytes,
-                        strip->image.GetData() +
-                            static_cast<std::size_t>(srcRow) * rowBytes,
-                        static_cast<std::size_t>(copyRows) * rowBytes);
-            drew = true;
-        }
-    }
-    if (!drew) return false;
     std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
     a->baseFrameW = w_phys;
     a->baseFrameH = h_phys;
@@ -1595,15 +1378,6 @@ void on_paint(wxPaintEvent&) {
     }
 
     if (!g_host.active->target) return;
-
-    // ---- P2 行带缓存（FlowStack 双栏连续）：按行整数拷贝落屏 ----
-    if (flow_row_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
-        const auto t_end = std::chrono::steady_clock::now();
-        auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
-        paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
-                        bms(t_end - t_dc), 0.0, 3);
-        return;
-    }
 
     // ---- P2 按单元条带缓存（页族/FXL 连续）：命中只做整数行拷贝 ----
     if (unit_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
@@ -3101,8 +2875,7 @@ static bool book_metrics_key_current(int layoutW) {
            g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
            g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
            g_host.active->bookMetricsEnableJS == g_cfg.enableJS &&
-           g_host.active->bookMetricsCont == continuous_active() &&
-           g_host.active->bookMetricsSlotH == (flow_stream_active() ? flow_slot_h() : 0.0f);
+           g_host.active->bookMetricsCont == continuous_active();
 }
 
 static void book_metrics_store_key(int layoutW) {
@@ -3114,7 +2887,6 @@ static void book_metrics_store_key(int layoutW) {
     g_host.active->bookMetricsBodyFamily = g_cfg.body_font_family_override;
     g_host.active->bookMetricsEnableJS = g_cfg.enableJS;
     g_host.active->bookMetricsCont = continuous_active();
-    g_host.active->bookMetricsSlotH = flow_stream_active() ? flow_slot_h() : 0.0f;
 }
 
 // ---- 高度表持久化：<data>/cache/metrics/<bookHash>-<typographyHash>.bin ----
@@ -3178,9 +2950,6 @@ uint64_t metrics_typography_hash(int layoutW) {
                     std::to_string(g_cfg.document_width) + "|" +
                     std::to_string(g_cfg.width_mode) + "|" +
                     (continuous_active() ? "1" : "0");
-    // FlowStack 单元高依赖行槽高（视口高），不同 S 的实测值不可复用。
-    if (flow_stream_active())
-        s += "|fl" + std::to_string(static_cast<long long>(std::lround(flow_slot_h())));
     return fnv1a64(s);
 }
 
@@ -3194,7 +2963,7 @@ static std::string metrics_file_path(Book* b, int layoutW) {
 
 static void metrics_try_load(int layoutW) {
     const ScrollMode m = resolve_scroll_mode();
-    if (m != ScrollMode::ChapterStream && m != ScrollMode::FlowStack) return;
+    if (m != ScrollMode::ChapterStream) return;
     if (!g_host.active->book || !g_host.active->bookMetricsReady) return;
     const std::string path = metrics_file_path(g_host.active->book.get(), layoutW);
     if (g_host.active->bookMetricsLoadedFile == path) return;
@@ -3308,7 +3077,6 @@ void book_metrics_reset_for_book(const Book* book,
     g_host.active->bookMetricsBodyFamily = false;
     g_host.active->bookMetricsEnableJS = false;
     g_host.active->bookMetricsCont = false;
-    g_host.active->bookMetricsSlotH = 0.0f;
     g_host.active->bookMetricsLoadedFile.clear();
 }
 
@@ -3347,40 +3115,10 @@ static void ensure_book_metrics() {
     }
     if (!g_host.active->bookMetricsReady || g_host.active->bookMetrics.count() != n ||
         !book_metrics_key_current(layoutW)) {
-        // FlowStack 仅视口高变化（S 变，宽度/字体/主题不变）：行单元显示高整体换挡，
-        // 先按旧 S 把锚点显示偏移换算回文档纵坐标，再按新 S 投回显示偏移，
-        // 避免整表重建后阅读位置跳变。宽度/字号变化会整体重排，无从换算，保持原值。
-        const float oldS = g_host.active->bookMetricsSlotH;
-        const float newS = flow_stream_active() ? flow_slot_h() : 0.0f;
-        const bool sOnly = flow_stream_active() && g_host.active->bookMetricsReady &&
-            oldS > 0.0f && std::fabs(oldS - newS) > 0.5f &&
-            g_host.active->bookMetricsFontSize == g_cfg.font_size &&
-            g_host.active->bookMetricsLineHeight == g_cfg.line_height &&
-            g_host.active->bookMetricsLayoutW == layoutW &&
-            g_host.active->bookMetricsFontFamily == g_cfg.font_name &&
-            g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
-            g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
-            g_host.active->bookMetricsEnableJS == g_cfg.enableJS &&
-            g_host.active->bookMetricsCont == continuous_active();
-        float anchorDocY = -1.0f;
-        if (sOnly) {
-            // 显示偏移 p = r·S + f，文档纵坐标 y = 2rS + f = p + r·S。
-            const float p = std::max(0.0f, g_host.active->scroll_y);
-            anchorDocY = p + oldS * std::floor(p / oldS);
-        }
         book_metrics_rebuild_table();
         g_host.active->bookMetricsReady = true;
         book_metrics_store_key(layoutW);
         metrics_try_load(layoutW);
-        if (anchorDocY >= 0.0f) {
-            const int cur = std::clamp(stream_anchor_unit(), 0, std::max(0, n - 1));
-            // 新显示偏移 p' = y − floor(y / 2S')·S'。
-            const int rr = static_cast<int>(std::floor(anchorDocY / (2.0f * newS)));
-            float p2 = anchorDocY - newS * static_cast<float>(rr);
-            p2 = std::clamp(p2, 0.0f, std::max(0.0f, g_host.active->bookMetrics.height(cur)));
-            g_host.active->scroll_y = p2;
-            g_host.active->doc_h = g_host.active->bookMetrics.height(cur);
-        }
     }
     // 跨页表若仍停在退化估算（建表早于画布就绪 → 兜底种子 1px），按画布高重估；
     // 已实测行不受影响。否则首帧 visible_range 会命中全部行、同步排版整本书。
@@ -3889,10 +3627,7 @@ void continuous_scroll_stream(float dyDoc) {
     const int n = static_cast<int>(a->book->get_spine().size());
     if (n <= 0) return;
     ensure_book_metrics();
-    // 双栏行单元几何是视口 DIP（zoom 恒 1），视口高取画布高；其余取文档口径。
-    const float vh = flow_stream_active() && g_host.canvas
-        ? static_cast<float>(g_host.canvas->GetClientSize().y)
-        : viewport_h_doc();
+    const float vh = viewport_h_doc();
     if (!book_metrics_active()) {
         // 高度索引未就绪（首帧前）：退化为章内滚动，不吞掉滚轮输入。
         a->scroll_y = std::clamp(a->scroll_y + dyDoc, 0.0f,
@@ -3975,11 +3710,6 @@ static void scroll_by_impl(int dy, bool light) {
     scroll_prefetch_schedule();   // 每次滚动入口重排：静置 180ms 后才空闲预渲染
     if (spread_units_active()) {   // P3：跨页连续按全局坐标推进（单元 = 行）
         spread_scroll_stream(static_cast<float>(dy));
-        return;
-    }
-    if (flow_stream_active()) {    // F6 双栏连续：行单元是视口 DIP，dy 不再按 zoom 换算
-        if (dy != 0) gPrefetchDirection = dy > 0 ? 1 : -1;
-        continuous_scroll_stream(static_cast<float>(dy));
         return;
     }
     if (g_plCurrentPending && !g_host.active->doc) {

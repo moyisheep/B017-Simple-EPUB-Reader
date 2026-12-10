@@ -210,8 +210,7 @@ struct UnitRasterState {
     const void* doc = nullptr;
     const void* book = nullptr;
     int spine = -1;
-    int row = -1;               // FlowStack 行索引；页单元/普通单元为 -1
-    float unitH = 0.0f;         // 单元文档高（文档 px）；FlowStack 为行槽高 S
+    float unitH = 0.0f;         // 单元文档高（文档 px）
     float zoom = 0.0f;
     float offsetX = 0.0f;
     float offsetY = 0.0f;
@@ -220,8 +219,7 @@ struct UnitRasterState {
     unsigned long long tick = 0;    // LRU
     bool valid = false;
 };
-// FlowStack 行带与页单元共用槽池：一屏可见约 2 行，章界再多 1~2 行，留 5 槽。
-constexpr int kUnitRasterSlots = 5;
+constexpr int kUnitRasterSlots = 3;
 
 // ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
 // 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
@@ -291,7 +289,6 @@ struct TabState {
     bool bookMetricsBodyFamily = false;
     bool bookMetricsEnableJS = false;
     bool bookMetricsCont = false;
-    float bookMetricsSlotH = 0.0f;   // FlowStack：显示高依赖行槽高（视口高），变则整表失效
     std::string bookMetricsLoadedFile;
     float offset_x_doc = 0.0f;
     float offset_y_doc = 0.0f;
@@ -765,10 +762,7 @@ bool paint_spread_stream(int w, int h);
 
 // P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
 bool stream_scroll_active();                       // 模式 == ChapterStream
-bool flow_stream_active();                         // F6 双栏 + 连续（单元 = 章）
-float flow_slot_h();                               // 行槽高 S（画布 DIP，含上下边距）
-float unit_height_from_doc(float docH);            // 文档高 → 单元显示高（FlowStack 取整）
-bool paint_flow_stream(int w, int h);              // 行单元交集绘制
+float unit_height_from_doc(float docH);            // 文档高 → 单元显示高
 double stream_global_y();                          // 锚点派生的全局坐标
 litehtml::document* stream_ensure_doc(int spine, float& out_height);
 void stream_install_doc(int spine, litehtml::document::ptr doc,

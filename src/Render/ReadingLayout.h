@@ -128,20 +128,6 @@ struct SpreadRowLayout {
 SpreadRowLayout compute_spread_row(float view_w, const int pages[2], const float aspects[2],
                                    int slot_count, bool rtl, float gap = 10.0f);
 
-// ---- 切片 4：流式双栏行单元连续（纯映射）----
-// 行高 = slot_h（一栏高）；每行消耗 2*slot_h 文档高。章显示高 U = ceil(H/(2S))*S。
-float flow_display_height(float doc_h, float slot_h);
-
-// 章内显示偏移 local_y（∈[0,U]）→ 行号 + 行内偏移 f∈[0,S) 与两槽切片起点。
-// f 到 S 即携带到下一行：next.slice_first == cur.slice_second（内容连续）。
-struct FlowRowAddr {
-    int row = 0;
-    float f = 0.0f;
-    float slice_first = 0.0f;    // 先读槽 [first, first+S)
-    float slice_second = 0.0f;   // 次读槽 = first + S
-};
-FlowRowAddr flow_row_at(float local_y, float slot_h);
-
 // ------------------------------------------------------------
 // F18 竖排排版（vertical-rl 语义：列从右向左，列内自上而下）
 //
@@ -419,8 +405,7 @@ enum class ScrollMode {
     PagedStack,    // 页族书连续：每 spine 一页，页按页高平铺（跨页窗口）
     ChapterStream, // 流式文本连续：三章带坐标搬运（跨章窗口）
     FxlStack,      // FXL 固定版式连续：页按 fit-width 平铺（跨页窗口）
-    SpreadStack,   // P3 跨页连续：单元 = 行（1~2 个 spine），行按槽宽适配纵向平铺
-    FlowStack      // F6 流式双栏连续：单元 = 章，显示高为行单元的整数倍
+    SpreadStack   // P3 跨页连续：单元 = 行（1~2 个 spine），行按槽宽适配纵向平铺
 };
 
 inline bool mode_continuous(ScrollMode m) { return m != ScrollMode::None; }
