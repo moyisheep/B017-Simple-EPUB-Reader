@@ -251,6 +251,11 @@ bool execute(Cmd c)
     return ok;
 }
 
+void sync_menu_state()
+{
+    if (s_ui.sync_menu_state) s_ui.sync_menu_state();
+}
+
 } // namespace cmds
 
 namespace cmds {

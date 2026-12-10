@@ -1,5 +1,6 @@
 // C1：从 HostContract.cpp 拆出的标签控制器（逻辑等价，lambda→自由函数）。
 #include "HostInternal.h"
+#include "Commands.h"
 #include "../Book/TextUtil.h"
 
 #include <algorithm>
@@ -224,10 +225,14 @@ bool tabs_switch_impl(int idx) {
             // TabState，命中缓存不重建文档，远轻于 open_book）。
             render_current_chapter();
             sync_nav();
+            // 按书偏好/书类型已切到本标签：菜单勾选与置灰态立即跟随，不等下一次命令。
+            cmds::sync_menu_state();
             return true;
         }
         // 未加载标签才走 open_book（异步；loaded 由 apply_open_book 置位）。
-        return open_book(ts->path);
+        const bool ok = open_book(ts->path);
+        cmds::sync_menu_state();
+        return ok;
     } catch (const std::exception& e) {
         // 切换链路逃逸异常在此收敛，不再冒泡到 wx 主循环弹模态异常框
         // （旧版该模态泵会重入开书/排版，叠加成栈溢出）。
@@ -294,6 +299,8 @@ void tabs_close_impl(int idx) {
     }
     // 关闭非活跃标签时，active 指针不变、其下标由 tabStates 自动前移，无需维护。
     tabs_sync_strip();
+    // 关闭后 active 可能已换书或回首页（show_homepage 分支），菜单同步一次兜底。
+    cmds::sync_menu_state();
 }
 
 int tabs_find_path_impl(const std::string& p) {
