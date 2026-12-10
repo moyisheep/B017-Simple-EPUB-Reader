@@ -27,6 +27,17 @@ target_link_libraries(test_settings_toml PRIVATE platform ${SR_SQLITE_TARGET})
 target_compile_features(test_settings_toml PRIVATE cxx_std_17)
 add_test(NAME settings_toml COMMAND test_settings_toml)
 
+# 阶段D：主题变更通知中心回归（订阅/退订/重入/重置语义，纯内存）。
+add_executable(test_theme_manager
+    src/Tests/test_theme_manager.cpp
+    src/App/ThemeManager.cpp
+)
+target_include_directories(test_theme_manager PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_theme_manager PRIVATE cxx_std_17)
+add_test(NAME theme_manager COMMAND test_theme_manager)
+
 # UIUX2：首页模板渲染回归（占位符注入 + 缺失/损坏回退 + 人话时长格式化）。
 add_executable(test_homepage_template
     src/Tests/test_homepage_template.cpp
