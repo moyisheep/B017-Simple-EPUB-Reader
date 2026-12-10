@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Theme.h"
+#include "../App/AppSettings.h"   // has_colors/build_from_settings 取 AppSettings（Config 边界）
 
 #include <string>
 

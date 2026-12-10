@@ -7,7 +7,7 @@
 // theme_id 的旧别名（== dark），旧代码路径零改动继续工作。
 // ============================================================================
 
-#include "../App/AppSettings.h"   // Color4F / ColorRGBA8（双平台同源）
+#include "ColorTypes.h"   // Color4F / ColorRGBA8（Core/App 共用的可移植颜色 POD）
 
 namespace theme {
 

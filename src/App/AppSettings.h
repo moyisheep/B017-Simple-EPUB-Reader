@@ -5,20 +5,9 @@
 #include <vector>
 #include <cstdint>
 
-// E5 可移植颜色：
-//   Color4F    —— 正文/背景等渲染色（r,g,b,a ∈ 0..1）；
-//   ColorRGBA8 —— 滚动条等 8bit 色（A,R,G,B 序），消费方在使用处转换为
-//                 中性 UI 类型（如 wxColor）。
-struct Color4F {
-    float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
-    Color4F() = default;
-    Color4F(float R, float G, float B, float A = 1.0f) : r(R), g(G), b(B), a(A) {}
-};
-struct ColorRGBA8 {
-    uint8_t a = 0, r = 0, g = 0, b = 0;
-    ColorRGBA8() = default;
-    ColorRGBA8(uint8_t A, uint8_t R, uint8_t G, uint8_t B) : a(A), r(R), g(G), b(B) {}
-};
+// E5 可移植颜色：Color4F / ColorRGBA8 已抽到 Core/ColorTypes.h（Core 与 App 共用，
+// 消除 Theme.h → AppSettings.h 的头文件层依赖）；此处 include 保持既有消费方零改动。
+#include "../Core/ColorTypes.h"
 
 // S-1 阶段 1：快照多标签的单条会话。book_path 为 UTF-8 窄路径（中文路径安全）；
 // spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
