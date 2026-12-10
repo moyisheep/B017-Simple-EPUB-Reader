@@ -289,6 +289,7 @@ struct TabState {
     bool bookMetricsBodyFamily = false;
     bool bookMetricsEnableJS = false;
     bool bookMetricsCont = false;
+    float bookMetricsSlotH = 0.0f;   // FlowStack：显示高依赖行槽高（视口高），变则整表失效
     std::string bookMetricsLoadedFile;
     float offset_x_doc = 0.0f;
     float offset_y_doc = 0.0f;
@@ -758,6 +759,10 @@ bool paint_spread_stream(int w, int h);
 
 // P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
 bool stream_scroll_active();                       // 模式 == ChapterStream
+bool flow_stream_active();                         // F6 双栏 + 连续（单元 = 章）
+float flow_slot_h();                               // 行槽高 S（画布 DIP，含上下边距）
+float unit_height_from_doc(float docH);            // 文档高 → 单元显示高（FlowStack 取整）
+bool paint_flow_stream(int w, int h);              // 行单元交集绘制
 double stream_global_y();                          // 锚点派生的全局坐标
 litehtml::document* stream_ensure_doc(int spine, float& out_height);
 void stream_install_doc(int spine, litehtml::document::ptr doc,

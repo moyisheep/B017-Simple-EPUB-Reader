@@ -455,7 +455,8 @@ enum class ScrollMode {
     PagedStack,    // 页族书连续：每 spine 一页，页按页高平铺（跨页窗口）
     ChapterStream, // 流式文本连续：三章带坐标搬运（跨章窗口）
     FxlStack,      // FXL 固定版式连续：页按 fit-width 平铺（跨页窗口）
-    SpreadStack    // P3 跨页连续：单元 = 行（1~2 个 spine），行按槽宽适配纵向平铺
+    SpreadStack,   // P3 跨页连续：单元 = 行（1~2 个 spine），行按槽宽适配纵向平铺
+    FlowStack      // F6 流式双栏连续：单元 = 章，显示高为行单元的整数倍
 };
 
 inline bool mode_continuous(ScrollMode m) { return m != ScrollMode::None; }

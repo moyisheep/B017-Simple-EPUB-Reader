@@ -330,7 +330,8 @@ litehtml::document* stream_ensure_doc(int spine, float& out_height) {
     if (!a || !a->book) return nullptr;
     const int n = static_cast<int>(a->book->get_spine().size());
     if (spine < 0 || spine >= n) return nullptr;
-    if (resolve_scroll_mode() == ScrollMode::ChapterStream) {
+    if (resolve_scroll_mode() == ScrollMode::ChapterStream ||
+        resolve_scroll_mode() == ScrollMode::FlowStack) {
         // 流式文本邻章必须走 worker（UI 线程禁止同步排版）。
         prelayout_submit_spine(spine, false);
         return nullptr;
@@ -351,7 +352,10 @@ static void stream_pool_put(int spine, litehtml::document::ptr doc,
     ContStreamDoc slot;
     slot.doc = std::move(doc);
     slot.container = std::move(container);
-    slot.height = height;
+    // FlowStack：单元高 = 行单元显示高 U(H)；绘制侧仍直接取文档真实高。
+    const float unitH = flow_stream_active()
+        ? reading::flow_display_height(height, flow_slot_h()) : height;
+    slot.height = unitH;
     slot.layoutW = a->container ? a->container->layout_width() : 0;
     slot.book = a->book.get();
     a->contStream[spine] = std::move(slot);
@@ -359,7 +363,7 @@ static void stream_pool_put(int spine, litehtml::document::ptr doc,
     // 实测回投：单元高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
     // 跨页连续（SpreadStack）单元 = 行：spine 与文档高都不对应行单元，
     // 行高只由 paint_spread_stream / paint_doc_row_stream 实测回投。
-    if (!spread_units_active()) metrics_record_measurement(spine, height);
+    if (!spread_units_active()) metrics_record_measurement(spine, unitH);
     // 窗口外旧单元释放（只保留锚点附近，内存不随书增长）。
     const int cur = a->cur_spine;
     const int keep = std::max(2, stream_window_radius() + 1);
@@ -392,7 +396,8 @@ void stream_request_window() {
     if (!stream_scroll_active()) return;
     // 页族/FXL 单元走按需同步排版（stream_ensure_doc），此处不急切请求，
     // 避免滚动帧内同步排版抖动。
-    if (resolve_scroll_mode() != ScrollMode::ChapterStream) return;
+    if (resolve_scroll_mode() != ScrollMode::ChapterStream &&
+        resolve_scroll_mode() != ScrollMode::FlowStack) return;
     const int n = static_cast<int>(a->book->get_spine().size());
     const int cur = a->cur_spine;
     const int r = stream_window_radius();
@@ -828,7 +833,68 @@ bool paint_flow_spread(int w, int h) {
     return true;
 }
 
-// ---------------- F5② FXL 相邻两 spine 完整双文档并排 ----------------
+// FlowStack：行单元交集绘制。单元 = 章，显示高 U = ceil(H/2S)·S；
+// 视口顶在锚点章内偏移 local = g − prefix(i)，行相位 f = local mod S：
+// 行 r 的屏幕顶 = prefix(i) + rS − g，两列切片 = [2rS+f, +S)、[2rS+S+f, +S)。
+// 章边界（U 为 S 整数倍）行带自动对齐，后续章 local<0 时 f 归零、章顶即内容 0。
+bool paint_flow_stream(int w, int h) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->target || !a->doc) return false;
+    if (!book_metrics_active()) return false;
+    const bool rtl = a->book->is_rtl_spine();
+    float slotW = 0.0f, slotH = 0.0f, x0 = 0.0f, x1 = 0.0f, y0 = 0.0f;
+    e1_flow_slots(w, h, rtl, slotW, slotH, x0, x1, y0);
+    if (slotW <= 1.0f || slotH <= 1.0f) return false;
+    a->zoom = 1.0f;
+    a->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
+    const int colW = std::max(1, static_cast<int>(std::lround(slotW)));
+    const int colH = std::max(1, static_cast<int>(std::lround(slotH)));
+    const float vh = static_cast<float>(h);
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    a->bookMetrics.visible_range(g, vh, first, last);
+    if (first < 0 || last < first) return false;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    for (int i = std::max(0, first); i <= std::min(last, n - 1); ++i) {
+        float hh = 0.0f;
+        litehtml::document* d = stream_unit_doc(i, hh);
+        if (!d) continue;
+        const float H = static_cast<float>(d->height());
+        if (H <= 0.0f) continue;
+        const double local = g - a->bookMetrics.prefix(i);
+        float f = 0.0f;
+        int r0 = 0;
+        const int rows = static_cast<int>(std::ceil(H / (2.0f * slotH)));
+        if (local >= 0.0) {
+            const double rr = std::floor(local / slotH);
+            r0 = static_cast<int>(rr);
+            f = static_cast<float>(local - rr * static_cast<double>(slotH));
+        }
+        const double top = a->bookMetrics.prefix(i) - g;   // 章顶屏幕 y
+        ensure_doc_target(d);
+        for (int r = std::max(0, r0); r < rows; ++r) {
+            const float rowTop = static_cast<float>(top + static_cast<double>(r) * slotH);
+            if (rowTop >= vh) break;
+            if (rowTop + slotH <= 0.0f) continue;
+            const float s0 = 2.0f * static_cast<float>(r) * slotH + f;
+            if (s0 >= H) break;
+            for (int c = 0; c < 2; ++c) {
+                const float slice = s0 + static_cast<float>(c) * slotH;
+                if (slice >= H) continue;
+                const float slotX = (c == 0) ? x0 : x1;
+                // canvas 槽位裁剪（真实越界约束）+ litehtml 相交剪枝（同屏幕坐标）。
+                litehtml::position slotRect{slotX, rowTop, slotW, slotH};
+                const litehtml::border_radiuses noRadius;
+                a->target->push_clip(slotRect, noRadius);
+                litehtml::position clip{slotX, rowTop,
+                                        static_cast<float>(colW), static_cast<float>(colH)};
+                d->draw(0, slotX, rowTop - slice, &clip);
+                a->target->pop_clip();
+            }
+        }
+    }
+    return true;
+}
 bool reading_fxl_spread_active() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     // FXL 固定版式书 + 双页类模式 + fxl_dual 联动；F18 竖排优先关闭。

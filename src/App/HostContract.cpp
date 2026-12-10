@@ -149,11 +149,36 @@ bool fxl_continuous_active() {
     return true;
 }
 
+// F6 流式双栏 + 连续：单元 = 章，但显示高按行单元（两列一屏）取整，
+// 滚动语义是「行单元整屏携带」，与单栏章流共用锚点/窗口池机制。
+bool flow_stream_active() {
+    return continuous_active() && reading_flow_spread_active();
+}
+
+// 行槽高 S：与 e1_flow_slots / compute_spread 同口径（上下各 10 边距）。
+float flow_slot_h() {
+    if (!g_host.canvas) return 1.0f;
+    const wxSize sz = g_host.canvas->GetClientSize();
+    const int w = std::max(1, sz.GetWidth());
+    const int h = std::max(1, sz.GetHeight());
+    const auto lay = reading::compute_spread(2, static_cast<float>(w),
+                                             static_cast<float>(h), 0.0f,
+                                             false, false, false, 0);
+    return lay.slots.empty() ? 1.0f : std::max(1.0f, lay.slots[0].h);
+}
+
+// 文档高 → 单元显示高：FlowStack 按整行（2S 内容/行）向上取整。
+float unit_height_from_doc(float docH) {
+    if (!flow_stream_active()) return docH;
+    return reading::flow_display_height(docH, flow_slot_h());
+}
+
 // S-3：滚动模式单点判定（唯一真源）。旧实现三条并列门控散落各处各写一遍，
 // 每加一类书都要补 || 分支；此处收敛为一个枚举结果，其余代码只问模式。
 ScrollMode resolve_scroll_mode() {
     if (!continuous_active()) return ScrollMode::None;
     if (single_page_geometry_active()) return ScrollMode::PagedStack;
+    if (flow_stream_active()) return ScrollMode::FlowStack;
     if (continuous_handoff_eligible()) return ScrollMode::ChapterStream;
     if (fxl_continuous_active()) return ScrollMode::FxlStack;
     // P3：跨页连续（单元 = 行）。三个跨页谓词与上面三条通道互斥，故此处无需再判书类型。
@@ -238,6 +263,12 @@ int reading_text_layout_w(int w) {
 
 // 分页排版出口（UI 同步排版与 worker 采纳共用）：单页 contain 适配 + 页边界对齐。
 void apply_paged_layout_snap() {
+    if (flow_stream_active()) {
+        // 双栏行单元几何是视口 DIP：不走 contain 缩放/单页对齐。
+        g_host.active->zoom = 1.0f;
+        g_host.active->offset_y_doc = 0.0f;
+        return;
+    }
     apply_single_page_fit();
     if (pg_is_paged()) {
         const float vh = pg_viewport_h_doc();
@@ -401,7 +432,7 @@ void render_current_chapter() {
 
     // 阶段 4：流式连续文本书——预处理与排版全部移交 worker，UI 不建文档。
     if (g_host.active->book && !g_host.active->homeActive && continuous_active() &&
-        continuous_handoff_eligible()) {
+        (continuous_handoff_eligible() || flow_stream_active())) {
         request_current_chapter_worker();
         return;
     }
@@ -468,7 +499,8 @@ void render_current_chapter() {
     // 连续样式）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
     // html_to_plain / JS / SVG / media 整条重链（连带 L10 plain 缓存复用）。
     const uint64_t preFp = fnv1a64(html);
-    const bool preContNow = continuous_active() && continuous_handoff_eligible();
+    const bool preContNow =
+        continuous_active() && (continuous_handoff_eligible() || flow_stream_active());
     const bool preHit =
         g_host.active->book != nullptr &&
         g_host.active->preBook == g_host.active->book.get() &&
@@ -635,7 +667,8 @@ void render_current_chapter() {
     }
 
     if (g_host.active->doc) {
-        g_host.active->doc_h = static_cast<float>(g_host.active->doc->height());
+        g_host.active->doc_h =
+            unit_height_from_doc(static_cast<float>(g_host.active->doc->height()));
     } else {
         g_host.active->doc_h = 0.0f;
     }
@@ -761,7 +794,8 @@ static void js_rebuild_after_event() {
             if (!srjs2::reflow(g_host.active->doc.get())) return;
             const int layout_w = std::max(1, static_cast<int>(g_host.active->container->layout_width()));
             g_host.active->doc->render(static_cast<litehtml::pixel_t>(layout_w));
-            g_host.active->doc_h = g_host.active->doc->height();
+            g_host.active->doc_h = unit_height_from_doc(
+                static_cast<float>(g_host.active->doc->height()));
             apply_paged_layout_snap();
             const float vh = viewport_h_doc();
             g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f,
@@ -948,7 +982,9 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     // E1：F6 漫画/PDF 双页、F18 竖排走专用绘制分支（内部自管变换）；
     // 其余走既有 litehtml 文档绘制链。
     bool e1DocDrawn = false;
-    if (spread_units_active()) {
+    if (flow_stream_active()) {
+        e1DocDrawn = paint_flow_stream(w, h);
+    } else if (spread_units_active()) {
         e1DocDrawn = paint_spread_stream(w, h);
     } else if (reading_comic_spread_active()) {
         e1DocDrawn = paint_comic_spread(w, h);
@@ -984,7 +1020,8 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
         // 旧「邻页补绘」分支（paint_cont_prev_page/next_page）已删除：它只在
         // stream_scroll_active()==false 时被调用，而其内部守卫要求模式非 None，
         // 两者互斥 → 恒早退，属死代码。
-        if (stream_scroll_active()) paint_cont_stream(w, h);
+        // FlowStack 由 paint_flow_stream 全权绘制（含锚点与跨章行单元）。
+        if (stream_scroll_active() && !flow_stream_active()) paint_cont_stream(w, h);
         prefetch_ahead_images();
     }
     g_host.active->target->end();
@@ -2866,7 +2903,8 @@ static bool book_metrics_key_current(int layoutW) {
            g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
            g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
            g_host.active->bookMetricsEnableJS == g_cfg.enableJS &&
-           g_host.active->bookMetricsCont == continuous_active();
+           g_host.active->bookMetricsCont == continuous_active() &&
+           g_host.active->bookMetricsSlotH == (flow_stream_active() ? flow_slot_h() : 0.0f);
 }
 
 static void book_metrics_store_key(int layoutW) {
@@ -2878,6 +2916,7 @@ static void book_metrics_store_key(int layoutW) {
     g_host.active->bookMetricsBodyFamily = g_cfg.body_font_family_override;
     g_host.active->bookMetricsEnableJS = g_cfg.enableJS;
     g_host.active->bookMetricsCont = continuous_active();
+    g_host.active->bookMetricsSlotH = flow_stream_active() ? flow_slot_h() : 0.0f;
 }
 
 // ---- 高度表持久化：<data>/cache/metrics/<bookHash>-<typographyHash>.bin ----
@@ -2941,6 +2980,9 @@ uint64_t metrics_typography_hash(int layoutW) {
                     std::to_string(g_cfg.document_width) + "|" +
                     std::to_string(g_cfg.width_mode) + "|" +
                     (continuous_active() ? "1" : "0");
+    // FlowStack 单元高依赖行槽高（视口高），不同 S 的实测值不可复用。
+    if (flow_stream_active())
+        s += "|fl" + std::to_string(static_cast<long long>(std::lround(flow_slot_h())));
     return fnv1a64(s);
 }
 
@@ -2953,7 +2995,8 @@ static std::string metrics_file_path(Book* b, int layoutW) {
 }
 
 static void metrics_try_load(int layoutW) {
-    if (resolve_scroll_mode() != ScrollMode::ChapterStream) return;
+    const ScrollMode m = resolve_scroll_mode();
+    if (m != ScrollMode::ChapterStream && m != ScrollMode::FlowStack) return;
     if (!g_host.active->book || !g_host.active->bookMetricsReady) return;
     const std::string path = metrics_file_path(g_host.active->book.get(), layoutW);
     if (g_host.active->bookMetricsLoadedFile == path) return;
@@ -3067,6 +3110,7 @@ void book_metrics_reset_for_book(const Book* book,
     g_host.active->bookMetricsBodyFamily = false;
     g_host.active->bookMetricsEnableJS = false;
     g_host.active->bookMetricsCont = false;
+    g_host.active->bookMetricsSlotH = 0.0f;
     g_host.active->bookMetricsLoadedFile.clear();
 }
 
@@ -3647,7 +3691,10 @@ void continuous_scroll_stream(float dyDoc) {
     const int n = static_cast<int>(a->book->get_spine().size());
     if (n <= 0) return;
     ensure_book_metrics();
-    const float vh = viewport_h_doc();
+    // 双栏行单元几何是视口 DIP（zoom 恒 1），视口高取画布高；其余取文档口径。
+    const float vh = flow_stream_active() && g_host.canvas
+        ? static_cast<float>(g_host.canvas->GetClientSize().y)
+        : viewport_h_doc();
     if (!book_metrics_active()) {
         // 高度索引未就绪（首帧前）：退化为章内滚动，不吞掉滚轮输入。
         a->scroll_y = std::clamp(a->scroll_y + dyDoc, 0.0f,
@@ -3724,6 +3771,11 @@ static void scroll_by_impl(int dy, bool light) {
     scroll_prefetch_schedule();   // 每次滚动入口重排：静置 180ms 后才空闲预渲染
     if (spread_units_active()) {   // P3：跨页连续按全局坐标推进（单元 = 行）
         spread_scroll_stream(static_cast<float>(dy));
+        return;
+    }
+    if (flow_stream_active()) {    // F6 双栏连续：行单元是视口 DIP，dy 不再按 zoom 换算
+        if (dy != 0) gPrefetchDirection = dy > 0 ? 1 : -1;
+        continuous_scroll_stream(static_cast<float>(dy));
         return;
     }
     if (g_plCurrentPending && !g_host.active->doc) {
