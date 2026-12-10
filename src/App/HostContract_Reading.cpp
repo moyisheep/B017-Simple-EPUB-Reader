@@ -598,59 +598,22 @@ float cont_prev_height() {
     return std::max(0.0f, prevH);
 }
 
-// 视口顶越过当前章顶部时，在文档层之前补绘"上一章"底部切片：
-// 上一章虚拟区间 [-prev_h, 0)，屏 y = 虚拟 y - scroll_y，故绘制 y = -prev_h - scroll_y。
-// P3 跨页连续：行内页图像 LRU 解码（key = 页号）。
-static TabState::SpreadPageImage* spread_stream_image(int page) {
-    TabState* a = g_host.active;
-    if (!a || !a->book || page < 0) return nullptr;
-    for (auto& s : a->spreadStreamImages) {
-        if (s.page == page && !s.rgba.empty()) { s.tick = ++a->spreadStreamTick; return &s; }
-    }
-    TabState::SpreadPageImage* slot = nullptr;
-    for (auto& s : a->spreadStreamImages) {
-        if (s.page < 0 || s.rgba.empty()) { slot = &s; break; }
-    }
-    if (!slot) {
-        slot = &a->spreadStreamImages[0];
-        for (auto& s : a->spreadStreamImages) if (s.tick < slot->tick) slot = &s;
-    }
-    slot->page = page;
-    slot->w = slot->h = 0;
-    slot->rgba.clear();
-    const std::string url = "#img=" + std::to_string(page + 1);
-    std::vector<std::uint8_t> bytes = a->book->get_binary("", url);
-    if (!bytes.empty()) {
-        int iw = 0, ih = 0;
-        unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
-                                                  &iw, &ih, nullptr, 4);
-        if (px && iw > 0 && ih > 0) {
-            slot->rgba.assign(px, px + static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih) * 4);
-            slot->w = iw;
-            slot->h = ih;
-        }
-        if (px) stbi_image_free(px);
-    }
-    slot->tick = ++a->spreadStreamTick;
-    return slot;
-}
-
 // P3 跨页连续（行单元）：单元 = 行，行内各页为独立 litehtml 文档，文档取窗口池、
-// 未就绪同步排版。宽高比来源分三档：FXL 有 OPF viewport 用固定页尺寸；缺 meta 的
-// pre-paginated FXL 用文档实际排版高；页族（漫画/PDF）页 HTML 为 <img src="#img=N">，
-// 取容器图片头信息（stbi_info，不解码像素），与旧图像路径同一宽高口径。
+// 未就绪同步排版。宽高比来源两档：FXL 有 OPF viewport 用固定页尺寸；其余（缺 meta
+// 的 pre-paginated FXL、页族漫画/PDF/DjVu 的 <img> 页）用文档实际排版高——页族
+// 页 HTML 的图片按布局宽排版，文档高即显示高（实测与旧图像路径行高一致）。
 static bool paint_doc_row_stream(int w, int h) {
     TabState* a = g_host.active;
     if (!a || !a->book || !a->target || !a->container) return false;
     const bool fxl = a->book->is_fxl();
     float pw = 0.0f, ph = 0.0f;
     const bool fixed = fxl && a->book->get_fxl_page_size(pw, ph) && pw > 0.0f && ph > 0.0f;
-    const float layoutW = static_cast<float>(std::max(1, a->container->layout_width()));
     const int n = static_cast<int>(a->book->get_spine().size());
     if (n <= 0 || !book_metrics_active()) return false;
     const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
                                              : (reading_prefs_reload(), a->viewPrefs.cover_offset_active());
-    const bool rtl = a->book->is_rtl_spine();
+    // 漫画方向是用户配置（g_cfg.comic_rtl），FXL 是书元数据（spine 页序）。
+    const bool rtl = fxl ? a->book->is_rtl_spine() : g_cfg.comic_rtl;
     const double g = stream_global_y();
     int first = -1, last = -1;
     a->bookMetrics.visible_range(g, static_cast<double>(h), first, last);
@@ -672,22 +635,11 @@ static bool paint_doc_row_stream(int w, int h) {
             if (fixed) {
                 dw[i] = pw;
                 dh[i] = ph;
-            } else if (fxl) {
-                dw[i] = layoutW;
-                // 不能用池里的 out_height：当前页池高就是 a->doc_h，已被本函数改写成行高，
-                // 再当文档高用会自引用（行高逐帧收缩）。文档高取自渲染结果本身。
-                dh[i] = static_cast<float>(docs[i]->height());
             } else {
-                const std::string url = "#img=" + std::to_string(pages[i] + 1);
-                litehtml::size sz{};
-                a->container->get_image_size(url.c_str(), "", sz);
-                if (sz.width > 0 && sz.height > 0) {
-                    dw[i] = std::min(static_cast<float>(sz.width), layoutW);
-                    dh[i] = dw[i] * static_cast<float>(sz.height) / static_cast<float>(sz.width);
-                } else {
-                    dw[i] = layoutW;
-                    dh[i] = static_cast<float>(docs[i]->height());
-                }
+                // 宽高都取文档自身渲染结果：池里文档可能按旧布局宽排版（滚动条出现/消失），
+                // 用当前 layout_width 会与文档高错配，行高随窗口状态漂移。
+                dw[i] = static_cast<float>(docs[i]->width());
+                dh[i] = static_cast<float>(docs[i]->height());
             }
             if (dh[i] <= 0.0f) { docs[i] = nullptr; continue; }
             aspects[i] = dw[i] / dh[i];
@@ -716,60 +668,11 @@ static bool paint_doc_row_stream(int w, int h) {
     return true;
 }
 
-// 跨页行单元是否为 litehtml 文档单元：决定绘制路径与锚点文档晋升口径。
-// FXL 恒为文档；页族漫画/PDF 由 SR_SPREAD_DOCS=1 临时开关启用（验证后写死、删旧图像分支）。
-bool spread_rows_use_docs() {
-    TabState* a = g_host.active;
-    if (!a || !a->book) return false;
-    if (a->book->is_fxl()) return true;
-    static const bool on = [] {
-        const char* v = std::getenv("SR_SPREAD_DOCS");
-        return v && v[0] == '1';
-    }();
-    return on && a->book->is_paged();
-}
-
 bool paint_spread_stream(int w, int h) {
-    TabState* a = g_host.active;
-    if (!a || !a->book || !a->target || !g_host.canvas) return false;
+    if (!g_host.active || !g_host.active->book || !g_host.active->target || !g_host.canvas)
+        return false;
     if (!book_metrics_active()) return false;
-    if (spread_rows_use_docs()) return paint_doc_row_stream(w, h);
-    const int n = static_cast<int>(a->book->get_spine().size());
-    if (n <= 0) return false;
-    const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
-                                             : (reading_prefs_reload(), a->viewPrefs.cover_offset_active());
-    const double g = stream_global_y();
-    int first = -1, last = -1;
-    a->bookMetrics.visible_range(g, static_cast<double>(h), first, last);
-    if (first < 0 || last < first) return false;
-    a->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
-    const int units = a->bookMetrics.count();
-    for (int row = first; row <= last && row < units; ++row) {
-        int pages[2] = {-1, -1};
-        const int cnt = reading::spread_row_pages(row, n, coverOff, pages);
-        if (cnt <= 0) continue;
-        float aspects[2] = {0.0f, 0.0f};
-        TabState::SpreadPageImage* imgs[2] = {nullptr, nullptr};
-        for (int i = 0; i < cnt; ++i) {
-            imgs[i] = spread_stream_image(pages[i]);
-            if (imgs[i] && imgs[i]->h > 0)
-                aspects[i] = static_cast<float>(imgs[i]->w) / static_cast<float>(imgs[i]->h);
-        }
-        const auto lay = reading::compute_spread_row(static_cast<float>(w), pages, aspects,
-                                                     cnt, g_cfg.comic_rtl);
-        if (lay.row_h > 0.0f &&
-            std::fabs(lay.row_h - a->bookMetrics.height(row)) > 0.5f)
-            metrics_record_measurement(row, lay.row_h);
-        const float top = static_cast<float>(a->bookMetrics.prefix(row) - g);
-        for (int i = 0; i < cnt; ++i) {
-            const auto& sl = lay.slots[i];
-            if (!imgs[i] || imgs[i]->rgba.empty() || sl.w <= 0.0f || sl.h <= 0.0f) continue;
-            a->target->draw_image_rgba(sl.x, top + sl.y, sl.w, sl.h, imgs[i]->rgba.data(),
-                                       static_cast<std::size_t>(imgs[i]->w) * 4, imgs[i]->h);
-        }
-    }
-    a->doc_h = static_cast<float>(a->bookMetrics.height(stream_anchor_unit()));
-    return true;
+    return paint_doc_row_stream(w, h);
 }
 
 bool paint_comic_spread(int w, int h) {

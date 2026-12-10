@@ -344,7 +344,12 @@ static void append_user_css(std::string& out) {
 }
 
 std::string build_user_css(bool body_margin_zero) {
-    const char* bodyMargin = body_margin_zero ? "0" : "16px";
+    // 页族/FXL 的文档就是“页”本身，任何模式都不得注入正文边距：16px 边距让 <img>
+    // 按“布局宽 −边际”排版，文档宽高比偏离图片真实宽高比 → 跨页行高漂移；
+    // 单页/连续各路径（含 worker 预排版）必须同一口径。
+    const bool pageBook = g_host.active && g_host.active->book &&
+                          (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
+    const char* bodyMargin = (body_margin_zero || pageBook) ? "0" : "16px";
     std::string user_css =
         "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
         std::to_string(g_cfg.line_height) + ";margin:" + bodyMargin + ";";

@@ -387,17 +387,6 @@ struct TabState {
     litehtml::uint_ptr verticalFont = 0;
     int verticalFontSize = -1;
     std::string verticalFontFamily;
-    // P3 跨页连续：行内页图像 LRU（行 = 1~2 页，视口最多跨 2 行 → 4 槽）。
-    struct SpreadPageImage {
-        int page = -1;
-        int w = 0;
-        int h = 0;
-        std::vector<std::uint8_t> rgba;
-        unsigned long long tick = 0;
-    };
-    static constexpr int kSpreadStreamSlots = 4;
-    SpreadPageImage spreadStreamImages[kSpreadStreamSlots];
-    unsigned long long spreadStreamTick = 0;
 
     int spreadCachePage[2] = {-1, -1};
     int spreadCacheW[2] = {0, 0};
@@ -766,8 +755,7 @@ int spread_unit_first_spine(int unit);
 int stream_anchor_unit();
 void spread_scroll_stream(float dy);
 bool paint_spread_stream(int w, int h);
-// 跨页行单元是否为 litehtml 文档单元（绘制路径 + 锚点文档晋升共用口径）。
-bool spread_rows_use_docs();
+
 // P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
 bool stream_scroll_active();                       // 模式 == ChapterStream
 double stream_global_y();                          // 锚点派生的全局坐标
