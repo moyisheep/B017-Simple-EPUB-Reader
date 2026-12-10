@@ -411,7 +411,9 @@ void paint_cont_stream(int w, int h) {
     TabState* a = g_host.active;
     if (!a || !a->book || !a->target) return;
     if (!book_metrics_active()) return;
-    const float vh = viewport_h_doc();
+    // 视口高取本次绘制的画布高（文档系）：带缓存烘焙时 h 是带高而非窗口高，
+    // 若沿用 viewport_h_doc() 只会画到真实视口为止，带下半段后续单元全空白。
+    const float vh = std::max(1.0f, static_cast<float>(h) / std::max(0.25f, a->zoom));
     const double g = stream_global_y();
     int first = -1, last = -1;
     a->bookMetrics.visible_range(g, vh, first, last);

@@ -973,6 +973,10 @@ static bool band_cache_eligible() {
     // P1b 连续流式：带缓存的坐标基准是「带内相对 scroll_y」，而新模型 scroll_y
     // 语义已变为「视口顶在锚点章内的偏移」，基准不再一致 → 连续流式暂不走带缓存
     // （P2 重建全局坐标条带缓存后恢复）。
+    // P1b 连续流式：实测把带缓存用于流式通道是净亏——烘焙要重绘整段（4 屏，
+    // 含后续单元），晋升/窗口池变更即重烘，p95 达 480ms，且存在「烘焙时后续
+    // 单元未就绪 → 空白帧长期命中」的口径风险。流式通道改由 P2 的按单元条带
+    // 缓存解决（单元文档不可变，烘一次可跨晋升复用）。
     if (stream_scroll_active()) return false;
     if (reading_comic_spread_active() || reading_fxl_spread_active() ||
         reading_vertical_active() || reading_flow_spread_active()) return false;
