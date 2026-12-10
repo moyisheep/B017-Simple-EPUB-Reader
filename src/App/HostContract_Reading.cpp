@@ -238,6 +238,166 @@ void spread_nav(int delta) {
 }
 
 // ============================================================
+// P1b 连续流式（ChapterStream）视口窗口
+//
+// 旧三章带模型的坐标是「带内相对坐标 + 坐标搬运」，短章簇下后向晋升守卫
+// （s + vh <= cur_h）永远不成立 → 向上滚动永久卡死。P1b 改为：
+//   - 坐标真身 = 锚点 (spine, local)：视口顶所在章 + 章内偏移；
+//   - 全局坐标 g = BookMetrics::prefix(spine) + local（派生量，滚动条口径）；
+//   - 视口可跨任意多章（短章簇不再是特例），绘制按 visible_range 交集驱动。
+// 本块只服务 ChapterStream；页族书（PagedStack）与 FXL（FxlStack）保持原状。
+// ============================================================
+
+bool stream_scroll_active() {
+    return resolve_scroll_mode() == ScrollMode::ChapterStream;
+}
+
+// 锚点派生的全局坐标（视口顶）。无高度索引时退化为章内偏移。
+double stream_global_y() {
+    TabState* a = g_host.active;
+    if (!a) return 0.0;
+    if (!book_metrics_active()) return static_cast<double>(a->scroll_y);
+    return a->bookMetrics.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
+}
+
+// 只查窗口池（不触发 worker 提交）：绘制路径用，避免在绘制帧提交任务。
+static litehtml::document* stream_pool_doc(int spine, float& out_height) {
+    out_height = 0.0f;
+    TabState* a = g_host.active;
+    if (!a) return nullptr;
+    if (spine == a->cur_spine) { out_height = a->doc_h; return a->doc.get(); }
+    auto it = a->contStream.find(spine);
+    if (it == a->contStream.end() || !it->second.doc) return nullptr;
+    out_height = it->second.height;
+    return it->second.doc.get();
+}
+
+// 窗口池是否持有该文档（预排版保活判据：litehtml 文档的容器随 alive 条目保活）。
+bool stream_pool_holds(const void* doc) {
+    if (!doc) return false;
+    TabState* a = g_host.active;
+    if (!a) return false;
+    for (const auto& kv : a->contStream)
+        if (kv.second.doc.get() == doc) return true;
+    return false;
+}
+
+// 取窗口章文档：命中池直接返回；未就绪向 worker 申请预排版（UI 线程不排版）。
+litehtml::document* stream_ensure_doc(int spine, float& out_height) {
+    litehtml::document* d = stream_pool_doc(spine, out_height);
+    if (d) return d;
+    TabState* a = g_host.active;
+    if (!a || !a->book) return nullptr;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (spine < 0 || spine >= n) return nullptr;
+    // 流式书邻章必须走 worker（UI 线程禁止同步排版）。
+    prelayout_submit_spine(spine, false);
+    return nullptr;
+}
+
+// 装入窗口章文档（worker 回投时调用）。container 随文档保活。
+void stream_install_doc(int spine, litehtml::document::ptr doc,
+                        std::shared_ptr<PortableContainer> container, float height) {
+    TabState* a = g_host.active;
+    if (!doc || !a || !a->book) return;
+    ContStreamDoc slot;
+    slot.doc = std::move(doc);
+    slot.container = std::move(container);
+    slot.height = height;
+    slot.layoutW = a->container ? a->container->layout_width() : 0;
+    slot.book = a->book.get();
+    a->contStream[spine] = std::move(slot);
+    ++a->contStreamEpoch;
+    // 实测回投：章高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
+    metrics_record_measurement(spine, height);
+    // 窗口外旧章释放（只保留锚点附近，内存不随书增长；保留半径随视口跨章数自适应）。
+    const int cur = a->cur_spine;
+    const int keep = std::max(2, stream_window_radius() + 1);
+    for (auto it = a->contStream.begin(); it != a->contStream.end(); ) {
+        if (std::abs(it->first - cur) > keep) it = a->contStream.erase(it);
+        else ++it;
+    }
+}
+
+// 需要的窗口半径：按高度索引估算视口跨越的章数（短章簇 → 半径自动变大）。
+int stream_window_radius() {
+    if (!book_metrics_active()) return 2;
+    const float vh = viewport_h_doc();
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    g_host.active->bookMetrics.visible_range(g, vh, first, last);
+    const int span = (first >= 0 && last >= first) ? (last - first + 1) : 1;
+    return std::clamp(span + 1, 2, kStreamWindowRadius);
+}
+
+// 向 worker 申请窗口内的章预排版（视口跨章数自适应）。
+void stream_request_window() {
+    TabState* a = g_host.active;
+    if (!a || !a->book) return;
+    if (!stream_scroll_active()) return;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    const int cur = a->cur_spine;
+    const int r = stream_window_radius();
+    for (int d = 1; d <= r; ++d) {
+        const int cands[2] = { cur - d, cur + d };
+        for (int s : cands) {
+            if (s < 0 || s >= n) continue;
+            if (a->contStream.count(s)) continue;   // 池里已有
+            prelayout_submit_spine(s, false);
+        }
+    }
+}
+
+// 邻章文档到位后继续推进挂起的全局目标（章边界处不吞滚动输入）。
+void stream_apply_pending() {
+    TabState* a = g_host.active;
+    if (!a) return;
+    if (a->contPendingG < 0.0) return;
+    if (!stream_scroll_active()) { a->contPendingG = -1.0; return; }
+    continuous_scroll_stream(0.0f);
+}
+
+// 交集驱动绘制：visible_range 给出视口相交章区间；逐章按「章顶在屏上的 y」
+// （y = prefix(i) - g）定位；clip 只覆盖该章的可见带——否则 litehtml 根背景
+// 会按 clip 整幅铺开，把已绘内容刷白。
+void paint_cont_stream(int w, int h) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->target) return;
+    if (!book_metrics_active()) return;
+    const float vh = viewport_h_doc();
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    a->bookMetrics.visible_range(g, vh, first, last);
+    if (first < 0 || last < first) return;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    // 锚点章已由 on_paint 绘制（y = -scroll_y）；此处补画其后的可视章。
+    double covered = -static_cast<double>(a->scroll_y) + static_cast<double>(a->doc_h);
+    for (int i = std::max(first, a->cur_spine + 1); i < n; ++i) {
+        if (i > last && covered >= vh) break;   // 交集区间已画完且视口已覆盖
+        double top = a->bookMetrics.prefix(i) - g;
+        // 索引低估（未测章）时不得覆盖锚点章已绘尾部：取实际已覆盖下沿。
+        if (top < covered) top = covered;
+        if (top >= vh) break;                   // 该章已在视口下方
+        const double hgt = a->bookMetrics.height(i);
+        const double bandTop = std::max(0.0, top);
+        const double bandBottom = std::min(static_cast<double>(vh), top + hgt);
+        if (bandBottom > bandTop) {
+            float hh = 0.0f;
+            litehtml::document* d = stream_pool_doc(i, hh);
+            if (d) {
+                ensure_doc_target(d);
+                a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);
+                litehtml::position clip{ 0.0f, static_cast<float>(bandTop),
+                                         static_cast<float>(w) / a->zoom,
+                                         static_cast<float>(bandBottom - bandTop) };
+                d->draw(0, a->offset_x_doc, static_cast<float>(top), &clip);
+            }
+        }
+        covered = std::max(covered, top + hgt);
+    }
+}
+
+// ============================================================
 // 分页设计 B：Single + Continuous 页族书连续页带
 // 每 spine = 一页；相邻下一页文档按需解码/排版并缓存（含真实高度），绘制时接在
 // 当前页正下方（y = doc_h - scroll_y），因此两页可同时进入视口且边界无空隙。
@@ -245,6 +405,8 @@ void spread_nav(int delta) {
 // ============================================================
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
     out_height = 0.0f;
+    // P1b 连续流式：邻章文档统一走视口窗口池（视口可跨多章，单槽装不下）。
+    if (stream_scroll_active()) return stream_ensure_doc(spine, out_height);
     if (!g_host.active->book || !g_host.active->container || spine < 0) return nullptr;
     const auto& spineVec = g_host.active->book->get_spine();
     if (spine >= static_cast<int>(spineVec.size())) return nullptr;
@@ -303,6 +465,8 @@ litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
 // 无缝连续的上一章文档缓存（与 ensure_cont_next_doc 镜像）；书首返回 nullptr。
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
     out_height = 0.0f;
+    // P1b 连续流式：邻章文档统一走视口窗口池（视口可跨多章，单槽装不下）。
+    if (stream_scroll_active()) return stream_ensure_doc(spine, out_height);
     if (!g_host.active->book || !g_host.active->container || spine < 0) return nullptr;
     const auto& spineVec = g_host.active->book->get_spine();
     if (spine >= static_cast<int>(spineVec.size())) return nullptr;

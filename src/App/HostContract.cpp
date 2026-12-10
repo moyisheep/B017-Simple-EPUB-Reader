@@ -557,6 +557,8 @@ void render_current_chapter() {
         g_host.active->doc = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.active->container.get(), litehtml::master_css, user_css);
+        // UI 线程建档：文档容器是主容器（非 worker 容器），窗口池保活字段清空。
+        g_host.active->contDocContainer.reset();
         if (g_host.active->doc) {
             // CSS 解析期 @font-face 钩子已把包内字体归入 pending；排版前同步进后端度量。
             g_host.active->container->sync_private_fonts();
@@ -626,7 +628,9 @@ void render_current_chapter() {
     apply_paged_layout_snap();
     // S-3：滚动上限统一走单一出口 scroll_limit_doc()（连续模式=跨段窗口，
     // 非连续=章内），与 scroll_by / sync_vscroll 同口径，杜绝站点间口径分叉。
-    const float maxYFinal = scroll_limit_doc();
+    // P1b 连续流式：scroll_y 语义是「视口顶在锚点章内的偏移」，上限取锚点章高。
+    const float maxYFinal = stream_scroll_active()
+        ? stream_anchor_max_y() : scroll_limit_doc();
     g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxYFinal);
     // 阶段 2：当前章实测回投（只改虚拟总高，不动可视内容）。
     metrics_measure_current();
@@ -939,14 +943,20 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
         // offset_y_doc 仅 Single + Paged 页族书非零，其余模式恒 0（行为不变）。
         g_host.active->doc->draw(0, g_host.active->offset_x_doc,
                          -g_host.active->scroll_y + g_host.active->offset_y_doc, &clip);
-        // 无缝连续：视口顶越过当前章顶部时补绘上一章底部。必须排在当前章之后——
-        // 当前章 clip 是整个视口，litehtml 根元素背景按 clip 整幅铺开，先画上一章
-        // 切片会被它整片刷白（往回滚交界处空白根因；往后滚的下一章切片在其后画，无此问题）。
-        paint_cont_prev_page(w, h);
-        // P1：高亮不再烘进文档帧（改由 DC 侧混合），基帧保持干净供拖拽快速路径复用。
-        // 分页设计 B：Single + Continuous 页族书——下一页接在当前页正下方，
-        // 与当前页同帧绘制，页边界无空隙；Paged/双页/FXL/流式书不进入本分支。
-        paint_cont_next_page(w, h);
+        // P1b 连续流式（ChapterStream）：视口可跨多章（短章簇）→ 按 visible_range
+        // 交集逐章绘制，clip 只覆盖各章可见带（锚点章已在上方绘制）。
+        if (stream_scroll_active()) {
+            paint_cont_stream(w, h);
+        } else {
+            // 无缝连续：视口顶越过当前章顶部时补绘上一章底部。必须排在当前章之后——
+            // 当前章 clip 是整个视口，litehtml 根元素背景按 clip 整幅铺开，先画上一章
+            // 切片会被它整片刷白（往回滚交界处空白根因；往后滚的下一章切片在其后画，无此问题）。
+            paint_cont_prev_page(w, h);
+            // P1：高亮不再烘进文档帧（改由 DC 侧混合），基帧保持干净供拖拽快速路径复用。
+            // 分页设计 B：Single + Continuous 页族书——下一页接在当前页正下方，
+            // 与当前页同帧绘制，页边界无空隙；Paged/双页/FXL/流式书不进入本分支。
+            paint_cont_next_page(w, h);
+        }
         prefetch_ahead_images();
     }
     g_host.active->target->end();
@@ -960,6 +970,10 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
 static bool band_cache_eligible() {
     if (!g_host.active->doc || g_host.active->homeActive) return false;
     if (!g_host.active->target) return false;
+    // P1b 连续流式：带缓存的坐标基准是「带内相对 scroll_y」，而新模型 scroll_y
+    // 语义已变为「视口顶在锚点章内的偏移」，基准不再一致 → 连续流式暂不走带缓存
+    // （P2 重建全局坐标条带缓存后恢复）。
+    if (stream_scroll_active()) return false;
     if (reading_comic_spread_active() || reading_fxl_spread_active() ||
         reading_vertical_active() || reading_flow_spread_active()) return false;
     if (!g_host.bgCacheRgba.empty()) return false;          // 背景图随窗口尺寸拉伸/居中
@@ -973,6 +987,8 @@ static void band_virtual_bounds(float& vmin, float& vmax) {
     TabState* a = g_host.active;
     vmin = 0.0f;
     vmax = a->doc_h;
+    // P1b 连续流式：scroll_y 是锚点章内偏移，合法区间 [0, 锚点章高]。
+    if (stream_scroll_active()) return;
     if (!a->book || !continuous_handoff_eligible()) return;
     if (a->cur_spine > 0) vmin = -std::max(0.0f, cont_prev_height());
     if (a->cur_spine + 1 < static_cast<int>(a->book->get_spine().size()))
@@ -2562,9 +2578,12 @@ static void update_viewport_geometry() {
         : viewport_h_doc();
     // 分页设计 B：连续页带的 scroll_y 跨页滑动，上限含相邻下一页高度；
     // 与 sync_vscroll / render_current_chapter 出口共用 band_max_scroll 口径。
+    // P1b 连续流式：scroll_y 是锚点章内偏移，上限取锚点章高。
     const bool contStack = cont_band_active();
-    const float maxY = reading::cont::band_max_scroll(
-        g_host.active->doc_h, contStack ? cont_next_height() : 0.0f, vh, contStack);
+    const float maxY = stream_scroll_active()
+        ? stream_anchor_max_y()
+        : reading::cont::band_max_scroll(
+            g_host.active->doc_h, contStack ? cont_next_height() : 0.0f, vh, contStack);
     g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxY);
     g_host.canvas->Refresh(false);
     sync_nav();
@@ -2898,7 +2917,29 @@ static void cont_promote(int delta, float new_scroll, int new_spine)
 {
     if (!g_host.active->book) return;
     const int layoutW = g_host.active->container ? g_host.active->container->layout_width() : 0;
-    if (delta > 0) {
+    if (stream_scroll_active()) {
+        // P1b 连续流式：文档取自视口窗口池（锚点之外的可视章都在池里）；
+        // 旧锚点章回池。指针轮转与三章带同构，但不再受 ±1 章限制。
+        auto it = g_host.active->contStream.find(new_spine);
+        if (it == g_host.active->contStream.end() || !it->second.doc) return;
+        litehtml::document::ptr newDoc = std::move(it->second.doc);
+        // 容器随新锚点文档走（复制而非搬移：池条目随后被删，锚点仍需持有容器）。
+        std::shared_ptr<PortableContainer> newContainer = it->second.container;
+        const float newH = it->second.height;
+        g_host.active->contStream.erase(it);
+        // 旧锚点章回池（连同其容器，保活文档）。
+        ContStreamDoc old;
+        old.doc = std::move(g_host.active->doc);
+        old.container = std::move(g_host.active->contDocContainer);
+        old.height = g_host.active->doc_h;
+        old.layoutW = layoutW;
+        old.book = g_host.active->book.get();
+        const int oldSpine = g_host.active->cur_spine;
+        g_host.active->contStream[oldSpine] = std::move(old);
+        g_host.active->doc = std::move(newDoc);
+        g_host.active->doc_h = newH;
+        g_host.active->contDocContainer = std::move(newContainer);
+    } else if (delta > 0) {
         g_host.active->contPrevDoc = std::move(g_host.active->doc);
         g_host.active->contPrevSpine = g_host.active->cur_spine;
         g_host.active->contPrevHeight = g_host.active->doc_h;
@@ -3048,9 +3089,12 @@ static void jump_to_global_impl(double g, bool refining) {
         return;
     } else if (target == g_host.active->cur_spine && !promoted) {
         // 同章：按当前页带口径钳制（越过章底进入下一章的预览区间合法）。
-        const float maxY = reading::cont::band_max_scroll(
-            g_host.active->doc_h, cont_band_active() ? cont_next_height() : 0.0f,
-            vh, cont_band_active());
+        // P1b 连续流式：scroll_y 是锚点章内偏移，上限取锚点章高（不越入下一章）。
+        const float maxY = stream_scroll_active()
+            ? stream_anchor_max_y()
+            : reading::cont::band_max_scroll(
+                g_host.active->doc_h, cont_band_active() ? cont_next_height() : 0.0f,
+                vh, cont_band_active());
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxY);
     }
     sync_nav();
@@ -3252,7 +3296,7 @@ std::string prepare_chapter_cached(Book* book, int spine) {
 // 每帧处理一项，避免单个空闲帧被 4 章排版占满。
 static void text_prefetch_step();
 static bool gPrefetchScheduled = false;
-static int gPrefetchQueue[4] = {0, 0, 0, 0};
+static int gPrefetchQueue[16] = {0};
 static int gPrefetchCount = 0;
 static int gPrefetchPos = 0;
 
@@ -3278,13 +3322,18 @@ static void text_prefetch_neighbors() {
     const int cur = g_host.active->cur_spine;
     const int dir = gPrefetchDirection >= 0 ? 1 : -1;
     gPrefetchCount = 0;
-    const int candidates[4] = {cur + dir, cur - dir, cur + 2 * dir, cur - 2 * dir};
-    for (int cand : candidates) {
-        if (cand < 0 || cand >= n || cand == cur) continue;
-        bool dup = false;
-        for (int i = 0; i < gPrefetchCount; ++i)
-            if (gPrefetchQueue[i] == cand) { dup = true; break; }
-        if (!dup) gPrefetchQueue[gPrefetchCount++] = cand;
+    // P1b 连续流式：视口可跨多章（短章簇），预排版半径按视口跨章数自适应；
+    // 页族/FXL 维持 ±2。
+    const int radius = stream_scroll_active() ? stream_window_radius() : 2;
+    for (int d = 1; d <= radius; ++d) {
+        const int candidates[2] = {cur + d * dir, cur - d * dir};
+        for (int cand : candidates) {
+            if (cand < 0 || cand >= n || cand == cur) continue;
+            bool dup = false;
+            for (int i = 0; i < gPrefetchCount; ++i)
+                if (gPrefetchQueue[i] == cand) { dup = true; break; }
+            if (!dup && gPrefetchCount < 16) gPrefetchQueue[gPrefetchCount++] = cand;
+        }
     }
     gPrefetchPos = 0;
     if (gPrefetchCount == 0) return;
@@ -3328,8 +3377,20 @@ static void paged_prefetch_neighbors() {
 float scroll_limit_doc() {
     const ScrollMode mode = resolve_scroll_mode();
     const float vh = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
+    // P1b 连续流式：上限是全书全局坐标口径（视口顶 ∈ [0, total - vh]），
+    // 不再是章内口径；锚点 scroll_y 的合法区间另由 stream_anchor_max_y 给出。
+    if (mode == ScrollMode::ChapterStream) {
+        if (!book_metrics_active()) return std::max(0.0f, g_host.active->doc_h - vh);
+        return static_cast<float>(std::max(
+            0.0, g_host.active->bookMetrics.total() - static_cast<double>(vh)));
+    }
     const float next = mode_continuous(mode) ? cont_next_height() : 0.0f;
     return reading::cont::scroll_limit(g_host.active->doc_h, next, vh, mode);
+}
+
+// 连续流式锚点 scroll_y（视口顶在锚点章内的偏移）的合法上限 = 锚点章高。
+float stream_anchor_max_y() {
+    return std::max(0.0f, g_host.active->doc_h);
 }
 
 // 本章可滚上限（文档 px）；与 scroll_by / sync_vscroll 同一 vh_doc 口径。
@@ -3337,10 +3398,93 @@ float continuous_max_y() {
     return std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
 }
 
+// ============================================================
+// P1b 连续流式（ChapterStream）滚动推进：全局坐标 + 逐章晋升
+//
+// 坐标真身 = 锚点 (cur_spine, scroll_y)：视口顶所在章 + 章内偏移；
+// 全局坐标 g = BookMetrics::prefix(cur_spine) + scroll_y（派生量，滚动条口径）。
+// 推进：g' = clamp(g + dy, 0, total - vh) → locate(g') 得目标 (spine, local)；
+// 逐章推进（不跳章），每步晋升一次（复用 cont_promote 的文档指针轮转）。
+// 邻章文档未就绪（worker 未回投）时挂起目标 g'，文档到位后由
+// stream_apply_pending 继续推进——绝不把 scroll 夹死（旧三章带的后向晋升
+// 守卫 s + vh <= cur_h 在短章簇下永远不成立，是向上滚动永久卡死的根因）。
+// ============================================================
+void continuous_scroll_stream(float dyDoc) {
+    TabState* a = g_host.active;
+    if (!a || !a->book) return;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (n <= 0) return;
+    ensure_book_metrics();
+    const float vh = viewport_h_doc();
+    if (!book_metrics_active()) {
+        // 高度索引未就绪（首帧前）：退化为章内滚动，不吞掉滚轮输入。
+        a->scroll_y = std::clamp(a->scroll_y + dyDoc, 0.0f,
+                                 std::max(0.0f, a->doc_h - vh));
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        return;
+    }
+    scrollmetrics::BookMetrics& bm = a->bookMetrics;
+    const double total = bm.total();
+    const double maxG = std::max(0.0, total - static_cast<double>(vh));
+    const double g = bm.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
+    const double g2 = std::clamp(g + static_cast<double>(dyDoc), 0.0, maxG);
+    a->contPendingG = -1.0;
+
+    // 逐章推进：每步需要该章文档就绪（流式书邻章走 worker 预排版）。
+    // 晋升会触发实测回投 → 索引修订可能移动章边界，故按「落位是否落在锚点章内」
+    // 重解析目标（最多 3 轮）；邻章未就绪则挂起目标，绝不夹死滚动。
+    bool placed = false;
+    for (int round = 0; round < 3 && !placed; ++round) {
+        // 目标锚点：全局坐标 → (章, 章内偏移)
+        const scrollmetrics::ChapterPos pos = bm.locate(g2);
+        if (pos.spine < 0) break;
+        const int target = std::clamp(pos.spine, 0, n - 1);
+        int guard = 0;
+        bool blocked = false;
+        while (a->cur_spine != target && guard++ <= n) {
+            const int step = (target > a->cur_spine) ? 1 : -1;
+            const int nxt = a->cur_spine + step;
+            float h = 0.0f;
+            litehtml::document* d = stream_ensure_doc(nxt, h);
+            if (!d || h <= 0.0f) {
+                // 邻章未就绪：挂起目标，停在当前章边界（文档到位后继续）。
+                a->contPendingG = g2;
+                a->scroll_y = (step > 0) ? std::max(0.0f, a->doc_h) : 0.0f;
+                blocked = true;
+                break;
+            }
+            cont_promote(step, 0.0f, nxt);
+        }
+        if (blocked) break;
+        // 锚点落位：章内偏移由全局坐标反算（索引修订后重算 → 画面不跳）。
+        const double local = g2 - bm.prefix(a->cur_spine);
+        if (local >= -1.0e-3 && local <= static_cast<double>(a->doc_h) + 1.0e-3) {
+            a->scroll_y = std::clamp(static_cast<float>(local), 0.0f,
+                                     std::max(0.0f, a->doc_h));
+            placed = true;
+        }
+    }
+    // 视口跨章数自适应：向 worker 补齐窗口（短章簇 → 半径自动变大）。
+    stream_request_window();
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = a->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
+    }
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
 // 文本书连续滚动入口：与页族书同一章带模型（prev/current/next 三章首尾相接），
 // 越界只晋升已预排文档（cont_promote），滚动帧内不调 render_current_chapter。
 // 相邻章未预取时 ensure_cont_* 会就地补排（仅首次/快速滚动偶发）。
 static void continuous_scroll(float dyDoc) {
+    // P1b 连续流式：全局坐标推进（短章簇不再卡死）；FXL 仍走旧章带路径。
+    if (stream_scroll_active()) {
+        if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return; }
+        gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
+        continuous_scroll_stream(dyDoc);
+        return;
+    }
     if (!g_host.active->book) return;
     const int n = static_cast<int>(g_host.active->book->get_spine().size());
     if (n <= 0) return;

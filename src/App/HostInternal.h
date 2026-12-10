@@ -185,6 +185,21 @@ struct ChapterTextIndex {
     }
 };
 
+// ---- 连续流式（ChapterStream）视口窗口文档池 ----
+// P1b：视口可跨多章（短章簇），锚点章之外的可视章文档统一放窗口池，
+// 池按 spine 索引；未就绪的章向 worker 申请预排版（UI 线程不排版）。
+// container 随文档保活：litehtml 文档只持容器的裸指针，容器先析构会让文档悬空。
+struct ContStreamDoc {
+    litehtml::document::ptr doc;
+    std::shared_ptr<PortableContainer> container;
+    float height = 0.0f;
+    int layoutW = 0;
+    const void* book = nullptr;
+};
+
+// 连续流式窗口半径（章）：锚点两侧各保留/预排版的最大章数。
+constexpr int kStreamWindowRadius = 8;
+
 // ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
 // 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
 // 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
@@ -371,6 +386,15 @@ struct TabState {
     int contPrevLayoutW = 0;
     float contPrevHeight = 0.0f;
     const void* contPrevBook = nullptr;
+
+    // P1b 连续流式视口窗口：视口相交章文档池（不含锚点章）+ 挂起的全局目标。
+    // contStreamEpoch：窗口变更计数（绘制/缓存快照用）。
+    // contPendingG：邻章文档未就绪时挂起的目标全局坐标，文档到位后继续推进。
+    std::map<int, ContStreamDoc> contStream;
+    int contStreamEpoch = 0;
+    double contPendingG = -1.0;
+    // 锚点章文档的容器（保活：litehtml 文档只持容器裸指针）。
+    std::shared_ptr<PortableContainer> contDocContainer;
 
     // 目录映射（per-book）：批 6 后目录模型统一由 TocListView 持有，
     // 选中回写不再需要 suppressTocEvent（程序化选择不触发 OnActivate）。
@@ -698,6 +722,19 @@ litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
 void paint_cont_prev_page(int w, int h);
 void paint_cont_next_page(int w, int h);
+// P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
+bool stream_scroll_active();                       // 模式 == ChapterStream
+double stream_global_y();                          // 锚点派生的全局坐标
+litehtml::document* stream_ensure_doc(int spine, float& out_height);
+void stream_install_doc(int spine, litehtml::document::ptr doc,
+                        std::shared_ptr<PortableContainer> container, float height);
+void stream_request_window();                      // 按视口跨章数向 worker 申请预排版
+void stream_apply_pending();                       // 邻章到位后继续挂起的全局目标
+void paint_cont_stream(int w, int h);              // 交集驱动绘制（视口跨多章）
+void continuous_scroll_stream(float dyDoc);       // 全局坐标推进（ChapterStream）
+bool stream_pool_holds(const void* doc);          // 窗口池是否持有该文档（保活判据）
+int stream_window_radius();                      // 窗口半径（按视口跨章数自适应）
+float stream_anchor_max_y();                       // 锚点 scroll_y 合法上限（章高）
 void ensure_doc_target(litehtml::document* doc);
 // 当前文档实际使用的容器：worker 预排版文档自带容器，可能不是 g_host.active->container。
 // 图片列表/悬停缩略/整图解码必须查该容器，否则图片缓存查空。

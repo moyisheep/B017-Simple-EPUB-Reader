@@ -395,7 +395,7 @@ void prelayout_trim_caches() {
                                               : litehtml::document::ptr();
             // 弱引用已失效 = 文档被换下并析构；仍在安装位上的条目强引用未断，lock 必非空。
             if (!d || (d != g_host.active->doc && d != g_host.active->contNextDoc &&
-                       d != g_host.active->contPrevDoc)) {
+                       d != g_host.active->contPrevDoc && !stream_pool_holds(d.get()))) {
                 g_prelaidAlive.erase(it);
                 removed = true;
                 break;
@@ -409,6 +409,12 @@ void prelayout_clear_unadopted() {
     g_prelaidDocs.clear();
     g_prelaidRequested.clear();
     s_reqSubmitMs.clear();
+    // P1b：模式切换（连续/分页、样式键变化）后旧窗口文档作废（排版口径已变）。
+    // 注意：不重置 contDocContainer——锚点文档此刻仍在用，其容器必须保活。
+    if (g_host.active) {
+        g_host.active->contStream.clear();
+        g_host.active->contPendingG = -1.0;
+    }
     g_plCtx.reset();
     g_plJumpPending = false;
     g_plJumpSpine = -1;
@@ -477,6 +483,8 @@ void prelayout_submit_spine(int spine, bool jump) {
     if (!g_plCtx) return;
     const uint64_t key = g_plCtx->key;
     if (cont) {
+        // P1b 连续流式：已在视口窗口池里的章不重复排版。
+        if (stream_scroll_active() && g_host.active->contStream.count(spine)) return;
         // 已在页带槽位（worker 或既有缓存）则不重复排版。
         if (spine == g_host.active->cur_spine + 1 && g_host.active->contNextDoc &&
             g_host.active->contNextSpine == spine) return;
@@ -614,6 +622,8 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     prelayout_prepare_container(*res);
     g_host.active->doc = std::move(res->doc);
     g_host.active->doc_h = res->height;
+    // P1b：锚点章文档的容器随文档保活（litehtml 文档只持容器裸指针）。
+    g_host.active->contDocContainer = res->container;
     g_host.active->cur_spine = res->spine;
     g_host.active->verticalScrollX = 0.0f;
     g_host.active->chapterPlain = res->plain;
@@ -653,8 +663,11 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
 
     const bool band = cont_band_active();
     const float vh = viewport_h_doc();
-    const float maxY = reading::cont::band_max_scroll(
-        g_host.active->doc_h, band ? cont_next_height() : 0.0f, vh, band);
+    // P1b 连续流式：scroll_y 是锚点章内偏移（视口顶所在位置），上限取锚点章高。
+    const float maxY = stream_scroll_active()
+        ? std::max(0.0f, g_host.active->doc_h)
+        : reading::cont::band_max_scroll(
+            g_host.active->doc_h, band ? cont_next_height() : 0.0f, vh, band);
     g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxY);
 
     metrics_record_measurement(res->spine, res->height);
@@ -666,6 +679,8 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     prelayout_install_neighbor(res->spine - 1);
     prelayout_submit_spine(res->spine + 1, false);
     prelayout_submit_spine(res->spine - 1, false);
+    // P1b 连续流式：视口可跨多章 → 按视口跨章数补齐窗口预排版。
+    stream_request_window();
     prelayout_trim_caches();
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
@@ -694,6 +709,23 @@ void prelayout_install_neighbor(int spine) {
     auto res = it->second;
     if (res->book != g_host.active->book.get()) { g_prelaidDocs.erase(it); return; }
     prelayout_prepare_container(*res);
+    if (stream_scroll_active()) {
+        // P1b 连续流式：装入视口窗口池（锚点之外的任何可视章），不再受 ±1 章限制；
+        // 容器随文档进池，保证 litehtml 文档的容器不先于文档析构。
+        litehtml::document::ptr doc = std::move(res->doc);
+        res->doc_weak = doc;
+        const float h = res->height;
+        std::shared_ptr<PortableContainer> ctr = std::move(res->container);
+        g_prelaidDocs.erase(it);
+        stream_install_doc(spine, std::move(doc), std::move(ctr), h);
+        g_prelaidAlive.push_back(std::move(res));
+        prelayout_trim_caches();
+        // 邻章就绪后必须重绘：否则屏上仍是旧帧（空白带）。
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        // 之前因邻章未就绪而挂起的全局目标可以继续推进。
+        stream_apply_pending();
+        return;
+    }
     if (spine == g_host.active->cur_spine + 1) {
         g_host.active->contNextDoc = std::move(res->doc);
         g_host.active->contNextHeight = res->height;
@@ -727,11 +759,17 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     prelayout_prepare_container(*res);
     g_host.active->doc = std::move(res->doc);
     g_host.active->doc_h = res->height;
+    // P1b：锚点章文档的容器随文档保活。
+    g_host.active->contDocContainer = res->container;
     g_host.active->cur_spine = res->spine;
     g_host.active->verticalScrollX = 0.0f;
     g_host.active->chapterPlain = res->plain;
     const float vh = viewport_h_doc();
-    g_host.active->scroll_y = std::clamp(local, 0.0f, std::max(0.0f, g_host.active->doc_h - vh));
+    // P1b 连续流式：锚点局部偏移上限为章高（非章内可滚跨度）。
+    const float localMax = stream_scroll_active()
+        ? std::max(0.0f, g_host.active->doc_h)
+        : std::max(0.0f, g_host.active->doc_h - vh);
+    g_host.active->scroll_y = std::clamp(local, 0.0f, localMax);
     g_host.active->cacheBook = nullptr;
     g_host.active->cacheSpine = -1;
     g_host.active->preBook = nullptr;
@@ -749,6 +787,8 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     prelayout_install_neighbor(res->spine - 1);
     prelayout_submit_spine(res->spine + 1, false);
     prelayout_submit_spine(res->spine - 1, false);
+    // P1b 连续流式：视口可跨多章 → 按视口跨章数补齐窗口预排版。
+    stream_request_window();
     prelayout_trim_caches();
     sync_nav();
     if (g_host.canvas) g_host.canvas->Refresh(false);
@@ -828,7 +868,10 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         return;
     }
     if (continuous_active() && continuous_handoff_eligible() &&
-        (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1)) {
+        (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1 ||
+         // P1b 连续流式：窗口半径内的章都装进视口窗口池（视口可跨多章）。
+         (stream_scroll_active() &&
+          std::abs(spine - g_host.active->cur_spine) <= kStreamWindowRadius))) {
         g_prelaidDocs[spine] = std::move(res);
         prelayout_install_neighbor(spine);
         sync_nav();
