@@ -4141,7 +4141,7 @@ void smooth_scroll_wheel(int dy_px) {
     }
     const float zoom = std::max(0.25f, ss.zoom);
     // 目标可越出本章：连续文本书用三章虚拟窗口（带缓存已覆盖该区间），
-    // 上限与 band_scroll_step 同口径（短下一章时不低于晋升阈值 doc_h）。
+    // 上限与 band_max_scroll 同口径（短下一章时不低于晋升阈值 doc_h）。
     float minY = 0.0f;
     float maxY = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
     if (continuous_handoff_eligible()) {

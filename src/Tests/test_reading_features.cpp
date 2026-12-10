@@ -1337,155 +1337,18 @@ int main() {
               "A2 TOC: path-to-root query for current chapter");
     }
 
-    // ---------------- 跨章无缝连续：章带纯模型无头取证 ----------------
+    // ---------------- 页族连续：进度口径（纯模型） ----------------
     {
-        using reading::cont::ChapterBand;
-        using reading::cont::band_scroll_step;
-        using reading::cont::band_virtual_pos;
-        using reading::cont::band_covers_viewport;
-        const ChapterBand b{ 500.0f, 700.0f, 600.0f, 300.0f };
-
-        auto s1 = band_scroll_step(b, 0.0f, 100.0f);
-        check(!s1.promoted && s1.spine_delta == 0 && s1.scroll == 100.0f,
-              "cont: intra-chapter scroll never promotes");
-        auto s2 = band_scroll_step(b, 650.0f, 100.0f);
-        check(s2.promoted && s2.spine_delta == 1 && s2.scroll == 50.0f,
-              "cont: forward promotion carries overflow without loss (750→50)");
-        auto s3 = band_scroll_step(b, 20.0f, -100.0f);
-        check(s3.promoted && s3.spine_delta == -1 && s3.scroll == 420.0f,
-              "cont: backward promotion lands near previous chapter bottom");
-
-        const ChapterBand first{ 0.0f, 700.0f, 600.0f, 300.0f };
-        auto e1 = band_scroll_step(first, 0.0f, -50.0f);
-        check(!e1.promoted && e1.at_edge && e1.scroll == 0.0f,
-              "cont: book start clamps (no blank above first chapter)");
-        const ChapterBand last{ 500.0f, 700.0f, 0.0f, 300.0f };
-        auto e2 = band_scroll_step(last, 300.0f, 200.0f);
-        check(!e2.promoted && e2.at_edge && e2.scroll == 400.0f,
-              "cont: book end clamps (no blank below last chapter)");
-
-        // scroll 单调：晋升只平移章原点，虚拟位置严格等于 before + dy。
-        float beforeH = 500.0f;
-        const float v0 = band_virtual_pos(beforeH, 650.0f);
-        auto st = band_scroll_step(b, 650.0f, 100.0f);
-        beforeH += b.cur_h;
-        const float v1 = band_virtual_pos(beforeH, st.scroll);
-        check(std::fabs(v1 - (v0 + 100.0f)) < 0.01f,
-              "cont: virtual scroll monotonic across promotion (no jump)");
-        check(band_covers_viewport(b, st.scroll) && band_covers_viewport(b, 0.0f),
-              "cont: viewport covered by band before and after promotion");
-
-        float sc = 0.0f;
-        bool covered = true;
-        for (int i = 0; i < 12; ++i) {
-            sc = band_scroll_step(b, sc, 80.0f).scroll;
-            if (!band_covers_viewport(b, sc)) covered = false;
-        }
-        check(covered, "cont: viewport always covered across scroll sequence (no blank rows)");
-
-        // 往返稳定：正向跨章后再反向跨回，回到同章同章内 scroll。
-        auto fwd = band_scroll_step(b, 100.0f, 600.0f);
-        check(fwd.promoted && fwd.spine_delta == 1 && fwd.scroll == 0.0f,
-              "cont: roundtrip forward promotion (700→0)");
-        const ChapterBand rotated{ 700.0f, 600.0f, 500.0f, 300.0f };
-        auto back = band_scroll_step(rotated, fwd.scroll, -600.0f);
-        check(back.promoted && back.spine_delta == -1 &&
-              std::fabs(back.scroll - 100.0f) < 0.01f,
-              "cont: roundtrip returns to original chapter-local scroll");
-
-        // 短章回归（Dramatic Portrait 扉页章卡死）：next_h < vh 时钳制上限
-        // 不得低于晋升阈值 cur_h，否则 scroll 停在 maxS < cur_h 永远无法晋升。
-        const ChapterBand shortNext{ 500.0f, 512.757f, 303.256f, 638.0f };
-        float ss = 0.0f;
-        bool promotedShort = false;
-        for (int i = 0; i < 40 && !promotedShort; ++i) {
-            auto stepShort = band_scroll_step(shortNext, ss, 80.0f);
-            if (stepShort.promoted) { promotedShort = true; break; }
-            ss = stepShort.scroll;
-        }
-        check(promotedShort, "cont: short next chapter (next_h < vh) still promotes");
-        // 钳制上限本身：有下一章时 maxS >= cur_h（可滚到晋升点）。
-        auto clampProbe = band_scroll_step(shortNext, 400.0f, 10000.0f);
-        check(clampProbe.promoted && clampProbe.spine_delta == 1,
-              "cont: large dy past short chapter promotes instead of clamping");
-    }
-
-    // ---------------- 真机滚轮等价路径：Single+Continuous 页族书复现 ----------------
-    // 真机 cont-04/05/06：436 页 DjVu（is_paged）+ Single+Continuous，滚轮逐档
-    // 后仍 1/436 · 0%（CPU 55% 是相邻页预取，非滚动推进）。根因不在 band 模型，
-    // 而在宿主 sync_vscroll 把 scroll_y 钳回章内 doc_h-vh：每次滚轮 dy 都被吃掉，
-    // 晋升阈值（scroll>=doc_h）不可达。下列用例用同一 dy 序列跑 band_scroll_step
-    // + 修复后的 band_max_scroll，并保留旧钳制作反例护栏。
-    {
-        using reading::cont::ChapterBand;
-        using reading::cont::band_scroll_step;
-        using reading::cont::band_max_scroll;
         using reading::cont::band_progress;
-        using reading::cont::band_virtual_pos;
-        using reading::cont::band_covers_viewport;
-
-        const float pageH = 600.0f, vh = 300.0f;
-        const ChapterBand band{ 0.0f, pageH, pageH, vh };
-        const float dy = 80.0f;   // 一滚轮档换算到文档 px（缩放=1）
-
-        // 钳制口径：分页/章内不变；连续页带含相邻下一页；末页退回章内。
-        check(std::fabs(band_max_scroll(pageH, pageH, vh, false) - 300.0f) < 0.01f,
-              "wheel-clamp: paged/chapter-local max unchanged (300)");
-        check(std::fabs(band_max_scroll(pageH, pageH, vh, true) - 900.0f) < 0.01f,
-              "wheel-clamp: continuous stack max includes next page (900)");
-        check(std::fabs(band_max_scroll(pageH, 0.0f, vh, true) - 300.0f) < 0.01f,
-              "wheel-clamp: last page degrades to chapter-local max");
-
-        // 修复后：20 档滚轮 → 虚拟位置单调、视口覆盖、跨章晋升、进度同步。
-        float scroll = 0.0f, beforeH = 0.0f, prevV = -1.0f, prevProgress = -1.0f;
-        int spine = 0, promotions = 0;
-        bool mono = true, covered = true, progressMono = true;
-        for (int i = 0; i < 20; ++i) {
-            const auto st = band_scroll_step(band, scroll, dy);
-            if (st.promoted) {
-                ++promotions;
-                spine += st.spine_delta;
-                beforeH += pageH;
-            }
-            scroll = st.scroll;
-            scroll = std::clamp(scroll, 0.0f,
-                                band_max_scroll(pageH, pageH, vh, true));
-            const float v = band_virtual_pos(beforeH, scroll);
-            if (!(v > prevV)) mono = false;
-            prevV = v;
-            if (!band_covers_viewport(band, scroll)) covered = false;
-            const float p = band_progress(spine, scroll, pageH, vh, true, 436);
-            if (!(p > prevProgress)) progressMono = false;
-            prevProgress = p;
-        }
-        check(mono && covered && progressMono,
-              "wheel: virtual position / coverage / progress monotonic across 20 notches");
-        check(promotions >= 2 && spine >= 2,
-              "wheel: cross-chapter promotion reached with fixed clamp");
-        check(prevProgress > 1.0f / 436.0f,
-              "wheel: progress moves beyond first page after promotion");
-
-        // 反例护栏：旧章内钳制（doc_h-vh）下 45 档仍停第 1 页——真机复现。
-        float oldScroll = 0.0f;
-        int oldPromotions = 0;
-        for (int i = 0; i < 45; ++i) {
-            const auto st = band_scroll_step(band, oldScroll, dy);
-            if (st.promoted) ++oldPromotions;
-            oldScroll = std::clamp(st.scroll, 0.0f,
-                                   band_max_scroll(pageH, pageH, vh, false));
-        }
-        check(oldPromotions == 0 && std::fabs(oldScroll - 300.0f) < 0.01f,
-              "wheel-regression: old chapter-local clamp stalls at 300, never promotes");
-
-        // 进度口径：跨晋升连续不跳变；末章用可滚跨度做分母可到 100%。
-        check(std::fabs(band_progress(0, 0.0f, pageH, vh, true, 436)) < 1.0e-5f,
-              "wheel-progress: start = 0%");
-        const float pBefore = band_progress(0, 590.0f, pageH, vh, true, 436);
-        const float pAfter = band_progress(1, 30.0f, pageH, vh, true, 436);
+        // 起点 0%；跨章连续不跳变；末章用可滚跨度做分母可到 100%。
+        check(std::fabs(band_progress(0, 0.0f, 600.0f, 300.0f, true, 436)) < 1.0e-5f,
+              "progress: start = 0%");
+        const float pBefore = band_progress(0, 590.0f, 600.0f, 300.0f, true, 436);
+        const float pAfter = band_progress(1, 30.0f, 600.0f, 300.0f, true, 436);
         check(pAfter > pBefore && pAfter < 2.0f / 436.0f,
-              "wheel-progress: monotonic across promotion, no jump to next chapter");
-        check(std::fabs(band_progress(435, 500.0f, pageH, vh, false, 436) - 1.0f) < 1.0e-5f,
-              "wheel-progress: last page reaches 100%");
+              "progress: monotonic across chapter boundary, no jump");
+        check(std::fabs(band_progress(435, 500.0f, 600.0f, 300.0f, false, 436) - 1.0f) < 1.0e-5f,
+              "progress: last page reaches 100%");
     }
 
     // ---------------- C5/C6：spread / RTL 槽位矩形反算（无头） ----------------

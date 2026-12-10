@@ -908,61 +908,9 @@ std::vector<SlotSel> map_rect_to_slots(const RectF& rect,
 }
 
 // ------------------------------------------------------------
-// cont：跨章无缝滚动纯模型（无 wx / litehtml 依赖，跨章无头断言用）
+// cont：页族连续 clamp / 进度纯模型（无 wx / litehtml 依赖）
 // ------------------------------------------------------------
 namespace cont {
-
-BandStep band_scroll_step(const ChapterBand& band, float scroll, float dy)
-{
-    BandStep out;
-    const float eps = 1.0e-4f;
-    // 章带可视边界：书首不可越过 0，书末停在最后一章底部。
-    const float minS = band.prev_h > eps ? -band.prev_h : 0.0f;
-    // 有下一章时，钳制上限不得低于晋升阈值 cur_h：否则下一章比视口短
-    //（next_h < vh）时 maxS < cur_h，滚动被钳在 maxS 永远到不了晋升点 → 卡死
-    //（Dramatic Portrait 扉页短章实测）。短章场景允许视口暂时越过 next 章底，
-    // 晋升后由新章带（含其 next）继续钳制/再晋升。
-    float maxS = std::max(minS, band.cur_h + band.next_h - band.vh);
-    if (band.next_h > eps) maxS = std::max(maxS, band.cur_h);
-    const float s = scroll + dy;
-    // 晋升优先于边界钳制：大 dy 可一次跨多章，剩余量由调用方用新章带再迭代。
-    if (s >= band.cur_h - eps && band.next_h > eps) {
-        // 前向晋升：当前章已完全滚出视口顶部，下一章接手章原点；余量无损带入。
-        out.spine_delta = 1;
-        out.promoted = true;
-        out.scroll = s - band.cur_h;
-    } else if (s < 0.0f && band.prev_h > eps && s + band.vh <= band.cur_h + eps) {
-        // 后向晋升：视口顶越过当前章顶部，上一章接手章原点（落在其底部附近）。
-        // 前提是晋升后视口仍落在新章带内——后向晋升会把 next-next 丢出章带，若视口底
-        // 还压着它（s + vh > cur_h）就晋升，新章带下沿盖不住视口、底部整片留白。
-        // 这种情况下保持负 scroll，由 prev 切片承接上一章尾部。
-        out.spine_delta = -1;
-        out.promoted = true;
-        out.scroll = s + band.prev_h;
-    } else if (s > maxS + eps) {
-        out.scroll = maxS;   // 书末无下一章：停稳
-        out.at_edge = true;
-    } else if (s < minS - eps) {
-        out.scroll = minS;   // 书首无上一章：停稳
-        out.at_edge = true;
-    } else {
-        out.scroll = s;
-    }
-    return out;
-}
-
-float band_virtual_pos(float before_h, float scroll)
-{
-    return before_h + scroll;
-}
-
-bool band_covers_viewport(const ChapterBand& band, float scroll)
-{
-    const float eps = 1.0e-3f;
-    const float lo = band.prev_h > eps ? -band.prev_h : 0.0f;
-    const float hi = band.cur_h + band.next_h;
-    return scroll >= lo - eps && scroll + band.vh <= hi + eps;
-}
 
 float band_max_scroll(float cur_h, float next_h, float vh, bool continuous_stack)
 {
