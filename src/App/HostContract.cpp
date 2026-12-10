@@ -148,6 +148,16 @@ bool fxl_continuous_active() {
     return true;
 }
 
+// S-3：滚动模式单点判定（唯一真源）。旧实现三条并列门控散落各处各写一遍，
+// 每加一类书都要补 || 分支；此处收敛为一个枚举结果，其余代码只问模式。
+ScrollMode resolve_scroll_mode() {
+    if (!continuous_active()) return ScrollMode::None;
+    if (single_page_geometry_active()) return ScrollMode::PagedStack;
+    if (continuous_handoff_eligible()) return ScrollMode::ChapterStream;
+    if (fxl_continuous_active()) return ScrollMode::FxlStack;
+    return ScrollMode::None;
+}
+
 // 把当前页 contain 适配进视口并居中：缩放写回 zoom，水平/垂直居中偏移写回
 // offset_x_doc/offset_y_doc，scroll_y 归零（相邻页不进入视口）。
 // 复用既有 zoom 变换通道，不改 litehtml 文档，不重建排版缓存。
@@ -211,11 +221,9 @@ void paint_cont_prev_page(int w, int h);  // 无缝连续：视口越过当前�
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
 bool continuous_handoff_eligible();
-// 连续页带（页族三页带 + 文本书三章带）统一门控。
+// 连续页带（页族三页带 + 文本书三章带 + FXL 页带）统一门控：模式单点判定。
 bool cont_band_active() {
-    return continuous_active() &&
-           (single_page_geometry_active() || continuous_handoff_eligible() ||
-            fxl_continuous_active());
+    return resolve_scroll_mode() != ScrollMode::None;
 }
 // 阶段 2：全书高度索引（仅流式连续阅读）。建表/实测回投/虚拟滚动条共用。
 bool book_metrics_active();
@@ -616,13 +624,9 @@ void render_current_chapter() {
     // 分页设计 B：Single + Paged 页族书——当前页 contain 居中适配视口并归零 scroll_y，
     // 使视口严格只含当前页（相邻页不残留）；随后 pg_* 边界对齐在 page_h<=vh 时保持 0。
     apply_paged_layout_snap();
-    // D1/§5.6：连续与分页的可见文档高统一 vh_doc=h/zoom；物理 px 不再混入纵向范围。
-    const float vhFinal = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
-    // 分页设计 B：Single + Continuous 页族书的 scroll_y 是跨页滑动窗口，
-    // 可越过当前页 doc_h 进入下一页，故上限取"当前页 + 相邻下一页"总高。
-    const bool contStack = cont_band_active();
-    const float maxYFinal = reading::cont::band_max_scroll(
-        g_host.active->doc_h, contStack ? cont_next_height() : 0.0f, vhFinal, contStack);
+    // S-3：滚动上限统一走单一出口 scroll_limit_doc()（连续模式=跨段窗口，
+    // 非连续=章内），与 scroll_by / sync_vscroll 同口径，杜绝站点间口径分叉。
+    const float maxYFinal = scroll_limit_doc();
     g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxYFinal);
     // 阶段 2：当前章实测回投（只改虚拟总高，不动可视内容）。
     metrics_measure_current();
@@ -3319,6 +3323,15 @@ static void paged_prefetch_neighbors() {
                        [run, back = std::move(back)](const JobToken&) { run(back); });
 }
 
+// S-3：单一滚动上限出口（文档 px）。所有滚动钳制共用此口径，避免各站点各算
+// 各的导致「滚动推进后又被章内上限吃掉」（连续滚动反复出问题的根源之一）。
+float scroll_limit_doc() {
+    const ScrollMode mode = resolve_scroll_mode();
+    const float vh = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
+    const float next = mode_continuous(mode) ? cont_next_height() : 0.0f;
+    return reading::cont::scroll_limit(g_host.active->doc_h, next, vh, mode);
+}
+
 // 本章可滚上限（文档 px）；与 scroll_by / sync_vscroll 同一 vh_doc 口径。
 float continuous_max_y() {
     return std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
@@ -3399,19 +3412,20 @@ static void scroll_by_impl(int dy, bool light) {
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + static_cast<float>(dy),
                                      0.0f, std::max(0.0f, g_host.active->doc_h - h));
     } else {
-        const float vh = viewport_h_doc();
         const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
         // 连续流式书：到底/到顶自动衔接相邻章（余量携带）；FXL 连续：页带跨页
         //平铺（同一章带模型，页高按实测 doc_h），滚轮可连续滚过整本书；
         //页族书单页口径（漫画 CBZ/CBR、DjVu、PDF）滚到底/到顶整页推进相邻 spine；
         //其余连续态沿用本章内钳制旧行为。
-        if (continuous_handoff_eligible() || fxl_continuous_active()) {
+        // S-3：模式单点判定——章节流与 FXL 走同一连续滚动入口。
+        if (reading::cont::mode_text_band(resolve_scroll_mode())) {
             continuous_scroll(dyDoc);
             return;
         }
         if (paged_single_handoff(dyDoc)) return;
+        // S-3：上限统一走单一出口（页族连续=跨页窗口，其余=章内口径）。
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + dyDoc,
-                                     0.0f, std::max(0.0f, g_host.active->doc_h - vh));
+                                     0.0f, scroll_limit_doc());
     }
     if (g_recorder && !light) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;

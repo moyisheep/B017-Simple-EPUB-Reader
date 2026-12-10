@@ -175,6 +175,7 @@ add_executable(test_reading_features
     src/Tests/test_reading_features.cpp
     src/Core/SelectionModel.cpp   # C 批：DjVu 划选 zone 提取纯函数直测
     src/Render/ReadingLayout.cpp
+    src/Render/ChapterFlow.cpp    # E 方案：全局坐标 + 高度索引纯模型
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp

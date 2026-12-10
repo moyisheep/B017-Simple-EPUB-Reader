@@ -380,7 +380,8 @@ void paint_cont_prev_page(int w, int h) {
     if (!continuous_active() || !g_host.active->target) return;
     // FXL 连续与文本书同口径：章带坐标统一为文档 px，绘制经 zoom 变换
     // （FXL 连续按页宽缩放，zoom≠1，必须走此分支而非直角路径）。
-    const bool textBand = continuous_handoff_eligible() || fxl_continuous_active();
+    // S-3：模式单点判定——章节流与 FXL 走 textBand（文档 px + zoom 变换）分支。
+    const bool textBand = reading::cont::mode_text_band(resolve_scroll_mode());
     if (!textBand && !single_page_geometry_active()) return;
     if (g_host.active->scroll_y >= -1.0f) return;
     float prevH = 0.0f;
@@ -414,7 +415,8 @@ void paint_cont_next_page(int w, int h) {
     if (!continuous_active() || !g_host.active->target) return;
     // FXL 连续与文本书同口径：章带坐标统一为文档 px，绘制经 zoom 变换
     // （FXL 连续按页宽缩放，zoom≠1，必须走此分支而非直角路径）。
-    const bool textBand = continuous_handoff_eligible() || fxl_continuous_active();
+    // S-3：模式单点判定——章节流与 FXL 走 textBand（文档 px + zoom 变换）分支。
+    const bool textBand = reading::cont::mode_text_band(resolve_scroll_mode());
     if (!textBand && !single_page_geometry_active()) return;
     // 可见性按场景高判定（带缓存整带绘制时 h 为整带逻辑高，需绘出下一章头部，
     // 否则带内跨章区段会缺内容）。

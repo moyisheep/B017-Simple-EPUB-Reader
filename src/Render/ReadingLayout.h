@@ -415,6 +415,41 @@ float band_max_scroll(float cur_h, float next_h, float vh, bool continuous_stack
 float band_progress(int spine, float scroll, float cur_h, float vh,
                     bool has_next, int spine_count);
 
+// ---- S-3：滚动模式（宿主单点判定 → 纯模型）----
+// 旧实现的连续态由三条并列门控（single_page_geometry / continuous_handoff /
+// fxl_continuous）分别判定，每加一类书都要在多处补 || 分支。本枚举把三条收敛为
+// 一个判定结果：宿主只解析一次，纯模型只接收模式。
+enum class ScrollMode {
+    None,          // 非连续：滚动被当前章/页高钳制（章内口径）
+    PagedStack,    // 页族书连续：每 spine 一页，页按页高平铺（跨页窗口）
+    ChapterStream, // 流式文本连续：三章带坐标搬运（跨章窗口）
+    FxlStack       // FXL 固定版式连续：页按 fit-width 平铺（跨页窗口）
+};
+
+inline bool mode_continuous(ScrollMode m) { return m != ScrollMode::None; }
+
+// textBand：章节流与 FXL 的邻页按「文档 px + zoom 变换」绘制（与当前页同款
+// 排版口径）；页族书邻页走单页 contain 分支。
+inline bool mode_text_band(ScrollMode m)
+{
+    return m == ScrollMode::ChapterStream || m == ScrollMode::FxlStack;
+}
+
+// 单一上限出口（纯模型）：所有滚动钳制共用这一口径。
+//   连续模式：上限 = 当前段高 + 下一段高 − 视口高（跨段滑动窗口）；
+//   非连续  ：上限 = 当前段高 − 视口高（章内）。
+// 有下一段时上限不得低于晋升阈值 cur_h：下一段比视口短时 limit<cur_h 会把
+// scroll 钳在晋升点之下 → 永远到不了晋升点（Dramatic Portrait 扉页短章实测）。
+inline float scroll_limit(float cur_h, float next_h, float vh, ScrollMode mode)
+{
+    const float h = std::max(1.0f, cur_h);
+    const float v = std::max(1.0f, vh);
+    if (!mode_continuous(mode)) return std::max(0.0f, h - v);
+    float lim = std::max(0.0f, h + std::max(0.0f, next_h) - v);
+    if (next_h > 0.0f) lim = std::max(lim, h);
+    return lim;
+}
+
 } // namespace cont
 
 } // namespace reading

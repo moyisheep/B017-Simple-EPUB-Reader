@@ -683,6 +683,13 @@ float viewport_w_doc();
 float viewport_h_doc();
 bool continuous_active();
 bool single_page_geometry_active();
+// S-3：滚动模式单点判定（唯一真源）+ 单一上限出口。
+// 旧实现三条并列门控（single_page_geometry / continuous_handoff / fxl_continuous）
+// 散落各处各写一遍，每加一类书都要补 || 分支；现收敛为一个枚举结果。
+using ScrollMode = reading::cont::ScrollMode;
+ScrollMode resolve_scroll_mode();
+// 单一滚动上限出口（文档 px）：所有滚动钳制共用同一口径。
+float scroll_limit_doc();
 // FXL 固定版式书的连续滚动（跨页纵向平铺）：与页族书同一章带模型。
 bool fxl_continuous_active();
 float cont_next_height();

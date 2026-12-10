@@ -909,14 +909,9 @@ bool band_covers_viewport(const ChapterBand& band, float scroll)
 
 float band_max_scroll(float cur_h, float next_h, float vh, bool continuous_stack)
 {
-    const float h = std::max(1.0f, cur_h);
-    // 跨页滑动窗口含相邻下一页；章内钳制只认当前章。
-    const float span = continuous_stack ? h + std::max(0.0f, next_h) : h;
-    float maxS = std::max(0.0f, span - std::max(1.0f, vh));
-    // 有下一章时上限不得低于晋升阈值 cur_h（与 band_scroll_step 同口径）：
-    // 下一章比视口短时 maxS < cur_h 会把 scroll 钳在晋升点之下 → 永远卡死。
-    if (continuous_stack && next_h > 0.0f) maxS = std::max(maxS, h);
-    return maxS;
+    // S-3：统一走单一上限出口（continuous_stack 旧参数等价于连续模式）。
+    return scroll_limit(cur_h, next_h, vh,
+                         continuous_stack ? ScrollMode::ChapterStream : ScrollMode::None);
 }
 
 float band_progress(int spine, float scroll, float cur_h, float vh,
