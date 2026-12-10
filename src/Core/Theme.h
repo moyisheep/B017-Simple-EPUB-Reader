@@ -21,7 +21,7 @@ struct ThemeTokens {
     ColorRGBA8 accent;           // 强调色（替代 #eea566）
     ColorRGBA8 border;           // 边框
     ColorRGBA8 hover_bg;         // 悬停行
-    ColorRGBA8 selection_bg;     // 选中行（目录）
+    ColorRGBA8 selection_bg;     // 选中行（目录；运行期由 derive_surface_tokens 覆盖为 accent_soft）
     // 文档区滚动条为 wx 原生标准件，平台绘制、随 Appearance 亮暗适配，不占主题 token。
     // v2：查找浮层样式（右上角弹出；背景/常态描边/聚焦描边，聚焦取 accent 变体）。
     ColorRGBA8 find_popup_bg;

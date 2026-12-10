@@ -54,10 +54,10 @@ enum class Cmd {
 // 壳侧回调：命令体改完状态/落盘后经 Ui 通知平台层刷新。壳启动时 set_ui 注册；
 // 未注册的回调按空操作跳过（Linux 最小壳可渐进接入）。
 struct Ui {
-    // 主题/夜间切换收尾：apply_night_mode + SyncMenuState + UpdateCache +
-    // 查找条 token 重取 + 主页配色重建；full_chrome=true 时加全窗与 TOC 重绘
-    //（预设主题切换需要面板/滚动条换肤）。
-    std::function<void(bool full_chrome)> after_theme_change;
+    // 主题/夜间切换收尾：统一委托宿主 ui_portable::commit_theme_change（壳层 wx
+    // 外观同步 + 全量重绘 + 基帧失效 + 预排版作废 + 状态栏换肤），不再按
+    // full_chrome 区分（旧 bool 参数无人使用，已删除）。
+    std::function<void()> after_theme_change;
     std::function<void()>  doc_reload;         // g_vd->reload()
     std::function<void()>  doc_nav_back;       // g_vd->nav_back()（D4）
     std::function<void()>  refresh_doc_view;   // UpdateCache + 视图重绘

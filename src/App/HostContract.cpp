@@ -2599,6 +2599,15 @@ void apply_theme_and_relayout() {
     render_current_chapter();      // 首页/书内文档按新 token 重建（旧实现误并入注释）
 }
 
+// 主题变更统一提交口（阶段A）：先同步壳层 wx 应用外观（标题栏/菜单栏深浅），
+// 再按新 token 全量重排宿主视图。所有主题切换路径统一走此入口，杜绝各入口
+// 手工拼装刷新子集导致的“某面板漏刷 / 基帧未失效 / 预排版未作废”不一致。
+void commit_theme_change()
+{
+    if (g_host.themeChanged) g_host.themeChanged();   // 壳层 SetAppearance/DWM/菜单换肤
+    apply_theme_and_relayout();                       // 宿主全量重绘（含基帧失效/预排版作废）
+}
+
 // ---- moved from wx_portable_host.cpp line 4596 ----
 
 // ---- moved from wx_portable_host.cpp line 4618 ----

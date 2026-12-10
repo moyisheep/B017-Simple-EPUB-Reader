@@ -40,7 +40,7 @@ bool execute_impl(Cmd c)
         // 夜间模式 = dark 主题的快捷开关（与主题子菜单互为同源）
         theme::apply(theme::id() == theme::DARK ? theme::LIGHT : theme::DARK);
         g_cfg.save_global();
-        if (s_ui.after_theme_change) s_ui.after_theme_change(false);
+        if (s_ui.after_theme_change) s_ui.after_theme_change();
         return true;
 
     case Cmd::ThemeLight:
@@ -52,7 +52,7 @@ bool execute_impl(Cmd c)
         const int preset = (int)c - (int)Cmd::ThemeLight + theme::LIGHT;
         theme::apply(preset);
         g_cfg.save_global();
-        if (s_ui.after_theme_change) s_ui.after_theme_change(true);
+        if (s_ui.after_theme_change) s_ui.after_theme_change();
         return true;
     }
 

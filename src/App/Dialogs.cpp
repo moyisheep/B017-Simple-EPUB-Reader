@@ -166,9 +166,8 @@ void show_custom_theme_dialog()
     if (custom_theme::build_from_settings(g_cfg, tokens)) {
         theme::apply_custom(tokens);
         g_cfg.save_global();
-        apply_panel_theme();
-        render_current_chapter();
-        if (g_host.themeChanged) g_host.themeChanged();
+        // 统一提交口：外观同步 + 全量重绘（含基帧失效/预排版作废/状态栏换肤）。
+        commit_theme_change();
         set_status_text(std::string(lang::tr_or("theme.custom.saved", "自定义主题已应用")));
     }
 }
@@ -1229,12 +1228,10 @@ void show_preferences_dialog(int initialPage)
     apply_toc_visibility();
     if (g_host.menubar) g_host.menubar->Show(g_cfg.displayMenuBar);
     apply_status_visibility();
-    apply_panel_theme();
     if (g_host.canvasWrap) g_host.canvasWrap->Layout();
-    render_current_chapter();
-
-    // N1：通知壳层按新主题同步 wx 应用外观（标题栏/菜单栏/对话框等 wx 自带控件）。
-    if (g_host.themeChanged) g_host.themeChanged();
+    // 统一提交口：替换原 apply_panel_theme + render_current_chapter + themeChanged 的
+    // 分散收尾，补齐基帧失效/预排版作废/状态栏换肤，避免偏好改主题后面板刷新不一致。
+    commit_theme_change();
 }
 
 // 高级设置：settings.toml 交给系统默认关联程序（编辑器）打开，便于直接改全部键。

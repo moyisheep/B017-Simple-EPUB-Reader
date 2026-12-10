@@ -520,7 +520,7 @@ public:
         // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
         // 空操作跳过（沿用 Commands.h 既有约定）。
         cmds::set_ui(cmds::Ui{
-            [](bool) { sync_wx_appearance(); ui_portable::apply_theme_and_relayout(); },  // after_theme_change
+            [] { ui_portable::commit_theme_change(); },      // after_theme_change（统一提交口）
             [] { host::reload(); },                                 // doc_reload
             [] { },                                                 // doc_nav_back（D4）
             [] { ui_portable::refresh_view(); },                     // refresh_doc_view

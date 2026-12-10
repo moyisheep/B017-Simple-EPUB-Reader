@@ -460,9 +460,7 @@ void on_record_tick()
                 s_lastSysMode = sysMode;
                 theme::apply(sysMode == static_cast<int>(system_appearance::Mode::Dark)
                                 ? theme::DARK : theme::LIGHT);
-                if (g_host.themeChanged) g_host.themeChanged();
-                apply_status_theme();
-                render_current_chapter();
+                commit_theme_change();
             }
         }
     } else if (g_cfg.theme_mode == 2 && theme::id() != -1) {
@@ -470,11 +468,9 @@ void on_record_tick()
         theme::ThemeTokens customTokens;
         if (custom_theme::build_from_settings(g_cfg, customTokens)) {
             theme::apply_custom(customTokens);
-            if (g_host.themeChanged) g_host.themeChanged();
             // 首页/书内缓冲在启动时按预设合成；自定义 token 套用后必须重排，
             // 否则离屏 Skia 目标仍持有旧预设颜色（仅同步 wx 外观不够）。
-            apply_status_theme();
-            render_current_chapter();
+            commit_theme_change();
         }
     }
 

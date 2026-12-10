@@ -29,6 +29,9 @@ bool open_book(const std::string& path);
 void layout_host();
 void refresh_view();
 void apply_theme_and_relayout();
+// 主题切换统一提交口：壳层 wx 应用外观同步 + 宿主全量重绘（唯一入口）。
+// 所有主题切换路径（菜单/夜间、偏好、自定义、跟随系统轮询）均应经此提交。
+void commit_theme_change();
 void toggle_toc(bool show);
 // 目录联动刷新：首页/无书收起，有书按开关显隐（壳层开关命令回调走此入口）。
 void refresh_toc_visibility();
