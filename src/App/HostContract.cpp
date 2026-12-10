@@ -3149,10 +3149,40 @@ static void ensure_book_metrics() {
     }
     if (!g_host.active->bookMetricsReady || g_host.active->bookMetrics.count() != n ||
         !book_metrics_key_current(layoutW)) {
+        // FlowStack 仅视口高变化（S 变，宽度/字体/主题不变）：行单元显示高整体换挡，
+        // 先按旧 S 把锚点显示偏移换算回文档纵坐标，再按新 S 投回显示偏移，
+        // 避免整表重建后阅读位置跳变。宽度/字号变化会整体重排，无从换算，保持原值。
+        const float oldS = g_host.active->bookMetricsSlotH;
+        const float newS = flow_stream_active() ? flow_slot_h() : 0.0f;
+        const bool sOnly = flow_stream_active() && g_host.active->bookMetricsReady &&
+            oldS > 0.0f && std::fabs(oldS - newS) > 0.5f &&
+            g_host.active->bookMetricsFontSize == g_cfg.font_size &&
+            g_host.active->bookMetricsLineHeight == g_cfg.line_height &&
+            g_host.active->bookMetricsLayoutW == layoutW &&
+            g_host.active->bookMetricsFontFamily == g_cfg.font_name &&
+            g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
+            g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
+            g_host.active->bookMetricsEnableJS == g_cfg.enableJS &&
+            g_host.active->bookMetricsCont == continuous_active();
+        float anchorDocY = -1.0f;
+        if (sOnly) {
+            // 显示偏移 p = r·S + f，文档纵坐标 y = 2rS + f = p + r·S。
+            const float p = std::max(0.0f, g_host.active->scroll_y);
+            anchorDocY = p + oldS * std::floor(p / oldS);
+        }
         book_metrics_rebuild_table();
         g_host.active->bookMetricsReady = true;
         book_metrics_store_key(layoutW);
         metrics_try_load(layoutW);
+        if (anchorDocY >= 0.0f) {
+            const int cur = std::clamp(stream_anchor_unit(), 0, std::max(0, n - 1));
+            // 新显示偏移 p' = y − floor(y / 2S')·S'。
+            const int rr = static_cast<int>(std::floor(anchorDocY / (2.0f * newS)));
+            float p2 = anchorDocY - newS * static_cast<float>(rr);
+            p2 = std::clamp(p2, 0.0f, std::max(0.0f, g_host.active->bookMetrics.height(cur)));
+            g_host.active->scroll_y = p2;
+            g_host.active->doc_h = g_host.active->bookMetrics.height(cur);
+        }
     }
     // 跨页表若仍停在退化估算（建表早于画布就绪 → 兜底种子 1px），按画布高重估；
     // 已实测行不受影响。否则首帧 visible_range 会命中全部行、同步排版整本书。
@@ -3706,8 +3736,14 @@ void continuous_scroll_stream(float dyDoc) {
     const double total = bm.total();
     const double maxG = std::max(0.0, total - static_cast<double>(vh));
     const double g = bm.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
-    const double g2 = std::clamp(g + static_cast<double>(dyDoc), 0.0, maxG);
+    // 挂起目标只由“零位移续推”（文档到位回调）消费：旧实现此处无条件用
+    // g+0 重算并清空 pending，后向在章顶(scroll_y=0)挂起后重算仍落在本章，
+    // 目标被丢弃 → 后向跨章永久卡死；前向也只能靠后续安装被动推一章。
+    const double pendingG = a->contPendingG;
     a->contPendingG = -1.0;
+    const double g2 = (dyDoc == 0.0f && pendingG >= 0.0)
+        ? std::clamp(pendingG, 0.0, maxG)
+        : std::clamp(g + static_cast<double>(dyDoc), 0.0, maxG);
 
     // 逐章推进：每步需要该章文档就绪（流式书邻章走 worker 预排版）。
     // 晋升会触发实测回投 → 索引修订可能移动章边界，故按「落位是否落在锚点章内」

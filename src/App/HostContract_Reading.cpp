@@ -381,7 +381,9 @@ void stream_install_doc(int spine, litehtml::document::ptr doc,
 // 需要的窗口半径：按高度索引估算视口跨越的章数（短章簇 → 半径自动变大）。
 int stream_window_radius() {
     if (!book_metrics_active()) return 2;
-    const float vh = viewport_h_doc();
+    // FlowStack 高度表是显示 px（行单元 U），视口也按画布高计；其余是文档 px。
+    const float vh = flow_stream_active() && g_host.canvas
+        ? static_cast<float>(g_host.canvas->GetClientSize().y) : viewport_h_doc();
     const double g = stream_global_y();
     int first = -1, last = -1;
     g_host.active->bookMetrics.visible_range(g, vh, first, last);
