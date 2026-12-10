@@ -56,6 +56,10 @@ const ThemeTokens& current();
 // 当前主题 ID（AppSettings.theme_id 的镜像）
 int id();
 
+// 当前主题是否深色（按正文背景 content_bg 的相对亮度派生）。
+// 阶段 E：夜间反色门控的唯一真源，替代已去的持久化 night_mode。
+bool is_dark();
+
 // 应用预设主题：仅刷新 Core token 与当前 id（纯函数，不写 AppSettings）。
 // 配置镜像（g_cfg.theme_id/night_mode/background_color）由 App 层 app_theme 回写。
 // 返回是否发生切换。

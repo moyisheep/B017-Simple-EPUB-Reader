@@ -194,7 +194,8 @@ namespace {
         toml::table doc;
 
         toml::table view;
-        view.insert_or_assign("night_mode", s.night_mode ? 1 : 0);
+        // 阶段 E：night_mode 不再持久化——其为 dark 主题别名，运行期唯一真源为
+        // theme::is_dark()（token 亮度派生）。load 段仍读取旧配置一次性迁移 theme_id。
         view.insert_or_assign("page_mode", s.page_mode);
         view.insert_or_assign("width_mode", s.width_mode);
         view.insert_or_assign("ui_lang", s.ui_lang);

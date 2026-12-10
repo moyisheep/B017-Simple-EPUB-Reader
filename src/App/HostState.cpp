@@ -22,7 +22,7 @@ static const bool s_hostActiveInit = [] {
 }();
 
 // ---- moved from wx_portable_host.cpp line 116 ----
-bool night_remap_on() { return g_cfg.night_mode != 0; }
+bool night_remap_on() { return theme::is_dark(); }
 
 // ---- moved from wx_portable_host.cpp line 120 ----
 std::string css_escape(const std::string& s)

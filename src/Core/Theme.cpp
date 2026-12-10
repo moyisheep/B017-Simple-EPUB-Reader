@@ -136,6 +136,14 @@ void derive_surface_tokens(ThemeTokens& t)
 
 const ThemeTokens& current() { return s_tokens; }
 int id() { return s_id; }
+
+// 阶段 E：当前主题是否深色（正文背景相对亮度 < 0.5）。夜间反色门控的唯一真源。
+bool is_dark()
+{
+    const auto& bg = s_tokens.content_bg;
+    const float lum = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
+    return lum < 0.5f;
+}
 const char* preset_name_key(int preset_id)
 {
     switch (preset_id) {
