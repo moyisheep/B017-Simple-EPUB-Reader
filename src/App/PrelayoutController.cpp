@@ -377,6 +377,14 @@ std::string build_user_css(bool body_margin_zero) {
     if (g_host.active->book && !g_host.active->book->is_fxl()) {
         user_css += "img{max-width:100%;height:auto;}";
     }
+    // 印刷复制管线（sbo-rt-content）兼容：作者 CSS「#sbo-rt-content div{...white;
+    // height:1008px}」会命中嵌套的不可见文字层（color:transparent），整页白盒
+    // 盖住页面图像且把载入文档撑高。只中和嵌套 div 的背景与固定高，外层页面框
+    // （#pageNNN）保持原样；作用面仅该管线 FXL 书。
+    if (g_host.active->book && g_host.active->book->is_fxl()) {
+        user_css += "#sbo-rt-content div div{background-color:transparent!important;"
+                    "height:auto!important;}";
+    }
     append_user_css(user_css);
     return user_css;
 }
