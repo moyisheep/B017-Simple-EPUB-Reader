@@ -913,7 +913,7 @@ public:
                    const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
-        rt_->draw_text(hFont, text, nightcolor::remap(color, remap_enabled()), pos);
+        rt_->draw_text(hFont, text, map_color(color), pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {
@@ -931,7 +931,7 @@ public:
         render::ScopedClip clip_scope(rt_, clip);
         // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
         litehtml::list_marker m = marker;
-        m.color = nightcolor::remap(marker.color, remap_enabled());
+        m.color = map_color(marker.color);
         // A2-6：image marker——经 img_cache_ 取解码位图，按 marker.pos 直绘；
         // 未命中/无图时回落圆点/序号符号通道。
         if (!marker.image.empty() && book_) {
@@ -1283,7 +1283,7 @@ public:
                          const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         // N2：书内纯色卡片/段落底色随夜间反转（浅底 → 深底）；透明色原样透传。
-        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const litehtml::web_color c = map_color(color);
         // 圆角：必须走 draw_solid_fill（按 layer.border_radius 裁圆角）。旧实现用
         // fill_rect 的纯矩形，书籍内 CSS 的 border-radius 底色一律渲染成方角，
         // 与同一页里走圆角路径的渐变/图片不一致。
@@ -1313,10 +1313,10 @@ public:
         render::ScopedClip clip_scope(rt_, clip);
         // N2：四周边框色随夜间反转（复制一份，逐边 remap，不改 litehtml 入参）。
         litehtml::borders bd = borders;
-        bd.left.color   = nightcolor::remap(bd.left.color, remap_enabled());
-        bd.top.color    = nightcolor::remap(bd.top.color, remap_enabled());
-        bd.right.color  = nightcolor::remap(bd.right.color, remap_enabled());
-        bd.bottom.color = nightcolor::remap(bd.bottom.color, remap_enabled());
+        bd.left.color   = map_color(bd.left.color);
+        bd.top.color    = map_color(bd.top.color);
+        bd.right.color  = map_color(bd.right.color);
+        bd.bottom.color = map_color(bd.bottom.color);
         rt_->draw_borders(bd, draw_pos, root);
     }
     // CSS opacity：litehtml 在 <1 且建立层叠上下文时成对调用。
@@ -1380,7 +1380,7 @@ public:
                          const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         litehtml::shadow_paint sp = shadow;
-        sp.color = nightcolor::remap(sp.color, remap_enabled());
+        sp.color = map_color(sp.color);
         rt_->draw_box_shadow(box, radius, sp);
     }
     // 新版 litehtml：表单控件的两个标记由容器绘制（最简几何，避免控件空白）。
@@ -1388,7 +1388,7 @@ public:
                               const litehtml::web_color& color,
                               const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
-        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const litehtml::web_color c = map_color(color);
         const float w = static_cast<float>(pos.width);
         const float h = static_cast<float>(pos.height);
         const float s = std::max(2.0f, std::min(w, h) * 0.22f);
@@ -1400,7 +1400,7 @@ public:
                               const litehtml::web_color& color,
                               const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
-        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const litehtml::web_color c = map_color(color);
         const float inset = std::max(2.0f, static_cast<float>(pos.width) * 0.22f);
         rt_->fill_rect(static_cast<float>(pos.x) + inset,
                        static_cast<float>(pos.y) + inset,
@@ -1432,7 +1432,7 @@ public:
                   const litehtml::web_color& color, const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         // 夜间模式与其它文本/图形一致做亮度重映射（否则黑图标在深底上不可见）。
-        const litehtml::web_color c = nightcolor::remap(color, remap_enabled());
+        const litehtml::web_color c = map_color(color);
         const render::SvgCache::Raster* r = svg_cache_.render(
             static_cast<std::uint64_t>(id),
             static_cast<int>(pos.width), static_cast<int>(pos.height), c.to_string());
@@ -1700,6 +1700,26 @@ public:
 private:
     // N2：重映射门控 = 夜间开关打开 且 当前不是宿主合成页。
     bool remap_enabled() const { return night_remap_on() && !host_page_; }
+
+    // 阶段 F：主题内容色统一映射入口。替代散落的 nightcolor::remap(color, remap_enabled())
+    // 调用——门控与映射策略集中于此（token 管底色、本入口管内容色，均由 is_dark() 驱动）。
+    // 反相为纯函数（仅依赖输入色），故按 RGBA 缓存结果，避免逐 draw-call 重复 HSL 计算。
+    litehtml::web_color map_color(const litehtml::web_color& c)
+    {
+        if (!remap_enabled()) return c;
+        if (c.alpha == 0 || c.is_current_color) return c;   // 同 invert_lightness passthrough
+        const std::uint32_t key = (static_cast<std::uint32_t>(c.alpha) << 24) |
+                                  (static_cast<std::uint32_t>(c.red) << 16) |
+                                  (static_cast<std::uint32_t>(c.green) << 8) |
+                                  static_cast<std::uint32_t>(c.blue);
+        auto it = color_map_cache_.find(key);
+        if (it != color_map_cache_.end()) return it->second;
+        const litehtml::web_color out = nightcolor::invert_lightness(c);
+        color_map_cache_.emplace(key, out);
+        return out;
+    }
+    // 颜色反相缓存（RGBA→web_color 值）。反相为纯函数，缓存永久有效；规模受文档颜色种类限制。
+    std::unordered_map<std::uint32_t, litehtml::web_color> color_map_cache_;
 
     render::IMetrics* m_;
     render::IRenderTarget* rt_;
