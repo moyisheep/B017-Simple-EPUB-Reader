@@ -787,6 +787,8 @@ bool reading_flow_spread_active() {
     // 仅流式书（非图像分页、非 FXL 固定版式、非竖排）走双栏切片；
     // FXL 由 F5 fit 缩放 + fxl_dual 处理，竖排由 F18 分支处理，漫画/PDF 走 comic 分支。
     // A1：双页总开关由页布局模式派生；流式双栏 v1 恒 cover_offset=false（§8.1）。
+    // 方案 A：流式书连续模式统一单栏（FlowStack 停用）；双页仅在分页模式生效。
+    if (continuous_active()) return false;
     return g_host.active->viewPrefs.two_page_active() && g_host.active->book && !g_host.active->homeActive &&
            !g_host.active->book->is_paged() && !g_host.active->book->is_fxl() &&
            !g_host.active->viewPrefs.vertical;
