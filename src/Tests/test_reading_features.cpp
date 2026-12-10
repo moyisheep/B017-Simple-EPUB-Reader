@@ -1585,6 +1585,28 @@ int main() {
         check(rowS.slot_count == 1 && rowS.slots[0].primary, "P3 single-slot row uses primary position");
     }
 
+    {
+        // 切片 4：双栏连续行单元纯映射。
+        const float S = 600.0f;
+        check(reading::flow_display_height(0.0f, S) == 0.0f, "P4 flow empty chapter has no height");
+        check(reading::flow_display_height(1000.0f, S) == 600.0f, "P4 one row for H<=2S");
+        check(reading::flow_display_height(1200.0f, S) == 600.0f, "P4 exact 2S is one row");
+        check(reading::flow_display_height(1201.0f, S) == 1200.0f, "P4 ceil rows for H>2S");
+        check(reading::flow_display_height(2000.0f, S) == 1200.0f, "P4 two rows for 10S/3");
+        auto r0 = reading::flow_row_at(0.0f, S);
+        check(r0.row == 0 && r0.f == 0.0f && r0.slice_first == 0.0f && r0.slice_second == S,
+              "P4 row0 slices");
+        auto mid = reading::flow_row_at(S * 0.5f, S);
+        check(mid.row == 0 && std::fabs(mid.f - S * 0.5f) < 0.01f &&
+                  std::fabs(mid.slice_second - S * 1.5f) < 0.01f,
+              "P4 within-row offset shifts both slices");
+        auto next = reading::flow_row_at(S, S);
+        check(next.row == 1 && next.f == 0.0f && next.slice_first == 2.0f * S,
+              "P4 row carry at f=S");
+        check(std::fabs(reading::flow_row_at(S - 0.001f, S).slice_second - 2.0f * S) < 0.01f,
+              "P4 second slice reaches next row start (no gap)");
+    }
+
     if (g_fail != 0) {
         std::printf("[FAIL] test_reading_features: %d/%d check(s) failed\n", g_fail, g_checks);
         return 1;

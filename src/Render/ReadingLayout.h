@@ -128,6 +128,20 @@ struct SpreadRowLayout {
 SpreadRowLayout compute_spread_row(float view_w, const int pages[2], const float aspects[2],
                                    int slot_count, bool rtl, float gap = 10.0f);
 
+// ---- 切片 4：流式双栏行单元连续（纯映射）----
+// 行高 = slot_h（一栏高）；每行消耗 2*slot_h 文档高。章显示高 U = ceil(H/(2S))*S。
+float flow_display_height(float doc_h, float slot_h);
+
+// 章内显示偏移 local_y（∈[0,U]）→ 行号 + 行内偏移 f∈[0,S) 与两槽切片起点。
+// f 到 S 即携带到下一行：next.slice_first == cur.slice_second（内容连续）。
+struct FlowRowAddr {
+    int row = 0;
+    float f = 0.0f;
+    float slice_first = 0.0f;    // 先读槽 [first, first+S)
+    float slice_second = 0.0f;   // 次读槽 = first + S
+};
+FlowRowAddr flow_row_at(float local_y, float slot_h);
+
 // ------------------------------------------------------------
 // F18 竖排排版（vertical-rl 语义：列从右向左，列内自上而下）
 //

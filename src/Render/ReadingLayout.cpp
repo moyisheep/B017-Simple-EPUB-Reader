@@ -162,6 +162,24 @@ SpreadRowLayout compute_spread_row(float view_w, const int pages[2], const float
     return out;
 }
 
+float flow_display_height(float doc_h, float slot_h) {
+    const float s = std::max(1.0f, slot_h);
+    const float h = std::max(0.0f, doc_h);
+    const int rows = static_cast<int>(std::ceil(h / (2.0f * s)));
+    return static_cast<float>(rows) * s;
+}
+
+FlowRowAddr flow_row_at(float local_y, float slot_h) {
+    FlowRowAddr out;
+    const float s = std::max(1.0f, slot_h);
+    const float y = std::max(0.0f, local_y);
+    out.row = static_cast<int>(y / s);
+    out.f = y - static_cast<float>(out.row) * s;
+    out.slice_first = 2.0f * static_cast<float>(out.row) * s + out.f;
+    out.slice_second = out.slice_first + s;
+    return out;
+}
+
 SpreadLayout compute_spread(int page_count, float view_w, float view_h,
                             float page_aspect, bool cover_offset, bool rtl,
                             bool fit_width, int spread_index, float gap) {
