@@ -743,11 +743,9 @@ float cont_next_height();
 float cont_prev_height();
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
-void paint_cont_prev_page(int w, int h);
 litehtml::document* stream_unit_doc(int spine, float& out_height);
 bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf);
 void unit_raster_invalidate();
-void paint_cont_next_page(int w, int h);
 // P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
 bool stream_scroll_active();                       // 模式 == ChapterStream
 double stream_global_y();                          // 锚点派生的全局坐标

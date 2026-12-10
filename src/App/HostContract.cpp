@@ -217,8 +217,6 @@ void apply_paged_layout_snap() {
 static void text_prefetch_neighbors();
 float cont_next_height();                  // 相邻下一章高度（文档 px），带缓存判重
 float cont_prev_height();           // 相邻上一章高度
-void paint_cont_next_page(int w, int h);  // 定义于连续页带区块（on_paint 调用）
-void paint_cont_prev_page(int w, int h);  // 无缝连续：视口越过当前章顶部时补绘上一章底部
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
 bool continuous_handoff_eligible();
@@ -946,18 +944,10 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
                          -g_host.active->scroll_y + g_host.active->offset_y_doc, &clip);
         // P1b 连续流式（ChapterStream）：视口可跨多章（短章簇）→ 按 visible_range
         // 交集逐章绘制，clip 只覆盖各章可见带（锚点章已在上方绘制）。
-        if (stream_scroll_active()) {
-            paint_cont_stream(w, h);
-        } else {
-            // 无缝连续：视口顶越过当前章顶部时补绘上一章底部。必须排在当前章之后——
-            // 当前章 clip 是整个视口，litehtml 根元素背景按 clip 整幅铺开，先画上一章
-            // 切片会被它整片刷白（往回滚交界处空白根因；往后滚的下一章切片在其后画，无此问题）。
-            paint_cont_prev_page(w, h);
-            // P1：高亮不再烘进文档帧（改由 DC 侧混合），基帧保持干净供拖拽快速路径复用。
-            // 分页设计 B：Single + Continuous 页族书——下一页接在当前页正下方，
-            // 与当前页同帧绘制，页边界无空隙；Paged/双页/FXL/流式书不进入本分支。
-            paint_cont_next_page(w, h);
-        }
+        // 旧「邻页补绘」分支（paint_cont_prev_page/next_page）已删除：它只在
+        // stream_scroll_active()==false 时被调用，而其内部守卫要求模式非 None，
+        // 两者互斥 → 恒早退，属死代码。
+        if (stream_scroll_active()) paint_cont_stream(w, h);
         prefetch_ahead_images();
     }
     g_host.active->target->end();
