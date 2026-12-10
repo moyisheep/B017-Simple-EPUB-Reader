@@ -3623,15 +3623,15 @@ void spread_scroll_stream(float dy) {
     const int first = spread_unit_first_spine(target);
     const int n = static_cast<int>(a->book->get_spine().size());
     const int newCur = first >= 0 ? std::clamp(first, 0, std::max(0, n - 1)) : a->cur_spine;
-    if (a->book->is_fxl() && newCur != a->cur_spine) {
+    if (spread_rows_use_docs() && newCur != a->cur_spine) {
         // 行首页换人必须连锚点文档一起换：stream_pool_doc 对 cur_spine 走 a->doc 捷径，
-        // 不换会把旧锚点页当成新行首页画进左槽。池缺页先同步排版（FXL 本就同步）。
+        // 不换会把旧锚点页当成新行首页画进左槽。池缺页先同步排版（页族/FXL 本就同步）。
         float h = 0.0f;
         stream_ensure_doc(newCur, h);
         cont_promote(newCur > a->cur_spine ? 1 : -1, 0.0f, newCur);
         if (a->cur_spine != newCur) return;   // 文档不可用：保持旧锚点，不滚动
     } else {
-        // 图像单元（漫画/PDF）不持有池文档，直接换行首屏号。
+        // 图像单元（漫画/PDF 旧路径）不持有池文档，直接换行首屏号。
         a->cur_spine = newCur;
     }
     a->scroll_y = static_cast<float>(std::max(0.0, g2 - bm.prefix(target)));

@@ -358,7 +358,7 @@ static void stream_pool_put(int spine, litehtml::document::ptr doc,
     ++a->contStreamEpoch;
     // 实测回投：单元高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
     // 跨页连续（SpreadStack）单元 = 行：spine 与文档高都不对应行单元，
-    // 行高只由 paint_spread_stream / paint_fxl_spread_stream 实测回投。
+    // 行高只由 paint_spread_stream / paint_doc_row_stream 实测回投。
     if (!spread_units_active()) metrics_record_measurement(spine, height);
     // 窗口外旧单元释放（只保留锚点附近，内存不随书增长）。
     const int cur = a->cur_spine;
@@ -635,15 +635,17 @@ static TabState::SpreadPageImage* spread_stream_image(int page) {
     return slot;
 }
 
-// P3 跨页连续（FXL）：单元 = 行，行内各页为独立 litehtml 文档。
-// 行几何与漫画行一致（fit-width 槽位 + 封面单页）；文档取窗口池、未就绪同步排版。
-// 设计宽优先取 OPF viewport（get_fxl_page_size）；缺 meta 的 pre-paginated 书
-// 按文档实际排版宽高（container layout_w × doc height）回退取宽高比。
-static bool paint_fxl_spread_stream(int w, int h) {
+// P3 跨页连续（行单元）：单元 = 行，行内各页为独立 litehtml 文档，文档取窗口池、
+// 未就绪同步排版。宽高比来源分三档：FXL 有 OPF viewport 用固定页尺寸；缺 meta 的
+// pre-paginated FXL 用文档实际排版高；页族（漫画/PDF）页 HTML 为 <img src="#img=N">，
+// 取容器图片头信息（stbi_info，不解码像素），与旧图像路径同一宽高口径。
+static bool paint_doc_row_stream(int w, int h) {
     TabState* a = g_host.active;
     if (!a || !a->book || !a->target || !a->container) return false;
+    const bool fxl = a->book->is_fxl();
     float pw = 0.0f, ph = 0.0f;
-    const bool fixed = a->book->get_fxl_page_size(pw, ph) && pw > 0.0f && ph > 0.0f;
+    const bool fixed = fxl && a->book->get_fxl_page_size(pw, ph) && pw > 0.0f && ph > 0.0f;
+    const float layoutW = static_cast<float>(std::max(1, a->container->layout_width()));
     const int n = static_cast<int>(a->book->get_spine().size());
     if (n <= 0 || !book_metrics_active()) return false;
     const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
@@ -667,11 +669,26 @@ static bool paint_fxl_spread_stream(int w, int h) {
             float hgt = 0.0f;
             docs[i] = stream_ensure_doc(pages[i], hgt);
             if (!docs[i] || hgt <= 0.0f) { docs[i] = nullptr; continue; }
-            dw[i] = fixed ? pw
-                          : static_cast<float>(std::max(1, a->container->layout_width()));
-            // 不能用池里的 out_height：当前页池高就是 a->doc_h，已被本函数改写成行高，
-            // 再当文档高用会自引用（行高逐帧收缩）。文档高取自渲染结果本身。
-            dh[i] = fixed ? ph : static_cast<float>(docs[i]->height());
+            if (fixed) {
+                dw[i] = pw;
+                dh[i] = ph;
+            } else if (fxl) {
+                dw[i] = layoutW;
+                // 不能用池里的 out_height：当前页池高就是 a->doc_h，已被本函数改写成行高，
+                // 再当文档高用会自引用（行高逐帧收缩）。文档高取自渲染结果本身。
+                dh[i] = static_cast<float>(docs[i]->height());
+            } else {
+                const std::string url = "#img=" + std::to_string(pages[i] + 1);
+                litehtml::size sz{};
+                a->container->get_image_size(url.c_str(), "", sz);
+                if (sz.width > 0 && sz.height > 0) {
+                    dw[i] = std::min(static_cast<float>(sz.width), layoutW);
+                    dh[i] = dw[i] * static_cast<float>(sz.height) / static_cast<float>(sz.width);
+                } else {
+                    dw[i] = layoutW;
+                    dh[i] = static_cast<float>(docs[i]->height());
+                }
+            }
             if (dh[i] <= 0.0f) { docs[i] = nullptr; continue; }
             aspects[i] = dw[i] / dh[i];
         }
@@ -699,11 +716,24 @@ static bool paint_fxl_spread_stream(int w, int h) {
     return true;
 }
 
+// 跨页行单元是否为 litehtml 文档单元：决定绘制路径与锚点文档晋升口径。
+// FXL 恒为文档；页族漫画/PDF 由 SR_SPREAD_DOCS=1 临时开关启用（验证后写死、删旧图像分支）。
+bool spread_rows_use_docs() {
+    TabState* a = g_host.active;
+    if (!a || !a->book) return false;
+    if (a->book->is_fxl()) return true;
+    static const bool on = [] {
+        const char* v = std::getenv("SR_SPREAD_DOCS");
+        return v && v[0] == '1';
+    }();
+    return on && a->book->is_paged();
+}
+
 bool paint_spread_stream(int w, int h) {
     TabState* a = g_host.active;
     if (!a || !a->book || !a->target || !g_host.canvas) return false;
     if (!book_metrics_active()) return false;
-    if (a->book->is_fxl()) return paint_fxl_spread_stream(w, h);
+    if (spread_rows_use_docs()) return paint_doc_row_stream(w, h);
     const int n = static_cast<int>(a->book->get_spine().size());
     if (n <= 0) return false;
     const bool coverOff = a->viewPrefsLoaded ? a->viewPrefs.cover_offset_active()
