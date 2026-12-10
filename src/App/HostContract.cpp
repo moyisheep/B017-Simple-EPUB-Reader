@@ -1176,9 +1176,10 @@ void unit_raster_invalidate() {
 }
 
 static bool unit_raster_key_current(const UnitRasterState& r, const void* doc, int spine,
-                                    float unitH, int w_phys, float dsf) {
+                                    int row, float unitH, int w_phys, float dsf) {
     const TabState* a = g_host.active;
-    return r.valid && r.doc == doc && r.spine == spine && r.book == a->book.get() &&
+    return r.valid && r.doc == doc && r.spine == spine && r.row == row &&
+           r.book == a->book.get() &&
            std::fabs(r.unitH - unitH) < 0.01f && r.w == w_phys && r.dsf == dsf &&
            r.zoom == a->zoom && r.offsetX == a->offset_x_doc &&
            r.offsetY == a->offset_y_doc && r.theme == selection_theme_key();
@@ -1189,7 +1190,7 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     TabState* a = g_host.active;
     if (!d || !a->target || unitH <= 0.0f) return nullptr;
     for (auto& r : a->unitRasters) {
-        if (unit_raster_key_current(r, d, spine, unitH, w_phys, dsf)) {
+        if (unit_raster_key_current(r, d, spine, -1, unitH, w_phys, dsf)) {
             r.tick = ++a->unitRasterTick;
             return &r;
         }
@@ -1232,6 +1233,7 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     slot->doc = d;
     slot->book = a->book.get();
     slot->spine = spine;
+    slot->row = -1;
     slot->unitH = unitH;
     slot->zoom = a->zoom;
     slot->offsetX = a->offset_x_doc;
@@ -1295,6 +1297,184 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
                     static_cast<std::size_t>(rows) * rowBytes);
     }
 
+    std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
+    a->baseFrameW = w_phys;
+    a->baseFrameH = h_phys;
+    a->baseFrameDoc = a->doc.get();
+    a->baseFrameSpine = a->cur_spine;
+    a->baseFrameZoom = a->zoom;
+    a->baseFrameScrollY = a->scroll_y;
+    a->baseFrameOffsetX = a->offset_x_doc;
+    a->baseFrameOffsetY = a->offset_y_doc;
+    a->baseFrameThemeKey = selection_theme_key();
+    a->baseFrameValid = true;
+    if (selection_fast_path_ok() && (text_selection_active() ||
+        (a->selection.valid && !a->selection.empty())))
+        blend_selection_highlight(a->displayFrame, dsf);
+    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    return true;
+}
+
+// ============================================================
+// P2 行带缓存（FlowStack 双栏连续）：行 = 一屏双栏切片。
+// 几何与 paint_flow_stream 同口径：左槽切片 [2rS, 2rS+S)、右槽
+// [2rS+S, 2rS+2S)；行带按 rowTop=0 烘一次，呈现按行顶整数行拷贝。
+// 键含 row，与页单元缓存共用槽池（LRU）。
+// ============================================================
+static UnitRasterState* flow_row_raster_get(litehtml::document* d, int spine, int row,
+                                            float S, int w, int h,
+                                            int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    if (!d || !a || !a->book || !a->target || S <= 0.0f || row < 0) return nullptr;
+    for (auto& r : a->unitRasters) {
+        if (unit_raster_key_current(r, d, spine, row, S, w_phys, dsf)) {
+            r.tick = ++a->unitRasterTick;
+            return &r;
+        }
+    }
+    const long long rowsPhys = std::llround(static_cast<double>(S) * dsf);
+    if (rowsPhys <= 0 || rowsPhys > 3LL * h_phys) return nullptr;
+    UnitRasterState* slot = nullptr;
+    for (auto& r : a->unitRasters) if (!r.valid) { slot = &r; break; }
+    if (!slot) {
+        slot = &a->unitRasters[0];
+        for (auto& r : a->unitRasters) if (r.tick < slot->tick) slot = &r;
+    }
+    const bool rtl = a->book->is_rtl_spine();
+    const auto lay = reading::compute_spread(2, static_cast<float>(w), static_cast<float>(h),
+                                             0.0f, false, rtl, false, 0);
+    if (lay.slots.empty() || lay.slots[0].w <= 1.0f || lay.slots[0].h <= 1.0f)
+        return nullptr;
+    const float slotW = lay.slots[0].w;
+    const float slotH = lay.slots[0].h;
+    const float x0 = lay.slots[0].x;
+    const float x1 = lay.slots.size() > 1 ? lay.slots[1].x : x0 + slotW + 10.0f;
+    const int colW = std::max(1, static_cast<int>(std::lround(slotW)));
+    const int colH = std::max(1, static_cast<int>(std::lround(slotH)));
+    ensure_doc_target(d);
+    a->target->begin(w_phys, static_cast<int>(rowsPhys));
+    const auto& tok = theme::current();
+    a->target->clear_background({
+        static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
+        static_cast<std::uint8_t>(tok.content_bg.g * 255.0f),
+        static_cast<std::uint8_t>(tok.content_bg.b * 255.0f),
+        255 });
+    a->target->set_transform_scale(dsf, dsf, 0.0f, 0.0f);
+    const float H = static_cast<float>(d->height());
+    for (int c = 0; c < 2; ++c) {
+        const float slice = 2.0f * static_cast<float>(row) * slotH +
+                            static_cast<float>(c) * slotH;
+        if (slice >= H) continue;
+        const float slotX = (c == 0) ? x0 : x1;
+        litehtml::position slotRect{slotX, 0.0f, slotW, slotH};
+        const litehtml::border_radiuses noRadius;
+        a->target->push_clip(slotRect, noRadius);
+        litehtml::position clip{slotX, 0.0f, static_cast<float>(colW),
+                                static_cast<float>(colH)};
+        d->draw(0, slotX, -slice, &clip);
+        a->target->pop_clip();
+    }
+    a->target->end();
+    const auto& rgba = a->target->rgba();
+    if (rgba.size() < static_cast<std::size_t>(w_phys) *
+                          static_cast<std::size_t>(rowsPhys) * 4) {
+        slot->valid = false;
+        return nullptr;
+    }
+    if (!slot->image.Ok() || slot->image.GetWidth() != w_phys ||
+        slot->image.GetHeight() != static_cast<int>(rowsPhys))
+        slot->image.Create(w_phys, static_cast<int>(rowsPhys));
+    if (!slot->image.GetData()) { slot->valid = false; return nullptr; }
+    host_image::rgba_to_rgb_into(rgba.data(), w_phys, static_cast<int>(rowsPhys),
+                                 slot->image.GetData());
+    slot->w = w_phys;
+    slot->rows = static_cast<int>(rowsPhys);
+    slot->doc = d;
+    slot->book = a->book.get();
+    slot->spine = spine;
+    slot->row = row;
+    slot->unitH = S;
+    slot->zoom = a->zoom;
+    slot->offsetX = a->offset_x_doc;
+    slot->offsetY = a->offset_y_doc;
+    slot->dsf = dsf;
+    slot->theme = selection_theme_key();
+    slot->tick = ++a->unitRasterTick;
+    slot->valid = true;
+    return slot;
+}
+
+static bool flow_row_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys,
+                                       float dsf) {
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->target) return false;
+    if (resolve_scroll_mode() != ScrollMode::FlowStack) return false;
+    if (!book_metrics_active() || !g_host.bgCacheRgba.empty()) return false;
+    if (a->zoom <= 0.0f) return false;
+    const float S = flow_slot_h();
+    if (S <= 1.0f) return false;
+    const float vh = static_cast<float>(h);
+    const double g = stream_global_y();
+    int first = -1, last = -1;
+    a->bookMetrics.visible_range(g, vh, first, last);
+    if (first < 0 || last < first) return false;
+    if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
+        a->baseFrame.GetHeight() != h_phys)
+        a->baseFrame.Create(w_phys, h_phys);
+    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
+        a->displayFrame.GetHeight() != h_phys)
+        a->displayFrame.Create(w_phys, h_phys);
+    unsigned char* bf = a->baseFrame.GetData();
+    unsigned char* df = a->displayFrame.GetData();
+    if (!bf || !df) return false;
+    const auto& tok = theme::current();
+    const unsigned char bg[3] = {
+        static_cast<unsigned char>(tok.content_bg.r * 255.0f),
+        static_cast<unsigned char>(tok.content_bg.g * 255.0f),
+        static_cast<unsigned char>(tok.content_bg.b * 255.0f) };
+    const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
+    for (int x = 0; x < w_phys; ++x) std::memcpy(bf + static_cast<std::size_t>(x) * 3, bg, 3);
+    for (int y = 1; y < h_phys; ++y)
+        std::memcpy(bf + static_cast<std::size_t>(y) * rowBytes, bf, rowBytes);
+    const int n = static_cast<int>(a->book->get_spine().size());
+    bool drew = false;
+    for (int i = std::max(0, first); i <= std::min(last, n - 1); ++i) {
+        float hh = 0.0f;
+        litehtml::document* d = stream_unit_doc(i, hh);
+        if (!d) return false;
+        const float H = static_cast<float>(d->height());
+        if (H <= 0.0f) return false;
+        const double local = g - a->bookMetrics.prefix(i);
+        float f = 0.0f;
+        int r0 = 0;
+        const int rows = static_cast<int>(std::ceil(H / (2.0f * S)));
+        if (local >= 0.0) {
+            const double rr = std::floor(local / S);
+            r0 = static_cast<int>(rr);
+            f = static_cast<float>(local - rr * static_cast<double>(S));
+        }
+        const float rowBase = (local >= 0.0)
+            ? (-f - static_cast<float>(r0) * S) : -static_cast<float>(local);
+        for (int r = std::max(0, r0); r < rows; ++r) {
+            const float rowTop = rowBase + static_cast<float>(r) * S;
+            if (rowTop >= vh) break;
+            if (rowTop + S <= 0.0f) continue;
+            UnitRasterState* strip = flow_row_raster_get(d, i, r, S, w, h,
+                                                         w_phys, h_phys, dsf);
+            if (!strip) return false;
+            int dstRow = static_cast<int>(std::lround(rowTop * dsf));
+            int srcRow = 0;
+            if (dstRow < 0) { srcRow = -dstRow; dstRow = 0; }
+            const int copyRows = std::min(strip->rows - srcRow, h_phys - dstRow);
+            if (copyRows <= 0) continue;
+            std::memcpy(bf + static_cast<std::size_t>(dstRow) * rowBytes,
+                        strip->image.GetData() +
+                            static_cast<std::size_t>(srcRow) * rowBytes,
+                        static_cast<std::size_t>(copyRows) * rowBytes);
+            drew = true;
+        }
+    }
+    if (!drew) return false;
     std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
     a->baseFrameW = w_phys;
     a->baseFrameH = h_phys;
@@ -1415,6 +1595,15 @@ void on_paint(wxPaintEvent&) {
     }
 
     if (!g_host.active->target) return;
+
+    // ---- P2 行带缓存（FlowStack 双栏连续）：按行整数拷贝落屏 ----
+    if (flow_row_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
+        const auto t_end = std::chrono::steady_clock::now();
+        auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
+                        bms(t_end - t_dc), 0.0, 3);
+        return;
+    }
 
     // ---- P2 按单元条带缓存（页族/FXL 连续）：命中只做整数行拷贝 ----
     if (unit_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {

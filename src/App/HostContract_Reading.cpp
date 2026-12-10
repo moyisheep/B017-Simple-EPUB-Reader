@@ -878,8 +878,13 @@ bool paint_flow_stream(int w, int h) {
         const float rowBase = (local >= 0.0)
             ? (-f - static_cast<float>(r0) * slotH) : -static_cast<float>(local);
         ensure_doc_target(d);
+        // 行顶量化到整数设备像素：与 P2 行带缓存（行带按整数行落屏）同口径，
+        // 滚动跨帧文字不再按分数偏移反复重栅格化（亚像素抖动）。
+        const float dsf = std::max(0.01f, g_host.canvas
+            ? static_cast<float>(g_host.canvas->GetContentScaleFactor()) : 1.0f);
+        const float rowBaseQ = std::round(rowBase * dsf) / dsf;
         for (int r = std::max(0, r0); r < rows; ++r) {
-            const float rowTop = rowBase + static_cast<float>(r) * slotH;
+            const float rowTop = rowBaseQ + static_cast<float>(r) * slotH;
             if (rowTop >= vh) break;
             if (rowTop + slotH <= 0.0f) continue;
             const float s0 = 2.0f * static_cast<float>(r) * slotH;

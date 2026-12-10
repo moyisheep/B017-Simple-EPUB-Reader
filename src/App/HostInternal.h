@@ -210,7 +210,8 @@ struct UnitRasterState {
     const void* doc = nullptr;
     const void* book = nullptr;
     int spine = -1;
-    float unitH = 0.0f;         // 单元文档高（文档 px）
+    int row = -1;               // FlowStack 行索引；页单元/普通单元为 -1
+    float unitH = 0.0f;         // 单元文档高（文档 px）；FlowStack 为行槽高 S
     float zoom = 0.0f;
     float offsetX = 0.0f;
     float offsetY = 0.0f;
@@ -219,7 +220,8 @@ struct UnitRasterState {
     unsigned long long tick = 0;    // LRU
     bool valid = false;
 };
-constexpr int kUnitRasterSlots = 3;
+// FlowStack 行带与页单元共用槽池：一屏可见约 2 行，章界再多 1~2 行，留 5 槽。
+constexpr int kUnitRasterSlots = 5;
 
 // ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
 // 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
