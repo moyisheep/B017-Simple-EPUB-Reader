@@ -19,6 +19,11 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define SR_HAS_SSE2 1
+#endif
+
 #include "include/core/SkBitmap.h"
 #include "include/core/SkBlendMode.h"
 #include "include/core/SkBlurTypes.h"
@@ -823,10 +828,33 @@ void clip_to_box_radius(SkCanvas* c, const litehtml::background_layer& layer)
     c->clipRRect(rrect, SkClipOp::kIntersect, true);
 }
 
+#ifdef SR_HAS_SSE2
+inline __m128i load_rgba4_16(const std::uint8_t* p) {
+    int v;
+    std::memcpy(&v, p, 4);
+    return _mm_unpacklo_epi8(_mm_cvtsi32_si128(v), _mm_setzero_si128());
+}
+#endif
+
 // 定点双线性缩放（直通 RGBA → 预乘 RGBA）。本 vcpkg skia 构建的采样管线约
 // 300ns/目标像素（整页 ~240ms），自实现 ~10ms；premul=false 仅用于不透明图。
+// 行/列映射与权重预先算好，内层只做加载与乘加（无除法、无可变步进误差）。
+// 16 位域安全：两权重和为 256，乘加和 ≤255×256+128 < 65536。
 void scale_rgba_bilinear(const std::uint8_t* src, int sw, int sh, std::uint8_t* dst,
                          int dw, int dh, bool premul) {
+    std::vector<std::uint32_t> x0_off(static_cast<std::size_t>(dw));
+    std::vector<std::uint32_t> x1_off(static_cast<std::size_t>(dw));
+    std::vector<unsigned> xw(static_cast<std::size_t>(dw));
+    for (int x = 0; x < dw; ++x) {
+        const std::uint64_t fx = static_cast<std::uint64_t>(x) * 256u *
+                                 static_cast<std::uint64_t>(sw) /
+                                 static_cast<std::uint64_t>(dw);
+        const int x0 = static_cast<int>(fx >> 8);
+        const int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+        x0_off[x] = static_cast<std::uint32_t>(x0 * 4);
+        x1_off[x] = static_cast<std::uint32_t>(x1 * 4);
+        xw[x] = static_cast<unsigned>(fx & 255u);
+    }
     for (int y = 0; y < dh; ++y) {
         const std::uint64_t fy = static_cast<std::uint64_t>(y) * 256u *
                                  static_cast<std::uint64_t>(sh) /
@@ -837,23 +865,52 @@ void scale_rgba_bilinear(const std::uint8_t* src, int sw, int sh, std::uint8_t* 
         const std::uint8_t* r0 = src + static_cast<std::size_t>(y0) * sw * 4;
         const std::uint8_t* r1 = src + static_cast<std::size_t>(y1) * sw * 4;
         std::uint8_t* out = dst + static_cast<std::size_t>(y) * dw * 4;
+        const int iwy0 = 256 - wy;
+#ifdef SR_HAS_SSE2
+        const __m128i iwy0v = _mm_set1_epi16(static_cast<short>(iwy0));
+        const __m128i wyv = _mm_set1_epi16(static_cast<short>(wy));
+        const __m128i rnd = _mm_set1_epi16(128);
+        const __m128i one = _mm_set1_epi16(1);
         for (int x = 0; x < dw; ++x) {
-            const std::uint64_t fx = static_cast<std::uint64_t>(x) * 256u *
-                                     static_cast<std::uint64_t>(sw) /
-                                     static_cast<std::uint64_t>(dw);
-            const int x0 = static_cast<int>(fx >> 8);
-            const int wx = static_cast<int>(fx & 255u);
-            const int x1 = x0 + 1 < sw ? x0 + 1 : x0;
-            const std::uint8_t* p00 = r0 + x0 * 4;
-            const std::uint8_t* p01 = r0 + x1 * 4;
-            const std::uint8_t* p10 = r1 + x0 * 4;
-            const std::uint8_t* p11 = r1 + x1 * 4;
-            const int iw0 = 256 - wx;
+            const int wx = static_cast<int>(xw[x]);
+            const __m128i iwxv = _mm_set1_epi16(static_cast<short>(256 - wx));
+            const __m128i wxv = _mm_set1_epi16(static_cast<short>(wx));
+            const __m128i top = _mm_add_epi16(
+                _mm_mullo_epi16(load_rgba4_16(r0 + x0_off[x]), iwxv),
+                _mm_mullo_epi16(load_rgba4_16(r0 + x1_off[x]), wxv));
+            const __m128i bot = _mm_add_epi16(
+                _mm_mullo_epi16(load_rgba4_16(r1 + x0_off[x]), iwxv),
+                _mm_mullo_epi16(load_rgba4_16(r1 + x1_off[x]), wxv));
+            const __m128i hs = _mm_srli_epi16(_mm_add_epi16(top, rnd), 8);
+            const __m128i hb = _mm_srli_epi16(_mm_add_epi16(bot, rnd), 8);
+            __m128i c = _mm_srli_epi16(_mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(hs, iwy0v), _mm_mullo_epi16(hb, wyv)),
+                rnd), 8);
+            if (premul) {
+                // y = (c*a + (c*a>>8) + 1) >> 8 即精确的 c*a/255。
+                const __m128i a = _mm_shufflelo_epi16(c, _MM_SHUFFLE(3, 3, 3, 3));
+                const __m128i x0 = _mm_mullo_epi16(c, a);
+                __m128i acc = _mm_srli_epi16(x0, 8);
+                acc = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(x0, acc), one), 8);
+                c = _mm_insert_epi16(acc, _mm_extract_epi16(c, 3), 3);
+            }
+            const __m128i packed = _mm_packus_epi16(c, c);
+            const int v = _mm_cvtsi128_si32(packed);
+            std::memcpy(out + x * 4, &v, 4);
+        }
+#else
+        for (int x = 0; x < dw; ++x) {
+            const std::uint8_t* p00 = r0 + x0_off[x];
+            const std::uint8_t* p01 = r0 + x1_off[x];
+            const std::uint8_t* p10 = r1 + x0_off[x];
+            const std::uint8_t* p11 = r1 + x1_off[x];
+            const int wx = static_cast<int>(xw[x]);
+            const int iwx0 = 256 - wx;
             unsigned c[4];
             for (int ch = 0; ch < 4; ++ch) {
-                const int top = p00[ch] * iw0 + p01[ch] * wx;
-                const int bot = p10[ch] * iw0 + p11[ch] * wx;
-                c[ch] = static_cast<unsigned>((top * (256 - wy) + bot * wy) >> 16);
+                const int top = p00[ch] * iwx0 + p01[ch] * wx;
+                const int bot = p10[ch] * iwx0 + p11[ch] * wx;
+                c[ch] = static_cast<unsigned>((top * iwy0 + bot * wy) >> 16);
             }
             std::uint8_t* o = out + x * 4;
             if (premul && c[3] != 0u && c[3] != 255u) {
@@ -868,6 +925,7 @@ void scale_rgba_bilinear(const std::uint8_t* src, int sw, int sh, std::uint8_t* 
                 o[3] = static_cast<std::uint8_t>(c[3]);
             }
         }
+#endif
     }
 }
 } // namespace
