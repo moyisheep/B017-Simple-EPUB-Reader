@@ -456,6 +456,9 @@ bool HtmlDocumentView::hit_test(int x, int y)
 
     impl_->doc->on_lbutton_down(doc_x, doc_y, static_cast<float>(x), static_cast<float>(y), no_redraw);
     impl_->doc->on_lbutton_up(doc_x, doc_y, static_cast<float>(x), static_cast<float>(y), no_redraw);
+    // 点击可能改变焦点/caret/勾选态：必须重绘一帧到离屏目标，否则 wx 外壳
+    // 重建的仍是旧帧（表现为“点击后要滚动一下才更新”）。
+    render_frame();
     return !last_href_.empty();
 }
 

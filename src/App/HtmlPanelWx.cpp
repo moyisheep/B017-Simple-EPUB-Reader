@@ -150,7 +150,9 @@ void HtmlPanel::on_left_down(wxMouseEvent&)
 
 void HtmlPanel::on_left_up(wxMouseEvent& event)
 {
-    // 核心 hit_test 内部完成 down+up 派发（litehtml 锚点点击链 + 控件聚焦）。
+    // 核心 hit_test 内部完成 down+up 派发（litehtml 锚点点击链 + 控件聚焦），
+    // 并在末尾重绘一帧（焦点/caret/勾选态变化落到离屏目标）。
+    SetFocus();   // 保证键盘焦点在本面板（wxPanel 默认不主动获焦）
     const wxPoint pt = event.GetPosition();
     core_->hit_test(pt.x, pt.y);
     // 聚焦/勾选/光标绘制都可能改变离屏帧，统一重建位图。

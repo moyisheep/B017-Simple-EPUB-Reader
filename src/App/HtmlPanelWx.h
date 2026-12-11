@@ -58,6 +58,10 @@ public:
     // 滚动到指定视口像素偏移（clamp 到合法范围）。
     void scroll_to(int y);
 
+    // wxPanel 默认不作为键盘焦点承担者；显式接受焦点，点击后 CHAR/KEY_DOWN 才能到达。
+    bool AcceptsFocus() const override { return true; }
+    bool AcceptsFocusFromKeyboard() const override { return true; }
+
     htmlpanel::HtmlDocumentView& core() { return *core_; }
 
 private:
