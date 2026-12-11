@@ -32,6 +32,7 @@
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
 #include "TocListView.h"
 #include "TabStripView.h"          // 自绘标签条（HostState.tabStrip）
+#include "NoFocusScrollBar.h"      // 滚动条不抢 wx 焦点
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -1896,7 +1897,7 @@ public:
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        m_scroll = new wxScrollBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+        m_scroll = new NoFocusScrollBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
         Bind(wxEVT_PAINT, &FindHitList::OnPaint, this);
         Bind(wxEVT_MOTION, &FindHitList::OnMotion, this);
         Bind(wxEVT_LEAVE_WINDOW, &FindHitList::OnLeave, this);

@@ -4,6 +4,7 @@
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 #include "SettingsWindow.h"  // 设置页独立窗口（HtmlPanel 渲染）
+#include "NoFocusScrollBar.h"   // 滚动条不抢 wx 焦点（键盘失效类缺陷的公共解）
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 
 #include "../Book/TextUtil.h"   // os_path：UTF-8→宽字符路径边界（audit B-03 同源修复）
@@ -712,14 +713,28 @@ void render_current_chapter() {
 
 // ---- P1：选区基帧缓存 / 局部刷新辅助 ----
 namespace {
-// 主题/夜间态指纹：任一影响帧像素的主题字段变化即令基帧失效。
-std::uint64_t selection_theme_key()
+// 主题/夜间态指纹：任一影响帧像素的主题字段变化即令像素缓存失效。
+// 覆盖全部 token：缓存键必须包含它绘制所依赖的每一项颜色，否则只改文字/强调/
+// 边框的自定义主题会命中旧栅格，呈现「颜色只对了一部分」的半错状态。
+std::uint64_t content_theme_key()
 {
     const auto& t = theme::current();
     std::uint64_t h = 1469598103934665603ull;
     const auto mix = [&h](std::uint8_t v) { h = (h ^ v) * 1099511628211ull; };
-    mix(t.content_bg.r); mix(t.content_bg.g); mix(t.content_bg.b);
-    mix(t.selection_bg.r); mix(t.selection_bg.g); mix(t.selection_bg.b);
+    const auto mix8 = [&mix](const ColorRGBA8& c) {
+        mix(c.r); mix(c.g); mix(c.b); mix(c.a);
+    };
+    const auto mixf = [&mix](const Color4F& c) {
+        mix(static_cast<std::uint8_t>(c.r * 255.0f));
+        mix(static_cast<std::uint8_t>(c.g * 255.0f));
+        mix(static_cast<std::uint8_t>(c.b * 255.0f));
+        mix(static_cast<std::uint8_t>(c.a * 255.0f));
+    };
+    mix8(t.window_bg); mix8(t.text_primary); mix8(t.text_secondary);
+    mix8(t.accent); mix8(t.border); mix8(t.hover_bg); mix8(t.selection_bg);
+    mix8(t.find_popup_bg); mix8(t.find_popup_border); mix8(t.find_popup_focus);
+    mix8(t.status_bg); mix8(t.accent_soft); mix8(t.track_bg);
+    mixf(t.content_bg);
     mix(night_remap_on() ? 1u : 0u);
     return h;
 }
@@ -734,7 +749,7 @@ bool base_frame_key_current(int w_phys, int h_phys)
            g_host.active->baseFrameScrollY == g_host.active->scroll_y &&
            g_host.active->baseFrameOffsetX == g_host.active->offset_x_doc &&
            g_host.active->baseFrameOffsetY == g_host.active->offset_y_doc &&
-           g_host.active->baseFrameThemeKey == selection_theme_key() &&
+           g_host.active->baseFrameThemeKey == content_theme_key() &&
            g_host.active->baseFrameW == w_phys && g_host.active->baseFrameH == h_phys;
 }
 
@@ -1065,7 +1080,7 @@ static bool band_slot_meta_current(const BandSlotState& b, int w_phys, int h_phy
     if (!(b.valid && b.w == w_phys && b.viewHPhys == h_phys && b.dsf == dsf &&
           b.doc == a->doc.get() && b.spine == a->cur_spine && b.zoom == a->zoom &&
           b.offsetX == a->offset_x_doc && b.offsetY == a->offset_y_doc &&
-          b.theme == selection_theme_key()))
+          b.theme == content_theme_key()))
         return false;
     // 邻章快照也要一致：prev/next 切片像素在烘焙时就固定了，邻章 pending 时
     // 烘出的空白区域若继续命中，会表现为整屏空白直到 resize/主题等外部失效。
@@ -1131,7 +1146,7 @@ static bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, flo
     b.zoom = a->zoom;
     b.offsetX = a->offset_x_doc;
     b.offsetY = a->offset_y_doc;
-    b.theme = selection_theme_key();
+    b.theme = content_theme_key();
     // 快照必须取绘制完成后的口径：同步创建路径（页族书）会在绘制中装入邻章，
     // 像素包含它们，快照也要包含。
     b.nextH = cont_next_height();
@@ -1164,7 +1179,7 @@ static bool unit_raster_key_current(const UnitRasterState& r, const void* doc, i
            r.book == a->book.get() &&
            std::fabs(r.unitH - unitH) < 0.01f && r.w == w_phys && r.dsf == dsf &&
            r.zoom == a->zoom && r.offsetX == a->offset_x_doc &&
-           r.offsetY == a->offset_y_doc && r.theme == selection_theme_key();
+           r.offsetY == a->offset_y_doc && r.theme == content_theme_key();
 }
 
 static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float unitH,
@@ -1220,7 +1235,7 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     slot->offsetX = a->offset_x_doc;
     slot->offsetY = a->offset_y_doc;
     slot->dsf = dsf;
-    slot->theme = selection_theme_key();
+    slot->theme = content_theme_key();
     slot->tick = ++a->unitRasterTick;
     slot->valid = true;
     return slot;
@@ -1287,7 +1302,7 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     a->baseFrameScrollY = a->scroll_y;
     a->baseFrameOffsetX = a->offset_x_doc;
     a->baseFrameOffsetY = a->offset_y_doc;
-    a->baseFrameThemeKey = selection_theme_key();
+    a->baseFrameThemeKey = content_theme_key();
     a->baseFrameValid = true;
     if (selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty())))
@@ -1344,7 +1359,7 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     a->baseFrameScrollY = a->scroll_y;
     a->baseFrameOffsetX = a->offset_x_doc;
     a->baseFrameOffsetY = a->offset_y_doc;
-    a->baseFrameThemeKey = selection_theme_key();
+    a->baseFrameThemeKey = content_theme_key();
     a->baseFrameValid = true;
     if (selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty())))
@@ -1459,7 +1474,7 @@ void on_paint(wxPaintEvent&) {
         g_host.active->baseFrameScrollY = g_host.active->scroll_y;
         g_host.active->baseFrameOffsetX = g_host.active->offset_x_doc;
         g_host.active->baseFrameOffsetY = g_host.active->offset_y_doc;
-        g_host.active->baseFrameThemeKey = selection_theme_key();
+        g_host.active->baseFrameThemeKey = content_theme_key();
         g_host.active->baseFrameValid = true;
     }
 
@@ -1670,9 +1685,11 @@ wxWindow* create_host(wxWindow* parent) {
     rootSizer->Add(g_host.tabStrip, 0, wxEXPAND);
     g_host.tabs = new wxSimplebook(root, wxID_ANY);
     g_host.tabs->Hide();
+    g_host.tabs->SetCanFocus(false);   // 隐藏页注册表不参与焦点，避免抢走画布键盘
     rootSizer->Add(g_host.tabs, 0, wxEXPAND);
 
     g_host.splitter = new wxSplitterWindow(root, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSP_LIVE_UPDATE);
+    g_host.splitter->SetCanFocus(false);   // 分割条不抢画布焦点
     rootSizer->Add(g_host.splitter, 1, wxEXPAND);
 
     // v2 状态栏：底部一行自建——章节主字段左侧自然伸展，右侧排版元信息贴边，
@@ -1753,8 +1770,9 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->SetBackgroundStyle(wxBG_STYLE_PAINT);
     // 文档区纵向滚动条：wx 原生标准件，平台绘制，随 wx Appearance 亮暗适配；
     // 不做主题色定制。滚轮/翻页/键盘通道沿用既有 scroll_by / page_delta。
-    g_host.vscroll = new wxScrollBar(g_host.canvasWrap, wxID_ANY,
-                                      wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+    // 不参与焦点：原生滚动条点击即抢走画布焦点，键盘整体失效（见 NoFocusScrollBar.h）。
+    g_host.vscroll = new NoFocusScrollBar(g_host.canvasWrap, wxID_ANY,
+                                          wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
     wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);
@@ -2622,6 +2640,11 @@ void apply_theme_and_relayout() {
     //（见 create_host 末尾）；新增面板只需 subscribe 即可随主题变更自动刷新。
     theme_mgr::notify();
     invalidate_base_frame();   // P1：主题色变化 → 基帧重建
+    // 单元栅格 / 滚动高带缓存同样按主题键命中，主题变更须一并失效
+    //（与 hover_styles_refresh 同口径），否则旧色像素会被整帧贴屏。
+    unit_raster_invalidate();
+    g_host.bands[0].valid = false;
+    g_host.bands[1].valid = false;
     prelayout_clear_unadopted();   // Math 前景色随主题变化：未采纳 worker 文档作废
     render_current_chapter();      // 首页/书内文档按新 token 重建（旧实现误并入注释）
 }

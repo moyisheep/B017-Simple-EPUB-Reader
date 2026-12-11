@@ -2,6 +2,7 @@
 #include "HostInternal.h"
 #include "HostImageUtil.h"
 #include "FootnotePopup.h"
+#include "AppTheme.h"
 #include "../Engine/FootnoteNotes.h"
 
 #include <chrono>
@@ -225,6 +226,38 @@ void poll_test_hooks()
                    << " uiL=" << ui_layout_count()
                    << " wkL=" << worker_layout_count()
                    << "\n";
+            }
+        }
+    }
+    {
+        // 主题切换冒烟钩子：验证像素缓存（基帧/单元栅格/滚动高带）随主题失效。
+        // preset >= 0：切预设；preset == -1：自定义主题——只改文字/强调/边框并保持
+        // content_bg 不变（旧窄键会误命中旧栅格，呈现「颜色只对了一部分」）。
+        if (std::filesystem::exists(dir + "sr_test_theme.txt")) {
+            int preset = 0;
+            { std::ifstream f(dir + "sr_test_theme.txt"); f >> preset; }
+            std::filesystem::remove(dir + "sr_test_theme.txt", hookEc);
+            g_cfg.theme_mode = 0;
+            if (preset >= 0) {
+                app_theme::apply_preset(preset);
+            } else {
+                theme::ThemeTokens tk = theme::current();
+                tk.text_primary = ColorRGBA8(255, 200, 40, 40);
+                tk.text_secondary = ColorRGBA8(255, 120, 120, 120);
+                tk.accent = ColorRGBA8(255, 220, 40, 160);
+                tk.border = ColorRGBA8(255, 220, 40, 160);
+                theme::derive_surface_tokens(tk);
+                app_theme::apply_custom(tk);
+            }
+            commit_theme_change();
+            for (int i = 0; i < 300 && wxTheApp; ++i) {
+                wxTheApp->Yield(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            std::ofstream rf(dir + "sr_test_theme_done.txt", std::ios::trunc);
+            if (rf) {
+                rf << "preset=" << preset << " theme_id=" << theme::id()
+                   << " dark=" << (theme::is_dark() ? 1 : 0) << "\n";
             }
         }
     }

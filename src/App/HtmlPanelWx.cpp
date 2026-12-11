@@ -7,6 +7,7 @@
 
 #include "../Core/Theme.h"
 #include "HostImageUtil.h"
+#include "NoFocusScrollBar.h"
 
 #include <wx/bitmap.h>
 #include <wx/clipbrd.h>
@@ -18,19 +19,6 @@
 
 #include <algorithm>
 #include <string>
-
-namespace {
-// 不参与键盘/焦点导航的滚动条：避免它抢走 wx 焦点导致 HtmlPanel 收不到按键。
-class NoFocusScrollBar : public wxScrollBar
-{
-public:
-    NoFocusScrollBar(wxWindow* parent, wxWindowID id, const wxPoint& pos,
-                     const wxSize& size, long style)
-        : wxScrollBar(parent, id, pos, size, style) {}
-    bool AcceptsFocus() const override { return false; }
-    bool AcceptsFocusFromKeyboard() const override { return false; }
-};
-} // namespace
 
 HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
                      const wxPoint& pos, const wxSize& size)
