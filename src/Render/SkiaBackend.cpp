@@ -1001,8 +1001,10 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
         return;
     }
 
-    // cover-fit 数学（scale = max，居中）
-    const float scale = std::max(bw / static_cast<float>(img_w_px),
+    // contain-fit（scale = min，居中）：no_repeat 用于 <img> 元素与
+    // background-repeat:no-repeat，不应裁切内容。cover-fit 会在盒宽高比偏离
+    // 原图时裁掉上/下或左/右，EPUB 内 max-height:100% 场景尤为明显。
+    const float scale = std::min(bw / static_cast<float>(img_w_px),
                                  bh / static_cast<float>(img_h_px));
     const float bg_w = static_cast<float>(img_w_px) * scale;
     const float bg_h = static_cast<float>(img_h_px) * scale;
