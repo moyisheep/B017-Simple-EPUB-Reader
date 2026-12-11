@@ -822,6 +822,54 @@ void clip_to_box_radius(SkCanvas* c, const litehtml::background_layer& layer)
     }
     c->clipRRect(rrect, SkClipOp::kIntersect, true);
 }
+
+// 定点双线性缩放（直通 RGBA → 预乘 RGBA）。本 vcpkg skia 构建的采样管线约
+// 300ns/目标像素（整页 ~240ms），自实现 ~10ms；premul=false 仅用于不透明图。
+void scale_rgba_bilinear(const std::uint8_t* src, int sw, int sh, std::uint8_t* dst,
+                         int dw, int dh, bool premul) {
+    for (int y = 0; y < dh; ++y) {
+        const std::uint64_t fy = static_cast<std::uint64_t>(y) * 256u *
+                                 static_cast<std::uint64_t>(sh) /
+                                 static_cast<std::uint64_t>(dh);
+        const int y0 = static_cast<int>(fy >> 8);
+        const int wy = static_cast<int>(fy & 255u);
+        const int y1 = y0 + 1 < sh ? y0 + 1 : y0;
+        const std::uint8_t* r0 = src + static_cast<std::size_t>(y0) * sw * 4;
+        const std::uint8_t* r1 = src + static_cast<std::size_t>(y1) * sw * 4;
+        std::uint8_t* out = dst + static_cast<std::size_t>(y) * dw * 4;
+        for (int x = 0; x < dw; ++x) {
+            const std::uint64_t fx = static_cast<std::uint64_t>(x) * 256u *
+                                     static_cast<std::uint64_t>(sw) /
+                                     static_cast<std::uint64_t>(dw);
+            const int x0 = static_cast<int>(fx >> 8);
+            const int wx = static_cast<int>(fx & 255u);
+            const int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+            const std::uint8_t* p00 = r0 + x0 * 4;
+            const std::uint8_t* p01 = r0 + x1 * 4;
+            const std::uint8_t* p10 = r1 + x0 * 4;
+            const std::uint8_t* p11 = r1 + x1 * 4;
+            const int iw0 = 256 - wx;
+            unsigned c[4];
+            for (int ch = 0; ch < 4; ++ch) {
+                const int top = p00[ch] * iw0 + p01[ch] * wx;
+                const int bot = p10[ch] * iw0 + p11[ch] * wx;
+                c[ch] = static_cast<unsigned>((top * (256 - wy) + bot * wy) >> 16);
+            }
+            std::uint8_t* o = out + x * 4;
+            if (premul && c[3] != 0u && c[3] != 255u) {
+                o[0] = static_cast<std::uint8_t>(c[0] * c[3] / 255u);
+                o[1] = static_cast<std::uint8_t>(c[1] * c[3] / 255u);
+                o[2] = static_cast<std::uint8_t>(c[2] * c[3] / 255u);
+                o[3] = static_cast<std::uint8_t>(c[3]);
+            } else {
+                o[0] = static_cast<std::uint8_t>(c[0]);
+                o[1] = static_cast<std::uint8_t>(c[1]);
+                o[2] = static_cast<std::uint8_t>(c[2]);
+                o[3] = static_cast<std::uint8_t>(c[3]);
+            }
+        }
+    }
+}
 } // namespace
 
 void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
@@ -874,9 +922,11 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
         }
         const std::size_t row_bytes = static_cast<std::size_t>(img_w_px) * 4;
         // 缓冲所有权交给 SkImage，省掉一次整幅 memcpy（FromPixmapCopy 会再拷一遍）。
+        // 不透明图以 kOpaque 声明，落位时可用 kSrc（本构建 src-over 整页 ~120ms）。
         auto* buf = new std::vector<std::uint8_t>(std::move(premul));
         img = SkImages::RasterFromPixmap(
-            SkPixmap(SkImageInfo::Make(img_w_px, img_h_px, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+            SkPixmap(SkImageInfo::Make(img_w_px, img_h_px, kRGBA_8888_SkColorType,
+                                       opaque ? kOpaque_SkAlphaType : kPremul_SkAlphaType),
                      buf->data(), row_bytes),
             [](const void*, void* ctx) { delete static_cast<std::vector<std::uint8_t>*>(ctx); }, buf);
         if (!img) delete buf;
@@ -901,80 +951,62 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     const float bg_x = bx + (bw - bg_w) * 0.5f;
     const float bg_y = by + (bh - bg_h) * 0.5f;
 
-    // 设备像素预缩放：大图缩小显示时先缩一次再 1:1 落位，避免每帧全尺寸重采样。
+    // 设备像素预缩放 + 设备坐标 1:1 落位。skia 采样/混合管线在本构建约 300ns/目标
+    // 像素（整页缩放 ~240ms、src-over 直落 ~120ms），故缩放改自实现定点双线性，
+    // 落位重置到设备坐标后按整数矩形绘制；不透明图用 kSrc（~1ms），透明图退回 kSrcOver。
     const SkRect dst = SkRect::MakeLTRB(bg_x, bg_y, bg_x + bg_w, bg_y + bg_h);
-    const SkRect src = SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(img_w_px),
-                                        static_cast<float>(img_h_px));
     const float eff_sx = std::abs(sx_ * rsx_);
     const float eff_sy = std::abs(sy_ * rsy_);
     const int dev_w = std::max(1, static_cast<int>(std::lround(bg_w * eff_sx)));
     const int dev_h = std::max(1, static_cast<int>(std::lround(bg_h * eff_sy)));
-    const bool downscaled = img_w_px >= static_cast<int>(dev_w * 1.25f) ||
-                            img_h_px >= static_cast<int>(dev_h * 1.25f);
-    bool preScaled = false;
+    const bool opaque = img->isOpaque();
+
     const double t_scale0 = draw_prof().enabled ? prof_now_ms() : 0.0;
-    if (downscaled) {
+    const SkImage* draw_img = img.get();
+    int draw_w = img_w_px, draw_h = img_h_px;
+    if (dev_w != img_w_px || dev_h != img_h_px) {
         const std::string skey = key + "@" + std::to_string(dev_w) + "x" + std::to_string(dev_h);
         sk_sp<SkImage> small = m_impl->scaled_cache_get(skey);
         if (!small) {
-            const double t_surf0 = draw_prof().enabled ? prof_now_ms() : 0.0;
-            auto surf = SkSurfaces::Raster(
-                SkImageInfo::Make(dev_w, dev_h, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
-            if (draw_prof().enabled) draw_prof().image_scale_surf_ms += prof_now_ms() - t_surf0;
-            if (surf) {
-                SkPaint sp;
-                sp.setAntiAlias(true);
-                const double t_sdraw0 = draw_prof().enabled ? prof_now_ms() : 0.0;
-                surf->getCanvas()->drawImageRect(
-                    img.get(), src,
-                    SkRect::MakeWH(static_cast<float>(dev_w), static_cast<float>(dev_h)),
-                    SkSamplingOptions(SkFilterMode::kLinear), &sp,
-                    SkCanvas::kFast_SrcRectConstraint);
-                if (draw_prof().enabled) draw_prof().image_scale_draw_ms += prof_now_ms() - t_sdraw0;
-                const double t_snap0 = draw_prof().enabled ? prof_now_ms() : 0.0;
-                small = surf->makeImageSnapshot();
-                if (small)
-                    m_impl->scaled_cache_put(skey, small,
-                        static_cast<std::size_t>(dev_w) * dev_h * 4);
-                if (draw_prof().enabled) draw_prof().image_scale_snap_ms += prof_now_ms() - t_snap0;
-            }
+            const double t_sdraw0 = draw_prof().enabled ? prof_now_ms() : 0.0;
+            auto* buf = new std::vector<std::uint8_t>(
+                static_cast<std::size_t>(dev_w) * dev_h * 4);
+            scale_rgba_bilinear(rgba, img_w_px, img_h_px, buf->data(), dev_w, dev_h, !opaque);
+            if (draw_prof().enabled) draw_prof().image_scale_draw_ms += prof_now_ms() - t_sdraw0;
+            small = SkImages::RasterFromPixmap(
+                SkPixmap(SkImageInfo::Make(dev_w, dev_h, kRGBA_8888_SkColorType,
+                                           opaque ? kOpaque_SkAlphaType : kPremul_SkAlphaType),
+                         buf->data(), static_cast<std::size_t>(dev_w) * 4),
+                [](const void*, void* ctx) {
+                    delete static_cast<std::vector<std::uint8_t>*>(ctx);
+                },
+                buf);
+            if (!small) delete buf;
+            else m_impl->scaled_cache_put(skey, small,
+                                          static_cast<std::size_t>(dev_w) * dev_h * 4);
         }
         if (small) {
-            const double t_put0 = draw_prof().enabled ? prof_now_ms() : 0.0;
-            c->save();
-            clip_to_box_radius(c, layer);
-            SkPaint p;
-            p.setAntiAlias(false);
-            c->drawImageRect(small.get(),
-                             SkRect::MakeWH(static_cast<float>(small->width()),
-                                            static_cast<float>(small->height())),
-                             dst, SkSamplingOptions(SkFilterMode::kNearest), &p,
-                             SkCanvas::kFast_SrcRectConstraint);
-            c->restore();
-            if (draw_prof().enabled) draw_prof().image_scale_put_ms += prof_now_ms() - t_put0;
-            pixels_dirty_ = true;
-            preScaled = true;
-            if (draw_prof().enabled) {
-                std::snprintf(draw_prof().last_image_key, sizeof(draw_prof().last_image_key),
-                              "%s", key.c_str());
-                draw_prof().last_image_src_w = img_w_px;
-                draw_prof().last_image_src_h = img_h_px;
-                draw_prof().last_image_dst_w = dev_w;
-                draw_prof().last_image_dst_h = dev_h;
-                draw_prof().last_image_prescaled = 1;
-            }
+            draw_img = small.get();
+            draw_w = dev_w;
+            draw_h = dev_h;
         }
     }
     if (draw_prof().enabled) draw_prof().image_scale_ms += prof_now_ms() - t_scale0;
-    if (preScaled) return;
 
     const double t_blit0 = draw_prof().enabled ? prof_now_ms() : 0.0;
-    c->save();
-    clip_to_box_radius(c, layer);   // 背景不外溢 border_box（圆角时按半径裁角）
     SkPaint p;
     p.setAntiAlias(false);
-    c->drawImageRect(img.get(), src, dst,
-                     SkSamplingOptions(SkFilterMode::kLinear), &p,
+    if (opaque) p.setBlendMode(SkBlendMode::kSrc);
+    c->save();
+    clip_to_box_radius(c, layer);   // 背景不外溢 border_box（圆角时按半径裁角）
+    SkRect dev_rect;
+    c->getTotalMatrix().mapRect(&dev_rect, dst);
+    dev_rect = SkRect::MakeLTRB(std::lround(dev_rect.fLeft), std::lround(dev_rect.fTop),
+                                std::lround(dev_rect.fRight), std::lround(dev_rect.fBottom));
+    c->resetMatrix();   // 设备坐标整数 1:1（clip 已按设备空间保存，不受影响）
+    c->drawImageRect(draw_img,
+                     SkRect::MakeWH(static_cast<float>(draw_w), static_cast<float>(draw_h)),
+                     dev_rect, SkSamplingOptions(SkFilterMode::kNearest), &p,
                      SkCanvas::kFast_SrcRectConstraint);
     c->restore();
     if (draw_prof().enabled) draw_prof().image_blit_ms += prof_now_ms() - t_blit0;
@@ -986,7 +1018,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
         draw_prof().last_image_src_h = img_h_px;
         draw_prof().last_image_dst_w = dev_w;
         draw_prof().last_image_dst_h = dev_h;
-        draw_prof().last_image_prescaled = preScaled ? 1 : 0;
+        draw_prof().last_image_prescaled = (draw_w != img_w_px || draw_h != img_h_px) ? 1 : 0;
     }
 }
 
