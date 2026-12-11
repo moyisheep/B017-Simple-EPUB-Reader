@@ -6,8 +6,8 @@
 
 namespace settings_win {
 
-// 打开（若已打开则前置）设置窗口。
-void open();
+// 打开（若已打开则前置）设置窗口；page 指定左侧导航初始页（0..5）。
+void open(int page = 0);
 // 关闭设置窗口。
 void close();
 // 是否已打开。

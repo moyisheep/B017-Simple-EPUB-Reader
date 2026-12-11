@@ -592,7 +592,7 @@ void stats_load(StatsData& d);
 std::string load_homepage_template();
 std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor);
 std::string compose_homepage_html();
-std::string compose_settings_html();   // 设置页（宿主合成页，HTML 渲染，与首页同风格/同 token）
+std::string compose_settings_html(int page = 0);   // 设置页（宿主合成页，HTML 渲染，左侧导航分页）
 std::string compose_error_html(int errorKind, const std::string& msg);   // B6：按类别分派文案
 std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（不伪装主页）
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
@@ -604,8 +604,8 @@ void show_font_dialog();           // 字体选择页（HTML 列表/预览 + 原
 bool dump_font_page_png(const std::string& path_utf8, const std::string& query);  // 冒烟取证
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG
-bool dump_stats_page_png(const std::string& path_utf8, int scroll_y);  // 冒烟取证：导出统计页 PNG
-bool dump_settings_page_png(const std::string& path_utf8, int scroll_y);  // 冒烟取证：导出设置页 PNG
+bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page = 0);  // 冒烟取证：导出统计页 PNG
+bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page = 0);  // 冒烟取证：导出设置页 PNG
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();

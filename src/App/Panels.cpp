@@ -489,8 +489,9 @@ std::string compose_homepage_html()
 // 设置页（宿主合成页，HTML 渲染）。与首页共用同一套主题变量与 ui_css.base()，
 // 表单控件（checkbox/radio）由 litehtml 内建元素渲染，颜色走 CSS 变量（token 驱动），
 // 交互经 sr:// scheme + 容器 on_change 回写（后续接线）。风格与首页保持一致。
-std::string compose_settings_html()
+std::string compose_settings_html(int page)
 {
+    const int pg = std::clamp(page, 0, 5);
     const theme::ThemeTokens& tok = theme::current();
     std::string themeVars = ":root{--sr-bg:" + hex8(tok.window_bg) +
         ";--sr-text:" + hex8(tok.text_primary) +
@@ -566,31 +567,34 @@ std::string compose_settings_html()
         return "<table class=\"srows\">" + rows + "</table>";
     };
     auto sec = [](const std::string& t) { return "<div class=\"sec\">" + t + "</div>"; };
-    auto head = [](const std::string& t, bool first) {
-        return "<div class=\"shead" + std::string(first ? " shead-first" : "") + "\">" + t +
-               "</div>";
-    };
 
     std::string html;
     html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
     html += themeVars;
     html += uiCss;
     html += R"SETCSS(
-.settings{padding:26px 0 80px;}
-.set-top{width:100%;border-collapse:collapse;margin-bottom:6px;}
+.sr-page{max-width:100%;padding:20px 26px 40px;}
+.set-top{width:100%;border-collapse:collapse;margin-bottom:10px;}
 .set-top .title{font-size:20px;font-weight:600;letter-spacing:-0.2px;color:var(--sr-text);}
 .set-top .back{text-align:right;vertical-align:bottom;white-space:nowrap;font-size:13px;}
 .set-top .back a{color:var(--sr-text2);text-decoration:none;}
 .set-top .back a:hover{color:var(--sr-text);}
-.shead{margin-top:46px;font-size:17px;font-weight:600;letter-spacing:-0.2px;color:var(--sr-text);}
-.shead-first{margin-top:24px;}
+.set-layout{width:100%;border-collapse:collapse;table-layout:fixed;}
+.set-nav{width:168px;vertical-align:top;padding:8px 0 40px;border-right:1px solid var(--sr-border);}
+.set-main{vertical-align:top;}
+.nav-i{display:block;height:36px;line-height:36px;padding:0 14px;font-size:14px;
+color:var(--sr-text2);text-decoration:none;border-left:2px solid transparent;}
+.nav-i:hover{background:var(--sr-hover);color:var(--sr-text);}
+.nav-on{background:var(--sr-accent-soft);color:var(--sr-text);font-weight:600;
+border-left:2px solid var(--sr-accent);}
+.settings{padding:4px 0 60px 24px;}
 .sec{margin-top:26px;font-size:12px;font-weight:600;letter-spacing:1px;color:var(--sr-text2);}
 .srows{width:100%;border-collapse:collapse;table-layout:fixed;}
 .sctrl{overflow:hidden;}
 .srows td{padding:11px 0;border-top:1px solid var(--sr-border);vertical-align:middle;}
 .srows tr.first td{border-top:none;}
 .srows td.cbcell{padding:10px 0;}
-.slabel{width:34%;font-size:14px;color:var(--sr-text);}
+.slabel{width:38%;font-size:14px;color:var(--sr-text);}
 .sctrl{font-size:14px;color:var(--sr-text);}
 .sr-opt{display:inline-block;margin-right:20px;color:var(--sr-text);}
 .sr-opt input{margin-right:6px;vertical-align:middle;}
@@ -607,7 +611,7 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
 .kv{font-size:13px;color:var(--sr-text2);word-break:break-all;}
 .sr-key{width:160px;}
 )SETCSS";
-    html += "</style></head><body><div class=\"sr-page\"><div class=\"settings\">";
+    html += "</style></head><body><div class=\"sr-page\">";
 
     html += "<table class=\"set-top\"><tr><td><div class=\"title\">";
     html += L("dlg.prefs.title", "设置");
@@ -615,8 +619,23 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
     html += L("dlg.prefs.close", "完成");
     html += "</a></td></tr></table>";
 
+    // 左侧章节导航（复刻原自绘 SideNav：36px 行高 / 选中强调条 / 悬停底色）。
+    html += "<table class=\"set-layout\"><tr><td class=\"set-nav\">";
+    {
+        const char* navKeys[6] = { "dlg.nav.general", "dlg.nav.reading", "dlg.nav.appearance",
+                                   "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
+        const char* navDefs[6] = { "常规", "阅读", "外观", "界面", "内容与数据", "快捷键" };
+        for (int i = 0; i < 6; ++i) {
+            html += "<a class=\"nav-i";
+            if (i == pg) html += " nav-on";
+            html += "\" href=\"sr://page/" + std::to_string(i) + "\">" +
+                    L(navKeys[i], navDefs[i]) + "</a>";
+        }
+    }
+    html += "</td><td class=\"set-main\"><div class=\"settings\">";
+
     // ===== 常规：多标签页 / 启动与会话 / 新书默认 =====
-    html += head(L("dlg.nav.general", "常规"), true);
+    if (pg == 0) {
     html += sec(L("dlg.prefs.section.tabs", "多标签页"));
     {
         std::string rows;
@@ -653,9 +672,10 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
                        "仅作新书初始值来源，不覆盖当前阅读中的布局选择。"));
         html += table(rows);
     }
+    }
 
-    // ===== 阅读：文字 / 页面 / 字体 / 滚动 =====
-    html += head(L("dlg.nav.reading", "阅读"), false);
+    // ===== 阅读：文字 / 页面 / 字体 / 滚动 / 悬停预览 =====
+    if (pg == 1) {
     html += sec(L("dlg.prefs.section.type_size", "文字与段落"));
     {
         char lhBuf[16], indBuf[16];
@@ -710,9 +730,24 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
                     field("autoscroll_px", std::to_string(g_cfg.autoscroll_px)), false, false);
         html += table(rows);
     }
+    html += sec(L("dlg.prefs.section.interact", "悬停与预览"));
+    {
+        const bool hover = g_cfg.enableHoverPreview;
+        std::string rows;
+        rows += cbRow(check("enableHoverPreview", hover,
+                            L("dlg.prefs.hover_preview", "启用悬停预览")), true, false);
+        rows += cbRow(check("tooltipCtrlHover", g_cfg.tooltipCtrlHover,
+                            L("dlg.prefs.tooltip_ctrl", "悬浮提示需按住 Ctrl 键")), false, !hover);
+        rows += row(L("dlg.prefs.tooltip_delay", "提示延迟（ms）"),
+                    field("tooltip_delay", std::to_string(g_cfg.tooltip_delay_ms)), false, !hover);
+        rows += row(L("dlg.prefs.tooltip_width", "提示宽度（px）"),
+                    field("tooltip_width", std::to_string(g_cfg.tooltip_width)), false, !hover);
+        html += table(rows);
+    }
+    }
 
     // ===== 外观：主题 / 背景图 =====
-    html += head(L("dlg.nav.appearance", "外观"), false);
+    if (pg == 2) {
     html += sec(L("dlg.prefs.section.theme", "主题"));
     {
         const bool manual = (g_cfg.theme_mode == 0);
@@ -748,7 +783,7 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
         const char* bd[3] = { "平铺", "拉伸", "居中" };
         const int mode = std::clamp(g_cfg.bg_image_mode, 0, 2);
         const int dim = static_cast<int>(std::clamp(g_cfg.bg_image_dim, 0.0f, 1.0f) * 100.0f + 0.5f);
-        std::string bgCtrl = hasBg ? "<span class=\"kv\">" + E(shorten(bgPath, 40)) + "</span>"
+        std::string bgCtrl = hasBg ? "<span class=\"kv\">" + E(shorten(bgPath, 18)) + "</span>"
                                    : "<span class=\"kv\">\xE2\x80\x94</span>";
         bgCtrl += act("sr://pick/bgimage", L("dlg.browse", "浏览"));
         if (hasBg) bgCtrl += act("sr://run/bgclear", L("dlg.prefs.bg_clear", "清除"));
@@ -761,9 +796,10 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
         rows += hint(L("dlg.prefs.bg_hint", "背景图铺在纸面之下，压暗可提升正文可读性。"));
         html += table(rows);
     }
+    }
 
-    // ===== 界面：面板 / 状态栏项目 / 悬停预览 =====
-    html += head(L("dlg.nav.interface", "界面"), false);
+    // ===== 界面：面板 / 状态栏项目 =====
+    if (pg == 3) {
     html += sec(L("dlg.prefs.section.panel", "面板"));
     {
         std::string rows;
@@ -791,23 +827,10 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
         }
         html += table(rows);
     }
-    html += sec(L("dlg.prefs.section.interact", "悬停与预览"));
-    {
-        const bool hover = g_cfg.enableHoverPreview;
-        std::string rows;
-        rows += cbRow(check("enableHoverPreview", hover,
-                            L("dlg.prefs.hover_preview", "启用悬停预览")), true, false);
-        rows += cbRow(check("tooltipCtrlHover", g_cfg.tooltipCtrlHover,
-                            L("dlg.prefs.tooltip_ctrl", "悬浮提示需按住 Ctrl 键")), false, !hover);
-        rows += row(L("dlg.prefs.tooltip_delay", "提示延迟（ms）"),
-                    field("tooltip_delay", std::to_string(g_cfg.tooltip_delay_ms)), false, !hover);
-        rows += row(L("dlg.prefs.tooltip_width", "提示宽度（px）"),
-                    field("tooltip_width", std::to_string(g_cfg.tooltip_width)), false, !hover);
-        html += table(rows);
     }
 
     // ===== 内容与数据：渲染开关 / 存储 / 高级 =====
-    html += head(L("dlg.nav.content", "内容与数据"), false);
+    if (pg == 4) {
     html += sec(L("dlg.prefs.section.content", "内容渲染"));
     {
         std::string rows;
@@ -826,11 +849,11 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
     {
         const std::string effDir = resolve_data_dir();
         const std::string customDir = g_cfg.data_dir;
-        std::string dirCtrl = "<span class=\"kv\">" + E(shorten(effDir, 40)) + "</span>";
+        std::string dirCtrl = "<span class=\"kv\">" + E(shorten(effDir, 30)) + "</span>";
         dirCtrl += act("sr://run/opendata", L("dlg.prefs.data_dir_open", "打开数据目录"));
         std::string setCtrl = customDir.empty()
             ? "<span class=\"kv\">\xE2\x80\x94</span>"
-            : "<span class=\"kv\">" + E(shorten(customDir, 40)) + "</span>";
+            : "<span class=\"kv\">" + E(shorten(customDir, 30)) + "</span>";
         setCtrl += act("sr://pick/datadir", L("dlg.browse", "浏览"));
         std::string rows;
         rows += row(L("dlg.prefs.data_dir_cur", "当前数据位置"), dirCtrl, true, false);
@@ -849,9 +872,10 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
                        "全部键位的兜底入口；直接修改后重启生效。"));
         html += table(rows);
     }
+    }
 
     // ===== 快捷键 =====
-    html += head(L("dlg.nav.keys", "快捷键"), false);
+    if (pg == 5) {
     {
         std::string rows;
         bool first = true;
@@ -871,8 +895,9 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
         html += sec(L("dlg.prefs.section.keys", "按键绑定"));
         html += table(rows);
     }
+    }
 
-    html += "</div></div></body></html>";
+    html += "</div></td></tr></table></div></body></html>";
     return html;
 }
 // ---- moved from wx_portable_host.cpp line 1211 ----
@@ -2043,8 +2068,9 @@ std::string st_card(const std::string& value, const std::string& label)
            "</div><div class=\"cl\">" + label + "</div></div></td>";
 }
 
-std::string stats_page_html()
+std::string stats_page_html(int page)
 {
+    const int pg = std::clamp(page, 0, 2);
     StatsData data;
     stats_load(data);
     const theme::ThemeTokens& t = theme::current();
@@ -2106,16 +2132,56 @@ std::string stats_page_html()
         }
     }
 
+    // 左侧章节导航（与原自绘三页版同构：概览 / 书目与章节 / 阅读节律）。
+    std::string nav;
+    {
+        const char* navKeys[3] = { "stats.nav.overview", "stats.nav.books", "stats.nav.rhythm" };
+        const char* navDefs[3] = { "概览", "书目与章节", "阅读节律" };
+        for (int i = 0; i < 3; ++i) {
+            nav += "<a class=\"nav-i";
+            if (i == pg) nav += " nav-on";
+            nav += "\" href=\"sr://stats/page/" + std::to_string(i) + "\">" +
+                   st_esc(navKeys[i], navDefs[i]) + "</a>";
+        }
+    }
+
+    std::string sections;
+    if (pg == 0) {
+        sections += cards;
+        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.chart.title", "近 7 日") + "</div>"
+                    + chart7 + "</div>";
+        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.trend.title", "近 30 天") + "</div>"
+                    + st_trend(data) + "</div>";
+    } else if (pg == 1) {
+        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.books.title", "书目排行") + "</div>"
+                    + st_books(data) + "</div>";
+        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.tab.chapters", "章节时长") + "</div>"
+                    + st_chapters() + "</div>";
+    } else {
+        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.heat.title", "阅读日历") + "</div>"
+                    + st_heat(data) + "</div>";
+        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.hour.title", "时段分布") + "</div>"
+                    + chart24 + "</div>";
+    }
+
     const std::string html =
         "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
         "<head><meta charset=\"utf-8\"><style>"
         "body{margin:0;}"
-        ".doc-wrap{max-width:880px;margin:0 auto;padding:28px 24px 56px;}"
-        ".topbar{width:100%;border-collapse:collapse;margin-bottom:18px;}"
+        ".doc-wrap{max-width:100%;margin:0 auto;padding:22px 26px 44px;}"
+        ".topbar{width:100%;border-collapse:collapse;margin-bottom:8px;}"
         ".topbar td{vertical-align:middle;}"
         ".tb-t{font-size:22px;font-weight:600;color:var(--sr-text);}"
         ".tb-a{text-align:right;}"
         ".tb-a .sr-btn{margin-left:10px;}"
+        ".layout{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:8px;}"
+        ".nav{width:168px;vertical-align:top;padding:8px 0 40px;border-right:1px solid var(--sr-border);}"
+        ".nav-i{display:block;height:36px;line-height:36px;padding:0 14px;font-size:14px;"
+        "color:var(--sr-text2);text-decoration:none;border-left:2px solid transparent;}"
+        ".nav-i:hover{background:var(--sr-hover);color:var(--sr-text);}"
+        ".nav-on{background:var(--sr-accent-soft);color:var(--sr-text);font-weight:600;"
+        "border-left:2px solid var(--sr-accent);}"
+        ".main{vertical-align:top;padding-left:24px;}"
         "table.cards{width:100%;border-collapse:collapse;}"
         "table.cards td.cw{padding:5px;width:25%;}"
         ".card{background:var(--sr-inset);border-radius:10px;padding:12px 14px;}"
@@ -2155,25 +2221,23 @@ std::string stats_page_html()
         "<a class=\"sr-btn\" href=\"sr://stats/export/csv\">" + st_esc("stats.export.csv", "导出 CSV") + "</a>"
         "<a class=\"sr-btn\" href=\"sr://stats/export/md\">" + st_esc("stats.export.md", "导出 Markdown") + "</a>"
         "</td></tr></table>"
-        + cards +
-        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.chart.title", "近 7 日") + "</div>"
-        + chart7 + "</div>"
-        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.trend.title", "近 30 天") + "</div>"
-        + st_trend(data) + "</div>"
-        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.books.title", "书目排行") + "</div>"
-        + st_books(data) + "</div>"
-        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.tab.chapters", "章节时长") + "</div>"
-        + st_chapters() + "</div>"
-        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.heat.title", "阅读日历") + "</div>"
-        + st_heat(data) + "</div>"
-        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.hour.title", "时段分布") + "</div>"
-        + chart24 + "</div>"
+        "<table class=\"layout\"><tr><td class=\"nav\">" + nav +
+        "</td><td class=\"main\">" + sections +
+        "</td></tr></table>"
         "</div></body></html>";
     return html;
 }
 
+int g_stats_page = 0;   // 当前统计页（0..2），随窗口状态保留
+
 void stats_handle_link(const std::string& href)
 {
+    if (href.rfind("sr://stats/page/", 0) == 0) {
+        g_stats_page = std::clamp(std::atoi(href.c_str() + 16), 0, 2);
+        if (g_displayPanel)
+            g_displayPanel->set_html_with_theme(stats_page_html(g_stats_page), kDisplayCss);
+        return;
+    }
     if (href != "sr://stats/export/csv" && href != "sr://stats/export/md") return;
     // 导出弹模态文件框前重读一次，确保导出口径与计时器最新落盘一致。
     StatsData fresh;
@@ -2184,11 +2248,12 @@ void stats_handle_link(const std::string& href)
 
 } // namespace
 
-void show_stats_dialog(int /*initialPage*/)
+void show_stats_dialog(int initialPage)
 {
+    g_stats_page = std::clamp(initialPage, 0, 2);
     HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("stats.title")));
     if (!panel) return;
-    panel->set_html_with_theme(stats_page_html(), kDisplayCss);
+    panel->set_html_with_theme(stats_page_html(g_stats_page), kDisplayCss);
     panel->on_link_click([](const std::string& href) {
         // 点击发生在 litehtml 事件栈内：模态文件框延后到事件循环。
         if (wxTheApp) wxTheApp->CallAfter([href] { stats_handle_link(href); });
@@ -2198,11 +2263,12 @@ void show_stats_dialog(int /*initialPage*/)
 }
 
 // 取证钩子：按面板视口导出统计页 PNG（scroll_y > 0 时先滚到该位置）。
-bool dump_stats_page_png(const std::string& path_utf8, int scroll_y)
+bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page)
 {
     HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("stats.title")));
     if (!panel) return false;
-    panel->set_html_with_theme(stats_page_html(), kDisplayCss);
+    g_stats_page = std::clamp(page, 0, 2);
+    panel->set_html_with_theme(stats_page_html(g_stats_page), kDisplayCss);
     g_displayDlg->Layout();
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
@@ -2210,17 +2276,17 @@ bool dump_stats_page_png(const std::string& path_utf8, int scroll_y)
     return panel->core().save_png(path_utf8);
 }
 
-bool dump_settings_page_png(const std::string& path_utf8, int scroll_y)
+bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page)
 {
     wxFrame frame(nullptr, wxID_ANY,
                   wxString::FromUTF8(std::string(lang::tr("dlg.prefs.title")).c_str()),
-                  wxDefaultPosition, wxSize(700, 900));
+                  wxDefaultPosition, wxSize(860, 680));
     auto* panel = new HtmlPanel(&frame, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(panel, 1, wxEXPAND);
     frame.SetSizer(sizer);
     frame.Layout();
-    panel->set_html_with_theme(compose_settings_html(), {});
+    panel->set_html_with_theme(compose_settings_html(page), {});
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
     if (scroll_y > 0) panel->scroll_to(scroll_y);

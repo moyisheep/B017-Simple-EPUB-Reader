@@ -25,10 +25,10 @@
 
 namespace ui_portable {
 
-void show_preferences_dialog(int /*initialPage*/)
+void show_preferences_dialog(int initialPage)
 {
-    // 偏好设置已并入 HTML 设置窗（单页滚动）；保留入口，兼容菜单/帮助页链接。
-    settings_win::open();
+    // 偏好设置已并入 HTML 设置窗（左侧导航分页）；保留入口，兼容菜单/帮助页链接。
+    settings_win::open(initialPage);
 }
 
 // 高级设置：settings.toml 交给系统默认关联程序（编辑器）打开，便于直接改全部键。

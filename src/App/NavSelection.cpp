@@ -118,7 +118,7 @@ void navigate_link(const std::string& href)
         if (rest == "stats")       { show_stats_dialog(); return; }
         if (rest == "prefs")          { show_settings(); return; }
         if (rest == "prefs/close")    { close_settings(); return; }
-        if (rest == "prefs/advanced") { show_preferences_dialog(); return; }
+        if (rest == "prefs/advanced") { show_preferences_dialog(4); return; }  // 内容与数据页
         if (rest == "font")        { show_font_dialog(); return; }
         if (rest == "open")        { open_file_dialog(); return; }
         if (rest == "home")        { show_homepage(); return; }

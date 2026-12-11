@@ -9,7 +9,7 @@
 
 namespace ui_portable {
 
-// 设置页（宿主合成页，HTML 渲染；与首页同风格/同 token）。
-std::string compose_settings_html();
+// 设置页（宿主合成页，HTML 渲染；左侧导航分页）。
+std::string compose_settings_html(int page = 0);
 
 } // namespace ui_portable

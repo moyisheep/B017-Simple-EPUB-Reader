@@ -14,6 +14,8 @@
 #include <wx/dirdlg.h>
 
 #include <string>
+#include <algorithm>
+#include <cstdlib>
 
 #include "HtmlPanelWx.h"
 #include "Commands.h"        // 语言切换命令（重建菜单 + 文案）
@@ -33,6 +35,7 @@ int        g_theme_sub = 0;           // theme_mgr 订阅句柄（窗口开启�
 // （关闭窗口时立即提交），避免每次点击都全量重排造成卡顿。
 bool g_pending       = false;
 bool g_theme_changed = false;
+int  g_page          = 0;             // 左侧导航当前页（0..5）
 wxTimer* g_apply_timer = nullptr;   // 由 g_win 拥有；防抖合并重排
 
 // 立即应用窗口期间的待生效改动（须在事件循环内，不可在 litehtml 事件栈内）。
@@ -69,11 +72,11 @@ void do_close()
     w->Destroy();
 }
 
-void refresh_panel()
+void refresh_panel(bool keep_scroll = true)
 {
     if (!g_panel) return;
-    // 当前主题 + 新 HTML 一次重建；保留滚动位置（主题切换不应跳回顶部）。
-    g_panel->set_html_with_theme(ui_portable::compose_settings_html(), {}, true);
+    // 当前主题 + 新 HTML 一次重建；切页时重置滚动，其余重建保留位置。
+    g_panel->set_html_with_theme(ui_portable::compose_settings_html(g_page), {}, keep_scroll);
 }
 
 void on_link(const std::string& href)
@@ -83,6 +86,9 @@ void on_link(const std::string& href)
     // 否则销毁正被回调的文档会悬垂。
     if (href == "sr://prefs/close") {
         wxTheApp->CallAfter([] { do_close(); });
+    } else if (href.rfind("sr://page/", 0) == 0) {
+        const int page = std::clamp(std::atoi(href.c_str() + 10), 0, 5);
+        wxTheApp->CallAfter([page] { g_page = page; refresh_panel(false); });
     } else if (href.rfind("sr://cycle/", 0) == 0) {
         const std::string id = href.substr(11);
         wxTheApp->CallAfter([id] {
@@ -142,14 +148,15 @@ void on_link(const std::string& href)
 
 } // namespace
 
-void open()
+void open(int page)
 {
-    if (g_win) { g_win->Raise(); return; }
+    if (g_win) { g_page = std::clamp(page, 0, 5); refresh_panel(false); g_win->Raise(); return; }
+    g_page = std::clamp(page, 0, 5);
 
     wxWindow* parent = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
     const std::string title = std::string(lang::tr_or("dlg.prefs.title", "设置"));
     g_win = new wxFrame(parent, wxID_ANY, wxString::FromUTF8(title.c_str()),
-                        wxDefaultPosition, wxSize(700, 780), wxDEFAULT_FRAME_STYLE);
+                        wxDefaultPosition, wxSize(860, 680), wxDEFAULT_FRAME_STYLE);
     g_panel = new HtmlPanel(g_win, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(g_panel, 1, wxEXPAND);
@@ -198,7 +205,7 @@ void open()
         });
     });
 
-    g_panel->set_html_with_theme(ui_portable::compose_settings_html());
+    g_panel->set_html_with_theme(ui_portable::compose_settings_html(g_page));
     // 主题在窗口外切换（快捷键 / 旧对话框）时也要换肤：订阅统一变更中心。
     g_theme_sub = theme_mgr::subscribe([] { refresh_panel(); });
     g_win->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
