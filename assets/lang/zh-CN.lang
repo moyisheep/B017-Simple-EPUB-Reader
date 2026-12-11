@@ -280,6 +280,13 @@ stats.summary.dir_missing|（无法定位「文档」目录）
 stats.chart.title|近 7 日每日阅读时长
 stats.chart.empty|近 7 日暂无阅读记录
 stats.chart.no_db|未找到 Time.db（暂无阅读数据）
+stats.chart.empty_generic|暂无阅读记录
+stats.books.col.book|书目
+stats.books.col.pct|占比
+stats.books.col.dur|时长
+stats.books.col.opens|开书次数
+stats.books.col.avg|均单次
+stats.books.col.last|最后阅读
 stats.day.today|今天
 stats.books.title|书目阅读时长排行
 stats.books.empty|（Books.db 无记录或不可读）

@@ -282,6 +282,13 @@ stats.summary.dir_missing|(cannot locate Documents folder)
 stats.chart.title|Daily reading time (last 7 days)
 stats.chart.empty|No reading in the last 7 days
 stats.chart.no_db|Time.db not found (no reading data)
+stats.chart.empty_generic|No reading records yet
+stats.books.col.book|Book
+stats.books.col.pct|Share
+stats.books.col.dur|Duration
+stats.books.col.opens|Opens
+stats.books.col.avg|Avg. session
+stats.books.col.last|Last read
 stats.day.today|Today
 stats.books.title|Books by reading time
 stats.books.empty|(Books.db has no records or is unreadable)

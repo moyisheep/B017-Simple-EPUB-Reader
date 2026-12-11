@@ -138,11 +138,6 @@ struct StatsData;
 struct FindHit;
 class FindHitList;
 class PaletteList;
-class StatsChartPanel;
-class StatsBookList;
-class StatsTrendPanel;
-class StatsHourPanel;
-class StatsHeatPanel;
 struct HostState;
 
 // ---- 字符级文本索引（扁平章节文本 + SoA 几何）----
@@ -609,6 +604,7 @@ void show_font_dialog();           // 字体选择页（HTML 列表/预览 + 原
 bool dump_font_page_png(const std::string& path_utf8, const std::string& query);  // 冒烟取证
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG
+bool dump_stats_page_png(const std::string& path_utf8, int scroll_y);  // 冒烟取证：导出统计页 PNG
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
@@ -874,6 +870,7 @@ void prelayout_clear_all();
 std::string stats_date_ymd(int64_t us);
 stats_csv::Report build_csv_report(const StatsData& data);
 void export_stats_csv(const StatsData& data);
+void export_stats_markdown(const StatsData& data);
 
 // ---- internal widget / state type definitions ----
 class PortableContainer final : public render::LitehtmlContainerBase {
@@ -2077,95 +2074,6 @@ private:
         m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_rows.size()) - VisRows()));
         Refresh(false);
     }
-};
-
-class StatsChartPanel : public wxPanel
-{
-public:
-    explicit StatsChartPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 180), wxBORDER_NONE)
-    {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &StatsChartPanel::OnPaint, this);
-    }
-    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
-
-private:
-    const StatsData* m_data = nullptr;
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    void OnPaint(wxPaintEvent&);
-};
-
-class StatsBookList : public wxPanel
-{
-public:
-    explicit StatsBookList(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
-    {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &StatsBookList::OnPaint, this);
-    }
-    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
-    int RowCount() const { return m_data ? static_cast<int>(m_data->books.size()) : 0; }
-    int SuggestHeight() const { return RowCount() * RowH() + 8; }
-
-private:
-    const StatsData* m_data = nullptr;
-    int m_hover = -1;
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(42, static_cast<int>(46 * DpiS())); }
-    void OnPaint(wxPaintEvent&);
-};
-
-class StatsTrendPanel : public wxPanel
-{
-public:
-    explicit StatsTrendPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 160), wxBORDER_NONE)
-    {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &StatsTrendPanel::OnPaint, this);
-    }
-    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
-
-private:
-    const StatsData* m_data = nullptr;
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    void OnPaint(wxPaintEvent&);
-};
-
-class StatsHourPanel : public wxPanel
-{
-public:
-    explicit StatsHourPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 150), wxBORDER_NONE)
-    {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &StatsHourPanel::OnPaint, this);
-    }
-    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
-
-private:
-    const StatsData* m_data = nullptr;
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    void OnPaint(wxPaintEvent&);
-};
-
-class StatsHeatPanel : public wxPanel
-{
-public:
-    explicit StatsHeatPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 170), wxBORDER_NONE)
-    {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &StatsHeatPanel::OnPaint, this);
-    }
-    void SetData(const StatsData* d) { m_data = d; Refresh(false); }
-
-private:
-    const StatsData* m_data = nullptr;
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    void OnPaint(wxPaintEvent&);
 };
 
 // 滚动高带缓存槽：一块按设备像素渲染的位图 + 其虚拟文档坐标/渲染上下文。

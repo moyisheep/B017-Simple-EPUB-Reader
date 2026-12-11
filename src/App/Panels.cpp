@@ -7,6 +7,7 @@
 #include "UiCss.h"                   // 共享 UI 样式片段（首页直接注入）
 #include "AccelDefs.h"               // 快捷键帮助：默认手势表
 #include "ShortcutHelp.h"            // 快捷键帮助：汇总行模型
+#include "../Book/ChapterStats.h"    // 统计页：当前书章节时长聚合
 #include "../Core/CustomTheme.h"     // 自定义主题：由三色派生 ThemeTokens
 #include "AppTheme.h"                // 自定义主题：应用派生 token
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
@@ -876,383 +877,6 @@ double stats_nice_max(double maxSec)
         : (static_cast<double>(static_cast<int64_t>(maxSec / 86400.0)) + 1.0) * 86400.0;
 }
 
-// ---- moved from wx_portable_host.cpp line 1610 ----
-void StatsChartPanel::OnPaint(wxPaintEvent&)
-{
-    wxPaintDC dc(this);
-    const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    const int W = std::max(1, sz.x);
-    const int H = std::max(1, sz.y);
-    const double s = DpiS();
-
-    dc.SetBackground(rgba8(t.window_bg));
-    dc.Clear();
-    dc.SetFont(*wxNORMAL_FONT);
-
-    const int px0 = static_cast<int>(16 * s), px1 = W - static_cast<int>(16 * s);
-    const int top = static_cast<int>(16 * s), bottom = H - static_cast<int>(30 * s);
-    if (!m_data || bottom <= top + static_cast<int>(20 * s) || px1 <= px0 + static_cast<int>(20 * s)) return;
-
-    double maxSec = 0.0;
-    for (double v : m_data->day7Sec) if (v > maxSec) maxSec = v;
-
-    if (maxSec <= 0.0) {
-        // 7 天内无阅读记录（或库不可读）
-        dc.SetPen(rgba8(t.border));
-        dc.DrawLine(px0, bottom, px1, bottom);
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        const std::string empty = m_data->timeOk
-            ? std::string(lang::tr("stats.chart.empty")) : std::string(lang::tr("stats.chart.no_db"));
-        dc.DrawText(wxString::FromUTF8(empty.c_str()), px0, (top + bottom) / 2);
-        return;
-    }
-
-    const double nice = stats_nice_max(maxSec);
-    const int plotH = bottom - top;
-    const double slot = static_cast<double>(px1 - px0) / 7.0;
-    double barW = slot * 0.5;
-    if (barW > 70.0 * s) barW = 70.0 * s;
-
-    dc.SetPen(rgba8(t.border));
-    dc.DrawLine(px0, bottom, px1, bottom);
-
-    for (int i = 0; i < 7; ++i) {
-        const double cx = px0 + slot * (i + 0.5);
-        const double v = m_data->day7Sec[i];
-        int bh = static_cast<int>(v / nice * plotH);
-        bh = std::clamp(bh, 0, plotH - 1);
-
-        if (v > 0.0) {
-            dc.SetBrush(rgba8(t.accent));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRectangle(static_cast<int>(cx - barW * 0.5), bottom - bh,
-                             static_cast<int>(barW), bh);
-        } else {
-            // 零值占位短柱，保持 7 槽可见
-            dc.SetBrush(rgba8(t.border));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRectangle(static_cast<int>(cx - barW * 0.5), bottom - 3,
-                             static_cast<int>(barW), 2);
-        }
-
-        // 数值标签（柱顶上方居中）
-        const wxString vs = wxString::FromUTF8(stats_fmt_short(v).c_str());
-        const wxSize vsz = dc.GetTextExtent(vs);
-        int vy = bottom - bh - 22 * static_cast<int>(s);
-        if (vy < 2 * static_cast<int>(s)) vy = 2 * static_cast<int>(s);
-        dc.SetTextForeground(rgba8(t.accent));
-        dc.DrawText(vs, static_cast<int>(cx - vsz.x / 2.0), vy);
-
-        // 日期标签（基线下方居中）
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        const wxString ds = wxString::FromUTF8(m_data->day7Label[i].c_str());
-        const wxSize dsz = dc.GetTextExtent(ds);
-        dc.DrawText(ds, static_cast<int>(cx - dsz.x / 2.0), bottom + 2 * static_cast<int>(s));
-    }
-}
-
-// ---- moved from wx_portable_host.cpp line 1710 ----
-void StatsBookList::OnPaint(wxPaintEvent&)
-{
-    wxPaintDC dc(this);
-    const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    const double s = DpiS();
-    dc.SetBackground(rgba8(t.window_bg));
-    dc.Clear();
-    dc.SetFont(*wxNORMAL_FONT);
-
-    if (!m_data) return;
-    if (m_data->books.empty()) {
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(std::string(lang::tr("stats.books.empty")).c_str()), 12, 12);
-        return;
-    }
-
-    const int rowH = RowH();
-    const int pad = static_cast<int>(12 * s);
-    // 固定指标列（右起，收窄，标题区弹性优先）：最后阅读 / 均单次 / 开书次数 / 时长 / 占比
-    const int wLast = static_cast<int>(88 * s), wAvg = static_cast<int>(64 * s);
-    const int wSess = static_cast<int>(50 * s), wDur = static_cast<int>(74 * s);
-    const int wPct = static_cast<int>(38 * s), gap = static_cast<int>(10 * s);
-    const int right = sz.x - pad;
-    const int xLast = right - wLast;
-    const int xAvg  = xLast - gap - wAvg;
-    const int xSess = xAvg - gap - wSess;
-    const int xDur  = xSess - gap - wDur;
-    const int xPct  = xDur - gap - wPct;
-
-    const int tx = pad + static_cast<int>(28 * s) + pad;
-    const int tRight = xPct - gap;
-    const int titleW = std::max(0, tRight - tx);
-
-    const int64_t first = m_data->books.empty() ? 0 : m_data->books.front().totalSec;
-
-    for (size_t idx = 0; idx < m_data->books.size(); ++idx) {
-        const BookStat& bk = m_data->books[idx];
-        const int y = static_cast<int>(idx * rowH);
-        if (y >= sz.y) break;
-
-        dc.SetBrush(rgba8(t.window_bg));
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(0, y, sz.x, rowH);
-
-        // 排名（次要文字）
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        wxString rank;
-        rank.Printf(L"%llu.", static_cast<unsigned long long>(idx + 1));
-        dc.DrawText(rank, pad, y + 6 * static_cast<int>(s));
-
-        const int pct = first > 0
-            ? std::clamp(static_cast<int>(bk.totalSec * 100.0 / first + 0.5), 0, 100) : 0;
-
-        // 书名（主文字）；副标题行：作者 · 字数 · 孤儿标记（次要文字）
-        dc.SetTextForeground(rgba8(t.text_primary));
-        if (titleW > 0) {
-            dc.SetClippingRegion(tx, y, titleW, rowH);
-            dc.DrawText(wxString::FromUTF8(bk.title.c_str()), tx, y + 6 * static_cast<int>(s));
-            dc.DestroyClippingRegion();
-        }
-
-        std::string meta;
-        if (!bk.author.empty()) meta = bk.author;
-        if (bk.totalWords > 0) {
-            if (!meta.empty()) meta += " · ";
-            meta += std::to_string(bk.totalWords) + " " + std::string(lang::tr("stats.book.words_unit"));
-        }
-        if (bk.orphan) {
-            if (!meta.empty()) meta += " · ";
-            meta += std::string(lang::tr("stats.book.orphan"));
-        }
-        if (!meta.empty()) {
-            dc.SetTextForeground(rgba8(t.text_secondary));
-            if (titleW > 0) {
-                dc.SetClippingRegion(tx, y, titleW, rowH);
-                dc.DrawText(wxString::FromUTF8(meta.c_str()), tx, y + 22 * static_cast<int>(s));
-                dc.DestroyClippingRegion();
-            }
-        }
-
-        // 相对占比条：落在标题区底部（轨道 = 背景与边框 50% 混合，填充 = accent × 占比）
-        if (titleW > 0) {
-            const int barH = static_cast<int>(6 * s);
-            const int by = y + rowH - barH - static_cast<int>(6 * s);
-            dc.SetBrush(blend_rgba(t.window_bg, t.border, 50));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRectangle(tx, by, titleW, barH);
-            if (pct > 0) {
-                dc.SetBrush(rgba8(t.accent));
-                dc.DrawRectangle(tx, by, titleW * pct / 100, barH);
-            }
-        }
-
-        // 占比 / 时长 / 开书次数 / 均单次 / 最后阅读（次要文字）
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        wxString pctTxt; pctTxt.Printf(L"%d%%", pct);
-        const wxSize psz = dc.GetTextExtent(pctTxt);
-        dc.DrawText(pctTxt, xPct + wPct - psz.x, y + rowH / 2 - psz.y / 2);
-        dc.DrawText(wxString::FromUTF8(stats_fmt_duration(bk.totalSec).c_str()),
-                    xDur, y + rowH / 2 - dc.GetCharHeight() / 2);
-        wxString openTxt; openTxt.Printf(L"×%d", bk.openCount);
-        dc.DrawText(openTxt, xSess, y + rowH / 2 - dc.GetCharHeight() / 2);
-        dc.DrawText(wxString::FromUTF8(stats_fmt_duration(bk.avgSessionSec).c_str()),
-                    xAvg, y + rowH / 2 - dc.GetCharHeight() / 2);
-        dc.DrawText(wxString::FromUTF8(stats_fmt_relative(bk.lastOpenUs, m_data->todayNum).c_str()),
-                    xLast, y + rowH / 2 - dc.GetCharHeight() / 2);
-
-        // 分隔线：1px border，最后一行不画
-        if (idx + 1 < m_data->books.size()) {
-            dc.SetPen(rgba8(t.border));
-            dc.DrawLine(pad, y + rowH - 1, right, y + rowH - 1);
-        }
-    }
-}
-
-// ---- moved from wx_portable_host.cpp line 1844 ----
-void StatsTrendPanel::OnPaint(wxPaintEvent&)
-{
-    wxPaintDC dc(this);
-    const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    const int W = std::max(1, sz.x);
-    const int H = std::max(1, sz.y);
-    const double s = DpiS();
-    dc.SetBackground(rgba8(t.window_bg));
-    dc.Clear();
-    dc.SetFont(*wxNORMAL_FONT);
-
-    const int px0 = static_cast<int>(16 * s), px1 = W - static_cast<int>(16 * s);
-    const int top = static_cast<int>(16 * s), bottom = H - static_cast<int>(28 * s);
-    if (!m_data || m_data->last30.empty() || bottom <= top || px1 <= px0) return;
-
-    double maxSec = 0.0;
-    for (const auto& d : m_data->last30) maxSec = std::max(maxSec, d.us / 1000000.0);
-    if (maxSec <= 0.0) {
-        dc.SetPen(rgba8(t.border));
-        dc.DrawLine(px0, bottom, px1, bottom);
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(std::string(lang::tr("stats.chart.empty")).c_str()),
-                    px0, (top + bottom) / 2);
-        return;
-    }
-
-    const double nice = stats_nice_max(maxSec);
-    const int plotH = bottom - top;
-    const int n = static_cast<int>(m_data->last30.size());
-    const double slot = static_cast<double>(px1 - px0) / std::max(1, n - 1);
-
-    dc.SetPen(rgba8(t.border));
-    dc.DrawLine(px0, bottom, px1, bottom);
-
-    // 折线 + 端点圆点（accent）。
-    dc.SetPen(rgba8(t.accent));
-    wxPoint prev;
-    bool havePrev = false;
-    for (int i = 0; i < n; ++i) {
-        const double v = m_data->last30[i].us / 1000000.0;
-        const int x = static_cast<int>(px0 + slot * i);
-        const int y = bottom - static_cast<int>(v / nice * plotH);
-        if (havePrev) dc.DrawLine(prev.x, prev.y, x, y);
-        prev = wxPoint(x, y);
-        havePrev = true;
-        dc.SetBrush(rgba8(t.accent));
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawCircle(x, y, static_cast<int>(2.2 * s));
-        dc.SetPen(rgba8(t.accent));
-    }
-
-    // 每 5 天一个日期标签（MM/DD）。
-    dc.SetTextForeground(rgba8(t.text_secondary));
-    for (int i = 0; i < n; i += 5) {
-        const int64_t dayNum = m_data->last30[i].dayNum;
-        const std::time_t daySec = static_cast<std::time_t>(dayNum * 86400 - 43200);
-        std::tm dl {};
-        if (localtime_port(daySec, dl)) {
-            char buf[16];
-            std::snprintf(buf, sizeof(buf), "%02d/%02d", dl.tm_mon + 1, dl.tm_mday);
-            const wxString ds = wxString::FromUTF8(buf);
-            const wxSize dsz = dc.GetTextExtent(ds);
-            const int x = static_cast<int>(px0 + slot * i);
-            dc.DrawText(ds, x - dsz.x / 2, bottom + 2 * static_cast<int>(s));
-        }
-    }
-}
-
-// ---- moved from wx_portable_host.cpp line 1931 ----
-void StatsHourPanel::OnPaint(wxPaintEvent&)
-{
-    wxPaintDC dc(this);
-    const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    const int W = std::max(1, sz.x);
-    const int H = std::max(1, sz.y);
-    const double s = DpiS();
-    dc.SetBackground(rgba8(t.window_bg));
-    dc.Clear();
-    dc.SetFont(*wxNORMAL_FONT);
-
-    const int px0 = static_cast<int>(16 * s), px1 = W - static_cast<int>(16 * s);
-    const int top = static_cast<int>(16 * s), bottom = H - static_cast<int>(28 * s);
-    if (!m_data || bottom <= top || px1 <= px0) return;
-
-    double maxUs = 0;
-    for (auto v : m_data->hourUs) maxUs = std::max(maxUs, static_cast<double>(v));
-    if (maxUs <= 0.0) {
-        dc.SetPen(rgba8(t.border));
-        dc.DrawLine(px0, bottom, px1, bottom);
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(std::string(lang::tr("stats.chart.empty")).c_str()),
-                    px0, (top + bottom) / 2);
-        return;
-    }
-
-    const double nice = stats_nice_max(maxUs / 1000000.0) * 1000000.0;
-    const int plotH = bottom - top;
-    const double slot = static_cast<double>(px1 - px0) / 24.0;
-    const double barW = slot * 0.62;
-
-    dc.SetPen(rgba8(t.border));
-    dc.DrawLine(px0, bottom, px1, bottom);
-
-    for (int h = 0; h < 24; ++h) {
-        const double v = m_data->hourUs[h];
-        const int x = static_cast<int>(px0 + slot * h + (slot - barW) / 2);
-        int bh = static_cast<int>(v / nice * plotH);
-        bh = std::clamp(bh, 0, plotH - 1);
-        dc.SetBrush(rgba8(v > 0 ? t.accent : t.border));
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(x, bottom - bh, static_cast<int>(barW), bh);
-    }
-
-    dc.SetTextForeground(rgba8(t.text_secondary));
-    for (int h = 0; h < 24; h += 6) {
-        char buf[8];
-        std::snprintf(buf, sizeof(buf), "%02d", h);
-        const wxString ds = wxString::FromUTF8(buf);
-        const wxSize dsz = dc.GetTextExtent(ds);
-        const int x = static_cast<int>(px0 + slot * h + slot / 2);
-        dc.DrawText(ds, x - dsz.x / 2, bottom + 2 * static_cast<int>(s));
-    }
-}
-
-// ---- moved from wx_portable_host.cpp line 2005 ----
-void StatsHeatPanel::OnPaint(wxPaintEvent&)
-{
-    wxPaintDC dc(this);
-    const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    const int W = std::max(1, sz.x);
-    const int H = std::max(1, sz.y);
-    const double s = DpiS();
-    dc.SetBackground(rgba8(t.window_bg));
-    dc.Clear();
-    dc.SetFont(*wxNORMAL_FONT);
-
-    if (!m_data) return;
-    std::map<int64_t, int64_t> active;
-    int64_t maxSec = 0;
-    for (const auto& d : m_data->heatDays) {
-        active[d.dayNum] = d.us;
-        maxSec = std::max(maxSec, d.us);
-    }
-    const int64_t todayNum = m_data->todayNum;
-    const int px0 = static_cast<int>(16 * s), top = static_cast<int>(16 * s);
-    const int cell = static_cast<int>(12 * s), gap = static_cast<int>(3 * s);
-    const int days = 120;
-
-    if (maxSec <= 0) {
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(std::string(lang::tr("stats.chart.empty")).c_str()),
-                    px0, top + static_cast<int>(20 * s));
-        return;
-    }
-
-    // 列 = 周，行 = 星期（0=周日 … 6=周六）；从 today-119 起铺到今天。
-    for (int i = days - 1; i >= 0; --i) {
-        const int64_t dayNum = todayNum - i;
-        const int col = (days - 1 - i) / 7;
-        const int row = static_cast<int>(((dayNum % 7) + 7) % 7);
-        const int x = px0 + col * (cell + gap);
-        const int y = top + row * (cell + gap);
-        if (x + cell > W) break;
-
-        const auto it = active.find(dayNum);
-        wxColor fill;
-        if (it == active.end() || it->second <= 0) {
-            fill = blend_rgba(t.window_bg, t.border, 35);
-        } else {
-            const double ratio = static_cast<double>(it->second) / static_cast<double>(maxSec);
-            const int level = ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
-            static const int kAlpha[] = { 0, 28, 52, 76, 100 };
-            fill = blend_rgba(t.window_bg, t.accent, kAlpha[level]);
-        }
-        dc.SetBrush(fill);
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(x, y, cell, cell);
-    }
-}
-
 // ---- moved from wx_portable_host.cpp line 3685 ----
 bool focus_inside_palette()
 {
@@ -1928,6 +1552,407 @@ bool dump_font_page_png(const std::string& path_utf8, const std::string& query)
     const wxSize sz = g_fontPanel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) g_fontPanel->core().set_viewport(sz.x, sz.y);
     return g_fontPanel->core().save_png(path_utf8);
+}
+
+// ============================================================
+// 统计页（HTML）：单文档连续滚动替代原三页签原生面板。
+// 图表全部是宿主侧算好数值后生成的静态表格/色块，口径与原绘制代码一致；
+// 30 天趋势由折线改为细柱（用户拍板）；导出动作走 sr:// 回到原生导出器。
+// ============================================================
+namespace {
+
+std::string st_hex(const wxColor& c)
+{
+    return std::string(c.GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+}
+
+std::string st_blend(const ColorRGBA8& a, const ColorRGBA8& b, int pct)
+{
+    return st_hex(blend_rgba(a, b, pct));
+}
+
+std::string st_esc(const char* key, const char* fallback)
+{
+    return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
+}
+
+// 章节时长：与原生列表同口径（时/分/秒按量级取两级单位）。
+std::string st_chapter_dur(int64_t sec)
+{
+    char buf[64]{};
+    const int64_t hh = sec / 3600, mm = (sec % 3600) / 60, ss = sec % 60;
+    if (hh > 0)
+        std::snprintf(buf, sizeof(buf), "%lld %s %lld %s",
+            static_cast<long long>(hh), lang::tr("stats.chapter.unit.h"),
+            static_cast<long long>(mm), lang::tr("stats.chapter.unit.m"));
+    else if (mm > 0)
+        std::snprintf(buf, sizeof(buf), "%lld %s %lld %s",
+            static_cast<long long>(mm), lang::tr("stats.chapter.unit.m"),
+            static_cast<long long>(ss), lang::tr("stats.chapter.unit.s"));
+    else
+        std::snprintf(buf, sizeof(buf), "%lld %s",
+            static_cast<long long>(ss), lang::tr("stats.chapter.unit.s"));
+    return buf;
+}
+
+// 柱图：td 固定高度 + 顶部 spacer 撑高，避免依赖 td vertical-align。
+// thin = 30 天细柱；show_values = 7 日柱顶数值标签。
+std::string st_bars(const std::vector<double>& vals,
+                    const std::vector<std::string>& labels,
+                    bool show_values, bool thin, int plot_h)
+{
+    const theme::ThemeTokens& t = theme::current();
+    double maxv = 0.0;
+    for (double v : vals) maxv = std::max(maxv, v);
+    const double nice = stats_nice_max(maxv);
+    const std::string accent = st_hex(rgba8(t.accent));
+    const std::string border = st_hex(rgba8(t.border));
+    const int barw = thin ? 15 : 56;
+
+    std::string cols, labs;
+    for (std::size_t i = 0; i < vals.size(); ++i) {
+        const double v = vals[i];
+        int bh = 0;
+        if (v > 0.0)
+            bh = std::clamp(static_cast<int>(v / nice * (plot_h - 18)), 3, plot_h - 18);
+        const int vis = v > 0.0 ? bh : 2;
+        const std::string fill = v > 0.0 ? accent : border;
+        const int spacer = plot_h - vis - (show_values ? 14 : 0);
+        cols += "<td class=\"bc\" style=\"height:" + std::to_string(plot_h) + "px;\">";
+        cols += "<div style=\"height:" + std::to_string(std::max(0, spacer)) + "px;\"></div>";
+        if (show_values)
+            cols += "<div class=\"bv\">" +
+                    htmlpanel::escape_html(stats_fmt_short(v)) + "</div>";
+        cols += "<div style=\"height:" + std::to_string(vis) +
+                "px;width:" + std::to_string(barw) +
+                "px;margin-left:auto;margin-right:auto;background:" + fill +
+                ";border-radius:2px 2px 0 0;\"></div>";
+        cols += "</td>";
+        labs += "<td class=\"bl\">" + (i < labels.size() ? labels[i] : std::string()) + "</td>";
+    }
+    return "<table class=\"bars" + std::string(thin ? " thin" : "") + "\"><tr>" + cols +
+           "</tr><tr class=\"blrow\">" + labs + "</tr></table>";
+}
+
+// 近 30 天细柱：标签每 5 天一个 MM/DD（本地日序号 → 当日正午附近再格式化）。
+std::string st_trend(const StatsData& d)
+{
+    if (d.last30.empty()) return "<div class=\"empty\">" + st_esc("stats.chart.empty_generic", "暂无阅读记录") + "</div>";
+    double maxv = 0.0;
+    for (const auto& b : d.last30) maxv = std::max(maxv, b.us / 1000000.0);
+    if (maxv <= 0.0) return "<div class=\"empty\">" + st_esc("stats.chart.empty_generic", "暂无阅读记录") + "</div>";
+
+    std::vector<double> vals;
+    std::vector<std::string> labels;
+    vals.reserve(d.last30.size());
+    labels.reserve(d.last30.size());
+    for (std::size_t i = 0; i < d.last30.size(); ++i) {
+        vals.push_back(d.last30[i].us / 1000000.0);
+        std::string lab;
+        if (i % 5 == 0) {
+            const std::time_t daySec = static_cast<std::time_t>(d.last30[i].dayNum * 86400 - 43200);
+            std::tm dl {};
+            if (localtime_port(daySec, dl)) {
+                char buf[16]{};
+                std::snprintf(buf, sizeof(buf), "%02d/%02d", dl.tm_mon + 1, dl.tm_mday);
+                lab = buf;
+            }
+        }
+        labels.push_back(lab);
+    }
+    return st_bars(vals, labels, false, true, 100);
+}
+
+std::string st_heat(const StatsData& d)
+{
+    const theme::ThemeTokens& t = theme::current();
+    std::map<int64_t, int64_t> active;
+    int64_t maxUs = 0;
+    for (const auto& x : d.heatDays) {
+        active[x.dayNum] = x.us;
+        maxUs = std::max(maxUs, x.us);
+    }
+    if (maxUs <= 0) return "<div class=\"empty\">" + st_esc("stats.chart.empty_generic", "暂无阅读记录") + "</div>";
+
+    const std::string base = st_blend(t.window_bg, t.border, 35);
+    static const int kAlpha[] = { 0, 28, 52, 76, 100 };
+    const int kCols = 18, kDays = 120;
+    std::string grid[7][18];
+    for (int r = 0; r < 7; ++r)
+        for (int c = 0; c < kCols; ++c) grid[r][c] = base;
+
+    for (int i = kDays - 1; i >= 0; --i) {
+        const int64_t dayNum = d.todayNum - i;
+        const int col = (kDays - 1 - i) / 7;
+        const int row = static_cast<int>(((dayNum % 7) + 7) % 7);
+        if (col < 0 || col >= kCols || row < 0 || row >= 7) continue;
+        const auto it = active.find(dayNum);
+        if (it != active.end() && it->second > 0) {
+            const double ratio = static_cast<double>(it->second) / static_cast<double>(maxUs);
+            const int level = ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
+            grid[row][col] = st_blend(t.window_bg, t.accent, kAlpha[level]);
+        }
+    }
+
+    std::string rows;
+    for (int r = 0; r < 7; ++r) {
+        rows += "<tr>";
+        for (int c = 0; c < kCols; ++c)
+            rows += "<td><div style=\"width:15px;height:15px;border-radius:3px;background:" +
+                    grid[r][c] + ";\"></div></td>";
+        rows += "</tr>";
+    }
+    return "<table class=\"heat\">" + rows + "</table>";
+}
+
+std::string st_books(const StatsData& d)
+{
+    if (d.books.empty())
+        return "<div class=\"empty\">" + st_esc("stats.books.empty", "还没有阅读记录") + "</div>";
+
+    const std::string wordsUnit = std::string(lang::tr("stats.book.words_unit"));
+    const int64_t first = d.books.empty() ? 0 : d.books.front().totalSec;
+
+    std::string rows =
+        "<table class=\"books\"><tr>"
+        "<th>" + st_esc("stats.books.col.book", "书目") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.books.col.pct", "占比") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.books.col.dur", "时长") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.books.col.opens", "开书次数") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.books.col.avg", "均单次") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.books.col.last", "最后阅读") + "</th>"
+        "</tr>";
+
+    for (std::size_t i = 0; i < d.books.size(); ++i) {
+        const BookStat& b = d.books[i];
+        const int pct = first > 0
+            ? std::clamp(static_cast<int>(b.totalSec * 100.0 / first + 0.5), 0, 100) : 0;
+
+        std::string meta;
+        if (!b.author.empty()) meta = htmlpanel::escape_html(b.author);
+        if (b.totalWords > 0) {
+            if (!meta.empty()) meta += " · ";
+            meta += std::to_string(b.totalWords) + " " + htmlpanel::escape_html(wordsUnit);
+        }
+        if (b.orphan) {
+            if (!meta.empty()) meta += " · ";
+            meta += st_esc("stats.book.orphan", "文件已移走");
+        }
+
+        rows += "<tr><td>";
+        rows += "<div class=\"bk-t\"><span class=\"rk\">" + std::to_string(i + 1) + ".</span> "
+                + htmlpanel::escape_html(b.title) + "</div>";
+        if (!meta.empty()) rows += "<div class=\"bk-m\">" + meta + "</div>";
+        rows += "<div class=\"meter\"><div class=\"meter-f\" style=\"width:" +
+                std::to_string(pct) + "%;\"></div></div>";
+        rows += "</td>";
+        rows += "<td class=\"num\">" + std::to_string(pct) + "%</td>";
+        rows += "<td class=\"num\">" + htmlpanel::escape_html(stats_fmt_duration(b.totalSec)) + "</td>";
+        rows += "<td class=\"num\">×" + std::to_string(b.openCount) + "</td>";
+        rows += "<td class=\"num\">" + htmlpanel::escape_html(stats_fmt_duration(b.avgSessionSec)) + "</td>";
+        rows += "<td class=\"num\">" + htmlpanel::escape_html(stats_fmt_relative(b.lastOpenUs, d.todayNum)) + "</td>";
+        rows += "</tr>";
+    }
+    return rows + "</table>";
+}
+
+std::string st_chapters()
+{
+    const std::string bookPath =
+        (g_host.active && g_host.active->book) ? g_host.active->book->get_book_path() : std::string();
+    const std::vector<chapter_stats::ChapterDuration> chapters =
+        chapter_stats::load_for_book(resolve_data_dir(), bookPath);
+    if (chapters.empty())
+        return "<div class=\"empty\">" +
+               st_esc("stats.chapter.empty", "打开一本书后，这里按章节汇总阅读时长。") + "</div>";
+
+    std::string rows =
+        "<table class=\"chaps\"><tr>"
+        "<th>" + st_esc("stats.chapter.col.title", "章节") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.chapter.col.dur", "阅读时长") + "</th>"
+        "<th class=\"num\">" + st_esc("stats.chapter.col.frag", "会话段数") + "</th>"
+        "</tr>";
+    for (const auto& c : chapters) {
+        std::string title = c.title;
+        if (title.empty()) title = "Chapter " + std::to_string(c.spineId + 1);
+        rows += "<tr><td><span class=\"ch-t\">" + htmlpanel::escape_html(title) + "</span></td>";
+        rows += "<td class=\"num\">" + htmlpanel::escape_html(st_chapter_dur(c.sec)) + "</td>";
+        rows += "<td class=\"num\">" + std::to_string(c.fragments) + "</td></tr>";
+    }
+    return rows + "</table>";
+}
+
+std::string st_card(const std::string& value, const std::string& label)
+{
+    return "<td class=\"cw\"><div class=\"card\"><div class=\"cv\">" + value +
+           "</div><div class=\"cl\">" + label + "</div></div></td>";
+}
+
+std::string stats_page_html()
+{
+    StatsData data;
+    stats_load(data);
+    const theme::ThemeTokens& t = theme::current();
+
+    // 概览卡片（两行 × 四列，与原页同序）。
+    std::string cards = "<table class=\"cards\"><tr>";
+    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.totalSec)),
+                     st_esc("stats.summary.total", "总阅读时长"));
+    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.todaySec)),
+                     st_esc("stats.summary.today", "今日"));
+    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.weekTotalSec)),
+                     st_esc("stats.summary.week_total", "本周"));
+    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.monthSec)),
+                     st_esc("stats.summary.month", "本月"));
+    cards += "</tr><tr>";
+    cards += st_card(std::to_string(data.streak) + st_esc("stats.summary.streak_unit", "天"),
+                     st_esc("stats.summary.streak", "连续天数"));
+    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.dayAvgSec)),
+                     st_esc("stats.summary.daily_avg", "日均"));
+    cards += st_card(std::to_string(data.bookCount),
+                     st_esc("stats.summary.books_count", "书目"));
+    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.longestSessionSec)),
+                     st_esc("stats.summary.longest", "最长单次"));
+    cards += "</tr></table>";
+
+    // 近 7 日柱图（7 槽常显；空库区分“无记录/库不可读”）。
+    std::string chart7;
+    {
+        double maxv = 0.0;
+        for (double v : data.day7Sec) maxv = std::max(maxv, v);
+        if (maxv <= 0.0) {
+            chart7 = "<div class=\"empty\">" +
+                     (data.timeOk ? st_esc("stats.chart.empty", "暂无阅读记录")
+                                  : st_esc("stats.chart.no_db", "尚无阅读统计库")) + "</div>";
+        } else {
+            std::vector<double> vals(data.day7Sec, data.day7Sec + 7);
+            std::vector<std::string> labels;
+            for (int i = 0; i < 7; ++i)
+                labels.push_back(htmlpanel::escape_html(data.day7Label[i]));
+            chart7 = st_bars(vals, labels, true, false, 140);
+        }
+    }
+
+    // 24h 时段分布：柱顶无标签，横轴每 6 小时一格。
+    std::string chart24;
+    {
+        double maxv = 0.0;
+        for (int64_t v : data.hourUs) maxv = std::max(maxv, static_cast<double>(v));
+        if (maxv <= 0.0) {
+            chart24 = "<div class=\"empty\">" + st_esc("stats.chart.empty_generic", "暂无阅读记录") + "</div>";
+        } else {
+            std::vector<double> vals;
+            std::vector<std::string> labels;
+            for (int h = 0; h < 24; ++h) {
+                vals.push_back(static_cast<double>(data.hourUs[h]));
+                labels.push_back(h % 6 == 0 ? fmt_num("%02d", h) : std::string());
+            }
+            chart24 = st_bars(vals, labels, false, true, 100);
+        }
+    }
+
+    const std::string html =
+        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
+        "<head><meta charset=\"utf-8\"><style>"
+        "body{margin:0;}"
+        ".doc-wrap{max-width:880px;margin:0 auto;padding:28px 24px 56px;}"
+        ".topbar{width:100%;border-collapse:collapse;margin-bottom:18px;}"
+        ".topbar td{vertical-align:middle;}"
+        ".tb-t{font-size:22px;font-weight:600;color:var(--sr-text);}"
+        ".tb-a{text-align:right;}"
+        ".tb-a .sr-btn{margin-left:10px;}"
+        "table.cards{width:100%;border-collapse:collapse;}"
+        "table.cards td.cw{padding:5px;width:25%;}"
+        ".card{background:var(--sr-inset);border-radius:10px;padding:12px 14px;}"
+        ".cv{font-size:21px;font-weight:600;color:var(--sr-text);}"
+        ".cl{font-size:12px;color:var(--sr-text2);margin-top:4px;}"
+        ".sec{margin-top:26px;}"
+        ".sec-t{font-size:14px;color:var(--sr-text2);padding-bottom:8px;"
+        "border-bottom:1px solid var(--sr-border);margin-bottom:14px;}"
+        "table.bars{width:100%;border-collapse:collapse;table-layout:fixed;}"
+        "table.bars td.bc{padding:0 8px;border-bottom:1px solid var(--sr-border);}"
+        "table.bars.thin td.bc{padding:0 2px;}"
+        ".bv{font-size:11px;color:var(--sr-accent);text-align:center;line-height:14px;height:14px;}"
+        ".blrow td{border:none;font-size:11px;color:var(--sr-text2);text-align:center;padding-top:6px;}"
+        ".empty{font-size:13px;color:var(--sr-text2);padding:16px 0;}"
+        "table.books{width:100%;border-collapse:collapse;font-size:13px;}"
+        "table.books th{font-size:11px;font-weight:normal;color:var(--sr-text2);text-align:left;"
+        "padding:0 8px 8px;border-bottom:1px solid var(--sr-border);}"
+        "table.books td{padding:10px 8px;border-bottom:1px solid var(--sr-border);"
+        "color:var(--sr-text2);vertical-align:top;}"
+        ".bk-t{font-size:13px;color:var(--sr-text);}"
+        ".bk-m{font-size:11px;color:var(--sr-text2);margin-top:3px;}"
+        ".rk{color:var(--sr-text2);}"
+        ".meter{height:4px;background:var(--sr-track);border-radius:2px;margin-top:8px;}"
+        ".meter-f{height:4px;background:var(--sr-accent);border-radius:2px;}"
+        "table.chaps{width:100%;border-collapse:collapse;font-size:13px;}"
+        "table.chaps th{font-size:11px;font-weight:normal;color:var(--sr-text2);text-align:left;"
+        "padding:0 8px 8px;border-bottom:1px solid var(--sr-border);}"
+        "table.chaps td{padding:8px;border-bottom:1px solid var(--sr-border);color:var(--sr-text2);}"
+        ".ch-t{color:var(--sr-text);}"
+        ".num{text-align:right;white-space:nowrap;}"
+        "table.heat{border-collapse:collapse;}"
+        "table.heat td{padding:2px;}"
+        "</style></head><body><div class=\"doc-wrap\">"
+        "<table class=\"topbar\"><tr>"
+        "<td class=\"tb-t\">" + st_esc("stats.title", "阅读统计") + "</td>"
+        "<td class=\"tb-a\">"
+        "<a class=\"sr-btn\" href=\"sr://stats/export/csv\">" + st_esc("stats.export.csv", "导出 CSV") + "</a>"
+        "<a class=\"sr-btn\" href=\"sr://stats/export/md\">" + st_esc("stats.export.md", "导出 Markdown") + "</a>"
+        "</td></tr></table>"
+        + cards +
+        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.chart.title", "近 7 日") + "</div>"
+        + chart7 + "</div>"
+        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.trend.title", "近 30 天") + "</div>"
+        + st_trend(data) + "</div>"
+        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.books.title", "书目排行") + "</div>"
+        + st_books(data) + "</div>"
+        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.tab.chapters", "章节时长") + "</div>"
+        + st_chapters() + "</div>"
+        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.heat.title", "阅读日历") + "</div>"
+        + st_heat(data) + "</div>"
+        "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.hour.title", "时段分布") + "</div>"
+        + chart24 + "</div>"
+        "</div></body></html>";
+    return html;
+}
+
+void stats_handle_link(const std::string& href)
+{
+    if (href != "sr://stats/export/csv" && href != "sr://stats/export/md") return;
+    // 导出弹模态文件框前重读一次，确保导出口径与计时器最新落盘一致。
+    StatsData fresh;
+    stats_load(fresh);
+    if (href == "sr://stats/export/csv") export_stats_csv(fresh);
+    else export_stats_markdown(fresh);
+}
+
+} // namespace
+
+void show_stats_dialog(int /*initialPage*/)
+{
+    HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("stats.title")));
+    if (!panel) return;
+    panel->set_html_with_theme(stats_page_html(), kDisplayCss);
+    panel->on_link_click([](const std::string& href) {
+        // 点击发生在 litehtml 事件栈内：模态文件框延后到事件循环。
+        if (wxTheApp) wxTheApp->CallAfter([href] { stats_handle_link(href); });
+    });
+    g_displayDlg->Show();
+    g_displayDlg->Raise();
+}
+
+// 取证钩子：按面板视口导出统计页 PNG（scroll_y > 0 时先滚到该位置）。
+bool dump_stats_page_png(const std::string& path_utf8, int scroll_y)
+{
+    HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("stats.title")));
+    if (!panel) return false;
+    panel->set_html_with_theme(stats_page_html(), kDisplayCss);
+    g_displayDlg->Layout();
+    const wxSize sz = panel->GetClientSize();
+    if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
+    if (scroll_y > 0) panel->scroll_to(scroll_y);
+    return panel->core().save_png(path_utf8);
 }
 
 } // namespace ui_portable
