@@ -2,6 +2,7 @@
 #include "HostInternal.h"
 #include "JobQueue.h"   // C2：资源预取统一走后台任务队列
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
+#include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 
 #include "../Book/TextUtil.h"   // os_path：UTF-8→宽字符路径边界（audit B-03 同源修复）
 #include "../Book/Book.h"
@@ -344,6 +345,9 @@ static struct { int calls = 0; long long totalUs = 0; long long maxUs = 0; } gZo
 // 供 render_current_chapter 排版出口调用。
 static void paged_prefetch_neighbors();
 
+// 设置页表单控件变更处理（写回 g_cfg + 延迟重渲染）；定义见文件后部。
+void on_settings_control_change(const std::string& id, const litehtml::control_data& data);
+
 // 渲染对象惰性创建：UI 首章 worker 路径也需 target/container 才能建上下文。
 void ensure_render_objects(int w, int h) {
     if (!g_host.active->metrics) g_host.active->metrics = render::create_skia_metrics();
@@ -382,6 +386,12 @@ void ensure_render_objects(int w, int h) {
             [](const litehtml::element::ptr& el) { hover_anchor_el(el, wxGetMousePosition()); },
             [](const litehtml::element::ptr& el) { hover_image_el(el, wxGetMousePosition()); },
             []() { hover_leave(); });
+        // 设置页表单控件（checkbox/radio）变更 sink：事件循环内延后处理，避免在
+        // litehtml 事件栈里同步重建文档（与 nav sink 的 CallAfter 约定一致）。
+        g_host.active->container->set_settings_sink(
+            [](const std::string& id, const litehtml::control_data& data) {
+                if (wxTheApp) wxTheApp->CallAfter([id, data] { on_settings_control_change(id, data); });
+            });
         if (g_host.active->book) g_host.active->container->set_book(g_host.active->book);
     }
 }
@@ -450,6 +460,7 @@ void render_current_chapter() {
             g_host.active->container->set_resource_base(contentBase);
         }
         g_host.active->homeActive = false;
+        g_host.active->showSettings = false;   // 进入书本：退出设置页覆盖态
     }
     if (contentBase.empty() && g_host.active->book)
         contentBase = g_host.active->book->get_current_dir();
@@ -459,6 +470,10 @@ void render_current_chapter() {
         if (g_host.active->book) {
             html = compose_empty_chapter_html();
             // homeActive 已在上面 book 分支置 false，此处不覆盖。
+        } else if (g_host.active->showSettings && g_host.active->lastError.empty()) {
+            // 设置页：HTML 覆盖合成页（与首页同 token/风格，表单控件用真控件）。
+            html = compose_settings_html();
+            g_host.active->homeActive = false;
         } else {
             html = g_host.active->lastError.empty() ? compose_homepage_html()
                    : compose_error_html(g_host.active->lastErrorKind, g_host.active->lastError);
@@ -2616,6 +2631,44 @@ void commit_theme_change()
     apply_theme_and_relayout();                       // 宿主全量重绘（含基帧失效/预排版作废）
 }
 
+// 设置页表单控件变更：写回 g_cfg 并安排重渲染（经 CallAfter 在事件循环内执行，安全）。
+void on_settings_control_change(const std::string& id, const litehtml::control_data& data)
+{
+    const bool* pb = std::get_if<bool>(&data);
+    const bool on = pb ? *pb : false;
+    bool themeApplied = false;
+
+    if (id == "theme_light" || id == "theme_sepia" || id == "theme_dark" ||
+        id == "theme_green" || id == "theme_contrast") {
+        if (!on) return;   // 同组 radio 仅选中项回调 on；取消事件忽略
+        int preset = theme::LIGHT;
+        if (id == "theme_sepia") preset = theme::SEPIA;
+        else if (id == "theme_dark") preset = theme::DARK;
+        else if (id == "theme_green") preset = theme::GREEN;
+        else if (id == "theme_contrast") preset = theme::CONTRAST;
+        g_cfg.theme_mode = 0;
+        app_theme::apply_preset(preset);
+        themeApplied = true;
+    } else if (id == "lang_auto" || id == "lang_zh" || id == "lang_en") {
+        if (!on) return;
+        g_cfg.ui_lang = (id == "lang_zh") ? 1 : (id == "lang_en") ? 2 : 0;
+    } else if (id == "displayTOC") {
+        g_cfg.displayTOC = on;
+        apply_toc_visibility();
+    } else if (id == "displayStatusBar") {
+        g_cfg.displayStatusBar = on;
+    } else if (id == "displayMenuBar") {
+        g_cfg.displayMenuBar = on;
+        if (g_host.menubar) g_host.menubar->Show(on);
+    } else {
+        return;   // 未知控件忽略
+    }
+
+    g_cfg.save_global();
+    if (themeApplied) commit_theme_change();   // 换主题：同步壳层外观 + 全量重绘
+    else render_current_chapter();             // 其它设置：重渲染设置页反映新状态
+}
+
 // ---- moved from wx_portable_host.cpp line 4596 ----
 
 // ---- moved from wx_portable_host.cpp line 4618 ----
@@ -4149,6 +4202,7 @@ void show_homepage()
     g_host.active->pendingFragment.clear();
     g_host.active->lastError.clear();
     g_host.active->lastErrorKind = 0;
+    g_host.active->showSettings = false;   // 回主页：清设置页覆盖态
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
         if (auto* frame = dynamic_cast<wxFrame*>(w)) {
             frame->SetTitle(wxString::FromUTF8(g_cfg.appName));
@@ -4156,6 +4210,31 @@ void show_homepage()
         }
     }
     render_current_chapter();
+}
+
+// 设置页：作为无书合成页覆盖显示（HTML 渲染，主题 token 驱动）。
+void show_settings()
+{
+    cancel_fullbook_impl();
+    g_host.active->book.reset();
+    clear_selection();
+    g_host.active->pendingFragment.clear();
+    g_host.active->lastError.clear();
+    g_host.active->lastErrorKind = 0;
+    g_host.active->showSettings = true;
+    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
+        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
+            frame->SetTitle(wxString::FromUTF8(g_cfg.appName));
+            break;
+        }
+    }
+    render_current_chapter();
+}
+
+void close_settings()
+{
+    g_host.active->showSettings = false;
+    show_homepage();
 }
 
 // ---- moved from wx_portable_host.cpp line 4826 ----

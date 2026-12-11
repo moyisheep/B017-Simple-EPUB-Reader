@@ -59,6 +59,9 @@ void open_file_dialog();
 
 // 主页兜底（无书时渲染说明页；双击画布等价触发）。
 void show_homepage();
+// 设置页（HTML 覆盖合成页）打开/关闭（sr://prefs、sr://prefs/close）。
+void show_settings();
+void close_settings();
 
 // 查找条（#2 控件族随主画布迁移）：章节内文本命中，列表 + 上下跳转。
 void open_find_bar();
