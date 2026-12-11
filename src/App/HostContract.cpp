@@ -2668,6 +2668,10 @@ bool on_settings_control_change(const std::string& id, bool on)
     } else if (id == "displayMenuBar") {
         g_cfg.displayMenuBar = on;
         if (g_host.menubar) g_host.menubar->Show(on);
+    } else if (id == "enableScrollAnimation") {
+        g_cfg.enableScrollAnimation = on;   // 纯消费端开关，下次滚动即生效
+    } else if (id == "enableHoverPreview") {
+        g_cfg.enableHoverPreview = on;      // 纯消费端开关，下次悬停即生效
     } else {
         return false;   // 未知控件忽略
     }
@@ -2699,6 +2703,11 @@ bool on_settings_text_change(const std::string& id, const std::string& text)
         if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return false;
         if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return false;
         g_cfg.line_height = v;
+    } else if (id == "document_width") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 300 || v > 2000) return false;
+        if (static_cast<int>(v) == g_cfg.document_width) return false;
+        g_cfg.document_width = static_cast<int>(v);
     } else {
         return false;
     }

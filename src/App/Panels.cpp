@@ -530,6 +530,9 @@ std::string compose_settings_html()
     dispOpts += check("displayTOC", g_cfg.displayTOC, L("dlg.view.toc", "显示目录"));
     dispOpts += check("displayStatusBar", g_cfg.displayStatusBar, L("dlg.view.status", "显示状态栏"));
     dispOpts += check("displayMenuBar", g_cfg.displayMenuBar, L("dlg.view.menubar", "显示菜单栏"));
+    // 只读配置、无需重排的交互开关（下一次滚动/悬停即生效）。
+    dispOpts += check("enableScrollAnimation", g_cfg.enableScrollAnimation, L("dlg.view.smooth", "平滑滚动"));
+    dispOpts += check("enableHoverPreview", g_cfg.enableHoverPreview, L("dlg.view.hover", "悬停预览"));
 
     std::string html;
     html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
@@ -584,7 +587,10 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
     html += std::to_string(g_cfg.font_size) + "\"></td></tr>";
     html += "<tr><td class=\"slabel\">" + L("dlg.prefs.line_height", "行距");
     html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"line_height\" value=\"";
-    html += std::string(lhBuf) + "\"></td></tr></table>";
+    html += std::string(lhBuf) + "\"></td></tr>";
+    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.doc_width", "版心宽度");
+    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"document_width\" value=\"";
+    html += std::to_string(g_cfg.document_width) + "\"></td></tr></table>";
 
     html += "<div class=\"hint2\">" + L("dlg.prefs.html_hint",
             "更多排版、字体与快捷键设置请进入“高级设置”。") + "</div>";
