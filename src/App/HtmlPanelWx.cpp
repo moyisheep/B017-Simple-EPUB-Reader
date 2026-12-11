@@ -17,14 +17,28 @@
 #include <wx/settings.h>
 
 #include <algorithm>
+#include <string>
+
+namespace {
+// 不参与键盘/焦点导航的滚动条：避免它抢走 wx 焦点导致 HtmlPanel 收不到按键。
+class NoFocusScrollBar : public wxScrollBar
+{
+public:
+    NoFocusScrollBar(wxWindow* parent, wxWindowID id, const wxPoint& pos,
+                     const wxSize& size, long style)
+        : wxScrollBar(parent, id, pos, size, style) {}
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+};
+} // namespace
 
 HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
                      const wxPoint& pos, const wxSize& size)
     : wxPanel(parent, id, pos, size, wxTAB_TRAVERSAL | wxNO_BORDER | wxWANTS_CHARS)
 {
     core_ = std::make_unique<htmlpanel::HtmlDocumentView>(1, 1);
-    vscroll_ = new wxScrollBar(this, wxID_ANY, wxDefaultPosition,
-                               wxDefaultSize, wxSB_VERTICAL);
+    vscroll_ = new NoFocusScrollBar(this, wxID_ANY, wxDefaultPosition,
+                                    wxDefaultSize, wxSB_VERTICAL);
 
     Bind(wxEVT_PAINT, &HtmlPanel::on_paint, this);
     Bind(wxEVT_SIZE, &HtmlPanel::on_size, this);
@@ -145,7 +159,7 @@ void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
 
 void HtmlPanel::on_left_down(wxMouseEvent&)
 {
-    SetFocus();
+    SetFocus();   // wxPanel 默认不主动获焦；滚动条已不可获焦，点击后焦点稳定在本面板
 }
 
 void HtmlPanel::on_left_up(wxMouseEvent& event)
