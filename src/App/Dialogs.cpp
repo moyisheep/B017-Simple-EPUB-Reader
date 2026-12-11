@@ -16,7 +16,6 @@
 #include <vector>
 #include <wx/app.h>        // F12：wxTheApp / CallAfter
 #include <wx/checklst.h>   // F12：wxCheckListBox
-#include <wx/clrpicker.h>  // F7：wxColourPickerCtrl（wx 3.3 头名）
 #include <wx/filepicker.h>// F12：wxDirPickerCtrl/wxFilePickerCtrl
 #include <wx/gauge.h>      // F12/F14：wxGauge 进度条
 #include <wx/listctrl.h>   // F14/F15：wxListCtrl
@@ -107,70 +106,7 @@ static const char* const kStatusItemKeys[] = {
     "page", "progress", "current", "time", "font_size", "line_height", "doc_width",
     "zoom", "encoding" };
 
-// F7：自定义主题编辑器（背景/前景/强调三色；保存即持久化并应用）。
-void show_custom_theme_dialog()
-{
-    const theme::ThemeTokens& tt = theme::current();
-    wxDialog dlg(parent_frame(), wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("theme.custom.title", "自定义主题")).c_str()),
-        wxDefaultPosition, wxSize(440, -1));
-    dlg.SetBackgroundColour(rgba8(tt.window_bg));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-    auto* grid = new wxFlexGridSizer(2, 12, 12);
-    grid->AddGrowableCol(1, 1);
-    auto mk_label = [&](const char* key, const char* fb) {
-        auto* st = new wxStaticText(&dlg, wxID_ANY,
-            wxString::FromUTF8(std::string(lang::tr_or(key, fb)).c_str()));
-        st->SetForegroundColour(rgba8(tt.text_primary));
-        return st;
-    };
-    auto hex_or = [](const std::string& s, const char* dflt) -> wxColour {
-        if (!s.empty()) {
-            wxColour c(wxString::FromUTF8(s));
-            if (c.IsOk()) return c;
-        }
-        return wxColour(dflt);
-    };
-    auto* pickBg = new wxColourPickerCtrl(&dlg, wxID_ANY, hex_or(g_cfg.custom_bg, "#fafafa"));
-    auto* pickFg = new wxColourPickerCtrl(&dlg, wxID_ANY, hex_or(g_cfg.custom_fg, "#202020"));
-    auto* pickAc = new wxColourPickerCtrl(&dlg, wxID_ANY, hex_or(g_cfg.custom_accent, "#eea566"));
-    grid->Add(mk_label("theme.custom.bg", "背景色"), 0, wxALIGN_CENTER_VERTICAL);
-    grid->Add(pickBg, 1, wxEXPAND);
-    grid->Add(mk_label("theme.custom.fg", "前景/正文色"), 0, wxALIGN_CENTER_VERTICAL);
-    grid->Add(pickFg, 1, wxEXPAND);
-    grid->Add(mk_label("theme.custom.accent", "强调色"), 0, wxALIGN_CENTER_VERTICAL);
-    grid->Add(pickAc, 1, wxEXPAND);
-    root->Add(grid, 0, wxALL | wxEXPAND, 12);
-
-    auto* hint = new wxStaticText(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("theme.custom.hint",
-            "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")).c_str()));
-    hint->SetForegroundColour(rgba8(tt.text_secondary));
-    wrap_static_text(hint, 400);
-    root->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
-
-    auto* btns = dlg.CreateButtonSizer(wxOK | wxCANCEL);
-    root->Add(btns, 0, wxALL | wxEXPAND, 10);
-    localize_stock_buttons(&dlg);
-    dlg.SetSizer(root);
-    dlg.Fit();
-    if (dlg.ShowModal() != wxID_OK) return;
-
-    g_cfg.custom_bg = std::string(pickBg->GetColour().GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
-    g_cfg.custom_fg = std::string(pickFg->GetColour().GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
-    g_cfg.custom_accent = std::string(pickAc->GetColour().GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
-    g_cfg.theme_mode = 2;
-    theme::ThemeTokens tokens;
-    if (custom_theme::build_from_settings(g_cfg, tokens)) {
-        app_theme::apply_custom(tokens);
-        g_cfg.save_global();
-        // 统一提交口：外观同步 + 全量重绘（含基帧失效/预排版作废/状态栏换肤）。
-        commit_theme_change();
-        set_status_text(std::string(lang::tr_or("theme.custom.saved", "自定义主题已应用")));
-    }
-}
-
-// F15：快捷键帮助——实现已迁至 Panels.cpp 的 HTML 展示页（show_shortcut_help_dialog）。
+// F7/F15：自定义主题与快捷键帮助均为 Panels.cpp 的 HTML 展示页。
 
 
 // ---- moved from wx_portable_host.cpp line 4881 ----

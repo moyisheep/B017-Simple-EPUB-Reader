@@ -7,6 +7,10 @@
 #include "UiCss.h"                   // 共享 UI 样式片段（首页直接注入）
 #include "AccelDefs.h"               // 快捷键帮助：默认手势表
 #include "ShortcutHelp.h"            // 快捷键帮助：汇总行模型
+#include "../Core/CustomTheme.h"     // 自定义主题：由三色派生 ThemeTokens
+#include "AppTheme.h"                // 自定义主题：应用派生 token
+#include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
+#include <wx/colordlg.h>             // 自定义主题：原生取色对话框
 #include <initializer_list>
 
 namespace ui_portable {
@@ -1534,6 +1538,161 @@ bool dump_shortcut_help_png(const std::string& path_utf8)
         std::string(lang::tr_or("shortcut.help.title", "快捷键帮助")));
     if (!panel) return false;
     panel->set_html_with_theme(shortcut_help_html(), kDisplayCss);
+    g_displayDlg->Layout();
+    const wxSize sz = panel->GetClientSize();
+    if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
+    return panel->core().save_png(path_utf8);
+}
+
+// ============================================================
+// F7：自定义主题编辑页（HTML）。色板仍用原生取色对话框，
+// 页面只负责展示/预览与提交，样式走 --sr-* 变量。
+// ============================================================
+namespace {
+
+std::string s_tcBg, s_tcFg, s_tcAc;
+
+// 只接受可解析的颜色并规范化为 #RRGGBB；配置里的异常串不进入 HTML/CSS。
+std::string tc_norm(const std::string& in, const char* dflt)
+{
+    wxColour c;
+    if (!in.empty()) c = wxColour(wxString::FromUTF8(in.c_str()));
+    if (!c.IsOk()) c = wxColour(dflt);
+    return std::string(c.GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+}
+
+void tc_reset_drafts()
+{
+    s_tcBg = tc_norm(g_cfg.custom_bg, "#fafafa");
+    s_tcFg = tc_norm(g_cfg.custom_fg, "#202020");
+    s_tcAc = tc_norm(g_cfg.custom_accent, "#eea566");
+}
+
+std::string custom_theme_html()
+{
+    auto tr_or_esc = [](const char* key, const char* fallback) {
+        return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
+    };
+    auto row = [&tr_or_esc](const char* key, const char* fb, const std::string& hex,
+                            const char* which) {
+        return "<tr><td class=\"tc-label\">" + tr_or_esc(key, fb) + "</td>"
+               "<td class=\"tc-swatch-cell\"><span class=\"tc-swatch\" style=\"background:"
+               + hex + ";\"></span></td>"
+               "<td class=\"tc-code\"><code>" + hex + "</code></td>"
+               "<td class=\"tc-pick\"><a href=\"sr://theme/pick/" + std::string(which)
+               + "\">" + tr_or_esc("theme.custom.pick", "选择…") + "</a></td></tr>";
+    };
+
+    const std::string html =
+        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
+        "<head><meta charset=\"utf-8\"><style>"
+        "body{margin:0;}"
+        ".doc-wrap{max-width:640px;margin:0 auto;padding:36px 24px 56px;}"
+        ".tc-hint{font-size:13px;color:var(--sr-text2);margin:6px 0 20px;line-height:1.7;}"
+        "table.tc-tbl{width:100%;border-collapse:collapse;font-size:14px;}"
+        "table.tc-tbl td{padding:10px 8px;border-bottom:1px solid var(--sr-border);}"
+        ".tc-label{color:var(--sr-text);}"
+        ".tc-swatch-cell{width:40px;}"
+        ".tc-swatch{display:inline-block;width:22px;height:22px;border-radius:6px;"
+        "border:1px solid var(--sr-border);vertical-align:middle;}"
+        ".tc-code code{font-family:monospace;font-size:13px;color:var(--sr-text2);}"
+        ".tc-pick{text-align:right;width:80px;}"
+        ".tc-preview{margin:22px 0 0;border:1px solid var(--sr-border);border-radius:10px;"
+        "padding:20px 22px;}"
+        ".tc-pv-title{font-size:15px;font-weight:600;margin-bottom:8px;}"
+        ".tc-preview p{margin:6px 0;font-size:14px;line-height:1.8;}"
+        ".tc-actions{margin-top:28px;}"
+        ".tc-actions .sr-btn{margin-right:18px;}"
+        ".tc-cancel{font-size:13px;color:var(--sr-text2);}"
+        "</style></head><body><div class=\"doc-wrap\">"
+        "<div class=\"sr-h1\">" + tr_or_esc("theme.custom.title", "自定义主题") + "</div>"
+        "<div class=\"tc-hint\">" + tr_or_esc("theme.custom.hint",
+            "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")
+        + "</div>"
+        "<table class=\"tc-tbl\">"
+        + row("theme.custom.bg", "背景色", s_tcBg, "bg")
+        + row("theme.custom.fg", "前景/正文色", s_tcFg, "fg")
+        + row("theme.custom.accent", "强调色", s_tcAc, "ac")
+        + "</table>"
+        "<div class=\"tc-preview\" style=\"background:" + s_tcBg + ";color:" + s_tcFg + ";\">"
+        "<div class=\"tc-pv-title\" style=\"color:" + s_tcFg + ";\">"
+        + tr_or_esc("theme.custom.preview", "预览") + "</div>"
+        "<p style=\"color:" + s_tcFg + ";\">"
+        + tr_or_esc("theme.custom.sample", "山不在高，有仙则名。The quick brown fox jumps over the lazy dog. 0123456789")
+        + "</p>"
+        "<p style=\"color:" + s_tcAc + ";\">"
+        + tr_or_esc("theme.custom.sample_accent", "强调色示例 Accent") + "</p>"
+        "</div>"
+        "<div class=\"tc-actions\">"
+        "<a class=\"sr-btn\" href=\"sr://theme/apply\">"
+        + tr_or_esc("theme.custom.apply", "应用并保存") + "</a>"
+        "<a class=\"tc-cancel\" href=\"sr://theme/cancel\">" + tr_or_esc("dlg.cancel", "取消")
+        + "</a></div>"
+        "</div></body></html>";
+    return html;
+}
+
+void tc_handle_link(const std::string& href)
+{
+    if (href == "sr://theme/cancel") {
+        if (g_displayDlg) g_displayDlg->Close();
+        return;
+    }
+    if (href == "sr://theme/apply") {
+        g_cfg.custom_bg = s_tcBg;
+        g_cfg.custom_fg = s_tcFg;
+        g_cfg.custom_accent = s_tcAc;
+        g_cfg.theme_mode = 2;
+        theme::ThemeTokens tokens;
+        if (custom_theme::build_from_settings(g_cfg, tokens)) {
+            app_theme::apply_custom(tokens);
+            g_cfg.save_global();
+            // 统一提交口：外观同步 + 全量重绘（含基帧失效/预排版作废/状态栏换肤）。
+            commit_theme_change();
+            set_status_text(std::string(lang::tr_or("theme.custom.saved", "自定义主题已应用")));
+        }
+        if (g_displayDlg) g_displayDlg->Close();
+        return;
+    }
+    const std::string prefix = "sr://theme/pick/";
+    if (href.rfind(prefix, 0) != 0) return;
+    const std::string which = href.substr(prefix.size());
+    std::string* slot = which == "bg" ? &s_tcBg : which == "fg" ? &s_tcFg : &s_tcAc;
+    wxColourData cd;
+    const wxColour cur(wxString::FromUTF8(slot->c_str()));
+    if (cur.IsOk()) cd.SetColour(cur);
+    wxColourDialog picker(g_displayDlg, &cd);
+    if (picker.ShowModal() != wxID_OK) return;
+    *slot = std::string(picker.GetColourData().GetColour()
+                            .GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+    if (g_displayPanel)
+        g_displayPanel->set_html_with_theme(custom_theme_html(), kDisplayCss, true);
+}
+
+} // namespace
+
+void show_custom_theme_dialog()
+{
+    HtmlPanel* panel = ensure_display_dialog(
+        std::string(lang::tr_or("theme.custom.title", "自定义主题")));
+    if (!panel) return;
+    tc_reset_drafts();
+    panel->set_html_with_theme(custom_theme_html(), kDisplayCss);
+    panel->on_link_click([](const std::string& href) {
+        // 点击发生在 litehtml 事件栈内：开模态取色/关闭对话框延后到事件循环。
+        if (wxTheApp) wxTheApp->CallAfter([href] { tc_handle_link(href); });
+    });
+    g_displayDlg->Show();
+    g_displayDlg->Raise();
+}
+
+bool dump_custom_theme_png(const std::string& path_utf8)
+{
+    HtmlPanel* panel = ensure_display_dialog(
+        std::string(lang::tr_or("theme.custom.title", "自定义主题")));
+    if (!panel) return false;
+    tc_reset_drafts();
+    panel->set_html_with_theme(custom_theme_html(), kDisplayCss);
     g_displayDlg->Layout();
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);

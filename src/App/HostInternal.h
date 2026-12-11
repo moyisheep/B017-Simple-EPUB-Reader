@@ -604,7 +604,9 @@ std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提�
 void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）
 void show_book_info_page();   // 书籍特性页（菜单 IDM_PORT_BOOKINFO；无书时显示空态）
 void show_shortcut_help_dialog();  // 快捷键帮助展示页（HTML；菜单/偏好页入口）
+void show_custom_theme_dialog();   // 自定义主题编辑页（HTML；色板取色走原生对话框）
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
+bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
