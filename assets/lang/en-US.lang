@@ -372,6 +372,7 @@ dlg.prefs.data_dir_cur|Current data folder
 dlg.prefs.data_dir_open|Open data folder
 dlg.prefs.data_dir_hint|Data (record databases/font cache/logs) is saved under the folder above; when empty it defaults to the settings folder (%APPDATA%\SimpleReader on Windows). Old record files are copied to the new folder automatically (existing files are not overwritten); takes effect after restart
 dlg.prefs.data_dir_invalid|Selected folder is not writable; default location kept
+dlg.prefs.data_dir_hint_short|Record files are copied to the new folder automatically; takes effect after restart.
 
 # ---------- N3: Preferences - custom background image ----------
 dlg.prefs.bg_image|Background image
@@ -381,6 +382,7 @@ dlg.prefs.bg_mode_stretch|Stretch
 dlg.prefs.bg_mode_center|Center
 dlg.prefs.bg_dim|Dim level
 dlg.prefs.bg_hint|Dim the image so text stays readable; leave the path empty for no background image; night mode darkens it further
+dlg.prefs.bg_clear|Clear
 
 # ---------- S-1 stage 1: multi-tab tab bar ----------
 tab.untitled|Untitled

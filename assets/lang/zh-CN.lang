@@ -370,6 +370,7 @@ dlg.prefs.data_dir_cur|当前数据位置
 dlg.prefs.data_dir_open|打开数据目录
 dlg.prefs.data_dir_hint|数据（记录库/字体缓存/日志）统一保存到上方目录；留空时默认与设置文件同目录（%APPDATA%\SimpleReader）。切换后旧记录文件自动复制到新目录（不覆盖已有文件）；下次启动生效
 dlg.prefs.data_dir_invalid|所选目录不可写，已沿用默认位置
+dlg.prefs.data_dir_hint_short|切换目录后旧记录文件会自动复制；下次启动生效。
 
 # ---------- N3：偏好设置-自定义背景图 ----------
 dlg.prefs.bg_image|背景图片
@@ -379,6 +380,7 @@ dlg.prefs.bg_mode_stretch|拉伸
 dlg.prefs.bg_mode_center|居中
 dlg.prefs.bg_dim|压暗程度
 dlg.prefs.bg_hint|压暗用于避免背景图干扰正文阅读；留空路径则不使用背景图；夜间模式会自动再压暗一层
+dlg.prefs.bg_clear|清除
 
 # ---------- S-1 阶段 1：多标签标签栏 ----------
 tab.untitled|未命名

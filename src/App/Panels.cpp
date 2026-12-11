@@ -11,6 +11,8 @@
 #include "../Core/CustomTheme.h"     // 自定义主题：由三色派生 ThemeTokens
 #include "AppTheme.h"                // 自定义主题：应用派生 token
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
+#include <wx/frame.h>                // 设置页无头导出：临时承载窗
+#include <wx/sizer.h>                // 设置页无头导出：布局
 #include <wx/colordlg.h>             // 自定义主题：原生取色对话框
 #include <wx/fontenum.h>             // 字体选择：系统字体族枚举
 #include <wx/textctrl.h>             // 字体选择：原生搜索框
@@ -505,6 +507,10 @@ std::string compose_settings_html()
     auto L = [](const char* key, const char* def) -> std::string {
         return escape_html(std::string(lang::tr_or(key, def)));
     };
+    auto LP = [](const char* key) -> std::string {
+        return escape_html(std::string(lang::tr(key)));
+    };
+    auto E = [](const std::string& s) -> std::string { return escape_html(s); };
     auto radio = [](const char* name, const char* id, const char* value, bool checked,
                     const std::string& label) {
         std::string s = "<label class=\"sr-opt\"><input type=\"radio\" id=\"";
@@ -520,47 +526,71 @@ std::string compose_settings_html()
         s += "><span>" + label + "</span></label>";
         return s;
     };
-
-    // 预设枚举与 Theme.h 一致：0=LIGHT 1=SEPIA 2=DARK 3=GREEN 4=CONTRAST。
-    const bool manual = (g_cfg.theme_mode == 0);
-    std::string themeOpts;
-    themeOpts += radio("theme_id", "theme_light", "0", manual && g_cfg.theme_id == 0, L("theme.light", "浅色"));
-    themeOpts += radio("theme_id", "theme_sepia", "1", manual && g_cfg.theme_id == 1, L("theme.sepia", "米黄"));
-    themeOpts += radio("theme_id", "theme_dark", "2", manual && g_cfg.theme_id == 2, L("theme.dark", "深色"));
-    themeOpts += radio("theme_id", "theme_green", "3", manual && g_cfg.theme_id == 3,
-                       L("theme.green", "护眼绿"));
-    themeOpts += radio("theme_id", "theme_contrast", "4", manual && g_cfg.theme_id == 4,
-                       L("theme.contrast", "高对比"));
-
-    std::string langOpts;
-    langOpts += radio("ui_lang", "lang_auto", "0", g_cfg.ui_lang == 0, L("dlg.lang.auto", "跟随系统"));
-    langOpts += radio("ui_lang", "lang_zh", "1", g_cfg.ui_lang == 1, L("dlg.lang.zh", "简体中文"));
-    langOpts += radio("ui_lang", "lang_en", "2", g_cfg.ui_lang == 2, L("dlg.lang.en", "English"));
-
-    std::string dispOpts;
-    dispOpts += check("displayTOC", g_cfg.displayTOC, L("dlg.view.toc", "显示目录"));
-    dispOpts += check("displayStatusBar", g_cfg.displayStatusBar, L("dlg.view.status", "显示状态栏"));
-    dispOpts += check("displayMenuBar", g_cfg.displayMenuBar, L("dlg.view.menubar", "显示菜单栏"));
-    // 只读配置、无需重排的交互开关（下一次滚动/悬停即生效）。
-    dispOpts += check("enableScrollAnimation", g_cfg.enableScrollAnimation, L("dlg.view.smooth", "平滑滚动"));
-    dispOpts += check("enableHoverPreview", g_cfg.enableHoverPreview, L("dlg.view.hover", "悬停预览"));
+    auto act = [](const char* href, const std::string& label) {
+        return "<a class=\"lk\" href=\"" + std::string(href) + "\">" + label + "</a>";
+    };
+    auto cyc = [](const char* id, const std::string& label) {
+        return "<a class=\"cyc\" href=\"sr://cycle/" + std::string(id) + "\">" + label +
+               " \xE2\x96\xB8</a>";
+    };
+    auto shorten = [](const std::string& v, size_t maxBytes) {
+        if (v.size() <= maxBytes) return v;
+        size_t start = v.size() - maxBytes;
+        while (start < v.size() && (static_cast<unsigned char>(v[start]) & 0xC0) == 0x80) ++start;
+        return std::string("\xE2\x80\xA6") + v.substr(start);
+    };
+    auto field = [](const char* id, const std::string& val) {
+        return "<input class=\"sr-field\" type=\"text\" id=\"" + std::string(id) +
+               "\" value=\"" + val + "\">";
+    };
+    auto row = [](const std::string& label, const std::string& ctrl, bool first, bool off) {
+        std::string cls = first ? "first" : "";
+        if (off) { if (!cls.empty()) cls += ' '; cls += "off"; }
+        std::string s = "<tr";
+        if (!cls.empty()) s += " class=\"" + cls + "\"";
+        s += "><td class=\"slabel\">" + label + "</td><td class=\"sctrl\">" + ctrl + "</td></tr>";
+        return s;
+    };
+    auto cbRow = [](const std::string& ctrl, bool first, bool off) {
+        std::string cls = first ? "first" : "";
+        if (off) { if (!cls.empty()) cls += ' '; cls += "off"; }
+        std::string s = "<tr";
+        if (!cls.empty()) s += " class=\"" + cls + "\"";
+        s += "><td colspan=\"2\" class=\"cbcell\">" + ctrl + "</td></tr>";
+        return s;
+    };
+    auto hint = [](const std::string& t) {
+        return "<tr class=\"hintrow\"><td colspan=\"2\">" + t + "</td></tr>";
+    };
+    auto table = [](const std::string& rows) {
+        return "<table class=\"srows\">" + rows + "</table>";
+    };
+    auto sec = [](const std::string& t) { return "<div class=\"sec\">" + t + "</div>"; };
+    auto head = [](const std::string& t, bool first) {
+        return "<div class=\"shead" + std::string(first ? " shead-first" : "") + "\">" + t +
+               "</div>";
+    };
 
     std::string html;
     html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
     html += themeVars;
     html += uiCss;
     html += R"SETCSS(
-.settings{padding:36px 0 60px;}
-.set-top{width:100%;border-collapse:collapse;margin-bottom:22px;}
+.settings{padding:26px 0 80px;}
+.set-top{width:100%;border-collapse:collapse;margin-bottom:6px;}
 .set-top .title{font-size:20px;font-weight:600;letter-spacing:-0.2px;color:var(--sr-text);}
 .set-top .back{text-align:right;vertical-align:bottom;white-space:nowrap;font-size:13px;}
-.set-top .back a{color:var(--sr-text2);text-decoration:none;margin-left:18px;}
+.set-top .back a{color:var(--sr-text2);text-decoration:none;}
 .set-top .back a:hover{color:var(--sr-text);}
-.sec{margin-top:34px;padding-bottom:8px;font-size:12px;font-weight:600;letter-spacing:1px;color:var(--sr-text2);}
-.srows{width:100%;border-collapse:collapse;}
-.srows td{padding:13px 0;border-top:1px solid var(--sr-border);vertical-align:middle;}
+.shead{margin-top:46px;font-size:17px;font-weight:600;letter-spacing:-0.2px;color:var(--sr-text);}
+.shead-first{margin-top:24px;}
+.sec{margin-top:26px;font-size:12px;font-weight:600;letter-spacing:1px;color:var(--sr-text2);}
+.srows{width:100%;border-collapse:collapse;table-layout:fixed;}
+.sctrl{overflow:hidden;}
+.srows td{padding:11px 0;border-top:1px solid var(--sr-border);vertical-align:middle;}
 .srows tr.first td{border-top:none;}
-.slabel{width:38%;font-size:14px;color:var(--sr-text);}
+.srows td.cbcell{padding:10px 0;}
+.slabel{width:34%;font-size:14px;color:var(--sr-text);}
 .sctrl{font-size:14px;color:var(--sr-text);}
 .sr-opt{display:inline-block;margin-right:20px;color:var(--sr-text);}
 .sr-opt input{margin-right:6px;vertical-align:middle;}
@@ -568,58 +598,283 @@ std::string compose_settings_html()
 border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px;}
 .sr-field:focus{border-color:var(--sr-accent);}
 .sr-cb{width:16px;height:16px;vertical-align:middle;}
-.hint2{margin-top:30px;font-size:12px;color:var(--sr-text2);line-height:1.7;}
+.hintrow td{padding:0 0 10px;border-top:none;font-size:12px;color:var(--sr-text2);line-height:1.7;}
+.off{opacity:.45;}
+.cyc{color:var(--sr-accent);text-decoration:none;}
+.cyc:hover{text-decoration:underline;}
+.lk{color:var(--sr-accent);text-decoration:none;margin-left:14px;font-size:13px;}
+.lk:hover{text-decoration:underline;}
+.kv{font-size:13px;color:var(--sr-text2);word-break:break-all;}
+.sr-key{width:160px;}
 )SETCSS";
     html += "</style></head><body><div class=\"sr-page\"><div class=\"settings\">";
 
     html += "<table class=\"set-top\"><tr><td><div class=\"title\">";
     html += L("dlg.prefs.title", "设置");
-    html += "</div></td><td class=\"back\"><a href=\"sr://prefs/advanced\">";
-    html += L("dlg.prefs.advanced", "高级设置");
-    html += "</a><a href=\"sr://prefs/close\">";
+    html += "</div></td><td class=\"back\"><a href=\"sr://prefs/close\">";
     html += L("dlg.prefs.close", "完成");
     html += "</a></td></tr></table>";
 
-    html += "<div class=\"sec\">" + L("dlg.nav.appearance", "外观") + "</div>";
-    html += "<table class=\"srows\"><tr class=\"first\"><td class=\"slabel\">" + L("dlg.prefs.theme", "主题");
-    html += "</td><td class=\"sctrl\">" + themeOpts + "</td></tr></table>";
+    // ===== 常规：多标签页 / 启动与会话 / 新书默认 =====
+    html += head(L("dlg.nav.general", "常规"), true);
+    html += sec(L("dlg.prefs.section.tabs", "多标签页"));
+    {
+        std::string rows;
+        rows += cbRow(check("enableTabs", g_cfg.enable_tabs,
+                            L("dlg.prefs.enable_tabs", "启用多标签页")), true, false);
+        rows += hint(L("dlg.prefs.enable_tabs_hint",
+                       "关闭时开新书替换当前书，标签栏隐藏，启动不恢复上次标签。"));
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.session", "启动与会话"));
+    {
+        std::string rows;
+        rows += cbRow(check("rememberLastFile", g_cfg.remember_last_file,
+                            L("dlg.prefs.remember_last_file", "启动时打开上次的书")), true, false);
+        rows += cbRow(check("restoreTabs", g_cfg.restore_last_tabs,
+                            L("dlg.prefs.restore_tabs", "启动时恢复上次的标签")), false,
+                      !g_cfg.enable_tabs);
+        rows += row(L("dlg.prefs.mru_max", "最近书目上限"),
+                    field("mru_max", std::to_string(g_cfg.mru_max)), false, false);
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.default_reading", "新书默认阅读"));
+    {
+        const char* lk[4] = { "menu.reading.layout_single", "menu.reading.layout_facing",
+                              "menu.reading.layout_book", "menu.reading.layout_comic" };
+        const char* ld[4] = { "单页", "双页", "分栏", "漫画" };
+        const int mode = std::clamp(g_cfg.default_layout_mode, 0, 3);
+        std::string rows;
+        rows += row(L("dlg.prefs.default_layout_mode", "默认布局"),
+                    cyc("defaultLayoutMode", L(lk[mode], ld[mode])), true, false);
+        rows += cbRow(check("defaultContinuous", g_cfg.default_continuous,
+                            L("dlg.prefs.default_continuous", "默认连续显示")), false, false);
+        rows += hint(L("dlg.prefs.default_reading_hint",
+                       "仅作新书初始值来源，不覆盖当前阅读中的布局选择。"));
+        html += table(rows);
+    }
 
-    html += "<div class=\"sec\">" + L("dlg.nav.interface", "界面") + "</div>";
-    html += "<table class=\"srows\"><tr class=\"first\"><td class=\"slabel\">" + L("dlg.prefs.show", "显示项");
-    html += "</td><td class=\"sctrl\">" + dispOpts + "</td></tr>";
-    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.language", "语言");
-    html += "</td><td class=\"sctrl\">" + langOpts + "</td></tr></table>";
+    // ===== 阅读：文字 / 页面 / 字体 / 滚动 =====
+    html += head(L("dlg.nav.reading", "阅读"), false);
+    html += sec(L("dlg.prefs.section.type_size", "文字与段落"));
+    {
+        char lhBuf[16], indBuf[16];
+        std::snprintf(lhBuf, sizeof(lhBuf), "%.1f", g_cfg.line_height);
+        std::snprintf(indBuf, sizeof(indBuf), "%.1f", g_cfg.first_line_indent_em);
+        std::string rows;
+        rows += row(L("dlg.prefs.font_size", "字号"),
+                    field("font_size", std::to_string(g_cfg.font_size)), true, false);
+        rows += row(L("dlg.prefs.line_height", "行距"), field("line_height", lhBuf), false, false);
+        rows += row(L("dlg.prefs.para_space", "段距（px）"),
+                    field("paragraph_spacing", std::to_string(g_cfg.paragraph_spacing_px)),
+                    false, false);
+        rows += row(L("dlg.prefs.indent", "首行缩进（em）"),
+                    field("first_line_indent", indBuf), false, false);
+        rows += cbRow(check("text_align_justify", g_cfg.text_align_justify,
+                            L("dlg.prefs.justify", "两端对齐")), false, false);
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.page", "页面"));
+    {
+        const bool fixedWidth = g_cfg.width_mode != 0;
+        std::string rows;
+        rows += row(L("dlg.prefs.width_mode", "版心宽度"),
+                    cyc("widthMode", fixedWidth ? L("dlg.prefs.width_mode_fixed", "固定宽度")
+                                                : L("dlg.prefs.width_mode_follow", "跟随窗口")),
+                    true, false);
+        rows += row(L("dlg.prefs.doc_width", "固定宽度（px）"),
+                    field("document_width", std::to_string(g_cfg.document_width)),
+                    false, !fixedWidth);
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.font", "字体"));
+    {
+        std::string rows;
+        rows += cbRow(check("enableEPUBFonts", g_cfg.enableEPUBFonts,
+                            L("dlg.prefs.enable_epub_fonts", "禁用书内嵌字体")), true, false);
+        rows += cbRow(check("bodyFontOverride", g_cfg.body_font_override,
+                            L("dlg.prefs.override_size", "忽略书内字号")), false, false);
+        rows += cbRow(check("bodyFontFamilyOverride", g_cfg.body_font_family_override,
+                            L("dlg.prefs.override_font", "忽略书内字体")), false, false);
+        rows += row(L("dlg.prefs.font_family", "字体族"),
+                    act("sr://pick/font", L("dlg.prefs.choose_family", "选择字体…")),
+                    false, false);
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.scroll", "滚动"));
+    {
+        std::string rows;
+        rows += cbRow(check("enableScrollAnimation", g_cfg.enableScrollAnimation,
+                            L("dlg.prefs.smooth_scroll", "平滑滚动")), true, false);
+        rows += row(L("dlg.prefs.autoscroll_speed", "自动滚屏速度（px/秒，0=关闭）"),
+                    field("autoscroll_px", std::to_string(g_cfg.autoscroll_px)), false, false);
+        html += table(rows);
+    }
 
-    // 阅读排版：字号/行距（文本输入，键盘编辑经 HtmlPanel 焦点编辑链）。
-    char lhBuf[16];
-    std::snprintf(lhBuf, sizeof(lhBuf), "%.1f", g_cfg.line_height);
-    html += "<div class=\"sec\">" + L("dlg.nav.reading", "阅读") + "</div>";
-    html += "<table class=\"srows\"><tr class=\"first\"><td class=\"slabel\">" + L("dlg.prefs.font_size", "字号");
-    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"font_size\" value=\"";
-    html += std::to_string(g_cfg.font_size) + "\"></td></tr>";
-    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.line_height", "行距");
-    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"line_height\" value=\"";
-    html += std::string(lhBuf) + "\"></td></tr>";
-    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.doc_width", "版心宽度");
-    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"document_width\" value=\"";
-    html += std::to_string(g_cfg.document_width) + "\"></td></tr>";
-    char indBuf[16];
-    std::snprintf(indBuf, sizeof(indBuf), "%.1f", g_cfg.first_line_indent_em);
-    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.indent", "首行缩进（em）");
-    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"first_line_indent\" value=\"";
-    html += std::string(indBuf) + "\"></td></tr>";
-    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.justify", "两端对齐");
-    html += "</td><td class=\"sctrl\"><input class=\"sr-cb\" type=\"checkbox\" id=\"text_align_justify\"";
-    if (g_cfg.text_align_justify) html += " checked";
-    html += "></td></tr></table>";
+    // ===== 外观：主题 / 背景图 =====
+    html += head(L("dlg.nav.appearance", "外观"), false);
+    html += sec(L("dlg.prefs.section.theme", "主题"));
+    {
+        const bool manual = (g_cfg.theme_mode == 0);
+        std::string themeOpts;
+        themeOpts += radio("theme_id", "theme_light", "0", manual && g_cfg.theme_id == 0,
+                           L("theme.light", "浅色"));
+        themeOpts += radio("theme_id", "theme_sepia", "1", manual && g_cfg.theme_id == 1,
+                           L("theme.sepia", "米黄"));
+        themeOpts += radio("theme_id", "theme_dark", "2", manual && g_cfg.theme_id == 2,
+                           L("theme.dark", "深色"));
+        themeOpts += radio("theme_id", "theme_green", "3", manual && g_cfg.theme_id == 3,
+                           L("theme.green", "护眼绿"));
+        themeOpts += radio("theme_id", "theme_contrast", "4", manual && g_cfg.theme_id == 4,
+                           L("theme.contrast", "高对比"));
+        const char* mk[3] = { "theme.mode.manual", "theme.mode.system", "theme.mode.custom" };
+        const char* md[3] = { "手动预设", "跟随系统深浅色", "自定义颜色" };
+        const int mode = std::clamp(g_cfg.theme_mode, 0, 2);
+        std::string rows;
+        rows += row(L("dlg.prefs.theme", "配色"), themeOpts, true, false);
+        rows += row(L("theme.mode", "主题模式"), cyc("themeMode", L(mk[mode], md[mode])),
+                    false, false);
+        rows += row(L("theme.custom.entry", "自定义主题"),
+                    act("sr://pick/customtheme", L("theme.custom.edit", "编辑自定义主题…")),
+                    false, false);
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.background", "背景图片"));
+    {
+        const std::string bgPath = g_cfg.bg_image_path;
+        const bool hasBg = !bgPath.empty();
+        const char* bk[3] = { "dlg.prefs.bg_mode_tile", "dlg.prefs.bg_mode_stretch",
+                              "dlg.prefs.bg_mode_center" };
+        const char* bd[3] = { "平铺", "拉伸", "居中" };
+        const int mode = std::clamp(g_cfg.bg_image_mode, 0, 2);
+        const int dim = static_cast<int>(std::clamp(g_cfg.bg_image_dim, 0.0f, 1.0f) * 100.0f + 0.5f);
+        std::string bgCtrl = hasBg ? "<span class=\"kv\">" + E(shorten(bgPath, 40)) + "</span>"
+                                   : "<span class=\"kv\">\xE2\x80\x94</span>";
+        bgCtrl += act("sr://pick/bgimage", L("dlg.browse", "浏览"));
+        if (hasBg) bgCtrl += act("sr://run/bgclear", L("dlg.prefs.bg_clear", "清除"));
+        std::string rows;
+        rows += row(L("dlg.prefs.bg_image", "图片"), bgCtrl, true, false);
+        rows += row(L("dlg.prefs.bg_mode", "填充方式"), cyc("bgMode", L(bk[mode], bd[mode])),
+                    false, !hasBg);
+        rows += row(L("dlg.prefs.bg_dim", "压暗程度（%）"),
+                    field("bg_dim", std::to_string(dim)), false, !hasBg);
+        rows += hint(L("dlg.prefs.bg_hint", "背景图铺在纸面之下，压暗可提升正文可读性。"));
+        html += table(rows);
+    }
 
-    html += "<div class=\"hint2\">" + L("dlg.prefs.html_hint",
-            "更多排版、字体与快捷键设置请进入“高级设置”。") + "</div>";
+    // ===== 界面：面板 / 状态栏项目 / 悬停预览 =====
+    html += head(L("dlg.nav.interface", "界面"), false);
+    html += sec(L("dlg.prefs.section.panel", "面板"));
+    {
+        std::string rows;
+        rows += cbRow(check("displayMenuBar", g_cfg.displayMenuBar,
+                            L("menu.view.menubar", "显示菜单栏")), true, false);
+        rows += cbRow(check("displayTOC", g_cfg.displayTOC,
+                            L("dlg.prefs.show_toc", "显示目录")), false, false);
+        rows += cbRow(check("displayStatusBar", g_cfg.displayStatusBar,
+                            L("dlg.prefs.show_statusbar", "显示状态栏")), false, false);
+        rows += cbRow(check("displayScrollBar", g_cfg.displayScrollBar,
+                            L("dlg.prefs.show_scrollbar", "显示滚动条")), false, false);
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.statusbar_items", "状态栏项目"));
+    {
+        static const char* const kItems[] = { "page", "progress", "current", "time",
+            "font_size", "line_height", "doc_width", "zoom", "encoding" };
+        std::string rows;
+        bool first = true;
+        for (const char* k : kItems) {
+            const std::string id = std::string("status_item_") + k;
+            rows += cbRow(check(id.c_str(), g_cfg.status_item_visible(k), LP(("status.item." + std::string(k)).c_str())),
+                          first, !g_cfg.displayStatusBar);
+            first = false;
+        }
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.interact", "悬停与预览"));
+    {
+        const bool hover = g_cfg.enableHoverPreview;
+        std::string rows;
+        rows += cbRow(check("enableHoverPreview", hover,
+                            L("dlg.prefs.hover_preview", "启用悬停预览")), true, false);
+        rows += cbRow(check("tooltipCtrlHover", g_cfg.tooltipCtrlHover,
+                            L("dlg.prefs.tooltip_ctrl", "悬浮提示需按住 Ctrl 键")), false, !hover);
+        rows += row(L("dlg.prefs.tooltip_delay", "提示延迟（ms）"),
+                    field("tooltip_delay", std::to_string(g_cfg.tooltip_delay_ms)), false, !hover);
+        rows += row(L("dlg.prefs.tooltip_width", "提示宽度（px）"),
+                    field("tooltip_width", std::to_string(g_cfg.tooltip_width)), false, !hover);
+        html += table(rows);
+    }
+
+    // ===== 内容与数据：渲染开关 / 存储 / 高级 =====
+    html += head(L("dlg.nav.content", "内容与数据"), false);
+    html += sec(L("dlg.prefs.section.content", "内容渲染"));
+    {
+        std::string rows;
+        rows += cbRow(check("enableCSS", g_cfg.enableCSS,
+                            L("dlg.prefs.enable_css", "启用书内 CSS")), true, false);
+        rows += cbRow(check("enableGlobalCSS", g_cfg.enableGlobalCSS,
+                            L("dlg.prefs.enable_global_css", "启用全局 CSS（数据目录 user.css）")),
+                      false, false);
+        rows += cbRow(check("enableJS", g_cfg.enableJS,
+                            L("dlg.prefs.enable_js", "启用书内脚本（沙箱）")), false, false);
+        rows += hint(L("dlg.prefs.enable_js_hint",
+                       "脚本在沙箱中执行，默认关闭；开启后随重排生效。"));
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.storage", "存储"));
+    {
+        const std::string effDir = resolve_data_dir();
+        const std::string customDir = g_cfg.data_dir;
+        std::string dirCtrl = "<span class=\"kv\">" + E(shorten(effDir, 40)) + "</span>";
+        dirCtrl += act("sr://run/opendata", L("dlg.prefs.data_dir_open", "打开数据目录"));
+        std::string setCtrl = customDir.empty()
+            ? "<span class=\"kv\">\xE2\x80\x94</span>"
+            : "<span class=\"kv\">" + E(shorten(customDir, 40)) + "</span>";
+        setCtrl += act("sr://pick/datadir", L("dlg.browse", "浏览"));
+        std::string rows;
+        rows += row(L("dlg.prefs.data_dir_cur", "当前数据位置"), dirCtrl, true, false);
+        rows += row(L("dlg.prefs.data_dir", "自定义数据位置"), setCtrl, false, false);
+        rows += hint(L("dlg.prefs.data_dir_hint_short",
+                       "切换目录后旧记录文件会自动复制；下次启动生效。"));
+        html += table(rows);
+    }
+    html += sec(L("dlg.prefs.section.advanced", "高级"));
+    {
+        std::string rows;
+        rows += row("settings.toml",
+                    act("sr://run/advanced", L("menu.settings.advanced", "用编辑器打开 settings.toml")),
+                    true, false);
+        rows += hint(L("dlg.prefs.advanced_hint",
+                       "全部键位的兜底入口；直接修改后重启生效。"));
+        html += table(rows);
+    }
+
+    // ===== 快捷键 =====
+    html += head(L("dlg.nav.keys", "快捷键"), false);
+    {
+        std::string rows;
+        bool first = true;
+        for (std::size_t i = 0; i < accel::count(); ++i) {
+            const auto& d = accel::table()[i];
+            const auto it = g_cfg.keys.find(d.key);
+            const std::string gesture = (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
+            rows += row(LP(d.labelKey), field(("key_" + std::string(d.key)).c_str(), E(gesture)),
+                        first, false);
+            first = false;
+        }
+        rows += hint(L("dlg.prefs.keys_hint",
+                       "手势格式 Ctrl+Shift+字母/F 键/方向键；留空禁用；重复手势会冲突。改动下次启动生效。"));
+        rows += row("", act("sr://run/keysreset", L("dlg.prefs.keys_reset", "恢复默认")) +
+                        act("sr://run/keyhelp", L("shortcut.help.button", "快捷键帮助…")),
+                    false, false);
+        html += sec(L("dlg.prefs.section.keys", "按键绑定"));
+        html += table(rows);
+    }
 
     html += "</div></div></body></html>";
     return html;
 }
-
 // ---- moved from wx_portable_host.cpp line 1211 ----
 std::string compose_error_html(int errorKind, const std::string& msg)
 {
@@ -1953,6 +2208,25 @@ bool dump_stats_page_png(const std::string& path_utf8, int scroll_y)
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
     if (scroll_y > 0) panel->scroll_to(scroll_y);
     return panel->core().save_png(path_utf8);
+}
+
+bool dump_settings_page_png(const std::string& path_utf8, int scroll_y)
+{
+    wxFrame frame(nullptr, wxID_ANY,
+                  wxString::FromUTF8(std::string(lang::tr("dlg.prefs.title")).c_str()),
+                  wxDefaultPosition, wxSize(700, 900));
+    auto* panel = new HtmlPanel(&frame, wxID_ANY);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(panel, 1, wxEXPAND);
+    frame.SetSizer(sizer);
+    frame.Layout();
+    panel->set_html_with_theme(compose_settings_html(), {});
+    const wxSize sz = panel->GetClientSize();
+    if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
+    if (scroll_y > 0) panel->scroll_to(scroll_y);
+    const bool ok = panel->core().save_png(path_utf8);
+    frame.Destroy();
+    return ok;
 }
 
 } // namespace ui_portable

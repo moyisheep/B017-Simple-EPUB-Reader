@@ -10,6 +10,8 @@
 #include <wx/event.h>
 #include <wx/sizer.h>
 #include <wx/timer.h>
+#include <wx/filedlg.h>
+#include <wx/dirdlg.h>
 
 #include <string>
 
@@ -81,8 +83,60 @@ void on_link(const std::string& href)
     // 否则销毁正被回调的文档会悬垂。
     if (href == "sr://prefs/close") {
         wxTheApp->CallAfter([] { do_close(); });
-    } else if (href == "sr://prefs/advanced") {
-        wxTheApp->CallAfter([] { do_close(); ui_portable::show_preferences_dialog(); });
+    } else if (href.rfind("sr://cycle/", 0) == 0) {
+        const std::string id = href.substr(11);
+        wxTheApp->CallAfter([id] {
+            const bool themeChanged = ui_portable::on_settings_cycle(id);
+            g_pending = true;
+            if (themeChanged) g_theme_changed = true;
+            schedule_apply();
+            refresh_panel();   // 枚举文案/联动置灰随值更新
+        });
+    } else if (href == "sr://pick/font") {
+        wxTheApp->CallAfter([] { ui_portable::show_font_dialog(); });
+    } else if (href == "sr://pick/customtheme") {
+        wxTheApp->CallAfter([] { ui_portable::show_custom_theme_dialog(); });
+    } else if (href == "sr://pick/bgimage") {
+        wxTheApp->CallAfter([] {
+            wxFileDialog dlg(g_win,
+                wxString::FromUTF8(std::string(lang::tr_or("dlg.prefs.bg_image", "背景图片")).c_str()),
+                wxEmptyString, wxEmptyString,
+                wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.image",
+                    "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*")).c_str()),
+                wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+            if (dlg.ShowModal() != wxID_OK) return;
+            ui_portable::on_settings_bg_image(std::string(dlg.GetPath().utf8_str()));
+            g_pending = true;
+            schedule_apply();
+            refresh_panel();
+        });
+    } else if (href == "sr://pick/datadir") {
+        wxTheApp->CallAfter([] {
+            wxDirDialog dlg(g_win,
+                wxString::FromUTF8(std::string(lang::tr_or("dlg.prefs.data_dir", "自定义数据位置")).c_str()),
+                wxEmptyString, wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+            if (dlg.ShowModal() != wxID_OK) return;
+            ui_portable::on_settings_data_dir(std::string(dlg.GetPath().utf8_str()));
+            refresh_panel();   // 成功与否都重绘：更新当前生效目录 / 回退提示
+        });
+    } else if (href == "sr://run/bgclear") {
+        wxTheApp->CallAfter([] {
+            ui_portable::on_settings_bg_image(std::string());
+            g_pending = true;
+            schedule_apply();
+            refresh_panel();
+        });
+    } else if (href == "sr://run/keysreset") {
+        wxTheApp->CallAfter([] {
+            ui_portable::on_settings_reset_keys();
+            refresh_panel();
+        });
+    } else if (href == "sr://run/keyhelp") {
+        wxTheApp->CallAfter([] { ui_portable::show_shortcut_help_dialog(); });
+    } else if (href == "sr://run/advanced") {
+        wxTheApp->CallAfter([] { ui_portable::open_advanced_settings(); });
+    } else if (href == "sr://run/opendata") {
+        wxTheApp->CallAfter([] { ui_portable::open_data_dir(); });
     }
 }
 
@@ -95,7 +149,7 @@ void open()
     wxWindow* parent = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
     const std::string title = std::string(lang::tr_or("dlg.prefs.title", "设置"));
     g_win = new wxFrame(parent, wxID_ANY, wxString::FromUTF8(title.c_str()),
-                        wxDefaultPosition, wxSize(600, 720), wxDEFAULT_FRAME_STYLE);
+                        wxDefaultPosition, wxSize(700, 780), wxDEFAULT_FRAME_STYLE);
     g_panel = new HtmlPanel(g_win, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(g_panel, 1, wxEXPAND);
@@ -111,9 +165,10 @@ void open()
         if (!checked && (id == "lang_auto" || id == "lang_zh" || id == "lang_en")) return;
         if (!wxTheApp) return;
         wxTheApp->CallAfter([id, checked] {
-            // 只有主题/语言会改变设置页自身外观（配色、选中态、文案），
-            // 其余开关由 litehtml 控件自行反映勾选态，无需重建整页（省一次解析+排版+光栅）。
-            const bool rebuild = id.rfind("theme_", 0) == 0 || id.rfind("lang_", 0) == 0;
+            // 主题/语言/联动开关会改变设置页自身外观或从属项置灰态，需重建；
+            // 其余开关由 litehtml 控件自行反映勾选态，无需重建整页。
+            const bool rebuild = id.rfind("theme_", 0) == 0 || id.rfind("lang_", 0) == 0 ||
+                id == "enableTabs" || id == "displayStatusBar" || id == "enableHoverPreview";
             bool themeChanged = false;
             if (id == "lang_auto")      cmds::execute(cmds::Cmd::LangAuto);
             else if (id == "lang_zh")   cmds::execute(cmds::Cmd::LangZh);
@@ -123,7 +178,10 @@ void open()
             // 主视图重排按防抖合并（停止操作 150ms 后一次），关闭窗口立即提交。
             if (themeChanged) { g_pending = true; g_theme_changed = true; }
             else if (id.rfind("lang_", 0) == 0 || id == "displayStatusBar" ||
-                     id == "text_align_justify") g_pending = true;
+                     id == "text_align_justify" || id == "enableEPUBFonts" ||
+                     id == "bodyFontOverride" || id == "bodyFontFamilyOverride" ||
+                     id == "enableCSS" || id == "enableGlobalCSS" || id == "enableJS")
+                g_pending = true;
             if (g_pending) schedule_apply();
             if (rebuild) refresh_panel();
         });

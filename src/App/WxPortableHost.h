@@ -68,6 +68,15 @@ bool on_settings_control_change(const std::string& id, bool on);
 bool on_settings_text_change(const std::string& id, const std::string& text);
 // 设置窗口关闭时统一应用（一次重排；themeChanged 走完整主题提交）。
 void apply_settings_pending(bool themeChanged);
+// 设置页枚举项循环（主题模式/默认布局/版心模式/背景填充）；返回主题是否已切换。
+bool on_settings_cycle(const std::string& id);
+// 设置页动作项：数据目录（含可写探测与记录文件迁移）与背景图。
+bool on_settings_data_dir(const std::string& dir8);
+void on_settings_bg_image(const std::string& path8);
+void on_settings_reset_keys();
+void open_data_dir();
+// 自定义主题编辑页（HTML；色板取色走原生对话框）。
+void show_custom_theme_dialog();
 
 // 查找条（#2 控件族随主画布迁移）：章节内文本命中，列表 + 上下跳转。
 void open_find_bar();

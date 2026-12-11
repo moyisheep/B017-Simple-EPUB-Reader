@@ -605,6 +605,7 @@ bool dump_font_page_png(const std::string& path_utf8, const std::string& query);
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG
 bool dump_stats_page_png(const std::string& path_utf8, int scroll_y);  // 冒烟取证：导出统计页 PNG
+bool dump_settings_page_png(const std::string& path_utf8, int scroll_y);  // 冒烟取证：导出设置页 PNG
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
