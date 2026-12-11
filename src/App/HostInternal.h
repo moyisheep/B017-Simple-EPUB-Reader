@@ -889,7 +889,6 @@ public:
         hover_anchor_sink_ = src.hover_anchor_sink_;
         hover_image_sink_ = src.hover_image_sink_;
         hover_leave_sink_ = src.hover_leave_sink_;
-        settings_sink_ = src.settings_sink_;
         sync_private_fonts();
     }
     // 采纳 worker 文档后补交互 sinks（字体/资源已在工作线程完成）。
@@ -900,7 +899,6 @@ public:
         hover_image_sink_ = src.hover_image_sink_;
         hover_leave_sink_ = src.hover_leave_sink_;
         host_page_ = src.host_page_;
-        settings_sink_ = src.settings_sink_;
     }
 
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
@@ -1479,13 +1477,6 @@ public:
     void set_cursor(const char* cursor) override {
         if (cursor_sink_) cursor_sink_(cursor ? std::string(cursor) : std::string());
     }
-    // 表单控件值变化（checkbox/radio/select）→ 宿主 sink（写回 g_cfg + 延迟重渲染）。
-    // 文本控件（text/number）的编辑态留待后续阶段（get_text_data/键盘/IME）。
-    void on_change(const litehtml::element::ptr&, const char* element_id,
-                   const litehtml::control_data& data) override {
-        if (settings_sink_ && element_id && *element_id)
-            settings_sink_(std::string(element_id), data);
-    }
     void set_nav_sinks(std::function<void(const std::string&, const litehtml::element::ptr&)> anchor,
                        std::function<void(const std::string&)> cursor) {
         anchor_sink_ = std::move(anchor);
@@ -1497,10 +1488,6 @@ public:
         hover_anchor_sink_ = std::move(anchor);
         hover_image_sink_ = std::move(image);
         hover_leave_sink_ = std::move(leave);
-    }
-    // 设置页表单控件值变化 sink（宿主侧写回 g_cfg 并安排重渲染）。
-    void set_settings_sink(std::function<void(const std::string&, const litehtml::control_data&)> sink) {
-        settings_sink_ = std::move(sink);
     }
     const std::string& current_base_url() const { return base_url_; }
     void transform_text(std::string&, litehtml::text_transform) override {}
@@ -1752,7 +1739,6 @@ private:
     std::function<void(const litehtml::element::ptr&)> hover_anchor_sink_;
     std::function<void(const litehtml::element::ptr&)> hover_image_sink_;
     std::function<void()> hover_leave_sink_;
-    std::function<void(const std::string&, const litehtml::control_data&)> settings_sink_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
     std::list<std::string> img_order_;   // LRU 顺序：front 最久未用
     int w_, h_;

@@ -390,18 +390,6 @@ void ensure_render_objects(int w, int h) {
             [](const litehtml::element::ptr& el) { hover_anchor_el(el, wxGetMousePosition()); },
             [](const litehtml::element::ptr& el) { hover_image_el(el, wxGetMousePosition()); },
             []() { hover_leave(); });
-        // 设置页表单控件（checkbox/radio）变更 sink：事件循环内延后处理，避免在
-        // litehtml 事件栈里同步重建文档（与 nav sink 的 CallAfter 约定一致）。
-        g_host.active->container->set_settings_sink(
-            [](const std::string& id, const litehtml::control_data& data) {
-                const bool* b = std::get_if<bool>(&data);
-                if (!b || !wxTheApp) return;
-                const bool on = *b;
-                wxTheApp->CallAfter([id, on] {
-                    const bool theme = on_settings_control_change(id, on);
-                    apply_settings_pending(theme);   // 主画布场景无“关闭窗口”时机，立即提交一次
-                });
-            });
         if (g_host.active->book) g_host.active->container->set_book(g_host.active->book);
     }
 }
@@ -2688,9 +2676,13 @@ bool on_settings_control_change(const std::string& id, bool on)
         apply_toc_visibility();          // 目录显隐是轻量即时动作
     } else if (id == "displayStatusBar") {
         g_cfg.displayStatusBar = on;
+        apply_status_visibility();      // 状态栏显隐是轻量即时动作
     } else if (id == "displayMenuBar") {
         g_cfg.displayMenuBar = on;
-        if (g_host.menubar) g_host.menubar->Show(on);
+        if (g_host.menubar) {
+            g_host.menubar->Show(on);
+            if (auto* par = g_host.menubar->GetParent()) par->Layout();
+        }
     } else if (id == "enableScrollAnimation") {
         g_cfg.enableScrollAnimation = on;   // 纯消费端开关，下次滚动即生效
     } else if (id == "enableHoverPreview") {

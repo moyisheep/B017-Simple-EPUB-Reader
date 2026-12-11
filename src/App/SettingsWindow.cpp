@@ -16,6 +16,7 @@
 #include "HtmlPanelWx.h"
 #include "Commands.h"        // 语言切换命令（重建菜单 + 文案）
 #include "Panels.h"          // compose_settings_html（轻量声明，不拉入 HostInternal）
+#include "ThemeManager.h"    // 主题变更订阅（窗口开启期间随主题刷新）
 #include "WxPortableHost.h"  // on_settings_control_change / show_preferences_dialog
 #include "../Core/Lang.h"
 
@@ -25,6 +26,7 @@ namespace {
 
 wxFrame*   g_win   = nullptr;
 HtmlPanel* g_panel = nullptr;
+int        g_theme_sub = 0;           // theme_mgr 订阅句柄（窗口开启期间有效）
 // 待应用标记：窗口开启期间只写 g_cfg，停止操作 150ms 后合并提交一次
 // （关闭窗口时立即提交），避免每次点击都全量重排造成卡顿。
 bool g_pending       = false;
@@ -48,9 +50,15 @@ void schedule_apply()
     g_apply_timer->StartOnce(150);
 }
 
+void unsubscribe_theme()
+{
+    if (g_theme_sub) { theme_mgr::unsubscribe(g_theme_sub); g_theme_sub = 0; }
+}
+
 void do_close()
 {
     if (!g_win) return;
+    unsubscribe_theme();   // 先退订，避免提交主题时回调到即将销毁的面板
     if (g_apply_timer) { g_apply_timer->Stop(); g_apply_timer = nullptr; }
     flush_pending();
     wxFrame* w = g_win;
@@ -133,7 +141,10 @@ void open()
     });
 
     g_panel->set_html_with_theme(ui_portable::compose_settings_html());
+    // 主题在窗口外切换（快捷键 / 旧对话框）时也要换肤：订阅统一变更中心。
+    g_theme_sub = theme_mgr::subscribe([] { refresh_panel(); });
     g_win->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
+        unsubscribe_theme();
         flush_pending();
         g_panel = nullptr;
         g_win = nullptr;
