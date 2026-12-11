@@ -2672,6 +2672,8 @@ bool on_settings_control_change(const std::string& id, bool on)
         g_cfg.enableScrollAnimation = on;   // 纯消费端开关，下次滚动即生效
     } else if (id == "enableHoverPreview") {
         g_cfg.enableHoverPreview = on;      // 纯消费端开关，下次悬停即生效
+    } else if (id == "text_align_justify") {
+        g_cfg.text_align_justify = on;      // 排版开关，重排后生效
     } else {
         return false;   // 未知控件忽略
     }
@@ -2708,6 +2710,11 @@ bool on_settings_text_change(const std::string& id, const std::string& text)
         if (end == text.c_str() || v < 300 || v > 2000) return false;
         if (static_cast<int>(v) == g_cfg.document_width) return false;
         g_cfg.document_width = static_cast<int>(v);
+    } else if (id == "first_line_indent") {
+        const float v = std::strtof(text.c_str(), &end);
+        if (end == text.c_str() || !(v >= 0.0f && v <= 4.0f)) return false;
+        if (v > g_cfg.first_line_indent_em - 0.001f && v < g_cfg.first_line_indent_em + 0.001f) return false;
+        g_cfg.first_line_indent_em = v;
     } else {
         return false;
     }

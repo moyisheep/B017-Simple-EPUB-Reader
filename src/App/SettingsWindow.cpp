@@ -114,7 +114,8 @@ void open()
 
             // 主视图重排按防抖合并（停止操作 150ms 后一次），关闭窗口立即提交。
             if (themeChanged) { g_pending = true; g_theme_changed = true; }
-            else if (id.rfind("lang_", 0) == 0 || id == "displayStatusBar") g_pending = true;
+            else if (id.rfind("lang_", 0) == 0 || id == "displayStatusBar" ||
+                     id == "text_align_justify") g_pending = true;
             if (g_pending) schedule_apply();
             if (rebuild) refresh_panel();
         });

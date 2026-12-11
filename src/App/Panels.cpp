@@ -556,6 +556,7 @@ std::string compose_settings_html()
 .sr-field{width:96px;height:28px;padding:0 8px;border:1px solid var(--sr-border);
 border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px;}
 .sr-field:focus{border-color:var(--sr-accent);}
+.sr-cb{width:16px;height:16px;vertical-align:middle;}
 .hint2{margin-top:30px;font-size:12px;color:var(--sr-text2);line-height:1.7;}
 )SETCSS";
     html += "</style></head><body><div class=\"sr-page\"><div class=\"settings\">";
@@ -590,7 +591,16 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
     html += std::string(lhBuf) + "\"></td></tr>";
     html += "<tr><td class=\"slabel\">" + L("dlg.prefs.doc_width", "版心宽度");
     html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"document_width\" value=\"";
-    html += std::to_string(g_cfg.document_width) + "\"></td></tr></table>";
+    html += std::to_string(g_cfg.document_width) + "\"></td></tr>";
+    char indBuf[16];
+    std::snprintf(indBuf, sizeof(indBuf), "%.1f", g_cfg.first_line_indent_em);
+    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.indent", "首行缩进（em）");
+    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"first_line_indent\" value=\"";
+    html += std::string(indBuf) + "\"></td></tr>";
+    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.justify", "两端对齐");
+    html += "</td><td class=\"sctrl\"><input class=\"sr-cb\" type=\"checkbox\" id=\"text_align_justify\"";
+    if (g_cfg.text_align_justify) html += " checked";
+    html += "></td></tr></table>";
 
     html += "<div class=\"hint2\">" + L("dlg.prefs.html_hint",
             "更多排版、字体与快捷键设置请进入“高级设置”。") + "</div>";
