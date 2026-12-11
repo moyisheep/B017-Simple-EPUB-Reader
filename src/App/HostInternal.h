@@ -376,9 +376,6 @@ struct TabState {
     bool homeActive = false;
     std::string lastError;
     int lastErrorKind = 0;
-    // 设置页（HTML 覆盖合成页）显示标志 + 表单变更待重渲染标志
-    bool showSettings = false;
-    bool settingsDirty = false;
 
     // E1 阅读体验（per-book）
     reading::AutoScrollController autoScroll;

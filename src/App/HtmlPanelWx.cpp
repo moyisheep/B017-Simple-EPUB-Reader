@@ -74,6 +74,11 @@ void HtmlPanel::on_link_click(LinkClickHandler handler)
     core_->set_link_click_handler(std::move(handler));
 }
 
+void HtmlPanel::set_form_change_handler(std::function<void(const std::string&, bool)> handler)
+{
+    core_->set_form_change_handler(std::move(handler));
+}
+
 void HtmlPanel::on_paint(wxPaintEvent&)
 {
     wxPaintDC dc(this);

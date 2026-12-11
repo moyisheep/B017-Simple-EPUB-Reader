@@ -43,6 +43,8 @@ public:
     void refresh_theme();
     // 链接点击回调（容器 on_anchor_click → 此处转发）。
     void on_link_click(LinkClickHandler handler);
+    // 表单控件（checkbox/radio）值变化回调。
+    void set_form_change_handler(std::function<void(const std::string&, bool)> handler);
 
     htmlpanel::HtmlDocumentView& core() { return *core_; }
 

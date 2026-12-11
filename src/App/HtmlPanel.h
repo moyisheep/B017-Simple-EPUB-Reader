@@ -71,6 +71,9 @@ using ImageProvider = std::function<DecodedImage(const std::string& url)>;
 class HtmlDocumentView final {
 public:
     using LinkClickHandler = std::function<void(const std::string& href)>;
+    // 表单控件（checkbox/radio）值变化回调：id 为元素 id，checked 为选中态。
+    // 文本控件编辑态（text/number）不在此列（后续阶段）。
+    using FormChangeHandler = std::function<void(const std::string& id, bool checked)>;
 
     explicit HtmlDocumentView(int width_px, int height_px);
     ~HtmlDocumentView();
@@ -111,6 +114,7 @@ public:
     // 鼠标移出：清除 :hover 伪类。返回 true 表示样式发生变化（同上）。
     bool mouse_leave();
     void set_link_click_handler(LinkClickHandler handler);
+    void set_form_change_handler(FormChangeHandler handler);
     void set_image_provider(ImageProvider provider);
 
     // 滚动（视口像素）；内部 clamp 到 [0, content_height()-viewport_height()]。

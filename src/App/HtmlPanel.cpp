@@ -81,10 +81,11 @@ public:
                        int w, int h,
                        const ImageProvider* provider,
                        const HtmlDocumentView::LinkClickHandler* link,
+                       const HtmlDocumentView::FormChangeHandler* form,
                        std::string* last_href,
                        std::string language, std::string culture)
         : metrics_(metrics), target_(target), w_(w), h_(h),
-          provider_(provider), link_(link), last_href_(last_href),
+          provider_(provider), link_(link), form_(form), last_href_(last_href),
           language_(std::move(language)), culture_(std::move(culture)) {}
 
     void set_viewport(int w, int h) { w_ = w; h_ = h; }
@@ -212,6 +213,12 @@ public:
         if (last_href_) *last_href_ = url;
         if (link_ && *link_) (*link_)(url);
     }
+    // 表单控件（checkbox/radio）值变化 → 宿主回调（bool 载荷；文本控件暂不处理）。
+    void on_change(const litehtml::element::ptr&, const char* element_id,
+                   const litehtml::control_data& data) override {
+        if (!form_ || !*form_ || !element_id || !*element_id) return;
+        if (const bool* b = std::get_if<bool>(&data)) (*form_)(std::string(element_id), *b);
+    }
     void set_cursor(const char*) override {}
     void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
 
@@ -251,6 +258,7 @@ private:
     int w_, h_;
     const ImageProvider* provider_;
     const HtmlDocumentView::LinkClickHandler* link_;
+    const HtmlDocumentView::FormChangeHandler* form_;
     std::string* last_href_;
     std::string language_, culture_;
     std::unordered_map<std::string, CacheEntry> image_cache_;
@@ -271,6 +279,7 @@ struct HtmlDocumentView::Impl {
     int scroll_y = 0;
     ImageProvider image_provider;
     LinkClickHandler link_handler;
+    FormChangeHandler form_handler;
 };
 
 std::string hex8_rgba(std::uint8_t a, std::uint8_t r, std::uint8_t g, std::uint8_t b)
@@ -332,7 +341,7 @@ HtmlDocumentView::HtmlDocumentView(int width_px, int height_px)
     impl_->target = render::create_skia_target(impl_->w, impl_->h);
     impl_->container = std::make_unique<HtmlPanelContainer>(
         impl_->metrics.get(), impl_->target.get(), impl_->w, impl_->h,
-        &impl_->image_provider, &impl_->link_handler, &last_href_,
+        &impl_->image_provider, &impl_->link_handler, &impl_->form_handler, &last_href_,
         std::string("zh"), std::string("CN"));
 }
 
@@ -451,6 +460,11 @@ bool HtmlDocumentView::render_frame()
 void HtmlDocumentView::set_link_click_handler(LinkClickHandler handler)
 {
     impl_->link_handler = std::move(handler);
+}
+
+void HtmlDocumentView::set_form_change_handler(FormChangeHandler handler)
+{
+    impl_->form_handler = std::move(handler);
 }
 
 void HtmlDocumentView::set_image_provider(ImageProvider provider)

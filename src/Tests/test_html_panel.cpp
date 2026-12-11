@@ -174,6 +174,45 @@ static void test_link_hit()
                 g_fail == fail_before ? "OK" : "FAIL", view.scroll_y(), view.max_scroll_y());
 }
 
+// 表单控件回调：checkbox/radio 点击 → container::on_change → FormChangeHandler。
+// 无头核心只回传 bool 载荷（文本编辑态留到后续阶段），id 必须原样透出，
+// 设置窗口据此写回 g_cfg。
+static void test_form_checkbox_change()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(640, 480);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;}"
+        "input{width:16px;height:16px;}"
+        "</style></head><body>"
+        "<input type=\"checkbox\" id=\"displayTOC\">"
+        "</body></html>";
+    CHECK(view.set_html(html));
+
+    std::string hit_id;
+    bool hit_checked = false;
+    int calls = 0;
+    view.set_form_change_handler([&](const std::string& id, bool checked) {
+        hit_id = id;
+        hit_checked = checked;
+        ++calls;
+    });
+
+    view.hit_test(8, 8);                    // 勾选框内 → 勾上
+    CHECK(calls == 1);
+    CHECK(hit_id == "displayTOC");
+    CHECK(hit_checked);
+    view.hit_test(8, 8);                    // 再点一次 → 取消勾选
+    CHECK(calls == 2);
+    CHECK(!hit_checked);
+    view.hit_test(600, 400);                // 控件外点击不触发
+    CHECK(calls == 2);
+
+    std::printf("[FORM_CHANGE] %s\n", g_fail == fail_before ? "OK" : "FAIL");
+}
+
 // :hover 伪类：litehtml 切换伪类后必须真的重绘出悬停态。
 // 回归口径——此前展示页既无 MOTION 派发，样式变化本身也不回吐重绘区，
 // 结果悬停底色改了却看不见（表现为"hover 有时不起作用"）。
@@ -351,6 +390,7 @@ int main()
     test_set_html_renders();
     test_theme_variables_change_pixels();
     test_link_hit();
+    test_form_checkbox_change();
     test_hover_pseudo_class();
     test_about_page();
     test_book_info_page();

@@ -34,6 +34,7 @@ if(SIMPLEADER_BUILD_WX)
         src/Core/SystemAppearance.cpp
         src/App/AppSettings.cpp
         src/App/AppTheme.cpp
+        src/App/SettingsWindow.cpp
         src/App/ThemeManager.cpp
         src/Book/StatsCsv.cpp
         src/Book/StatsMarkdown.cpp
