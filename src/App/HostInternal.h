@@ -603,6 +603,8 @@ std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提�
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
 void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）
 void show_book_info_page();   // 书籍特性页（菜单 IDM_PORT_BOOKINFO；无书时显示空态）
+void show_shortcut_help_dialog();  // 快捷键帮助展示页（HTML；菜单/偏好页入口）
+bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();

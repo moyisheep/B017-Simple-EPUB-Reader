@@ -7,7 +7,7 @@
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
 #include "../Core/SystemAppearance.h" // F7：跟随系统深浅色只读探测
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
-#include "../App/ShortcutHelp.h"  // F15：快捷键帮助汇总模型
+#include "../App/AccelDefs.h"     // F4：快捷键默认表 / 编辑与冲突检测
 #include "../App/FileAssoc.h"     // F12：文件关联脚本生成（只读查询）
 #include "../App/MruStore.h"      // F12：MRU 规则（导入后可登记）
 
@@ -173,63 +173,8 @@ void show_custom_theme_dialog()
     }
 }
 
-// F15：快捷键帮助对话框（汇总 accel_defs 默认表 + g_cfg.keys 用户覆盖）。
-void show_shortcut_help_dialog()
-{
-    const theme::ThemeTokens& tt = theme::current();
-    wxDialog dlg(parent_frame(), wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.title", "快捷键帮助")).c_str()),
-        wxDefaultPosition, wxSize(580, 460));
-    dlg.SetBackgroundColour(rgba8(tt.window_bg));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-    auto* list = new wxListCtrl(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                                wxLC_REPORT | wxLC_SINGLE_SEL | wxLC_HRULES);
-    list->SetBackgroundColour(rgba8(tt.window_bg));
-    list->SetForegroundColour(rgba8(tt.text_primary));
-    list->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.col.action", "功能")).c_str()),
-                       wxLIST_FORMAT_LEFT, 270);
-    list->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.col.key", "快捷键")).c_str()),
-                       wxLIST_FORMAT_LEFT, 150);
-    list->AppendColumn(wxString::FromUTF8(std::string(lang::tr_or("shortcut.help.col.source", "来源")).c_str()),
-                       wxLIST_FORMAT_LEFT, 90);
+// F15：快捷键帮助——实现已迁至 Panels.cpp 的 HTML 展示页（show_shortcut_help_dialog）。
 
-    std::vector<shortcut_help::Entry> entries;
-    entries.reserve(accel::count());
-    for (std::size_t i = 0; i < accel::count(); ++i) {
-        const auto& d = accel::table()[i];
-        entries.push_back({d.key, d.def, d.labelKey});
-    }
-    const std::vector<shortcut_help::Row> rows = shortcut_help::build(entries, g_cfg.keys);
-    long row = 0;
-    for (const auto& r : rows) {
-        const std::string action = lang::tr(r.labelKey.c_str());
-        std::string key;
-        std::string source;
-        if (r.disabled) {
-            key = std::string(lang::tr_or("shortcut.help.disabled", "已禁用"));
-            source = std::string(lang::tr_or("shortcut.help.custom", "自定义"));
-        } else if (r.gesture.empty()) {
-            key = "\xE2\x80\x94";   // UTF-8 em dash（避免窄字符串从 wchar_t 赋值）
-            source = r.customized ? std::string(lang::tr_or("shortcut.help.custom", "自定义"))
-                                  : std::string(lang::tr_or("shortcut.help.none", "无"));
-        } else {
-            key = r.gesture;
-            source = r.customized ? std::string(lang::tr_or("shortcut.help.custom", "自定义"))
-                                  : std::string(lang::tr_or("shortcut.help.default", "默认"));
-        }
-        list->InsertItem(row, wxString::FromUTF8(action));
-        list->SetItem(row, 1, wxString::FromUTF8(key));
-        list->SetItem(row, 2, wxString::FromUTF8(source));
-        ++row;
-    }
-    root->Add(list, 1, wxALL | wxEXPAND, 10);
-    auto* btns = dlg.CreateButtonSizer(wxOK);
-    root->Add(btns, 0, wxALL | wxEXPAND, 10);
-    localize_stock_buttons(&dlg);
-    dlg.SetSizer(root);
-    dlg.Fit();
-    dlg.ShowModal();
-}
 
 // F12：文件关联对话框——应用内仅只读查询 + 生成 HKCU 脚本；实际写注册表由用户执行。
 void show_file_assoc_dialog()

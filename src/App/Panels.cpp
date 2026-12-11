@@ -5,6 +5,8 @@
 #include "BookInfoPage.h"             // HtmlWindow 展示页：书籍特性页 HTML 模板（header-only）
 #include "HtmlPanelWx.h"              // HtmlWindow 展示页：wxPanel 外壳
 #include "UiCss.h"                   // 共享 UI 样式片段（首页直接注入）
+#include "AccelDefs.h"               // 快捷键帮助：默认手势表
+#include "ShortcutHelp.h"            // 快捷键帮助：汇总行模型
 #include <initializer_list>
 
 namespace ui_portable {
@@ -1436,6 +1438,106 @@ void show_book_info_page()
     panel->refresh_theme();
     g_displayDlg->Show();
     g_displayDlg->Raise();
+}
+
+// ============================================================
+// F15：快捷键帮助展示页（与关于/书籍特性共用 modeless 对话框）。
+// 数据仍来自 accel 默认表 + g_cfg.keys 覆盖；本页只做渲染，不做编辑。
+// ============================================================
+namespace {
+
+std::string shortcut_help_html()
+{
+    auto tr_or_esc = [](const char* key, const char* fallback) {
+        return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
+    };
+    std::vector<shortcut_help::Entry> entries;
+    entries.reserve(accel::count());
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const accel::Def& d = accel::table()[i];
+        entries.push_back({ d.key, d.def, d.labelKey });
+    }
+    const std::vector<shortcut_help::Row> rows = shortcut_help::build(entries, g_cfg.keys);
+
+    std::string body;
+    body.reserve(rows.size() * 160);
+    for (const auto& r : rows) {
+        const std::string action = htmlpanel::escape_html(std::string(lang::tr(r.labelKey.c_str())));
+        std::string key;
+        std::string source;
+        if (r.disabled) {
+            key = "<span class=\"off\">" + tr_or_esc("shortcut.help.disabled", "已禁用") + "</span>";
+            source = tr_or_esc("shortcut.help.custom", "自定义");
+        } else if (r.gesture.empty()) {
+            key = "<span class=\"off\">\xE2\x80\x94</span>";
+            source = r.customized ? tr_or_esc("shortcut.help.custom", "自定义")
+                                  : tr_or_esc("shortcut.help.none", "无");
+        } else {
+            key = "<kbd>" + htmlpanel::escape_html(r.gesture) + "</kbd>";
+            source = r.customized ? tr_or_esc("shortcut.help.custom", "自定义")
+                                  : tr_or_esc("shortcut.help.default", "默认");
+        }
+        body += "<tr><td>" + action + "</td><td class=\"k-key\">" + key
+              + "</td><td class=\"k-src\">" + source + "</td></tr>";
+    }
+
+    const std::string count_text = std::to_string(rows.size());
+    const std::string html =
+        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
+        "<head><meta charset=\"utf-8\"><style>"
+        "body{margin:0;}"
+        ".doc-wrap{max-width:760px;margin:0 auto;padding:36px 24px 56px;}"
+        ".keys-hint{font-size:13px;color:var(--sr-text2);margin:6px 0 20px;}"
+        "table.keys{width:100%;border-collapse:collapse;font-size:14px;color:var(--sr-text);}"
+        "table.keys th{font-size:12px;font-weight:600;color:var(--sr-text2);text-align:left;"
+        "padding:8px 12px;border-bottom:1px solid var(--sr-border);}"
+        "table.keys td{padding:10px 12px;border-bottom:1px solid var(--sr-border);}"
+        "table.keys tbody tr:hover td{background:var(--sr-hover);}"
+        ".k-key{white-space:nowrap;}"
+        "kbd{display:inline-block;padding:2px 8px;border:1px solid var(--sr-border);"
+        "border-radius:6px;background:var(--sr-inset);font-family:inherit;font-size:13px;}"
+        ".k-src{width:90px;color:var(--sr-text2);font-size:13px;}"
+        ".off{color:var(--sr-text2);}"
+        "</style></head><body><div class=\"doc-wrap\">"
+        "<div class=\"sr-h1\">" + tr_or_esc("shortcut.help.title", "快捷键帮助") + "</div>"
+        "<div class=\"keys-hint\">"
+        + htmlpanel::escape_html(count_text) + " "
+        + tr_or_esc("shortcut.help.unit", "项") + " · "
+        + tr_or_esc("shortcut.help.hint", "可在 设置 → 快捷键 中修改")
+        + "</div>"
+        "<table class=\"keys\"><thead><tr>"
+        "<th>" + tr_or_esc("shortcut.help.col.action", "功能") + "</th>"
+        "<th>" + tr_or_esc("shortcut.help.col.key", "快捷键") + "</th>"
+        "<th class=\"k-src\">" + tr_or_esc("shortcut.help.col.source", "来源") + "</th>"
+        "</tr></thead><tbody>" + body + "</tbody></table>"
+        "</div></body></html>";
+    return html;
+}
+
+} // namespace
+
+void show_shortcut_help_dialog()
+{
+    HtmlPanel* panel = ensure_display_dialog(
+        std::string(lang::tr_or("shortcut.help.title", "快捷键帮助")));
+    if (!panel) return;
+    panel->set_html_with_theme(shortcut_help_html(), kDisplayCss);
+    panel->on_link_click(nullptr);   // 本页无 sr:// 链接
+    g_displayDlg->Show();
+    g_displayDlg->Raise();
+}
+
+// 取证钩子：按面板视口渲染快捷键帮助页并导出 PNG（冒烟/测试用，不弹窗）。
+bool dump_shortcut_help_png(const std::string& path_utf8)
+{
+    HtmlPanel* panel = ensure_display_dialog(
+        std::string(lang::tr_or("shortcut.help.title", "快捷键帮助")));
+    if (!panel) return false;
+    panel->set_html_with_theme(shortcut_help_html(), kDisplayCss);
+    g_displayDlg->Layout();
+    const wxSize sz = panel->GetClientSize();
+    if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
+    return panel->core().save_png(path_utf8);
 }
 
 } // namespace ui_portable

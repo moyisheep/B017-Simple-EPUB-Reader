@@ -107,6 +107,16 @@ void poll_test_hooks()
         }
     }
     {
+        // C 阶段冒烟：快捷键帮助展示页导出 PNG（文件内容为输出路径）。
+        if (std::filesystem::exists(dir + "sr_test_keyhelp.txt")) {
+            std::string out;
+            { std::ifstream f(dir + "sr_test_keyhelp.txt"); std::getline(f, out); }
+            while (!out.empty() && (out.back() == '\r' || out.back() == '\n')) out.pop_back();
+            std::filesystem::remove(dir + "sr_test_keyhelp.txt", hookEc);
+            if (!out.empty()) dump_shortcut_help_png(out);
+        }
+    }
+    {
         // v2 冒烟钩子：查找条 / 图片窗（独立 SR_SETTINGS_DIR 隔离）。
         // 文件首行可选为查询词：预填并立即执行，便于无头/采帧验证浮层命中列表。
         if (std::filesystem::exists(dir + "sr_test_find.txt")) {
