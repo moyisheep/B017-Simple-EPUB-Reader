@@ -347,8 +347,9 @@ static struct { int calls = 0; long long totalUs = 0; long long maxUs = 0; } gZo
 // 供 render_current_chapter 排版出口调用。
 static void paged_prefetch_neighbors();
 
-// 设置页表单控件变更处理（写回 g_cfg + 延迟重渲染）；定义见文件后部。
-void on_settings_control_change(const std::string& id, bool on);
+// 设置页表单控件变更处理（写回 g_cfg；重排由调用方统一提交）；定义见文件后部。
+bool on_settings_control_change(const std::string& id, bool on);
+void apply_settings_pending(bool themeChanged);
 
 // 渲染对象惰性创建：UI 首章 worker 路径也需 target/container 才能建上下文。
 void ensure_render_objects(int w, int h) {
@@ -395,7 +396,10 @@ void ensure_render_objects(int w, int h) {
                 const bool* b = std::get_if<bool>(&data);
                 if (!b || !wxTheApp) return;
                 const bool on = *b;
-                wxTheApp->CallAfter([id, on] { on_settings_control_change(id, on); });
+                wxTheApp->CallAfter([id, on] {
+                    const bool theme = on_settings_control_change(id, on);
+                    apply_settings_pending(theme);   // 主画布场景无“关闭窗口”时机，立即提交一次
+                });
             });
         if (g_host.active->book) g_host.active->container->set_book(g_host.active->book);
     }
@@ -2631,14 +2635,17 @@ void commit_theme_change()
     apply_theme_and_relayout();                       // 宿主全量重绘（含基帧失效/预排版作废）
 }
 
-// 设置页表单控件变更：写回 g_cfg 并安排重渲染（经 CallAfter 在事件循环内执行，安全）。
-void on_settings_control_change(const std::string& id, bool on)
+// 设置页表单控件变更：仅写回 g_cfg + 轻量即时动作，不在此处重排主视图。
+// 重排统一由设置窗口关闭时 apply_settings_pending() 执行一次——若每次点击都
+// 全量重排（重建排版/预排版），连续调整会明显卡顿。
+// 返回 true 表示主题已切换（关闭时需走 commit_theme_change）。
+bool on_settings_control_change(const std::string& id, bool on)
 {
-    bool themeApplied = false;
+    bool themeChanged = false;
 
     if (id == "theme_light" || id == "theme_sepia" || id == "theme_dark" ||
         id == "theme_green" || id == "theme_contrast") {
-        if (!on) return;   // 同组 radio 仅选中项回调 on；取消事件忽略
+        if (!on) return false;   // 同组 radio 仅选中项回调 on；取消事件忽略
         int preset = theme::LIGHT;
         if (id == "theme_sepia") preset = theme::SEPIA;
         else if (id == "theme_dark") preset = theme::DARK;
@@ -2646,50 +2653,57 @@ void on_settings_control_change(const std::string& id, bool on)
         else if (id == "theme_contrast") preset = theme::CONTRAST;
         g_cfg.theme_mode = 0;
         app_theme::apply_preset(preset);
-        themeApplied = true;
+        themeChanged = true;
     } else if (id == "lang_auto" || id == "lang_zh" || id == "lang_en") {
-        if (!on) return;
+        if (!on) return false;
         g_cfg.ui_lang = (id == "lang_zh") ? 1 : (id == "lang_en") ? 2 : 0;
         lang::set_preferred(g_cfg.ui_lang == 1 ? lang::kZhCN
                             : (g_cfg.ui_lang == 2 ? lang::kEnUS : ""));
         lang::reload();
     } else if (id == "displayTOC") {
         g_cfg.displayTOC = on;
-        apply_toc_visibility();
+        apply_toc_visibility();          // 目录显隐是轻量即时动作
     } else if (id == "displayStatusBar") {
         g_cfg.displayStatusBar = on;
     } else if (id == "displayMenuBar") {
         g_cfg.displayMenuBar = on;
         if (g_host.menubar) g_host.menubar->Show(on);
     } else {
-        return;   // 未知控件忽略
+        return false;   // 未知控件忽略
     }
 
     g_cfg.save_global();
-    if (themeApplied) commit_theme_change();   // 换主题：同步壳层外观 + 全量重绘
-    else render_current_chapter();             // 其它设置：重渲染当前页反映新状态
+    return themeChanged;
 }
 
-// 设置页文本项变更（字号/行距）：解析并应用到当前阅读排版。
-// 输入过程中的中间态（"1."、"2" 等越界/非法值）直接忽略，避免逐键抖动重排。
-void on_settings_text_change(const std::string& id, const std::string& text)
+// 设置窗口关闭时统一应用：主题走完整提交（壳层外观 + 全量重排），
+// 其它项只重排一次当前页。
+void apply_settings_pending(bool themeChanged)
+{
+    if (themeChanged) commit_theme_change();
+    else render_current_chapter();
+}
+
+// 设置页文本项变更（字号/行距）：解析并写回 g_cfg，不立即重排。
+// 输入过程中的中间态（"1."、"2" 等越界/非法值）直接忽略；返回 true 表示值已变化。
+bool on_settings_text_change(const std::string& id, const std::string& text)
 {
     char* end = nullptr;
     if (id == "font_size") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 8 || v > 72) return;
-        if (static_cast<int>(v) == g_cfg.font_size) return;
+        if (end == text.c_str() || v < 8 || v > 72) return false;
+        if (static_cast<int>(v) == g_cfg.font_size) return false;
         g_cfg.font_size = static_cast<int>(v);
     } else if (id == "line_height") {
         const float v = std::strtof(text.c_str(), &end);
-        if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return;
-        if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return;
+        if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return false;
+        if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return false;
         g_cfg.line_height = v;
     } else {
-        return;
+        return false;
     }
     g_cfg.save_global();
-    render_current_chapter();
+    return true;
 }
 
 // ---- moved from wx_portable_host.cpp line 4596 ----

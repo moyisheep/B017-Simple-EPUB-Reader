@@ -87,6 +87,9 @@ public:
     bool set_html(const std::string& html_utf8, const std::string& base_css = {});
     // 主题变量变化：用当前 HTML/CSS 重建文档并重绘（不要求重新 set_html）。
     bool set_theme_variables(const ThemeVars& v);
+    // 仅记录主题变量（不重建文档）；下次 set_html 时生效。
+    // 用于「新页面 + 新主题」一次重建，避免先换主题再换页面的两次全量重建。
+    void set_theme_vars(const ThemeVars& v);
     // 视口尺寸变化：更新容器 viewport/media，重排 + 重绘。
     bool set_viewport(int width_px, int height_px);
 

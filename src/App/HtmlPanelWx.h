@@ -38,6 +38,8 @@ public:
 
     // 设置展示页 HTML（UTF-8）。base_css 为主题变量之后的附加样式。
     void set_html(const std::string& html_utf8, const std::string& base_css = {});
+    // 用当前主题 + 新 HTML 一次性重建（避免 refresh_theme + set_html 的两次全量重建）。
+    void set_html_with_theme(const std::string& html_utf8, const std::string& base_css = {});
     // 注入主题变量并重绘（主题切换时由宿主调用）。
     void set_theme_variables(const htmlpanel::ThemeVars& vars);
     // 从 theme::current() 重新生成变量并重绘。

@@ -20,7 +20,7 @@
 
 HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
                      const wxPoint& pos, const wxSize& size)
-    : wxPanel(parent, id, pos, size, wxTAB_TRAVERSAL | wxNO_BORDER)
+    : wxPanel(parent, id, pos, size, wxTAB_TRAVERSAL | wxNO_BORDER | wxWANTS_CHARS)
 {
     core_ = std::make_unique<htmlpanel::HtmlDocumentView>(1, 1);
     vscroll_ = new wxScrollBar(this, wxID_ANY, wxDefaultPosition,
@@ -53,13 +53,21 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
 
 void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_css)
 {
-    core_->set_html(html_utf8, base_css);
-    core_->set_scroll_y(0);
     scroll_y_ = 0;
+    // 先同步视口再排版：首帧（核心无文档）只记录尺寸，不产生一次废弃重排；
+    // 尺寸未变时 set_viewport 直接返回，等价于零成本。
     sync_viewport();
+    core_->set_scroll_y(0);
+    core_->set_html(html_utf8, base_css);
     sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
+}
+
+void HtmlPanel::set_html_with_theme(const std::string& html_utf8, const std::string& base_css)
+{
+    core_->set_theme_vars(theme_vars_from_current());
+    set_html(html_utf8, base_css);
 }
 
 void HtmlPanel::set_theme_variables(const htmlpanel::ThemeVars& vars)

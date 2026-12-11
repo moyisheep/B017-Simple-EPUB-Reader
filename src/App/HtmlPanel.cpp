@@ -391,6 +391,11 @@ bool HtmlDocumentView::set_html(const std::string& html_utf8, const std::string&
     return set_theme_variables(vars_);
 }
 
+void HtmlDocumentView::set_theme_vars(const ThemeVars& v)
+{
+    vars_ = v;
+}
+
 bool HtmlDocumentView::set_theme_variables(const ThemeVars& v)
 {
     vars_ = v;

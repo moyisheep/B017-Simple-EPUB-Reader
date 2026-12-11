@@ -62,10 +62,12 @@ void show_homepage();
 // 设置页（独立窗口，HtmlPanel 渲染 HTML）打开/关闭（sr://prefs、sr://prefs/close）。
 void show_settings();
 void close_settings();
-// 设置项变更（写回 g_cfg + 应用主题/显示项；语言由调用方经命令处理）。
-void on_settings_control_change(const std::string& id, bool on);
-// 设置页文本项变更（字号/行距）：解析后应用；非法/越界值忽略。
-void on_settings_text_change(const std::string& id, const std::string& text);
+// 设置项变更（只写回 g_cfg + 轻量即时动作，不重排主视图；返回 true 表示主题已切）。
+bool on_settings_control_change(const std::string& id, bool on);
+// 设置页文本项变更（字号/行距）：解析后写回；返回 true 表示值已变化。
+bool on_settings_text_change(const std::string& id, const std::string& text);
+// 设置窗口关闭时统一应用（一次重排；themeChanged 走完整主题提交）。
+void apply_settings_pending(bool themeChanged);
 
 // 查找条（#2 控件族随主画布迁移）：章节内文本命中，列表 + 上下跳转。
 void open_find_bar();
