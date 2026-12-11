@@ -18,6 +18,7 @@ add_executable(test_html_panel
     src/App/HtmlPanel.cpp
     src/App/UiCss.cpp
     src/App/AboutPage.cpp
+    src/App/UiPages.cpp
     src/Core/Lang.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
@@ -32,6 +33,10 @@ target_include_directories(test_html_panel PRIVATE
 )
 target_compile_definitions(test_html_panel PRIVATE SR_RENDER_BACKEND_SKIA=1)
 target_link_libraries(test_html_panel PRIVATE core unofficial::skia::skia platform)
+# 关于页模板为运行时资源（<exe>/ui/pages/*.html），测试同样按部署形态放置。
+add_custom_command(TARGET test_html_panel POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/ui $<TARGET_FILE_DIR:test_html_panel>/ui)
 target_compile_features(test_html_panel PRIVATE cxx_std_17)
 add_test(NAME html_panel COMMAND test_html_panel)
 
@@ -100,6 +105,18 @@ target_include_directories(test_ui_css PRIVATE
 target_link_libraries(test_ui_css PRIVATE platform)
 target_compile_features(test_ui_css PRIVATE cxx_std_17)
 add_test(NAME ui_css COMMAND test_ui_css)
+
+# 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
+add_executable(test_ui_pages
+    src/Tests/test_ui_pages.cpp
+    src/App/UiPages.cpp
+)
+target_include_directories(test_ui_pages PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_link_libraries(test_ui_pages PRIVATE platform)
+target_compile_features(test_ui_pages PRIVATE cxx_std_17)
+add_test(NAME ui_pages COMMAND test_ui_pages)
 
 # UI 重设计批 5：状态栏字段自适应裁剪（纯标准库头文件，零 wx）。
 add_executable(test_status_fields

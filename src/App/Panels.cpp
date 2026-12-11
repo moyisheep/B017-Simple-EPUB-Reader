@@ -5,6 +5,7 @@
 #include "BookInfoPage.h"             // HtmlWindow 展示页：书籍特性页 HTML 模板（header-only）
 #include "HtmlPanelWx.h"              // HtmlWindow 展示页：wxPanel 外壳
 #include "UiCss.h"                   // 共享 UI 样式片段（首页直接注入）
+#include "UiPages.h"                // 运行时页面模板（方案 1b）
 #include "AccelDefs.h"               // 快捷键帮助：默认手势表
 #include "ShortcutHelp.h"            // 快捷键帮助：汇总行模型
 #include "../Book/ChapterStats.h"    // 统计页：当前书章节时长聚合
@@ -568,46 +569,34 @@ std::string compose_settings_html(int page)
     };
     auto sec = [](const std::string& t) { return "<div class=\"sec\">" + t + "</div>"; };
 
-    std::string html;
-    html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
-    html += themeVars;
-    html += uiCss;
-    html += ui_css::page("settings");
-    html += "</style></head><body><div class=\"sr-page\">";
-
-    html += "<table class=\"set-top\"><tr><td><div class=\"title\">";
-    html += L("dlg.prefs.title", "设置");
-    html += "</div></td><td class=\"back\"><a href=\"sr://prefs/close\">";
-    html += L("dlg.prefs.close", "完成");
-    html += "</a></td></tr></table>";
-
-    // 左侧章节导航（复刻原自绘 SideNav：36px 行高 / 选中强调条 / 悬停底色）。
-    html += "<table class=\"set-layout\"><tr><td class=\"set-nav\">";
+    // 外壳（head/标题/导航/滚动列）在 <exe>/ui/pages/settings.html；
+    // 本函数只生成左侧导航与内容列 HTML。
+    std::string nav;
     {
         const char* navKeys[6] = { "dlg.nav.general", "dlg.nav.reading", "dlg.nav.appearance",
                                    "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
         const char* navDefs[6] = { "常规", "阅读", "外观", "界面", "内容与数据", "快捷键" };
         for (int i = 0; i < 6; ++i) {
-            html += "<a class=\"nav-i";
-            if (i == pg) html += " nav-on";
-            html += "\" href=\"sr://page/" + std::to_string(i) + "\">" +
-                    L(navKeys[i], navDefs[i]) + "</a>";
+            nav += "<a class=\"nav-i";
+            if (i == pg) nav += " nav-on";
+            nav += "\" href=\"sr://page/" + std::to_string(i) + "\">" +
+                   L(navKeys[i], navDefs[i]) + "</a>";
         }
     }
-    html += "</td><td class=\"set-main\"><div class=\"set-scroll\"><div class=\"settings\">";
+    std::string content;
 
     // ===== 常规：多标签页 / 启动与会话 / 新书默认 =====
     if (pg == 0) {
-    html += sec(L("dlg.prefs.section.tabs", "多标签页"));
+    content += sec(L("dlg.prefs.section.tabs", "多标签页"));
     {
         std::string rows;
         rows += cbRow(check("enableTabs", g_cfg.enable_tabs,
                             L("dlg.prefs.enable_tabs", "启用多标签页")), true, false);
         rows += hint(L("dlg.prefs.enable_tabs_hint",
                        "关闭时开新书替换当前书，标签栏隐藏，启动不恢复上次标签。"));
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.session", "启动与会话"));
+    content += sec(L("dlg.prefs.section.session", "启动与会话"));
     {
         std::string rows;
         rows += cbRow(check("rememberLastFile", g_cfg.remember_last_file,
@@ -617,9 +606,9 @@ std::string compose_settings_html(int page)
                       !g_cfg.enable_tabs);
         rows += row(L("dlg.prefs.mru_max", "最近书目上限"),
                     field("mru_max", std::to_string(g_cfg.mru_max)), false, false);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.default_reading", "新书默认阅读"));
+    content += sec(L("dlg.prefs.section.default_reading", "新书默认阅读"));
     {
         const char* lk[4] = { "menu.reading.layout_single", "menu.reading.layout_facing",
                               "menu.reading.layout_book", "menu.reading.layout_comic" };
@@ -632,13 +621,13 @@ std::string compose_settings_html(int page)
                             L("dlg.prefs.default_continuous", "默认连续显示")), false, false);
         rows += hint(L("dlg.prefs.default_reading_hint",
                        "仅作新书初始值来源，不覆盖当前阅读中的布局选择。"));
-        html += table(rows);
+        content += table(rows);
     }
     }
 
     // ===== 阅读：文字 / 页面 / 字体 / 滚动 / 悬停预览 =====
     if (pg == 1) {
-    html += sec(L("dlg.prefs.section.type_size", "文字与段落"));
+    content += sec(L("dlg.prefs.section.type_size", "文字与段落"));
     {
         char lhBuf[16], indBuf[16];
         std::snprintf(lhBuf, sizeof(lhBuf), "%.1f", g_cfg.line_height);
@@ -654,9 +643,9 @@ std::string compose_settings_html(int page)
                     field("first_line_indent", indBuf), false, false);
         rows += cbRow(check("text_align_justify", g_cfg.text_align_justify,
                             L("dlg.prefs.justify", "两端对齐")), false, false);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.page", "页面"));
+    content += sec(L("dlg.prefs.section.page", "页面"));
     {
         const bool fixedWidth = g_cfg.width_mode != 0;
         std::string rows;
@@ -667,9 +656,9 @@ std::string compose_settings_html(int page)
         rows += row(L("dlg.prefs.doc_width", "固定宽度（px）"),
                     field("document_width", std::to_string(g_cfg.document_width)),
                     false, !fixedWidth);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.font", "字体"));
+    content += sec(L("dlg.prefs.section.font", "字体"));
     {
         std::string rows;
         rows += cbRow(check("enableEPUBFonts", g_cfg.enableEPUBFonts,
@@ -681,18 +670,18 @@ std::string compose_settings_html(int page)
         rows += row(L("dlg.prefs.font_family", "字体族"),
                     act("sr://pick/font", L("dlg.prefs.choose_family", "选择字体…")),
                     false, false);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.scroll", "滚动"));
+    content += sec(L("dlg.prefs.section.scroll", "滚动"));
     {
         std::string rows;
         rows += cbRow(check("enableScrollAnimation", g_cfg.enableScrollAnimation,
                             L("dlg.prefs.smooth_scroll", "平滑滚动")), true, false);
         rows += row(L("dlg.prefs.autoscroll_speed", "自动滚屏速度（px/秒，0=关闭）"),
                     field("autoscroll_px", std::to_string(g_cfg.autoscroll_px)), false, false);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.interact", "悬停与预览"));
+    content += sec(L("dlg.prefs.section.interact", "悬停与预览"));
     {
         const bool hover = g_cfg.enableHoverPreview;
         std::string rows;
@@ -704,13 +693,13 @@ std::string compose_settings_html(int page)
                     field("tooltip_delay", std::to_string(g_cfg.tooltip_delay_ms)), false, !hover);
         rows += row(L("dlg.prefs.tooltip_width", "提示宽度（px）"),
                     field("tooltip_width", std::to_string(g_cfg.tooltip_width)), false, !hover);
-        html += table(rows);
+        content += table(rows);
     }
     }
 
     // ===== 外观：主题 / 背景图 =====
     if (pg == 2) {
-    html += sec(L("dlg.prefs.section.theme", "主题"));
+    content += sec(L("dlg.prefs.section.theme", "主题"));
     {
         const bool manual = (g_cfg.theme_mode == 0);
         std::string themeOpts;
@@ -734,9 +723,9 @@ std::string compose_settings_html(int page)
         rows += row(L("theme.custom.entry", "自定义主题"),
                     act("sr://pick/customtheme", L("theme.custom.edit", "编辑自定义主题…")),
                     false, false);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.background", "背景图片"));
+    content += sec(L("dlg.prefs.section.background", "背景图片"));
     {
         const std::string bgPath = g_cfg.bg_image_path;
         const bool hasBg = !bgPath.empty();
@@ -756,13 +745,13 @@ std::string compose_settings_html(int page)
         rows += row(L("dlg.prefs.bg_dim", "压暗程度（%）"),
                     field("bg_dim", std::to_string(dim)), false, !hasBg);
         rows += hint(L("dlg.prefs.bg_hint", "背景图铺在纸面之下，压暗可提升正文可读性。"));
-        html += table(rows);
+        content += table(rows);
     }
     }
 
     // ===== 界面：面板 / 状态栏项目 =====
     if (pg == 3) {
-    html += sec(L("dlg.prefs.section.panel", "面板"));
+    content += sec(L("dlg.prefs.section.panel", "面板"));
     {
         std::string rows;
         rows += cbRow(check("displayMenuBar", g_cfg.displayMenuBar,
@@ -773,9 +762,9 @@ std::string compose_settings_html(int page)
                             L("dlg.prefs.show_statusbar", "显示状态栏")), false, false);
         rows += cbRow(check("displayScrollBar", g_cfg.displayScrollBar,
                             L("dlg.prefs.show_scrollbar", "显示滚动条")), false, false);
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.statusbar_items", "状态栏项目"));
+    content += sec(L("dlg.prefs.statusbar_items", "状态栏项目"));
     {
         static const char* const kItems[] = { "page", "progress", "current", "time",
             "font_size", "line_height", "doc_width", "zoom", "encoding" };
@@ -787,13 +776,13 @@ std::string compose_settings_html(int page)
                           first, !g_cfg.displayStatusBar);
             first = false;
         }
-        html += table(rows);
+        content += table(rows);
     }
     }
 
     // ===== 内容与数据：渲染开关 / 存储 / 高级 =====
     if (pg == 4) {
-    html += sec(L("dlg.prefs.section.content", "内容渲染"));
+    content += sec(L("dlg.prefs.section.content", "内容渲染"));
     {
         std::string rows;
         rows += cbRow(check("enableCSS", g_cfg.enableCSS,
@@ -805,9 +794,9 @@ std::string compose_settings_html(int page)
                             L("dlg.prefs.enable_js", "启用书内脚本（沙箱）")), false, false);
         rows += hint(L("dlg.prefs.enable_js_hint",
                        "脚本在沙箱中执行，默认关闭；开启后随重排生效。"));
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.storage", "存储"));
+    content += sec(L("dlg.prefs.section.storage", "存储"));
     {
         const std::string effDir = resolve_data_dir();
         const std::string customDir = g_cfg.data_dir;
@@ -822,9 +811,9 @@ std::string compose_settings_html(int page)
         rows += row(L("dlg.prefs.data_dir", "自定义数据位置"), setCtrl, false, false);
         rows += hint(L("dlg.prefs.data_dir_hint_short",
                        "切换目录后旧记录文件会自动复制；下次启动生效。"));
-        html += table(rows);
+        content += table(rows);
     }
-    html += sec(L("dlg.prefs.section.advanced", "高级"));
+    content += sec(L("dlg.prefs.section.advanced", "高级"));
     {
         std::string rows;
         rows += row("settings.toml",
@@ -832,7 +821,7 @@ std::string compose_settings_html(int page)
                     true, false);
         rows += hint(L("dlg.prefs.advanced_hint",
                        "全部键位的兜底入口；直接修改后重启生效。"));
-        html += table(rows);
+        content += table(rows);
     }
     }
 
@@ -854,12 +843,19 @@ std::string compose_settings_html(int page)
         rows += row("", act("sr://run/keysreset", L("dlg.prefs.keys_reset", "恢复默认")) +
                         act("sr://run/keyhelp", L("shortcut.help.button", "快捷键帮助…")),
                     false, false);
-        html += sec(L("dlg.prefs.section.keys", "按键绑定"));
-        html += table(rows);
+        content += sec(L("dlg.prefs.section.keys", "按键绑定"));
+        content += table(rows);
     }
     }
 
-    html += "</div></div></td></tr></table></div></body></html>";
+    std::string html = ui_pages::render(ui_pages::load("settings"), "{{content}}", {
+        {"style", themeVars + uiCss + ui_css::page("settings")},
+        {"title", L("dlg.prefs.title", "设置")},
+        {"back", L("dlg.prefs.close", "完成")},
+        {"nav", nav},
+        {"content", content},
+    });
+    if (html.empty()) return ui_pages::missing_page("settings");
     return html;
 }
 // ---- moved from wx_portable_host.cpp line 1211 ----
@@ -900,32 +896,18 @@ std::string compose_error_html(int errorKind, const std::string& msg)
         break;
     }
 
-    // 与其余 HTML 表面同一套设计口径：变量取 HtmlPanel 注入的 --sr-*，
-    // 基础排版复用 ui_css::base()，错误详情收进等宽下陷块，出口给两个动作。
-    std::string html;
-    html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
-    html += ui_css::base();
-    html += "body{margin:0;}"
-           ".err-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}"
-           ".err-detail{background:var(--sr-inset);border-radius:6px;padding:12px 14px;"
-           "font-size:12.5px;color:var(--sr-text);word-break:break-all;margin:16px 0 0;}"
-           ".err-formats{font-size:12px;color:var(--sr-text2);margin-top:18px;"
-           "letter-spacing:0.4px;}"
-           ".err-actions{margin-top:26px;}";
-    html += "</style></head><body><div class=\"err-wrap\">";
-    html += "<div class=\"sr-eyebrow\">" +
-             std::string(lang::tr_or("msg.err_eyebrow", "无法打开")) + "</div>";
-    html += "<div class=\"sr-h1\">" + std::string(lang::tr_or(titleKey, titleDef)) + "</div>";
-    html += "<p class=\"sr-sub\">" + std::string(lang::tr_or(bodyKey, bodyDef)) + "</p>";
-    html += "<div class=\"err-detail\">" + escape_html(msg) + "</div>";
-    html += "<div class=\"err-formats\">EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / "
-            "TXT / HTML / MD</div>";
-    html += "<div class=\"err-actions\">"
-            "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" +
-            std::string(lang::tr_or("msg.err.action_open", "打开其他文件")) + "</a>"
-            "<a class=\"sr-btn\" href=\"sr://home\">" +
-            std::string(lang::tr_or("msg.err.action_home", "返回首页")) + "</a></div>";
-    html += "</div></body></html>";
+    // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html，
+    // 错误详情收进等宽下陷块，出口给两个动作。
+    std::string html = ui_pages::render(ui_pages::load("error"), "{{detail}}", {
+        {"base_css", ui_css::base()},
+        {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
+        {"title", std::string(lang::tr_or(titleKey, titleDef))},
+        {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
+        {"detail", escape_html(msg)},
+        {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
+        {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},
+    });
+    if (html.empty()) return ui_pages::missing_page("error");
     return html;
 }
 
@@ -933,26 +915,16 @@ std::string compose_error_html(int errorKind, const std::string& msg)
 // 显示显式提示，不再回退主页伪装成「打开失败/无书」，避免加重空白困惑。
 std::string compose_empty_chapter_html()
 {
-    std::string html;
-    html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>";
-    html += ui_css::base();
-    html += "body{margin:0;}"
-           ".empty-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}"
-           ".empty-actions{margin-top:26px;}";
-    html += "</style></head><body><div class=\"empty-wrap\">";
-    html += "<div class=\"sr-eyebrow\">" +
-             std::string(lang::tr_or("chapter.empty.eyebrow", "空章节")) + "</div>";
-    html += "<div class=\"sr-h1\">" +
-             std::string(lang::tr_or("chapter.empty.title", "本章无内容")) + "</div>";
-    html += "<p class=\"sr-sub\">" + std::string(lang::tr_or("chapter.empty.text",
-             "该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。")) +
-            "</p>";
-    html += "<div class=\"empty-actions\">"
-            "<a class=\"sr-btn\" href=\"sr://prev\">" +
-            std::string(lang::tr_or("chapter.empty.prev", "上一章")) + "</a>"
-            "<a class=\"sr-btn\" href=\"sr://next\">" +
-            std::string(lang::tr_or("chapter.empty.next", "下一章")) + "</a></div>";
-    html += "</div></body></html>";
+    std::string html = ui_pages::render(ui_pages::load("empty-chapter"), "{{text}}", {
+        {"base_css", ui_css::base()},
+        {"eyebrow", std::string(lang::tr_or("chapter.empty.eyebrow", "空章节"))},
+        {"title", std::string(lang::tr_or("chapter.empty.title", "本章无内容"))},
+        {"text", std::string(lang::tr_or("chapter.empty.text",
+                 "该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。"))},
+        {"prev", std::string(lang::tr_or("chapter.empty.prev", "上一章"))},
+        {"next", std::string(lang::tr_or("chapter.empty.next", "下一章"))},
+    });
+    if (html.empty()) return ui_pages::missing_page("empty-chapter");
     return html;
 }
 
@@ -1265,18 +1237,13 @@ void show_about_detail(const std::string& which)
     const std::string title = (which == "license")
         ? esc("about.license") : esc("about.notice");
     const std::string body  = (which == "license") ? v.license : v.notice;
-    const std::string html =
-        "<!DOCTYPE html><html lang=\"" + std::string(english ? lang::kEnUS : lang::kZhCN)
-        + "\"><head><meta charset=\"utf-8\"><style>"
-        "body{margin:0;}"
-        ".doc-wrap{max-width:640px;margin:0 auto;padding:40px 24px 56px;}"
-        "p{font-size:14px;line-height:1.8;color:var(--sr-text);white-space:pre-wrap;}"
-        ".doc-actions{margin-top:32px;padding-top:20px;border-top:1px solid var(--sr-border);}"
-        "</style></head><body><div class=\"doc-wrap\">"
-        "<div class=\"sr-h1\">" + title + "</div><p>" + htmlpanel::escape_html(body) + "</p>"
-        "<div class=\"doc-actions\"><a class=\"sr-btn\" href=\"sr://about/back\">"
-        + esc("about.back") + "</a></div>"
-        "</div></body></html>";
+    std::string html = ui_pages::render(ui_pages::load("about-detail"), "{{body}}", {
+        {"lang", std::string(english ? lang::kEnUS : lang::kZhCN)},
+        {"title", title},
+        {"body", htmlpanel::escape_html(body)},
+        {"back", esc("about.back")},
+    });
+    if (html.empty()) html = ui_pages::missing_page("about-detail");
     g_displayPanel->set_html(html, kDisplayCss);
 }
 
@@ -1356,35 +1323,18 @@ std::string shortcut_help_html()
     }
 
     const std::string count_text = std::to_string(rows.size());
-    const std::string html =
-        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
-        "<head><meta charset=\"utf-8\"><style>"
-        "body{margin:0;}"
-        ".doc-wrap{max-width:760px;margin:0 auto;padding:36px 24px 56px;}"
-        ".keys-hint{font-size:13px;color:var(--sr-text2);margin:6px 0 20px;}"
-        "table.keys{width:100%;border-collapse:collapse;font-size:14px;color:var(--sr-text);}"
-        "table.keys th{font-size:12px;font-weight:600;color:var(--sr-text2);text-align:left;"
-        "padding:8px 12px;border-bottom:1px solid var(--sr-border);}"
-        "table.keys td{padding:10px 12px;border-bottom:1px solid var(--sr-border);}"
-        "table.keys tbody tr:hover td{background:var(--sr-hover);}"
-        ".k-key{white-space:nowrap;}"
-        "kbd{display:inline-block;padding:2px 8px;border:1px solid var(--sr-border);"
-        "border-radius:6px;background:var(--sr-inset);font-family:inherit;font-size:13px;}"
-        ".k-src{width:90px;color:var(--sr-text2);font-size:13px;}"
-        ".off{color:var(--sr-text2);}"
-        "</style></head><body><div class=\"doc-wrap\">"
-        "<div class=\"sr-h1\">" + tr_or_esc("shortcut.help.title", "快捷键帮助") + "</div>"
-        "<div class=\"keys-hint\">"
-        + htmlpanel::escape_html(count_text) + " "
-        + tr_or_esc("shortcut.help.unit", "项") + " · "
-        + tr_or_esc("shortcut.help.hint", "可在 设置 → 快捷键 中修改")
-        + "</div>"
-        "<table class=\"keys\"><thead><tr>"
-        "<th>" + tr_or_esc("shortcut.help.col.action", "功能") + "</th>"
-        "<th>" + tr_or_esc("shortcut.help.col.key", "快捷键") + "</th>"
-        "<th class=\"k-src\">" + tr_or_esc("shortcut.help.col.source", "来源") + "</th>"
-        "</tr></thead><tbody>" + body + "</tbody></table>"
-        "</div></body></html>";
+    std::string html = ui_pages::render(ui_pages::load("shortcut-help"), "{{rows}}", {
+        {"lang", std::string(lang::current_code())},
+        {"title", tr_or_esc("shortcut.help.title", "快捷键帮助")},
+        {"count", htmlpanel::escape_html(count_text)},
+        {"unit", tr_or_esc("shortcut.help.unit", "项")},
+        {"hint", tr_or_esc("shortcut.help.hint", "可在 设置 → 快捷键 中修改")},
+        {"col_action", tr_or_esc("shortcut.help.col.action", "功能")},
+        {"col_key", tr_or_esc("shortcut.help.col.key", "快捷键")},
+        {"col_source", tr_or_esc("shortcut.help.col.source", "来源")},
+        {"rows", body},
+    });
+    if (html.empty()) return ui_pages::missing_page("shortcut-help");
     return html;
 }
 
@@ -1443,62 +1393,25 @@ std::string custom_theme_html()
     auto tr_or_esc = [](const char* key, const char* fallback) {
         return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
     };
-    auto row = [&tr_or_esc](const char* key, const char* fb, const std::string& hex,
-                            const char* which) {
-        return "<tr><td class=\"tc-label\">" + tr_or_esc(key, fb) + "</td>"
-               "<td class=\"tc-swatch-cell\"><span class=\"tc-swatch\" style=\"background:"
-               + hex + ";\"></span></td>"
-               "<td class=\"tc-code\"><code>" + hex + "</code></td>"
-               "<td class=\"tc-pick\"><a href=\"sr://theme/pick/" + std::string(which)
-               + "\">" + tr_or_esc("theme.custom.pick", "选择…") + "</a></td></tr>";
-    };
-
-    const std::string html =
-        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
-        "<head><meta charset=\"utf-8\"><style>"
-        "body{margin:0;}"
-        ".doc-wrap{max-width:640px;margin:0 auto;padding:36px 24px 56px;}"
-        ".tc-hint{font-size:13px;color:var(--sr-text2);margin:6px 0 20px;line-height:1.7;}"
-        "table.tc-tbl{width:100%;border-collapse:collapse;font-size:14px;}"
-        "table.tc-tbl td{padding:10px 8px;border-bottom:1px solid var(--sr-border);}"
-        ".tc-label{color:var(--sr-text);}"
-        ".tc-swatch-cell{width:40px;}"
-        ".tc-swatch{display:inline-block;width:22px;height:22px;border-radius:6px;"
-        "border:1px solid var(--sr-border);vertical-align:middle;}"
-        ".tc-code code{font-family:monospace;font-size:13px;color:var(--sr-text2);}"
-        ".tc-pick{text-align:right;width:80px;}"
-        ".tc-preview{margin:22px 0 0;border:1px solid var(--sr-border);border-radius:10px;"
-        "padding:20px 22px;}"
-        ".tc-pv-title{font-size:15px;font-weight:600;margin-bottom:8px;}"
-        ".tc-preview p{margin:6px 0;font-size:14px;line-height:1.8;}"
-        ".tc-actions{margin-top:28px;}"
-        ".tc-actions .sr-btn{margin-right:18px;}"
-        ".tc-cancel{font-size:13px;color:var(--sr-text2);}"
-        "</style></head><body><div class=\"doc-wrap\">"
-        "<div class=\"sr-h1\">" + tr_or_esc("theme.custom.title", "自定义主题") + "</div>"
-        "<div class=\"tc-hint\">" + tr_or_esc("theme.custom.hint",
-            "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")
-        + "</div>"
-        "<table class=\"tc-tbl\">"
-        + row("theme.custom.bg", "背景色", s_tcBg, "bg")
-        + row("theme.custom.fg", "前景/正文色", s_tcFg, "fg")
-        + row("theme.custom.accent", "强调色", s_tcAc, "ac")
-        + "</table>"
-        "<div class=\"tc-preview\" style=\"background:" + s_tcBg + ";color:" + s_tcFg + ";\">"
-        "<div class=\"tc-pv-title\" style=\"color:" + s_tcFg + ";\">"
-        + tr_or_esc("theme.custom.preview", "预览") + "</div>"
-        "<p style=\"color:" + s_tcFg + ";\">"
-        + tr_or_esc("theme.custom.sample", "山不在高，有仙则名。The quick brown fox jumps over the lazy dog. 0123456789")
-        + "</p>"
-        "<p style=\"color:" + s_tcAc + ";\">"
-        + tr_or_esc("theme.custom.sample_accent", "强调色示例 Accent") + "</p>"
-        "</div>"
-        "<div class=\"tc-actions\">"
-        "<a class=\"sr-btn\" href=\"sr://theme/apply\">"
-        + tr_or_esc("theme.custom.apply", "应用并保存") + "</a>"
-        "<a class=\"tc-cancel\" href=\"sr://theme/cancel\">" + tr_or_esc("dlg.cancel", "取消")
-        + "</a></div>"
-        "</div></body></html>";
+    std::string html = ui_pages::render(ui_pages::load("custom-theme"), "{{tc_preview}}", {
+        {"lang", std::string(lang::current_code())},
+        {"title", tr_or_esc("theme.custom.title", "自定义主题")},
+        {"hint", tr_or_esc("theme.custom.hint",
+            "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")},
+        {"label_bg", tr_or_esc("theme.custom.bg", "背景色")},
+        {"label_fg", tr_or_esc("theme.custom.fg", "前景/正文色")},
+        {"label_accent", tr_or_esc("theme.custom.accent", "强调色")},
+        {"bg", s_tcBg},
+        {"fg", s_tcFg},
+        {"ac", s_tcAc},
+        {"pick", tr_or_esc("theme.custom.pick", "选择…")},
+        {"tc_preview", tr_or_esc("theme.custom.preview", "预览")},
+        {"sample", tr_or_esc("theme.custom.sample", "山不在高，有仙则名。The quick brown fox jumps over the lazy dog. 0123456789")},
+        {"sample_accent", tr_or_esc("theme.custom.sample_accent", "强调色示例 Accent")},
+        {"apply", tr_or_esc("theme.custom.apply", "应用并保存")},
+        {"cancel", tr_or_esc("dlg.cancel", "取消")},
+    });
+    if (html.empty()) return ui_pages::missing_page("custom-theme");
     return html;
 }
 
@@ -1628,42 +1541,17 @@ std::string font_page_html()
         std::to_string(shown) + " / " + std::to_string(s_fontFaces.size()) + " "
         + tr_or_esc("dlg.font.available", "可用字体");
 
-    const std::string html =
-        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
-        "<head><meta charset=\"utf-8\"><style>"
-        "body{margin:0;}"
-        ".fn-wrap{padding:4px 14px 16px;}"
-        ".fp-wrap{border:1px solid var(--sr-border);border-radius:10px;"
-        "background:var(--sr-inset);padding:16px 20px;margin-bottom:12px;}"
-        ".fp{font-size:20px;line-height:1.6;color:var(--sr-text);}"
-        ".fp-name{font-size:12px;color:var(--sr-text2);margin-top:6px;}"
-        ".fn-row{margin:10px 0 4px;font-size:14px;color:var(--sr-text);}"
-        ".fn-row .cb{display:inline-block;width:15px;height:15px;border:1px solid var(--sr-border);"
-        "border-radius:3px;margin-right:8px;background:var(--sr-inset);"
-        "font-size:12px;line-height:15px;text-align:center;color:var(--sr-accent);}"
-        ".fn-row a{text-decoration:none;color:var(--sr-text);}"
-        ".fn-actions{margin:10px 0 16px;}"
-        ".fn-actions .sr-btn{margin-right:16px;}"
-        ".fn-cancel{font-size:13px;color:var(--sr-text2);}"
-        ".fn-count{font-size:12px;color:var(--sr-text2);margin:14px 0 6px;}"
-        "a.fr{display:block;padding:8px 12px;font-size:14px;color:var(--sr-text);"
-        "text-decoration:none;border-bottom:1px solid var(--sr-border);}"
-        "a.fr:hover{background:var(--sr-hover);}"
-        "a.fr.sel{background:var(--sr-accent-soft);color:var(--sr-accent);font-weight:600;}"
-        ".f-empty{padding:16px 12px;font-size:13px;color:var(--sr-text2);}"
-        "</style></head><body><div class=\"fn-wrap\">"
-        "<div class=\"fp-wrap\">" + preview + "</div>"
-        "<div class=\"fn-row\"><a style=\"text-decoration:none;\" href=\"sr://font/toggle\"><span class=\"cb\">"
-        + (s_fontOverride ? "&#10003;" : "") + "</span>"
-        + tr_or_esc("dlg.prefs.override_font", "覆盖书内字体族（强制使用所选系统字体）")
-        + "</a></div>"
-        "<div class=\"fn-actions\">"
-        "<a class=\"sr-btn\" href=\"sr://font/apply\">" + tr_or_esc("dlg.ok", "确定") + "</a>"
-        "<a class=\"fn-cancel\" href=\"sr://font/cancel\">" + tr_or_esc("dlg.cancel", "取消")
-        + "</a></div>"
-        "<div class=\"fn-count\">" + count_line + "</div>"
-        + rows +
-        "</div></body></html>";
+    std::string html = ui_pages::render(ui_pages::load("font-page"), "{{rows}}", {
+        {"lang", std::string(lang::current_code())},
+        {"preview", preview},
+        {"check", s_fontOverride ? "&#10003;" : ""},
+        {"override_label", tr_or_esc("dlg.prefs.override_font", "覆盖书内字体族（强制使用所选系统字体）")},
+        {"ok", tr_or_esc("dlg.ok", "确定")},
+        {"cancel", tr_or_esc("dlg.cancel", "取消")},
+        {"count", count_line},
+        {"rows", rows},
+    });
+    if (html.empty()) return ui_pages::missing_page("font-page");
     return html;
 }
 
@@ -2126,23 +2014,17 @@ std::string stats_page_html(int page)
                     + chart24 + "</div>";
     }
 
-    std::string html;
-    html += "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">";
-    html += "<head><meta charset=\"utf-8\"><style>";
-    html += ui_css::page("stats");
-    html += "</style></head><body><div class=\"doc-wrap\">";
-    html += "<table class=\"topbar\"><tr>";
-    html += "<td class=\"tb-t\">" + st_esc("stats.title", "阅读统计") + "</td>";
-    html += "<td class=\"tb-a\">";
-    html += "<a class=\"sr-btn\" href=\"sr://stats/export/csv\">" +
-            st_esc("stats.export.csv", "导出 CSV") + "</a>";
-    html += "<a class=\"sr-btn\" href=\"sr://stats/export/md\">" +
-            st_esc("stats.export.md", "导出 Markdown") + "</a>";
-    // 内容列独立内滚动：左侧导航固定，只滚右侧内容（与设置页同构）。
-    html += "</td></tr></table>";
-    html += "<table class=\"layout\"><tr><td class=\"nav\">" + nav + "</td>";
-    html += "<td class=\"main\"><div class=\"stats-scroll\">" + sections + "</div></td>";
-    html += "</tr></table></div></body></html>";
+    // 外壳（head/顶栏/导航/滚动列）在 <exe>/ui/pages/stats.html。
+    std::string html = ui_pages::render(ui_pages::load("stats"), "{{content}}", {
+        {"lang", std::string(lang::current_code())},
+        {"style", ui_css::page("stats")},
+        {"title", st_esc("stats.title", "阅读统计")},
+        {"export_csv", st_esc("stats.export.csv", "导出 CSV")},
+        {"export_md", st_esc("stats.export.md", "导出 Markdown")},
+        {"nav", nav},
+        {"content", sections},
+    });
+    if (html.empty()) return ui_pages::missing_page("stats");
     return html;
 }
 

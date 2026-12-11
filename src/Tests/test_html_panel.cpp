@@ -338,7 +338,7 @@ static void test_about_page()
     CHECK(contains(en, "1.0.0"));          // CMakeLists project VERSION
     CHECK(contains(en, "MIT License"));    // LICENSE 摘要
     CHECK(contains(en, "litehtml"));       // NOTICE 摘要
-    CHECK(contains(aboutpage::template_html(), "{{title}}"));
+    CHECK(contains(en, "about-head"));     // 模板结构标记
 
     // 用户数据转义：注入串不得原样落入 DOM。
     aboutpage::AboutVars evil = aboutpage::make_vars(true);

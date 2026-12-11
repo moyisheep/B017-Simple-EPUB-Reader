@@ -37,15 +37,13 @@ AboutVars make_vars(bool english);
 // 仅 app_wx 需要；无头单测请用 make_vars(bool)。
 AboutVars vars_from_lang();
 
-// 纯函数：HTML 模板占位符 {{key}} 全量替换 + 所有动态字段转义。
+// 纯函数：读取 <exe>/ui/pages/about.html 并替换 {{key}} + 转义动态字段；
+// 模板缺失时返回“模板缺失”提示页。
 // 断言保障：模板内不会出现残留 "{{"。
 std::string about_page_html(const AboutVars& v);
 
 // 便捷入口：当前语言的完整关于页 HTML（供 WxMainPortable 接线）。
 std::string about_page_html();
-
-// 供测试校验模板占位符完整性（不得被改动为缺键版本）。
-const char* template_html();
 
 // 与 htmlpanel::escape_html 同语义（& < > " '），单独暴露便于单测。
 std::string escape_html(const std::string& s);
