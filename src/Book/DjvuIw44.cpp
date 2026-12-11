@@ -679,12 +679,6 @@ IW44Decoder::~IW44Decoder() {
     delete crcodec_;
 }
 
-static inline uint32_t iw_be(const uint8_t* p, int n) {
-    uint32_t v = 0;
-    for (int i = 0; i < n; ++i) v = (v << 8) | p[i];
-    return v;
-}
-
 void IW44Decoder::decode_chunk(const uint8_t* d, size_t n, int max_slices) {
     size_t pos = 0;
     if (n < 2) throw DjVuCodecError{ "IW44: chunk too small" };
@@ -834,17 +828,6 @@ void IW44Decoder::source_size(int& w, int& h) const {
 // ==================== 页面多层合成 ====================
 
 namespace {
-
-// 最近邻取像素（3 字节 RGB 缓冲，行 0 = 底；按输出尺寸比例映射）
-inline void fetch_rgb2(const std::vector<uint8_t>& pm, int pw, int ph,
-                       int x, int ybot, int out_w, int out_h, uint8_t out[3]) {
-    int fx = int(int64_t(x) * pw / out_w);
-    int fy = int(int64_t(ybot) * ph / out_h);
-    if (fx < 0) fx = 0; if (fx >= pw) fx = pw - 1;
-    if (fy < 0) fy = 0; if (fy >= ph) fy = ph - 1;
-    const uint8_t* src = &pm[(size_t(fy) * pw + fx) * 3];
-    out[0] = src[0]; out[1] = src[1]; out[2] = src[2];
-}
 
 // 盒式最大值缩放二值位图（缩小时保留细笔画，放大时为最近邻）
 static Bits scale_bits(const Bits& src, int dw, int dh) {

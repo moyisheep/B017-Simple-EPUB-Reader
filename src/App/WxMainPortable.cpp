@@ -159,18 +159,6 @@ static const CmdEntry kCmdEntries[] = {
     { 5145, cmds::Cmd::LayoutOverrideFont },
 };
 
-// 文件过滤器（BookFactory 支持的扩展名清单，与退役旧壳打开对话框同款）
-// 用函数而非全局 const 对象：lang::tr_or 触发延迟初始化，避免跨 TU 静态初始化顺序问题。
-inline const char* open_filter()
-{
-    return lang::tr_or("dlg.filter.book",
-        "支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;"
-        "*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)"
-        "|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;"
-        "*.md;*.chm;*.cbz;*.cbr"
-        "|所有文件 (*.*)|*.*");
-}
-
 // 语言包文案 → wx 宽串（菜单标签共用；tr 未命中返回 key 本身）。
 wxString tr_wx(const char* key)
 {
