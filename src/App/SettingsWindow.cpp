@@ -9,6 +9,7 @@
 #include <wx/frame.h>
 #include <wx/event.h>
 #include <wx/sizer.h>
+#include <wx/timer.h>
 
 #include <string>
 
@@ -24,11 +25,13 @@ namespace {
 
 wxFrame*   g_win   = nullptr;
 HtmlPanel* g_panel = nullptr;
-// 待应用标记：窗口开启期间只写 g_cfg，关闭时统一重排一次（避免每次点击全量重排卡顿）。
+// 待应用标记：窗口开启期间只写 g_cfg，停止操作 150ms 后合并提交一次
+// （关闭窗口时立即提交），避免每次点击都全量重排造成卡顿。
 bool g_pending       = false;
 bool g_theme_changed = false;
+wxTimer* g_apply_timer = nullptr;   // 由 g_win 拥有；防抖合并重排
 
-// 立即应用窗口期间的待生效改动（关闭前调用；须在事件循环内，不可在 litehtml 事件栈内）。
+// 立即应用窗口期间的待生效改动（须在事件循环内，不可在 litehtml 事件栈内）。
 void flush_pending()
 {
     if (!g_pending) return;
@@ -38,9 +41,17 @@ void flush_pending()
     ui_portable::apply_settings_pending(theme);
 }
 
+// 防抖：连续点击/输入合并为一次提交；无定时器时立即提交。
+void schedule_apply()
+{
+    if (!g_apply_timer) { flush_pending(); return; }
+    g_apply_timer->StartOnce(150);
+}
+
 void do_close()
 {
     if (!g_win) return;
+    if (g_apply_timer) { g_apply_timer->Stop(); g_apply_timer = nullptr; }
     flush_pending();
     wxFrame* w = g_win;
     g_win = nullptr;
@@ -83,6 +94,9 @@ void open()
     g_win->SetSizer(sizer);
     g_win->Layout();   // 先完成布局，保证首次排版拿到真实视口（避免 1×1 抖动重排）
 
+    g_apply_timer = new wxTimer(g_win, wxID_ANY);
+    g_win->Bind(wxEVT_TIMER, [](wxTimerEvent&) { flush_pending(); });
+
     g_panel->on_link_click([](const std::string& href) { on_link(href); });
     g_panel->set_form_change_handler([](const std::string& id, bool checked) {
         // 语言单选：仅"选中"事件处理，且经命令走全量语言切换（重建菜单）。
@@ -98,9 +112,10 @@ void open()
             else if (id == "lang_en")   cmds::execute(cmds::Cmd::LangEn);
             else                        themeChanged = ui_portable::on_settings_control_change(id, checked);
 
-            // 主视图重排统一延后到窗口关闭时一次执行（见 flush_pending）。
+            // 主视图重排按防抖合并（停止操作 150ms 后一次），关闭窗口立即提交。
             if (themeChanged) { g_pending = true; g_theme_changed = true; }
             else if (id.rfind("lang_", 0) == 0 || id == "displayStatusBar") g_pending = true;
+            if (g_pending) schedule_apply();
             if (rebuild) refresh_panel();
         });
     });
@@ -109,7 +124,10 @@ void open()
         // 重排会拖慢输入，重建设置页会丢焦点/光标（litehtml 文档重建）。
         if (!wxTheApp) return;
         wxTheApp->CallAfter([id, text] {
-            if (ui_portable::on_settings_text_change(id, text)) g_pending = true;
+            if (ui_portable::on_settings_text_change(id, text)) {
+                g_pending = true;
+                schedule_apply();   // 停止输入 150ms 后才重排一次
+            }
         });
     });
 
