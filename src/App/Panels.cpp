@@ -513,13 +513,13 @@ std::string compose_settings_html()
     // 预设枚举与 Theme.h 一致：0=LIGHT 1=SEPIA 2=DARK 3=GREEN 4=CONTRAST。
     const bool manual = (g_cfg.theme_mode == 0);
     std::string themeOpts;
-    themeOpts += radio("theme_id", "theme_light", "0", manual && g_cfg.theme_id == 0, L("dlg.theme.light", "浅色"));
-    themeOpts += radio("theme_id", "theme_sepia", "1", manual && g_cfg.theme_id == 1, L("dlg.theme.sepia", "米黄"));
-    themeOpts += radio("theme_id", "theme_dark", "2", manual && g_cfg.theme_id == 2, L("dlg.theme.dark", "深色"));
+    themeOpts += radio("theme_id", "theme_light", "0", manual && g_cfg.theme_id == 0, L("theme.light", "浅色"));
+    themeOpts += radio("theme_id", "theme_sepia", "1", manual && g_cfg.theme_id == 1, L("theme.sepia", "米黄"));
+    themeOpts += radio("theme_id", "theme_dark", "2", manual && g_cfg.theme_id == 2, L("theme.dark", "深色"));
     themeOpts += radio("theme_id", "theme_green", "3", manual && g_cfg.theme_id == 3,
-                       L("dlg.theme.green", "护眼绿"));
+                       L("theme.green", "护眼绿"));
     themeOpts += radio("theme_id", "theme_contrast", "4", manual && g_cfg.theme_id == 4,
-                       L("dlg.theme.contrast", "高对比"));
+                       L("theme.contrast", "高对比"));
 
     std::string langOpts;
     langOpts += radio("ui_lang", "lang_auto", "0", g_cfg.ui_lang == 0, L("dlg.lang.auto", "跟随系统"));

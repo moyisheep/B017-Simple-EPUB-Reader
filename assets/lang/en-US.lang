@@ -668,3 +668,18 @@ assoc.ps1.title|SimpleReader file association script (F12)
 assoc.ps1.hint|Writes HKCU only (no admin required); run it in PowerShell:
 assoc.ps1.done|SimpleReader file associations registered
 assoc.ps1.restart|If Explorer does not refresh immediately, restart Explorer or sign in again.
+
+# ---------- HTML settings page (standalone window) ----------
+dlg.prefs.advanced|Advanced settings
+dlg.prefs.close|Done
+dlg.prefs.show|Visible items
+dlg.prefs.language|Language
+dlg.view.toc|Show contents
+dlg.view.status|Show status bar
+dlg.view.menubar|Show menu bar
+dlg.view.smooth|Smooth scrolling
+dlg.view.hover|Hover preview
+dlg.lang.auto|Follow system
+dlg.lang.zh|简体中文
+dlg.lang.en|English
+dlg.prefs.html_hint|More typography, font and shortcut options are in “Advanced settings”.

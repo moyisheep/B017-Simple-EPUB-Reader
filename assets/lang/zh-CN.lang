@@ -666,3 +666,18 @@ assoc.ps1.title|SimpleReader 文件关联注册脚本（F12）
 assoc.ps1.hint|仅写入当前用户 HKCU（免管理员）；请在 PowerShell 中运行：
 assoc.ps1.done|SimpleReader 文件关联已注册
 assoc.ps1.restart|若资源管理器未立即生效，请重启资源管理器或重新登录。
+
+# ---------- HTML 设置页（独立窗口）----------
+dlg.prefs.advanced|高级设置
+dlg.prefs.close|完成
+dlg.prefs.show|显示项
+dlg.prefs.language|语言
+dlg.view.toc|显示目录
+dlg.view.status|显示状态栏
+dlg.view.menubar|显示菜单栏
+dlg.view.smooth|平滑滚动
+dlg.view.hover|悬停预览
+dlg.lang.auto|跟随系统
+dlg.lang.zh|简体中文
+dlg.lang.en|English
+dlg.prefs.html_hint|更多排版、字体与快捷键设置请进入“高级设置”。
