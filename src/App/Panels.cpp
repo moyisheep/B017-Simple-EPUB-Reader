@@ -473,6 +473,112 @@ std::string compose_homepage_html()
     return sr_homepage::render(load_homepage_template(), v);
 }
 
+// 设置页（宿主合成页，HTML 渲染）。与首页共用同一套主题变量与 ui_css.base()，
+// 表单控件（checkbox/radio）由 litehtml 内建元素渲染，颜色走 CSS 变量（token 驱动），
+// 交互经 sr:// scheme + 容器 on_change 回写（后续接线）。风格与首页保持一致。
+std::string compose_settings_html()
+{
+    const theme::ThemeTokens& tok = theme::current();
+    std::string themeVars = ":root{--sr-bg:" + hex8(tok.window_bg) +
+        ";--sr-text:" + hex8(tok.text_primary) +
+        ";--sr-text2:" + hex8(tok.text_secondary) +
+        ";--sr-accent:" + hex8(tok.accent) +
+        ";--sr-border:" + hex8(tok.border) +
+        ";--sr-card:" + hex4f(tok.content_bg) +
+        ";--sr-inset:" + hex8(tok.status_bg) +
+        ";--sr-accent-soft:" + hex8(tok.accent_soft) +
+        ";--sr-track:" + hex8(tok.track_bg) +
+        ";--sr-hover:" + hex8(tok.hover_bg) + ";}";
+    const std::string uiCss = ui_css::base();
+
+    auto L = [](const char* key, const char* def) -> std::string {
+        return escape_html(std::string(lang::tr_or(key, def)));
+    };
+    auto radio = [](const char* name, const char* id, const char* value, bool checked,
+                    const std::string& label) {
+        std::string s = "<label class=\"sr-opt\"><input type=\"radio\" id=\"";
+        s += id; s += "\" name=\""; s += name; s += "\" value=\""; s += value; s += "\"";
+        if (checked) s += " checked";
+        s += "><span>" + label + "</span></label>";
+        return s;
+    };
+    auto check = [](const char* id, bool checked, const std::string& label) {
+        std::string s = "<label class=\"sr-opt\"><input type=\"checkbox\" id=\"";
+        s += id; s += "\"";
+        if (checked) s += " checked";
+        s += "><span>" + label + "</span></label>";
+        return s;
+    };
+
+    // 预设枚举与 Theme.h 一致：0=LIGHT 1=SEPIA 2=DARK 3=GREEN 4=CONTRAST。
+    const bool manual = (g_cfg.theme_mode == 0);
+    std::string themeOpts;
+    themeOpts += radio("theme_id", "theme_light", "0", manual && g_cfg.theme_id == 0, L("dlg.theme.light", "浅色"));
+    themeOpts += radio("theme_id", "theme_sepia", "1", manual && g_cfg.theme_id == 1, L("dlg.theme.sepia", "米黄"));
+    themeOpts += radio("theme_id", "theme_dark", "2", manual && g_cfg.theme_id == 2, L("dlg.theme.dark", "深色"));
+    themeOpts += radio("theme_id", "theme_green", "3", manual && g_cfg.theme_id == 3,
+                       L("dlg.theme.green", "护眼绿"));
+    themeOpts += radio("theme_id", "theme_contrast", "4", manual && g_cfg.theme_id == 4,
+                       L("dlg.theme.contrast", "高对比"));
+
+    std::string langOpts;
+    langOpts += radio("ui_lang", "lang_auto", "0", g_cfg.ui_lang == 0, L("dlg.lang.auto", "跟随系统"));
+    langOpts += radio("ui_lang", "lang_zh", "1", g_cfg.ui_lang == 1, L("dlg.lang.zh", "简体中文"));
+    langOpts += radio("ui_lang", "lang_en", "2", g_cfg.ui_lang == 2, L("dlg.lang.en", "English"));
+
+    std::string dispOpts;
+    dispOpts += check("displayTOC", g_cfg.displayTOC, L("dlg.view.toc", "显示目录"));
+    dispOpts += check("displayStatusBar", g_cfg.displayStatusBar, L("dlg.view.status", "显示状态栏"));
+    dispOpts += check("displayMenuBar", g_cfg.displayMenuBar, L("dlg.view.menubar", "显示菜单栏"));
+
+    std::string html;
+    html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
+    html += themeVars;
+    html += uiCss;
+    html += R"SETCSS(
+.settings{padding:36px 0 60px;}
+.set-top{width:100%;border-collapse:collapse;margin-bottom:22px;}
+.set-top .title{font-size:20px;font-weight:600;letter-spacing:-0.2px;color:var(--sr-text);}
+.set-top .back{text-align:right;vertical-align:bottom;white-space:nowrap;font-size:13px;}
+.set-top .back a{color:var(--sr-text2);text-decoration:none;margin-left:18px;}
+.set-top .back a:hover{color:var(--sr-text);}
+.sec{margin-top:34px;padding-bottom:8px;font-size:12px;font-weight:600;letter-spacing:1px;color:var(--sr-text2);}
+.srows{width:100%;border-collapse:collapse;}
+.srows td{padding:13px 0;border-top:1px solid var(--sr-border);vertical-align:middle;}
+.srows tr.first td{border-top:none;}
+.slabel{width:38%;font-size:14px;color:var(--sr-text);}
+.sctrl{font-size:14px;color:var(--sr-text);}
+.sr-opt{display:inline-block;margin-right:20px;color:var(--sr-text);}
+.sr-opt input{margin-right:6px;vertical-align:middle;}
+.hint2{margin-top:30px;font-size:12px;color:var(--sr-text2);line-height:1.7;}
+)SETCSS";
+    html += "</style></head><body><div class=\"sr-page\"><div class=\"settings\">";
+
+    html += "<table class=\"set-top\"><tr><td><div class=\"title\">";
+    html += L("dlg.prefs.title", "设置");
+    html += "</div></td><td class=\"back\"><a href=\"sr://prefs/advanced\">";
+    html += L("dlg.prefs.advanced", "高级设置");
+    html += "</a><a href=\"sr://prefs/close\">";
+    html += L("dlg.prefs.close", "完成");
+    html += "</a></td></tr></table>";
+
+    html += "<div class=\"sec\">" + L("dlg.nav.appearance", "外观") + "</div>";
+    html += "<table class=\"srows\"><tr class=\"first\"><td class=\"slabel\">" + L("dlg.prefs.theme", "主题");
+    html += "</td><td class=\"sctrl\">" + themeOpts + "</td></tr></table>";
+
+    html += "<div class=\"sec\">" + L("dlg.nav.interface", "界面") + "</div>";
+    html += "<table class=\"srows\"><tr class=\"first\"><td class=\"slabel\">" + L("dlg.prefs.show", "显示项");
+    html += "</td><td class=\"sctrl\">" + dispOpts + "</td></tr>";
+    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.language", "语言");
+    html += "</td><td class=\"sctrl\">" + langOpts + "</td></tr></table>";
+
+    html += "<div class=\"hint2\">" + L("dlg.prefs.html_hint",
+            "更多排版、字体与快捷键设置请进入“高级设置”。") + "</div>";
+
+    html += "</div></div></body></html>";
+    return html;
+}
+
 // ---- moved from wx_portable_host.cpp line 1211 ----
 std::string compose_error_html(int errorKind, const std::string& msg)
 {

@@ -721,6 +721,12 @@ void poll_test_hooks()
             std::ofstream f(dir + "sr_test_home_dump.html", std::ios::binary);
             if (f) { const std::string html = compose_homepage_html(); f.write(html.data(), static_cast<std::streamsize>(html.size())); }
         }
+        // 设置页无头 dump：验证 compose_settings_html() 产出的 HTML 结构。
+        if (std::filesystem::exists(dir + "sr_test_settings_html.txt")) {
+            std::filesystem::remove(dir + "sr_test_settings_html.txt", hookEc);
+            std::ofstream f(dir + "sr_test_settings_dump.html", std::ios::binary);
+            if (f) { const std::string html = compose_settings_html(); f.write(html.data(), static_cast<std::streamsize>(html.size())); }
+        }
         // 阅读器正文无头取证：共享离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
         // 钩子文件首行 = 输出文件名（存 smoke/shots/）；仅书已加载时出帧。
         if (std::filesystem::exists(dir + "sr_test_reader_png.txt")) {
