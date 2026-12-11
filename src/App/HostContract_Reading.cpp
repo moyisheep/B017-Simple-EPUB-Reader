@@ -287,6 +287,7 @@ static void stream_pool_put(int spine, litehtml::document::ptr doc,
 
 // 页族/FXL 单元按需同步排版（口径与旧页带一致：页族原始 HTML，文本走预处理）。
 static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
+    SegScope seg(g_segLayout);
     out_height = 0.0f;
     TabState* a = g_host.active;
     if (!a || !a->book || !a->container || spine < 0) return nullptr;

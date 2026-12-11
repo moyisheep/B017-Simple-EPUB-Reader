@@ -15,6 +15,24 @@
 
 namespace ui_portable {
 
+namespace {
+// Phase 2 分段计时转储：<段>_ms=累计毫秒 <段>_n=调用次数（L 排版 / D 解码 / B 烘焙 / C 拷贝）。
+void seg_dump(std::ostream& os, const char* name, const SegStat& s) {
+    os << " " << name << "_ms="
+       << (static_cast<double>(s.us.load(std::memory_order_relaxed)) / 1000.0)
+       << " " << name << "_n=" << s.n.load(std::memory_order_relaxed);
+}
+void seg_dump_all(std::ostream& os) {
+    seg_dump(os, "segL", g_segLayout);
+    seg_dump(os, "segD", g_segDecode);
+    seg_dump(os, "segB", g_segBake);
+    seg_dump(os, "segBd", g_segBakeDraw);
+    seg_dump(os, "segBc", g_segBakeConv);
+    seg_dump(os, "segC", g_segCopy);
+    os << " frames=" << g_paintFrames.load(std::memory_order_relaxed);
+}
+} // namespace
+
 
 // ---- moved from wx_portable_host.cpp line 5766 ----
 void poll_test_hooks()
@@ -162,6 +180,7 @@ void poll_test_hooks()
                 if (f) { f >> steps >> dy; }
             }
             std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
+            seg_reset();
             const bool noYield = std::getenv("SR_SCROLL_NOYIELD") != nullptr;
             for (int i = 0; i < steps; ++i) {
                 scroll_by(dy);
@@ -194,8 +213,9 @@ void poll_test_hooks()
                    << " ah=" << (book_metrics_active()
                        ? g_host.active->bookMetrics.height(stream_anchor_unit()) : 0.0)
                    << " cw=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : 0)
-                   << " ch=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 0)
-                   << "\n";
+                   << " ch=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 0);
+                seg_dump_all(rf);
+                rf << "\n";
             }
         }
     }
@@ -280,6 +300,7 @@ void poll_test_hooks()
             std::string token;
             { std::ifstream f(dir + "sr_test_jump.txt"); f >> token; }
             std::filesystem::remove(dir + "sr_test_jump.txt", hookEc);
+            seg_reset();
             const bool percent = !token.empty() && token.back() == '%';
             const double val = token.empty() ? 0.0
                 : std::atof((percent ? token.substr(0, token.size() - 1) : token).c_str());
@@ -312,8 +333,9 @@ void poll_test_hooks()
                    << " thumb=" << (g_host.vscroll ? g_host.vscroll->GetThumbPosition() : 0)
                    << " pending=" << (pl_jump_pending() ? 1 : 0)
                    << " uiL=" << ui_layout_count()
-                   << " wkL=" << worker_layout_count()
-                   << "\n";
+                   << " wkL=" << worker_layout_count();
+                seg_dump_all(rf);
+                rf << "\n";
             }
         }
     }

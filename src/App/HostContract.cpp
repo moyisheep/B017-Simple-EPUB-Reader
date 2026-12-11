@@ -887,12 +887,16 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                               std::chrono::steady_clock::now() - t_start)
                               .count();
         const render::DrawProfile prof = render::take_draw_profile();
-        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f B %d @%.1f\n",
+        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f I %.2f %.2f %.2f S %.2f %.2f %.2f %.2f B %d @%.1f\n",
                      frames, auto_ms, dc_ms, begin_ms, bg_ms, doc_ms, read_ms, present_ms,
                      prof.text_ms, prof.text_calls, prof.image_ms, prof.image_calls,
                      prof.last_image_key, prof.last_image_src_w, prof.last_image_src_h,
                      prof.last_image_dst_w, prof.last_image_dst_h, prof.last_image_prescaled,
-                     prof.text_pre_ms, prof.text_blit_ms, band, ts);
+                     prof.text_pre_ms, prof.text_blit_ms,
+                     prof.image_prep_ms, prof.image_scale_ms, prof.image_blit_ms,
+                     prof.image_scale_surf_ms, prof.image_scale_draw_ms,
+                     prof.image_scale_snap_ms, prof.image_scale_put_ms,
+                     band, ts);
         std::fflush(fp);
     }
 }
@@ -1190,18 +1194,22 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
         slot = &a->unitRasters[0];
         for (auto& r : a->unitRasters) if (r.tick < slot->tick) slot = &r;
     }
+    SegScope segBake(g_segBake);
     ensure_doc_target(d);
-    a->target->begin(w_phys, static_cast<int>(rows));
-    const auto& tok = theme::current();
-    a->target->clear_background({
-        static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
-        static_cast<std::uint8_t>(tok.content_bg.g * 255.0f),
-        static_cast<std::uint8_t>(tok.content_bg.b * 255.0f),
-        255 });
-    a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);
-    litehtml::position clip{ 0.0f, 0.0f, static_cast<float>(w) / a->zoom, unitH };
-    d->draw(0, a->offset_x_doc, a->offset_y_doc, &clip);
-    a->target->end();
+    {
+        SegScope segDraw(g_segBakeDraw);
+        a->target->begin(w_phys, static_cast<int>(rows));
+        const auto& tok = theme::current();
+        a->target->clear_background({
+            static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
+            static_cast<std::uint8_t>(tok.content_bg.g * 255.0f),
+            static_cast<std::uint8_t>(tok.content_bg.b * 255.0f),
+            255 });
+        a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);
+        litehtml::position clip{ 0.0f, 0.0f, static_cast<float>(w) / a->zoom, unitH };
+        d->draw(0, a->offset_x_doc, a->offset_y_doc, &clip);
+        a->target->end();
+    }
     const auto& rgba = a->target->rgba();
     if (rgba.size() < static_cast<std::size_t>(w_phys) * static_cast<std::size_t>(rows) * 4) {
         slot->valid = false;
@@ -1211,8 +1219,11 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
         slot->image.GetHeight() != static_cast<int>(rows))
         slot->image.Create(w_phys, static_cast<int>(rows));
     if (!slot->image.GetData()) { slot->valid = false; return nullptr; }
-    host_image::rgba_to_rgb_into(rgba.data(), w_phys, static_cast<int>(rows),
-                                 slot->image.GetData());
+    {
+        SegScope segConv(g_segBakeConv);
+        host_image::rgba_to_rgb_into(rgba.data(), w_phys, static_cast<int>(rows),
+                                     slot->image.GetData());
+    }
     slot->w = w_phys;
     slot->rows = static_cast<int>(rows);
     slot->doc = d;
@@ -1276,11 +1287,15 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
         if (dstRow < 0) { srcRow = -dstRow; dstRow = 0; }
         const int rows = std::min(r->rows - srcRow, h_phys - dstRow);
         if (rows <= 0) continue;
-        std::memcpy(bf + static_cast<std::size_t>(dstRow) * rowBytes,
-                    r->image.GetData() + static_cast<std::size_t>(srcRow) * rowBytes,
-                    static_cast<std::size_t>(rows) * rowBytes);
+        {
+            SegScope segRow(g_segCopy);
+            std::memcpy(bf + static_cast<std::size_t>(dstRow) * rowBytes,
+                        r->image.GetData() + static_cast<std::size_t>(srcRow) * rowBytes,
+                        static_cast<std::size_t>(rows) * rowBytes);
+        }
     }
 
+    SegScope segTail(g_segCopy);
     std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
     a->baseFrameW = w_phys;
     a->baseFrameH = h_phys;
@@ -1369,6 +1384,7 @@ static void scroll_prefetch_schedule() {
 void on_paint(wxPaintEvent&) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!g_host.canvas) return;
+    g_paintFrames.fetch_add(1, std::memory_order_relaxed);
     autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
     const auto t_auto = std::chrono::steady_clock::now();
     wxPaintDC dc(g_host.canvas);
@@ -1434,6 +1450,7 @@ void on_paint(wxPaintEvent&) {
         g_host.paintH = h_phys;
         g_host.paintHaveSrc = false;   // 尺寸变化后强制重新转换
     }
+    SegScope segCopy(g_segCopy);
     // P2-1：后端 pixel_sync_count 仅在实际全缓冲同步（premul→straight 读回）时递增；
     // 若本帧后端缓冲未变（重复 on_paint / 帧内重入），跳过 host 侧 RGBA→RGB 全缓冲
     // 遍历，直接复用上次已转换的 paintImage 位图落屏。
@@ -3446,9 +3463,6 @@ static void jump_to_global_impl(double g, bool refining) {
             (void)prelayout_adopt_main(std::move(res), local);
             return;
         }
-        g_plJumpPending = true;
-        g_plJumpSpine = target;
-        g_plJumpLocal = local;
         g_host.active->cur_spine = target;
         g_host.active->verticalScrollX = 0.0f;
         g_host.active->scroll_y = std::clamp(local, 0.0f, targetH);
@@ -3461,11 +3475,22 @@ static void jump_to_global_impl(double g, bool refining) {
         g_host.active->preBook = nullptr;
         g_host.active->preSpine = -1;
         clear_selection();
-        invalidate_base_frame();
-        invalidate_hover_cache();
-        prelayout_submit_spine(target, true);
-        sync_nav();
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        // 页族/FXL/PDF 在连续模式下既不满足 continuous_handoff_eligible 也不满足
+        // paged_text_prefetch_active，prelayout_submit_spine 会直接返回，pending 永不
+        // 清除 → 单元通道拿到空 doc → 整屏空白。此时不置 pending，改走同步排版。
+        if ((continuous_active() && continuous_handoff_eligible()) ||
+            paged_text_prefetch_active()) {
+            g_plJumpPending = true;
+            g_plJumpSpine = target;
+            g_plJumpLocal = local;
+            invalidate_base_frame();
+            invalidate_hover_cache();
+            prelayout_submit_spine(target, true);
+            sync_nav();
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+        } else {
+            render_current_chapter();
+        }
         return;
     } else if (target == g_host.active->cur_spine && !promoted) {
         // 同章：按当前页带口径钳制（越过章底进入下一章的预览区间合法）。
@@ -4397,6 +4422,18 @@ int ui_layout_count() {
 }
 int worker_layout_count() {
     return g_workerLayoutCount.load(std::memory_order_relaxed);
+}
+// Phase 2 跨页帧分段计时（只观测、不改行为）：排版 / 解码 / 烘焙 / 拷贝。
+SegStat g_segLayout, g_segDecode, g_segBake, g_segCopy;
+SegStat g_segBakeDraw, g_segBakeConv;
+std::atomic<std::uint64_t> g_paintFrames{0};
+void seg_reset() {
+    for (SegStat* s : {&g_segLayout, &g_segDecode, &g_segBake, &g_segCopy,
+                       &g_segBakeDraw, &g_segBakeConv}) {
+        s->us.store(0, std::memory_order_relaxed);
+        s->n.store(0, std::memory_order_relaxed);
+    }
+    g_paintFrames.store(0, std::memory_order_relaxed);
 }
 bool pl_current_pending() { return g_plCurrentPending; }
 bool pl_jump_pending() { return g_plJumpPending; }

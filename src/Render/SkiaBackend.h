@@ -34,6 +34,13 @@ struct DrawProfile
     double text_pre_ms = 0.0;  // 其中：取字面/建键/查 blob 缓存
     double text_blit_ms = 0.0; // 其中：drawTextBlob 栅格落位
     double image_ms = 0.0;
+    double image_prep_ms = 0.0;   // 其中：缓存查找 / straight→premul / 建 SkImage
+    double image_scale_ms = 0.0;  // 其中：设备像素预缩放（建小图 + 就近落位）
+    double image_scale_surf_ms = 0.0;   // 预缩放细分：建离屏表面
+    double image_scale_draw_ms = 0.0;   // 预缩放细分：线性缩小绘制
+    double image_scale_snap_ms = 0.0;   // 预缩放细分：快照 + 入缓存
+    double image_scale_put_ms = 0.0;    // 预缩放细分：就近落位到画布
+    double image_blit_ms = 0.0;   // 其中：未预缩放时的直接 drawImageRect
     long long text_calls = 0;
     long long image_calls = 0;
     // 诊断：最近一次图片绘制的 URL 键与源/目标尺寸（定位慢图）

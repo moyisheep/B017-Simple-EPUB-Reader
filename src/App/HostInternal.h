@@ -5,6 +5,10 @@
 
 #include "WxPortableHost.h"
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+
 #include "../App/HostContract.h"   // B2：中性宿主契约命令面注册
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
@@ -518,6 +522,27 @@ PlPool& pl_pool_for(int tabIndex);
 void pl_pool_erase(int tabIndex);
 extern std::atomic<int> g_uiLayoutCount;
 extern std::atomic<int> g_workerLayoutCount;
+// Phase 2 跨页帧分段计时（只观测、不改行为）：排版 / 解码 / 烘焙 / 拷贝。
+struct SegStat {
+    std::atomic<std::uint64_t> us{0};
+    std::atomic<std::uint64_t> n{0};
+};
+extern SegStat g_segLayout, g_segDecode, g_segBake, g_segCopy;
+// 烘焙内部再分：整页绘制（begin/clear/draw/end）与像素转换（image 创建 + RGBA→RGB）。
+extern SegStat g_segBakeDraw, g_segBakeConv;
+extern std::atomic<std::uint64_t> g_paintFrames;
+void seg_reset();
+struct SegScope {
+    SegStat& s;
+    std::chrono::steady_clock::time_point t0{std::chrono::steady_clock::now()};
+    explicit SegScope(SegStat& stat) : s(stat) {}
+    ~SegScope() {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        s.us.fetch_add(static_cast<std::uint64_t>(us), std::memory_order_relaxed);
+        s.n.fetch_add(1, std::memory_order_relaxed);
+    }
+};
 void prelayout_service_stop();
 std::string prepare_chapter_html_cfg(Book* book, std::string html,
                                      const std::string& chapterDir,
@@ -1036,6 +1061,7 @@ public:
     }
     // key = "base|src"（与 load_image/draw_image 同源）。
     bool ensure_image_full(const std::string& key) {
+        SegScope seg(g_segDecode);
         auto it = img_cache_.find(key);
         if (it == img_cache_.end()) return false;
         if (!it->second.rgba.empty()) return true;
