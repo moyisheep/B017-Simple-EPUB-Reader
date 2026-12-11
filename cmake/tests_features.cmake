@@ -163,17 +163,3 @@ target_include_directories(test_mru_store PRIVATE
 target_compile_features(test_mru_store PRIVATE cxx_std_17)
 add_test(NAME mru_store COMMAND test_mru_store)
 
-# F12：文件关联脚本生成（只读查询 + HKCU 脚本内容）。
-add_executable(test_file_assoc
-    src/Tests/test_file_assoc.cpp
-    src/App/FileAssoc.cpp
-    src/Core/Lang.cpp   # 生成脚本内说明文字走 lang（assoc.ps1.*）
-)
-target_include_directories(test_file_assoc PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-)
-target_compile_features(test_file_assoc PRIVATE cxx_std_17)
-# Lang.cpp 依赖 platform 的环境/路径探测。
-target_link_libraries(test_file_assoc PRIVATE platform)
-add_test(NAME file_assoc COMMAND test_file_assoc)

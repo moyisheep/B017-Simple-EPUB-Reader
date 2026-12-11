@@ -8,8 +8,6 @@
 #include "../Core/SystemAppearance.h" // F7：跟随系统深浅色只读探测
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../App/AccelDefs.h"     // F4：快捷键默认表 / 编辑与冲突检测
-#include "../App/FileAssoc.h"     // F12：文件关联脚本生成（只读查询）
-#include "../App/MruStore.h"      // F12：MRU 规则（导入后可登记）
 
 #include <atomic>
 #include <filesystem>
@@ -17,9 +15,8 @@
 #include <thread>
 #include <vector>
 #include <wx/app.h>        // F12：wxTheApp / CallAfter
-#include <wx/clipbrd.h>    // F12：复制脚本到剪贴板
-#include <wx/clrpicker.h>  // F7：wxColourPickerCtrl（wx 3.3 头名）
 #include <wx/checklst.h>   // F12：wxCheckListBox
+#include <wx/clrpicker.h>  // F7：wxColourPickerCtrl（wx 3.3 头名）
 #include <wx/filepicker.h>// F12：wxDirPickerCtrl/wxFilePickerCtrl
 #include <wx/gauge.h>      // F12/F14：wxGauge 进度条
 #include <wx/listctrl.h>   // F14/F15：wxListCtrl
@@ -174,110 +171,6 @@ void show_custom_theme_dialog()
 }
 
 // F15：快捷键帮助——实现已迁至 Panels.cpp 的 HTML 展示页（show_shortcut_help_dialog）。
-
-
-// F12：文件关联对话框——应用内仅只读查询 + 生成 HKCU 脚本；实际写注册表由用户执行。
-void show_file_assoc_dialog()
-{
-    const theme::ThemeTokens& tt = theme::current();
-    wxDialog dlg(parent_frame(), wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.title", "文件关联")).c_str()),
-        wxDefaultPosition, wxSize(660, 500));
-    dlg.SetBackgroundColour(rgba8(tt.window_bg));
-    auto* root = new wxBoxSizer(wxVERTICAL);
-
-    const file_assoc::AssocStatus st = file_assoc::query(".epub");
-    std::string statusText;
-    if (st.registered) {
-        statusText = std::string(lang::tr_or("assoc.registered", "当前 .epub 关联：")) +
-                     st.progId;
-        if (!st.command.empty()) statusText += "\n" + st.command;
-    } else {
-        statusText = std::string(lang::tr_or("assoc.not_registered",
-            "当前未检测到 .epub 的 HKCU 关联（应用仅只读查询，不会写注册表）。"));
-    }
-    auto* status = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(statusText));
-    status->SetForegroundColour(rgba8(tt.text_primary));
-    wrap_static_text(status, 620);
-    root->Add(status, 0, wxALL | wxEXPAND, 10);
-
-    auto* exeRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* exeLab = new wxStaticText(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.exe", "SimpleReader.exe 路径")).c_str()));
-    exeLab->SetForegroundColour(rgba8(tt.text_primary));
-    auto* exePicker = new wxFilePickerCtrl(&dlg, wxID_ANY,
-        wxStandardPaths::Get().GetExecutablePath(),
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.exe_pick", "选择可执行文件")).c_str()),
-        wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.exe", "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*")).c_str()),
-        wxDefaultPosition, wxDefaultSize, wxFLP_DEFAULT_STYLE | wxFLP_USE_TEXTCTRL);
-    localize_picker_button(exePicker);
-    exeRow->Add(exeLab, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-    exeRow->Add(exePicker, 1, wxEXPAND);
-    root->Add(exeRow, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
-
-    auto* preview = new wxTextCtrl(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition,
-        wxSize(-1, 220), wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP);
-    preview->SetBackgroundColour(rgba8(tt.status_bg));
-    preview->SetForegroundColour(rgba8(tt.text_primary));
-    root->Add(preview, 1, wxALL | wxEXPAND, 10);
-
-    auto refreshPreview = [&]() {
-        const std::string exe = std::string(exePicker->GetPath().utf8_str());
-        preview->SetValue(wxString::FromUTF8(
-            file_assoc::build_ps1(exe, file_assoc::default_extensions())));
-    };
-    exePicker->Bind(wxEVT_FILEPICKER_CHANGED, [&](wxFileDirPickerEvent&) { refreshPreview(); });
-    refreshPreview();
-
-    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* btnPs1 = new wxButton(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.save_ps1", "保存 PowerShell 脚本")).c_str()));
-    auto* btnReg = new wxButton(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.save_reg", "保存 .reg 文件")).c_str()));
-    auto* btnCopy = new wxButton(&dlg, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.copy", "复制脚本")).c_str()));
-    auto* btnClose = new wxButton(&dlg, wxID_CANCEL,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.close", "关闭")).c_str()));
-    btnRow->Add(btnPs1, 0, wxRIGHT, 6);
-    btnRow->Add(btnReg, 0, wxRIGHT, 6);
-    btnRow->Add(btnCopy, 0, wxRIGHT, 6);
-    btnRow->AddStretchSpacer(1);
-    btnRow->Add(btnClose, 0);
-    root->Add(btnRow, 0, wxALL | wxEXPAND, 10);
-
-    auto saveText = [&](const wxString& defaultName, const wxString& filter, const std::string& content) {
-        wxFileDialog fd(&dlg, wxString::FromUTF8(std::string(lang::tr_or("assoc.save_as", "另存为")).c_str()),
-                        wxEmptyString, defaultName, filter, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-        if (fd.ShowModal() != wxID_OK) return;
-        wxFile f(fd.GetPath(), wxFile::write);
-        if (f.IsOpened()) f.Write(wxString::FromUTF8(content));
-    };
-    btnPs1->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        const std::string exe = std::string(exePicker->GetPath().utf8_str());
-        saveText("register-simplereader-file-assoc.ps1",
-                 wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.ps1", "PowerShell 脚本 (*.ps1)|*.ps1|所有文件 (*.*)|*.*")).c_str()),
-                 file_assoc::build_ps1(exe, file_assoc::default_extensions()));
-    });
-    btnReg->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        const std::string exe = std::string(exePicker->GetPath().utf8_str());
-        saveText("register-simplereader-file-assoc.reg",
-                 wxString::FromUTF8(std::string(lang::tr_or("dlg.filter.reg", "注册表脚本 (*.reg)|*.reg|所有文件 (*.*)|*.*")).c_str()),
-                 file_assoc::build_reg(exe, file_assoc::default_extensions()));
-    });
-    btnCopy->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        const std::string exe = std::string(exePicker->GetPath().utf8_str());
-        const std::string content = file_assoc::build_ps1(exe, file_assoc::default_extensions());
-        if (wxTheClipboard->Open()) {
-            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(content)));
-            wxTheClipboard->Close();
-            set_status_text(std::string(lang::tr_or("assoc.copied", "脚本已复制到剪贴板")));
-        }
-    });
-
-    dlg.SetSizer(root);
-    dlg.Fit();
-    dlg.ShowModal();
-}
 
 
 // ---- moved from wx_portable_host.cpp line 4881 ----
@@ -912,7 +805,6 @@ void show_preferences_dialog(int initialPage)
         wxDIRP_DEFAULT_STYLE | wxDIRP_USE_TEXTCTRL);
     localize_picker_button(dirPicker);
     add_row(gData, mk_label(cardData, "dlg.prefs.data_dir"), dirPicker);
-    // F12：文件关联（应用内只读/生成脚本，实际写注册表由用户执行）。
     // P5.2：数据目录一键打开（资源管理器），便于备份/迁移核对。
     auto* dataBtnRow = new wxBoxSizer(wxHORIZONTAL);
     auto* btnOpenData = new wxButton(cardData, wxID_ANY,
@@ -925,10 +817,6 @@ void show_preferences_dialog(int initialPage)
         wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
     });
     dataBtnRow->Add(btnOpenData, 0, wxRIGHT, kPad - 4);
-    auto* btnFileAssoc = new wxButton(cardData, wxID_ANY,
-        wxString::FromUTF8(std::string(lang::tr_or("assoc.entry", "文件关联…")).c_str()));
-    btnFileAssoc->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { show_file_assoc_dialog(); });
-    dataBtnRow->Add(btnFileAssoc, 0);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(dataBtnRow, 0, wxLEFT | wxRIGHT | wxTOP, kPad);
     static_cast<wxBoxSizer*>(cardData->GetSizer())->Add(
         mk_hint(cardData, "dlg.prefs.data_dir_hint"), 0, wxLEFT | wxRIGHT | wxBOTTOM, kPad);

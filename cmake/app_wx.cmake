@@ -41,7 +41,6 @@ if(SIMPLEADER_BUILD_WX)
         src/Book/ChapterStats.cpp
         src/App/ShortcutHelp.cpp
         src/App/MruStore.cpp
-        src/App/FileAssoc.cpp
         src/App/Timer.cpp
         src/Core/Lang.cpp
         src/App/Commands.cpp
