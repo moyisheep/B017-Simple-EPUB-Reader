@@ -108,7 +108,8 @@ public:
         const wxRect work = work_area(anchorScreen.GetTopLeft());
         const int margin = dip(4);
         int w = m_width;
-        w = std::min(w, std::max(dip(120), work.width - margin * 2));
+        const int maxW = std::min(dip(420), work.width - margin * 2);
+        w = std::min(w, std::max(dip(120), maxW));
         m_clientW = w;
         int h = std::min(m_contentH, work.height - margin * 2);
         h = std::max(h, dip(28));
@@ -182,6 +183,19 @@ public:
     }
 
 private:
+    static wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)
+    {
+        if (maxW <= 0) return wxString();
+        if (dc.GetTextExtent(s).x <= maxW) return s;
+        const wxString ell(wxT("\u2026"));
+        wxString out = s;
+        while (!out.empty()) {
+            out.erase(out.length() - 1);
+            if (dc.GetTextExtent(out + ell).x <= maxW) return out + ell;
+        }
+        return ell;
+    }
+
     int dip(int v) const { return m_anchor ? m_anchor->FromDIP(v) : v; }
 
     static wxRect work_area(const wxPoint& pt)
@@ -299,7 +313,8 @@ private:
         wxMenu* sub = r.item->GetSubMenu();
         m_child = new UiMenuPopup(m_anchor, sub, false, false, nullptr);
         m_child->m_parent = this;
-        const wxPoint topLeft = ClientToScreen(wxPoint(0, r.rect.y - m_scroll));
+        // 锚在父弹层右缘，子菜单顺着右缘展开（而非压在父菜单上）
+        const wxPoint topLeft = ClientToScreen(wxPoint(m_clientW, r.rect.y - m_scroll));
         m_child->ShowAt(wxRect(topLeft, wxSize(dip(10), r.rect.height)), true);
         if (m_child) Refresh(false);
     }
@@ -416,12 +431,13 @@ private:
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.DrawCircle(iconCx, midY, dip(2));
             }
-            // 文本
+            // 文本（超宽截断加省略号，避免长文件名把弹层撑爆）
             dc.SetTextForeground(enabled ? cText : cDim);
             const int textY = midY - dc.GetCharHeight() / 2;
-            dc.DrawText(r.text, padX + iconW, textY);
-            // 快捷键（子菜单行向右让出箭头位）
             const int rightLimit = sz.x - padX - (r.submenu ? arrowW : 0);
+            const int textMaxW = rightLimit - gap - (padX + iconW);
+            dc.DrawText(Ellipsize(dc, r.text, textMaxW), padX + iconW, textY);
+            // 快捷键（子菜单行向右让出箭头位）
             if (!r.shortcut.empty()) {
                 const int sw = dc.GetTextExtent(r.shortcut).x;
                 dc.SetTextForeground(cDim);
