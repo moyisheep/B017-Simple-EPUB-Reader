@@ -48,6 +48,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/HtmlPanel.cpp
         src/App/HtmlPanelWx.cpp
         src/App/UiScrollBar.cpp
+        src/App/UiMenuBar.cpp
         src/App/FootnotePopup.cpp
         src/App/AboutPage.cpp
         src/App/UiCss.cpp

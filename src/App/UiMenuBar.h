@@ -1,0 +1,88 @@
+#pragma once
+
+// ============================================================
+// UiMenuBar.h —— 自绘菜单栏 + 主题化菜单弹层（替代原生 wxMenuBar 外观）
+//
+// 数据源仍是壳层构建的 wxMenuBar / wxMenu 树：勾选与单选状态、最近书目
+// 动态子菜单、快捷键右列全部沿用既有同步链路，本组件只负责把树画成
+// 跟随 theme::current() 的顶栏与下拉。条目点击合成 wxEVT_MENU：
+//   - 主菜单：交给顶层窗口（frame 上的 BindMenuHandlers 统一处理）；
+//   - 右键菜单：交给 wxMenu 自身的事件处理器（现有 menu.Bind 原样生效）。
+// 弹层为非模态（点外关闭、Esc 关闭、键盘上下/左右/Enter 导航）。
+// 颜色全部取主题 token；零平台专有 API。
+// ============================================================
+
+#include <wx/menu.h>
+#include <wx/panel.h>
+
+#include <functional>
+#include <vector>
+
+class UiMenuPopup;
+
+namespace uimenu {
+
+// 助记符：标签里 "(&F)"/"&File" 的字母（大写 ASCII）；无则 0。
+// 供菜单栏与加速器表共用（Alt+字母打开对应顶级菜单）。
+wxChar mnemonic_of(const wxString& raw);
+
+// 在 anchor 的 screenPos 处展开 menu。takeOwnership=true 时由弹层在关闭后
+// 销毁 menu（右键菜单请用堆分配并传 true；主菜单树归 wxMenuBar 所有传 false）。
+void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos,
+           bool takeOwnership = false);
+
+// 关闭当前打开的弹层（如弹层的菜单树即将被重建/销毁时调用）。
+void close_all();
+
+} // namespace uimenu
+
+class UiMenuBar : public wxPanel {
+public:
+    explicit UiMenuBar(wxWindow* parent);
+
+    // 语言切换重建 wxMenuBar 后重挂模型（标题、勾选态全部现读）。
+    void SetModel(wxMenuBar* bar);
+    // 打开 / 同索引再按关闭第 index 个顶级菜单。
+    void ToggleMenu(int index);
+    void OpenMenu(int index);
+    void CloseMenu();
+    bool MenuOpen() const { return m_popup != nullptr; }
+    void FocusBar();
+
+    // 屏幕坐标命中顶级标签（弹层展开时鼠标回移到顶栏用）；-1 未命中。
+    int HitTest(const wxPoint& screenPt) const;
+    // Alt+助记键：返回该字母对应的顶级菜单索引；-1 未命中。
+    int MnemonicIndex(wxChar upper) const;
+
+    // 弹层展开前回调（壳层注入 RefreshMenuChecks 与最近书目重建）。
+    std::function<void(wxMenu*)> OnBeforeOpen;
+    // 顶栏聚焦时的功能键回交（F1-F12 等）：壳层按快捷键定义表匹配并派发命令。
+    void SetGlobalKeySink(std::function<bool(wxKeyEvent&)> fn) { m_globalKeySink = std::move(fn); }
+    void ApplyTheme() { Refresh(false); }
+
+protected:
+    wxSize DoGetBestSize() const override;
+
+private:
+    struct Entry {
+        wxString text;
+        wxChar mnemonic = 0;   // 大写 ASCII，0 表示无
+        wxRect rect;
+    };
+
+    void Rebuild();
+    void OnPaint(wxPaintEvent& e);
+    void OnDown(wxMouseEvent& e);
+    void OnMotion(wxMouseEvent& e);
+    void OnLeave(wxMouseEvent& e);
+    void OnKey(wxKeyEvent& e);
+    void OnSize(wxSizeEvent& e);
+    void PopupClosed();
+
+    wxMenuBar* m_bar = nullptr;
+    std::vector<Entry> m_entries;
+    int m_hover = -1;
+    int m_open = -1;
+    UiMenuPopup* m_popup = nullptr;
+    std::function<bool(wxKeyEvent&)> m_globalKeySink;
+};

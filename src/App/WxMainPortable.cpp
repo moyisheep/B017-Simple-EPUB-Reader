@@ -11,6 +11,7 @@
 #include "WxPortableHost.h"
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
+#include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
 
 #include "../App/AppSettings.h"
 #include "../Book/ReadingRecorder.h"
@@ -39,7 +40,6 @@
 
 #include <algorithm>
 #include <clocale>
-#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <memory>
@@ -91,6 +91,9 @@ enum {
     IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 settings.toml
     IDM_PORT_TABS_TOGGLE = 19019, // S-2：多标签页总开关（标签菜单勾选项，默认关）
     IDM_PORT_KEYHELP = 19020,     // 帮助菜单：快捷键帮助对话框（原仅偏好设置可达）
+    // 自绘菜单栏：Alt+助记键打开第 i 个顶级菜单（BASE+i），F10 聚焦顶栏。
+    IDM_UI_MENU_BASE = 19030,
+    IDM_UI_MENU_FOCUS = 19045,
     // 最近书目动态子菜单 ID 段（19500–19599，避开 IDM_PORT_* 与 5xxx 命令段）。
     IDM_RECENT_BASE = 19500,
     IDM_RECENT_MAX  = 19599,
@@ -282,8 +285,32 @@ static std::string resolved_gesture(const accel::Def& d)
     return (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
 }
 
+// 顶栏获得焦点时功能键不经加速器翻译（部分平台/控件不参与 PreProcessMessage），
+// 由顶栏把按键交回此处，按同一份手势表匹配后合成菜单命令事件。
+static bool dispatch_gesture_key(wxKeyEvent& ke, wxEvtHandler* target)
+{
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const auto& d = accel::table()[i];
+        const std::string gesture = resolved_gesture(d);
+        if (gesture.empty()) continue;
+        std::vector<cmds::KeyGesture> gs;
+        if (!cmds::parse_gestures(gesture, gs)) continue;
+        for (const auto& g : gs) {
+            if (accel_wx_keycode(g) != ke.GetKeyCode()) continue;
+            if (g.ctrl != ke.ControlDown() || g.shift != ke.ShiftDown() || g.alt != ke.AltDown())
+                continue;
+            const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
+            if (id < 0) return false;
+            wxCommandEvent ev(wxEVT_MENU, id);
+            ev.SetEventObject(target);
+            return target->ProcessEventLocally(ev);
+        }
+    }
+    return false;
+}
+
 // 按默认表 + g_cfg.keys 覆盖构建帧加速器表；空串 = 禁用该项。
-static wxAcceleratorTable build_accel_table()
+wxAcceleratorTable build_accel_table(wxMenuBar* bar)
 {
     std::vector<wxAcceleratorEntry> entries;
     for (std::size_t i = 0; i < accel::count(); ++i) {
@@ -301,6 +328,15 @@ static wxAcceleratorTable build_accel_table()
             if (id < 0) continue;
             entries.emplace_back(flags, accel_wx_keycode(g), id);
         }
+    }
+    // 自绘顶栏：Alt+助记键打开对应顶级菜单；F10 聚焦顶栏（键盘可达性对齐原生）。
+    if (bar) {
+        for (std::size_t i = 0; i < bar->GetMenuCount(); ++i) {
+            const wxChar mn = uimenu::mnemonic_of(bar->GetMenuLabel(i));
+            if (mn) entries.emplace_back(wxACCEL_ALT, static_cast<int>(mn),
+                                         IDM_UI_MENU_BASE + static_cast<int>(i));
+        }
+        entries.emplace_back(wxACCEL_NORMAL, WXK_F10, IDM_UI_MENU_FOCUS);
     }
     return wxAcceleratorTable(static_cast<int>(entries.size()), entries.data());
 }
@@ -463,11 +499,12 @@ public:
         // ---- 菜单栏装配（文件/视图/设置/标签四组；文案全部 lang::tr()，
         //      切换语言后经 rebuild_menu_bar 用同一构建函数重建） ----
         m_bar = build_menu_bar();
-        frame->SetMenuBar(m_bar);
+        // 静墨：原生菜单栏不挂到 frame（MSW 上 wxMenuBar::Show 不控 HMENU，
+        // 挂接后必现双菜单带）；仅作纯数据模型，外观一律由 UiMenuBar 绘制。
         RefreshMenuChecks();
         RebuildRecentMenu();
         // A4-9：可配置快捷键——加速器表与菜单标签同源构建（g_cfg.keys 覆盖默认）。
-        frame->SetAcceleratorTable(build_accel_table());
+        frame->SetAcceleratorTable(build_accel_table(m_bar));
         sync_accel_labels(m_bar);
 
         // v2 状态栏由宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），
@@ -480,6 +517,25 @@ public:
             delete frame;
             return false;
         }
+
+        // 自绘顶栏插到根面板之上（frame sizer 由 create_host 建立）。
+        m_uiBar = new UiMenuBar(frame);
+        if (wxSizer* fs = frame->GetSizer()) fs->Insert(0, m_uiBar, 0, wxEXPAND);
+        m_uiBar->SetModel(m_bar);
+        m_uiBar->SetGlobalKeySink([frame](wxKeyEvent& ke) {
+            return dispatch_gesture_key(ke, frame->GetEventHandler());
+        });
+        m_uiBar->OnBeforeOpen = [this](wxMenu* menu) {
+            RefreshMenuChecks();
+            if (m_recentMenu && menu == m_recentMenu) RebuildRecentMenu();
+        };
+        m_uiBar->Show(g_cfg.displayMenuBar);
+        ui_portable::attach_menu_visibility_sink([this, frame](bool on) {
+            if (!m_uiBar) return;
+            m_uiBar->Show(on);
+            frame->Layout();
+        });
+        frame->Layout();
 
         // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
@@ -504,7 +560,10 @@ public:
         ui_portable::attach_status_bar();
         ui_portable::attach_menu_bar(m_bar);
         // N1：宿主内直接套用主题（偏好对话框）后，回壳层同步 wx 外观。
-        ui_portable::set_theme_changed_sink([this] { sync_wx_appearance(); });
+        ui_portable::set_theme_changed_sink([this] {
+            sync_wx_appearance();
+            if (m_uiBar) m_uiBar->ApplyTheme();
+        });
 
         // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
         // 空操作跳过（沿用 Commands.h 既有约定）。
@@ -514,7 +573,10 @@ public:
             [] { },                                                 // doc_nav_back（D4）
             [] { ui_portable::refresh_view(); },                     // refresh_doc_view
             [] { ui_portable::layout_host(); },                      // layout_host
-            [this](bool show) { if (m_bar) m_bar->Show(show); },    // show_menubar
+            [this, frame](bool show) {                              // show_menubar
+                if (m_uiBar) m_uiBar->Show(show);
+                frame->Layout();
+            },
             [](bool) { },                                           // scroll_timer（B4）
             [](bool) { },                                           // framerate_timer（B4）
             [] { ui_portable::prelayout_clear_unadopted(); },        // rebuild_global_css（旧 CSS 邻居文档作废）
@@ -762,14 +824,27 @@ private:
     // 加速器表与菜单快捷键标签回显 → 触发一次重绘。
     void rebuild_menu_bar(wxFrame* frame)
     {
+        // 旧的 wxMenu 树即将被替换：先收掉可能展开的弹层，避免悬挂模型指针。
+        uimenu::close_all();
+        if (m_uiBar) m_uiBar->CloseMenu();
+        // 原生栏从未挂到 frame（只作数据模型），旧模型归本壳自己释放。
+        frame->SetMenuBar(nullptr);
+        delete m_bar;
         m_bar = build_menu_bar();
-        frame->SetMenuBar(m_bar);
         ui_portable::attach_menu_bar(m_bar);
-        m_bar->Show(g_cfg.displayMenuBar);
         RefreshMenuChecks();
         RebuildRecentMenu();
-        frame->SetAcceleratorTable(build_accel_table());
+        frame->SetAcceleratorTable(build_accel_table(m_bar));
         sync_accel_labels(m_bar);
+        if (m_uiBar) {
+            m_uiBar->SetModel(m_bar);
+            m_uiBar->SetGlobalKeySink([frame](wxKeyEvent& ke) {
+                return dispatch_gesture_key(ke, frame->GetEventHandler());
+            });
+            m_uiBar->Show(g_cfg.displayMenuBar);
+            m_uiBar->ApplyTheme();
+            frame->Layout();
+        }
         frame->Refresh();
     }
 
@@ -892,6 +967,17 @@ private:
     {
         frame.Bind(wxEVT_MENU, [this, &frame](wxCommandEvent& e) {
             const int id = e.GetId();
+
+            // 自绘顶栏：Alt+助记键打开顶级菜单 / F10 聚焦顶栏。
+            if (id == IDM_UI_MENU_FOCUS) {
+                if (m_uiBar && m_uiBar->IsShown()) m_uiBar->FocusBar();
+                return;
+            }
+            if (id >= IDM_UI_MENU_BASE && id < IDM_UI_MENU_FOCUS) {
+                if (m_uiBar && m_uiBar->IsShown())
+                    m_uiBar->ToggleMenu(id - IDM_UI_MENU_BASE);
+                return;
+            }
 
             // 最近书目动态条目：ID → 路径表直开（菜单打开时重建，见 RebuildRecentMenu）。
             if (id >= IDM_RECENT_BASE && id <= IDM_RECENT_MAX) {
@@ -1050,6 +1136,7 @@ private:
     std::vector<wxString> m_bookArgs;   // argv 位置参数收集（带书启动）
     wxTimer m_openTimer;                // 单次定时：首帧绘制后执行 argv 带书
     wxMenuBar* m_bar = nullptr;
+    UiMenuBar* m_uiBar = nullptr;       // 自绘顶栏（原生 m_bar 仅作数据源）
     wxMenu* m_recentMenu = nullptr;     // 文件菜单"最近书目"动态子菜单
     std::vector<std::string> m_recentPaths;  // 动态 ID → 书籍路径（与子菜单条目同序）
     std::unique_ptr<wxLocale> m_locale; // B7：启动期本地化对象（随 App 存活）

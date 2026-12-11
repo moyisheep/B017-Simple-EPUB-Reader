@@ -1,0 +1,886 @@
+// UiMenuBar.cpp —— 自绘菜单栏与主题化下拉弹层（见 UiMenuBar.h）。
+//
+// 布局口径（DIP 缩放）：顶栏高 30，条目左右内边距 10；下拉行高 28，分隔 9，
+// 图标列 22，快捷键右对齐（条目标签以 \t 分隔快捷键文本）。
+// 绘制元素（勾、单选点、子菜单箭头）全部矢量，不依赖符号字体。
+#include "UiMenuBar.h"
+
+#include "../Core/Theme.h"
+
+#include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
+#include <wx/dcscreen.h>
+#include <wx/display.h>
+#include <wx/event.h>
+#include <wx/eventfilter.h>
+#include <wx/popupwin.h>
+#include <wx/timer.h>
+#include <wx/weakref.h>
+
+#include <algorithm>
+#include <cctype>
+
+namespace {
+
+wxColour rgba(const ColorRGBA8& c)
+{
+    return wxColour(c.r, c.g, c.b);
+}
+
+wxColour mix(const ColorRGBA8& a, const ColorRGBA8& b, float t)
+{
+    const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
+        return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
+    };
+    return wxColour(lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b));
+}
+
+// 顶级标题 / 条目标签的助记符：单个 & 后字符为大写 ASCII 字母时返回之。
+wxChar mnemonic_char(const wxString& raw)
+{
+    for (size_t i = 0; i + 1 < raw.length(); ++i) {
+        if (raw[i] != wxT('&')) continue;
+        if (raw[i + 1] == wxT('&')) { ++i; continue; }
+        const wxChar c = raw[i + 1];
+        if (c < 128 && std::isalpha(static_cast<int>(c)))
+            return static_cast<wxChar>(std::toupper(static_cast<int>(c)));
+        return 0;
+    }
+    return 0;
+}
+
+struct Row {
+    wxMenuItem* item = nullptr;
+    bool separator = false;
+    bool submenu = false;
+    bool check = false;
+    bool radio = false;
+    wxString text;
+    wxString shortcut;
+    wxRect rect;   // 内容坐标（未叠加滚动偏移）
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// 弹层
+// ---------------------------------------------------------------------------
+void menu_filter_acquire();
+void menu_filter_release();
+
+// MSW 的 wxPopupTransientWindow 在宿主窗口收到焦点/点击消息时会自动 Dismiss，
+// 与「点击顶栏切换菜单、悬停顶栏换菜单」互斥（弹层一开就被收起）。改用普通
+// wxPopupWindow，关闭时机全部自管：应用内左/右键落点判定（MenuKeyFilter）+
+// 顶栏委托 + 失活检测（OnFrameActivate）。
+class UiMenuPopup final : public wxPopupWindow {
+public:
+    UiMenuPopup(wxWindow* anchor, wxMenu* menu, bool ownsMenu,
+                bool root, std::function<void()> onClosed)
+        : wxPopupWindow(anchor, wxBORDER_NONE),
+          m_anchor(anchor), m_menu(menu), m_ownsMenu(ownsMenu), m_root(root),
+          m_onClosed(std::move(onClosed)), m_hoverTimer(this)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &UiMenuPopup::OnPaint, this);
+        Bind(wxEVT_MOTION, &UiMenuPopup::OnMotion, this);
+        Bind(wxEVT_LEFT_DOWN, &UiMenuPopup::OnDown, this);
+        Bind(wxEVT_MOUSEWHEEL, &UiMenuPopup::OnWheel, this);
+        Bind(wxEVT_CHAR_HOOK, &UiMenuPopup::OnKey, this);
+        Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            const int idx = m_hover;
+            if (idx >= 0 && idx < static_cast<int>(m_rows.size()) && m_rows[idx].submenu)
+                OpenSubmenu(idx);
+        });
+        m_hoverTimer.SetOwner(this);
+        if (m_root) g_root = this;
+    }
+
+    ~UiMenuPopup() override
+    {
+        if (g_root == this) g_root = nullptr;
+        if (m_ownsMenu) delete m_menu;
+    }
+
+    // 展开：place_right=true 为子菜单（锚点右侧展开，越界翻到左侧）。
+    void ShowAt(const wxRect& anchorScreen, bool placeRight)
+    {
+        Build();
+        const wxRect work = work_area(anchorScreen.GetTopLeft());
+        const int margin = dip(4);
+        int w = m_width;
+        w = std::min(w, std::max(dip(120), work.width - margin * 2));
+        m_clientW = w;
+        int h = std::min(m_contentH, work.height - margin * 2);
+        h = std::max(h, dip(28));
+        int x = 0, y = 0;
+        if (placeRight) {
+            x = anchorScreen.GetRight() - dip(2);
+            if (x + w > work.GetRight() - margin) {
+                x = anchorScreen.GetLeft() - w + dip(2);
+                if (x < work.GetLeft() + margin)
+                    x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
+            }
+            y = anchorScreen.GetTop();
+            if (y + h > work.GetBottom() - margin)
+                y = std::max(work.GetTop() + margin, work.GetBottom() - margin - h);
+        } else {
+            x = anchorScreen.GetLeft();
+            if (x + w > work.GetRight() - margin)
+                x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
+            y = anchorScreen.GetBottom();
+            if (y + h > work.GetBottom() - margin)
+                y = std::max(work.GetTop() + margin, anchorScreen.GetTop() - h);
+        }
+        m_maxScroll = std::max(0, m_contentH - h);
+        m_scroll = 0;
+        SetPosition(wxPoint(x, y));
+        SetSize(wxSize(w, h));
+        m_prevFocus = wxWindow::FindFocus();
+        Show();
+        SetFocus();
+        if (m_root) {
+            menu_filter_acquire();
+            m_frame = wxGetTopLevelParent(m_anchor);
+            if (m_frame)
+                m_frame->Bind(wxEVT_ACTIVATE, &UiMenuPopup::OnFrameActivate, this);
+        }
+        Refresh(false);
+    }
+
+    // 关闭自身及子层（一次通知）。
+    void CloseChain()
+    {
+        if (m_child) {
+            UiMenuPopup* c = m_child;
+            m_child = nullptr;
+            c->CloseChain();
+        }
+        NotifyClosed();
+        if (!m_destroyed) {
+            m_destroyed = true;
+            Hide();
+            Destroy();
+        }
+    }
+
+    static UiMenuPopup* root_popup() { return g_root; }
+
+    // MSW 弹层不接收焦点（wxPopupWindow::SetFocus 被屏蔽）：键盘事件仍落在
+    // 主窗口，由全局事件过滤器转发进弹层链（见下方 MenuKeyFilter）。
+    UiMenuPopup* child_popup() const { return m_child; }
+    wxWindow* anchor_window() const { return m_anchor; }
+    void ForwardKey(wxKeyEvent& e) { OnKey(e); }
+    void SetMnemonicSink(std::function<void(wxChar)> fn) { m_mnemonicSink = std::move(fn); }
+
+    // w 是否落在当前弹层链（任一层弹层或其子窗口）内。
+    static bool chain_contains(wxWindow* w)
+    {
+        for (UiMenuPopup* p = g_root; p; p = p->child_popup())
+            for (wxWindow* x = w; x; x = x->GetParent())
+                if (x == p) return true;
+        return false;
+    }
+
+private:
+    int dip(int v) const { return m_anchor ? m_anchor->FromDIP(v) : v; }
+
+    static wxRect work_area(const wxPoint& pt)
+    {
+        const int idx = wxDisplay::GetFromPoint(pt);
+        if (idx != wxNOT_FOUND) return wxDisplay(idx).GetClientArea();
+        return wxRect(wxPoint(0, 0), wxGetDisplaySize());
+    }
+
+    void Build()
+    {
+        const int padX = dip(10);
+        const int iconW = dip(22);
+        const int gap = dip(18);
+        const int itemH = dip(28);
+        const int sepH = dip(9);
+        wxScreenDC dc;
+        dc.SetFont(GetFont());
+        int textW = 0, shortW = 0;
+        m_rows.clear();
+        for (wxMenuItemList::compatibility_iterator it = m_menu->GetMenuItems().GetFirst();
+             it; it = it->GetNext()) {
+            wxMenuItem* item = it->GetData();
+            if (!item) continue;
+            Row r;
+            r.item = item;
+            if (item->IsSeparator()) {
+                r.separator = true;
+            } else {
+                r.check = item->GetKind() == wxITEM_CHECK;
+                r.radio = item->GetKind() == wxITEM_RADIO;
+                r.submenu = item->GetSubMenu() != nullptr;
+                wxString label = item->GetItemLabel();
+                const wxString acc = label.AfterFirst(wxT('\t'));
+                label = wxMenuItem::GetLabelText(label.BeforeFirst(wxT('\t')));
+                r.text = label;
+                r.shortcut = acc;
+                wxCoord tw = 0, th = 0;
+                dc.GetTextExtent(r.text, &tw, &th);
+                textW = std::max(textW, static_cast<int>(tw));
+                if (!acc.empty()) {
+                    dc.GetTextExtent(acc, &tw, &th);
+                    shortW = std::max(shortW, static_cast<int>(tw));
+                }
+            }
+            m_rows.push_back(r);
+        }
+        const int arrowW = dip(16);
+        m_width = padX * 2 + iconW + textW + gap + shortW + arrowW;
+        m_width = std::max(m_width, dip(160));
+
+        int y = dip(3);
+        for (Row& r : m_rows) {
+            const int h = r.separator ? sepH : itemH;
+            r.rect = wxRect(0, y, m_width, h);
+            y += h;
+        }
+        m_contentH = y + dip(3);
+    }
+
+    int RowAt(const wxPoint& p) const
+    {
+        const int y = p.y + m_scroll;
+        for (int i = 0; i < static_cast<int>(m_rows.size()); ++i) {
+            const Row& r = m_rows[static_cast<size_t>(i)];
+            if (r.separator) continue;
+            if (y >= r.rect.y && y < r.rect.GetBottom()) return i;
+        }
+        return -1;
+    }
+
+    void MoveHot(int delta)
+    {
+        if (m_rows.empty()) return;
+        int i = m_hover;
+        for (int step = 0; step < static_cast<int>(m_rows.size()); ++step) {
+            i += delta;
+            if (i < 0 || i >= static_cast<int>(m_rows.size())) return;
+            const Row& r = m_rows[static_cast<size_t>(i)];
+            if (r.separator) continue;
+            if (r.item && !r.item->IsEnabled()) continue;
+            m_hover = i;
+            EnsureVisible(i);
+            if (r.submenu) OpenSubmenu(i);
+            else CloseChild();
+            Refresh(false);
+            return;
+        }
+    }
+
+    void EnsureVisible(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(m_rows.size())) return;
+        const Row& r = m_rows[static_cast<size_t>(idx)];
+        const int h = GetClientSize().y;
+        if (r.rect.y < m_scroll) m_scroll = r.rect.y - dip(2);
+        else if (r.rect.GetBottom() > m_scroll + h) m_scroll = r.rect.GetBottom() - h + dip(2);
+        m_scroll = std::clamp(m_scroll, 0, m_maxScroll);
+    }
+
+    void CloseChild()
+    {
+        if (!m_child) return;
+        UiMenuPopup* c = m_child;
+        m_child = nullptr;
+        c->CloseChain();
+    }
+
+    void OpenSubmenu(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(m_rows.size())) return;
+        const Row& r = m_rows[static_cast<size_t>(idx)];
+        if (!r.item || !r.item->GetSubMenu() || !r.item->IsEnabled()) return;
+        CloseChild();
+        wxMenu* sub = r.item->GetSubMenu();
+        m_child = new UiMenuPopup(m_anchor, sub, false, false, nullptr);
+        m_child->m_parent = this;
+        const wxPoint topLeft = ClientToScreen(wxPoint(0, r.rect.y - m_scroll));
+        m_child->ShowAt(wxRect(topLeft, wxSize(dip(10), r.rect.height)), true);
+        if (m_child) Refresh(false);
+    }
+
+    void Activate(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(m_rows.size())) return;
+        Row& r = m_rows[static_cast<size_t>(idx)];
+        if (r.separator || !r.item) return;
+        if (!r.item->IsEnabled()) return;
+        if (r.submenu) { OpenSubmenu(idx); return; }
+
+        wxMenuItem* item = r.item;
+        wxMenu* menu = m_menu;
+        wxWindow* anchor = m_anchor;
+        // 激活后整条弹层链收起（原生菜单语义）；子菜单项也关掉其根层。
+        if (g_root && g_root != this) g_root->CloseChain();
+        else CloseChain();
+        const int id = item->GetId();
+        if (id == wxID_NONE) return;
+        // 1) 右键菜单在 menu 对象上绑定处理器（menu.Bind 原样复用）；
+        // 2) 主菜单由 frame 的 BindMenuHandlers 统一处理。
+        wxCommandEvent ev(wxEVT_MENU, id);
+        ev.SetEventObject(anchor);
+        bool handled = menu->GetEventHandler() &&
+                       menu->GetEventHandler()->ProcessEventLocally(ev);
+        if (!handled) {
+            if (wxWindow* top = wxGetTopLevelParent(anchor))
+                top->GetEventHandler()->ProcessEventLocally(ev);
+        }
+    }
+
+    void NotifyClosed()
+    {
+        if (m_closed) return;
+        m_closed = true;
+        if (m_parent && m_parent->m_child == this) m_parent->m_child = nullptr;
+        if (m_root && g_root == this) g_root = nullptr;
+        if (m_root) {
+            if (m_frame)
+                m_frame->Unbind(wxEVT_ACTIVATE, &UiMenuPopup::OnFrameActivate, this);
+            menu_filter_release();
+        }
+        if (m_onClosed) m_onClosed();
+        if (m_root) {
+            if (wxWindow* prev = m_prevFocus.get()) prev->SetFocus();
+        }
+    }
+
+    // 宿主窗口失活：弹层自身取走前台时忽略（wxPopupWindow::Show 会
+    // SetForegroundWindow），真正切到其他程序时收起（CallAfter 等激活落定）。
+    void OnFrameActivate(wxActivateEvent& e)
+    {
+        e.Skip();
+        if (e.GetActive() || m_closed) return;
+        wxWeakRef<UiMenuPopup> self(this);
+        CallAfter([self] {
+            UiMenuPopup* p = self.get();
+            if (!p || p->m_closed) return;
+            if (UiMenuPopup::chain_contains(wxGetActiveWindow())) return;
+            p->CloseChain();
+        });
+    }
+
+    void OnPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        const theme::ThemeTokens& tk = theme::current();
+        dc.SetBackground(wxBrush(rgba(tk.window_bg)));
+        dc.Clear();
+        const wxSize sz = GetClientSize();
+        dc.SetPen(wxPen(rgba(tk.border)));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRectangle(0, 0, sz.x, sz.y);
+
+        dc.SetFont(GetFont());
+        const int padX = dip(10);
+        const int iconW = dip(22);
+        const int gap = dip(18);
+        const int arrowW = dip(16);
+        const wxColour cText = rgba(tk.text_primary);
+        const wxColour cDim = rgba(tk.text_secondary);
+        const wxColour cHot = rgba(tk.hover_bg);
+        const wxColour cAccent = rgba(tk.accent);
+
+        dc.SetClippingRegion(1, 1, sz.x - 2, sz.y - 2);
+        for (int i = 0; i < static_cast<int>(m_rows.size()); ++i) {
+            const Row& r = m_rows[static_cast<size_t>(i)];
+            const int top = r.rect.y - m_scroll;
+            if (top + r.rect.height < 0 || top > sz.y) continue;
+            if (r.separator) {
+                const int y = top + r.rect.height / 2;
+                dc.SetPen(wxPen(rgba(tk.border)));
+                dc.DrawLine(padX, y, sz.x - padX, y);
+                continue;
+            }
+            const bool enabled = r.item && r.item->IsEnabled();
+            if (i == m_hover && enabled)
+                dc.SetPen(*wxTRANSPARENT_PEN), dc.SetBrush(wxBrush(cHot)),
+                dc.DrawRectangle(1, top, sz.x - 2, r.rect.height);
+            // 图标列：勾 / 单选点
+            const int iconCx = padX + iconW / 2;
+            const int midY = top + r.rect.height / 2;
+            dc.SetPen(wxPen(enabled ? cText : cDim, dip(2)));
+            if (r.check && r.item->IsChecked()) {
+                const int s = dip(4);
+                dc.DrawLine(iconCx - s, midY, iconCx - s / 2, midY + s);
+                dc.DrawLine(iconCx - s / 2, midY + s, iconCx + s + dip(2), midY - s);
+            } else if (r.radio && r.item->IsChecked()) {
+                const int rad = dip(5);
+                dc.SetBrush(*wxTRANSPARENT_BRUSH);
+                dc.DrawCircle(iconCx, midY, rad);
+                dc.SetBrush(wxBrush(enabled ? cText : cDim));
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.DrawCircle(iconCx, midY, dip(2));
+            }
+            // 文本
+            dc.SetTextForeground(enabled ? cText : cDim);
+            const int textY = midY - dc.GetCharHeight() / 2;
+            dc.DrawText(r.text, padX + iconW, textY);
+            // 快捷键（子菜单行向右让出箭头位）
+            const int rightLimit = sz.x - padX - (r.submenu ? arrowW : 0);
+            if (!r.shortcut.empty()) {
+                const int sw = dc.GetTextExtent(r.shortcut).x;
+                dc.SetTextForeground(cDim);
+                dc.DrawText(r.shortcut, rightLimit - sw, textY);
+            }
+            // 子菜单箭头
+            if (r.submenu) {
+                const int ax = sz.x - padX - dip(6);
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.SetBrush(wxBrush(enabled ? cText : cDim));
+                wxPoint tri[3] = { wxPoint(ax, midY - dip(3)), wxPoint(ax, midY + dip(3)),
+                                   wxPoint(ax + dip(4), midY) };
+                dc.DrawPolygon(3, tri);
+            }
+        }
+        dc.DestroyClippingRegion();
+        // 滚动时可感知（无独立滚动条）：顶部/底部微光带
+        if (m_scroll > 0)
+            dc.SetPen(wxPen(cAccent)), dc.DrawLine(1, 1, sz.x - 1, 1);
+        if (m_scroll < m_maxScroll)
+            dc.SetPen(wxPen(rgba(tk.track_bg))), dc.DrawLine(1, sz.y - 2, sz.x - 1, sz.y - 2);
+    }
+
+    void OnMotion(wxMouseEvent& e)
+    {
+        const int idx = RowAt(e.GetPosition());
+        if (idx != m_hover) {
+            m_hover = idx;
+            m_hoverTimer.Stop();
+            if (idx >= 0) {
+                const Row& r = m_rows[static_cast<size_t>(idx)];
+                if (r.submenu && r.item && r.item->IsEnabled())
+                    m_hoverTimer.StartOnce(220);
+                else
+                    CloseChild();
+            }
+            Refresh(false);
+        }
+        e.Skip();
+    }
+
+    void OnDown(wxMouseEvent& e)
+    {
+        const int idx = RowAt(e.GetPosition());
+        if (idx >= 0) m_hover = idx, Refresh(false);
+        Activate(idx);
+    }
+
+    void OnWheel(wxMouseEvent& e)
+    {
+        if (m_maxScroll <= 0) return;
+        m_scroll = std::clamp(m_scroll - e.GetWheelRotation() / e.GetWheelDelta() * dip(48),
+                              0, m_maxScroll);
+        Refresh(false);
+    }
+
+    void OnKey(wxKeyEvent& e)
+    {
+        switch (e.GetKeyCode()) {
+        case WXK_ESCAPE:
+            CloseChain();
+            return;
+        case WXK_UP:
+        case WXK_NUMPAD_UP:
+            MoveHot(-1);
+            return;
+        case WXK_DOWN:
+        case WXK_NUMPAD_DOWN:
+            MoveHot(+1);
+            return;
+        case WXK_HOME:
+        case WXK_NUMPAD_HOME:
+            m_hover = -1;
+            MoveHot(+1);
+            return;
+        case WXK_END:
+        case WXK_NUMPAD_END:
+            m_hover = static_cast<int>(m_rows.size());
+            MoveHot(-1);
+            return;
+        case WXK_LEFT:
+        case WXK_NUMPAD_LEFT:
+            if (m_parent) {
+                UiMenuPopup* p = m_parent;
+                CloseChain();
+                p->SetFocus();
+                p->m_hover = -1;
+                p->Refresh(false);
+            } else {
+                CloseChain();
+            }
+            return;
+        case WXK_RIGHT:
+        case WXK_NUMPAD_RIGHT: {
+            if (m_hover < 0 || m_hover >= static_cast<int>(m_rows.size())) return;
+            const Row& r = m_rows[static_cast<size_t>(m_hover)];
+            if (r.submenu) {
+                OpenSubmenu(m_hover);
+                if (m_child) m_child->SetFocus(), m_child->m_hover = -1, m_child->MoveHot(+1);
+            }
+            return;
+        }
+        case WXK_RETURN:
+        case WXK_NUMPAD_ENTER:
+        case WXK_SPACE:
+            if (m_hover >= 0) Activate(m_hover);
+            return;
+        default:
+            break;
+        }
+        if (e.AltDown() && e.GetKeyCode() < 128 && m_mnemonicSink) {
+            CloseChain();
+            m_mnemonicSink(static_cast<wxChar>(std::toupper(static_cast<int>(e.GetKeyCode()))));
+            return;
+        }
+        e.Skip();
+    }
+
+    static UiMenuPopup* g_root;
+
+    wxWindow* m_anchor = nullptr;
+    wxMenu* m_menu = nullptr;
+    bool m_ownsMenu = false;
+    bool m_root = false;
+    std::function<void()> m_onClosed;
+    std::function<void(wxChar)> m_mnemonicSink;
+    std::vector<Row> m_rows;
+    int m_width = 160;
+    int m_clientW = 160;
+    int m_contentH = 0;
+    int m_scroll = 0;
+    int m_maxScroll = 0;
+    int m_hover = -1;
+    UiMenuPopup* m_parent = nullptr;
+    UiMenuPopup* m_child = nullptr;
+    wxTimer m_hoverTimer;
+    wxWeakRef<wxWindow> m_prevFocus;
+    wxWeakRef<wxWindow> m_frame;
+    bool m_closed = false;
+    bool m_destroyed = false;
+};
+
+UiMenuPopup* UiMenuPopup::g_root = nullptr;
+
+// 弹层链存在时：按键转发给最深层弹层；左/右键落在链外（顶栏除外）收起整链。
+namespace {
+class MenuKeyFilter final : public wxEventFilter {
+public:
+    int FilterEvent(wxEvent& ev) override
+    {
+        UiMenuPopup* root = UiMenuPopup::root_popup();
+        if (!root) return Event_Skip;
+        const wxEventType t = ev.GetEventType();
+        if (t == wxEVT_LEFT_DOWN || t == wxEVT_RIGHT_DOWN) {
+            wxWindow* win = wxDynamicCast(ev.GetEventObject(), wxWindow);
+            if (!win) return Event_Skip;
+            if (UiMenuPopup::chain_contains(win)) return Event_Skip;
+            // 顶栏下拉：顶栏点击交给它自己切换/收起菜单；右键菜单锚点（画布等）
+            // 按普通外部点击处理，收起但不吸收（原生右键菜单同）。
+            if (win == root->anchor_window() && wxDynamicCast(win, UiMenuBar))
+                return Event_Skip;
+            root->CloseChain();
+            return Event_Processed;   // 原生菜单语义：该次点击被菜单吸收
+        }
+        if (t != wxEVT_CHAR_HOOK) return Event_Skip;
+        wxWindow* win = wxDynamicCast(ev.GetEventObject(), wxWindow);
+        if (UiMenuPopup::chain_contains(win)) return Event_Skip;   // 平台可聚焦时走自身处理器
+        UiMenuPopup* deepest = root;
+        while (deepest->child_popup()) deepest = deepest->child_popup();
+        deepest->ForwardKey(static_cast<wxKeyEvent&>(ev));
+        return Event_Processed;
+    }
+};
+
+MenuKeyFilter g_key_filter;
+bool g_filter_added = false;
+
+} // namespace
+
+void menu_filter_acquire()
+{
+    if (g_filter_added) return;
+    wxEvtHandler::AddFilter(&g_key_filter);
+    g_filter_added = true;
+}
+
+void menu_filter_release()
+{
+    if (!g_filter_added) return;
+    wxEvtHandler::RemoveFilter(&g_key_filter);
+    g_filter_added = false;
+}
+
+// ---------------------------------------------------------------------------
+// 公共入口
+// ---------------------------------------------------------------------------
+namespace uimenu {
+
+wxChar mnemonic_of(const wxString& raw) { return mnemonic_char(raw); }
+
+void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos, bool takeOwnership)
+{
+    if (!anchor || !menu) {
+        if (takeOwnership) delete menu;
+        return;
+    }
+    auto* p = new UiMenuPopup(anchor, menu, takeOwnership, true, nullptr);
+    p->ShowAt(wxRect(screenPos, wxSize(0, 0)), false);
+}
+
+void close_all()
+{
+    if (UiMenuPopup* root = UiMenuPopup::root_popup()) root->CloseChain();
+}
+
+} // namespace uimenu
+
+// ---------------------------------------------------------------------------
+// 顶栏
+// ---------------------------------------------------------------------------
+UiMenuBar::UiMenuBar(wxWindow* parent)
+    : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+              wxBORDER_NONE | wxWANTS_CHARS)
+{
+    SetBackgroundStyle(wxBG_STYLE_PAINT);
+    SetCanFocus(true);
+    Bind(wxEVT_PAINT, &UiMenuBar::OnPaint, this);
+    Bind(wxEVT_LEFT_DOWN, &UiMenuBar::OnDown, this);
+    Bind(wxEVT_MOTION, &UiMenuBar::OnMotion, this);
+    Bind(wxEVT_LEAVE_WINDOW, &UiMenuBar::OnLeave, this);
+    Bind(wxEVT_KEY_DOWN, &UiMenuBar::OnKey, this);
+    Bind(wxEVT_SIZE, &UiMenuBar::OnSize, this);
+}
+
+wxSize UiMenuBar::DoGetBestSize() const
+{
+    return wxSize(-1, FromDIP(30));
+}
+
+void UiMenuBar::SetModel(wxMenuBar* bar)
+{
+    m_bar = bar;
+    Rebuild();
+}
+
+void UiMenuBar::Rebuild()
+{
+    m_entries.clear();
+    m_hover = -1;
+    if (m_bar) {
+        wxClientDC dc(this);
+        dc.SetFont(GetFont());
+        int x = FromDIP(8);
+        const int pad = FromDIP(10);
+        for (size_t i = 0; i < m_bar->GetMenuCount(); ++i) {
+            Entry e;
+            e.text = m_bar->GetMenuLabelText(i);
+            e.mnemonic = uimenu::mnemonic_of(m_bar->GetMenuLabel(i));
+            const wxSize ts = dc.GetTextExtent(e.text);
+            e.rect = wxRect(x, 0, ts.x + pad * 2, FromDIP(30));
+            x += e.rect.width;
+            m_entries.push_back(e);
+        }
+    }
+    Refresh(false);
+}
+
+void UiMenuBar::OnSize(wxSizeEvent& e)
+{
+    // 高度固定：重排文字垂直居中依赖固定行高，这里仅刷新。
+    Refresh(false);
+    e.Skip();
+}
+
+void UiMenuBar::FocusBar()
+{
+    SetFocus();
+    // 原生语义：F10 总是从第一个顶级菜单开始（不受鼠标上次悬停影响）。
+    if (!m_entries.empty()) m_hover = 0;
+    Refresh(false);
+}
+
+int UiMenuBar::HitTest(const wxPoint& screenPt) const
+{
+    const wxPoint p = ScreenToClient(screenPt);
+    for (int i = 0; i < static_cast<int>(m_entries.size()); ++i)
+        if (m_entries[static_cast<size_t>(i)].rect.Contains(p)) return i;
+    return -1;
+}
+
+int UiMenuBar::MnemonicIndex(wxChar upper) const
+{
+    for (int i = 0; i < static_cast<int>(m_entries.size()); ++i)
+        if (m_entries[static_cast<size_t>(i)].mnemonic == upper) return i;
+    return -1;
+}
+
+void UiMenuBar::ToggleMenu(int index)
+{
+    if (m_popup && index == m_open) {
+        CloseMenu();
+        return;
+    }
+    OpenMenu(index);
+}
+
+void UiMenuBar::OpenMenu(int index)
+{
+    if (!m_bar || index < 0 || index >= static_cast<int>(m_entries.size())) return;
+    CloseMenu();
+    wxMenu* menu = m_bar->GetMenu(static_cast<size_t>(index));
+    if (!menu) return;
+    uimenu::close_all();
+    if (OnBeforeOpen) OnBeforeOpen(menu);
+    m_open = index;
+    m_popup = new UiMenuPopup(this, menu, false, true, [this] { PopupClosed(); });
+    m_popup->SetMnemonicSink([this](wxChar c) {
+        const int i = MnemonicIndex(c);
+        if (i >= 0) OpenMenu(i);
+    });
+    const wxPoint barOrigin = ClientToScreen(wxPoint(0, 0));
+    const wxRect anchor(barOrigin.x + m_entries[static_cast<size_t>(index)].rect.x,
+                        barOrigin.y, m_entries[static_cast<size_t>(index)].rect.width,
+                        GetSize().y);
+    m_popup->ShowAt(anchor, false);
+    Refresh(false);
+}
+
+void UiMenuBar::CloseMenu()
+{
+    if (!m_popup) return;
+    UiMenuPopup* p = m_popup;
+    m_popup = nullptr;
+    m_open = -1;
+    p->CloseChain();
+    Refresh(false);
+}
+
+void UiMenuBar::PopupClosed()
+{
+    m_popup = nullptr;
+    m_open = -1;
+    Refresh(false);
+}
+
+void UiMenuBar::OnPaint(wxPaintEvent&)
+{
+    wxAutoBufferedPaintDC dc(this);
+    const theme::ThemeTokens& tk = theme::current();
+    const wxSize sz = GetClientSize();
+    dc.SetBackground(wxBrush(rgba(tk.window_bg)));
+    dc.Clear();
+    dc.SetFont(GetFont());
+
+    const wxColour cText = rgba(tk.text_primary);
+    const wxColour cHot = rgba(tk.hover_bg);
+    const wxColour cSoftBg = rgba(tk.accent_soft);
+    const wxColour cAccent = rgba(tk.accent);
+    const int midY = sz.y / 2;
+    for (int i = 0; i < static_cast<int>(m_entries.size()); ++i) {
+        const Entry& e = m_entries[static_cast<size_t>(i)];
+        const bool active = (i == m_open);
+        const bool hover = (i == m_hover);
+        if (active)
+            dc.SetPen(*wxTRANSPARENT_PEN), dc.SetBrush(wxBrush(cSoftBg)),
+            dc.DrawRectangle(e.rect.x, FromDIP(3), e.rect.width, sz.y - FromDIP(3) - 1);
+        else if (hover)
+            dc.SetPen(*wxTRANSPARENT_PEN), dc.SetBrush(wxBrush(cHot)),
+            dc.DrawRectangle(e.rect.x, FromDIP(3), e.rect.width, sz.y - FromDIP(3) - 1);
+        const int tw = dc.GetTextExtent(e.text).x;
+        dc.SetTextForeground(cText);
+        dc.DrawText(e.text, e.rect.x + (e.rect.width - tw) / 2,
+                    midY - dc.GetCharHeight() / 2);
+        if (active) {
+            dc.SetPen(wxPen(cAccent, FromDIP(2)));
+            dc.DrawLine(e.rect.x + FromDIP(6), sz.y - 1,
+                        e.rect.GetRight() - FromDIP(6), sz.y - 1);
+        }
+    }
+    // 底部分隔线
+    dc.SetPen(wxPen(rgba(tk.border)));
+    dc.DrawLine(0, sz.y - 1, sz.x, sz.y - 1);
+    // 键盘焦点提示（F10 进入顶栏后）
+    if (HasFocus() && m_hover >= 0 && m_hover < static_cast<int>(m_entries.size())) {
+        const wxRect& r = m_entries[static_cast<size_t>(m_hover)].rect;
+        dc.SetPen(wxPen(cAccent, 1, wxPENSTYLE_DOT));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRectangle(r.x + FromDIP(2), FromDIP(5), r.width - FromDIP(4), sz.y - FromDIP(9));
+    }
+}
+
+void UiMenuBar::OnDown(wxMouseEvent& e)
+{
+    const int idx = HitTest(ClientToScreen(e.GetPosition()));
+    if (idx >= 0) ToggleMenu(idx);
+    e.Skip();
+}
+
+void UiMenuBar::OnMotion(wxMouseEvent& e)
+{
+    const int idx = HitTest(ClientToScreen(e.GetPosition()));
+    const bool changed = idx != m_hover;
+    if (changed) {
+        m_hover = idx;
+        Refresh(false);
+    }
+    // 菜单展开时鼠标回移到顶栏 → 切到该顶级菜单（对齐原生行为）。
+    if (m_popup && idx >= 0 && idx != m_open) OpenMenu(idx);
+    e.Skip();
+}
+
+void UiMenuBar::OnLeave(wxMouseEvent& e)
+{
+    if (m_hover >= 0 && !m_popup) {
+        m_hover = -1;
+        Refresh(false);
+    }
+    e.Skip();
+}
+
+void UiMenuBar::OnKey(wxKeyEvent& e)
+{
+    const int n = static_cast<int>(m_entries.size());
+    if (n == 0) { e.Skip(); return; }
+    switch (e.GetKeyCode()) {
+    case WXK_ESCAPE:
+        m_hover = -1;
+        if (wxWindow* t = wxGetTopLevelParent(this)) t->SetFocus();
+        Refresh(false);
+        return;
+    case WXK_LEFT:
+    case WXK_NUMPAD_LEFT:
+        m_hover = m_hover <= 0 ? n - 1 : m_hover - 1;
+        Refresh(false);
+        return;
+    case WXK_RIGHT:
+    case WXK_NUMPAD_RIGHT:
+        m_hover = m_hover < 0 || m_hover >= n - 1 ? 0 : m_hover + 1;
+        Refresh(false);
+        return;
+    case WXK_DOWN:
+    case WXK_NUMPAD_DOWN:
+    case WXK_RETURN:
+    case WXK_NUMPAD_ENTER:
+    case WXK_SPACE:
+        if (m_hover < 0) m_hover = 0;
+        OpenMenu(m_hover);
+        return;
+    default:
+        if (e.GetKeyCode() >= WXK_F1 && e.GetKeyCode() <= WXK_F12) {
+            if (m_globalKeySink && m_globalKeySink(e)) return;
+        }
+        if (e.GetKeyCode() < 128) {
+            const wxChar uc = static_cast<wxChar>(
+                std::toupper(static_cast<int>(e.GetKeyCode())));
+            const int idx = MnemonicIndex(uc);
+            if (idx >= 0) { OpenMenu(idx); return; }
+        }
+        e.Skip();
+        return;
+    }
+}

@@ -53,6 +53,10 @@ void status_text(const std::string& utf8);
 
 // 菜单栏接入（菜单显隐 / 勾选同步需要引用）。
 void attach_menu_bar(wxMenuBar* mb);
+// 菜单栏显隐落点（自绘顶栏：壳层注册；未注册时回退原生 wxMenuBar::Show）。
+void attach_menu_visibility_sink(std::function<void(bool)> fn);
+// 按 g_cfg.displayMenuBar 应用到菜单栏（设置页勾选 / 命令切换统一入口）。
+void apply_menu_visibility(bool show);
 
 // 文件打开对话框（UTF-8 路径直传 BookFactory）。
 void open_file_dialog();

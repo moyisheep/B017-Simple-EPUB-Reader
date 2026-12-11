@@ -5,6 +5,7 @@
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 #include "SettingsWindow.h"  // 设置页独立窗口（HtmlPanel 渲染）
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
+#include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
 #include "../Core/SystemAppearance.h"  // 设置页：跟随系统深浅色
@@ -1720,7 +1721,8 @@ wxWindow* create_host(wxWindow* parent) {
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
-        wxMenu menu;
+        // 自绘弹层接管生命周期：堆分配 + takeOwnership，栈对象在 popup() 返回后销毁。
+        auto* menu = new wxMenu();
         auto* fields = new wxMenu();
         for (size_t i = 0; i < sizeof(kStatusMenuKeys) / sizeof(kStatusMenuKeys[0]); ++i) {
             wxMenuItem* it = fields->AppendCheckItem(
@@ -1728,9 +1730,9 @@ wxWindow* create_host(wxWindow* parent) {
                 tr_label((std::string("status.item.") + kStatusMenuKeys[i]).c_str()));
             it->Check(g_cfg.status_item_visible(kStatusMenuKeys[i]));
         }
-        menu.AppendSubMenu(fields, tr_label("status.item.menu"));
-        menu.AppendSeparator();
-        menu.Append(kHideId, tr_label("status.hide"));
+        menu->AppendSubMenu(fields, tr_label("status.item.menu"));
+        menu->AppendSeparator();
+        menu->Append(kHideId, tr_label("status.hide"));
 
         auto handler = [](wxCommandEvent& ev) {
             if (ev.GetId() == kHideId) {
@@ -1749,9 +1751,9 @@ wxWindow* create_host(wxWindow* parent) {
             apply_status_visibility();
             update_status_context();
         };
-        menu.Bind(wxEVT_MENU, handler);
+        menu->Bind(wxEVT_MENU, handler);
         fields->Bind(wxEVT_MENU, handler);   // 子菜单项事件派发回子菜单自身
-        g_host.statusRow->PopupMenu(&menu);
+        uimenu::popup(g_host.statusRow, menu, wxGetMousePosition(), true);
     };
     g_host.statusRow->Bind(wxEVT_CONTEXT_MENU,
                            [&](wxContextMenuEvent&) { status_context_menu(); });
@@ -2094,7 +2096,7 @@ wxWindow* create_host(wxWindow* parent) {
     // #5：画布右键上下文菜单。静墨 IA：选择 → 文档动作 → 查看动作 → 书籍信息；
     // 夜间模式不再入右键（属主题体系，入口在视图 ▸ 主题与命令面板）。
     g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
-        wxMenu menu;
+        auto* menu = new wxMenu();
         static constexpr int idCopy  = wxID_HIGHEST + 10;
         static constexpr int idOpen  = wxID_HIGHEST + 11;
         static constexpr int idToc   = wxID_HIGHEST + 12;
@@ -2102,17 +2104,17 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idFind  = wxID_HIGHEST + 14;
         static constexpr int idInfo  = wxID_HIGHEST + 15;
 
-        wxMenuItem* miCopy = menu.Append(idCopy, tr_label("menu.ctx.copy"));
+        wxMenuItem* miCopy = menu->Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
-        menu.AppendSeparator();
-        menu.Append(idOpen,  tr_label("menu.file.open"));
-        menu.Append(idHome,  tr_label("palette.shell.home"));
-        menu.Append(idToc,   tr_label("menu.view.toc"));
-        menu.Append(idFind,  tr_label("menu.find"));
-        menu.AppendSeparator();
-        menu.Append(idInfo,  tr_label("menu.tools.bookinfo"));
+        menu->AppendSeparator();
+        menu->Append(idOpen,  tr_label("menu.file.open"));
+        menu->Append(idHome,  tr_label("palette.shell.home"));
+        menu->Append(idToc,   tr_label("menu.view.toc"));
+        menu->Append(idFind,  tr_label("menu.find"));
+        menu->AppendSeparator();
+        menu->Append(idInfo,  tr_label("menu.tools.bookinfo"));
 
-        menu.Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
+        menu->Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
             switch (ev.GetId()) {
             case idCopy:  copy_selection_impl(); return;
             case idOpen:  open_file_dialog();    return;
@@ -2123,7 +2125,8 @@ wxWindow* create_host(wxWindow* parent) {
             case idInfo:  show_book_info_page(); return;
             }
         });
-        g_host.canvas->PopupMenu(&menu, wxPoint(e.GetX(), e.GetY()));
+        uimenu::popup(g_host.canvas, menu,
+                      g_host.canvas->ClientToScreen(e.GetPosition()), true);
     });
     // B5：主页双击 → 打开文件对话框（对齐 Win 首页双击链路）。
     // L1-b：书内双击选词——split_text 已把词切成独立文本项（拉丁词 / 单个 CJK 字），
@@ -2200,19 +2203,19 @@ wxWindow* create_host(wxWindow* parent) {
             href = m.nodes[static_cast<size_t>(node)].href;
         }
 
-        wxMenu menu;
+        auto* menu = new wxMenu();
         static constexpr int idExpandAll   = wxID_HIGHEST + 1;
         static constexpr int idCollapseAll = wxID_HIGHEST + 2;
         static constexpr int idCopyTitle   = wxID_HIGHEST + 3;
         static constexpr int idCopyLink    = wxID_HIGHEST + 4;
-        menu.Append(idExpandAll,   tr_label("menu.toc.expand_all"));
-        menu.Append(idCollapseAll, tr_label("menu.toc.collapse_all"));
-        menu.AppendSeparator();
-        menu.Append(idCopyTitle, tr_label("menu.toc.copy_title"));
-        menu.Append(idCopyLink,  tr_label("menu.toc.copy_link"));
-        menu.Enable(idCopyTitle, hasNode);
-        menu.Enable(idCopyLink,  hasNode && !href.empty());
-        menu.Bind(wxEVT_MENU, [label, href](wxCommandEvent& ev) {
+        menu->Append(idExpandAll,   tr_label("menu.toc.expand_all"));
+        menu->Append(idCollapseAll, tr_label("menu.toc.collapse_all"));
+        menu->AppendSeparator();
+        menu->Append(idCopyTitle, tr_label("menu.toc.copy_title"));
+        menu->Append(idCopyLink,  tr_label("menu.toc.copy_link"));
+        menu->Enable(idCopyTitle, hasNode);
+        menu->Enable(idCopyLink,  hasNode && !href.empty());
+        menu->Bind(wxEVT_MENU, [label, href](wxCommandEvent& ev) {
             auto copy = [](const std::string& text) {
                 if (text.empty()) return;
                 if (wxTheClipboard->Open()) {
@@ -2230,7 +2233,7 @@ wxWindow* create_host(wxWindow* parent) {
             default: break;
             }
         });
-        g_host.toc->PopupMenu(&menu, g_host.toc->ScreenToClient(screenPos));
+        uimenu::popup(g_host.toc, menu, screenPos, true);
     };
 
     // 标签页切换统一入口：委托 tabs_switch_impl。已加载标签走零重建快路径
@@ -2251,17 +2254,17 @@ wxWindow* create_host(wxWindow* parent) {
         if (idx < 0) idx = tab_index_of(g_host.active);
         if (idx < 0) return;
 
-        wxMenu menu;
+        auto* menu = new wxMenu();
         static constexpr int idClose = wxID_HIGHEST + 1;
         static constexpr int idOthers = wxID_HIGHEST + 2;
         static constexpr int idRight = wxID_HIGHEST + 3;
         static constexpr int idCopy = wxID_HIGHEST + 4;
-        menu.Append(idClose, tr_label("tab.close"));
-        menu.Append(idOthers, tr_label("tab.close_others"));
-        menu.Append(idRight, tr_label("tab.close_right"));
-        menu.AppendSeparator();
-        menu.Append(idCopy, tr_label("tab.copy_path"));
-        menu.Bind(wxEVT_MENU, [idx, n](wxCommandEvent& ev) {
+        menu->Append(idClose, tr_label("tab.close"));
+        menu->Append(idOthers, tr_label("tab.close_others"));
+        menu->Append(idRight, tr_label("tab.close_right"));
+        menu->AppendSeparator();
+        menu->Append(idCopy, tr_label("tab.copy_path"));
+        menu->Bind(wxEVT_MENU, [idx, n](wxCommandEvent& ev) {
             if (ev.GetId() == idCopy) {
                 if (wxTheClipboard->Open()) {
                     wxTheClipboard->SetData(new wxTextDataObject(
@@ -2279,8 +2282,7 @@ wxWindow* create_host(wxWindow* parent) {
             std::sort(toClose.rbegin(), toClose.rend());
             for (int i : toClose) host::tabs_close(i);
         });
-        g_host.tabStrip->PopupMenu(&menu,
-            g_host.tabStrip->ScreenToClient(screenPos));
+        uimenu::popup(g_host.tabStrip, menu, screenPos, true);
     };
 
     // batch17：拖放目标挂在画布/目录树/分栏窗口三处（GTK 按最深注册窗口
@@ -2699,10 +2701,7 @@ bool on_settings_control_change(const std::string& id, bool on)
         apply_status_visibility();      // 状态栏显隐是轻量即时动作
     } else if (id == "displayMenuBar") {
         g_cfg.displayMenuBar = on;
-        if (g_host.menubar) {
-            g_host.menubar->Show(on);
-            if (auto* par = g_host.menubar->GetParent()) par->Layout();
-        }
+        apply_menu_visibility(on);
     } else if (id == "enableScrollAnimation") {
         g_cfg.enableScrollAnimation = on;   // 纯消费端开关，下次滚动即生效
     } else if (id == "enableHoverPreview") {
@@ -4440,6 +4439,25 @@ void status_text(const std::string& utf8) { set_status_text(utf8); }
 // ---- moved from wx_portable_host.cpp line 4782 ----
 void attach_menu_bar(wxMenuBar* mb) { g_host.menubar = mb; }
 
+namespace {
+std::function<void(bool)> g_menu_vis_sink;   // 自绘顶栏的显隐落点（壳层注册）
+} // namespace
+
+void attach_menu_visibility_sink(std::function<void(bool)> fn)
+{
+    g_menu_vis_sink = std::move(fn);
+}
+
+void apply_menu_visibility(bool show)
+{
+    if (g_menu_vis_sink) {
+        g_menu_vis_sink(show);
+    } else if (g_host.menubar) {
+        g_host.menubar->Show(show);
+        if (auto* par = g_host.menubar->GetParent()) par->Layout();
+    }
+}
+
 // ---- moved from wx_portable_host.cpp line 4784 ----
 bool is_book_loaded() { return static_cast<bool>(g_host.active->book); }
 
@@ -4590,7 +4608,7 @@ void toggle_menubar()
 {
     g_cfg.displayMenuBar = !g_cfg.displayMenuBar;
     g_cfg.save_global();
-    if (g_host.menubar) g_host.menubar->Show(g_cfg.displayMenuBar);
+    apply_menu_visibility(g_cfg.displayMenuBar);
 }
 
 // ---- moved from wx_portable_host.cpp line 5756 ----

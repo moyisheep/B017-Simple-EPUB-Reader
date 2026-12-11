@@ -277,7 +277,7 @@ int key_by_name(std::string t)
     if (t.size() == 2 && t[0] == 'f' && t[1] >= '1' && t[1] <= '9')
         return Key_F1 + (t[1] - '1');                     // F1..F9
     if (t.size() == 3 && t[0] == 'f' && t[1] == '1' && t[2] >= '0' && t[2] <= '2')
-        return Key_F1 + 10 + (t[2] - '0');                // F10..F12
+        return Key_F1 + 9 + (t[2] - '0');                 // F10..F12
     struct KV { const char* n; int k; };
     static const KV table[] = {
         { "left", Key_Left }, { "right", Key_Right }, { "up", Key_Up }, { "down", Key_Down },
