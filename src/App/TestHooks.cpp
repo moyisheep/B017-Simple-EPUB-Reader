@@ -82,6 +82,18 @@ void poll_test_hooks()
             std::filesystem::remove(dir + "sr_test_snapshot.txt", hookEc);
         }
     }
+    {
+        // C 阶段冒烟：字体选择页导出 PNG（第 1 行输出路径，第 2 行可选过滤词）。
+        if (std::filesystem::exists(dir + "sr_test_fontpage.txt")) {
+            std::string out, query;
+            { std::ifstream f(dir + "sr_test_fontpage.txt"); std::getline(f, out); std::getline(f, query); }
+            for (std::string* s : { &out, &query })
+                while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
+            std::filesystem::remove(dir + "sr_test_fontpage.txt", hookEc);
+            if (!out.empty()) dump_font_page_png(out, query);
+        }
+    }
+
     // P5 冒烟钩子：统计对话框 / 偏好对话框 / 无头 CSV 落盘（独立 SR_SETTINGS_DIR 隔离）。
     {
         if (std::filesystem::exists(dir + "sr_test_stats.txt")) {

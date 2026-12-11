@@ -11,7 +11,11 @@
 #include "AppTheme.h"                // 自定义主题：应用派生 token
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
 #include <wx/colordlg.h>             // 自定义主题：原生取色对话框
+#include <wx/fontenum.h>             // 字体选择：系统字体族枚举
+#include <wx/textctrl.h>             // 字体选择：原生搜索框
 #include <initializer_list>
+#include <cstdlib>
+#include <set>
 
 namespace ui_portable {
 namespace {
@@ -1697,6 +1701,233 @@ bool dump_custom_theme_png(const std::string& path_utf8)
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
     return panel->core().save_png(path_utf8);
+}
+
+// ============================================================
+// 字体选择页：原生搜索框逐字过滤（不丢焦点），下方列表/预览/开关/按钮为 HTML。
+// 列表项与动作走 sr:// 链接；点击在事件循环外处理（CallAfter）。
+// ============================================================
+namespace {
+
+wxDialog* g_fontDlg = nullptr;
+HtmlPanel* g_fontPanel = nullptr;
+wxTextCtrl* g_fontSearch = nullptr;
+wxArrayString s_fontFaces;     // 去重排序后的系统字体族
+std::string s_fontQuery;       // 搜索词（UTF-8 原样）
+std::string s_fontSel;         // 已选字体族（UTF-8；空 = 未选）
+bool s_fontOverride = false;   // 覆盖书内字体族
+
+std::string font_css_family(const std::string& face)
+{
+    // CSS 字符串只保留字体名安全字符，避免引号/反斜杠逃出 font-family。
+    std::string out;
+    for (char ch : face)
+        if (ch != '\'' && ch != '"' && ch != '\\' && ch != '<' && ch != '>') out.push_back(ch);
+    return out;
+}
+
+std::string font_page_html()
+{
+    auto tr_or_esc = [](const char* key, const char* fallback) {
+        return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
+    };
+    const wxString wq = wxString::FromUTF8(s_fontQuery.c_str()).Lower();
+
+    std::string rows;
+    std::size_t shown = 0;
+    for (std::size_t i = 0; i < s_fontFaces.size(); ++i) {
+        const wxString& f = s_fontFaces[i];
+        if (!wq.empty() && !f.Lower().Contains(wq)) continue;
+        const std::string face(f.utf8_str());
+        ++shown;
+        rows += "<a class=\"fr";
+        if (face == s_fontSel) rows += " sel";
+        rows += "\" style=\"text-decoration:none;\" href=\"sr://font/pick?f="
+              + std::to_string(i) + "\">" + htmlpanel::escape_html(face) + "</a>";
+    }
+    if (shown == 0) rows = "<div class=\"f-empty\">" + tr_or_esc("dlg.font.no_match", "没有匹配的字体") + "</div>";
+
+    const std::string sample = tr_or_esc("dlg.font.preview_text",
+        "The quick brown fox jumps over the lazy dog. 0123456789 汉字预览");
+    std::string preview;
+    if (!s_fontSel.empty()) {
+        preview = "<div class=\"fp\" style=\"font-family:'" + font_css_family(s_fontSel) + "';\">"
+                + sample + "</div>"
+                "<div class=\"fp-name\">" + htmlpanel::escape_html(s_fontSel) + "</div>";
+    } else {
+        preview = "<div class=\"fp fp-empty-face\">" + sample + "</div>";
+    }
+
+    const std::string count_line =
+        std::to_string(shown) + " / " + std::to_string(s_fontFaces.size()) + " "
+        + tr_or_esc("dlg.font.available", "可用字体");
+
+    const std::string html =
+        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
+        "<head><meta charset=\"utf-8\"><style>"
+        "body{margin:0;}"
+        ".fn-wrap{padding:4px 14px 16px;}"
+        ".fp-wrap{border:1px solid var(--sr-border);border-radius:10px;"
+        "background:var(--sr-inset);padding:16px 20px;margin-bottom:12px;}"
+        ".fp{font-size:20px;line-height:1.6;color:var(--sr-text);}"
+        ".fp-name{font-size:12px;color:var(--sr-text2);margin-top:6px;}"
+        ".fn-row{margin:10px 0 4px;font-size:14px;color:var(--sr-text);}"
+        ".fn-row .cb{display:inline-block;width:15px;height:15px;border:1px solid var(--sr-border);"
+        "border-radius:3px;margin-right:8px;background:var(--sr-inset);"
+        "font-size:12px;line-height:15px;text-align:center;color:var(--sr-accent);}"
+        ".fn-row a{text-decoration:none;color:var(--sr-text);}"
+        ".fn-actions{margin:10px 0 16px;}"
+        ".fn-actions .sr-btn{margin-right:16px;}"
+        ".fn-cancel{font-size:13px;color:var(--sr-text2);}"
+        ".fn-count{font-size:12px;color:var(--sr-text2);margin:14px 0 6px;}"
+        "a.fr{display:block;padding:8px 12px;font-size:14px;color:var(--sr-text);"
+        "text-decoration:none;border-bottom:1px solid var(--sr-border);}"
+        "a.fr:hover{background:var(--sr-hover);}"
+        "a.fr.sel{background:var(--sr-accent-soft);color:var(--sr-accent);font-weight:600;}"
+        ".f-empty{padding:16px 12px;font-size:13px;color:var(--sr-text2);}"
+        "</style></head><body><div class=\"fn-wrap\">"
+        "<div class=\"fp-wrap\">" + preview + "</div>"
+        "<div class=\"fn-row\"><a style=\"text-decoration:none;\" href=\"sr://font/toggle\"><span class=\"cb\">"
+        + (s_fontOverride ? "&#10003;" : "") + "</span>"
+        + tr_or_esc("dlg.prefs.override_font", "覆盖书内字体族（强制使用所选系统字体）")
+        + "</a></div>"
+        "<div class=\"fn-actions\">"
+        "<a class=\"sr-btn\" href=\"sr://font/apply\">" + tr_or_esc("dlg.ok", "确定") + "</a>"
+        "<a class=\"fn-cancel\" href=\"sr://font/cancel\">" + tr_or_esc("dlg.cancel", "取消")
+        + "</a></div>"
+        "<div class=\"fn-count\">" + count_line + "</div>"
+        + rows +
+        "</div></body></html>";
+    return html;
+}
+
+void font_refresh(bool keep_scroll)
+{
+    if (g_fontPanel)
+        g_fontPanel->set_html_with_theme(font_page_html(), kDisplayCss, keep_scroll);
+}
+
+void font_close()
+{
+    if (!g_fontDlg) return;
+    wxDialog* dlg = g_fontDlg;
+    g_fontDlg = nullptr;
+    g_fontPanel = nullptr;
+    g_fontSearch = nullptr;
+    dlg->Close();
+}
+
+void font_handle_link(const std::string& href)
+{
+    if (href == "sr://font/cancel") {
+        font_close();
+        return;
+    }
+    if (href == "sr://font/apply") {
+        if (s_fontSel.empty()) return;
+        g_cfg.font_name = s_fontSel;
+        g_cfg.body_font_family_override = s_fontOverride;
+        g_cfg.save_global();
+        // 走既有重排链路：缓存身份键含族名/覆盖位，字体度量经 @font-face 别名生效。
+        render_current_chapter();
+        font_close();
+        return;
+    }
+    if (href == "sr://font/toggle") {
+        s_fontOverride = !s_fontOverride;
+        font_refresh(true);
+        return;
+    }
+    const std::string prefix = "sr://font/pick?f=";
+    if (href.rfind(prefix, 0) != 0) return;
+    const std::size_t idx = static_cast<std::size_t>(std::atol(href.c_str() + prefix.size()));
+    if (idx >= s_fontFaces.size()) return;
+    s_fontSel = std::string(s_fontFaces[idx].utf8_str());
+    font_refresh(true);
+}
+
+} // namespace
+
+void show_font_dialog()
+{
+    if (g_fontDlg) { g_fontDlg->Raise(); return; }
+
+    // wx 中性枚举 API：MSW 走 EnumFontFamilies，GTK 走 fontconfig/pango；两平台同源。
+    wxFontEnumerator enumerator;
+    wxArrayString faces = enumerator.GetFacenames();
+    {
+        // 去重 + 排序：两平台枚举顺序不一致，排序后列表稳定，便于目检与对照。
+        std::set<wxString> uniq(faces.begin(), faces.end());
+        faces.assign(uniq.begin(), uniq.end());
+        faces.Sort();
+    }
+    s_fontFaces = faces;
+    s_fontQuery.clear();
+    // 当前族预选：g_cfg.font_name，落空再试默认族；均不在枚举内则保持未选。
+    s_fontSel.clear();
+    for (const char* want : { g_cfg.font_name.c_str(), g_cfg.default_font_name.c_str() }) {
+        if (!want || !*want) continue;
+        const int k = s_fontFaces.Index(wxString::FromUTF8(want), false);
+        if (k != wxNOT_FOUND) { s_fontSel = std::string(s_fontFaces[k].utf8_str()); break; }
+    }
+    s_fontOverride = g_cfg.body_font_family_override;
+
+    const theme::ThemeTokens& tt = theme::current();
+    g_fontDlg = new wxDialog(parent_frame(), wxID_ANY,
+        wxString::FromUTF8(std::string(lang::tr_or("dlg.font.caption", "字体")).c_str()),
+        wxDefaultPosition, wxSize(460, 600),
+        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX);
+    g_fontDlg->SetBackgroundColour(rgba8(tt.window_bg));
+    auto* root = new wxBoxSizer(wxVERTICAL);
+    g_fontSearch = new wxTextCtrl(g_fontDlg, wxID_ANY);
+    g_fontSearch->SetHint(tr_label("dlg.font.search"));
+    g_fontSearch->SetBackgroundColour(rgba8(tt.window_bg));
+    g_fontSearch->SetForegroundColour(rgba8(tt.text_primary));
+    root->Add(g_fontSearch, 0, wxALL | wxEXPAND, 10);
+    g_fontPanel = new HtmlPanel(g_fontDlg);
+    root->Add(g_fontPanel, 1, wxEXPAND);
+    g_fontDlg->SetSizer(root);
+
+    g_fontPanel->set_html_with_theme(font_page_html(), kDisplayCss);
+    g_fontPanel->on_link_click([](const std::string& href) {
+        // 点击发生在 litehtml 事件栈内：重建文档/关窗延后到事件循环。
+        if (wxTheApp) wxTheApp->CallAfter([href] { font_handle_link(href); });
+    });
+    // 搜索框原生逐字过滤：列表重建不影响搜索框焦点与光标。
+    g_fontSearch->Bind(wxEVT_TEXT, [](wxCommandEvent&) {
+        if (!g_fontSearch) return;
+        s_fontQuery = std::string(g_fontSearch->GetValue().utf8_str());
+        font_refresh(true);
+    });
+    g_fontDlg->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
+        if (e.GetActive()) font_refresh(true);   // 主窗换肤后回到本窗时按当前主题重建
+        e.Skip();
+    });
+    g_fontDlg->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
+        g_fontDlg = nullptr;
+        g_fontPanel = nullptr;
+        g_fontSearch = nullptr;
+        e.Skip();
+    });
+    g_fontDlg->Centre();
+    g_fontDlg->Show();
+    g_fontSearch->SetFocus();
+}
+
+// 取证钩子：打开字体页并按面板视口导出 PNG（query 非空时先按该词过滤）。
+bool dump_font_page_png(const std::string& path_utf8, const std::string& query)
+{
+    show_font_dialog();
+    if (!g_fontPanel) return false;
+    if (!query.empty()) {
+        s_fontQuery = query;
+        if (g_fontSearch) g_fontSearch->ChangeValue(wxString::FromUTF8(query.c_str()));
+    }
+    font_refresh(false);   // 按当前主题重建（换肤后取证也生效）
+    g_fontPanel->GetParent()->Layout();
+    const wxSize sz = g_fontPanel->GetClientSize();
+    if (sz.x > 0 && sz.y > 0) g_fontPanel->core().set_viewport(sz.x, sz.y);
+    return g_fontPanel->core().save_png(path_utf8);
 }
 
 } // namespace ui_portable
