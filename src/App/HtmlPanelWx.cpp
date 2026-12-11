@@ -51,23 +51,27 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     refresh_theme();
 }
 
-void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_css)
+void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_css, bool keep_scroll)
 {
-    scroll_y_ = 0;
+    if (!keep_scroll) {
+        scroll_y_ = 0;
+        core_->reset_scroll();          // 静默归零（不产生废弃帧）
+    }
     // 先同步视口再排版：首帧（核心无文档）只记录尺寸，不产生一次废弃重排；
     // 尺寸未变时 set_viewport 直接返回，等价于零成本。
     sync_viewport();
-    core_->set_scroll_y(0);
-    core_->set_html(html_utf8, base_css);
+    core_->set_html(html_utf8, base_css);   // 全程只渲染这一帧
+    if (keep_scroll) scroll_y_ = core_->scroll_y();   // 核心按旧位置 clamp 后的值回填
     sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
 }
 
-void HtmlPanel::set_html_with_theme(const std::string& html_utf8, const std::string& base_css)
+void HtmlPanel::set_html_with_theme(const std::string& html_utf8, const std::string& base_css,
+                                    bool keep_scroll)
 {
     core_->set_theme_vars(theme_vars_from_current());
-    set_html(html_utf8, base_css);
+    set_html(html_utf8, base_css, keep_scroll);
 }
 
 void HtmlPanel::set_theme_variables(const htmlpanel::ThemeVars& vars)
@@ -100,8 +104,19 @@ void HtmlPanel::set_text_change_handler(std::function<void(const std::string&, c
 void HtmlPanel::on_paint(wxPaintEvent&)
 {
     wxPaintDC dc(this);
-    if (!frame_.IsOk()) return;
-    dc.DrawBitmap(wxBitmap(frame_), 0, 0, false);
+    if (!frame_bitmap_.IsOk()) return;
+    dc.DrawBitmap(frame_bitmap_, 0, 0, false);
+}
+
+void HtmlPanel::scroll_to(int y)
+{
+    const int next = std::clamp(y, 0, core_->max_scroll_y());
+    if (next == scroll_y_) return;
+    scroll_y_ = next;
+    core_->set_scroll_y(next);
+    sync_scrollbar();
+    rebuild_bitmap();
+    Refresh(false);
 }
 
 void HtmlPanel::on_size(wxSizeEvent&)
@@ -288,7 +303,8 @@ void HtmlPanel::rebuild_bitmap()
     const auto& px = core_->rgba();
     if (w <= 0 || h <= 0 ||
         px.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4) return;
-    frame_ = host_image::rgba_to_wx_image(px.data(), w, h);
+    // 一次转换到位图并缓存：on_paint 不再每帧从 wxImage 构造 wxBitmap（整帧深拷贝）。
+    frame_bitmap_ = wxBitmap(host_image::rgba_to_wx_image(px.data(), w, h));
 }
 
 htmlpanel::ThemeVars theme_vars_from_current()

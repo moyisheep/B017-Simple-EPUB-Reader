@@ -145,6 +145,8 @@ public:
 
     // 滚动（视口像素）；内部 clamp 到 [0, content_height()-viewport_height()]。
     void set_scroll_y(int y);
+    // 只把滚动位置归零，不重绘（供换页时在 set_html 前静默重置，避免多渲染一帧）。
+    void reset_scroll();
     int  scroll_y() const;
     int  max_scroll_y() const;
 

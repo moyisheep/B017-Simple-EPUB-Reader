@@ -758,6 +758,11 @@ void HtmlDocumentView::set_scroll_y(int y)
     render_frame();
 }
 
+void HtmlDocumentView::reset_scroll()
+{
+    impl_->scroll_y = 0;
+}
+
 int HtmlDocumentView::scroll_y() const   { return impl_->scroll_y; }
 int HtmlDocumentView::max_scroll_y() const
 {

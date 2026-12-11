@@ -51,8 +51,8 @@ void do_close()
 void refresh_panel()
 {
     if (!g_panel) return;
-    // 当前主题 + 新 HTML 一次重建（compose 已内联新 token，核心 vars 同步更新）。
-    g_panel->set_html_with_theme(ui_portable::compose_settings_html());
+    // 当前主题 + 新 HTML 一次重建；保留滚动位置（主题切换不应跳回顶部）。
+    g_panel->set_html_with_theme(ui_portable::compose_settings_html(), {}, true);
 }
 
 void on_link(const std::string& href)

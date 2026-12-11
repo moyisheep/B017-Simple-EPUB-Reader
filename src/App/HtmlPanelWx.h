@@ -14,6 +14,7 @@
 
 #include <wx/panel.h>
 #include <wx/image.h>
+#include <wx/bitmap.h>
 
 #include <memory>
 #include <string>
@@ -37,9 +38,12 @@ public:
               const wxSize& size = wxDefaultSize);
 
     // 设置展示页 HTML（UTF-8）。base_css 为主题变量之后的附加样式。
-    void set_html(const std::string& html_utf8, const std::string& base_css = {});
+    // keep_scroll=true 时保留当前滚动位置（同页重刷，如设置页换主题）。
+    void set_html(const std::string& html_utf8, const std::string& base_css = {},
+                  bool keep_scroll = false);
     // 用当前主题 + 新 HTML 一次性重建（避免 refresh_theme + set_html 的两次全量重建）。
-    void set_html_with_theme(const std::string& html_utf8, const std::string& base_css = {});
+    void set_html_with_theme(const std::string& html_utf8, const std::string& base_css = {},
+                             bool keep_scroll = false);
     // 注入主题变量并重绘（主题切换时由宿主调用）。
     void set_theme_variables(const htmlpanel::ThemeVars& vars);
     // 从 theme::current() 重新生成变量并重绘。
@@ -50,6 +54,9 @@ public:
     void set_form_change_handler(std::function<void(const std::string&, bool)> handler);
     // 文本控件值变化回调（键入/粘贴/删除后触发；光标移动不触发）。
     void set_text_change_handler(std::function<void(const std::string&, const std::string&)> handler);
+
+    // 滚动到指定视口像素偏移（clamp 到合法范围）。
+    void scroll_to(int y);
 
     htmlpanel::HtmlDocumentView& core() { return *core_; }
 
@@ -75,7 +82,7 @@ private:
     void refresh_after_core_change();
 
     std::unique_ptr<htmlpanel::HtmlDocumentView> core_;
-    wxImage frame_;
+    wxBitmap frame_bitmap_;   // 缓存落屏位图（避免 on_paint 每次构造拷贝整帧）
     wxScrollBar* vscroll_ = nullptr;
     int scroll_y_ = 0;
 };
