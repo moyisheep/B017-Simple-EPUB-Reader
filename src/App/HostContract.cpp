@@ -18,6 +18,7 @@
 #include <thread>
 #include <chrono>
 #include <condition_variable>
+#include <unordered_set>
 #include <deque>
 #include <mutex>
 #include <cstdio>
@@ -277,6 +278,7 @@ bool cont_band_active() {
 // 阶段 2：全书高度索引（仅流式连续阅读）。建表/实测回投/虚拟滚动条共用。
 bool book_metrics_active();
 static void ensure_book_metrics();
+static void book_metrics_rebuild_table();
 void book_metrics_reset_for_book(const Book* book,
                                         const std::vector<uint32_t>& chars);
 void metrics_record_measurement(int spine, float h);
@@ -2704,6 +2706,9 @@ bool on_settings_control_change(const std::string& id, bool on)
         apply_menu_visibility(on);
     } else if (id == "enableScrollAnimation") {
         g_cfg.enableScrollAnimation = on;   // 纯消费端开关，下次滚动即生效
+    } else if (id == "enable_chapter_gap") {
+        g_cfg.enable_chapter_gap = on;
+        book_metrics_rebuild_table();       // gap 变化 → 重建 prefix
     } else if (id == "enableHoverPreview") {
         g_cfg.enableHoverPreview = on;      // 纯消费端开关，下次悬停即生效
     } else if (id == "text_align_justify") {
@@ -2844,6 +2849,12 @@ bool on_settings_text_change(const std::string& id, const std::string& text)
         if (static_cast<int>(v) == g_cfg.autoscroll_px) return false;
         g_cfg.autoscroll_px = static_cast<int>(v);
         autoscroll_sync();
+    } else if (id == "chapter_gap_em") {
+        const float v = std::strtof(text.c_str(), &end);
+        if (end == text.c_str() || v < 0.0f || v > 4.0f) return false;
+        if (v > g_cfg.chapter_gap_em - 0.001f && v < g_cfg.chapter_gap_em + 0.001f) return false;
+        g_cfg.chapter_gap_em = v;
+        book_metrics_rebuild_table();       // 间距变化 → 重建 prefix
     } else if (id == "bg_dim") {
         const long v = std::strtol(text.c_str(), &end, 10);
         if (end == text.c_str() || v < 0 || v > 100) return false;
@@ -3396,6 +3407,18 @@ static void book_metrics_rebuild_table() {
         static_cast<float>(std::max(8, g_cfg.font_size)),
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, g_host.active->bookMetricChars);
+    // 流式连续 + 开关开启 → 按 TOC 章边界插入间距
+    if (resolve_scroll_mode() == ScrollMode::ChapterStream &&
+        g_cfg.enable_chapter_gap && g_cfg.chapter_gap_em > 0.0f &&
+        g_host.active->book) {
+        std::unordered_set<int> starts;
+        const auto& toc = g_host.active->book->get_ocf_package().toc;
+        for (const auto& np : toc)
+            if (np.spine >= 0) starts.insert(np.spine);
+        const float gap = g_cfg.chapter_gap_em *
+                          static_cast<float>(std::max(8, g_cfg.font_size));
+        g_host.active->bookMetrics.set_chapter_gap(gap, starts);
+    }
     if (resolve_scroll_mode() != ScrollMode::ChapterStream) {
         // 跨页行高按视口 DIP 计（行几何不做 zoom 变换），兜底取画布高。
         const float canvasH = g_host.canvas

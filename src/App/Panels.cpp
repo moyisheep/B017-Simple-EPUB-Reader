@@ -674,9 +674,16 @@ std::string compose_settings_html(int page)
     }
     content += sec(L("dlg.prefs.section.scroll", "滚动"));
     {
+        const bool gapOn = g_cfg.enable_chapter_gap;
         std::string rows;
         rows += cbRow(check("enableScrollAnimation", g_cfg.enableScrollAnimation,
                             L("dlg.prefs.smooth_scroll", "平滑滚动")), true, false);
+        rows += cbRow(check("enable_chapter_gap", gapOn,
+                            L("dlg.prefs.chapter_gap", "章间分隔（连续模式）")), false, false);
+        char gapBuf[16];
+        std::snprintf(gapBuf, sizeof(gapBuf), "%.1f", g_cfg.chapter_gap_em);
+        rows += row(L("dlg.prefs.chapter_gap_em", "间距（em）"),
+                    field("chapter_gap_em", gapBuf), false, !gapOn);
         rows += row(L("dlg.prefs.autoscroll_speed", "自动滚屏速度（px/秒，0=关闭）"),
                     field("autoscroll_px", std::to_string(g_cfg.autoscroll_px)), false, false);
         content += table(rows);

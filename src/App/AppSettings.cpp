@@ -318,6 +318,8 @@ namespace {
         rview.insert_or_assign("vertical", s.reading_vertical ? 1 : 0);
         rview.insert_or_assign("fxl_dual", s.reading_fxl_dual ? 1 : 0);
         rview.insert_or_assign("continuous", s.reading_continuous ? 1 : 0);
+        rview.insert_or_assign("chapter_gap", s.enable_chapter_gap ? 1 : 0);
+        rview.insert_or_assign("chapter_gap_em", s.chapter_gap_em);
         doc.insert_or_assign("reading_view", std::move(rview));
 
         return doc;
@@ -488,6 +490,10 @@ namespace {
         // ReadingViewPrefs::load 的 A2 分支（由 [view] page_mode 派生）。
         if (auto cv = rview["continuous"].as_integer())
             s.reading_continuous = cv->get() != 0;
+        if (auto cg = rview["chapter_gap"].as_integer())
+            s.enable_chapter_gap = cg->get() != 0;
+        if (auto cge = rview["chapter_gap_em"].as_floating_point())
+            s.chapter_gap_em = std::clamp(static_cast<float>(cge->get()), 0.0f, 4.0f);
         // layout_mode 键缺失（旧文件）时不改写镜像：权威归并在 ReadingViewPrefs::load
         // 的 legacy 分支（A2 §3.1），避免两处口径不一致。
         // A2 镜像：无显式 two_page 键时由最终 layout_mode 派生，防 save_global 写回矛盾值。

@@ -97,6 +97,17 @@ void BookMetrics::set_fallback_height(float h)
     fallback_ = (h > 0.0f && std::isfinite(h)) ? h : 0.0f;
 }
 
+void BookMetrics::set_chapter_gap(float gap_px, const std::unordered_set<int>& starts)
+{
+    chapter_gap_px_ = (gap_px > 0.0f && std::isfinite(gap_px)) ? gap_px : 0.0f;
+    chapter_starts_ = starts;
+    if (chapter_gap_px_ <= 0.0f || chapter_starts_.empty()) {
+        chapter_gap_px_ = 0.0f;
+        chapter_starts_.clear();
+    }
+    rebuild_prefix();
+}
+
 float BookMetrics::estimate_for(std::uint32_t chars) const
 {
     if (chars == 0u && fallback_ > 0.0f) return std::max(minLine_, fallback_);
@@ -207,7 +218,11 @@ void BookMetrics::rebuild_prefix()
     prefix_.resize(ch_.size() + 1);
     prefix_[0] = 0.0;
     for (std::size_t i = 0; i < ch_.size(); ++i) {
-        prefix_[i + 1] = prefix_[i] + static_cast<double>(ch_[i].height);
+        double gap = 0.0;
+        if (chapter_gap_px_ > 0.0f &&
+            chapter_starts_.count(static_cast<int>(i)))
+            gap = static_cast<double>(chapter_gap_px_);
+        prefix_[i + 1] = prefix_[i] + static_cast<double>(ch_[i].height) + gap;
     }
 }
 

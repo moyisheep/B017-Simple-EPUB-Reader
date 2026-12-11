@@ -193,6 +193,11 @@ struct AppSettings {
     bool reading_continuous = false; // 分页设计 B：连续/分页正交轴镜像（同 ReadingViewPrefs.continuous）；
                                      // 缺镜像会让 save_global 重建 [reading_view] 时丢掉 continuous 键
 
+    // 连续滚动章间分隔（仅流式书 ChapterStream 模式生效）：
+    // enable_chapter_gap 总开关；chapter_gap_em 为间距（em，随字号缩放，0=关闭）。
+    bool enable_chapter_gap = true;
+    float chapter_gap_em = 1.5f;
+
     // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
     // 生效对象：Books.db / Time.db 等记录库与统计读取目录；
     // settings.toml 本身仍落在 plat::config_dir()（覆盖值需随 toml 持久化，
