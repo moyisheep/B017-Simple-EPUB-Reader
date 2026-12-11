@@ -26,6 +26,7 @@ class wxSizeEvent;
 class wxMouseEvent;
 class wxCommandEvent;
 class wxScrollEvent;
+class wxKeyEvent;
 
 class HtmlPanel : public wxPanel {
 public:
@@ -45,6 +46,8 @@ public:
     void on_link_click(LinkClickHandler handler);
     // 表单控件（checkbox/radio）值变化回调。
     void set_form_change_handler(std::function<void(const std::string&, bool)> handler);
+    // 文本控件值变化回调（键入/粘贴/删除后触发；光标移动不触发）。
+    void set_text_change_handler(std::function<void(const std::string&, const std::string&)> handler);
 
     htmlpanel::HtmlDocumentView& core() { return *core_; }
 
@@ -57,10 +60,17 @@ private:
     void on_motion(wxMouseEvent& event);
     void on_leave_window(wxMouseEvent& event);
     void on_scroll(wxScrollEvent& event);
+    // 键盘：CHAR 走文本插入（含 IME 提交字符），KEY_DOWN 走退格/方向/Home/End/剪贴板。
+    void on_char(wxKeyEvent& event);
+    void on_key_down(wxKeyEvent& event);
+    void clipboard_copy(bool cut);
+    void clipboard_paste();
 
     void sync_scrollbar();
     void rebuild_bitmap();
     void sync_viewport();
+    // 核心帧变化后的统一落屏（位图 + 滚动条 + 重绘）。
+    void refresh_after_core_change();
 
     std::unique_ptr<htmlpanel::HtmlDocumentView> core_;
     wxImage frame_;

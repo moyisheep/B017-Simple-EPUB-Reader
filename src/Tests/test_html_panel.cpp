@@ -213,6 +213,68 @@ static void test_form_checkbox_change()
     std::printf("[FORM_CHANGE] %s\n", g_fail == fail_before ? "OK" : "FAIL");
 }
 
+// 文本控件键盘编辑：点击聚焦 → 插入/退格/删除/光标移动/选区/全选。
+// 断言口径：文本回调只在值变化时触发（光标移动不触发），多字节字符按码点整体前进。
+static void test_form_text_edit()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(640, 480);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;}"
+        "input{width:160px;height:24px;}"
+        "</style></head><body>"
+        "<input type=\"text\" id=\"font_size\" value=\"16\">"
+        "</body></html>";
+    CHECK(view.set_html(html));
+
+    std::string last_id, last_text;
+    int text_calls = 0;
+    view.set_text_change_handler([&](const std::string& id, const std::string& text) {
+        last_id = id;
+        last_text = text;
+        ++text_calls;
+    });
+    int bool_calls = 0;
+    view.set_form_change_handler([&](const std::string&, bool) { ++bool_calls; });
+
+    view.hit_test(10, 10);                  // 点击文本框 → 聚焦（caret 在末尾）
+    CHECK(view.has_text_focus());
+    CHECK(text_calls == 0);                 // 仅聚焦不触发值变化
+
+    CHECK(view.insert_text("8"));           // "16" → "168"
+    CHECK(text_calls == 1);
+    CHECK(last_id == "font_size");
+    CHECK(last_text == "168");
+
+    CHECK(view.backspace());                // "168" → "16"
+    CHECK(last_text == "16");
+    CHECK(text_calls == 2);
+    CHECK(!view.delete_forward());          // 光标在末尾，无可删
+    CHECK(text_calls == 2);
+
+    // 光标左移/Home/End：不触发值变化回调。
+    CHECK(view.move_caret(-1, false));
+    CHECK(view.move_caret_edge(false, false));
+    CHECK(view.move_caret_edge(true, false));
+    CHECK(text_calls == 2);
+
+    CHECK(view.select_all());
+    std::string sel;
+    CHECK(view.selected_text(sel));
+    CHECK(sel == "16");
+    CHECK(view.insert_text("x"));           // 选区被替换 → "x"
+    CHECK(last_text == "x");
+    CHECK(view.insert_text("码"));          // 多字节插入 → "x码"
+    CHECK(last_text == "x码");
+    CHECK(view.backspace());                // 按码点整体删除 → "x"
+    CHECK(last_text == "x");
+    CHECK(bool_calls == 0);                 // 文本控件不应触发 bool 回调
+
+    std::printf("[FORM_TEXT] %s\n", g_fail == fail_before ? "OK" : "FAIL");
+}
+
 // :hover 伪类：litehtml 切换伪类后必须真的重绘出悬停态。
 // 回归口径——此前展示页既无 MOTION 派发，样式变化本身也不回吐重绘区，
 // 结果悬停底色改了却看不见（表现为"hover 有时不起作用"）。
@@ -391,6 +453,7 @@ int main()
     test_theme_variables_change_pixels();
     test_link_hit();
     test_form_checkbox_change();
+    test_form_text_edit();
     test_hover_pseudo_class();
     test_about_page();
     test_book_info_page();

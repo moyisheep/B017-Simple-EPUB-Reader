@@ -2670,6 +2670,28 @@ void on_settings_control_change(const std::string& id, bool on)
     else render_current_chapter();             // 其它设置：重渲染当前页反映新状态
 }
 
+// 设置页文本项变更（字号/行距）：解析并应用到当前阅读排版。
+// 输入过程中的中间态（"1."、"2" 等越界/非法值）直接忽略，避免逐键抖动重排。
+void on_settings_text_change(const std::string& id, const std::string& text)
+{
+    char* end = nullptr;
+    if (id == "font_size") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 8 || v > 72) return;
+        if (static_cast<int>(v) == g_cfg.font_size) return;
+        g_cfg.font_size = static_cast<int>(v);
+    } else if (id == "line_height") {
+        const float v = std::strtof(text.c_str(), &end);
+        if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return;
+        if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return;
+        g_cfg.line_height = v;
+    } else {
+        return;
+    }
+    g_cfg.save_global();
+    render_current_chapter();
+}
+
 // ---- moved from wx_portable_host.cpp line 4596 ----
 
 // ---- moved from wx_portable_host.cpp line 4618 ----

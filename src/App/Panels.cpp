@@ -550,6 +550,9 @@ std::string compose_settings_html()
 .sctrl{font-size:14px;color:var(--sr-text);}
 .sr-opt{display:inline-block;margin-right:20px;color:var(--sr-text);}
 .sr-opt input{margin-right:6px;vertical-align:middle;}
+.sr-field{width:96px;height:28px;padding:0 8px;border:1px solid var(--sr-border);
+border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px;}
+.sr-field:focus{border-color:var(--sr-accent);}
 .hint2{margin-top:30px;font-size:12px;color:var(--sr-text2);line-height:1.7;}
 )SETCSS";
     html += "</style></head><body><div class=\"sr-page\"><div class=\"settings\">";
@@ -571,6 +574,17 @@ std::string compose_settings_html()
     html += "</td><td class=\"sctrl\">" + dispOpts + "</td></tr>";
     html += "<tr><td class=\"slabel\">" + L("dlg.prefs.language", "语言");
     html += "</td><td class=\"sctrl\">" + langOpts + "</td></tr></table>";
+
+    // 阅读排版：字号/行距（文本输入，键盘编辑经 HtmlPanel 焦点编辑链）。
+    char lhBuf[16];
+    std::snprintf(lhBuf, sizeof(lhBuf), "%.1f", g_cfg.line_height);
+    html += "<div class=\"sec\">" + L("dlg.nav.reading", "阅读") + "</div>";
+    html += "<table class=\"srows\"><tr class=\"first\"><td class=\"slabel\">" + L("dlg.prefs.font_size", "字号");
+    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"font_size\" value=\"";
+    html += std::to_string(g_cfg.font_size) + "\"></td></tr>";
+    html += "<tr><td class=\"slabel\">" + L("dlg.prefs.line_height", "行距");
+    html += "</td><td class=\"sctrl\"><input class=\"sr-field\" type=\"text\" id=\"line_height\" value=\"";
+    html += std::string(lhBuf) + "\"></td></tr></table>";
 
     html += "<div class=\"hint2\">" + L("dlg.prefs.html_hint",
             "更多排版、字体与快捷键设置请进入“高级设置”。") + "</div>";

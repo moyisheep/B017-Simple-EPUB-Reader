@@ -82,10 +82,11 @@ public:
                        const ImageProvider* provider,
                        const HtmlDocumentView::LinkClickHandler* link,
                        const HtmlDocumentView::FormChangeHandler* form,
+                       const HtmlDocumentView::TextInputHandler* text,
                        std::string* last_href,
                        std::string language, std::string culture)
         : metrics_(metrics), target_(target), w_(w), h_(h),
-          provider_(provider), link_(link), form_(form), last_href_(last_href),
+          provider_(provider), link_(link), form_(form), text_(text), last_href_(last_href),
           language_(std::move(language)), culture_(std::move(culture)) {}
 
     void set_viewport(int w, int h) { w_ = w; h_ = h; }
@@ -213,11 +214,16 @@ public:
         if (last_href_) *last_href_ = url;
         if (link_ && *link_) (*link_)(url);
     }
-    // 表单控件（checkbox/radio）值变化 → 宿主回调（bool 载荷；文本控件暂不处理）。
+    // 表单控件值变化 → 宿主回调：checkbox/radio 走 bool，文本控件走字符串。
+    // 文本回调只在值真正变化时触发（光标移动不触发，见 el_input::update_focused）。
     void on_change(const litehtml::element::ptr&, const char* element_id,
                    const litehtml::control_data& data) override {
-        if (!form_ || !*form_ || !element_id || !*element_id) return;
-        if (const bool* b = std::get_if<bool>(&data)) (*form_)(std::string(element_id), *b);
+        if (!element_id || !*element_id) return;
+        if (const bool* b = std::get_if<bool>(&data)) {
+            if (form_ && *form_) (*form_)(std::string(element_id), *b);
+        } else if (const auto* t = std::get_if<litehtml::text_control_data>(&data)) {
+            if (text_ && *text_) (*text_)(std::string(element_id), t->text);
+        }
     }
     void set_cursor(const char*) override {}
     void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
@@ -259,6 +265,7 @@ private:
     const ImageProvider* provider_;
     const HtmlDocumentView::LinkClickHandler* link_;
     const HtmlDocumentView::FormChangeHandler* form_;
+    const HtmlDocumentView::TextInputHandler* text_;
     std::string* last_href_;
     std::string language_, culture_;
     std::unordered_map<std::string, CacheEntry> image_cache_;
@@ -280,6 +287,34 @@ struct HtmlDocumentView::Impl {
     ImageProvider image_provider;
     LinkClickHandler link_handler;
     FormChangeHandler form_handler;
+    TextInputHandler text_handler;
+
+    // 读取当前焦点文本控件状态（非文本焦点返回 false）。
+    bool focused_text(litehtml::text_control_data& out) const
+    {
+        if (!doc) return false;
+        auto el = doc->get_focused_element();
+        if (!el || !el->accepts_keyboard_input()) return false;
+        const auto data = el->get_control_data();
+        const auto* t = std::get_if<litehtml::text_control_data>(&data);
+        if (!t) return false;
+        out = *t;
+        const std::size_t n = out.text.size();
+        if (out.caret > n)           out.caret = n;
+        if (out.selection_start > n) out.selection_start = n;
+        if (out.selection_end > n)   out.selection_end = n;
+        if (out.selection_start > out.selection_end)
+            std::swap(out.selection_start, out.selection_end);
+        return true;
+    }
+
+    // 应用控件状态变更（不触发重排回调；调用方随后重绘一帧）。
+    bool apply_focused_text(const litehtml::text_control_data& t)
+    {
+        if (!doc) return false;
+        const auto no_redraw = [](const litehtml::position&) {};
+        return doc->update_focused(litehtml::control_data(t), no_redraw);
+    }
 };
 
 std::string hex8_rgba(std::uint8_t a, std::uint8_t r, std::uint8_t g, std::uint8_t b)
@@ -341,7 +376,8 @@ HtmlDocumentView::HtmlDocumentView(int width_px, int height_px)
     impl_->target = render::create_skia_target(impl_->w, impl_->h);
     impl_->container = std::make_unique<HtmlPanelContainer>(
         impl_->metrics.get(), impl_->target.get(), impl_->w, impl_->h,
-        &impl_->image_provider, &impl_->link_handler, &impl_->form_handler, &last_href_,
+        &impl_->image_provider, &impl_->link_handler, &impl_->form_handler,
+        &impl_->text_handler, &last_href_,
         std::string("zh"), std::string("CN"));
 }
 
@@ -465,6 +501,241 @@ void HtmlDocumentView::set_link_click_handler(LinkClickHandler handler)
 void HtmlDocumentView::set_form_change_handler(FormChangeHandler handler)
 {
     impl_->form_handler = std::move(handler);
+}
+
+void HtmlDocumentView::set_text_change_handler(TextInputHandler handler)
+{
+    impl_->text_handler = std::move(handler);
+}
+
+// ---- 焦点与键盘编辑 ----
+namespace {
+
+// UTF-8 字节偏移的相邻码点边界（caret/选区偏移由 litehtml 定义为字节偏移，
+// 且始终落在码点边界上；这里只做同口径推进，不依赖 litehtml 内部工具）。
+std::size_t utf8_prev(const std::string& s, std::size_t i)
+{
+    if (i == 0 || i > s.size()) return 0;
+    --i;
+    while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
+    return i;
+}
+
+std::size_t utf8_next(const std::string& s, std::size_t i)
+{
+    if (i >= s.size()) return s.size();
+    ++i;
+    while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
+    return i;
+}
+
+const std::function<void(const litehtml::position&)>& no_redraw_fn()
+{
+    static const std::function<void(const litehtml::position&)> f =
+        [](const litehtml::position&) {};
+    return f;
+}
+
+} // namespace
+
+bool HtmlDocumentView::focus_next()
+{
+    if (!impl_->doc) return false;
+    const auto pos = impl_->doc->focus_next(no_redraw_fn());
+    if (!pos) return false;
+    // 焦点元素滚出视口时带入视野（文档坐标 → 视口滚动）。
+    const int top = static_cast<int>(pos->y);
+    const int bottom = top + static_cast<int>(pos->height);
+    if (top < impl_->scroll_y)
+        impl_->scroll_y = std::max(0, top - 8);
+    else if (bottom > impl_->scroll_y + impl_->h)
+        impl_->scroll_y = std::max(0, bottom - impl_->h + 8);
+    impl_->scroll_y = std::clamp(impl_->scroll_y, 0, std::max(0, impl_->content_h - impl_->h));
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::focus_prev()
+{
+    if (!impl_->doc) return false;
+    const auto pos = impl_->doc->focus_prev(no_redraw_fn());
+    if (!pos) return false;
+    const int top = static_cast<int>(pos->y);
+    const int bottom = top + static_cast<int>(pos->height);
+    if (top < impl_->scroll_y)
+        impl_->scroll_y = std::max(0, top - 8);
+    else if (bottom > impl_->scroll_y + impl_->h)
+        impl_->scroll_y = std::max(0, bottom - impl_->h + 8);
+    impl_->scroll_y = std::clamp(impl_->scroll_y, 0, std::max(0, impl_->content_h - impl_->h));
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::has_text_focus() const
+{
+    litehtml::text_control_data t;
+    return impl_->focused_text(t);
+}
+
+bool HtmlDocumentView::insert_text(const std::string& utf8)
+{
+    if (utf8.empty()) return false;
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+
+    const std::size_t a = t.selection_start;
+    const std::size_t b = t.selection_end;
+    const std::size_t pos = (a != b) ? a : t.caret;
+    if (a != b) t.text.erase(a, b - a);
+    t.text.insert(pos, utf8);
+    t.caret = pos + utf8.size();
+    t.selection_start = t.selection_end = t.caret;
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::backspace()
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+
+    const std::size_t a = t.selection_start;
+    const std::size_t b = t.selection_end;
+    if (a != b) {
+        t.text.erase(a, b - a);
+        t.caret = a;
+    } else {
+        if (t.caret == 0) return false;
+        const std::size_t prev = utf8_prev(t.text, t.caret);
+        t.text.erase(prev, t.caret - prev);
+        t.caret = prev;
+    }
+    t.selection_start = t.selection_end = t.caret;
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::delete_forward()
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+
+    const std::size_t a = t.selection_start;
+    const std::size_t b = t.selection_end;
+    if (a != b) {
+        t.text.erase(a, b - a);
+        t.caret = a;
+    } else {
+        if (t.caret >= t.text.size()) return false;
+        const std::size_t next = utf8_next(t.text, t.caret);
+        t.text.erase(t.caret, next - t.caret);
+    }
+    t.selection_start = t.selection_end = t.caret;
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::move_caret(int direction, bool extend_selection)
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+    if (direction == 0) return false;
+
+    const std::size_t a = t.selection_start;
+    const std::size_t b = t.selection_end;
+    std::size_t anchor = t.caret;
+    std::size_t caret = t.caret;
+
+    if (a != b) {
+        // 有选区：起点/终点取活动端（caret 通常落在其中一端）。
+        if (t.caret == a) { anchor = b; caret = a; }
+        else              { anchor = a; caret = b; }
+    }
+
+    const std::size_t moved = (direction < 0) ? utf8_prev(t.text, caret)
+                                              : utf8_next(t.text, caret);
+    if (moved == caret) return false;   // 已到边界
+
+    if (!extend_selection) {
+        t.caret = moved;
+        t.selection_start = t.selection_end = moved;
+    } else {
+        t.caret = moved;
+        t.selection_start = std::min(anchor, moved);
+        t.selection_end = std::max(anchor, moved);
+    }
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::move_caret_edge(bool to_end, bool extend_selection)
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+
+    const std::size_t a = t.selection_start;
+    const std::size_t b = t.selection_end;
+    std::size_t anchor = t.caret;
+    std::size_t caret = t.caret;
+    if (a != b) {
+        if (t.caret == a) { anchor = b; caret = a; }
+        else              { anchor = a; caret = b; }
+    }
+
+    const std::size_t target = to_end ? t.text.size() : 0;
+    if (target == caret && a == b) return false;
+
+    if (!extend_selection) {
+        t.caret = target;
+        t.selection_start = t.selection_end = target;
+    } else {
+        t.caret = target;
+        t.selection_start = std::min(anchor, target);
+        t.selection_end = std::max(anchor, target);
+    }
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::select_all()
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+    if (t.text.empty()) return false;
+    t.selection_start = 0;
+    t.selection_end = t.text.size();
+    t.caret = t.text.size();
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::delete_selection()
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+    if (t.selection_start == t.selection_end) return false;
+    const std::size_t a = t.selection_start;
+    t.text.erase(a, t.selection_end - a);
+    t.caret = a;
+    t.selection_start = t.selection_end = a;
+    if (!impl_->apply_focused_text(t)) return false;
+    render_frame();
+    return true;
+}
+
+bool HtmlDocumentView::selected_text(std::string& out) const
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+    if (t.selection_start == t.selection_end) return false;
+    out = t.text.substr(t.selection_start, t.selection_end - t.selection_start);
+    return true;
 }
 
 void HtmlDocumentView::set_image_provider(ImageProvider provider)

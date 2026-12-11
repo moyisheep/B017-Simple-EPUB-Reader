@@ -74,6 +74,8 @@ public:
     // 表单控件（checkbox/radio）值变化回调：id 为元素 id，checked 为选中态。
     // 文本控件编辑态（text/number）不在此列（后续阶段）。
     using FormChangeHandler = std::function<void(const std::string& id, bool checked)>;
+    // 文本控件值变化回调：id + 当前文本（仅在值真正变化时回调，光标移动不触发）。
+    using TextInputHandler = std::function<void(const std::string& id, const std::string& text)>;
 
     explicit HtmlDocumentView(int width_px, int height_px);
     ~HtmlDocumentView();
@@ -115,7 +117,28 @@ public:
     bool mouse_leave();
     void set_link_click_handler(LinkClickHandler handler);
     void set_form_change_handler(FormChangeHandler handler);
+    void set_text_change_handler(TextInputHandler handler);
     void set_image_provider(ImageProvider provider);
+
+    // ---- 焦点与键盘编辑（设置页文本控件；wx 壳映射按键事件到这些语义操作）----
+    // 焦点在可聚焦元素间前后移动（含 :focus-visible）。返回 true 表示帧已更新。
+    bool focus_next();
+    bool focus_prev();
+    // 当前焦点是否为文本控件（text/number/password/search/textarea）。
+    bool has_text_focus() const;
+    // 在光标处插入 UTF-8 文本（有选区时先替换选区）。返回 true 表示帧已更新。
+    bool insert_text(const std::string& utf8);
+    bool backspace();
+    bool delete_forward();
+    // 方向键：direction<0 左移一个 UTF-8 字符，>0 右移；extend=true 为 Shift 扩选。
+    bool move_caret(int direction, bool extend_selection);
+    // Home/End（to_end=true 为行尾）。extend 同上。
+    bool move_caret_edge(bool to_end, bool extend_selection);
+    bool select_all();
+    // 删除当前选区（粘贴/剪切/删除共用；无选区返回 false）。
+    bool delete_selection();
+    // 取当前选区文本（无文本焦点/无选区返回 false）。
+    bool selected_text(std::string& out) const;
 
     // 滚动（视口像素）；内部 clamp 到 [0, content_height()-viewport_height()]。
     void set_scroll_y(int y);

@@ -64,6 +64,8 @@ void show_settings();
 void close_settings();
 // 设置项变更（写回 g_cfg + 应用主题/显示项；语言由调用方经命令处理）。
 void on_settings_control_change(const std::string& id, bool on);
+// 设置页文本项变更（字号/行距）：解析后应用；非法/越界值忽略。
+void on_settings_text_change(const std::string& id, const std::string& text);
 
 // 查找条（#2 控件族随主画布迁移）：章节内文本命中，列表 + 上下跳转。
 void open_find_bar();

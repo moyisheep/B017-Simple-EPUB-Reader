@@ -75,6 +75,12 @@ void open()
             refresh_panel();
         });
     });
+    g_panel->set_text_change_handler([](const std::string& id, const std::string& text) {
+        // 文本项（字号/行距）：只写回配置 + 重排主窗口，不重建设置页——
+        // 否则每次键入都会丢失焦点/光标（litehtml 文档重建）。
+        if (!wxTheApp) return;
+        wxTheApp->CallAfter([id, text] { ui_portable::on_settings_text_change(id, text); });
+    });
 
     g_panel->set_html(ui_portable::compose_settings_html());
     g_panel->refresh_theme();

@@ -9,6 +9,8 @@
 #include "HostImageUtil.h"
 
 #include <wx/bitmap.h>
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #include <wx/dcclient.h>
 #include <wx/event.h>
 #include <wx/scrolbar.h>
@@ -29,6 +31,9 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     Bind(wxEVT_MOUSEWHEEL, &HtmlPanel::on_mouse_wheel, this);
     Bind(wxEVT_LEFT_DOWN, &HtmlPanel::on_left_down, this);
     Bind(wxEVT_LEFT_UP, &HtmlPanel::on_left_up, this);
+    // 键盘：CHAR 负责文本插入（IME 提交字符也走这里），KEY_DOWN 负责编辑/导航键。
+    Bind(wxEVT_CHAR, &HtmlPanel::on_char, this);
+    Bind(wxEVT_KEY_DOWN, &HtmlPanel::on_key_down, this);
     // 悬停：派发 litehtml on_mouse_over，:hover 伪类才有机会生效
     // （此前无 MOTION 绑定，展示页的 :hover 永远不触发）。
     Bind(wxEVT_MOTION, &HtmlPanel::on_motion, this);
@@ -79,6 +84,11 @@ void HtmlPanel::set_form_change_handler(std::function<void(const std::string&, b
     core_->set_form_change_handler(std::move(handler));
 }
 
+void HtmlPanel::set_text_change_handler(std::function<void(const std::string&, const std::string&)> handler)
+{
+    core_->set_text_change_handler(std::move(handler));
+}
+
 void HtmlPanel::on_paint(wxPaintEvent&)
 {
     wxPaintDC dc(this);
@@ -117,9 +127,101 @@ void HtmlPanel::on_left_down(wxMouseEvent&)
 
 void HtmlPanel::on_left_up(wxMouseEvent& event)
 {
-    // 核心 hit_test 内部完成 down+up 派发（litehtml 锚点点击链）。
+    // 核心 hit_test 内部完成 down+up 派发（litehtml 锚点点击链 + 控件聚焦）。
     const wxPoint pt = event.GetPosition();
     core_->hit_test(pt.x, pt.y);
+    // 聚焦/勾选/光标绘制都可能改变离屏帧，统一重建位图。
+    refresh_after_core_change();
+}
+
+// 文本插入：CHAR 事件携带的 Unicode 字符（含 IME 提交结果）。
+// 控制字符（Tab/Enter/退格）由 KEY_DOWN 处理，这里忽略以免重复。
+void HtmlPanel::on_char(wxKeyEvent& event)
+{
+    if (!core_->has_text_focus()) { event.Skip(); return; }
+    const wxUniChar ch = event.GetUnicodeKey();
+    if (ch == WXK_NONE || ch < 32 || ch == 127) return;
+    // 代理区间（U+10000 以上的高位单元）不单独插入，避免产生非法 UTF-8。
+    const unsigned long cp = static_cast<unsigned long>(ch.GetValue());
+    if (cp >= 0xD800 && cp <= 0xDFFF) return;
+
+    wxString s(ch);
+    const std::string utf8 = s.ToStdString(wxConvUTF8);
+    if (core_->insert_text(utf8)) refresh_after_core_change();
+}
+
+void HtmlPanel::on_key_down(wxKeyEvent& event)
+{
+    const int key = event.GetKeyCode();
+    const bool ctrl = event.ControlDown();
+    const bool shift = event.ShiftDown();
+    const bool alt = event.AltDown();
+
+    // Tab/Shift+Tab：焦点在可聚焦元素间移动（无条件吞掉，避免逃出面板）。
+    if (key == WXK_TAB && !ctrl && !alt) {
+        const bool moved = shift ? core_->focus_prev() : core_->focus_next();
+        if (moved) refresh_after_core_change();
+        return;
+    }
+
+    if (!core_->has_text_focus()) { event.Skip(); return; }
+
+    bool changed = false;
+    if (ctrl) {
+        switch (key) {
+            case 'A': changed = core_->select_all(); break;
+            case 'C': clipboard_copy(false); return;
+            case 'X': clipboard_copy(true); return;
+            case 'V': clipboard_paste(); return;
+            default: event.Skip(); return;
+        }
+    } else {
+        switch (key) {
+            case WXK_BACK:   changed = core_->backspace(); break;
+            case WXK_DELETE: changed = core_->delete_forward(); break;
+            case WXK_LEFT:   changed = core_->move_caret(-1, shift); break;
+            case WXK_RIGHT:  changed = core_->move_caret(1, shift); break;
+            case WXK_HOME:   changed = core_->move_caret_edge(false, shift); break;
+            case WXK_END:    changed = core_->move_caret_edge(true, shift); break;
+            case WXK_RETURN: return;   // 吞掉：设置页无 form 提交语义
+            default: event.Skip(); return;
+        }
+    }
+    if (changed) refresh_after_core_change();
+}
+
+void HtmlPanel::clipboard_copy(bool cut)
+{
+    std::string sel;
+    if (!core_->selected_text(sel)) return;
+    if (wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(sel)));
+        wxTheClipboard->Close();
+    }
+    if (cut && core_->delete_selection()) refresh_after_core_change();
+}
+
+void HtmlPanel::clipboard_paste()
+{
+    std::string text;
+    if (wxTheClipboard->Open()) {
+        if (wxTheClipboard->IsSupported(wxDF_UNICODETEXT)) {
+            wxTextDataObject data;
+            if (wxTheClipboard->GetData(data))
+                text = data.GetText().ToStdString(wxConvUTF8);
+        }
+        wxTheClipboard->Close();
+    }
+    if (!text.empty() && core_->insert_text(text)) refresh_after_core_change();
+}
+
+void HtmlPanel::refresh_after_core_change()
+{
+    // 焦点滚动可能改变核心滚动位置，先回读再同步滚动条。
+    scroll_y_ = core_->scroll_y();
+    sync_scrollbar();
+    rebuild_bitmap();
+    Refresh(false);
 }
 
 void HtmlPanel::on_motion(wxMouseEvent& event)
