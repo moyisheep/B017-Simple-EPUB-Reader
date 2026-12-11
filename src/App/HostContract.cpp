@@ -3407,14 +3407,14 @@ static void book_metrics_rebuild_table() {
         static_cast<float>(std::max(8, g_cfg.font_size)),
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, g_host.active->bookMetricChars);
-    // 流式连续 + 开关开启 → 按 TOC 章边界插入间距
+    // 流式连续 + 开关开启 → 按 TOC 一级章节边界插入间距
     if (resolve_scroll_mode() == ScrollMode::ChapterStream &&
         g_cfg.enable_chapter_gap && g_cfg.chapter_gap_em > 0.0f &&
         g_host.active->book) {
         std::unordered_set<int> starts;
         const auto& toc = g_host.active->book->get_ocf_package().toc;
         for (const auto& np : toc)
-            if (np.spine >= 0) starts.insert(np.spine);
+            if (np.spine >= 0 && np.order == 0) starts.insert(np.spine);
         const float gap = g_cfg.chapter_gap_em *
                           static_cast<float>(std::max(8, g_cfg.font_size));
         g_host.active->bookMetrics.set_chapter_gap(gap, starts);

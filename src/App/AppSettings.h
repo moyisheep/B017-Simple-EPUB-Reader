@@ -196,7 +196,7 @@ struct AppSettings {
     // 连续滚动章间分隔（仅流式书 ChapterStream 模式生效）：
     // enable_chapter_gap 总开关；chapter_gap_em 为间距（em，随字号缩放，0=关闭）。
     bool enable_chapter_gap = true;
-    float chapter_gap_em = 1.5f;
+    float chapter_gap_em = 2.5f;
 
     // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
     // 生效对象：Books.db / Time.db 等记录库与统计读取目录；
