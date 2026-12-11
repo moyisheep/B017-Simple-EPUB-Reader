@@ -9,6 +9,8 @@
 
 #include "ColorTypes.h"   // Color4F / ColorRGBA8（Core/App 共用的可移植颜色 POD）
 
+#include <memory>
+
 namespace theme {
 
 // token 清单（详见 docs/analysis/05-ui-ux.md C 节）
@@ -50,14 +52,27 @@ enum Preset : int {
     CONTRAST = 4,
 };
 
-// 当前主题（应用启动与切换时由 apply() 刷新）
+// 一致的主题视图：token 与夜间标志在同一次发布中更新，跨线程读取不会出现
+// 「新底色 + 旧夜间标志」的半新半旧状态。
+struct ThemeView {
+    ThemeTokens tokens;
+    bool dark = false;
+};
+
+// 当前主题（UI 线程读取；唯一写者是 UI 线程的 apply/apply_custom）。
+// worker 线程禁止调用——请用 snapshot()。
 const ThemeTokens& current();
 
 // 当前主题 ID（AppSettings.theme_id 的镜像）
 int id();
 
+// 跨线程安全快照（原子读取一次即拿到一致视图）。预排版/解码等后台任务在
+// 任务开始时取一次，整段任务内使用同一快照。
+std::shared_ptr<const ThemeView> snapshot();
+
 // 当前主题是否深色（按正文背景 content_bg 的相对亮度派生）。
 // 阶段 E：夜间反色门控的唯一真源，替代已去的持久化 night_mode。
+// 线程安全（原子读快照中的夜间标志）。
 bool is_dark();
 
 // 应用预设主题：仅刷新 Core token 与当前 id（纯函数，不写 AppSettings）。

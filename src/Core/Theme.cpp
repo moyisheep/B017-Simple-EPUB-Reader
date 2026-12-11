@@ -1,5 +1,7 @@
 #include "Theme.h"
 
+#include <atomic>
+
 // C2 主题系统实现。五套预设覆盖报告 05 的 token 清单。
 // 阶段 B 分层解耦：本 TU 只做纯 token 派生（s_tokens / s_id），不再依赖
 // AppSettings 全局、不回写 g_cfg；全局配置镜像（theme_id/night_mode/
@@ -114,6 +116,27 @@ ThemeTokens s_tokens = [] {
 }();
 int s_id = LIGHT;
 
+bool tokens_dark(const ThemeTokens& t)
+{
+    const auto& bg = t.content_bg;
+    return 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b < 0.5f;
+}
+
+// 已发布视图：UI 线程写、任意线程读。s_view 走 shared_ptr 原子操作给出
+// 一致的 token+夜间标志；s_dark 是给绘制热路径的廉价原子读（两处同时更新，
+// 单独使用各自自洽，不会被撕裂）。
+std::shared_ptr<const ThemeView> s_view =
+    std::make_shared<const ThemeView>(ThemeView{ s_tokens, tokens_dark(s_tokens) });
+std::atomic<bool> s_dark{ tokens_dark(s_tokens) };
+
+void publish()
+{
+    auto v = std::make_shared<const ThemeView>(ThemeView{ s_tokens, tokens_dark(s_tokens) });
+    const bool dark = v->dark;
+    std::atomic_store_explicit(&s_view, std::move(v), std::memory_order_release);
+    s_dark.store(dark, std::memory_order_release);
+}
+
 } // anonymous namespace
 
 // 派生面色：选中淡底与进度轨只由 window_bg / accent / text_primary 决定，
@@ -137,12 +160,15 @@ void derive_surface_tokens(ThemeTokens& t)
 const ThemeTokens& current() { return s_tokens; }
 int id() { return s_id; }
 
+std::shared_ptr<const ThemeView> snapshot()
+{
+    return std::atomic_load_explicit(&s_view, std::memory_order_acquire);
+}
+
 // 阶段 E：当前主题是否深色（正文背景相对亮度 < 0.5）。夜间反色门控的唯一真源。
 bool is_dark()
 {
-    const auto& bg = s_tokens.content_bg;
-    const float lum = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
-    return lum < 0.5f;
+    return s_dark.load(std::memory_order_acquire);
 }
 const char* preset_name_key(int preset_id)
 {
@@ -169,6 +195,7 @@ bool apply(int preset_id)
     default:       s_tokens = make_light();    break;
     }
     derive_surface_tokens(s_tokens);
+    publish();
     // 纯 token 刷新：不写 g_cfg。夜间标志/背景色镜像由 App 层 app_theme 统一回写
     // （其夜判口径与本处 content_bg 亮度一致，见 app_theme::night_of）。
     return changed;
@@ -179,6 +206,7 @@ bool apply_custom(const ThemeTokens& tokens)
     s_tokens = tokens;
     derive_surface_tokens(s_tokens);
     s_id = -1;   // 自定义：不属于五预设；id() 返回 -1
+    publish();
     // 纯 token 刷新：不写 g_cfg；配置镜像由 App 层 app_theme::apply_custom 回写。
     return true;
 }

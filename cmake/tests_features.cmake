@@ -113,6 +113,17 @@ target_include_directories(test_custom_theme PRIVATE
 target_compile_features(test_custom_theme PRIVATE cxx_std_17)
 add_test(NAME custom_theme COMMAND test_custom_theme)
 
+# 主题跨线程快照：is_dark() 原子读 + snapshot() 一致视图（写者切主题时读者自洽）。
+add_executable(test_theme_snapshot
+    src/Tests/test_theme_snapshot.cpp
+    src/Core/Theme.cpp
+)
+target_include_directories(test_theme_snapshot PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+)
+target_compile_features(test_theme_snapshot PRIVATE cxx_std_17)
+add_test(NAME theme_snapshot COMMAND test_theme_snapshot)
+
 # F7：系统深浅色只读探测冒烟（Windows 注册表只读；非 Windows Unknown）。
 add_executable(test_system_appearance
     src/Tests/test_system_appearance.cpp
