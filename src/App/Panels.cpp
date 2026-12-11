@@ -572,45 +572,7 @@ std::string compose_settings_html(int page)
     html += "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>";
     html += themeVars;
     html += uiCss;
-    html += R"SETCSS(
-.sr-page{max-width:100%;padding:20px 26px 40px;}
-.set-top{width:100%;border-collapse:collapse;margin-bottom:10px;}
-.set-top .title{font-size:20px;font-weight:600;letter-spacing:-0.2px;color:var(--sr-text);}
-.set-top .back{text-align:right;vertical-align:bottom;white-space:nowrap;font-size:13px;}
-.set-top .back a{color:var(--sr-text2);text-decoration:none;}
-.set-top .back a:hover{color:var(--sr-text);}
-.set-layout{width:100%;border-collapse:collapse;table-layout:fixed;}
-.set-nav{width:168px;vertical-align:top;padding:8px 0 40px;border-right:1px solid var(--sr-border);}
-.set-main{vertical-align:top;}
-.nav-i{display:block;height:36px;line-height:36px;padding:0 14px;font-size:14px;
-color:var(--sr-text2);text-decoration:none;border-left:2px solid transparent;}
-.nav-i:hover{background:var(--sr-hover);color:var(--sr-text);}
-.nav-on{background:var(--sr-accent-soft);color:var(--sr-text);font-weight:600;
-border-left:2px solid var(--sr-accent);}
-.settings{padding:4px 0 60px 24px;}
-.sec{margin-top:26px;font-size:12px;font-weight:600;letter-spacing:1px;color:var(--sr-text2);}
-.srows{width:100%;border-collapse:collapse;table-layout:fixed;}
-.sctrl{overflow:hidden;}
-.srows td{padding:11px 0;border-top:1px solid var(--sr-border);vertical-align:middle;}
-.srows tr.first td{border-top:none;}
-.srows td.cbcell{padding:10px 0;}
-.slabel{width:38%;font-size:14px;color:var(--sr-text);}
-.sctrl{font-size:14px;color:var(--sr-text);}
-.sr-opt{display:inline-block;margin-right:20px;color:var(--sr-text);}
-.sr-opt input{margin-right:6px;vertical-align:middle;}
-.sr-field{width:96px;height:28px;padding:0 8px;border:1px solid var(--sr-border);
-border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px;}
-.sr-field:focus{border-color:var(--sr-accent);}
-.sr-cb{width:16px;height:16px;vertical-align:middle;}
-.hintrow td{padding:0 0 10px;border-top:none;font-size:12px;color:var(--sr-text2);line-height:1.7;}
-.off{opacity:.45;}
-.cyc{color:var(--sr-accent);text-decoration:none;}
-.cyc:hover{text-decoration:underline;}
-.lk{color:var(--sr-accent);text-decoration:none;margin-left:14px;font-size:13px;}
-.lk:hover{text-decoration:underline;}
-.kv{font-size:13px;color:var(--sr-text2);word-break:break-all;}
-.sr-key{width:160px;}
-)SETCSS";
+    html += ui_css::page("settings");
     html += "</style></head><body><div class=\"sr-page\">";
 
     html += "<table class=\"set-top\"><tr><td><div class=\"title\">";
@@ -632,7 +594,7 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
                     L(navKeys[i], navDefs[i]) + "</a>";
         }
     }
-    html += "</td><td class=\"set-main\"><div class=\"settings\">";
+    html += "</td><td class=\"set-main\"><div class=\"set-scroll\"><div class=\"settings\">";
 
     // ===== 常规：多标签页 / 启动与会话 / 新书默认 =====
     if (pg == 0) {
@@ -897,7 +859,7 @@ border-radius:4px;background:var(--sr-inset);color:var(--sr-text);font-size:14px
     }
     }
 
-    html += "</div></td></tr></table></div></body></html>";
+    html += "</div></div></td></tr></table></div></body></html>";
     return html;
 }
 // ---- moved from wx_portable_host.cpp line 1211 ----
@@ -2164,67 +2126,23 @@ std::string stats_page_html(int page)
                     + chart24 + "</div>";
     }
 
-    const std::string html =
-        "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">"
-        "<head><meta charset=\"utf-8\"><style>"
-        "body{margin:0;}"
-        ".doc-wrap{max-width:100%;margin:0 auto;padding:22px 26px 44px;}"
-        ".topbar{width:100%;border-collapse:collapse;margin-bottom:8px;}"
-        ".topbar td{vertical-align:middle;}"
-        ".tb-t{font-size:22px;font-weight:600;color:var(--sr-text);}"
-        ".tb-a{text-align:right;}"
-        ".tb-a .sr-btn{margin-left:10px;}"
-        ".layout{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:8px;}"
-        ".nav{width:168px;vertical-align:top;padding:8px 0 40px;border-right:1px solid var(--sr-border);}"
-        ".nav-i{display:block;height:36px;line-height:36px;padding:0 14px;font-size:14px;"
-        "color:var(--sr-text2);text-decoration:none;border-left:2px solid transparent;}"
-        ".nav-i:hover{background:var(--sr-hover);color:var(--sr-text);}"
-        ".nav-on{background:var(--sr-accent-soft);color:var(--sr-text);font-weight:600;"
-        "border-left:2px solid var(--sr-accent);}"
-        ".main{vertical-align:top;padding-left:24px;}"
-        "table.cards{width:100%;border-collapse:collapse;}"
-        "table.cards td.cw{padding:5px;width:25%;}"
-        ".card{background:var(--sr-inset);border-radius:10px;padding:12px 14px;}"
-        ".cv{font-size:21px;font-weight:600;color:var(--sr-text);}"
-        ".cl{font-size:12px;color:var(--sr-text2);margin-top:4px;}"
-        ".sec{margin-top:26px;}"
-        ".sec-t{font-size:14px;color:var(--sr-text2);padding-bottom:8px;"
-        "border-bottom:1px solid var(--sr-border);margin-bottom:14px;}"
-        "table.bars{width:100%;border-collapse:collapse;table-layout:fixed;}"
-        "table.bars td.bc{padding:0 8px;border-bottom:1px solid var(--sr-border);}"
-        "table.bars.thin td.bc{padding:0 2px;}"
-        ".bv{font-size:11px;color:var(--sr-accent);text-align:center;line-height:14px;height:14px;}"
-        ".blrow td{border:none;font-size:11px;color:var(--sr-text2);text-align:center;padding-top:6px;}"
-        ".empty{font-size:13px;color:var(--sr-text2);padding:16px 0;}"
-        "table.books{width:100%;border-collapse:collapse;font-size:13px;}"
-        "table.books th{font-size:11px;font-weight:normal;color:var(--sr-text2);text-align:left;"
-        "padding:0 8px 8px;border-bottom:1px solid var(--sr-border);}"
-        "table.books td{padding:10px 8px;border-bottom:1px solid var(--sr-border);"
-        "color:var(--sr-text2);vertical-align:top;}"
-        ".bk-t{font-size:13px;color:var(--sr-text);}"
-        ".bk-m{font-size:11px;color:var(--sr-text2);margin-top:3px;}"
-        ".rk{color:var(--sr-text2);}"
-        ".meter{height:4px;background:var(--sr-track);border-radius:2px;margin-top:8px;}"
-        ".meter-f{height:4px;background:var(--sr-accent);border-radius:2px;}"
-        "table.chaps{width:100%;border-collapse:collapse;font-size:13px;}"
-        "table.chaps th{font-size:11px;font-weight:normal;color:var(--sr-text2);text-align:left;"
-        "padding:0 8px 8px;border-bottom:1px solid var(--sr-border);}"
-        "table.chaps td{padding:8px;border-bottom:1px solid var(--sr-border);color:var(--sr-text2);}"
-        ".ch-t{color:var(--sr-text);}"
-        ".num{text-align:right;white-space:nowrap;}"
-        "table.heat{border-collapse:collapse;}"
-        "table.heat td{padding:2px;}"
-        "</style></head><body><div class=\"doc-wrap\">"
-        "<table class=\"topbar\"><tr>"
-        "<td class=\"tb-t\">" + st_esc("stats.title", "阅读统计") + "</td>"
-        "<td class=\"tb-a\">"
-        "<a class=\"sr-btn\" href=\"sr://stats/export/csv\">" + st_esc("stats.export.csv", "导出 CSV") + "</a>"
-        "<a class=\"sr-btn\" href=\"sr://stats/export/md\">" + st_esc("stats.export.md", "导出 Markdown") + "</a>"
-        "</td></tr></table>"
-        "<table class=\"layout\"><tr><td class=\"nav\">" + nav +
-        "</td><td class=\"main\">" + sections +
-        "</td></tr></table>"
-        "</div></body></html>";
+    std::string html;
+    html += "<!DOCTYPE html><html lang=\"" + std::string(lang::current_code()) + "\">";
+    html += "<head><meta charset=\"utf-8\"><style>";
+    html += ui_css::page("stats");
+    html += "</style></head><body><div class=\"doc-wrap\">";
+    html += "<table class=\"topbar\"><tr>";
+    html += "<td class=\"tb-t\">" + st_esc("stats.title", "阅读统计") + "</td>";
+    html += "<td class=\"tb-a\">";
+    html += "<a class=\"sr-btn\" href=\"sr://stats/export/csv\">" +
+            st_esc("stats.export.csv", "导出 CSV") + "</a>";
+    html += "<a class=\"sr-btn\" href=\"sr://stats/export/md\">" +
+            st_esc("stats.export.md", "导出 Markdown") + "</a>";
+    // 内容列独立内滚动：左侧导航固定，只滚右侧内容（与设置页同构）。
+    html += "</td></tr></table>";
+    html += "<table class=\"layout\"><tr><td class=\"nav\">" + nav + "</td>";
+    html += "<td class=\"main\"><div class=\"stats-scroll\">" + sections + "</div></td>";
+    html += "</tr></table></div></body></html>";
     return html;
 }
 
@@ -2272,7 +2190,9 @@ bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page)
     g_displayDlg->Layout();
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
-    if (scroll_y > 0) panel->scroll_to(scroll_y);
+    if (scroll_y > 0 &&
+        !panel->core().set_content_scroll(std::max(1, sz.x / 2), sz.y / 2, scroll_y))
+        panel->scroll_to(scroll_y);
     return panel->core().save_png(path_utf8);
 }
 
@@ -2289,7 +2209,9 @@ bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page
     panel->set_html_with_theme(compose_settings_html(page), {});
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
-    if (scroll_y > 0) panel->scroll_to(scroll_y);
+    if (scroll_y > 0 &&
+        !panel->core().set_content_scroll(std::max(1, sz.x / 2), sz.y / 2, scroll_y))
+        panel->scroll_to(scroll_y);
     const bool ok = panel->core().save_png(path_utf8);
     frame.Destroy();
     return ok;

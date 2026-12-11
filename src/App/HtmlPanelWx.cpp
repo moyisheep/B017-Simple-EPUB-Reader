@@ -7,7 +7,7 @@
 
 #include "../Core/Theme.h"
 #include "HostImageUtil.h"
-#include "NoFocusScrollBar.h"
+#include "UiScrollBar.h"
 
 #include <wx/bitmap.h>
 #include <wx/clipbrd.h>
@@ -25,8 +25,8 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     : wxPanel(parent, id, pos, size, wxTAB_TRAVERSAL | wxNO_BORDER | wxWANTS_CHARS)
 {
     core_ = std::make_unique<htmlpanel::HtmlDocumentView>(1, 1);
-    vscroll_ = new NoFocusScrollBar(this, wxID_ANY, wxDefaultPosition,
-                                    wxDefaultSize, wxSB_VERTICAL);
+    vscroll_ = new UiScrollBar(this, wxID_ANY, wxDefaultPosition,
+                               wxDefaultSize, wxSB_VERTICAL);
 
     Bind(wxEVT_PAINT, &HtmlPanel::on_paint, this);
     Bind(wxEVT_SIZE, &HtmlPanel::on_size, this);
@@ -55,6 +55,7 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
 
 void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_css, bool keep_scroll)
 {
+    const int inner_pos = keep_scroll ? capture_inner_pos() : 0;
     if (!keep_scroll) {
         scroll_y_ = 0;
         core_->reset_scroll();          // 静默归零（不产生废弃帧）
@@ -63,7 +64,10 @@ void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_c
     // 尺寸未变时 set_viewport 直接返回，等价于零成本。
     sync_viewport();
     core_->set_html(html_utf8, base_css);   // 全程只渲染这一帧
-    if (keep_scroll) scroll_y_ = core_->scroll_y();   // 核心按旧位置 clamp 后的值回填
+    if (keep_scroll) {
+        scroll_y_ = core_->scroll_y();   // 核心按旧位置 clamp 后的值回填
+        restore_inner_pos(inner_pos);    // 文档重建后内滚动容器归零，回填旧位置
+    }
     sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
@@ -78,9 +82,13 @@ void HtmlPanel::set_html_with_theme(const std::string& html_utf8, const std::str
 
 void HtmlPanel::set_theme_variables(const htmlpanel::ThemeVars& vars)
 {
+    const int inner_pos = capture_inner_pos();
     core_->set_theme_variables(vars);
+    restore_inner_pos(inner_pos);
+    sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
+    if (vscroll_) vscroll_->Refresh(false);
 }
 
 void HtmlPanel::refresh_theme()
@@ -136,6 +144,14 @@ void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
     if (unit == 0 || delta == 0) return;
     // 每滚轮档 3 行 × 20px；负 rotation = 向下滚动。
     const int step = (delta > 0 ? -1 : 1) * static_cast<int>(std::abs(delta / unit)) * 60;
+    const wxPoint pt = event.GetPosition();
+    // 文档内滚动容器优先（导航固定 + 内容滚动）；到边界后回退整页滚动。
+    if (core_->scroll_content(pt.x, pt.y, step) != 0) {
+        sync_scrollbar();
+        rebuild_bitmap();
+        Refresh(false);
+        return;
+    }
     const int next = std::clamp(scroll_y_ + step, 0, core_->max_scroll_y());
     if (next == scroll_y_) return;
     scroll_y_ = next;
@@ -145,7 +161,7 @@ void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
     Refresh(false);
 }
 
-void HtmlPanel::on_left_down(wxMouseEvent&)
+void HtmlPanel::on_left_down(wxMouseEvent& event)
 {
     SetFocus();   // wxPanel 默认不主动获焦；滚动条已不可获焦，点击后焦点稳定在本面板
 }
@@ -272,31 +288,83 @@ void HtmlPanel::on_leave_window(wxMouseEvent&)
 
 void HtmlPanel::on_scroll(wxScrollEvent& event)
 {
-    const int next = std::clamp(event.GetPosition(), 0, core_->max_scroll_y());
-    if (next == scroll_y_) return;
-    scroll_y_ = next;
+    const int next = event.GetPosition();
+    if (inner_mode_) {
+        const wxPoint pt = content_probe_point();
+        if (core_->set_content_scroll(pt.x, pt.y, next)) {
+            sync_scrollbar();
+            rebuild_bitmap();
+            Refresh(false);
+        }
+        return;
+    }
+    const int clamped = std::clamp(next, 0, core_->max_scroll_y());
+    if (clamped == scroll_y_) return;
+    scroll_y_ = clamped;
     core_->set_scroll_y(scroll_y_);
     rebuild_bitmap();
     Refresh(false);
 }
 
+wxPoint HtmlPanel::content_probe_point() const
+{
+    // 取客户区中心：设置/统计页的 .sr-page 是 max-width:720px 居中布局，
+    // 靠右边缘的点在宽窗口下会落到页面元素之外，命中不到内滚动容器；
+    // 无内滚动容器的页面（关于/错误页）自然回退外层滚动。
+    const wxSize sz = GetClientSize();
+    return wxPoint(std::max(1, sz.GetWidth() / 2), std::max(1, sz.GetHeight() / 2));
+}
+
+int HtmlPanel::capture_inner_pos() const
+{
+    int pos = 0, max = 0, by = 0, bh = 0;
+    const wxPoint pt = content_probe_point();
+    if (!core_->content_scroll_state(pt.x, pt.y, pos, max, by, bh)) return 0;
+    return pos;
+}
+
+void HtmlPanel::restore_inner_pos(int pos)
+{
+    if (pos <= 0) return;
+    const wxPoint pt = content_probe_point();
+    core_->set_content_scroll(pt.x, pt.y, pos);
+}
+
 void HtmlPanel::sync_scrollbar()
 {
     if (!vscroll_) return;
-    const int page = std::max(1, core_->viewport_height());
-    const int max_scroll = core_->max_scroll_y();
-    vscroll_->SetScrollbar(std::min(scroll_y_, max_scroll), page,
-                           max_scroll + page, page, true);
+    const wxSize sz = GetClientSize();
+    const int w = std::max(1, sz.GetWidth());
+    const int h = std::max(1, sz.GetHeight());
+    const int bar = std::max(8, wxSystemSettings::GetMetric(wxSYS_VSCROLL_X));
+
+    int pos = 0, max = 0, by = 0, bh = 0;
+    const wxPoint pt = content_probe_point();
+    const bool inner = core_->content_scroll_state(pt.x, pt.y, pos, max, by, bh) && max > 0;
+    inner_mode_ = inner;
+
+    if (inner) {
+        const int top = std::clamp(by - core_->scroll_y(), 0, std::max(0, h - 1));
+        const int box_h = std::clamp(bh, 1, std::max(1, h - top));
+        vscroll_->SetSize(w - bar, top, bar, box_h);
+        vscroll_->SetScrollbar(pos, box_h, max + box_h, box_h);
+    } else {
+        vscroll_->SetSize(w - bar, 0, bar, h);
+        const int page = std::max(1, core_->viewport_height());
+        const int max_scroll = core_->max_scroll_y();
+        vscroll_->SetScrollbar(std::min(scroll_y_, max_scroll), page,
+                               max_scroll + page, page);
+    }
 }
 
 void HtmlPanel::sync_viewport()
 {
     const wxSize sz = GetClientSize();
-    const int sb_w = wxSystemSettings::GetMetric(wxSYS_VSCROLL_X);
-    const int bar = std::max(1, sb_w);
-    const int content_w = std::max(1, sz.GetWidth() - bar);
+    const int bar = std::max(8, wxSystemSettings::GetMetric(wxSYS_VSCROLL_X));
+    const int content_w = std::max(1, sz.GetWidth());
     const int content_h = std::max(1, sz.GetHeight());
-    vscroll_->SetSize(content_w, 0, bar, content_h);
+    // 滚动条为叠加式（自绘细条覆盖在页面右侧留白上），不挤占排版宽度。
+    vscroll_->SetSize(content_w - bar, 0, bar, content_h);
     core_->set_viewport(content_w, content_h);
 }
 

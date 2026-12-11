@@ -28,6 +28,7 @@ class wxMouseEvent;
 class wxCommandEvent;
 class wxScrollEvent;
 class wxKeyEvent;
+class UiScrollBar;
 
 class HtmlPanel : public wxPanel {
 public:
@@ -84,11 +85,16 @@ private:
     void sync_viewport();
     // 核心帧变化后的统一落屏（位图 + 滚动条 + 重绘）。
     void refresh_after_core_change();
+    // 内滚动容器探测点：优先上次鼠标位置，越界时退化为内容列中部。
+    wxPoint content_probe_point() const;
+    int  capture_inner_pos() const;
+    void restore_inner_pos(int pos);
 
     std::unique_ptr<htmlpanel::HtmlDocumentView> core_;
     wxBitmap frame_bitmap_;   // 缓存落屏位图（避免 on_paint 每次构造拷贝整帧）
-    wxScrollBar* vscroll_ = nullptr;
+    UiScrollBar* vscroll_ = nullptr;
     int scroll_y_ = 0;
+    bool inner_mode_ = false; // 滚动条当前映射内滚动容器（否则映射整页外层滚动）
 };
 
 // 从 theme::current() 生成 HtmlPanel 主题变量（app 侧桥接；测试不链此函数）。

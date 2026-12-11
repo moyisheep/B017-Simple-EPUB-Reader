@@ -36,7 +36,7 @@
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
 #include "TocListView.h"
 #include "TabStripView.h"          // 自绘标签条（HostState.tabStrip）
-#include "NoFocusScrollBar.h"      // 滚动条不抢 wx 焦点
+#include "UiScrollBar.h"           // 自绘滚动条（细轨圆角，不抢焦点）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -1913,7 +1913,7 @@ public:
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        m_scroll = new NoFocusScrollBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+        m_scroll = new UiScrollBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
         Bind(wxEVT_PAINT, &FindHitList::OnPaint, this);
         Bind(wxEVT_MOTION, &FindHitList::OnMotion, this);
         Bind(wxEVT_LEAVE_WINDOW, &FindHitList::OnLeave, this);
@@ -1964,7 +1964,7 @@ public:
 private:
     std::vector<FindHit> m_hits;
     std::vector<size_t> m_plain;
-    wxScrollBar* m_scroll = nullptr;
+    UiScrollBar* m_scroll = nullptr;
     int m_sel = -1, m_hover = -1, m_top = 0;
     bool m_queried = false;   // 是否已发起过查找（区分"待输入"与"无匹配"空态）
 
@@ -2120,7 +2120,7 @@ struct HostState {
     TocListView* toc = nullptr;   // 目录栏自绘扁平分级列表（批 6）
     wxWindow* canvas = nullptr;
     wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
-    wxScrollBar* vscroll = nullptr;  // 文档区原生标准纵向滚动条（wx 平台绘制，随 Appearance 亮暗适配）
+    UiScrollBar* vscroll = nullptr;  // 文档区自绘纵向滚动条（主题 token 绘制，不抢焦点）
     // v2 状态栏：宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），不用原生 wxStatusBar。
     StatusBarView* statusRow = nullptr;   // 状态栏 v3 自绘行（进度线 + 分段指标）
     wxMenuBar* menubar = nullptr;

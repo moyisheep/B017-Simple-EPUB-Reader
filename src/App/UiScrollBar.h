@@ -1,0 +1,66 @@
+#pragma once
+
+// ============================================================
+// UiScrollBar.h —— 自绘竖直滚动条（替代原生 wxScrollBar / NoFocusScrollBar）
+//
+// 对外行为面与 wxScrollBar 兼容：SetScrollbar / SetThumbPosition /
+// GetThumbPosition / GetRange / GetPageSize，并发出 wxEVT_SCROLL_* 命令事件
+//（THUMBTRACK / THUMBRELEASE / PAGEUP / PAGEDOWN / LINEUP / LINEDOWN / CHANGED），
+// 既有 Bind 无需改动。差异只在绘制：细轨 + 圆角滑块，颜色取当前主题 token；
+// 不参与键盘焦点（点击滚动条不抢宿主焦点，沿用 NoFocusScrollBar 的教训）。
+// ============================================================
+#include <wx/event.h>
+#include <wx/window.h>
+
+class wxDC;
+class wxPaintEvent;
+class wxMouseEvent;
+
+class UiScrollBar : public wxWindow
+{
+public:
+    UiScrollBar(wxWindow* parent, wxWindowID id, const wxPoint& pos,
+                const wxSize& size, long style = wxSB_VERTICAL);
+
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+
+    // 语义同 wxScrollBar::SetScrollbar：position 为滑块位置，thumbSize 为
+    // 可视区（页）大小，range 为内容总长，pageSize 为翻页步长。
+    void SetScrollbar(int position, int thumbSize, int range, int pageSize,
+                      bool refresh = true);
+    void SetThumbPosition(int viewStart);
+    int  GetThumbPosition() const { return m_pos; }
+    int  GetRange() const { return m_range; }
+    int  GetPageSize() const { return m_page; }
+    void SetLineSize(int px) { m_line = px; }
+
+protected:
+    wxSize DoGetBestSize() const override;
+
+private:
+    int  max_pos() const;
+    int  track_height() const;
+    int  thumb_height() const;
+    int  thumb_top() const;
+    int  pos_from_y(int y) const;
+    bool thumb_hit(int y) const;
+
+    void send_event(const wxEventType& type, int position);
+    void paint(wxDC& dc);
+    void on_paint(wxPaintEvent& event);
+    void on_left_down(wxMouseEvent& event);
+    void on_motion(wxMouseEvent& event);
+    void on_left_up(wxMouseEvent& event);
+    void on_leave(wxMouseEvent& event);
+    void on_mouse_wheel(wxMouseEvent& event);
+
+    int  m_pos = 0;
+    int  m_thumb = 1;
+    int  m_range = 0;
+    int  m_page = 1;
+    int  m_line = 40;
+    bool m_dragging = false;
+    bool m_hot = false;
+    int  m_drag_grab = 0;   // 按下点相对滑块顶部的偏移
+};

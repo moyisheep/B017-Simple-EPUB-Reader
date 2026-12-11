@@ -18,6 +18,11 @@ namespace ui_css {
 // .sr-inset/.sr-row/.sr-kv/.sr-num/.sr-muted/.sr-btn/.sr-btn-primary/.sr-track/
 // .sr-bar/.sr-list/.sr-selected/.sr-section/.sr-stats）。
 // HtmlPanel::theme_css() 会自动追加本片段，页面模板直接使用上述类名即可。
+// 运行时优先读取 <exe>/ui/base.css（改样式免重编译）；缺失时回退内置副本。
 std::string base();
+
+// 页面级样式：运行时读取 <exe>/ui/<name>.css；缺失返回空串。
+// 改 settings/stats 的排版只需编辑 assets/ui 下的文件并重新部署。
+std::string page(const std::string& name);
 
 } // namespace ui_css

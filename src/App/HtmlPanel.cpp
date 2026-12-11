@@ -772,4 +772,79 @@ int HtmlDocumentView::max_scroll_y() const
     return std::max(0, impl_->content_h - impl_->h);
 }
 
+namespace {
+// 探测跨度：远超任何页面内容的位移，一次 on_scroll 即可顶到边界。
+constexpr int kScrollProbeSpan = 1 << 20;
+}
+
+int HtmlDocumentView::scroll_content(int x, int y, int dy)
+{
+    if (!impl_->doc || dy == 0) return 0;
+    const litehtml::pixel_t cx = static_cast<litehtml::pixel_t>(x);
+    const litehtml::pixel_t cy = static_cast<litehtml::pixel_t>(y);
+    const litehtml::pixel_t docy = static_cast<litehtml::pixel_t>(y + impl_->scroll_y);
+
+    const auto res = impl_->doc->on_scroll(0, static_cast<litehtml::pixel_t>(dy),
+                                           cx, docy, cx, cy);
+    int consumed = 0;
+    for (const auto& sv : res) consumed += static_cast<int>(sv.dy);
+    if (consumed == 0) return 0;
+    render_frame();
+    return consumed;
+}
+
+bool HtmlDocumentView::content_scroll_state(int x, int y, int& pos, int& max,
+                                            int& box_y, int& box_h) const
+{
+    if (!impl_->doc) return false;
+    const litehtml::pixel_t cx = static_cast<litehtml::pixel_t>(x);
+    const litehtml::pixel_t cy = static_cast<litehtml::pixel_t>(y);
+    const litehtml::pixel_t docy = static_cast<litehtml::pixel_t>(y + impl_->scroll_y);
+    auto& doc = impl_->doc;
+    const auto span = static_cast<litehtml::pixel_t>(kScrollProbeSpan);
+
+    const auto up = doc->on_scroll(0, -span, cx, docy, cx, cy);
+    if (!up.empty()) {
+        int p = 0;
+        for (const auto& sv : up) p -= static_cast<int>(sv.dy);   // 顶部位置=原位置
+        const auto down = doc->on_scroll(0, span, cx, docy, cx, cy);
+        int m = 0;
+        for (const auto& sv : down) m += static_cast<int>(sv.dy);
+        // 此刻停在底部：位移 (p-m) 才是「回到原位置」，不能再加 p。
+        if (p > 0 && m > 0) doc->on_scroll(0, static_cast<litehtml::pixel_t>(p - m),
+                                          cx, docy, cx, cy);
+        pos = p;
+        max = m;
+        box_y = static_cast<int>(up.front().scroll_box.y);
+        box_h = static_cast<int>(up.front().scroll_box.height);
+        return true;
+    }
+
+    // 已在顶部：向下探出可滚范围后还原到顶部。
+    const auto down = doc->on_scroll(0, span, cx, docy, cx, cy);
+    if (down.empty()) return false;
+    int m = 0;
+    for (const auto& sv : down) m += static_cast<int>(sv.dy);
+    doc->on_scroll(0, -span, cx, docy, cx, cy);
+    pos = 0;
+    max = m;
+    box_y = static_cast<int>(down.front().scroll_box.y);
+    box_h = static_cast<int>(down.front().scroll_box.height);
+    return true;
+}
+
+bool HtmlDocumentView::set_content_scroll(int x, int y, int target)
+{
+    int pos = 0, max = 0, box_y = 0, box_h = 0;
+    if (!content_scroll_state(x, y, pos, max, box_y, box_h) || max <= 0) return false;
+    const int next = std::clamp(target, 0, max);
+    if (next == pos) return false;
+    const litehtml::pixel_t cx = static_cast<litehtml::pixel_t>(x);
+    const litehtml::pixel_t cy = static_cast<litehtml::pixel_t>(y);
+    const litehtml::pixel_t docy = static_cast<litehtml::pixel_t>(y + impl_->scroll_y);
+    impl_->doc->on_scroll(0, static_cast<litehtml::pixel_t>(next - pos), cx, docy, cx, cy);
+    render_frame();
+    return true;
+}
+
 } // namespace htmlpanel

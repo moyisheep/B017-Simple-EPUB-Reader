@@ -35,6 +35,26 @@ target_link_libraries(test_html_panel PRIVATE core unofficial::skia::skia platfo
 target_compile_features(test_html_panel PRIVATE cxx_std_17)
 add_test(NAME html_panel COMMAND test_html_panel)
 
+# 内滚动容器（overflow:auto + calc(100vh - px)）：探测/滚动/设位无头回归。
+add_executable(test_inner_scroll
+    src/Tests/test_inner_scroll.cpp
+    src/App/HtmlPanel.cpp
+    src/App/UiCss.cpp
+    src/Render/SkiaBackend.cpp
+    src/Render/SkiaMetrics.cpp
+)
+target_include_directories(test_inner_scroll PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_inner_scroll PRIVATE SR_RENDER_BACKEND_SKIA=1)
+target_link_libraries(test_inner_scroll PRIVATE core unofficial::skia::skia platform)
+target_compile_features(test_inner_scroll PRIVATE cxx_std_17)
+add_test(NAME inner_scroll COMMAND test_inner_scroll)
+
 # §5.6：分页 pg_* 视口 zoom 感知数学面（纯内存，无 wx）。
 add_executable(test_pg_math
     src/Tests/test_pg_math.cpp
@@ -77,6 +97,7 @@ add_executable(test_ui_css
 target_include_directories(test_ui_css PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
+target_link_libraries(test_ui_css PRIVATE platform)
 target_compile_features(test_ui_css PRIVATE cxx_std_17)
 add_test(NAME ui_css COMMAND test_ui_css)
 

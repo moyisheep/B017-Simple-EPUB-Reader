@@ -4,7 +4,7 @@
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 #include "SettingsWindow.h"  // 设置页独立窗口（HtmlPanel 渲染）
-#include "NoFocusScrollBar.h"   // 滚动条不抢 wx 焦点（键盘失效类缺陷的公共解）
+#include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
 #include "../Core/SystemAppearance.h"  // 设置页：跟随系统深浅色
@@ -1777,11 +1777,10 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas = new wxWindow(g_host.canvasWrap, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                  wxWANTS_CHARS);
     g_host.canvas->SetBackgroundStyle(wxBG_STYLE_PAINT);
-    // 文档区纵向滚动条：wx 原生标准件，平台绘制，随 wx Appearance 亮暗适配；
-    // 不做主题色定制。滚轮/翻页/键盘通道沿用既有 scroll_by / page_delta。
-    // 不参与焦点：原生滚动条点击即抢走画布焦点，键盘整体失效（见 NoFocusScrollBar.h）。
-    g_host.vscroll = new NoFocusScrollBar(g_host.canvasWrap, wxID_ANY,
-                                          wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+    // 文档区纵向滚动条：自绘细轨（主题 token），不参与焦点——原生滚动条
+    // 点击即抢走画布焦点导致键盘整体失效。滚轮/翻页/键盘通道沿用 scroll_by/page_delta。
+    g_host.vscroll = new UiScrollBar(g_host.canvasWrap, wxID_ANY,
+                                     wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
     wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);

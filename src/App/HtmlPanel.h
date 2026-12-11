@@ -150,6 +150,18 @@ public:
     int  scroll_y() const;
     int  max_scroll_y() const;
 
+    // ---- 文档内滚动容器（overflow-y:auto 元素；长列表页的“导航固定 + 内容滚动”）----
+    // 滚轮路由：把 (x,y)（视口坐标）处的 dy 交给 litehtml 内部滚动容器。
+    // 返回实际消费的像素（0 表示此处无内滚动容器或已到边界，调用方可回退外层滚动）。
+    int  scroll_content(int x, int y, int dy);
+    // 读取 (x,y) 所指内滚动容器的状态（pos/max 单位像素，box 为其视口矩形）。
+    // 内部用「滚到底/滚到顶再还原」探测（litehtml 不暴露 scroll_view 状态），
+    // 不产生净变化、不重绘。此处没有可滚动容器时返回 false。
+    bool content_scroll_state(int x, int y, int& pos, int& max,
+                              int& box_y, int& box_h) const;
+    // 把 (x,y) 所指内滚动容器滚到绝对位置（自动 clamp；帧有变化时已重绘）。
+    bool set_content_scroll(int x, int y, int target);
+
 private:
     struct Impl;
     // 按当前 HTML/主题/滚动位置重绘一帧到离屏目标（:hover 等状态变化后复用）。

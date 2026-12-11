@@ -47,6 +47,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/HomepageTemplate.cpp
         src/App/HtmlPanel.cpp
         src/App/HtmlPanelWx.cpp
+        src/App/UiScrollBar.cpp
         src/App/FootnotePopup.cpp
         src/App/AboutPage.cpp
         src/App/UiCss.cpp
@@ -209,6 +210,9 @@ if(SIMPLEADER_BUILD_WX)
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/res
                     $<TARGET_FILE_DIR:app_wx>/res
             COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/assets/ui
+                    $<TARGET_FILE_DIR:app_wx>/ui
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
                     $<TARGET_FILE_DIR:app_wx>/fonts
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -286,6 +290,9 @@ if(SIMPLEADER_BUILD_WX)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/res
                     $<TARGET_FILE_DIR:app_wx>/res
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    ${CMAKE_CURRENT_SOURCE_DIR}/assets/ui
+                    $<TARGET_FILE_DIR:app_wx>/ui
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
                     $<TARGET_FILE_DIR:app_wx>/fonts
