@@ -9,6 +9,7 @@
 
 #include <wx/wx.h>
 #include <wx/textctrl.h>
+#include <wx/timer.h>
 
 #include <functional>
 #include <string>
@@ -52,6 +53,29 @@ private:
 
     wxDC& dc_;
     wxGraphicsContext* gc_ = nullptr;
+};
+
+// 自绘输入光标闪烁器：系统 caret 画在 1px 承接器里，高 DPI 下被裁、深色主题
+// 下与底色同色，均不可见。自绘输入框统一由它驱动一条竖线的显隐。
+class CaretBlink {
+public:
+    explicit CaretBlink(std::function<void()> on_toggle);
+    ~CaretBlink();
+    CaretBlink(const CaretBlink&) = delete;
+    CaretBlink& operator=(const CaretBlink&) = delete;
+
+    void SetActive(bool on);   // 聚焦开始编辑 / 失焦停止（true 时重置为可见）
+    void Kick();               // 输入/点击等活动：重置为可见并重新计时
+    bool Visible() const { return visible_; }
+
+private:
+    void OnTick(wxTimerEvent&);
+
+    wxEvtHandler handler_;
+    wxTimer timer_;
+    std::function<void()> on_toggle_;
+    bool active_ = false;
+    bool visible_ = true;
 };
 
 // 1px 宽原生编辑承接器：显示由调用方自绘，本类只接键盘/IME/选区。

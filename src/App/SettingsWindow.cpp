@@ -158,6 +158,7 @@ public:
     SettingsPanel(wxWindow* parent, int page)
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS)
         , page_(std::clamp(page, 0, kPages - 1))
+        , caret_([this] { Refresh(false); })
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         sink_.Bind(this);
@@ -679,6 +680,7 @@ private:
         }
         for (std::size_t i = 0; i < items_.size(); ++i)
             DrawItem(cv, static_cast<int>(i), t, sz);
+        DrawFieldCaret(cv, t);
         dc.DestroyClippingRegion();
 
         DrawScrollbar(cv, sz, t);
@@ -917,6 +919,36 @@ private:
             break;
         }
         }
+    }
+
+    // 活动字段的自绘光标：系统 caret 在 1px 承接器 + 高 DPI 下不可见，
+    // 因此由面板按插入点画竖线并按系统节奏闪烁；值/插入点变化时重置为可见。
+    void DrawFieldCaret(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    {
+        const bool editing = !activeId_.empty();
+        const bool focused = editing && sink_.IsFocused();
+        caret_.SetActive(focused);
+        if (!editing) { caretKey_.clear(); return; }
+        const int idx = FindItem(activeId_);
+        if (idx < 0) return;
+        const Item& it = items_[static_cast<std::size_t>(idx)];
+        const wxString val = U8(it.value);
+        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
+        const wxString key = U8(activeId_) + wxT("\n") + val + wxT("\n") +
+                             wxString::Format(wxT("%ld"), caret);
+        if (key != caretKey_) { caretKey_ = key; caret_.Kick(); }
+        if (!focused || !caret_.Visible()) return;
+        wxRect c = it.ctrl;
+        c.y -= scroll_;
+        if (c.GetBottom() < HeaderH() || c.y > GetClientSize().y) return;
+        const wxFont f = uikit::Font(10.5);
+        const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
+        const int pad = S(10);
+        int x = c.x + pad + prefix;
+        x = std::clamp(x, c.x + pad, c.x + c.width - S(6));
+        const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
+        const int y = c.y + (c.height - h) / 2;
+        cv.Line(x, y, x, y + h, Col(t.text_primary), 1.6);
     }
 
     void DrawScrollbar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
@@ -1162,10 +1194,13 @@ private:
             sink_.SetInsertion(CaretFromX(it, sink_.Value(), clickX));
         }
         const theme::ThemeTokens& t = theme::current();
-        sink_.Style(Col(t.window_bg), Col(t.text_primary), uikit::Font(10.5));
+        // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
+        // 编辑位置由父面板自绘光标表达。
+        sink_.Style(Col(t.window_bg), Col(t.window_bg), uikit::Font(10.5));
         EnsureVisible(idx);
         Refresh(false);
         UpdateSinkCaret(true);
+        sink_.Focus();
     }
 
     long CaretFromX(const Item& it, const wxString& val, int clickX) const
@@ -1288,9 +1323,10 @@ private:
         const int y = c.y + (c.height - h) / 2;
         if (force || sink_.ctrl() == nullptr) {
             const theme::ThemeTokens& t = theme::current();
-            sink_.Style(Col(t.window_bg), Col(t.text_primary), f);
+            sink_.Style(Col(t.window_bg), Col(t.window_bg), f);
         }
-        sink_.ShowAt(wxRect(x, y, 1, h));
+        // 承接器落在光标列左侧 1px：自绘光标（x 处）不被这个 1px 子窗盖住。
+        sink_.ShowAt(wxRect(std::max(c.x + S(4), x - 1), y, 1, h));
     }
 
     void EnsureVisible(int idx)
@@ -1375,6 +1411,8 @@ private:
     std::string activeId_;
     int activeIdx_ = -1;
     uikit::TextSink sink_;
+    uikit::CaretBlink caret_;   // 活动字段自绘光标闪烁
+    wxString caretKey_;         // 活动字段/值/插入点快照
 
     int hoverIdx_ = -1, hoverOpt_ = -1;
     int hoverActIdx_ = -1, hoverAct_ = -1;

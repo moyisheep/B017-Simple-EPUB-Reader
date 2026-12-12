@@ -845,6 +845,51 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 顶栏菜单切换回归钩子（切换时先显示新弹层再收旧弹层，顺序变化易回归）。
+        // 输入：若干顶级索引，逐个 OpenMenu 模拟悬停切换，最后关闭。
+        if (std::filesystem::exists(dir + "sr_test_menubar.txt")) {
+            std::vector<int> idxs;
+            {
+                std::ifstream f(dir + "sr_test_menubar.txt");
+                int v = -1;
+                while (f >> v) idxs.push_back(v);
+            }
+            std::filesystem::remove(dir + "sr_test_menubar.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_menubar_result.txt", std::ios::trunc);
+            UiMenuBar* bar = nullptr;
+            std::function<void(wxWindow*)> find = [&](wxWindow* w) {
+                if (bar || !w) return;
+                for (wxWindow* c : w->GetChildren()) {
+                    if (auto* b = dynamic_cast<UiMenuBar*>(c)) { bar = b; return; }
+                    find(c);
+                }
+            };
+            if (g_host.statusRow)
+                find(wxGetTopLevelParent(g_host.statusRow));
+            rf << "bar=" << (bar ? 1 : 0) << "\n";
+            rf.flush();
+            if (bar) {
+                wxWindow* prev = nullptr;
+                int step = 0;
+                for (int idx : idxs) {
+                    bar->OpenMenu(idx);
+                    wxTheApp->Yield(true);
+                    wxWindow* root = uimenu_test_popup(false);
+                    rf << "step" << step++ << " open=" << (bar->MenuOpen() ? 1 : 0)
+                       << " root=" << (root ? 1 : 0)
+                       << " changed=" << (root && root != prev ? 1 : 0) << "\n";
+                    rf.flush();
+                    prev = root;
+                }
+                bar->CloseMenu();
+                wxTheApp->Yield(true);
+                rf << "closed=" << (bar->MenuOpen() ? 0 : 1)
+                   << " root=" << (uimenu_test_popup(false) ? 1 : 0) << "\n";
+            }
+            rf << "done=1\n";
+        }
+    }
+    {
         // 状态栏右键菜单回归钩子：合成右键 → 按给定 DIP y 点击菜单行（行几何：
         // 上边距 3、行高 28、分隔 9），随后 Yield 让弹层/菜单真正析构。
         // 输入：rootY childY（-1 = 不点），如「54 -1」= 隐藏状态栏、「17 17」= 不显示页码。

@@ -51,6 +51,7 @@ class FontPickerPanel : public wxPanel {
 public:
     explicit FontPickerPanel(wxWindow* parent)
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS)
+        , caret_([this] { Refresh(false); })
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         sink_.Bind(this);
@@ -72,7 +73,9 @@ public:
 
     void FocusSearch()
     {
-        sink_.Style(FieldBg(), Col(theme::current().text_primary), uikit::Font(10.5));
+        // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
+        // 编辑位置由面板自绘光标表达（高 DPI 下系统 caret 会被裁、深色主题下不可见）。
+        sink_.Style(FieldBg(), FieldBg(), uikit::Font(10.5));
         sink_.SetInsertion(static_cast<long>(sink_.Value().length()));
         Refresh(false);
         UpdateSinkCaret();
@@ -286,6 +289,7 @@ private:
                 fSmall, Col(t.text_secondary));
 
         DrawSearch(cv, t);
+        DrawSearchCaret(cv, t);
         DrawList(cv, t);
         DrawPreview(cv, t);
         DrawFooter(cv, t);
@@ -452,8 +456,31 @@ private:
         x = std::clamp(x, searchRect_.x + pad, searchRect_.GetRight() - S(8));
         const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
         const int y = searchRect_.y + (searchRect_.height - h) / 2;
-        sink_.Style(FieldBg(), Col(theme::current().text_primary), f);
-        sink_.ShowAt(wxRect(x, y, 1, h));
+        sink_.Style(FieldBg(), FieldBg(), f);
+        sink_.ShowAt(wxRect(x - 1, y, 1, h));
+    }
+
+    void DrawSearchCaret(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    {
+        const bool focused = sink_.IsFocused();
+        caret_.SetActive(focused);
+        const wxString val = sink_.Value();
+        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, static_cast<long>(val.length()));
+        const wxString key = val + wxT("\n") + wxString::Format(wxT("%ld"), caret);
+        if (key != caretKey_) {
+            caretKey_ = key;
+            caret_.Kick();
+        }
+        if (!focused || !caret_.Visible()) return;
+
+        const wxFont f = uikit::Font(10.5);
+        const int pad = S(12);
+        const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
+        int x = searchRect_.x + pad + prefix;
+        x = std::clamp(x, searchRect_.x + pad, searchRect_.GetRight() - S(8));
+        const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
+        const int y = searchRect_.y + (searchRect_.height - h) / 2;
+        cv.Line(x, y, x, y + h, Col(t.text_primary), 1.6);
     }
 
     // 状态
@@ -465,6 +492,8 @@ private:
     wxRect searchRect_, listRect_, previewRect_, checkRect_, okRect_, cancelRect_;
     int footerH_ = 0;
     uikit::TextSink sink_;
+    uikit::CaretBlink caret_;
+    wxString caretKey_;
 };
 
 FontPickerPanel* g_fontPanel = nullptr;

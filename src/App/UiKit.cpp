@@ -199,6 +199,50 @@ wxSize Canvas::Measure(const wxString& s, const wxFont& f)
 }
 
 // ---------------------------------------------------------------------------
+// CaretBlink
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr int kCaretBlinkMs = 530;   // 与系统光标默认闪烁周期一致
+}
+
+CaretBlink::CaretBlink(std::function<void()> on_toggle)
+    : timer_(&handler_), on_toggle_(std::move(on_toggle))
+{
+    handler_.Bind(wxEVT_TIMER, &CaretBlink::OnTick, this);
+}
+
+CaretBlink::~CaretBlink()
+{
+    timer_.Stop();
+    handler_.Unbind(wxEVT_TIMER, &CaretBlink::OnTick, this);
+}
+
+void CaretBlink::SetActive(bool on)
+{
+    if (on == active_) return;
+    active_ = on;
+    visible_ = true;
+    if (on) timer_.StartOnce(kCaretBlinkMs);
+    else timer_.Stop();
+    if (on_toggle_) on_toggle_();
+}
+
+void CaretBlink::Kick()
+{
+    visible_ = true;
+    if (active_) timer_.StartOnce(kCaretBlinkMs);
+}
+
+void CaretBlink::OnTick(wxTimerEvent&)
+{
+    if (!active_) return;
+    visible_ = !visible_;
+    timer_.StartOnce(kCaretBlinkMs);
+    if (on_toggle_) on_toggle_();
+}
+
+// ---------------------------------------------------------------------------
 // TextSink
 // ---------------------------------------------------------------------------
 

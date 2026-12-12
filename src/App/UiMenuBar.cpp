@@ -75,12 +75,14 @@ void menu_filter_release();
 class UiMenuPopup final : public wxPopupWindow {
 public:
     UiMenuPopup(wxWindow* anchor, wxMenu* menu, bool ownsMenu,
-                bool root, std::function<void()> onClosed)
+                bool root, std::function<void(UiMenuPopup*)> onClosed)
         : wxPopupWindow(anchor, wxBORDER_NONE),
           m_anchor(anchor), m_menu(menu), m_ownsMenu(ownsMenu), m_root(root),
           m_onClosed(std::move(onClosed)), m_hoverTimer(this)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
+        // 未首次绘制前窗口的擦除底色：与弹层背景一致，避免 Show 瞬间露出白底。
+        SetBackgroundColour(rgba(theme::current().window_bg));
         Bind(wxEVT_PAINT, &UiMenuPopup::OnPaint, this);
         Bind(wxEVT_MOTION, &UiMenuPopup::OnMotion, this);
         Bind(wxEVT_LEFT_DOWN, &UiMenuPopup::OnDown, this);
@@ -136,8 +138,12 @@ public:
         m_scroll = 0;
         SetPosition(wxPoint(x, y));
         SetSize(wxSize(w, h));
-        m_prevFocus = wxWindow::FindFocus();
+        // 换菜单时焦点可能还停在上一个（即将销毁的）弹层上，别把它记成返回目标。
+        if (wxWindow* f = wxWindow::FindFocus())
+            if (!wxDynamicCast(f, UiMenuPopup))
+                m_prevFocus = f;
         Show();
+        ShowFirstFrame(w, h);
         SetFocus();
         if (m_root) {
             menu_filter_acquire();
@@ -146,6 +152,20 @@ public:
                 m_frame->Bind(wxEVT_ACTIVATE, &UiMenuPopup::OnFrameActivate, this);
         }
         Refresh(false);
+    }
+
+    // Show 之后同步补一帧：从显示到首次 WM_PAINT 之间，合成器可能已呈现一次
+    // 未绘制的窗口表面（"有时候闪烁"）。这里离屏渲染并 Blit 到窗口 DC，把第一帧
+    // 填进同一次消息处理内，随后的 WM_PAINT 内容一致，不再有可见跳变。
+    void ShowFirstFrame(int w, int h)
+    {
+#ifdef __WXMSW__
+        wxBitmap bmp(w, h);
+        wxMemoryDC mem(bmp);
+        Render(mem);
+        wxClientDC client(this);
+        client.Blit(0, 0, w, h, &mem, 0, 0);
+#endif
     }
 
     // 关闭自身及子层（一次通知）。
@@ -375,7 +395,7 @@ private:
                 m_frame->Unbind(wxEVT_ACTIVATE, &UiMenuPopup::OnFrameActivate, this);
             menu_filter_release();
         }
-        if (m_onClosed) m_onClosed();
+        if (m_onClosed) m_onClosed(this);
         if (m_root) {
             if (wxWindow* prev = m_prevFocus.get()) prev->SetFocus();
         }
@@ -399,6 +419,11 @@ private:
     void OnPaint(wxPaintEvent&)
     {
         wxAutoBufferedPaintDC dc(this);
+        Render(dc);
+    }
+
+    void Render(wxDC& dc)
+    {
         const theme::ThemeTokens& tk = theme::current();
         dc.SetBackground(wxBrush(rgba(tk.window_bg)));
         dc.Clear();
@@ -579,7 +604,7 @@ private:
     wxMenu* m_menu = nullptr;
     bool m_ownsMenu = false;
     bool m_root = false;
-    std::function<void()> m_onClosed;
+    std::function<void(UiMenuPopup*)> m_onClosed;
     std::function<void(wxChar)> m_mnemonicSink;
     std::vector<Row> m_rows;
     int m_width = 160;
@@ -632,22 +657,23 @@ public:
 };
 
 MenuKeyFilter g_key_filter;
-bool g_filter_added = false;
+int g_filter_refs = 0;
 
 } // namespace
 
 void menu_filter_acquire()
 {
-    if (g_filter_added) return;
-    wxEvtHandler::AddFilter(&g_key_filter);
-    g_filter_added = true;
+    // 引用计数：切换菜单时新弹层先挂、旧弹层后收，两者短暂共存，
+    // 若无计数旧层的 release 会把新层仍需的过滤器摘掉。
+    if (g_filter_refs++ == 0)
+        wxEvtHandler::AddFilter(&g_key_filter);
 }
 
 void menu_filter_release()
 {
-    if (!g_filter_added) return;
-    wxEvtHandler::RemoveFilter(&g_key_filter);
-    g_filter_added = false;
+    if (g_filter_refs <= 0) return;
+    if (--g_filter_refs == 0)
+        wxEvtHandler::RemoveFilter(&g_key_filter);
 }
 
 // ---------------------------------------------------------------------------
@@ -777,22 +803,35 @@ void UiMenuBar::ToggleMenu(int index)
 void UiMenuBar::OpenMenu(int index)
 {
     if (!m_bar || index < 0 || index >= static_cast<int>(m_entries.size())) return;
-    CloseMenu();
+    UiMenuPopup* old = m_popup;
+    m_popup = nullptr;
     wxMenu* menu = m_bar->GetMenu(static_cast<size_t>(index));
-    if (!menu) return;
-    uimenu::close_all();
+    if (!menu) {
+        m_open = -1;
+        if (old) old->CloseChain();
+        Refresh(false);
+        return;
+    }
+    // 先显示新菜单、再收旧菜单：若像以前那样先收旧再建新，两层都不在屏上的
+    // 那一帧就是悬停切换顶栏菜单时看到的闪烁。其它来源的弹层（右键菜单等）
+    // 不参与接力，直接收起。
+    if (UiMenuPopup::root_popup() && UiMenuPopup::root_popup() != old)
+        uimenu::close_all();
     if (OnBeforeOpen) OnBeforeOpen(menu);
     m_open = index;
-    m_popup = new UiMenuPopup(this, menu, false, true, [this] { PopupClosed(); });
-    m_popup->SetMnemonicSink([this](wxChar c) {
+    UiMenuPopup* popup = new UiMenuPopup(this, menu, false, true,
+        [this](UiMenuPopup* p) { if (p == m_popup) PopupClosed(); });
+    popup->SetMnemonicSink([this](wxChar c) {
         const int i = MnemonicIndex(c);
         if (i >= 0) OpenMenu(i);
     });
+    m_popup = popup;
     const wxPoint barOrigin = ClientToScreen(wxPoint(0, 0));
     const wxRect anchor(barOrigin.x + m_entries[static_cast<size_t>(index)].rect.x,
                         barOrigin.y, m_entries[static_cast<size_t>(index)].rect.width,
                         GetSize().y);
-    m_popup->ShowAt(anchor, false);
+    popup->ShowAt(anchor, false);
+    if (old) old->CloseChain();
     Refresh(false);
 }
 

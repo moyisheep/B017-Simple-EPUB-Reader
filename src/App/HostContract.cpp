@@ -1662,6 +1662,7 @@ public:
     explicit FindBarPanel(wxWindow* parent)
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                   wxBORDER_NONE | wxWANTS_CHARS)
+        , caret_([this] { Refresh(false); })
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         Bind(wxEVT_PAINT, &FindBarPanel::OnPaint, this);
@@ -1769,6 +1770,17 @@ private:
                        uikit::Col(focus ? t.find_popup_focus : t.border),
                        focus ? 1.6 : 1.0);
         const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
+        const long caret = g_host.findText
+            ? std::clamp<long>(g_host.findText->GetInsertionPoint(), 0,
+                               static_cast<long>(val.length()))
+            : 0;
+        // 光标：聚焦才闪烁；值/插入点变化视为活动，重置为可见。
+        caret_.SetActive(focus);
+        if (val != lastVal_ || caret != lastCaret_) {
+            lastVal_ = val;
+            lastCaret_ = caret;
+            caret_.Kick();
+        }
         const wxFont ff = uikit::Font(12.0);
         const int padX = S(12);
         const int ty = search_.y + (search_.height - cv.Measure(wxT("X"), ff).y) / 2;
@@ -1778,29 +1790,39 @@ private:
         const int textMaxW = std::max(0, search_.width - padX * 2 - countW - clearW);
         long a = 0, b = 0;
         if (g_host.findText) g_host.findText->GetSelection(&a, &b);
+        // 文本超宽时按插入点水平滚动：直接 Ellipsize 会从头部截断并把光标钳到
+        // 右缘，看起来像“光标停在末尾”，与实际编辑位置脱节。
+        const int fullW = val.empty() ? 0 : cv.Measure(val, ff).x;
+        const int caretPx = cv.Measure(val.Left(static_cast<size_t>(caret)), ff).x;
+        const int baseX = search_.x + padX;
+        textOff_ = 0;
+        if (fullW > textMaxW)
+            textOff_ = std::clamp(caretPx - textMaxW + S(8), 0, fullW - textMaxW);
         if (val.empty()) {
             const wxString hint = tr_label("ui.find.hint");
-            cv.Text(uikit::Ellipsize(dc, hint, textMaxW), search_.x + padX, ty, ff,
+            cv.Text(uikit::Ellipsize(dc, hint, textMaxW), baseX, ty, ff,
                     uikit::Col(t.text_secondary));
         } else {
             if (a != b) {
-                const int sx = search_.x + padX + cv.Measure(val.Left(std::min(a, b)), ff).x;
-                const int ex = search_.x + padX + cv.Measure(val.Left(std::max(a, b)), ff).x;
-                cv.Round(wxRect(sx, search_.y + S(6), std::max(1, ex - sx),
-                                search_.height - S(12)), S(3), uikit::Col(t.accent_soft));
+                int sx = baseX - textOff_ + cv.Measure(val.Left(std::min(a, b)), ff).x;
+                int ex = baseX - textOff_ + cv.Measure(val.Left(std::max(a, b)), ff).x;
+                sx = std::clamp(sx, baseX, baseX + textMaxW);
+                ex = std::clamp(ex, baseX, baseX + textMaxW);
+                if (ex > sx)
+                    cv.Round(wxRect(sx, search_.y + S(6), ex - sx, search_.height - S(12)),
+                             S(3), uikit::Col(t.accent_soft));
             }
-            cv.Text(uikit::Ellipsize(dc, val, textMaxW), search_.x + padX, ty, ff,
-                    uikit::Col(t.text_primary));
-            // 自绘光标：原生承接器前景=背景（隐藏字形），系统光标随之为同色不可见，
-            // 因此按插入点字符宽度在此处画一条竖线；承接器落在光标左侧 1px 不遮挡。
-            if (focus) {
-                const long caret = std::clamp<long>(
-                    g_host.findText->GetInsertionPoint(), 0, static_cast<long>(val.length()));
-                int cxp = search_.x + padX + cv.Measure(val.Left(static_cast<size_t>(caret)), ff).x;
-                cxp = std::clamp(cxp, search_.x + padX, search_.GetRight() - S(10));
-                cv.Line(cxp, search_.y + S(8), cxp, search_.GetBottom() - S(8),
-                        uikit::Col(t.text_primary), 1.4);
-            }
+            dc.SetClippingRegion(baseX, search_.y + S(4), textMaxW, search_.height - S(8));
+            cv.Text(val, baseX - textOff_, ty, ff, uikit::Col(t.text_primary));
+            dc.DestroyClippingRegion();
+        }
+        // 自绘光标：原生承接器前景=背景（隐藏字形，系统 caret 也随之不可见），
+        // 竖线由本层绘制并闪烁；空输入框同样显示，避免“点进搜索框看不到光标”。
+        if (focus && caret_.Visible()) {
+            int cxp = baseX - textOff_ + caretPx;
+            cxp = std::clamp(cxp, baseX, baseX + std::max(1, textMaxW) - S(1));
+            cv.Line(cxp, search_.y + S(8), cxp, search_.GetBottom() - S(8),
+                    uikit::Col(t.text_primary), 1.6);
         }
         if (!g_host.findCountText.empty()) {
             const wxFont fc = uikit::Font(9.5);
@@ -1960,7 +1982,8 @@ private:
                 wxClientDC dc(this);
                 dc.SetFont(f);
                 const wxString val = g_host.findText->GetValue();
-                const int rel = p.x - search_.x - S(12);
+                // 点击处换算成内容坐标：加上绘制时的水平滚动量。
+                const int rel = p.x - search_.x - S(12) + textOff_;
                 long best = 0;
                 int bestD = 1 << 30;
                 for (long i = 0; i <= static_cast<long>(val.length()); ++i) {
@@ -1977,6 +2000,10 @@ private:
 
     wxRect mode_, search_, meta_, cancel_, clear_, close_, list_;
     int hover_ = -1;
+    int textOff_ = 0;            // 输入文本的水平滚动量（保证插入点可见）
+    wxString lastVal_;           // 上次绘制的值/插入点：变化时重置光标闪烁
+    long lastCaret_ = -1;
+    uikit::CaretBlink caret_;
 };
 
 // ---- moved from wx_portable_host.cpp line 3749 ----
