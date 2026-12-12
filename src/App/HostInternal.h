@@ -463,6 +463,28 @@ void metrics_save_now();
 void book_metrics_reset_for_book(const Book* book, const std::vector<uint32_t>& chars);
 void metrics_record_measurement(int spine, float h);
 uint64_t metrics_typography_hash(int layoutW);
+// ---- B1：滚动引擎（HostScroll.cpp）----
+float scroll_limit_doc();
+float stream_anchor_max_y();
+float continuous_max_y();
+void spread_scroll_stream(float dy);
+void continuous_scroll_stream(float dyDoc);
+void cont_promote(int delta, float new_scroll, int new_spine);
+void scroll_by_impl(int dy, bool light);
+void scroll_by(int dy);
+void scroll_anim_stop(bool commit);
+void smooth_scroll_wheel(int dy_px);
+void on_scroll_anim_tick();
+void on_scroll_prefetch_tick();
+void scroll_prefetch_schedule();
+extern int gPrefetchDirection;
+bool band_cache_eligible();
+void band_virtual_bounds(float& vmin, float& vmax);
+bool band_slot_meta_current(const BandSlotState& b, int w_phys, int h_phys, float dsf);
+int band_find_slot(float scroll, float dsf, int w_phys, int h_phys);
+bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, float dsf,
+                      float base, bool prefetch);
+bool paged_single_handoff(float dyDoc);
 
 std::string stats_date_ymd(int64_t us);
 stats_csv::Report build_csv_report(const StatsData& data);

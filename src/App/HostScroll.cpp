@@ -1,0 +1,370 @@
+// HostScroll.cpp — B1：滚动引擎子系统。
+// 从 HostContract.cpp 提取，独立编译单元。改滚动逻辑只重编本文件。
+#include "HostInternal.h"
+
+namespace ui_portable {
+
+float scroll_limit_doc() {
+    const ScrollMode mode = resolve_scroll_mode();
+    const float vh = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
+    if (reading::cont::mode_continuous(mode)) {
+        if (!book_metrics_active()) return std::max(0.0f, g_host.active->doc_h - vh);
+        return static_cast<float>(std::max(
+            0.0, g_host.active->bookMetrics.total() - static_cast<double>(vh)));
+    }
+    const float next = mode_continuous(mode) ? cont_next_height() : 0.0f;
+    return reading::cont::scroll_limit(g_host.active->doc_h, next, vh, mode);
+}
+
+float stream_anchor_max_y() {
+    return std::max(0.0f, g_host.active->doc_h);
+}
+
+float continuous_max_y() {
+    return std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
+}
+
+void spread_scroll_stream(float dy) {
+    TabState* a = g_host.active;
+    if (!a || !a->book) return;
+    ensure_book_metrics();
+    if (!book_metrics_active()) return;
+    scrollmetrics::BookMetrics& bm = a->bookMetrics;
+    const int units = bm.count();
+    if (units <= 0) return;
+    const float vh = g_host.canvas
+        ? static_cast<float>(g_host.canvas->GetClientSize().y) : viewport_h_doc();
+    const double maxG = std::max(0.0, bm.total() - static_cast<double>(vh));
+    const int unit = std::clamp(stream_anchor_unit(), 0, units - 1);
+    const double g = bm.prefix(unit) + static_cast<double>(a->scroll_y);
+    const double g2 = std::clamp(g + static_cast<double>(dy), 0.0, maxG);
+    const scrollmetrics::ChapterPos pos = bm.locate(g2);
+    if (pos.spine < 0) return;
+    const int target = std::clamp(pos.spine, 0, units - 1);
+    a->spreadIndex = target;
+    const int first = spread_unit_first_spine(target);
+    const int n = static_cast<int>(a->book->get_spine().size());
+    const int newCur = first >= 0 ? std::clamp(first, 0, std::max(0, n - 1)) : a->cur_spine;
+    if (newCur != a->cur_spine) {
+        float h = 0.0f;
+        stream_ensure_doc(newCur, h);
+        cont_promote(newCur > a->cur_spine ? 1 : -1, 0.0f, newCur);
+        if (a->cur_spine != newCur) return;
+    }
+    a->scroll_y = static_cast<float>(std::max(0.0, g2 - bm.prefix(target)));
+    a->doc_h = static_cast<float>(bm.height(target));
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = a->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
+    }
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
+void continuous_scroll_stream(float dyDoc) {
+    TabState* a = g_host.active;
+    if (!a || !a->book) return;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (n <= 0) return;
+    ensure_book_metrics();
+    const float vh = viewport_h_doc();
+    if (!book_metrics_active()) {
+        a->scroll_y = std::clamp(a->scroll_y + dyDoc, 0.0f,
+                                 std::max(0.0f, a->doc_h - vh));
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        return;
+    }
+    scrollmetrics::BookMetrics& bm = a->bookMetrics;
+    const double total = bm.total();
+    const double maxG = std::max(0.0, total - static_cast<double>(vh));
+    const double g = bm.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
+    const double pendingG = a->contPendingG;
+    a->contPendingG = -1.0;
+    const double g2 = (dyDoc == 0.0f && pendingG >= 0.0)
+        ? std::clamp(pendingG, 0.0, maxG)
+        : std::clamp(g + static_cast<double>(dyDoc), 0.0, maxG);
+
+    bool placed = false;
+    for (int round = 0; round < 3 && !placed; ++round) {
+        const scrollmetrics::ChapterPos pos = bm.locate(g2);
+        if (pos.spine < 0) break;
+        const int target = std::clamp(pos.spine, 0, n - 1);
+        int guard = 0;
+        bool blocked = false;
+        while (a->cur_spine != target && guard++ <= n) {
+            const int step = (target > a->cur_spine) ? 1 : -1;
+            const int nxt = a->cur_spine + step;
+            float h = 0.0f;
+            litehtml::document* d = stream_ensure_doc(nxt, h);
+            if (!d || h <= 0.0f) {
+                a->contPendingG = g2;
+                a->scroll_y = (step > 0) ? std::max(0.0f, a->doc_h) : 0.0f;
+                blocked = true;
+                break;
+            }
+            cont_promote(step, 0.0f, nxt);
+        }
+        if (blocked) break;
+        const double local = g2 - bm.prefix(a->cur_spine);
+        if (local >= -1.0e-3 && local <= static_cast<double>(a->doc_h) + 1.0e-3) {
+            a->scroll_y = std::clamp(static_cast<float>(local), 0.0f,
+                                     std::max(0.0f, a->doc_h));
+            placed = true;
+        }
+    }
+    stream_request_window();
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = a->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
+    }
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
+static void continuous_scroll(float dyDoc) {
+    if (!stream_scroll_active()) return;
+    if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return; }
+    extern int gPrefetchDirection;
+    gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
+    continuous_scroll_stream(dyDoc);
+}
+
+void scroll_by_impl(int dy, bool light) {
+    if (!g_host.canvas) return;
+    if (dy != 0) g_host.lastBandDir = dy > 0 ? 1 : -1;
+    extern void scroll_prefetch_schedule();
+    scroll_prefetch_schedule();
+    if (spread_units_active()) {
+        spread_scroll_stream(static_cast<float>(dy));
+        return;
+    }
+    extern bool g_plCurrentPending;
+    extern bool g_plJumpPending;
+    extern double g_plJumpLocal;
+    if (g_plCurrentPending && !g_host.active->doc) return;
+    if (g_plJumpPending) {
+        const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
+        const float vh = viewport_h_doc();
+        g_plJumpLocal = std::clamp(g_plJumpLocal + static_cast<double>(dyDoc), 0.0,
+                                   static_cast<double>(std::max(0.0f, g_host.active->doc_h - vh)));
+        g_host.active->scroll_y = static_cast<float>(g_plJumpLocal);
+        g_host.canvas->Refresh(false);
+        return;
+    }
+    invalidate_base_frame();
+    invalidate_hover_cache();
+    if (pg_is_paged()) {
+        const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+        g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + static_cast<float>(dy),
+                                     0.0f, std::max(0.0f, g_host.active->doc_h - h));
+    } else {
+        const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
+        if (stream_scroll_active()) {
+            continuous_scroll(dyDoc);
+            return;
+        }
+        extern bool paged_single_handoff(float);
+        if (paged_single_handoff(dyDoc)) return;
+        g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + dyDoc,
+                                     0.0f, scroll_limit_doc());
+    }
+    if (g_recorder && !light) {
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
+    }
+    g_host.canvas->Refresh(false);
+    if (!light) sync_nav();
+}
+
+void scroll_by(int dy) { scroll_by_impl(dy, false); }
+
+static double smooth_now_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+static void smooth_dbg_log(const char* tag, double dt, int step, float y) {
+    static const bool enabled = std::getenv("SR_SMOOTH_DBG") != nullptr;
+    if (!enabled) return;
+    static double t0 = smooth_now_ms();
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "sr_smooth_dbg.txt", "wb");
+    if (!fp) return;
+    std::fprintf(fp, "%s dt=%.1f step=%d y=%.1f @%.1f\n", tag, dt, step, y,
+                 smooth_now_ms() - t0);
+    std::fflush(fp);
+}
+
+static bool smooth_scroll_allowed() {
+    if (!g_cfg.enableScrollAnimation) return false;
+    if (!g_host.canvas || !g_host.active || !g_host.active->doc) return false;
+    if (g_host.active->homeActive) return false;
+    if (g_cfg.autoscroll_px > 0) return false;
+    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
+        reading_vertical_active()) return false;
+    if (pg_is_paged()) return false;
+    extern bool g_plJumpPending;
+    extern bool g_plCurrentPending;
+    if (g_plJumpPending) return false;
+    if (g_plCurrentPending && !g_host.active->doc) return false;
+    return true;
+}
+
+void scroll_anim_stop(bool commit) {
+    auto& ss = g_host.smoothScroll;
+    if (!ss.active) return;
+    smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
+    ss.active = false;
+    ss.accum = 0.0f;
+    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+    if (!commit || !g_host.active || !g_host.canvas) return;
+    if (g_recorder) {
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
+    }
+    sync_nav();
+}
+
+void smooth_scroll_wheel(int dy_px) {
+    if (dy_px == 0) return;
+    auto& ss = g_host.smoothScroll;
+    if (!smooth_scroll_allowed()) {
+        scroll_anim_stop(true);
+        scroll_by(dy_px);
+        return;
+    }
+    const bool same_ctx =
+        ss.active && ss.doc == g_host.active->doc.get() &&
+        ss.spine == g_host.active->cur_spine &&
+        std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f;
+    if (!same_ctx) {
+        scroll_anim_stop(true);
+        ss.active = true;
+        ss.target = g_host.active->scroll_y;
+        ss.expected = g_host.active->scroll_y;
+        ss.zoom = g_host.active->zoom;
+        ss.spine = g_host.active->cur_spine;
+        ss.doc = g_host.active->doc.get();
+        ss.lastMs = smooth_now_ms();
+        ss.accum = 0.0f;
+        if (g_host.scrollAnimTimer && !g_host.scrollAnimTimer->IsRunning())
+            g_host.scrollAnimTimer->Start(15);
+    }
+    const float zoom = std::max(0.25f, ss.zoom);
+    float minY = 0.0f;
+    float maxY = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
+    if (continuous_handoff_eligible()) {
+        float vmin = 0.0f, vmax = 0.0f;
+        extern void band_virtual_bounds(float&, float&);
+        band_virtual_bounds(vmin, vmax);
+        const float nextH = vmax - g_host.active->doc_h;
+        minY = vmin;
+        maxY = std::max(maxY, vmax - viewport_h_doc());
+        if (nextH > 0.0f) maxY = std::max(maxY, g_host.active->doc_h);
+    }
+    ss.target += static_cast<float>(dy_px) / zoom;
+    smooth_dbg_log("wheel", 0.0, dy_px, ss.target);
+    if (ss.target < minY - 1.0e-3f || ss.target > maxY + 1.0e-3f) {
+        const float cur = g_host.active->scroll_y;
+        const int flush = static_cast<int>(std::lround((ss.target - cur) * zoom));
+        ss.target = cur;
+        if (flush != 0) {
+            scroll_anim_stop(true);
+            scroll_by(flush);
+        }
+    }
+}
+
+void on_scroll_anim_tick() {
+    auto& ss = g_host.smoothScroll;
+    if (!ss.active) {
+        if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+        return;
+    }
+    if (!g_host.active || !g_host.canvas || !g_host.active->doc ||
+        ss.doc != g_host.active->doc.get() || ss.spine != g_host.active->cur_spine ||
+        std::fabs(ss.zoom - g_host.active->zoom) > 1.0e-4f || !smooth_scroll_allowed()) {
+        scroll_anim_stop(true);
+        return;
+    }
+    const double now = smooth_now_ms();
+    double dt = now - ss.lastMs;
+    ss.lastMs = now;
+    dt = std::clamp(dt, 1.0, 64.0);
+    const float cur = g_host.active->scroll_y;
+    if (std::fabs(cur - ss.expected) > 0.75f) {
+        scroll_anim_stop(true);
+        return;
+    }
+    const float zoom = std::max(0.25f, ss.zoom);
+    const float remain = ss.target - cur;
+    if (std::fabs(remain) * zoom <= 2.0f) {
+        const int step = static_cast<int>(std::lround(remain * zoom));
+        if (step != 0) scroll_by_impl(step, true);
+        if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+        scroll_anim_stop(true);
+        return;
+    }
+    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 80.0f);
+    const float frac = k;
+    const float want = remain * frac * zoom + ss.accum;
+    int step = static_cast<int>(std::lround(want));
+    ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
+    if (step == 0) {
+        step = remain > 0.0f ? 1 : -1;
+        ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
+    }
+    const int old_spine = g_host.active->cur_spine;
+    const void* old_doc = g_host.active->doc.get();
+    const float old_h = g_host.active->doc_h;
+    scroll_by_impl(step, true);
+    ss.expected = g_host.active->scroll_y;
+    if (g_host.active->doc.get() != old_doc && g_host.active->cur_spine != old_spine) {
+        ss.target += g_host.active->cur_spine > old_spine ? -old_h : g_host.active->doc_h;
+        ss.spine = g_host.active->cur_spine;
+        ss.doc = g_host.active->doc.get();
+        ss.accum = 0.0f;
+        smooth_dbg_log("promo", 0.0, step, ss.expected);
+    }
+    smooth_dbg_log("tick", dt, step, ss.expected);
+    if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+}
+
+void on_scroll_prefetch_tick() {
+    if (!g_host.canvas || !g_host.active || !g_host.active->doc) return;
+    if (g_host.smoothScroll.active) return;
+    extern bool band_cache_eligible();
+    if (!band_cache_eligible() || !continuous_handoff_eligible()) return;
+    TabState* a = g_host.active;
+    if (a->doc.get() != g_host.prefetchDoc || a->cur_spine != g_host.prefetchSpine ||
+        std::fabs(a->scroll_y - g_host.prefetchScrollY) > 0.5f ||
+        !g_host.canvas->IsShownOnScreen())
+        return;
+    const wxSize sz = g_host.canvas->GetClientSize();
+    const int w = std::max(1, sz.GetWidth());
+    const int h = std::max(1, sz.GetHeight());
+    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
+    const int w_phys = std::max(1, static_cast<int>(std::lround(static_cast<float>(w) * dsf)));
+    const int h_phys = std::max(1, static_cast<int>(std::lround(static_cast<float>(h) * dsf)));
+    extern int band_find_slot(float, float, int, int);
+    const int cur = band_find_slot(a->scroll_y, dsf, w_phys, h_phys);
+    if (cur < 0) return;
+    const BandSlotState& cb = g_host.bands[cur];
+    const float scale = std::max(0.001f, a->zoom * dsf);
+    const float span = static_cast<float>(cb.rows) / scale;
+    const int other = 1 - cur;
+    const float desired = g_host.lastBandDir >= 0 ? cb.base + span : cb.base - span;
+    const BandSlotState& ob = g_host.bands[other];
+    extern bool band_slot_meta_current(const BandSlotState&, int, int, float);
+    if (band_slot_meta_current(ob, w_phys, h_phys, dsf) && ob.rows > 0) {
+        const float ospan = static_cast<float>(ob.rows) / scale;
+        const float vh = viewport_h_doc();
+        if ((a->scroll_y >= ob.base - 0.01f && a->scroll_y + vh <= ob.base + ospan + 0.01f) ||
+            std::fabs(ob.base - desired) < span * 0.5f)
+            return;
+    }
+    extern bool band_render_slot(int, int, int, int, int, float, float, bool);
+    (void)band_render_slot(other, w, h, w_phys, h_phys, dsf, desired, false);
+}
+
+} // namespace ui_portable
