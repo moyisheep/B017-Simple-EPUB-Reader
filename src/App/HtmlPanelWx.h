@@ -75,7 +75,7 @@ private:
     void on_leave_window(wxMouseEvent& event);
     void on_scroll(wxScrollEvent& event);
     // 键盘：CHAR 走文本插入（含 IME 提交字符），KEY_DOWN 走退格/方向/Home/End/剪贴板。
-    void on_char(wxKeyEvent& event);
+    void on_char_hook(wxKeyEvent& event);
     void on_key_down(wxKeyEvent& event);
     void clipboard_copy(bool cut);
     void clipboard_paste();

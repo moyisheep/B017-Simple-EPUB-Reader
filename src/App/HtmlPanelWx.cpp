@@ -33,8 +33,9 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     Bind(wxEVT_MOUSEWHEEL, &HtmlPanel::on_mouse_wheel, this);
     Bind(wxEVT_LEFT_DOWN, &HtmlPanel::on_left_down, this);
     Bind(wxEVT_LEFT_UP, &HtmlPanel::on_left_up, this);
-    // 键盘：CHAR 负责文本插入（IME 提交字符也走这里），KEY_DOWN 负责编辑/导航键。
-    Bind(wxEVT_CHAR, &HtmlPanel::on_char, this);
+    // 键盘：CHAR_HOOK 负责文本插入（在 KEY_DOWN 之后、CHAR 之前触发，更可靠），
+    // KEY_DOWN 负责编辑/导航键。
+    Bind(wxEVT_CHAR_HOOK, &HtmlPanel::on_char_hook, this);
     Bind(wxEVT_KEY_DOWN, &HtmlPanel::on_key_down, this);
     // 悬停：派发 litehtml on_mouse_over，:hover 伪类才有机会生效
     // （此前无 MOTION 绑定，展示页的 :hover 永远不触发）。
@@ -177,20 +178,21 @@ void HtmlPanel::on_left_up(wxMouseEvent& event)
     refresh_after_core_change();
 }
 
-// 文本插入：CHAR 事件携带的 Unicode 字符（含 IME 提交结果）。
+// 文本插入：CHAR_HOOK 事件在 KEY_DOWN 之后触发，携带 Unicode 字符（含 IME 提交结果）。
 // 控制字符（Tab/Enter/退格）由 KEY_DOWN 处理，这里忽略以免重复。
-void HtmlPanel::on_char(wxKeyEvent& event)
+void HtmlPanel::on_char_hook(wxKeyEvent& event)
 {
     if (!core_->has_text_focus()) { event.Skip(); return; }
     const wxUniChar ch = event.GetUnicodeKey();
-    if (ch == WXK_NONE || ch < 32 || ch == 127) return;
+    if (ch == WXK_NONE || ch < 32 || ch == 127) { event.Skip(); return; }
     // 代理区间（U+10000 以上的高位单元）不单独插入，避免产生非法 UTF-8。
     const unsigned long cp = static_cast<unsigned long>(ch.GetValue());
-    if (cp >= 0xD800 && cp <= 0xDFFF) return;
+    if (cp >= 0xD800 && cp <= 0xDFFF) { event.Skip(); return; }
 
     wxString s(ch);
     const std::string utf8 = s.ToStdString(wxConvUTF8);
     if (core_->insert_text(utf8)) refresh_after_core_change();
+    // 不 Skip：字符已被消费
 }
 
 void HtmlPanel::on_key_down(wxKeyEvent& event)
@@ -207,7 +209,10 @@ void HtmlPanel::on_key_down(wxKeyEvent& event)
         return;
     }
 
-    if (!core_->has_text_focus()) { event.Skip(); return; }
+    if (!core_->has_text_focus()) { 
+        event.Skip(); 
+        return; 
+    }
 
     bool changed = false;
     if (ctrl) {
@@ -216,7 +221,9 @@ void HtmlPanel::on_key_down(wxKeyEvent& event)
             case 'C': clipboard_copy(false); return;
             case 'X': clipboard_copy(true); return;
             case 'V': clipboard_paste(); return;
-            default: event.Skip(); return;
+            default: 
+                event.Skip(); 
+                return;
         }
     } else {
         switch (key) {
@@ -227,7 +234,9 @@ void HtmlPanel::on_key_down(wxKeyEvent& event)
             case WXK_HOME:   changed = core_->move_caret_edge(false, shift); break;
             case WXK_END:    changed = core_->move_caret_edge(true, shift); break;
             case WXK_RETURN: return;   // 吞掉：设置页无 form 提交语义
-            default: event.Skip(); return;
+            default: 
+                event.Skip(); 
+                return;
         }
     }
     if (changed) refresh_after_core_change();
