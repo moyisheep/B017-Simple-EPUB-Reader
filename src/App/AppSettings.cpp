@@ -493,7 +493,7 @@ namespace {
         if (auto cg = rview["chapter_gap"].as_integer())
             s.enable_chapter_gap = cg->get() != 0;
         if (auto cge = rview["chapter_gap_em"].as_floating_point())
-            s.chapter_gap_em = std::clamp(static_cast<float>(cge->get()), 0.0f, 4.0f);
+            s.chapter_gap_em = std::max(0.0f, static_cast<float>(cge->get()));
         // layout_mode 键缺失（旧文件）时不改写镜像：权威归并在 ReadingViewPrefs::load
         // 的 legacy 分支（A2 §3.1），避免两处口径不一致。
         // A2 镜像：无显式 two_page 键时由最终 layout_mode 派生，防 save_global 写回矛盾值。

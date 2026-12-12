@@ -2851,7 +2851,7 @@ bool on_settings_text_change(const std::string& id, const std::string& text)
         autoscroll_sync();
     } else if (id == "chapter_gap_em") {
         const float v = std::strtof(text.c_str(), &end);
-        if (end == text.c_str() || v < 0.0f || v > 4.0f) return false;
+        if (end == text.c_str() || v < 0.0f) return false;
         if (v > g_cfg.chapter_gap_em - 0.001f && v < g_cfg.chapter_gap_em + 0.001f) return false;
         g_cfg.chapter_gap_em = v;
         book_metrics_rebuild_table();       // 间距变化 → 重建 prefix
