@@ -114,11 +114,7 @@ using SvgImageBytesFn = std::function<bool(const std::string& href, std::vector<
 // 取图失败一律原样保留。供 rewrite_svg 前预处理（缓存命中时 data URI 已固化）。
 std::string inline_svg_external_images(const std::string& html, const SvgImageBytesFn& resolver);
 
-// base64 解码（忽略空白；非法字符跳过）；返回解码字节。供图片通道解析 data: URI。
-std::vector<std::uint8_t> b64_decode(const std::string& in);
-
-// 若 url 形如 data:<mediatype>;base64,<payload>，解码 payload 写入 out 并返回 true；
-// 非 data: URI 或解析失败返回 false（out 保持空）。
-bool decode_data_uri(const std::string& url, std::vector<std::uint8_t>& out);
-
 } // namespace srmath
+
+// base64 / data URI 工具已提取到 DataUri.h（打破 Render→Engine 循环依赖）。
+#include "DataUri.h"
