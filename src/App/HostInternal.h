@@ -455,6 +455,15 @@ void metrics_save_now();
 void book_metrics_reset_for_book(const Book* book,
                                  const std::vector<uint32_t>& chars);
 void prelayout_clear_all();
+// ---- B1：全书高度索引（HostMetrics.cpp）----
+bool book_metrics_active();
+void ensure_book_metrics();
+void metrics_measure_current();
+void metrics_save_now();
+void book_metrics_reset_for_book(const Book* book, const std::vector<uint32_t>& chars);
+void metrics_record_measurement(int spine, float h);
+uint64_t metrics_typography_hash(int layoutW);
+
 std::string stats_date_ymd(int64_t us);
 stats_csv::Report build_csv_report(const StatsData& data);
 void export_stats_csv(const StatsData& data);

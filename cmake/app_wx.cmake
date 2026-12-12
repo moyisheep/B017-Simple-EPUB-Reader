@@ -61,6 +61,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
         src/App/HostContract_Reading.cpp
+        src/App/HostMetrics.cpp
         src/App/HostSettings.cpp
         src/App/BookCache.cpp
         src/App/OpenController.cpp
