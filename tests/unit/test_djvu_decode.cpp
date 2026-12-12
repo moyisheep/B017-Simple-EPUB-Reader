@@ -1,0 +1,604 @@
+// T6 DjVu 解码专项回归（F4）
+// ---------------------------------------------------------------------------
+// 覆盖：
+//  1) 解码器畸形输入健壮性（BZZ / JB2 / MMR / IW44 / compose / PNG）——无样本也跑；
+//  2) 真实扫描样本（data/All the Mathematics You Missed ... .djvu）端到端：
+//     加载、spine 页数、代表页 get_binary 出图（封面 BG44 / 正文 Sjbz+INCL /
+//     空白页占位 BMP / 三层 FGbz+BG44+Sjbz），用 stb 解码 PNG/BMP 做像素统计与
+//     关键区域非空断言，并把代表页导出到构建树 djvu_test_out/ 供人工核对（不入库）；
+//  3) 截断 / 坏块端到端健壮性（DjVuBook::load + get_binary 不崩溃、不抛异常逃逸）；
+//  4) 按需加载口径：重复取页命中缓存、连续翻页触发 LRU 淘汰仍全部可出图。
+//
+// 定位：argv[1] = data 目录（默认编译期 SR_DJVU_TESTDATA_DIR / 环境 SR_TESTDATA_DIR）；
+//       argv[2] = PNG 导出目录（默认 SR_DJVU_TEST_OUT_DIR / 环境 SR_TEST_OUT）。
+// 样本缺失时第 2/3/4 节打印 [SKIP] 并返回 0（与其他 CTest 一致），第 1 节始终执行。
+#include "../Book/DjvuBook.h"
+#include "../Book/DjvuCodec.h"
+
+#include <stb_image.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+#ifndef SR_DJVU_TESTDATA_DIR
+#define SR_DJVU_TESTDATA_DIR ""
+#endif
+#ifndef SR_DJVU_TEST_OUT_DIR
+#define SR_DJVU_TEST_OUT_DIR "djvu_test_out"
+#endif
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+static void check(bool cond, const std::string& msg) {
+    ++g_checks;
+    if (cond) {
+        std::cout << "  [PASS] " << msg << "\n";
+    } else {
+        ++g_failures;
+        std::cerr << "  [FAIL] " << msg << "  (" << __FILE__ << ":" << __LINE__ << ")\n";
+    }
+}
+
+static std::vector<uint8_t> read_file_bytes(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    std::streamsize n = f.tellg();
+    if (n <= 0) return {};
+    std::vector<uint8_t> b(static_cast<size_t>(n));
+    f.seekg(0, std::ios::beg);
+    f.read(reinterpret_cast<char*>(b.data()), n);
+    return b;
+}
+
+static bool write_file_bytes(const fs::path& p, const std::vector<uint8_t>& b) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    return f.good();
+}
+
+static bool is_png(const std::vector<uint8_t>& b) {
+    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    return b.size() >= 8 && std::memcmp(b.data(), sig, 8) == 0;
+}
+static bool is_bmp(const std::vector<uint8_t>& b) {
+    return b.size() >= 2 && b[0] == 'B' && b[1] == 'M';
+}
+
+struct DecodedImg {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+};
+
+static bool decode_rgba(const std::vector<uint8_t>& bytes, DecodedImg& out) {
+    if (bytes.empty()) return false;
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+                                         &w, &h, &comp, 4);
+    if (!px) return false;
+    out.w = w;
+    out.h = h;
+    out.rgba.assign(px, px + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(px);
+    return true;
+}
+
+struct PixelStats {
+    long long dark = 0;       // 近黑像素（墨迹）
+    long long nonwhite = 0;   // 非白像素
+    long long colorful = 0;   // 通道差 >30（彩色）
+    double mean = 0.0;        // 平均亮度 0..255
+};
+
+static PixelStats analyze(const DecodedImg& im) {
+    PixelStats s;
+    const long long n = static_cast<long long>(im.w) * im.h;
+    long long sum = 0;
+    for (int y = 0; y < im.h; ++y) {
+        for (int x = 0; x < im.w; ++x) {
+            const uint8_t* p = &im.rgba[(static_cast<size_t>(y) * im.w + x) * 4];
+            int r = p[0], g = p[1], b = p[2];
+            sum += r + g + b;
+            if (r < 100 && g < 100 && b < 100) ++s.dark;
+            if (r < 245 || g < 245 || b < 245) ++s.nonwhite;
+            int mx = std::max({r, g, b});
+            int mn = std::min({r, g, b});
+            if (mx - mn > 30) ++s.colorful;
+        }
+    }
+    s.mean = n ? static_cast<double>(sum) / (3.0 * n) : 0.0;
+    return s;
+}
+
+// 中央区域（比例坐标）近黑像素数——验证正文墨迹确实落在页面关键区。
+static long long central_dark(const DecodedImg& im, double x0, double x1,
+                              double y0, double y1) {
+    int xa = static_cast<int>(im.w * x0), xb = static_cast<int>(im.w * x1);
+    int ya = static_cast<int>(im.h * y0), yb = static_cast<int>(im.h * y1);
+    xa = std::max(0, std::min(xa, im.w)); xb = std::max(0, std::min(xb, im.w));
+    ya = std::max(0, std::min(ya, im.h)); yb = std::max(0, std::min(yb, im.h));
+    long long c = 0;
+    for (int y = ya; y < yb; ++y)
+        for (int x = xa; x < xb; ++x) {
+            const uint8_t* p = &im.rgba[(static_cast<size_t>(y) * im.w + x) * 4];
+            if (p[0] < 100 && p[1] < 100 && p[2] < 100) ++c;
+        }
+    return c;
+}
+
+// ---------------- 第 1 节：解码器畸形输入健壮性（无样本依赖） ----------------
+static void section_codec_robustness() {
+    std::cout << "\n== [1] codec malformed-input robustness ==\n";
+    const std::vector<uint8_t> empty;
+    const std::vector<uint8_t> garbage(64, 0xAB);
+
+    auto run_no_crash = [](const char* name, auto&& fn) {
+        bool rejected = false;
+        try {
+            fn();
+        } catch (const djc::DjVuCodecError&) {
+            rejected = true;
+        } catch (const std::exception& e) {
+            rejected = true;
+            std::cerr << "    (std::exception) " << name << ": " << e.what() << "\n";
+        } catch (...) {
+            rejected = true;
+        }
+        std::cout << "  - " << name << ": completed"
+                  << (rejected ? " (rejected)" : " (clean return)") << "\n";
+    };
+
+    run_no_crash("bzz_decode empty", [&] { djc::bzz_decode(empty.data(), 0); });
+    run_no_crash("bzz_decode garbage", [&] { djc::bzz_decode(garbage.data(), garbage.size()); });
+    run_no_crash("jb2_decode_dict empty", [&] {
+        djc::JB2Content d; djc::jb2_decode_dict(empty.data(), 0, d);
+    });
+    run_no_crash("jb2_decode_image garbage", [&] {
+        djc::JB2Content im; djc::jb2_decode_image(garbage.data(), garbage.size(), im, nullptr, false);
+    });
+    run_no_crash("mmr_decode empty", [&] {
+        int w = 0, h = 0; std::vector<uint8_t> m;
+        djc::mmr_decode(empty.data(), 0, w, h, m);
+    });
+
+    // 确定性坏头：MMR magic 错误必须抛 DjVuCodecError。
+    {
+        std::vector<uint8_t> bad(16, 0);
+        std::memcpy(bad.data(), "XXXX", 4);
+        int w = 0, h = 0; std::vector<uint8_t> m;
+        bool rejected = false;
+        try { djc::mmr_decode(bad.data(), bad.size(), w, h, m); }
+        catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "mmr bad magic rejected");
+    }
+    // MMR 尺寸非法（magic 正确但 w/h=0）。
+    {
+        std::vector<uint8_t> bad(16, 0);
+        bad[0] = 0x4D; bad[1] = 0x4D; bad[2] = 0x52; bad[3] = 0x00;  // "MMR\0"
+        int w = 0, h = 0; std::vector<uint8_t> m;
+        bool rejected = false;
+        try { djc::mmr_decode(bad.data(), bad.size(), w, h, m); }
+        catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "mmr zero dimensions rejected");
+    }
+
+    // IW44 入口校验。
+    run_no_crash("iw44 decode empty", [&] {
+        djc::IW44Decoder d(true); d.decode_chunk(empty.data(), 0);
+    });
+    {
+        djc::IW44Decoder d(true);
+        bool rejected = false;
+        try { uint8_t c = 0; d.decode_chunk(&c, 1); }
+        catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "iw44 chunk too small rejected");
+    }
+    {
+        uint8_t c[2] = {1, 0};  // serial 不匹配（期望 0）
+        djc::IW44Decoder d(true);
+        bool rejected = false;
+        try { d.decode_chunk(c, 2); } catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "iw44 wrong serial rejected");
+    }
+    {
+        uint8_t c[3] = {0, 0, 1};  // serial0 头截断
+        djc::IW44Decoder d(true);
+        bool rejected = false;
+        try { d.decode_chunk(c, 3); } catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "iw44 truncated header rejected");
+    }
+    {
+        // major 版本不兼容（major&0x7f != 1）
+        std::vector<uint8_t> c = {0, 0, 0, 99, 0, 16, 0, 16, 0};
+        djc::IW44Decoder d(true);
+        bool rejected = false;
+        try { d.decode_chunk(c.data(), c.size()); }
+        catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "iw44 incompatible version rejected");
+    }
+    {
+        djc::IW44Decoder d(true);
+        std::vector<uint8_t> rgb; int w = 0, h = 0;
+        bool rejected = false;
+        try { d.render(rgb, w, h); } catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "iw44 render-before-decode rejected");
+    }
+    {
+        // 合法的最小空 IW44 首块（16x16，minor=2，crcdelay=0，slices=0）。
+        std::vector<uint8_t> c = {0, 0, 1, 2, 0, 16, 0, 16, 0};
+        djc::IW44Decoder d(true);
+        d.decode_chunk(c.data(), c.size());
+        std::vector<uint8_t> rgb; int w = 0, h = 0;
+        d.render(rgb, w, h);
+        check(w == 16 && h == 16 && rgb.size() == static_cast<size_t>(16) * 16 * 3,
+              "iw44 minimal empty chunk renders 16x16 RGB");
+    }
+
+    // compose 尺寸校验 + 空层白底 + PNG 编码。
+    {
+        djc::PageLayers L; L.width = 0; L.height = 10;
+        bool rejected = false;
+        try { djc::compose_page(L); } catch (const djc::DjVuCodecError&) { rejected = true; }
+        check(rejected, "compose zero width rejected");
+    }
+    {
+        djc::PageLayers L; L.width = 8; L.height = 8;
+        std::vector<uint8_t> rgba = djc::compose_page(L);
+        bool white = rgba.size() == 8 * 8 * 4 && rgba[0] == 255 && rgba[3] == 255;
+        check(white, "compose empty layers -> opaque white 8x8");
+        std::vector<uint8_t> png = djc::rgba_to_png(rgba, 8, 8, 1600);
+        check(is_png(png), "rgba_to_png emits PNG signature");
+    }
+}
+
+// ---------------- 第 2 节：真实样本端到端 ----------------
+static const char* kSampleName =
+    "All the Mathematics You Missed - Garrity T.A., Pedersen L. -.djvu";
+
+static void section_real_sample(const fs::path& sample, const fs::path& out_dir) {
+    std::cout << "\n== [2] real sample end-to-end: " << sample.filename().string() << " ==\n";
+    if (!fs::exists(sample)) {
+        std::cout << "  [SKIP] sample not found: " << sample.string() << "\n";
+        return;
+    }
+
+    DjVuBook book;
+    bool loaded = false;
+    try { loaded = book.load(sample.string()); }
+    catch (const std::exception& e) {
+        std::cerr << "  [FAIL] load threw: " << e.what() << "\n";
+    }
+    check(loaded, "DjVuBook::load real sample");
+    if (!loaded) return;
+
+    const size_t npages = book.get_spine().size();
+    std::cout << "  info: spine pages = " << npages << "\n";
+    check(npages >= 300, "spine page count >= 300 (observed " + std::to_string(npages) + ")");
+    check(!book.get_version().empty(), "version non-empty: " + book.get_version());
+    check(!book.get_title().empty(), "title fallback non-empty");
+
+    // 代表页（1 基）：封面 BG44 / 正文 Sjbz+INCL / 空白占位 / 三层 FGbz+BG44+Sjbz / 后部正文。
+    struct Probe { int page; const char* label; bool expect_png; };
+    const Probe probes[] = {
+        {1,   "cover BG44",            true},
+        {2,   "text Sjbz+INCL",        true},
+        {3,   "blank INFO-only",      false},  // 占位 BMP
+        {14,  "text Sjbz+INCL",        true},
+        {100, "text Sjbz+INCL",        true},
+        {171, "composite FGbz+BG44",   true},
+        {376, "last page",             true},
+    };
+
+    for (const Probe& pr : probes) {
+        if (pr.page < 1 || static_cast<size_t>(pr.page) > npages) {
+            std::cout << "  [SKIP] page " << pr.page << " out of range\n";
+            continue;
+        }
+        const std::string url = "#page=" + std::to_string(pr.page);
+        std::vector<uint8_t> bytes;
+        try { bytes = book.get_binary("", url); }
+        catch (const std::exception& e) {
+            check(false, std::string("get_binary page ") + std::to_string(pr.page) +
+                         " threw: " + e.what());
+            continue;
+        }
+        bool magic_ok = is_png(bytes) || is_bmp(bytes);
+        check(!bytes.empty() && magic_ok,
+              "page " + std::to_string(pr.page) + " (" + pr.label + ") returns PNG/BMP bytes");
+
+        DecodedImg img;
+        if (decode_rgba(bytes, img)) {
+            PixelStats st = analyze(img);
+            std::cout << "    page " << pr.page << " " << img.w << "x" << img.h
+                      << " dark=" << st.dark << " nonwhite=" << st.nonwhite
+                      << " colorful=" << st.colorful << " mean=" << st.mean << "\n";
+            // DjvuBook::DJVU_PNG_MAX_DIM = 2400（2026-12 为清晰度上调；旧 1600 断言随之过期）。
+            constexpr int kPngMaxDim = 2400;
+            check(img.w > 0 && img.h > 0 && img.w <= kPngMaxDim && img.h <= kPngMaxDim,
+                  "page " + std::to_string(pr.page) + " decoded dims within 2400");
+
+            // 导出到构建树（不入库），供人工核对。
+            const char* ext = is_png(bytes) ? ".png" : ".bmp";
+            fs::path outp = out_dir / ("page_" + std::to_string(pr.page) + ext);
+            write_file_bytes(outp, bytes);
+
+            if (pr.page == 1) {
+                // 封面：应有大量非白像素（BG44 图像），且含彩色或墨迹。
+                check(st.nonwhite > 1000, "cover page1 non-white pixels > 1000");
+                check(st.colorful > 100 || st.dark > 500,
+                      "cover page1 has color imagery or dark ink");
+            } else if (pr.page == 2) {
+                // 正文页：墨迹充足且中央正文区非空（关键区域断言）。
+                check(st.dark > 300, "text page2 dark ink pixels > 300");
+                long long cd = central_dark(img, 0.20, 0.80, 0.20, 0.80);
+                check(cd > 50, "text page2 central region dark pixels > 50");
+            } else if (pr.page == 171) {
+                // 三层合成页：背景 + 调色板/掩码，整体非白且有墨迹或彩色。
+                check(st.nonwhite > 1000, "composite page171 non-white pixels > 1000");
+                check(st.dark > 300 || st.colorful > 100,
+                      "composite page171 has ink or palette color");
+            } else if (pr.page == 3) {
+                // 无图像块/无文本层的空白页：与 DjVuLibre 一致输出白底 PNG
+                //（旧实现退化为“解码失败”占位 BMP）。
+                check(is_png(bytes), "blank page3 renders white PNG (not placeholder BMP)");
+                check(st.nonwhite == 0 && st.mean > 250,
+                      "blank page3 is a clean white page");
+            }
+        } else {
+            check(false, "page " + std::to_string(pr.page) + " stb decode failed");
+        }
+    }
+
+    // HTML 覆盖层：正文页应生成 <img class="djvu-page">。
+    {
+        std::string html = book.get_string("#page=2");
+        check(html.find("djvu-page") != std::string::npos &&
+              html.find("<img") != std::string::npos,
+              "get_string('#page=2') contains djvu-page <img> overlay");
+    }
+
+    // 按需加载 / 缓存：重复取页返回相同字节（缓存命中）。
+    {
+        std::vector<uint8_t> a = book.get_binary("", "#page=2");
+        std::vector<uint8_t> b = book.get_binary("", "#page=2");
+        check(!a.empty() && a == b, "repeated get_binary page2 returns identical cached bytes");
+    }
+    // 连续翻页（超过 LRU 容量 6 页）触发淘汰，全部仍可出图、不崩溃。
+    {
+        bool all_ok = true;
+        for (int p = 1; p <= 12; ++p) {
+            std::vector<uint8_t> v = book.get_binary("", "#page=" + std::to_string(p));
+            if (v.empty() || !(is_png(v) || is_bmp(v))) all_ok = false;
+        }
+        check(all_ok, "sequential pages 1..12 all decode after LRU eviction");
+    }
+}
+
+// ---------------- 第 2.5 节：渐进解码计时 + 首块/全块像素一致性 ----------------
+// 冷页 get_binary → 预览图；再次 get_binary → 补全图。两图结构一致仅清晰度差。
+// 计时口径：test_djvu_decode 逐页 PNG 的 mtime 差与本节 TIMING 行互补。
+static void section_progressive_timing(const fs::path& sample, const fs::path& out_dir) {
+    std::cout << "\n== [2.5] progressive decode timing + pixel consistency ==\n";
+    if (!fs::exists(sample)) {
+        std::cout << "  [SKIP] sample not found\n";
+        return;
+    }
+    using clock = std::chrono::steady_clock;
+    auto ms = [](clock::time_point a, clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+
+    DjVuBook book;
+    if (!book.load(sample.string())) {
+        check(false, "progressive timing: load sample");
+        return;
+    }
+    // 冷页首显（封面 BG44 彩页，最坏项）
+    auto t0 = clock::now();
+    std::vector<uint8_t> preview = book.get_binary("", "#page=1");
+    auto t1 = clock::now();
+    // 再次取同页（余块补全路径）
+    std::vector<uint8_t> full = book.get_binary("", "#page=1");
+    auto t2 = clock::now();
+    const double first_ms = ms(t0, t1);
+    const double refine_ms = ms(t1, t2);
+    write_file_bytes(out_dir / "perf_page1_preview.png", preview);
+    write_file_bytes(out_dir / "perf_page1_full.png", full);
+
+    DecodedImg a, b;
+    bool decoded = decode_rgba(preview, a) && decode_rgba(full, b);
+    check(decoded, "preview/full PNG decode via stb");
+    if (decoded) {
+        check(a.w > 0 && b.w > 0 &&
+              std::fabs(double(a.w) / a.h - double(b.w) / b.h) < 0.02,
+              "preview/full same aspect ratio (preview is lower resolution)");
+        // 16x16 盒式降采样后比较亮度：结构一致时相关性高、平均绝对差小。
+        constexpr int G = 16;
+        double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, sad = 0;
+        for (int gy = 0; gy < G; ++gy) {
+            for (int gx = 0; gx < G; ++gx) {
+                auto luma = [&](const DecodedImg& im) {
+                    long long sum = 0, cnt = 0;
+                    int x0 = gx * im.w / G, x1 = std::max(x0 + 1, (gx + 1) * im.w / G);
+                    int y0 = gy * im.h / G, y1 = std::max(y0 + 1, (gy + 1) * im.h / G);
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) {
+                            const uint8_t* p = &im.rgba[(static_cast<size_t>(y) * im.w + x) * 4];
+                            sum += (p[0] * 77 + p[1] * 150 + p[2] * 29) / 256;
+                            ++cnt;
+                        }
+                    return double(sum) / cnt;
+                };
+                double va = luma(a), vb = luma(b);
+                sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
+                sad += std::fabs(va - vb);
+            }
+        }
+        const int n = G * G;
+        double cov = sab / n - (sa / n) * (sb / n);
+        double va = saa / n - (sa / n) * (sa / n);
+        double vb = sbb / n - (sb / n) * (sb / n);
+        double corr = (va > 1 && vb > 1) ? cov / std::sqrt(va * vb) : 1.0;
+        std::cout << "    preview/full luma corr=" << corr
+                  << " mean_abs_diff=" << sad / n << "\n";
+        check(corr > 0.75, "preview/full structure correlates (>0.75)");
+    }
+
+    // 12 页顺序翻页总时长（冷书，覆盖 LRU 容量）
+    DjVuBook seq;
+    if (seq.load(sample.string())) {
+        auto t3 = clock::now();
+        bool ok = true;
+        for (int p = 1; p <= 12; ++p) {
+            std::vector<uint8_t> v = seq.get_binary("", "#page=" + std::to_string(p));
+            if (v.empty()) ok = false;
+        }
+        auto t4 = clock::now();
+        const double seq_ms = ms(t3, t4);
+        std::cout << "TIMING| first_page_ms=" << first_ms
+                  << " refine_page_ms=" << refine_ms
+                  << " seq12_ms=" << seq_ms << "\n";
+        check(ok, "12-page cold sequence all pages returned bytes");
+    }
+}
+
+// ---------------- 第 3 节：截断 / 坏块端到端健壮性 ----------------
+static void section_corruption(const fs::path& sample, const fs::path& out_dir) {
+    std::cout << "\n== [3] truncation / bad-block end-to-end robustness ==\n";
+    if (!fs::exists(sample)) {
+        std::cout << "  [SKIP] sample not found: " << sample.string() << "\n";
+        return;
+    }
+    const std::vector<uint8_t> full = read_file_bytes(sample);
+    if (full.empty()) {
+        check(false, "read sample bytes");
+        return;
+    }
+
+    // 3a) 多种截断长度：load 与 get_binary 均不得崩溃 / 异常逃逸。
+    const size_t cuts[] = {16, 64, 256, 1024, 4096, 65536, full.size() / 2};
+    int trunc_ok = 0;
+    for (size_t cut : cuts) {
+        if (cut > full.size()) continue;
+        fs::path tmp = out_dir / ("trunc_" + std::to_string(cut) + ".djvu");
+        std::vector<uint8_t> prefix(full.begin(), full.begin() + cut);
+        if (!write_file_bytes(tmp, prefix)) continue;
+        bool no_crash = true;
+        try {
+            DjVuBook b;
+            if (b.load(tmp.string())) {
+                size_t n = b.get_spine().size();
+                for (size_t p = 1; p <= std::min<size_t>(n, 3); ++p) {
+                    std::vector<uint8_t> v = b.get_binary("", "#page=" + std::to_string(p));
+                    (void)v;
+                    std::string h = b.get_string("#page=" + std::to_string(p));
+                    (void)h;
+                }
+            }
+        } catch (...) {
+            no_crash = false;
+        }
+        if (no_crash) ++trunc_ok;
+        check(no_crash, "truncated file len=" + std::to_string(cut) + " handled without crash");
+    }
+    check(trunc_ok == static_cast<int>(std::size(cuts)), "all truncation lengths survived");
+
+    // 3b) 手工构造：FORM:DJVM > FORM:DJVU(INFO + 垃圾 Sjbz)，解码失败须回退占位图。
+    {
+        auto be32 = [](uint32_t v) {
+            return std::vector<uint8_t>{uint8_t(v >> 24), uint8_t(v >> 16),
+                                         uint8_t(v >> 8), uint8_t(v)};
+        };
+        auto chunk = [&](const char* id, const std::vector<uint8_t>& data) {
+            std::vector<uint8_t> c;
+            c.insert(c.end(), id, id + 4);
+            auto sz = be32(static_cast<uint32_t>(data.size()));
+            c.insert(c.end(), sz.begin(), sz.end());
+            c.insert(c.end(), data.begin(), data.end());
+            if (data.size() & 1) c.push_back(0);
+            return c;
+        };
+        // INFO: w=100 h=100 dpi=300 ver=88 flags=2
+        std::vector<uint8_t> info = {0, 100, 0, 100, 1, 44, 88, 2};
+        std::vector<uint8_t> bad_sjbz(48, 0x5A);
+        std::vector<uint8_t> page_body;
+        auto ci = chunk("INFO", info); page_body.insert(page_body.end(), ci.begin(), ci.end());
+        auto cs = chunk("Sjbz", bad_sjbz); page_body.insert(page_body.end(), cs.begin(), cs.end());
+        // 组装 FORM:DJVU
+        std::vector<uint8_t> form_djvu;
+        form_djvu.insert(form_djvu.end(), "FORM", "FORM" + 4);
+        auto fsz = be32(static_cast<uint32_t>(4 + page_body.size()));
+        form_djvu.insert(form_djvu.end(), fsz.begin(), fsz.end());
+        form_djvu.insert(form_djvu.end(), "DJVU", "DJVU" + 4);
+        form_djvu.insert(form_djvu.end(), page_body.begin(), page_body.end());
+
+        std::vector<uint8_t> djvm_body;
+        djvm_body.insert(djvm_body.end(), form_djvu.begin(), form_djvu.end());
+        std::vector<uint8_t> top;
+        top.insert(top.end(), "FORM", "FORM" + 4);
+        auto tsz = be32(static_cast<uint32_t>(4 + djvm_body.size()));
+        top.insert(top.end(), tsz.begin(), tsz.end());
+        top.insert(top.end(), "DJVM", "DJVM" + 4);
+        top.insert(top.end(), djvm_body.begin(), djvm_body.end());
+
+        fs::path bad = out_dir / "bad_chunk.djvu";
+        write_file_bytes(bad, top);
+
+        bool ok = false;
+        try {
+            DjVuBook b;
+            ok = b.load(bad.string());
+            if (ok) {
+                std::vector<uint8_t> v = b.get_binary("", "#page=1");
+                check(!v.empty() && (is_png(v) || is_bmp(v)),
+                      "garbage Sjbz page falls back to placeholder image");
+            }
+        } catch (...) {
+            ok = false;
+        }
+        check(ok, "crafted bad-chunk DJVM loads without crash");
+    }
+}
+
+int main(int argc, char** argv) {
+    std::string testdata_dir = SR_DJVU_TESTDATA_DIR;
+    std::string out_dir = SR_DJVU_TEST_OUT_DIR;
+    if (const char* env = std::getenv("SR_TESTDATA_DIR")) {
+        if (*env) testdata_dir = env;
+    }
+    if (const char* env = std::getenv("SR_TEST_OUT")) {
+        if (*env) out_dir = env;
+    }
+    if (argc > 1) testdata_dir = argv[1];
+    if (argc > 2) out_dir = argv[2];
+
+    std::cout << "DjVu decode T6 test\n  testdata: " << testdata_dir
+              << "\n  out:      " << out_dir << "\n";
+
+    std::error_code ec;
+    fs::create_directories(out_dir, ec);
+
+    section_codec_robustness();
+
+    fs::path sample = fs::path(testdata_dir) / kSampleName;
+    section_real_sample(sample, out_dir);
+    section_progressive_timing(sample, out_dir);
+    section_corruption(sample, out_dir);
+
+    std::cout << "\n== summary: " << g_checks << " checks, " << g_failures << " failures ==\n";
+    return g_failures == 0 ? 0 : 1;
+}

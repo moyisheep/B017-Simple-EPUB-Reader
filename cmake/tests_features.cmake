@@ -14,7 +14,7 @@ endif()
 # HtmlPanel 无头核心 + 关于页回归（litehtml → Skia → RGBA/PNG，零 wx）。
 # 仅编入无头核心（HtmlPanel.cpp），wxPanel 外壳 HtmlPanelWx.cpp 只在 app_wx 源集。
 add_executable(test_html_panel
-    src/Tests/test_html_panel.cpp
+    tests/unit/test_html_panel.cpp
     src/App/HtmlPanel.cpp
     src/App/UiCss.cpp
     src/App/AboutPage.cpp
@@ -42,7 +42,7 @@ add_test(NAME html_panel COMMAND test_html_panel)
 
 # 内滚动容器（overflow:auto + calc(100vh - px)）：探测/滚动/设位无头回归。
 add_executable(test_inner_scroll
-    src/Tests/test_inner_scroll.cpp
+    tests/unit/test_inner_scroll.cpp
     src/App/HtmlPanel.cpp
     src/App/UiCss.cpp
     src/Render/SkiaBackend.cpp
@@ -62,7 +62,7 @@ add_test(NAME inner_scroll COMMAND test_inner_scroll)
 
 # §5.6：分页 pg_* 视口 zoom 感知数学面（纯内存，无 wx）。
 add_executable(test_pg_math
-    src/Tests/test_pg_math.cpp
+    tests/unit/test_pg_math.cpp
 )
 target_include_directories(test_pg_math PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -72,7 +72,7 @@ add_test(NAME pg_math COMMAND test_pg_math)
 
 # F13：统计 Markdown 导出回归（与 CSV 共用 stats_csv::Report 数据面）。
 add_executable(test_stats_markdown
-    src/Tests/test_stats_markdown.cpp
+    tests/unit/test_stats_markdown.cpp
     src/Book/StatsMarkdown.cpp
     src/Book/StatsCsv.cpp
 )
@@ -84,7 +84,7 @@ add_test(NAME stats_markdown COMMAND test_stats_markdown)
 
 # F14：章节时长聚合（纯聚合 + 只读 sqlite 容错；链接 recorder 取 sqlite 头/库）。
 add_executable(test_chapter_stats
-    src/Tests/test_chapter_stats.cpp
+    tests/unit/test_chapter_stats.cpp
     src/Book/ChapterStats.cpp
 )
 target_include_directories(test_chapter_stats PRIVATE
@@ -96,7 +96,7 @@ add_test(NAME chapter_stats COMMAND test_chapter_stats)
 
 # UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
 add_executable(test_ui_css
-    src/Tests/test_ui_css.cpp
+    tests/unit/test_ui_css.cpp
     src/App/UiCss.cpp
 )
 target_include_directories(test_ui_css PRIVATE
@@ -108,7 +108,7 @@ add_test(NAME ui_css COMMAND test_ui_css)
 
 # 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
 add_executable(test_ui_pages
-    src/Tests/test_ui_pages.cpp
+    tests/unit/test_ui_pages.cpp
     src/App/UiPages.cpp
 )
 target_include_directories(test_ui_pages PRIVATE
@@ -120,7 +120,7 @@ add_test(NAME ui_pages COMMAND test_ui_pages)
 
 # UI 重设计批 5：状态栏字段自适应裁剪（纯标准库头文件，零 wx）。
 add_executable(test_status_fields
-    src/Tests/test_status_fields.cpp
+    tests/unit/test_status_fields.cpp
 )
 target_include_directories(test_status_fields PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -130,7 +130,7 @@ add_test(NAME status_fields COMMAND test_status_fields)
 
 # UI 重设计批 6：目录栏扁平分级模型（纯标准库，零 wx）。
 add_executable(test_toc_model
-    src/Tests/test_toc_model.cpp
+    tests/unit/test_toc_model.cpp
     src/App/TocModel.cpp
 )
 target_include_directories(test_toc_model PRIVATE
@@ -141,7 +141,7 @@ add_test(NAME toc_model COMMAND test_toc_model)
 
 # F7：自定义主题 hex 解析/token 派生（纯内存）。
 add_executable(test_custom_theme
-    src/Tests/test_custom_theme.cpp
+    tests/unit/test_custom_theme.cpp
     src/Core/CustomTheme.cpp
 )
 target_include_directories(test_custom_theme PRIVATE
@@ -153,7 +153,7 @@ add_test(NAME custom_theme COMMAND test_custom_theme)
 
 # 主题跨线程快照：is_dark() 原子读 + snapshot() 一致视图（写者切主题时读者自洽）。
 add_executable(test_theme_snapshot
-    src/Tests/test_theme_snapshot.cpp
+    tests/unit/test_theme_snapshot.cpp
     src/Core/Theme.cpp
 )
 target_include_directories(test_theme_snapshot PRIVATE
@@ -164,7 +164,7 @@ add_test(NAME theme_snapshot COMMAND test_theme_snapshot)
 
 # F7：系统深浅色只读探测冒烟（Windows 注册表只读；非 Windows Unknown）。
 add_executable(test_system_appearance
-    src/Tests/test_system_appearance.cpp
+    tests/unit/test_system_appearance.cpp
     src/Core/SystemAppearance.cpp
 )
 target_include_directories(test_system_appearance PRIVATE
@@ -173,7 +173,7 @@ target_include_directories(test_system_appearance PRIVATE
 target_compile_features(test_system_appearance PRIVATE cxx_std_17)
 
 # 方案 C 阶段 0：连续滚动高度索引（纯算法）
-add_executable(test_scroll_metrics src/Tests/test_scroll_metrics.cpp)
+add_executable(test_scroll_metrics tests/unit/test_scroll_metrics.cpp)
 target_link_libraries(test_scroll_metrics PRIVATE core platform)
 target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
 add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
@@ -181,7 +181,7 @@ add_test(NAME system_appearance COMMAND test_system_appearance)
 
 # F15：快捷键帮助汇总（默认/覆盖/禁用）。
 add_executable(test_shortcut_help
-    src/Tests/test_shortcut_help.cpp
+    tests/unit/test_shortcut_help.cpp
     src/App/ShortcutHelp.cpp
 )
 target_include_directories(test_shortcut_help PRIVATE
@@ -192,7 +192,7 @@ add_test(NAME shortcut_help COMMAND test_shortcut_help)
 
 # F12：MRU 列表规则。
 add_executable(test_mru_store
-    src/Tests/test_mru_store.cpp
+    tests/unit/test_mru_store.cpp
     src/App/MruStore.cpp
 )
 target_include_directories(test_mru_store PRIVATE

@@ -13,7 +13,7 @@ if(WIN32)
 # TXTBook 书源离屏渲染覆盖（见 docs/backend-retirement-2026-11-30.md）。
 # ---------------------------------------------------------------------------
 add_executable(test_headless_render
-    src/Tests/test_headless_render.cpp
+    tests/unit/test_headless_render.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
@@ -40,7 +40,7 @@ endif()
 # 产物 PNG/PPM 写到 <cwd>/test-output/。
 # ---------------------------------------------------------------------------
 add_executable(test_skia_render
-    src/Tests/test_skia_render.cpp
+    tests/unit/test_skia_render.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
@@ -68,7 +68,7 @@ target_compile_definitions(test_skia_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDA
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_JS_ENABLED)
     add_executable(test_js_browser
-        src/Tests/test_js_browser.cpp
+        tests/unit/test_js_browser.cpp
         src/Render/SkiaMetrics.cpp
     )
     target_include_directories(test_js_browser PRIVATE
@@ -89,7 +89,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(SIMPLEADER_JS_ENABLED)
     add_executable(epub_audit
-        src/Tests/epub_audit.cpp
+        tests/integration/epub_audit.cpp
         src/Render/SkiaBackend.cpp
         src/Render/SkiaMetrics.cpp
         src/Render/SvgCache.cpp
@@ -108,7 +108,7 @@ endif()
 
 # Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
 add_executable(test_math_raster
-    src/Tests/test_math_raster.cpp
+    tests/unit/test_math_raster.cpp
     src/Engine/MathLayout.cpp
     src/Engine/MathRasterSkia.cpp
     src/Engine/stb_write_impl.cpp
@@ -129,7 +129,7 @@ target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
 # 原生内联 SVG：SvgCache 解析/尺寸/aspect-fit/currentColor/通道序
-add_executable(test_svg_cache src/Tests/test_svg_cache.cpp)
+add_executable(test_svg_cache tests/unit/test_svg_cache.cpp)
 target_link_libraries(test_svg_cache PRIVATE core lunasvg::lunasvg)
 target_compile_features(test_svg_cache PRIVATE cxx_std_17)
 add_test(NAME svg_cache COMMAND test_svg_cache)
@@ -139,7 +139,7 @@ add_test(NAME svg_cache COMMAND test_svg_cache)
 # 渲染后端固定 Skia（与 app_wx 同源），不占用回归用例计数。
 # ---------------------------------------------------------------------------
 add_executable(test_perf_baseline
-    src/Tests/test_perf_baseline.cpp
+    tests/unit/test_perf_baseline.cpp
     src/Core/Theme.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
@@ -167,7 +167,7 @@ endif()
 # 平台测试按任务约定也注册在本文件。
 # ---------------------------------------------------------------------------
 add_executable(test_render_fixes
-    src/Tests/test_render_fixes.cpp
+    tests/unit/test_render_fixes.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
@@ -190,7 +190,7 @@ add_test(NAME render_fixes COMMAND test_render_fixes)
 # 布局中性层断言 + 离屏 Skia 样例 PNG。reading_layout.cpp 零 wx 依赖，直接编入。
 # ---------------------------------------------------------------------------
 add_executable(test_vertical_punct
-    src/Tests/test_vertical_punct.cpp
+    tests/unit/test_vertical_punct.cpp
     src/Render/ReadingLayout.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
@@ -212,7 +212,7 @@ add_test(NAME vertical_punct COMMAND test_vertical_punct)
 
 find_package(Threads REQUIRED)
 add_executable(test_platform_timer
-    src/Tests/test_platform_timer.cpp
+    tests/unit/test_platform_timer.cpp
 )
 target_include_directories(test_platform_timer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform

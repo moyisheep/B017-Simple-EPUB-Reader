@@ -10,7 +10,7 @@
 # 样本缺失时样本相关分区打印 [SKIP] 并返回 0（与其他 CTest 一致）。
 
 add_executable(test_djvu_decode
-    src/Tests/test_djvu_decode.cpp
+    tests/unit/test_djvu_decode.cpp
 )
 target_include_directories(test_djvu_decode PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book

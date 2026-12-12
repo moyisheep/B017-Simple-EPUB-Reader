@@ -1,0 +1,463 @@
+// HtmlPanel 无头核心 + 关于页回归（独立于 wx / GUI）。
+//   1) set_html 后 litehtml 排版 + Skia 光栅产出非空 RGBA；
+//   2) 主题变量注入生效（改色后重绘像素变化）；
+//   3) 链接命中回调 + 视口坐标→文档坐标（含滚动偏移）；
+//   4) 关于页模板占位零残留 + 用户数据转义 + 双语；
+//   5) PNG 导出可用；滚动范围 clamp。
+// 链接：test_html_panel（cmake/tests_features.cmake，编译 HtmlPanel.cpp/AboutPage.cpp
+//      + Skia 后端/度量，链接 core + skia + platform）。
+
+#include "../App/HtmlPanel.h"
+#include "../App/AboutPage.h"
+#include "../App/BookInfoPage.h"
+#include "../Book/Book.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+static int g_fail = 0;
+#define CHECK(cond) do { if (!(cond)) { \
+    std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
+} } while (0)
+
+static bool contains(const std::string& s, const std::string& needle)
+{
+    return s.find(needle) != std::string::npos;
+}
+
+// 帧校验和（位置加权，任何像素变化都会体现）。
+static std::uint64_t frame_checksum(const std::vector<std::uint8_t>& px)
+{
+    std::uint64_t h = 1469598103934665603ull;
+    for (std::size_t i = 0; i < px.size(); ++i) {
+        h ^= static_cast<std::uint64_t>(px[i]) + i * 31u;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static htmlpanel::ThemeVars light_vars()
+{
+    htmlpanel::ThemeVars v;
+    v.bg     = "#FFFFFFFF";
+    v.text   = "#000000FF";
+    v.text2  = "#444444FF";
+    v.accent = "#E8915AFF";
+    v.border = "#DDDDDDFF";
+    v.card   = "#FFFFFFFF";
+    v.inset  = "#F2F2F5FF";
+    return v;
+}
+
+static htmlpanel::ThemeVars dark_vars()
+{
+    htmlpanel::ThemeVars v = light_vars();
+    v.bg     = "#101018FF";
+    v.text   = "#F5F5F5FF";
+    v.text2  = "#BBBBBBFF";
+    v.accent = "#FFC078FF";
+    v.border = "#333344FF";
+    v.card   = "#1C1C24FF";
+    v.inset  = "#08080CFF";
+    return v;
+}
+
+static void test_set_html_renders()
+{
+    htmlpanel::HtmlDocumentView view(640, 480);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:16px;background:var(--sr-bg);color:var(--sr-text);}"
+        "h1{font-size:28px;color:var(--sr-accent);margin-bottom:12px;}"
+        "p{font-size:16px;color:var(--sr-text2);}"
+        "</style></head><body><h1>SimpleReader</h1>"
+        "<p>独立 HtmlPanel 渲染基座</p></body></html>";
+    CHECK(view.set_html(html));
+    CHECK(view.has_document());
+    CHECK(view.content_height() > 0);
+    CHECK(view.viewport_width() == 640 && view.viewport_height() == 480);
+    CHECK(view.html() == html);
+    const auto& px = view.rgba();
+    CHECK(px.size() == static_cast<std::size_t>(640) * 480 * 4);
+    // 非空帧：红色通道有跨度（背景与文字/标题不同）。
+    int rmin = 255, rmax = 0;
+    for (std::size_t i = 0; i < px.size(); i += 4) {
+        rmin = std::min(rmin, static_cast<int>(px[i]));
+        rmax = std::max(rmax, static_cast<int>(px[i]));
+    }
+    CHECK(rmax - rmin > 20);
+    std::printf("[SET_HTML] r=[%d..%d] %s\n", rmin, rmax, g_fail == 0 ? "OK" : "FAIL");
+}
+
+static void test_theme_variables_change_pixels()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(480, 360);
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;background:var(--sr-bg);color:var(--sr-text);}"
+        "h1{font-size:30px;}"
+        "</style></head><body><h1>Theme</h1><p>变量注入断言</p></body></html>";
+    CHECK(view.set_html(html));
+    const std::uint64_t before = frame_checksum(view.rgba());
+
+    CHECK(view.set_theme_variables(dark_vars()));
+    const std::uint64_t after = frame_checksum(view.rgba());
+    CHECK(before != after);   // 主题色变化 → 重绘像素变化
+
+    const std::string css = htmlpanel::theme_css(dark_vars());
+    CHECK(contains(css, "--sr-bg:#101018FF"));
+    CHECK(contains(css, "--sr-text:#F5F5F5FF"));
+    CHECK(contains(css, "--sr-accent:#FFC078FF"));
+    CHECK(view.base_css().empty());
+    std::printf("[THEME_VARS] %s (checksum %llu -> %llu)\n",
+                g_fail == fail_before ? "OK" : "FAIL",
+                static_cast<unsigned long long>(before),
+                static_cast<unsigned long long>(after));
+}
+
+static void test_link_hit()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(640, 480);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;background:var(--sr-bg);}"
+        "a{display:block;width:240px;height:80px;color:var(--sr-accent);font-size:20px;}"
+        "</style></head><body>"
+        "<a href=\"sr://about/license\">License</a>"
+        "</body></html>";
+    CHECK(view.set_html(html));
+
+    std::string clicked;
+    int calls = 0;
+    view.set_link_click_handler([&](const std::string& href) {
+        clicked = href;
+        ++calls;
+    });
+
+    CHECK(view.hit_test(30, 30));          // 链接框内
+    CHECK(clicked == "sr://about/license");
+    CHECK(calls == 1);
+    CHECK(view.last_hit_href() == clicked);
+
+    // 框外点击不触发回调；last_hit_href 被清空。
+    CHECK(!view.hit_test(500, 400));
+    CHECK(calls == 1);
+    CHECK(view.last_hit_href().empty());
+
+    // 滚动后视口坐标需叠加 scroll_y：文档下方再放一个链接。
+    const std::string scroll_html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;background:var(--sr-bg);}"
+        "a{display:block;width:240px;height:60px;color:var(--sr-accent);}"
+        ".spacer{height:900px;}"
+        "</style></head><body>"
+        "<a href=\"sr://top\">Top</a><div class=\"spacer\"></div>"
+        "<a href=\"sr://bottom\">Bottom</a>"
+        "</body></html>";
+    CHECK(view.set_html(scroll_html));
+    clicked.clear(); calls = 0;
+    CHECK(view.max_scroll_y() > 0);
+    view.set_scroll_y(view.max_scroll_y());
+    CHECK(view.scroll_y() == view.max_scroll_y());
+    // 底部链接文档 y≈960..1020，scroll_y=548 → 视口 y≈412..472。
+    CHECK(view.hit_test(20, 420));
+    CHECK(clicked == "sr://bottom");
+    std::printf("[LINK_HIT] %s (scroll=%d/%d)\n",
+                g_fail == fail_before ? "OK" : "FAIL", view.scroll_y(), view.max_scroll_y());
+}
+
+// 表单控件回调：checkbox/radio 点击 → container::on_change → FormChangeHandler。
+// 无头核心只回传 bool 载荷（文本编辑态留到后续阶段），id 必须原样透出，
+// 设置窗口据此写回 g_cfg。
+static void test_form_checkbox_change()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(640, 480);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;}"
+        "input{width:16px;height:16px;}"
+        "</style></head><body>"
+        "<input type=\"checkbox\" id=\"displayTOC\">"
+        "</body></html>";
+    CHECK(view.set_html(html));
+
+    std::string hit_id;
+    bool hit_checked = false;
+    int calls = 0;
+    view.set_form_change_handler([&](const std::string& id, bool checked) {
+        hit_id = id;
+        hit_checked = checked;
+        ++calls;
+    });
+
+    view.hit_test(8, 8);                    // 勾选框内 → 勾上
+    CHECK(calls == 1);
+    CHECK(hit_id == "displayTOC");
+    CHECK(hit_checked);
+    view.hit_test(8, 8);                    // 再点一次 → 取消勾选
+    CHECK(calls == 2);
+    CHECK(!hit_checked);
+    view.hit_test(600, 400);                // 控件外点击不触发
+    CHECK(calls == 2);
+
+    std::printf("[FORM_CHANGE] %s\n", g_fail == fail_before ? "OK" : "FAIL");
+}
+
+// 文本控件键盘编辑：点击聚焦 → 插入/退格/删除/光标移动/选区/全选。
+// 断言口径：文本回调只在值变化时触发（光标移动不触发），多字节字符按码点整体前进。
+static void test_form_text_edit()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(640, 480);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "body{margin:0;padding:0;}"
+        "input{width:160px;height:24px;}"
+        "</style></head><body>"
+        "<input type=\"text\" id=\"font_size\" value=\"16\">"
+        "</body></html>";
+    CHECK(view.set_html(html));
+
+    std::string last_id, last_text;
+    int text_calls = 0;
+    view.set_text_change_handler([&](const std::string& id, const std::string& text) {
+        last_id = id;
+        last_text = text;
+        ++text_calls;
+    });
+    int bool_calls = 0;
+    view.set_form_change_handler([&](const std::string&, bool) { ++bool_calls; });
+
+    view.hit_test(10, 10);                  // 点击文本框 → 聚焦（caret 在末尾）
+    CHECK(view.has_text_focus());
+    CHECK(text_calls == 0);                 // 仅聚焦不触发值变化
+
+    CHECK(view.insert_text("8"));           // "16" → "168"
+    CHECK(text_calls == 1);
+    CHECK(last_id == "font_size");
+    CHECK(last_text == "168");
+
+    CHECK(view.backspace());                // "168" → "16"
+    CHECK(last_text == "16");
+    CHECK(text_calls == 2);
+    CHECK(!view.delete_forward());          // 光标在末尾，无可删
+    CHECK(text_calls == 2);
+
+    // 光标左移/Home/End：不触发值变化回调。
+    CHECK(view.move_caret(-1, false));
+    CHECK(view.move_caret_edge(false, false));
+    CHECK(view.move_caret_edge(true, false));
+    CHECK(text_calls == 2);
+
+    CHECK(view.select_all());
+    std::string sel;
+    CHECK(view.selected_text(sel));
+    CHECK(sel == "16");
+    CHECK(view.insert_text("x"));           // 选区被替换 → "x"
+    CHECK(last_text == "x");
+    CHECK(view.insert_text("码"));          // 多字节插入 → "x码"
+    CHECK(last_text == "x码");
+    CHECK(view.backspace());                // 按码点整体删除 → "x"
+    CHECK(last_text == "x");
+    CHECK(bool_calls == 0);                 // 文本控件不应触发 bool 回调
+
+    std::printf("[FORM_TEXT] %s\n", g_fail == fail_before ? "OK" : "FAIL");
+}
+
+// :hover 伪类：litehtml 切换伪类后必须真的重绘出悬停态。
+// 回归口径——此前展示页既无 MOTION 派发，样式变化本身也不回吐重绘区，
+// 结果悬停底色改了却看不见（表现为"hover 有时不起作用"）。
+static void test_hover_pseudo_class()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(200, 120);
+    view.set_theme_variables(light_vars());
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        ".row{width:120px;height:40px;background:#0000FF;}"
+        ".row:hover{background:#FF0000;}"
+        "</style></head><body><div class='row'>row</div></body></html>";
+    CHECK(view.set_html(html));
+
+    auto px = [&](int x, int y) {
+        const auto& buf = view.rgba();
+        const std::size_t o = (static_cast<std::size_t>(y) * 200 + x) * 4;
+        return std::array<int, 4>{ buf[o], buf[o + 1], buf[o + 2], buf[o + 3] };
+    };
+    // 在帧内找一个蓝底采样点（不依赖具体排版坐标，避免被文字像素抢先命中）。
+    int sx = -1, sy = -1;
+    for (int y = 0; y < 120 && sx < 0; ++y) {
+        for (int x = 0; x < 200; ++x) {
+            const auto c = px(x, y);
+            if (c[2] > 150 && c[0] < 100) { sx = x; sy = y; break; }
+        }
+    }
+    CHECK(sx >= 0);
+    if (sx < 0) { std::printf("[HOVER_PSEUDO] FAIL (no sample point)\n"); return; }
+
+    const auto idle = px(sx, sy);
+    CHECK(idle[2] > 150 && idle[0] < 100);        // 未悬停：蓝底
+
+    CHECK(view.mouse_over(sx, sy));               // 悬停 → 样式变化
+    const auto hot = px(sx, sy);
+    CHECK(hot[0] > 150 && hot[2] < 100);          // 悬停：红底
+
+    CHECK(view.mouse_leave());                    // 移出 → 清除 :hover
+    const auto back = px(sx, sy);
+    CHECK(back[2] > 150 && back[0] < 100);        // 恢复蓝底
+
+    // 重复悬停（同一元素）不应再报样式变化。
+    CHECK(view.mouse_over(sx, sy));
+    CHECK(!view.mouse_over(sx, sy));
+    std::printf("[HOVER_PSEUDO] %s (idle=%d,%d,%d hot=%d,%d,%d at %d,%d)\n",
+                g_fail == fail_before ? "OK" : "FAIL",
+                idle[0], idle[1], idle[2], hot[0], hot[1], hot[2], sx, sy);
+}
+
+static void test_about_page()
+{
+    const int fail_before = g_fail;
+    const std::string zh = aboutpage::about_page_html(aboutpage::make_vars(false));
+    const std::string en = aboutpage::about_page_html(aboutpage::make_vars(true));
+
+    CHECK(!contains(zh, "{{"));
+    CHECK(!contains(en, "{{"));
+    CHECK(contains(zh, "lang=\"zh-CN\""));
+    CHECK(contains(en, "lang=\"en-US\""));
+    CHECK(contains(en, "1.0.0"));          // CMakeLists project VERSION
+    CHECK(contains(en, "MIT License"));    // LICENSE 摘要
+    CHECK(contains(en, "litehtml"));       // NOTICE 摘要
+    CHECK(contains(en, "about-head"));     // 模板结构标记
+
+    // 用户数据转义：注入串不得原样落入 DOM。
+    aboutpage::AboutVars evil = aboutpage::make_vars(true);
+    evil.title = "<script>alert(1)</script> & \"x\"";
+    const std::string out = aboutpage::about_page_html(evil);
+    CHECK(!contains(out, "<script>"));
+    CHECK(contains(out, "&lt;script&gt;"));
+    CHECK(contains(out, "&amp;"));
+    CHECK(contains(out, "&quot;"));
+    CHECK(aboutpage::escape_html("a'b") == "a&#39;b");
+    std::printf("[ABOUT_PAGE] %s\n", g_fail == fail_before ? "OK" : "FAIL");
+}
+
+static void test_book_info_page()
+{
+    const int fail_before = g_fail;
+
+    // 模板占位符完整性（防止被改成缺键版本）。
+    const char* tpl = bookinfopage::template_html();
+    CHECK(contains(tpl, "{{title}}"));
+    CHECK(contains(tpl, "{{format_name}}"));
+    CHECK(contains(tpl, "{{features_html}}"));
+    CHECK(contains(tpl, "{{raw_html}}"));
+
+    // 空 BookFormatInfo：安全渲染，零残留，落入空态文案。
+    const std::string empty_zh = bookinfopage::book_info_page_html(BookFormatInfo{}, false);
+    const std::string empty_en = bookinfopage::book_info_page_html(BookFormatInfo{}, true);
+    CHECK(!contains(empty_zh, "{{"));
+    CHECK(!contains(empty_en, "{{"));
+    CHECK(contains(empty_zh, "lang=\"zh-CN\""));
+    CHECK(contains(empty_en, "lang=\"en-US\""));
+    CHECK(contains(empty_zh, "当前解析器未报告已识别特性。"));
+    CHECK(contains(empty_en, "No recognized features reported by this parser."));
+    CHECK(contains(empty_zh, "无解析器原始数据。"));
+    CHECK(contains(empty_en, "No raw parser data available."));
+
+    // BookFormatInfo → HTML 映射：20 个 bookfmt 能力键逐个有双语展示文案。
+    const char* const kKeys[] = {
+        bookfmt::kEncryption, bookfmt::kTextLayer, bookfmt::kTextZones, bookfmt::kScript,
+        bookfmt::kOutline, bookfmt::kTocHierarchy, bookfmt::kPaged, bookfmt::kReflow,
+        bookfmt::kFixedLayout, bookfmt::kProgressive, bookfmt::kCover, bookfmt::kMetadata,
+        bookfmt::kCss, bookfmt::kFont, bookfmt::kImageOnly, bookfmt::kCompression,
+        bookfmt::kEncodingDetect, bookfmt::kRtl, bookfmt::kGfm,
+    };
+    for (const char* key : kKeys) {
+        CHECK(std::string(bookinfopage::feature_label(key, false)) != key);
+        CHECK(std::string(bookinfopage::feature_label(key, true)) != key);
+    }
+
+    BookFormatInfo info;
+    info.format_name = "EPUB";
+    info.format_version = "v3";
+    info.features = { bookfmt::kEncryption, bookfmt::kTextLayer, bookfmt::kGfm };
+    info.raw_info["OPF version"] = "3.0";
+    info.raw_info["spine"] = "12";
+    const std::string zh = bookinfopage::book_info_page_html(info, false);
+    const std::string en = bookinfopage::book_info_page_html(info, true);
+    CHECK(!contains(zh, "{{"));
+    CHECK(!contains(en, "{{"));
+    CHECK(contains(zh, "内容加密 / DRM"));
+    CHECK(contains(zh, "可提取文本层"));
+    CHECK(contains(en, "Extractable text layer"));
+    CHECK(contains(en, "GFM Markdown dialect"));
+    CHECK(contains(zh, "OPF version"));
+    CHECK(contains(en, "spine"));
+    CHECK(contains(en, "v3"));
+
+    // 转义：用户数据（格式名 / raw_info 键值）不得原样落入 DOM。
+    BookFormatInfo evil;
+    evil.format_name = "<script>alert(1)</script> & \"x\"";
+    evil.raw_info["<k>&'\""] = "<v>&'\"";
+    evil.features = { "weird<script>" };
+    const std::string out = bookinfopage::book_info_page_html(evil, true);
+    CHECK(!contains(out, "<script>"));
+    CHECK(contains(out, "&lt;script&gt;"));
+    CHECK(contains(out, "&amp;"));
+    CHECK(contains(out, "&quot;"));
+    CHECK(contains(out, "&#39;"));
+    CHECK(bookinfopage::escape_html("a'b") == "a&#39;b");
+    std::printf("[BOOK_INFO_PAGE] %s (keys=%zu)\n",
+                g_fail == fail_before ? "OK" : "FAIL", sizeof(kKeys) / sizeof(kKeys[0]));
+}
+
+static void test_png_export()
+{
+    const int fail_before = g_fail;
+    htmlpanel::HtmlDocumentView view(320, 240);
+    view.set_theme_variables(light_vars());
+    CHECK(view.set_html("<!DOCTYPE html><html><body><p>PNG export</p></body></html>"));
+
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    const std::filesystem::path path = dir / "sr_html_panel_test.png";
+    CHECK(view.save_png(path.string()));
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    CHECK(f.good());
+    if (f.good()) {
+        const auto size = f.tellg();
+        CHECK(size > 8);
+        // PNG magic
+        f.seekg(0);
+        char magic[8] = {};
+        f.read(magic, 8);
+        CHECK(magic[1] == 'P' && magic[2] == 'N' && magic[3] == 'G');
+    }
+    std::printf("[PNG_EXPORT] %s\n", g_fail == fail_before ? "OK" : "FAIL");
+}
+
+int main()
+{
+    test_set_html_renders();
+    test_theme_variables_change_pixels();
+    test_link_hit();
+    test_form_checkbox_change();
+    test_form_text_edit();
+    test_hover_pseudo_class();
+    test_about_page();
+    test_book_info_page();
+    test_png_export();
+    std::printf("TEST_HTML_PANEL: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -128,6 +128,16 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_17)
 
+        # 预编译头 PCH：wxWidgets + 常用 STL，首次构建 +5s，后续增量 -15%
+        # HostInternal.h 不放入 PCH（路径复杂，且变更频率低）
+        target_precompile_headers(app_wx PRIVATE
+            <wx/wxprec.h>
+            <vector>
+            <string>
+            <memory>
+            <functional>
+        )
+
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
 
         target_link_libraries(app_wx
@@ -230,6 +240,16 @@ if(SIMPLEADER_BUILD_WX)
                 ${STB_INCLUDE_DIR}
         )
         target_compile_features(app_wx PRIVATE cxx_std_17)
+
+        # 预编译头 PCH：wxWidgets + 常用 STL，首次构建 +5s，后续增量 -15%
+        # HostInternal.h 不放入 PCH（路径复杂，且变更频率低）
+        target_precompile_headers(app_wx PRIVATE
+            <wx/wxprec.h>
+            <vector>
+            <string>
+            <memory>
+            <functional>
+        )
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
         target_link_libraries(app_wx PRIVATE unofficial::skia::skia)

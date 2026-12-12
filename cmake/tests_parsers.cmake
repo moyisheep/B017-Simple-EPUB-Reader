@@ -6,7 +6,7 @@
 
 # KaTeX 批：MathML → TeX 最小子集转换器回归（纯标准库，无外部依赖）。
 add_executable(test_mathml_to_tex
-    src/Tests/test_mathml_to_tex.cpp
+    tests/unit/test_mathml_to_tex.cpp
     src/Engine/MathMlToTex.cpp
 )
 target_include_directories(test_mathml_to_tex PRIVATE
@@ -17,7 +17,7 @@ add_test(NAME mathml_to_tex COMMAND test_mathml_to_tex)
 
 # A5-4：EPUB 字体混淆（IDPF/Adobe）XOR 解密回归（头文件纯算法，无外部依赖）。
 add_executable(test_font_obfuscation
-    src/Tests/test_font_obfuscation.cpp
+    tests/unit/test_font_obfuscation.cpp
 )
 target_include_directories(test_font_obfuscation PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
@@ -27,7 +27,7 @@ add_test(NAME font_obfuscation COMMAND test_font_obfuscation)
 
 # 容器字体解码：woff/woff2 → sfnt（FreeType 表重建；样本 data/tests/katex/fonts）。
 add_executable(test_font_decode
-    src/Tests/test_font_decode.cpp
+    tests/unit/test_font_decode.cpp
     src/Engine/FontDecode.cpp
 )
 target_include_directories(test_font_decode PRIVATE
@@ -41,14 +41,14 @@ target_compile_features(test_font_decode PRIVATE cxx_std_17)
 add_test(NAME font_decode COMMAND test_font_decode)
 
 # epub:type 脚注纯函数回归（token 匹配 / 同章片段解析；litehtml 序列化由冒烟覆盖）。
-add_executable(test_footnote_notes src/Tests/test_footnote_notes.cpp)
+add_executable(test_footnote_notes tests/unit/test_footnote_notes.cpp)
 target_link_libraries(test_footnote_notes PRIVATE core)
 target_compile_features(test_footnote_notes PRIVATE cxx_std_17)
 add_test(NAME footnote_notes COMMAND test_footnote_notes)
 
 # A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
 add_executable(test_media_fallback
-    src/Tests/test_media_fallback.cpp
+    tests/unit/test_media_fallback.cpp
 )
 target_include_directories(test_media_fallback PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
@@ -57,7 +57,7 @@ target_compile_features(test_media_fallback PRIVATE cxx_std_17)
 add_test(NAME media_fallback COMMAND test_media_fallback)
 
 if(WIN32)
-add_executable(test_hardening src/Tests/test_hardening.cpp)
+add_executable(test_hardening tests/unit/test_hardening.cpp)
 target_include_directories(test_hardening PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_compile_features(test_hardening PRIVATE cxx_std_17)
 add_test(NAME hardening COMMAND test_hardening)
@@ -65,7 +65,7 @@ add_test(NAME hardening COMMAND test_hardening)
 target_link_libraries(test_hardening PRIVATE platform)
 
 # DebtS2 语料复验驱动（非 CTest 目标；手动 `debt_s2_probe <data_dir> <out>` 跑证据）
-add_executable(debt_s2_probe src/Tests/debt_s2_probe.cpp)
+add_executable(debt_s2_probe tests/unit/debt_s2_probe.cpp)
 target_include_directories(debt_s2_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
 target_link_libraries(debt_s2_probe PRIVATE core)
 target_compile_features(debt_s2_probe PRIVATE cxx_std_17)
@@ -81,7 +81,7 @@ target_compile_features(debt_s2_probe PRIVATE cxx_std_17)
 # render_html_to_ppm/png 与 theme/book 接口），无需改测试主体。
 # ---------------------------------------------------------------------------
 add_executable(test_formats_and_render
-    src/Tests/test_formats_and_render.cpp
+    tests/unit/test_formats_and_render.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
@@ -127,18 +127,18 @@ set(SR_PARSER_TESTS
     test_book_errors        # B6 加载错误分类（损坏/缺失/DRM → LoadErrorKind）
 )
 foreach(_t IN LISTS SR_PARSER_TESTS)
-    add_executable(${_t} src/Tests/${_t}.cpp)
+    add_executable(${_t} tests/unit/${_t}.cpp)
     target_link_libraries(${_t} PRIVATE core)
     target_compile_features(${_t} PRIVATE cxx_std_17)
     target_include_directories(${_t} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests)
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
     add_test(NAME ${_t} COMMAND ${_t} ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/testdata-gen)
 endforeach()
 
 # 诊断工具（非 CTest）：三格式（MOBI/EPUB/DjVu）目录结构核查 + load 耗时。
 # 手动：test_toc_scan <dir> [--verbose]（SR_TOC_FILTER / SR_TOC_REPEAT 可选）。
-add_executable(test_toc_scan src/Tests/test_toc_scan.cpp)
+add_executable(test_toc_scan tests/unit/test_toc_scan.cpp)
 target_link_libraries(test_toc_scan PRIVATE core)
 target_compile_features(test_toc_scan PRIVATE cxx_std_17)
 target_include_directories(test_toc_scan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)

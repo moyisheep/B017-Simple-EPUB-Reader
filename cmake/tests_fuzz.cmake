@@ -3,7 +3,7 @@
 # 样本目录：argv[1]=SR_TESTDATA_DIR（真实样本），argv[2]=构建树内生成样本目录（不入 git）。
 
 # ---- 大文件端到端：程序化生成 ≥40MB TXT / 数十 MB EPUB/CBZ + data/ 最大真实样本 ----
-add_executable(test_largefile_e2e src/Tests/test_largefile_e2e.cpp)
+add_executable(test_largefile_e2e tests/unit/test_largefile_e2e.cpp)
 target_link_libraries(test_largefile_e2e PRIVATE core)
 target_compile_features(test_largefile_e2e PRIVATE cxx_std_17)
 target_include_directories(test_largefile_e2e PRIVATE
@@ -13,7 +13,7 @@ add_test(NAME largefile_e2e COMMAND test_largefile_e2e
          ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/large_samples)
 
 # ---- 畸形声明 / 压缩比炸弹 / 长度域不符 / 悬空引用 fuzz ----
-add_executable(test_fuzz_parsers src/Tests/test_fuzz_parsers.cpp)
+add_executable(test_fuzz_parsers tests/unit/test_fuzz_parsers.cpp)
 target_link_libraries(test_fuzz_parsers PRIVATE core)
 target_compile_features(test_fuzz_parsers PRIVATE cxx_std_17)
 target_include_directories(test_fuzz_parsers PRIVATE

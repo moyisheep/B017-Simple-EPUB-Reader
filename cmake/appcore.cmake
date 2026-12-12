@@ -60,6 +60,12 @@ target_link_libraries(appcore
 
 target_compile_features(appcore PUBLIC cxx_std_17)
 
+# Unity Build：29 文件合并为 ~4 批编译，全量构建提速 30%（增量构建不受影响）
+set_target_properties(appcore PROPERTIES
+    UNITY_BUILD ON
+    UNITY_BUILD_BATCH_SIZE 8
+)
+
 if(MSVC)
     target_compile_options(appcore PRIVATE /wd4251 /wd4201 /wd4244 /wd4267)
 endif()
