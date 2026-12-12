@@ -18,7 +18,6 @@
 #include <thread>
 #include <chrono>
 #include <condition_variable>
-#include <unordered_set>
 #include <deque>
 #include <mutex>
 #include <cstdio>
@@ -31,6 +30,7 @@
 #include <wx/utils.h>  // 设置页：打开数据目录
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
+#include "BookCache.h"       // metrics_cache：高度表 SQLite 持久化
 #include "../Engine/FootnoteNotes.h"   // epub:type 脚注识别/序列化
 #include "../Engine/JsBrowser.h"       // 新 JS 引擎（真实 DOM）
 #include "FootnotePopup.h"             // 脚注浮层展示
@@ -2706,9 +2706,6 @@ bool on_settings_control_change(const std::string& id, bool on)
         apply_menu_visibility(on);
     } else if (id == "enableScrollAnimation") {
         g_cfg.enableScrollAnimation = on;   // 纯消费端开关，下次滚动即生效
-    } else if (id == "enable_chapter_gap") {
-        g_cfg.enable_chapter_gap = on;
-        book_metrics_rebuild_table();       // gap 变化 → 重建 prefix
     } else if (id == "enableHoverPreview") {
         g_cfg.enableHoverPreview = on;      // 纯消费端开关，下次悬停即生效
     } else if (id == "text_align_justify") {
@@ -2849,12 +2846,6 @@ bool on_settings_text_change(const std::string& id, const std::string& text)
         if (static_cast<int>(v) == g_cfg.autoscroll_px) return false;
         g_cfg.autoscroll_px = static_cast<int>(v);
         autoscroll_sync();
-    } else if (id == "chapter_gap_em") {
-        const float v = std::strtof(text.c_str(), &end);
-        if (end == text.c_str() || v < 0.0f) return false;
-        if (v > g_cfg.chapter_gap_em - 0.001f && v < g_cfg.chapter_gap_em + 0.001f) return false;
-        g_cfg.chapter_gap_em = v;
-        book_metrics_rebuild_table();       // 间距变化 → 重建 prefix
     } else if (id == "bg_dim") {
         const long v = std::strtol(text.c_str(), &end, 10);
         if (end == text.c_str() || v < 0 || v > 100) return false;
@@ -3244,48 +3235,11 @@ static void book_metrics_store_key(int layoutW) {
     g_host.active->bookMetricsCont = continuous_active();
 }
 
-// ---- 高度表持久化：<data>/cache/metrics/<bookHash>-<typographyHash>.bin ----
+// ---- 高度表持久化：SQLite metrics_cache 表（book_cache.db）----
 // 只缓存实测章（state=Measured）与字符数；开书命中则直接回填实测并重估未测章。
-static std::string metrics_cache_dir() {
-    std::filesystem::path p = plat::fs_path_from_utf8(resolve_data_dir());
-    p /= "cache";
-    p /= "metrics";
-    std::error_code ec;
-    std::filesystem::create_directories(p, ec);
-    // C3 首片：高度表缓存 GC（每次启动一次）。删除残留 .tmp；只保留最近
-    // 256 个 .bin（按 mtime），避免长期阅读后 cache 目录无限增长。
-    static bool gcDone = false;
-    if (!gcDone) {
-        gcDone = true;
-        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> bins;
-        for (auto it = std::filesystem::directory_iterator(p, ec);
-             !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
-            const auto& entry = *it;
-            if (!entry.is_regular_file(ec)) continue;
-            const std::string ext = entry.path().extension().u8string();
-            if (ext == ".tmp") {
-                std::filesystem::remove(entry.path(), ec);
-            } else if (ext == ".bin") {
-                const auto mt = entry.last_write_time(ec);
-                if (!ec) bins.emplace_back(mt, entry.path());
-            }
-        }
-        static constexpr size_t kKeep = 256;
-        if (bins.size() > kKeep) {
-            std::sort(bins.begin(), bins.end(),
-                      [](const auto& a, const auto& b) { return a.first > b.first; });
-            for (size_t i = kKeep; i < bins.size(); ++i)
-                std::filesystem::remove(bins[i].second, ec);
-        }
-    }
-    const auto u8 = p.generic_u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()) + "/";
-}
-
 static uint64_t metrics_book_hash(Book* b) {
     if (!b) return 0;
     std::string s = b->get_book_path();
-    // B4：size+mtime 双键，文件被替换但尺寸相同也能失效旧高度表。
     uint64_t sz = 0, mt = 0;
     if (file_stamp(b->get_book_path(), sz, mt))
         s += "|" + std::to_string(sz) + "|" + std::to_string(mt);
@@ -3308,61 +3262,43 @@ uint64_t metrics_typography_hash(int layoutW) {
     return fnv1a64(s);
 }
 
-static std::string metrics_file_path(Book* b, int layoutW) {
-    char name[40];
-    std::snprintf(name, sizeof(name), "%016llx-%016llx.bin",
-                  static_cast<unsigned long long>(metrics_book_hash(b)),
-                  static_cast<unsigned long long>(metrics_typography_hash(layoutW)));
-    return metrics_cache_dir() + name;
-}
-
 static void metrics_try_load(int layoutW) {
     const ScrollMode m = resolve_scroll_mode();
     if (m != ScrollMode::ChapterStream) return;
     if (!g_host.active->book || !g_host.active->bookMetricsReady) return;
-    const std::string path = metrics_file_path(g_host.active->book.get(), layoutW);
-    if (g_host.active->bookMetricsLoadedFile == path) return;
-    g_host.active->bookMetricsLoadedFile = path;
+    const uint64_t bh = metrics_book_hash(g_host.active->book.get());
+    const uint64_t th = metrics_typography_hash(layoutW);
+    char key[40];
+    std::snprintf(key, sizeof(key), "%016llx-%016llx",
+                  static_cast<unsigned long long>(bh),
+                  static_cast<unsigned long long>(th));
+    const std::string skey(key);
+    if (g_host.active->bookMetricsLoadedFile == skey) return;
+    g_host.active->bookMetricsLoadedFile = skey;
 
-    std::ifstream f(plat::fs_path_from_utf8(path), std::ios::binary);
-    if (!f) return;
-    char magic[6] = {};
-    if (!f.read(magic, 6) || std::memcmp(magic, "SRMET2", 6) != 0) return;
-    uint32_t n = 0;
-    if (!f.read(reinterpret_cast<char*>(&n), sizeof(n))) return;
-    if (static_cast<int>(n) != g_host.active->bookMetrics.count()) return;
-    std::vector<uint32_t> chars(n);
-    if (!f.read(reinterpret_cast<char*>(chars.data()), sizeof(uint32_t) * n)) return;
-    std::vector<float> heights(n);
-    std::vector<uint8_t> states(n);
-    if (!f.read(reinterpret_cast<char*>(heights.data()), sizeof(float) * n)) return;
-    if (!f.read(reinterpret_cast<char*>(states.data()), n)) return;
+    // 首次访问时一次性迁移旧 .bin 文件到 SQLite。
+    static bool migrated = false;
+    if (!migrated) { migrated = true; ui_portable::metrics_cache_migrate_files(); }
+
+    const int n = g_host.active->bookMetrics.count();
+    std::vector<uint32_t> chars;
+    std::vector<float> heights;
+    std::vector<uint8_t> states;
+    if (!ui_portable::metrics_cache_load(bh, th, n, chars, heights, states)) return;
 
     g_host.active->bookMetrics = scrollmetrics::BookMetrics(
         static_cast<float>(std::max(8, g_cfg.font_size)),
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, chars);
-    for (uint32_t i = 0; i < n; ++i) {
-        if (states[i] == static_cast<uint8_t>(scrollmetrics::MeasureState::Measured))
-            g_host.active->bookMetrics.set_measured(static_cast<int>(i), heights[i]);
+    for (int i = 0; i < n; ++i) {
+        if (states[static_cast<size_t>(i)] ==
+            static_cast<uint8_t>(scrollmetrics::MeasureState::Measured))
+            g_host.active->bookMetrics.set_measured(i, heights[static_cast<size_t>(i)]);
     }
     g_host.active->bookMetrics.reestimate_all();
-    // 缓存加载后补设章间 gap（book_metrics_rebuild_table 的 gap 被上面新建对象覆盖）
-    if (g_cfg.enable_chapter_gap && g_cfg.chapter_gap_em > 0.0f &&
-        g_host.active->book) {
-        std::unordered_set<int> starts;
-        const auto& toc = g_host.active->book->get_ocf_package().toc;
-        for (const auto& np : toc)
-            if (np.spine >= 0 && np.order == 0) starts.insert(np.spine);
-        const float gap = g_cfg.chapter_gap_em *
-                          static_cast<float>(std::max(8, g_cfg.font_size));
-        g_host.active->bookMetrics.set_chapter_gap(gap, starts);
-    }
 }
 
 void metrics_save_now() {
-    // 落盘按书类型而非当前滚动模式：退出时若活动书已切到页族/FXL，
-    // 文本高度表仍须保存（只禁写非文本书，避免与文本表串味）。
     if (!g_host.active->book || g_host.active->book->is_paged() ||
         g_host.active->book->is_fxl()) return;
     if (!g_host.active->bookMetricsReady || !g_host.active->book ||
@@ -3371,35 +3307,17 @@ void metrics_save_now() {
     const int n = g_host.active->bookMetrics.count();
     if (g_host.active->bookMetricChars.size() != static_cast<size_t>(n)) return;
     const int layoutW = g_host.active->container ? g_host.active->container->layout_width() : 0;
-    const std::string path = metrics_file_path(g_host.active->book.get(), layoutW);
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(plat::fs_path_from_utf8(tmp), std::ios::binary | std::ios::trunc);
-        if (!f) return;
-        f.write("SRMET2", 6);
-        const uint32_t un = static_cast<uint32_t>(n);
-        f.write(reinterpret_cast<const char*>(&un), sizeof(un));
-        f.write(reinterpret_cast<const char*>(g_host.active->bookMetricChars.data()),
-                sizeof(uint32_t) * g_host.active->bookMetricChars.size());
-        std::vector<float> heights(static_cast<size_t>(n));
-        std::vector<uint8_t> states(static_cast<size_t>(n));
-        for (int i = 0; i < n; ++i) {
-            heights[static_cast<size_t>(i)] = g_host.active->bookMetrics.height(i);
-            states[static_cast<size_t>(i)] =
-                static_cast<uint8_t>(g_host.active->bookMetrics.chapter(i).state);
-        }
-        f.write(reinterpret_cast<const char*>(heights.data()), sizeof(float) * heights.size());
-        f.write(reinterpret_cast<const char*>(states.data()), states.size());
-        if (!f) return;
+    const uint64_t bh = metrics_book_hash(g_host.active->book.get());
+    const uint64_t th = metrics_typography_hash(layoutW);
+    std::vector<float> heights(static_cast<size_t>(n));
+    std::vector<uint8_t> states(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        heights[static_cast<size_t>(i)] = g_host.active->bookMetrics.height(i);
+        states[static_cast<size_t>(i)] =
+            static_cast<uint8_t>(g_host.active->bookMetrics.chapter(i).state);
     }
-    std::error_code ec;
-    std::filesystem::rename(plat::fs_path_from_utf8(tmp),
-                            plat::fs_path_from_utf8(path), ec);
-    if (ec) {
-        std::filesystem::remove(plat::fs_path_from_utf8(path), ec);
-        std::filesystem::rename(plat::fs_path_from_utf8(tmp),
-                                plat::fs_path_from_utf8(path), ec);
-    }
+    ui_portable::metrics_cache_save(bh, th, g_host.active->bookMetricChars,
+                                    heights, states);
 }
 
 static void metrics_save_throttled() {
@@ -3418,18 +3336,6 @@ static void book_metrics_rebuild_table() {
         static_cast<float>(std::max(8, g_cfg.font_size)),
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, g_host.active->bookMetricChars);
-    // 流式连续 + 开关开启 → 按 TOC 一级章节边界插入间距
-    if (resolve_scroll_mode() == ScrollMode::ChapterStream &&
-        g_cfg.enable_chapter_gap && g_cfg.chapter_gap_em > 0.0f &&
-        g_host.active->book) {
-        std::unordered_set<int> starts;
-        const auto& toc = g_host.active->book->get_ocf_package().toc;
-        for (const auto& np : toc)
-            if (np.spine >= 0 && np.order == 0) starts.insert(np.spine);
-        const float gap = g_cfg.chapter_gap_em *
-                          static_cast<float>(std::max(8, g_cfg.font_size));
-        g_host.active->bookMetrics.set_chapter_gap(gap, starts);
-    }
     if (resolve_scroll_mode() != ScrollMode::ChapterStream) {
         // 跨页行高按视口 DIP 计（行几何不做 zoom 变换），兜底取画布高。
         const float canvasH = g_host.canvas

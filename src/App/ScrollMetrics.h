@@ -15,7 +15,6 @@
 // ============================================================================
 
 #include <cstdint>
-#include <unordered_set>
 #include <vector>
 
 namespace scrollmetrics {
@@ -69,11 +68,6 @@ public:
     // 非文本单元（页族/FXL 页）的高度兜底：chars==0 的章按此高度估算，
     // 避免「无字符数 → 估算成一行」把未测页压成极矮单元。
     void set_fallback_height(float h);
-
-    // 章间分隔：gap_px > 0 且 starts 非空时，rebuild_prefix 在 starts 中的
-    // spine 前插入 gap_px 空白（仅流式连续模式调用；gap_px<=0 或 starts 为空
-    // 等效关闭，prefix 行为与原有零间距一致）。
-    void set_chapter_gap(float gap_px, const std::unordered_set<int>& starts);
 
     int count() const { return static_cast<int>(ch_.size()); }
 
@@ -135,8 +129,6 @@ private:
     float lineHeight_ = 1.5f;
     float minLine_ = 1.0f;
     float fallback_ = 0.0f;         // 非文本单元兜底高度（0 = 不启用）
-    float chapter_gap_px_ = 0.0f;   // 章间分隔（0 = 关闭）
-    std::unordered_set<int> chapter_starts_; // 新章起点的 spine 下标
     double measured_h_ = 0.0;      // 已测且 chars>0 章的高度和
     double measured_chars_ = 0.0;  // 对应字符数和
 };

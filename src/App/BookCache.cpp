@@ -8,8 +8,10 @@
 #include <sqlite3.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <utility>
 
@@ -222,6 +224,80 @@ public:
         sqlite3_finalize(st);
     }
 
+    bool metrics_load(uint64_t book_hash, uint64_t typo_hash, int expect,
+                      std::vector<uint32_t>& chars,
+                      std::vector<float>& heights,
+                      std::vector<uint8_t>& states) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!ensure_open_locked()) return false;
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_,
+                "SELECT chapter_count,chars,heights,states FROM metrics_cache"
+                " WHERE book_hash=? AND typo_hash=?;",
+                -1, &st, nullptr) != SQLITE_OK)
+            return false;
+        sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(book_hash));
+        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(typo_hash));
+        bool found = false;
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const int n = sqlite3_column_int(st, 0);
+            if (n == expect && n > 0) {
+                const auto* c = sqlite3_column_blob(st, 1);
+                const int cn = sqlite3_column_bytes(st, 1);
+                const auto* h = sqlite3_column_blob(st, 2);
+                const int hn = sqlite3_column_bytes(st, 2);
+                const auto* s = sqlite3_column_blob(st, 3);
+                const int sn = sqlite3_column_bytes(st, 3);
+                if (c && cn == n * 4 && h && hn == n * 4 && s && sn == n) {
+                    chars.assign(static_cast<const uint32_t*>(c),
+                                 static_cast<const uint32_t*>(c) + n);
+                    heights.assign(static_cast<const float*>(h),
+                                   static_cast<const float*>(h) + n);
+                    states.assign(static_cast<const uint8_t*>(s),
+                                  static_cast<const uint8_t*>(s) + n);
+                    found = true;
+                }
+            }
+        }
+        sqlite3_finalize(st);
+        return found;
+    }
+
+    void metrics_save(uint64_t book_hash, uint64_t typo_hash,
+                      const std::vector<uint32_t>& chars,
+                      const std::vector<float>& heights,
+                      const std::vector<uint8_t>& states) {
+        if (chars.empty()) return;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!ensure_open_locked()) return;
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_,
+                "INSERT INTO metrics_cache(book_hash,typo_hash,chapter_count,"
+                "chars,heights,states,updated_us) VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(book_hash,typo_hash) DO UPDATE SET"
+                " chapter_count=excluded.chapter_count,chars=excluded.chars,"
+                "heights=excluded.heights,states=excluded.states,"
+                "updated_us=excluded.updated_us;",
+                -1, &st, nullptr) != SQLITE_OK)
+            return;
+        const int n = static_cast<int>(chars.size());
+        sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(book_hash));
+        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(typo_hash));
+        sqlite3_bind_int(st, 3, n);
+        sqlite3_bind_blob(st, 4, chars.data(),
+                          static_cast<int>(chars.size() * sizeof(uint32_t)),
+                          SQLITE_TRANSIENT);
+        sqlite3_bind_blob(st, 5, heights.data(),
+                          static_cast<int>(heights.size() * sizeof(float)),
+                          SQLITE_TRANSIENT);
+        sqlite3_bind_blob(st, 6, states.data(),
+                          static_cast<int>(states.size()),
+                          SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 7, now_us());
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+
 private:
     bool ensure_open_locked() {
         const std::string want = cache_db_path();
@@ -247,7 +323,16 @@ private:
                      "  chapter_chars BLOB,"
                      "  toc           BLOB,"
                      "  total_words   INTEGER NOT NULL DEFAULT 0,"
-                     "  updated_us    INTEGER NOT NULL DEFAULT 0);",
+                     "  updated_us    INTEGER NOT NULL DEFAULT 0);"
+                     "CREATE TABLE IF NOT EXISTS metrics_cache("
+                     "  book_hash    INTEGER NOT NULL,"
+                     "  typo_hash    INTEGER NOT NULL,"
+                     "  chapter_count INTEGER NOT NULL,"
+                     "  chars        BLOB,"
+                     "  heights      BLOB,"
+                     "  states       BLOB,"
+                     "  updated_us   INTEGER NOT NULL DEFAULT 0,"
+                     "  PRIMARY KEY(book_hash, typo_hash));",
                      nullptr, nullptr, nullptr);
         path_ = want;
         gcDone_ = false;
@@ -261,6 +346,11 @@ private:
         sqlite3_exec(db_,
             "DELETE FROM book_cache WHERE path NOT IN ("
             "  SELECT path FROM book_cache ORDER BY updated_us DESC LIMIT 512);",
+            nullptr, nullptr, nullptr);
+        sqlite3_exec(db_,
+            "DELETE FROM metrics_cache WHERE (book_hash, typo_hash) NOT IN ("
+            "  SELECT book_hash, typo_hash FROM metrics_cache"
+            "  ORDER BY updated_us DESC LIMIT 256);",
             nullptr, nullptr, nullptr);
     }
 
@@ -285,6 +375,66 @@ void book_cache_save(const std::string& path, uint64_t size, uint64_t mtime,
 void book_cache_update_words(const std::string& path, uint64_t size, uint64_t mtime,
                              int words) {
     Store::get().update_words(path, size, mtime, words);
+}
+
+bool metrics_cache_load(uint64_t book_hash, uint64_t typo_hash,
+                        int expect_chapters,
+                        std::vector<uint32_t>& chars,
+                        std::vector<float>& heights,
+                        std::vector<uint8_t>& states) {
+    return Store::get().metrics_load(book_hash, typo_hash, expect_chapters,
+                                     chars, heights, states);
+}
+
+void metrics_cache_save(uint64_t book_hash, uint64_t typo_hash,
+                        const std::vector<uint32_t>& chars,
+                        const std::vector<float>& heights,
+                        const std::vector<uint8_t>& states) {
+    Store::get().metrics_save(book_hash, typo_hash, chars, heights, states);
+}
+
+// 一次性迁移：把旧 <data>/cache/metrics/*.bin 读入 SQLite 后删除。
+// 文件名格式 <bookHash16hex>-<typoHash16hex>.bin，SRMET2 二进制格式。
+void metrics_cache_migrate_files() {
+    std::filesystem::path dir = plat::fs_path_from_utf8(resolve_data_dir());
+    dir /= "cache";
+    dir /= "metrics";
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec)) return;
+
+    for (auto it = std::filesystem::directory_iterator(dir, ec);
+         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        const auto& entry = *it;
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string ext = entry.path().extension().u8string();
+        if (ext == ".tmp") { std::filesystem::remove(entry.path(), ec); continue; }
+        if (ext != ".bin") continue;
+
+        const std::string stem = entry.path().stem().u8string();
+        if (stem.size() != 33 || stem[16] != '-') continue;
+        uint64_t bh = 0, th = 0;
+        if (std::sscanf(stem.c_str(), "%016llx-%016llx",
+                        reinterpret_cast<long long*>(&bh),
+                        reinterpret_cast<long long*>(&th)) != 2) continue;
+
+        std::ifstream f(entry.path(), std::ios::binary);
+        if (!f) continue;
+        char magic[6] = {};
+        if (!f.read(magic, 6) || std::memcmp(magic, "SRMET2", 6) != 0) continue;
+        uint32_t n = 0;
+        if (!f.read(reinterpret_cast<char*>(&n), sizeof(n)) || n > 100000) continue;
+        std::vector<uint32_t> chars(n);
+        std::vector<float> heights(n);
+        std::vector<uint8_t> states(n);
+        if (!f.read(reinterpret_cast<char*>(chars.data()), sizeof(uint32_t) * n) ||
+            !f.read(reinterpret_cast<char*>(heights.data()), sizeof(float) * n) ||
+            !f.read(reinterpret_cast<char*>(states.data()), n)) continue;
+        f.close();
+
+        Store::get().metrics_save(bh, th, chars, heights, states);
+        std::filesystem::remove(entry.path(), ec);
+    }
+    std::filesystem::remove(dir, ec);
 }
 
 } // namespace ui_portable
