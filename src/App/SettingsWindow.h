@@ -16,6 +16,9 @@ void close();
 bool is_open();
 
 // 冒烟取证：把指定页渲染为 PNG（不打开窗口）。
-bool render_page_png(const std::string& path_utf8, int scroll_y, int page);
+// drop_id 非空时短暂显示窗口并展开该枚举项的下拉菜单后整窗截屏
+// （下拉是子窗口，离屏绘制不包含，只能走屏幕抓取）。
+bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
+                     const std::string& drop_id = {});
 
 } // namespace settings_win

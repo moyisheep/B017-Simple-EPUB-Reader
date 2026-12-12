@@ -159,14 +159,14 @@ static void poll_test_hooks_body()
     {
         // C 阶段冒烟：设置页导出 PNG（第 1 行输出路径，第 2 行可选滚动偏移，第 3 行可选页码）。
         if (std::filesystem::exists(dir + "sr_test_setpage.txt")) {
-            std::string out, scroll, page;
-            { std::ifstream f(dir + "sr_test_setpage.txt"); std::getline(f, out); std::getline(f, scroll); std::getline(f, page); }
-            for (std::string* s : { &out, &scroll, &page })
+            std::string out, scroll, page, drop;
+            { std::ifstream f(dir + "sr_test_setpage.txt"); std::getline(f, out); std::getline(f, scroll); std::getline(f, page); std::getline(f, drop); }
+            for (std::string* s : { &out, &scroll, &page, &drop })
                 while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
             std::filesystem::remove(dir + "sr_test_setpage.txt", hookEc);
             if (!out.empty())
                 dump_settings_page_png(out, scroll.empty() ? 0 : std::atoi(scroll.c_str()),
-                                       page.empty() ? 0 : std::atoi(page.c_str()));
+                                       page.empty() ? 0 : std::atoi(page.c_str()), drop);
         }
     }
 

@@ -218,7 +218,7 @@ private:
     bool m_queried = false;   // 是否已发起过查找（区分"待输入"与"无匹配"空态）
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(28, static_cast<int>(36 * DpiS())); }
+    int RowH() const { return std::max(30, static_cast<int>(40 * DpiS())); }
     int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
 
     void SyncScroll()

@@ -290,11 +290,32 @@ bool on_settings_text_change(const std::string& id, const std::string& text)
 
 // ---- 设置页枚举循环 ----
 
-bool on_settings_cycle(const std::string& id)
+namespace {
+
+int cycle_option_count(const std::string& id)
+{
+    if (id == "themeMode") return 3;
+    if (id == "defaultLayoutMode") return 4;
+    if (id == "widthMode") return 2;
+    if (id == "bgMode") return 3;
+    return 0;
+}
+
+int cycle_current_index(const std::string& id)
+{
+    if (id == "themeMode") return std::clamp(g_cfg.theme_mode, 0, 2);
+    if (id == "defaultLayoutMode") return std::clamp(g_cfg.default_layout_mode, 0, 3);
+    if (id == "widthMode") return g_cfg.width_mode ? 1 : 0;
+    if (id == "bgMode") return std::clamp(g_cfg.bg_image_mode, 0, 2);
+    return 0;
+}
+
+// 直接落到目标下标（下拉菜单选项）与循环共用同一落盘/换肤通道。
+bool apply_cycle_index(const std::string& id, int index)
 {
     bool themeChanged = false;
     if (id == "themeMode") {
-        g_cfg.theme_mode = (std::clamp(g_cfg.theme_mode, 0, 2) + 1) % 3;
+        g_cfg.theme_mode = std::clamp(index, 0, 2);
         themeChanged = true;
         if (g_cfg.theme_mode == 2) {
             theme::ThemeTokens custom;
@@ -309,16 +330,33 @@ bool on_settings_cycle(const std::string& id)
             app_theme::apply_preset(std::clamp(g_cfg.theme_id, 0, 4));
         }
     } else if (id == "defaultLayoutMode") {
-        g_cfg.default_layout_mode = (std::clamp(g_cfg.default_layout_mode, 0, 3) + 1) % 4;
+        g_cfg.default_layout_mode = std::clamp(index, 0, 3);
     } else if (id == "widthMode") {
-        g_cfg.width_mode = g_cfg.width_mode ? 0 : 1;
+        g_cfg.width_mode = index ? 1 : 0;
     } else if (id == "bgMode") {
-        g_cfg.bg_image_mode = (std::clamp(g_cfg.bg_image_mode, 0, 2) + 1) % 3;
+        g_cfg.bg_image_mode = std::clamp(index, 0, 2);
     } else {
         return false;
     }
     g_cfg.save_global();
     return themeChanged;
+}
+
+} // namespace
+
+bool on_settings_cycle(const std::string& id)
+{
+    const int n = cycle_option_count(id);
+    if (n <= 0) return false;
+    return apply_cycle_index(id, (cycle_current_index(id) + 1) % n);
+}
+
+bool on_settings_cycle_set(const std::string& id, int index)
+{
+    const int n = cycle_option_count(id);
+    if (n <= 0) return false;
+    if (std::clamp(index, 0, n - 1) == cycle_current_index(id)) return false;
+    return apply_cycle_index(id, index);
 }
 
 // ---- 数据目录 / 背景 / 快捷键重置 ----

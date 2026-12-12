@@ -7,80 +7,86 @@
 {{theme_vars}}
 {{ui_css}}
 *{margin:0;padding:0;box-sizing:border-box;}
+body{background:var(--sr-bg);}
+.home{padding:36px 0 48px;}
 
-/* 版式：白底、期刊式排版——层级全靠字号/留白/1px 细线，无底色块。 */
-.home{padding:40px 0 60px;}
+/* 报头：字标 + 次要入口；一条墨色发丝压住版式。 */
+.mast{width:100%;border-collapse:collapse;}
+.wordmark{font-size:12px;font-weight:700;letter-spacing:3.2px;color:var(--sr-text);}
+.tagline{font-size:12px;color:var(--sr-text2);margin-top:4px;letter-spacing:.4px;}
+.acts{text-align:right;vertical-align:bottom;white-space:nowrap;font-size:12.5px;}
+.acts a{color:var(--sr-text2);text-decoration:none;letter-spacing:.3px;}
+.acts a:hover{color:var(--sr-text);text-decoration:none;}
+.acts .sep{color:var(--sr-border);margin:0 10px;}
+.mast-rule{height:1px;background:var(--sr-text);margin-top:16px;}
 
-/* 页头：品牌字标在左，动作在右（唯一墨色实心按钮）。 */
-.top{width:100%;border-collapse:collapse;}
-.top .brand{font-size:13px;font-weight:600;letter-spacing:2.4px;color:var(--sr-text);}
-.top .brand-sub{font-size:12px;color:var(--sr-text2);margin-top:3px;}
-.top .acts{text-align:right;vertical-align:bottom;white-space:nowrap;}
-.top .act-link{font-size:13px;color:var(--sr-text2);margin-right:18px;text-decoration:none;}
-.top .act-link:hover{color:var(--sr-text);text-decoration:none;}
-
-/* 续读主视觉：眉题 + 大标题一行，箭头贴右；整行可点，悬停只提一级底色。 */
-.home-sec{margin-top:56px;}
-.h-eyebrow{font-size:11px;font-weight:600;letter-spacing:2px;color:var(--sr-text2);}
+/* 续读主视觉：左侧墨色竖线定锚，眉题 + 大标题 + 元信息，箭头贴右。 */
+.home-sec{margin-top:44px;}
+.h-eyebrow{font-size:11px;font-weight:600;letter-spacing:2.2px;color:var(--sr-text2);}
 .hero{display:block;text-decoration:none;color:var(--sr-text);
   border-bottom:1px solid var(--sr-border);}
 .hero:hover{background:var(--sr-hover);text-decoration:none;}
 .hero-t{width:100%;border-collapse:collapse;}
-.hero-main{padding:20px 0;vertical-align:middle;}
-.hero-title{display:block;font-size:28px;line-height:1.3;font-weight:600;
-  letter-spacing:-0.3px;}
-.hero-meta{display:block;font-size:13px;color:var(--sr-text2);margin-top:8px;}
-.hero-go{padding:20px 0;width:44px;text-align:right;vertical-align:middle;
+.hero-main{padding:24px 0 24px 20px;vertical-align:middle;
+  border-left:2px solid var(--sr-accent);}
+.hero-title{display:block;font-size:30px;line-height:1.25;font-weight:600;
+  letter-spacing:-0.4px;}
+.hero-meta{display:block;font-size:12.5px;color:var(--sr-text2);margin-top:9px;
+  letter-spacing:0.3px;}
+.hero-go{padding:24px 0;width:56px;text-align:right;vertical-align:middle;
   font-size:22px;color:var(--sr-text2);}
-.hero:hover .hero-go{color:var(--sr-text);}
+.hero:hover .hero-go{color:var(--sr-accent);}
 
 /* 统计条：四列基线数字，竖细线分隔。 */
-.home-stats{margin-top:36px;}
+.home-stats{margin-top:40px;}
 .sr-stats{width:100%;border-collapse:collapse;}
-.sr-stats td{width:25%;padding:16px 28px;border-left:1px solid var(--sr-border);
+.sr-stats td{width:25%;padding:18px 24px 16px;border-left:1px solid var(--sr-border);
   vertical-align:top;}
 .sr-stats td.first{border-left:none;padding-left:0;}
-.stat-num{display:block;font-size:24px;font-weight:600;letter-spacing:-0.3px;
+.stat-num{display:block;font-size:26px;font-weight:600;letter-spacing:-0.4px;
   color:var(--sr-text);}
-.stat-label{display:block;font-size:12px;color:var(--sr-text2);margin-top:4px;}
-
-/* 最近阅读：两栏账本行（标题左 / 元信息右），行间 1px 细线。 */
-.sec{margin-top:52px;padding-bottom:10px;font-size:12px;font-weight:600;
-  letter-spacing:1px;color:var(--sr-text2);}
-.book-row{display:block;text-decoration:none;color:var(--sr-text);
-  border-top:1px solid var(--sr-border);}
-.book-row.first{border-top:none;}
-.book-row:hover{background:var(--sr-hover);text-decoration:none;}
-.row-t{width:100%;border-collapse:collapse;}
-.row-title{padding:13px 0;font-size:15px;}
-.row-meta{padding:13px 0;text-align:right;font-size:12px;
-  color:var(--sr-text2);white-space:nowrap;}
-
-/* 空状态：左侧对齐的大标题 + 唯一下一步。 */
-.empty{margin-top:64px;padding:16px 0 8px;}
-.empty .empty-title{font-size:26px;font-weight:600;letter-spacing:-0.3px;}
-.empty .empty-text{font-size:13px;color:var(--sr-text2);margin:10px 0 22px;
-  max-width:420px;line-height:1.7;}
-.empty-formats{margin-top:24px;font-size:12px;color:var(--sr-text2);
+.stat-label{display:block;font-size:11.5px;color:var(--sr-text2);margin-top:5px;
   letter-spacing:0.6px;}
 
-.hint{margin-top:56px;font-size:12px;color:var(--sr-text2);}
+/* 最近阅读：两栏账本行，区块标题带墨线。 */
+.sec{margin-top:52px;padding-bottom:10px;font-size:11px;font-weight:600;
+  letter-spacing:2px;color:var(--sr-text2);border-bottom:1px solid var(--sr-text);}
+.book-row{display:block;text-decoration:none;color:var(--sr-text);
+  border-bottom:1px solid var(--sr-border);}
+.book-row:hover{background:var(--sr-hover);text-decoration:none;}
+.row-t{width:100%;border-collapse:collapse;}
+.row-title{padding:14px 0;font-size:15px;letter-spacing:0.1px;}
+.row-meta{padding:14px 0;text-align:right;font-size:12px;
+  color:var(--sr-text2);white-space:nowrap;}
+
+/* 空状态：大标题 + 唯一下一步；格式清单作弱化脚注。 */
+.empty{margin-top:56px;padding:8px 0 0;}
+.empty-title{font-size:32px;font-weight:600;letter-spacing:-0.4px;line-height:1.25;}
+.empty-text{font-size:13px;color:var(--sr-text2);margin:12px 0 24px;
+  max-width:440px;line-height:1.75;}
+.empty-formats{margin-top:26px;font-size:11.5px;color:var(--sr-text2);
+  letter-spacing:1.2px;}
+
+/* 页脚：左格式清单，右快捷提示。 */
+.foot{width:100%;border-collapse:collapse;margin-top:64px;
+  border-top:1px solid var(--sr-border);}
+.foot td{padding:16px 0 0;font-size:11.5px;color:var(--sr-text2);
+  letter-spacing:0.5px;}
+.foot .right{text-align:right;}
 </style>
 </head>
 <body>
-<div class="sr-page">
-<div class="home">
-  <table class="top"><tr>
+<div class="sr-page home">
+  <table class="mast"><tr>
     <td>
-      <div class="brand">{{title}}</div>
-      <div class="brand-sub">{{subtitle}}</div>
+      <div class="wordmark">{{title}}</div>
+      <div class="tagline">{{subtitle}}</div>
     </td>
     <td class="acts">
-      <a class="act-link" href="sr://open">{{act_open}}</a>
-      <a class="act-link" href="sr://stats">{{act_stats}}</a>
-      <a class="act-link" href="sr://prefs">{{act_prefs}}</a>
+      <a href="sr://open">{{act_open}}</a><span class="sep">&middot;</span><a href="sr://stats">{{act_stats}}</a><span class="sep">&middot;</span><a href="sr://prefs">{{act_prefs}}</a>
     </td>
   </tr></table>
+  <div class="mast-rule"></div>
 
   {{continue_block}}
   {{empty_block}}
@@ -88,8 +94,10 @@
   <div class="home-stats">{{stats_block}}</div>
   {{recent_block}}
 
-  <div class="hint">{{hint}}</div>
-</div>
+  <table class="foot"><tr>
+    <td>EPUB &middot; MOBI &middot; AZW3 &middot; PDF &middot; CBZ &middot; TXT &middot; HTML &middot; MD</td>
+    <td class="right">{{hint}}</td>
+  </tr></table>
 </div>
 </body>
 </html>

@@ -191,7 +191,8 @@ bool dump_font_page_png(const std::string& path_utf8, const std::string& query);
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG
 bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page = 0);  // 冒烟取证：导出统计页 PNG
-bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page = 0);  // 冒烟取证：导出设置页 PNG
+bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page = 0,
+                            const std::string& drop_id = {});  // 冒烟取证：导出设置页 PNG（可展开下拉）
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();

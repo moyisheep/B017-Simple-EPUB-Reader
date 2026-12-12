@@ -1678,7 +1678,7 @@ public:
 
     wxSize DoGetBestSize() const override
     {
-        return wxSize(S(320), HeaderH() + MetaH() + ListH());
+        return wxSize(S(384), HeaderH() + MetaH() + ListH());
     }
 
 private:
@@ -1687,7 +1687,7 @@ private:
         const wxSize d = GetDPI();
         return static_cast<int>(v * (d.y > 0 ? d.y / 96.0 : 1.0) + 0.5);
     }
-    int HeaderH() const { return S(46); }
+    int HeaderH() const { return S(56); }
     bool MetaShown() const
     {
         return g_host.fbsModeFull &&
@@ -1700,10 +1700,16 @@ private:
     void Compute()
     {
         const wxSize sz = GetClientSize();
-        const int pad = S(10), top = S(9), h = S(28);
-        mode_ = wxRect(pad, top, S(124), h);
+        const int pad = S(10), top = S(9), h = S(36);
+        mode_ = wxRect(pad, top, S(132), h);
+        close_ = wxRect(sz.x - pad - S(46), top, S(46), h);
         const int fx = mode_.GetRight() + S(8);
-        search_ = wxRect(fx, top, std::max(S(80), sz.x - fx - pad), h);
+        search_ = wxRect(fx, top, std::max(S(80), close_.x - S(8) - fx), h);
+        // 字段内右侧清除（×）：有输入时才出现。
+        const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
+        clear_ = wxRect();
+        if (!val.empty())
+            clear_ = wxRect(search_.GetRight() - S(28), top + S(6), S(24), h - S(12));
         meta_ = wxRect(0, HeaderH(), sz.x, MetaH());
         cancel_ = wxRect();
         if (g_host.fbsCancelVisible) {
@@ -1737,66 +1743,100 @@ private:
         dc.DrawRectangle(GetClientRect());
 
         // 模式分段：本章 / 全书
-        cv.Round(mode_, S(8), uikit::Col(t.track_bg));
+        cv.Round(mode_, S(9), uikit::Col(t.track_bg));
         const int segW = mode_.width / 2;
         const wxString seg[2] = { tr_label("ui.find.mode_chapter"),
                                   tr_label("ui.find.mode_full") };
         const wxColour onAccent = OnAccent(t);
-        const wxFont f = uikit::Font(10.0);
+        const wxFont f = uikit::Font(11.0);
         for (int i = 0; i < 2; ++i) {
             const bool on = (i == 1) == g_host.fbsModeFull;
             const wxRect r(mode_.x + i * segW, mode_.y, segW, mode_.height);
             if (on) cv.Round(wxRect(r.x + S(2), r.y + S(2), r.width - S(4), r.height - S(4)),
-                             S(6), uikit::Col(t.accent));
+                             S(7), uikit::Col(t.accent));
             else if (hover_ == i) cv.Round(wxRect(r.x + S(2), r.y + S(2),
                                                   r.width - S(4), r.height - S(4)),
-                                           S(6), uikit::Col(t.hover_bg));
+                                           S(7), uikit::Col(t.hover_bg));
             const wxString& s = seg[i];
             cv.Text(s, r.x + (r.width - cv.Measure(s, f).x) / 2,
                     r.y + (r.height - cv.Measure(s, f).y) / 2, f,
                     on ? onAccent : uikit::Col(t.text_secondary));
         }
 
-        // 输入字段
-        cv.Round(search_, S(9), uikit::Col(t.window_bg));
-        cv.RoundStroke(search_, S(9),
+        // 输入字段（12pt：原 10.5 在 125% 缩放下偏小，选中/光标都难辨认）
+        cv.Round(search_, S(10), uikit::Col(t.window_bg));
+        cv.RoundStroke(search_, S(10),
                        uikit::Col(focus ? t.find_popup_focus : t.border),
                        focus ? 1.6 : 1.0);
         const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
-        const int padX = S(10);
-        const int ty = search_.y + (search_.height - cv.Measure(wxT("X"), f).y) / 2;
+        const wxFont ff = uikit::Font(12.0);
+        const int padX = S(12);
+        const int ty = search_.y + (search_.height - cv.Measure(wxT("X"), ff).y) / 2;
         const int countW = g_host.findCountText.empty()
-            ? 0 : cv.Measure(g_host.findCountText, uikit::Font(9.0)).x + S(8);
-        const int textMaxW = search_.width - padX * 2 - countW;
+            ? 0 : cv.Measure(g_host.findCountText, uikit::Font(9.5)).x + S(10);
+        const int clearW = clear_.IsEmpty() ? 0 : clear_.width + S(2);
+        const int textMaxW = std::max(0, search_.width - padX * 2 - countW - clearW);
+        long a = 0, b = 0;
+        if (g_host.findText) g_host.findText->GetSelection(&a, &b);
         if (val.empty()) {
             const wxString hint = tr_label("ui.find.hint");
-            cv.Text(uikit::Ellipsize(dc, hint, textMaxW), search_.x + padX, ty, f,
+            cv.Text(uikit::Ellipsize(dc, hint, textMaxW), search_.x + padX, ty, ff,
                     uikit::Col(t.text_secondary));
         } else {
-            long a = 0, b = 0;
-            if (g_host.findText) g_host.findText->GetSelection(&a, &b);
             if (a != b) {
-                const int sx = search_.x + padX + cv.Measure(val.Left(std::min(a, b)), f).x;
-                const int ex = search_.x + padX + cv.Measure(val.Left(std::max(a, b)), f).x;
-                cv.Round(wxRect(sx, search_.y + S(5), std::max(1, ex - sx),
-                                search_.height - S(10)), S(3), uikit::Col(t.accent_soft));
+                const int sx = search_.x + padX + cv.Measure(val.Left(std::min(a, b)), ff).x;
+                const int ex = search_.x + padX + cv.Measure(val.Left(std::max(a, b)), ff).x;
+                cv.Round(wxRect(sx, search_.y + S(6), std::max(1, ex - sx),
+                                search_.height - S(12)), S(3), uikit::Col(t.accent_soft));
             }
-            cv.Text(uikit::Ellipsize(dc, val, textMaxW), search_.x + padX, ty, f,
+            cv.Text(uikit::Ellipsize(dc, val, textMaxW), search_.x + padX, ty, ff,
                     uikit::Col(t.text_primary));
+            // 自绘光标：原生承接器前景=背景（隐藏字形），系统光标随之为同色不可见，
+            // 因此按插入点字符宽度在此处画一条竖线；承接器落在光标左侧 1px 不遮挡。
+            if (focus) {
+                const long caret = std::clamp<long>(
+                    g_host.findText->GetInsertionPoint(), 0, static_cast<long>(val.length()));
+                int cxp = search_.x + padX + cv.Measure(val.Left(static_cast<size_t>(caret)), ff).x;
+                cxp = std::clamp(cxp, search_.x + padX, search_.GetRight() - S(10));
+                cv.Line(cxp, search_.y + S(8), cxp, search_.GetBottom() - S(8),
+                        uikit::Col(t.text_primary), 1.4);
+            }
         }
         if (!g_host.findCountText.empty()) {
-            const wxFont fc = uikit::Font(9.0);
+            const wxFont fc = uikit::Font(9.5);
+            const int cx = clear_.IsEmpty() ? search_.GetRight() - S(9)
+                                            : clear_.x - S(8);
             cv.Text(g_host.findCountText,
-                    search_.GetRight() - S(8) - cv.Measure(g_host.findCountText, fc).x,
+                    cx - cv.Measure(g_host.findCountText, fc).x,
                     search_.y + (search_.height - cv.Measure(wxT("X"), fc).y) / 2,
                     fc, uikit::Col(t.text_secondary));
+        }
+        // 清除（×）：有输入时出现的行内小按钮，点一下清空并回到输入状态。
+        if (!clear_.IsEmpty()) {
+            if (hover_ == 4) cv.Round(clear_, S(6), uikit::Col(t.hover_bg));
+            const int cx = clear_.x + clear_.width / 2;
+            const int cy = clear_.y + clear_.height / 2;
+            const int r2 = S(4);
+            const wxColour xc = uikit::Col(hover_ == 4 ? t.text_primary : t.text_secondary);
+            cv.Line(cx - r2, cy - r2, cx + r2, cy + r2, xc, 1.5);
+            cv.Line(cx - r2, cy + r2, cx + r2, cy - r2, xc, 1.5);
+        }
+
+        // 取消：关闭查找浮层（与 Esc 同语义，全书扫描一并终止）。
+        {
+            const bool hot = hover_ == 3;
+            if (hot) cv.Round(close_, S(9), uikit::Col(t.hover_bg));
+            const wxString s = tr_label("ui.find.cancel");
+            cv.Text(s, close_.x + (close_.width - cv.Measure(s, f).x) / 2,
+                    close_.y + (close_.height - cv.Measure(s, f).y) / 2, f,
+                    uikit::Col(hot ? t.text_primary : t.text_secondary));
         }
 
         // 全书扫描进度行 + 取消胶囊
         if (MetaShown()) {
-            const wxFont fm = uikit::Font(9.5);
+            const wxFont fm = uikit::Font(10.0);
             if (!g_host.fbsProgressText.empty()) {
-                int right = search_.GetRight();
+                int right = GetClientSize().x - S(10);
                 if (g_host.fbsCancelVisible) right = cancel_.x - S(8);
                 // 进度行横跨浮层整宽（与左侧内边距对齐）：字段列宽度只有 ~130px，
                 // 沿字段左沿起排会让计数被省略号吃掉。
@@ -1824,7 +1864,7 @@ private:
     void PositionSink()
     {
         if (!g_host.findText || !IsShown()) return;
-        const wxFont f = uikit::Font(10.5);
+        const wxFont f = uikit::Font(12.0);
         g_host.findText->SetFont(f);
         g_host.findText->SetBackgroundColour(uikit::Col(theme::current().window_bg));
         g_host.findText->SetForegroundColour(uikit::Col(theme::current().window_bg));
@@ -1833,11 +1873,12 @@ private:
                                             static_cast<long>(val.length()));
         wxClientDC dc(this);
         dc.SetFont(f);
-        int x = search_.x + S(10) + dc.GetTextExtent(val.Left(static_cast<size_t>(caret))).x;
-        x = std::clamp(x, search_.x + S(6), search_.GetRight() - S(6));
-        const int fh = std::max(S(16), dc.GetTextExtent(wxT("X")).y);
+        int x = search_.x + S(12) + dc.GetTextExtent(val.Left(static_cast<size_t>(caret))).x;
+        x = std::clamp(x, search_.x + S(8), search_.GetRight() - S(10));
+        const int fh = std::max(S(18), dc.GetTextExtent(wxT("X")).y);
         const int y = search_.y + (search_.height - fh) / 2;
-        g_host.findText->SetSize(x, y, 1, fh);
+        // 承接器落在光标列左侧 1px：自绘光标线（x 处）不被这个 1px 子窗盖住。
+        g_host.findText->SetSize(std::max(search_.x + S(4), x - 1), y, 1, fh);
         if (!g_host.findText->IsShown()) g_host.findText->Show();
         g_host.findText->Raise();
     }
@@ -1866,11 +1907,15 @@ private:
         const int segW = mode_.width / 2;
         if (mode_.Contains(p)) h = p.x < mode_.x + segW ? 0 : 1;
         else if (g_host.fbsCancelVisible && cancel_.Contains(p)) h = 2;
+        else if (close_.Contains(p)) h = 3;
+        else if (!clear_.IsEmpty() && clear_.Contains(p)) h = 4;
         if (h != hover_) { hover_ = h; Refresh(false); }
-        SetCursor(mode_.Contains(p) || (g_host.fbsCancelVisible && cancel_.Contains(p))
-                      ? wxCursor(wxCURSOR_HAND)
-                      : (search_.Contains(p) ? wxCursor(wxCURSOR_IBEAM)
-                                             : wxCursor(wxCURSOR_ARROW)));
+        const bool hand = mode_.Contains(p) || close_.Contains(p) ||
+                          (!clear_.IsEmpty() && clear_.Contains(p)) ||
+                          (g_host.fbsCancelVisible && cancel_.Contains(p));
+        SetCursor(hand ? wxCursor(wxCURSOR_HAND)
+                       : (search_.Contains(p) ? wxCursor(wxCURSOR_IBEAM)
+                                              : wxCursor(wxCURSOR_ARROW)));
         e.Skip();
     }
 
@@ -1893,18 +1938,29 @@ private:
             Refocus();
             return;
         }
+        if (close_.Contains(p)) {
+            close_find_bar_impl();
+            return;
+        }
         if (g_host.fbsCancelVisible && cancel_.Contains(p)) {
             cancel_fullbook_impl();
             Refocus();
             return;
         }
+        if (!clear_.IsEmpty() && clear_.Contains(p)) {
+            if (g_host.findText) g_host.findText->ChangeValue(wxEmptyString);
+            run_find_impl();
+            if (g_host.findBar) g_host.findBar->Refresh(false);
+            Refocus();
+            return;
+        }
         if (search_.Contains(p)) {
             if (g_host.findText) {
-                const wxFont f = uikit::Font(10.5);
+                const wxFont f = uikit::Font(12.0);
                 wxClientDC dc(this);
                 dc.SetFont(f);
                 const wxString val = g_host.findText->GetValue();
-                const int rel = p.x - search_.x - S(10);
+                const int rel = p.x - search_.x - S(12);
                 long best = 0;
                 int bestD = 1 << 30;
                 for (long i = 0; i <= static_cast<long>(val.length()); ++i) {
@@ -1919,7 +1975,7 @@ private:
         Refocus();
     }
 
-    wxRect mode_, search_, meta_, cancel_, list_;
+    wxRect mode_, search_, meta_, cancel_, clear_, close_, list_;
     int hover_ = -1;
 };
 
@@ -2018,8 +2074,10 @@ wxWindow* create_host(wxWindow* parent) {
         fields->Bind(wxEVT_MENU, handler);   // 子菜单项事件派发回子菜单自身
         uimenu::popup(g_host.statusRow, menu, wxGetMousePosition(), true);
     };
+    // 必须按值捕获：status_context_menu 是 create_host 的局部变量，[&] 在函数
+    // 返回后引用悬垂——右键弹出/勾选字段会解引用已销毁的闭包并崩溃。
     g_host.statusRow->Bind(wxEVT_CONTEXT_MENU,
-                           [&](wxContextMenuEvent&) { status_context_menu(); });
+                           [status_context_menu](wxContextMenuEvent&) { status_context_menu(); });
     rootSizer->Add(g_host.statusRow, 0, wxEXPAND);
 
     // v2：底部工具条已退役——打开/查找/目录/状态栏/字号 ± 全部由菜单栏与快捷键承担
@@ -2587,9 +2645,19 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.findText->Bind(wxEVT_KILL_FOCUS, [](wxFocusEvent&) {
         if (g_host.findFocusTimer) g_host.findFocusTimer->StartOnce(150);
+        if (g_host.findBar) g_host.findBar->Refresh(false);   // 收起自绘光标
     });
     g_host.findText->Bind(wxEVT_SET_FOCUS, [](wxFocusEvent&) {
         if (g_host.findBar) g_host.findBar->Refresh(false);
+    });
+    // 方向键/点选只改插入点与选区，不产生 TEXT 事件：回投重绘光标/选区。
+    g_host.findText->Bind(wxEVT_KEY_UP, [](wxKeyEvent& e) {
+        if (g_host.findBar) g_host.findBar->Refresh(false);
+        e.Skip();
+    });
+    g_host.findText->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
+        if (g_host.findBar) g_host.findBar->Refresh(false);
+        e.Skip();
     });
     // 阅读区尺寸变化时跟随重定位浮层。
     g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {

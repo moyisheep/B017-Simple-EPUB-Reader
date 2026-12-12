@@ -442,8 +442,7 @@ std::string compose_homepage_html()
         v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
         v.emptyBlock += "<div class=\"empty-text\">" + v.emptyText + "</div>";
         v.emptyBlock += "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a>";
-        v.emptyBlock += "<div class=\"empty-formats\">EPUB &middot; MOBI &middot; AZW3 &middot; "
-                        "PDF &middot; CBZ &middot; TXT &middot; HTML &middot; MD</div>";
+        // 格式清单已并入页脚，空状态不再重复一行。
         v.emptyBlock += "</div>";
     }
 
@@ -574,7 +573,10 @@ void FindHitList::OnPaint(wxPaintEvent&)
     const int sbW = sbVis ? 16 : 0;
     const int textW = sz.x - sbW;
     const int pad = static_cast<int>(12 * DpiS());
-    dc.SetFont(uikit::Font(10.0));
+    const wxFont fMeta = uikit::Font(10.0);
+    const wxFont fCtx = uikit::Font(10.5);
+    const wxFont fHit = uikit::Font(10.5, true);
+    dc.SetFont(fCtx);
 
     // v2：空态提示——未输入 / 已查无匹配，两类文案区分。
     if (m_hits.empty()) {
@@ -607,24 +609,35 @@ void FindHitList::OnPaint(wxPaintEvent&)
         dc.SetClippingRegion(0, y, textW, rowH);
 
         // 行 1：章名（选中=主文字，否则次要文字）
+        dc.SetFont(fMeta);
         dc.SetTextForeground(sel ? rgba8(t.text_primary) : rgba8(t.text_secondary));
         dc.DrawText(wxString::FromUTF8(h.chapter.c_str()), pad,
                     y + static_cast<int>(2 * DpiS()));
 
-        // 行 2：上下文（命中段 accent 高亮，偏移 ctx_hit_off/len 还原）
+        // 行 2：上下文（命中段加 soft 底色 + 加粗 accent，偏移 ctx_hit_off/len 还原）
         const size_t off = std::min(h.hit_off, h.context.size());
         const size_t len = std::min(h.hit_len, h.context.size() - off);
         const wxString pre = wxString::FromUTF8(h.context.substr(0, off).c_str());
         const wxString hit = wxString::FromUTF8(h.context.substr(off, len).c_str());
         const wxString post = wxString::FromUTF8(h.context.substr(off + len).c_str());
-        const int cy = y + static_cast<int>(19 * DpiS());
+        const int cy = y + static_cast<int>(20 * DpiS());
+        dc.SetFont(fCtx);
         int x = pad;
         dc.SetTextForeground(rgba8(t.text_primary));
         dc.DrawText(pre, x, cy);
         x += dc.GetTextExtent(pre).x;
-        dc.SetTextForeground(rgba8(t.accent));
-        dc.DrawText(hit, x, cy);
-        x += dc.GetTextExtent(hit).x;
+        if (!hit.empty()) {
+            dc.SetFont(fHit);
+            const wxSize he = dc.GetTextExtent(hit);
+            const int hp = static_cast<int>(2 * DpiS());
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(rgba8(t.accent_soft));
+            dc.DrawRectangle(x - hp, cy - hp, he.x + hp * 2, he.y + hp * 2);
+            dc.SetTextForeground(rgba8(t.accent));
+            dc.DrawText(hit, x, cy);
+            x += he.x;
+            dc.SetFont(fCtx);
+        }
         dc.SetTextForeground(rgba8(t.text_primary));
         dc.DrawText(post, x, cy);
 
@@ -1505,9 +1518,10 @@ bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page)
     return panel->core().save_png(path_utf8);
 }
 
-bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page)
+bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page,
+                            const std::string& drop_id)
 {
-    return settings_win::render_page_png(path_utf8, scroll_y, page);
+    return settings_win::render_page_png(path_utf8, scroll_y, page, drop_id);
 }
 
 } // namespace ui_portable

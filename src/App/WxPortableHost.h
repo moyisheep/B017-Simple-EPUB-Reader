@@ -74,6 +74,8 @@ bool on_settings_text_change(const std::string& id, const std::string& text);
 void apply_settings_pending(bool themeChanged);
 // 设置页枚举项循环（主题模式/默认布局/版心模式/背景填充）；返回主题是否已切换。
 bool on_settings_cycle(const std::string& id);
+// 下拉菜单直选：落到指定下标；返回主题是否已切换。
+bool on_settings_cycle_set(const std::string& id, int index);
 // 设置页动作项：数据目录（含可写探测与记录文件迁移）与背景图。
 std::string settings_effective_data_dir();
 bool on_settings_data_dir(const std::string& dir8);

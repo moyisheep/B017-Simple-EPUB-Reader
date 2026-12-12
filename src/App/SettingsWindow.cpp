@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -52,6 +53,85 @@ wxColour OnAccent(const theme::ThemeTokens& t)
     const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g + 0.0722 * t.accent.b) / 255.0;
     return lum > 0.62 ? Col(t.text_primary) : wxColour(255, 255, 255);
 }
+
+// 自绘下拉菜单：设置页内的轻量浮层子窗（不用原生菜单，跨平台观感一致）。
+// 弹出时截获自身区域内的点击；外部点击由 SettingsPanel 关闭。
+class DropMenu : public wxPanel
+{
+public:
+    std::function<void(int)> onPick;
+
+    DropMenu(wxWindow* parent, std::vector<wxString> labels, int current)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+        , labels_(std::move(labels)), cur_(current)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetCursor(wxCursor(wxCURSOR_ARROW));
+        Bind(wxEVT_PAINT, [this](wxPaintEvent&) { Paint(); });
+        Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
+            const int h = Hit(e.GetPosition());
+            if (h != hover_) { hover_ = h; Refresh(false); }
+            e.Skip();
+        });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; Refresh(false); });
+        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& e) {
+            const int h = Hit(e.GetPosition());
+            if (h >= 0 && onPick) onPick(h);
+        });
+    }
+
+    int PadY() const { return S(6); }
+    int RowH() const { return S(34); }
+    int PreferredH() const { return PadY() * 2 + RowH() * static_cast<int>(labels_.size()); }
+
+private:
+    int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
+    int Hit(const wxPoint& p) const
+    {
+        if (p.y < PadY()) return -1;
+        const int r = (p.y - PadY()) / RowH();
+        return r >= 0 && r < static_cast<int>(labels_.size()) ? r : -1;
+    }
+public:
+    // org：绘制原点（窗口自身为 0,0；取证合成到父页面时传面板内坐标）。
+    void PaintTo(wxDC& dc, const wxPoint& org)
+    {
+        const theme::ThemeTokens& t = theme::current();
+        uikit::Canvas cv(dc);
+        const wxSize sz = GetClientSize();
+        // 纸面卡片：圆角 + 1px 边，白底（与设置页同 token，不用大色块）。
+        cv.Round(wxRect(org.x, org.y, sz.x, sz.y), S(9), Col(t.find_popup_bg));
+        cv.RoundStroke(wxRect(org.x, org.y, sz.x, sz.y), S(9), Col(t.border), 1.0);
+        const wxFont f = uikit::Font(11.0);
+        for (std::size_t i = 0; i < labels_.size(); ++i) {
+            const wxRect r(org.x + S(5), org.y + PadY() + static_cast<int>(i) * RowH(),
+                           sz.x - S(10), RowH() - S(2));
+            const bool sel = static_cast<int>(i) == cur_;
+            const bool hot = static_cast<int>(i) == hover_;
+            if (sel) cv.Round(r, S(6), Col(t.accent_soft));
+            else if (hot) cv.Round(r, S(6), Col(t.hover_bg));
+            const wxSize ext = cv.Measure(labels_[i], f);
+            cv.Text(labels_[i], r.x + S(10), r.y + (r.height - ext.y) / 2, f,
+                    Col(sel ? t.text_primary : t.text_secondary));
+            if (sel) {
+                const int cx = r.x + r.width - S(14);
+                const int cy = r.y + r.height / 2;
+                cv.Circle(cx, cy, S(3), Col(t.accent));
+            }
+        }
+    }
+
+    void Paint()
+    {
+        wxAutoBufferedPaintDC dc(this);
+        PaintTo(dc, wxPoint(0, 0));
+    }
+
+private:
+    std::vector<wxString> labels_;
+    int cur_ = 0;
+    int hover_ = -1;
+};
 
 // ---------------------------------------------------------------------------
 // 页面模型：一行 = 一个控件或说明；所有交互走 id。
@@ -91,6 +171,7 @@ public:
         });
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
             e.Skip();
+            CloseDrop();
             LayoutItems();
             Refresh(false);
         });
@@ -108,6 +189,7 @@ public:
     void SetPage(int page)
     {
         EndEdit(false);
+        CloseDrop();
         page_ = std::clamp(page, 0, kPages - 1);
         scroll_ = 0;
         Rebuild();
@@ -116,6 +198,7 @@ public:
 
     void Rebuild()
     {
+        CloseDrop();
         items_.clear();
         navRects_.assign(kPages, wxRect());
         BuildPage();
@@ -123,13 +206,24 @@ public:
         Refresh(false);
     }
 
-    void FlushPending()
+    // 主题重绘推迟到设置窗关闭：主题切换若逐次提交，会引发主窗口整书重排，
+    // 单选项点击因此明显卡顿。设置窗自身已由 theme 订阅即时重绘。
+    void FlushPending(bool closeNow = false)
     {
-        if (!pending_) return;
-        const bool themeChanged = pendingTheme_;
-        pending_ = false;
-        pendingTheme_ = false;
-        ui_portable::apply_settings_pending(themeChanged);
+        if (pending_) {
+            pending_ = false;
+            const bool themeChanged = pendingTheme_;
+            pendingTheme_ = false;
+            if (themeChanged && !closeNow) {
+                deferredTheme_ = true;
+                ui_portable::apply_settings_pending(false);
+            } else {
+                ui_portable::apply_settings_pending(themeChanged);
+            }
+        } else if (closeNow && deferredTheme_) {
+            ui_portable::apply_settings_pending(true);
+        }
+        if (closeNow) deferredTheme_ = false;
     }
 
     // 供取证导出：不交互、不折叠焦点。
@@ -140,9 +234,18 @@ public:
         activeId_.clear();
         hoverIdx_ = hoverOpt_ = hoverAct_ = -1;
         RenderTo(dc);
+        // 下拉子窗不参与父面板绘制；取证时把它合成到同一张位图上。
+        if (drop_ && drop_->IsShown()) drop_->PaintTo(dc, drop_->GetPosition());
     }
 
     wxSize PreferredSize() const { return wxSize(860, 680); }
+
+    // 冒烟取证专用：按 id 展开枚举项下拉（见 render_page_png 的 drop_id）。
+    void OpenDropForTest(const std::string& id)
+    {
+        const int idx = FindItem(id);
+        if (idx >= 0) OpenDrop(idx);
+    }
 
 private:
     // ---------------- 构建页面 ----------------
@@ -474,6 +577,18 @@ private:
                 y = it.rect.GetBottom();
                 break;
             }
+            case Item::Kind::Cycle: {
+                // ctrl 必须在布局期就位：点击/取证先于绘制，DrawItem 再算一次会晚一拍。
+                it.rect = wxRect(innerX, y, innerW, RowH());
+                wxScreenDC mdc;
+                uikit::Canvas cv(mdc);
+                const wxFont f = uikit::Font(10.5);
+                const int cw = cv.Measure(U8(it.value), f).x + S(58);
+                const int ch = S(32);
+                it.ctrl = wxRect(innerX + innerW - cw, y + (RowH() - ch) / 2, cw, ch);
+                y += RowH();
+                break;
+            }
             case Item::Kind::Actions:
                 it.rect = wxRect(innerX, y, innerW, S(54));
                 it.actRects.clear();
@@ -553,13 +668,14 @@ private:
         DrawSidebar(cv, sz, t);
         DrawHeader(cv, sz, t);
 
-        // 内容滚动区
+        // 内容滚动区：扁平排版——区块之间只用留白与 1px 发丝线区隔，
+        // 不再铺整块卡片底色（"不要用大背景"）。
         dc.SetClippingRegion(0, HeaderH(), sz.x, std::max(0, sz.y - HeaderH()));
         for (const wxRect& card : cards_) {
             wxRect r = card; r.y -= scroll_;
             if (r.GetBottom() < HeaderH() || r.y > sz.y) continue;
-            cv.Round(r, S(12), Col(t.status_bg));
-            cv.RoundStroke(r, S(12), Col(t.border), 1.0);
+            cv.Line(r.x, r.GetBottom() + S(6), r.GetRight(), r.GetBottom() + S(6),
+                    Col(t.border), 1.0);
         }
         for (std::size_t i = 0; i < items_.size(); ++i)
             DrawItem(cv, static_cast<int>(i), t, sz);
@@ -816,6 +932,87 @@ private:
         cv.Round(wxRect(x, ty, S(5), thumbH), S(2.5), Col(t.border));
     }
 
+    // ---------------- 下拉菜单 ----------------
+    std::vector<wxString> CycleLabels(const std::string& id) const
+    {
+        std::vector<wxString> out;
+        if (id == "themeMode") {
+            out = { U8(Tr("theme.mode.manual", "手动预设")),
+                    U8(Tr("theme.mode.system", "跟随系统深浅色")),
+                    U8(Tr("theme.mode.custom", "自定义颜色")) };
+        } else if (id == "defaultLayoutMode") {
+            out = { U8(Tr("menu.reading.layout_single", "单页")),
+                    U8(Tr("menu.reading.layout_facing", "双页")),
+                    U8(Tr("menu.reading.layout_book", "分栏")),
+                    U8(Tr("menu.reading.layout_comic", "漫画")) };
+        } else if (id == "widthMode") {
+            out = { U8(Tr("dlg.prefs.width_mode_follow", "跟随窗口")),
+                    U8(Tr("dlg.prefs.width_mode_fixed", "固定宽度")) };
+        } else if (id == "bgMode") {
+            out = { U8(Tr("dlg.prefs.bg_mode_tile", "平铺")),
+                    U8(Tr("dlg.prefs.bg_mode_stretch", "拉伸")),
+                    U8(Tr("dlg.prefs.bg_mode_center", "居中")) };
+        }
+        return out;
+    }
+
+    int CycleCurrentIndex(const std::string& id) const
+    {
+        if (id == "themeMode") return std::clamp(g_cfg.theme_mode, 0, 2);
+        if (id == "defaultLayoutMode") return std::clamp(g_cfg.default_layout_mode, 0, 3);
+        if (id == "widthMode") return g_cfg.width_mode ? 1 : 0;
+        if (id == "bgMode") return std::clamp(g_cfg.bg_image_mode, 0, 2);
+        return 0;
+    }
+
+    void CloseDrop()
+    {
+        if (!drop_) return;
+        DropMenu* d = drop_;
+        drop_ = nullptr;
+        dropId_.clear();
+        d->Hide();
+        d->Destroy();   // 可能由下拉项自身的点击处理触发，只能延迟销毁
+        Refresh(false);
+    }
+
+    void OpenDrop(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(items_.size())) return;
+        const Item& it = items_[static_cast<size_t>(idx)];
+        std::vector<wxString> labels = CycleLabels(it.id);
+        if (labels.empty()) return;
+        CloseDrop();
+
+        wxRect c = it.ctrl;
+        c.y -= scroll_;
+        const wxSize sz = GetClientSize();
+        wxClientDC dc(this);
+        uikit::Canvas cv(dc);
+        const wxFont f = uikit::Font(11.0);
+        int w = std::max(c.width, S(180));
+        for (const wxString& l : labels)
+            w = std::max(w, cv.Measure(l, f).x + S(54));
+        drop_ = new DropMenu(this, std::move(labels), CycleCurrentIndex(it.id));
+        dropId_ = it.id;
+        const int h = drop_->PreferredH();
+        const int x = std::clamp(c.x + c.width - w, SidebarW() + S(4),
+                                 std::max(SidebarW() + S(4), sz.x - w - S(10)));
+        int y = c.y + c.height + S(4);
+        if (y + h > sz.y - S(8))
+            y = std::max(HeaderH() + S(4), c.y - h - S(4));  // 底部空间不足时向上翻
+        drop_->SetSize(x, y, w, h);
+        drop_->onPick = [this, id = it.id](int pick) {
+            const bool themeChanged = ui_portable::on_settings_cycle_set(id, pick);
+            ScheduleApply(themeChanged);
+            Rebuild();   // 内含 CloseDrop
+            SetFocus();
+        };
+        drop_->Show();
+        drop_->Raise();
+        drop_->Refresh(false);
+    }
+
     // ---------------- 输入 ----------------
     void SetHover(int idx, int opt, int act = -1)
     {
@@ -854,6 +1051,9 @@ private:
     void OnLeftUp(wxMouseEvent& e)
     {
         const wxPoint p = e.GetPosition();
+        // 点面板任意处先收起下拉；再点同一项视为切换收起（不重开）。
+        const std::string openId = dropId_;
+        if (drop_) CloseDrop();
 
         for (int i = 0; i < kPages; ++i) {
             if (navRects_[static_cast<size_t>(i)].Contains(p)) {
@@ -898,9 +1098,8 @@ private:
             return;
         }
         if (it.kind == Item::Kind::Cycle && it.enabled) {
-            const bool themeChanged = ui_portable::on_settings_cycle(it.id);
-            ScheduleApply(themeChanged);
-            Rebuild();
+            // 弹出选项列表直选，替代盲目"点一下切下一个"。
+            if (openId != it.id) OpenDrop(idx);
             SetFocus();
             return;
         }
@@ -924,6 +1123,7 @@ private:
 
     void OnWheel(wxMouseEvent& e)
     {
+        CloseDrop();
         if (MaxScroll() <= 0) return;
         const int delta = e.GetWheelRotation();
         const int unit = std::max(1, e.GetWheelDelta());
@@ -939,7 +1139,10 @@ private:
     void OnKey(wxKeyEvent& e)
     {
         switch (e.GetKeyCode()) {
-        case WXK_ESCAPE: CloseWindow(); return;
+        case WXK_ESCAPE:
+            if (drop_) CloseDrop();
+            else CloseWindow();
+            return;
         case WXK_PAGEUP: scroll_ = std::clamp(scroll_ - ViewH(), 0, MaxScroll()); Refresh(false); return;
         case WXK_PAGEDOWN: scroll_ = std::clamp(scroll_ + ViewH(), 0, MaxScroll()); Refresh(false); return;
         default: e.Skip();
@@ -1180,7 +1383,11 @@ private:
 
     bool pending_ = false;
     bool pendingTheme_ = false;
+    bool deferredTheme_ = false;   // 主题提交推迟到设置窗关闭
     wxTimer* timer_ = nullptr;
+
+    DropMenu* drop_ = nullptr;
+    std::string dropId_;
 };
 
 wxFrame*   g_win   = nullptr;
@@ -1196,7 +1403,7 @@ void do_close()
 {
     if (!g_win) return;
     unsubscribe_theme();
-    if (g_panel) g_panel->FlushPending();
+    if (g_panel) g_panel->FlushPending(true);
     wxFrame* w = g_win;
     g_win = nullptr;
     g_panel = nullptr;
@@ -1228,7 +1435,7 @@ void open(int page)
     });
     g_win->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
         unsubscribe_theme();
-        if (g_panel) g_panel->FlushPending();
+        if (g_panel) g_panel->FlushPending(true);
         g_panel = nullptr;
         g_win = nullptr;
         e.Skip();
@@ -1242,7 +1449,8 @@ void close() { do_close(); }
 
 bool is_open() { return g_win != nullptr; }
 
-bool render_page_png(const std::string& path_utf8, int scroll_y, int page)
+bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
+                     const std::string& drop_id)
 {
     const wxSize sz(880, 700);
     wxFrame frame(nullptr, wxID_ANY, wxT("dump"), wxDefaultPosition, sz);
@@ -1250,8 +1458,10 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page)
     SettingsPanel panel(&frame, page);
     panel.SetSize(sz);
     panel.Rebuild();
+
     // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字会被透明通道吞掉。
     wxBitmap bmp(sz.x, sz.y, 24);
+    if (!drop_id.empty()) panel.OpenDropForTest(drop_id);
     {
         wxMemoryDC mdc(bmp);
         panel.RenderForDump(mdc, scroll_y);

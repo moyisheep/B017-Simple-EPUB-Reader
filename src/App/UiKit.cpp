@@ -5,6 +5,7 @@
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
 #include <wx/dcprint.h>
+#include <wx/settings.h>
 
 #include <algorithm>
 
@@ -25,9 +26,13 @@ wxColour Mix(const ColorRGBA8& a, const ColorRGBA8& b, int pctB)
 
 wxFont Font(double pt, bool bold)
 {
-    wxFontInfo info(pt);
-    if (bold) info.Bold();
-    return wxFont(info);
+    // 以平台系统 UI 字体（Segoe UI / .AppleSystemUIFont / 桌面默认）为底，
+    // 只调整字号字重：不写死族名，各平台都拿到本机最合适的界面字形。
+    wxFont f = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+    f.SetFractionalPointSize(pt);
+    if (bold) f.MakeBold();
+    else if (f.GetWeight() != wxFONTWEIGHT_NORMAL) f.SetWeight(wxFONTWEIGHT_NORMAL);
+    return f;
 }
 
 wxString U8(const std::string& s)

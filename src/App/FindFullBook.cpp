@@ -311,8 +311,8 @@ void position_find_float()
     if (!g_host.findBar || !g_host.canvasWrap) return;
     const wxSize wrap = g_host.canvasWrap->GetClientSize();
     const int margin = 12;
-    // A4-8：窄窗下浮层宽度随可用宽度收缩（下限 180），不再按固定 320 外溢被裁切。
-    const int w = std::min(320, std::max(180, wrap.x - 2 * margin));
+    // A4-8：窄窗下浮层宽度随可用宽度收缩（下限 200），不再按固定宽度外溢被裁切。
+    const int w = std::min(384, std::max(200, wrap.x - 2 * margin));
     // DoGetBestSize 依当前状态（进度行/命中列表）变化，wx 会缓存旧值；
     // 不失效缓存时“查询后出现列表”不会把浮层撑高，列表被裁掉。
     g_host.findBar->InvalidateBestSize();
