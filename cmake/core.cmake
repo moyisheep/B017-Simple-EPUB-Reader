@@ -28,6 +28,7 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/HtmlBook.cpp
     src/Book/MarkdownBook.cpp
     src/Book/MobiBook.cpp
+    src/Book/MobiImage.cpp
     src/Book/TxtBook.cpp
 )
 

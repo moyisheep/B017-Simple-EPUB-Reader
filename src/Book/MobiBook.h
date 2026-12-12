@@ -837,6 +837,10 @@ namespace mobi {
         std::string getPublisher() { return getExthRecord(EXTH_PUBLISHER); }
         std::string getISBN() { return getExthRecord(EXTH_ISBN); }
 
+        // 内部工具（MobiImage.cpp 实现）：CSS 形态判定 / 记录边界 CSS 残留清理
+        static bool looksLikeCssRules(const std::string& s);
+        static void stripLeadingCssResidue(std::string& html);
+
     private:
         bool readFile(const std::string& path);
         std::string normalizePath(const std::string& path);
