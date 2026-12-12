@@ -44,6 +44,8 @@ set_property(CACHE SIMPLEADER_BACKEND PROPERTY STRINGS auto software skia)
 
 include(cmake/deps.cmake)
 include(cmake/core.cmake)
+include(cmake/render.cmake)
+include(cmake/appcore.cmake)
 include(cmake/app_wx.cmake)
 include(cmake/tests.cmake)
 include(cmake/deploy.cmake)

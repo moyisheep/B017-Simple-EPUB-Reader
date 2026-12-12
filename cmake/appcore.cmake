@@ -1,0 +1,65 @@
+# appcore 静态库 —— 不依赖 wx / HostInternal.h 的应用层模块。
+# 改 HostContract/Panels 等宿主代码时不重编这些文件。
+
+set(APPCORE_SOURCES
+    # src/Core/ —— 搜索/主题/i18n/选区/面包屑
+    src/Core/Theme.cpp
+    src/Core/CustomTheme.cpp
+    src/Core/SystemAppearance.cpp
+    src/Core/Lang.cpp
+    src/Core/FullBookSearch.cpp
+    src/Core/SelectionModel.cpp
+    src/Core/Breadcrumbs.cpp
+    src/Core/LocaleFallback.cpp
+    src/Core/ToolsText.cpp
+    # src/App/ —— 设置/缓存/模板/命令/工具（无 wx/Host 依赖）
+    src/App/AppSettings.cpp
+    src/App/AppTheme.cpp
+    src/App/ThemeManager.cpp
+    src/App/AboutPage.cpp
+    src/App/HomepageTemplate.cpp
+    src/App/HtmlPanel.cpp
+    src/App/MathElement.cpp
+    src/App/UiCss.cpp
+    src/App/UiPages.cpp
+    src/App/ShortcutHelp.cpp
+    src/App/Commands.cpp
+    src/App/PaletteCatalog.cpp
+    src/App/HostImageUtil.cpp
+    src/App/JobQueue.cpp
+    src/App/UiStateStore.cpp
+    src/App/MruStore.cpp
+    src/App/Timer.cpp
+    src/App/ChapterTextCache.cpp
+    src/App/TocModel.cpp
+    src/App/TocListView.cpp
+)
+
+add_library(appcore STATIC ${APPCORE_SOURCES})
+
+target_include_directories(appcore
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+        ${SR_TOMLPP_INCLUDE_DIR}
+        ${STB_INCLUDE_DIR}
+)
+
+target_link_libraries(appcore
+    PUBLIC
+        core
+        platform
+        render
+)
+
+target_compile_features(appcore PUBLIC cxx_std_17)
+
+if(MSVC)
+    target_compile_options(appcore PRIVATE /wd4251 /wd4201 /wd4244 /wd4267)
+endif()

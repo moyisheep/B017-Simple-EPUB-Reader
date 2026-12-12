@@ -29,37 +29,14 @@ if(SIMPLEADER_BUILD_WX)
     # 2026-12-01：原杂烩源码按域拆分到 src/ 下 search/stats/i18n/theme/home/util/math。
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
-        src/Core/Theme.cpp
-        src/Core/CustomTheme.cpp
-        src/Core/SystemAppearance.cpp
-        src/App/AppSettings.cpp
-        src/App/AppTheme.cpp
         src/App/SettingsWindow.cpp
-        src/App/ThemeManager.cpp
+        src/App/HtmlPanelWx.cpp
         src/Book/StatsCsv.cpp
         src/Book/StatsMarkdown.cpp
         src/Book/ChapterStats.cpp
-        src/App/ShortcutHelp.cpp
-        src/App/MruStore.cpp
-        src/App/Timer.cpp
-        src/Core/Lang.cpp
-        src/App/Commands.cpp
-        src/App/HomepageTemplate.cpp
-        src/App/HtmlPanel.cpp
-        src/App/HtmlPanelWx.cpp
+        src/App/FootnotePopup.cpp
         src/App/UiScrollBar.cpp
         src/App/UiMenuBar.cpp
-        src/App/FootnotePopup.cpp
-        src/App/AboutPage.cpp
-        src/App/UiCss.cpp
-        src/App/UiPages.cpp
-        src/Core/FullBookSearch.cpp
-        src/Core/SelectionModel.cpp
-        src/App/PaletteCatalog.cpp
-        src/Core/Breadcrumbs.cpp
-        src/Core/LocaleFallback.cpp
-        src/Engine/MathLayout.cpp
-        src/App/MathElement.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -84,35 +61,20 @@ if(SIMPLEADER_BUILD_WX)
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
         src/App/HostContract_Reading.cpp
-        src/App/JobQueue.cpp
-        src/App/UiStateStore.cpp
+        src/App/HostSettings.cpp
         src/App/BookCache.cpp
-        src/App/ChapterTextCache.cpp
         src/App/OpenController.cpp
         src/App/PrelayoutController.cpp
-        src/App/TocModel.cpp
-        src/App/TocListView.cpp
         src/App/TocPanel.cpp
         src/App/TabsController.cpp
         src/App/TestHooks.cpp
-        src/App/HostImageUtil.cpp
         ${APP_WX_COMMON_SOURCES}
-        src/Core/ToolsText.cpp
-        src/Render/HeadlessRenderer.cpp
-    )
-    # SoftwareBackend 退役后渲染源集固定为 Skia（Windows/Linux 同源，无回退分支）。
-    set(APP_WX_PORTABLE_RENDER
-        src/Render/SkiaBackend.cpp
-        src/Render/SkiaMetrics.cpp
-        src/Render/ReadingLayout.cpp
-        src/Engine/MathRasterSkia.cpp
     )
 
     if(WIN32)
         # ---- 中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
-            ${APP_WX_PORTABLE_RENDER}
         )
 
         add_executable(app_wx WIN32 ${APP_WX_SOURCES})
@@ -143,7 +105,6 @@ if(SIMPLEADER_BUILD_WX)
             src/App/BookCache.h
             src/App/HostImageUtil.h
             src/App/WxPortableHost.h)
-        source_group("render" FILES ${APP_WX_PORTABLE_RENDER})
 
         target_include_directories(app_wx
             PRIVATE
@@ -173,6 +134,8 @@ if(SIMPLEADER_BUILD_WX)
             PRIVATE
                 core
                 recorder
+                render
+                appcore
                 ${SR_WX_LIBS}
                 unofficial::skia::skia
         )
@@ -240,7 +203,6 @@ if(SIMPLEADER_BUILD_WX)
         # SoftwareBackend 退役后 Linux 与 Windows 统一走 SkiaBackend+SkiaMetrics。
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
-            ${APP_WX_PORTABLE_RENDER}
         )
 
         add_executable(app_wx ${APP_WX_SOURCES})
@@ -276,6 +238,8 @@ if(SIMPLEADER_BUILD_WX)
             PRIVATE
                 core
                 ${SR_RECORDER_TARGET}
+                render
+                appcore
                 platform
                 ${SR_WX_LIBS}
                 ${CMAKE_DL_LIBS}

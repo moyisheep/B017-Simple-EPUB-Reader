@@ -1,0 +1,364 @@
+// HostSettings.cpp —— 从 HostContract.cpp 拆出的设置/主题/状态栏管理。
+// 改设置页逻辑时只重编本文件，不重编 HostContract 的渲染/滚动/开书管线。
+#include "HostInternal.h"
+
+#include <wx/app.h>
+#include <wx/utils.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "AppTheme.h"
+#include "ThemeManager.h"
+#include "Commands.h"
+#include "../Core/Lang.h"
+#include "../Core/Theme.h"
+#include "../Core/CustomTheme.h"
+#include "../Core/SystemAppearance.h"
+
+namespace ui_portable {
+
+// ---- 布局/刷新 ----
+
+void layout_host() {
+    apply_toc_visibility();
+    if (g_host.tabs && g_host.tabs->GetParent())
+        g_host.tabs->GetParent()->Layout();
+    if (g_host.splitter) g_host.splitter->Layout();
+    render_current_chapter();
+}
+
+void refresh_view() {
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+}
+
+// ---- 状态栏 ----
+
+static const char* const kStatusV2Keys[] = {
+    "page", "current", "progress", "time", "font_size", "line_height", "doc_width",
+    "zoom", "encoding" };
+
+bool statusbar_any_field_visible()
+{
+    for (const char* k : kStatusV2Keys)
+        if (g_cfg.status_item_visible(k)) return true;
+    return false;
+}
+
+void apply_status_theme()
+{
+    if (!g_host.statusRow) return;
+    g_host.statusRow->ApplyTheme();
+}
+
+void apply_status_visibility()
+{
+    if (!g_host.statusRow) return;
+    const bool show = g_cfg.displayStatusBar && statusbar_any_field_visible();
+    g_host.statusRow->Show(show);
+    if (auto* par = g_host.statusRow->GetParent()) par->Layout();
+}
+
+// ---- 主题 ----
+
+void apply_panel_theme() {
+    const theme::ThemeTokens& tk = theme::current();
+    if (g_host.toc) g_host.toc->ApplyTheme();
+    if (g_host.canvasWrap) {
+        g_host.canvasWrap->SetBackgroundColour(rgba8(tk.window_bg));
+        g_host.canvasWrap->Refresh(false);
+    }
+}
+
+void apply_theme_and_relayout() {
+    obs::crumb("theme", "id=" + std::to_string(g_cfg.theme_id));
+    theme_mgr::notify();
+    invalidate_base_frame();
+    unit_raster_invalidate();
+    g_host.bands[0].valid = false;
+    g_host.bands[1].valid = false;
+    prelayout_clear_unadopted();
+    render_current_chapter();
+}
+
+void commit_theme_change()
+{
+    if (g_host.themeChanged) g_host.themeChanged();
+    apply_theme_and_relayout();
+}
+
+// ---- 设置页控件变更 ----
+
+bool on_settings_control_change(const std::string& id, bool on)
+{
+    bool themeChanged = false;
+
+    if (id == "theme_light" || id == "theme_sepia" || id == "theme_dark" ||
+        id == "theme_green" || id == "theme_contrast") {
+        if (!on) return false;
+        int preset = theme::LIGHT;
+        if (id == "theme_sepia") preset = theme::SEPIA;
+        else if (id == "theme_dark") preset = theme::DARK;
+        else if (id == "theme_green") preset = theme::GREEN;
+        else if (id == "theme_contrast") preset = theme::CONTRAST;
+        g_cfg.theme_mode = 0;
+        app_theme::apply_preset(preset);
+        themeChanged = true;
+    } else if (id == "lang_auto" || id == "lang_zh" || id == "lang_en") {
+        if (!on) return false;
+        g_cfg.ui_lang = (id == "lang_zh") ? 1 : (id == "lang_en") ? 2 : 0;
+        lang::set_preferred(g_cfg.ui_lang == 1 ? lang::kZhCN
+                            : (g_cfg.ui_lang == 2 ? lang::kEnUS : ""));
+        lang::reload();
+    } else if (id == "displayTOC") {
+        g_cfg.displayTOC = on;
+        apply_toc_visibility();
+    } else if (id == "displayStatusBar") {
+        g_cfg.displayStatusBar = on;
+        apply_status_visibility();
+    } else if (id == "displayMenuBar") {
+        g_cfg.displayMenuBar = on;
+        apply_menu_visibility(on);
+    } else if (id == "enableScrollAnimation") {
+        g_cfg.enableScrollAnimation = on;
+    } else if (id == "enableHoverPreview") {
+        g_cfg.enableHoverPreview = on;
+    } else if (id == "text_align_justify") {
+        g_cfg.text_align_justify = on;
+    } else if (id == "enableTabs") {
+        tabs_set_mode_impl(on);
+    } else if (id == "rememberLastFile") {
+        g_cfg.remember_last_file = on;
+    } else if (id == "restoreTabs") {
+        g_cfg.restore_last_tabs = on;
+    } else if (id == "defaultContinuous") {
+        g_cfg.default_continuous = on;
+    } else if (id == "enableEPUBFonts") {
+        g_cfg.enableEPUBFonts = on;
+    } else if (id == "bodyFontOverride") {
+        g_cfg.body_font_override = on;
+    } else if (id == "bodyFontFamilyOverride") {
+        g_cfg.body_font_family_override = on;
+    } else if (id == "displayScrollBar") {
+        g_cfg.displayScrollBar = on;
+        if (g_host.vscroll) {
+            g_host.vscroll->Show(on);
+            if (auto* par = g_host.vscroll->GetParent()) par->Layout();
+        }
+    } else if (id == "tooltipCtrlHover") {
+        g_cfg.tooltipCtrlHover = on;
+    } else if (id == "enableCSS") {
+        g_cfg.enableCSS = on;
+    } else if (id == "enableGlobalCSS") {
+        g_cfg.enableGlobalCSS = on;
+    } else if (id == "enableJS") {
+        g_cfg.enableJS = on;
+    } else if (id.rfind("status_item_", 0) == 0) {
+        g_cfg.statusbar_items[id.substr(12)] = on ? 1 : 0;
+        apply_status_visibility();
+    } else {
+        return false;
+    }
+
+    g_cfg.save_global();
+    return themeChanged;
+}
+
+void apply_settings_pending(bool themeChanged)
+{
+    if (themeChanged) commit_theme_change();
+    else render_current_chapter();
+}
+
+// ---- 快捷键手势 ----
+
+static bool apply_key_gesture(const std::string& act, const std::string& text)
+{
+    const accel::Def* self = nullptr;
+    for (std::size_t i = 0; i < accel::count(); ++i)
+        if (act == accel::table()[i].key) { self = &accel::table()[i]; break; }
+    if (!self) return false;
+
+    std::vector<cmds::KeyGesture> mine;
+    if (!text.empty() && !cmds::parse_gestures(text, mine)) return false;
+
+    if (!text.empty()) {
+        auto sigOf = [](const cmds::KeyGesture& g) {
+            std::string s;
+            s += g.ctrl ? 'C' : '-';
+            s += g.shift ? 'S' : '-';
+            s += g.alt ? 'A' : '-';
+            s += ':' + std::to_string(g.key);
+            return s;
+        };
+        std::set<std::string> sigs;
+        for (const auto& g : mine) sigs.insert(sigOf(g));
+        for (std::size_t i = 0; i < accel::count(); ++i) {
+            const auto& d = accel::table()[i];
+            if (act == d.key) continue;
+            const auto it = g_cfg.keys.find(d.key);
+            const std::string raw = (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
+            if (raw.empty()) continue;
+            std::vector<cmds::KeyGesture> other;
+            if (!cmds::parse_gestures(raw, other)) continue;
+            for (const auto& g : other) {
+                if (sigs.count(sigOf(g))) {
+                    set_status_text(std::string(lang::tr("dlg.prefs.keys_conflict")) + " " +
+                                    lang::tr(d.labelKey));
+                    return false;
+                }
+            }
+        }
+    }
+    if (text == self->def) g_cfg.keys.erase(act);
+    else g_cfg.keys[act] = text;
+    g_cfg.save_global();
+    return true;
+}
+
+// ---- 设置页文本项变更 ----
+
+bool on_settings_text_change(const std::string& id, const std::string& text)
+{
+    char* end = nullptr;
+    if (id == "font_size") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 8 || v > 72) return false;
+        if (static_cast<int>(v) == g_cfg.font_size) return false;
+        g_cfg.font_size = static_cast<int>(v);
+    } else if (id == "line_height") {
+        const float v = std::strtof(text.c_str(), &end);
+        if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return false;
+        if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return false;
+        g_cfg.line_height = v;
+    } else if (id == "document_width") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 300 || v > 2000) return false;
+        if (static_cast<int>(v) == g_cfg.document_width) return false;
+        g_cfg.document_width = static_cast<int>(v);
+    } else if (id == "first_line_indent") {
+        const float v = std::strtof(text.c_str(), &end);
+        if (end == text.c_str() || !(v >= 0.0f && v <= 4.0f)) return false;
+        if (v > g_cfg.first_line_indent_em - 0.001f && v < g_cfg.first_line_indent_em + 0.001f) return false;
+        g_cfg.first_line_indent_em = v;
+    } else if (id == "paragraph_spacing") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 0 || v > 40) return false;
+        if (static_cast<int>(v) == g_cfg.paragraph_spacing_px) return false;
+        g_cfg.paragraph_spacing_px = static_cast<int>(v);
+    } else if (id == "mru_max") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 1 || v > 30) return false;
+        if (static_cast<int>(v) == g_cfg.mru_max) return false;
+        g_cfg.mru_max = static_cast<int>(v);
+        if (g_cfg.mru.size() > static_cast<size_t>(g_cfg.mru_max))
+            g_cfg.mru.resize(static_cast<size_t>(g_cfg.mru_max));
+    } else if (id == "autoscroll_px") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 0 || v > 3000) return false;
+        if (static_cast<int>(v) == g_cfg.autoscroll_px) return false;
+        g_cfg.autoscroll_px = static_cast<int>(v);
+        autoscroll_sync();
+    } else if (id == "bg_dim") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 0 || v > 100) return false;
+        const float f = static_cast<float>(v) / 100.0f;
+        if (f > g_cfg.bg_image_dim - 0.001f && f < g_cfg.bg_image_dim + 0.001f) return false;
+        g_cfg.bg_image_dim = f;
+    } else if (id == "tooltip_delay") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 0 || v > 2000) return false;
+        if (static_cast<int>(v) == g_cfg.tooltip_delay_ms) return false;
+        g_cfg.tooltip_delay_ms = static_cast<int>(v);
+    } else if (id == "tooltip_width") {
+        const long v = std::strtol(text.c_str(), &end, 10);
+        if (end == text.c_str() || v < 200 || v > 900) return false;
+        if (static_cast<int>(v) == g_cfg.tooltip_width) return false;
+        g_cfg.tooltip_width = static_cast<int>(v);
+    } else if (id.rfind("key_", 0) == 0) {
+        apply_key_gesture(id.substr(4), text);
+        return false;
+    } else {
+        return false;
+    }
+    g_cfg.save_global();
+    return true;
+}
+
+// ---- 设置页枚举循环 ----
+
+bool on_settings_cycle(const std::string& id)
+{
+    bool themeChanged = false;
+    if (id == "themeMode") {
+        g_cfg.theme_mode = (std::clamp(g_cfg.theme_mode, 0, 2) + 1) % 3;
+        themeChanged = true;
+        if (g_cfg.theme_mode == 2) {
+            theme::ThemeTokens custom;
+            if (custom_theme::build_from_settings(g_cfg, custom))
+                app_theme::apply_custom(custom);
+            else
+                set_status_text(std::string(lang::tr_or("theme.custom.missing_colors",
+                    "自定义主题颜色未设置：保持当前主题")));
+        } else if (g_cfg.theme_mode == 1) {
+            app_theme::apply_preset(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
+        } else {
+            app_theme::apply_preset(std::clamp(g_cfg.theme_id, 0, 4));
+        }
+    } else if (id == "defaultLayoutMode") {
+        g_cfg.default_layout_mode = (std::clamp(g_cfg.default_layout_mode, 0, 3) + 1) % 4;
+    } else if (id == "widthMode") {
+        g_cfg.width_mode = g_cfg.width_mode ? 0 : 1;
+    } else if (id == "bgMode") {
+        g_cfg.bg_image_mode = (std::clamp(g_cfg.bg_image_mode, 0, 2) + 1) % 3;
+    } else {
+        return false;
+    }
+    g_cfg.save_global();
+    return themeChanged;
+}
+
+// ---- 数据目录 / 背景 / 快捷键重置 ----
+
+bool on_settings_data_dir(const std::string& dir8)
+{
+    const std::string prevDir = g_cfg.data_dir;
+    const std::string prevEffective = resolve_data_dir();
+    bool fellBack = false;
+    g_cfg.data_dir = dir8;
+    const std::string newEffective = resolve_data_dir(&fellBack);
+    if (fellBack) {
+        g_cfg.data_dir = prevDir;
+        set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
+        return false;
+    }
+    copy_record_files(prevEffective, newEffective);
+    g_cfg.save_global();
+    return true;
+}
+
+void on_settings_bg_image(const std::string& path8)
+{
+    g_cfg.bg_image_path = path8;
+    g_cfg.save_global();
+}
+
+void on_settings_reset_keys()
+{
+    g_cfg.keys.clear();
+    g_cfg.save_global();
+}
+
+void open_data_dir()
+{
+    const std::string dir = resolve_data_dir();
+    if (dir.empty()) return;
+    std::string url = "file:///" + dir;
+    for (char& ch : url) if (ch == '\\') ch = '/';
+    wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
+}
+
+} // namespace ui_portable
