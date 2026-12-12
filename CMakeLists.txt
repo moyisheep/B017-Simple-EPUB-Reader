@@ -43,6 +43,7 @@ set(SIMPLEADER_BACKEND "auto" CACHE STRING "渲染后端: auto | software | skia
 set_property(CACHE SIMPLEADER_BACKEND PROPERTY STRINGS auto software skia)
 
 include(cmake/deps.cmake)
+include(cmake/htmlcore.cmake)
 include(cmake/core.cmake)
 include(cmake/render.cmake)
 include(cmake/appcore.cmake)

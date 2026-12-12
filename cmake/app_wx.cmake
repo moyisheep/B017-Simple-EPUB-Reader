@@ -270,7 +270,7 @@ if(SIMPLEADER_BUILD_WX)
     endif()
 
     if(SIMPLEADER_JS_ENABLED)
-        target_link_libraries(app_wx PRIVATE sr_js)
+        target_link_libraries(app_wx PRIVATE jsengine)
         target_compile_definitions(app_wx PRIVATE SIMPLEADER_HAS_JS=1)
     endif()
 endif()

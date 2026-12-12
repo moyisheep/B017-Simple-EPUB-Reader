@@ -78,7 +78,7 @@ if(SIMPLEADER_JS_ENABLED)
     )
     target_compile_definitions(test_js_browser PRIVATE
         SR_RENDER_BACKEND_SKIA=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
-    target_link_libraries(test_js_browser PRIVATE sr_js core unofficial::skia::skia platform)
+    target_link_libraries(test_js_browser PRIVATE jsengine core unofficial::skia::skia platform)
     target_compile_features(test_js_browser PRIVATE cxx_std_17)
     add_test(NAME js_browser COMMAND test_js_browser ${SR_TESTDATA_DIR})
 endif()
@@ -102,7 +102,7 @@ if(SIMPLEADER_JS_ENABLED)
         ${STB_INCLUDE_DIR}
     )
     target_compile_definitions(epub_audit PRIVATE SR_RENDER_BACKEND_SKIA=1)
-    target_link_libraries(epub_audit PRIVATE sr_js core unofficial::skia::skia platform lunasvg::lunasvg)
+    target_link_libraries(epub_audit PRIVATE jsengine core unofficial::skia::skia platform lunasvg::lunasvg)
     target_compile_features(epub_audit PRIVATE cxx_std_17)
 endif()
 
