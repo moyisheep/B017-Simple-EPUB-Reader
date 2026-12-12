@@ -4,6 +4,7 @@
 #include "FootnotePopup.h"
 #include "AppTheme.h"
 #include "SettingsWindow.h"
+#include "UiMenuBar.h"
 #include "../Engine/FootnoteNotes.h"
 
 #include <chrono>
@@ -16,6 +17,10 @@
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
 #include <wx/image.h>
+
+// UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
+// wxTopLevelWindows，测试钩子无法枚举，只能直取）。
+wxWindow* uimenu_test_popup(bool deepest);
 
 namespace ui_portable {
 
@@ -837,6 +842,60 @@ static void poll_test_hooks_body()
                 std::ofstream cf(dir + "sr_test_crumbs.txt");
                 for (const auto& l : ring) cf << l << '\n';
             }
+        }
+    }
+    {
+        // 状态栏右键菜单回归钩子：合成右键 → 按给定 DIP y 点击菜单行（行几何：
+        // 上边距 3、行高 28、分隔 9），随后 Yield 让弹层/菜单真正析构。
+        // 输入：rootY childY（-1 = 不点），如「54 -1」= 隐藏状态栏、「17 17」= 不显示页码。
+        if (std::filesystem::exists(dir + "sr_test_statusmenu.txt")) {
+            int rootY = 17, childY = -1;
+            {
+                std::ifstream f(dir + "sr_test_statusmenu.txt");
+                if (f) f >> rootY >> childY;
+            }
+            std::filesystem::remove(dir + "sr_test_statusmenu.txt", hookEc);
+            auto click_at = [](wxWindow* w, int yDip) {
+                wxMouseEvent ev(wxEVT_LEFT_DOWN);
+                ev.SetPosition(wxPoint(w->FromDIP(10), w->FromDIP(yDip)));
+                w->GetEventHandler()->ProcessEvent(ev);
+            };
+            std::ofstream rf(dir + "sr_test_statusmenu_result.txt", std::ios::trunc);
+            rf << "before=" << (g_cfg.status_item_visible("page") ? 1 : 0)
+               << " barShown=" << (g_host.statusRow && g_host.statusRow->IsShown() ? 1 : 0)
+               << "\n";
+            rf.flush();
+            if (g_host.statusRow) {
+                wxContextMenuEvent ce(wxEVT_CONTEXT_MENU, g_host.statusRow->GetId(),
+                                      wxGetMousePosition());
+                const bool handled = g_host.statusRow->GetEventHandler()->ProcessEvent(ce);
+                wxWindow* root = uimenu_test_popup(false);
+                rf << "ctxProcessed=" << (handled ? 1 : 0) << " root=" << (root ? 1 : 0)
+                   << "\n";
+                rf.flush();
+                if (root && rootY >= 0) {
+                    click_at(root, rootY);   // 子菜单行会展开「字段」层
+                    wxWindow* child = uimenu_test_popup(true);
+                    rf << "child=" << (child && child != root ? 1 : 0) << "\n";
+                    rf.flush();
+                    if (child && child != root && childY >= 0) {
+                        click_at(child, childY);   // 点击子菜单项
+                        rf << "afterClick=ok\n";
+                        rf.flush();
+                    }
+                }
+                wxTheApp->Yield(true);
+                rf << "afterYield=ok\n";
+                rf.flush();
+                if (uimenu_test_popup(false)) {   // 未点到关闭项时收尾，避免残留弹层
+                    uimenu::close_all();
+                    wxTheApp->Yield(true);
+                }
+            }
+            rf << "after=" << (g_cfg.status_item_visible("page") ? 1 : 0)
+               << " barShown=" << (g_host.statusRow && g_host.statusRow->IsShown() ? 1 : 0)
+               << "\n";
+            rf << "done=1\n";
         }
     }
     {

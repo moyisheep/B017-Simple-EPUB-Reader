@@ -328,17 +328,25 @@ private:
         if (r.submenu) { OpenSubmenu(idx); return; }
 
         wxMenuItem* item = r.item;
-        wxMenu* menu = m_menu;
         wxWindow* anchor = m_anchor;
-        // 先取 id：CloseChain 会销毁自有 menu（右键菜单 takeOwnership=true），
-        // 之后 item 即悬垂——旧代码此时再取 id 得到 wxID_NONE，动作永不派发。
+        // 先取 id：收链会同步释放弹层窗口（wxWindowBase::Destroy 立即 delete），
+        // 之后 item 即悬垂。
         const int id = item->GetId();
-        // 分发期间菜单必须存活：暂时解除自持，收链后手动释放，
-        // 避免处理器打开模态对话框时 idle 销毁弹层把 menu 一并删掉。
-        const bool ownMenu = m_ownsMenu;
-        m_ownsMenu = false;
+        // 收链会连带删除弹层自持的 wxMenu 及其子菜单。分发前把删除责任从弹层
+        // 手里接管：否则子菜单项的 wxEVT_MENU 会派发到已释放的 menu 上（崩溃）。
+        // 根弹层（takeOwnership=true）自持根菜单，子菜单归根菜单所有。
+        UiMenuPopup* chainRoot = g_root;
+        wxMenu* menu = m_menu;
+        wxMenu* ownedToRelease = nullptr;
+        if (m_ownsMenu) {
+            ownedToRelease = menu;
+            m_ownsMenu = false;
+        } else if (chainRoot && chainRoot != this && chainRoot->m_ownsMenu) {
+            ownedToRelease = chainRoot->m_menu;
+            chainRoot->m_ownsMenu = false;
+        }
         // 激活后整条弹层链收起（原生菜单语义）；子菜单项也关掉其根层。
-        if (g_root && g_root != this) g_root->CloseChain();
+        if (chainRoot && chainRoot != this) chainRoot->CloseChain();
         else CloseChain();
         if (id != wxID_NONE) {
             // 1) 右键菜单在 menu 对象上绑定处理器（menu.Bind 原样复用）；
@@ -352,7 +360,8 @@ private:
                     top->GetEventHandler()->ProcessEventLocally(ev);
             }
         }
-        if (ownMenu) delete menu;
+        // 处理器已返回，弹层链也已释放；此刻再删菜单（含其子菜单）。
+        delete ownedToRelease;
     }
 
     void NotifyClosed()
@@ -664,6 +673,17 @@ void close_all()
 }
 
 } // namespace uimenu
+
+// 测试钩子：当前弹层链的根/最深层窗口（无则 nullptr）。MSW 上 wxPopupWindow
+// 是桌面子窗、不进 wxTopLevelWindows，TestHooks 无法枚举，故由此处直取。
+wxWindow* uimenu_test_popup(bool deepest)
+{
+    UiMenuPopup* p = UiMenuPopup::root_popup();
+    if (!p) return nullptr;
+    if (deepest)
+        while (p->child_popup()) p = p->child_popup();
+    return p;
+}
 
 // ---------------------------------------------------------------------------
 // 顶栏
