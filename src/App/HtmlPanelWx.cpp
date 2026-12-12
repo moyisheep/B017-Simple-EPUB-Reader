@@ -235,6 +235,15 @@ void HtmlPanel::on_key_down(wxKeyEvent& event)
             case WXK_END:    changed = core_->move_caret_edge(true, shift); break;
             case WXK_RETURN: return;   // 吞掉：设置页无 form 提交语义
             default: 
+                // 字符键：尝试从 KEY_DOWN 提取字符（CHAR_HOOK 的后备方案）
+                // wxWidgets 在某些窗口配置下可能不生成 CHAR/CHAR_HOOK 事件
+                if (key >= 32 && key < 127) {
+                    const std::string utf8(1, static_cast<char>(key));
+                    if (core_->insert_text(utf8)) {
+                        refresh_after_core_change();
+                        return;  // 已处理，不 Skip
+                    }
+                }
                 event.Skip(); 
                 return;
         }
