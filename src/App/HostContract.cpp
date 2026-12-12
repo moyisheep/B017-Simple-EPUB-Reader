@@ -3347,6 +3347,17 @@ static void metrics_try_load(int layoutW) {
             g_host.active->bookMetrics.set_measured(static_cast<int>(i), heights[i]);
     }
     g_host.active->bookMetrics.reestimate_all();
+    // 缓存加载后补设章间 gap（book_metrics_rebuild_table 的 gap 被上面新建对象覆盖）
+    if (g_cfg.enable_chapter_gap && g_cfg.chapter_gap_em > 0.0f &&
+        g_host.active->book) {
+        std::unordered_set<int> starts;
+        const auto& toc = g_host.active->book->get_ocf_package().toc;
+        for (const auto& np : toc)
+            if (np.spine >= 0 && np.order == 0) starts.insert(np.spine);
+        const float gap = g_cfg.chapter_gap_em *
+                          static_cast<float>(std::max(8, g_cfg.font_size));
+        g_host.active->bookMetrics.set_chapter_gap(gap, starts);
+    }
 }
 
 void metrics_save_now() {
