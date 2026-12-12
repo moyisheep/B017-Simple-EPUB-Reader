@@ -600,7 +600,9 @@ public:
             if (win == root->anchor_window() && wxDynamicCast(win, UiMenuBar))
                 return Event_Skip;
             root->CloseChain();
-            return Event_Processed;   // 原生菜单语义：该次点击被菜单吸收
+            // 右键事件不吸收：关闭旧菜单后，让事件继续传播到右键处理器弹出新菜单。
+            // 左键事件吸收：原生菜单语义，点击外部关闭菜单后不再触发其他动作。
+            return (t == wxEVT_RIGHT_DOWN) ? Event_Skip : Event_Processed;
         }
         if (t != wxEVT_CHAR_HOOK) return Event_Skip;
         wxWindow* win = wxDynamicCast(ev.GetEventObject(), wxWindow);
