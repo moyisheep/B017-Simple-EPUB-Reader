@@ -1,0 +1,238 @@
+#pragma once
+// Split from HostInternal.h — BandSlotState, HostState, g_host extern, host_init_active().
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <wx/image.h>
+#include <wx/timer.h>
+#include <wx/splitter.h>
+#include <wx/simplebook.h>
+#include <wx/panel.h>
+#include <wx/button.h>
+#include <wx/choice.h>
+#include <wx/statbmp.h>
+#include <wx/stattext.h>
+#include <wx/textctrl.h>
+#include <wx/dialog.h>
+#include <wx/frame.h>
+#include <wx/menu.h>
+
+#include <litehtml/el_text.h>
+
+#include "HostTypes.h"              // TabState
+#include "HostWidgets.h"           // FindHitList, PaletteList, FbsSession, BookStat, StatsData
+#include "StatusBarView.h"         // StatusBarView
+#include "TocListView.h"           // TocListView
+#include "TabStripView.h"          // TabStripView
+#include "UiScrollBar.h"           // UiScrollBar
+#include "GenerationGate.h"        // uigate::GenerationGate
+#include "BookSessionState.h"      // BookSessionState (reference in comments only — but keep for safety)
+#include "PaletteCatalog.h"        // palette::Entry
+
+namespace ui_portable {
+
+// 滚动高带缓存槽：一块按设备像素渲染的位图 + 其虚拟文档坐标/渲染上下文。
+// 双槽轮换：当前视口带 + 空闲预渲染的前向邻带，连续滚动可先消费两槽再同步补渲染。
+struct BandSlotState {
+    wxImage image;              // RGB24：w × rows
+    int w = 0;
+    int rows = 0;
+    float base = 0.0f;          // 带顶的虚拟文档坐标（三章窗口口径，可为负）
+    bool valid = false;
+    const void* doc = nullptr;
+    int spine = -1;
+    float zoom = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float dsf = 0.0f;
+    std::uint64_t theme = 0;
+    int viewHPhys = 0;
+    // 烘焙时邻章快照：带像素里的 prev/next 切片由它们决定。邻章身份或高度
+    // 变化必须令带失配重烘，否则会把"邻章未就绪时烘出的空白区域"当作
+    // 新章内容长期复用（连续滚动整屏空白的根因）。
+    const void* prevDoc = nullptr;
+    const void* nextDoc = nullptr;
+    float prevH = 0.0f;
+    float nextH = 0.0f;
+};
+
+struct HostState {
+    // ---- 方案 A：per-tab 阅读状态池 ----
+    // R3：tabStates 是标签状态的唯一真源（无平行数组）；active 指向当前标签。
+    // 兼容层：下方 per-tab 字段以「转发引用」暴露——实际存储已迁 TabState，
+    // HostState 保留同名访问函数不可行（字段是数据成员），故采用指针代理：
+    // 每个 per-tab 字段在 HostState 中是 TabState* 的偏移访问。
+    // 为保持 1297 处 g_host.xxx 语法不变，这里用匿名联合+引用成员不可重绑，
+    // 最终方案：HostState 不再持有 per-tab 数据成员，改为 active 指针 +
+    // 批量脚本把 g_host.<per-tab> 改写为 g_host.active-><per-tab>。
+    std::vector<std::unique_ptr<TabState>> tabStates;
+    TabState* active = nullptr;
+    // 单标签/首页兜底：无标签时 active 指向这里（行为与旧单例等价）。
+    TabState defaultTab;
+
+    wxSplitterWindow* splitter = nullptr;
+    TocListView* toc = nullptr;   // 目录栏自绘扁平分级列表（批 6）
+    wxWindow* canvas = nullptr;
+    wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
+    UiScrollBar* vscroll = nullptr;  // 文档区自绘纵向滚动条（主题 token 绘制，不抢焦点）
+    // v2 状态栏：宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），不用原生 wxStatusBar。
+    StatusBarView* statusRow = nullptr;   // 状态栏 v3 自绘行（进度线 + 分段指标）
+    wxMenuBar* menubar = nullptr;
+
+    // A2：目录展开状态按书记忆。tocStateBookPath = 当前目录模型的书路径；
+    // 切书/退出时由 flush_toc_state() 收集展开节点写入 g_cfg.toc_state。
+    std::string tocStateBookPath;
+
+    // batch25：标签状态唯一真源是 tabStates（见结构体顶部）；tabs 仅是内容页
+    // 容器（wxSimplebook，无原生页签），可见标签条由 tabStrip 自绘。
+    wxSimplebook* tabs = nullptr;
+    TabStripView* tabStrip = nullptr;   // 自绘标签条（多标签时显示）
+    bool suppressTabEvent = false;
+    // 当前标签下标不再单独维护：读时用 tab_index_of(g_host.active) 反查。
+    // CrashFix：open_book 重入抑制位。开书过程中若定时器/模态消息泵再次投递
+    // 开书事件，直接跳过，避免嵌套开书导致递归（旧版曾经异常对话框模态泵重入
+    // 标签登记/排版路径，层层叠加耗尽栈）。
+    bool openBookBusy = false;
+    // 在途开书请求的路径：关闭该标签时据此作废代际，否则回投会把已关闭的标签
+    // 重新登记成"幽灵标签"。
+    std::string openPendingPath;
+    // B-P1-1：异步开书代际令牌。每次 open_book 递增；后台解析完成回投 UI 时，
+    // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
+    uigate::GenerationGate openGeneration;
+    // C：标签激活单调序号（只增），供保活池 LRU 驱逐判定最久未激活者。
+    std::uint64_t tabActiveSeq = 0;
+
+    // ---- per-tab 数据已迁 TabState（见结构体顶部 tabStates/active/defaultTab）----
+    // 以下共享帧缓冲/应用级字段保留 HostState。
+
+    // ---- P2：跨帧复用的离屏位图缓冲（on_paint 不再每帧分配 w*h*3 字节） ----
+    wxImage paintImage;
+    int paintW = 0;
+    int paintH = 0;
+    // P2-1：host 侧 RGBA→RGB 转换帧去重（消费后端只增的 pixel_sync_count）。
+    bool paintHaveSrc = false;
+    std::uint64_t paintLastSync = 0;
+    std::size_t paintLastSize = 0;
+    std::uint64_t paintConvertCount = 0;   // 诊断：实际执行 host 转换的帧数
+
+    // ---- 滚动高带缓存：一次按设备像素渲染约 4 屏高的位图，带内滚动帧仅做行拷贝 ----
+    // 大章场景绘制（litehtml 文本栅格/图片）约 40–60ms/帧，是滚动卡顿的主因；
+    // 带内命中时单帧 ≈ 2 次 memcpy + 落屏。章界走虚拟三章窗口（prev/cur/next），
+    // 背景图、单页居中偏移等场景不启用。
+    BandSlotState bands[2];
+    int bandRenderSlot = 0;     // 下次整带渲染优先覆盖的槽（双槽轮换）
+
+    // 空闲预渲染：滚动停稳 180ms 且位置未变时，用空闲槽渲染紧邻的前向邻带。
+    wxTimer* scrollPrefetchTimer = nullptr;
+    float prefetchScrollY = 0.0f;
+    int prefetchSpine = -1;
+    const void* prefetchDoc = nullptr;
+    int lastBandDir = 1;        // 最近滚动方向（+1 向下 / -1 向上）
+
+    // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
+    wxPanel*    findBar = nullptr;
+    wxTextCtrl* findText = nullptr;
+    FindHitList* findHits = nullptr;
+    wxStaticText* findCount = nullptr;
+    wxTimer*    findFocusTimer = nullptr;  // 失焦延迟收起浮层
+    bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
+
+    // ---- A1-2：命令面板浮层（Ctrl+K；复用查找浮层主题 token 与失焦收起口径） ----
+    wxPanel*      palettePanel = nullptr;
+    wxTextCtrl*   paletteText = nullptr;
+    PaletteList*  paletteList = nullptr;
+    wxTimer*      paletteFocusTimer = nullptr;
+    std::vector<palette::Entry> paletteRows;
+    bool          paletteKeepOpen = false;
+    std::function<void(const palette::Entry&)> paletteExecutor;
+
+    // ---- A1-1/B-P1-2：全书搜索（worker 线程分片扫描；会话自持私有 Book+Searcher，
+    //      原子进度节流回投 UI；cancel 时 join 后释放，关书/关窗安全终止） ----
+    std::shared_ptr<FbsSession> fbsSession;
+    wxTimer*    fbsTimer = nullptr;   // 保留字段：扫描线程化后不再启动，destroy/cancel 仍 Stop 兜底
+    wxChoice*   fbsMode = nullptr;
+    wxStaticText* fbsProgress = nullptr;
+    wxButton*   fbsCancel = nullptr;
+    std::vector<fbs::Hit> fbsHits;
+    bool fbsModeFull = false;
+    bool fbsAutoJump = false;       // 测试钩子：扫描完成后自动选中首条命中并跳转
+
+    // ---- B5：tooltip 弹层（#11；#39-4 文档悬停：文本摘要 / 图片缩略双形态） ----
+    wxFrame* tooltip = nullptr;
+    wxStaticText* tooltipLabel = nullptr;
+    wxStaticBitmap* tooltipBitmap = nullptr;
+    wxTimer* tooltipTimer = nullptr;
+    std::string tooltipPending;
+    wxImage  tooltipImage;
+    bool     tooltipIsImage = false;
+    litehtml::element::ptr lastHoverEl;
+    wxPoint tooltipPos;
+
+    // ---- B5：图片窗（#10） ----
+    wxDialog*      imageDlg = nullptr;
+    wxStaticBitmap* imageBmp = nullptr;
+    wxImage        image;
+    double         imageZoom = 1.0;
+    wxPoint        imageDrag;
+    bool           imageDragging = false;
+    wxButton*      imgPrev = nullptr;
+    wxButton*      imgNext = nullptr;
+    wxStaticText*  imgZoomLabel = nullptr;
+
+    // ---- N3：自定义背景图解码缓存（路径变更时重建；空 = 无图，沿用纯色清屏） ----
+    std::string  bgCachePath;
+    int          bgCacheW = 0;
+    int          bgCacheH = 0;
+    std::vector<std::uint8_t> bgCacheRgba;
+    // 拉伸模式预缩放缓冲（draw_image_rgba 通道约定源网格 = 目标 w/h；消费侧先按
+    // 视口尺寸最近邻缩放，引擎 TU 不改）。
+    int          bgScaleW = 0;
+    int          bgScaleH = 0;
+    std::vector<std::uint8_t> bgScaleRgba;
+
+    // ---- B5：定时器（重排防抖 / 记录 tick / drain 落盘 / 测试钩子轮询） ----
+    wxTimer* relayoutTimer = nullptr;
+    wxTimer* recordTimer = nullptr;
+    wxTimer* flushTimer = nullptr;
+    wxTimer* hookTimer = nullptr;
+
+    // ---- R1/R4：tick 计时与前台活跃判定 ----
+    int64_t lastTickUs = 0;
+    bool appActive = true;
+    int64_t inactiveSinceUs = 0;
+
+    // ---- B5：状态位（per-tab 部分已迁 TabState；themeChanged 为应用级） ----
+    std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
+
+    // ---- E1 阅读体验功能批：F8 自动滚屏定时器（应用级）；其余 per-book 态已迁 TabState ----
+    wxTimer* autoScrollTimer = nullptr;
+
+    // ---- B 平滑滚动：滚轮累积目标偏移，16ms 节拍按指数趋近（τ≈70ms）逼近；
+    //      帧内走轻量滚动（跳过 recorder/sync_nav），落定时统一提交一次。
+    //      文档/章/缩放切换或外部滚动改写 scroll_y 即取消动画。
+    wxTimer* scrollAnimTimer = nullptr;
+    struct SmoothScrollState {
+        bool        active = false;
+        float       target = 0.0f;     // 目标 scroll_y（文档 px）
+        float       expected = 0.0f;   // 上帧写回的 scroll_y（检测外部滚动介入）
+        float       zoom = 1.0f;
+        int         spine = 0;
+        const void* doc = nullptr;
+        double      lastMs = 0.0;
+        float       accum = 0.0f;      // 帧步进取整的亚像素余量（跨帧结转，保持平均速度）
+    } smoothScroll;
+};
+
+extern HostState g_host;
+
+// ---- 方案 A 兼容层初始化：active 兜底指向 defaultTab（单标签/首页路径等价旧单例）----
+// 在 HostState.cpp 定义处调用；标签切换时由 TabsController 重指 active。
+inline void host_init_active() {
+    if (!g_host.active) g_host.active = &g_host.defaultTab;
+}
+
+} // namespace ui_portable

@@ -1,0 +1,972 @@
+#pragma once
+// Split from HostInternal.h — PortableContainer class definition (~900 lines).
+// Most translation units only need the forward declaration; include this header
+// only when the full class body is required.
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <cstdlib>
+#include <cctype>
+#include <deque>
+#include <functional>
+#include <iterator>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <litehtml/render_item.h>
+#include <litehtml/el_text.h>
+#include <stb_image.h>
+#include <lunasvg.h>
+
+#include "../App/AppSettings.h"
+#include "../Book/Book.h"
+#include "../Core/NightColor.h"
+#include "../Core/DebugLog.h"
+#include "../Core/Lang.h"
+#include "../Core/Theme.h"
+#include "../Engine/MathLayout.h"
+#include "../Engine/FontDecode.h"
+#include "../Render/RenderInterfaces.h"
+#include "../Render/LitehtmlContainerBase.h"
+#include "../Render/LitehtmlClip.h"
+#include "../Render/SkiaBackend.h"
+#include "../Render/SvgCache.h"
+#include "MathElement.h"
+
+// SegScope/SegStat are used in ensure_image_full inline body.
+#include "PrelayoutTypes.h"
+
+// Forward-declare globals referenced by inline methods (defined in host_state TU).
+extern AppSettings g_cfg;
+
+namespace ui_portable {
+
+// Forward-declare helpers from HostInternal.h free-function block.
+bool looks_like_font(const std::string& href);
+void cleanup_legacy_font_cache();
+bool night_remap_on();
+
+class PortableContainer final : public render::LitehtmlContainerBase {
+public:
+    PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
+        : m_(m), rt_(rt), w_(w), h_(h) {}
+    ~PortableContainer() override {
+        if (pf_) pf_->alive.store(false, std::memory_order_relaxed);
+    }
+
+    void set_viewport(int w, int h) { w_ = w; h_ = h; }
+    // 版心宽（排版实际使用的 layout_w）；viewport/media_features 与 doc->render 同口径。
+    void set_layout_w(int w) { layout_w_ = w; }
+    int layout_width() const { return layout_w_; }
+
+    // ---- 阶段 3：worker 预排版支持 ----
+    // 绘制目标切换：worker 建好的文档在 UI 绘制前把容器 rt_ 指回主 target。
+    void set_target(render::IRenderTarget* rt) { rt_ = rt; }
+    // 显式资源基址：worker 不读 book_->get_current_dir()（与 UI 线程竞争），
+    // 由 job 携带章节目录；空则回落 Book 当前目录（UI 旧行为）。
+    void set_resource_base(std::string base) { resource_base_ = std::move(base); }
+    std::string resource_base() const {
+        return !resource_base_.empty() ? resource_base_
+             : (book_ ? book_->get_current_dir() : std::string());
+    }
+    // 布局配置快照：worker 容器在后台只读快照，不碰 UI 线程的 g_cfg。
+    void set_config_snapshot(int font_size, std::string font_name,
+                             std::string default_family, bool enable_css) {
+        snap_font_size_ = font_size;
+        snap_font_name_ = std::move(font_name);
+        snap_default_family_ = std::move(default_family);
+        snap_enable_css_ = enable_css;
+        cfg_snapshot_ = true;
+    }
+    // 克隆字体表/交互 sinks/宿主页态到 worker 容器（只在 UI 线程创建容器时调用）。
+    void mirror_context_from(const PortableContainer& src) {
+        pending_fonts_ = src.pending_fonts_;
+        pending_alias_ = src.pending_alias_;
+        pending_local_ = src.pending_local_;
+        seen_font_urls_ = src.seen_font_urls_;
+        host_page_ = src.host_page_;
+        anchor_sink_ = src.anchor_sink_;
+        cursor_sink_ = src.cursor_sink_;
+        hover_anchor_sink_ = src.hover_anchor_sink_;
+        hover_image_sink_ = src.hover_image_sink_;
+        hover_leave_sink_ = src.hover_leave_sink_;
+        sync_private_fonts();
+    }
+    // 采纳 worker 文档后补交互 sinks（字体/资源已在工作线程完成）。
+    void adopt_interaction_from(const PortableContainer& src) {
+        anchor_sink_ = src.anchor_sink_;
+        cursor_sink_ = src.cursor_sink_;
+        hover_anchor_sink_ = src.hover_anchor_sink_;
+        hover_image_sink_ = src.hover_image_sink_;
+        hover_leave_sink_ = src.hover_leave_sink_;
+        host_page_ = src.host_page_;
+    }
+
+    litehtml::uint_ptr create_font(const litehtml::font_description& descr,
+                                   const litehtml::document*,
+                                   litehtml::font_metrics* fm) override {
+        return m_->create_font(descr, fm);
+    }
+    void delete_font(litehtml::uint_ptr hFont) override { m_->delete_font(hFont); }
+    litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
+        return m_->text_width(text, hFont);
+    }
+    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
+                   litehtml::web_color color, const litehtml::position& pos,
+                   const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
+        rt_->draw_text(hFont, text, map_color(color), pos);
+    }
+    litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
+    litehtml::pixel_t get_default_font_size() const override {
+        return static_cast<litehtml::pixel_t>(cfg_snapshot_ ? snap_font_size_ : g_cfg.font_size);
+    }
+    const char* get_default_font_name() const override {
+        // B8：正文默认族 = 用户选定族（g_cfg.font_name，TOML 持久化）；空值回退系统默认族。
+        if (cfg_snapshot_)
+            return !snap_font_name_.empty() ? snap_font_name_.c_str()
+                                            : snap_default_family_.c_str();
+        return !g_cfg.font_name.empty() ? g_cfg.font_name.c_str() : g_cfg.default_font_name.c_str();
+    }
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                          const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
+        litehtml::list_marker m = marker;
+        m.color = map_color(marker.color);
+        // A2-6：image marker——经 img_cache_ 取解码位图，按 marker.pos 直绘；
+        // 未命中/无图时回落圆点/序号符号通道。
+        if (!marker.image.empty() && book_) {
+            const std::string base = (marker.baseurl && *marker.baseurl)
+                ? marker.baseurl : resource_base();
+            const std::string key = base + "|" + marker.image;
+            auto it = img_cache_.find(key);
+            if (it == img_cache_.end()) {
+                load_image(marker.image.c_str(), marker.baseurl, false);
+                it = img_cache_.find(key);
+            }
+            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
+                it->second.rgba.empty()) {
+                (void)ensure_image_full(key);
+            }
+            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
+                !it->second.rgba.empty()) {
+                rt_->draw_image_rgba(static_cast<float>(marker.pos.x),
+                                     static_cast<float>(marker.pos.y),
+                                     static_cast<float>(marker.pos.width),
+                                     static_cast<float>(marker.pos.height),
+                                     it->second.rgba.data(),
+                                     static_cast<std::size_t>(it->second.w) * 4,
+                                     it->second.h);
+                return;
+            }
+        }
+        rt_->draw_list_marker(m);
+    }
+    struct DecodedImg {
+        int w = 0;
+        int h = 0;
+        std::vector<std::uint8_t> rgba;   // 空 = 仅头信息（像素在首次绘制时解码）
+        std::list<std::string>::iterator lru_it{};   // img_order_ 中的位置（O(1) touch）
+    };
+
+    // 缓存双重上限：条目数（头信息条目很便宜，可多留）+ RGBA 总字节（防大图常驻）。
+    static constexpr std::size_t IMG_CACHE_MAX = 256;
+    static constexpr std::size_t IMG_CACHE_BYTES_MAX = 192ull << 20;   // 192MB
+    static constexpr int IMG_RETRY_MAX = 2;   // 取图失败重试预算（防每帧重试打 zip）
+    std::size_t img_bytes_ = 0;
+    std::unordered_map<std::string, int> img_fail_;
+    void img_touch(const std::string& key) {
+        auto it = img_cache_.find(key);
+        if (it != img_cache_.end())
+            img_order_.splice(img_order_.end(), img_order_, it->second.lru_it);
+    }
+    // 写入/覆盖一条并置为最近使用；img_bytes_ 记账统一在此做。
+    void img_put(const std::string& key, DecodedImg img) {
+        auto it = img_cache_.find(key);
+        if (it != img_cache_.end()) {
+            img_bytes_ -= it->second.rgba.size();
+            img.lru_it = it->second.lru_it;
+            img_order_.splice(img_order_.end(), img_order_, img.lru_it);
+            it->second = std::move(img);
+        } else {
+            img_order_.push_back(key);
+            img.lru_it = std::prev(img_order_.end());
+            img_cache_.emplace(key, std::move(img));
+        }
+        img_bytes_ += img_cache_.find(key)->second.rgba.size();
+    }
+    void img_evict() {
+        while (!img_order_.empty() &&
+               (img_order_.size() > IMG_CACHE_MAX || img_bytes_ > IMG_CACHE_BYTES_MAX)) {
+            auto it = img_cache_.find(img_order_.front());
+            img_order_.pop_front();
+            if (it != img_cache_.end()) {
+                img_bytes_ -= it->second.rgba.size();
+                img_cache_.erase(it);
+            }
+        }
+    }
+    bool fetch_image_bytes(const std::string& src, const char* baseurl,
+                           std::vector<std::uint8_t>& bin) {
+        const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
+        std::vector<std::uint8_t> du;
+        if (srmath::decode_data_uri(src, du)) { bin = std::move(du); return !bin.empty(); }
+        bin = book_->get_binary(base, src);
+        return !bin.empty();
+    }
+    // 按需整图解码（布局阶段只取了头信息）：成功后缓存像素并计入字节预算。
+
+    bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src) {
+        std::vector<std::uint8_t> bin;
+        if (!fetch_image_bytes(src, baseurl, bin)) return false;
+        int w = 0, h = 0, comp = 0;
+        unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                    &w, &h, &comp, 4);
+        if (!data || w <= 0 || h <= 0) {
+            if (data) stbi_image_free(data);
+            return false;
+        }
+        img_bytes_ -= img.rgba.size();
+        img.w = w;
+        img.h = h;
+        img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+        img_bytes_ += img.rgba.size();
+        stbi_image_free(data);
+        return true;
+    }
+    // key = "base|src"（与 load_image/draw_image 同源）。
+    bool ensure_image_full(const std::string& key) {
+        SegScope seg(g_segDecode);
+        auto it = img_cache_.find(key);
+        if (it == img_cache_.end()) return false;
+        if (!it->second.rgba.empty()) return true;
+        const size_t bar = key.rfind('|');
+        if (bar == std::string::npos) return false;
+        return decode_full(it->second, key.substr(0, bar).c_str(), key.substr(bar + 1));
+    }
+
+    // ---- 下一页图片预解码（后台线程 → 暂存 → 绘制时取走）----
+    // 状态挂在 shared_ptr 上：容器析构/换书后线程只碰状态对象，不碰容器成员。
+    struct PrefetchState {
+        std::mutex mtx;
+        std::atomic<int> inflight{0};
+        std::atomic<uint64_t> gen{0};
+        std::atomic<bool> alive{true};
+        std::unordered_map<std::string, std::vector<std::uint8_t>> ready;
+        std::unordered_map<std::string, std::pair<int, int>> dims;
+        std::deque<std::string> ready_order;   // FIFO：暂存满时淘汰最旧一张
+        std::unordered_set<std::string> queued;
+    };
+    std::shared_ptr<PrefetchState> pf_ = std::make_shared<PrefetchState>();
+
+    // UI 线程调用：后台解码 src 像素放入暂存（并发上限 2、暂存上限 4 张）。
+    void prefetch_image(const char* src) {
+        if (!src || !*src || !book_ || !pf_) return;
+        const std::string base = resource_base();
+        const std::string key = base + "|" + src;
+        {
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            auto cit = img_cache_.find(key);
+            if (cit != img_cache_.end() && !cit->second.rgba.empty()) return;
+            if (pf_->inflight.load(std::memory_order_relaxed) >= 2) return;
+            if (pf_->queued.count(key) || pf_->ready.count(key)) return;
+            pf_->queued.insert(key);
+            pf_->inflight.fetch_add(1, std::memory_order_relaxed);
+        }
+        sr_dbg("[pf] queue " + key);
+        auto state = pf_;
+        auto book = book_;
+        const uint64_t gen = state->gen.load();
+        try {
+            std::thread([state, book, base, src = std::string(src), key, gen] {
+                std::vector<std::uint8_t> bin;
+                if (book) {
+                    std::vector<std::uint8_t> du;
+                    if (srmath::decode_data_uri(src, du)) bin = std::move(du);
+                    else bin = book->get_binary(base, src);
+                }
+                int w = 0, h = 0, comp = 0;
+                std::vector<std::uint8_t> rgba;
+                if (!bin.empty()) {
+                    unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                                &w, &h, &comp, 4);
+                    if (data && w > 0 && h > 0)
+                        rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                    if (data) stbi_image_free(data);
+                }
+                std::lock_guard<std::mutex> lk(state->mtx);
+                state->inflight.fetch_sub(1, std::memory_order_relaxed);
+                state->queued.erase(key);
+                if (!state->alive.load() || gen != state->gen.load() || rgba.empty()) return;
+                // 暂存满：只淘汰最旧一张。整体 clear 会把已解码好的图全丢掉，
+                // 下一帧被迫回落到 UI 线程同步解码——正是预取要避免的开销。
+                while (state->ready.size() >= 4 && !state->ready_order.empty()) {
+                    const std::string old = state->ready_order.front();
+                    state->ready_order.pop_front();
+                    state->ready.erase(old);
+                    state->dims.erase(old);
+                }
+                state->dims[key] = { w, h };
+                state->ready[key] = std::move(rgba);
+                state->ready_order.push_back(key);
+                sr_dbg("[pf] ready " + key);
+            }).detach();
+        } catch (const std::system_error&) {
+            // 线程建不出来（资源耗尽）：归还并发配额，否则该容器预取永久停摆。
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            pf_->queued.erase(key);
+            pf_->inflight.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+
+    // UI 线程绘制前取走预解码结果（写入像素缓存）。
+    bool take_prefetched(const std::string& key) {
+        if (!pf_) return false;
+        std::vector<std::uint8_t> rgba;
+        int w = 0, h = 0;
+        {
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            auto r = pf_->ready.find(key);
+            if (r == pf_->ready.end()) return false;
+            auto d = pf_->dims.find(key);
+            if (d != pf_->dims.end()) { w = d->second.first; h = d->second.second; }
+            rgba = std::move(r->second);
+            pf_->ready.erase(r);
+            if (d != pf_->dims.end()) pf_->dims.erase(d);
+            pf_->ready_order.erase(std::remove(pf_->ready_order.begin(),
+                                               pf_->ready_order.end(), key),
+                                   pf_->ready_order.end());
+        }
+        if (rgba.empty() || w <= 0 || h <= 0) return false;
+        DecodedImg img;
+        img.w = w;
+        img.h = h;
+        img.rgba = std::move(rgba);
+        img_put(key, std::move(img));
+        img_evict();
+        sr_dbg("[pf] take " + key);
+        return true;
+    }
+
+    void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
+        if (!src || !*src || !book_) return;
+        const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
+        const std::string key = base + "|" + src;
+        if ((img_cache_.find(key) != img_cache_.end())) { img_touch(key); return; }
+        {   // 取图失败预算用尽：不再每帧重打 zip。
+            auto f = img_fail_.find(key);
+            if (f != img_fail_.end() && f->second >= IMG_RETRY_MAX) return;
+        }
+
+        // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
+        std::vector<std::uint8_t> bin;
+        fetch_image_bytes(src, baseurl, bin);
+        DecodedImg img;
+        if (!bin.empty()) {
+            std::string low = src;
+            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0) {
+                // 外部 .svg：先按 SVG 文件所在目录内联 <image xlink:href> 相对位图
+                //（Calibre 封面等写法），否则 lunasvg 无 base-URI 解析 → 空白。
+                std::string svg(bin.begin(), bin.end());
+                std::string svg_abs = book_->resolve_path(base, src);
+                const size_t sl = svg_abs.find_last_of("/\\");
+                const std::string svg_dir = (sl == std::string::npos) ? std::string()
+                                                                      : svg_abs.substr(0, sl);
+                svg = srmath::inline_svg_external_images(
+                    svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
+                        if (href.empty()) return false;
+                        bytes = book_->get_binary(svg_dir, href);
+                        return !bytes.empty();
+                    });
+                if (auto doc = lunasvg::Document::loadFromData(svg.data(), svg.size())) {
+                    int tw = static_cast<int>(doc->width() + 0.5f);
+                    int th = static_cast<int>(doc->height() + 0.5f);
+                    if (tw <= 0 || th <= 0) { tw = 300; th = 300; }   // 无固有尺寸兜底
+                    // 解码上限：单边 ≤4096，避免超大 SVG 按原始尺寸光栅拖垮首屏。
+                    constexpr int kMaxDim = 4096;
+                    if (tw > kMaxDim || th > kMaxDim) {
+                        const float s = std::min(static_cast<float>(kMaxDim) / tw,
+                                                 static_cast<float>(kMaxDim) / th);
+                        tw = std::max(1, static_cast<int>(tw * s));
+                        th = std::max(1, static_cast<int>(th * s));
+                    }
+                    auto bmp = doc->renderToBitmap(tw, th);
+                    if (bmp.valid() && bmp.width() > 0 && bmp.height() > 0) {
+                        img.w = static_cast<int>(bmp.width());
+                        img.h = static_cast<int>(bmp.height());
+                        const std::size_t pixels =
+                            static_cast<std::size_t>(img.w) * static_cast<std::size_t>(img.h);
+                        img.rgba.resize(pixels * 4u);
+                        // lunasvg 输出 ARGB32 预乘；与 SvgCache 同口径转直通 RGBA。
+                        render::argb_premul_to_rgba(bmp.data(), pixels, img.rgba.data());
+                    }
+                }
+            } else {
+                // 布局阶段仅读头信息取固有尺寸（扫描版图册 181 张大图全解码 ≈10s+）；
+                // 像素延迟到首次绘制（ensure_image_full）。头不可识别的格式退回整图。
+                int w = 0, h = 0, comp = 0;
+                if (stbi_info_from_memory(bin.data(), static_cast<int>(bin.size()), &w, &h, &comp) &&
+                    w > 0 && h > 0) {
+                    img.w = w;
+                    img.h = h;
+                } else {
+                    unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                                &w, &h, &comp, 4);
+                    if (data && w > 0 && h > 0) {
+                        img.w = w;
+                        img.h = h;
+                        img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                    }
+                    if (data) stbi_image_free(data);
+                }
+            }
+        }
+        if (img.w <= 0 || img.h <= 0) {
+            // 失败条目不入缓存：0×0 条目会让 load_image/draw_image 永久短路，
+            // 一次瞬时失败（base 未就绪、zip 读错）就让该图整本空白。
+            ++img_fail_[key];
+            return;
+        }
+        img_fail_.erase(key);
+        img_put(key, std::move(img));
+        img_evict();
+    }
+
+    void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
+        sz = { 0, 0 };
+        if (!src || !*src || !book_) return;
+        const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
+        const std::string key = base + "|" + src;
+        auto it = img_cache_.find(key);
+        if (it == img_cache_.end()) {
+            load_image(src, baseurl, false);
+            it = img_cache_.find(key);
+        }
+        if (it != img_cache_.end()) {
+            img_touch(key);
+            sz.width = static_cast<litehtml::pixel_t>(it->second.w);
+            sz.height = static_cast<litehtml::pixel_t>(it->second.h);
+        }
+    }
+
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                    const std::string& url, const std::string& base_url,
+                    const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        if (url.empty() || !book_) return;
+        const std::string base = !base_url.empty() ? base_url : resource_base();
+        const std::string key = base + "|" + url;
+        auto it = img_cache_.find(key);
+        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0) {
+            load_image(url.c_str(), base_url.c_str(), false);
+            it = img_cache_.find(key);
+        }
+        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0)
+            return;
+        // 头信息命中但像素未解码：先取后台预解码结果，未命中再同步解。
+        if (it->second.rgba.empty()) {
+            if (take_prefetched(key)) {
+                it = img_cache_.find(key);
+            } else if (!ensure_image_full(key)) {
+                return;
+            }
+            if (it == img_cache_.end() || it->second.rgba.empty()) return;
+        }
+        img_touch(key);
+        // 必须走带源像素尺寸的 draw_image 通道：draw_image_rgba 原语仅有目标盒 w/h，
+        // 按目标网格假定源尺寸；图片被 CSS 缩放（如 DjVu 整页扫描 max-width:100%）时
+        // 源缓冲与盒尺寸不一致，会误采样为左上裁剪块（GUI 整幅暗块根因）。
+        rt_->draw_image(layer, key, it->second.rgba.data(),
+                        static_cast<std::size_t>(it->second.w) * 4,
+                        it->second.w, it->second.h);
+    }
+    void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                         const litehtml::web_color& color,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        // N2：书内纯色卡片/段落底色随夜间反转（浅底 → 深底）；透明色原样透传。
+        const litehtml::web_color c = map_color(color);
+        // 圆角：必须走 draw_solid_fill（按 layer.border_radius 裁圆角）。旧实现用
+        // fill_rect 的纯矩形，书籍内 CSS 的 border-radius 底色一律渲染成方角，
+        // 与同一页里走圆角路径的渐变/图片不一致。
+        rt_->draw_solid_fill(layer, c);
+    }
+    void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::linear_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        rt_->draw_linear_gradient(g, layer);
+    }
+    void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::radial_gradient& g,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        rt_->draw_radial_gradient(g, layer);
+    }
+    void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                             const litehtml::background_layer::conic_gradient& g,
+                             const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        rt_->draw_conic_gradient(g, layer);
+    }
+    void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders,
+                      const litehtml::position& draw_pos, bool root,
+                      const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        // N2：四周边框色随夜间反转（复制一份，逐边 remap，不改 litehtml 入参）。
+        litehtml::borders bd = borders;
+
+        bd.left.color   = map_color(bd.left.color);
+        bd.top.color    = map_color(bd.top.color);
+        bd.right.color  = map_color(bd.right.color);
+        bd.bottom.color = map_color(bd.bottom.color);
+        rt_->draw_borders(bd, draw_pos, root);
+    }
+    // CSS opacity：litehtml 在 <1 且建立层叠上下文时成对调用。
+    void push_opacity(litehtml::uint_ptr, float opacity) override {
+        if (rt_) rt_->push_opacity(opacity);
+    }
+    void pop_opacity(litehtml::uint_ptr) override {
+        if (rt_) rt_->pop_opacity();
+    }
+    // CSS mask：url 图源在此经图片缓存解码为 RGBA，渐变源交后端解释。
+    void push_mask(litehtml::uint_ptr,
+                   const std::vector<litehtml::mask_layer>& layers) override {
+        if (!rt_) return;
+        std::vector<render::MaskLayerPaint> paints;
+        paints.reserve(layers.size());
+        for (const auto& L : layers) {
+            render::MaskLayerPaint p;
+            p.border_box = L.border_box;
+            p.origin_box = L.origin_box;
+            p.clip_box = L.clip_box;
+            p.no_clip = L.no_clip;
+            p.repeat = L.repeat;
+            p.mode = L.mode;
+            p.composite = L.composite;
+            p.source = &L.source;
+            if (L.source.type == litehtml::image::type_url && !L.source.url.empty()) {
+                const std::string base = L.base_url.empty() ? resource_base() : L.base_url;
+                const std::string key = base + "|" + L.source.url;
+                auto it = img_cache_.find(key);
+                if (it == img_cache_.end()) {
+                    load_image(L.source.url.c_str(), L.base_url.c_str(), false);
+                    it = img_cache_.find(key);
+                }
+                if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
+                    // 布局期只取了头信息，这里必须把像素解出来，否则 rgba 为空、
+                    // 后端 make_mask_image_shader 拿到 nullptr 整个遮罩层被丢弃。
+                    if (it->second.rgba.empty()) {
+                        if (!take_prefetched(key)) (void)ensure_image_full(key);
+                        it = img_cache_.find(key);   // 取图可能触发淘汰，迭代器需重取
+                    }
+                    if (it != img_cache_.end() && !it->second.rgba.empty()) {
+                        img_touch(key);
+                        p.rgba = it->second.rgba.data();
+                        p.img_w = it->second.w;
+                        p.img_h = it->second.h;
+                        p.stride = static_cast<std::size_t>(it->second.w) * 4;
+                    }
+                }
+            }
+            paints.push_back(std::move(p));
+        }
+        rt_->push_mask(paints);
+    }
+    void pop_mask(litehtml::uint_ptr) override {
+        if (rt_) rt_->pop_mask();
+    }
+    // CSS box-shadow：颜色随夜间反转，几何由后端按圆角盒外/盒内绘制。
+    void draw_box_shadow(litehtml::uint_ptr, const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        litehtml::shadow_paint sp = shadow;
+        sp.color = map_color(sp.color);
+        rt_->draw_box_shadow(box, radius, sp);
+    }
+    // 新版 litehtml：表单控件的两个标记由容器绘制（最简几何，避免控件空白）。
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        const litehtml::web_color c = map_color(color);
+        const float w = static_cast<float>(pos.width);
+        const float h = static_cast<float>(pos.height);
+        const float s = std::max(2.0f, std::min(w, h) * 0.22f);
+        rt_->fill_rect(static_cast<float>(pos.x) + (w - s * 2.0f) * 0.5f,
+                       static_cast<float>(pos.y) + (h - s) * 0.5f,
+                       s * 2.0f, s, c);
+    }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position& pos,
+                              const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        const litehtml::web_color c = map_color(color);
+        const float inset = std::max(2.0f, static_cast<float>(pos.width) * 0.22f);
+        rt_->fill_rect(static_cast<float>(pos.x) + inset,
+                       static_cast<float>(pos.y) + inset,
+                       static_cast<float>(pos.width) - inset * 2.0f,
+                       static_cast<float>(pos.height) - inset * 2.0f, c);
+    }
+    // ---- 原生内联 SVG（新版 litehtml 的 svg_* 三钩子）----
+    litehtml::uint_ptr svg_load(const char* code) override {
+        if (!code || !*code) return 0;
+        // 内联 <svg><image xlink:href=相对路径>：lunasvg 无 base-URI，先把包内
+        // 位图内联为 data URI（与外部 .svg 文件同口径）。fixed-layout 日文书
+        // 整章就是一个包图 SVG，不内联则整章空白。
+        std::string svg(code);
+        if (book_ && svg.find("href") != std::string::npos) {
+            const std::string base = resource_base();
+            svg = srmath::inline_svg_external_images(
+                svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
+                    if (href.empty()) return false;
+                    bytes = book_->get_binary(base, href);
+                    return !bytes.empty();
+                });
+        }
+        return static_cast<litehtml::uint_ptr>(svg_cache_.load(svg));
+    }
+    // 原生内联 SVG：共享 LitehtmlContainerBase 的缓存/尺寸/绘制；此处仅覆盖
+    // 夜间亮度重映射（黑图标在深底上需反色）。
+    render::IRenderTarget* svg_target() override { return rt_; }
+    void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position& pos,
+                  const litehtml::web_color& color, const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        // 夜间模式与其它文本/图形一致做亮度重映射（否则黑图标在深底上不可见）。
+        const litehtml::web_color c = map_color(color);
+        const render::SvgCache::Raster* r = svg_cache_.render(
+            static_cast<std::uint64_t>(id),
+            static_cast<int>(pos.width), static_cast<int>(pos.height), c.to_string());
+        if (!r) return;
+        const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
+        const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;
+        rt_->draw_image_rgba(ox, oy, static_cast<float>(r->width), static_cast<float>(r->height),
+                             r->rgba.data(), static_cast<std::size_t>(r->width) * 4u,
+                             static_cast<int>(r->height));
+    }
+    void clear_svg_cache() { svg_cache_.clear(); }
+    void set_caption(const char*) override {}
+    // L1-b：文档基址记录（相对 href 解析口径；宿主导航侧另以 Book 当前目录为准）。
+    void set_base_url(const char* url) override {
+        if (url && *url) base_url_ = url;
+    }
+    // <link rel=...> 资源声明：本批无消费方，保留空实现。
+    void link(const std::shared_ptr<litehtml::document>&, const litehtml::element::ptr&) override {}
+    // L1-b：锚点/链接点击 → 宿主导航 sink（书内锚跳转 / 外部链接提示）。
+    void on_anchor_click(const char* url, const litehtml::element::ptr& el) override {
+        if (anchor_sink_ && url && *url) anchor_sink_(std::string(url), el);
+    }
+    // #39-4：文档悬停命中（enter/leave）→ 宿主预览浮层 sink（文本锚点摘要 / 图片缩略）。
+    void on_mouse_event(const litehtml::element::ptr& el, litehtml::mouse_event event) override {
+        if (event == litehtml::mouse_event_leave) {
+            if (hover_leave_sink_) hover_leave_sink_();
+            return;
+        }
+        if (!el) return;
+        const char* tag = el->get_tagName();
+        if (!tag) return;
+        if (std::strcmp(tag, "img") == 0) {
+            if (hover_image_sink_) hover_image_sink_(el);
+        } else if (std::strcmp(tag, "a") == 0) {
+            if (hover_anchor_sink_) hover_anchor_sink_(el);
+        }
+        // 注：容器回调无事件对象，坐标回落鼠标全局位置；画布事件路径另传 ClientToScreen。
+    }
+    // L1-b：CSS cursor → 宿主光标 sink（pointer/hand = 手型，其余回落箭头）。
+    void set_cursor(const char* cursor) override {
+        if (cursor_sink_) cursor_sink_(cursor ? std::string(cursor) : std::string());
+    }
+    void set_nav_sinks(std::function<void(const std::string&, const litehtml::element::ptr&)> anchor,
+                       std::function<void(const std::string&)> cursor) {
+        anchor_sink_ = std::move(anchor);
+        cursor_sink_ = std::move(cursor);
+    }
+    void set_hover_sinks(std::function<void(const litehtml::element::ptr&)> anchor,
+                         std::function<void(const litehtml::element::ptr&)> image,
+                         std::function<void()> leave) {
+        hover_anchor_sink_ = std::move(anchor);
+        hover_image_sink_ = std::move(image);
+        hover_leave_sink_ = std::move(leave);
+    }
+    const std::string& current_base_url() const { return base_url_; }
+    void transform_text(std::string&, litehtml::text_transform) override {}
+    // A2-2：自定义 CJK 分段（旧 B7 修复随迁移丢失后补回）——CJK/假名/谚文/全角等
+    // 范围逐字成词，拉丁数字按空白成词；范围比 litehtml 默认实现更宽。
+    void split_text(const char* text,
+                    const std::function<void(const char*)>& on_word,
+                    const std::function<void(const char*)>& on_space) override {
+        if (!text || !*text) return;
+        const litehtml::utf8_to_utf32 conv(text);
+        const char32_t* s = conv;
+        const auto is_cjk = [](char32_t c) {
+            return (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) ||
+                   (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) ||
+                   (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF) ||
+                   (c >= 0x3000 && c <= 0x303F) || (c >= 0x3040 && c <= 0x30FF);
+        };
+        std::u32string run;
+        auto flush_word = [&]() {
+            if (!run.empty()) {
+                on_word(litehtml::utf32_to_utf8(run).c_str());
+                run.clear();
+            }
+        };
+        for (const char32_t* p = s; *p; ++p) {
+            const char32_t c = *p;
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                flush_word();
+                on_space(" ");
+            } else if (is_cjk(c)) {
+                flush_word();
+                const std::u32string one(1, c);
+                on_word(litehtml::utf32_to_utf8(one).c_str());
+            } else {
+                run.push_back(c);
+            }
+        }
+        flush_word();
+    }
+    void import_css(std::string& text, const std::string& url, std::string& baseurl) override {
+        const bool cssOn = cfg_snapshot_ ? snap_enable_css_ : g_cfg.enableCSS;
+        if (!book_ || !cssOn) return;
+        const std::string base = baseurl.empty() ? resource_base() : baseurl;
+        auto bin = book_->get_binary(base, url);
+        if (!bin.empty()) {
+            text.assign(bin.begin(), bin.end());
+            // 回填解析后的 CSS 文件路径：后续 @import/@font-face/url() 须相对
+            // CSS 所在目录解析（litehtml 契约：baseurl 为 in/out）。不回填则
+            // 嵌套资源按调用方基址（常为章节目录）解析，跨目录字体/子表全部丢失。
+            baseurl = book_->resolve_path(base, url);
+        }
+    }
+    void get_viewport(litehtml::position& client) const override {
+        const float vw = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);
+        client = { 0, 0, vw, static_cast<float>(h_) };
+    }
+    litehtml::element::ptr create_element(const char* tag, const litehtml::string_map&,
+                                          const std::shared_ptr<litehtml::document>& doc) override {
+        // 原生 MathML：<math> 交给 el_math（其余标签仍走内置元素）。
+        if (tag && std::strcmp(tag, "math") == 0)
+            return std::make_shared<srmath::el_math>(doc);
+        return nullptr;
+    }
+    void get_media_features(litehtml::media_features& mf) const override {
+        mf.type = litehtml::media_type_screen;
+        mf.width = layout_w_ > 0 ? static_cast<float>(layout_w_) : static_cast<float>(w_);
+        mf.height = static_cast<float>(h_);
+    }
+    void get_language(std::string& language, std::string& culture) const override {
+        // A2-3：按当前 UI 语言返回（旧版硬编码 zh/CN）。current_code 口径
+        // "zh-CN" / "en-US"，映射为 ISO 语言/地区两段。
+        const std::string code = lang::current_code();
+        if (code.rfind("zh", 0) == 0) { language = "zh"; culture = "CN"; }
+        else { language = "en"; culture = "US"; }
+    }
+
+    void set_book(std::shared_ptr<Book> b) {
+        set_book_at(std::move(b), std::string());
+    }
+    // worker 用：绑定书同时显式给出资源基址，manifest 字体枚举不读 Book 当前目录。
+    void set_book_at(std::shared_ptr<Book> b, std::string base) {
+        book_ = std::move(b);
+        resource_base_ = std::move(base);
+        img_cache_.clear();
+        img_order_.clear();
+        img_bytes_ = 0;
+        if (pf_) {
+            std::lock_guard<std::mutex> lk(pf_->mtx);
+            pf_->gen.fetch_add(1);   // 在途预解码结果作废
+            pf_->ready.clear();
+            pf_->dims.clear();
+            pf_->queued.clear();
+        }
+        reset_fonts();
+        register_manifest_fonts();
+    }
+
+    // N2：宿主合成页（主页/错误页，颜色已按 Theme token 适配）不参与夜间重映射；
+    // 仅书内文档走颜色反转。由 render_current_chapter 按 g_host.active->book 是否在位设置。
+    void set_host_page(bool host_page) { host_page_ = host_page; }
+
+    // ---- P3b：内嵌字体注册链路（manifest 枚举 + @font-face 钩子）----
+    void reset_fonts() {
+        cleanup_legacy_font_cache();
+        pending_fonts_.clear();
+        pending_alias_.clear();
+        pending_local_.clear();
+        seen_font_urls_.clear();
+    }
+
+    // 开书后遍历 manifest 字体资源（EPUB/MOBI 通吃），字节留内存待登记；
+    // 仅内存解析失败时才落临时目录回退。
+    void register_manifest_fonts() {
+        if (!book_) return;
+        const auto& items = book_->get_ocf_package().manifest;
+        const std::string base = resource_base();
+        for (const auto& it : items) {
+            if (!looks_like_font(it.href)) continue;
+            // EPUB 的 manifest href 已是包内绝对路径（OPF 解析期拼好），须按绝对路径
+            // 取；仍按当前基址相对取一次作兜底（MOBI 等相对 href 形态）。
+            auto bin = book_->get_binary("", it.href);
+            if (bin.empty()) bin = book_->get_binary(base, it.href);
+            if (bin.empty()) continue;
+            add_pending_font(std::move(bin), it.href);
+        }
+    }
+
+
+    // @font-face 钩子（litehtml 解析 CSS 时回调）：包内 url() 源登记待加载，
+    // 并把 CSS 族名 → 待加载字体索引写入别名表；local() 为系统族名，跳过由系统回退。
+    void on_font_face(const litehtml::font_face_descriptor& face,
+                      const std::string& baseurl) override {
+        if (!book_ || face.family.empty()) return;
+        const std::string base = baseurl.empty() ? resource_base() : baseurl;
+        for (const auto& src : face.sources) {
+            if (!src.local.empty()) {
+                pending_local_[face.family].push_back(src.local);
+                continue;
+            }
+            if (src.url.empty()) continue;
+            if (!seen_font_urls_.insert(src.url).second) continue;
+            auto bin = book_->get_binary(base, src.url);
+            if (bin.empty()) continue;
+            const std::size_t idx = add_pending_font(std::move(bin), src.url);
+            if (idx != static_cast<std::size_t>(-1))
+                pending_alias_[face.family].push_back(idx);
+        }
+        // 解析期即刻同步：createFromString 内部会在下方显式 sync 之前就触发
+        // create_font，@font-face 别名若此时未进度量，会被系统回退字面抢先命中。
+        sync_private_fonts();
+    }
+
+    // 把待登记私有字体/别名表同步进后端度量（换书先 clear，避免上一书字面串入）。
+    void sync_private_fonts() {
+        if (!m_) return;
+        m_->clear_private_fonts();
+        // 验收 A/B 口径：SR_NO_PRIVATE_FONTS=1 时跳过包内 @font-face/清单字体登记，
+        // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
+        const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
+        if (!skipPrivate) {
+            // A5-6：先走内存通道（字节不落盘直解析）；woff/woff2 先在内存解码为
+            // sfnt（FreeType 表重建）再登记；解析失败给出明确提示。
+            for (auto& pf : pending_fonts_) {
+                std::shared_ptr<const std::vector<std::uint8_t>> bytes = pf.bin;
+                if (bytes && srfont::is_container_font(bytes->data(), bytes->size())) {
+                    std::vector<std::uint8_t> sfnt;
+                    std::string derr;
+                    if (srfont::decode_container_font(*bytes, sfnt, &derr)) {
+                        sr_dbg("woff decoded: " + pf.href + " -> sfnt " +
+                               std::to_string(sfnt.size()) + " bytes");
+                        bytes = std::make_shared<const std::vector<std::uint8_t>>(
+                            std::move(sfnt));
+                    } else {
+                        sr_dbg("woff decode failed: " + pf.href + " (" + derr + ")");
+                    }
+                }
+                pf.memory_ok = bytes && !bytes->empty() &&
+                    m_->add_private_font_memory(bytes->data(), bytes->size());
+                if (pf.memory_ok) {
+                    pf.bin = std::move(bytes);   // 别名表按登记字节匹配
+                    continue;
+                }
+                const bool woff2 = pf.href.size() >= 5 &&
+                    pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
+                sr_dbg("private font load failed: " + pf.href +
+                       (woff2 ? " (woff2 解码/解析失败)" : " (woff/ttf/otf 解析失败)"));
+            }
+            render::FontMemoryAliasMap aliasMem;
+            for (const auto& entry : pending_alias_) {
+                for (std::size_t idx : entry.second) {
+                    if (idx >= pending_fonts_.size()) continue;
+                    const PendingFont& pf = pending_fonts_[idx];
+                    if (pf.memory_ok && pf.bin) aliasMem[entry.first].push_back(pf.bin);
+                }
+            }
+            m_->set_font_memory_alias_map(&aliasMem);
+        }
+        // local() 系统族名表：不受 SR_NO_PRIVATE_FONTS 影响（不涉及包内资源）。
+        m_->set_font_local_alias_map(&pending_local_);
+        m_->reset_font_cache();
+    }
+
+    std::size_t add_pending_font(std::vector<std::uint8_t>&& bin, const std::string& href) {
+        if (!book_ || bin.empty()) return static_cast<std::size_t>(-1);
+        auto bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(bin));
+        pending_fonts_.push_back(PendingFont{ std::move(bytes), href, false });
+        return pending_fonts_.size() - 1;
+    }
+
+    // B5：图片窗枚举章节已解码图片（只读视图；key = base|src）。
+    const std::unordered_map<std::string, DecodedImg>& images() const { return img_cache_; }
+
+private:
+    // N2：重映射门控 = 夜间开关打开 且 当前不是宿主合成页。
+    bool remap_enabled() const { return night_remap_on() && !host_page_; }
+
+    // 阶段 F：主题内容色统一映射入口。替代散落的 nightcolor::remap(color, remap_enabled())
+    // 调用——门控与映射策略集中于此（token 管底色、本入口管内容色，均由 is_dark() 驱动）。
+    // 反相为纯函数（仅依赖输入色），故按 RGBA 缓存结果，避免逐 draw-call 重复 HSL 计算。
+    litehtml::web_color map_color(const litehtml::web_color& c)
+    {
+        if (!remap_enabled()) return c;
+        if (c.alpha == 0 || c.is_current_color) return c;   // 同 invert_lightness passthrough
+        const std::uint32_t key = (static_cast<std::uint32_t>(c.alpha) << 24) |
+                                  (static_cast<std::uint32_t>(c.red) << 16) |
+                                  (static_cast<std::uint32_t>(c.green) << 8) |
+                                  static_cast<std::uint32_t>(c.blue);
+        auto it = color_map_cache_.find(key);
+        if (it != color_map_cache_.end()) return it->second;
+        const litehtml::web_color out = nightcolor::invert_lightness(c);
+        color_map_cache_.emplace(key, out);
+        return out;
+    }
+    // 颜色反相缓存（RGBA→web_color 值）。反相为纯函数，缓存永久有效；规模受文档颜色种类限制。
+    std::unordered_map<std::uint32_t, litehtml::web_color> color_map_cache_;
+
+    render::IMetrics* m_;
+    render::IRenderTarget* rt_;
+    std::shared_ptr<Book> book_;
+    bool host_page_ = false;
+    std::string base_url_;
+    std::string resource_base_;   // worker job 显式章节目录（空 = Book 当前目录）
+    bool cfg_snapshot_ = false;
+    int snap_font_size_ = 16;
+    std::string snap_font_name_;
+    std::string snap_default_family_;
+    bool snap_enable_css_ = true;
+    std::function<void(const std::string&, const litehtml::element::ptr&)> anchor_sink_;
+    std::function<void(const std::string&)> cursor_sink_;
+    std::function<void(const litehtml::element::ptr&)> hover_anchor_sink_;
+    std::function<void(const litehtml::element::ptr&)> hover_image_sink_;
+    std::function<void()> hover_leave_sink_;
+    std::unordered_map<std::string, DecodedImg> img_cache_;
+    std::list<std::string> img_order_;   // LRU 顺序：front 最久未用
+    int w_, h_;
+    int layout_w_ = 0;
+    // A5-6：待登记内嵌字体——字节保留走内存通道（add_private_font_memory），
+    // temp_path 仅作内存解析失败时的文件回退（临时文件仍由 write_font_temp 落盘）。
+    // 字体字节常驻内存；解析失败不落盘（文件回退与内存通道等价）。
+    struct PendingFont {
+        std::shared_ptr<const std::vector<std::uint8_t>> bin;
+        std::string href;
+        bool memory_ok = false;
+    };
+    std::vector<PendingFont> pending_fonts_;
+    std::unordered_map<std::string, std::vector<std::size_t>> pending_alias_;   // family → 待加载字体索引
+    std::unordered_map<std::string, std::vector<std::string>> pending_local_;   // family → local() 系统族名
+    std::unordered_set<std::string> seen_font_urls_;
+};
+
+} // namespace ui_portable

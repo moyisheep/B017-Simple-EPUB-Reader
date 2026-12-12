@@ -130,10 +130,12 @@ target_include_directories(htmlcore
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/visualc/include
 )
 
-# litehtml 依赖 platform（UTF 转换）+ tinyxml2（CSS 解析）+ lunasvg（内联 SVG）
+# litehtml 内部依赖 platform（UTF 转换）+ tinyxml2（CSS 解析）+ lunasvg（内联 SVG）。
+# 这些是 htmlcore 的实现细节，不向下游传播（core 自行声明所需依赖）。
 target_link_libraries(htmlcore
     PUBLIC
         platform
+    PRIVATE
         tinyxml2::tinyxml2
         lunasvg::lunasvg
 )

@@ -1,0 +1,312 @@
+#pragma once
+// Split from HostInternal.h — ChapterTextIndex, ContStreamDoc, UnitRasterState, TabState.
+// Value types shared across host modules.
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <wx/image.h>
+#include <wx/gdicmn.h>
+#include <litehtml/document.h>
+#include <litehtml/render_item.h>
+#include <litehtml/el_text.h>
+
+#include "../Book/Book.h"                 // Book (shared_ptr member in TabState)
+#include "../Render/RenderInterfaces.h"   // render::IMetrics
+#include "../Render/SkiaBackend.h"        // render::SkiaRenderTarget
+#include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
+#include "../Render/ReadingLayout.h"      // reading::AutoScrollController, ReadingViewPrefs
+#include "ScrollMetrics.h"                // scrollmetrics::BookMetrics
+
+namespace ui_portable {
+
+class PortableContainer;   // forward
+
+// ---- 字符级文本索引（扁平章节文本 + SoA 几何）----
+// 一次 DFS 走 render_item 树收集全部文本项，绘制串按文档序拼成一个扁平串，
+// 选区退化为该串上的两个字节偏移（见 sel::TextRange）。生命周期 = litehtml::document
+// 对象：zoom 只是 canvas 变换不重排，索引跨 zoom 稳定；改宽度/换章会新建 document。
+struct ChapterTextIndex {
+    enum Kind : std::uint8_t {
+        kText = 0,    // 正常绘制并参与高亮
+        kHidden = 1,  // 空白项且 !draws_spaces：占排版宽度、计入复制，但不画不高亮
+    };
+
+    const litehtml::document* doc = nullptr;
+    std::string                    text;        // 全章绘制串（块边界就地插 '\n'）
+    std::vector<std::uint32_t>     item_begin;  // 每项在 text 中的起始字节
+    std::vector<std::uint8_t>      item_kind;   // Kind
+    std::vector<float>             bx, by, bw, bh;   // SoA 文档坐标盒（命中扫描连续访存）
+    std::vector<litehtml::uint_ptr> item_font;
+    // 按 by 分桶的 CSR 索引：命中只需扫 1–2 个桶，不必线性扫全章。
+    std::vector<std::uint32_t>     bucket_start;   // size = 桶数 + 1
+    std::vector<std::uint32_t>     bucket_items;
+    float row_base = 0.0f;
+    float row_h = 64.0f;   // >= 最大项高，保证命中只需查 [b-1, b] 两个桶
+    bool  ready = false;
+
+    std::size_t item_count() const { return item_begin.size(); }
+    std::uint32_t item_end(std::size_t i) const
+    {
+        return i + 1 < item_begin.size() ? item_begin[i + 1]
+                                         : static_cast<std::uint32_t>(text.size());
+    }
+    void clear()
+    {
+        doc = nullptr;
+        text.clear();
+        item_begin.clear();
+        item_kind.clear();
+        bx.clear(); by.clear(); bw.clear(); bh.clear();
+        item_font.clear();
+        bucket_start.clear();
+        bucket_items.clear();
+        row_base = 0.0f;
+        row_h = 64.0f;
+        ready = false;
+    }
+};
+
+// ---- 连续流式（ChapterStream）视口窗口文档池 ----
+// P1b：视口可跨多章（短章簇），锚点章之外的可视章文档统一放窗口池，
+// 池按 spine 索引；未就绪的章向 worker 申请预排版（UI 线程不排版）。
+// container 随文档保活：litehtml 文档只持容器的裸指针，容器先析构会让文档悬空。
+struct ContStreamDoc {
+    litehtml::document::ptr doc;
+    std::shared_ptr<PortableContainer> container;
+    float height = 0.0f;
+    int layoutW = 0;
+    const void* book = nullptr;
+};
+
+// 连续流式窗口半径（章）：锚点两侧各保留/预排版的最大章数。
+constexpr int kStreamWindowRadius = 8;
+
+// ---- P2 按单元条带缓存（页族/FXL 连续流式）----
+// 单元文档不可变 → 按 (doc, spine, 书, 几何, 主题) 烘一次即可跨晋升复用；
+// 呈现只做整数行拷贝，避免每帧重绘整页大图（实测 image_ms ≈ 70ms/帧）。
+struct UnitRasterState {
+    wxImage image;              // RGB24：w_phys × rows
+    int w = 0;
+    int rows = 0;
+    const void* doc = nullptr;
+    const void* book = nullptr;
+    int spine = -1;
+    float unitH = 0.0f;         // 单元文档高（文档 px）
+    float zoom = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float dsf = 0.0f;
+    std::uint64_t theme = 0;
+    unsigned long long tick = 0;    // LRU
+    bool valid = false;
+};
+constexpr int kUnitRasterSlots = 3;
+
+// ---- 方案 A（per-tab 宿主实例化）：每标签一份的阅读状态 ----
+// 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
+// 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
+// 计时）仍留 HostState。g_host.active 指向当前标签的 TabState；标签切换=换指针。
+struct TabState {
+    // ---- R3：统一书身份（标签唯一真源）----
+    // path 为打开时的原始 UTF-8 路径（显示/recorder 用）；identityKey 是
+    // book_identity_key(path) 的规范化结果（绝对化+lexically_normal+generic 斜杠+
+    // Win 大小写折叠），同书不同写法（大小写/斜杠/相对绝对）得到同一键。
+    std::string path;
+    std::string title;
+    std::string identityKey;
+    bool loaded = false;     // 本标签是否已完成 open_book
+    bool posKnown = false;   // 本会话已有内存位置快照（优先于 recorder 异步落库）
+    // C：最近激活序号（单调递增）。保活池超限时据此选最久未激活的后台标签驱逐。
+    std::uint64_t lastActiveSeq = 0;
+
+    std::unique_ptr<render::IMetrics> metrics;
+    std::unique_ptr<render::SkiaRenderTarget> target;
+    std::unique_ptr<PortableContainer> container;
+    std::shared_ptr<Book> book;
+    litehtml::document::ptr doc;
+
+    // 章节文档/排版缓存身份键
+    const Book* cacheBook = nullptr;
+    int cacheSpine = -1;
+    std::string cacheHtml;
+    std::string cacheUserCss;   // 注入的 user CSS（data/user.css）；变化即需重建文档
+    int cacheFontSize = -1;
+    float cacheLineHeight = -1.0f;
+    int cacheDocWidth = -1;
+    int cacheLayoutW = -1;
+    int cacheWidthMode = -1;
+    std::string cacheFontFamily;
+    bool cacheFamilyOverride = false;
+    int   cacheParaSpacing = -1;
+    float cacheIndentEm = -1.0f;
+    bool  cacheJustify = false;
+    bool  cacheSizeOverride = false;
+
+    // 章节预处理结果缓存
+    const Book* preBook = nullptr;
+    int preSpine = -1;
+    uint64_t preFp = 0;
+    bool preEnableJS = false;
+    bool preCont = false;
+    std::string preRaw;
+    std::string preHtml;
+    std::string prePlain;
+
+    int cur_spine = 0;
+    float scroll_y = 0.0f;
+    float doc_h = 0.0f;
+    float zoom = 1.0f;
+
+    // 全书高度索引与虚拟滚动条
+    scrollmetrics::BookMetrics bookMetrics;
+    std::vector<uint32_t> bookMetricChars;
+    bool bookMetricsReady = false;
+    const Book* bookMetricsBook = nullptr;
+    int bookMetricsFontSize = -1;
+    float bookMetricsLineHeight = -1.0f;
+    int bookMetricsLayoutW = -1;
+    std::string bookMetricsFontFamily;
+    bool bookMetricsBodyFont = false;
+    bool bookMetricsBodyFamily = false;
+    bool bookMetricsEnableJS = false;
+    bool bookMetricsCont = false;
+    std::string bookMetricsLoadedFile;
+    float offset_x_doc = 0.0f;
+    float offset_y_doc = 0.0f;
+
+    // 查找/选区
+    std::vector<size_t> hitOffsets;
+    std::string chapterPlain;
+    int findSel = -1;
+    sel::Range  selection;   // 矩形语义：DjVu zone 划选 / spread 槽位反算
+    sel::TextRange textSel;  // 字符级：章节扁平文本的字节区间（正文默认路径）
+    std::string pendingFragment;
+    std::string copiedText;
+    bool pendingHit = false;
+    size_t pendingHitOffset = 0;
+
+    // 左键手势：按下点（客户区）+ 是否已越过拖动阈值。点击与拖动分离后，
+    // 单击不再清选区/起选区，链接点击与 JS click 派发不受影响。
+    bool      selArmed = false;
+    bool      selDragging = false;
+    sel::Point selDownClient{ 0.0f, 0.0f };
+
+    // 字符级文本索引（每 litehtml::document 一份；zoom 不重排，故跨 zoom 稳定）
+    ChapterTextIndex textIndex;
+
+    // 拖动选区基帧缓存
+    wxImage  baseFrame;
+    int      baseFrameW = 0;
+    int      baseFrameH = 0;
+    bool     baseFrameValid = false;
+    wxImage  displayFrame;
+    const litehtml::document* baseFrameDoc = nullptr;
+    int      baseFrameSpine = -1;
+    float    baseFrameZoom = 0.0f;
+    float    baseFrameScrollY = 0.0f;
+    float    baseFrameOffsetX = 0.0f;
+    float    baseFrameOffsetY = 0.0f;
+    std::uint64_t baseFrameThemeKey = 0;
+    wxRect   lastSelRefreshRect;
+
+    // 选区命中 run 矩形缓存
+    std::vector<sel::Rect> selHitRects;
+    bool     selHitValid = false;
+    // 字符级路径的缓存键（矩形只依赖 begin/end 与几何，滚动不改变文档坐标）。
+    bool     selHitTextValid = false;
+    std::uint32_t selHitTextBegin = 0;
+    std::uint32_t selHitTextEnd = 0;
+    bool     selHitClientSpace = false;
+    sel::Point selHitAnchor{ -1.0e9f, -1.0e9f };
+    sel::Point selHitFocus { -1.0e9f, -1.0e9f };
+    const litehtml::document* selHitDoc = nullptr;
+    const litehtml::document* selHitPrevDoc = nullptr;
+    const litehtml::document* selHitNextDoc = nullptr;
+    float    selHitPrevH = 0.0f;
+    float    selHitNextH = 0.0f;
+    float    selHitZoom = 0.0f;
+    float    selHitScrollY = 0.0f;
+    float    selHitOffsetX = 0.0f;
+    float    selHitOffsetY = 0.0f;
+    float    selHitLayoutW = 0.0f;
+
+    // hover 命中缓存
+    litehtml::element::ptr hoverOverCache;
+    litehtml::element::ptr hoverTargetFromOver;
+    litehtml::element::ptr hoverRiTarget;
+    sel::Point hoverRiPoint{ -1.0e9f, -1.0e9f };
+    const litehtml::document* hoverRiDoc = nullptr;
+
+    // DjVu zone 行按页缓存
+    const Book* zoneBook = nullptr;
+    int         zonePage = -1;
+    std::vector<sel::PageTextLine> zoneLines;
+
+    // 图片窗多图切换（本章图片表快照）
+    std::vector<std::string> imageKeys;
+    int            imageIndex = -1;
+
+    // 进度锚点
+    bool        pendingAnchor = false;
+    float       pendingRatio = -1.0f;
+    std::string pendingSnippet;
+    std::string pendingFingerprint;
+    int         pendingLastOffset = 0;
+
+    // 状态位
+    bool homeActive = false;
+    std::string lastError;
+    int lastErrorKind = 0;
+
+    // E1 阅读体验（per-book）
+    reading::AutoScrollController autoScroll;
+    reading::ReadingViewPrefs viewPrefs;
+    bool viewPrefsLoaded = false;
+    int spreadIndex = 0;
+    float verticalScrollX = 0.0f;
+    float verticalContentW = 0.0f;
+    litehtml::uint_ptr verticalFont = 0;
+    int verticalFontSize = -1;
+    std::string verticalFontFamily;
+
+    int spreadCachePage[2] = {-1, -1};
+    int spreadCacheW[2] = {0, 0};
+    int spreadCacheH[2] = {0, 0};
+    std::vector<std::uint8_t> spreadCacheRgba[2];
+    litehtml::document::ptr fxlDocOther;
+    int fxlDocOtherSpine = -1;
+    int fxlDocOtherLayoutW = 0;
+    const void* fxlDocOtherBook = nullptr;
+
+    // 连续页带相邻章缓存
+    litehtml::document::ptr contNextDoc;
+    int contNextSpine = -1;
+    int contNextLayoutW = 0;
+    float contNextHeight = 0.0f;
+    const void* contNextBook = nullptr;
+    litehtml::document::ptr contPrevDoc;
+    int contPrevSpine = -1;
+    int contPrevLayoutW = 0;
+    float contPrevHeight = 0.0f;
+    const void* contPrevBook = nullptr;
+
+    // P1b 连续流式视口窗口：视口相交章文档池（不含锚点章）+ 挂起的全局目标。
+    // contStreamEpoch：窗口变更计数（绘制/缓存快照用）。
+    // contPendingG：邻章文档未就绪时挂起的目标全局坐标，文档到位后继续推进。
+    std::map<int, ContStreamDoc> contStream;
+    int contStreamEpoch = 0;
+    UnitRasterState unitRasters[kUnitRasterSlots];
+    unsigned long long unitRasterTick = 0;
+    double contPendingG = -1.0;
+    // 锚点章文档的容器（保活：litehtml 文档只持容器裸指针）。
+    std::shared_ptr<PortableContainer> contDocContainer;
+
+    // 目录映射（per-book）：批 6 后目录模型统一由 TocListView 持有，
+    // 选中回写不再需要 suppressTocEvent（程序化选择不触发 OnActivate）。
+};
+
+} // namespace ui_portable

@@ -88,14 +88,12 @@ add_library(recorder STATIC
 target_include_directories(recorder
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_link_libraries(recorder
     PUBLIC
         ${SR_SQLITE_TARGET}
 )
-# std::localtime 弃用告警在 MSVC 下静默（POSIX 下该宏忽略）；统计聚合在 UI 线程执行。
-target_compile_definitions(recorder PUBLIC _CRT_SECURE_NO_WARNINGS)
+target_compile_definitions(recorder PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_features(recorder PUBLIC cxx_std_17)
 set(SR_RECORDER_TARGET recorder)
 
@@ -114,7 +112,7 @@ if(SIMPLEADER_JS_ENABLED)
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
     )
     # core 提供 litehtml 文档/元素 API（新引擎直接在真实 DOM 上执行脚本）。
-    target_link_libraries(jsengine PUBLIC qjs PRIVATE core)
+    target_link_libraries(jsengine PRIVATE qjs core)
     # quickjs-ng 的 JS_CFUNC_DEF 等宏用 C++20 指定初始化器，只能在 C++20 下展开。
     # 该要求限定在 jsengine 内部（PRIVATE），不向 app_wx/core 传播，避免 litehtml 被抬回 C++20。
     target_compile_features(jsengine PRIVATE cxx_std_20)

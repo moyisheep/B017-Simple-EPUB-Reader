@@ -106,23 +106,11 @@ if(SIMPLEADER_BUILD_WX)
             src/App/HostImageUtil.h
             src/App/WxPortableHost.h)
 
+        # include 目录：src/App,Core,Book,Engine,Render,Platform 已通过
+        # core/appcore/render/platform 的 PUBLIC 接口传递，无需重复声明。
+        # 仅保留第三方私有头（stb/tomlpp 在上游是 PRIVATE）。
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
@@ -217,24 +205,10 @@ if(SIMPLEADER_BUILD_WX)
 
         add_executable(app_wx ${APP_WX_SOURCES})
 
+        # Linux：同 Windows，src/ 目录已通过传递依赖获得，仅保留第三方私有头。
+        # gumbo/src 在 Linux 下需要（gumbo 头被部分 Book 源码直接引用）。
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/App
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}

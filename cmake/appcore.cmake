@@ -55,6 +55,7 @@ target_link_libraries(appcore
     PUBLIC
         core
         platform
+    PRIVATE
         render
 )
 

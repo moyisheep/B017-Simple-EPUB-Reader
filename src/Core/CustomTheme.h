@@ -5,9 +5,10 @@
 #pragma once
 
 #include "Theme.h"
-#include "../App/AppSettings.h"   // has_colors/build_from_settings 取 AppSettings（Config 边界）
 
 #include <string>
+
+struct AppSettings;   // 前向声明：避免 Core → App 上层依赖（实现见 CustomTheme.cpp）
 
 namespace custom_theme {
 

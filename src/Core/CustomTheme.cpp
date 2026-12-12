@@ -1,6 +1,8 @@
 // CustomTheme.cpp — F7 自定义主题派生实现（见 CustomTheme.h）。
 #include "CustomTheme.h"
 
+#include "../App/AppSettings.h"   // has_colors/build_from_settings 读取设置字段
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
