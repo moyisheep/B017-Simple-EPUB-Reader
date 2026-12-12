@@ -234,6 +234,19 @@ void HtmlPanel::on_key_down(wxKeyEvent& event)
             case WXK_HOME:   changed = core_->move_caret_edge(false, shift); break;
             case WXK_END:    changed = core_->move_caret_edge(true, shift); break;
             case WXK_RETURN: return;   // 吞掉：设置页无 form 提交语义
+            // 小键盘数字键：NumLock 开启时应输入数字，但 wxWidgets 对小键盘的 CHAR_HOOK
+            // 支持不稳定，直接在 KEY_DOWN 处理（与主键盘数字等效）。
+            case WXK_NUMPAD0: case WXK_NUMPAD1: case WXK_NUMPAD2: case WXK_NUMPAD3:
+            case WXK_NUMPAD4: case WXK_NUMPAD5: case WXK_NUMPAD6: case WXK_NUMPAD7:
+            case WXK_NUMPAD8: case WXK_NUMPAD9:
+                if (!shift && !alt) {
+                    const char digit = '0' + (key - WXK_NUMPAD0);
+                    const std::string utf8(1, digit);
+                    if (core_->insert_text(utf8)) refresh_after_core_change();
+                    return;
+                }
+                event.Skip();
+                return;
             default: 
                 // 字符键：不在此处理，交给 CHAR_HOOK（携带正确的 Unicode/IME 字符）
                 // 必须 Skip()，否则 wxWidgets 不生成后续 CHAR_HOOK/CHAR 事件
