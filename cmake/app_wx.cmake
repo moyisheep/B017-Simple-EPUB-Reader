@@ -30,6 +30,8 @@ if(SIMPLEADER_BUILD_WX)
     # -----------------------------------------------------------------------
     set(APP_WX_COMMON_SOURCES
         src/App/SettingsWindow.cpp
+        src/App/UiKit.cpp
+        src/App/FontPicker.cpp
         src/App/HtmlPanelWx.cpp
         src/Book/StatsCsv.cpp
         src/Book/StatsMarkdown.cpp
@@ -62,6 +64,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/HostContract.cpp
         src/App/HostContract_Reading.cpp
         src/App/HostMetrics.cpp
+        src/App/HostScroll.cpp
         src/App/HostSettings.cpp
         src/App/BookCache.cpp
         src/App/OpenController.cpp

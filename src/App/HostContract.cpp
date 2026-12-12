@@ -3,7 +3,8 @@
 #include "JobQueue.h"   // C2：资源预取统一走后台任务队列
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
-#include "SettingsWindow.h"  // 设置页独立窗口（HtmlPanel 渲染）
+#include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
+#include "UiKit.h"           // 自绘控件套件（查找浮层）
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
@@ -27,6 +28,7 @@
 #include <set>
 #include <memory>
 #include <wx/app.h>   // B-P1-1：wxTheApp->CallAfter 后台开书完成回投 UI 线程
+#include <wx/dcbuffer.h>
 #include <wx/utils.h>  // 设置页：打开数据目录
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
@@ -1653,6 +1655,274 @@ void register_portable_contract()
     host::set_contract(std::move(c));
 }
 
+// ---- 查找浮层（全自绘）：分段模式 + 圆角输入字段 + 计数 + 全书进度行 ----
+// 文本输入仍由 1px 原生 wxTextCtrl 承接（IME/选区/剪贴板），视觉全部自绘。
+class FindBarPanel : public wxPanel {
+public:
+    explicit FindBarPanel(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                  wxBORDER_NONE | wxWANTS_CHARS)
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &FindBarPanel::OnPaint, this);
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+            e.Skip();
+            Compute();
+            SyncKids();
+            Refresh(false);
+        });
+        Bind(wxEVT_LEFT_UP, &FindBarPanel::OnClick, this);
+        Bind(wxEVT_MOTION, &FindBarPanel::OnMotion, this);
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; Refresh(false); });
+    }
+
+    wxSize DoGetBestSize() const override
+    {
+        return wxSize(S(320), HeaderH() + MetaH() + ListH());
+    }
+
+private:
+    int S(int v) const
+    {
+        const wxSize d = GetDPI();
+        return static_cast<int>(v * (d.y > 0 ? d.y / 96.0 : 1.0) + 0.5);
+    }
+    int HeaderH() const { return S(46); }
+    bool MetaShown() const
+    {
+        return g_host.fbsModeFull &&
+               (!g_host.fbsProgressText.empty() || g_host.fbsCancelVisible);
+    }
+    int MetaH() const { return MetaShown() ? S(30) : 0; }
+    bool ListShown() const { return g_host.findHits && g_host.findHits->Queried(); }
+    int ListH() const { return ListShown() ? S(112) + S(6) : 0; }
+
+    void Compute()
+    {
+        const wxSize sz = GetClientSize();
+        const int pad = S(10), top = S(9), h = S(28);
+        mode_ = wxRect(pad, top, S(124), h);
+        const int fx = mode_.GetRight() + S(8);
+        search_ = wxRect(fx, top, std::max(S(80), sz.x - fx - pad), h);
+        meta_ = wxRect(0, HeaderH(), sz.x, MetaH());
+        cancel_ = wxRect();
+        if (g_host.fbsCancelVisible) {
+            cancel_ = wxRect(sz.x - pad - S(56), HeaderH() + S(4), S(56), S(22));
+        }
+        list_ = wxRect(pad, HeaderH() + MetaH(), std::max(0, sz.x - 2 * pad), S(112));
+    }
+
+    void SyncKids()
+    {
+        if (!g_host.findHits) return;
+        const bool show = ListShown();
+        if (show) g_host.findHits->SetSize(list_);
+        g_host.findHits->Show(show);
+    }
+
+    void OnPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        const theme::ThemeTokens& t = theme::current();
+        uikit::Canvas cv(dc);
+        dc.SetBackground(wxBrush(uikit::Col(t.find_popup_bg)));
+        dc.Clear();
+        Compute();
+        SyncKids();
+
+        const bool focus = g_host.findText && g_host.findText->HasFocus();
+        dc.SetPen(wxPen(uikit::Col(focus ? t.find_popup_focus : t.find_popup_border),
+                        focus ? 2 : 1));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRectangle(GetClientRect());
+
+        // 模式分段：本章 / 全书
+        cv.Round(mode_, S(8), uikit::Col(t.track_bg));
+        const int segW = mode_.width / 2;
+        const wxString seg[2] = { tr_label("ui.find.mode_chapter"),
+                                  tr_label("ui.find.mode_full") };
+        const wxColour onAccent = OnAccent(t);
+        const wxFont f = uikit::Font(10.0);
+        for (int i = 0; i < 2; ++i) {
+            const bool on = (i == 1) == g_host.fbsModeFull;
+            const wxRect r(mode_.x + i * segW, mode_.y, segW, mode_.height);
+            if (on) cv.Round(wxRect(r.x + S(2), r.y + S(2), r.width - S(4), r.height - S(4)),
+                             S(6), uikit::Col(t.accent));
+            else if (hover_ == i) cv.Round(wxRect(r.x + S(2), r.y + S(2),
+                                                  r.width - S(4), r.height - S(4)),
+                                           S(6), uikit::Col(t.hover_bg));
+            const wxString& s = seg[i];
+            cv.Text(s, r.x + (r.width - cv.Measure(s, f).x) / 2,
+                    r.y + (r.height - cv.Measure(s, f).y) / 2, f,
+                    on ? onAccent : uikit::Col(t.text_secondary));
+        }
+
+        // 输入字段
+        cv.Round(search_, S(9), uikit::Col(t.window_bg));
+        cv.RoundStroke(search_, S(9),
+                       uikit::Col(focus ? t.find_popup_focus : t.border),
+                       focus ? 1.6 : 1.0);
+        const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
+        const int padX = S(10);
+        const int ty = search_.y + (search_.height - cv.Measure(wxT("X"), f).y) / 2;
+        const int countW = g_host.findCountText.empty()
+            ? 0 : cv.Measure(g_host.findCountText, uikit::Font(9.0)).x + S(8);
+        const int textMaxW = search_.width - padX * 2 - countW;
+        if (val.empty()) {
+            const wxString hint = tr_label("ui.find.hint");
+            cv.Text(uikit::Ellipsize(dc, hint, textMaxW), search_.x + padX, ty, f,
+                    uikit::Col(t.text_secondary));
+        } else {
+            long a = 0, b = 0;
+            if (g_host.findText) g_host.findText->GetSelection(&a, &b);
+            if (a != b) {
+                const int sx = search_.x + padX + cv.Measure(val.Left(std::min(a, b)), f).x;
+                const int ex = search_.x + padX + cv.Measure(val.Left(std::max(a, b)), f).x;
+                cv.Round(wxRect(sx, search_.y + S(5), std::max(1, ex - sx),
+                                search_.height - S(10)), S(3), uikit::Col(t.accent_soft));
+            }
+            cv.Text(uikit::Ellipsize(dc, val, textMaxW), search_.x + padX, ty, f,
+                    uikit::Col(t.text_primary));
+        }
+        if (!g_host.findCountText.empty()) {
+            const wxFont fc = uikit::Font(9.0);
+            cv.Text(g_host.findCountText,
+                    search_.GetRight() - S(8) - cv.Measure(g_host.findCountText, fc).x,
+                    search_.y + (search_.height - cv.Measure(wxT("X"), fc).y) / 2,
+                    fc, uikit::Col(t.text_secondary));
+        }
+
+        // 全书扫描进度行 + 取消胶囊
+        if (MetaShown()) {
+            const wxFont fm = uikit::Font(9.5);
+            if (!g_host.fbsProgressText.empty()) {
+                int right = search_.GetRight();
+                if (g_host.fbsCancelVisible) right = cancel_.x - S(8);
+                // 进度行横跨浮层整宽（与左侧内边距对齐）：字段列宽度只有 ~130px，
+                // 沿字段左沿起排会让计数被省略号吃掉。
+                const int left = S(10);
+                cv.Text(uikit::Ellipsize(dc, g_host.fbsProgressText,
+                                         std::max(0, right - left)),
+                        left, meta_.y + (meta_.height - cv.Measure(wxT("X"), fm).y) / 2,
+                        fm, uikit::Col(t.text_secondary));
+            }
+            if (g_host.fbsCancelVisible) {
+                cv.Round(cancel_, S(7), uikit::Col(t.find_popup_bg));
+                cv.RoundStroke(cancel_, S(7),
+                               uikit::Col(hover_ == 2 ? t.accent : t.border),
+                               hover_ == 2 ? 1.5 : 1.1);
+                const wxString s = tr_label("ui.find.cancel");
+                cv.Text(s, cancel_.x + (cancel_.width - cv.Measure(s, fm).x) / 2,
+                        cancel_.y + (cancel_.height - cv.Measure(s, fm).y) / 2,
+                        fm, uikit::Col(hover_ == 2 ? t.text_primary : t.text_secondary));
+            }
+        }
+
+        PositionSink();
+    }
+
+    void PositionSink()
+    {
+        if (!g_host.findText || !IsShown()) return;
+        const wxFont f = uikit::Font(10.5);
+        g_host.findText->SetFont(f);
+        g_host.findText->SetBackgroundColour(uikit::Col(theme::current().window_bg));
+        g_host.findText->SetForegroundColour(uikit::Col(theme::current().window_bg));
+        const wxString val = g_host.findText->GetValue();
+        const long caret = std::clamp<long>(g_host.findText->GetInsertionPoint(), 0,
+                                            static_cast<long>(val.length()));
+        wxClientDC dc(this);
+        dc.SetFont(f);
+        int x = search_.x + S(10) + dc.GetTextExtent(val.Left(static_cast<size_t>(caret))).x;
+        x = std::clamp(x, search_.x + S(6), search_.GetRight() - S(6));
+        const int fh = std::max(S(16), dc.GetTextExtent(wxT("X")).y);
+        const int y = search_.y + (search_.height - fh) / 2;
+        g_host.findText->SetSize(x, y, 1, fh);
+        if (!g_host.findText->IsShown()) g_host.findText->Show();
+        g_host.findText->Raise();
+    }
+
+    void Refocus()
+    {
+        if (g_host.findText) {
+            g_host.findText->SetFocus();
+            PositionSink();
+        }
+        Refresh(false);
+    }
+
+    static wxColour OnAccent(const theme::ThemeTokens& t)
+    {
+        const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g +
+                            0.0722 * t.accent.b) / 255.0;
+        return lum > 0.62 ? uikit::Col(t.text_primary) : wxColour(255, 255, 255);
+    }
+
+    void OnMotion(wxMouseEvent& e)
+    {
+        Compute();
+        const wxPoint p = e.GetPosition();
+        int h = -1;
+        const int segW = mode_.width / 2;
+        if (mode_.Contains(p)) h = p.x < mode_.x + segW ? 0 : 1;
+        else if (g_host.fbsCancelVisible && cancel_.Contains(p)) h = 2;
+        if (h != hover_) { hover_ = h; Refresh(false); }
+        SetCursor(mode_.Contains(p) || (g_host.fbsCancelVisible && cancel_.Contains(p))
+                      ? wxCursor(wxCURSOR_HAND)
+                      : (search_.Contains(p) ? wxCursor(wxCURSOR_IBEAM)
+                                             : wxCursor(wxCURSOR_ARROW)));
+        e.Skip();
+    }
+
+    void OnClick(wxMouseEvent& e)
+    {
+        Compute();
+        const wxPoint p = e.GetPosition();
+        const int segW = mode_.width / 2;
+        if (mode_.Contains(p)) {
+            const bool full = p.x >= mode_.x + segW;
+            if (full != g_host.fbsModeFull) {
+                g_host.fbsModeFull = full;
+                if (full) {
+                    start_fullbook_impl();
+                } else {
+                    cancel_fullbook_impl();
+                    run_find_impl();
+                }
+            }
+            Refocus();
+            return;
+        }
+        if (g_host.fbsCancelVisible && cancel_.Contains(p)) {
+            cancel_fullbook_impl();
+            Refocus();
+            return;
+        }
+        if (search_.Contains(p)) {
+            if (g_host.findText) {
+                const wxFont f = uikit::Font(10.5);
+                wxClientDC dc(this);
+                dc.SetFont(f);
+                const wxString val = g_host.findText->GetValue();
+                const int rel = p.x - search_.x - S(10);
+                long best = 0;
+                int bestD = 1 << 30;
+                for (long i = 0; i <= static_cast<long>(val.length()); ++i) {
+                    const int d = std::abs(dc.GetTextExtent(val.Left(static_cast<size_t>(i))).x - rel);
+                    if (d < bestD) { bestD = d; best = i; }
+                }
+                g_host.findText->SetInsertionPoint(best);
+            }
+            Refocus();
+            return;
+        }
+        Refocus();
+    }
+
+    wxRect mode_, search_, meta_, cancel_, list_;
+    int hover_ = -1;
+};
+
 // ---- moved from wx_portable_host.cpp line 3749 ----
 wxWindow* create_host(wxWindow* parent) {
     // 注意：不得在此再次 g_cfg.load_global()。宿主壳 OnInit 已先 load_global 并按
@@ -2285,72 +2555,17 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.toc->SetDropTarget(new BookDropTarget());
     g_host.splitter->SetDropTarget(new BookDropTarget());
 
-    // v2：查找浮层——默认隐藏，Ctrl+F 从阅读区右上角弹出；仅输入框 + 内嵌计数，
-    // 命中列表自浮层下拉展开；不进主 sizer，不挤占正文布局。
-    g_host.findBar = new wxPanel(g_host.canvasWrap, wxID_ANY);
-    g_host.findBar->SetBackgroundStyle(wxBG_STYLE_PAINT);
-    {
-        const theme::ThemeTokens& ft = theme::current();
-        g_host.findBar->SetBackgroundColour(rgba8(ft.find_popup_bg));
-        g_host.findBar->SetForegroundColour(rgba8(ft.text_primary));
-    }
-    auto* findOuter = new wxBoxSizer(wxVERTICAL);
-    auto* findRow = new wxBoxSizer(wxHORIZONTAL);
-    // A1-1：查找模式切换——本章（既有章节内查找）/ 全书（跨章分片扫描），两击内可达。
-    g_host.fbsMode = new wxChoice(g_host.findBar, wxID_ANY, wxDefaultPosition,
-                                  wxSize(-1, -1), 0, nullptr);
-    g_host.fbsMode->Append(tr_label("ui.find.mode_chapter"));
-    g_host.fbsMode->Append(tr_label("ui.find.mode_full"));
-    g_host.fbsMode->SetSelection(0);
+    // v2：查找浮层——全自绘（无原生控件）：分段模式 + 圆角输入字段 + 计数 +
+    // 全书扫描进度行；文本输入由 1px 原生 wxTextCtrl 承接 IME，显示由浮层绘制。
+    g_host.findBar = new FindBarPanel(g_host.canvasWrap);
     g_host.findText = new wxTextCtrl(g_host.findBar, wxID_ANY, wxEmptyString,
-                                     wxDefaultPosition, wxSize(200, -1),
-                                     wxTE_PROCESS_ENTER);
-    g_host.findText->SetHint(wxString::FromUTF8(std::string(lang::tr("ui.find.hint")).c_str()));
-    {
-        const theme::ThemeTokens& ft = theme::current();
-        g_host.findText->SetBackgroundColour(rgba8(ft.find_popup_bg));
-        g_host.findText->SetForegroundColour(rgba8(ft.text_primary));
-        g_host.findCount = new wxStaticText(g_host.findBar, wxID_ANY, wxEmptyString);
-        g_host.findCount->SetForegroundColour(rgba8(ft.text_secondary));
-    }
-    findRow->Add(g_host.fbsMode, 0, wxALIGN_CENTER | wxALL, 4);
-    findRow->Add(g_host.findText, 1, wxALIGN_CENTER | wxALL, 4);
-    // A4-8：计数标签右侧留足内边距，避免窄窗右缘 ~3px 裁切。
-    findRow->Add(g_host.findCount, 0, wxALIGN_CENTER | wxTOP | wxBOTTOM | wxLEFT, 4);
-    findRow->AddSpacer(4);
-    // A1-1：全书扫描进度行（扫描中计数 / 完成汇总 / 取消按钮）；章节模式下隐藏。
-    auto* findMetaRow = new wxBoxSizer(wxHORIZONTAL);
-    {
-        const theme::ThemeTokens& ft = theme::current();
-        g_host.fbsProgress = new wxStaticText(g_host.findBar, wxID_ANY, wxEmptyString);
-        g_host.fbsProgress->SetForegroundColour(rgba8(ft.text_secondary));
-    }
-    g_host.fbsCancel = new wxButton(g_host.findBar, wxID_ANY, tr_label("ui.find.cancel"),
-                                    wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-    g_host.fbsCancel->Hide();
-    findMetaRow->Add(g_host.fbsProgress, 1, wxALIGN_CENTER | wxLEFT | wxRIGHT, 4);
-    findMetaRow->Add(g_host.fbsCancel, 0, wxALIGN_CENTER | wxRIGHT, 4);
+                                     wxDefaultPosition, wxSize(1, 16),
+                                     wxTE_PROCESS_ENTER | wxBORDER_NONE | wxTE_NOHIDESEL);
+    g_host.findText->Hide();
     // B6 #3：命中列表自绘面板——作为浮层下拉区，不再是底部大块面板。
     g_host.findHits = new FindHitList(g_host.findBar);
-    g_host.findHits->SetMinSize(wxSize(160, 84));
-    findOuter->Add(findRow, 0, wxEXPAND);
-    findOuter->Add(findMetaRow, 0, wxEXPAND);
-    findOuter->Add(g_host.findHits, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
-    g_host.findBar->SetSizer(findOuter);
     g_host.findBar->Hide();
     refresh_find_state();
-
-    // 浮层自绘：背景取 token；常态中性描边，输入聚焦时描边点亮 accent。
-    g_host.findBar->Bind(wxEVT_PAINT, [](wxPaintEvent&) {
-        wxPaintDC dc(g_host.findBar);
-        const theme::ThemeTokens& ft = theme::current();
-        dc.SetBackground(rgba8(ft.find_popup_bg));
-        dc.Clear();
-        const bool focus = focus_inside_find();
-        dc.SetPen(wxPen(rgba8(focus ? ft.find_popup_focus : ft.find_popup_border), focus ? 2 : 1));
-        dc.SetBrush(*wxTRANSPARENT_BRUSH);
-        dc.DrawRectangle(g_host.findBar->GetClientRect());
-    });
 
     // 失焦延迟收起：焦点移入命中列表不算离开；150ms 后焦点仍在浮层外才关闭。
     g_host.findFocusTimer = new wxTimer(g_host.findBar);
@@ -2359,13 +2574,10 @@ wxWindow* create_host(wxWindow* parent) {
         if (!focus_inside_find()) close_find_bar_impl();
     }, g_host.findFocusTimer->GetId());
 
-    g_host.fbsMode->Bind(wxEVT_CHOICE, [](wxCommandEvent&) {
-        g_host.fbsModeFull = g_host.fbsMode && g_host.fbsMode->GetSelection() == 1;
-        if (g_host.fbsModeFull) start_fullbook_impl();
-        else run_find_impl();
+    g_host.findText->Bind(wxEVT_TEXT, [](wxCommandEvent&) {
+        run_find_impl();
+        if (g_host.findBar) g_host.findBar->Refresh(false);
     });
-    g_host.fbsCancel->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { cancel_fullbook_impl(); });
-    g_host.findText->Bind(wxEVT_TEXT, [](wxCommandEvent&) { run_find_impl(); });
     g_host.findText->Bind(wxEVT_TEXT_ENTER, [](wxCommandEvent&) {
         find_next_impl(!wxGetKeyState(WXK_SHIFT));   // Enter=下一个；Shift+Enter=上一个
     });
@@ -2388,7 +2600,6 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.fbsModeFull) jump_fullbook_hit_impl(sel);
         else jump_to_hit_impl();
     };
-
     // A1-2：命令面板浮层——默认隐藏，Ctrl+K 从阅读区顶部居中弹出；输入框 + 结果列表，
     // 样式复用查找浮层 token（亮/暗双套），失焦延迟收起。
     g_host.palettePanel = new wxPanel(g_host.canvasWrap, wxID_ANY);
@@ -3446,10 +3657,10 @@ void open_find_bar()
     if (!g_host.findBar) return;
     obs::crumb("ui", "find bar opened");
     g_host.fbsModeFull = false;
-    if (g_host.fbsMode) g_host.fbsMode->SetSelection(0);
     g_host.findBar->Show();
     g_host.findBar->Layout();
     position_find_float();
+    if (g_host.findBar) g_host.findBar->Refresh(false);
     if (g_host.findText) { g_host.findText->SetFocus(); g_host.findText->SelectAll(); }
 }
 
@@ -3458,10 +3669,10 @@ void open_find_full()
 {
     if (!g_host.findBar) return;
     g_host.fbsModeFull = true;
-    if (g_host.fbsMode) g_host.fbsMode->SetSelection(1);
     g_host.findBar->Show();
     g_host.findBar->Layout();
     position_find_float();
+    if (g_host.findBar) g_host.findBar->Refresh(false);
     if (g_host.findText) { g_host.findText->SetFocus(); g_host.findText->SelectAll(); }
     start_fullbook_impl();
 }

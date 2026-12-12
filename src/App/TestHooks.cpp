@@ -3,6 +3,7 @@
 #include "HostImageUtil.h"
 #include "FootnotePopup.h"
 #include "AppTheme.h"
+#include "SettingsWindow.h"
 #include "../Engine/FootnoteNotes.h"
 
 #include <chrono>
@@ -13,6 +14,8 @@
 #include <thread>
 #include <wx/app.h>
 #include <wx/dcclient.h>
+#include <wx/dcmemory.h>
+#include <wx/image.h>
 
 namespace ui_portable {
 
@@ -32,11 +35,57 @@ void seg_dump_all(std::ostream& os) {
     seg_dump(os, "segC", g_segCopy);
     os << " frames=" << g_paintFrames.load(std::memory_order_relaxed);
 }
+
+// 查找浮层取证：父面板自绘 + 命中列表子窗分别 Blit 后合成 PNG（跨平台）。
+bool capture_find_bar_png(const std::string& out)
+{
+    if (!g_host.findBar || out.empty()) return false;
+    for (int i = 0; i < 3; ++i) {
+        g_host.findBar->Refresh(false);
+        g_host.findBar->Update();
+        wxTheApp->Yield(true);
+        wxMilliSleep(30);
+    }
+    const wxSize sz = g_host.findBar->GetClientSize();
+    if (sz.x <= 0 || sz.y <= 0) return false;
+    // 24 位位图：窗口 DC 的 Blit 不提供有效 alpha，32 位捕获存 PNG 后文字会被
+    // 半透明通道吞掉（深色字在白底上几乎不可见）。
+    wxBitmap bmp(sz.x, sz.y, 24);
+    {
+        wxMemoryDC mem(bmp);
+        { wxClientDC dc(g_host.findBar); mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0)); }
+        if (g_host.findHits && g_host.findHits->IsShown()) {
+            g_host.findHits->Refresh(false);
+            g_host.findHits->Update();
+            const wxSize ls = g_host.findHits->GetClientSize();
+            if (ls.x > 0 && ls.y > 0) {
+                wxBitmap lb(ls.x, ls.y, 24);
+                wxMemoryDC lm(lb);
+                { wxClientDC ldc(g_host.findHits); lm.Blit(wxPoint(0, 0), ls, &ldc, wxPoint(0, 0)); }
+                lm.SelectObject(wxNullBitmap);
+                mem.DrawBitmap(lb, g_host.findHits->GetPosition());
+            }
+        }
+    }
+    return bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+}
 } // namespace
 
 
 // ---- moved from wx_portable_host.cpp line 5766 ----
+static void poll_test_hooks_body();
 void poll_test_hooks()
+{
+    // 防重入：采帧钩子在 Yield 内会让定时器再次派发，嵌套执行会打乱被测状态
+    // （另一个钩子文件被提前消费、状态文件与位图取自不同帧）。
+    static bool in_poll = false;
+    if (in_poll) return;
+    in_poll = true;
+    struct Reset { bool* p; ~Reset() { *p = false; } } reset{&in_poll};
+    poll_test_hooks_body();
+}
+
+static void poll_test_hooks_body()
 {
     const std::string dir = settings_dir();
     if (dir.empty()) return;
@@ -169,8 +218,8 @@ void poll_test_hooks()
         // v2 冒烟钩子：查找条 / 图片窗（独立 SR_SETTINGS_DIR 隔离）。
         // 文件首行可选为查询词：预填并立即执行，便于无头/采帧验证浮层命中列表。
         if (std::filesystem::exists(dir + "sr_test_find.txt")) {
-            std::string findQuery;
-            { std::ifstream f(dir + "sr_test_find.txt"); std::getline(f, findQuery); }
+            std::string findQuery, shot;
+            { std::ifstream f(dir + "sr_test_find.txt"); std::getline(f, findQuery); std::getline(f, shot); }
             std::filesystem::remove(dir + "sr_test_find.txt", hookEc);
             g_host.findKeepOpen = true;  // 采帧通道：浮层保持可见，不随失焦收起
             open_find_bar();
@@ -178,6 +227,7 @@ void poll_test_hooks()
                 g_host.findText->SetValue(wxString::FromUTF8(findQuery));
                 run_find_impl();
             }
+            if (!shot.empty()) capture_find_bar_png(shot);
         }
     }
     {
@@ -185,9 +235,10 @@ void poll_test_hooks()
         // 文件首行可选查询词：预填并立即跨章扫描，供无头/采帧验证结果列表。
         if (std::filesystem::exists(dir + "sr_test_find_full.txt")) {
             std::ifstream f(dir + "sr_test_find_full.txt");
-            std::string findQuery, second;
+            std::string findQuery, second, shot;
             std::getline(f, findQuery);
             std::getline(f, second);
+            std::getline(f, shot);
             f.close();  // Windows：先关流再删，避免共享违例导致钩子残留重复触发
             std::filesystem::remove(dir + "sr_test_find_full.txt", hookEc);
             g_host.findKeepOpen = true;
@@ -197,6 +248,12 @@ void poll_test_hooks()
                 g_host.findText->SetValue(wxString::FromUTF8(findQuery));
                 run_find_impl();  // 显式触发：SetValue 在控件未 realize 时可能不发 TEXT
             }
+            // 全书扫描异步：等 worker 回投完成再采帧，否则抓到的是 0/0 扫描中状态。
+            for (int i = 0; i < 400 && g_host.fbsCancelVisible && wxTheApp; ++i) {
+                wxTheApp->Yield(true);
+                wxMilliSleep(10);
+            }
+            if (!shot.empty()) capture_find_bar_png(shot);
         }
     }
     {
@@ -835,11 +892,10 @@ void poll_test_hooks()
             std::ofstream f(dir + "sr_test_home_dump.html", std::ios::binary);
             if (f) { const std::string html = compose_homepage_html(); f.write(html.data(), static_cast<std::streamsize>(html.size())); }
         }
-        // 设置页无头 dump：验证 compose_settings_html() 产出的 HTML 结构。
+        // 设置页无头 dump：自绘页离屏渲染 PNG（不再产出 HTML）。
         if (std::filesystem::exists(dir + "sr_test_settings_html.txt")) {
             std::filesystem::remove(dir + "sr_test_settings_html.txt", hookEc);
-            std::ofstream f(dir + "sr_test_settings_dump.html", std::ios::binary);
-            if (f) { const std::string html = compose_settings_html(); f.write(html.data(), static_cast<std::streamsize>(html.size())); }
+            settings_win::render_page_png(dir + "sr_test_settings_dump.png", 0, 0);
         }
         // 阅读器正文无头取证：共享离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
         // 钩子文件首行 = 输出文件名（存 smoke/shots/）；仅书已加载时出帧。

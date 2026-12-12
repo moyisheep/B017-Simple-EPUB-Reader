@@ -64,7 +64,7 @@ void run_find_impl()
     g_host.active->hitOffsets.clear();
     g_host.findHits->Clear();
     g_host.active->findSel = -1;
-    if (q.empty()) return;
+    if (q.empty()) { refresh_find_state(); return; }
 
     std::string chap;
     if (g_host.active->book) chap = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
@@ -103,13 +103,18 @@ void refresh_find_state()
 {
     if (!g_host.findHits) return;
     const int n = static_cast<int>(g_host.active->hitOffsets.size());
-    if (g_host.findCount) {
-        if (n > 0) {
-            const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
-            g_host.findCount->SetLabel(wxString::Format(fmt, g_host.active->findSel + 1, n));
-        } else {
-            g_host.findCount->SetLabel(wxEmptyString);
-        }
+    // 全书模式在进度行展示总数；字段右侧的本章计数属于旧一章的残留，清空。
+    if (g_host.fbsModeFull) {
+        g_host.findCountText.clear();
+    } else if (n > 0) {
+        const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
+        g_host.findCountText = wxString::Format(fmt, g_host.active->findSel + 1, n);
+    } else {
+        g_host.findCountText.clear();
+    }
+    if (g_host.findBar) {
+        g_host.findBar->Refresh(false);
+        if (g_host.findBar->IsShown()) position_find_float();
     }
 }
 
@@ -145,7 +150,6 @@ void find_next_impl(bool forward)
 // ---- moved from wx_portable_host.cpp line 3527 ----
 void refresh_fullbook_progress()
 {
-    if (!g_host.fbsProgress) return;
     auto s = g_host.fbsSession;
     if (!s) return;
     // B-P1-2：扫描期间 UI 只读 worker 写入的原子快照，不并发访问 Searcher。
@@ -154,19 +158,19 @@ void refresh_fullbook_progress()
     const int hits = s->hitCount.load();
     if (s->done.load() && s->searcher) {
         if (hits == 0) {
-            g_host.fbsProgress->SetLabel(wxString::FromUTF8(
-                std::string(lang::tr("ui.find.full_none")).c_str()));
+            g_host.fbsProgressText = wxString::FromUTF8(
+                std::string(lang::tr("ui.find.full_none")).c_str());
         } else {
             const wxString fmt = wxString::FromUTF8(
                 std::string(lang::tr("ui.find.done_full")).c_str());
-            g_host.fbsProgress->SetLabel(wxString::Format(fmt,
-                s->hitChapters.load(), hits));
+            g_host.fbsProgressText = wxString::Format(fmt, s->hitChapters.load(), hits);
         }
     } else {
         const wxString fmt = wxString::FromUTF8(
             std::string(lang::tr("ui.find.scanning")).c_str());
-        g_host.fbsProgress->SetLabel(wxString::Format(fmt, scanned, total, hits));
+        g_host.fbsProgressText = wxString::Format(fmt, scanned, total, hits);
     }
+    if (g_host.findBar) g_host.findBar->Refresh(false);
 }
 
 // ---- moved from wx_portable_host.cpp line 3549 ----
@@ -181,8 +185,9 @@ void finish_fullbook_impl(std::shared_ptr<FbsSession> session)
         // 后台 Book 打开/加载失败：清空结果与进度，隐藏取消按钮。
         g_host.fbsHits.clear();
         if (g_host.findHits) g_host.findHits->Clear();
-        if (g_host.fbsProgress) g_host.fbsProgress->SetLabel(wxEmptyString);
-        if (g_host.fbsCancel) g_host.fbsCancel->Hide();
+        g_host.fbsProgressText.clear();
+        g_host.fbsCancelVisible = false;
+        position_find_float();
         return;
     }
     session->done.store(true);
@@ -201,7 +206,8 @@ void finish_fullbook_impl(std::shared_ptr<FbsSession> session)
     }
     if (g_host.findHits) g_host.findHits->SetHits(std::move(rows), {});
     refresh_fullbook_progress();
-    if (g_host.fbsCancel) g_host.fbsCancel->Hide();
+    g_host.fbsCancelVisible = false;
+    position_find_float();
     // 测试钩子：自动选中首条命中并走跳转定位通道（采帧验证跨章跳转）。
     if (g_host.fbsAutoJump && !g_host.fbsHits.empty()) {
         g_host.fbsAutoJump = false;
@@ -228,9 +234,11 @@ void cancel_fullbook_impl()
     g_host.fbsSession.reset();
     g_host.fbsHits.clear();
     if (g_host.findHits) g_host.findHits->Clear();
-    if (g_host.fbsProgress) g_host.fbsProgress->SetLabel(wxEmptyString);
-    if (g_host.fbsCancel) g_host.fbsCancel->Hide();
+    g_host.fbsProgressText.clear();
+    g_host.findCountText.clear();   // 本章计数属于旧模式，切换模式时一并清掉
+    g_host.fbsCancelVisible = false;
     g_host.active->pendingHit = false;
+    position_find_float();
 }
 
 // ---- moved from wx_portable_host.cpp line 3598 ----
@@ -250,7 +258,10 @@ void start_fullbook_impl()
     session->scanBook = g_host.active->book;
     g_host.fbsSession = session;
 
-    if (g_host.fbsCancel) g_host.fbsCancel->Show();
+    if (g_host.fbsCancelVisible == false) {
+        g_host.fbsCancelVisible = true;
+        position_find_float();
+    }
     refresh_fullbook_progress();
     session->jobToken = job_queue().submit(
         JobPriority::Normal,
@@ -302,6 +313,9 @@ void position_find_float()
     const int margin = 12;
     // A4-8：窄窗下浮层宽度随可用宽度收缩（下限 180），不再按固定 320 外溢被裁切。
     const int w = std::min(320, std::max(180, wrap.x - 2 * margin));
+    // DoGetBestSize 依当前状态（进度行/命中列表）变化，wx 会缓存旧值；
+    // 不失效缓存时“查询后出现列表”不会把浮层撑高，列表被裁掉。
+    g_host.findBar->InvalidateBestSize();
     g_host.findBar->SetSize(wxSize(w, g_host.findBar->GetBestSize().GetHeight()));
     const int x = std::max(0, wrap.x - w - margin);
     g_host.findBar->Move(wxPoint(x, margin));

@@ -179,7 +179,6 @@ void stats_load(StatsData& d);
 std::string load_homepage_template();
 std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor);
 std::string compose_homepage_html();
-std::string compose_settings_html(int page = 0);   // 设置页（宿主合成页，HTML 渲染，左侧导航分页）
 std::string compose_error_html(int errorKind, const std::string& msg);   // B6：按类别分派文案
 std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（不伪装主页）
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。

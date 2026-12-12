@@ -1,0 +1,89 @@
+// UiKit.h —— 自绘界面共用绘图与输入承接工具（零 HTML、零平台特定 API）。
+//
+// 设计口径（2026-12 设置/字体/查找界面重设计）：
+//   1. 所有界面由 wxDC + 主题 token 直接绘制，双缓冲避免闪烁；
+//   2. 文本输入不自绘键盘处理，而是叠放 1px 宽的原生 wxTextCtrl 承接
+//      IME/选区/剪贴板（通用 wxWindow 收不到 IME 提交），显示仍由自绘完成；
+//   3. 颜色/圆角/字号统一由本模块提供，保证各界面观感一致。
+#pragma once
+
+#include <wx/wx.h>
+#include <wx/textctrl.h>
+
+#include <functional>
+#include <string>
+
+#include "../Core/ColorTypes.h"
+
+namespace uikit {
+
+wxColour Col(const ColorRGBA8& c);
+// pctB: 0..100，b 的混合占比。
+wxColour Mix(const ColorRGBA8& a, const ColorRGBA8& b, int pctB);
+
+wxFont Font(double pt, bool bold = false);
+wxString U8(const std::string& s);
+std::string ToU8(const wxString& s);
+wxString Ellipsize(wxDC& dc, const wxString& s, int maxW);
+
+// 抗锯齿形状 + 清晰文字（形状走 wxGraphicsContext，文字走 DC/ClearType）。
+class Canvas {
+public:
+    explicit Canvas(wxDC& dc);
+    ~Canvas();
+    Canvas(const Canvas&) = delete;
+    Canvas& operator=(const Canvas&) = delete;
+
+    void Rect(const wxRect& r, const wxColour& fill);
+    void Round(const wxRect& r, double radius, const wxColour& fill);
+    void RoundStroke(const wxRect& r, double radius, const wxColour& c, double width = 1.0);
+    void Line(int x1, int y1, int x2, int y2, const wxColour& c, double width = 1.0);
+    void Circle(int cx, int cy, int radius, const wxColour& fill);
+    void CircleStroke(int cx, int cy, int radius, const wxColour& c, double width);
+    void Checkmark(int x, int y, int w, int h, const wxColour& c, double stroke);
+    void Chevron(int cx, int cy, int size, bool down, const wxColour& c, double stroke);
+    void Text(const wxString& s, int x, int y, const wxFont& f, const wxColour& c);
+    wxSize Measure(const wxString& s, const wxFont& f);
+    wxDC& dc() { return dc_; }
+
+private:
+    void FlushGc();
+    wxGraphicsContext* Gc();
+
+    wxDC& dc_;
+    wxGraphicsContext* gc_ = nullptr;
+};
+
+// 1px 宽原生编辑承接器：显示由调用方自绘，本类只接键盘/IME/选区。
+class TextSink {
+public:
+    ~TextSink();
+
+    std::function<void()> on_change;           // 文本或选区变化
+    std::function<bool(wxKeyEvent&)> on_key;   // 返回 true 表示已处理
+
+    void Bind(wxWindow* parent);               // 惰性创建（首用前调用一次）
+    void ShowAt(const wxRect& caret);          // 置于 1px 光标列（父坐标）
+    void Hide();
+    void Focus();
+    void Style(const wxColour& bg, const wxColour& fg, const wxFont& f);
+
+    bool IsFocused() const;
+    bool Owns(const wxWindow* w) const { return w == ctrl_; }
+    wxTextCtrl* ctrl() const { return ctrl_; }
+
+    wxString Value() const;
+    void SetValue(const wxString& v);          // 不触发 on_change
+    long InsertionPoint() const;
+    long SelFrom() const;
+    long SelTo() const;
+    void SetInsertion(long pos);
+    void SetSelection(long from, long to);
+    void SelectAll();
+
+private:
+    wxTextCtrl* ctrl_ = nullptr;
+    bool guard_ = false;
+};
+
+} // namespace uikit

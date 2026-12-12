@@ -1,8 +1,10 @@
-// SettingsWindow.h — 设置页独立窗口（HtmlPanel 渲染 HTML + 表单交互）。
+// SettingsWindow.h — 设置页独立窗口（全自绘，无 HTML）。
 //
-// 方案 A + HTML：设置页以独立 wxFrame + HtmlPanel 呈现，主题/风格与主页一致，
-// 表单用 litehtml 真控件；点击经 HtmlPanel 表单回调写回 g_cfg 并刷新。
+// 版式与交互全部由 wxDC + 主题 token 直接绘制；文本输入经 1px 原生编辑
+// 承接器支持输入法。取值/落盘仍走 ui_portable::on_settings_* 通道。
 #pragma once
+
+#include <string>
 
 namespace settings_win {
 
@@ -12,5 +14,8 @@ void open(int page = 0);
 void close();
 // 是否已打开。
 bool is_open();
+
+// 冒烟取证：把指定页渲染为 PNG（不打开窗口）。
+bool render_page_png(const std::string& path_utf8, int scroll_y, int page);
 
 } // namespace settings_win

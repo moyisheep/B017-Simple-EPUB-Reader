@@ -22,12 +22,14 @@
 #include "HtmlPanel.h"
 
 class wxScrollBar;
+class wxTextCtrl;
 class wxPaintEvent;
 class wxSizeEvent;
 class wxMouseEvent;
 class wxCommandEvent;
 class wxScrollEvent;
 class wxKeyEvent;
+class wxFocusEvent;
 class UiScrollBar;
 
 class HtmlPanel : public wxPanel {
@@ -74,12 +76,26 @@ private:
     void on_motion(wxMouseEvent& event);
     void on_leave_window(wxMouseEvent& event);
     void on_scroll(wxScrollEvent& event);
-    // 键盘：CHAR_HOOK 走普通字符插入，CHAR 走 IME 提交字符，KEY_DOWN 走编辑/导航键。
+    // 键盘（面板自身聚焦时的后备路径）：CHAR_HOOK/CHAR 插入字符，KEY_DOWN 编辑/导航。
     void on_char_hook(wxKeyEvent& event);
     void on_char(wxKeyEvent& event);
     void on_key_down(wxKeyEvent& event);
     void clipboard_copy(bool cut);
     void clipboard_paste();
+
+    // ---- 原生编辑控件：焦点落在文本控件时，把编辑面交给 wxTextCtrl ----
+    // 通用 wxWindow 收不到原生 IME 提交（仅原生 EDIT 能承接），故以 wxTextCtrl
+    // 叠放承接全部输入（含输入法），再把状态同步回无头核心；核心仍负责配置回调。
+    void ensure_editor();
+    void activate_editor();          // 定位/同步/显示并聚焦原生控件
+    void deactivate_editor();        // 隐藏并交还焦点给面板
+    void position_editor();          // 按核心焦点控件矩形重新叠放
+    void restyle_editor();           // 主题变化时同步原生控件配色/字号
+    void sync_editor_from_core();    // 核心状态 → 原生控件（不触发回写）
+    void push_editor_to_core();      // 原生控件状态 → 核心
+    void on_editor_edit(wxCommandEvent& event);   // TEXT/KEY_UP/LEFT_UP 统一回写
+    void on_editor_key(wxKeyEvent& event);
+    void on_editor_kill_focus(wxFocusEvent& event);
 
     void sync_scrollbar();
     void rebuild_bitmap();
@@ -94,6 +110,8 @@ private:
     std::unique_ptr<htmlpanel::HtmlDocumentView> core_;
     wxBitmap frame_bitmap_;   // 缓存落屏位图（避免 on_paint 每次构造拷贝整帧）
     UiScrollBar* vscroll_ = nullptr;
+    wxTextCtrl*  editor_ = nullptr;   // 焦点文本控件的原生编辑面（懒创建）
+    bool editor_sync_guard_ = false;  // 程序性写入原生控件时抑制回写
     int scroll_y_ = 0;
     bool inner_mode_ = false; // 滚动条当前映射内滚动容器（否则映射整页外层滚动）
 };

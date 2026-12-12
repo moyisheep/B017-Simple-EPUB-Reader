@@ -323,6 +323,11 @@ bool on_settings_cycle(const std::string& id)
 
 // ---- 数据目录 / 背景 / 快捷键重置 ----
 
+std::string settings_effective_data_dir()
+{
+    return resolve_data_dir();
+}
+
 bool on_settings_data_dir(const std::string& dir8)
 {
     const std::string prevDir = g_cfg.data_dir;

@@ -14,8 +14,11 @@
 #include <wx/dataobj.h>
 #include <wx/dcclient.h>
 #include <wx/event.h>
+#include <wx/font.h>
 #include <wx/scrolbar.h>
 #include <wx/settings.h>
+#include <wx/strconv.h>
+#include <wx/textctrl.h>
 
 #include <algorithm>
 #include <string>
@@ -33,8 +36,9 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     Bind(wxEVT_MOUSEWHEEL, &HtmlPanel::on_mouse_wheel, this);
     Bind(wxEVT_LEFT_DOWN, &HtmlPanel::on_left_down, this);
     Bind(wxEVT_LEFT_UP, &HtmlPanel::on_left_up, this);
-    // 键盘：CHAR_HOOK 负责普通文本插入，CHAR 负责 IME 提交字符，
-    // KEY_DOWN 负责编辑/导航键。
+    // 键盘：CHAR_HOOK 负责普通文本插入；KEY_DOWN 负责编辑/导航键。
+    // 文本控件获得焦点后，键盘会转交叠放的 wxTextCtrl（承接 IME/输入法），
+    // 这几条绑定仅作面板自身聚焦时的后备。
     Bind(wxEVT_CHAR_HOOK, &HtmlPanel::on_char_hook, this);
     Bind(wxEVT_CHAR, &HtmlPanel::on_char, this);
     Bind(wxEVT_KEY_DOWN, &HtmlPanel::on_key_down, this);
@@ -57,6 +61,7 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
 
 void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_css, bool keep_scroll)
 {
+    deactivate_editor();   // 文档重建后焦点控件失效：先收起原生编辑面
     const int inner_pos = keep_scroll ? capture_inner_pos() : 0;
     if (!keep_scroll) {
         scroll_y_ = 0;
@@ -91,6 +96,8 @@ void HtmlPanel::set_theme_variables(const htmlpanel::ThemeVars& vars)
     rebuild_bitmap();
     Refresh(false);
     if (vscroll_) vscroll_->Refresh(false);
+    restyle_editor();
+    position_editor();
 }
 
 void HtmlPanel::refresh_theme()
@@ -129,6 +136,7 @@ void HtmlPanel::scroll_to(int y)
     sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
+    position_editor();
 }
 
 void HtmlPanel::on_size(wxSizeEvent&)
@@ -137,6 +145,7 @@ void HtmlPanel::on_size(wxSizeEvent&)
     sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
+    position_editor();
 }
 
 void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
@@ -152,6 +161,7 @@ void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
         sync_scrollbar();
         rebuild_bitmap();
         Refresh(false);
+        position_editor();
         return;
     }
     const int next = std::clamp(scroll_y_ + step, 0, core_->max_scroll_y());
@@ -161,6 +171,7 @@ void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
     core_->set_scroll_y(scroll_y_);
     rebuild_bitmap();
     Refresh(false);
+    position_editor();
 }
 
 void HtmlPanel::on_left_down(wxMouseEvent& event)
@@ -177,6 +188,9 @@ void HtmlPanel::on_left_up(wxMouseEvent& event)
     core_->hit_test(pt.x, pt.y);
     // 聚焦/勾选/光标绘制都可能改变离屏帧，统一重建位图。
     refresh_after_core_change();
+    // 命中文本控件 → 把编辑面交给原生 wxTextCtrl（IME）；否则收起。
+    if (core_->has_text_focus()) activate_editor();
+    else                         deactivate_editor();
 }
 
 // 文本插入：CHAR_HOOK 事件在 KEY_DOWN 之后触发，携带 Unicode 字符。
@@ -196,8 +210,8 @@ void HtmlPanel::on_char_hook(wxKeyEvent& event)
     // 不 Skip：字符已被消费
 }
 
-// IME 提交字符：Windows 上输入法提交的字符走 WM_CHAR → wxEVT_CHAR，
-// 不经过 CHAR_HOOK 管线。此处理器负责接收 IME 提交的 Unicode 字符。
+// 防御性后备：文本控件获得焦点后键盘转交 wxTextCtrl 编辑面，本回调仅在面板
+// 自身聚焦时兜底，保证不丢字符。
 void HtmlPanel::on_char(wxKeyEvent& event)
 {
     if (!core_->has_text_focus()) { event.Skip(); return; }
@@ -305,6 +319,143 @@ void HtmlPanel::refresh_after_core_change()
     sync_scrollbar();
     rebuild_bitmap();
     Refresh(false);
+    position_editor();
+}
+
+// ============================================================
+// 原生编辑面：焦点落在 HTML 文本控件时，用 wxTextCtrl 叠放在控件矩形上，
+// 承接全部键盘与输入法（通用 wxWindow 收不到原生 IME 提交，只有原生 EDIT
+// 控件能承接），再与无头核心双向同步文本/光标/选区；显示仍由核心渲染，
+// 配置回调仍经核心 text_change 触发。
+// ============================================================
+
+void HtmlPanel::ensure_editor()
+{
+    if (editor_) return;
+    editor_ = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                             wxDefaultSize, wxTE_PROCESS_ENTER | wxTE_PROCESS_TAB | wxNO_BORDER);
+    editor_->Bind(wxEVT_TEXT, &HtmlPanel::on_editor_edit, this);
+    // 光标/选区变化（方向键、Shift 扩选、鼠标点击/拖选）也回写，但不改变文本。
+    editor_->Bind(wxEVT_KEY_UP,
+                  [this](wxKeyEvent& e) { e.Skip(); push_editor_to_core(); });
+    editor_->Bind(wxEVT_LEFT_UP,
+                  [this](wxMouseEvent& e) { e.Skip(); push_editor_to_core(); });
+    editor_->Bind(wxEVT_KEY_DOWN, &HtmlPanel::on_editor_key, this);
+    editor_->Bind(wxEVT_KILL_FOCUS, &HtmlPanel::on_editor_kill_focus, this);
+    restyle_editor();
+    editor_->Hide();
+}
+
+void HtmlPanel::restyle_editor()
+{
+    if (!editor_) return;
+    // 不可见输入承接器：仅承接键盘/IME，不参与页面呈现，配色字号无需匹配风格。
+    wxFont f = editor_->GetFont();
+    f.SetPixelSize(wxSize(12, 16));
+    editor_->SetFont(f);
+}
+
+void HtmlPanel::position_editor()
+{
+    if (!editor_ || !core_) return;
+    int x = 0, y = 0, w = 0, h = 0;
+    if (!core_->focused_text_rect(x, y, w, h)) return;
+    // 1px 宽、贴字段左缘的不可见承接器：页面仍由核心自绘，仅用原生 EDIT 接住 IME。
+    editor_->SetPosition(wxPoint(x + 2, y + 2));
+    editor_->SetSize(wxSize(1, std::max(8, h - 4)));
+}
+
+void HtmlPanel::sync_editor_from_core()
+{
+    if (!editor_) return;
+    std::string text;
+    int caret = 0, s0 = 0, s1 = 0;
+    if (!core_->focused_text_state(text, caret, s0, s1)) return;
+    const wxString val = wxString::FromUTF8(text);
+    auto to_wx_index = [&](int byte_off) -> long {
+        if (byte_off <= 0) return 0;
+        if (byte_off >= static_cast<int>(text.size())) return static_cast<long>(val.length());
+        return static_cast<long>(
+            wxString::FromUTF8(text.substr(0, static_cast<size_t>(byte_off))).length());
+    };
+    const long ip = to_wx_index(caret);
+    const long a = to_wx_index(s0);
+    const long b = to_wx_index(s1);
+    editor_sync_guard_ = true;
+    editor_->ChangeValue(val);
+    if (a != b) editor_->SetSelection(a, b);
+    editor_->SetInsertionPoint(ip);
+    editor_sync_guard_ = false;
+}
+
+void HtmlPanel::push_editor_to_core()
+{
+    if (!editor_ || editor_sync_guard_) return;
+    const wxString val = editor_->GetValue();
+    const std::string utf8 = val.ToStdString(wxConvUTF8);
+    auto to_byte = [&](long char_idx) -> int {
+        if (char_idx <= 0) return 0;
+        if (char_idx >= static_cast<long>(val.length())) return static_cast<int>(utf8.size());
+        return static_cast<int>(
+            val.Left(static_cast<size_t>(char_idx)).ToStdString(wxConvUTF8).size());
+    };
+    long s0 = 0, s1 = 0;
+    editor_->GetSelection(&s0, &s1);
+    const int caret = to_byte(editor_->GetInsertionPoint());
+    const int a = to_byte(s0);
+    const int b = to_byte(s1);
+    if (core_->set_focused_text_state(utf8, caret, a, b))
+        refresh_after_core_change();
+}
+
+void HtmlPanel::on_editor_edit(wxCommandEvent&)
+{
+    push_editor_to_core();
+}
+
+void HtmlPanel::on_editor_key(wxKeyEvent& event)
+{
+    const int key = event.GetKeyCode();
+    if (key == WXK_TAB && !event.ControlDown() && !event.AltDown()) {
+        push_editor_to_core();
+        const bool moved = event.ShiftDown() ? core_->focus_prev() : core_->focus_next();
+        if (moved) refresh_after_core_change();
+        if (core_->has_text_focus()) sync_editor_from_core();
+        else                         deactivate_editor();
+        return;
+    }
+    if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || key == WXK_ESCAPE) {
+        push_editor_to_core();
+        deactivate_editor();
+        return;
+    }
+    event.Skip();   // 其余（含 IME、方向键、选中等）交由原生编辑控件处理
+}
+
+void HtmlPanel::on_editor_kill_focus(wxFocusEvent& event)
+{
+    event.Skip();
+    // 焦点离开编辑器（点到别处/切窗）：收起；再次点击字段会重新激活。
+    CallAfter([this] {
+        if (editor_ && wxWindow::FindFocus() != editor_) editor_->Hide();
+    });
+}
+
+void HtmlPanel::activate_editor()
+{
+    ensure_editor();
+    position_editor();
+    sync_editor_from_core();
+    editor_->Show();
+    editor_->Raise();
+    editor_->SetFocus();
+}
+
+void HtmlPanel::deactivate_editor()
+{
+    if (!editor_ || !editor_->IsShown()) return;
+    editor_->Hide();
+    SetFocus();   // 交还焦点给面板，后续键盘走 CHAR_HOOK/KEY_DOWN 后备路径
 }
 
 void HtmlPanel::on_motion(wxMouseEvent& event)

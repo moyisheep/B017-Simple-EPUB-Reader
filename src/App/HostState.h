@@ -135,9 +135,9 @@ struct HostState {
 
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
     wxPanel*    findBar = nullptr;
-    wxTextCtrl* findText = nullptr;
+    wxTextCtrl* findText = nullptr;       // 1px 输入承接器（显示与光标由浮层自绘）
     FindHitList* findHits = nullptr;
-    wxStaticText* findCount = nullptr;
+    wxString    findCountText;            // 自绘计数文案（右缘字段内）
     wxTimer*    findFocusTimer = nullptr;  // 失焦延迟收起浮层
     bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
 
@@ -154,9 +154,8 @@ struct HostState {
     //      原子进度节流回投 UI；cancel 时 join 后释放，关书/关窗安全终止） ----
     std::shared_ptr<FbsSession> fbsSession;
     wxTimer*    fbsTimer = nullptr;   // 保留字段：扫描线程化后不再启动，destroy/cancel 仍 Stop 兜底
-    wxChoice*   fbsMode = nullptr;
-    wxStaticText* fbsProgress = nullptr;
-    wxButton*   fbsCancel = nullptr;
+    wxString    fbsProgressText;      // 自绘进度/汇总文案（空 = 不显示进度行）
+    bool        fbsCancelVisible = false;  // 自绘"取消"胶囊显隐
     std::vector<fbs::Hit> fbsHits;
     bool fbsModeFull = false;
     bool fbsAutoJump = false;       // 测试钩子：扫描完成后自动选中首条命中并跳转

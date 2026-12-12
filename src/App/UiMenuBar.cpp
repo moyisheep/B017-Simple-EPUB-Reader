@@ -330,21 +330,29 @@ private:
         wxMenuItem* item = r.item;
         wxMenu* menu = m_menu;
         wxWindow* anchor = m_anchor;
+        // 先取 id：CloseChain 会销毁自有 menu（右键菜单 takeOwnership=true），
+        // 之后 item 即悬垂——旧代码此时再取 id 得到 wxID_NONE，动作永不派发。
+        const int id = item->GetId();
+        // 分发期间菜单必须存活：暂时解除自持，收链后手动释放，
+        // 避免处理器打开模态对话框时 idle 销毁弹层把 menu 一并删掉。
+        const bool ownMenu = m_ownsMenu;
+        m_ownsMenu = false;
         // 激活后整条弹层链收起（原生菜单语义）；子菜单项也关掉其根层。
         if (g_root && g_root != this) g_root->CloseChain();
         else CloseChain();
-        const int id = item->GetId();
-        if (id == wxID_NONE) return;
-        // 1) 右键菜单在 menu 对象上绑定处理器（menu.Bind 原样复用）；
-        // 2) 主菜单由 frame 的 BindMenuHandlers 统一处理。
-        wxCommandEvent ev(wxEVT_MENU, id);
-        ev.SetEventObject(anchor);
-        bool handled = menu->GetEventHandler() &&
-                       menu->GetEventHandler()->ProcessEventLocally(ev);
-        if (!handled) {
-            if (wxWindow* top = wxGetTopLevelParent(anchor))
-                top->GetEventHandler()->ProcessEventLocally(ev);
+        if (id != wxID_NONE) {
+            // 1) 右键菜单在 menu 对象上绑定处理器（menu.Bind 原样复用）；
+            // 2) 主菜单由 frame 的 BindMenuHandlers 统一处理。
+            wxCommandEvent ev(wxEVT_MENU, id);
+            ev.SetEventObject(anchor);
+            bool handled = menu->GetEventHandler() &&
+                           menu->GetEventHandler()->ProcessEventLocally(ev);
+            if (!handled) {
+                if (wxWindow* top = wxGetTopLevelParent(anchor))
+                    top->GetEventHandler()->ProcessEventLocally(ev);
+            }
         }
+        if (ownMenu) delete menu;
     }
 
     void NotifyClosed()

@@ -194,6 +194,8 @@ public:
 
     }
     int GetSelection() const { return m_sel; }
+    int Count() const { return static_cast<int>(m_hits.size()); }
+    bool Queried() const { return m_queried; }
     void SetSelection(int idx)
     {
         if (idx < 0 || idx >= static_cast<int>(m_hits.size())) return;

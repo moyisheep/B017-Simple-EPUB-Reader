@@ -143,6 +143,14 @@ public:
     // 取当前选区文本（无文本焦点/无选区返回 false）。
     bool selected_text(std::string& out) const;
 
+    // ---- 原生编辑控件桥接（wx 壳把焦点交给 wxTextCtrl 承接 IME/输入法）----
+    // 焦点文本控件的完整状态：UTF-8 文本 + 字节偏移的 caret/选区。
+    bool focused_text_state(std::string& text, int& caret, int& sel_start, int& sel_end) const;
+    // 用完整状态写回焦点文本控件（值变化时才触发 text_change 回调）。
+    bool set_focused_text_state(const std::string& text, int caret, int sel_start, int sel_end);
+    // 焦点文本控件在视口中的矩形（供原生控件叠放）；无文本焦点返回 false。
+    bool focused_text_rect(int& x, int& y, int& w, int& h) const;
+
     // 滚动（视口像素）；内部 clamp 到 [0, content_height()-viewport_height()]。
     void set_scroll_y(int y);
     // 只把滚动位置归零，不重绘（供换页时在 set_html 前静默重置，避免多渲染一帧）。

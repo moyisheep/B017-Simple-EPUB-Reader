@@ -746,6 +746,51 @@ bool HtmlDocumentView::selected_text(std::string& out) const
     return true;
 }
 
+bool HtmlDocumentView::focused_text_state(std::string& text, int& caret,
+                                          int& sel_start, int& sel_end) const
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+    text = t.text;
+    caret = static_cast<int>(t.caret);
+    sel_start = static_cast<int>(t.selection_start);
+    sel_end = static_cast<int>(t.selection_end);
+    return true;
+}
+
+bool HtmlDocumentView::set_focused_text_state(const std::string& text, int caret,
+                                              int sel_start, int sel_end)
+{
+    litehtml::text_control_data t;
+    if (!impl_->focused_text(t)) return false;
+    const int n = static_cast<int>(text.size());
+    auto clamp_off = [n](int v) { return v < 0 ? 0 : (v > n ? n : v); };
+    int a = clamp_off(sel_start);
+    int b = clamp_off(sel_end);
+    if (a > b) std::swap(a, b);
+    t.text = text;
+    t.caret = static_cast<std::size_t>(clamp_off(caret));
+    t.selection_start = static_cast<std::size_t>(a);
+    t.selection_end = static_cast<std::size_t>(b);
+    impl_->apply_focused_text(t);   // 值变化时内部会通知 text_change 回调
+    return true;
+}
+
+bool HtmlDocumentView::focused_text_rect(int& x, int& y, int& w, int& h) const
+{
+    if (!impl_->doc) return false;
+    auto el = impl_->doc->get_focused_element();
+    if (!el || !el->accepts_keyboard_input()) return false;
+    const auto data = el->get_control_data();
+    if (!std::get_if<litehtml::text_control_data>(&data)) return false;
+    const litehtml::position p = el->get_placement();
+    x = static_cast<int>(p.x);
+    y = static_cast<int>(p.y - impl_->scroll_y);
+    w = static_cast<int>(p.width);
+    h = static_cast<int>(p.height);
+    return w > 0 && h > 0;
+}
+
 void HtmlDocumentView::set_image_provider(ImageProvider provider)
 {
     impl_->image_provider = std::move(provider);
