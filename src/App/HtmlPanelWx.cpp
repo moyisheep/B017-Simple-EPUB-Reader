@@ -33,9 +33,10 @@ HtmlPanel::HtmlPanel(wxWindow* parent, wxWindowID id,
     Bind(wxEVT_MOUSEWHEEL, &HtmlPanel::on_mouse_wheel, this);
     Bind(wxEVT_LEFT_DOWN, &HtmlPanel::on_left_down, this);
     Bind(wxEVT_LEFT_UP, &HtmlPanel::on_left_up, this);
-    // 键盘：CHAR_HOOK 负责文本插入（在 KEY_DOWN 之后、CHAR 之前触发，更可靠），
+    // 键盘：CHAR_HOOK 负责普通文本插入，CHAR 负责 IME 提交字符，
     // KEY_DOWN 负责编辑/导航键。
     Bind(wxEVT_CHAR_HOOK, &HtmlPanel::on_char_hook, this);
+    Bind(wxEVT_CHAR, &HtmlPanel::on_char, this);
     Bind(wxEVT_KEY_DOWN, &HtmlPanel::on_key_down, this);
     // 悬停：派发 litehtml on_mouse_over，:hover 伪类才有机会生效
     // （此前无 MOTION 绑定，展示页的 :hover 永远不触发）。
@@ -178,7 +179,7 @@ void HtmlPanel::on_left_up(wxMouseEvent& event)
     refresh_after_core_change();
 }
 
-// 文本插入：CHAR_HOOK 事件在 KEY_DOWN 之后触发，携带 Unicode 字符（含 IME 提交结果）。
+// 文本插入：CHAR_HOOK 事件在 KEY_DOWN 之后触发，携带 Unicode 字符。
 // 控制字符（Tab/Enter/退格）由 KEY_DOWN 处理，这里忽略以免重复。
 void HtmlPanel::on_char_hook(wxKeyEvent& event)
 {
@@ -193,6 +194,21 @@ void HtmlPanel::on_char_hook(wxKeyEvent& event)
     const std::string utf8 = s.ToStdString(wxConvUTF8);
     if (core_->insert_text(utf8)) refresh_after_core_change();
     // 不 Skip：字符已被消费
+}
+
+// IME 提交字符：Windows 上输入法提交的字符走 WM_CHAR → wxEVT_CHAR，
+// 不经过 CHAR_HOOK 管线。此处理器负责接收 IME 提交的 Unicode 字符。
+void HtmlPanel::on_char(wxKeyEvent& event)
+{
+    if (!core_->has_text_focus()) { event.Skip(); return; }
+    const wxUniChar ch = event.GetUnicodeKey();
+    if (ch == WXK_NONE || ch < 32 || ch == 127) { event.Skip(); return; }
+    const unsigned long cp = static_cast<unsigned long>(ch.GetValue());
+    if (cp >= 0xD800 && cp <= 0xDFFF) { event.Skip(); return; }
+
+    wxString s(ch);
+    const std::string utf8 = s.ToStdString(wxConvUTF8);
+    if (core_->insert_text(utf8)) refresh_after_core_change();
 }
 
 void HtmlPanel::on_key_down(wxKeyEvent& event)
