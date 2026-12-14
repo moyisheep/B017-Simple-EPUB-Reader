@@ -85,6 +85,27 @@ bool icase_eq(const std::string& a, const std::string& b)
     return true;
 }
 
+bool is_generic_family(const std::string& fam)
+{
+    static const char* const kGeneric[] = {
+        "sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui"
+    };
+    for (const char* g : kGeneric) {
+        if (icase_eq(fam.c_str(), g)) return true;
+    }
+    return false;
+}
+
+// DWrite/Freetype 对未安装族名的 matchFamilyStyle 可能返回非空通用回退字面
+// （如 Times），若直接采用会让 font-family 链首项缺失时整页落回衬线体。
+bool family_name_matches(const std::string& requested, const SkTypeface* tf)
+{
+    if (!tf) return false;
+    SkString got;
+    tf->getFamilyName(&got);
+    return icase_eq(requested.c_str(), got.c_str());
+}
+
 // CJK 字体族语义判定：族名本身含 CJK 字符（雅黑/宋体…）或常见 Windows CJK
 // 字体英文别名（Microsoft YaHei/SimSun/SimHei/KaiTi/FangSong/MingLiU…）。
 bool is_cjk_family(const std::string& family)
@@ -678,7 +699,11 @@ litehtml::uint_ptr SkiaMetrics::create_font(const litehtml::font_description& de
                 }
             }
         }
-        if (!found && mgr) found = mgr->matchFamilyStyle(fam.c_str(), want);
+        if (!found && mgr) {
+            sk_sp<SkTypeface> cand = mgr->matchFamilyStyle(fam.c_str(), want);
+            if (cand && (is_generic_family(fam) || family_name_matches(fam, cand.get())))
+                found = std::move(cand);
+        }
         m_impl->family_cache.emplace(cache_key, found);   // 缓存含未命中（nullptr）
         return found;
     };

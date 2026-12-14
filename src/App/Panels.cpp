@@ -365,6 +365,7 @@ std::string compose_homepage_html()
     v.actOpen     = escape_html(std::string(lang::tr_or("home.action.open", "打开文件")));
     v.actStats    = escape_html(std::string(lang::tr_or("home.action.stats", "阅读统计")));
     v.actPrefs    = escape_html(std::string(lang::tr_or("home.action.prefs", "设置")));
+    v.actFont     = escape_html(std::string(lang::tr_or("home.action.font", "字体")));
 
     v.labWeek   = escape_html(std::string(lang::tr_or("home.stat.week", "本周")));
     v.labMonth  = escape_html(std::string(lang::tr_or("home.stat.month", "本月")));
@@ -422,62 +423,80 @@ std::string compose_homepage_html()
             ? std::string("sr://open")
             : "sr://open/" + url_encode(b.path);
 
-        // 续读主视觉：眉题「继续阅读」+ 大标题左对齐、箭头贴右，整行可点。
-        v.continueBlock += "<div class=\"home-sec\">"
-                           "<div class=\"h-eyebrow\">" + v.secContinue + "</div></div>";
+        // 续读主卡：accent 书脊卡 + 眉题 + 大标题 + 元信息 + 胶囊入口，整卡可点。
         v.continueBlock += "<a class=\"hero\" href=\"" + href + "\">";
-        v.continueBlock += "<table class=\"hero-t\"><tr>";
-        v.continueBlock += "<td class=\"hero-main\">";
-        v.continueBlock += "<span class=\"hero-title\">" + escape_html(b.title) + "</span>";
+        v.continueBlock += "<div class=\"eyebrow\"><span class=\"dot\"></span>" + v.secContinue + "</div>";
+        v.continueBlock += "<div class=\"hero-title\">" + escape_html(b.title) + "</div>";
         if (!meta.empty()) {
-            v.continueBlock += "<span class=\"hero-meta\">" + meta + "</span>";
+            v.continueBlock += "<div class=\"hero-meta\">" + meta + "</div>";
         }
-        v.continueBlock += "</td>";
-        v.continueBlock += "<td class=\"hero-go\">&rarr;</td>";
-        v.continueBlock += "</tr></table>";
+        v.continueBlock += "<div class=\"hero-foot\"><span class=\"hero-cta\">" +
+                           v.continueResume + "<span class=\"hero-arrow\">&rarr;</span></span></div>";
         v.continueBlock += "</a>";
     } else {
         v.lastTime = escape_html(std::string(lang::tr("stats.dur.zero")));
-        v.emptyBlock += "<div class=\"empty\">";
+        // 空状态：左引导 + 主按钮 + 次级入口，右 CSS 书架图形。
+        v.emptyBlock += "<div class=\"empty\"><table class=\"empty-t\"><tr>";
+        v.emptyBlock += "<td class=\"empty-main\">";
         v.emptyBlock += "<div class=\"empty-title\">" + v.emptyTitle + "</div>";
         v.emptyBlock += "<div class=\"empty-text\">" + v.emptyText + "</div>";
-        v.emptyBlock += "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a>";
-        // 格式清单已并入页脚，空状态不再重复一行。
-        v.emptyBlock += "</div>";
+        v.emptyBlock += "<div class=\"empty-acts\">"
+                        "<a class=\"sr-btn sr-btn-primary\" href=\"sr://open\">" + v.emptyCta + "</a></div>";
+        v.emptyBlock += "<div class=\"empty-links\">"
+                        "<a href=\"sr://stats\">" + v.actStats + "</a><span class=\"sep\">&middot;</span>"
+                        "<a href=\"sr://prefs\">" + v.actPrefs + "</a><span class=\"sep\">&middot;</span>"
+                        "<a href=\"sr://font\">" + v.actFont + "</a></div>";
+        v.emptyBlock += "</td>";
+        v.emptyBlock += "<td class=\"empty-art\">"
+                        "<span class=\"shelf\">"
+                        "<span class=\"bk b1\"><span class=\"band\"></span></span>"
+                        "<span class=\"bk b2\"><span class=\"ribbon\"></span></span>"
+                        "<span class=\"bk b3\"><span class=\"band\"></span></span>"
+                        "<span class=\"bk b4\"><span class=\"band\"></span></span>"
+                        "</span><div class=\"shelf-base\"></div></td>";
+        v.emptyBlock += "</tr></table></div>";
     }
 
-    // 统计条：今日 / 本周 / 总时长 / 书目，一行四列（竖向细线分隔）。
+    // 阅读统计卡：总时长置顶，2x2 细线小格（今日/本周/本月/连续天数）+ 书目脚注。
     // 无书目时不渲染一行 0，空状态只留引导。
     if (!recent.empty()) {
-        v.statsBlock += "<table class=\"sr-stats\"><tr>";
-        bool firstStat = true;
-        auto add_stat = [&](const std::string& num, const std::string& label) {
-            v.statsBlock += std::string("<td") + (firstStat ? " class=\"first\"" : "") + ">"
-                            "<span class=\"stat-num\">" + num +
-                            "</span><span class=\"stat-label\">" + label + "</span></td>";
-            firstStat = false;
-        };
-        add_stat(v.todayTime, v.labToday);
-        add_stat(v.weekTime, v.labWeek);
-        add_stat(v.totalTime, v.secTime);
-        add_stat(v.bookCount, v.labBooks);
-        v.statsBlock += "</tr></table>";
+        v.statsBlock += "<div class=\"stats-card\">";
+        v.statsBlock += "<div class=\"eyebrow\"><span class=\"dot\"></span>" + v.secTime + "</div>";
+        v.statsBlock += "<div class=\"stats-big\">" + v.totalTime + "</div>";
+        v.statsBlock += "<table class=\"mini\">";
+        v.statsBlock += "<tr><td><span class=\"mini-num\">" + v.todayTime +
+                        "</span><span class=\"mini-label\">" + v.labToday + "</span></td>";
+        v.statsBlock += "<td><span class=\"mini-num\">" + v.weekTime +
+                        "</span><span class=\"mini-label\">" + v.labWeek + "</span></td></tr>";
+        v.statsBlock += "<tr><td><span class=\"mini-num\">" + v.monthTime +
+                        "</span><span class=\"mini-label\">" + v.labMonth + "</span></td>";
+        v.statsBlock += "<td><span class=\"mini-num\">" + v.streak +
+                        "</span><span class=\"mini-label\">" + v.labStreak + "</span></td></tr>";
+        v.statsBlock += "</table>";
+        v.statsBlock += "<table class=\"sfoot\"><tr><td>" + v.labBooks +
+                        "</td><td class=\"r\">" + v.bookCount + "</td></tr></table>";
+        v.statsBlock += "</div>";
     }
 
-    // 最近阅读账本：排除已进续读卡的首本，最多 6 行；标题左、元信息右对齐。
+    // 最近阅读账本：排除已进续读卡的首本，最多 5 行；编号 + 标题 + 元信息右对齐 + 箭头。
     if (recent.size() > 1) {
-        v.recentBlock += "<div class=\"sec\">" + v.secRecent + "</div>";
-        const size_t n = std::min<size_t>(recent.size(), 7);
+        v.recentBlock += "<div class=\"sec-head\"><div class=\"eyebrow\"><span class=\"dot\"></span>" +
+                         v.secRecent + "</div></div>";
+        const size_t n = std::min<size_t>(recent.size(), 6);
         for (size_t i = 1; i < n; ++i) {
             const BookStat& b = recent[i];
             const std::string href = b.path.empty()
                 ? std::string("sr://open")
                 : "sr://open/" + url_encode(b.path);
-            v.recentBlock += std::string("<a class=\"book-row") + (i == 1 ? " first" : "") +
+            const bool last = (i + 1 == n);
+            v.recentBlock += std::string("<a class=\"book-row") + (last ? " last" : "") +
                              "\" href=\"" + href + "\">";
             v.recentBlock += "<table class=\"row-t\"><tr>";
+            v.recentBlock += "<td class=\"row-idx\">" + (i < 10 ? std::string("0") : std::string()) +
+                             std::to_string(i) + "</td>";
             v.recentBlock += "<td class=\"row-title\">" + escape_html(b.title) + "</td>";
             v.recentBlock += "<td class=\"row-meta\">" + home_meta_line(b, sd, true) + "</td>";
+            v.recentBlock += "<td class=\"row-go\">&rarr;</td>";
             v.recentBlock += "</tr></table>";
             v.recentBlock += "</a>";
         }

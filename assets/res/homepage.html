@@ -8,90 +8,157 @@
 {{ui_css}}
 *{margin:0;padding:0;box-sizing:border-box;}
 body{background:var(--sr-bg);}
-.home{padding:36px 0 48px;}
+.home{max-width:900px;margin:0 auto;padding:30px 32px 30px;}
 
-/* 报头：字标 + 次要入口；一条墨色发丝压住版式。 */
+/* 报头：书脊字标 + 圆角导航；细线收口。 */
 .mast{width:100%;border-collapse:collapse;}
-.wordmark{font-size:12px;font-weight:700;letter-spacing:3.2px;color:var(--sr-text);}
-.tagline{font-size:12px;color:var(--sr-text2);margin-top:4px;letter-spacing:.4px;}
-.acts{text-align:right;vertical-align:bottom;white-space:nowrap;font-size:12.5px;}
-.acts a{color:var(--sr-text2);text-decoration:none;letter-spacing:.3px;}
-.acts a:hover{color:var(--sr-text);text-decoration:none;}
-.acts .sep{color:var(--sr-border);margin:0 10px;}
-.mast-rule{height:1px;background:var(--sr-text);margin-top:16px;}
+.mast td{vertical-align:middle;}
+.brand-mark{display:inline-block;width:34px;height:34px;border-radius:9px;
+  background:var(--sr-inset);border:1px solid var(--sr-border);
+  vertical-align:middle;text-align:center;line-height:32px;}
+.mark-book{display:inline-block;vertical-align:middle;width:14px;height:19px;
+  border:1.5px solid var(--sr-text);border-left:3px solid var(--sr-accent);
+  border-radius:2px;}
+.brand-text{display:inline-block;vertical-align:middle;margin-left:11px;}
+.wordmark{display:block;font-size:12px;font-weight:700;letter-spacing:1.8px;
+  text-transform:uppercase;color:var(--sr-text);line-height:1.2;}
+.tagline{display:block;font-size:11.5px;color:var(--sr-text2);
+  margin-top:4px;line-height:1.2;}
+.acts{text-align:right;white-space:nowrap;}
+.acts a{display:inline-block;margin-left:6px;padding:5px 12px;
+  border:1px solid var(--sr-border);border-radius:16px;
+  color:var(--sr-text2);font-size:12px;font-weight:500;line-height:1.5;
+  text-decoration:none;}
+.acts a:hover{border-color:var(--sr-accent);color:var(--sr-text);
+  background:var(--sr-hover);text-decoration:none;}
+.mast-rule{height:1px;background:var(--sr-border);margin-top:20px;}
 
-/* 续读主视觉：左侧墨色竖线定锚，眉题 + 大标题 + 元信息，箭头贴右。 */
-.home-sec{margin-top:44px;}
-.h-eyebrow{font-size:11px;font-weight:600;letter-spacing:2.2px;color:var(--sr-text2);}
-.hero{display:block;text-decoration:none;color:var(--sr-text);
-  border-bottom:1px solid var(--sr-border);}
+/* 眉题：accent 圆点 + 次要文字。 */
+.eyebrow{display:block;font-size:11px;font-weight:600;letter-spacing:1.2px;
+  color:var(--sr-text2);line-height:1.3;}
+.eyebrow .dot{display:inline-block;width:5px;height:5px;border-radius:50%;
+  background:var(--sr-accent);margin-right:7px;vertical-align:middle;}
+
+/* 头屏双栏：左续读主卡，右阅读统计卡。 */
+.duo{width:100%;border-collapse:separate;border-spacing:0;
+  margin-top:26px;table-layout:fixed;}
+.duo td{vertical-align:top;}
+.duo-main{width:60%;padding-right:14px;}
+.duo-side{width:40%;padding-left:14px;}
+
+/* 续读主卡：surface + 左侧 accent 书脊，主标题 + 胶囊入口。 */
+.hero{display:block;min-height:248px;padding:28px 26px;background:var(--sr-card);
+  border:1px solid var(--sr-border);border-left:3px solid var(--sr-accent);
+  border-radius:12px;text-decoration:none;color:var(--sr-text);}
 .hero:hover{background:var(--sr-hover);text-decoration:none;}
-.hero-t{width:100%;border-collapse:collapse;}
-.hero-main{padding:24px 0 24px 20px;vertical-align:middle;
-  border-left:2px solid var(--sr-accent);}
-.hero-title{display:block;font-size:30px;line-height:1.25;font-weight:600;
-  letter-spacing:-0.4px;}
-.hero-meta{display:block;font-size:12.5px;color:var(--sr-text2);margin-top:9px;
-  letter-spacing:0.3px;}
-.hero-go{padding:24px 0;width:56px;text-align:right;vertical-align:middle;
-  font-size:22px;color:var(--sr-text2);}
-.hero:hover .hero-go{color:var(--sr-accent);}
+.hero-title{margin-top:16px;font-size:30px;line-height:1.28;font-weight:600;
+  letter-spacing:-0.3px;color:var(--sr-text);}
+.hero-meta{margin-top:10px;font-size:12.5px;color:var(--sr-text2);
+  line-height:1.5;}
+.hero-foot{margin-top:34px;}
+.hero-cta{display:inline-block;padding:6px 14px;border-radius:16px;
+  background:var(--sr-accent);color:var(--sr-bg);font-size:12px;
+  font-weight:600;line-height:1.5;}
+.hero-arrow{margin-left:4px;}
+.hero:hover .hero-cta{background:var(--sr-text);color:var(--sr-bg);}
 
-/* 统计条：四列基线数字，竖细线分隔。 */
-.home-stats{margin-top:40px;}
-.sr-stats{width:100%;border-collapse:collapse;}
-.sr-stats td{width:25%;padding:18px 24px 16px;border-left:1px solid var(--sr-border);
-  vertical-align:top;}
-.sr-stats td.first{border-left:none;padding-left:0;}
-.stat-num{display:block;font-size:26px;font-weight:600;letter-spacing:-0.4px;
+/* 阅读统计卡：总时长置顶，2x2 细线小格 + 书目脚注。 */
+.stats-card{background:var(--sr-inset);border:1px solid var(--sr-border);
+  border-radius:12px;padding:20px 22px 18px;}
+.stats-big{margin-top:8px;font-size:30px;line-height:1.2;font-weight:600;
+  letter-spacing:-0.4px;color:var(--sr-text);}
+table.mini{width:100%;border-collapse:collapse;margin-top:14px;
+  table-layout:fixed;}
+table.mini td{width:50%;padding:7px 0;vertical-align:top;
+  border-top:1px solid var(--sr-border);}
+table.mini td:first-child{padding-right:12px;}
+.mini-num{display:block;font-size:15px;font-weight:600;color:var(--sr-text);
+  line-height:1.4;}
+.mini-label{display:block;font-size:11px;color:var(--sr-text2);
+  margin-top:2px;line-height:1.3;}
+.sfoot{margin-top:10px;padding-top:9px;border-top:1px solid var(--sr-border);
+  width:100%;border-collapse:collapse;}
+.sfoot td{font-size:11.5px;color:var(--sr-text2);}
+.sfoot td.r{text-align:right;font-size:12.5px;font-weight:600;
   color:var(--sr-text);}
-.stat-label{display:block;font-size:11.5px;color:var(--sr-text2);margin-top:5px;
-  letter-spacing:0.6px;}
 
-/* 最近阅读：两栏账本行，区块标题带墨线。 */
-.sec{margin-top:52px;padding-bottom:10px;font-size:11px;font-weight:600;
-  letter-spacing:2px;color:var(--sr-text2);border-bottom:1px solid var(--sr-text);}
+/* 最近阅读：编号账本行，标题左、元信息右、箭头收尾。 */
+.sec-head{margin-top:28px;padding-bottom:9px;
+  border-bottom:1px solid var(--sr-border);}
 .book-row{display:block;text-decoration:none;color:var(--sr-text);
   border-bottom:1px solid var(--sr-border);}
+.book-row.last{border-bottom:none;}
 .book-row:hover{background:var(--sr-hover);text-decoration:none;}
+.book-row:hover .row-go{color:var(--sr-accent);}
 .row-t{width:100%;border-collapse:collapse;}
-.row-title{padding:14px 0;font-size:15px;letter-spacing:0.1px;}
-.row-meta{padding:14px 0;text-align:right;font-size:12px;
+.row-t td{vertical-align:middle;}
+.row-idx{width:34px;padding:12px 0;font-size:11px;font-weight:600;
+  color:var(--sr-text2);}
+.row-title{padding:12px 12px 12px 0;font-size:14.5px;font-weight:500;
+  color:var(--sr-text);}
+.row-meta{padding:12px 0;text-align:right;font-size:12px;
   color:var(--sr-text2);white-space:nowrap;}
+.row-go{width:26px;padding:12px 0 12px 8px;text-align:right;
+  font-size:14px;color:var(--sr-text2);}
 
-/* 空状态：大标题 + 唯一下一步；格式清单作弱化脚注。 */
-.empty{margin-top:56px;padding:8px 0 0;}
-.empty-title{font-size:32px;font-weight:600;letter-spacing:-0.4px;line-height:1.25;}
-.empty-text{font-size:13px;color:var(--sr-text2);margin:12px 0 24px;
-  max-width:440px;line-height:1.75;}
-.empty-formats{margin-top:26px;font-size:11.5px;color:var(--sr-text2);
-  letter-spacing:1.2px;}
+/* 空状态：左引导文案与入口，右 CSS 书架图形。 */
+.empty{margin-top:0;background:var(--sr-card);border:1px solid var(--sr-border);
+  border-radius:14px;padding:42px 40px 38px;}
+.empty-t{width:100%;border-collapse:collapse;}
+.empty-t td{vertical-align:middle;}
+.empty-main{padding-right:24px;}
+.empty-title{font-size:32px;font-weight:600;line-height:1.25;
+  letter-spacing:-0.4px;color:var(--sr-text);}
+.empty-text{margin-top:12px;font-size:13px;line-height:1.75;
+  color:var(--sr-text2);max-width:400px;}
+.empty-acts{margin-top:26px;}
+.empty-acts .sr-btn{border-radius:16px;padding:7px 18px;font-weight:600;
+  margin-right:0;}
+.empty-links{display:block;margin-top:18px;font-size:12.5px;
+  color:var(--sr-text2);}
+.empty-links a{color:var(--sr-text2);text-decoration:none;}
+.empty-links a:hover{color:var(--sr-accent);text-decoration:none;}
+.empty-links .sep{color:var(--sr-text2);margin:0 7px;}
+.empty-art{width:190px;text-align:right;}
+.shelf{display:inline-block;text-align:right;line-height:1;white-space:nowrap;}
+.bk{display:inline-block;vertical-align:bottom;margin-left:6px;
+  border-radius:4px 4px 1px 1px;padding-top:15px;}
+.band{display:block;height:4px;margin:0 3px;border-radius:1px;
+  background:var(--sr-text2);opacity:.45;}
+.b1{width:17px;height:86px;background:var(--sr-track);}
+.b2{width:24px;height:122px;background:var(--sr-accent);padding-top:0;}
+.b2 .ribbon{display:block;width:6px;height:26px;margin-left:8px;
+  background:var(--sr-bg);opacity:.85;border-radius:0 0 2px 2px;}
+.b3{width:26px;height:96px;background:var(--sr-accent-soft);
+  border:1px solid var(--sr-border);}
+.b4{width:14px;height:108px;background:var(--sr-inset);
+  border:1px solid var(--sr-border);}
+.shelf-base{height:2px;background:var(--sr-border);margin-top:8px;}
 
-/* 页脚：左格式清单，右快捷提示。 */
-.foot{width:100%;border-collapse:collapse;margin-top:64px;
+/* 页脚：格式清单 + 快捷提示。 */
+.foot{width:100%;border-collapse:collapse;margin-top:26px;
   border-top:1px solid var(--sr-border);}
-.foot td{padding:16px 0 0;font-size:11.5px;color:var(--sr-text2);
-  letter-spacing:0.5px;}
-.foot .right{text-align:right;}
+.foot td{padding:14px 0 0;font-size:11px;color:var(--sr-text2);}
+.foot td.right{text-align:right;}
 </style>
 </head>
 <body>
 <div class="sr-page home">
   <table class="mast"><tr>
     <td>
-      <div class="wordmark">{{title}}</div>
-      <div class="tagline">{{subtitle}}</div>
+      <span class="brand-mark"><span class="mark-book"></span></span><span class="brand-text"><span class="wordmark">{{title}}</span><span class="tagline">{{subtitle}}</span></span>
     </td>
     <td class="acts">
-      <a href="sr://open">{{act_open}}</a><span class="sep">&middot;</span><a href="sr://stats">{{act_stats}}</a><span class="sep">&middot;</span><a href="sr://prefs">{{act_prefs}}</a>
+      <a href="sr://open">{{act_open}}</a><a href="sr://stats">{{act_stats}}</a><a href="sr://prefs">{{act_prefs}}</a><a href="sr://font">{{act_font}}</a>
     </td>
   </tr></table>
   <div class="mast-rule"></div>
 
-  {{continue_block}}
+  <table class="duo"><tr>
+    <td class="duo-main">{{continue_block}}</td>
+    <td class="duo-side">{{stats_block}}</td>
+  </tr></table>
   {{empty_block}}
-
-  <div class="home-stats">{{stats_block}}</div>
   {{recent_block}}
 
   <table class="foot"><tr>
