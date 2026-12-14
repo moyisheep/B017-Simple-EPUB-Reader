@@ -5,7 +5,7 @@
 // 自定义 render_item 作为原子行内盒参与 litehtml 行布局，draw() 直接经
 // document_container 的原语绘制文本与线条（无 PNG、随字号/缩放/主题原生）。
 //
-// 仅支持 MathLayout 子集；含超子集结构时整段以 alt 文本绘制（fallback_）。
+// 仅支持 MathLayout 子集；未知标签逐节点降级为子序列，无可绘制内容时才整段退回 alt 文本。
 #pragma once
 
 #include <cstdint>

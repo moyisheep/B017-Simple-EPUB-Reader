@@ -234,7 +234,6 @@ public:
     void link(const std::shared_ptr<litehtml::document>&,
               const litehtml::element::ptr&) override {}
     bool on_element_click(const litehtml::element::ptr&) override { return false; }
-    void transform_text(std::string&, litehtml::text_transform) override {}
     void import_css(std::string&, const std::string&, std::string&) override {}
     litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
                                           const std::shared_ptr<litehtml::document>&) override {

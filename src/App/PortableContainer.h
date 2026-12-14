@@ -701,7 +701,6 @@ public:
         hover_leave_sink_ = std::move(leave);
     }
     const std::string& current_base_url() const { return base_url_; }
-    void transform_text(std::string&, litehtml::text_transform) override {}
     // A2-2：自定义 CJK 分段（旧 B7 修复随迁移丢失后补回）——CJK/假名/谚文/全角等
     // 范围逐字成词，拉丁数字按空白成词；范围比 litehtml 默认实现更宽。
     void split_text(const char* text,
@@ -727,7 +726,9 @@ public:
             const char32_t c = *p;
             if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
                 flush_word();
-                on_space(" ");
+                // 逐个保留原始空白字符：换行/制表符是 white-space:pre 换行与缩进的前提，
+                // 统一压成空格会让 pre 段落塌成一行。
+                on_space(litehtml::utf32_to_utf8(std::u32string(1, c)).c_str());
             } else if (is_cjk(c)) {
                 flush_word();
                 const std::u32string one(1, c);

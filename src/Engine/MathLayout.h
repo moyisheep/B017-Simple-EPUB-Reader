@@ -11,7 +11,8 @@
 // 属性：display（块级由 rewrite_math 处理）/ mathvariant / scriptlevel /
 //       linethickness / open/close/separators / width/height/depth /
 //       columnalign / rowspan / columnspan。
-// 超子集结构：rewrite_math 不栅格化，按 alt 文本降级（不伪图）。
+// 超子集结构：rewrite_math 不栅格化，按 alt 文本降级（不伪图）；原生 el_math 未知标签
+// 逐节点降级为子序列排版，仅无可绘制内容时退回 alt 文本。
 #pragma once
 
 #include <cstdint>

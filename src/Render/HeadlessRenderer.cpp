@@ -130,7 +130,6 @@ public:
     void on_anchor_click(const char*, const litehtml::element::ptr&) override {}
     void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event) override {}
     void set_cursor(const char*) override {}
-    void transform_text(std::string&, litehtml::text_transform) override {}
     void import_css(std::string&, const std::string&, std::string&) override {}
     void get_viewport(litehtml::position& client) const override {
         client = { 0, 0, static_cast<float>(w_), static_cast<float>(h_) };

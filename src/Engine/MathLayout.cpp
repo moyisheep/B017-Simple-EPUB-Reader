@@ -355,11 +355,15 @@ int utf8_cp_count(const std::string& s) {
     return n;
 }
 
+// 继承的 mathvariant（mstyle mathvariant="bold" 等）：MathML 中该属性沿子树继承。
+thread_local std::string t_inherited_variant;
+
 // mathvariant → 粗/斜（近似映射；非实体字形以仿真粗/斜代替）。
 void text_style(const MNode& n, bool default_italic, bool& bold, bool& italic) {
     bold = false;
     italic = default_italic;
-    const std::string mv = attr_val(n, "mathvariant");
+    std::string mv = attr_val(n, "mathvariant");
+    if (mv.empty()) mv = t_inherited_variant;
     if (mv.empty()) return;
     const std::string v = lower_tag(mv);
     if (v == "normal") { italic = false; }
@@ -441,6 +445,148 @@ Box layout_text(const MNode& n, int fs, bool default_italic) {
     return b;
 }
 
+// ---------- MathML 运算符间距类（TeXbook 间距表 / MathML operator dictionary 近似） ----------
+
+enum class MClass { Ord, Op, Bin, Rel, Open, Close, Punct, Inner, Space, Empty };
+
+char32_t first_cp(const std::string& s) {
+    if (s.empty()) return 0;
+    const unsigned char c = static_cast<unsigned char>(s[0]);
+    if (c < 0x80) return c;
+    if ((c >> 5) == 0x6 && s.size() >= 2)
+        return ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[1]) & 0x3F);
+    if ((c >> 4) == 0xE && s.size() >= 3)
+        return ((c & 0x0F) << 12) | ((static_cast<unsigned char>(s[1]) & 0x3F) << 6) |
+               (static_cast<unsigned char>(s[2]) & 0x3F);
+    if ((c >> 3) == 0x1E && s.size() >= 4)
+        return ((c & 0x07) << 18) | ((static_cast<unsigned char>(s[1]) & 0x3F) << 12) |
+               ((static_cast<unsigned char>(s[2]) & 0x3F) << 6) |
+               (static_cast<unsigned char>(s[3]) & 0x3F);
+    return c;
+}
+
+bool is_op_name(const std::string& low) {
+    static const char* kNames[] = {
+        "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+        "sinh", "cosh", "tanh", "coth", "log", "ln", "lg", "exp", "lim",
+        "limsup", "liminf", "max", "min", "sup", "inf", "det", "dim", "gcd",
+        "deg", "arg", "ker", "hom", "mod", "bmod", "sgn"
+    };
+    for (const char* n : kNames) if (low == n) return true;
+    return false;
+}
+
+bool is_open_cp(char32_t c) {
+    return c == '(' || c == '[' || c == '{' || c == 0x27E8 || c == 0x2308 ||
+           c == 0x230A || c == 0x27E6 || c == 0x27EA;
+}
+
+bool is_close_cp(char32_t c) {
+    return c == ')' || c == ']' || c == '}' || c == 0x27E9 || c == 0x2309 ||
+           c == 0x230B || c == 0x27E7 || c == 0x27EB;
+}
+
+bool is_rel_cp(char32_t c) {
+    switch (c) {
+        case '=': case '<': case '>':
+        case 0x2264: case 0x2265: case 0x2260: case 0x2248: case 0x2261:
+        case 0x223C: case 0x2245: case 0x221D: case 0x2208: case 0x2209:
+        case 0x220B: case 0x2282: case 0x2283: case 0x2286: case 0x2287:
+        case 0x2284: case 0x2285: case 0x228A: case 0x228B: case 0x2192:
+        case 0x2190: case 0x2194: case 0x21D2: case 0x21D0: case 0x21D4:
+        case 0x21A6: case 0x2223: case 0x2225: case 0x22A5: case 0x226A:
+        case 0x226B: case 0x2243: case 0x224D: case 0x2254: case 0x225C:
+        case 0x225D: case 0x22A2: case 0x22A8: case 0x227A: case 0x227B:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_bin_cp(char32_t c) {
+    switch (c) {
+        case '+': case '-': case '*': case '/':
+        case 0xB1: case 0x2213: case 0xD7: case 0xF7: case 0xB7: case 0x2212:
+        case 0x22C5: case 0x2217: case 0x2218: case 0x222A: case 0x2229:
+        case 0x2227: case 0x2228: case 0x2295: case 0x2296: case 0x2297:
+        case 0x2298: case 0x2299: case 0x2216: case 0x228E: case 0x2219:
+        case 0x2215: case 0x2240:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_punct_cp(char32_t c) {
+    return c == ',' || c == ';' || c == ':' || c == 0x2026;
+}
+
+MClass classify_node(const MNode& n) {
+    const std::string& t = n.tag;
+    if (t == "mspace") return MClass::Space;
+    if (t == "none" || t == "annotation" || t == "annotation-xml" ||
+        t == "maligngroup" || t == "malignmark" || t == "mprescripts")
+        return MClass::Empty;
+    if (t == "mi") {
+        return is_op_name(lower_tag(n.text)) ? MClass::Op : MClass::Ord;
+    }
+    if (t == "mo" || t == "ms") {
+        const std::string low = lower_tag(n.text);
+        if (low.empty()) return MClass::Ord;
+        if (is_op_name(low)) return MClass::Op;
+        if (low == "!=" || low == "<=" || low == ">=") return MClass::Rel;
+        if (low == "->" || low == "=>") return MClass::Rel;
+        if (low == ":=") return MClass::Rel;
+        const char32_t c = first_cp(n.text);
+        if (is_open_cp(c)) return MClass::Open;
+        if (is_close_cp(c)) return MClass::Close;
+        if (is_rel_cp(c)) return MClass::Rel;
+        if (is_bin_cp(c)) return MClass::Bin;
+        if (is_punct_cp(c)) return MClass::Punct;
+        return MClass::Ord;
+    }
+    if (t == "munderover" || t == "munder" || t == "mover") {
+        // 大型运算符（∑/∏/∫）带上下限：按 Op 与相邻项留细间距。
+        if (!n.ch.empty() && n.ch[0].tag == "mo") {
+            const char32_t c = first_cp(n.ch[0].text);
+            if (c == 0x2211 || c == 0x220F || c == 0x222B || c == 0x222C ||
+                c == 0x222D || c == 0x222E || c == 0x22C0 || c == 0x22C1 ||
+                c == 0x22C2 || c == 0x22C3 || c == 0x2A00 || c == 0x2A01 ||
+                c == 0x2A02 || c == 0x2A04 || c == 0x220F)
+                return MClass::Op;
+        }
+        return MClass::Ord;
+    }
+    if (t == "mrow" || t == "math" || t == "merror" || t == "#seq" ||
+        t == "mstyle" || t == "mpadded" || t == "mphantom" || t == "semantics" ||
+        t == "maction" || t == "menclose")
+        return MClass::Ord;
+    if (t == "mfenced") return MClass::Inner;
+    if (t == "mtable" || t == "mstack" || t == "mlongdiv") return MClass::Inner;
+    return MClass::Ord;
+}
+
+// TeXbook 间距表（单位 mu，1mu = 1/18 em）：Ord/Op/Bin/Rel/Open/Close/Punct/Inner。
+int pair_gap_px(MClass l, MClass r, int fs) {
+    if (l == MClass::Space || r == MClass::Space ||
+        l == MClass::Empty || r == MClass::Empty)
+        return 0;
+    static const int kTable[8][8] = {
+        //  Ord Op Bin Rel Open Close Punct Inner
+        {    0, 3,  4,  5,   0,    0,    3,    3 },  // Ord
+        {    3, 3,  4,  5,   0,    0,    3,    3 },  // Op
+        {    4, 4,  0,  4,   4,    0,    0,    4 },  // Bin
+        {    5, 5,  0,  0,   5,    0,    3,    5 },  // Rel
+        {    0, 0,  0,  0,   0,    0,    0,    0 },  // Open
+        {    0, 3,  0,  5,   0,    0,    0,    0 },  // Close
+        {    3, 3,  0,  3,   3,    3,    0,    3 },  // Punct
+        {    3, 3,  4,  5,   3,    0,    3,    3 },  // Inner
+    };
+    const int mu = kTable[static_cast<int>(l)][static_cast<int>(r)];
+    if (mu <= 0) return 0;
+    return std::max(1, (fs * mu + 9) / 18);
+}
+
 Box layout_seq(const std::vector<MNode>& ch, int fs) {
     Box b;
     if (ch.empty()) { b.w = 1; b.h = FS_MAIN + 6; b.base = FS_MAIN + 2; return b; }
@@ -451,6 +597,27 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
     for (const auto& c : ch) {
         boxes.push_back(layout(c, fs));
         maxBase = std::max(maxBase, boxes.back().base);
+    }
+    // 运算符间距类：二元运算符处在行首/开括号/关系符/先前二元符之后时按一元符号
+    // 处理（退化为 Ord），行尾或后接关系符/闭括号/标点时同理（TeX 规则）。
+    std::vector<MClass> cls(ch.size());
+    for (size_t i = 0; i < ch.size(); ++i) cls[i] = classify_node(ch[i]);
+    for (size_t i = 0; i < ch.size(); ++i) {
+        if (cls[i] != MClass::Bin) continue;
+        MClass prev = MClass::Empty, next = MClass::Empty;
+        for (size_t j = i; j > 0; --j) {
+            const MClass c = cls[j - 1];
+            if (c != MClass::Space && c != MClass::Empty) { prev = c; break; }
+        }
+        for (size_t j = i + 1; j < ch.size(); ++j) {
+            const MClass c = cls[j];
+            if (c != MClass::Space && c != MClass::Empty) { next = c; break; }
+        }
+        if (prev == MClass::Empty || prev == MClass::Open || prev == MClass::Bin ||
+            prev == MClass::Rel || prev == MClass::Op || prev == MClass::Punct ||
+            next == MClass::Empty || next == MClass::Rel || next == MClass::Close ||
+            next == MClass::Punct)
+            cls[i] = MClass::Ord;
     }
     b.base = maxBase;
     // 可伸展围栏（MathML 中 <mo> 括号/竖线默认 stretchy）：行内有高盒（分式、根号、
@@ -501,15 +668,18 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
         boxes[k] = std::move(d);
     }
     int x = 0;
-    for (auto& cb : boxes) {
+    for (size_t k = 0; k < boxes.size(); ++k) {
+        Box& cb = boxes[k];
         const int dy = maxBase - cb.base;
         translate(cb, x, dy);
         b.h = std::max(b.h, dy + cb.h);
         b.content = b.content || cb.content;
         for (auto& op : cb.ops) b.ops.push_back(std::move(op));
-        x += cb.w + GAP;
+        x += cb.w;
+        if (k + 1 < boxes.size())
+            x += pair_gap_px(cls[k], cls[k + 1], fs);
     }
-    b.w = x - GAP;
+    b.w = std::max(0, x);
     return b;
 }
 
@@ -548,15 +718,17 @@ Box layout_frac(const MNode& n, int fs) {
     Box num = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box den = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
     const int thick = bar_thickness(n);
-    const int extra = std::max(0, thick - 1);
+    const int axis = std::max(2, fs / 4);
+    const int clear = std::max(2, fs / 6);
     b.w = std::max(num.w, den.w) + PAD;
-    const int bar_y = num.h + GAP;
-    b.h = num.h + GAP + den.h + extra;
-    // MathML：分式基线在分数线（轴）上，而不是分母基线。若取分母基线，嵌套连分式
-    // 每层基线累加（1/(a1+1/(a2+…))），行内 a_i+ 会被全部压到整塔底部而错位。
-    b.base = bar_y;
+    const int bar_y = num.h + clear;
+    const int den_y = bar_y + (std::max(1, thick) + 1) / 2 + clear;
+    b.h = den_y + den.h;
+    // 分式基线压在数学轴（分数线在轴上方，数学轴约 0.25em 高于基线），
+    // 而不是把分数线压在基线上；分子/分母分别在轴上下留出净距。
+    b.base = std::min(b.h, bar_y + axis);
     translate(num, (b.w - num.w) / 2, 0);
-    translate(den, (b.w - den.w) / 2, num.h + GAP + extra);
+    translate(den, (b.w - den.w) / 2, den_y);
     b.content = num.content || den.content;
     for (auto& op : num.ops) b.ops.push_back(std::move(op));
     for (auto& op : den.ops) b.ops.push_back(std::move(op));
@@ -580,10 +752,12 @@ Box layout_script(const MNode& n, bool sup, int fs) {
     b.w = base.w + script.w;
     b.base = base.base;
     if (sup) {
-        b.h = std::max(base.h, rise + script.h);
+        const int scriptBottom = base.base - rise + (script.h - script.base);
+        b.h = std::max(base.h, scriptBottom);
         translate(script, base.w, base.base - rise - script.base);
     } else {
-        b.h = std::max(base.h, base.base + drop + (script.h - script.base));
+        const int scriptBottom = base.base + drop + (script.h - script.base);
+        b.h = std::max(base.h, scriptBottom);
         translate(script, base.w, base.base + drop - script.base);
     }
     b.content = base.content || script.content;
@@ -600,7 +774,9 @@ Box layout_msubsup(const MNode& n, int fs) {
     const int rise = std::max(4, fs * 2 / 5);
     const int drop = std::max(3, fs / 3);
     b.w = base.w + std::max(sub.w, sup.w);
-    b.h = std::max(base.h, base.base + drop + (sub.h - sub.base));
+    const int subBottom = base.base + drop + (sub.h - sub.base);
+    const int supBottom = base.base - rise + (sup.h - sup.base);
+    b.h = std::max({base.h, subBottom, supBottom});
     b.base = base.base;
     translate(sup, base.w, base.base - rise - sup.base);
     translate(sub, base.w, base.base + drop - sub.base);
@@ -770,19 +946,33 @@ Box layout_space(const MNode& n, int fs) {
 
 Box layout_style(const MNode& n, int fs) {
     int nfs = fs;
+    const std::string ms = lower_tag(attr_val(n, "mathsize"));
+    if (!ms.empty() && ms != "normal") {
+        if (ms == "small") nfs = scaled(fs, 0.8);
+        else if (ms == "big") nfs = scaled(fs, 1.2);
+        else {
+            const int px = parse_len_px(ms, fs, fs, 0);
+            if (px > 0) nfs = px;
+        }
+    }
     const std::string sl = attr_val(n, "scriptlevel");
     if (!sl.empty()) {
         if (sl[0] == '+' || sl[0] == '-') {
             const int delta = std::atoi(sl.c_str());
             const double f = std::pow(0.7, std::abs(delta));
-            nfs = delta >= 0 ? scaled(fs, f)
-                             : std::min(FS_MAIN * 2, scaled(fs, 1.0 / f));
+            nfs = delta >= 0 ? scaled(nfs, f)
+                             : std::min(FS_MAIN * 2, scaled(nfs, 1.0 / f));
         } else {
             const int lvl = std::max(0, std::atoi(sl.c_str()));
-            nfs = scaled(fs, std::pow(0.7, lvl));
+            nfs = scaled(nfs, std::pow(0.7, lvl));
         }
     }
-    return layout_seq(n.ch, nfs);
+    const std::string prevVariant = t_inherited_variant;
+    const std::string mv = lower_tag(attr_val(n, "mathvariant"));
+    if (!mv.empty()) t_inherited_variant = mv;
+    Box r = layout_seq(n.ch, nfs);
+    t_inherited_variant = prevVariant;
+    return r;
 }
 
 Box layout_phantom(const MNode& n, int fs) {
@@ -994,16 +1184,23 @@ Box layout_multiscripts(const MNode& n, int fs) {
     const int rise = std::max(4, fs * 2 / 5);
     const int drop = std::max(3, fs / 3);
     int preW = 0, postW = 0, maxBottom = 0;
+    int maxTop = 0;
     for (const auto& p : pre) preW += p.w + GAP;
     for (const auto& p : post) postW += p.w + GAP;
     if (!pre.empty()) preW -= GAP;
     if (!post.empty()) postW -= GAP;
-    for (const auto& p : pre) maxBottom = std::max(maxBottom, p.bottom);
-    for (const auto& p : post) maxBottom = std::max(maxBottom, p.bottom);
+    for (const auto& p : pre) {
+        maxBottom = std::max(maxBottom, base.base + drop + (p.sub.h - p.sub.base));
+        if (p.sup.h > 0) maxTop = std::max(maxTop, base.base - rise + (p.sup.h - p.sup.base));
+    }
+    for (const auto& p : post) {
+        maxBottom = std::max(maxBottom, base.base + drop + (p.sub.h - p.sub.base));
+        if (p.sup.h > 0) maxTop = std::max(maxTop, base.base - rise + (p.sup.h - p.sup.base));
+    }
 
     Box b;
     b.w = preW + base.w + postW;
-    b.h = std::max(base.h, base.base + drop + maxBottom);
+    b.h = std::max({base.h, maxBottom, maxTop});
     b.base = base.base;
     b.content = base.content || !pre.empty() || !post.empty();
     translate(base, preW, 0);
@@ -1012,7 +1209,8 @@ Box layout_multiscripts(const MNode& n, int fs) {
     int x = preW + base.w;
     for (const auto& p : post) {
         Box sup = p.sup, sub = p.sub;
-        translate(sup, x, -rise - sup.base);
+        // 上下标基线相对主体基线偏移（此前误置于盒顶 0 基线之上，整段上标被抬高一行）。
+        translate(sup, x, base.base - rise - sup.base);
         translate(sub, x, base.base + drop - sub.base);
         for (auto& op : sup.ops) b.ops.push_back(std::move(op));
         for (auto& op : sub.ops) b.ops.push_back(std::move(op));
@@ -1021,7 +1219,7 @@ Box layout_multiscripts(const MNode& n, int fs) {
     int px = 0;
     for (const auto& p : pre) {
         Box sup = p.sup, sub = p.sub;
-        translate(sup, px, -rise - sup.base);
+        translate(sup, px, base.base - rise - sup.base);
         translate(sub, px, base.base + drop - sub.base);
         for (auto& op : sup.ops) b.ops.push_back(std::move(op));
         for (auto& op : sub.ops) b.ops.push_back(std::move(op));
@@ -1180,6 +1378,12 @@ Box layout(const MNode& n, int fs) {
     const std::string& t = n.tag;
     if (t == "#text") return layout_text(n, fs, false);
     if (t == "mi") return layout_text(n, fs, utf8_cp_count(n.text) <= 1);
+    if (t == "mglyph") {
+        MNode tx;
+        tx.tag = "#text";
+        tx.text = attr_val(n, "alt");
+        return layout_text(tx, fs, false);
+    }
     if (t == "mn" || t == "mo" || t == "mtext" || t == "ms")
         return layout_text(n, fs, false);
     if (t == "mrow" || t == "math" || t == "merror" || t == "#seq")
@@ -1211,7 +1415,8 @@ Box layout(const MNode& n, int fs) {
     if (t == "maligngroup" || t == "malignmark" || t == "none" || t == "mprescripts" ||
         t == "annotation" || t == "annotation-xml")
         return Box{};
-    // 未识别标签：退化为子序列文本（计数由上层 layout_mathml 累加）。
+    // 未识别标签：退化为子序列文本（计数由上层 layout_mathml 累加；空壳不占位）。
+    if (n.ch.empty()) return Box{};
     return layout_seq(n.ch, fs);
 }
 
@@ -1235,7 +1440,7 @@ int count_unsupported(const MNode& n) {
         "munder", "mover", "munderover", "mtable", "mtr", "mtd", "mi", "mn", "mo",
         "mtext", "mfenced", "mspace", "mstyle", "mphantom", "mpadded", "menclose",
         "mmultiscripts", "mprescripts", "none", "semantics", "annotation",
-        "annotation-xml", "maction", "merror", "ms", "maligngroup", "malignmark",
+        "annotation-xml", "maction", "merror", "ms", "mglyph", "maligngroup", "malignmark",
         // MathML3 §3.5/§3.6：带标签行 + 初等数学（竖式/长除/进位）
         "mlabeledtr", "mstack", "mlongdiv", "msline", "msrow", "msgroup",
         "mscarries", "mscarry",
@@ -1281,7 +1486,10 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     const TextMetrics* prevMetrics = t_metrics;
     t_metrics = metrics;
     const int fs = root_fs > 0 ? root_fs : FS_MAIN;
+    const std::string prevVariant = t_inherited_variant;
+    t_inherited_variant.clear();
     Box b = layout_seq(root.ch, fs);
+    t_inherited_variant = prevVariant;
     t_metrics = prevMetrics;
     out.unsupported = count_unsupported(root);
     out.alt = collect_text(root);
@@ -1297,13 +1505,34 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     // 坐标归一化（单一来源）：嵌套 sup/underover/根号顶线会产生负坐标（相对盒原点），
     // 光栅与原生两条绘制路径都消费非负坐标。此处统一平移到非负并同步盒尺寸/基线，
     // 避免原生路径把上标/顶线画到元素盒外（悬空脱开）。
+    // 文本图元按字形 ascent/descent 计入墨迹边界：仅用基线会让上标顶部越过盒顶、
+    // 元素行高不足，从而与上一行重叠。
+    auto op_text_w = [&](const MathOp& op) {
+        if (metrics && metrics->width)
+            return std::max(1, metrics->width(op.text, op.size, op.bold, op.italic));
+        return std::max(1, glyph_width(op.text) * op.size / FS_MAIN);
+    };
+    auto op_asc_desc = [&](const MathOp& op, int& asc, int& desc) {
+        if (metrics && metrics->ascent && metrics->descent) {
+            asc = std::max(1, metrics->ascent(op.size, op.bold, op.italic));
+            desc = std::max(1, metrics->descent(op.size, op.bold, op.italic));
+        } else {
+            asc = op.size + std::max(2, op.size / 6);
+            desc = std::max(1, std::max(4, op.size / 3) - std::max(2, op.size / 6));
+        }
+    };
     int minX = 0, minY = 0, maxX = b.w, maxY = b.h;
     for (const auto& op : out.ops) {
         switch (op.kind) {
-            case OpKind::Text:
-                minX = std::min(minX, op.x); minY = std::min(minY, op.y);
-                maxX = std::max(maxX, op.x); maxY = std::max(maxY, op.y);
+            case OpKind::Text: {
+                int asc = 0, desc = 0;
+                op_asc_desc(op, asc, desc);
+                minX = std::min(minX, op.x);
+                maxX = std::max(maxX, op.x + op_text_w(op));
+                minY = std::min(minY, op.y - asc);
+                maxY = std::max(maxY, op.y + desc);
                 break;
+            }
             case OpKind::HLine:
                 minX = std::min(minX, std::min(op.x1, op.x2));
                 minY = std::min(minY, std::min(op.y1, op.y2));
@@ -1326,10 +1555,11 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
                     op.x -= minX; op.y -= minY; op.x2 -= minX; op.y2 -= minY; break;
             }
         }
-        out.width = std::max(b.w, maxX - minX);
-        out.height = std::max(b.h, maxY - minY);
-        out.baseline = b.base - minY;
     }
+    out.width = std::max(b.w, maxX - minX);
+    out.height = std::max(b.h, maxY - minY);
+    out.baseline = b.base - minY;
+    if (out.baseline > out.height) out.baseline = out.height;
     return out;
 }
 

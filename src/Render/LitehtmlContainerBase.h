@@ -8,6 +8,9 @@
 #include "RenderInterfaces.h"
 #include "SvgCache.h"
 #include "litehtml/document_container.h"
+#include "litehtml/utf8_strings.h"
+
+#include <string>
 
 namespace render {
 
@@ -18,6 +21,60 @@ public:
     {
         if (!code || !*code) return 0;
         return static_cast<litehtml::uint_ptr>(svg_cache_.load(code));
+    }
+
+    // CSS text-transform：此前各容器均为空实现（属性解析后实际无效）。
+    void transform_text(std::string& text, litehtml::text_transform tt) override
+    {
+        if (text.empty() || tt == litehtml::text_transform_none) return;
+        const litehtml::utf8_to_utf32 conv(text);
+        const char32_t* s = static_cast<const char32_t*>(conv);
+        auto upper_cp = [](char32_t c) -> char32_t {
+            if (c >= U'a' && c <= U'z') return c - 32;
+            if ((c >= 0xE0 && c <= 0xF6) || (c >= 0xF8 && c <= 0xFE)) return c - 32;
+            if (c >= 0x3B1 && c <= 0x3C9) return c == 0x3C2 ? 0x3A3 : c - 32;
+            if (c >= 0x430 && c <= 0x44F) return c - 32;
+            if (c == 0x451) return 0x401;
+            if (c >= 0xFF41 && c <= 0xFF5A) return c - 32;
+            return c;
+        };
+        auto lower_cp = [](char32_t c) -> char32_t {
+            if (c >= U'A' && c <= U'Z') return c + 32;
+            if ((c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xDE)) return c + 32;
+            if (c >= 0x391 && c <= 0x3A9) return c + 32;
+            if (c >= 0x410 && c <= 0x42F) return c + 32;
+            if (c == 0x401) return 0x451;
+            if (c >= 0xFF21 && c <= 0xFF3A) return c + 32;
+            return c;
+        };
+        auto is_word_cp = [](char32_t c) {
+            if (c < 0x80) return (c >= U'0' && c <= U'9') || (c >= U'A' && c <= U'Z') ||
+                                 (c >= U'a' && c <= U'z');
+            return (c >= 0xC0 && c <= 0x24F) || (c >= 0x370 && c <= 0x3FF) ||
+                   (c >= 0x410 && c <= 0x44F) || (c >= 0x4E00 && c <= 0x9FFF) ||
+                   (c >= 0xFF10 && c <= 0xFF5A);
+        };
+        std::u32string out;
+        bool word_start = true;
+        for (const char32_t* p = s; *p; ++p) {
+            const char32_t c = *p;
+            if (tt == litehtml::text_transform_uppercase) {
+                out.push_back(upper_cp(c));
+            } else if (tt == litehtml::text_transform_lowercase) {
+                out.push_back(lower_cp(c));
+            } else if (tt == litehtml::text_transform_capitalize) {
+                if (word_start && is_word_cp(c)) {
+                    out.push_back(upper_cp(c));
+                    word_start = false;
+                } else {
+                    out.push_back(c);
+                    if (!is_word_cp(c)) word_start = true;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        text = litehtml::utf32_to_utf8(out).c_str();
     }
 
     litehtml::size svg_size(litehtml::uint_ptr id) override

@@ -43,7 +43,7 @@ void esc_attr(std::string& out, const char* s) {
 }
 
 bool is_void_math_tag(const std::string& t) {
-    return t == "mspace" || t == "mprescripts" || t == "none" ||
+    return t == "mspace" || t == "mprescripts" || t == "none" || t == "mglyph" ||
            t == "maligngroup" || t == "malignmark";
 }
 
@@ -51,7 +51,12 @@ const char* const kMathAttrs[] = {
     "mathvariant", "scriptlevel", "displaystyle", "display", "open", "close",
     "separators", "width", "height", "depth", "linethickness", "notation",
     "rowspan", "columnspan", "columnalign", "stretchy", "fence", "form",
-    "accent", "accentunder", "movablelimits"
+    "accent", "accentunder", "movablelimits", "mathsize", "mathcolor",
+    "mathbackground", "rowlines", "columnlines", "frame", "framespacing",
+    "equalrows", "equalcolumns", "rowalign", "columnwidth", "rowspacing",
+    "symmetric", "maxsize", "minsize", "largeop", "bevelled", "alttext", "alt",
+    "src", "dir", "side", "minlabelspacing", "subscriptshift", "superscriptshift",
+    "lspace", "rspace"
 };
 
 // 原子 MathML 行内盒：尺寸取 el_math 的内容盒，基线由元素提供。
@@ -204,7 +209,9 @@ void el_math::measure() {
 
     layout_ = layout_mathml(mml, &tm, root_fs_);
     alt_ = layout_.alt;
-    fallback_ = (!layout_.ok || layout_.unsupported > 0);
+    // 未知标签由 MathLayout 逐节点降级为子序列（不再整段退回纯文本）；
+    // 仅无可绘制内容时走 alt 文本兜底。
+    fallback_ = !layout_.ok;
     if (fallback_) {
         const FontRec f = font_rec(root_fs_, false, false);
         fallback_w_ = f.h ? static_cast<int>(cont->text_width(alt_.c_str(), f.h)) : 0;

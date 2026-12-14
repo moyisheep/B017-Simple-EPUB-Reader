@@ -178,6 +178,55 @@ int main() {
         bool semX = false;
         for (const auto& op : sem.ops) if (op.text == "x") semX = true;
         CHECK(semX);
+
+        // 分式分数线位于基线上方（数学轴）；上标/多脚本高度覆盖字形墨迹边界；
+        // mstyle mathvariant 继承到子树；未知标签逐节点降级不丢其余结构。
+        auto fracAxis = srmath::layout_mathml("<mfrac><mi>a</mi><mi>b</mi></mfrac>");
+        CHECK(fracAxis.ok);
+        int barY = -1;
+        for (const auto& op : fracAxis.ops)
+            if (op.kind == srmath::OpKind::HLine) barY = op.y1;
+        CHECK(barY >= 0 && barY < fracAxis.baseline);
+        CHECK(fracAxis.baseline - barY >= 2 && fracAxis.baseline - barY <= 6);
+
+        auto supBox = srmath::layout_mathml("<msup><mi>x</mi><mn>2</mn></msup>");
+        CHECK(supBox.ok);
+        for (const auto& op : supBox.ops) {
+            if (op.kind != srmath::OpKind::Text) continue;
+            const int asc = op.size + std::max(2, op.size / 6);
+            const int desc = std::max(1, std::max(4, op.size / 3) - std::max(2, op.size / 6));
+            CHECK(op.y - asc >= 0);
+            CHECK(op.y + desc <= supBox.height);
+        }
+
+        auto ms = srmath::layout_mathml(
+            "<mmultiscripts><mi>T</mi><mi>i</mi><mn>2</mn></mmultiscripts>");
+        CHECK(ms.ok);
+        int baseY = -1, supY = -1;
+        for (const auto& op : ms.ops) {
+            if (op.text == "T") baseY = op.y;
+            if (op.text == "2") supY = op.y;
+        }
+        CHECK(baseY > 0 && supY > 0 && supY < baseY);
+
+        auto mv = srmath::layout_mathml(
+            "<mstyle mathvariant=\"bold\"><mi>x</mi><mi>y</mi></mstyle>");
+        CHECK(mv.ok);
+        int boldCount = 0;
+        for (const auto& op : mv.ops) if (op.kind == srmath::OpKind::Text && op.bold) ++boldCount;
+        CHECK(boldCount == 2);
+
+        auto degraded = srmath::layout_mathml(
+            "<mrow><mi>a</mi><mfoo><mfrac><mi>1</mi><mi>2</mi></mfrac></mfoo><mi>b</mi></mrow>");
+        CHECK(degraded.ok);
+        CHECK(degraded.unsupported >= 1);
+        int degradedBars = 0, degradedTexts = 0;
+        for (const auto& op : degraded.ops) {
+            if (op.kind == srmath::OpKind::HLine) ++degradedBars;
+            if (op.kind == srmath::OpKind::Text) ++degradedTexts;
+        }
+        CHECK(degradedBars == 1);   // 未知外壳内的分式仍按结构排版
+        CHECK(degradedTexts >= 4);
     }
 
     // 5c) 表格：columnspan/rowspan 与 columnalign 不崩且内容齐全
@@ -424,7 +473,7 @@ int main() {
     {
         auto frac = srmath::layout_mathml("<mfrac><mi>a</mi><mi>b</mi></mfrac>");
         CHECK(frac.ok);
-        CHECK(frac.baseline <= frac.height / 2 + 2);   // 基线在轴线上（上半）
+        CHECK(frac.baseline <= frac.height / 2 + 6);   // 基线在数学轴下方（仍位于上半）
 
         // 连分式：外层基线不得随嵌套累加（旧实现取分母基线会累加到整塔底部）
         auto cf = srmath::layout_mathml(
