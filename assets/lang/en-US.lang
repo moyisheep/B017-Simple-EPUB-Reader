@@ -122,6 +122,7 @@ dlg.font.realtime_preview|Live Preview
 dlg.font.preview_text|Aa Body preview The quick brown fox 0123456789
 dlg.about.title|About SimpleReader
 dlg.prefs.title|Preferences
+dlg.prefs.subtitle|Changes take effect and are saved immediately
 dlg.prefs.tab.typography|Typography
 dlg.prefs.tab.display|Display
 dlg.prefs.tab.behavior|Behavior

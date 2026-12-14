@@ -120,6 +120,7 @@ dlg.font.realtime_preview|启用实时预览
 dlg.font.preview_text|Aa 正文预览 阅读字体示例 汉字排版 0123456789
 dlg.about.title|关于 SimpleReader
 dlg.prefs.title|偏好设置
+dlg.prefs.subtitle|更改会立即生效并保存
 dlg.prefs.tab.typography|排版
 dlg.prefs.tab.display|显示
 dlg.prefs.tab.behavior|行为

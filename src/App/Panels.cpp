@@ -1165,6 +1165,12 @@ std::string st_esc(const char* key, const char* fallback)
     return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
 }
 
+// 区块标题：accent 圆点 + 小号眉题，与首页眉题同构。
+std::string st_sec(const char* key, const char* fallback)
+{
+    return "<div class=\"sec-t\"><span class=\"dot\"></span>" + st_esc(key, fallback) + "</div>";
+}
+
 // 章节时长：与原生列表同口径（时/分/秒按量级取两级单位）。
 std::string st_chapter_dur(int64_t sec)
 {
@@ -1196,7 +1202,7 @@ std::string st_bars(const std::vector<double>& vals,
     const double nice = stats_nice_max(maxv);
     const std::string accent = st_hex(rgba8(t.accent));
     const std::string border = st_hex(rgba8(t.border));
-    const int barw = thin ? 15 : 56;
+    const int barw = thin ? 12 : 46;
 
     std::string cols, labs;
     for (std::size_t i = 0; i < vals.size(); ++i) {
@@ -1215,7 +1221,7 @@ std::string st_bars(const std::vector<double>& vals,
         cols += "<div style=\"height:" + std::to_string(vis) +
                 "px;width:" + std::to_string(barw) +
                 "px;margin-left:auto;margin-right:auto;background:" + fill +
-                ";border-radius:2px 2px 0 0;\"></div>";
+                ";border-radius:3px 3px 0 0;\"></div>";
         cols += "</td>";
         labs += "<td class=\"bl\">" + (i < labels.size() ? labels[i] : std::string()) + "</td>";
     }
@@ -1287,11 +1293,11 @@ std::string st_heat(const StatsData& d)
     for (int r = 0; r < 7; ++r) {
         rows += "<tr>";
         for (int c = 0; c < kCols; ++c)
-            rows += "<td><div style=\"width:15px;height:15px;border-radius:3px;background:" +
+            rows += "<td><div style=\"width:18px;height:18px;border-radius:3px;background:" +
                     grid[r][c] + ";\"></div></td>";
         rows += "</tr>";
     }
-    return "<table class=\"heat\">" + rows + "</table>";
+    return "<div class=\"heatbox\"><table class=\"heat\">" + rows + "</table></div>";
 }
 
 std::string st_books(const StatsData& d)
@@ -1304,12 +1310,12 @@ std::string st_books(const StatsData& d)
 
     std::string rows =
         "<table class=\"books\"><tr>"
-        "<th>" + st_esc("stats.books.col.book", "书目") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.books.col.pct", "占比") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.books.col.dur", "时长") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.books.col.opens", "开书次数") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.books.col.avg", "均单次") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.books.col.last", "最后阅读") + "</th>"
+        "<th class=\"c-title\">" + st_esc("stats.books.col.book", "书目") + "</th>"
+        "<th class=\"num c-pct\">" + st_esc("stats.books.col.pct", "占比") + "</th>"
+        "<th class=\"num c-dur\">" + st_esc("stats.books.col.dur", "时长") + "</th>"
+        "<th class=\"num c-opens\">" + st_esc("stats.books.col.opens", "开书次数") + "</th>"
+        "<th class=\"num c-avg\">" + st_esc("stats.books.col.avg", "均单次") + "</th>"
+        "<th class=\"num c-last\">" + st_esc("stats.books.col.last", "最后阅读") + "</th>"
         "</tr>";
 
     for (std::size_t i = 0; i < d.books.size(); ++i) {
@@ -1357,9 +1363,9 @@ std::string st_chapters()
 
     std::string rows =
         "<table class=\"chaps\"><tr>"
-        "<th>" + st_esc("stats.chapter.col.title", "章节") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.chapter.col.dur", "阅读时长") + "</th>"
-        "<th class=\"num\">" + st_esc("stats.chapter.col.frag", "会话段数") + "</th>"
+        "<th class=\"c-title\">" + st_esc("stats.chapter.col.title", "章节") + "</th>"
+        "<th class=\"num c-dur\">" + st_esc("stats.chapter.col.dur", "阅读时长") + "</th>"
+        "<th class=\"num c-frag\">" + st_esc("stats.chapter.col.frag", "会话段数") + "</th>"
         "</tr>";
     for (const auto& c : chapters) {
         std::string title = c.title;
@@ -1373,8 +1379,8 @@ std::string st_chapters()
 
 std::string st_card(const std::string& value, const std::string& label)
 {
-    return "<td class=\"cw\"><div class=\"card\"><div class=\"cv\">" + value +
-           "</div><div class=\"cl\">" + label + "</div></div></td>";
+    return "<td class=\"cw\"><div class=\"card\"><div class=\"cl\">" + label +
+           "</div><div class=\"cv\">" + value + "</div></div></td>";
 }
 
 std::string stats_page_html(int page)
@@ -1457,19 +1463,19 @@ std::string stats_page_html(int page)
     std::string sections;
     if (pg == 0) {
         sections += cards;
-        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.chart.title", "近 7 日") + "</div>"
+        sections += "<div class=\"sec\">" + st_sec("stats.chart.title", "近 7 日")
                     + chart7 + "</div>";
-        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.trend.title", "近 30 天") + "</div>"
+        sections += "<div class=\"sec\">" + st_sec("stats.trend.title", "近 30 天")
                     + st_trend(data) + "</div>";
     } else if (pg == 1) {
-        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.books.title", "书目排行") + "</div>"
+        sections += "<div class=\"sec\">" + st_sec("stats.books.title", "书目排行")
                     + st_books(data) + "</div>";
-        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.tab.chapters", "章节时长") + "</div>"
+        sections += "<div class=\"sec\">" + st_sec("stats.tab.chapters", "章节时长")
                     + st_chapters() + "</div>";
     } else {
-        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.heat.title", "阅读日历") + "</div>"
+        sections += "<div class=\"sec\">" + st_sec("stats.heat.title", "阅读日历")
                     + st_heat(data) + "</div>";
-        sections += "<div class=\"sec\"><div class=\"sec-t\">" + st_esc("stats.hour.title", "时段分布") + "</div>"
+        sections += "<div class=\"sec\">" + st_sec("stats.hour.title", "时段分布")
                     + chart24 + "</div>";
     }
 
@@ -1494,7 +1500,7 @@ void stats_handle_link(const std::string& href)
     if (href.rfind("sr://stats/page/", 0) == 0) {
         g_stats_page = std::clamp(std::atoi(href.c_str() + 16), 0, 2);
         if (g_displayPanel)
-            g_displayPanel->set_html_with_theme(stats_page_html(g_stats_page), kDisplayCss);
+            g_displayPanel->set_html_with_theme(stats_page_html(g_stats_page));
         return;
     }
     if (href != "sr://stats/export/csv" && href != "sr://stats/export/md") return;
@@ -1512,7 +1518,7 @@ void show_stats_dialog(int initialPage)
     g_stats_page = std::clamp(initialPage, 0, 2);
     HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("stats.title")));
     if (!panel) return;
-    panel->set_html_with_theme(stats_page_html(g_stats_page), kDisplayCss);
+    panel->set_html_with_theme(stats_page_html(g_stats_page));
     panel->on_link_click([](const std::string& href) {
         // 点击发生在 litehtml 事件栈内：模态文件框延后到事件循环。
         if (wxTheApp) wxTheApp->CallAfter([href] { stats_handle_link(href); });
@@ -1527,7 +1533,7 @@ bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page)
     HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("stats.title")));
     if (!panel) return false;
     g_stats_page = std::clamp(page, 0, 2);
-    panel->set_html_with_theme(stats_page_html(g_stats_page), kDisplayCss);
+    panel->set_html_with_theme(stats_page_html(g_stats_page));
     g_displayDlg->Layout();
     const wxSize sz = panel->GetClientSize();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);

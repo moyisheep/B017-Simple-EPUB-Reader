@@ -54,6 +54,116 @@ wxColour OnAccent(const theme::ThemeTokens& t)
     return lum > 0.62 ? Col(t.text_primary) : wxColour(255, 255, 255);
 }
 
+// 行尾避头标点：中文句读/闭括号不单独落到下一行行首。
+bool IsClosingPunct(wxUniChar ch)
+{
+    static const wchar_t kPunct[] = {
+        0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0xFF09,
+        0x300B, 0x300D, 0x300F, 0x201D, 0x2019, 0x2026, 0
+    };
+    for (int i = 0; kPunct[i]; ++i)
+        if (ch == kPunct[i]) return true;
+    return false;
+}
+
+// 按像素宽度折行：拉丁词按空格断行，CJK 可逐字断行；不依赖布局器。
+std::vector<wxString> WrapText(uikit::Canvas& cv, const wxString& text,
+                               const wxFont& f, int maxW)
+{
+    std::vector<wxString> lines;
+    if (text.empty()) return lines;
+    if (maxW <= 0) { lines.push_back(text); return lines; }
+
+    // 分词：连续 ASCII 非空白字符为一个词；空白单独成词；CJK 逐字，
+    // 闭标点并入前一词（避免行首孤立标点）。
+    std::vector<wxString> tokens;
+    for (size_t i = 0; i < text.length(); ++i) {
+        const wxUniChar ch = text[i];
+        if (ch == wxT('\n')) {
+            tokens.push_back(wxString(wxT('\n')));
+            continue;
+        }
+        const bool space = ch == wxT(' ') || ch == wxT('\t');
+        const bool word = ch < 0x80 && !space;
+        if (word) {
+            wxString tok;
+            while (i < text.length()) {
+                const wxUniChar c = text[i];
+                if (c >= 0x80 || c == wxT(' ') || c == wxT('\t') || c == wxT('\n')) break;
+                tok += c;
+                ++i;
+            }
+            --i;
+            tokens.push_back(tok);
+        } else if (space) {
+            wxString tok;
+            while (i < text.length()) {
+                const wxUniChar c = text[i];
+                if (c != wxT(' ') && c != wxT('\t')) break;
+                tok += c;
+                ++i;
+            }
+            --i;
+            tokens.push_back(tok);
+        } else {
+            const wxString one(ch);
+            if (IsClosingPunct(ch) && !tokens.empty() &&
+                tokens.back() != wxT("\n") &&
+                !(tokens.back().length() > 0 && (tokens.back()[0] == wxT(' ') || tokens.back()[0] == wxT('\t')))) {
+                tokens.back() += one;
+            } else {
+                tokens.push_back(one);
+            }
+        }
+    }
+
+    wxString line;
+    auto trimRight = [](wxString& v) {
+        while (!v.empty() && (v.Last() == wxT(' ') || v.Last() == wxT('\t')))
+            v.RemoveLast();
+    };
+    for (const wxString& tok : tokens) {
+        if (tok == wxT("\n")) {
+            trimRight(line);
+            lines.push_back(line);
+            line.clear();
+            continue;
+        }
+        const bool isSpace = tok.length() > 0 && (tok[0] == wxT(' ') || tok[0] == wxT('\t'));
+        if (isSpace) {
+            if (!line.empty()) line += tok;
+            continue;
+        }
+        const wxString cand = line + tok;
+        if (!line.empty() && cv.Measure(cand, f).x > maxW) {
+            trimRight(line);
+            if (!line.empty()) lines.push_back(line);
+            line = tok;
+        } else {
+            line = cand;
+        }
+        // 超长单词兜底：按字符硬切。
+        if (cv.Measure(line, f).x > maxW && line.length() > 1) {
+            wxString rest = line;
+            line.clear();
+            for (size_t k = 0; k < rest.length(); ++k) {
+                wxString nx = line;
+                nx += rest[k];
+                if (!line.empty() && cv.Measure(nx, f).x > maxW) {
+                    lines.push_back(line);
+                    line = wxString(rest[k]);
+                } else {
+                    line = nx;
+                }
+            }
+        }
+    }
+    trimRight(line);
+    if (!line.empty()) lines.push_back(line);
+    if (lines.empty()) lines.push_back(text);
+    return lines;
+}
+
 // 自绘下拉菜单：设置页内的轻量浮层子窗（不用原生菜单，跨平台观感一致）。
 // 弹出时截获自身区域内的点击；外部点击由 SettingsPanel 关闭。
 class DropMenu : public wxPanel
@@ -151,6 +261,8 @@ struct Item {
     wxRect ctrl;
     std::vector<wxRect> optRects;
     std::vector<wxRect> actRects;
+    std::vector<wxString> lines;   // 折行后的提示文案
+    bool divider = false;          // 行顶发丝线（同区块内后续控件行）
 };
 
 class SettingsPanel : public wxPanel {
@@ -540,36 +652,54 @@ private:
         doneRect_ = wxRect(sz.x - S(40) - S(82), S(26), S(82), S(36));
 
         const int count = static_cast<int>(items_.size());
-        int y = HeaderH() + S(0);
+        int y = HeaderH() + S(4);
         int sectionAt = -1;
         int cardTop = 0;
+        bool hasCard = false;
+        bool firstRow = true;
         auto closeCard = [&](int bottom) {
             if (sectionAt >= 0) {
                 cards_.push_back(wxRect(ContentX(), cardTop, ContentW(),
                                         std::max(S(8), bottom - cardTop)));
                 sectionAt = -1;
+                hasCard = true;
             }
         };
         cards_.clear();
 
         for (int i = 0; i < count; ++i) {
             Item& it = items_[static_cast<size_t>(i)];
+            it.divider = false;
+            it.lines.clear();
             if (it.kind == Item::Kind::Section) {
                 closeCard(y);
-                it.rect = wxRect(ContentX(), y, ContentW(), S(38));
-                y += S(38);
+                if (hasCard) y += S(18);
+                it.rect = wxRect(ContentX(), y, ContentW(), S(34));
+                y += S(34);
                 sectionAt = i;
                 cardTop = y;
                 y += CardPad();
+                firstRow = true;
                 continue;
+            }
+            if (it.kind != Item::Kind::Hint && it.kind != Item::Kind::Actions) {
+                if (!firstRow) it.divider = true;
+                firstRow = false;
             }
             const int innerX = ContentX() + InnerPadX();
             const int innerW = ContentW() - InnerPadX() * 2;
             switch (it.kind) {
-            case Item::Kind::Hint:
-                it.rect = wxRect(innerX, y, innerW, HintH());
-                y += HintH();
+            case Item::Kind::Hint: {
+                wxScreenDC mdc;
+                uikit::Canvas cv(mdc);
+                const wxFont f = uikit::Font(9.5);
+                it.lines = WrapText(cv, U8(it.label), f, innerW - S(4));
+                const int lineH = S(20);
+                const int h = std::max(HintH(), S(4) + std::max<int>(1, static_cast<int>(it.lines.size())) * lineH);
+                it.rect = wxRect(innerX, y, innerW, h);
+                y += h;
                 break;
+            }
             case Item::Kind::Radio: {
                 const int optRows = (static_cast<int>(it.opts.size()) + 1) / 2;
                 it.rect = wxRect(innerX, y, innerW, S(30) + optRows * S(32) + S(8));
@@ -682,7 +812,7 @@ private:
         for (const wxRect& card : cards_) {
             wxRect r = card; r.y -= scroll_;
             if (r.GetBottom() < HeaderH() || r.y > sz.y) continue;
-            cv.Line(r.x, r.GetBottom() + S(6), r.GetRight(), r.GetBottom() + S(6),
+            cv.Line(r.x, r.GetBottom(), r.GetRight(), r.GetBottom(),
                     Col(t.border), 1.0);
         }
         for (std::size_t i = 0; i < items_.size(); ++i)
@@ -700,10 +830,18 @@ private:
         cv.Rect(wxRect(0, 0, w, sz.y), Col(t.window_bg));
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
-        cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(26), S(28),
-                uikit::Font(15.5, true), Col(t.text_primary));
+        // 书脊字标：与首页报头同构（圆角底 + 细边 + 左侧 accent 书脊）。
+        const wxRect mark(S(24), S(24), S(30), S(30));
+        cv.Round(mark, S(8), Col(t.status_bg));
+        cv.RoundStroke(mark, S(8), Col(t.border), 1.0);
+        const wxRect page(mark.x + S(10), mark.y + S(7), S(11), S(16));
+        cv.Round(page, S(1.5), Col(t.window_bg));
+        cv.RoundStroke(page, S(1.5), Col(t.text_primary), 1.2);
+        cv.Round(wxRect(page.x, page.y, S(3), S(16)), S(1.5), Col(t.accent));
+        cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(64), S(24),
+                uikit::Font(14.5, true), Col(t.text_primary));
         const std::string app = g_cfg.appName.empty() ? "Simple Reader" : g_cfg.appName;
-        cv.Text(U8(app), S(26), S(56), uikit::Font(9.5), Col(t.text_secondary));
+        cv.Text(U8(app), S(64), S(52), uikit::Font(9.5), Col(t.text_secondary));
 
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
@@ -741,7 +879,8 @@ private:
             const ColorRGBA8 black{ 255, 0, 0, 0 };
             fill = uikit::Mix(t.accent, black, 12);
         }
-        cv.Round(doneRect_, S(9), fill);
+        cv.Line(ContentX(), S(79), ContentX() + ContentW(), S(79), Col(t.border), 1.0);
+        cv.Round(doneRect_, S(18), fill);
         const wxFont f = uikit::Font(10.5, true);
         const wxSize ext = cv.Measure(U8(Tr("dlg.prefs.close", "完成")), f);
         cv.Text(U8(Tr("dlg.prefs.close", "完成")),
@@ -761,18 +900,27 @@ private:
         const wxFont fSmall = uikit::Font(9.5);
         const wxColour textC = Col(it.enabled ? t.text_primary : t.text_secondary);
 
+        if (it.divider) {
+            const int x1 = ContentX() + InnerPadX();
+            const int x2 = x1 + std::max(0, ContentW() - InnerPadX() * 2);
+            cv.Line(x1, r.y, x2, r.y, Col(t.border), 1.0);
+        }
+
         switch (it.kind) {
         case Item::Kind::Section: {
-            cv.Round(wxRect(r.x, r.y + S(13), S(3), S(13)), S(1.5), Col(t.accent));
-            cv.Text(U8(it.label), r.x + S(11),
+            cv.Circle(r.x + S(3), r.y + r.height / 2, S(2.5), Col(t.accent));
+            cv.Text(U8(it.label), r.x + S(13),
                     r.y + (r.height - cv.Measure(U8(it.label), uikit::Font(10, true)).y) / 2,
                     uikit::Font(10, true), Col(t.text_secondary));
             break;
         }
-        case Item::Kind::Hint:
-            cv.Text(uikit::Ellipsize(cv.dc(), U8(it.label), r.width - S(4)),
-                    r.x, r.y + S(4), fSmall, Col(t.text_secondary));
+        case Item::Kind::Hint: {
+            const int lineH = S(20);
+            for (size_t k = 0; k < it.lines.size(); ++k)
+                cv.Text(it.lines[k], r.x, r.y + S(4) + static_cast<int>(k) * lineH,
+                        fSmall, Col(t.text_secondary));
             break;
+        }
         case Item::Kind::Check: {
             const bool hot = hoverIdx_ == idx;
             if (hot) {
@@ -860,6 +1008,10 @@ private:
                 const int rr = S(9);
                 const int ox = o.x + S(2);
                 const int oy = o.y + o.height / 2;
+                if (hoverIdx_ == idx && hoverOpt_ == static_cast<int>(k)) {
+                    wxRect hb = o; hb.x -= S(6); hb.width += S(10);
+                    cv.Round(hb, S(6), Col(t.hover_bg));
+                }
                 if (k == static_cast<std::size_t>(it.selected)) {
                     cv.CircleStroke(ox + rr, oy, rr, Col(t.accent), S(2));
                     cv.Circle(ox + rr, oy, S(4), Col(t.accent));
