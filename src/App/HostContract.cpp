@@ -349,7 +349,7 @@ static struct { int calls = 0; long long totalUs = 0; long long maxUs = 0; } gZo
 static void paged_prefetch_neighbors();
 
 // 设置页表单控件变更处理（写回 g_cfg；重排由调用方统一提交）；定义见文件后部。
-bool on_settings_control_change(const std::string& id, bool on);
+int on_settings_control_change(const std::string& id, bool on);
 void apply_settings_pending(bool themeChanged);
 
 // 渲染对象惰性创建：UI 首章 worker 路径也需 target/container 才能建上下文。
@@ -727,6 +727,25 @@ std::uint64_t content_theme_key()
     return h;
 }
 
+// 基帧元数据统一落账（整帧/单元缓存/带缓存/条带复用共用同一口径）。
+static void stamp_base_frame_meta(TabState* a, int w_phys, int h_phys, int w_log, int h_log, float scale)
+{
+    a->baseFrameW = w_phys;
+    a->baseFrameH = h_phys;
+    a->baseFrameLogW = w_log;
+    a->baseFrameLogH = h_log;
+    a->baseFrameScale = scale;
+    a->baseFrameDoc = a->doc.get();
+    a->baseFrameSpine = a->cur_spine;
+    a->baseFrameZoom = a->zoom;
+    a->baseFrameScrollY = a->scroll_y;
+    a->baseFrameOffsetX = a->offset_x_doc;
+    a->baseFrameOffsetY = a->offset_y_doc;
+    a->baseFrameThemeKey = content_theme_key();
+    a->baseFrameStreamEpoch = a->contStreamEpoch;
+    a->baseFrameValid = true;
+}
+
 // 基帧身份：视图/文档/主题任一变化即须走原路径重绘并重建基帧。
 bool base_frame_key_current(int w_phys, int h_phys)
 {
@@ -834,13 +853,12 @@ static void prefetch_ahead_images() {
     if (!pc) return;
     const auto now = std::chrono::steady_clock::now();
     static std::chrono::steady_clock::time_point last{};
-    static float lastY = -1e30f;
-    if (now - last < std::chrono::milliseconds(250) &&
-        std::abs(g_host.active->scroll_y - lastY) < 1.0f) {
+    // 滚动期间 scroll_y 每帧都变，若把「位置未变」并入早退条件，整棵元素树扫描会
+    // 每帧重跑（长章约 2.5ms/帧）。预取只需周期性触发，按时间节流即可。
+    if (now - last < std::chrono::milliseconds(200)) {
         return;
     }
     last = now;
-    lastY = g_host.active->scroll_y;
 
     const float vh = viewport_h_doc();
     const float y0 = g_host.active->scroll_y + vh;          // 视野下沿
@@ -1297,16 +1315,7 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
 
     SegScope segTail(g_segCopy);
     std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
-    a->baseFrameW = w_phys;
-    a->baseFrameH = h_phys;
-    a->baseFrameDoc = a->doc.get();
-    a->baseFrameSpine = a->cur_spine;
-    a->baseFrameZoom = a->zoom;
-    a->baseFrameScrollY = a->scroll_y;
-    a->baseFrameOffsetX = a->offset_x_doc;
-    a->baseFrameOffsetY = a->offset_y_doc;
-    a->baseFrameThemeKey = content_theme_key();
-    a->baseFrameValid = true;
+    stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
     if (selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty())))
         blend_selection_highlight(a->displayFrame, dsf);
@@ -1354,20 +1363,119 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     std::memcpy(bf, src, bytes);
     std::memcpy(df, bf, bytes);
     // 基帧元数据与常规路径同口径：拖拽快速路径 / 高亮混合依赖这些字段。
-    a->baseFrameW = w_phys;
-    a->baseFrameH = h_phys;
-    a->baseFrameDoc = a->doc.get();
-    a->baseFrameSpine = a->cur_spine;
-    a->baseFrameZoom = a->zoom;
-    a->baseFrameScrollY = a->scroll_y;
-    a->baseFrameOffsetX = a->offset_x_doc;
-    a->baseFrameOffsetY = a->offset_y_doc;
-    a->baseFrameThemeKey = content_theme_key();
-    a->baseFrameValid = true;
+    stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
     if (selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty())))
         blend_selection_highlight(a->displayFrame, dsf);
     dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    return true;
+}
+
+// 连续文本流滚动条带复用：每帧只重绘滚动后新露出的那条像素带，其余行从上一帧
+// 基帧按整数设备行 memmove 平移（实测整帧重绘 ≈23ms，其中文本 blit ≈19ms；
+// 条带仅几行文本，帧耗时降到 16.7ms 预算内）。失效/回退口径：
+//   非流式模式 / 背景图 / 单页居中偏移 / 选区拖拽 / 基帧元数据（文档、章、
+//   缩放、物理缩放、逻辑尺寸、版心偏移、主题、邻章窗口 epoch）任一变化 /
+//   行位移 0 或超过条带容量 → 回退整帧绘制。
+// 已知取舍：position:fixed 元素按绘制目标顶定位，条带内会贴条带顶（与带缓存同）；
+// 文档内图片异步解码完成的刷新帧 scroll 未变（行位移 0）走整帧，会自愈。
+static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
+    TabState* a = g_host.active;
+    if (!a || !a->doc || !a->target || !stream_scroll_active()) return false;
+    if (!g_host.bgCacheRgba.empty()) return false;
+    if (a->offset_y_doc != 0.0f) return false;
+    if (a->selDragging) return false;
+    if (spread_units_active() || reading_comic_spread_active() ||
+        reading_fxl_spread_active() || reading_vertical_active() ||
+        reading_flow_spread_active())
+        return false;
+    const float scale = a->zoom * dsf;
+    if (!(scale > 0.0f)) return false;
+    if (!a->baseFrameValid || !a->baseFrame.Ok()) return false;
+    if (a->baseFrameW != w_phys || a->baseFrameH != h_phys ||
+        a->baseFrameLogW != w || a->baseFrameLogH != h ||
+        a->baseFrameScale != scale)
+        return false;
+    if (a->baseFrameDoc != a->doc.get() || a->baseFrameSpine != a->cur_spine ||
+        a->baseFrameZoom != a->zoom ||
+        a->baseFrameOffsetX != a->offset_x_doc ||
+        a->baseFrameOffsetY != a->offset_y_doc ||
+        a->baseFrameThemeKey != content_theme_key() ||
+        a->baseFrameStreamEpoch != a->contStreamEpoch)
+        return false;
+
+    // 条带绘制目标容量按 64 设备行分桶（桶数很少 → 表面极少重建），只画实际露出量级。
+    const int kStripMax = std::min(h_phys, 384);
+    // 基帧顶（baseFrameScrollY）→ 新顶（scroll_y）：向下滚动 scroll_y 增大 → d<0 内容上移。
+    const double dExact =
+        static_cast<double>(a->baseFrameScrollY - a->scroll_y) * scale + a->stripShiftCarry;
+    const int d = static_cast<int>(std::llround(dExact));
+    const int ad = std::abs(d);
+    if (d == 0 || ad >= h_phys || ad > kStripMax) return false;
+    unsigned char* bf = a->baseFrame.GetData();
+    if (!bf) return false;
+    const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
+    const int stripRows = std::min(kStripMax, ((ad + 63) / 64) * 64);
+
+    // 1) 基帧整数行平移：保留未露出的行。
+    if (d > 0) {
+        // 内容下移（向上滚动）：d 行新露出在顶部。
+        std::memmove(bf + static_cast<std::size_t>(d) * rowBytes, bf,
+                     static_cast<std::size_t>(h_phys - d) * rowBytes);
+    } else {
+        // 内容上移（向下滚动）：ad 行新露出在底部。
+        std::memmove(bf, bf + static_cast<std::size_t>(ad) * rowBytes,
+                     static_cast<std::size_t>(h_phys - ad) * rowBytes);
+    }
+
+    // 2) 只渲染条带：目标逻辑高 = stripRows/dsf，临时把 scroll_y 调到条带顶。
+    const auto tStart = std::chrono::steady_clock::now();
+    const float savedScroll = a->scroll_y;
+    const int stripLog = std::max(1, static_cast<int>(std::ceil(static_cast<float>(stripRows) / dsf)));
+    if (d < 0) {
+        // 底部条带顶比视口顶低 (h_phys - stripRows) 设备行（严格整数行对齐）。
+        a->scroll_y = savedScroll +
+            static_cast<float>(h_phys - stripRows) / scale;
+    }
+    const SceneTiming scene = paint_scene_to_target(w, stripLog, w_phys, stripRows, dsf);
+    a->scroll_y = savedScroll;
+    const auto tRender = std::chrono::steady_clock::now();
+    const auto& rgba = a->target->rgba();
+    if (rgba.size() < static_cast<std::size_t>(w_phys) * stripRows * 4) return false;
+
+    // 3) 条带直转 RGB 写进基帧新露出的行（连续行区，无需临时缓冲）。
+    if (d > 0) {
+        // 顶部条带：目标行 r ↔ 屏幕行 r → 取条带顶部 d 行。
+        host_image::rgba_to_rgb_into(rgba.data(), w_phys, d, bf);
+    } else {
+        host_image::rgba_to_rgb_into(
+            rgba.data() + static_cast<std::size_t>(stripRows - ad) * w_phys * 4,
+            w_phys, ad,
+            bf + static_cast<std::size_t>(h_phys - ad) * rowBytes);
+    }
+    // 行位移残差留到下一帧累计（有界 ±0.5 设备行，防止多帧漂移）。
+    a->stripShiftCarry = static_cast<float>(dExact - d);
+    stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
+    // 条带渲染改写了后端表面且尺寸不同：整帧通道下次必须重新读回/转换。
+    g_host.paintHaveSrc = false;
+    const auto tCopy = std::chrono::steady_clock::now();
+
+    // 落屏统一走工作帧：displayFrame 始终等于用户所见最后一帧（截图/取证依赖），
+    // 有选区时再叠加高亮。
+    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
+        a->displayFrame.GetHeight() != h_phys)
+        a->displayFrame.Create(w_phys, h_phys);
+    unsigned char* df = a->displayFrame.GetData();
+    if (!df) return false;
+    std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
+    const bool hasSel = selection_fast_path_ok() &&
+        (text_selection_active() || (a->selection.valid && !a->selection.empty()));
+    if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
+    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    const auto tEnd = std::chrono::steady_clock::now();
+    auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    paint_stats_log(ms(tRender - tStart), 0.0, scene.begin_ms, scene.bg_ms, scene.draw_ms,
+                    ms(tCopy - tRender), ms(tEnd - tCopy), 3);
     return true;
 }
 
@@ -1436,6 +1544,9 @@ void on_paint(wxPaintEvent&) {
         return;
     }
 
+    // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
+    if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) return;
+
     const SceneTiming scene = paint_scene_to_target(w, h, w_phys, h_phys, dsf);
     const auto t_draw = std::chrono::steady_clock::now();
 
@@ -1471,16 +1582,9 @@ void on_paint(wxPaintEvent&) {
     // C5/C6：spread 帧同样缓存，供拖拽快速路径复用（槽位反算已支持）。
     if (converted) {
         g_host.active->baseFrame = g_host.paintImage.Copy();
-        g_host.active->baseFrameW = w_phys;
-        g_host.active->baseFrameH = h_phys;
-        g_host.active->baseFrameDoc = g_host.active->doc.get();
-        g_host.active->baseFrameSpine = g_host.active->cur_spine;
-        g_host.active->baseFrameZoom = g_host.active->zoom;
-        g_host.active->baseFrameScrollY = g_host.active->scroll_y;
-        g_host.active->baseFrameOffsetX = g_host.active->offset_x_doc;
-        g_host.active->baseFrameOffsetY = g_host.active->offset_y_doc;
-        g_host.active->baseFrameThemeKey = content_theme_key();
-        g_host.active->baseFrameValid = true;
+        g_host.active->stripShiftCarry = 0.0f;
+        stamp_base_frame_meta(g_host.active, w_phys, h_phys, w, h,
+                              g_host.active->zoom * dsf);
     }
 
     // 落屏：从干净基帧拷贝工作帧，常规帧也在此侧叠加高亮（与拖拽帧同像素口径）。

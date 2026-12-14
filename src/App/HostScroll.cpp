@@ -151,7 +151,9 @@ void scroll_by_impl(int dy, bool light) {
         g_host.canvas->Refresh(false);
         return;
     }
-    invalidate_base_frame();
+    // 连续文本流走滚动条带复用：基帧按 scroll_y 差值平移复用，不能每帧作废
+    // （换章/缩放/重排等身份变化由基帧元数据键兜底触发整帧重建）。
+    if (!stream_scroll_active()) invalidate_base_frame();
     invalidate_hover_cache();
     if (pg_is_paged()) {
         const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());

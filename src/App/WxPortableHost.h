@@ -66,16 +66,23 @@ void show_homepage();
 // 设置页（独立窗口，HtmlPanel 渲染 HTML）打开/关闭（sr://prefs、sr://prefs/close）。
 void show_settings();
 void close_settings();
-// 设置项变更（只写回 g_cfg + 轻量即时动作，不重排主视图；返回 true 表示主题已切）。
-bool on_settings_control_change(const std::string& id, bool on);
-// 设置页文本项变更（字号/行距）：解析后写回；返回 true 表示值已变化。
-bool on_settings_text_change(const std::string& id, const std::string& text);
+// 设置项变更效果位（on_settings_* 返回值）：
+//   0        仅落盘/轻量动作，主视图无需重排，最多重绘一帧
+//   1        需要整章重排（字号/版宽/CSS/JS 等影响排版的项）
+//   2        主题已切换（关闭设置窗时统一提交）
+constexpr int kSetEffectRelayout = 1;
+constexpr int kSetEffectTheme = 2;
+
+// 设置项变更（只写回 g_cfg + 轻量即时动作，不重排主视图；返回效果位）。
+int on_settings_control_change(const std::string& id, bool on);
+// 设置页文本项变更（字号/行距）：解析后写回；返回 -1 未变/无效，否则效果位。
+int on_settings_text_change(const std::string& id, const std::string& text);
 // 设置窗口关闭时统一应用（一次重排；themeChanged 走完整主题提交）。
 void apply_settings_pending(bool themeChanged);
-// 设置页枚举项循环（主题模式/默认布局/版心模式/背景填充）；返回主题是否已切换。
-bool on_settings_cycle(const std::string& id);
-// 下拉菜单直选：落到指定下标；返回主题是否已切换。
-bool on_settings_cycle_set(const std::string& id, int index);
+// 设置页枚举项循环（主题模式/默认布局/版心模式/背景填充）；返回效果位。
+int on_settings_cycle(const std::string& id);
+// 下拉菜单直选：落到指定下标；返回效果位。
+int on_settings_cycle_set(const std::string& id, int index);
 // 设置页动作项：数据目录（含可写探测与记录文件迁移）与背景图。
 std::string settings_effective_data_dir();
 bool on_settings_data_dir(const std::string& dir8);

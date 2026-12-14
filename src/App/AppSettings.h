@@ -217,7 +217,9 @@ struct AppSettings {
     // 路径：Windows %APPDATA%\SimpleReader，Linux $XDG_CONFIG_HOME|~/.config/SimpleReader；
     //       SR_SETTINGS_DIR 环境变量可覆盖（测试/便携部署用）。
     void load_global();
-    void save_global();
+    // includeState=false：只写 TOML（设置页按批落盘用），跳过 State.db 的
+    // tabs/toc 重建——这两项由标签/目录操作各自保存，无需每次勾选都重写。
+    void save_global(bool includeState = true);
 
     // v1 Settings.db → TOML 一次性合并：九开关仅在 settings.toml 未显式记录
     // （缺省/缺失键）时写入；TOML 已有值一律保留不覆盖。合并后随 save_global 落盘。

@@ -845,6 +845,105 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 设置变更耗时分解：落盘 / 控件变更 / 延迟提交（含重排渲染）三段的实际毫秒数。
+        if (std::filesystem::exists(dir + "sr_test_settings_perf.txt")) {
+            std::filesystem::remove(dir + "sr_test_settings_perf.txt", hookEc);
+            using Clock = std::chrono::steady_clock;
+            auto ms = [](Clock::time_point a, Clock::time_point b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::ofstream rf(dir + "sr_test_settings_perf_result.txt", std::ios::trunc);
+            auto t = Clock::now();
+            g_cfg.save_global(false);   // 现网：批末尾轻量落盘（只写 TOML）
+            const double saveMs = ms(t, Clock::now());
+            t = Clock::now();
+            g_cfg.save_global(true);    // 完整落盘（含 State.db 标签/目录；仅关窗/退出）
+            const double saveFullMs = ms(t, Clock::now());
+            t = Clock::now();
+            ui_portable::on_settings_control_change("tooltipCtrlHover", true);
+            const double toggleMs = ms(t, Clock::now());
+            t = Clock::now();
+            ui_portable::apply_settings_pending(false);   // 非重排项不应走到这里（仅对照）
+            const double renderMs = ms(t, Clock::now());
+            t = Clock::now();
+            ui_portable::on_settings_control_change("enableCSS", false);
+            const double toggleCssMs = ms(t, Clock::now());
+            t = Clock::now();
+            ui_portable::apply_settings_pending(false);
+            const double renderCssMs = ms(t, Clock::now());
+            t = Clock::now();
+            ui_portable::on_settings_control_change("tooltipCtrlHover", false);
+            const double toggleBackMs = ms(t, Clock::now());
+            rf << "save=" << saveMs << " saveFull=" << saveFullMs
+               << " toggle=" << toggleMs << " render=" << renderMs
+               << " toggleCss=" << toggleCssMs << " renderCss=" << renderCssMs
+               << " toggleBack=" << toggleBackMs
+               << " spine=" << (g_host.active ? g_host.active->cur_spine : -1)
+               << " doc_h=" << (g_host.active ? g_host.active->doc_h : 0.0f)
+               << " uiL=" << ui_layout_count() << "\n";
+        }
+    }
+    {
+        // 滚动帧耗时：每步 scroll_by + 一帧 Yield 的墙钟时间，统计超 16.7ms 的帧数。
+        if (std::filesystem::exists(dir + "sr_test_scroll_frames.txt")) {
+            int steps = 120, dy = 40;
+            {
+                std::ifstream f(dir + "sr_test_scroll_frames.txt");
+                if (f) { f >> steps >> dy; }
+            }
+            std::filesystem::remove(dir + "sr_test_scroll_frames.txt", hookEc);
+            using Clock = std::chrono::steady_clock;
+            seg_reset();
+            std::vector<double> frameMs;
+            frameMs.reserve(static_cast<size_t>(std::max(0, steps)));
+            double sumScroll = 0.0, sumYield = 0.0;
+            std::vector<std::pair<double, int>> worst;
+            for (int i = 0; i < steps; ++i) {
+                const auto t = Clock::now();
+                scroll_by_impl(dy, true);   // 与平滑滚动 tick 同口径（light）
+                const auto t1 = Clock::now();
+                if (g_host.canvas && g_host.canvas->IsShownOnScreen())
+                    g_host.canvas->Update();   // 同 on_scroll_anim_tick：立即出一帧
+                else if (wxTheApp) wxTheApp->Yield(true);
+                const auto t2 = Clock::now();
+                sumScroll += std::chrono::duration<double, std::milli>(t1 - t).count();
+                sumYield += std::chrono::duration<double, std::milli>(t2 - t1).count();
+                const double fms = std::chrono::duration<double, std::milli>(t2 - t).count();
+                frameMs.push_back(fms);
+                if (fms > 16.7)
+                    worst.emplace_back(fms, g_host.active ? g_host.active->cur_spine : -1);
+            }
+            std::sort(worst.begin(), worst.end(), [](const auto& a, const auto& b) {
+                return a.first > b.first;
+            });
+            std::sort(frameMs.begin(), frameMs.end());
+            double sum = 0.0;
+            int over = 0;
+            for (double v : frameMs) { sum += v; if (v > 16.7) ++over; }
+            std::ofstream rf(dir + "sr_test_scroll_frames_done.txt", std::ios::trunc);
+            if (rf) {
+                rf << "steps=" << frameMs.size()
+                   << " avg=" << (frameMs.empty() ? 0.0 : sum / frameMs.size())
+                   << " p50=" << (frameMs.empty() ? 0.0 : frameMs[frameMs.size() / 2])
+                   << " p95=" << (frameMs.empty() ? 0.0 : frameMs[frameMs.size() * 95 / 100])
+                   << " max=" << (frameMs.empty() ? 0.0 : frameMs.back())
+                   << " over16=" << over
+                   << " avgScroll=" << (frameMs.empty() ? 0.0 : sumScroll / frameMs.size())
+                   << " avgYield=" << (frameMs.empty() ? 0.0 : sumYield / frameMs.size())
+                   << " worst=";
+                for (std::size_t wi = 0; wi < worst.size() && wi < 6; ++wi)
+                    rf << (wi ? "," : "") << worst[wi].first << "@s" << worst[wi].second;
+                rf << " cont=" << (continuous_active() ? 1 : 0)
+                   << " spine=" << g_host.active->cur_spine
+                   << " doc_h=" << g_host.active->doc_h
+                   << " n=" << (g_host.active->book
+                       ? static_cast<int>(g_host.active->book->get_spine().size()) : 0);
+                seg_dump_all(rf);
+                rf << "\n";
+            }
+        }
+    }
+    {
         // 顶栏菜单切换回归钩子（切换时先显示新弹层再收旧弹层，顺序变化易回归）。
         // 输入：若干顶级索引，逐个 OpenMenu 模拟悬停切换，最后关闭。
         if (std::filesystem::exists(dir + "sr_test_menubar.txt")) {

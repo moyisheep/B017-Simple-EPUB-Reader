@@ -404,6 +404,11 @@ static void tab_state_release_full(TabState& ts) {
     ts.baseFrameOffsetX = 0.0f;
     ts.baseFrameOffsetY = 0.0f;
     ts.baseFrameThemeKey = 0;
+    ts.baseFrameLogW = 0;
+    ts.baseFrameLogH = 0;
+    ts.baseFrameScale = 0.0f;
+    ts.baseFrameStreamEpoch = -1;
+    ts.stripShiftCarry = 0.0f;
     ts.lastSelRefreshRect = wxRect();
     ts.selHitRects.clear();
     ts.selHitValid = false;

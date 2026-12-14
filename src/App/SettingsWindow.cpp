@@ -209,19 +209,26 @@ public:
 
     // 主题重绘推迟到设置窗关闭：主题切换若逐次提交，会引发主窗口整书重排，
     // 单选项点击因此明显卡顿。设置窗自身已由 theme 订阅即时重绘。
+    // 落盘也按批合并：勾选/输入只在定时器到点写一次，不再每次按键都重建
+    // TOML + State.db（实测单次 11~17ms，输入框逐字符落盘会明显发涩）。
     void FlushPending(bool closeNow = false)
     {
         if (pending_) {
             pending_ = false;
-            const bool themeChanged = pendingTheme_;
-            pendingTheme_ = false;
+            const bool themeChanged = (pendingEffect_ & ui_portable::kSetEffectTheme) != 0;
+            const bool relayout = (pendingEffect_ & ui_portable::kSetEffectRelayout) != 0;
+            pendingEffect_ = 0;
+            g_cfg.save_global(closeNow);   // 关闭时连 State.db 一起写
             if (themeChanged && !closeNow) {
                 deferredTheme_ = true;
-                ui_portable::apply_settings_pending(false);
-            } else {
+                ui_portable::refresh_view();   // 主题整书重排仍推迟到关闭
+            } else if (relayout || themeChanged) {
                 ui_portable::apply_settings_pending(themeChanged);
+            } else {
+                ui_portable::refresh_view();
             }
         } else if (closeNow && deferredTheme_) {
+            g_cfg.save_global(true);   // 早前批次只写了 TOML，关闭时补一次完整落盘
             ui_portable::apply_settings_pending(true);
         }
         if (closeNow) deferredTheme_ = false;
@@ -1035,8 +1042,7 @@ private:
             y = std::max(HeaderH() + S(4), c.y - h - S(4));  // 底部空间不足时向上翻
         drop_->SetSize(x, y, w, h);
         drop_->onPick = [this, id = it.id](int pick) {
-            const bool themeChanged = ui_portable::on_settings_cycle_set(id, pick);
-            ScheduleApply(themeChanged);
+            ScheduleApply(ui_portable::on_settings_cycle_set(id, pick));
             Rebuild();   // 内含 CloseDrop
             SetFocus();
         };
@@ -1113,8 +1119,8 @@ private:
         if (it.kind == Item::Kind::Check && it.enabled) {
             const bool on = !it.on;
             it.on = on;
-            bool themeChanged = ui_portable::on_settings_control_change(it.id, on);
-            ScheduleApply(themeChanged);
+            const int eff = ui_portable::on_settings_control_change(it.id, on);
+            ScheduleApply(eff);
             Rebuild();
             SetFocus();
             return;
@@ -1123,8 +1129,8 @@ private:
             if (opt == it.selected) return;
             const std::string id = it.opts[static_cast<size_t>(opt)].first;
             it.selected = opt;
-            const bool themeChanged = ui_portable::on_settings_control_change(id, true);
-            ScheduleApply(themeChanged);
+            const int eff = ui_portable::on_settings_control_change(id, true);
+            ScheduleApply(eff);
             Rebuild();
             SetFocus();
             return;
@@ -1228,8 +1234,8 @@ private:
         if (idx < 0) return;
         Item& it = items_[static_cast<size_t>(idx)];
         it.value = ToU8(sink_.Value());
-        if (ui_portable::on_settings_text_change(it.id, it.value))
-            ScheduleApply(false);
+        const int eff = ui_portable::on_settings_text_change(it.id, it.value);
+        if (eff >= 0) ScheduleApply(eff);
         UpdateSinkCaret(true);
         Refresh(false);
     }
@@ -1342,10 +1348,10 @@ private:
     }
 
     // ---------------- 动作 ----------------
-    void ScheduleApply(bool themeChanged)
+    void ScheduleApply(int effect)
     {
         pending_ = true;
-        pendingTheme_ = pendingTheme_ || themeChanged;
+        pendingEffect_ |= effect;
         if (timer_) timer_->StartOnce(kApplyDelayMs);
     }
 
@@ -1374,18 +1380,18 @@ private:
                 wxFD_OPEN | wxFD_FILE_MUST_EXIST);
             if (dlg.ShowModal() != wxID_OK) return;
             ui_portable::on_settings_bg_image(std::string(dlg.GetPath().utf8_str()));
-            ScheduleApply(false);
+            ScheduleApply(0);
             Rebuild();
         } else if (action == "bgclear") {
             ui_portable::on_settings_bg_image(std::string());
-            ScheduleApply(false);
+            ScheduleApply(0);
             Rebuild();
         } else if (action == "datadir") {
             wxDirDialog dlg(parent, U8(Tr("dlg.prefs.data_dir", "自定义数据位置")),
                             wxEmptyString, wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
             if (dlg.ShowModal() != wxID_OK) return;
             ui_portable::on_settings_data_dir(std::string(dlg.GetPath().utf8_str()));
-            ScheduleApply(false);
+            ScheduleApply(0);
             Rebuild();
         } else if (action == "opendata") {
             ui_portable::open_data_dir();
@@ -1420,7 +1426,7 @@ private:
     bool doneHover_ = false;
 
     bool pending_ = false;
-    bool pendingTheme_ = false;
+    int pendingEffect_ = 0;   // ui_portable::kSetEffect* 位掩码
     bool deferredTheme_ = false;   // 主题提交推迟到设置窗关闭
     wxTimer* timer_ = nullptr;
 

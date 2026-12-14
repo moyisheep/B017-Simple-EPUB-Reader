@@ -211,6 +211,12 @@ struct TabState {
     float    baseFrameOffsetX = 0.0f;
     float    baseFrameOffsetY = 0.0f;
     std::uint64_t baseFrameThemeKey = 0;
+    // 流式条带复用额外口径：逻辑视口、物理缩放（zoom*dsf）、邻章窗口 epoch、行位移累计残差。
+    int      baseFrameLogW = 0;
+    int      baseFrameLogH = 0;
+    float    baseFrameScale = 0.0f;
+    int      baseFrameStreamEpoch = -1;
+    float    stripShiftCarry = 0.0f;
     wxRect   lastSelRefreshRect;
 
     // 选区命中 run 矩形缓存

@@ -92,13 +92,13 @@ void commit_theme_change()
 
 // ---- 设置页控件变更 ----
 
-bool on_settings_control_change(const std::string& id, bool on)
+int on_settings_control_change(const std::string& id, bool on)
 {
-    bool themeChanged = false;
+    int eff = 0;   // 落盘改由设置页按批统一提交，这里只写回 g_cfg + 即时动作
 
     if (id == "theme_light" || id == "theme_sepia" || id == "theme_dark" ||
         id == "theme_green" || id == "theme_contrast") {
-        if (!on) return false;
+        if (!on) return 0;
         int preset = theme::LIGHT;
         if (id == "theme_sepia") preset = theme::SEPIA;
         else if (id == "theme_dark") preset = theme::DARK;
@@ -106,9 +106,9 @@ bool on_settings_control_change(const std::string& id, bool on)
         else if (id == "theme_contrast") preset = theme::CONTRAST;
         g_cfg.theme_mode = 0;
         app_theme::apply_preset(preset);
-        themeChanged = true;
+        eff |= kSetEffectTheme;
     } else if (id == "lang_auto" || id == "lang_zh" || id == "lang_en") {
-        if (!on) return false;
+        if (!on) return 0;
         g_cfg.ui_lang = (id == "lang_zh") ? 1 : (id == "lang_en") ? 2 : 0;
         lang::set_preferred(g_cfg.ui_lang == 1 ? lang::kZhCN
                             : (g_cfg.ui_lang == 2 ? lang::kEnUS : ""));
@@ -128,6 +128,7 @@ bool on_settings_control_change(const std::string& id, bool on)
         g_cfg.enableHoverPreview = on;
     } else if (id == "text_align_justify") {
         g_cfg.text_align_justify = on;
+        eff |= kSetEffectRelayout;
     } else if (id == "enableTabs") {
         tabs_set_mode_impl(on);
     } else if (id == "rememberLastFile") {
@@ -138,10 +139,13 @@ bool on_settings_control_change(const std::string& id, bool on)
         g_cfg.default_continuous = on;
     } else if (id == "enableEPUBFonts") {
         g_cfg.enableEPUBFonts = on;
+        eff |= kSetEffectRelayout;
     } else if (id == "bodyFontOverride") {
         g_cfg.body_font_override = on;
+        eff |= kSetEffectRelayout;
     } else if (id == "bodyFontFamilyOverride") {
         g_cfg.body_font_family_override = on;
+        eff |= kSetEffectRelayout;
     } else if (id == "displayScrollBar") {
         g_cfg.displayScrollBar = on;
         if (g_host.vscroll) {
@@ -152,19 +156,21 @@ bool on_settings_control_change(const std::string& id, bool on)
         g_cfg.tooltipCtrlHover = on;
     } else if (id == "enableCSS") {
         g_cfg.enableCSS = on;
+        eff |= kSetEffectRelayout;
     } else if (id == "enableGlobalCSS") {
         g_cfg.enableGlobalCSS = on;
+        eff |= kSetEffectRelayout;
     } else if (id == "enableJS") {
         g_cfg.enableJS = on;
+        eff |= kSetEffectRelayout;
     } else if (id.rfind("status_item_", 0) == 0) {
         g_cfg.statusbar_items[id.substr(12)] = on ? 1 : 0;
         apply_status_visibility();
     } else {
-        return false;
+        return 0;
     }
 
-    g_cfg.save_global();
-    return themeChanged;
+    return eff;
 }
 
 void apply_settings_pending(bool themeChanged)
@@ -221,71 +227,76 @@ static bool apply_key_gesture(const std::string& act, const std::string& text)
 
 // ---- 设置页文本项变更 ----
 
-bool on_settings_text_change(const std::string& id, const std::string& text)
+int on_settings_text_change(const std::string& id, const std::string& text)
 {
     char* end = nullptr;
+    int eff = 0;
     if (id == "font_size") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 8 || v > 72) return false;
-        if (static_cast<int>(v) == g_cfg.font_size) return false;
+        if (end == text.c_str() || v < 8 || v > 72) return -1;
+        if (static_cast<int>(v) == g_cfg.font_size) return -1;
         g_cfg.font_size = static_cast<int>(v);
+        eff |= kSetEffectRelayout;
     } else if (id == "line_height") {
         const float v = std::strtof(text.c_str(), &end);
-        if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return false;
-        if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return false;
+        if (end == text.c_str() || !(v >= 1.0f && v <= 3.0f)) return -1;
+        if (v > g_cfg.line_height - 0.001f && v < g_cfg.line_height + 0.001f) return -1;
         g_cfg.line_height = v;
+        eff |= kSetEffectRelayout;
     } else if (id == "document_width") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 300 || v > 2000) return false;
-        if (static_cast<int>(v) == g_cfg.document_width) return false;
+        if (end == text.c_str() || v < 300 || v > 2000) return -1;
+        if (static_cast<int>(v) == g_cfg.document_width) return -1;
         g_cfg.document_width = static_cast<int>(v);
+        eff |= kSetEffectRelayout;
     } else if (id == "first_line_indent") {
         const float v = std::strtof(text.c_str(), &end);
-        if (end == text.c_str() || !(v >= 0.0f && v <= 4.0f)) return false;
-        if (v > g_cfg.first_line_indent_em - 0.001f && v < g_cfg.first_line_indent_em + 0.001f) return false;
+        if (end == text.c_str() || !(v >= 0.0f && v <= 4.0f)) return -1;
+        if (v > g_cfg.first_line_indent_em - 0.001f && v < g_cfg.first_line_indent_em + 0.001f) return -1;
         g_cfg.first_line_indent_em = v;
+        eff |= kSetEffectRelayout;
     } else if (id == "paragraph_spacing") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 0 || v > 40) return false;
-        if (static_cast<int>(v) == g_cfg.paragraph_spacing_px) return false;
+        if (end == text.c_str() || v < 0 || v > 40) return -1;
+        if (static_cast<int>(v) == g_cfg.paragraph_spacing_px) return -1;
         g_cfg.paragraph_spacing_px = static_cast<int>(v);
+        eff |= kSetEffectRelayout;
     } else if (id == "mru_max") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 1 || v > 30) return false;
-        if (static_cast<int>(v) == g_cfg.mru_max) return false;
+        if (end == text.c_str() || v < 1 || v > 30) return -1;
+        if (static_cast<int>(v) == g_cfg.mru_max) return -1;
         g_cfg.mru_max = static_cast<int>(v);
         if (g_cfg.mru.size() > static_cast<size_t>(g_cfg.mru_max))
             g_cfg.mru.resize(static_cast<size_t>(g_cfg.mru_max));
     } else if (id == "autoscroll_px") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 0 || v > 3000) return false;
-        if (static_cast<int>(v) == g_cfg.autoscroll_px) return false;
+        if (end == text.c_str() || v < 0 || v > 3000) return -1;
+        if (static_cast<int>(v) == g_cfg.autoscroll_px) return -1;
         g_cfg.autoscroll_px = static_cast<int>(v);
         autoscroll_sync();
     } else if (id == "bg_dim") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 0 || v > 100) return false;
+        if (end == text.c_str() || v < 0 || v > 100) return -1;
         const float f = static_cast<float>(v) / 100.0f;
-        if (f > g_cfg.bg_image_dim - 0.001f && f < g_cfg.bg_image_dim + 0.001f) return false;
+        if (f > g_cfg.bg_image_dim - 0.001f && f < g_cfg.bg_image_dim + 0.001f) return -1;
         g_cfg.bg_image_dim = f;
     } else if (id == "tooltip_delay") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 0 || v > 2000) return false;
-        if (static_cast<int>(v) == g_cfg.tooltip_delay_ms) return false;
+        if (end == text.c_str() || v < 0 || v > 2000) return -1;
+        if (static_cast<int>(v) == g_cfg.tooltip_delay_ms) return -1;
         g_cfg.tooltip_delay_ms = static_cast<int>(v);
     } else if (id == "tooltip_width") {
         const long v = std::strtol(text.c_str(), &end, 10);
-        if (end == text.c_str() || v < 200 || v > 900) return false;
-        if (static_cast<int>(v) == g_cfg.tooltip_width) return false;
+        if (end == text.c_str() || v < 200 || v > 900) return -1;
+        if (static_cast<int>(v) == g_cfg.tooltip_width) return -1;
         g_cfg.tooltip_width = static_cast<int>(v);
     } else if (id.rfind("key_", 0) == 0) {
         apply_key_gesture(id.substr(4), text);
-        return false;
+        return -1;
     } else {
-        return false;
+        return -1;
     }
-    g_cfg.save_global();
-    return true;
+    return eff;
 }
 
 // ---- 设置页枚举循环 ----
@@ -310,13 +321,13 @@ int cycle_current_index(const std::string& id)
     return 0;
 }
 
-// 直接落到目标下标（下拉菜单选项）与循环共用同一落盘/换肤通道。
-bool apply_cycle_index(const std::string& id, int index)
+// 直接落到目标下标（下拉菜单选项）与循环共用同一通道（落盘由设置页统一提交）。
+int apply_cycle_index(const std::string& id, int index)
 {
-    bool themeChanged = false;
+    int eff = 0;
     if (id == "themeMode") {
         g_cfg.theme_mode = std::clamp(index, 0, 2);
-        themeChanged = true;
+        eff |= kSetEffectTheme;
         if (g_cfg.theme_mode == 2) {
             theme::ThemeTokens custom;
             if (custom_theme::build_from_settings(g_cfg, custom))
@@ -333,29 +344,29 @@ bool apply_cycle_index(const std::string& id, int index)
         g_cfg.default_layout_mode = std::clamp(index, 0, 3);
     } else if (id == "widthMode") {
         g_cfg.width_mode = index ? 1 : 0;
+        eff |= kSetEffectRelayout;
     } else if (id == "bgMode") {
         g_cfg.bg_image_mode = std::clamp(index, 0, 2);
     } else {
-        return false;
+        return 0;
     }
-    g_cfg.save_global();
-    return themeChanged;
+    return eff;
 }
 
 } // namespace
 
-bool on_settings_cycle(const std::string& id)
+int on_settings_cycle(const std::string& id)
 {
     const int n = cycle_option_count(id);
-    if (n <= 0) return false;
+    if (n <= 0) return 0;
     return apply_cycle_index(id, (cycle_current_index(id) + 1) % n);
 }
 
-bool on_settings_cycle_set(const std::string& id, int index)
+int on_settings_cycle_set(const std::string& id, int index)
 {
     const int n = cycle_option_count(id);
-    if (n <= 0) return false;
-    if (std::clamp(index, 0, n - 1) == cycle_current_index(id)) return false;
+    if (n <= 0) return 0;
+    if (std::clamp(index, 0, n - 1) == cycle_current_index(id)) return 0;
     return apply_cycle_index(id, index);
 }
 

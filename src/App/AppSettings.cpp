@@ -541,7 +541,7 @@ void AppSettings::load_global()
     }
 }
 
-void AppSettings::save_global()
+void AppSettings::save_global(bool includeState)
 {
     const std::string dir8 = settings_dir8();
     std::error_code ec;
@@ -552,6 +552,7 @@ void AppSettings::save_global()
     oss << toml::default_formatter(doc);
     write_file(dir8 + "settings.toml", oss.str());
 
+    if (!includeState) return;
     // C3：状态写 State.db；toc_state 只保留最新 64 本（与宿主内存上限一致）。
     auto& store = ui_portable::UiStateStore::get();
     store.put("tabs", serialize_tabs(tabs));
