@@ -204,6 +204,8 @@ struct TabState {
     int      baseFrameH = 0;
     bool     baseFrameValid = false;
     wxImage  displayFrame;
+    // displayFrame 每次被改写递增；落屏位图缓存据此判断是否需要重转。
+    std::uint64_t displayFrameSeq = 0;
     const litehtml::document* baseFrameDoc = nullptr;
     int      baseFrameSpine = -1;
     float    baseFrameZoom = 0.0f;

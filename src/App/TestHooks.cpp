@@ -1,6 +1,7 @@
 // C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
 #include "HostInternal.h"
 #include "HostImageUtil.h"
+#include "../Book/TextUtil.h"
 #include "FootnotePopup.h"
 #include "AppTheme.h"
 #include "SettingsWindow.h"
@@ -8,6 +9,7 @@
 #include "../Engine/FootnoteNotes.h"
 
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +20,8 @@
 #include <wx/dcmemory.h>
 #include <wx/image.h>
 
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+
 // UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
 // wxTopLevelWindows，测试钩子无法枚举，只能直取）。
 wxWindow* uimenu_test_popup(bool deepest);
@@ -25,6 +29,17 @@ wxWindow* uimenu_test_popup(bool deepest);
 namespace ui_portable {
 
 namespace {
+// 采帧文件名白名单：仅允许纯文件名（字母数字 . _ -），禁止路径分隔符与 ..
+bool normalize_shot_name(std::string& name) {
+    while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
+    if (name.empty() || name.size() > 128) return false;
+    if (name == "." || name == "..") return false;
+    if (name.find("..") != std::string::npos) return false;
+    for (unsigned char c : name) {
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
 // Phase 2 分段计时转储：<段>_ms=累计毫秒 <段>_n=调用次数（L 排版 / D 解码 / B 烘焙 / C 拷贝）。
 void seg_dump(std::ostream& os, const char* name, const SegStat& s) {
     os << " " << name << "_ms="
@@ -81,6 +96,12 @@ bool capture_find_bar_png(const std::string& out)
 static void poll_test_hooks_body();
 void poll_test_hooks()
 {
+    // 需显式环境变量开启，避免发布版进程被本机任意脚本经钩子文件驱动。
+    static const bool enabled = [] {
+        const char* v = std::getenv("SR_ENABLE_TEST_HOOKS");
+        return v && *v && std::string(v) != "0";
+    }();
+    if (!enabled) return;
     // 防重入：采帧钩子在 Yield 内会让定时器再次派发，嵌套执行会打乱被测状态
     // （另一个钩子文件被提前消费、状态文件与位图取自不同帧）。
     static bool in_poll = false;
@@ -94,6 +115,17 @@ static void poll_test_hooks_body()
 {
     const std::string dir = settings_dir();
     if (dir.empty()) return;
+    // 快速空扫：一次目录遍历代替每次 tick 约 80 次 exists 探测。
+    {
+        std::error_code ec;
+        bool any = false;
+        for (std::filesystem::directory_iterator it(bookutil::os_path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+            const auto u8 = it->path().filename().u8string();
+            const std::string n(reinterpret_cast<const char*>(u8.data()), u8.size());
+            if (n.rfind("sr_test_", 0) == 0) { any = true; break; }
+        }
+        if (!ec && !any) return;
+    }
     // 钩子文件清理一律走 error_code 重载：Windows 下流未关/句柄占用时删除会触发
     // 共享违例，抛 filesystem_error；本回调在 wx 定时器线程，逃逸异常会冒泡到主循环
     // 弹模态异常框（模态泵重入定时器叠加成栈溢出）。清理失败静默忽略即可。
@@ -1074,7 +1106,7 @@ static void poll_test_hooks_body()
             std::string name;
             { std::ifstream f(dir + "sr_test_home_png.txt"); std::getline(f, name); }
             std::filesystem::remove(dir + "sr_test_home_png.txt", hookEc);
-            if (g_host.active->target && !name.empty()) {
+            if (g_host.active->target && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
@@ -1106,7 +1138,7 @@ static void poll_test_hooks_body()
             std::string name;
             { std::ifstream f(dir + "sr_test_reader_png.txt"); std::getline(f, name); }
             std::filesystem::remove(dir + "sr_test_reader_png.txt", hookEc);
-            if (g_host.active->book && g_host.active->target && !name.empty()) {
+            if (g_host.active->book && g_host.active->target && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
@@ -1165,7 +1197,7 @@ static void poll_test_hooks_body()
             std::string name;
             { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
             std::filesystem::remove(dir + "sr_test_toc_png.txt", hookEc);
-            if (g_host.toc && !name.empty()) {
+            if (g_host.toc && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
@@ -1438,3 +1470,11 @@ static void poll_test_hooks_body()
 }
 
 } // namespace ui_portable
+
+#else
+
+namespace ui_portable {
+void poll_test_hooks() {}
+} // namespace ui_portable
+
+#endif // SR_ENABLE_TEST_HOOKS

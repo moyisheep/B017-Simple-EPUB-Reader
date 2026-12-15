@@ -1369,7 +1369,11 @@ std::string st_chapters()
         "</tr>";
     for (const auto& c : chapters) {
         std::string title = c.title;
-        if (title.empty()) title = "Chapter " + std::to_string(c.spineId + 1);
+        if (title.empty()) {
+            const std::string prefix = lang::tr_or("stats.chapter.title_prefix", "Chapter ");
+            const std::string suffix = lang::tr_or("stats.chapter.title_suffix", "");
+            title = prefix + std::to_string(c.spineId + 1) + suffix;
+        }
         rows += "<tr><td><span class=\"ch-t\">" + htmlpanel::escape_html(title) + "</span></td>";
         rows += "<td class=\"num\">" + htmlpanel::escape_html(st_chapter_dur(c.sec)) + "</td>";
         rows += "<td class=\"num\">" + std::to_string(c.fragments) + "</td></tr>";

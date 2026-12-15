@@ -349,7 +349,6 @@ bool mask_repeat_y(litehtml::background_repeat r)
 struct SkiaRenderTarget::Impl
 {
     sk_sp<SkSurface> surface;
-    sk_sp<SkImage> last_frame;                    // end() 快照（供 present/读回）
     std::unordered_map<std::string, sk_sp<SkImage>> image_cache;   // draw_image URL 键缓存
     // A2-7 图片性能：image_cache 字节预算 + LRU（此前无界，图册书第二份全分辨率
     // premul 副本随滚动无限增长 → 内存压力/换页拖慢）。与容器 RGBA 缓存同量级上限。
@@ -507,10 +506,7 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
 }
 
 void SkiaRenderTarget::end() {
-    if (m_impl && m_impl->surface) {
-        m_impl->last_frame = m_impl->surface->makeImageSnapshot();
-        pixels_dirty_ = true;
-    }
+    if (m_impl && m_impl->surface) pixels_dirty_ = true;
 }
 
 void SkiaRenderTarget::present() {
@@ -1640,7 +1636,6 @@ void SkiaRenderTarget::clear_device_caches() {
         m_impl->scaled_total = 0;
         m_impl->image_cache_order.clear();
         m_impl->image_cache_total = 0;
-        m_impl->last_frame.reset();
     }
     pixels_dirty_ = true;
 }

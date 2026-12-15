@@ -50,13 +50,13 @@ AboutVars make_vars(bool english)
         v.license_label  = "License";
         v.notice_label   = "Third-party components";
         v.description    = "A lightweight local ebook reader with offline reading, "
-                           "table of contents, annotations, reading statistics and themes. "
+                           "table of contents, text selection, reading statistics and themes. "
                            "Supports EPUB, MOBI, PDF, DjVu, CBZ/CBR, HTML, Markdown and TXT.";
         v.license        = "MIT License. Copyright (c) 2026 MoYi Sheep. "
                            "Free to use, modify and redistribute with attribution.";
-        v.notice         = "Bundled components: miniz, tinyxml2, LunaSVG, litehtml, "
-                           "FreeType, SQLite, BLAKE3, Boost, stb_image, Gumbo and ICU. "
-                           "See NOTICE for full terms.";
+        v.notice         = "Bundled components: miniz, tinyxml2, LunaSVG, litehtml, FreeType, SQLite, "
+                           "BLAKE3, Boost, stb_image, Gumbo, ICU, wxWidgets, Skia, PDFium, "
+                           "quickjs-ng, toml++ and cmark-gfm. See NOTICE for full terms.";
         v.copyright      = "SimpleReader - read locally, read freely.";
     } else {
         v.lang           = lang::kZhCN;
@@ -70,8 +70,9 @@ AboutVars make_vars(bool english)
                            "兼容 EPUB、MOBI、PDF、DjVu、CBZ/CBR、HTML、Markdown 与 TXT 等格式。";
         v.license        = "MIT 许可协议。版权所有 (c) 2026 MoYi Sheep。"
                            "可自由使用、修改与再分发，请保留版权声明。";
-        v.notice         = "内置组件：miniz、tinyxml2、LunaSVG、litehtml、FreeType、SQLite、"
-                           "BLAKE3、Boost、stb_image、Gumbo 与 ICU，完整条款见 NOTICE。";
+        v.notice         = "内置组件：miniz、tinyxml2、LunaSVG、litehtml、FreeType、SQLite、BLAKE3、"
+                           "Boost、stb_image、Gumbo、ICU、wxWidgets、Skia、PDFium、quickjs-ng、"
+                           "toml++ 与 cmark-gfm，完整条款见 NOTICE。";
         v.copyright      = "SimpleReader —— 本地阅读，自由阅读。";
     }
 

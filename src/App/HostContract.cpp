@@ -1258,6 +1258,31 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     return slot;
 }
 
+// 落屏位图缓存：displayFrame 未变化（重复 on_paint/缓存命中）时复用上次 wxBitmap，
+// 避免每次重转一份全帧 wxImage→DIB。
+static void present_display_frame(wxDC& dc, TabState* a) {
+    if (!a || !a->displayFrame.Ok() || !a->displayFrame.GetData()) return;
+    struct Cache {
+        wxBitmap bmp;
+        int w = 0, h = 0;
+        std::uint64_t seq = 0;
+        const void* owner = nullptr;
+    };
+    static Cache cache;
+    const int w = a->displayFrame.GetWidth();
+    const int h = a->displayFrame.GetHeight();
+    if (w <= 0 || h <= 0) return;
+    if (!cache.bmp.IsOk() || cache.w != w || cache.h != h || cache.owner != a ||
+        cache.seq != a->displayFrameSeq) {
+        cache.bmp = wxBitmap(a->displayFrame);
+        cache.w = w;
+        cache.h = h;
+        cache.seq = a->displayFrameSeq;
+        cache.owner = a;
+    }
+    if (cache.bmp.IsOk()) dc.DrawBitmap(cache.bmp, 0, 0, false);
+}
+
 // 命中即整帧落屏；任一可视单元未就绪/超高 → 整帧回退常规绘制（不留半帧）。
 bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
@@ -1319,7 +1344,8 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     if (selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty())))
         blend_selection_highlight(a->displayFrame, dsf);
-    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    ++a->displayFrameSeq;
+    present_display_frame(dc, a);
     return true;
 }
 
@@ -1367,7 +1393,8 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     if (selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty())))
         blend_selection_highlight(a->displayFrame, dsf);
-    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    ++a->displayFrameSeq;
+    present_display_frame(dc, a);
     return true;
 }
 
@@ -1471,7 +1498,8 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     const bool hasSel = selection_fast_path_ok() &&
         (text_selection_active() || (a->selection.valid && !a->selection.empty()));
     if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
-    dc.DrawBitmap(wxBitmap(a->displayFrame), 0, 0, false);
+    ++a->displayFrameSeq;
+    present_display_frame(dc, a);
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     paint_stats_log(ms(tRender - tStart), 0.0, scene.begin_ms, scene.bg_ms, scene.draw_ms,
@@ -1519,7 +1547,8 @@ void on_paint(wxPaintEvent&) {
             std::memcpy(dst, g_host.active->baseFrame.GetData(),
                         static_cast<std::size_t>(w_phys) * h_phys * 3);
             blend_selection_highlight(g_host.active->displayFrame, dsf);
-            dc.DrawBitmap(wxBitmap(g_host.active->displayFrame), 0, 0, false);
+            ++g_host.active->displayFrameSeq;
+            present_display_frame(dc, g_host.active);
         }
         return;
     }
@@ -1597,7 +1626,8 @@ void on_paint(wxPaintEvent&) {
         if (selection_fast_path_ok() && (text_selection_active() ||
             (g_host.active->selection.valid && !g_host.active->selection.empty())))
             blend_selection_highlight(g_host.active->displayFrame, dsf);
-        dc.DrawBitmap(wxBitmap(g_host.active->displayFrame), 0, 0, false);
+        ++g_host.active->displayFrameSeq;
+        present_display_frame(dc, g_host.active);
         const auto t_end = std::chrono::steady_clock::now();
         auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         paint_stats_log(ms(t_auto - t0), ms(t_dc - t_auto), scene.begin_ms, scene.bg_ms,
@@ -2934,10 +2964,12 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("flushTimer", []{ on_flush_tick(); }); },
                         g_host.flushTimer->GetId());
     g_host.flushTimer->Start(g_cfg.record_flush_interval_ms > 0 ? g_cfg.record_flush_interval_ms : 30000);
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
     g_host.hookTimer = new wxTimer(g_host.canvas);
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); }); },
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
+#endif
 
     // E1 F8：自动滚屏定时器（16ms 帧节拍；启停由 autoscroll_sync 按 g_cfg.autoscroll_px 驱动）。
     g_host.autoScrollTimer = new wxTimer(g_host.canvas);

@@ -146,11 +146,10 @@ dlg.prefs.enable_tabs|启用多标签页
 dlg.prefs.enable_tabs_hint|关闭时打开新书直接替换当前书，标签栏隐藏；开启后每本书各占一个标签。
 dlg.prefs.restore_tabs|记住并恢复上次打开的标签
 dlg.prefs.remember_last_file|记住上次打开的文件（启动自动续读）
-dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / DjVu / TXT / HTML / XHTML\r\n渲染管线：litehtml + Direct2D / DirectWrite\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · miniz · tinyxml2 · blake3\r\n  lunasvg · plutovg · freetype · sqlite3\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
-
+dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / PDF / DjVu / CHM / CBZ / CBR / TXT / HTML / Markdown\r\n渲染管线：litehtml + Skia\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · Skia · wxWidgets · miniz · tinyxml2 · blake3\r\n  lunasvg · freetype · sqlite3 · quickjs-ng · pdfium\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
 # ---------- 对话框：打开文件对话框（Tools.cpp GetOpenFileName 的标题与过滤器标签） ----------
 dlg.open_title|打开电子书
-dlg.filter.ebook|电子书 (EPUB/MOBI/DjVu/TXT/HTML/CHM)
+dlg.filter.ebook|电子书 (EPUB/MOBI/AZW3/PDF/DjVu/TXT/HTML/CHM)
 dlg.filter.epub|EPUB 电子书
 dlg.filter.mobi|MOBI 电子书
 dlg.filter.djvu|DjVu 文档
@@ -160,7 +159,7 @@ dlg.filter.html|HTML 文档
 dlg.filter.comic|漫画（CBZ/CBR）
 dlg.filter.all|所有文件
 dlg.open|打开书籍
-dlg.filter.book|支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr)|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr|所有文件 (*.*)|*.*
+dlg.filter.book|支持的格式 (*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr;*.pdf)|*.epub;*.mobi;*.azw;*.azw3;*.prc;*.djvu;*.txt;*.html;*.htm;*.xhtml;*.md;*.chm;*.cbz;*.cbr;*.pdf|所有文件 (*.*)|*.*
 dlg.filter.exe|可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*
 dlg.filter.ps1|PowerShell 脚本 (*.ps1)|*.ps1|所有文件 (*.*)|*.*
 dlg.filter.reg|注册表脚本 (*.reg)|*.reg|所有文件 (*.*)|*.*
@@ -179,7 +178,7 @@ status.ready|就绪
 status.loading|正在加载...
 status.loading_other_files|正在加载其他文件，请稍候…
 status.loaded|加载完成
-status.unsupported_format|不支持的文件格式（支持 epub/mobi/azw/azw3/prc/djvu/txt）
+status.unsupported_format|不支持的文件格式（支持 epub/mobi/azw/azw3/prc/pdf/djvu/txt/html/chm/cbz/cbr/md）
 status.text_not_found|未找到该文本
 status.total_progress|总进度：
 status.current_progress|当前进度：
@@ -694,3 +693,13 @@ dlg.lang.auto|跟随系统
 dlg.lang.zh|简体中文
 dlg.lang.en|English
 dlg.prefs.html_hint|更多排版、字体与快捷键设置请进入“高级设置”。
+msg.err_eyebrow|无法打开
+msg.err.action_open|打开其他文件
+msg.err.action_home|返回首页
+chapter.empty.eyebrow|空章节
+chapter.empty.prev|上一章
+chapter.empty.next|下一章
+dlg.font.no_match|没有匹配的字体
+dlg.font.none_selected|未选择字体
+stats.chapter.title_prefix|第 
+stats.chapter.title_suffix| 章
