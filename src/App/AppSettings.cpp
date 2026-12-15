@@ -174,7 +174,8 @@ namespace {
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
-        "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "hover_text" };
+        "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
+        "hover_text" };
 
     // background = "r,g,b" 字符串解析；夜间模式下沿用深色（与原逻辑一致）
     void apply_background(AppSettings& s, const std::string& bg)

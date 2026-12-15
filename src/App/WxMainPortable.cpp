@@ -701,24 +701,25 @@ private:
     {
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, tr_wx("menu.file.open"));
-        menuFile->Append(IDM_PORT_HOME, tr_wx("menu.file.home"));
         m_recentMenu = new wxMenu();
         menuFile->AppendSubMenu(m_recentMenu, tr_wx("home.section.recent"));
+        menuFile->Append(IDM_PORT_HOME, tr_wx("menu.file.home"));
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
-        // 阅读：高频微调（13）─「排版」二级（5）─ 页布局/阅读模式（7）─ 滚屏/分页/漫画（5）。
+        // 阅读：排版微调二级（13）─ 排版选项二级（5）─ 页面布局二级（4 单选 +
+        // 竖排/FXL/连续 + 分页/漫画）─ 自动滚屏（开关 + 暂停）。主菜单只留 4 个
+        // 分组入口，低频参数收进二级，降低主菜单高度。
         auto* menuReading = new wxMenu();
-        // 高频排版微调平铺（字号/行距/宽度/缩放/重排，两击内可达）。
+        auto* menuAdjust = new wxMenu();
         for (const auto& e : kCmdEntries) {
             if (e.cmd >= cmds::Cmd::FontBigger && e.cmd <= cmds::Cmd::Reload)
-                menuReading->Append(e.id, view_label(e.cmd));
+                menuAdjust->Append(e.id, view_label(e.cmd));
         }
-        menuReading->AppendSeparator();
+        menuReading->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
-        // 低频参数收进二级，主菜单保持短；勾选态随 g_cfg（见 RefreshMenuChecks）。
         auto* menuTypeset = new wxMenu();
         menuTypeset->AppendCheckItem(5141, tr_wx("layout.para_space"));
         menuTypeset->AppendCheckItem(5142, tr_wx("layout.indent"));
@@ -726,11 +727,9 @@ private:
         menuTypeset->AppendCheckItem(5144, tr_wx("layout.override_size"));
         menuTypeset->AppendCheckItem(5145, tr_wx("layout.override_font"));
         menuReading->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
-        menuReading->AppendSeparator();
         // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
         //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
-        // 四单选必须连续置于同菜单，保持 wxWidgets 单选组语义；整组收进「页面布局」
-        // 二级菜单，主菜单每组不超过 6 项（UI 重设计批 4）。
+        // 四单选必须连续置于同菜单，保持 wxWidgets 单选组语义。
         auto* menuLayout = new wxMenu();
         menuLayout->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
         menuLayout->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
@@ -741,16 +740,16 @@ private:
         menuLayout->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
         // 分页设计 B：连续显示 = 正交布尔轴（勾选=滚动渲染；不勾=一页一屏严格分离）。
         menuLayout->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
+        menuLayout->AppendSeparator();
+        menuLayout->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
+        menuLayout->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
+        menuLayout->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
         menuReading->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
         // F8 自动滚屏：开关（g_cfg.autoscroll_px>0）+ 独立暂停（保留速度值，
         // 暂停只置宿主控制器 manualPaused，不把 autoscroll_px 清零）。
         menuReading->AppendSeparator();
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
-        menuReading->AppendSeparator();
-        menuReading->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
-        menuReading->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
-        menuReading->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
 
         // 视图：显示开关（4）─ 主题二级（5）─ 标签页二级（4）。
         auto* menuView = new wxMenu();
@@ -783,23 +782,25 @@ private:
         auto* menuTools = new wxMenu();
         menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
         menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
+        menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
+        menuTools->AppendSeparator();
+        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
         menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
         menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
-        menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
 
-        // 设置：偏好 / 高级 / 字体 / 语言（主题已迁入视图，关于已迁入帮助）。
+        // 设置：偏好 / 字体 / 语言 / 高级（主题已迁入视图，关于已迁入帮助）。
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
-        menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
         menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
         auto* menuLang = new wxMenu();
         menuLang->Append(5111, tr_wx("menu.settings.lang_auto"));
         menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
         menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
         menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
+        menuSettings->AppendSeparator();
+        menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
 
         // 帮助：快捷键帮助（原仅偏好设置可达）/ 关于。
         auto* menuHelp = new wxMenu();

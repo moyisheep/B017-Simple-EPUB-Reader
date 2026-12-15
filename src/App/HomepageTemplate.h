@@ -71,7 +71,7 @@ struct Vars {
     // 样式片段（UI 重设计批 2）：:root 变量块 + 共享 UI CSS（ui_css::base()）。
     std::string themeVars;
     std::string uiCss;
-    // 报头品牌图标 HTML 片段（app.png 的 data URI，缺失时回落 CSS 书形）
+    // 报头品牌标记 HTML 片段（纯 CSS 强调色书脊，无图片资源）
     std::string brandMark;
 };
 

@@ -61,7 +61,7 @@ menu.view.toc|目录栏
 menu.view.statusbar|状态栏
 menu.view.scrollbar|滚动条
 menu.view.menubar|菜单栏
-menu.view.frame_rate|显示 帧率
+menu.view.frame_rate|帧率与渲染速度
 menu.view.night_mode|夜间模式
 menu.top.file|文件(&F)
 menu.top.view|视图(&V)
@@ -266,7 +266,7 @@ home.continue.resume|继续阅读
 stats.title|阅读统计
 stats.subtitle|阅读足迹与习惯一览
 stats.nav.overview|概览
-stats.nav.books|书目与章节
+stats.nav.books|书目
 stats.nav.rhythm|阅读节律
 stats.refresh|刷新
 stats.sep|  ｜  
@@ -556,7 +556,7 @@ palette.cmd.layout_facing|页布局：双页
 palette.cmd.layout_book|页布局：书籍视图
 palette.cmd.layout_comic|页布局：漫画模式
 menu.reading.continuous|连续显示
-menu.reading.typeset|排版
+menu.reading.typeset|排版选项
 menu.reading.layout|页面布局
 palette.cmd.continuous|连续显示
 menu.toc.expand_all|展开全部
@@ -704,3 +704,28 @@ dlg.font.no_match|没有匹配的字体
 dlg.font.none_selected|未选择字体
 stats.chapter.title_prefix|第 
 stats.chapter.title_suffix| 章
+stats.nav.chapters|章节
+stats.books.hint|点击表头排序 · 点击书目查看章节
+stats.books.empty_hint|还没有阅读记录，打开一本书开始记录吧
+stats.rhythm.hint|阅读日历与时段分布
+stats.chapters.select_hint|在书目页选择一本书查看章节
+stats.chapter.empty_book|还没有章节阅读记录
+stats.chapter.col.pct|占比
+stats.overview.total|总阅读时长
+stats.overview.today|今日
+stats.overview.week|本周
+stats.overview.month|本月
+stats.overview.streak|连续阅读
+stats.overview.day_avg|日均
+stats.overview.books|累计书目
+stats.overview.longest|最长单次
+stats.trend.start|30 天前
+stats.trend.mid|15 天前
+stats.heat.less|少
+stats.heat.more|多
+status.render_speed|渲染：
+status.item.render_speed|渲染速度
+status.metric.avg|均
+status.metric.max|高
+status.metric.min|低
+menu.reading.adjust|排版调整

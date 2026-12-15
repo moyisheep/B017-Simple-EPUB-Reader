@@ -38,8 +38,8 @@ void refresh_view() {
 // ---- 状态栏 ----
 
 static const char* const kStatusV2Keys[] = {
-    "page", "current", "progress", "frame_rate", "time", "font_size", "line_height",
-    "doc_width", "zoom", "format", "encoding" };
+    "page", "current", "progress", "frame_rate", "render_speed", "time", "font_size",
+    "line_height", "doc_width", "zoom", "format", "encoding" };
 
 bool statusbar_any_field_visible()
 {

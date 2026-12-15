@@ -217,6 +217,17 @@ wxSize Canvas::Measure(const wxString& s, const wxFont& f)
     return dc_.GetTextExtent(s);
 }
 
+wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW)
+{
+    if (maxW <= 0) return wxEmptyString;
+    if (cv.Measure(s, f).x <= maxW) return s;
+    wxString out = s;
+    const wxString ell(wxUniChar(0x2026));
+    while (out.length() > 1 && cv.Measure(out + ell, f).x > maxW)
+        out.RemoveLast();
+    return out + ell;
+}
+
 // ---------------------------------------------------------------------------
 // CaretBlink
 // ---------------------------------------------------------------------------

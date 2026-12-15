@@ -58,6 +58,9 @@ private:
     wxGraphicsContext* gc_ = nullptr;
 };
 
+// 按指定字体测量并尾部省略（Canvas 文字绘制前调用，避免依赖 DC 残留字体）。
+wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW);
+
 // 自绘输入光标闪烁器：系统 caret 画在 1px 承接器里，高 DPI 下被裁、深色主题
 // 下与底色同色，均不可见。自绘输入框统一由它驱动一条竖线的显隐。
 class CaretBlink {

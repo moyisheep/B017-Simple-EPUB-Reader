@@ -1589,9 +1589,29 @@ void scroll_prefetch_schedule() {
 }
 
 // ---- moved from wx_portable_host.cpp line 2982 ----
+// 单帧绘制耗时记录（on_paint 全路径 RAII）：毫秒，实时/均值/最大/最小。
+struct PaintTimer {
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~PaintTimer() {
+        if (!g_host.frameRateEnabled) return;
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        g_host.renderMsLast = static_cast<float>(ms);
+        g_host.renderMsSum += ms;
+        ++g_host.renderMsFrames;
+        g_host.renderMsAvg = static_cast<float>(
+            g_host.renderMsSum / static_cast<double>(g_host.renderMsFrames));
+        if (g_host.renderMsMax < 0.0f || ms > g_host.renderMsMax)
+            g_host.renderMsMax = static_cast<float>(ms);
+        if (g_host.renderMsMin < 0.0f || ms < g_host.renderMsMin)
+            g_host.renderMsMin = static_cast<float>(ms);
+    }
+};
+
 void on_paint(wxPaintEvent&) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!g_host.canvas) return;
+    PaintTimer paintTimer;
     g_paintFrames.fetch_add(1, std::memory_order_relaxed);
     autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
     const auto t_auto = std::chrono::steady_clock::now();
@@ -2271,11 +2291,12 @@ wxWindow* create_host(wxWindow* parent) {
     // 故不入菜单，避免无效开关）。勾选态 = status_item_visible，翻转后写回
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
-        "page", "progress", "frame_rate", "current", "format", "zoom", "font_size",
-        "line_height", "doc_width", "time" };
+        "page", "progress", "frame_rate", "render_speed", "current", "format", "zoom",
+        "font_size", "line_height", "doc_width", "time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
+        static constexpr int kPrefsId = wxID_HIGHEST + 121;
         // 自绘弹层接管生命周期：堆分配 + takeOwnership，栈对象在 popup() 返回后销毁。
         auto* menu = new wxMenu();
         auto* fields = new wxMenu();
@@ -2286,10 +2307,15 @@ wxWindow* create_host(wxWindow* parent) {
             it->Check(g_cfg.status_item_visible(kStatusMenuKeys[i]));
         }
         menu->AppendSubMenu(fields, tr_label("status.item.menu"));
-        menu->AppendSeparator();
         menu->Append(kHideId, tr_label("status.hide"));
+        menu->AppendSeparator();
+        menu->Append(kPrefsId, tr_label("menu.settings.preferences"));
 
         auto handler = [](wxCommandEvent& ev) {
+            if (ev.GetId() == kPrefsId) {
+                show_preferences_dialog(3);
+                return;
+            }
             if (ev.GetId() == kHideId) {
                 cmds::execute(cmds::Cmd::ToggleStatusBar);
                 apply_status_visibility();
@@ -2650,8 +2676,8 @@ wxWindow* create_host(wxWindow* parent) {
         }
         e.Skip();
     });
-    // #5：画布右键上下文菜单。静墨 IA：选择 → 文档动作 → 查看动作 → 书籍信息；
-    // 夜间模式不再入右键（属主题体系，入口在视图 ▸ 主题与命令面板）。
+    // #5：画布右键上下文菜单。静墨 IA：选择 → 查找 → 视图开关（目录/滚屏，
+    // 与菜单栏同源勾选态）→ 文档动作 → 书籍信息。夜间模式不入右键。
     g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
         auto* menu = new wxMenu();
         static constexpr int idCopy  = wxID_HIGHEST + 10;
@@ -2660,26 +2686,37 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idHome  = wxID_HIGHEST + 13;
         static constexpr int idFind  = wxID_HIGHEST + 14;
         static constexpr int idInfo  = wxID_HIGHEST + 15;
+        static constexpr int idFindFull = wxID_HIGHEST + 16;
+        static constexpr int idAuto  = wxID_HIGHEST + 17;
 
         wxMenuItem* miCopy = menu->Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
         menu->AppendSeparator();
+        menu->Append(idFind,     tr_label("menu.find"));
+        menu->Append(idFindFull, tr_label("menu.find_full"));
+        menu->AppendSeparator();
+        wxMenuItem* miToc = menu->AppendCheckItem(idToc, tr_label("menu.view.toc"));
+        miToc->Check(g_cfg.displayTOC);
+        wxMenuItem* miAuto = menu->AppendCheckItem(idAuto, tr_label("menu.autoscroll"));
+        miAuto->Check(g_cfg.autoscroll_px > 0);
+        menu->AppendSeparator();
         menu->Append(idOpen,  tr_label("menu.file.open"));
         menu->Append(idHome,  tr_label("palette.shell.home"));
-        menu->Append(idToc,   tr_label("menu.view.toc"));
-        menu->Append(idFind,  tr_label("menu.find"));
         menu->AppendSeparator();
         menu->Append(idInfo,  tr_label("menu.tools.bookinfo"));
 
         menu->Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
             switch (ev.GetId()) {
-            case idCopy:  copy_selection_impl(); return;
-            case idOpen:  open_file_dialog();    return;
-            case idHome:  show_homepage();       return;
-            case idToc:   cmds::execute(cmds::Cmd::ToggleToc);
-                          refresh_toc_visibility(); return;
-            case idFind:  open_find_bar();       return;
-            case idInfo:  show_book_info_page(); return;
+            case idCopy:     copy_selection_impl(); return;
+            case idOpen:     open_file_dialog();    return;
+            case idHome:     show_homepage();       return;
+            case idToc:      cmds::execute(cmds::Cmd::ToggleToc);
+                             refresh_toc_visibility(); return;
+            case idAuto:     cmds::execute(cmds::Cmd::AutoscrollToggle);
+                             reading_features_sync(); return;
+            case idFind:     open_find_bar();       return;
+            case idFindFull: open_find_full();      return;
+            case idInfo:     show_book_info_page(); return;
             }
         });
         uimenu::popup(g_host.canvas, menu,
@@ -3125,8 +3162,18 @@ void frame_rate_on_timer() {
     const int64_t dt = now - g_host.frameRateLastUs;
     if (dt < 200000) return;
     const uint64_t df = frames - g_host.frameRateLastPaint;
-    g_host.frameRateValue = static_cast<float>(
+    const float fps = static_cast<float>(
         static_cast<double>(df) * 1000000.0 / static_cast<double>(dt));
+    g_host.frameRateValue = fps;
+    // 仅统计有重绘的窗口：空闲时窗口不计入均值/极值，避免最小帧率被 0 拉垮。
+    if (df > 0) {
+        ++g_host.frameRateSamples;
+        g_host.frameRateSum += static_cast<double>(fps);
+        g_host.frameRateAvg = static_cast<float>(
+            g_host.frameRateSum / static_cast<double>(g_host.frameRateSamples));
+        if (g_host.frameRateMax < 0.0f || fps > g_host.frameRateMax) g_host.frameRateMax = fps;
+        if (g_host.frameRateMin < 0.0f || fps < g_host.frameRateMin) g_host.frameRateMin = fps;
+    }
     g_host.frameRateLastUs = now;
     g_host.frameRateLastPaint = frames;
     update_status_context();
@@ -3134,16 +3181,26 @@ void frame_rate_on_timer() {
 
 void set_frame_rate_monitoring(bool enabled) {
     g_host.frameRateEnabled = enabled;
+    g_host.frameRateValue = -1.0f;
+    g_host.frameRateSamples = 0;
+    g_host.frameRateSum = 0.0;
+    g_host.frameRateAvg = -1.0f;
+    g_host.frameRateMax = -1.0f;
+    g_host.frameRateMin = -1.0f;
+    g_host.renderMsLast = -1.0f;
+    g_host.renderMsAvg = -1.0f;
+    g_host.renderMsMax = -1.0f;
+    g_host.renderMsMin = -1.0f;
+    g_host.renderMsSum = 0.0;
+    g_host.renderMsFrames = 0;
     if (!enabled) {
         if (g_host.frameRateTimer) g_host.frameRateTimer->Stop();
-        g_host.frameRateValue = -1.0f;
         g_host.frameRateLastUs = 0;
         g_host.frameRateLastPaint = 0;
     } else {
-        g_host.frameRateValue = -1.0f;
         g_host.frameRateLastPaint = g_paintFrames.load(std::memory_order_relaxed);
         g_host.frameRateLastUs = frame_rate_now_us();
-        if (g_host.frameRateTimer) g_host.frameRateTimer->Start(500);
+        if (g_host.frameRateTimer) g_host.frameRateTimer->Start(250);
     }
     update_status_context();
 }
@@ -3214,13 +3271,6 @@ void update_status_context()
                 segs.push_back({"progress", wxString::Format(wxT("%d%%"), pct).utf8_string()});
             }
         }
-        if (g_cfg.displayFrameRate && g_cfg.status_item_visible("frame_rate")) {
-            const float fps = g_host.frameRateValue;
-            const wxString val = fps >= 0.0f
-                ? wxString::Format(wxT("%.0f"), fps) : wxString(wxT(" 14"));
-            const wxString text = wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
-            segs.push_back({"frame_rate", text.utf8_string()});
-        }
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
         // 此前从未渲染，属遗漏接线。
@@ -3263,6 +3313,38 @@ void update_status_context()
             const bool en = (g_cfg.ui_lang == 2);
             segs.push_back({"time", (wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
                 wxString::FromUTF8(sr_homepage::format_total_time(sec, !en))).utf8_string()});
+        }
+    }
+    // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
+    // 受 [view] display_frame_rate 总开关与状态栏字段显隐双重门控。
+    if (g_cfg.displayFrameRate) {
+        auto metricName = [](const char* key, const char* def) {
+            return wxString::FromUTF8(std::string(lang::tr_or(key, def)).c_str());
+        };
+        const wxString labAvg = metricName("status.metric.avg", "均");
+        const wxString labMax = metricName("status.metric.max", "高");
+        const wxString labMin = metricName("status.metric.min", "低");
+        if (g_cfg.status_item_visible("frame_rate")) {
+            const wxString val = g_host.frameRateValue >= 0.0f
+                ? wxString::Format(wxT("%.0f"), g_host.frameRateValue) : wxString(wxT("--"));
+            wxString text = wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
+            if (g_host.frameRateSamples > 0) {
+                text += wxString::Format(wxT(" (%s %.0f · %s %.0f · %s %.0f)"),
+                    labAvg, g_host.frameRateAvg, labMax, g_host.frameRateMax,
+                    labMin, g_host.frameRateMin);
+            }
+            segs.push_back({"frame_rate", text.utf8_string()});
+        }
+        if (g_cfg.status_item_visible("render_speed")) {
+            const wxString val = g_host.renderMsLast >= 0.0f
+                ? wxString::Format(wxT("%.1fms"), g_host.renderMsLast) : wxString(wxT("--"));
+            wxString text = wxString::FromUTF8(std::string(lang::tr("status.render_speed")).c_str()) + val;
+            if (g_host.renderMsFrames > 0) {
+                text += wxString::Format(wxT(" (%s %.1f · %s %.1f · %s %.1f)"),
+                    labAvg, g_host.renderMsAvg, labMax, g_host.renderMsMax,
+                    labMin, g_host.renderMsMin);
+            }
+            segs.push_back({"render_speed", text.utf8_string()});
         }
     }
     // Ctrl+hover 悬浮兜底：任何时候可查看完整字段列表（裁剪由视图按实测宽度决定）。

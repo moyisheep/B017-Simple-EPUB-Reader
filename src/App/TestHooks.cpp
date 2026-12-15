@@ -181,16 +181,22 @@ static void poll_test_hooks_body()
         }
     }
     {
-        // C 阶段冒烟：统计页导出 PNG（第 1 行输出路径，第 2 行可选滚动偏移，第 3 行可选页码）。
+        // 统计页 PNG：第 1 行输出路径，第 2 行滚动偏移，第 3 行页码（0 概览/1 书目/2 节律/3 章节），
+        // 第 4..6 行可选：书目序号（>=0 打开章节页）/ 排序列（1 标题 2 占比 3 时长 4 开书 5 均单次 6 最后）/ 1 降序 0 升序。
         if (std::filesystem::exists(dir + "sr_test_statspage.txt")) {
-            std::string out, scroll, page;
-            { std::ifstream f(dir + "sr_test_statspage.txt"); std::getline(f, out); std::getline(f, scroll); std::getline(f, page); }
-            for (std::string* s : { &out, &scroll, &page })
+            std::string out, scroll, page, bookIdx, sortCol, sortDesc;
+            { std::ifstream f(dir + "sr_test_statspage.txt");
+              std::getline(f, out); std::getline(f, scroll); std::getline(f, page);
+              std::getline(f, bookIdx); std::getline(f, sortCol); std::getline(f, sortDesc); }
+            for (std::string* s : { &out, &scroll, &page, &bookIdx, &sortCol, &sortDesc })
                 while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
             std::filesystem::remove(dir + "sr_test_statspage.txt", hookEc);
             if (!out.empty())
                 dump_stats_page_png(out, scroll.empty() ? 0 : std::atoi(scroll.c_str()),
-                                    page.empty() ? 0 : std::atoi(page.c_str()));
+                                    page.empty() ? 0 : std::atoi(page.c_str()),
+                                    bookIdx.empty() ? -1 : std::atoi(bookIdx.c_str()),
+                                    sortCol.empty() ? -1 : std::atoi(sortCol.c_str()),
+                                    sortDesc.empty() ? -1 : std::atoi(sortDesc.c_str()));
         }
     }
     {

@@ -608,8 +608,8 @@ private:
                  "dlg.prefs.show_scrollbar", "显示滚动条");
 
         AddSection("dlg.prefs.statusbar_items", "状态栏项目");
-        static const char* const kItems[] = { "page", "progress", "frame_rate", "current",
-            "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding" };
+        static const char* const kItems[] = { "page", "progress", "frame_rate", "render_speed",
+            "current", "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding" };
         for (const char* k : kItems) {
             const std::string id = std::string("status_item_") + k;
             const std::string label = std::string(lang::tr(("status.item." + std::string(k)).c_str()));
@@ -873,33 +873,12 @@ private:
         cv.Rect(wxRect(0, 0, w, sz.y), Col(t.window_bg));
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
-        // 品牌图标：使用部署目录的 app.png（由 app.ico 导出），缺失时回落自绘书脊。
-        const int markPx = S(36);
-        const wxRect mark(S(24), S(24), markPx, markPx);
-        static wxBitmap brandBmp;
-        static int brandPx = -1;
-        if (brandPx != markPx || !brandBmp.IsOk()) {
-            const wxString png = wxString::FromUTF8(plat::exe_dir()) + wxT("/res/app.png");
-            wxImage img;
-            if (wxFileExists(png) && img.LoadFile(png, wxBITMAP_TYPE_PNG)) {
-                brandBmp = wxBitmap(img.Scale(markPx, markPx, wxIMAGE_QUALITY_HIGH));
-                brandPx = markPx;
-            }
-        }
-        if (brandBmp.IsOk()) {
-            cv.dc().DrawBitmap(brandBmp, mark.x, mark.y, true);
-        } else {
-            cv.Round(mark, S(8), Col(t.status_bg));
-            cv.RoundStroke(mark, S(8), Col(t.border), 1.0);
-            const wxRect page(mark.x + S(10), mark.y + S(7), S(11), S(16));
-            cv.Round(page, S(1.5), Col(t.window_bg));
-            cv.RoundStroke(page, S(1.5), Col(t.text_primary), 1.2);
-            cv.Round(wxRect(page.x, page.y, S(3), S(16)), S(1.5), Col(t.accent));
-        }
-        cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(64), S(24),
+        // 品牌字标：accent 书脊条 + 文字（应用图标只保留在标题栏，不在侧栏重复）。
+        cv.Round(wxRect(S(24), S(26), S(4), S(34)), S(2), Col(t.accent));
+        cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(38), S(23),
                 uikit::Font(14.5, true), Col(t.text_primary));
         const std::string app = g_cfg.appName.empty() ? "Simple Reader" : g_cfg.appName;
-        cv.Text(U8(app), S(64), S(52), uikit::Font(9.5), Col(t.text_secondary));
+        cv.Text(U8(app), S(38), S(52), uikit::Font(9.5), Col(t.text_secondary));
 
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
@@ -1032,7 +1011,7 @@ private:
                              S(3), Col(t.accent_soft));
                 }
             }
-            cv.Text(uikit::Ellipsize(cv.dc(), U8(it.value), fw - padX * 2),
+            cv.Text(uikit::Ellipsize(cv, U8(it.value), fBody, fw - padX * 2),
                     tx, ty, fBody, Col(it.enabled ? t.text_primary : t.text_secondary));
             break;
         }
@@ -1102,7 +1081,7 @@ private:
             const int labelRight = r.x + cv.Measure(U8(it.label), f).x + S(18);
             const int valueW = std::max(0, valueRight - labelRight);
             if (!it.value.empty()) {
-                const wxString val = uikit::Ellipsize(cv.dc(), U8(it.value), valueW);
+                const wxString val = uikit::Ellipsize(cv, U8(it.value), f, valueW);
                 const int vw = cv.Measure(val, f).x;
                 cv.Text(val, valueRight - vw,
                         r.y + (r.height - cv.Measure(val, f).y) / 2, f, Col(t.text_secondary));

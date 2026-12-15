@@ -66,7 +66,7 @@ private:
     {
         static const std::vector<std::string> v = {
             "time", "format", "encoding", "doc_width", "line_height", "font_size", "zoom",
-            "frame_rate" };
+            "render_speed", "frame_rate" };
         return v;
     }
     // 永不丢弃的关键字段。

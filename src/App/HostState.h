@@ -133,6 +133,19 @@ struct HostState {
     uint64_t frameRateLastPaint = 0;
     int64_t  frameRateLastUs = 0;
     float    frameRateValue = -1.0f;
+    // 帧率窗口统计（仅统计有重绘的窗口，避免空闲窗口拉低最小/均值）
+    int      frameRateSamples = 0;
+    double   frameRateSum = 0.0;
+    float    frameRateAvg = -1.0f;
+    float    frameRateMax = -1.0f;
+    float    frameRateMin = -1.0f;
+    // 单帧绘制耗时（on_paint 全路径 RAII 计时，毫秒）
+    float    renderMsLast = -1.0f;
+    float    renderMsAvg = -1.0f;
+    float    renderMsMax = -1.0f;
+    float    renderMsMin = -1.0f;
+    double   renderMsSum = 0.0;
+    uint64_t renderMsFrames = 0;
     float prefetchScrollY = 0.0f;
     int prefetchSpine = -1;
     const void* prefetchDoc = nullptr;

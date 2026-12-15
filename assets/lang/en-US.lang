@@ -63,7 +63,7 @@ menu.view.toc|TOC Panel
 menu.view.statusbar|Status Bar
 menu.view.scrollbar|Scroll Bar
 menu.view.menubar|Menu Bar
-menu.view.frame_rate|Show Frame Rate
+menu.view.frame_rate|Frame Rate & Render Speed
 menu.view.night_mode|Night Mode
 menu.top.file|&File
 menu.top.view|&View
@@ -268,7 +268,7 @@ home.continue.resume|Continue
 stats.title|Reading Statistics
 stats.subtitle|Your reading footprint at a glance
 stats.nav.overview|Overview
-stats.nav.books|Books & Chapters
+stats.nav.books|Books
 stats.nav.rhythm|Reading Rhythm
 stats.refresh|Refresh
 stats.sep| | 
@@ -558,7 +558,7 @@ palette.cmd.layout_comic|Page Layout: Comic
 tab.file_missing|The file for this tab no longer exists; please reopen it
 tab.switch_done|Tab switch: 
 menu.reading.continuous|Continuous
-menu.reading.typeset|Typography
+menu.reading.typeset|Typography Options
 menu.reading.layout|Page layout
 palette.cmd.continuous|Continuous
 menu.toc.expand_all|Expand All
@@ -706,3 +706,28 @@ dlg.font.no_match|No matching fonts
 dlg.font.none_selected|No font selected
 stats.chapter.title_prefix|Chapter 
 stats.chapter.title_suffix|
+stats.nav.chapters|Chapters
+stats.books.hint|Click headers to sort · Click a book to view chapters
+stats.books.empty_hint|No reading records yet — open a book to start tracking.
+stats.rhythm.hint|Reading calendar and hourly distribution
+stats.chapters.select_hint|Select a book on the Books page to view its chapters
+stats.chapter.empty_book|No chapter reading records yet
+stats.chapter.col.pct|Share
+stats.overview.total|Total reading time
+stats.overview.today|Today
+stats.overview.week|This week
+stats.overview.month|This month
+stats.overview.streak|Current streak
+stats.overview.day_avg|Daily average
+stats.overview.books|Total books
+stats.overview.longest|Longest session
+stats.trend.start|30 days ago
+stats.trend.mid|15 days ago
+stats.heat.less|Less
+stats.heat.more|More
+status.render_speed|Render: 
+status.item.render_speed|Render speed
+status.metric.avg|avg
+status.metric.max|max
+status.metric.min|min
+menu.reading.adjust|Typography Adjustments

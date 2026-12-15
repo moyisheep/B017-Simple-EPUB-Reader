@@ -1,0 +1,20 @@
+// StatsWindow.h —— 阅读统计：全自绘界面（无 HTML / litehtml）。
+//
+// 页面：0 概览 / 1 书目 / 2 阅读节律 / 3 章节（选中书目的章节时长）。
+// 书目表虚拟化绘制（仅画可见行），表头点击排序，点击书目下钻到章节页。
+#pragma once
+
+#include <string>
+
+namespace stats_win {
+
+void open(int page = 0);
+void close();
+bool is_open();
+
+// 冒烟取证：无头渲染统计页 PNG。
+// book_index >= 0 时按当前排序选中该书目并打开章节页；sort_col >= 0 时应用排序。
+bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
+                     int book_index = -1, int sort_col = -1, int sort_desc = -1);
+
+} // namespace stats_win
