@@ -214,8 +214,10 @@ static bool smooth_scroll_allowed() {
 }
 
 // 平滑滚动节拍：wxTimer 在 Windows 上受 WM_TIMER 系统粒度限制（实测仍 ~15.6ms），
-// 改用平台精确定时器（Win: timeSetEvent / Linux: 条件变量线程）按 4ms 触发，
+// 改用平台精确定时器（Win: timeSetEvent / Linux: 条件变量线程）按 4ms（~250Hz）触发；
 // 回调线程只投递一次 UI 任务（合并标记防堆积），由 UI 线程推进动画并立即出帧。
+// 4ms 周期 + 合并投递：单帧绘制约 5~6ms 自然成为节拍上限（~140-160fps），
+// 绘制期间定时器只置合并标记不堆积，出帧节奏跟随真实绘制节奏。
 namespace {
 std::atomic<bool> g_scrollTickPosted{false};
 uintptr_t g_scrollPreciseTimer = 0;
@@ -235,7 +237,7 @@ void scroll_precise_cb(void*) {
 
 void scroll_timer_start() {
     if (g_scrollPreciseTimer == 0)
-        g_scrollPreciseTimer = plat::start_precise_timer(2, true, scroll_precise_cb, nullptr);
+        g_scrollPreciseTimer = plat::start_precise_timer(4, true, scroll_precise_cb, nullptr);
     // 平台精确定时器不可用时退回 wxTimer（~66fps 兜底）。
     if (g_scrollPreciseTimer == 0 && g_host.scrollAnimTimer &&
         !g_host.scrollAnimTimer->IsRunning())
@@ -309,6 +311,10 @@ void smooth_scroll_wheel(int dy_px) {
         maxY = std::max(maxY, vmax - viewport_h_doc());
         if (nextH > 0.0f) maxY = std::max(maxY, g_host.active->doc_h);
     }
+    {
+        const float prevRemain = ss.target - g_host.active->scroll_y;
+        if (prevRemain * static_cast<float>(dy_px) < 0.0f) ss.accum = 0.0f;
+    }
     ss.target += static_cast<float>(dy_px) / zoom;
     smooth_dbg_log("wheel", 0.0, dy_px, ss.target);
     if (ss.target < minY - 1.0e-3f || ss.target > maxY + 1.0e-3f) {
@@ -345,34 +351,34 @@ void on_scroll_anim_tick() {
     }
     const float zoom = std::max(0.25f, ss.zoom);
     const float remain = ss.target - cur;
-    if (std::fabs(remain) * zoom <= 2.0f) {
-        const int step = static_cast<int>(std::lround(remain * zoom));
+    const float remPhys = remain * zoom;
+    const float absRem = std::fabs(remPhys);
+    if (absRem <= 2.0f) {
+        const int step = static_cast<int>(std::lround(remPhys));
         if (step != 0) scroll_by_impl(step, true);
         if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
         scroll_anim_stop(true);
         return;
     }
-    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 80.0f);
-    const float frac = k;
-    const float want = remain * frac * zoom + ss.accum;
+    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 50.0f);
+    // 按“位移绝对值 + 方向符号”计算步长：余量始终沿目标方向单调推进，
+    // 避免有符号取整在尾段产生 ±1 来回过冲（观感为收尾抖动/卡顿）。
     // 单帧位移上限（设备行）：条带重绘代价随露出行数线性增长，限到 64 行内
     // 才能把每帧绘制压在 120+fps 预算里；余量在后续帧继续收敛。
     constexpr float kMaxPhysStep = 64.0f;
-    int step = 0;
-    if (want > kMaxPhysStep) {
-        step = 64;
-        ss.accum = 0.0f;
-    } else if (want < -kMaxPhysStep) {
-        step = -64;
+    const float wantMag = absRem * k + ss.accum;
+    int mag = 0;
+    if (wantMag >= kMaxPhysStep) {
+        mag = 64;
         ss.accum = 0.0f;
     } else {
-        step = static_cast<int>(std::lround(want));
-        ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
-        if (step == 0) {
-            step = remain > 0.0f ? 1 : -1;
-            ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
-        }
+        mag = static_cast<int>(std::lround(wantMag));
+        if (mag < 1) mag = 1;
+        ss.accum = std::clamp(wantMag - static_cast<float>(mag), -1.0f, 1.0f);
     }
+    const int keep = static_cast<int>(std::floor(absRem));
+    if (mag > keep) mag = std::max(1, keep);
+    const int step = remain > 0.0f ? mag : -mag;
     const int old_spine = g_host.active->cur_spine;
     const void* old_doc = g_host.active->doc.get();
     const float old_h = g_host.active->doc_h;

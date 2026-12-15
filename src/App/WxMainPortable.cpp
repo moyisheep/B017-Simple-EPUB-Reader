@@ -407,8 +407,9 @@ public:
         // 平滑滚动节拍 ~125Hz（8ms）需 1ms 系统定时器粒度，否则 WM_TIMER 被限到 ~15.6ms。
         plat::begin_high_res_timer();
 
-        // 注册 PNG 图像处理器：原生目录栏/位图离屏 Blit 后 SaveFile PNG 取证所需。
-        wxImage::AddHandler(new wxPNGHandler());
+        // 注册全部内置图像处理器：PNG 供截图/离屏取证，ICO 供应用图标
+        // （wxBITMAP_TYPE_ICO==3，未注册时 wxIconBundle 弹 "No image handler" 警告）。
+        wxInitAllImageHandlers();
 
 #if defined(__WXGTK__)
         // Linux：环境 locale 未生成时 setlocale(LC_ALL,"") 返回 NULL，wxLocale::Init

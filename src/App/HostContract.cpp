@@ -1330,8 +1330,9 @@ static void present_display_frame(wxDC& dc, TabState* a) {
                                 (u1 & 0xFFu) | ((u0 >> 24) << 8) |
                                 ((u2 & 0xFFu) << 16) | ((u1 >> 24) << 24);
                             const std::uint32_t o2 =
-                                ((u1 >> 16) & 0xFFu) | ((u2 >> 24) << 8) |
-                                ((u2 >> 16) << 16) | ((u2 >> 8) << 24);
+                                ((u1 >> 16) & 0xFFu) | (((u2 >> 24) & 0xFFu) << 8) |
+                                (((u2 >> 16) & 0xFFu) << 16) |
+                                (((u2 >> 8) & 0xFFu) << 24);
                             std::memcpy(d, &o0, 4);
                             std::memcpy(d + 4, &o1, 4);
                             std::memcpy(d + 8, &o2, 4);
