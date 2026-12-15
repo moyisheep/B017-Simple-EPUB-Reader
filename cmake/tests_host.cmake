@@ -252,7 +252,7 @@ add_test(NAME count_consistency COMMAND test_count_consistency)
 
 # A-1：标签编排事件注入自测（真实 app_wx + 文件钩子驱动；Win 桌面会话可用）。
 # 无头/无显示环境无法拉起 GUI 主壳，故仅 WIN32 注册；Linux 侧由 xvfb 用例另覆盖。
-if(WIN32 AND TARGET app_wx)
+if(WIN32 AND TARGET app_wx AND SIMPLEADER_ENABLE_TEST_HOOKS)
     add_test(NAME tabs_orchestrator
              COMMAND ${CMAKE_COMMAND}
                      -DAPP=$<TARGET_FILE:app_wx>

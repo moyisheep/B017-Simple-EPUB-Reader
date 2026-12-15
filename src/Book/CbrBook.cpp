@@ -382,11 +382,17 @@ struct CBRBook::Impl {
         while (run_start > 0 && entries[run_start].solid) --run_start;
 
         rarx::RarUnpacker unpack;
+        // solid 链跨条目累计闸门：中间条目也计入解压放大（单页 512MB 上限之外
+        // 再防长链累计输出/压缩比失控）；链内正常页远低于 1GiB/200:1。
+        bookutil::ArchiveExtractGate chain_gate(1ull << 30, 200);
 
         for (size_t k = run_start; k <= idx; ++k) {
             const Entry& ek = entries[k];
             if (ek.encrypted) { last_error = "encrypted"; return out; }
             if (ek.unp_size > CBR_MAX_ENTRY) { last_error = "too_large"; return out; }
+            if (!chain_gate.allow(ek.pack_size, ek.unp_size)) {
+                last_error = "extract_limit"; return out;
+            }
             std::vector<uint8_t> packed = file.read_vec(ek.pack_off, ek.pack_size);
             const uint8_t* sk = packed.empty() ? nullptr : packed.data();
             if (!sk) { last_error = "range"; return out; }
@@ -425,10 +431,12 @@ struct CBRBook::Impl {
             } else {
                 // 中间 solid 条目：解压后丢弃（避免递归缓存）
                 std::vector<uint8_t> sink;
-                if (!unpack.unpack(sk, static_cast<size_t>(ek.pack_size), sink)) {
+                if (!unpack.unpack(sk, static_cast<size_t>(ek.pack_size), sink) ||
+                    sink.size() != static_cast<size_t>(ek.unp_size)) {
                     last_error = unpack.error().empty() ? "unpack_mid" : unpack.error();
                     return {};
                 }
+                chain_gate.commit(ek.pack_size, ek.unp_size);
             }
         }
         return out;

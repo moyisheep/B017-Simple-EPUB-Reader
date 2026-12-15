@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <list>
 #include <cstdlib>
 #include <cstring>
 
@@ -353,13 +354,15 @@ struct SkiaRenderTarget::Impl
     // A2-7 图片性能：image_cache 字节预算 + LRU（此前无界，图册书第二份全分辨率
     // premul 副本随滚动无限增长 → 内存压力/换页拖慢）。与容器 RGBA 缓存同量级上限。
     std::unordered_map<std::string, std::size_t> image_cache_bytes;
-    std::vector<std::string> image_cache_order;
+    std::list<std::string> image_cache_order;
+    std::unordered_map<std::string, std::list<std::string>::iterator> image_cache_pos;
     std::size_t image_cache_total = 0;
     static constexpr std::size_t kImageCacheBytesMax = 128ull << 20;   // 128MB
     void image_cache_evict() {
         while (!image_cache_order.empty() && image_cache_total > kImageCacheBytesMax) {
             const std::string k = image_cache_order.front();
-            image_cache_order.erase(image_cache_order.begin());
+            image_cache_order.pop_front();
+            image_cache_pos.erase(k);
             auto b = image_cache_bytes.find(k);
             if (b != image_cache_bytes.end()) {
                 image_cache_total -= std::min(image_cache_total, b->second);
@@ -373,20 +376,24 @@ struct SkiaRenderTarget::Impl
         if (old != image_cache_bytes.end()) {
             image_cache_total -= std::min(image_cache_total, old->second);
             image_cache_bytes.erase(old);
-            // 移除旧 LRU 位置
-            for (auto it = image_cache_order.begin(); it != image_cache_order.end(); ++it)
-                if (*it == k) { image_cache_order.erase(it); break; }
+            auto pit = image_cache_pos.find(k);
+            if (pit != image_cache_pos.end()) {
+                image_cache_order.erase(pit->second);
+                image_cache_pos.erase(pit);
+            }
         }
         image_cache[k] = std::move(img);
         image_cache_bytes[k] = bytes;
         image_cache_total += bytes;
         image_cache_order.push_back(k);
+        image_cache_pos[k] = std::prev(image_cache_order.end());
         image_cache_evict();
     }
     void image_cache_touch(const std::string& k) {
-        for (auto it = image_cache_order.begin(); it != image_cache_order.end(); ++it)
-            if (*it == k) { image_cache_order.erase(it); break; }
-        image_cache_order.push_back(k);
+        auto pit = image_cache_pos.find(k);
+        if (pit == image_cache_pos.end()) return;
+        image_cache_order.splice(image_cache_order.end(), image_cache_order, pit->second);
+        pit->second = std::prev(image_cache_order.end());
     }
     // 图片性能：设备像素级预缩放缓存——大图按 cover-fit 缩小显示时每帧线性重采样
     // 是 doc 绘制段的头号开销（实测单张 ≈22ms/帧）。按 (URL 键, 设备宽, 设备高)
@@ -396,13 +403,15 @@ struct SkiaRenderTarget::Impl
         std::size_t bytes = 0;
     };
     std::unordered_map<std::string, ScaledImg> scaled_cache;
-    std::vector<std::string> scaled_order;
+    std::list<std::string> scaled_order;
+    std::unordered_map<std::string, std::list<std::string>::iterator> scaled_pos;
     std::size_t scaled_total = 0;
     static constexpr std::size_t kScaledCacheBytesMax = 96ull << 20;   // 96MB
     void scaled_cache_evict() {
         while (!scaled_order.empty() && scaled_total > kScaledCacheBytesMax) {
             const std::string k = scaled_order.front();
-            scaled_order.erase(scaled_order.begin());
+            scaled_order.pop_front();
+            scaled_pos.erase(k);
             auto it = scaled_cache.find(k);
             if (it != scaled_cache.end()) {
                 scaled_total -= std::min(scaled_total, it->second.bytes);
@@ -413,9 +422,11 @@ struct SkiaRenderTarget::Impl
     sk_sp<SkImage> scaled_cache_get(const std::string& k) {
         auto it = scaled_cache.find(k);
         if (it == scaled_cache.end()) return nullptr;
-        for (auto o = scaled_order.begin(); o != scaled_order.end(); ++o)
-            if (*o == k) { scaled_order.erase(o); break; }
-        scaled_order.push_back(k);
+        auto pit = scaled_pos.find(k);
+        if (pit != scaled_pos.end()) {
+            scaled_order.splice(scaled_order.end(), scaled_order, pit->second);
+            pit->second = std::prev(scaled_order.end());
+        }
         return it->second.img;
     }
     void scaled_cache_put(const std::string& k, sk_sp<SkImage> img, std::size_t bytes) {
@@ -423,12 +434,16 @@ struct SkiaRenderTarget::Impl
         if (it != scaled_cache.end()) {
             scaled_total -= std::min(scaled_total, it->second.bytes);
             scaled_cache.erase(it);
-            for (auto o = scaled_order.begin(); o != scaled_order.end(); ++o)
-                if (*o == k) { scaled_order.erase(o); break; }
+            auto pit = scaled_pos.find(k);
+            if (pit != scaled_pos.end()) {
+                scaled_order.erase(pit->second);
+                scaled_pos.erase(pit);
+            }
         }
         scaled_cache[k] = ScaledImg{ std::move(img), bytes };
         scaled_total += bytes;
         scaled_order.push_back(k);
+        scaled_pos[k] = std::prev(scaled_order.end());
         scaled_cache_evict();
     }
 
@@ -1633,8 +1648,10 @@ void SkiaRenderTarget::clear_device_caches() {
         m_impl->image_cache_bytes.clear();
         m_impl->scaled_cache.clear();
         m_impl->scaled_order.clear();
+        m_impl->scaled_pos.clear();
         m_impl->scaled_total = 0;
         m_impl->image_cache_order.clear();
+        m_impl->image_cache_pos.clear();
         m_impl->image_cache_total = 0;
     }
     pixels_dirty_ = true;

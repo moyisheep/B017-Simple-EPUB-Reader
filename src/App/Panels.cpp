@@ -308,11 +308,34 @@ std::string load_homepage_template()
     const std::string dir = plat::exe_dir();
     if (dir.empty()) return {};
     const std::string path = dir + "/res/homepage.html";
-    std::ifstream f(plat::fs_path_from_utf8(path), std::ios::binary);
+    const std::filesystem::path fp(plat::fs_path_from_utf8(path));
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(fp, ec);
+    if (ec) return {};
+    const auto mt = std::filesystem::last_write_time(fp, ec);
+    if (ec) return {};
+    const long long mtc = static_cast<long long>(mt.time_since_epoch().count());
+    static std::mutex mtx;
+    static std::string cachedPath, cachedContent;
+    static std::uintmax_t cachedSz = 0;
+    static long long cachedMtc = -1;
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (cachedPath == path && cachedSz == sz && cachedMtc == mtc) return cachedContent;
+    }
+    std::ifstream f(fp, std::ios::binary);
     if (!f) return {};
     std::ostringstream oss;
     oss << f.rdbuf();
-    return oss.str();
+    std::string content = oss.str();
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        cachedPath = path;
+        cachedSz = sz;
+        cachedMtc = mtc;
+        cachedContent = content;
+    }
+    return content;
 }
 
 // ---- moved from wx_portable_host.cpp line 1067 ----

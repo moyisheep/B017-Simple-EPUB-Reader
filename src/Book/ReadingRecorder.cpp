@@ -1,6 +1,7 @@
 #include "ReadingRecorder.h"
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <map>
 #include <string>
 // batch15：移除无条件 Win32 系统头（批13 失败清单）。原 include 实际未被使用——
@@ -636,6 +637,38 @@ bool ReadingRecorder::rec_dbg() {
 
 int64_t ReadingRecorder::getTotalTime()
 {
+    if (!m_dbTime) return 0;
+    // 按库文件签名缓存全表 SUM：Time.db 未变化时免去每次统计页刷新都扫
+    // reading_time 全表。签名含大小/修改时间/头部 32 字节（SQLite 变更计数器）。
+    std::string dbPath;
+    if (const char* fn = sqlite3_db_filename(m_dbTime, "main")) dbPath = fn;
+    std::string sig;
+    if (!dbPath.empty())
+    {
+        const auto fp = std::filesystem::u8path(dbPath);
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(fp, ec);
+        if (!ec)
+        {
+            const auto mt = std::filesystem::last_write_time(fp, ec);
+            sig = std::to_string(static_cast<unsigned long long>(sz)) + ":" +
+                  (ec ? std::string("0")
+                      : std::to_string(static_cast<long long>(mt.time_since_epoch().count())));
+            std::ifstream in(fp, std::ios::binary);
+            char hdr[32] = {};
+            if (in.read(hdr, sizeof(hdr)))
+                sig.append(hdr, sizeof(hdr));
+        }
+    }
+    static std::mutex cacheMtx;
+    static std::string cachedPath, cachedSig;
+    static int64_t cachedTotalUs = 0;
+    if (!sig.empty())
+    {
+        std::lock_guard<std::mutex> lk(cacheMtx);
+        if (cachedPath == dbPath && cachedSig == sig) return cachedTotalUs / 1'000'000;
+    }
+
     const char* sql = "SELECT COALESCE(SUM(duration),0) FROM reading_time;";
     sqlite3_stmt* stmt = nullptr;
     int64_t totalUs = 0;
@@ -646,6 +679,13 @@ int64_t ReadingRecorder::getTotalTime()
             totalUs = sqlite3_column_int64(stmt, 0);
     }
     sqlite3_finalize(stmt);
+    if (!sig.empty())
+    {
+        std::lock_guard<std::mutex> lk(cacheMtx);
+        cachedPath = dbPath;
+        cachedSig = sig;
+        cachedTotalUs = totalUs;
+    }
     return totalUs / 1'000'000;   // 返回秒
 }
 int64_t ReadingRecorder::getBookTotalTime() const

@@ -22,6 +22,7 @@ else()
 endif()
 
 set(ENV{SR_SETTINGS_DIR} "${DIR}/")
+set(ENV{SR_ENABLE_TEST_HOOKS} "1")
 set(ENV{SR_TRACE} "open")
 
 execute_process(

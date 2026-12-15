@@ -15,6 +15,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <string>
 
 namespace ui_css {
@@ -90,10 +92,38 @@ std::string ui_dir_file(const std::string& file)
 
 bool read_utf8_file(const std::string& path, std::string& out)
 {
-    std::ifstream in(std::filesystem::path(plat::fs_path_from_utf8(path)),
-                     std::ios::binary);
+    // 按路径 + 修改时间 + 大小缓存：页面切换/重绘不再重复读盘；文件被替换
+    //（改样式免重编译）时签名变化自动重读。
+    const std::filesystem::path fp(plat::fs_path_from_utf8(path));
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(fp, ec);
+    if (ec) return false;
+    const auto mt = std::filesystem::last_write_time(fp, ec);
+    if (ec) return false;
+    const long long mtc = static_cast<long long>(mt.time_since_epoch().count());
+    struct Entry { std::uintmax_t sz; long long mtc; std::string content; };
+    static std::mutex mtx;
+    static std::map<std::string, Entry> cache;
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = cache.find(path);
+        if (it != cache.end() && it->second.sz == sz && it->second.mtc == mtc) {
+            out = it->second.content;
+            return !out.empty();
+        }
+    }
+    std::ifstream in(fp, std::ios::binary);
     if (!in.is_open()) return false;
-    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    std::string content((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        Entry& e = cache[path];
+        e.sz = sz;
+        e.mtc = mtc;
+        e.content = content;
+    }
+    out = std::move(content);
     return !out.empty();
 }
 

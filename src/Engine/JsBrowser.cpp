@@ -85,15 +85,15 @@ const std::vector<std::string>* style_src = nullptr;
 size_t style_idx = 0;
 std::vector<std::string> extract_style_blocks(const std::string& html);
 
-void serialize_node(const ptr& el, std::string& out);
+void serialize_node(const ptr& el, std::string& out, int depth);
 
-void serialize_children(const ptr& el, std::string& out) {
+void serialize_children(const ptr& el, std::string& out, int depth) {
     if (!el) return;
-    for (const auto& c : el->children()) serialize_node(c, out);
+    for (const auto& c : el->children()) serialize_node(c, out, depth + 1);
 }
 
-void serialize_node(const ptr& el, std::string& out) {
-    if (!el) return;
+void serialize_node(const ptr& el, std::string& out, int depth) {
+    if (!el || depth > 256) return;
     if (el->is_text()) {
         std::string t;
         el->get_text(t);
@@ -132,7 +132,7 @@ void serialize_node(const ptr& el, std::string& out) {
     }
     out += '>';
     if (is_void_tag(tag)) return;
-    serialize_children(el, out);
+    serialize_children(el, out, depth);
     out += "</";
     out += tag;
     out += '>';
@@ -266,6 +266,8 @@ struct Engine {
     bool suppress = false;             // 初始脚本阶段屏蔽 DOM 写（仅注册监听器）
     std::atomic<bool> in_use{false};   // 事件派发中：禁止跨线程析构
     Clock::time_point deadline = Clock::time_point::max();
+    Clock::time_point hard_deadline = Clock::time_point::max();  // 整轮执行总截止
+    int module_loads = 0;
 
     std::map<int64_t, ptr> els;
     int64_t next_handle = 1;
@@ -288,6 +290,7 @@ struct Engine {
         if (!el) return -1;
         const auto it = rev.find(el.get());
         if (it != rev.end()) return it->second;
+        if (static_cast<int>(els.size()) >= opts.max_nodes) return -1;
         const int64_t h = next_handle++;
         els[h] = el;
         rev[el.get()] = h;
@@ -297,8 +300,13 @@ struct Engine {
         const auto it = els.find(h);
         return it == els.end() ? nullptr : it->second;
     }
+    void begin_hard_budget(int ms) {
+        hard_deadline = Clock::now() + std::chrono::milliseconds(ms);
+    }
+    void clear_hard_budget() { hard_deadline = Clock::time_point::max(); }
     void set_deadline(int ms) {
-        deadline = Clock::now() + std::chrono::milliseconds(ms);
+        const auto d = Clock::now() + std::chrono::milliseconds(ms);
+        deadline = d < hard_deadline ? d : hard_deadline;
     }
     void clear_deadline() { deadline = Clock::time_point::max(); }
     void touch(const ptr& el) {
@@ -378,6 +386,10 @@ JSModuleDef* module_loader_cb(JSContext* ctx, const char* module_name, void* opa
     std::string path = name.substr(3);
     while (!path.empty() && path.front() == '/') path.erase(0, 1);
     std::string code;
+    if (!path.empty() && e && ++e->module_loads > 64) {
+        JS_ThrowInternalError(ctx, "module import limit exceeded");
+        return nullptr;
+    }
     if (path.empty() || !e || !e->opts.resolver || !e->opts.resolver(path, code) ||
         code.empty()) {
         JS_ThrowReferenceError(ctx, "could not load module '%s'", path.c_str());
@@ -418,6 +430,7 @@ void take_exception(Engine& e) {
 void drain_jobs(Engine& e, int max_jobs = 4096) {
     JSContext* pctx = nullptr;
     while (max_jobs-- > 0 && JS_IsJobPending(JS_GetRuntime(e.ctx))) {
+        if (Clock::now() >= e.hard_deadline) break;
         e.set_deadline(e.opts.callback_budget_ms);
         if (JS_ExecutePendingJob(JS_GetRuntime(e.ctx), &pctx) <= 0) {
             take_exception(e);
@@ -534,6 +547,15 @@ JSValue js_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return v ? JS_NewString(ctx, v) : JS_UNDEFINED;
 }
 
+// 脚本 / innerHTML 不可写入内部命令面（sr://）或脚本 URL。
+bool is_forbidden_script_url(const std::string& v) {
+    size_t i = 0;
+    while (i < v.size() && static_cast<unsigned char>(v[i]) <= ' ') ++i;
+    const std::string s = lower(v.substr(i));
+    return s.rfind("sr://", 0) == 0 || s.rfind("javascript:", 0) == 0 ||
+           s.rfind("vbscript:", 0) == 0 || s.rfind("data:text/html", 0) == 0;
+}
+
 JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Engine& e = eng(ctx);
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
@@ -541,6 +563,9 @@ JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     const std::string name = lower(js_string(ctx, argv[1]));
     const std::string val = js_string(ctx, argv[2]);
     if (e.suppress) return JS_UNDEFINED;
+    if ((name == "href" || name == "xlink:href" || name == "src" ||
+         name == "action" || name == "formaction") && is_forbidden_script_url(val))
+        return JS_UNDEFINED;
     el->set_attr(name.c_str(), val.c_str());
     e.touch(el);
     return JS_UNDEFINED;
@@ -594,7 +619,7 @@ JSValue js_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     ptr el = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
     if (!el) return JS_UNDEFINED;
     std::string out;
-    serialize_children(el, out);
+    serialize_children(el, out, 0);
     return JS_NewStringLen(ctx, out.data(), out.size());
 }
 
@@ -618,7 +643,11 @@ ptr build_frag_element(const Engine& e, const GumboNode* n) {
         auto* a = static_cast<GumboAttribute*>(gel->attributes.data[i]);
         if (a && a->name) {
             std::string name = lower(a->name);
-            attrs[name] = a->value ? a->value : "";
+            const std::string val = a->value ? a->value : "";
+            if ((name == "href" || name == "xlink:href" || name == "src" ||
+                 name == "action" || name == "formaction") && is_forbidden_script_url(val))
+                continue;
+            attrs[name] = val;
         }
     }
     auto el = e.doc->create_element(tag.c_str(), attrs);
@@ -690,6 +719,7 @@ JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
     if (!el || argc < 2) return JS_FALSE;
     if (e.suppress) return JS_TRUE;
     const std::string frag = js_string(ctx, argv[1]);
+    if (frag.size() > (256u << 10)) return JS_FALSE;
     auto nodes = parse_fragment(e, frag);
     el->clearRecursive();
     for (auto& n : nodes) if (n) el->appendChild(n);
@@ -845,6 +875,9 @@ JSValue js_style_remove(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
 JSValue js_timer(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Engine& e = eng(ctx);
     if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_NewInt64(ctx, 0);
+    int active = 0;
+    for (const auto& t : e.timers) if (!JS_IsUndefined(t.fn)) ++active;
+    if (active >= e.opts.max_timers) return JS_NewInt64(ctx, 0);
     const int64_t ms = argc > 1 ? std::max<int64_t>(0, js_int(ctx, argv[1])) : 0;
     const bool repeat = argc > 2 ? (JS_ToBool(ctx, argv[2]) == 1) : false;
     Engine::Timer t;
@@ -1165,6 +1198,7 @@ void flush_mo(Engine& e) {
 }
 
 bool pump_one_timer(Engine& e) {
+    if (Clock::now() >= e.hard_deadline) return false;
     const auto now = Clock::now();
     std::size_t idx = e.timers.size();
     for (std::size_t i = 0; i < e.timers.size(); ++i) {
@@ -1196,7 +1230,7 @@ bool pump_one_timer(Engine& e) {
 std::string serialize_document(litehtml::document* doc) {
     if (!doc || !doc->root()) return {};
     std::string out;
-    serialize_node(doc->root(), out);
+    serialize_node(doc->root(), out, 0);
     return out;
 }
 
@@ -1207,7 +1241,7 @@ std::string serialize_document(litehtml::document* doc, const std::string& src_h
     style_src = &blocks;
     style_idx = 0;
     std::string out;
-    serialize_node(doc->root(), out);
+    serialize_node(doc->root(), out, 0);
     style_src = nullptr;
     return out;
 }
@@ -1216,8 +1250,12 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
                           const RunOptions& opts) {
     RunResult result;
     if (!doc || !doc->root()) return result;
-    const auto scripts = collect_scripts(html);
+    auto scripts = collect_scripts(html);
     if (scripts.empty()) return result;
+    if (static_cast<int>(scripts.size()) > opts.max_scripts) {
+        scripts.resize(static_cast<size_t>(std::max(0, opts.max_scripts)));
+        result.error = "script limit exceeded";
+    }
 
     Engine e;
     e.doc = doc;
@@ -1283,6 +1321,7 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
         JS_FreeValue(e.ctx, pv);
     }
 
+    e.begin_hard_budget(e.opts.total_budget_ms);
     for (const auto& s : scripts) run_script(e, s);
 
     // DOMContentLoaded / load 事件，再泵到期定时器（setTimeout(0) 生效）。
@@ -1302,10 +1341,11 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
         drain_jobs(e);
     };
     fire_doc("DOMContentLoaded");
-    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    for (int guard = 0; guard < 256 && pump_one_timer(e); ++guard) {}
     fire_doc("load");
-    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    for (int guard = 0; guard < 256 && pump_one_timer(e); ++guard) {}
     flush_mo(e);
+    e.clear_hard_budget();
 
     JS_FreeValue(e.ctx, global);
 
@@ -1427,9 +1467,9 @@ void persist_run_events(Engine& e) {
         drain_jobs(e);
     };
     fire_doc("DOMContentLoaded");
-    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    for (int guard = 0; guard < 256 && pump_one_timer(e); ++guard) {}
     fire_doc("load");
-    for (int guard = 0; guard < 1024 && pump_one_timer(e); ++guard) {}
+    for (int guard = 0; guard < 256 && pump_one_timer(e); ++guard) {}
     flush_mo(e);
 }
 
@@ -1440,8 +1480,12 @@ bool run_and_persist(litehtml::document* doc, const std::string& html,
     RunResult none;
     RunResult& result = out ? *out : none;
     if (!doc || !doc->root()) return false;
-    const auto scripts = collect_scripts(html);
+    auto scripts = collect_scripts(html);
     if (scripts.empty()) return false;
+    if (static_cast<int>(scripts.size()) > opts.max_scripts) {
+        scripts.resize(static_cast<size_t>(std::max(0, opts.max_scripts)));
+        result.error = "script limit exceeded";
+    }
 
     auto e = std::make_shared<Engine>();
     e->doc = doc;
@@ -1454,8 +1498,10 @@ bool run_and_persist(litehtml::document* doc, const std::string& html,
         return false;
     }
     result.ran = true;
+    e->begin_hard_budget(e->opts.total_budget_ms);
     for (const auto& s : scripts) run_script(*e, s);
     persist_run_events(*e);
+    e->clear_hard_budget();
     result.dirty = e->dirty;
     e->result = nullptr;
     sr_dbg("[js] persist doc=" + std::to_string(reinterpret_cast<uintptr_t>(doc)) +
@@ -1522,6 +1568,7 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
     const bool prev_suppress = e->suppress;
     e->suppress = false;                    // 事件回调允许改 DOM（随后重建）
     e->in_use.store(true);
+    e->begin_hard_budget(e->opts.total_budget_ms);
     e->set_deadline(e->opts.callback_budget_ms);
     JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
     e->clear_deadline();
@@ -1540,6 +1587,7 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
     JS_FreeValue(ctx, fn);
     drain_jobs(*e);
     flush_mo(*e);
+    e->clear_hard_budget();
     sr_dbg("[js] click doc=" + std::to_string(reinterpret_cast<uintptr_t>(doc)) +
            " h=" + std::to_string(h) + " prevented=" + (prevented ? "1" : "0") +
            " dirty=" + (e->dirty ? "1" : "0"));

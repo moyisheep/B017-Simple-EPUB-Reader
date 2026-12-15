@@ -234,7 +234,8 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
 
     size_t out_len = 0;
     void* data = mz_zip_reader_extract_to_heap(&impl->zip, fi, &out_len, 0);
-    if (!data || out_len == 0 || out_len > CBZ_MAX_ENTRY) {
+    if (!data || out_len == 0 || out_len > CBZ_MAX_ENTRY ||
+        out_len != static_cast<size_t>(st.m_uncomp_size)) {
         if (data) mz_free(data);
         return {};
     }

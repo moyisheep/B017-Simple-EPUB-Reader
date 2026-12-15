@@ -365,6 +365,8 @@ void ensure_render_objects(int w, int h) {
         // 循环（CallAfter），确保 litehtml 调用栈退出后再重建文档。
         g_host.active->container->set_nav_sinks(
             [](const std::string& url, const litehtml::element::ptr& el) {
+                // 书内内容/脚本不可调用内部命令面（sr://open 等会打开任意本地路径）。
+                if (url.rfind("sr://", 0) == 0) return;
                 // epub:type 脚注：noteref（或 role=doc-noteref）指向本章锚点时
                 // 弹浮层而非跳转；目标缺失则回落常规锚点导航。
                 const std::string frag = footnote::same_doc_fragment(url);

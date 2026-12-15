@@ -28,6 +28,10 @@ struct RunOptions {
     std::function<bool(const std::string& href, std::string& code_out)> resolver;
     int script_budget_ms = 2000;     // 每个初始脚本
     int callback_budget_ms = 500;    // 定时器/事件回调
+    int total_budget_ms = 4000;      // 单份文档 / 单次事件总预算（跨脚本、微任务、定时器泵）
+    int max_scripts = 64;            // 单章脚本数上限
+    int max_timers = 256;            // 同时活跃定时器上限
+    int max_nodes = 20000;           // 引擎句柄表节点上限（含脚本创建元素）
     std::size_t mem_limit = 64ull << 20;
     std::size_t stack_limit = 1ull << 20;
     // true：初始脚本/定时器阶段的 DOM 写操作不落盘（仅注册监听器）。

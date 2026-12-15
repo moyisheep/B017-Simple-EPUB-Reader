@@ -14,6 +14,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -171,9 +172,9 @@ FontRegistry& font_registry()
     return *reg;
 }
 
-std::mutex& font_registry_mutex()
+std::shared_mutex& font_registry_mutex()
 {
-    static auto* mtx = new std::mutex();
+    static auto* mtx = new std::shared_mutex();
     return *mtx;
 }
 
@@ -184,7 +185,7 @@ namespace skia_detail {
 std::shared_ptr<const SkiaFontRec> lookup_font(litehtml::uint_ptr hFont)
 {
     if (!hFont) return nullptr;
-    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    std::shared_lock<std::shared_mutex> lk(font_registry_mutex());
     auto& reg = font_registry();
     auto it = reg.map.find(hFont);
     // 锁内拷贝 shared_ptr（引用计数 +1）后即解锁；返回对象生命周期独立于 map，
@@ -241,7 +242,7 @@ std::uint32_t font_chain_id(const std::vector<sk_sp<SkTypeface>>& chain)
 
 litehtml::uint_ptr register_font(skia_detail::SkiaFontRec rec)
 {
-    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    std::unique_lock<std::shared_mutex> lk(font_registry_mutex());
     auto& reg = font_registry();
     const litehtml::uint_ptr h = reg.next++;
     reg.map[h] = std::make_shared<skia_detail::SkiaFontRec>(std::move(rec));
@@ -251,13 +252,13 @@ litehtml::uint_ptr register_font(skia_detail::SkiaFontRec rec)
 void unregister_font(litehtml::uint_ptr hFont)
 {
     if (!hFont) return;
-    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    std::unique_lock<std::shared_mutex> lk(font_registry_mutex());
     font_registry().map.erase(hFont);
 }
 
 void clear_font_registry()
 {
-    std::lock_guard<std::mutex> lk(font_registry_mutex());
+    std::unique_lock<std::shared_mutex> lk(font_registry_mutex());
     auto& reg = font_registry();
     reg.map.clear();
     reg.next = 1;
@@ -829,7 +830,11 @@ litehtml::pixel_t SkiaMetrics::text_width(const char* text, litehtml::uint_ptr h
         }
     }
     const litehtml::pixel_t pw = litehtml::pixel_t(w);
-    if (m_impl->width_cache.size() > 8192) m_impl->width_cache.clear();
+    if (m_impl->width_cache.size() > 8192) {
+        // 分批淘汰（一次丢 1024 条）避免满载后整表清空导致重排反复全量测量。
+        for (int ev = 0; ev < 1024 && !m_impl->width_cache.empty(); ++ev)
+            m_impl->width_cache.erase(m_impl->width_cache.begin());
+    }
     m_impl->width_cache.emplace(use_key, pw);
     return pw;
 }
@@ -963,7 +968,10 @@ litehtml::pixel_t SkiaMetrics::text_advance_prefix(const char* text, litehtml::u
             const std::string prefix(text, byte);
             return text_width(prefix.c_str(), hFont);
         }
-        if (m_impl->adv_cache.size() > 2048) m_impl->adv_cache.clear();
+        if (m_impl->adv_cache.size() > 2048) {
+            for (int ev = 0; ev < 256 && !m_impl->adv_cache.empty(); ++ev)
+                m_impl->adv_cache.erase(m_impl->adv_cache.begin());
+        }
         it = m_impl->adv_cache.emplace(key, std::move(run)).first;
     }
 

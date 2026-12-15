@@ -125,6 +125,8 @@ void navigate_link(const std::string& href)
         if (rest == "prev")        { page_delta(-1); return; }
         if (rest == "next")        { page_delta(+1); return; }
         if (rest.rfind("open/", 0) == 0) {
+            // 阅读中（书内内容/脚本可达）拒绝 open 命令，仅首页/对话框允许。
+            if (g_host.active && g_host.active->book) return;
             const std::string path = url_decode(rest.substr(5));
             if (!path.empty()) open_book(path);
             return;

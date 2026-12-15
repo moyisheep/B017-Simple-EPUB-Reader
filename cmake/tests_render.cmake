@@ -158,6 +158,13 @@ target_compile_features(test_perf_baseline PRIVATE cxx_std_17)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
 endif()
+# 性能冒烟回归：5 帧轻量跑全语料，超时作为延迟/回归阈值（产物落构建树）。
+add_test(NAME perf_baseline
+         COMMAND test_perf_baseline ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/test-perf-baseline)
+set_tests_properties(perf_baseline PROPERTIES
+    TIMEOUT 600
+    ENVIRONMENT "SR_PERF_FRAMES=5"
+    LABELS "perf")
 
 # ---------------------------------------------------------------------------
 # P2 修复批回归（2026-12-01）：

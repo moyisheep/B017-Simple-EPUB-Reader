@@ -941,6 +941,11 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
         file_name.c_str(),
         &uncomp_size, 0);
 
+    if (p && uncomp_size != static_cast<size_t>(stat.m_uncomp_size)) {
+        // 声明的解压尺寸与实际输出不一致：拒绝入缓存与累计（防畸形中央目录）。
+        mz_free(p);
+        p = nullptr;
+    }
     if (p) {
         auto mf = std::make_shared<std::vector<uint8_t>>(
             static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
