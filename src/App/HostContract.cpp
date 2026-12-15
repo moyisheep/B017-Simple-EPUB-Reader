@@ -245,14 +245,13 @@ static void apply_single_page_fit() {
     g_host.active->scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
 }
 
-// 文本书版心宽（连续/分页、UI/worker 共用口径）：双栏取半宽槽，
-// 否则版心 = min(document_width, 可用宽)；窗口 resize 不改变宽窗口下的版心。
-int reading_text_layout_w(int w) {
-    if (reading_flow_spread_active()) {
-        return std::max(200, static_cast<int>(std::lround(
-            (static_cast<float>(w) - 30.0f) * 0.5f)));
-    }
-    return std::min(std::max(200, g_cfg.document_width), std::max(200, w));
+// 文本书版心宽（连续/分页、UI/worker 共用口径）：只依赖设置 document_width，
+// 与窗口宽度无关（宽窗居两侧留白、窄窗裁剪右侧不回流重排）。双栏取半宽槽。
+int reading_text_layout_w(int /*w*/) {
+    const int docW = std::max(200, g_cfg.document_width);
+    if (reading_flow_spread_active())
+        return std::max(1, (docW - 10) / 2);
+    return docW;
 }
 
 // 分页排版出口（UI 同步排版与 worker 采纳共用）：单页 contain 适配 + 页边界对齐。
@@ -543,12 +542,9 @@ void render_current_chapter() {
     const bool fxlFixed = g_host.active->book && g_host.active->book->is_fxl() &&
                           g_host.active->book->get_fxl_page_size(fxlPW, fxlPH) &&
                           fxlPW > 0.0f && fxlPH > 0.0f;
-    // F6 EPUB 流式双栏：版心按半宽排版（两侧各 10px 边距、两槽间 10px 间隙），
-    // on_paint 再把同一文档的两个纵切片并排绘制（见 paint_flow_spread）。
-    // D3 宽度独立于窗口：流式书版心宽由 document_width 决定，不取客户端 w；
-    // 窗口 resize 只改视口（居中/裁切/滚动范围），不触发文档重排。
-    // D3-b 窄窗例外：可用宽 < 版心时版心收缩为可用宽，避免正文右缘被窗口
-    // 裁切（宽窗口版心保持 document_width 恒定，不受窗口大小影响）。
+    // 流式双栏：版心按半宽排版，两栏总宽（colW*2+10）由 paint_flow_spread 居中。
+    // 宽独立于窗口：版心宽只由 document_width 决定，窗口 resize 只更新视口几何
+    //（居中/裁剪/滚动范围），不重排；窄窗时版心保持原宽被窗口裁掉。
     // 页族书单页口径（漫画 CBZ/CBR、DjVu、PDF，非双页 spread）：版心 = 可用全宽，
     // 图像页满幅显示。600 流式版心会把扫描页压到不足半幅（DjVu/漫画观感小而
     // 模糊的直接原因之一）；双页 spread 由 paint_comic_spread 直绘不经 HTML 排版。
@@ -1038,8 +1034,20 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
         };
         // draw(hdc, x, y, clip)：hdc 槽未用；x=版心偏移，y=-scroll_y + 单页居中偏移。
         // offset_y_doc 仅 Single + Paged 页族书非零，其余模式恒 0（行为不变）。
+        // 版心硬裁剪：超出版心（含宽表/长行/固定宽元素）不向两侧渗漏；窄窗下
+        // 版心保持 document_width 被右缘裁掉而不改排版宽。
+        const float colW = g_host.active->container
+            ? static_cast<float>(std::max(1, g_host.active->container->layout_width()))
+            : static_cast<float>(w) / g_host.active->zoom;
+        litehtml::position colClip{
+            g_host.active->offset_x_doc, 0.0f, colW,
+            static_cast<float>(h) / g_host.active->zoom
+        };
+        litehtml::border_radiuses noRadii;
+        g_host.active->target->push_clip(colClip, noRadii);
         g_host.active->doc->draw(0, g_host.active->offset_x_doc,
                          -g_host.active->scroll_y + g_host.active->offset_y_doc, &clip);
+        g_host.active->target->pop_clip();
         // P1b 连续流式（ChapterStream）：视口可跨多章（短章簇）→ 按 visible_range
         // 交集逐章绘制，clip 只覆盖各章可见带（锚点章已在上方绘制）。
         // 旧「邻页补绘」分支（paint_cont_prev_page/next_page）已删除：它只在
@@ -2328,7 +2336,17 @@ wxWindow* create_host(wxWindow* parent) {
                 return;
             const char* key = kStatusMenuKeys[idx];
             g_cfg.statusbar_items[key] = g_cfg.status_item_visible(key) ? 0 : 1;
-            g_cfg.save_global();   // settings.toml .tmp+rename 原子写（AppSettings.cpp:43）
+            const std::string skey(key);
+            if (skey == "frame_rate" || skey == "render_speed") {
+                // 性能字段总开关跟随状态栏字段显隐（View 菜单项已移除）。
+                const bool want = g_cfg.status_item_visible("frame_rate") ||
+                                  g_cfg.status_item_visible("render_speed");
+                g_cfg.displayFrameRate = want;
+                g_cfg.save_global();   // settings.toml .tmp+rename 原子写
+                if (want != g_host.frameRateEnabled) set_frame_rate_monitoring(want);
+            } else {
+                g_cfg.save_global();   // settings.toml .tmp+rename 原子写（AppSettings.cpp:43）
+            }
             apply_status_visibility();
             update_status_context();
         };
@@ -2688,22 +2706,30 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idInfo  = wxID_HIGHEST + 15;
         static constexpr int idFindFull = wxID_HIGHEST + 16;
         static constexpr int idAuto  = wxID_HIGHEST + 17;
+        static constexpr int idSmooth = wxID_HIGHEST + 18;
 
         wxMenuItem* miCopy = menu->Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
         menu->AppendSeparator();
-        menu->Append(idFind,     tr_label("menu.find"));
-        menu->Append(idFindFull, tr_label("menu.find_full"));
+        const bool inBook = g_host.active->book && !g_host.active->homeActive;
+        wxMenuItem* miFind = menu->Append(idFind, tr_label("menu.find"));
+        wxMenuItem* miFindFull = menu->Append(idFindFull, tr_label("menu.find_full"));
+        miFind->Enable(inBook);
+        miFindFull->Enable(inBook);
         menu->AppendSeparator();
         wxMenuItem* miToc = menu->AppendCheckItem(idToc, tr_label("menu.view.toc"));
         miToc->Check(g_cfg.displayTOC);
+        wxMenuItem* miSmooth = menu->AppendCheckItem(idSmooth, tr_label("menu.reading.smooth_scroll"));
+        miSmooth->Check(g_cfg.enableScrollAnimation);
         wxMenuItem* miAuto = menu->AppendCheckItem(idAuto, tr_label("menu.autoscroll"));
         miAuto->Check(g_cfg.autoscroll_px > 0);
+        miAuto->Enable(inBook);
         menu->AppendSeparator();
         menu->Append(idOpen,  tr_label("menu.file.open"));
         menu->Append(idHome,  tr_label("palette.shell.home"));
         menu->AppendSeparator();
-        menu->Append(idInfo,  tr_label("menu.tools.bookinfo"));
+        wxMenuItem* miInfo = menu->Append(idInfo, tr_label("menu.tools.bookinfo"));
+        miInfo->Enable(inBook);
 
         menu->Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
             switch (ev.GetId()) {
@@ -2712,6 +2738,7 @@ wxWindow* create_host(wxWindow* parent) {
             case idHome:     show_homepage();       return;
             case idToc:      cmds::execute(cmds::Cmd::ToggleToc);
                              refresh_toc_visibility(); return;
+            case idSmooth:   cmds::execute(cmds::Cmd::ToggleScrollAnimation); return;
             case idAuto:     cmds::execute(cmds::Cmd::AutoscrollToggle);
                              reading_features_sync(); return;
             case idFind:     open_find_bar();       return;
@@ -2804,6 +2831,8 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idCopyLink    = wxID_HIGHEST + 4;
         menu->Append(idExpandAll,   tr_label("menu.toc.expand_all"));
         menu->Append(idCollapseAll, tr_label("menu.toc.collapse_all"));
+        menu->Enable(idExpandAll, !m.nodes.empty());
+        menu->Enable(idCollapseAll, !m.nodes.empty());
         menu->AppendSeparator();
         menu->Append(idCopyTitle, tr_label("menu.toc.copy_title"));
         menu->Append(idCopyLink,  tr_label("menu.toc.copy_link"));
@@ -2856,6 +2885,8 @@ wxWindow* create_host(wxWindow* parent) {
         menu->Append(idClose, tr_label("tab.close"));
         menu->Append(idOthers, tr_label("tab.close_others"));
         menu->Append(idRight, tr_label("tab.close_right"));
+        menu->Enable(idOthers, n > 1);
+        menu->Enable(idRight, idx < n - 1);
         menu->AppendSeparator();
         menu->Append(idCopy, tr_label("tab.copy_path"));
         menu->Bind(wxEVT_MENU, [idx, n](wxCommandEvent& ev) {
@@ -3047,16 +3078,17 @@ wxWindow* create_host(wxWindow* parent) {
         // L1-b：窗口尺寸重排后旧选区几何失效，先清空再排版，避免错位残留。
         run_timer_guarded("relayoutTimer", [] {
             clear_selection();
-            // D3-b：窗口尺寸变化后按需分流重排——
-            //   流式单栏：版心 = min(document_width, 可用宽)。宽窗（可用宽≥版心）
-            //     排版宽恒为 document_width，只更新视口几何，不重排；窄窗（可用宽
-            //     <版心）版心收缩为可用宽防右缘裁切，进出窄窗各重排一次。
-            //   首页（无书）：版宽=画布宽，必须重排恢复响应式（否则拉宽窗口后
-            //     内容贴左、右侧空白）。
-            //   FXL：适配窗口走既有重排；漫画/PDF 图像序列保持仅几何更新。
+            // 文档宽度只依赖 document_width（不再随窗口缩放版心）：
+            //   流式/连续文本书：版心恒为设定值（双栏为半槽），窗口尺寸只改视口
+            //     几何（居偏移/裁剪/导航），不触发重排；
+            //   分页全幅页族：版宽=画布宽，仍随窗口重排；
+            //   首页（无书）/ FXL：保持既有响应式/适配重排。
             const int cw = std::max(1, g_host.canvas->GetClientSize().GetWidth());
-            const int expW = std::min(std::max(200, g_cfg.document_width),
-                                      std::max(200, cw));
+            const bool pagedFull = g_host.active->book && g_host.active->book->is_paged() &&
+                                   !g_host.active->book->is_fxl() &&
+                                   !reading_comic_spread_active();
+            const int expW = pagedFull ? std::max(200, cw)
+                                       : reading_text_layout_w(cw);
             const int curW = g_host.active->container ? g_host.active->container->layout_width() : -1;
             const bool needReflow = !g_host.active->book || g_host.active->book->is_fxl() ||
                                     (!reading_comic_spread_active() && curW != expW);
@@ -3106,7 +3138,13 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
         run_timer_guarded("frameRateTimer", [] { frame_rate_on_timer(); });
     }, g_host.frameRateTimer->GetId());
-    if (g_cfg.displayFrameRate) set_frame_rate_monitoring(true);
+    // 状态栏字段显隐为准驱动性能采样（View 菜单「帧率与渲染速度」项已移除）。
+    {
+        const bool perfVisible = g_cfg.status_item_visible("frame_rate") ||
+                                 g_cfg.status_item_visible("render_speed");
+        g_cfg.displayFrameRate = perfVisible;
+        if (perfVisible) set_frame_rate_monitoring(true);
+    }
 
     if (g_cfg.displayTOC) {
         g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
@@ -3114,7 +3152,10 @@ wxWindow* create_host(wxWindow* parent) {
         g_host.toc->Hide();
         g_host.splitter->Initialize(g_host.canvasWrap);
     }
-    render_current_chapter();
+    // 仅在已显示且画布尺寸有效时首排；否则留给 OnInit 在 Show 前/后统一首排，
+    // 避免冷启动先按未布局小画布画出窄版首页再闪换（见 WxMainPortable OnInit）。
+    if (parent && parent->IsShown())
+        render_current_chapter();
     register_portable_contract();   // B2：中性宿主契约命令面接线
 
     // 阶段D：注册主题换肤观察者——主题变更经 commit_theme_change → notify 自动分发，
@@ -3161,6 +3202,12 @@ void frame_rate_on_timer() {
     }
     const int64_t dt = now - g_host.frameRateLastUs;
     if (dt < 200000) return;
+    // 帧计数被重置（seg_reset 等）时重新取基准，避免 uint64 下溢算出天文 FPS。
+    if (frames < g_host.frameRateLastPaint) {
+        g_host.frameRateLastPaint = frames;
+        g_host.frameRateLastUs = now;
+        return;
+    }
     const uint64_t df = frames - g_host.frameRateLastPaint;
     const float fps = static_cast<float>(
         static_cast<double>(df) * 1000000.0 / static_cast<double>(dt));
@@ -3316,8 +3363,9 @@ void update_status_context()
         }
     }
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
-    // 受 [view] display_frame_rate 总开关与状态栏字段显隐双重门控。
-    if (g_cfg.displayFrameRate) {
+    // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
+    if (g_cfg.status_item_visible("frame_rate") ||
+        g_cfg.status_item_visible("render_speed")) {
         auto metricName = [](const char* key, const char* def) {
             return wxString::FromUTF8(std::string(lang::tr_or(key, def)).c_str());
         };

@@ -524,12 +524,9 @@ private:
                  "dlg.prefs.justify", "两端对齐");
 
         AddSection("dlg.prefs.section.page", "页面");
-        const bool fixed = g_cfg.width_mode != 0;
-        AddCycle("widthMode", "dlg.prefs.width_mode", "版心宽度",
-                 Tr(fixed ? "dlg.prefs.width_mode_fixed" : "dlg.prefs.width_mode_follow",
-                    fixed ? "固定宽度" : "跟随窗口"));
-        AddField("document_width", "dlg.prefs.doc_width", "固定宽度（px）",
-                 std::to_string(g_cfg.document_width), fixed);
+        // 版心宽只由该设置决定，不再随窗口宽度变化（width_mode 保留兼容不再展示）。
+        AddField("document_width", "dlg.prefs.doc_width", "版心宽度（px）",
+                 std::to_string(g_cfg.document_width));
 
         AddSection("dlg.prefs.section.font", "字体");
         AddCheck("enableEPUBFonts", g_cfg.enableEPUBFonts,

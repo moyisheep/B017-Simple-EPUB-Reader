@@ -110,6 +110,7 @@ bool execute_impl(Cmd c)
     case Cmd::ToggleScrollAnimation:
         g_cfg.enableScrollAnimation = !g_cfg.enableScrollAnimation;
         if (s_ui.scroll_timer) s_ui.scroll_timer(false);   // 停表（原 timeKillEvent）
+        g_cfg.save_global();
         return true;
 
     // ---------- 面板 ----------

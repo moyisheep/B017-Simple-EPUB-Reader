@@ -451,7 +451,15 @@ void paint_cont_stream(int w, int h) {
                 litehtml::position clip{ 0.0f, static_cast<float>(bandTop),
                                          static_cast<float>(w) / a->zoom,
                                          static_cast<float>(bandBottom - bandTop) };
+                // 版心硬裁剪（与主绘制同口径）：超出版心的宽元素不越入留白/邻章。
+                const float colW = a->container
+                    ? static_cast<float>(std::max(1, a->container->layout_width()))
+                    : std::max(1.0f, static_cast<float>(w) / a->zoom);
+                litehtml::position colClip{ a->offset_x_doc, 0.0f, colW, vh };
+                litehtml::border_radiuses noRadii;
+                a->target->push_clip(colClip, noRadii);
                 d->draw(0, a->offset_x_doc, static_cast<float>(top), &clip);
+                a->target->pop_clip();
             }
         }
         covered = std::max(covered, top + hgt);
@@ -798,17 +806,21 @@ bool reading_flow_continuous_active() {
            !g_host.active->book->is_paged() && !g_host.active->book->is_fxl();
 }
 
-// 两等宽槽几何（RTL 时先读位在右）；与中性 compute_spread 同口径。
+// 两等宽槽几何（RTL 时先读位在右）：版心宽只取 document_width（与窗口解耦），
+// 两栏（colW*2+10）整组在视口水平居中；窄窗贴左、右侧裁剪。
 static void e1_flow_slots(int w, int h, bool rtl,
                           float& slotW, float& slotH,
                           float& x0, float& x1, float& y0) {
-    auto lay = reading::compute_spread(2, static_cast<float>(w), static_cast<float>(h),
-                                       0.0f, false, rtl, false, 0);
-    slotW = lay.slots[0].w;
-    slotH = lay.slots[0].h;
-    x0 = lay.slots[0].x;
-    y0 = lay.slots[0].y;
-    x1 = lay.slots.size() > 1 ? lay.slots[1].x : x0 + slotW + 10.0f;
+    const int docW = std::max(200, g_cfg.document_width);
+    const int colW = std::max(1, (docW - 10) / 2);
+    const float gap = 10.0f;
+    const float totalW = static_cast<float>(colW) * 2.0f + gap;
+    const float left = std::max(0.0f, (static_cast<float>(w) - totalW) * 0.5f);
+    slotW = static_cast<float>(colW);
+    slotH = std::max(1.0f, static_cast<float>(h) - 20.0f);
+    y0 = 10.0f;
+    if (rtl) { x0 = left + slotW + gap; x1 = left; }
+    else { x0 = left; x1 = left + slotW + gap; }
 }
 
 bool paint_flow_spread(int w, int h) {
@@ -820,14 +832,14 @@ bool paint_flow_spread(int w, int h) {
     // 流式双栏固定 zoom=1：版心已按半宽排版（见 render_current_chapter），槽位即视口 DIP。
     g_host.active->zoom = 1.0f;
     g_host.active->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
-    const int colW = std::max(1, static_cast<int>(std::lround(slotW)));
-    const int colH = std::max(1, static_cast<int>(std::lround(slotH)));
     // 先读位槽显示 [scroll_y, scroll_y+slotH]，次位槽显示紧随的下一纵切片；
     // 两次调用复用同一 litehtml 文档与生产 doc->draw 原语，仅平移/裁剪不同。
     for (int i = 0; i < 2; ++i) {
         const float slotX = (i == 0) ? x0 : x1;
         const float sliceY = g_host.active->scroll_y + static_cast<float>(i) * slotH;
-        litehtml::position clip{0.0f, 0.0f, static_cast<float>(colW), static_cast<float>(colH)};
+        // litehtml 的 clip 与 draw 平移同处屏幕坐标（bounds+(x,y) 与 clip 相交剔除）：
+        // 必须给槽位屏幕矩形，否则 x 以 0 起仅覆盖左槽左缘、右槽 x1>colW 整槽被剔。
+        litehtml::position clip{slotX, y0, slotW, slotH};
         // 槽位裁剪下推到画布：doc->draw 的 clip 仅作为 litehtml 元素相交提示，不会
         // 形成 Skia 画布裁剪；未收窄的溢出元素（宽表/pre/裸图）会越入中缝或邻槽。
         // 这里按槽位矩形 push_clip，两栏各自不越界；纵向切片仍由上面的 clip 控制。
@@ -835,7 +847,7 @@ bool paint_flow_spread(int w, int h) {
         const litehtml::border_radiuses noRadius;
         g_host.active->target->push_clip(slotRect, noRadius);
         ensure_doc_target(g_host.active->doc.get());
-        g_host.active->doc->draw(0, slotX, -sliceY, &clip);
+        g_host.active->doc->draw(0, slotX, y0 - sliceY, &clip);
         g_host.active->target->pop_clip();
     }
     return true;

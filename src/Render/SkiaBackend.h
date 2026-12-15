@@ -23,6 +23,7 @@
 
 class SkCanvas;   // 前置声明（成员 canvas() 返回指针；skia 头由实现 TU 引入）
 class SkImage;    // 前置声明（draw_image_repeat 平铺参数；batch27 阶段 B）
+class SkPaint;    // 前置声明（apply_opacity 参数；skia 头由实现 TU 引入）
 
 namespace render {
 
@@ -147,6 +148,8 @@ public:
 private:
     void sync_pixels() const;   // N32 premul → RGBA straight 读回
     SkCanvas* canvas();         // 当前帧画布（impl 内部；未初始化返回 nullptr）
+    float current_opacity() const;
+    void apply_opacity(SkPaint& p) const;
 
     int width_ = 0;
     int height_ = 0;

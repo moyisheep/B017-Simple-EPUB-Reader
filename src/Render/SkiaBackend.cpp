@@ -472,7 +472,9 @@ struct SkiaRenderTarget::Impl
         bool saved = false;                         // 是否已为内容开层
     };
     std::vector<MaskFrame> mask_stack;
-    int opacity_depth = 0;
+    // CSS opacity 乘子栈：逐绘制 paint 的 alpha 相乘，替代全画布 saveLayer
+    // （SkCanvas::saveLayer 在光栅后端每层约百毫秒级，首页 4 层即 ~500ms/帧）。
+    std::vector<float> opacity_stack;
 };
 
 SkiaRenderTarget::SkiaRenderTarget(int width_px, int height_px)
@@ -510,7 +512,7 @@ bool SkiaRenderTarget::begin(int width_px, int height_px) {
     SkCanvas* c = m_impl->surface->getCanvas();
     c->restoreToCount(1);
     m_impl->mask_stack.clear();   // restoreToCount 已弹掉未配对层，栈同步清空
-    m_impl->opacity_depth = 0;
+    m_impl->opacity_stack.clear();
     // 不透明表面下透明清屏等价于黑色，改为白底：未被 clear_background 覆盖的
     // 区域与旧实现（pixels_ 预填 255）观感一致。
     c->clear(SK_ColorWHITE);   // clear_background 随后覆盖整幅
@@ -575,6 +577,7 @@ void SkiaRenderTarget::fill_rect(float x, float y, float w, float h, const liteh
     if (w <= 0.0f || h <= 0.0f) return;
     SkPaint p;
     p.setColor(to_sk(color));
+    apply_opacity(p);
     p.setAntiAlias(false);          // 软件后端对矩形无 AA（对照口径一致）
     if (SkCanvas* c = canvas()) c->drawRect(SkRect::MakeLTRB(x, y, x + w, y + h), p);
     pixels_dirty_ = true;
@@ -670,6 +673,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     {
         SkPaint p;
         p.setColor(to_sk(color));
+        apply_opacity(p);
         p.setAntiAlias(true);
         if (SkCanvas* c = canvas()) {
             if (seg) {
@@ -700,6 +704,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 ? color : rec->decoration_color;
             SkPaint dp;
             dp.setColor(to_sk(deco));
+            apply_opacity(dp);
             dp.setAntiAlias(false);
             const float x0 = static_cast<float>(pos.x);
             const float x1 = x0 + static_cast<float>(pos.width);
@@ -746,6 +751,7 @@ void SkiaRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 : static_cast<float>(pos.y) + edge;
             SkPaint mp;
             mp.setColor(to_sk(mc));
+            apply_opacity(mp);
             mp.setAntiAlias(true);
             if (open || shape == EmpDoubleCircle) {
                 mp.setStyle(SkPaint::kStroke_Style);
@@ -1067,7 +1073,8 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     const double t_blit0 = draw_prof().enabled ? prof_now_ms() : 0.0;
     SkPaint p;
     p.setAntiAlias(false);
-    if (opaque) p.setBlendMode(SkBlendMode::kSrc);
+    if (opaque && current_opacity() >= 0.999f) p.setBlendMode(SkBlendMode::kSrc);
+    apply_opacity(p);
     c->save();
     clip_to_box_radius(c, layer);   // 背景不外溢 border_box（圆角时按半径裁角）
     SkRect dev_rect;
@@ -1136,6 +1143,7 @@ void SkiaRenderTarget::draw_image_repeat(const litehtml::background_layer& layer
     SkPaint p;
     p.setAntiAlias(false);
     p.setShader(std::move(shader));
+    apply_opacity(p);
     c->save();
     c->clipRect(SkRect::MakeLTRB(bx, by, bx + bw, by + bh));   // 背景不外溢 border_box
     c->clipRect(SkRect::MakeLTRB(ux0, uy0, ux1, uy1));          // 绘制域（含单图块限制）
@@ -1178,10 +1186,12 @@ void SkiaRenderTarget::draw_image_rgba(float x, float y, float w, float h,
                  buf->data(), static_cast<std::size_t>(iw) * 4),
         [](const void*, void* ctx) { delete static_cast<std::vector<std::uint8_t>*>(ctx); }, buf);
     if (!img) { delete buf; return; }
+    SkPaint p;
+    apply_opacity(p);
     c->drawImageRect(img.get(), SkRect::MakeXYWH(0.0f, 0.0f, static_cast<float>(iw),
                                                  static_cast<float>(ih)),
                      SkRect::MakeLTRB(x, y, x + w, y + h),
-                     SkSamplingOptions(SkFilterMode::kLinear), nullptr,
+                     SkSamplingOptions(SkFilterMode::kLinear), &p,
                      SkCanvas::kFast_SrcRectConstraint);
     pixels_dirty_ = true;   // P2-1：图像绘制改变表面
 }
@@ -1196,6 +1206,7 @@ void SkiaRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
     if (br <= bx || bb <= by) return;
     SkPaint p;
     p.setColor(to_sk(color));
+    apply_opacity(p);
     p.setAntiAlias(false);
     SkCanvas* c = canvas();
     if (!c) return;
@@ -1262,6 +1273,7 @@ void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
         ring.setFillType(SkPathFillType::kEvenOdd);
         SkPaint fp;
         fp.setColor(to_sk(sides[0].color));
+        apply_opacity(fp);
         fp.setAntiAlias(true);
         c->drawPath(ring, fp);
         pixels_dirty_ = true;
@@ -1283,6 +1295,7 @@ void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
             const float w3 = sides[i].width / 3.0f;
             SkPaint fp;
             fp.setColor(to_sk(col));
+            apply_opacity(fp);
             fp.setAntiAlias(false);
             switch (i) {
             case 0: c->drawRect(SkRect::MakeLTRB(l, t, r, t + w3), fp);
@@ -1298,6 +1311,7 @@ void SkiaRenderTarget::draw_borders(const litehtml::borders& bdrs,
         }
         SkPaint p;
         p.setColor(to_sk(col));
+        apply_opacity(p);
         p.setStyle(SkPaint::kStroke_Style);
         p.setStrokeWidth(sides[i].width);
         p.setAntiAlias(false);
@@ -1335,6 +1349,7 @@ void SkiaRenderTarget::draw_list_marker(const litehtml::list_marker& marker) {
     if (!c) return;
     SkPaint p;
     p.setColor(to_sk(marker.color));
+    apply_opacity(p);
     p.setAntiAlias(true);
     switch (marker.marker_type) {
     case litehtml::list_style_type_disc:
@@ -1374,6 +1389,7 @@ void SkiaRenderTarget::draw_linear_gradient(
     if (!shader) return;
     SkPaint p;
     p.setShader(std::move(shader));
+    apply_opacity(p);
     p.setAntiAlias(true);
     const litehtml::position& box = layer.border_box;
     SkRRect rrect;
@@ -1418,6 +1434,7 @@ void SkiaRenderTarget::draw_radial_gradient(
     if (!shader) return;
     SkPaint p;
     p.setShader(std::move(shader));
+    apply_opacity(p);
     p.setAntiAlias(true);
     const litehtml::position& box = layer.border_box;
     // 圆角背景：渐变同样按 border-radius 裁圆角（旧实现恒为方角，
@@ -1458,6 +1475,7 @@ void SkiaRenderTarget::draw_conic_gradient(
     if (!shader) return;
     SkPaint p;
     p.setShader(std::move(shader));
+    apply_opacity(p);
     p.setAntiAlias(true);
     const litehtml::position& box = layer.border_box;
     // 圆角背景：渐变同样按 border-radius 裁圆角（旧实现恒为方角，
@@ -1496,19 +1514,24 @@ void SkiaRenderTarget::pop_clip() {
 }
 
 void SkiaRenderTarget::push_opacity(float opacity) {
-    SkCanvas* c = canvas();
-    if (!c) return;
-    SkPaint p;
-    p.setAlphaf(std::clamp(opacity, 0.0f, 1.0f));
-    c->saveLayer(nullptr, &p);
-    ++m_impl->opacity_depth;
+    if (!m_impl) return;
+    const float cur = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    m_impl->opacity_stack.push_back(cur * std::clamp(opacity, 0.0f, 1.0f));
 }
 
 void SkiaRenderTarget::pop_opacity() {
-    if (!m_impl || m_impl->opacity_depth <= 0) return;
-    --m_impl->opacity_depth;
-    if (SkCanvas* c = canvas()) c->restore();
-    pixels_dirty_ = true;
+    if (!m_impl || m_impl->opacity_stack.empty()) return;
+    m_impl->opacity_stack.pop_back();
+}
+
+float SkiaRenderTarget::current_opacity() const {
+    if (!m_impl || m_impl->opacity_stack.empty()) return 1.0f;
+    return m_impl->opacity_stack.back();
+}
+
+void SkiaRenderTarget::apply_opacity(SkPaint& p) const {
+    const float o = current_opacity();
+    if (o < 0.999f) p.setAlphaf(p.getAlphaf() * std::clamp(o, 0.0f, 1.0f));
 }
 
 void SkiaRenderTarget::push_mask(const std::vector<MaskLayerPaint>& layers) {
@@ -1615,6 +1638,7 @@ void SkiaRenderTarget::draw_box_shadow(const litehtml::position& box,
     SkPaint p;
     p.setAntiAlias(true);
     p.setColor(to_sk(shadow.color));
+    apply_opacity(p);
     if (blur > 0.01f) p.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, blur * 0.5f));
 
     if (!shadow.inset) {

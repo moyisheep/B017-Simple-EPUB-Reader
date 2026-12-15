@@ -1027,6 +1027,39 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 菜单树转储钩子：验证 wxMenuBar 模型完整性（子菜单条目不被丢失）。
+        if (std::filesystem::exists(dir + "sr_test_menutree.txt")) {
+            std::filesystem::remove(dir + "sr_test_menutree.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_menutree_result.txt", std::ios::trunc);
+            wxMenuBar* mb = g_host.menubar;
+            rf << "bar=" << (mb ? 1 : 0) << "\n";
+            if (mb) {
+                for (size_t i = 0; i < mb->GetMenuCount(); ++i) {
+                    wxMenu* m = mb->GetMenu(i);
+                    rf << "menu" << i << " " << mb->GetMenuLabelText(i).utf8_string()
+                       << " items=" << (m ? static_cast<int>(m->GetMenuItemCount()) : -1) << "\n";
+                    if (!m) continue;
+                    for (wxMenuItemList::compatibility_iterator it = m->GetMenuItems().GetFirst();
+                         it; it = it->GetNext()) {
+                        wxMenuItem* item = it->GetData();
+                        if (!item) continue;
+                        rf << "  [" << item->GetId() << "] " << item->GetItemLabelText().utf8_string();
+                        if (wxMenu* sub = item->GetSubMenu()) {
+                            rf << " SUB(" << static_cast<int>(sub->GetMenuItemCount()) << ")";
+                            for (wxMenuItemList::compatibility_iterator si = sub->GetMenuItems().GetFirst();
+                                 si; si = si->GetNext()) {
+                                wxMenuItem* s = si->GetData();
+                                if (s) rf << " | " << s->GetItemLabelText().utf8_string();
+                            }
+                        }
+                        rf << "\n";
+                    }
+                }
+            }
+            rf << "done=1\n";
+        }
+    }
+    {
         // 状态栏右键菜单回归钩子：合成右键 → 按给定 DIP y 点击菜单行（行几何：
         // 上边距 3、行高 28、分隔 9），随后 Yield 让弹层/菜单真正析构。
         // 输入：rootY childY（-1 = 不点），如「54 -1」= 隐藏状态栏、「17 17」= 不显示页码。

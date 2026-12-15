@@ -156,7 +156,12 @@ static const CmdEntry kCmdEntries[] = {
     { IDM_PORT_COMIC_FIT, cmds::Cmd::ComicFitWidth },
     // D7 排版：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖（阅读 →「排版」二级子菜单）。
     // 5141-5145 为本次新增菜单 ID；既有 5001-5135 / IDM_PORT_* 均未改动。
+    // 5146 仅保留命令兼容（View 菜单项已移除，帧率/渲染速度改由状态栏右键开关）。
     { 5146, cmds::Cmd::ToggleFrameRate },
+    // 阅读菜单滚动组：平滑滚动开关 / 自动滚屏加减速。
+    { 5147, cmds::Cmd::ToggleScrollAnimation },
+    { 5148, cmds::Cmd::AutoscrollFaster },
+    { 5149, cmds::Cmd::AutoscrollSlower },
     { 5141, cmds::Cmd::LayoutParaSpace },
     { 5142, cmds::Cmd::LayoutIndent },
     { 5143, cmds::Cmd::LayoutJustify },
@@ -541,6 +546,13 @@ public:
             frame->Layout();
         });
         frame->Layout();
+        // 显示前先完成首排（画布尺寸已由 sizer 确定时）：避免 Show 瞬间先画一帧
+        // 未布局窄版首页再切到正确全宽（冷启动闪错内容根因之一）。
+        if (ui_portable::g_host.canvas) {
+            const wxSize cs = ui_portable::g_host.canvas->GetClientSize();
+            if (cs.GetWidth() >= 200 && cs.GetHeight() >= 150)
+                ui_portable::layout_host();
+        }
 
         // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
@@ -616,6 +628,7 @@ public:
 
         frame->Show(true);
         sync_wx_appearance();   // 顶层窗口已存在：补一次 DWM/标题栏深色
+        // 若显示前因尺寸未定跳过首排，这里按真实画布尺寸补排（已排则命中排版缓存）。
         ui_portable::layout_host();
 
         // ---- 命令行带书启动（相对/绝对路径均可，交 BookFactory 处理）。
@@ -694,11 +707,10 @@ private:
     }
 
     // 菜单栏构建（初始装配与语言切换重建共用同一函数；文案全部 lang::tr()）。
-    // 静墨 IA（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 帮助。按「对象 → 动作 →
-    // 帮助」归位：书籍信息属文档 → 文件；主题/标签属显示 → 视图；命令面板属工具；
-    // 快捷键帮助与关于 → 帮助。既有 ID 全部保留（加速器与勾选同步零改动）。
+    // IA（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 帮助，按「对象 → 动作 → 帮助」归位。
     wxMenuBar* build_menu_bar()
     {
+        // 文件：文档入口（打开 / 最近 / 主页）→ 书籍信息 → 退出。
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, tr_wx("menu.file.open"));
         m_recentMenu = new wxMenu();
@@ -709,15 +721,26 @@ private:
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
-        // 阅读：排版微调二级（13）─ 排版选项二级（5）─ 页面布局二级（4 单选 +
-        // 竖排/FXL/连续 + 分页/漫画）─ 自动滚屏（开关 + 暂停）。主菜单只留 4 个
-        // 分组入口，低频参数收进二级，降低主菜单高度。
+        // 阅读：排版（调整 / 选项）→ 页面布局 → 滚动（平滑滚动 / 自动滚屏组）。
         auto* menuReading = new wxMenu();
+        // 排版调整：显式白名单 12 项 + 重排（按字号 / 行距 / 宽度 / 缩放分组）。
         auto* menuAdjust = new wxMenu();
-        for (const auto& e : kCmdEntries) {
-            if (e.cmd >= cmds::Cmd::FontBigger && e.cmd <= cmds::Cmd::Reload)
-                menuAdjust->Append(e.id, view_label(e.cmd));
+        static const CmdEntry kAdjustEntries[] = {
+            { 5001, cmds::Cmd::FontBigger },       { 5002, cmds::Cmd::FontSmaller },
+            { 5003, cmds::Cmd::FontReset },
+            { 5004, cmds::Cmd::LineHeightUp },     { 5005, cmds::Cmd::LineHeightDown },
+            { 5006, cmds::Cmd::LineHeightReset },
+            { 5007, cmds::Cmd::WidthBigger },      { 5008, cmds::Cmd::WidthSmaller },
+            { 5009, cmds::Cmd::WidthReset },
+            { 5010, cmds::Cmd::ZoomBigger },       { 5011, cmds::Cmd::ZoomSmaller },
+            { 5012, cmds::Cmd::ZoomReset },
+        };
+        for (size_t i = 0; i < sizeof(kAdjustEntries) / sizeof(kAdjustEntries[0]); ++i) {
+            if (i > 0 && i % 3 == 0) menuAdjust->AppendSeparator();
+            menuAdjust->Append(kAdjustEntries[i].id, view_label(kAdjustEntries[i].cmd));
         }
+        menuAdjust->AppendSeparator();
+        menuAdjust->Append(5013, view_label(cmds::Cmd::Reload));
         menuReading->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
         auto* menuTypeset = new wxMenu();
@@ -727,9 +750,7 @@ private:
         menuTypeset->AppendCheckItem(5144, tr_wx("layout.override_size"));
         menuTypeset->AppendCheckItem(5145, tr_wx("layout.override_font"));
         menuReading->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
-        // E1 阅读体验 + 分页设计 A4：页布局单选组（互斥）+ 竖排 / FXL 双页联动独立勾选
-        //（状态存 settings.toml [reading_view]，宿主渲染）。旧 5125「双页模式」ID 兼容期不复用。
-        // 四单选必须连续置于同菜单，保持 wxWidgets 单选组语义。
+        // 页面布局：四单选（互斥）→ 竖排 / FXL 双页 / 连续 → 分页 / 漫画。
         auto* menuLayout = new wxMenu();
         menuLayout->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
         menuLayout->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
@@ -738,27 +759,27 @@ private:
         menuLayout->AppendSeparator();
         menuLayout->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
         menuLayout->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
-        // 分页设计 B：连续显示 = 正交布尔轴（勾选=滚动渲染；不勾=一页一屏严格分离）。
         menuLayout->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
         menuLayout->AppendSeparator();
         menuLayout->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
         menuLayout->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
         menuLayout->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
         menuReading->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
-        // F8 自动滚屏：开关（g_cfg.autoscroll_px>0）+ 独立暂停（保留速度值，
-        // 暂停只置宿主控制器 manualPaused，不把 autoscroll_px 清零）。
+        // 滚动：平滑滚动开关 + 自动滚屏（开关 / 暂停 / 加•减速）。
+        menuReading->AppendSeparator();
+        menuReading->AppendCheckItem(5147, tr_wx("menu.reading.smooth_scroll"));
         menuReading->AppendSeparator();
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
+        menuReading->Append(5148, tr_wx("menu.autoscroll_faster"));
+        menuReading->Append(5149, tr_wx("menu.autoscroll_slower"));
 
-        // 视图：显示开关（4）─ 主题二级（5）─ 标签页二级（4）。
+        // 视图：面板显隐 → 主题 → 标签页（帧率/渲染速度已迁状态栏右键菜单）。
         auto* menuView = new wxMenu();
         menuView->AppendCheckItem(5121, tr_wx("menu.view.toc"));
         menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
-        menuView->AppendCheckItem(5146, tr_wx("menu.view.frame_rate"));
-        // B5：主题预设由设置迁入视图（显示属性归显示菜单）。
         menuView->AppendSeparator();
         auto* menuTheme = new wxMenu();
         menuTheme->Append(5101, tr_wx("theme.light"));
@@ -767,30 +788,27 @@ private:
         menuTheme->Append(5104, tr_wx("theme.green"));
         menuTheme->Append(5105, tr_wx("theme.contrast"));
         menuView->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
-        // 标签页操作由顶级「标签」收进视图二级（顶级菜单只放稳定分类）。
         menuView->AppendSeparator();
         auto* menuTabs = new wxMenu();
         menuTabs->Append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
         menuTabs->Append(IDM_PORT_TAB_PREV, tr_wx("menu.tab.prev"));
         menuTabs->Append(IDM_PORT_TAB_CLOSE, tr_wx("menu.tab.close"));
-        // S-2：多标签页总开关（勾选项，默认关闭 = 单阅读视图）。
         menuTabs->AppendSeparator();
         menuTabs->AppendCheckItem(IDM_PORT_TABS_TOGGLE, tr_wx("menu.tab.enable"));
         menuView->AppendSubMenu(menuTabs, tr_wx("menu.top.tabs"));
 
-        // 工具：查找组（含命令面板）/ 画面组 / 统计。
+        // 工具：检索（查找 / 全书 / 命令面板）→ 画面（图片窗 / 截图）→ 统计。
         auto* menuTools = new wxMenu();
         menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
         menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
-        menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
-        menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
         menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
         menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
+        menuTools->AppendSeparator();
+        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
 
-        // 设置：偏好 / 字体 / 语言 / 高级（主题已迁入视图，关于已迁入帮助）。
+        // 设置：偏好 / 字体 / 语言 → 高级。
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
         menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
@@ -802,7 +820,7 @@ private:
         menuSettings->AppendSeparator();
         menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
 
-        // 帮助：快捷键帮助（原仅偏好设置可达）/ 关于。
+        // 帮助：快捷键帮助 → 关于。
         auto* menuHelp = new wxMenu();
         menuHelp->Append(IDM_PORT_KEYHELP, tr_wx("menu.help.shortcuts"));
         menuHelp->AppendSeparator();
@@ -863,13 +881,16 @@ private:
         check(5122, g_cfg.displayStatusBar);
         check(5123, g_cfg.displayMenuBar);
         check(5124, g_cfg.displayScrollBar);
-        check(5146, g_cfg.displayFrameRate);
         check(IDM_PORT_PAGEMODE, g_cfg.page_mode == 1);
         // 旧「分页模式」勾选与 5135 同轴：竖排书禁用（同上）。
         enable(IDM_PORT_PAGEMODE, !ui_portable::reading_vertical_active());
-        // F8 自动滚屏 / 漫画 RTL·适宽（g_cfg 持久态）。
+        // 平滑滚动 + 自动滚屏组（滚屏未开启时暂停 / 加减速置灰）。
+        check(5147, g_cfg.enableScrollAnimation);
         check(IDM_PORT_AUTOSCROLL, g_cfg.autoscroll_px > 0);
         check(IDM_PORT_AUTOSCROLL_PAUSE, ui_portable::g_host.active->autoScroll.manual_paused());
+        enable(IDM_PORT_AUTOSCROLL_PAUSE, g_cfg.autoscroll_px > 0);
+        enable(5148, g_cfg.autoscroll_px > 0);
+        enable(5149, g_cfg.autoscroll_px > 0);
         check(IDM_PORT_COMIC_RTL, g_cfg.comic_rtl);
         check(IDM_PORT_COMIC_FIT, g_cfg.comic_fit_width);
         // D7 排版二级子菜单：段距 / 缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
@@ -1036,7 +1057,9 @@ private:
                         ui_portable::apply_status_visibility();
                     }
                     else if (ent.cmd == cmds::Cmd::AutoscrollToggle ||
-                             ent.cmd == cmds::Cmd::AutoscrollPause)
+                             ent.cmd == cmds::Cmd::AutoscrollPause ||
+                             ent.cmd == cmds::Cmd::AutoscrollFaster ||
+                             ent.cmd == cmds::Cmd::AutoscrollSlower)
                         ui_portable::reading_features_sync();
                     else if (ent.cmd == cmds::Cmd::ComicRtl ||
                              ent.cmd == cmds::Cmd::ComicFitWidth)
@@ -1092,7 +1115,9 @@ private:
                 else if (ent.cmd == cmds::Cmd::ToggleStatusBar)
                     ui_portable::apply_status_visibility();
                 else if (ent.cmd == cmds::Cmd::AutoscrollToggle ||
-                         ent.cmd == cmds::Cmd::AutoscrollPause)
+                         ent.cmd == cmds::Cmd::AutoscrollPause ||
+                         ent.cmd == cmds::Cmd::AutoscrollFaster ||
+                         ent.cmd == cmds::Cmd::AutoscrollSlower)
                     ui_portable::reading_features_sync();
                 else if (ent.cmd == cmds::Cmd::ComicRtl ||
                          ent.cmd == cmds::Cmd::ComicFitWidth)

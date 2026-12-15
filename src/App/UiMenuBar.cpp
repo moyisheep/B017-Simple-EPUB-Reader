@@ -103,47 +103,21 @@ public:
         if (m_ownsMenu) delete m_menu;
     }
 
+    wxMenu* menu() const { return m_menu; }
+
     // 展开：place_right=true 为子菜单（锚点右侧展开，越界翻到左侧）。
     void ShowAt(const wxRect& anchorScreen, bool placeRight)
     {
         Build();
-        const wxRect work = work_area(anchorScreen.GetTopLeft());
-        const int margin = dip(4);
-        int w = m_width;
-        const int maxW = std::min(dip(420), work.width - margin * 2);
-        w = std::min(w, std::max(dip(120), maxW));
-        m_clientW = w;
-        int h = std::min(m_contentH, work.height - margin * 2);
-        h = std::max(h, dip(28));
-        int x = 0, y = 0;
-        if (placeRight) {
-            x = anchorScreen.GetRight() - dip(2);
-            if (x + w > work.GetRight() - margin) {
-                x = anchorScreen.GetLeft() - w + dip(2);
-                if (x < work.GetLeft() + margin)
-                    x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
-            }
-            y = anchorScreen.GetTop();
-            if (y + h > work.GetBottom() - margin)
-                y = std::max(work.GetTop() + margin, work.GetBottom() - margin - h);
-        } else {
-            x = anchorScreen.GetLeft();
-            if (x + w > work.GetRight() - margin)
-                x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
-            y = anchorScreen.GetBottom();
-            if (y + h > work.GetBottom() - margin)
-                y = std::max(work.GetTop() + margin, anchorScreen.GetTop() - h);
-        }
-        m_maxScroll = std::max(0, m_contentH - h);
-        m_scroll = 0;
-        SetPosition(wxPoint(x, y));
-        SetSize(wxSize(w, h));
+        const wxRect g = Place(anchorScreen, placeRight);
+        SetPosition(g.GetTopLeft());
+        SetSize(g.GetSize());
         // 换菜单时焦点可能还停在上一个（即将销毁的）弹层上，别把它记成返回目标。
         if (wxWindow* f = wxWindow::FindFocus())
             if (!wxDynamicCast(f, UiMenuPopup))
                 m_prevFocus = f;
         Show();
-        ShowFirstFrame(w, h);
+        BlitFrame();
         SetFocus();
         if (m_root) {
             menu_filter_acquire();
@@ -151,20 +125,36 @@ public:
             if (m_frame)
                 m_frame->Bind(wxEVT_ACTIVATE, &UiMenuPopup::OnFrameActivate, this);
         }
-        Refresh(false);
     }
 
-    // Show 之后同步补一帧：从显示到首次 WM_PAINT 之间，合成器可能已呈现一次
-    // 未绘制的窗口表面（"有时候闪烁"）。这里离屏渲染并 Blit 到窗口 DC，把第一帧
-    // 填进同一次消息处理内，随后的 WM_PAINT 内容一致，不再有可见跳变。
-    void ShowFirstFrame(int w, int h)
+    // 换绑菜单并原地重排重画：复用同一弹窗（不 Hide/Destroy/重建），
+    // 消除顶级菜单悬停切换与子菜单切换时窗口销毁重建造成的闪烁/焦点抖动。
+    void SwitchAt(wxMenu* menu, const wxRect& anchorScreen, bool placeRight)
+    {
+        if (!menu) { CloseChain(); return; }
+        CloseChild();
+        m_hoverTimer.Stop();
+        m_menu = menu;
+        m_hover = -1;
+        Build();
+        const wxRect g = Place(anchorScreen, placeRight);
+        SetPosition(g.GetTopLeft());
+        SetSize(g.GetSize());
+        BlitFrame();
+    }
+
+    // 同步补一帧：Show/换绑后从窗口更新到首次 WM_PAINT 之间，合成器可能已
+    // 呈现一次未绘制的窗口表面（"有时候闪烁"）。离屏渲染并 Blit 到窗口 DC，
+    // 把新内容填进同一次消息处理内，随后 WM_PAINT 绘制一致内容，无可见跳变。
+    void BlitFrame()
     {
 #ifdef __WXMSW__
-        wxBitmap bmp(w, h);
+        if (m_clientW <= 0 || m_clientH <= 0) return;
+        wxBitmap bmp(m_clientW, m_clientH);
         wxMemoryDC mem(bmp);
         Render(mem);
         wxClientDC client(this);
-        client.Blit(0, 0, w, h, &mem, 0, 0);
+        client.Blit(0, 0, m_clientW, m_clientH, &mem, 0, 0);
 #endif
     }
 
@@ -217,6 +207,43 @@ private:
     }
 
     int dip(int v) const { return m_anchor ? m_anchor->FromDIP(v) : v; }
+
+    // 计算屏幕落点与截断后尺寸；结果同时缓存到 m_clientW/m_clientH，
+    // 使 Render() 可在 SetSize 之前绘制目标尺寸（BlitFrame）。
+    wxRect Place(const wxRect& anchorScreen, bool placeRight)
+    {
+        const wxRect work = work_area(anchorScreen.GetTopLeft());
+        const int margin = dip(4);
+        int w = m_width;
+        const int maxW = std::min(dip(420), work.width - margin * 2);
+        w = std::min(w, std::max(dip(120), maxW));
+        m_clientW = w;
+        int h = std::min(m_contentH, work.height - margin * 2);
+        h = std::max(h, dip(28));
+        m_clientH = h;
+        int x = 0, y = 0;
+        if (placeRight) {
+            x = anchorScreen.GetRight() - dip(2);
+            if (x + w > work.GetRight() - margin) {
+                x = anchorScreen.GetLeft() - w + dip(2);
+                if (x < work.GetLeft() + margin)
+                    x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
+            }
+            y = anchorScreen.GetTop();
+            if (y + h > work.GetBottom() - margin)
+                y = std::max(work.GetTop() + margin, work.GetBottom() - margin - h);
+        } else {
+            x = anchorScreen.GetLeft();
+            if (x + w > work.GetRight() - margin)
+                x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
+            y = anchorScreen.GetBottom();
+            if (y + h > work.GetBottom() - margin)
+                y = std::max(work.GetTop() + margin, anchorScreen.GetTop() - h);
+        }
+        m_maxScroll = std::max(0, m_contentH - h);
+        m_scroll = 0;
+        return wxRect(x, y, w, h);
+    }
 
     static wxRect work_area(const wxPoint& pt)
     {
@@ -329,14 +356,18 @@ private:
         if (idx < 0 || idx >= static_cast<int>(m_rows.size())) return;
         const Row& r = m_rows[static_cast<size_t>(idx)];
         if (!r.item || !r.item->GetSubMenu() || !r.item->IsEnabled()) return;
-        CloseChild();
         wxMenu* sub = r.item->GetSubMenu();
-        m_child = new UiMenuPopup(m_anchor, sub, false, false, nullptr);
-        m_child->m_parent = this;
         // 锚在父弹层右缘，子菜单顺着右缘展开（而非压在父菜单上）
         const wxPoint topLeft = ClientToScreen(wxPoint(m_clientW, r.rect.y - m_scroll));
-        m_child->ShowAt(wxRect(topLeft, wxSize(dip(10), r.rect.height)), true);
-        if (m_child) Refresh(false);
+        const wxRect anchor(topLeft, wxSize(dip(10), r.rect.height));
+        if (m_child) {
+            // 已开着子菜单：换内容时原地重画，避免先关后开闪一下。
+            if (m_child->menu() != sub) m_child->SwitchAt(sub, anchor, true);
+            return;
+        }
+        m_child = new UiMenuPopup(m_anchor, sub, false, false, nullptr);
+        m_child->m_parent = this;
+        m_child->ShowAt(anchor, true);
     }
 
     void Activate(int idx)
@@ -427,7 +458,7 @@ private:
         const theme::ThemeTokens& tk = theme::current();
         dc.SetBackground(wxBrush(rgba(tk.window_bg)));
         dc.Clear();
-        const wxSize sz = GetClientSize();
+        const wxSize sz(m_clientW, m_clientH);
         dc.SetPen(wxPen(rgba(tk.border)));
         dc.SetBrush(*wxTRANSPARENT_BRUSH);
         dc.DrawRectangle(0, 0, sz.x, sz.y);
@@ -609,6 +640,7 @@ private:
     std::vector<Row> m_rows;
     int m_width = 160;
     int m_clientW = 160;
+    int m_clientH = 28;
     int m_contentH = 0;
     int m_scroll = 0;
     int m_maxScroll = 0;
@@ -663,8 +695,8 @@ int g_filter_refs = 0;
 
 void menu_filter_acquire()
 {
-    // 引用计数：切换菜单时新弹层先挂、旧弹层后收，两者短暂共存，
-    // 若无计数旧层的 release 会把新层仍需的过滤器摘掉。
+    // 引用计数：弹层链重建/切换时可能短暂存在多层挂接，若无计数旧层的
+    // release 会把新层仍需的过滤器摘掉。
     if (g_filter_refs++ == 0)
         wxEvtHandler::AddFilter(&g_key_filter);
 }
@@ -805,20 +837,31 @@ void UiMenuBar::OpenMenu(int index)
     if (!m_bar || index < 0 || index >= static_cast<int>(m_entries.size())) return;
     UiMenuPopup* old = m_popup;
     m_popup = nullptr;
+    m_open = -1;
     wxMenu* menu = m_bar->GetMenu(static_cast<size_t>(index));
     if (!menu) {
-        m_open = -1;
         if (old) old->CloseChain();
         Refresh(false);
         return;
     }
-    // 先显示新菜单、再收旧菜单：若像以前那样先收旧再建新，两层都不在屏上的
-    // 那一帧就是悬停切换顶栏菜单时看到的闪烁。其它来源的弹层（右键菜单等）
-    // 不参与接力，直接收起。
+    // 其它来源的弹层（右键菜单等）不参与接力，直接收起。
     if (UiMenuPopup::root_popup() && UiMenuPopup::root_popup() != old)
         uimenu::close_all();
+    if (old && UiMenuPopup::root_popup() != old) old = nullptr;
     if (OnBeforeOpen) OnBeforeOpen(menu);
     m_open = index;
+    const wxPoint barOrigin = ClientToScreen(wxPoint(0, 0));
+    const wxRect anchor(barOrigin.x + m_entries[static_cast<size_t>(index)].rect.x,
+                        barOrigin.y, m_entries[static_cast<size_t>(index)].rect.width,
+                        GetSize().y);
+    // 已有顶级弹层则原地换绑菜单（同一窗口、同一帧重画）：不销毁重建、不在
+    // 新旧之间留空窗，消除悬停切换顶级菜单时的闪烁与焦点来回。
+    if (old) {
+        m_popup = old;
+        old->SwitchAt(menu, anchor, false);
+        Refresh(false);
+        return;
+    }
     UiMenuPopup* popup = new UiMenuPopup(this, menu, false, true,
         [this](UiMenuPopup* p) { if (p == m_popup) PopupClosed(); });
     popup->SetMnemonicSink([this](wxChar c) {
@@ -826,12 +869,7 @@ void UiMenuBar::OpenMenu(int index)
         if (i >= 0) OpenMenu(i);
     });
     m_popup = popup;
-    const wxPoint barOrigin = ClientToScreen(wxPoint(0, 0));
-    const wxRect anchor(barOrigin.x + m_entries[static_cast<size_t>(index)].rect.x,
-                        barOrigin.y, m_entries[static_cast<size_t>(index)].rect.width,
-                        GetSize().y);
     popup->ShowAt(anchor, false);
-    if (old) old->CloseChain();
     Refresh(false);
 }
 
