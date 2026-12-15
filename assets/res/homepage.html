@@ -13,9 +13,8 @@ body{background:var(--sr-bg);}
 /* 报头：书脊字标 + 圆角导航；细线收口。 */
 .mast{width:100%;border-collapse:collapse;}
 .mast td{vertical-align:middle;}
-.brand-mark{display:inline-block;width:34px;height:34px;border-radius:9px;
-  background:var(--sr-inset);border:1px solid var(--sr-border);
-  vertical-align:middle;text-align:center;line-height:32px;}
+.brand-mark{display:inline-block;width:36px;height:36px;vertical-align:middle;}
+.brand-ico{display:block;width:36px;height:36px;}
 .mark-book{display:inline-block;vertical-align:middle;width:14px;height:19px;
   border:1.5px solid var(--sr-text);border-left:3px solid var(--sr-accent);
   border-radius:2px;}
@@ -146,7 +145,7 @@ table.mini td:first-child{padding-right:12px;}
 <div class="sr-page home">
   <table class="mast"><tr>
     <td>
-      <span class="brand-mark"><span class="mark-book"></span></span><span class="brand-text"><span class="wordmark">{{title}}</span><span class="tagline">{{subtitle}}</span></span>
+      <span class="brand-mark">{{brand_mark}}</span><span class="brand-text"><span class="wordmark">{{title}}</span><span class="tagline">{{subtitle}}</span></span>
     </td>
     <td class="acts">
       <a href="sr://open">{{act_open}}</a><a href="sr://stats">{{act_stats}}</a><a href="sr://prefs">{{act_prefs}}</a><a href="sr://font">{{act_font}}</a>

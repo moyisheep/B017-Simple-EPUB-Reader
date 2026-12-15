@@ -2,6 +2,7 @@
 // 链接目标分类、矩形相交裁剪、跨节点选区文本拼接。纯标准库，零平台 / wx 依赖，
 // 可在 CTest 中性目标直编直测；宿主 wx 层只负责事件采集与渲染回写。
 #pragma once
+#include "../Book/PageTextTypes.h"   // sel::PageTextWord/PageTextLine（Book 域纯数据）
 
 #include <algorithm>
 #include <cstdint>
@@ -111,17 +112,7 @@ bool is_external_scheme(const std::string& href);
 // 解析 href：拆分路径 / 锚点，分类为书内相对链接 / 仅锚点 / 外部链接。
 LinkTarget parse_link(const std::string& href);
 
-// ---- C 批：页族书（DjVu）划选接入 ----
-// 页面文本行（TXT zone）：矩形为归一化页面坐标（左上原点，[0,1]），无单位。
-struct PageTextWord {
-    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
-    std::string text;
-};
-struct PageTextLine {
-    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
-    std::string text;
-    std::vector<PageTextWord> words;   // 词级区域（可选，DjVu TXTa/TXTz 有 WORD 子区时填充）
-};
+// 页面文本行类型位于 Book 域（PageTextTypes.h），SelectionModel 聚合使用。
 
 // 选区（归一化页面矩形 nx/ny/nw/nh）与行矩形求交提取文本：
 // y 优先命中行，按阅读序（y 升序）排列；行内按 words 的 x 区间取词

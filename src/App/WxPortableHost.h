@@ -46,6 +46,7 @@ void font_size_delta(int delta);
 
 // 状态栏接入（v2：状态栏行为宿主根面板底部一行自建；壳层不再创建原生 wxStatusBar）。
 void attach_status_bar();
+void set_frame_rate_monitoring(bool enabled);
 // 按主开关与字段勾选聚合结果显隐状态栏（全字段关闭时整行隐藏）。
 void apply_status_visibility();
 // 状态栏瞬时消息（加载/报错/导出回执等，UTF-8）。

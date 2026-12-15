@@ -3,6 +3,7 @@
 
 set(RENDER_SOURCES
     src/Render/SkiaBackend.cpp
+    src/Render/SvgCache.cpp
     src/Render/SkiaMetrics.cpp
     src/Render/ReadingLayout.cpp
     src/Render/HeadlessRenderer.cpp

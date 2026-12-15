@@ -31,6 +31,7 @@
 #include "WxPortableHost.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
+#include "../Platform/Platform.h"
 
 namespace settings_win {
 
@@ -170,10 +171,11 @@ class DropMenu : public wxPanel
 {
 public:
     std::function<void(int)> onPick;
+    std::function<void()> onCancel;
 
     DropMenu(wxWindow* parent, std::vector<wxString> labels, int current)
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
-        , labels_(std::move(labels)), cur_(current)
+        , labels_(std::move(labels)), cur_(current), hover_(current)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetCursor(wxCursor(wxCURSOR_ARROW));
@@ -188,11 +190,42 @@ public:
             const int h = Hit(e.GetPosition());
             if (h >= 0 && onPick) onPick(h);
         });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+            const int n = Count();
+            if (n <= 0) { e.Skip(); return; }
+            const int key = e.GetKeyCode();
+            if (key == WXK_UP || key == WXK_DOWN) {
+                const int base = hover_ < 0 ? cur_ : hover_;
+                const int h = ((base + (key == WXK_DOWN ? 1 : -1)) % n + n) % n;
+                SetHover(h);
+            } else if (key == WXK_HOME) {
+                SetHover(0);
+            } else if (key == WXK_END) {
+                SetHover(n - 1);
+            } else if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || key == WXK_SPACE) {
+                Pick(hover_ >= 0 ? hover_ : cur_);
+            } else if (key == WXK_ESCAPE) {
+                if (onCancel) onCancel();
+            } else {
+                e.Skip();
+            }
+        });
     }
 
     int PadY() const { return S(6); }
     int RowH() const { return S(34); }
     int PreferredH() const { return PadY() * 2 + RowH() * static_cast<int>(labels_.size()); }
+    int Count() const { return static_cast<int>(labels_.size()); }
+    int Current() const { return cur_; }
+    int Hover() const { return hover_; }
+    void SetHover(int h)
+    {
+        if (h != hover_) { hover_ = h; Refresh(false); }
+    }
+    void Pick(int h)
+    {
+        if (h >= 0 && h < Count() && onPick) onPick(h);
+    }
 
 private:
     int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
@@ -305,6 +338,9 @@ public:
         CloseDrop();
         page_ = std::clamp(page, 0, kPages - 1);
         scroll_ = 0;
+        keyFocus_ = false;
+        focusIdx_ = -1;
+        focusAct_ = -1;
         Rebuild();
         Refresh(false);
     }
@@ -312,10 +348,18 @@ public:
     void Rebuild()
     {
         CloseDrop();
+        const std::string keepId =
+            (focusIdx_ >= 0 && focusIdx_ < static_cast<int>(items_.size()))
+                ? items_[static_cast<std::size_t>(focusIdx_)].id : std::string();
+        const int keepIdx = focusIdx_;
         items_.clear();
         navRects_.assign(kPages, wxRect());
         BuildPage();
         LayoutItems();
+        if (!keepId.empty()) focusIdx_ = FindItem(keepId);
+        else focusIdx_ = keepIdx;
+        if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
+        SyncFocusOpt();
         Refresh(false);
     }
 
@@ -564,8 +608,8 @@ private:
                  "dlg.prefs.show_scrollbar", "显示滚动条");
 
         AddSection("dlg.prefs.statusbar_items", "状态栏项目");
-        static const char* const kItems[] = { "page", "progress", "current", "time",
-            "font_size", "line_height", "doc_width", "zoom", "encoding" };
+        static const char* const kItems[] = { "page", "progress", "frame_rate", "current",
+            "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding" };
         for (const char* k : kItems) {
             const std::string id = std::string("status_item_") + k;
             const std::string label = std::string(lang::tr(("status.item." + std::string(k)).c_str()));
@@ -623,8 +667,7 @@ private:
     }
 
     // ---------------- 布局 ----------------
-    int HS() const { return std::max(1, static_cast<int>(GetDPI().y / 96.0)); }
-    int S(int v) const { return static_cast<int>(v * HS()); }
+    int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
 
     int HeaderH() const { return S(84); }
     int SidebarW() const { return S(208); }
@@ -830,14 +873,29 @@ private:
         cv.Rect(wxRect(0, 0, w, sz.y), Col(t.window_bg));
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
-        // 书脊字标：与首页报头同构（圆角底 + 细边 + 左侧 accent 书脊）。
-        const wxRect mark(S(24), S(24), S(30), S(30));
-        cv.Round(mark, S(8), Col(t.status_bg));
-        cv.RoundStroke(mark, S(8), Col(t.border), 1.0);
-        const wxRect page(mark.x + S(10), mark.y + S(7), S(11), S(16));
-        cv.Round(page, S(1.5), Col(t.window_bg));
-        cv.RoundStroke(page, S(1.5), Col(t.text_primary), 1.2);
-        cv.Round(wxRect(page.x, page.y, S(3), S(16)), S(1.5), Col(t.accent));
+        // 品牌图标：使用部署目录的 app.png（由 app.ico 导出），缺失时回落自绘书脊。
+        const int markPx = S(36);
+        const wxRect mark(S(24), S(24), markPx, markPx);
+        static wxBitmap brandBmp;
+        static int brandPx = -1;
+        if (brandPx != markPx || !brandBmp.IsOk()) {
+            const wxString png = wxString::FromUTF8(plat::exe_dir()) + wxT("/res/app.png");
+            wxImage img;
+            if (wxFileExists(png) && img.LoadFile(png, wxBITMAP_TYPE_PNG)) {
+                brandBmp = wxBitmap(img.Scale(markPx, markPx, wxIMAGE_QUALITY_HIGH));
+                brandPx = markPx;
+            }
+        }
+        if (brandBmp.IsOk()) {
+            cv.dc().DrawBitmap(brandBmp, mark.x, mark.y, true);
+        } else {
+            cv.Round(mark, S(8), Col(t.status_bg));
+            cv.RoundStroke(mark, S(8), Col(t.border), 1.0);
+            const wxRect page(mark.x + S(10), mark.y + S(7), S(11), S(16));
+            cv.Round(page, S(1.5), Col(t.window_bg));
+            cv.RoundStroke(page, S(1.5), Col(t.text_primary), 1.2);
+            cv.Round(wxRect(page.x, page.y, S(3), S(16)), S(1.5), Col(t.accent));
+        }
         cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(64), S(24),
                 uikit::Font(14.5, true), Col(t.text_primary));
         const std::string app = g_cfg.appName.empty() ? "Simple Reader" : g_cfg.appName;
@@ -1078,6 +1136,45 @@ private:
             break;
         }
         }
+        if (keyFocus_ && idx == focusIdx_) DrawFocusRing(cv, it, r, t);
+    }
+
+    void DrawFocusRing(uikit::Canvas& cv, const Item& it, const wxRect& r,
+                       const theme::ThemeTokens& t)
+    {
+        const wxColour c = Col(t.accent);
+        switch (it.kind) {
+        case Item::Kind::Check: {
+            wxRect fr = r; fr.Deflate(S(6), S(4));
+            cv.RoundStroke(fr, S(8), c, 1.6);
+            break;
+        }
+        case Item::Kind::Field:
+        case Item::Kind::Cycle: {
+            wxRect ctrl = it.ctrl; ctrl.y -= scroll_; ctrl.Deflate(S(2), S(2));
+            cv.RoundStroke(ctrl, S(10), c, 1.6);
+            break;
+        }
+        case Item::Kind::Radio: {
+            if (it.optRects.empty()) break;
+            const int k = std::clamp(it.selected, 0, static_cast<int>(it.optRects.size()) - 1);
+            wxRect o = it.optRects[static_cast<std::size_t>(k)];
+            o.y -= scroll_; o.Deflate(S(4), S(2));
+            cv.RoundStroke(o, S(6), c, 1.6);
+            break;
+        }
+        case Item::Kind::Kv:
+        case Item::Kind::Actions: {
+            if (it.actRects.empty()) break;
+            const int k = std::clamp(focusAct_, 0, static_cast<int>(it.actRects.size()) - 1);
+            wxRect a = it.actRects[static_cast<std::size_t>(k)];
+            a.y -= scroll_; a.Deflate(S(1), S(1));
+            cv.RoundStroke(a, S(7), c, 1.6);
+            break;
+        }
+        default:
+            break;
+        }
     }
 
     // 活动字段的自绘光标：系统 caret 在 1px 承接器 + 高 DPI 下不可见，
@@ -1198,9 +1295,16 @@ private:
             Rebuild();   // 内含 CloseDrop
             SetFocus();
         };
+        drop_->onCancel = [this] {
+            CloseDrop();
+            SetFocus();
+            keyFocus_ = true;
+            Refresh(false);
+        };
         drop_->Show();
         drop_->Raise();
         drop_->Refresh(false);
+        drop_->SetFocus();
     }
 
     // ---------------- 输入 ----------------
@@ -1267,7 +1371,10 @@ private:
         const int idx = RowAt(p, &opt, &act);
         if (idx < 0) { SetFocus(); return; }
         Item& it = items_[static_cast<size_t>(idx)];
-
+        focusIdx_ = idx;
+        keyFocus_ = false;
+        SyncFocusOpt();
+        focusAct_ = -1;
         if (it.kind == Item::Kind::Check && it.enabled) {
             const bool on = !it.on;
             it.on = on;
@@ -1328,14 +1435,61 @@ private:
 
     void OnKey(wxKeyEvent& e)
     {
-        switch (e.GetKeyCode()) {
+        const int key = e.GetKeyCode();
+        if (e.ControlDown() && (key == WXK_TAB || key == WXK_PAGEUP || key == WXK_PAGEDOWN)) {
+            const int delta = (key == WXK_PAGEUP || (key == WXK_TAB && e.ShiftDown())) ? -1 : 1;
+            SwitchPage(delta);
+            return;
+        }
+        switch (key) {
         case WXK_ESCAPE:
             if (drop_) CloseDrop();
             else CloseWindow();
             return;
         case WXK_PAGEUP: scroll_ = std::clamp(scroll_ - ViewH(), 0, MaxScroll()); Refresh(false); return;
         case WXK_PAGEDOWN: scroll_ = std::clamp(scroll_ + ViewH(), 0, MaxScroll()); Refresh(false); return;
-        default: e.Skip();
+        case WXK_TAB:
+            if (!activeId_.empty()) {
+                focusIdx_ = FindItem(activeId_);
+                EndEdit(false);
+                keyFocus_ = true;
+            }
+            MoveFocus(e.ShiftDown() ? -1 : 1);
+            return;
+        case WXK_UP:
+        case WXK_DOWN:
+            if (!activeId_.empty()) { e.Skip(); return; }
+            MoveFocus(key == WXK_DOWN ? 1 : -1);
+            return;
+        case WXK_LEFT:
+        case WXK_RIGHT:
+            if (!activeId_.empty()) { e.Skip(); return; }
+            HandleHorizontal(key == WXK_LEFT ? -1 : 1);
+            return;
+        case WXK_HOME:
+            if (!activeId_.empty()) { e.Skip(); return; }
+            FocusEdge(false);
+            return;
+        case WXK_END:
+            if (!activeId_.empty()) { e.Skip(); return; }
+            FocusEdge(true);
+            return;
+        case WXK_SPACE:
+        case WXK_RETURN:
+        case WXK_NUMPAD_ENTER:
+            if (!activeId_.empty()) { e.Skip(); return; }
+            if (!keyFocus_ || !IsFocusable(focusIdx_)) {
+                keyFocus_ = true;
+                if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
+                SyncFocusOpt();
+                if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
+                Refresh(false);
+            } else {
+                ActivateFocus(focusIdx_);
+            }
+            return;
+        default:
+            e.Skip();
         }
     }
 
@@ -1343,6 +1497,9 @@ private:
     void BeginEdit(int idx, int clickX)
     {
         Item& it = items_[static_cast<size_t>(idx)];
+        focusIdx_ = idx;
+        keyFocus_ = false;
+        focusAct_ = -1;
         activeId_ = it.id;
         activeIdx_ = idx;
         sink_.SetValue(U8(it.value));
@@ -1396,14 +1553,20 @@ private:
     {
         const int key = e.GetKeyCode();
         if (key == WXK_TAB && !e.ControlDown() && !e.AltDown()) {
-            const std::string from = activeId_;
+            focusIdx_ = FindItem(activeId_);
             EndEdit(false);
-            FocusNextField(from, e.ShiftDown());
+            keyFocus_ = true;
+            SyncFocusOpt();
+            MoveFocus(e.ShiftDown() ? -1 : 1);
             return true;
         }
         if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || key == WXK_ESCAPE) {
+            focusIdx_ = FindItem(activeId_);
             EndEdit(false);
             SetFocus();
+            keyFocus_ = true;
+            SyncFocusOpt();
+            Refresh(false);
             return true;
         }
         return false;
@@ -1442,20 +1605,182 @@ private:
         return -1;
     }
 
-    void FocusNextField(const std::string& from, bool back)
+    bool IsFocusable(int idx) const
     {
-        std::vector<int> fields;
-        for (std::size_t i = 0; i < items_.size(); ++i)
-            if (items_[i].kind == Item::Kind::Field && items_[i].enabled)
-                fields.push_back(static_cast<int>(i));
-        if (fields.empty()) return;
-        int pos = -1;
-        for (std::size_t k = 0; k < fields.size(); ++k)
-            if (items_[static_cast<size_t>(fields[k])].id == from) pos = static_cast<int>(k);
-        if (pos < 0) pos = back ? 0 : -1;
-        const int n = static_cast<int>(fields.size());
-        const int next = ((pos + (back ? -1 : 1)) % n + n) % n;
-        BeginEdit(fields[static_cast<size_t>(next)], -1);
+        if (idx < 0 || idx >= static_cast<int>(items_.size())) return false;
+        const Item& it = items_[static_cast<size_t>(idx)];
+        if (!it.enabled) return false;
+        switch (it.kind) {
+        case Item::Kind::Check:
+        case Item::Kind::Radio:
+        case Item::Kind::Cycle:
+        case Item::Kind::Field:
+            return true;
+        case Item::Kind::Kv:
+        case Item::Kind::Actions:
+            return !it.opts.empty();
+        default:
+            return false;
+        }
+    }
+
+    int FirstFocusable() const
+    {
+        for (int i = 0; i < static_cast<int>(items_.size()); ++i)
+            if (IsFocusable(i)) return i;
+        return -1;
+    }
+
+    int LastFocusable() const
+    {
+        for (int i = static_cast<int>(items_.size()) - 1; i >= 0; --i)
+            if (IsFocusable(i)) return i;
+        return -1;
+    }
+
+    int NextFocusable(int from, int dir) const
+    {
+        const int n = static_cast<int>(items_.size());
+        if (n == 0) return -1;
+        int cur = from;
+        if (cur < 0 || cur >= n) cur = dir > 0 ? -1 : n;
+        for (int step = 0; step < n; ++step) {
+            cur = ((cur + dir) % n + n) % n;
+            if (IsFocusable(cur)) return cur;
+        }
+        return -1;
+    }
+
+    void SyncFocusOpt()
+    {
+        if (!IsFocusable(focusIdx_)) { focusAct_ = -1; return; }
+        const Item& it = items_[static_cast<size_t>(focusIdx_)];
+        if ((it.kind == Item::Kind::Kv || it.kind == Item::Kind::Actions) && !it.opts.empty()) {
+            const int n = static_cast<int>(it.opts.size());
+            focusAct_ = std::clamp(focusAct_ < 0 ? 0 : focusAct_, 0, n - 1);
+        } else {
+            focusAct_ = -1;
+        }
+    }
+
+    void MoveFocus(int dir)
+    {
+        if (items_.empty()) return;
+        if (!keyFocus_) {
+            keyFocus_ = true;
+            if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
+            SyncFocusOpt();
+            if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
+            Refresh(false);
+            return;
+        }
+        const int nxt = NextFocusable(focusIdx_, dir);
+        if (nxt < 0) return;
+        focusIdx_ = nxt;
+        SyncFocusOpt();
+        EnsureVisible(focusIdx_);
+        Refresh(false);
+    }
+
+    void FocusEdge(bool end)
+    {
+        const int idx = end ? LastFocusable() : FirstFocusable();
+        if (idx < 0) return;
+        keyFocus_ = true;
+        focusIdx_ = idx;
+        SyncFocusOpt();
+        EnsureVisible(focusIdx_);
+        Refresh(false);
+    }
+
+    void SwitchPage(int delta)
+    {
+        const bool kbd = keyFocus_;
+        SetPage((page_ + delta + kPages) % kPages);
+        if (kbd) {
+            keyFocus_ = true;
+            focusIdx_ = FirstFocusable();
+            SyncFocusOpt();
+            if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
+            Refresh(false);
+        }
+    }
+
+    void SelectRadio(int idx, int sel)
+    {
+        if (idx < 0 || idx >= static_cast<int>(items_.size())) return;
+        const std::string id = items_[static_cast<size_t>(idx)].id;
+        Item& it = items_[static_cast<size_t>(idx)];
+        if (sel < 0 || sel >= static_cast<int>(it.opts.size()) || sel == it.selected) return;
+        it.selected = sel;
+        const std::string oid = it.opts[static_cast<size_t>(sel)].first;
+        ScheduleApply(ui_portable::on_settings_control_change(oid, true));
+        Rebuild();
+        keyFocus_ = true;
+        focusIdx_ = FindItem(id);
+        if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
+        SyncFocusOpt();
+        if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
+        Refresh(false);
+    }
+
+    void HandleHorizontal(int dir)
+    {
+        if (!IsFocusable(focusIdx_)) {
+            keyFocus_ = true;
+            focusIdx_ = FirstFocusable();
+            SyncFocusOpt();
+            return;
+        }
+        Item& it = items_[static_cast<size_t>(focusIdx_)];
+        if ((it.kind == Item::Kind::Kv || it.kind == Item::Kind::Actions) && !it.opts.empty()) {
+            const int n = static_cast<int>(it.opts.size());
+            const int cur = std::clamp(focusAct_ < 0 ? 0 : focusAct_, 0, n - 1);
+            focusAct_ = ((cur + dir) % n + n) % n;
+            Refresh(false);
+            return;
+        }
+        if (it.kind == Item::Kind::Radio && !it.opts.empty()) {
+            const int n = static_cast<int>(it.opts.size());
+            const int next = ((it.selected + dir) % n + n) % n;
+            SelectRadio(focusIdx_, next);
+        }
+    }
+
+    void ActivateFocus(int idx)
+    {
+        if (!IsFocusable(idx)) return;
+        const std::string id = items_[static_cast<size_t>(idx)].id;
+        Item& it = items_[static_cast<size_t>(idx)];
+        if (it.kind == Item::Kind::Check) {
+            const bool on = !it.on;
+            it.on = on;
+            const int eff = ui_portable::on_settings_control_change(id, on);
+            ScheduleApply(eff);
+            Rebuild();
+            keyFocus_ = true;
+            focusIdx_ = FindItem(id);
+            if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
+            SyncFocusOpt();
+            if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
+            Refresh(false);
+            return;
+        }
+        if (it.kind == Item::Kind::Radio) {
+            if (it.opts.empty()) return;
+            SelectRadio(idx, (it.selected + 1) % static_cast<int>(it.opts.size()));
+            return;
+        }
+        if (it.kind == Item::Kind::Cycle) { OpenDrop(idx); return; }
+        if (it.kind == Item::Kind::Field) { BeginEdit(idx, -1); return; }
+        if (it.kind == Item::Kind::Kv || it.kind == Item::Kind::Actions) {
+            if (it.opts.empty()) return;
+            const int k = std::clamp(focusAct_ < 0 ? 0 : focusAct_, 0,
+                                     static_cast<int>(it.opts.size()) - 1);
+            RunAction(it.opts[static_cast<size_t>(k)].first);
+            keyFocus_ = true;
+            Refresh(false);
+        }
     }
 
     void UpdateSinkCaret(bool force = false)
@@ -1577,6 +1902,10 @@ private:
     int hoverNav_ = -1;
     bool doneHover_ = false;
 
+    bool keyFocus_ = false;
+    int focusIdx_ = -1;
+    int focusAct_ = -1;
+
     bool pending_ = false;
     int pendingEffect_ = 0;   // ui_portable::kSetEffect* 位掩码
     bool deferredTheme_ = false;   // 主题提交推迟到设置窗关闭
@@ -1619,7 +1948,9 @@ void open(int page)
     wxWindow* parent = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
     const std::string title = Tr("dlg.prefs.title", "偏好设置");
     g_win = new wxFrame(parent, wxID_ANY, U8(title), wxDefaultPosition,
-                        wxSize(880, 700), wxDEFAULT_FRAME_STYLE);
+                        wxDefaultSize, wxDEFAULT_FRAME_STYLE);
+    uikit::ApplyAppIcon(g_win);
+    g_win->SetSize(g_win->FromDIP(wxSize(880, 700)));
     g_panel = new SettingsPanel(g_win, page);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(g_panel, 1, wxEXPAND);

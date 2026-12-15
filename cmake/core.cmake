@@ -34,10 +34,6 @@ list(APPEND CORE_BOOK_SOURCES
 
 add_library(core STATIC
     ${CORE_BOOK_SOURCES}
-    # 方案 C：连续滚动章节高度索引（std-only 中性模块，单测直编）
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App/ScrollMetrics.cpp
-    # 原生内联 SVG：lunasvg 解析 + 位图 LRU（core 已 PUBLIC 链接 lunasvg）
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/SvgCache.cpp
 )
 
 source_group("book" FILES ${CORE_BOOK_SOURCES})
@@ -55,20 +51,21 @@ target_include_directories(core
 # htmlcore：litehtml HTML 渲染引擎（Book 格式解析器依赖，经此 PUBLIC 传递头文件）
 # platform（batch14）：src/Book/TextUtil.h 经 plat:: 做 UTF/代码页转换与文件路径边界，
 # core 的所有消费方（app_wx/tests）经此传递获得 platform 库与 platform.h 头路径。
+# PUBLIC 仅保留头文件级依赖（EPUBBook.h 公开包含 miniz/tinyxml2/blake3）；
+# FreeType/cmark 仅实现文件使用，保持 PRIVATE 收缩头文件与链接面。
 target_link_libraries(core
     PUBLIC
         htmlcore
         platform
         miniz::miniz
         tinyxml2::tinyxml2
-        lunasvg::lunasvg
+        BLAKE3::blake3
+        ${SR_SQLITE_TARGET}
+    PRIVATE
         # FontDecode（woff/woff2 → sfnt）直接调 FreeType sfnt 表接口。
         Freetype::Freetype
-        BLAKE3::blake3
         libcmark-gfm
         libcmark-gfm-extensions
-        Boost::boost
-        ${SR_SQLITE_TARGET}
 )
 
 # vcxproj 语言标准：Book=stdcpp20，ReadingRecorder=stdcpp17。

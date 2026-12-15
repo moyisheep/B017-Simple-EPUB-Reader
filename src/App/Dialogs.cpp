@@ -2,6 +2,7 @@
 #include "HostInternal.h"
 
 #include "HostImageUtil.h"
+#include "UiKit.h"                 // 统一应用图标
 #include "../Book/StatsMarkdown.h"   // F13：统计 Markdown 导出
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "SettingsWindow.h"        // 偏好设置入口：复用 HTML 设置窗
@@ -200,6 +201,7 @@ void show_image_dialog()
 
     g_host.imageDlg = new wxDialog(parent_frame(), wxID_ANY, tr_label("image.title"),
         wxDefaultPosition, wxSize(640, 480));
+    uikit::ApplyAppIcon(g_host.imageDlg);
     g_host.imageDlg->SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* root = new wxBoxSizer(wxVERTICAL);
 

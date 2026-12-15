@@ -1,7 +1,6 @@
 // CustomTheme.cpp — F7 自定义主题派生实现（见 CustomTheme.h）。
 #include "CustomTheme.h"
 
-#include "../App/AppSettings.h"   // has_colors/build_from_settings 读取设置字段
 
 #include <algorithm>
 #include <cctype>
@@ -72,12 +71,11 @@ bool parse_hex(const std::string& s, ColorRGBA8& out)
     return false;
 }
 
-bool has_colors(const AppSettings& cfg)
+bool has_colors(const std::string& bg, const std::string& fg,
+                const std::string& accent)
 {
     ColorRGBA8 tmp;
-    return parse_hex(cfg.custom_bg, tmp) &&
-           parse_hex(cfg.custom_fg, tmp) &&
-           parse_hex(cfg.custom_accent, tmp);
+    return parse_hex(bg, tmp) && parse_hex(fg, tmp) && parse_hex(accent, tmp);
 }
 
 ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& accent)
@@ -98,12 +96,12 @@ ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& 
     return t;
 }
 
-bool build_from_settings(const AppSettings& cfg, ThemeTokens& out)
+bool build_from_settings(const std::string& bg_hex, const std::string& fg_hex,
+                         const std::string& accent_hex, ThemeTokens& out)
 {
     ColorRGBA8 bg, fg, accent;
-    if (!parse_hex(cfg.custom_bg, bg) ||
-        !parse_hex(cfg.custom_fg, fg) ||
-        !parse_hex(cfg.custom_accent, accent))
+    if (!parse_hex(bg_hex, bg) || !parse_hex(fg_hex, fg) ||
+        !parse_hex(accent_hex, accent))
         return false;
     out = build(bg, fg, accent);
     return true;

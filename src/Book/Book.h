@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <string>
 #include <vector>
-#include "../Core/SelectionModel.h"   // sel::PageTextLine（C 批页族书划选接入，纯 stdlib）
+#include "PageTextTypes.h"   // sel::PageTextLine（页族书划选，纯 stdlib）
 
 // -------------- 新增数据结构 --------------
 struct OCFItem {

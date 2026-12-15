@@ -38,8 +38,8 @@ void refresh_view() {
 // ---- 状态栏 ----
 
 static const char* const kStatusV2Keys[] = {
-    "page", "current", "progress", "time", "font_size", "line_height", "doc_width",
-    "zoom", "encoding" };
+    "page", "current", "progress", "frame_rate", "time", "font_size", "line_height",
+    "doc_width", "zoom", "format", "encoding" };
 
 bool statusbar_any_field_visible()
 {
@@ -330,7 +330,7 @@ int apply_cycle_index(const std::string& id, int index)
         eff |= kSetEffectTheme;
         if (g_cfg.theme_mode == 2) {
             theme::ThemeTokens custom;
-            if (custom_theme::build_from_settings(g_cfg, custom))
+            if (custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, custom))
                 app_theme::apply_custom(custom);
             else
                 set_status_text(std::string(lang::tr_or("theme.custom.missing_colors",

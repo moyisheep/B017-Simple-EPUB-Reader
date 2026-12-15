@@ -12,6 +12,7 @@
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 #include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
+#include "UiKit.h"          // 统一应用图标
 
 #include "../App/AppSettings.h"
 #include "../Book/ReadingRecorder.h"
@@ -155,6 +156,7 @@ static const CmdEntry kCmdEntries[] = {
     { IDM_PORT_COMIC_FIT, cmds::Cmd::ComicFitWidth },
     // D7 排版：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖（阅读 →「排版」二级子菜单）。
     // 5141-5145 为本次新增菜单 ID；既有 5001-5135 / IDM_PORT_* 均未改动。
+    { 5146, cmds::Cmd::ToggleFrameRate },
     { 5141, cmds::Cmd::LayoutParaSpace },
     { 5142, cmds::Cmd::LayoutIndent },
     { 5143, cmds::Cmd::LayoutJustify },
@@ -402,6 +404,8 @@ public:
 
     bool OnInit() override {
         if (!wxApp::OnInit()) return false;   // 基类内完成命令行解析
+        // 平滑滚动节拍 ~125Hz（8ms）需 1ms 系统定时器粒度，否则 WM_TIMER 被限到 ~15.6ms。
+        plat::begin_high_res_timer();
 
         // 注册 PNG 图像处理器：原生目录栏/位图离屏 Blit 后 SaveFile PNG 取证所需。
         wxImage::AddHandler(new wxPNGHandler());
@@ -438,7 +442,7 @@ public:
         // 下次保存即自愈。
         if (g_cfg.theme_mode == 2) {
             theme::ThemeTokens probe;
-            if (!custom_theme::build_from_settings(g_cfg, probe)) {
+            if (!custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, probe)) {
                 g_cfg.theme_mode = 0;
                 g_cfg.theme_id = theme::LIGHT;
             }
@@ -448,7 +452,7 @@ public:
         // 合成、待 recordTimer 兜底才套自定义导致首帧为旧预设。
         if (g_cfg.theme_mode == 2) {
             theme::ThemeTokens customTokens;
-            if (custom_theme::build_from_settings(g_cfg, customTokens))
+            if (custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, customTokens))
                 app_theme::apply_custom(customTokens);
         }
         if (g_cfg.ui_lang == 1) lang::set_preferred(lang::kZhCN);
@@ -467,7 +471,7 @@ public:
             frame->SetSize(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h);
             if (g_cfg.win_maximized) frame->Maximize(true);
         }
-        apply_app_icon(frame);
+        uikit::ApplyAppIcon(frame);
         {
             const auto& tk = theme::current();
             frame->SetBackgroundColour(wxColor(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b));
@@ -578,7 +582,7 @@ public:
                 frame->Layout();
             },
             [](bool) { },                                           // scroll_timer（B4）
-            [](bool) { },                                           // framerate_timer（B4）
+            [](bool on) { ui_portable::set_frame_rate_monitoring(on); }, // framerate_timer
             [] { ui_portable::prelayout_clear_unadopted(); },        // rebuild_global_css（旧 CSS 邻居文档作废）
             [] { },                                                 // font_cache_refresh
             [this] { RefreshMenuChecks(); },                        // sync_menu_state
@@ -662,18 +666,12 @@ public:
         return true;
     }
 
-private:
-    // B7：应用图标 bundle（app.ico 随可执行文件同目录部署；加载失败静默跳过）。
-    void apply_app_icon(wxFrame* frame)
-    {
-        const std::string ico = plat::exe_dir() + "app.ico";
-        wxIcon icon(wxString::FromUTF8(ico), wxBITMAP_TYPE_ICO);
-        if (!icon.IsOk()) return;
-        wxIconBundle bundle;
-        bundle.AddIcon(icon);
-        frame->SetIcons(bundle);
+    int OnExit() override {
+        plat::end_high_res_timer();
+        return wxApp::OnExit();
     }
 
+private:
     static wxString view_label(cmds::Cmd cmd)
     {
         switch (cmd) {
@@ -759,6 +757,7 @@ private:
         menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
+        menuView->AppendCheckItem(5146, tr_wx("menu.view.frame_rate"));
         // B5：主题预设由设置迁入视图（显示属性归显示菜单）。
         menuView->AppendSeparator();
         auto* menuTheme = new wxMenu();
@@ -862,6 +861,7 @@ private:
         check(5122, g_cfg.displayStatusBar);
         check(5123, g_cfg.displayMenuBar);
         check(5124, g_cfg.displayScrollBar);
+        check(5146, g_cfg.displayFrameRate);
         check(IDM_PORT_PAGEMODE, g_cfg.page_mode == 1);
         // 旧「分页模式」勾选与 5135 同轴：竖排书禁用（同上）。
         enable(IDM_PORT_PAGEMODE, !ui_portable::reading_vertical_active());

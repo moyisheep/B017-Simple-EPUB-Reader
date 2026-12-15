@@ -413,7 +413,7 @@ void stream_apply_pending() {
     if (!a) return;
     if (a->contPendingG < 0.0) return;
     if (!stream_scroll_active()) { a->contPendingG = -1.0; return; }
-    continuous_scroll_stream(0.0f);
+    continuous_scroll_stream(0.0f, false);
 }
 
 // 交集驱动绘制：visible_range 给出视口相交章区间；逐章按「章顶在屏上的 y」

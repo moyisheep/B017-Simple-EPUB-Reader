@@ -8,8 +8,6 @@
 
 #include <string>
 
-struct AppSettings;   // 前向声明：避免 Core → App 上层依赖（实现见 CustomTheme.cpp）
-
 namespace custom_theme {
 
 using theme::ThemeTokens;   // theme.h 中定义于 theme 命名空间
@@ -19,14 +17,16 @@ using theme::ThemeTokens;   // theme.h 中定义于 theme 命名空间
 bool parse_hex(const std::string& s, ColorRGBA8& out);
 
 // 三个 hex 主色是否都合法（自定义主题启用前提）。
-bool has_colors(const AppSettings& cfg);
+bool has_colors(const std::string& bg, const std::string& fg, const std::string& accent);
 
 // 由背景/前景/强调三色派生全套 token：
 //   主文字=前景；次要文字/边框/悬停/选中/弹窗/状态栏/正文底均按通道混合派生，
 //   保证自定义色下 UI 各层仍有可区分的层次。
 ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& accent);
 
-// 从 AppSettings 读取并构建；任一颜色非法返回 false（out 不被改写）。
-bool build_from_settings(const AppSettings& cfg, ThemeTokens& out);
+// 由三色 hex 字符串构建；任一颜色非法返回 false（out 不被改写）。
+// 保持纯字符串入参，避免 Core 反向依赖 AppSettings。
+bool build_from_settings(const std::string& bg, const std::string& fg,
+                         const std::string& accent, ThemeTokens& out);
 
 } // namespace custom_theme

@@ -33,6 +33,7 @@ set(APPCORE_SOURCES
     src/App/ChapterTextCache.cpp
     src/App/TocModel.cpp
     src/App/TocListView.cpp
+    src/App/ScrollMetrics.cpp
 )
 
 add_library(appcore STATIC ${APPCORE_SOURCES})

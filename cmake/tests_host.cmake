@@ -132,6 +132,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/unit/test_linux_book_smoke.cpp
         src/Render/SkiaBackend.cpp
         src/Render/SkiaMetrics.cpp
+        src/Render/SvgCache.cpp
         src/Render/HeadlessRenderer.cpp
         src/Engine/MathLayout.cpp
         src/Engine/MathRasterSkia.cpp
@@ -151,7 +152,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     )
     target_compile_definitions(test_linux_book_smoke PRIVATE SR_RENDER_BACKEND_SKIA=1)
-    target_link_libraries(test_linux_book_smoke PRIVATE core unofficial::skia::skia)
+    target_link_libraries(test_linux_book_smoke PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
     target_compile_features(test_linux_book_smoke PRIVATE cxx_std_17)
     add_test(NAME linux_book_smoke
              COMMAND test_linux_book_smoke

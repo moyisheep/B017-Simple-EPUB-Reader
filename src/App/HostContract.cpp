@@ -29,6 +29,7 @@
 #include <memory>
 #include <wx/app.h>   // B-P1-1：wxTheApp->CallAfter 后台开书完成回投 UI 线程
 #include <wx/dcbuffer.h>
+#include <wx/rawbmp.h>   // 落屏位图复用：直接写 DIB 像素，免逐帧 wxImage→wxBitmap 构造
 #include <wx/utils.h>  // 设置页：打开数据目录
 
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
@@ -44,6 +45,8 @@
 #include "include/core/SkRect.h"
 
 namespace ui_portable {
+
+void frame_rate_on_timer();
 
 // B1：平滑滚动帧节拍已迁 HostScroll.cpp（声明见 HostInternal.h）。
 
@@ -365,8 +368,11 @@ void ensure_render_objects(int w, int h) {
         // 循环（CallAfter），确保 litehtml 调用栈退出后再重建文档。
         g_host.active->container->set_nav_sinks(
             [](const std::string& url, const litehtml::element::ptr& el) {
-                // 书内内容/脚本不可调用内部命令面（sr://open 等会打开任意本地路径）。
-                if (url.rfind("sr://", 0) == 0) return;
+                // 书内内容/脚本不可调用内部命令面（sr://open 等会打开任意本地路径）；
+                // 首页/错误页等宿主合成页仍须走 sr:// 链接（打开书籍/统计/设置）。
+                if (url.rfind("sr://", 0) == 0 &&
+                    g_host.active && g_host.active->book && !g_host.active->homeActive)
+                    return;
                 // epub:type 脚注：noteref（或 role=doc-noteref）指向本章锚点时
                 // 弹浮层而非跳转；目标缺失则回落常规锚点导航。
                 const std::string frag = footnote::same_doc_fragment(url);
@@ -1260,8 +1266,8 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     return slot;
 }
 
-// 落屏位图缓存：displayFrame 未变化（重复 on_paint/缓存命中）时复用上次 wxBitmap，
-// 避免每次重转一份全帧 wxImage→DIB。
+// 落屏位图缓存：复用同一 wxBitmap（DIB 后端，MSW 下由 wxImage 构造）并直接写像素，
+// 避免每帧 wxBitmap(wxImage) 重新分配/转换整帧（实测 2.5–5ms/帧，120fps 预算下过大）。
 static void present_display_frame(wxDC& dc, TabState* a) {
     if (!a || !a->displayFrame.Ok() || !a->displayFrame.GetData()) return;
     struct Cache {
@@ -1269,18 +1275,81 @@ static void present_display_frame(wxDC& dc, TabState* a) {
         int w = 0, h = 0;
         std::uint64_t seq = 0;
         const void* owner = nullptr;
+        bool rawOk = false;
     };
     static Cache cache;
     const int w = a->displayFrame.GetWidth();
     const int h = a->displayFrame.GetHeight();
     if (w <= 0 || h <= 0) return;
-    if (!cache.bmp.IsOk() || cache.w != w || cache.h != h || cache.owner != a ||
-        cache.seq != a->displayFrameSeq) {
-        cache.bmp = wxBitmap(a->displayFrame);
+    const bool sameSlot = cache.bmp.IsOk() && cache.w == w && cache.h == h &&
+                          cache.owner == a;
+    if (!sameSlot) {
+        cache.bmp = wxBitmap(wxImage(w, h, false));
         cache.w = w;
         cache.h = h;
-        cache.seq = a->displayFrameSeq;
         cache.owner = a;
+        cache.seq = 0;
+        cache.rawOk = false;
+        wxNativePixelData probe(cache.bmp);
+        cache.rawOk = static_cast<bool>(probe);
+    }
+    if (cache.seq != a->displayFrameSeq) {
+        cache.seq = a->displayFrameSeq;
+        bool written = false;
+        if (cache.rawOk) {
+            wxNativePixelData pd(cache.bmp);
+            if (pd) {
+                const unsigned char* src = a->displayFrame.GetData();
+                const int stride = pd.GetRowStride();
+                auto it = pd.GetPixels();
+                unsigned char* base = it.m_ptr;
+                using Fmt = wxNativePixelFormat;
+                const std::size_t rowSrc = static_cast<std::size_t>(w) * 3;
+                if constexpr (Fmt::RED == 0 && Fmt::GREEN == 1 && Fmt::BLUE == 2 &&
+                              Fmt::SizePixel == 3) {
+                    for (int y = 0; y < h; ++y)
+                        std::memcpy(base + static_cast<std::size_t>(y) * stride,
+                                    src + static_cast<std::size_t>(y) * rowSrc, rowSrc);
+                    written = true;
+                } else if constexpr (Fmt::RED == 2 && Fmt::GREEN == 1 && Fmt::BLUE == 0 &&
+                                     Fmt::SizePixel == 3) {
+                    // 4 像素（12 字节）批量换序：按 3 个 32 位字装载重排，避免逐字节循环。
+                    for (int y = 0; y < h; ++y) {
+                        unsigned char* d = base + static_cast<std::size_t>(y) * stride;
+                        const unsigned char* s = src + static_cast<std::size_t>(y) * rowSrc;
+                        int x = 0;
+                        for (; x + 4 <= w; x += 4, s += 12, d += 12) {
+                            std::uint32_t u0, u1, u2;
+                            std::memcpy(&u0, s, 4);
+                            std::memcpy(&u1, s + 4, 4);
+                            std::memcpy(&u2, s + 8, 4);
+                            const std::uint32_t o0 =
+                                ((u0 >> 16) & 0xFFu) | (u0 & 0xFF00u) |
+                                ((u0 & 0xFFu) << 16) | ((u1 & 0xFF00u) << 16);
+                            const std::uint32_t o1 =
+                                (u1 & 0xFFu) | ((u0 >> 24) << 8) |
+                                ((u2 & 0xFFu) << 16) | ((u1 >> 24) << 24);
+                            const std::uint32_t o2 =
+                                ((u1 >> 16) & 0xFFu) | ((u2 >> 24) << 8) |
+                                ((u2 >> 16) << 16) | ((u2 >> 8) << 24);
+                            std::memcpy(d, &o0, 4);
+                            std::memcpy(d + 4, &o1, 4);
+                            std::memcpy(d + 8, &o2, 4);
+                        }
+                        for (; x < w; ++x, s += 3, d += 3) {
+                            d[0] = s[2];
+                            d[1] = s[1];
+                            d[2] = s[0];
+                        }
+                    }
+                    written = true;
+                }
+            }
+        }
+        if (!written) {
+            cache.bmp = wxBitmap(a->displayFrame);
+            cache.rawOk = false;
+        }
     }
     if (cache.bmp.IsOk()) dc.DrawBitmap(cache.bmp, 0, 0, false);
 }
@@ -1733,6 +1802,9 @@ void register_portable_contract()
         if (g_host.recordTimer)    g_host.recordTimer->Stop();
         if (g_host.flushTimer)      g_host.flushTimer->Stop();
         if (g_host.hookTimer)      g_host.hookTimer->Stop();
+        if (g_host.frameRateTimer) g_host.frameRateTimer->Stop();
+        if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+        scroll_anim_shutdown();
         if (g_host.autoScrollTimer) g_host.autoScrollTimer->Stop();
         if (g_host.fbsTimer)      g_host.fbsTimer->Stop();
         if (g_host.findFocusTimer)   g_host.findFocusTimer->Stop();
@@ -2198,8 +2270,8 @@ wxWindow* create_host(wxWindow* parent) {
     // 故不入菜单，避免无效开关）。勾选态 = status_item_visible，翻转后写回
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
-        "page", "progress", "current", "format", "zoom", "font_size", "line_height",
-        "doc_width", "time" };
+        "page", "progress", "frame_rate", "current", "format", "zoom", "font_size",
+        "line_height", "doc_width", "time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
@@ -2991,6 +3063,13 @@ wxWindow* create_host(wxWindow* parent) {
         run_timer_guarded("scrollPrefetchTimer", [] { on_scroll_prefetch_tick(); });
     }, g_host.scrollPrefetchTimer->GetId());
 
+    // 帧率采样：每 500ms 用 on_paint 帧计数换算实际 FPS 并刷新状态栏字段。
+    g_host.frameRateTimer = new wxTimer(g_host.canvas);
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        run_timer_guarded("frameRateTimer", [] { frame_rate_on_timer(); });
+    }, g_host.frameRateTimer->GetId());
+    if (g_cfg.displayFrameRate) set_frame_rate_monitoring(true);
+
     if (g_cfg.displayTOC) {
         g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
     } else {
@@ -3028,6 +3107,46 @@ std::string window_book_title(Book* b, const std::string& path)
 // ---- moved from wx_portable_host.cpp line 4596 ----
 
 // ---- moved from wx_portable_host.cpp line 4618 ----
+static int64_t frame_rate_now_us() {
+    return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void frame_rate_on_timer() {
+    if (!g_host.frameRateTimer || !g_host.frameRateTimer->IsRunning()) return;
+    const int64_t now = frame_rate_now_us();
+    const uint64_t frames = g_paintFrames.load(std::memory_order_relaxed);
+    if (g_host.frameRateLastUs == 0) {
+        g_host.frameRateLastUs = now;
+        g_host.frameRateLastPaint = frames;
+        return;
+    }
+    const int64_t dt = now - g_host.frameRateLastUs;
+    if (dt < 200000) return;
+    const uint64_t df = frames - g_host.frameRateLastPaint;
+    g_host.frameRateValue = static_cast<float>(
+        static_cast<double>(df) * 1000000.0 / static_cast<double>(dt));
+    g_host.frameRateLastUs = now;
+    g_host.frameRateLastPaint = frames;
+    update_status_context();
+}
+
+void set_frame_rate_monitoring(bool enabled) {
+    g_host.frameRateEnabled = enabled;
+    if (!enabled) {
+        if (g_host.frameRateTimer) g_host.frameRateTimer->Stop();
+        g_host.frameRateValue = -1.0f;
+        g_host.frameRateLastUs = 0;
+        g_host.frameRateLastPaint = 0;
+    } else {
+        g_host.frameRateValue = -1.0f;
+        g_host.frameRateLastPaint = g_paintFrames.load(std::memory_order_relaxed);
+        g_host.frameRateLastUs = frame_rate_now_us();
+        if (g_host.frameRateTimer) g_host.frameRateTimer->Start(500);
+    }
+    update_status_context();
+}
+
 void update_status_context()
 {
     if (!g_host.statusRow) return;
@@ -3093,6 +3212,13 @@ void update_status_context()
                 const int pct = static_cast<int>(lineProgress * 100.0f + 0.5f);
                 segs.push_back({"progress", wxString::Format(wxT("%d%%"), pct).utf8_string()});
             }
+        }
+        if (g_cfg.displayFrameRate && g_cfg.status_item_visible("frame_rate")) {
+            const float fps = g_host.frameRateValue;
+            const wxString val = fps >= 0.0f
+                ? wxString::Format(wxT("%.0f"), fps) : wxString(wxT(" 14"));
+            const wxString text = wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
+            segs.push_back({"frame_rate", text.utf8_string()});
         }
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
@@ -3522,7 +3648,7 @@ bool paged_single_handoff(float dyDoc) {
     if (!single_page_geometry_active()) return false;
     if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return true; }
     gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
-    continuous_scroll_stream(dyDoc);
+    continuous_scroll_stream(dyDoc, false);
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);

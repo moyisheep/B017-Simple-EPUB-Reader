@@ -5,7 +5,7 @@
 
 #include "../Platform/Platform.h"
 
-#include <sqlite3.h>
+#include "../Book/SqliteDb.h"
 
 #include <chrono>
 #include <cstdio>
@@ -136,42 +136,34 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         if (!ensure_open_locked()) return false;
         gc_locked();
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_,
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
                 "SELECT spine_count,chapter_chars,toc,total_words FROM book_cache "
-                "WHERE path=? AND size=? AND mtime=?;",
-                -1, &st, nullptr) != SQLITE_OK)
+                "WHERE path=? AND size=? AND mtime=?;"))
             return false;
-        sqlite3_bind_text(st, 1, path.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(size));
-        sqlite3_bind_int64(st, 3, static_cast<sqlite3_int64>(mtime));
-        bool found = false;
-        if (sqlite3_step(st) == SQLITE_ROW) {
-            const int spine = sqlite3_column_int(st, 0);
-            const void* chars = sqlite3_column_blob(st, 1);
-            const int charsN = sqlite3_column_bytes(st, 1);
-            const void* toc = sqlite3_column_blob(st, 2);
-            const int tocN = sqlite3_column_bytes(st, 2);
-            const int words = sqlite3_column_int(st, 3);
-            if (spine > 0) {
-                BookCacheData d;
-                d.spineCount = spine;
-                d.totalWords = words;
-                const bool charsOk = charsN == spine * 4 && chars &&
-                    parse_chars(std::string(static_cast<const char*>(chars),
-                                            static_cast<size_t>(charsN)),
-                                static_cast<size_t>(spine), d.chapterChars);
-                const bool tocOk = toc && tocN > 0 &&
-                    parse_toc(std::string(static_cast<const char*>(toc),
-                                          static_cast<size_t>(tocN)), d.toc);
-                if (charsOk || tocOk) {
-                    out = std::move(d);
-                    found = true;
-                }
-            }
-        }
-        sqlite3_finalize(st);
-        return found;
+        st.bind_text(1, path);
+        st.bind_int64(2, static_cast<sqlite3_int64>(size));
+        st.bind_int64(3, static_cast<sqlite3_int64>(mtime));
+        if (st.step() != SQLITE_ROW) return false;
+        const int spine = st.col_int(0);
+        int charsN = 0, tocN = 0;
+        const void* chars = st.col_blob(1, charsN);
+        const void* toc = st.col_blob(2, tocN);
+        const int words = st.col_int(3);
+        if (spine <= 0) return false;
+        BookCacheData d;
+        d.spineCount = spine;
+        d.totalWords = words;
+        const bool charsOk = charsN == spine * 4 && chars &&
+            parse_chars(std::string(static_cast<const char*>(chars),
+                                    static_cast<size_t>(charsN)),
+                        static_cast<size_t>(spine), d.chapterChars);
+        const bool tocOk = toc && tocN > 0 &&
+            parse_toc(std::string(static_cast<const char*>(toc),
+                                  static_cast<size_t>(tocN)), d.toc);
+        if (!charsOk && !tocOk) return false;
+        out = std::move(d);
+        return true;
     }
 
     void save(const std::string& path, uint64_t size, uint64_t mtime,
@@ -182,28 +174,24 @@ public:
         gc_locked();
         const std::string chars = serialize_chars(data.chapterChars);
         const std::string toc = serialize_toc(data.toc);
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_,
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
                 "INSERT INTO book_cache(path,size,mtime,spine_count,"
                 "chapter_chars,toc,total_words,updated_us) VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(path) DO UPDATE SET size=excluded.size,"
                 "mtime=excluded.mtime,spine_count=excluded.spine_count,"
                 "chapter_chars=excluded.chapter_chars,toc=excluded.toc,"
-                "total_words=excluded.total_words,updated_us=excluded.updated_us;",
-                -1, &st, nullptr) != SQLITE_OK)
+                "total_words=excluded.total_words,updated_us=excluded.updated_us;"))
             return;
-        sqlite3_bind_text(st, 1, path.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(size));
-        sqlite3_bind_int64(st, 3, static_cast<sqlite3_int64>(mtime));
-        sqlite3_bind_int(st, 4, data.spineCount);
-        sqlite3_bind_blob(st, 5, chars.data(), static_cast<int>(chars.size()),
-                          SQLITE_TRANSIENT);
-        sqlite3_bind_blob(st, 6, toc.data(), static_cast<int>(toc.size()),
-                          SQLITE_TRANSIENT);
-        sqlite3_bind_int(st, 7, data.totalWords);
-        sqlite3_bind_int64(st, 8, now_us());
-        sqlite3_step(st);
-        sqlite3_finalize(st);
+        st.bind_text(1, path);
+        st.bind_int64(2, static_cast<sqlite3_int64>(size));
+        st.bind_int64(3, static_cast<sqlite3_int64>(mtime));
+        st.bind_int(4, data.spineCount);
+        st.bind_blob(5, chars.data(), static_cast<int>(chars.size()));
+        st.bind_blob(6, toc.data(), static_cast<int>(toc.size()));
+        st.bind_int(7, data.totalWords);
+        st.bind_int64(8, now_us());
+        st.step();
     }
 
     void update_words(const std::string& path, uint64_t size, uint64_t mtime,
@@ -211,17 +199,15 @@ public:
         if (words <= 0) return;
         std::lock_guard<std::mutex> lk(mu_);
         if (!ensure_open_locked()) return;
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_,
-                "UPDATE book_cache SET total_words=? WHERE path=? AND size=? AND mtime=?;",
-                -1, &st, nullptr) != SQLITE_OK)
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
+                "UPDATE book_cache SET total_words=? WHERE path=? AND size=? AND mtime=?;"))
             return;
-        sqlite3_bind_int(st, 1, words);
-        sqlite3_bind_text(st, 2, path.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(st, 3, static_cast<sqlite3_int64>(size));
-        sqlite3_bind_int64(st, 4, static_cast<sqlite3_int64>(mtime));
-        sqlite3_step(st);
-        sqlite3_finalize(st);
+        st.bind_int(1, words);
+        st.bind_text(2, path);
+        st.bind_int64(3, static_cast<sqlite3_int64>(size));
+        st.bind_int64(4, static_cast<sqlite3_int64>(mtime));
+        st.step();
     }
 
     bool metrics_load(uint64_t book_hash, uint64_t typo_hash, int expect,
@@ -230,37 +216,29 @@ public:
                       std::vector<uint8_t>& states) {
         std::lock_guard<std::mutex> lk(mu_);
         if (!ensure_open_locked()) return false;
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_,
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
                 "SELECT chapter_count,chars,heights,states FROM metrics_cache"
-                " WHERE book_hash=? AND typo_hash=?;",
-                -1, &st, nullptr) != SQLITE_OK)
+                " WHERE book_hash=? AND typo_hash=?;"))
             return false;
-        sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(book_hash));
-        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(typo_hash));
-        bool found = false;
-        if (sqlite3_step(st) == SQLITE_ROW) {
-            const int n = sqlite3_column_int(st, 0);
-            if (n == expect && n > 0) {
-                const auto* c = sqlite3_column_blob(st, 1);
-                const int cn = sqlite3_column_bytes(st, 1);
-                const auto* h = sqlite3_column_blob(st, 2);
-                const int hn = sqlite3_column_bytes(st, 2);
-                const auto* s = sqlite3_column_blob(st, 3);
-                const int sn = sqlite3_column_bytes(st, 3);
-                if (c && cn == n * 4 && h && hn == n * 4 && s && sn == n) {
-                    chars.assign(static_cast<const uint32_t*>(c),
-                                 static_cast<const uint32_t*>(c) + n);
-                    heights.assign(static_cast<const float*>(h),
-                                   static_cast<const float*>(h) + n);
-                    states.assign(static_cast<const uint8_t*>(s),
-                                  static_cast<const uint8_t*>(s) + n);
-                    found = true;
-                }
-            }
-        }
-        sqlite3_finalize(st);
-        return found;
+        st.bind_int64(1, static_cast<sqlite3_int64>(book_hash));
+        st.bind_int64(2, static_cast<sqlite3_int64>(typo_hash));
+        if (st.step() != SQLITE_ROW) return false;
+        const int n = st.col_int(0);
+        if (n != expect || n <= 0) return false;
+        int cn = 0, hn = 0, sn = 0;
+        const auto* c = st.col_blob(1, cn);
+        const auto* h = st.col_blob(2, hn);
+        const auto* s = st.col_blob(3, sn);
+        if (!c || cn != n * 4 || !h || hn != n * 4 || !s || sn != n)
+            return false;
+        chars.assign(static_cast<const uint32_t*>(c),
+                     static_cast<const uint32_t*>(c) + n);
+        heights.assign(static_cast<const float*>(h),
+                       static_cast<const float*>(h) + n);
+        states.assign(static_cast<const uint8_t*>(s),
+                      static_cast<const uint8_t*>(s) + n);
+        return true;
     }
 
     void metrics_save(uint64_t book_hash, uint64_t typo_hash,
@@ -270,70 +248,58 @@ public:
         if (chars.empty()) return;
         std::lock_guard<std::mutex> lk(mu_);
         if (!ensure_open_locked()) return;
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_,
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
                 "INSERT INTO metrics_cache(book_hash,typo_hash,chapter_count,"
                 "chars,heights,states,updated_us) VALUES(?,?,?,?,?,?,?) "
                 "ON CONFLICT(book_hash,typo_hash) DO UPDATE SET"
                 " chapter_count=excluded.chapter_count,chars=excluded.chars,"
                 "heights=excluded.heights,states=excluded.states,"
-                "updated_us=excluded.updated_us;",
-                -1, &st, nullptr) != SQLITE_OK)
+                "updated_us=excluded.updated_us;"))
             return;
         const int n = static_cast<int>(chars.size());
-        sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(book_hash));
-        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(typo_hash));
-        sqlite3_bind_int(st, 3, n);
-        sqlite3_bind_blob(st, 4, chars.data(),
-                          static_cast<int>(chars.size() * sizeof(uint32_t)),
-                          SQLITE_TRANSIENT);
-        sqlite3_bind_blob(st, 5, heights.data(),
-                          static_cast<int>(heights.size() * sizeof(float)),
-                          SQLITE_TRANSIENT);
-        sqlite3_bind_blob(st, 6, states.data(),
-                          static_cast<int>(states.size()),
-                          SQLITE_TRANSIENT);
-        sqlite3_bind_int64(st, 7, now_us());
-        sqlite3_step(st);
-        sqlite3_finalize(st);
+        st.bind_int64(1, static_cast<sqlite3_int64>(book_hash));
+        st.bind_int64(2, static_cast<sqlite3_int64>(typo_hash));
+        st.bind_int(3, n);
+        st.bind_blob(4, chars.data(),
+                     static_cast<int>(chars.size() * sizeof(uint32_t)));
+        st.bind_blob(5, heights.data(),
+                     static_cast<int>(heights.size() * sizeof(float)));
+        st.bind_blob(6, states.data(), static_cast<int>(states.size()));
+        st.bind_int64(7, now_us());
+        st.step();
     }
 
 private:
     bool ensure_open_locked() {
         const std::string want = cache_db_path();
         if (db_ && path_ == want) return true;
-        if (db_) {
-            sqlite3_close(db_);
-            db_ = nullptr;
-        }
+        db_.close();
         path_.clear();
-        if (sqlite3_open(want.c_str(), &db_) != SQLITE_OK) {
-            if (db_) sqlite3_close(db_);
-            db_ = nullptr;
+        if (!db_.open(want)) return false;
+        db_.exec("PRAGMA journal_mode=WAL;");
+        if (!db_.exec(
+                "CREATE TABLE IF NOT EXISTS book_cache("
+                "  path          TEXT PRIMARY KEY,"
+                "  size          INTEGER NOT NULL,"
+                "  mtime         INTEGER NOT NULL,"
+                "  spine_count   INTEGER NOT NULL,"
+                "  chapter_chars BLOB,"
+                "  toc           BLOB,"
+                "  total_words   INTEGER NOT NULL DEFAULT 0,"
+                "  updated_us    INTEGER NOT NULL DEFAULT 0);"
+                "CREATE TABLE IF NOT EXISTS metrics_cache("
+                "  book_hash    INTEGER NOT NULL,"
+                "  typo_hash    INTEGER NOT NULL,"
+                "  chapter_count INTEGER NOT NULL,"
+                "  chars        BLOB,"
+                "  heights      BLOB,"
+                "  states       BLOB,"
+                "  updated_us   INTEGER NOT NULL DEFAULT 0,"
+                "  PRIMARY KEY(book_hash, typo_hash));")) {
+            db_.close();
             return false;
         }
-        sqlite3_busy_timeout(db_, 2000);
-        sqlite3_exec(db_, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-        sqlite3_exec(db_,
-                     "CREATE TABLE IF NOT EXISTS book_cache("
-                     "  path          TEXT PRIMARY KEY,"
-                     "  size          INTEGER NOT NULL,"
-                     "  mtime         INTEGER NOT NULL,"
-                     "  spine_count   INTEGER NOT NULL,"
-                     "  chapter_chars BLOB,"
-                     "  toc           BLOB,"
-                     "  total_words   INTEGER NOT NULL DEFAULT 0,"
-                     "  updated_us    INTEGER NOT NULL DEFAULT 0);"
-                     "CREATE TABLE IF NOT EXISTS metrics_cache("
-                     "  book_hash    INTEGER NOT NULL,"
-                     "  typo_hash    INTEGER NOT NULL,"
-                     "  chapter_count INTEGER NOT NULL,"
-                     "  chars        BLOB,"
-                     "  heights      BLOB,"
-                     "  states       BLOB,"
-                     "  updated_us   INTEGER NOT NULL DEFAULT 0,"
-                     "  PRIMARY KEY(book_hash, typo_hash));",
-                     nullptr, nullptr, nullptr);
         path_ = want;
         gcDone_ = false;
         return true;
@@ -343,19 +309,17 @@ private:
     void gc_locked() {
         if (gcDone_) return;
         gcDone_ = true;
-        sqlite3_exec(db_,
+        db_.exec(
             "DELETE FROM book_cache WHERE path NOT IN ("
-            "  SELECT path FROM book_cache ORDER BY updated_us DESC LIMIT 512);",
-            nullptr, nullptr, nullptr);
-        sqlite3_exec(db_,
+            "  SELECT path FROM book_cache ORDER BY updated_us DESC LIMIT 512);");
+        db_.exec(
             "DELETE FROM metrics_cache WHERE (book_hash, typo_hash) NOT IN ("
             "  SELECT book_hash, typo_hash FROM metrics_cache"
-            "  ORDER BY updated_us DESC LIMIT 256);",
-            nullptr, nullptr, nullptr);
+            "  ORDER BY updated_us DESC LIMIT 256)");
     }
 
     std::mutex mu_;
-    sqlite3* db_ = nullptr;
+    srutil::SqliteDb db_;
     std::string path_;
     bool gcDone_ = false;
 };

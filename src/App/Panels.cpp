@@ -355,6 +355,67 @@ std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuth
     return out;
 }
 
+// 按显示宽度（CJK/全角≈2，其余≈1）截断过长的书名，避免首页卡片被撑成多行。
+std::string fit_display(const std::string& s, int maxUnits)
+{
+    if (maxUnits <= 2 || s.empty()) return s;
+    int used = 0;
+    std::size_t i = 0;
+    std::string out;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        std::size_t n = 1;
+        if ((c & 0xE0) == 0xC0) n = 2;
+        else if ((c & 0xF0) == 0xE0) n = 3;
+        else if ((c & 0xF8) == 0xF0) n = 4;
+        if (i + n > s.size()) n = s.size() - i;
+        unsigned int cp = c;
+        if (n == 2) cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+        else if (n == 3) cp = ((c & 0x0Fu) << 12) |
+                              ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                              (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+        else if (n == 4) cp = ((c & 0x07u) << 18) |
+                              ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+                              ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+                              (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+        const bool wide = (cp >= 0x1100 && cp <= 0x115F) ||
+                          (cp >= 0x2E80 && cp <= 0xA4CF) ||
+                          (cp >= 0xAC00 && cp <= 0xD7A3) ||
+                          (cp >= 0xF900 && cp <= 0xFAFF) ||
+                          (cp >= 0xFE30 && cp <= 0xFE4F) ||
+                          (cp >= 0xFF00 && cp <= 0xFF60) ||
+                          (cp >= 0xFFE0 && cp <= 0xFFE6);
+        const int w = wide ? 2 : 1;
+        if (used + w > maxUnits - 2) break;
+        out.append(s, i, n);
+        used += w;
+        i += n;
+    }
+    if (i >= s.size()) return s;
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+    out += "\xE2\x80\xA6";
+    return out;
+}
+
+std::string app_brand_mark_html()
+{
+    static std::once_flag once;
+    static std::string cached;
+    std::call_once(once, [] {
+        const std::string dir = plat::exe_dir();
+        if (dir.empty()) return;
+        const std::filesystem::path fp(plat::fs_path_from_utf8(dir + "/res/app.png"));
+        std::ifstream f(fp, std::ios::binary);
+        if (!f) return;
+        std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                                        std::istreambuf_iterator<char>());
+        if (bytes.empty()) return;
+        cached = "<img class=\"brand-ico\" src=\"data:image/png;base64," +
+                 base64_encode(bytes) + "\" alt=\"\">";
+    });
+    return cached.empty() ? std::string("<span class=\"mark-book\"></span>") : cached;
+}
+
 // ---- moved from wx_portable_host.cpp line 1083 ----
 std::string compose_homepage_html()
 {
@@ -377,6 +438,7 @@ std::string compose_homepage_html()
                   ";--sr-track:" + hex8(tok.track_bg) +
                   ";--sr-hover:" + v.hover + ";}";
     v.uiCss = ui_css::base();
+    v.brandMark = app_brand_mark_html();
 
     const bool en = (g_cfg.ui_lang == 2);
     v.title       = escape_html(std::string(lang::tr_or("home.title", "Simple Reader")));
@@ -449,7 +511,7 @@ std::string compose_homepage_html()
         // 续读主卡：accent 书脊卡 + 眉题 + 大标题 + 元信息 + 胶囊入口，整卡可点。
         v.continueBlock += "<a class=\"hero\" href=\"" + href + "\">";
         v.continueBlock += "<div class=\"eyebrow\"><span class=\"dot\"></span>" + v.secContinue + "</div>";
-        v.continueBlock += "<div class=\"hero-title\">" + escape_html(b.title) + "</div>";
+        v.continueBlock += "<div class=\"hero-title\">" + escape_html(fit_display(b.title, 48)) + "</div>";
         if (!meta.empty()) {
             v.continueBlock += "<div class=\"hero-meta\">" + meta + "</div>";
         }
@@ -517,7 +579,7 @@ std::string compose_homepage_html()
             v.recentBlock += "<table class=\"row-t\"><tr>";
             v.recentBlock += "<td class=\"row-idx\">" + (i < 10 ? std::string("0") : std::string()) +
                              std::to_string(i) + "</td>";
-            v.recentBlock += "<td class=\"row-title\">" + escape_html(b.title) + "</td>";
+            v.recentBlock += "<td class=\"row-title\">" + escape_html(fit_display(b.title, 44)) + "</td>";
             v.recentBlock += "<td class=\"row-meta\">" + home_meta_line(b, sd, true) + "</td>";
             v.recentBlock += "<td class=\"row-go\">&rarr;</td>";
             v.recentBlock += "</tr></table>";
@@ -874,11 +936,14 @@ HtmlPanel* ensure_display_dialog(const std::string& title_utf8)
     wxDialog* dlg = new wxDialog(parent_frame(), wxID_ANY,
         wxString::FromUTF8(title_utf8.c_str()), wxDefaultPosition, wxSize(900, 640),
         wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX);
+    uikit::ApplyAppIcon(dlg);
     dlg->SetBackgroundColour(rgba8(theme::current().window_bg));
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     g_displayPanel = new HtmlPanel(dlg);
     sizer->Add(g_displayPanel, 1, wxEXPAND);
     dlg->SetSizer(sizer);
+    // 先按目标尺寸布好面板，避免 set_html 在初始小视口上白排一次再 resize 重排。
+    dlg->Layout();
     // 关闭 / 销毁都清空静态引用，避免后续复用悬垂指针。
     dlg->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) { reset_display_refs(); e.Skip(); });
     dlg->Bind(wxEVT_DESTROY, [](wxWindowDestroyEvent&) { reset_display_refs(); });
@@ -1111,7 +1176,7 @@ void tc_handle_link(const std::string& href)
         g_cfg.custom_accent = s_tcAc;
         g_cfg.theme_mode = 2;
         theme::ThemeTokens tokens;
-        if (custom_theme::build_from_settings(g_cfg, tokens)) {
+        if (custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, tokens)) {
             app_theme::apply_custom(tokens);
             g_cfg.save_global();
             // 统一提交口：外观同步 + 全量重绘（含基帧失效/预排版作废/状态栏换肤）。
@@ -1186,6 +1251,24 @@ std::string st_blend(const ColorRGBA8& a, const ColorRGBA8& b, int pct)
 std::string st_esc(const char* key, const char* fallback)
 {
     return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
+}
+
+// 指标标签：去掉旧语言表尾部的冒号，卡片上做纯眉题更干净。
+std::string st_label(const char* key, const char* fallback)
+{
+    std::string s = std::string(lang::tr_or(key, fallback));
+    while (!s.empty()) {
+        const unsigned char c = static_cast<unsigned char>(s.back());
+        if (c == ' ' || c == ':' || c == '\t') { s.pop_back(); continue; }
+        if (s.size() >= 3 && c == 0x9A &&
+            static_cast<unsigned char>(s[s.size() - 2]) == 0xBC &&
+            static_cast<unsigned char>(s[s.size() - 3]) == 0xEF) {
+            s.erase(s.size() - 3);
+            continue;
+        }
+        break;
+    }
+    return htmlpanel::escape_html(s);
 }
 
 // 区块标题：accent 圆点 + 小号眉题，与首页眉题同构。
@@ -1404,10 +1487,17 @@ std::string st_chapters()
     return rows + "</table>";
 }
 
-std::string st_card(const std::string& value, const std::string& label)
+std::string st_mini(const std::string& value, const char* labelKey, const char* labelDef)
 {
-    return "<td class=\"cw\"><div class=\"card\"><div class=\"cl\">" + label +
-           "</div><div class=\"cv\">" + value + "</div></div></td>";
+    return "<div class=\"mini\"><div class=\"mini-l\">" + st_label(labelKey, labelDef) +
+           "</div><div class=\"mini-v\">" + value + "</div></div>";
+}
+
+std::string st_kpi(const std::string& value, const char* labelKey, const char* labelDef)
+{
+    return "<td class=\"kw\"><div class=\"kpi-card\"><div class=\"kpi-l\">" +
+           st_label(labelKey, labelDef) + "</div><div class=\"kpi-v\">" + value +
+           "</div></div></td>";
 }
 
 std::string stats_page_html(int page)
@@ -1417,26 +1507,42 @@ std::string stats_page_html(int page)
     stats_load(data);
     const theme::ThemeTokens& t = theme::current();
 
-    // 概览卡片（两行 × 四列，与原页同序）。
-    std::string cards = "<table class=\"cards\"><tr>";
-    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.totalSec)),
-                     st_esc("stats.summary.total", "总阅读时长"));
-    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.todaySec)),
-                     st_esc("stats.summary.today", "今日"));
-    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.weekTotalSec)),
-                     st_esc("stats.summary.week_total", "本周"));
-    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.monthSec)),
-                     st_esc("stats.summary.month", "本月"));
-    cards += "</tr><tr>";
-    cards += st_card(std::to_string(data.streak) + st_esc("stats.summary.streak_unit", "天"),
-                     st_esc("stats.summary.streak", "连续天数"));
-    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.dayAvgSec)),
-                     st_esc("stats.summary.daily_avg", "日均"));
-    cards += st_card(std::to_string(data.bookCount),
-                     st_esc("stats.summary.books_count", "书目"));
-    cards += st_card(htmlpanel::escape_html(stats_fmt_duration(data.longestSessionSec)),
-                     st_esc("stats.summary.longest", "最长单次"));
-    cards += "</tr></table>";
+    // 概览：总时长主卡 + 2×2 今日/本周/本月/连续，再补一行次级指标。
+    std::string overview;
+    {
+        const std::string totalVal = htmlpanel::escape_html(stats_fmt_duration(data.totalSec));
+        const std::string streakUnit = st_esc("stats.summary.streak_unit", "天");
+        const std::string streakVal = std::to_string(data.streak) + streakUnit;
+        overview =
+            "<div class=\"hero\"><table class=\"hero-t\"><tr>"
+            "<td class=\"hero-cell hero-cell-l\"><div class=\"hero-main\">"
+            "<div class=\"hero-lab\">" + st_label("stats.summary.total", "总阅读时长") + "</div>"
+            "<div class=\"hero-val\">" + totalVal + "</div>"
+            "<div class=\"hero-sub\">" +
+            st_label("stats.summary.streak", "连续阅读天数") + " " + streakVal +
+            " &nbsp;·&nbsp; " + st_label("stats.summary.daily_avg", "日均") + " " +
+            htmlpanel::escape_html(stats_fmt_duration(data.dayAvgSec)) + "</div>"
+            "</div></td><td class=\"hero-cell hero-cell-r\"><table class=\"mini-g\">"
+            "<tr><td class=\"mcell\">" +
+            st_mini(htmlpanel::escape_html(stats_fmt_duration(data.todaySec)),
+                    "stats.summary.today", "今日") +
+            "</td><td class=\"mcell ml\">" +
+            st_mini(htmlpanel::escape_html(stats_fmt_duration(data.weekTotalSec)),
+                    "stats.summary.week_total", "本周") +
+            "</td></tr><tr><td class=\"mcell mb\">" +
+            st_mini(htmlpanel::escape_html(stats_fmt_duration(data.monthSec)),
+                    "stats.summary.month", "本月") +
+            "</td><td class=\"mcell ml mb\">" + st_mini(streakVal, "stats.summary.streak", "连续天数") +
+            "</td></tr></table></td></tr></table></div>";
+        overview += "<table class=\"kpi\"><tr>";
+        overview += st_kpi(htmlpanel::escape_html(stats_fmt_duration(data.dayAvgSec)),
+                           "stats.summary.daily_avg", "日均");
+        overview += st_kpi(std::to_string(data.bookCount),
+                           "stats.summary.books_count", "书目");
+        overview += st_kpi(htmlpanel::escape_html(stats_fmt_duration(data.longestSessionSec)),
+                           "stats.summary.longest", "最长单次");
+        overview += "</tr></table>";
+    }
 
     // 近 7 日柱图（7 槽常显；空库区分“无记录/库不可读”）。
     std::string chart7;
@@ -1489,21 +1595,21 @@ std::string stats_page_html(int page)
 
     std::string sections;
     if (pg == 0) {
-        sections += cards;
+        sections += overview;
         sections += "<div class=\"sec\">" + st_sec("stats.chart.title", "近 7 日")
-                    + chart7 + "</div>";
+                    + "<div class=\"panel\">" + chart7 + "</div></div>";
         sections += "<div class=\"sec\">" + st_sec("stats.trend.title", "近 30 天")
-                    + st_trend(data) + "</div>";
+                    + "<div class=\"panel\">" + st_trend(data) + "</div></div>";
     } else if (pg == 1) {
         sections += "<div class=\"sec\">" + st_sec("stats.books.title", "书目排行")
-                    + st_books(data) + "</div>";
+                    + "<div class=\"panel table-panel\">" + st_books(data) + "</div></div>";
         sections += "<div class=\"sec\">" + st_sec("stats.tab.chapters", "章节时长")
-                    + st_chapters() + "</div>";
+                    + "<div class=\"panel table-panel\">" + st_chapters() + "</div></div>";
     } else {
         sections += "<div class=\"sec\">" + st_sec("stats.heat.title", "阅读日历")
-                    + st_heat(data) + "</div>";
+                    + "<div class=\"panel\">" + st_heat(data) + "</div></div>";
         sections += "<div class=\"sec\">" + st_sec("stats.hour.title", "时段分布")
-                    + chart24 + "</div>";
+                    + "<div class=\"panel\">" + chart24 + "</div></div>";
     }
 
     // 外壳（head/顶栏/导航/滚动列）在 <exe>/ui/pages/stats.html。
@@ -1511,6 +1617,7 @@ std::string stats_page_html(int page)
         {"lang", std::string(lang::current_code())},
         {"style", ui_css::page("stats")},
         {"title", st_esc("stats.title", "阅读统计")},
+        {"subtitle", st_esc("stats.subtitle", "阅读足迹与习惯一览")},
         {"export_csv", st_esc("stats.export.csv", "导出 CSV")},
         {"export_md", st_esc("stats.export.md", "导出 Markdown")},
         {"nav", nav},

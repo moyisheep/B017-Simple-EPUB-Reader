@@ -61,7 +61,7 @@ void spread_scroll_stream(float dy) {
     sync_nav();
 }
 
-void continuous_scroll_stream(float dyDoc) {
+void continuous_scroll_stream(float dyDoc, bool light) {
     TabState* a = g_host.active;
     if (!a || !a->book) return;
     const int n = static_cast<int>(a->book->get_spine().size());
@@ -72,6 +72,7 @@ void continuous_scroll_stream(float dyDoc) {
         a->scroll_y = std::clamp(a->scroll_y + dyDoc, 0.0f,
                                  std::max(0.0f, a->doc_h - vh));
         if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (!light) sync_nav();
         return;
     }
     scrollmetrics::BookMetrics& bm = a->bookMetrics;
@@ -118,15 +119,15 @@ void continuous_scroll_stream(float dyDoc) {
         g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
     }
     if (g_host.canvas) g_host.canvas->Refresh(false);
-    sync_nav();
+    if (!light) sync_nav();
 }
 
-static void continuous_scroll(float dyDoc) {
+static void continuous_scroll(float dyDoc, bool light) {
     if (!stream_scroll_active()) return;
     if (std::fabs(dyDoc) < 1.0e-4f) { stream_apply_pending(); return; }
     extern int gPrefetchDirection;
     gPrefetchDirection = dyDoc > 0.0f ? 1 : -1;
-    continuous_scroll_stream(dyDoc);
+    continuous_scroll_stream(dyDoc, light);
 }
 
 void scroll_by_impl(int dy, bool light) {
@@ -162,7 +163,7 @@ void scroll_by_impl(int dy, bool light) {
     } else {
         const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
         if (stream_scroll_active()) {
-            continuous_scroll(dyDoc);
+            continuous_scroll(dyDoc, light);
             return;
         }
         extern bool paged_single_handoff(float);
@@ -212,13 +213,58 @@ static bool smooth_scroll_allowed() {
     return true;
 }
 
+// 平滑滚动节拍：wxTimer 在 Windows 上受 WM_TIMER 系统粒度限制（实测仍 ~15.6ms），
+// 改用平台精确定时器（Win: timeSetEvent / Linux: 条件变量线程）按 4ms 触发，
+// 回调线程只投递一次 UI 任务（合并标记防堆积），由 UI 线程推进动画并立即出帧。
+namespace {
+std::atomic<bool> g_scrollTickPosted{false};
+uintptr_t g_scrollPreciseTimer = 0;
+
+void scroll_precise_cb(void*) {
+    if (g_scrollTickPosted.exchange(true)) return;
+    if (!wxTheApp) {
+        g_scrollTickPosted.store(false, std::memory_order_release);
+        return;
+    }
+    wxTheApp->CallAfter([] {
+        g_scrollTickPosted.store(false, std::memory_order_release);
+        if (!g_host.canvas || !g_host.active) return;
+        on_scroll_anim_tick();
+    });
+}
+
+void scroll_timer_start() {
+    if (g_scrollPreciseTimer == 0)
+        g_scrollPreciseTimer = plat::start_precise_timer(2, true, scroll_precise_cb, nullptr);
+    // 平台精确定时器不可用时退回 wxTimer（~66fps 兜底）。
+    if (g_scrollPreciseTimer == 0 && g_host.scrollAnimTimer &&
+        !g_host.scrollAnimTimer->IsRunning())
+        g_host.scrollAnimTimer->Start(8);
+}
+
+void scroll_timer_stop() {
+    if (g_scrollPreciseTimer != 0) {
+        plat::stop_precise_timer(g_scrollPreciseTimer);
+        g_scrollPreciseTimer = 0;
+    }
+    g_scrollTickPosted.store(false, std::memory_order_release);
+    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+}
+} // namespace
+
+void scroll_anim_shutdown() {
+    g_host.smoothScroll.active = false;
+    g_host.smoothScroll.accum = 0.0f;
+    scroll_timer_stop();
+}
+
 void scroll_anim_stop(bool commit) {
     auto& ss = g_host.smoothScroll;
     if (!ss.active) return;
     smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
     ss.active = false;
     ss.accum = 0.0f;
-    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+    scroll_timer_stop();
     if (!commit || !g_host.active || !g_host.canvas) return;
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
@@ -249,8 +295,7 @@ void smooth_scroll_wheel(int dy_px) {
         ss.doc = g_host.active->doc.get();
         ss.lastMs = smooth_now_ms();
         ss.accum = 0.0f;
-        if (g_host.scrollAnimTimer && !g_host.scrollAnimTimer->IsRunning())
-            g_host.scrollAnimTimer->Start(15);
+        scroll_timer_start();
     }
     const float zoom = std::max(0.25f, ss.zoom);
     float minY = 0.0f;
@@ -280,7 +325,7 @@ void smooth_scroll_wheel(int dy_px) {
 void on_scroll_anim_tick() {
     auto& ss = g_host.smoothScroll;
     if (!ss.active) {
-        if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+        scroll_timer_stop();
         return;
     }
     if (!g_host.active || !g_host.canvas || !g_host.active->doc ||
@@ -310,11 +355,23 @@ void on_scroll_anim_tick() {
     const float k = 1.0f - std::exp(-static_cast<float>(dt) / 80.0f);
     const float frac = k;
     const float want = remain * frac * zoom + ss.accum;
-    int step = static_cast<int>(std::lround(want));
-    ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
-    if (step == 0) {
-        step = remain > 0.0f ? 1 : -1;
+    // 单帧位移上限（设备行）：条带重绘代价随露出行数线性增长，限到 64 行内
+    // 才能把每帧绘制压在 120+fps 预算里；余量在后续帧继续收敛。
+    constexpr float kMaxPhysStep = 64.0f;
+    int step = 0;
+    if (want > kMaxPhysStep) {
+        step = 64;
+        ss.accum = 0.0f;
+    } else if (want < -kMaxPhysStep) {
+        step = -64;
+        ss.accum = 0.0f;
+    } else {
+        step = static_cast<int>(std::lround(want));
         ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
+        if (step == 0) {
+            step = remain > 0.0f ? 1 : -1;
+            ss.accum = std::clamp(want - static_cast<float>(step), -1.0f, 1.0f);
+        }
     }
     const int old_spine = g_host.active->cur_spine;
     const void* old_doc = g_host.active->doc.get();

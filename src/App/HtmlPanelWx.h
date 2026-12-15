@@ -114,6 +114,8 @@ private:
     bool editor_sync_guard_ = false;  // 程序性写入原生控件时抑制回写
     int scroll_y_ = 0;
     bool inner_mode_ = false; // 滚动条当前映射内滚动容器（否则映射整页外层滚动）
+    htmlpanel::ThemeVars last_vars_{};
+    bool has_last_vars_ = false;
 };
 
 // 从 theme::current() 生成 HtmlPanel 主题变量（app 侧桥接；测试不链此函数）。

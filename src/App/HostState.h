@@ -128,6 +128,11 @@ struct HostState {
 
     // 空闲预渲染：滚动停稳 180ms 且位置未变时，用空闲槽渲染紧邻的前向邻带。
     wxTimer* scrollPrefetchTimer = nullptr;
+    wxTimer* frameRateTimer = nullptr;
+    bool     frameRateEnabled = false;
+    uint64_t frameRateLastPaint = 0;
+    int64_t  frameRateLastUs = 0;
+    float    frameRateValue = -1.0f;
     float prefetchScrollY = 0.0f;
     int prefetchSpine = -1;
     const void* prefetchDoc = nullptr;

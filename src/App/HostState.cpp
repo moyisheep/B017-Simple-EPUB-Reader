@@ -467,7 +467,7 @@ void on_record_tick()
     } else if (g_cfg.theme_mode == 2 && theme::id() != -1) {
         // 自定义模式：启动后或从手动切回时，若当前不是自定义 token 则应用一次。
         theme::ThemeTokens customTokens;
-        if (custom_theme::build_from_settings(g_cfg, customTokens)) {
+        if (custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, customTokens)) {
             app_theme::apply_custom(customTokens);
             // 首页/书内缓冲在启动时按预设合成；自定义 token 套用后必须重排，
             // 否则离屏 Skia 目标仍持有旧预设颜色（仅同步 wx 外观不够）。

@@ -126,6 +126,9 @@ void stop_precise_timer(uintptr_t id)
     timer_detail::wait_callbacks_done(core.get());
 }
 
+void begin_high_res_timer() {}
+void end_high_res_timer() {}
+
 // ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------
 namespace {
 

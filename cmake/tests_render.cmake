@@ -16,6 +16,7 @@ add_executable(test_headless_render
     tests/unit/test_headless_render.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
+    src/Render/SvgCache.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
     src/Engine/MathRasterSkia.cpp
@@ -27,7 +28,7 @@ target_include_directories(test_headless_render PRIVATE
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_headless_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_headless_render PRIVATE core unofficial::skia::skia)
+target_link_libraries(test_headless_render PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
 target_compile_features(test_headless_render PRIVATE cxx_std_17)
 add_test(NAME headless_render COMMAND test_headless_render
          ${SR_TESTDATA_DIR})
@@ -43,6 +44,7 @@ add_executable(test_skia_render
     tests/unit/test_skia_render.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
+    src/Render/SvgCache.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
     src/Engine/MathRasterSkia.cpp
@@ -54,7 +56,7 @@ target_include_directories(test_skia_render PRIVATE
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_skia_render PRIVATE core unofficial::skia::skia)
+target_link_libraries(test_skia_render PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
 target_compile_features(test_skia_render PRIVATE cxx_std_17)
 add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
@@ -129,8 +131,8 @@ target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
 # 原生内联 SVG：SvgCache 解析/尺寸/aspect-fit/currentColor/通道序
-add_executable(test_svg_cache tests/unit/test_svg_cache.cpp)
-target_link_libraries(test_svg_cache PRIVATE core lunasvg::lunasvg)
+add_executable(test_svg_cache tests/unit/test_svg_cache.cpp src/Render/SvgCache.cpp)
+target_link_libraries(test_svg_cache PRIVATE platform lunasvg::lunasvg)
 target_compile_features(test_svg_cache PRIVATE cxx_std_17)
 add_test(NAME svg_cache COMMAND test_svg_cache)
 
@@ -143,6 +145,7 @@ add_executable(test_perf_baseline
     src/Core/Theme.cpp
     src/Render/SkiaBackend.cpp
     src/Render/SkiaMetrics.cpp
+    src/Render/SvgCache.cpp
 )
 target_include_directories(test_perf_baseline PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -153,7 +156,7 @@ target_include_directories(test_perf_baseline PRIVATE
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_perf_baseline PRIVATE core unofficial::skia::skia)
+target_link_libraries(test_perf_baseline PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
 target_compile_features(test_perf_baseline PRIVATE cxx_std_17)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)

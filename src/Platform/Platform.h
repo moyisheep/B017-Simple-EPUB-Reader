@@ -88,4 +88,10 @@ using TimerCallback = void (*)(void* ctx);
 uintptr_t start_precise_timer(int interval_ms, bool periodic, TimerCallback cb, void* ctx);
 void      stop_precise_timer(uintptr_t id);
 
+// ---------- 高精度系统定时器粒度（Win: timeBeginPeriod；Linux: no-op） ----------
+// 平滑滚动需 >=120Hz 节拍：默认 WM_TIMER 粒度受系统时钟约束（~15.6ms），
+// 初始化后调用一次提升至 1ms；退出时成对恢复。
+void begin_high_res_timer();
+void end_high_res_timer();
+
 } // namespace plat

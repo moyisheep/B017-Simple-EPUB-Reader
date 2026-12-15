@@ -143,6 +143,7 @@ if(SIMPLEADER_BUILD_WX)
                 appcore
                 ${SR_WX_LIBS}
                 unofficial::skia::skia
+                lunasvg::lunasvg
         )
 
         # DPI 感知（构建层，源码零平台特定调用）：以含 PerMonitorV2 的应用清单
@@ -236,7 +237,7 @@ if(SIMPLEADER_BUILD_WX)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
         endif()
-        target_link_libraries(app_wx PRIVATE unofficial::skia::skia)
+        target_link_libraries(app_wx PRIVATE unofficial::skia::skia lunasvg::lunasvg)
 
         target_link_libraries(app_wx
             PRIVATE

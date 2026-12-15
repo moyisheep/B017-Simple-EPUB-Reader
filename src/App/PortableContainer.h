@@ -220,8 +220,12 @@ public:
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         std::vector<std::uint8_t> du;
         if (srmath::decode_data_uri(src, du)) { bin = std::move(du); return !bin.empty(); }
+        if (!book_) return false;
         bin = book_->get_binary(base, src);
         return !bin.empty();
+    }
+    static bool is_data_uri(const char* src) {
+        return src && std::strncmp(src, "data:", 5) == 0;
     }
     // 按需整图解码（布局阶段只取了头信息）：成功后缓存像素并计入字节预算。
 
@@ -358,7 +362,8 @@ public:
     }
 
     void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
-        if (!src || !*src || !book_) return;
+        if (!src || !*src) return;
+        if (!book_ && !is_data_uri(src)) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         if ((img_cache_.find(key) != img_cache_.end())) { img_touch(key); return; }
@@ -378,13 +383,13 @@ public:
                 // 外部 .svg：先按 SVG 文件所在目录内联 <image xlink:href> 相对位图
                 //（Calibre 封面等写法），否则 lunasvg 无 base-URI 解析 → 空白。
                 std::string svg(bin.begin(), bin.end());
-                std::string svg_abs = book_->resolve_path(base, src);
+                std::string svg_abs = book_ ? book_->resolve_path(base, src) : std::string();
                 const size_t sl = svg_abs.find_last_of("/\\");
                 const std::string svg_dir = (sl == std::string::npos) ? std::string()
                                                                       : svg_abs.substr(0, sl);
                 svg = srmath::inline_svg_external_images(
                     svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
-                        if (href.empty()) return false;
+                        if (href.empty() || !book_) return false;
                         bytes = book_->get_binary(svg_dir, href);
                         return !bytes.empty();
                     });
@@ -444,7 +449,8 @@ public:
 
     void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
         sz = { 0, 0 };
-        if (!src || !*src || !book_) return;
+        if (!src || !*src) return;
+        if (!book_ && !is_data_uri(src)) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         auto it = img_cache_.find(key);
@@ -463,7 +469,8 @@ public:
                     const std::string& url, const std::string& base_url,
                     const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
-        if (url.empty() || !book_) return;
+        if (url.empty()) return;
+        if (!book_ && !is_data_uri(url.c_str())) return;
         const std::string base = !base_url.empty() ? base_url : resource_base();
         const std::string key = base + "|" + url;
         auto it = img_cache_.find(key);

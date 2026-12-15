@@ -71,6 +71,8 @@ struct Vars {
     // 样式片段（UI 重设计批 2）：:root 变量块 + 共享 UI CSS（ui_css::base()）。
     std::string themeVars;
     std::string uiCss;
+    // 报头品牌图标 HTML 片段（app.png 的 data URI，缺失时回落 CSS 书形）
+    std::string brandMark;
 };
 
 // 人话时长：zh=true → "X 小时 Y 分钟"（零值分段省略）；否则英文 "Xh Ym"。

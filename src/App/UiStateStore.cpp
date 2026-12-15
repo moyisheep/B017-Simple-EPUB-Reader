@@ -3,8 +3,6 @@
 
 #include "../Platform/Platform.h"
 
-#include <sqlite3.h>
-
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -29,10 +27,7 @@ UiStateStore& UiStateStore::get() {
 }
 
 void UiStateStore::close_locked() {
-    if (db_) {
-        sqlite3_close(db_);
-        db_ = nullptr;
-    }
+    db_.close();
     path_.clear();
 }
 
@@ -43,19 +38,16 @@ void UiStateStore::ensure_open_locked() {
     std::error_code ec;
     std::filesystem::create_directories(
         plat::fs_path_from_utf8(plat::config_dir()), ec);
-    if (sqlite3_open(want.c_str(), &db_) != SQLITE_OK) {
-        if (db_) sqlite3_close(db_);
-        db_ = nullptr;
+    if (!db_.open(want)) return;
+    db_.exec("PRAGMA journal_mode=WAL;");
+    if (!db_.exec(
+            "CREATE TABLE IF NOT EXISTS ui_state("
+            "  key        TEXT PRIMARY KEY,"
+            "  value      TEXT NOT NULL DEFAULT '',"
+            "  updated_us INTEGER NOT NULL DEFAULT 0);")) {
+        db_.close();
         return;
     }
-    sqlite3_busy_timeout(db_, 2000);
-    sqlite3_exec(db_, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    sqlite3_exec(db_,
-                 "CREATE TABLE IF NOT EXISTS ui_state("
-                 "  key        TEXT PRIMARY KEY,"
-                 "  value      TEXT NOT NULL DEFAULT '',"
-                 "  updated_us INTEGER NOT NULL DEFAULT 0);",
-                 nullptr, nullptr, nullptr);
     path_ = want;
 }
 
@@ -63,52 +55,40 @@ bool UiStateStore::put(const std::string& key, const std::string& value) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return false;
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db_,
+    srutil::SqliteStmt st;
+    if (!st.prepare(db_.get(),
             "INSERT INTO ui_state(key,value,updated_us) VALUES(?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value,"
-            "updated_us=excluded.updated_us;",
-            -1, &st, nullptr) != SQLITE_OK)
+            "updated_us=excluded.updated_us;"))
         return false;
-    sqlite3_bind_text(st, 1, key.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 2, value.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(st, 3, now_us());
-    const bool ok = sqlite3_step(st) == SQLITE_DONE;
-    sqlite3_finalize(st);
-    return ok;
+    st.bind_text(1, key);
+    st.bind_text(2, value);
+    st.bind_int64(3, now_us());
+    return st.step() == SQLITE_DONE;
 }
 
 bool UiStateStore::get(const std::string& key, std::string& out) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return false;
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT value FROM ui_state WHERE key=?;",
-                           -1, &st, nullptr) != SQLITE_OK)
+    srutil::SqliteStmt st;
+    if (!st.prepare(db_.get(), "SELECT value FROM ui_state WHERE key=?;"))
         return false;
-    sqlite3_bind_text(st, 1, key.c_str(), -1, SQLITE_TRANSIENT);
-    bool found = false;
-    if (sqlite3_step(st) == SQLITE_ROW) {
-        const unsigned char* v = sqlite3_column_text(st, 0);
-        out.assign(v ? reinterpret_cast<const char*>(v) : "");
-        found = true;
-    }
-    sqlite3_finalize(st);
-    return found;
+    st.bind_text(1, key);
+    if (st.step() != SQLITE_ROW) return false;
+    out = st.col_text(0);
+    return true;
 }
 
 bool UiStateStore::erase(const std::string& key) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return false;
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db_, "DELETE FROM ui_state WHERE key=?;",
-                           -1, &st, nullptr) != SQLITE_OK)
+    srutil::SqliteStmt st;
+    if (!st.prepare(db_.get(), "DELETE FROM ui_state WHERE key=?;"))
         return false;
-    sqlite3_bind_text(st, 1, key.c_str(), -1, SQLITE_TRANSIENT);
-    const bool ok = sqlite3_step(st) == SQLITE_DONE;
-    sqlite3_finalize(st);
-    return ok;
+    st.bind_text(1, key);
+    return st.step() == SQLITE_DONE;
 }
 
 void UiStateStore::for_each_prefix(
@@ -119,20 +99,14 @@ void UiStateStore::for_each_prefix(
         std::lock_guard<std::mutex> lk(mu_);
         ensure_open_locked();
         if (!db_) return;
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_,
-                "SELECT key,value FROM ui_state WHERE substr(key,1,?)=?;",
-                -1, &st, nullptr) != SQLITE_OK)
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
+                "SELECT key,value FROM ui_state WHERE substr(key,1,?)=?;"))
             return;
-        sqlite3_bind_int(st, 1, static_cast<int>(prefix.size()));
-        sqlite3_bind_text(st, 2, prefix.c_str(), -1, SQLITE_TRANSIENT);
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            const unsigned char* k = sqlite3_column_text(st, 0);
-            const unsigned char* v = sqlite3_column_text(st, 1);
-            rows.emplace_back(k ? reinterpret_cast<const char*>(k) : "",
-                              v ? reinterpret_cast<const char*>(v) : "");
-        }
-        sqlite3_finalize(st);
+        st.bind_int(1, static_cast<int>(prefix.size()));
+        st.bind_text(2, prefix);
+        while (st.step() == SQLITE_ROW)
+            rows.emplace_back(st.col_text(0), st.col_text(1));
     }
     for (const auto& [k, v] : rows) fn(k, v);
 }
@@ -142,22 +116,19 @@ int UiStateStore::prune_prefix(const std::string& prefix, int keep) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return 0;
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db_,
+    srutil::SqliteStmt st;
+    if (!st.prepare(db_.get(),
             "DELETE FROM ui_state WHERE substr(key,1,?)=? AND key NOT IN ("
             "  SELECT key FROM ui_state WHERE substr(key,1,?)=?"
-            "  ORDER BY updated_us DESC LIMIT ?);",
-            -1, &st, nullptr) != SQLITE_OK)
+            "  ORDER BY updated_us DESC LIMIT ?);"))
         return 0;
     const int plen = static_cast<int>(prefix.size());
-    sqlite3_bind_int(st, 1, plen);
-    sqlite3_bind_text(st, 2, prefix.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 3, plen);
-    sqlite3_bind_text(st, 4, prefix.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 5, keep);
-    const int removed = sqlite3_step(st) == SQLITE_DONE ? sqlite3_changes(db_) : 0;
-    sqlite3_finalize(st);
-    return removed;
+    st.bind_int(1, plen);
+    st.bind_text(2, prefix);
+    st.bind_int(3, plen);
+    st.bind_text(4, prefix);
+    st.bind_int(5, keep);
+    return st.step() == SQLITE_DONE ? db_.changes() : 0;
 }
 
 } // namespace ui_portable

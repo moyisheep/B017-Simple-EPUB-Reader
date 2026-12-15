@@ -27,6 +27,9 @@ wxString U8(const std::string& s);
 std::string ToU8(const wxString& s);
 wxString Ellipsize(wxDC& dc, const wxString& s, int maxW);
 
+// 所有顶层窗口统一使用部署目录的 app.ico（含多尺寸）。
+void ApplyAppIcon(wxTopLevelWindow* win);
+
 // 抗锯齿形状 + 清晰文字（形状走 wxGraphicsContext，文字走 DC/ClearType）。
 class Canvas {
 public:

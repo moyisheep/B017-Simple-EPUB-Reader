@@ -97,8 +97,7 @@ public:
     }
 
 private:
-    int HS() const { return std::max(1, static_cast<int>(GetDPI().y / 96.0)); }
-    int S(int v) const { return static_cast<int>(v * HS()); }
+    int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
 
     bool override_ = false;
 
@@ -525,8 +524,10 @@ void show_font_dialog()
     }
 
     g_fontDlg = new wxDialog(parent_frame(), wxID_ANY,
-        U8(Tr("dlg.font.caption", "字体")), wxDefaultPosition, wxSize(520, 640),
+        U8(Tr("dlg.font.caption", "字体")), wxDefaultPosition, wxDefaultSize,
         wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    uikit::ApplyAppIcon(g_fontDlg);
+    g_fontDlg->SetSize(g_fontDlg->FromDIP(wxSize(520, 640)));
     auto* panel = new FontPickerPanel(g_fontDlg);
     g_fontPanel = panel;
     auto* root = new wxBoxSizer(wxVERTICAL);

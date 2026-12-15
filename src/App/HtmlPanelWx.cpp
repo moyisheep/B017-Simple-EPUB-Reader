@@ -83,12 +83,16 @@ void HtmlPanel::set_html(const std::string& html_utf8, const std::string& base_c
 void HtmlPanel::set_html_with_theme(const std::string& html_utf8, const std::string& base_css,
                                     bool keep_scroll)
 {
-    core_->set_theme_vars(theme_vars_from_current());
+    last_vars_ = theme_vars_from_current();
+    has_last_vars_ = true;
+    core_->set_theme_vars(last_vars_);
     set_html(html_utf8, base_css, keep_scroll);
 }
 
 void HtmlPanel::set_theme_variables(const htmlpanel::ThemeVars& vars)
 {
+    last_vars_ = vars;
+    has_last_vars_ = true;
     const int inner_pos = capture_inner_pos();
     core_->set_theme_variables(vars);
     restore_inner_pos(inner_pos);
@@ -102,7 +106,14 @@ void HtmlPanel::set_theme_variables(const htmlpanel::ThemeVars& vars)
 
 void HtmlPanel::refresh_theme()
 {
-    set_theme_variables(theme_vars_from_current());
+    htmlpanel::ThemeVars vars = theme_vars_from_current();
+    if (has_last_vars_ && vars.bg == last_vars_.bg && vars.text == last_vars_.text &&
+        vars.text2 == last_vars_.text2 && vars.accent == last_vars_.accent &&
+        vars.border == last_vars_.border && vars.card == last_vars_.card &&
+        vars.inset == last_vars_.inset && vars.accent_soft == last_vars_.accent_soft &&
+        vars.track_bg == last_vars_.track_bg && vars.hover == last_vars_.hover)
+        return;
+    set_theme_variables(vars);
 }
 
 void HtmlPanel::on_link_click(LinkClickHandler handler)

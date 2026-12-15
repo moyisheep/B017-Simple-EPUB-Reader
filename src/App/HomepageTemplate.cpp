@@ -120,6 +120,7 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{theme_vars}}", v.themeVars);
     replace_all(out, "{{ui_css}}", v.uiCss);
     replace_all(out, "{{hint}}", v.hint);
+    replace_all(out, "{{brand_mark}}", v.brandMark);
     return out;
 }
 

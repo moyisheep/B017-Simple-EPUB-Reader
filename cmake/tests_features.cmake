@@ -146,7 +146,6 @@ add_executable(test_custom_theme
 )
 target_include_directories(test_custom_theme PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
 target_compile_features(test_custom_theme PRIVATE cxx_std_17)
 add_test(NAME custom_theme COMMAND test_custom_theme)
@@ -173,8 +172,11 @@ target_include_directories(test_system_appearance PRIVATE
 target_compile_features(test_system_appearance PRIVATE cxx_std_17)
 
 # 方案 C 阶段 0：连续滚动高度索引（纯算法）
-add_executable(test_scroll_metrics tests/unit/test_scroll_metrics.cpp)
-target_link_libraries(test_scroll_metrics PRIVATE core platform)
+add_executable(test_scroll_metrics
+    tests/unit/test_scroll_metrics.cpp
+    src/App/ScrollMetrics.cpp
+)
+target_link_libraries(test_scroll_metrics PRIVATE platform)
 target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
 add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
 add_test(NAME system_appearance COMMAND test_system_appearance)

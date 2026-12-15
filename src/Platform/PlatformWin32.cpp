@@ -13,6 +13,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <mmsystem.h>      // timeBeginPeriod / timeEndPeriod
 #include <ShlObj.h>        // SHGetKnownFolderPath
 #include <cstdio>
 #include <cstdlib>
@@ -132,6 +133,9 @@ void stop_precise_timer(uintptr_t id)
     // core，杜绝 winmm 回调线程与调用线程竞态导致的 use-after-free。
     timer_detail::wait_callbacks_done(core.get());
 }
+
+void begin_high_res_timer() { timeBeginPeriod(1); }
+void end_high_res_timer() { timeEndPeriod(1); }
 
 // ---------- 代码页降级解码（batch14，Book/TextUtil.h 的 ACP 回退收敛至此） ----------
 namespace {

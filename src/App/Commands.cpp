@@ -123,6 +123,7 @@ bool execute_impl(Cmd c)
         return true;
     case Cmd::ToggleFrameRate:
         g_cfg.displayFrameRate = !g_cfg.displayFrameRate;
+        g_cfg.save_global();
         if (s_ui.framerate_timer) s_ui.framerate_timer(g_cfg.displayFrameRate);
         return true;
 

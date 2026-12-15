@@ -264,6 +264,7 @@ home.continue.resume|继续阅读
 
 # ---------- 阅读统计窗口（StatsPanel.cpp） ----------
 stats.title|阅读统计
+stats.subtitle|阅读足迹与习惯一览
 stats.nav.overview|概览
 stats.nav.books|书目与章节
 stats.nav.rhythm|阅读节律
@@ -658,7 +659,7 @@ stats.chapter.col.dur|阅读时长
 stats.chapter.col.frag|会话段数
 stats.chapter.col.title|章节
 stats.chapter.empty|打开一本书后，这里按章节汇总阅读时长。
-stats.export.md|导出 Markdow
+stats.export.md|导出 Markdown
 stats.export.md.fail|Markdown 导出失败：无法写入文件
 stats.export.md.filter|Markdown 文件 (*.md)|*.md|所有文件 (*.*)|*.*
 stats.export.md.ok|Markdown 统计已导出：%s

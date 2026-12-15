@@ -5,7 +5,7 @@
 #include <mutex>
 #include <string>
 
-struct sqlite3;
+#include "../Book/SqliteDb.h"
 
 namespace ui_portable {
 
@@ -32,7 +32,7 @@ private:
     void close_locked();
 
     std::mutex mu_;
-    sqlite3* db_ = nullptr;
+    srutil::SqliteDb db_;
     std::string path_;
 };
 

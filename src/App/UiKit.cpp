@@ -5,7 +5,10 @@
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
 #include <wx/dcprint.h>
+#include <wx/filename.h>
+#include <wx/iconbndl.h>
 #include <wx/settings.h>
+#include <wx/stdpaths.h>
 
 #include <algorithm>
 
@@ -43,6 +46,22 @@ wxString U8(const std::string& s)
 std::string ToU8(const wxString& s)
 {
     return std::string(s.utf8_str());
+}
+
+void ApplyAppIcon(wxTopLevelWindow* win)
+{
+    if (!win) return;
+    const wxString exe = wxStandardPaths::Get().GetExecutablePath();
+    if (exe.empty()) return;
+    const wxString ico = wxFileName(exe).GetPath() + wxFILE_SEP_PATH + wxT("app.ico");
+    if (!wxFileName::FileExists(ico)) return;
+    wxIconBundle bundle;
+    bundle.AddIcon(ico, wxBITMAP_TYPE_ICO);
+    if (bundle.GetIconCount() == 0) {
+        wxIcon icon(ico, wxBITMAP_TYPE_ICO);
+        if (icon.IsOk()) bundle.AddIcon(icon);
+    }
+    if (bundle.GetIconCount() > 0) win->SetIcons(bundle);
 }
 
 wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)

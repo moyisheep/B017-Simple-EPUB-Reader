@@ -266,6 +266,7 @@ home.continue.resume|Continue
 
 # ---------- Reading statistics window (StatsPanel.cpp) ----------
 stats.title|Reading Statistics
+stats.subtitle|Your reading footprint at a glance
 stats.nav.overview|Overview
 stats.nav.books|Books & Chapters
 stats.nav.rhythm|Reading Rhythm

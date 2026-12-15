@@ -344,6 +344,8 @@ void apply_status_theme();
 void apply_panel_theme();   // 目录树/画布容器底色随主题刷新
 void apply_toc_visibility();
 void update_status_context();
+// 帧率采样监控启停（壳层 framerate_timer 钩子 / 启动按配置恢复）。
+void set_frame_rate_monitoring(bool enabled);
 void sync_vscroll();
 wxFrame* parent_frame();
 void write_test_snapshot();
@@ -388,7 +390,7 @@ void stream_install_doc(int spine, litehtml::document::ptr doc,
 void stream_request_window();                      // 按视口跨章数向 worker 申请预排版
 void stream_apply_pending();                       // 邻章到位后继续挂起的全局目标
 void paint_cont_stream(int w, int h);              // 交集驱动绘制（视口跨多章）
-void continuous_scroll_stream(float dyDoc);       // 全局坐标推进（ChapterStream）
+void continuous_scroll_stream(float dyDoc, bool light);       // 全局坐标推进（ChapterStream）
 bool stream_pool_holds(const void* doc);          // 窗口池是否持有该文档（保活判据）
 int stream_window_radius();                      // 窗口半径（按视口跨章数自适应）
 float stream_anchor_max_y();                       // 锚点 scroll_y 合法上限（章高）
@@ -468,11 +470,12 @@ float scroll_limit_doc();
 float stream_anchor_max_y();
 float continuous_max_y();
 void spread_scroll_stream(float dy);
-void continuous_scroll_stream(float dyDoc);
+void continuous_scroll_stream(float dyDoc, bool light);
 void cont_promote(int delta, float new_scroll, int new_spine);
 void scroll_by_impl(int dy, bool light);
 void scroll_by(int dy);
 void scroll_anim_stop(bool commit);
+void scroll_anim_shutdown();
 void smooth_scroll_wheel(int dy_px);
 void on_scroll_anim_tick();
 void on_scroll_prefetch_tick();

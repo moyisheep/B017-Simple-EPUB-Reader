@@ -46,15 +46,15 @@ int main()
     CHECK(t.status_bg.r <= bg.r);
 
     // AppSettings 便捷入口。
-    AppSettings cfg;
-    CHECK(!has_colors(cfg));
+    std::string bg_hex, fg_hex, ac_hex;
+    CHECK(!has_colors(bg_hex, fg_hex, ac_hex));
     ThemeTokens out;
-    CHECK(!build_from_settings(cfg, out));
-    cfg.custom_bg = "#fafafa";
-    cfg.custom_fg = "#202020";
-    cfg.custom_accent = "#eea566";
-    CHECK(has_colors(cfg));
-    CHECK(build_from_settings(cfg, out));
+    CHECK(!build_from_settings(bg_hex, fg_hex, ac_hex, out));
+    bg_hex = "#fafafa";
+    fg_hex = "#202020";
+    ac_hex = "#eea566";
+    CHECK(has_colors(bg_hex, fg_hex, ac_hex));
+    CHECK(build_from_settings(bg_hex, fg_hex, ac_hex, out));
     CHECK(out.text_primary.r == 32);
 
     if (g_fail == 0) { std::printf("test_custom_theme: ALL PASS\n"); return 0; }
