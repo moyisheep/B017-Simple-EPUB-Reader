@@ -112,7 +112,6 @@
 #include <unordered_set>
 #include <cctype>
 
-#include <sqlite3.h>
 #include "../Book/ReadingRecorder.h"
 #include "../Platform/Platform.h"
 #include "../Book/StatsCsv.h"      // P5：阅读统计 CSV 导出（中性拼装模块）

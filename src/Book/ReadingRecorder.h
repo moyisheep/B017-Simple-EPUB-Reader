@@ -3,11 +3,12 @@
 #include <vector>
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
 
-#include <sqlite3.h>
+#include "SqliteDb.h"
 
 struct BookRecord {
     int64_t id = -1;                       // 数据库主键；-1 表示未找到
@@ -107,8 +108,8 @@ private:
 
     void LogPrint(std::string txt) { std::cout << "[ReadingRecord]"<< txt; }
 
-    sqlite3* m_dbBook = nullptr;
-    sqlite3* m_dbTime = nullptr;
+    srutil::SqliteDb m_dbBook;
+    srutil::SqliteDb m_dbTime;
 
     // batch26/F-1：异步落盘待写队列。切换路径只投递快照（flushAsync），
     // 真正写盘在 flush()/openBook() 内 drain；m_db* 句柄始终由调用线程独占。

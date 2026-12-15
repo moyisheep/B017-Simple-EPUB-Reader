@@ -2,7 +2,7 @@
 # 2026-12-01 src 源码结构重组：目录/文件统一 snake_case 与职责分域（见 docs/src-layout-2026-11-30.md）。
 
 # ---------------------------------------------------------------------------
-# core 静态库 = src/Book/*.cpp + 辅助模块（ScrollMetrics/SvgCache）
+# core 静态库 = src/Book/*.cpp（纯数据/容器/持久化层；ScrollMetrics 在 appcore、SvgCache 在 render/tests）
 # litehtml/gumbo 已拆至 htmlcore（第三方代码极少改，独立编译加速增量构建）
 # ---------------------------------------------------------------------------
 set(CORE_BOOK_SOURCES

@@ -684,9 +684,11 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     open_trace_stage(*job, "apply", elapsed_ms(tApply),
                      std::string("first_doc=") + (g_host.active->doc ? "1" : "0"));
     return;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
         notify::Payload pe;
-        pe.message = std::string("open book failed: ") + job->path;
+        const std::string why = (e.what() && e.what()[0]) ? e.what() : job->error;
+        pe.message = std::string("open book failed: ") + job->path +
+                     (why.empty() ? std::string() : " (" + why + ")");
         host::on_book_load_error(pe);
     } catch (...) {
         // 开书链路任何逃逸异常统一落 B5 错误页通道，不再冒泡到 wx 主循环弹

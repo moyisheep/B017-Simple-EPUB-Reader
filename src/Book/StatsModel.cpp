@@ -1,7 +1,7 @@
 // StatsModel.cpp — 阅读统计中性数据面实现（见 StatsModel.h 口径说明）。
 #include "StatsModel.h"
 
-#include <sqlite3.h>
+#include "SqliteDb.h"
 
 #include <algorithm>
 #include <chrono>
@@ -83,12 +83,6 @@ void split_days(int64_t startUs, int64_t endUs, int64_t durUs,
     out[local_day_num(cursor)] += static_cast<double>(endUs - cursor) * scale;
 }
 
-std::string col_text(sqlite3_stmt* s, int i)
-{
-    const char* p = reinterpret_cast<const char*>(sqlite3_column_text(s, i));
-    return p ? std::string(p, sqlite3_column_bytes(s, i)) : std::string();
-}
-
 struct BookRow {
     std::string path, title, author;
     int     openCount = 0;
@@ -145,62 +139,55 @@ static Model load_uncached(const std::string& dir8)
     // ---- Books.db（在册元数据；只读） ----
     std::map<int64_t, BookRow> booksById;
     {
-        sqlite3* db = nullptr;
-        if (sqlite3_open_v2((dir + "Books.db").c_str(), &db,
-                            SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        srutil::SqliteDb db;
+        if (db.open_readonly(dir + "Books.db")) {
             m.booksOk = true;
-            sqlite3_stmt* st = nullptr;
-            if (sqlite3_prepare_v2(db,
+            srutil::SqliteStmt st;
+            if (st.prepare(db.get(),
                     "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
                     "       ifnull(open_count,0), ifnull(total_words,0),"
                     "       ifnull(total_time_s,0), ifnull(last_open_us,0) "
-                    "FROM books;",
-                    -1, &st, nullptr) == SQLITE_OK) {
-                while (sqlite3_step(st) == SQLITE_ROW) {
+                    "FROM books;")) {
+                while (st.step() == SQLITE_ROW) {
                     BookRow r;
-                    const int64_t id = sqlite3_column_int64(st, 0);
-                    r.path   = col_text(st, 1);
-                    r.title  = col_text(st, 2);
-                    r.author = col_text(st, 3);
-                    r.openCount  = sqlite3_column_int(st, 4);
-                    r.totalWords = sqlite3_column_int(st, 5);
-                    r.cachedTotalSec = sqlite3_column_int64(st, 6);
-                    r.lastOpenUs  = sqlite3_column_int64(st, 7);
+                    const int64_t id = st.col_int64(0);
+                    r.path   = st.col_text(1);
+                    r.title  = st.col_text(2);
+                    r.author = st.col_text(3);
+                    r.openCount  = st.col_int(4);
+                    r.totalWords = st.col_int(5);
+                    r.cachedTotalSec = st.col_int64(6);
+                    r.lastOpenUs  = st.col_int64(7);
                     booksById[id] = std::move(r);
                 }
-                sqlite3_finalize(st);
             }
-            sqlite3_stmt* cnt = nullptr;
-            if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM books;", -1, &cnt, nullptr) == SQLITE_OK &&
-                sqlite3_step(cnt) == SQLITE_ROW) {
-                m.bookCount = sqlite3_column_int(cnt, 0);
+            srutil::SqliteStmt cnt;
+            if (cnt.prepare(db.get(), "SELECT COUNT(*) FROM books;") &&
+                cnt.step() == SQLITE_ROW) {
+                m.bookCount = cnt.col_int(0);
             }
-            if (cnt) sqlite3_finalize(cnt);
-            sqlite3_close(db);
         }
     }
 
     // ---- Time.db v2（时长事实源；只读） ----
     std::map<std::string, Group> groups;
     {
-        sqlite3* db = nullptr;
-        if (sqlite3_open_v2((dir + "Time.db").c_str(), &db,
-                            SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        srutil::SqliteDb db;
+        if (db.open_readonly(dir + "Time.db")) {
             m.timeOk = true;
-            sqlite3_stmt* st = nullptr;
-            if (sqlite3_prepare_v2(db,
+            srutil::SqliteStmt st;
+            if (st.prepare(db.get(),
                     "SELECT book_id, snap_path, snap_title, snap_authors,"
                     "       spine_id, current_chapter, start_time, end_time, duration "
-                    "FROM reading_time;",
-                    -1, &st, nullptr) == SQLITE_OK) {
-                while (sqlite3_step(st) == SQLITE_ROW) {
-                    const int64_t bid = sqlite3_column_int64(st, 0);
-                    const std::string snapPath  = col_text(st, 1);
-                    const std::string snapTitle = col_text(st, 2);
-                    const std::string snapAuthor= col_text(st, 3);
-                    const int64_t s = sqlite3_column_int64(st, 6);
-                    const int64_t e = sqlite3_column_int64(st, 7);
-                    int64_t dur = sqlite3_column_int64(st, 8);
+                    "FROM reading_time;")) {
+                while (st.step() == SQLITE_ROW) {
+                    const int64_t bid = st.col_int64(0);
+                    const std::string snapPath  = st.col_text(1);
+                    const std::string snapTitle = st.col_text(2);
+                    const std::string snapAuthor= st.col_text(3);
+                    const int64_t s = st.col_int64(6);
+                    const int64_t e = st.col_int64(7);
+                    int64_t dur = st.col_int64(8);
                     if (dur <= 0 && e > s) dur = e - s;
                     if (dur <= 0) continue;
 
@@ -241,9 +228,7 @@ static Model load_uncached(const std::string& dir8)
                     if (localtime_port(secs, ltm))
                         m.hourUs[ltm.tm_hour] += dur;
                 }
-                sqlite3_finalize(st);
             }
-            sqlite3_close(db);
         }
     }
 

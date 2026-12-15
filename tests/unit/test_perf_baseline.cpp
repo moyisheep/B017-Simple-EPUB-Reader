@@ -1,5 +1,5 @@
 // ============================================================
-// test_perf_baseline.cpp —— P2 五格式性能基线 + 滚动帧时序离线探针（非 CTest 用例）
+// test_perf_baseline.cpp —— P2 五格式性能基线 + 滚动帧时序离线探针（已注册 CTest，LABELS perf）
 //
 // 口径（与 GUI 宿主 wx_portable_host.cpp 同一渲染链，无头离屏执行）：
 //   1. 打开耗时：BookFactory::create → Book::load 完成回调（load_ms）。

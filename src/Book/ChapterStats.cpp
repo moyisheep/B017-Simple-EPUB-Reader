@@ -1,7 +1,7 @@
 // ChapterStats.cpp — F14：章节时长聚合实现（见 ChapterStats.h）。
 #include "ChapterStats.h"
 
-#include <sqlite3.h>
+#include "SqliteDb.h"
 
 #include <algorithm>
 #include <ctime>
@@ -23,12 +23,6 @@ bool local_time(const std::time_t* t, std::tm* out)
 #else
     return localtime_r(t, out) != nullptr;
 #endif
-}
-
-std::string col_text(sqlite3_stmt* s, int i)
-{
-    const char* p = reinterpret_cast<const char*>(sqlite3_column_text(s, i));
-    return p ? std::string(p, sqlite3_column_bytes(s, i)) : std::string();
 }
 
 // 本地零点的 Unix 微秒时间戳（失败返回 -1）。
@@ -79,49 +73,37 @@ std::vector<ChapterDuration> load_for_book(const std::string& dir8, const std::s
     // 1) Books.db：活书路径 → books.id（Time.db.book_id 引用它）。
     int64_t bookId = -1;
     {
-        sqlite3* db = nullptr;
-        if (sqlite3_open_v2((dir8 + "Books.db").c_str(), &db,
-                            SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
-            sqlite3_stmt* st = nullptr;
-            if (sqlite3_prepare_v2(db, "SELECT id FROM books WHERE path = ? LIMIT 1;",
-                                   -1, &st, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(st, 1, bookPath.c_str(), -1, SQLITE_TRANSIENT);
-                if (sqlite3_step(st) == SQLITE_ROW)
-                    bookId = sqlite3_column_int64(st, 0);
-                sqlite3_finalize(st);
-            }
-            sqlite3_close(db);
+        srutil::SqliteDb books;
+        srutil::SqliteStmt st;
+        if (books.open_readonly(dir8 + "Books.db") &&
+            st.prepare(books.get(), "SELECT id FROM books WHERE path = ? LIMIT 1;")) {
+            st.bind_text(1, bookPath);
+            if (st.step() == SQLITE_ROW) bookId = st.col_int64(0);
         }
     }
 
     // 2) Time.db：活书按 book_id，孤儿按 snap_path；分组聚合章节时长。
-    sqlite3* db = nullptr;
-    if (sqlite3_open_v2((dir8 + "Time.db").c_str(), &db,
-                        SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
-        if (db) sqlite3_close(db);
-        return out;
-    }
+    srutil::SqliteDb db;
+    if (!db.open_readonly(dir8 + "Time.db")) return out;
 
+    srutil::SqliteStmt st;
     const char* sql =
         "SELECT spine_id, current_chapter, SUM(duration), COUNT(*) "
         "FROM reading_time WHERE book_id = ? OR snap_path = ? "
         "GROUP BY spine_id, current_chapter ORDER BY SUM(duration) DESC;";
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, bookId);
-        sqlite3_bind_text(st, 2, bookPath.c_str(), -1, SQLITE_TRANSIENT);
-        while (sqlite3_step(st) == SQLITE_ROW) {
+    if (st.prepare(db.get(), sql)) {
+        st.bind_int64(1, bookId);
+        st.bind_text(2, bookPath);
+        while (st.step() == SQLITE_ROW) {
             ChapterDuration c;
-            c.spineId = sqlite3_column_int(st, 0);
-            c.title = col_text(st, 1);
-            c.us = sqlite3_column_int64(st, 2);
-            c.fragments = sqlite3_column_int64(st, 3);
+            c.spineId = st.col_int(0);
+            c.title = st.col_text(1);
+            c.us = st.col_int64(2);
+            c.fragments = st.col_int64(3);
             c.sec = (c.us + US / 2) / US;
             out.push_back(std::move(c));
         }
-        sqlite3_finalize(st);
     }
-    sqlite3_close(db);
     return out;
 }
 
@@ -145,24 +127,16 @@ int64_t local_week_start_us()
 int64_t sum_since(const std::string& dir8, int64_t sinceUs)
 {
     if (dir8.empty() || sinceUs < 0) return 0;
-    sqlite3* db = nullptr;
-    if (sqlite3_open_v2((dir8 + "Time.db").c_str(), &db,
-                        SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
-        if (db) sqlite3_close(db);
-        return 0;
-    }
+    srutil::SqliteDb db;
+    if (!db.open_readonly(dir8 + "Time.db")) return 0;
     int64_t totalUs = 0;
-    sqlite3_stmt* st = nullptr;
+    srutil::SqliteStmt st;
     // end_time >= 起点（跨天碎片按 end_time 归属，近似口径）。
-    if (sqlite3_prepare_v2(db,
-            "SELECT COALESCE(SUM(duration),0) FROM reading_time WHERE end_time >= ?;",
-            -1, &st, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, sinceUs);
-        if (sqlite3_step(st) == SQLITE_ROW)
-            totalUs = sqlite3_column_int64(st, 0);
-        sqlite3_finalize(st);
+    if (st.prepare(db.get(),
+            "SELECT COALESCE(SUM(duration),0) FROM reading_time WHERE end_time >= ?;")) {
+        st.bind_int64(1, sinceUs);
+        if (st.step() == SQLITE_ROW) totalUs = st.col_int64(0);
     }
-    sqlite3_close(db);
     return (totalUs + US / 2) / US;
 }
 
