@@ -19,6 +19,7 @@
 // stb_image_write 实现归属本 TU（Skia 移除后）。
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
+#include <stb_image.h>   // 解码实现在 Engine/stb_image_impl.cpp（core 链接）
 
 #include "../Platform/Platform.h"
 
@@ -245,8 +246,6 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     const auto* rec = sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return;
     const auto profT0 = std::chrono::steady_clock::now();
-    // FreeType 字面非线程安全：整段文本绘制（含 FT_Get_Char_Index/get_glyph）持锁。
-    std::lock_guard<std::recursive_mutex> ftlk(sdl_detail::ft_mutex());
     if (std::getenv("SR_BACKEND_TRACE")) {
         static int calls = 0;
         if ((calls++ % 200) == 0) {
@@ -420,8 +419,11 @@ void SdlRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
                                       const litehtml::web_color& color)
 {
     const auto& box = layer.border_box;
+    // 圆角实心填充：以 border_radius 裁剪后填充（角弧外不绘制）。
+    push_clip(box, layer.border_radius);
     fill_rect(static_cast<float>(box.x), static_cast<float>(box.y),
               static_cast<float>(box.width), static_cast<float>(box.height), color);
+    pop_clip();
 }
 
 void SdlRenderTarget::draw_borders(const litehtml::borders& bdrs,
@@ -440,14 +442,24 @@ void SdlRenderTarget::draw_borders(const litehtml::borders& bdrs,
 
 void SdlRenderTarget::draw_list_marker(const litehtml::list_marker& marker)
 {
-    // 圆点/序号：简化为实心圆点（disc）。
     const float mw = static_cast<float>(marker.pos.width), mh = static_cast<float>(marker.pos.height);
     const float cx = static_cast<float>(marker.pos.x) + mw / 2.0f;
     const float cy = static_cast<float>(marker.pos.y) + mh / 2.0f;
-    const float r = std::max(1.5f, mh / 6.0f);
+    // square：实心方块（略内缩）；disc/circle：圆（实心 / 空心环）。
+    if (marker.marker_type == litehtml::list_style_type_square) {
+        fill_rect(static_cast<float>(marker.pos.x) + 1, static_cast<float>(marker.pos.y) + 1,
+                  mw - 2, mh - 2, marker.color);
+        pixels_dirty_ = true;
+        return;
+    }
+    const bool hollow = (marker.marker_type == litehtml::list_style_type_circle);
+    const float r = std::max(1.5f, std::min(mw, mh) / 2.0f);
+    const float band = std::max(1.0f, r * 0.22f);
+    const float inner = std::max(0.0f, r - band);
     const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     int dx0 = static_cast<int>((cx - r - ox_) * kx), dx1 = static_cast<int>((cx + r - ox_) * kx);
     int dy0 = static_cast<int>((cy - r - oy_) * ky), dy1 = static_cast<int>((cy + r - oy_) * ky);
+    dx1 += 1; dy1 += 1;   // 含边界像素（圆环恰触外缘）
     ClipEntry clip = intersect_clip(m_impl->clips);
     RGBA c = to_rgba(marker.color);
     for (int yy = std::max(dy0, clip.y0); yy < std::min(dy1, clip.y1); ++yy) {
@@ -455,7 +467,9 @@ void SdlRenderTarget::draw_list_marker(const litehtml::list_marker& marker)
         for (int xx = std::max(dx0, clip.x0); xx < std::min(dx1, clip.x1); ++xx) {
             if (xx < 0 || xx >= width_) continue;
             float ddx = (xx / kx + ox_) - cx, ddy = (yy / ky + oy_) - cy;
-            if (ddx*ddx + ddy*ddy > r*r) continue;
+            const float d2 = ddx * ddx + ddy * ddy;
+            if (d2 > r * r) continue;
+            if (hollow && d2 < inner * inner) continue;
             std::uint8_t* p = m_impl->buf.data() + (static_cast<size_t>(yy) * width_ + xx) * 4;
             p[0]=c.r; p[1]=c.g; p[2]=c.b; p[3]=255;
         }
@@ -688,9 +702,16 @@ const SdlDecodedImage* SdlRenderTarget::get_image(const std::string& url)
     if (!image_provider_) return nullptr;
     auto bytes = image_provider_(url);
     if (bytes.empty()) return nullptr;
-    // stb 解码（实现宏在本 TU 已定义 STB_IMAGE_WRITE；解码另需 stb_image）。
-    // 此处交由宿主容器解码缓存，get_image 仅兜底。
-    return nullptr;
+    int w = 0, h = 0, comp = 0;
+    unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+                                              &w, &h, &comp, 4);
+    if (!px || w <= 0 || h <= 0) { if (px) stbi_image_free(px); return nullptr; }
+    SdlDecodedImage img;
+    img.width = w; img.height = h;
+    img.rgba.assign(px, px + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(px);
+    auto res = image_cache_.emplace(url, std::move(img));
+    return &res.first->second;
 }
 
 std::unique_ptr<SdlRenderTarget> create_sdl_target(int width_px, int height_px)
