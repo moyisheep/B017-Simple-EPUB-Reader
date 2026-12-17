@@ -1,0 +1,2241 @@
+// SdlCompatWindow.cpp —— wx 兼容层窗口实现：SDL 顶层窗口生命周期、Skia 绘制
+// 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
+// 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
+#include "sr_internal.h"
+
+#include <SDL3/SDL.h>
+
+#include "include/core/SkCanvas.h"
+#include "include/core/SkColor.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkPaint.h"
+#include "include/core/SkPath.h"
+#include "include/core/SkRect.h"
+#include "include/core/SkRRect.h"
+#include "include/core/SkSurface.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
+// ===========================================================================
+// 顶层窗口状态
+// ===========================================================================
+struct SrTop {
+    wxWindow* win = nullptr;
+    SDL_Window* sdl = nullptr;
+    bool dirty = false;
+    bool maximized = false;
+    double scale = 1.0;
+    int surfW = 0, surfH = 0;
+    sk_sp<SkSurface> surface;
+    wxAcceleratorTable accel;
+    wxMenuBar* menubar = nullptr;
+};
+
+static std::vector<SrTop*> g_tops;
+static std::vector<wxWindow*> g_deferred_delete;
+static wxWindow* g_focus = nullptr;
+static wxWindow* g_capture = nullptr;
+static wxWindow* g_hover = nullptr;
+static wxWindow* g_active = nullptr;
+
+struct wxWindow::SrWin {
+    bool hidden = false; // wx 语义：子窗口默认可见（顶层窗口由 Show 控制）
+    bool enabled = true;
+    wxRect rect{0, 0, wxDefaultCoord, wxDefaultCoord};
+    wxSize minSize, maxSize;
+    bool minSet = false, maxSet = false;
+    wxFont font;
+    bool fontSet = false;
+    wxColour bg, fg;
+    bool bgSet = false, fgSet = false;
+    int bgStyle = 0;
+    wxCursor cursor{wxCURSOR_ARROW};
+    wxDropTarget* drop = nullptr;
+    int paintDepth = 0;
+    SrTop* top = nullptr; // 仅顶层窗口非空
+};
+
+// ---------------------------------------------------------------------------
+// 存活/顶层辅助
+// ---------------------------------------------------------------------------
+static bool sr_alive(const wxObject* o)
+{
+    return o && !std::weak_ptr<int>(o->sr_alive_).expired();
+}
+
+static bool sr_is_toplevel_type(const wxWindow* w)
+{
+    return w && (dynamic_cast<const wxTopLevelWindow*>(w) || dynamic_cast<const wxPopupWindow*>(w));
+}
+
+static SrTop* sr_top_of(wxWindow* w)
+{
+    for (wxWindow* p = w; p; p = p->parent_) {
+        if (p->impl_ && p->impl_->top) return p->impl_->top;
+    }
+    return nullptr;
+}
+
+static void sr_destroy_top_state(wxWindow* w)
+{
+    if (!w || !w->impl_ || !w->impl_->top) return;
+    SrTop* t = w->impl_->top;
+    w->impl_->top = nullptr;
+    if (t->sdl) {
+        SDL_DestroyWindow(t->sdl);
+        t->sdl = nullptr;
+    }
+    auto it = std::find(g_tops.begin(), g_tops.end(), t);
+    if (it != g_tops.end()) g_tops.erase(it);
+    delete t;
+}
+
+static SrTop* sr_ensure_top(wxWindow* w)
+{
+    if (!w || !w->impl_ || !sr_is_toplevel_type(w)) return nullptr;
+    if (w->impl_->top) return w->impl_->top;
+    SrTop* t = new SrTop();
+    t->win = w;
+    w->impl_->top = t;
+    g_tops.push_back(t);
+    return t;
+}
+
+static SrTop* sr_top_by_sdl_id(Uint32 windowID)
+{
+    if (windowID == 0) return nullptr;
+    for (SrTop* t : g_tops) {
+        if (t->sdl && SDL_GetWindowID(t->sdl) == windowID) return t;
+    }
+    return nullptr;
+}
+
+static void sr_mark_dirty(wxWindow* w)
+{
+    if (SrTop* t = sr_top_of(w)) t->dirty = true;
+    sr_core_wake();
+}
+
+static void sr_apply_cursor(wxWindow* w)
+{
+    if (!w) return;
+    SrTop* t = sr_top_of(w);
+    if (!t || !t->sdl) return;
+    static SDL_Cursor* cache[8] = {};
+    SDL_SystemCursor sys = SDL_SYSTEM_CURSOR_DEFAULT;
+    switch (w->impl_->cursor.type_) {
+        case wxCURSOR_HAND: sys = SDL_SYSTEM_CURSOR_POINTER; break;
+        case wxCURSOR_IBEAM: sys = SDL_SYSTEM_CURSOR_TEXT; break;
+        case wxCURSOR_SIZEWE: sys = SDL_SYSTEM_CURSOR_EW_RESIZE; break;
+        case wxCURSOR_SIZENS: sys = SDL_SYSTEM_CURSOR_NS_RESIZE; break;
+        default: sys = SDL_SYSTEM_CURSOR_DEFAULT; break;
+    }
+    int idx = 0;
+    switch (sys) {
+        case SDL_SYSTEM_CURSOR_POINTER: idx = 1; break;
+        case SDL_SYSTEM_CURSOR_TEXT: idx = 2; break;
+        case SDL_SYSTEM_CURSOR_EW_RESIZE: idx = 3; break;
+        case SDL_SYSTEM_CURSOR_NS_RESIZE: idx = 4; break;
+        default: idx = 0; break;
+    }
+    if (!cache[idx]) cache[idx] = SDL_CreateSystemCursor(sys);
+    if (cache[idx]) SDL_SetCursor(cache[idx]);
+}
+
+// ===========================================================================
+// 绘制上下文 / 绘制管线
+// ===========================================================================
+static SrPaintCtx g_paint_ctx;
+
+SrPaintCtx* sr_current_paint_ctx() { return &g_paint_ctx; }
+
+wxDC* sr_current_paint_dc() { return nullptr; }
+
+static const wxColour& sr_bg_of(const wxWindow* w)
+{
+    static const wxColour kDefault(240, 240, 240);
+    return (w->impl_ && w->impl_->bgSet) ? w->impl_->bg : kDefault;
+}
+
+// 递归绘制窗口树（canvas 已按 scale 缩放；坐标为窗口相对逻辑坐标）
+static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay);
+
+static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay)
+{
+    if (!sr_alive(w) || !w->impl_ || w->impl_->hidden) return;
+    const wxRect& r = w->impl_->rect;
+    const int wpx = r.width < 0 ? 0 : r.width;
+    const int hpx = r.height < 0 ? 0 : r.height;
+    if (wpx <= 0 || hpx <= 0) return;
+
+    canvas->save();
+    canvas->translate(static_cast<SkScalar>(ax), static_cast<SkScalar>(ay));
+    canvas->clipRect(SkRect::MakeWH(static_cast<SkScalar>(wpx), static_cast<SkScalar>(hpx)));
+
+    // 背景：显式设置用显式色；PAINT 风格不填（自绘铺满）；其余填默认灰。
+    if (w->impl_->bgSet) {
+        SkPaint p;
+        p.setColor(SkColorSetARGB(sr_bg_of(w).Alpha(), sr_bg_of(w).Red(),
+                                  sr_bg_of(w).Green(), sr_bg_of(w).Blue()));
+        canvas->drawPaint(p);
+    } else if (w->impl_->bgStyle != wxBG_STYLE_PAINT) {
+        SkPaint p;
+        p.setColor(SkColorSetARGB(255, 240, 240, 240));
+        canvas->drawPaint(p);
+    }
+
+    std::weak_ptr<int> alive = w->sr_alive_;
+    g_paint_ctx.canvas = canvas;
+    g_paint_ctx.scale = scale > 0 ? scale : 1.0;
+    g_paint_ctx.originX = ax;
+    g_paint_ctx.originY = ay;
+    g_paint_ctx.window = w;
+    w->impl_->paintDepth++;
+    wxPaintEvent ev(w->GetId());
+    ev.SetEventObject(w);
+    w->ProcessEvent(ev);
+    w->impl_->paintDepth--;
+    if (alive.expired()) {
+        canvas->restore();
+        return;
+    }
+
+    for (wxWindow* c : w->children_) {
+        if (!c || !c->impl_ || c->impl_->hidden) continue;
+        paint_tree(c, canvas, scale, ax + c->impl_->rect.x, ay + c->impl_->rect.y);
+    }
+    g_paint_ctx.canvas = nullptr;
+    g_paint_ctx.window = nullptr;
+    canvas->restore();
+}
+
+static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay)
+{
+    paint_one(w, canvas, scale, ax, ay);
+}
+
+static bool sr_toplevel_shown(SrTop* t)
+{
+    return t->sdl && (SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_HIDDEN) == 0;
+}
+
+static void sr_paint_toplevel(SrTop* t)
+{
+    if (!t->sdl) return;
+    int lw = 0, lh = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(t->sdl, &lw, &lh);
+    SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
+    if (lw <= 0 || lh <= 0 || pw <= 0 || ph <= 0) return;
+    t->scale = static_cast<double>(pw) / static_cast<double>(lw);
+    if (t->scale <= 0) t->scale = 1.0;
+
+    if (t->surfW != pw || t->surfH != ph || !t->surface) {
+        const SkImageInfo info = SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType,
+                                                   kPremul_SkAlphaType);
+        t->surface = SkSurfaces::Raster(info);
+        t->surfW = pw;
+        t->surfH = ph;
+    }
+    if (!t->surface) return;
+
+    SkCanvas* canvas = t->surface->getCanvas();
+    canvas->save();
+    canvas->setMatrix(SkMatrix::I());
+    SkPaint clearPaint;
+    clearPaint.setColor(SkColorSetARGB(255, 240, 240, 240));
+    canvas->drawPaint(clearPaint);
+    canvas->scale(static_cast<SkScalar>(t->scale), static_cast<SkScalar>(t->scale));
+    paint_one(t->win, canvas, t->scale, 0, 0);
+    canvas->restore();
+
+    std::vector<unsigned char> buf(static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4);
+    if (!t->surface->readPixels(
+            SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+            buf.data(), pw * 4, 0, 0))
+        return;
+
+    SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
+    if (!ws) return;
+    if (!SDL_ConvertPixels(pw, ph, SDL_PIXELFORMAT_RGBA8888, buf.data(), pw * 4,
+                           ws->format, ws->pixels, ws->pitch))
+        return;
+    SDL_UpdateWindowSurface(t->sdl);
+    t->dirty = false;
+}
+
+void sr_paint_dirty_toplevels()
+{
+    for (SrTop* t : g_tops) {
+        if (!t->dirty || !t->sdl) continue;
+        if ((SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_MINIMIZED) != 0) continue;
+        if ((SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_HIDDEN) != 0) continue;
+        sr_paint_toplevel(t);
+    }
+}
+
+void sr_render_window_tree_to_canvas(wxWindow* win, SkCanvas* canvas, double scale,
+                                     int w, int h)
+{
+    (void)scale; // 调用方（wxWindowDC 离屏渲染）已对 canvas 应用 scale
+    if (!win || !canvas) return;
+    paint_one(win, canvas, scale > 0 ? scale : 1.0, 0, 0);
+    // paint_one 不负责顶层子窗（win 自身作为根），其子窗已在内部递归。
+    (void)w;
+    (void)h;
+}
+
+// ===========================================================================
+// SDL 顶层窗口创建
+// ===========================================================================
+static void sr_create_sdl_window(wxWindow* w, SrTop* t)
+{
+    if (t->sdl) return;
+    const long style = w->style_;
+    const bool popup = dynamic_cast<wxPopupWindow*>(w) != nullptr;
+    Uint32 flags = SDL_WINDOW_HIDDEN;
+    if (popup) {
+        flags |= SDL_WINDOW_POPUP_MENU;
+    } else if ((style & wxBORDER_NONE) != 0 || (style & wxFRAME_TOOL_WINDOW) != 0) {
+        flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY;
+        if ((style & wxFRAME_TOOL_WINDOW) != 0) flags |= SDL_WINDOW_NOT_FOCUSABLE;
+    } else {
+        flags |= SDL_WINDOW_RESIZABLE;
+    }
+    if ((style & wxSTAY_ON_TOP) != 0) flags |= SDL_WINDOW_ALWAYS_ON_TOP;
+
+    int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
+    const wxRect& r = w->impl_->rect;
+    if (r.x != wxDefaultCoord && r.y != wxDefaultCoord) {
+        x = r.x;
+        y = r.y;
+    }
+    int cw = 640, ch = 480;
+    if (r.width != wxDefaultCoord && r.width > 0) cw = r.width;
+    if (r.height != wxDefaultCoord && r.height > 0) ch = r.height;
+
+    const wxString ttl = w->GetTitle();
+    const std::string title8 = sr_wide_to_utf8(ttl.wstr());
+    t->sdl = SDL_CreateWindow(title8.c_str(), cw, ch, flags);
+    if (!t->sdl) return;
+    SDL_SetWindowPosition(t->sdl, x, y);
+    SDL_StartTextInput(t->sdl);
+    t->dirty = true;
+}
+
+// ===========================================================================
+// 命中测试与坐标
+// ===========================================================================
+static wxWindow* sr_hit_test(wxWindow* w, int x, int y)
+{
+    if (!w || !w->impl_) return nullptr;
+    if (w->impl_->hidden) return nullptr;
+    for (auto it = w->children_.rbegin(); it != w->children_.rend(); ++it) {
+        wxWindow* c = *it;
+        if (!c || !c->impl_ || c->impl_->hidden) continue;
+        const wxRect& r = c->impl_->rect;
+        if (r.width > 0 && r.height > 0 && r.Contains(x, y)) {
+            if (wxWindow* deep = sr_hit_test(c, x - r.x, y - r.y)) return deep;
+            return c;
+        }
+    }
+    return w;
+}
+
+// 顶层客户坐标 → 目标窗口客户坐标
+static wxPoint sr_point_in(wxWindow* target, const wxPoint& topLeftPt)
+{
+    int x = topLeftPt.x, y = topLeftPt.y;
+    for (wxWindow* p = target; p; p = p->parent_) {
+        if (p->impl_ && p->impl_->top) break; // 到达顶层
+        if (p->parent_) {
+            x -= p->impl_->rect.x;
+            y -= p->impl_->rect.y;
+        }
+    }
+    return wxPoint(x, y);
+}
+
+static wxPoint sr_toplevel_client_of_screen(SrTop* t)
+{
+    int x = 0, y = 0;
+    if (t && t->sdl) SDL_GetWindowPosition(t->sdl, &x, &y);
+    return wxPoint(x, y);
+}
+
+// ===========================================================================
+// 布局：sizer
+// ===========================================================================
+static int sr_border_side(int flag, int which)
+{
+    // which: 0=left 1=right 2=top 3=bottom
+    if (flag & wxALL) return true;
+    switch (which) {
+        case 0: return (flag & wxLEFT) != 0;
+        case 1: return (flag & wxRIGHT) != 0;
+        case 2: return (flag & wxTOP) != 0;
+        case 3: return (flag & wxBOTTOM) != 0;
+    }
+    return false;
+}
+
+static wxSize sr_sizer_min(wxSizer* s);
+
+static wxSize sr_item_min(const wxSizer::Item& it)
+{
+    if (it.window) {
+        wxWindow* w = it.window;
+        if (w->impl_ && w->impl_->hidden) return wxSize(0, 0); // wx：隐藏项不占空间
+        wxSize best = w->GetBestSize();
+        wxSize mn = w->GetMinSize();
+        wxSize sz = best;
+        if (mn.x > sz.x) sz.x = mn.x;
+        if (mn.y > sz.y) sz.y = mn.y;
+        return sz;
+    }
+    if (it.sizer) return sr_sizer_min(it.sizer);
+    if (it.stretch || it.proportion > 0) return wxSize(0, 0);
+    return wxSize(it.spacer, it.spacer);
+}
+
+static wxSize sr_sizer_min(wxSizer* s)
+{
+    if (!s) return wxSize(0, 0);
+    const bool vert = s->IsVertical();
+    int mainLen = 0, cross = 0;
+    for (const wxSizer::Item& it : s->items_) {
+        wxSize m = sr_item_min(it);
+        int b1 = sr_border_side(it.flag, vert ? 2 : 0) ? it.border : 0;
+        int b2 = sr_border_side(it.flag, vert ? 3 : 1) ? it.border : 0;
+        int bCross1 = sr_border_side(it.flag, vert ? 0 : 2) ? it.border : 0;
+        int bCross2 = sr_border_side(it.flag, vert ? 1 : 3) ? it.border : 0;
+        int len = vert ? m.y : m.x;
+        int cw = vert ? m.x : m.y;
+        mainLen += len + b1 + b2;
+        cross = std::max(cross, cw + bCross1 + bCross2);
+    }
+    return vert ? wxSize(cross, mainLen) : wxSize(mainLen, cross);
+}
+
+static void sr_layout_sizer(wxSizer* s, const wxRect& r);
+
+static void sr_layout_sizer_item(const wxSizer::Item& it, const wxRect& rect)
+{
+    if (it.window) it.window->SetSize(rect);
+    else if (it.sizer) sr_layout_sizer(it.sizer, rect);
+}
+
+static void sr_layout_sizer(wxSizer* s, const wxRect& r)
+{
+    if (!s || s->items_.empty()) return;
+    const bool vert = s->IsVertical();
+    const int totalMain = vert ? r.height : r.width;
+    const int totalCross = vert ? r.width : r.height;
+
+    struct Run {
+        int minLen = 0;
+        int bMain1 = 0, bMain2 = 0, bCross1 = 0, bCross2 = 0;
+        int proportion = 0;
+        const wxSizer::Item* it = nullptr;
+    };
+    std::vector<Run> runs;
+    int fixed = 0, stretchUnits = 0;
+    for (const wxSizer::Item& it : s->items_) {
+        Run run;
+        run.it = &it;
+        run.proportion = it.stretch ? std::max(1, it.proportion) : it.proportion;
+        if (it.window && it.window->impl_ && it.window->impl_->hidden) {
+            run.proportion = 0; // wx：隐藏项不参与布局分配
+            run.minLen = 0;
+            run.bMain1 = run.bMain2 = run.bCross1 = run.bCross2 = 0;
+            runs.push_back(run);
+            continue;
+        }
+        wxSize m = sr_item_min(it);
+        run.minLen = vert ? m.y : m.x;
+        run.bMain1 = sr_border_side(it.flag, vert ? 2 : 0) ? it.border : 0;
+        run.bMain2 = sr_border_side(it.flag, vert ? 3 : 1) ? it.border : 0;
+        run.bCross1 = sr_border_side(it.flag, vert ? 0 : 2) ? it.border : 0;
+        run.bCross2 = sr_border_side(it.flag, vert ? 1 : 3) ? it.border : 0;
+        if (run.proportion > 0) stretchUnits += run.proportion;
+        else fixed += run.minLen;
+        fixed += run.bMain1 + run.bMain2;
+        runs.push_back(run);
+    }
+
+    int extra = totalMain - fixed;
+    int pos = vert ? r.y : r.x;
+    for (const Run& run : runs) {
+        const wxSizer::Item& it = *run.it;
+        int len = run.proportion > 0
+                      ? std::max(run.minLen, extra > 0 ? extra * run.proportion / stretchUnits : 0)
+                      : run.minLen;
+        pos += run.bMain1;
+        int crossStart = vert ? r.x : r.y;
+        int crossAvail = totalCross - run.bCross1 - run.bCross2;
+        if (crossAvail < 0) crossAvail = 0;
+        int crossLen;
+        int crossOff = 0;
+        wxSize best = sr_item_min(it);
+        int bestCross = vert ? best.x : best.y;
+        if (it.flag & wxEXPAND) {
+            crossLen = crossAvail;
+        } else {
+            crossLen = std::min(bestCross, crossAvail);
+            if (it.flag & (vert ? wxALIGN_CENTER_HORIZONTAL : wxALIGN_CENTER_VERTICAL))
+                crossOff = (crossAvail - crossLen) / 2;
+        }
+        wxRect rect;
+        if (vert) rect = wxRect(crossStart + run.bCross1 + crossOff, pos, crossLen, len);
+        else rect = wxRect(pos, crossStart + run.bCross1 + crossOff, len, crossLen);
+        sr_layout_sizer_item(it, rect);
+        pos += len + run.bMain2;
+    }
+}
+
+// ===========================================================================
+// wxWindow 基础实现
+// ===========================================================================
+wxWindow::wxWindow(wxWindow* parent, wxWindowID id, const wxPoint& pos,
+                   const wxSize& size, long style, const wxString& name)
+{
+    impl_ = new SrWin();
+    parent_ = parent;
+    id_ = id;
+    name_ = name;
+    style_ = style;
+    impl_->rect.x = pos.x;
+    impl_->rect.y = pos.y;
+    impl_->rect.width = size.x;
+    impl_->rect.height = size.y;
+    if (parent_) parent_->sr_add_child(this);
+}
+
+wxWindow::~wxWindow()
+{
+    if (g_focus == this) g_focus = nullptr;
+    if (g_capture == this) {
+        g_capture = nullptr;
+        SDL_CaptureMouse(false);
+    }
+    if (g_hover == this) g_hover = nullptr;
+    if (g_active == this) g_active = nullptr;
+    while (!children_.empty()) {
+        wxWindow* c = children_.back();
+        c->parent_ = nullptr;
+        delete c; // 子窗析构会把自己从 children_ 移除
+    }
+    sr_destroy_top_state(this);
+    if (parent_) parent_->sr_remove_child(this);
+    delete impl_->drop;
+    impl_->drop = nullptr;
+    delete sizer_;
+    sizer_ = nullptr;
+    delete impl_;
+    impl_ = nullptr;
+}
+
+void wxWindow::sr_add_child(wxWindow* c)
+{
+    if (!c) return;
+    children_.push_back(c);
+    c->sr_parent_ = this; // 事件传播沿父链
+}
+
+void wxWindow::sr_remove_child(wxWindow* c)
+{
+    auto it = std::find(children_.begin(), children_.end(), c);
+    if (it != children_.end()) children_.erase(it);
+}
+
+void wxWindow::sr_set_font_recursive(const wxFont& f)
+{
+    impl_->font = f;
+    impl_->fontSet = true;
+    for (wxWindow* c : children_) {
+        if (c && c->impl_ && !c->impl_->fontSet) c->sr_set_font_recursive(f);
+    }
+}
+
+void wxWindow::sr_notify_children_size()
+{
+    for (wxWindow* c : children_) {
+        if (!c || !c->impl_) continue;
+        if (c->impl_->hidden) continue;
+        wxSize sz = c->GetSize();
+        if (sz.x < 0 || sz.y < 0) continue;
+        wxSizeEvent ev(sz, c->GetId());
+        ev.SetEventObject(c);
+        try { c->ProcessEvent(ev); } catch (...) {}
+    }
+}
+
+void wxWindow::SetLabel(const wxString& s) { label_ = s; }
+
+bool wxWindow::AcceptsFocus() const { return impl_ && impl_->enabled; }
+
+bool wxWindow::AcceptsFocusFromKeyboard() const { return AcceptsFocus() && can_focus_; }
+
+void wxWindow::sr_on_focus(bool got)
+{
+    (void)got;
+}
+
+static void sr_send_focus_event(wxWindow* w, wxEventType type)
+{
+    wxFocusEvent ev(type, w->GetId());
+    ev.SetEventObject(w);
+    w->ProcessEvent(ev);
+}
+
+void wxWindow::SetFocus()
+{
+    if (!impl_) return;
+    if (!AcceptsFocus()) return;
+    if (g_focus == this) return;
+    wxWindow* old = g_focus;
+    g_focus = this;
+    if (old && sr_alive(old)) {
+        old->sr_on_focus(false);
+        sr_send_focus_event(old, wxEVT_KILL_FOCUS);
+    }
+    sr_on_focus(true);
+    sr_send_focus_event(this, wxEVT_SET_FOCUS);
+    sr_mark_dirty(this);
+}
+
+wxWindow* wxWindow::FindFocus() { return g_focus; }
+
+bool wxWindow::Show(bool show)
+{
+    if (!impl_) return true;
+    SrTop* t = impl_->top;
+    if (!t && sr_is_toplevel_type(this)) t = sr_ensure_top(this);
+    if (t) {
+        if (show) {
+            if (!t->sdl) sr_create_sdl_window(this, t);
+            if (t->sdl) {
+                SDL_ShowWindow(t->sdl);
+                SDL_RaiseWindow(t->sdl);
+            }
+            t->dirty = true;
+            if (!g_active) g_active = this;
+        } else if (t->sdl) {
+            SDL_HideWindow(t->sdl);
+        }
+        sr_core_wake();
+    } else {
+        const bool was = impl_->hidden;
+        impl_->hidden = !show;
+        if (was != impl_->hidden) {
+            if (parent_) parent_->Refresh(false);
+            else sr_mark_dirty(this);
+        }
+    }
+    return true;
+}
+
+bool wxWindow::IsShown() const
+{
+    if (!impl_) return false;
+    if (impl_->top) {
+        return impl_->top->sdl && (SDL_GetWindowFlags(impl_->top->sdl) & SDL_WINDOW_HIDDEN) == 0;
+    }
+    if (sr_is_toplevel_type(this)) return false; // 顶层窗口未经 Show() 不算可见
+    return !impl_->hidden;
+}
+
+bool wxWindow::IsShownOnScreen() const
+{
+    for (const wxWindow* p = this; p; p = p->parent_) {
+        if (!p->impl_) return false;
+        if (p->impl_->top) return sr_toplevel_shown(p->impl_->top);
+        if (p->impl_->hidden) return false;
+    }
+    return false;
+}
+
+bool wxWindow::Enable(bool enable)
+{
+    if (!impl_) return true;
+    const bool was = impl_->enabled;
+    impl_->enabled = enable;
+    if (was != enable) sr_mark_dirty(this);
+    return true;
+}
+
+bool wxWindow::IsEnabled() const { return impl_ && impl_->enabled; }
+
+void wxWindow::SetSize(const wxRect& r)
+{
+    if (!impl_) return;
+    SrTop* t = impl_->top;
+    if (!t && sr_is_toplevel_type(this)) t = sr_ensure_top(this);
+    if (t) {
+        const bool sizeChanged = r.width != impl_->rect.width || r.height != impl_->rect.height;
+        const bool posChanged = r.x != impl_->rect.x || r.y != impl_->rect.y;
+        impl_->rect = r;
+        if (t->sdl) {
+            if (r.width != wxDefaultCoord && r.width > 0 && r.height != wxDefaultCoord && r.height > 0 &&
+                sizeChanged)
+                SDL_SetWindowSize(t->sdl, r.width, r.height);
+            if (posChanged && r.x != wxDefaultCoord && r.y != wxDefaultCoord)
+                SDL_SetWindowPosition(t->sdl, r.x, r.y);
+            t->dirty = true;
+        }
+        Layout();
+        if (sizeChanged) {
+            wxSizeEvent ev(wxSize(r.width, r.height), GetId());
+            ev.SetEventObject(this);
+            ProcessEvent(ev);
+        }
+        sr_core_wake();
+    } else {
+        const bool sizeChanged = r.width != impl_->rect.width || r.height != impl_->rect.height;
+        impl_->rect = r;
+        if (sizeChanged) {
+            Layout();
+            wxSizeEvent ev(wxSize(r.width, r.height), GetId());
+            ev.SetEventObject(this);
+            ProcessEvent(ev);
+        }
+        sr_mark_dirty(this);
+    }
+}
+
+void wxWindow::SetClientSize(int w, int h) { SetSize(wxRect(impl_ ? impl_->rect.x : 0, impl_ ? impl_->rect.y : 0, w, h)); }
+
+void wxWindow::Move(int x, int y)
+{
+    if (!impl_) return;
+    SrTop* t = impl_->top;
+    if (t) {
+        impl_->rect.x = x;
+        impl_->rect.y = y;
+        if (t->sdl) SDL_SetWindowPosition(t->sdl, x, y);
+        sr_core_wake();
+    } else {
+        impl_->rect.x = x;
+        impl_->rect.y = y;
+        sr_mark_dirty(this);
+    }
+}
+
+wxPoint wxWindow::GetPosition() const
+{
+    if (impl_ && impl_->top && impl_->top->sdl) {
+        int x = 0, y = 0;
+        SDL_GetWindowPosition(impl_->top->sdl, &x, &y);
+        return wxPoint(x, y);
+    }
+    return impl_ ? wxPoint(impl_->rect.x, impl_->rect.y) : wxPoint();
+}
+
+wxPoint wxWindow::GetScreenPosition() const { return GetPosition(); }
+
+wxSize wxWindow::GetSize() const
+{
+    if (impl_ && impl_->top && impl_->top->sdl) {
+        int w = 0, h = 0;
+        SDL_GetWindowSize(impl_->top->sdl, &w, &h);
+        return wxSize(w, h);
+    }
+    return impl_ ? wxSize(impl_->rect.width, impl_->rect.height) : wxSize();
+}
+
+wxSize wxWindow::GetClientSize() const { return GetSize(); }
+
+wxPoint wxWindow::ClientToScreen(const wxPoint& p) const
+{
+    wxPoint base(0, 0);
+    for (const wxWindow* q = this; q; q = q->parent_) {
+        if (q->impl_ && q->impl_->top) {
+            base = sr_toplevel_client_of_screen(q->impl_->top);
+            break;
+        }
+        if (q->parent_) {
+            base.x += q->impl_->rect.x;
+            base.y += q->impl_->rect.y;
+        }
+    }
+    return wxPoint(base.x + p.x, base.y + p.y);
+}
+
+void wxWindow::ClientToScreen(int* x, int* y) const
+{
+    wxPoint p = ClientToScreen(wxPoint(x ? *x : 0, y ? *y : 0));
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+
+wxPoint wxWindow::ScreenToClient(const wxPoint& p) const
+{
+    wxPoint base(0, 0);
+    for (const wxWindow* q = this; q; q = q->parent_) {
+        if (q->impl_ && q->impl_->top) {
+            base = sr_toplevel_client_of_screen(q->impl_->top);
+            break;
+        }
+        if (q->parent_) {
+            base.x += q->impl_->rect.x;
+            base.y += q->impl_->rect.y;
+        }
+    }
+    return wxPoint(p.x - base.x, p.y - base.y);
+}
+
+void wxWindow::ScreenToClient(int* x, int* y) const
+{
+    wxPoint p = ScreenToClient(wxPoint(x ? *x : 0, y ? *y : 0));
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+
+wxWindow* wxWindow::GetTopLevelParent() const { return wxGetTopLevelParent(const_cast<wxWindow*>(this)); }
+
+void wxWindow::SetMinSize(const wxSize& s) { if (impl_) { impl_->minSize = s; impl_->minSet = true; } }
+wxSize wxWindow::GetMinSize() const { return impl_ && impl_->minSet ? impl_->minSize : wxSize(0, 0); }
+void wxWindow::SetMaxSize(const wxSize& s) { if (impl_) { impl_->maxSize = s; impl_->maxSet = true; } }
+wxSize wxWindow::GetMaxSize() const { return impl_ && impl_->maxSet ? impl_->maxSize : wxSize(0, 0); }
+
+int wxWindow::FromDIP(int v) const { return v; }
+wxSize wxWindow::FromDIP(const wxSize& s) const { return s; }
+wxSize wxWindow::GetDPI() const
+{
+    const double sc = GetContentScaleFactor();
+    return wxSize(static_cast<int>(96 * sc + 0.5), static_cast<int>(96 * sc + 0.5));
+}
+
+double wxWindow::GetContentScaleFactor() const
+{
+    SrTop* t = sr_top_of(const_cast<wxWindow*>(this));
+    if (t && t->sdl) {
+        int lw = 0, lh = 0, pw = 0, ph = 0;
+        SDL_GetWindowSize(t->sdl, &lw, &lh);
+        SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
+        if (lw > 0 && pw > 0) return static_cast<double>(pw) / static_cast<double>(lw);
+    }
+    return t ? t->scale : 1.0;
+}
+
+void wxWindow::SetSizer(wxSizer* sizer, bool deleteOld)
+{
+    if (deleteOld && sizer_ && sizer_ != sizer) delete sizer_;
+    sizer_ = sizer;
+    if (sizer_) sizer_->owner_ = this;
+    Layout();
+}
+
+void wxWindow::Layout()
+{
+    if (!sizer_) return;
+    sizer_->Layout();
+}
+
+void wxWindow::Fit()
+{
+    wxSize best = GetBestSize();
+    SetClientSize(best);
+}
+
+void wxWindow::Centre(int direction)
+{
+    (void)direction;
+    SrTop* t = sr_top_of(this);
+    wxRect area(0, 0, 0, 0);
+    int idx = wxDisplay::GetFromWindow(this);
+    if (idx < 0) idx = 0;
+    wxDisplay disp(idx);
+    area = disp.GetClientArea();
+    wxSize sz = GetSize();
+    int x = area.x + (area.width - sz.x) / 2;
+    int y = area.y + (area.height - sz.y) / 2;
+    if (impl_ && impl_->top && impl_->top->sdl) SDL_SetWindowPosition(impl_->top->sdl, x, y);
+    else if (impl_) { impl_->rect.x = x; impl_->rect.y = y; }
+}
+
+void wxWindow::Refresh(bool eraseBackground, const wxRect* rect)
+{
+    (void)eraseBackground;
+    (void)rect;
+    sr_mark_dirty(this);
+}
+
+void wxWindow::Update()
+{
+    SrTop* t = sr_top_of(this);
+    if (t && sr_toplevel_shown(t)) sr_paint_toplevel(t);
+}
+
+void wxWindow::sr_paint(wxDC& dc) { (void)dc; }
+
+bool wxWindow::sr_is_painting() const { return impl_ && impl_->paintDepth > 0; }
+
+bool wxWindow::sr_try_close(bool force)
+{
+    (void)force;
+    wxCloseEvent ev(wxEVT_CLOSE_WINDOW, GetId());
+    ev.SetEventObject(this);
+    ProcessEvent(ev);
+    if (ev.GetVeto()) return false;
+    Destroy();
+    return true;
+}
+
+bool wxWindow::Close(bool force) { return sr_try_close(force); }
+
+void wxWindow::Destroy()
+{
+    if (!sr_alive(this)) return;
+    // 先发 DESTROY（与 wx 相同：销毁前通知）
+    {
+        wxWindowDestroyEvent ev(GetId());
+        ev.SetEventObject(this);
+        try { ProcessEvent(ev); } catch (...) {}
+    }
+    // 递归销毁子窗（拷贝列表，销毁过程中 children_ 会被修改）
+    std::vector<wxWindow*> kids = children_;
+    for (wxWindow* c : kids) {
+        if (sr_alive(c)) c->Destroy();
+    }
+    children_.clear();
+    sr_destroy_top_state(this);
+    if (parent_) parent_->sr_remove_child(this);
+    parent_ = nullptr;
+    delete this;
+}
+
+void wxWindow::Raise()
+{
+    if (!parent_) return;
+    auto it = std::find(parent_->children_.begin(), parent_->children_.end(), this);
+    if (it != parent_->children_.end()) {
+        parent_->children_.erase(it);
+        parent_->children_.push_back(this);
+    }
+    SrTop* t = sr_top_of(this);
+    if (t && t->sdl) SDL_RaiseWindow(t->sdl);
+}
+
+void wxWindow::Lower()
+{
+    if (!parent_) return;
+    auto it = std::find(parent_->children_.begin(), parent_->children_.end(), this);
+    if (it != parent_->children_.end()) {
+        parent_->children_.erase(it);
+        parent_->children_.insert(parent_->children_.begin(), this);
+    }
+}
+
+void wxWindow::CaptureMouse()
+{
+    g_capture = this;
+    SDL_CaptureMouse(true);
+}
+
+void wxWindow::ReleaseMouse()
+{
+    if (g_capture == this) {
+        g_capture = nullptr;
+        SDL_CaptureMouse(false);
+    }
+}
+
+bool wxWindow::HasCapture() const { return g_capture == this; }
+wxWindow* wxWindow::GetCapture() { return g_capture; }
+
+void wxWindow::SetCursor(const wxCursor& c)
+{
+    if (!impl_) return;
+    impl_->cursor = c;
+    if (g_hover == this) sr_apply_cursor(this);
+}
+
+void wxWindow::SetDropTarget(wxDropTarget* t)
+{
+    if (!impl_) return;
+    delete impl_->drop;
+    impl_->drop = t;
+}
+
+wxDropTarget* wxWindow::GetDropTarget() const { return impl_ ? impl_->drop : nullptr; }
+wxDropTarget* wxWindow::sr_take_drop_target()
+{
+    if (!impl_) return nullptr;
+    wxDropTarget* t = impl_->drop;
+    impl_->drop = nullptr;
+    return t;
+}
+
+void wxWindow::SetFont(const wxFont& f) { sr_set_font_recursive(f); }
+const wxFont& wxWindow::GetFont() const
+{
+    static const wxFont kDefault = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+    return (impl_ && impl_->fontSet) ? impl_->font : kDefault;
+}
+const wxFont& wxWindow::GetDefaultFont() const
+{
+    static const wxFont kDefault = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+    return kDefault;
+}
+
+void wxWindow::SetForegroundColour(const wxColour& c) { if (impl_) { impl_->fg = c; impl_->fgSet = c.IsOk(); } }
+wxColour wxWindow::GetForegroundColour() const { return impl_ && impl_->fgSet ? impl_->fg : wxColour(0, 0, 0); }
+void wxWindow::SetBackgroundColour(const wxColour& c) { if (impl_) { impl_->bg = c; impl_->bgSet = c.IsOk(); } }
+wxColour wxWindow::GetBackgroundColour() const { return impl_ && impl_->bgSet ? impl_->bg : wxColour(240, 240, 240); }
+void wxWindow::SetBackgroundStyle(int style) { if (impl_) impl_->bgStyle = style; }
+int wxWindow::GetBackgroundStyle() const { return impl_ ? impl_->bgStyle : 0; }
+
+void wxWindow::SetTitle(const wxString& t)
+{
+    if (impl_ && impl_->top) {
+        impl_->top->win = this;
+        if (impl_->top->sdl) SDL_SetWindowTitle(impl_->top->sdl, sr_wide_to_utf8(t.wstr()).c_str());
+    }
+}
+
+wxString wxWindow::GetTitle() const
+{
+    if (auto* tl = dynamic_cast<const wxTopLevelWindow*>(this)) return tl->title_;
+    return wxString();
+}
+
+void wxWindow::Maximize(bool maximize)
+{
+    SrTop* t = sr_top_of(this);
+    if (t && t->sdl) {
+        if (maximize) SDL_MaximizeWindow(t->sdl);
+        else SDL_RestoreWindow(t->sdl);
+    }
+    if (t) t->maximized = maximize;
+}
+
+void wxWindow::Iconize(bool iconize)
+{
+    SrTop* t = sr_top_of(this);
+    if (t && t->sdl) {
+        if (iconize) SDL_MinimizeWindow(t->sdl);
+        else SDL_RestoreWindow(t->sdl);
+    }
+}
+
+bool wxWindow::IsMaximized() const
+{
+    SrTop* t = sr_top_of(const_cast<wxWindow*>(this));
+    if (t && t->sdl) return (SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_MAXIMIZED) != 0;
+    return t && t->maximized;
+}
+
+bool wxWindow::IsIconized() const
+{
+    SrTop* t = sr_top_of(const_cast<wxWindow*>(this));
+    if (t && t->sdl) return (SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_MINIMIZED) != 0;
+    return false;
+}
+
+void wxWindow::SetMenuBar(wxMenuBar* bar)
+{
+    SrTop* t = sr_top_of(this);
+    if (t) t->menubar = bar;
+}
+
+wxMenuBar* wxWindow::GetMenuBar() const
+{
+    SrTop* t = sr_top_of(const_cast<wxWindow*>(this));
+    return t ? t->menubar : nullptr;
+}
+
+void wxWindow::SetAcceleratorTable(const wxAcceleratorTable& table)
+{
+    SrTop* t = sr_top_of(this);
+    if (t) t->accel = table;
+}
+
+void wxWindow::SetAcceleratorTable(const wxAcceleratorTable* table)
+{
+    if (table) SetAcceleratorTable(*table);
+}
+
+wxSize wxWindow::DoGetBestSize() const
+{
+    if (impl_ && impl_->minSet) return impl_->minSize;
+    if (sizer_) return sizer_->CalcMin();
+    const wxRect& r = impl_->rect;
+    if (r.width > 0 && r.height > 0) return wxSize(r.width, r.height);
+    return wxSize(60, 20);
+}
+
+bool wxWindow::sr_default_event(wxEvent& ev)
+{
+    if (ev.m_type == wxEVT_PAINT) {
+        wxPaintDC dc(this);
+        sr_paint(dc);
+        return true;
+    }
+    if (ev.m_type == wxEVT_ERASE_BACKGROUND) return true;
+    return false;
+}
+
+// ===========================================================================
+// wxSizer
+// ===========================================================================
+wxSizer::~wxSizer() {}
+
+wxSize wxSizer::CalcMin() const
+{
+    return sr_sizer_min(const_cast<wxSizer*>(this));
+}
+
+void wxSizer::RecalcSizes()
+{
+    if (!owner_) return;
+    wxSize sz = owner_->GetClientSize();
+    sr_layout_sizer(this, wxRect(0, 0, sz.x, sz.y));
+}
+
+void wxSizer::Add(wxWindow* w, int proportion, int flag, int border)
+{
+    Item it;
+    it.window = w;
+    it.proportion = proportion;
+    it.flag = flag;
+    it.border = border;
+    items_.push_back(it);
+}
+
+void wxSizer::Add(wxSizer* s, int proportion, int flag, int border)
+{
+    Item it;
+    it.sizer = s;
+    it.proportion = proportion;
+    it.flag = flag;
+    it.border = border;
+    items_.push_back(it);
+}
+
+void wxSizer::AddSpacer(int size)
+{
+    Item it;
+    it.spacer = size;
+    items_.push_back(it);
+}
+
+void wxSizer::AddStretchSpacer(int proportion)
+{
+    Item it;
+    it.stretch = true;
+    it.proportion = proportion;
+    items_.push_back(it);
+}
+
+void wxSizer::Insert(size_t index, wxWindow* w, int proportion, int flag, int border)
+{
+    Item it;
+    it.window = w;
+    it.proportion = proportion;
+    it.flag = flag;
+    it.border = border;
+    if (index > items_.size()) index = items_.size();
+    items_.insert(items_.begin() + static_cast<long>(index), it);
+}
+
+void wxSizer::Insert(size_t index, wxSizer* s, int proportion, int flag, int border)
+{
+    Item it;
+    it.sizer = s;
+    it.proportion = proportion;
+    it.flag = flag;
+    it.border = border;
+    if (index > items_.size()) index = items_.size();
+    items_.insert(items_.begin() + static_cast<long>(index), it);
+}
+
+bool wxSizer::Detach(wxWindow* w)
+{
+    for (auto it = items_.begin(); it != items_.end(); ++it) {
+        if (it->window == w) {
+            items_.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+void wxSizer::Clear(bool deleteWindows)
+{
+    if (deleteWindows) {
+        for (const Item& it : items_) {
+            if (it.window && sr_alive(it.window)) it.window->Destroy();
+        }
+    }
+    items_.clear();
+}
+
+// ===========================================================================
+// 内置控件
+// ===========================================================================
+static int sr_line_height_px(const wxFont& f)
+{
+    // 与 Draw 层字号约定一致：pt→px（px 字体直接用 px）
+    const float px = f.px_ > 0 ? static_cast<float>(f.px_)
+                               : static_cast<float>(f.pt_ * 96.0 / 72.0);
+    return static_cast<int>(std::ceil(px * 1.35)) + 2;
+}
+
+wxSize wxButton::DoGetBestSize() const
+{
+    if (impl_ && impl_->minSet) return impl_->minSize;
+    wxScreenDC dc;
+    dc.SetFont(GetFont());
+    wxSize ts = dc.GetTextExtent(GetLabel());
+    if (style_ & wxBU_EXACTFIT) return wxSize(ts.x + 12, ts.y + 8);
+    return wxSize(ts.x + 28, ts.y + 10);
+}
+
+void wxButton::sr_paint(wxDC& dc)
+{
+    const wxRect r = GetRect();
+    dc.SetPen(wxPen(wxColour(173, 173, 173), 1));
+    dc.SetBrush(wxBrush(IsEnabled() ? wxColour(232, 232, 232) : wxColour(224, 224, 224)));
+    dc.DrawRoundedRectangle(0, 0, r.width, r.height, 4);
+    dc.SetFont(GetFont());
+    dc.SetTextForeground(IsEnabled() ? wxColour(0, 0, 0) : wxColour(140, 140, 140));
+    wxSize ts = dc.GetTextExtent(GetLabel());
+    dc.DrawText(GetLabel(), (r.width - ts.x) / 2, (r.height - ts.y) / 2);
+}
+
+bool wxButton::sr_default_event(wxEvent& ev)
+{
+    if (ev.m_type == wxEVT_LEFT_UP && IsEnabled()) {
+        wxCommandEvent cmd(wxEVT_BUTTON, GetId());
+        cmd.SetEventObject(this);
+        ProcessEvent(cmd);
+        return true;
+    }
+    return wxWindow::sr_default_event(ev);
+}
+
+wxSize wxStaticText::DoGetBestSize() const
+{
+    if (impl_ && impl_->minSet) return impl_->minSize;
+    wxScreenDC dc;
+    dc.SetFont(GetFont());
+    int maxW = 0;
+    int lines = 1;
+    const wxString& s = GetLabel();
+    wxString cur;
+    std::vector<wxString> parts;
+    for (size_t i = 0; i < s.length(); ++i) {
+        if (s[i] == L'\n') { parts.push_back(cur); cur = wxString(); }
+        else cur += s[i];
+    }
+    parts.push_back(cur);
+    lines = static_cast<int>(parts.size());
+    for (const wxString& p : parts) {
+        wxSize ts = dc.GetTextExtent(p);
+        if (ts.x > maxW) maxW = ts.x;
+    }
+    int h = lines * sr_line_height_px(GetFont());
+    if (wrap_ > 0 && maxW > wrap_) maxW = wrap_;
+    return wxSize(maxW, h);
+}
+
+void wxStaticText::Wrap(int width) { wrap_ = width; }
+
+void wxStaticText::sr_paint(wxDC& dc)
+{
+    dc.SetFont(GetFont());
+    dc.SetTextForeground(impl_ && impl_->fgSet ? impl_->fg : wxColour(0, 0, 0));
+    const wxString& s = GetLabel();
+    const int lh = sr_line_height_px(GetFont());
+    const wxRect r = GetRect();
+    int maxW = r.width > 0 ? r.width : 2000;
+    if (wrap_ > 0) maxW = wrap_;
+    wxString cur;
+    int y = 0;
+    auto flushLine = [&](const wxString& line) {
+        dc.DrawText(line, 0, y);
+        y += lh;
+    };
+    wxString word;
+    for (size_t i = 0; i <= s.length(); ++i) {
+        const wchar_t c = i < s.length() ? s[i].GetValue() : L'\n';
+        if (c == L'\n') {
+            flushLine(cur);
+            cur = wxString();
+            continue;
+        }
+        cur += c;
+        if (wrap_ > 0 && dc.GetTextExtent(cur).x > maxW) {
+            // 回退一个字符换行
+            if (cur.length() > 1) {
+                wxString line = cur;
+                line.RemoveLast(1);
+                flushLine(line);
+                cur = wxString(c);
+            } else {
+                flushLine(cur);
+                cur = wxString();
+            }
+        }
+    }
+}
+
+void wxStaticBitmap::SetBitmap(const wxBitmap& b)
+{
+    bitmap_ = b;
+    Refresh(false);
+}
+
+void wxStaticBitmap::sr_paint(wxDC& dc)
+{
+    if (bitmap_.IsOk()) dc.DrawBitmap(bitmap_, 0, 0, false);
+}
+
+wxSize wxStaticBitmap::DoGetBestSize() const
+{
+    if (impl_ && impl_->minSet) return impl_->minSize;
+    if (bitmap_.IsOk()) return wxSize(bitmap_.GetWidth(), bitmap_.GetHeight());
+    return wxSize(0, 0);
+}
+
+// ===========================================================================
+// wxTextCtrl
+// ===========================================================================
+wxTextCtrl::wxTextCtrl(wxWindow* parent, wxWindowID id, const wxString& value,
+                       const wxPoint& pos, const wxSize& size, long style,
+                       const wxString& name)
+    : wxWindow(parent, id, pos, size, style, name)
+{
+    value_ = value;
+    ins_ = static_cast<int>(value_.length());
+    sel_ = ins_;
+}
+
+void wxTextCtrl::sr_clamp()
+{
+    const int len = static_cast<int>(value_.length());
+    if (ins_ < 0) ins_ = 0;
+    if (ins_ > len) ins_ = len;
+    if (sel_ < 0) sel_ = 0;
+    if (sel_ > len) sel_ = len;
+}
+
+void wxTextCtrl::sr_fire_text()
+{
+    wxCommandEvent ev(wxEVT_TEXT, GetId());
+    ev.SetEventObject(this);
+    ProcessEvent(ev);
+}
+
+void wxTextCtrl::SetValue(const wxString& v)
+{
+    value_ = v;
+    ins_ = 0;
+    sel_ = 0;
+    sr_clamp();
+    Refresh(false);
+    sr_fire_text();
+}
+
+void wxTextCtrl::ChangeValue(const wxString& v)
+{
+    value_ = v;
+    ins_ = 0;
+    sel_ = 0;
+    sr_clamp();
+    Refresh(false);
+}
+
+void wxTextCtrl::SetInsertionPoint(int pos)
+{
+    ins_ = pos;
+    sel_ = pos;
+    sr_clamp();
+}
+
+void wxTextCtrl::GetSelection(long* from, long* to) const
+{
+    if (from) *from = sr_sel_start();
+    if (to) *to = sr_sel_end();
+}
+
+void wxTextCtrl::SetSelection(long from, long to)
+{
+    ins_ = static_cast<int>(to < 0 ? value_.length() : to);
+    sel_ = static_cast<int>(from < 0 ? 0 : from);
+    sr_clamp();
+    Refresh(false);
+}
+
+void wxTextCtrl::WriteText(const wxString& t)
+{
+    const int s0 = sr_sel_start(), s1 = sr_sel_end();
+    std::wstring& s = value_.wstr();
+    s = s.substr(0, static_cast<size_t>(s0)) + t.wstr() +
+        s.substr(static_cast<size_t>(s1));
+    ins_ = s0 + static_cast<int>(t.length());
+    sel_ = ins_;
+    sr_clamp();
+    Refresh(false);
+    sr_fire_text();
+}
+
+bool wxTextCtrl::sr_replace_selection(const wxString& t)
+{
+    WriteText(t);
+    return true;
+}
+
+wxSize wxTextCtrl::DoGetBestSize() const
+{
+    if (impl_ && impl_->minSet) return impl_->minSize;
+    const int h = sr_line_height_px(GetFont()) + 6;
+    return wxSize(120, h);
+}
+
+void wxTextCtrl::sr_on_focus(bool got)
+{
+    Refresh(false);
+    (void)got;
+}
+
+void wxTextCtrl::sr_paint(wxDC& dc)
+{
+    // 绘制由 sr_default_event 的 wxEVT_PAINT 分支统一处理
+    (void)dc;
+}
+
+static void sr_clip_copy_cut(wxTextCtrl* tc, bool cut)
+{
+    const int s0 = tc->sr_sel_start(), s1 = tc->sr_sel_end();
+    if (s1 > s0 && wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(
+            new wxTextDataObject(wxString(tc->value_.wstr().substr(static_cast<size_t>(s0),
+                                                                   static_cast<size_t>(s1 - s0)))));
+        wxTheClipboard->Close();
+    }
+    if (cut) {
+        std::wstring& s = tc->value_.wstr();
+        s = s.substr(0, static_cast<size_t>(s0)) + s.substr(static_cast<size_t>(s1));
+        tc->ins_ = tc->sel_ = s0;
+        tc->Refresh(false);
+        tc->sr_fire_text();
+    }
+}
+
+static void sr_clip_paste(wxTextCtrl* tc)
+{
+    if (!wxTheClipboard->Open()) return;
+    wxTextDataObject data;
+    if (wxTheClipboard->GetData(data)) tc->sr_replace_selection(data.GetText());
+    wxTheClipboard->Close();
+}
+
+bool wxTextCtrl::sr_default_event(wxEvent& ev)
+{
+    if (ev.m_type == wxEVT_KEY_DOWN) {
+        wxKeyEvent& ke = static_cast<wxKeyEvent&>(ev);
+        const int key = ke.GetKeyCode();
+        const bool ctrl = ke.ControlDown();
+        const bool shift = ke.ShiftDown();
+        const int len = static_cast<int>(value_.length());
+        if (ctrl) {
+            switch (key) {
+                case 'A': SelectAll(); Refresh(false); return true;
+                case 'C': sr_clip_copy_cut(this, false); return true;
+                case 'X': sr_clip_copy_cut(this, true); return true;
+                case 'V': sr_clip_paste(this); return true;
+                default: return true;
+            }
+        }
+        auto moveCaret = [&](int d, bool select) {
+            if (select) ins_ += d;
+            else { ins_ += d; sel_ = ins_; }
+            sr_clamp();
+            Refresh(false);
+        };
+        switch (key) {
+            case WXK_BACK:
+                if (sr_sel_end() > sr_sel_start()) {
+                    WriteText(wxString());
+                } else if (ins_ > 0) {
+                    value_.wstr().erase(static_cast<size_t>(ins_ - 1), 1);
+                    ins_--; sel_ = ins_;
+                    Refresh(false);
+                    sr_fire_text();
+                }
+                return true;
+            case WXK_DELETE:
+                if (sr_sel_end() > sr_sel_start()) {
+                    WriteText(wxString());
+                } else if (ins_ < len) {
+                    value_.wstr().erase(static_cast<size_t>(ins_), 1);
+                    sel_ = ins_;
+                    Refresh(false);
+                    sr_fire_text();
+                }
+                return true;
+            case WXK_LEFT: moveCaret(-1, shift); return true;
+            case WXK_RIGHT: moveCaret(1, shift); return true;
+            case WXK_HOME:
+                if (shift) ins_ = 0; else { ins_ = 0; sel_ = 0; }
+                sr_clamp(); Refresh(false);
+                return true;
+            case WXK_END:
+                if (shift) ins_ = len; else { ins_ = len; sel_ = len; }
+                sr_clamp(); Refresh(false);
+                return true;
+            case WXK_RETURN:
+                if (style_ & wxTE_PROCESS_ENTER) {
+                    wxCommandEvent cmd(wxEVT_TEXT_ENTER, GetId());
+                    cmd.SetEventObject(this);
+                    ProcessEvent(cmd);
+                }
+                return true;
+            default:
+                return true; // 文本输入走 SDL TEXT_INPUT
+        }
+    }
+    if (ev.m_type == wxEVT_PAINT) {
+        wxPaintDC dc(this);
+        const wxRect r = GetRect();
+        if (!(style_ & wxNO_BORDER)) {
+            dc.SetPen(wxPen(wxColour(160, 160, 160), 1));
+            dc.SetBrush(wxBrush(GetBackgroundColour()));
+            dc.DrawRectangle(0, 0, r.width, r.height);
+        } else {
+            dc.SetBrush(wxBrush(GetBackgroundColour()));
+            dc.SetPen(wxPen(GetBackgroundColour(), 1));
+            dc.DrawRectangle(0, 0, r.width, r.height);
+        }
+        dc.SetFont(GetFont());
+        const bool focused = (g_focus == this);
+        if (value_.empty() && !GetHint().empty() && !focused) {
+            dc.SetTextForeground(wxColour(150, 150, 150));
+            dc.DrawText(GetHint(), 3, 2);
+        } else {
+            const int s0 = sr_sel_start(), s1 = sr_sel_end();
+            int x = 3;
+            for (int i = 0; i < static_cast<int>(value_.length()); ++i) {
+                const bool selected = focused && i >= s0 && i < s1;
+                const wchar_t ch = value_[i].GetValue();
+                const wxString one(ch);
+                wxSize cs = dc.GetTextExtent(one);
+                if (selected) {
+                    dc.SetBrush(wxBrush(wxColour(51, 153, 255)));
+                    dc.SetPen(wxPen(wxColour(51, 153, 255), 1));
+                    dc.DrawRectangle(x, 2, cs.x, r.height - 4);
+                }
+                dc.SetTextForeground(wxColour(0, 0, 0));
+                dc.DrawText(one, x, 3);
+                x += cs.x;
+                if (x > r.width) break;
+            }
+            if (focused && ins_ == static_cast<int>(value_.length())) {
+                dc.SetPen(wxPen(wxColour(0, 0, 0), 1));
+                const int ch = sr_line_height_px(GetFont()) - 4;
+                dc.DrawLine(x, 2, x, 2 + ch);
+            }
+        }
+        return true;
+    }
+    return wxWindow::sr_default_event(ev);
+}
+
+// 鼠标点击定位插入点（简版：按累计宽度找最近字符边界）
+static void sr_text_click(wxTextCtrl* tc, int x)
+{
+    wxScreenDC dc;
+    dc.SetFont(tc->GetFont());
+    const std::wstring& s = tc->value_.wstr();
+    int acc = 0;
+    int i = 0;
+    for (; i < static_cast<int>(s.size()); ++i) {
+        const int w = dc.GetTextExtent(wxString(s[static_cast<size_t>(i)])).x;
+        if (acc + w / 2 >= x - 3) break;
+        acc += w;
+    }
+    tc->SetInsertionPoint(i);
+    tc->Refresh(false);
+}
+
+// ===========================================================================
+// wxSplitterWindow / wxSimplebook
+// ===========================================================================
+bool wxSplitterWindow::SplitVertically(wxWindow* w1, wxWindow* w2, int sashPosition)
+{
+    win1_ = w1;
+    win2_ = w2;
+    sash_ = sashPosition > 0 ? sashPosition : 1;
+    split_ = true;
+    Layout();
+    return true;
+}
+
+bool wxSplitterWindow::Initialize(wxWindow* w)
+{
+    win1_ = w;
+    win2_ = nullptr;
+    split_ = false;
+    Layout();
+    return true;
+}
+
+bool wxSplitterWindow::Unsplit(wxWindow* toRemove)
+{
+    if (!toRemove) toRemove = win2_;
+    if (toRemove == win1_) {
+        if (win1_) win1_->Hide();
+        if (win2_) win2_->Show();
+    } else {
+        if (win2_) win2_->Hide();
+        if (win1_) win1_->Show();
+    }
+    split_ = false;
+    Layout();
+    Refresh(false);
+    return true;
+}
+
+void wxSplitterWindow::Layout()
+{
+    const wxSize sz = GetClientSize();
+    if (sz.x <= 0 || sz.y <= 0) return;
+    const bool show1 = win1_ && win1_->IsShown();
+    const bool show2 = win2_ && win2_->IsShown();
+    if (split_ && show1 && show2) {
+        const int sash = std::min(sash_, sz.x);
+        win1_->SetSize(0, 0, sash, sz.y);
+        win2_->SetSize(sash, 0, sz.x - sash, sz.y);
+    } else if (show1 && win1_) {
+        win1_->SetSize(0, 0, sz.x, sz.y);
+    } else if (show2 && win2_) {
+        win2_->SetSize(0, 0, sz.x, sz.y);
+    }
+}
+
+wxSize wxSplitterWindow::DoGetBestSize() const
+{
+    if (impl_ && impl_->minSet) return impl_->minSize;
+    return wxSize(100, 100);
+}
+
+bool wxSplitterWindow::sr_default_event(wxEvent& ev)
+{
+    if (ev.m_type == wxEVT_SIZE) {
+        Layout();
+        return true;
+    }
+    return wxWindow::sr_default_event(ev);
+}
+
+bool wxSimplebook::AddPage(wxWindow* page, const wxString& text, bool select, int imageId)
+{
+    (void)text;
+    (void)imageId;
+    if (!page) return false;
+    pages_.push_back(page);
+    if (pages_.size() == 1 || select) SetSelection(static_cast<int>(pages_.size() - 1));
+    return true;
+}
+
+void wxSimplebook::SetSelection(int n)
+{
+    selection_ = n;
+    for (size_t i = 0; i < pages_.size(); ++i) {
+        if (pages_[i]) pages_[i]->Show(static_cast<int>(i) == n);
+    }
+}
+
+bool wxSimplebook::DeletePage(size_t n)
+{
+    if (n >= pages_.size()) return false;
+    pages_.erase(pages_.begin() + static_cast<long>(n));
+    if (selection_ >= static_cast<int>(pages_.size()))
+        selection_ = static_cast<int>(pages_.size()) - 1;
+    SetSelection(selection_);
+    return true;
+}
+
+bool wxSimplebook::DeleteAllPages()
+{
+    pages_.clear();
+    selection_ = -1;
+    return true;
+}
+
+// ===========================================================================
+// wxDialog / wxPopupWindow
+// ===========================================================================
+bool wxDialog::Show(bool show) { return wxWindow::Show(show); }
+
+bool wxDialog::sr_try_close(bool force)
+{
+    (void)force;
+    wxCloseEvent ev(wxEVT_CLOSE_WINDOW, GetId());
+    ev.SetEventObject(this);
+    ProcessEvent(ev);
+    if (ev.GetVeto()) return false;
+    if (modal_running_) EndModal(wxID_CANCEL);
+    else Destroy();
+    return true;
+}
+
+int wxDialog::ShowModal()
+{
+    Show(true);
+    modal_running_ = true;
+    modal_ret_ = wxID_CANCEL;
+    sr_dialog_pump_until(modal_running_);
+    modal_running_ = false;
+    return modal_ret_;
+}
+
+void wxDialog::EndModal(int retCode)
+{
+    modal_ret_ = retCode;
+    modal_running_ = false;
+    Show(false);
+    sr_core_wake();
+}
+
+wxPopupWindow::wxPopupWindow(wxWindow* parent, int flags)
+    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, flags, wxString())
+{
+    can_focus_ = true;
+}
+
+void wxPopupTransientWindow::Popup(wxWindow* focus)
+{
+    (void)focus;
+    Show(true);
+}
+
+void wxPopupTransientWindow::Dismiss() { Show(false); }
+
+// ===========================================================================
+// 键盘映射
+// ===========================================================================
+static int sr_map_keycode(SDL_Keycode k)
+{
+    if (k >= 'a' && k <= 'z') return 'A' + (k - 'a');
+    if (k >= 'A' && k <= 'Z') return k;
+    if (k >= '0' && k <= '9') return static_cast<int>(k);
+    switch (k) {
+        case SDLK_BACKSPACE: return WXK_BACK;
+        case SDLK_TAB: return WXK_TAB;
+        case SDLK_RETURN: return WXK_RETURN;
+        case SDLK_ESCAPE: return WXK_ESCAPE;
+        case SDLK_SPACE: return WXK_SPACE;
+        case SDLK_DELETE: return WXK_DELETE;
+        case SDLK_LEFT: return WXK_LEFT;
+        case SDLK_RIGHT: return WXK_RIGHT;
+        case SDLK_UP: return WXK_UP;
+        case SDLK_DOWN: return WXK_DOWN;
+        case SDLK_HOME: return WXK_HOME;
+        case SDLK_END: return WXK_END;
+        case SDLK_INSERT: return WXK_INSERT;
+        case SDLK_PAGEUP: return WXK_PAGEUP;
+        case SDLK_PAGEDOWN: return WXK_PAGEDOWN;
+        case SDLK_KP_0: return WXK_NUMPAD0;
+        case SDLK_KP_1: return WXK_NUMPAD1;
+        case SDLK_KP_2: return WXK_NUMPAD2;
+        case SDLK_KP_3: return WXK_NUMPAD3;
+        case SDLK_KP_4: return WXK_NUMPAD4;
+        case SDLK_KP_5: return WXK_NUMPAD5;
+        case SDLK_KP_6: return WXK_NUMPAD6;
+        case SDLK_KP_7: return WXK_NUMPAD7;
+        case SDLK_KP_8: return WXK_NUMPAD8;
+        case SDLK_KP_9: return WXK_NUMPAD9;
+        case SDLK_KP_ENTER: return WXK_NUMPAD_ENTER;
+        case SDLK_F1: return WXK_F1;
+        case SDLK_F2: return WXK_F2;
+        case SDLK_F3: return WXK_F3;
+        case SDLK_F4: return WXK_F4;
+        case SDLK_F5: return WXK_F5;
+        case SDLK_F6: return WXK_F6;
+        case SDLK_F7: return WXK_F7;
+        case SDLK_F8: return WXK_F8;
+        case SDLK_F9: return WXK_F9;
+        case SDLK_F10: return WXK_F10;
+        case SDLK_F11: return WXK_F11;
+        case SDLK_F12: return WXK_F12;
+        case SDLK_LSHIFT: case SDLK_RSHIFT: return WXK_SHIFT;
+        case SDLK_LCTRL: case SDLK_RCTRL: return WXK_CONTROL;
+        case SDLK_LALT: case SDLK_RALT: return WXK_ALT;
+        case SDLK_PERIOD: return '.';
+        case SDLK_COMMA: return ',';
+        case SDLK_SEMICOLON: return ';';
+        case SDLK_SLASH: return '/';
+        case SDLK_BACKSLASH: return '\\';
+        case SDLK_LEFTBRACKET: return '[';
+        case SDLK_RIGHTBRACKET: return ']';
+        case SDLK_MINUS: return '-';
+        case SDLK_EQUALS: return '=';
+        case SDLK_APOSTROPHE: return '\'';
+        case SDLK_GRAVE: return '`';
+        default: return WXK_NONE;
+    }
+}
+
+static int sr_mod_flags(Uint16 mod)
+{
+    int f = 0;
+    if (mod & SDL_KMOD_CTRL) f |= wxMouseEvent::FL_CTRL;
+    if (mod & SDL_KMOD_SHIFT) f |= wxMouseEvent::FL_SHIFT;
+    if (mod & SDL_KMOD_ALT) f |= wxMouseEvent::FL_ALT;
+    if (mod & SDL_KMOD_GUI) f |= wxMouseEvent::FL_META;
+    return f;
+}
+
+// ===========================================================================
+// SDL 事件 → wx 事件
+// ===========================================================================
+static bool sr_accel_match(const wxAcceleratorEntry& e, int code, int flags)
+{
+    if (e.keyCode_ != code) return false;
+    if ((e.flags_ & wxACCEL_CTRL) && !(flags & wxMouseEvent::FL_CTRL)) return false;
+    if ((e.flags_ & wxACCEL_SHIFT) && !(flags & wxMouseEvent::FL_SHIFT)) return false;
+    if ((e.flags_ & wxACCEL_ALT) && !(flags & wxMouseEvent::FL_ALT)) return false;
+    return true;
+}
+
+static wxWindow* sr_key_target()
+{
+    if (g_focus && sr_alive(g_focus)) return g_focus;
+    if (g_active && sr_alive(g_active)) return g_active;
+    for (SrTop* t : g_tops) {
+        if (t->win && sr_alive(t->win) && sr_toplevel_shown(t) &&
+            !dynamic_cast<wxPopupWindow*>(t->win))
+            return t->win;
+    }
+    return nullptr;
+}
+
+static void sr_dispatch_key_down(int code, int flags, Uint32 windowID)
+{
+    (void)windowID;
+    wxWindow* target = sr_key_target();
+    if (!target) return;
+
+    // 1) CHAR_HOOK（全局 filter 在 ProcessEvent 内先行）
+    wxKeyEvent hook(wxEVT_CHAR_HOOK, code);
+    hook.m_flags = flags;
+    hook.SetEventObject(target);
+    target->ProcessEvent(hook);
+    if (!hook.GetSkipped()) return;
+
+    // 2) 加速键表（匹配则派发菜单命令）
+    SrTop* t = sr_top_of(target);
+    if (t) {
+        for (const wxAcceleratorEntry& e : t->accel.entries_) {
+            if (!sr_accel_match(e, code, flags)) continue;
+            wxCommandEvent cmd(wxEVT_MENU, e.cmd_);
+            cmd.SetEventObject(t->win);
+            if (t->win->ProcessEvent(cmd)) return;
+        }
+    }
+
+    // 3) KEY_DOWN（沿焦点链传播）
+    wxKeyEvent kd(wxEVT_KEY_DOWN, code);
+    kd.m_flags = flags;
+    kd.SetEventObject(target);
+    target->ProcessEvent(kd);
+}
+
+static void sr_dispatch_key_up(int code, int flags)
+{
+    wxWindow* target = sr_key_target();
+    if (!target) return;
+    wxKeyEvent ku(wxEVT_KEY_UP, code);
+    ku.m_flags = flags;
+    ku.SetEventObject(target);
+    target->ProcessEvent(ku);
+}
+
+// 鼠标点击双击判定
+static Uint32 g_last_click_ms = 0;
+static int g_last_click_x = 0, g_last_click_y = 0;
+static bool g_last_click_valid = false;
+
+static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
+                              int clickCount, int wheelRot)
+{
+    (void)wheelRot;
+    if (!t || !t->win) return;
+    wxWindow* target = sr_hit_test(t->win, x, y);
+    if (!target) return;
+    if (g_capture && sr_alive(g_capture)) {
+        target = g_capture;
+        // 全局屏幕坐标 → capture 窗口客户坐标
+        wxPoint screen = sr_toplevel_client_of_screen(t);
+        screen.x += x;
+        screen.y += y;
+        wxPoint p(0, 0);
+        for (wxWindow* q = target; q; q = q->parent_) {
+            if (q->impl_ && q->impl_->top) break;
+            if (q->parent_) {
+                p.x += q->impl_->rect.x;
+                p.y += q->impl_->rect.y;
+            }
+        }
+        x = screen.x - p.x;
+        y = screen.y - p.y;
+    }
+    wxMouseEvent ev(type);
+    ev.m_x = x;
+    ev.m_y = y;
+    ev.m_wheelDelta = 120;
+    ev.m_clickCount = clickCount;
+    ev.sr_set_flags(flags);
+    ev.SetEventObject(target);
+
+    std::weak_ptr<int> alive = target->sr_alive_;
+    target->ProcessEvent(ev);
+    if (alive.expired()) return;
+
+    // 左键按下设置焦点 + 惯例处理（TextCtrl 光标定位）
+    if (type == wxEVT_LEFT_DOWN) {
+        wxWindow* f = g_capture && sr_alive(g_capture) ? g_capture : target;
+        if (f->AcceptsFocus()) f->SetFocus();
+        if (sr_alive(target)) {
+            if (auto* tc = wxDynamicCast(target, wxTextCtrl)) sr_text_click(tc, x);
+        }
+    }
+}
+
+static void sr_handle_motion(SrTop* t, const SDL_Event& e)
+{
+    const int x = static_cast<int>(e.motion.x);
+    const int y = static_cast<int>(e.motion.y);
+    int flags = wxMouseEvent::FL_MOTION | sr_mod_flags(SDL_GetModState());
+    if (e.motion.state & SDL_BUTTON_MASK(1)) flags |= wxMouseEvent::FL_LEFT_DOWN;
+    if (e.motion.state & SDL_BUTTON_MASK(3)) flags |= wxMouseEvent::FL_RIGHT_DOWN;
+    if (e.motion.state & SDL_BUTTON_MASK(2)) flags |= wxMouseEvent::FL_MIDDLE_DOWN;
+
+    // ENTER / LEAVE（无捕获时按命中窗口切换）
+    if (!g_capture) {
+        wxWindow* hit = sr_hit_test(t->win, x, y);
+        if (hit != g_hover) {
+            if (g_hover && sr_alive(g_hover)) {
+                wxMouseEvent lv(wxEVT_LEAVE_WINDOW);
+                lv.sr_set_flags(wxMouseEvent::FL_MOTION);
+                lv.SetEventObject(g_hover);
+                g_hover->ProcessEvent(lv);
+            }
+            g_hover = hit;
+            if (hit && sr_alive(hit)) {
+                wxMouseEvent en(wxEVT_ENTER_WINDOW);
+                en.sr_set_flags(wxMouseEvent::FL_MOTION);
+                en.SetEventObject(hit);
+                wxPoint p = sr_point_in(hit, wxPoint(x, y));
+                en.m_x = p.x;
+                en.m_y = p.y;
+                hit->ProcessEvent(en);
+                sr_apply_cursor(hit);
+            }
+        }
+    }
+    sr_dispatch_mouse(t, wxEVT_MOTION, x, y, flags, 0, 0);
+}
+
+static bool sr_is_dclick(int x, int y)
+{
+    const Uint32 now = SDL_GetTicks();
+    const bool ok = g_last_click_valid && now - g_last_click_ms < 400 &&
+                    std::abs(x - g_last_click_x) < 5 && std::abs(y - g_last_click_y) < 5;
+    g_last_click_ms = now;
+    g_last_click_x = x;
+    g_last_click_y = y;
+    g_last_click_valid = true;
+    return ok;
+}
+
+static void sr_handle_button(SrTop* t, const SDL_Event& e)
+{
+    const int x = static_cast<int>(e.button.x);
+    const int y = static_cast<int>(e.button.y);
+    const bool down = e.button.down;
+    int flags = sr_mod_flags(SDL_GetModState());
+    switch (e.button.button) {
+        case 1: flags |= down ? wxMouseEvent::FL_LEFT_DOWN : wxMouseEvent::FL_LEFT_UP; break;
+        case 2: flags |= down ? wxMouseEvent::FL_MIDDLE_DOWN : wxMouseEvent::FL_MIDDLE_UP; break;
+        case 3: flags |= down ? wxMouseEvent::FL_RIGHT_DOWN : wxMouseEvent::FL_RIGHT_UP; break;
+        default: break;
+    }
+    if (down && e.button.button == 1) {
+        if (sr_is_dclick(x, y))
+            sr_dispatch_mouse(t, wxEVT_LEFT_DCLICK, x, y, flags, 2, 0);
+    }
+    wxEventType type = wxEVT_NULL;
+    switch (e.button.button) {
+        case 1: type = down ? wxEVT_LEFT_DOWN : wxEVT_LEFT_UP; break;
+        case 2: type = down ? wxEVT_MIDDLE_DOWN : wxEVT_MIDDLE_UP; break;
+        case 3: type = down ? wxEVT_RIGHT_DOWN : wxEVT_RIGHT_UP; break;
+        default: return;
+    }
+    const bool handled = true;
+    (void)handled;
+    // 右键抬起补发 CONTEXT_MENU
+    if (!down && e.button.button == 3) {
+        wxWindow* target = sr_hit_test(t->win, x, y);
+        if (target) {
+            wxContextMenuEvent ce(wxEVT_CONTEXT_MENU, target->GetId());
+            ce.SetPosition(wxPoint(x, y));
+            ce.SetEventObject(target);
+            target->ProcessEvent(ce);
+        }
+    }
+}
+
+static void sr_handle_wheel(SrTop* t, const SDL_Event& e)
+{
+    const int x = static_cast<int>(e.wheel.x);
+    const int y = static_cast<int>(e.wheel.y);
+    int flags = sr_mod_flags(SDL_GetModState());
+    const int rot = static_cast<int>(e.wheel.y * 120.0f);
+    wxWindow* target = sr_hit_test(t->win, x, y);
+    if (!target) return;
+    wxPoint p = sr_point_in(target, wxPoint(x, y));
+    wxMouseEvent ev(wxEVT_MOUSEWHEEL);
+    ev.m_x = p.x;
+    ev.m_y = p.y;
+    ev.m_wheelRotation = rot;
+    ev.m_wheelDelta = 120;
+    ev.sr_set_flags(flags);
+    ev.SetEventObject(target);
+    target->ProcessEvent(ev);
+}
+
+static void sr_handle_text_input(const SDL_Event& e)
+{
+    const char* text = e.text.text;
+    if (!text || !text[0]) return;
+    wxWindow* target = sr_key_target();
+    if (!target) return;
+    if (auto* tc = wxDynamicCast(target, wxTextCtrl)) {
+        tc->WriteText(wxString::FromUTF8(text));
+        return;
+    }
+    // 非 TextCtrl：逐字符派发 wxEVT_CHAR（HtmlPanel 等）
+    const std::wstring w = sr_utf8_to_wide(std::string(text));
+    for (wchar_t ch : w) {
+        wxKeyEvent ce(wxEVT_CHAR);
+        ce.m_unicodeKey = wxUniChar(ch);
+        ce.SetEventObject(target);
+        target->ProcessEvent(ce);
+        if (!sr_alive(target)) return;
+    }
+}
+
+static void sr_handle_drop(SrTop* t, const SDL_Event& e)
+{
+    if (!t || !t->win || !e.drop.data) return;
+    const int x = static_cast<int>(e.drop.x);
+    const int y = static_cast<int>(e.drop.y);
+    wxWindow* target = sr_hit_test(t->win, x, y);
+    for (wxWindow* w = target; w; w = w->parent_) {
+        if (w->GetDropTarget()) {
+            wxArrayString files;
+            files.Add(wxString::FromUTF8(e.drop.data));
+            w->GetDropTarget()->OnDropFiles(x, y, files);
+            return;
+        }
+    }
+}
+
+void sr_window_handle_sdl_event(const SDL_Event& e)
+{
+    switch (e.type) {
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win)) t->win->sr_try_close(false);
+            }
+            break;
+        }
+        case SDL_EVENT_WINDOW_RESIZED: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win)) {
+                    t->dirty = true;
+                    wxSize sz = t->win->GetSize();
+                    wxSizeEvent ev(sz, t->win->GetId());
+                    ev.SetEventObject(t->win);
+                    t->win->ProcessEvent(ev);
+                    t->win->Layout();
+                    sr_core_wake();
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_WINDOW_FOCUS_GAINED: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win)) {
+                    g_active = t->win;
+                    wxActivateEvent ev(wxEVT_ACTIVATE, true, t->win->GetId());
+                    ev.SetEventObject(t->win);
+                    t->win->ProcessEvent(ev);
+                    if (!g_focus) t->win->SetFocus();
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_WINDOW_FOCUS_LOST: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win)) {
+                    wxActivateEvent ev(wxEVT_ACTIVATE, false, t->win->GetId());
+                    ev.SetEventObject(t->win);
+                    t->win->ProcessEvent(ev);
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_WINDOW_MINIMIZED:
+        case SDL_EVENT_WINDOW_RESTORED: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win)) {
+                    const bool iconized = e.type == SDL_EVENT_WINDOW_MINIMIZED;
+                    wxIconizeEvent ev(t->win->GetId(), iconized);
+                    ev.SetEventObject(t->win);
+                    t->win->ProcessEvent(ev);
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_MOUSE_MOTION:
+            if (SrTop* t = sr_top_by_sdl_id(e.motion.windowID)) sr_handle_motion(t, e);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (SrTop* t = sr_top_by_sdl_id(e.button.windowID)) sr_handle_button(t, e);
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (SrTop* t = sr_top_by_sdl_id(e.wheel.windowID)) sr_handle_wheel(t, e);
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            sr_dispatch_key_down(sr_map_keycode(e.key.key), sr_mod_flags(e.key.mod),
+                                 e.key.windowID);
+            break;
+        case SDL_EVENT_KEY_UP:
+            sr_dispatch_key_up(sr_map_keycode(e.key.key), sr_mod_flags(e.key.mod));
+            break;
+        case SDL_EVENT_TEXT_INPUT:
+            sr_handle_text_input(e);
+            break;
+        case SDL_EVENT_DROP_FILE:
+            if (SrTop* t = sr_top_by_sdl_id(e.drop.windowID)) sr_handle_drop(t, e);
+            break;
+        default:
+            break;
+    }
+}
+
+// ===========================================================================
+// 事件泵 / 生命周期
+// ===========================================================================
+static void sr_pump_slice(int waitMs)
+{
+    sr_drain_call_after();
+    sr_timers_fire_due();
+    sr_paint_dirty_toplevels();
+    sr_flush_deferred_delete();
+    SDL_Event e;
+    bool got = false;
+    if (waitMs >= 0) got = SDL_WaitEventTimeout(&e, waitMs);
+    else got = SDL_WaitEvent(&e);
+    if (!got) return;
+    if (e.type == SDL_EVENT_QUIT) return;
+    if (!sr_wake_event(e)) sr_window_handle_sdl_event(e);
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_QUIT) continue;
+        if (sr_wake_event(e)) continue;
+        sr_window_handle_sdl_event(e);
+    }
+}
+
+bool sr_dialog_pump_until(bool& done)
+{
+    while (done) {
+        sr_pump_slice(30);
+    }
+    return true;
+}
+
+void sr_flush_deferred_delete()
+{
+    while (!g_deferred_delete.empty()) {
+        wxWindow* w = g_deferred_delete.back();
+        g_deferred_delete.pop_back();
+        if (sr_alive(w)) w->Destroy();
+    }
+}
+
+void sr_schedule_deferred_delete(wxWindow* w)
+{
+    if (w) g_deferred_delete.push_back(w);
+}
+
+wxWindow* sr_focus_window() { return g_focus; }
+
+bool sr_has_toplevel_frames()
+{
+    for (SrTop* t : g_tops) {
+        if (!t->win) continue;
+        if (dynamic_cast<wxPopupWindow*>(t->win)) continue;
+        return true;
+    }
+    return false;
+}
+
+SDL_Window* sr_sdl_window_of(wxWindow* w)
+{
+    SrTop* t = sr_top_of(w);
+    return t ? t->sdl : nullptr;
+}
+
+void sr_window_init() {}
+
+void sr_window_shutdown()
+{
+    std::vector<SrTop*> tops = g_tops;
+    for (SrTop* t : tops) {
+        if (t->win && sr_alive(t->win)) {
+            // 直接释放窗口对象（不再走事件派发）
+            wxWindow* w = t->win;
+            w->impl_->top = nullptr;
+            delete w;
+            t->win = nullptr;
+        }
+        if (t->sdl) SDL_DestroyWindow(t->sdl);
+        delete t;
+    }
+    g_tops.clear();
+    g_focus = g_capture = g_hover = g_active = nullptr;
+}
+
+// ===========================================================================
+// 杂项自由函数
+// ===========================================================================
+wxWindow* wxGetTopLevelParent(wxWindow* w)
+{
+    for (wxWindow* p = w; p; p = p->parent_) {
+        if (p->impl_ && p->impl_->top) return p;
+    }
+    return nullptr;
+}
+
+wxWindow* wxGetActiveWindow() { return g_active; }
+
+bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke)
+{
+    if (!w) return false;
+    return w->sr_default_event(ke);
+}
+
+bool sr_window_has_focus(const wxWindow* w) { return w && g_focus == w; }
+
+
+

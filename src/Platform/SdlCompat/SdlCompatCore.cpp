@@ -1,0 +1,953 @@
+// SdlCompatCore.cpp —— wx 兼容层核心：程序入口、事件循环、事件派发、定时器、
+// CallAfter、剪贴板、显示/路径/时间/外部启动等自由函数与对话框。
+#include "sr_internal.h"
+
+#if defined(_WIN32)
+#define SDL_MAIN_HANDLED 1
+#endif
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <clocale>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#undef Yield // winbase.h 把 Yield 定义为宏，覆盖 wxApp::Yield
+#else
+#include <unistd.h>
+#endif
+
+// ---------------------------------------------------------------------------
+// 全局对象
+// ---------------------------------------------------------------------------
+wxApp* wxTheApp = nullptr;
+wxBitmap wxNullBitmap;
+const wxBrush* const wxTRANSPARENT_BRUSH =
+    new wxBrush(wxColour(0, 0, 0, 0), wxBRUSHSTYLE_TRANSPARENT);
+const wxPen* const wxTRANSPARENT_PEN =
+    new wxPen(wxColour(0, 0, 0, 0), 1, wxBRUSHSTYLE_TRANSPARENT);
+
+static wxClipboard g_clipboard_storage;
+wxClipboard* wxTheClipboard = &g_clipboard_storage;
+
+static bool wake_is_custom(const SDL_Event& e);
+
+// ---------------------------------------------------------------------------
+// UTF-8 / UTF-16 转换（手写，跨平台）
+// ---------------------------------------------------------------------------
+std::wstring sr_utf8_to_wide(const char* s, size_t n)
+{
+    std::wstring out;
+    if (!s) return out;
+    out.reserve(n);
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        unsigned int cp = 0;
+        size_t extra = 0;
+        if (c < 0x80) { cp = c; }
+        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; extra = 3; }
+        else { ++i; continue; }
+        if (i + extra >= n + 1) break;
+        bool ok = true;
+        for (size_t k = 1; k <= extra; ++k) {
+            unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (!ok) { ++i; continue; }
+        i += extra + 1;
+        if (cp <= 0xFFFF) {
+            out.push_back(static_cast<wchar_t>(cp));
+        } else if (cp <= 0x10FFFF) {
+            cp -= 0x10000;
+            out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+            out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+        }
+    }
+    return out;
+}
+
+std::wstring sr_utf8_to_wide(const std::string& s) { return sr_utf8_to_wide(s.c_str(), s.size()); }
+
+std::string sr_wide_to_utf8(const wchar_t* s, size_t n)
+{
+    std::string out;
+    if (!s) return out;
+    out.reserve(n * 2);
+    for (size_t i = 0; i < n; ++i) {
+        unsigned int cp = static_cast<unsigned int>(s[i]);
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n) {
+            unsigned int lo = static_cast<unsigned int>(s[i + 1]);
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                ++i;
+            }
+        }
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+std::string sr_wide_to_utf8(const std::wstring& s) { return sr_wide_to_utf8(s.c_str(), s.size()); }
+
+// 派发层存活检查（窗口可能被 Destroy 立即 delete）
+static bool sr_handler_alive(const wxEvtHandler* h)
+{
+    return h && !std::weak_ptr<int>(h->sr_alive_).expired();
+}
+
+// ---------------------------------------------------------------------------
+// 时间 / 唤醒事件 / CallAfter 队列
+// ---------------------------------------------------------------------------
+unsigned long long sr_now_ms()
+{
+    using namespace std::chrono;
+    return static_cast<unsigned long long>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+static Uint32 g_wake_type = 0;
+static bool g_quit_requested = false;
+
+static void ensure_wake_type()
+{
+    if (g_wake_type == 0) {
+        Uint32 t = SDL_RegisterEvents(1);
+        g_wake_type = (t != 0) ? t : SDL_EVENT_USER;
+    }
+}
+
+void sr_core_wake()
+{
+    ensure_wake_type();
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = g_wake_type;
+    SDL_PushEvent(&ev);
+}
+
+bool sr_wake_event(const SDL_Event& e)
+{
+    ensure_wake_type();
+    return e.type == g_wake_type;
+}
+
+bool sr_take_quit_requested()
+{
+    // 仅用于事件循环判断内部退出；不自动清零，由循环自行处理
+    return g_quit_requested;
+}
+void sr_reset_quit_requested() { g_quit_requested = false; }
+
+static std::mutex g_after_mutex;
+static std::deque<std::function<void()>> g_after_queue;
+
+void sr_call_after(std::function<void()> fn)
+{
+    {
+        std::lock_guard<std::mutex> lk(g_after_mutex);
+        g_after_queue.push_back(std::move(fn));
+    }
+    sr_core_wake();
+}
+
+void sr_drain_call_after()
+{
+    for (;;) {
+        std::function<void()> fn;
+        {
+            std::lock_guard<std::mutex> lk(g_after_mutex);
+            if (g_after_queue.empty()) break;
+            fn = std::move(g_after_queue.front());
+            g_after_queue.pop_front();
+        }
+        try {
+            fn();
+        } catch (...) {
+            if (wxTheApp && !wxTheApp->OnExceptionInMainLoop()) {
+                // 未处理异常：交由外层循环结束
+                g_quit_requested = true;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 定时器注册表
+// ---------------------------------------------------------------------------
+static std::vector<wxTimer*> g_timers;
+static int g_timer_id_seq = 100000; // wxTimer(owner) 自动分配唯一 id（wx 语义）
+
+wxTimer::wxTimer(wxEvtHandler* owner, int id) : owner_(owner), id_(id)
+{
+    if (id_ == wxID_ANY) id_ = ++g_timer_id_seq;
+    g_timers.push_back(this);
+    in_registry_ = true;
+}
+
+wxTimer::~wxTimer()
+{
+    if (in_registry_) {
+        auto it = std::find(g_timers.begin(), g_timers.end(), this);
+        if (it != g_timers.end()) g_timers.erase(it);
+        in_registry_ = false;
+    }
+}
+
+void wxTimer::SetOwner(wxEvtHandler* owner, int id)
+{
+    owner_ = owner;
+    id_ = id;
+}
+
+bool wxTimer::Start(int milliseconds, bool oneShot)
+{
+    if (milliseconds < 0) milliseconds = interval_;
+    if (milliseconds < 0) return false;
+    interval_ = milliseconds;
+    oneShot_ = oneShot;
+    running_ = true;
+    due_ = static_cast<long long>(sr_now_ms()) + milliseconds;
+    return true;
+}
+
+void wxTimer::Stop()
+{
+    running_ = false;
+}
+
+long long sr_next_timer_due_ms()
+{
+    long long best = -1;
+    for (wxTimer* t : g_timers) {
+        if (!t || !t->running_) continue;
+        if (best < 0 || t->due_ < best) best = t->due_;
+    }
+    return best;
+}
+
+void sr_timers_fire_due()
+{
+    const long long now = static_cast<long long>(sr_now_ms());
+    std::vector<wxTimer*> due;
+    for (wxTimer* t : g_timers) {
+        if (t && t->running_ && t->due_ <= now) due.push_back(t);
+    }
+    for (wxTimer* t : due) {
+        // 派发前检查仍在注册表（可能在前一个定时器回调中被销毁）
+        if (std::find(g_timers.begin(), g_timers.end(), t) == g_timers.end()) continue;
+        if (!t->running_) continue;
+        if (!sr_handler_alive(t)) continue;
+        if (t->oneShot_) t->running_ = false;
+        else t->due_ = now + std::max(1, t->interval_);
+        wxTimerEvent ev(t->id_);
+        wxEvtHandler* owner = t->owner_;
+        if (!owner) continue;
+        try {
+            owner->ProcessEventLocally(ev);
+        } catch (...) {
+            if (wxTheApp && !wxTheApp->OnExceptionInMainLoop()) g_quit_requested = true;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 事件派发
+// ---------------------------------------------------------------------------
+std::vector<wxEventFilter*>& wxEvtHandler::sr_filters()
+{
+    static std::vector<wxEventFilter*> filters;
+    return filters;
+}
+
+bool wxEvtHandler::sr_dispatch_handlers(wxEvent& ev)
+{
+    // 快照派发：回调可能 Destroy（立即 delete）当前窗口，栈上 vector 会悬垂。
+    const std::vector<SrHandler> snapshot = sr_handlers_;
+    for (size_t i = snapshot.size(); i-- > 0;) {
+        const SrHandler& h = snapshot[i];
+        if (h.type != wxEVT_NULL && h.type != ev.m_type) continue;
+        if (h.id != wxID_ANY) {
+            const int eid = ev.GetId();
+            if (h.lastId == -1) {
+                if (eid != h.id) continue;
+            } else {
+                if (eid < h.id || eid > h.lastId) continue;
+            }
+        }
+        ev.m_skipped = false;
+        if (h.fn) h.fn(ev);
+        if (!ev.m_skipped) return true;
+    }
+    return false;
+}
+
+bool wxEvtHandler::ProcessEventLocally(wxEvent& ev)
+{
+    if (!ev.m_object) ev.m_object = this;
+    if (sr_dispatch_handlers(ev)) return true;
+    return sr_default_event(ev);
+}
+
+bool wxEvtHandler::ProcessEvent(wxEvent& ev)
+{
+    if (!ev.m_object) ev.m_object = this;
+    auto& filters = sr_filters();
+    for (size_t i = filters.size(); i-- > 0;) {
+        if (i >= filters.size()) continue;
+        wxEventFilter* f = filters[i];
+        if (!f) continue;
+        const int r = f->FilterEvent(ev);
+        if (r != wxEventFilter::Event_Skip) {
+            if (r == wxEventFilter::Event_Processed) return true;
+            return true; // Veto：事件被吸收
+        }
+    }
+    if (sr_dispatch_handlers(ev)) return true;
+    if (sr_default_event(ev)) return true;
+    if (ev.ShouldPropagate()) {
+        wxEvtHandler* p = sr_parent_;
+        while (p) {
+            if (!sr_handler_alive(p)) break;
+            if (p->ProcessEventLocally(ev)) return true;
+            p = p->sr_parent_;
+        }
+    }
+    return false;
+}
+
+void wxEvtHandler::sr_remove(wxEventType type, const void* obj,
+                             const std::vector<unsigned char>& key,
+                             bool matchObj, int id, int lastId)
+{
+    auto& v = sr_handlers_;
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const SrHandler& h) {
+        if (h.type != type) return false;
+        if (matchObj) {
+            if (h.obj != obj) return false;
+            if (!key.empty() && h.key != key) return false;
+        } else if (!key.empty()) {
+            if (h.key != key) return false;
+        }
+        if (id != wxID_ANY && h.id != id) return false;
+        if (lastId != -1 && h.lastId != lastId) return false;
+        return true;
+    }), v.end());
+}
+
+// ---------------------------------------------------------------------------
+// wxColour::GetAsString
+// ---------------------------------------------------------------------------
+wxString wxColour::GetAsString(long flags) const
+{
+    (void)flags;
+    wchar_t buf[16];
+    std::swprintf(buf, 16, L"#%02X%02X%02X",
+                  static_cast<unsigned int>(r_), static_cast<unsigned int>(g_),
+                  static_cast<unsigned int>(b_));
+    return wxString(buf);
+}
+
+// ---------------------------------------------------------------------------
+// wxApp
+// ---------------------------------------------------------------------------
+wxApp::wxApp() {}
+wxApp::~wxApp() {}
+
+void wxApp::OnInitCmdLine(wxCmdLineParser& parser) { (void)parser; }
+
+bool wxApp::OnCmdLineParsed(wxCmdLineParser& parser) { (void)parser; return true; }
+
+bool wxApp::OnInit()
+{
+    wxCmdLineParser parser;
+    OnInitCmdLine(parser);
+    if (!parser.Parse(argc_, argv_)) return false;
+    if (!OnCmdLineParsed(parser)) return false;
+    return true;
+}
+
+int wxApp::OnExit() { return 0; }
+
+bool wxApp::OnExceptionInMainLoop()
+{
+    std::fprintf(stderr, "SimpleReader: unhandled exception in main loop\n");
+    return false;
+}
+
+wxApp::AppearanceResult wxApp::SetAppearance(Appearance appearance)
+{
+    (void)appearance;
+    return AppearanceResult::CannotChange;
+}
+
+void wxApp::ExitMainLoop()
+{
+    exit_main_loop_ = true;
+    sr_core_wake();
+}
+
+void wxApp::Yield(bool onlyIfNeeded)
+{
+    (void)onlyIfNeeded;
+    sr_drain_call_after();
+    sr_timers_fire_due();
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_QUIT) { g_quit_requested = true; continue; }
+        sr_window_handle_sdl_event(e);
+    }
+    sr_flush_deferred_delete();
+    sr_paint_dirty_toplevels();
+    sr_flush_deferred_delete();
+}
+
+bool wxCmdLineParser::Parse(int argc, wchar_t** argv)
+{
+    params_.clear();
+    for (int i = 1; i < argc; ++i) {
+        if (!argv[i]) continue;
+        const wchar_t* a = argv[i];
+        if (a[0] == L'-' || a[0] == L'/') {
+            // 忽略选项样式参数（本项目只用位置参数）
+            if (a[0] == L'-') continue;
+        }
+        params_.push_back(wxString(a));
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 剪贴板
+// ---------------------------------------------------------------------------
+bool wxClipboard::Open()
+{
+    open_ = true;
+    return true;
+}
+void wxClipboard::Close() { open_ = false; }
+void wxClipboard::Clear() { SDL_SetClipboardText(""); }
+
+bool wxClipboard::SetData(wxDataObject* data)
+{
+    bool ok = false;
+    if (auto* t = dynamic_cast<wxTextDataObject*>(data)) {
+        ok = SDL_SetClipboardText(sr_wide_to_utf8(t->GetText().wstr()).c_str());
+    }
+    delete data;
+    return ok;
+}
+
+bool wxClipboard::GetData(wxDataObject& data)
+{
+    auto* t = dynamic_cast<wxTextDataObject*>(&data);
+    if (!t) return false;
+    char* txt = SDL_GetClipboardText();
+    if (!txt) return false;
+    t->SetText(wxString::FromUTF8(txt));
+    SDL_free(txt);
+    return true;
+}
+
+bool wxClipboard::IsSupported(int format)
+{
+    return format == wxDF_UNICODETEXT;
+}
+
+// ---------------------------------------------------------------------------
+// 显示 / 鼠标 / 时间 / 启动
+// ---------------------------------------------------------------------------
+static std::vector<SDL_DisplayID> sr_display_ids()
+{
+    std::vector<SDL_DisplayID> out;
+    int count = 0;
+    SDL_DisplayID* ids = SDL_GetDisplays(&count);
+    if (ids) {
+        out.assign(ids, ids + count);
+        SDL_free(ids);
+    }
+    return out;
+}
+
+size_t wxDisplay::GetCount()
+{
+    return sr_display_ids().size();
+}
+
+int wxDisplay::GetFromPoint(const wxPoint& pt)
+{
+    SDL_Point p{pt.x, pt.y};
+    SDL_DisplayID id = SDL_GetDisplayForPoint(&p);
+    if (id == 0) return wxNOT_FOUND;
+    auto ids = sr_display_ids();
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] == id) return static_cast<int>(i);
+    }
+    return wxNOT_FOUND;
+}
+
+int wxDisplay::GetFromWindow(const wxWindow* win)
+{
+    if (!win) return wxNOT_FOUND;
+    SDL_Window* sw = sr_sdl_window_of(const_cast<wxWindow*>(win));
+    if (!sw) return wxNOT_FOUND;
+    SDL_DisplayID id = SDL_GetDisplayForWindow(sw);
+    auto ids = sr_display_ids();
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] == id) return static_cast<int>(i);
+    }
+    return wxNOT_FOUND;
+}
+
+wxRect wxDisplay::GetGeometry() const
+{
+    auto ids = sr_display_ids();
+    if (index_ < 0 || static_cast<size_t>(index_) >= ids.size()) return wxRect(0, 0, 0, 0);
+    SDL_Rect r{};
+    if (!SDL_GetDisplayBounds(ids[static_cast<size_t>(index_)], &r)) return wxRect(0, 0, 0, 0);
+    return wxRect(r.x, r.y, r.w, r.h);
+}
+
+wxRect wxDisplay::GetClientArea() const
+{
+    auto ids = sr_display_ids();
+    if (index_ < 0 || static_cast<size_t>(index_) >= ids.size()) return wxRect(0, 0, 0, 0);
+    SDL_Rect r{};
+    if (!SDL_GetDisplayUsableBounds(ids[static_cast<size_t>(index_)], &r)) return wxRect(0, 0, 0, 0);
+    return wxRect(r.x, r.y, r.w, r.h);
+}
+
+wxSize wxGetDisplaySize()
+{
+    auto ids = sr_display_ids();
+    if (ids.empty()) return wxSize(0, 0);
+    SDL_Rect r{};
+    if (!SDL_GetDisplayBounds(ids[0], &r)) return wxSize(0, 0);
+    return wxSize(r.w, r.h);
+}
+
+wxPoint wxGetMousePosition()
+{
+    float x = 0, y = 0;
+    SDL_GetGlobalMouseState(&x, &y);
+    return wxPoint(static_cast<int>(x), static_cast<int>(y));
+}
+
+bool wxGetKeyState(int key)
+{
+    const SDL_Keymod mods = SDL_GetModState();
+    if (key == WXK_SHIFT) return (mods & SDL_KMOD_SHIFT) != 0;
+    if (key == WXK_CONTROL) return (mods & SDL_KMOD_CTRL) != 0;
+    if (key == WXK_ALT) return (mods & SDL_KMOD_ALT) != 0;
+    return false;
+}
+
+wxLongLong wxGetLocalTimeMillis()
+{
+    using namespace std::chrono;
+    const long long ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    return wxLongLong(ms);
+}
+
+void wxMilliSleep(unsigned long milliseconds)
+{
+    SDL_Delay(static_cast<Uint32>(milliseconds));
+}
+
+bool wxLaunchDefaultApplication(const wxString& document)
+{
+    const std::string path8 = sr_wide_to_utf8(document.wstr());
+#if defined(_WIN32)
+    const std::wstring w = document.wstr();
+    HINSTANCE r = ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(r) > 32;
+#else
+    std::string uri = "file://";
+    for (unsigned char c : path8) {
+        if (c == ' ') uri += "%20";
+        else uri.push_back(static_cast<char>(c));
+    }
+    return SDL_OpenURL(uri.c_str());
+#endif
+}
+
+bool wxLaunchDefaultBrowser(const wxString& url)
+{
+    return SDL_OpenURL(sr_wide_to_utf8(url.wstr()).c_str());
+}
+
+void wxInitAllImageHandlers() {}
+
+// ---------------------------------------------------------------------------
+// 路径
+// ---------------------------------------------------------------------------
+wxStandardPaths& wxStandardPaths::Get()
+{
+    static wxStandardPaths inst;
+    return inst;
+}
+
+wxString wxStandardPaths::GetExecutablePath() const
+{
+#if defined(_WIN32)
+    wchar_t buf[4096];
+    DWORD n = GetModuleFileNameW(nullptr, buf, 4096);
+    if (n == 0 || n >= 4096) return wxEmptyString;
+    return wxString(std::wstring(buf, n));
+#else
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return wxEmptyString;
+    buf[n] = '\0';
+    return wxString::FromUTF8(buf);
+#endif
+}
+
+wxString wxFileName::GetPath() const
+{
+    const std::wstring& s = path_.wstr();
+    const size_t p = s.find_last_of(L"/\\");
+    if (p == std::wstring::npos) return wxEmptyString;
+    return wxString(s.substr(0, p));
+}
+
+wxString wxFileName::GetFullName() const
+{
+    const std::wstring& s = path_.wstr();
+    const size_t p = s.find_last_of(L"/\\");
+    if (p == std::wstring::npos) return wxString(s);
+    return wxString(s.substr(p + 1));
+}
+
+bool wxFileName::FileExists(const wxString& path)
+{
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::path(path.wstr()), ec);
+}
+
+// ---------------------------------------------------------------------------
+// 本地化 / 日志 / 断言
+// ---------------------------------------------------------------------------
+bool wxLocale::Init(int language, int flags, const wxString&)
+{
+    (void)language;
+    (void)flags;
+    return std::setlocale(LC_ALL, "") != nullptr;
+}
+
+static wxAssertHandler_t g_assert_handler = nullptr;
+
+void wxSetAssertHandler(wxAssertHandler_t handler) { g_assert_handler = handler; }
+
+void wxLogError(const wxString& msg)
+{
+    const std::string s = sr_wide_to_utf8(msg.wstr());
+    std::fprintf(stderr, "%s\n", s.c_str());
+    std::fflush(stderr);
+}
+
+// ---------------------------------------------------------------------------
+// 对话框
+// ---------------------------------------------------------------------------
+int wxMessageBox(const wxString& message, const wxString& caption, int style, wxWindow* parent)
+{
+    (void)style;
+    const std::string cap = sr_wide_to_utf8(caption.wstr());
+    const std::string msg = sr_wide_to_utf8(message.wstr());
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,
+                             cap.empty() ? "SimpleReader" : cap.c_str(),
+                             msg.c_str(), sr_sdl_window_of(parent));
+    return wxID_OK;
+}
+
+namespace {
+
+struct FileDlgShared {
+    bool done = false;
+    std::string path;
+    std::vector<std::string> names;
+    std::vector<std::string> patterns;
+    std::vector<SDL_DialogFileFilter> filters;
+};
+
+void SDLCALL sr_file_dialog_cb(void* userdata, const char* const* filelist, int filter)
+{
+    (void)filter;
+    auto* st = static_cast<FileDlgShared*>(userdata);
+    if (!st) return;
+    if (filelist && filelist[0] && filelist[0][0]) st->path = filelist[0];
+    st->done = true;
+    sr_core_wake();
+}
+
+void parse_wildcard(const std::string& wildcard, FileDlgShared& out)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= wildcard.size()) {
+        const size_t bar = wildcard.find('|', start);
+        if (bar == std::string::npos) {
+            parts.push_back(wildcard.substr(start));
+            break;
+        }
+        parts.push_back(wildcard.substr(start, bar - start));
+        start = bar + 1;
+    }
+    for (size_t i = 0; i + 1 < parts.size(); i += 2) {
+        out.names.push_back(parts[i].empty() ? std::string("Files") : parts[i]);
+        out.patterns.push_back(parts[i + 1].empty() ? std::string("*") : parts[i + 1]);
+    }
+    out.filters.reserve(out.names.size());
+    for (size_t i = 0; i < out.names.size(); ++i) {
+        SDL_DialogFileFilter f{};
+        f.name = out.names[i].c_str();
+        f.pattern = out.patterns[i].c_str();
+        out.filters.push_back(f);
+    }
+}
+
+// SDL3 文件对话框全部为 void + 回调；此处泵主循环等待回调完成。
+bool sr_run_file_dialog(bool save, bool folder, SDL_Window* win, const std::string& wc,
+                        const std::string& defaultLoc, std::string& outPath)
+{
+    auto st = std::make_shared<FileDlgShared>();
+    if (!folder) parse_wildcard(wc, *st);
+    const char* loc = defaultLoc.empty() ? nullptr : defaultLoc.c_str();
+    if (folder) {
+        SDL_ShowOpenFolderDialog(&sr_file_dialog_cb, st.get(), win, loc, false);
+    } else if (save) {
+        SDL_ShowSaveFileDialog(&sr_file_dialog_cb, st.get(), win,
+                               st->filters.empty() ? nullptr : st->filters.data(),
+                               static_cast<int>(st->filters.size()), loc);
+    } else {
+        SDL_ShowOpenFileDialog(&sr_file_dialog_cb, st.get(), win,
+                               st->filters.empty() ? nullptr : st->filters.data(),
+                               static_cast<int>(st->filters.size()), loc, false);
+    }
+    while (!st->done) {
+        SDL_Event e;
+        if (SDL_WaitEventTimeout(&e, 30)) {
+            if (sr_wake_event(e)) continue;
+            if (e.type == SDL_EVENT_QUIT) continue;
+            sr_window_handle_sdl_event(e);
+        }
+        sr_drain_call_after();
+        sr_timers_fire_due();
+    }
+    if (st->path.empty()) return false;
+    outPath = st->path;
+    return true;
+}
+
+std::string join_dir_file(const std::string& dir8, const std::string& file8)
+{
+    if (dir8.empty()) return file8;
+    if (file8.empty()) return dir8;
+    char last = dir8.back();
+    if (last == '/' || last == '\\') return dir8 + file8;
+    return dir8 + "/" + file8;
+}
+
+} // namespace
+
+// 判断事件是否为内部唤醒事件（由 Window/Core 共用）
+static bool wake_is_custom(const SDL_Event& e)
+{
+    return sr_wake_event(e);
+}
+
+wxFileDialog::wxFileDialog(wxWindow* parent, const wxString& title,
+                           const wxString& defaultDir, const wxString& defaultFile,
+                           const wxString& wildcard, long style)
+    : parent_(parent), title_(title), defaultDir_(defaultDir), defaultFile_(defaultFile),
+      wildcard_(wildcard), style_(style)
+{
+}
+
+int wxFileDialog::ShowModal()
+{
+    // default_location：目录+文件名直接拼接（UTF-8）
+    std::string loc = join_dir_file(sr_wide_to_utf8(defaultDir_.wstr()),
+                                    sr_wide_to_utf8(defaultFile_.wstr()));
+    std::string out;
+    const bool save = (style_ & wxFD_SAVE) != 0;
+    if (!sr_run_file_dialog(save, false, sr_sdl_window_of(parent_),
+                            sr_wide_to_utf8(wildcard_.wstr()), loc, out))
+        return wxID_CANCEL;
+    path_ = wxString::FromUTF8(out);
+    return wxID_OK;
+}
+
+wxString wxFileDialog::GetFilename() const
+{
+    return wxFileName(path_).GetFullName();
+}
+
+wxDirDialog::wxDirDialog(wxWindow* parent, const wxString& message,
+                         const wxString& defaultPath, long style)
+    : parent_(parent), message_(message), defaultPath_(defaultPath), style_(style) {}
+
+int wxDirDialog::ShowModal()
+{
+    std::string out;
+    if (!sr_run_file_dialog(false, true, sr_sdl_window_of(parent_), std::string(),
+                            sr_wide_to_utf8(defaultPath_.wstr()), out))
+        return wxID_CANCEL;
+    path_ = wxString::FromUTF8(out);
+    return wxID_OK;
+}
+
+wxColourDialog::wxColourDialog(wxWindow* parent, wxColourData* data) : parent_(parent)
+{
+    if (data) data_ = *data;
+}
+
+int wxColourDialog::ShowModal()
+{
+    // SDL3 无原生取色器：保持原值返回取消，由调用方维持既有颜色。
+    return wxID_CANCEL;
+}
+
+// ---------------------------------------------------------------------------
+// 程序入口
+// ---------------------------------------------------------------------------
+namespace {
+
+void sr_dispatch_sdl_event(const SDL_Event& e)
+{
+    if (sr_wake_event(e)) return;
+    if (e.type == SDL_EVENT_QUIT) {
+        g_quit_requested = true;
+        return;
+    }
+    sr_window_handle_sdl_event(e);
+}
+
+} // namespace
+
+int wxEntry(int argc, wchar_t** argv)
+{
+    SDL_SetMainReady();
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    ensure_wake_type();
+    sr_window_init();
+    g_quit_requested = false;
+
+    wxApp* app = wxCreateApp();
+    wxTheApp = app;
+    app->argc_ = argc;
+    app->argv_ = argv;
+
+    int exitCode = 0;
+    bool inited = false;
+    try {
+        inited = app->OnInit();
+    } catch (...) {
+        inited = false;
+    }
+    if (inited) {
+        while (!app->exit_main_loop_ && !g_quit_requested && sr_has_toplevel_frames()) {
+            try {
+                sr_drain_call_after();
+                sr_timers_fire_due();
+                sr_paint_dirty_toplevels();
+                sr_flush_deferred_delete();
+                if (g_quit_requested) break;
+
+                int waitMs = -1;
+                const long long due = sr_next_timer_due_ms();
+                if (due >= 0) {
+                    const long long now = static_cast<long long>(sr_now_ms());
+                    long long d = due - now;
+                    if (d < 0) d = 0;
+                    if (d > 1000) d = 1000;
+                    waitMs = static_cast<int>(d);
+                }
+                if (g_quit_requested) continue;
+
+                SDL_Event e;
+                bool got = false;
+                if (waitMs < 0) got = SDL_WaitEvent(&e);
+                else got = SDL_WaitEventTimeout(&e, waitMs);
+                if (got) {
+                    sr_dispatch_sdl_event(e);
+                    while (SDL_PollEvent(&e)) sr_dispatch_sdl_event(e);
+                }
+            } catch (...) {
+                bool keep = false;
+                try { keep = app->OnExceptionInMainLoop(); } catch (...) { keep = false; }
+                if (!keep) break;
+            }
+        }
+    }
+    try {
+        exitCode = app->OnExit();
+    } catch (...) {
+        exitCode = 1;
+    }
+    wxTheApp = nullptr;
+    delete app;
+    sr_window_shutdown();
+    SDL_Quit();
+    return exitCode;
+}
+
+#if defined(_WIN32)
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
+{
+    int argc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    int rc = wxEntry(argc, wargv);
+    if (wargv) LocalFree(wargv);
+    return rc;
+}
+#else
+int main(int argc, char** argv)
+{
+    std::vector<std::wstring> storage;
+    storage.reserve(static_cast<size_t>(argc));
+    std::vector<wchar_t*> wargv;
+    wargv.reserve(static_cast<size_t>(argc) + 1);
+    for (int i = 0; i < argc; ++i) storage.push_back(sr_utf8_to_wide(argv[i], std::strlen(argv[i])));
+    for (auto& s : storage) wargv.push_back(&s[0]);
+    return wxEntry(argc, wargv.data());
+}
+#endif

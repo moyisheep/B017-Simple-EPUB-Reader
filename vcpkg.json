@@ -10,7 +10,7 @@
     "lunasvg",
     "freetype",
     "sqlite3",
-    "wxwidgets",
+    "sdl3",
     "blake3",
     "cmark-gfm",
     "boost-algorithm",

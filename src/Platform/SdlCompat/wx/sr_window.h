@@ -1,0 +1,414 @@
+// SdlCompat 窗口层：wxWindow / 控件 / 对话框 / 布局 / 拖放。
+#pragma once
+#ifndef SR_SDLCOMPAT_WINDOW_H
+#define SR_SDLCOMPAT_WINDOW_H
+
+#include "sr_base.h"
+#include "sr_events.h"
+
+class wxMenuBar;
+class wxAcceleratorTable;
+class wxMenu;
+class wxDC;
+class wxDisplay;
+
+// ---------------------------------------------------------------------------
+// 拖放
+// ---------------------------------------------------------------------------
+class wxDropTarget {
+public:
+    virtual ~wxDropTarget() {}
+    virtual bool OnDropFiles(wxCoord x, wxCoord y, const wxArrayString& filenames) { (void)x; (void)y; (void)filenames; return false; }
+};
+
+class wxFileDropTarget : public wxDropTarget {
+public:
+    ~wxFileDropTarget() override {}
+};
+
+// ---------------------------------------------------------------------------
+// 布局
+// ---------------------------------------------------------------------------
+class wxWindow;
+
+class wxSizer {
+public:
+    struct Item {
+        wxWindow* window = nullptr;
+        wxSizer* sizer = nullptr;
+        int proportion = 0;
+        int flag = 0;
+        int border = 0;
+        int spacer = 0;
+        bool stretch = false;
+    };
+    std::vector<Item> items_;
+    wxWindow* owner_ = nullptr;
+
+    virtual ~wxSizer();
+    virtual bool IsVertical() const { return true; }
+    virtual wxSize CalcMin() const;
+    void RecalcSizes();
+    void Layout() { RecalcSizes(); }
+
+    void Add(wxWindow* w, int proportion = 0, int flag = 0, int border = 0);
+    void Add(wxSizer* s, int proportion = 0, int flag = 0, int border = 0);
+    void AddSpacer(int size);
+    void AddStretchSpacer(int proportion = 1);
+    void Insert(size_t index, wxWindow* w, int proportion = 0, int flag = 0, int border = 0);
+    void Insert(size_t index, wxSizer* s, int proportion = 0, int flag = 0, int border = 0);
+    bool Detach(wxWindow* w);
+    void Clear(bool deleteWindows = false);
+};
+
+class wxBoxSizer : public wxSizer {
+public:
+    int orient_ = wxHORIZONTAL;
+    explicit wxBoxSizer(int orient = wxHORIZONTAL) : orient_(orient) {}
+    int GetOrientation() const { return orient_; }
+    bool IsVertical() const override { return orient_ == wxVERTICAL; }
+};
+
+// 事件派发内部辅助（先声明供类内 inline 使用）
+bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
+bool sr_window_has_focus(const wxWindow* w);
+
+// ---------------------------------------------------------------------------
+// wxWindow
+// ---------------------------------------------------------------------------
+class wxWindow : public wxEvtHandler {
+public:
+    struct SrWin;
+    SrWin* impl_ = nullptr;
+    wxWindow* parent_ = nullptr;
+    std::vector<wxWindow*> children_;
+    wxWindowID id_ = wxID_ANY;
+    wxString label_;
+    wxString name_;
+    long style_ = 0;
+    wxSizer* sizer_ = nullptr;
+    bool can_focus_ = true;
+
+    wxWindow(wxWindow* parent, wxWindowID id = wxID_ANY,
+             const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+             long style = 0, const wxString& name = wxString());
+    ~wxWindow() override;
+
+    wxWindowID GetId() const { return id_; }
+    void SetId(wxWindowID id) { id_ = id; }
+    virtual wxString GetLabel() const { return label_; }
+    virtual void SetLabel(const wxString& s);
+    const wxString& GetName() const { return name_; }
+    void SetName(const wxString& n) { name_ = n; }
+
+    // ---- 焦点/可聚焦 ----
+    virtual bool AcceptsFocus() const;
+    virtual bool AcceptsFocusFromKeyboard() const;
+    void SetCanFocus(bool on) { can_focus_ = on; }
+    void SetFocus();
+    void SetFocusFromKbd() { SetFocus(); }
+    static wxWindow* FindFocus();
+    virtual void sr_on_focus(bool got);
+
+    // ---- 尺寸/位置 ----
+    virtual wxSize DoGetBestSize() const;
+    wxSize GetBestSize() const { return DoGetBestSize(); }
+    virtual bool Show(bool show = true);
+    void Hide() { Show(false); }
+    bool IsShown() const;
+    bool IsShownOnScreen() const;
+    virtual bool Enable(bool enable = true);
+    void Disable() { Enable(false); }
+    bool IsEnabled() const;
+    void SetSize(int w, int h) { SetSize(wxRect(GetPosition().x, GetPosition().y, w, h)); }
+    void SetSize(const wxSize& s) { SetSize(s.x, s.y); }
+    void SetSize(int x, int y, int w, int h) { SetSize(wxRect(x, y, w, h)); }
+    void SetSize(const wxRect& r);
+    void SetClientSize(int w, int h);
+    void SetClientSize(const wxSize& s) { SetClientSize(s.x, s.y); }
+    void Move(int x, int y);
+    void Move(const wxPoint& p) { Move(p.x, p.y); }
+    void SetPosition(const wxPoint& p) { Move(p); }
+    wxPoint GetPosition() const;
+    wxPoint GetScreenPosition() const;
+    wxSize GetSize() const;
+    wxSize GetClientSize() const;
+    wxRect GetClientRect() const { return wxRect(0, 0, GetClientSize().x, GetClientSize().y); }
+    wxRect GetRect() const { return wxRect(GetPosition(), GetSize()); }
+    wxRect GetScreenRect() const { return wxRect(GetScreenPosition(), GetSize()); }
+    wxPoint ClientToScreen(const wxPoint& p) const;
+    void ClientToScreen(int* x, int* y) const;
+    wxPoint ScreenToClient(const wxPoint& p) const;
+    void ScreenToClient(int* x, int* y) const;
+    wxWindow* GetParent() const { return parent_; }
+    wxWindow* GetGrandParent() const { return parent_ ? parent_->parent_ : nullptr; }
+    wxWindow* GetTopLevelParent() const;
+    wxWindow* GetTopLevelParent() { return static_cast<const wxWindow*>(this)->GetTopLevelParent(); }
+    const std::vector<wxWindow*>& GetChildren() const { return children_; }
+    void SetMinSize(const wxSize& s);
+    wxSize GetMinSize() const;
+    void SetMaxSize(const wxSize& s);
+    wxSize GetMaxSize() const;
+    int FromDIP(int v) const;
+    wxSize FromDIP(const wxSize& s) const;
+    wxSize GetDPI() const;
+    double GetContentScaleFactor() const;
+
+    // ---- 布局 ----
+    void SetSizer(wxSizer* sizer, bool deleteOld = true);
+    void SetSizerAndFit(wxSizer* sizer, bool deleteOld = true) { SetSizer(sizer, deleteOld); Fit(); }
+    wxSizer* GetSizer() const { return sizer_; }
+    virtual void Layout();
+    virtual void Fit();
+    virtual void Centre(int direction = 0);
+    virtual void CentreOnParent(int direction = 0) { Centre(direction); }
+
+    // ---- 绘制 ----
+    void Refresh(bool eraseBackground = true, const wxRect* rect = nullptr);
+    void Update();
+    void InvalidateBestSize() { Refresh(false); } // 兼容层无最佳尺寸缓存，仅触发重绘
+    virtual bool HasFocus() const { return sr_window_has_focus(this); }
+    virtual void sr_paint(wxDC& dc);
+    bool sr_is_painting() const;
+
+    // ---- 生命周期 ----
+    void Destroy();
+    bool Close(bool force = false);
+    virtual bool sr_try_close(bool force);
+    void Raise();
+    void Lower();
+
+    // ---- 鼠标 ----
+    void CaptureMouse();
+    void ReleaseMouse();
+    bool HasCapture() const;
+    static wxWindow* GetCapture();
+    void SetCursor(const wxCursor& c);
+
+    // ---- 拖放 ----
+    void SetDropTarget(wxDropTarget* t);
+    wxDropTarget* GetDropTarget() const;
+    wxDropTarget* sr_take_drop_target();
+
+    // ---- 外观 ----
+    void SetFont(const wxFont& f);
+    const wxFont& GetFont() const;
+    const wxFont& GetDefaultFont() const;
+    void SetForegroundColour(const wxColour& c);
+    wxColour GetForegroundColour() const;
+    void SetBackgroundColour(const wxColour& c);
+    wxColour GetBackgroundColour() const;
+    void SetBackgroundStyle(int style);
+    int GetBackgroundStyle() const;
+    void SetTitle(const wxString& t);
+    wxString GetTitle() const;
+    void SetHint(const wxString& h) { hint_ = h; }
+    wxString GetHint() const { return hint_; }
+
+    // ---- 顶层窗口能力（非顶层窗口为空实现）----
+    void Maximize(bool maximize = true);
+    void Iconize(bool iconize = true);
+    bool IsMaximized() const;
+    bool IsIconized() const;
+    virtual void SetIcons(const wxIconBundle& b) { (void)b; }
+    virtual void SetMenuBar(wxMenuBar* bar);
+    wxMenuBar* GetMenuBar() const;
+    void SetAcceleratorTable(const wxAcceleratorTable& table);
+    void SetAcceleratorTable(const wxAcceleratorTable* table);
+
+    wxEvtHandler* GetEventHandler() override { return this; }
+    bool sr_default_event(wxEvent& ev) override;
+
+    // 内部：登记子窗口
+    void sr_add_child(wxWindow* c);
+    void sr_remove_child(wxWindow* c);
+    void sr_set_font_recursive(const wxFont& f);
+    void sr_notify_children_size();
+
+protected:
+    wxString hint_;
+};
+
+class wxPanel : public wxWindow {
+public:
+    wxPanel(wxWindow* parent, wxWindowID id = wxID_ANY,
+            const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+            long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name) {}
+};
+
+class wxTopLevelWindow : public wxWindow {
+public:
+    wxTopLevelWindow(wxWindow* parent, wxWindowID id, const wxString& title,
+                     const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+                     long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name) { title_ = title; }
+    virtual ~wxTopLevelWindow() {}
+    void ShowWithoutActivating() { Show(true); }
+    wxString title_;
+};
+
+class wxFrame : public wxTopLevelWindow {
+public:
+    wxFrame(wxWindow* parent, wxWindowID id, const wxString& title,
+            const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+            long style = wxDEFAULT_FRAME_STYLE, const wxString& name = wxString())
+        : wxTopLevelWindow(parent, id, title, pos, size, style, name) {}
+    ~wxFrame() override {}
+    virtual bool ShowFullScreen(bool, long = 0) { return false; }
+    virtual bool IsFullScreen() const { return false; }
+    void SetStatusBar(wxWindow*) {}
+};
+
+class wxDialog : public wxTopLevelWindow {
+public:
+    wxDialog(wxWindow* parent, wxWindowID id, const wxString& title,
+             const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+             long style = wxDEFAULT_DIALOG_STYLE, const wxString& name = wxString())
+        : wxTopLevelWindow(parent, id, title, pos, size, style, name) {}
+    ~wxDialog() override {}
+    int ShowModal();
+    void EndModal(int retCode);
+    bool IsModal() const { return modal_running_; }
+    void SetReturnCode(int code) { modal_ret_ = code; }
+    int GetReturnCode() const { return modal_ret_; }
+    bool Show(bool show = true) override;
+    bool sr_try_close(bool force) override;
+    bool modal_running_ = false;
+    int modal_ret_ = 0;
+};
+
+class wxPopupWindow : public wxWindow {
+public:
+    wxPopupWindow(wxWindow* parent, int flags = wxBORDER_NONE);
+    ~wxPopupWindow() override {}
+    virtual void Popup(wxWindow* focus) { (void)focus; Show(true); }
+    virtual void Dismiss() { Hide(); }
+    bool sr_is_popup() const { return true; }
+};
+
+class wxPopupTransientWindow : public wxPopupWindow {
+public:
+    wxPopupTransientWindow(wxWindow* parent, int flags = wxBORDER_NONE) : wxPopupWindow(parent, flags) {}
+    ~wxPopupTransientWindow() override {}
+    void Popup(wxWindow* focus = nullptr) override;
+    void Dismiss() override;
+};
+
+class wxButton : public wxWindow {
+public:
+    wxButton(wxWindow* parent, wxWindowID id, const wxString& label,
+             const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+             long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name) { label_ = label; }
+    wxSize DoGetBestSize() const override;
+    void sr_paint(wxDC& dc) override;
+    bool sr_default_event(wxEvent& ev) override;
+};
+
+class wxStaticText : public wxWindow {
+    int wrap_ = 0;
+public:
+    wxStaticText(wxWindow* parent, wxWindowID id, const wxString& label,
+                 const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+                 long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name) { label_ = label; }
+    void Wrap(int width);
+    void SetLabel(const wxString& s) override { wrap_ = 0; wxWindow::SetLabel(s); }
+    wxSize DoGetBestSize() const override;
+    void sr_paint(wxDC& dc) override;
+    int sr_wrap() const { return wrap_; }
+};
+
+class wxStaticBitmap : public wxWindow {
+    wxBitmap bitmap_;
+public:
+    wxStaticBitmap(wxWindow* parent, wxWindowID id, const wxBitmap& bitmap,
+                   const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+                   long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name), bitmap_(bitmap) {}
+    void SetBitmap(const wxBitmap& b);
+    wxBitmap GetBitmap() const { return bitmap_; }
+    wxSize DoGetBestSize() const override;
+    void sr_paint(wxDC& dc) override;
+};
+
+class wxTextCtrl : public wxWindow {
+public:
+    wxString value_;
+    int ins_ = 0;
+    int sel_ = 0; // 选区锚点（与 ins_ 一起形成选择区间）
+    wxTextCtrl(wxWindow* parent, wxWindowID id, const wxString& value,
+               const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+               long style = 0, const wxString& name = wxString());
+    wxString GetValue() const { return value_; }
+    void SetValue(const wxString& v);
+    void ChangeValue(const wxString& v);
+    int GetInsertionPoint() const { return ins_; }
+    void SetInsertionPoint(int pos);
+    void SetInsertionPointEnd() { SetInsertionPoint(static_cast<int>(value_.length())); }
+    void GetSelection(long* from, long* to) const;
+    void SetSelection(long from, long to);
+    void SelectAll() { SetSelection(0, static_cast<long>(value_.length())); }
+    void SelectNone() { int p = ins_; SetSelection(p, p); }
+    int sr_sel_start() const { return std::min(ins_, sel_); }
+    int sr_sel_end() const { return std::max(ins_, sel_); }
+    void WriteText(const wxString& t);
+    void AppendText(const wxString& t) { WriteText(t); }
+    bool sr_replace_selection(const wxString& t);
+    void sr_fire_text();
+    wxSize DoGetBestSize() const override;
+    void sr_paint(wxDC& dc) override;
+    bool sr_default_event(wxEvent& ev) override;
+    void sr_on_focus(bool got) override;
+private:
+    void sr_clamp();
+};
+class wxSplitterWindow : public wxWindow {
+    wxWindow* win1_ = nullptr;
+    wxWindow* win2_ = nullptr;
+    int sash_ = 220;
+    bool split_ = false;
+public:
+    wxSplitterWindow(wxWindow* parent, wxWindowID id = wxID_ANY,
+                     const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+                     long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name) {}
+    bool SplitVertically(wxWindow* w1, wxWindow* w2, int sashPosition = 0);
+    bool Initialize(wxWindow* w);
+    bool Unsplit(wxWindow* toRemove = nullptr);
+    bool IsSplit() const { return split_; }
+    void SetSashPosition(int pos) { sash_ = pos; Layout(); }
+    int GetSashPosition() const { return sash_; }
+    wxWindow* GetWindow1() const { return win1_; }
+    wxWindow* GetWindow2() const { return win2_; }
+    void Layout() override;
+    wxSize DoGetBestSize() const override;
+    bool sr_default_event(wxEvent& ev) override;
+};
+
+class wxSimplebook : public wxWindow {
+    std::vector<wxWindow*> pages_;
+    int selection_ = -1;
+public:
+    wxSimplebook(wxWindow* parent, wxWindowID id = wxID_ANY,
+                 const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxDefaultSize,
+                 long style = 0, const wxString& name = wxString())
+        : wxWindow(parent, id, pos, size, style, name) {}
+    bool AddPage(wxWindow* page, const wxString& text = wxEmptyString, bool select = false, int imageId = -1);
+    wxWindow* GetPage(size_t n) const { return n < pages_.size() ? pages_[n] : nullptr; }
+    size_t GetPageCount() const { return pages_.size(); }
+    wxString GetPageText(size_t n) const { (void)n; return wxEmptyString; }
+    bool SetPageText(size_t, const wxString&) { return true; }
+    int GetSelection() const { return selection_; }
+    int ChangeSelection(size_t n) { SetSelection(n); return selection_; }
+    void SetSelection(int n);
+    int GetCurrentPage() { return selection_; }
+    bool DeletePage(size_t n);
+    bool DeleteAllPages();
+};
+
+// 事件派发内部辅助
+bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
+
+#endif // SR_SDLCOMPAT_WINDOW_H

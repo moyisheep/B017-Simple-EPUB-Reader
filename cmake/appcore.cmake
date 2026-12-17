@@ -38,6 +38,12 @@ set(APPCORE_SOURCES
 
 add_library(appcore STATIC ${APPCORE_SOURCES})
 
+# wx 兼容层（SDL3+Skia 实现）：<wx/...> 命中 src/Platform/SdlCompat/wx 头
+target_include_directories(appcore
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+)
+
 target_include_directories(appcore
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src/App

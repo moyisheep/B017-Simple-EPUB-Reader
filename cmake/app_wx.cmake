@@ -2,22 +2,17 @@
 # 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
 if(SIMPLEADER_BUILD_WX)
-    # Windows：vcpkg wxwidgets 提供 wxWidgetsConfig.cmake（wx::core/wx::base）；
-    # Linux：apt libwxgtk3.2-dev 无 CONFIG → FindwxWidgets 模块（wx-config 探测），
-    # 库列表经 SR_WX_LIBS 传入 target_link_libraries。
-    if(WIN32)
-        find_package(wxWidgets CONFIG QUIET COMPONENTS core base)
-        if(NOT wxWidgets_FOUND)
-            message(FATAL_ERROR
-                "app_wx 是唯一主壳，需要 wxWidgets（Windows: vcpkg wxwidgets / wxMSW；"
-                "Linux: apt install libwxgtk3.2-dev）。请安装后重新配置。")
-        endif()
-        # 标签栏为 wxNotebook（core），未使用 wxAuiNotebook/aui，无需链接 wx::aui。
-        set(SR_WX_LIBS wx::core wx::base)
-    else()
-        find_package(wxWidgets MODULE REQUIRED COMPONENTS core base)
-        set(SR_WX_LIBS ${wxWidgets_LIBRARIES})
-    endif()
+    # 2026-12-17：SDL3 替换 wxWidgets。兼容层（src/Platform/SdlCompat）通过
+    # wx/*.h 兼容头与 SDL3+Skia 实现承接 App 层既有 wx API；vcpkg 提供
+    # SDL3Config.cmake（SDL3::SDL3 别名指向 SDL3-shared）。
+    find_package(SDL3 CONFIG REQUIRED)
+    set(SR_WX_LIBS SDL3::SDL3)
+    set(SR_SDLCOMPAT_SOURCES
+        src/Platform/SdlCompat/SdlCompatCore.cpp
+        src/Platform/SdlCompat/SdlCompatWindow.cpp
+        src/Platform/SdlCompat/SdlCompatDraw.cpp
+        src/Platform/SdlCompat/SdlCompatMenu.cpp
+    )
 
     # -----------------------------------------------------------------------
     # E7/B2 源集分层（03 报告迁移步骤 7 + wx 跨平台方案 §2.3）：三档清晰化——
@@ -80,6 +75,7 @@ if(SIMPLEADER_BUILD_WX)
         # ---- 中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
+            ${SR_SDLCOMPAT_SOURCES}
         )
 
         add_executable(app_wx WIN32 ${APP_WX_SOURCES})
@@ -116,6 +112,7 @@ if(SIMPLEADER_BUILD_WX)
         # 仅保留第三方私有头（stb/tomlpp 在上游是 PRIVATE）。
         target_include_directories(app_wx
             PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
@@ -145,6 +142,7 @@ if(SIMPLEADER_BUILD_WX)
                 ${SR_WX_LIBS}
                 unofficial::skia::skia
                 lunasvg::lunasvg
+                shell32
         )
 
         # DPI 感知（构建层，源码零平台特定调用）：以含 PerMonitorV2 的应用清单
@@ -210,6 +208,7 @@ if(SIMPLEADER_BUILD_WX)
         # SoftwareBackend 退役后 Linux 与 Windows 统一走 SkiaBackend+SkiaMetrics。
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
+            ${SR_SDLCOMPAT_SOURCES}
         )
 
         add_executable(app_wx ${APP_WX_SOURCES})
@@ -218,6 +217,7 @@ if(SIMPLEADER_BUILD_WX)
         # gumbo/src 在 Linux 下需要（gumbo 头被部分 Book 源码直接引用）。
         target_include_directories(app_wx
             PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
@@ -250,11 +250,6 @@ if(SIMPLEADER_BUILD_WX)
                 ${SR_WX_LIBS}
                 ${CMAKE_DL_LIBS}
         )
-        # FindwxWidgets（模块模式）不提供 wx:: 目标：手动接入 include/宏/旗标
-        target_include_directories(app_wx PRIVATE ${wxWidgets_INCLUDE_DIRS})
-        target_compile_definitions(app_wx PRIVATE ${wxWidgets_DEFINITIONS})
-        target_compile_options(app_wx PRIVATE ${wxWidgets_CXX_FLAGS})
-
         add_custom_command(TARGET app_wx POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/lang
