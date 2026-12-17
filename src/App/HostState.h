@@ -117,6 +117,7 @@ struct HostState {
     bool paintHaveSrc = false;
     std::uint64_t paintLastSync = 0;
     std::size_t paintLastSize = 0;
+    const void* paintLastTarget = nullptr;   // 计数归属的后端目标对象（换目标必重转）
     std::uint64_t paintConvertCount = 0;   // 诊断：实际执行 host 转换的帧数
 
     // ---- 滚动高带缓存：一次按设备像素渲染约 4 屏高的位图，带内滚动帧仅做行拷贝 ----

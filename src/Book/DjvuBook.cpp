@@ -40,10 +40,6 @@ namespace {
     // 约 2 倍，由相邻页预取（HostContract paged_prefetch_neighbors）掩盖。
     constexpr int DJVU_PNG_MAX_DIM = 2400;                       // 输出 PNG 最大边长
 
-    // IW44 渐进预览片数：实测 40 片已还原封面主色与标题结构（对比全片
-    // 16×16 亮度相关 ~0.99），再少的片数色度不足会退化为灰图。余片在重取同页时补全。
-    constexpr int DJVU_IW44_PREVIEW_SLICES = 40;
-
     // 页面图像缓存（LRU）：6→16 页，覆盖连续翻页与 ±1 预取的可复用窗口。
     // 权衡：快速 PNG 级别下单页约 0.1–3MB，16 页典型 20–50MB；
     // 字节上限 256MB 为畸形超大页兜底，先于页数上限触发淘汰，内存可控。
@@ -1636,6 +1632,29 @@ std::vector<uint8_t> DjVuBook::render_placeholder_bmp(size_t page_index) const {
 
 // ==================== Book 接口 ====================
 
+bool DjVuBook::image_size_hint(const std::string& url, int& w, int& h) const
+{
+    if (!impl) return false;
+    std::string u = url;
+    const size_t q = u.find('?');
+    if (q != std::string::npos) u.resize(q);
+    if (u.compare(0, 6, "#page=") != 0) return false;
+    const std::string num = u.substr(6);
+    if (num.empty() || num.size() > 9) return false;
+    long long page_num = 0;
+    for (char c : num) {
+        if (c < '0' || c > '9') return false;
+        page_num = page_num * 10 + (c - '0');
+    }
+    page_num -= 1;
+    if (page_num < 0 || page_num >= static_cast<long long>(impl->pages.size())) return false;
+    const DjVuPage& page = impl->pages[static_cast<size_t>(page_num)];
+    if (page.width == 0 || page.height == 0) return false;
+    w = static_cast<int>(page.width);
+    h = static_cast<int>(page.height);
+    return true;
+}
+
 std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     (void)base_url;
@@ -1666,38 +1685,23 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
                 impl->img_order.erase(oi);
                 impl->img_order.push_back(idx);
             }
-            // 余块补全：预览图被再次请求时，用全新解码器解完所有 IW44 片并替换缓存。
-            // 失败时保留预览图，避免页面空白。
-            if (it->second.progressive) {
-                try {
-                    std::vector<uint8_t> full =
-                        render_page_png(static_cast<size_t>(idx), -1);
-                    impl->cache_touch(idx, std::move(full), true, false);
-                } catch (const std::exception& e) {
-                    fprintf(stderr, "DjVu: page %d refine failed: %s\n", idx + 1, e.what());
-                } catch (...) {
-                    fprintf(stderr, "DjVu: page %d refine failed (unknown)\n", idx + 1);
-                }
-            }
+            // 渐进页重复请求：直接复用已缓存的预览图。
+            // 这里曾同步解全片补全；但预览图 (≤1200px) 已覆盖默认视口，
+            // 而补全会把翻页/重绘拖到数百毫秒~数秒（并阻塞在书锁上）。
+            // 保持预览、快速出图；不要再在 UI 绘制路径里同步重解整页。
             return impl->img_cache[idx].data;
         }
 
         // 解码整页图像；任何失败回退为占位图
         std::vector<uint8_t> result;
         bool is_png = false;
-        bool progressive = false;
         const DjVuPage& page = impl->pages[idx];
         if (page.has_image_chunks()) {
             try {
-                // 含 IW44 渐进层的页：先解前 N 片出低清图，余片在缓存命中时补全。
-                // 纯二值/JPEG 页无渐进片，维持原全量解码。
-                if (!page.bg44.empty() || !page.fg44.empty()) {
-                    result = render_page_png(static_cast<size_t>(idx),
-                                             DJVU_IW44_PREVIEW_SLICES);
-                    progressive = true;
-                } else {
-                    result = render_page_png(static_cast<size_t>(idx), -1);
-                }
+                // 直接全量解码（IW44 全部片）：首帧即完整彩色原图，不做「先低清
+                // 预览、稍后补全」的两段式（异步补全会先闪灰图再变彩，体验差）。
+                // 单页解码耗时由相邻页后台预取掩盖，翻页命中缓存零等待。
+                result = render_page_png(static_cast<size_t>(idx), -1);
                 is_png = true;
             } catch (const std::exception& e) {
                 fprintf(stderr, "DjVu: page %d decode failed: %s\n", idx + 1, e.what());
@@ -1737,7 +1741,7 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
             result = render_placeholder_bmp(static_cast<size_t>(idx));
             is_png = false;
         }
-        impl->cache_touch(idx, std::move(result), is_png, progressive);
+        impl->cache_touch(idx, std::move(result), is_png);
         return impl->img_cache[idx].data;
     }
     // DjVu 为自包含格式，不读取外部文件（避免任意路径读取）

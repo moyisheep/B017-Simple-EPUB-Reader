@@ -131,7 +131,12 @@ public:
     virtual LoadErrorKind load_error_kind() const { return LoadErrorKind::None; }
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) = 0;
 
-
+    // 可选：不解码图像字节即可给出的固有尺寸提示（如 DjVu 的 #page=N）。
+    // 布局阶段 get_image_size() 优先用它，避免为了读尺寸同步解压整页。
+    virtual bool image_size_hint(const std::string& /*url*/, int& /*w*/, int& /*h*/) const
+    {
+        return false;
+    }
 
     virtual std::string get_string(const std::string& path) = 0;
 

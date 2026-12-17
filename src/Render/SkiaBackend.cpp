@@ -351,6 +351,10 @@ struct SkiaRenderTarget::Impl
 {
     sk_sp<SkSurface> surface;
     std::unordered_map<std::string, sk_sp<SkImage>> image_cache;   // draw_image URL 键缓存
+    // 缓存条目绑定的源像素尺寸。同一 URL 键的内容可能被更换（DjVu 渐进页：先
+    // 低清预览后补全为全量，键不变），若只按键命中会把旧预览 SkImage 永远贴在
+    // 页面上；dims 不一致即视为失效并重新上传。
+    std::unordered_map<std::string, std::pair<int, int>> image_cache_dims;
     // A2-7 图片性能：image_cache 字节预算 + LRU（此前无界，图册书第二份全分辨率
     // premul 副本随滚动无限增长 → 内存压力/换页拖慢）。与容器 RGBA 缓存同量级上限。
     std::unordered_map<std::string, std::size_t> image_cache_bytes;
@@ -368,10 +372,12 @@ struct SkiaRenderTarget::Impl
                 image_cache_total -= std::min(image_cache_total, b->second);
                 image_cache_bytes.erase(b);
             }
+            image_cache_dims.erase(k);
             image_cache.erase(k);
         }
     }
-    void image_cache_put(const std::string& k, sk_sp<SkImage> img, std::size_t bytes) {
+    void image_cache_put(const std::string& k, sk_sp<SkImage> img, std::size_t bytes,
+                         int src_w, int src_h) {
         auto old = image_cache_bytes.find(k);
         if (old != image_cache_bytes.end()) {
             image_cache_total -= std::min(image_cache_total, old->second);
@@ -382,6 +388,7 @@ struct SkiaRenderTarget::Impl
                 image_cache_pos.erase(pit);
             }
         }
+        image_cache_dims[k] = { src_w, src_h };
         image_cache[k] = std::move(img);
         image_cache_bytes[k] = bytes;
         image_cache_total += bytes;
@@ -972,8 +979,17 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     if (!c) return;
     sk_sp<SkImage> img;
     if (auto it = m_impl->image_cache.find(key); it != m_impl->image_cache.end()) {
-        img = it->second;
-        m_impl->image_cache_touch(key);
+        const auto dim = m_impl->image_cache_dims.find(key);
+        if (dim != m_impl->image_cache_dims.end() &&
+            dim->second.first == img_w_px && dim->second.second == img_h_px) {
+            img = it->second;
+            m_impl->image_cache_touch(key);
+        } else {
+            // 源像素尺寸变了（同一 URL 键换了内容，如 DjVu 渐进补全）：丢弃旧
+            // SkImage 与其缩放缓存，按新像素重建。
+            m_impl->image_cache.erase(it);
+            m_impl->image_cache_dims.erase(key);
+        }
     }
     if (!img) {
         // straight RGBA → premul N32 复制（SkImage 不接受 unpremul）。
@@ -1005,7 +1021,7 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
                      buf->data(), row_bytes),
             [](const void*, void* ctx) { delete static_cast<std::vector<std::uint8_t>*>(ctx); }, buf);
         if (!img) delete buf;
-        else m_impl->image_cache_put(key, img, px * 4);
+        else m_impl->image_cache_put(key, img, px * 4, img_w_px, img_h_px);
     }
     if (!img) return;
     if (draw_prof().enabled) draw_prof().image_prep_ms += prof_now_ms() - t_prep0;
@@ -1042,7 +1058,12 @@ void SkiaRenderTarget::draw_image(const litehtml::background_layer& layer, const
     const SkImage* draw_img = img.get();
     int draw_w = img_w_px, draw_h = img_h_px;
     if (dev_w != img_w_px || dev_h != img_h_px) {
-        const std::string skey = key + "@" + std::to_string(dev_w) + "x" + std::to_string(dev_h);
+        // 缩放缓存键必须包含「源像素尺寸」：同一 URL 键的源内容可能更换（DjVu
+        // 渐进页先预览后补全），而显示盒几乎不变——只按设备尺寸作键会让补全后
+        // 命中旧预览的缩放副本，表现为页面永远停在低清/灰阶。
+        const std::string skey = key + "@" + std::to_string(img_w_px) + "x" +
+                                 std::to_string(img_h_px) + ">" +
+                                 std::to_string(dev_w) + "x" + std::to_string(dev_h);
         sk_sp<SkImage> small = m_impl->scaled_cache_get(skey);
         if (!small) {
             const double t_sdraw0 = draw_prof().enabled ? prof_now_ms() : 0.0;

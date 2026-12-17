@@ -349,6 +349,10 @@ static struct { int calls = 0; long long totalUs = 0; long long maxUs = 0; } gZo
 // 页族书相邻 spine 预取（DjVu）：定义在连续衔接区块（:~1900），此处前置声明
 // 供 render_current_chapter 排版出口调用。
 static void paged_prefetch_neighbors();
+// 页族图像书：邻页预取延后到当前页首次上屏之后再启动，避免与首帧争用书锁/CPU。
+static bool gPagedPrefetchPending = false;
+static int gPagedPrefetchSpine = -1;
+static void maybe_start_paged_prefetch();
 
 // 设置页表单控件变更处理（写回 g_cfg；重排由调用方统一提交）；定义见文件后部。
 int on_settings_control_change(const std::string& id, bool on);
@@ -690,9 +694,13 @@ void render_current_chapter() {
     metrics_measure_current();
     g_host.canvas->Refresh(false);
     sync_nav();
-    // 页族书排版出口预取相邻页：DjVu 翻页同步解码 200~500ms 是卡顿主因，
-    // 预取后滚动命中 LRU 零等待（漫画 CBZ 解压快、pdfium 非线程安全，均不参与）。
-    paged_prefetch_neighbors();
+    // 页族书邻页预取延后到首次上屏后（on_paint → maybe_start_paged_prefetch）：
+    // DjVu 的 get_binary 在书锁内同步解码；若首帧前就启邻页预取，会把当前页的
+    // 首次解码/出图往后推（实测首帧从 ~0.4s 拖到 ~1s）。出图后再后台预热邻页。
+    gPagedPrefetchPending =
+        g_host.active->book && g_host.active->book->is_paged() &&
+        !g_host.active->book->is_fxl() && g_host.active->book->is_image_paged();
+    gPagedPrefetchSpine = g_host.active->cur_spine;
     // 文本书：空闲帧预排版 ±1 章，滚动跨章只做指针晋升，不在滚动帧排版。
     text_prefetch_neighbors();
     // 阶段 12：分页文本书 ±1 章 worker 预排版，翻章命中即零排版采纳。
@@ -1650,6 +1658,7 @@ void on_paint(wxPaintEvent&) {
             ++g_host.active->displayFrameSeq;
             present_display_frame(dc, g_host.active);
         }
+        maybe_start_paged_prefetch();
         return;
     }
 
@@ -1661,6 +1670,7 @@ void on_paint(wxPaintEvent&) {
         auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
                         bms(t_end - t_dc), 0.0, 2);
+        maybe_start_paged_prefetch();
         return;
     }
 
@@ -1670,11 +1680,15 @@ void on_paint(wxPaintEvent&) {
         auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
                         bms(t_end - t_dc), 0.0, 1);
+        maybe_start_paged_prefetch();
         return;
     }
 
     // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
-    if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) return;
+    if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
+        maybe_start_paged_prefetch();
+        return;
+    }
 
     const SceneTiming scene = paint_scene_to_target(w, h, w_phys, h_phys, dsf);
     const auto t_draw = std::chrono::steady_clock::now();
@@ -1694,14 +1708,21 @@ void on_paint(wxPaintEvent&) {
     // P2-1：后端 pixel_sync_count 仅在实际全缓冲同步（premul→straight 读回）时递增；
     // 若本帧后端缓冲未变（重复 on_paint / 帧内重入），跳过 host 侧 RGBA→RGB 全缓冲
     // 遍历，直接复用上次已转换的 paintImage 位图落屏。
+    // 注意：pixel_sync_count 是「每个后端目标对象各自」的只增计数，host 的 last
+    // 状态必须绑定目标对象。否则开书新建 TabState（换目标）后，新目标的计数可能
+    // 与旧目标遗留的 paintLastSync 撞数，本帧被误判为“未变化”，paintImage 仍是
+    // 上一目标的旧画面（如主页），落屏后表现为翻页/开书后正文停留在旧帧。
     const std::uint64_t syncCount = g_host.active->target->pixel_sync_count();
+    const void* targetId = g_host.active->target.get();
     bool converted = false;
     if (host_image::paint_source_changed(g_host.paintHaveSrc, g_host.paintLastSync,
-                                         g_host.paintLastSize, syncCount, rgba.size())) {
+                                         g_host.paintLastSize, syncCount, rgba.size(),
+                                         g_host.paintLastTarget, targetId)) {
         unsigned char* dst = g_host.paintImage.GetData();
         host_image::rgba_to_rgb_into(rgba.data(), w_phys, h_phys, dst);
         g_host.paintLastSync = syncCount;
         g_host.paintLastSize = rgba.size();
+        g_host.paintLastTarget = targetId;
         g_host.paintHaveSrc = true;
         ++g_host.paintConvertCount;
         converted = true;
@@ -1732,6 +1753,7 @@ void on_paint(wxPaintEvent&) {
         auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         paint_stats_log(ms(t_auto - t0), ms(t_dc - t_auto), scene.begin_ms, scene.bg_ms,
                         scene.draw_ms, ms(t_read - t_draw), ms(t_end - t_read), 0);
+        maybe_start_paged_prefetch();
     }
 }
 
@@ -3932,6 +3954,21 @@ static void paged_prefetch_neighbors() {
                        [run, fwd = std::move(fwd)](const JobToken&) { run(fwd); });
     job_queue().submit(JobPriority::Background,
                        [run, back = std::move(back)](const JobToken&) { run(back); });
+}
+
+static void maybe_start_paged_prefetch()
+{
+    if (!gPagedPrefetchPending) return;
+    if (!g_host.active || !g_host.active->book) {
+        gPagedPrefetchPending = false;
+        return;
+    }
+    if (g_host.active->cur_spine != gPagedPrefetchSpine) {
+        gPagedPrefetchPending = false;
+        return;
+    }
+    gPagedPrefetchPending = false;
+    paged_prefetch_neighbors();
 }
 
 // S-3：单一滚动上限出口（文档 px）。所有滚动钳制共用此口径，避免各站点各算

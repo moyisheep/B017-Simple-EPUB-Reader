@@ -39,9 +39,11 @@ void rgba_to_rgb_into(const std::uint8_t* rgba, int w, int h, unsigned char* rgb
 }
 
 bool paint_source_changed(bool have_prev, std::uint64_t prev_sync, std::size_t prev_size,
-                          std::uint64_t cur_sync, std::size_t cur_size) {
-    // 首帧必转；其后仅当后端实际同步计数推进或缓冲尺寸变化才重转。
-    return !have_prev || prev_sync != cur_sync || prev_size != cur_size;
+                          std::uint64_t cur_sync, std::size_t cur_size,
+                          const void* prev_target, const void* cur_target) {
+    // 首帧必转；其后仅当后端实际同步计数推进、缓冲尺寸变化或目标对象更换才重转。
+    if (!have_prev || prev_target != cur_target) return true;
+    return prev_sync != cur_sync || prev_size != cur_size;
 }
 
 } // namespace host_image

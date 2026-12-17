@@ -366,10 +366,24 @@ public:
         if (!book_ && !is_data_uri(src)) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
-        if ((img_cache_.find(key) != img_cache_.end())) { img_touch(key); return; }
+        if ((img_cache_.find(key) != img_cache_.end())) {
+            img_touch(key);
+            return;
+        }
         {   // 取图失败预算用尽：不再每帧重打 zip。
             auto f = img_fail_.find(key);
             if (f != img_fail_.end() && f->second >= IMG_RETRY_MAX) return;
+        }
+        if (book_) {
+            int hw = 0, hh = 0;
+            if (book_->image_size_hint(src, hw, hh) && hw > 0 && hh > 0) {
+                DecodedImg img;
+                img.w = hw;
+                img.h = hh;
+                img_put(key, std::move(img));
+                img_evict();
+                return;
+            }
         }
 
         // data: URI（数学栅格内联位图）先在本地解码，不走包内资源解析。
@@ -454,6 +468,19 @@ public:
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         auto it = img_cache_.find(key);
+        if (it == img_cache_.end() && book_) {
+            // 尺寸提示（如 DjVu #page=N）不需要同步解码整页；这里先落一条“仅尺寸”
+            // 缓存，首次绘制再由 ensure_image_full 取一次像素，避免布局+绘制各解码一次。
+            int hw = 0, hh = 0;
+            if (book_->image_size_hint(src, hw, hh) && hw > 0 && hh > 0) {
+                DecodedImg img;
+                img.w = hw;
+                img.h = hh;
+                img_put(key, std::move(img));
+                img_evict();
+                it = img_cache_.find(key);
+            }
+        }
         if (it == img_cache_.end()) {
             load_image(src, baseurl, false);
             it = img_cache_.find(key);

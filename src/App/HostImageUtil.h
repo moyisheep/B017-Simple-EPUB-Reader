@@ -27,7 +27,12 @@ void rgba_to_rgb_into(const std::uint8_t* rgba, int w, int h, unsigned char* rgb
 
 // P2-1：后端像素缓冲相对上一帧是否发生变化（消费后端只增的 pixel_sync_count）。
 // 纯函数，便于中性 CTest 断言；prev_size 用于尺寸变化兜底。
+// cur_target/prev_target：pixel_sync_count 是「每个后端目标对象各自」的只增计数，
+// host 侧的 last 状态必须与目标对象绑定——切换标签/重建目标后新目标的计数可能与
+// 旧目标的历史值撞数，漏比目标指针会把“新目标刚画好的帧”误判为“未变化”，
+// 呈现上一目标留下的陈旧 paintImage（表现为翻页/开书后正文停留在旧画面）。
 bool paint_source_changed(bool have_prev, std::uint64_t prev_sync, std::size_t prev_size,
-                          std::uint64_t cur_sync, std::size_t cur_size);
+                          std::uint64_t cur_sync, std::size_t cur_size,
+                          const void* prev_target = nullptr, const void* cur_target = nullptr);
 
 } // namespace host_image

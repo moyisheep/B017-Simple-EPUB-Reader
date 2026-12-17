@@ -669,7 +669,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // Refresh 排队的 damage 若并入 GTK 首轮全量绘制周期，实测可能被裁剪
     // 丢弃，画布停留在未绘制状态；Update() 强制同步出图，三种开书入口
     // （argv/菜单/拖放）统一受益。
-    if (g_host.canvas) g_host.canvas->Update();
+    // 首章下放 worker 时 doc 仍为空：此处 Update() 只会把旧主页/空白同步重绘一次
+    //（SDL 兼容层 Update 是真正的整帧绘制），白耗一次出图并可能闪旧帧；等 worker
+    // 文档落地后的刷新负责首帧即可。已有 doc（页族书同步渲染/换章）仍立即出图。
+    if (g_host.canvas && g_host.active->doc) g_host.canvas->Update();
     if (g_host.active->doc) open_trace_first_frame();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
     // 三种入口统一在此生效）
