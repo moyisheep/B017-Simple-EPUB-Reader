@@ -6,7 +6,7 @@
 // 固化冒烟：jsdom / jsmutation / jsclick / jsoffset / jsstate / jsattr（data/tests/），
 // 另覆盖 module 本地 import、动态 import、看门狗、J5 增量 reflow 状态保持。
 #include "../Engine/JsBrowser.h"
-#include "../Render/SkiaMetrics.h"
+#include "../Render/SdlMetrics.h"
 
 #include <litehtml/document.h>
 #include <litehtml/document_container.h>
@@ -148,7 +148,7 @@ std::string attr_of(const litehtml::element::ptr& el, const char* name)
 
 // 一份文档 + 容器 + 度量；run() 执行初始脚本（persist），reflow_render() 走 J5 通道。
 struct Doc {
-    std::unique_ptr<render::IMetrics> metrics = render::create_skia_metrics();
+    std::unique_ptr<render::IMetrics> metrics = render::create_sdl_metrics();
     JsTestContainer container{ metrics.get() };
     litehtml::document::ptr doc;
     std::string html;

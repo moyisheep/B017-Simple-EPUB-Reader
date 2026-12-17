@@ -8,7 +8,7 @@
 // 本驱动复用 build-linux 产物（libcore.a = Book 层全量 TU + app_wx 的
 // render/SimpleReader 编译对象），走与 app_wx 画布完全相同的渲染链：
 //   BookFactory::create → Book::load → get_string(spine) → litehtml 排版
-//   → 容器 load_image/get_binary（stb/lunasvg 解码）→ SkiaRenderTarget
+//   → 容器 load_image/get_binary（stb/lunasvg 解码）→ SdlRenderTarget
 //   → save_png。
 // PDFBook 的 pdfium 为运行期 dlopen（exe 同目录 libpdfium.so，部署形态 1），
 // 驱动 exe 置于 build-linux/ 与 app_wx 同目录，命中同一搜索逻辑。
@@ -16,7 +16,7 @@
 // 用法：test_linux_book_smoke [testdata_dir] [out_dir]
 // ============================================================
 #include "../Render/HeadlessRenderer.h"
-#include "../Render/SkiaBackend.h"
+#include "../Render/SdlBackend.h"
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
 #include "../App/AppSettings.h"
@@ -289,8 +289,8 @@ static int smoke_one(const char* label, const fs::path& book_file, const fs::pat
     }
 
     // 与 app_wx 画布同一渲染链（SkiaBackend + litehtml + 书内图像解码）
-    auto metrics = render::create_skia_metrics();
-    auto target = render::create_skia_target(width_px, max_height_px);
+    auto metrics = render::create_sdl_metrics();
+    auto target = render::create_sdl_target(width_px, max_height_px);
     SmokeContainer container(metrics.get(), target.get(), width_px, max_height_px);
     container.set_book(b);
     const std::string dump_dir = png_out.parent_path().string();

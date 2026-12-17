@@ -13,13 +13,11 @@
 // ============================================================================
 #include "../Render/ReadingLayout.h"
 #include "../Render/RenderInterfaces.h"
-#include "../Render/SkiaBackend.h"
-#include "../Render/SkiaMetrics.h"
+#include "../Render/SdlBackend.h"
+#include "../Render/SdlMetrics.h"
 #include "../Platform/Platform.h"
 
-#include "include/core/SkFont.h"
-#include "include/core/SkFontMetrics.h"
-#include "include/core/SkRect.h"
+#include "../Render/SdlFont.h"
 
 #include <algorithm>
 #include <cmath>
@@ -88,32 +86,32 @@ struct FakeMetrics : public reading::IVerticalMetrics {
     }
 };
 
-// 真实 Skia bounds 度量提供者（G10①）：按字形实际 ink bounds 在 em 框内纵向居中，
-// 偏移 = (em 框内居中后的 inkTop − 实际 inkTop) / em。
-struct SkiaBoundsMetrics : public reading::IVerticalMetrics {
+// 真实 FreeType bounds 度量提供者（G10①）：按字形实际 ink bounds 在 em 框内纵向居中。
+struct FreeTypeBoundsMetrics : public reading::IVerticalMetrics {
     litehtml::uint_ptr hf = 0;
-    explicit SkiaBoundsMetrics(litehtml::uint_ptr hFont) : hf(hFont) {}
+    explicit FreeTypeBoundsMetrics(litehtml::uint_ptr hFont) : hf(hFont) {}
 
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
-        auto rec = render::skia_detail::lookup_font(hf);
-        if (!rec) { out.center_y_em = 0.10f; return out; }
-        const std::string u8 = utf8_of(cp);
-        const sk_sp<SkTypeface> tf =
-            render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str(),
-                                                  &rec->css_chain);
-        SkFont font(tf ? tf : rec->typeface, rec->size);
-        SkFontMetrics fm;
-        font.getMetrics(&fm);
-        const SkGlyphID gid = font.unicharToGlyph(static_cast<SkUnichar>(cp));
-        SkRect bounds[1];
-        SkGlyphID gids[1] = {gid};
-        font.getBounds(gids, 1, bounds, nullptr);
+        const auto* rec = render::sdl_detail::lookup_font(hf);
+        if (!rec || !rec->base) { out.center_y_em = 0.10f; return out; }
+        FT_Face face = rec->base;
+        if (FT_Get_Char_Index(face, cp) == 0) {
+            for (FT_Face f : rec->css_chain) if (f && FT_Get_Char_Index(f, cp) != 0) { face = f; break; }
+            if (FT_Get_Char_Index(face, cp) == 0)
+                if (FT_Face fb = render::sdl_detail::fallback_face_cp(cp)) face = fb;
+        }
         const float em = rec->size > 0.0f ? rec->size : font_size;
-        const float boxH = fm.fDescent - fm.fAscent;
-        const float inkH = bounds[0].height();
-        const float centeredTop = fm.fAscent + (boxH - inkH) * 0.5f;
-        out.center_y_em = (centeredTop - bounds[0].fTop) / em;
+        render::sdl_detail::set_face_size(face, em);
+        const float ascent = static_cast<float>(face->size->metrics.ascender) / 64.0f;
+        const float descent = static_cast<float>(-face->size->metrics.descender) / 64.0f;
+        FT_UInt gid = FT_Get_Char_Index(face, cp);
+        if (FT_Load_Glyph(face, gid, FT_LOAD_DEFAULT) != 0) { out.center_y_em = 0.10f; return out; }
+        const float inkH = static_cast<float>(face->glyph->metrics.height) / 64.0f;
+        const float inkTop = -static_cast<float>(face->glyph->metrics.horiBearingY) / 64.0f;
+        const float boxH = ascent + descent;
+        const float centeredTop = -ascent + (boxH - inkH) * 0.5f;
+        out.center_y_em = (centeredTop - inkTop) / em;
         out.advance_em = 1.0f;
         return out;
     }
@@ -244,7 +242,7 @@ int main(int argc, char** argv) {
 
     // G10① 真实 Skia bounds：按字形 ink bounds 计算居中偏移并透传到 glyph.dy。
     {
-        auto sm = render::create_skia_metrics();
+        auto sm = render::create_sdl_metrics();
         litehtml::font_description fd;
         fd.family = "sans-serif";
         fd.size = 20.0f;
@@ -253,7 +251,7 @@ int main(int argc, char** argv) {
         litehtml::uint_ptr hf = sm ? sm->create_font(fd, &fm) : 0;
         check(hf != 0, "G10① skia font for bounds metrics created");
         if (hf != 0) {
-            SkiaBoundsMetrics prov(hf);
+            FreeTypeBoundsMetrics prov(hf);
             auto B = reading::layout_vertical(U"甲乙。", 1000.0f, 20.0f, 1.0f, 6.0f, 300.0f,
                                                 true, &prov);
             const reading::VerticalGlyph* p = find_glyph(B, U'。');
@@ -282,8 +280,8 @@ int main(int argc, char** argv) {
         auto layout = reading::layout_vertical(text, 300.0f, fs, 1.8f, 14.0f, W - 10.0f);
         check(layout.columns.size() >= 2, "PNG sample flows into multiple columns");
 
-        auto metrics = render::create_skia_metrics();
-        auto target = render::create_skia_target(static_cast<int>(W), static_cast<int>(H));
+        auto metrics = render::create_sdl_metrics();
+        auto target = render::create_sdl_target(static_cast<int>(W), static_cast<int>(H));
         check(metrics && target, "PNG sample skia metrics/target created");
         if (metrics && target) {
             litehtml::font_description fd;

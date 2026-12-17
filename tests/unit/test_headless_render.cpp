@@ -12,7 +12,7 @@
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）供人工检查，
 // 测试自身不做任何删除。样本路径（仓库根 data/）由 argv[1] 或 SR_TESTDATA 指定（ctest 接线传入）。
 #include "../Render/HeadlessRenderer.h"
-#include "../Render/SkiaBackend.h"
+#include "../Render/SdlBackend.h"
 
 #include "../Book/TxtBook.h"
 #include "../Book/TextUtil.h"
@@ -342,10 +342,10 @@ int main(int argc, char** argv) {
         check(provider_calls == 0, "no-provider: provider never called");
     }
 
-    // ---- 7. 原语直测（SkiaRenderTarget 公开接口；AA 断言按 skia 口径放宽） ----
+    // ---- 7. 原语直测（SdlRenderTarget 公开接口；AA 断言按 skia 口径放宽） ----
     // 顺序敏感：先画局部符号/圆角块（白底断言），最后画覆盖整幅的渐变。
     {
-        auto rt = render::create_skia_target(100, 100);
+        auto rt = render::create_sdl_target(100, 100);
         rt->clear_background({ 255, 255, 255, 255 });
         auto rt_px = [&](int x, int y, int r, int g, int b, int tol) {
             return pixel_is(rt->rgba().data(), x, y, 100, 4, r, g, b, tol);

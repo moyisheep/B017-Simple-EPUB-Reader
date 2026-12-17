@@ -15,8 +15,8 @@
 // ============================================================================
 #include "../Render/ReadingLayout.h"
 #include "../Render/RenderInterfaces.h"
-#include "../Render/SkiaBackend.h"
-#include "../Render/SkiaMetrics.h"
+#include "../Render/SdlBackend.h"
+#include "../Render/SdlMetrics.h"
 #include "../Platform/Platform.h"
 #include "../App/PgMath.h"        // 分页设计 B：整页 ±1 步进（pgmath::page_step）
 #include "../Book/EPUBBook.h"
@@ -409,8 +409,8 @@ int main() {
         check(!layout.columns[0].glyphs.empty(), "F18 first (rightmost) column has glyphs");
 
         // 真实离屏 Skia 绘制并做像素断言。
-        auto metrics = render::create_skia_metrics();
-        auto target = render::create_skia_target(static_cast<int>(W), static_cast<int>(H));
+        auto metrics = render::create_sdl_metrics();
+        auto target = render::create_sdl_target(static_cast<int>(W), static_cast<int>(H));
         check(metrics && target, "F18 skia metrics/target created");
         if (metrics && target) {
             litehtml::font_description fd;
@@ -549,8 +549,8 @@ int main() {
         // 真实 Skia 渲染全部栏：左右栏均有墨迹、栏间间隙带空白、栏外无墨迹。
         const int W = static_cast<int>(std::ceil(fl.width)) + 12;
         const int H = static_cast<int>(std::ceil(fl.height)) + 12;
-        auto metrics = render::create_skia_metrics();
-        auto target = render::create_skia_target(W, H);
+        auto metrics = render::create_sdl_metrics();
+        auto target = render::create_sdl_target(W, H);
         check(metrics && target, "Flow dual skia metrics/target created");
         if (metrics && target && fl.columns.size() >= 2) {
             litehtml::font_description fd;
@@ -731,7 +731,7 @@ int main() {
 
         // 离屏像素合成：两 spine 槽位分别填红/蓝，断言左右槽归属与槽间间隙留白。
         const int W = 800, H = 600;
-        auto tgt = render::create_skia_target(W, H);
+        auto tgt = render::create_sdl_target(W, H);
         check((bool)tgt, "FXL2 skia target created");
         if (tgt) {
             tgt->begin(W, H);
@@ -768,7 +768,7 @@ int main() {
         }
 
         // 封面 spread0 单槽：用方形页宽高比使槽位不铺满视口，角落实测为背景白。
-        auto covTgt = render::create_skia_target(W, H);
+        auto covTgt = render::create_sdl_target(W, H);
         if (covTgt) {
             covTgt->begin(W, H);
             covTgt->clear_background(litehtml::web_color(255, 255, 255, 255));
@@ -1223,7 +1223,7 @@ int main() {
         // B4：单页像素取证——视口内只有当前页的墨迹，四周留白为背景。
         {
             const int W = 800, H = 600;
-            auto target = render::create_skia_target(W, H);
+            auto target = render::create_sdl_target(W, H);
             check(target != nullptr, "Single pixel: skia target created");
             if (target) {
                 const auto fit = reading::compute_single_page_view(200.0f, 150.0f, W, H, 20.0f);
@@ -1261,7 +1261,7 @@ int main() {
             const int W = 400, H = 240;
             const float scrollY = 80.0f;
             const auto strip = reading::compute_continuous_strip({ 100.0f, 100.0f, 100.0f });
-            auto target = render::create_skia_target(W, H);
+            auto target = render::create_sdl_target(W, H);
             check(target != nullptr, "Continuous pixel: skia target created");
             if (target) {
                 target->begin(W, H);

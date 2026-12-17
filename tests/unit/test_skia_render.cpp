@@ -17,9 +17,9 @@
 // （data/golden-skia/<platform>/，--update-golden 刷新；缺基线 SKIP 不判失败）。
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
 #include "../Render/HeadlessRenderer.h"
-#include "../Render/SkiaBackend.h"
+#include "../Render/SdlBackend.h"
 #include "../Engine/MathLayout.h"
-#include "../Engine/MathRasterSkia.h"
+#include "../Engine/MathRaster.h"
 
 #include <algorithm>
 #include <cmath>
@@ -494,9 +494,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---- 7. 原语直测（SkiaRenderTarget 公开接口） ----
+    // ---- 7. 原语直测（SdlRenderTarget 公开接口） ----
     {
-        auto rt = render::create_skia_target(100, 100);
+        auto rt = render::create_sdl_target(100, 100);
         rt->clear_background({ 255, 255, 255, 255 });
         auto rt_px = [&](int x, int y, int r, int g, int b, int tol) {
             const auto& px = rt->rgba();
@@ -554,7 +554,7 @@ int main(int argc, char** argv) {
         // 圆角渐变背景：radial / conic 也必须按 border-radius 裁圆角。
         // 旧实现恒为 drawRect → 同一张卡片从纯色换成渐变后四角突变成方角。
         {
-            auto rtg = render::create_skia_target(100, 100);
+            auto rtg = render::create_sdl_target(100, 100);
             rtg->begin(100, 100);
             rtg->clear_background({ 255, 255, 255, 255 });
             litehtml::background_layer gl2;
@@ -581,7 +581,7 @@ int main(int argc, char** argv) {
             check(gpx(50, 50) < 60, "radial gradient rounded: center painted by gradient");
             check(gpx(28, 12) < 60, "radial gradient rounded: inside corner arc painted");
 
-            auto rtc = render::create_skia_target(100, 100);
+            auto rtc = render::create_sdl_target(100, 100);
             rtc->begin(100, 100);
             rtc->clear_background({ 255, 255, 255, 255 });
             litehtml::background_layer::conic_gradient cg2;
@@ -604,7 +604,7 @@ int main(int argc, char** argv) {
         // A2-6 圆角边框环：四角弧必须连续（旧实现直边偏移留角缺口）。
         // 新表面 100x100，border-radius 12、border 4 黑色，中心透明。
         {
-            auto rt2 = render::create_skia_target(100, 100);
+            auto rt2 = render::create_sdl_target(100, 100);
             rt2->begin(100, 100);
             rt2->clear_background({255, 255, 255, 255});
             litehtml::borders bd;
@@ -782,7 +782,7 @@ int main(int argc, char** argv) {
 
         // 粗体合成（缺口 #4）：同字号 faux bold 墨量显著大于 regular
         {
-            auto metrics = render::create_skia_metrics();
+            auto metrics = render::create_sdl_metrics();
             litehtml::font_description d;
             d.size = 20.0f;
             d.weight = 400;
@@ -806,7 +806,7 @@ int main(int argc, char** argv) {
     // ---- 7a-2. 内存别名通道：CSS 族名 ≠ 内部族名，字节不落盘直解析 ----
 #ifdef SR_TESTDATA_DIR
     {
-        auto metrics = render::create_skia_metrics();
+        auto metrics = render::create_sdl_metrics();
         std::ifstream f(fs::path(SR_TESTDATA_DIR) / "tests/katex/fonts/KaTeX_Main-Regular.ttf",
                         std::ios::binary);
         std::vector<std::uint8_t> raw((std::istreambuf_iterator<char>(f)),

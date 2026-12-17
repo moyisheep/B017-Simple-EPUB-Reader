@@ -13,8 +13,8 @@
 #include "../Engine/JsBrowser.h"
 #include "../Engine/FontDecode.h"
 #include "../Engine/MathLayout.h"
-#include "../Render/SkiaMetrics.h"
-#include "../Render/SkiaBackend.h"
+#include "../Render/SdlMetrics.h"
+#include "../Render/SdlBackend.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/SvgCache.h"
 
@@ -52,7 +52,7 @@ static double ms_since(Clock::time_point t0) {
 // 字体度量/绘制走 Skia 真实后端；CSS/字体回调计数并接书内资源。
 class AuditContainer final : public litehtml::document_container {
 public:
-    AuditContainer(render::IMetrics* m, render::SkiaRenderTarget* rt, int w, int h)
+    AuditContainer(render::IMetrics* m, render::SdlRenderTarget* rt, int w, int h)
         : m_(m), rt_(rt), w_(w), h_(h) {}
 
     void set_book(std::shared_ptr<Book> b) { book_ = std::move(b); }
@@ -283,7 +283,7 @@ public:
 
 private:
     render::IMetrics* m_;
-    render::SkiaRenderTarget* rt_;
+    render::SdlRenderTarget* rt_;
     std::shared_ptr<Book> book_;
     std::string base_;
     int w_, h_;
@@ -393,8 +393,8 @@ int main(int argc, char** argv) {
     if (limit > 0 && static_cast<int>(books.size()) > limit) books.resize(static_cast<std::size_t>(limit));
     std::fprintf(stderr, "[audit] %zu epubs under %s\n", books.size(), corpus.string().c_str());
 
-    auto metrics = render::create_skia_metrics();
-    auto target = render::create_skia_target(800, 1000);
+    auto metrics = render::create_sdl_metrics();
+    auto target = render::create_sdl_target(800, 1000);
     AuditContainer container(metrics.get(), target.get(), 800, 1000);
     // 图片字节：按解析后的包内绝对路径取（容器已把相对 src 解析为 abs）。
     std::shared_ptr<Book> cur_book;

@@ -3,7 +3,7 @@
 //   2) 超子集标签降级为可读文本并计数；非法 / 空输入不崩
 //   3) rewrite_math 经光栅回调注入 <img>，不可用回退 <span> 文本
 #include "../Engine/MathLayout.h"
-#include "../Engine/MathRasterSkia.h"
+#include "../Engine/MathRaster.h"
 
 #include <cstdio>
 #include <fstream>

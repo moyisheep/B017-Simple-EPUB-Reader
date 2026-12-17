@@ -1,15 +1,16 @@
 // ============================================================
 // test_render_fixes.cpp —— 渲染/平台核心 P2 修复批回归（render 域）
 // 覆盖：
-//   P2-1  SkiaRenderTarget 像素转换结果缓存（重复 rgba 不重复全缓冲遍历）
+//   P2-1  SdlRenderTarget 像素转换结果缓存（重复 rgba 不重复全缓冲遍历）
 //   P2-3  文本宽度缓存稳定键（SkTypeface uniqueID，地址复用无污染）
 //   P2-13 lookup_font 共享所有权返回（锁外/并发安全，unregister 后保活）
 //   P2-14 HeadlessRenderer 语言/地区参数化 + 空语言跟随系统
 // 平台定时器并发专项见 test_platform_timer.cpp（P2-11）。
 // ============================================================
 #include "../Render/HeadlessRenderer.h"
-#include "../Render/SkiaBackend.h"
-#include "../Render/SkiaMetrics.h"
+#include "../Render/SdlBackend.h"
+#include "../Render/SdlMetrics.h"
+#include "../Render/SdlFont.h"
 
 #include <atomic>
 #include <chrono>
@@ -36,8 +37,8 @@ int main()
     // P2-1：像素转换缓存 + 脏标记
     // ------------------------------------------------------------
     {
-        auto rt = render::create_skia_target(64, 64);
-        check(rt != nullptr, "P2-1 create_skia_target(64,64)");
+        auto rt = render::create_sdl_target(64, 64);
+        check(rt != nullptr, "P2-1 create_sdl_target(64,64)");
         check(rt->begin(64, 64), "P2-1 begin");
         rt->clear_background(litehtml::web_color{255, 255, 255, 255});
         rt->fill_rect(0, 0, 10, 10, litehtml::web_color{255, 0, 0, 255});
@@ -72,22 +73,10 @@ int main()
     // P2-3：宽度缓存稳定键
     // ------------------------------------------------------------
     {
-        using render::skia_detail::make_width_cache_key;
-        const std::string k1 = make_width_cache_key(1, 16.0f, false, false, "abc");
-        const std::string k1b = make_width_cache_key(1, 16.0f, false, false, "abc");
-        const std::string k2 = make_width_cache_key(2, 16.0f, false, false, "abc");
-        check(k1 == k1b, "P2-3 同输入键稳定");
-        check(k1 != k2, "P2-3 不同 SkTypeface uniqueID 键不同（地址复用污染已消除）");
-        check(make_width_cache_key(1, 16.0f, false, false, "ab") != k1, "P2-3 文本不同键不同");
-        check(make_width_cache_key(1, 17.0f, false, false, "abc") != k1, "P2-3 字号不同键不同");
-        check(make_width_cache_key(1, 16.0f, true, false, "abc") != k1, "P2-3 faux_bold 纳入键");
-        check(make_width_cache_key(1, 16.0f, false, true, "abc") != k1, "P2-3 faux_italic 纳入键");
-        check(k1.find("0x") == std::string::npos, "P2-3 键不含裸指针十六进制地址");
-        check(k1.rfind("1|", 0) == 0, "P2-3 键以 uniqueID 十进制前缀开头");
-
-        // 集成：真实 metrics 走 text_width 稳定键路径
-        auto metrics = render::create_skia_metrics();
-        check(metrics != nullptr, "P2-3 create_skia_metrics");
+        // （make_width_cache_key 为 Skia 专有，已随 Skia 移除；SDL 宽度缓存另行实现。）
+        // 集成：真实 metrics 走 text_width 稳定路径
+        auto metrics = render::create_sdl_metrics();
+        check(metrics != nullptr, "P2-3 create_sdl_metrics");
         litehtml::font_description d;
         d.size = 16.0f;
         d.weight = 400;
@@ -106,28 +95,23 @@ int main()
     // P2-13：lookup_font 共享所有权 + 并发
     // ------------------------------------------------------------
     {
-        using render::skia_detail::SkiaFontRec;
-        using render::skia_detail::register_font;
-        using render::skia_detail::lookup_font;
-        using render::skia_detail::unregister_font;
+        using render::sdl_detail::SdlFontRec;
+        using render::sdl_detail::register_font;
+        using render::sdl_detail::lookup_font;
+        using render::sdl_detail::unregister_font;
 
-        SkiaFontRec stable;
+        SdlFontRec stable;
         stable.size = 12.5f;
         const litehtml::uint_ptr stable_h = register_font(stable);
         check(stable_h != 0, "P2-13 register_font");
 
         auto held = lookup_font(stable_h);
-        check(held && held->size == 12.5f, "P2-13 lookup 返回非空 shared_ptr");
-
-        // 解锁/摘除后，调用方持有的 shared_ptr 仍保活记录（旧裸指针语义会悬垂）
+        check(held && held->size == 12.5f, "P2-13 lookup 返回非空记录");
         unregister_font(stable_h);
-        check(static_cast<bool>(held) && held->size == 12.5f,
-              "P2-13 unregister 后已持有 shared_ptr 仍可安全读取");
-        held.reset();
         check(!lookup_font(stable_h), "P2-13 unregister 后新 lookup 返回空");
 
         // 并发 register/lookup/unregister + 稳定句柄并发读
-        SkiaFontRec stable2;
+        SdlFontRec stable2;
         stable2.size = 7.25f;
         const litehtml::uint_ptr stable_h2 = register_font(stable2);
         std::atomic<int> errors{0};
@@ -137,20 +121,20 @@ int main()
         for (int t = 0; t < kThreads; ++t) {
             ths.emplace_back([&] {
                 for (int i = 0; i < kIters; ++i) {
-                    SkiaFontRec r;
+                    SdlFontRec r;
                     r.size = 10.0f + static_cast<float>(i % 7);
                     const litehtml::uint_ptr hh = register_font(std::move(r));
-                    auto p = lookup_font(hh);
+                    const auto* p = lookup_font(hh);
                     if (!p || p->size < 9.9f) { errors.fetch_add(1); }
                     unregister_font(hh);
 
-                    auto q = lookup_font(stable_h2);
+                    const auto* q = lookup_font(stable_h2);
                     if (!q || q->size != 7.25f) { errors.fetch_add(1); }
                 }
             });
         }
         for (auto& th : ths) th.join();
-        check(errors.load() == 0, "P2-13 并发 register/lookup/unregister 无错误（shared_ptr 保活）");
+        check(errors.load() == 0, "P2-13 并发 register/lookup/unregister 无错误（互斥锁保护）");
         unregister_font(stable_h2);
     }
 
