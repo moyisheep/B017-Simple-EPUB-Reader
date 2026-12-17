@@ -423,6 +423,8 @@ public:
     bool running_ = false;
     long long due_ = 0; // 绝对毫秒（steady clock）
     bool in_registry_ = false;
+    // owner 生命周期弱引用：owner 窗口销毁后定时器不再派发（避免悬垂 owner_）。
+    std::weak_ptr<int> ownerAlive_;
 
     explicit wxTimer(wxEvtHandler* owner = nullptr, int id = wxID_ANY);
     ~wxTimer() override;

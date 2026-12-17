@@ -31,6 +31,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <commdlg.h>
 #undef Yield // winbase.h 把 Yield 定义为宏，覆盖 wxApp::Yield
 #else
 #include <unistd.h>
@@ -216,6 +217,7 @@ static int g_timer_id_seq = 100000; // wxTimer(owner) 自动分配唯一 id（wx
 
 wxTimer::wxTimer(wxEvtHandler* owner, int id) : owner_(owner), id_(id)
 {
+    if (owner_) ownerAlive_ = owner_->sr_alive_;
     if (id_ == wxID_ANY) id_ = ++g_timer_id_seq;
     g_timers.push_back(this);
     in_registry_ = true;
@@ -233,11 +235,13 @@ wxTimer::~wxTimer()
 void wxTimer::SetOwner(wxEvtHandler* owner, int id)
 {
     owner_ = owner;
+    ownerAlive_ = owner ? std::weak_ptr<int>(owner->sr_alive_) : std::weak_ptr<int>();
     id_ = id;
 }
 
 bool wxTimer::Start(int milliseconds, bool oneShot)
 {
+    if (owner_ && ownerAlive_.expired()) return false;
     if (milliseconds < 0) milliseconds = interval_;
     if (milliseconds < 0) return false;
     interval_ = milliseconds;
@@ -265,15 +269,23 @@ long long sr_next_timer_due_ms()
 void sr_timers_fire_due()
 {
     const long long now = static_cast<long long>(sr_now_ms());
-    std::vector<wxTimer*> due;
+    // 先复制存活令牌再派发：前一个定时器回调可能销毁（delete）后续定时器的
+    // owner 窗口并连带销毁定时器本身，直接解引用裸指针会 UAF。
+    struct Due {
+        wxTimer* timer;
+        std::weak_ptr<int> alive;
+    };
+    std::vector<Due> due;
     for (wxTimer* t : g_timers) {
-        if (t && t->running_ && t->due_ <= now) due.push_back(t);
+        if (t && t->running_ && t->due_ <= now) due.push_back({t, t->sr_alive_});
     }
-    for (wxTimer* t : due) {
+    for (const Due& d : due) {
+        if (d.alive.expired()) continue;
+        wxTimer* t = d.timer;
         // 派发前检查仍在注册表（可能在前一个定时器回调中被销毁）
         if (std::find(g_timers.begin(), g_timers.end(), t) == g_timers.end()) continue;
         if (!t->running_) continue;
-        if (!sr_handler_alive(t)) continue;
+        if (t->owner_ && t->ownerAlive_.expired()) { t->running_ = false; continue; }
         if (t->oneShot_) t->running_ = false;
         else t->due_ = now + std::max(1, t->interval_);
         wxTimerEvent ev(t->id_);
@@ -719,7 +731,8 @@ int wxMessageBox(const wxString& message, const wxString& caption, int style, wx
 namespace {
 
 struct FileDlgShared {
-    bool done = false;
+    std::atomic<bool> done{false};
+    std::mutex mtx;
     std::string path;
     std::vector<std::string> names;
     std::vector<std::string> patterns;
@@ -731,8 +744,11 @@ void SDLCALL sr_file_dialog_cb(void* userdata, const char* const* filelist, int 
     (void)filter;
     auto* st = static_cast<FileDlgShared*>(userdata);
     if (!st) return;
-    if (filelist && filelist[0] && filelist[0][0]) st->path = filelist[0];
-    st->done = true;
+    {
+        std::lock_guard<std::mutex> lk(st->mtx);
+        if (filelist && filelist[0] && filelist[0][0]) st->path = filelist[0];
+    }
+    st->done.store(true);
     sr_core_wake();
 }
 
@@ -749,9 +765,32 @@ void parse_wildcard(const std::string& wildcard, FileDlgShared& out)
         parts.push_back(wildcard.substr(start, bar - start));
         start = bar + 1;
     }
+    // wx 通配符 "*..;*.xxx" → SDL3 扩展名列表 "xxx;yyy"（SDL 只接受字母数字/-_/;，
+    // 除整体 "*" 外不允许 '*'）。"*.*"/"*. *" 等通配映射为整体 "*"。
+    auto to_sdl_pattern = [](const std::string& wxpat) {
+        std::string res;
+        size_t start = 0;
+        while (start <= wxpat.size()) {
+            const size_t semi = wxpat.find(';', start);
+            std::string tok = wxpat.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
+            while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.erase(tok.begin());
+            while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.pop_back();
+            if (tok == "*" || tok == "*.*") return std::string("*");
+            if (tok.rfind("*.", 0) == 0) tok = tok.substr(2);
+            else if (tok.rfind(".", 0) == 0) tok = tok.substr(1);
+            else if (!tok.empty() && tok.front() == '*') tok = tok.substr(1);
+            if (!tok.empty()) {
+                if (!res.empty()) res += ';';
+                res += tok;
+            }
+            if (semi == std::string::npos) break;
+            start = semi + 1;
+        }
+        return res.empty() ? std::string("*") : res;
+    };
     for (size_t i = 0; i + 1 < parts.size(); i += 2) {
         out.names.push_back(parts[i].empty() ? std::string("Files") : parts[i]);
-        out.patterns.push_back(parts[i + 1].empty() ? std::string("*") : parts[i + 1]);
+        out.patterns.push_back(parts[i + 1].empty() ? std::string("*") : to_sdl_pattern(parts[i + 1]));
     }
     out.filters.reserve(out.names.size());
     for (size_t i = 0; i < out.names.size(); ++i) {
@@ -780,7 +819,7 @@ bool sr_run_file_dialog(bool save, bool folder, SDL_Window* win, const std::stri
                                st->filters.empty() ? nullptr : st->filters.data(),
                                static_cast<int>(st->filters.size()), loc, false);
     }
-    while (!st->done) {
+    while (!st->done.load()) {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 30)) {
             if (sr_wake_event(e)) continue;
@@ -790,8 +829,13 @@ bool sr_run_file_dialog(bool save, bool folder, SDL_Window* win, const std::stri
         sr_drain_call_after();
         sr_timers_fire_due();
     }
-    if (st->path.empty()) return false;
-    outPath = st->path;
+    std::string result;
+    {
+        std::lock_guard<std::mutex> lk(st->mtx);
+        result = st->path;
+    }
+    if (result.empty()) return false;
+    outPath = result;
     return true;
 }
 
@@ -860,8 +904,33 @@ wxColourDialog::wxColourDialog(wxWindow* parent, wxColourData* data) : parent_(p
 
 int wxColourDialog::ShowModal()
 {
-    // SDL3 无原生取色器：保持原值返回取消，由调用方维持既有颜色。
+#if defined(_WIN32)
+    // SDL3 无跨平台取色器：Windows 使用系统原生选择框（含自定义颜色）。
+    HWND owner = nullptr;
+    if (parent_) {
+        if (SDL_Window* sw = sr_sdl_window_of(parent_)) {
+            SDL_PropertiesID props = SDL_GetWindowProperties(sw);
+            owner = static_cast<HWND>(SDL_GetPointerProperty(
+                props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        }
+    }
+    static COLORREF custom[16] = {};
+    CHOOSECOLORW cc{};
+    cc.lStructSize = sizeof(cc);
+    cc.hwndOwner = owner;
+    const wxColour cur = data_.GetColour();
+    if (cur.IsOk()) cc.rgbResult = RGB(cur.Red(), cur.Green(), cur.Blue());
+    cc.lpCustColors = custom;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+    if (!ChooseColorW(&cc)) return wxID_CANCEL;
+    data_.SetColour(wxColour(static_cast<unsigned char>(GetRValue(cc.rgbResult)),
+                             static_cast<unsigned char>(GetGValue(cc.rgbResult)),
+                             static_cast<unsigned char>(GetBValue(cc.rgbResult))));
+    return wxID_OK;
+#else
+    // 非 Windows 暂无原生取色器：保持原值返回取消（不破坏调用方状态）。
     return wxID_CANCEL;
+#endif
 }
 
 // ---------------------------------------------------------------------------

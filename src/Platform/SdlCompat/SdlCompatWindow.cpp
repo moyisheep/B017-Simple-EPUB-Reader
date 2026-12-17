@@ -36,6 +36,7 @@
 struct SrTop {
     wxWindow* win = nullptr;
     SDL_Window* sdl = nullptr;
+    wxWindow* focus = nullptr; // 该顶层最近一次获得键盘焦点的子窗口
     bool dirty = false;
     // 局部失效：dirtyAll=false 时仅 dirtyRect（逻辑 DIP，顶层客户区坐标）需要重绘
     bool dirtyAll = false;
@@ -812,6 +813,7 @@ void wxWindow::SetFocus()
     if (g_focus == this) return;
     wxWindow* old = g_focus;
     g_focus = this;
+    if (SrTop* t = sr_top_of(this)) t->focus = this;
     if (old && sr_alive(old)) {
         old->sr_on_focus(false);
         sr_send_focus_event(old, wxEVT_KILL_FOCUS);
@@ -834,6 +836,11 @@ bool wxWindow::Show(bool show)
             if (t->sdl) {
                 SDL_ShowWindow(t->sdl);
                 SDL_RaiseWindow(t->sdl);
+                // 窗口创建前调用过 Maximize(true)（记忆最大化状态）时补应用，
+                // 否则恢复启动会丢失最大化状态。
+                if (t->maximized &&
+                    !(SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_MAXIMIZED))
+                    SDL_MaximizeWindow(t->sdl);
             }
             sr_mark_top_full(t);
             if (!g_active) g_active = this;
@@ -980,7 +987,10 @@ wxPoint wxWindow::ClientToScreen(const wxPoint& p) const
     wxPoint base(0, 0);
     for (const wxWindow* q = this; q; q = q->parent_) {
         if (q->impl_ && q->impl_->top) {
-            base = sr_toplevel_client_of_screen(q->impl_->top);
+            // 需要累加中间祖先的偏移：此前直接赋值会丢掉更深层容器的位置。
+            const wxPoint tc = sr_toplevel_client_of_screen(q->impl_->top);
+            base.x += tc.x;
+            base.y += tc.y;
             break;
         }
         if (q->parent_) {
@@ -1003,7 +1013,9 @@ wxPoint wxWindow::ScreenToClient(const wxPoint& p) const
     wxPoint base(0, 0);
     for (const wxWindow* q = this; q; q = q->parent_) {
         if (q->impl_ && q->impl_->top) {
-            base = sr_toplevel_client_of_screen(q->impl_->top);
+            const wxPoint tc = sr_toplevel_client_of_screen(q->impl_->top);
+            base.x += tc.x;
+            base.y += tc.y;
             break;
         }
         if (q->parent_) {
@@ -1301,6 +1313,7 @@ bool wxWindow::IsIconized() const
 void wxWindow::SetMenuBar(wxMenuBar* bar)
 {
     SrTop* t = sr_top_of(this);
+    if (!t && sr_is_toplevel_type(this)) t = sr_ensure_top(this);
     if (t) t->menubar = bar;
 }
 
@@ -1313,6 +1326,10 @@ wxMenuBar* wxWindow::GetMenuBar() const
 void wxWindow::SetAcceleratorTable(const wxAcceleratorTable& table)
 {
     SrTop* t = sr_top_of(this);
+    // 顶层窗口的 SrTop 在首次 Show/SetSize 时才创建；帧构造期调用
+    // SetAcceleratorTable 若此时拿不到 top 会静默丢弃整张加速键表
+    //（导致所有键盘快捷键失效）。
+    if (!t && sr_is_toplevel_type(this)) t = sr_ensure_top(this);
     if (t) t->accel = table;
 }
 
@@ -1776,13 +1793,21 @@ bool wxTextCtrl::sr_default_event(wxEvent& ev)
         }
         dc.SetFont(GetFont());
         const bool focused = (g_focus == this);
+        const wxColour fg = (impl_ && impl_->fgSet) ? impl_->fg : wxColour(0, 0, 0);
         if (value_.empty() && !GetHint().empty() && !focused) {
             dc.SetTextForeground(wxColour(150, 150, 150));
             dc.DrawText(GetHint(), 3, 2);
         } else {
             const int s0 = sr_sel_start(), s1 = sr_sel_end();
             int x = 3;
+            bool caretDrawn = false;
             for (int i = 0; i < static_cast<int>(value_.length()); ++i) {
+                if (focused && i == ins_) {
+                    dc.SetPen(wxPen(fg, 1));
+                    const int ch = sr_line_height_px(GetFont()) - 4;
+                    dc.DrawLine(x, 2, x, 2 + ch);
+                    caretDrawn = true;
+                }
                 const bool selected = focused && i >= s0 && i < s1;
                 const wchar_t ch = value_[i].GetValue();
                 const wxString one(ch);
@@ -1792,13 +1817,13 @@ bool wxTextCtrl::sr_default_event(wxEvent& ev)
                     dc.SetPen(wxPen(wxColour(51, 153, 255), 1));
                     dc.DrawRectangle(x, 2, cs.x, r.height - 4);
                 }
-                dc.SetTextForeground(wxColour(0, 0, 0));
+                dc.SetTextForeground(fg);
                 dc.DrawText(one, x, 3);
                 x += cs.x;
                 if (x > r.width) break;
             }
-            if (focused && ins_ == static_cast<int>(value_.length())) {
-                dc.SetPen(wxPen(wxColour(0, 0, 0), 1));
+            if (focused && !caretDrawn && ins_ >= static_cast<int>(value_.length())) {
+                dc.SetPen(wxPen(fg, 1));
                 const int ch = sr_line_height_px(GetFont()) - 4;
                 dc.DrawLine(x, 2, x, 2 + ch);
             }
@@ -1809,7 +1834,7 @@ bool wxTextCtrl::sr_default_event(wxEvent& ev)
 }
 
 // 鼠标点击定位插入点（简版：按累计宽度找最近字符边界）
-static void sr_text_click(wxTextCtrl* tc, int x)
+static int sr_text_index_at(wxTextCtrl* tc, int x)
 {
     wxScreenDC dc;
     dc.SetFont(tc->GetFont());
@@ -1821,7 +1846,12 @@ static void sr_text_click(wxTextCtrl* tc, int x)
         if (acc + w / 2 >= x - 3) break;
         acc += w;
     }
-    tc->SetInsertionPoint(i);
+    return i;
+}
+
+static void sr_text_click(wxTextCtrl* tc, int x)
+{
+    tc->SetInsertionPoint(sr_text_index_at(tc, x));
     tc->Refresh(false);
 }
 
@@ -2060,9 +2090,10 @@ static int sr_mod_flags(Uint16 mod)
 static bool sr_accel_match(const wxAcceleratorEntry& e, int code, int flags)
 {
     if (e.keyCode_ != code) return false;
-    if ((e.flags_ & wxACCEL_CTRL) && !(flags & wxMouseEvent::FL_CTRL)) return false;
-    if ((e.flags_ & wxACCEL_SHIFT) && !(flags & wxMouseEvent::FL_SHIFT)) return false;
-    if ((e.flags_ & wxACCEL_ALT) && !(flags & wxMouseEvent::FL_ALT)) return false;
+    // 修饰键需精确匹配：Ctrl+F 不应吞掉 Ctrl+Shift+F 等组合。
+    if (((e.flags_ & wxACCEL_CTRL) != 0) != ((flags & wxMouseEvent::FL_CTRL) != 0)) return false;
+    if (((e.flags_ & wxACCEL_SHIFT) != 0) != ((flags & wxMouseEvent::FL_SHIFT) != 0)) return false;
+    if (((e.flags_ & wxACCEL_ALT) != 0) != ((flags & wxMouseEvent::FL_ALT) != 0)) return false;
     return true;
 }
 
@@ -2157,8 +2188,33 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
         wxWindow* f = g_capture && sr_alive(g_capture) ? g_capture : target;
         if (f->AcceptsFocus()) f->SetFocus();
         if (sr_alive(target)) {
-            if (auto* tc = wxDynamicCast(target, wxTextCtrl)) sr_text_click(tc, local.x);
+            if (auto* tc = wxDynamicCast(target, wxTextCtrl)) {
+                const int anchor = tc->sel_;
+                sr_text_click(tc, local.x);
+                if (flags & wxMouseEvent::FL_SHIFT) {
+                    const int pos = tc->ins_;
+                    tc->sel_ = anchor;
+                    tc->ins_ = pos;
+                    tc->Refresh(false);
+                } else {
+                    tc->CaptureMouse();
+                }
+            }
         }
+    }
+    // 文本控件拖选：按住左键移动时保持按下处锚点，仅移动插入点。
+    if (type == wxEVT_MOTION && (flags & wxMouseEvent::FL_LEFT_DOWN) &&
+        g_capture && sr_alive(g_capture)) {
+        if (auto* tc = wxDynamicCast(g_capture, wxTextCtrl)) {
+            const int idx = sr_text_index_at(tc, local.x);
+            if (idx != tc->ins_) {
+                tc->ins_ = idx;
+                tc->Refresh(false);
+            }
+        }
+    }
+    if (type == wxEVT_LEFT_UP && g_capture && sr_alive(g_capture)) {
+        if (wxDynamicCast(g_capture, wxTextCtrl)) g_capture->ReleaseMouse();
     }
 }
 
@@ -2252,10 +2308,20 @@ static void sr_handle_button(SrTop* t, const SDL_Event& e)
 static void sr_handle_wheel(SrTop* t, const SDL_Event& e)
 {
     const double scw = sr_top_scale(t);
-    const int x = static_cast<int>(std::lround(e.wheel.x / scw));
-    const int y = static_cast<int>(std::lround(e.wheel.y / scw));
+    // SDL3：e.wheel.x/y 是滚轮增量（±1/格），鼠标坐标在 mouse_x/mouse_y。
+    // 旧代码把增量当坐标，滚轮事件恒落在客户区左上角，阅读区收不到滚动。
+    int x = static_cast<int>(std::lround(e.wheel.mouse_x / scw));
+    int y = static_cast<int>(std::lround(e.wheel.mouse_y / scw));
+    if (e.wheel.mouse_x == 0 && e.wheel.mouse_y == 0) {
+        float gx = 0, gy = 0;
+        SDL_GetGlobalMouseState(&gx, &gy);
+        int wx = 0, wy = 0;
+        SDL_GetWindowPosition(t->sdl, &wx, &wy);
+        x = static_cast<int>(std::lround((gx - wx) / scw));
+        y = static_cast<int>(std::lround((gy - wy) / scw));
+    }
     int flags = sr_mod_flags(SDL_GetModState());
-    const int rot = static_cast<int>(e.wheel.y * 120.0f);
+    const int rot = static_cast<int>(std::lround(e.wheel.y * 120.0f));
     wxWindow* target = sr_hit_test(t->win, x, y);
     if (!target) return;
     wxPoint p = sr_point_in(target, wxPoint(x, y));
@@ -2294,8 +2360,17 @@ static void sr_handle_drop(SrTop* t, const SDL_Event& e)
 {
     if (!t || !t->win || !e.drop.data) return;
     const double scd = sr_top_scale(t);
-    const int x = static_cast<int>(std::lround(e.drop.x / scd));
-    const int y = static_cast<int>(std::lround(e.drop.y / scd));
+    int x = static_cast<int>(std::lround(e.drop.x / scd));
+    int y = static_cast<int>(std::lround(e.drop.y / scd));
+    if (e.drop.x == 0 && e.drop.y == 0) {
+        // Windows WM_DROPFILES 不带落点坐标（SDL 填 0,0）；用当前全局鼠标位置换算。
+        float gx = 0, gy = 0;
+        SDL_GetGlobalMouseState(&gx, &gy);
+        int wx = 0, wy = 0;
+        SDL_GetWindowPosition(t->sdl, &wx, &wy);
+        x = static_cast<int>(std::lround((gx - wx) / scd));
+        y = static_cast<int>(std::lround((gy - wy) / scd));
+    }
     wxWindow* target = sr_hit_test(t->win, x, y);
     for (wxWindow* w = target; w; w = w->parent_) {
         if (w->GetDropTarget()) {
@@ -2306,6 +2381,22 @@ static void sr_handle_drop(SrTop* t, const SDL_Event& e)
             return;
         }
     }
+}
+
+// 用户拖拽/最大化/跨显示器 DPI 变化导致 SDL 尺寸变化后，同步顶层逻辑矩形；
+// 否则 paint_one 仍按旧尺寸裁剪，新暴露区域不会被绘制。
+static void sr_after_toplevel_geometry_change(SrTop* t)
+{
+    if (!t || !t->win || !sr_alive(t->win)) return;
+    const wxSize sz = t->win->GetSize();
+    t->win->impl_->rect.width = sz.x;
+    t->win->impl_->rect.height = sz.y;
+    wxSizeEvent ev(sz, t->win->GetId());
+    ev.SetEventObject(t->win);
+    t->win->ProcessEvent(ev);
+    t->win->Layout();
+    sr_mark_top_full(t);
+    sr_core_wake();
 }
 
 void sr_window_handle_sdl_event(const SDL_Event& e)
@@ -2319,15 +2410,23 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
         }
         case SDL_EVENT_WINDOW_RESIZED: {
             if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
-                if (t->win && sr_alive(t->win)) {
-                    sr_mark_top_full(t);
-                    wxSize sz = t->win->GetSize();
-                    wxSizeEvent ev(sz, t->win->GetId());
-                    ev.SetEventObject(t->win);
-                    t->win->ProcessEvent(ev);
-                    t->win->Layout();
-                    sr_core_wake();
-                }
+                sr_after_toplevel_geometry_change(t);
+            }
+            break;
+        }
+        case SDL_EVENT_WINDOW_MAXIMIZED:
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                t->maximized = e.type == SDL_EVENT_WINDOW_MAXIMIZED ? true : t->maximized;
+                sr_after_toplevel_geometry_change(t);
+            }
+            break;
+        }
+        case SDL_EVENT_WINDOW_SHOWN:
+        case SDL_EVENT_WINDOW_EXPOSED: {
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                sr_mark_top_full(t);
+                sr_core_wake();
             }
             break;
         }
@@ -2338,7 +2437,21 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
                     wxActivateEvent ev(wxEVT_ACTIVATE, true, t->win->GetId());
                     ev.SetEventObject(t->win);
                     t->win->ProcessEvent(ev);
-                    if (!g_focus) t->win->SetFocus();
+                    // 焦点按顶层窗口分别记忆：从设置/统计窗切回主窗时，
+                    // 全局 g_focus 若仍指向旧顶层的子窗，键盘和输入法会继续
+                    // 送往旧窗口（主窗快捷键失效、文本输入串窗）。
+                    SrTop* cur = g_focus ? sr_top_of(g_focus) : nullptr;
+                    const bool popupFocus = g_focus && sr_alive(g_focus) &&
+                                            dynamic_cast<wxPopupWindow*>(g_focus) &&
+                                            g_focus->IsShown();
+                    if (cur != t && !popupFocus) {
+                        wxWindow* want = (t->focus && sr_alive(t->focus) &&
+                                          !dynamic_cast<wxPopupWindow*>(t->focus) &&
+                                          t->focus->IsShownOnScreen())
+                                             ? t->focus
+                                             : t->win;
+                        want->SetFocus();
+                    }
                 }
             }
             break;
@@ -2358,6 +2471,11 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
             if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
                 if (t->win && sr_alive(t->win)) {
                     const bool iconized = e.type == SDL_EVENT_WINDOW_MINIMIZED;
+                    if (!iconized) {
+                        t->maximized = (SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_MAXIMIZED) != 0;
+                        sr_mark_top_full(t);
+                        sr_core_wake();
+                    }
                     wxIconizeEvent ev(t->win->GetId(), iconized);
                     ev.SetEventObject(t->win);
                     t->win->ProcessEvent(ev);

@@ -130,6 +130,7 @@ class wxMemoryDC : public wxDC {
 public:
     wxMemoryDC();
     explicit wxMemoryDC(wxBitmap& bmp);
+    ~wxMemoryDC() override;
     void SelectObject(wxBitmap& bmp);
     void SelectObject(wxBitmap* bmp) { if (bmp) SelectObject(*bmp); }
 protected:

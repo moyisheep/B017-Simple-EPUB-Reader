@@ -762,6 +762,16 @@ wxMemoryDC::wxMemoryDC(wxWindow* window) : wxDC()
     }
 }
 
+wxMemoryDC::~wxMemoryDC()
+{
+    if (!d_) return;
+    auto it = g_mem_states.find(d_);
+    if (it != g_mem_states.end()) {
+        if (it->second.bound.IsOk()) sr_mem_sync(d_, &it->second.bound);
+        g_mem_states.erase(it);
+    }
+}
+
 namespace {
 void sr_mem_sync(wxDC::Data* d, wxBitmap* bound)
 {
