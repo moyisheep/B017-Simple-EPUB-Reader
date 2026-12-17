@@ -312,8 +312,18 @@ public:
         timer_ = new wxTimer(this, wxID_ANY);
         Bind(wxEVT_TIMER, [this](wxTimerEvent&) { FlushPending(); });
         Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+            const bool tr = std::getenv("SR_PAINT_TRACE") != nullptr;
+            const auto t0 = std::chrono::steady_clock::now();
             wxAutoBufferedPaintDC dc(this);
+            const auto t1 = std::chrono::steady_clock::now();
             RenderTo(dc);
+            if (tr) {
+                const auto t2 = std::chrono::steady_clock::now();
+                auto ms = [](auto a, auto b) {
+                    return std::chrono::duration<double, std::milli>(b - a).count();
+                };
+                std::fprintf(stderr, "[set] dc=%.1f render=%.1f\n", ms(t0, t1), ms(t1, t2));
+            }
         });
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
             e.Skip();
@@ -836,6 +846,15 @@ private:
     // ---------------- 绘制 ----------------
     void RenderTo(wxDC& dc)
     {
+        const bool tr = std::getenv("SR_PAINT_TRACE") != nullptr;
+        const auto r0 = std::chrono::steady_clock::now();
+        auto stage = [tr, r0](const char* name, auto since) {
+            if (!tr) return;
+            const auto now = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[set]   %s=%.1f\n", name,
+                         std::chrono::duration<double, std::milli>(now - since).count());
+            std::fflush(stderr);
+        };
         const wxSize sz = GetClientSize();
         const theme::ThemeTokens& t = theme::current();
         uikit::Canvas cv(dc);
@@ -843,8 +862,12 @@ private:
         dc.SetBackground(wxBrush(Col(t.window_bg)));
         dc.Clear();
 
+        const auto r1 = std::chrono::steady_clock::now();
         DrawSidebar(cv, sz, t);
+        stage("sidebar", r1);
+        const auto r2 = std::chrono::steady_clock::now();
         DrawHeader(cv, sz, t);
+        stage("header", r2);
 
         // 内容滚动区：扁平排版——区块之间只用留白与 1px 发丝线区隔，
         // 不再铺整块卡片底色（"不要用大背景"）。
@@ -857,11 +880,13 @@ private:
         }
         for (std::size_t i = 0; i < items_.size(); ++i)
             DrawItem(cv, static_cast<int>(i), t, sz);
+        stage("items", r2);
         DrawFieldCaret(cv, t);
         dc.DestroyClippingRegion();
 
         DrawScrollbar(cv, sz, t);
         UpdateSinkCaret();
+        stage("total", r0);
     }
 
     void DrawSidebar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)

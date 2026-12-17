@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "include/core/SkCanvas.h"
+#include "include/core/SkBlendMode.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkData.h"
 #include "include/core/SkFont.h"
@@ -876,17 +877,34 @@ wxAutoBufferedPaintDC::wxAutoBufferedPaintDC(wxWindow* window) : wxMemoryDC(wind
 wxAutoBufferedPaintDC::~wxAutoBufferedPaintDC()
 {
     if (!d_ || !d_->surface) return;
+    const bool tr = std::getenv("SR_PAINT_TRACE") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
     if (d_->canvas && d_->clipDepth > 0) {
         while (d_->clipDepth > 0) { d_->canvas->restore(); --d_->clipDepth; }
     }
     SrPaintCtx* ctx = sr_current_paint_ctx();
     if (ctx && ctx->canvas && sr_auto_window_) {
         sk_sp<SkImage> img = d_->surface->makeImageSnapshot();
+        const auto t1 = std::chrono::steady_clock::now();
         if (img) {
             wxSize sz = sr_auto_window_->GetClientSize();
+            // 窗口自绘内容恒不透明且整幅覆盖客户区：用 kSrc 直拷替代默认 src-over。
+            // 软件光栅下 src-over 逐像素混合约 150ns/px，整窗(1100x875)一次 ~150ms，
+            // 是设置/统计页悬浮高亮延迟的主因；kSrc 跳过读回混合，降到 ~1ms。
+            SkPaint blitPaint;
+            blitPaint.setBlendMode(SkBlendMode::kSrc);
             ctx->canvas->drawImageRect(img, SkRect::MakeWH(static_cast<SkScalar>(sz.x),
                                                            static_cast<SkScalar>(sz.y)),
-                                       SkSamplingOptions(SkFilterMode::kNearest), nullptr);
+                                       SkSamplingOptions(SkFilterMode::kNearest), &blitPaint);
+        }
+        if (tr) {
+            const auto t2 = std::chrono::steady_clock::now();
+            auto ms = [](auto a, auto b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::fprintf(stderr, "[abdc] snap=%.1f blit=%.1f %dx%d\n", ms(t0, t1), ms(t1, t2),
+                         d_->surface->width(), d_->surface->height());
+            std::fflush(stderr);
         }
     }
     d_->canvas = nullptr;

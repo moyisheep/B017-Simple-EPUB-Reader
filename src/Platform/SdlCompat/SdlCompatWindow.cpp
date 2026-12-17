@@ -15,8 +15,10 @@
 #include "include/core/SkSurface.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -368,6 +370,8 @@ static bool sr_toplevel_shown(SrTop* t)
 static void sr_paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
+    const bool srPaintTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
+    const auto srPaintT0 = std::chrono::steady_clock::now();
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
     if (pw <= 0 || ph <= 0) return;
@@ -428,12 +432,14 @@ static void sr_paint_toplevel(SrTop* t)
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
     g_paint_dirty = prevDirty;
     canvas->restore();
+    const auto srPaintT1 = std::chrono::steady_clock::now();
 
     std::vector<unsigned char> buf(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
     if (!t->surface->readPixels(
             SkImageInfo::Make(dw, dh, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
             buf.data(), dw * 4, px0, py0))
         return;
+    const auto srPaintT2 = std::chrono::steady_clock::now();
 
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
     if (!ws) return;
@@ -446,11 +452,28 @@ static void sr_paint_toplevel(SrTop* t)
     if (!SDL_ConvertPixels(dw, dh, SDL_PIXELFORMAT_ABGR8888, buf.data(), dw * 4,
                            ws->format, dst, ws->pitch))
         return;
+    const auto srPaintT3 = std::chrono::steady_clock::now();
     SDL_Rect rect{px0, py0, dw, dh};
     SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
+    const auto srPaintT4 = std::chrono::steady_clock::now();
     t->dirty = false;
     t->dirtyAll = false;
     t->dirtyRect.setEmpty();
+    if (srPaintTrace) {
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - srPaintT0).count();
+        const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto seg = [](auto a, auto b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        std::fprintf(stderr,
+                     "[paint] t=%lld win=%p %dx%d dirty=%dx%d %.2fms tree=%.1f read=%.1f conv=%.1f upd=%.1f\n",
+                     (long long)wall, (void*)t->win, pw, ph, dw, dh, ms,
+                     seg(srPaintT0, srPaintT1), seg(srPaintT1, srPaintT2),
+                     seg(srPaintT2, srPaintT3), seg(srPaintT3, srPaintT4));
+        std::fflush(stderr);
+    }
 }
 
 void sr_paint_dirty_toplevels()
