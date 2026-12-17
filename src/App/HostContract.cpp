@@ -1496,7 +1496,11 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
 // 文档内图片异步解码完成的刷新帧 scroll 未变（行位移 0）走整帧，会自愈。
 static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
-    if (!a || !a->doc || !a->target || !stream_scroll_active()) return false;
+    const bool stripTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
+    if (!a || !a->doc || !a->target || !stream_scroll_active()) {
+        if (stripTrace) std::fprintf(stderr, "[strip] no stream=%d\n", a ? (int)stream_scroll_active() : -1);
+        return false;
+    }
     if (!g_host.bgCacheRgba.empty()) return false;
     if (a->offset_y_doc != 0.0f) return false;
     if (a->selDragging) return false;
@@ -1526,7 +1530,11 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
         static_cast<double>(a->baseFrameScrollY - a->scroll_y) * scale + a->stripShiftCarry;
     const int d = static_cast<int>(std::llround(dExact));
     const int ad = std::abs(d);
-    if (d == 0 || ad >= h_phys || ad > kStripMax) return false;
+    if (d == 0 || ad >= h_phys || ad > kStripMax) {
+        if (stripTrace) std::fprintf(stderr, "[strip] d=%d ad=%d h=%d max=%d scroll=%.2f baseScroll=%.2f baseValid=%d\n",
+            d, ad, h_phys, kStripMax, a->scroll_y, a->baseFrameScrollY, a->baseFrameValid?1:0);
+        return false;
+    }
     unsigned char* bf = a->baseFrame.GetData();
     if (!bf) return false;
     const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
@@ -1715,6 +1723,8 @@ void on_paint(wxPaintEvent&) {
     const std::uint64_t syncCount = g_host.active->target->pixel_sync_count();
     const void* targetId = g_host.active->target.get();
     bool converted = false;
+    const bool presTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
+    const auto presT0 = std::chrono::steady_clock::now();
     if (host_image::paint_source_changed(g_host.paintHaveSrc, g_host.paintLastSync,
                                          g_host.paintLastSize, syncCount, rgba.size(),
                                          g_host.paintLastTarget, targetId)) {
@@ -1727,6 +1737,7 @@ void on_paint(wxPaintEvent&) {
         ++g_host.paintConvertCount;
         converted = true;
     }
+    const auto presT1 = std::chrono::steady_clock::now();
 
     // P1：仅在本帧确实重画时重建"无高亮"基帧（含文档 + 背景 + 相邻页/槽位）。
     // C5/C6：spread 帧同样缓存，供拖拽快速路径复用（槽位反算已支持）。
@@ -1736,6 +1747,7 @@ void on_paint(wxPaintEvent&) {
         stamp_base_frame_meta(g_host.active, w_phys, h_phys, w, h,
                               g_host.active->zoom * dsf);
     }
+    const auto presT2 = std::chrono::steady_clock::now();
 
     // 落屏：从干净基帧拷贝工作帧，常规帧也在此侧叠加高亮（与拖拽帧同像素口径）。
     if (!g_host.active->displayFrame.Ok() || g_host.active->displayFrame.GetWidth() != w_phys ||
@@ -1753,6 +1765,12 @@ void on_paint(wxPaintEvent&) {
         auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         paint_stats_log(ms(t_auto - t0), ms(t_dc - t_auto), scene.begin_ms, scene.bg_ms,
                         scene.draw_ms, ms(t_read - t_draw), ms(t_end - t_read), 0);
+        if (presTrace) {
+            std::fprintf(stderr, "[pres] conv=%.1f basecopy=%.1f present=%.1f %dx%d\n",
+                         ms(presT1 - presT0), ms(presT2 - presT1), ms(t_end - presT2),
+                         w_phys, h_phys);
+            std::fflush(stderr);
+        }
         maybe_start_paged_prefetch();
     }
 }

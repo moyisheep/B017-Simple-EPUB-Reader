@@ -37,6 +37,10 @@
 #else
 #include "include/ports/SkFontMgr_fontconfig.h"
 #endif
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86)
+#include <immintrin.h>
+#define SR_HAS_X86_SIMD 1
+#endif
 
 namespace {
 
@@ -565,14 +569,38 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
     if (bmp.GetDepth() == 32) {
         img = sr_image_from_rgba(data, w, h);
     } else {
-        std::vector<unsigned char> rgba(static_cast<size_t>(w) * h * 4);
-        for (int i = 0, n = w * h; i < n; ++i) {
-            rgba[i * 4 + 0] = data[i * 3 + 0];
-            rgba[i * 4 + 1] = data[i * 3 + 1];
-            rgba[i * 4 + 2] = data[i * 3 + 2];
-            rgba[i * 4 + 3] = 255;
+        // 24 位 RGB 位图 alpha 恒 255（不透明）：单遍直构 RGBA，跳过 sr_image_from_rgba
+        // 的逐像素 premul 乘除（a==255 时 premul==straight，纯浪费）；用所有权转移
+        // 替代 RasterFromPixmapCopy 再省一次整幅拷贝。滚动落屏每帧走此路径，是 60fps 关键。
+        const size_t n = static_cast<size_t>(w) * h;
+        auto* buf = new std::vector<unsigned char>(n * 4);
+        unsigned char* dst = buf->data();
+        size_t i = 0;
+#if SR_HAS_X86_SIMD
+        // SSSE3：每指令展开 4 像素 RGB→RGBA（alpha=255）。逐字节循环在 1.1M 像素
+        // 下约 4ms，是滚动落屏的主要开销；向量化后降到 ~0.5ms。i+6<=n 保证 16 字节
+        // 读取不越界（每组读 16 字节但只用前 12）。
+        const __m128i sh = _mm_setr_epi8(0,1,2,-128, 3,4,5,-128, 6,7,8,-128, 9,10,11,-128);
+        const __m128i alpha = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+        for (; i + 6 <= n; i += 4) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 3));
+            __m128i o = _mm_shuffle_epi8(v, sh);
+            o = _mm_or_si128(o, alpha);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i * 4), o);
         }
-        img = sr_image_from_rgba(rgba.data(), w, h);
+#endif
+        for (; i < n; ++i) {
+            dst[i * 4 + 0] = data[i * 3 + 0];
+            dst[i * 4 + 1] = data[i * 3 + 1];
+            dst[i * 4 + 2] = data[i * 3 + 2];
+            dst[i * 4 + 3] = 255;
+        }
+        const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
+        img = SkImages::RasterFromPixmap(
+            SkPixmap(info, dst, info.minRowBytes()),
+            [](const void*, void* ctx) { delete static_cast<std::vector<unsigned char>*>(ctx); },
+            buf);
+        if (!img) delete buf;
     }
     if (!img) return;
     // wx 语义：带 scale 的窗口 DC 上，位图逻辑尺寸 = 像素尺寸 / dcScale
@@ -582,14 +610,22 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
     if (s > 1.001f || s < 0.999f) {
         SkPaint p;
         p.setBlendMode(SkBlendMode::kSrc);
+        // 位图像素尺寸=w×h，逻辑目标=(w/s,h/s)，设备目标恰为 w×h（1:1）。复位矩阵
+        // 按设备坐标整数直拷，避免 Skia 在 1.25 缩放矩阵下走逐像素采样（整帧 ~4-10ms
+        // → ~1ms）。clip 已存于设备空间，resetMatrix 不影响裁剪。
+        c->save();
+        c->resetMatrix();
         c->drawImageRect(img, SkRect::MakeWH(static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
-                         SkRect::MakeXYWH(static_cast<SkScalar>(x), static_cast<SkScalar>(y),
-                                          static_cast<SkScalar>(w) / s,
-                                          static_cast<SkScalar>(h) / s),
+                         SkRect::MakeXYWH(static_cast<SkScalar>(x) * s, static_cast<SkScalar>(y) * s,
+                                          static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
                          SkSamplingOptions(SkFilterMode::kNearest), &p,
                          SkCanvas::kStrict_SrcRectConstraint);
+        c->restore();
     } else {
-        c->drawImage(img, static_cast<SkScalar>(x), static_cast<SkScalar>(y));
+        SkPaint p;
+        p.setBlendMode(SkBlendMode::kSrc);
+        c->drawImage(img, static_cast<SkScalar>(x), static_cast<SkScalar>(y),
+                     SkSamplingOptions(), &p);
     }
 }
 

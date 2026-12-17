@@ -1,5 +1,10 @@
 // host_image_util.cpp —— 见 host_image_util.h。
 #include "HostImageUtil.h"
+#include <cstring>
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86)
+#include <immintrin.h>
+#define SR_HAS_X86_SIMD 1
+#endif
 
 namespace host_image {
 
@@ -31,7 +36,20 @@ wxImage rgba_to_wx_image(const std::uint8_t* rgba, int w, int h) {
 void rgba_to_rgb_into(const std::uint8_t* rgba, int w, int h, unsigned char* rgb_dst) {
     if (!rgba || !rgb_dst || w <= 0 || h <= 0) return;
     const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    for (std::size_t i = 0; i < n; ++i) {
+    std::size_t i = 0;
+#if SR_HAS_X86_SIMD
+    // SSSE3：每指令压缩 4 像素 RGBA→RGB。读 16 字节写 12 字节均不越界（i+4<=n）。
+    const __m128i sh = _mm_setr_epi8(0,1,2, 4,5,6, 8,9,10, 12,13,14, -128,-128,-128,-128);
+    for (; i + 4 <= n; i += 4) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(rgba + i * 4));
+        const __m128i o = _mm_shuffle_epi8(v, sh);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(rgb_dst + i * 3), o);
+        const __m128i hi = _mm_srli_si128(o, 8);
+        const std::uint32_t tail = static_cast<std::uint32_t>(_mm_cvtsi128_si32(hi));
+        std::memcpy(rgb_dst + i * 3 + 8, &tail, 4);
+    }
+#endif
+    for (; i < n; ++i) {
         rgb_dst[i * 3 + 0] = rgba[i * 4 + 0];
         rgb_dst[i * 3 + 1] = rgba[i * 4 + 1];
         rgb_dst[i * 3 + 2] = rgba[i * 4 + 2];

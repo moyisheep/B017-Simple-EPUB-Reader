@@ -269,6 +269,11 @@ void TocListView::OnPaint(wxPaintEvent&)
         dc.SetBrush(wxBrush(col(tk.track_bg)));
         dc.DrawRectangle(thumb);
     }
+
+    // 右缘 1px 分界线：目录栏与正文阅读区背景接近，若无此线两者视觉上融为一体，
+    // 看不出目录栏边界。用主题 border 色画一条贯穿上下的发丝线作为明确分界。
+    dc.SetPen(wxPen(col(tk.border), 1));
+    dc.DrawLine(sz.x - 1, 0, sz.x - 1, sz.y);
 }
 
 void TocListView::OnDown(wxMouseEvent& e)
