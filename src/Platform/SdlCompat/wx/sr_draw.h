@@ -5,8 +5,7 @@
 
 #include "sr_base.h"
 #include "sr_window.h"
-
-class SkCanvas;
+#include "../SdlCompatSoft.h"
 
 enum {
     wxODDEVEN_RULE = 1,
@@ -170,7 +169,7 @@ enum {
 
 // 内部：绘制上下文（由 SdlCompatWindow.cpp 维护）
 struct SrPaintCtx {
-    SkCanvas* canvas = nullptr;
+    SrSoftCanvas* canvas = nullptr;
     double scale = 1.0;
     int originX = 0;
     int originY = 0;

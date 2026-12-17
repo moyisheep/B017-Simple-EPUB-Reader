@@ -87,7 +87,7 @@ add_executable(test_formats_and_render
     src/Render/HeadlessRenderer.cpp
     src/Core/Theme.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render

@@ -411,4 +411,9 @@ public:
 // 事件派发内部辅助
 bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
 
+// ---- 直写落屏（阅读画布快速通道，跳过软件画布往返）----
+bool sr_direct_present_eligible(wxWindow* w);
+bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx);
+void sr_direct_present_commit(wxWindow* w);
+
 #endif // SR_SDLCOMPAT_WINDOW_H

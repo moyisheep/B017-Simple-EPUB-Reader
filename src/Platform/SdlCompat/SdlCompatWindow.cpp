@@ -1,18 +1,11 @@
-// SdlCompatWindow.cpp —— wx 兼容层窗口实现：SDL 顶层窗口生命周期、Skia 绘制
+// SdlCompatWindow.cpp —— wx 兼容层窗口实现：SDL 顶层窗口生命周期、软件画布绘制
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "sr_internal.h"
 
 #include <SDL3/SDL.h>
 
-#include "include/core/SkCanvas.h"
-#include "include/core/SkColor.h"
-#include "include/core/SkImageInfo.h"
-#include "include/core/SkPaint.h"
-#include "include/core/SkPath.h"
-#include "include/core/SkRect.h"
-#include "include/core/SkRRect.h"
-#include "include/core/SkSurface.h"
+#include "SdlCompatSoft.h"
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -32,6 +26,20 @@
 #undef DrawText // windows.h 的 DrawText 宏会改写 dc.DrawText 成员调用
 #endif
 
+// 本地整数矩形（替代 SkIRect；脏区/裁剪计算用）。
+struct SrIRect {
+    int fLeft = 0, fTop = 0, fRight = 0, fBottom = 0;
+    static SrIRect MakeLTRB(int l, int t, int r, int b) { return SrIRect{l, t, r, b}; }
+    void setLTRB(int l, int t, int r, int b) { fLeft = l; fTop = t; fRight = r; fBottom = b; }
+    void setEmpty() { fLeft = fTop = fRight = fBottom = 0; }
+    void join(const SrIRect& o) {
+        if (o.fLeft >= o.fRight || o.fTop >= o.fBottom) return;
+        if (fLeft >= fRight || fTop >= fBottom) { *this = o; return; }
+        fLeft = std::min(fLeft, o.fLeft); fTop = std::min(fTop, o.fTop);
+        fRight = std::max(fRight, o.fRight); fBottom = std::max(fBottom, o.fBottom);
+    }
+};
+
 // ===========================================================================
 // 顶层窗口状态
 // ===========================================================================
@@ -42,11 +50,14 @@ struct SrTop {
     bool dirty = false;
     // 局部失效：dirtyAll=false 时仅 dirtyRect（逻辑 DIP，顶层客户区坐标）需要重绘
     bool dirtyAll = false;
-    SkIRect dirtyRect{0, 0, 0, 0};
+    SrIRect dirtyRect{0, 0, 0, 0};
+    // 直写落屏：阅读画布已把最终 RGB 帧直写 SDL 表面，本帧跳过软件缓冲→SDL 转换。
+    bool skipReadback = false;
+    SrIRect directRect{0, 0, 0, 0};   // 直写上屏的物理矩形（其余脏区仍需转换）
     bool maximized = false;
     double scale = 1.0;
     int surfW = 0, surfH = 0;
-    sk_sp<SkSurface> surface;
+    std::unique_ptr<SrSoftCanvas> surface;
     wxAcceleratorTable accel;
     wxMenuBar* menubar = nullptr;
 };
@@ -281,7 +292,8 @@ static void sr_apply_cursor(wxWindow* w)
 // ===========================================================================
 static SrPaintCtx g_paint_ctx;
 // 当前顶层绘制允许的局部区域（逻辑 DIP，顶层客户区坐标）。仅 sr_paint_toplevel 设置。
-static SkIRect g_paint_dirty{0, 0, 0, 0};
+static SrIRect g_paint_dirty{0, 0, 0, 0};
+static double g_paint_event_ms = 0.0;   // SR_PAINT_TRACE：paint_one 内 ProcessEvent 累计
 
 SrPaintCtx* sr_current_paint_ctx() { return &g_paint_ctx; }
 
@@ -294,12 +306,12 @@ static const wxColour& sr_bg_of(const wxWindow* w)
 }
 
 // 递归绘制窗口树（canvas 已按 scale 缩放；坐标为窗口相对逻辑坐标）
-static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay,
+static void paint_tree(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
                        int tx, int ty);
 
 // ax/ay：窗口在顶层客户区的绝对逻辑坐标（用于裁剪/命中/上下文）；
 // tx/ty：相对父窗口客户区的平移量（父级 canvas 已平移到父窗口原点，不可重复加绝对坐标）。
-static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay,
+static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
                       int tx, int ty)
 {
     if (!sr_alive(w) || !w->impl_ || w->impl_->hidden) return;
@@ -312,19 +324,15 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
         return;
 
     canvas->save();
-    canvas->translate(static_cast<SkScalar>(tx), static_cast<SkScalar>(ty));
-    canvas->clipRect(SkRect::MakeWH(static_cast<SkScalar>(wpx), static_cast<SkScalar>(hpx)));
+    canvas->translate(tx, ty);
+    canvas->clipRect(0, 0, wpx, hpx);
 
     // 背景：显式设置用显式色；PAINT 风格不填（自绘铺满）；其余填默认灰。
     if (w->impl_->bgSet) {
-        SkPaint p;
-        p.setColor(SkColorSetARGB(sr_bg_of(w).Alpha(), sr_bg_of(w).Red(),
-                                  sr_bg_of(w).Green(), sr_bg_of(w).Blue()));
-        canvas->drawPaint(p);
+        canvas->drawPaint(SrRGBA{sr_bg_of(w).Red(), sr_bg_of(w).Green(),
+                                 sr_bg_of(w).Blue(), sr_bg_of(w).Alpha()});
     } else if (w->impl_->bgStyle != wxBG_STYLE_PAINT) {
-        SkPaint p;
-        p.setColor(SkColorSetARGB(255, 240, 240, 240));
-        canvas->drawPaint(p);
+        canvas->drawPaint(SrRGBA{240, 240, 240, 255});
     }
 
     std::weak_ptr<int> alive = w->sr_alive_;
@@ -336,7 +344,16 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
     w->impl_->paintDepth++;
     wxPaintEvent ev(w->GetId());
     ev.SetEventObject(w);
+    const auto evT0 = std::chrono::steady_clock::now();
     w->ProcessEvent(ev);
+    const double evMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - evT0).count();
+    g_paint_event_ms += evMs;
+    if (std::getenv("SR_PAINT_TRACE") && evMs > 2.0) {
+        std::fprintf(stderr, "[pw] win=%p name=%s %dx%d ev=%.1f\n",
+            (void*)w, w->GetName().ToStdString().c_str(), wpx, hpx, evMs);
+        std::fflush(stderr);
+    }
     w->impl_->paintDepth--;
     if (alive.expired()) {
         canvas->restore();
@@ -356,7 +373,7 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
     canvas->restore();
 }
 
-static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay,
+static void paint_tree(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
                        int tx, int ty)
 {
     paint_one(w, canvas, scale, ax, ay, tx, ty);
@@ -365,6 +382,56 @@ static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int 
 static bool sr_toplevel_shown(SrTop* t)
 {
     return t->sdl && (SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_HIDDEN) == 0;
+}
+
+// ---- 直写落屏（阅读画布快速通道）----
+// 常规落屏：displayFrame→DrawBitmap 进软件画布→SDL_ConvertPixels→SDL 表面，多遍全帧拷贝。
+// 阅读画布已有最终 RGB 帧，直写 SDL 表面跳过软件画布往返。
+static void sr_window_abs_logical(wxWindow* w, SrTop* t, int& ox, int& oy)
+{
+    ox = 0; oy = 0;
+    for (wxWindow* q = w; q && q != t->win; q = q->parent_) {
+        if (!q->impl_) break;
+        ox += q->impl_->rect.x; oy += q->impl_->rect.y;
+    }
+}
+
+bool sr_direct_present_eligible(wxWindow* w)
+{
+    SrTop* t = sr_top_of(w);
+    if (!t || !t->dirty || t->dirtyAll || !w || !w->impl_) return false;
+    int ox, oy; sr_window_abs_logical(w, t, ox, oy);
+    const SrIRect wr = SrIRect::MakeLTRB(ox, oy, ox + w->impl_->rect.width, oy + w->impl_->rect.height);
+    const SrIRect& d = t->dirtyRect;
+    // 脏区与画布相交即可（画布直写整帧，兼容层只转换脏区中画布以外部分）。
+    return d.fLeft < wr.fRight && d.fRight > wr.fLeft && d.fTop < wr.fBottom && d.fBottom > wr.fTop;
+}
+
+bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx)
+{
+    SrTop* t = sr_top_of(w);
+    if (!t || !t->sdl || !rgb || wpx <= 0 || hpx <= 0) return false;
+    int ox, oy; sr_window_abs_logical(w, t, ox, oy);
+    const int px = static_cast<int>(std::lround(ox * t->scale));
+    const int py = static_cast<int>(std::lround(oy * t->scale));
+    SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
+    if (!ws) return false;
+    if (px < 0 || py < 0 || px + wpx > ws->w || py + hpx > ws->h) return false;
+    const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
+                         static_cast<size_t>(py) * ws->pitch + static_cast<size_t>(px) * bpp;
+    if (!SDL_ConvertPixels(wpx, hpx, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
+                           ws->format, dst, ws->pitch))
+        return false;
+    SDL_Rect r{px, py, wpx, hpx};
+    SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
+    t->directRect = SrIRect::MakeLTRB(px, py, px + wpx, py + hpx);
+    return true;
+}
+
+void sr_direct_present_commit(wxWindow* w)
+{
+    if (SrTop* t = sr_top_of(w)) t->skipReadback = true;
 }
 
 static void sr_paint_toplevel(SrTop* t)
@@ -381,9 +448,7 @@ static void sr_paint_toplevel(SrTop* t)
     t->scale = scale;
 
     if (t->surfW != pw || t->surfH != ph || !t->surface) {
-        const SkImageInfo info = SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType,
-                                                   kPremul_SkAlphaType);
-        t->surface = SkSurfaces::Raster(info);
+        t->surface = std::make_unique<SrSoftCanvas>(pw, ph);
         t->surfW = pw;
         t->surfH = ph;
         t->dirty = true;
@@ -393,7 +458,7 @@ static void sr_paint_toplevel(SrTop* t)
 
     const int lw = static_cast<int>(std::ceil(pw / scale));
     const int lh = static_cast<int>(std::ceil(ph / scale));
-    SkIRect dirtyLog;
+    SrIRect dirtyLog;
     if (t->dirtyAll) {
         dirtyLog.setLTRB(0, 0, lw, lh);
     } else {
@@ -419,37 +484,72 @@ static void sr_paint_toplevel(SrTop* t)
     }
     const int dw = px1 - px0, dh = py1 - py0;
 
-    SkCanvas* canvas = t->surface->getCanvas();
+    SrSoftCanvas* canvas = t->surface.get();
     canvas->save();
-    canvas->setMatrix(SkMatrix::I());
-    canvas->clipRect(SkRect::MakeLTRB(px0, py0, px1, py1));
-    SkPaint clearPaint;
-    clearPaint.setColor(SkColorSetARGB(255, 240, 240, 240));
-    canvas->drawPaint(clearPaint);
-    canvas->scale(static_cast<SkScalar>(t->scale), static_cast<SkScalar>(t->scale));
-    const SkIRect prevDirty = g_paint_dirty;
+    canvas->setMatrixIdentity();
+    canvas->clipRect(px0, py0, dw, dh);
+    canvas->drawPaint(SrRGBA{240, 240, 240, 255});
+    canvas->scale(t->scale);
+    const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
     g_paint_dirty = prevDirty;
     canvas->restore();
     const auto srPaintT1 = std::chrono::steady_clock::now();
+    if (srPaintTrace) {
+        std::fprintf(stderr, "[paint.tree] event=%.1f\n", g_paint_event_ms);
+        std::fflush(stderr);
+    }
+    g_paint_event_ms = 0.0;
 
-    std::vector<unsigned char> buf(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
-    if (!t->surface->readPixels(
-            SkImageInfo::Make(dw, dh, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
-            buf.data(), dw * 4, px0, py0))
+    // 直写落屏已上屏：跳过软件缓冲→SDL 转换。
+    if (t->skipReadback) {
+        // 画布已直写上屏；仅转换脏区中画布以外的部分（TOC/状态栏等）。
+        SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
+        if (ws) {
+            const int dx0 = std::max(px0, t->directRect.fLeft);
+            const int dy0 = std::max(py0, t->directRect.fTop);
+            const int dx1 = std::min(px1, t->directRect.fRight);
+            const int dy1 = std::min(py1, t->directRect.fBottom);
+            const int bpp = SDL_BYTESPERPIXEL(ws->format);
+            const unsigned char* base = t->surface->pixels();
+            auto conv = [&](int x0, int y0, int x1, int y1) {
+                if (x0 >= x1 || y0 >= y1) return;
+                const int cw = x1 - x0, ch = y1 - y0;
+                unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
+                                     static_cast<size_t>(y0) * ws->pitch + static_cast<size_t>(x0) * bpp;
+                const unsigned char* src = base + (static_cast<size_t>(y0) * pw + x0) * 4;
+                if (SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_ABGR8888, src, pw * 4,
+                                      ws->format, dst, ws->pitch)) {
+                    SDL_Rect r{x0, y0, cw, ch};
+                    SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
+                }
+            };
+            conv(px0, py0, dx0, py1);   // 左
+            conv(dx1, py0, px1, py1);   // 右
+            conv(dx0, py0, dx1, dy0);   // 上
+            conv(dx0, dy1, dx1, py1);   // 下
+        }
+        t->directRect.setEmpty();
+        t->skipReadback = false;
+        t->dirty = false;
+        t->dirtyAll = false;
+        t->dirtyRect.setEmpty();
         return;
-    const auto srPaintT2 = std::chrono::steady_clock::now();
+    }
 
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
     if (!ws) return;
-    // Skia kRGBA_8888 内存字节序为 R,G,B,A；SDL 的 RGBA8888 是打包格式（LE 下内存
-    // 为 A,B,G,R）会整体错位成红色。ABGR8888 在 LE 下的内存字节序恰为 R,G,B,A。
+    // 软件缓冲内存字节序 R,G,B,A；SDL ABGR8888 在 LE 下内存字节序恰为 R,G,B,A。
+    // 直接从表面缓冲按行距转换，免 readPixels 中间拷贝。
+    const auto srPaintT2 = std::chrono::steady_clock::now();
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
     unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                          static_cast<size_t>(py0) * static_cast<size_t>(ws->pitch) +
                          static_cast<size_t>(px0) * static_cast<size_t>(bpp);
-    if (!SDL_ConvertPixels(dw, dh, SDL_PIXELFORMAT_ABGR8888, buf.data(), dw * 4,
+    const unsigned char* src = t->surface->pixels() +
+                               (static_cast<size_t>(py0) * pw + px0) * 4;
+    if (!SDL_ConvertPixels(dw, dh, SDL_PIXELFORMAT_ABGR8888, src, pw * 4,
                            ws->format, dst, ws->pitch))
         return;
     const auto srPaintT3 = std::chrono::steady_clock::now();
@@ -486,12 +586,12 @@ void sr_paint_dirty_toplevels()
     }
 }
 
-void sr_render_window_tree_to_canvas(wxWindow* win, SkCanvas* canvas, double scale,
+void sr_render_window_tree_to_canvas(wxWindow* win, SrSoftCanvas* canvas, double scale,
                                      int w, int h)
 {
     (void)scale; // 调用方（wxWindowDC 离屏渲染）已对 canvas 应用 scale
     if (!win || !canvas) return;
-    const SkIRect prevDirty = g_paint_dirty;
+    const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty.setLTRB(-1000000, -1000000, 1000000, 1000000);
     paint_one(win, canvas, scale > 0 ? scale : 1.0, 0, 0, 0, 0);
     g_paint_dirty = prevDirty;
@@ -1156,15 +1256,15 @@ void wxWindow::Refresh(bool eraseBackground, const wxRect* rect)
     }
     // wx 语义：rect==nullptr 表示重绘“该窗口自身”的全部客户区（不是顶层整窗）。
     // 子窗刷新只把该子窗的顶层坐标矩形标脏，顶层绘制再按裁剪重绘覆盖区域。
-    SkIRect r;
+    SrIRect r;
     if (rect) {
-        r = SkIRect::MakeLTRB(ox + rect->x, oy + rect->y,
+        r = SrIRect::MakeLTRB(ox + rect->x, oy + rect->y,
                               ox + rect->x + rect->width, oy + rect->y + rect->height);
     } else if (this == t->win) {
         const wxSize sz = GetSize();
-        r = SkIRect::MakeLTRB(0, 0, std::max(0, sz.x), std::max(0, sz.y));
+        r = SrIRect::MakeLTRB(0, 0, std::max(0, sz.x), std::max(0, sz.y));
     } else {
-        r = SkIRect::MakeLTRB(ox, oy, ox + impl_->rect.width, oy + impl_->rect.height);
+        r = SrIRect::MakeLTRB(ox, oy, ox + impl_->rect.width, oy + impl_->rect.height);
     }
     if (r.fLeft >= r.fRight || r.fTop >= r.fBottom) return;
     if (!t->dirty) {

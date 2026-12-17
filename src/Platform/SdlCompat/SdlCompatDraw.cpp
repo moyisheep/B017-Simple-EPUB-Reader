@@ -12,31 +12,17 @@
 #include <unordered_map>
 #include <vector>
 
-#include "include/core/SkCanvas.h"
-#include "include/core/SkBlendMode.h"
-#include "include/core/SkColor.h"
-#include "include/core/SkData.h"
-#include "include/core/SkFont.h"
-#include "include/core/SkFontMetrics.h"
-#include "include/core/SkFontMgr.h"
-#include "include/core/SkFontStyle.h"
-#include "include/core/SkImage.h"
-#include "include/core/SkImageInfo.h"
-#include "include/core/SkPaint.h"
-#include "include/core/SkPath.h"
-#include "include/core/SkPixmap.h"
-#include "include/core/SkPoint.h"
-#include "include/core/SkRect.h"
-#include "include/core/SkRRect.h"
-#include "include/core/SkStream.h"
-#include "include/core/SkSurface.h"
-#include "include/encode/SkPngEncoder.h"
+#include "SdlCompatSoft.h"
+#include "../../Render/SdlFont.h"
+#include <fontconfig/fontconfig.h>
 
-#if defined(_WIN32)
-#include "include/ports/SkTypeface_win.h"
-#else
-#include "include/ports/SkFontMgr_fontconfig.h"
+#if defined(__has_include)
+#if __has_include(<stb_image_write.h>)
+#define SR_COMPAT_HAS_STB_WRITE 1
+#include <stb_image_write.h>
 #endif
+#endif
+
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86)
 #include <immintrin.h>
 #define SR_HAS_X86_SIMD 1
@@ -46,18 +32,7 @@
 
 namespace {
 
-const sk_sp<SkFontMgr>& sr_font_mgr()
-{
-    static const sk_sp<SkFontMgr> mgr = []() -> sk_sp<SkFontMgr> {
-#if defined(_WIN32)
-        return SkFontMgr_New_DirectWrite();
-#else
-        return SkFontMgr_New_FontConfig(nullptr);
-#endif
-    }();
-    return mgr;
-}
-
+// FreeType 字面解析（复用 render::sdl_detail 字体库 / fontconfig / 字形缓存）。
 struct TypefaceKey {
     std::wstring face;
     int weight = 400;
@@ -75,52 +50,26 @@ struct TypefaceKeyHash {
     }
 };
 
-sk_sp<SkTypeface> sr_primary_typeface(const std::wstring& face, int weight, bool italic)
+FT_Face sr_primary_typeface(const std::wstring& face, int weight, bool italic)
 {
-    static std::unordered_map<TypefaceKey, sk_sp<SkTypeface>, TypefaceKeyHash> cache;
+    static std::unordered_map<TypefaceKey, FT_Face, TypefaceKeyHash> cache;
     TypefaceKey key{face, weight, italic};
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    SkFontStyle style(weight, SkFontStyle::kNormal_Width,
-                      italic ? SkFontStyle::kItalic_Slant : SkFontStyle::kUpright_Slant);
-    sk_sp<SkTypeface> tf;
-    if (!face.empty()) {
-        const std::string f8 = sr_wide_to_utf8(face);
-        tf = sr_font_mgr()->matchFamilyStyle(f8.c_str(), style);
-    }
-    if (!tf) tf = sr_font_mgr()->matchFamilyStyle(nullptr, style);
-    if (!tf) tf = sr_font_mgr()->legacyMakeTypeface(nullptr, style);
+    render::sdl_detail::FontLibrary& lib = render::sdl_detail::font_library();
+    const bool bold = weight >= 600;
+    std::string file; int idx = 0;
+    FT_Face tf = nullptr;
+    const std::string f8 = face.empty() ? std::string("sans-serif") : sr_wide_to_utf8(face);
+    if (lib.match_system(f8, bold, italic, file, idx)) tf = lib.system_face(file, idx);
+    if (!tf && lib.match_system("sans-serif", bold, italic, file, idx)) tf = lib.system_face(file, idx);
     cache[key] = tf;
     return tf;
 }
 
-struct FallbackKey {
-    uint32_t cp = 0;
-    int weight = 400;
-    bool italic = false;
-    bool operator==(const FallbackKey& o) const {
-        return cp == o.cp && weight == o.weight && italic == o.italic;
-    }
-};
-struct FallbackKeyHash {
-    size_t operator()(const FallbackKey& k) const {
-        return static_cast<size_t>(k.cp) * 2654435761u ^ (static_cast<size_t>(k.weight) << 8) ^
-               (k.italic ? 0x55u : 0);
-    }
-};
-
-sk_sp<SkTypeface> sr_fallback_typeface(uint32_t cp, int weight, bool italic)
+FT_Face sr_fallback_typeface(uint32_t cp, int /*weight*/, bool /*italic*/)
 {
-    static std::unordered_map<FallbackKey, sk_sp<SkTypeface>, FallbackKeyHash> cache;
-    FallbackKey key{cp, weight, italic};
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    SkFontStyle style(weight, SkFontStyle::kNormal_Width,
-                      italic ? SkFontStyle::kItalic_Slant : SkFontStyle::kUpright_Slant);
-    sk_sp<SkTypeface> tf = sr_font_mgr()->matchFamilyStyleCharacter(
-        nullptr, style, nullptr, 0, static_cast<SkUnichar>(cp));
-    cache[key] = tf;
-    return tf;
+    return render::sdl_detail::fallback_face_cp(cp);
 }
 
 inline float sr_font_px(const wxFont& f)
@@ -129,54 +78,43 @@ inline float sr_font_px(const wxFont& f)
     return static_cast<float>(f.pt_ * 96.0 / 72.0);
 }
 
-inline SkColor sr_skcolor(const wxColour& c)
+inline SrRGBA sr_rgba(const wxColour& c)
 {
-    return SkColorSetARGB(c.Alpha(), c.Red(), c.Green(), c.Blue());
+    return SrRGBA{c.Red(), c.Green(), c.Blue(), c.Alpha()};
 }
 
 // 遍历文本：按主字体/回退字体分段，调用 fn(typeface, utf8_run, utf8_len)
 template <class Fn>
-void sr_for_each_run(const std::wstring& text, sk_sp<SkTypeface> primary, int weight, bool italic,
+void sr_for_each_run(const std::wstring& text, FT_Face primary, int weight, bool italic,
                      const Fn& fn)
 {
     const size_t n = text.size();
     if (n == 0) return;
+    auto face_for = [&](uint32_t cp) -> FT_Face {
+        if (primary && (cp < 0x80 || FT_Get_Char_Index(primary, cp) != 0)) return primary;
+        if (FT_Face fb = sr_fallback_typeface(cp, weight, italic)) return fb;
+        return primary;
+    };
     size_t i = 0;
     while (i < n) {
         uint32_t cp = static_cast<uint32_t>(text[i]);
         size_t adv = 1;
         if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n) {
             uint32_t lo = static_cast<uint32_t>(text[i + 1]);
-            if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                adv = 2;
-            }
+            if (lo >= 0xDC00 && lo <= 0xDFFF) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); adv = 2; }
         }
-        sk_sp<SkTypeface> use = primary;
-        if (primary && cp >= 0x80 && primary->unicharToGlyph(static_cast<SkUnichar>(cp)) == 0) {
-            if (sk_sp<SkTypeface> fb = sr_fallback_typeface(cp, weight, italic)) use = fb;
-        }
-        // 收集同一 typeface 的连续字符
-        std::string run8;
-        run8.reserve(adv * 3);
-        run8.append(sr_wide_to_utf8(text.c_str() + i, adv));
+        FT_Face use = face_for(cp);
+        std::string run8 = sr_wide_to_utf8(text.c_str() + i, adv);
         i += adv;
         while (i < n) {
             uint32_t c2 = static_cast<uint32_t>(text[i]);
             size_t a2 = 1;
             if (c2 >= 0xD800 && c2 <= 0xDBFF && i + 1 < n) {
                 uint32_t lo = static_cast<uint32_t>(text[i + 1]);
-                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                    c2 = 0x10000 + ((c2 - 0xD800) << 10) + (lo - 0xDC00);
-                    a2 = 2;
-                }
+                if (lo >= 0xDC00 && lo <= 0xDFFF) { c2 = 0x10000 + ((c2 - 0xD800) << 10) + (lo - 0xDC00); a2 = 2; }
             }
-            sk_sp<SkTypeface> use2 = primary;
-            if (primary && c2 >= 0x80 && primary->unicharToGlyph(static_cast<SkUnichar>(c2)) == 0) {
-                if (sk_sp<SkTypeface> fb = sr_fallback_typeface(c2, weight, italic)) use2 = fb;
-            }
-            if (use2 != use) break;
-            run8.append(sr_wide_to_utf8(text.c_str() + i, a2));
+            if (face_for(c2) != use) break;
+            run8 += sr_wide_to_utf8(text.c_str() + i, a2);
             i += a2;
         }
         fn(use, run8.c_str(), run8.size());
@@ -187,41 +125,52 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
 {
     const float px = sr_font_px(f);
     if (px <= 0.0f || text.empty()) return 0.0f;
-    sk_sp<SkTypeface> primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     float total = 0.0f;
     sr_for_each_run(text, primary, f.weight_, f.italic_,
-                    [&](const sk_sp<SkTypeface>& tf, const char* data, size_t len) {
-        SkFont font(tf, px);
-        font.setEdging(SkFont::Edging::kAntiAlias);
-        font.setSubpixel(true);
-        total += font.measureText(data, len, SkTextEncoding::kUTF8);
+                    [&](FT_Face tf, const char* data, size_t len) {
+        total += render::sdl_detail::shape_width(tf, data, len, px);
     });
     return total;
 }
 
-void sr_draw_text(SkCanvas* canvas, const std::wstring& text, float x, float yTop,
+void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yTop,
                   const wxFont& f, const wxColour& colour)
 {
     if (!canvas || text.empty()) return;
     const float px = sr_font_px(f);
     if (px <= 0.0f) return;
-    sk_sp<SkTypeface> primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
-    SkFont baseFont(primary, px);
-    SkFontMetrics fm{};
-    baseFont.getMetrics(&fm);
-    const float baseline = yTop - fm.fAscent;
-    const float startX = x;
-    float penX = startX;
-    SkPaint paint;
-    paint.setAntiAlias(true);
-    paint.setColor(sr_skcolor(colour));
+    FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    if (!primary) return;
+    const double ds = canvas->curScale();
+    const float devpx = static_cast<float>(px * ds);
+    render::sdl_detail::set_face_size(primary, devpx);
+    const float ascent = static_cast<float>(primary->size->metrics.ascender) / 64.0f;
+    const double baseline = canvas->mapY(yTop) + ascent;
+    double penX = canvas->mapX(x);
+    const SrRGBA col = sr_rgba(colour);
     sr_for_each_run(text, primary, f.weight_, f.italic_,
-                    [&](const sk_sp<SkTypeface>& tf, const char* data, size_t len) {
-        SkFont font(tf, px);
-        font.setEdging(SkFont::Edging::kAntiAlias);
-        font.setSubpixel(true);
-        canvas->drawString(data, penX, baseline, font, paint);
-        penX += font.measureText(data, len, SkTextEncoding::kUTF8);
+                    [&](FT_Face tf, const char* data, size_t len) {
+        if (!tf) return;
+        // 逐码点取字形位图（缓存），按设备像素落位。
+        size_t i = 0;
+        while (i < len) {
+            unsigned char c = static_cast<unsigned char>(data[i]);
+            uint32_t cp = c; size_t adv = 1;
+            if (c < 0x80) { cp = c; adv = 1; }
+            else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
+            else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
+            else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
+            FT_UInt gi = FT_Get_Char_Index(tf, cp);
+            const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(tf, gi, devpx);
+            if (cg && cg->valid) {
+                canvas->blendCoverage(cg->bitmap.data(), cg->width, cg->rows, cg->pitch,
+                    static_cast<int>(std::lround(penX)) + cg->bitmap_left,
+                    static_cast<int>(std::lround(baseline)) - cg->bitmap_top, col);
+            }
+            if (cg) penX += cg->advance_x;
+            i += adv;
+        }
     });
 }
 
@@ -229,11 +178,10 @@ float sr_text_height(const wxFont& f)
 {
     const float px = sr_font_px(f);
     if (px <= 0.0f) return 0.0f;
-    sk_sp<SkTypeface> tf = sr_primary_typeface(f.face_, f.weight_, f.italic_);
-    SkFont font(tf, px);
-    SkFontMetrics fm{};
-    font.getMetrics(&fm);
-    return fm.fDescent - fm.fAscent;
+    FT_Face tf = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    if (!tf) return px * 1.2f;
+    render::sdl_detail::set_face_size(tf, px);
+    return static_cast<float>(tf->size->metrics.ascender - tf->size->metrics.descender) / 64.0f;
 }
 
 struct FontMetricsInfo {
@@ -242,52 +190,15 @@ struct FontMetricsInfo {
     float height = 0;
 };
 
-sk_sp<SkImage> sr_image_from_rgba(const unsigned char* rgba, int w, int h)
-{
-    if (!rgba || w <= 0 || h <= 0) return nullptr;
-    const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
-    std::vector<unsigned char> pm(bytes);
-    for (size_t i = 0; i + 3 < bytes; i += 4) {
-        const unsigned int a = rgba[i + 3];
-        pm[i + 0] = static_cast<unsigned char>((rgba[i + 0] * a + 127) / 255);
-        pm[i + 1] = static_cast<unsigned char>((rgba[i + 1] * a + 127) / 255);
-        pm[i + 2] = static_cast<unsigned char>((rgba[i + 2] * a + 127) / 255);
-        pm[i + 3] = static_cast<unsigned char>(a);
-    }
-    const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    return SkImages::RasterFromPixmapCopy(SkPixmap(info, pm.data(), info.minRowBytes()));
-}
-
-sk_sp<SkImage> sr_image_from_pixels(const unsigned char* rgba_premul, int w, int h)
-{
-    if (!rgba_premul || w <= 0 || h <= 0) return nullptr;
-    const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    return SkImages::RasterFromPixmapCopy(SkPixmap(info, rgba_premul, info.minRowBytes()));
-}
-
 bool sr_write_png_rgba(const wxString& name, const unsigned char* rgba, int w, int h)
 {
     if (!rgba || w <= 0 || h <= 0) return false;
-    std::vector<unsigned char> pm(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-    for (size_t i = 0; i + 3 < pm.size(); i += 4) {
-        const unsigned int a = rgba[i + 3];
-        pm[i + 0] = static_cast<unsigned char>((rgba[i + 0] * a + 127) / 255);
-        pm[i + 1] = static_cast<unsigned char>((rgba[i + 1] * a + 127) / 255);
-        pm[i + 2] = static_cast<unsigned char>((rgba[i + 2] * a + 127) / 255);
-        pm[i + 3] = static_cast<unsigned char>(a);
-    }
-    const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    SkDynamicMemoryWStream stream;
-    SkPngEncoder::Options opts;
-    if (!SkPngEncoder::Encode(&stream, SkPixmap(info, pm.data(), info.minRowBytes()), opts))
-        return false;
-    sk_sp<SkData> encoded = stream.detachAsData();
-    if (!encoded || encoded->size() == 0) return false;
-    std::ofstream ofs(std::filesystem::path(name.wstr()), std::ios::binary | std::ios::trunc);
-    if (!ofs) return false;
-    ofs.write(reinterpret_cast<const char*>(encoded->data()),
-              static_cast<std::streamsize>(encoded->size()));
-    return static_cast<bool>(ofs);
+#if defined(SR_COMPAT_HAS_STB_WRITE)
+    return stbi_write_png(name.utf8_str().data(), w, h, 4, rgba, w * 4) != 0;
+#else
+    (void)name; (void)rgba; (void)w; (void)h;
+    return false;
+#endif
 }
 
 } // namespace
@@ -296,31 +207,32 @@ bool sr_write_png_rgba(const wxString& name, const unsigned char* rgba, int w, i
 // wxGraphicsPath
 // ---------------------------------------------------------------------------
 struct wxGraphicsPath::Data {
-    SkPath path;
+    std::vector<std::pair<double, double>> pts;
+    bool closed = false;
 };
 
 wxGraphicsPath::wxGraphicsPath() {}
 void wxGraphicsPath::MoveToPoint(double x, double y)
 {
     if (!d_) d_ = std::make_shared<Data>();
-    d_->path.moveTo(static_cast<SkScalar>(x), static_cast<SkScalar>(y));
+    d_->pts.emplace_back(x, y);
 }
 void wxGraphicsPath::AddLineToPoint(double x, double y)
 {
     if (!d_) d_ = std::make_shared<Data>();
-    d_->path.lineTo(static_cast<SkScalar>(x), static_cast<SkScalar>(y));
+    d_->pts.emplace_back(x, y);
 }
 void wxGraphicsPath::CloseSubpath()
 {
-    if (d_) d_->path.close();
+    if (d_) d_->closed = true;
 }
 
 // ---------------------------------------------------------------------------
 // wxDC 内部数据
 // ---------------------------------------------------------------------------
 struct wxDC::Data {
-    SkCanvas* canvas = nullptr;      // 借用（paint ctx）或 surface 的 canvas
-    sk_sp<SkSurface> surface;        // 自有离屏表面
+    SrSoftCanvas* canvas = nullptr;      // 借用（paint ctx）或 surface 的画布
+    std::unique_ptr<SrSoftCanvas> surface;  // 自有离屏画布
     double scale = 1.0;
     wxWindow* deferredWin = nullptr; // 需要在首次绘制时离屏渲染的窗口
     int clipDepth = 0;
@@ -333,7 +245,7 @@ struct wxDC::Data {
     bool hasCanvas() const { return canvas != nullptr; }
 };
 
-static SkCanvas* dc_ensure_canvas(wxDC& dc);
+static SrSoftCanvas* dc_ensure_canvas(wxDC& dc);
 
 void sr_render_deferred_window(wxDC::Data* d);
 
@@ -370,7 +282,7 @@ static void dc_restore_clips(wxDC::Data* d)
     }
 }
 
-static SkCanvas* dc_ensure_canvas(wxDC& dc)
+static SrSoftCanvas* dc_ensure_canvas(wxDC& dc)
 {
     if (!dc.d_) return nullptr;
     if (dc.d_->canvas) return dc.d_->canvas;
@@ -393,140 +305,57 @@ const wxColour& wxDC::GetTextBackground() const { return d_->textBg; }
 
 void wxDC::Clear()
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || !d_) return;
     if (d_->background.IsTransparent()) return;
-    SkPaint p;
-    p.setColor(sr_skcolor(d_->background.GetColour()));
-    c->drawPaint(p);
-}
-
-static void dc_fill_and_stroke(wxDC::Data* d, const SkPath& path)
-{
-    SkCanvas* c = d->canvas;
-    if (!c) return;
-    if (!d->brush.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kFill_Style);
-        p.setColor(sr_skcolor(d->brush.GetColour()));
-        c->drawPath(path, p);
-    }
-    if (!d->pen.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setColor(sr_skcolor(d->pen.GetColour()));
-        p.setStrokeWidth(static_cast<SkScalar>(std::max(1, d->pen.GetWidth())));
-        p.setStrokeJoin(SkPaint::kMiter_Join);
-        c->drawPath(path, p);
-    }
+    c->drawPaint(sr_rgba(d_->background.GetColour()));
 }
 
 void wxDC::DrawRectangle(int x, int y, int w, int h)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
-    SkRect r = SkRect::MakeXYWH(static_cast<SkScalar>(x), static_cast<SkScalar>(y),
-                                static_cast<SkScalar>(w), static_cast<SkScalar>(h));
-    if (!d_->brush.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(false);
-        p.setStyle(SkPaint::kFill_Style);
-        p.setColor(sr_skcolor(d_->brush.GetColour()));
-        c->drawRect(r, p);
-    }
-    if (!d_->pen.IsTransparent()) {
-        const double pw = std::max(1, d_->pen.GetWidth());
-        const double off = pw / 2.0;
-        SkRect sr = SkRect::MakeXYWH(x + off, y + off,
-                                     std::max(0.0, w - pw), std::max(0.0, h - pw));
-        SkPaint p;
-        p.setAntiAlias(false);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setColor(sr_skcolor(d_->pen.GetColour()));
-        p.setStrokeWidth(static_cast<SkScalar>(pw));
-        c->drawRect(sr, p);
-    }
+    if (!d_->brush.IsTransparent())
+        c->fillRect(x, y, w, h, sr_rgba(d_->brush.GetColour()));
+    if (!d_->pen.IsTransparent())
+        c->strokeRect(x, y, w, h, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawRoundedRectangle(int x, int y, int w, int h, double radius)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
-    auto rr = SkRRect::MakeRectXY(SkRect::MakeXYWH(x, y, w, h),
-                                  static_cast<SkScalar>(radius), static_cast<SkScalar>(radius));
-    if (!d_->brush.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kFill_Style);
-        p.setColor(sr_skcolor(d_->brush.GetColour()));
-        c->drawRRect(rr, p);
-    }
-    if (!d_->pen.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setColor(sr_skcolor(d_->pen.GetColour()));
-        p.setStrokeWidth(static_cast<SkScalar>(std::max(1, d_->pen.GetWidth())));
-        c->drawRRect(rr, p);
-    }
+    if (!d_->brush.IsTransparent())
+        c->fillRRect(x, y, w, h, radius, sr_rgba(d_->brush.GetColour()));
+    if (!d_->pen.IsTransparent())
+        c->strokeRRect(x, y, w, h, radius, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawLine(int x1, int y1, int x2, int y2)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || d_->pen.IsTransparent()) return;
-    SkPaint p;
-    p.setAntiAlias(true);
-    p.setStyle(SkPaint::kStroke_Style);
-    p.setColor(sr_skcolor(d_->pen.GetColour()));
-    p.setStrokeWidth(static_cast<SkScalar>(std::max(1, d_->pen.GetWidth())));
-    c->drawLine(static_cast<SkScalar>(x1), static_cast<SkScalar>(y1),
-                static_cast<SkScalar>(x2), static_cast<SkScalar>(y2), p);
+    c->line(x1, y1, x2, y2, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawCircle(int x, int y, int radius)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
-    if (!d_->brush.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kFill_Style);
-        p.setColor(sr_skcolor(d_->brush.GetColour()));
-        c->drawCircle(x, y, radius, p);
-    }
-    if (!d_->pen.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setColor(sr_skcolor(d_->pen.GetColour()));
-        p.setStrokeWidth(static_cast<SkScalar>(std::max(1, d_->pen.GetWidth())));
-        c->drawCircle(x, y, radius, p);
-    }
+    if (!d_->brush.IsTransparent())
+        c->fillCircle(x, y, radius, sr_rgba(d_->brush.GetColour()));
+    if (!d_->pen.IsTransparent())
+        c->strokeCircle(x, y, radius, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawEllipse(int x, int y, int w, int h)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
-    SkRect r = SkRect::MakeXYWH(x, y, w, h);
-    if (!d_->brush.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kFill_Style);
-        p.setColor(sr_skcolor(d_->brush.GetColour()));
-        c->drawOval(r, p);
-    }
-    if (!d_->pen.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setColor(sr_skcolor(d_->pen.GetColour()));
-        p.setStrokeWidth(static_cast<SkScalar>(std::max(1, d_->pen.GetWidth())));
-        c->drawOval(r, p);
-    }
+    if (!d_->brush.IsTransparent())
+        c->fillOval(x, y, w, h, sr_rgba(d_->brush.GetColour()));
+    if (!d_->pen.IsTransparent())
+        c->strokeOval(x, y, w, h, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawPolygon(int n, const wxPoint* pts, int fillStyle)
@@ -537,23 +366,21 @@ void wxDC::DrawPolygon(int n, const wxPoint* pts, int fillStyle)
 
 void wxDC::DrawPolygon(size_t n, const wxPoint* pts, int xoffset, int yoffset, int fillStyle)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || !pts || n == 0) return;
-    SkPath path;
-    path.setFillType(fillStyle == wxWINDING_RULE ? SkPathFillType::kWinding
-                                                 : SkPathFillType::kEvenOdd);
-    path.moveTo(static_cast<SkScalar>(pts[0].x + xoffset),
-                static_cast<SkScalar>(pts[0].y + yoffset));
-    for (size_t i = 1; i < n; ++i)
-        path.lineTo(static_cast<SkScalar>(pts[i].x + xoffset),
-                    static_cast<SkScalar>(pts[i].y + yoffset));
-    path.close();
-    dc_fill_and_stroke(d_, path);
+    (void)fillStyle;   // 软件扫描线按 even-odd；UI 多边形均为简单凸形，结果一致。
+    std::vector<double> xs(n), ys(n);
+    for (size_t i = 0; i < n; ++i) { xs[i] = pts[i].x + xoffset; ys[i] = pts[i].y + yoffset; }
+    if (!d_->brush.IsTransparent())
+        c->fillPolygon(xs.data(), ys.data(), static_cast<int>(n), sr_rgba(d_->brush.GetColour()));
+    if (!d_->pen.IsTransparent())
+        c->strokePolygon(xs.data(), ys.data(), static_cast<int>(n), std::max(1, d_->pen.GetWidth()),
+                         sr_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawText(const wxString& text, int x, int y)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
     sr_draw_text(c, text.wstr(), static_cast<float>(x), static_cast<float>(y),
                  d_->font, d_->textFg);
@@ -564,36 +391,31 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
     (void)useMask;
     const bool dbTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
     const auto dbT0 = std::chrono::steady_clock::now();
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || !bmp.IsOk()) return;
     const int w = bmp.GetWidth(), h = bmp.GetHeight();
     const unsigned char* data = bmp.sr_data();
     if (!data) return;
-    sk_sp<SkImage> img;
+    // wx 语义：带 scale 的窗口 DC 上位图逻辑尺寸=像素/scale，设备目标恰为像素 1:1。
+    const double s = d_->scale > 0 ? d_->scale : 1.0;
+    const int physX = static_cast<int>(std::lround(x * s));
+    const int physY = static_cast<int>(std::lround(y * s));
     if (bmp.GetDepth() == 32) {
-        img = sr_image_from_rgba(data, w, h);
+        c->blitDevice(data, w, h, physX, physY, false);
     } else {
-        // 24 位 RGB 位图 alpha 恒 255（不透明）：单遍直构 RGBA，跳过 sr_image_from_rgba
-        // 的逐像素 premul 乘除（a==255 时 premul==straight，纯浪费）；用所有权转移
-        // 替代 RasterFromPixmapCopy 再省一次整幅拷贝。滚动落屏每帧走此路径，是 60fps 关键。
+        // 24 位 RGB→RGBA（alpha=255）：SSSE3 展开 + 静态复用缓冲，设备坐标 1:1 直拷。
         const size_t n = static_cast<size_t>(w) * h;
-        // 复用静态 RGBA 缓冲：避免每帧 new 4.4MB（零初始化+堆分配实测 1.6-8.4ms 波动）。
-        // SkImage 仅在本函数内同步 drawImageRect 消费（光栅立即执行），故引用静态缓冲、
-        // 释放回调置空即可，无需拷贝/转移所有权。DrawBitmap 仅 UI 线程调用。
         static unsigned char* s_rgba = nullptr;
         static size_t s_cap = 0;
         const size_t need = n * 4;
         if (need > s_cap) {
             delete[] s_rgba;
-            s_rgba = new unsigned char[need];   // POD 默认初始化，不清零
+            s_rgba = new unsigned char[need];
             s_cap = need;
         }
         unsigned char* dst = s_rgba;
         size_t i = 0;
 #if SR_HAS_X86_SIMD
-        // SSSE3：每指令展开 4 像素 RGB→RGBA（alpha=255）。逐字节循环在 1.1M 像素
-        // 下约 4ms，是滚动落屏的主要开销；向量化后降到 ~0.5ms。i+6<=n 保证 16 字节
-        // 读取不越界（每组读 16 字节但只用前 12）。
         const __m128i sh = _mm_setr_epi8(0,1,2,-128, 3,4,5,-128, 6,7,8,-128, 9,10,11,-128);
         const __m128i alpha = _mm_set1_epi32(static_cast<int>(0xFF000000u));
         for (; i + 6 <= n; i += 4) {
@@ -609,52 +431,23 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
             dst[i * 4 + 2] = data[i * 3 + 2];
             dst[i * 4 + 3] = 255;
         }
-        const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
-        img = SkImages::RasterFromPixmap(
-            SkPixmap(info, dst, info.minRowBytes()),
-            [](const void*, void*) {}, nullptr);
-    }
-    if (!img) return;
-    const auto dbT1 = std::chrono::steady_clock::now();
-    // wx 语义：带 scale 的窗口 DC 上，位图逻辑尺寸 = 像素尺寸 / dcScale
-    //（present_display_frame 的 w_phys×h_phys 位图正好铺满逻辑 w×h 客户区）；
-    // 内存 DC（scale=1）按像素 1:1。
-    const float s = d_->scale > 0 ? static_cast<float>(d_->scale) : 1.0f;
-    if (s > 1.001f || s < 0.999f) {
-        SkPaint p;
-        p.setBlendMode(SkBlendMode::kSrc);
-        // 位图像素尺寸=w×h，逻辑目标=(w/s,h/s)，设备目标恰为 w×h（1:1）。复位矩阵
-        // 按设备坐标整数直拷，避免 Skia 在 1.25 缩放矩阵下走逐像素采样（整帧 ~4-10ms
-        // → ~1ms）。clip 已存于设备空间，resetMatrix 不影响裁剪。
-        c->save();
-        c->resetMatrix();
-        c->drawImageRect(img, SkRect::MakeWH(static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
-                         SkRect::MakeXYWH(static_cast<SkScalar>(x) * s, static_cast<SkScalar>(y) * s,
-                                          static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
-                         SkSamplingOptions(SkFilterMode::kNearest), &p,
-                         SkCanvas::kStrict_SrcRectConstraint);
-        c->restore();
-    } else {
-        SkPaint p;
-        p.setBlendMode(SkBlendMode::kSrc);
-        c->drawImage(img, static_cast<SkScalar>(x), static_cast<SkScalar>(y),
-                     SkSamplingOptions(), &p);
+        c->blitDevice(dst, w, h, physX, physY, true);
     }
     if (dbTrace) {
         const auto dbT2 = std::chrono::steady_clock::now();
         auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-        std::fprintf(stderr, "[db] %dx%d prep=%.1f blit=%.1f scale=%.2f depth=%d\n",
-                     w, h, ms(dbT0, dbT1), ms(dbT1, dbT2), s, bmp.GetDepth());
+        std::fprintf(stderr, "[db] %dx%d blit=%.1f scale=%.2f depth=%d\n",
+                     w, h, ms(dbT0, dbT2), s, bmp.GetDepth());
         std::fflush(stderr);
     }
 }
 
 void wxDC::SetClippingRegion(int x, int y, int w, int h)
 {
-    SkCanvas* c = dc_ensure_canvas(*this);
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
     c->save();
-    c->clipRect(SkRect::MakeXYWH(x, y, w, h), SkClipOp::kIntersect, false);
+    c->clipRect(x, y, w, h);
     ++d_->clipDepth;
 }
 
@@ -691,39 +484,31 @@ int wxDC::GetCharWidth() const
 bool wxDC::Blit(int xdest, int ydest, int w, int h, wxDC* source, int xsrc, int ysrc)
 {
     if (!source || !source->d_) return false;
-    SkCanvas* dc = dc_ensure_canvas(*this);
-    SkCanvas* sc = dc_ensure_canvas(*source);
+    SrSoftCanvas* dc = dc_ensure_canvas(*this);
+    SrSoftCanvas* sc = dc_ensure_canvas(*source);
     if (!dc || !sc || w <= 0 || h <= 0) return false;
-
     const double sscale = source->d_->scale > 0 ? source->d_->scale : 1.0;
-    int srcWDev = static_cast<int>(std::lround(w * sscale));
-    int srcHDev = static_cast<int>(std::lround(h * sscale));
-    int srcXDev = static_cast<int>(std::lround(xsrc * sscale));
-    int srcYDev = static_cast<int>(std::lround(ysrc * sscale));
+    const int srcWDev = static_cast<int>(std::lround(w * sscale));
+    const int srcHDev = static_cast<int>(std::lround(h * sscale));
+    const int srcXDev = static_cast<int>(std::lround(xsrc * sscale));
+    const int srcYDev = static_cast<int>(std::lround(ysrc * sscale));
     if (srcWDev <= 0 || srcHDev <= 0) return false;
-
-    const SkImageInfo info = SkImageInfo::Make(srcWDev, srcHDev, kRGBA_8888_SkColorType,
-                                               kPremul_SkAlphaType);
-    std::vector<unsigned char> buf(static_cast<size_t>(info.minRowBytes()) * srcHDev);
-    bool ok = false;
-    if (source->d_->surface) {
-        ok = source->d_->surface->readPixels(info, buf.data(), info.minRowBytes(), srcXDev, srcYDev);
+    // 从源画布物理缓冲拷出子区，再按目标 scale 设备直拷。
+    std::vector<unsigned char> buf(static_cast<size_t>(srcWDev) * srcHDev * 4, 0);
+    const int sw = sc->width(), sh = sc->height();
+    for (int j = 0; j < srcHDev; ++j) {
+        const int sy = srcYDev + j;
+        if (sy < 0 || sy >= sh) continue;
+        const int x0 = std::max(0, srcXDev), x1 = std::min(sw, srcXDev + srcWDev);
+        if (x0 >= x1) continue;
+        std::memcpy(buf.data() + static_cast<size_t>(j) * srcWDev * 4 + (x0 - srcXDev) * 4,
+                    sc->pixels() + (static_cast<size_t>(sy) * sw + x0) * 4,
+                    static_cast<size_t>(x1 - x0) * 4);
     }
-    if (!ok) {
-        ok = sc->readPixels(info, buf.data(), info.minRowBytes(), srcXDev, srcYDev);
-    }
-    if (!ok) {
-        buf.assign(static_cast<size_t>(info.minRowBytes()) * srcHDev, 0);
-    }
-    sk_sp<SkImage> img = sr_image_from_pixels(buf.data(), srcWDev, srcHDev);
-    if (!img) return false;
-    SkPaint p;
-    p.setBlendMode(SkBlendMode::kSrc);
-    dc->drawImageRect(img.get(), SkRect::MakeWH(static_cast<SkScalar>(srcWDev), static_cast<SkScalar>(srcHDev)),
-                      SkRect::MakeXYWH(static_cast<SkScalar>(xdest), static_cast<SkScalar>(ydest),
-                                       static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
-                      SkSamplingOptions(SkFilterMode::kNearest), &p,
-                      SkCanvas::kStrict_SrcRectConstraint);
+    const double dscale = d_->scale > 0 ? d_->scale : 1.0;
+    dc->blitDevice(buf.data(), srcWDev, srcHDev,
+                   static_cast<int>(std::lround(xdest * dscale)),
+                   static_cast<int>(std::lround(ydest * dscale)), false);
     return true;
 }
 
@@ -753,16 +538,13 @@ void sr_render_deferred_window(wxDC::Data* d)
     double scale = d->scale > 0 ? d->scale : 1.0;
     int pw = std::max(1, static_cast<int>(std::ceil(w * scale)));
     int ph = std::max(1, static_cast<int>(std::ceil(h * scale)));
-    const SkImageInfo info = SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    sk_sp<SkSurface> surf = SkSurfaces::Raster(info);
-    if (!surf) return;
-    SkCanvas* canvas = surf->getCanvas();
-    canvas->clear(SK_ColorTRANSPARENT);
+    auto surf = std::make_unique<SrSoftCanvas>(pw, ph);
+    SrSoftCanvas* canvas = surf.get();
     canvas->save();
-    canvas->scale(static_cast<SkScalar>(scale), static_cast<SkScalar>(scale));
+    canvas->scale(scale);
     sr_render_window_tree_to_canvas(win, canvas, scale, w, h);
     canvas->restore();
-    d->surface = surf;
+    d->surface = std::move(surf);
     d->canvas = canvas;
     d->deferredWin = nullptr;
     d->scale = scale;
@@ -808,14 +590,12 @@ wxMemoryDC::wxMemoryDC(wxWindow* window) : wxDC()
     if (scale <= 0) scale = 1.0;
     int pw = std::max(1, static_cast<int>(std::ceil(w * scale)));
     int ph = std::max(1, static_cast<int>(std::ceil(h * scale)));
-    const SkImageInfo info = SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    d_->surface = SkSurfaces::Raster(info);
+    d_->surface = std::make_unique<SrSoftCanvas>(pw, ph);
     d_->scale = scale;
     if (d_->surface) {
-        d_->canvas = d_->surface->getCanvas();
-        d_->canvas->clear(SK_ColorTRANSPARENT);
+        d_->canvas = d_->surface.get();
         d_->canvas->save();
-        d_->canvas->scale(static_cast<SkScalar>(scale), static_cast<SkScalar>(scale));
+        d_->canvas->scale(scale);
     }
 }
 
@@ -837,26 +617,22 @@ void sr_mem_sync(wxDC::Data* d, wxBitmap* bound)
     if (w <= 0 || h <= 0) return;
     unsigned char* dst = bound->sr_data();
     if (!dst) return;
-    const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    std::vector<unsigned char> buf(static_cast<size_t>(info.minRowBytes()) * h);
-    if (!d->surface->readPixels(info, buf.data(), info.minRowBytes(), 0, 0)) return;
+    // 软件画布为 straight alpha，直接拷贝（免 premul→straight 反算）。
+    SrSoftCanvas* s = d->surface.get();
+    const int sw = s->width(), sh = s->height();
+    const int cw = std::min(w, sw), ch = std::min(h, sh);
     if (bound->GetDepth() == 32) {
-        const size_t n = static_cast<size_t>(w) * h;
-        for (size_t i = 0; i < n; ++i) {
-            const unsigned int a = buf[i * 4 + 3];
-            for (int k = 0; k < 3; ++k) {
-                const unsigned int c = buf[i * 4 + k];
-                dst[i * 4 + k] = (a == 0) ? 0
-                    : static_cast<unsigned char>(std::min<unsigned int>(255, (c * 255 + a / 2) / a));
-            }
-            dst[i * 4 + 3] = static_cast<unsigned char>(a);
-        }
+        for (int y = 0; y < ch; ++y)
+            std::memcpy(dst + static_cast<size_t>(y) * w * 4,
+                        s->pixels() + static_cast<size_t>(y) * sw * 4,
+                        static_cast<size_t>(cw) * 4);
     } else {
-        const size_t n = static_cast<size_t>(w) * h;
-        for (size_t i = 0; i < n; ++i) {
-            dst[i * 3 + 0] = buf[i * 4 + 0];
-            dst[i * 3 + 1] = buf[i * 4 + 1];
-            dst[i * 3 + 2] = buf[i * 4 + 2];
+        for (int y = 0; y < ch; ++y) {
+            for (int x = 0; x < cw; ++x) {
+                const std::uint8_t* p = s->pixels() + (static_cast<size_t>(y) * sw + x) * 4;
+                const size_t o = (static_cast<size_t>(y) * w + x) * 3;
+                dst[o + 0] = p[0]; dst[o + 1] = p[1]; dst[o + 2] = p[2];
+            }
         }
     }
 }
@@ -877,21 +653,13 @@ void sr_mem_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp)
     if (!bmp.IsOk()) return;
     const int w = bmp.GetWidth(), h = bmp.GetHeight();
     if (w <= 0 || h <= 0) return;
-    const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    sk_sp<SkSurface> surf = SkSurfaces::Raster(info);
-    if (!surf) return;
-    std::vector<unsigned char> rgba(static_cast<size_t>(w) * h * 4, 0);
+    auto surf = std::make_unique<SrSoftCanvas>(w, h);
     const unsigned char* src = bmp.sr_data();
     if (src) {
+        std::uint8_t* rgba = surf->pixels();
         const size_t n = static_cast<size_t>(w) * h;
         if (bmp.GetDepth() == 32) {
-            for (size_t i = 0; i < n; ++i) {
-                const unsigned int a = src[i * 4 + 3];
-                rgba[i * 4 + 0] = static_cast<unsigned char>((src[i * 4 + 0] * a + 127) / 255);
-                rgba[i * 4 + 1] = static_cast<unsigned char>((src[i * 4 + 1] * a + 127) / 255);
-                rgba[i * 4 + 2] = static_cast<unsigned char>((src[i * 4 + 2] * a + 127) / 255);
-                rgba[i * 4 + 3] = static_cast<unsigned char>(a);
-            }
+            std::memcpy(rgba, src, n * 4);
         } else {
             for (size_t i = 0; i < n; ++i) {
                 rgba[i * 4 + 0] = src[i * 3 + 0];
@@ -901,9 +669,8 @@ void sr_mem_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp)
             }
         }
     }
-    surf->writePixels(SkPixmap(info, rgba.data(), info.minRowBytes()), 0, 0);
-    d->surface = surf;
-    d->canvas = surf->getCanvas();
+    d->canvas = surf.get();
+    d->surface = std::move(surf);
 }
 
 } // namespace
@@ -940,26 +707,15 @@ wxAutoBufferedPaintDC::~wxAutoBufferedPaintDC()
     }
     SrPaintCtx* ctx = sr_current_paint_ctx();
     if (ctx && ctx->canvas && sr_auto_window_) {
-        sk_sp<SkImage> img = d_->surface->makeImageSnapshot();
-        const auto t1 = std::chrono::steady_clock::now();
-        if (img) {
-            wxSize sz = sr_auto_window_->GetClientSize();
-            // 窗口自绘内容恒不透明且整幅覆盖客户区：用 kSrc 直拷替代默认 src-over。
-            // 软件光栅下 src-over 逐像素混合约 150ns/px，整窗(1100x875)一次 ~150ms，
-            // 是设置/统计页悬浮高亮延迟的主因；kSrc 跳过读回混合，降到 ~1ms。
-            SkPaint blitPaint;
-            blitPaint.setBlendMode(SkBlendMode::kSrc);
-            ctx->canvas->drawImageRect(img, SkRect::MakeWH(static_cast<SkScalar>(sz.x),
-                                                           static_cast<SkScalar>(sz.y)),
-                                       SkSamplingOptions(SkFilterMode::kNearest), &blitPaint);
-        }
+        // 窗口自绘内容恒不透明且整幅覆盖客户区：设备坐标 1:1 直拷（opaque memcpy）。
+        SrSoftCanvas* surf = d_->surface.get();
+        ctx->canvas->blitDevice(surf->pixels(), surf->width(), surf->height(),
+            static_cast<int>(std::lround(ctx->canvas->mapX(0))),
+            static_cast<int>(std::lround(ctx->canvas->mapY(0))), true);
         if (tr) {
-            const auto t2 = std::chrono::steady_clock::now();
-            auto ms = [](auto a, auto b) {
-                return std::chrono::duration<double, std::milli>(b - a).count();
-            };
-            std::fprintf(stderr, "[abdc] snap=%.1f blit=%.1f %dx%d\n", ms(t0, t1), ms(t1, t2),
-                         d_->surface->width(), d_->surface->height());
+            const auto t1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            std::fprintf(stderr, "[abdc] blit=%.1f %dx%d\n", ms, surf->width(), surf->height());
             std::fflush(stderr);
         }
     }
@@ -984,7 +740,7 @@ wxPrinterDC::~wxPrinterDC() {}
 // wxGraphicsContext
 // ---------------------------------------------------------------------------
 struct wxGraphicsContext::Impl {
-    SkCanvas* canvas = nullptr;
+    SrSoftCanvas* canvas = nullptr;
     double scale = 1.0;
     wxPen pen;
     wxBrush brush;
@@ -999,7 +755,7 @@ wxGraphicsContext::~wxGraphicsContext()
 
 static wxGraphicsContext* sr_create_gc(wxDC& dc)
 {
-    SkCanvas* c = dc_ensure_canvas(dc);
+    SrSoftCanvas* c = dc_ensure_canvas(dc);
     if (!c) return nullptr;
     wxGraphicsContext* gc = new wxGraphicsContext();
     gc->impl_->canvas = c;
@@ -1026,64 +782,37 @@ void wxGraphicsContext::Flush() {}
 void wxGraphicsContext::SetPen(const wxPen& pen) { if (impl_) impl_->pen = pen; }
 void wxGraphicsContext::SetBrush(const wxBrush& brush) { if (impl_) impl_->brush = brush; }
 
-static void sr_gc_fill_stroke(wxGraphicsContext::Impl* impl, const SkPath& path)
-{
-    if (!impl || !impl->canvas) return;
-    if (!impl->brush.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kFill_Style);
-        p.setColor(sr_skcolor(impl->brush.GetColour()));
-        impl->canvas->drawPath(path, p);
-    }
-    if (!impl->pen.IsTransparent()) {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setColor(sr_skcolor(impl->pen.GetColour()));
-        p.setStrokeWidth(static_cast<SkScalar>(std::max(1, impl->pen.GetWidth())));
-        p.setStrokeJoin(SkPaint::kRound_Join);
-        p.setStrokeCap(SkPaint::kRound_Cap);
-        impl->canvas->drawPath(path, p);
-    }
-}
-
 void wxGraphicsContext::DrawRectangle(double x, double y, double w, double h)
 {
-    SkPath path;
-    path.addRect(SkRect::MakeXYWH(static_cast<SkScalar>(x), static_cast<SkScalar>(y),
-                                  static_cast<SkScalar>(w), static_cast<SkScalar>(h)));
-    sr_gc_fill_stroke(impl_, path);
+    if (!impl_ || !impl_->canvas) return;
+    if (!impl_->brush.IsTransparent())
+        impl_->canvas->fillRect(x, y, w, h, sr_rgba(impl_->brush.GetColour()));
+    if (!impl_->pen.IsTransparent())
+        impl_->canvas->strokeRect(x, y, w, h, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::DrawRoundedRectangle(double x, double y, double w, double h, double radius)
 {
-    SkPath path;
-    path.addRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(static_cast<SkScalar>(x), static_cast<SkScalar>(y),
-                                                       static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
-                                      static_cast<SkScalar>(radius), static_cast<SkScalar>(radius)));
-    sr_gc_fill_stroke(impl_, path);
+    if (!impl_ || !impl_->canvas) return;
+    if (!impl_->brush.IsTransparent())
+        impl_->canvas->fillRRect(x, y, w, h, radius, sr_rgba(impl_->brush.GetColour()));
+    if (!impl_->pen.IsTransparent())
+        impl_->canvas->strokeRRect(x, y, w, h, radius, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::DrawEllipse(double x, double y, double w, double h)
 {
-    SkPath path;
-    path.addOval(SkRect::MakeXYWH(static_cast<SkScalar>(x), static_cast<SkScalar>(y),
-                                  static_cast<SkScalar>(w), static_cast<SkScalar>(h)));
-    sr_gc_fill_stroke(impl_, path);
+    if (!impl_ || !impl_->canvas) return;
+    if (!impl_->brush.IsTransparent())
+        impl_->canvas->fillOval(x, y, w, h, sr_rgba(impl_->brush.GetColour()));
+    if (!impl_->pen.IsTransparent())
+        impl_->canvas->strokeOval(x, y, w, h, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::DrawLine(double x1, double y1, double x2, double y2)
 {
     if (!impl_ || !impl_->canvas || impl_->pen.IsTransparent()) return;
-    SkPaint p;
-    p.setAntiAlias(true);
-    p.setStyle(SkPaint::kStroke_Style);
-    p.setColor(sr_skcolor(impl_->pen.GetColour()));
-    p.setStrokeWidth(static_cast<SkScalar>(std::max(1, impl_->pen.GetWidth())));
-    p.setStrokeCap(SkPaint::kRound_Cap);
-    impl_->canvas->drawLine(static_cast<SkScalar>(x1), static_cast<SkScalar>(y1),
-                            static_cast<SkScalar>(x2), static_cast<SkScalar>(y2), p);
+    impl_->canvas->line(x1, y1, x2, y2, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
 }
 
 wxGraphicsPath wxGraphicsContext::CreatePath()
@@ -1094,24 +823,23 @@ wxGraphicsPath wxGraphicsContext::CreatePath()
 void wxGraphicsContext::StrokePath(const wxGraphicsPath& path)
 {
     if (!impl_ || !impl_->canvas || !path.d_ || impl_->pen.IsTransparent()) return;
-    SkPaint p;
-    p.setAntiAlias(true);
-    p.setStyle(SkPaint::kStroke_Style);
-    p.setColor(sr_skcolor(impl_->pen.GetColour()));
-    p.setStrokeWidth(static_cast<SkScalar>(std::max(1, impl_->pen.GetWidth())));
-    p.setStrokeJoin(SkPaint::kRound_Join);
-    p.setStrokeCap(SkPaint::kRound_Cap);
-    impl_->canvas->drawPath(path.d_->path, p);
+    const auto& pts = path.d_->pts;
+    if (pts.size() < 2) return;
+    std::vector<double> xs(pts.size()), ys(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) { xs[i] = pts[i].first; ys[i] = pts[i].second; }
+    impl_->canvas->strokePolygon(xs.data(), ys.data(), static_cast<int>(pts.size()),
+                                 std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::FillPath(const wxGraphicsPath& path)
 {
     if (!impl_ || !impl_->canvas || !path.d_ || impl_->brush.IsTransparent()) return;
-    SkPaint p;
-    p.setAntiAlias(true);
-    p.setStyle(SkPaint::kFill_Style);
-    p.setColor(sr_skcolor(impl_->brush.GetColour()));
-    impl_->canvas->drawPath(path.d_->path, p);
+    const auto& pts = path.d_->pts;
+    if (pts.size() < 3) return;
+    std::vector<double> xs(pts.size()), ys(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) { xs[i] = pts[i].first; ys[i] = pts[i].second; }
+    impl_->canvas->fillPolygon(xs.data(), ys.data(), static_cast<int>(pts.size()),
+                               sr_rgba(impl_->brush.GetColour()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1281,16 +1009,28 @@ wxNativePixelData::wxNativePixelData(wxBitmap& bmp)
 wxArrayString wxFontEnumerator::GetFacenames()
 {
     wxArrayString out;
-    sk_sp<SkFontMgr> mgr = sr_font_mgr();
-    if (!mgr) return out;
-    const int n = mgr->countFamilies();
-    out.reserve(static_cast<size_t>(std::max(0, n)));
-    for (int i = 0; i < n; ++i) {
-        SkString name;
-        mgr->getFamilyName(i, &name);
-        if (name.size() == 0) continue;
-        out.push_back(wxString::FromUTF8(name.c_str()));
+    FcConfig* cfg = FcInitLoadConfigAndFonts();
+    if (!cfg) return out;
+    FcPattern* pat = FcPatternCreate();
+    FcObjectSet* os = FcObjectSetBuild(FC_FAMILY, nullptr);
+    FcFontSet* fs = FcFontList(cfg, pat, os);
+    if (fs) {
+        std::vector<std::string> seen;
+        for (int i = 0; i < fs->nfont; ++i) {
+            FcChar8* fam = nullptr;
+            if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) == FcResultMatch && fam) {
+                std::string s(reinterpret_cast<const char*>(fam));
+                if (std::find(seen.begin(), seen.end(), s) == seen.end()) {
+                    seen.push_back(s);
+                    out.push_back(wxString::FromUTF8(s.c_str()));
+                }
+            }
+        }
+        FcFontSetDestroy(fs);
     }
+    FcObjectSetDestroy(os);
+    FcPatternDestroy(pat);
+    FcConfigDestroy(cfg);
     return out;
 }
 

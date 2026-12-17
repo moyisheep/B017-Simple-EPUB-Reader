@@ -8,7 +8,7 @@ set(RENDER_SOURCES
     src/Render/ReadingLayout.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
     # SDL 渲染后端（替代 Skia，增量构建中；达标后切换并移除 Skia）
     src/Render/SdlFont.cpp
     src/Render/SdlMetrics.cpp

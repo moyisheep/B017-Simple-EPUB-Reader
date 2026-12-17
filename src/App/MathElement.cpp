@@ -1,7 +1,7 @@
 // MathElement.cpp — 见 MathElement.h。
 #include "MathElement.h"
 
-#include "../Render/SkiaMetrics.h"
+#include "../Engine/MathFontBridge.h"
 
 #include <litehtml/document.h>
 #include <litehtml/document_container.h>
@@ -165,7 +165,7 @@ el_math::FontRec el_math::font_rec(int size, bool bold, bool italic) {
     litehtml::font_description d;
     // 数学字面优先 STIX General（OFL，随应用部署）：数学符号/希腊字母全覆盖，
     // 度量与栅格路径同源；缺失时回退容器默认族。
-    if (render::skia_detail::math_font_available()) {
+    if (render::sdl_detail::math_font_available()) {
         d.family = "STIXGeneral";
     } else {
         const char* fam = cont->get_default_font_name();

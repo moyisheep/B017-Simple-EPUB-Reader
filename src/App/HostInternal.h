@@ -17,7 +17,7 @@
 #include "../Engine/JsBrowser.h"   // JS 引擎（真实 DOM 执行/点击派发/重建）
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"
-#include "../Engine/MathRasterSkia.h"
+#include "../Engine/MathRaster.h"
 #include "../Engine/FontDecode.h"   // woff/woff2 容器字体 → sfnt 解码
 #include "MathElement.h"            // 原生 MathML 元素（math_render=native）
 #include "../Book/MediaFallback.h"

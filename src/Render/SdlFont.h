@@ -99,5 +99,12 @@ struct CachedGlyph {
 };
 const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px);
 
+// 数学字面（STIX General，随 exe_dir/fonts 部署）；FreeType 加载，四样式缓存。
+FT_Face math_face(bool bold, bool italic);
+bool math_font_available();
+
+// 按码点的系统回退字面（fontconfig charset 匹配，进程级缓存）；兼容层 UI 文本用。
+FT_Face fallback_face_cp(std::uint32_t cp);
+
 } // namespace sdl_detail
 } // namespace render

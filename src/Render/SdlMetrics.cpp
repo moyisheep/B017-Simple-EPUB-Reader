@@ -90,8 +90,13 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
         auto it = m_impl->family_cache.find(key);
         if (it != m_impl->family_cache.end()) return it->second;
         FT_Face found = nullptr;
+        // 数学字面直通：STIXGeneral 族名直接取进程级数学字面（与光栅路径同源）。
+        if (icase_eq(fam.c_str(), "STIXGeneral") || icase_eq(fam.c_str(), "STIX General")) {
+            found = sdl_detail::math_face(bold, italic);
+        }
         // 1) 书内私有字体（族名匹配）
         for (auto& pf : lib.private_fonts) {
+            if (found) break;
             if (icase_eq(pf.family.c_str(), fam.c_str())) { found = pf.face; break; }
         }
         // 2) 内存别名

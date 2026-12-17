@@ -27,7 +27,7 @@ void sr_paint_dirty_toplevels();
 bool sr_has_toplevel_frames();
 void sr_schedule_deferred_delete(wxWindow* w);
 wxWindow* sr_focus_window();
-void sr_render_window_tree_to_canvas(wxWindow* win, struct SkCanvas* canvas,
+void sr_render_window_tree_to_canvas(wxWindow* win, class SrSoftCanvas* canvas,
                                      double scale, int w, int h);
 SDL_Window* sr_sdl_window_of(wxWindow* w);
 bool sr_dialog_pump_until(bool& done);

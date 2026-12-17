@@ -1297,6 +1297,17 @@ static void present_display_frame(wxDC& dc, TabState* a) {
     const int w = a->displayFrame.GetWidth();
     const int h = a->displayFrame.GetHeight();
     if (w <= 0 || h <= 0) return;
+    // 直写落屏快速通道：脏区恰为画布且非整窗重绘时，把最终 RGB 帧直写 SDL 表面，
+    // 跳过 cache.bmp 拷贝 + DrawBitmap RGB→RGBA 展开 + 软件画布→SDL 全窗转换。
+    if (SrPaintCtx* pctx = sr_current_paint_ctx()) {
+        wxWindow* cw = pctx->window;
+        const bool elig = cw && sr_direct_present_eligible(cw);
+        if (elig &&
+            sr_direct_present_rgb(cw, a->displayFrame.GetData(), w, h)) {
+            sr_direct_present_commit(cw);
+            return;
+        }
+    }
     const bool sameSlot = cache.bmp.IsOk() && cache.w == w && cache.h == h &&
                           cache.owner == a;
     if (!sameSlot) {

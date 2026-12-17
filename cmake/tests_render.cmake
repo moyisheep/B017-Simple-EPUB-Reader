@@ -19,7 +19,7 @@ add_executable(test_headless_render
     src/Render/SvgCache.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_headless_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -47,7 +47,7 @@ add_executable(test_skia_render
     src/Render/SvgCache.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_skia_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -112,7 +112,7 @@ endif()
 add_executable(test_math_raster
     tests/unit/test_math_raster.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
     src/Engine/stb_write_impl.cpp
     src/Render/SkiaMetrics.cpp
 )
@@ -182,7 +182,7 @@ add_executable(test_render_fixes
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_render_fixes PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -206,7 +206,7 @@ add_executable(test_vertical_punct
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_vertical_punct PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render

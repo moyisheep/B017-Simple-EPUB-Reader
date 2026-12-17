@@ -10,8 +10,9 @@ if(SIMPLEADER_BUILD_WX)
     set(SR_SDLCOMPAT_SOURCES
         src/Platform/SdlCompat/SdlCompatCore.cpp
         src/Platform/SdlCompat/SdlCompatWindow.cpp
-        src/Platform/SdlCompat/SdlCompatDraw.cpp
-        src/Platform/SdlCompat/SdlCompatMenu.cpp
+src/Platform/SdlCompat/SdlCompatDraw.cpp
+src/Platform/SdlCompat/SdlCompatSoft.cpp
+src/Platform/SdlCompat/SdlCompatMenu.cpp
     )
 
     # -----------------------------------------------------------------------
@@ -142,6 +143,9 @@ if(SIMPLEADER_BUILD_WX)
                 ${SR_WX_LIBS}
                 unofficial::skia::skia
                 lunasvg::lunasvg
+                Freetype::Freetype
+                harfbuzz::harfbuzz
+                Fontconfig::Fontconfig
                 shell32
                 dwmapi
         )

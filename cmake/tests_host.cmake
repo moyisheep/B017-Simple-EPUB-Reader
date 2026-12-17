@@ -135,7 +135,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/Render/SvgCache.cpp
         src/Render/HeadlessRenderer.cpp
         src/Engine/MathLayout.cpp
-        src/Engine/MathRasterSkia.cpp
+        src/Engine/MathRaster.cpp
         src/App/AppSettings.cpp
         src/App/UiStateStore.cpp
         src/Book/StatsCsv.cpp
@@ -191,7 +191,7 @@ add_executable(test_reading_features
     src/Render/SkiaMetrics.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
-    src/Engine/MathRasterSkia.cpp
+    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_reading_features PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render

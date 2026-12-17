@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 
 #include <fontconfig/fontconfig.h>
@@ -260,6 +262,89 @@ const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
     if (g_glyph_cache.size() > 8192) g_glyph_cache.clear();
     auto res = g_glyph_cache.emplace(key, std::move(cg));
     return &res.first->second;
+}
+
+// ---- 数学字面（STIX General）----
+namespace {
+struct MathFontSet {
+    FT_Face tf[2][2] = {{nullptr}};
+    std::vector<std::shared_ptr<std::vector<std::uint8_t>>> keep;
+    bool loaded = false, tried = false;
+};
+MathFontSet& math_font_set()
+{
+    static MathFontSet s;
+    if (s.tried) return s;
+    s.tried = true;
+    FontLibrary& lib = font_library();
+    const char* files[2][2] = {
+        { "STIXGeneral-Regular.otf", "STIXGeneral-Italic.otf" },
+        { "STIXGeneral-Bold.otf", "STIXGeneral-BoldItalic.otf" },
+    };
+    const std::string dir = plat::exe_dir() + "fonts/";
+    bool any = false;
+    for (int b = 0; b < 2; ++b) {
+        for (int i = 0; i < 2; ++i) {
+            std::ifstream f(dir + files[b][i], std::ios::binary);
+            if (!f) continue;
+            auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+                (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (bytes->empty()) continue;
+            FT_Face face = nullptr;
+            if (FT_New_Memory_Face(lib.ft, bytes->data(),
+                                   static_cast<FT_Long>(bytes->size()), 0, &face) != 0) continue;
+            s.tf[b][i] = face;
+            s.keep.push_back(bytes);
+            any = true;
+        }
+    }
+    s.loaded = any;
+    return s;
+}
+} // namespace
+
+bool math_font_available() { return math_font_set().loaded; }
+
+FT_Face math_face(bool bold, bool italic)
+{
+    MathFontSet& s = math_font_set();
+    const int b = bold ? 1 : 0, i = italic ? 1 : 0;
+    if (s.tf[b][i]) return s.tf[b][i];
+    if (s.tf[0][0]) return s.tf[0][0];
+    return nullptr;
+}
+
+FT_Face fallback_face_cp(std::uint32_t cp)
+{
+    {
+        std::lock_guard<std::mutex> lk(g_fc_mtx);
+        auto it = g_cp_face_cache.find(cp);
+        if (it != g_cp_face_cache.end()) return it->second;
+    }
+    FcConfig* cfg = fc_config();
+    if (!cfg) return nullptr;
+    FcCharSet* cs = FcCharSetCreate();
+    FcCharSetAddChar(cs, cp);
+    FcPattern* pat = FcPatternCreate();
+    FcPatternAddCharSet(pat, FC_CHARSET, cs);
+    FcConfigSubstitute(cfg, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+    FcResult res;
+    FcPattern* match = FcFontMatch(cfg, pat, &res);
+    FcPatternDestroy(pat);
+    FcCharSetDestroy(cs);
+    FT_Face found = nullptr;
+    if (match) {
+        FcChar8* fpath = nullptr; int idx = 0;
+        if (FcPatternGetString(match, FC_FILE, 0, &fpath) == FcResultMatch && fpath) {
+            FcPatternGetInteger(match, FC_INDEX, 0, &idx);
+            found = font_library().system_face(reinterpret_cast<const char*>(fpath), idx);
+        }
+        FcPatternDestroy(match);
+    }
+    std::lock_guard<std::mutex> lk(g_fc_mtx);
+    g_cp_face_cache.emplace(cp, found);
+    return found;
 }
 
 std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
