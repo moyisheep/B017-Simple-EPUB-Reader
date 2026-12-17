@@ -20,6 +20,15 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+#undef DrawText // windows.h 的 DrawText 宏会改写 dc.DrawText 成员调用
+#endif
+
 // ===========================================================================
 // 顶层窗口状态
 // ===========================================================================
@@ -41,6 +50,40 @@ static wxWindow* g_focus = nullptr;
 static wxWindow* g_capture = nullptr;
 static wxWindow* g_hover = nullptr;
 static wxWindow* g_active = nullptr;
+
+// 标题栏深浅色（对应 wxApp::SetAppearance；Light→浅色标题栏）
+static int g_titlebar_dark = -1; // -1=未设置（跟随系统）
+
+#if defined(_WIN32)
+static void sr_apply_titlebar_sdl(SDL_Window* sdl)
+{
+    if (g_titlebar_dark < 0 || !sdl) return;
+    SDL_PropertiesID props = SDL_GetWindowProperties(sdl);
+    HWND hwnd = static_cast<HWND>(
+        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return;
+    BOOL dark = g_titlebar_dark ? TRUE : FALSE;
+    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE（Win10 19041+）；19 = 旧 builds
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark))))
+        DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+}
+
+void sr_apply_titlebar_appearance()
+{
+    for (SrTop* t : g_tops) {
+        if (t->sdl) sr_apply_titlebar_sdl(t->sdl);
+    }
+}
+
+void sr_set_titlebar_dark(bool dark)
+{
+    g_titlebar_dark = dark ? 1 : 0;
+    sr_apply_titlebar_appearance();
+}
+#else
+void sr_apply_titlebar_appearance() {}
+void sr_set_titlebar_dark(bool) {}
+#endif
 
 struct wxWindow::SrWin {
     bool hidden = false; // wx 语义：子窗口默认可见（顶层窗口由 Show 控制）
@@ -260,7 +303,9 @@ static void sr_paint_toplevel(SrTop* t)
 
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
     if (!ws) return;
-    if (!SDL_ConvertPixels(pw, ph, SDL_PIXELFORMAT_RGBA8888, buf.data(), pw * 4,
+    // Skia kRGBA_8888 内存字节序为 R,G,B,A；SDL 的 RGBA8888 是打包格式（LE 下内存
+    // 为 A,B,G,R）会整体错位成红色。ABGR8888 在 LE 下的内存字节序恰为 R,G,B,A。
+    if (!SDL_ConvertPixels(pw, ph, SDL_PIXELFORMAT_ABGR8888, buf.data(), pw * 4,
                            ws->format, ws->pixels, ws->pitch))
         return;
     SDL_UpdateWindowSurface(t->sdl);
@@ -298,7 +343,7 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
     const bool popup = dynamic_cast<wxPopupWindow*>(w) != nullptr;
     Uint32 flags = SDL_WINDOW_HIDDEN;
     if (popup) {
-        flags |= SDL_WINDOW_POPUP_MENU;
+        // 弹层 flag 在下方 popup 分支统一处理
     } else if ((style & wxBORDER_NONE) != 0 || (style & wxFRAME_TOOL_WINDOW) != 0) {
         flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY;
         if ((style & wxFRAME_TOOL_WINDOW) != 0) flags |= SDL_WINDOW_NOT_FOCUSABLE;
@@ -319,10 +364,26 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
 
     const wxString ttl = w->GetTitle();
     const std::string title8 = sr_wide_to_utf8(ttl.wstr());
-    t->sdl = SDL_CreateWindow(title8.c_str(), cw, ch, flags);
-    if (!t->sdl) return;
+    if (popup) {
+        // wxPopupWindow：无边框置顶工具窗。不用 SDL_WINDOW_POPUP_MENU（Win 上
+        // 焦点/坐标/呈现语义不稳定）；NOT_FOCUSABLE 保持主窗口键盘焦点不变，
+        // 键盘经逻辑焦点链（sr_key_target）路由，与弹层语义一致。
+        flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY |
+                 SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_NOT_FOCUSABLE;
+        t->sdl = SDL_CreateWindow(title8.c_str(), cw, ch, flags);
+    } else {
+        t->sdl = SDL_CreateWindow(title8.c_str(), cw, ch, flags);
+    }
+    if (!t->sdl) {
+        std::fprintf(stderr, "[sr] SDL popup/window create failed: %s\n", SDL_GetError());
+        std::fflush(stderr);
+        return;
+    }
     SDL_SetWindowPosition(t->sdl, x, y);
     SDL_StartTextInput(t->sdl);
+#if defined(_WIN32)
+    sr_apply_titlebar_sdl(t->sdl);
+#endif
     t->dirty = true;
 }
 
@@ -715,7 +776,9 @@ void wxWindow::Move(int x, int y)
     if (t) {
         impl_->rect.x = x;
         impl_->rect.y = y;
-        if (t->sdl) SDL_SetWindowPosition(t->sdl, x, y);
+        if (t->sdl) {
+            SDL_SetWindowPosition(t->sdl, x, y);
+        }
         sr_core_wake();
     } else {
         impl_->rect.x = x;
@@ -1978,8 +2041,7 @@ static void sr_handle_button(SrTop* t, const SDL_Event& e)
         case 3: type = down ? wxEVT_RIGHT_DOWN : wxEVT_RIGHT_UP; break;
         default: return;
     }
-    const bool handled = true;
-    (void)handled;
+    sr_dispatch_mouse(t, type, x, y, flags, 0, 0);
     // 右键抬起补发 CONTEXT_MENU
     if (!down && e.button.button == 3) {
         wxWindow* target = sr_hit_test(t->win, x, y);

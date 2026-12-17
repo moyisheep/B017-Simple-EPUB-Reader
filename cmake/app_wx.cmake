@@ -143,6 +143,7 @@ if(SIMPLEADER_BUILD_WX)
                 unofficial::skia::skia
                 lunasvg::lunasvg
                 shell32
+                dwmapi
         )
 
         # DPI 感知（构建层，源码零平台特定调用）：以含 PerMonitorV2 的应用清单

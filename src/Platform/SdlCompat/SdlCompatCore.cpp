@@ -412,8 +412,10 @@ bool wxApp::OnExceptionInMainLoop()
 
 wxApp::AppearanceResult wxApp::SetAppearance(Appearance appearance)
 {
-    (void)appearance;
-    return AppearanceResult::CannotChange;
+    // SDL3 无主题外观 API：DWM 标题栏深浅色由兼容层应用（对应 wx MSW 行为）
+    extern void sr_set_titlebar_dark(bool dark);
+    sr_set_titlebar_dark(appearance == Appearance::Dark);
+    return AppearanceResult::Ok;
 }
 
 void wxApp::ExitMainLoop()
