@@ -55,6 +55,9 @@ static wxWindow* g_focus = nullptr;
 static wxWindow* g_capture = nullptr;
 static wxWindow* g_hover = nullptr;
 static wxWindow* g_active = nullptr;
+// 弹层菜单在 LEFT_DOWN 上激活并销毁自身后，随后的 LEFT_UP 会落到指针下的
+// 底层窗口（阅读区/目录），在 wx 中这次抬起属于菜单，不应触发底层点击。
+static bool g_swallow_left_up = false;
 
 // 标题栏深浅色（对应 wxApp::SetAppearance；Light→浅色标题栏）
 static int g_titlebar_dark = -1; // -1=未设置（跟随系统）
@@ -149,6 +152,10 @@ static SrTop* sr_ensure_top(wxWindow* w)
     SrTop* t = new SrTop();
     t->win = w;
     w->impl_->top = t;
+    // 顶层窗口是事件传播的根：parent 仅表示所有者/归属（如弹层的锚点），
+    // 弹层/对话框内未处理的事件不能冒泡到拥有者窗口（否则弹层鼠标移动会
+    // 命中菜单栏，触发菜单来回切换/循环弹出）。
+    w->sr_parent_ = nullptr;
     g_tops.push_back(t);
     return t;
 }
@@ -2160,6 +2167,11 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
 {
     (void)wheelRot;
     if (!t || !t->win) return;
+    if (type == wxEVT_LEFT_UP && g_swallow_left_up) {
+        g_swallow_left_up = false;
+        return;
+    }
+    if (type == wxEVT_LEFT_DOWN) g_swallow_left_up = false;
     wxWindow* target = sr_hit_test(t->win, x, y);
     if (!target) return;
     // wx 事件坐标是“接收窗口客户区”坐标（不是顶层窗口坐标）。
@@ -2181,7 +2193,11 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
 
     std::weak_ptr<int> alive = target->sr_alive_;
     target->ProcessEvent(ev);
-    if (alive.expired()) return;
+    if (alive.expired()) {
+        if (type == wxEVT_LEFT_DOWN || type == wxEVT_LEFT_DCLICK)
+            g_swallow_left_up = true;
+        return;
+    }
 
     // 左键按下设置焦点 + 惯例处理（TextCtrl 光标定位）
     if (type == wxEVT_LEFT_DOWN) {
