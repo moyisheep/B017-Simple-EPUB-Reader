@@ -108,17 +108,21 @@ void TocListView::ClearSelection()
 void TocListView::EnsureVisible(int node)
 {
     if (node < 0) return;
+    const int topBefore = m_top;
+    bool revealed = false;
     if (toc_model::row_of_node(m_rows, node) < 0) {
         // 目标被折叠隐藏：展开祖先链（自身保持折叠，与旧懒加载口径一致）。
         toc_model::reveal(m_model, node, false);
         toc_model::visible_rows(m_model, m_rows);
+        revealed = true;
     }
     const int row = toc_model::row_of_node(m_rows, node);
     if (row < 0) return;
     if (row < m_top) m_top = row;
     else if (row >= m_top + VisRows()) m_top = row - VisRows() + 1;
     m_top = std::clamp(m_top, 0, MaxTop());
-    Refresh(false);
+    // 仅展开/可视位置真的变化才重绘，避免 sync_nav 每滚动帧整栏重画。
+    if (revealed || m_top != topBefore) Refresh(false);
 }
 
 void TocListView::ExpandAll()

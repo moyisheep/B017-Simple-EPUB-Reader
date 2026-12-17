@@ -126,11 +126,36 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
     const float px = sr_font_px(f);
     if (px <= 0.0f || text.empty()) return 0.0f;
     FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    // 测量缓存：状态栏/目录 ellipsize 逐字缩减 + 每帧重复测量，软件测量下 O(n²)
+    // 放大；按 (字面,字号,文本) 缓存后跨帧命中，退化为 O(n) 查表。
+    static std::unordered_map<std::string, float> cache;
+    const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(primary)) + "|" +
+                            std::to_string(px) + "|" + sr_wide_to_utf8(text);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
     float total = 0.0f;
     sr_for_each_run(text, primary, f.weight_, f.italic_,
                     [&](FT_Face tf, const char* data, size_t len) {
-        total += render::sdl_detail::shape_width(tf, data, len, px);
+        // 字形 advance 求和（走字形缓存），避免每次测量都建 HarfBuzz font/buffer。
+        if (!tf) return;
+        render::sdl_detail::set_face_size(tf, px);
+        size_t i = 0;
+        while (i < len) {
+            unsigned char c = static_cast<unsigned char>(data[i]);
+            uint32_t cp = c; size_t adv = 1;
+            if (c < 0x80) { cp = c; adv = 1; }
+            else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
+            else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
+            else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
+            FT_UInt gi = FT_Get_Char_Index(tf, cp);
+            FT_Fixed a = 0;
+            if (FT_Get_Advance(tf, gi, FT_LOAD_DEFAULT, &a) == 0)
+                total += static_cast<float>(a) / 64.0f;
+            i += adv;
+        }
     });
+    if (cache.size() > 4096) cache.clear();
+    cache.emplace(key, total);
     return total;
 }
 
