@@ -343,6 +343,9 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
 
     for (wxWindow* c : w->children_) {
         if (!c || !c->impl_ || c->impl_->hidden) continue;
+        // 顶层窗（对话框/设置/统计等）有自己的 SDL 窗口；若仍作为父窗的子节点
+        // 参与绘制，会把自身内容按屏幕坐标“重影”画进父窗口正文，并造成重绘卡顿。
+        if (sr_is_toplevel_type(c)) continue;
         paint_tree(c, canvas, scale, ax + c->impl_->rect.x, ay + c->impl_->rect.y,
                    c->impl_->rect.x, c->impl_->rect.y);
     }
@@ -558,6 +561,7 @@ static wxWindow* sr_hit_test(wxWindow* w, int x, int y)
     for (auto it = w->children_.rbegin(); it != w->children_.rend(); ++it) {
         wxWindow* c = *it;
         if (!c || !c->impl_ || c->impl_->hidden) continue;
+        if (sr_is_toplevel_type(c)) continue;
         const wxRect& r = c->impl_->rect;
         if (r.width > 0 && r.height > 0 && r.Contains(x, y)) {
             if (wxWindow* deep = sr_hit_test(c, x - r.x, y - r.y)) return deep;
@@ -1051,8 +1055,13 @@ int wxWindow::FromDIP(int v) const { return v; }
 wxSize wxWindow::FromDIP(const wxSize& s) const { return s; }
 wxSize wxWindow::GetDPI() const
 {
-    const double sc = GetContentScaleFactor();
-    return wxSize(static_cast<int>(96 * sc + 0.5), static_cast<int>(96 * sc + 0.5));
+    // 本兼容层的 API 坐标统一是逻辑 DIP（FromDIP 恒等，实际缩放由绘制 canvas
+    // 的 scale 完成）。GetDPI() 是应用代码里 S(v)=v*GetDPI()/96 的换算基准，
+    // 若这里返回物理 DPI（125%→120），这类代码会再乘一次缩放：窗口首次布局
+    // 在 Show() 前（旧实现返回 96）按 1x 计算，Show() 后绘制按 1.25x 计算，
+    // 导致设置页等缓存布局与页头/裁剪边界错位（章节标题被页头裁掉）。
+    // 与 FromDIP 保持一致返回 96，缩放交给 canvas。
+    return wxSize(96, 96);
 }
 
 double wxWindow::GetContentScaleFactor() const

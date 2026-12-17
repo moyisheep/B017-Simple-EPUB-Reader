@@ -8,6 +8,8 @@
 #include "SettingsWindow.h"
 
 #include <wx/app.h>
+#include <wx/dcclient.h>
+#include <wx/dcscreen.h>
 #include <wx/dialog.h>
 #include <wx/dcmemory.h>
 #include <wx/fontenum.h>
@@ -60,7 +62,10 @@ public:
         override_ = g_cfg.body_font_family_override;
 
         Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-            wxAutoBufferedPaintDC dc(this);
+            // 顶层已有 Skia 后备缓冲；用 PaintDC 按脏矩形裁剪绘制即可。若用
+            // AutoBufferedPaintDC，光标每 530ms 闪烁都会整窗离屏重绘再整窗贴回，
+            // 字体选择窗空闲时也会持续占用 CPU 并卡住输入。
+            wxPaintDC dc(this);
             RenderTo(dc);
         });
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { e.Skip(); LayoutForSize(); Refresh(false); });
@@ -442,20 +447,25 @@ private:
 
     void UpdateSinkCaret()
     {
+        const wxString val = sink_.Value();
+        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
+        const wxString key = val + wxT("\n") + wxString::Format(wxT("%ld"), caret) +
+                             wxString::Format(wxT("\n%d,%d,%d,%d"), searchRect_.x, searchRect_.y,
+                                              searchRect_.width, searchRect_.height);
+        sink_.Style(FieldBg(), FieldBg(), uikit::Font(10.5));
+        if (key == sinkCaretKey_) return; // 光标闪烁不改位置：避免每次都离屏重绘量宽度
+        sinkCaretKey_ = key;
         const wxSize sz = GetClientSize();
         if (sz.x <= 0) return;
         const wxFont f = uikit::Font(10.5);
-        wxClientDC dc(this);
+        wxScreenDC dc; // 仅用 GetTextExtent 量宽度，避免 ClientDC 触发整窗离屏渲染
         uikit::Canvas cv(dc);
-        const wxString val = sink_.Value();
-        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
         const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
         const int pad = S(12);
         int x = searchRect_.x + pad + prefix;
         x = std::clamp(x, searchRect_.x + pad, searchRect_.GetRight() - S(8));
         const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
         const int y = searchRect_.y + (searchRect_.height - h) / 2;
-        sink_.Style(FieldBg(), FieldBg(), f);
         sink_.ShowAt(wxRect(x - 1, y, 1, h));
     }
 
@@ -493,6 +503,7 @@ private:
     uikit::TextSink sink_;
     uikit::CaretBlink caret_;
     wxString caretKey_;
+    wxString sinkCaretKey_;
 };
 
 FontPickerPanel* g_fontPanel = nullptr;
