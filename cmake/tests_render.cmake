@@ -14,12 +14,6 @@ if(WIN32)
 # ---------------------------------------------------------------------------
 add_executable(test_headless_render
     tests/unit/test_headless_render.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/SvgCache.cpp
-    src/Render/HeadlessRenderer.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_headless_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -27,8 +21,8 @@ target_include_directories(test_headless_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
-target_compile_definitions(test_headless_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_headless_render PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
+target_compile_definitions(test_headless_render PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_headless_render PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_headless_render PRIVATE cxx_std_17)
 add_test(NAME headless_render COMMAND test_headless_render
          ${SR_TESTDATA_DIR})
@@ -42,12 +36,6 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_skia_render
     tests/unit/test_skia_render.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/SvgCache.cpp
-    src/Render/HeadlessRenderer.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_skia_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -55,8 +43,8 @@ target_include_directories(test_skia_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
-target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_skia_render PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
+target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_skia_render PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_skia_render PRIVATE cxx_std_17)
 add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
@@ -71,16 +59,15 @@ target_compile_definitions(test_skia_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDA
 if(SIMPLEADER_JS_ENABLED)
     add_executable(test_js_browser
         tests/unit/test_js_browser.cpp
-        src/Render/SkiaMetrics.cpp
-    )
+        )
     target_include_directories(test_js_browser PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
         ${STB_INCLUDE_DIR}
     )
     target_compile_definitions(test_js_browser PRIVATE
-        SR_RENDER_BACKEND_SKIA=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
-    target_link_libraries(test_js_browser PRIVATE jsengine core unofficial::skia::skia platform)
+        SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+    target_link_libraries(test_js_browser PRIVATE jsengine core render platform)
     target_compile_features(test_js_browser PRIVATE cxx_std_17)
     add_test(NAME js_browser COMMAND test_js_browser ${SR_TESTDATA_DIR})
 endif()
@@ -92,10 +79,6 @@ endif()
 if(SIMPLEADER_JS_ENABLED)
     add_executable(epub_audit
         tests/integration/epub_audit.cpp
-        src/Render/SkiaBackend.cpp
-        src/Render/SkiaMetrics.cpp
-        src/Render/SvgCache.cpp
-        src/Engine/MathLayout.cpp
     )
     target_include_directories(epub_audit PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
@@ -103,18 +86,14 @@ if(SIMPLEADER_JS_ENABLED)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
         ${STB_INCLUDE_DIR}
     )
-    target_compile_definitions(epub_audit PRIVATE SR_RENDER_BACKEND_SKIA=1)
-    target_link_libraries(epub_audit PRIVATE jsengine core unofficial::skia::skia platform lunasvg::lunasvg)
+    target_compile_definitions(epub_audit PRIVATE SR_RENDER_BACKEND_SDL=1)
+    target_link_libraries(epub_audit PRIVATE jsengine core render platform lunasvg::lunasvg)
     target_compile_features(epub_audit PRIVATE cxx_std_17)
 endif()
 
 # Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
 add_executable(test_math_raster
     tests/unit/test_math_raster.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
-    src/Engine/stb_write_impl.cpp
-    src/Render/SkiaMetrics.cpp
 )
 target_include_directories(test_math_raster PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
@@ -123,10 +102,10 @@ target_include_directories(test_math_raster PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SKIA=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
 # 新版 litehtml 把 css_length::val() 从头文件 inline 移到 css_length.cpp，本目标
 # 自身只编 SkiaMetrics 而不带 litehtml 源集，需要链接 core 提供该符号。
-target_link_libraries(test_math_raster PRIVATE core unofficial::skia::skia platform lunasvg::lunasvg)
+target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lunasvg)
 target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
@@ -143,9 +122,6 @@ add_test(NAME svg_cache COMMAND test_svg_cache)
 add_executable(test_perf_baseline
     tests/unit/test_perf_baseline.cpp
     src/Core/Theme.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/SvgCache.cpp
 )
 target_include_directories(test_perf_baseline PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -155,8 +131,8 @@ target_include_directories(test_perf_baseline PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_perf_baseline PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
+target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_perf_baseline PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_perf_baseline PRIVATE cxx_std_17)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
@@ -178,11 +154,6 @@ set_tests_properties(perf_baseline PROPERTIES
 # ---------------------------------------------------------------------------
 add_executable(test_render_fixes
     tests/unit/test_render_fixes.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/HeadlessRenderer.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_render_fixes PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -190,8 +161,8 @@ target_include_directories(test_render_fixes PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_render_fixes PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_render_fixes PRIVATE core unofficial::skia::skia platform)
+target_compile_definitions(test_render_fixes PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_render_fixes PRIVATE core render platform)
 target_compile_features(test_render_fixes PRIVATE cxx_std_17)
 add_test(NAME render_fixes COMMAND test_render_fixes)
 
@@ -201,12 +172,6 @@ add_test(NAME render_fixes COMMAND test_render_fixes)
 # ---------------------------------------------------------------------------
 add_executable(test_vertical_punct
     tests/unit/test_vertical_punct.cpp
-    src/Render/ReadingLayout.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/HeadlessRenderer.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_vertical_punct PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -215,8 +180,8 @@ target_include_directories(test_vertical_punct PRIVATE
     ${STB_INCLUDE_DIR}
     ${SR_TOMLPP_INCLUDE_DIR}   # ReadingLayout.cpp 的 ReadingViewPrefs 走 toml++ 持久化
 )
-target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_vertical_punct PRIVATE core unofficial::skia::skia platform)
+target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_vertical_punct PRIVATE core render platform)
 target_compile_features(test_vertical_punct PRIVATE cxx_std_17)
 add_test(NAME vertical_punct COMMAND test_vertical_punct)
 

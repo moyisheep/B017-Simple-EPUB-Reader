@@ -76,18 +76,13 @@ target_compile_features(debt_s2_probe PRIVATE cxx_std_17)
 # fixture 缺失的分区打印 [SKIP] 跳过，存在的分区照常断言；产物在 test-output/。
 # 2026-12-01 SoftwareBackend 退役（baeef75）后统一 Skia 后端：镜像 tests_render.cmake
 # 的 test_headless_render 接线——编译 skia_backend/skia_metrics/math_raster_skia，
-# 定义 SR_RENDER_BACKEND_SKIA=1，链接 unofficial::skia::skia（传递 skia 头包含路径）。
+# 定义 SR_RENDER_BACKEND_SDL=1，链接 render（传递 skia 头包含路径）。
 # test_formats_and_render.cpp 本身无 software 符号（仅调用 headless_renderer 的
 # render_html_to_ppm/png 与 theme/book 接口），无需改测试主体。
 # ---------------------------------------------------------------------------
 add_executable(test_formats_and_render
     tests/unit/test_formats_and_render.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/HeadlessRenderer.cpp
     src/Core/Theme.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -99,8 +94,8 @@ target_include_directories(test_formats_and_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform     # platform.h（test 引用的跨平台工具头）
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_formats_and_render PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_formats_and_render PRIVATE core unofficial::skia::skia)
+target_compile_definitions(test_formats_and_render PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_formats_and_render PRIVATE core render)
 target_compile_features(test_formats_and_render PRIVATE cxx_std_17)
 add_test(NAME formats_and_render COMMAND test_formats_and_render
          ${SR_TESTDATA_DIR}/fixtures)

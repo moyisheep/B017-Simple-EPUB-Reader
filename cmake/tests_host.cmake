@@ -130,12 +130,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # docs/backend-retirement-2026-11-30.md）。
     add_executable(test_linux_book_smoke
         tests/unit/test_linux_book_smoke.cpp
-        src/Render/SkiaBackend.cpp
-        src/Render/SkiaMetrics.cpp
-        src/Render/SvgCache.cpp
-        src/Render/HeadlessRenderer.cpp
-        src/Engine/MathLayout.cpp
-        src/Engine/MathRaster.cpp
         src/App/AppSettings.cpp
         src/App/UiStateStore.cpp
         src/Book/StatsCsv.cpp
@@ -151,8 +145,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${SR_TOMLPP_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     )
-    target_compile_definitions(test_linux_book_smoke PRIVATE SR_RENDER_BACKEND_SKIA=1)
-    target_link_libraries(test_linux_book_smoke PRIVATE core unofficial::skia::skia lunasvg::lunasvg)
+    target_compile_definitions(test_linux_book_smoke PRIVATE SR_RENDER_BACKEND_SDL=1)
+    target_link_libraries(test_linux_book_smoke PRIVATE core render lunasvg::lunasvg)
     target_compile_features(test_linux_book_smoke PRIVATE cxx_std_17)
     add_test(NAME linux_book_smoke
              COMMAND test_linux_book_smoke
@@ -186,12 +180,6 @@ endif()
 add_executable(test_reading_features
     tests/unit/test_reading_features.cpp
     src/Core/SelectionModel.cpp   # C 批：DjVu 划选 zone 提取纯函数直测
-    src/Render/ReadingLayout.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
-    src/Render/HeadlessRenderer.cpp
-    src/Engine/MathLayout.cpp
-    src/Engine/MathRaster.cpp
 )
 target_include_directories(test_reading_features PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
@@ -201,8 +189,8 @@ target_include_directories(test_reading_features PRIVATE
     ${STB_INCLUDE_DIR}
     ${SR_TOMLPP_INCLUDE_DIR}   # ReadingViewPrefs 持久化走 settings.toml（toml++）
 )
-target_compile_definitions(test_reading_features PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_reading_features PRIVATE core unofficial::skia::skia platform)
+target_compile_definitions(test_reading_features PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_reading_features PRIVATE core render platform)
 target_compile_features(test_reading_features PRIVATE cxx_std_17)
 add_test(NAME reading_features COMMAND test_reading_features)
 # 混合 triplet（x64-windows-rel 取 skia，CMAKE_PREFIX_PATH=x64-windows 取 miniz/tinyxml2）

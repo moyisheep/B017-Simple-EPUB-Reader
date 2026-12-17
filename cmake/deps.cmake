@@ -39,22 +39,12 @@ if(WIN32)
 endif()
 
 # ---------------------------------------------------------------------------
-# 渲染后端（2026-11-30 SoftwareBackend 退役后：Skia 为唯一渲染后端）
-#   历史上的 auto/software 回退分支与 skia_shim 转发头生成机制已随
-#   SoftwareBackend（software_backend.* / math_raster_stub.cpp）一并退役，
-#   详见 docs/backend-retirement-2026-11-30.md。两平台一致要求
-#   unofficial-skia CONFIG REQUIRED：找不到即 configure 硬失败，不存在运行时
-#   后端切换或 software 降级（后端选择本就是纯编译期机制）。
-#   Windows：混合 triplet 配方（x64-windows-rel 取 skia，CMAKE_PREFIX_PATH 指向
-#            x64-windows 取 wxwidgets/quickjs/cmark-gfm 等），见 BUILD-CMAKE.md
-#            §9 与 CMakePresets.json 的 windows-x64-skia-release preset。
-#   Linux  ：vcpkg x64-linux 源码构建，或直编产物（cmake/skia-linux-build.sh，
-#            产出 ~/skia-install）经 -DCMAKE_PREFIX_PATH 接入，见 BUILD-CMAKE.md §9。
+# 渲染后端：Skia 已移除，SDL/FreeType 软件光栅为唯一后端（跨平台同源）。
+#   依赖 FreeType + HarfBuzz + fontconfig（下方 find_package），不再依赖 unofficial-skia。
 # ---------------------------------------------------------------------------
-set(SIMPLEADER_BACKEND "skia" CACHE STRING "渲染后端（SoftwareBackend 退役后固定 skia）" FORCE)
-find_package(unofficial-skia CONFIG REQUIRED)
-set(SIMPLEADER_SKIA ON)
-message(STATUS "SimpleReader render backend: skia (unofficial-skia: ${unofficial-skia_DIR})")
+set(SIMPLEADER_BACKEND "sdl" CACHE STRING "渲染后端（Skia 移除后固定 sdl）" FORCE)
+set(SIMPLEADER_SKIA OFF)
+message(STATUS "SimpleReader render backend: sdl (FreeType/HarfBuzz/fontconfig)")
 
 # 第三方头告警隔离（仅 MSVC）：把 vcpkg 各 triplet 的 include 与 skia include 登记为
 # /external:I，配合顶层 /external:W0，使 vendored 头内告警不进入构建日志；自有 src/
@@ -65,14 +55,6 @@ if(MSVC)
         foreach(_sr_triplet "${VCPKG_TARGET_TRIPLET}" x64-windows x64-windows-rel)
             if(_sr_triplet AND IS_DIRECTORY "${VCPKG_INSTALLED_DIR}/${_sr_triplet}/include")
                 list(APPEND SR_EXTERNAL_INCLUDE_DIRS "${VCPKG_INSTALLED_DIR}/${_sr_triplet}/include")
-            endif()
-        endforeach()
-    endif()
-    get_target_property(_sr_skia_includes unofficial::skia::skia INTERFACE_INCLUDE_DIRECTORIES)
-    if(_sr_skia_includes)
-        foreach(_sr_inc IN LISTS _sr_skia_includes)
-            if(IS_ABSOLUTE "${_sr_inc}" AND IS_DIRECTORY "${_sr_inc}")
-                list(APPEND SR_EXTERNAL_INCLUDE_DIRS "${_sr_inc}")
             endif()
         endforeach()
     endif()

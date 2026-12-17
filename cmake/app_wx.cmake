@@ -129,7 +129,7 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
             <functional>
         )
 
-        target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+        target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
         endif()
@@ -141,7 +141,6 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
                 render
                 appcore
                 ${SR_WX_LIBS}
-                unofficial::skia::skia
                 lunasvg::lunasvg
                 Freetype::Freetype
                 harfbuzz::harfbuzz
@@ -191,6 +190,9 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
                     $<TARGET_FILE_DIR:app_wx>/fonts
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts.conf
+                    $<TARGET_FILE_DIR:app_wx>/fonts.conf
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -210,7 +212,7 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
         # 无 HWND / D2D / GDI+。B6 起双平台共用 APP_WX_PORTABLE_SOURCES 源集。
         # B2：commands.cpp 随 COMMON 源集双份共享（经 HostContract 中性契约）。
-        # SoftwareBackend 退役后 Linux 与 Windows 统一走 SkiaBackend+SkiaMetrics。
+        # Skia 移除后 Linux 与 Windows 统一走 SDL/FreeType 软件光栅后端。
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
             ${SR_SDLCOMPAT_SOURCES}
@@ -239,11 +241,11 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
             <functional>
         )
 
-        target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SKIA=1)
+        target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
         endif()
-        target_link_libraries(app_wx PRIVATE unofficial::skia::skia lunasvg::lunasvg)
+        target_link_libraries(app_wx PRIVATE lunasvg::lunasvg)
 
         target_link_libraries(app_wx
             PRIVATE

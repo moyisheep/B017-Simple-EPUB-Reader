@@ -20,8 +20,6 @@ add_executable(test_html_panel
     src/App/AboutPage.cpp
     src/App/UiPages.cpp
     src/Core/Lang.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
 )
 target_include_directories(test_html_panel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -31,8 +29,8 @@ target_include_directories(test_html_panel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_html_panel PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_html_panel PRIVATE core unofficial::skia::skia platform)
+target_compile_definitions(test_html_panel PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_html_panel PRIVATE core render platform)
 # 关于页模板为运行时资源（<exe>/ui/pages/*.html），测试同样按部署形态放置。
 add_custom_command(TARGET test_html_panel POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -45,8 +43,6 @@ add_executable(test_inner_scroll
     tests/unit/test_inner_scroll.cpp
     src/App/HtmlPanel.cpp
     src/App/UiCss.cpp
-    src/Render/SkiaBackend.cpp
-    src/Render/SkiaMetrics.cpp
 )
 target_include_directories(test_inner_scroll PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -55,8 +51,8 @@ target_include_directories(test_inner_scroll PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_inner_scroll PRIVATE SR_RENDER_BACKEND_SKIA=1)
-target_link_libraries(test_inner_scroll PRIVATE core unofficial::skia::skia platform)
+target_compile_definitions(test_inner_scroll PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_inner_scroll PRIVATE core render platform)
 target_compile_features(test_inner_scroll PRIVATE cxx_std_17)
 add_test(NAME inner_scroll COMMAND test_inner_scroll)
 
