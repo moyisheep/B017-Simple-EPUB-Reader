@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 
@@ -15,12 +16,27 @@
 #include FT_FREETYPE_H
 #include FT_BITMAP_H
 
-// stb_image_write 实现由 SkiaBackend.cpp 提供（同库避免重复定义）；移除 Skia 后在此定义。
+// stb_image_write 实现归属本 TU（Skia 移除后）。
+#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
 #include "../Platform/Platform.h"
 
 namespace render {
+
+// ---- SR_PAINT_STATS 绘制段计时（文本/图片）----
+namespace {
+DrawProfile g_sdl_prof;
+inline double prof_ms(std::chrono::steady_clock::time_point a) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+}
+} // namespace
+DrawProfile take_draw_profile()
+{
+    DrawProfile p = g_sdl_prof;
+    g_sdl_prof = DrawProfile{};
+    return p;
+}
 
 namespace {
 inline std::uint8_t clamp8(int v) { return static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
@@ -228,6 +244,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 {
     const auto* rec = sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return;
+    const auto profT0 = std::chrono::steady_clock::now();
+    // FreeType 字面非线程安全：整段文本绘制（含 FT_Get_Char_Index/get_glyph）持锁。
+    std::lock_guard<std::recursive_mutex> ftlk(sdl_detail::ft_mutex());
     if (std::getenv("SR_BACKEND_TRACE")) {
         static int calls = 0;
         if ((calls++ % 200) == 0) {
@@ -335,6 +354,8 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         if (rec->decoration_line & litehtml::text_decoration_line_overline)
             draw_line(static_cast<float>(pos.y));
     }
+    g_sdl_prof.text_ms += prof_ms(profT0);
+    ++g_sdl_prof.text_calls;
     pixels_dirty_ = true;
 }
 
@@ -343,6 +364,7 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
                                       const std::uint8_t* rgba, std::size_t stride, int src_h)
 {
     if (!rgba || w <= 0 || h <= 0) return;
+    const auto profT0 = std::chrono::steady_clock::now();
     const int src_w = static_cast<int>(stride / 4);
     const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     int dx0 = static_cast<int>(std::lround((x - ox_) * kx));
@@ -376,6 +398,9 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
             }
         }
     }
+    g_sdl_prof.image_ms += prof_ms(profT0);
+    g_sdl_prof.image_blit_ms += prof_ms(profT0);
+    ++g_sdl_prof.image_calls;
     pixels_dirty_ = true;
 }
 

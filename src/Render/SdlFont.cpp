@@ -27,6 +27,9 @@ namespace {
 std::mutex g_fc_mtx;
 FcConfig* g_fc_cfg = nullptr;
 std::unordered_map<std::uint32_t, FT_Face> g_cp_face_cache;
+// FreeType 全局递归锁：字面库（sys_faces/FT_New_Face）与字面操作（set_size/load_glyph）
+// 跨线程共享，须串行化。定义于此以便 FontLibrary 方法使用。
+std::recursive_mutex g_ft_mtx;
 FcConfig* fc_config()
 {
     std::lock_guard<std::mutex> lk(g_fc_mtx);
@@ -136,6 +139,7 @@ bool FontLibrary::match_system(const std::string& family, bool bold, bool italic
 FT_Face FontLibrary::system_face(const std::string& file, int face_index)
 {
     const std::string key = file + "|" + std::to_string(face_index);
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     auto it = sys_faces.find(key);
     if (it != sys_faces.end()) return it->second;
     FT_Face face = nullptr;
@@ -147,6 +151,11 @@ FT_Face FontLibrary::system_face(const std::string& file, int face_index)
 FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes)
 {
     if (!bytes || bytes->empty()) return nullptr;
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    // 保活字节（去重）：FT_New_Memory_Face 仅引用数据，不拷贝。
+    bool held = false;
+    for (const auto& b : font_data) if (b.get() == bytes.get()) { held = true; break; }
+    if (!held) font_data.push_back(bytes);
     FT_Face face = nullptr;
     if (FT_New_Memory_Face(ft, bytes->data(), static_cast<FT_Long>(bytes->size()), 0, &face) != 0)
         return nullptr;
@@ -155,6 +164,7 @@ FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::ui
 
 FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
 {
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     // base / css_chain 覆盖优先
     if (rec.base && FT_Get_Char_Index(rec.base, cp) != 0) return rec.base;
     for (FT_Face f : rec.css_chain)
@@ -194,15 +204,19 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
     return found ? found : rec.base;
 }
 
+std::recursive_mutex& ft_mutex() { return g_ft_mtx; }
+
 void set_face_size(FT_Face face, float px)
 {
     if (!face) return;
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
 }
 
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     set_face_size(face, px);
     hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
     if (!hb_font) return 0.0f;
@@ -222,7 +236,6 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 
 // ---- 字形位图缓存 ----
 namespace {
-std::mutex g_glyph_mtx;
 struct GlyphKey {
     FT_Face face; FT_UInt glyph; int size_q;   // size_q = px*64 量化
     bool operator==(const GlyphKey& o) const {
@@ -242,7 +255,7 @@ const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
 {
     if (!face) return nullptr;
     const GlyphKey key{face, glyph, static_cast<int>(px * 64.0f + 0.5f)};
-    std::lock_guard<std::mutex> lk(g_glyph_mtx);
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     auto it = g_glyph_cache.find(key);
     if (it != g_glyph_cache.end()) return &it->second;
     CachedGlyph cg;
@@ -259,7 +272,9 @@ const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
             cg.bitmap.assign(g->bitmap.buffer, g->bitmap.buffer + static_cast<size_t>(cg.rows) * cg.pitch);
         cg.valid = true;
     }
-    if (g_glyph_cache.size() > 8192) g_glyph_cache.clear();
+    // 不 clear/erase：get_glyph 返回指向缓存元素的指针，调用方在锁外读取位图；
+    // unordered_map 插入/rehash 不失效元素指针，但 clear/erase 会悬垂→use-after-free。
+    // 字形集合有限（单书数千），进程级缓存增长可接受。
     auto res = g_glyph_cache.emplace(key, std::move(cg));
     return &res.first->second;
 }

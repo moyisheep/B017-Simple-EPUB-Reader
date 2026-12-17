@@ -125,6 +125,7 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
 {
     const float px = sr_font_px(f);
     if (px <= 0.0f || text.empty()) return 0.0f;
+    std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
     FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     // 测量缓存：状态栏/目录 ellipsize 逐字缩减 + 每帧重复测量，软件测量下 O(n²)
     // 放大；按 (字面,字号,文本) 缓存后跨帧命中，退化为 O(n) 查表。
@@ -165,6 +166,7 @@ void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float
     if (!canvas || text.empty()) return;
     const float px = sr_font_px(f);
     if (px <= 0.0f) return;
+    std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
     FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     if (!primary) return;
     const double ds = canvas->curScale();

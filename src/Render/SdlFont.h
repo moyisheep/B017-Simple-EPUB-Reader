@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -60,6 +61,9 @@ struct FontLibrary {
     std::vector<PrivateFont> private_fonts;
     // 系统字面缓存：(file path, face index) -> FT_Face（fontconfig 匹配结果）。
     std::unordered_map<std::string, FT_Face> sys_faces;
+    // FT_New_Memory_Face 不拷贝字体数据，字面存活期间数据必须有效。进程级保活所有
+    // 内存字体的字节，杜绝别名/私有字面引用已释放数据的 use-after-free。
+    std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> font_data;
 
     FontLibrary();
     ~FontLibrary();
@@ -106,6 +110,10 @@ bool math_font_available();
 
 // 按码点的系统回退字面（fontconfig charset 匹配，进程级缓存）；兼容层 UI 文本用。
 FT_Face fallback_face_cp(std::uint32_t cp);
+
+// FreeType 全局递归锁：保护同一 FT_Face 的跨线程访问（set_size/load_glyph/读度量）。
+// 需在一段连续的字面操作（设尺寸→加载字形→读 metrics）外整体持锁时用。
+std::recursive_mutex& ft_mutex();
 
 } // namespace sdl_detail
 } // namespace render

@@ -1,9 +1,6 @@
 #include "HostInternal.h"
 
-#include "../Render/SkiaMetrics.h"      // G10①：skia_detail::lookup_font / cjk_fallback_for
-#include "include/core/SkFont.h"
-#include "include/core/SkFontMetrics.h"
-#include "include/core/SkRect.h"
+#include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
 namespace ui_portable {
 
@@ -1025,32 +1022,34 @@ void vertical_scroll_by(float dx) {
     g_host.canvas->Refresh(false);
 }
 
-// G10①：Skia bounds 竖排度量提供者（宿主侧接线；布局层纯函数不依赖 Skia）。
-// 按字形实际 ink bounds 在 em 框内纵向居中；字体记录经 shared_ptr 保活，句柄无效走 0.10em 回退。
-struct VerticalSkiaMetrics : public reading::IVerticalMetrics {
+// G10①：FreeType bounds 竖排度量提供者（宿主侧接线；布局层纯函数不依赖渲染后端）。
+// 按字形实际 ink bounds 在 em 框内纵向居中；句柄无效走 0.10em 回退。
+struct VerticalSdlMetrics : public reading::IVerticalMetrics {
     litehtml::uint_ptr hf = 0;
-    explicit VerticalSkiaMetrics(litehtml::uint_ptr hFont) : hf(hFont) {}
+    explicit VerticalSdlMetrics(litehtml::uint_ptr hFont) : hf(hFont) {}
 
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
-        auto rec = render::skia_detail::lookup_font(hf);
-        if (!rec) { obs::crumb("vertmetrics", "lookup_font null"); out.center_y_em = 0.10f; return out; }
-        const std::string u8 = e1_utf8_encode(cp);
-        const sk_sp<SkTypeface> tf =
-            render::skia_detail::cjk_fallback_for(rec->typeface.get(), u8.c_str(),
-                                                  &rec->css_chain);
-        SkFont font(tf ? tf : rec->typeface, rec->size);
-        SkFontMetrics fm;
-        font.getMetrics(&fm);
-        const SkGlyphID gid = font.unicharToGlyph(static_cast<SkUnichar>(cp));
-        SkRect bounds[1];
-        SkGlyphID gids[1] = {gid};
-        font.getBounds(gids, 1, bounds, nullptr);
+        const auto* rec = render::sdl_detail::lookup_font(hf);
+        if (!rec || !rec->base) { obs::crumb("vertmetrics", "lookup_font null"); out.center_y_em = 0.10f; return out; }
+        FT_Face face = rec->base;
+        if (FT_Get_Char_Index(face, cp) == 0) {
+            for (FT_Face f : rec->css_chain) if (f && FT_Get_Char_Index(f, cp) != 0) { face = f; break; }
+            if (FT_Get_Char_Index(face, cp) == 0)
+                if (FT_Face fb = render::sdl_detail::fallback_face_cp(cp)) face = fb;
+        }
         const float em = rec->size > 0.0f ? rec->size : font_size;
-        const float boxH = fm.fDescent - fm.fAscent;   // em 框高 = 下行 − 上行（非求和）
-        const float inkH = bounds[0].height();
-        const float centeredTop = fm.fAscent + (boxH - inkH) * 0.5f;
-        out.center_y_em = (centeredTop - bounds[0].fTop) / em;
+        std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
+        render::sdl_detail::set_face_size(face, em);
+        const float ascent = static_cast<float>(face->size->metrics.ascender) / 64.0f;
+        const float descent = static_cast<float>(-face->size->metrics.descender) / 64.0f;
+        FT_UInt gid = FT_Get_Char_Index(face, cp);
+        if (FT_Load_Glyph(face, gid, FT_LOAD_DEFAULT) != 0) { out.center_y_em = 0.10f; return out; }
+        const float inkH = static_cast<float>(face->glyph->metrics.height) / 64.0f;
+        const float inkTop = -static_cast<float>(face->glyph->metrics.horiBearingY) / 64.0f; // 基线上方为负
+        const float boxH = ascent + descent;
+        const float centeredTop = -ascent + (boxH - inkH) * 0.5f;
+        out.center_y_em = (centeredTop - inkTop) / em;
         out.advance_em = 1.0f;
         return out;
     }
@@ -1080,7 +1079,7 @@ bool paint_vertical_reading(int w, int h) {
     if (!g_host.active->verticalFont) return false;
 
     const std::u32string text = reading::decode_utf8(g_host.active->chapterPlain);
-    VerticalSkiaMetrics provider(g_host.active->verticalFont);
+    VerticalSdlMetrics provider(g_host.active->verticalFont);
     auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
                                            static_cast<float>(w) - margin, true, &provider);
     g_host.active->verticalContentW = layout.width;
@@ -1104,4 +1103,3 @@ bool paint_vertical_reading(int w, int h) {
 }
 
 }  // namespace ui_portable
-
