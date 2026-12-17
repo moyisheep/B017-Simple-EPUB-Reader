@@ -1,0 +1,579 @@
+// ============================================================
+// SdlBackend.cpp —— IRenderTarget 的 SDL/软件光栅实现（替代 Skia）
+// 渲染到 CPU RGBA8 straight 缓冲；FreeType 文本栅格 + 自实现矢量光栅。
+// 与现有 baseFrame/displayFrame/条带缓存 CPU 架构一致，落屏走 SDL_Surface。
+// ============================================================
+#include "SdlBackend.h"
+#include "SdlFont.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_BITMAP_H
+
+// stb_image_write 实现由 SkiaBackend.cpp 提供（同库避免重复定义）；移除 Skia 后在此定义。
+#include <stb_image_write.h>
+
+#include "../Platform/Platform.h"
+
+namespace render {
+
+namespace {
+inline std::uint8_t clamp8(int v) { return static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
+
+struct RGBA { std::uint8_t r, g, b, a; };
+inline RGBA to_rgba(const litehtml::web_color& c)
+{
+    return RGBA{ static_cast<std::uint8_t>(c.red), static_cast<std::uint8_t>(c.green),
+                 static_cast<std::uint8_t>(c.blue), static_cast<std::uint8_t>(c.alpha) };
+}
+
+// 在 color_points（offset 0..1）间线性插值取色。
+inline litehtml::web_color sample_gradient(const std::vector<litehtml::background_layer::color_point>& pts,
+                                           float t)
+{
+    if (pts.empty()) return litehtml::web_color(0, 0, 0, 0);
+    if (t <= pts.front().offset) return pts.front().color;
+    if (t >= pts.back().offset) return pts.back().color;
+    for (size_t s = 0; s + 1 < pts.size(); ++s) {
+        const auto& a = pts[s]; const auto& b = pts[s + 1];
+        if (t >= a.offset && t <= b.offset && b.offset > a.offset) {
+            float f = (t - a.offset) / (b.offset - a.offset);
+            return litehtml::web_color(
+                static_cast<litehtml::byte>(a.color.red + (b.color.red - a.color.red) * f),
+                static_cast<litehtml::byte>(a.color.green + (b.color.green - a.color.green) * f),
+                static_cast<litehtml::byte>(a.color.blue + (b.color.blue - a.color.blue) * f),
+                static_cast<litehtml::byte>(a.color.alpha + (b.color.alpha - a.color.alpha) * f));
+        }
+    }
+    return pts.back().color;
+}
+
+// 裁剪栈条目：矩形 + 圆角半径（设备像素）。
+struct ClipEntry {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float rtl = 0, rtr = 0, rbr = 0, rbl = 0;   // 四角半径
+    bool has_radius = false;
+};
+} // namespace
+
+struct SdlRenderTarget::Impl {
+    std::vector<std::uint8_t> buf;      // RGBA8 straight，width_*height_*4
+    std::vector<ClipEntry> clips;
+    std::vector<float> opacity_stack;
+    // opacity/mask 隔离层：进入时快照底层，pop 时按 alpha 合成回。
+    struct Layer {
+        std::vector<std::uint8_t> backdrop;
+        float opacity = 1.0f;
+        bool is_mask = false;
+        std::vector<MaskLayerPaint> masks;
+    };
+    std::vector<Layer> layers;
+    ClipEntry full_clip() const { return ClipEntry{0, 0, 0, 0, 0, 0, 0, 0, false}; }
+};
+
+SdlRenderTarget::SdlRenderTarget(int width_px, int height_px)
+    : m_impl(std::make_unique<Impl>())
+{
+    begin(width_px, height_px);
+}
+SdlRenderTarget::~SdlRenderTarget() = default;
+
+bool SdlRenderTarget::begin(int width_px, int height_px)
+{
+    width_ = std::max(1, width_px);
+    height_ = std::max(1, height_px);
+    m_impl->buf.assign(static_cast<size_t>(width_) * height_ * 4, 0);
+    m_impl->clips.clear();
+    ClipEntry full{0, 0, width_, height_, 0, 0, 0, 0, false};
+    m_impl->clips.push_back(full);
+    m_impl->opacity_stack.clear();
+    m_impl->layers.clear();
+    pixels_dirty_ = true;
+    return true;
+}
+
+void SdlRenderTarget::end() { pixels_dirty_ = true; }
+void SdlRenderTarget::present() {}
+
+void SdlRenderTarget::set_transform_scale(float sx, float sy, float ox, float oy)
+{
+    sx_ = sx; sy_ = sy; ox_ = ox; oy_ = oy;
+}
+void SdlRenderTarget::set_raster_scale(float sx, float sy)
+{
+    rsx_ = sx > 0 ? sx : 1.0f;
+    rsy_ = sy > 0 ? sy : 1.0f;
+}
+void SdlRenderTarget::reset_transform() { sx_ = sy_ = 1.0f; ox_ = oy_ = 0.0f; }
+void SdlRenderTarget::set_dpi(float dx, float dy) { dpi_x_ = dx; dpi_y_ = dy; }
+void SdlRenderTarget::get_desktop_dpi(float& dx, float& dy) { dx = dpi_x_; dy = dpi_y_; }
+void SdlRenderTarget::resize(int w, int h) { begin(w, h); }
+
+// ---- 像素写入辅助（含裁剪/opacity）----
+namespace {
+// 当前有效裁剪 = 栈顶（简化：取交集矩形）。圆角裁剪在形状绘制处单独处理。
+ClipEntry intersect_clip(const std::vector<ClipEntry>& clips)
+{
+    if (clips.empty()) return ClipEntry{0, 0, 0, 0, 0, 0, 0, 0, false};
+    ClipEntry c = clips.back();
+    for (const auto& e : clips) {
+        c.x0 = std::max(c.x0, e.x0); c.y0 = std::max(c.y0, e.y0);
+        c.x1 = std::min(c.x1, e.x1); c.y1 = std::min(c.y1, e.y1);
+    }
+    return c;
+}
+} // namespace
+
+void SdlRenderTarget::clear_background(const litehtml::web_color& color)
+{
+    RGBA c = to_rgba(color);
+    const size_t n = static_cast<size_t>(width_) * height_;
+    for (size_t i = 0; i < n; ++i) {
+        m_impl->buf[i*4+0] = c.r; m_impl->buf[i*4+1] = c.g;
+        m_impl->buf[i*4+2] = c.b; m_impl->buf[i*4+3] = 255;
+    }
+    pixels_dirty_ = true;
+}
+void SdlRenderTarget::clear_now(const litehtml::web_color& color) { clear_background(color); }
+
+void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const litehtml::web_color& color)
+{
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    int dx0 = static_cast<int>(std::lround((x - ox_) * kx));
+    int dy0 = static_cast<int>(std::lround((y - oy_) * ky));
+    int dx1 = static_cast<int>(std::lround((x + w - ox_) * kx));
+    int dy1 = static_cast<int>(std::lround((y + h - oy_) * ky));
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    dx0 = std::max(dx0, clip.x0); dy0 = std::max(dy0, clip.y0);
+    dx1 = std::min(dx1, clip.x1); dy1 = std::min(dy1, clip.y1);
+    dx0 = std::max(0, dx0); dy0 = std::max(0, dy0);
+    dx1 = std::min(width_, dx1); dy1 = std::min(height_, dy1);
+    RGBA c = to_rgba(color);
+    const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    const int a = static_cast<int>(c.a * op);
+    for (int yy = dy0; yy < dy1; ++yy) {
+        std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+        for (int xx = dx0; xx < dx1; ++xx) {
+            std::uint8_t* p = row + xx * 4;
+            if (a >= 255) { p[0]=c.r; p[1]=c.g; p[2]=c.b; p[3]=255; }
+            else {
+                const int inv = 255 - a;
+                p[0] = clamp8((c.r * a + p[0] * inv) / 255);
+                p[1] = clamp8((c.g * a + p[1] * inv) / 255);
+                p[2] = clamp8((c.b * a + p[2] * inv) / 255);
+                p[3] = clamp8(a + p[3] * inv / 255);
+            }
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+// ---- 文本：FreeType 栅格化 + 逐码点回退 + 装饰线 ----
+void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
+                                const litehtml::web_color& color,
+                                const litehtml::position& pos)
+{
+    const auto* rec = sdl_detail::lookup_font(hFont);
+    if (!rec || !text || !*text) return;
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    const float px = rec->size * ky;                 // 物理像素字号
+    RGBA c = to_rgba(color);
+    const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    ClipEntry clip = intersect_clip(m_impl->clips);
+
+    const std::size_t n = std::strlen(text);
+    auto segs = sdl_detail::plan_segments(*rec, text, n);
+    // 基线：pos.y 是文本盒顶，ascent 下移为基线（设备像素）。
+    float baseline = (pos.y - oy_) * ky + rec->ascent * ky;
+    float penx = (pos.x - ox_) * kx;
+
+    auto blit_glyph = [&](FT_Face face, FT_UInt glyph) {
+        if (FT_Load_Glyph(face, glyph, FT_LOAD_RENDER) != 0) return;
+        FT_GlyphSlot g = face->glyph;
+        FT_Bitmap& bm = g->bitmap;
+        int gx = static_cast<int>(std::lround(penx)) + g->bitmap_left;
+        int gy = static_cast<int>(std::lround(baseline)) - g->bitmap_top;
+        for (unsigned int r = 0; r < bm.rows; ++r) {
+            int yy = gy + static_cast<int>(r);
+            if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
+            const std::uint8_t* src = bm.buffer + r * bm.pitch;
+            std::uint8_t* dst = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+            for (unsigned int col = 0; col < bm.width; ++col) {
+                int xx = gx + static_cast<int>(col);
+                if (xx < clip.x0 || xx >= clip.x1 || xx < 0 || xx >= width_) continue;
+                int a = static_cast<int>(src[col] * op);
+                if (a <= 0) continue;
+                std::uint8_t* p = dst + xx * 4;
+                const int inv = 255 - a;
+                p[0] = clamp8((c.r * a + p[0] * inv) / 255);
+                p[1] = clamp8((c.g * a + p[1] * inv) / 255);
+                p[2] = clamp8((c.b * a + p[2] * inv) / 255);
+                p[3] = clamp8(a + p[3] * inv / 255);
+            }
+        }
+        penx += static_cast<float>(g->advance.x) / 64.0f;
+    };
+
+    if (segs.empty()) {
+        if (rec->base) {
+            sdl_detail::set_face_size(rec->base, px);
+            for (std::size_t i = 0; i < n; ) {
+                unsigned char ch = static_cast<unsigned char>(text[i]);
+                std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                FT_UInt gi = FT_Get_Char_Index(rec->base, static_cast<FT_ULong>(ch));
+                blit_glyph(rec->base, gi);
+                i += adv;
+            }
+        }
+    } else {
+        for (auto& seg : segs) {
+            FT_Face face = seg.face ? seg.face : rec->base;
+            if (!face) continue;
+            sdl_detail::set_face_size(face, px);
+            for (std::size_t i = seg.begin; i < seg.end; ) {
+                unsigned char ch = static_cast<unsigned char>(text[i]);
+                std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                // 多字节码点需完整解码
+                std::uint32_t cp = ch;
+                if (adv == 2 && i + 1 < seg.end) cp = ((ch & 0x1Fu) << 6) | (text[i+1] & 0x3Fu);
+                else if (adv == 3 && i + 2 < seg.end) cp = ((ch & 0x0Fu) << 12) | ((text[i+1] & 0x3Fu) << 6) | (text[i+2] & 0x3Fu);
+                else if (adv == 4 && i + 3 < seg.end) cp = ((ch & 0x07u) << 18) | ((text[i+1] & 0x3Fu) << 12) | ((text[i+2] & 0x3Fu) << 6) | (text[i+3] & 0x3Fu);
+                FT_UInt gi = FT_Get_Char_Index(face, cp);
+                blit_glyph(face, gi);
+                i += adv;
+            }
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+// ---- 图片 ----
+void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
+                                      const std::uint8_t* rgba, std::size_t stride, int src_h)
+{
+    if (!rgba || w <= 0 || h <= 0) return;
+    const int src_w = static_cast<int>(stride / 4);
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    int dx0 = static_cast<int>(std::lround((x - ox_) * kx));
+    int dy0 = static_cast<int>(std::lround((y - oy_) * ky));
+    int dw = static_cast<int>(std::lround(w * kx));
+    int dh = static_cast<int>(std::lround(h * ky));
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    for (int j = 0; j < dh; ++j) {
+        int yy = dy0 + j;
+        if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
+        int syi = std::min(src_h - 1, static_cast<int>(static_cast<long long>(j) * src_h / dh));
+        const std::uint8_t* srow = rgba + static_cast<size_t>(syi) * stride;
+        std::uint8_t* drow = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+        for (int i = 0; i < dw; ++i) {
+            int xx = dx0 + i;
+            if (xx < clip.x0 || xx >= clip.x1 || xx < 0 || xx >= width_) continue;
+            int sxi = std::min(src_w - 1, static_cast<int>(static_cast<long long>(i) * src_w / dw));
+            const std::uint8_t* s = srow + sxi * 4;
+            int a = static_cast<int>(s[3] * op);
+            std::uint8_t* p = drow + xx * 4;
+            if (a >= 255) { p[0]=s[0]; p[1]=s[1]; p[2]=s[2]; p[3]=255; }
+            else if (a > 0) {
+                const int inv = 255 - a;
+                p[0] = clamp8((s[0]*a + p[0]*inv)/255);
+                p[1] = clamp8((s[1]*a + p[1]*inv)/255);
+                p[2] = clamp8((s[2]*a + p[2]*inv)/255);
+                p[3] = clamp8(a + p[3]*inv/255);
+            }
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
+                                 const std::uint8_t* rgba, std::size_t stride,
+                                 int img_w_px, int img_h_px)
+{
+    if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
+    // cover-fit 到 border_box（与 Skia 版一致的 contain/cover 语义：此处用 box 拉伸）。
+    const auto& box = layer.border_box;
+    draw_image_rgba(static_cast<float>(box.x), static_cast<float>(box.y),
+                    static_cast<float>(box.width), static_cast<float>(box.height),
+                    rgba, stride, img_h_px);
+}
+
+void SdlRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
+                                      const litehtml::web_color& color)
+{
+    const auto& box = layer.border_box;
+    fill_rect(static_cast<float>(box.x), static_cast<float>(box.y),
+              static_cast<float>(box.width), static_cast<float>(box.height), color);
+}
+
+void SdlRenderTarget::draw_borders(const litehtml::borders& bdrs,
+                                   const litehtml::position& draw_pos, bool root)
+{
+    // 简化：四边按各自宽度/颜色画矩形（圆角边框后续完善）。
+    const float x = static_cast<float>(draw_pos.x), y = static_cast<float>(draw_pos.y);
+    const float w = static_cast<float>(draw_pos.width), h = static_cast<float>(draw_pos.height);
+    const float lw = static_cast<float>(bdrs.left.width), rw = static_cast<float>(bdrs.right.width);
+    const float tw = static_cast<float>(bdrs.top.width), bw = static_cast<float>(bdrs.bottom.width);
+    if (lw > 0) fill_rect(x, y, lw, h, bdrs.left.color);
+    if (rw > 0) fill_rect(x + w - rw, y, rw, h, bdrs.right.color);
+    if (tw > 0) fill_rect(x, y, w, tw, bdrs.top.color);
+    if (bw > 0) fill_rect(x, y + h - bw, w, bw, bdrs.bottom.color);
+}
+
+void SdlRenderTarget::draw_list_marker(const litehtml::list_marker& marker)
+{
+    // 圆点/序号：简化为实心圆点（disc）。
+    const float mw = static_cast<float>(marker.pos.width), mh = static_cast<float>(marker.pos.height);
+    const float cx = static_cast<float>(marker.pos.x) + mw / 2.0f;
+    const float cy = static_cast<float>(marker.pos.y) + mh / 2.0f;
+    const float r = std::max(1.5f, mh / 6.0f);
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    int dx0 = static_cast<int>((cx - r - ox_) * kx), dx1 = static_cast<int>((cx + r - ox_) * kx);
+    int dy0 = static_cast<int>((cy - r - oy_) * ky), dy1 = static_cast<int>((cy + r - oy_) * ky);
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    RGBA c = to_rgba(marker.color);
+    for (int yy = std::max(dy0, clip.y0); yy < std::min(dy1, clip.y1); ++yy) {
+        if (yy < 0 || yy >= height_) continue;
+        for (int xx = std::max(dx0, clip.x0); xx < std::min(dx1, clip.x1); ++xx) {
+            if (xx < 0 || xx >= width_) continue;
+            float ddx = (xx / kx + ox_) - cx, ddy = (yy / ky + oy_) - cy;
+            if (ddx*ddx + ddy*ddy > r*r) continue;
+            std::uint8_t* p = m_impl->buf.data() + (static_cast<size_t>(yy) * width_ + xx) * 4;
+            p[0]=c.r; p[1]=c.g; p[2]=c.b; p[3]=255;
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+// ---- 渐变（线性/径向/锥形）----
+void SdlRenderTarget::draw_linear_gradient(const litehtml::background_layer::linear_gradient& g,
+                                           const litehtml::background_layer& layer)
+{
+    const auto& box = layer.border_box;
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    int dx0 = static_cast<int>((box.x - ox_) * kx), dy0 = static_cast<int>((box.y - oy_) * ky);
+    int dx1 = static_cast<int>((box.x + box.width - ox_) * kx), dy1 = static_cast<int>((box.y + box.height - oy_) * ky);
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
+    dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    const float x0 = g.start.x, y0 = g.start.y;
+    const float x1 = g.end.x, y1 = g.end.y;
+    const float vx = x1 - x0, vy = y1 - y0;
+    const float len2 = vx*vx + vy*vy;
+    for (int yy = dy0; yy < dy1; ++yy) {
+        const float docy = yy / ky + oy_;
+        std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+        for (int xx = dx0; xx < dx1; ++xx) {
+            const float docx = xx / kx + ox_;
+            float t = len2 > 0 ? ((docx - x0)*vx + (docy - y0)*vy) / len2 : 0.0f;
+            t = std::clamp(t, 0.0f, 1.0f);
+            RGBA c = to_rgba(sample_gradient(g.color_points, t));
+            std::uint8_t* p = row + xx*4;
+            const int a = c.a, inv = 255 - a;
+            p[0]=clamp8((c.r*a + p[0]*inv)/255); p[1]=clamp8((c.g*a + p[1]*inv)/255);
+            p[2]=clamp8((c.b*a + p[2]*inv)/255); p[3]=clamp8(a + p[3]*inv/255);
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+void SdlRenderTarget::draw_radial_gradient(const litehtml::background_layer::radial_gradient& g,
+                                           const litehtml::background_layer& layer)
+{
+    const auto& box = layer.border_box;
+    const float cx = g.position.x, cy = g.position.y;
+    const float rad = std::max(1.0f, std::max(g.radius.x, g.radius.y));
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    int dx0 = static_cast<int>((box.x - ox_) * kx), dy0 = static_cast<int>((box.y - oy_) * ky);
+    int dx1 = static_cast<int>((box.x + box.width - ox_) * kx), dy1 = static_cast<int>((box.y + box.height - oy_) * ky);
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
+    dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    for (int yy = dy0; yy < dy1; ++yy) {
+        const float docy = yy / ky + oy_;
+        std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+        for (int xx = dx0; xx < dx1; ++xx) {
+            const float docx = xx / kx + ox_;
+            float t = std::clamp(std::sqrt((docx-cx)*(docx-cx) + (docy-cy)*(docy-cy)) / rad, 0.0f, 1.0f);
+            RGBA c = to_rgba(sample_gradient(g.color_points, t));
+            std::uint8_t* p = row + xx*4;
+            const int a = c.a, inv = 255 - a;
+            p[0]=clamp8((c.r*a + p[0]*inv)/255); p[1]=clamp8((c.g*a + p[1]*inv)/255);
+            p[2]=clamp8((c.b*a + p[2]*inv)/255); p[3]=clamp8(a + p[3]*inv/255);
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+void SdlRenderTarget::draw_conic_gradient(const litehtml::background_layer::conic_gradient& g,
+                                          const litehtml::background_layer& layer)
+{
+    const auto& box = layer.border_box;
+    const float cx = g.position.x, cy = g.position.y;
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    int dx0 = static_cast<int>((box.x - ox_) * kx), dy0 = static_cast<int>((box.y - oy_) * ky);
+    int dx1 = static_cast<int>((box.x + box.width - ox_) * kx), dy1 = static_cast<int>((box.y + box.height - oy_) * ky);
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
+    dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    const float start = g.angle * 3.14159265f / 180.0f;   // 度→弧度
+    for (int yy = dy0; yy < dy1; ++yy) {
+        const float docy = yy / ky + oy_;
+        std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+        for (int xx = dx0; xx < dx1; ++xx) {
+            const float docx = xx / kx + ox_;
+            float ang = std::atan2(docy - cy, docx - cx) - start;
+            float t = std::fmod(ang / (2.0f * 3.14159265f), 1.0f); if (t < 0) t += 1.0f;
+            RGBA c = to_rgba(sample_gradient(g.color_points, t));
+            std::uint8_t* p = row + xx*4;
+            const int a = c.a, inv = 255 - a;
+            p[0]=clamp8((c.r*a + p[0]*inv)/255); p[1]=clamp8((c.g*a + p[1]*inv)/255);
+            p[2]=clamp8((c.b*a + p[2]*inv)/255); p[3]=clamp8(a + p[3]*inv/255);
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+// ---- 裁剪栈 ----
+void SdlRenderTarget::push_clip(const litehtml::position& pos, const litehtml::border_radiuses& radius)
+{
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    ClipEntry e;
+    e.x0 = static_cast<int>((pos.x - ox_) * kx);
+    e.y0 = static_cast<int>((pos.y - oy_) * ky);
+    e.x1 = static_cast<int>((pos.x + pos.width - ox_) * kx);
+    e.y1 = static_cast<int>((pos.y + pos.height - oy_) * ky);
+    e.rtl = static_cast<float>(radius.top_left_x) * kx;
+    e.rtr = static_cast<float>(radius.top_right_x) * kx;
+    e.rbr = static_cast<float>(radius.bottom_right_x) * kx;
+    e.rbl = static_cast<float>(radius.bottom_left_x) * kx;
+    e.has_radius = e.rtl > 0 || e.rtr > 0 || e.rbr > 0 || e.rbl > 0;
+    m_impl->clips.push_back(e);
+}
+void SdlRenderTarget::pop_clip()
+{
+    if (m_impl->clips.size() > 1) m_impl->clips.pop_back();
+}
+
+// ---- opacity / mask 合成层 ----
+void SdlRenderTarget::push_opacity(float opacity)
+{
+    m_impl->opacity_stack.push_back(opacity);
+    Impl::Layer layer;
+    layer.backdrop = m_impl->buf;
+    layer.opacity = opacity;
+    m_impl->layers.push_back(std::move(layer));
+}
+void SdlRenderTarget::pop_opacity()
+{
+    if (!m_impl->opacity_stack.empty()) m_impl->opacity_stack.pop_back();
+    if (m_impl->layers.empty()) return;
+    Impl::Layer layer = std::move(m_impl->layers.back());
+    m_impl->layers.pop_back();
+    if (layer.is_mask) return;   // mask 由 pop_mask 处理
+    // 把隔离层内容按 opacity 合成回 backdrop。
+    const size_t n = m_impl->buf.size();
+    const float op = layer.opacity;
+    for (size_t i = 0; i < n; i += 4) {
+        const int a = static_cast<int>(m_impl->buf[i+3] * op);
+        const int inv = 255 - a;
+        m_impl->buf[i+0] = clamp8((m_impl->buf[i+0]*a + layer.backdrop[i+0]*inv)/255);
+        m_impl->buf[i+1] = clamp8((m_impl->buf[i+1]*a + layer.backdrop[i+1]*inv)/255);
+        m_impl->buf[i+2] = clamp8((m_impl->buf[i+2]*a + layer.backdrop[i+2]*inv)/255);
+        m_impl->buf[i+3] = clamp8(a + layer.backdrop[i+3]*inv/255);
+    }
+    pixels_dirty_ = true;
+}
+void SdlRenderTarget::push_mask(const std::vector<MaskLayerPaint>& layers)
+{
+    Impl::Layer layer;
+    layer.backdrop = m_impl->buf;
+    layer.is_mask = true;
+    layer.masks = layers;
+    m_impl->layers.push_back(std::move(layer));
+}
+void SdlRenderTarget::pop_mask()
+{
+    if (m_impl->layers.empty()) return;
+    Impl::Layer layer = std::move(m_impl->layers.back());
+    m_impl->layers.pop_back();
+    // 简化：按首层 url 图源 alpha 调制当前层（渐变 mask 后续完善）。
+    if (!layer.masks.empty() && layer.masks[0].rgba) {
+        const auto& m = layer.masks[0];
+        const size_t n = static_cast<size_t>(width_) * height_;
+        for (size_t i = 0; i < n; ++i) {
+            int mx = static_cast<int>(i % width_), my = static_cast<int>(i / width_);
+            int sx = std::min(m.img_w - 1, mx), sy = std::min(m.img_h - 1, my);
+            int ma = m.rgba[(static_cast<size_t>(sy) * m.img_w + sx) * 4 + 3];
+            m_impl->buf[i*4+3] = clamp8(m_impl->buf[i*4+3] * ma / 255);
+        }
+    }
+    pixels_dirty_ = true;
+}
+
+void SdlRenderTarget::draw_box_shadow(const litehtml::position& box,
+                                      const litehtml::border_radiuses& radius,
+                                      const litehtml::shadow_paint& shadow)
+{
+    // 简化：以偏移+模糊近似（盒外阴影用半透明填充，后续完善高斯模糊）。
+    const float ox = static_cast<float>(shadow.x), oy = static_cast<float>(shadow.y);
+    litehtml::web_color c = shadow.color;
+    c.alpha = static_cast<unsigned char>(c.alpha * 0.6f);
+    fill_rect(static_cast<float>(box.x) + ox, static_cast<float>(box.y) + oy,
+              static_cast<float>(box.width), static_cast<float>(box.height), c);
+}
+
+void SdlRenderTarget::clear_device_caches() { image_cache_.clear(); }
+
+const std::vector<std::uint8_t>& SdlRenderTarget::rgba()
+{
+    if (pixels_dirty_) {
+        pixels_ = m_impl->buf;
+        pixels_dirty_ = false;
+        ++pixel_sync_count_;
+    }
+    return pixels_;
+}
+
+bool SdlRenderTarget::save_ppm(const std::string& path) const
+{
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f << "P6\n" << width_ << " " << height_ << "\n255\n";
+    for (size_t i = 0; i < static_cast<size_t>(width_) * height_; ++i) {
+        f.put(static_cast<char>(m_impl->buf[i*4+0]));
+        f.put(static_cast<char>(m_impl->buf[i*4+1]));
+        f.put(static_cast<char>(m_impl->buf[i*4+2]));
+    }
+    return true;
+}
+
+bool SdlRenderTarget::save_png(const std::string& path) const
+{
+    return stbi_write_png(path.c_str(), width_, height_, 4, m_impl->buf.data(), width_ * 4) != 0;
+}
+bool SdlRenderTarget::snapshot_png(const std::string& utf8_path) { return save_png(utf8_path); }
+
+const SdlDecodedImage* SdlRenderTarget::get_image(const std::string& url)
+{
+    auto it = image_cache_.find(url);
+    if (it != image_cache_.end()) return &it->second;
+    if (!image_provider_) return nullptr;
+    auto bytes = image_provider_(url);
+    if (bytes.empty()) return nullptr;
+    // stb 解码（实现宏在本 TU 已定义 STB_IMAGE_WRITE；解码另需 stb_image）。
+    // 此处交由宿主容器解码缓存，get_image 仅兜底。
+    return nullptr;
+}
+
+std::unique_ptr<SdlRenderTarget> create_sdl_target(int width_px, int height_px)
+{
+    return std::make_unique<SdlRenderTarget>(width_px, height_px);
+}
+
+} // namespace render

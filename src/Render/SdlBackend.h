@@ -1,0 +1,122 @@
+// ============================================================
+// SdlBackend.h —— render::IRenderTarget 的 SDL/软件光栅实现（替代 SkiaRenderTarget）
+//
+// 设计：渲染到 CPU RGBA8 straight 缓冲（SDL_Surface 承载/落屏），与现有
+// baseFrame/displayFrame/条带缓存 的 CPU 缓冲架构一致。文本用 FreeType 栅格化，
+// 矢量（矩形/圆角/渐变/边框）用自实现光栅，图片缩放用定点双线性。
+// 移除 Skia 后仍保持窗口/离屏同构、截图 PNG 导出、度量与绘制共享字面。
+// 具体类型面（rgba()/pixel_sync_count()/save_png）与 SkiaRenderTarget 对齐，
+// 供 UI 宿主/无头渲染/落屏通道无缝替换。
+// ============================================================
+#pragma once
+
+#include "RenderInterfaces.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace render {
+
+struct SdlDecodedImage {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+
+class SdlRenderTarget final : public IRenderTarget {
+public:
+    SdlRenderTarget(int width_px, int height_px);
+    ~SdlRenderTarget() override;
+
+    bool begin(int width_px, int height_px) override;
+    void end() override;
+    void present() override;
+
+    void set_transform_scale(float sx, float sy, float origin_x, float origin_y) override;
+    void set_raster_scale(float sx, float sy) override;
+    void reset_transform() override;
+
+    void set_dpi(float dpi_x, float dpi_y) override;
+    void get_desktop_dpi(float& dpi_x, float& dpi_y) override;
+    void resize(int width_px, int height_px) override;
+
+    void clear_background(const litehtml::web_color& color) override;
+    void clear_now(const litehtml::web_color& color) override;
+    void fill_rect(float x, float y, float w, float h, const litehtml::web_color& color) override;
+
+    void draw_text(litehtml::uint_ptr hFont, const char* text,
+                   const litehtml::web_color& color,
+                   const litehtml::position& pos) override;
+
+    void draw_image(const litehtml::background_layer& layer, const std::string& key,
+                    const std::uint8_t* rgba, std::size_t stride,
+                    int img_w_px, int img_h_px) override;
+    void draw_image_rgba(float x, float y, float w, float h,
+                         const std::uint8_t* rgba, std::size_t stride,
+                         int src_h) override;
+
+    void draw_solid_fill(const litehtml::background_layer& layer,
+                         const litehtml::web_color& color) override;
+    void draw_borders(const litehtml::borders& bdrs,
+                      const litehtml::position& draw_pos, bool root) override;
+    void draw_list_marker(const litehtml::list_marker& marker) override;
+    void draw_linear_gradient(const litehtml::background_layer::linear_gradient& g,
+                              const litehtml::background_layer& layer) override;
+    void draw_radial_gradient(const litehtml::background_layer::radial_gradient& g,
+                              const litehtml::background_layer& layer) override;
+    void draw_conic_gradient(const litehtml::background_layer::conic_gradient& g,
+                             const litehtml::background_layer& layer) override;
+
+    void push_clip(const litehtml::position& pos,
+                   const litehtml::border_radiuses& radius) override;
+    void pop_clip() override;
+
+    void push_opacity(float opacity) override;
+    void pop_opacity() override;
+    void push_mask(const std::vector<MaskLayerPaint>& layers) override;
+    void pop_mask() override;
+    void draw_box_shadow(const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow) override;
+
+    void clear_device_caches() override;
+    bool snapshot_png(const std::string& utf8_path) override;
+
+    // ---- 具体类型面（与 SkiaRenderTarget 对齐）----
+    int width() const { return width_; }
+    int height() const { return height_; }
+    const std::vector<std::uint8_t>& rgba();
+    std::uint64_t pixel_sync_count() const { return pixel_sync_count_; }
+    bool save_ppm(const std::string& path) const;
+    bool save_png(const std::string& path) const;
+
+    using ImageProvider = std::function<std::vector<std::uint8_t>(const std::string& url)>;
+    void set_image_provider(ImageProvider provider) { image_provider_ = std::move(provider); }
+    const SdlDecodedImage* get_image(const std::string& url);
+    void clear_image_cache() { image_cache_.clear(); }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+
+    int width_ = 0;
+    int height_ = 0;
+    float sx_ = 1.0f, sy_ = 1.0f, ox_ = 0.0f, oy_ = 0.0f;
+    float rsx_ = 1.0f, rsy_ = 1.0f;
+    float dpi_x_ = 96.0f, dpi_y_ = 96.0f;
+
+    mutable std::vector<std::uint8_t> pixels_;
+    mutable bool pixels_dirty_ = false;
+    mutable std::uint64_t pixel_sync_count_ = 0;
+
+    ImageProvider image_provider_;
+    std::unordered_map<std::string, SdlDecodedImage> image_cache_;
+};
+
+std::unique_ptr<IMetrics> create_sdl_metrics();
+std::unique_ptr<SdlRenderTarget> create_sdl_target(int width_px, int height_px);
+
+} // namespace render

@@ -1,0 +1,93 @@
+// ============================================================
+// SdlFont.h —— SDL 渲染后端内部共享：字体记录 + 句柄注册表 +  shaping/回退辅助
+// 仅 SdlMetrics.cpp / SdlBackend.cpp 使用。引入 FreeType/HarfBuzz/fontconfig。
+// 字体句柄语义与 Skia 版 skia_detail 对齐：IMetrics 分配，IRenderTarget 透传解释。
+// ============================================================
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_SIZES_H
+#include <hb.h>
+#include <hb-ft.h>
+
+#include "litehtml.h"
+
+namespace render {
+namespace sdl_detail {
+
+// 一个 CSS 字体句柄的解析结果：base 字面 + 回退链 + 仿真粗斜 + 装饰/着重号。
+struct SdlFontRec {
+    FT_Face base = nullptr;              // 主字面（不拥有；由字体库持有）
+    std::vector<FT_Face> css_chain;      // base 之后的命中族（逐码点回退）
+    float size = 16.0f;                  // px
+    bool faux_bold = false;
+    bool faux_italic = false;
+    float ascent = 0.0f;
+    // text-decoration
+    int decoration_line = 0;
+    int decoration_style = 0;
+    float decoration_thickness = 0.0f;
+    litehtml::web_color decoration_color;
+    // text-emphasis
+    std::string emphasis_style;
+    litehtml::web_color emphasis_color;
+    int emphasis_position = 0;
+};
+
+// 句柄注册表（进程级）。句柄 = 自增 id，避免裸指针地址复用导致的缓存键抖动。
+litehtml::uint_ptr register_font(SdlFontRec rec);
+const SdlFontRec* lookup_font(litehtml::uint_ptr h);
+void unregister_font(litehtml::uint_ptr h);
+
+// 字体库：持有 FT_Library、fontconfig 配置、私有字面（内存/文件）与系统字面缓存。
+// 进程级单例；SdlMetrics 与 draw_text 共用，保证字面生命周期覆盖句柄。
+struct FontLibrary {
+    FT_Library ft = nullptr;
+    // 私有字面（书内字体）：持有字节与 FT_Face，族名索引。
+    struct PrivateFont {
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+        FT_Face face = nullptr;
+        std::string family;
+    };
+    std::vector<PrivateFont> private_fonts;
+    // 系统字面缓存：(file path, face index) -> FT_Face（fontconfig 匹配结果）。
+    std::unordered_map<std::string, FT_Face> sys_faces;
+
+    FontLibrary();
+    ~FontLibrary();
+    // fontconfig 按族名+风格匹配，返回文件路径与 face index；未命中返回 false。
+    bool match_system(const std::string& family, bool bold, bool italic,
+                      std::string& file, int& face_index);
+    // 取/建系统字面（按 file+index 缓存）。
+    FT_Face system_face(const std::string& file, int face_index);
+    // 从内存建字面（私有字体/别名）。
+    FT_Face memory_face(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes);
+    // 逐码点回退：在 base+chain 中找覆盖 cp 的字面；都没有则 fontconfig 覆盖匹配。
+    FT_Face covering_face(const SdlFontRec& rec, std::uint32_t cp);
+};
+FontLibrary& font_library();
+
+// 文本分段：按码点覆盖把 [begin,end) 切成若干 (字面, 区间)。供宽度/绘制共用。
+struct FontSegment {
+    FT_Face face = nullptr;
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
+                                       std::size_t n);
+
+// 设置 FT_Face 像素尺寸（含仿真粗斜前的基础尺寸）。
+void set_face_size(FT_Face face, float px);
+
+// HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
+float shape_width(FT_Face face, const char* text, std::size_t n, float px);
+
+} // namespace sdl_detail
+} // namespace render

@@ -9,6 +9,10 @@ set(RENDER_SOURCES
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
     src/Engine/MathRasterSkia.cpp
+    # SDL 渲染后端（替代 Skia，增量构建中；达标后切换并移除 Skia）
+    src/Render/SdlFont.cpp
+    src/Render/SdlMetrics.cpp
+    src/Render/SdlBackend.cpp
 )
 
 add_library(render STATIC ${RENDER_SOURCES})
@@ -20,6 +24,7 @@ target_include_directories(render
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
         ${SR_TOMLPP_INCLUDE_DIR}
+        ${STB_INCLUDE_DIR}
 )
 
 target_link_libraries(render
@@ -29,6 +34,9 @@ target_link_libraries(render
     PRIVATE
         core
         lunasvg::lunasvg
+        Freetype::Freetype
+        harfbuzz::harfbuzz
+        Fontconfig::Fontconfig
 )
 
 target_compile_features(render PUBLIC cxx_std_17)

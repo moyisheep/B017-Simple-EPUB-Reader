@@ -130,6 +130,10 @@ endif()
 # 解压能力取决于 freetype 构建（vcpkg 与 apt 均默认带 zlib/brotli，覆盖 WOFF/WOFF2）。
 find_package(Freetype REQUIRED)
 
+# SDL 渲染后端（替代 Skia）：HarfBuzz shaping + fontconfig 系统字体枚举（跨平台）。
+find_package(harfbuzz CONFIG REQUIRED)
+find_package(Fontconfig REQUIRED)
+
 # stb 无 CMake config，仅头文件；PATH_SUFFIXES stb 兼容 apt libstb-dev 的 /usr/include/stb 布局
 find_path(STB_INCLUDE_DIR stb_image.h PATH_SUFFIXES stb REQUIRED)
 
