@@ -41,6 +41,8 @@
 #include <immintrin.h>
 #define SR_HAS_X86_SIMD 1
 #endif
+#include <chrono>
+#include <cstdlib>
 
 namespace {
 
@@ -560,6 +562,8 @@ void wxDC::DrawText(const wxString& text, int x, int y)
 void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
 {
     (void)useMask;
+    const bool dbTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
+    const auto dbT0 = std::chrono::steady_clock::now();
     SkCanvas* c = dc_ensure_canvas(*this);
     if (!c || !bmp.IsOk()) return;
     const int w = bmp.GetWidth(), h = bmp.GetHeight();
@@ -573,8 +577,18 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
         // 的逐像素 premul 乘除（a==255 时 premul==straight，纯浪费）；用所有权转移
         // 替代 RasterFromPixmapCopy 再省一次整幅拷贝。滚动落屏每帧走此路径，是 60fps 关键。
         const size_t n = static_cast<size_t>(w) * h;
-        auto* buf = new std::vector<unsigned char>(n * 4);
-        unsigned char* dst = buf->data();
+        // 复用静态 RGBA 缓冲：避免每帧 new 4.4MB（零初始化+堆分配实测 1.6-8.4ms 波动）。
+        // SkImage 仅在本函数内同步 drawImageRect 消费（光栅立即执行），故引用静态缓冲、
+        // 释放回调置空即可，无需拷贝/转移所有权。DrawBitmap 仅 UI 线程调用。
+        static unsigned char* s_rgba = nullptr;
+        static size_t s_cap = 0;
+        const size_t need = n * 4;
+        if (need > s_cap) {
+            delete[] s_rgba;
+            s_rgba = new unsigned char[need];   // POD 默认初始化，不清零
+            s_cap = need;
+        }
+        unsigned char* dst = s_rgba;
         size_t i = 0;
 #if SR_HAS_X86_SIMD
         // SSSE3：每指令展开 4 像素 RGB→RGBA（alpha=255）。逐字节循环在 1.1M 像素
@@ -598,11 +612,10 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
         const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
         img = SkImages::RasterFromPixmap(
             SkPixmap(info, dst, info.minRowBytes()),
-            [](const void*, void* ctx) { delete static_cast<std::vector<unsigned char>*>(ctx); },
-            buf);
-        if (!img) delete buf;
+            [](const void*, void*) {}, nullptr);
     }
     if (!img) return;
+    const auto dbT1 = std::chrono::steady_clock::now();
     // wx 语义：带 scale 的窗口 DC 上，位图逻辑尺寸 = 像素尺寸 / dcScale
     //（present_display_frame 的 w_phys×h_phys 位图正好铺满逻辑 w×h 客户区）；
     // 内存 DC（scale=1）按像素 1:1。
@@ -626,6 +639,13 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
         p.setBlendMode(SkBlendMode::kSrc);
         c->drawImage(img, static_cast<SkScalar>(x), static_cast<SkScalar>(y),
                      SkSamplingOptions(), &p);
+    }
+    if (dbTrace) {
+        const auto dbT2 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        std::fprintf(stderr, "[db] %dx%d prep=%.1f blit=%.1f scale=%.2f depth=%d\n",
+                     w, h, ms(dbT0, dbT1), ms(dbT1, dbT2), s, bmp.GetDepth());
+        std::fflush(stderr);
     }
 }
 
