@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -513,7 +514,9 @@ size_t wxDisplay::GetCount()
 
 int wxDisplay::GetFromPoint(const wxPoint& pt)
 {
-    SDL_Point p{pt.x, pt.y};
+    // wx 逻辑屏幕坐标 → SDL 物理屏幕像素
+    const wxPoint phys = sr_screen_logical_to_physical(pt);
+    SDL_Point p{phys.x, phys.y};
     SDL_DisplayID id = SDL_GetDisplayForPoint(&p);
     if (id == 0) return wxNOT_FOUND;
     auto ids = sr_display_ids();
@@ -542,7 +545,13 @@ wxRect wxDisplay::GetGeometry() const
     if (index_ < 0 || static_cast<size_t>(index_) >= ids.size()) return wxRect(0, 0, 0, 0);
     SDL_Rect r{};
     if (!SDL_GetDisplayBounds(ids[static_cast<size_t>(index_)], &r)) return wxRect(0, 0, 0, 0);
-    return wxRect(r.x, r.y, r.w, r.h);
+    float s = SDL_GetDisplayContentScale(ids[static_cast<size_t>(index_)]);
+    if (s <= 0.01f) s = 1.0f;
+    const int x0 = static_cast<int>(std::lround(r.x / s));
+    const int y0 = static_cast<int>(std::lround(r.y / s));
+    const int x1 = static_cast<int>(std::lround((r.x + r.w) / s));
+    const int y1 = static_cast<int>(std::lround((r.y + r.h) / s));
+    return wxRect(x0, y0, x1 - x0, y1 - y0);
 }
 
 wxRect wxDisplay::GetClientArea() const
@@ -551,7 +560,13 @@ wxRect wxDisplay::GetClientArea() const
     if (index_ < 0 || static_cast<size_t>(index_) >= ids.size()) return wxRect(0, 0, 0, 0);
     SDL_Rect r{};
     if (!SDL_GetDisplayUsableBounds(ids[static_cast<size_t>(index_)], &r)) return wxRect(0, 0, 0, 0);
-    return wxRect(r.x, r.y, r.w, r.h);
+    float s = SDL_GetDisplayContentScale(ids[static_cast<size_t>(index_)]);
+    if (s <= 0.01f) s = 1.0f;
+    const int x0 = static_cast<int>(std::lround(r.x / s));
+    const int y0 = static_cast<int>(std::lround(r.y / s));
+    const int x1 = static_cast<int>(std::lround((r.x + r.w) / s));
+    const int y1 = static_cast<int>(std::lround((r.y + r.h) / s));
+    return wxRect(x0, y0, x1 - x0, y1 - y0);
 }
 
 wxSize wxGetDisplaySize()
@@ -560,14 +575,18 @@ wxSize wxGetDisplaySize()
     if (ids.empty()) return wxSize(0, 0);
     SDL_Rect r{};
     if (!SDL_GetDisplayBounds(ids[0], &r)) return wxSize(0, 0);
-    return wxSize(r.w, r.h);
+    float s = SDL_GetDisplayContentScale(ids[0]);
+    if (s <= 0.01f) s = 1.0f;
+    return wxSize(static_cast<int>(std::lround(r.w / s)),
+                  static_cast<int>(std::lround(r.h / s)));
 }
 
 wxPoint wxGetMousePosition()
 {
     float x = 0, y = 0;
     SDL_GetGlobalMouseState(&x, &y);
-    return wxPoint(static_cast<int>(x), static_cast<int>(y));
+    return sr_screen_physical_to_logical(
+        wxPoint(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y))));
 }
 
 bool wxGetKeyState(int key)

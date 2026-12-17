@@ -33,4 +33,8 @@ SDL_Window* sr_sdl_window_of(wxWindow* w);
 bool sr_dialog_pump_until(bool& done);
 void sr_apply_titlebar_appearance(); // SDL3 标题栏深浅色（_WIN32 有效）
 
+// ---- 坐标：wx 逻辑屏幕坐标（DIP） ↔ SDL 物理屏幕像素 ----
+wxPoint sr_screen_physical_to_logical(const wxPoint& pp);
+wxPoint sr_screen_logical_to_physical(const wxPoint& lp);
+
 #endif // SR_SDLCOMPAT_INTERNAL_H

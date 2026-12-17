@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -198,6 +199,45 @@ static double sr_top_scale(const SrTop* t)
         return t->scale > 0 ? t->scale : 1.0;
     }
     return t && t->scale > 0 ? t->scale : 1.0;
+}
+
+// wx 的屏幕坐标与布局一致使用逻辑 DIP；SDL 窗口位置/全局鼠标/显示器边界在
+// Windows 高 DPI 下是物理像素，两者必须显式换算，否则 ClientToScreen、
+// wxGetMousePosition、弹层/提示框定位在缩放显示器上会偏移。
+wxPoint sr_screen_physical_to_logical(const wxPoint& pp)
+{
+    const double s = sr_display_scale_at(pp.x, pp.y);
+    return wxPoint(static_cast<int>(std::lround(pp.x / s)),
+                   static_cast<int>(std::lround(pp.y / s)));
+}
+
+wxPoint sr_screen_logical_to_physical(const wxPoint& lp)
+{
+    int count = 0;
+    SDL_DisplayID* ids = SDL_GetDisplays(&count);
+    double primaryScale = 1.0;
+    if (ids && count > 0) {
+        SDL_DisplayID pid = SDL_GetPrimaryDisplay();
+        const float ps = pid ? SDL_GetDisplayContentScale(pid) : 0.0f;
+        if (ps > 0.01f) primaryScale = static_cast<double>(ps);
+        for (int i = 0; i < count; ++i) {
+            SDL_Rect b{};
+            if (!SDL_GetDisplayBounds(ids[i], &b)) continue;
+            float ds = SDL_GetDisplayContentScale(ids[i]);
+            if (ds <= 0.01f) ds = 1.0f;
+            const double lx0 = b.x / ds, ly0 = b.y / ds;
+            const double lx1 = (b.x + b.w) / ds, ly1 = (b.y + b.h) / ds;
+            if (lp.x >= lx0 && lp.x < lx1 && lp.y >= ly0 && lp.y < ly1) {
+                wxPoint out(static_cast<int>(std::lround(lp.x * ds)),
+                            static_cast<int>(std::lround(lp.y * ds)));
+                SDL_free(ids);
+                return out;
+            }
+        }
+    }
+    if (ids) SDL_free(ids);
+    return wxPoint(static_cast<int>(std::lround(lp.x * primaryScale)),
+                   static_cast<int>(std::lround(lp.y * primaryScale)));
 }
 
 static void sr_apply_cursor(wxWindow* w)
@@ -447,7 +487,8 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
 
     int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
     const wxRect& r = w->impl_->rect;
-    if (r.x != wxDefaultCoord && r.y != wxDefaultCoord) {
+    const bool hasPos = (r.x != wxDefaultCoord && r.y != wxDefaultCoord);
+    if (hasPos) {
         x = r.x;
         y = r.y;
     }
@@ -456,9 +497,15 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
     if (r.height != wxDefaultCoord && r.height > 0) ch = r.height;
 
     // DIP→物理：窗口按显示缩放放大（wx GetSize/布局仍是逻辑 DIP）
-    const int cx = x != SDL_WINDOWPOS_CENTERED ? x : 100;
-    const int cy = y != SDL_WINDOWPOS_CENTERED ? y : 100;
-    const double dsc = sr_display_scale_at(cx, cy);
+    double dsc = 1.0;
+    if (hasPos) {
+        const wxPoint phys = sr_screen_logical_to_physical(wxPoint(x, y));
+        dsc = sr_display_scale_at(phys.x, phys.y);
+    } else {
+        SDL_DisplayID pid = SDL_GetPrimaryDisplay();
+        const float ps = pid ? SDL_GetDisplayContentScale(pid) : 0.0f;
+        if (ps > 0.01f) dsc = static_cast<double>(ps);
+    }
     t->scale = dsc;
     const int pw = static_cast<int>(cw * dsc + 0.5);
     const int ph = static_cast<int>(ch * dsc + 0.5);
@@ -480,7 +527,12 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
         std::fflush(stderr);
         return;
     }
-    SDL_SetWindowPosition(t->sdl, x, y);
+    if (hasPos) {
+        const wxPoint phys = sr_screen_logical_to_physical(wxPoint(x, y));
+        SDL_SetWindowPosition(t->sdl, phys.x, phys.y);
+    } else {
+        SDL_SetWindowPosition(t->sdl, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    }
     SDL_StartTextInput(t->sdl);
 #if defined(_WIN32)
     sr_apply_titlebar_sdl(t->sdl);
@@ -525,7 +577,7 @@ static wxPoint sr_toplevel_client_of_screen(SrTop* t)
 {
     int x = 0, y = 0;
     if (t && t->sdl) SDL_GetWindowPosition(t->sdl, &x, &y);
-    return wxPoint(x, y);
+    return sr_screen_physical_to_logical(wxPoint(x, y));
 }
 
 // ===========================================================================
@@ -847,8 +899,10 @@ void wxWindow::SetSize(const wxRect& r)
                 SDL_SetWindowSize(t->sdl,
                                   static_cast<int>(r.width * s + 0.5),
                                   static_cast<int>(r.height * s + 0.5));
-            if (posChanged && r.x != wxDefaultCoord && r.y != wxDefaultCoord)
-                SDL_SetWindowPosition(t->sdl, r.x, r.y);
+            if (posChanged && r.x != wxDefaultCoord && r.y != wxDefaultCoord) {
+                const wxPoint pp = sr_screen_logical_to_physical(wxPoint(r.x, r.y));
+                SDL_SetWindowPosition(t->sdl, pp.x, pp.y);
+            }
             if (sizeChanged || posChanged) sr_mark_top_full(t);
         }
         Layout();
@@ -883,7 +937,8 @@ void wxWindow::Move(int x, int y)
         impl_->rect.x = x;
         impl_->rect.y = y;
         if (t->sdl) {
-            SDL_SetWindowPosition(t->sdl, x, y);
+            const wxPoint pp = sr_screen_logical_to_physical(wxPoint(x, y));
+            SDL_SetWindowPosition(t->sdl, pp.x, pp.y);
         }
         sr_core_wake();
     } else {
@@ -899,12 +954,12 @@ wxPoint wxWindow::GetPosition() const
     if (impl_ && impl_->top && impl_->top->sdl) {
         int x = 0, y = 0;
         SDL_GetWindowPosition(impl_->top->sdl, &x, &y);
-        return wxPoint(x, y);
+        return sr_screen_physical_to_logical(wxPoint(x, y));
     }
     return impl_ ? wxPoint(impl_->rect.x, impl_->rect.y) : wxPoint();
 }
 
-wxPoint wxWindow::GetScreenPosition() const { return GetPosition(); }
+wxPoint wxWindow::GetScreenPosition() const { return ClientToScreen(wxPoint(0, 0)); }
 
 wxSize wxWindow::GetSize() const
 {
@@ -1015,18 +1070,24 @@ void wxWindow::Fit()
 void wxWindow::Centre(int direction)
 {
     (void)direction;
-    SrTop* t = sr_top_of(this);
     wxRect area(0, 0, 0, 0);
     int idx = wxDisplay::GetFromWindow(this);
     if (idx < 0) idx = 0;
     wxDisplay disp(idx);
     area = disp.GetClientArea();
-    const double csc = GetContentScaleFactor();
-    wxSize sz(static_cast<int>(GetSize().x * csc + 0.5), static_cast<int>(GetSize().y * csc + 0.5));
+    // 全部在逻辑 DIP 下计算；写入 SDL 前再换算成物理像素。
+    const wxSize sz = GetSize();
     int x = area.x + (area.width - sz.x) / 2;
     int y = area.y + (area.height - sz.y) / 2;
-    if (impl_ && impl_->top && impl_->top->sdl) SDL_SetWindowPosition(impl_->top->sdl, x, y);
-    else if (impl_) { impl_->rect.x = x; impl_->rect.y = y; }
+    if (impl_ && impl_->top && impl_->top->sdl) {
+        impl_->rect.x = x;
+        impl_->rect.y = y;
+        const wxPoint pp = sr_screen_logical_to_physical(wxPoint(x, y));
+        SDL_SetWindowPosition(impl_->top->sdl, pp.x, pp.y);
+    } else if (impl_) {
+        impl_->rect.x = x;
+        impl_->rect.y = y;
+    }
 }
 
 void wxWindow::Refresh(bool eraseBackground, const wxRect* rect)
@@ -2070,26 +2131,18 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
     if (!t || !t->win) return;
     wxWindow* target = sr_hit_test(t->win, x, y);
     if (!target) return;
+    // wx 事件坐标是“接收窗口客户区”坐标（不是顶层窗口坐标）。
+    wxPoint local;
     if (g_capture && sr_alive(g_capture)) {
         target = g_capture;
-        // 全局屏幕坐标 → capture 窗口客户坐标
-        wxPoint screen = sr_toplevel_client_of_screen(t);
-        screen.x += x;
-        screen.y += y;
-        wxPoint p(0, 0);
-        for (wxWindow* q = target; q; q = q->parent_) {
-            if (q->impl_ && q->impl_->top) break;
-            if (q->parent_) {
-                p.x += q->impl_->rect.x;
-                p.y += q->impl_->rect.y;
-            }
-        }
-        x = screen.x - p.x;
-        y = screen.y - p.y;
+        const wxPoint top = sr_toplevel_client_of_screen(t);
+        local = target->ScreenToClient(wxPoint(top.x + x, top.y + y));
+    } else {
+        local = sr_point_in(target, wxPoint(x, y));
     }
     wxMouseEvent ev(type);
-    ev.m_x = x;
-    ev.m_y = y;
+    ev.m_x = local.x;
+    ev.m_y = local.y;
     ev.m_wheelDelta = 120;
     ev.m_clickCount = clickCount;
     ev.sr_set_flags(flags);
@@ -2104,7 +2157,7 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
         wxWindow* f = g_capture && sr_alive(g_capture) ? g_capture : target;
         if (f->AcceptsFocus()) f->SetFocus();
         if (sr_alive(target)) {
-            if (auto* tc = wxDynamicCast(target, wxTextCtrl)) sr_text_click(tc, x);
+            if (auto* tc = wxDynamicCast(target, wxTextCtrl)) sr_text_click(tc, local.x);
         }
     }
 }
@@ -2112,8 +2165,8 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
 static void sr_handle_motion(SrTop* t, const SDL_Event& e)
 {
     const double sc = sr_top_scale(t);
-    const int x = static_cast<int>(e.motion.x / sc + 0.5);
-    const int y = static_cast<int>(e.motion.y / sc + 0.5);
+    const int x = static_cast<int>(std::lround(e.motion.x / sc));
+    const int y = static_cast<int>(std::lround(e.motion.y / sc));
     int flags = wxMouseEvent::FL_MOTION | sr_mod_flags(SDL_GetModState());
     if (e.motion.state & SDL_BUTTON_MASK(1)) flags |= wxMouseEvent::FL_LEFT_DOWN;
     if (e.motion.state & SDL_BUTTON_MASK(3)) flags |= wxMouseEvent::FL_RIGHT_DOWN;
@@ -2160,8 +2213,8 @@ static bool sr_is_dclick(int x, int y)
 static void sr_handle_button(SrTop* t, const SDL_Event& e)
 {
     const double sc0 = sr_top_scale(t);
-    const int x = static_cast<int>(e.button.x / sc0 + 0.5);
-    const int y = static_cast<int>(e.button.y / sc0 + 0.5);
+    const int x = static_cast<int>(std::lround(e.button.x / sc0));
+    const int y = static_cast<int>(std::lround(e.button.y / sc0));
     const bool down = e.button.down;
     int flags = sr_mod_flags(SDL_GetModState());
     switch (e.button.button) {
@@ -2186,8 +2239,10 @@ static void sr_handle_button(SrTop* t, const SDL_Event& e)
     if (!down && e.button.button == 3) {
         wxWindow* target = sr_hit_test(t->win, x, y);
         if (target) {
+            const wxPoint local = sr_point_in(target, wxPoint(x, y));
             wxContextMenuEvent ce(wxEVT_CONTEXT_MENU, target->GetId());
-            ce.SetPosition(wxPoint(x, y));
+            // wxContextMenuEvent::GetPosition() 为屏幕坐标（TocListView 会 ScreenToClient）。
+            ce.SetPosition(target->ClientToScreen(local));
             ce.SetEventObject(target);
             target->ProcessEvent(ce);
         }
@@ -2197,8 +2252,8 @@ static void sr_handle_button(SrTop* t, const SDL_Event& e)
 static void sr_handle_wheel(SrTop* t, const SDL_Event& e)
 {
     const double scw = sr_top_scale(t);
-    const int x = static_cast<int>(e.wheel.x / scw + 0.5);
-    const int y = static_cast<int>(e.wheel.y / scw + 0.5);
+    const int x = static_cast<int>(std::lround(e.wheel.x / scw));
+    const int y = static_cast<int>(std::lround(e.wheel.y / scw));
     int flags = sr_mod_flags(SDL_GetModState());
     const int rot = static_cast<int>(e.wheel.y * 120.0f);
     wxWindow* target = sr_hit_test(t->win, x, y);
@@ -2239,14 +2294,15 @@ static void sr_handle_drop(SrTop* t, const SDL_Event& e)
 {
     if (!t || !t->win || !e.drop.data) return;
     const double scd = sr_top_scale(t);
-    const int x = static_cast<int>(e.drop.x / scd + 0.5);
-    const int y = static_cast<int>(e.drop.y / scd + 0.5);
+    const int x = static_cast<int>(std::lround(e.drop.x / scd));
+    const int y = static_cast<int>(std::lround(e.drop.y / scd));
     wxWindow* target = sr_hit_test(t->win, x, y);
     for (wxWindow* w = target; w; w = w->parent_) {
         if (w->GetDropTarget()) {
             wxArrayString files;
             files.Add(wxString::FromUTF8(e.drop.data));
-            w->GetDropTarget()->OnDropFiles(x, y, files);
+            const wxPoint p = sr_point_in(w, wxPoint(x, y));
+            w->GetDropTarget()->OnDropFiles(p.x, p.y, files);
             return;
         }
     }
