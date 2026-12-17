@@ -244,9 +244,13 @@ static const wxColour& sr_bg_of(const wxWindow* w)
 }
 
 // 递归绘制窗口树（canvas 已按 scale 缩放；坐标为窗口相对逻辑坐标）
-static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay);
+static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay,
+                       int tx, int ty);
 
-static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay)
+// ax/ay：窗口在顶层客户区的绝对逻辑坐标（用于裁剪/命中/上下文）；
+// tx/ty：相对父窗口客户区的平移量（父级 canvas 已平移到父窗口原点，不可重复加绝对坐标）。
+static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay,
+                      int tx, int ty)
 {
     if (!sr_alive(w) || !w->impl_ || w->impl_->hidden) return;
     const wxRect& r = w->impl_->rect;
@@ -258,7 +262,7 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
         return;
 
     canvas->save();
-    canvas->translate(static_cast<SkScalar>(ax), static_cast<SkScalar>(ay));
+    canvas->translate(static_cast<SkScalar>(tx), static_cast<SkScalar>(ty));
     canvas->clipRect(SkRect::MakeWH(static_cast<SkScalar>(wpx), static_cast<SkScalar>(hpx)));
 
     // 背景：显式设置用显式色；PAINT 风格不填（自绘铺满）；其余填默认灰。
@@ -291,16 +295,18 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
 
     for (wxWindow* c : w->children_) {
         if (!c || !c->impl_ || c->impl_->hidden) continue;
-        paint_tree(c, canvas, scale, ax + c->impl_->rect.x, ay + c->impl_->rect.y);
+        paint_tree(c, canvas, scale, ax + c->impl_->rect.x, ay + c->impl_->rect.y,
+                   c->impl_->rect.x, c->impl_->rect.y);
     }
     g_paint_ctx.canvas = nullptr;
     g_paint_ctx.window = nullptr;
     canvas->restore();
 }
 
-static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay)
+static void paint_tree(wxWindow* w, SkCanvas* canvas, double scale, int ax, int ay,
+                       int tx, int ty)
 {
-    paint_one(w, canvas, scale, ax, ay);
+    paint_one(w, canvas, scale, ax, ay, tx, ty);
 }
 
 static bool sr_toplevel_shown(SrTop* t)
@@ -368,7 +374,7 @@ static void sr_paint_toplevel(SrTop* t)
     canvas->scale(static_cast<SkScalar>(t->scale), static_cast<SkScalar>(t->scale));
     const SkIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;
-    paint_one(t->win, canvas, t->scale, 0, 0);
+    paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
     g_paint_dirty = prevDirty;
     canvas->restore();
 
@@ -413,7 +419,7 @@ void sr_render_window_tree_to_canvas(wxWindow* win, SkCanvas* canvas, double sca
     if (!win || !canvas) return;
     const SkIRect prevDirty = g_paint_dirty;
     g_paint_dirty.setLTRB(-1000000, -1000000, 1000000, 1000000);
-    paint_one(win, canvas, scale > 0 ? scale : 1.0, 0, 0);
+    paint_one(win, canvas, scale > 0 ? scale : 1.0, 0, 0, 0, 0);
     g_paint_dirty = prevDirty;
     // paint_one 不负责顶层子窗（win 自身作为根），其子窗已在内部递归。
     (void)w;
