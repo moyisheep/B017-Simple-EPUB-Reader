@@ -97,7 +97,25 @@ bool SdlRenderTarget::begin(int width_px, int height_px)
     return true;
 }
 
-void SdlRenderTarget::end() { pixels_dirty_ = true; }
+void SdlRenderTarget::end()
+{
+    pixels_dirty_ = true;
+    if (std::getenv("SR_BACKEND_TRACE")) {
+        static int frames = 0;
+        if ((frames++ % 100) == 0) {
+            size_t dark = 0, nonwhite = 0;
+            const size_t n = static_cast<size_t>(width_) * height_;
+            for (size_t i = 0; i < n; ++i) {
+                const std::uint8_t* p = m_impl->buf.data() + i * 4;
+                if (p[0] < 120 && p[1] < 120 && p[2] < 120) ++dark;
+                if (p[0] < 250 || p[1] < 250 || p[2] < 250) ++nonwhite;
+            }
+            std::fprintf(stderr, "[sdlbuf] frame#%d %dx%d dark=%zu nonwhite=%zu\n",
+                         frames, width_, height_, dark, nonwhite);
+            std::fflush(stderr);
+        }
+    }
+}
 void SdlRenderTarget::present() {}
 
 void SdlRenderTarget::set_transform_scale(float sx, float sy, float ox, float oy)
@@ -180,6 +198,14 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 {
     const auto* rec = sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return;
+    if (std::getenv("SR_BACKEND_TRACE")) {
+        static int calls = 0;
+        if ((calls++ % 200) == 0) {
+            std::fprintf(stderr, "[sdltext] call#%d text='%.20s' pos=(%.1f,%.1f) base=%p size=%.1f kx=%.2f\n",
+                         calls, text, (float)pos.x, (float)pos.y, (void*)rec->base, rec->size, sx_*rsx_);
+            std::fflush(stderr);
+        }
+    }
     const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     const float px = rec->size * ky;                 // 物理像素字号
     RGBA c = to_rgba(color);

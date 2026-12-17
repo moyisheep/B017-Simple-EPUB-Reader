@@ -129,6 +129,14 @@ struct MaskLayerPaint {
     const litehtml::image* source = nullptr;        // 非 url 源（渐变等）
 };
 
+// 后端无关的解码位图帧 / 图片提供器（宿主落屏/截图/书内图解码共用）。
+struct DecodedImage {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba;   // RGBA8 straight，stride=width*4
+};
+using ImageProvider = std::function<std::vector<std::uint8_t>(const std::string& url)>;
+
 struct IRenderTarget
 {
     virtual ~IRenderTarget() = default;
@@ -217,6 +225,18 @@ struct IRenderTarget
 
     // ---- 截图（设备读取部分；落盘 PNG，路径为 UTF-8 窄串）----
     virtual bool snapshot_png(const std::string& utf8_path) = 0;
+
+    // ---- 表面/导出（后端无关；宿主落屏、帧去重、截图、书内图提供）----
+    // RGBA8 straight 像素缓冲（惰性同步）；pixel_sync_count 供 host 帧未变跳过。
+    virtual const std::vector<std::uint8_t>& rgba() = 0;
+    virtual std::uint64_t pixel_sync_count() const = 0;
+    virtual bool save_png(const std::string& path) const = 0;
+    virtual bool save_ppm(const std::string& path) const = 0;
+    virtual int width() const = 0;
+    virtual int height() const = 0;
+    virtual void set_image_provider(ImageProvider provider) = 0;
+    virtual const DecodedImage* get_image(const std::string& url) = 0;
+    virtual void clear_image_cache() = 0;
 };
 
 // ------------------------------------------------------------
@@ -225,5 +245,12 @@ struct IRenderTarget
 //   render::create_skia_target()（render/skia_backend.cpp）
 // 具体后端经后端头文件工厂构造；容器回调转发至本接口面。
 // ------------------------------------------------------------
+
+// ---- 后端中性工厂 + 运行时选择 ----
+// SR_RENDER_BACKEND 编译期默认；运行时 env SR_BACKEND=sdl|skia 可覆盖（验证/回退）。
+// 返回 IRenderTarget/IMetrics 抽象面，宿主不再依赖具体后端类型。
+std::unique_ptr<IMetrics> create_metrics();
+std::unique_ptr<IRenderTarget> create_target(int width_px, int height_px);
+bool backend_is_sdl();   // 当前生效后端是否为 SDL
 
 } // namespace render

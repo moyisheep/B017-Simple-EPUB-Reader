@@ -52,14 +52,8 @@ struct DrawProfile
 };
 DrawProfile take_draw_profile();
 
-// 解码后的位图帧（RGBA8，straight alpha，stride = width*4）。
-// 解码后的位图帧（RGBA8，straight alpha，stride = width*4），由本头提供定义。
-struct SkiaDecodedImage
-{
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> rgba;
-};
+// 解码位图帧统一为后端无关的 render::DecodedImage（RenderInterfaces.h）。
+using SkiaDecodedImage = DecodedImage;
 
 class SkiaRenderTarget final : public IRenderTarget {
 public:
@@ -126,24 +120,24 @@ public:
     bool snapshot_png(const std::string& utf8_path) override;
 
     // ---- 具体类型面（UI 宿主 / 无头渲染用）----
-    int width() const { return width_; }
-    int height() const { return height_; }
+    int width() const override { return width_; }
+    int height() const override { return height_; }
     // RGBA8 straight 像素缓冲；首次调用把 SkSurface 光栅同步进来（惰性）
-    const std::vector<std::uint8_t>& rgba();
+    const std::vector<std::uint8_t>& rgba() override;
     // P2-1：实际执行全缓冲像素同步（premul→straight 读回）的次数。缓存命中
     // （帧内重复 rgba()/save_* 且缓冲未脏）不增加计数；仅供回归测试/诊断，
     // 不改变任何既有公共签名。
-    std::uint64_t pixel_sync_count() const { return pixel_sync_count_; }
-    bool save_ppm(const std::string& path) const;
+    std::uint64_t pixel_sync_count() const override { return pixel_sync_count_; }
+    bool save_ppm(const std::string& path) const override;
     // PNG 导出（stb_image_write；实现宏在本 TU 定义）
-    bool save_png(const std::string& path) const;
+    bool save_png(const std::string& path) const override;
 
-    using ImageProvider = std::function<std::vector<std::uint8_t>(const std::string& url)>;
-    void set_image_provider(ImageProvider provider) { image_provider_ = std::move(provider); }
+    using ImageProvider = render::ImageProvider;
+    void set_image_provider(ImageProvider provider) override { image_provider_ = std::move(provider); }
     // 取/解码（provider 拉字节 → stb 解码 → 按 URL 缓存）。失败返回 nullptr。
-    const SkiaDecodedImage* get_image(const std::string& url);
+    const DecodedImage* get_image(const std::string& url) override;
     // 换书清零图片解码缓存（审计/批量场景防跨书累积；宿主单书阅读无需调）。
-    void clear_image_cache() { image_cache_.clear(); }
+    void clear_image_cache() override { image_cache_.clear(); }
 
 private:
     void sync_pixels() const;   // N32 premul → RGBA straight 读回
@@ -170,7 +164,7 @@ private:
     mutable std::uint64_t pixel_sync_count_ = 0;  // P2-1：实际全缓冲同步次数（缓存命中不增）
 
     ImageProvider image_provider_;
-    std::unordered_map<std::string, SkiaDecodedImage> image_cache_;
+    std::unordered_map<std::string, DecodedImage> image_cache_;
 };
 
 // ---- 工厂 ----

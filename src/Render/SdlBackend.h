@@ -20,11 +20,7 @@
 
 namespace render {
 
-struct SdlDecodedImage {
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> rgba;
-};
+using SdlDecodedImage = DecodedImage;
 
 class SdlRenderTarget final : public IRenderTarget {
 public:
@@ -86,17 +82,17 @@ public:
     bool snapshot_png(const std::string& utf8_path) override;
 
     // ---- 具体类型面（与 SkiaRenderTarget 对齐）----
-    int width() const { return width_; }
-    int height() const { return height_; }
-    const std::vector<std::uint8_t>& rgba();
-    std::uint64_t pixel_sync_count() const { return pixel_sync_count_; }
-    bool save_ppm(const std::string& path) const;
-    bool save_png(const std::string& path) const;
+    int width() const override { return width_; }
+    int height() const override { return height_; }
+    const std::vector<std::uint8_t>& rgba() override;
+    std::uint64_t pixel_sync_count() const override { return pixel_sync_count_; }
+    bool save_ppm(const std::string& path) const override;
+    bool save_png(const std::string& path) const override;
 
-    using ImageProvider = std::function<std::vector<std::uint8_t>(const std::string& url)>;
-    void set_image_provider(ImageProvider provider) { image_provider_ = std::move(provider); }
-    const SdlDecodedImage* get_image(const std::string& url);
-    void clear_image_cache() { image_cache_.clear(); }
+    using ImageProvider = render::ImageProvider;
+    void set_image_provider(ImageProvider provider) override { image_provider_ = std::move(provider); }
+    const DecodedImage* get_image(const std::string& url) override;
+    void clear_image_cache() override { image_cache_.clear(); }
 
 private:
     struct Impl;
@@ -113,7 +109,7 @@ private:
     mutable std::uint64_t pixel_sync_count_ = 0;
 
     ImageProvider image_provider_;
-    std::unordered_map<std::string, SdlDecodedImage> image_cache_;
+    std::unordered_map<std::string, DecodedImage> image_cache_;
 };
 
 std::unique_ptr<IMetrics> create_sdl_metrics();

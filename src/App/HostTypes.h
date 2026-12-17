@@ -124,7 +124,7 @@ struct TabState {
     std::uint64_t lastActiveSeq = 0;
 
     std::unique_ptr<render::IMetrics> metrics;
-    std::unique_ptr<render::SkiaRenderTarget> target;
+    std::unique_ptr<render::IRenderTarget> target;   // 后端无关（Skia/SDL 经 create_target 选择）
     std::unique_ptr<PortableContainer> container;
     std::shared_ptr<Book> book;
     litehtml::document::ptr doc;

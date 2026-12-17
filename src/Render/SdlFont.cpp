@@ -9,6 +9,10 @@
 
 #include <fontconfig/fontconfig.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "../Platform/Platform.h"   // plat::fs_path_from_utf8（UTF-8 路径）
 
 namespace render {
@@ -46,6 +50,23 @@ void unregister_font(litehtml::uint_ptr h)
 FontLibrary::FontLibrary()
 {
     FT_Init_FreeType(&ft);
+#ifdef _WIN32
+    // fontconfig 需配置文件定位系统字体目录。未显式指定 FONTCONFIG_FILE 时，
+    // 自动指向 exe 同目录的 fonts.conf（随包部署，指向 C:\Windows\Fonts），免手动 env。
+    if (!std::getenv("FONTCONFIG_FILE")) {
+        char mod[MAX_PATH] = {0};
+        if (GetModuleFileNameA(nullptr, mod, MAX_PATH)) {
+            std::string dir(mod);
+            const size_t slash = dir.find_last_of("\\/");
+            if (slash != std::string::npos) dir.resize(slash);
+            const std::string conf = dir + "\\fonts.conf";
+            if (GetFileAttributesA(conf.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                static std::string env = "FONTCONFIG_FILE=" + conf;
+                _putenv(env.c_str());
+            }
+        }
+    }
+#endif
 }
 
 FontLibrary::~FontLibrary()
@@ -88,6 +109,11 @@ bool FontLibrary::match_system(const std::string& family, bool bold, bool italic
         FcPatternDestroy(match);
     }
     FcConfigDestroy(cfg);
+    if (std::getenv("SR_BACKEND_TRACE")) {
+        std::fprintf(stderr, "[fc] match family='%s' ok=%d file='%s'\n",
+                     family.c_str(), ok ? 1 : 0, file.c_str());
+        std::fflush(stderr);
+    }
     return ok;
 }
 

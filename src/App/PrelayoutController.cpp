@@ -154,6 +154,16 @@ public:
                          const litehtml::shadow_paint&) override {}
     void clear_device_caches() override {}
     bool snapshot_png(const std::string&) override { return false; }
+    // 表面/导出：metrics-only 预排版通道不落屏，空实现。
+    const std::vector<std::uint8_t>& rgba() override { static const std::vector<std::uint8_t> e; return e; }
+    std::uint64_t pixel_sync_count() const override { return 0; }
+    bool save_png(const std::string&) const override { return false; }
+    bool save_ppm(const std::string&) const override { return false; }
+    int width() const override { return 0; }
+    int height() const override { return 0; }
+    void set_image_provider(render::ImageProvider) override {}
+    const render::DecodedImage* get_image(const std::string&) override { return nullptr; }
+    void clear_image_cache() override {}
 };
 
 class PrelayoutService {
@@ -197,7 +207,7 @@ private:
     void run(const Job& job, const JobToken& token) {
             if (token.cancelled()) return;
             auto res = std::make_shared<PrelaidDoc>();
-            res->metrics = std::shared_ptr<render::IMetrics>(render::create_skia_metrics());
+    res->metrics = std::shared_ptr<render::IMetrics>(render::create_metrics());
             res->target = std::make_shared<NullRenderTarget>();
             res->container = std::make_shared<PortableContainer>(
                 res->metrics.get(), res->target.get(), job.ctx->vw, job.ctx->vh);
@@ -459,7 +469,7 @@ void prelayout_refresh_context() {
     const wxSize sz = g_host.canvas->GetClientSize();
     auto ctx = std::make_shared<PlContext>();
     ctx->book = g_host.active->book;
-    ctx->metrics = std::shared_ptr<render::IMetrics>(render::create_skia_metrics());
+    ctx->metrics = std::shared_ptr<render::IMetrics>(render::create_metrics());
     ctx->target = std::make_shared<NullRenderTarget>();
     ctx->templ = std::make_shared<PortableContainer>(
         ctx->metrics.get(), ctx->target.get(),

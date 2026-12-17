@@ -360,8 +360,8 @@ void apply_settings_pending(bool themeChanged);
 
 // 渲染对象惰性创建：UI 首章 worker 路径也需 target/container 才能建上下文。
 void ensure_render_objects(int w, int h) {
-    if (!g_host.active->metrics) g_host.active->metrics = render::create_skia_metrics();
-    if (!g_host.active->target)  g_host.active->target = render::create_skia_target(w, h);
+    if (!g_host.active->metrics) g_host.active->metrics = render::create_metrics();
+    if (!g_host.active->target)  g_host.active->target = render::create_target(w, h);
     if (!g_host.active->container) {
         g_host.active->container = std::make_unique<PortableContainer>(g_host.active->metrics.get(), g_host.active->target.get(), w, h);
         // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。
@@ -1369,6 +1369,18 @@ static void present_display_frame(wxDC& dc, TabState* a) {
         }
     }
     if (cache.bmp.IsOk()) dc.DrawBitmap(cache.bmp, 0, 0, false);
+}
+
+// 落屏细分计时包装（SR_PAINT_TRACE）：cache 拷贝 vs DrawBitmap。
+static void present_display_frame_traced(wxDC& dc, TabState* a)
+{
+    if (!std::getenv("SR_PAINT_TRACE")) { present_display_frame(dc, a); return; }
+    const auto t0 = std::chrono::steady_clock::now();
+    present_display_frame(dc, a);
+    const auto t1 = std::chrono::steady_clock::now();
+    std::fprintf(stderr, "[pdf] total=%.1f\n",
+                 std::chrono::duration<double, std::milli>(t1 - t0).count());
+    std::fflush(stderr);
 }
 
 // 命中即整帧落屏；任一可视单元未就绪/超高 → 整帧回退常规绘制（不留半帧）。

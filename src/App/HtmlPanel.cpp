@@ -277,7 +277,7 @@ private:
 // ------------------------------------------------------------
 struct HtmlDocumentView::Impl {
     std::unique_ptr<render::IMetrics> metrics;
-    std::unique_ptr<render::SkiaRenderTarget> target;
+    std::unique_ptr<render::IRenderTarget> target;
     std::unique_ptr<HtmlPanelContainer> container;
     litehtml::document::ptr doc;
     int w = 0, h = 0;
@@ -371,8 +371,8 @@ HtmlDocumentView::HtmlDocumentView(int width_px, int height_px)
 {
     impl_->w = std::max(1, width_px);
     impl_->h = std::max(1, height_px);
-    impl_->metrics = render::create_skia_metrics();
-    impl_->target = render::create_skia_target(impl_->w, impl_->h);
+    impl_->metrics = render::create_metrics();
+    impl_->target = render::create_target(impl_->w, impl_->h);
     impl_->container = std::make_unique<HtmlPanelContainer>(
         impl_->metrics.get(), impl_->target.get(), impl_->w, impl_->h,
         &impl_->image_provider, &impl_->link_handler, &impl_->form_handler,

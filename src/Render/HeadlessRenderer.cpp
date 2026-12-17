@@ -158,8 +158,8 @@ private:
     std::string culture_;
 };
 
-// 固定 Skia 后端（SoftwareBackend 已退役）。
-using HeadlessDocContainer = HeadlessDocContainerT<SkiaRenderTarget, SkiaDecodedImage>;
+// 后端无关：get_image/save_png 已提升进 IRenderTarget，模板用抽象面 + DecodedImage。
+using HeadlessDocContainer = HeadlessDocContainerT<IRenderTarget, DecodedImage>;
 
 } // namespace
 
@@ -183,9 +183,9 @@ bool render_html_impl(const std::string& html,
     // P2-14：解析语言/地区（空 language 跟随系统；默认 zh/CN 兼容）。
     const auto [lang, cult] = resolve_headless_language(language, culture);
 
-    // 固定 Skia 后端（SoftwareBackend 已退役）；backend 形参保留兼容调用方但忽略。
-    auto metrics = create_skia_metrics();
-    auto target = create_skia_target(width_px, max_height_px);
+    // 后端中性工厂（Skia/SDL 经 SR_BACKEND/编译宏选择）；backend 形参保留兼容但忽略。
+    auto metrics = create_metrics();
+    auto target = create_target(width_px, max_height_px);
     (void)backend;
     // 图片通道：先在包装层解析 data:<...>;base64,<payload>（数学栅格位图走内联 URI），
     // 非 data URI 再透传调用方注入的 provider（文件 / 内存表等）。

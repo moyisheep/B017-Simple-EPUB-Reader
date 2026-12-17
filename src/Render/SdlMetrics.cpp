@@ -144,6 +144,10 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
         if (std::find(chain.begin(), chain.end(), cand) == chain.end() && cand != base)
             chain.push_back(cand);
     }
+    if (std::getenv("SR_BACKEND_TRACE")) {
+        std::fprintf(stderr, "[sdlfont] create family='%s' base=%p\n", descr.family, (void*)base);
+        std::fflush(stderr);
+    }
     // 兜底：CJK / 默认族
     if (!base) {
         std::string file; int idx = 0;

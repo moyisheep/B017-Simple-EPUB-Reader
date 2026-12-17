@@ -13,6 +13,7 @@ set(RENDER_SOURCES
     src/Render/SdlFont.cpp
     src/Render/SdlMetrics.cpp
     src/Render/SdlBackend.cpp
+    src/Render/RenderBackend.cpp
 )
 
 add_library(render STATIC ${RENDER_SOURCES})
