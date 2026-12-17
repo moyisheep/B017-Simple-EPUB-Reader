@@ -16,7 +16,7 @@
 
 #include "../Book/Book.h"                 // Book (shared_ptr member in TabState)
 #include "../Render/RenderInterfaces.h"   // render::IMetrics
-#include "../Render/SkiaBackend.h"        // render::SkiaRenderTarget
+#include "../Render/SdlBackend.h"         // render::SdlRenderTarget（target 已抽象为 IRenderTarget）
 #include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
 #include "../Render/ReadingLayout.h"      // reading::AutoScrollController, ReadingViewPrefs
 #include "ScrollMetrics.h"                // scrollmetrics::BookMetrics

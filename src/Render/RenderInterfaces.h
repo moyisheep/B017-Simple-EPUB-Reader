@@ -239,18 +239,33 @@ struct IRenderTarget
     virtual void clear_image_cache() = 0;
 };
 
-// ------------------------------------------------------------
-// 工厂
-//   render::create_skia_metrics()（render/skia_metrics.cpp，Windows/Linux 同源）
-//   render::create_skia_target()（render/skia_backend.cpp）
-// 具体后端经后端头文件工厂构造；容器回调转发至本接口面。
-// ------------------------------------------------------------
+// ---- SR_PAINT_STATS 诊断：doc 绘制段文本/图片耗时累计（后端无关）----
+struct DrawProfile
+{
+    double text_ms = 0.0;
+    double text_pre_ms = 0.0;
+    double text_blit_ms = 0.0;
+    double image_ms = 0.0;
+    double image_prep_ms = 0.0;
+    double image_scale_ms = 0.0;
+    double image_scale_surf_ms = 0.0;
+    double image_scale_draw_ms = 0.0;
+    double image_scale_snap_ms = 0.0;
+    double image_scale_put_ms = 0.0;
+    double image_blit_ms = 0.0;
+    long long text_calls = 0;
+    long long image_calls = 0;
+    char last_image_key[96] = {0};
+    int last_image_src_w = 0, last_image_src_h = 0;
+    int last_image_dst_w = 0, last_image_dst_h = 0;
+    int last_image_prescaled = 0;
+};
+DrawProfile take_draw_profile();
 
 // ---- 后端中性工厂 + 运行时选择 ----
-// SR_RENDER_BACKEND 编译期默认；运行时 env SR_BACKEND=sdl|skia 可覆盖（验证/回退）。
-// 返回 IRenderTarget/IMetrics 抽象面，宿主不再依赖具体后端类型。
+// 编译期默认 SDL；运行时 env SR_BACKEND 可覆盖。返回抽象面，宿主不依赖具体后端。
 std::unique_ptr<IMetrics> create_metrics();
 std::unique_ptr<IRenderTarget> create_target(int width_px, int height_px);
-bool backend_is_sdl();   // 当前生效后端是否为 SDL
+bool backend_is_sdl();
 
 } // namespace render

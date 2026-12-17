@@ -398,6 +398,7 @@ static void sr_window_abs_logical(wxWindow* w, SrTop* t, int& ox, int& oy)
 
 bool sr_direct_present_eligible(wxWindow* w)
 {
+    if (std::getenv("SR_NO_DIRECT_PRESENT")) return false;   // 调试开关
     SrTop* t = sr_top_of(w);
     if (!t || !t->dirty || t->dirtyAll || !w || !w->impl_) return false;
     int ox, oy; sr_window_abs_logical(w, t, ox, oy);

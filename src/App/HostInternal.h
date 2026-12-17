@@ -30,7 +30,7 @@
 #include "../Core/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "../Core/Breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
-#include "../Render/SkiaBackend.h"
+#include "../Render/SdlBackend.h"
 #include "../Render/LitehtmlClip.h"   // litehtml clipping* 链 → IRenderTarget 裁剪栈
 #include "../Render/SvgCache.h"        // 原生内联 SVG 解析/栅格缓存
 #include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）

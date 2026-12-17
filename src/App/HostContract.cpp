@@ -38,11 +38,7 @@
 #include "../Engine/JsBrowser.h"       // 新 JS 引擎（真实 DOM）
 #include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
-#include "../Render/SkiaBackend.h"   // SR_PAINT_STATS：draw_text/draw_image 分项计时
-#include "../Render/SkiaMetrics.h"      // G10①：skia_detail::lookup_font / cjk_fallback_for
-#include "include/core/SkFont.h"
-#include "include/core/SkFontMetrics.h"
-#include "include/core/SkRect.h"
+#include "../Render/SdlBackend.h"    // SR_PAINT_STATS：DrawProfile（后端无关，RenderInterfaces.h）
 
 namespace ui_portable {
 
