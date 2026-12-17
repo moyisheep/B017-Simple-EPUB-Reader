@@ -24,6 +24,8 @@ namespace render {
 
 namespace {
 inline std::uint8_t clamp8(int v) { return static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
+// 快速 /255（0..65535 精确），替代逐像素整数除法。
+inline int div255(int x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
 
 struct RGBA { std::uint8_t r, g, b, a; };
 inline RGBA to_rgba(const litehtml::web_color& c)
@@ -218,31 +220,36 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     float baseline = (pos.y - oy_) * ky + rec->ascent * ky;
     float penx = (pos.x - ox_) * kx;
 
+    // 字形位图缓存命中 + 快速 /255 混合；op==1 走纯色快路径。
+    const bool opaque_pass = (op >= 0.999f);
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph) {
-        if (FT_Load_Glyph(face, glyph, FT_LOAD_RENDER) != 0) return;
-        FT_GlyphSlot g = face->glyph;
-        FT_Bitmap& bm = g->bitmap;
-        int gx = static_cast<int>(std::lround(penx)) + g->bitmap_left;
-        int gy = static_cast<int>(std::lround(baseline)) - g->bitmap_top;
-        for (unsigned int r = 0; r < bm.rows; ++r) {
-            int yy = gy + static_cast<int>(r);
+        const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
+        if (!cg) return;
+        if (!cg->valid) { penx += cg->advance_x; return; }
+        const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
+        const int gy = static_cast<int>(std::lround(baseline)) - cg->bitmap_top;
+        const int cr = c.r, cg_ = c.g, cb = c.b;
+        for (int r = 0; r < cg->rows; ++r) {
+            const int yy = gy + r;
             if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
-            const std::uint8_t* src = bm.buffer + r * bm.pitch;
+            const std::uint8_t* src = cg->bitmap.data() + static_cast<size_t>(r) * cg->pitch;
             std::uint8_t* dst = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
-            for (unsigned int col = 0; col < bm.width; ++col) {
-                int xx = gx + static_cast<int>(col);
-                if (xx < clip.x0 || xx >= clip.x1 || xx < 0 || xx >= width_) continue;
-                int a = static_cast<int>(src[col] * op);
+            const int xlo = std::max(clip.x0, 0) - gx;
+            const int xhi = std::min(clip.x1, width_) - gx;
+            const int c0 = std::max(0, xlo), c1 = std::min(cg->width, xhi);
+            for (int col = c0; col < c1; ++col) {
+                const int a = opaque_pass ? src[col] : static_cast<int>(src[col] * op);
                 if (a <= 0) continue;
-                std::uint8_t* p = dst + xx * 4;
+                std::uint8_t* p = dst + (gx + col) * 4;
+                if (a >= 255) { p[0]=cr; p[1]=cg_; p[2]=cb; p[3]=255; continue; }
                 const int inv = 255 - a;
-                p[0] = clamp8((c.r * a + p[0] * inv) / 255);
-                p[1] = clamp8((c.g * a + p[1] * inv) / 255);
-                p[2] = clamp8((c.b * a + p[2] * inv) / 255);
-                p[3] = clamp8(a + p[3] * inv / 255);
+                p[0] = static_cast<std::uint8_t>(div255(cr * a + p[0] * inv));
+                p[1] = static_cast<std::uint8_t>(div255(cg_ * a + p[1] * inv));
+                p[2] = static_cast<std::uint8_t>(div255(cb * a + p[2] * inv));
+                p[3] = static_cast<std::uint8_t>(div255(a * 255 + p[3] * inv));
             }
         }
-        penx += static_cast<float>(g->advance.x) / 64.0f;
+        penx += cg->advance_x;
     };
 
     if (segs.empty()) {

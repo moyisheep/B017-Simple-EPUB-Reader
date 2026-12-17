@@ -18,6 +18,21 @@
 namespace render {
 namespace sdl_detail {
 
+// ---- fontconfig 全局缓存 ----
+// FcInitLoadConfigAndFonts 会扫描全部系统字体，开销极大；进程级只加载一次。
+// 码点→回退字面缓存：同一码点只做一次 fontconfig 覆盖匹配。
+namespace {
+std::mutex g_fc_mtx;
+FcConfig* g_fc_cfg = nullptr;
+std::unordered_map<std::uint32_t, FT_Face> g_cp_face_cache;
+FcConfig* fc_config()
+{
+    std::lock_guard<std::mutex> lk(g_fc_mtx);
+    if (!g_fc_cfg) g_fc_cfg = FcInitLoadConfigAndFonts();
+    return g_fc_cfg;
+}
+} // namespace
+
 // ---- 句柄注册表 ----
 namespace {
 std::mutex g_font_mtx;
@@ -85,7 +100,7 @@ FontLibrary& font_library()
 bool FontLibrary::match_system(const std::string& family, bool bold, bool italic,
                                std::string& file, int& face_index)
 {
-    FcConfig* cfg = FcInitLoadConfigAndFonts();
+    FcConfig* cfg = fc_config();
     if (!cfg) return false;
     FcPattern* pat = FcPatternCreate();
     if (!family.empty()) FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(family.c_str()));
@@ -108,7 +123,6 @@ bool FontLibrary::match_system(const std::string& family, bool bold, bool italic
         }
         FcPatternDestroy(match);
     }
-    FcConfigDestroy(cfg);
     if (std::getenv("SR_BACKEND_TRACE")) {
         std::fprintf(stderr, "[fc] match family='%s' ok=%d file='%s'\n",
                      family.c_str(), ok ? 1 : 0, file.c_str());
@@ -143,8 +157,14 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
     if (rec.base && FT_Get_Char_Index(rec.base, cp) != 0) return rec.base;
     for (FT_Face f : rec.css_chain)
         if (f && FT_Get_Char_Index(f, cp) != 0) return f;
-    // fontconfig 覆盖匹配：按码点找系统字面
-    FcConfig* cfg = FcInitLoadConfigAndFonts();
+    // 码点→字面缓存命中直接返回（避免每字重复 fontconfig 匹配）
+    {
+        std::lock_guard<std::mutex> lk(g_fc_mtx);
+        auto it = g_cp_face_cache.find(cp);
+        if (it != g_cp_face_cache.end()) return it->second ? it->second : rec.base;
+    }
+    // fontconfig 覆盖匹配：按码点找系统字面（配置已全局缓存）
+    FcConfig* cfg = fc_config();
     if (!cfg) return rec.base;
     FcCharSet* cs = FcCharSetCreate();
     FcCharSetAddChar(cs, cp);
@@ -165,7 +185,10 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
         }
         FcPatternDestroy(match);
     }
-    FcConfigDestroy(cfg);
+    {
+        std::lock_guard<std::mutex> lk(g_fc_mtx);
+        g_cp_face_cache.emplace(cp, found);
+    }
     return found ? found : rec.base;
 }
 
@@ -193,6 +216,50 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
     hb_buffer_destroy(buf);
     hb_font_destroy(hb_font);
     return w;
+}
+
+// ---- 字形位图缓存 ----
+namespace {
+std::mutex g_glyph_mtx;
+struct GlyphKey {
+    FT_Face face; FT_UInt glyph; int size_q;   // size_q = px*64 量化
+    bool operator==(const GlyphKey& o) const {
+        return face == o.face && glyph == o.glyph && size_q == o.size_q;
+    }
+};
+struct GlyphKeyHash {
+    size_t operator()(const GlyphKey& k) const {
+        return std::hash<const void*>()(k.face) ^ (std::hash<FT_UInt>()(k.glyph) << 1) ^
+               (std::hash<int>()(k.size_q) << 2);
+    }
+};
+std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> g_glyph_cache;
+} // namespace
+
+const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
+{
+    if (!face) return nullptr;
+    const GlyphKey key{face, glyph, static_cast<int>(px * 64.0f + 0.5f)};
+    std::lock_guard<std::mutex> lk(g_glyph_mtx);
+    auto it = g_glyph_cache.find(key);
+    if (it != g_glyph_cache.end()) return &it->second;
+    CachedGlyph cg;
+    set_face_size(face, px);
+    if (FT_Load_Glyph(face, glyph, FT_LOAD_RENDER) == 0) {
+        FT_GlyphSlot g = face->glyph;
+        cg.width = g->bitmap.width;
+        cg.rows = g->bitmap.rows;
+        cg.pitch = g->bitmap.pitch;
+        cg.bitmap_left = g->bitmap_left;
+        cg.bitmap_top = g->bitmap_top;
+        cg.advance_x = static_cast<float>(g->advance.x) / 64.0f;
+        if (g->bitmap.buffer && cg.rows > 0 && cg.pitch > 0)
+            cg.bitmap.assign(g->bitmap.buffer, g->bitmap.buffer + static_cast<size_t>(cg.rows) * cg.pitch);
+        cg.valid = true;
+    }
+    if (g_glyph_cache.size() > 8192) g_glyph_cache.clear();
+    auto res = g_glyph_cache.emplace(key, std::move(cg));
+    return &res.first->second;
 }
 
 std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,

@@ -89,5 +89,15 @@ void set_face_size(FT_Face face, float px);
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
 
+// 字形位图缓存：避免同一 (字面,字形,字号) 重复 FT_Load_Glyph 栅格化。
+struct CachedGlyph {
+    std::vector<std::uint8_t> bitmap;   // 灰度覆盖
+    int width = 0, rows = 0, pitch = 0;
+    int bitmap_left = 0, bitmap_top = 0;
+    float advance_x = 0.0f;             // 设备像素
+    bool valid = false;
+};
+const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px);
+
 } // namespace sdl_detail
 } // namespace render
