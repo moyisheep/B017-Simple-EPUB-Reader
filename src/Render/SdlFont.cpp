@@ -93,6 +93,7 @@ FontLibrary::~FontLibrary()
 {
     for (auto& kv : sys_faces) if (kv.second) FT_Done_Face(kv.second);
     for (auto& pf : private_fonts) if (pf.face) FT_Done_Face(pf.face);
+    for (FT_Face f : retired_faces) if (f) FT_Done_Face(f);
     if (ft) FT_Done_FreeType(ft);
 }
 

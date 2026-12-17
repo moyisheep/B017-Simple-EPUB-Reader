@@ -84,6 +84,8 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     const bool bold = descr.weight >= 600;
     const bool italic = descr.style != litehtml::font_style_normal;
     sdl_detail::FontLibrary& lib = sdl_detail::font_library();
+    // 持锁遍历全局 private_fonts / 读字面度量，避免与 clear/add 私有字体竞态。
+    std::lock_guard<std::recursive_mutex> ftlk(sdl_detail::ft_mutex());
 
     auto resolve_family = [&](const std::string& fam) -> FT_Face {
         const std::string key = fam + "|" + (bold ? "b" : "n") + "|" + (italic ? "i" : "u");
@@ -276,7 +278,10 @@ bool SdlMetrics::add_private_font_memory(const std::uint8_t* data, std::size_t s
     pf.bytes = bytes;
     pf.face = face;
     pf.family = face->family_name ? face->family_name : "";
-    lib.private_fonts.push_back(std::move(pf));
+    {
+        std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
+        lib.private_fonts.push_back(std::move(pf));
+    }
     m_impl->family_cache.clear();
     return true;
 }
@@ -318,8 +323,14 @@ void SdlMetrics::set_font_local_alias_map(const FontLocalAliasMap* map)
 void SdlMetrics::clear_private_fonts()
 {
     sdl_detail::FontLibrary& lib = sdl_detail::font_library();
-    for (auto& pf : lib.private_fonts) if (pf.face) FT_Done_Face(pf.face);
-    lib.private_fonts.clear();
+    // 不立即 FT_Done_Face：全局私有字面可能仍被其他线程/既有 SdlFontRec 引用，
+    // 立即释放会 UAF/双重释放（EPUB 内嵌字体崩溃根因）。移入退役保活列表，进程退出才释放。
+    {
+        std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
+        for (auto& pf : lib.private_fonts)
+            if (pf.face) lib.retired_faces.push_back(pf.face);
+        lib.private_fonts.clear();
+    }
     m_impl->family_cache.clear();
 }
 

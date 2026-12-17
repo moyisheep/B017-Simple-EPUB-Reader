@@ -64,6 +64,9 @@ struct FontLibrary {
     // FT_New_Memory_Face 不拷贝字体数据，字面存活期间数据必须有效。进程级保活所有
     // 内存字体的字节，杜绝别名/私有字面引用已释放数据的 use-after-free。
     std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> font_data;
+    // 退役私有字面：clear_private_fonts 不立即 FT_Done_Face（全局字面可能被其他线程/
+    // 既有 SdlFontRec 引用），移入此保活列表，进程退出才释放，杜绝 UAF/双重释放。
+    std::vector<FT_Face> retired_faces;
 
     FontLibrary();
     ~FontLibrary();
