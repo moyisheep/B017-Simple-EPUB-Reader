@@ -416,16 +416,20 @@ bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int h
     const int py = static_cast<int>(std::lround(oy * t->scale));
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
     if (!ws) return false;
-    if (px < 0 || py < 0 || px + wpx > ws->w || py + hpx > ws->h) return false;
+    if (px < 0 || py < 0 || px >= ws->w || py >= ws->h) return false;
+    // 画布帧可能宽于窗口可见区（布局坐标含被裁剪部分）：只直写可见交集。
+    const int cw = std::min(wpx, ws->w - px);
+    const int ch = std::min(hpx, ws->h - py);
+    if (cw <= 0 || ch <= 0) return false;
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
     unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                          static_cast<size_t>(py) * ws->pitch + static_cast<size_t>(px) * bpp;
-    if (!SDL_ConvertPixels(wpx, hpx, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
+    if (!SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
                            ws->format, dst, ws->pitch))
         return false;
-    SDL_Rect r{px, py, wpx, hpx};
+    SDL_Rect r{px, py, cw, ch};
     SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
-    t->directRect = SrIRect::MakeLTRB(px, py, px + wpx, py + hpx);
+    t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
     return true;
 }
 

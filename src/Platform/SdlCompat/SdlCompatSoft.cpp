@@ -73,13 +73,18 @@ void SrSoftCanvas::fillRectPhys(int x0, int y0, int x1, int y1, SrRGBA c) {
     if (x0 >= x1 || y0 >= y1) return;
     const int a = c.a;
     if (a >= 255) {
-        for (int y = y0; y < y1; ++y) {
-            std::uint8_t* row = px_.data() + static_cast<size_t>(y) * w_ * 4;
-            for (int x = x0; x < x1; ++x) {
-                std::uint8_t* p = row + x * 4;
-                p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
-            }
-        }
+        // 不透明纯色：填首行（32 位整写）+ memcpy 复制到其余行，避免逐像素四字节写。
+        const int run = x1 - x0;
+        std::uint8_t* row0 = px_.data() + (static_cast<size_t>(y0) * w_ + x0) * 4;
+        const std::uint32_t p32 = static_cast<std::uint32_t>(c.r) |
+                                (static_cast<std::uint32_t>(c.g) << 8) |
+                                (static_cast<std::uint32_t>(c.b) << 16) |
+                                (0xFFu << 24);
+        std::uint32_t* r32 = reinterpret_cast<std::uint32_t*>(row0);
+        for (int x = 0; x < run; ++x) r32[x] = p32;
+        const size_t rowBytes = static_cast<size_t>(run) * 4;
+        for (int y = y0 + 1; y < y1; ++y)
+            std::memcpy(px_.data() + (static_cast<size_t>(y) * w_ + x0) * 4, row0, rowBytes);
     } else {
         for (int y = y0; y < y1; ++y)
             for (int x = x0; x < x1; ++x) blend(x, y, c, a);
