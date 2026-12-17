@@ -573,7 +573,23 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
         }
         img = sr_image_from_rgba(rgba.data(), w, h);
     }
-    if (img) c->drawImage(img, static_cast<SkScalar>(x), static_cast<SkScalar>(y));
+    if (!img) return;
+    // wx 语义：带 scale 的窗口 DC 上，位图逻辑尺寸 = 像素尺寸 / dcScale
+    //（present_display_frame 的 w_phys×h_phys 位图正好铺满逻辑 w×h 客户区）；
+    // 内存 DC（scale=1）按像素 1:1。
+    const float s = d_->scale > 0 ? static_cast<float>(d_->scale) : 1.0f;
+    if (s > 1.001f || s < 0.999f) {
+        SkPaint p;
+        p.setBlendMode(SkBlendMode::kSrc);
+        c->drawImageRect(img, SkRect::MakeWH(static_cast<SkScalar>(w), static_cast<SkScalar>(h)),
+                         SkRect::MakeXYWH(static_cast<SkScalar>(x), static_cast<SkScalar>(y),
+                                          static_cast<SkScalar>(w) / s,
+                                          static_cast<SkScalar>(h) / s),
+                         SkSamplingOptions(SkFilterMode::kNearest), &p,
+                         SkCanvas::kStrict_SrcRectConstraint);
+    } else {
+        c->drawImage(img, static_cast<SkScalar>(x), static_cast<SkScalar>(y));
+    }
 }
 
 void wxDC::SetClippingRegion(int x, int y, int w, int h)

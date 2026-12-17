@@ -31,5 +31,6 @@ void sr_render_window_tree_to_canvas(wxWindow* win, struct SkCanvas* canvas,
                                      double scale, int w, int h);
 SDL_Window* sr_sdl_window_of(wxWindow* w);
 bool sr_dialog_pump_until(bool& done);
+void sr_apply_titlebar_appearance(); // SDL3 标题栏深浅色（_WIN32 有效）
 
 #endif // SR_SDLCOMPAT_INTERNAL_H

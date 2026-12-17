@@ -36,6 +36,9 @@ struct SrTop {
     wxWindow* win = nullptr;
     SDL_Window* sdl = nullptr;
     bool dirty = false;
+    // 局部失效：dirtyAll=false 时仅 dirtyRect（逻辑 DIP，顶层客户区坐标）需要重绘
+    bool dirtyAll = false;
+    SkIRect dirtyRect{0, 0, 0, 0};
     bool maximized = false;
     double scale = 1.0;
     int surfW = 0, surfH = 0;
@@ -63,9 +66,9 @@ static void sr_apply_titlebar_sdl(SDL_Window* sdl)
         SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
     if (!hwnd) return;
     BOOL dark = g_titlebar_dark ? TRUE : FALSE;
-    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE（Win10 19041+）；19 = 旧 builds
-    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark))))
-        DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+    // Win10 各 build 对 19/20 支持不一：两个属性都设，单属性失败不影响另一个
+    DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
+    DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
 }
 
 void sr_apply_titlebar_appearance()
@@ -159,8 +162,42 @@ static SrTop* sr_top_by_sdl_id(Uint32 windowID)
 
 static void sr_mark_dirty(wxWindow* w)
 {
-    if (SrTop* t = sr_top_of(w)) t->dirty = true;
+    if (SrTop* t = sr_top_of(w)) {
+        t->dirty = true;
+        t->dirtyAll = true;
+    }
     sr_core_wake();
+}
+
+static void sr_mark_top_full(SrTop* t)
+{
+    if (!t) return;
+    t->dirty = true;
+    t->dirtyAll = true;
+}
+
+// ---------------------------------------------------------------------------
+// DPI：SDL 顶层窗口以物理像素创建/呈现；wx 语义（窗口树、逻辑坐标）用 DIP。
+// 逻辑 DIP × 显示缩放 = 物理 px。SDl 鼠标/事件坐标是窗口内物理像素偏移，
+// 命中测试前须换算为逻辑坐标。
+// ---------------------------------------------------------------------------
+static double sr_display_scale_at(int x, int y)
+{
+    SDL_Point p{x, y};
+    SDL_DisplayID id = SDL_GetDisplayForPoint(&p);
+    if (id == 0) return 1.0;
+    const float s = SDL_GetDisplayContentScale(id);
+    return s > 0.01f ? static_cast<double>(s) : 1.0;
+}
+
+static double sr_top_scale(const SrTop* t)
+{
+    if (t && t->sdl) {
+        const float s = SDL_GetWindowDisplayScale(t->sdl);
+        if (s > 0.01f) return static_cast<double>(s);
+        return t->scale > 0 ? t->scale : 1.0;
+    }
+    return t && t->scale > 0 ? t->scale : 1.0;
 }
 
 static void sr_apply_cursor(wxWindow* w)
@@ -193,6 +230,8 @@ static void sr_apply_cursor(wxWindow* w)
 // 绘制上下文 / 绘制管线
 // ===========================================================================
 static SrPaintCtx g_paint_ctx;
+// 当前顶层绘制允许的局部区域（逻辑 DIP，顶层客户区坐标）。仅 sr_paint_toplevel 设置。
+static SkIRect g_paint_dirty{0, 0, 0, 0};
 
 SrPaintCtx* sr_current_paint_ctx() { return &g_paint_ctx; }
 
@@ -214,6 +253,9 @@ static void paint_one(wxWindow* w, SkCanvas* canvas, double scale, int ax, int a
     const int wpx = r.width < 0 ? 0 : r.width;
     const int hpx = r.height < 0 ? 0 : r.height;
     if (wpx <= 0 || hpx <= 0) return;
+    if (ax + wpx <= g_paint_dirty.fLeft || ax >= g_paint_dirty.fRight ||
+        ay + hpx <= g_paint_dirty.fTop || ay >= g_paint_dirty.fBottom)
+        return;
 
     canvas->save();
     canvas->translate(static_cast<SkScalar>(ax), static_cast<SkScalar>(ay));
@@ -269,12 +311,13 @@ static bool sr_toplevel_shown(SrTop* t)
 static void sr_paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
-    int lw = 0, lh = 0, pw = 0, ph = 0;
-    SDL_GetWindowSize(t->sdl, &lw, &lh);
+    int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
-    if (lw <= 0 || lh <= 0 || pw <= 0 || ph <= 0) return;
-    t->scale = static_cast<double>(pw) / static_cast<double>(lw);
-    if (t->scale <= 0) t->scale = 1.0;
+    if (pw <= 0 || ph <= 0) return;
+    // SDL 窗口尺寸即物理像素；缩放取显示器 DPI（Win 上 GetWindowSize==InPixels）
+    double scale = SDL_GetWindowDisplayScale(t->sdl);
+    if (scale <= 0.01) scale = 1.0;
+    t->scale = scale;
 
     if (t->surfW != pw || t->surfH != ph || !t->surface) {
         const SkImageInfo info = SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType,
@@ -282,34 +325,75 @@ static void sr_paint_toplevel(SrTop* t)
         t->surface = SkSurfaces::Raster(info);
         t->surfW = pw;
         t->surfH = ph;
+        t->dirty = true;
+        t->dirtyAll = true;
     }
     if (!t->surface) return;
+
+    const int lw = static_cast<int>(std::ceil(pw / scale));
+    const int lh = static_cast<int>(std::ceil(ph / scale));
+    SkIRect dirtyLog;
+    if (t->dirtyAll) {
+        dirtyLog.setLTRB(0, 0, lw, lh);
+    } else {
+        dirtyLog = t->dirtyRect;
+        dirtyLog.fLeft = std::max(0, dirtyLog.fLeft);
+        dirtyLog.fTop = std::max(0, dirtyLog.fTop);
+        dirtyLog.fRight = std::min(lw, dirtyLog.fRight);
+        dirtyLog.fBottom = std::min(lh, dirtyLog.fBottom);
+        if (dirtyLog.fLeft >= dirtyLog.fRight || dirtyLog.fTop >= dirtyLog.fBottom) {
+            t->dirty = false;
+            t->dirtyAll = false;
+            return;
+        }
+    }
+    const int px0 = std::max(0, static_cast<int>(std::floor(dirtyLog.fLeft * scale)));
+    const int py0 = std::max(0, static_cast<int>(std::floor(dirtyLog.fTop * scale)));
+    const int px1 = std::min(pw, static_cast<int>(std::ceil(dirtyLog.fRight * scale)));
+    const int py1 = std::min(ph, static_cast<int>(std::ceil(dirtyLog.fBottom * scale)));
+    if (px1 <= px0 || py1 <= py0) {
+        t->dirty = false;
+        t->dirtyAll = false;
+        return;
+    }
+    const int dw = px1 - px0, dh = py1 - py0;
 
     SkCanvas* canvas = t->surface->getCanvas();
     canvas->save();
     canvas->setMatrix(SkMatrix::I());
+    canvas->clipRect(SkRect::MakeLTRB(px0, py0, px1, py1));
     SkPaint clearPaint;
     clearPaint.setColor(SkColorSetARGB(255, 240, 240, 240));
     canvas->drawPaint(clearPaint);
     canvas->scale(static_cast<SkScalar>(t->scale), static_cast<SkScalar>(t->scale));
+    const SkIRect prevDirty = g_paint_dirty;
+    g_paint_dirty = dirtyLog;
     paint_one(t->win, canvas, t->scale, 0, 0);
+    g_paint_dirty = prevDirty;
     canvas->restore();
 
-    std::vector<unsigned char> buf(static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4);
+    std::vector<unsigned char> buf(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
     if (!t->surface->readPixels(
-            SkImageInfo::Make(pw, ph, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
-            buf.data(), pw * 4, 0, 0))
+            SkImageInfo::Make(dw, dh, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+            buf.data(), dw * 4, px0, py0))
         return;
 
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
     if (!ws) return;
     // Skia kRGBA_8888 内存字节序为 R,G,B,A；SDL 的 RGBA8888 是打包格式（LE 下内存
     // 为 A,B,G,R）会整体错位成红色。ABGR8888 在 LE 下的内存字节序恰为 R,G,B,A。
-    if (!SDL_ConvertPixels(pw, ph, SDL_PIXELFORMAT_ABGR8888, buf.data(), pw * 4,
-                           ws->format, ws->pixels, ws->pitch))
+    const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
+                         static_cast<size_t>(py0) * static_cast<size_t>(ws->pitch) +
+                         static_cast<size_t>(px0) * static_cast<size_t>(bpp);
+    if (!SDL_ConvertPixels(dw, dh, SDL_PIXELFORMAT_ABGR8888, buf.data(), dw * 4,
+                           ws->format, dst, ws->pitch))
         return;
-    SDL_UpdateWindowSurface(t->sdl);
+    SDL_Rect rect{px0, py0, dw, dh};
+    SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
     t->dirty = false;
+    t->dirtyAll = false;
+    t->dirtyRect.setEmpty();
 }
 
 void sr_paint_dirty_toplevels()
@@ -327,7 +411,10 @@ void sr_render_window_tree_to_canvas(wxWindow* win, SkCanvas* canvas, double sca
 {
     (void)scale; // 调用方（wxWindowDC 离屏渲染）已对 canvas 应用 scale
     if (!win || !canvas) return;
+    const SkIRect prevDirty = g_paint_dirty;
+    g_paint_dirty.setLTRB(-1000000, -1000000, 1000000, 1000000);
     paint_one(win, canvas, scale > 0 ? scale : 1.0, 0, 0);
+    g_paint_dirty = prevDirty;
     // paint_one 不负责顶层子窗（win 自身作为根），其子窗已在内部递归。
     (void)w;
     (void)h;
@@ -362,6 +449,14 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
     if (r.width != wxDefaultCoord && r.width > 0) cw = r.width;
     if (r.height != wxDefaultCoord && r.height > 0) ch = r.height;
 
+    // DIP→物理：窗口按显示缩放放大（wx GetSize/布局仍是逻辑 DIP）
+    const int cx = x != SDL_WINDOWPOS_CENTERED ? x : 100;
+    const int cy = y != SDL_WINDOWPOS_CENTERED ? y : 100;
+    const double dsc = sr_display_scale_at(cx, cy);
+    t->scale = dsc;
+    const int pw = static_cast<int>(cw * dsc + 0.5);
+    const int ph = static_cast<int>(ch * dsc + 0.5);
+
     const wxString ttl = w->GetTitle();
     const std::string title8 = sr_wide_to_utf8(ttl.wstr());
     if (popup) {
@@ -370,9 +465,9 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
         // 键盘经逻辑焦点链（sr_key_target）路由，与弹层语义一致。
         flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY |
                  SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_NOT_FOCUSABLE;
-        t->sdl = SDL_CreateWindow(title8.c_str(), cw, ch, flags);
+        t->sdl = SDL_CreateWindow(title8.c_str(), pw, ph, flags);
     } else {
-        t->sdl = SDL_CreateWindow(title8.c_str(), cw, ch, flags);
+        t->sdl = SDL_CreateWindow(title8.c_str(), pw, ph, flags);
     }
     if (!t->sdl) {
         std::fprintf(stderr, "[sr] SDL popup/window create failed: %s\n", SDL_GetError());
@@ -384,7 +479,7 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
 #if defined(_WIN32)
     sr_apply_titlebar_sdl(t->sdl);
 #endif
-    t->dirty = true;
+    sr_mark_top_full(t);
 }
 
 // ===========================================================================
@@ -682,7 +777,7 @@ bool wxWindow::Show(bool show)
                 SDL_ShowWindow(t->sdl);
                 SDL_RaiseWindow(t->sdl);
             }
-            t->dirty = true;
+            sr_mark_top_full(t);
             if (!g_active) g_active = this;
         } else if (t->sdl) {
             SDL_HideWindow(t->sdl);
@@ -740,12 +835,15 @@ void wxWindow::SetSize(const wxRect& r)
         const bool posChanged = r.x != impl_->rect.x || r.y != impl_->rect.y;
         impl_->rect = r;
         if (t->sdl) {
+            const double s = sr_top_scale(t);
             if (r.width != wxDefaultCoord && r.width > 0 && r.height != wxDefaultCoord && r.height > 0 &&
                 sizeChanged)
-                SDL_SetWindowSize(t->sdl, r.width, r.height);
+                SDL_SetWindowSize(t->sdl,
+                                  static_cast<int>(r.width * s + 0.5),
+                                  static_cast<int>(r.height * s + 0.5));
             if (posChanged && r.x != wxDefaultCoord && r.y != wxDefaultCoord)
                 SDL_SetWindowPosition(t->sdl, r.x, r.y);
-            t->dirty = true;
+            if (sizeChanged || posChanged) sr_mark_top_full(t);
         }
         Layout();
         if (sizeChanged) {
@@ -753,9 +851,11 @@ void wxWindow::SetSize(const wxRect& r)
             ev.SetEventObject(this);
             ProcessEvent(ev);
         }
-        sr_core_wake();
+        if (sizeChanged || posChanged) sr_core_wake();
     } else {
         const bool sizeChanged = r.width != impl_->rect.width || r.height != impl_->rect.height;
+        const bool posChanged = r.x != impl_->rect.x || r.y != impl_->rect.y;
+        if (!sizeChanged && !posChanged) return;
         impl_->rect = r;
         if (sizeChanged) {
             Layout();
@@ -781,6 +881,7 @@ void wxWindow::Move(int x, int y)
         }
         sr_core_wake();
     } else {
+        if (impl_->rect.x == x && impl_->rect.y == y) return;
         impl_->rect.x = x;
         impl_->rect.y = y;
         sr_mark_dirty(this);
@@ -804,7 +905,9 @@ wxSize wxWindow::GetSize() const
     if (impl_ && impl_->top && impl_->top->sdl) {
         int w = 0, h = 0;
         SDL_GetWindowSize(impl_->top->sdl, &w, &h);
-        return wxSize(w, h);
+        // SDL 物理像素 → 逻辑 DIP
+        const double s = sr_top_scale(impl_->top);
+        return wxSize(static_cast<int>(w / s + 0.5), static_cast<int>(h / s + 0.5));
     }
     return impl_ ? wxSize(impl_->rect.width, impl_->rect.height) : wxSize();
 }
@@ -876,10 +979,9 @@ double wxWindow::GetContentScaleFactor() const
 {
     SrTop* t = sr_top_of(const_cast<wxWindow*>(this));
     if (t && t->sdl) {
-        int lw = 0, lh = 0, pw = 0, ph = 0;
-        SDL_GetWindowSize(t->sdl, &lw, &lh);
-        SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
-        if (lw > 0 && pw > 0) return static_cast<double>(pw) / static_cast<double>(lw);
+        const float s = SDL_GetWindowDisplayScale(t->sdl);
+        if (s > 0.01f) return static_cast<double>(s);
+        return t->scale > 0 ? t->scale : 1.0;
     }
     return t ? t->scale : 1.0;
 }
@@ -913,7 +1015,8 @@ void wxWindow::Centre(int direction)
     if (idx < 0) idx = 0;
     wxDisplay disp(idx);
     area = disp.GetClientArea();
-    wxSize sz = GetSize();
+    const double csc = GetContentScaleFactor();
+    wxSize sz(static_cast<int>(GetSize().x * csc + 0.5), static_cast<int>(GetSize().y * csc + 0.5));
     int x = area.x + (area.width - sz.x) / 2;
     int y = area.y + (area.height - sz.y) / 2;
     if (impl_ && impl_->top && impl_->top->sdl) SDL_SetWindowPosition(impl_->top->sdl, x, y);
@@ -923,8 +1026,37 @@ void wxWindow::Centre(int direction)
 void wxWindow::Refresh(bool eraseBackground, const wxRect* rect)
 {
     (void)eraseBackground;
-    (void)rect;
-    sr_mark_dirty(this);
+    SrTop* t = sr_top_of(this);
+    if (!t) return;
+    if (!impl_) return;
+    if (t->dirty && t->dirtyAll) return;
+    int ox = 0, oy = 0;
+    for (wxWindow* q = this; q && q != t->win; q = q->parent_) {
+        if (!q->impl_) break;
+        ox += q->impl_->rect.x;
+        oy += q->impl_->rect.y;
+    }
+    // wx 语义：rect==nullptr 表示重绘“该窗口自身”的全部客户区（不是顶层整窗）。
+    // 子窗刷新只把该子窗的顶层坐标矩形标脏，顶层绘制再按裁剪重绘覆盖区域。
+    SkIRect r;
+    if (rect) {
+        r = SkIRect::MakeLTRB(ox + rect->x, oy + rect->y,
+                              ox + rect->x + rect->width, oy + rect->y + rect->height);
+    } else if (this == t->win) {
+        const wxSize sz = GetSize();
+        r = SkIRect::MakeLTRB(0, 0, std::max(0, sz.x), std::max(0, sz.y));
+    } else {
+        r = SkIRect::MakeLTRB(ox, oy, ox + impl_->rect.width, oy + impl_->rect.height);
+    }
+    if (r.fLeft >= r.fRight || r.fTop >= r.fBottom) return;
+    if (!t->dirty) {
+        t->dirty = true;
+        t->dirtyAll = false;
+        t->dirtyRect = r;
+    } else {
+        t->dirtyRect.join(r);
+    }
+    sr_core_wake();
 }
 
 void wxWindow::Update()
@@ -1973,8 +2105,9 @@ static void sr_dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flag
 
 static void sr_handle_motion(SrTop* t, const SDL_Event& e)
 {
-    const int x = static_cast<int>(e.motion.x);
-    const int y = static_cast<int>(e.motion.y);
+    const double sc = sr_top_scale(t);
+    const int x = static_cast<int>(e.motion.x / sc + 0.5);
+    const int y = static_cast<int>(e.motion.y / sc + 0.5);
     int flags = wxMouseEvent::FL_MOTION | sr_mod_flags(SDL_GetModState());
     if (e.motion.state & SDL_BUTTON_MASK(1)) flags |= wxMouseEvent::FL_LEFT_DOWN;
     if (e.motion.state & SDL_BUTTON_MASK(3)) flags |= wxMouseEvent::FL_RIGHT_DOWN;
@@ -2020,8 +2153,9 @@ static bool sr_is_dclick(int x, int y)
 
 static void sr_handle_button(SrTop* t, const SDL_Event& e)
 {
-    const int x = static_cast<int>(e.button.x);
-    const int y = static_cast<int>(e.button.y);
+    const double sc0 = sr_top_scale(t);
+    const int x = static_cast<int>(e.button.x / sc0 + 0.5);
+    const int y = static_cast<int>(e.button.y / sc0 + 0.5);
     const bool down = e.button.down;
     int flags = sr_mod_flags(SDL_GetModState());
     switch (e.button.button) {
@@ -2056,8 +2190,9 @@ static void sr_handle_button(SrTop* t, const SDL_Event& e)
 
 static void sr_handle_wheel(SrTop* t, const SDL_Event& e)
 {
-    const int x = static_cast<int>(e.wheel.x);
-    const int y = static_cast<int>(e.wheel.y);
+    const double scw = sr_top_scale(t);
+    const int x = static_cast<int>(e.wheel.x / scw + 0.5);
+    const int y = static_cast<int>(e.wheel.y / scw + 0.5);
     int flags = sr_mod_flags(SDL_GetModState());
     const int rot = static_cast<int>(e.wheel.y * 120.0f);
     wxWindow* target = sr_hit_test(t->win, x, y);
@@ -2097,8 +2232,9 @@ static void sr_handle_text_input(const SDL_Event& e)
 static void sr_handle_drop(SrTop* t, const SDL_Event& e)
 {
     if (!t || !t->win || !e.drop.data) return;
-    const int x = static_cast<int>(e.drop.x);
-    const int y = static_cast<int>(e.drop.y);
+    const double scd = sr_top_scale(t);
+    const int x = static_cast<int>(e.drop.x / scd + 0.5);
+    const int y = static_cast<int>(e.drop.y / scd + 0.5);
     wxWindow* target = sr_hit_test(t->win, x, y);
     for (wxWindow* w = target; w; w = w->parent_) {
         if (w->GetDropTarget()) {
@@ -2122,7 +2258,7 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
         case SDL_EVENT_WINDOW_RESIZED: {
             if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
                 if (t->win && sr_alive(t->win)) {
-                    t->dirty = true;
+                    sr_mark_top_full(t);
                     wxSize sz = t->win->GetSize();
                     wxSizeEvent ev(sz, t->win->GetId());
                     ev.SetEventObject(t->win);
@@ -2298,6 +2434,3 @@ bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke)
 }
 
 bool sr_window_has_focus(const wxWindow* w) { return w && g_focus == w; }
-
-
-

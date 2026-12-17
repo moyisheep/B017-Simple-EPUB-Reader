@@ -902,6 +902,9 @@ int wxEntry(int argc, wchar_t** argv)
                     if (d < 0) d = 0;
                     if (d > 1000) d = 1000;
                     waitMs = static_cast<int>(d);
+                    // SDL3 在 Windows 用毫秒截断超时：请求 1ms 时内部剩余时间常被截为 0，
+                    // 导致 WaitEventTimeout 立即返回、在定时器到期前空转数百次。向上取整到 2ms。
+                    if (waitMs == 1) waitMs = 2;
                 }
                 if (g_quit_requested) continue;
 

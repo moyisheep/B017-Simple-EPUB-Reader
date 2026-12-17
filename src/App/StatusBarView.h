@@ -30,6 +30,18 @@ public:
     void SetContent(const std::string& chapter, std::vector<status_fields::Seg> segs,
                     float progress, const std::string& fullMeta)
     {
+        // 内容未变不触发重绘（帧率定时器 4Hz 刷新在高 DPI 下会放大成整窗重绘成本）。
+        if (chapter == m_chapter && progress == m_progress && fullMeta == m_full &&
+            segs.size() == m_segs.size()) {
+            bool same = true;
+            for (size_t i = 0; i < segs.size(); ++i) {
+                if (segs[i].key != m_segs[i].key || segs[i].text != m_segs[i].text) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
         m_chapter = chapter;
         m_segs = std::move(segs);
         m_progress = std::clamp(progress, 0.0f, 1.0f);
