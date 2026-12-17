@@ -147,6 +147,32 @@ ClipEntry intersect_clip(const std::vector<ClipEntry>& clips)
     }
     return c;
 }
+// 是否有任一裁剪带圆角（无圆角时像素循环走纯矩形快路径）。
+bool clips_have_radius(const std::vector<ClipEntry>& clips)
+{
+    for (const auto& c : clips) if (c.has_radius) return true;
+    return false;
+}
+// 圆角裁剪命中：矩形界内 + 四角按半径圆弧剔除。仅 has_radius 时调用。
+bool clip_pixel(const std::vector<ClipEntry>& clips, int x, int y)
+{
+    for (const auto& c : clips) {
+        if (x < c.x0 || x >= c.x1 || y < c.y0 || y >= c.y1) return false;
+        if (!c.has_radius) continue;
+        float r = 0.0f;
+        if (x < c.x0 + c.rtl && y < c.y0 + c.rtl) r = c.rtl;
+        else if (x >= c.x1 - c.rtr && y < c.y0 + c.rtr) r = c.rtr;
+        else if (x >= c.x1 - c.rbr && y >= c.y1 - c.rbr) r = c.rbr;
+        else if (x < c.x0 + c.rbl && y >= c.y1 - c.rbl) r = c.rbl;
+        if (r > 0.0f) {
+            const float cx = (x < c.x0 + r) ? c.x0 + r : c.x1 - r;
+            const float cy = (y < c.y0 + r) ? c.y0 + r : c.y1 - r;
+            const float dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy > r * r) return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 void SdlRenderTarget::clear_background(const litehtml::web_color& color)
@@ -176,9 +202,11 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     RGBA c = to_rgba(color);
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const int a = static_cast<int>(c.a * op);
+    const bool rounded = clips_have_radius(m_impl->clips);
     for (int yy = dy0; yy < dy1; ++yy) {
         std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
         for (int xx = dx0; xx < dx1; ++xx) {
+            if (rounded && !clip_pixel(m_impl->clips, xx, yy)) continue;
             std::uint8_t* p = row + xx * 4;
             if (a >= 255) { p[0]=c.r; p[1]=c.g; p[2]=c.b; p[3]=255; }
             else {
@@ -222,6 +250,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 
     // 字形位图缓存命中 + 快速 /255 混合；op==1 走纯色快路径。
     const bool opaque_pass = (op >= 0.999f);
+    const bool rounded = clips_have_radius(m_impl->clips);
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph) {
         const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
         if (!cg) return;
@@ -238,6 +267,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             const int xhi = std::min(clip.x1, width_) - gx;
             const int c0 = std::max(0, xlo), c1 = std::min(cg->width, xhi);
             for (int col = c0; col < c1; ++col) {
+                if (rounded && !clip_pixel(m_impl->clips, gx + col, yy)) continue;
                 const int a = opaque_pass ? src[col] : static_cast<int>(src[col] * op);
                 if (a <= 0) continue;
                 std::uint8_t* p = dst + (gx + col) * 4;
@@ -282,6 +312,29 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             }
         }
     }
+    // text-decoration 下划线/删除线/上划线（几何对齐 Skia：基线+度量定位，宽=文本盒宽）。
+    if (rec->decoration_line != 0) {
+        const float sz = rec->size;
+        const float thick = rec->decoration_thickness > 0.0f
+            ? rec->decoration_thickness : std::max(1.0f, sz * 0.06f);
+        const litehtml::web_color deco = rec->decoration_color.is_current_color
+            ? color : rec->decoration_color;
+        const float x0 = static_cast<float>(pos.x);
+        const float wdt = static_cast<float>(pos.width);
+        const float base_doc = static_cast<float>(pos.y) + rec->ascent;
+        const float descent = std::max(1.0f, sz - rec->ascent);
+        const bool dbl = rec->decoration_style == litehtml::text_decoration_style_double;
+        auto draw_line = [&](float y) {
+            fill_rect(x0, y, wdt, thick, deco);
+            if (dbl) fill_rect(x0, y + thick * 2.0f, wdt, thick, deco);
+        };
+        if (rec->decoration_line & litehtml::text_decoration_line_underline)
+            draw_line(base_doc + std::max(1.0f, descent * 0.25f));
+        if (rec->decoration_line & litehtml::text_decoration_line_line_through)
+            draw_line(base_doc - rec->ascent * 0.4f);
+        if (rec->decoration_line & litehtml::text_decoration_line_overline)
+            draw_line(static_cast<float>(pos.y));
+    }
     pixels_dirty_ = true;
 }
 
@@ -298,6 +351,7 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     int dh = static_cast<int>(std::lround(h * ky));
     ClipEntry clip = intersect_clip(m_impl->clips);
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    const bool rounded = clips_have_radius(m_impl->clips);
     for (int j = 0; j < dh; ++j) {
         int yy = dy0 + j;
         if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
@@ -307,6 +361,7 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
         for (int i = 0; i < dw; ++i) {
             int xx = dx0 + i;
             if (xx < clip.x0 || xx >= clip.x1 || xx < 0 || xx >= width_) continue;
+            if (rounded && !clip_pixel(m_impl->clips, xx, yy)) continue;
             int sxi = std::min(src_w - 1, static_cast<int>(static_cast<long long>(i) * src_w / dw));
             const std::uint8_t* s = srow + sxi * 4;
             int a = static_cast<int>(s[3] * op);
@@ -496,7 +551,8 @@ void SdlRenderTarget::pop_clip()
 // ---- opacity / mask 合成层 ----
 void SdlRenderTarget::push_opacity(float opacity)
 {
-    m_impl->opacity_stack.push_back(opacity);
+    // 隔离层内按全不透明绘制，pop 时一次性按 opacity 合成回 backdrop，
+    // 避免「绘制时乘一次 + 合成再乘一次」的双重衰减。
     Impl::Layer layer;
     layer.backdrop = m_impl->buf;
     layer.opacity = opacity;
@@ -504,7 +560,6 @@ void SdlRenderTarget::push_opacity(float opacity)
 }
 void SdlRenderTarget::pop_opacity()
 {
-    if (!m_impl->opacity_stack.empty()) m_impl->opacity_stack.pop_back();
     if (m_impl->layers.empty()) return;
     Impl::Layer layer = std::move(m_impl->layers.back());
     m_impl->layers.pop_back();
@@ -535,16 +590,25 @@ void SdlRenderTarget::pop_mask()
     if (m_impl->layers.empty()) return;
     Impl::Layer layer = std::move(m_impl->layers.back());
     m_impl->layers.pop_back();
-    // 简化：按首层 url 图源 alpha 调制当前层（渐变 mask 后续完善）。
-    if (!layer.masks.empty() && layer.masks[0].rgba) {
-        const auto& m = layer.masks[0];
-        const size_t n = static_cast<size_t>(width_) * height_;
-        for (size_t i = 0; i < n; ++i) {
-            int mx = static_cast<int>(i % width_), my = static_cast<int>(i / width_);
-            int sx = std::min(m.img_w - 1, mx), sy = std::min(m.img_h - 1, my);
-            int ma = m.rgba[(static_cast<size_t>(sy) * m.img_w + sx) * 4 + 3];
-            m_impl->buf[i*4+3] = clamp8(m_impl->buf[i*4+3] * ma / 255);
+    // 按首层 url 图源 alpha 把隔离层内容合成回 backdrop（渐变 mask 后续完善）。
+    const size_t n = static_cast<size_t>(width_) * height_;
+    const bool has_img = !layer.masks.empty() && layer.masks[0].rgba &&
+                         layer.masks[0].img_w > 0 && layer.masks[0].img_h > 0;
+    for (size_t i = 0; i < n; ++i) {
+        int ma = 255;
+        if (has_img) {
+            const auto& m = layer.masks[0];
+            const int mx = static_cast<int>(i % width_), my = static_cast<int>(i / width_);
+            const int sx = std::min(m.img_w - 1, mx), sy = std::min(m.img_h - 1, my);
+            const std::size_t st = m.stride ? m.stride : static_cast<std::size_t>(m.img_w) * 4;
+            ma = m.rgba[static_cast<size_t>(sy) * st + sx * 4 + 3];
         }
+        const int a = m_impl->buf[i*4+3] * ma / 255;
+        const int inv = 255 - a;
+        m_impl->buf[i*4+0] = clamp8((m_impl->buf[i*4+0]*a + layer.backdrop[i*4+0]*inv)/255);
+        m_impl->buf[i*4+1] = clamp8((m_impl->buf[i*4+1]*a + layer.backdrop[i*4+1]*inv)/255);
+        m_impl->buf[i*4+2] = clamp8((m_impl->buf[i*4+2]*a + layer.backdrop[i*4+2]*inv)/255);
+        m_impl->buf[i*4+3] = clamp8(a + layer.backdrop[i*4+3]*inv/255);
     }
     pixels_dirty_ = true;
 }
