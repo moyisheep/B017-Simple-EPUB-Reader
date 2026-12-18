@@ -211,6 +211,9 @@ struct TabState {
     wxImage  displayFrame;
     // displayFrame 每次被改写递增；落屏位图缓存据此判断是否需要重转。
     std::uint64_t displayFrameSeq = 0;
+    // 条带滚动帧不再每帧把基帧整幅拷进 displayFrame（3.4MB/帧）；此时置位，
+    // 需要镜像内容的消费者（测试截图）先调 sync_display_frame() 补齐。
+    bool displayMirrorStale = false;
     const litehtml::document* baseFrameDoc = nullptr;
     int      baseFrameSpine = -1;
     float    baseFrameZoom = 0.0f;

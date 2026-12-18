@@ -670,6 +670,7 @@ bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
         return false;
     }
     if (!SDL_LockSurface(ws)) return false;
+    const auto sc0 = std::chrono::steady_clock::now();
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
     unsigned char* base = static_cast<unsigned char*>(ws->pixels);
     const std::size_t pitch = static_cast<std::size_t>(ws->pitch);
@@ -693,8 +694,20 @@ bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
                                                 ws->pitch, ws, SDL_GetPixelFormatDetails(ws->format));
     SDL_UnlockSurface(ws);
     if (!ok) return false;
+    const auto sc2 = std::chrono::steady_clock::now();
     SDL_Rect r{px, py, cw, ch};
     if (!std::getenv("SR_NO_PRESENT")) SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
+    if (std::getenv("SR_DEBUG")) {
+        const auto sc3 = std::chrono::steady_clock::now();
+        static int sn = 0;
+        if (++sn % 30 == 1) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "[ss] conv=%.2f upd=%.2f rows=%d\n",
+                          std::chrono::duration<double, std::milli>(sc2 - sc0).count(),
+                          std::chrono::duration<double, std::milli>(sc3 - sc2).count(), stripRows);
+            sr_dbg(b);
+        }
+    }
     t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
     t->directCanvasRect = t->directRect;
     t->directValid = true;
@@ -812,7 +825,25 @@ static void sr_paint_toplevel(SrTop* t)
     canvas->save();
     canvas->setMatrixIdentity();
     canvas->clipRect(px0, py0, dw, dh);
-    canvas->drawPaint(SrRGBA{240, 240, 240, 255});
+    // 脏区若被「整块不透明自绘子窗」（正文画布）完全覆盖，可跳过整区背景填充：
+    // 画布每帧都整幅铺满自己的矩形，填充只是白做一次全画布 memset。
+    bool filledByOpaqueChild = false;
+    for (wxWindow* c : t->win->children_) {
+        if (!c || !c->impl_ || c->impl_->hidden || sr_is_toplevel_type(c)) continue;
+        if (c->impl_->bgStyle != wxBG_STYLE_PAINT) continue;
+        const int ox = static_cast<int>(std::lround(c->impl_->rect.x * t->scale));
+        const int oy = static_cast<int>(std::lround(c->impl_->rect.y * t->scale));
+        const int ex = static_cast<int>(std::lround((c->impl_->rect.x + c->impl_->rect.width) * t->scale));
+        const int ey = static_cast<int>(std::lround((c->impl_->rect.y + c->impl_->rect.height) * t->scale));
+        if (c->impl_->rect.x <= dirtyLog.fLeft && c->impl_->rect.y <= dirtyLog.fTop &&
+            c->impl_->rect.x + c->impl_->rect.width >= dirtyLog.fRight &&
+            c->impl_->rect.y + c->impl_->rect.height >= dirtyLog.fBottom &&
+            ox <= px0 && oy <= py0 && ex >= px1 && ey >= py1) {
+            filledByOpaqueChild = true;
+            break;
+        }
+    }
+    if (!filledByOpaqueChild) canvas->drawPaint(SrRGBA{240, 240, 240, 255});
     canvas->scale(t->scale);
     const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;

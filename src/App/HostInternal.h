@@ -479,6 +479,7 @@ void scroll_by(int dy);
 void scroll_anim_stop(bool commit);
 void scroll_anim_shutdown();
 void smooth_scroll_wheel(int dy_px);
+void sync_display_frame(TabState* a);
 void on_scroll_anim_tick();
 void on_scroll_prefetch_tick();
 void scroll_prefetch_schedule();

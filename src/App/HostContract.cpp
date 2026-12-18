@@ -1298,8 +1298,9 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
 
 // 落屏位图缓存：复用同一 wxBitmap（DIB 后端，MSW 下由 wxImage 构造）并直接写像素，
 // 避免每帧 wxBitmap(wxImage) 重新分配/转换整帧（实测 2.5–5ms/帧，120fps 预算下过大）。
-static void present_display_frame(wxDC& dc, TabState* a) {
-    if (!a || !a->displayFrame.Ok() || !a->displayFrame.GetData()) return;
+static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame = nullptr) {
+    const wxImage& frameRef = srcFrame ? *srcFrame : a->displayFrame;
+    if (!a || !frameRef.Ok() || !frameRef.GetData()) return;
     struct Cache {
         wxBitmap bmp;
         int w = 0, h = 0;
@@ -1308,8 +1309,8 @@ static void present_display_frame(wxDC& dc, TabState* a) {
         bool rawOk = false;
     };
     static Cache cache;
-    const int w = a->displayFrame.GetWidth();
-    const int h = a->displayFrame.GetHeight();
+    const int w = frameRef.GetWidth();
+    const int h = frameRef.GetHeight();
     if (w <= 0 || h <= 0) return;
     // 直写落屏快速通道：脏区恰为画布且非整窗重绘时，把最终 RGB 帧直写 SDL 表面，
     // 跳过 cache.bmp 拷贝 + DrawBitmap RGB→RGBA 展开 + 软件画布→SDL 全窗转换。
@@ -1317,7 +1318,7 @@ static void present_display_frame(wxDC& dc, TabState* a) {
         wxWindow* cw = pctx->window;
         const bool elig = cw && sr_direct_present_eligible(cw);
         if (elig &&
-            sr_direct_present_rgb(cw, a->displayFrame.GetData(), w, h)) {
+            sr_direct_present_rgb(cw, frameRef.GetData(), w, h)) {
             sr_direct_present_commit(cw);
             return;
         }
@@ -1340,7 +1341,7 @@ static void present_display_frame(wxDC& dc, TabState* a) {
         if (cache.rawOk) {
             wxNativePixelData pd(cache.bmp);
             if (pd) {
-                const unsigned char* src = a->displayFrame.GetData();
+                const unsigned char* src = frameRef.GetData();
                 const int stride = pd.GetRowStride();
                 auto it = pd.GetPixels();
                 unsigned char* base = it.m_ptr;
@@ -1389,7 +1390,7 @@ static void present_display_frame(wxDC& dc, TabState* a) {
             }
         }
         if (!written) {
-            cache.bmp = wxBitmap(a->displayFrame);
+            cache.bmp = wxBitmap(frameRef);
             cache.rawOk = false;
         }
     }
@@ -1523,6 +1524,22 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     return true;
 }
 
+// 条带滚动帧用懒镜像：只有在需要「用户所见最后一帧」的消费者（测试截图等）
+// 读 displayFrame 之前，才把基帧整幅拷过去。
+void sync_display_frame(TabState* a)
+{
+    if (!a || !a->displayMirrorStale) return;
+    if (!a->baseFrame.Ok() || !a->baseFrame.GetData()) return;
+    const int w = a->baseFrame.GetWidth();
+    const int h = a->baseFrame.GetHeight();
+    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w ||
+        a->displayFrame.GetHeight() != h)
+        a->displayFrame.Create(w, h);
+    if (unsigned char* df = a->displayFrame.GetData())
+        std::memcpy(df, a->baseFrame.GetData(), static_cast<std::size_t>(w) * h * 3);
+    a->displayMirrorStale = false;
+}
+
 // 连续文本流滚动条带复用：每帧只重绘滚动后新露出的那条像素带，其余行从上一帧
 // 基帧按整数设备行 memmove 平移（实测整帧重绘 ≈23ms，其中文本 blit ≈19ms；
 // 条带仅几行文本，帧耗时降到 16.7ms 预算内）。失效/回退口径：
@@ -1629,12 +1646,10 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
         a->displayFrame.Create(w_phys, h_phys);
     const bool hasSel = selection_fast_path_ok() &&
         (text_selection_active() || (a->selection.valid && !a->selection.empty()));
-    if (unsigned char* df = a->displayFrame.GetData())
-        std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
+    a->displayMirrorStale = true;   // 懒镜像：需要时 sync_display_frame() 再拷
     const unsigned char* stripSrc = d > 0
         ? bf
         : bf + static_cast<std::size_t>(h_phys - ad) * rowBytes;
-    if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
     ++a->displayFrameSeq;
     // 快速落屏：窗口表面仍是上一帧画布像素 → 表面内平移 d 行 + 只转换新增条带，
     // 省掉整帧 RGB→表面转换（约 2.5–3.3ms）。有选区高亮或浮层时走常规落屏。
@@ -1647,7 +1662,14 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
             g_host.paintHaveSrc = false;
         }
     }
-    if (!shiftPresented) present_display_frame(dc, a);
+    if (hasSel) {
+        // 有选区时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
+        sync_display_frame(a);
+        blend_selection_highlight(a->displayFrame, dsf);
+        present_display_frame(dc, a);
+    } else if (!shiftPresented) {
+        present_display_frame(dc, a, &a->baseFrame);
+    }
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     paint_stats_log(ms(tRender - tStart), 0.0, scene.begin_ms, scene.bg_ms, scene.draw_ms,
@@ -1822,6 +1844,7 @@ void on_paint(wxPaintEvent&) {
         if (selection_fast_path_ok() && (text_selection_active() ||
             (g_host.active->selection.valid && !g_host.active->selection.empty())))
             blend_selection_highlight(g_host.active->displayFrame, dsf);
+        g_host.active->displayMirrorStale = false;
         ++g_host.active->displayFrameSeq;
         present_display_frame(dc, g_host.active);
         const auto t_end = std::chrono::steady_clock::now();

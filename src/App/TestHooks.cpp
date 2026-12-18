@@ -1215,6 +1215,7 @@ static void poll_test_hooks_body()
                 // 优先落屏帧（displayFrame = 用户所见窗口内容，含高亮叠加；高带缓存
                 // 启用时离屏 target 保存的是整条带，不能代表窗口）。基帧无效时回落离屏缓冲。
                 bool fromWindow = false;
+                sync_display_frame(g_host.active);   // 条带滚动帧的显示镜像是懒拷贝
                 const wxImage& win = g_host.active->displayFrame;
                 if (g_host.active->baseFrameValid && win.Ok() && win.GetData()) {
                     ok = win.SaveFile(wxString::FromUTF8(out), wxBITMAP_TYPE_PNG);
