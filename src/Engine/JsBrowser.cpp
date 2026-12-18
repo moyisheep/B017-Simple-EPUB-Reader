@@ -677,12 +677,30 @@ void collect_frag(const Engine& e, const GumboNode* n, std::vector<ptr>& out) {
     // GUMBO_NODE_COMMENT 丢弃
 }
 
+// RAII wrapper for GumboOutput to ensure proper cleanup
+struct GumboOutputGuard {
+    GumboOutput* output = nullptr;
+    ~GumboOutputGuard() { if (output) gumbo_destroy_output(&kGumboDefaultOptions, output); }
+    GumboOutputGuard(const GumboOutputGuard&) = delete;
+    GumboOutputGuard& operator=(const GumboOutputGuard&) = delete;
+    GumboOutputGuard(GumboOutputGuard&& other) noexcept : output(other.output) { other.output = nullptr; }
+    GumboOutputGuard& operator=(GumboOutputGuard&& other) noexcept {
+        if (this != &other) {
+            if (output) gumbo_destroy_output(&kGumboDefaultOptions, output);
+            output = other.output;
+            other.output = nullptr;
+        }
+        return *this;
+    }
+};
+
 std::vector<ptr> parse_fragment(const Engine& e, const std::string& frag) {
     std::vector<ptr> out;
     if (!e.doc || frag.empty()) return out;
     const std::string wrapped =
         "<html><body><div id=\"__sr_frag_root\">" + frag + "</div></body></html>";
     GumboOutput* g = gumbo_parse(wrapped.c_str());
+    GumboOutputGuard guard{g};
     if (!g) return out;
     std::vector<const GumboNode*> stack;
     if (g->root) stack.push_back(g->root);   // gumbo: root = <html> 元素
@@ -919,6 +937,7 @@ static const char* kPrelude = R"JS(
 const H = new Map();
 const EV = new Map();
 const OBSERVERS = [];
+const SR = g.__sr;  // Host namespace object
 function dsKey(p){ return 'data-' + String(p).replace(/[A-Z]/g, m => '-' + m.toLowerCase()); }
 function moTypeOk(o, kind){ return (kind === 'childList') ? !!o.opt.childList
   : (kind === 'attributes') ? !!o.opt.attributes
@@ -928,11 +947,11 @@ function moMatch(o, h){
   if (o.target === 0) return true;
   if (!o.opt.subtree) return false;
   let p = h;
-  while (p > 0) { if (p === o.target) return true; p = __sr_parent(p); }
+  while (p > 0) { if (p === o.target) return true; p = SR.parent(p); }
   return false;
 }
 function mo(kind, h, extra){
-  if (!OBSERVERS.length || __sr_suppress_on()) return;
+  if (!OBSERVERS.length || SR.suppress_on()) return;
   for (const o of OBSERVERS.slice()) {
     if (o.target === null) continue;
     if (!moTypeOk(o, kind) || !moMatch(o, h)) continue;
@@ -971,79 +990,79 @@ class ClassList {
 function kebab(s){ return String(s).replace(/[A-Z]/g, m => '-' + m.toLowerCase()); }
 function styleProxy(el){
   const t = {
-    setProperty(n, v){ __sr_style_set(el.__h, kebab(n), String(v)); },
-    removeProperty(n){ __sr_style_remove(el.__h, kebab(n)); },
-    getPropertyValue(n){ const v = __sr_style_get(el.__h, kebab(n)); return v === undefined ? '' : v; }
+    setProperty(n, v){ SR.style_set(el.__h, kebab(n), String(v)); },
+    removeProperty(n){ SR.style_remove(el.__h, kebab(n)); },
+    getPropertyValue(n){ const v = SR.style_get(el.__h, kebab(n)); return v === undefined ? '' : v; }
   };
   return new Proxy(t, {
     get(o, p){ if (p in o) return o[p]; if (typeof p !== 'string') return undefined;
-      if (p === 'cssText') return ''; const v = __sr_style_get(el.__h, kebab(p)); return v === undefined ? '' : v; },
-    set(o, p, v){ if (typeof p === 'string') { __sr_style_set(el.__h, kebab(p), String(v)); mo('attributes', el.__h, { attributeName: 'style' }); return true; } return false; }
+      if (p === 'cssText') return ''; const v = SR.style_get(el.__h, kebab(p)); return v === undefined ? '' : v; },
+    set(o, p, v){ if (typeof p === 'string') { SR.style_set(el.__h, kebab(p), String(v)); mo('attributes', el.__h, { attributeName: 'style' }); return true; } return false; }
   });
 }
 function datasetProxy(el){
   return new Proxy({}, {
     get(t, p){ if (typeof p !== 'string') return undefined;
-      const v = __sr_attr(el.__h, dsKey(p)); return v === undefined ? undefined : v; },
+      const v = SR.attr(el.__h, dsKey(p)); return v === undefined ? undefined : v; },
     set(t, p, v){ if (typeof p !== 'string') return false; const k = dsKey(p);
-      if (v === undefined || v === null) __sr_remove_attr(el.__h, k);
-      else __sr_set_attr(el.__h, k, String(v));
+      if (v === undefined || v === null) SR.remove_attr(el.__h, k);
+      else SR.set_attr(el.__h, k, String(v));
       mo('attributes', el.__h, { attributeName: k }); return true; },
     deleteProperty(t, p){ if (typeof p !== 'string') return false; const k = dsKey(p);
-      __sr_remove_attr(el.__h, k); mo('attributes', el.__h, { attributeName: k }); return true; },
-    has(t, p){ return typeof p === 'string' && __sr_has_attr(el.__h, dsKey(p)); }
+      SR.remove_attr(el.__h, k); mo('attributes', el.__h, { attributeName: k }); return true; },
+    has(t, p){ return typeof p === 'string' && SR.has_attr(el.__h, dsKey(p)); }
   });
 }
 class Element {
   constructor(h){ this.__h = h; }
   get nodeType(){ return 1; }
-  get tagName(){ return (__sr_tag(this.__h) || '').toUpperCase(); }
+  get tagName(){ return (SR.tag(this.__h) || '').toUpperCase(); }
   get nodeName(){ return this.tagName; }
-  get id(){ return __sr_attr(this.__h, 'id') || ''; }
-  set id(v){ __sr_set_attr(this.__h, 'id', String(v)); mo('attributes', this.__h, { attributeName: 'id' }); }
-  get className(){ return __sr_attr(this.__h, 'class') || ''; }
-  set className(v){ __sr_set_attr(this.__h, 'class', String(v)); mo('attributes', this.__h, { attributeName: 'class' }); }
+  get id(){ return SR.attr(this.__h, 'id') || ''; }
+  set id(v){ SR.set_attr(this.__h, 'id', String(v)); mo('attributes', this.__h, { attributeName: 'id' }); }
+  get className(){ return SR.attr(this.__h, 'class') || ''; }
+  set className(v){ SR.set_attr(this.__h, 'class', String(v)); mo('attributes', this.__h, { attributeName: 'class' }); }
   get classList(){ return new ClassList(this); }
   get dataset(){ if (!this.__dataset) this.__dataset = datasetProxy(this); return this.__dataset; }
-  getAttribute(n){ const v = __sr_attr(this.__h, String(n)); return v === undefined ? null : v; }
-  setAttribute(n, v){ __sr_set_attr(this.__h, String(n), String(v)); mo('attributes', this.__h, { attributeName: String(n).toLowerCase() }); }
-  removeAttribute(n){ __sr_remove_attr(this.__h, String(n)); mo('attributes', this.__h, { attributeName: String(n).toLowerCase() }); }
-  hasAttribute(n){ return __sr_has_attr(this.__h, String(n)); }
-  get textContent(){ return __sr_text(this.__h) || ''; }
-  set textContent(v){ __sr_set_text(this.__h, String(v)); mo('childList', this.__h, {}); }
+  getAttribute(n){ const v = SR.attr(this.__h, String(n)); return v === undefined ? null : v; }
+  setAttribute(n, v){ SR.set_attr(this.__h, String(n), String(v)); mo('attributes', this.__h, { attributeName: String(n).toLowerCase() }); }
+  removeAttribute(n){ SR.remove_attr(this.__h, String(n)); mo('attributes', this.__h, { attributeName: String(n).toLowerCase() }); }
+  hasAttribute(n){ return SR.has_attr(this.__h, String(n)); }
+  get textContent(){ return SR.text(this.__h) || ''; }
+  set textContent(v){ SR.set_text(this.__h, String(v)); mo('childList', this.__h, {}); }
   get innerText(){ return this.textContent; }
   set innerText(v){ this.textContent = v; }
-  get innerHTML(){ return __sr_inner_html(this.__h) || ''; }
-  set innerHTML(v){ if (!__sr_set_inner_html(this.__h, String(v))) { console.warn('innerHTML set unsupported'); } mo('childList', this.__h, {}); }
+  get innerHTML(){ return SR.inner_html(this.__h) || ''; }
+  set innerHTML(v){ if (!SR.set_inner_html(this.__h, String(v))) { console.warn('innerHTML set unsupported'); } mo('childList', this.__h, {}); }
   get style(){ if (!this.__style) this.__style = styleProxy(this); return this.__style; }
-  appendChild(c){ if (c && c.__h) { __sr_append(this.__h, c.__h); mo('childList', this.__h, { added: [c.__h] }); return c; } return null; }
-  insertBefore(c, ref){ if (c && c.__h) { if (!__sr_insert_before(this.__h, c.__h, (ref && ref.__h) ? ref.__h : -1)) __sr_append(this.__h, c.__h); mo('childList', this.__h, { added: [c.__h] }); return c; } return null; }
-  removeChild(c){ if (c && c.__h) { __sr_remove_child(this.__h, c.__h); mo('childList', this.__h, { removed: [c.__h] }); return c; } return null; }
+  appendChild(c){ if (c && c.__h) { SR.append(this.__h, c.__h); mo('childList', this.__h, { added: [c.__h] }); return c; } return null; }
+  insertBefore(c, ref){ if (c && c.__h) { if (!SR.insert_before(this.__h, c.__h, (ref && ref.__h) ? ref.__h : -1)) SR.append(this.__h, c.__h); mo('childList', this.__h, { added: [c.__h] }); return c; } return null; }
+  removeChild(c){ if (c && c.__h) { SR.remove_child(this.__h, c.__h); mo('childList', this.__h, { removed: [c.__h] }); return c; } return null; }
   append(...cs){ for (const c of cs) this.appendChild(c); }
-  remove(){ __sr_remove_self(this.__h); mo('childList', this.__h, { removed: [this.__h] }); }
-  get parentNode(){ const h = __sr_parent(this.__h); return h > 0 ? wrap(h) : null; }
+  remove(){ SR.remove_self(this.__h); mo('childList', this.__h, { removed: [this.__h] }); }
+  get parentNode(){ const h = SR.parent(this.__h); return h > 0 ? wrap(h) : null; }
   get parentElement(){ return this.parentNode; }
-  get childNodes(){ return __sr_children(this.__h, false).map(wrap); }
-  get children(){ return __sr_children(this.__h, true).map(wrap); }
-  get firstChild(){ const a = __sr_children(this.__h, false); return a.length ? wrap(a[0]) : null; }
-  get firstElementChild(){ const a = __sr_children(this.__h, true); return a.length ? wrap(a[0]) : null; }
-  get lastChild(){ const a = __sr_children(this.__h, false); return a.length ? wrap(a[a.length-1]) : null; }
-  querySelector(s){ const h = __sr_query(this.__h, String(s), false); return h > 0 ? wrap(h) : null; }
-  querySelectorAll(s){ return __sr_query(this.__h, String(s), true).map(wrap); }
-  getElementsByTagName(t){ return __sr_query(this.__h, String(t), true).map(wrap); }
+  get childNodes(){ return SR.children(this.__h, false).map(wrap); }
+  get children(){ return SR.children(this.__h, true).map(wrap); }
+  get firstChild(){ const a = SR.children(this.__h, false); return a.length ? wrap(a[0]) : null; }
+  get firstElementChild(){ const a = SR.children(this.__h, true); return a.length ? wrap(a[0]) : null; }
+  get lastChild(){ const a = SR.children(this.__h, false); return a.length ? wrap(a[a.length-1]) : null; }
+  querySelector(s){ const h = SR.query(this.__h, String(s), false); return h > 0 ? wrap(h) : null; }
+  querySelectorAll(s){ return SR.query(this.__h, String(s), true).map(wrap); }
+  getElementsByTagName(t){ return SR.query(this.__h, String(t), true).map(wrap); }
   getElementsByClassName(c){ const sel = '.' + String(c).trim().split(/\s+/).join('.'); return this.querySelectorAll(sel); }
   addEventListener(t, fn){ if (typeof fn !== 'function') return; let m = EV.get(this.__h); if (!m) { m = new Map(); EV.set(this.__h, m); } let l = m.get(String(t)); if (!l) { l = []; m.set(String(t), l); } if (!l.includes(fn)) l.push(fn); }
   removeEventListener(t, fn){ const m = EV.get(this.__h); if (!m) return; const l = m.get(String(t)); if (!l) return; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); }
   dispatchEvent(ev){ if (!ev || !ev.type) return true; if (!ev.target) ev.target = this; ev.currentTarget = this; return fire(this.__h, ev); }
   click(){ this.dispatchEvent(mkEvent('click', this.__h)); }
-  getBoundingClientRect(){ const r = __sr_rect(this.__h);
+  getBoundingClientRect(){ const r = SR.rect(this.__h);
     return { x:r[0], y:r[1], left:r[0], top:r[1], width:r[2], height:r[3],
              right:r[0]+r[2], bottom:r[1]+r[3] }; }
-  get offsetWidth(){ return __sr_rect(this.__h)[2]; }
-  get offsetHeight(){ return __sr_rect(this.__h)[3]; }
-  get clientWidth(){ return __sr_rect(this.__h)[2]; }
-  get clientHeight(){ return __sr_rect(this.__h)[3]; }
-  contains(o){ let h = o && o.__h; while (h > 0) { if (h === this.__h) return true; h = __sr_parent(h); } return false; }
+  get offsetWidth(){ return SR.rect(this.__h)[2]; }
+  get offsetHeight(){ return SR.rect(this.__h)[3]; }
+  get clientWidth(){ return SR.rect(this.__h)[2]; }
+  get clientHeight(){ return SR.rect(this.__h)[3]; }
+  contains(o){ let h = o && o.__h; while (h > 0) { if (h === this.__h) return true; h = SR.parent(h); } return false; }
   scrollIntoView(){}
   focus(){}
   blur(){}
@@ -1053,12 +1072,12 @@ function wrap(h){ if (h === 0) return DOC; if (!(h > 0)) return null; let e = H.
 class Document extends Element {
   constructor(){ super(0); }
   get nodeType(){ return 9; }
-  get documentElement(){ return wrap(__sr_query(-1, 'html', false)); }
-  get head(){ const h = __sr_query(-1, 'head', false); return h > 0 ? wrap(h) : null; }
-  get body(){ const h = __sr_query(-1, 'body', false); return h > 0 ? wrap(h) : null; }
-  getElementById(id){ const h = __sr_by_id(String(id)); return h > 0 ? wrap(h) : null; }
-  createElement(t){ const h = __sr_create(String(t)); return h > 0 ? wrap(h) : null; }
-  createTextNode(t){ const h = __sr_create_text(String(t)); return h > 0 ? wrap(h) : null; }
+  get documentElement(){ return wrap(SR.query(-1, 'html', false)); }
+  get head(){ const h = SR.query(-1, 'head', false); return h > 0 ? wrap(h) : null; }
+  get body(){ const h = SR.query(-1, 'body', false); return h > 0 ? wrap(h) : null; }
+  getElementById(id){ const h = SR.by_id(String(id)); return h > 0 ? wrap(h) : null; }
+  createElement(t){ const h = SR.create(String(t)); return h > 0 ? wrap(h) : null; }
+  createTextNode(t){ const h = SR.create_text(String(t)); return h > 0 ? wrap(h) : null; }
   createComment(){ return null; }
   createDocumentFragment(){ return null; }
   get readyState(){ return 'complete'; }
@@ -1074,15 +1093,15 @@ g.devicePixelRatio = 1;
 g.navigator = { userAgent: 'SimpleReader', language: 'zh-CN', platform: 'win32' };
 g.location = { href: '', protocol: 'file:', host: '', pathname: '' };
 g.console = {
-  log(...a){ __sr_console('log', a.map(fmt).join(' ')); },
-  info(...a){ __sr_console('info', a.map(fmt).join(' ')); },
-  warn(...a){ __sr_console('warn', a.map(fmt).join(' ')); },
-  error(...a){ __sr_console('error', a.map(fmt).join(' ')); }
+  log(...a){ SR.console('log', a.map(fmt).join(' ')); },
+  info(...a){ SR.console('info', a.map(fmt).join(' ')); },
+  warn(...a){ SR.console('warn', a.map(fmt).join(' ')); },
+  error(...a){ SR.console('error', a.map(fmt).join(' ')); }
 };
 function fmt(v){ try { return typeof v === 'string' ? v : JSON.stringify(v); } catch (e) { return String(v); } }
-g.setTimeout = function(fn, ms){ return typeof fn === 'function' ? __sr_timer(fn, ms | 0, false) : 0; };
-g.setInterval = function(fn, ms){ return typeof fn === 'function' ? __sr_timer(fn, ms | 0, true) : 0; };
-g.clearTimeout = g.clearInterval = function(id){ __sr_timer_clear(id | 0); };
+g.setTimeout = function(fn, ms){ return typeof fn === 'function' ? SR.timer(fn, ms | 0, false) : 0; };
+g.setInterval = function(fn, ms){ return typeof fn === 'function' ? SR.timer(fn, ms | 0, true) : 0; };
+g.clearTimeout = g.clearInterval = function(id){ SR.timer_clear(id | 0); };
 g.requestAnimationFrame = function(fn){ return g.setTimeout(function(){ fn(0); }, 16); };
 g.cancelAnimationFrame = function(id){ g.clearTimeout(id); };
 g.getComputedStyle = function(el){ return el && el.style ? el.style : { getPropertyValue(){ return ''; } }; };
@@ -1114,23 +1133,24 @@ g.Event = class Event { constructor(t, o){ this.type = String(t); o = o || {};
   this.bubbles = !!o.bubbles; this.cancelable = !!o.cancelable; this.defaultPrevented = false; }
   preventDefault(){ this.defaultPrevented = true; } stopPropagation(){} };
 g.CustomEvent = class CustomEvent extends g.Event { constructor(t, o){ super(t, o); this.detail = (o || {}).detail; } };
-g.__sr_flush_mo = function(){
+// Internal functions exposed on __sr namespace for host calls
+SR.flush_mo = function(){
   for (const o of OBSERVERS.slice()) {
     if (!o.recs.length) continue;
     const recs = o.recs; o.recs = [];
     try { o.__cb.call(o, recs, o); } catch (e) { try { console.error(e); } catch (_) {} }
   }
 };
-g.__sr_wrap = wrap;
-g.__sr_has = function(h, type){ const m = EV.get(h); const l = m && m.get(type); return !!(l && l.length); };
-g.__sr_fire_doc = function(type){ const ev = mkEvent(type, 0); ev.target = DOC; ev.currentTarget = DOC; return fire(0, ev); };
-g.__sr_dispatch = function(h, type){
+SR.wrap = wrap;
+SR.has = function(h, type){ const m = EV.get(h); const l = m && m.get(type); return !!(l && l.length); };
+SR.fire_doc = function(type){ const ev = mkEvent(type, 0); ev.target = DOC; ev.currentTarget = DOC; return fire(0, ev); };
+SR.dispatch = function(h, type){
   let prevented = false; let cur = h;
   while (cur > 0) {
     const ev = mkEvent(type, cur); ev.target = wrap(h); ev.currentTarget = wrap(cur);
     if (!fire(cur, ev)) prevented = true;
     if (ev.__stop) break;
-    cur = __sr_parent(cur);
+    cur = SR.parent(cur);
   }
   return !prevented;
 };
@@ -1139,6 +1159,11 @@ g.__sr_dispatch = function(h, type){
 
 void register_native(JSContext* ctx, JSValue global, const char* name, JSCFunction* fn, int argc) {
     JS_SetPropertyStr(ctx, global, name, JS_NewCFunction(ctx, fn, name, argc));
+}
+
+void register_natives_in_namespace(JSContext* ctx, JSValue global, const char* ns) {
+    JSValue ns_obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, global, ns, ns_obj);
 }
 
 void flush_mo(Engine& e);   // 定义于定时器泵之后
@@ -1185,7 +1210,10 @@ bool run_script(Engine& e, const ScriptSrc& script) {
 
 void flush_mo(Engine& e) {
     if (!e.ctx || JS_IsUndefined(e.global)) return;
-    JSValue fn = JS_GetPropertyStr(e.ctx, e.global, "__sr_flush_mo");
+    JSValue sr = JS_GetPropertyStr(e.ctx, e.global, "__sr");
+    if (!JS_IsObject(sr)) { JS_FreeValue(e.ctx, sr); return; }
+    JSValue fn = JS_GetPropertyStr(e.ctx, sr, "flush_mo");
+    JS_FreeValue(e.ctx, sr);
     if (JS_IsFunction(e.ctx, fn)) {
         e.set_deadline(e.opts.callback_budget_ms);
         JSValue r = JS_Call(e.ctx, fn, JS_UNDEFINED, 0, nullptr);
@@ -1283,34 +1311,36 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
     result.ran = true;
 
     JSValue global = JS_GetGlobalObject(e.ctx);
-    register_native(e.ctx, global, "__sr_by_id", js_by_id, 1);
-    register_native(e.ctx, global, "__sr_query", js_query, 3);
-    register_native(e.ctx, global, "__sr_tag", js_tag, 1);
-    register_native(e.ctx, global, "__sr_attr", js_attr, 2);
-    register_native(e.ctx, global, "__sr_set_attr", js_set_attr, 3);
-    register_native(e.ctx, global, "__sr_has_attr", js_has_attr, 2);
-    register_native(e.ctx, global, "__sr_remove_attr", js_remove_attr, 2);
-    register_native(e.ctx, global, "__sr_text", js_text, 1);
-    register_native(e.ctx, global, "__sr_set_text", js_set_text, 2);
-    register_native(e.ctx, global, "__sr_inner_html", js_inner_html, 1);
-    register_native(e.ctx, global, "__sr_set_inner_html", js_set_inner_html, 2);
-    register_native(e.ctx, global, "__sr_insert_before", js_insert_before, 3);
-    register_native(e.ctx, global, "__sr_append", js_append, 2);
-    register_native(e.ctx, global, "__sr_remove_child", js_remove_child, 2);
-    register_native(e.ctx, global, "__sr_remove_self", js_remove_self, 1);
-    register_native(e.ctx, global, "__sr_create", js_create, 1);
-    register_native(e.ctx, global, "__sr_create_text", js_create_text, 1);
-    register_native(e.ctx, global, "__sr_parent", js_parent, 1);
-    register_native(e.ctx, global, "__sr_children", js_children, 2);
-    register_native(e.ctx, global, "__sr_rect", js_rect, 1);
-    register_native(e.ctx, global, "__sr_suppress_on", js_suppress_on, 0);
-    register_native(e.ctx, global, "__sr_style_get", js_style_get, 2);
-    register_native(e.ctx, global, "__sr_style_set", js_style_set, 3);
-    register_native(e.ctx, global, "__sr_style_remove", js_style_remove, 2);
-    register_native(e.ctx, global, "__sr_timer", js_timer, 3);
-    register_native(e.ctx, global, "__sr_timer_clear", js_timer_clear, 1);
-    register_native(e.ctx, global, "__sr_console", js_console, 2);
-    register_native(e.ctx, global, "__sr_dirty", js_dirty, 0);
+    JSValue sr = JS_NewObject(e.ctx);
+    JS_SetPropertyStr(e.ctx, global, "__sr", sr);
+    register_native(e.ctx, sr, "by_id", js_by_id, 1);
+    register_native(e.ctx, sr, "query", js_query, 3);
+    register_native(e.ctx, sr, "tag", js_tag, 1);
+    register_native(e.ctx, sr, "attr", js_attr, 2);
+    register_native(e.ctx, sr, "set_attr", js_set_attr, 3);
+    register_native(e.ctx, sr, "has_attr", js_has_attr, 2);
+    register_native(e.ctx, sr, "remove_attr", js_remove_attr, 2);
+    register_native(e.ctx, sr, "text", js_text, 1);
+    register_native(e.ctx, sr, "set_text", js_set_text, 2);
+    register_native(e.ctx, sr, "inner_html", js_inner_html, 1);
+    register_native(e.ctx, sr, "set_inner_html", js_set_inner_html, 2);
+    register_native(e.ctx, sr, "insert_before", js_insert_before, 3);
+    register_native(e.ctx, sr, "append", js_append, 2);
+    register_native(e.ctx, sr, "remove_child", js_remove_child, 2);
+    register_native(e.ctx, sr, "remove_self", js_remove_self, 1);
+    register_native(e.ctx, sr, "create", js_create, 1);
+    register_native(e.ctx, sr, "create_text", js_create_text, 1);
+    register_native(e.ctx, sr, "parent", js_parent, 1);
+    register_native(e.ctx, sr, "children", js_children, 2);
+    register_native(e.ctx, sr, "rect", js_rect, 1);
+    register_native(e.ctx, sr, "suppress_on", js_suppress_on, 0);
+    register_native(e.ctx, sr, "style_get", js_style_get, 2);
+    register_native(e.ctx, sr, "style_set", js_style_set, 3);
+    register_native(e.ctx, sr, "style_remove", js_style_remove, 2);
+    register_native(e.ctx, sr, "timer", js_timer, 3);
+    register_native(e.ctx, sr, "timer_clear", js_timer_clear, 1);
+    register_native(e.ctx, sr, "console", js_console, 2);
+    register_native(e.ctx, sr, "dirty", js_dirty, 0);
 
     {
         e.set_deadline(e.opts.script_budget_ms);
@@ -1326,7 +1356,10 @@ RunResult run_on_document(litehtml::document* doc, const std::string& html,
 
     // DOMContentLoaded / load 事件，再泵到期定时器（setTimeout(0) 生效）。
     auto fire_doc = [&](const char* ev) {
-        JSValue fn = JS_GetPropertyStr(e.ctx, global, "__sr_fire_doc");
+        JSValue sr = JS_GetPropertyStr(e.ctx, global, "__sr");
+        if (!JS_IsObject(sr)) { JS_FreeValue(e.ctx, sr); return; }
+        JSValue fn = JS_GetPropertyStr(e.ctx, sr, "fire_doc");
+        JS_FreeValue(e.ctx, sr);
         if (JS_IsFunction(e.ctx, fn)) {
             JSValue arg = JS_NewString(e.ctx, ev);
             JSValueConst args[1] = { arg };
@@ -1411,34 +1444,36 @@ bool persist_init(Engine& e, const RunOptions& opts) {
 
     JSContext* ctx = e.ctx;
     JSValue global = e.global;
-    register_native(ctx, global, "__sr_by_id", js_by_id, 1);
-    register_native(ctx, global, "__sr_query", js_query, 3);
-    register_native(ctx, global, "__sr_tag", js_tag, 1);
-    register_native(ctx, global, "__sr_attr", js_attr, 2);
-    register_native(ctx, global, "__sr_set_attr", js_set_attr, 3);
-    register_native(ctx, global, "__sr_has_attr", js_has_attr, 2);
-    register_native(ctx, global, "__sr_remove_attr", js_remove_attr, 2);
-    register_native(ctx, global, "__sr_text", js_text, 1);
-    register_native(ctx, global, "__sr_set_text", js_set_text, 2);
-    register_native(ctx, global, "__sr_inner_html", js_inner_html, 1);
-    register_native(ctx, global, "__sr_set_inner_html", js_set_inner_html, 2);
-    register_native(ctx, global, "__sr_insert_before", js_insert_before, 3);
-    register_native(ctx, global, "__sr_append", js_append, 2);
-    register_native(ctx, global, "__sr_remove_child", js_remove_child, 2);
-    register_native(ctx, global, "__sr_remove_self", js_remove_self, 1);
-    register_native(ctx, global, "__sr_create", js_create, 1);
-    register_native(ctx, global, "__sr_create_text", js_create_text, 1);
-    register_native(ctx, global, "__sr_parent", js_parent, 1);
-    register_native(ctx, global, "__sr_children", js_children, 2);
-    register_native(ctx, global, "__sr_rect", js_rect, 1);
-    register_native(ctx, global, "__sr_suppress_on", js_suppress_on, 0);
-    register_native(ctx, global, "__sr_style_get", js_style_get, 2);
-    register_native(ctx, global, "__sr_style_set", js_style_set, 3);
-    register_native(ctx, global, "__sr_style_remove", js_style_remove, 2);
-    register_native(ctx, global, "__sr_timer", js_timer, 3);
-    register_native(ctx, global, "__sr_timer_clear", js_timer_clear, 1);
-    register_native(ctx, global, "__sr_console", js_console, 2);
-    register_native(ctx, global, "__sr_dirty", js_dirty, 0);
+    JSValue sr = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, global, "__sr", sr);
+    register_native(ctx, sr, "by_id", js_by_id, 1);
+    register_native(ctx, sr, "query", js_query, 3);
+    register_native(ctx, sr, "tag", js_tag, 1);
+    register_native(ctx, sr, "attr", js_attr, 2);
+    register_native(ctx, sr, "set_attr", js_set_attr, 3);
+    register_native(ctx, sr, "has_attr", js_has_attr, 2);
+    register_native(ctx, sr, "remove_attr", js_remove_attr, 2);
+    register_native(ctx, sr, "text", js_text, 1);
+    register_native(ctx, sr, "set_text", js_set_text, 2);
+    register_native(ctx, sr, "inner_html", js_inner_html, 1);
+    register_native(ctx, sr, "set_inner_html", js_set_inner_html, 2);
+    register_native(ctx, sr, "insert_before", js_insert_before, 3);
+    register_native(ctx, sr, "append", js_append, 2);
+    register_native(ctx, sr, "remove_child", js_remove_child, 2);
+    register_native(ctx, sr, "remove_self", js_remove_self, 1);
+    register_native(ctx, sr, "create", js_create, 1);
+    register_native(ctx, sr, "create_text", js_create_text, 1);
+    register_native(ctx, sr, "parent", js_parent, 1);
+    register_native(ctx, sr, "children", js_children, 2);
+    register_native(ctx, sr, "rect", js_rect, 1);
+    register_native(ctx, sr, "suppress_on", js_suppress_on, 0);
+    register_native(ctx, sr, "style_get", js_style_get, 2);
+    register_native(ctx, sr, "style_set", js_style_set, 3);
+    register_native(ctx, sr, "style_remove", js_style_remove, 2);
+    register_native(ctx, sr, "timer", js_timer, 3);
+    register_native(ctx, sr, "timer_clear", js_timer_clear, 1);
+    register_native(ctx, sr, "console", js_console, 2);
+    register_native(ctx, sr, "dirty", js_dirty, 0);
 
     e.set_deadline(opts.script_budget_ms);
     JSValue pv = JS_Eval(ctx, kPrelude, std::strlen(kPrelude), "<sr-prelude>",
@@ -1452,7 +1487,10 @@ bool persist_init(Engine& e, const RunOptions& opts) {
 void persist_run_events(Engine& e) {
     JSContext* ctx = e.ctx;
     auto fire_doc = [&](const char* ev) {
-        JSValue fn = JS_GetPropertyStr(ctx, e.global, "__sr_fire_doc");
+        JSValue sr = JS_GetPropertyStr(ctx, e.global, "__sr");
+        if (!JS_IsObject(sr)) { JS_FreeValue(ctx, sr); return; }
+        JSValue fn = JS_GetPropertyStr(ctx, sr, "fire_doc");
+        JS_FreeValue(ctx, sr);
         if (JS_IsFunction(ctx, fn)) {
             JSValue arg = JS_NewString(ctx, ev);
             JSValueConst args[1] = { arg };

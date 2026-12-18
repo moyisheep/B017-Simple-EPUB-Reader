@@ -423,11 +423,14 @@ bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int h
     const int ch = std::min(hpx, ws->h - py);
     if (cw <= 0 || ch <= 0) return false;
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    // Must lock surface before accessing pixels
+    if (SDL_LockSurface(ws) < 0) return false;
     unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                          static_cast<size_t>(py) * ws->pitch + static_cast<size_t>(px) * bpp;
-    if (!SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
-                           ws->format, dst, ws->pitch))
-        return false;
+    bool ok = SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
+                                ws->format, dst, ws->pitch);
+    SDL_UnlockSurface(ws);
+    if (!ok) return false;
     SDL_Rect r{px, py, cw, ch};
     SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
     t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
@@ -512,28 +515,34 @@ static void sr_paint_toplevel(SrTop* t)
         // 画布已直写上屏；仅转换脏区中画布以外的部分（TOC/状态栏等）。
         SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
         if (ws) {
-            const int dx0 = std::max(px0, t->directRect.fLeft);
-            const int dy0 = std::max(py0, t->directRect.fTop);
-            const int dx1 = std::min(px1, t->directRect.fRight);
-            const int dy1 = std::min(py1, t->directRect.fBottom);
-            const int bpp = SDL_BYTESPERPIXEL(ws->format);
-            const unsigned char* base = t->surface->pixels();
-            auto conv = [&](int x0, int y0, int x1, int y1) {
-                if (x0 >= x1 || y0 >= y1) return;
-                const int cw = x1 - x0, ch = y1 - y0;
-                unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
-                                     static_cast<size_t>(y0) * ws->pitch + static_cast<size_t>(x0) * bpp;
-                const unsigned char* src = base + (static_cast<size_t>(y0) * pw + x0) * 4;
-                if (SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_ABGR8888, src, pw * 4,
-                                      ws->format, dst, ws->pitch)) {
-                    SDL_Rect r{x0, y0, cw, ch};
-                    SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
-                }
-            };
-            conv(px0, py0, dx0, py1);   // 左
-            conv(dx1, py0, px1, py1);   // 右
-            conv(dx0, py0, dx1, dy0);   // 上
-            conv(dx0, dy1, dx1, py1);   // 下
+            if (SDL_LockSurface(ws) == 0) {
+                const int dx0 = std::max(px0, t->directRect.fLeft);
+                const int dy0 = std::max(py0, t->directRect.fTop);
+                const int dx1 = std::min(px1, t->directRect.fRight);
+                const int dy1 = std::min(py1, t->directRect.fBottom);
+                const int bpp = SDL_BYTESPERPIXEL(ws->format);
+                const unsigned char* base = t->surface->pixels();
+                // 使用 SDL_PIXELFORMAT_RGBA32 明确指定内存布局为 R,G,B,A（端无关），
+                // 替代仅在 LE 下正确的 SDL_PIXELFORMAT_ABGR8888。
+                constexpr Uint32 kSrcFormat = SDL_PIXELFORMAT_RGBA32;
+                auto conv = [&](int x0, int y0, int x1, int y1) {
+                    if (x0 >= x1 || y0 >= y1) return;
+                    const int cw = x1 - x0, ch = y1 - y0;
+                    unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
+                                         static_cast<size_t>(y0) * ws->pitch + static_cast<size_t>(x0) * bpp;
+                    const unsigned char* src = base + (static_cast<size_t>(y0) * pw + x0) * 4;
+                    if (SDL_ConvertPixels(cw, ch, kSrcFormat, src, pw * 4,
+                                          ws->format, dst, ws->pitch)) {
+                        SDL_Rect r{x0, y0, cw, ch};
+                        SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
+                    }
+                };
+                conv(px0, py0, dx0, py1);   // 左
+                conv(dx1, py0, px1, py1);   // 右
+                conv(dx0, py0, dx1, dy0);   // 上
+                conv(dx0, dy1, dx1, py1);   // 下
+                SDL_UnlockSurface(ws);
+            }
         }
         t->directRect.setEmpty();
         t->skipReadback = false;
@@ -545,39 +554,42 @@ static void sr_paint_toplevel(SrTop* t)
 
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
     if (!ws) return;
-    // 软件缓冲内存字节序 R,G,B,A；SDL ABGR8888 在 LE 下内存字节序恰为 R,G,B,A。
-    // 直接从表面缓冲按行距转换，免 readPixels 中间拷贝。
+    // 软件缓冲内存字节序 R,G,B,A；使用 SDL_PIXELFORMAT_RGBA32 明确指定内存布局（端无关）。
     const auto srPaintT2 = std::chrono::steady_clock::now();
-    const int bpp = SDL_BYTESPERPIXEL(ws->format);
-    unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
-                         static_cast<size_t>(py0) * static_cast<size_t>(ws->pitch) +
-                         static_cast<size_t>(px0) * static_cast<size_t>(bpp);
-    const unsigned char* src = t->surface->pixels() +
-                               (static_cast<size_t>(py0) * pw + px0) * 4;
-    if (!SDL_ConvertPixels(dw, dh, SDL_PIXELFORMAT_ABGR8888, src, pw * 4,
-                           ws->format, dst, ws->pitch))
-        return;
-    const auto srPaintT3 = std::chrono::steady_clock::now();
-    SDL_Rect rect{px0, py0, dw, dh};
-    SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
-    const auto srPaintT4 = std::chrono::steady_clock::now();
-    t->dirty = false;
-    t->dirtyAll = false;
-    t->dirtyRect.setEmpty();
-    if (srPaintTrace) {
-        const double ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - srPaintT0).count();
-        const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        auto seg = [](auto a, auto b) {
-            return std::chrono::duration<double, std::milli>(b - a).count();
-        };
-        std::fprintf(stderr,
-                     "[paint] t=%lld win=%p %dx%d dirty=%dx%d %.2fms tree=%.1f read=%.1f conv=%.1f upd=%.1f\n",
-                     (long long)wall, (void*)t->win, pw, ph, dw, dh, ms,
-                     seg(srPaintT0, srPaintT1), seg(srPaintT1, srPaintT2),
-                     seg(srPaintT2, srPaintT3), seg(srPaintT3, srPaintT4));
-        std::fflush(stderr);
+    if (SDL_LockSurface(ws) == 0) {
+        const int bpp = SDL_BYTESPERPIXEL(ws->format);
+        unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
+                             static_cast<size_t>(py0) * static_cast<size_t>(ws->pitch) +
+                             static_cast<size_t>(px0) * static_cast<size_t>(bpp);
+        const unsigned char* src = t->surface->pixels() +
+                                   (static_cast<size_t>(py0) * pw + px0) * 4;
+        constexpr Uint32 kSrcFormat = SDL_PIXELFORMAT_RGBA32;
+        if (SDL_ConvertPixels(dw, dh, kSrcFormat, src, pw * 4,
+                              ws->format, dst, ws->pitch)) {
+            const auto srPaintT3 = std::chrono::steady_clock::now();
+            SDL_Rect rect{px0, py0, dw, dh};
+            SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
+            const auto srPaintT4 = std::chrono::steady_clock::now();
+            t->dirty = false;
+            t->dirtyAll = false;
+            t->dirtyRect.setEmpty();
+            if (srPaintTrace) {
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - srPaintT0).count();
+                const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                auto seg = [](auto a, auto b) {
+                    return std::chrono::duration<double, std::milli>(b - a).count();
+                };
+                std::fprintf(stderr,
+                             "[paint] t=%lld win=%p %dx%d dirty=%dx%d %.2fms tree=%.1f read=%.1f conv=%.1f upd=%.1f\n",
+                             (long long)wall, (void*)t->win, pw, ph, dw, dh, ms,
+                             seg(srPaintT0, srPaintT1), seg(srPaintT1, srPaintT2),
+                             seg(srPaintT2, srPaintT3), seg(srPaintT3, srPaintT4));
+                std::fflush(stderr);
+            }
+        }
+        SDL_UnlockSurface(ws);
     }
 }
 
