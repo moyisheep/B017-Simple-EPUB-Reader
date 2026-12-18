@@ -133,8 +133,7 @@ namespace {
     static bool txt_parse_zone(const uint8_t* d, size_t n, size_t& p,
                                const TxtZoneGeom* parent, const TxtZoneGeom* prev,
                                int depth, const std::string& text,
-                               std::vector<DjVuTextLine>& out,
-                               std::vector<DjVuTextWord>* words_target,
+                               std::vector<DjVuTextLine>& out, int words_line,
                                int& budget, TxtZoneGeom& geom_out) {
         if (depth > 8 || budget <= 0 || p >= n) return false;
         int ztype = d[p++];
@@ -166,20 +165,24 @@ namespace {
             return false;
         --budget;
 
-        std::vector<DjVuTextWord>* target = words_target;
+        // 行下标而非 std::vector<DjVuTextWord>*：out 后续 emplace_back 会重分配，
+        // 指向 out.back().words 的指针立即悬垂（畸形「LINE 内嵌 LINE」时真会写坏堆）。
+        int target_line = words_line;
         if (ztype == 5) {   // LINE：追加行，后续直接子区域（WORD）进本行
+            if (words_line >= 0) return false;   // LINE 不得嵌套
             if (out.size() >= 20000) return false;
             out.emplace_back();
             DjVuTextLine& line = out.back();
             line.x = z.x; line.y = z.y; line.w = z.w; line.h = z.h;
             line.text = txt_clean(text.substr((size_t)z.tstart, (size_t)z.tlen));
-            target = &out.back().words;
-        } else if (words_target && ztype == 6) {  // WORD
-            if (words_target->size() < 60000) {
+            target_line = static_cast<int>(out.size()) - 1;
+        } else if (words_line >= 0 && ztype == 6) {  // WORD
+            std::vector<DjVuTextWord>& words = out[static_cast<size_t>(words_line)].words;
+            if (words.size() < 60000) {
                 DjVuTextWord wd;
                 wd.x = z.x; wd.y = z.y; wd.w = z.w; wd.h = z.h;
                 wd.text = txt_clean(text.substr((size_t)z.tstart, (size_t)z.tlen));
-                words_target->push_back(std::move(wd));
+                words.push_back(std::move(wd));
             }
         }
 
@@ -188,7 +191,7 @@ namespace {
         for (int i = 0; i < nchild; ++i) {
             TxtZoneGeom child_geom;
             if (!txt_parse_zone(d, n, p, &z, has_prev ? &child_prev : nullptr,
-                                depth + 1, text, out, target, budget, child_geom))
+                                depth + 1, text, out, target_line, budget, child_geom))
                 return false;
             child_prev = child_geom;
             has_prev = true;
@@ -967,7 +970,7 @@ void DjVuBook::parse_text_chunk(size_t page_index, uint64_t off, uint32_t size, 
             size_t p = zpos;
             TxtZoneGeom root_geom{};
             bool ok = txt_parse_zone(data, data_len, p, nullptr, nullptr, 0,
-                                     text, lines, nullptr, budget, root_geom);
+                                     text, lines, -1, budget, root_geom);
             if (djc::djv_debug_enabled())
                 fprintf(stderr, "  TXTz zones: page#%zu text_len=%u ok=%s lines=%zu root=\n            %dx%d @(%d,%d) firstline=(%d,%d,%d,%d)\n",
                         page_index + 1, text_len, ok ? "y" : "n", lines.size(),
@@ -1312,6 +1315,13 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
                 if (r > 100) r = 100;
                 return r;
             };
+            // 高度是相对包含块高度的百分比，不能和 left/width 共用 x 轴基准。
+            auto pct_h = [&](double hh) {
+                double r = hh * 100.0 / H;
+                if (r < 0) r = 0;
+                if (r > 100) r = 100;
+                return r;
+            };
             char buf[192];
             unsigned span_idx = 0;
             html << "<div class=\"djvu-text\">";
@@ -1322,14 +1332,14 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
                         snprintf(buf, sizeof(buf),
                                  "<span id=\"dj%ui%u\" style=\"left:%.2f%%;top:%.2f%%;width:%.2f%%;height:%.2f%%;\">",
                                  (unsigned)(page_index + 1), span_idx++,
-                                 pct_x(wd.x), pct_y(wd.y, wd.h), pct_x(wd.w), pct_x(wd.h));
+                                 pct_x(wd.x), pct_y(wd.y, wd.h), pct_x(wd.w), pct_h(wd.h));
                         html << buf << escape_html(wd.text) << "</span>";
                     }
                 } else if (!line.text.empty()) {
                     snprintf(buf, sizeof(buf),
                              "<span id=\"dj%ui%u\" style=\"left:%.2f%%;top:%.2f%%;width:%.2f%%;height:%.2f%%;\">",
                              (unsigned)(page_index + 1), span_idx++,
-                             pct_x(line.x), pct_y(line.y, line.h), pct_x(line.w), pct_x(line.h));
+                             pct_x(line.x), pct_y(line.y, line.h), pct_x(line.w), pct_h(line.h));
                     html << buf << escape_html(line.text) << "</span>";
                 }
             }

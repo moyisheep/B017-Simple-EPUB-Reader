@@ -357,13 +357,16 @@ static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, i
             (void*)w, w->GetName().ToStdString().c_str(), wpx, hpx, evMs);
         std::fflush(stderr);
     }
-    w->impl_->paintDepth--;
     if (alive.expired()) {
+        // 处理器里销毁了本窗口：impl_ 已释放，不能再写 paintDepth。
         canvas->restore();
         return;
     }
+    w->impl_->paintDepth--;
 
-    for (wxWindow* c : w->children_) {
+    // 子窗可能在各自的 PAINT 里销毁兄弟窗口：遍历快照，销毁者由 sr_alive 兜住。
+    const std::vector<wxWindow*> kids = w->children_;
+    for (wxWindow* c : kids) {
         if (!c || !c->impl_ || c->impl_->hidden) continue;
         // 顶层窗（对话框/设置/统计等）有自己的 SDL 窗口；若仍作为父窗的子节点
         // 参与绘制，会把自身内容按屏幕坐标“重影”画进父窗口正文，并造成重绘卡顿。
@@ -958,6 +961,9 @@ wxWindow::wxWindow(wxWindow* parent, wxWindowID id, const wxPoint& pos,
 
 wxWindow::~wxWindow()
 {
+    // 顶层的焦点指针可能是本窗口：不清会让 SR_EVENT_WINDOW_FOCUS_GAINED 分支
+    // 对已释放对象再读 sr_alive_/IsShownOnScreen（悬垂读，偶发崩溃）。
+    if (impl_ && impl_->top && impl_->top->focus == this) impl_->top->focus = nullptr;
     if (g_focus == this) g_focus = nullptr;
     if (g_capture == this) {
         g_capture = nullptr;

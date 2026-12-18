@@ -457,9 +457,12 @@ struct CBRBook::Impl {
 
         cache_bytes += raw.size();
         page_cache.emplace(page, std::move(raw));
-        while (cache_bytes > CBR_PAGE_CACHE && !page_cache.empty()) {
+        // 淘汰最久未用（按页号最小近似）：但绝不淘汰本次刚插入的页——否则往回跳到
+        // 更小页号且缓存已满时，会把请求页自己逐出，随后 find 落空返回空白页。
+        while (cache_bytes > CBR_PAGE_CACHE && page_cache.size() > 1) {
             auto victim = page_cache.begin();
-            // 不淘汰当前请求页附近内容：简单按页号淘汰最旧
+            if (victim->first == page) ++victim;
+            if (victim == page_cache.end()) break;
             cache_bytes -= victim->second.size();
             page_cache.erase(victim);
         }
