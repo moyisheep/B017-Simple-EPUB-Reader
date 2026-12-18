@@ -75,8 +75,10 @@ struct ChapterTextIndex {
 // 池按 spine 索引；未就绪的章向 worker 申请预排版（UI 线程不排版）。
 // container 随文档保活：litehtml 文档只持容器的裸指针，容器先析构会让文档悬空。
 struct ContStreamDoc {
-    litehtml::document::ptr doc;
+    // 容器必须先声明：成员按声明逆序销毁，litehtml 文档只持容器裸指针，
+    // 若 doc 先于 container 销毁，~document 会访问已释放的容器（退出时 0xC0000005）。
     std::shared_ptr<PortableContainer> container;
+    litehtml::document::ptr doc;
     float height = 0.0f;
     int layoutW = 0;
     const void* book = nullptr;
@@ -126,6 +128,9 @@ struct TabState {
     std::unique_ptr<render::IMetrics> metrics;
     std::unique_ptr<render::IRenderTarget> target;   // 后端无关（Skia/SDL 经 create_target 选择）
     std::unique_ptr<PortableContainer> container;
+    // 连续流式锚点章文档的容器（保活：litehtml 文档只持容器裸指针）。
+    // 必须声明在所有文档成员之前，保证它比这些文档后销毁。
+    std::shared_ptr<PortableContainer> contDocContainer;
     std::shared_ptr<Book> book;
     litehtml::document::ptr doc;
 
@@ -310,8 +315,6 @@ struct TabState {
     UnitRasterState unitRasters[kUnitRasterSlots];
     unsigned long long unitRasterTick = 0;
     double contPendingG = -1.0;
-    // 锚点章文档的容器（保活：litehtml 文档只持容器裸指针）。
-    std::shared_ptr<PortableContainer> contDocContainer;
 
     // 目录映射（per-book）：批 6 后目录模型统一由 TocListView 持有，
     // 选中回写不再需要 suppressTocEvent（程序化选择不触发 OnActivate）。

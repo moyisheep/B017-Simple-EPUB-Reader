@@ -163,13 +163,22 @@ if(SIMPLEADER_BUILD_WX)
     )
     target_include_directories(test_host_image_util PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+        # HostImageUtil.h 经 <wx/image.h> 走 SDL 兼容层（与 appcore 同源）
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
     )
     if(NOT WIN32)
         target_include_directories(test_host_image_util PRIVATE ${wxWidgets_INCLUDE_DIRS})
         target_compile_definitions(test_host_image_util PRIVATE ${wxWidgets_DEFINITIONS})
         target_compile_options(test_host_image_util PRIVATE ${wxWidgets_CXX_FLAGS})
     endif()
-    target_link_libraries(test_host_image_util PRIVATE ${SR_WX_LIBS})
+    # wxImage 的兼容实现在 sdl_compat（app_wx.cmake，与主程序同源）。
+    target_link_libraries(test_host_image_util PRIVATE platform sdl_compat ${SR_WX_LIBS})
+    if(WIN32)
+        target_link_libraries(test_host_image_util PRIVATE dwmapi)
+    endif()
     target_compile_features(test_host_image_util PRIVATE cxx_std_17)
     add_test(NAME host_image_util COMMAND test_host_image_util)
 endif()

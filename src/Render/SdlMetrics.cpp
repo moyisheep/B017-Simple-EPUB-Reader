@@ -71,6 +71,10 @@ struct SdlMetrics::Impl {
     std::unordered_map<std::string, litehtml::pixel_t> width_cache;
     // 族名解析缓存（含未命中）：key = fam|bold|italic -> FT_Face（可空）
     std::unordered_map<std::string, FT_Face> family_cache;
+    // 本书私有字体（@font-face）：每实例一份。换章/换书的 clear 不再触碰进程级表，
+    // 多 worker 并发同步不会互相清掉对方字幕 —— 字面本身由 FontLibrary::mem_face_cache
+    // 唯一持有（内容哈希复用），这里只借用 FT_Face。
+    std::vector<sdl_detail::PrivateFont> private_fonts;
 };
 
 SdlMetrics::SdlMetrics() : m_impl(std::make_unique<Impl>()) {}
@@ -84,7 +88,7 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     const bool bold = descr.weight >= 600;
     const bool italic = descr.style != litehtml::font_style_normal;
     sdl_detail::FontLibrary& lib = sdl_detail::font_library();
-    // 持锁遍历全局 private_fonts / 读字面度量，避免与 clear/add 私有字体竞态。
+    // 持锁遍历本实例 private_fonts / 读字面度量，避免与 clear/add 私有字体竞态。
     std::lock_guard<std::recursive_mutex> ftlk(sdl_detail::ft_mutex());
 
     auto resolve_family = [&](const std::string& fam) -> FT_Face {
@@ -96,8 +100,8 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
         if (icase_eq(fam.c_str(), "STIXGeneral") || icase_eq(fam.c_str(), "STIX General")) {
             found = sdl_detail::math_face(bold, italic);
         }
-        // 1) 书内私有字体（族名匹配）
-        for (auto& pf : lib.private_fonts) {
+        // 1) 本书私有字体（族名匹配，实例级表）
+        for (auto& pf : m_impl->private_fonts) {
             if (found) break;
             if (icase_eq(pf.family.c_str(), fam.c_str())) { found = pf.face; break; }
         }
@@ -282,18 +286,18 @@ bool SdlMetrics::add_private_font_memory(const std::uint8_t* data, std::size_t s
     sdl_detail::FontLibrary& lib = sdl_detail::font_library();
     FT_Face face = lib.memory_face(bytes);
     if (!face) return false;
-    sdl_detail::FontLibrary::PrivateFont pf;
+    sdl_detail::PrivateFont pf;
     pf.bytes = bytes;
     pf.face = face;
     pf.family = face->family_name ? face->family_name : "";
     {
         std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
-        // 同一字面只登记一次（memory_face 按内容哈希复用字面）：多章/多容器重复登记
-        // 同一份内嵌字体时不再堆积等价条目，create_font 的线性族匹配也保持有界。
+        // 同一字面只登记一次（memory_face 按内容哈希复用字面）：同一本书多份 @font-face
+        // 引用同一文件时不堆积等价条目，create_font 的线性族匹配保持有界。
         bool exists = false;
-        for (const auto& existing : lib.private_fonts)
+        for (const auto& existing : m_impl->private_fonts)
             if (existing.face == face) { exists = true; break; }
-        if (!exists) lib.private_fonts.push_back(std::move(pf));
+        if (!exists) m_impl->private_fonts.push_back(std::move(pf));
     }
     m_impl->family_cache.clear();
     return true;
@@ -335,21 +339,11 @@ void SdlMetrics::set_font_local_alias_map(const FontLocalAliasMap* map)
 }
 void SdlMetrics::clear_private_fonts()
 {
-    sdl_detail::FontLibrary& lib = sdl_detail::font_library();
-    // 不立即 FT_Done_Face：全局私有字面可能仍被其他线程/既有 SdlFontRec 引用，
-    // 立即释放会 UAF/双重释放（EPUB 内嵌字体崩溃根因）。移入退役保活列表，进程退出才释放。
-    {
-        std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
-        for (auto& pf : lib.private_fonts) {
-            if (!pf.face) continue;
-            // 去重：memory_face 按内容哈希复用字面，同字面每章重复退役只保活一份，
-            // 避免退役列表随章数累积及进程退出时重复 FT_Done_Face。
-            bool already = false;
-            for (FT_Face f : lib.retired_faces) if (f == pf.face) { already = true; break; }
-            if (!already) lib.retired_faces.push_back(pf.face);
-        }
-        lib.private_fonts.clear();
-    }
+    // 只清本实例的私有字体表：字面字节与 FT_Face 由 FontLibrary::mem_face_cache 进程级
+    // 持有，不受清理影响，因此不存在「退役后仍被既有 SdlFontRec 引用」的悬垂问题，
+    // 也不会与其他 worker / UI 线程的字体表互相干扰（旧实现清的是进程级全局表）。
+    std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
+    m_impl->private_fonts.clear();
     m_impl->family_cache.clear();
 }
 

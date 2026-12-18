@@ -4,6 +4,7 @@
 #include "SdlFont.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -40,30 +41,42 @@ FcConfig* fc_config()
 
 // ---- 句柄注册表 ----
 namespace {
-std::mutex g_font_mtx;
-std::unordered_map<litehtml::uint_ptr, std::unique_ptr<SdlFontRec>> g_fonts;
-litehtml::uint_ptr g_next_id = 1;
+// 句柄表是进程级全局；宿主 g_host 也是全局，两者静态析构顺序未定义 —— 若句柄表
+// 先析构，随后 TabState 中文档析构调 delete_font 就会在已释放的表上查找
+// （~TabState → litehtml::document::~document → unregister_font → 0xC0000005）。
+// 用对象析构器在表销毁前先把 alive 置 false，晚到的查找/删除直接变成空操作。
+struct FontRegistry {
+    std::mutex mtx;
+    std::unordered_map<litehtml::uint_ptr, std::unique_ptr<SdlFontRec>> fonts;
+    litehtml::uint_ptr next_id = 1;
+    std::atomic<bool> alive{true};
+    ~FontRegistry() { alive.store(false, std::memory_order_release); }
+};
+FontRegistry g_reg;
 } // namespace
 
 litehtml::uint_ptr register_font(SdlFontRec rec)
 {
-    std::lock_guard<std::mutex> lk(g_font_mtx);
-    const litehtml::uint_ptr id = g_next_id++;
-    g_fonts.emplace(id, std::make_unique<SdlFontRec>(std::move(rec)));
+    std::lock_guard<std::mutex> lk(g_reg.mtx);
+    if (!g_reg.alive.load(std::memory_order_acquire)) return 0;
+    const litehtml::uint_ptr id = g_reg.next_id++;
+    g_reg.fonts.emplace(id, std::make_unique<SdlFontRec>(std::move(rec)));
     return id;
 }
 
 const SdlFontRec* lookup_font(litehtml::uint_ptr h)
 {
-    std::lock_guard<std::mutex> lk(g_font_mtx);
-    auto it = g_fonts.find(h);
-    return it == g_fonts.end() ? nullptr : it->second.get();
+    std::lock_guard<std::mutex> lk(g_reg.mtx);
+    if (!g_reg.alive.load(std::memory_order_acquire)) return nullptr;
+    auto it = g_reg.fonts.find(h);
+    return it == g_reg.fonts.end() ? nullptr : it->second.get();
 }
 
 void unregister_font(litehtml::uint_ptr h)
 {
-    std::lock_guard<std::mutex> lk(g_font_mtx);
-    g_fonts.erase(h);
+    std::lock_guard<std::mutex> lk(g_reg.mtx);
+    if (!g_reg.alive.load(std::memory_order_acquire)) return;
+    g_reg.fonts.erase(h);
 }
 
 // ---- 字体库 ----
@@ -92,16 +105,14 @@ FontLibrary::FontLibrary()
 void FontLibrary::release_all()
 {
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有；
-    // private_fonts / retired_faces / font_data 只是借用引用。逐容器释放会让同一字面
-    // 被 FT_Done_Face 两次（EPUB 内嵌字体：sync 时 clear→退役、随后同字面重新登记，
-    // 两处同时指向一个 face），退出时在 freetype.dll!FT_Done_Face 访问已释放内存崩溃。
+    // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有
+    // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
+    // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
+    // （崩溃转储 sr_crash_20261218-121410 / 121603）。
     for (auto& kv : sys_faces) if (kv.second) FT_Done_Face(kv.second);
     for (auto& kv : mem_face_cache) if (kv.second) FT_Done_Face(kv.second);
     sys_faces.clear();
     mem_face_cache.clear();
-    private_fonts.clear();
-    retired_faces.clear();
     font_data.clear();
 }
 

@@ -10,9 +10,29 @@ if(SIMPLEADER_BUILD_WX)
     set(SR_SDLCOMPAT_SOURCES
         src/Platform/SdlCompat/SdlCompatCore.cpp
         src/Platform/SdlCompat/SdlCompatWindow.cpp
-src/Platform/SdlCompat/SdlCompatDraw.cpp
-src/Platform/SdlCompat/SdlCompatSoft.cpp
-src/Platform/SdlCompat/SdlCompatMenu.cpp
+        src/Platform/SdlCompat/SdlCompatDraw.cpp
+        src/Platform/SdlCompat/SdlCompatSoft.cpp
+        src/Platform/SdlCompat/SdlCompatMenu.cpp
+    )
+
+    # SDL3 兼容层独立成库：app_wx 与依赖 wxImage 等兼容实现的测试（如 host_image_util）
+    # 共用同一份实现，避免测试侧只能拿到声明、链接期缺 InitAlpha 之类符号。
+    add_library(sdl_compat STATIC ${SR_SDLCOMPAT_SOURCES})
+    target_include_directories(sdl_compat
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+            ${SR_TOMLPP_INCLUDE_DIR}
+            ${STB_INCLUDE_DIR}
+    )
+    target_compile_definitions(sdl_compat PRIVATE SR_RENDER_BACKEND_SDL=1)
+    target_compile_features(sdl_compat PUBLIC cxx_std_17)
+    target_link_libraries(sdl_compat
+        PRIVATE platform render htmlcore   # htmlcore：litehtml 公共头（SdlFont.h 等）
+        PUBLIC  ${SR_WX_LIBS}
     )
 
     # -----------------------------------------------------------------------
@@ -76,7 +96,6 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
         # ---- 中性宿主（wx_portable_host），旧壳/旧后端退役出源集 ----
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
-            ${SR_SDLCOMPAT_SOURCES}
         )
 
         add_executable(app_wx WIN32 ${APP_WX_SOURCES})
@@ -140,6 +159,7 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
                 recorder
                 render
                 appcore
+                sdl_compat
                 ${SR_WX_LIBS}
                 lunasvg::lunasvg
                 Freetype::Freetype
@@ -215,7 +235,6 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
         # Skia 移除后 Linux 与 Windows 统一走 SDL/FreeType 软件光栅后端。
         set(APP_WX_SOURCES
             ${APP_WX_PORTABLE_SOURCES}
-            ${SR_SDLCOMPAT_SOURCES}
         )
 
         add_executable(app_wx ${APP_WX_SOURCES})
@@ -245,7 +264,7 @@ src/Platform/SdlCompat/SdlCompatMenu.cpp
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
         endif()
-        target_link_libraries(app_wx PRIVATE lunasvg::lunasvg)
+        target_link_libraries(app_wx PRIVATE lunasvg::lunasvg sdl_compat)
 
         target_link_libraries(app_wx
             PRIVATE

@@ -48,27 +48,27 @@ litehtml::uint_ptr register_font(SdlFontRec rec);
 const SdlFontRec* lookup_font(litehtml::uint_ptr h);
 void unregister_font(litehtml::uint_ptr h);
 
-// 字体库：持有 FT_Library、fontconfig 配置、私有字面（内存/文件）与系统字面缓存。
-// 进程级单例；SdlMetrics 与 draw_text 共用，保证字面生命周期覆盖句柄。
+// 私有字面（书内 @font-face）：字节 + FT_Face + 族名。表按 SdlMetrics 实例持有
+// （见 SdlMetrics::Impl::private_fonts）：换章/换书的 clear 只影响该实例，不再有
+// 多个预排版 worker 互相清空全局字体表导致当前章节回退系统字体的竞态。
+struct PrivateFont {
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+    FT_Face face = nullptr;
+    std::string family;
+};
+
+// 字体库：持有 FT_Library、fontconfig 配置与字面缓存。
+// 进程级单例，只负责「字面活多久」：所有内存字面由 mem_face_cache 唯一持有、
+// 系统字面由 sys_faces 唯一持有，进程退出统一释放一次（私有字体表只借用 FT_Face）。
 struct FontLibrary {
     FT_Library ft = nullptr;
-    // 私有字面（书内字体）：持有字节与 FT_Face，族名索引。
-    struct PrivateFont {
-        std::shared_ptr<const std::vector<std::uint8_t>> bytes;
-        FT_Face face = nullptr;
-        std::string family;
-    };
-    std::vector<PrivateFont> private_fonts;
     // 系统字面缓存：(file path, face index) -> FT_Face（fontconfig 匹配结果）。
     std::unordered_map<std::string, FT_Face> sys_faces;
     // FT_New_Memory_Face 不拷贝字体数据，字面存活期间数据必须有效。进程级保活所有
     // 内存字体的字节，杜绝别名/私有字面引用已释放数据的 use-after-free。
     std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> font_data;
-    // 退役私有字面：clear_private_fonts 不立即 FT_Done_Face（全局字面可能被其他线程/
-    // 既有 SdlFontRec 引用），移入此保活列表，进程退出才释放，杜绝 UAF/双重释放。
-    std::vector<FT_Face> retired_faces;
     // 内存字面按内容哈希去重：同书字体每章重复登记（每章新字节拷贝，指针去重失效），
-    // 复用同一 FT_Face，杜绝 font_data/retired_faces 随章数线性累积（加载内存异常高根因）。
+    // 复用同一 FT_Face，杜绝 font_data 随章数线性累积（加载内存异常高根因）。
     std::unordered_map<std::uint64_t, FT_Face> mem_face_cache;
 
     FontLibrary();

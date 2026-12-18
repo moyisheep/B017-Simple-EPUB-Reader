@@ -211,6 +211,8 @@ private:
             res->target = std::make_shared<NullRenderTarget>();
             res->container = std::make_shared<PortableContainer>(
                 res->metrics.get(), res->target.get(), job.ctx->vw, job.ctx->vh);
+            // 容器会被搬进宿主长期保活，自己保留 metrics/target（见 PortableContainer）。
+            res->container->retain_owners(res->metrics, res->target);
             res->spine = job.spine;
             res->key = job.ctx->key;
             res->book = job.ctx->book.get();

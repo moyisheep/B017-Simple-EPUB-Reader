@@ -21,6 +21,11 @@ void check(bool cond, const char* msg) {
 }
 }  // namespace
 
+// 链接 SDL 兼容层（sdl_compat）会带入 wxEntry 对应用入口工厂的引用；
+// 本用例只测 host_image::* 纯函数，从不创建 wxApp，这里给一个空实现即可。
+class wxApp;
+wxApp* wxCreateApp() { return nullptr; }
+
 int main() {
     const int w = 3, h = 2;
     const std::size_t n = static_cast<std::size_t>(w) * h;

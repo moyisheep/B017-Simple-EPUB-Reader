@@ -424,7 +424,7 @@ bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int h
     if (cw <= 0 || ch <= 0) return false;
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
     // Must lock surface before accessing pixels
-    if (SDL_LockSurface(ws) < 0) return false;
+    if (!SDL_LockSurface(ws)) return false;   // SDL3：bool，true=成功
     unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                          static_cast<size_t>(py) * ws->pitch + static_cast<size_t>(px) * bpp;
     bool ok = SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
@@ -512,10 +512,16 @@ static void sr_paint_toplevel(SrTop* t)
 
     // 直写落屏已上屏：跳过软件缓冲→SDL 转换。
     if (t->skipReadback) {
+        if (srPaintTrace) {
+            std::fprintf(stderr, "[paint] skipReadback direct=%d,%d-%d,%d\n",
+                         t->directRect.fLeft, t->directRect.fTop,
+                         t->directRect.fRight, t->directRect.fBottom);
+            std::fflush(stderr);
+        }
         // 画布已直写上屏；仅转换脏区中画布以外的部分（TOC/状态栏等）。
         SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
         if (ws) {
-            if (SDL_LockSurface(ws) == 0) {
+            if (SDL_LockSurface(ws)) {
                 const int dx0 = std::max(px0, t->directRect.fLeft);
                 const int dy0 = std::max(py0, t->directRect.fTop);
                 const int dx1 = std::min(px1, t->directRect.fRight);
@@ -553,10 +559,16 @@ static void sr_paint_toplevel(SrTop* t)
     }
 
     SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
-    if (!ws) return;
+    if (!ws) {
+        if (srPaintTrace) {
+            std::fprintf(stderr, "[paint] no window surface: %s\n", SDL_GetError());
+            std::fflush(stderr);
+        }
+        return;
+    }
     // 软件缓冲内存字节序 R,G,B,A；使用 SDL_PIXELFORMAT_RGBA32 明确指定内存布局（端无关）。
     const auto srPaintT2 = std::chrono::steady_clock::now();
-    if (SDL_LockSurface(ws) == 0) {
+    if (SDL_LockSurface(ws)) {
         const int bpp = SDL_BYTESPERPIXEL(ws->format);
         unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                              static_cast<size_t>(py0) * static_cast<size_t>(ws->pitch) +
@@ -588,8 +600,14 @@ static void sr_paint_toplevel(SrTop* t)
                              seg(srPaintT2, srPaintT3), seg(srPaintT3, srPaintT4));
                 std::fflush(stderr);
             }
+        } else if (srPaintTrace) {
+            std::fprintf(stderr, "[paint] convert failed %dx%d: %s\n", dw, dh, SDL_GetError());
+            std::fflush(stderr);
         }
         SDL_UnlockSurface(ws);
+    } else if (srPaintTrace) {
+        std::fprintf(stderr, "[paint] lock surface failed: %s\n", SDL_GetError());
+        std::fflush(stderr);
     }
 }
 

@@ -1923,6 +1923,25 @@ void register_portable_contract()
         g_host.active->container.reset();
         g_host.active->target.reset();
         g_host.active->metrics.reset();
+        // 后台标签/兜底标签同样持有文档与容器：退出时一并释放，别让它们活到静态析构
+        // 阶段（那时全局字体句柄表可能已先析构，文档析构 delete_font 就会踩已释放内存）。
+        auto release_tab_backend = [](TabState& t) {
+            t.contStream.clear();
+            t.contNextDoc.reset();
+            t.contPrevDoc.reset();
+            t.fxlDocOther.reset();
+            srjs2::drop(t.doc.get());
+            t.doc.reset();
+            t.contDocContainer.reset();
+            t.container.reset();
+            t.target.reset();
+            t.metrics.reset();
+            t.book.reset();
+        };
+        for (auto& tp : g_host.tabStates) {
+            if (tp) release_tab_backend(*tp);
+        }
+        release_tab_backend(g_host.defaultTab);
         // P2 排版缓存随宿主销毁一并失效
         g_host.active->cacheBook = nullptr;
         g_host.active->cacheSpine = -1;

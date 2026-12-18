@@ -69,6 +69,11 @@ public:
     // ---- 阶段 3：worker 预排版支持 ----
     // 绘制目标切换：worker 建好的文档在 UI 绘制前把容器 rt_ 指回主 target。
     void set_target(render::IRenderTarget* rt) { rt_ = rt; }
+    // 保留 metrics/target 所有权（容器只持裸指针，见成员声明处说明）。
+    void retain_owners(std::shared_ptr<render::IMetrics> m, std::shared_ptr<render::IRenderTarget> rt) {
+        own_metrics_ = std::move(m);
+        own_target_ = std::move(rt);
+    }
     // 显式资源基址：worker 不读 book_->get_current_dir()（与 UI 线程竞争），
     // 由 job 携带章节目录；空则回落 Book 当前目录（UI 旧行为）。
     void set_resource_base(std::string base) { resource_base_ = std::move(base); }
@@ -972,6 +977,12 @@ private:
 
     render::IMetrics* m_;
     render::IRenderTarget* rt_;
+    // 由 shared 所有者创建的容器（预排版 worker 文档）自己保留 metrics/target 所有权：
+    // 容器会随文档被搬进宿主持久保活，而 owner 可能先于它释放（退出阶段
+    // prelayout_clear_all 清掉 worker 池后再析构宿主文档），裸指针随即悬垂，
+    // delete_font/draw 命中已释放对象 → 0xC0000005。
+    std::shared_ptr<render::IMetrics> own_metrics_;
+    std::shared_ptr<render::IRenderTarget> own_target_;
     std::shared_ptr<Book> book_;
     bool host_page_ = false;
     std::string base_url_;

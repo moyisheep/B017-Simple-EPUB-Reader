@@ -1578,8 +1578,11 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
     }
     if (h < 0) return false;
 
+    // 引导脚本沙箱加固后，事件助手挂在 SR.* 上（原全局 __sr_has/__sr_dispatch 已移除，
+    // 仍读旧名会让书内 JS 的 click 派发与 preventDefault 全部失效）。
+    JSValue srObj = JS_GetPropertyStr(ctx, e->global, "__sr");   // 引导脚本内别名 SR
     {
-        JSValue hf = JS_GetPropertyStr(ctx, e->global, "__sr_has");
+        JSValue hf = JS_GetPropertyStr(ctx, srObj, "has");
         if (JS_IsFunction(ctx, hf)) {
             JSValue av[2] = { JS_NewInt64(ctx, h), JS_NewString(ctx, "click") };
             JSValue hv = JS_Call(ctx, hf, JS_UNDEFINED, 2, av);
@@ -1595,9 +1598,10 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
         }
         JS_FreeValue(ctx, hf);
     }
-    JSValue fn = JS_GetPropertyStr(ctx, e->global, "__sr_dispatch");
+    JSValue fn = JS_GetPropertyStr(ctx, srObj, "dispatch");
     if (!JS_IsFunction(ctx, fn)) {
         JS_FreeValue(ctx, fn);
+        JS_FreeValue(ctx, srObj);
         return false;
     }
     JSValue args[2] = { JS_NewInt64(ctx, h), JS_NewString(ctx, "click") };
@@ -1621,6 +1625,7 @@ bool dispatch_click(litehtml::document* doc, const std::shared_ptr<litehtml::ele
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, srObj);
     drain_jobs(*e);
     flush_mo(*e);
     e->clear_hard_budget();
