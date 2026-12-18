@@ -261,16 +261,34 @@ const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
     if (it != g_glyph_cache.end()) return &it->second;
     CachedGlyph cg;
     set_face_size(face, px);
-    if (FT_Load_Glyph(face, glyph, FT_LOAD_RENDER) == 0) {
+    // 优先轮廓渲染（抗锯齿灰度）；纯位图字体回退普通加载（MONO 位图下方展开）。
+    FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
+    if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
+    if (gerr == 0) {
         FT_GlyphSlot g = face->glyph;
         cg.width = g->bitmap.width;
         cg.rows = g->bitmap.rows;
-        cg.pitch = g->bitmap.pitch;
         cg.bitmap_left = g->bitmap_left;
         cg.bitmap_top = g->bitmap_top;
         cg.advance_x = static_cast<float>(g->advance.x) / 64.0f;
-        if (g->bitmap.buffer && cg.rows > 0 && cg.pitch > 0)
-            cg.bitmap.assign(g->bitmap.buffer, g->bitmap.buffer + static_cast<size_t>(cg.rows) * cg.pitch);
+        // 统一归一化为 8-bit 灰度、pitch=width：MingLiU 等 CJK 字体的内嵌位图是
+        // FT_PIXEL_MODE_MONO（1-bit 打包），若按灰度直读会把打包位误读成斜线垃圾。
+        if (g->bitmap.buffer && cg.rows > 0 && cg.width > 0) {
+            cg.pitch = cg.width;
+            cg.bitmap.resize(static_cast<size_t>(cg.rows) * cg.width);
+            if (g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+                for (int r = 0; r < cg.rows; ++r) {
+                    const std::uint8_t* src = g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch;
+                    std::uint8_t* dst = cg.bitmap.data() + static_cast<size_t>(r) * cg.width;
+                    for (int c = 0; c < cg.width; ++c)
+                        dst[c] = (src[c >> 3] & (0x80 >> (c & 7))) ? 255 : 0;
+                }
+            } else {
+                for (int r = 0; r < cg.rows; ++r)
+                    std::memcpy(cg.bitmap.data() + static_cast<size_t>(r) * cg.width,
+                                g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch, cg.width);
+            }
+        }
         cg.valid = true;
     }
     // 不 clear/erase：get_glyph 返回指向缓存元素的指针，调用方在锁外读取位图；
