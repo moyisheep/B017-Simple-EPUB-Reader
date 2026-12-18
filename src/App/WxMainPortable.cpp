@@ -29,6 +29,7 @@
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 守卫
 #include "../Core/LocaleFallback.h" // 启动期 locale 回退（中性纯函数）
 #include "../Platform/CrashHandler.h"    // 可观测性批：崩溃保全中性接口
+#include "../Render/FontConfig.h"        // 启动期按 setting.toml [fonts] 生成 fontconfig 配置
 
 #include <wx/wx.h>
 #include <wx/cmdline.h>
@@ -89,7 +90,7 @@ enum {
     IDM_PORT_FIND_FULL = 19015,
     IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
     IDM_PORT_BOOKINFO = 19017, // HtmlWindow 展示页：书籍特性（工具菜单）
-    IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 settings.toml
+    IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 setting.toml
     IDM_PORT_TABS_TOGGLE = 19019, // S-2：多标签页总开关（标签菜单勾选项，默认关）
     IDM_PORT_KEYHELP = 19020,     // 帮助菜单：快捷键帮助对话框（原仅偏好设置可达）
     // 自绘菜单栏：Alt+助记键打开第 i 个顶级菜单（BASE+i），F10 聚焦顶栏。
@@ -443,6 +444,9 @@ public:
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
+        // 字体查找目录来自 setting.toml [fonts]：先落 fontconfig 配置，再让首个
+        // metrics/target 初始化 fontconfig（原随包部署的 fonts.conf 已并入配置）。
+        render::configure_fontconfig(g_cfg.font_dirs, g_cfg.font_cache_dir);
         // 修复历史坏配置：自定义模式但三色缺失/无效时该模式不可用；旧回退分支
         // 会静默套用某个预设（曾把外观切到高对比度/夜间）。归位浅色手动预设，
         // 下次保存即自愈。
@@ -1029,7 +1033,7 @@ private:
             case IDM_PORT_TAB_PREV: CycleTab(-1);                 return;
             case IDM_PORT_TAB_CLOSE: CloseTab();                  return;
             case IDM_PORT_TABS_TOGGLE: ToggleMultiTabs();          return;
-            // E1 阅读视图：竖排 / FXL 联动开关宿主切换并存 settings.toml + 重绘；
+            // E1 阅读视图：竖排 / FXL 联动开关宿主切换并存 setting.toml + 重绘；
             // 页布局单选组 5131-5134 走 kCmdEntries Layout* 命令链路。
             case 5126:
                 ui_portable::reading_toggle_vertical();
@@ -1151,7 +1155,7 @@ private:
     }
 
     // S-2：多标签页总开关切换（标签菜单勾选项）。宿主侧收敛/展开标签视图，
-    // 随后落盘 settings.toml 并刷新菜单勾选态。
+    // 随后落盘 setting.toml 并刷新菜单勾选态。
     void ToggleMultiTabs()
     {
         const bool on = !g_cfg.enable_tabs;

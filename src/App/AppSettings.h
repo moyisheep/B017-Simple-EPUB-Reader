@@ -21,7 +21,7 @@ struct TabSession {
 
 // 旧 Settings.db（v1 记录库）九开关只读快照。
 // 迁移链路：启动时由宿主从旧库只读读出 → AppSettings::mergeLegacySettings
-// 并入 settings.toml（仅补缺省键，已显式存在的值不动）；旧库改名 .bak 留档。
+// 并入 setting.toml（仅补缺省键，已显式存在的值不动）；旧库改名 .bak 留档。
 struct LegacySettingsV1 {
     bool enableEPUBFonts = true;
     bool enableScrollAnimation = false;
@@ -38,7 +38,7 @@ struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
     bool enableJS = false;   // 默认禁用 JS
     // 公式渲染固定走原生 el_math（可选中/随字号与主题）；旧 math_render 键仅
-    // 兼容读取后忽略，settings.toml 保存时不再写回。
+    // 兼容读取后忽略，setting.toml 保存时不再写回。
     bool enableEPUBFonts = true;
     bool enableGlobalCSS = true;
     // B 平滑滚动：默认开启（设置 → 交互卡片可关；关闭即恢复滚轮即时步进）。
@@ -91,7 +91,13 @@ struct AppSettings {
 
     std::string default_font_name = "Microsoft YaHei";
 
-    // E4：快捷键自定义（settings.toml [keys]：动作名 → 手势串，如 "Ctrl+Shift+T"；
+    // 字体查找目录（setting.toml [fonts]）：默认系统字体目录。取值为 fontconfig
+    // 认识的字面路径或占位符（WINDOWSFONTDIR / LOCAL_APPDATA_FONTCONFIG_CACHE）。
+    // 空数组 = 只用 fontconfig 内置默认；cache_dir 为空 = 不写缓存目录。
+    std::vector<std::string> font_dirs{ "WINDOWSFONTDIR" };
+    std::string font_cache_dir = "LOCAL_APPDATA_FONTCONFIG_CACHE";
+
+    // E4：快捷键自定义（setting.toml [keys]：动作名 → 手势串，如 "Ctrl+Shift+T"；
     // 多手势 ';' 分隔；空串=禁用该项。动作名清单见 wx_shell kAccelDefs）
     std::map<std::string, std::string> keys;
 
@@ -183,7 +189,7 @@ struct AppSettings {
     bool default_continuous = false;
 
     // E1 阅读视图三模式（[reading_view] 段）：双页 / 竖排 / FXL 双页联动。
-    // 持久态原落在独立 reading_view.ini，已并入 settings.toml（Render 层
+    // 持久态原落在独立 reading_view.ini，已并入 setting.toml（Render 层
     // ReadingViewPrefs 读写同一节；此处持有同值，保证 save_global 不丢节）。
     bool reading_two_page = false;   // F6 双页模式总开关
     bool reading_vertical = false;   // F18 竖排排版
@@ -195,7 +201,7 @@ struct AppSettings {
 
     // P5：自定义数据保存位置（[storage] data_dir，UTF-8 绝对路径，空=默认）。
     // 生效对象：Books.db / Time.db 等记录库与统计读取目录；
-    // settings.toml 本身仍落在 plat::config_dir()（覆盖值需随 toml 持久化，
+    // setting.toml 本身仍落在 plat::config_dir()（覆盖值需随 toml 持久化，
     // 不能自举到自定义目录）。无效/不可写时宿主回退默认目录并状态栏提示。
     std::string data_dir;
 
@@ -213,7 +219,7 @@ struct AppSettings {
     bool comic_rtl = false;        // 右开（日漫方向）：翻页顺序反转
     bool comic_fit_width = true;   // 适宽（页面显示用）
 
-    // 全局设置持久化：settings.toml（toml++；旧 settings.ini 迁移后改名 settings.ini.bak）
+    // 全局设置持久化：setting.toml（toml++；旧 settings.ini 迁移后改名 settings.ini.bak）
     // 路径：Windows %APPDATA%\SimpleReader，Linux $XDG_CONFIG_HOME|~/.config/SimpleReader；
     //       SR_SETTINGS_DIR 环境变量可覆盖（测试/便携部署用）。
     void load_global();
@@ -221,7 +227,7 @@ struct AppSettings {
     // tabs/toc 重建——这两项由标签/目录操作各自保存，无需每次勾选都重写。
     void save_global(bool includeState = true);
 
-    // v1 Settings.db → TOML 一次性合并：九开关仅在 settings.toml 未显式记录
+    // v1 Settings.db → TOML 一次性合并：九开关仅在 setting.toml 未显式记录
     // （缺省/缺失键）时写入；TOML 已有值一律保留不覆盖。合并后随 save_global 落盘。
     void mergeLegacySettings(const LegacySettingsV1& legacy);
 
@@ -233,13 +239,13 @@ struct AppSettings {
 //   2) [storage] data_dir 自定义目录（create_directories + 写探测；失败置
 //      *fellBack=true 并回退默认）；
 //   3) 默认 = plat::config_dir()（Windows %APPDATA%\SimpleReader）——与
-//      settings.toml 同目录，配置与数据统一存放。
+//      setting.toml 同目录，配置与数据统一存放。
 // 返回 UTF-8 路径，含尾分隔符。消费方：记录库（Books.db/Time.db）、章节统计、
-// 字体缓存、logs/crashes、无头验证钩子等一切数据落盘；settings.toml 本身仍固定
+// 字体缓存、logs/crashes、无头验证钩子等一切数据落盘；setting.toml 本身仍固定
 // 在 plat::config_dir()（data_dir 设置需要它承载，不能自举到自定义目录）。
 std::string effective_data_dir(const AppSettings& s, bool* fellBack = nullptr);
 
-// settings.toml 的绝对 UTF-8 路径（固定落在 plat::config_dir()，与 SR_SETTINGS_DIR
+// setting.toml 的绝对 UTF-8 路径（固定落在 plat::config_dir()，与 SR_SETTINGS_DIR
 // 沙盒一致）。供「高级设置」菜单用系统默认编辑器直接打开。
 std::string settings_file_path();
 

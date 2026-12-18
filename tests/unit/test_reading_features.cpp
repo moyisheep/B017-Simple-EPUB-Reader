@@ -8,7 +8,7 @@
 //   F18 layout_vertical：UTF-8 解码、列从右向左、列内自上而下、标点判定；
 //                        经 Skia IRenderTarget 真实绘制并做像素级断言。
 //   F5 compute_fxl_fit：单页/双页等比缩放与居中。
-//   ReadingViewPrefs：settings.toml [reading_view] 持久化 roundtrip + 旧
+//   ReadingViewPrefs：setting.toml [reading_view] 持久化 roundtrip + 旧
 //                     reading_view.ini 一次性迁移（SR_SETTINGS_DIR 隔离）。
 //
 // 不创建 wxApp / 不依赖 GUI；F18 像素通道走离屏 Skia 后端。
@@ -810,7 +810,7 @@ int main() {
 
         reading::ReadingViewPrefs p2 = reading::ReadingViewPrefs::load();
         check(p2.layout_mode == 1 && p2.two_page_active() && !p2.cover_offset_active(),
-              "Prefs settings.toml roundtrip (Facing derives two-page)");
+              "Prefs setting.toml roundtrip (Facing derives two-page)");
         check(p2.two_page && p2.vertical && !p2.fxl_dual,
               "Legacy mirror keys double-written (two_page/vertical/fxl_dual)");
 
@@ -827,10 +827,10 @@ int main() {
         p3.layout_mode = 1;
         check(!p3.cover_offset_active(), "Facing has no cover offset");
 
-        // 旧 reading_view.ini 一次性迁移：无 [reading_view] 节时值并入 settings.toml
+        // 旧 reading_view.ini 一次性迁移：无 [reading_view] 节时值并入 setting.toml
         // 并删除 ini；two_page=1 就近归并为书籍视图（图像/FXL 通道现状行为，§3.1）。
         const std::string mdir = dir + "_mig";
-        std::filesystem::remove_all(mdir, ec);   // 复跑隔离：清掉上次遗留的 settings.toml/ini
+        std::filesystem::remove_all(mdir, ec);   // 复跑隔离：清掉上次遗留的 setting.toml/ini
         std::filesystem::create_directories(mdir, ec);
         plat::set_env("SR_SETTINGS_DIR", mdir.c_str());
         {
@@ -845,8 +845,8 @@ int main() {
               "Legacy ini migrated to book view + modifiers");
         check(!std::filesystem::exists(std::filesystem::path(mdir) / "reading_view.ini"),
               "Legacy ini removed after migration");
-        check(std::filesystem::exists(std::filesystem::path(mdir) / "settings.toml"),
-              "settings.toml created with [reading_view]");
+        check(std::filesystem::exists(std::filesystem::path(mdir) / "setting.toml"),
+              "setting.toml created with [reading_view]");
         reading::ReadingViewPrefs m2 = reading::ReadingViewPrefs::load();
         check(m2.layout_mode == 2 && m2.two_page && m2.vertical && !m2.fxl_dual,
               "Migrated values reload from toml");
@@ -859,7 +859,7 @@ int main() {
         {
             FILE* f = plat::fopen_utf8((cdir + "/reading_view.ini").c_str(), "wb");
             if (f) { std::fputs("two_page=1\n", f); std::fclose(f); }
-            f = plat::fopen_utf8((cdir + "/settings.toml").c_str(), "wb");
+            f = plat::fopen_utf8((cdir + "/setting.toml").c_str(), "wb");
             if (f) { std::fputs("[comic]\nrtl = 1\n", f); std::fclose(f); }
         }
         reading::ReadingViewPrefs m3 = reading::ReadingViewPrefs::load();
@@ -867,7 +867,7 @@ int main() {
               "Legacy two_page + comic rtl migrates to comic mode");
         {
             // 双写断言：迁移结果应回写 [reading_view] layout_mode=3 到同文件。
-            std::ifstream f(cdir + "/settings.toml");
+            std::ifstream f(cdir + "/setting.toml");
             std::string text((std::istreambuf_iterator<char>(f)),
                              std::istreambuf_iterator<char>());
             check(text.find("layout_mode") != std::string::npos,
@@ -876,7 +876,7 @@ int main() {
 
         // 非法 layout_mode 值钳制 0..3。
         {
-            FILE* f = plat::fopen_utf8((cdir + "/settings.toml").c_str(), "wb");
+            FILE* f = plat::fopen_utf8((cdir + "/setting.toml").c_str(), "wb");
             if (f) { std::fputs("[reading_view]\nlayout_mode = 99\n", f); std::fclose(f); }
         }
         check(reading::ReadingViewPrefs::load().layout_mode == 3,
@@ -952,7 +952,7 @@ int main() {
 
         // 新装：无 [reading_view]，仅 [general] default_* → 用作初始值。
         {
-            FILE* f = plat::fopen_utf8((pdir + "/settings.toml").c_str(), "wb");
+            FILE* f = plat::fopen_utf8((pdir + "/setting.toml").c_str(), "wb");
             if (f) { std::fputs("[general]\ndefault_layout_mode = 2\ndefault_continuous = 1\n", f);
                      std::fclose(f); }
         }
@@ -963,7 +963,7 @@ int main() {
 
         // 已有用户：显式 [reading_view] 值优先于默认值。
         {
-            FILE* f = plat::fopen_utf8((pdir + "/settings.toml").c_str(), "wb");
+            FILE* f = plat::fopen_utf8((pdir + "/setting.toml").c_str(), "wb");
             if (f) { std::fputs("[general]\ndefault_layout_mode = 3\ndefault_continuous = 1\n"
                                 "[reading_view]\nlayout_mode = 0\ncontinuous = 0\n", f);
                      std::fclose(f); }
@@ -974,7 +974,7 @@ int main() {
 
         // [reading_view] 节存在但缺 layout_mode/continuous 键 → 用默认值。
         {
-            FILE* f = plat::fopen_utf8((pdir + "/settings.toml").c_str(), "wb");
+            FILE* f = plat::fopen_utf8((pdir + "/setting.toml").c_str(), "wb");
             if (f) { std::fputs("[general]\ndefault_layout_mode = 1\ndefault_continuous = 1\n"
                                 "[reading_view]\nfxl_dual = 0\n", f);
                      std::fclose(f); }
@@ -1146,13 +1146,13 @@ int main() {
             std::filesystem::create_directories(mdir, ec);
             plat::set_env("SR_SETTINGS_DIR", mdir.c_str());
             {
-                FILE* f = plat::fopen_utf8((mdir + "/settings.toml").c_str(), "wb");
+                FILE* f = plat::fopen_utf8((mdir + "/setting.toml").c_str(), "wb");
                 if (f) { std::fputs("[reading_view]\nlayout_mode = 1\n[view]\npage_mode = 0\n", f); std::fclose(f); }
             }
             check(reading::ReadingViewPrefs::load().continuous,
                   "A2 migration: missing continuous derives from page_mode=0 (continuous)");
             {
-                FILE* f = plat::fopen_utf8((mdir + "/settings.toml").c_str(), "wb");
+                FILE* f = plat::fopen_utf8((mdir + "/setting.toml").c_str(), "wb");
                 if (f) { std::fputs("[reading_view]\nlayout_mode = 1\n[view]\npage_mode = 1\n", f); std::fclose(f); }
             }
             check(!reading::ReadingViewPrefs::load().continuous,

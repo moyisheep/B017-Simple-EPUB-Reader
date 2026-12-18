@@ -647,8 +647,8 @@ private:
                 "切换目录后旧记录文件会自动复制；下次启动生效。");
 
         AddSection("dlg.prefs.section.advanced", "高级");
-        AddKv("", "settings.toml", "",
-              { { "advanced", Tr("menu.settings.advanced", "用编辑器打开 settings.toml") } });
+        AddKv("", "setting.toml", "",
+              { { "advanced", Tr("menu.settings.advanced", "用编辑器打开 setting.toml") } });
         AddHint("dlg.prefs.advanced_hint",
                 "全部键位的兜底入口；直接修改后重启生效。");
     }

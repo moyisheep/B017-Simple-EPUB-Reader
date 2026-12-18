@@ -32,6 +32,9 @@ void sr_render_window_tree_to_canvas(wxWindow* win, class SrSoftCanvas* canvas,
 SDL_Window* sr_sdl_window_of(wxWindow* w);
 bool sr_dialog_pump_until(bool& done);
 void sr_apply_titlebar_appearance(); // SDL3 标题栏深浅色（_WIN32 有效）
+// 系统默认界面字体（Win：SPI_GETNONCLIENTMETRICS 的消息字体；其他平台：默认 GUI 字体）。
+// 放在 SdlCompatCore.cpp 里实现以避免 windows.h 的 DrawText/GetCharWidth 宏污染本层。
+wxFont sr_system_ui_font();
 
 // ---- 坐标：wx 逻辑屏幕坐标（DIP） ↔ SDL 物理屏幕像素 ----
 wxPoint sr_screen_physical_to_logical(const wxPoint& pp);

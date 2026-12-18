@@ -127,9 +127,12 @@ private:
 
         dc.SetFont(segFont);
         const int availMeta = sz.x - kPadX * 2 - chapW - kGap;
+        // 段间实际绘制的是 "  ·  " 分隔符，其宽度必须与 fit() 的度量口径一致：
+        // 传 kGap 会让排布宽被低估，绘制的 metaW 超出可用区后左侧起点被夹回 kPadX，
+        // 结果右侧字段溢出窗口、左侧章节名被挤成一个字并与页码重叠。
         const std::vector<status_fields::Seg> kept = status_fields::fit(
             m_segs, std::max(0, availMeta), measure,
-            drop_order(), keep_keys(), kGap);
+            drop_order(), keep_keys(), sepW);
 
         // 自右向左定位总宽，再从左向右绘制（保持段序与圆点分隔）。
         int metaW = 0;

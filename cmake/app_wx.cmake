@@ -210,9 +210,6 @@ if(SIMPLEADER_BUILD_WX)
                     ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
                     $<TARGET_FILE_DIR:app_wx>/fonts
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts.conf
-                    $<TARGET_FILE_DIR:app_wx>/fonts.conf
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
                     $<TARGET_FILE_DIR:app_wx>
             COMMAND ${CMAKE_COMMAND} -E copy_if_different

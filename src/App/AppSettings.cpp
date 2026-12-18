@@ -6,6 +6,7 @@
 // TOML 为唯一配置源；旧 settings.ini 自动迁移链路已退役（legacy INI 引擎移除）。
 // B7：平台守卫 / 宽路径收敛到 plat 适配层。
 
+#include "../Core/SettingsFile.h"
 #include "../Platform/Platform.h"
 #include <toml.hpp>
 
@@ -155,7 +156,7 @@ namespace {
 
     bool write_file(const std::string& path8, const std::string& data)
     {
-        // 原子写：先落 .tmp 再 rename 覆盖，写一半崩溃不损坏 settings.toml
+        // 原子写：先落 .tmp 再 rename 覆盖，写一半崩溃不损坏 setting.toml
         const std::string tmp = path8 + ".tmp";
         FILE* f = plat::fopen_utf8(tmp.c_str(), "wb");
         if (!f) return false;
@@ -254,6 +255,14 @@ namespace {
         background.insert_or_assign("mode", s.bg_image_mode);
         background.insert_or_assign("dim_x100", static_cast<int>(s.bg_image_dim * 100.0f + 0.5f));
         doc.insert_or_assign("background", std::move(background));
+
+        // 字体查找目录（原随包部署的 fonts.conf 折进配置；见 [fonts] 注释）。
+        toml::table fonts;
+        toml::array font_dirs;
+        for (const auto& d : s.font_dirs) font_dirs.push_back(d);
+        fonts.insert_or_assign("dirs", std::move(font_dirs));
+        fonts.insert_or_assign("cache_dir", s.font_cache_dir);
+        doc.insert_or_assign("fonts", std::move(fonts));
 
         toml::table window;
         window.insert_or_assign("x", s.win_x);
@@ -379,6 +388,17 @@ namespace {
         s.bg_image_mode = std::clamp(bg["mode"].value_or<int>(0), 0, 2);
         s.bg_image_dim = std::clamp(bg["dim_x100"].value_or<int>(60), 0, 100) / 100.0f;
 
+        // 字体查找目录（[fonts]）：缺键保留默认系统字体目录；显式空数组表示不添加。
+        const auto fonts = doc["fonts"];
+        if (auto arr = fonts["dirs"].as_array()) {
+            std::vector<std::string> dirs;
+            for (const auto& v : *arr) {
+                if (auto d = v.value<std::string>()) dirs.push_back(*d);
+            }
+            s.font_dirs = std::move(dirs);
+        }
+        if (auto cd = fonts["cache_dir"].value<std::string>()) s.font_cache_dir = *cd;
+
         const auto window = doc["window"];
         s.win_x = window["x"].value_or<int>(-1);
         s.win_y = window["y"].value_or<int>(-1);
@@ -495,6 +515,27 @@ namespace {
         if (!explicitTwoPage) s.reading_two_page = (s.reading_layout_mode != 0);
     }
 
+
+    // 旧名 settings.toml → 新名 setting.toml 一次性迁移（配置统一到单个文件）。
+    // 只改名不合并：旧文件即完整配置源；改名失败时保留旧文件，读侧仍能回退读到内容。
+    void migrate_legacy_settings_file(const std::string& dir8)
+    {
+        const std::string cur = dir8 + srpaths::kSettingsFileName;
+        const std::string legacy = dir8 + srpaths::kLegacySettingsFileName;
+        std::error_code ec;
+        if (fs::exists(plat::fs_path_from_utf8(cur), ec) && !ec) return;
+        ec.clear();
+        if (!fs::exists(plat::fs_path_from_utf8(legacy), ec) || ec) return;
+        ec.clear();
+        fs::rename(plat::fs_path_from_utf8(legacy), plat::fs_path_from_utf8(cur), ec);
+        if (ec) {
+            // 改名失败（占用/权限）：退化为复制，旧文件保留，读取仍可用。
+            ec.clear();
+            fs::copy_file(plat::fs_path_from_utf8(legacy), plat::fs_path_from_utf8(cur),
+                          fs::copy_options::none, ec);
+        }
+    }
+
 } // anonymous namespace
 
 void AppSettings::load_global()
@@ -502,7 +543,8 @@ void AppSettings::load_global()
     const std::string dir8 = settings_dir8();
     std::error_code ec;
     fs::create_directories(plat::fs_path_from_utf8(dir8), ec);
-    const std::string toml_file8 = dir8 + "settings.toml";
+    const std::string toml_file8 = dir8 + srpaths::kSettingsFileName;
+    migrate_legacy_settings_file(dir8);
 
     toml::table doc;
     bool have_doc = false;
@@ -551,7 +593,7 @@ void AppSettings::save_global(bool includeState)
     const toml::table doc = build_doc(*this);
     std::ostringstream oss;
     oss << toml::default_formatter(doc);
-    write_file(dir8 + "settings.toml", oss.str());
+    write_file(dir8 + srpaths::kSettingsFileName, oss.str());
 
     if (!includeState) return;
     // C3：状态写 State.db；toc_state 只保留最新 64 本（与宿主内存上限一致）。
@@ -567,7 +609,8 @@ void AppSettings::mergeLegacySettings(const LegacySettingsV1& legacy)
     const std::string dir8 = settings_dir8();
     std::error_code ec;
     fs::create_directories(plat::fs_path_from_utf8(dir8), ec);
-    const std::string toml_file8 = dir8 + "settings.toml";
+    const std::string toml_file8 = dir8 + srpaths::kSettingsFileName;
+    migrate_legacy_settings_file(dir8);
 
     toml::table doc;
     std::string text;
@@ -636,11 +679,11 @@ std::string effective_data_dir(const AppSettings& s, bool* fellBack)
         if (fellBack) *fellBack = true;
     }
 
-    // 3) 默认：与 settings.toml 同目录——配置与数据统一存放
+    // 3) 默认：与 setting.toml 同目录——配置与数据统一存放
     return plat::config_dir();
 }
 
 std::string settings_file_path()
 {
-    return settings_dir8() + "settings.toml";
+    return settings_dir8() + srpaths::kSettingsFileName;
 }

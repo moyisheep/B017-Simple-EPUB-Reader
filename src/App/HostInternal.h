@@ -287,7 +287,7 @@ std::string current_book_prefs_legacy_key();  // B-1：旧版原始路径键（�
 // B-3：TabState → BookSessionState 聚合（纯字段搬运，不动资源）。
 BookSessionState book_session_capture(const TabState& ts);
 void reading_set_layout_mode(int mode);   // A1：页布局四模式 0=单页 1=双页 2=书籍视图 3=漫画
-void reading_set_continuous(bool on);     // B：连续/分页正交轴（settings.toml [reading_view] continuous）
+void reading_set_continuous(bool on);     // B：连续/分页正交轴（setting.toml [reading_view] continuous）
 void reading_toggle_two_page();
 void reading_toggle_vertical();
 void reading_toggle_fxl_dual();

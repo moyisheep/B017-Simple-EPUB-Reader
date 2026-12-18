@@ -4,8 +4,9 @@
 // ============================================================
 #include "ReadingLayout.h"
 
+#include "../Core/SettingsFile.h"
 #include "../Platform/Platform.h"
-#include <toml.hpp>   // ReadingViewPrefs 持久化走 settings.toml（toml++，与 AppSettings 同源）
+#include <toml.hpp>   // ReadingViewPrefs 持久化走 setting.toml（toml++，与 AppSettings 同源）
 
 #include <algorithm>
 #include <cmath>
@@ -605,12 +606,17 @@ SpreadLayout compute_fxl_spread(int spine_count, float view_w, float view_h,
 }
 
 // ============================================================
-// ReadingViewPrefs（settings.toml [reading_view] 节，plat::config_dir）
+// ReadingViewPrefs（setting.toml [reading_view] 节，plat::config_dir）
 // ============================================================
 namespace {
 
 std::string settings_path() {
-    return plat::config_dir() + "settings.toml";
+    return plat::config_dir() + srpaths::kSettingsFileName;
+}
+
+// 旧名配置文件：只在 setting.toml 缺失时作为读取源（迁移由 AppSettings 负责）。
+std::string legacy_settings_path() {
+    return plat::config_dir() + srpaths::kLegacySettingsFileName;
 }
 
 // 遗留独立 ini（迁移源；迁移成功后删除）
@@ -629,7 +635,7 @@ bool read_text_utf8(const std::string& path, std::string& out) {
 }
 
 bool write_text_utf8(const std::string& path, const std::string& data) {
-    // 原子写：先落 .tmp 再 rename 覆盖，写一半崩溃不会损坏 settings.toml
+    // 原子写：先落 .tmp 再 rename 覆盖，写一半崩溃不会损坏 setting.toml
     //（MSVC/Linux 的 fs::rename 均覆盖已有目标）。
     const std::string tmp = path + ".tmp";
     FILE* f = plat::fopen_utf8(tmp.c_str(), "wb");
@@ -646,11 +652,18 @@ bool write_text_utf8(const std::string& path, const std::string& data) {
     return ok;
 }
 
-// 读 + 解析 settings.toml。返回：0=文件缺失（可新建）；1=解析成功；2=损坏
+// 读 + 解析 setting.toml。返回：0=文件缺失（可新建）；1=解析成功；2=损坏
 //（损坏时不得覆写整文件，防止 save() 截断用户其余配置）。
 int load_settings_doc(toml::table& doc) {
     std::string text;
-    if (!read_text_utf8(settings_path(), text)) {
+    // 旧名 setting.toml → setting.toml 的迁移由 AppSettings 负责；这里只在
+    // 正式名缺失时回退读旧名，避免宿主迁移顺序未到时误判为「无配置」。
+    std::error_code legacy_ec;
+    const bool has_legacy = std::filesystem::exists(
+        plat::fs_path_from_utf8(legacy_settings_path()), legacy_ec) && !legacy_ec;
+    const bool read_ok = read_text_utf8(settings_path(), text) ||
+                         (has_legacy && read_text_utf8(legacy_settings_path(), text));
+    if (!read_ok) {
         // 读失败：仅当文件确实不存在才允许新建（返回 0）；文件存在但读不到
         // 按损坏处理（返回 2），防止瞬时异常时空 doc 覆盖其余配置节并误删旧 ini。
         std::error_code ec;
@@ -751,7 +764,7 @@ ReadingViewPrefs ReadingViewPrefs::load(const std::string& book_key,
     // 旧 ini → toml 一次性迁移仅对全局（空键）执行；per-book 不做全局迁移。
     if (!book_key.empty()) return p;
 
-    // 一次性迁移：settings.toml 无 [reading_view] 节时读旧 reading_view.ini，
+    // 一次性迁移：setting.toml 无 [reading_view] 节时读旧 reading_view.ini，
     // 值并入 toml 后删除 ini（设置数据文件，位于用户配置目录）。
     ReadingViewPrefs legacy;
     bool have_legacy = false;
@@ -857,7 +870,7 @@ void ReadingViewPrefs::save(const std::string& book_key) const {
     p.sync_derived();
     toml::table doc;
     const int st = load_settings_doc(doc);
-    if (st == 2) return;   // 损坏：跳过保存（等 settings.toml 修复后由 AppSettings 落盘）
+    if (st == 2) return;   // 损坏：跳过保存（等 setting.toml 修复后由 AppSettings 落盘）
     if (st == 0) doc = toml::table{};
     put_prefs_section(doc, p, prefs_section_for(book_key));
     std::ostringstream oss;

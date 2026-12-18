@@ -1066,7 +1066,9 @@ wxArrayString wxFontEnumerator::GetFacenames()
 wxFont wxSystemSettings::GetFont(int index)
 {
     (void)index;
-    return wxFont(9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    // 系统默认界面字体：此前返回族名空的 DEFAULT，fontconfig 会落到 sans-serif
+    // （DejaVu 一类），中文观感与系统界面差很远。实现见 SdlCompatCore.cpp。
+    return sr_system_ui_font();
 }
 
 int wxSystemSettings::GetMetric(int index)

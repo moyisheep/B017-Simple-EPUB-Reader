@@ -108,7 +108,7 @@ float viewport_h_doc() {
 }
 static void update_viewport_geometry();  // 定义于 sync_vscroll 之后
 
-// 分页设计 B：连续/分页正交轴（settings.toml [reading_view] continuous 为权威）。
+// 分页设计 B：连续/分页正交轴（setting.toml [reading_view] continuous 为权威）。
 // 与四模式自由组合；page_mode 只是本轴向既有 pg_*/scroll 链路的镜像。
 bool continuous_active() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
@@ -2342,7 +2342,7 @@ wxWindow* create_host(wxWindow* parent) {
         bool fellBack = false;
         const std::string dir8 = resolve_data_dir(&fellBack);
         if (!dir8.empty()) {
-            // v1 Settings.db 九开关一次性并入 settings.toml，旧库改名 .bak 留档。
+            // v1 Settings.db 九开关一次性并入 setting.toml，旧库改名 .bak 留档。
             migrate_legacy_settings_db(dir8);
             std::filesystem::path dbPath = plat::fs_path_from_utf8(dir8);
             g_recorder = std::make_unique<ReadingRecorder>(dbPath);
@@ -2424,10 +2424,10 @@ wxWindow* create_host(wxWindow* parent) {
                 const bool want = g_cfg.status_item_visible("frame_rate") ||
                                   g_cfg.status_item_visible("render_speed");
                 g_cfg.displayFrameRate = want;
-                g_cfg.save_global();   // settings.toml .tmp+rename 原子写
+                g_cfg.save_global();   // setting.toml .tmp+rename 原子写
                 if (want != g_host.frameRateEnabled) set_frame_rate_monitoring(want);
             } else {
-                g_cfg.save_global();   // settings.toml .tmp+rename 原子写（AppSettings.cpp:43）
+                g_cfg.save_global();   // setting.toml .tmp+rename 原子写（AppSettings.cpp:43）
             }
             apply_status_visibility();
             update_status_context();

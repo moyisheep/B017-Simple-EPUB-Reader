@@ -38,6 +38,43 @@
 #endif
 
 // ---------------------------------------------------------------------------
+// 系统默认界面字体
+// ---------------------------------------------------------------------------
+wxFont sr_system_ui_font()
+{
+#if defined(_WIN32)
+    static const wxFont sys = [] {
+        NONCLIENTMETRICSW ncm{};
+        ncm.cbSize = sizeof(ncm);
+        if (::SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+            const LOGFONTW& lf = ncm.lfMessageFont;
+            wxFont f;
+            if (lf.lfFaceName[0]) f.SetFaceName(wxString(lf.lfFaceName));
+            // lfHeight 是当前系统 DPI 下的像素高（负值 = 字符高），折算成磅值。
+            UINT dpi = 96;
+            if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
+                using GetDpiForSystemFn = UINT(WINAPI*)();
+                if (auto fn = reinterpret_cast<GetDpiForSystemFn>(reinterpret_cast<void*>(
+                        ::GetProcAddress(user32, "GetDpiForSystem"))))
+                    dpi = fn();
+            }
+            const int px = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
+            f.SetFractionalPointSize(px > 0 ? px * 72.0 / static_cast<double>(dpi) : 9.0);
+            if (lf.lfWeight >= FW_SEMIBOLD) f.SetWeight(wxFONTWEIGHT_BOLD);
+            if (f.GetFaceName().empty()) f.SetFaceName(wxString(L"Segoe UI"));
+            return f;
+        }
+        wxFont f(9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+        f.SetFaceName(wxString(L"Segoe UI"));
+        return f;
+    }();
+    return sys;
+#else
+    return wxFont(9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // 全局对象
 // ---------------------------------------------------------------------------
 wxApp* wxTheApp = nullptr;

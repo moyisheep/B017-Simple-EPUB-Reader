@@ -32,7 +32,7 @@ void show_preferences_dialog(int initialPage)
     settings_win::open(initialPage);
 }
 
-// 高级设置：settings.toml 交给系统默认关联程序（编辑器）打开，便于直接改全部键。
+// 高级设置：setting.toml 交给系统默认关联程序（编辑器）打开，便于直接改全部键。
 // 文件不存在时先按当前 g_cfg 落一份，避免落到空文件或编辑器新建。
 void open_advanced_settings()
 {
@@ -41,7 +41,7 @@ void open_advanced_settings()
     if (!std::filesystem::exists(plat::fs_path_from_utf8(path), ec)) g_cfg.save_global();
     if (!wxLaunchDefaultApplication(wxString::FromUTF8(path.c_str()))) {
         set_status_text(std::string(lang::tr_or(
-            "dlg.prefs.advanced_fail", "无法用系统默认编辑器打开 settings.toml")));
+            "dlg.prefs.advanced_fail", "无法用系统默认编辑器打开 setting.toml")));
     }
 }
 

@@ -1,4 +1,4 @@
-// C3：UI 状态库实现（State.db，WAL；与 settings.toml 同目录）。
+// C3：UI 状态库实现（State.db，WAL；与 setting.toml 同目录）。
 #include "UiStateStore.h"
 
 #include "../Platform/Platform.h"

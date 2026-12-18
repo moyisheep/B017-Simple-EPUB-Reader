@@ -207,7 +207,7 @@ static void test_roundtrip()
     AppSettings a;
     fill_all(a);
     a.save_global();
-    CHECK(fs::exists(dir / "settings.toml"));
+    CHECK(fs::exists(dir / "setting.toml"));
 
     AppSettings b;
     b.load_global();
@@ -342,7 +342,7 @@ static void test_merge_legacy_settings()
     const fs::path dir = test_dir("sr_settings_toml_merge");
     set_settings_dir(dir);
     {
-        std::ofstream f(dir / "settings.toml", std::ios::binary);
+        std::ofstream f(dir / "setting.toml", std::ios::binary);
         f << "[view]\ndisplay_frame_rate = 0\n";
     }
 
@@ -413,7 +413,7 @@ static void test_effective_data_dir()
     CHECK(fb);
     CHECK(viaFallback == plat::config_dir());
 
-    // d) data_dir 空 → 默认与 settings.toml 同目录
+    // d) data_dir 空 → 默认与 setting.toml 同目录
     a.data_dir.clear();
     CHECK(effective_data_dir(a) == plat::config_dir());
 
@@ -427,7 +427,7 @@ static void test_state_store_migration_gc()
     const fs::path dir = test_dir("sr_settings_toml_state_db");
     set_settings_dir(dir);
     {
-        std::ofstream f(dir / "settings.toml", std::ios::binary);
+        std::ofstream f(dir / "setting.toml", std::ios::binary);
         f << "[[tabs]]\n"
              "path = \"C:/Books/a\\\\tb.epub\"\n"
              "spine = 3\n"
@@ -445,7 +445,7 @@ static void test_state_store_migration_gc()
 
     std::string tomlText;
     {
-        std::ifstream f(dir / "settings.toml", std::ios::binary);
+        std::ifstream f(dir / "setting.toml", std::ios::binary);
         tomlText.assign(std::istreambuf_iterator<char>(f),
                         std::istreambuf_iterator<char>());
     }
@@ -472,6 +472,30 @@ static void test_state_store_migration_gc()
     std::printf("[STATE_STORE_MIGRATION_GC] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// 配置统一到 setting.toml：旧名 settings.toml 首次读取时改名迁移，值不丢。
+static void test_legacy_file_rename()
+{
+    const fs::path dir = test_dir("sr_setting_toml_rename");
+    set_settings_dir(dir);
+    {
+        std::ofstream f(dir / "settings.toml", std::ios::binary);
+        f << "[view]\ndisplay_frame_rate = 0\n";
+    }
+
+    AppSettings a;
+    a.load_global();
+    CHECK(!a.displayFrameRate);                       // 旧文件内容被读到
+    CHECK(fs::exists(dir / "setting.toml"));          // 迁移完成
+    CHECK(!fs::exists(dir / "settings.toml"));        // 旧名不残留
+
+    AppSettings b;
+    b.load_global();
+    CHECK(!b.displayFrameRate);                       // 再次读取仍命中新文件
+    std::printf("[LEGACY_FILE_RENAME] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+
+
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
@@ -480,6 +504,7 @@ int main(int /*argc*/, char** /*argv*/)
     test_legacy_switches_roundtrip();
     test_merge_legacy_settings();
     test_state_store_migration_gc();
+    test_legacy_file_rename();
     test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -6,7 +6,7 @@
 //   F6 双页模式：compute_spread 漫画/PDF 双页并排几何（封面单页偏移 + RTL 顺序）
 //   F18 竖排排版：layout_vertical 中文 vertical-rl 列布局（列从右向左、标点行距）
 //   F5 EPUB FXL：compute_fxl_fit 固定版式原始尺寸缩放（单页/双页联动）
-//   视图偏好：ReadingViewPrefs 持久化（settings.toml [reading_view] 节）
+//   视图偏好：ReadingViewPrefs 持久化（setting.toml [reading_view] 节）
 //
 // 设计约束：
 //   - 零 wx 依赖、零 litehtml 依赖；F18 的实际像素绘制由宿主/测试经
@@ -315,7 +315,7 @@ float continuous_page_top(const ContinuousStrip& strip, int index);
 // ------------------------------------------------------------
 // 阅读视图偏好（F6 双页 / F18 竖排 / F5 双页联动 / 分页设计 A1 页布局四模式）
 //
-// 持久化到 settings.toml [reading_view] 节（toml++ 读写，与 AppSettings 同一
+// 持久化到 setting.toml [reading_view] 节（toml++ 读写，与 AppSettings 同一
 // 配置文件同键；AppSettings 侧镜像同值，保证 save_global 不丢节）。旧独立
 // reading_view.ini 首次 load 时自动迁移并删除。F8 速度与 F6 RTL 复用既有
 // AppSettings.autoscroll_px / comic_rtl（已持久化），不在此重复。
@@ -335,7 +335,7 @@ struct ReadingViewPrefs {
     // 存量读取路径（诊断/测试）继续可用；新代码请用 two_page_active()。
     bool two_page = false;
 
-    // 分页设计 B：连续/分页正交布尔轴（settings.toml [reading_view] continuous）。
+    // 分页设计 B：连续/分页正交布尔轴（setting.toml [reading_view] continuous）。
     // false=分页（一页一屏严格分离）；true=连续（滚动渲染、页连续排布）。
     // 与四模式自由组合：Single+Paged=SumatraPDF 单页，Single+Continuous=连续页带。
     // 缺键时 A2 迁移从旧 [view] page_mode 派生（0→continuous）；新档默认 false。
@@ -352,7 +352,7 @@ struct ReadingViewPrefs {
     void sync_derived() { two_page = (layout_mode != 0); }
 
     // P1a：脏标志——仅生产调用方 snapshot_save_active 依此决定是否落盘，
-    // 消除每 tick 全量重写 settings.toml 与跨标签覆写。load() 返回的对象
+    // 消除每 tick 全量重写 setting.toml 与跨标签覆写。load() 返回的对象
     // dirty 恒为 false（加载不算用户改动）；setter 置 true，save() 成功后清零。
     mutable bool dirty = false;
 

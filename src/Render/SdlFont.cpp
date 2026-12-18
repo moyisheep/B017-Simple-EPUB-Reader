@@ -2,13 +2,16 @@
 // SdlFont.cpp —— SDL 后端字体库/注册表/shaping/回退（FreeType+HarfBuzz+fontconfig）
 // ============================================================
 #include "SdlFont.h"
+#include "FontConfig.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <system_error>
 
 #include <fontconfig/fontconfig.h>
 
@@ -83,23 +86,10 @@ void unregister_font(litehtml::uint_ptr h)
 FontLibrary::FontLibrary()
 {
     FT_Init_FreeType(&ft);
-#ifdef _WIN32
-    // fontconfig 需配置文件定位系统字体目录。未显式指定 FONTCONFIG_FILE 时，
-    // 自动指向 exe 同目录的 fonts.conf（随包部署，指向 C:\Windows\Fonts），免手动 env。
-    if (!std::getenv("FONTCONFIG_FILE")) {
-        char mod[MAX_PATH] = {0};
-        if (GetModuleFileNameA(nullptr, mod, MAX_PATH)) {
-            std::string dir(mod);
-            const size_t slash = dir.find_last_of("\\/");
-            if (slash != std::string::npos) dir.resize(slash);
-            const std::string conf = dir + "\\fonts.conf";
-            if (GetFileAttributesA(conf.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                static std::string env = "FONTCONFIG_FILE=" + conf;
-                _putenv(env.c_str());
-            }
-        }
-    }
-#endif
+    // fontconfig 需要配置文件才知道去哪找字体：未显式指定 FONTCONFIG_FILE 时按默认
+    // 字体目录生成一份（宿主启动时会按 setting.toml [fonts] 更早调用 configure_fontconfig，
+    // 此处只兜底测试/无宿主场景）。
+    render::configure_fontconfig({ render::kDefaultFontDir }, render::kDefaultFontCacheDir);
 }
 
 void FontLibrary::release_all()

@@ -40,7 +40,7 @@ struct BookRecord {
 };
 
 // 旧 Settings.db（v1 记录库）九开关只读快照。迁移由宿主读出后交
-// AppSettings::mergeLegacySettings 并入 settings.toml；本结构仅承载读出值。
+// AppSettings::mergeLegacySettings 并入 setting.toml；本结构仅承载读出值。
 struct LegacySettings {
     bool enableEPUBFonts = true;
     bool enableScrollAnimation = false;

@@ -1,4 +1,4 @@
-// C3：UI 状态库（settings.toml 只留偏好；tabs/toc_state 落 State.db + GC）。
+// C3：UI 状态库（setting.toml 只留偏好；tabs/toc_state 落 State.db + GC）。
 #pragma once
 
 #include <functional>

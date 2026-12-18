@@ -179,7 +179,7 @@ std::string default_data_dir()
 
 // ---- moved from wx_portable_host.cpp line 918 ----
 // P5.2：转发 app 层统一数据根单点 effective_data_dir(g_cfg)（SR_SETTINGS_DIR >
-// 自定义 data_dir 可写探测 > 与 settings.toml 同目录的默认根），三态口径全程序一致。
+// 自定义 data_dir 可写探测 > 与 setting.toml 同目录的默认根），三态口径全程序一致。
 std::string resolve_data_dir(bool* fellBack)
 {
     return effective_data_dir(g_cfg, fellBack);
@@ -1134,7 +1134,7 @@ std::string custom_theme_html()
         {"lang", std::string(lang::current_code())},
         {"title", tr_or_esc("theme.custom.title", "自定义主题")},
         {"hint", tr_or_esc("theme.custom.hint",
-            "保存后立即应用并写入 settings.toml；在偏好设置「外观」中选择“自定义”模式生效。")},
+            "保存后立即应用并写入 setting.toml；在偏好设置「外观」中选择“自定义”模式生效。")},
         {"label_bg", tr_or_esc("theme.custom.bg", "背景色")},
         {"label_fg", tr_or_esc("theme.custom.fg", "前景/正文色")},
         {"label_accent", tr_or_esc("theme.custom.accent", "强调色")},

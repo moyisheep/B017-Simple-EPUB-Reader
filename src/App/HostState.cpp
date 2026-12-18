@@ -53,7 +53,7 @@ wxColor rgba8(const ColorRGBA8& c)
 
 // ---- moved from wx_portable_host.cpp line 576 ----
 // P5.2：收编到统一数据根 resolve_data_dir()（SR_SETTINGS_DIR > 自定义 data_dir >
-// 与 settings.toml 同目录的默认根）。此前本函数走文档\appName 旧口径，与
+// 与 setting.toml 同目录的默认根）。此前本函数走文档\appName 旧口径，与
 // AppSettings 的 config_dir 口径分裂（settings/数据散落两处）——现全程序唯一。
 // 返回值含尾分隔符（resolve_data_dir 各分支已保证）。
 std::string settings_dir()
