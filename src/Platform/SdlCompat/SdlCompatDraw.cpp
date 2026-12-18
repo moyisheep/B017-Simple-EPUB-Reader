@@ -149,9 +149,10 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
             FT_UInt gi = FT_Get_Char_Index(tf, cp);
-            FT_Fixed a = 0;
-            if (FT_Get_Advance(tf, gi, FT_LOAD_DEFAULT, &a) == 0)
-                total += static_cast<float>(a) / 64.0f;
+            // 用字形缓存的 advance（与绘制同源，FT_Load_Glyph 后 advance.x/64，单位正确）；
+            // FT_Get_Advance 在共享字面上返回值单位异常（×1024）致 ellipsize 过度截断。
+            const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(tf, gi, px);
+            if (cg) total += cg->advance_x;
             i += adv;
         }
     });
