@@ -442,6 +442,27 @@ void sr_direct_present_commit(wxWindow* w)
     if (SrTop* t = sr_top_of(w)) t->skipReadback = true;
 }
 
+// 弹层（wxPopupWindow）是独立顶层窗：不设 owner 时它会脱离主窗口独立存在——
+// 主窗最小化/隐藏后菜单仍浮在桌面最上层。这里把 Win32 owner 设为主窗口 HWND，
+// 由系统负责「随主窗最小化/隐藏」「始终压在主窗之上」「切到别的应用时不冒头」。
+static void sr_own_popup(SDL_Window* popup, wxWindow* anchor)
+{
+#if defined(_WIN32)
+    if (!popup || !anchor) return;
+    SrTop* owner_top = sr_top_of(anchor);
+    if (!owner_top || !owner_top->sdl || owner_top->sdl == popup) return;
+    SDL_PropertiesID pp = SDL_GetWindowProperties(popup);
+    SDL_PropertiesID op = SDL_GetWindowProperties(owner_top->sdl);
+    HWND ph = static_cast<HWND>(SDL_GetPointerProperty(pp, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    HWND oh = static_cast<HWND>(SDL_GetPointerProperty(op, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!ph || !oh) return;
+    SetWindowLongPtrW(ph, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(oh));
+#else
+    (void)popup;
+    (void)anchor;
+#endif
+}
+
 static void sr_paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
@@ -693,11 +714,13 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
     const wxString ttl = w->GetTitle();
     const std::string title8 = sr_wide_to_utf8(ttl.wstr());
     if (popup) {
-        // wxPopupWindow：无边框置顶工具窗。不用 SDL_WINDOW_POPUP_MENU（Win 上
-        // 焦点/坐标/呈现语义不稳定）；NOT_FOCUSABLE 保持主窗口键盘焦点不变，
-        // 键盘经逻辑焦点链（sr_key_target）路由，与弹层语义一致。
-        flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY |
-                 SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_NOT_FOCUSABLE;
+        // wxPopupWindow：无边框工具窗。不用 SDL_WINDOW_POPUP_MENU（Win 上焦点/坐标/
+        // 呈现语义不稳定）；NOT_FOCUSABLE 保持主窗口键盘焦点不变，键盘经逻辑焦点链
+        // （sr_key_target）路由，与弹层语义一致。
+        // 不再加 ALWAYS_ON_TOP：弹层是独立顶层窗，置顶会让主窗最小化后菜单仍浮在桌面
+        // 最上层。改为创建后把 Win32 owner 设为主窗口 HWND（见 sr_own_popup），由系统
+        // 保证「随主窗最小化/隐藏、始终压在主窗之上、不越到其他应用前面」。
+        flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY | SDL_WINDOW_NOT_FOCUSABLE;
         t->sdl = SDL_CreateWindow(title8.c_str(), pw, ph, flags);
     } else {
         t->sdl = SDL_CreateWindow(title8.c_str(), pw, ph, flags);
@@ -707,6 +730,7 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
         std::fflush(stderr);
         return;
     }
+    if (popup) sr_own_popup(t->sdl, w);
     if (hasPos) {
         const wxPoint phys = sr_screen_logical_to_physical(wxPoint(x, y));
         SDL_SetWindowPosition(t->sdl, phys.x, phys.y);
@@ -2590,6 +2614,31 @@ static void sr_handle_drop(SrTop* t, const SDL_Event& e)
     }
 }
 
+// 弹层是独立 SDL 顶层窗（wxPopupWindow）：主窗最小化/隐藏/关闭时必须一起收起来，
+// 否则它会留在桌面上。
+static bool sr_is_popup_window(wxWindow* w)
+{
+    return w && dynamic_cast<wxPopupWindow*>(w) != nullptr;
+}
+
+static void sr_hide_popup_tops()
+{
+    // 先给非弹层顶层窗补一次失活事件：宿主菜单层（UiMenuPopup）据此走正常关闭链，
+    // 键盘过滤器/焦点一并复位；随后兜底把仍可见的弹层 SDL 窗口隐藏，避免残留桌面。
+    for (SrTop* t : g_tops) {
+        if (!t || !t->sdl || !t->win || !sr_alive(t->win)) continue;
+        if (sr_is_popup_window(t->win)) continue;
+        wxActivateEvent ev(wxEVT_ACTIVATE, false, t->win->GetId());
+        ev.SetEventObject(t->win);
+        t->win->ProcessEvent(ev);
+    }
+    for (SrTop* t : g_tops) {
+        if (!t || !t->sdl || !t->win) continue;
+        if (!sr_is_popup_window(t->win)) continue;
+        SDL_HideWindow(t->sdl);
+    }
+}
+
 // 用户拖拽/最大化/跨显示器 DPI 变化导致 SDL 尺寸变化后，同步顶层逻辑矩形；
 // 否则 paint_one 仍按旧尺寸裁剪，新暴露区域不会被绘制。
 static void sr_after_toplevel_geometry_change(SrTop* t)
@@ -2610,6 +2659,10 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
 {
     switch (e.type) {
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
+            // 关窗：先收起弹层（菜单）再走关闭流程，避免残留顶层窗。
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win) && !sr_is_popup_window(t->win)) sr_hide_popup_tops();
+            }
             if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
                 if (t->win && sr_alive(t->win)) t->win->sr_try_close(false);
             }
@@ -2628,6 +2681,13 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
                 sr_after_toplevel_geometry_change(t);
             }
             break;
+        case SDL_EVENT_WINDOW_HIDDEN: {
+            // 主窗隐藏（最小化到托盘/切走）：弹层随之收起，别留在桌面上。
+            if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
+                if (t->win && sr_alive(t->win) && !sr_is_popup_window(t->win)) sr_hide_popup_tops();
+            }
+            break;
+        }
         }
         case SDL_EVENT_WINDOW_SHOWN:
         case SDL_EVENT_WINDOW_EXPOSED: {
@@ -2678,6 +2738,8 @@ void sr_window_handle_sdl_event(const SDL_Event& e)
             if (SrTop* t = sr_top_by_sdl_id(e.window.windowID)) {
                 if (t->win && sr_alive(t->win)) {
                     const bool iconized = e.type == SDL_EVENT_WINDOW_MINIMIZED;
+                    // 主窗最小化：弹层（wxPopupWindow 顶层窗）不能单独留在桌面上。
+                    if (iconized) sr_hide_popup_tops();
                     if (!iconized) {
                         t->maximized = (SDL_GetWindowFlags(t->sdl) & SDL_WINDOW_MAXIMIZED) != 0;
                         sr_mark_top_full(t);
