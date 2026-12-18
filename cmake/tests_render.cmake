@@ -196,3 +196,20 @@ target_link_libraries(test_platform_timer PRIVATE platform Threads::Threads)
 target_compile_features(test_platform_timer PRIVATE cxx_std_17)
 add_test(NAME platform_timer COMMAND test_platform_timer)
 
+# ---------------------------------------------------------------------------
+# 字体字面所有权回归（2026-12-18）：EPUB 内嵌 @font-face 在 clear→重新登记后，
+# 同一个 FT_Face 被 private_fonts 与 retired_faces 同时引用；释放必须唯一化，
+# 否则进程退出时 freetype.dll!FT_Done_Face 访问已释放内存崩溃（见
+# docs/perf-architecture-bug-plan-2026-12-18.md）。
+# ---------------------------------------------------------------------------
+add_executable(test_font_face_lifetime
+    tests/unit/test_font_face_lifetime.cpp
+)
+target_include_directories(test_font_face_lifetime PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+)
+target_compile_definitions(test_font_face_lifetime PRIVATE
+    SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_font_face_lifetime PRIVATE core render platform)
+target_compile_features(test_font_face_lifetime PRIVATE cxx_std_17)
+add_test(NAME font_face_lifetime COMMAND test_font_face_lifetime ${SR_TESTDATA_DIR})

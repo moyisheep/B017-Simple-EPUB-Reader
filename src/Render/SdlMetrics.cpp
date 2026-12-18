@@ -152,7 +152,7 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
             chain.push_back(cand);
     }
     if (std::getenv("SR_BACKEND_TRACE")) {
-        std::fprintf(stderr, "[sdlfont] create family='%s' base=%p\n", descr.family, (void*)base);
+        std::fprintf(stderr, "[sdlfont] create family='%s' base=%p\n", descr.family.c_str(), (void*)base);
         std::fflush(stderr);
     }
     // 兜底：CJK / 默认族
@@ -288,7 +288,12 @@ bool SdlMetrics::add_private_font_memory(const std::uint8_t* data, std::size_t s
     pf.family = face->family_name ? face->family_name : "";
     {
         std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
-        lib.private_fonts.push_back(std::move(pf));
+        // 同一字面只登记一次（memory_face 按内容哈希复用字面）：多章/多容器重复登记
+        // 同一份内嵌字体时不再堆积等价条目，create_font 的线性族匹配也保持有界。
+        bool exists = false;
+        for (const auto& existing : lib.private_fonts)
+            if (existing.face == face) { exists = true; break; }
+        if (!exists) lib.private_fonts.push_back(std::move(pf));
     }
     m_impl->family_cache.clear();
     return true;

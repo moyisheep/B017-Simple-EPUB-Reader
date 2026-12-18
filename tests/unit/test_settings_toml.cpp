@@ -227,8 +227,17 @@ static void test_defaults()
     CHECK(a.document_width == 600);
     CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);
-    CHECK(a.statusbar_items.size() == 14);   // 含 page/encoding（编码纳入 visible 体系）
-    CHECK(a.status_item_visible("info"));
+    // 状态栏逐项显隐：[statusbar] 段覆盖全部持久化键（page/…/encoding/hover_text 共 15 项），
+    // 无配置时全部为显示（1）；键集以 AppSettings.cpp 的 kStatusKeys 为准。
+    const char* const kStatusKeys[] = {"page", "info", "progress", "current", "time",
+                                       "font_name", "font_size", "line_height", "doc_width",
+                                       "zoom", "format", "encoding", "frame_rate",
+                                       "render_speed", "hover_text"};
+    CHECK(a.statusbar_items.size() == sizeof(kStatusKeys) / sizeof(kStatusKeys[0]));
+    for (const char* k : kStatusKeys) {
+        CHECK(a.status_item_visible(k));
+        CHECK(a.statusbar_items.at(k) == 1);
+    }
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(!a.enable_tabs);         // S-2：默认关闭多标签页（单阅读视图）
     CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）

@@ -73,6 +73,8 @@ struct FontLibrary {
 
     FontLibrary();
     ~FontLibrary();
+    // 释放全部字面（进程退出；测试可显式调用）。幂等：每个 FT_Face 只 FT_Done_Face 一次。
+    void release_all();
     // fontconfig 按族名+风格匹配，返回文件路径与 face index；未命中返回 false。
     bool match_system(const std::string& family, bool bold, bool italic,
                       std::string& file, int& face_index);

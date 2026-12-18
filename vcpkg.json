@@ -9,6 +9,8 @@
     "gumbo",
     "lunasvg",
     "freetype",
+    "harfbuzz",
+    "fontconfig",
     "sqlite3",
     "sdl3",
     "blake3",

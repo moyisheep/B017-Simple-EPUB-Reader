@@ -89,11 +89,25 @@ FontLibrary::FontLibrary()
 #endif
 }
 
+void FontLibrary::release_all()
+{
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有；
+    // private_fonts / retired_faces / font_data 只是借用引用。逐容器释放会让同一字面
+    // 被 FT_Done_Face 两次（EPUB 内嵌字体：sync 时 clear→退役、随后同字面重新登记，
+    // 两处同时指向一个 face），退出时在 freetype.dll!FT_Done_Face 访问已释放内存崩溃。
+    for (auto& kv : sys_faces) if (kv.second) FT_Done_Face(kv.second);
+    for (auto& kv : mem_face_cache) if (kv.second) FT_Done_Face(kv.second);
+    sys_faces.clear();
+    mem_face_cache.clear();
+    private_fonts.clear();
+    retired_faces.clear();
+    font_data.clear();
+}
+
 FontLibrary::~FontLibrary()
 {
-    for (auto& kv : sys_faces) if (kv.second) FT_Done_Face(kv.second);
-    for (auto& pf : private_fonts) if (pf.face) FT_Done_Face(pf.face);
-    for (FT_Face f : retired_faces) if (f) FT_Done_Face(f);
+    release_all();
     if (ft) FT_Done_FreeType(ft);
 }
 

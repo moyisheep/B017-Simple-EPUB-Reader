@@ -477,6 +477,13 @@ static void section_progressive_timing(const fs::path& sample, const fs::path& o
 }
 
 // ---------------- 第 3 节：截断 / 坏块端到端健壮性 ----------------
+// IFF 块标识（4 字节）追加：不能写 "FORM" + 4 —— 跨越合并字符串字面量的指针运算
+// 属 UB，MSVC 可能把 +4 折叠到另一个等价字面量对象上，得到首尾颠倒的区间，
+// Debug 迭代器会以 "transposed pointer range" 断言中止（2026-12-18 djvu_decode 失败根因）。
+static void append_tag(std::vector<uint8_t>& dst, const char* tag) {
+    for (int i = 0; i < 4; ++i) dst.push_back(static_cast<uint8_t>(tag[i]));
+}
+
 static void section_corruption(const fs::path& sample, const fs::path& out_dir) {
     std::cout << "\n== [3] truncation / bad-block end-to-end robustness ==\n";
     if (!fs::exists(sample)) {
@@ -525,7 +532,7 @@ static void section_corruption(const fs::path& sample, const fs::path& out_dir) 
         };
         auto chunk = [&](const char* id, const std::vector<uint8_t>& data) {
             std::vector<uint8_t> c;
-            c.insert(c.end(), id, id + 4);
+            append_tag(c, id);
             auto sz = be32(static_cast<uint32_t>(data.size()));
             c.insert(c.end(), sz.begin(), sz.end());
             c.insert(c.end(), data.begin(), data.end());
@@ -540,19 +547,19 @@ static void section_corruption(const fs::path& sample, const fs::path& out_dir) 
         auto cs = chunk("Sjbz", bad_sjbz); page_body.insert(page_body.end(), cs.begin(), cs.end());
         // 组装 FORM:DJVU
         std::vector<uint8_t> form_djvu;
-        form_djvu.insert(form_djvu.end(), "FORM", "FORM" + 4);
+        append_tag(form_djvu, "FORM");
         auto fsz = be32(static_cast<uint32_t>(4 + page_body.size()));
         form_djvu.insert(form_djvu.end(), fsz.begin(), fsz.end());
-        form_djvu.insert(form_djvu.end(), "DJVU", "DJVU" + 4);
+        append_tag(form_djvu, "DJVU");
         form_djvu.insert(form_djvu.end(), page_body.begin(), page_body.end());
 
         std::vector<uint8_t> djvm_body;
         djvm_body.insert(djvm_body.end(), form_djvu.begin(), form_djvu.end());
         std::vector<uint8_t> top;
-        top.insert(top.end(), "FORM", "FORM" + 4);
+        append_tag(top, "FORM");
         auto tsz = be32(static_cast<uint32_t>(4 + djvm_body.size()));
         top.insert(top.end(), tsz.begin(), tsz.end());
-        top.insert(top.end(), "DJVM", "DJVM" + 4);
+        append_tag(top, "DJVM");
         top.insert(top.end(), djvm_body.begin(), djvm_body.end());
 
         fs::path bad = out_dir / "bad_chunk.djvu";

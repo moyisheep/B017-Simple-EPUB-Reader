@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <limits>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -170,25 +171,46 @@ bool clips_have_radius(const std::vector<ClipEntry>& clips)
     for (const auto& c : clips) if (c.has_radius) return true;
     return false;
 }
-// 圆角裁剪命中：矩形界内 + 四角按半径圆弧剔除。仅 has_radius 时调用。
-bool clip_pixel(const std::vector<ClipEntry>& clips, int x, int y)
+// 单条目圆角命中：矩形界内 + 四角按半径圆弧剔除。has_radius==false 时等价矩形。
+bool rounded_hit(const ClipEntry& c, int x, int y)
 {
-    for (const auto& c : clips) {
-        if (x < c.x0 || x >= c.x1 || y < c.y0 || y >= c.y1) return false;
-        if (!c.has_radius) continue;
-        float r = 0.0f;
-        if (x < c.x0 + c.rtl && y < c.y0 + c.rtl) r = c.rtl;
-        else if (x >= c.x1 - c.rtr && y < c.y0 + c.rtr) r = c.rtr;
-        else if (x >= c.x1 - c.rbr && y >= c.y1 - c.rbr) r = c.rbr;
-        else if (x < c.x0 + c.rbl && y >= c.y1 - c.rbl) r = c.rbl;
-        if (r > 0.0f) {
-            const float cx = (x < c.x0 + r) ? c.x0 + r : c.x1 - r;
-            const float cy = (y < c.y0 + r) ? c.y0 + r : c.y1 - r;
-            const float dx = x - cx, dy = y - cy;
-            if (dx * dx + dy * dy > r * r) return false;
-        }
+    if (x < c.x0 || x >= c.x1 || y < c.y0 || y >= c.y1) return false;
+    if (!c.has_radius) return true;
+    float r = 0.0f;
+    if (x < c.x0 + c.rtl && y < c.y0 + c.rtl) r = c.rtl;
+    else if (x >= c.x1 - c.rtr && y < c.y0 + c.rtr) r = c.rtr;
+    else if (x >= c.x1 - c.rbr && y >= c.y1 - c.rbr) r = c.rbr;
+    else if (x < c.x0 + c.rbl && y >= c.y1 - c.rbl) r = c.rbl;
+    if (r > 0.0f) {
+        const float ccx = (x < c.x0 + r) ? c.x0 + r : c.x1 - r;
+        const float ccy = (y < c.y0 + r) ? c.y0 + r : c.y1 - r;
+        const float dx = x - ccx, dy = y - ccy;
+        if (dx * dx + dy * dy > r * r) return false;
     }
     return true;
+}
+// 圆角裁剪命中（裁剪栈全条目）。
+bool clip_pixel(const std::vector<ClipEntry>& clips, int x, int y)
+{
+    for (const auto& c : clips) if (!rounded_hit(c, x, y)) return false;
+    return true;
+}
+// 由 layer 的 border_box + border_radius 构造设备像素裁剪条目（渐变/边框自裁用）。
+ClipEntry layer_clip_entry(const litehtml::background_layer& layer, float kx, float ky,
+                           float ox, float oy)
+{
+    ClipEntry e;
+    const auto& box = layer.border_box;
+    e.x0 = static_cast<int>((box.x - ox) * kx);
+    e.y0 = static_cast<int>((box.y - oy) * ky);
+    e.x1 = static_cast<int>((box.x + box.width - ox) * kx);
+    e.y1 = static_cast<int>((box.y + box.height - oy) * ky);
+    e.rtl = static_cast<float>(layer.border_radius.top_left_x) * kx;
+    e.rtr = static_cast<float>(layer.border_radius.top_right_x) * kx;
+    e.rbr = static_cast<float>(layer.border_radius.bottom_right_x) * kx;
+    e.rbl = static_cast<float>(layer.border_radius.bottom_left_x) * kx;
+    e.has_radius = e.rtl > 0 || e.rtr > 0 || e.rbr > 0 || e.rbl > 0;
+    return e;
 }
 } // namespace
 
@@ -381,6 +403,133 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         if (rec->decoration_line & litehtml::text_decoration_line_overline)
             draw_line(static_cast<float>(pos.y));
     }
+
+    // text-emphasis 着重号（阶段16 语义，自 Skia 后端移植）：每个非空白码点一个标记，
+    // dot/circle/triangle 用圆与三角、sesame 用小椭圆近似、double-circle 双圆，open 走描边；
+    // 位置贴行盒上/下缘（近似排版，不撑开行高），颜色缺省随文字色（夜间 remap 同源）。
+    if (!rec->emphasis_style.empty() && rec->emphasis_style != "none") {
+        const std::string& es = rec->emphasis_style;
+        const bool open = es.find("open") != std::string::npos;
+        enum EmpShape { EmpDot, EmpCircle, EmpDoubleCircle, EmpTriangle, EmpSesame };
+        EmpShape shape = EmpDot;
+        if (es.find("triangle") != std::string::npos) shape = EmpTriangle;
+        else if (es.find("double-circle") != std::string::npos) shape = EmpDoubleCircle;
+        else if (es.find("circle") != std::string::npos) shape = EmpCircle;
+        else if (es.find("sesame") != std::string::npos) shape = EmpSesame;
+        float r = 0.10f * rec->size;
+        if (shape == EmpCircle || shape == EmpDoubleCircle) r = 0.16f * rec->size;
+        else if (shape == EmpTriangle) r = 0.18f * rec->size;
+        const RGBA mc = to_rgba(rec->emphasis_color.is_current_color ? color
+                                                                   : rec->emphasis_color);
+        const bool under = (rec->emphasis_position & litehtml::text_emphasis_position_under) != 0;
+        const float edge = std::max(2.0f, 0.14f * rec->size);
+        const float cyDev = ((under ? static_cast<float>(pos.y + pos.height) - edge
+                                    : static_cast<float>(pos.y) + edge) - oy_) * ky;
+        const float rDev = std::max(0.5f, r * kx);
+        const float strokeDev = std::max(1.0f, 0.05f * rec->size) * kx;
+        const bool stroke_style = open || shape == EmpDoubleCircle;
+
+        auto blend_dot = [&](int x, int y, int a) {
+            if (a <= 0 || x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1 ||
+                x < 0 || x >= width_ || y < 0 || y >= height_) return;
+            if (rounded && !clip_pixel(m_impl->clips, x, y)) return;
+            if (!opaque_pass) a = static_cast<int>(a * op);
+            if (a <= 0) return;
+            std::uint8_t* p = m_impl->buf.data() + (static_cast<size_t>(y) * width_ + x) * 4;
+            if (a >= 255) { p[0] = mc.r; p[1] = mc.g; p[2] = mc.b; p[3] = 255; return; }
+            const int inv = 255 - a;
+            p[0] = static_cast<std::uint8_t>(div255(mc.r * a + p[0] * inv));
+            p[1] = static_cast<std::uint8_t>(div255(mc.g * a + p[1] * inv));
+            p[2] = static_cast<std::uint8_t>(div255(mc.b * a + p[2] * inv));
+            p[3] = static_cast<std::uint8_t>(div255(a * 255 + p[3] * inv));
+        };
+        auto coverage = [](float d) {   // 1px 抗锯齿过渡
+            return static_cast<int>(255.0f * std::clamp(0.5f - d, 0.0f, 1.0f));
+        };
+        // ellipse：rx/ry 归一化距离，d<0 为内部
+        auto draw_ellipse = [&](float cxd, float cyd, float rx, float ry, bool ring) {
+            const int x0 = static_cast<int>(std::floor(cxd - rx)) - 1;
+            const int x1 = static_cast<int>(std::ceil(cxd + rx)) + 1;
+            const int y0 = static_cast<int>(std::floor(cyd - ry)) - 1;
+            const int y1 = static_cast<int>(std::ceil(cyd + ry)) + 1;
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const float nx = (static_cast<float>(x) + 0.5f - cxd) / rx;
+                    const float ny = (static_cast<float>(y) + 0.5f - cyd) / ry;
+                    const float nd = std::sqrt(nx * nx + ny * ny);
+                    const float scale = std::min(rx, ry);
+                    const float dist = (nd - 1.0f) * scale;   // <0 内部
+                    const int cov = ring
+                        ? coverage(std::fabs(dist) - strokeDev * 0.5f)
+                        : coverage(dist);
+                    blend_dot(x, y, cov);
+                }
+            }
+        };
+        auto draw_triangle = [&](float cxd, float cyd, float rd) {
+            const int x0 = static_cast<int>(std::floor(cxd - rd));
+            const int x1 = static_cast<int>(std::ceil(cxd + rd));
+            const int y0 = static_cast<int>(std::floor(cyd - rd));
+            const int y1 = static_cast<int>(std::ceil(cyd + rd));
+            const float apexY = cyd - rd, baseY = cyd + rd;
+            for (int y = y0; y <= y1; ++y) {
+                const float fy = static_cast<float>(y) + 0.5f;
+                if (fy < apexY || fy > baseY) continue;
+                const float t = (fy - apexY) / std::max(1e-3f, baseY - apexY);
+                const float halfW = rd * t;
+                for (int x = x0; x <= x1; ++x) {
+                    const float fx = static_cast<float>(x) + 0.5f;
+                    const float d = std::fabs(fx - cxd) - halfW;
+                    blend_dot(x, y, stroke_style ? coverage(std::fabs(d) - strokeDev * 0.5f)
+                                                 : coverage(d));
+                }
+            }
+        };
+
+        // 第二次逐码点遍历只为取推进量（字形缓存命中，开销小）。
+        auto place_marks = [&](FT_Face face, std::size_t begin, std::size_t end) {
+            if (!face) return;
+            sdl_detail::set_face_size(face, px);
+            for (std::size_t i = begin; i < end;) {
+                const unsigned char ch = static_cast<unsigned char>(text[i]);
+                std::size_t adv = (ch < 0x80) ? 1
+                                : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                if (i + adv > end) adv = 1;
+                std::uint32_t cp = ch;
+                if (adv >= 2) {
+                    cp = ch & (adv == 2 ? 0x1Fu : (adv == 3 ? 0x0Fu : 0x07u));
+                    for (std::size_t k = 1; k < adv; ++k)
+                        cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
+                }
+                const FT_UInt gi = FT_Get_Char_Index(face, cp);
+                const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, gi, px);
+                const float advPx = cg ? cg->advance_x : 0.0f;
+                const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
+                                cp == 0xA0 || cp == 0x3000;
+                if (!ws && advPx > 0.0f) {
+                    const float cxd = penx + advPx * 0.5f;
+                    if (shape == EmpTriangle) {
+                        draw_triangle(cxd, cyDev, rDev);
+                    } else if (shape == EmpSesame) {
+                        draw_ellipse(cxd, cyDev, rDev * 0.7f, rDev * 1.4f, stroke_style);
+                    } else if (shape == EmpDoubleCircle) {
+                        draw_ellipse(cxd, cyDev, rDev, rDev, true);
+                        draw_ellipse(cxd, cyDev, rDev * 0.45f, rDev * 0.45f, false);
+                    } else {
+                        draw_ellipse(cxd, cyDev, rDev, rDev, stroke_style);
+                    }
+                }
+                penx += advPx;
+                i += adv;
+            }
+        };
+        penx = (pos.x - ox_) * kx;   // 标记按逐码点推进重新定位
+        if (segs.empty()) {
+            place_marks(rec->base, 0, n);
+        } else {
+            for (auto& seg : segs) place_marks(seg.face ? seg.face : rec->base, seg.begin, seg.end);
+        }
+    }
     g_sdl_prof.text_ms += prof_ms(profT0);
     ++g_sdl_prof.text_calls;
     pixels_dirty_ = true;
@@ -442,8 +591,19 @@ void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const 
     // border_box，导致 <img> 偏移且 CSS background-repeat 平铺退化成整幅拉伸。
     const litehtml::position& clip_box = layer.border_box;
     litehtml::position tile = layer.origin_box;
-    if (tile.width <= 0 || tile.height <= 0) tile = clip_box;
-    if (tile.width <= 0 || tile.height <= 0) return;
+    const float clipX = static_cast<float>(clip_box.x);
+    const float clipY = static_cast<float>(clip_box.y);
+    float clipW = static_cast<float>(clip_box.width);
+    float clipH = static_cast<float>(clip_box.height);
+    if (clipW <= 0.0f || clipH <= 0.0f) return;
+    float tileX = static_cast<float>(tile.x);
+    float tileY = static_cast<float>(tile.y);
+    float tileW = static_cast<float>(tile.width);
+    float tileH = static_cast<float>(tile.height);
+    if (tileW <= 0.0f || tileH <= 0.0f) {
+        tileX = clipX; tileY = clipY; tileW = clipW; tileH = clipH;
+    }
+    if (tileW <= 0.0f || tileH <= 0.0f) return;
 
     push_clip(clip_box, layer.border_radius);
     const bool rx = layer.repeat == litehtml::background_repeat_repeat ||
@@ -452,32 +612,32 @@ void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const 
                     layer.repeat == litehtml::background_repeat_repeat_y;
 
     // 平铺起点向左上回退到能覆盖 border_box，避免 origin_box 偏移时左上留白。
-    float x0 = tile.x;
-    float y0 = tile.y;
-    if (rx && x0 > clip_box.x) {
-        const float span = std::max(1.0f, tile.width);
-        x0 -= std::ceil((x0 - clip_box.x) / span) * span;
+    float x0 = tileX;
+    float y0 = tileY;
+    if (rx && x0 > clipX) {
+        const float span = std::max(1.0f, tileW);
+        x0 -= std::ceil((x0 - clipX) / span) * span;
     }
-    if (ry && y0 > clip_box.y) {
-        const float span = std::max(1.0f, tile.height);
-        y0 -= std::ceil((y0 - clip_box.y) / span) * span;
+    if (ry && y0 > clipY) {
+        const float span = std::max(1.0f, tileH);
+        y0 -= std::ceil((y0 - clipY) / span) * span;
     }
-    const float xEnd = rx ? clip_box.x + clip_box.width : tile.x + tile.width;
-    const float yEnd = ry ? clip_box.y + clip_box.height : tile.y + tile.height;
-    const float stepX = rx ? tile.width : std::max(1.0f, xEnd - x0);
-    const float stepY = ry ? tile.height : std::max(1.0f, yEnd - y0);
+    const float xEnd = rx ? clipX + clipW : tileX + tileW;
+    const float yEnd = ry ? clipY + clipH : tileY + tileH;
+    const float stepX = rx ? tileW : std::max(1.0f, xEnd - x0);
+    const float stepY = ry ? tileH : std::max(1.0f, yEnd - y0);
     // 防御性上限：极小图块×超大元素时避免一次帧卡死（限制单轴 tile 数）。
     int nx = 1, ny = 1;
-    if (rx) nx = std::clamp(static_cast<int>(std::ceil(clip_box.width / stepX)) + 2, 1, 4096);
-    if (ry) ny = std::clamp(static_cast<int>(std::ceil(clip_box.height / stepY)) + 2, 1, 4096);
+    if (rx) nx = std::clamp(static_cast<int>(std::ceil(clipW / stepX)) + 2, 1, 4096);
+    if (ry) ny = std::clamp(static_cast<int>(std::ceil(clipH / stepY)) + 2, 1, 4096);
     for (int iy = 0; iy < ny; ++iy) {
         const float y = ry ? y0 + static_cast<float>(iy) * stepY : y0;
         for (int ix = 0; ix < nx; ++ix) {
             const float x = rx ? x0 + static_cast<float>(ix) * stepX : x0;
-            if (x >= clip_box.x + clip_box.width || y >= clip_box.y + clip_box.height) continue;
+            if (x >= clipX + clipW || y >= clipY + clipH) continue;
             draw_image_rgba(x, y,
-                            rx ? tile.width : std::min(tile.width, xEnd - x),
-                            ry ? tile.height : std::min(tile.height, yEnd - y),
+                            rx ? tileW : std::min(tileW, xEnd - x),
+                            ry ? tileH : std::min(tileH, yEnd - y),
                             rgba, stride, img_h_px);
         }
     }
@@ -498,15 +658,85 @@ void SdlRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
 void SdlRenderTarget::draw_borders(const litehtml::borders& bdrs,
                                    const litehtml::position& draw_pos, bool root)
 {
-    // 简化：四边按各自宽度/颜色画矩形（圆角边框后续完善）。
+    (void)root;
+    // 四边宽度/颜色可各自不同：按设备像素判定所属边着色；有圆角时取「外圆角 - 内圆角」
+    // 的环形带，四角弧连续无缺口（旧实现四个直边矩形，圆角处留缝）。
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     const float x = static_cast<float>(draw_pos.x), y = static_cast<float>(draw_pos.y);
     const float w = static_cast<float>(draw_pos.width), h = static_cast<float>(draw_pos.height);
     const float lw = static_cast<float>(bdrs.left.width), rw = static_cast<float>(bdrs.right.width);
     const float tw = static_cast<float>(bdrs.top.width), bw = static_cast<float>(bdrs.bottom.width);
-    if (lw > 0) fill_rect(x, y, lw, h, bdrs.left.color);
-    if (rw > 0) fill_rect(x + w - rw, y, rw, h, bdrs.right.color);
-    if (tw > 0) fill_rect(x, y, w, tw, bdrs.top.color);
-    if (bw > 0) fill_rect(x, y + h - bw, w, bw, bdrs.bottom.color);
+    if (w <= 0 || h <= 0) return;
+    if (lw <= 0 && rw <= 0 && tw <= 0 && bw <= 0) return;
+
+    auto dev = [&](float v, float o, float k) { return static_cast<int>(std::lround((v - o) * k)); };
+    ClipEntry outer;
+    outer.x0 = dev(x, ox_, kx);
+    outer.y0 = dev(y, oy_, ky);
+    outer.x1 = dev(x + w, ox_, kx);
+    outer.y1 = dev(y + h, oy_, ky);
+    outer.rtl = static_cast<float>(bdrs.radius.top_left_x) * kx;
+    outer.rtr = static_cast<float>(bdrs.radius.top_right_x) * kx;
+    outer.rbr = static_cast<float>(bdrs.radius.bottom_right_x) * kx;
+    outer.rbl = static_cast<float>(bdrs.radius.bottom_left_x) * kx;
+    outer.has_radius = outer.rtl > 0 || outer.rtr > 0 || outer.rbr > 0 || outer.rbl > 0;
+
+    ClipEntry inner = outer;
+    inner.x0 = dev(x + lw, ox_, kx);
+    inner.y0 = dev(y + tw, oy_, ky);
+    inner.x1 = dev(x + w - rw, ox_, kx);
+    inner.y1 = dev(y + h - bw, oy_, ky);
+    inner.rtl = std::max(0.0f, outer.rtl - lw * kx);
+    inner.rtr = std::max(0.0f, outer.rtr - rw * kx);
+    inner.rbr = std::max(0.0f, outer.rbr - std::max(lw, rw) * kx);
+    inner.rbl = std::max(0.0f, outer.rbl - std::max(lw, bw) * kx);
+    inner.has_radius = inner.rtl > 0 || inner.rtr > 0 || inner.rbr > 0 || inner.rbl > 0;
+    const bool has_inner = inner.x1 > inner.x0 && inner.y1 > inner.y0;
+
+    const ClipEntry clip = intersect_clip(m_impl->clips);
+    const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    const bool stacked_rounded = clips_have_radius(m_impl->clips);
+    const RGBA ctop = to_rgba(bdrs.top.color), cright = to_rgba(bdrs.right.color);
+    const RGBA cbottom = to_rgba(bdrs.bottom.color), cleft = to_rgba(bdrs.left.color);
+
+    const int y0 = std::max({outer.y0, clip.y0, 0});
+    const int y1 = std::min({outer.y1, clip.y1, height_});
+    const int x0 = std::max({outer.x0, clip.x0, 0});
+    const int x1 = std::min({outer.x1, clip.x1, width_});
+    for (int yy = y0; yy < y1; ++yy) {
+        std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+        for (int xx = x0; xx < x1; ++xx) {
+            if (!rounded_hit(outer, xx, yy)) continue;
+            if (has_inner && rounded_hit(inner, xx, yy)) continue;   // 环内空
+            if (stacked_rounded && !clip_pixel(m_impl->clips, xx, yy)) continue;
+            // 所属边：先按直边区判定；四角弧带（既在内矩形内、又在内圆角外）按到
+            // 内边界的最小距离取最近边，保证角弧连续、不留缝也不丢色。
+            RGBA c;
+            bool has_c = false;
+            if (tw > 0 && yy < inner.y0) { c = ctop; has_c = true; }
+            else if (bw > 0 && yy >= inner.y1) { c = cbottom; has_c = true; }
+            else if (lw > 0 && xx < inner.x0) { c = cleft; has_c = true; }
+            else if (rw > 0 && xx >= inner.x1) { c = cright; has_c = true; }
+            if (!has_c) {
+                int best = std::numeric_limits<int>::max();
+                if (tw > 0) { const int d = std::abs(yy - inner.y0); if (d < best) { best = d; c = ctop; has_c = true; } }
+                if (bw > 0) { const int d = std::abs(yy - inner.y1); if (d < best) { best = d; c = cbottom; has_c = true; } }
+                if (lw > 0) { const int d = std::abs(xx - inner.x0); if (d < best) { best = d; c = cleft; has_c = true; } }
+                if (rw > 0) { const int d = std::abs(xx - inner.x1); if (d < best) { best = d; c = cright; has_c = true; } }
+            }
+            if (!has_c) continue;
+            const int a = static_cast<int>(c.a * op);
+            if (a <= 0) continue;
+            std::uint8_t* p = row + xx * 4;
+            if (a >= 255) { p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255; continue; }
+            const int inv = 255 - a;
+            p[0] = clamp8(div255(c.r * a + p[0] * inv));
+            p[1] = clamp8(div255(c.g * a + p[1] * inv));
+            p[2] = clamp8(div255(c.b * a + p[2] * inv));
+            p[3] = clamp8(a + div255(p[3] * inv));
+        }
+    }
+    pixels_dirty_ = true;
 }
 
 void SdlRenderTarget::draw_list_marker(const litehtml::list_marker& marker)
@@ -557,6 +787,8 @@ void SdlRenderTarget::draw_linear_gradient(const litehtml::background_layer::lin
     ClipEntry clip = intersect_clip(m_impl->clips);
     dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
     dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    // 渐变按 border-radius 自裁（同一张卡片从纯色换成渐变后四角不能突变方角）。
+    const ClipEntry lb = layer_clip_entry(layer, kx, ky, ox_, oy_);
     const float x0 = g.start.x, y0 = g.start.y;
     const float x1 = g.end.x, y1 = g.end.y;
     const float vx = x1 - x0, vy = y1 - y0;
@@ -565,6 +797,7 @@ void SdlRenderTarget::draw_linear_gradient(const litehtml::background_layer::lin
         const float docy = yy / ky + oy_;
         std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
         for (int xx = dx0; xx < dx1; ++xx) {
+            if (lb.has_radius && !rounded_hit(lb, xx, yy)) continue;
             const float docx = xx / kx + ox_;
             float t = len2 > 0 ? ((docx - x0)*vx + (docy - y0)*vy) / len2 : 0.0f;
             t = std::clamp(t, 0.0f, 1.0f);
@@ -590,10 +823,12 @@ void SdlRenderTarget::draw_radial_gradient(const litehtml::background_layer::rad
     ClipEntry clip = intersect_clip(m_impl->clips);
     dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
     dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    const ClipEntry lb = layer_clip_entry(layer, kx, ky, ox_, oy_);
     for (int yy = dy0; yy < dy1; ++yy) {
         const float docy = yy / ky + oy_;
         std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
         for (int xx = dx0; xx < dx1; ++xx) {
+            if (lb.has_radius && !rounded_hit(lb, xx, yy)) continue;
             const float docx = xx / kx + ox_;
             float t = std::clamp(std::sqrt((docx-cx)*(docx-cx) + (docy-cy)*(docy-cy)) / rad, 0.0f, 1.0f);
             RGBA c = to_rgba(sample_gradient(g.color_points, t));
@@ -618,12 +853,15 @@ void SdlRenderTarget::draw_conic_gradient(const litehtml::background_layer::coni
     dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
     dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
     const float start = g.angle * 3.14159265f / 180.0f;   // 度→弧度
+    const ClipEntry lb = layer_clip_entry(layer, kx, ky, ox_, oy_);
     for (int yy = dy0; yy < dy1; ++yy) {
         const float docy = yy / ky + oy_;
         std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
         for (int xx = dx0; xx < dx1; ++xx) {
+            if (lb.has_radius && !rounded_hit(lb, xx, yy)) continue;
             const float docx = xx / kx + ox_;
-            float ang = std::atan2(docy - cy, docx - cx) - start;
+            // 角度口径同 Direct2D/CSS：t=0 指向左侧（-x），顺时针递增（屏幕 y 向下）。
+            float ang = std::atan2(-(docy - cy), -(docx - cx)) - start;
             float t = std::fmod(ang / (2.0f * 3.14159265f), 1.0f); if (t < 0) t += 1.0f;
             RGBA c = to_rgba(sample_gradient(g.color_points, t));
             std::uint8_t* p = row + xx*4;
@@ -698,25 +936,68 @@ void SdlRenderTarget::pop_mask()
     if (m_impl->layers.empty()) return;
     Impl::Layer layer = std::move(m_impl->layers.back());
     m_impl->layers.pop_back();
-    // 按首层 url 图源 alpha 把隔离层内容合成回 backdrop（渐变 mask 后续完善）。
-    const size_t n = static_cast<size_t>(width_) * height_;
-    const bool has_img = !layer.masks.empty() && layer.masks[0].rgba &&
-                         layer.masks[0].img_w > 0 && layer.masks[0].img_h > 0;
-    for (size_t i = 0; i < n; ++i) {
-        int ma = 255;
-        if (has_img) {
-            const auto& m = layer.masks[0];
-            const int mx = static_cast<int>(i % width_), my = static_cast<int>(i / width_);
-            const int sx = std::min(m.img_w - 1, mx), sy = std::min(m.img_h - 1, my);
-            const std::size_t st = m.stride ? m.stride : static_cast<std::size_t>(m.img_w) * 4;
-            ma = m.rgba[static_cast<size_t>(sy) * st + sx * 4 + 3];
+    // 蒙版按各自 mask 盒（origin_box 的设备像素矩形）拉伸取样，多图层 alpha 相乘；
+    // mask-mode: alpha 取源 alpha，luminance 取亮度×alpha（旧实现只取首层 alpha 且按
+    // 整帧坐标取样，导致 mask 图与元素错位、luminance 蒙版完全失效）。
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    struct MaskBox {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        int w = 0, h = 0;
+        std::size_t stride = 0;
+        const std::uint8_t* px = nullptr;
+        bool luminance = false;
+    };
+    std::vector<MaskBox> boxes;
+    boxes.reserve(layer.masks.size());
+    for (const auto& m : layer.masks) {
+        if (!m.rgba || m.img_w <= 0 || m.img_h <= 0) continue;
+        MaskBox b;
+        const litehtml::position& o = static_cast<float>(m.origin_box.width) > 0.0f
+                                          ? m.origin_box : m.border_box;
+        b.x0 = static_cast<int>(std::lround((static_cast<float>(o.x) - ox_) * kx));
+        b.y0 = static_cast<int>(std::lround((static_cast<float>(o.y) - oy_) * ky));
+        b.x1 = static_cast<int>(std::lround((static_cast<float>(o.x + o.width) - ox_) * kx));
+        b.y1 = static_cast<int>(std::lround((static_cast<float>(o.y + o.height) - oy_) * ky));
+        b.w = m.img_w; b.h = m.img_h;
+        b.stride = m.stride ? m.stride : static_cast<std::size_t>(m.img_w) * 4;
+        b.px = m.rgba;
+        b.luminance = m.mode == litehtml::mask_mode_luminance;
+        boxes.push_back(b);
+    }
+    for (int y = 0; y < height_; ++y) {
+        for (int x = 0; x < width_; ++x) {
+            int ma = 255;
+            for (const auto& b : boxes) {
+                int la = 0;
+                if (x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1 && b.x1 > b.x0 && b.y1 > b.y0) {
+                    const int sx = std::min(b.w - 1, (x - b.x0) * b.w / (b.x1 - b.x0));
+                    const int sy = std::min(b.h - 1, (y - b.y0) * b.h / (b.y1 - b.y0));
+                    const std::uint8_t* s = b.px + static_cast<std::size_t>(sy) * b.stride +
+                                            static_cast<std::size_t>(sx) * 4;
+                    if (b.luminance) {
+                        const int luma = (2126 * s[0] + 7152 * s[1] + 722 * s[2]) / 10000;
+                        la = luma * s[3] / 255;
+                    } else {
+                        la = s[3];
+                    }
+                }
+                ma = ma * la / 255;   // 多图层相乘
+            }
+            const std::size_t i = static_cast<std::size_t>(y) * width_ + x;
+            const int a = m_impl->buf[i * 4 + 3] * ma / 255;
+            if (a <= 0) {
+                m_impl->buf[i * 4 + 0] = layer.backdrop[i * 4 + 0];
+                m_impl->buf[i * 4 + 1] = layer.backdrop[i * 4 + 1];
+                m_impl->buf[i * 4 + 2] = layer.backdrop[i * 4 + 2];
+                m_impl->buf[i * 4 + 3] = layer.backdrop[i * 4 + 3];
+                continue;
+            }
+            const int inv = 255 - a;
+            for (int ch = 0; ch < 4; ++ch) {
+                m_impl->buf[i * 4 + ch] = clamp8(div255(
+                    m_impl->buf[i * 4 + ch] * a + layer.backdrop[i * 4 + ch] * inv));
+            }
         }
-        const int a = m_impl->buf[i*4+3] * ma / 255;
-        const int inv = 255 - a;
-        m_impl->buf[i*4+0] = clamp8((m_impl->buf[i*4+0]*a + layer.backdrop[i*4+0]*inv)/255);
-        m_impl->buf[i*4+1] = clamp8((m_impl->buf[i*4+1]*a + layer.backdrop[i*4+1]*inv)/255);
-        m_impl->buf[i*4+2] = clamp8((m_impl->buf[i*4+2]*a + layer.backdrop[i*4+2]*inv)/255);
-        m_impl->buf[i*4+3] = clamp8(a + layer.backdrop[i*4+3]*inv/255);
     }
     pixels_dirty_ = true;
 }
@@ -725,12 +1006,98 @@ void SdlRenderTarget::draw_box_shadow(const litehtml::position& box,
                                       const litehtml::border_radiuses& radius,
                                       const litehtml::shadow_paint& shadow)
 {
-    // 简化：以偏移+模糊近似（盒外阴影用半透明填充，后续完善高斯模糊）。
-    const float ox = static_cast<float>(shadow.x), oy = static_cast<float>(shadow.y);
-    litehtml::web_color c = shadow.color;
-    c.alpha = static_cast<unsigned char>(c.alpha * 0.6f);
-    fill_rect(static_cast<float>(box.x) + ox, static_cast<float>(box.y) + oy,
-              static_cast<float>(box.width), static_cast<float>(box.height), c);
+    // 外阴影（outset）：offset+spread 后的圆角矩形，向模糊带内多层衰减；盒内不着色
+    //   （CSS 规定 outset 阴影位于元素盒之后，盒内由元素自身背景覆盖）。
+    // 内阴影（inset）：盒内沿边缘的内环（外边界=盒，内边界=盒内缩 spread），中心不留色。
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    const float bx = static_cast<float>(box.x), by = static_cast<float>(box.y);
+    const float bw = static_cast<float>(box.width), bh = static_cast<float>(box.height);
+    if (bw <= 0.0f || bh <= 0.0f) return;
+    const float spread = static_cast<float>(shadow.spread);
+    const float blur = std::max(0.0f, static_cast<float>(shadow.blur));
+    const RGBA c = to_rgba(shadow.color);
+    if (c.a == 0) return;
+    const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    const ClipEntry clip = intersect_clip(m_impl->clips);
+    const bool stacked_rounded = clips_have_radius(m_impl->clips);
+
+    auto make_box = [&](float x, float y, float w, float h, float r) {
+        ClipEntry e;
+        e.x0 = static_cast<int>(std::lround((x - ox_) * kx));
+        e.y0 = static_cast<int>(std::lround((y - oy_) * ky));
+        e.x1 = static_cast<int>(std::lround((x + w - ox_) * kx));
+        e.y1 = static_cast<int>(std::lround((y + h - oy_) * ky));
+        e.rtl = e.rtr = e.rbr = e.rbl = std::max(0.0f, r) * kx;
+        e.has_radius = e.rtl > 0.0f;
+        return e;
+    };
+    const float base_r = static_cast<float>(std::max(
+        std::max(radius.top_left_x, radius.top_right_x),
+        std::max(radius.bottom_left_x, radius.bottom_right_x)));
+    const ClipEntry boxEntry = make_box(bx, by, bw, bh, base_r);
+
+    if (!shadow.inset) {
+        // 模糊以多层外扩圆角矩形近似，层数随 blur 增大（每层 alpha = 总 alpha/层数）。
+        const int layers = blur > 0.0f ? std::clamp(static_cast<int>(blur / 2.0f) + 2, 2, 10) : 1;
+        const int a = std::max(1, static_cast<int>(c.a * op) / layers);
+        for (int li = 0; li < layers; ++li) {
+            const float t = layers > 1 ? static_cast<float>(li) / static_cast<float>(layers - 1) : 0.0f;
+            const float grow = spread + blur * t;
+            const ClipEntry e = make_box(bx + static_cast<float>(shadow.x) - grow,
+                                         by + static_cast<float>(shadow.y) - grow,
+                                         bw + 2.0f * grow, bh + 2.0f * grow, base_r + grow);
+            const int y0 = std::max({e.y0, clip.y0, 0});
+            const int y1 = std::min({e.y1, clip.y1, height_});
+            const int x0 = std::max({e.x0, clip.x0, 0});
+            const int x1 = std::min({e.x1, clip.x1, width_});
+            for (int yy = y0; yy < y1; ++yy) {
+                std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+                for (int xx = x0; xx < x1; ++xx) {
+                    if (!rounded_hit(e, xx, yy)) continue;
+                    if (rounded_hit(boxEntry, xx, yy)) continue;   // 盒内不着色
+                    if (stacked_rounded && !clip_pixel(m_impl->clips, xx, yy)) continue;
+                    std::uint8_t* p = row + xx * 4;
+                    const int inv = 255 - a;
+                    p[0] = clamp8(div255(c.r * a + p[0] * inv));
+                    p[1] = clamp8(div255(c.g * a + p[1] * inv));
+                    p[2] = clamp8(div255(c.b * a + p[2] * inv));
+                    p[3] = clamp8(a + div255(p[3] * inv));
+                }
+            }
+        }
+    } else {
+        const float innerR = std::max(0.0f, base_r - std::max(0.0f, spread));
+        const ClipEntry inner = make_box(bx + static_cast<float>(shadow.x) + spread,
+                                         by + static_cast<float>(shadow.y) + spread,
+                                         bw - 2.0f * spread, bh - 2.0f * spread, innerR);
+        const bool has_inner = inner.x1 > inner.x0 && inner.y1 > inner.y0;
+        const float ringW = std::max(1.0f, (blur + std::max(0.0f, spread)) * kx);
+        const int a = std::max(1, static_cast<int>(c.a * op));
+        const int y0 = std::max({boxEntry.y0, clip.y0, 0});
+        const int y1 = std::min({boxEntry.y1, clip.y1, height_});
+        const int x0 = std::max({boxEntry.x0, clip.x0, 0});
+        const int x1 = std::min({boxEntry.x1, clip.x1, width_});
+        for (int yy = y0; yy < y1; ++yy) {
+            std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
+            for (int xx = x0; xx < x1; ++xx) {
+                if (!rounded_hit(boxEntry, xx, yy)) continue;
+                if (has_inner && rounded_hit(inner, xx, yy)) {
+                    // 内环外沿：只有距内边界 ringW 内的像素着色，中心保持干净。
+                    const int dxIn = std::min(std::abs(xx - inner.x0), std::abs(xx - inner.x1));
+                    const int dyIn = std::min(std::abs(yy - inner.y0), std::abs(yy - inner.y1));
+                    if (static_cast<float>(std::min(dxIn, dyIn)) > ringW) continue;
+                }
+                if (stacked_rounded && !clip_pixel(m_impl->clips, xx, yy)) continue;
+                std::uint8_t* p = row + xx * 4;
+                const int inv = 255 - a;
+                p[0] = clamp8(div255(c.r * a + p[0] * inv));
+                p[1] = clamp8(div255(c.g * a + p[1] * inv));
+                p[2] = clamp8(div255(c.b * a + p[2] * inv));
+                p[3] = clamp8(a + div255(p[3] * inv));
+            }
+        }
+    }
+    pixels_dirty_ = true;
 }
 
 void SdlRenderTarget::clear_device_caches() { image_cache_.clear(); }
