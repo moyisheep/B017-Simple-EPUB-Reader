@@ -926,7 +926,7 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                      prof.image_scale_surf_ms, prof.image_scale_draw_ms,
                      prof.image_scale_snap_ms, prof.image_scale_put_ms,
                      band, sr_last_toplevel_ms, ts);
-        std::fflush(fp);
+        if ((frames & 31) == 0) std::fflush(fp);
     }
 }
 
