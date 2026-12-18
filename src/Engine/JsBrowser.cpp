@@ -275,6 +275,7 @@ struct Engine {
         JSValue fn = JS_UNDEFINED;
         Clock::time_point due;
         int64_t interval_ms = 0;
+        bool cancelled = false;   // 回调内 clearInterval(self) 也要生效
     };
     std::vector<Timer> timers;
 
@@ -743,6 +744,16 @@ JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
     return JS_TRUE;
 }
 
+// DOM 单父语义 + 祖先环校验：litehtml 的 appendChild 只 push_back，既不从原父摘除，
+// 也不拦「把祖先挂到自己子孙下」，后者会让 shared_ptr 子树成环并让递归渲染爆栈。
+static bool sr_dom_can_adopt(const litehtml::element::ptr& parent,
+                             const litehtml::element::ptr& child) {
+    if (!parent || !child || parent == child) return false;
+    for (litehtml::element::ptr a = parent; a; a = a->parent())
+        if (a == child) return false;
+    return true;
+}
+
 JSValue js_insert_before(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Engine& e = eng(ctx);
     ptr parent = argc > 0 ? e.by_handle(js_int(ctx, argv[0])) : nullptr;
@@ -751,6 +762,8 @@ JSValue js_insert_before(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
     if (e.suppress) return JS_TRUE;
     const int64_t ref_h = argc > 2 ? js_int(ctx, argv[2]) : -1;
     ptr ref = ref_h > 0 ? e.by_handle(ref_h) : nullptr;
+    if (!sr_dom_can_adopt(parent, child)) return JS_NewBool(ctx, false);
+    if (auto oldp = child->parent()) oldp->removeChild(child);
     const bool ok = parent->insertBefore(child, ref);
     if (ok) { e.touch(parent); e.touched.push_back(child); }
     return JS_NewBool(ctx, ok);
@@ -762,6 +775,8 @@ JSValue js_append(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     ptr child = argc > 1 ? e.by_handle(js_int(ctx, argv[1])) : nullptr;
     if (!parent || !child) return JS_FALSE;
     if (e.suppress) return JS_TRUE;
+    if (!sr_dom_can_adopt(parent, child)) return JS_NewBool(ctx, false);
+    if (auto oldp = child->parent()) oldp->removeChild(child);   // 移动节点：先摘旧父
     const bool ok = parent->appendChild(child);
     if (ok) { e.touch(parent); e.touched.push_back(child); }
     return JS_NewBool(ctx, ok);
@@ -909,6 +924,9 @@ JSValue js_timer_clear(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     const int64_t id = argc > 0 ? js_int(ctx, argv[0]) : 0;
     if (id >= 1 && id <= static_cast<int64_t>(e.timers.size())) {
         auto& t = e.timers[static_cast<size_t>(id - 1)];
+        // 正在执行的回调里 clearInterval(self) 时槽位已被摘成 undefined，
+        // 只靠 fn 判断会漏掉取消，定时器会被重新挂回并永不停止。
+        t.cancelled = true;
         if (!JS_IsUndefined(t.fn)) {
             JS_FreeValue(ctx, t.fn);
             t.fn = JS_UNDEFINED;
@@ -1239,7 +1257,7 @@ bool pump_one_timer(Engine& e) {
     if (JS_HasException(e.ctx)) take_exception(e);
     JS_FreeValue(e.ctx, ret);
     e.clear_deadline();
-    if (t.interval_ms > 0 && !JS_IsUndefined(t.fn)) {
+    if (t.interval_ms > 0 && !e.timers[idx].cancelled) {
         t.due = Clock::now() + std::chrono::milliseconds(t.interval_ms);
         e.timers[idx] = t;
     } else {

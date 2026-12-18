@@ -1261,7 +1261,9 @@ private:
         drop_ = nullptr;
         dropId_.clear();
         d->Hide();
-        d->Destroy();   // 可能由下拉项自身的点击处理触发，只能延迟销毁
+        // CloseDrop 可能正在 DropMenu 自己的 onPick/onCancel 里执行：兼容层的 Destroy()
+        // 是同步 delete，直接销毁会把正在运行的闭包（含 id 捕获）一起释放。推迟一轮。
+        wxTheApp->CallAfter([d] { d->Destroy(); });
         Refresh(false);
     }
 
@@ -1336,7 +1338,9 @@ private:
         } else if (hoverActIdx_ != -1 && hoverAct_ != -1) {
             hoverActIdx_ = -1; hoverAct_ = -1;
         }
-        if (idx != hoverIdx_ || opt != hoverOpt_) SetHover(idx, opt);
+        // act 一起传入：SetHover 默认 act=-1 会把上面刚设好的链接行动作清掉，
+        // 导致首帧没有悬停下划线（要再动一次鼠标才出现）。
+        if (idx != hoverIdx_ || opt != hoverOpt_) SetHover(idx, opt, act);
         else if (actIdx >= 0) Refresh(false);
         e.Skip();
     }
@@ -1911,6 +1915,18 @@ private:
     int pendingEffect_ = 0;   // ui_portable::kSetEffect* 位掩码
     bool deferredTheme_ = false;   // 主题提交推迟到设置窗关闭
     wxTimer* timer_ = nullptr;
+
+public:
+    ~SettingsPanel() override
+    {
+        if (timer_) {
+            timer_->Stop();
+            delete timer_;
+            timer_ = nullptr;
+        }
+    }
+
+private:
 
     DropMenu* drop_ = nullptr;
     std::string dropId_;

@@ -563,8 +563,8 @@ private:
     void OnWheel(wxMouseEvent& e)
     {
         if (m_maxScroll <= 0) return;
-        m_scroll = std::clamp(m_scroll - e.GetWheelRotation() / e.GetWheelDelta() * dip(48),
-                              0, m_maxScroll);
+        const int unit = std::max(1, e.GetWheelDelta());
+        m_scroll = std::clamp(m_scroll - e.GetWheelRotation() / unit * dip(48), 0, m_maxScroll);
         Refresh(false);
     }
 

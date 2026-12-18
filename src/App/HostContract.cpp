@@ -4035,12 +4035,14 @@ static void paged_prefetch_neighbors() {
         for (const auto& h : hrefs) {
             try { (void)b->get_binary("", h); } catch (...) {}
         }
-        gPrefetchInFlight.fetch_sub(1);
     };
+    // 两个 job 各持一份配额：任务被取消/丢弃（JobQueue::stop、取消分支都不执行任务体）
+    // 时由 shared_ptr 析构归还，否则计数永久停在 2，之后预取全部静默失效。
+    auto quota = std::shared_ptr<void>(nullptr, [](void*) { gPrefetchInFlight.fetch_sub(1); });
     job_queue().submit(JobPriority::Background,
-                       [run, fwd = std::move(fwd)](const JobToken&) { run(fwd); });
+                       [run, fwd = std::move(fwd), quota](const JobToken&) { run(fwd); });
     job_queue().submit(JobPriority::Background,
-                       [run, back = std::move(back)](const JobToken&) { run(back); });
+                       [run, back = std::move(back), quota](const JobToken&) { run(back); });
 }
 
 static void maybe_start_paged_prefetch()

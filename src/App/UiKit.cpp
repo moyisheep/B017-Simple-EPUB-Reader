@@ -278,6 +278,8 @@ void CaretBlink::OnTick(wxTimerEvent&)
 
 TextSink::~TextSink()
 {
+    // 兼容层 wxWindow::Destroy() 先递归删子窗、再 delete 自身，所以本 sink 作为成员
+    // 析构时 ctrl_ 可能已被父窗删掉；控制句柄在 Bind() 的 DESTROY 事件里置空。
     if (ctrl_) ctrl_->Destroy();
 }
 
@@ -292,6 +294,10 @@ void TextSink::Bind(wxWindow* parent)
     tiny.SetPixelSize(wxSize(12, 16));
     ctrl_->SetFont(tiny);
     ctrl_->Hide();
+    ctrl_->Bind(wxEVT_DESTROY, [this](wxWindowDestroyEvent& e) {
+        ctrl_ = nullptr;   // 父窗递归销毁本控件后，析构里别再 Destroy 野指针
+        e.Skip();
+    });
 
     ctrl_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
         if (!guard_ && on_change) on_change();

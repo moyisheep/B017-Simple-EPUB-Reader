@@ -1296,10 +1296,11 @@ private:
 
     void OnSize(wxSizeEvent& e)
     {
-        scroll_ = std::clamp(scroll_, 0, 0);
         hoverNav_ = hoverBtn_ = hoverSortCol_ = hoverRow_ = hoverChRow_ = -1;
         hoverScrollbar_ = false;
         RecalcLayout();
+        // 先重算新尺寸下的上限再夹取，否则 resize 会把阅读统计滚回顶部。
+        scroll_ = std::clamp(scroll_, 0, MaxScroll());
         Refresh(false);
         e.Skip();
     }

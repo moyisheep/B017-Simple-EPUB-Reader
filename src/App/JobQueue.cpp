@@ -6,8 +6,11 @@
 namespace ui_portable {
 
 JobQueue& JobQueue::get() {
-    static JobQueue s;
-    return s;
+    // 进程级不析构：worker 线程与 PrelayoutService 等其它函数局部静态的析构顺序
+    // 不可控，静态对象先析构会让 stop()/submit() 访问已销毁的 mutex；泄漏一份
+    // 单例（退出时由系统回收）比退出期 UB 安全。
+    static JobQueue* s = new JobQueue();
+    return *s;
 }
 
 JobQueue& job_queue() { return JobQueue::get(); }
