@@ -1538,9 +1538,11 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
         a->baseFrameZoom != a->zoom ||
         a->baseFrameOffsetX != a->offset_x_doc ||
         a->baseFrameOffsetY != a->offset_y_doc ||
-        a->baseFrameThemeKey != content_theme_key() ||
-        a->baseFrameStreamEpoch != a->contStreamEpoch)
+        a->baseFrameThemeKey != content_theme_key()) {
+        // 不再以 contStreamEpoch 判失效：worker 投递邻章文档会递增 epoch，但章内滚动
+        // 可见内容（当前章）未变；spine/doc/zoom/theme/offset 已足以守卫当前章条带。
         return false;
+    }
 
     // 条带绘制目标容量按 64 设备行分桶（桶数很少 → 表面极少重建），只画实际露出量级。
     const int kStripMax = std::min(h_phys, 384);
