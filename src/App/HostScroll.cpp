@@ -132,6 +132,12 @@ static void continuous_scroll(float dyDoc, bool light) {
 
 void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
+    if (std::getenv("SR_BACKEND_TRACE")) {
+        std::fprintf(stderr, "[scrollby] dy=%d scroll_y=%.1f home=%d\n", dy,
+                     g_host.active ? g_host.active->scroll_y : -1.0f,
+                     (g_host.active && g_host.active->homeActive) ? 1 : 0);
+        std::fflush(stderr);
+    }
     if (dy != 0) g_host.lastBandDir = dy > 0 ? 1 : -1;
     extern void scroll_prefetch_schedule();
     scroll_prefetch_schedule();
