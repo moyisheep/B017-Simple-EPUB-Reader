@@ -940,9 +940,23 @@ struct SceneTiming {
     double draw_ms = 0.0;
 };
 
+// 本帧光栅缩放（device px / 逻辑 px）：文档纵向偏移按它对齐到整设备像素。
+static float g_paintDsf = 1.0f;
+
+// 文档系纵坐标对齐到整设备像素。滚动条带复用按「整设备行」平移基帧，而整帧重绘
+// 若让 litehtml 用分数偏移逐字形取整，两路结果会差 1px：打开菜单/右键菜单触发的
+// 整窗重绘看起来就像「页面整体上移一点点」，再点一下画布又贴回去。统一对齐后
+// 任何一次重绘都落在同一像素网格。
+float snap_doc_y(float y_doc) {
+    const float k = g_host.active->zoom * g_paintDsf;
+    if (!(k > 0.0f)) return y_doc;
+    return static_cast<float>(std::round(static_cast<double>(y_doc) * k) / k);
+}
+
 // 把当前场景（背景 + E1 专用分支 + 正文 + 连续带邻页 + 图片预取）绘制到离屏
 // target（begin/end 内部完成）。w/h 为逻辑窗口（或高带窗口）尺寸。
 static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, float dsf) {
+    g_paintDsf = dsf;
     SceneTiming tm;
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     const auto t_begin = std::chrono::steady_clock::now();
@@ -1052,7 +1066,8 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
         litehtml::border_radiuses noRadii;
         g_host.active->target->push_clip(colClip, noRadii);
         g_host.active->doc->draw(0, g_host.active->offset_x_doc,
-                         -g_host.active->scroll_y + g_host.active->offset_y_doc, &clip);
+                         snap_doc_y(-g_host.active->scroll_y + g_host.active->offset_y_doc),
+                         &clip);
         g_host.active->target->pop_clip();
         // P1b 连续流式（ChapterStream）：视口可跨多章（短章簇）→ 按 visible_range
         // 交集逐章绘制，clip 只覆盖各章可见带（锚点章已在上方绘制）。
@@ -1673,6 +1688,15 @@ void on_paint(wxPaintEvent&) {
     const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
     const int w_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * dsf)));
     const int h_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * dsf)));
+
+    if (std::getenv("SR_PAINT_TRACE")) {
+        const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::fprintf(stderr, "[frame] t=%lld scroll=%.3f offy=%.2f canvas=%dx%d phys=%dx%d dsf=%.3f\n",
+                     (long long)wall, g_host.active->scroll_y, g_host.active->offset_y_doc,
+                     w, h, w_phys, h_phys, dsf);
+        std::fflush(stderr);
+    }
 
     // P1 拖拽快速路径：基帧有效 + 拖动态 + 模式安全 → 跳过 doc->draw / 背景图 /
     // RGBA 读回 / 下一页绘制，只做一次基帧 memcpy + 高亮矩形 alpha 混合后落屏。

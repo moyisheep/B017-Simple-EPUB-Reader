@@ -455,7 +455,7 @@ void paint_cont_stream(int w, int h) {
                 litehtml::position colClip{ a->offset_x_doc, 0.0f, colW, vh };
                 litehtml::border_radiuses noRadii;
                 a->target->push_clip(colClip, noRadii);
-                d->draw(0, a->offset_x_doc, static_cast<float>(top), &clip);
+                d->draw(0, a->offset_x_doc, snap_doc_y(static_cast<float>(top)), &clip);
                 a->target->pop_clip();
             }
         }

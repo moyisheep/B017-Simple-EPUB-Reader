@@ -500,6 +500,17 @@ static void sr_paint_toplevel(SrTop* t)
     canvas->scale(t->scale);
     const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;
+    if (srPaintTrace) {
+        std::fprintf(stderr, "[tree] top=%p %dx%d 1st-level:\n", (void*)t->win, pw, ph);
+        for (wxWindow* c : t->win->children_) {
+            if (!c || !c->impl_) continue;
+            std::fprintf(stderr, "  %p %d,%d %dx%d hidden=%d shown=%d label=%s\n", (void*)c,
+                         c->impl_->rect.x, c->impl_->rect.y,
+                         c->impl_->rect.width, c->impl_->rect.height,
+                         (int)c->impl_->hidden, (int)c->IsShown(), c->GetLabel().ToStdString().c_str());
+        }
+        std::fflush(stderr);
+    }
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
     g_paint_dirty = prevDirty;
     canvas->restore();
@@ -1019,6 +1030,12 @@ bool wxWindow::Show(bool show)
         sr_core_wake();
     } else {
         const bool was = impl_->hidden;
+        if (std::getenv("SR_PAINT_TRACE") && was != !show) {
+            std::fprintf(stderr, "[show] win=%p name=%s show=%d rect=%d,%d %dx%d\n",
+                         (void*)this, GetName().ToStdString().c_str(), (int)show,
+                         impl_->rect.x, impl_->rect.y, impl_->rect.width, impl_->rect.height);
+            std::fflush(stderr);
+        }
         impl_->hidden = !show;
         if (was != impl_->hidden) {
             if (parent_) parent_->Refresh(false);
@@ -1091,6 +1108,13 @@ void wxWindow::SetSize(const wxRect& r)
     } else {
         const bool sizeChanged = r.width != impl_->rect.width || r.height != impl_->rect.height;
         const bool posChanged = r.x != impl_->rect.x || r.y != impl_->rect.y;
+        if (std::getenv("SR_PAINT_TRACE")) {
+            std::fprintf(stderr, "[rect] win=%p name=%s %d,%d %dx%d -> %d,%d %dx%d\n",
+                         (void*)this, GetName().ToStdString().c_str(),
+                         impl_->rect.x, impl_->rect.y, impl_->rect.width, impl_->rect.height,
+                         r.x, r.y, r.width, r.height);
+            std::fflush(stderr);
+        }
         if (!sizeChanged && !posChanged) return;
         impl_->rect = r;
         if (sizeChanged) {

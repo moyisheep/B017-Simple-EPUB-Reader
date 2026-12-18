@@ -522,11 +522,10 @@ namespace {
     {
         const std::string cur = dir8 + srpaths::kSettingsFileName;
         const std::string legacy = dir8 + srpaths::kLegacySettingsFileName;
+        const bool has_cur = fs::exists(plat::fs_path_from_utf8(cur));
+        const bool has_legacy = fs::exists(plat::fs_path_from_utf8(legacy));
+        if (has_cur || !has_legacy) return;
         std::error_code ec;
-        if (fs::exists(plat::fs_path_from_utf8(cur), ec) && !ec) return;
-        ec.clear();
-        if (!fs::exists(plat::fs_path_from_utf8(legacy), ec) || ec) return;
-        ec.clear();
         fs::rename(plat::fs_path_from_utf8(legacy), plat::fs_path_from_utf8(cur), ec);
         if (ec) {
             // 改名失败（占用/权限）：退化为复制，旧文件保留，读取仍可用。

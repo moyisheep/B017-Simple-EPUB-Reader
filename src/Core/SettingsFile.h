@@ -7,7 +7,7 @@
 namespace srpaths {
 
 inline constexpr const char* kSettingsFileName = "setting.toml";
-inline constexpr const char* kLegacySettingsFileName = "setting.toml";
-inline constexpr const char* kLegacySettingsBackupName = "setting.toml.bak";
+inline constexpr const char* kLegacySettingsFileName = "settings.toml";
+inline constexpr const char* kLegacySettingsBackupName = "settings.toml.bak";
 
 } // namespace srpaths

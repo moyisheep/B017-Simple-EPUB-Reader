@@ -208,14 +208,11 @@ SpreadLayout compute_spread(int page_count, float view_w, float view_h,
 
         float drawW = slotW, drawH = slotH;
         if (page_aspect > 0.0f) {
-            // page_aspect = 页宽/页高。
-            float scale;
-            if (fit_width) {
-                // 适宽优先：宽度填满槽，高度按比例；若超高则回退 contain。
-                scale = std::min(slotW / page_aspect, slotH / 1.0f);
-            } else {
-                scale = std::min(slotW / page_aspect, slotH / 1.0f);
-            }
+            // page_aspect = 页宽/页高。槽位本身已按视口留白算出，「适宽优先」在固定
+            // 槽位里与 contain 同解（宽填满即高 = slotW/aspect，超高必然同时触到 slotH 界），
+            // 因此两条分支合并为一条，避免看似可选实则无效的参数。
+            (void)fit_width;
+            const float scale = std::min(slotW / page_aspect, slotH);
             drawW = page_aspect * scale;
             drawH = 1.0f * scale;
         }
@@ -850,11 +847,12 @@ ContinuousStrip compute_continuous_strip(const std::vector<float>& page_heights)
 int continuous_page_at(const ContinuousStrip& strip, float y) {
     if (strip.pages.empty()) return 0;
     if (y <= 0.0f) return 0;
-    for (size_t i = 0; i < strip.pages.size(); ++i) {
-        const ContinuousPage& p = strip.pages[i];
-        if (y < p.top + p.height) return static_cast<int>(i);
-    }
-    return static_cast<int>(strip.pages.size()) - 1;
+    // 页末坐标单调不减（页高可为 0），二分找第一个「y 落在该页内」的页：漫画/PDF
+    // 大页数连续滚动时每帧调用，线性扫描会退化成 O(N)。
+    const auto it = std::lower_bound(strip.pages.begin(), strip.pages.end(), y,
+        [](const ContinuousPage& p, float v) { return p.top + p.height <= v; });
+    if (it == strip.pages.end()) return static_cast<int>(strip.pages.size()) - 1;
+    return static_cast<int>(it - strip.pages.begin());
 }
 
 float continuous_page_top(const ContinuousStrip& strip, int index) {
