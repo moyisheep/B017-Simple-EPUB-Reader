@@ -15,7 +15,6 @@
     "cmark-gfm",
     "boost-algorithm",
     "stb",
-    "quickjs-ng",
-    "unofficial-skia"
+    "quickjs-ng"
   ]
 }

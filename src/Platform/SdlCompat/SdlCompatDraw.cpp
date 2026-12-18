@@ -206,6 +206,7 @@ float sr_text_height(const wxFont& f)
 {
     const float px = sr_font_px(f);
     if (px <= 0.0f) return 0.0f;
+    std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
     FT_Face tf = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     if (!tf) return px * 1.2f;
     render::sdl_detail::set_face_size(tf, px);

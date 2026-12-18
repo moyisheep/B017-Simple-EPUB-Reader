@@ -110,7 +110,8 @@ else()
 endif()
 # 容器字体解码（woff/woff2 → sfnt）：FontDecode 直接使用 FreeType 的 sfnt 表接口，
 # 解压能力取决于 freetype 构建（vcpkg 与 apt 均默认带 zlib/brotli，覆盖 WOFF/WOFF2）。
-find_package(Freetype REQUIRED)
+# FreeType 作为 harfbuzz 的传递依赖已通过 find_package(harfbuzz) 获取，
+# 此处不再直接 find_package(Freetype) 以避免目标重复定义冲突。
 
 # SDL 渲染后端（替代 Skia）：HarfBuzz shaping + fontconfig 系统字体枚举（跨平台）。
 find_package(harfbuzz CONFIG REQUIRED)

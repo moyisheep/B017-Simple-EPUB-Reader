@@ -195,10 +195,21 @@ bool clip_pixel(const std::vector<ClipEntry>& clips, int x, int y)
 void SdlRenderTarget::clear_background(const litehtml::web_color& color)
 {
     RGBA c = to_rgba(color);
-    const size_t n = static_cast<size_t>(width_) * height_;
-    for (size_t i = 0; i < n; ++i) {
-        m_impl->buf[i*4+0] = c.r; m_impl->buf[i*4+1] = c.g;
-        m_impl->buf[i*4+2] = c.b; m_impl->buf[i*4+3] = 255;
+    if (width_ <= 0 || height_ <= 0) return;
+    const size_t rowBytes = static_cast<size_t>(width_) * 4;
+    std::uint8_t* row = m_impl->buf.data();
+    if (rowBytes > 0) {
+        if (c.r == c.g && c.g == c.b) {
+            std::memset(row, c.r, rowBytes);
+        } else {
+            for (int x = 0; x < width_; ++x) {
+                std::uint8_t* p = row + static_cast<size_t>(x) * 4;
+                p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
+            }
+        }
+        for (int y = 1; y < height_; ++y) {
+            std::memcpy(m_impl->buf.data() + static_cast<size_t>(y) * rowBytes, row, rowBytes);
+        }
     }
     pixels_dirty_ = true;
 }
@@ -220,6 +231,23 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const int a = static_cast<int>(c.a * op);
     const bool rounded = clips_have_radius(m_impl->clips);
+    if (dx0 >= dx1 || dy0 >= dy1) { pixels_dirty_ = true; return; }
+    if (!rounded && a >= 255) {
+        // 不透明纯色快路径：填首行 + memcpy 其余行，避免逐像素四字节写入。
+        std::uint8_t* first = m_impl->buf.data() +
+            (static_cast<size_t>(dy0) * width_ + dx0) * 4;
+        for (int xx = dx0; xx < dx1; ++xx) {
+            std::uint8_t* p = first + static_cast<size_t>(xx - dx0) * 4;
+            p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
+        }
+        const size_t rowBytes = static_cast<size_t>(dx1 - dx0) * 4;
+        for (int yy = dy0 + 1; yy < dy1; ++yy) {
+            std::memcpy(m_impl->buf.data() + (static_cast<size_t>(yy) * width_ + dx0) * 4,
+                        first, rowBytes);
+        }
+        pixels_dirty_ = true;
+        return;
+    }
     for (int yy = dy0; yy < dy1; ++yy) {
         std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
         for (int xx = dx0; xx < dx1; ++xx) {
@@ -228,10 +256,10 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
             if (a >= 255) { p[0]=c.r; p[1]=c.g; p[2]=c.b; p[3]=255; }
             else {
                 const int inv = 255 - a;
-                p[0] = clamp8((c.r * a + p[0] * inv) / 255);
-                p[1] = clamp8((c.g * a + p[1] * inv) / 255);
-                p[2] = clamp8((c.b * a + p[2] * inv) / 255);
-                p[3] = clamp8(a + p[3] * inv / 255);
+                p[0] = clamp8(div255(c.r * a + p[0] * inv));
+                p[1] = clamp8(div255(c.g * a + p[1] * inv));
+                p[2] = clamp8(div255(c.b * a + p[2] * inv));
+                p[3] = clamp8(a + div255(p[3] * inv));
             }
         }
     }
@@ -408,11 +436,52 @@ void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const 
                                  int img_w_px, int img_h_px)
 {
     if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
-    // cover-fit 到 border_box（与 Skia 版一致的 contain/cover 语义：此处用 box 拉伸）。
-    const auto& box = layer.border_box;
-    draw_image_rgba(static_cast<float>(box.x), static_cast<float>(box.y),
-                    static_cast<float>(box.width), static_cast<float>(box.height),
-                    rgba, stride, img_h_px);
+    (void)key;
+    // litehtml 语义：origin_box 是背景图（单块）实际绘制矩形，border_box 是裁切边界；
+    // <img> 的 origin_box=内容盒、border_box 含 padding/border。旧实现一律拉伸到
+    // border_box，导致 <img> 偏移且 CSS background-repeat 平铺退化成整幅拉伸。
+    const litehtml::position& clip_box = layer.border_box;
+    litehtml::position tile = layer.origin_box;
+    if (tile.width <= 0 || tile.height <= 0) tile = clip_box;
+    if (tile.width <= 0 || tile.height <= 0) return;
+
+    push_clip(clip_box, layer.border_radius);
+    const bool rx = layer.repeat == litehtml::background_repeat_repeat ||
+                    layer.repeat == litehtml::background_repeat_repeat_x;
+    const bool ry = layer.repeat == litehtml::background_repeat_repeat ||
+                    layer.repeat == litehtml::background_repeat_repeat_y;
+
+    // 平铺起点向左上回退到能覆盖 border_box，避免 origin_box 偏移时左上留白。
+    float x0 = tile.x;
+    float y0 = tile.y;
+    if (rx && x0 > clip_box.x) {
+        const float span = std::max(1.0f, tile.width);
+        x0 -= std::ceil((x0 - clip_box.x) / span) * span;
+    }
+    if (ry && y0 > clip_box.y) {
+        const float span = std::max(1.0f, tile.height);
+        y0 -= std::ceil((y0 - clip_box.y) / span) * span;
+    }
+    const float xEnd = rx ? clip_box.x + clip_box.width : tile.x + tile.width;
+    const float yEnd = ry ? clip_box.y + clip_box.height : tile.y + tile.height;
+    const float stepX = rx ? tile.width : std::max(1.0f, xEnd - x0);
+    const float stepY = ry ? tile.height : std::max(1.0f, yEnd - y0);
+    // 防御性上限：极小图块×超大元素时避免一次帧卡死（限制单轴 tile 数）。
+    int nx = 1, ny = 1;
+    if (rx) nx = std::clamp(static_cast<int>(std::ceil(clip_box.width / stepX)) + 2, 1, 4096);
+    if (ry) ny = std::clamp(static_cast<int>(std::ceil(clip_box.height / stepY)) + 2, 1, 4096);
+    for (int iy = 0; iy < ny; ++iy) {
+        const float y = ry ? y0 + static_cast<float>(iy) * stepY : y0;
+        for (int ix = 0; ix < nx; ++ix) {
+            const float x = rx ? x0 + static_cast<float>(ix) * stepX : x0;
+            if (x >= clip_box.x + clip_box.width || y >= clip_box.y + clip_box.height) continue;
+            draw_image_rgba(x, y,
+                            rx ? tile.width : std::min(tile.width, xEnd - x),
+                            ry ? tile.height : std::min(tile.height, yEnd - y),
+                            rgba, stride, img_h_px);
+        }
+    }
+    pop_clip();
 }
 
 void SdlRenderTarget::draw_solid_fill(const litehtml::background_layer& layer,
@@ -668,12 +737,13 @@ void SdlRenderTarget::clear_device_caches() { image_cache_.clear(); }
 
 const std::vector<std::uint8_t>& SdlRenderTarget::rgba()
 {
+    // 直接返回内部帧缓冲，避免每帧一次全屏 RGBA 拷贝（旧实现 pixels_ = m_impl->buf）。
+    // m_impl->buf 在下次 begin() 前保持稳定；调用方按帧内只读使用。
     if (pixels_dirty_) {
-        pixels_ = m_impl->buf;
         pixels_dirty_ = false;
         ++pixel_sync_count_;
     }
-    return pixels_;
+    return m_impl->buf;
 }
 
 bool SdlRenderTarget::save_ppm(const std::string& path) const

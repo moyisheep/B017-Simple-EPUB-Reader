@@ -70,7 +70,7 @@ std::wstring sr_utf8_to_wide(const char* s, size_t n)
         else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
         else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; extra = 3; }
         else { ++i; continue; }
-        if (i + extra >= n + 1) break;
+        if (i + extra >= n) break;
         bool ok = true;
         for (size_t k = 1; k <= extra; ++k) {
             unsigned char cc = static_cast<unsigned char>(s[i + k]);

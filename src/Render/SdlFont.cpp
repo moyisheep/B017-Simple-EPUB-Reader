@@ -178,18 +178,23 @@ FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::ui
 
 FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
 {
-    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    // base / css_chain 覆盖优先
-    if (rec.base && FT_Get_Char_Index(rec.base, cp) != 0) return rec.base;
-    for (FT_Face f : rec.css_chain)
-        if (f && FT_Get_Char_Index(f, cp) != 0) return f;
-    // 码点→字面缓存命中直接返回（避免每字重复 fontconfig 匹配）
+    // FT_Face 不是线程安全的：与 set_face_size/加载字形等其他线程共享字面时，
+    // 查 charmap 也必须在 g_ft_mtx 下进行。
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+        if (rec.base && FT_Get_Char_Index(rec.base, cp) != 0) return rec.base;
+        for (FT_Face f : rec.css_chain)
+            if (f && FT_Get_Char_Index(f, cp) != 0) return f;
+    }
+
+    // Check codepoint cache (lock g_fc_mtx only)
     {
         std::lock_guard<std::mutex> lk(g_fc_mtx);
         auto it = g_cp_face_cache.find(cp);
         if (it != g_cp_face_cache.end()) return it->second ? it->second : rec.base;
     }
-    // fontconfig 覆盖匹配：按码点找系统字面（配置已全局缓存）
+
+    // Fontconfig matching (lock g_fc_mtx only)
     FcConfig* cfg = fc_config();
     if (!cfg) return rec.base;
     FcCharSet* cs = FcCharSetCreate();
@@ -207,10 +212,13 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
         FcChar8* fpath = nullptr; int idx = 0;
         if (FcPatternGetString(match, FC_FILE, 0, &fpath) == FcResultMatch && fpath) {
             FcPatternGetInteger(match, FC_INDEX, 0, &idx);
+            // Lock g_ft_mtx for system_face (consistent ordering: g_fc_mtx released before g_ft_mtx)
             found = system_face(reinterpret_cast<const char*>(fpath), idx);
         }
         FcPatternDestroy(match);
     }
+
+    // Update cache (lock g_fc_mtx only)
     {
         std::lock_guard<std::mutex> lk(g_fc_mtx);
         g_cp_face_cache.emplace(cp, found);
@@ -230,6 +238,8 @@ void set_face_size(FT_Face face, float px)
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
+    // HarfBuzz 的 FT 后端会直接调用 FreeType 加载/度量 face，Face 非线程安全，
+    // 必须与 set_face_size/get_glyph 等其他线程操作保持同一把锁。
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     set_face_size(face, px);
     hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
@@ -262,53 +272,69 @@ struct GlyphKeyHash {
                (std::hash<int>()(k.size_q) << 2);
     }
 };
-std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> g_glyph_cache;
+
+// 字形缓存只增不删：get_glyph 返回指向缓存元素的裸指针供调用方在锁外读取位图；
+// 淘汰（erase）会使已返回的指针悬垂（UAF），且旧版 LRU list 查找为 O(n)。
+// 字形集合有限（单书数千），稳定缓存的内存增长可接受；若需限额，必须改为
+// shared_ptr 返回值或稳定块分配器后再实现 O(1) LRU。
+struct GlyphCache {
+    std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> map;
+    std::mutex mtx;
+
+    const CachedGlyph* get_or_create_locked(const GlyphKey& key, FT_Face face,
+                                            FT_UInt glyph, float px) {
+        // 锁序约定：调用方已持 g_ft_mtx，本函数再取 mtx（ft → glyph）。
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = map.find(key);
+        if (it != map.end()) return &it->second;
+        CachedGlyph cg;
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
+        FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
+        if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
+        if (gerr == 0) {
+            FT_GlyphSlot g = face->glyph;
+            cg.width = g->bitmap.width;
+            cg.rows = g->bitmap.rows;
+            cg.bitmap_left = g->bitmap_left;
+            cg.bitmap_top = g->bitmap_top;
+            cg.advance_x = static_cast<float>(g->advance.x) / 64.0f;
+            if (g->bitmap.buffer && cg.rows > 0 && cg.width > 0) {
+                cg.pitch = cg.width;
+                cg.bitmap.resize(static_cast<size_t>(cg.rows) * cg.width);
+                if (g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+                    for (int r = 0; r < cg.rows; ++r) {
+                        const std::uint8_t* src = g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch;
+                        std::uint8_t* dst = cg.bitmap.data() + static_cast<size_t>(r) * cg.width;
+                        for (int c = 0; c < cg.width; ++c)
+                            dst[c] = (src[c >> 3] & (0x80 >> (c & 7))) ? 255 : 0;
+                    }
+                } else {
+                    for (int r = 0; r < cg.rows; ++r)
+                        std::memcpy(cg.bitmap.data() + static_cast<size_t>(r) * cg.width,
+                                    g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch, cg.width);
+                }
+            }
+            cg.valid = true;
+        }
+        auto res = map.emplace(key, std::move(cg));
+        return &res.first->second;
+    }
+};
+
+GlyphCache& glyph_cache() {
+    static GlyphCache cache;
+    return cache;
+}
 } // namespace
 
 const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
 {
     if (!face) return nullptr;
     const GlyphKey key{face, glyph, static_cast<int>(px * 64.0f + 0.5f)};
+    // 统一锁序 ft → glyph：sr_draw_text/sr_measure_text 持 ft_mutex 后调 get_glyph，
+    // 反向加锁会与下方 set_face_size/FT_Load_Glyph 形成 ABBA 死锁。
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    auto it = g_glyph_cache.find(key);
-    if (it != g_glyph_cache.end()) return &it->second;
-    CachedGlyph cg;
-    set_face_size(face, px);
-    // 优先轮廓渲染（抗锯齿灰度）；纯位图字体回退普通加载（MONO 位图下方展开）。
-    FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
-    if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
-    if (gerr == 0) {
-        FT_GlyphSlot g = face->glyph;
-        cg.width = g->bitmap.width;
-        cg.rows = g->bitmap.rows;
-        cg.bitmap_left = g->bitmap_left;
-        cg.bitmap_top = g->bitmap_top;
-        cg.advance_x = static_cast<float>(g->advance.x) / 64.0f;
-        // 统一归一化为 8-bit 灰度、pitch=width：MingLiU 等 CJK 字体的内嵌位图是
-        // FT_PIXEL_MODE_MONO（1-bit 打包），若按灰度直读会把打包位误读成斜线垃圾。
-        if (g->bitmap.buffer && cg.rows > 0 && cg.width > 0) {
-            cg.pitch = cg.width;
-            cg.bitmap.resize(static_cast<size_t>(cg.rows) * cg.width);
-            if (g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-                for (int r = 0; r < cg.rows; ++r) {
-                    const std::uint8_t* src = g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch;
-                    std::uint8_t* dst = cg.bitmap.data() + static_cast<size_t>(r) * cg.width;
-                    for (int c = 0; c < cg.width; ++c)
-                        dst[c] = (src[c >> 3] & (0x80 >> (c & 7))) ? 255 : 0;
-                }
-            } else {
-                for (int r = 0; r < cg.rows; ++r)
-                    std::memcpy(cg.bitmap.data() + static_cast<size_t>(r) * cg.width,
-                                g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch, cg.width);
-            }
-        }
-        cg.valid = true;
-    }
-    // 不 clear/erase：get_glyph 返回指向缓存元素的指针，调用方在锁外读取位图；
-    // unordered_map 插入/rehash 不失效元素指针，但 clear/erase 会悬垂→use-after-free。
-    // 字形集合有限（单书数千），进程级缓存增长可接受。
-    auto res = g_glyph_cache.emplace(key, std::move(cg));
-    return &res.first->second;
+    return glyph_cache().get_or_create_locked(key, face, glyph, px);
 }
 
 // ---- 数学字面（STIX General）----

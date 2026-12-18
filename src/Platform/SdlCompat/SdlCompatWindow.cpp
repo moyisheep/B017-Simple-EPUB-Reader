@@ -524,7 +524,7 @@ static void sr_paint_toplevel(SrTop* t)
                 const unsigned char* base = t->surface->pixels();
                 // 使用 SDL_PIXELFORMAT_RGBA32 明确指定内存布局为 R,G,B,A（端无关），
                 // 替代仅在 LE 下正确的 SDL_PIXELFORMAT_ABGR8888。
-                constexpr Uint32 kSrcFormat = SDL_PIXELFORMAT_RGBA32;
+                constexpr SDL_PixelFormat kSrcFormat = SDL_PIXELFORMAT_RGBA32;
                 auto conv = [&](int x0, int y0, int x1, int y1) {
                     if (x0 >= x1 || y0 >= y1) return;
                     const int cw = x1 - x0, ch = y1 - y0;
@@ -563,7 +563,7 @@ static void sr_paint_toplevel(SrTop* t)
                              static_cast<size_t>(px0) * static_cast<size_t>(bpp);
         const unsigned char* src = t->surface->pixels() +
                                    (static_cast<size_t>(py0) * pw + px0) * 4;
-        constexpr Uint32 kSrcFormat = SDL_PIXELFORMAT_RGBA32;
+        constexpr SDL_PixelFormat kSrcFormat = SDL_PIXELFORMAT_RGBA32;
         if (SDL_ConvertPixels(dw, dh, kSrcFormat, src, pw * 4,
                               ws->format, dst, ws->pitch)) {
             const auto srPaintT3 = std::chrono::steady_clock::now();

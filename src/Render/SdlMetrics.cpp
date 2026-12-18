@@ -227,9 +227,17 @@ litehtml::pixel_t SdlMetrics::text_width(const char* text, litehtml::uint_ptr hF
     if (!text || !*text || !hFont) return 0;
     const auto* rec = sdl_detail::lookup_font(hFont);
     if (!rec) return 0;
-    const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(rec->base)) + "|" +
-                            std::to_string(rec->size) + "|" + (rec->faux_bold ? "b" : "") +
-                            (rec->faux_italic ? "i" : "") + "|" + text;
+    std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(rec->base)) + "|" +
+                      std::to_string(rec->size) + "|" + (rec->faux_bold ? "b" : "") +
+                      (rec->faux_italic ? "i" : "");
+    // 回退链参与键：同 base/字号但 CSS 族回退顺序不同，逐码点选到的字面不同，
+    // 宽度也会不同；遗漏 css_chain 会把两个字体记录的宽度串缓存。
+    for (FT_Face f : rec->css_chain) {
+        key += '|';
+        key += std::to_string(reinterpret_cast<std::uintptr_t>(f));
+    }
+    key += '|';
+    key += text;
     auto it = m_impl->width_cache.find(key);
     if (it != m_impl->width_cache.end()) return it->second;
 

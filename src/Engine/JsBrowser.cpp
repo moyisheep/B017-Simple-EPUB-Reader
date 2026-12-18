@@ -150,8 +150,6 @@ struct ScriptSrc {
 size_t find_ci(const std::string& hay, const std::string& needle, size_t from) {
     if (needle.empty()) return std::string::npos;
     const std::string ln = lower(needle);
-    std::string low = hay;   // 简化：整体小写一次（脚本章节文本量可控）
-    (void)low;
     for (size_t i = from; i + needle.size() <= hay.size(); ++i) {
         bool ok = true;
         for (size_t k = 0; k < needle.size(); ++k) {
@@ -680,6 +678,7 @@ void collect_frag(const Engine& e, const GumboNode* n, std::vector<ptr>& out) {
 // RAII wrapper for GumboOutput to ensure proper cleanup
 struct GumboOutputGuard {
     GumboOutput* output = nullptr;
+    explicit GumboOutputGuard(GumboOutput* o = nullptr) : output(o) {}
     ~GumboOutputGuard() { if (output) gumbo_destroy_output(&kGumboDefaultOptions, output); }
     GumboOutputGuard(const GumboOutputGuard&) = delete;
     GumboOutputGuard& operator=(const GumboOutputGuard&) = delete;
@@ -727,7 +726,6 @@ std::vector<ptr> parse_fragment(const Engine& e, const std::string& frag) {
         for (unsigned i = 0; i < hg->children.length; ++i)
             collect_frag(e, static_cast<const GumboNode*>(hg->children.data[i]), out);
     }
-    gumbo_destroy_output(&kGumboDefaultOptions, g);
     return out;
 }
 
