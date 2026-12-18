@@ -119,6 +119,7 @@ struct wxWindow::SrWin {
     int bgStyle = 0;
     wxCursor cursor{wxCURSOR_ARROW};
     wxDropTarget* drop = nullptr;
+    bool overlay = false;   // 主窗内浮层（菜单等）：绘制在普通子窗口之上，且不可被直写覆盖
     int paintDepth = 0;
     SrTop* top = nullptr; // 仅顶层窗口非空
 };
@@ -401,6 +402,26 @@ static void sr_window_abs_logical(wxWindow* w, SrTop* t, int& ox, int& oy)
 bool sr_direct_present_eligible(wxWindow* w)
 {
     if (std::getenv("SR_NO_DIRECT_PRESENT")) return false;   // 调试开关
+    // 有可见浮层压在本窗口上时禁用直写：直写只改画布那一片像素，只重绘画布时会把
+    // 浮层从窗口表面擦掉（菜单悬停/滚动刷新即如此，表现为「鼠标一动菜单消失」）。
+    if (SrTop* tt = sr_top_of(w)) {
+        if (tt->win && w->impl_) {
+            int ox, oy;
+            sr_window_abs_logical(w, tt, ox, oy);
+            const SrIRect wr = SrIRect::MakeLTRB(ox, oy, ox + w->impl_->rect.width,
+                                                 oy + w->impl_->rect.height);
+            for (wxWindow* c : tt->win->children_) {
+                if (!c || !c->impl_ || !c->impl_->overlay || c->impl_->hidden) continue;
+                int cx, cy;
+                sr_window_abs_logical(c, tt, cx, cy);
+                const SrIRect cr = SrIRect::MakeLTRB(cx, cy, cx + c->impl_->rect.width,
+                                                     cy + c->impl_->rect.height);
+                if (cr.fLeft < wr.fRight && cr.fRight > wr.fLeft &&
+                    cr.fTop < wr.fBottom && cr.fBottom > wr.fTop)
+                    return false;
+            }
+        }
+    }
     SrTop* t = sr_top_of(w);
     if (!t || !t->dirty || t->dirtyAll || !w || !w->impl_) return false;
     int ox, oy; sr_window_abs_logical(w, t, ox, oy);
@@ -2226,6 +2247,7 @@ wxPopupWindow::wxPopupWindow(wxWindow* parent, int flags)
     // 浮层可聚焦（菜单吃键盘），且始终画在兄弟窗口之上（paint_one 按子窗口顺序
     // 绘制，最后加入的子窗口在最上层；命中测试同样从后往前找）。
     can_focus_ = true;
+    if (impl_) impl_->overlay = true;
 }
 
 void wxPopupTransientWindow::Popup(wxWindow* focus)
