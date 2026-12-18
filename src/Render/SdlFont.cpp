@@ -153,13 +153,26 @@ FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::ui
 {
     if (!bytes || bytes->empty()) return nullptr;
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    // 保活字节（去重）：FT_New_Memory_Face 仅引用数据，不拷贝。
+    // 内容哈希去重（采样 FNV-1a：尺寸+首尾+跨步样本，字体文件区分度足够且 O(样本)）：
+    // 同书字体每章重复登记，命中即复用字面，不再新建/保活，杜绝内存随章数累积。
+    const std::size_t n = bytes->size();
+    const std::uint8_t* d = bytes->data();
+    std::uint64_t h = 1469598103934665603ULL ^ static_cast<std::uint64_t>(n);
+    auto mix = [&h](std::uint8_t b) { h ^= b; h *= 1099511628211ULL; };
+    const std::size_t edge = n < 1024 ? n : 1024;
+    for (std::size_t i = 0; i < edge; ++i) mix(d[i]);
+    for (std::size_t i = n - edge; i < n; ++i) mix(d[i]);
+    for (std::size_t i = 0; i < n; i += 8192) mix(d[i]);
+    auto it = mem_face_cache.find(h);
+    if (it != mem_face_cache.end()) return it->second;
+    // 保活字节：FT_New_Memory_Face 仅引用数据，不拷贝。
     bool held = false;
     for (const auto& b : font_data) if (b.get() == bytes.get()) { held = true; break; }
     if (!held) font_data.push_back(bytes);
     FT_Face face = nullptr;
     if (FT_New_Memory_Face(ft, bytes->data(), static_cast<FT_Long>(bytes->size()), 0, &face) != 0)
         return nullptr;
+    mem_face_cache.emplace(h, face);
     return face;
 }
 

@@ -7,6 +7,7 @@
 #include <thread>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 namespace fs = std::filesystem;
 
 // UTF-8 字节串 → fs::path：经 os_path（Win=CP_UTF8 显式转宽构造，POSIX=窄串直用），
@@ -1024,6 +1025,36 @@ ChapterContent EPUBBook::get_content(const std::string& path)
 }
 
 // 调用方须已持有 m_zipMtx
+// 严格 UTF-8 校验（含 overlong/代理区/超 U+10FFFF 拒绝）：识别"声明 utf-8 实为 GBK"
+// 的错编码 XHTML（东周列国志类），非法则按 CP936 转码，避免 litehtml 按 UTF-8 解 GBK
+// 中文得到替换符/空白。
+static bool epub_strict_valid_utf8(const char* s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) { ++i; continue; }
+        int len;
+        if ((c & 0xE0) == 0xC0) { len = 2; if (c < 0xC2) return false; }
+        else if ((c & 0xF0) == 0xE0) { len = 3; }
+        else if ((c & 0xF8) == 0xF0) { len = 4; if (c > 0xF4) return false; }
+        else return false;
+        if (i + len > n) return false;
+        for (int k = 1; k < len; ++k)
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        if (len == 3) {
+            unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+            if (c == 0xE0 && b1 < 0xA0) return false;
+            if (c == 0xED && b1 >= 0xA0) return false;
+        } else if (len == 4) {
+            unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+            if (c == 0xF0 && b1 < 0x90) return false;
+            if (c == 0xF4 && b1 >= 0x90) return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
 std::string EPUBBook::get_string_locked(const std::string& path)
 {
     // 词法归一化（不做 URL 解码，spine href 在解析期已解码）；
@@ -1063,7 +1094,13 @@ std::string EPUBBook::get_string_locked(const std::string& path)
         std::lock_guard<std::mutex> lk(s_lruMtx);
         m_current_html_path = norm;
     }
-    return std::string(reinterpret_cast<const char*>(mf->data()), mf->size());
+    std::string html(reinterpret_cast<const char*>(mf->data()), mf->size());
+    // 错编码兜底：声明 utf-8 但字节非合法 UTF-8（多为 GBK 误标）→ CP936 转 UTF-8。
+    if (!epub_strict_valid_utf8(html.data(), html.size())) {
+        std::string conv = plat::codepage_to_utf8(936, html.data(), html.size());
+        if (!conv.empty()) return conv;
+    }
+    return html;
 }
 
 bool EPUBBook::load(const std::string& epub_path)
@@ -1721,4 +1758,3 @@ void EPUBBook::parse_toc()
     if (nav_path != ncx_path && parse_path(ncx_path, false)) { finish(); return; }
     if (parse_path(nav_path, true)) finish();
 }
-

@@ -327,8 +327,14 @@ void SdlMetrics::clear_private_fonts()
     // 立即释放会 UAF/双重释放（EPUB 内嵌字体崩溃根因）。移入退役保活列表，进程退出才释放。
     {
         std::lock_guard<std::recursive_mutex> lk(sdl_detail::ft_mutex());
-        for (auto& pf : lib.private_fonts)
-            if (pf.face) lib.retired_faces.push_back(pf.face);
+        for (auto& pf : lib.private_fonts) {
+            if (!pf.face) continue;
+            // 去重：memory_face 按内容哈希复用字面，同字面每章重复退役只保活一份，
+            // 避免退役列表随章数累积及进程退出时重复 FT_Done_Face。
+            bool already = false;
+            for (FT_Face f : lib.retired_faces) if (f == pf.face) { already = true; break; }
+            if (!already) lib.retired_faces.push_back(pf.face);
+        }
         lib.private_fonts.clear();
     }
     m_impl->family_cache.clear();

@@ -67,6 +67,9 @@ struct FontLibrary {
     // 退役私有字面：clear_private_fonts 不立即 FT_Done_Face（全局字面可能被其他线程/
     // 既有 SdlFontRec 引用），移入此保活列表，进程退出才释放，杜绝 UAF/双重释放。
     std::vector<FT_Face> retired_faces;
+    // 内存字面按内容哈希去重：同书字体每章重复登记（每章新字节拷贝，指针去重失效），
+    // 复用同一 FT_Face，杜绝 font_data/retired_faces 随章数线性累积（加载内存异常高根因）。
+    std::unordered_map<std::uint64_t, FT_Face> mem_face_cache;
 
     FontLibrary();
     ~FontLibrary();
