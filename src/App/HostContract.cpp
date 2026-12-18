@@ -1594,7 +1594,8 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     unsigned char* bf = a->baseFrame.GetData();
     if (!bf) return false;
     const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
-    const int stripRows = std::min(kStripMax, ((ad + 63) / 64) * 64);
+    // 条带按 32 设备行分桶：桶越小单帧越便宜（帧率越高），表面重建次数仍很少。
+    const int stripRows = std::min(kStripMax, ((ad + 31) / 32) * 32);
 
     // 1) 基帧整数行平移：保留未露出的行。
     if (d > 0) {

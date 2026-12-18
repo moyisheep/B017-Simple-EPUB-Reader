@@ -669,6 +669,7 @@ bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
         }
         return false;
     }
+    const auto sl0 = std::chrono::steady_clock::now();
     if (!SDL_LockSurface(ws)) return false;
     const auto sc0 = std::chrono::steady_clock::now();
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
@@ -694,20 +695,8 @@ bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
                                                 ws->pitch, ws, SDL_GetPixelFormatDetails(ws->format));
     SDL_UnlockSurface(ws);
     if (!ok) return false;
-    const auto sc2 = std::chrono::steady_clock::now();
     SDL_Rect r{px, py, cw, ch};
     if (!std::getenv("SR_NO_PRESENT")) SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
-    if (std::getenv("SR_DEBUG")) {
-        const auto sc3 = std::chrono::steady_clock::now();
-        static int sn = 0;
-        if (++sn % 30 == 1) {
-            char b[160];
-            std::snprintf(b, sizeof(b), "[ss] conv=%.2f upd=%.2f rows=%d\n",
-                          std::chrono::duration<double, std::milli>(sc2 - sc0).count(),
-                          std::chrono::duration<double, std::milli>(sc3 - sc2).count(), stripRows);
-            sr_dbg(b);
-        }
-    }
     t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
     t->directCanvasRect = t->directRect;
     t->directValid = true;

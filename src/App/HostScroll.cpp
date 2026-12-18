@@ -389,11 +389,11 @@ void on_scroll_anim_tick() {
     // 避免有符号取整在尾段产生 ±1 来回过冲（观感为收尾抖动/卡顿）。
     // 单帧位移上限（设备行）：条带重绘代价随露出行数线性增长，限到 64 行内
     // 才能把每帧绘制压在 120+fps 预算里；余量在后续帧继续收敛。
-    constexpr float kMaxPhysStep = 64.0f;
+    constexpr float kMaxPhysStep = 32.0f;
     const float wantMag = absRem * k + ss.accum;
     int mag = 0;
     if (wantMag >= kMaxPhysStep) {
-        mag = 64;
+        mag = static_cast<int>(kMaxPhysStep);
         ss.accum = 0.0f;
     } else {
         mag = static_cast<int>(std::lround(wantMag));
