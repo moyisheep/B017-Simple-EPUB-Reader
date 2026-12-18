@@ -916,7 +916,7 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                               std::chrono::steady_clock::now() - t_start)
                               .count();
         const render::DrawProfile prof = render::take_draw_profile();
-        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f I %.2f %.2f %.2f S %.2f %.2f %.2f %.2f B %d @%.1f\n",
+        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f I %.2f %.2f %.2f S %.2f %.2f %.2f %.2f B %d P %.2f @%.1f\n",
                      frames, auto_ms, dc_ms, begin_ms, bg_ms, doc_ms, read_ms, present_ms,
                      prof.text_ms, prof.text_calls, prof.image_ms, prof.image_calls,
                      prof.last_image_key, prof.last_image_src_w, prof.last_image_src_h,
@@ -925,7 +925,7 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                      prof.image_prep_ms, prof.image_scale_ms, prof.image_blit_ms,
                      prof.image_scale_surf_ms, prof.image_scale_draw_ms,
                      prof.image_scale_snap_ms, prof.image_scale_put_ms,
-                     band, ts);
+                     band, sr_last_toplevel_ms, ts);
         std::fflush(fp);
     }
 }
@@ -1627,14 +1627,27 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
         a->displayFrame.GetHeight() != h_phys)
         a->displayFrame.Create(w_phys, h_phys);
-    unsigned char* df = a->displayFrame.GetData();
-    if (!df) return false;
-    std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
     const bool hasSel = selection_fast_path_ok() &&
         (text_selection_active() || (a->selection.valid && !a->selection.empty()));
+    if (unsigned char* df = a->displayFrame.GetData())
+        std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
+    const unsigned char* stripSrc = d > 0
+        ? bf
+        : bf + static_cast<std::size_t>(h_phys - ad) * rowBytes;
     if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
     ++a->displayFrameSeq;
-    present_display_frame(dc, a);
+    // 快速落屏：窗口表面仍是上一帧画布像素 → 表面内平移 d 行 + 只转换新增条带，
+    // 省掉整帧 RGB→表面转换（约 2.5–3.3ms）。有选区高亮或浮层时走常规落屏。
+    bool shiftPresented = false;
+    if (!hasSel && g_host.canvas) {
+        shiftPresented = sr_direct_present_strip_shift(g_host.canvas, w_phys, h_phys, d,
+                                                       stripSrc, ad, w_phys * 3);
+        if (shiftPresented) {
+            sr_direct_present_commit(g_host.canvas);
+            g_host.paintHaveSrc = false;
+        }
+    }
+    if (!shiftPresented) present_display_frame(dc, a);
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     paint_stats_log(ms(tRender - tStart), 0.0, scene.begin_ms, scene.bg_ms, scene.draw_ms,

@@ -1,6 +1,7 @@
 // SdlCompatCore.cpp —— wx 兼容层核心：程序入口、事件循环、事件派发、定时器、
 // CallAfter、剪贴板、显示/路径/时间/外部启动等自由函数与对话框。
 #include "sr_internal.h"
+#include "../../Core/DebugLog.h"
 
 #if defined(_WIN32)
 #define SDL_MAIN_HANDLED 1
@@ -1011,11 +1012,22 @@ int wxEntry(int argc, wchar_t** argv)
         inited = false;
     }
     if (inited) {
+        // SR_LOOP_STATS：主循环节拍诊断（每秒一行：迭代数 / 绘制次数 / 绘制累计 ms / 等待 ms）。
+        const bool loopStats = std::getenv("SR_LOOP_STATS") != nullptr;
+        int lsIters = 0, lsPaints = 0;
+        double lsPaintMs = 0.0, lsWaitMs = 0.0;
+        auto lsMark = std::chrono::steady_clock::now();
         while (!app->exit_main_loop_ && !g_quit_requested && sr_has_toplevel_frames()) {
             try {
+                const auto itT0 = std::chrono::steady_clock::now();
                 sr_drain_call_after();
                 sr_timers_fire_due();
+                const long long beforeCount = sr_paint_count;
                 sr_paint_dirty_toplevels();
+                if (loopStats && sr_paint_count != beforeCount) {
+                    lsPaints += static_cast<int>(sr_paint_count - beforeCount);
+                    lsPaintMs += sr_last_toplevel_ms * static_cast<double>(sr_paint_count - beforeCount);
+                }
                 sr_flush_deferred_delete();
                 if (g_quit_requested) break;
 
@@ -1035,8 +1047,26 @@ int wxEntry(int argc, wchar_t** argv)
 
                 SDL_Event e;
                 bool got = false;
+                const auto waitT0 = std::chrono::steady_clock::now();
                 if (waitMs < 0) got = SDL_WaitEvent(&e);
                 else got = SDL_WaitEventTimeout(&e, waitMs);
+                if (loopStats) {
+                    lsWaitMs += std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - waitT0).count();
+                    ++lsIters;
+                    const double span = std::chrono::duration<double, std::milli>(
+                                            waitT0 - lsMark).count();
+                    if (span >= 1000.0) {
+                        char buf[192];
+                        std::snprintf(buf, sizeof(buf),
+                                      "[loop] iters=%d paints=%d paint_ms=%.0f wait_ms=%.0f span_ms=%.0f\n",
+                                      lsIters, lsPaints, lsPaintMs, lsWaitMs, span);
+                        sr_dbg(buf);
+                        lsIters = lsPaints = 0;
+                        lsPaintMs = lsWaitMs = 0.0;
+                        lsMark = waitT0;
+                    }
+                }
                 if (got) {
                     sr_dispatch_sdl_event(e);
                     while (SDL_PollEvent(&e)) sr_dispatch_sdl_event(e);

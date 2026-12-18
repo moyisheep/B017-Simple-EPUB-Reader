@@ -130,6 +130,8 @@ static void continuous_scroll(float dyDoc, bool light) {
     continuous_scroll_stream(dyDoc, light);
 }
 
+static void smooth_dbg_log(const char* tag, double dt, int step, float y);
+
 void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
     if (std::getenv("SR_BACKEND_TRACE")) {
@@ -160,8 +162,11 @@ void scroll_by_impl(int dy, bool light) {
     }
     // 连续文本流走滚动条带复用：基帧按 scroll_y 差值平移复用，不能每帧作废
     // （换章/缩放/重排等身份变化由基帧元数据键兜底触发整帧重建）。
+    const auto invT0 = std::chrono::steady_clock::now();
     if (!stream_scroll_active()) invalidate_base_frame();
     invalidate_hover_cache();
+    smooth_dbg_log("inv", std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - invT0).count(), 0, 0.0f);
     if (pg_is_paged()) {
         const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + static_cast<float>(dy),
@@ -169,7 +174,11 @@ void scroll_by_impl(int dy, bool light) {
     } else {
         const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
         if (stream_scroll_active()) {
+            const auto csT0 = std::chrono::steady_clock::now();
             continuous_scroll(dyDoc, light);
+            const double csMs = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - csT0).count();
+            smooth_dbg_log("cs", csMs, dy, g_host.active->scroll_y);
             return;
         }
         extern bool paged_single_handoff(float);
@@ -335,6 +344,15 @@ void smooth_scroll_wheel(int dy_px) {
 }
 
 void on_scroll_anim_tick() {
+    // SR_SMOOTH_DBG：整条 tick（推进 + 刷新 + Update 内的绘制）耗时
+    struct TickDur {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~TickDur() {
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t0).count();
+            smooth_dbg_log("dur", ms, 0, 0.0f);
+        }
+    } tickDur;
     auto& ss = g_host.smoothScroll;
     if (!ss.active) {
         scroll_timer_stop();

@@ -413,6 +413,12 @@ bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
 
 // ---- 直写落屏（阅读画布快速通道，跳过软件画布往返）----
 bool sr_direct_present_eligible(wxWindow* w);
+bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
+                                   const unsigned char* stripRgb, int stripRows, int srcStride);
+
+// 上一帧 sr_paint_toplevel 总耗时（ms）：合成+子窗绘制+上屏全过程，SR_PAINT_STATS 用。
+extern double sr_last_toplevel_ms;
+extern long long sr_paint_count;
 bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx);
 void sr_direct_present_commit(wxWindow* w);
 

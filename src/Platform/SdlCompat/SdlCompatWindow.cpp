@@ -2,10 +2,16 @@
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "sr_internal.h"
+#include "../../Core/DebugLog.h"   // sr_dbg（SR_DEBUG 下写 sr_debug.log）
 
 #include <SDL3/SDL.h>
 
 #include "SdlCompatSoft.h"
+
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86)
+#include <immintrin.h>
+#define SR_WIN_X86_SIMD 1
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -54,6 +60,8 @@ struct SrTop {
     // 直写落屏：阅读画布已把最终 RGB 帧直写 SDL 表面，本帧跳过软件缓冲→SDL 转换。
     bool skipReadback = false;
     SrIRect directRect{0, 0, 0, 0};   // 直写上屏的物理矩形（其余脏区仍需转换）
+    bool directValid = false;         // 窗口表面内容 == 上次直写的画布帧（可做行平移直写）
+    SrIRect directCanvasRect{0, 0, 0, 0};  // 上次直写覆盖的物理矩形（跨帧保留，供条带平移校验）
     bool maximized = false;
     double scale = 1.0;
     int surfW = 0, surfH = 0;
@@ -185,11 +193,31 @@ static SrTop* sr_top_by_sdl_id(Uint32 windowID)
     return nullptr;
 }
 
+static void sr_window_abs_logical(wxWindow* w, SrTop* t, int& ox, int& oy);
+
 static void sr_mark_dirty(wxWindow* w)
 {
     if (SrTop* t = sr_top_of(w)) {
         t->dirty = true;
-        t->dirtyAll = true;
+        // 子窗口只累积自身矩形：整窗 dirtyAll 会让每个滚动帧都做全窗合成+全帧转换，
+        // 并让画布直写落屏永久不可用。顶层自身/无 impl 时才升级为整窗。
+        if (!t->win || w == t->win || !w->impl_) {
+            t->dirtyAll = true;
+        } else if (!t->dirtyAll) {
+            int ox = 0, oy = 0;
+            sr_window_abs_logical(w, t, ox, oy);
+            const SrIRect r = SrIRect::MakeLTRB(ox, oy, ox + w->impl_->rect.width,
+                                                oy + w->impl_->rect.height);
+            if (t->dirtyRect.fLeft >= t->dirtyRect.fRight ||
+                t->dirtyRect.fTop >= t->dirtyRect.fBottom) {
+                t->dirtyRect = r;
+            } else {
+                t->dirtyRect.fLeft = std::min(t->dirtyRect.fLeft, r.fLeft);
+                t->dirtyRect.fTop = std::min(t->dirtyRect.fTop, r.fTop);
+                t->dirtyRect.fRight = std::max(t->dirtyRect.fRight, r.fRight);
+                t->dirtyRect.fBottom = std::max(t->dirtyRect.fBottom, r.fBottom);
+            }
+        }
     }
     sr_core_wake();
 }
@@ -434,6 +462,111 @@ bool sr_direct_present_eligible(wxWindow* w)
     return d.fLeft < wr.fRight && d.fRight > wr.fLeft && d.fTop < wr.fBottom && d.fBottom > wr.fTop;
 }
 
+
+// RGBA32（软件画布缓冲，内存序 R,G,B,A）→ 窗口表面：SDL_ConvertPixels 同样慢，
+// 常见 32 位表面按掩码判序后走行 memcpy / SSSE3 通道交换。
+static bool sr_convert_rgba32_to_surface(const unsigned char* src, int w, int h, int srcStride,
+                                         unsigned char* dst, int dstStride, SDL_Surface* ws,
+                                         const SDL_PixelFormatDetails* fd)
+{
+    if (!src || !dst || w <= 0 || h <= 0) return false;
+    const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    if (bpp == 4 && fd) {
+        const bool rgbx = (fd->Rmask == 0x000000FFu && fd->Gmask == 0x0000FF00u &&
+                           fd->Bmask == 0x00FF0000u);
+        const bool bgrx = (fd->Rmask == 0x00FF0000u && fd->Gmask == 0x0000FF00u &&
+                           fd->Bmask == 0x000000FFu);
+        const bool alphaKeep = (fd->Amask == 0xFF000000u);
+        if (rgbx && alphaKeep) {
+            for (int y = 0; y < h; ++y)
+                std::memcpy(dst + static_cast<std::size_t>(y) * dstStride,
+                            src + static_cast<std::size_t>(y) * srcStride,
+                            static_cast<std::size_t>(w) * 4);
+            return true;
+        }
+        if (bgrx) {
+            for (int y = 0; y < h; ++y) {
+                const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+                unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+                int x = 0;
+#if SR_WIN_X86_SIMD
+                const __m128i sw = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+                const __m128i fill = _mm_set1_epi32(static_cast<int>(alphaKeep ? 0x00000000u : 0xFF000000u));
+                for (; x + 4 <= w; x += 4, s += 16, d += 16) {
+                    __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
+                    v = _mm_shuffle_epi8(v, sw);
+                    if (!alphaKeep) v = _mm_or_si128(v, fill);
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(d), v);
+                }
+#endif
+                for (; x < w; ++x, s += 4, d += 4) {
+                    d[0] = s[2]; d[1] = s[1]; d[2] = s[0];
+                    d[3] = alphaKeep ? s[3] : 0xFF;
+                }
+            }
+            return true;
+        }
+    }
+    return SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_RGBA32, src, srcStride, ws->format, dst, dstStride);
+}
+
+// RGB24 → 窗口表面：SDL_ConvertPixels 走通用路径，1260x893 实测 4.6–9.5ms/帧，
+// 是平滑滚动的主要瓶颈。窗口表面在 Windows 上恒为 32 位 RGB 序(ARGB8888/XRGB8888)，
+// 这里按掩码选择 SIMD 展开，其余格式才回退 SDL 通用转换。
+static bool sr_convert_rgb24_to_surface(const unsigned char* src, int w, int h, int srcStride,
+                                        unsigned char* dst, int dstStride, SDL_Surface* ws,
+                                        const SDL_PixelFormatDetails* fd)
+{
+    if (!src || !dst || w <= 0 || h <= 0) return false;
+    const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    if (bpp == 4 && fd) {
+        // 内存字节序判定：Rmask 低 8 位 → 内存首字节是 R（RGBX）；Rmask 在 16 位 → BGRX。
+        const bool rgbx = (fd->Rmask == 0x000000FFu && fd->Gmask == 0x0000FF00u &&
+                           fd->Bmask == 0x00FF0000u);
+        const bool bgrx = (fd->Rmask == 0x00FF0000u && fd->Gmask == 0x0000FF00u &&
+                           fd->Bmask == 0x000000FFu);
+        if (rgbx || bgrx) {
+            for (int y = 0; y < h; ++y) {
+                const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+                unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+                int x = 0;
+#if SR_WIN_X86_SIMD
+                const __m128i sh = _mm_setr_epi8(0, 1, 2, -128, 3, 4, 5, -128,
+                                                 6, 7, 8, -128, 9, 10, 11, -128);
+                const __m128i fill = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+                for (; x + 4 <= w; x += 4, s += 12, d += 16) {
+                    const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
+                    __m128i o = _mm_shuffle_epi8(v, sh);
+                    o = _mm_or_si128(o, fill);
+                    if (bgrx) {
+                        o = _mm_shuffle_epi8(o, _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7,
+                                                              10, 9, 8, 11, 14, 13, 12, 15));
+                    }
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(d), o);
+                }
+                s -= static_cast<std::size_t>(x) / 4 * 12;
+                d -= static_cast<std::size_t>(x) / 4 * 16;
+                if (x > 0) { s += static_cast<std::size_t>(x) * 3; d += static_cast<std::size_t>(x) * 4; }
+#endif
+                for (; x < w; ++x, s += 3, d += 4) {
+                    const unsigned char r = s[0], g = s[1], b = s[2];
+                    if (rgbx) { d[0] = r; d[1] = g; d[2] = b; }
+                    else      { d[0] = b; d[1] = g; d[2] = r; }
+                    d[3] = 0xFF;
+                }
+            }
+            return true;
+        }
+    }
+    if (bpp == 3) {
+        for (int y = 0; y < h; ++y)
+            std::memcpy(dst + static_cast<std::size_t>(y) * dstStride,
+                        src + static_cast<std::size_t>(y) * srcStride, static_cast<std::size_t>(w) * 3);
+        return true;
+    }
+    return SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_RGB24, src, srcStride, ws->format, dst, dstStride);
+}
+
 bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx)
 {
     SrTop* t = sr_top_of(w);
@@ -449,17 +582,128 @@ bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int h
     const int ch = std::min(hpx, ws->h - py);
     if (cw <= 0 || ch <= 0) return false;
     const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    const auto pt0 = std::chrono::steady_clock::now();
     // Must lock surface before accessing pixels
     if (!SDL_LockSurface(ws)) return false;   // SDL3：bool，true=成功
+    const auto pt1 = std::chrono::steady_clock::now();
     unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                          static_cast<size_t>(py) * ws->pitch + static_cast<size_t>(px) * bpp;
-    bool ok = SDL_ConvertPixels(cw, ch, SDL_PIXELFORMAT_RGB24, rgb, wpx * 3,
-                                ws->format, dst, ws->pitch);
+    bool ok = sr_convert_rgb24_to_surface(rgb, cw, ch, wpx * 3, dst, ws->pitch, ws,
+                                          SDL_GetPixelFormatDetails(ws->format));
+    SDL_UnlockSurface(ws);
+    if (!ok) return false;
+    const auto pt2 = std::chrono::steady_clock::now();
+    SDL_Rect r{px, py, cw, ch};
+    if (!std::getenv("SR_NO_PRESENT")) SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
+    if (std::getenv("SR_DEBUG")) {
+        const auto pt3 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        char tb[192];
+        std::snprintf(tb, sizeof(tb), "[dp] lock=%.2f conv=%.2f upd=%.2f %dx%d\n",
+                      ms(pt0, pt1), ms(pt1, pt2), ms(pt2, pt3), cw, ch);
+        sr_dbg(tb);
+    }
+    t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
+    t->directCanvasRect = t->directRect;
+    t->directValid = true;
+    return true;
+}
+
+// 条带平移直写：滚动条带复用帧的窗口表面里，[py,py+ch) 正好是上一帧画布像素，
+// 因此只需在表面内整体平移 dyRows 行，再转换写入新露出的 stripRows 行，省掉整帧
+// RGB→表面转换（实测 2.5–3.3ms/帧）。dyRows>0：内容下移（新行在顶部）；<0：内容上移。
+bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
+                                   const unsigned char* stripRgb, int stripRows, int srcStride)
+{
+    SrTop* t = sr_top_of(w);
+    if (!t || !t->sdl || !t->directValid || !stripRgb) {
+        static int n = 0;
+        if (++n % 60 == 1 && std::getenv("SR_DEBUG")) {
+            char tb[128];
+            std::snprintf(tb, sizeof(tb), "[sh] fail early t=%d direct=%d\n",
+                          t ? 1 : 0, t ? (int)t->directValid : -1);
+            sr_dbg(tb);
+        }
+        return false;
+    }
+    if (!w || !w->impl_ || std::getenv("SR_NO_DIRECT_PRESENT")) return false;
+    if (dyRows == 0 || stripRows <= 0 || stripRows < std::abs(dyRows)) return false;
+    // 有可见浮层压住画布时不直写（否则会把浮层像素平移/擦掉）。
+    if (t->win && w->impl_) {
+        int ox, oy;
+        sr_window_abs_logical(w, t, ox, oy);
+        const SrIRect wr = SrIRect::MakeLTRB(ox, oy, ox + w->impl_->rect.width,
+                                             oy + w->impl_->rect.height);
+        for (wxWindow* c : t->win->children_) {
+            if (!c || !c->impl_ || !c->impl_->overlay || c->impl_->hidden) continue;
+            int cx, cy;
+            sr_window_abs_logical(c, t, cx, cy);
+            const SrIRect cr = SrIRect::MakeLTRB(cx, cy, cx + c->impl_->rect.width,
+                                                 cy + c->impl_->rect.height);
+            if (cr.fLeft < wr.fRight && cr.fRight > wr.fLeft &&
+                cr.fTop < wr.fBottom && cr.fBottom > wr.fTop)
+                return false;
+        }
+    }
+    int ox, oy;
+    sr_window_abs_logical(w, t, ox, oy);
+    const int px = static_cast<int>(std::lround(ox * t->scale));
+    const int py = static_cast<int>(std::lround(oy * t->scale));
+    SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
+    if (!ws) return false;
+    if (px < 0 || py < 0 || px >= ws->w || py >= ws->h) return false;
+    const int cw = std::min(wpx, ws->w - px);
+    const int ch = std::min(hpx, ws->h - py);
+    if (cw <= 0 || ch <= 0 || stripRows > ch) return false;
+    // 上次直写矩形必须正好是本画布区域，否则表面内容不可平移。
+    if (t->directCanvasRect.fLeft != px || t->directCanvasRect.fTop != py ||
+        t->directCanvasRect.fRight != px + cw || t->directCanvasRect.fBottom != py + ch) {
+        static int n = 0;
+        if (++n % 60 == 1 && std::getenv("SR_DEBUG")) {
+            char tb[192];
+            std::snprintf(tb, sizeof(tb), "[sh] rect mismatch dr=%d,%d-%d,%d want=%d,%d-%d,%d\n",
+                          t->directCanvasRect.fLeft, t->directCanvasRect.fTop,
+                          t->directCanvasRect.fRight, t->directCanvasRect.fBottom,
+                          px, py, px + cw, py + ch);
+            sr_dbg(tb);
+        }
+        return false;
+    }
+    if (!SDL_LockSurface(ws)) return false;
+    const int bpp = SDL_BYTESPERPIXEL(ws->format);
+    unsigned char* base = static_cast<unsigned char*>(ws->pixels);
+    const std::size_t pitch = static_cast<std::size_t>(ws->pitch);
+    const std::size_t rowBytes = static_cast<std::size_t>(cw) * bpp;
+    const std::ptrdiff_t shift = static_cast<std::ptrdiff_t>(dyRows) * static_cast<std::ptrdiff_t>(pitch);
+    unsigned char* canvasTop = base + static_cast<std::size_t>(py) * pitch +
+                               static_cast<std::size_t>(px) * bpp;
+    // 表面内按行平移（区间重叠：memmove 双向都安全）。
+    if (dyRows > 0) {
+        std::memmove(canvasTop + shift, canvasTop,
+                     static_cast<std::size_t>(ch - dyRows) * rowBytes);
+    } else {
+        std::memmove(canvasTop, canvasTop - shift,
+                     static_cast<std::size_t>(ch + dyRows) * rowBytes);
+    }
+    // 新露出条带：dyRows>0 在顶部（0..stripRows），否则在底部。
+    const int stripY = dyRows > 0 ? py : py + ch - stripRows;
+    unsigned char* dst = base + static_cast<std::size_t>(stripY) * pitch +
+                         static_cast<std::size_t>(px) * bpp;
+    const bool ok = sr_convert_rgb24_to_surface(stripRgb, cw, stripRows, srcStride, dst,
+                                                ws->pitch, ws, SDL_GetPixelFormatDetails(ws->format));
     SDL_UnlockSurface(ws);
     if (!ok) return false;
     SDL_Rect r{px, py, cw, ch};
-    SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
+    if (!std::getenv("SR_NO_PRESENT")) SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
     t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
+    t->directCanvasRect = t->directRect;
+    t->directValid = true;
+    static long long shifted = 0;
+    if (++shifted % 120 == 1 && std::getenv("SR_DEBUG")) {
+        char b[96];
+        std::snprintf(b, sizeof(b), "[sh] ok count=%lld rows=%d", shifted, stripRows);
+        sr_dbg(b);
+    }
     return true;
 }
 
@@ -489,11 +733,27 @@ static void sr_own_popup(SDL_Window* popup, wxWindow* anchor)
 #endif
 }
 
+double sr_last_toplevel_ms = 0.0;
+long long sr_paint_count = 0;   // SR_LOOP_STATS：sr_paint_toplevel 调用次数
+
+namespace {
+// 整帧绘制耗时（含所有提前 return 分支），SR_PAINT_STATS / SR_LOOP_STATS 用。
+struct SrPaintTimer {
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~SrPaintTimer() {
+        sr_last_toplevel_ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t0).count();
+    }
+};
+} // namespace
+
 static void sr_paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
+    ++sr_paint_count;
+    SrPaintTimer srPaintTimer;
     const bool srPaintTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
-    const auto srPaintT0 = std::chrono::steady_clock::now();
+    const std::chrono::steady_clock::time_point srPaintT0 = srPaintTimer.t0;
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
     if (pw <= 0 || ph <= 0) return;
@@ -538,6 +798,15 @@ static void sr_paint_toplevel(SrTop* t)
         return;
     }
     const int dw = px1 - px0, dh = py1 - py0;
+    if (std::getenv("SR_DEBUG")) {
+        static int fn = 0;
+        if (++fn % 20 == 1) {
+            char db[192];
+            std::snprintf(db, sizeof(db), "[dirty] all=%d %d,%d-%d,%d\n", (int)t->dirtyAll,
+                          px0, py0, px1, py1);
+            sr_dbg(db);
+        }
+    }
 
     SrSoftCanvas* canvas = t->surface.get();
     canvas->save();
@@ -595,8 +864,8 @@ static void sr_paint_toplevel(SrTop* t)
                     unsigned char* dst = static_cast<unsigned char*>(ws->pixels) +
                                          static_cast<size_t>(y0) * ws->pitch + static_cast<size_t>(x0) * bpp;
                     const unsigned char* src = base + (static_cast<size_t>(y0) * pw + x0) * 4;
-                    if (SDL_ConvertPixels(cw, ch, kSrcFormat, src, pw * 4,
-                                          ws->format, dst, ws->pitch)) {
+                    if (sr_convert_rgba32_to_surface(src, cw, ch, pw * 4, dst, ws->pitch, ws,
+                                                    SDL_GetPixelFormatDetails(ws->format))) {
                         SDL_Rect r{x0, y0, cw, ch};
                         SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
                     }
@@ -625,6 +894,7 @@ static void sr_paint_toplevel(SrTop* t)
         return;
     }
     // 软件缓冲内存字节序 R,G,B,A；使用 SDL_PIXELFORMAT_RGBA32 明确指定内存布局（端无关）。
+    t->directValid = false;   // 整帧由合成缓冲重写，表面上已不等于上次直写帧
     const auto srPaintT2 = std::chrono::steady_clock::now();
     if (SDL_LockSurface(ws)) {
         const int bpp = SDL_BYTESPERPIXEL(ws->format);
@@ -634,8 +904,8 @@ static void sr_paint_toplevel(SrTop* t)
         const unsigned char* src = t->surface->pixels() +
                                    (static_cast<size_t>(py0) * pw + px0) * 4;
         constexpr SDL_PixelFormat kSrcFormat = SDL_PIXELFORMAT_RGBA32;
-        if (SDL_ConvertPixels(dw, dh, kSrcFormat, src, pw * 4,
-                              ws->format, dst, ws->pitch)) {
+        if (sr_convert_rgba32_to_surface(src, dw, dh, pw * 4, dst, ws->pitch, ws,
+                                         SDL_GetPixelFormatDetails(ws->format))) {
             const auto srPaintT3 = std::chrono::steady_clock::now();
             SDL_Rect rect{px0, py0, dw, dh};
             SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
