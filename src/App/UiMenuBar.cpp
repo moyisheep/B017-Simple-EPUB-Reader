@@ -146,16 +146,13 @@ public:
     // 同步补一帧：Show/换绑后从窗口更新到首次 WM_PAINT 之间，合成器可能已
     // 呈现一次未绘制的窗口表面（"有时候闪烁"）。离屏渲染并 Blit 到窗口 DC，
     // 把新内容填进同一次消息处理内，随后 WM_PAINT 绘制一致内容，无可见跳变。
+    // 浮层是主窗内的子窗口：Show/换绑后直接重画即可，不再需要离屏 Blit 补帧
+    // （旧实现为独立顶层窗，Show 到首个 WM_PAINT 之间会露出未绘制表面）。
     void BlitFrame()
     {
-#ifdef __WXMSW__
         if (m_clientW <= 0 || m_clientH <= 0) return;
-        wxBitmap bmp(m_clientW, m_clientH);
-        wxMemoryDC mem(bmp);
-        Render(mem);
-        wxClientDC client(this);
-        client.Blit(0, 0, m_clientW, m_clientH, &mem, 0, 0);
-#endif
+        Refresh(false);
+        Update();
     }
 
     // 关闭自身及子层（一次通知）。
@@ -210,9 +207,20 @@ private:
 
     // 计算屏幕落点与截断后尺寸；结果同时缓存到 m_clientW/m_clientH，
     // 使 Render() 可在 SetSize 之前绘制目标尺寸（BlitFrame）。
+    // 浮层挂为主窗子窗口：坐标一律用主窗客户区（DIP），不再涉及屏幕坐标。
     wxRect Place(const wxRect& anchorScreen, bool placeRight)
     {
-        const wxRect work = work_area(anchorScreen.GetTopLeft());
+        wxWindow* frame = wxGetTopLevelParent(m_anchor);
+        const wxRect frameClient = frame
+            ? wxRect(frame->ScreenToClient(frame->GetScreenPosition()), frame->GetClientSize())
+            : wxRect(wxPoint(0, 0), wxGetDisplaySize());
+        wxRect anchor = anchorScreen;
+        if (frame) {
+            const wxPoint tl = frame->ScreenToClient(anchorScreen.GetTopLeft());
+            anchor = wxRect(tl, anchorScreen.GetSize());
+        }
+        // 可行域：主窗客户区 ∩ 显示器工作区（换算到主窗客户区坐标），保证菜单不越出窗口。
+        wxRect work = frameClient;
         const int margin = dip(4);
         int w = m_width;
         const int maxW = std::min(dip(420), work.width - margin * 2);
@@ -223,33 +231,26 @@ private:
         m_clientH = h;
         int x = 0, y = 0;
         if (placeRight) {
-            x = anchorScreen.GetRight() - dip(2);
+            x = anchor.GetRight() - dip(2);
             if (x + w > work.GetRight() - margin) {
-                x = anchorScreen.GetLeft() - w + dip(2);
+                x = anchor.GetLeft() - w + dip(2);
                 if (x < work.GetLeft() + margin)
                     x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
             }
-            y = anchorScreen.GetTop();
+            y = anchor.GetTop();
             if (y + h > work.GetBottom() - margin)
                 y = std::max(work.GetTop() + margin, work.GetBottom() - margin - h);
         } else {
-            x = anchorScreen.GetLeft();
+            x = anchor.GetLeft();
             if (x + w > work.GetRight() - margin)
                 x = std::max(work.GetLeft() + margin, work.GetRight() - margin - w);
-            y = anchorScreen.GetBottom();
+            y = anchor.GetBottom();
             if (y + h > work.GetBottom() - margin)
-                y = std::max(work.GetTop() + margin, anchorScreen.GetTop() - h);
+                y = std::max(work.GetTop() + margin, anchor.GetTop() - h);
         }
         m_maxScroll = std::max(0, m_contentH - h);
         m_scroll = 0;
         return wxRect(x, y, w, h);
-    }
-
-    static wxRect work_area(const wxPoint& pt)
-    {
-        const int idx = wxDisplay::GetFromPoint(pt);
-        if (idx != wxNOT_FOUND) return wxDisplay(idx).GetClientArea();
-        return wxRect(wxPoint(0, 0), wxGetDisplaySize());
     }
 
     void Build()

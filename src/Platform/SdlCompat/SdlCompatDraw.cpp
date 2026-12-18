@@ -426,9 +426,10 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
     const unsigned char* data = bmp.sr_data();
     if (!data) return;
     // wx 语义：带 scale 的窗口 DC 上位图逻辑尺寸=像素/scale，设备目标恰为像素 1:1。
+    // 落点必须经画布变换（合成画布带父窗偏移），否则位图会画到画布左上角而非本窗口原点。
     const double s = d_->scale > 0 ? d_->scale : 1.0;
-    const int physX = static_cast<int>(std::lround(x * s));
-    const int physY = static_cast<int>(std::lround(y * s));
+    const int physX = static_cast<int>(std::lround(c->mapX(x)));
+    const int physY = static_cast<int>(std::lround(c->mapY(y)));
     if (bmp.GetDepth() == 32) {
         c->blitDevice(data, w, h, physX, physY, false);
     } else {
@@ -534,10 +535,9 @@ bool wxDC::Blit(int xdest, int ydest, int w, int h, wxDC* source, int xsrc, int 
                     sc->pixels() + (static_cast<size_t>(sy) * sw + x0) * 4,
                     static_cast<size_t>(x1 - x0) * 4);
     }
-    const double dscale = d_->scale > 0 ? d_->scale : 1.0;
     dc->blitDevice(buf.data(), srcWDev, srcHDev,
-                   static_cast<int>(std::lround(xdest * dscale)),
-                   static_cast<int>(std::lround(ydest * dscale)), false);
+                   static_cast<int>(std::lround(dc->mapX(xdest))),
+                   static_cast<int>(std::lround(dc->mapY(ydest))), false);
     return true;
 }
 

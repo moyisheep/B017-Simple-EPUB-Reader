@@ -133,7 +133,9 @@ static bool sr_alive(const wxObject* o)
 
 static bool sr_is_toplevel_type(const wxWindow* w)
 {
-    return w && (dynamic_cast<const wxTopLevelWindow*>(w) || dynamic_cast<const wxPopupWindow*>(w));
+    // 弹层（wxPopupWindow）也走子窗口绘制树：菜单是主窗内的浮层，不再各自开
+    // 独立 SDL 顶层窗口（否则最小化/置顶/焦点/坐标转换全要单独兜）。
+    return w && dynamic_cast<const wxTopLevelWindow*>(w) != nullptr;
 }
 
 static SrTop* sr_top_of(wxWindow* w)
@@ -2218,8 +2220,11 @@ void wxDialog::EndModal(int retCode)
 }
 
 wxPopupWindow::wxPopupWindow(wxWindow* parent, int flags)
-    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, flags, wxString())
+    : wxWindow(parent ? wxGetTopLevelParent(parent) : parent, wxID_ANY,
+                wxDefaultPosition, wxDefaultSize, flags, wxString())
 {
+    // 浮层可聚焦（菜单吃键盘），且始终画在兄弟窗口之上（paint_one 按子窗口顺序
+    // 绘制，最后加入的子窗口在最上层；命中测试同样从后往前找）。
     can_focus_ = true;
 }
 
