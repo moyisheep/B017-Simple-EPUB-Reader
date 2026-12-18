@@ -358,6 +358,8 @@ void apply_settings_pending(bool themeChanged);
 void ensure_render_objects(int w, int h) {
     if (!g_host.active->metrics) g_host.active->metrics = render::create_metrics();
     if (!g_host.active->target)  g_host.active->target = render::create_target(w, h);
+    else if (g_host.active->target->width() != w || g_host.active->target->height() != h)
+        g_host.active->target->resize(w, h);   // 画布尺寸变化（TOC 分割/窗口缩放）同步目标缓冲
     if (!g_host.active->container) {
         g_host.active->container = std::make_unique<PortableContainer>(g_host.active->metrics.get(), g_host.active->target.get(), w, h);
         // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。
