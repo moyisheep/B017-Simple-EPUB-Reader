@@ -104,6 +104,20 @@ target_include_directories(test_locale_fallback PRIVATE
 target_compile_features(test_locale_fallback PRIVATE cxx_std_17)
 add_test(NAME locale_fallback COMMAND test_locale_fallback)
 
+# lang::current_code 并发契约：必须按值返回（预排版 worker 与 UI 线程并发调用，
+# 旧实现返回进程级共享 static 缓冲的指针 → 悬垂/被改写）。
+add_executable(test_lang_concurrency
+    tests/unit/test_lang_concurrency.cpp
+    src/Core/Lang.cpp
+)
+target_include_directories(test_lang_concurrency PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_link_libraries(test_lang_concurrency PRIVATE platform)
+target_compile_features(test_lang_concurrency PRIVATE cxx_std_17)
+add_test(NAME lang_concurrency COMMAND test_lang_concurrency)
+
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。
 add_executable(test_recorder_migration

@@ -85,7 +85,7 @@ AboutVars make_vars(bool english)
 
 AboutVars vars_from_lang()
 {
-    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
     AboutVars v = make_vars(english);
 
     auto overlay = [](const char* key, const std::string& fallback, std::string& dst) {

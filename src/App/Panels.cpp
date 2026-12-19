@@ -969,7 +969,7 @@ std::string about_html_with_links()
 void show_about_detail(const std::string& which)
 {
     if (!g_displayPanel) return;
-    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
     const aboutpage::AboutVars v = aboutpage::make_vars(english);
     const std::string title = (which == "license")
         ? esc("about.license") : esc("about.notice");
@@ -1061,7 +1061,7 @@ std::string shortcut_help_html()
 
     const std::string count_text = std::to_string(rows.size());
     std::string html = ui_pages::render(ui_pages::load("shortcut-help"), "{{rows}}", {
-        {"lang", std::string(lang::current_code())},
+        {"lang", lang::current_code()},
         {"title", tr_or_esc("shortcut.help.title", "快捷键帮助")},
         {"count", htmlpanel::escape_html(count_text)},
         {"unit", tr_or_esc("shortcut.help.unit", "项")},
@@ -1131,7 +1131,7 @@ std::string custom_theme_html()
         return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
     };
     std::string html = ui_pages::render(ui_pages::load("custom-theme"), "{{tc_preview}}", {
-        {"lang", std::string(lang::current_code())},
+        {"lang", lang::current_code()},
         {"title", tr_or_esc("theme.custom.title", "自定义主题")},
         {"hint", tr_or_esc("theme.custom.hint",
             "保存后立即应用并写入 setting.toml；在偏好设置「外观」中选择“自定义”模式生效。")},

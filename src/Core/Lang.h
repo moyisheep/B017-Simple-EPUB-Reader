@@ -26,6 +26,8 @@
 // 表内一律 UTF-8 窄串；需要 wxString 时在 UI 边缘经 wxString::FromUTF8 转换。
 // ============================================================================
 
+#include <string>
+
 namespace lang {
 
 // 语言包代码常量：两处 lang 文件名、html lang 属性、set_preferred 入参、
@@ -42,7 +44,9 @@ void reload();
 
 // 当前生效语言包代码："zh-CN" / "en-US"（与 init/reload 同一选择规则；
 // 供容器 get_language 等需要 ISO 语言/地区判定的通道使用）。
-const char* current_code();
+// 返回值而非指针：本函数会被预排版 worker 与 UI 线程并发调用，返回进程级共享
+// 缓冲的指针会让调用方读到被他人改写或已释放的字符串。
+std::string current_code();
 
 // 用户偏好语言（INI）："" = 自动跟随系统；"zh-CN" / "en-US" 强制指定。
 // 必须在 init() 之前调用；运行时切换语言请调用 reload()。

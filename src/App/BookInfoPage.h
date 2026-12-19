@@ -271,7 +271,7 @@ inline BookInfoVars make_vars(bool english)
 // 当前语言版本（app 侧入口）。
 inline BookInfoVars vars_from_book(const BookFormatInfo& info)
 {
-    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
     return vars_from(info, english, true);
 }
 
