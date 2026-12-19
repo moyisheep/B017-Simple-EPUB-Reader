@@ -650,8 +650,7 @@ bool plat::direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, in
         plat::last_direct_upd_ms = ms(pt2, pt3);
         if (std::getenv("SR_DEBUG")) {
             char tb[192];
-            std::snprintf(tb, sizeof(tb), "[dp] lock=%.2f conv=%.2f upd=%.2f %dx%d
-",
+            std::snprintf(tb, sizeof(tb), "[dp] lock=%.2f conv=%.2f upd=%.2f %dx%d\n",
                           plat::last_direct_lock_ms, plat::last_direct_conv_ms,
                           plat::last_direct_upd_ms, cw, ch);
             plat::debug_log(tb);
@@ -754,7 +753,8 @@ static void paint_toplevel(SrTop* t)
                             srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp,
                             plat::last_tree_walk_ms * 1000.0,
                             std::chrono::duration<double, std::micro>(now - srPaintT0).count());
-        if ((++srTopFrames & 31) == 0) std::fflush(srTopFp);
+        ++srTopFrames;
+        std::fflush(srTopFp);   // 每帧落盘：进程被杀也不丢采样
     };
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);

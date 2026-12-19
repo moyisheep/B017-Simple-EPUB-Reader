@@ -1024,7 +1024,8 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                  geo.canvas_w, geo.canvas_h, geo.layout_w, geo.zoom, geo.offset_x,
                  geo.doc_h, geo.scroll_y, geo.overflow_px, geo.clamped);
     trace_layout_clamp_once(geo);
-    if ((frames & 31) == 0) std::fflush(fp);
+    // 每帧 flush：诊断路径，几微秒的开销换「进程被强杀也不丢已采样的帧」。
+    std::fflush(fp);
 }
 
 // ---------------- 场景绘制 & 滚动高带缓存 ----------------
