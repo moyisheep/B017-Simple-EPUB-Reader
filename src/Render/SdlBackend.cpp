@@ -320,7 +320,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                                 const litehtml::web_color& color,
                                 const litehtml::position& pos)
 {
-    const auto* rec = sdl_detail::lookup_font(hFont);
+    // 记录可能在别的线程被 delete_font 摘除：共享所有权保证本次绘制期间有效。
+    const std::shared_ptr<const sdl_detail::SdlFontRec> rec =
+        sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return;
     const auto profT0 = std::chrono::steady_clock::now();
     if (std::getenv("SR_BACKEND_TRACE")) {

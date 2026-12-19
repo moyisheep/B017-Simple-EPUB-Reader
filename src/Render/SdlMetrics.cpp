@@ -229,7 +229,8 @@ void SdlMetrics::delete_font(litehtml::uint_ptr hFont)
 litehtml::pixel_t SdlMetrics::text_width(const char* text, litehtml::uint_ptr hFont)
 {
     if (!text || !*text || !hFont) return 0;
-    const auto* rec = sdl_detail::lookup_font(hFont);
+    const std::shared_ptr<const sdl_detail::SdlFontRec> rec =
+        sdl_detail::lookup_font(hFont);
     if (!rec) return 0;
     // 键 = 记录级前缀（base/字号/仿真/回退链，注册时算好）+ 文本。
     // 回退链参与键：同 base/字号但 CSS 族回退顺序不同，逐码点选到的字面不同，

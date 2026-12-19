@@ -218,11 +218,11 @@ int main()
                     SdlFontRec r;
                     r.size = 10.0f + static_cast<float>(i % 7);
                     const litehtml::uint_ptr hh = register_font(std::move(r));
-                    const auto* p = lookup_font(hh);
+                    const auto p = lookup_font(hh);
                     if (!p || p->size < 9.9f) { errors.fetch_add(1); }
                     unregister_font(hh);
 
-                    const auto* q = lookup_font(stable_h2);
+                    const auto q = lookup_font(stable_h2);
                     if (!q || q->size != 7.25f) { errors.fetch_add(1); }
                 }
             });

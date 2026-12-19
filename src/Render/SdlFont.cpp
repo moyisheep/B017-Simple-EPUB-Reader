@@ -50,7 +50,7 @@ namespace {
 // 用对象析构器在表销毁前先把 alive 置 false，晚到的查找/删除直接变成空操作。
 struct FontRegistry {
     std::mutex mtx;
-    std::unordered_map<litehtml::uint_ptr, std::unique_ptr<SdlFontRec>> fonts;
+    std::unordered_map<litehtml::uint_ptr, std::shared_ptr<const SdlFontRec>> fonts;
     litehtml::uint_ptr next_id = 1;
     std::atomic<bool> alive{true};
     ~FontRegistry() { alive.store(false, std::memory_order_release); }
@@ -76,16 +76,16 @@ litehtml::uint_ptr register_font(SdlFontRec rec)
     std::lock_guard<std::mutex> lk(g_reg.mtx);
     if (!g_reg.alive.load(std::memory_order_acquire)) return 0;
     const litehtml::uint_ptr id = g_reg.next_id++;
-    g_reg.fonts.emplace(id, std::make_unique<SdlFontRec>(std::move(rec)));
+    g_reg.fonts.emplace(id, std::make_shared<const SdlFontRec>(std::move(rec)));
     return id;
 }
 
-const SdlFontRec* lookup_font(litehtml::uint_ptr h)
+std::shared_ptr<const SdlFontRec> lookup_font(litehtml::uint_ptr h)
 {
     std::lock_guard<std::mutex> lk(g_reg.mtx);
     if (!g_reg.alive.load(std::memory_order_acquire)) return nullptr;
     auto it = g_reg.fonts.find(h);
-    return it == g_reg.fonts.end() ? nullptr : it->second.get();
+    return it == g_reg.fonts.end() ? nullptr : it->second;
 }
 
 void unregister_font(litehtml::uint_ptr h)

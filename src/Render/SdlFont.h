@@ -48,7 +48,10 @@ struct SdlFontRec {
 
 // 句柄注册表（进程级）。句柄 = 自增 id，避免裸指针地址复用导致的缓存键抖动。
 litehtml::uint_ptr register_font(SdlFontRec rec);
-const SdlFontRec* lookup_font(litehtml::uint_ptr h);
+// 共享所有权返回：调用方在绘制/测量期间持有记录，`delete_font` 只把记录从注册表
+// 摘除，最后一个引用释放时才真正销毁 —— 在途绘制不会因并发 delete_font 而悬垂
+// （旧裸指针语义下，另一线程销毁文档即可让进行中的绘制踩 UAF）。
+std::shared_ptr<const SdlFontRec> lookup_font(litehtml::uint_ptr h);
 void unregister_font(litehtml::uint_ptr h);
 
 // 私有字面（书内 @font-face）：字节 + FT_Face + 族名。表按 SdlMetrics 实例持有
