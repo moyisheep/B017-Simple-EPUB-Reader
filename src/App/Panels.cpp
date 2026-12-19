@@ -591,62 +591,41 @@ std::string compose_homepage_html()
 // ---- moved from wx_portable_host.cpp line 1211 ----
 namespace {
 
-// 按 LoadErrorKind 分派标题/说明文案（None 保持通用文案）。
-void pick_error_texts(int errorKind, const char*& titleKey, const char*& titleDef,
-                      const char*& bodyKey, const char*& bodyDef)
+// 错误页文案（设计规范 §11.2 定稿）：标题=类别，说明=标题未包含的一条事实。
+// 状态标签形如「错误 · 文件损坏」；正文不出现书名、错误码、路径（这些只写日志）。
+struct ErrorCopy
 {
-    titleKey = "msg.load_failed_title";
-    titleDef = "文件加载失败";
-    bodyKey  = "msg.load_failed_body";
-    bodyDef  = "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。";
-    switch (static_cast<LoadErrorKind>(errorKind)) {
-    case LoadErrorKind::NotFound:
-        titleKey = "msg.err_notfound_title"; titleDef = "文件不存在";
-        bodyKey = "msg.err_notfound_body";
-        bodyDef = "找不到该文件，或没有读取权限。请确认文件仍在原位置且可访问。";
-        break;
-    case LoadErrorKind::Unsupported:
-        titleKey = "msg.err_unsupported_title"; titleDef = "格式不支持";
-        bodyKey = "msg.err_unsupported_body";
-        bodyDef = "该文件的容器或编码无法解析，可能使用了尚未支持的格式特性。";
-        break;
-    case LoadErrorKind::Corrupt:
-        titleKey = "msg.err_corrupt_title"; titleDef = "文件已损坏";
-        bodyKey = "msg.err_corrupt_body";
-        bodyDef = "文件结构损坏或内容不完整，解析中途失败。可尝试重新获取一份文件副本。";
-        break;
-    case LoadErrorKind::Encrypted:
-        titleKey = "msg.err_encrypted_title"; titleDef = "内容受 DRM 保护";
-        bodyKey = "msg.err_encrypted_body";
-        bodyDef = "该文件含加密（DRM）内容，SimpleReader 无法解密，请使用未加密的文件。";
-        break;
-    case LoadErrorKind::Io:
-        titleKey = "msg.err_io_title"; titleDef = "读取失败";
-        bodyKey = "msg.err_io_body";
-        bodyDef = "读取文件时发生 IO 错误，可能是存储设备或运行环境问题，请稍后重试。";
-        break;
-    default:
-        break;
+    const char* state;   // 状态标签后半（拼在「错误 · 」之后）
+    const char* title;   // 标题（32px 唯一焦点）
+    const char* desc;    // 一句说明（限 22em）
+};
+
+ErrorCopy pick_error_copy(int errorKind)
+{
+    switch (static_cast<LoadErrorKind>(errorKind))
+    {
+    case LoadErrorKind::NotFound:    return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。"};
+    case LoadErrorKind::Unsupported: return {"格式不支持", "格式不支持", "无法读取该文件。"};
+    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "第 3 章无法读取。"};
+    case LoadErrorKind::Encrypted:   return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。"};
+    case LoadErrorKind::Io:          return {"读取失败", "读取失败", "文件正被其他程序占用。"};
+    default:                         return {"加载失败", "文件加载失败", "无法读取该文件。"};
     }
 }
 
-std::string render_error_page(const char* titleKey, const char* titleDef, const char* bodyKey,
-                              const char* bodyDef, const std::string& msg, const std::string& meta,
-                              const std::string& tech)
+std::string render_error_page(int errorKind, const std::string& bodyText)
 {
-    // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html。
-    // meta/tech 为空时模板里对应块自然为空（老路径行为不变）。
-    std::string html = ui_pages::render(ui_pages::load("error"), "{{detail}}", {
+    const ErrorCopy copy = pick_error_copy(errorKind);
+    // 正文优先用调用方给的具体说明；为空则退回类别说明。
+    const std::string desc = bodyText.empty() ? std::string(copy.desc) : bodyText;
+    const std::string state = std::string(lang::tr_or("msg.err_state_prefix", "错误")) + " · " +
+                              std::string(lang::tr_or("msg.err_state_kind", copy.state));
+    std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
-        {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
-        {"title", std::string(lang::tr_or(titleKey, titleDef))},
-        {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
-        {"detail", escape_html(msg)},
-        {"meta", meta},
-        {"tech", tech.empty() ? std::string() : escape_html(tech)},
-        {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
-        {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},
-        {"action_copy", std::string(lang::tr_or("msg.err.action_copy", "复制技术细节"))},
+        {"theme_vars", ui_css::theme_vars(theme::current())},
+        {"eyebrow", escape_html(state)},
+        {"title", escape_html(std::string(lang::tr_or("msg.err_title", copy.title)))},
+        {"body", escape_html(desc)},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;
@@ -656,22 +635,15 @@ std::string render_error_page(const char* titleKey, const char* titleDef, const 
 
 std::string compose_error_html(int errorKind, const std::string& msg)
 {
-    const char *titleKey, *titleDef, *bodyKey, *bodyDef;
-    pick_error_texts(errorKind, titleKey, titleDef, bodyKey, bodyDef);
-    return render_error_page(titleKey, titleDef, bodyKey, bodyDef, msg, std::string(), std::string());
+    // msg 是技术细节（可能含错误码/路径）：按 §11 不进正文，只写日志。
+    (void)msg;
+    return render_error_page(errorKind, std::string());
 }
 
 std::string compose_error_html(const notify::LoadFailureInfo& failure)
 {
-    // 无结构化信息（老路径/未标注解析器）→ 完全走旧渲染，行为与之前一致。
-    if (failure.kind == 0 && failure.stage == 0 && failure.code.empty() &&
-        failure.detail.empty() && failure.file.empty()) {
-        return compose_error_html(failure.kind, failure.message);
-    }
-    const char *titleKey, *titleDef, *bodyKey, *bodyDef;
-    pick_error_texts(failure.kind, titleKey, titleDef, bodyKey, bodyDef);
-    return render_error_page(titleKey, titleDef, bodyKey, bodyDef, failure.message,
-                             errorreport::meta_rows(failure), errorreport::tech_block(failure));
+    // 结构化失败只用于决定「类别」与日志，页面本身仍只有四件元素（§11）。
+    return render_error_page(failure.kind, std::string());
 }
 
 // P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时
