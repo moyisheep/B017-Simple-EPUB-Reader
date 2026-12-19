@@ -142,6 +142,7 @@ private:
     std::string m_current_html_path = "";
     std::string m_error;                    // 最近一次 load 失败的细粒度原因
     LoadErrorKind m_errorKind = LoadErrorKind::None;  // B6：失败类别（UI 文案分派）
+    size_t m_spine_dangling = 0;            // spine 中 idref 未命中 manifest 的条目数（不入 spine）
     mz_zip_archive zip = {};
     std::FILE* m_zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear/析构时 fclose
     // zip 句柄互斥：miniz 内部定位/解压状态可变，UI 线程（章节名查询）与 worker

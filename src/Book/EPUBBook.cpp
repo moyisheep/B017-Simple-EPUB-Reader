@@ -591,6 +591,7 @@ void EPUBBook::clear()
     m_ocf_pkg = {};
     m_fxlW = 0.0f;
     m_fxlH = 0.0f;
+    m_spine_dangling = 0;
 
     m_current_book_path = "";
     m_error.clear();
@@ -1225,6 +1226,16 @@ bool EPUBBook::load(const std::string& epub_path)
                 return false;
             }
         }
+        // C-05：spine 条目全部悬空（idref 未命中 manifest）时给出可读的损坏判定，
+        // 而不是让上层拿到一本"成功打开但没有可读章节"的书。
+        if (!m_ocf_pkg.rootfile.empty() && m_spine_dangling > 0) {
+            m_error = "EPUB spine 中有 " + std::to_string(m_spine_dangling) +
+                      " 个条目引用不存在的 manifest id（包文档损坏）";
+            m_errorKind = LoadErrorKind::Corrupt;
+            sr_dbg("[EPUB load] reject: dangling spine idrefs=" +
+                   std::to_string(m_spine_dangling));
+            return false;
+        }
         m_error = "reject: rootfile='" + m_ocf_pkg.rootfile +
                   "' spine=" + std::to_string(m_ocf_pkg.spine.size()) +
                   " manifest=" + std::to_string(m_ocf_pkg.manifest.size());
@@ -1550,15 +1561,27 @@ void EPUBBook::parse_opf() {
         id2href[m.id] = m.href;
 
     // 再解析 spine
+    m_spine_dangling = 0;
     for (auto* it = first_child(spine, "itemref"); it; it = next_sibling(it, "itemref")) {
 
         OCFRef ref;
         ref.idref = it->Attribute("idref") ? it->Attribute("idref") : "";
-        ref.href = id2href[ref.idref];   // 直接填进去
+        // C-05：idref 必须真实命中 manifest。旧实现用 operator[]，未命中得到空
+        // href 仍入 spine，损坏/畸形书会"成功打开"成 N 个空白章。
+        const auto hit = id2href.find(ref.idref);
+        if (hit == id2href.end() || hit->second.empty()) {
+            ++m_spine_dangling;
+            continue;
+        }
+        ref.href = hit->second;
         ref.linear = it->Attribute("linear") ? it->Attribute("linear") : "yes";
         if (ref.linear == "no") continue;   // 辅助内容（脚注池等）不进阅读顺序
         m_ocf_pkg.spine.emplace_back(std::move(ref));
     }
+    if (m_spine_dangling > 0)
+        sr_dbg("[EPUB parse_opf] skipped dangling spine idrefs=" +
+               std::to_string(m_spine_dangling) +
+               " kept=" + std::to_string(m_ocf_pkg.spine.size()));
     // meta
     auto* meta = first_child(pkg, "metadata");
     for (auto* it = meta ? meta->FirstChildElement() : nullptr;
