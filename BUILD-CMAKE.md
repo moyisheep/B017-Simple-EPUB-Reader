@@ -116,14 +116,17 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
 ### 4.1 使用 Preset（等价写法，推荐）
 
 ```powershell
-# Windows Skia 混合 triplet（构建树 build-win-skia；preset 内工具链走 $env:VCPKG_ROOT）
-& $cmake --preset windows-x64-skia-release
-& $cmake --build --preset windows-x64-skia-release
-& $cmake -E chdir build-win-skia ctest -C Release --output-on-failure
+# Windows x64（构建树 build-cmake；preset 内工具链走 $env:VCPKG_ROOT）
+& $cmake --preset windows-x64-release
+& $cmake --build --preset windows-x64-release
+& $cmake -E chdir build-cmake ctest -C Release --output-on-failure
 ```
 
-> 旧 `windows-x64-release` preset（纯 `x64-windows`）因该 triplet 无 unofficial-skia，
-> 在 Skia 强制 REQUIRED 后会 configure 硬失败；请改用 `windows-x64-skia-release`。
+> **2026-12-19：`windows-x64-skia-base` / `windows-x64-skia-release` 已删除。**
+> Skia 后端已在 `cmake/deps.cmake:45` 被强制为 `sdl`（`SIMPLEADER_BACKEND` FORCE sdl），
+> 那两个 preset 的 `x64-windows-rel` 混合 triplet 与 `CMAKE_PREFIX_PATH=.../skia-install`
+> 不再有消费方，留着只会误导。`linux-x64-*` 同步去掉了同样的 skia 前缀。
+> 本节 §9 与 §10 中的 skia 内容保留为历史记录。
 
 ### 4.2 Linux / WSL（新增 preset，本机 Windows 不执行）
 
@@ -335,3 +338,127 @@ cmake --build build-linux --config Release -j
   访问已销毁 map；SoftwareBackend 退役后该修复在 `skia_metrics.cpp` 中继续生效。
 - 结构重组完整映射、残留清单、双后端证据与挂起事项见
   [`../docs/reorg-map-2026-11-30.md`](../docs/reorg-map-2026-11-30.md)。
+
+---
+
+## 12. Sanitizer 常驻通道（ASan / UBSan，2026-12-19）
+
+越界/UAF/未定义行为只在特定输入下才崩，常规 CTest 抓不到。这里提供一条**常驻**的
+sanitizer 构建 + ctest 通道，把这类缺陷变成会亮红的回归。
+
+### 12.1 树形与开关
+
+两个 preset 都是"只构建 core（解析器）+ 只依赖 core 的测试"：
+
+| preset | 平台/编译器 | 标志 | 构建树 |
+| --- | --- | --- | --- |
+| `windows-x64-asan` | Windows / VS2022 MSVC | `/fsanitize=address`（MSVC 无 UBSan） | `build-asan` |
+| `linux-x64-asan` | Linux / WSL、gcc 或 clang | `-fsanitize=address,undefined -fno-omit-frame-pointer -g` | `build-linux-asan` |
+
+它们共同固定这些缓存变量：
+
+```
+SIMPLEADER_BUILD_TESTS=ON        # 启用测试
+SIMPLEADER_CORE_TESTS_ONLY=ON    # 跳过 render/appcore/app_wx，只编 core + 中性测试
+SIMPLEADER_BUILD_WX=OFF
+SIMPLEADER_ENABLE_JS=OFF         # 不拉 quickjs-ng，避免把 JS 木马面混进解析通道
+SR_ENABLE_ASAN=ON                # 部署 asan 动态运行时 + 补 /Zi + 打 sanitizer 标签
+```
+
+`sanitizer` 标签集合（`ctest -L sanitizer` 单选、`-LE sanitizer` 排除）：
+
+- `fuzz_parsers`、`largefile_e2e`（`cmake/tests_fuzz.cmake`）
+- `parser_fuzz`、`rar_unpack`、`parser_security`、`mobi`、`chm`、`epub_boundary`、
+  `pdf`、`pdf_stream`、`container_stream`、`mobi_css`、`epub_toc`、`book_errors`
+  （`cmake/tests_parsers_core.cmake`，与常规树共用同一份清单）
+
+CTest 环境由 `sr_register_sanitizer_tests` 统一注入：
+`ASAN_OPTIONS=detect_leaks=0:abort_on_error=1:allocator_may_return_null=1`、
+`UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`。
+`detect_leaks=0` 是有意的：解析器存在一次性泄漏点（见 §11 的单例口径），
+泄漏单独跟踪，不让整条通道长期红着——**它检的是越界/UAF/UB，不是内存泄漏**。
+
+### 12.2 跑法（Windows）
+
+```powershell
+$env:VCPKG_ROOT = "C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg"
+& "C:\Program Files\CMake\bin\cmake.exe" --preset windows-x64-asan
+& "C:\Program Files\CMake\bin\cmake.exe" --build --preset windows-x64-asan     # /m:2，别抢核
+& "C:\Program Files\CMake\bin\ctest.exe" --preset windows-x64-asan -L sanitizer
+```
+
+构建树默认 `build-asan/`（被 `.gitignore` 的 `build-*/` 覆盖）。磁盘紧张时可
+`--preset windows-x64-asan -B ~/.capy/work/build-asan` 把树放到仓库外。
+
+### 12.3 实现位置
+
+- `cmake/asan.cmake`：`sr_test_deploy_runtime(<target>)` 把三方 DLL、`pdfium.dll`
+  以及（ASan 树）`clang_rt.asan_dynamic-x86_64.dll` + 同工具集 `vcruntime/msvcp`
+  拷到测试 exe 目录；`sr_register_sanitizer_tests(<test>...)` 打标签与注入环境。
+  工具集目录从 `CMAKE_CXX_COMPILER` 推导，VS2019/VS2022 都适用（旧版硬编码 VS2019 路径）。
+- `SR_ENABLE_ASAN` 只负责"运行期部署与标签"；**sanitizer 编译/链接标志必须来自 preset**
+  （`CMAKE_C/CXX_FLAGS`）——core/htmlcore/platform 是静态库，必须在全树层面加标志。
+
+### 12.4 Linux 通道的前置依赖
+
+`linux-x64-asan` 需要 `.wsl-deps/` 之外的系统依赖（Debian/Ubuntu）：
+
+```bash
+sudo apt install build-essential cmake pkg-config \
+     libtinyxml2-dev libboost-dev libharfbuzz-dev libfontconfig1-dev \
+     libfreetype-dev libsqlite3-dev libstb-dev cmark-gfm-dev  # cmark-gfm 若 apt 无则源码装
+# 源码安装（上游无 CONFIG 导出）：miniz、lunasvg、blake3 → /usr/local，见 §9/§4.2 的坑位说明
+```
+
+Linux 主线的构建树由跨平台线程维护；本文件只约定 sanitizer 通道消费它。
+
+---
+
+## 13. 性能基线回归（`tests/perf/perf-baseline.json`，2026-12-19）
+
+性能数字此前只靠手测（`SR_PAINT_STATS`、口口相传的 "51→92fps"），回退无声。
+`test_perf_baseline` 现在带阈值比较，注册为 CTest **`perf_baseline`**（`LABELS perf`）。
+
+### 13.1 测什么
+
+固定输入（`data/` 里已有的五格式语料，不引入新大文件），离屏 `HeadlessRenderer` 路径，
+窗口 900×680，逐帧复现宿主 `on_paint` 全链路（begin → clear → draw → end → rgba 读回）：
+
+| 基线字段 | 含义 |
+| --- | --- |
+| `open_ms` | 开书 + 解析（`BookFactory::create` + `load`） |
+| `layout_ms` | 首屏排版 |
+| `first_paint_ms` | 首帧 begin→读回 |
+| `frame_p50_ms` / `frame_p95_ms` | 滚动帧耗时分位 |
+| `draw_mean_ms` | 单帧绘制（draw-only，隔离光栅本体） |
+| `switch_mean_ms` | 翻章排版均值 |
+
+### 13.2 阈值口径
+
+- 判定：`cur > base × scale` 记超阈值；对 `< 10ms` 的小指标额外给 `+3ms` 绝对余量。
+- `scale`：Release **2.0**、Debug **3.0**（`SR_PERF_SCALE` 可覆写，须 >1）。
+- **Debug 构建默认只警告不失败**（`SR_PERF_STRICT=1` 可强制判红）。
+- 基线元数据记录 `platform / build_type / cpu / cores / view / frames / git / recorded_at`；
+  平台、核数或构建类型与当前不一致 → 自动降级为"只报告"，避免换机器背锅。
+- 退出码：0 = 通过/仅警告；1 = 有指标超阈值。
+
+### 13.3 跑法与录基线
+
+```powershell
+# 只跑性能回归（常规 ctest 里排除它：ctest -LE perf）
+ctest -R perf_baseline -C Release --output-on-failure
+
+# 训练/重录基线（换机器、换构建类型、有意优化后）
+test_perf_baseline.exe <repo>/data <build>/test-perf-baseline --update-baseline
+# 等价：$env:SR_PERF_UPDATE=1
+
+# 只复测单个格式 / 换帧数
+$env:SR_PERF_FILTER="EPUB"; $env:SR_PERF_FRAMES=25
+# 换基线文件
+$env:SR_PERF_BASELINE="D:\base\perf.json"
+```
+
+输出：stdout 的 `PERF | ...` 行（逐书全字段）+ `PERF-GATE | ...` 行（逐指标判定），
+以及构建树 `test-perf-baseline/perf-baseline-current.json`（与基线同格式，可直接 diff）。
+
+基线文件本身入库（`tests/perf/perf-baseline.json`），一次改动即可在 PR 里看到性能取舍。

@@ -11,11 +11,17 @@
 //   4. 内存：进程工作集峰值（peak）与预热后稳态（steady，kB）。
 //   5. 翻章成本：后续若干章 createFromString+render 均值（switch_mean）。
 //
-// 用法：test_perf_baseline [testdata_dir] [out_dir]
+//      6. 基线回归（2026-12-19）：测量结果与 tests/perf/perf-baseline.json 比对，
+//         超阈值的指标落 FAIL 并让 ctest 变红（细节见下方 compare_baseline 注释）。
+//
+// 用法：test_perf_baseline [testdata_dir] [out_dir] [--update-baseline]
 //       test_perf_baseline --open-trace <sr_open_trace.txt>
 // 环境：SR_PERF_FRAMES=N（默认 30）；SR_PERF_FILTER=格式名（可选，单格式复测）。
+//       SR_PERF_BASELINE=<path> 换基线文件；SR_PERF_UPDATE=1 等价 --update-baseline；
+//       SR_PERF_SCALE=2.5 覆写阈值倍数；SR_PERF_STRICT=1 让 Debug 构建也判红。
 //       --open-trace 模式：SR_BUDGET_FIRST_FRAME_MS / SR_BUDGET_TOTAL_MS 超限退出码 1。
-// 本目标不注册进 CTest（不占用回归用例计数，不拖慢常规 CTest）。
+// 退出码：0 = 通过/仅警告；1 = 有指标超阈值（Release 或 SR_PERF_STRICT）。
+// CTest：注册为 perf_baseline（LABELS perf，`ctest -LE perf` 可排除）。
 // ============================================================
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SdlBackend.h"
@@ -33,6 +39,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -41,6 +48,7 @@
 #include <memory>
 #include <numeric>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -549,6 +557,262 @@ static void print_row(const PerfRow& r) {
     std::cout << "\n";
 }
 
+// ============================================================================
+// 性能基线回归（2026-12-19）：把上面的时序测量固化成阈值比较，让悄悄回退变红。
+//
+// 口径：
+//   - 基线文件是手写 JSON（meta 一层 + rows 每行一条），解析只按行取键值对，
+//     不引入第三方 JSON 依赖；同一台机器上 git diff 可读。
+//   - 只比较"慢"才有意义的指标（开书/排版/首帧/滚动帧 p50·p95/draw-only/翻章）。
+//   - 阈值 = 基线 × scale（Release 2.0 / Debug 3.0），并对 <10ms 的小指标再加 3ms
+//     绝对余量，抑制 4 核笔记本上的抖动误报。
+//   - 基线由某一台机器录制，元数据记核数/构建类型/平台；三者对不上就只警告不失败
+//     （换机器不背锅）。Debug 构建默认只警告，SR_PERF_STRICT=1 才真红。
+// ============================================================================
+struct BaselineMeta {
+    std::unordered_map<std::string, std::string> s;   // platform/build_type/cpu/view/git/recorded_at
+    int cores = 0;
+    int frames = 0;
+};
+
+struct BaselineRow {
+    std::string fmt;
+    std::string book;
+    std::unordered_map<std::string, double> v;
+};
+
+// 参与比较的指标：key 是基线文件里的字段名，field 指向 PerfRow 的对应成员。
+struct MetricDef {
+    const char* key;
+    double PerfRow::* field;
+};
+
+static const MetricDef kGateMetrics[] = {
+    { "open_ms",        &PerfRow::load_ms },
+    { "layout_ms",      &PerfRow::layout_ms },
+    { "first_paint_ms", &PerfRow::first_paint_ms },
+    { "frame_p50_ms",   &PerfRow::frame_p50 },
+    { "frame_p95_ms",   &PerfRow::frame_p95 },
+    { "draw_mean_ms",   &PerfRow::draw_mean },
+    { "switch_mean_ms", &PerfRow::switch_mean },
+};
+
+static const char* build_type_name() {
+#ifdef SR_BUILD_TYPE
+    return SR_BUILD_TYPE;
+#elif defined(_DEBUG)
+    return "Debug";
+#else
+    return "Release";
+#endif
+}
+
+static BaselineMeta current_meta(int frames) {
+    BaselineMeta m;
+    m.s["platform"] =
+#ifdef _WIN32
+        "windows";
+#else
+        "linux";
+#endif
+    m.s["build_type"] = build_type_name();
+    const char* cpu = std::getenv("PROCESSOR_IDENTIFIER");   // Windows 自带；Linux 留空
+    m.s["cpu"] = cpu ? cpu : "";
+    m.cores = static_cast<int>(std::thread::hardware_concurrency());
+    char view[32];
+    std::snprintf(view, sizeof(view), "%dx%d", kViewW, kViewH);
+    m.s["view"] = view;
+#ifdef SR_GIT_HASH
+    m.s["git"] = SR_GIT_HASH;
+#else
+    m.s["git"] = "";
+#endif
+    m.frames = frames;
+    return m;
+}
+
+static std::string json_escape_text(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (char c : in) {
+        if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(c); }
+        else if (static_cast<unsigned char>(c) < 0x20) out.push_back(' ');
+        else out.push_back(c);
+    }
+    return out;
+}
+
+static void write_baseline_json(std::ostream& os, const BaselineMeta& m,
+                                const std::vector<PerfRow>& rows) {
+    os << "{\n";
+    os << "  \"schema\": 1,\n";
+    os << "  \"meta\": {\n";
+    os << "    \"platform\": \"" << json_escape_text(m.s.at("platform")) << "\",\n";
+    os << "    \"build_type\": \"" << json_escape_text(m.s.at("build_type")) << "\",\n";
+    os << "    \"cpu\": \"" << json_escape_text(m.s.at("cpu")) << "\",\n";
+    os << "    \"cores\": " << m.cores << ",\n";
+    os << "    \"view\": \"" << json_escape_text(m.s.at("view")) << "\",\n";
+    os << "    \"frames\": " << m.frames << ",\n";
+    os << "    \"git\": \"" << json_escape_text(m.s.at("git")) << "\",\n";
+    os << "    \"recorded_at\": \"" << json_escape_text(m.s.at("recorded_at")) << "\"\n";
+    os << "  },\n";
+    os << "  \"rows\": [\n";
+    char buf[64];
+    bool first = true;
+    for (const auto& r : rows) {
+        if (!r.ok) continue;
+        if (!first) os << ",\n";
+        first = false;
+        os << "    {\"fmt\": \"" << json_escape_text(r.fmt) << "\", \"book\": \""
+           << json_escape_text(r.book) << "\"";
+        for (const auto& md : kGateMetrics) {
+            std::snprintf(buf, sizeof(buf), "%.3f", r.*(md.field));
+            os << ", \"" << md.key << "\": " << buf;
+        }
+        os << "}";
+    }
+    os << "\n  ]\n}\n";
+}
+
+// 单行 JSON 取键值对：{"fmt": "TXT", "load_ms": 1.25} → pairs。
+// 只处理本文件写出的形态（无嵌套、无转义字符串），够用且无依赖。
+static void json_line_pairs(const std::string& line,
+                            std::unordered_map<std::string, std::string>& out) {
+    size_t i = 0;
+    const size_t n = line.size();
+    while (i < n) {
+        const size_t q0 = line.find('"', i);
+        if (q0 == std::string::npos) break;
+        const size_t q1 = line.find('"', q0 + 1);
+        if (q1 == std::string::npos) break;
+        const std::string key = line.substr(q0 + 1, q1 - q0 - 1);
+        i = q1 + 1;
+        const size_t colon = line.find(':', i);
+        if (colon == std::string::npos) break;
+        size_t p = colon + 1;
+        while (p < n && (line[p] == ' ' || line[p] == '\t')) ++p;
+        std::string val;
+        if (p < n && line[p] == '"') {
+            const size_t v1 = line.find('"', p + 1);
+            if (v1 == std::string::npos) break;
+            val = line.substr(p + 1, v1 - p - 1);
+            i = v1 + 1;
+        } else {
+            size_t e = p;
+            while (e < n && line[e] != ',' && line[e] != '}') ++e;
+            val = line.substr(p, e - p);
+            while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) val.pop_back();
+            i = e;
+        }
+        if (!key.empty()) out[key] = val;
+    }
+}
+
+static bool read_baseline(const fs::path& file, BaselineMeta& meta,
+                          std::vector<BaselineRow>& rows) {
+    std::ifstream f(file, std::ios::binary);
+    if (!f) return false;
+    std::string line;
+    while (std::getline(f, line)) {
+        std::unordered_map<std::string, std::string> kv;
+        json_line_pairs(line, kv);
+        if (kv.find("fmt") != kv.end()) {
+            BaselineRow r;
+            r.fmt = kv["fmt"];
+            r.book = kv.count("book") ? kv["book"] : "";
+            for (const auto& md : kGateMetrics) {
+                auto it = kv.find(md.key);
+                if (it != kv.end()) r.v[md.key] = std::atof(it->second.c_str());
+            }
+            rows.push_back(std::move(r));
+            continue;
+        }
+        if (kv.count("cores")) meta.cores = std::atoi(kv["cores"].c_str());
+        if (kv.count("frames")) meta.frames = std::atoi(kv["frames"].c_str());
+        for (const char* k : { "platform", "build_type", "cpu", "view", "git", "recorded_at" }) {
+            auto it = kv.find(k);
+            if (it != kv.end()) meta.s[k] = it->second;
+        }
+    }
+    return !rows.empty();
+}
+
+// 比较当前行与基线行，打印 PERF-GATE 行；返回失败条数（致命）。
+static int compare_baseline(const fs::path& file, const BaselineMeta& cur,
+                            const std::vector<PerfRow>& rows, double scale, bool strict) {
+    BaselineMeta base;
+    std::vector<BaselineRow> baseRows;
+    if (!read_baseline(file, base, baseRows)) {
+        std::cout << "PERF-GATE | verdict=NO-BASELINE | file=" << file.u8string()
+                  << " | 先用 --update-baseline 录制（本次只测量，不判红）\n";
+        return 0;
+    }
+
+    const bool isDebug = std::string(build_type_name()) == "Debug";
+    const bool compat = base.s.count("platform") && cur.s.count("platform") &&
+                        base.s.at("platform") == cur.s.at("platform") &&
+                        base.cores == cur.cores &&
+                        base.s.count("build_type") &&
+                        base.s.at("build_type") == cur.s.at("build_type");
+    const bool enforce = compat && (!isDebug || strict);
+
+    std::cout << "PERF-GATE | baseline=" << file.u8string()
+              << " | recorded_at=" << (base.s.count("recorded_at") ? base.s.at("recorded_at") : "?")
+              << " | base_cores=" << base.cores << " cur_cores=" << cur.cores
+              << " | base_build=" << (base.s.count("build_type") ? base.s.at("build_type") : "?")
+              << " cur_build=" << cur.s.at("build_type")
+              << " | scale=" << scale
+              << " | mode=" << (enforce ? "enforce" : "warn-only") << "\n";
+    if (!compat) {
+        std::cout << "PERF-GATE | baseline-mismatch：基线不是本机/本构建类型录的，"
+                     "本次只报告不失败（换机器请重录）\n";
+    } else if (isDebug && !strict) {
+        std::cout << "PERF-GATE | Debug 构建默认只警告（SR_PERF_STRICT=1 可强制判红）\n";
+    }
+
+    int checked = 0, fails = 0, warns = 0;
+    for (const auto& r : rows) {
+        if (!r.ok) continue;
+        const BaselineRow* b = nullptr;
+        for (const auto& br : baseRows) {
+            if (br.fmt == r.fmt && br.book == r.book) { b = &br; break; }
+        }
+        if (!b) {
+            std::cout << "PERF-GATE | book=" << r.book << " | metric=* | verdict=warn"
+                         " | 基线里没有这本（新增样本请重录基线）\n";
+            ++warns;
+            continue;
+        }
+        for (const auto& md : kGateMetrics) {
+            auto it = b->v.find(md.key);
+            if (it == b->v.end()) continue;
+            const double bv = it->second;
+            const double cv = r.*(md.field);
+            if (bv <= 0.0 || bv < 0.5 || cv <= 0.0) continue;   // 量级太小，噪声占满
+            ++checked;
+            const double limit = bv * scale + (bv < 10.0 ? 3.0 : 0.0);
+            const double ratio = cv / bv;
+            if (cv > limit) {
+                std::cout << "PERF-GATE | book=" << r.book << " | metric=" << md.key
+                          << " | base=" << bv << " | cur=" << cv
+                          << " | ratio=" << ratio << " | limit=" << limit
+                          << " | verdict=" << (enforce ? "FAIL" : "warn") << "\n";
+                if (enforce) ++fails; else ++warns;
+            } else if (ratio > scale * 0.7) {
+                std::cout << "PERF-GATE | book=" << r.book << " | metric=" << md.key
+                          << " | base=" << bv << " | cur=" << cv
+                          << " | ratio=" << ratio << " | verdict=warn(接近阈值)\n";
+                ++warns;
+            }
+        }
+    }
+
+    std::cout << "PERF-GATE | verdict=" << (fails > 0 ? "FAIL" : "PASS")
+              << " | checked=" << checked << " | fails=" << fails
+              << " | warns=" << warns << "\n";
+    return fails;
+}
+
 } // namespace
 
 // ---------------- C4：GUI 开书 trace 阈值检查（--open-trace <file>） ----------------
@@ -611,6 +875,25 @@ int main(int argc, char** argv) {
     int frames = 30;
     if (const char* e = std::getenv("SR_PERF_FRAMES")) frames = std::max(5, std::atoi(e));
     const std::string filter = std::getenv("SR_PERF_FILTER") ? std::getenv("SR_PERF_FILTER") : "";
+
+    // 基线回归开关：--update-baseline（或 SR_PERF_UPDATE=1）录制，否则比较。
+    bool updateBaseline = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--update-baseline") == 0) updateBaseline = true;
+    }
+    if (const char* e = std::getenv("SR_PERF_UPDATE")) updateBaseline = updateBaseline || std::atoi(e) != 0;
+    const bool strict = std::getenv("SR_PERF_STRICT") ? std::atoi(std::getenv("SR_PERF_STRICT")) != 0 : false;
+    double scale = std::string(build_type_name()) == "Debug" ? 3.0 : 2.0;
+    if (const char* e = std::getenv("SR_PERF_SCALE")) {
+        const double v = std::atof(e);
+        if (v > 1.0) scale = v;
+    }
+#ifdef SR_PERF_BASELINE_PATH
+    fs::path baselinePath = SR_PERF_BASELINE_PATH;
+#else
+    fs::path baselinePath = fs::path(td).parent_path() / "tests" / "perf" / "perf-baseline.json";
+#endif
+    if (const char* e = std::getenv("SR_PERF_BASELINE")) baselinePath = fs::path(std::string(e));
 
     struct Corpus { const char* fmt; const char* file; };
     const std::vector<Corpus> corpus = {
@@ -683,5 +966,44 @@ int main(int argc, char** argv) {
             snap << "\n";
         }
     }
-    return 0;
+
+    // ---- 基线回归：录制或比较 ----
+    BaselineMeta meta = current_meta(frames);
+    {
+        const std::time_t now = std::time(nullptr);
+        char ts[32] = "";
+        std::tm tmv{};
+#ifdef _WIN32
+        localtime_s(&tmv, &now);
+#else
+        localtime_r(&now, &tmv);
+#endif
+        std::strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", &tmv);
+        meta.s["recorded_at"] = ts;
+    }
+
+    // 本次运行的结构化快照（与基线同格式，便于 diff / 归档）
+    if (std::ofstream cur(out / "perf-baseline-current.json", std::ios::binary)) {
+        write_baseline_json(cur, meta, rows);
+    }
+
+    if (updateBaseline) {
+        std::error_code bec;
+        if (baselinePath.has_parent_path()) fs::create_directories(baselinePath.parent_path(), bec);
+        std::ofstream bf(baselinePath, std::ios::binary);
+        if (!bf) {
+            std::cerr << "PERF-GATE | 无法写入基线：" << baselinePath.u8string() << "\n";
+            return 2;
+        }
+        write_baseline_json(bf, meta, rows);
+        int recorded = 0;
+        for (const auto& r : rows) if (r.ok) ++recorded;
+        std::cout << "PERF-GATE | verdict=UPDATED | file=" << baselinePath.u8string()
+                  << " | rows=" << recorded << " | cores=" << meta.cores
+                  << " | build=" << meta.s["build_type"] << "\n";
+        return 0;
+    }
+
+    const int fails = compare_baseline(baselinePath, meta, rows, scale, strict);
+    return fails > 0 ? 1 : 0;
 }

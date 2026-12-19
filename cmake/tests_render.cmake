@@ -116,8 +116,8 @@ target_compile_features(test_svg_cache PRIVATE cxx_std_17)
 add_test(NAME svg_cache COMMAND test_svg_cache)
 
 # ---------------------------------------------------------------------------
-# P2 性能基线探针（离线，不注册进 CTest）：五格式打开/首屏/滚动帧时序 + 内存。
-# 渲染后端固定 Skia（与 app_wx 同源），不占用回归用例计数。
+# P2 性能基线：五格式打开/首屏/滚动帧时序 + 内存；2026-12-19 起带基线阈值比较，
+# 注册为 CTest（LABELS perf，`ctest -LE perf` 排除），回归数字落 tests/perf/。
 # ---------------------------------------------------------------------------
 add_executable(test_perf_baseline
     tests/unit/test_perf_baseline.cpp
@@ -131,18 +131,26 @@ target_include_directories(test_perf_baseline PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${STB_INCLUDE_DIR}
 )
-target_compile_definitions(test_perf_baseline PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_compile_definitions(test_perf_baseline PRIVATE
+    SR_RENDER_BACKEND_SDL=1
+    # 基线文件与构建类型：阈值口径依赖它们，缺了基线回归只能退化成纯测量。
+    SR_PERF_BASELINE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/perf/perf-baseline.json"
+    SR_BUILD_TYPE="$<CONFIG>"
+    SR_GIT_HASH="${SR_GIT_HASH}")
 target_link_libraries(test_perf_baseline PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_perf_baseline PRIVATE cxx_std_17)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
 endif()
-# 性能冒烟回归：5 帧轻量跑全语料，超时作为延迟/回归阈值（产物落构建树）。
+# 性能回归（2026-12-19）：15 帧取 p50/p95，与 tests/perf/perf-baseline.json 比对，
+# 超阈值退出码 1。Release 真红；Debug 只警告（SR_PERF_STRICT=1 可强制）。
+# 基线由本机 Release 录制（`ctest -R perf_baseline` 前先 --update-baseline）；
+# 换机器/换构建类型时元数据不匹配，自动降级为只报告。
 add_test(NAME perf_baseline
          COMMAND test_perf_baseline ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/test-perf-baseline)
 set_tests_properties(perf_baseline PROPERTIES
-    TIMEOUT 600
-    ENVIRONMENT "SR_PERF_FRAMES=5"
+    TIMEOUT 900
+    ENVIRONMENT "SR_PERF_FRAMES=15"
     LABELS "perf")
 
 # ---------------------------------------------------------------------------
