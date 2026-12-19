@@ -559,6 +559,9 @@ namespace mobi {
         uint64_t m_cache_epoch = 0;    // 共享章节缓存键：失效代号（clear/TOC 注入后递增）
         std::string m_load_error;      // B6：最近一次 load 失败细节
         LoadErrorKind m_load_error_kind = LoadErrorKind::None;  // B6：失败类别
+        // 字数惰性统计：首次 get_total_words 计算后缓存（不参与 load 热路径）
+        size_t m_total_words = 0;
+        bool m_words_computed = false;
         // 资源记录：图像走 off/len 单记录切片；flow 资源（书内 CSS 等）可跨多条
         // 连续记录，rec_last 为区间末记录（含，单记录 = rec_index），decomp_begin
         // 为资源起点在首记录解压流内的偏移（含，纯单记录 = 0）。
@@ -676,6 +679,9 @@ namespace mobi {
         bool decompressRecord(uint32_t record_index, std::vector<uint8_t>& out);
         // 惰性构建指定章节的完整 HTML 文档（解压→转码→改写→包壳），命中 LRU 则零重建。
         std::vector<uint8_t> buildChapterDoc(size_t chapter_idx);
+        // 目录锚点轻量扫描：只解压该章覆盖的记录并收集 id="fileposNNN"，
+        // 不转码/不改写/不包壳（load 期同章多目录项定位用，替代整章构建）。
+        std::vector<std::string> scanFileposAnchors(size_t chapter_idx);
         std::string chapterCacheKey(size_t chapter_idx) const;
         size_t calcExtraSize(const uint8_t* data, uint32_t length, uint16_t flags, bool& ok) const;
 
@@ -820,6 +826,9 @@ namespace mobi {
         std::string get_error() override { return m_load_error; }
         LoadErrorKind load_error_kind() const override { return m_load_error_kind; }
         std::vector<uint32_t> get_chapter_text_sizes() override;
+        // 字数：首查时逐章惰性构建文档并计数（后台线程调用；不在 load 热路径）。
+        size_t get_total_words() override;
+        bool defer_word_count() const override { return true; }
         BookFormatInfo format_info() const override;
         std::vector<OCFRef>& get_spine() override { return m_ocf_package.spine; }
         OCFPackage& get_ocf_package() override { return m_ocf_package; }

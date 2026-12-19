@@ -1,4 +1,5 @@
 #include "MobiBook.h"
+#include "WordCount.h"
 #include "SharedChapterCache.h"
 #include "TextUtil.h"
 #include <filesystem>
@@ -1126,6 +1127,40 @@ namespace mobi {
             if (p[i] == '<') return true;
         }
         return false;
+    }
+
+    // 目录锚点轻量扫描：只解压该章覆盖的记录并收集 id="fileposNNN" 锚点编号。
+    // 旧实现为同章多目录项定位在 load 期调 buildChapterDoc（转码+改写+包壳+
+    // 入共享缓存），等于开书就把整本正文解压一遍；这里只做记录级子串搜索。
+    std::vector<std::string> MobiBook::scanFileposAnchors(size_t chapter_idx) {
+        std::vector<std::string> anchors;
+        if (chapter_idx >= m_chapters.size()) return anchors;
+        const ChapterRec& ch = m_chapters[chapter_idx];
+        if (!ch.valid) return anchors;
+        std::string bytes;
+        for (uint32_t r = ch.rec_first; r <= ch.rec_last; ++r) {
+            std::vector<uint8_t> raw;
+            if (!decompressRecord(r, raw) || raw.empty()) continue;
+            bytes.append(reinterpret_cast<const char*>(raw.data()), raw.size());
+        }
+        for (const char* pat : { "id=\"filepos", "id='filepos" }) {
+            const size_t plen = std::strlen(pat);
+            size_t p = 0;
+            while ((p = bytes.find(pat, p)) != std::string::npos) {
+                const size_t d0 = p + plen;
+                size_t d1 = d0;
+                while (d1 < bytes.size() &&
+                       std::isdigit(static_cast<unsigned char>(bytes[d1])))
+                    ++d1;
+                if (d1 > d0) {
+                    std::string id = bytes.substr(d0, d1 - d0);
+                    if (std::find(anchors.begin(), anchors.end(), id) == anchors.end())
+                        anchors.push_back(std::move(id));
+                }
+                p = d0;
+            }
+        }
+        return anchors;
     }
 
     // 惰性章节构建：命中 LRU 零重建；否则按记录区间解压、转码、改写、包壳后入缓存。
@@ -2858,27 +2893,18 @@ namespace mobi {
             for (auto& [chap, idxs] : by_chap) {
                 if (idxs.empty() || chap < 0 || chap >= static_cast<int>(m_chapters.size()))
                     continue;
-                std::vector<uint8_t> bin = buildChapterDoc(static_cast<size_t>(chap));
-                if (bin.empty()) continue;
-                const std::string html(bin.begin(), bin.end());
-                std::vector<std::string> anchors;
-                for (const char* pat : { "id=\"filepos", "id='filepos" }) {
-                    const size_t plen = std::strlen(pat);
-                    size_t p = 0;
-                    while ((p = html.find(pat, p)) != std::string::npos) {
-                        const size_t d0 = p + plen;
-                        size_t d1 = d0;
-                        while (d1 < html.size() && std::isdigit(
-                                   static_cast<unsigned char>(html[d1])))
-                            ++d1;
-                        if (d1 > d0) {
-                            std::string id = html.substr(d0, d1 - d0);
-                            if (std::find(anchors.begin(), anchors.end(), id) == anchors.end())
-                                anchors.push_back(std::move(id));
-                        }
-                        p = d0;
-                    }
+                // 开书期不解压整章：KF8 由下方 kf8pos 注入负责（fid/off 坐标），
+                // 纯文本没有锚点；MOBI7 仅在确有"章内中部"条目时才扫描记录。
+                if (m_is_kf8 || m_is_plain_text) continue;
+                const uint32_t chap_start_scan =
+                    (static_cast<size_t>(chap) < m_text_offsets.size())
+                    ? static_cast<uint32_t>(m_text_offsets[static_cast<size_t>(chap)]) : 0u;
+                bool needs_locate = false;
+                for (size_t idx : idxs) {
+                    if (toc_pos[idx] > chap_start_scan + 64u) { needs_locate = true; break; }
                 }
+                if (!needs_locate) continue;   // 全部章首条目：裸链接即可，无需解压
+                std::vector<std::string> anchors = scanFileposAnchors(static_cast<size_t>(chap));
                 if (anchors.empty()) {
                     if (!m_is_kf8) {
                         // MOBI6/7 源 HTML 无 id=filepos 锚点：在记录解码文本的 filepos
@@ -3438,6 +3464,31 @@ namespace mobi {
         return "Chapter " + std::to_string(spine_id + 1);
     }
 
+    // 字数：首查时逐章 buildChapterDoc（内部有界 LRU，翻章过的章节零重建）后
+    // 用 Gumbo 去标签计数；结果缓存，之后 O(1)。宿主按 defer_word_count() 在
+    // 首屏之后再调用，不占 load 热路径。
+    size_t MobiBook::get_total_words() {
+        size_t chapter_count = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lk(mtx_);
+            if (m_words_computed) return m_total_words;
+            chapter_count = m_chapters.size();
+        }
+        size_t total = 0;
+        for (size_t i = 0; i < chapter_count; ++i) {
+            std::vector<uint8_t> bin = buildChapterDoc(i);
+            if (bin.empty()) continue;
+            total += bookword::count_html(
+                std::string(bin.begin(), bin.end()));
+        }
+        std::lock_guard<std::recursive_mutex> lk(mtx_);
+        if (!m_words_computed) {
+            m_total_words = total;
+            m_words_computed = true;
+        }
+        return m_total_words;
+    }
+
     // 廉价尺寸：KF8 用记录累计偏移差（解压流字节数，精确）；MOBI7 每条正文记录
     // 解压上限为 record_size（4096），按记录数估算，content_cut 章节取裁剪后上限。
     std::vector<uint32_t> MobiBook::get_chapter_text_sizes() {
@@ -3497,6 +3548,8 @@ namespace mobi {
         m_cache_mtime = 0;
         m_load_error.clear();
         m_load_error_kind = LoadErrorKind::None;
+        m_total_words = 0;
+        m_words_computed = false;
         m_res_records.clear();
         m_flow_records.clear();
         m_text_offsets.clear();
