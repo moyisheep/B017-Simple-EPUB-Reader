@@ -8,6 +8,11 @@
 // 像素口径：半径 = max(1, round(font_size * 0.1))，取整到设备像素；点是填充方块
 // （渲染目标只有 fill_rect 一种实心图元，2~3px 下与圆点视觉无差）。under 时点落在
 // 文本运行框底部内侧；over 时落在顶部内侧。空白字符不画。
+//
+// 已知近似（不是疏漏）：渲染目标目前只有 fill_rect 一种实心图元，所以「点」是
+// 2r×2r 的方块。16px 字号下 r≈1.6→3px，视觉上就是点；要画真圆需要先给
+// IRenderTarget 增加椭圆/圆图元（Skia 侧 drawCircle），那是渲染层的一件事，
+// 不在本助手范围内——改动时请同步 HeadlessRenderer 与 SdlBackend 两处实现。
 #pragma once
 
 #include "RenderInterfaces.h"
