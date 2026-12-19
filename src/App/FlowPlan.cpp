@@ -1,0 +1,83 @@
+// FlowPlan.cpp —— 连续滚动单一坐标空间与视口绘制计划（纯模型）。
+// 见 FlowPlan.h；不变量与随机位姿断言在 tests/unit/test_flow_plan.cpp。
+#include "FlowPlan.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace flow {
+
+double max_global(const scrollmetrics::BookMetrics& metrics, double viewport_height)
+{
+    const double viewport = std::max(0.0, viewport_height);
+    return std::max(0.0, metrics.total() - viewport);
+}
+
+double clamp_global(const scrollmetrics::BookMetrics& metrics, double global,
+                    double viewport_height)
+{
+    if (!std::isfinite(global)) global = 0.0;
+    return std::clamp(global, 0.0, max_global(metrics, viewport_height));
+}
+
+Anchor from_global(const scrollmetrics::BookMetrics& metrics, double global)
+{
+    if (metrics.count() <= 0) return Anchor{};
+    const double total = metrics.total();
+    const double g = std::isfinite(global) ? std::clamp(global, 0.0, total) : 0.0;
+    const scrollmetrics::ChapterPos pos = metrics.locate(g);
+    if (pos.spine < 0) return Anchor{};
+    Anchor anchor;
+    anchor.unit = pos.spine;
+    anchor.local = std::max(0.0, g - metrics.prefix(pos.spine));
+    return anchor;
+}
+
+double to_global(const scrollmetrics::BookMetrics& metrics, Anchor anchor)
+{
+    if (metrics.count() <= 0) return 0.0;
+    const int unit = std::clamp(anchor.unit, 0, metrics.count() - 1);
+    const double local = std::isfinite(anchor.local) ? anchor.local : 0.0;
+    return metrics.prefix(unit) +
+           std::clamp(local, 0.0, static_cast<double>(metrics.height(unit)));
+}
+
+Plan plan(const scrollmetrics::BookMetrics& metrics, double global, double viewport_height)
+{
+    Plan out;
+    out.viewport_height = std::max(1.0, viewport_height);
+    out.global = clamp_global(metrics, global, out.viewport_height);
+    out.anchor = from_global(metrics, out.global);
+    if (out.anchor.unit < 0) return out;
+
+    int first = -1;
+    int last = -1;
+    metrics.visible_range(out.global, out.viewport_height, first, last);
+    if (first < 0 || last < first) return out;
+
+    const int count = metrics.count();
+    for (int unit = std::max(0, first); unit <= std::min(count - 1, last); ++unit) {
+        const double height = static_cast<double>(metrics.height(unit));
+        if (!(height > 0.0)) continue;   // 零高单元不占带
+        const double top = metrics.prefix(unit) - out.global;
+        const double clip_top = std::max(0.0, top);
+        const double clip_bottom = std::min(out.viewport_height, top + height);
+        if (!(clip_bottom > clip_top)) continue;
+
+        Slice slice;
+        slice.unit = unit;
+        slice.top = top;
+        slice.height = height;
+        slice.clip_top = clip_top;
+        slice.clip_height = clip_bottom - clip_top;
+        out.slices.push_back(slice);
+    }
+    return out;
+}
+
+Plan plan_at(const scrollmetrics::BookMetrics& metrics, Anchor anchor, double viewport_height)
+{
+    return plan(metrics, to_global(metrics, anchor), viewport_height);
+}
+
+} // namespace flow

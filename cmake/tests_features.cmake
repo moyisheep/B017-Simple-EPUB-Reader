@@ -175,6 +175,19 @@ add_executable(test_scroll_metrics
 target_link_libraries(test_scroll_metrics PRIVATE platform)
 target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
 add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
+
+# 连续滚动单一坐标空间与视口绘制计划（纯算法，std-only）
+add_executable(test_flow_plan
+    tests/unit/test_flow_plan.cpp
+    src/App/FlowPlan.cpp
+    src/App/ScrollMetrics.cpp
+)
+target_include_directories(test_flow_plan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_flow_plan PRIVATE cxx_std_17)
+add_test(NAME flow_plan COMMAND test_flow_plan)
+
 add_test(NAME system_appearance COMMAND test_system_appearance)
 
 # F15：快捷键帮助汇总（默认/覆盖/禁用）。
