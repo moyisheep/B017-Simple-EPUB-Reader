@@ -17,4 +17,10 @@ body{background:var(--sr-bg);margin:0;}
 .sr-err-state{margin:0 0 12px;font-size:11.5px;font-weight:600;line-height:16px;color:var(--sr-danger);}
 .sr-err-title{margin:0;font-size:32px;font-weight:600;line-height:1.25;color:var(--sr-text);}
 .sr-err-desc{margin:20px auto 0;font-size:15px;line-height:1.8;color:var(--sr-text);max-width:22em;}
-</style></head><body><div class="sr-err"><div class="sr-doc"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44"><path d="M0.5 0.5 H23 M0.5 0.5 V43.5 M0.5 43.5 H35.5 M35.5 16 V43.5 M24 16 H35.5" fill="none" stroke="currentColor" stroke-width="1"/></svg></div><div class="sr-err-state">{{eyebrow}}</div><h1 class="sr-err-title">{{title}}</h1><p class="sr-err-desc">{{body}}</p></div></body></html>
+/* 路径行：宿主已把长路径收敛到 52 字符以内（最近一级目录 + 文件名），
+   所以这里不折行、不省略号，一行排开即可，避免撑破 560 容器。 */
+.sr-err-path{margin:14px auto 0;font-size:13px;line-height:1.6;color:var(--sr-text2);}
+.sr-err-path .k{color:var(--sr-text2);}
+.sr-err-path .v{color:var(--sr-text);}
+.sr-err-actions{margin-top:22px;}
+</style></head><body><div class="sr-err"><div class="sr-doc"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44"><path d="M0.5 0.5 H23 M0.5 0.5 V43.5 M0.5 43.5 H35.5 M35.5 16 V43.5 M24 16 H35.5" fill="none" stroke="currentColor" stroke-width="1"/></svg></div><div class="sr-err-state">{{eyebrow}}</div><h1 class="sr-err-title">{{title}}</h1><p class="sr-err-desc">{{body}}</p><div class="sr-err-path">{{path_row}}</div><div class="sr-err-actions"><a class="sr-btn sr-btn-primary" href="sr://open">{{action_open}}</a></div></div></body></html>

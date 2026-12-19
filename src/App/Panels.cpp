@@ -617,7 +617,8 @@ ErrorCopy pick_error_copy(int errorKind)
     }
 }
 
-std::string render_error_page(int errorKind, const std::string& bodyText)
+std::string render_error_page(int errorKind, const std::string& bodyText,
+                              const std::string& filePath)
 {
     const ErrorCopy copy = pick_error_copy(errorKind);
     // 正文优先用调用方给的具体说明；为空则退回类别说明。
@@ -639,6 +640,16 @@ std::string render_error_page(int errorKind, const std::string& bodyText)
     const float pad_top_raw = (viewport_h - 175.0f) * 0.5f - 24.0f;
     // 上限按视口四成取，任何异常尺寸下都不会把文档撑出视口量级。
     const int pad_top = static_cast<int>(std::min(std::max(16.0f, pad_top_raw), viewport_h * 0.4f));
+    // 页面只留「标题 + 一句说明 + 文件路径 + 动作」四件（错误契约）；错误码、阶段、
+    // 解析器原文一律只进 sr://error/copy 的剪贴板载荷，不出现在页面上。
+    const std::string shownPath = errorreport::shorten_path(filePath);
+    const std::string labelFile = std::string(lang::tr_or("msg.err.label_file", "涉及文件"));
+    // 路径未知（没有结构化失败信息）时整行留空，不显示「涉及文件：」空标签。
+    const std::string pathRow =
+        shownPath.empty()
+            ? std::string()
+            : "<span class=\"k\">" + escape_html(labelFile) + "：</span>" +
+                  "<span class=\"v\">" + escape_html(shownPath) + "</span>";
     std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
         {"theme_vars", ui_css::theme_vars(theme::current())},
@@ -646,6 +657,8 @@ std::string render_error_page(int errorKind, const std::string& bodyText)
         {"eyebrow", escape_html(state)},
         {"title", escape_html(std::string(lang::tr_or("msg.err_title", copy.title)))},
         {"body", escape_html(desc)},
+        {"path_row", pathRow},
+        {"action_open", escape_html(std::string(lang::tr_or("msg.err.action_open", "打开其他文件")))},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;
@@ -657,13 +670,14 @@ std::string compose_error_html(int errorKind, const std::string& msg)
 {
     // msg 是技术细节（可能含错误码/路径）：按 §11 不进正文，只写日志。
     (void)msg;
-    return render_error_page(errorKind, std::string());
+    return render_error_page(errorKind, std::string(), std::string());
 }
 
 std::string compose_error_html(const notify::LoadFailureInfo& failure)
 {
-    // 结构化失败只用于决定「类别」与日志，页面本身仍只有四件元素（§11）。
-    return render_error_page(failure.kind, std::string());
+    // 结构化失败决定类别、文件路径与日志；页面上只用 file（路径行），
+    // 其余技术字段仍只进 sr://error/copy 的剪贴板载荷。
+    return render_error_page(failure.kind, std::string(), failure.file);
 }
 
 // P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时
