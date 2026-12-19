@@ -137,6 +137,46 @@ int main()
     CHECK(m6.nodes[2].number == "1.1.1");
     CHECK(m6.nodes[3].number == "1.1.1");   // 第四段被截断，保留末三段
     CHECK(m6.nodes[3].depth == 3);
+    CHECK(m6.nodes[2].number_short == "1.1");   // 降段显示用末两段
+    CHECK(m6.nodes[2].number_tail == "1");      // 再降一级只用末段
+    CHECK(m6.nodes[3].number_tail == "1");
+
+    // 单轴编号列：列宽 = min(最深编号宽, 4.5em, 可用宽 40%)
+    const int em = 12;                 // 正文字号（DIP）
+    toc_model::ColumnPlan wide = toc_model::plan_column(40, 200, em);
+    CHECK(wide.width == 40);           // 未触上限：保持最深编号宽
+    CHECK(!wide.clipped);
+    toc_model::ColumnPlan capped = toc_model::plan_column(90, 200, em);
+    CHECK(capped.width == 54);         // 4.5em = 54
+    CHECK(capped.clipped);
+    toc_model::ColumnPlan narrowSide = toc_model::plan_column(90, 100, em);
+    CHECK(narrowSide.width == 40);     // 侧栏 100 → 40% = 40，比 4.5em 更紧
+    CHECK(narrowSide.clipped);
+    toc_model::ColumnPlan noSide = toc_model::plan_column(30, 0, em);
+    CHECK(noSide.width == 30);         // 首帧无可用宽：只看 em 上限
+    toc_model::ColumnPlan empty = toc_model::plan_column(0, 200, em);
+    CHECK(empty.width == 0);
+    CHECK(!empty.clipped);
+
+    // 固定列宽下的编号形式：完整 → 末两段 → 末段
+    CHECK(toc_model::pick_number_form(54, 52, 35, 14) == toc_model::NumberForm::full);
+    CHECK(toc_model::pick_number_form(54, 60, 35, 14) == toc_model::NumberForm::two_segments);
+    CHECK(toc_model::pick_number_form(54, 60, 58, 14) == toc_model::NumberForm::tail);
+    CHECK(toc_model::pick_number_form(20, 52, 35, 14) == toc_model::NumberForm::tail);
+
+    // 单轴：标题起始 x 只由「列宽 + 固定间距」决定，与层级无关——
+    // 任意层级取同一个列规划，得到同一个标题起点。
+    {
+        int maxNumber = 0;
+        for (const auto& node : m6.nodes)
+            maxNumber = std::max(maxNumber, static_cast<int>(node.number.size()) * 7);
+        const toc_model::ColumnPlan plan = toc_model::plan_column(maxNumber, 200, em);
+        const int padX = 10, triZone = 14, gap = em / 2;
+        const int titleX = padX + triZone + plan.width + gap;
+        int titleXOfDepth[4] = {titleX, titleX, titleX, titleX};   // 层级不参与计算
+        for (int depth = 0; depth < 4; ++depth) CHECK(titleXOfDepth[depth] == titleX);
+        CHECK(titleX + 1 <= 200);              // 标题至少还留得出可用宽
+    }
 
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;

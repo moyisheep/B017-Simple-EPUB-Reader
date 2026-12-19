@@ -23,11 +23,16 @@ void dfs(const Model& m, int node, std::vector<Row>& out)
 
 // 层级编号只保留末三段：深层目录（10.1.10.1）编号过长会挤压标签宽度。
 constexpr size_t kMaxNumberSegments = 3;
+// 降段显示的编号形式（列宽放不下完整编号时启用）。
+constexpr size_t kShortNumberSegments = 2;
+// 编号列宽上限：4.5em，且不超过侧栏可用宽的 40%。
+constexpr int kColumnMaxEmTenths = 45;
+constexpr int kColumnMaxAvailPercent = 40;
 
-std::string join_number(const std::vector<int>& path)
+std::string join_number(const std::vector<int>& path, size_t max_segments)
 {
-    const size_t start = path.size() > kMaxNumberSegments
-                             ? path.size() - kMaxNumberSegments : 0;
+    const size_t start = path.size() > max_segments
+                             ? path.size() - max_segments : 0;
     std::string s;
     for (size_t i = start; i < path.size(); ++i) {
         if (!s.empty()) s += ".";
@@ -41,7 +46,9 @@ void number_dfs(Model& m, int node, int depth, std::vector<int> path)
     if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
     Node& n = m.nodes[static_cast<size_t>(node)];
     n.depth = depth;
-    n.number = n.note ? std::string() : join_number(path);
+    n.number = n.note ? std::string() : join_number(path, kMaxNumberSegments);
+    n.number_short = n.note ? std::string() : join_number(path, kShortNumberSegments);
+    n.number_tail = n.note ? std::string() : join_number(path, 1);
     int ord = 0;
     for (int c : n.children) {
         if (m.nodes[static_cast<size_t>(c)].note) {
@@ -222,6 +229,24 @@ int row_of_node(const std::vector<Row>& rows, int node)
     for (size_t i = 0; i < rows.size(); ++i)
         if (rows[i].node == node) return static_cast<int>(i);
     return -1;
+}
+
+ColumnPlan plan_column(int max_number_width, int available_width, int em)
+{
+    ColumnPlan plan;
+    int cap = em > 0 ? em * kColumnMaxEmTenths / 10 : max_number_width;
+    if (available_width > 0) cap = std::min(cap, available_width * kColumnMaxAvailPercent / 100);
+    plan.width = std::max(0, std::min(max_number_width, cap));
+    plan.clipped = max_number_width > plan.width;
+    return plan;
+}
+
+NumberForm pick_number_form(int column_width, int full_width, int two_width, int tail_width)
+{
+    if (full_width <= column_width) return NumberForm::full;
+    if (two_width <= column_width) return NumberForm::two_segments;
+    (void)tail_width;   // 末段已是最短形式，放不下也不再降
+    return NumberForm::tail;
 }
 
 } // namespace toc_model
