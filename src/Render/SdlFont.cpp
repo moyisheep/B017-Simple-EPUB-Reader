@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -907,6 +908,19 @@ int SdlFontRec::advance_css_px(std::uint32_t cp) const
 }
 
 void clear_width_cache() { width_cache().clear(); }
+
+// 「系统字体可用」探测：UI 与正文都至少要有一个能覆盖拉丁 + CJK 的字面。
+// fontconfig 配置损坏、字体目录被清空、字体文件全被占用等情况下这里返回 false，
+// 由 App 层决定降级（画可辨识的纯色窗口 + 诊断日志），而不是让用户对着白窗口。
+bool has_usable_font()
+{
+    // 测试/取证开关：强制走「字体不可用」分支，让降级路径成为被验证过的路径，
+    // 而不是「写了但从没跑到」。生产构建不受影响（环境变量缺省即正常探测）。
+    if (const char* f = std::getenv("SR_TEST_NO_FONT")) {
+        if (f[0] && std::string(f) != "0") return false;
+    }
+    return fallback_face_cp(U'A') != nullptr && fallback_face_cp(0x4E2Du) != nullptr;
+}
 
 } // namespace sdl_detail
 } // namespace render

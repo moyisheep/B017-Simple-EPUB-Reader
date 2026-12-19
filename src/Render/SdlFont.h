@@ -163,6 +163,9 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px);
 
 // 清空 hb_font 缓存（FontLibrary::release_all 在销毁 FT_Face 之前调用）。
 void clear_hb_font_cache();
+// 系统字体是否可用（拉丁 + 常用汉字都要有覆盖）。字体全不可用时 App 层走降级页。
+bool has_usable_font();
+
 // 清空宽度原语缓存（release_all 释放字面之前调用，避免缓存留存已销毁字面的宽度）。
 void clear_width_cache();
 
