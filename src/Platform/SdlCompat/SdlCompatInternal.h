@@ -40,6 +40,19 @@ namespace plat {
     // ---- 像素格式转换（SdlCompatWindow.cpp）：RGB24 / RGBA32 → 32 位表面行 ----
     // bgra=false 时目标内存序为 R,G,B,X；true 时按 SDL 掩码判定为 B,G,R,X（小端 XRGB8888）。
     // 供落屏直写与回归测试共用同一实现（行尾/尾像素路径）。
+    // 标量参考实现与 SIMD 实现分开导出：单测对拍两条路径必须逐字节一致，
+    // 现场排查可用 SR_NO_SIMD=1 强制标量。
+    void rgb24_to_x32_scalar(const unsigned char* src, int w, int h, int srcStride,
+                             unsigned char* dst, int dstStride, bool bgra);
+    void rgb24_to_x32_simd(const unsigned char* src, int w, int h, int srcStride,
+                           unsigned char* dst, int dstStride, bool bgra);
+    // AVX2 实现单独编译单元（RgbConvertAvx2.cpp，由 /arch:AVX2 编译）；
+    // 调用前必须用 cpu_supports_avx2() 守卫，本函数自身不做探测。
+    void rgb24_to_x32_avx2(const unsigned char* src, int w, int h, int srcStride,
+                           unsigned char* dst, int dstStride, bool bgra);
+    bool cpu_supports_avx2();
+    // 编译开关与 CPU 能力同时成立才算 AVX2 生效（单测据此证明对拍非空断言）。
+    bool rgb24_x32_avx2_active();
     void rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
                          unsigned char* dst, int dstStride, bool bgra);
     void rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,

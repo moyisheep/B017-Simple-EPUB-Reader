@@ -13,6 +13,7 @@ if(SIMPLEADER_BUILD_WX)
         src/Platform/SdlCompat/SdlCompatDraw.cpp
         src/Platform/SdlCompat/SdlCompatSoft.cpp
         src/Platform/SdlCompat/SdlCompatMenu.cpp
+        src/Platform/SdlCompat/RgbConvertAvx2.cpp   # 仅此文件 /arch:AVX2，见下
     )
 
     # SDL3 兼容层独立成库：app_wx 与依赖 wxImage 等兼容实现的测试（如 host_image_util）
@@ -34,6 +35,17 @@ if(SIMPLEADER_BUILD_WX)
         PRIVATE platform render htmlcore   # htmlcore：litehtml 公共头（SdlFont.h 等）
         PUBLIC  ${SR_WX_LIBS}
     )
+
+    # AVX2 转换实现单独编译：只给这一个文件开 /arch:AVX2，sdl_compat 其余部分仍是
+    # SSE2 基线，避免代码生成口径整体迁移（那会污染滚动帧测量的归因）。
+    if(MSVC AND SIMPLEADER_ENABLE_AVX2)
+        set_source_files_properties(src/Platform/SdlCompat/RgbConvertAvx2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        target_compile_definitions(sdl_compat PUBLIC SR_RGB_AVX2=1)   # PUBLIC：单测按同一开关点名 AVX2 实现
+    else()
+        target_compile_definitions(sdl_compat PUBLIC SR_RGB_AVX2=0)
+    endif()
+
 
     # -----------------------------------------------------------------------
     # E7/B2 源集分层（03 报告迁移步骤 7 + wx 跨平台方案 §2.3）：三档清晰化——
