@@ -2,7 +2,7 @@
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "SdlCompatInternal.h"
-#include "../Platform.h"   // plat::ui_scale / apply_ui_scale（公开面声明）
+#include "../Platform.h"   // plat::ui_scale / apply_ui_scale / plat::fopen_utf8（统计文件打开）
 #include "../DebugLog.h"   // plat::debug_log（SR_DEBUG 下写 debug.log）
 #include "../StatsFormat.h"
 
