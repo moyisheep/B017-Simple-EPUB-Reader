@@ -57,11 +57,15 @@ Plan plan(const scrollmetrics::BookMetrics& metrics, double global, double viewp
 
     const int count = metrics.count();
     for (int unit = std::max(0, first); unit <= std::min(count - 1, last); ++unit) {
-        const double height = static_cast<double>(metrics.height(unit));
-        if (!(height > 0.0)) continue;   // 零高单元不占带
+        // 上下边界都取自相邻前缀（prefix[unit+1] 对 unit=count-1 即 total），
+        // 相邻切片的公共边界因此是同一个 double 值：宿主按设备像素截断裁剪时
+        // 不会出现 1px 缝/叠。
         const double top = metrics.prefix(unit) - out.global;
+        const double bottom = metrics.prefix(unit + 1) - out.global;
+        const double height = bottom - top;
+        if (!(height > 0.0)) continue;   // 零高单元不占带
         const double clip_top = std::max(0.0, top);
-        const double clip_bottom = std::min(out.viewport_height, top + height);
+        const double clip_bottom = std::min(out.viewport_height, bottom);
         if (!(clip_bottom > clip_top)) continue;
 
         Slice slice;

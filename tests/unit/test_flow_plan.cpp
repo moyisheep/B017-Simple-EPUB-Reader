@@ -57,6 +57,7 @@ static void check_plan_invariants(const BookMetrics& bm, const Plan& p)
     int previous_unit = -1;
     double previous_top = 0.0;
     double previous_height = 0.0;
+    double previous_clip_bottom = 0.0;
     bool has_previous = false;
     for (const Slice& s : p.slices) {
         CHECK(s.unit >= 0 && s.unit < count);
@@ -71,10 +72,15 @@ static void check_plan_invariants(const BookMetrics& bm, const Plan& p)
         if (has_previous) {
             // 章间严格衔接：上一片底 == 下一片顶（零高单元不参与，也不留缝）。
             CHECK(feq(s.top, previous_top + previous_height));
+            // 可见带公共边界由同一前缀值导出：宿主按设备像素截断裁剪时相邻章
+            // 恰好拼合（残差只可能是 double 累加的 1 ulp，远小于 1 设备像素）。
+            if (s.clip_top > 0.0 && previous_clip_bottom < p.viewport_height)
+                CHECK(std::fabs(s.clip_top - previous_clip_bottom) <= 1e-9);
         }
         previous_unit = s.unit;
         previous_top = s.top;
         previous_height = s.height;
+        previous_clip_bottom = s.clip_top + s.clip_height;
         has_previous = true;
     }
 
