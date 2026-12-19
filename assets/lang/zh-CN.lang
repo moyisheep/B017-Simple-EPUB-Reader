@@ -134,6 +134,7 @@ dlg.prefs.width_mode_follow|跟随窗口
 dlg.prefs.width_mode_fixed|固定宽度
 dlg.prefs.doc_width|版心宽度（像素）
 dlg.prefs.justify|两端对齐
+dlg.prefs.cjk_latin_gap|中西文间距（em，0=关）
 dlg.prefs.override_size|正文字号覆盖（忽略书内字号）
 dlg.prefs.override_font|正文字体覆盖（忽略书内字体）
 dlg.prefs.theme|主题

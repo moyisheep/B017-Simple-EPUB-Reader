@@ -73,6 +73,7 @@ void close_settings();
 //   2        主题已切换（关闭设置窗时统一提交）
 constexpr int kSetEffectRelayout = 1;
 constexpr int kSetEffectTheme = 2;
+constexpr int kSetEffectRepaint = 4;   // 只重绘：设置只影响绘制（如中西文间隙）
 
 // 设置项变更（只写回 g_cfg + 轻量即时动作，不重排主视图；返回效果位）。
 int on_settings_control_change(const std::string& id, bool on);

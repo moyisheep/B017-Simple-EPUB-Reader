@@ -158,6 +158,9 @@ struct IRenderTarget
     // raster scale；文字由 Skia/软件后端在物理分辨率矢量栅格化，避免位图拉伸糊化。
     // 默认空实现（无头/软件兜底后端可忽略）。
     virtual void set_raster_scale(float sx, float sy) { (void)sx; (void)sy; }
+    // 汉字 ↔ 拉丁字母/数字之间的额外间隙（CSS px，0 = 关）。只影响绘制笔位，不进入
+    // 版式测量：开启后换行结果与关闭时一致。默认空实现（无头后端可忽略）。
+    virtual void set_cjk_latin_spacing(float css_px) { (void)css_px; }
     virtual void reset_transform() = 0;                       // 恢复 begin() 保存的矩阵
 
     // ---- DPI / 尺寸 ----

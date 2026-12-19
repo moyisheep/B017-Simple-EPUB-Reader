@@ -34,6 +34,10 @@ public:
 
     void set_transform_scale(float sx, float sy, float origin_x, float origin_y) override;
     void set_raster_scale(float sx, float sy) override;
+    // 汉字 ↔ 拉丁字母/数字 之间的额外间隙（CSS px，0 = 关）。
+    // 只影响绘制笔位，不进入版式测量：开启后换行结果与关闭时完全一致，
+    // 代价是行末最多累积「边界数 × 间隙」的溢出（默认 0 时无任何影响）。
+    void set_cjk_latin_spacing(float css_px) override;
     void reset_transform() override;
 
     void set_dpi(float dpi_x, float dpi_y) override;
@@ -107,6 +111,7 @@ private:
     int height_ = 0;
     float sx_ = 1.0f, sy_ = 1.0f, ox_ = 0.0f, oy_ = 0.0f;
     float rsx_ = 1.0f, rsy_ = 1.0f;
+    float cjk_latin_px_ = 0.0f;   // ③ han/latin 间隙（CSS px，仅绘制）
     float dpi_x_ = 96.0f, dpi_y_ = 96.0f;
 
     mutable std::vector<std::uint8_t> pixels_;

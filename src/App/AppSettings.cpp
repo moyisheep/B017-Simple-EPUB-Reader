@@ -243,6 +243,8 @@ namespace {
         }
         typ.insert_or_assign("para_spacing_px", s.paragraph_spacing_px);
         typ.insert_or_assign("indent_em_x100", static_cast<int>(s.first_line_indent_em * 100.0f + 0.5f));
+        typ.insert_or_assign("cjk_latin_x100",
+                             static_cast<int>(s.cjk_latin_spacing_em * 100.0f + 0.5f));
         typ.insert_or_assign("justify", s.text_align_justify ? 1 : 0);
         typ.insert_or_assign("body_font_override", s.body_font_override ? 1 : 0);
         typ.insert_or_assign("body_font_family_override", s.body_font_family_override ? 1 : 0);
@@ -375,7 +377,8 @@ namespace {
         s.font_name      = typ["font_name"].value_or<std::string>("Georgia");
         apply_background(s, typ["background"].value_or<std::string>(""));
         s.paragraph_spacing_px  = typ["para_spacing_px"].value_or<int>(0);
-        s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(0) / 100.0f;
+        s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(200) / 100.0f;
+        s.cjk_latin_spacing_em  = typ["cjk_latin_x100"].value_or<int>(0) / 100.0f;
         s.text_align_justify    = typ["justify"].value_or<int>(0) != 0;
         s.body_font_override        = typ["body_font_override"].value_or<int>(0) != 0;
         s.body_font_family_override = typ["body_font_family_override"].value_or<int>(0) != 0;

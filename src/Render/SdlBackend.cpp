@@ -5,6 +5,7 @@
 // ============================================================
 #include "SdlBackend.h"
 #include "SdlFont.h"
+#include "TextBreak.h"   // is_cjk_char：中西文间隙的边界判定
 
 #include <algorithm>
 #include <cmath>
@@ -161,6 +162,11 @@ void SdlRenderTarget::set_raster_scale(float sx, float sy)
     rsx_ = sx > 0 ? sx : 1.0f;
     rsy_ = sy > 0 ? sy : 1.0f;
 }
+
+void SdlRenderTarget::set_cjk_latin_spacing(float css_px)
+{
+    cjk_latin_px_ = css_px > 0.0f ? css_px : 0.0f;
+}
 void SdlRenderTarget::reset_transform() { sx_ = sy_ = 1.0f; ox_ = oy_ = 0.0f; }
 void SdlRenderTarget::set_dpi(float dx, float dy) { dpi_x_ = dx; dpi_y_ = dy; }
 void SdlRenderTarget::get_desktop_dpi(float& dx, float& dy) { dx = dpi_x_; dy = dpi_y_; }
@@ -315,6 +321,20 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     pixels_dirty_ = true;
 }
 
+// ③ 中西文间隙的边界判定：汉字一侧与拉丁字母/数字一侧相邻时补一点缝。
+// 只在绘制笔位上生效（版式测量不含），默认设置 0 = 完全不影响既有行为。
+static bool is_cjk_latin_boundary(std::uint32_t a, std::uint32_t b)
+{
+    const bool aCjk = render::is_cjk_char(a);
+    const bool bCjk = render::is_cjk_char(b);
+    if (aCjk == bCjk) return false;
+    const auto isLatin = [](std::uint32_t cp) {
+        return cp < 0x80 && ((cp >= '0' && cp <= '9') ||
+                             (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'));
+    };
+    return aCjk ? isLatin(b) : isLatin(a);
+}
+
 // 逐码点遍历（字面, 字形）：绘制与 advance 探针共用同一份解码/回退规则。
 template <typename Fn>
 static void for_each_glyph(const sdl_detail::SdlFontRec& rec, const char* text,
@@ -398,7 +418,11 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     // 字形位图缓存命中 + 快速 /255 混合；op==1 走纯色快路径。
     const bool opaque_pass = (op >= 0.999f);
     const bool rounded = clips_have_radius(m_impl->clips);
-    auto blit_glyph = [&](FT_Face face, FT_UInt glyph) {
+    std::uint32_t prevCp = 0;   // ③ 中西文间隙要判断「上一字形 + 本字形」
+    auto blit_glyph = [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
+        if (cjk_latin_px_ > 0.0f && prevCp && is_cjk_latin_boundary(prevCp, cp))
+            penx += cjk_latin_px_ * kx;
+        prevCp = cp;
         const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
         // 步进取线性 advance × 光栅缩放（与 text_width 同一份数）：cg->advance_x 是
         // hinting 后的整像素值，等宽字面下 16px 的每个字形都被取整成同一个整数，
@@ -443,7 +467,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 unsigned char ch = static_cast<unsigned char>(text[i]);
                 std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
                 FT_UInt gi = sdl_detail::char_index(rec->base, static_cast<std::uint32_t>(ch));
-                blit_glyph(rec->base, gi);
+                blit_glyph(rec->base, gi, static_cast<std::uint32_t>(ch));
                 i += adv;
             }
         }
@@ -461,7 +485,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 else if (adv == 3 && i + 2 < seg.end) cp = ((ch & 0x0Fu) << 12) | ((text[i+1] & 0x3Fu) << 6) | (text[i+2] & 0x3Fu);
                 else if (adv == 4 && i + 3 < seg.end) cp = ((ch & 0x07u) << 18) | ((text[i+1] & 0x3Fu) << 12) | ((text[i+2] & 0x3Fu) << 6) | (text[i+3] & 0x3Fu);
                 FT_UInt gi = sdl_detail::char_index(face, cp);
-                blit_glyph(face, gi);
+                blit_glyph(face, gi, cp);
                 i += adv;
             }
         }
@@ -588,6 +612,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                         cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
                 }
                 const FT_UInt gi = sdl_detail::char_index(face, cp);
+                if (cjk_latin_px_ > 0.0f && prevCp && is_cjk_latin_boundary(prevCp, cp))
+                    penx += cjk_latin_px_ * kx;
+                prevCp = cp;
                 const float advPx = sdl_detail::linear_advance_css(face, gi, rec->size) * kx;
                 const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
                                 cp == 0xA0 || cp == 0x3000;
@@ -609,6 +636,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             }
         };
         penx = (pos.x - ox_) * kx;   // 标记按逐码点推进重新定位
+        prevCp = 0;
         if (segs.empty()) {
             place_marks(rec->base, 0, n);
         } else {

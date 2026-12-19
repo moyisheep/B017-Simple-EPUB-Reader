@@ -1013,6 +1013,9 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     });
     // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
     g_host.active->target->set_raster_scale(dsf, dsf);
+    // 中西文间隙（默认 0 = 关）：只改绘制笔位，版式宽度不变，因此不需要重排。
+    g_host.active->target->set_cjk_latin_spacing(
+        g_cfg.cjk_latin_spacing_em * static_cast<float>(g_cfg.font_size));
 
     // N3：背景图层——处在文档内容层之下。变换只乘光栅缩放（不随 zoom/滚动平移），
     // 文档内容随后在 zoom 变换下绘制。夜间模式：重映射只作用文档内容色，背景图

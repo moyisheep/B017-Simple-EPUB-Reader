@@ -136,6 +136,7 @@ dlg.prefs.width_mode_follow|Follow window
 dlg.prefs.width_mode_fixed|Fixed width
 dlg.prefs.doc_width|Content width (px)
 dlg.prefs.justify|Justify text
+dlg.prefs.cjk_latin_gap|CJK–Latin gap (em, 0=off)
 dlg.prefs.override_size|Override body font size (ignore book CSS)
 dlg.prefs.override_font|Override body font family (ignore book CSS)
 dlg.prefs.theme|Theme

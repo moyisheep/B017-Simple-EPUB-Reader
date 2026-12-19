@@ -252,6 +252,13 @@ int on_settings_text_change(const std::string& id, const std::string& text)
         if (v > g_cfg.first_line_indent_em - 0.001f && v < g_cfg.first_line_indent_em + 0.001f) return -1;
         g_cfg.first_line_indent_em = v;
         eff |= kSetEffectRelayout;
+    } else if (id == "cjk_latin_spacing") {
+        const float v = std::strtof(text.c_str(), &end);
+        if (end == text.c_str() || !(v >= 0.0f && v <= 0.5f)) return -1;
+        if (v > g_cfg.cjk_latin_spacing_em - 0.001f && v < g_cfg.cjk_latin_spacing_em + 0.001f) return -1;
+        g_cfg.cjk_latin_spacing_em = v;
+        // 只影响绘制笔位，不重排（换行结果必须与关闭时一致）。
+        eff |= kSetEffectRepaint;
     } else if (id == "paragraph_spacing") {
         const long v = std::strtol(text.c_str(), &end, 10);
         if (end == text.c_str() || v < 0 || v > 40) return -1;
