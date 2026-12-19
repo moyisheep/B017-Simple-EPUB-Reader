@@ -104,7 +104,7 @@ int main()
     check(rel <= 0.02, buf);
 
     std::snprintf(buf, sizeof(buf),
-                  "125% 过渡列不多于 100%（%d vs %d）：排除「逻辑像素放大」", p125.ramp, p100.ramp);
+                  "125%% 过渡列不多于 100%%（%d vs %d）：排除「逻辑像素放大」", p125.ramp, p100.ramp);
     check(p125.ramp <= p100.ramp, buf);
 
     check(p150.ink > p125.ink && p125.ink > p100.ink, "墨量随 dsf 单调递增（raster_scale 生效）");
