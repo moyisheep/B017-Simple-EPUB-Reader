@@ -11,6 +11,7 @@
 
 #include "ErrorReport.h"    // 错误报告文本（与错误页共用同一份格式化）
 
+#include <chrono>  // 错误页重试防抖
 #include <cmath>   // llround：高亮矩形文档→物理像素
 
 namespace ui_portable {
@@ -130,6 +131,48 @@ static void copy_error_report()
     set_status_text(std::string(lang::tr_or("msg.err.copied", "已复制到剪贴板")));
 }
 
+// 错误页「重试」：重新走一次 open 链路（代际 +1，旧失败态由 on_book_load_error 覆盖）。
+// 防抖 1 秒：连点会在打开流程里叠出并发（每次 open_book 都递增代际，后到的会取消先到的）。
+namespace {
+std::chrono::steady_clock::time_point g_lastRetry;
+bool g_retryUsed = false;
+}
+
+static void retry_last_open()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (g_retryUsed && now - g_lastRetry < std::chrono::seconds(1)) {
+        set_status_text(std::string(lang::tr_or("msg.err.retry_debounce", "正在重试，请稍候")));
+        return;
+    }
+    g_retryUsed = true;
+    g_lastRetry = now;
+    const std::string path = g_host.active ? g_host.active->lastFailedPath : std::string();
+    if (path.empty()) {
+        // 没有可重试的路径（例如冷启动直接进错误页）→ 打开对话框，不给"点了没反应"。
+        open_file_dialog();
+        return;
+    }
+    if (g_host.active) g_host.active->errorDetailsOpen = false;
+    open_book(path);
+}
+
+// 错误页「查看诊断信息」：复制诊断摘要 + 提示日志目录（可先只做复制，路径进状态栏）。
+static void show_error_diagnostics()
+{
+    copy_error_report();
+    std::string dir = plat::exe_dir();
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\') dir.push_back('/');
+    set_status_text(std::string(lang::tr_or("msg.err.diagnostics", "诊断信息已复制；日志目录：")) + dir + "logs");
+}
+
+// 错误页「技术细节」折叠：翻转一位后重发同一页（内容不变，只有折叠态变）。
+static void toggle_error_details()
+{
+    if (g_host.active) g_host.active->errorDetailsOpen = !g_host.active->errorDetailsOpen;
+    render_current_chapter();
+}
+
 // ---- moved from wx_portable_host.cpp line 2526 ----
 void navigate_link(const std::string& href)
 {
@@ -145,6 +188,9 @@ void navigate_link(const std::string& href)
         if (rest == "open")        { open_file_dialog(); return; }
         if (rest == "home")        { show_homepage(); return; }
         if (rest == "error/copy")  { copy_error_report(); return; }
+        if (rest == "error/details") { toggle_error_details(); return; }
+        if (rest == "retry")       { retry_last_open(); return; }
+        if (rest == "diagnostics") { show_error_diagnostics(); return; }
         if (rest == "prev")        { page_delta(-1); return; }
         if (rest == "next")        { page_delta(+1); return; }
         if (rest.rfind("open/", 0) == 0) {

@@ -279,6 +279,10 @@ struct TabState {
     // 结构化失败信息（错误码/阶段/涉及文件/技术细节）；空 = 本次失败未带结构化信息，
     // 错误页按 lastErrorKind 兜底。lastError/lastErrorKind 的语义不变。
     notify::LoadFailureInfo lastFailure;
+    // 错误页「技术细节」折叠态（规范 §10.5：sr://error/details 翻转一位后重发同一页）。
+    bool errorDetailsOpen = false;
+    // 上一次失败要打开的路径：重试直接复用（openPendingPath 会在 BusyGuard 退出时清空）。
+    std::string lastFailedPath;
 
     // E1 阅读体验（per-book）
     reading::AutoScrollController autoScroll;

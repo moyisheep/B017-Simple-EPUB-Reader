@@ -616,23 +616,44 @@ void pick_error_texts(int errorKind, const char*& titleKey, const char*& titleDe
     }
 }
 
+// 眉行右侧的时间：本地时间 `YYYY-MM-DD HH:MM`（失败发生的当下，不随重绘变化太多，
+// 因为是每次重绘取一次；错误页重绘频率极低，可接受）。
+std::string error_time_text()
+{
+    char stamp[32] = {0};
+    const std::time_t now = std::time(nullptr);
+    struct tm tmv;
+    if (localtime_port(now, tmv))
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M", &tmv);
+    return stamp;
+}
+
 std::string render_error_page(const char* titleKey, const char* titleDef, const char* bodyKey,
-                              const char* bodyDef, const std::string& msg, const std::string& meta,
-                              const std::string& tech)
+                              const char* bodyDef, const std::string& msg, const std::string& facts,
+                              const std::string& detail, const std::string& detailCode,
+                              const std::string& when, bool detailsOpen)
 {
     // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html。
-    // meta/tech 为空时模板里对应块自然为空（老路径行为不变）。
-    std::string html = ui_pages::render(ui_pages::load("error"), "{{detail}}", {
+    // facts/detail 为空时模板里对应块自然为空（老路径行为不变）。
+    const std::string detailBlock =
+        (detailsOpen && !detail.empty())
+            ? "<pre class=\"sr-detail\">" + escape_html(detail) + "</pre>"
+            : std::string();
+    std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
+        {"theme_vars", ui_css::theme_vars(theme::current())},
         {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
+        {"when", escape_html(when)},
         {"title", std::string(lang::tr_or(titleKey, titleDef))},
         {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
-        {"detail", escape_html(msg)},
-        {"meta", meta},
-        {"tech", tech.empty() ? std::string() : escape_html(tech)},
-        {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
-        {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},
-        {"action_copy", std::string(lang::tr_or("msg.err.action_copy", "复制技术细节"))},
+        {"facts", facts},
+        {"action_retry", std::string(lang::tr_or("msg.err.action_retry", "重试"))},
+        {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开另一本书"))},
+        {"action_diag", std::string(lang::tr_or("msg.err.action_diag", "查看诊断信息"))},
+        {"detail_mark", detailsOpen ? "&#9660;" : "&#9654;"},
+        {"detail_label", std::string(lang::tr_or("msg.err.detail_label", "技术细节"))},
+        {"detail_code", escape_html(detailCode)},
+        {"detail_block", detailBlock},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;
@@ -644,7 +665,8 @@ std::string compose_error_html(int errorKind, const std::string& msg)
 {
     const char *titleKey, *titleDef, *bodyKey, *bodyDef;
     pick_error_texts(errorKind, titleKey, titleDef, bodyKey, bodyDef);
-    return render_error_page(titleKey, titleDef, bodyKey, bodyDef, msg, std::string(), std::string());
+    return render_error_page(titleKey, titleDef, bodyKey, bodyDef, msg, std::string(),
+                             std::string(), std::string(), std::string(), false);
 }
 
 std::string compose_error_html(const notify::LoadFailureInfo& failure)
@@ -657,7 +679,10 @@ std::string compose_error_html(const notify::LoadFailureInfo& failure)
     const char *titleKey, *titleDef, *bodyKey, *bodyDef;
     pick_error_texts(failure.kind, titleKey, titleDef, bodyKey, bodyDef);
     return render_error_page(titleKey, titleDef, bodyKey, bodyDef, failure.message,
-                             errorreport::meta_rows(failure), errorreport::tech_block(failure));
+                             errorreport::facts_html(failure), errorreport::detail_text(failure),
+                             errorreport::detail_summary(failure),
+                             errorreport::head_meta(failure.file, error_time_text()),
+                             g_host.active && g_host.active->errorDetailsOpen);
 }
 
 // P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时

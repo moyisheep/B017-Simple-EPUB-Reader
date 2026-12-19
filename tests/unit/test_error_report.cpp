@@ -1,6 +1,7 @@
 // ErrorReport 无头回归（纯标准库，零 wx）：
-//   1) meta_rows：错误码 / 阶段 / 文件按字段出行，空字段不出现，kind 兜底码生效；
-//   2) tech_block：按 80 列软换行，且**不切断 UTF-8 多字节字符**；
+//   1) facts_html：阶段/文件/格式/条目/错误码按字段出行（sr-facts-row 5 行），
+//      空字段不出现，kind 兜底码生效；
+//   2) detail_text：按 88 列软换行（含 / \ : ; . , 二次断点），且**不切断 UTF-8 多字节字符**；
 //   3) report_text：含版本行 + 各字段，空时间不输出时间行；
 //   4) 阶段名本地化键缺失时回退英文稳定名，不出现空阶段。
 #include "../App/ErrorReport.h"
@@ -84,11 +85,11 @@ int main()
     //    所以只数行、只查值，不查标签文案。
     {
         notify::LoadFailureInfo f = make_failure();
-        const std::string meta = errorreport::meta_rows(f);
+        const std::string meta = errorreport::facts_html(f);
         CHECK(contains(meta, "ZIP-01"));
         CHECK(contains(meta, "C:/books/sample.epub"));
         CHECK(!contains(meta, "&lt;"));
-        CHECK(count_of(meta, "<tr>") == 3);                  // 码 / 阶段 / 文件
+        CHECK(count_of(meta, "sr-facts-row") == 5);           // 阶段 / 文件 / 格式 / 条目 / 错误码
         CHECK(!errorreport::stage_label(f.stage).empty());    // 阶段行有值（本地化或稳定名）
     }
 
@@ -96,16 +97,16 @@ int main()
     {
         notify::LoadFailureInfo f;
         f.kind = 1;   // NotFound
-        const std::string meta = errorreport::meta_rows(f);
+        const std::string meta = errorreport::facts_html(f);
         CHECK(contains(meta, "FS-01"));
-        CHECK(!contains(meta, "涉及文件"));
+        CHECK(!contains(meta, "sr-facts-row"><span class=\"sr-facts-k\">文件"));
     }
 
     // 1c) 转义：文件路径里的尖括号不能直出。
     {
         notify::LoadFailureInfo f = make_failure();
         f.file = "C:/a<b>&c.epub";
-        const std::string meta = errorreport::meta_rows(f);
+        const std::string meta = errorreport::facts_html(f);
         CHECK(contains(meta, "&lt;b&gt;"));
         CHECK(contains(meta, "&amp;"));
     }
@@ -114,12 +115,12 @@ int main()
     {
         notify::LoadFailureInfo f = make_failure();
         f.file = "C:/a<b>&c/" + std::string(200, 'p') + "/book.epub";
-        const std::string meta = errorreport::meta_rows(f);
+        const std::string meta = errorreport::facts_html(f);
         CHECK(contains(meta, "<br>"));
         CHECK(entities_intact(meta));
         CHECK(contains(meta, "&lt;b&gt;"));
         CHECK(contains(meta, "&amp;"));
-        // 每段都不得超过 48 个字符（折算行口径）。
+        // 每段都不得超过 56 个字符（事实表折行口径）。
         std::size_t begin = 0, longest = 0;
         while (true) {
             const std::size_t br = meta.find("<br>", begin);
@@ -128,7 +129,19 @@ int main()
             if (br == std::string::npos) break;
             begin = br + 4;
         }
-        CHECK(longest < 48 * 6);   // 实体最长 &quot;=6 字节，留足余量
+        CHECK(longest < 56 * 6);   // 实体最长 &quot;=6 字节，留足余量
+    }
+
+
+    // 1f) 格式 / 条目 / 折叠摘要 / 眉行（规范 §10.5 的事实表字段）。
+    {
+        CHECK(errorreport::format_name("C:/b/x.EPUB") == "EPUB");
+        CHECK(errorreport::format_name("/a/b.cbz") == "CBZ");
+        CHECK(errorreport::format_name("noext") == "");
+        const notify::LoadFailureInfo f = make_failure();
+        CHECK(errorreport::detail_summary(f) == "ZIP-01 · sample.epub");
+        CHECK(errorreport::head_meta(f.file, "2026-12-19 20:41") == "EPUB · 2026-12-19 20:41");
+        CHECK(errorreport::head_meta(f.file, "") == "EPUB");
     }
 
     // 1e) lang 回退路径自检（不依赖语言包是否加载）：
@@ -145,26 +158,26 @@ int main()
     {
         notify::LoadFailureInfo f;
         f.detail = std::string(200, 'x');
-        const std::string tech = errorreport::tech_block(f);
+        const std::string tech = errorreport::detail_text(f);
         std::size_t line_length = 0;
         for (char c : tech) {
-            if (c == '\n') { CHECK(line_length <= 80); line_length = 0; }
+            if (c == '\n') { CHECK(line_length <= 88); line_length = 0; }
             else ++line_length;
         }
-        CHECK(line_length <= 80);
+        CHECK(line_length <= 88);
         CHECK(valid_utf8(tech));
     }
     {
         notify::LoadFailureInfo f;
         f.detail = std::string();  // 中文重复，测试多字节边界
         for (int i = 0; i < 60; ++i) f.detail += "路径";
-        const std::string tech = errorreport::tech_block(f);
+        const std::string tech = errorreport::detail_text(f);
         CHECK(valid_utf8(tech));
         CHECK(!tech.empty());
     }
     {
         notify::LoadFailureInfo f;   // 空 detail 不产出技术块
-        CHECK(errorreport::tech_block(f).empty());
+        CHECK(errorreport::detail_text(f).empty());
     }
 
     // 3) report_text：版本行 + 字段；空时间不输出时间行。

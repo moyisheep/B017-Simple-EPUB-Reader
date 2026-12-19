@@ -1902,6 +1902,7 @@ void register_portable_contract()
     c.on_book_load_error = [](const notify::Payload& p) {
         g_host.active->lastError = p.message.empty() ? std::string("load failed") : p.message;
         g_host.active->lastErrorKind = p.loadErrorKind;
+        g_host.active->lastFailedPath = g_host.openPendingPath;   // 供错误页「重试」复用
         g_host.active->lastFailure = p.loadFailure;
         g_host.active->lastFailure.kind = p.loadErrorKind;
         if (g_host.active->lastFailure.message.empty())
