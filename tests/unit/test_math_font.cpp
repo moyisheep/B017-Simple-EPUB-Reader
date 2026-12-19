@@ -109,7 +109,7 @@ int main() {
         };
         for (int b = 0; b < 2; ++b) {
             for (int i = 0; i < 2; ++i) {
-                const sdl::SdlFontRec* rec = sdl::lookup_font(h[b][i]);
+                const auto rec = sdl::lookup_font(h[b][i]);
                 CHECK(rec != nullptr);
                 if (rec) CHECK(rec->base == faces[b][i]);
                 metrics->delete_font(h[b][i]);
@@ -121,8 +121,8 @@ int main() {
     {
         const litehtml::uint_ptr stix_h = make_font("STIXGeneral", false, false);
         const litehtml::uint_ptr body_h = make_font("", false, false);
-        const sdl::SdlFontRec* stix = sdl::lookup_font(stix_h);
-        const sdl::SdlFontRec* body = sdl::lookup_font(body_h);
+        const auto stix = sdl::lookup_font(stix_h);
+        const auto body = sdl::lookup_font(body_h);
         CHECK(stix != nullptr && stix->base == faces[0][0]);
         CHECK(body != nullptr && body->base != nullptr);
         if (body) CHECK(body->base != faces[0][0]);
@@ -167,7 +167,7 @@ int main() {
 
         if (mi.ok && !mi.ops.empty()) {
             const litehtml::uint_ptr h = make_font("STIXGeneral", mi.ops[0].bold, mi.ops[0].italic);
-            const sdl::SdlFontRec* rec = sdl::lookup_font(h);
+            const auto rec = sdl::lookup_font(h);
             CHECK(rec != nullptr && rec->base == faces[0][1]);
             metrics->delete_font(h);
         }
