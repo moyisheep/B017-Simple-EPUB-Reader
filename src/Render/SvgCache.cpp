@@ -53,10 +53,24 @@ std::string raster_key(std::uint64_t id, int w, int h, const std::string& color)
     return std::to_string(id) + "|" + std::to_string(w) + "x" + std::to_string(h) + "|" + color;
 }
 
+// 把 litehtml 的 web_color::to_string() 结果规范成 lunasvg 认得的 CSS 颜色。
+// 关键：litehtml 输出的是**不带 # 的十六进制**（如 "A33327FF" / "A33327"），
+// 直接塞进 stroke="…" 是非法颜色 → 该图元不画，整张图变成空图（尺寸正常、
+// alpha 全 0，这正是错误页标记「零墨迹」的根因）。这里补 # 并丢掉 alpha：
+// 主题色都是不透明的，#RRGGBB 足够，且避免 8 位十六进制的兼容性差异。
 std::string color_hex(const std::string& css)
 {
     if (css.empty()) return "black";
-    return css;
+    const bool all_hex = css.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+    if (all_hex) {
+        if (css.size() == 8) return "#" + css.substr(0, 6);   // RRGGBBAA → #RRGGBB
+        if (css.size() == 6) return "#" + css;                // RRGGBB   → #RRGGBB
+    }
+    if (css.front() == '#') return css;
+    // 具名色 / rgb() / 其它合法形式原样透传；认不出的退回黑色，至少能画出图形轮廓。
+    const bool named = css.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos;
+    if (named || css.rfind("rgb", 0) == 0) return css;
+    return "black";
 }
 
 // ---- SVG 内 <text> 的字体面（P1）----

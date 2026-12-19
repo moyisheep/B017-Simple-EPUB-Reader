@@ -32,6 +32,12 @@ static const char* kSvg =
     "<text x=\"6\" y=\"34\" font-size=\"26\" font-family=\"Arial\">Hello</text></svg>";
 
 // 中文：只断言"不比空白更差"——机上没有 CJK 面时允许仍为 0，但不许崩。
+// 30×44 一带缺口的页面轮廓（错误页几何标记同款）：只有一条 path + currentColor。
+static const char* kSvgMarker =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"36\" height=\"44\" viewBox=\"0 0 36 44\">"
+    "<path d=\"M0.5 0.5 H23 M0.5 0.5 V43.5 M0.5 43.5 H35.5 M35.5 16 V43.5 M24 16 H35.5\" "
+    "fill=\"none\" stroke=\"currentColor\" stroke-width=\"1\"/></svg>";
+
 static const char* kSvgCjk =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"48\">"
     "<text x=\"6\" y=\"34\" font-size=\"26\">中文</text></svg>";
@@ -94,6 +100,21 @@ int main(int argc, char** argv)
         render::SvgCache cache;
         const std::uint64_t id = cache.load(kSvg);
         CHECK(opaque_pixels(cache.render(id, 240, 48, "")) > 0);
+    }
+
+    // 3b) currentColor 归一化回归（本缺陷的现场）：
+    //     litehtml 的 web_color::to_string() 输出**不带 # 的十六进制**（"A33327FF"），
+    //     直接塞进 stroke="…" 是非法颜色 → 图元不画、整张图空、尺寸却正常。
+    //     断言：同一个 path，currentColor + litehtml 口径颜色 与 显式 #RRGGBB 等效。
+    {
+        render::SvgCache cache;
+        const std::uint64_t id = cache.load(kSvgMarker);
+        const int via_current = opaque_pixels(cache.render(id, 36, 44, "A33327FF"));
+        const int via_explicit = opaque_pixels(cache.render(id, 36, 44, "#A33327"));
+        std::printf("marker opaque: currentColor=%d explicit=%d\n", via_current, via_explicit);
+        CHECK(via_current > 0);
+        CHECK(via_explicit > 0);
+        CHECK(via_current == via_explicit);
     }
 
     // 4) 中文：不崩、位图有效即可（CJK 面是否存在取决于机器）。
