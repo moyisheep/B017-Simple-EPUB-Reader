@@ -580,8 +580,27 @@ std::string compose_homepage_html()
 
 // ---- moved from wx_portable_host.cpp line 1211 ----
 namespace {
+// 路径分隔符集合（反斜杠与正斜杠都认）：写成常量避免字面量里的转义歧义。
+const char kPathSep[] = { '\\', '/', 0 };
 // 错误技术串只用于「复制错误信息」：页面上一律不显示（用户口径：多数人不是程序员）。
 std::string g_error_detail_for_copy;
+
+// 页面上的文件路径要能认出来、又不能撑破版心（litehtml 不实现 word-break，
+// 长路径会整行溢出窗口）。超过 maxLen 时保留文件名 + 最近一级目录，前面用 …。
+std::string short_path_for_display(const std::string& path, std::size_t maxLen = 52)
+{
+    if (path.size() <= maxLen) return path;
+    const std::size_t sep = path.find_last_of(kPathSep);
+    if (sep == std::string::npos) return path;
+    const std::string leaf = path.substr(sep + 1);          // 文件名
+    const std::size_t parentSep = path.find_last_of(kPathSep, sep - 1);
+    const std::string parent = parentSep == std::string::npos
+        ? std::string() : path.substr(parentSep + 1, sep - parentSep - 1);
+    std::string tail = parent.empty() ? leaf : parent + path[sep] + leaf;
+    const std::string prefix = "…";
+    if (prefix.size() + tail.size() > maxLen) return prefix + leaf;   // 连目录都放不下
+    return prefix + tail;
+}
 } // namespace
 
 const std::string& error_detail_for_copy() { return g_error_detail_for_copy; }
@@ -633,7 +652,7 @@ std::string compose_error_html(int errorKind, const std::string& msg, const std:
         {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
         {"title", std::string(lang::tr_or(titleKey, titleDef))},
         {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
-        {"file", escape_html(file)},
+        {"file", escape_html(short_path_for_display(file))},
         {"action_copy", std::string(lang::tr_or("msg.err.action_copy", "复制错误信息"))},
         {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
         {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},

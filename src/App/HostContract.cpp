@@ -1993,6 +1993,13 @@ void register_portable_contract()
     c.on_book_load_error = [](const notify::Payload& p) {
         g_host.active->lastError = p.message.empty() ? std::string("load failed") : p.message;
         g_host.active->lastErrorKind = p.loadErrorKind;
+        // 错误页要写清「哪个文件」：失败时 apply_open_book 还没跑，active->path 仍是空的，
+        // 用本轮在飞的开书目标兜底（openPendingPath 由 open_book 写入）。
+        if (g_host.active->path.empty() && !g_host.openPendingPath.empty()) {
+            g_host.active->path = g_host.openPendingPath;
+            if (g_host.active->title.empty())
+                g_host.active->title = fs_filename_u8(g_host.openPendingPath);
+        }
         cancel_fullbook_impl();  // A1-1：开书失败终止在扫的全书扫描
         g_host.active->book.reset();
         g_host.active->homeActive = false;
