@@ -261,8 +261,13 @@ public:
             long style = wxDEFAULT_FRAME_STYLE, const wxString& name = wxString())
         : wxTopLevelWindow(parent, id, title, pos, size, style, name) {}
     ~wxFrame() override {}
-    virtual bool ShowFullScreen(bool, long = 0) { return false; }
+    // 未实现（全屏）：曾按 SDL_WINDOW_FULLSCREEN_DESKTOP 真实现并验证过 3 轮切换正常，
+    // 但连续 6 轮切换后进程会落进「无窗口僵尸态」（窗口枚举数 0、进程存活、CPU 0、
+    // 测试钩子不再被消费），定位未完成故撤回。定义在 SdlCompatWindow.cpp：返回 false
+    // 并留一次性日志，避免「看起来有、其实没做」的静默失败。
+    virtual bool ShowFullScreen(bool fullscreen = true, long style = 0);
     virtual bool IsFullScreen() const { return false; }
+    // 未实现（状态栏）：v2 状态栏由宿主根面板底部自建，本接口仅为编译期占位。
     void SetStatusBar(wxWindow*) {}
 };
 

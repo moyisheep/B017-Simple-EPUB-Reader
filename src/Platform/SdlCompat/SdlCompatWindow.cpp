@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -784,6 +785,17 @@ static void own_popup(SDL_Window* popup, wxWindow* anchor)
 }
 
 double plat::last_toplevel_ms = 0.0;
+bool wxFrame::ShowFullScreen(bool fullscreen, long style)
+{
+    (void)fullscreen;
+    (void)style;
+    // 未实现：见 sr_window.h 的说明（真实现会把应用带进无窗口僵尸态，已撤回）。
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+        plat::debug_log("[wx] ShowFullScreen() 未实现（全屏已撤回），忽略本次调用|");
+    return false;
+}
+
 long long plat::paint_count = 0;   // SR_LOOP_STATS：paint_toplevel 调用次数
 
 namespace {
