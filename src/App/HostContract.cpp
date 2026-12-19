@@ -697,12 +697,16 @@ void render_current_chapter() {
     // A1-1：跨章命中跳转——排版完成后按章内偏移比例定位（显式命中让位锚点恢复之后）。
     if (g_host.active->pendingHit) {
         g_host.active->pendingHit = false;
-        const size_t total = std::max<size_t>(1, g_host.active->chapterPlain.size());
-        const size_t off = std::min(g_host.active->pendingHitOffset, total - 1);
-        const float ratio = static_cast<float>(off) / static_cast<float>(total);
-        const float vh = viewport_h_doc();
-        g_host.active->scroll_y = std::clamp(ratio * g_host.active->doc_h, 0.0f,
-            std::max(0.0f, g_host.active->doc_h - vh));
+        // S5：排版完成后按正文索引取精确 y（同章内跳转口径），不再用字符比例近似。
+        float hitY = 0.0f;
+        if (text_offset_y(static_cast<std::uint32_t>(g_host.active->pendingHitOffset), hitY)) {
+            g_host.active->scroll_y = std::clamp(hitY, 0.0f,
+                std::max(0.0f, g_host.active->doc_h - viewport_h_doc()));
+            g_host.active->navTargetValid = true;
+            g_host.active->navTargetSpine = g_host.active->cur_spine;
+            g_host.active->navTargetLocal = static_cast<double>(hitY);
+        }
+        // 索引不可用（公式/图片章等无正文项）：退回章首，并保持 pendingHit 已清。
     }
     // L1-b：跨章锚点跳转——排版完成后定位到 #id / #name 元素顶部。
     if (!g_host.active->pendingFragment.empty()) {
@@ -3196,21 +3200,28 @@ wxWindow* create_host(wxWindow* parent) {
                     frag = n.href.substr(hash + 1);
             }
         }
-        // 同章小节（§1…§N）：直接滚动到锚点，不走重排版/worker——
+        // 同章小节（§1…§N）：直接滚到锚点，不走重排版/worker——
         // 否则会先以 scroll=0 绘一帧旧内容（看起来先跳回章首）。
+        // S5：落点统一折成 (spine, 章内 y) 交给 nav_go_anchor；目标位置与百分比读数
+        // 因此与滚动条/搜索/百分比输入共用 flow:: 的同一套坐标。
         if (g_host.active->book && n.spine == g_host.active->cur_spine) {
-            if (!frag.empty()) {
-                g_host.active->pendingFragment.clear();
-                scroll_to_fragment(frag);
-            } else {
-                g_host.active->scroll_y = 0.0f;
-            }
+            g_host.active->pendingFragment.clear();
+            float anchorY = 0.0f;
+            // 降级语义：fragment 在本章排版树里找不到（id/name 被裁掉或书里原本就没有）
+            // 时按「章首」落，与跨章目录项的口径一致——比原地不动更容易预期。
+            if (!frag.empty()) (void)fragment_y(frag, anchorY);
+            nav_go_anchor(n.spine, static_cast<double>(anchorY));
             if (g_host.canvas) g_host.canvas->Refresh(false);
             sync_nav();
             return;
         }
         const bool paged = g_host.active->book &&
             (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
+        // 跨章：落点 = 目标章首（有片段时由 render_current_chapter 的 pendingFragment
+        // 钩子在排版完成后按同一套章内坐标微调），坐标口径与同章项一致。
+        g_host.active->navTargetValid = true;
+        g_host.active->navTargetSpine = n.spine;
+        g_host.active->navTargetLocal = 0.0;
         g_host.active->pendingFragment = (!paged && !frag.empty()) ? frag : std::string();
         g_host.active->cur_spine = n.spine;
         // 有片段时保留旧滚动位置：worker 采纳前不重绘，避免先闪到章首。
@@ -3735,12 +3746,8 @@ void update_status_context()
             float whole = ratio;
             if (n > 0) {
                 if (book_metrics_active()) {
-                    // 阶段 2：全书虚拟轴进度 = 全局 g /（总高 - 视口高）。
-                    const double total = std::max(1.0, g_host.active->bookMetrics.total());
-                    const double denom = std::max(1.0, total - static_cast<double>(vh));
-                    const double g = g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-                                     static_cast<double>(g_host.active->scroll_y);
-                    whole = static_cast<float>(std::clamp(g / denom, 0.0, 1.0));
+                    // S5：与滚动条滑块同一出口（flow::ratio_of），读数与滑块不可能分叉。
+                    whole = nav_ratio_now();
                 } else if (cont_band_active()) {
                     // 连续页带：虚拟位置 = 当前 spine + 章内 scroll 比例，
                     // 晋升后 spine 递增、scroll 重定位，进度不会停在上页口径。
@@ -3858,13 +3865,11 @@ void sync_vscroll()
     // 阶段 2：流式连续阅读——滑块 = 全书虚拟总高（BookMetrics），位置 =
     // prefix(cur) + scroll_y。实测/重估只改 total，不移动当前可视内容。
     if (book_metrics_active()) {
+        // S5：位置与范围只从单一出口取（与状态栏百分比、进度线同源），
+        // 不再在这里自己拼 prefix+scroll_y / total-vh。
         ensure_book_metrics();
         const double total = std::max(1.0, g_host.active->bookMetrics.total());
-        const double maxG = std::max(0.0, total - static_cast<double>(vh));
-        const double g = g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-                         static_cast<double>(g_host.active->scroll_y);
-        const int pos = std::clamp(static_cast<int>(std::llround(g)), 0,
-                                   std::max(0, static_cast<int>(maxG)));
+        const int pos = static_cast<int>(std::llround(nav_global_now()));
         const int range = std::max(thumb, static_cast<int>(total));
         g_host.vscroll->SetScrollbar(pos, thumb, range, thumb);
         return;
@@ -4092,16 +4097,16 @@ static void jump_to_global_impl(double g, bool refining) {
     const int n = g_host.active->bookMetrics.count();
     if (n <= 0) return;
     const float vh = viewport_h_doc();
-    const double maxG = std::max(0.0, g_host.active->bookMetrics.total() - static_cast<double>(vh));
-    g = std::clamp(g, 0.0, maxG);
-    const scrollmetrics::ChapterPos pos = g_host.active->bookMetrics.locate(g);
-    if (pos.spine < 0) return;
-    const int target = std::clamp(pos.spine, 0, n - 1);
+    // 单一出口：钳制 + 全局→锚点全部交 flow::，本函数只负责搬运/排版。
+    g = flow::clamp_global(g_host.active->bookMetrics, g, static_cast<double>(vh));
+    const flow::Anchor navAnchor = flow::from_global(g_host.active->bookMetrics, g);
+    if (navAnchor.unit < 0) return;
+    const int target = std::clamp(navAnchor.unit, 0, n - 1);
     if (target != g_host.active->cur_spine)
         gPrefetchDirection = target > g_host.active->cur_spine ? 1 : -1;
     const float targetH = std::max(0.0f, g_host.active->bookMetrics.height(target));
     float local = static_cast<float>(
-        std::clamp(pos.local, 0.0, static_cast<double>(targetH)));
+        std::clamp(navAnchor.local, 0.0, static_cast<double>(targetH)));
 
     bool promoted = false;
     if (target == g_host.active->cur_spine) {
@@ -4217,13 +4222,65 @@ void jump_to_global(double g) {
     jump_to_global_impl(g, false);
 }
 
+// ---- S5：导航单一出口。坐标换算只允许出现在 flow:: 与这三个函数里 ----
+// 入口（目录/书签/搜索/百分比/滚动条）各自只负责把目标折成 (spine, local)，
+// 然后一律调 nav_go_anchor；读数一律走 nav_global_now / nav_ratio_now。
+// 这样「跳转落点」与「百分比读数」结构上不可能再用两套口径。
+void nav_go_anchor(int spine, double local_doc)
+{
+    TabState* a = g_host.active;
+    if (!a) return;
+    a->navTargetValid = true;
+    a->navTargetSpine = spine;
+    a->navTargetLocal = local_doc;
+    if (!book_metrics_active()) {
+        // 全书高度表未就绪（无章册/测量中）：退化为章内定位，口径与 flow 一致。
+        if (a->book && spine >= 0 && spine < static_cast<int>(a->book->get_spine().size())) {
+            if (spine != a->cur_spine) {
+                a->cur_spine = spine;
+                a->scroll_y = 0.0f;
+                render_current_chapter();
+                return;
+            }
+            a->scroll_y = std::clamp(static_cast<float>(local_doc), 0.0f,
+                                     std::max(0.0f, a->doc_h - viewport_h_doc()));
+            sync_nav();
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+        }
+        return;
+    }
+    ensure_book_metrics();
+    jump_to_global(flow::global_at(a->bookMetrics, spine, local_doc, viewport_h_doc()));
+}
+
+double nav_global_now()
+{
+    TabState* a = g_host.active;
+    if (!a || !a->book) return 0.0;
+    if (!book_metrics_active()) {
+        return static_cast<double>(std::max(0.0f, a->scroll_y));
+    }
+    ensure_book_metrics();
+    const double g = a->bookMetrics.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
+    return flow::clamp_global(a->bookMetrics, g, viewport_h_doc());
+}
+
+float nav_ratio_now()
+{
+    TabState* a = g_host.active;
+    if (!a || !a->book) return 0.0f;
+    if (!book_metrics_active()) return 0.0f;
+    ensure_book_metrics();
+    return static_cast<float>(flow::ratio_of(a->bookMetrics, nav_global_now(), viewport_h_doc()));
+}
+
 // 滚动条比例跳转（探针/拖动语义）：目标 = ratio × 当前最大滚动。
 void jump_to_ratio(double ratio) {
     if (!book_metrics_active()) return;
     plat::mark_jump_frame();   // 诊断：比例跳转同样是跳转帧
     ensure_book_metrics();
-    const double total = std::max(1.0, g_host.active->bookMetrics.total());
-    const double maxG = std::max(0.0, total - static_cast<double>(viewport_h_doc()));
+    const double maxG = flow::max_global(g_host.active->bookMetrics,
+                                         static_cast<double>(viewport_h_doc()));
     g_plJumpRatio = std::clamp(ratio, 0.0, 1.0);
     g_plJumpDesired = g_plJumpRatio * maxG;
     g_plJumpAttempts = 0;
@@ -4236,10 +4293,10 @@ void jump_maybe_refine() {
     ensure_book_metrics();
     if (g_host.active->bookMetrics.count() <= 0) return;
     const double total = std::max(1.0, g_host.active->bookMetrics.total());
-    const double maxG = std::max(0.0, total - static_cast<double>(viewport_h_doc()));
+    const double maxG = flow::max_global(g_host.active->bookMetrics,
+                                         static_cast<double>(viewport_h_doc()));
     const double target = g_plJumpRatio * maxG;
-    const double curG = g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-                        static_cast<double>(g_host.active->scroll_y);
+    const double curG = nav_global_now();
     const double tol = std::max(800.0, total * 0.005);
     if (std::fabs(curG - target) <= tol) return;
     if (g_plJumpAttempts >= 8) return;

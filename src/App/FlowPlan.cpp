@@ -42,6 +42,19 @@ double to_global(const scrollmetrics::BookMetrics& metrics, Anchor anchor)
            std::clamp(local, 0.0, static_cast<double>(metrics.height(unit)));
 }
 
+double global_at(const scrollmetrics::BookMetrics& metrics, int unit, double local,
+                 double viewport_height)
+{
+    return clamp_global(metrics, to_global(metrics, Anchor{unit, local}), viewport_height);
+}
+
+double ratio_of(const scrollmetrics::BookMetrics& metrics, double global, double viewport_height)
+{
+    const double maxG = max_global(metrics, viewport_height);
+    if (!(maxG > 0.0)) return 0.0;
+    return std::clamp(clamp_global(metrics, global, viewport_height) / maxG, 0.0, 1.0);
+}
+
 Plan plan(const scrollmetrics::BookMetrics& metrics, double global, double viewport_height)
 {
     Plan out;

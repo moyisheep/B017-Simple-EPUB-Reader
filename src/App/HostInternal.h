@@ -236,6 +236,8 @@ void clear_selection();
 void esc_clear_selection();
 std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
+bool fragment_y(const std::string& fragment, float& y_out);              // S5：片段锚点 → 章内 y
+bool text_offset_y(std::uint32_t offset, float& y_out, float* line_h_out = nullptr);  // S5：偏移 → 章内 y
 void navigate_link(const std::string& href);
 void apply_cursor(const std::string& cursor);
 // P1/P2：选区高亮层。selection_hit_rects() 返回本帧缓存的命中矩形（文档坐标；
@@ -414,6 +416,13 @@ bool cont_band_active();
 bool book_metrics_active();
 void jump_to_global(double g);
 void jump_to_ratio(double ratio);
+// S5 导航单一出口：所有入口（目录/搜索/百分比/滚动条/进度读数）只经这三个函数。
+// nav_go_anchor：目标锚点（章 + 章内文档 px）→ 全局坐标 → jump_to_global。
+void nav_go_anchor(int spine, double local_doc);
+// nav_global_now：当前位置的全局坐标（prefix(锚点章) + scroll_y，按 flow 钳制）。
+double nav_global_now();
+// nav_ratio_now：当前位置的全书进度 [0,1]（滚动条滑块/状态栏百分比/进度线共用）。
+float nav_ratio_now();
 // C1：test_hooks 只读状态访问器（类型留在 HostContract.cpp）。
 size_t prep_chapter_count();
 std::string prepare_chapter_cached(Book* book, int spine);  // 文本书相邻章预处理缓存（HostContract_Reading.cpp 跨 TU 调用）
