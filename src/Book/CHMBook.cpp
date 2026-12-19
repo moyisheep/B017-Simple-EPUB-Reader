@@ -544,6 +544,73 @@ namespace {
         return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
     }
 
+
+    // 取标签内属性值（大小写不敏感，支持双/单引号与无引号）；严格限定在当前
+    // 标签范围内查找，属性缺失时不会抓到后续标签的值。
+    std::string attr_value(const std::string& html, size_t at, const char* attr) {
+        const size_t tag_end = html.find('>', at);
+        if (tag_end == std::string::npos || tag_end <= at) return {};
+        const std::string tag = html.substr(at, tag_end - at);
+        const std::string low = bookutil::ascii_lower(tag);
+        const std::string want = bookutil::ascii_lower(std::string(attr));
+        if (want.empty()) return {};
+        size_t p = 0;
+        while ((p = low.find(want, p)) != std::string::npos) {
+            const bool bounded = (p == 0) || !std::isalnum(static_cast<unsigned char>(low[p - 1]));
+            size_t j = p + want.size();
+            if (bounded && j < tag.size() && tag[j] == '=') {
+                ++j;
+                char quote = 0;
+                while (j < tag.size() && (tag[j] == ' ' || tag[j] == '\t')) ++j;
+                if (j < tag.size() && (tag[j] == '"' || tag[j] == '\'')) {
+                    quote = tag[j];
+                    ++j;
+                }
+                size_t e = j;
+                if (quote) {
+                    while (e < tag.size() && tag[e] != quote) ++e;
+                } else {
+                    while (e < tag.size() && tag[e] != ' ' && tag[e] != '>' && tag[e] != '\t') ++e;
+                }
+                return html.substr(at + j, e - j);
+            }
+            p += want.size();
+        }
+        return {};
+    }
+
+    // 扫 .hhk 的 <param> 序列，产出 (关键字, 目标 local) 对。
+    // 关键字优先取 <param name="Keyword">，没有则用 <param name="Name"> 作显示文本
+    // （很多 CHM 的索引条目只有 Name）。收齐 local 即落一条，状态随之清空。
+    void scan_hhk_keywords(const std::string& html,
+                           std::vector<std::pair<std::string, std::string>>& out) {
+        const std::string lower = bookutil::ascii_lower(html);
+        std::string cur_keyword;
+        std::string cur_name;
+        size_t pos = 0;
+        while (out.size() < 20000) {
+            const size_t next = lower.find("<param", pos);
+            if (next == std::string::npos) break;
+            const size_t tag_end = lower.find('>', next);
+            if (tag_end == std::string::npos) break;
+            pos = tag_end + 1;
+            const std::string name_attr = bookutil::ascii_lower(
+                bookutil::trim_str(attr_value(html, next, "name")));
+            const std::string value_attr = bookutil::trim_str(attr_value(html, next, "value"));
+            if (name_attr == "keyword") {
+                cur_keyword = value_attr;
+            } else if (name_attr == "name") {
+                cur_name = value_attr;
+            } else if (name_attr == "local") {
+                const std::string display = cur_keyword.empty() ? cur_name : cur_keyword;
+                if (!display.empty() && !value_attr.empty())
+                    out.emplace_back(display, value_attr);
+                cur_keyword.clear();
+                cur_name.clear();
+            }
+        }
+    }
+
     // 严格 UTF-8 校验（等价 Win32 CP_UTF8 + MB_ERR_INVALID_CHARS；空输入 = 失败）
     bool is_utf8_valid(const uint8_t* p, size_t n) {
         if (n == 0) return false;
@@ -555,6 +622,36 @@ namespace {
     std::string ansi_to_utf8(const uint8_t* p, size_t n, int codepage) {
         return plat::codepage_to_utf8(codepage,
             reinterpret_cast<const char*>(p), n);
+    }
+
+    // CHM 不强制声明目录名的代码页：中文包多为 936，台版 Big5、日版 Shift-JIS
+    // 也常见。按候选代码页逐个解码，取替换符（U+FFFD）最少的那个；同分保留
+    // 靠前的（936 优先），因此对现有中文包行为不变（SIMP-15）。
+    std::string decode_ansi_best(const std::string& raw) {
+        static const int kCandidates[] = { 936, 950, 932, 949, 1252 };
+        std::string best = ansi_to_utf8(reinterpret_cast<const uint8_t*>(raw.data()),
+                                        raw.size(), kCandidates[0]);
+        auto count_bad = [](const std::string& s) {
+            size_t bad = 0;
+            for (size_t i = 0; i + 2 < s.size(); ++i) {
+                if (static_cast<unsigned char>(s[i]) == 0xEF &&
+                    static_cast<unsigned char>(s[i + 1]) == 0xBF &&
+                    static_cast<unsigned char>(s[i + 2]) == 0xBD)
+                    ++bad;
+            }
+            return bad;
+        };
+        size_t best_bad = count_bad(best);
+        for (size_t k = 1; k < sizeof(kCandidates) / sizeof(kCandidates[0]) && best_bad > 0; ++k) {
+            std::string s = ansi_to_utf8(reinterpret_cast<const uint8_t*>(raw.data()),
+                                         raw.size(), kCandidates[k]);
+            const size_t bad = count_bad(s);
+            if (bad < best_bad) {
+                best_bad = bad;
+                best = std::move(s);
+            }
+        }
+        return best;
     }
 
     // 目录名 → 查找键：去 BOM、统一 '/'、去首部 "./"、小写
@@ -642,6 +739,7 @@ struct CHMBook::Impl {
 
     struct Entry {
         std::string name;                      // 原始名（转换编码后）
+        std::string raw;                       // 原始字节（#SYSTEM 声明的代码页就绪后可重解码）
         std::string lower;                     // 查找键
         uint32_t space = 0;
         uint64_t start = 0, length = 0;
@@ -667,6 +765,8 @@ struct CHMBook::Impl {
     std::unordered_map<std::string, uint32_t> topic_by_key; // lower(path) → spine 序
     std::map<size_t, std::string> html_cache;  // 已改写主题 HTML
     size_t html_cache_bytes = 0;
+    // SIMP-15：.hhk 关键字索引（#STRINGS/#TOPICS/#KL），解析期一次成型。
+    std::vector<BookIndexEntry> keyword_index;
     // 字数惰性统计（首次 get_total_words 计算后缓存）
     size_t total_words = 0;
     bool words_computed = false;
@@ -712,6 +812,7 @@ struct CHMBook::Impl {
         topic_by_key.clear();
         html_cache.clear();
         html_cache_bytes = 0;
+        keyword_index.clear();
         total_words = 0;
         words_computed = false;
         package = OCFPackage();
@@ -798,8 +899,9 @@ struct CHMBook::Impl {
                 if (!read_cword(name_len)) break;
                 if (name_len == 0 || name_len > 1024 || pos + name_len > end) break;
                 Entry e;
-                e.name.assign(reinterpret_cast<const char*>(chunk + pos),
-                              static_cast<size_t>(name_len));
+                e.raw.assign(reinterpret_cast<const char*>(chunk + pos),
+                             static_cast<size_t>(name_len));
+                e.name = e.raw;
                 pos += static_cast<uint32_t>(name_len);
                 if (!read_cword(space) || !read_cword(start) || !read_cword(length)) break;
                 if (space > 2 || start > 0x7FFFFFFFFFULL || length > CHM_MAX_ENTRY) break;
@@ -809,15 +911,23 @@ struct CHMBook::Impl {
                 if (!is_utf8_valid(reinterpret_cast<const uint8_t*>(e.name.data()), e.name.size()))
                     e.name = ansi_to_utf8(reinterpret_cast<const uint8_t*>(e.name.data()),
                                           static_cast<uint32_t>(e.name.size()), 936);
-                e.lower = dir_key(e.name);
-                if (!e.lower.empty()) {
-                    entries.push_back(std::move(e));
-                    if (entries.size() > CHM_MAX_ENTRIES) return false;
-                }
+                entries.push_back(std::move(e));
+                if (entries.size() > CHM_MAX_ENTRIES) return false;
             }
             const int32_t next = static_cast<int32_t>(rd32LE(chunk + 0x10));
             if (next == cur) break;
             cur = next;
+        }
+
+        // 目录名解码（合法 UTF-8 原样，否则按候选代码页择优）
+        {
+            std::vector<Entry> kept;
+            kept.reserve(entries.size());
+            for (auto& e : entries) {
+                decode_entry_name(e);
+                if (!e.lower.empty()) kept.push_back(std::move(e));
+            }
+            entries.swap(kept);
         }
 
         // 索引表
@@ -836,6 +946,14 @@ struct CHMBook::Impl {
             }
         }
         return !entries.empty();
+    }
+
+    // 目录名解码：合法 UTF-8 原样，否则按代码页择优
+    void decode_entry_name(Entry& e) {
+        e.name = e.raw;
+        if (!is_utf8_valid(reinterpret_cast<const uint8_t*>(e.raw.data()), e.raw.size()))
+            e.name = decode_ansi_best(e.raw);
+        e.lower = dir_key(e.name);
     }
 
     const Entry* find_entry(const std::string& key) const {
@@ -1055,6 +1173,66 @@ struct CHMBook::Impl {
             return false;   // 未知 section
         }
         return true;
+    }
+
+    // ---------- .hhk 关键字索引（SIMP-15） ----------
+    // .hhk 与 .hhc 同构（Sitemap/OBJECT/param），索引页条目多一个
+    // <param name="Keyword">，<param name="Local"> 指向主题。
+    // 解析拆成自由函数（scan_hhk_keywords）以便单测：没有 .hhk 的 CHM 本来
+    // 就没有「索引」页，返回空表即可；任何解析异常都只影响索引，不影响正文。
+    void build_keyword_index() {
+        keyword_index.clear();
+        // 取路径最短的 .hhk（与 .hhc 同口径）
+        const Entry* hhk = nullptr;
+        for (const auto& e : entries) {
+            const std::string& l = e.lower;
+            if (l.size() > 4 && l.compare(l.size() - 4, 4, ".hhk") == 0) {
+                if (!hhk || l.size() < hhk->lower.size()) hhk = &e;
+            }
+        }
+        if (!hhk) return;
+        std::vector<uint8_t> raw;
+        if (!read_entry(static_cast<size_t>(hhk - entries.data()), raw)) return;
+        std::string hhk_html(reinterpret_cast<const char*>(raw.data()), raw.size());
+        if (!is_utf8_valid(raw.data(), raw.size())) hhk_html = decode_ansi_best(hhk_html);
+        if (hhk_html.empty()) return;
+        const std::string hhk_dir = parent_dir(hhk->lower);
+
+        std::vector<std::pair<std::string, std::string>> pairs;
+        scan_hhk_keywords(hhk_html, pairs);
+        keyword_index.reserve(std::min<size_t>(pairs.size(), 8000));
+        for (const auto& kv : pairs) {
+            if (keyword_index.size() >= 8000) break;
+            std::string path = kv.second;
+            std::string anchor;
+            const size_t h = path.find('#');
+            if (h != std::string::npos) {
+                anchor = path.substr(h + 1);
+                path = path.substr(0, h);
+            }
+            const size_t qm = path.find('?');
+            if (qm != std::string::npos) path = path.substr(0, qm);
+            const auto hit = topic_by_key.find(join_key(hhk_dir, path));
+            if (hit == topic_by_key.end()) continue;
+            BookIndexEntry en;
+            en.keyword = bookutil::utf8_clip(kv.first, 120);
+            en.spine = static_cast<int>(hit->second);
+            en.anchor = anchor;
+            keyword_index.push_back(std::move(en));
+        }
+        std::sort(keyword_index.begin(), keyword_index.end(),
+                  [](const BookIndexEntry& a, const BookIndexEntry& b) {
+                      if (a.keyword != b.keyword) return a.keyword < b.keyword;
+                      if (a.spine != b.spine) return a.spine < b.spine;
+                      return a.anchor < b.anchor;
+                  });
+        keyword_index.erase(std::unique(keyword_index.begin(), keyword_index.end(),
+                                        [](const BookIndexEntry& a, const BookIndexEntry& b) {
+                                            return a.keyword == b.keyword &&
+                                                   a.spine == b.spine &&
+                                                   a.anchor == b.anchor;
+                                        }),
+                            keyword_index.end());
     }
 
     // ---------- 主题 HTML 处理 ----------
@@ -1452,7 +1630,8 @@ bool CHMBook::load(const std::string& path) {
         if (impl->read_entry(static_cast<size_t>(hhc - impl->entries.data()), raw)) {
             hhc_html.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
             if (!is_utf8_valid(raw.data(), raw.size()))
-                hhc_html = ansi_to_utf8(raw.data(), raw.size(), 936);
+                hhc_html = decode_ansi_best(
+                    std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
         }
     }
 
@@ -1536,6 +1715,8 @@ bool CHMBook::load(const std::string& path) {
 
     // 目录
     impl->build_toc_from_hhc(hhc_html, hhc_dir);
+    // .hhk 关键字索引（可选：解析失败不影响打开）
+    impl->build_keyword_index();
     impl->loaded = true;
     return true;
 }
@@ -1677,11 +1858,14 @@ BookFormatInfo CHMBook::format_info() const {
     info.raw_info["itsf_version"] = std::to_string(impl->itsf_version);
     info.raw_info["topic_count"] = std::to_string(impl->spine.size());
     info.raw_info["toc_count"] = std::to_string(impl->package.toc.size());
+    info.raw_info["index_count"] = std::to_string(impl->keyword_index.size());
     info.raw_info["entry_count"] = std::to_string(impl->entries.size());
     info.raw_info["compressed"] = impl->compressed_ok ? "1" : "0";
     if (!impl->title.empty()) info.raw_info["title"] = impl->title;
     return info;
 }
+
+const std::vector<BookIndexEntry>& CHMBook::get_topic_index() const { return impl->keyword_index; }
 
 std::vector<OCFRef>& CHMBook::get_spine() { return impl->spine; }
 OCFPackage& CHMBook::get_ocf_package() { return impl->package; }

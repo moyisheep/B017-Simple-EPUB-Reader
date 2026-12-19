@@ -151,6 +151,8 @@ struct CBRBook::Impl {
     mutable std::mutex mtx;
     // load() 成功置位；clear_state() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
+    // 超过 CBR_MAX_PAGES 被截断时置位（页数未知，只报「已截断」）
+    bool page_truncated = false;
 
     void clear_state() {
         loaded = false;
@@ -167,6 +169,7 @@ struct CBRBook::Impl {
         last_error.clear();
         error.clear();
         error_kind = LoadErrorKind::None;
+        page_truncated = false;
         page_cache.clear();
         cache_bytes = 0;
         run.unpacker.reset();
@@ -593,6 +596,7 @@ bool CBRBook::load(const std::string& path) {
         impl->page_idx.push_back(i);
         if (impl->page_idx.size() >= CBR_MAX_PAGES) break;
     }
+    if (impl->page_idx.size() >= CBR_MAX_PAGES) impl->page_truncated = true;
     std::sort(impl->page_idx.begin(), impl->page_idx.end(),
               [this](uint32_t a, uint32_t b) {
                   return natural_less(impl->entries[a].name, impl->entries[b].name);
@@ -736,6 +740,7 @@ BookFormatInfo CBRBook::format_info() const {
 
     info.raw_info["rar_version"] = impl->is_rar5 ? "RAR5" : "RAR4";
     info.raw_info["page_count"] = std::to_string(impl->page_idx.size());
+    if (impl->page_truncated) info.raw_info["pages_truncated"] = "1";
     info.raw_info["archive_entries"] = std::to_string(impl->entries.size());
     info.raw_info["encrypted_entries"] = std::to_string(encrypted);
     info.raw_info["solid_entries"] = std::to_string(solid);

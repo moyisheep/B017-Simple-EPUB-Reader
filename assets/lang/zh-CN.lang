@@ -476,6 +476,7 @@ menu.find_full|全书查找(&W)…
 ui.link.external|外部链接不在书内打开
 ui.link.copied|已复制 %d 字
 ui.toc.djvu.page_index|本书无内置目录，以下为页面索引
+ui.toc.chm.index|索引（%d 项，来自 CHM 关键字表）
 
 # ---------- v2：书签管理 ----------
 bookmark.manager|书签管理…

@@ -36,6 +36,8 @@ public:
     // B6：load 失败细节与类别（容器损坏/首主题不可解码）。
     std::string get_error() override { return m_error; }
     LoadErrorKind load_error_kind() const override { return m_errorKind; }
+    // SIMP-15：.hhk 关键字索引（若无索引表返回空表）
+    const std::vector<BookIndexEntry>& get_topic_index() const override;
 
 private:
     struct Impl;

@@ -95,6 +95,15 @@ namespace bookfmt {
 }
 
 
+// SIMP-15：格式自带的关键字索引条目（CHM 的 .hhk「索引」页）。
+// keyword = 出版方写的条目文本；spine = 命中的主题下标；anchor = 主题内锚点（可空）。
+// 独立于 OCFNavPoint：索引不是目录，UI 需要单独一栏呈现，且允许无层级。
+struct BookIndexEntry {
+    std::string keyword;
+    int spine = -1;
+    std::string anchor;
+};
+
 // 纯内容访问结果：章节 HTML 与相对资源基址的原子配对。
 // 旧接口 get_string + get_current_dir 依赖“最后一次取章”的隐式状态，跨章预取
 // 并行时会串基址；新链路一律走 get_content，不再回读隐式当前目录。
@@ -226,6 +235,14 @@ public:
     virtual bool get_page_text_lines(int /*page_index*/,
                                      std::vector<sel::PageTextLine>& /*out*/) const {
         return false;
+    }
+
+    // ---------- SIMP-15：格式自带索引（与图像/内容查询无关，独立区块） ----------
+    // CHM 的 .hhk 关键字索引：出版方已经建好的条目表。默认空（其余格式无此结构）。
+    // 返回的是解析期结果，不重开文件、不重解析；元素顺序已按关键字排序去重。
+    virtual const std::vector<BookIndexEntry>& get_topic_index() const {
+        static const std::vector<BookIndexEntry> empty_index;
+        return empty_index;
     }
 
 protected:

@@ -409,6 +409,33 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
                 keys.push_back(toc_node_key(np.label, np.href));
                 hrefs.push_back(np.href);
             }
+            // SIMP-15：CHM 的 .hhk 关键字索引附在目录末尾，一个可折叠分组
+            //（顶级一行 + 关键字行）。索引由解析器重建（便宜），不进 book_cache。
+            const auto& keyword_index = book->get_topic_index();
+            if (!keyword_index.empty() && keyword_index.front().spine >= 0) {
+                constexpr size_t kMaxIndexRows = 1500;
+                const size_t rows = std::min(keyword_index.size(), kMaxIndexRows);
+                const int header_spine = keyword_index.front().spine;
+                const std::string fmt_utf8 =
+                    std::string(tr_label("ui.toc.chm.index").utf8_str());
+                const wxString header = wxString::Format(
+                    wxString::FromUTF8(fmt_utf8.c_str()), static_cast<int>(rows));
+                depths.push_back(0);
+                spines.push_back(header_spine);
+                labels.push_back(std::string(header.utf8_str()));
+                keys.push_back("chm-index");
+                hrefs.push_back(spine[static_cast<size_t>(header_spine)].href);
+                for (size_t i = 0; i < rows; ++i) {
+                    const auto& entry = keyword_index[i];
+                    if (entry.spine < 0 || static_cast<size_t>(entry.spine) >= spine.size())
+                        continue;
+                    depths.push_back(1);
+                    spines.push_back(entry.spine);
+                    labels.push_back(entry.keyword);
+                    keys.push_back("chm-index:" + entry.keyword);
+                    hrefs.push_back(spine[static_cast<size_t>(entry.spine)].href);
+                }
+            }
             const std::vector<int> parents = toctree::build_parents(depths);
             // B3：目标已在解析期归一化（href→spine/fragment），App 不再建映射。
             toc_model::build(model, parents, spines, labels, keys, hrefs,

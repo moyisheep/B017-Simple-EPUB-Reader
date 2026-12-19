@@ -84,6 +84,8 @@ struct CBZBook::Impl {
     mutable std::mutex mtx;
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
+    // 超过 CBZ_MAX_PAGES 被裁掉的页数（0 = 未截断）
+    size_t truncated_pages = 0;
     // 按需加载：解压页有界 LRU 缓存（字节预算 + 条目数），F5 跨条目累计闸门。
     bookutil::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
         CBZ_PAGE_CACHE_BYTES, CBZ_PAGE_CACHE_ENTRIES};
@@ -102,6 +104,7 @@ struct CBZBook::Impl {
         spine.clear();
         error.clear();
         error_kind = LoadErrorKind::None;
+        truncated_pages = 0;
         page_cache.clear();
         gate.reset();
     }
@@ -192,8 +195,11 @@ bool CBZBook::load(const std::string& path) {
         }
     }
     std::sort(impl->page_names.begin(), impl->page_names.end(), natural_less);
-    if (impl->page_names.size() > CBZ_MAX_PAGES)
+    if (impl->page_names.size() > CBZ_MAX_PAGES) {
+        // 超厚合集静默截断会表现为「少了后半本」：记下被裁页数，供「书籍特性」页显示。
+        impl->truncated_pages = impl->page_names.size() - CBZ_MAX_PAGES;
         impl->page_names.resize(CBZ_MAX_PAGES);
+    }
     if (impl->page_names.empty()) {
         impl->clear();
         impl->error = "ZIP 中没有可显示的图像页面（不是漫画压缩包或内容损坏）";
@@ -355,6 +361,8 @@ BookFormatInfo CBZBook::format_info() const {
     if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
     info.raw_info["container"] = "ZIP";
     info.raw_info["page_count"] = std::to_string(impl->page_names.size());
+    if (impl->truncated_pages > 0)
+        info.raw_info["pages_truncated"] = std::to_string(impl->truncated_pages);
     if (!impl->title.empty()) info.raw_info["title"] = impl->title;
     return info;
 }

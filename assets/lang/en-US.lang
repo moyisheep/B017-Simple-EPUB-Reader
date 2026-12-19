@@ -476,6 +476,7 @@ menu.find_full|Search whole book(&W)…
 ui.link.external|External link (not opened in reader)
 ui.link.copied|Copied %d characters
 ui.toc.djvu.page_index|No embedded outline; items below are a page index
+ui.toc.chm.index|Index (%d entries from the CHM keyword table)
 
 # ---------- v2: bookmark manager ----------
 bookmark.manager|Bookmark Manager…
