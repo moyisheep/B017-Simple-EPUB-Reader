@@ -108,11 +108,18 @@ void continuous_scroll_stream(float dyDoc, bool light) {
     ensure_book_metrics();
     const float vh = viewport_h_doc();
     if (!book_metrics_active()) {
-        a->scroll_y = std::clamp(a->scroll_y + dyDoc, 0.0f,
-                                 std::max(0.0f, a->doc_h - vh));
-        if (g_host.canvas) g_host.canvas->Refresh(false);
-        if (!light) sync_nav();
+        // 总高未知（开书早期）：整量排队，等高度表建好再一次性补上。
+        // 不在这里做局部滚动——那会让同一份量在补发时被算两次。
+        // 旧行为是**直接返回**（滚动被静默丢弃），表现为「刚打开时滚不动」。
+        a->contPendingScroll += static_cast<double>(dyDoc);
+        d5_scroll_trace("queued", a->contPendingScroll);
         return;
+    }
+    if (a->contPendingScroll != 0.0) {
+        const double queued = a->contPendingScroll;
+        a->contPendingScroll = 0.0;
+        d5_scroll_trace("flush_q", queued);
+        dyDoc += queued;
     }
     scrollmetrics::BookMetrics& bm = a->bookMetrics;
     const double total = bm.total();

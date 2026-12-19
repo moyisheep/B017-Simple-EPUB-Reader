@@ -397,6 +397,32 @@ static void test_fallback_height_for_non_text_units()
     CHECK(first == 0 && last >= 1);             // 兜底高度下视口可跨多单元
 }
 
+static void test_fallback_rejects_degenerate_seed()
+{
+    // D5 的教训：兜底高度若接受 1~2 px，整本书会被压成「每单元 1 px」，滚动 40 px
+    // 就前进 40 页。判据锁的是「过小的 seed 必须被拒绝」，而不是某个具体数值。
+    scrollmetrics::BookMetrics bm;
+    const int units = 377;
+    bm.set_chapters(units, std::vector<std::uint32_t>(static_cast<std::size_t>(units), 0u));
+
+    // 1) seed≈0（画布与 doc_h 都没就绪）必须被拒绝：兜底保持 0，不会写进表。
+    CHECK(!bm.set_fallback_height(0.0));
+    CHECK(bm.fallback_height() == 0.0);
+    CHECK(!bm.set_fallback_height(1.0));
+    CHECK(!bm.set_fallback_height(scrollmetrics::BookMetrics::kMinFallbackPx - 1.0));
+    CHECK(bm.fallback_height() == 0.0);
+
+    // 2) 拒绝之后表里仍是 minLine（1 px），但这正是「不建表」的输入——
+    //    上层据此把表视为未就绪，而不是拿 1 px 当页高。
+    CHECK(bm.total() < static_cast<double>(units) * 32.0);
+
+    // 3) 真实画布高进来后必须被接受，且总高满足 >= 单元数 × 视口高 的不等式。
+    const double viewport = 714.0;
+    CHECK(bm.set_fallback_height(viewport));
+    bm.reestimate_all();
+    CHECK(bm.total() >= static_cast<double>(units) * viewport - 1.0);
+    CHECK(bm.estimate(0) >= viewport);
+}
 int main()
 {
     test_empty();
@@ -411,6 +437,7 @@ int main()
     test_reestimate_all();
     test_visible_range_and_invariants();
     test_fallback_height_for_non_text_units();
+    test_fallback_rejects_degenerate_seed();
 
     if (g_fail) {
         std::printf("scroll_metrics: %d/%d FAIL\n", g_fail, g_check);

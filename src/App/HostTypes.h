@@ -335,6 +335,9 @@ struct TabState {
     UnitRasterState unitRasters[kUnitRasterSlots];
     unsigned long long unitRasterTick = 0;
     double contPendingG = -1.0;
+    // 高度表未就绪期间累积的滚动量（文档 px）：建表后一次性补上，
+    // 否则「开书那一刻的滚动」会被静默丢弃（用户感受是刚打开时滚不动）。
+    double contPendingScroll = 0.0;
 
     // 目录映射（per-book）：批 6 后目录模型统一由 TocListView 持有，
     // 选中回写不再需要 suppressTocEvent（程序化选择不触发 OnActivate）。

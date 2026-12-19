@@ -544,11 +544,20 @@ static void poll_test_hooks_body()
         // 冒烟钩子：合成滚轮滚动（首行步数、次行每步 dy），每步 wxYield 让
         // 预取/绘制按真实事件循环推进；结果写 sr_test_scroll_done.txt。
         if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
-            int steps = 10;
-            int dy = 200;
+            // 唯一处理器（旧版还有一个只读 dy 的重名处理器，先到先吃文件，同一份内容
+            // 会被解释成两种意思：只写一个数字时曾被读成 steps=N × dy=200）。
+            // 格式：首行步数、次行每步 dy；**只写一个数字时视为 dy（steps=1）**。
+            int steps = 1;
+            int dy = 40;
             {
                 std::ifstream f(dir + "sr_test_scroll.txt");
-                if (f) { f >> steps >> dy; }
+                if (f) {
+                    int a = 0, b = 0;
+                    if (f >> a) {
+                        if (f >> b) { steps = a; dy = b; }
+                        else { steps = 1; dy = a; }
+                    }
+                }
             }
             std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
             seg_reset();
@@ -929,15 +938,9 @@ static void poll_test_hooks_body()
             }
         }
     }
-    {
-        // 取证钩子：滚动指定像素 dy（与滚轮/方向键同一 scroll_by 链路）。
-        if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
-            int dy = 0;
-            { std::ifstream f(dir + "sr_test_scroll.txt"); if (f) f >> dy; }
-            std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
-            scroll_by(dy);
-        }
-    }
+    // 注：sr_test_scroll.txt 的唯一处理器在上方（步数 + 每步 dy）。这里曾有一个只读
+    // 单个 dy 的重复处理器，既永远拿不到文件，又让「只写一个数字」的含义在两次排查里
+    // 被解释成两种东西（D5 误报即由此而来），已删除。
     {
         // B 平滑滚动取证：写目标像素步进（滚轮增量口径），动画在 16ms 定时器上推进；
         // 收敛后写 done 供脚本截图（armed 标记区分“未请求”与“已落定”）。

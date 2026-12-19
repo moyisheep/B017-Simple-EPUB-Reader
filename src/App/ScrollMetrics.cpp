@@ -92,9 +92,13 @@ ChapterPos BookMetrics::locate(double g) const
     return ChapterPos{idx, local};
 }
 
-void BookMetrics::set_fallback_height(double h)
+bool BookMetrics::set_fallback_height(double h)
 {
-    fallback_ = (h > 0.0 && std::isfinite(h)) ? h : 0.0;
+    if (!(h > 0.0) || !std::isfinite(h)) { fallback_ = 0.0; return false; }
+    // 见头文件：过小的兜底宁可不用，也不许把全表压成 1 px/单元。
+    if (h < kMinFallbackPx) return false;
+    fallback_ = h;
+    return true;
 }
 
 double BookMetrics::estimate_for(std::uint32_t chars) const

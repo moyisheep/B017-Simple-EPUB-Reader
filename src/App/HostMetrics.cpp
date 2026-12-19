@@ -125,7 +125,7 @@ static void metrics_save_throttled() {
     metrics_save_now();
 }
 
-static void book_metrics_rebuild_table() {
+static bool book_metrics_rebuild_table() {
     const bool spread = spread_units_active();
     const int n = spread ? spread_unit_count()
                          : static_cast<int>(g_host.active->bookMetricChars.size());
@@ -134,6 +134,9 @@ static void book_metrics_rebuild_table() {
         std::max(0.5f, g_cfg.line_height));
     g_host.active->bookMetrics.set_chapters(n, g_host.active->bookMetricChars);
     if (resolve_scroll_mode() != ScrollMode::ChapterStream) {
+        // 页族/跨页/FXL：单元高度只能靠兜底。兜底必须来自真实的画布高或已测页高，
+        // 取不到就不建表（返回 false，让上层继续走「总高未知」的等待路径）。
+        // 绝不写 1 px：1 px/单元会让 40 px 的滚动精确前进 40 页（D5）。
         // 跨页行高按视口 DIP 计（行几何不做 zoom 变换），兜底取画布高。
         const float canvasH = g_host.canvas
             ? static_cast<float>(g_host.canvas->GetClientSize().y) : 0.0f;
@@ -147,8 +150,12 @@ static void book_metrics_rebuild_table() {
             const double v = std::atof(ov);
             if (v > 0.0) seed = static_cast<float>(v);
         }
-        g_host.active->bookMetrics.set_fallback_height(std::max(1.0f, seed));
+        if (!g_host.active->bookMetrics.set_fallback_height(static_cast<double>(seed))) {
+            g_host.active->bookMetricsReady = false;   // 兜底不可信 ⇒ 表视为未建
+            return false;
+        }
     }
+    return true;
 }
 
 // 开书后台统计完字符数后登记；ensure_book_metrics 在首次渲染时按当前排版参数建表。
@@ -193,27 +200,29 @@ void ensure_book_metrics() {
         if (!spread && (!sameBook ||
             g_host.active->bookMetricChars.size() != static_cast<size_t>(n)))
             g_host.active->bookMetricChars.assign(static_cast<size_t>(n), 0u);
-        book_metrics_rebuild_table();
+        const bool built = book_metrics_rebuild_table();
         g_host.active->bookMetricsBook = g_host.active->book.get();
-        g_host.active->bookMetricsReady = true;
+        g_host.active->bookMetricsReady = built;
         book_metrics_store_key(layoutW);
         metrics_try_load(layoutW);
         return;
     }
     if (!g_host.active->bookMetricsReady || g_host.active->bookMetrics.count() != n ||
         !book_metrics_key_current(layoutW)) {
-        book_metrics_rebuild_table();
-        g_host.active->bookMetricsReady = true;
+        g_host.active->bookMetricsReady = book_metrics_rebuild_table();
         book_metrics_store_key(layoutW);
         metrics_try_load(layoutW);
     }
-    // 跨页表若仍停在退化估算（建表早于画布就绪 → 兜底种子 1px），按画布高重估；
-    // 已实测行不受影响。否则首帧 visible_range 会命中全部行、同步排版整本书。
-    if (spread && n > 0) {
+    // 高度表若仍停在退化估算（建表早于画布就绪 → 每单元只有 1~2 px），按画布高重估。
+    // 判据对所有**非文本**连续模式生效（PagedStack / FxlStack / SpreadStack）：曾经只
+    // 覆盖 spread，PagedStack 一旦建出 1 px/单元的表就永不修复，表现为「滚 40 px 前进
+    // 40 页」（D5）。已实测行不受影响。
+    if (n > 0 && resolve_scroll_mode() != ScrollMode::ChapterStream) {
         const float canvasH = g_host.canvas
             ? static_cast<float>(g_host.canvas->GetClientSize().y) : 0.0f;
+        const double saneUnit = std::max(64.0, static_cast<double>(canvasH) * 0.25);
         if (canvasH > 0.0f &&
-            g_host.active->bookMetrics.total() < static_cast<double>(n) * 32.0) {
+            g_host.active->bookMetrics.total() < static_cast<double>(n) * saneUnit) {
             g_host.active->bookMetrics.set_fallback_height(canvasH);
             g_host.active->bookMetrics.reestimate_all();
         }

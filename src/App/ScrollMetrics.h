@@ -67,7 +67,13 @@ public:
 
     // 非文本单元（页族/FXL 页）的高度兜底：chars==0 的章按此高度估算，
     // 避免「无字符数 → 估算成一行」把未测页压成极矮单元。
-    void set_fallback_height(double h);
+    // 下限断言：h 小于 kMinFallbackPx 一律**拒绝**并返回 false（保持原值）。
+    // 1~2 px 的兜底一旦进表，整本书会被压成「每单元 1 px」，滚动 40 px 就是 40 页
+    // ——那是静默灾难，宁可让表停在「未建」让上层走等待路径。
+    bool set_fallback_height(double h);
+    double fallback_height() const { return fallback_; }
+    // 兜底高度可信下限（px）。低于此值只可能是「画布/doc_h 还没就绪」，不是真实页高。
+    static constexpr double kMinFallbackPx = 32.0;
 
     int count() const { return static_cast<int>(ch_.size()); }
 
