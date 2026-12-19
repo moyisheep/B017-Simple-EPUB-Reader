@@ -615,12 +615,13 @@ static void poll_test_hooks_body()
         }
     }
     {
-        // S5 导航一致性取证：任意入口（目录/搜索/百分比/滚动条）跳转后写一次，
+        // S5 导航一致性取证：任意入口（目录/搜索/百分比/滚动条）跳转后写一次。
+        // 注意钩子名不能叫 sr_test_nav.txt —— 那个名字已被「书内链接导航」占用（L1-b）。
         // 所有位置字段取自导航单一出口（nav_global_now / nav_ratio_now），与状态栏
         // 百分比、滚动条滑块同源；target_* 是入口声明的目标锚点，err 即落点误差。
-        if (std::filesystem::exists(dir + "sr_test_nav.txt")) {
-            std::filesystem::remove(dir + "sr_test_nav.txt", hookEc);
-            std::ofstream f(dir + "sr_test_nav_dump.txt", std::ios::trunc);
+        if (std::filesystem::exists(dir + "sr_test_nav_probe.txt")) {
+            std::filesystem::remove(dir + "sr_test_nav_probe.txt", hookEc);
+            std::ofstream f(dir + "sr_test_nav_probe_dump.txt", std::ios::trunc);
             if (f) {
                 TabState* a = g_host.active;
                 const bool metrics = book_metrics_active();
