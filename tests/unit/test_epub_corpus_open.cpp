@@ -9,13 +9,14 @@
 //
 // 用法：
 //   epub_corpus_open --corpus <dir> [--csv <out.csv>] [--timeout 60] [--limit N]
-//                    [--allow DRM-01,ENC-01] [--list <每行一个路径的清单文件>]
+//                    [--min-books 50] [--allow DRM-01,ENC-01] [--list <每行一个路径的清单>]
 //   epub_corpus_open --one <book>            （内部子模式，父进程调用）
 //
 // 语料目录也可由环境变量 SR_CORPUS_DIR 提供；两者都没有 → 打印用法并返回 2（视为 SKIP）。
 // 退出码：0 = 全部成功（白名单错误码计为 EXPECTED，不算失败）
 //         1 = 存在未白名单的失败 / 超时 / 崩溃
 //         2 = 用法错误或未提供语料目录（SKIP）
+//         3 = 发现的本数低于 --min-books（语料疑似缩小；默认 50，0 关闭）
 //
 // 两条踩过的坑，勿"优化"回去：
 //   1. 取命令行参数必须走 GetCommandLineW + CommandLineToArgvW（或 wmain）。MSVC 的
@@ -452,13 +453,16 @@ bool in_allow_list(const std::vector<std::string>& allow, const std::string& cod
 void print_usage() {
     std::fprintf(stderr,
                  "usage: epub_corpus_open --corpus <dir> [--csv <out.csv>] [--timeout 60]\n"
-                 "                        [--limit N] [--allow DRM-01,...] [--list <file>]\n"
+                 "                        [--limit N] [--min-books 50] [--allow DRM-01,...]\n"
+                 "                        [--list <file>]\n"
                  "  corpus dir may also come from env SR_CORPUS_DIR\n"
-                 "  exit: 0 all ok/expected, 1 real failures, 2 usage or missing corpus\n");
+                 "  exit: 0 all ok/expected, 1 real failures, 2 usage or missing corpus,\n"
+                 "        3 corpus smaller than --min-books (suspected shrink)\n");
 }
 
 int run_corpus(const std::string& corpus, const std::string& csv_path, int timeout_sec,
-               int limit, const std::vector<std::string>& allow, const std::string& list_file) {
+               int limit, int min_books, const std::vector<std::string>& allow,
+               const std::string& list_file) {
     std::error_code ec;
     std::vector<std::string> books;
     if (!list_file.empty()) {
@@ -494,6 +498,14 @@ int run_corpus(const std::string& corpus, const std::string& csv_path, int timeo
             }
         }
         std::sort(books.begin(), books.end());
+    }
+    // 静默失效防线：样本目录缩小是这类批量验证最典型的假绿来源（跑 19 本全过，看起来一切正常）。
+    // 阈值按「发现到的总数」判定，--limit 只控制实际跑多少本，不影响闸门。
+    if (min_books > 0 && books.size() < static_cast<size_t>(min_books)) {
+        std::fprintf(stderr,
+                     "corpus too small: found %zu .epub, expected at least %d -- 语料疑似缩小\n",
+                     books.size(), min_books);
+        return 3;
     }
     if (limit > 0 && books.size() > static_cast<size_t>(limit)) books.resize(limit);
     if (books.empty()) {
@@ -625,6 +637,7 @@ int main(int argc, char** argv) {
     std::string list_file;
     int timeout_sec = 60;
     int limit = 0;
+    int min_books = 50;
     std::vector<std::string> allow{"DRM-01"};
 
     for (size_t i = 1; i < args.size(); ++i) {
@@ -641,6 +654,7 @@ int main(int argc, char** argv) {
         else if (arg == "--list") list_file = next("--list");
         else if (arg == "--timeout") timeout_sec = std::atoi(next("--timeout").c_str());
         else if (arg == "--limit") limit = std::atoi(next("--limit").c_str());
+        else if (arg == "--min-books") min_books = std::atoi(next("--min-books").c_str());
         else if (arg == "--allow") allow = split_list(next("--allow"), ',');
         else if (arg == "--help" || arg == "-h") {
             print_usage();
@@ -660,5 +674,5 @@ int main(int argc, char** argv) {
         return 2;   // SKIP：没有语料目录时不判失败
     }
     while (!corpus.empty() && (corpus.back() == '/' || corpus.back() == '\\')) corpus.pop_back();
-    return run_corpus(corpus, csv_path, timeout_sec, limit, allow, list_file);
+    return run_corpus(corpus, csv_path, timeout_sec, limit, min_books, allow, list_file);
 }
