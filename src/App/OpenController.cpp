@@ -449,6 +449,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         p.message = job->error.empty() ? std::string("load failed") : job->error;
         p.loadErrorKind = job->errorKind;
         obs::crumb("book", "load failed: " + p.message);
+        if (g_recorder)
+            g_recorder->recordOpenEvent(-1, path, static_cast<int>(job->loadMs),
+                                        10 + job->errorKind);
         host::on_book_load_error(p);
         return;
     }
@@ -614,6 +617,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     if (g_recorder) {
         // B-2：同时传身份键，同一本书不同路径写法复用同一条记录（旧行惰性回填）。
         g_recorder->openBook(b->get_book_path(), bookKey);
+        // S2：成功打开记一行 open_event（解析耗时用于「打开速度」统计）。
+        g_recorder->recordOpenEvent(g_recorder->m_book_record.id, b->get_book_path(),
+                                    static_cast<int>(job->loadMs), 0);
         BookRecord& rec = g_recorder->m_book_record;
         // 新书元信息补缺（标题/作者/字数），供统计与孤儿快照列使用。
         if (rec.title.empty()) rec.title = b->get_title();

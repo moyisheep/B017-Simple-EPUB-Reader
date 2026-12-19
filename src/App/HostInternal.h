@@ -167,6 +167,8 @@ int64_t stats_day_num(int64_t us);
 std::string stats_fmt_duration(int64_t sec);
 std::string stats_fmt_short(double sec);
 std::string stats_fmt_relative(int64_t us, int64_t todayNum);
+// 微秒时间戳 → 本地 "YYYY-MM-DD"（0 或无效返回空串）。统计页「首次打开」用。
+std::string stats_fmt_date(int64_t us);
 std::string default_data_dir();
 std::string resolve_data_dir(bool* fellBack = nullptr);
 void ensure_legacy_data_migrated(const std::string& legacyDir);

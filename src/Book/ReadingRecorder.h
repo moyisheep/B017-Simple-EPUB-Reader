@@ -63,6 +63,8 @@ struct timeFragment
     int       spine_id;
     std::string chapter;
     int64_t timestamp;
+    // SIMP-18 S2：碎片结束时的章内进度 0..1；<0 = 未知（旧行 / 无锚点的分页书）。
+    float   progress = -1.0f;
 };
 
 class ReadingRecorder {
@@ -90,6 +92,11 @@ public:
     void flushTimeRecord();
     int64_t getTotalTime();
     int64_t getBookTotalTime() const;
+
+    // SIMP-18 S2：打开行为记录（1 行/次开书，365 天保留）。book_id < 0 表示
+    // 未登记成功的书（解析失败 / 不支持）；result：0=成功，否则 10+LoadErrorKind。
+    // 只入队，由写线程落地；调用方可在任意线程。
+    void recordOpenEvent(int64_t bookId, const std::string& path, int loadMs, int result);
 
     // R1：阅读 tick 累计（内存态，不落盘；由 drain 批次合并写库）。
     // elapsedUs = 本 tick 内前台活跃阅读微秒；按整秒累计 totalTime，不足一秒的
@@ -122,8 +129,16 @@ private:
         std::vector<timeFragment> frags;
         int attempt = 0;                   // 写失败重试计数（上限 kMaxWriteAttempts）
     };
+    struct PendingOpen {
+        int64_t     bookId = -1;
+        std::string path;
+        int64_t     openUs = 0;
+        int         loadMs = -1;
+        int         result = 0;
+    };
     std::mutex m_flushMtx;                 // 保护 m_pending / m_inflight / m_writerStop
     std::vector<PendingFlush> m_pending;   // 先入先出
+    std::vector<PendingOpen> m_pendingOpens;  // 开书行为，随批次落盘
 
     // ---- 写线程（SIMP-18 S1）----
     // 合并探测/提交/checkpoint 全部在工作线程做：60k 行时旧实现一轮 flush 在 UI
@@ -132,6 +147,9 @@ private:
     void stopWriter();
     void writerLoop();
     void ensureMergeIndexLocked();         // 老库补复合索引（幂等，只在写线程首次运行）
+    void migrateTimeColumnsIfLegacy();     // 老库补 progress 列（只追加，不回填）
+    void pruneOpenEventsLocked(int64_t nowUs);  // 365 天保留（只在写线程）
+    void writeOpenEventsLocked(std::vector<PendingOpen>& opens);
     void queueSnapshot();                  // 把当前内存态压入队列（内部加 m_flushMtx）
     bool waitIdle(int timeoutMs);
 
@@ -141,6 +159,7 @@ private:
     bool m_writerStop = false;
     std::size_t m_inflight = 0;            // 已投递未完成的批次数
     bool m_mergeIndexReady = false;
+    int64_t m_lastOpenPruneUs = 0;         // 上次清理 open_event 的时刻
 
     // 以快照为参数写盘（从原 flush*() 抽取，供 drain 复用）
     void writeBookRecord(const BookRecord& rec);

@@ -120,6 +120,17 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     )";
     m_dbBook.exec(sql);
 
+    // SIMP-18 S2：开书行为（1 行/次开书，365 天保留）。result：0=成功，
+    // 否则 10+LoadErrorKind；load_ms 为解析耗时（<0 = 未知）。
+    m_dbBook.exec(
+        "CREATE TABLE IF NOT EXISTS open_event("
+        "  id       INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  book_id  INTEGER,"
+        "  path     TEXT,"
+        "  open_us  INTEGER NOT NULL,"
+        "  load_ms  INTEGER,"
+        "  result   INTEGER NOT NULL DEFAULT 0);");
+
     // D1：书签表（书内章节 + 文档偏移定位）
     m_dbBook.exec(
         "CREATE TABLE IF NOT EXISTS bookmarks("
@@ -150,13 +161,16 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             current_chapter  TEXT,
             start_time       INTEGER,
             end_time         INTEGER,
-            duration         INTEGER
+            duration         INTEGER,
+            progress         REAL
         );
     )";
     m_dbTime.exec(sqlTime);
 
     // 旧版（v1）碎片表逐条重复 path/title/author；存在即一次性原地迁移到 v2。
     migrateTimeSchemaIfLegacy(dbPath);
+    // S2：只追加 progress 列（旧行保持 NULL = 未知，不回填）。
+    migrateTimeColumnsIfLegacy();
     // R3：Books.db 补齐锚点列（旧库原地 ALTER，.bak 留档，事务包裹失败回滚）。
     migrateBooksSchemaIfLegacy(dbPath);
     ensureIndexes();
@@ -219,7 +233,8 @@ void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbD
             current_chapter  TEXT,
             start_time       INTEGER,
             end_time         INTEGER,
-            duration         INTEGER
+            duration         INTEGER,
+            progress         REAL
         );
     )";
     if (!m_dbTime.exec(createNew)) {
@@ -238,8 +253,8 @@ void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbD
             srutil::SqliteStmt ins;
             if (!ins.prepare(m_dbTime.get(),
                     "INSERT INTO reading_time_new(book_id, snap_path, snap_title, snap_authors,"
-                    " spine_id, current_chapter, start_time, end_time, duration)"
-                    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?);")) {
+                    " spine_id, current_chapter, start_time, end_time, duration, progress)"
+                    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);")) {
                 ok = false;
             }
             while (ok && old.step() == SQLITE_ROW) {
@@ -293,6 +308,35 @@ void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbD
     if (!ok) {
         m_dbTime.exec("ROLLBACK;");
         LogPrint("time-migrate rolled back: legacy reading_time kept intact\n");
+        return;
+    }
+    m_dbTime.exec("COMMIT;");
+}
+
+/* ---------- Time.db 追加列（S2 progress；只追加，不回填） ---------- */
+void ReadingRecorder::migrateTimeColumnsIfLegacy()
+{
+    if (!m_dbTime) return;
+
+    std::vector<std::string> cols;
+    {
+        srutil::SqliteStmt pragma;
+        if (!pragma.prepare(m_dbTime.get(), "PRAGMA table_info(reading_time);"))
+            return;
+        while (pragma.step() == SQLITE_ROW) {
+            const std::string c = pragma.col_text(1);
+            if (!c.empty()) cols.push_back(c);
+        }
+    }
+    if (cols.empty()) return;   // 新装：CREATE 已带该列
+    if (std::find(cols.begin(), cols.end(), "progress") != cols.end()) return;
+
+    // 纯追加列不重写任何数据页（只改 schema），事务包裹失败即回滚；
+    // 不做整库 .bak（见 SIMP-18 报告 §6：追加列无需留档，回退只需忽略该列）。
+    if (!m_dbTime.exec("BEGIN;")) return;
+    if (!m_dbTime.exec("ALTER TABLE reading_time ADD COLUMN progress REAL;")) {
+        LogPrint(("time-columns ALTER failed: " + m_dbTime.last_error() + "\n").c_str());
+        m_dbTime.exec("ROLLBACK;");
         return;
     }
     m_dbTime.exec("COMMIT;");
@@ -644,6 +688,10 @@ void ReadingRecorder::accumulateTick(int spineId, const std::string& chapter, in
     frag.spine_id = spineId;
     frag.chapter  = chapter;
     frag.timestamp = nowUs();
+    // S2：章内进度取自宿主刚更新的锚点比例（无锚点的分页书为 -1 = 未知）。
+    frag.progress = m_book_record.anchorRatio >= 0.0f
+                        ? std::clamp(m_book_record.anchorRatio, 0.0f, 1.0f)
+                        : -1.0f;
     m_time_frag.push_back(std::move(frag));
 }
 /* ---------- 写入 / 写线程 ---------- */
@@ -689,14 +737,20 @@ void ReadingRecorder::writerLoop()
     {
         std::lock_guard<std::mutex> db_lock(m_dbMtx);
         ensureMergeIndexLocked();
+        m_lastOpenPruneUs = nowUs();
+        pruneOpenEventsLocked(m_lastOpenPruneUs);
     }
 
     std::unique_lock<std::mutex> lk(m_flushMtx);
     for (;;) {
-        m_flushCv.wait(lk, [this] { return m_writerStop || !m_pending.empty(); });
-        if (m_pending.empty() && m_writerStop) return;
+        m_flushCv.wait(lk, [this] {
+            return m_writerStop || !m_pending.empty() || !m_pendingOpens.empty();
+        });
+        if (m_pending.empty() && m_pendingOpens.empty() && m_writerStop) return;
         std::vector<PendingFlush> batch;
+        std::vector<PendingOpen> opens;
         batch.swap(m_pending);
+        opens.swap(m_pendingOpens);
         lk.unlock();
 
         std::vector<char> written(batch.size(), 1);
@@ -709,10 +763,17 @@ void ReadingRecorder::writerLoop()
                 if (!p.frags.empty() && !writeTimeFragments(p.frags, p.book.id))
                     written[i] = 0;
             }
+            writeOpenEventsLocked(opens);
+            const int64_t now = nowUs();
+            if (now - m_lastOpenPruneUs > 24LL * 3600 * 1'000'000) {
+                m_lastOpenPruneUs = now;
+                pruneOpenEventsLocked(now);
+            }
             checkpointWalIfDue();
         }
 
         lk.lock();
+        if (!opens.empty()) m_inflight -= opens.size();
         for (std::size_t i = 0; i < batch.size(); ++i) {
             if (written[i]) { --m_inflight; continue; }
             PendingFlush& p = batch[i];
@@ -724,6 +785,64 @@ void ReadingRecorder::writerLoop()
             }
         }
         m_flushCv.notify_all();
+    }
+}
+
+void ReadingRecorder::recordOpenEvent(int64_t bookId, const std::string& path,
+                                      int loadMs, int result)
+{
+    std::lock_guard<std::mutex> lk(m_flushMtx);
+    if (!m_writer.joinable()) return;
+    if (m_pendingOpens.size() >= 512) m_pendingOpens.erase(m_pendingOpens.begin());
+    PendingOpen event;
+    event.bookId = bookId;
+    event.path   = path;
+    event.openUs = nowUs();
+    event.loadMs = loadMs;
+    event.result = result;
+    m_pendingOpens.push_back(std::move(event));
+    ++m_inflight;
+    m_flushCv.notify_all();
+}
+
+void ReadingRecorder::writeOpenEventsLocked(std::vector<PendingOpen>& opens)
+{
+    if (opens.empty() || !m_dbBook) return;
+    if (!m_dbBook.exec("BEGIN;")) return;
+    srutil::SqliteStmt ins;
+    if (!ins.prepare(m_dbBook.get(),
+            "INSERT INTO open_event(book_id, path, open_us, load_ms, result)"
+            " VALUES(?, ?, ?, ?, ?);")) {
+        m_dbBook.exec("ROLLBACK;");
+        return;
+    }
+    bool ok = true;
+    for (const PendingOpen& event : opens) {
+        if (event.bookId > 0) ins.bind_int64(1, event.bookId);
+        else                  ins.bind_null(1);
+        ins.bind_text(2, event.path);
+        ins.bind_int64(3, event.openUs);
+        if (event.loadMs >= 0) ins.bind_int(4, event.loadMs);
+        else                   ins.bind_null(4);
+        ins.bind_int(5, event.result);
+        if (ins.step() != SQLITE_DONE) { ok = false; break; }
+        ins.reset_reuse();
+    }
+    if (!ok || !m_dbBook.exec("COMMIT;")) {
+        m_dbBook.exec("ROLLBACK;");
+        LogPrint("open_event write failed; batch dropped\n");
+    }
+}
+
+// 365 天保留：只在写线程跑，失败不影响正常写入（下次再试）。
+void ReadingRecorder::pruneOpenEventsLocked(int64_t nowUs)
+{
+    if (!m_dbBook) return;
+    const int64_t cutoff = nowUs - 365LL * 24 * 3600 * 1'000'000;
+    srutil::SqliteStmt st;
+    if (st.prepare(m_dbBook.get(), "DELETE FROM open_event WHERE open_us < ?;")) {
+        st.bind_int64(1, cutoff);
+        st.step();
     }
 }
 
@@ -886,7 +1005,8 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
                 const char* sqlUpd = R"(
                     UPDATE reading_time
                     SET end_time = ?,
-                        duration = duration + (? - end_time)
+                        duration = duration + (? - end_time),
+                        progress = COALESCE(?, progress)
                     WHERE id = ?;
                 )";
                 srutil::SqliteStmt upd;
@@ -894,7 +1014,9 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
                 {
                     upd.bind_int64(1, frag.timestamp);
                     upd.bind_int64(2, frag.timestamp);
-                    upd.bind_int(3, oldId);
+                    if (frag.progress >= 0.0f) upd.bind_double(3, frag.progress);
+                    else                        upd.bind_null(3);
+                    upd.bind_int(4, oldId);
                     if (upd.step() != SQLITE_DONE)
                     {
                         LogPrint(("UPDATE step failed\n"));
@@ -916,8 +1038,8 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
             const char* sqlIns = R"(
                 INSERT INTO reading_time
                 (book_id, snap_path, snap_title, snap_authors, spine_id, current_chapter,
-                 start_time, end_time, duration)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 start_time, end_time, duration, progress)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             )";
             srutil::SqliteStmt ins;
             if (ins.prepare(m_dbTime.get(), sqlIns))
@@ -938,6 +1060,8 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
                 ins.bind_int64(7, frag.timestamp);
                 ins.bind_int64(8, frag.timestamp);
                 ins.bind_int64(9, 0);
+                if (frag.progress >= 0.0f) ins.bind_double(10, frag.progress);
+                else                        ins.bind_null(10);
 
                 if (ins.step() != SQLITE_DONE)
                 {

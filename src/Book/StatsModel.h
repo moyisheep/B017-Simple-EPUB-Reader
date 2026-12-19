@@ -29,6 +29,7 @@ struct BookStat {
     int64_t     cachedTotalSec = 0;  // Books.db total_time_s 缓存值（对照用，不参与排行）
     int         openCount = 0;       // Books.db open_count（孤儿/失联为 0）
     int         totalWords = 0;      // Books.db total_words（孤儿/失联为 0）
+    int64_t     firstOpenUs = 0;     // Books.db first_open_us（0 = 未知/旧行）
     int64_t     lastOpenUs = 0;      // Books.db last_open_us；孤儿取碎片最大 end_time
     int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似值）
     int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
@@ -60,6 +61,7 @@ struct Model {
     std::array<int64_t, 24> hourUs{};  // 时段分布（24h，按碎片开始时刻本地小时归属）
     int64_t longestSessionUs = 0;       // 全局最长单次阅读（微秒）
     std::map<int64_t, double> perDayUs; // 日序号 → 微秒（streak / 热力图推导用）
+    int64_t firstUseUs = 0;             // 全库最早一次开书（0 = 无记录）
 };
 
 // 读取目录下 Books.db / Time.db（只读）。库缺失/不可读时对应 Ok=false，

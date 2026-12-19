@@ -139,6 +139,16 @@ target_link_libraries(test_stats_wal_freshness PRIVATE recorder ${SR_SQLITE_TARG
 target_compile_features(test_stats_wal_freshness PRIVATE cxx_std_17)
 add_test(NAME stats_wal_freshness COMMAND test_stats_wal_freshness)
 
+# SIMP-18 S2：schema 增量（progress 列只追加不回填 / open_event 落盘与 365 天保留 /
+# first_open_us 由 StatsModel 读回）。
+add_executable(test_stats_schema_additions
+    tests/unit/test_stats_schema_additions.cpp)
+target_include_directories(test_stats_schema_additions PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_schema_additions PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_schema_additions PRIVATE cxx_std_17)
+add_test(NAME stats_schema_additions COMMAND test_stats_schema_additions)
+
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）
 # 仅 Linux 门控构建并注册 CTest；WIN32 下不定义目标，不影响 Windows 套件。

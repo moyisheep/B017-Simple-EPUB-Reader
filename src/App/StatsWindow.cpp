@@ -659,6 +659,12 @@ private:
                 meta += s;
             };
             addMeta(ui_portable::stats_fmt_duration(b.totalSec));
+            // S2：books.first_open_us 的读点（原先写了没人读）。
+            if (b.firstOpenUs > 0) {
+                const std::string firstDate = ui_portable::stats_fmt_date(b.firstOpenUs);
+                if (!firstDate.empty())
+                    addMeta(Tr("stats.book.first_open", "首次 ") + firstDate);
+            }
             addMeta(ui_portable::stats_fmt_relative(b.lastOpenUs, data_.todayNum));
             sub = meta.empty() ? U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节"))
                                : U8(meta);

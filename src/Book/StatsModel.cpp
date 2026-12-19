@@ -86,6 +86,7 @@ struct BookRow {
     std::string path, title, author;
     int     openCount = 0;
     int     totalWords = 0;
+    int64_t firstOpenUs = 0;
     int64_t lastOpenUs = 0;
     int64_t cachedTotalSec = 0;
 };
@@ -121,7 +122,8 @@ static Model load_uncached(const std::string& dir8)
             if (st.prepare(db.get(),
                     "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
                     "       ifnull(open_count,0), ifnull(total_words,0),"
-                    "       ifnull(total_time_s,0), ifnull(last_open_us,0) "
+                    "       ifnull(total_time_s,0), ifnull(last_open_us,0),"
+                    "       ifnull(first_open_us,0) "
                     "FROM books;")) {
                 while (st.step() == SQLITE_ROW) {
                     BookRow r;
@@ -133,6 +135,10 @@ static Model load_uncached(const std::string& dir8)
                     r.totalWords = st.col_int(5);
                     r.cachedTotalSec = st.col_int64(6);
                     r.lastOpenUs  = st.col_int64(7);
+                    r.firstOpenUs = st.col_int64(8);
+                    if (r.firstOpenUs > 0 &&
+                        (m.firstUseUs == 0 || r.firstOpenUs < m.firstUseUs))
+                        m.firstUseUs = r.firstOpenUs;
                     booksById[id] = std::move(r);
                 }
             }
@@ -312,6 +318,7 @@ static Model load_uncached(const std::string& dir8)
                     b.openCount = row.openCount;
                     b.totalWords = row.totalWords;
                     b.cachedTotalSec = row.cachedTotalSec;
+                    b.firstOpenUs = row.firstOpenUs;
                     if (row.lastOpenUs > 0) b.lastOpenUs = row.lastOpenUs;
                     if (b.title.empty()) b.title = row.title;
                     if (b.author.empty()) b.author = row.author;
@@ -336,6 +343,7 @@ static Model load_uncached(const std::string& dir8)
         b.totalWords = row.totalWords;
         b.cachedTotalSec = row.cachedTotalSec;
         b.totalSec = row.cachedTotalSec;
+        b.firstOpenUs = row.firstOpenUs;
         b.lastOpenUs = row.lastOpenUs;
         m.books.push_back(std::move(b));
     }

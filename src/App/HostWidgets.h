@@ -105,6 +105,7 @@ struct BookStat
     int         totalWords = 0;
     int64_t     totalSec = 0;        // Time.db 碎片合计秒（排行/占比口径）
     int64_t     cachedTotalSec = 0;  // Books.db total_time_s 缓存（对照，不参与排行）
+    int64_t     firstOpenUs = 0;     // books.first_open_us（微秒；0 = 未知）
     int64_t     lastOpenUs = 0;      // books.last_open_us（微秒）
     int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似）
     int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
