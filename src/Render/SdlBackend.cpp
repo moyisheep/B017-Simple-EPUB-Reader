@@ -749,7 +749,7 @@ void SdlRenderTarget::draw_borders(const litehtml::borders& bdrs,
             if (stacked_rounded && !clip_pixel(m_impl->clips, xx, yy)) continue;
             // 所属边：先按直边区判定；四角弧带（既在内矩形内、又在内圆角外）按到
             // 内边界的最小距离取最近边，保证角弧连续、不留缝也不丢色。
-            RGBA c;
+            RGBA c{};   // 由下方 has_c 守卫后才使用；显式零初始化，避免读未初始化内存
             bool has_c = false;
             if (tw > 0 && yy < inner.y0) { c = ctop; has_c = true; }
             else if (bw > 0 && yy >= inner.y1) { c = cbottom; has_c = true; }

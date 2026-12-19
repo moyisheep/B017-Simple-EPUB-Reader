@@ -88,7 +88,6 @@ const wxPen* const wxTRANSPARENT_PEN =
 static wxClipboard g_clipboard_storage;
 wxClipboard* wxTheClipboard = &g_clipboard_storage;
 
-static bool wake_is_custom(const SDL_Event& e);
 
 // ---------------------------------------------------------------------------
 // UTF-8 / UTF-16 转换（手写，跨平台）
@@ -896,12 +895,6 @@ std::string join_dir_file(const std::string& dir8, const std::string& file8)
 }
 
 } // namespace
-
-// 判断事件是否为内部唤醒事件（由 Window/Core 共用）
-static bool wake_is_custom(const SDL_Event& e)
-{
-    return plat::wake_event(e);
-}
 
 wxFileDialog::wxFileDialog(wxWindow* parent, const wxString& title,
                            const wxString& defaultDir, const wxString& defaultFile,
