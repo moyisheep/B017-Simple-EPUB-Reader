@@ -36,17 +36,27 @@ if(MSVC)
     add_compile_definitions(NOMINMAX)
 endif()
 
-# 链接时优化 LTCG（Release  only）：跨模块内联 + 死代码消除，运行时 +5%，体积 -10%
-# 仅 Release 启用（Debug/RelWithDebInfo 链接时间过长且不利于调试）
-if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-endif()
 
 # ---- 选项（声明处；后端解析与依赖见 cmake/deps.cmake）----
 option(SIMPLEADER_ENABLE_JS "启用 EPUB 章节 JavaScript 执行（quickjs-ng 沙箱）" ON)
 option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx（唯一主壳）" ON)
 option(SIMPLEADER_BUILD_TESTS "构建测试目标（默认关闭，主应用构建不触发测试编译）" OFF)
 option(SIMPLEADER_ENABLE_TEST_HOOKS "编译无头测试钩子（仅开发/自测构建开启，Release 默认不含）" OFF)
+
+# 链接时优化 LTCG（/GL + /LTCG）：跨模块内联 + 死代码消除。原作者注释称运行时 +5%、
+# 体积 -10%（本轮未重新测量，按注释引用）。**默认 OFF**：/GL 会让每个 TU 的编译成本
+# 涨一个数量级（render 库单个 TU 可从 1 分钟级涨到 10 分钟以上），日常开发/验证用
+# 普通 /O2 即可（编译快一个数量级）。只有最终发布打包才开：
+#   cmake --preset windows-x64-release-lto
+option(SR_ENABLE_LTCG "Release 启用 LTCG（打包口径；日常请保持 OFF）" OFF)
+if(SR_ENABLE_LTCG)
+    if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+        message(STATUS "LTCG: ON（发布打包口径，编译时间显著变长）")
+    else()
+        message(STATUS "LTCG: 请求开启但条件不满足（需 MSVC + Release），忽略")
+    endif()
+endif()
 set(SIMPLEADER_BACKEND "auto" CACHE STRING "渲染后端: auto | software | skia")
 set_property(CACHE SIMPLEADER_BACKEND PROPERTY STRINGS auto software skia)
 

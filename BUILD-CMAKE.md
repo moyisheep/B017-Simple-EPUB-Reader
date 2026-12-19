@@ -469,3 +469,24 @@ $env:SR_PERF_BASELINE="D:\base\perf.json"
 以及构建树 `test-perf-baseline/perf-baseline-current.json`（与基线同格式，可直接 diff）。
 
 基线文件本身入库（`tests/perf/perf-baseline.json`），一次改动即可在 PR 里看到性能取舍。
+
+---
+
+## 14. LTCG 改为 opt-in（2026-12-19）
+
+`CMakeLists.txt` 原来在 Release 下无条件开 `CMAKE_INTERPROCEDURAL_OPTIMIZATION`，
+导致每个 TU 带 `/GL` 编译——`render` 库单个 TU 就能从 1 分钟级涨到 10 分钟以上，
+5% 的运行时收益换来一个数量级的构建时间。
+
+现在：
+
+| 场景 | 命令 | LTCG |
+| --- | --- | --- |
+| 日常开发 / 验证 / ctest | `cmake --preset windows-x64-release` | **OFF**（普通 `/O2`） |
+| 最终发布打包 | `cmake --preset windows-x64-release-lto` | ON（`/GL` + `/LTCG`） |
+
+开关是 `-DSR_ENABLE_LTCG=ON`（默认 OFF），只有 MSVC + Release 组合才生效，否则打印一行
+提示后忽略。`+5% 运行时 / -10% 体积` 的出处在原 `CMakeLists.txt` 注释，本轮没有重新测。
+
+> 注：VS 多配置生成器下这个开关**照样生效**（preset 显式设了 `CMAKE_BUILD_TYPE=Release`，
+> 实测 68 个 `.vcxproj` 都带 `WholeProgramOptimization=true`），不是只影响 Ninja/Make。

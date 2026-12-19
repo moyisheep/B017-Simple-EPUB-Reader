@@ -35,6 +35,17 @@
       }
     },
     {
+      "name": "windows-x64-release-lto",
+      "displayName": "Windows x64 Release + LTCG（仅发布打包用，编译慢约一个数量级）",
+      "description": "/GL + /LTCG 的发布口径。日常开发与验证请用 windows-x64-release（LTCG OFF，编译快一个数量级）。",
+      "inherits": "windows-x64-base",
+      "binaryDir": "${sourceDir}/.build/win-lto",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "SR_ENABLE_LTCG": "ON"
+      }
+    },
+    {
       "name": "windows-x64-asan",
       "displayName": "Windows x64 ASan（VS2019 /fsanitize=address，Release 配置，仅 core 解析域测试）",
       "description": "Sanitizer 常驻通道（Windows）。Release + /MD（本机磁盘紧张，不建 Debug ASan 树）。只构建 core 与只依赖 core 的测试，跳过 render/appcore/app_wx。运行：ctest --preset windows-x64-asan -L sanitizer",
@@ -106,6 +117,11 @@
     {
       "name": "windows-x64-release",
       "configurePreset": "windows-x64-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-x64-release-lto",
+      "configurePreset": "windows-x64-release-lto",
       "configuration": "Release"
     },
     {
