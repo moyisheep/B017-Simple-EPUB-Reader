@@ -274,4 +274,15 @@ std::unique_ptr<IMetrics> create_metrics();
 std::unique_ptr<IRenderTarget> create_target(int width_px, int height_px);
 bool backend_is_sdl();
 
+// ---- 字体度量查询 ----
+// 宿主侧几何换算用（列表标记对位等）。font 为 IMetrics::create_font 返回的句柄；
+// 未知/已注销句柄返回 false。单位 CSS px（未乘光栅缩放）。
+struct FontMetrics {
+    float size = 0.0f;
+    float ascent = 0.0f;
+    float descent = 0.0f;    // 正号
+    float x_height = 0.0f;   // 0 = 字面缺 OS/2 sxHeight
+};
+bool query_font_metrics(litehtml::uint_ptr font, FontMetrics& out);
+
 } // namespace render

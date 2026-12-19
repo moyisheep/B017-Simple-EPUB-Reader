@@ -147,6 +147,26 @@ public:
         // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
         litehtml::list_marker m = marker;
         m.color = map_color(marker.color);
+        // 项目符号的纵向对位：litehtml 把圆点/方块的行盒中线当作标记中线，而视觉基准是
+        // 该行 x-height 的中线（大写字高在基线之上，行盒中线比它高约 0.2em，CJK 字体更明显）。
+        // 这里按字面度量把标记中线移到 x-height 中线；有序编号由 litehtml 按基线定位，不动。
+        const bool bullet = marker.marker_type < litehtml::list_style_type_armenian;
+        if (bullet && marker.image.empty()) {
+            render::FontMetrics fm;
+            if (render::query_font_metrics(marker.font, fm)) {
+                const float x_height = fm.x_height > 0.0f ? fm.x_height : fm.size * 0.52f;
+                // 行盒取「正常行高」近似（ascent+descent）：与浏览器一致到 ~1px 以内。
+                const float shift = fm.ascent - (fm.ascent + fm.descent) * 0.5f - x_height * 0.5f;
+                m.pos.y += shift;   // pixel_float_t 支持 float 累加，保留小数
+                if (std::getenv("SR_TRACE") && std::strstr(std::getenv("SR_TRACE"), "marker")) {
+                    std::fprintf(stderr, "[marker] type=%d pos=(%.1f,%.1f,%.1f,%.1f) size=%.1f asc=%.1f desc=%.1f xh=%.1f shift=%.2f\n",
+                                 static_cast<int>(marker.marker_type), static_cast<float>(marker.pos.x),
+                                 static_cast<float>(marker.pos.y), static_cast<float>(marker.pos.width),
+                                 static_cast<float>(marker.pos.height), fm.size, fm.ascent, fm.descent,
+                                 x_height, shift);
+                }
+            }
+        }
         // A2-6：image marker——经 img_cache_ 取解码位图，按 marker.pos 直绘；
         // 未命中/无图时回落圆点/序号符号通道。
         if (!marker.image.empty() && book_) {
@@ -164,10 +184,18 @@ public:
             }
             if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
                 !it->second.rgba.empty()) {
-                rt_->draw_image_rgba(static_cast<float>(marker.pos.x),
-                                     static_cast<float>(marker.pos.y),
-                                     static_cast<float>(marker.pos.width),
-                                     static_cast<float>(marker.pos.height),
+                // 保持宽高比：litehtml 在贴底/贴左时会把盒缩到图幅，若盒与图幅比例不一致
+                // （书里给了 list-style-image 的尺寸），按 contain 方式居中，避免拉伸变形。
+                const float box_w = static_cast<float>(marker.pos.width);
+                const float box_h = static_cast<float>(marker.pos.height);
+                const float natural_w = static_cast<float>(it->second.w);
+                const float natural_h = static_cast<float>(it->second.h);
+                const float scale = std::min(box_w / natural_w, box_h / natural_h);
+                const float draw_w = natural_w * scale;
+                const float draw_h = natural_h * scale;
+                rt_->draw_image_rgba(static_cast<float>(marker.pos.x) + (box_w - draw_w) * 0.5f,
+                                     static_cast<float>(marker.pos.y) + (box_h - draw_h) * 0.5f,
+                                     draw_w, draw_h,
                                      it->second.rgba.data(),
                                      static_cast<std::size_t>(it->second.w) * 4,
                                      it->second.h);

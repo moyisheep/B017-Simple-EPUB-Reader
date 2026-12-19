@@ -32,6 +32,8 @@ struct SdlFontRec {
     bool faux_bold = false;
     bool faux_italic = false;
     float ascent = 0.0f;
+    float descent = 0.0f;                // 正号（基线以下的高度）
+    float x_height = 0.0f;               // OS/2 sxHeight，缺失时为 0
     // text-decoration
     int decoration_line = 0;
     int decoration_style = 0;
