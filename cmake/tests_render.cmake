@@ -86,8 +86,14 @@ target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
 # 原生内联 SVG：SvgCache 解析/尺寸/aspect-fit/currentColor/通道序
-add_executable(test_svg_cache tests/unit/test_svg_cache.cpp src/Render/SvgCache.cpp)
-target_link_libraries(test_svg_cache PRIVATE platform lunasvg::lunasvg)
+# P1 起 SvgCache.cpp 依赖 SdlFont.h（font_library().match_system 解析 CJK 面）：
+#   ① 头依赖 → 需要 harfbuzz/freetype/fontconfig 的 include（否则 C1083: hb.h）
+#   ② 符号依赖 → SdlFont 的 FontLibrary 构造调用 render::configure_fontconfig，
+#      该符号在 RenderBackend.cpp，逐个补库也补不出来
+# 所以改为链接 render（其 PUBLIC 已带 platform/Freetype/harfbuzz/Fontconfig），
+# 不再自己编 SvgCache.cpp——与 test_math_raster 同一写法。
+add_executable(test_svg_cache tests/unit/test_svg_cache.cpp)
+target_link_libraries(test_svg_cache PRIVATE render lunasvg::lunasvg)
 target_compile_features(test_svg_cache PRIVATE cxx_std_17)
 add_test(NAME svg_cache COMMAND test_svg_cache)
 
