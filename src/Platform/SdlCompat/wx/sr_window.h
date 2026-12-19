@@ -216,7 +216,9 @@ public:
     void Iconize(bool iconize = true);
     bool IsMaximized() const;
     bool IsIconized() const;
-    virtual void SetIcons(const wxIconBundle& b) { (void)b; }
+    // 图标应用：SDL 侧窗口图标取可执行文件内嵌资源（Windows 默认行为），本兼容层
+    // 不解码 .ico 像素，因此这里只留痕不生效——不写静默空实现（调用点有 5 处）。
+    virtual void SetIcons(const wxIconBundle& b);
     virtual void SetMenuBar(wxMenuBar* bar);
     wxMenuBar* GetMenuBar() const;
     void SetAcceleratorTable(const wxAcceleratorTable& table);
