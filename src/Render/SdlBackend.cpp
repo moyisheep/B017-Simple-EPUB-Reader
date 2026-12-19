@@ -4,6 +4,7 @@
 // 与现有 baseFrame/displayFrame/条带缓存 CPU 架构一致，落屏走 SDL_Surface。
 // ============================================================
 #include "SdlBackend.h"
+#include "ImageScaler.h"
 #include "SdlFont.h"
 
 #include <algorithm>
@@ -587,6 +588,39 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const bool rounded = clips_have_radius(m_impl->clips);
     layer_touch(dx0, dy0, dx0 + dw, dy0 + dh);
+
+    // S2（SIMP-14）：整幅不透明且无圆角时，缩放统一走 render::ImageScaler 的唯一漏斗。
+    // 传入「未裁剪的完整目标矩形 + 裁剪视口视图」，内部整数取整公式与下面的旧循环
+    // 逐像素等价（golden diff 必须为 0）。圆角裁切与半透明叠加暂留旧路径：
+    // 圆角需要逐像素 clip_pixel，半透明需要把 op 改成 0..255 整数会带来 ≤1/255 的差，
+    // 两者在 S3 收口时一并处理。
+    const int clip_left = std::max(0, clip.x0);
+    const int clip_top = std::max(0, clip.y0);
+    const int clip_right = std::min(width_, clip.x1);
+    const int clip_bottom = std::min(height_, clip.y1);
+    if (!rounded && op >= 0.999f && clip_right > clip_left && clip_bottom > clip_top) {
+        Surface dst_view;
+        dst_view.data = m_impl->buf.data() +
+            (static_cast<std::size_t>(clip_top) * static_cast<std::size_t>(width_) +
+             static_cast<std::size_t>(clip_left)) * 4;
+        dst_view.width = clip_right - clip_left;
+        dst_view.height = clip_bottom - clip_top;
+        dst_view.stride = static_cast<std::size_t>(width_) * 4;
+        Surface src_view;
+        src_view.data = const_cast<std::uint8_t*>(rgba);   // 只读使用
+        src_view.width = src_w;
+        src_view.height = src_h;
+        src_view.stride = stride;
+        const RectI dst_rect{dx0 - clip_left, dy0 - clip_top, dw, dh};
+        const RectF src_rect{0.0f, 0.0f, static_cast<float>(src_w), static_cast<float>(src_h)};
+        blit_scaled(dst_view, dst_rect, src_view, src_rect, Sampler::Nearest, 255);
+        g_sdl_prof.image_ms += prof_ms(profT0);
+        g_sdl_prof.image_blit_ms += prof_ms(profT0);
+        ++g_sdl_prof.image_calls;
+        pixels_dirty_ = true;
+        return;
+    }
+
     for (int j = 0; j < dh; ++j) {
         int yy = dy0 + j;
         if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
