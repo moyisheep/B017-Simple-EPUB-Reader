@@ -733,6 +733,20 @@ public:
         const render::SvgCache::Raster* r = svg_cache_.render(
             static_cast<std::uint64_t>(id),
             static_cast<int>(pos.width), static_cast<int>(pos.height), c.to_string());
+        // 诊断（SR_SVG_TRACE=1）：零墨迹时区分「盒为 0」「裁剪为空」「栅格为空」三种。
+        static bool traced_draw = false;
+        if (!traced_draw && std::getenv("SR_SVG_TRACE")) {
+            traced_draw = true;
+            std::fprintf(stderr,
+                         "[svg] svg_draw id=%llu pos=%.1f,%.1f %.1fx%.1f color=%s "
+                         "clip=%s raster=%dx%d\n",
+                         static_cast<unsigned long long>(id),
+                         static_cast<double>(pos.x), static_cast<double>(pos.y),
+                         static_cast<double>(pos.width), static_cast<double>(pos.height),
+                         c.to_string().c_str(),
+                         clip ? "yes" : "null",
+                         r ? r->width : 0, r ? r->height : 0);
+        }
         if (!r) return;
         const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
         const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;

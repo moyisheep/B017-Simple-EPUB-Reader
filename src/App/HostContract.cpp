@@ -26,6 +26,7 @@
 #include <mutex>
 #include <utility>   // std::swap（基帧↔转换缓冲交换）
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>   // P1：基帧 → 工作帧 memcpy
 #include <functional>
 #include <map>
@@ -685,6 +686,12 @@ void render_current_chapter() {
     // 文档高度——实测画布曾是视口的 3.8×（100%）与 4.7×（125%），倍数随配置变化。
     if (!g_host.active->book && !g_host.active->lastError.empty())
         g_host.active->doc_h = viewport_h_doc();
+    // 诊断（SR_ERR_TRACE=1）：错误页高度到底有没有被后面的代码改回去。
+    const bool errTrace = std::getenv("SR_ERR_TRACE") != nullptr;
+    if (errTrace && !g_host.active->book)
+        std::fprintf(stderr, "[err] after assign: doc_h=%.1f vh=%.1f lastError=%d\n",
+                     g_host.active->doc_h, viewport_h_doc(),
+                     g_host.active->lastError.empty() ? 0 : 1);
     // R3：首帧排版完成后按指纹 → 比例 → 像素三级降级恢复阅读位置。
     apply_pending_anchor();
     // A1-1：跨章命中跳转——排版完成后按章内偏移比例定位（显式命中让位锚点恢复之后）。
@@ -731,6 +738,9 @@ void render_current_chapter() {
         prelayout_submit_spine(g_host.active->cur_spine - 1, false);
     }
     reading_features_sync();   // E1：开书/换章/重排后同步 F8 定时器与视图偏好
+    if (errTrace && !g_host.active->book)
+        std::fprintf(stderr, "[err] end of render: doc_h=%.1f vh=%.1f\n",
+                     g_host.active->doc_h, viewport_h_doc());
 }
 
 // ---- P1：选区基帧缓存 / 局部刷新辅助 ----
