@@ -1510,7 +1510,7 @@ private:
         if (clickX < 0) {
             sink_.SetInsertion(static_cast<long>(sink_.Value().length()));
         } else {
-            sink_.SetInsertion(CaretFromX(it, sink_.Value(), clickX));
+            sink_.SetInsertion(CaretFromX(sink_.Value(), clickX));
         }
         const theme::ThemeTokens& t = theme::current();
         // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
@@ -1522,7 +1522,7 @@ private:
         sink_.Focus();
     }
 
-    long CaretFromX(const Item& it, const wxString& val, int clickX) const
+    long CaretFromX(const wxString& val, int clickX) const
     {
         wxClientDC dc(const_cast<SettingsPanel*>(this));
         uikit::Canvas cv(dc);
