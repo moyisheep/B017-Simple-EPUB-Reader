@@ -5,7 +5,7 @@
 # 行为：建隔离目录并写钩子文件（2~3 行书路径），以 SR_SETTINGS_DIR 隔离 +
 #       SR_TRACE=open 启动 app；应用内自测跑完自行退出。随后断言：
 #       1) 结果文件末行 PASS（逐项检查全通过）；
-#       2) sr_open_trace.txt 中去重后的开书代际恰为 2（无 BOOK_C）/3（含 C），
+#       2) open_trace.txt 中去重后的开书代际恰为 2（无 BOOK_C）/3（含 C），
 #          切标签未触发重新开书。
 # 失败时把结果文件/追踪尾部打到 stderr，便于定位。
 
@@ -34,7 +34,7 @@ execute_process(
     ERROR_VARIABLE _stderr
 )
 
-set(_result_file "${DIR}/sr_tabs_selftest_result.txt")
+set(_result_file "${DIR}/tabs_selftest_result.txt")
 if(NOT EXISTS "${_result_file}")
     message(FATAL_ERROR "缺少自测结果文件: ${_result_file}\n"
                         "app 退出码: ${_run_result}\nstderr:\n${_stderr}")
@@ -64,7 +64,7 @@ if(BOOK_C)
 else()
     set(_expect_opens 2)
 endif()
-set(_trace "${DIR}/sr_open_trace.txt")
+set(_trace "${DIR}/open_trace.txt")
 if(NOT EXISTS "${_trace}")
     message(FATAL_ERROR "缺少开书追踪文件: ${_trace}")
 endif()

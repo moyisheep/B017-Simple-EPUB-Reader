@@ -17,10 +17,6 @@
 
 #include <fontconfig/fontconfig.h>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 #include "../Platform/Platform.h"   // plat::fs_path_from_utf8（UTF-8 路径）
 
 namespace render {

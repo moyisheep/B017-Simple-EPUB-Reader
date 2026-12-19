@@ -480,7 +480,9 @@ private:
             caretKey_ = key;
             caret_.Kick();
         }
-        if (!focused || !caret_.Visible()) return;
+        const wxString preedit = sink_.Preedit();
+        const bool composing = !preedit.empty();
+        if (!focused || (!caret_.Visible() && !composing)) return;
 
         const wxFont f = uikit::Font(10.5);
         const int pad = S(12);
@@ -489,6 +491,11 @@ private:
         x = std::clamp(x, searchRect_.x + pad, searchRect_.GetRight() - S(8));
         const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
         const int y = searchRect_.y + (searchRect_.height - h) / 2;
+        if (composing) {
+            // 组字串：下划线标识未提交，插入符顺延到组字光标之后。
+            uikit::DrawPreedit(cv, x, y, preedit, f, Col(t.text_primary), Col(t.accent));
+            x += uikit::PreeditCaretOffset(cv, preedit, sink_.PreeditCaret(), f);
+        }
         cv.Line(x, y, x, y + h, Col(t.text_primary), 1.6);
     }
 

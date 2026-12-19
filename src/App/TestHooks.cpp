@@ -2,6 +2,7 @@
 #include "HostInternal.h"
 #include "FlowPlan.h"
 #include "HostImageUtil.h"
+#include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
 #include "FootnotePopup.h"
 #include "AppTheme.h"
@@ -387,6 +388,62 @@ static void poll_test_hooks_body()
                 run_find_impl();
             }
             if (!shot.empty()) capture_find_bar_png(shot);
+        }
+    }
+    {
+        // C1 冒烟钩子：输入法组字串（预编辑）在查找框里的显示与提交。
+        // 行序：查询词 / 预编辑串 / 提交串 / 采帧名前缀（均可空）。走与 SDL 事件相同的入口，
+        // 因此在没有真实输入法的无头环境里也能复现「下划线预编辑 → 选词提交一次」。
+        if (std::filesystem::exists(dir + "sr_test_ime.txt")) {
+            std::string findQuery, preedit, commit, shot;
+            {
+                std::ifstream f(dir + "sr_test_ime.txt");
+                std::getline(f, findQuery);
+                std::getline(f, preedit);
+                std::getline(f, commit);
+                std::getline(f, shot);
+            }
+            std::filesystem::remove(dir + "sr_test_ime.txt", hookEc);
+            g_host.findKeepOpen = true;
+            open_find_bar();
+            if (g_host.findText) {
+                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                // SetValue 把插入点重置到 0；真实打字时插入点在末尾，钩子也对齐到末尾。
+                g_host.findText->SetInsertionPointEnd();
+                if (!findQuery.empty()) run_find_impl();
+            }
+            std::string report;
+            if (g_host.findText && !preedit.empty()) {
+                const wxString pre = wxString::FromUTF8(preedit);
+                wxInjectTextEditing(g_host.findText, pre, static_cast<int>(pre.length()));
+                const bool shown = g_host.findText->HasPreedit() &&
+                                   g_host.findText->GetPreedit() == pre;
+                const bool valueClean = g_host.findText->GetValue() ==
+                                        wxString::FromUTF8(findQuery);
+                report += "preedit_shown=" + std::string(shown ? "1" : "0") +
+                          " value_untouched=" + std::string(valueClean ? "1" : "0") + "\n";
+                if (!shot.empty()) capture_find_bar_png(shot + "_preedit.png");
+            }
+            if (g_host.findText && !commit.empty()) {
+                const wxString cmt = wxString::FromUTF8(commit);
+                wxInjectTextCommit(g_host.findText, cmt);
+                const wxString got = g_host.findText->GetValue();
+                // 提交后必须：预编辑清空、提交串只出现一次（重复插入是这里的经典坑）。
+                const std::wstring hay = got.wstr();
+                const std::wstring needle = cmt.wstr();
+                int hits = 0;
+                for (size_t at = hay.find(needle); at != std::wstring::npos;
+                     at = hay.find(needle, at + needle.size())) {
+                    ++hits;
+                }
+                report += "preedit_cleared=" +
+                          std::string(g_host.findText->HasPreedit() ? "0" : "1") +
+                          " commit_hits=" + std::to_string(hits) +
+                          " value=" + uikit::ToU8(g_host.findText->GetValue()) + "\n";
+                run_find_impl();
+                if (!shot.empty()) capture_find_bar_png(shot + "_commit.png");
+            }
+            { std::ofstream out(dir + "ime_check.txt", std::ios::trunc); out << report; }
         }
     }
     {
@@ -1560,7 +1617,7 @@ static void poll_test_hooks_body()
     {
         // A-1：标签编排事件注入自测（真实主循环 + 异步开书链路，不依赖输入注入）。
         // 输入 sr_test_tabs_selftest.txt：第 1 行书 A、第 2 行书 B。
-        // 输出 sr_tabs_selftest_result.txt：逐项 PASS/FAIL，末行 PASS 或 FAIL n；
+        // 输出 tabs_selftest_result.txt：逐项 PASS/FAIL，末行 PASS 或 FAIL n；
         // 跑完写 tab_snapshot.txt 并 ExitMainLoop，供 CTest 无人值守驱动。
         // 静态防重入：等待期间 Yield 会重入 hookTimer，必须以标志位挡住二次执行。
         static bool g_tabsSelfTestRan = false;
@@ -1743,7 +1800,7 @@ static void poll_test_hooks_body()
             for (const auto& r : results)
                 if (r.rfind("FAIL ", 0) == 0) ++fails;
             {
-                std::ofstream rf(dir + "sr_tabs_selftest_result.txt", std::ios::trunc);
+                std::ofstream rf(dir + "tabs_selftest_result.txt", std::ios::trunc);
                 if (rf) {
                     for (const auto& r : results) rf << r << '\n';
                     rf << (fails == 0 ? "PASS" : "FAIL " + std::to_string(fails)) << '\n';

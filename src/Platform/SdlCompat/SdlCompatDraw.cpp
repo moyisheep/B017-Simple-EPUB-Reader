@@ -448,15 +448,24 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
     } else {
         // 24 位 RGB→RGBA（alpha=255）：SSSE3 展开 + 静态复用缓冲，设备坐标 1:1 直拷。
         const size_t n = static_cast<size_t>(w) * h;
-        static unsigned char* s_rgba = nullptr;
-        static size_t s_cap = 0;
         const size_t need = n * 4;
-        if (need > s_cap) {
-            delete[] s_rgba;
-            s_rgba = new unsigned char[need];
-            s_cap = need;
-        }
-        unsigned char* dst = s_rgba;
+        // 每线程独立复用缓冲：原实现是函数内 static（跨线程共享），离屏线程与 UI 线程
+        // 同时 blit 会互相踩同一块缓冲。thread_local 零竞争，线程退出时由析构释放。
+        struct RgbaScratch {
+            unsigned char* data = nullptr;
+            size_t cap = 0;
+            ~RgbaScratch() { delete[] data; }
+            unsigned char* get(size_t bytes) {
+                if (bytes > cap) {
+                    delete[] data;
+                    data = new unsigned char[bytes];
+                    cap = bytes;
+                }
+                return data;
+            }
+        };
+        static thread_local RgbaScratch scratch;
+        unsigned char* dst = scratch.get(need);
         size_t i = 0;
 #if SR_HAS_X86_SIMD
         const __m128i sh = _mm_setr_epi8(0,1,2,-128, 3,4,5,-128, 6,7,8,-128, 9,10,11,-128);

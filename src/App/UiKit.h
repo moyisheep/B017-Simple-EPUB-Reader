@@ -61,6 +61,13 @@ private:
 // 按指定字体测量并尾部省略（Canvas 文字绘制前调用，避免依赖 DC 残留字体）。
 wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW);
 
+// 自绘输入框里的输入法组字串：文字 + 下划线（与已提交文本区分），从 x 起画。
+// 返回占用宽度，调用方据此把插入符画在组字光标之后。
+int DrawPreedit(Canvas& cv, int x, int y, const wxString& preedit, const wxFont& f,
+                const wxColour& text, const wxColour& underline);
+// 组字光标相对组字串起点的水平偏移（像素）。
+int PreeditCaretOffset(Canvas& cv, const wxString& preedit, long preeditCaret, const wxFont& f);
+
 // 自绘输入光标闪烁器：系统 caret 画在 1px 承接器里，高 DPI 下被裁、深色主题
 // 下与底色同色，均不可见。自绘输入框统一由它驱动一条竖线的显隐。
 class CaretBlink {
@@ -105,6 +112,10 @@ public:
     wxString Value() const;
     void SetValue(const wxString& v);          // 不触发 on_change
     long InsertionPoint() const;
+    // 输入法组字串（尚未提交）：空表示没有正在组字。宿主自绘时用 DrawPreedit 画。
+    bool HasPreedit() const;
+    wxString Preedit() const;
+    long PreeditCaret() const;
     long SelFrom() const;
     long SelTo() const;
     void SetInsertion(long pos);
