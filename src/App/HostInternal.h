@@ -431,6 +431,11 @@ int worker_layout_count();
 bool pl_current_pending();
 bool pl_jump_pending();
 int pl_jump_attempts();
+// 跳转校正统计：calls=进入判定次数，hidden=旧容差会放过、新容差会校正的次数
+// （判定差，不是「残差<8px」的次数），ran=真正二次定位次数，maxResid=最大残差(doc px)，
+// newSkip=新旧都跳过的次数。恒等式：oldSkip = newSkip + hidden。
+void pl_jump_refine_stats(int& calls, int& hidden, int& ran, double& maxResid,
+                          int& newSkip);
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
 bool status_page_span(int& first, int& last, int& total);

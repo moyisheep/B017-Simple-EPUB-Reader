@@ -75,6 +75,7 @@ struct PlPool {
     double jumpLocal = 0.0;
     double jumpDesired = 0.0;
     double jumpRatio = 0.0;
+    bool jumpByRatio = false;   // 百分比跳转（按比例收敛） vs 锚点跳转（按绝对 G 收敛）
     int jumpAttempts = 0;
     bool currentPending = false;
     int currentSpine = -1;
@@ -93,6 +94,7 @@ extern int g_plJumpSpine;
 extern double g_plJumpLocal;
 extern double g_plJumpDesired;
 extern double g_plJumpRatio;
+extern bool g_plJumpByRatio;
 extern int g_plJumpAttempts;
 extern bool g_plCurrentPending;
 extern int g_plCurrentSpine;
