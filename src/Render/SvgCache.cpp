@@ -169,6 +169,10 @@ std::size_t init_fonts(const std::string& font_dir)
         }
 
         g_fonts_ready = g_font_faces > 0;
+        // 静默降级是这类问题的温床：一个面都没注册上时，书内 SVG 的文字会回到
+        // 「空白且无任何提示」。打一条一次性警告（进程内只此一条），不影响其余渲染。
+        if (!g_fonts_ready)
+            std::fprintf(stderr, "[svg] font face unavailable: %s\n", dir.c_str());
     });
     return g_font_faces;
 }
