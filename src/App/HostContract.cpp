@@ -908,16 +908,23 @@ static FrameGeometry frame_geometry_snapshot() {
 
 // 版心超宽只报一次状态变化（不刷屏），便于现场确认命中的是哪条分支。
 static void trace_layout_clamp_once(const FrameGeometry& g) {
+    static int last_layout = -1;
     static int last_clamped = -1;
-    static int last_overflow = -1;
-    if (g.clamped == last_clamped && g.overflow_px == last_overflow) return;
+    // 状态键含版心宽：切档（600 → 1008 → 1600）时每档都报一次，只跳过完全相同的重复。
+    if (g.layout_w == last_layout && g.clamped == last_clamped) return;
+    last_layout = g.layout_w;
     last_clamped = g.clamped;
-    last_overflow = g.overflow_px;
-    std::fprintf(stderr, "[perf] layout clamp: canvas_w=%d layout_w=%d zoom=%.2f "
-                         "content_w=%d overflow_px=%d clamped=%d\n",
+    const float scaled = static_cast<float>(g.layout_w) * g.zoom;
+    const int left_margin = static_cast<int>(static_cast<float>(g.offset_x) * g.zoom + 0.5f);
+    const int right_margin = g.canvas_w - left_margin -
+                             static_cast<int>(scaled + 0.5f);
+    std::fprintf(stderr, "[perf] layout: canvas_w=%d layout_w=%d zoom=%.2f "
+                         "content_w=%d overflow_px=%d clamped=%d ox=%.1f "
+                         "margin_left=%d margin_right=%d span=%d\n",
                  g.canvas_w, g.layout_w, g.zoom,
                  static_cast<int>(static_cast<float>(g.canvas_w) / g.zoom + 0.5f),
-                 g.overflow_px, g.clamped);
+                 g.overflow_px, g.clamped, g.offset_x, left_margin, right_margin,
+                 static_cast<int>(scaled + 0.5f));
     std::fflush(stderr);
 }
 
