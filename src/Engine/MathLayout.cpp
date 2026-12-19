@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <list>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace srmath {
@@ -1657,10 +1660,123 @@ int count_unsupported(const MNode& n) {
 
 } // namespace
 
+namespace {
+
+// ---------- 排版结果缓存（进程级 LRU） ----------
+// 键：内容哈希 + 根字号 + 行间/行内 + 度量标记。度量标记为 0（内置估算/身份未知）
+// 时不缓存，避免把一本书的字体度量用到另一本上。
+struct LayoutKey {
+    std::uint64_t hash = 0;
+    int root_fs = 0;
+    bool display = false;
+    std::uint64_t tag = 0;
+    bool operator==(const LayoutKey& o) const {
+        return hash == o.hash && root_fs == o.root_fs && display == o.display && tag == o.tag;
+    }
+};
+struct LayoutKeyHash {
+    std::size_t operator()(const LayoutKey& k) const {
+        std::size_t h = std::hash<std::uint64_t>()(k.hash);
+        h ^= std::hash<int>()(k.root_fs) << 1;
+        h ^= std::hash<int>()(static_cast<int>(k.display)) << 2;
+        h ^= std::hash<std::uint64_t>()(k.tag) << 3;
+        return h;
+    }
+};
+
+// 容量：一条 MathLayout 约 0.5~2 KB（图元 vector 占大头），1024 条约 1~2 MB，
+// 足够覆盖 10~20 页公式密集页；超出按 LRU 淘汰最久未用的条目。
+constexpr std::size_t kLayoutCacheCap = 1024;
+
+struct LayoutCache {
+    std::mutex mtx;
+    std::unordered_map<LayoutKey, MathLayout, LayoutKeyHash> values;
+    std::unordered_map<LayoutKey, std::list<LayoutKey>::iterator, LayoutKeyHash> order;
+    std::list<LayoutKey> lru;          // front = 最近使用
+    long hits = 0;
+    long misses = 0;
+
+    bool find(const LayoutKey& key, MathLayout& out) {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = values.find(key);
+        if (it == values.end()) { ++misses; return false; }
+        auto oit = order.find(key);
+        if (oit != order.end()) lru.splice(lru.begin(), lru, oit->second);
+        out = it->second;              // 拷贝出锁：调用方拿到的指针不会因淘汰悬垂
+        ++hits;
+        return true;
+    }
+
+    void store(const LayoutKey& key, const MathLayout& value) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (values.find(key) == values.end() && values.size() >= kLayoutCacheCap) {
+            while (!lru.empty()) {
+                const LayoutKey victim = lru.back();
+                lru.pop_back();
+                order.erase(victim);
+                values.erase(victim);
+                break;                 // 一次淘汰一条即可
+            }
+        }
+        auto it = order.find(key);
+        if (it == order.end()) {
+            lru.push_front(key);
+            order.emplace(key, lru.begin());
+        } else {
+            lru.splice(lru.begin(), lru, it->second);
+        }
+        values[key] = value;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mtx);
+        values.clear();
+        order.clear();
+        lru.clear();
+        hits = 0;
+        misses = 0;
+    }
+};
+
+LayoutCache& layout_cache() {
+    static LayoutCache c;
+    return c;
+}
+
+std::uint64_t fnv1a(const std::string& s) {
+    std::uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+} // namespace
+
+LayoutCacheStats layout_cache_stats() {
+    LayoutCache& c = layout_cache();
+    std::lock_guard<std::mutex> lk(c.mtx);
+    return LayoutCacheStats{c.hits, c.misses, static_cast<int>(c.values.size())};
+}
+
+void reset_layout_cache_stats() {
+    LayoutCache& c = layout_cache();
+    std::lock_guard<std::mutex> lk(c.mtx);
+    c.hits = 0;
+    c.misses = 0;
+}
+
+void clear_layout_cache() { layout_cache().clear(); }
+
 MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, int root_fs,
                          bool display) {
     MathLayout out;
     if (mathml.empty()) return out;
+    const int fs = root_fs > 0 ? root_fs : FS_MAIN;
+    const std::uint64_t tag = metrics ? metrics->tag : 0;
+    const LayoutKey cacheKey{fnv1a(mathml), fs, display, tag};
+    if (tag != 0 && layout_cache().find(cacheKey, out)) return out;
     size_t i = 0;
     MNode root;
     root.tag = "math";
@@ -1669,7 +1785,6 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
 
     const TextMetrics* prevMetrics = t_metrics;
     t_metrics = metrics;
-    const int fs = root_fs > 0 ? root_fs : FS_MAIN;
     const std::string prevVariant = t_inherited_variant;
     const bool prevDisplay = t_displaystyle;
     const std::uint32_t prevColor = t_color;
@@ -1685,6 +1800,7 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     out.alt = collect_text(root);
     if (b.w <= 0 || b.h <= 0 || !b.content) {
         out.ok = false;
+        if (tag != 0) layout_cache().store(cacheKey, out);
         return out;
     }
     out.width = b.w;
@@ -1692,6 +1808,7 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     out.baseline = b.base;
     out.ops = std::move(b.ops);
     out.ok = true;
+    const bool cacheable = tag != 0;
     // 坐标归一化（单一来源）：嵌套 sup/underover/根号顶线会产生负坐标（相对盒原点），
     // 光栅与原生两条绘制路径都消费非负坐标。此处统一平移到非负并同步盒尺寸/基线，
     // 避免原生路径把上标/顶线画到元素盒外（悬空脱开）。
@@ -1750,6 +1867,7 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     out.height = std::max(b.h, maxY - minY);
     out.baseline = b.base - minY;
     if (out.baseline > out.height) out.baseline = out.height;
+    if (cacheable) layout_cache().store(cacheKey, out);
     return out;
 }
 

@@ -235,12 +235,14 @@ el_math::FontRec el_math::font_rec(int size, bool bold, bool italic) {
 void el_math::measure() {
     if (measured_) return;
     measured_ = true;   // 防重入（font_rec 不回调本函数，仍保守）
-    delete_fonts();
 
     auto doc = get_document();
     litehtml::document_container* cont = doc ? doc->container() : nullptr;
-    root_fs_ = static_cast<int>(css().get_font_size());
-    if (root_fs_ <= 0) root_fs_ = 16;
+    const int new_fs = static_cast<int>(css().get_font_size());
+    // 字体句柄跨 measure 复用：重排/滚动回退不再反复 create_font/delete_font
+    // （每次注册都要进全局句柄表 + 族名解析）。只有根字号变了才整批回收。
+    if (new_fs != root_fs_) delete_fonts();
+    root_fs_ = new_fs > 0 ? new_fs : 16;
     if (!cont) return;
 
     std::string mml;
@@ -254,6 +256,19 @@ void el_math::measure() {
     };
     tm.ascent = [this](int sz, bool b, bool i) { return font_rec(sz, b, i).asc; };
     tm.descent = [this](int sz, bool b, bool i) { return font_rec(sz, b, i).desc; };
+    // 度量身份（族名 + 数学字面可用性）：参与排版缓存键，换字体/换书不会串用。
+    // 私有字体变更由 PortableContainer::sync_private_fonts 清缓存兜底。
+    {
+        std::uint64_t tag = 1469598103934665603ULL;
+        auto mix = [&tag](std::uint64_t v) {
+            tag ^= v + 0x9e3779b97f4a7c15ULL + (tag << 6) + (tag >> 2);
+        };
+        for (const char* p = cont->get_default_font_name(); p && *p; ++p)
+            mix(static_cast<unsigned char>(*p));
+        mix(render::sdl_detail::math_font_available() ? 1u : 0u);
+        mix(static_cast<std::uint64_t>(root_fs_));
+        tm.tag = tag;
+    }
 
     // <math display="block">：行间公式才能把 limits 压到运算符上下方、放大大型运算符。
     const char* displayAttr = get_attr("display");
@@ -330,19 +345,45 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
         c.blue = static_cast<litehtml::byte>(op.color & 0xFF);
         return c;
     };
-    for (const auto& op : layout_.ops) {
+    // 相邻同名样式文本合批：一次 draw_text 省掉逐条的字体查找/分段/裁剪设置。
+    // 合批条件严格：同基线、同字号/粗斜/颜色、且首尾**恰好相接**、且拼接后的度量
+    // 宽度等于两段宽度之和（跨边界若有 kerning/连字会不等，此时保持逐条绘制，
+    // 保证合批前后像素完全一致）。
+    size_t opIndex = 0;
+    while (opIndex < layout_.ops.size()) {
+        const MathOp& op = layout_.ops[opIndex];
         if (op.kind == OpKind::Text) {
             const FontRec f = font_rec(op.size, op.bold, op.italic);
-            if (!f.h) continue;
-            // draw_text 基线 = tp.y + ascent；op.y 已是基线 → tp.y = op.y - ascent
-            // 会使基线落在 op.y（与光栅路径同口径）。此前误用 op.y - asc 作 tp.y
-            // 再被 draw_text 加 asc，基线落在 op.y（正确）——但 asc 用的是 op.size
-            // 对应字体的 asc，与 tp 高度字段无关，保持。
+            if (!f.h) { ++opIndex; continue; }
+            std::string merged;
+            int runW = static_cast<int>(cont->text_width(op.text.c_str(), f.h));
+            size_t next = opIndex + 1;
+            while (next < layout_.ops.size()) {
+                const MathOp& n2 = layout_.ops[next];
+                if (n2.kind != OpKind::Text || n2.size != op.size || n2.bold != op.bold ||
+                    n2.italic != op.italic || n2.color != op.color || n2.y != op.y ||
+                    n2.x != op.x + runW)
+                    break;
+                const std::string candidate =
+                    (merged.empty() ? op.text : merged) + n2.text;
+                const int candidateW =
+                    static_cast<int>(cont->text_width(candidate.c_str(), f.h));
+                const int partW = static_cast<int>(cont->text_width(n2.text.c_str(), f.h));
+                if (candidateW != runW + partW) break;
+                merged = candidate;
+                runW = candidateW;
+                ++next;
+            }
+            // draw_text 基线 = tp.y + ascent；op.y 已是基线 → tp.y = op.y - ascent。
             const litehtml::position tp(pos.x + op.x, pos.y + op.y - f.asc,
                                         litehtml::pixel_t(0),
                                         litehtml::pixel_t(f.asc + f.desc));
-            cont->draw_text(hdc, op.text.c_str(), f.h, op_color(color, op), tp, clip_chain);
-        } else if (op.kind == OpKind::HLine) {
+            cont->draw_text(hdc, (merged.empty() ? op.text : merged).c_str(), f.h,
+                            op_color(color, op), tp, clip_chain);
+            opIndex = next;
+            continue;
+        }
+        if (op.kind == OpKind::HLine) {
             const int thick = std::max(1, op.thick);
             litehtml::background_layer layer;
             layer.border_box = litehtml::position(
@@ -396,6 +437,7 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
                 cont->draw_solid_fill(hdc, layer, rc, clip_chain);
             }
         }
+        ++opIndex;
     }
 }
 

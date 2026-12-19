@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -260,6 +261,53 @@ int main() {
         CHECK(!broken.ok || broken.width >= 0);   // 不崩即可
     }
 
+    // ---- 7b) 排版缓存：同键命中、异键未命中、tag=0 不缓存 ----
+    {
+        srmath::clear_layout_cache();
+        srmath::reset_layout_cache_stats();
+        srmath::TextMetrics tm;
+        tm.width = [](const std::string& t, int fs, bool, bool) {
+            return static_cast<int>(t.size()) * fs / 2;
+        };
+        tm.ascent = [](int fs, bool, bool) { return fs; };
+        tm.descent = [](int fs, bool, bool) { return fs / 3; };
+        tm.tag = 0xABCDEF01ULL;
+
+        const std::string m = "<mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mi>c</mi></mfrac>";
+        const auto first = srmath::layout_mathml(m, &tm, 16, false);
+        const auto second = srmath::layout_mathml(m, &tm, 16, false);
+        const auto stats = srmath::layout_cache_stats();
+        CHECK(stats.misses == 1 && stats.hits == 1);
+        CHECK(first.width == second.width && first.height == second.height);
+        CHECK(first.baseline == second.baseline && first.ops.size() == second.ops.size());
+
+        // 字号、行间/行内、度量标记任一变化都必须另算一份（不串用度量）。
+        srmath::reset_layout_cache_stats();
+        const auto otherFs = srmath::layout_mathml(m, &tm, 20, false);
+        srmath::TextMetrics tm2 = tm;
+        tm2.tag = 0x12345678ULL;
+        const auto otherTag = srmath::layout_mathml(m, &tm2, 16, false);
+        // display 只影响 limits/大型运算符：用带 ∑ 上下限的式子验证行间/行内分成两份缓存。
+        const std::string lim = "<munderover><mo>&#x2211;</mo><mi>i</mi><mi>n</mi></munderover>";
+        const auto limInline = srmath::layout_mathml(lim, &tm, 16, false);
+        const auto limDisplay = srmath::layout_mathml(lim, &tm, 16, true);
+        const auto st2 = srmath::layout_cache_stats();
+        CHECK(st2.misses == 4 && st2.hits == 0);
+        CHECK(otherFs.width != first.width || otherFs.height != first.height);
+        CHECK(limDisplay.height != limInline.height || limDisplay.width != limInline.width);
+        CHECK(otherTag.width == first.width);
+
+        // tag=0（身份未知）：一律不缓存，也就不会有假命中。
+        srmath::reset_layout_cache_stats();
+        srmath::TextMetrics unknown = tm;
+        unknown.tag = 0;
+        srmath::layout_mathml(m, &unknown, 16, false);
+        srmath::layout_mathml(m, &unknown, 16, false);
+        const auto st3 = srmath::layout_cache_stats();
+        CHECK(st3.hits == 0 && st3.misses == 0);
+        srmath::clear_layout_cache();
+    }
+
     // ---- 8) 行内公式高度 vs 正文行高（「钳高不撑行盒」的数字口径） ----
     {
         struct Sample { const char* name; const char* mml; };
@@ -276,6 +324,76 @@ int main() {
                         s.name, l.height, fs * 1.6f, fs * 1.75f);
         }
     }
+
+    // ---- 9) 排版缓存收益（同一二进制内 A/B：冷/热两轮，排除机器负载干扰） ----
+    {
+        const std::string corpusPath = std::string(SR_TESTDATA_DIR) + "/tests/mathml/corpus.json";
+        std::ifstream cf(corpusPath, std::ios::binary);
+        std::vector<std::string> blocks;
+        if (cf) {
+            std::string json((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+            const std::string key = "\"math\": \"";
+            size_t pos = 0;
+            while ((pos = json.find(key, pos)) != std::string::npos) {
+                pos += key.size();
+                std::string val;
+                while (pos < json.size()) {
+                    const char c = json[pos++];
+                    if (c == '\\' && pos < json.size()) {
+                        const char e = json[pos++];
+                        if (e == 'n') val += '\n';
+                        else if (e == 't') val += '\t';
+                        else val += e;
+                    } else if (c == '"') break;
+                    else val += c;
+                }
+                if (!val.empty()) blocks.push_back(val);
+            }
+        }
+        if (blocks.empty()) {
+            std::printf("[SKIP] corpus 缺失，无法给缓存收益数字\n");
+        } else {
+            srmath::TextMetrics tm;
+            tm.width = [](const std::string& t, int fs, bool, bool) {
+                return static_cast<int>(t.size()) * fs / 2;
+            };
+            tm.ascent = [](int fs, bool, bool) { return fs; };
+            tm.descent = [](int fs, bool, bool) { return fs / 3; };
+            tm.tag = 0x5EED1234ULL;
+
+            const auto coldStart = std::chrono::steady_clock::now();
+            for (const auto& b : blocks) {
+                srmath::clear_layout_cache();
+                srmath::layout_mathml(b, &tm, 16, false);
+            }
+            const auto coldEnd = std::chrono::steady_clock::now();
+
+            srmath::clear_layout_cache();
+            srmath::reset_layout_cache_stats();
+            const auto fillStart = std::chrono::steady_clock::now();
+            for (const auto& b : blocks) srmath::layout_mathml(b, &tm, 16, false);
+            const auto fillEnd = std::chrono::steady_clock::now();
+            const auto hitStart = std::chrono::steady_clock::now();
+            for (const auto& b : blocks) srmath::layout_mathml(b, &tm, 16, false);
+            const auto hitEnd = std::chrono::steady_clock::now();
+
+            const auto us = [](auto a, auto b) {
+                return std::chrono::duration_cast<std::chrono::microseconds>(b - a).count();
+            };
+            const long n = static_cast<long>(blocks.size());
+            const long coldUs = static_cast<long>(us(coldStart, coldEnd));
+            const long fillUs = static_cast<long>(us(fillStart, fillEnd));
+            const long hitUs = static_cast<long>(us(hitStart, hitEnd));
+            const auto st = srmath::layout_cache_stats();
+            std::printf("layout cache A/B: %ld blocks | no-cache %.1f us/block | fill %.1f us/block"
+                        " | cached %.1f us/block | hits=%ld misses=%ld\n",
+                        n, double(coldUs) / n, double(fillUs) / n, double(hitUs) / n,
+                        st.hits, st.misses);
+            CHECK(st.hits >= n);   // 重复公式在填充轮就会命中，故 hits 可大于块数
+            srmath::clear_layout_cache();
+        }
+    }
+
 
     if (g_fail == 0) std::printf("test_mathml_pages: OK\n");
     else std::printf("test_mathml_pages: %d FAIL\n", g_fail);

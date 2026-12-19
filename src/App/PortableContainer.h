@@ -979,6 +979,8 @@ public:
     void sync_private_fonts() {
         if (!m_) return;
         m_->clear_private_fonts();
+        // 书的 @font-face / 别名表一变，公式宽度口径就变了：公式排版缓存整体作废。
+        srmath::clear_layout_cache();
         // 验收 A/B 口径：SR_NO_PRIVATE_FONTS=1 时跳过包内 @font-face/清单字体登记，
         // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
         const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
