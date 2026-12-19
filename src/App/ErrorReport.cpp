@@ -4,7 +4,6 @@
 #include "../Core/Lang.h"
 
 #include <cstdio>
-#include <vector>
 
 #ifndef SR_APP_VERSION
 #define SR_APP_VERSION "1.0.0"
@@ -36,11 +35,11 @@ std::string escape(const std::string& s)
 void row(std::string& out, const char* key, const std::string& value, bool escape_value)
 {
     if (value.empty()) return;
-    out += "<div class=\"sr-facts-row\"><span class=\"sr-facts-k\">";
+    out += "<tr><td class=\"err-k\">";
     out += escape(key);
-    out += "</span><span class=\"sr-facts-v\">";
+    out += "</td><td class=\"err-v\">";
     out += escape_value ? escape(value) : value;
-    out += "</span></div>";
+    out += "</td></tr>";
 }
 
 // 表格单元格内的软换行：按**原始**字符折行后逐段转义，再用 <br> 连接。
@@ -109,38 +108,7 @@ std::string stage_label(int stage)
     return std::string(lang::tr_or(key.c_str(), code));
 }
 
-std::string format_name(const std::string& file)
-{
-    const std::size_t dot = file.find_last_of('.');
-    if (dot == std::string::npos || dot + 1 >= file.size()) return std::string();
-    std::string ext;
-    for (std::size_t i = dot + 1; i < file.size(); ++i)
-    {
-        char c = file[i];
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        ext.push_back(c);
-    }
-    if (ext == "epub") return "EPUB";
-    if (ext == "mobi") return "MOBI";
-    if (ext == "azw3" || ext == "azw") return "AZW3";
-    if (ext == "pdf") return "PDF";
-    if (ext == "djvu" || ext == "djv") return "DjVu";
-    if (ext == "chm") return "CHM";
-    if (ext == "cbz" || ext == "cb7") return "CBZ";
-    if (ext == "cbr") return "CBR";
-    if (ext == "txt") return "TXT";
-    if (ext == "html" || ext == "htm" || ext == "xhtml") return "HTML";
-    if (ext == "md" || ext == "markdown") return "Markdown";
-    return std::string();
-}
-
-std::string file_leaf(const std::string& path)
-{
-    const std::size_t slash = path.find_last_of("/\\");
-    return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
-std::string facts_html(const notify::LoadFailureInfo& failure)
+std::string meta_rows(const notify::LoadFailureInfo& failure)
 {
     std::string out;
     if (!has_any(failure)) return out;
@@ -148,38 +116,18 @@ std::string facts_html(const notify::LoadFailureInfo& failure)
     std::string code = failure.code;
     if (code.empty()) code = bookfail::default_code(failure.kind);
 
-    row(out, tr_or("msg.err.label_stage", "阶段").c_str(), stage_label(failure.stage), true);
-    // 文件路径可能很长且无空格；当前 litehtml 不支持 word-break，靠折行 + <br> 兜底。
-    row(out, tr_or("msg.err.label_file", "文件").c_str(), wrap_html(failure.file, 56), false);
-    row(out, tr_or("msg.err.label_format", "格式").c_str(), format_name(failure.file), true);
-    row(out, tr_or("msg.err.label_entry", "条目").c_str(),
-        file_leaf(failure.file) == failure.file ? std::string() : file_leaf(failure.file), true);
     row(out, tr_or("msg.err.label_code", "错误码").c_str(), code, true);
+    row(out, tr_or("msg.err.label_stage", "失败阶段").c_str(), stage_label(failure.stage), true);
+    // 文件路径可能很长且无空格；当前 litehtml 不支持 word-break，靠折行 + <br> 兜底，
+    // 避免长路径把 auto 宽度表撑破容器。列宽见 error.html 的 .err-meta。
+    row(out, tr_or("msg.err.label_file", "涉及文件").c_str(), wrap_html(failure.file, 48), false);
     return out;
 }
 
-std::string detail_text(const notify::LoadFailureInfo& failure)
+std::string tech_block(const notify::LoadFailureInfo& failure)
 {
     if (failure.detail.empty()) return std::string();
-    return wrap_columns(failure.detail, 88);
-}
-
-std::string detail_summary(const notify::LoadFailureInfo& failure)
-{
-    std::string code = failure.code;
-    if (code.empty()) code = bookfail::default_code(failure.kind);
-    const std::string leaf = file_leaf(failure.file);
-    if (code.empty()) return leaf;
-    if (leaf.empty()) return code;
-    return code + " · " + leaf;
-}
-
-std::string head_meta(const std::string& file, const std::string& when)
-{
-    const std::string format = format_name(file);
-    if (when.empty()) return format;
-    if (format.empty()) return when;
-    return format + " · " + when;
+    return wrap_columns(failure.detail, 80);
 }
 
 std::string report_text(const notify::LoadFailureInfo& failure, const std::string& time_text)
@@ -201,71 +149,36 @@ std::string report_text(const notify::LoadFailureInfo& failure, const std::strin
     return out;
 }
 
-namespace {
-
-// 二次断点：路径/URL/句读处优先断行，避免把一段路径从中间劈开。
-bool is_break_char(char c)
-{
-    return c == '/' || c == '\' || c == ':' || c == ';' || c == '.' || c == ',' ||
-           c == '-' || c == ' ';
-}
-
-// 把一个 UTF-8 段按「列」切成多段（列数按字符计，CJK 也算 1 列：规范 §10.4 的
-// 「88 个半角字符」在中文正文里本就是宽松上限，按字符数计不会溢出容器）。
-void split_by_columns(const std::string& line, std::size_t columns, std::vector<std::string>& out)
-{
-    std::size_t i = 0;
-    while (i < line.size())
-    {
-        std::size_t column = 0;
-        std::size_t j = i;
-        std::size_t last_break = std::string::npos;
-        while (j < line.size() && column < columns)
-        {
-            const unsigned char lead = static_cast<unsigned char>(line[j]);
-            std::size_t width = 1;
-            if (lead >= 0xF0)      width = 4;
-            else if (lead >= 0xE0) width = 3;
-            else if (lead >= 0xC0) width = 2;
-            if (j + width > line.size()) width = line.size() - j;
-            if (is_break_char(line[j])) last_break = j + width;
-            j += width;
-            ++column;
-        }
-        if (j >= line.size()) { out.push_back(line.substr(i)); return; }
-        // 断点优先：只在后半段找，避免把行切成碎片。
-        std::size_t cut = j;
-        if (last_break != std::string::npos && last_break > i + columns / 2) cut = last_break;
-        out.push_back(line.substr(i, cut - i));
-        i = cut;
-    }
-}
-
-} // namespace
-
 std::string wrap_columns(const std::string& text, std::size_t columns)
 {
     if (text.empty() || columns == 0) return text;
 
-    std::vector<std::string> lines;
-    std::size_t begin = 0;
-    while (true)
-    {
-        const std::size_t nl = text.find('
-', begin);
-        const std::string line = text.substr(begin, nl == std::string::npos ? std::string::npos : nl - begin);
-        split_by_columns(line, columns, lines);
-        if (nl == std::string::npos) break;
-        begin = nl + 1;
-    }
-
     std::string out;
-    out.reserve(text.size() + lines.size() * 4);
-    for (std::size_t i = 0; i < lines.size(); ++i)
-    {
-        if (i) out += '
-';
-        out += lines[i];
+    out.reserve(text.size() + text.size() / columns + 8);
+
+    std::size_t column = 0;
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t width = 1;
+        if (lead >= 0xF0)      width = 4;
+        else if (lead >= 0xE0) width = 3;
+        else if (lead >= 0xC0) width = 2;
+        if (i + width > text.size()) width = text.size() - i;   // 截断尾字节原样输出
+
+        const char ch = text[i];
+        if (ch == '\n') {
+            out += '\n';
+            column = 0;
+            i += 1;
+            continue;
+        }
+        if (column >= columns) {
+            out += '\n';
+            column = 0;
+        }
+        out.append(text, i, width);
+        ++column;
+        i += width;
     }
     return out;
 }
