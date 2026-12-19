@@ -114,6 +114,18 @@ if(SIMPLEADER_JS_ENABLED)
     # quickjs-ng 的 JS_CFUNC_DEF 等宏用 C++20 指定初始化器，只能在 C++20 下展开。
     # 该要求限定在 jsengine 内部（PRIVATE），不向 app_wx/core 传播，避免 litehtml 被抬回 C++20。
     target_compile_features(jsengine PRIVATE cxx_std_20)
+else()
+    # 降级路径：qjs 不可用时不执行脚本，但仍要提供 srjs2:: 符号，否则 app_wx /
+    # 测试在链接期报 LNK2019，「未装 JS 依赖也能构建阅读器主体」的降级承诺不成立。
+    add_library(jsengine STATIC
+        src/Platform/JsBrowserStub.cpp
+    )
+    target_include_directories(jsengine
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+    )
+    target_link_libraries(jsengine PRIVATE core)
+    target_compile_features(jsengine PRIVATE cxx_std_17)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -293,8 +293,10 @@ if(SIMPLEADER_BUILD_WX)
         )
     endif()
 
+    # jsengine 恒链接：qjs 可用时是真实引擎，不可用时是 src/Platform/JsBrowserStub.cpp
+    # 的空实现（否则降级构建在链接期缺 srjs2:: 符号）。
+    target_link_libraries(app_wx PRIVATE jsengine)
     if(SIMPLEADER_JS_ENABLED)
-        target_link_libraries(app_wx PRIVATE jsengine)
         target_compile_definitions(app_wx PRIVATE SIMPLEADER_HAS_JS=1)
     endif()
 endif()
