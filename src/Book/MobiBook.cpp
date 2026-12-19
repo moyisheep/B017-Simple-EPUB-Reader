@@ -473,11 +473,15 @@ namespace mobi {
             m_load_error_kind = exists ? LoadErrorKind::Corrupt : LoadErrorKind::NotFound;
             m_load_error = exists ? std::string("MOBI/PRC 文件为空或不可读")
                                   : std::string("文件不存在或无法访问：") + mobi_path;
+            record_failure(bookfail::LoadErrorStage::Probe, "MOBI-01",
+                           exists ? "文件为空或不可读" : "文件不存在或不可访问");
             return false;
         }
         if (m_file_size_ < 100) {
             m_load_error_kind = LoadErrorKind::Corrupt;
             m_load_error = "文件过小，不是有效的 MOBI/PRC 容器";
+            record_failure(bookfail::LoadErrorStage::Probe, "MOBI-01",
+                           "size=" + std::to_string(m_file_size_) + " (< 100)");
             return false;
         }
 
@@ -499,18 +503,21 @@ namespace mobi {
             dbg("pdb_header");
             m_load_error_kind = LoadErrorKind::Corrupt;
             m_load_error = "PalmDB 头解析失败（不是有效的 MOBI/PRC 容器）";
+            record_failure(bookfail::LoadErrorStage::Container, "MOBI-01", "PDB header");
             return false;
         }
         if (!parseRecordIndices()) {
             dbg("record_indices");
             m_load_error_kind = LoadErrorKind::Corrupt;
             m_load_error = "记录索引表解析失败（容器损坏）";
+            record_failure(bookfail::LoadErrorStage::Container, "MOBI-01", "record index table");
             return false;
         }
         if (m_record_info_list.empty()) {
             dbg("no_records");
             m_load_error_kind = LoadErrorKind::Corrupt;
             m_load_error = "容器没有记录（文件损坏）";
+            record_failure(bookfail::LoadErrorStage::Container, "MOBI-01", "record list empty");
             return false;
         }
         const auto t1 = std::chrono::steady_clock::now();
@@ -668,6 +675,9 @@ namespace mobi {
             m_load_error = "此 MOBI/AZW3 含 DRM 加密（encryption_type=" +
                            std::to_string(m_palm_doc_header.encryption_type) +
                            "），阅读器无法解密打开";
+            record_failure(bookfail::LoadErrorStage::Manifest, "DRM-01",
+                           "encryption_type=" +
+                               std::to_string(m_palm_doc_header.encryption_type));
             return false;
         }
         if (m_palm_doc_header.record_count == 0) {
