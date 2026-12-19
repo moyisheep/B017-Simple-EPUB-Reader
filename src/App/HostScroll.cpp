@@ -206,7 +206,7 @@ static void smooth_dbg_log(const char* tag, double dt, int step, float y) {
     static const bool enabled = std::getenv("SR_SMOOTH_DBG") != nullptr;
     if (!enabled) return;
     static double t0 = smooth_now_ms();
-    static FILE* fp = plat::fopen_utf8(settings_dir() + "sr_smooth_dbg.txt", "wb");
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "smooth_debug.txt", "wb");
     if (!fp) return;
     std::fprintf(fp, "%s dt=%.1f step=%d y=%.1f @%.1f\n", tag, dt, step, y,
                  smooth_now_ms() - t0);

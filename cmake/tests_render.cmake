@@ -194,7 +194,7 @@ target_compile_features(test_font_concurrency PRIVATE cxx_std_17)
 add_test(NAME font_concurrency COMMAND test_font_concurrency)
 
 # ---------------------------------------------------------------------------
-# SDL 兼容层落屏像素转换回归（sr_rgb24_to_x32 / sr_rgba32_to_x32）：宽度 1..40
+# SDL 兼容层落屏像素转换回归（plat::rgb24_to_x32 / plat::rgba32_to_x32）：宽度 1..40
 # 全覆盖 + 行尾哨兵，锁定 SIMD 批处理/尾像素/stride 语义（见 test 文件头注释）。
 # sdl_compat 仅在构建 wx 主壳时存在。
 # ---------------------------------------------------------------------------

@@ -408,7 +408,7 @@ std::string app_brand_mark_html()
 std::string compose_homepage_html()
 {
     const theme::ThemeTokens& tok = theme::current();
-    sr_homepage::Vars v;
+    homepage::Vars v;
     v.bg     = hex8(tok.window_bg);
     v.text   = hex8(tok.text_primary);
     v.text2  = hex8(tok.text_secondary);
@@ -575,7 +575,7 @@ std::string compose_homepage_html()
         }
     }
 
-    return sr_homepage::render(load_homepage_template(), v);
+    return homepage::render(load_homepage_template(), v);
 }
 
 // ---- moved from wx_portable_host.cpp line 1211 ----
