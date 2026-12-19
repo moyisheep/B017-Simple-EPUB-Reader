@@ -10,6 +10,8 @@
 #include "litehtml/document_container.h"
 #include "litehtml/utf8_strings.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace render {
@@ -84,6 +86,15 @@ public:
         if (svg_cache_.size(static_cast<std::uint64_t>(id), w, h)) {
             sz.width = static_cast<litehtml::pixel_t>(w);
             sz.height = static_cast<litehtml::pixel_t>(h);
+        }
+        // 诊断（SR_SVG_TRACE=1）：尺寸来源。0×0 说明 intrinsic 尺寸没拿到，
+        // 替换元素会被排成 0 宽高，draw 里 pos.width>0 不成立 → 零墨迹。
+        static bool traced_size = false;
+        if (!traced_size && std::getenv("SR_SVG_TRACE")) {
+            traced_size = true;
+            std::fprintf(stderr, "[svg] svg_size id=%llu -> %dx%d
+",
+                         static_cast<unsigned long long>(id), w, h);
         }
         return sz;
     }
