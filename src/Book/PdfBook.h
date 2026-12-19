@@ -49,6 +49,15 @@ public:
     std::string get_page_text(int page_1based);          // 页文本（UTF-8，1 基页号）
     bool get_page_bgra(int page_1based, int* width, int* height,
                        std::vector<uint8_t>& out_bgra);  // BGRA 位图（诊断/上层自绘）
+
+    // ---- Q1（SIMP-14）：按目标设备像素渲染整页或一条带 ----
+    // 输出 RGBA8 straight（stride = width * 4），宽高与 band 均为设备像素。
+    // Direct = FPDF_RenderPageBitmap（整数偏移）；Matrix = FPDF_RenderPageBitmapWithMatrix
+    // （页坐标 y 向上 ⇒ FS_MATRIX 的 d 必须为负；clipping 为设备坐标矩形）。
+    enum class RenderPath { Direct, Matrix };
+    bool render_page_to(int page_1based, int width, int height, int band_top, int band_height,
+                        RenderPath path, std::vector<uint8_t>& out_rgba);
+    bool has_matrix_render() const;                      // WithMatrix + Bitmap_CreateEx 可用
     const std::string& last_error() const;               // load 失败原因（UTF-8）
 
 private:

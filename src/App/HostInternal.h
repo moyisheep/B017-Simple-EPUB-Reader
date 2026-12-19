@@ -277,6 +277,9 @@ int pg_page_count();
 int pg_current_page();
 void pg_goto_page(int n);
 int reading_text_layout_w(int w);      // 文本书版心宽（连续/分页、UI/worker 共用）
+// 版心水平位置（文档 px）：放得下居中；固定宽度放不下时从 0 点渲染并允许 pan_x_doc
+// 在 [-(layout_w - avail_w), 0] 内横向平移。
+float reading_offset_x_doc(int layout_w, float avail_w);
 void apply_paged_layout_snap();        // 分页排版出口：单页 fit + 页边界对齐
 // ---- E1 阅读体验功能批（F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL） ----
 void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态

@@ -194,6 +194,21 @@ target_compile_features(test_font_concurrency PRIVATE cxx_std_17)
 add_test(NAME font_concurrency COMMAND test_font_concurrency)
 
 # ---------------------------------------------------------------------------
+# SIMP-14 S2：draw_image_rgba 漏斗化前后逐像素等价（参照实现 = 旧内联循环）。
+# ---------------------------------------------------------------------------
+add_executable(test_image_funnel_match
+    tests/unit/test_image_funnel_match.cpp
+)
+target_include_directories(test_image_funnel_match PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+)
+target_link_libraries(test_image_funnel_match PRIVATE core render)
+target_compile_features(test_image_funnel_match PRIVATE cxx_std_17)
+add_test(NAME image_funnel_match COMMAND test_image_funnel_match)
+
+# ---------------------------------------------------------------------------
 # SDL 兼容层落屏像素转换回归（plat::rgb24_to_x32 / plat::rgba32_to_x32）：宽度 1..40
 # 全覆盖 + 行尾哨兵，锁定 SIMD 批处理/尾像素/stride 语义（见 test 文件头注释）。
 # sdl_compat 仅在构建 wx 主壳时存在。
