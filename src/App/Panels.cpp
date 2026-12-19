@@ -309,6 +309,8 @@ void stats_load(StatsData& d)
         b.sessionCount = mb.sessionCount;
         b.avgSessionSec = mb.avgSessionSec;
         b.longestSessionUs = mb.longestSessionUs;
+        b.lastSpine  = mb.lastSpine;
+        b.spineCount = mb.spineCount;
         if (b.title.empty()) {
             const size_t pos = b.path.find_last_of("/\\");
             b.title = pos == std::string::npos ? b.path : b.path.substr(pos + 1);

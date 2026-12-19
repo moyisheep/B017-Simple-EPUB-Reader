@@ -80,7 +80,12 @@ bool has_colors(const std::string& bg, const std::string& fg,
 
 ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& accent)
 {
-    ThemeTokens t;
+    // 语义色与三级灰取明暗最近的一档预设作基准：这三色不能由三主色混合得出，
+    // 留空会让 text_muted 变成全透明（三级灰整片不可见）——v3 token 加入后
+    // 曾因此让主页/统计页的辅助文字消失。
+    const double lum = (0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b) / 255.0;
+    ThemeTokens t = theme::preset_tokens(lum < 0.5 ? theme::DARK : theme::LIGHT);
+    t.text_muted = mix(fg, bg, 0.62f);
     t.window_bg = bg;
     t.text_primary = fg;
     t.text_secondary = mix(fg, bg, 0.45f);

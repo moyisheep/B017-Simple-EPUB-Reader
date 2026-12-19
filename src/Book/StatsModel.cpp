@@ -89,6 +89,8 @@ struct BookRow {
     int64_t firstOpenUs = 0;
     int64_t lastOpenUs = 0;
     int64_t cachedTotalSec = 0;
+    int     lastSpine = 0;
+    int     spineCount = 0;
 };
 
 struct Seg { int64_t start = 0, end = 0, dur = 0; };
@@ -123,7 +125,8 @@ static Model load_uncached(const std::string& dir8)
                     "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
                     "       ifnull(open_count,0), ifnull(total_words,0),"
                     "       ifnull(total_time_s,0), ifnull(last_open_us,0),"
-                    "       ifnull(first_open_us,0) "
+                    "       ifnull(first_open_us,0), ifnull(last_spine_id,0),"
+                    "       ifnull(spine_count,0) "
                     "FROM books;")) {
                 while (st.step() == SQLITE_ROW) {
                     BookRow r;
@@ -136,6 +139,8 @@ static Model load_uncached(const std::string& dir8)
                     r.cachedTotalSec = st.col_int64(6);
                     r.lastOpenUs  = st.col_int64(7);
                     r.firstOpenUs = st.col_int64(8);
+                    r.lastSpine   = st.col_int(9);
+                    r.spineCount  = st.col_int(10);
                     if (r.firstOpenUs > 0 &&
                         (m.firstUseUs == 0 || r.firstOpenUs < m.firstUseUs))
                         m.firstUseUs = r.firstOpenUs;
@@ -318,6 +323,8 @@ static Model load_uncached(const std::string& dir8)
                     b.openCount = row.openCount;
                     b.totalWords = row.totalWords;
                     b.cachedTotalSec = row.cachedTotalSec;
+                    b.lastSpine = row.lastSpine;
+                    b.spineCount = row.spineCount;
                     b.firstOpenUs = row.firstOpenUs;
                     if (row.lastOpenUs > 0) b.lastOpenUs = row.lastOpenUs;
                     if (b.title.empty()) b.title = row.title;
@@ -342,6 +349,8 @@ static Model load_uncached(const std::string& dir8)
         b.openCount = row.openCount;
         b.totalWords = row.totalWords;
         b.cachedTotalSec = row.cachedTotalSec;
+        b.lastSpine = row.lastSpine;
+        b.spineCount = row.spineCount;
         b.totalSec = row.cachedTotalSec;
         b.firstOpenUs = row.firstOpenUs;
         b.lastOpenUs = row.lastOpenUs;

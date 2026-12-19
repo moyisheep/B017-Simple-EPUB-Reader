@@ -35,6 +35,7 @@
 #include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
 #include "TocListView.h"
+#include "HomePanel.h"                 // 主页自绘面板（v5 版式）
 #include "TabStripView.h"          // 自绘标签条（HostState.tabStrip）
 #include "UiScrollBar.h"           // 自绘滚动条（细轨圆角，不抢焦点）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）

@@ -34,6 +34,8 @@ struct BookStat {
     int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似值）
     int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
     int64_t     longestSessionUs = 0;// 本书最长会话（微秒）
+    int         lastSpine = 0;   // books.last_spine_id（章节进度分子，0 起）
+    int         spineCount = 0;  // books.spine_count（总章数；0 = 未知）
 };
 
 struct DayBucket {

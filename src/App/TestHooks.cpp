@@ -1258,23 +1258,96 @@ static void poll_test_hooks_body()
         // 首页无头取证：离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
         // 钩子文件首行 = 输出文件名（存 smoke/shots/）；另可转储合成后首页 HTML 做元素断言。
         if (std::filesystem::exists(dir + "sr_test_home_png.txt")) {
-            std::string name;
-            { std::ifstream f(dir + "sr_test_home_png.txt"); std::getline(f, name); }
+            // 自绘主页取证：离屏位图直绘（非屏幕拷贝、无输入注入）。
+            // 首行 = 输出文件名（存 smoke/shots/）；第二行可选“宽x高”（逻辑像素）。
+            std::string name, geom;
+            {
+                std::ifstream f(dir + "sr_test_home_png.txt");
+                std::getline(f, name);
+                std::getline(f, geom);
+            }
             std::filesystem::remove(dir + "sr_test_home_png.txt", hookEc);
-            if (g_host.active->target && normalize_shot_name(name)) {
-                while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            while (!geom.empty() && (geom.back() == 13 || geom.back() == 10)) geom.pop_back();
+            if (normalize_shot_name(name)) {
+                int lw = 0, lh = 0;
+                if (std::sscanf(geom.c_str(), "%dx%d", &lw, &lh) != 2 || lw <= 0 || lh <= 0) {
+                    const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize()
+                                                    : wxSize(1280, 800);
+                    lw = std::max(1, cs.GetWidth());
+                    lh = std::max(1, cs.GetHeight());
+                }
+                const double scale = g_host.canvas
+                    ? static_cast<double>(g_host.canvas->GetContentScaleFactor()) : 1.0;
+                const int pw = std::max(1, static_cast<int>(std::lround(lw * scale)));
+                const int ph = std::max(1, static_cast<int>(std::lround(lh * scale)));
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.active->target->save_png(out);
+                if (!home::panel().data().loaded) home::panel().SetData(home::load_data());
+                bool ok = false;
+                {
+                    // 24 位位图：GDI 文本绘制不写 alpha，32 位存 PNG 会被透明通道吞掉。
+                    wxBitmap bmp(pw, ph, 24);
+                    if (bmp.IsOk()) {
+                        wxMemoryDC mdc(bmp);
+                        home::panel().Paint(mdc, wxRect(0, 0, pw, ph), 0.0f, scale);
+                        mdc.SelectObject(wxNullBitmap);
+                        wxImage img = bmp.ConvertToImage();
+                        ok = img.IsOk() && img.SaveFile(wxString::FromUTF8(out.c_str()),
+                                                        wxBITMAP_TYPE_PNG);
+                    }
+                }
                 std::ofstream rd(dir + "sr_test_home_png_result.txt", std::ios::trunc);
                 if (rd) {
-                    rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.active->target->width()
-                       << " h=" << g_host.active->target->height()
-                       << " rgba=" << g_host.active->target->rgba().size()
+                    rd << "ok=" << (ok ? 1 : 0) << " w=" << pw << " h=" << ph
+                       << " scale=" << scale
+                       << " content_h=" << home::panel().ContentHeight()
+                       << " rows=" << home::panel().data().rows.size()
+                       << " pct=" << home::panel().data().progressPct
                        << " out=" << out;
                 }
+            }
+        }
+        // 主页「改动前」成本量测：把已退役的 HTML 链（模板合成 → litehtml 建档/排版/
+        // 绘制到目标）在同一进程内计时，用于与自绘首帧做同口径对比。只量不写盘、不改状态。
+        if (std::filesystem::exists(dir + "sr_test_home_bench.txt")) {
+            std::filesystem::remove(dir + "sr_test_home_bench.txt", hookEc);
+            using clk = std::chrono::steady_clock;
+            auto ms = [](clk::duration d) {
+                return std::chrono::duration<double, std::milli>(d).count();
+            };
+            const auto t0 = clk::now();
+            const std::string html = compose_homepage_html();
+            const auto t1 = clk::now();
+            double parseMs = -1.0, layoutMs = -1.0, drawMs = -1.0;
+            double docH = 0.0;
+            if (g_host.active->container) {
+                const auto t2 = clk::now();
+                auto probe = litehtml::document::createFromString(
+                    { html.c_str(), litehtml::encoding::utf_8 },
+                    g_host.active->container.get(), litehtml::master_css, std::string());
+                const auto t3 = clk::now();
+                parseMs = ms(t3 - t2);
+                if (probe) {
+                    probe->render(780);
+                    const auto t4 = clk::now();
+                    layoutMs = ms(t4 - t3);
+                    docH = static_cast<double>(probe->height());
+                    litehtml::position clip(0, 0, 1600, 1000);
+                    probe->draw(0, 0, 0, &clip);
+                    const auto t5 = clk::now();
+                    drawMs = ms(t5 - t4);
+                }
+            }
+            std::ofstream rf(dir + "sr_test_home_bench_result.txt", std::ios::trunc);
+            if (rf) {
+                rf << "html_bytes=" << html.size()
+                   << " compose_ms=" << ms(t1 - t0)
+                   << " parse_ms=" << parseMs
+                   << " layout_ms=" << layoutMs
+                   << " draw_ms=" << drawMs
+                   << " doc_h=" << docH << std::endl;
             }
         }
         if (std::filesystem::exists(dir + "sr_test_home_html.txt")) {

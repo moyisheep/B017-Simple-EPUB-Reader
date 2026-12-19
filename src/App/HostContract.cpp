@@ -501,15 +501,29 @@ void render_current_chapter() {
         if (g_host.active->book) {
             html = compose_empty_chapter_html();
             // homeActive 已在上面 book 分支置 false，此处不覆盖。
+        } else if (!g_host.active->lastError.empty()) {
+            html = compose_error_html(g_host.active->lastFailure);
+            g_host.active->homeActive = false;
         } else {
-            html = g_host.active->lastError.empty()
-                       ? compose_homepage_html()
-                       : compose_error_html(g_host.active->lastFailure);
-            g_host.active->homeActive = g_host.active->lastError.empty();
+            // 主页改为自绘：不生成 HTML、不进 litehtml 解析与预处理（首帧省掉整条排版链）。
+            g_host.active->homeActive = true;
         }
     }
     // 目录联动：首页/无书收起目录，有书按开关恢复。
     apply_toc_visibility();
+    if (g_host.active->homeActive) {
+        // 自绘主页：文档置空，版式高度由面板自量；滚动量按设计像素（zoom 归一）。
+        g_host.active->doc.reset();
+        g_host.active->zoom = 1.0f;
+        if (!home::panel().data().loaded) home::panel().SetData(home::load_data());
+        const double homeScale = g_host.canvas ? g_host.canvas->GetContentScaleFactor() : 1.0;
+        g_host.active->doc_h = static_cast<float>(home::panel().Measure(w, h, homeScale));
+        g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f,
+            std::max(0.0f, g_host.active->doc_h - viewport_h_doc()));
+        g_host.canvas->Refresh(false);
+        sync_nav();
+        return;
+    }
     // B-P1-3：预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关
     // （连续样式）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
     // html_to_plain / Math / SVG / media 整条重链（连带 L10 plain 缓存复用）。
@@ -1874,6 +1888,24 @@ void on_paint(wxPaintEvent&) {
         if (std::getenv("SR_PAINT_TRACE")) std::fputs(buf, stderr);
     }
 
+    // 自绘主页：不走 Skia 目标缓冲（无 litehtml 文档），直接用画布 DC 绘制整页。
+    if (g_host.active->homeActive) {
+        const auto t_home0 = std::chrono::steady_clock::now();
+        home::panel().Paint(dc, wxRect(0, 0, w, h), g_host.active->scroll_y,
+                            static_cast<double>(dsf));
+        const double homeMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_home0).count();
+        if (std::getenv("SR_HOME_TRACE")) {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "[home] paint=%.2fms scale=%.2f doc_h=%.0f w=%d h=%d\n",
+                          homeMs, dsf, g_host.active->doc_h, w, h);
+            plat::debug_log(buf);
+            std::fputs(buf, stderr);
+        }
+        paint_stats_log(0.0, 0.0, 0.0, 0.0, 0.0, homeMs, 0.0, 3);
+        return;
+    }
+
     // P1 拖拽快速路径：基帧有效 + 拖动态 + 模式安全 → 跳过 doc->draw / 背景图 /
     // RGBA 读回 / 下一页绘制，只做一次基帧 memcpy + 高亮矩形 alpha 混合后落屏。
     if (g_host.active->selDragging && g_host.active->baseFrameValid &&
@@ -2854,8 +2886,16 @@ wxWindow* create_host(wxWindow* parent) {
     // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
     // L1-b：按下只"备选"（记录客户区按下点），越过阈值才起选区——单击不再清选区，
     // 链接点击不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
+    // 自绘主页的按下命中（跨 lambda 共享）：抬起时与命中一致才激活。
+    static int homePress = home::kActNone;
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
         hide_tooltip();
+        if (g_host.active->homeActive) {
+            if (g_host.canvas) g_host.canvas->SetFocus();
+            homePress = home::panel().Hit(e.GetX(), e.GetY());
+            g_host.canvas->Refresh(false);
+            return;
+        }
         autoscroll_note_interaction();   // F8：鼠标按下交互临时暂停
         if (g_host.canvas) g_host.canvas->SetFocus();
         g_host.active->selArmed = true;
@@ -2870,6 +2910,16 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // L1-b：拖动更新选区；悬停命中（手型光标 / 锚点激活）走 litehtml 既有命中测试。
     g_host.canvas->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
+        if (g_host.active->homeActive) {
+            const int id = home::panel().Hit(e.GetX(), e.GetY());
+            if (id != home::panel().Hover()) {
+                home::panel().SetHover(id);
+                g_host.canvas->Refresh(false);
+            }
+            if (g_host.canvas) g_host.canvas->SetCursor(id ? wxCursor(wxCURSOR_HAND)
+                                                          : wxCursor(wxCURSOR_ARROW));
+            return;
+        }
         bool hover_styles_changed = false;
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
@@ -2941,6 +2991,13 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.canvas->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) {
         hide_tooltip();
+        if (g_host.active->homeActive) {
+            if (home::panel().Hover() != home::kActNone) {
+                home::panel().SetHover(home::kActNone);
+                g_host.canvas->Refresh(false);
+            }
+            return;
+        }
         // 鼠标移出客户区：清除 :hover 伪类，否则悬停态会一直残留到下次进入。
         bool changed = false;
         if (g_host.active->doc) {
@@ -2950,6 +3007,14 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
     g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
+        if (g_host.active->homeActive) {
+            const int id = home::panel().Hit(e.GetX(), e.GetY());
+            const int pressed = homePress;
+            homePress = home::kActNone;
+            if (id != home::kActNone && id == pressed) home::activate(id);
+            else if (g_host.canvas) g_host.canvas->Refresh(false);
+            return;
+        }
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
             g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
@@ -2979,6 +3044,22 @@ wxWindow* create_host(wxWindow* parent) {
             }
             e.Skip();
             return;
+        }
+        // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
+        if (g_host.active->homeActive) {
+            const int key = e.GetKeyCode();
+            if (key == WXK_UP || key == WXK_DOWN) {
+                const int next = home::panel().StepSelection(key == WXK_DOWN ? 1 : -1);
+                if (next != home::panel().Selection()) {
+                    home::panel().SetSelection(next);
+                    if (g_host.canvas) g_host.canvas->Refresh(false);
+                }
+                return;
+            }
+            if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER) {
+                const int id = home::panel().Selection();
+                if (id != home::kActNone) { home::activate(id); return; }
+            }
         }
         autoscroll_note_interaction();   // F8：键盘交互临时暂停
         // F18 竖排：方向键/翻页键映射为横向滚动（列从右向左）。
@@ -4518,6 +4599,8 @@ void show_homepage()
 {
     cancel_fullbook_impl();  // A1-1：回主页终止在扫的全书扫描
     g_host.active->book.reset();
+    // 回主页重算一次书目/统计（阅读时长与最近打开时间可能已变）。
+    home::panel().SetData(home::load_data());
     clear_selection();       // L1-b：回主页清空选区
     g_host.active->pendingFragment.clear();
     g_host.active->lastError.clear();

@@ -110,6 +110,10 @@ struct BookStat
     int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似）
     int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
     int64_t     longestSessionUs = 0;
+    // 章节进度来源（Books.db last_spine_id / spine_count）：主页续读卡的百分比
+    // 取 (lastSpine+1)/spineCount；spineCount<=0 视为无数据（不画占位 0%）。
+    int         lastSpine = 0;
+    int         spineCount = 0;
 };
 
 struct StatsDayBucket
