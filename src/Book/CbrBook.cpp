@@ -120,7 +120,10 @@ struct CBRBook::Impl {
     bool is_rar5 = false;
     std::vector<Entry> entries;
     std::vector<uint32_t> page_idx;    // 页序 → entries 下标
-    std::string last_error;
+    std::string last_error;            // 页级解压失败原因（加密/损坏条目等）
+    // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
+    std::string error;
+    LoadErrorKind error_kind = LoadErrorKind::None;
 
     // 已解压页缓存（LRU）
     std::map<size_t, std::vector<uint8_t>> page_cache;
@@ -152,6 +155,8 @@ struct CBRBook::Impl {
         entries.clear();
         page_idx.clear();
         last_error.clear();
+        error.clear();
+        error_kind = LoadErrorKind::None;
         page_cache.clear();
         cache_bytes = 0;
         package = OCFPackage();
@@ -480,23 +485,53 @@ CBRBook::~CBRBook() = default;
 bool CBRBook::load(const std::string& path) {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear_state();
-    if (path.empty()) return false;
+    if (path.empty()) {
+        impl->error = "文件路径为空";
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
-    if (!impl->file.open(path8)) return false;
+    if (!impl->file.open(path8)) {
+        impl->error = "无法打开 CBR 文件（不存在或没有读取权限）：" + path8;
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     impl->file_size_ = impl->file.size();
-    if (impl->file_size_ < 16) { impl->file.close(); return false; }   // 容器大小上限已取消（按需加载口径）
+    if (impl->file_size_ < 16) {   // 容器大小上限已取消（按需加载口径）
+        impl->file.close();
+        impl->error = "文件过小，不是有效的 RAR 容器";
+        impl->error_kind = LoadErrorKind::Corrupt;
+        return false;
+    }
 
     uint8_t magic[7];
-    if (!impl->file.read_at(0, magic, 7)) { impl->file.close(); return false; }
+    if (!impl->file.read_at(0, magic, 7)) {
+        impl->file.close();
+        impl->error = "无法读取 RAR 容器头（文件读取失败）";
+        impl->error_kind = LoadErrorKind::Io;
+        return false;
+    }
     if (std::memcmp(magic, "Rar!\x1a\x07\x01", 7) == 0) {
         impl->is_rar5 = true;
-        if (!impl->parse_rar5()) { impl->file.close(); return false; }
+        if (!impl->parse_rar5()) {
+            impl->file.close();
+            impl->error = "RAR5 容器结构解析失败（文件损坏或非标准压缩包）";
+            impl->error_kind = LoadErrorKind::Corrupt;
+            return false;
+        }
     } else if (std::memcmp(magic, "Rar!\x1a\x07\x00", 7) == 0) {
         impl->is_rar5 = false;
-        if (!impl->parse_rar4()) { impl->file.close(); return false; }
+        if (!impl->parse_rar4()) {
+            impl->file.close();
+            impl->error = "RAR4 容器结构解析失败（文件损坏或非标准压缩包）";
+            impl->error_kind = LoadErrorKind::Corrupt;
+            return false;
+        }
     } else {
         impl->file.close();
+        impl->error = "不是受支持的 RAR 容器（仅支持 RAR4/RAR5）";
+        impl->error_kind = LoadErrorKind::Corrupt;
         return false;
     }
 
@@ -512,7 +547,11 @@ bool CBRBook::load(const std::string& path) {
               [this](uint32_t a, uint32_t b) {
                   return natural_less(impl->entries[a].name, impl->entries[b].name);
               });
-    if (impl->page_idx.empty()) return false;
+    if (impl->page_idx.empty()) {
+        impl->error = "RAR 中没有可显示的图像页面（不是漫画压缩包或内容损坏）";
+        impl->error_kind = LoadErrorKind::Corrupt;
+        return false;
+    }
 
     impl->book_path = path8;
     const size_t slash = path8.find_last_of("/\\");
@@ -562,6 +601,16 @@ bool CBRBook::load(const std::string& path) {
     booktoc::resolve_targets(impl->package.toc, impl->package.spine);
     impl->loaded = true;
     return true;
+}
+
+std::string CBRBook::get_error() {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    return impl->error;
+}
+
+LoadErrorKind CBRBook::load_error_kind() const {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    return impl->error_kind;
 }
 
 // ==================== 页面取图 ====================

@@ -16,6 +16,8 @@ public:
     ~CBRBook() override;
 
     bool load(const std::string& utf8_path) override;
+    std::string get_error() override;
+    LoadErrorKind load_error_kind() const override;
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     std::string get_string(const std::string& path) override;
     std::string get_book_path() override;

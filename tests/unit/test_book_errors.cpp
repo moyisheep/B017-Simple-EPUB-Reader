@@ -6,6 +6,11 @@
 #include "../Book/CHMBook.h"
 #include "../Book/DjvuBook.h"
 #include "../Book/PdfBook.h"
+#include "../Book/CbzBook.h"
+#include "../Book/CbrBook.h"
+#include "../Book/TxtBook.h"
+#include "../Book/HtmlBook.h"
+#include "../Book/MarkdownBook.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -91,6 +96,7 @@ int main(int argc, char** argv) {
     const JunkCase junk[] = {
         {"epub", "err_junk.epub"}, {"mobi", "err_junk.mobi"},
         {"chm", "err_junk.chm"},   {"djvu", "err_junk.djvu"},
+        {"cbz", "err_junk.cbz"},   {"cbr", "err_junk.cbr"},
     };
     for (const auto& c : junk) {
         const fs::path p = gen / c.name;
@@ -105,8 +111,12 @@ int main(int argc, char** argv) {
             mobi::MobiBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error();
         } else if (std::strcmp(c.ext, "chm") == 0) {
             CHMBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error();
-        } else {
+        } else if (std::strcmp(c.ext, "djvu") == 0) {
             DjVuBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error();
+        } else if (std::strcmp(c.ext, "cbz") == 0) {
+            CBZBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error();
+        } else {
+            CBRBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error();
         }
         check(!loaded, (std::string(c.name) + " rejected").c_str());
         check(kind == LoadErrorKind::Corrupt, (std::string(c.name) + " kind=Corrupt").c_str());
@@ -127,21 +137,61 @@ int main(int argc, char** argv) {
         check(!b.get_error().empty(), "junk pdf error non-empty");
     }
 
-    // 2) 文件缺失 → NotFound（四格式解析器 + PDF）。
+    // 1b) 纯文档类（HTML/Markdown）空文件 → Corrupt；TXT 空文件是合法输入
+    //（渲染为空段落），只要求成功打开且有一个可显示块。
+    {
+        const fs::path h = gen / "err_empty.html";
+        check(write_zeros(h, 0), "err_empty.html");
+        HtmlBook b;
+        const bool loaded = b.load(h.u8string());
+        check(!loaded, "empty html rejected");
+        check(b.load_error_kind() == LoadErrorKind::Corrupt, "empty html kind=Corrupt");
+        check(!b.get_error().empty(), "empty html error non-empty");
+    }
+    {
+        const fs::path m = gen / "err_empty.md";
+        check(write_zeros(m, 0), "err_empty.md");
+        MarkdownBook b;
+        const bool loaded = b.load(m.u8string());
+        check(!loaded, "empty md rejected");
+        check(b.load_error_kind() == LoadErrorKind::Corrupt, "empty md kind=Corrupt");
+        check(!b.get_error().empty(), "empty md error non-empty");
+    }
+    {
+        const fs::path t = gen / "err_empty.txt";
+        check(write_zeros(t, 0), "err_empty.txt");
+        TextBook b;
+        const bool loaded = b.load(t.u8string());
+        check(loaded, "empty txt accepted");
+        check(b.get_spine().size() == 1, "empty txt has one chunk");
+        check(b.load_error_kind() == LoadErrorKind::None, "empty txt kind=None");
+    }
+
+    // 2) 文件缺失 → NotFound（10 个格式）。
     {
         const char* names[] = {"err_missing.epub", "err_missing.mobi",
-                               "err_missing.chm", "err_missing.djvu"};
+                               "err_missing.chm", "err_missing.djvu",
+                               "err_missing.cbz", "err_missing.cbr",
+                               "err_missing.txt", "err_missing.html",
+                               "err_missing.md"};
         for (const char* n : names) {
             const std::string ps = (gen / n).u8string();
             bool loaded = true;
             LoadErrorKind kind = LoadErrorKind::None;
-            if (std::strstr(n, ".epub")) { EPUBBook b; loaded = b.load(ps); kind = b.load_error_kind(); }
-            else if (std::strstr(n, ".mobi")) { mobi::MobiBook b; loaded = b.load(ps); kind = b.load_error_kind(); }
-            else if (std::strstr(n, ".chm")) { CHMBook b; loaded = b.load(ps); kind = b.load_error_kind(); }
-            else { DjVuBook b; loaded = b.load(ps); kind = b.load_error_kind(); }
+            std::string err;
+            if (std::strstr(n, ".epub")) { EPUBBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".mobi")) { mobi::MobiBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".chm")) { CHMBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".djvu")) { DjVuBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".cbz")) { CBZBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".cbr")) { CBRBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".txt")) { TextBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else if (std::strstr(n, ".html")) { HtmlBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
+            else { MarkdownBook b; loaded = b.load(ps); kind = b.load_error_kind(); err = b.get_error(); }
             check(!loaded, (std::string(n) + " missing rejected").c_str());
             check(kind == LoadErrorKind::NotFound,
                   (std::string(n) + " kind=NotFound").c_str());
+            check(!err.empty(), (std::string(n) + " error non-empty").c_str());
         }
     }
 

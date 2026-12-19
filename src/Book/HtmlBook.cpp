@@ -86,6 +86,9 @@ struct HtmlBook::Impl {
     OCFPackage package;
     std::vector<OCFRef> spine;
     std::vector<std::string> html_chunks;   // 大文档分块（>#thr 时启用，#cN 取块）
+    // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
+    std::string error;
+    LoadErrorKind error_kind = LoadErrorKind::None;
     // load_from_html() 成功置位；clear()/load 失败复位。format_info() 据此拒绝
     // 在未成功 load 的实例上拼装派生数据，避免返回"看似有效"的默认信息。
     bool loaded = false;
@@ -103,6 +106,8 @@ struct HtmlBook::Impl {
         html_chunks.shrink_to_fit();
         package = OCFPackage();
         spine.clear();
+        error.clear();
+        error_kind = LoadErrorKind::None;
         loaded = false;
     }
 };
@@ -115,20 +120,40 @@ HtmlBook::~HtmlBook() = default;
 bool HtmlBook::load(const std::string& path) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
-    if (path.empty()) return false;
+    if (path.empty()) {
+        impl->error = "文件路径为空";
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
     set_paths(path8);
 
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!f) return false;
+    if (!f) {
+        impl->error = "无法打开 HTML 文件（不存在或没有读取权限）：" + path8;
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     const std::streamsize sz = f.tellg();
-    if (sz < 0) return false;   // 整文件大小上限已取消（按需加载口径）；读取仍按实际大小分配
+    if (sz < 0) {   // 整文件大小上限已取消（按需加载口径）；读取仍按实际大小分配
+        impl->error = "无法读取文件大小（文件可能被占用或读取失败）";
+        impl->error_kind = LoadErrorKind::Io;
+        return false;
+    }
     f.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw(static_cast<size_t>(sz));
-    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) return false;
+    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) {
+        impl->error = "读取 HTML 文件内容失败（IO 错误）";
+        impl->error_kind = LoadErrorKind::Io;
+        return false;
+    }
 
     std::string html;
-    if (!bookutil::detect_and_convert(raw, html)) return false;
+    if (!bookutil::detect_and_convert(raw, html)) {
+        impl->error = "HTML 文本编码无法识别（UTF-8/UTF-16/本地代码页均转换失败）";
+        impl->error_kind = LoadErrorKind::Unsupported;
+        return false;
+    }
 
     std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
@@ -144,11 +169,31 @@ void HtmlBook::set_paths(const std::string& path) {
         ? path.substr(0, slash + 1) : "./";
 }
 
+std::string HtmlBook::get_error() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    return impl->error;
+}
+
+LoadErrorKind HtmlBook::load_error_kind() const {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    return impl->error_kind;
+}
+
+void HtmlBook::set_error(std::string message, LoadErrorKind kind) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    impl->error = std::move(message);
+    impl->error_kind = kind;
+}
+
 // 由内存中的 UTF-8 HTML 构建（要求 book_path/current_dir 已设置）
 bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_name) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->html = std::move(html_utf8);
-    if (impl->html.empty()) return false;
+    if (impl->html.empty()) {
+        impl->error = "文档内容为空";
+        impl->error_kind = LoadErrorKind::Corrupt;
+        return false;
+    }
 
     // 无 <body 的片段（如以 <span>/<h1> 开头的 HTML 片段文件）包一层完整文档壳，
     // 使下游 body 提取与大文档分块路径统一可用（否则整册渲染为空白）

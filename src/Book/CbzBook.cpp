@@ -73,6 +73,9 @@ struct CBZBook::Impl {
     std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
     OCFPackage package;
     std::vector<OCFRef> spine;
+    // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
+    std::string error;
+    LoadErrorKind error_kind = LoadErrorKind::None;
     // 并发契约（同 EPUBBook::m_zipMtx）：miniz 游标/句柄与缓存状态可变，
     // UI 线程章节查询与 worker 线程解压并发访问同一实例时全程持锁。
     mutable std::mutex mtx;
@@ -94,6 +97,8 @@ struct CBZBook::Impl {
         page_names.clear();
         package = OCFPackage();
         spine.clear();
+        error.clear();
+        error_kind = LoadErrorKind::None;
         page_cache.clear();
         gate.reset();
     }
@@ -107,18 +112,30 @@ CBZBook::~CBZBook() { clear(); }
 bool CBZBook::load(const std::string& path) {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();
-    if (path.empty()) return false;
+    if (path.empty()) {
+        impl->error = "文件路径为空";
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
     std::ifstream probe(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!probe) return false;
+    if (!probe) {
+        impl->error = "无法打开 CBZ 文件（不存在或没有读取权限）：" + path8;
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     probe.close();   // 仅做可读性探测；容器大小不再设上限（按需加载口径）
 
     // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
     // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
     // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear 时 fclose。
     impl->zip_file = bookutil::fopen_utf8(path8, "rb");
-    if (!impl->zip_file) return false;
+    if (!impl->zip_file) {
+        impl->error = "无法打开 CBZ 文件（不存在或没有读取权限）：" + path8;
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     bookutil::fseek64(impl->zip_file, 0, SEEK_END);
     const long long zsz = bookutil::ftell64(impl->zip_file);
     bookutil::fseek64(impl->zip_file, 0, SEEK_SET);
@@ -127,6 +144,8 @@ bool CBZBook::load(const std::string& path) {
             static_cast<mz_uint64>(zsz), 0)) {
         std::fclose(impl->zip_file);
         impl->zip_file = nullptr;
+        impl->error = "ZIP 容器解析失败（文件损坏或不是 CBZ）";
+        impl->error_kind = LoadErrorKind::Corrupt;
         return false;
     }
     impl->zip_open = true;
@@ -148,7 +167,12 @@ bool CBZBook::load(const std::string& path) {
     std::sort(impl->page_names.begin(), impl->page_names.end(), natural_less);
     if (impl->page_names.size() > CBZ_MAX_PAGES)
         impl->page_names.resize(CBZ_MAX_PAGES);
-    if (impl->page_names.empty()) { impl->clear(); return false; }
+    if (impl->page_names.empty()) {
+        impl->clear();
+        impl->error = "ZIP 中没有可显示的图像页面（不是漫画压缩包或内容损坏）";
+        impl->error_kind = LoadErrorKind::Corrupt;
+        return false;
+    }
 
     // 标题 = 文件名（去扩展名）
     std::string name = path8;
@@ -195,6 +219,16 @@ bool CBZBook::load(const std::string& path) {
     booktoc::resolve_targets(impl->package.toc, impl->package.spine);
     impl->loaded = true;
     return true;
+}
+
+std::string CBZBook::get_error() {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    return impl->error;
+}
+
+LoadErrorKind CBZBook::load_error_kind() const {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    return impl->error_kind;
 }
 
 // ==================== 页面取图 ====================

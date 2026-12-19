@@ -44,30 +44,53 @@ namespace {
 
 bool MarkdownBook::load(const std::string& path) {
     clear();
-    if (path.empty()) return false;
+    if (path.empty()) {
+        set_error("文件路径为空", LoadErrorKind::NotFound);
+        return false;
+    }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
     set_paths(path8);
 
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!f) return false;
+    if (!f) {
+        set_error("无法打开 Markdown 文件（不存在或没有读取权限）：" + path8,
+                  LoadErrorKind::NotFound);
+        return false;
+    }
     const std::streamsize sz = f.tellg();
-    if (sz < 0) return false;   // 不再设整文件大小上限（按需加载口径）
+    if (sz < 0) {   // 不再设整文件大小上限（按需加载口径）
+        set_error("无法读取文件大小（文件可能被占用或读取失败）", LoadErrorKind::Io);
+        return false;
+    }
     f.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw(static_cast<size_t>(sz));
-    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) return false;
+    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) {
+        set_error("读取 Markdown 文件内容失败（IO 错误）", LoadErrorKind::Io);
+        return false;
+    }
 
     std::string md;
-    if (!bookutil::detect_and_convert(raw, md)) return false;
+    if (!bookutil::detect_and_convert(raw, md)) {
+        set_error("Markdown 文本编码无法识别（UTF-8/UTF-16/本地代码页均转换失败）",
+                  LoadErrorKind::Unsupported);
+        return false;
+    }
     raw.clear();
     raw.shrink_to_fit();
-    if (md.empty()) return false;
+    if (md.empty()) {
+        set_error("Markdown 文档内容为空", LoadErrorKind::Corrupt);
+        return false;
+    }
 
     // ---- cmark-gfm：注册核心扩展 → 挂接 → 解析 → 渲染 HTML ----
     cmark_gfm_core_extensions_ensure_registered();
     cmark_mem* mem = cmark_get_default_mem_allocator();
     cmark_llist* ext_list = nullptr;
     cmark_parser* parser = cmark_parser_new(CMARK_OPT_DEFAULT);
-    if (!parser) return false;
+    if (!parser) {
+        set_error("Markdown 解析器初始化失败（运行环境内存不足）", LoadErrorKind::Io);
+        return false;
+    }
 
     for (const char* name : kGfmExtensions) {
         if (cmark_syntax_extension* ext = cmark_find_syntax_extension(name)) {
@@ -83,7 +106,10 @@ bool MarkdownBook::load(const std::string& path) {
     cmark_llist_free(mem, ext_list);
     if (doc_node) cmark_node_free(doc_node);
     cmark_parser_free(parser);
-    if (!html_c) return false;
+    if (!html_c) {
+        set_error("Markdown 解析失败（文档结构无法转换）", LoadErrorKind::Corrupt);
+        return false;
+    }
 
     std::string html = html_c;
     // cmark-gfm 以 DLL 交付：html_c 由 DLL 内的默认 allocator 分配，必须经
@@ -91,7 +117,10 @@ bool MarkdownBook::load(const std::string& path) {
     // CRT free() 跨模块边界，在 Debug 下触发 _CrtIsValidHeapPointer 断言
     // （Release 下亦为未定义行为）。
     mem->free(html_c);
-    if (html.empty()) return false;
+    if (html.empty()) {
+        set_error("Markdown 渲染结果为空（文档无有效内容）", LoadErrorKind::Corrupt);
+        return false;
+    }
 
     // 标题：首个 ATX 标题回退文件名
     std::string name = path8;

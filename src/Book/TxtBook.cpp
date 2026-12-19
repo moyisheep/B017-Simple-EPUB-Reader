@@ -114,6 +114,9 @@ struct TextBook::Impl {
     std::vector<ChunkIndex> chunks;        // 块字节区间 + 目录标签（惰性取块）
     OCFPackage package;
     std::vector<OCFRef> spine;
+    // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
+    std::string error;
+    LoadErrorKind error_kind = LoadErrorKind::None;
 
     mutable std::mutex mtx;
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
@@ -129,6 +132,8 @@ struct TextBook::Impl {
         chunks.clear();
         package = OCFPackage();
         spine.clear();
+        error.clear();
+        error_kind = LoadErrorKind::None;
         html_cache.clear();
         loaded = false;
     }
@@ -142,7 +147,11 @@ TextBook::~TextBook() = default;
 bool TextBook::load(const std::string& path) {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();   // 已持 impl->mtx，直接清 Impl（公共 clear() 会重复加锁）
-    if (path.empty()) return false;
+    if (path.empty()) {
+        impl->error = "文件路径为空";
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
     impl->book_path = path8;
     const size_t slash = path8.find_last_of("/\\");
@@ -150,9 +159,17 @@ bool TextBook::load(const std::string& path) {
         ? path8.substr(0, slash + 1) : "./";
 
     std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
-    if (!f) return false;
+    if (!f) {
+        impl->error = "无法打开文本文件（不存在或没有读取权限）：" + path8;
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
     const std::streamoff fsz = f.tellg();
-    if (fsz < 0) return false;   // 不再设整文件大小上限（按需加载口径）
+    if (fsz < 0) {   // 不再设整文件大小上限（按需加载口径）
+        impl->error = "无法读取文件大小（文件可能被占用或读取失败）";
+        impl->error_kind = LoadErrorKind::Io;
+        return false;
+    }
 
     // ---- 编码探测（读头部，不整册读入） ----
     uint64_t index_start = 0;
@@ -287,6 +304,16 @@ bool TextBook::load(const std::string& path) {
     booktoc::resolve_targets(impl->package.toc, impl->package.spine);
     impl->loaded = true;
     return true;
+}
+
+std::string TextBook::get_error() {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    return impl->error;
+}
+
+LoadErrorKind TextBook::load_error_kind() const {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    return impl->error_kind;
 }
 
 // ==================== Book 接口 ====================

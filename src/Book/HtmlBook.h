@@ -15,6 +15,8 @@ public:
     ~HtmlBook() override;
 
     bool load(const std::string& utf8_path) override;
+    std::string get_error() override;
+    LoadErrorKind load_error_kind() const override;
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     std::string get_string(const std::string& path) override;
     std::string get_book_path() override;
@@ -40,6 +42,8 @@ protected:
     // 调用前需先 set_paths()。display_name 用作标题回退与清单项名。
     bool load_from_html(std::string html_utf8, const std::string& display_name);
     void set_paths(const std::string& path);
+    // B6：供派生格式（Markdown 等）在自身 load() 失败点标注类别与文案。
+    void set_error(std::string message, LoadErrorKind kind);
 };
 
 #endif // HTML_BOOK_H
