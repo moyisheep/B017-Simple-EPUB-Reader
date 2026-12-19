@@ -91,7 +91,7 @@ void sr_for_each_run(const std::wstring& text, FT_Face primary, int weight, bool
     const size_t n = text.size();
     if (n == 0) return;
     auto face_for = [&](uint32_t cp) -> FT_Face {
-        if (primary && (cp < 0x80 || FT_Get_Char_Index(primary, cp) != 0)) return primary;
+        if (primary && (cp < 0x80 || render::sdl_detail::char_index(primary, cp) != 0)) return primary;
         if (FT_Face fb = sr_fallback_typeface(cp, weight, italic)) return fb;
         return primary;
     };
@@ -125,15 +125,19 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
 {
     const float px = sr_font_px(f);
     if (px <= 0.0f || text.empty()) return 0.0f;
-    std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
     FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     // 测量缓存：状态栏/目录 ellipsize 逐字缩减 + 每帧重复测量，软件测量下 O(n²)
     // 放大；按 (字面,字号,文本) 缓存后跨帧命中，退化为 O(n) 查表。
+    // 字形加载已走线程字面（get_glyph 内部无线程争用），本表自身需要互斥。
+    static std::mutex cache_mtx;
     static std::unordered_map<std::string, float> cache;
     const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(primary)) + "|" +
                             std::to_string(px) + "|" + sr_wide_to_utf8(text);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
+    {
+        std::lock_guard<std::mutex> lk(cache_mtx);
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
     float total = 0.0f;
     sr_for_each_run(text, primary, f.weight_, f.italic_,
                     [&](FT_Face tf, const char* data, size_t len) {
@@ -148,7 +152,7 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
             else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
-            FT_UInt gi = FT_Get_Char_Index(tf, cp);
+            FT_UInt gi = render::sdl_detail::char_index(tf, cp);
             // 用字形缓存的 advance（与绘制同源，FT_Load_Glyph 后 advance.x/64，单位正确）；
             // FT_Get_Advance 在共享字面上返回值单位异常（×1024）致 ellipsize 过度截断。
             const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(tf, gi, px);
@@ -158,11 +162,14 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
     });
     // 分片淘汰：整表 clear() 会让下一帧的全部测量重新做一遍（状态栏/目录 ellipsize
     // 逐字测量叠加时是一次明显卡顿尖峰）；按迭代器删 1/4 容量，摊薄到多帧。
-    if (cache.size() > 8192) {
-        auto ev_it = cache.begin();
-        for (int ev = 0; ev < 2048 && ev_it != cache.end(); ++ev) ev_it = cache.erase(ev_it);
+    {
+        std::lock_guard<std::mutex> lk(cache_mtx);
+        if (cache.size() > 8192) {
+            auto ev_it = cache.begin();
+            for (int ev = 0; ev < 2048 && ev_it != cache.end(); ++ev) ev_it = cache.erase(ev_it);
+        }
+        cache.emplace(key, total);
     }
-    cache.emplace(key, total);
     return total;
 }
 
@@ -172,13 +179,14 @@ void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float
     if (!canvas || text.empty()) return;
     const float px = sr_font_px(f);
     if (px <= 0.0f) return;
-    std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
     FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     if (!primary) return;
     const double ds = canvas->curScale();
     const float devpx = static_cast<float>(px * ds);
-    render::sdl_detail::set_face_size(primary, devpx);
-    const float ascent = static_cast<float>(primary->size->metrics.ascender) / 64.0f;
+    // 行度量取自本线程字面（clone 与 canonical 的同号度量一致），不再全局持锁。
+    float ascMetric = 0.0f;
+    render::sdl_detail::face_line_metrics(primary, devpx, &ascMetric, nullptr);
+    const float ascent = ascMetric;
     const double baseline = canvas->mapY(yTop) + ascent;
     double penX = canvas->mapX(x);
     const SrRGBA col = sr_rgba(colour);
@@ -194,7 +202,7 @@ void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float
             else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
-            FT_UInt gi = FT_Get_Char_Index(tf, cp);
+            FT_UInt gi = render::sdl_detail::char_index(tf, cp);
             const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(tf, gi, devpx);
             if (cg && cg->valid) {
                 canvas->blendCoverage(cg->bitmap.data(), cg->width, cg->rows, cg->pitch,
@@ -211,11 +219,11 @@ float sr_text_height(const wxFont& f)
 {
     const float px = sr_font_px(f);
     if (px <= 0.0f) return 0.0f;
-    std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
     FT_Face tf = sr_primary_typeface(f.face_, f.weight_, f.italic_);
     if (!tf) return px * 1.2f;
-    render::sdl_detail::set_face_size(tf, px);
-    return static_cast<float>(tf->size->metrics.ascender - tf->size->metrics.descender) / 64.0f;
+    float asc = 0.0f, desc = 0.0f;
+    if (!render::sdl_detail::face_line_metrics(tf, px, &asc, &desc)) return px * 1.2f;
+    return asc - desc;
 }
 
 struct FontMetricsInfo {

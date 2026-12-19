@@ -392,7 +392,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             for (std::size_t i = 0; i < n; ) {
                 unsigned char ch = static_cast<unsigned char>(text[i]);
                 std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
-                FT_UInt gi = FT_Get_Char_Index(rec->base, static_cast<FT_ULong>(ch));
+                FT_UInt gi = sdl_detail::char_index(rec->base, static_cast<std::uint32_t>(ch));
                 blit_glyph(rec->base, gi);
                 i += adv;
             }
@@ -410,7 +410,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 if (adv == 2 && i + 1 < seg.end) cp = ((ch & 0x1Fu) << 6) | (text[i+1] & 0x3Fu);
                 else if (adv == 3 && i + 2 < seg.end) cp = ((ch & 0x0Fu) << 12) | ((text[i+1] & 0x3Fu) << 6) | (text[i+2] & 0x3Fu);
                 else if (adv == 4 && i + 3 < seg.end) cp = ((ch & 0x07u) << 18) | ((text[i+1] & 0x3Fu) << 12) | ((text[i+2] & 0x3Fu) << 6) | (text[i+3] & 0x3Fu);
-                FT_UInt gi = FT_Get_Char_Index(face, cp);
+                FT_UInt gi = sdl_detail::char_index(face, cp);
                 blit_glyph(face, gi);
                 i += adv;
             }
@@ -537,7 +537,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                     for (std::size_t k = 1; k < adv; ++k)
                         cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
                 }
-                const FT_UInt gi = FT_Get_Char_Index(face, cp);
+                const FT_UInt gi = sdl_detail::char_index(face, cp);
                 const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, gi, px);
                 const float advPx = cg ? cg->advance_x : 0.0f;
                 const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||

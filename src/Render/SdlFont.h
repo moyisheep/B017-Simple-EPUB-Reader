@@ -136,6 +136,17 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
 // 设置 FT_Face 像素尺寸（含仿真粗斜前的基础尺寸）。
 void set_face_size(FT_Face face, float px);
 
+// ---- 线程安全字面原语（S3）----
+// 每个原语内部取「本线程独占的等价字面」：克隆面可用时全程无锁，只有字面没有来源
+// 可克隆（退回共享 canonical）时才退回全局 ft_mutex，语义与旧实现一致。
+// 因此调用方不需要、也不应该在整个绘制/测量过程外再持 ft_mutex()。
+FT_UInt char_index(FT_Face face, std::uint32_t cp);
+// 取字号 px 下的行度量（1/64 像素换算为 px，ascender 正、descender 负）。
+bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender);
+// 取字形 ink 度量（1/64 像素换算为 px）：高度与基线上方 bearing。
+bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
+                       float* bearing_y);
+
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
 
@@ -159,8 +170,8 @@ bool math_font_available();
 // 按码点的系统回退字面（fontconfig charset 匹配，进程级缓存）；兼容层 UI 文本用。
 FT_Face fallback_face_cp(std::uint32_t cp);
 
-// FreeType 全局递归锁：保护同一 FT_Face 的跨线程访问（set_size/load_glyph/读度量）。
-// 需在一段连续的字面操作（设尺寸→加载字形→读 metrics）外整体持锁时用。
+// FreeType 全局递归锁：S3 之后只覆盖「结构性」操作（建面、登记来源、池/缓存表、
+// registry 清理），字形加载与度量已改走线程字面、不再需要调用方持锁。
 std::recursive_mutex& ft_mutex();
 
 } // namespace sdl_detail

@@ -186,10 +186,11 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     // 度量填充（FT_Size_Metrics，正号约定与 Skia 版一致）
     float ascent = sz * 0.8f, descent = sz * 0.2f, xheight = sz * 0.5f;
     if (base) {
-        sdl_detail::set_face_size(base, sz);
-        const FT_Size_Metrics& m = base->size->metrics;
-        ascent = static_cast<float>(m.ascender) / 64.0f;
-        descent = static_cast<float>(-m.descender) / 64.0f;
+        // 度量必须取自「设好本字号的那个字面」：S3 起 set_face_size 作用在本线程克隆面上，
+        // canonical 的 size 不再随调用同步，直接读 base->size 会拿到上一个字号的度量。
+        float rawDescent = 0.0f;
+        sdl_detail::face_line_metrics(base, sz, &ascent, &rawDescent);
+        descent = -rawDescent;
         // FT_Size_Metrics 无 x_height；用 OS/2 表 sxHeight，缺失则按 ascent 近似。
         if (const TT_OS2* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(base, FT_SFNT_OS2))) {
             if (os2->sxHeight > 0 && base->units_per_EM > 0)

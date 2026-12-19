@@ -186,6 +186,27 @@ target_compile_features(test_font_thread_pool PRIVATE cxx_std_17)
 add_test(NAME font_thread_pool COMMAND test_font_thread_pool)
 
 # ---------------------------------------------------------------------------
+# 字体服务 S3：线程字面下的并发排版/绘制回归（4 线程 × 8 轮，产物与单线程基准
+# 逐字节比对）。锁从绘制/测量路径撤出后，这条用例是「无竞态、无死锁、产物不变」
+# 的守门测试（见 src/Render/SdlFont.h 线程安全字面原语）。
+# ---------------------------------------------------------------------------
+add_executable(test_font_concurrency
+    tests/unit/test_font_concurrency.cpp
+)
+target_include_directories(test_font_concurrency PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_font_concurrency PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_font_concurrency PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(test_font_concurrency PRIVATE cxx_std_17)
+add_test(NAME font_concurrency COMMAND test_font_concurrency)
+
+# ---------------------------------------------------------------------------
 # SDL 兼容层落屏像素转换回归（sr_rgb24_to_x32 / sr_rgba32_to_x32）：宽度 1..40
 # 全覆盖 + 行尾哨兵，锁定 SIMD 批处理/尾像素/stride 语义（见 test 文件头注释）。
 # sdl_compat 仅在构建 wx 主壳时存在。
