@@ -467,6 +467,10 @@ namespace mobi {
         std::lock_guard<std::recursive_mutex> lk(mtx_);
         clear();
 
+        // 同 CHM：路径先落 impl，否则 record_failure 回退 get_book_path() 时还是空串
+        // （只有"打不开/文件过小"这两条早期失败会看到，正常路径永远不暴露）。
+        book_path_ = normalizePath(mobi_path);
+
         if (!readFile(mobi_path)) {
             std::error_code ec;
             const bool exists = std::filesystem::exists(std::filesystem::u8path(mobi_path), ec);
@@ -485,7 +489,6 @@ namespace mobi {
             return false;
         }
 
-        book_path_ = normalizePath(mobi_path);   // 入参即 UTF-8，内部统一 UTF-8 保存
         {
             std::error_code ec;
             const auto ft = std::filesystem::last_write_time(std::filesystem::u8path(mobi_path), ec);
