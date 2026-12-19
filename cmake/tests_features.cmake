@@ -101,6 +101,17 @@ target_include_directories(test_page_render_plan PRIVATE
 target_compile_features(test_page_render_plan PRIVATE cxx_std_17)
 add_test(NAME page_render_plan COMMAND test_page_render_plan)
 
+# SIMP-14 T1：页文本 + 稀疏锚点映射（纯模型，零 pdfium 依赖）。
+add_executable(test_page_text_map
+    tests/unit/test_page_text_map.cpp
+    src/Book/PageTextMap.cpp
+)
+target_include_directories(test_page_text_map PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_page_text_map PRIVATE cxx_std_17)
+add_test(NAME page_text_map COMMAND test_page_text_map)
+
 # UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
 add_executable(test_ui_css
     tests/unit/test_ui_css.cpp
