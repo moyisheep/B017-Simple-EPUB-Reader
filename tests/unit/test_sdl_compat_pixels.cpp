@@ -20,21 +20,16 @@
 #include <thread>
 #include <vector>
 
+// 被测算子一律用生产头里的声明，不在测试里手写 extern：
+//   sr_rgb24_to_x32 / sr_rgba32_to_x32 —— sr_internal.h（SdlCompatWindow.cpp）
+//   sr_utf8_to_wide / sr_wide_to_utf8   —— sr_base.h（经 sr_internal.h 的 wx/compat.h 带入）
+// 手写声明会在签名漂移时静默通过编译、链接期才炸或在运行期读错参数。
+#include "sr_internal.h"
+
 #include "SdlBackend.h"   // SR_BENCH：帧链路微基准（隔离层/帧首清零）
-
-// SdlCompatCore.cpp 的 UTF-8 ↔ wchar_t 转换（sr_base.h 同签名）。
-std::wstring sr_utf8_to_wide(const char* s, size_t n);
-std::string sr_wide_to_utf8(const wchar_t* s, size_t n);
-
-// SdlCompatWindow.cpp 导出的转换实现（sr_internal.h 同签名）。
-void sr_rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
-                     unsigned char* dst, int dstStride, bool bgra);
-void sr_rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
-                      unsigned char* dst, int dstStride, bool bgra, bool keepAlpha);
 
 // sdl_compat 静态库整对象链接会把 SdlCompatCore.cpp 的 wxEntry 带进来，它引用
 // 应用侧提供的 wxCreateApp；本测试从不进入 wxEntry，给一个占位实现满足链接即可。
-class wxApp;
 wxApp* wxCreateApp() { return nullptr; }
 
 namespace {
