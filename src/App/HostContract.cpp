@@ -226,19 +226,28 @@ static void apply_single_page_fit() {
         g_host.active->offset_y_doc = 0.0f;
         return;
     }
-    if (continuous_active()) {
-        // 连续页带：页按视口全宽排版（zoom=1），相邻页文档纵向无缝拼接；
-        // 此模式下 scroll_y 是"相对当前页顶"的滑动窗口偏移，可越过 doc_h 进入下一页。
-        g_host.active->zoom = 1.0f;
-        g_host.active->offset_y_doc = 0.0f;
-        return;
-    }
     if (!g_host.canvas) return;
     const int cw = std::max(1, g_host.canvas->GetClientSize().x);
     const int ch = std::max(1, g_host.canvas->GetClientSize().y);
     const float layout_w = std::max(1.0f, g_host.active->container
         ? g_host.active->container->layout_width() : static_cast<float>(cw));
     const float page_h = std::max(1.0f, g_host.active->doc_h);
+    if (continuous_active()) {
+        // 连续页带：页按视口全宽排版，相邻页文档纵向无缝拼接；此模式下 scroll_y 是
+        // 「相对当前页顶」的滑动窗口偏移，可越过 doc_h 进入下一页。
+        // 只缩不放：页比视口宽时按宽度缩小，小开本保持 100%（拉伸会更糊）。
+        // 横向偏移必须在此重算——旧实现直接 return，沿用了分页模式的居中量，
+        // 把整页推到视口右侧（表现为左半空白、右半被切）。
+        if (!g_host.active->zoom_user) {
+            const float fit_w = static_cast<float>(cw) / layout_w;
+            g_host.active->zoom = std::clamp(std::min(1.0f, fit_w), kZoomMin, 1.0f);
+        }
+        g_host.active->pan_x_doc = 0.0f;
+        g_host.active->offset_x_doc = reading_offset_x_doc(static_cast<int>(layout_w),
+                                                           viewport_w_doc());
+        g_host.active->offset_y_doc = 0.0f;
+        return;
+    }
     // 页原始尺寸 = layout_w × doc_h（页族书版心=全宽，img max-width:100% 等比）。
     // 用户手动缩放后只用 contain 结果做首次进入/换书/复位的初值，不再覆盖倍率。
     if (!g_host.active->zoom_user) {
