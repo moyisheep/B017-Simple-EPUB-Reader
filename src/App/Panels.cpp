@@ -620,9 +620,15 @@ std::string render_error_page(int errorKind, const std::string& bodyText)
     const std::string desc = bodyText.empty() ? std::string(copy.desc) : bodyText;
     const std::string state = std::string(lang::tr_or("msg.err_state_prefix", "错误")) + " · " +
                               std::string(lang::tr_or("msg.err_state_kind", copy.state));
+    // 纵向定位：整组高约 172（标记 44 + 16 + 标签 16 + 12 + 标题 40 + 20 + 说明 27），
+    // 纯留白居中后整体上移 24（§11.1 光学居中）。不用 vh/height:100%——本版 litehtml
+    // 下百分比高度会按文档自身高度解析，算出远超视口的高度（实测画布 3.75 倍视口）。
+    const float viewport_h = viewport_h_doc();
+    const int pad_top = static_cast<int>(std::max(16.0f, (viewport_h - 172.0f) * 0.5f - 24.0f));
     std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
         {"theme_vars", ui_css::theme_vars(theme::current())},
+        {"pad_top", std::to_string(pad_top)},
         {"eyebrow", escape_html(state)},
         {"title", escape_html(std::string(lang::tr_or("msg.err_title", copy.title)))},
         {"body", escape_html(desc)},
