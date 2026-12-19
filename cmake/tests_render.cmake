@@ -177,6 +177,9 @@ if(SIMPLEADER_BUILD_WX)
     )
     target_include_directories(test_sdl_compat_pixels PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render   # SR_BENCH 微基准用 SdlBackend.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
     )
     target_link_libraries(test_sdl_compat_pixels PRIVATE sdl_compat platform render)
     if(WIN32)

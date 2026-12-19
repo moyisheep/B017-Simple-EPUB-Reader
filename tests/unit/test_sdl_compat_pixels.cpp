@@ -11,10 +11,14 @@
 // 时进入批处理，最后一组会读到行尾之外（末行即缓冲之外，属堆越界读）；本测试锁定
 // 尾像素与行界的字节级结果，防止该路径被改回越界写法后再出现像素错位。
 // ============================================================
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
+
+#include "SdlBackend.h"   // SR_BENCH：帧链路微基准（隔离层/帧首清零）
 
 // SdlCompatCore.cpp 的 UTF-8 ↔ wchar_t 转换（sr_base.h 同签名）。
 std::wstring sr_utf8_to_wide(const char* s, size_t n);
@@ -194,6 +198,60 @@ int main()
         const std::wstring emoji = sr_utf8_to_wide("\xF0\x9F\x98\x80", 4);
         check(emoji.size() == (sizeof(wchar_t) == 2 ? 2u : 1u),
               "UTF-8 4 字节字符按 wchar_t 宽度译码");
+    }
+
+    // SR_BENCH=1：帧链路微基准（不做断言，仅打印；量化 perf 改动收益）。
+    if (std::getenv("SR_BENCH")) {
+        using clk = std::chrono::steady_clock;
+        auto ms = [](clk::time_point a, clk::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const int W = 1920, H = 1080;
+        const int kIters = 20;
+        auto rt = render::create_sdl_target(W, H);
+        double t_clear = 0.0, t_noclear = 0.0;
+        for (int i = 0; i < kIters; ++i) {
+            auto t0 = clk::now(); rt->begin(W, H, true); t_clear += ms(t0, clk::now());
+        }
+        for (int i = 0; i < kIters; ++i) {
+            auto t0 = clk::now(); rt->begin(W, H, false); t_noclear += ms(t0, clk::now());
+        }
+        std::vector<unsigned char> rgb(static_cast<std::size_t>(W) * H * 3, 0x40);
+        std::vector<unsigned char> x32(static_cast<std::size_t>(W) * H * 4, 0);
+        double t_conv = 0.0;
+        for (int i = 0; i < kIters; ++i) {
+            auto t0 = clk::now();
+            sr_rgb24_to_x32(rgb.data(), W, H, W * 3, x32.data(), W * 4, true);
+            t_conv += ms(t0, clk::now());
+        }
+        litehtml::border_radiuses rr{};
+        const litehtml::web_color red{255, 0, 0, 255};
+        const litehtml::web_color white{255, 255, 255, 255};
+        double t_op_full = 0.0, t_op_card = 0.0;
+        for (int i = 0; i < kIters; ++i) {
+            rt->begin(W, H, false);
+            rt->clear_background(white);
+            auto t0 = clk::now();
+            rt->push_opacity(0.5f);
+            rt->fill_rect(0, 0, W, H, red);
+            rt->pop_opacity();
+            t_op_full += ms(t0, clk::now());
+        }
+        for (int i = 0; i < kIters; ++i) {
+            rt->begin(W, H, false);
+            rt->clear_background(white);
+            rt->push_clip(litehtml::position{40, 40, 400, 300}, rr);
+            auto t0 = clk::now();
+            rt->push_opacity(0.5f);
+            rt->fill_rect(40, 40, 400, 300, red);
+            rt->pop_opacity();
+            t_op_card += ms(t0, clk::now());
+            rt->pop_clip();
+        }
+        std::printf("[bench] 1920x1080: begin(clear=true)=%.3fms begin(clear=false)=%.3fms "
+                    "rgb24->x32=%.3fms opacity_group(full)=%.3fms opacity_group(400x300)=%.3fms\n",
+                    t_clear / kIters, t_noclear / kIters, t_conv / kIters,
+                    t_op_full / kIters, t_op_card / kIters);
     }
 
     if (g_fail) {
