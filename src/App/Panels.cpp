@@ -418,14 +418,9 @@ std::string compose_homepage_html()
     v.card   = hex4f(tok.content_bg);
     v.inset  = hex8(tok.status_bg);
     v.hover  = hex8(tok.hover_bg);
-    // 样式片段：变量名与 HtmlPanel::theme_css() 完全一致，页面共享同一套口径。
-    v.themeVars = ":root{--sr-bg:" + v.bg + ";--sr-text:" + v.text +
-                  ";--sr-text2:" + v.text2 + ";--sr-accent:" + v.accent +
-                  ";--sr-border:" + v.border + ";--sr-card:" + v.card +
-                  ";--sr-inset:" + v.inset +
-                  ";--sr-accent-soft:" + hex8(tok.accent_soft) +
-                  ";--sr-track:" + hex8(tok.track_bg) +
-                  ";--sr-hover:" + v.hover + ";}";
+    // 样式片段：唯一出口是 ui_css::theme_vars()（规范 §4.3）。
+    // 页面不再自造 --sr-* 组合，新增变量只改那一处。
+    v.themeVars = ui_css::theme_vars(tok);
     v.uiCss = ui_css::base();
     v.brandMark = app_brand_mark_html();
 

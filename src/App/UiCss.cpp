@@ -9,9 +9,11 @@
 // 改风格只需替换部署目录下的 CSS；base.css 缺失时回退下方内置副本。
 #include "UiCss.h"
 
+#include "../Core/Theme.h"
 #include "../Platform/Platform.h"
 
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -22,6 +24,24 @@
 namespace ui_css {
 
 namespace {
+
+std::string rgb_hex(const ColorRGBA8& c)
+{
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", c.r, c.g, c.b);
+    return buf;
+}
+
+std::string rgb_hex(const Color4F& c)
+{
+    auto ch = [](float v) {
+        const float x = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+        return static_cast<int>(x * 255.f + 0.5f);
+    };
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", ch(c.r), ch(c.g), ch(c.b));
+    return buf;
+}
 
 // 内置基础样式（assets/ui/base.css 的编译期副本；运行期以文件为准）。
 const char* const kBuiltinBase = R"CSS(
@@ -128,6 +148,36 @@ bool read_utf8_file(const std::string& path, std::string& out)
 }
 
 } // namespace
+
+std::string theme_vars(const theme::ThemeTokens& t)
+{
+    std::string css = ":root{";
+    css += "--sr-bg:" + rgb_hex(t.window_bg) + ";";
+    css += "--sr-card:" + rgb_hex(t.content_bg) + ";";
+    css += "--sr-inset:" + rgb_hex(t.status_bg) + ";";
+    css += "--sr-sunken:" + rgb_hex(t.surface_sunken) + ";";
+    css += "--sr-hover:" + rgb_hex(t.hover_bg) + ";";
+    css += "--sr-accent:" + rgb_hex(t.accent) + ";";
+    css += "--sr-accent-soft:" + rgb_hex(t.accent_soft) + ";";
+    css += "--sr-text:" + rgb_hex(t.text_primary) + ";";
+    css += "--sr-text2:" + rgb_hex(t.text_secondary) + ";";
+    css += "--sr-text3:" + rgb_hex(t.text_muted) + ";";
+    css += "--sr-rule:" + rgb_hex(t.border) + ";";
+    css += "--sr-border:" + rgb_hex(t.border) + ";";   // 旧名，同值
+    css += "--sr-rule-strong:" + rgb_hex(t.rule_strong) + ";";
+    css += "--sr-track:" + rgb_hex(t.track_bg) + ";";
+    css += "--sr-danger:" + rgb_hex(t.danger) + ";";
+    css += "--sr-warning:" + rgb_hex(t.warning) + ";";
+    css += "--sr-success:" + rgb_hex(t.success) + ";";
+    // 静态字体链（规范 §2 第 5 条）：不随主题变化，但模板要用。
+    css += "--sr-sans:\"Segoe UI Variable Text\",\"Segoe UI\",\"Microsoft YaHei UI\","
+           "\"Microsoft YaHei\",\"PingFang SC\",\"Noto Sans CJK SC\",sans-serif;";
+    css += "--sr-serif:\"Iowan Old Style\",Georgia,\"Songti SC\",SimSun,"
+           "\"Noto Serif CJK SC\",serif;";
+    css += "--sr-mono:\"Cascadia Mono\",Consolas,\"DejaVu Sans Mono\",monospace;";
+    css += "}";
+    return css;
+}
 
 std::string base()
 {

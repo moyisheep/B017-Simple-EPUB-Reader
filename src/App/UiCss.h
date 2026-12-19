@@ -12,7 +12,17 @@
 
 #include <string>
 
+namespace theme { struct ThemeTokens; }
+
 namespace ui_css {
+
+// 主题 CSS 变量的**唯一出口**（设计规范 docs/design/ui-style.md §4.3）。
+// 任何 HTML 页面都不得自造 --sr-* 值；新增变量只改这里。
+// 变量集合：--sr-bg/-card/-inset/-sunken/-hover/-accent/-accent-soft/-text/
+// -text2/-text3/-rule/-rule-strong/-track/-danger/-warning/-success，
+// 以及静态字体链 --sr-sans/-serif/-mono（不随主题变化）。
+// 旧名 --sr-border 与 --sr-rule 同值保留：既有页面与 base.css 仍在用。
+std::string theme_vars(const theme::ThemeTokens& t);
 
 // 基础排版 + 通用类（.sr-page/.sr-h1/.sr-sub/.sr-label/.sr-hairline/.sr-card/
 // .sr-inset/.sr-row/.sr-kv/.sr-num/.sr-muted/.sr-btn/.sr-btn-primary/.sr-track/
