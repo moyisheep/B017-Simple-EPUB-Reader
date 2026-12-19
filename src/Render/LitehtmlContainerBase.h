@@ -92,8 +92,7 @@ public:
         static bool traced_size = false;
         if (!traced_size && std::getenv("SR_SVG_TRACE")) {
             traced_size = true;
-            std::fprintf(stderr, "[svg] svg_size id=%llu -> %dx%d
-",
+            std::fprintf(stderr, "[svg] svg_size id=%llu -> %dx%d\n",
                          static_cast<unsigned long long>(id), w, h);
         }
         return sz;
