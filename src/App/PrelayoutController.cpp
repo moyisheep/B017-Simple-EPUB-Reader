@@ -131,9 +131,10 @@ public:
     void draw_text(litehtml::uint_ptr, const char*,
                    const litehtml::web_color&, const litehtml::position&) override {}
     void draw_image(const litehtml::background_layer&, const std::string&,
-                    const std::uint8_t*, std::size_t, int, int) override {}
+                    const std::uint8_t*, std::size_t, int, int,
+                    render::ScaleContext, render::Sampler) override {}
     void draw_image_rgba(float, float, float, float, const std::uint8_t*, std::size_t,
-                         int) override {}
+                         int, render::ScaleContext, render::Sampler) override {}
     void draw_solid_fill(const litehtml::background_layer&, const litehtml::web_color&) override {}
     void draw_borders(const litehtml::borders&, const litehtml::position&, bool) override {}
     void draw_list_marker(const litehtml::list_marker&) override {}

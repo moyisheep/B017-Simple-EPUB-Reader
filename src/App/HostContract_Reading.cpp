@@ -775,7 +775,7 @@ bool paint_comic_spread(int w, int h) {
         g_host.active->target->draw_image_rgba(
             s.x, s.y, s.w, s.h, g_host.active->spreadCacheRgba[i].data(),
             static_cast<std::size_t>(g_host.active->spreadCacheW[i]) * 4,
-            g_host.active->spreadCacheH[i]);
+            g_host.active->spreadCacheH[i], render::ScaleContext::SpreadSlot);
     }
     return true;
 }

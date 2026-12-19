@@ -214,8 +214,6 @@ void ensure_bg_image()
     g_host.bgCachePath = g_cfg.bg_image_path;
     g_host.bgCacheW = g_host.bgCacheH = 0;
     g_host.bgCacheRgba.clear();
-    g_host.bgScaleW = g_host.bgScaleH = 0;
-    g_host.bgScaleRgba.clear();
     if (g_cfg.bg_image_path.empty()) return;
 
     std::ifstream f(plat::fs_path_from_utf8(g_cfg.bg_image_path), std::ios::binary);
@@ -235,47 +233,6 @@ void ensure_bg_image()
     if (data) stbi_image_free(data);
 }
 
-// ---- moved from wx_portable_host.cpp line 2258 ----
-void ensure_bg_scaled(int dst_w, int dst_h)
-{
-    if (dst_w <= 0 || dst_h <= 0) return;
-    if (g_host.bgScaleW == dst_w && g_host.bgScaleH == dst_h &&
-        !g_host.bgScaleRgba.empty()) return;
-    g_host.bgScaleW = dst_w;
-    g_host.bgScaleH = dst_h;
-    g_host.bgScaleRgba.assign(static_cast<std::size_t>(dst_w) * dst_h * 4, 0);
-    const int sw = g_host.bgCacheW;
-    const int sh = g_host.bgCacheH;
-    if (sw <= 0 || sh <= 0) return;
-    // A5-9：背景拉伸双线性插值（旧最近邻放大出现硬锯齿）；RGBA 四通道同步加权。
-    const std::uint8_t* src = g_host.bgCacheRgba.data();
-    auto sample_bilinear = [&](float fx, float fy, std::uint8_t* dp) {
-        fx = std::clamp(fx, 0.0f, static_cast<float>(sw - 1));
-        fy = std::clamp(fy, 0.0f, static_cast<float>(sh - 1));
-        const int x0 = static_cast<int>(fx);
-        const int y0 = static_cast<int>(fy);
-        const int x1 = std::min(sw - 1, x0 + 1);
-        const int y1 = std::min(sh - 1, y0 + 1);
-        const float tx = fx - static_cast<float>(x0);
-        const float ty = fy - static_cast<float>(y0);
-        const std::uint8_t* p00 = src + (y0 * sw + x0) * 4;
-        const std::uint8_t* p10 = src + (y0 * sw + x1) * 4;
-        const std::uint8_t* p01 = src + (y1 * sw + x0) * 4;
-        const std::uint8_t* p11 = src + (y1 * sw + x1) * 4;
-        for (int ch = 0; ch < 4; ++ch) {
-            const float v = p00[ch] * (1 - tx) * (1 - ty) + p10[ch] * tx * (1 - ty) +
-                            p01[ch] * (1 - tx) * ty +     p11[ch] * tx * ty;
-            dp[ch] = static_cast<std::uint8_t>(std::lround(v));
-        }
-    };
-    for (int y = 0; y < dst_h; ++y) {
-        const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(sh) / dst_h - 0.5f;
-        for (int x = 0; x < dst_w; ++x) {
-            const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(sw) / dst_w - 0.5f;
-            sample_bilinear(fx, fy, g_host.bgScaleRgba.data() + (y * dst_w + x) * 4);
-        }
-    }
-}
 
 // ---- moved from wx_portable_host.cpp line 2299 ----
 void set_status_text(const std::string& utf8)

@@ -206,11 +206,6 @@ struct HostState {
     int          bgCacheW = 0;
     int          bgCacheH = 0;
     std::vector<std::uint8_t> bgCacheRgba;
-    // 拉伸模式预缩放缓冲（draw_image_rgba 通道约定源网格 = 目标 w/h；消费侧先按
-    // 视口尺寸最近邻缩放，引擎 TU 不改）。
-    int          bgScaleW = 0;
-    int          bgScaleH = 0;
-    std::vector<std::uint8_t> bgScaleRgba;
 
     // ---- B5：定时器（重排防抖 / 记录 tick / drain 落盘 / 测试钩子轮询） ----
     wxTimer* relayoutTimer = nullptr;
