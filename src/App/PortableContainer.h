@@ -713,6 +713,26 @@ public:
         if (!r) return;
         const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
         const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;
+        // 诊断（SR_SVG_TRACE=1）：把「栅格是否有内容」与「往哪画」分开记录。
+        // alpha_sum==0 说明墨迹从未存在（颜色/图元问题）；alpha_sum>0 但画布无墨迹
+        // 说明合成/变换丢图（图像类图元整层问题）。
+        static bool traced_blit = false;
+        if (!traced_blit && std::getenv("SR_SVG_TRACE")) {
+            traced_blit = true;
+            long long alpha_sum = 0;
+            std::size_t nonzero = 0;
+            for (std::size_t i = 3; i < r->rgba.size(); i += 4) {
+                if (r->rgba[i]) { ++nonzero; alpha_sum += r->rgba[i]; }
+            }
+            std::fprintf(stderr,
+                         "[svg] blit %zux%zu at %.1f,%.1f (pos %.1f,%.1f %.1fx%.1f) "
+                         "alpha_sum=%lld nonzero=%zu\n",
+                         r->rgba.size() / 4u / static_cast<std::size_t>(r->height ? r->height : 1),
+                         r->height, static_cast<double>(ox), static_cast<double>(oy),
+                         static_cast<double>(pos.x), static_cast<double>(pos.y),
+                         static_cast<double>(pos.width), static_cast<double>(pos.height),
+                         alpha_sum, nonzero);
+        }
         rt_->draw_image_rgba(ox, oy, static_cast<float>(r->width), static_cast<float>(r->height),
                              r->rgba.data(), static_cast<std::size_t>(r->width) * 4u,
                              static_cast<int>(r->height));
