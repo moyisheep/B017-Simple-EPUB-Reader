@@ -1,3 +1,6 @@
+# 线程级 checkout / 构建目录（工作区内并行开发）
+.worktrees/
+.build/
 # 构建产物
 x64/
 Debug/
