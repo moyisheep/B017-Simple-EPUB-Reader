@@ -166,6 +166,19 @@ std::string stats_fmt_relative(int64_t us, int64_t todayNum)
     return buf;
 }
 
+// 微秒时间戳 → 本地 "YYYY-MM-DD"；0/无效返回空串。
+std::string stats_fmt_date(int64_t us)
+{
+    if (us <= 0) return {};
+    const time_t secs = static_cast<time_t>(us / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(secs, ltm)) return {};
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+                  ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    return buf;
+}
+
 // ---- moved from wx_portable_host.cpp line 906 ----
 // P5.2：旧版默认数据位置（文档\appName\data）。统一数据根后仅作首启迁移源
 // （ensure_legacy_data_migrated），不再是新数据落点。
@@ -291,6 +304,7 @@ void stats_load(StatsData& d)
         b.totalWords = mb.totalWords;
         b.totalSec   = mb.totalSec;
         b.cachedTotalSec = mb.cachedTotalSec;
+        b.firstOpenUs = mb.firstOpenUs;
         b.lastOpenUs = mb.lastOpenUs;
         b.sessionCount = mb.sessionCount;
         b.avgSessionSec = mb.avgSessionSec;

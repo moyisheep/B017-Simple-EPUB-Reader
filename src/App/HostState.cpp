@@ -491,7 +491,9 @@ void on_record_tick()
 // ---- moved from wx_portable_host.cpp line 2450 ----
 void on_flush_tick()
 {
-    if (g_recorder) g_recorder->flush();
+    // SIMP-18 S1：30s 定时器只投递快照；合并探测/提交在 ReadingRecorder 的写线程
+    // 完成，UI 线程不再等 SQLite（旧实现 60k 行时一轮 2.8 s 卡在这里）。
+    if (g_recorder) g_recorder->flushAsync();
 }
 
 } // namespace ui_portable
