@@ -1650,27 +1650,19 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     const bool hasSel = selection_fast_path_ok() &&
         (text_selection_active() || (a->selection.valid && !a->selection.empty()));
     a->displayMirrorStale = true;   // 懒镜像：需要时 sync_display_frame() 再拷
-    const unsigned char* stripSrc = d > 0
-        ? bf
-        : bf + static_cast<std::size_t>(h_phys - ad) * rowBytes;
     ++a->displayFrameSeq;
-    // 快速落屏：窗口表面仍是上一帧画布像素 → 表面内平移 d 行 + 只转换新增条带，
-    // 省掉整帧 RGB→表面转换（约 2.5–3.3ms）。有选区高亮或浮层时走常规落屏。
-    bool shiftPresented = false;
-    if (!hasSel && g_host.canvas) {
-        shiftPresented = plat::direct_present_strip_shift(g_host.canvas, w_phys, h_phys, d,
-                                                       stripSrc, ad, w_phys * 3);
-        if (shiftPresented) {
-            plat::direct_present_commit(g_host.canvas);
-            g_host.paintHaveSrc = false;
-        }
-    }
+    // 像素所有者只有一个：基帧。窗口表面不再单独平移——表面是跨帧常驻的，
+    // 「表面平移 + 基帧平移」两条副本一旦任意一帧不同步（快滚时 scroll 前进
+    // 超过已绘制条带、直写失败但表面已移动、失效回退混用），旧行走文字就会
+    // 留在表面上并被下一帧继续平移，表现为同一段文字叠好几层（鬼影）。
+    // 代价是每帧一次整帧交掉落屏（走 direct_present_rgb 快速通道），
+    // 比表面平移多约 1–2ms，但换来「结构上不可能有鬼影」。
     if (hasSel) {
         // 有选区时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
         sync_display_frame(a);
         blend_selection_highlight(a->displayFrame, dsf);
         present_display_frame(dc, a);
-    } else if (!shiftPresented) {
+    } else {
         present_display_frame(dc, a, &a->baseFrame);
     }
     const auto tEnd = std::chrono::steady_clock::now();

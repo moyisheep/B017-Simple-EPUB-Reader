@@ -416,8 +416,6 @@ namespace plat {
 
     // ---- 直写落屏（阅读画布快速通道，跳过软件画布往返）----
     bool direct_present_eligible(wxWindow* w);
-    bool direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
-                                    const unsigned char* stripRgb, int stripRows, int srcStride);
 } // namespace plat
 
 namespace plat {
