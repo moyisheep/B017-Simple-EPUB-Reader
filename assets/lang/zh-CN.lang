@@ -748,6 +748,5 @@ dlg.prefs.keys.autoscroll_toggle|自动滚屏
 dlg.prefs.keys.autoscroll_faster|滚屏加速
 dlg.prefs.keys.autoscroll_slower|滚屏减速
 
-msg.err.action_copy|复制错误信息
 msg.err.copied|错误信息已复制
 palette.cmd.toggle_fullscreen|切换全屏

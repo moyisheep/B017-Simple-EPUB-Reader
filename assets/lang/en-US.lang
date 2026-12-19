@@ -750,6 +750,5 @@ dlg.prefs.keys.autoscroll_toggle|Auto scroll
 dlg.prefs.keys.autoscroll_faster|Auto-scroll faster
 dlg.prefs.keys.autoscroll_slower|Auto-scroll slower
 
-msg.err.action_copy|Copy error info
 msg.err.copied|Error info copied
 palette.cmd.toggle_fullscreen|Toggle full screen
