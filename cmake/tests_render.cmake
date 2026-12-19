@@ -85,6 +85,48 @@ target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lun
 target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
+# 数学字体探针：断言 STIX 族名直通与字形差异。fontconfig 对不存在的族名永不失败、
+# 永远返回最佳猜测（= 正文字体），这类静默回退没有报错，只能靠用例守住。
+add_executable(test_math_font
+    tests/unit/test_math_font.cpp
+)
+target_include_directories(test_math_font PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+)
+target_compile_definitions(test_math_font PRIVATE SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_math_font PRIVATE core render platform)
+target_compile_features(test_math_font PRIVATE cxx_std_17)
+add_test(NAME math_font COMMAND test_math_font)
+
+# 用户素材页逐公式回归：pages/ 下四份页面（Mozilla / Browser / W3C 裁剪 / mml: 前缀）+ 行为断言。
+add_executable(test_mathml_pages
+    tests/unit/test_mathml_pages.cpp
+)
+target_include_directories(test_mathml_pages PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_mathml_pages PRIVATE SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_mathml_pages PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(test_mathml_pages PRIVATE cxx_std_17)
+add_test(NAME mathml_pages COMMAND test_mathml_pages)
+
+# 数学字面走 exe_dir/fonts：显式部署，不再依赖「测试 exe 与 app_wx 同目录」蹭到字体
+# （只编测试目标时 app_wx 不参与构建，字体就会缺，测出来是静默回退的假绿）。
+foreach(_sr_math_test test_math_font test_math_raster test_mathml_pages)
+    add_custom_command(TARGET ${_sr_math_test} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
+                $<TARGET_FILE_DIR:${_sr_math_test}>/fonts
+        COMMENT "Deploy STIX math fonts (${_sr_math_test})")
+endforeach()
+
 # 原生内联 SVG：SvgCache 解析/尺寸/aspect-fit/currentColor/通道序
 # P1 起 SvgCache.cpp 依赖 SdlFont.h（font_library().match_system 解析 CJK 面）：
 #   ① 头依赖 → 需要 harfbuzz/freetype/fontconfig 的 include（否则 C1083: hb.h）

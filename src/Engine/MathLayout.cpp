@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <list>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace srmath {
@@ -81,6 +84,13 @@ std::string lower_tag(const std::string& s) {
     std::string o = s;
     for (char& c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return o;
+}
+
+// 命名空间前缀：<mml:math>/<mml:mi> 在 HTML 解析后标签名带前缀（EPUB 里
+// xmlns:mml 的写法很常见），标签一律剥掉 "prefix:" 再比对；属性值不经过这里。
+std::string strip_ns(const std::string& s) {
+    const size_t colon = s.find(':');
+    return colon == std::string::npos ? s : s.substr(colon + 1);
 }
 
 void append_utf8(std::string& out, unsigned cp) {
@@ -197,7 +207,7 @@ bool parse_open_tag(const std::string& s, size_t& i, std::string& tag, bool& clo
     const size_t start = j;
     while (j < s.size() && s[j] != '>' && s[j] != '/' &&
            !std::isspace(static_cast<unsigned char>(s[j]))) ++j;
-    tag = lower_tag(s.substr(start, j - start));
+    tag = strip_ns(lower_tag(s.substr(start, j - start)));
     // 扫描到闭 '>'（引号内不截断），顺带判定自闭合。
     size_t k = j;
     char quote = 0;
@@ -357,6 +367,10 @@ int utf8_cp_count(const std::string& s) {
 
 // 继承的 mathvariant（mstyle mathvariant="bold" 等）：MathML 中该属性沿子树继承。
 thread_local std::string t_inherited_variant;
+// 行间/行内公式：<math display="block"> 时 limits 上下排、大型运算符放大。
+thread_local bool t_displaystyle = false;
+// 继承的 mathcolor（0 = 未设置，用元素自身颜色）。
+thread_local std::uint32_t t_color = 0;
 
 // mathvariant → 粗/斜（近似映射；非实体字形以仿真粗/斜代替）。
 void text_style(const MNode& n, bool default_italic, bool& bold, bool& italic) {
@@ -413,10 +427,30 @@ bool is_stretch_delim_char(const std::string& t) {
 // 原生测量上下文（layout_mathml 期间有效；thread_local 支持并发排版）。
 thread_local const TextMetrics* t_metrics = nullptr;
 
+char32_t first_cp(const std::string& s);
+
+// 大型运算符（∑ ∏ ∫ …）：行间公式下按 1.35 倍放大（TeX \displaystyle 口径）。
+bool is_large_op_cp(char32_t c) {
+    switch (c) {
+        case 0x2211: case 0x220F: case 0x2210: case 0x222B: case 0x222C:
+        case 0x222D: case 0x222E: case 0x22C0: case 0x22C1: case 0x22C2:
+        case 0x22C3: case 0x2A00: case 0x2A01: case 0x2A02: case 0x2A04:
+        case 0x2A06:
+            return true;
+        default:
+            return false;
+    }
+}
+
 Box layout_text(const MNode& n, int fs, bool default_italic) {
     Box b;
     bool bold = false, italic = false;
     text_style(n, default_italic, bold, italic);
+    // 行间公式：大型运算符放大；行内保持原字号（避免行高被撑开）。
+    if (t_displaystyle && n.tag == "mo" && is_large_op_cp(first_cp(n.text))) {
+        const std::string lo = lower_tag(attr_val(n, "largeop", "true"));
+        if (lo != "false") fs = scaled(fs, 1.35);
+    }
     int h = fs + std::max(4, fs / 3);
     int base = fs + std::max(2, fs / 6);
     if (t_metrics && t_metrics->ascent && t_metrics->descent) {
@@ -440,6 +474,7 @@ Box layout_text(const MNode& n, int fs, bool default_italic) {
     op.size = fs;
     op.bold = bold;
     op.italic = italic;
+    op.color = t_color;
     op.text = n.text;
     b.ops.push_back(std::move(op));
     return b;
@@ -714,6 +749,27 @@ int bar_thickness(const MNode& n) {
 }
 
 Box layout_frac(const MNode& n, int fs) {
+    if (lower_tag(attr_val(n, "bevelled", "false")) == "true") {
+        // 斜式分式（二项式系数）：a/b 顺排，分子抬、分母降。
+        Box b;
+        Box num = n.ch.size() > 0 ? layout(n.ch[0], scaled(fs, 0.9)) : Box{};
+        Box den = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.9)) : Box{};
+        MNode slashNode;
+        slashNode.tag = "mo";
+        slashNode.text = "/";
+        Box slash = layout_text(slashNode, fs, false);
+        b.w = num.w + slash.w + den.w + PAD;
+        b.h = std::max(num.h, std::max(den.h, slash.h)) + std::max(2, fs / 6);
+        b.base = std::max(num.base, std::max(den.base, slash.base));
+        translate(num, PAD / 2, std::max(1, fs / 8));
+        translate(slash, PAD / 2 + num.w, b.base - slash.base);
+        translate(den, PAD / 2 + num.w + slash.w, b.h - den.h);
+        b.content = num.content || den.content;
+        for (auto& op : num.ops) b.ops.push_back(std::move(op));
+        for (auto& op : slash.ops) b.ops.push_back(std::move(op));
+        for (auto& op : den.ops) b.ops.push_back(std::move(op));
+        return b;
+    }
     Box b;
     Box num = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box den = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
@@ -747,8 +803,11 @@ Box layout_script(const MNode& n, bool sup, int fs) {
     Box b;
     Box base = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box script = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
-    const int rise = std::max(4, fs * 2 / 5);
-    const int drop = std::max(3, fs / 3);
+    // superscriptshift/subscriptshift：作者显式给的上下移量叠加在默认口径上。
+    const int rise = std::max(4, fs * 2 / 5) +
+                     parse_len_px(attr_val(n, "superscriptshift"), fs, fs, 0);
+    const int drop = std::max(3, fs / 3) +
+                     parse_len_px(attr_val(n, "subscriptshift"), fs, fs, 0);
     b.w = base.w + script.w;
     b.base = base.base;
     if (sup) {
@@ -771,8 +830,10 @@ Box layout_msubsup(const MNode& n, int fs) {
     Box base = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box sub = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
     Box sup = n.ch.size() > 2 ? layout(n.ch[2], scaled(fs, 0.7)) : Box{};
-    const int rise = std::max(4, fs * 2 / 5);
-    const int drop = std::max(3, fs / 3);
+    const int rise = std::max(4, fs * 2 / 5) +
+                     parse_len_px(attr_val(n, "superscriptshift"), fs, fs, 0);
+    const int drop = std::max(3, fs / 3) +
+                     parse_len_px(attr_val(n, "subscriptshift"), fs, fs, 0);
     b.w = base.w + std::max(sub.w, sup.w);
     const int subBottom = base.base + drop + (sub.h - sub.base);
     const int supBottom = base.base - rise + (sup.h - sup.base);
@@ -831,7 +892,42 @@ Box layout_root(const MNode& n, int fs) {
     return b;
 }
 
+// 大型运算符的 limits 是否可动（movablelimits 默认 true）：行内公式下
+// ∑ 的上下限按右肩脚标排，只有 display="block" 才真正压到运算符上下方。
+bool movable_limits(const MNode& n) {
+    if (n.ch.empty()) return false;
+    const MNode& base = n.ch[0];
+    if (base.tag != "mo") return false;
+    if (lower_tag(attr_val(base, "movablelimits", "true")) == "false") return false;
+    return is_large_op_cp(first_cp(base.text));
+}
+
+// 行内 limits：base 后接肩标（sup 在上、sub 在下），与 msubsup 同口径。
+Box layout_inline_limits(const MNode& n, int fs, bool has_under, bool has_over) {
+    Box b;
+    Box base = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
+    Box under = has_under && n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
+    Box over = has_over && n.ch.size() > (has_under ? 2u : 1u)
+        ? layout(n.ch[has_under ? 2 : 1], scaled(fs, 0.7)) : Box{};
+    const int rise = std::max(4, fs * 2 / 5);
+    const int drop = std::max(3, fs / 3);
+    b.w = base.w + std::max(under.w, over.w);
+    const int subBottom = base.base + drop + (under.h - under.base);
+    const int supBottom = base.base - rise + (over.h - over.base);
+    b.h = std::max({base.h, subBottom, supBottom});
+    b.base = base.base;
+    if (over.h > 0) translate(over, base.w, base.base - rise - over.base);
+    if (under.h > 0) translate(under, base.w, base.base + drop - under.base);
+    b.content = base.content || under.content || over.content;
+    for (auto& op : base.ops) b.ops.push_back(std::move(op));
+    for (auto& op : over.ops) b.ops.push_back(std::move(op));
+    for (auto& op : under.ops) b.ops.push_back(std::move(op));
+    return b;
+}
+
 Box layout_underover(const MNode& n, int fs) {
+    if (!t_displaystyle && movable_limits(n))
+        return layout_inline_limits(n, fs, true, true);
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     // 上下限类（∑/∏ 的 limits）按 TeX 口径用小一号字排版。
@@ -851,6 +947,8 @@ Box layout_underover(const MNode& n, int fs) {
 }
 
 Box layout_over(const MNode& n, int fs) {
+    if (!t_displaystyle && movable_limits(n))
+        return layout_inline_limits(n, fs, false, true);
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box over = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
@@ -874,6 +972,8 @@ Box layout_over(const MNode& n, int fs) {
 }
 
 Box layout_under(const MNode& n, int fs) {
+    if (!t_displaystyle && movable_limits(n))
+        return layout_inline_limits(n, fs, true, false);
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box under = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
@@ -944,6 +1044,49 @@ Box layout_space(const MNode& n, int fs) {
     return b;
 }
 
+// mathcolor：支持 #rgb / #rrggbb / #rrggbbaa 与少量基本色名；无法解析返回 0（继承）。
+std::uint32_t parse_math_color(const std::string& raw) {
+    const std::string v = lower_tag(raw);
+    if (v.empty()) return 0;
+    if (v[0] == '#') {
+        auto hex = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+        };
+        const std::string h = v.substr(1);
+        if (h.size() == 3) {
+            const int r = hex(h[0]), g = hex(h[1]), b = hex(h[2]);
+            if (r < 0 || g < 0 || b < 0) return 0;
+            return 0xFF000000u | (std::uint32_t(r * 17) << 16) |
+                   (std::uint32_t(g * 17) << 8) | std::uint32_t(b * 17);
+        }
+        if (h.size() == 6 || h.size() == 8) {
+            std::uint32_t p[4] = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
+            const size_t n = h.size() / 2;
+            for (size_t i = 0; i < n; ++i) {
+                const int hi = hex(h[i * 2]), lo = hex(h[i * 2 + 1]);
+                if (hi < 0 || lo < 0) return 0;
+                p[i] = static_cast<std::uint32_t>(hi * 16 + lo);
+            }
+            // #rrggbb → a=FF；#rrggbbaa → 末位是 alpha
+            const std::uint32_t a = h.size() == 8 ? p[3] : 0xFFu;
+            return (a << 24) | (p[0] << 16) | (p[1] << 8) | p[2];
+        }
+        return 0;
+    }
+    struct Named { const char* name; std::uint32_t argb; };
+    static const Named kNames[] = {
+        { "black", 0xFF000000u }, { "white", 0xFFFFFFFFu }, { "red", 0xFFFF0000u },
+        { "green", 0xFF008000u }, { "blue", 0xFF0000FFu }, { "gray", 0xFF808080u },
+        { "grey", 0xFF808080u }, { "silver", 0xFFC0C0C0u }, { "maroon", 0xFF800000u },
+        { "navy", 0xFF000080u }, { "teal", 0xFF008080u }, { "olive", 0xFF808000u },
+        { "purple", 0xFF800080u }, { "orange", 0xFFFFA500u },
+    };
+    for (const Named& n : kNames) if (v == n.name) return n.argb;
+    return 0;
+}
+
 Box layout_style(const MNode& n, int fs) {
     int nfs = fs;
     const std::string ms = lower_tag(attr_val(n, "mathsize"));
@@ -970,7 +1113,17 @@ Box layout_style(const MNode& n, int fs) {
     const std::string prevVariant = t_inherited_variant;
     const std::string mv = lower_tag(attr_val(n, "mathvariant"));
     if (!mv.empty()) t_inherited_variant = mv;
+    // mstyle displaystyle 切换整棵子树的 limits/大型运算符口径；mathcolor 沿子树继承。
+    const bool prevDisplay = t_displaystyle;
+    const std::string ds = lower_tag(attr_val(n, "displaystyle"));
+    if (ds == "true") t_displaystyle = true;
+    else if (ds == "false") t_displaystyle = false;
+    const std::uint32_t prevColor = t_color;
+    const std::uint32_t color = parse_math_color(attr_val(n, "mathcolor"));
+    if (color) t_color = color;
     Box r = layout_seq(n.ch, nfs);
+    t_color = prevColor;
+    t_displaystyle = prevDisplay;
     t_inherited_variant = prevVariant;
     return r;
 }
@@ -1024,11 +1177,28 @@ Box layout_enclosed(const MNode& n, int fs) {
         b.ops.push_back(std::move(op));
     };
     for (const auto& t : toks) {
-        if (t == "box" || t == "roundedbox" || t == "circle" || t == "longdiv") {
+        // roundedbox/circle 用方框近似（线条图元只有横竖斜，没有圆弧）；
+        // longdiv/radical 画「上横线 + 左侧短斜」的除号/根号轮廓，比整框更接近原意。
+        if (t == "box" || t == "roundedbox" || t == "circle") {
             add_line(0, 0, b.w, 0);
             add_line(b.w, 0, b.w, b.h);
             add_line(b.w, b.h, 0, b.h);
             add_line(0, b.h, 0, 0);
+        } else if (t == "left") {
+            add_line(0, 0, 0, b.h);
+        } else if (t == "right") {
+            add_line(b.w, 0, b.w, b.h);
+        } else if (t == "top") {
+            add_line(0, 0, b.w, 0);
+        } else if (t == "bottom") {
+            add_line(0, b.h, b.w, b.h);
+        } else if (t == "longdiv" || t == "radical") {
+            add_line(0, 0, b.w, 0);
+            add_line(0, 0, std::max(2, b.w / 6), b.h);
+        } else if (t == "phasor") {
+            add_line(0, 0, b.w, 0);
+        } else if (t == "updiagonalarrow") {
+            add_line(0, b.h, b.w, 0);
         } else if (t == "updiagonalstrike") {
             add_line(0, b.h, b.w, 0);
         } else if (t == "downdiagonalstrike") {
@@ -1229,9 +1399,18 @@ Box layout_multiscripts(const MNode& n, int fs) {
 }
 
 Box layout_semantics(const MNode& n, int fs) {
+    Box shown;
     for (const auto& c : n.ch) {
         if (c.tag == "annotation" || c.tag == "annotation-xml") continue;
-        return layout(c, fs);
+        shown = layout(c, fs);
+        if (shown.content) return shown;   // 第一个能画出东西的孩子（presentation 主路径）
+    }
+    if (shown.content) return shown;
+    // 只剩注解（TeX 源码 / 内嵌图）：把注解内容当可见文本排版，避免整块空白。
+    for (const auto& c : n.ch) {
+        if (c.tag != "annotation" && c.tag != "annotation-xml") continue;
+        Box b = layout_seq(c.ch, fs);
+        if (b.content) return b;
     }
     return Box{};
 }
@@ -1384,8 +1563,15 @@ Box layout(const MNode& n, int fs) {
         tx.text = attr_val(n, "alt");
         return layout_text(tx, fs, false);
     }
-    if (t == "mn" || t == "mo" || t == "mtext" || t == "ms")
+    if (t == "mn" || t == "mo" || t == "mtext")
         return layout_text(n, fs, false);
+    if (t == "ms") {
+        // <ms> 默认带引号（lquote/rquote，MathML §3.2.4）：不补引号会与 mtext 无法区分。
+        MNode quoted;
+        quoted.tag = "#text";
+        quoted.text = attr_val(n, "lquote", "\"") + n.text + attr_val(n, "rquote", "\"");
+        return layout_text(quoted, fs, false);
+    }
     if (t == "mrow" || t == "math" || t == "merror" || t == "#seq")
         return layout_seq(n.ch, fs);
     if (t == "mfrac") return layout_frac(n, fs);
@@ -1474,9 +1660,123 @@ int count_unsupported(const MNode& n) {
 
 } // namespace
 
-MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, int root_fs) {
+namespace {
+
+// ---------- 排版结果缓存（进程级 LRU） ----------
+// 键：内容哈希 + 根字号 + 行间/行内 + 度量标记。度量标记为 0（内置估算/身份未知）
+// 时不缓存，避免把一本书的字体度量用到另一本上。
+struct LayoutKey {
+    std::uint64_t hash = 0;
+    int root_fs = 0;
+    bool display = false;
+    std::uint64_t tag = 0;
+    bool operator==(const LayoutKey& o) const {
+        return hash == o.hash && root_fs == o.root_fs && display == o.display && tag == o.tag;
+    }
+};
+struct LayoutKeyHash {
+    std::size_t operator()(const LayoutKey& k) const {
+        std::size_t h = std::hash<std::uint64_t>()(k.hash);
+        h ^= std::hash<int>()(k.root_fs) << 1;
+        h ^= std::hash<int>()(static_cast<int>(k.display)) << 2;
+        h ^= std::hash<std::uint64_t>()(k.tag) << 3;
+        return h;
+    }
+};
+
+// 容量：一条 MathLayout 约 0.5~2 KB（图元 vector 占大头），1024 条约 1~2 MB，
+// 足够覆盖 10~20 页公式密集页；超出按 LRU 淘汰最久未用的条目。
+constexpr std::size_t kLayoutCacheCap = 1024;
+
+struct LayoutCache {
+    std::mutex mtx;
+    std::unordered_map<LayoutKey, MathLayout, LayoutKeyHash> values;
+    std::unordered_map<LayoutKey, std::list<LayoutKey>::iterator, LayoutKeyHash> order;
+    std::list<LayoutKey> lru;          // front = 最近使用
+    long hits = 0;
+    long misses = 0;
+
+    bool find(const LayoutKey& key, MathLayout& out) {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = values.find(key);
+        if (it == values.end()) { ++misses; return false; }
+        auto oit = order.find(key);
+        if (oit != order.end()) lru.splice(lru.begin(), lru, oit->second);
+        out = it->second;              // 拷贝出锁：调用方拿到的指针不会因淘汰悬垂
+        ++hits;
+        return true;
+    }
+
+    void store(const LayoutKey& key, const MathLayout& value) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (values.find(key) == values.end() && values.size() >= kLayoutCacheCap) {
+            while (!lru.empty()) {
+                const LayoutKey victim = lru.back();
+                lru.pop_back();
+                order.erase(victim);
+                values.erase(victim);
+                break;                 // 一次淘汰一条即可
+            }
+        }
+        auto it = order.find(key);
+        if (it == order.end()) {
+            lru.push_front(key);
+            order.emplace(key, lru.begin());
+        } else {
+            lru.splice(lru.begin(), lru, it->second);
+        }
+        values[key] = value;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mtx);
+        values.clear();
+        order.clear();
+        lru.clear();
+        hits = 0;
+        misses = 0;
+    }
+};
+
+LayoutCache& layout_cache() {
+    static LayoutCache c;
+    return c;
+}
+
+std::uint64_t fnv1a(const std::string& s) {
+    std::uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+} // namespace
+
+LayoutCacheStats layout_cache_stats() {
+    LayoutCache& c = layout_cache();
+    std::lock_guard<std::mutex> lk(c.mtx);
+    return LayoutCacheStats{c.hits, c.misses, static_cast<int>(c.values.size())};
+}
+
+void reset_layout_cache_stats() {
+    LayoutCache& c = layout_cache();
+    std::lock_guard<std::mutex> lk(c.mtx);
+    c.hits = 0;
+    c.misses = 0;
+}
+
+void clear_layout_cache() { layout_cache().clear(); }
+
+MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, int root_fs,
+                         bool display) {
     MathLayout out;
     if (mathml.empty()) return out;
+    const int fs = root_fs > 0 ? root_fs : FS_MAIN;
+    const std::uint64_t tag = metrics ? metrics->tag : 0;
+    const LayoutKey cacheKey{fnv1a(mathml), fs, display, tag};
+    if (tag != 0 && layout_cache().find(cacheKey, out)) return out;
     size_t i = 0;
     MNode root;
     root.tag = "math";
@@ -1485,16 +1785,22 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
 
     const TextMetrics* prevMetrics = t_metrics;
     t_metrics = metrics;
-    const int fs = root_fs > 0 ? root_fs : FS_MAIN;
     const std::string prevVariant = t_inherited_variant;
+    const bool prevDisplay = t_displaystyle;
+    const std::uint32_t prevColor = t_color;
     t_inherited_variant.clear();
+    t_displaystyle = display;
+    t_color = 0;
     Box b = layout_seq(root.ch, fs);
+    t_color = prevColor;
+    t_displaystyle = prevDisplay;
     t_inherited_variant = prevVariant;
     t_metrics = prevMetrics;
     out.unsupported = count_unsupported(root);
     out.alt = collect_text(root);
     if (b.w <= 0 || b.h <= 0 || !b.content) {
         out.ok = false;
+        if (tag != 0) layout_cache().store(cacheKey, out);
         return out;
     }
     out.width = b.w;
@@ -1502,6 +1808,7 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     out.baseline = b.base;
     out.ops = std::move(b.ops);
     out.ok = true;
+    const bool cacheable = tag != 0;
     // 坐标归一化（单一来源）：嵌套 sup/underover/根号顶线会产生负坐标（相对盒原点），
     // 光栅与原生两条绘制路径都消费非负坐标。此处统一平移到非负并同步盒尺寸/基线，
     // 避免原生路径把上标/顶线画到元素盒外（悬空脱开）。
@@ -1560,6 +1867,57 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     out.height = std::max(b.h, maxY - minY);
     out.baseline = b.base - minY;
     if (out.baseline > out.height) out.baseline = out.height;
+    if (cacheable) layout_cache().store(cacheKey, out);
+    return out;
+}
+
+std::string rewrite_mathjax_scripts(const std::string& html) {
+    // JS 引擎退役后，MathJax 的 <script type="math/tex">（含 ; mode=display 变体）
+    // 没有任何渲染路径：留在文档里等于白屏。改写成可见的 TeX 源码 span，保证
+    // 「不空白、不崩」，读者至少能看到原始公式源码。
+    std::string out;
+    out.reserve(html.size());
+    size_t i = 0;
+    while (i < html.size()) {
+        const size_t open = html.find("<script", i);
+        if (open == std::string::npos) { out.append(html, i, std::string::npos); break; }
+        out.append(html, i, open - i);
+        const size_t gt = html.find('>', open);
+        const size_t close = (gt == std::string::npos) ? std::string::npos
+                                                       : html.find("</script>", gt);
+        if (gt == std::string::npos || close == std::string::npos) {
+            out.append(html, open, std::string::npos);
+            break;
+        }
+        constexpr size_t kCloseLen = 9;   // "</script>"
+        const std::string openTag = lower_tag(html.substr(open, gt - open + 1));
+        const bool isTex = openTag.find("type=\"math/tex") != std::string::npos ||
+                           openTag.find("type='math/tex") != std::string::npos ||
+                           openTag.find("type=\"math/mml") != std::string::npos;
+        if (!isTex) {
+            out.append(html, open, close + kCloseLen - open);
+            i = close + kCloseLen;
+            continue;
+        }
+        std::string body = html.substr(gt + 1, close - gt - 1);
+        const size_t first = body.find_first_not_of(" \t\r\n");
+        const size_t last = body.find_last_not_of(" \t\r\n");
+        body = (first == std::string::npos) ? std::string()
+                                            : body.substr(first, last - first + 1);
+        if (body.empty()) body = "[math]";
+        out += "<span class=\"math-tex-source\">";
+        for (char c : body) {
+            switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '\n': out += "<br/>"; break;
+            default: out.push_back(c);
+            }
+        }
+        out += "</span>";
+        i = close + kCloseLen;
+    }
     return out;
 }
 

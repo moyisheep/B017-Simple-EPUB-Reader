@@ -877,8 +877,13 @@ public:
     litehtml::element::ptr create_element(const char* tag, const litehtml::string_map&,
                                           const std::shared_ptr<litehtml::document>& doc) override {
         // 原生 MathML：<math> 交给 el_math（其余标签仍走内置元素）。
-        if (tag && std::strcmp(tag, "math") == 0)
-            return std::make_shared<srmath::el_math>(doc);
+        // 命名空间前缀（EPUB 常见的 <mml:math>）按本地名匹配，否则整段数学会
+        // 退化成普通 inline HTML 文本（间距全丢、用正文字体）。
+        if (tag && *tag) {
+            const char* colon = std::strchr(tag, ':');
+            const char* local = colon ? colon + 1 : tag;
+            if (std::strcmp(local, "math") == 0) return std::make_shared<srmath::el_math>(doc);
+        }
         return nullptr;
     }
     void get_media_features(litehtml::media_features& mf) const override {
@@ -974,6 +979,8 @@ public:
     void sync_private_fonts() {
         if (!m_) return;
         m_->clear_private_fonts();
+        // 书的 @font-face / 别名表一变，公式宽度口径就变了：公式排版缓存整体作废。
+        srmath::clear_layout_cache();
         // 验收 A/B 口径：SR_NO_PRIVATE_FONTS=1 时跳过包内 @font-face/清单字体登记，
         // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
         const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
