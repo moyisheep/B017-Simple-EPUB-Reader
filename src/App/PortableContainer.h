@@ -28,6 +28,7 @@
 
 #include "../App/AppSettings.h"
 #include "../Book/Book.h"
+#include "../Book/CssCompat.h"
 #include "../Core/NightColor.h"
 #include "../Platform/DebugLog.h"
 #include "../Core/Lang.h"
@@ -35,6 +36,7 @@
 #include "../Engine/MathLayout.h"
 #include "../Engine/FontDecode.h"
 #include "../Render/RenderInterfaces.h"
+#include "../Render/TextEmphasis.h"
 #include "../Render/LitehtmlContainerBase.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/SdlBackend.h"
@@ -130,6 +132,15 @@ public:
         render::ScopedClip clip_scope(rt_, clip);
         // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
         rt_->draw_text(hFont, text, map_color(color), pos);
+    }
+    // text-emphasis: dot —— 逐字居中画点，颜色同样走夜间映射（与文字一致）。
+    void draw_text_emphasis(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
+                            const litehtml::web_color& color, const litehtml::position& pos,
+                            litehtml::pixel_t font_size, int position,
+                            const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        render::draw_emphasis_dots(*m_, *rt_, text, hFont, pos, font_size, position,
+                                   map_color(color));
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {
@@ -864,6 +875,10 @@ public:
         auto bin = book_->get_binary(base, url);
         if (!bin.empty()) {
             text.assign(bin.begin(), bin.end());
+            // 书源 CSS 归一化：厂商前缀属性改名到引擎认识的无前缀名、overflow-x/y 折叠成
+            // overflow。不在表里的属性名会被 litehtml 静默丢弃（语料实测 32.4% 的书带
+            // letter-spacing、7.6% 带 -webkit-/-moz- 前缀的可修复属性），详见 CssCompat.h。
+            text = bookcss::normalize(text);
             // 回填解析后的 CSS 文件路径：后续 @import/@font-face/url() 须相对
             // CSS 所在目录解析（litehtml 契约：baseurl 为 in/out）。不回填则
             // 嵌套资源按调用方基址（常为章节目录）解析，跨目录字体/子表全部丢失。

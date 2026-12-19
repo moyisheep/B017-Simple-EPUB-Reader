@@ -8,6 +8,7 @@
 #include "UiCss.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/LitehtmlContainerBase.h"
+#include "../Render/TextEmphasis.h"
 
 #include "../Render/SdlBackend.h"
 #include "../Render/SdlMetrics.h"
@@ -114,6 +115,13 @@ public:
                    const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(target_, clip);
         target_->draw_text(hFont, text, color, pos);
+    }
+    void draw_text_emphasis(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
+                            const litehtml::web_color& color, const litehtml::position& pos,
+                            litehtml::pixel_t font_size, int position,
+                            const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
+        render::draw_emphasis_dots(*metrics_, *target_, text, hFont, pos, font_size, position, color);
     }
 
     // ---- 图片：外部 provider 解码 → IRenderTarget::draw_image（无具体类型耦合）----

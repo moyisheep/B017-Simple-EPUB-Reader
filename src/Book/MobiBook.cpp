@@ -2,6 +2,7 @@
 #include "WordCount.h"
 #include "SharedChapterCache.h"
 #include "TextUtil.h"
+#include "CssCompat.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -257,7 +258,10 @@ namespace mobi {
             stripTagAll("</html");
             stripTagAll("<body");
             stripTagAll("</body");
-            if (!keep.empty()) html = keep + html;
+            if (!keep.empty()) {
+                bookcss::normalize_inline_styles(keep);
+                html = keep + html;
+            }
         }
 
         // kindlegen 把书内 flow CSS 以裸文本追加在最后一个标签之后（无 <style> 包裹），
