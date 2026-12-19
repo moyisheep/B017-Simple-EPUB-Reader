@@ -65,7 +65,7 @@ void write_meta(int signo, void* const* frames, int nframes)
     meta.crash_thread = "signal " + std::to_string(signo);
     meta.fault_module = "n/a (backtrace below)";
 
-    std::string path = g_crash_dir + "sr_crash_" + timestamp_file() + ".meta.txt";
+    std::string path = g_crash_dir + "m_crash" + timestamp_file() + ".meta.txt";
     int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
 

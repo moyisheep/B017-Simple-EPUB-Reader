@@ -1,5 +1,5 @@
 // SdlCompatMenu.cpp —— wxMenu / wxMenuItem / wxMenuBar 数据模型。
-#include "sr_internal.h"
+#include "SdlCompatInternal.h"
 
 // ---------------------------------------------------------------------------
 // wxMenuItem

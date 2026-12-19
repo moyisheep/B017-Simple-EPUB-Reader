@@ -209,13 +209,13 @@ void run_timer_guarded(const char* timer_name, F&& fn)
         fn();
     } catch (const std::exception& e) {
         try {
-            std::ofstream f(settings_dir() + "sr_timer_exc.log", std::ios::app);
+            std::ofstream f(settings_dir() + "timer_exception.log", std::ios::app);
             if (f) f << "timer=" << timer_name << " std::exception: " << e.what() << "\n";
         } catch (...) {}
         throw;
     } catch (...) {
         try {
-            std::ofstream f(settings_dir() + "sr_timer_exc.log", std::ios::app);
+            std::ofstream f(settings_dir() + "timer_exception.log", std::ios::app);
             if (f) f << "timer=" << timer_name << " non-std exception\n";
         } catch (...) {}
         throw;

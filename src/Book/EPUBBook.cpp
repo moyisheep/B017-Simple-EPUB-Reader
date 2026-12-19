@@ -941,7 +941,7 @@ std::string EPUBBook::get_string_locked(const std::string& path)
 bool EPUBBook::load(const std::string& epub_path)
 {
     // SR_DEBUG=1 时留痕（常驻排障通道，见 DebugLog.h）
-    sr_dbg("[EPUB load] enter: " + epub_path);
+    plat::debug_log("[EPUB load] enter: " + epub_path);
 
     clear();                           // 0. 清理上一本书的缓存与解析结果（内部自行加锁）
 
@@ -971,7 +971,7 @@ bool EPUBBook::load(const std::string& epub_path)
                   ", miniz_err=" + std::to_string(zerr) + ")";
         m_errorKind = !m_zip_file && fsz < 0 ? LoadErrorKind::NotFound
                                              : LoadErrorKind::Corrupt;
-        sr_dbg("[EPUB load] zip init FAILED (fopen fsz=" + std::to_string(fsz) + ")");
+        plat::debug_log("[EPUB load] zip init FAILED (fopen fsz=" + std::to_string(fsz) + ")");
         //mz_zip_error err = mz_zip_get_last_error(&zip);
         //std::string err_msg;
 
@@ -1028,11 +1028,11 @@ bool EPUBBook::load(const std::string& epub_path)
     if (m_content_encrypted) {
         m_error = "此 EPUB 含内容加密（DRM，如 Adobe/掌阅），阅读器无法解密打开";
         m_errorKind = LoadErrorKind::Encrypted;
-        sr_dbg("[EPUB load] reject: content encryption declared");
+        plat::debug_log("[EPUB load] reject: content encryption declared");
         return false;
     }
     parse_toc();
-    sr_dbg("[EPUB load] parsed: rootfile='" + m_ocf_pkg.rootfile + "' spine=" +
+    plat::debug_log("[EPUB load] parsed: rootfile='" + m_ocf_pkg.rootfile + "' spine=" +
           std::to_string(m_ocf_pkg.spine.size()));
 
     // 无法定位 OPF 或 spine 为空的文件不是可阅读的 EPUB
@@ -1056,7 +1056,7 @@ bool EPUBBook::load(const std::string& epub_path)
                 m_error = "此 EPUB 内容已加密（可能来自掌阅等平台的加密书），"
                           "阅读器无法解密打开";
                 m_errorKind = LoadErrorKind::Encrypted;
-                sr_dbg("[EPUB load] reject: encrypted/garbled container");
+                plat::debug_log("[EPUB load] reject: encrypted/garbled container");
                 return false;
             }
         }
@@ -1066,7 +1066,7 @@ bool EPUBBook::load(const std::string& epub_path)
             m_error = "EPUB spine 中有 " + std::to_string(m_spine_dangling) +
                       " 个条目引用不存在的 manifest id（包文档损坏）";
             m_errorKind = LoadErrorKind::Corrupt;
-            sr_dbg("[EPUB load] reject: dangling spine idrefs=" +
+            plat::debug_log("[EPUB load] reject: dangling spine idrefs=" +
                    std::to_string(m_spine_dangling));
             return false;
         }
@@ -1074,7 +1074,7 @@ bool EPUBBook::load(const std::string& epub_path)
                   "' spine=" + std::to_string(m_ocf_pkg.spine.size()) +
                   " manifest=" + std::to_string(m_ocf_pkg.manifest.size());
         m_errorKind = LoadErrorKind::Corrupt;
-        sr_dbg("[EPUB load] reject: rootfile/spine empty");
+        plat::debug_log("[EPUB load] reject: rootfile/spine empty");
         return false;
     }
     m_error.clear();
@@ -1088,7 +1088,7 @@ bool EPUBBook::load(const std::string& epub_path)
     m_total_words = 0;
     m_words_computed = false;
 
-    sr_dbg("[EPUB load] OK spine=" + std::to_string(m_ocf_pkg.spine.size()));
+    plat::debug_log("[EPUB load] OK spine=" + std::to_string(m_ocf_pkg.spine.size()));
     return true;
 }
 std::string EPUBBook::get_current_dir()
@@ -1194,7 +1194,7 @@ void EPUBBook::parse_encryption() {
 
     tinyxml2::XMLDocument doc;
     if (doc.Parse((const char*)enc->data(), enc->size()) != tinyxml2::XML_SUCCESS) {
-        sr_dbg("[EPUB enc] XML parse failed");
+        plat::debug_log("[EPUB enc] XML parse failed");
         return;
     }
 
@@ -1323,7 +1323,7 @@ void EPUBBook::parse_encryption() {
         }
         break;
     }
-    sr_dbg("[EPUB enc] entries=" + std::to_string(m_encrypted.size()) +
+    plat::debug_log("[EPUB enc] entries=" + std::to_string(m_encrypted.size()) +
            " obf_keys=" + std::to_string(m_obf_keys.size()) +
            " content_drm=" + (m_content_encrypted ? "1" : "0"));
 }
@@ -1413,7 +1413,7 @@ void EPUBBook::parse_opf() {
         m_ocf_pkg.spine.emplace_back(std::move(ref));
     }
     if (m_spine_dangling > 0)
-        sr_dbg("[EPUB parse_opf] skipped dangling spine idrefs=" +
+        plat::debug_log("[EPUB parse_opf] skipped dangling spine idrefs=" +
                std::to_string(m_spine_dangling) +
                " kept=" + std::to_string(m_ocf_pkg.spine.size()));
     // meta
