@@ -209,6 +209,8 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     fm->super_shift = litehtml::pixel_t(sz / 3.0f);
     fm->draw_spaces = true;
     rec.ascent = ascent;
+    rec.descent = descent;
+    rec.x_height = xheight;
 
     rec.decoration_line = descr.decoration_line;
     rec.decoration_style = static_cast<int>(descr.decoration_style);
@@ -220,6 +222,17 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     rec.emphasis_position = descr.emphasis_position;
 
     return sdl_detail::register_font(std::move(rec));
+}
+
+bool render::query_font_metrics(litehtml::uint_ptr font, FontMetrics& out)
+{
+    const std::shared_ptr<const sdl_detail::SdlFontRec> rec = sdl_detail::lookup_font(font);
+    if (!rec) return false;
+    out.size = rec->size;
+    out.ascent = rec->ascent;
+    out.descent = rec->descent;
+    out.x_height = rec->x_height;
+    return true;
 }
 
 void SdlMetrics::delete_font(litehtml::uint_ptr hFont)

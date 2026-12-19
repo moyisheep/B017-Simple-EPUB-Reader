@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <limits>
 #include <cstring>
 #include <filesystem>
@@ -417,11 +418,23 @@ FaceLease lease_face(FT_Face canonical)
 }
 } // namespace
 
+// 分数字号：26.6 定点设置，保留 px 的小数部分。
+// 整数量化（FT_Set_Pixel_Sizes(px+0.5)）会让「测量按 CSS px、绘制按 CSS px×缩放」
+// 两次取整落到不同整数上：125% 缩放下 14px 文字的字形宽比版式盒宽 2.9%，
+// 11.5px 窄 6.7%；字号台阶还会互相塌陷（14 与 14.5 画成同一号）。改为分数字号后
+// 绘制尺寸恒等于测量尺寸×缩放，误差只剩单字的 hinting 舍入。
+bool set_size(FT_Face face, float px)
+{
+    if (!face || !(px > 0.0f)) return false;
+    const long height26 = std::lround(static_cast<double>(px) * 64.0);
+    return FT_Set_Char_Size(face, 0, height26, 72, 72) == 0;
+}
+
 void set_face_size(FT_Face face, float px)
 {
     FaceLease lease = lease_face(face);
     if (!lease) return;
-    FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f));
+    set_size(lease.face, px);
 }
 
 FT_UInt char_index(FT_Face face, std::uint32_t cp)
@@ -435,7 +448,7 @@ bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender
 {
     FaceLease lease = lease_face(face);
     if (!lease) return false;
-    if (FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f)) != 0) return false;
+    if (!set_size(lease.face, px)) return false;
     if (!lease.face->size) return false;
     if (ascender) *ascender = static_cast<float>(lease.face->size->metrics.ascender) / 64.0f;
     if (descender) *descender = static_cast<float>(lease.face->size->metrics.descender) / 64.0f;
@@ -446,7 +459,7 @@ bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height, flo
 {
     FaceLease lease = lease_face(face);
     if (!lease) return false;
-    if (FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f)) != 0) return false;
+    if (!set_size(lease.face, px)) return false;
     if (FT_Load_Glyph(lease.face, glyph, FT_LOAD_DEFAULT) != 0) return false;
     if (height) *height = static_cast<float>(lease.face->glyph->metrics.height) / 64.0f;
     if (bearing_y) *bearing_y = static_cast<float>(lease.face->glyph->metrics.horiBearingY) / 64.0f;
@@ -532,7 +545,7 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
     // 因此不需要全局锁（旧实现在此处把整套 shaping 串行化）。
     FaceLease lease = lease_face(face);
     if (!lease) return 0.0f;
-    FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f));
+    set_size(lease.face, px);
     hb_font_t* hb_font = hb_font_for(lease.face, static_cast<int>(px * 64.0f + 0.5f));
     if (!hb_font) return 0.0f;
     hb_buffer_t* buf = tl_hb_buffer();
@@ -581,7 +594,7 @@ struct GlyphCache {
         auto it = map.find(key);
         if (it != map.end()) return &it->second;
         CachedGlyph cg;
-        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
+        set_size(face, px);
         FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
         if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
         if (gerr == 0) {
