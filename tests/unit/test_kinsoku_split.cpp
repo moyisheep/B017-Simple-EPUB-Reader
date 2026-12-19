@@ -50,13 +50,19 @@ struct Split {
     std::vector<std::string> spaces;
 };
 
-Split run_kinsoku(const std::string& text)
+Split run_kinsoku(const std::string& text, std::string* ordered = nullptr)
 {
     Split out;
     render::split_text_kinsoku(
         text.c_str(),
-        [&](const char* w) { out.words.emplace_back(w); },
-        [&](const char* s) { out.spaces.emplace_back(s); });
+        [&](const char* w) {
+            out.words.emplace_back(w);
+            if (ordered) ordered->append(w);
+        },
+        [&](const char* s) {
+            out.spaces.emplace_back(s);
+            if (ordered) ordered->append(s);
+        });
     return out;
 }
 
@@ -155,6 +161,24 @@ int main()
         CHECK(index_of(k.words, "「中") >= 0);
         CHECK(index_of(k.words, "版」") >= 0);
     }
+    // 顺序不变量：回调按原文顺序交出词元与空白，拼回去必须与原文逐字节相同。
+    // litehtml 按回调顺序 append 子节点；先把词元攒齐再统一交出，会把所有空白排到
+    // 所有词元之前，行首空白被折叠后整段文字粘连逐词（golden 01_basic 的
+    // 「Secondparagraphforlinewrapping」就是这条缺陷）。旧用例只查词元内容，查不出。
+    for (const Sample& s : samples) {
+        std::string rebuilt;
+        run_kinsoku(s.text, &rebuilt);
+        if (rebuilt != s.text) {
+            std::printf("FAIL 顺序/覆盖: 原文[%s] 拼回[%s]|", s.text, rebuilt.c_str());
+            ++g_fail;
+        }
+    }
+    {
+        std::string rebuilt;
+        run_kinsoku("Second paragraph for line wrapping verification.", &rebuilt);
+        CHECK(rebuilt == "Second paragraph for line wrapping verification.");
+    }
+
     // 反向用例：整段以收尾标点开头时不得丢字（唯一允许词元首是收尾标点的情形）
     {
         const Split k = run_kinsoku("，开头就是标点。");
