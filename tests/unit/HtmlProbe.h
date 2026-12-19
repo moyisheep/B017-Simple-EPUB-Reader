@@ -100,12 +100,6 @@ public:
     void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position&, const litehtml::web_color&,
                               const litehtml::clipping*) override { ++draw_calls; }
 
-    // 本 fork 的 create_element 是纯虚（MathML <math> 走专用元素）；探针不需要任何
-    // 专用元素，返回 nullptr 表示「用内置元素」。
-    litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
-                                          const std::shared_ptr<litehtml::document>&) override {
-        return nullptr;
-    }
     void set_caption(const char*) override {}
     void set_base_url(const char*) override {}
     void link(const std::shared_ptr<litehtml::document>&, const litehtml::element::ptr&) override {}
