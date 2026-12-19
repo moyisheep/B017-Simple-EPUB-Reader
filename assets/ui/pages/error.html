@@ -4,9 +4,11 @@ body{margin:0;}
 .err-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}
 .err-detail{background:var(--sr-inset);border-radius:6px;padding:12px 14px;font-size:12.5px;color:var(--sr-text);word-break:break-all;margin:16px 0 0;}
 /* 结构化失败字段：错误码 / 失败阶段 / 涉及文件。 */
-.err-meta{width:100%;border-collapse:collapse;margin:16px 0 0;font-size:12.5px;}
-.err-meta .err-k{color:var(--sr-text2);white-space:nowrap;padding:3px 12px 3px 0;vertical-align:top;}
-.err-meta .err-v{color:var(--sr-text);word-break:break-all;}
+/* 固定表格布局：auto 宽度表在长路径下会把容器撑破（本版 litehtml 无 word-break，
+   值侧靠 ErrorReport::wrap_html 折行 + <br> 兜底）。列宽写在第一行所在选择器上。 */
+.err-meta{width:100%;table-layout:fixed;border-collapse:collapse;margin:16px 0 0;font-size:12.5px;}
+.err-meta .err-k{width:22%;color:var(--sr-text2);white-space:nowrap;padding:3px 12px 3px 0;vertical-align:top;}
+.err-meta .err-v{width:78%;color:var(--sr-text);}
 /* 技术细节：<pre> 保留换行；内容在宿主侧已按 80 列软换行（见 ErrorReport::wrap_columns）。 */
 .err-tech{background:var(--sr-inset);border-radius:6px;padding:12px 14px;margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--sr-text);font-family:Consolas,"Courier New",monospace;overflow:hidden;}
 .err-formats{font-size:12px;color:var(--sr-text2);margin-top:18px;letter-spacing:0.4px;}

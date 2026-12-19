@@ -42,6 +42,41 @@ void row(std::string& out, const char* key, const std::string& value, bool escap
     out += "</td></tr>";
 }
 
+// 表格单元格内的软换行：按**原始**字符折行后逐段转义，再用 <br> 连接。
+// 直接对已转义文本折行会把 `&amp;` 之类的实体从中间切断（`&am<br>p;` 是坏 HTML）。
+std::string wrap_html(const std::string& text, std::size_t columns)
+{
+    if (text.empty() || columns == 0) return escape(text);
+
+    std::string out;
+    out.reserve(text.size() + text.size() / columns * 4 + 8);
+
+    std::size_t column = 0;
+    std::string segment;
+    segment.reserve(columns * 2);
+
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t width = 1;
+        if (lead >= 0xF0)      width = 4;
+        else if (lead >= 0xE0) width = 3;
+        else if (lead >= 0xC0) width = 2;
+        if (i + width > text.size()) width = text.size() - i;
+
+        if (column >= columns) {
+            out += escape(segment);
+            out += "<br>";
+            segment.clear();
+            column = 0;
+        }
+        segment.append(text, i, width);
+        ++column;
+        i += width;
+    }
+    out += escape(segment);
+    return out;
+}
+
 bool has_any(const notify::LoadFailureInfo& f)
 {
     return f.kind != 0 || f.stage != 0 || !f.code.empty() || !f.file.empty() ||
@@ -83,7 +118,9 @@ std::string meta_rows(const notify::LoadFailureInfo& failure)
 
     row(out, tr_or("msg.err.label_code", "错误码").c_str(), code, true);
     row(out, tr_or("msg.err.label_stage", "失败阶段").c_str(), stage_label(failure.stage), true);
-    row(out, tr_or("msg.err.label_file", "涉及文件").c_str(), failure.file, true);
+    // 文件路径可能很长且无空格；当前 litehtml 不支持 word-break，靠折行 + <br> 兜底，
+    // 避免长路径把 auto 宽度表撑破容器。列宽见 error.html 的 .err-meta。
+    row(out, tr_or("msg.err.label_file", "涉及文件").c_str(), wrap_html(failure.file, 48), false);
     return out;
 }
 

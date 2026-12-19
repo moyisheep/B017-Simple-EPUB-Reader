@@ -5,6 +5,7 @@
 //   4) 阶段名本地化键缺失时回退英文稳定名，不出现空阶段。
 #include "../App/ErrorReport.h"
 #include "../Book/LoadFailure.h"
+#include "../Core/Lang.h"
 
 #include <cstdio>
 #include <string>
@@ -17,6 +18,31 @@ static int g_fail = 0;
 static bool contains(const std::string& s, const char* needle)
 {
     return s.find(needle) != std::string::npos;
+}
+
+static std::size_t count_of(const std::string& s, const char* needle)
+{
+    std::size_t n = 0;
+    const std::string pat(needle);
+    for (std::size_t pos = s.find(pat); pos != std::string::npos; pos = s.find(pat, pos + pat.size())) ++n;
+    return n;
+}
+
+// 折行后的 HTML 里，实体不能被 <br> 从中间切断（`&am<br>p;` 是坏 HTML）。
+static bool entities_intact(const std::string& html)
+{
+    std::size_t begin = 0;
+    while (true) {
+        const std::size_t br = html.find("<br>", begin);
+        const std::string segment = html.substr(begin, br == std::string::npos ? std::string::npos : br - begin);
+        for (std::size_t i = segment.find('&'); i != std::string::npos; i = segment.find('&', i + 1)) {
+            const std::size_t semi = segment.find(';', i);
+            if (semi == std::string::npos) return false;
+        }
+        if (br == std::string::npos) break;
+        begin = br + 4;
+    }
+    return true;
 }
 
 // UTF-8 合法性（只看结构，不做完整性校验）：拒绝孤立续字节/截断首字节。
@@ -54,13 +80,16 @@ static notify::LoadFailureInfo make_failure()
 int main()
 {
     // 1) meta_rows：三行都出现，且值被转义。
+    //    不假设语言包是否存在于 exe 同目录（有表则是中文标签，无表则是 fallback），
+    //    所以只数行、只查值，不查标签文案。
     {
         notify::LoadFailureInfo f = make_failure();
         const std::string meta = errorreport::meta_rows(f);
         CHECK(contains(meta, "ZIP-01"));
-        CHECK(contains(meta, "container"));                 // 阶段名（lang 缺失 → 英文稳定名）
         CHECK(contains(meta, "C:/books/sample.epub"));
         CHECK(!contains(meta, "&lt;"));
+        CHECK(count_of(meta, "<tr>") == 3);                  // 码 / 阶段 / 文件
+        CHECK(!errorreport::stage_label(f.stage).empty());    // 阶段行有值（本地化或稳定名）
     }
 
     // 1b) 只有 kind 时用兜底码；文件为空则不出文件行。
@@ -79,6 +108,37 @@ int main()
         const std::string meta = errorreport::meta_rows(f);
         CHECK(contains(meta, "&lt;b&gt;"));
         CHECK(contains(meta, "&amp;"));
+    }
+
+    // 1d) 长无空格路径：折行 + <br>，且不把实体切断（表宽靠 error.html 的 table-layout:fixed）。
+    {
+        notify::LoadFailureInfo f = make_failure();
+        f.file = "C:/a<b>&c/" + std::string(200, 'p') + "/book.epub";
+        const std::string meta = errorreport::meta_rows(f);
+        CHECK(contains(meta, "<br>"));
+        CHECK(entities_intact(meta));
+        CHECK(contains(meta, "&lt;b&gt;"));
+        CHECK(contains(meta, "&amp;"));
+        // 每段都不得超过 48 个字符（折算行口径）。
+        std::size_t begin = 0, longest = 0;
+        while (true) {
+            const std::size_t br = meta.find("<br>", begin);
+            const std::string seg = meta.substr(begin, br == std::string::npos ? std::string::npos : br - begin);
+            longest = seg.size() > longest ? seg.size() : longest;
+            if (br == std::string::npos) break;
+            begin = br + 4;
+        }
+        CHECK(longest < 48 * 6);   // 实体最长 &quot;=6 字节，留足余量
+    }
+
+    // 1e) lang 回退路径自检（不依赖语言包是否加载）：
+    //     未命中 key → fallback；key 为 nullptr → fallback 且不崩；无 fallback → key 本身。
+    {
+        CHECK(std::string(lang::tr_or("__no_such_key__.a", "FB")) == "FB");
+        CHECK(std::string(lang::tr_or(nullptr, "FB")) == "FB");
+        CHECK(std::string(lang::tr_or(nullptr, nullptr)).empty());
+        CHECK(std::string(lang::tr_or("__no_such_key__.b", nullptr)) == "__no_such_key__.b");
+        CHECK(std::string(lang::tr("__no_such_key__.c")) == "__no_such_key__.c");
     }
 
     // 2) tech_block：80 列软换行 + UTF-8 安全。
