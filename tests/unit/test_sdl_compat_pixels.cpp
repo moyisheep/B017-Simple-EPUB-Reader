@@ -11,11 +11,13 @@
 // 时进入批处理，最后一组会读到行尾之外（末行即缓冲之外，属堆越界读）；本测试锁定
 // 尾像素与行界的字节级结果，防止该路径被改回越界写法后再出现像素错位。
 // ============================================================
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "SdlBackend.h"   // SR_BENCH：帧链路微基准（隔离层/帧首清零）
@@ -277,6 +279,33 @@ int main()
             }
             std::printf("[bench] text_width 单行 = %.1f us/行（%d 次合计 %.1f ms, sink=%ld）\n",
                         t_meas * 1000.0 / kLines, kLines, t_meas, sink);
+            // 多线程测量：全局 FT 锁（g_ft_mtx）会把预排版 worker 与 UI 线程串行化，
+            // 这里量化「每线程 1000 行」在 1/2/4 线程下的墙钟，作为 per-thread face
+            // 改造前后的直接对比口径。
+            for (int threads = 1; threads <= 4; threads *= 2) {
+                auto t0 = clk::now();
+                std::vector<std::thread> pool;
+                std::atomic<long> sink2{0};
+                for (int t = 0; t < threads; ++t) {
+                    pool.emplace_back([&, t] {
+                        long local = 0;
+                        for (int i = 0; i < 1000; ++i) {
+                            std::string line = "并发测量基线中文混排 hello 0123456789 #";
+                            line += std::to_string(t);
+                            line += '_';
+                            line += std::to_string(i);
+                            local += static_cast<long>(
+                                static_cast<float>(metrics->text_width(line.c_str(), h)) * 64.0f);
+                        }
+                        sink2.fetch_add(local);
+                    });
+                }
+                for (auto& th : pool) th.join();
+                const double wall = ms(t0, clk::now());
+                std::printf("[bench] text_width 并发 threads=%d 行/线程=1000 墙钟=%.0fms "
+                            "吞吐=%.0f 行/秒 (sink=%ld)\n",
+                            threads, wall, threads * 1000.0 * 1000.0 / wall, sink2.load());
+            }
             metrics->delete_font(h);
         }
     }
