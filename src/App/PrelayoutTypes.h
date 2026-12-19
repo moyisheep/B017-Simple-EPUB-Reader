@@ -35,7 +35,6 @@ struct PlContext {
     uint64_t key = 0;
 };
 struct PrepConfig {
-    bool enable_js = false;
     bool svg_raster = false;
     bool continuous_css = false;
     std::string js_hint;
@@ -57,8 +56,6 @@ struct PrelaidDoc {
     int spine = -1;
     uint64_t key = 0;
     Book* book = nullptr;
-    std::shared_ptr<Book> book_keep;      // UI 线程跑脚本时保活（worker 只排版）
-    std::string source_html;              // 预处理后 HTML（脚本提取/重建用）
     std::string user_css;                 // worker 排版时的用户样式（重建匹配）
     int layout_w = 0;
     std::string plain;
@@ -78,6 +75,7 @@ struct PlPool {
     double jumpLocal = 0.0;
     double jumpDesired = 0.0;
     double jumpRatio = 0.0;
+    bool jumpByRatio = false;   // 百分比跳转（按比例收敛） vs 锚点跳转（按绝对 G 收敛）
     int jumpAttempts = 0;
     bool currentPending = false;
     int currentSpine = -1;
@@ -96,6 +94,7 @@ extern int g_plJumpSpine;
 extern double g_plJumpLocal;
 extern double g_plJumpDesired;
 extern double g_plJumpRatio;
+extern bool g_plJumpByRatio;
 extern int g_plJumpAttempts;
 extern bool g_plCurrentPending;
 extern int g_plCurrentSpine;
@@ -118,6 +117,8 @@ struct SegStat {
     std::atomic<std::uint64_t> n{0};
 };
 extern SegStat g_segLayout, g_segDecode, g_segBake, g_segCopy;
+// 滚动帧细分：条带平移（基帧 memmove + 新露出条带绘制）。present 由时间戳给出。
+extern SegStat g_segStrip;
 // 烘焙内部再分：整页绘制（begin/clear/draw/end）与像素转换（image 创建 + RGBA→RGB）。
 extern SegStat g_segBakeDraw, g_segBakeConv;
 extern std::atomic<std::uint64_t> g_paintFrames;

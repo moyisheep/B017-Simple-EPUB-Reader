@@ -163,7 +163,7 @@ inline const char* feature_label(const std::string& key, bool english)
         { bookfmt::kEncryption,     "内容加密 / DRM",     "Encryption / DRM" },
         { bookfmt::kTextLayer,      "可提取文本层",         "Extractable text layer" },
         { bookfmt::kTextZones,      "文本坐标区（可划选）", "Text zones (selectable)" },
-        { bookfmt::kScript,         "内嵌脚本",             "Embedded scripts" },
+        { bookfmt::kScript,         "内嵌脚本（不执行）",   "Embedded scripts (not run)" },
         { bookfmt::kOutline,        "章节大纲",             "Chapter outline" },
         { bookfmt::kTocHierarchy,   "多级目录",             "Hierarchical TOC" },
         { bookfmt::kPaged,          "分页阅读",             "Paged layout" },
@@ -271,7 +271,7 @@ inline BookInfoVars make_vars(bool english)
 // 当前语言版本（app 侧入口）。
 inline BookInfoVars vars_from_book(const BookFormatInfo& info)
 {
-    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
     return vars_from(info, english, true);
 }
 

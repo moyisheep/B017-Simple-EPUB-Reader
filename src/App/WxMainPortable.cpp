@@ -24,7 +24,7 @@
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"      // B7：exe_dir / 平台边界
-#include "../Core/DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
+#include "../Platform/DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
 #include "../Core/Breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 守卫
 #include "../Core/LocaleFallback.h" // 启动期 locale 回退（中性纯函数）
@@ -59,7 +59,7 @@ std::function<void(int kind, bool on)> g_timer_sink = nullptr;
 
 // 可观测性批：wx 断言重定向——记分级日志 + 面包屑并计数，Release 下不弹框 / 不 abort。
 static int g_wxAssertCount = 0;
-static void sr_wx_assert_handler(const wxString& file, int line, const wxString& /*func*/,
+static void wx_assert_handler(const wxString& file, int line, const wxString& /*func*/,
                                  const wxString& cond, const wxString& msg)
 {
     ++g_wxAssertCount;
@@ -249,7 +249,7 @@ void sync_wx_appearance()
     const auto result = wxTheApp->SetAppearance(dark ? wxApp::Appearance::Dark
                                                      : wxApp::Appearance::Light);
     if (result != wxApp::AppearanceResult::Ok)
-        sr_dbg("N1 SetAppearance non-Ok result=" + std::to_string(static_cast<int>(result)));
+        plat::debug_log("N1 SetAppearance non-Ok result=" + std::to_string(static_cast<int>(result)));
 #ifdef __WXMSW__
     apply_msw_dark_mode(dark);
 #endif
@@ -387,7 +387,7 @@ public:
 
     // P0 诊断（首页空闲反复弹 "Unhandled exception"）：wx 默认 OnExceptionInMainLoop
     // 只弹通用 Abort/Retry/Ignore 框，不含异常类型/消息。这里先把 current_exception 的
-    // what() 追加到 exe 同目录 sr_uncaught_exc.log，再走基类保持原交互（不吞异常）。
+    // what() 追加到 exe 同目录 uncaught_exception.log，再走基类保持原交互（不吞异常）。
     // 定位根因后可保留为诊断日志。
     bool OnExceptionInMainLoop() override {
         if (std::exception_ptr ep = std::current_exception()) {
@@ -395,12 +395,12 @@ public:
                 std::rethrow_exception(ep);
             } catch (const std::exception& e) {
                 try {
-                    std::ofstream f(plat::exe_dir() + "sr_uncaught_exc.log", std::ios::app);
+                    std::ofstream f(plat::exe_dir() + "uncaught_exception.log", std::ios::app);
                     if (f) f << "OnExceptionInMainLoop std::exception: " << e.what() << "\n";
                 } catch (...) {}
             } catch (...) {
                 try {
-                    std::ofstream f(plat::exe_dir() + "sr_uncaught_exc.log", std::ios::app);
+                    std::ofstream f(plat::exe_dir() + "uncaught_exception.log", std::ios::app);
                     if (f) f << "OnExceptionInMainLoop non-std exception\n";
                 } catch (...) {}
             }
@@ -444,6 +444,9 @@ public:
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
+        // 界面缩放（DPI 倍率）：必须在第一个顶层窗口创建前生效，否则建窗时按系统
+        // 缩放算物理像素、首帧再按设置值重算会白闪一次。
+        plat::set_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
         // 字体查找目录来自 setting.toml [fonts]：先落 fontconfig 配置，再让首个
         // metrics/target 初始化 fontconfig（原随包部署的 fonts.conf 已并入配置）。
         render::configure_fontconfig(g_cfg.font_dirs, g_cfg.font_cache_dir);
@@ -560,7 +563,7 @@ public:
 
         // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
-        wxSetAssertHandler(&sr_wx_assert_handler);
+        wxSetAssertHandler(&wx_assert_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");
         plat::install_crash_handler([frame]() {

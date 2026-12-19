@@ -54,7 +54,8 @@ std::string codepage_to_utf8(int codepage, const char* data, size_t len);
 // ---------- 环境查询（返回 UTF-8 路径，目录带尾部分隔符） ----------
 std::string documents_dir();   // 用户文档目录（Win: SHGetKnownFolderPath）
 std::string temp_dir();        // 临时目录（Win: GetTempPath）
-std::string exe_dir();         // 可执行文件所在目录
+std::string exe_dir();         // 可执行文件所在目录（带尾部分隔符）
+std::string exe_path();        // 可执行文件完整路径（UTF-8）
 
 // ---------- 文件系统 / 句柄边界（UTF-8 窄串入参，平台后端转原生宽/窄形式） ----------
 // UTF-8 路径 → 原生 fs::path（Win=宽路径构造，规避窄构造按 ANSI 解释；POSIX=字节透传）。
@@ -93,5 +94,13 @@ void      stop_precise_timer(uintptr_t id);
 // 初始化后调用一次提升至 1ms；退出时成对恢复。
 void begin_high_res_timer();
 void end_high_res_timer();
+
+// ---------- 界面缩放（DPI 倍率，platform/SdlCompat/SdlCompatWindow.cpp） ----------
+// 0 = 跟随系统；>0 = 显式倍率（1.25 = 125%）。只影响「DIP ↔ 物理像素」的折算，
+// 不改任何布局常量：窗口 DIP 尺寸保持，物理像素按倍率放大，版式不因缩放重排。
+double ui_scale();
+void set_ui_scale(double scale);
+// 设置倍率并让所有顶层窗口按新 DIP 尺寸重新布局 + 全量重绘（立即生效，无需重启）。
+void apply_ui_scale(double scale);
 
 } // namespace plat

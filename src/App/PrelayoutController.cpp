@@ -3,7 +3,6 @@
 //     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
 #include "JobQueue.h"
-#include "../Engine/JsBrowser.h"   // 新 JS 引擎（真实 DOM + 全语言特性）
 
 #include <atomic>
 #include <chrono>
@@ -24,6 +23,7 @@ int g_plJumpSpine = -1;
 double g_plJumpLocal = 0.0;
 double g_plJumpDesired = 0.0;
 double g_plJumpRatio = 0.0;
+bool g_plJumpByRatio = false;
 int g_plJumpAttempts = 0;
 bool g_plCurrentPending = false;
 int g_plCurrentSpine = -1;
@@ -65,6 +65,7 @@ static void pl_save_to_pool(PlPool& p) {
     p.jumpLocal = g_plJumpLocal;
     p.jumpDesired = g_plJumpDesired;
     p.jumpRatio = g_plJumpRatio;
+    p.jumpByRatio = g_plJumpByRatio;
     p.jumpAttempts = g_plJumpAttempts;
     p.currentPending = g_plCurrentPending;
     p.currentSpine = g_plCurrentSpine;
@@ -84,6 +85,7 @@ static void pl_load_from_pool(PlPool& p) {
     g_plJumpLocal = p.jumpLocal;
     g_plJumpDesired = p.jumpDesired;
     g_plJumpRatio = p.jumpRatio;
+    g_plJumpByRatio = p.jumpByRatio;
     g_plJumpAttempts = p.jumpAttempts;
     g_plCurrentPending = p.currentPending;
     g_plCurrentSpine = p.currentSpine;
@@ -132,9 +134,10 @@ public:
     void draw_text(litehtml::uint_ptr, const char*,
                    const litehtml::web_color&, const litehtml::position&) override {}
     void draw_image(const litehtml::background_layer&, const std::string&,
-                    const std::uint8_t*, std::size_t, int, int) override {}
+                    const std::uint8_t*, std::size_t, int, int,
+                    render::ScaleContext, render::Sampler) override {}
     void draw_image_rgba(float, float, float, float, const std::uint8_t*, std::size_t,
-                         int) override {}
+                         int, render::ScaleContext, render::Sampler) override {}
     void draw_solid_fill(const litehtml::background_layer&, const litehtml::web_color&) override {}
     void draw_borders(const litehtml::borders&, const litehtml::position&, bool) override {}
     void draw_list_marker(const litehtml::list_marker&) override {}
@@ -232,7 +235,7 @@ private:
             res->container->set_viewport(job.ctx->vw, job.ctx->vh);
             res->container->set_layout_w(job.ctx->layout_w);
             if (!html.empty()) {
-                // 章节 HTML 预处理（JS/Math/SVG/media/连续样式）也在 worker 完成。
+                // 章节 HTML 预处理（Math/SVG/media/连续样式）也在 worker 完成。
                 html = prepare_chapter_html_cfg(
                     job.ctx->book.get(), std::move(html), base, job.prep);
                 res->plain = html_to_plain(html);
@@ -241,12 +244,8 @@ private:
                     res->container.get(), litehtml::master_css, job.user_css);
                 if (doc) {
                     res->container->sync_private_fonts();
-                    // JS 不在此执行：quickjs 运行时线程亲和，统一在 UI 线程采纳时运行
-                    // （run_js_for_adopted），worker 只负责建文档/排版。
-                    res->source_html = html;
                     res->user_css = job.user_css;
                     res->layout_w = job.ctx->layout_w;
-                    res->book_keep = job.ctx->book;
                     doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
                     res->height = static_cast<float>(doc->height());
                     res->doc = std::move(doc);
@@ -268,8 +267,8 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
     if (html.empty()) return html;
     const std::string plain = html_to_plain(html);
 
-    // P2-c：JS 依赖章节的显式提示（仅在脚本禁用且可见文本极少时）。
-    if (!cfg.enable_js && book && book->has_script() &&
+    // P2-c：含脚本章节的静态提示（书内脚本不执行，仅在可见文本极少时提示）。
+    if (book && book->has_script() &&
         plain.size() < 24 && html.find("sr-js-hint") == std::string::npos) {
         std::string low = html;
         for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -287,6 +286,10 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
         }
     }
 
+
+    // MathJax 式脚本（<script type="math/tex">）：JS 引擎退役后没有渲染路径，
+    // 原样保留等于公式位置白屏。这里先改写成可见的 TeX 源码。
+    html = srmath::rewrite_mathjax_scripts(html);
 
     // 内联 SVG：先按本章目录内联 <image> 相对资源，再交给原生钩子/可选光栅。
     if (book) {
@@ -327,13 +330,12 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
 // UI 线程生成配置快照（语言文案/连续样式门控只在这里读取）。
 PrepConfig prep_config_for_book(Book* book) {
     PrepConfig cfg;
-    cfg.enable_js = g_cfg.enableJS;
     const char* svg_mode = std::getenv("SR_SVG");
     cfg.svg_raster = svg_mode && std::strcmp(svg_mode, "raster") == 0;
     cfg.continuous_css = book && !book->is_paged() && !book->is_fxl() &&
                          continuous_active() && continuous_handoff_eligible();
     cfg.js_hint = lang::tr_or("chapter.js_hint",
-        "本章内容需要启用 JavaScript 才能显示。可在偏好设置中开启脚本执行。");
+        "本章含脚本，SimpleReader 不执行书内脚本，部分交互内容可能不可用。");
     return cfg;
 }
 
@@ -495,7 +497,7 @@ void prelayout_refresh_context() {
     s_reqSubmitMs.clear();
 }
 
-// 提交一章预排版：HTML 预处理仍在 UI（JS/Math/SVG），createFromString+render 在 worker。
+// 提交一章预排版：HTML 预处理仍在 UI（Math/SVG），createFromString+render 在 worker。
 void prelayout_submit_spine(int spine, bool jump) {
     if (!g_host.active->book) return;
     const bool cont = continuous_active() && continuous_handoff_eligible();
@@ -562,8 +564,7 @@ void request_current_chapter_worker() {
     const int layout_w = reading_text_layout_w(w);
     g_host.active->container->set_layout_w(layout_w);
     const float avail_w = viewport_w_doc();
-    g_host.active->offset_x_doc = avail_w > static_cast<float>(layout_w)
-                              ? (avail_w - layout_w) * 0.5f : 0.0f;
+    g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
 
     prelayout_refresh_context();
     if (!g_plCtx) return;
@@ -597,10 +598,10 @@ void request_current_chapter_worker() {
     }
     if (!hasOld) {
         // 首开占位：清旧文档，按估算高显示滚动范围；worker 完成后采纳。
-        srjs2::drop(g_host.active->doc.get());
         g_host.active->doc.reset();
         g_host.active->chapterPlain.clear();
-        g_host.active->doc_h = std::max(1.0f, g_host.active->bookMetrics.height(cur));
+        g_host.active->doc_h = static_cast<float>(
+            std::max(1.0, g_host.active->bookMetrics.height(cur)));
         invalidate_base_frame();
         invalidate_hover_cache();
     }
@@ -615,32 +616,9 @@ void request_current_chapter_worker() {
         g_host.canvas->Refresh(false);
 }
 
-// JS 只能在创建 quickjs 运行时的线程执行：worker 只排版，采纳到 UI 线程时跑章节脚本；
-// J5：DOM 被改则同文档增量 reflow（脚本状态/监听器保留），随后 render 一次完成布局。
-static void run_js_for_adopted(PrelaidDoc& res) {
-    if (!g_cfg.enableJS || !res.doc || !res.book_keep || !res.container ||
-        res.source_html.empty()) {
-        return;
-    }
-    srjs2::RunOptions ro;
-    auto bk = res.book_keep;
-    const std::string base = res.container->resource_base();
-    ro.resolver = [bk, base](const std::string& href, std::string& out) {
-        out = bk ? bk->get_string(bk->resolve_path(base, href)) : std::string();
-        return !out.empty();
-    };
-    srjs2::RunResult jr;
-    if (!srjs2::run_and_persist(res.doc.get(), res.source_html, ro, &jr) || !jr.dirty) return;
-    if (!srjs2::reflow(res.doc.get())) return;
-    const int lw = res.layout_w > 0 ? res.layout_w : res.container->layout_width();
-    res.doc->render(static_cast<litehtml::pixel_t>(lw));
-    res.height = static_cast<float>(res.doc->height());
-}
-
 // 采纳 worker 当前章：恢复锚点/命中/片段后只刷新绘制，不做任何 UI 排版。
 bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     if (!res || !res->doc) return false;
-    run_js_for_adopted(*res);
     const double ratio = g_plCurrentRatio;
     const double local = g_plCurrentLocal;
     const bool useRatio = g_plCurrentUseRatio;
@@ -780,7 +758,6 @@ void prelayout_install_neighbor(int spine) {
 // 采纳 worker 文档为当前章：零 createFromString/render；只替换指针与状态。
 bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     if (!res || !res->doc) return false;
-    run_js_for_adopted(*res);
     prelayout_prepare_container(*res);
     g_host.active->doc = std::move(res->doc);
     g_host.active->doc_h = unit_height_from_doc(res->height);

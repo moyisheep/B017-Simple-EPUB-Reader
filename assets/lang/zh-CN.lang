@@ -61,6 +61,7 @@ menu.view.toc|目录栏
 menu.view.statusbar|状态栏
 menu.view.scrollbar|滚动条
 menu.view.menubar|菜单栏
+menu.view.fullscreen|全屏
 menu.view.frame_rate|帧率与渲染速度
 menu.view.night_mode|夜间模式
 menu.top.file|文件(&F)
@@ -146,7 +147,7 @@ dlg.prefs.enable_tabs|启用多标签页
 dlg.prefs.enable_tabs_hint|关闭时打开新书直接替换当前书，标签栏隐藏；开启后每本书各占一个标签。
 dlg.prefs.restore_tabs|记住并恢复上次打开的标签
 dlg.prefs.remember_last_file|记住上次打开的文件（启动自动续读）
-dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / PDF / DjVu / CHM / CBZ / CBR / TXT / HTML / Markdown\r\n渲染管线：litehtml + Skia\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · Skia · wxWidgets · miniz · tinyxml2 · blake3\r\n  lunasvg · freetype · sqlite3 · quickjs-ng · pdfium\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
+dlg.about.body|SimpleReader — 轻量本地图书阅读器\r\n\r\n支持格式：EPUB / MOBI / AZW3 / PDF / DjVu / CHM / CBZ / CBR / TXT / HTML / Markdown\r\n渲染管线：litehtml + Skia\r\n解码器：MOBI(PalmDOC/HUFF/CDIC)、DjVu(BZZ/ZP/JB2/IW44/MMR) 均为自研实现\r\n\r\n第三方组件：\r\n  litehtml · Skia · wxWidgets · miniz · tinyxml2 · blake3\r\n  lunasvg · freetype · sqlite3 · pdfium\r\n\r\n定位：高性能 · 打开快速 · 轻量级\r\n（F1 打开本页；Ctrl+F 查找；Ctrl+C 复制选中文本）
 # ---------- 对话框：打开文件对话框（Tools.cpp GetOpenFileName 的标题与过滤器标签） ----------
 dlg.open_title|打开电子书
 dlg.filter.ebook|电子书 (EPUB/MOBI/AZW3/PDF/DjVu/TXT/HTML/CHM)
@@ -433,10 +434,8 @@ dlg.prefs.section.content|内容渲染
 dlg.prefs.section.autoscroll|自动滚屏
 dlg.prefs.section.interact|悬浮与预览
 dlg.prefs.enable_css|加载 EPUB 书内 CSS
-dlg.prefs.enable_js|执行 EPUB 书内脚本（JS）
 dlg.prefs.enable_global_css|加载 全局自定义 CSS
 dlg.prefs.enable_epub_fonts|加载 EPUB 包内字体
-dlg.prefs.enable_js_hint|脚本在沙箱中执行（内存/时间受限，无网络与文件访问）。默认关闭；开启后支持书内交互与动态排版。
 dlg.prefs.section.storage|存储与会话
 dlg.prefs.section.keys|快捷键自定义
 dlg.prefs.keys_hint|手势格式 Ctrl+Shift+字母/F键/方向键；留空禁用；重复手势会冲突。改动下次启动生效。
@@ -579,7 +578,7 @@ about.copyright|SimpleReader —— 本地阅读，自由阅读。
 # ---------- EPUB 修复批次（docs/epub-load-diagnosis-2026-12-03.md） ----------
 chapter.empty.title|本章无内容
 chapter.empty.text|该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。
-chapter.js_hint|本章内容需要启用 JavaScript 才能显示。可在偏好设置中开启脚本执行。
+chapter.js_hint|本章含脚本，SimpleReader 不执行书内脚本，部分交互内容可能不可用。
 # ---------- HtmlWindow 展示页接线（docs/html-window-impl-2026-12-03.md） ----------
 about.links|快捷链接
 about.link.license|查看许可全文
@@ -697,6 +696,21 @@ dlg.prefs.html_hint|更多排版、字体与快捷键设置请进入“高级设
 msg.err_eyebrow|无法打开
 msg.err.action_open|打开其他文件
 msg.err.action_home|返回首页
+msg.err.label_code|错误码
+msg.err.label_stage|失败阶段
+msg.err.label_file|涉及文件
+msg.err.action_copy|复制技术细节
+msg.err.report_title|SimpleReader 错误报告
+msg.err.report_app|版本
+msg.err.report_time|时间
+msg.err.report_message|消息
+msg.err.report_detail|技术细节
+msg.err.stage.probe|打开文件 / 探测格式
+msg.err.stage.container|容器解包
+msg.err.stage.manifest|包结构与元数据
+msg.err.stage.encoding|文本编码
+msg.err.stage.resource|包内资源读取
+msg.err.stage.render|排版 / 首帧
 chapter.empty.eyebrow|空章节
 chapter.empty.prev|上一章
 chapter.empty.next|下一章
@@ -733,3 +747,6 @@ menu.reading.smooth_scroll|平滑滚动
 dlg.prefs.keys.autoscroll_toggle|自动滚屏
 dlg.prefs.keys.autoscroll_faster|滚屏加速
 dlg.prefs.keys.autoscroll_slower|滚屏减速
+
+msg.err.copied|错误信息已复制
+palette.cmd.toggle_fullscreen|切换全屏

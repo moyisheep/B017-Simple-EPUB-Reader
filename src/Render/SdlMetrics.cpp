@@ -68,7 +68,6 @@ struct SdlMetrics::Impl {
     FontAliasMap alias;
     FontMemoryAliasMap alias_memory;
     FontLocalAliasMap alias_local;
-    std::unordered_map<std::string, litehtml::pixel_t> width_cache;
     // 族名解析缓存（含未命中）：key = fam|bold|italic -> FT_Face（可空）
     std::unordered_map<std::string, FT_Face> family_cache;
     // 本书私有字体（@font-face）：每实例一份。换章/换书的 clear 不再触碰进程级表，
@@ -209,6 +208,8 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     fm->super_shift = litehtml::pixel_t(sz / 3.0f);
     fm->draw_spaces = true;
     rec.ascent = ascent;
+    rec.descent = descent;
+    rec.x_height = xheight;
 
     rec.decoration_line = descr.decoration_line;
     rec.decoration_style = static_cast<int>(descr.decoration_style);
@@ -222,6 +223,17 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     return sdl_detail::register_font(std::move(rec));
 }
 
+bool render::query_font_metrics(litehtml::uint_ptr font, FontMetrics& out)
+{
+    const std::shared_ptr<const sdl_detail::SdlFontRec> rec = sdl_detail::lookup_font(font);
+    if (!rec) return false;
+    out.size = rec->size;
+    out.ascent = rec->ascent;
+    out.descent = rec->descent;
+    out.x_height = rec->x_height;
+    return true;
+}
+
 void SdlMetrics::delete_font(litehtml::uint_ptr hFont)
 {
     sdl_detail::unregister_font(hFont);
@@ -233,33 +245,11 @@ litehtml::pixel_t SdlMetrics::text_width(const char* text, litehtml::uint_ptr hF
     const std::shared_ptr<const sdl_detail::SdlFontRec> rec =
         sdl_detail::lookup_font(hFont);
     if (!rec) return 0;
-    // 键 = 记录级前缀（base/字号/仿真/回退链，注册时算好）+ 文本。
-    // 回退链参与键：同 base/字号但 CSS 族回退顺序不同，逐码点选到的字面不同，
-    // 宽度也会不同；遗漏 css_chain 会把两个字体记录的宽度串缓存。
-    const std::size_t n = std::strlen(text);
-    std::string key;
-    key.reserve(rec->cache_prefix.size() + 1 + n);
-    key.append(rec->cache_prefix);
-    key.push_back('|');
-    key.append(text, n);
-    auto it = m_impl->width_cache.find(key);
-    if (it != m_impl->width_cache.end()) return it->second;
-
-    auto segs = sdl_detail::plan_segments(*rec, text, n);
-    float w = 0.0f;
-    if (segs.empty()) {
-        w = sdl_detail::shape_width(rec->base, text, n, rec->size);
-    } else {
-        for (auto& seg : segs)
-            w += sdl_detail::shape_width(seg.face ? seg.face : rec->base,
-                                         text + seg.begin, seg.end - seg.begin, rec->size);
-    }
-    const litehtml::pixel_t pw = litehtml::pixel_t(w);
-    if (m_impl->width_cache.size() > 8192)
-        for (int ev = 0; ev < 1024 && !m_impl->width_cache.empty(); ++ev)
-            m_impl->width_cache.erase(m_impl->width_cache.begin());
-    m_impl->width_cache.emplace(key, pw);
-    return pw;
+    // 唯一口径：走字体记录的宽度原语（逐码点 advance 累加，与绘制同源），
+    // 缓存也在原语内部（键含 cache_prefix：base/字号/仿真/回退链身份）。
+    // 这里不再维护第二份 width_cache —— 历史上这里是 HarfBuzz 线性 advance 口径，
+    // 与绘制的逐字形 advance 在 kerning/整数化上会按 1/字号 系统性错开。
+    return litehtml::pixel_t(rec->advance_css(text, std::strlen(text)));
 }
 
 litehtml::pixel_t SdlMetrics::text_advance_prefix(const char* text, litehtml::uint_ptr hFont,
@@ -317,7 +307,8 @@ bool SdlMetrics::build_font_collection() { return true; }
 
 void SdlMetrics::reset_font_cache()
 {
-    m_impl->width_cache.clear();
+    // 宽度缓存已收进字体记录原语（进程级、键含字体身份），这里是「重置字体解析」语义：
+    // 只清族名解析表，宽度缓存随字面生命周期由 clear_width_cache() 统一清空。
     m_impl->family_cache.clear();
 }
 

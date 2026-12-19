@@ -124,7 +124,7 @@ void capture_crash(EXCEPTION_POINTERS* ep)
 
     std::error_code ec;
     fs::create_directories(plat::fs_path_from_utf8(g_crash_dir), ec);
-    const std::string base = g_crash_dir + "sr_crash_" + timestamp_file();
+    const std::string base = g_crash_dir + "m_crash" + timestamp_file();
 
     // 先落仅含静态字段的 meta；provider/dump 任一失败都不阻断基础取证。
     plat::CrashMeta meta;

@@ -38,10 +38,15 @@ typedef int wxWindowID;
 typedef double wxDouble;
 typedef int wxEventType;
 
-std::wstring sr_utf8_to_wide(const char* s, size_t n);
-std::wstring sr_utf8_to_wide(const std::string& s);
-std::string sr_wide_to_utf8(const wchar_t* s, size_t n);
-std::string sr_wide_to_utf8(const std::wstring& s);
+namespace plat {
+    std::wstring utf8_to_wide(const char* s, size_t n);
+    std::wstring utf8_to_wide(const std::string& s);
+    std::string wide_to_utf8(const wchar_t* s, size_t n);
+    std::string wide_to_utf8(const std::wstring& s);
+    // 可执行文件完整路径（UTF-8）。权威声明在 Platform/Platform.h，这里只做前置声明，
+    // 让兼容层不必为此包含整个 Platform.h。
+    std::string exe_path();
+} // namespace plat
 
 // ---------------------------------------------------------------------------
 // wxUniChar / wxString
@@ -73,7 +78,7 @@ inline const wxMBConvUTF8 wxConvAuto{};
 class wxUtf8Buf {
     std::string data_;
 public:
-    explicit wxUtf8Buf(const std::wstring& w) : data_(sr_wide_to_utf8(w)) {}
+    explicit wxUtf8Buf(const std::wstring& w) : data_(plat::wide_to_utf8(w)) {}
     operator const char*() const { return data_.c_str(); }
     const char* c_str() const { return data_.c_str(); }
     const char* data() const { return data_.data(); }
@@ -91,8 +96,8 @@ public:
     wxString(const wchar_t* s) : s_(s ? s : L"") {}
     wxString(const std::wstring& s) : s_(s) {}
     wxString(std::wstring&& s) : s_(std::move(s)) {}
-    wxString(const char* s) : s_(s ? sr_utf8_to_wide(std::string(s)) : std::wstring()) {}
-    wxString(const std::string& s) : s_(sr_utf8_to_wide(s)) {}
+    wxString(const char* s) : s_(s ? plat::utf8_to_wide(std::string(s)) : std::wstring()) {}
+    wxString(const std::string& s) : s_(plat::utf8_to_wide(s)) {}
     wxString(const wxUniChar& ch) : s_(1, ch.v_) {}
     wxString(const wxUniChar& ch, size_t n) : s_(n, ch.v_) {}
     wxString(const wchar_t* s, size_t n) : s_(s ? s : L"", s ? n : 0) {}
@@ -104,9 +109,9 @@ public:
 
     static wxString FromUTF8(const char* s) { return wxString(s ? std::string(s) : std::string()); }
     static wxString FromUTF8(const std::string& s) { return wxString(s); }
-    static wxString FromUTF8(const char* s, size_t n) { return wxString(sr_utf8_to_wide(s, n)); }
-    static wxString FromAscii(const char* s) { return wxString(sr_utf8_to_wide(s ? s : "")); }
-    static wxString From8BitData(const char* s, size_t n) { return wxString(sr_utf8_to_wide(s, n)); }
+    static wxString FromUTF8(const char* s, size_t n) { return wxString(plat::utf8_to_wide(s, n)); }
+    static wxString FromAscii(const char* s) { return wxString(plat::utf8_to_wide(s ? s : "")); }
+    static wxString From8BitData(const char* s, size_t n) { return wxString(plat::utf8_to_wide(s, n)); }
     static wxString FromDouble(double v) {
         wchar_t buf[64];
         std::swprintf(buf, 64, L"%.10g", v);
@@ -124,10 +129,10 @@ public:
     const std::wstring& wstr() const { return s_; }
     std::wstring& wstr() { return s_; }
     wxUtf8Buf utf8_str() const { return wxUtf8Buf(s_); }
-    std::string utf8_string() const { return sr_wide_to_utf8(s_); }
-    std::string ToStdString() const { return sr_wide_to_utf8(s_); }
-    std::string ToStdString(const wxMBConvUTF8&) const { return sr_wide_to_utf8(s_); }
-    std::string ToUTF8() const { return sr_wide_to_utf8(s_); }
+    std::string utf8_string() const { return plat::wide_to_utf8(s_); }
+    std::string ToStdString() const { return plat::wide_to_utf8(s_); }
+    std::string ToStdString(const wxMBConvUTF8&) const { return plat::wide_to_utf8(s_); }
+    std::string ToUTF8() const { return plat::wide_to_utf8(s_); }
 
     size_t length() const { return s_.size(); }
     size_t Len() const { return s_.size(); }
@@ -177,7 +182,7 @@ public:
 
     bool Contains(const wxString& t) const { return s_.find(t.s_) != npos; }
     bool Contains(wchar_t c) const { return s_.find(c) != npos; }
-    bool Contains(const char* t) const { return s_.find(sr_utf8_to_wide(t ? std::string(t) : std::string())) != npos; }
+    bool Contains(const char* t) const { return s_.find(plat::utf8_to_wide(t ? std::string(t) : std::string())) != npos; }
     int Find(const wxString& t, bool fromEnd = false) const {
         size_t p = fromEnd ? s_.rfind(t.s_) : s_.find(t.s_);
         return p == npos ? -1 : static_cast<int>(p);
@@ -225,7 +230,7 @@ public:
     wxString& append(const wxString& t) { s_ += t.s_; return *this; }
     wxString& Append(const wxString& t) { s_ += t.s_; return *this; }
     wxString& Append(wchar_t c) { s_ += c; return *this; }
-    wxString& append(const char* t) { s_ += sr_utf8_to_wide(t ? std::string(t) : std::string()); return *this; }
+    wxString& append(const char* t) { s_ += plat::utf8_to_wide(t ? std::string(t) : std::string()); return *this; }
     wxString& Replace(const wxString& from, const wxString& to, bool replaceAll = true) {
         if (from.s_.empty()) return *this;
         size_t pos = 0;
@@ -269,8 +274,8 @@ public:
 
     wxString& operator+=(const wxString& o) { s_ += o.s_; return *this; }
     wxString& operator+=(const wchar_t* o) { if (o) s_ += o; return *this; }
-    wxString& operator+=(const char* o) { if (o) s_ += sr_utf8_to_wide(std::string(o)); return *this; }
-    wxString& operator+=(const std::string& o) { s_ += sr_utf8_to_wide(o); return *this; }
+    wxString& operator+=(const char* o) { if (o) s_ += plat::utf8_to_wide(std::string(o)); return *this; }
+    wxString& operator+=(const std::string& o) { s_ += plat::utf8_to_wide(o); return *this; }
     wxString& operator+=(const std::wstring& o) { s_ += o; return *this; }
     wxString& operator+=(wchar_t c) { s_ += c; return *this; }
     wxString& operator+=(const wxUniChar& c) { s_ += c.v_; return *this; }
@@ -278,13 +283,13 @@ public:
     wxString operator+(const wxString& o) const { return wxString(s_ + o.s_); }
     wxString operator+(const wchar_t* o) const { return wxString(s_ + (o ? o : L"")); }
     wxString operator+(const wchar_t c) const { wxString r(*this); r.s_ += c; return r; }
-    wxString operator+(const char* o) const { return wxString(s_ + sr_utf8_to_wide(o ? std::string(o) : std::string())); }
-    wxString operator+(const std::string& o) const { return wxString(s_ + sr_utf8_to_wide(o)); }
+    wxString operator+(const char* o) const { return wxString(s_ + plat::utf8_to_wide(o ? std::string(o) : std::string())); }
+    wxString operator+(const std::string& o) const { return wxString(s_ + plat::utf8_to_wide(o)); }
     wxString operator+(const wxUniChar& c) const { wxString r(*this); r.s_ += c.v_; return r; }
 
     bool operator==(const wxString& o) const { return s_ == o.s_; }
     bool operator==(const wchar_t* o) const { return s_ == (o ? o : L""); }
-    bool operator==(const char* o) const { return s_ == sr_utf8_to_wide(o ? std::string(o) : std::string()); }
+    bool operator==(const char* o) const { return s_ == plat::utf8_to_wide(o ? std::string(o) : std::string()); }
     bool operator!=(const wxString& o) const { return s_ != o.s_; }
     bool operator!=(const wchar_t* o) const { return !(*this == o); }
     bool operator!=(const char* o) const { return !(*this == o); }
@@ -296,10 +301,10 @@ public:
         return wxString(std::wstring(a ? a : L"") + b.s_);
     }
     friend wxString operator+(const std::string& a, const wxString& b) {
-        return wxString(sr_utf8_to_wide(a) + b.s_);
+        return wxString(plat::utf8_to_wide(a) + b.s_);
     }
     friend wxString operator+(const char* a, const wxString& b) {
-        return wxString(sr_utf8_to_wide(std::string(a ? a : "")) + b.s_);
+        return wxString(plat::utf8_to_wide(std::string(a ? a : "")) + b.s_);
     }
 
 private:
@@ -315,12 +320,12 @@ private:
         using D = std::decay_t<T>;
         if constexpr (std::is_same_v<D, wxString>) return v.s_;
         else if constexpr (std::is_same_v<D, std::wstring>) return v;
-        else if constexpr (std::is_same_v<D, wxUtf8Buf>) return sr_utf8_to_wide(std::string(static_cast<const char*>(v)));
-        else if constexpr (std::is_same_v<D, std::string>) return sr_utf8_to_wide(v);
+        else if constexpr (std::is_same_v<D, wxUtf8Buf>) return plat::utf8_to_wide(std::string(static_cast<const char*>(v)));
+        else if constexpr (std::is_same_v<D, std::string>) return plat::utf8_to_wide(v);
         else if constexpr (std::is_same_v<D, wxUniChar>) return std::wstring(1, v.v_);
         else if constexpr (std::is_same_v<D, wchar_t>) return std::wstring(1, v);
         else if constexpr (std::is_convertible_v<const T&, const wchar_t*>) return std::wstring(static_cast<const wchar_t*>(v));
-        else if constexpr (std::is_convertible_v<const T&, const char*>) return sr_utf8_to_wide(std::string(static_cast<const char*>(v)));
+        else if constexpr (std::is_convertible_v<const T&, const char*>) return plat::utf8_to_wide(std::string(static_cast<const char*>(v)));
         else return L"";
     }
     static std::wstring pad_w(const std::wstring& ws, const FmtSpec& sp) {
@@ -506,11 +511,11 @@ public:
 // ---------------------------------------------------------------------------
 class wxObject {
 public:
-    std::shared_ptr<int> sr_alive_{std::make_shared<int>(1)};
+    std::shared_ptr<int> m_alive{std::make_shared<int>(1)};
     wxObject() {}
-    wxObject(const wxObject&) : sr_alive_(std::make_shared<int>(1)) {}
+    wxObject(const wxObject&) : m_alive(std::make_shared<int>(1)) {}
     wxObject& operator=(const wxObject&) { return *this; }
-    virtual ~wxObject() { sr_alive_.reset(); }
+    virtual ~wxObject() { m_alive.reset(); }
 };
 
 template<class T>
@@ -530,7 +535,7 @@ public:
     void reset(T* p) {
         if (p) {
             wxObject* obj = static_cast<wxObject*>(p);
-            weak_ = obj->sr_alive_;
+            weak_ = obj->m_alive;
             ptr_ = p;
         } else {
             ptr_ = nullptr;
@@ -544,7 +549,7 @@ public:
 };
 
 template<class T, class U>
-inline T* sr_dynamic_cast_fn(U* p) { return dynamic_cast<T*>(p); }
+inline T* dynamic_cast_fn(U* p) { return dynamic_cast<T*>(p); }
 
 // wx 宏语义：wxDynamicCast(ptr, className) → dynamic_cast<className*>(ptr)
 #define wxDynamicCast(ptr, className) dynamic_cast<className*>(ptr)
@@ -881,9 +886,9 @@ public:
     int GetHeight() const { return h_; }
     int GetDepth() const { return depth_; }
     wxSize GetSize() const { return wxSize(w_, h_); }
-    unsigned char* sr_data() { return (data_ && !data_->empty()) ? data_->data() : nullptr; }
-    const unsigned char* sr_data() const { return (data_ && !data_->empty()) ? data_->data() : nullptr; }
-    bool sr_has_alpha() const { return depth_ == 32; }
+    unsigned char* pixel_data() { return (data_ && !data_->empty()) ? data_->data() : nullptr; }
+    const unsigned char* pixel_data() const { return (data_ && !data_->empty()) ? data_->data() : nullptr; }
+    bool has_alpha() const { return depth_ == 32; }
     wxImage ConvertToImage() const;
     bool SaveFile(const wxString& name, int type = 0) const;
 };

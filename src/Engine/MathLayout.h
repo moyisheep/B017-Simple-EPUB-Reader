@@ -40,6 +40,7 @@ struct MathOp {
     int thick = 1;          // HLine 线宽
     bool bold = false;      // 文本粗体（mathvariant bold 类）
     bool italic = false;    // 文本斜体（mi 单字符默认 / mathvariant italic）
+    std::uint32_t color = 0; // mathcolor：0xAARRGGBB；0 = 继承元素颜色
     std::string text;
 };
 
@@ -59,13 +60,39 @@ struct TextMetrics {
     std::function<int(const std::string& text, int fs, bool bold, bool italic)> width;
     std::function<int(int fs, bool bold, bool italic)> ascent;
     std::function<int(int fs, bool bold, bool italic)> descent;
+    // 度量身份标记（族名/字面代际的哈希）：只有相同的度量才能共用排版缓存。
+    // 0 = 未知，表示用内置估算或调用方无法保证身份 —— 此时不进缓存。
+    std::uint64_t tag = 0;
 };
 
 // 解析单段 MathML 片段（不含外层 <math> 标签亦可）并排版为图元。
 // metrics 非空时按真实字体度量排版；root_fs 为根字号（默认 18）。
+// display 对应 <math display="block">（行间公式）：只有此时 munder/mover 的
+// limits 才把上下限放到运算符上下方、大型运算符才放大；行内按右肩脚标排版。
 // 空 / 非法输入返回 ok=false、alt 回填可得文本，不抛异常。
 MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics = nullptr,
-                         int root_fs = 18);
+                         int root_fs = 18, bool display = false);
+
+// 排版结果缓存（进程级 LRU）：键 = (MathML 文本哈希, 根字号, 行间/行内, 度量标记)。
+// 同一页里的重复公式、以及重排/缩放回退后的重算都直接命中，不再重复解析+排版。
+// metrics->tag 为 0（内置估算或身份未知）时不缓存，避免跨书串用度量。
+// 容量理由：一条 MathLayout 约 0.5~2 KB（图元 vector），1024 条约 1~2 MB，
+// 够覆盖 10~20 页公式密集页；超出按 LRU 淘汰。
+struct LayoutCacheStats {
+    long hits = 0;
+    long misses = 0;
+    int entries = 0;
+};
+LayoutCacheStats layout_cache_stats();
+void reset_layout_cache_stats();
+// 清空缓存（书的 @font-face / 字面集合变化时调用：宽度口径变了）。
+void clear_layout_cache();
+
+// MathJax 式脚本降级：<script type="math/tex">…</script>（含 mode=display 变体）
+// 在 JS 退役后没有渲染路径，直接留在文档里等于白屏。这里把它们改写成可见的
+// TeX 源码 <span class="math-tex-source">…</span>（保留换行、转义 HTML 特殊字符），
+// 保证「不空白、不崩」。非 math/tex 的 script 原样保留（JS 路径另有处理）。
+std::string rewrite_mathjax_scripts(const std::string& html);
 
 struct MathRewriteStats {
     int mathml_blocks = 0;

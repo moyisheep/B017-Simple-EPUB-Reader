@@ -15,7 +15,7 @@
 //         超阈值的指标落 FAIL 并让 ctest 变红（细节见下方 compare_baseline 注释）。
 //
 // 用法：test_perf_baseline [testdata_dir] [out_dir] [--update-baseline]
-//       test_perf_baseline --open-trace <sr_open_trace.txt>
+//       test_perf_baseline --open-trace <open_trace.txt>
 // 环境：SR_PERF_FRAMES=N（默认 30）；SR_PERF_PASSES=N 每本跑几次取最小（默认 2）；
 //       SR_PERF_FILTER=格式名（可选，单格式复测）；SR_PERF_STRICT=1 启用判红。
 //       SR_PERF_BASELINE=<path> 换基线文件；SR_PERF_UPDATE=1 等价 --update-baseline；
@@ -885,7 +885,7 @@ static int compare_baseline(const fs::path& file, const BaselineMeta& cur,
 } // namespace
 
 // ---------------- C4：GUI 开书 trace 阈值检查（--open-trace <file>） ----------------
-// 解析 `SR_TRACE=open` 产出的 sr_open_trace.txt（[open#N] stage Xms ...），
+// 解析 `SR_TRACE=open` 产出的 open_trace.txt（[open#N] stage Xms ...），
 // 校验 first_frame / total 阶段预算；超限返回 1，供 nightly/手动回归。
 static int check_open_trace(const fs::path& file, double budgetFirstFrameMs,
                             double budgetTotalMs) {

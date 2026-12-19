@@ -181,11 +181,12 @@ void do_init()
 } // namespace
 
 // 当前生效语言代码（"zh-CN" / "en-US"）；与语言包选择同一规则。
-const char* current_code()
+// 每次返回副本：本函数被预排版 worker（PortableContainer::get_language）与 UI 线程
+// 并发调用，若改写成进程级 static 缓冲再返回其指针，后一次赋值可能重分配缓冲，
+// 使先一次返回的指针悬垂或被改写（旧实现的缺陷）。
+std::string current_code()
 {
-    static std::string buf;
-    buf = pick_language();
-    return buf.c_str();
+    return pick_language();
 }
 
 // ============================================================================

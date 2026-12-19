@@ -32,8 +32,8 @@ enum class MeasureState : std::uint8_t {
 // 单章度量。height 为估算或实测值；estErr 为估算置信误差（0 = 实测）。
 struct ChapterMetric {
     int spine = 0;
-    float height = 0.0f;
-    float estErr = 1.0f;
+    double height = 0.0;   // 与 prefix()/total() 同为 double：坐标只允许一种数值类型
+    float estErr = 1.0f;   // 估算置信误差（非坐标量，保持 float）
     MeasureState state = MeasureState::Estimated;
     std::uint32_t imgEpoch = 0;  // 图片加载代数：变化即需重测
     std::uint32_t chars = 0;     // 预处理后纯文本字符数（估算用，0 = 非文本章）
@@ -67,7 +67,7 @@ public:
 
     // 非文本单元（页族/FXL 页）的高度兜底：chars==0 的章按此高度估算，
     // 避免「无字符数 → 估算成一行」把未测页压成极矮单元。
-    void set_fallback_height(float h);
+    void set_fallback_height(double h);
 
     int count() const { return static_cast<int>(ch_.size()); }
 
@@ -78,7 +78,9 @@ public:
     double prefix(int i) const;
 
     // 第 i 章高度（越界 0），返回表内快照值而非实时估算。
-    float height(int i) const;
+    // 与 prefix()/total() 统一为 double：同一套坐标 API 不允许 float/double 混用
+    //（混用会在 std::max/std::clamp 处产生模板推导歧义，且非整数缩放下丢精度）。
+    double height(int i) const;
 
     // 第 i 章度量只读访问（越界返回空度量）。
     const ChapterMetric& chapter(int i) const;
@@ -90,19 +92,19 @@ public:
     // 按当前 px/字（已测章 Σh/Σchars）实时计算第 i 章估算高度，不写表。
     // 未测章入表高度仍是 set_chapters/invalidate_all 时的快照，避免查询本身
     // 改动 prefix 引起滚动条抖动；重估时机由调用方显式选择。
-    float estimate(int i) const;
+    double estimate(int i) const;
 
     // 回投实测高度：更新章高、状态与 px/字样本，重建 prefix。
     // h 非法（负 / 非有限）时：未测章标 Failed 并保留估算值；已测章保持原值。
     // 同高重复回投是幂等的（Σh/Σchars 不重复计入）。
-    void set_measured(int i, float h);
+    void set_measured(int i, double h);
 
     // 带锚定的实测回投：更新第 i 章后保持锚点内容不动——
     //   i <  anchor.spine：anchor.global = prefix[spine] + local（整体平移）；
     //   i == anchor.spine：local 钳到 [0, height] 后重算 global（章变矮不越界）；
     //   i >  anchor.spine：global/local 均不动。
     // 测量失败（Failed）时不动锚点。
-    void apply_measurement(int i, float h, Anchor& anchor);
+    void apply_measurement(int i, double h, Anchor& anchor);
 
     // 整表失效（换 MetricsKey / 字体排版变化 / 换书）：清空实测样本，
     // 全部章回 Estimated + 初值估算，prefix 重建。imgEpoch 与 chars 保留。
@@ -118,9 +120,9 @@ public:
     void reestimate_all();
 
 private:
-    float base_px_per_char() const;
-    float px_per_char() const;
-    float estimate_for(std::uint32_t chars) const;
+    double base_px_per_char() const;
+    double px_per_char() const;
+    double estimate_for(std::uint32_t chars) const;
     void rebuild_prefix();
 
     std::vector<ChapterMetric> ch_;
@@ -128,7 +130,7 @@ private:
     float fontSize_ = 16.0f;
     float lineHeight_ = 1.5f;
     float minLine_ = 1.0f;
-    float fallback_ = 0.0f;         // 非文本单元兜底高度（0 = 不启用）
+    double fallback_ = 0.0;         // 非文本单元兜底高度（0 = 不启用）
     double measured_h_ = 0.0;      // 已测且 chars>0 章的高度和
     double measured_chars_ = 0.0;  // 对应字符数和
 };

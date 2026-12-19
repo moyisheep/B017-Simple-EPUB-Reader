@@ -211,6 +211,43 @@ int main(int argc, char** argv) {
         check(fs::file_size(png_path) > 100, "basic PNG non-trivial size");
     }
 
+    // ---- 1b. HTML 解析：XHTML 自闭合 <script/>/<style/> 不得吞掉正文 ----
+    // 原 test_js_browser 的解析断言（JS 引擎退役后仍须成立）：脚本只参与解析、不执行，
+    // 自闭合写法不能让后续正文丢失；<script> 正文也不能渲成页面文本。
+    {
+        const std::string xhtml_doc =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\"><head>"
+            "<title>t</title>"
+            "<script type=\"text/javascript\" src=\"x.js\"/>"
+            "<style type=\"text/css\">.k { color: #123456; }</style>"
+            "</head><body style='background:#ffffff;padding:12px;'>"
+            "<p style='font-size:28px;color:#202020'>kept text</p>"
+            "<script>document.body.textContent = 'MUST NOT RUN';</script>"
+            "</body></html>";
+        const std::string empty_doc =
+            "<html><body style='background:#ffffff;padding:12px;'></body></html>";
+        const std::string xhtml_ppm = (out / "01b_xhtml_self_closing.ppm").string();
+        const std::string empty_ppm = (out / "01b_empty_body.ppm").string();
+        check(render::render_html_to_ppm(xhtml_doc, xhtml_ppm, 400, 200),
+              "xhtml self-closing PPM render");
+        check(render::render_html_to_ppm(empty_doc, empty_ppm, 400, 200),
+              "empty body control PPM render");
+        Stats xhtml_stats, empty_stats;
+        {
+            int w = 0, h = 0;
+            std::vector<std::uint8_t> rgb;
+            if (load_ppm(xhtml_ppm, w, h, rgb)) xhtml_stats = stats_of(rgb, w, h);
+            w = h = 0;
+            rgb.clear();
+            if (load_ppm(empty_ppm, w, h, rgb)) empty_stats = stats_of(rgb, w, h);
+        }
+        check_page_pixels(xhtml_stats, "xhtml self-closing");
+        check(empty_stats.dark_ratio < 0.0002, "empty body has no text strokes");
+        check(xhtml_stats.dark_ratio > empty_stats.dark_ratio + 0.0002,
+              "self-closing script/style keeps body text");
+    }
+
     // ---- 2. TXTBook 章节文本 → 离屏渲染（书源 HTML 路径） ----
     const fs::path txt_path = out / "fixture_book.txt";
     {

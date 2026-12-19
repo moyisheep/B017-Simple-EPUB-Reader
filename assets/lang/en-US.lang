@@ -63,6 +63,7 @@ menu.view.toc|TOC Panel
 menu.view.statusbar|Status Bar
 menu.view.scrollbar|Scroll Bar
 menu.view.menubar|Menu Bar
+menu.view.fullscreen|&Full Screen
 menu.view.frame_rate|Frame Rate & Render Speed
 menu.view.night_mode|Night Mode
 menu.top.file|&File
@@ -148,7 +149,7 @@ dlg.prefs.enable_tabs|Enable tabs
 dlg.prefs.enable_tabs_hint|When off, opening a book replaces the current one and the tab bar is hidden; when on, each book gets its own tab.
 dlg.prefs.restore_tabs|Restore previously open tabs on startup
 dlg.prefs.remember_last_file|Remember last opened file (auto-resume at startup)
-dlg.about.body|SimpleReader — Lightweight local e-book reader\r\n\r\nFormats: EPUB / MOBI / AZW3 / PDF / DjVu / CHM / CBZ / CBR / TXT / HTML / Markdown\r\nRendering: litehtml + Skia\r\nDecoders: MOBI (PalmDOC/HUFF/CDIC), DjVu (BZZ/ZP/JB2/IW44/MMR) — all implemented in-house\r\n\r\nThird-party components:\r\n  litehtml · Skia · wxWidgets · miniz · tinyxml2 · blake3\r\n  lunasvg · freetype · sqlite3 · quickjs-ng · pdfium\r\n\r\nPositioning: High performance · Fast startup · Lightweight\r\n(F1 opens this page; Ctrl+F finds text; Ctrl+C copies the selection)
+dlg.about.body|SimpleReader — Lightweight local e-book reader\r\n\r\nFormats: EPUB / MOBI / AZW3 / PDF / DjVu / CHM / CBZ / CBR / TXT / HTML / Markdown\r\nRendering: litehtml + Skia\r\nDecoders: MOBI (PalmDOC/HUFF/CDIC), DjVu (BZZ/ZP/JB2/IW44/MMR) — all implemented in-house\r\n\r\nThird-party components:\r\n  litehtml · Skia · wxWidgets · miniz · tinyxml2 · blake3\r\n  lunasvg · freetype · sqlite3 · pdfium\r\n\r\nPositioning: High performance · Fast startup · Lightweight\r\n(F1 opens this page; Ctrl+F finds text; Ctrl+C copies the selection)
 # ---------- Open-file dialog (title and filter labels of GetOpenFileName in Tools.cpp) ----------
 dlg.open_title|Open E-book
 dlg.filter.ebook|E-books (EPUB/MOBI/AZW3/PDF/DjVu/TXT/HTML/CHM)
@@ -433,10 +434,8 @@ dlg.prefs.section.content|Content Rendering
 dlg.prefs.section.autoscroll|Auto-scroll
 dlg.prefs.section.interact|Hover & Preview
 dlg.prefs.enable_css|Load EPUB book CSS
-dlg.prefs.enable_js|Run EPUB book scripts (JS)
 dlg.prefs.enable_global_css|Load global custom CSS
 dlg.prefs.enable_epub_fonts|Load EPUB embedded fonts
-dlg.prefs.enable_js_hint|Scripts run in a sandbox (memory/time limited, no network or file access). Off by default; enable for in-book interaction and dynamic layout.
 dlg.prefs.section.storage|Storage & Session
 dlg.prefs.section.keys|Shortcut Keys
 dlg.prefs.keys_hint|Format: Ctrl+Shift+letter/function key/arrow; leave empty to disable; duplicates conflict. Changes apply after restart.
@@ -581,7 +580,7 @@ about.copyright|SimpleReader - read locally, read freely.
 # ---------- EPUB fix batch (docs/epub-load-diagnosis-2026-12-03.md) ----------
 chapter.empty.title|This chapter has no content
 chapter.empty.text|There is no displayable text in this chapter. Try the previous or next chapter, or check whether the book file is complete.
-chapter.js_hint|This chapter needs JavaScript to display. Enable script execution in Preferences.
+chapter.js_hint|This chapter contains scripts. SimpleReader does not run in-book scripts, so some interactive content may be unavailable.
 # ---------- HtmlWindow display pages wiring (docs/html-window-impl-2026-12-03.md) ----------
 about.links|Quick Links
 about.link.license|View full license
@@ -699,6 +698,21 @@ dlg.prefs.html_hint|More typography, font and shortcut options are in “Advance
 msg.err_eyebrow|Could not open
 msg.err.action_open|Open another file
 msg.err.action_home|Back to home
+msg.err.label_code|Error code
+msg.err.label_stage|Failed stage
+msg.err.label_file|File
+msg.err.action_copy|Copy technical details
+msg.err.report_title|SimpleReader error report
+msg.err.report_app|Version
+msg.err.report_time|Time
+msg.err.report_message|Message
+msg.err.report_detail|Technical details
+msg.err.stage.probe|Open file / detect format
+msg.err.stage.container|Unpack container
+msg.err.stage.manifest|Package structure and metadata
+msg.err.stage.encoding|Text encoding
+msg.err.stage.resource|Read packaged resource
+msg.err.stage.render|Layout / first frame
 chapter.empty.eyebrow|Empty chapter
 chapter.empty.prev|Previous chapter
 chapter.empty.next|Next chapter
@@ -735,3 +749,6 @@ menu.reading.smooth_scroll|Smooth Scrolling
 dlg.prefs.keys.autoscroll_toggle|Auto scroll
 dlg.prefs.keys.autoscroll_faster|Auto-scroll faster
 dlg.prefs.keys.autoscroll_slower|Auto-scroll slower
+
+msg.err.copied|Error info copied
+palette.cmd.toggle_fullscreen|Toggle full screen

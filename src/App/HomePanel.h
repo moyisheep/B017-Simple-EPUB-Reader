@@ -1,0 +1,136 @@
+// HomePanel.h —— 主页自绘面板（v5 定稿版式，零 HTML/零 litehtml）。
+//
+// 口径（docs/design/ui-style.md §10.3，契约 handoffs/SIMP-17/home-page-contract.md）：
+//   1. 内容宽 780 居中，内边距 上22/左右32/下22；报头下 1px 发丝线；
+//   2. 继续阅读与阅读统计同处一个面板（radius 10），中间 1px 竖线，右列固定 330；
+//   3. 最近阅读行高 42、编号列 38、末行不画线；页脚 1px 顶线；
+//   4. 进度百分比有数据才画，缺数据整块省略（不画占位 0%）；
+//   5. 全部颜色取自 theme token，字号/间距按设计像素（96dpi 基准，绘制时按 DPI 缩放）。
+//
+// 数据由 load_data() 从既有统计链（stats_load / stats_fmt_* / home_meta_line）聚合，
+// 与 HTML 模板版（Panels.cpp compose_homepage_html）同源，仅呈现端不同。
+#pragma once
+
+#include <wx/wx.h>
+
+#include <string>
+#include <vector>
+
+#include "UiKit.h"
+
+namespace home {
+
+// 命中/激活动作：0 = 空白；1..4 报头入口；10 继续阅读卡；20+i 最近阅读第 i 行。
+enum ActId {
+    kActNone     = 0,
+    kActOpen     = 1,
+    kActStats    = 2,
+    kActPrefs    = 3,
+    kActFont     = 4,
+    kActContinue = 10,
+    kActRow      = 20,
+};
+
+struct Row {
+    std::string title;
+    std::string meta;   // 作者 · 相对时间 · 已读时长（缺项自动省略）
+    std::string path;   // 空串 = 该行退化为「打开文件」
+};
+
+struct Data {
+    bool loaded = false;
+    bool hasContinue = false;
+    // 章节进度百分比；<0 表示无数据（无章节序号或无总章数）→ 整块省略。
+    int progressPct = -1;
+    std::string title;        // 字标
+    std::string subtitle;     // 副标题
+    std::string hint;         // 页脚右侧提示
+    std::string actOpen;      // 报头胶囊
+    std::string actStats;
+    std::string actPrefs;
+    std::string actFont;
+    std::string secContinue;  // 眉题「继续阅读」
+    std::string secTime;      // 眉题「总阅读时长」
+    std::string secRecent;    // 分区标题「最近阅读」
+    std::string resume;       // 胶囊「继续阅读」
+    std::string bookTitle;    // 续读书名（不预截断，绘制时按列宽省略）
+    std::string bookMeta;     // 续读元信息
+    std::string bookPath;     // 续读书文件路径（空 = 退化为「打开文件」）
+    std::string totalTime;    // 总时长复合串（数字与单位混排，如 "16 小时 10 分"）
+    std::string today;
+    std::string week;
+    std::string month;
+    std::string streak;
+    std::string labToday;
+    std::string labWeek;
+    std::string labMonth;
+    std::string labStreak;
+    std::string labBooks;
+    std::string bookCount;
+    std::string emptyTitle;
+    std::string emptyText;
+    std::string emptyCta;
+    std::vector<Row> rows;    // 最近阅读（第 2 本起，最多 5 行）
+};
+
+// 聚合主页数据（统计/书目 → 呈现层模型）。成本 = 一次 stats_load，调用方按需缓存。
+Data load_data();
+
+// 执行命中项：走既有 navigate_link 的 sr:// 命令面，不新增平台件。
+void activate(int id);
+
+class Panel {
+public:
+    void SetData(Data data);
+    const Data& data() const { return m_data; }
+
+    // 量版式并返回内容总高（设计像素）。尺寸/缩放不变时复用上次结果。
+    int Measure(int width, int height, double scale);
+    // 绘制到 dc：area 为客户端区域（物理像素），scale 为 DPI 缩放（dsf），
+    // scroll 为纵向滚动量（设计像素）。
+    void Paint(wxDC& dc, const wxRect& area, float scroll, double scale);
+    int ContentHeight() const { return m_contentH; }
+
+    // 命中测试：客户端物理像素坐标；无命中返回 kActNone。
+    int Hit(int x, int y) const;
+    void SetHover(int id) { m_hover = id; }
+    int Hover() const { return m_hover; }
+    void SetSelection(int id) { m_sel = id; }
+    int Selection() const { return m_sel; }
+    // 上/下移动选中项（只走过可激活项），返回新的选中 id。
+    int StepSelection(int step) const;
+
+private:
+    void Layout(uikit::Canvas& cv, int width, int height, double scale);
+    void Draw(uikit::Canvas& cv, int dx, int dy) const;
+
+    Data m_data;
+    bool m_built = false;
+    int m_viewW = 0;
+    int m_viewH = 0;
+    double m_scale = 1.0;
+    int m_contentW = 0;
+    int m_contentH = 0;
+    int m_x0 = 0;
+    int m_hover = kActNone;
+    int m_sel = kActNone;
+    float m_scroll = 0.0f;   // 最近一次绘制的滚动量（命中测试换算用）
+
+    // 版式盒（设计像素、未含滚动）。
+    wxRect m_mark, m_wordmark, m_tagline;
+    wxRect m_pill, m_nav[3];
+    int m_mastRuleY = 0;
+    wxRect m_panel;
+    wxRect m_eyeLeft, m_continueHit, m_title, m_meta, m_go, m_pct;
+    wxRect m_eyeSide, m_big, m_grid, m_gridCell[4], m_sideFootRule, m_sideFoot;
+    wxRect m_sec;
+    wxRect m_rows[5];
+    wxRect m_pageFootRule, m_pageFoot;
+    wxRect m_empty, m_emptyCta;
+    wxRect m_emptyLinks[3];
+};
+
+// 进程内唯一主页面板（UI 线程独占）。
+Panel& panel();
+
+} // namespace home

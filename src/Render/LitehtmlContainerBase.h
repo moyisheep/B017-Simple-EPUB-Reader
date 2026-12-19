@@ -7,9 +7,13 @@
 #include "LitehtmlClip.h"
 #include "RenderInterfaces.h"
 #include "SvgCache.h"
+#include "TextBreak.h"
 #include "litehtml/document_container.h"
 #include "litehtml/utf8_strings.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <string>
 
 namespace render {
@@ -21,6 +25,14 @@ public:
     {
         if (!code || !*code) return 0;
         return static_cast<litehtml::uint_ptr>(svg_cache_.load(code));
+    }
+
+    // 中文避头尾断行：litehtml 默认实现把收尾标点（，。」等）切成独立词元，
+    // 断行器可以把它们放到行首。这里换成保持「可断点合法」的切分（详见 TextBreak.h）。
+    void split_text(const char* text, const std::function<void(const char*)>& on_word,
+                    const std::function<void(const char*)>& on_space) override
+    {
+        split_text_kinsoku(text, on_word, on_space);
     }
 
     // CSS text-transform：此前各容器均为空实现（属性解析后实际无效）。
@@ -84,6 +96,14 @@ public:
         if (svg_cache_.size(static_cast<std::uint64_t>(id), w, h)) {
             sz.width = static_cast<litehtml::pixel_t>(w);
             sz.height = static_cast<litehtml::pixel_t>(h);
+        }
+        // 诊断（SR_SVG_TRACE=1）：尺寸来源。0×0 说明 intrinsic 尺寸没拿到，
+        // 替换元素会被排成 0 宽高，draw 里 pos.width>0 不成立 → 零墨迹。
+        static bool traced_size = false;
+        if (!traced_size && std::getenv("SR_SVG_TRACE")) {
+            traced_size = true;
+            std::fprintf(stderr, "[svg] svg_size id=%llu -> %dx%d\n",
+                         static_cast<unsigned long long>(id), w, h);
         }
         return sz;
     }

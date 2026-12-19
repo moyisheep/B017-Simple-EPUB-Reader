@@ -3,7 +3,7 @@
 # 由顶层 CMakeLists.txt 在 tests.cmake 之后 include。
 # app_wx 的 POST_BUILD 已对 app_wx.exe 做一次闭包部署（保证单独构建 app_wx 也可运行）；
 # 本 ALL 目标在 app_wx 与全部测试 EXE 链接完成后，对输出目录下所有 *.exe 求依赖并集，
-# 确保 CTest 各测试 exe 所需 DLL（如 qjs/lunasvg 等）也都在同一输出目录。
+# 确保 CTest 各测试 exe 所需 DLL（如 lunasvg 等）也都在同一输出目录。
 if(WIN32 AND SIMPLEADER_BUILD_WX)
     get_property(_sr_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     set(_sr_exe_targets "")

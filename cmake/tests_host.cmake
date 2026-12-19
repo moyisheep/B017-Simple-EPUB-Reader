@@ -1,7 +1,7 @@
 # 由 2026-11-30 结构重组从原单文件 CMakeLists.txt 机械拆分（行为等价，目标名不变）。
 # 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
-# tests_host.cmake —— 宿主 / UI 模型 / 设置 / 记录 / JS 引擎 / 平台域测试（由 tests.cmake include）
+# tests_host.cmake —— 宿主 / UI 模型 / 设置 / 记录 / 平台域测试（由 tests.cmake include）
 # 后续并行任务只改本文件即可，避免与其他分域文件冲突。
 
 add_executable(test_utf tests/unit/test_utf.cpp)
@@ -104,6 +104,20 @@ target_include_directories(test_locale_fallback PRIVATE
 target_compile_features(test_locale_fallback PRIVATE cxx_std_17)
 add_test(NAME locale_fallback COMMAND test_locale_fallback)
 
+# lang::current_code 并发契约：必须按值返回（预排版 worker 与 UI 线程并发调用，
+# 旧实现返回进程级共享 static 缓冲的指针 → 悬垂/被改写）。
+add_executable(test_lang_concurrency
+    tests/unit/test_lang_concurrency.cpp
+    src/Core/Lang.cpp
+)
+target_include_directories(test_lang_concurrency PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_link_libraries(test_lang_concurrency PRIVATE platform)
+target_compile_features(test_lang_concurrency PRIVATE cxx_std_17)
+add_test(NAME lang_concurrency COMMAND test_lang_concurrency)
+
 # N4：ReadingRecorder 记录库迁移回归（Settings.db→TOML 九开关读出 / Time.db
 # v1→v2 结构迁移 / 孤儿快照保护 / 索引补齐 / 新装初始化 / 记录往返）。
 add_executable(test_recorder_migration
@@ -115,9 +129,34 @@ target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGE
 target_compile_features(test_recorder_migration PRIVATE cxx_std_17)
 add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
-# JS：旧 jsproto（JsEngine/JsBindings/MiniDom/JsChapter）已随新引擎退役删除。
-# 新引擎（src/Engine/JsBrowser.cpp）依赖真实 litehtml 文档，暂无无头 CTest 容器；
-# 回归由 app 冒烟覆盖（_js.epub 样式/textContent、_jsloop 死循环中断、jsclick 点击闭环）。
+# SIMP-18 S1：统计缓存失效判据必须 WAL 感知（只写 -wal 的提交也要让缓存失效），
+# 并校验 reading_time 的合并探测走复合索引。
+add_executable(test_stats_wal_freshness
+    tests/unit/test_stats_wal_freshness.cpp)
+target_include_directories(test_stats_wal_freshness PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_wal_freshness PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_wal_freshness PRIVATE cxx_std_17)
+add_test(NAME stats_wal_freshness COMMAND test_stats_wal_freshness)
+
+# SIMP-16：books 只追加列缺失时不得整条查询失败（缺列 = 未知，不是 0）。
+add_executable(test_stats_optional_columns
+    tests/unit/test_stats_optional_columns.cpp)
+target_include_directories(test_stats_optional_columns PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_optional_columns PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_optional_columns PRIVATE cxx_std_17)
+add_test(NAME stats_optional_columns COMMAND test_stats_optional_columns)
+
+# SIMP-18 S2：schema 增量（progress 列只追加不回填 / open_event 落盘与 365 天保留 /
+# first_open_us 由 StatsModel 读回）。
+add_executable(test_stats_schema_additions
+    tests/unit/test_stats_schema_additions.cpp)
+target_include_directories(test_stats_schema_additions PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_schema_additions PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_schema_additions PRIVATE cxx_std_17)
+add_test(NAME stats_schema_additions COMMAND test_stats_schema_additions)
 
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）

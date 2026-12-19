@@ -23,6 +23,7 @@
 #include <vector>
 #include "litehtml.h"          // litehtml/include（CMake PUBLIC include，与 SimpleContainer.h 同风格）
 #include "document_container.h"
+#include "ImageScaler.h"       // ScaleContext：图片绘制的采样上下文（Auto 档位按上下文选择）
 #include "box_shadow.h"
 #include "mask.h"
 
@@ -183,14 +184,20 @@ struct IRenderTarget
     // ---- 图片（容器负责解码/缓存（m_img_cache），把 RGBA 帧交给后端绘制）----
     // key：容器图片缓存键（URL）。D2D 实现据此缓存 GPU 位图；软件实现现状 no-op
     //（batch7 缺口 #1，Skia 批次输入）。
+    // ctx：采样上下文（页位图/照片/线稿/背景/缩略图）。后端按「源像素/目标设备像素」的
+    // 比值 + 上下文选采样器（render::pick_sampler），不在阈值上做特例。
     virtual void draw_image(const litehtml::background_layer& layer, const std::string& key,
                             const std::uint8_t* rgba, std::size_t stride,
-                            int img_w_px, int img_h_px) = 0;
+                            int img_w_px, int img_h_px,
+                            render::ScaleContext ctx = render::ScaleContext::InlinePhoto,
+                            render::Sampler sampler = render::Sampler::Auto) = 0;
     // 基础原语：无缓存、无 cover-fit，直接拉伸绘制到 (x,y,w,h)（HeadlessRenderer/导出通道用）。
     // 源网格 = stride/4 × src_h；目标盒只决定落点，不得反推源尺寸（CSS 放大时会越界读）。
     virtual void draw_image_rgba(float x, float y, float w, float h,
                                  const std::uint8_t* rgba, std::size_t stride,
-                                 int src_h) = 0;
+                                 int src_h,
+                                 render::ScaleContext ctx = render::ScaleContext::InlinePhoto,
+                                 render::Sampler sampler = render::Sampler::Auto) = 0;
 
     // ---- 矢量装饰（litehtml 类型参数保持）----
     virtual void draw_solid_fill(const litehtml::background_layer& layer,
@@ -273,5 +280,16 @@ DrawProfile take_draw_profile();
 std::unique_ptr<IMetrics> create_metrics();
 std::unique_ptr<IRenderTarget> create_target(int width_px, int height_px);
 bool backend_is_sdl();
+
+// ---- 字体度量查询 ----
+// 宿主侧几何换算用（列表标记对位等）。font 为 IMetrics::create_font 返回的句柄；
+// 未知/已注销句柄返回 false。单位 CSS px（未乘光栅缩放）。
+struct FontMetrics {
+    float size = 0.0f;
+    float ascent = 0.0f;
+    float descent = 0.0f;    // 正号
+    float x_height = 0.0f;   // 0 = 字面缺 OS/2 sxHeight
+};
+bool query_font_metrics(litehtml::uint_ptr font, FontMetrics& out);
 
 } // namespace render

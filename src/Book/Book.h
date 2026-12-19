@@ -3,8 +3,10 @@
 #include <map>
 #include <unordered_map>
 #include <string>
+#include <utility>
 #include <vector>
 #include "PageTextTypes.h"   // sel::PageTextLine（页族书划选，纯 stdlib）
+#include "LoadFailure.h"     // bookfail::LoadFailure（结构化失败记录，纯 stdlib）
 
 // -------------- 新增数据结构 --------------
 struct OCFItem {
@@ -129,6 +131,10 @@ public:
     virtual std::string get_error() { return ""; }
     // B6：最近一次 load() 失败类别（load 成功后应为 None）。
     virtual LoadErrorKind load_error_kind() const { return LoadErrorKind::None; }
+
+    // 结构化失败信息（stage / 稳定码 / 涉及文件 / 技术细节）。未标注的解析器为空，
+    // 壳层据 load_error_kind() 走 bookfail::default_code() 兜底；load 成功后为空。
+    const bookfail::LoadFailure& load_failure() const { return m_failure; }
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) = 0;
 
     // 可选：不解码图像字节即可给出的固有尺寸提示（如 DjVu 的 #page=N）。
@@ -221,4 +227,30 @@ public:
                                      std::vector<sel::PageTextLine>& /*out*/) const {
         return false;
     }
+
+protected:
+    // 在解析器已写好 error 文案与 kind 之后调用：快照成结构化记录。
+    // 只在「load() 失败点」用，一行一处，不改变任何控制流；
+    // 未标注的失败点保持空记录，壳层据 kind 走 default_code()/default_stage() 兜底。
+    void record_failure(bookfail::LoadErrorStage stage, const char* code,
+                        std::string detail = {}, std::string file = {})
+    {
+        m_failure.stage   = stage;
+        m_failure.code    = code ? code : "";
+        m_failure.detail  = std::move(detail);
+        m_failure.file    = file.empty() ? get_book_path() : std::move(file);
+        m_failure.message = get_error();
+        m_failure.kind    = static_cast<int>(load_error_kind());
+    }
+
+    // 便捷式：记录并返回 false，新失败点可写成 `return fail_at(...)`。
+    bool fail_at(bookfail::LoadErrorStage stage, const char* code,
+                 std::string detail = {}, std::string file = {})
+    {
+        record_failure(stage, code, std::move(detail), std::move(file));
+        return false;
+    }
+
+private:
+    bookfail::LoadFailure m_failure;   // 仅当最近一次 load() 返回 false 时有意义
 };

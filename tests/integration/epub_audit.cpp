@@ -2,15 +2,13 @@
 // 用法：epub_audit <语料目录> <输出目录> [--scripts-only] [--limit N] [--chapters N]
 //
 // 每本书：BookFactory::create + load → 逐 spine 章（默认全部，--chapters 截断）
-//   1) 脚本：含 <script> 的章走 run_and_persist（真实 quickjs 沙箱 + resolver），
-//      记录 ran/scripts/dirty/error；dirty 章走 srjs2::reflow + render（J5 通道）。
+//   1) 脚本：静态探测章内 <script>（书内 JS 已退役，只统计不执行）。
 //   2) CSS：import_css 回调计数请求/命中；@font-face 回调登记包内字体
 //      （woff/woff2 经 FontDecode 解码）→ add_private_font_memory + 别名表。
 //   3) 渲染：createFromString + render 计时；空文档/零高标记。
 // 输出：audit_rows.txt（机器可读行）+ audit_summary.txt（汇总）+ stderr 进度。
 #include "../Book/BookFactory.h"
 #include "../Book/TextUtil.h"
-#include "../Engine/JsBrowser.h"
 #include "../Engine/FontDecode.h"
 #include "../Engine/MathLayout.h"
 #include "../Render/SdlMetrics.h"
@@ -295,7 +293,7 @@ private:
 
 // ---------------- 工具 ----------------
 static bool has_script_tag(const std::string& html) {
-    // 与 JsBrowser::collect_scripts 同口径的粗探测（审计用，不解析属性）。
+    // 粗探测 <script> 起始标签（审计用，不解析属性）。
     for (std::size_t i = 0; i + 7 <= html.size(); ++i) {
         if (html[i] != '<') continue;
         const char* p = html.c_str() + i;
@@ -326,15 +324,12 @@ struct BookResult {
     int load_kind = 0;
     double load_ms = 0;
     int spine = 0, chapters_done = 0, empty_chapters = 0;
-    int script_chapters = 0, script_ran = 0, script_tags = 0, script_dirty = 0;
-    int script_err_chapters = 0;
-    std::vector<std::string> script_errors;   // 前 6 条
+    int script_chapters = 0;
     int css_requests = 0, css_hits = 0;
     std::vector<std::string> css_miss;
     int font_faces = 0, font_urls = 0, font_ok = 0, font_fail = 0;
     std::vector<std::string> font_fail_names;
     double layout_ms_total = 0, layout_ms_max = 0;
-    double js_ms_total = 0;
     int zero_height = 0;
 };
 
@@ -471,34 +466,6 @@ int main(int argc, char** argv) {
             r.layout_ms_total += lms;
             r.layout_ms_max = std::max(r.layout_ms_max, lms);
             if (static_cast<float>(doc->height()) <= 1.0f) ++r.zero_height;
-
-            if (scripted) {
-                auto tj = Clock::now();
-                srjs2::RunOptions ro;
-                ro.resolver = [book, base = cc.base_dir](const std::string& href, std::string& out) {
-                    out = book->get_string(book->resolve_path(base, href));
-                    return !out.empty();
-                };
-                srjs2::RunResult jr;
-                const bool ran = srjs2::run_and_persist(doc.get(), cc.html, ro, &jr);
-                if (ran) {
-                    ++r.script_ran;
-                    r.script_tags += jr.scripts;
-                    if (jr.dirty) {
-                        ++r.script_dirty;
-                        srjs2::reflow(doc.get());
-                        doc->render(600);
-                    }
-                    if (!jr.error.empty()) {
-                        ++r.script_err_chapters;
-                        if (r.script_errors.size() < 6)
-                            r.script_errors.push_back(
-                                spine[static_cast<std::size_t>(ci)].href + " :: " + jr.error);
-                    }
-                }
-                r.js_ms_total += ms_since(tj);
-                srjs2::drop(doc.get());
-            }
         }
         r.css_requests = container.css_requests;
         r.css_hits = container.css_hits;
@@ -511,10 +478,9 @@ int main(int argc, char** argv) {
         cur_book.reset();
         container.set_book(nullptr);
 
-        std::fprintf(stderr, "[%d/%zu] %s | spine=%d js=%d/%d err=%d css=%d/%d font=%d/%d\n",
-                     idx, books.size(), r.rel.c_str(), r.spine, r.script_ran,
-                     r.script_chapters, r.script_err_chapters, r.css_hits, r.css_requests,
-                     r.font_ok, r.font_urls);
+        std::fprintf(stderr, "[%d/%zu] %s | spine=%d script_ch=%d css=%d/%d font=%d/%d\n",
+                     idx, books.size(), r.rel.c_str(), r.spine, r.script_chapters,
+                     r.css_hits, r.css_requests, r.font_ok, r.font_urls);
         results.push_back(std::move(r));
     }
 
@@ -530,10 +496,6 @@ int main(int argc, char** argv) {
              << " | empty=" << r.empty_chapters
              << " | zero_h=" << r.zero_height
              << " | script_ch=" << r.script_chapters
-             << " | script_ran=" << r.script_ran
-             << " | script_tags=" << r.script_tags
-             << " | script_dirty=" << r.script_dirty
-             << " | script_err_ch=" << r.script_err_chapters
              << " | css_req=" << r.css_requests
              << " | css_hit=" << r.css_hits
              << " | font_faces=" << r.font_faces
@@ -542,10 +504,7 @@ int main(int argc, char** argv) {
              << " | font_fail=" << r.font_fail
              << " | layout_total_ms=" << r.layout_ms_total
              << " | layout_max_ms=" << r.layout_ms_max
-             << " | js_ms=" << r.js_ms_total
              << "\n";
-        for (const auto& e : r.script_errors)
-            rows << "JSERR | rel=" << sanitize(r.rel) << " | " << sanitize(e) << "\n";
         for (const auto& m : r.css_miss)
             rows << "CSSMISS | rel=" << sanitize(r.rel) << " | " << sanitize(m) << "\n";
         for (const auto& f : r.font_fail_names)
@@ -555,34 +514,30 @@ int main(int argc, char** argv) {
 
     // 汇总
     int n = static_cast<int>(results.size());
-    int load_fail = 0, js_books = 0, js_err_books = 0, css_miss_books = 0, font_fail_books = 0;
-    int js_ch = 0, js_ran = 0, js_err_ch = 0, css_req = 0, css_hit = 0;
+    int load_fail = 0, script_books = 0, css_miss_books = 0, font_fail_books = 0;
+    int script_chapters = 0, css_req = 0, css_hit = 0;
     int font_urls = 0, font_ok = 0, font_fail = 0, zero_h = 0;
-    double layout_total = 0, js_total = 0, load_total = 0;
+    double layout_total = 0, load_total = 0;
     for (const auto& r : results) {
         if (!r.load_ok) { ++load_fail; continue; }
-        if (r.script_chapters > 0) ++js_books;
-        if (r.script_err_chapters > 0) ++js_err_books;
+        if (r.script_chapters > 0) ++script_books;
         if (!r.css_miss.empty()) ++css_miss_books;
         if (r.font_fail > 0) ++font_fail_books;
-        js_ch += r.script_chapters; js_ran += r.script_ran; js_err_ch += r.script_err_chapters;
+        script_chapters += r.script_chapters;
         css_req += r.css_requests; css_hit += r.css_hits;
         font_urls += r.font_urls; font_ok += r.font_ok; font_fail += r.font_fail;
         zero_h += r.zero_height;
-        layout_total += r.layout_ms_total; js_total += r.js_ms_total; load_total += r.load_ms;
+        layout_total += r.layout_ms_total; load_total += r.load_ms;
     }
     std::ofstream sum(outdir / "audit_summary.txt", std::ios::binary);
     sum << "books=" << n << " load_fail=" << load_fail << "\n"
-        << "script_books=" << js_books << " script_err_books=" << js_err_books << "\n"
-        << "script_chapters=" << js_ch << " script_ran=" << js_ran
-        << " script_err_chapters=" << js_err_ch << "\n"
+        << "script_books=" << script_books << " script_chapters=" << script_chapters << "\n"
         << "css_requests=" << css_req << " css_hits=" << css_hit
         << " css_miss_books=" << css_miss_books << "\n"
         << "font_urls=" << font_urls << " font_ok=" << font_ok
         << " font_fail=" << font_fail << " font_fail_books=" << font_fail_books << "\n"
         << "zero_height_chapters=" << zero_h << "\n"
-        << "load_total_ms=" << load_total << " layout_total_ms=" << layout_total
-        << " js_total_ms=" << js_total << "\n";
+        << "load_total_ms=" << load_total << " layout_total_ms=" << layout_total << "\n";
     sum.close();
     std::fprintf(stderr, "[audit] done. rows=%s\n", (outdir / "audit_rows.txt").string().c_str());
     return 0;

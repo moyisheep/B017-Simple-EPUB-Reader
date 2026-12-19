@@ -3,11 +3,13 @@
 
 set(RENDER_SOURCES
     src/Render/SvgCache.cpp
+    src/Render/ImageScaler.cpp
     src/Render/ReadingLayout.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
     src/Engine/MathRaster.cpp
     src/Render/SdlFont.cpp
+    src/Render/TextBreak.cpp
     src/Render/SdlMetrics.cpp
     src/Render/SdlBackend.cpp
     src/Render/RenderBackend.cpp

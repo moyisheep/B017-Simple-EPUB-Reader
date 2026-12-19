@@ -2,18 +2,36 @@
 //   1) 分数 / 根号 / 上下标 / 矩阵四类图元出图非空（Skia PNG data URI）
 //   2) 超子集标签降级为可读文本并计数；非法 / 空输入不崩
 //   3) rewrite_math 经光栅回调注入 <img>，不可用回退 <span> 文本
+#include "../Engine/DataUri.h"
 #include "../Engine/MathLayout.h"
 #include "../Engine/MathRaster.h"
 
+#include <stb_image.h>   // 解码实现在 Engine/stb_image_impl.cpp（core 链接）
+
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
 
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { \
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
 } } while (0)
+
+// 带消息的失败：CHECK 只接条件表达式，字符串消息走这个宏。
+static void fail_msg(int line, const char* file, const std::string& msg) {
+    std::cout << "FAIL " << file << ":" << line << ": " << msg << std::endl;
+    ++g_fail;
+}
+#define FAIL_MSG(msg) fail_msg(__LINE__, __FILE__, (msg))
 
 static int count_of(const std::string& hay, const std::string& needle) {
     int n = 0; size_t pos = 0;
@@ -26,7 +44,155 @@ static bool has_radical(const srmath::MathLayout& l) {
     return false;
 }
 
-int main() {
+// ---- MathML golden 基准（data/golden-math/<platform>/，--update-golden 刷新） ----
+// 锁的是「MathML → 图元 → 栅格」这一段：固定 fs=18、无真实字体度量、逐通道容差 0。
+// 行内基线/行高/行撑高属于文档层，由 test_mathml_pages 的数值断言守，不进这里。
+#if defined(_WIN32)
+constexpr const char* kMathGoldenPlatform = "win-x64";
+#elif defined(__linux__)
+constexpr const char* kMathGoldenPlatform = "linux-x64";
+#else
+constexpr const char* kMathGoldenPlatform = "unknown";
+#endif
+
+static fs::path math_testdata() {
+#if defined(SR_TESTDATA_DIR)
+    return fs::path(SR_TESTDATA_DIR);
+#else
+    return fs::current_path() / "data";
+#endif
+}
+
+static bool load_ppm(const fs::path& p, int& w, int& h, std::vector<std::uint8_t>& rgb) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    std::string magic;
+    f >> magic;
+    if (magic != "P6") return false;
+    int maxv = 0;
+    f >> w >> h >> maxv;
+    if (w <= 0 || h <= 0 || maxv != 255) return false;
+    // 头部结束符只吞一个空白字符；Windows 检出的基线可能带 CRLF，多吞一个 '\n'
+    // 会把首像素错位 1 字节。
+    int sep = f.get();
+    if (sep == '\r' && f.peek() == '\n') f.get();
+    rgb.resize(static_cast<std::size_t>(w) * h * 3);
+    f.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    return static_cast<std::size_t>(f.gcount()) == rgb.size();
+}
+
+// MathLayout → 白底 PPM：先栅格成 PNG data URI，解码后按 alpha 合到白底再丢 alpha
+// （P6 只有 RGB，透明底的 RGB 值不可依赖）。
+static bool write_math_ppm(const srmath::MathLayout& l, const fs::path& out, int& w, int& h) {
+    std::string uri;
+    if (!srmath::raster_layout_png(l, 0xFF202020u, uri)) return false;
+    std::vector<std::uint8_t> png;
+    if (!srmath::decode_data_uri(uri, png)) return false;
+    int channels = 0;
+    unsigned char* px = stbi_load_from_memory(png.data(), static_cast<int>(png.size()),
+                                              &w, &h, &channels, 4);
+    if (!px) return false;
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3);
+    for (std::size_t i = 0, n = static_cast<std::size_t>(w) * h; i < n; ++i) {
+        const unsigned a = px[i * 4 + 3];
+        for (int c = 0; c < 3; ++c) {
+            const unsigned v = px[i * 4 + c];
+            rgb[i * 3 + c] =
+                static_cast<std::uint8_t>((v * a + 255u * (255u - a) + 127u) / 255u);
+        }
+    }
+    stbi_image_free(px);
+    std::error_code ec;
+    fs::create_directories(out.parent_path(), ec);
+    std::ofstream f(out, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f << "P6\n" << w << " " << h << "\n255\n";
+    f.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    return static_cast<bool>(f);
+}
+
+// 逐通道容差 0：同一份图元 + 同一 STIX bundle + 同一 FreeType，输出应逐字节确定；
+// 一旦不等就是图元或栅格路径真的变了。
+static void math_golden_check(bool update, const std::string& name, const srmath::MathLayout& l) {
+    const fs::path ref = math_testdata() / "golden-math" / kMathGoldenPlatform / (name + ".ppm");
+    const fs::path scratch = fs::temp_directory_path() / ("sr_math_golden_" + name + ".ppm");
+    int w = 0, h = 0;
+    if (!write_math_ppm(l, scratch, w, h)) { FAIL_MSG("math golden raster " + name); return; }
+    std::error_code rmec;
+    if (update) {
+        std::error_code ec;
+        fs::create_directories(ref.parent_path(), ec);
+        std::error_code cpec;
+        fs::copy_file(scratch, ref, fs::copy_options::overwrite_existing, cpec);
+        std::printf("[golden-update] %s %dx%d -> %s\n", name.c_str(), w, h, ref.string().c_str());
+        fs::remove(scratch, rmec);
+        CHECK(!cpec);
+        return;
+    }
+    int rw = 0, rh = 0;
+    std::vector<std::uint8_t> cur, base;
+    if (!load_ppm(scratch, rw, rh, cur) || rw != w || rh != h) {
+        FAIL_MSG("math golden readback " + name);
+        return;
+    }
+    fs::remove(scratch, rmec);
+    if (!fs::exists(ref)) {
+        std::printf("[SKIP] golden-math %s: 无 %s（--update-golden 生成）\n",
+                    name.c_str(), ref.string().c_str());
+        return;
+    }
+    if (!load_ppm(ref, rw, rh, base)) { FAIL_MSG("math golden parse " + name); return; }
+    if (rw != w || rh != h) {
+        FAIL_MSG("math golden dims " + name + " size=" + std::to_string(w) + "x" +
+               std::to_string(h) + "/" + std::to_string(rw) + "x" + std::to_string(rh));
+        return;
+    }
+    int maxdiff = 0, diffpixels = 0, worst = -1;
+    for (std::size_t i = 0, n = cur.size(); i < n; ++i) {
+        const int d = std::abs(static_cast<int>(cur[i]) - static_cast<int>(base[i]));
+        if (d != 0) {
+            ++diffpixels;
+            if (d > maxdiff) { maxdiff = d; worst = static_cast<int>(i / 3); }
+        }
+    }
+    if (diffpixels == 0) {
+        std::printf("[golden] %s OK (%dx%d)\n", name.c_str(), w, h);
+        return;
+    }
+    std::printf("[golden] %s MISMATCH size=%dx%d/%dx%d maxdiff=%d at (%d,%d) diffpixels=%d/%d\n",
+                name.c_str(), w, h, rw, rh, maxdiff,
+                worst >= 0 ? worst % w : -1, worst >= 0 ? worst / w : -1, diffpixels, w * h);
+    FAIL_MSG("math golden mismatch " + name);
+}
+
+// 六个固定用例（参数固定，跨机器可复现）；limits 取行间公式才有上下限与 1.35× 放大。
+static void run_math_goldens(bool update) {
+    struct Case { const char* name; const char* mathml; bool display; };
+    const Case cases[] = {
+        {"frac", "<mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mi>c</mi></mfrac>", false},
+        {"sqrt", "<msqrt><mrow><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo>"
+                 "<msup><mi>y</mi><mn>2</mn></msup></mrow></msqrt>", false},
+        {"script", "<msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup>", false},
+        {"table", "<mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr>"
+                  "<mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable>", false},
+        {"limits", "<munderover><mo>&#x2211;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow>"
+                   "<mi>n</mi></munderover>", true},
+        {"enclose", "<menclose notation=\"box\"><mi>x</mi></menclose>", false},
+    };
+    std::printf("\n==== golden-math baseline (%s)%s ====\n",
+                kMathGoldenPlatform, update ? " [update]" : "");
+    for (const auto& c : cases) {
+        auto l = srmath::layout_mathml(c.mathml, nullptr, 18, c.display);
+        CHECK(l.ok);
+        if (!l.ok) continue;
+        math_golden_check(update, c.name, l);
+    }
+}
+
+int main(int argc, char** argv) {
+    bool update_golden = false;
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--update-golden") update_golden = true;
     const uint32_t fg = 0xFF1A1A1A;
 
     // 1) 分式：排版 + 光栅化 PNG 非空
@@ -517,6 +683,8 @@ int main() {
                 maxParen2 = std::max(maxParen2, op.size);
         CHECK(maxParen2 == 18);
     }
+
+    run_math_goldens(update_golden);
 
     if (g_fail == 0) std::printf("test_math_raster: OK\n");
     return g_fail == 0 ? 0 : 1;

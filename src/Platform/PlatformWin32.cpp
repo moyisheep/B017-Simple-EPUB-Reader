@@ -67,15 +67,31 @@ std::string temp_dir()
     return plat::utf16_to_utf8(u16);
 }
 
+namespace {
+// GetModuleFileNameW 取自身 exe 完整路径（UTF-8）。MAX_PATH 不够时按需扩容。
+std::string module_file_path()
+{
+    std::wstring buf(MAX_PATH, L'\x00');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) return {};
+        if (n < static_cast<DWORD>(buf.size())) { buf.resize(n); break; }
+        buf.resize(buf.size() * 2);   // 截断：扩容重取
+    }
+    const auto u8 = fs::path(buf).generic_u8string();
+    return std::string(u8.begin(), u8.end());
+}
+} // namespace
+
 std::string exe_dir()
 {
-    wchar_t buf[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    std::error_code ec;
-    auto dir = fs::path(buf).parent_path();
-    auto u8 = dir.generic_u8string();
-    return std::string(u8.begin(), u8.end()) + "/";
+    std::string path = module_file_path();
+    if (path.empty()) return {};
+    const auto slash = path.find_last_of('/');
+    return slash == std::string::npos ? path + "/" : path.substr(0, slash + 1);
 }
+
+std::string exe_path() { return module_file_path(); }
 
 // ---------- 精确定时器（timeSetEvent 包装） ----------
 // P2-11：生命周期由 timer_lifecycle.h 共享核心统一管理（注册表 + 在途计数 +

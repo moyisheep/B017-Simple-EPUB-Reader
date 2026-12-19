@@ -1,5 +1,7 @@
 #include "HostInternal.h"
+#include "FlowPlan.h"
 
+#include "../Engine/MathLayout.h"    // srmath::rewrite_mathjax_scripts
 #include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
 namespace ui_portable {
@@ -290,10 +292,13 @@ static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
     if (!a || !a->book || !a->container || spine < 0) return nullptr;
     const auto& sv = a->book->get_spine();
     if (spine >= static_cast<int>(sv.size())) return nullptr;
-    const std::string html = (a->book->is_paged() || a->book->is_fxl())
+    std::string html = (a->book->is_paged() || a->book->is_fxl())
         ? a->book->get_content(sv[static_cast<size_t>(spine)].href).html
         : prepare_chapter_cached(a->book.get(), spine);
     if (html.empty()) return nullptr;
+    // 页族/FXL 走原始 HTML（不经过文本预处理）：MathJax 脚本同样要降级为可见文本。
+    if (a->book->is_paged() || a->book->is_fxl())
+        html = srmath::rewrite_mathjax_scripts(html);
     const int layoutW = a->container->layout_width();
     const std::string prevBase = a->container->resource_base();
     const std::string pageBase = a->book->content_base(sv[static_cast<size_t>(spine)].href);
@@ -413,54 +418,58 @@ void stream_apply_pending() {
     continuous_scroll_stream(0.0f, false);
 }
 
-// 交集驱动绘制：visible_range 给出视口相交章区间；逐章按「章顶在屏上的 y」
-// （y = prefix(i) - g）定位；clip 只覆盖该章的可见带——否则 litehtml 根背景
-// 会按 clip 整幅铺开，把已绘内容刷白。
-void paint_cont_stream(int w, int h) {
+// 连续流统一绘制：flow::plan 的切片表是唯一几何来源。
+//
+// 锚点章与后续各章走同一份 y/clip，不再有「锚点画在 -scroll_y、其余章
+// top = prefix(i) - g 再按 covered 夹取」两套算法；plan 保证相邻切片边界是
+// 同一个 double 值，宿主按设备像素截断裁剪时恰好拼合（无空白带/重叠）。
+// 未就绪单元留背景占位（不阻塞滚动），worker 回投后重绘补齐。
+// 返回 false = 高度表未就绪/表为空/单页纵向偏移帧——调用方回退单文档绘制。
+bool paint_flow_slices(int w, int h) {
     TabState* a = g_host.active;
-    if (!a || !a->book || !a->target) return;
-    if (!book_metrics_active()) return;
-    // 视口高取本次绘制的画布高（文档系）：带缓存烘焙时 h 是带高而非窗口高，
-    // 若沿用 viewport_h_doc() 只会画到真实视口为止，带下半段后续单元全空白。
-    const float vh = std::max(1.0f, static_cast<float>(h) / std::max(0.25f, a->zoom));
-    const double g = stream_global_y();
-    int first = -1, last = -1;
-    a->bookMetrics.visible_range(g, vh, first, last);
-    if (first < 0 || last < first) return;
-    const int n = static_cast<int>(a->book->get_spine().size());
-    // 锚点章已由 on_paint 绘制（y = -scroll_y）；此处补画其后的可视章。
-    double covered = -static_cast<double>(a->scroll_y) + static_cast<double>(a->doc_h);
-    for (int i = std::max(first, a->cur_spine + 1); i < n; ++i) {
-        if (i > last && covered >= vh) break;   // 交集区间已画完且视口已覆盖
-        double top = a->bookMetrics.prefix(i) - g;
-        // 索引低估（未测章）时不得覆盖锚点章已绘尾部：取实际已覆盖下沿。
-        if (top < covered) top = covered;
-        if (top >= vh) break;                   // 该章已在视口下方
-        const double hgt = a->bookMetrics.height(i);
-        const double bandTop = std::max(0.0, top);
-        const double bandBottom = std::min(static_cast<double>(vh), top + hgt);
-        if (bandBottom > bandTop) {
-            float hh = 0.0f;
-            litehtml::document* d = stream_unit_doc(i, hh);
-            if (d) {
-                ensure_doc_target(d);
-                a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);
-                litehtml::position clip{ 0.0f, static_cast<float>(bandTop),
-                                         static_cast<float>(w) / a->zoom,
-                                         static_cast<float>(bandBottom - bandTop) };
-                // 版心硬裁剪（与主绘制同口径）：超出版心的宽元素不越入留白/邻章。
-                const float colW = a->container
-                    ? static_cast<float>(std::max(1, a->container->layout_width()))
-                    : std::max(1.0f, static_cast<float>(w) / a->zoom);
-                litehtml::position colClip{ a->offset_x_doc, 0.0f, colW, vh };
-                litehtml::border_radiuses noRadii;
-                a->target->push_clip(colClip, noRadii);
-                d->draw(0, a->offset_x_doc, snap_doc_y(static_cast<float>(top)), &clip);
-                a->target->pop_clip();
-            }
-        }
-        covered = std::max(covered, top + hgt);
+    if (!a || !a->book || !a->target) return false;
+    if (!stream_scroll_active() || !book_metrics_active()) return false;
+    if (a->offset_y_doc != 0.0f) return false;   // 单页 contain 帧有纵偏移，不走流式计划
+    const float zoom = std::max(0.25f, a->zoom);
+    // 视口高取本次绘制的画布高（文档系）：条带复用烘焙时 h 是条带高而非窗口高。
+    const double vh = std::max(1.0, static_cast<double>(h) / static_cast<double>(zoom));
+    const flow::Plan viewport_plan = flow::plan(a->bookMetrics, stream_global_y(), vh);
+    if (viewport_plan.slices.empty()) return false;
+    const float colW = a->container
+        ? static_cast<float>(std::max(1, a->container->layout_width()))
+        : std::max(1.0f, static_cast<float>(w) / zoom);
+    const float clipW = static_cast<float>(w) / zoom;
+    // 切片的绘制偏移与裁剪带必须落在同一设备行网格：相邻两章的公共边界只有
+    // 在设备行上对齐，才不会出现 1 设备行的缝/叠（章高多为非整数像素）。
+    const double device = static_cast<double>(host_device_scale());
+    auto snap_rows = [device](double value) {
+        if (!(device > 0.0)) return value;
+        return std::round(value * device) / device;
+    };
+    litehtml::border_radiuses noRadii;
+    bool painted = false;
+    for (const flow::Slice& slice : viewport_plan.slices) {
+        const double band_top = snap_rows(slice.clip_top);
+        const double band_bottom = snap_rows(slice.clip_top + slice.clip_height);
+        const double band_height = band_bottom - band_top;
+        if (!(band_height > 0.0)) continue;   // 量化后退化为零设备行：无可见内容
+        const double draw_y = snap_rows(slice.top);
+        float height = 0.0f;
+        litehtml::document* doc = stream_unit_doc(slice.unit, height);
+        if (!doc) continue;   // 未就绪：留背景占位
+        ensure_doc_target(doc);
+        a->target->set_transform_scale(a->zoom, a->zoom, 0.0f, 0.0f);
+        litehtml::position clip{ 0.0f, static_cast<float>(band_top), clipW,
+                                 static_cast<float>(band_height) };
+        // 版心硬裁剪（与主绘制同口径）：超出版心的宽元素不越入留白/邻章。
+        litehtml::position colClip{ a->offset_x_doc, static_cast<float>(band_top),
+                                    colW, static_cast<float>(band_height) };
+        a->target->push_clip(colClip, noRadii);
+        doc->draw(0, a->offset_x_doc, static_cast<float>(draw_y), &clip);
+        a->target->pop_clip();
+        painted = true;
     }
+    return painted;
 }
 
 // ============================================================
@@ -497,7 +506,7 @@ litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
         prelayout_submit_spine(spine, false);
         return nullptr;
     }
-    // 文本书：相邻章与当前章走同一条预处理（JS/Math/SVG/media/连续样式），
+    // 文本书：相邻章与当前章走同一条预处理（Math/SVG/media/连续样式），
     // 并命中预排版队列的 ±2 预处理缓存；页族书保持原始 HTML（无需预处理）。
     const std::string html = g_host.active->book->is_paged()
         ? g_host.active->book->get_content(spineVec[static_cast<size_t>(spine)].href).html
@@ -775,7 +784,7 @@ bool paint_comic_spread(int w, int h) {
         g_host.active->target->draw_image_rgba(
             s.x, s.y, s.w, s.h, g_host.active->spreadCacheRgba[i].data(),
             static_cast<std::size_t>(g_host.active->spreadCacheW[i]) * 4,
-            g_host.active->spreadCacheH[i]);
+            g_host.active->spreadCacheH[i], render::ScaleContext::SpreadSlot);
     }
     return true;
 }

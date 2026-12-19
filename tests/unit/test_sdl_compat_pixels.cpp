@@ -20,21 +20,16 @@
 #include <thread>
 #include <vector>
 
+// 被测算子一律用生产头里的声明，不在测试里手写 extern：
+//   plat::rgb24_to_x32 / plat::rgba32_to_x32 —— SdlCompatInternal.h（SdlCompatWindow.cpp）
+//   plat::utf8_to_wide / plat::wide_to_utf8   —— sr_base.h（经 SdlCompatInternal.h 的 wx/compat.h 带入）
+// 手写声明会在签名漂移时静默通过编译、链接期才炸或在运行期读错参数。
+#include "SdlCompatInternal.h"
+
 #include "SdlBackend.h"   // SR_BENCH：帧链路微基准（隔离层/帧首清零）
-
-// SdlCompatCore.cpp 的 UTF-8 ↔ wchar_t 转换（sr_base.h 同签名）。
-std::wstring sr_utf8_to_wide(const char* s, size_t n);
-std::string sr_wide_to_utf8(const wchar_t* s, size_t n);
-
-// SdlCompatWindow.cpp 导出的转换实现（sr_internal.h 同签名）。
-void sr_rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
-                     unsigned char* dst, int dstStride, bool bgra);
-void sr_rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
-                      unsigned char* dst, int dstStride, bool bgra, bool keepAlpha);
 
 // sdl_compat 静态库整对象链接会把 SdlCompatCore.cpp 的 wxEntry 带进来，它引用
 // 应用侧提供的 wxCreateApp；本测试从不进入 wxEntry，给一个占位实现满足链接即可。
-class wxApp;
 wxApp* wxCreateApp() { return nullptr; }
 
 namespace {
@@ -132,7 +127,7 @@ int main()
             const std::vector<unsigned char> src = make_src(w, h, 3, srcStride, 17u + w);
             std::vector<unsigned char> got(static_cast<std::size_t>(dstStride) * h, kSentinel);
             std::vector<unsigned char> want(static_cast<std::size_t>(dstStride) * h, kSentinel);
-            sr_rgb24_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra);
+            plat::rgb24_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra);
             ref_rgb24_to_x32(src.data(), w, h, srcStride, want.data(), dstStride, bgra);
             char label[96];
             std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s 像素一致",
@@ -152,7 +147,7 @@ int main()
             const std::vector<unsigned char> src = make_src(w, h, 4, srcStride, 91u + w);
             std::vector<unsigned char> got(static_cast<std::size_t>(dstStride) * h, kSentinel);
             std::vector<unsigned char> want(static_cast<std::size_t>(dstStride) * h, kSentinel);
-            sr_rgba32_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra, keepAlpha);
+            plat::rgba32_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra, keepAlpha);
             ref_rgba32_to_x32(src.data(), w, h, srcStride, want.data(), dstStride, bgra, keepAlpha);
             char label[128];
             std::snprintf(label, sizeof(label), "rgba32→x32 w=%d %s%s 像素一致", w,
@@ -171,7 +166,7 @@ int main()
         const std::vector<unsigned char> src = make_src(w, 1, 3, srcStride, 7u + w);
         std::vector<unsigned char> got(static_cast<std::size_t>(w) * 4, kSentinel);
         std::vector<unsigned char> want(static_cast<std::size_t>(w) * 4, kSentinel);
-        sr_rgb24_to_x32(src.data(), w, 1, srcStride, got.data(), w * 4, false);
+        plat::rgb24_to_x32(src.data(), w, 1, srcStride, got.data(), w * 4, false);
         ref_rgb24_to_x32(src.data(), w, 1, srcStride, want.data(), w * 4, false);
         char label[96];
         std::snprintf(label, sizeof(label), "紧凑缓冲 rgb24 w=%d 像素一致", w);
@@ -190,14 +185,14 @@ int main()
             "\xE2\x82\xAC 5",                 // €
         };
         for (const char* s : samples) {
-            const std::wstring w = sr_utf8_to_wide(s, std::char_traits<char>::length(s));
-            const std::string back = sr_wide_to_utf8(w.data(), w.size());
+            const std::wstring w = plat::utf8_to_wide(s, std::char_traits<char>::length(s));
+            const std::string back = plat::wide_to_utf8(w.data(), w.size());
             char label[128];
             std::snprintf(label, sizeof(label), "UTF-8 往返一致: %.40s", s);
             check(back == s, label);
         }
         // 单个补充平面字符：Windows 16 位 wchar_t 占 2（代理对），其他平台占 1。
-        const std::wstring emoji = sr_utf8_to_wide("\xF0\x9F\x98\x80", 4);
+        const std::wstring emoji = plat::utf8_to_wide("\xF0\x9F\x98\x80", 4);
         check(emoji.size() == (sizeof(wchar_t) == 2 ? 2u : 1u),
               "UTF-8 4 字节字符按 wchar_t 宽度译码");
     }
@@ -223,7 +218,7 @@ int main()
         double t_conv = 0.0;
         for (int i = 0; i < kIters; ++i) {
             auto t0 = clk::now();
-            sr_rgb24_to_x32(rgb.data(), W, H, W * 3, x32.data(), W * 4, true);
+            plat::rgb24_to_x32(rgb.data(), W, H, W * 3, x32.data(), W * 4, true);
             t_conv += ms(t0, clk::now());
         }
         litehtml::border_radiuses rr{};
@@ -307,6 +302,41 @@ int main()
                             threads, wall, threads * 1000.0 * 1000.0 / wall, sink2.load());
             }
             metrics->delete_font(h);
+        }
+    }
+
+    // ---- AVX2 / 宽幅：三条实现（标量参考、SSE 分派、AVX2 直呼）逐字节对拍 ----
+    // AVX2 每 8 像素做两次重叠的 16 字节装载（s、s+12），最深触到行内第 28 字节，
+    // 所以行尾余量门槛是 10 像素；特意选 10/11/12/19/20/67/1007/1008 压这个边界。
+    {
+        const bool avx2 = plat::rgb24_x32_avx2_active();
+        std::printf("[rgb] cpu_avx2=%d avx2_active=%d\n",
+                    plat::cpu_supports_avx2() ? 1 : 0, avx2 ? 1 : 0);
+        const int wide[] = {10, 11, 12, 19, 20, 67, 1007, 1008};
+        for (int w : wide) {
+            for (int order = 0; order < 2; ++order) {
+                const bool bgra = order != 0;
+                const int srcStride = w * 3 + 7;
+                const int dstStride = w * 4 + 5;
+                const std::size_t bytes = static_cast<std::size_t>(dstStride) * 2;
+                const std::vector<unsigned char> src = make_src(w, 2, 3, srcStride, 7u + w);
+                std::vector<unsigned char> want(bytes, kSentinel);
+                std::vector<unsigned char> sse(bytes, kSentinel);
+                std::vector<unsigned char> avx(bytes, kSentinel);
+                plat::rgb24_to_x32_scalar(src.data(), w, 2, srcStride, want.data(), dstStride, bgra);
+                plat::rgb24_to_x32_simd(src.data(), w, 2, srcStride, sse.data(), dstStride, bgra);
+                char label[128];
+                std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s scalar==simd",
+                              w, bgra ? "BGRX" : "RGBX");
+                check(compare_rows(sse.data(), want.data(), w, 2, dstStride, 4), label);
+                if (avx2) {
+                    plat::rgb24_to_x32_avx2(src.data(), w, 2, srcStride, avx.data(),
+                                            dstStride, bgra);
+                    std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s avx2==scalar",
+                                  w, bgra ? "BGRX" : "RGBX");
+                    check(compare_rows(avx.data(), want.data(), w, 2, dstStride, 4), label);
+                }
+            }
         }
     }
 

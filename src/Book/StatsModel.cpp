@@ -1,14 +1,13 @@
 // StatsModel.cpp — 阅读统计中性数据面实现（见 StatsModel.h 口径说明）。
 #include "StatsModel.h"
 
+#include "DbSignature.h"
 #include "SqliteDb.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ctime>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -87,8 +86,12 @@ struct BookRow {
     std::string path, title, author;
     int     openCount = 0;
     int     totalWords = 0;
+    int64_t firstOpenUs = 0;
     int64_t lastOpenUs = 0;
     int64_t cachedTotalSec = 0;
+    // -1 = 未知（该列在库里还不存在）；0 是合法值（第一章 / 未知总章数另判）。
+    int     lastSpine = -1;
+    int     spineCount = -1;
 };
 
 struct Seg { int64_t start = 0, end = 0, dur = 0; };
@@ -101,28 +104,19 @@ struct Group {
     std::vector<Seg> segs;
 };
 
-// 只读库文件签名：大小 + 修改时间 + SQLite 头部 32 字节（含偏移 24 的
-// 文件变更计数器）。任一变化即重扫，未变化直接复用上次聚合结果。
-std::string db_file_sig(const std::string& path)
+// 可选列探测：books 走「只追加」迁移（ALTER TABLE ADD COLUMN），旧库与测试夹具
+// 可能还没有新列。硬引用不存在的列会让整条 SELECT 直接失败 —— 表现为 books 全空、
+// 统计页/主页书单整片空白（SIMP-16 实测）。因此先问 PRAGMA，再决定 SQL 里带不带；
+// 缺失列一律按「未知」(-1) 处理，绝不当 0（0 是「第一章」这类真实值）。
+bool has_column(srutil::SqliteDb& db, const char* table, const char* column)
 {
-    std::error_code ec;
-    const auto fp = std::filesystem::u8path(path);
-    const auto sz = std::filesystem::file_size(fp, ec);
-    if (ec) return "missing";
-    const auto mt = std::filesystem::last_write_time(fp, ec);
-    std::string sig = std::to_string(static_cast<unsigned long long>(sz)) + ":";
-    sig += ec ? "0" : std::to_string(static_cast<long long>(mt.time_since_epoch().count()));
-    sig += ":";
-    std::ifstream in(fp, std::ios::binary);
-    char hdr[32] = {};
-    if (in.read(hdr, sizeof(hdr))) {
-        static const char* const kHex = "0123456789abcdef";
-        for (unsigned char c : hdr) {
-            sig.push_back(kHex[c >> 4]);
-            sig.push_back(kHex[c & 15]);
-        }
+    std::string sql = std::string("PRAGMA table_info(") + table + ");";
+    srutil::SqliteStmt st;
+    if (!st.prepare(db.get(), sql.c_str())) return false;
+    while (st.step() == SQLITE_ROW) {
+        if (st.col_text(1) == column) return true;
     }
-    return sig;
+    return false;
 }
 
 } // namespace
@@ -142,12 +136,18 @@ static Model load_uncached(const std::string& dir8)
         srutil::SqliteDb db;
         if (db.open_readonly(dir + "Books.db")) {
             m.booksOk = true;
+            const bool hasLastSpine  = has_column(db, "books", "last_spine_id");
+            const bool hasSpineCount = has_column(db, "books", "spine_count");
+            std::string sql =
+                "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
+                "       ifnull(open_count,0), ifnull(total_words,0),"
+                "       ifnull(total_time_s,0), ifnull(last_open_us,0),"
+                "       ifnull(first_open_us,0)";
+            if (hasLastSpine)  sql += ", ifnull(last_spine_id,0)";
+            if (hasSpineCount) sql += ", ifnull(spine_count,0)";
+            sql += " FROM books;";
             srutil::SqliteStmt st;
-            if (st.prepare(db.get(),
-                    "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
-                    "       ifnull(open_count,0), ifnull(total_words,0),"
-                    "       ifnull(total_time_s,0), ifnull(last_open_us,0) "
-                    "FROM books;")) {
+            if (st.prepare(db.get(), sql.c_str())) {
                 while (st.step() == SQLITE_ROW) {
                     BookRow r;
                     const int64_t id = st.col_int64(0);
@@ -158,6 +158,13 @@ static Model load_uncached(const std::string& dir8)
                     r.totalWords = st.col_int(5);
                     r.cachedTotalSec = st.col_int64(6);
                     r.lastOpenUs  = st.col_int64(7);
+                    r.firstOpenUs = st.col_int64(8);
+                    int next = 9;
+                    if (hasLastSpine)  r.lastSpine  = st.col_int(next++);
+                    if (hasSpineCount) r.spineCount = st.col_int(next++);
+                    if (r.firstOpenUs > 0 &&
+                        (m.firstUseUs == 0 || r.firstOpenUs < m.firstUseUs))
+                        m.firstUseUs = r.firstOpenUs;
                     booksById[id] = std::move(r);
                 }
             }
@@ -337,6 +344,9 @@ static Model load_uncached(const std::string& dir8)
                     b.openCount = row.openCount;
                     b.totalWords = row.totalWords;
                     b.cachedTotalSec = row.cachedTotalSec;
+                    b.lastSpine = row.lastSpine;
+                    b.spineCount = row.spineCount;
+                    b.firstOpenUs = row.firstOpenUs;
                     if (row.lastOpenUs > 0) b.lastOpenUs = row.lastOpenUs;
                     if (b.title.empty()) b.title = row.title;
                     if (b.author.empty()) b.author = row.author;
@@ -360,7 +370,10 @@ static Model load_uncached(const std::string& dir8)
         b.openCount = row.openCount;
         b.totalWords = row.totalWords;
         b.cachedTotalSec = row.cachedTotalSec;
+        b.lastSpine = row.lastSpine;
+        b.spineCount = row.spineCount;
         b.totalSec = row.cachedTotalSec;
+        b.firstOpenUs = row.firstOpenUs;
         b.lastOpenUs = row.lastOpenUs;
         m.books.push_back(std::move(b));
     }
@@ -383,7 +396,9 @@ Model load(const std::string& dir8)
     std::string dir = dir8;
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
     dir += '/';
-    const std::string sig = db_file_sig(dir + "Books.db") + "|" + db_file_sig(dir + "Time.db");
+    // WAL 感知签名（见 DbSignature.h）：只提交到 -wal、主库未 checkpoint 时也必须失效。
+    const std::string sig = dbsig::file_signature(dir + "Books.db") + "|" +
+                            dbsig::file_signature(dir + "Time.db");
 
     static std::mutex mtx;
     static bool cached_valid = false;

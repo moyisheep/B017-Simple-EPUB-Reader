@@ -50,6 +50,14 @@ std::string exe_dir()
     return p.parent_path().string() + "/";
 }
 
+std::string exe_path()
+{
+    std::error_code ec;
+    auto p = fs::read_symlink("/proc/self/exe", ec);
+    if (ec) return {};
+    return p.string();
+}
+
 // ---------- 精确定时器：std::thread 实现（线程生命周期由句柄管理） ----------
 // P2-11：生命周期由 timer_lifecycle.h 共享核心统一管理（注册表 + 在途计数 +
 // 线程退出同步）。oneshot 回调后自回收（不再依赖调用方 stop，消除泄漏）；

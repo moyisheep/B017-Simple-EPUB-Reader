@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <limits>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -15,10 +17,6 @@
 #include <system_error>
 
 #include <fontconfig/fontconfig.h>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "../Platform/Platform.h"   // plat::fs_path_from_utf8（UTF-8 路径）
 
@@ -116,6 +114,8 @@ void FontLibrary::release_all()
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     // hb_font_t 引用 FT_Face：必须先销毁 HarfBuzz 字体，再 FT_Done_Face。
     clear_hb_font_cache();
+    // 宽度缓存的是「已算出的像素宽度」，不持有字面；但字面销毁后旧键不再有意义，一并清空。
+    clear_width_cache();
     // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有
     // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
     // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
@@ -417,11 +417,23 @@ FaceLease lease_face(FT_Face canonical)
 }
 } // namespace
 
+// 分数字号：26.6 定点设置，保留 px 的小数部分。
+// 整数量化（FT_Set_Pixel_Sizes(px+0.5)）会让「测量按 CSS px、绘制按 CSS px×缩放」
+// 两次取整落到不同整数上：125% 缩放下 14px 文字的字形宽比版式盒宽 2.9%，
+// 11.5px 窄 6.7%；字号台阶还会互相塌陷（14 与 14.5 画成同一号）。改为分数字号后
+// 绘制尺寸恒等于测量尺寸×缩放，误差只剩单字的 hinting 舍入。
+bool set_size(FT_Face face, float px)
+{
+    if (!face || !(px > 0.0f)) return false;
+    const long height26 = std::lround(static_cast<double>(px) * 64.0);
+    return FT_Set_Char_Size(face, 0, height26, 72, 72) == 0;
+}
+
 void set_face_size(FT_Face face, float px)
 {
     FaceLease lease = lease_face(face);
     if (!lease) return;
-    FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f));
+    set_size(lease.face, px);
 }
 
 FT_UInt char_index(FT_Face face, std::uint32_t cp)
@@ -435,7 +447,7 @@ bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender
 {
     FaceLease lease = lease_face(face);
     if (!lease) return false;
-    if (FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f)) != 0) return false;
+    if (!set_size(lease.face, px)) return false;
     if (!lease.face->size) return false;
     if (ascender) *ascender = static_cast<float>(lease.face->size->metrics.ascender) / 64.0f;
     if (descender) *descender = static_cast<float>(lease.face->size->metrics.descender) / 64.0f;
@@ -446,7 +458,7 @@ bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height, flo
 {
     FaceLease lease = lease_face(face);
     if (!lease) return false;
-    if (FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f)) != 0) return false;
+    if (!set_size(lease.face, px)) return false;
     if (FT_Load_Glyph(lease.face, glyph, FT_LOAD_DEFAULT) != 0) return false;
     if (height) *height = static_cast<float>(lease.face->glyph->metrics.height) / 64.0f;
     if (bearing_y) *bearing_y = static_cast<float>(lease.face->glyph->metrics.horiBearingY) / 64.0f;
@@ -525,6 +537,46 @@ void clear_hb_font_cache()
     c.gen = g_hb_gen.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
+namespace {
+struct LinearAdvanceKey {
+    FT_Face face;
+    FT_UInt glyph;
+    int size_q;   // css_px × 64
+    bool operator==(const LinearAdvanceKey& o) const {
+        return face == o.face && glyph == o.glyph && size_q == o.size_q;
+    }
+};
+struct LinearAdvanceHash {
+    std::size_t operator()(const LinearAdvanceKey& k) const {
+        return std::hash<const void*>()(k.face) ^ (std::hash<FT_UInt>()(k.glyph) << 1) ^
+               (std::hash<int>()(k.size_q) << 2);
+    }
+};
+} // namespace
+
+float linear_advance_css(FT_Face canonical, FT_UInt glyph, float css_px)
+{
+    if (!canonical || !(css_px > 0.0f)) return 0.0f;
+    static std::mutex mtx;
+    static std::unordered_map<LinearAdvanceKey, float, LinearAdvanceHash> cache;
+    const LinearAdvanceKey key{canonical, glyph, static_cast<int>(css_px * 64.0f + 0.5f)};
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    FT_Face face = thread_face(canonical);
+    if (!face) face = canonical;
+    FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(css_px + 0.5f));
+    FT_Fixed advance = 0;
+    const float value = FT_Get_Advance(face, glyph, FT_LOAD_NO_HINTING, &advance) == 0
+        ? static_cast<float>(advance) / 65536.0f : 0.0f;
+    std::lock_guard<std::mutex> lk(mtx);
+    if (cache.size() > 65536) cache.clear();   // 防御：极端多字体/多字号场景不无界增长
+    cache.emplace(key, value);
+    return value;
+}
+
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
@@ -532,7 +584,7 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
     // 因此不需要全局锁（旧实现在此处把整套 shaping 串行化）。
     FaceLease lease = lease_face(face);
     if (!lease) return 0.0f;
-    FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f));
+    set_size(lease.face, px);
     hb_font_t* hb_font = hb_font_for(lease.face, static_cast<int>(px * 64.0f + 0.5f));
     if (!hb_font) return 0.0f;
     hb_buffer_t* buf = tl_hb_buffer();
@@ -581,7 +633,7 @@ struct GlyphCache {
         auto it = map.find(key);
         if (it != map.end()) return &it->second;
         CachedGlyph cg;
-        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
+        set_size(face, px);
         FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
         if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
         if (gerr == 0) {
@@ -756,6 +808,168 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
         i += adv;
     }
     return segs;
+}
+
+} // namespace sdl_detail
+} // namespace render
+
+// ============================================================
+// 宽度原语 SdlFontRec::advance_css —— 测量与绘制的唯一口径
+// ============================================================
+namespace render {
+namespace sdl_detail {
+namespace {
+
+// 逐码点 advance 求和（CSS px，不取整）。与 SdlBackend::draw_text 完全同源：
+// 同一条 UTF-8 解码 + char_index + linear_advance_css。
+float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
+{
+    if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
+    set_face_size(face, px);
+    float total = 0.0f;
+    std::size_t i = 0;
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        std::uint32_t cp = c;
+        std::size_t adv = 1;
+        if (c >= 0x80) {
+            if ((c & 0xE0) == 0xC0 && i + 1 < n) {
+                cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3Fu);
+                adv = 2;
+            } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
+                cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+                adv = 3;
+            } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
+                cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 12) |
+                     ((static_cast<unsigned char>(text[i + 2]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(text[i + 3]) & 0x3Fu);
+                adv = 4;
+            }
+        }
+        total += linear_advance_css(face, char_index(face, cp), px);
+        i += adv;
+    }
+    return total;
+}
+
+// 原语自带缓存：键含字体记录标识（cache_prefix 已含 base/字号/仿真/回退链身份）+ 文本。
+// 调用点不再各自缓存，避免「同一文本两套口径两份缓存」的历史问题。
+struct WidthCache {
+    std::unordered_map<std::string, float> map;
+    std::mutex mtx;
+    const float* find(const std::string& k)
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = map.find(k);
+        return it == map.end() ? nullptr : &it->second;
+    }
+    void put(const std::string& k, float v)
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        // 分片淘汰：整表 clear 会让下一帧全部重算（ellipsize 逐字测量时是明显尖峰）。
+        if (map.size() > 8192) {
+            auto it = map.begin();
+            for (int ev = 0; ev < 2048 && it != map.end(); ++ev) it = map.erase(it);
+        }
+        map.emplace(k, v);
+    }
+    void clear()
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        map.clear();
+    }
+};
+WidthCache& width_cache()
+{
+    // 故意永不析构（进程退出时由系统回收）：FontLibrary 是更早构造的静态对象，
+    // 它的析构函数里会调 clear_width_cache()；若本表先被销毁，那就是对已析构容器
+    // 的调用 —— 实测表现为 main 返回后 execute_onexit_table 阶段 0xC0000374。
+    static WidthCache* cache = new WidthCache();
+    return *cache;
+}
+
+std::string width_key(const SdlFontRec& rec, const char* text, std::size_t n)
+{
+    std::string key = rec.cache_prefix;
+    if (key.empty()) {
+        // 未走 register_font 的记录（测试/内部构造）也要有稳定键。
+        key = std::to_string(reinterpret_cast<std::uintptr_t>(rec.base)) + '|' + std::to_string(rec.size);
+    }
+    key.push_back('|');
+    key.append(text, n);
+    return key;
+}
+
+} // namespace
+
+float SdlFontRec::advance_css(const char* text, std::size_t n) const
+{
+    if (!text || n == 0) return 0.0f;
+    const std::string key = width_key(*this, text, n);
+    if (const float* hit = width_cache().find(key)) return *hit;
+
+    float w = 0.0f;
+    auto segs = plan_segments(*this, text, n);
+    if (segs.empty()) {
+        w = advance_sum_css(base, text, n, size);
+    } else {
+        for (const auto& seg : segs)
+            w += advance_sum_css(seg.face ? seg.face : base, text + seg.begin,
+                                 seg.end - seg.begin, size);
+    }
+    width_cache().put(key, w);
+    return w;
+}
+
+float SdlFontRec::advance_css(std::uint32_t cp) const
+{
+    char buf[4];
+    std::size_t n = 1;
+    if (cp < 0x80) {
+        buf[0] = static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        buf[0] = static_cast<char>(0xC0 | (cp >> 6));
+        buf[1] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp < 0x10000) {
+        buf[0] = static_cast<char>(0xE0 | (cp >> 12));
+        buf[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[2] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 3;
+    } else {
+        buf[0] = static_cast<char>(0xF0 | (cp >> 18));
+        buf[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        buf[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[3] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    return advance_css(buf, n);
+}
+
+int SdlFontRec::advance_css_px(const char* text, std::size_t n) const
+{
+    return static_cast<int>(std::ceil(advance_css(text, n)));
+}
+
+int SdlFontRec::advance_css_px(std::uint32_t cp) const
+{
+    return static_cast<int>(std::ceil(advance_css(cp)));
+}
+
+void clear_width_cache() { width_cache().clear(); }
+
+// 「系统字体可用」探测：UI 与正文都至少要有一个能覆盖拉丁 + CJK 的字面。
+// fontconfig 配置损坏、字体目录被清空、字体文件全被占用等情况下这里返回 false，
+// 由 App 层决定降级（画可辨识的纯色窗口 + 诊断日志），而不是让用户对着白窗口。
+bool has_usable_font()
+{
+    // 测试/取证开关：强制走「字体不可用」分支，让降级路径成为被验证过的路径，
+    // 而不是「写了但从没跑到」。生产构建不受影响（环境变量缺省即正常探测）。
+    if (const char* f = std::getenv("SR_TEST_NO_FONT")) {
+        if (f[0] && std::string(f) != "0") return false;
+    }
+    return fallback_face_cp(U'A') != nullptr && fallback_face_cp(0x4E2Du) != nullptr;
 }
 
 } // namespace sdl_detail

@@ -32,6 +32,8 @@ struct SdlFontRec {
     bool faux_bold = false;
     bool faux_italic = false;
     float ascent = 0.0f;
+    float descent = 0.0f;                // 正号（基线以下的高度）
+    float x_height = 0.0f;               // OS/2 sxHeight，缺失时为 0
     // text-decoration
     int decoration_line = 0;
     int decoration_style = 0;
@@ -44,6 +46,17 @@ struct SdlFontRec {
     // 宽度缓存键前缀（base/字号/仿真粗斜/回退链身份）：register_font 时算一次，
     // text_width 每次只做「前缀 + 文本」一次分配，避免重复 std::to_string 拼接。
     std::string cache_prefix;
+
+    // ---- 宽度原语（CSS px）----
+    // 口径（唯一，测量与绘制共用）：逐码点经 CSS 回退链取字面 → 取该字形在本字号下的
+    // advance（与绘制同一来源：FT_Load_Glyph 后的 advance.x/64）→ **float 全程累加、途中不取整**。
+    // 不做「逐字取整再累加」：那样整行宽会按字数累积 ±0.5px 级漂移，行末与绘制位置系统性错开。
+    // 需要整数像素的调用方用 advance_css_px（ceil：宁多留 1px 也不裁字，与 wxDC::GetTextExtent 一致）。
+    // 结果按 (字体记录, 文本) 缓存在原语内部，调用点不要再套一层缓存。
+    float advance_css(std::uint32_t cp) const;
+    float advance_css(const char* text, std::size_t n) const;
+    int advance_css_px(std::uint32_t cp) const;
+    int advance_css_px(const char* text, std::size_t n) const;
 };
 
 // 句柄注册表（进程级）。句柄 = 自增 id，避免裸指针地址复用导致的缓存键抖动。
@@ -148,10 +161,21 @@ bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
                        float* bearing_y);
 
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
+// 仅作对照基准，不得用于布局决策（布局口径见 linear_advance_css）。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
+
+// 唯一的逐字形步进口径：CSS px 下**未 hinting** 的线性 advance。
+// 测量的盒宽与绘制的笔位都必须乘这一份数（绘制侧再乘光栅缩放），否则在
+// css×dsf 非整数时两侧会按 1/字号系统性错开，表现为行末累积偏移与选区错位。
+float linear_advance_css(FT_Face face, FT_UInt glyph, float css_px);
 
 // 清空 hb_font 缓存（FontLibrary::release_all 在销毁 FT_Face 之前调用）。
 void clear_hb_font_cache();
+// 系统字体是否可用（拉丁 + 常用汉字都要有覆盖）。字体全不可用时 App 层走降级页。
+bool has_usable_font();
+
+// 清空宽度原语缓存（release_all 释放字面之前调用，避免缓存留存已销毁字面的宽度）。
+void clear_width_cache();
 
 // 字形位图缓存：避免同一 (字面,字形,字号) 重复 FT_Load_Glyph 栅格化。
 struct CachedGlyph {

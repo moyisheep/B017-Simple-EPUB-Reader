@@ -50,10 +50,14 @@ public:
 
     void draw_image(const litehtml::background_layer& layer, const std::string& key,
                     const std::uint8_t* rgba, std::size_t stride,
-                    int img_w_px, int img_h_px) override;
+                    int img_w_px, int img_h_px,
+                    render::ScaleContext ctx = render::ScaleContext::InlinePhoto,
+                    render::Sampler sampler = render::Sampler::Auto) override;
     void draw_image_rgba(float x, float y, float w, float h,
                          const std::uint8_t* rgba, std::size_t stride,
-                         int src_h) override;
+                         int src_h,
+                         render::ScaleContext ctx = render::ScaleContext::InlinePhoto,
+                    render::Sampler sampler = render::Sampler::Auto) override;
 
     void draw_solid_fill(const litehtml::background_layer& layer,
                          const litehtml::web_color& color) override;
@@ -117,7 +121,19 @@ private:
     std::unordered_map<std::string, DecodedImage> image_cache_;
 };
 
+// 诊断/测试探针：按 draw_text 的同一份步进口径，返回该文本在 raster_scale 下的
+// 绘制宽度（设备像素）。契约：draw_advance_sum(font, text, scale) 必须等于
+// text_width(text, font) × scale（差 ≤ 单字 1/64 量级的舍入），否则版式盒宽、选区/
+// 命中几何与字形会在行内累进错开（P0 回归守卫）。
+float draw_advance_sum(litehtml::uint_ptr hFont, const char* text, float raster_scale);
+
 std::unique_ptr<IMetrics> create_sdl_metrics();
 std::unique_ptr<SdlRenderTarget> create_sdl_target(int width_px, int height_px);
+
+// 诊断/测试探针：按 draw_text 的同一份步进口径，返回该文本在 raster_scale 下的
+// 绘制宽度（设备像素）。契约：draw_advance_sum(font, text, scale) 必须等于
+// text_width(text, font) × scale（差 ≤ 单字 1/64 量级的舍入），否则版式盒宽、选区/
+// 命中几何与字形会在行内累进错开（P0 回归守卫）。
+float draw_advance_sum(litehtml::uint_ptr hFont, const char* text, float raster_scale);
 
 } // namespace render

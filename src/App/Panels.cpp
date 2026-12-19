@@ -14,6 +14,7 @@
 #include "SettingsWindow.h"          // 设置页：全自绘界面（PNG 取证）
 #include "StatsWindow.h"             // 统计页：全自绘界面（书目/章节拆分与排序）
 #include "UiKit.h"                   // 查找命中列表：统一字体与配色
+#include "ErrorReport.h"              // 错误页：结构化失败字段（错误码/阶段/文件/细节）
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
 #include <wx/frame.h>                // 设置页无头导出：临时承载窗
 #include <wx/sizer.h>                // 设置页无头导出：布局
@@ -165,6 +166,19 @@ std::string stats_fmt_relative(int64_t us, int64_t todayNum)
     return buf;
 }
 
+// 微秒时间戳 → 本地 "YYYY-MM-DD"；0/无效返回空串。
+std::string stats_fmt_date(int64_t us)
+{
+    if (us <= 0) return {};
+    const time_t secs = static_cast<time_t>(us / 1000000);
+    struct tm ltm {};
+    if (!localtime_port(secs, ltm)) return {};
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+                  ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
+    return buf;
+}
+
 // ---- moved from wx_portable_host.cpp line 906 ----
 // P5.2：旧版默认数据位置（文档\appName\data）。统一数据根后仅作首启迁移源
 // （ensure_legacy_data_migrated），不再是新数据落点。
@@ -290,10 +304,13 @@ void stats_load(StatsData& d)
         b.totalWords = mb.totalWords;
         b.totalSec   = mb.totalSec;
         b.cachedTotalSec = mb.cachedTotalSec;
+        b.firstOpenUs = mb.firstOpenUs;
         b.lastOpenUs = mb.lastOpenUs;
         b.sessionCount = mb.sessionCount;
         b.avgSessionSec = mb.avgSessionSec;
         b.longestSessionUs = mb.longestSessionUs;
+        b.lastSpine  = mb.lastSpine;
+        b.spineCount = mb.spineCount;
         if (b.title.empty()) {
             const size_t pos = b.path.find_last_of("/\\");
             b.title = pos == std::string::npos ? b.path : b.path.substr(pos + 1);
@@ -408,7 +425,7 @@ std::string app_brand_mark_html()
 std::string compose_homepage_html()
 {
     const theme::ThemeTokens& tok = theme::current();
-    sr_homepage::Vars v;
+    homepage::Vars v;
     v.bg     = hex8(tok.window_bg);
     v.text   = hex8(tok.text_primary);
     v.text2  = hex8(tok.text_secondary);
@@ -417,14 +434,9 @@ std::string compose_homepage_html()
     v.card   = hex4f(tok.content_bg);
     v.inset  = hex8(tok.status_bg);
     v.hover  = hex8(tok.hover_bg);
-    // 样式片段：变量名与 HtmlPanel::theme_css() 完全一致，页面共享同一套口径。
-    v.themeVars = ":root{--sr-bg:" + v.bg + ";--sr-text:" + v.text +
-                  ";--sr-text2:" + v.text2 + ";--sr-accent:" + v.accent +
-                  ";--sr-border:" + v.border + ";--sr-card:" + v.card +
-                  ";--sr-inset:" + v.inset +
-                  ";--sr-accent-soft:" + hex8(tok.accent_soft) +
-                  ";--sr-track:" + hex8(tok.track_bg) +
-                  ";--sr-hover:" + v.hover + ";}";
+    // 样式片段：唯一出口是 ui_css::theme_vars()（规范 §4.3）。
+    // 页面不再自造 --sr-* 组合，新增变量只改那一处。
+    v.themeVars = ui_css::theme_vars(tok);
     v.uiCss = ui_css::base();
     v.brandMark = app_brand_mark_html();
 
@@ -575,60 +587,71 @@ std::string compose_homepage_html()
         }
     }
 
-    return sr_homepage::render(load_homepage_template(), v);
+    return homepage::render(load_homepage_template(), v);
 }
 
 // ---- moved from wx_portable_host.cpp line 1211 ----
-std::string compose_error_html(int errorKind, const std::string& msg)
-{
-    // B6：按 LoadErrorKind 分派标题/说明文案（None 保持原通用文案）。
-    const char* titleKey = "msg.load_failed_title";
-    const char* titleDef = "文件加载失败";
-    const char* bodyKey  = "msg.load_failed_body";
-    const char* bodyDef  = "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。";
-    switch (static_cast<LoadErrorKind>(errorKind)) {
-    case LoadErrorKind::NotFound:
-        titleKey = "msg.err_notfound_title"; titleDef = "文件不存在";
-        bodyKey = "msg.err_notfound_body";
-        bodyDef = "找不到该文件，或没有读取权限。请确认文件仍在原位置且可访问。";
-        break;
-    case LoadErrorKind::Unsupported:
-        titleKey = "msg.err_unsupported_title"; titleDef = "格式不支持";
-        bodyKey = "msg.err_unsupported_body";
-        bodyDef = "该文件的容器或编码无法解析，可能使用了尚未支持的格式特性。";
-        break;
-    case LoadErrorKind::Corrupt:
-        titleKey = "msg.err_corrupt_title"; titleDef = "文件已损坏";
-        bodyKey = "msg.err_corrupt_body";
-        bodyDef = "文件结构损坏或内容不完整，解析中途失败。可尝试重新获取一份文件副本。";
-        break;
-    case LoadErrorKind::Encrypted:
-        titleKey = "msg.err_encrypted_title"; titleDef = "内容受 DRM 保护";
-        bodyKey = "msg.err_encrypted_body";
-        bodyDef = "该文件含加密（DRM）内容，SimpleReader 无法解密，请使用未加密的文件。";
-        break;
-    case LoadErrorKind::Io:
-        titleKey = "msg.err_io_title"; titleDef = "读取失败";
-        bodyKey = "msg.err_io_body";
-        bodyDef = "读取文件时发生 IO 错误，可能是存储设备或运行环境问题，请稍后重试。";
-        break;
-    default:
-        break;
-    }
+namespace {
 
-    // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html，
-    // 错误详情收进等宽下陷块，出口给两个动作。
-    std::string html = ui_pages::render(ui_pages::load("error"), "{{detail}}", {
+// 错误页文案（设计规范 §11.2 定稿）：标题=类别，说明=标题未包含的一条事实。
+// 状态标签形如「错误 · 文件损坏」；正文不出现书名、错误码、路径（这些只写日志）。
+struct ErrorCopy
+{
+    const char* state;   // 状态标签后半（拼在「错误 · 」之后）
+    const char* title;   // 标题（32px 唯一焦点）
+    const char* desc;    // 一句说明（限 22em）
+};
+
+ErrorCopy pick_error_copy(int errorKind)
+{
+    switch (static_cast<LoadErrorKind>(errorKind))
+    {
+    case LoadErrorKind::NotFound:    return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。"};
+    case LoadErrorKind::Unsupported: return {"格式不支持", "格式不支持", "无法读取该文件。"};
+    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "第 3 章无法读取。"};
+    case LoadErrorKind::Encrypted:   return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。"};
+    case LoadErrorKind::Io:          return {"读取失败", "读取失败", "文件正被其他程序占用。"};
+    default:                         return {"加载失败", "文件加载失败", "无法读取该文件。"};
+    }
+}
+
+std::string render_error_page(int errorKind, const std::string& bodyText)
+{
+    const ErrorCopy copy = pick_error_copy(errorKind);
+    // 正文优先用调用方给的具体说明；为空则退回类别说明。
+    const std::string desc = bodyText.empty() ? std::string(copy.desc) : bodyText;
+    const std::string state = std::string(lang::tr_or("msg.err_state_prefix", "错误")) + " · " +
+                              std::string(lang::tr_or("msg.err_state_kind", copy.state));
+    // 纵向定位：整组高 175（实测：标记 44 + 16 + 标签行盒 16 + 12 + 标题行盒 40 + 20 + 说明 27），
+    // 纯留白居中后整体上移 24（§11.1 光学居中）。不用 vh/height:100%——本版 litehtml
+    // 下百分比高度会按文档自身高度解析，算出远超视口的高度（实测画布 3.75 倍视口）。
+    const float viewport_h = viewport_h_doc();
+    const int pad_top = static_cast<int>(std::max(16.0f, (viewport_h - 175.0f) * 0.5f - 24.0f));
+    std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
-        {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
-        {"title", std::string(lang::tr_or(titleKey, titleDef))},
-        {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
-        {"detail", escape_html(msg)},
-        {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
-        {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},
+        {"theme_vars", ui_css::theme_vars(theme::current())},
+        {"pad_top", std::to_string(pad_top)},
+        {"eyebrow", escape_html(state)},
+        {"title", escape_html(std::string(lang::tr_or("msg.err_title", copy.title)))},
+        {"body", escape_html(desc)},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;
+}
+
+} // namespace
+
+std::string compose_error_html(int errorKind, const std::string& msg)
+{
+    // msg 是技术细节（可能含错误码/路径）：按 §11 不进正文，只写日志。
+    (void)msg;
+    return render_error_page(errorKind, std::string());
+}
+
+std::string compose_error_html(const notify::LoadFailureInfo& failure)
+{
+    // 结构化失败只用于决定「类别」与日志，页面本身仍只有四件元素（§11）。
+    return render_error_page(failure.kind, std::string());
 }
 
 // P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时
@@ -969,7 +992,7 @@ std::string about_html_with_links()
 void show_about_detail(const std::string& which)
 {
     if (!g_displayPanel) return;
-    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
     const aboutpage::AboutVars v = aboutpage::make_vars(english);
     const std::string title = (which == "license")
         ? esc("about.license") : esc("about.notice");
@@ -1061,7 +1084,7 @@ std::string shortcut_help_html()
 
     const std::string count_text = std::to_string(rows.size());
     std::string html = ui_pages::render(ui_pages::load("shortcut-help"), "{{rows}}", {
-        {"lang", std::string(lang::current_code())},
+        {"lang", lang::current_code()},
         {"title", tr_or_esc("shortcut.help.title", "快捷键帮助")},
         {"count", htmlpanel::escape_html(count_text)},
         {"unit", tr_or_esc("shortcut.help.unit", "项")},
@@ -1131,7 +1154,7 @@ std::string custom_theme_html()
         return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
     };
     std::string html = ui_pages::render(ui_pages::load("custom-theme"), "{{tc_preview}}", {
-        {"lang", std::string(lang::current_code())},
+        {"lang", lang::current_code()},
         {"title", tr_or_esc("theme.custom.title", "自定义主题")},
         {"hint", tr_or_esc("theme.custom.hint",
             "保存后立即应用并写入 setting.toml；在偏好设置「外观」中选择“自定义”模式生效。")},
