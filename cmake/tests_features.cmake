@@ -189,6 +189,14 @@ target_compile_features(test_flow_plan PRIVATE cxx_std_17)
 add_test(NAME flow_plan COMMAND test_flow_plan)
 
 # 单像素所有者守卫：连续滚动条带帧只允许基帧一个像素所有者（防叠影复发）。
+# 诊断输出格式安全：格式串转换符个数 vs 实参个数（见 StatsFormat.h）。
+add_executable(test_stats_format tests/unit/test_stats_format.cpp)
+target_include_directories(test_stats_format PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_stats_format PRIVATE cxx_std_17)
+add_test(NAME stats_format COMMAND test_stats_format)
+
 add_test(NAME single_pixel_owner
          COMMAND ${CMAKE_COMMAND}
                  -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
