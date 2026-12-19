@@ -58,13 +58,10 @@ namespace {
         return false;
     }
 
-    // 图像条目判定
+    // 图像条目判定：与 CBZ/EPUB 共用同一集合（TextUtil.h），避免同一本书
+    // 换个容器扩展名后页数不同；类型最终由解码端按魔数确认。
     bool is_image_name(const std::string& name) {
-        const size_t dot = name.find_last_of('.');
-        if (dot == std::string::npos) return false;
-        std::string ext = bookutil::ascii_lower(name.substr(dot));
-        return ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
-               ext == ".bmp" || ext == ".gif" || ext == ".webp";
+        return bookutil::is_image_entry_name(name);
     }
 
     // 自然排序（数字段按数值比较），同 CBZ

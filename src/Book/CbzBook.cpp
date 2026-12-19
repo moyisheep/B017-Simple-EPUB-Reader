@@ -22,13 +22,16 @@ namespace {
     constexpr size_t CBZ_PAGE_CACHE_BYTES = 256ull * 1024 * 1024;  // 页缓存字节预算
     constexpr size_t CBZ_PAGE_CACHE_ENTRIES = 64;
 
+    // 扩展名只做快速筛选；真正的类型由魔数确认（bookutil::image_magic_ext）。
+    // 页条目判定与 E/ 资源共用同一集合，见 TextUtil.h。
     bool is_image_name(const std::string& name) {
-        const size_t dot = name.find_last_of('.');
-        if (dot == std::string::npos) return false;
-        std::string ext = bookutil::ascii_lower(name.substr(dot));
-        return ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
-               ext == ".bmp" || ext == ".gif";
+        return bookutil::is_image_entry_name(name);
     }
+
+    // 魔数补扫上限：仅当扩展名一个都没命中时才跑，读条目整条解压嗅探头 32 字节
+    // （miniz 无分段解压接口），因此对条目数和解压尺寸都设上限。
+    constexpr size_t CBZ_SNIFF_MAX_ENTRIES = 512;
+    constexpr size_t CBZ_SNIFF_MAX_SIZE = 4ull * 1024 * 1024;
 
     // 自然排序比较：数字段按数值比，其余按大小写不敏感字符比
     bool natural_less(const std::string& a, const std::string& b) {
@@ -163,6 +166,30 @@ bool CBZBook::load(const std::string& path) {
         if (lname.find("__macosx/") != std::string::npos) continue;
         if (!is_image_name(name)) continue;
         impl->page_names.emplace_back(name);
+    }
+    // 扩展名一个都没命中：按魔数补扫（无扩展名/改名的扫描包）。
+    // 只对尺寸受控的前 CBZ_SNIFF_MAX_ENTRIES 个条目嗅探，避免把大条目整条读入。
+    if (impl->page_names.empty()) {
+        for (unsigned i = 0; i < n && impl->page_names.size() < CBZ_SNIFF_MAX_ENTRIES; ++i) {
+            char name[512] = {};
+            if (!mz_zip_reader_get_filename(&impl->zip, i, name, sizeof(name))) continue;
+            const std::string lname = bookutil::ascii_lower(name);
+            if (lname.find("__macosx/") != std::string::npos) continue;
+            if (!lname.empty() && lname.back() == '/') continue;   // 目录条目
+            mz_zip_archive_file_stat st{};
+            if (!mz_zip_reader_file_stat(&impl->zip, i, &st)) continue;
+            if (st.m_uncomp_size == 0 || st.m_uncomp_size > CBZ_SNIFF_MAX_SIZE) continue;
+            std::vector<uint8_t> head;
+            size_t out_len = 0;
+            void* data = mz_zip_reader_extract_to_heap(&impl->zip, i, &out_len, 0);
+            if (!data) continue;
+            if (out_len >= 32) head.assign(static_cast<uint8_t*>(data),
+                                           static_cast<uint8_t*>(data) + 32);
+            mz_free(data);
+            if (head.empty() || !bookutil::image_magic_ext(head.data(), head.size()))
+                continue;
+            impl->page_names.emplace_back(name);
+        }
     }
     std::sort(impl->page_names.begin(), impl->page_names.end(), natural_less);
     if (impl->page_names.size() > CBZ_MAX_PAGES)
