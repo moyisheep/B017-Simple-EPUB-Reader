@@ -84,8 +84,14 @@ function(sr_test_deploy_runtime _target)
         # clang_rt.asan_dynamic 必须与编译该 exe 的工具集版本一致；
         # vcruntime/msvcp 一并随 exe 部署，避免系统 System32 的更新版 CRT 触发
         # "interception failed for a targeted function"（历史上踩过）。
+        #
+        # Debug 配置（/MDd）链接的是 clang_rt.asan_dbg_dynamic-x86_64.dll，
+        # Release（/MD）才是 clang_rt.asan_dynamic-x86_64.dll——两个都拷，
+        # 否则 Debug 树启动即 0xC0000135（本通道第一次跑就踩了）。
+        # Debug CRT（msvcp140d/vcruntime140d/ucrtbased）在 System32 自有，无需部署。
         foreach(_dir IN LISTS _sr_asan_dirs)
-            foreach(_pat "clang_rt.asan_dynamic-x86_64.dll"
+            foreach(_pat "clang_rt.asan_dbg_dynamic-x86_64.dll"
+                         "clang_rt.asan_dynamic-x86_64.dll"
                          "vcruntime140.dll" "vcruntime140_1.dll"
                          "msvcp140.dll" "msvcp140_1.dll" "msvcp140_2.dll"
                          "msvcp140_atomic_wait.dll" "msvcp140_codecvt_ids.dll")

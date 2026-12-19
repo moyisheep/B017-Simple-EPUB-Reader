@@ -61,3 +61,7 @@ sr_crash_*.meta.txt
 .qoder/
 .trae/
 smoke/
+
+# 2026-12-19：工作区内线程 worktree / 构建目录（CREW.md 硬规则：checkout 与构建都放工作区内）
+.worktrees/
+.build/
