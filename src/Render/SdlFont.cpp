@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -114,10 +115,14 @@ void FontLibrary::release_all()
     // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
     // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
     // （崩溃转储 sr_crash_20261218-121410 / 121603）。
+    // 释放顺序：hb 字体（引用 face）→ 线程克隆面 → canonical 面 → 字节。
+    for (FT_Face f : thread_faces) if (f) FT_Done_Face(f);
+    thread_faces.clear();
     for (auto& kv : sys_faces) if (kv.second) FT_Done_Face(kv.second);
     for (auto& kv : mem_face_cache) if (kv.second) FT_Done_Face(kv.second);
     sys_faces.clear();
     mem_face_cache.clear();
+    sources.clear();
     font_data.clear();
 }
 
@@ -176,6 +181,13 @@ FT_Face FontLibrary::system_face(const std::string& file, int face_index)
     FT_Face face = nullptr;
     if (FT_New_Face(ft, file.c_str(), face_index, &face) != 0) face = nullptr;
     sys_faces.emplace(key, face);
+    if (face) {
+        FaceSource src;
+        src.kind = FaceSource::Kind::system;
+        src.file = file;
+        src.index = face_index;
+        register_source(face, std::move(src));
+    }
     return face;
 }
 
@@ -203,6 +215,10 @@ FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::ui
     if (FT_New_Memory_Face(ft, bytes->data(), static_cast<FT_Long>(bytes->size()), 0, &face) != 0)
         return nullptr;
     mem_face_cache.emplace(h, face);
+    FaceSource src;
+    src.kind = FaceSource::Kind::memory;
+    src.bytes = bytes;
+    register_source(face, std::move(src));
     return face;
 }
 
@@ -254,6 +270,115 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
         g_cp_face_cache.emplace(cp, found);
     }
     return found ? found : rec.base;
+}
+
+// ---- 字面来源登记 + 线程局部 face 池（字体服务重构 S2）----
+namespace {
+// 每线程 face 池：canonical FT_Face → 本线程克隆。池本身故意不析构（静态/线程局部
+// 析构顺序未定义）；克隆 face 的所有权在 FontLibrary::thread_faces，统一释放。
+struct TlFacePool {
+    std::unordered_map<FT_Face, FT_Face> clone_of;
+    std::unordered_map<FT_Face, std::uint64_t> last_use;
+    std::uint64_t tick = 0;
+    std::size_t limit = 8;   // 每线程上限：超限按最久未用淘汰并 FT_Done_Face
+    // clear_thread_faces() 会释放所有线程的克隆面；线程下次访问时按代际号丢弃旧表，
+    // 否则池里残留的是已 FT_Done_Face 的悬垂指针。
+    std::uint64_t gen = 0;
+};
+// 克隆面代际号：clear_thread_faces() 递增，各线程池按此丢弃失效条目。
+std::atomic<std::uint64_t> g_thread_face_gen{0};
+TlFacePool& tl_pool()
+{
+    static thread_local TlFacePool* pool = new TlFacePool();
+    return *pool;
+}
+} // namespace
+
+void FontLibrary::register_source(FT_Face face, FaceSource src)
+{
+    if (!face) return;
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    sources[face] = std::move(src);
+}
+
+FT_Face FontLibrary::thread_face_locked(FT_Face canonical)
+{
+    TlFacePool& pool = tl_pool();
+    const std::uint64_t gen = g_thread_face_gen.load(std::memory_order_relaxed);
+    if (pool.gen != gen) {   // clear_thread_faces() 已释放旧克隆：丢弃本地索引
+        pool.clone_of.clear();
+        pool.last_use.clear();
+        pool.gen = gen;
+    }
+    if (pool.limit == 0) return canonical;          // 关池：退回共享 canonical
+    auto it = pool.clone_of.find(canonical);
+    if (it != pool.clone_of.end()) {
+        pool.last_use[canonical] = ++pool.tick;
+        return it->second;
+    }
+    auto sit = sources.find(canonical);
+    if (sit == sources.end()) return canonical;     // 无来源登记：退回共享 canonical
+    const FaceSource& src = sit->second;
+    FT_Face clone = nullptr;
+    if (src.kind == FaceSource::Kind::system) {
+        if (FT_New_Face(ft, src.file.c_str(), src.index, &clone) != 0) clone = nullptr;
+    } else if (src.bytes && !src.bytes->empty()) {
+        if (FT_New_Memory_Face(ft, src.bytes->data(),
+                               static_cast<FT_Long>(src.bytes->size()), 0, &clone) != 0)
+            clone = nullptr;
+    }
+    if (!clone) return canonical;
+    // 每线程上限：淘汰最久未用的克隆（本线程独占，淘汰不会影响其他线程在用面）。
+    while (pool.clone_of.size() >= pool.limit) {
+        FT_Face victim = nullptr;
+        std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
+        for (const auto& kv : pool.clone_of) {
+            auto lu = pool.last_use.find(kv.first);
+            const std::uint64_t t = (lu == pool.last_use.end()) ? 0 : lu->second;
+            if (t <= oldest) { oldest = t; victim = kv.first; }
+        }
+        if (!victim) break;
+        auto vit = pool.clone_of.find(victim);
+        if (vit == pool.clone_of.end()) break;
+        FT_Face vf = vit->second;
+        pool.clone_of.erase(vit);
+        pool.last_use.erase(victim);
+        auto tit = std::find(thread_faces.begin(), thread_faces.end(), vf);
+        if (tit != thread_faces.end()) thread_faces.erase(tit);
+        if (vf) FT_Done_Face(vf);
+    }
+    pool.clone_of.emplace(canonical, clone);
+    pool.last_use[canonical] = ++pool.tick;
+    thread_faces.push_back(clone);
+    return clone;
+}
+
+FT_Face thread_face(FT_Face canonical)
+{
+    if (!canonical) return nullptr;
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    return font_library().thread_face_locked(canonical);
+}
+
+void set_thread_face_pool_limit(std::size_t n) { tl_pool().limit = n; }
+
+std::size_t thread_face_pool_size() { return tl_pool().clone_of.size(); }
+
+std::size_t thread_face_total_count()
+{
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    return font_library().thread_faces.size();
+}
+
+void clear_thread_faces()
+{
+    // 只在退出/测试（无并发绘制）时调用：会释放所有线程的克隆面。
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    FontLibrary& lib = font_library();
+    for (FT_Face f : lib.thread_faces) if (f) FT_Done_Face(f);
+    lib.thread_faces.clear();
+    // 递增代际号：各线程池下次访问自我清空，避免残留已释放的克隆面。
+    g_thread_face_gen.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::recursive_mutex& ft_mutex() { return g_ft_mtx; }
@@ -450,6 +575,10 @@ MathFontSet& math_font_set()
                                        static_cast<FT_Long>(bytes->size()), 0, &face) != 0) continue;
                 s.tf[b][i] = face;
                 s.keep.push_back(bytes);
+                FaceSource msrc;
+                msrc.kind = FaceSource::Kind::memory;
+                msrc.bytes = bytes;
+                lib.register_source(face, std::move(msrc));
                 any = true;
             }
         }

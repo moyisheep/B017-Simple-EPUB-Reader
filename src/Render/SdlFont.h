@@ -63,6 +63,17 @@ struct PrivateFont {
     std::string family;
 };
 
+// 字体源身份：把 canonical FT_Face 映射回「它从哪来」，供按线程克隆等价字面。
+// memory 源持有字节的 shared_ptr：克隆面只新增 FT_Face 结构（2~6KB），不复制字体
+// 字节（FT_New_Memory_Face 只引用数据），因此内嵌字体多的书不会随线程数翻倍。
+struct FaceSource {
+    enum class Kind { system, memory };
+    Kind kind = Kind::system;
+    std::string file;                                        // system：文件路径（UTF-8）
+    int index = 0;                                           // system：face index
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;  // memory：唯一字节
+};
+
 // 字体库：持有 FT_Library、fontconfig 配置与字面缓存。
 // 进程级单例，只负责「字面活多久」：所有内存字面由 mem_face_cache 唯一持有、
 // 系统字面由 sys_faces 唯一持有，进程退出统一释放一次（私有字体表只借用 FT_Face）。
@@ -90,7 +101,27 @@ struct FontLibrary {
     FT_Face memory_face(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes);
     // 逐码点回退：在 base+chain 中找覆盖 cp 的字面；都没有则 fontconfig 覆盖匹配。
     FT_Face covering_face(const SdlFontRec& rec, std::uint32_t cp);
+
+    // ---- 字面来源登记 + 线程局部 face 池（字体服务重构 S2）----
+    // canonical face → 来源。建面（system_face/memory_face/数学字面）时登记。
+    std::unordered_map<FT_Face, FaceSource> sources;
+    // 所有线程克隆面：release_all() 统一 FT_Done_Face（唯一所有权，避免重复释放）。
+    std::vector<FT_Face> thread_faces;
+    void register_source(FT_Face face, FaceSource src);
+    // 取/建「当前线程专用」的等价字面；无来源登记时退回 canonical（仍正确，只是共享）。
+    FT_Face thread_face_locked(FT_Face canonical);
 };
+
+// 当前线程用于绘制/测量的等价字面（内部按来源克隆并按每线程上限 LRU 复用）。
+// canonical 为 nullptr 时返回 nullptr。线程安全；返回的 face 只能在本线程使用。
+FT_Face thread_face(FT_Face canonical);
+// 每线程 face 池上限（默认 8；0 表示不缓存，每次现建现毁）。写进提交说明的策略值。
+void set_thread_face_pool_limit(std::size_t n);
+// 诊断/测试：当前线程池内 face 数、进程级线程 face 总数。
+std::size_t thread_face_pool_size();
+std::size_t thread_face_total_count();
+// 清空并释放全部线程克隆面（release_all 内部调用；测试也可显式调用）。
+void clear_thread_faces();
 FontLibrary& font_library();
 
 // 文本分段：按码点覆盖把 [begin,end) 切成若干 (字面, 区间)。供宽度/绘制共用。
