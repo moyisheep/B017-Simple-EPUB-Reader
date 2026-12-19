@@ -229,6 +229,7 @@ add_test(NAME toc_model COMMAND test_toc_model)
 add_executable(test_custom_theme
     tests/unit/test_custom_theme.cpp
     src/Core/CustomTheme.cpp
+    src/Core/Theme.cpp          # custom_theme::build 经 theme::preset_tokens 取语义色基准
 )
 target_include_directories(test_custom_theme PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
