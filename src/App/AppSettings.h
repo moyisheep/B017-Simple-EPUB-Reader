@@ -125,8 +125,15 @@ struct AppSettings {
 
     // D7 排版参数（经全局 CSS 注入；0=关闭）
     int paragraph_spacing_px = 0;    // 段间距
-    float first_line_indent_em = 0;  // 首行缩进（em）
-    bool text_align_justify = false; // 两端对齐
+    // 首行缩进默认 2em：中文排版的默认预期就是两字缩进，顶格显得塌。
+    // 注入的是零优先级选择器（:where(p)），作者 CSS 声明了 text-indent 就以作者为准。
+    float first_line_indent_em = 2.0f;  // 首行缩进（em）
+    // 两端对齐默认开：中文正文的常规排法（实测行内每字 0.24px、拉丁词间 0.63~2.76px，
+    // 无大空隙），作者 CSS 的 text-align 仍然优先。
+    bool text_align_justify = true; // 两端对齐
+    // 中西文（汉字 ↔ 拉丁字母/数字）之间的额外间隙（em）。0 = 关（默认）。
+    // 只作用于绘制笔位，不参与版式测量 —— 开启后换行结果与关闭时一致。
+    float cjk_latin_spacing_em = 0.0f;
 
     // M4 正文覆盖：书内 CSS 的 pt 字号 / !important 字体不得改写用户设置
     bool body_font_override = false;         // 字号覆盖（[typography] body_font_override）
