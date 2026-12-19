@@ -291,7 +291,7 @@ public:
             pf_->queued.insert(key);
             pf_->inflight.fetch_add(1, std::memory_order_relaxed);
         }
-        sr_dbg("[pf] queue " + key);
+        plat::debug_log("[pf] queue " + key);
         auto state = pf_;
         auto book = book_;
         const uint64_t gen = state->gen.load();
@@ -327,7 +327,7 @@ public:
                 state->dims[key] = { w, h };
                 state->ready[key] = std::move(rgba);
                 state->ready_order.push_back(key);
-                sr_dbg("[pf] ready " + key);
+                plat::debug_log("[pf] ready " + key);
             }).detach();
         } catch (const std::system_error&) {
             // 线程建不出来（资源耗尽）：归还并发配额，否则该容器预取永久停摆。
@@ -362,7 +362,7 @@ public:
         img.rgba = std::move(rgba);
         img_put(key, std::move(img));
         img_evict();
-        sr_dbg("[pf] take " + key);
+        plat::debug_log("[pf] take " + key);
         return true;
     }
 
@@ -907,12 +907,12 @@ public:
                     std::vector<std::uint8_t> sfnt;
                     std::string derr;
                     if (srfont::decode_container_font(*bytes, sfnt, &derr)) {
-                        sr_dbg("woff decoded: " + pf.href + " -> sfnt " +
+                        plat::debug_log("woff decoded: " + pf.href + " -> sfnt " +
                                std::to_string(sfnt.size()) + " bytes");
                         bytes = std::make_shared<const std::vector<std::uint8_t>>(
                             std::move(sfnt));
                     } else {
-                        sr_dbg("woff decode failed: " + pf.href + " (" + derr + ")");
+                        plat::debug_log("woff decode failed: " + pf.href + " (" + derr + ")");
                     }
                 }
                 pf.memory_ok = bytes && !bytes->empty() &&
@@ -923,7 +923,7 @@ public:
                 }
                 const bool woff2 = pf.href.size() >= 5 &&
                     pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
-                sr_dbg("private font load failed: " + pf.href +
+                plat::debug_log("private font load failed: " + pf.href +
                        (woff2 ? " (woff2 解码/解析失败)" : " (woff/ttf/otf 解析失败)"));
             }
             render::FontMemoryAliasMap aliasMem;

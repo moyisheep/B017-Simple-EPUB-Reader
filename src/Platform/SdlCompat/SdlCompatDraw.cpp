@@ -1,5 +1,5 @@
 // SdlCompatDraw.cpp —— wxDC / wxGraphicsContext / 字体度量 / 图像与位图编解码。
-#include "sr_internal.h"
+#include "SdlCompatInternal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,7 +50,7 @@ struct TypefaceKeyHash {
     }
 };
 
-FT_Face sr_primary_typeface(const std::wstring& face, int weight, bool italic)
+FT_Face primary_typeface(const std::wstring& face, int weight, bool italic)
 {
     static std::unordered_map<TypefaceKey, FT_Face, TypefaceKeyHash> cache;
     TypefaceKey key{face, weight, italic};
@@ -60,39 +60,39 @@ FT_Face sr_primary_typeface(const std::wstring& face, int weight, bool italic)
     const bool bold = weight >= 600;
     std::string file; int idx = 0;
     FT_Face tf = nullptr;
-    const std::string f8 = face.empty() ? std::string("sans-serif") : sr_wide_to_utf8(face);
+    const std::string f8 = face.empty() ? std::string("sans-serif") : plat::wide_to_utf8(face);
     if (lib.match_system(f8, bold, italic, file, idx)) tf = lib.system_face(file, idx);
     if (!tf && lib.match_system("sans-serif", bold, italic, file, idx)) tf = lib.system_face(file, idx);
     cache[key] = tf;
     return tf;
 }
 
-FT_Face sr_fallback_typeface(uint32_t cp, int /*weight*/, bool /*italic*/)
+FT_Face fallback_typeface(uint32_t cp, int /*weight*/, bool /*italic*/)
 {
     return render::sdl_detail::fallback_face_cp(cp);
 }
 
-inline float sr_font_px(const wxFont& f)
+inline float font_pixel_size(const wxFont& f)
 {
     if (f.px_ > 0) return static_cast<float>(f.px_);
     return static_cast<float>(f.pt_ * 96.0 / 72.0);
 }
 
-inline SrRGBA sr_rgba(const wxColour& c)
+inline SrRGBA to_rgba(const wxColour& c)
 {
     return SrRGBA{c.Red(), c.Green(), c.Blue(), c.Alpha()};
 }
 
 // 遍历文本：按主字体/回退字体分段，调用 fn(typeface, utf8_run, utf8_len)
 template <class Fn>
-void sr_for_each_run(const std::wstring& text, FT_Face primary, int weight, bool italic,
+void for_each_run(const std::wstring& text, FT_Face primary, int weight, bool italic,
                      const Fn& fn)
 {
     const size_t n = text.size();
     if (n == 0) return;
     auto face_for = [&](uint32_t cp) -> FT_Face {
         if (primary && (cp < 0x80 || render::sdl_detail::char_index(primary, cp) != 0)) return primary;
-        if (FT_Face fb = sr_fallback_typeface(cp, weight, italic)) return fb;
+        if (FT_Face fb = fallback_typeface(cp, weight, italic)) return fb;
         return primary;
     };
     size_t i = 0;
@@ -104,7 +104,7 @@ void sr_for_each_run(const std::wstring& text, FT_Face primary, int weight, bool
             if (lo >= 0xDC00 && lo <= 0xDFFF) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); adv = 2; }
         }
         FT_Face use = face_for(cp);
-        std::string run8 = sr_wide_to_utf8(text.c_str() + i, adv);
+        std::string run8 = plat::wide_to_utf8(text.c_str() + i, adv);
         i += adv;
         while (i < n) {
             uint32_t c2 = static_cast<uint32_t>(text[i]);
@@ -114,32 +114,32 @@ void sr_for_each_run(const std::wstring& text, FT_Face primary, int weight, bool
                 if (lo >= 0xDC00 && lo <= 0xDFFF) { c2 = 0x10000 + ((c2 - 0xD800) << 10) + (lo - 0xDC00); a2 = 2; }
             }
             if (face_for(c2) != use) break;
-            run8 += sr_wide_to_utf8(text.c_str() + i, a2);
+            run8 += plat::wide_to_utf8(text.c_str() + i, a2);
             i += a2;
         }
         fn(use, run8.c_str(), run8.size());
     }
 }
 
-float sr_measure_text(const std::wstring& text, const wxFont& f)
+float measure_text(const std::wstring& text, const wxFont& f)
 {
-    const float px = sr_font_px(f);
+    const float px = font_pixel_size(f);
     if (px <= 0.0f || text.empty()) return 0.0f;
-    FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    FT_Face primary = primary_typeface(f.face_, f.weight_, f.italic_);
     // 测量缓存：状态栏/目录 ellipsize 逐字缩减 + 每帧重复测量，软件测量下 O(n²)
     // 放大；按 (字面,字号,文本) 缓存后跨帧命中，退化为 O(n) 查表。
     // 字形加载已走线程字面（get_glyph 内部无线程争用），本表自身需要互斥。
     static std::mutex cache_mtx;
     static std::unordered_map<std::string, float> cache;
     const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(primary)) + "|" +
-                            std::to_string(px) + "|" + sr_wide_to_utf8(text);
+                            std::to_string(px) + "|" + plat::wide_to_utf8(text);
     {
         std::lock_guard<std::mutex> lk(cache_mtx);
         auto it = cache.find(key);
         if (it != cache.end()) return it->second;
     }
     float total = 0.0f;
-    sr_for_each_run(text, primary, f.weight_, f.italic_,
+    for_each_run(text, primary, f.weight_, f.italic_,
                     [&](FT_Face tf, const char* data, size_t len) {
         // 字形 advance 求和（走字形缓存），避免每次测量都建 HarfBuzz font/buffer。
         if (!tf) return;
@@ -173,13 +173,13 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
     return total;
 }
 
-void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yTop,
+void draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yTop,
                   const wxFont& f, const wxColour& colour)
 {
     if (!canvas || text.empty()) return;
-    const float px = sr_font_px(f);
+    const float px = font_pixel_size(f);
     if (px <= 0.0f) return;
-    FT_Face primary = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    FT_Face primary = primary_typeface(f.face_, f.weight_, f.italic_);
     if (!primary) return;
     const double ds = canvas->curScale();
     const float devpx = static_cast<float>(px * ds);
@@ -189,8 +189,8 @@ void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float
     const float ascent = ascMetric;
     const double baseline = canvas->mapY(yTop) + ascent;
     double penX = canvas->mapX(x);
-    const SrRGBA col = sr_rgba(colour);
-    sr_for_each_run(text, primary, f.weight_, f.italic_,
+    const SrRGBA col = to_rgba(colour);
+    for_each_run(text, primary, f.weight_, f.italic_,
                     [&](FT_Face tf, const char* data, size_t len) {
         if (!tf) return;
         // 逐码点取字形位图（缓存），按设备像素落位。
@@ -215,11 +215,11 @@ void sr_draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float
     });
 }
 
-float sr_text_height(const wxFont& f)
+float text_height(const wxFont& f)
 {
-    const float px = sr_font_px(f);
+    const float px = font_pixel_size(f);
     if (px <= 0.0f) return 0.0f;
-    FT_Face tf = sr_primary_typeface(f.face_, f.weight_, f.italic_);
+    FT_Face tf = primary_typeface(f.face_, f.weight_, f.italic_);
     if (!tf) return px * 1.2f;
     float asc = 0.0f, desc = 0.0f;
     if (!render::sdl_detail::face_line_metrics(tf, px, &asc, &desc)) return px * 1.2f;
@@ -232,7 +232,7 @@ struct FontMetricsInfo {
     float height = 0;
 };
 
-bool sr_write_png_rgba(const wxString& name, const unsigned char* rgba, int w, int h)
+bool write_png_rgba(const wxString& name, const unsigned char* rgba, int w, int h)
 {
     if (!rgba || w <= 0 || h <= 0) return false;
 #if defined(SR_COMPAT_HAS_STB_WRITE)
@@ -289,7 +289,7 @@ struct wxDC::Data {
 
 static SrSoftCanvas* dc_ensure_canvas(wxDC& dc);
 
-void sr_render_deferred_window(wxDC::Data* d);
+void render_deferred_window(wxDC::Data* d);
 
 wxDC::wxDC() : d_(new Data())
 {
@@ -328,7 +328,7 @@ static SrSoftCanvas* dc_ensure_canvas(wxDC& dc)
 {
     if (!dc.d_) return nullptr;
     if (dc.d_->canvas) return dc.d_->canvas;
-    if (dc.d_->deferredWin) sr_render_deferred_window(dc.d_);
+    if (dc.d_->deferredWin) render_deferred_window(dc.d_);
     return dc.d_->canvas;
 }
 
@@ -350,7 +350,7 @@ void wxDC::Clear()
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || !d_) return;
     if (d_->background.IsTransparent()) return;
-    c->drawPaint(sr_rgba(d_->background.GetColour()));
+    c->drawPaint(to_rgba(d_->background.GetColour()));
 }
 
 void wxDC::DrawRectangle(int x, int y, int w, int h)
@@ -358,9 +358,9 @@ void wxDC::DrawRectangle(int x, int y, int w, int h)
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
     if (!d_->brush.IsTransparent())
-        c->fillRect(x, y, w, h, sr_rgba(d_->brush.GetColour()));
+        c->fillRect(x, y, w, h, to_rgba(d_->brush.GetColour()));
     if (!d_->pen.IsTransparent())
-        c->strokeRect(x, y, w, h, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
+        c->strokeRect(x, y, w, h, std::max(1, d_->pen.GetWidth()), to_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawRoundedRectangle(int x, int y, int w, int h, double radius)
@@ -368,16 +368,16 @@ void wxDC::DrawRoundedRectangle(int x, int y, int w, int h, double radius)
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
     if (!d_->brush.IsTransparent())
-        c->fillRRect(x, y, w, h, radius, sr_rgba(d_->brush.GetColour()));
+        c->fillRRect(x, y, w, h, radius, to_rgba(d_->brush.GetColour()));
     if (!d_->pen.IsTransparent())
-        c->strokeRRect(x, y, w, h, radius, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
+        c->strokeRRect(x, y, w, h, radius, std::max(1, d_->pen.GetWidth()), to_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawLine(int x1, int y1, int x2, int y2)
 {
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || d_->pen.IsTransparent()) return;
-    c->line(x1, y1, x2, y2, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
+    c->line(x1, y1, x2, y2, std::max(1, d_->pen.GetWidth()), to_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawCircle(int x, int y, int radius)
@@ -385,9 +385,9 @@ void wxDC::DrawCircle(int x, int y, int radius)
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
     if (!d_->brush.IsTransparent())
-        c->fillCircle(x, y, radius, sr_rgba(d_->brush.GetColour()));
+        c->fillCircle(x, y, radius, to_rgba(d_->brush.GetColour()));
     if (!d_->pen.IsTransparent())
-        c->strokeCircle(x, y, radius, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
+        c->strokeCircle(x, y, radius, std::max(1, d_->pen.GetWidth()), to_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawEllipse(int x, int y, int w, int h)
@@ -395,9 +395,9 @@ void wxDC::DrawEllipse(int x, int y, int w, int h)
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
     if (!d_->brush.IsTransparent())
-        c->fillOval(x, y, w, h, sr_rgba(d_->brush.GetColour()));
+        c->fillOval(x, y, w, h, to_rgba(d_->brush.GetColour()));
     if (!d_->pen.IsTransparent())
-        c->strokeOval(x, y, w, h, std::max(1, d_->pen.GetWidth()), sr_rgba(d_->pen.GetColour()));
+        c->strokeOval(x, y, w, h, std::max(1, d_->pen.GetWidth()), to_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawPolygon(int n, const wxPoint* pts, int fillStyle)
@@ -414,17 +414,17 @@ void wxDC::DrawPolygon(size_t n, const wxPoint* pts, int xoffset, int yoffset, i
     std::vector<double> xs(n), ys(n);
     for (size_t i = 0; i < n; ++i) { xs[i] = pts[i].x + xoffset; ys[i] = pts[i].y + yoffset; }
     if (!d_->brush.IsTransparent())
-        c->fillPolygon(xs.data(), ys.data(), static_cast<int>(n), sr_rgba(d_->brush.GetColour()));
+        c->fillPolygon(xs.data(), ys.data(), static_cast<int>(n), to_rgba(d_->brush.GetColour()));
     if (!d_->pen.IsTransparent())
         c->strokePolygon(xs.data(), ys.data(), static_cast<int>(n), std::max(1, d_->pen.GetWidth()),
-                         sr_rgba(d_->pen.GetColour()));
+                         to_rgba(d_->pen.GetColour()));
 }
 
 void wxDC::DrawText(const wxString& text, int x, int y)
 {
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c) return;
-    sr_draw_text(c, text.wstr(), static_cast<float>(x), static_cast<float>(y),
+    draw_text(c, text.wstr(), static_cast<float>(x), static_cast<float>(y),
                  d_->font, d_->textFg);
 }
 
@@ -436,7 +436,7 @@ void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)
     SrSoftCanvas* c = dc_ensure_canvas(*this);
     if (!c || !bmp.IsOk()) return;
     const int w = bmp.GetWidth(), h = bmp.GetHeight();
-    const unsigned char* data = bmp.sr_data();
+    const unsigned char* data = bmp.pixel_data();
     if (!data) return;
     // wx 语义：带 scale 的窗口 DC 上位图逻辑尺寸=像素/scale，设备目标恰为像素 1:1。
     // 落点必须经画布变换（合成画布带父窗偏移），否则位图会画到画布左上角而非本窗口原点。
@@ -508,20 +508,20 @@ wxSize wxDC::GetTextExtent(const wxString& text) const
 
 void wxDC::GetTextExtent(const wxString& text, int* w, int* h) const
 {
-    const float mw = sr_measure_text(text.wstr(), d_->font);
-    const float mh = sr_text_height(d_->font);
+    const float mw = measure_text(text.wstr(), d_->font);
+    const float mh = text_height(d_->font);
     if (w) *w = static_cast<int>(std::ceil(mw));
     if (h) *h = static_cast<int>(std::ceil(mh));
 }
 
 int wxDC::GetCharHeight() const
 {
-    return std::max(1, static_cast<int>(std::ceil(sr_text_height(d_->font))));
+    return std::max(1, static_cast<int>(std::ceil(text_height(d_->font))));
 }
 
 int wxDC::GetCharWidth() const
 {
-    return std::max(1, static_cast<int>(std::ceil(sr_measure_text(L"0", d_->font))));
+    return std::max(1, static_cast<int>(std::ceil(measure_text(L"0", d_->font))));
 }
 
 bool wxDC::Blit(int xdest, int ydest, int w, int h, wxDC* source, int xsrc, int ysrc)
@@ -560,7 +560,7 @@ bool wxDC::Blit(int xdest, int ydest, int w, int h, wxDC* source, int xsrc, int 
 wxWindowDC::wxWindowDC(wxWindow* window) : wxDC()
 {
     if (!window) return;
-    SrPaintCtx* ctx = sr_current_paint_ctx();
+    SrPaintCtx* ctx = plat::current_paint_ctx();
     if (ctx && ctx->canvas && ctx->window == window) {
         d_->canvas = ctx->canvas;
         d_->scale = ctx->scale > 0 ? ctx->scale : 1.0;
@@ -571,7 +571,7 @@ wxWindowDC::wxWindowDC(wxWindow* window) : wxDC()
     }
 }
 
-void sr_render_deferred_window(wxDC::Data* d)
+void render_deferred_window(wxDC::Data* d)
 {
     if (!d || !d->deferredWin) return;
     wxWindow* win = d->deferredWin;
@@ -584,7 +584,7 @@ void sr_render_deferred_window(wxDC::Data* d)
     SrSoftCanvas* canvas = surf.get();
     canvas->save();
     canvas->scale(scale);
-    sr_render_window_tree_to_canvas(win, canvas, scale, w, h);
+    plat::render_window_tree_to_canvas(win, canvas, scale, w, h);
     canvas->restore();
     d->surface = std::move(surf);
     d->canvas = canvas;
@@ -596,8 +596,8 @@ void sr_render_deferred_window(wxDC::Data* d)
 // wxMemoryDC / wxAutoBufferedPaintDC
 // ---------------------------------------------------------------------------
 namespace {
-void sr_mem_sync(wxDC::Data* d, wxBitmap* bound);
-void sr_mem_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp);
+void memory_sync(wxDC::Data* d, wxBitmap* bound);
+void memory_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp);
 }
 
 // 额外状态挂到全局映射：为简化，wxMemoryDC 在派生类中通过 d_ 字段管理 bitmap。
@@ -623,7 +623,7 @@ wxMemoryDC::wxMemoryDC(wxBitmap& bmp) : wxDC()
 
 wxMemoryDC::wxMemoryDC(wxWindow* window) : wxDC()
 {
-    sr_auto_window_ = window;
+    m_auto_window = window;
     g_mem_states[d_];
     g_mem_states[d_].d = d_;
     wxSize sz = window ? window->GetClientSize() : wxSize(1, 1);
@@ -646,18 +646,18 @@ wxMemoryDC::~wxMemoryDC()
     if (!d_) return;
     auto it = g_mem_states.find(d_);
     if (it != g_mem_states.end()) {
-        if (it->second.bound.IsOk()) sr_mem_sync(d_, &it->second.bound);
+        if (it->second.bound.IsOk()) memory_sync(d_, &it->second.bound);
         g_mem_states.erase(it);
     }
 }
 
 namespace {
-void sr_mem_sync(wxDC::Data* d, wxBitmap* bound)
+void memory_sync(wxDC::Data* d, wxBitmap* bound)
 {
     if (!d || !d->surface || !bound) return;
     const int w = bound->GetWidth(), h = bound->GetHeight();
     if (w <= 0 || h <= 0) return;
-    unsigned char* dst = bound->sr_data();
+    unsigned char* dst = bound->pixel_data();
     if (!dst) return;
     // 软件画布为 straight alpha，直接拷贝（免 premul→straight 反算）。
     SrSoftCanvas* s = d->surface.get();
@@ -679,7 +679,7 @@ void sr_mem_sync(wxDC::Data* d, wxBitmap* bound)
     }
 }
 
-void sr_mem_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp)
+void memory_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp)
 {
     if (!d) return;
     if (d->canvas && d->clipDepth > 0) {
@@ -696,7 +696,7 @@ void sr_mem_bind(wxDC::Data* d, wxBitmap* bound, const wxBitmap& bmp)
     const int w = bmp.GetWidth(), h = bmp.GetHeight();
     if (w <= 0 || h <= 0) return;
     auto surf = std::make_unique<SrSoftCanvas>(w, h);
-    const unsigned char* src = bmp.sr_data();
+    const unsigned char* src = bmp.pixel_data();
     if (src) {
         std::uint8_t* rgba = surf->pixels();
         const size_t n = static_cast<size_t>(w) * h;
@@ -725,7 +725,7 @@ void wxMemoryDC::SelectObject(wxBitmap& bmp)
         it = g_mem_states.find(d_);
     }
     SrMemState& st = it->second;
-    if (st.bound.IsOk()) sr_mem_sync(d_, &st.bound);
+    if (st.bound.IsOk()) memory_sync(d_, &st.bound);
     if (!st.bound.IsOk() && d_->surface) {
         // 自动缓冲 DC（无宿主位图）：释放表面
         if (d_->canvas && d_->clipDepth > 0) {
@@ -734,7 +734,7 @@ void wxMemoryDC::SelectObject(wxBitmap& bmp)
         d_->surface.reset();
         d_->canvas = nullptr;
     }
-    sr_mem_bind(d_, &st.bound, bmp);
+    memory_bind(d_, &st.bound, bmp);
 }
 
 wxAutoBufferedPaintDC::wxAutoBufferedPaintDC(wxWindow* window) : wxMemoryDC(window) {}
@@ -747,8 +747,8 @@ wxAutoBufferedPaintDC::~wxAutoBufferedPaintDC()
     if (d_->canvas && d_->clipDepth > 0) {
         while (d_->clipDepth > 0) { d_->canvas->restore(); --d_->clipDepth; }
     }
-    SrPaintCtx* ctx = sr_current_paint_ctx();
-    if (ctx && ctx->canvas && sr_auto_window_) {
+    SrPaintCtx* ctx = plat::current_paint_ctx();
+    if (ctx && ctx->canvas && m_auto_window) {
         // 窗口自绘内容恒不透明且整幅覆盖客户区：设备坐标 1:1 直拷（opaque memcpy）。
         SrSoftCanvas* surf = d_->surface.get();
         ctx->canvas->blitDevice(surf->pixels(), surf->width(), surf->height(),
@@ -795,7 +795,7 @@ wxGraphicsContext::~wxGraphicsContext()
     impl_ = nullptr;
 }
 
-static wxGraphicsContext* sr_create_gc(wxDC& dc)
+static wxGraphicsContext* create_gc(wxDC& dc)
 {
     SrSoftCanvas* c = dc_ensure_canvas(dc);
     if (!c) return nullptr;
@@ -809,15 +809,15 @@ static wxGraphicsContext* sr_create_gc(wxDC& dc)
 
 wxGraphicsContext* wxGraphicsContext::Create(const wxMemoryDC& dc)
 {
-    return sr_create_gc(const_cast<wxMemoryDC&>(dc));
+    return create_gc(const_cast<wxMemoryDC&>(dc));
 }
 wxGraphicsContext* wxGraphicsContext::Create(const wxWindowDC& dc)
 {
-    return sr_create_gc(const_cast<wxWindowDC&>(dc));
+    return create_gc(const_cast<wxWindowDC&>(dc));
 }
 wxGraphicsContext* wxGraphicsContext::Create(const wxPrinterDC& dc)
 {
-    return sr_create_gc(const_cast<wxPrinterDC&>(dc));
+    return create_gc(const_cast<wxPrinterDC&>(dc));
 }
 
 void wxGraphicsContext::Flush() {}
@@ -828,33 +828,33 @@ void wxGraphicsContext::DrawRectangle(double x, double y, double w, double h)
 {
     if (!impl_ || !impl_->canvas) return;
     if (!impl_->brush.IsTransparent())
-        impl_->canvas->fillRect(x, y, w, h, sr_rgba(impl_->brush.GetColour()));
+        impl_->canvas->fillRect(x, y, w, h, to_rgba(impl_->brush.GetColour()));
     if (!impl_->pen.IsTransparent())
-        impl_->canvas->strokeRect(x, y, w, h, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
+        impl_->canvas->strokeRect(x, y, w, h, std::max(1, impl_->pen.GetWidth()), to_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::DrawRoundedRectangle(double x, double y, double w, double h, double radius)
 {
     if (!impl_ || !impl_->canvas) return;
     if (!impl_->brush.IsTransparent())
-        impl_->canvas->fillRRect(x, y, w, h, radius, sr_rgba(impl_->brush.GetColour()));
+        impl_->canvas->fillRRect(x, y, w, h, radius, to_rgba(impl_->brush.GetColour()));
     if (!impl_->pen.IsTransparent())
-        impl_->canvas->strokeRRect(x, y, w, h, radius, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
+        impl_->canvas->strokeRRect(x, y, w, h, radius, std::max(1, impl_->pen.GetWidth()), to_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::DrawEllipse(double x, double y, double w, double h)
 {
     if (!impl_ || !impl_->canvas) return;
     if (!impl_->brush.IsTransparent())
-        impl_->canvas->fillOval(x, y, w, h, sr_rgba(impl_->brush.GetColour()));
+        impl_->canvas->fillOval(x, y, w, h, to_rgba(impl_->brush.GetColour()));
     if (!impl_->pen.IsTransparent())
-        impl_->canvas->strokeOval(x, y, w, h, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
+        impl_->canvas->strokeOval(x, y, w, h, std::max(1, impl_->pen.GetWidth()), to_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::DrawLine(double x1, double y1, double x2, double y2)
 {
     if (!impl_ || !impl_->canvas || impl_->pen.IsTransparent()) return;
-    impl_->canvas->line(x1, y1, x2, y2, std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
+    impl_->canvas->line(x1, y1, x2, y2, std::max(1, impl_->pen.GetWidth()), to_rgba(impl_->pen.GetColour()));
 }
 
 wxGraphicsPath wxGraphicsContext::CreatePath()
@@ -870,7 +870,7 @@ void wxGraphicsContext::StrokePath(const wxGraphicsPath& path)
     std::vector<double> xs(pts.size()), ys(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) { xs[i] = pts[i].first; ys[i] = pts[i].second; }
     impl_->canvas->strokePolygon(xs.data(), ys.data(), static_cast<int>(pts.size()),
-                                 std::max(1, impl_->pen.GetWidth()), sr_rgba(impl_->pen.GetColour()));
+                                 std::max(1, impl_->pen.GetWidth()), to_rgba(impl_->pen.GetColour()));
 }
 
 void wxGraphicsContext::FillPath(const wxGraphicsPath& path)
@@ -881,7 +881,7 @@ void wxGraphicsContext::FillPath(const wxGraphicsPath& path)
     std::vector<double> xs(pts.size()), ys(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) { xs[i] = pts[i].first; ys[i] = pts[i].second; }
     impl_->canvas->fillPolygon(xs.data(), ys.data(), static_cast<int>(pts.size()),
-                               sr_rgba(impl_->brush.GetColour()));
+                               to_rgba(impl_->brush.GetColour()));
 }
 
 // ---------------------------------------------------------------------------
@@ -958,7 +958,7 @@ bool wxImage::SaveFile(const wxString& name, int type) const
         rgba[i * 4 + 2] = rgb_[i * 3 + 2];
         rgba[i * 4 + 3] = useAlpha ? alpha_[i] : 255;
     }
-    return sr_write_png_rgba(name, rgba.data(), w_, h_);
+    return write_png_rgba(name, rgba.data(), w_, h_);
 }
 
 wxBitmap::wxBitmap(int w, int h, int depth)
@@ -1031,17 +1031,17 @@ bool wxBitmap::SaveFile(const wxString& name, int type) const
             rgba[i * 4 + 3] = 255;
         }
     }
-    return sr_write_png_rgba(name, rgba.data(), w_, h_);
+    return write_png_rgba(name, rgba.data(), w_, h_);
 }
 
 wxNativePixelData::wxNativePixelData(wxBitmap& bmp)
 {
-    if (bmp.IsOk() && bmp.GetDepth() == 24 && bmp.sr_data()) {
+    if (bmp.IsOk() && bmp.GetDepth() == 24 && bmp.pixel_data()) {
         bmp_ = &bmp;
         w_ = bmp.GetWidth();
         h_ = bmp.GetHeight();
         stride_ = w_ * 3;
-        data_ = bmp.sr_data();
+        data_ = bmp.pixel_data();
     }
 }
 
@@ -1081,7 +1081,7 @@ wxFont wxSystemSettings::GetFont(int index)
     (void)index;
     // 系统默认界面字体：此前返回族名空的 DEFAULT，fontconfig 会落到 sans-serif
     // （DejaVu 一类），中文观感与系统界面差很远。实现见 SdlCompatCore.cpp。
-    return sr_system_ui_font();
+    return plat::system_ui_font();
 }
 
 int wxSystemSettings::GetMetric(int index)

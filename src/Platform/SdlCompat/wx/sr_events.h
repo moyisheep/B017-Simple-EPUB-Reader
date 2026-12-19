@@ -28,7 +28,7 @@ public:
     virtual bool IsCommandEvent() const { return false; }
     void StopPropagation() { m_propagationStopped = true; }
     virtual bool ShouldPropagate() const { return false; }
-    wxEvent* sr_clone() const { return Clone(); }
+    wxEvent* clone() const { return Clone(); }
 };
 
 class wxCommandEvent : public wxEvent {
@@ -134,8 +134,8 @@ public:
     bool AltDown() const { return (m_flags & FL_ALT) != 0; }
     bool MetaDown() const { return (m_flags & FL_META) != 0; }
     bool CmdDown() const { return ControlDown(); }
-    void sr_set_flags(int f) { m_flags = f; }
-    int sr_flags() const { return m_flags; }
+    void set_flags_impl(int f) { m_flags = f; }
+    int flags_impl() const { return m_flags; }
     bool IsCommandEvent() const override { return false; }
     bool ShouldPropagate() const override { return !m_propagationStopped; }
     wxEvent* Clone() const override { return new wxMouseEvent(*this); }
@@ -199,7 +199,7 @@ class wxFocusEvent : public wxEvent {
 public:
     wxFocusEvent(wxEventType type = wxEVT_SET_FOCUS, int id = wxID_ANY) : wxEvent(type, id) {}
     wxObject* GetWindow() const { return m_win; }
-    void sr_set_window(wxObject* w) { m_win = w; }
+    void set_window(wxObject* w) { m_win = w; }
     wxEvent* Clone() const override { return new wxFocusEvent(*this); }
 };
 
@@ -253,7 +253,9 @@ public:
     virtual int FilterEvent(wxEvent& event) = 0;
 };
 
-void sr_call_after(std::function<void()> fn);
+namespace plat {
+    void call_after(std::function<void()> fn);
+} // namespace plat
 
 class wxEvtHandler : public wxObject {
 public:
@@ -265,22 +267,22 @@ public:
         const void* obj = nullptr;
         std::vector<unsigned char> key;
     };
-    std::vector<SrHandler> sr_handlers_;
-    wxEvtHandler* sr_parent_ = nullptr;
+    std::vector<SrHandler> m_handlers;
+    wxEvtHandler* m_parent = nullptr;
 
     wxEvtHandler() {}
     virtual ~wxEvtHandler() {}
 
-    static std::vector<wxEventFilter*>& sr_filters();
-    static void AddFilter(wxEventFilter* f) { sr_filters().push_back(f); }
+    static std::vector<wxEventFilter*>& event_filters();
+    static void AddFilter(wxEventFilter* f) { event_filters().push_back(f); }
     static void RemoveFilter(wxEventFilter* f) {
-        auto& v = sr_filters();
+        auto& v = event_filters();
         v.erase(std::remove(v.begin(), v.end(), f), v.end());
     }
 
     virtual wxEvtHandler* GetEventHandler() { return this; }
 
-    virtual bool sr_default_event(wxEvent&) { return false; }
+    virtual bool default_event(wxEvent&) { return false; }
 
     // ---- Bind：成员函数 ----
     template<class C, class E>
@@ -289,7 +291,7 @@ public:
         std::function<void(wxEvent&)> fn = [obj, m](wxEvent& ev) {
             (obj->*m)(dynamic_cast<E&>(ev));
         };
-        sr_add(type, id, lastId, std::move(fn), o, sr_key(m));
+        bind_handler(type, id, lastId, std::move(fn), o, key_of(m));
     }
     template<class C, class E>
     void Bind(wxEventType type, void (C::*m)(E&) const, C* obj, int id = wxID_ANY, int lastId = -1) {
@@ -297,7 +299,7 @@ public:
         std::function<void(wxEvent&)> fn = [obj, m](wxEvent& ev) {
             (obj->*m)(dynamic_cast<E&>(ev));
         };
-        sr_add(type, id, lastId, std::move(fn), o, sr_key(m));
+        bind_handler(type, id, lastId, std::move(fn), o, key_of(m));
     }
     // ---- Bind：函数指针 ----
     template<class E>
@@ -305,79 +307,79 @@ public:
         std::function<void(wxEvent&)> f = [fn](wxEvent& ev) { fn(dynamic_cast<E&>(ev)); };
         std::vector<unsigned char> key(sizeof(fn));
         std::memcpy(key.data(), &fn, sizeof(fn));
-        sr_add(type, id, lastId, std::move(f), nullptr, std::move(key));
+        bind_handler(type, id, lastId, std::move(f), nullptr, std::move(key));
     }
     // ---- Bind：lambda / std::function ----
     template<class F>
     void Bind(wxEventType type, F&& fn) {
-        sr_bind_generic(type, wxID_ANY, -1, std::forward<F>(fn));
+        bind_generic_impl(type, wxID_ANY, -1, std::forward<F>(fn));
     }
     template<class F>
     void Bind(wxEventType type, F&& fn, int id, int lastId = -1) {
-        sr_bind_generic(type, id, lastId, std::forward<F>(fn));
+        bind_generic_impl(type, id, lastId, std::forward<F>(fn));
     }
 
     // ---- Unbind ----
     template<class C, class E>
     void Unbind(wxEventType type, void (C::*m)(E&), C* obj = nullptr, int id = wxID_ANY, int lastId = -1) {
-        sr_remove(type, static_cast<const void*>(obj), sr_key(m), obj != nullptr, id, lastId);
+        unbind_handler(type, static_cast<const void*>(obj), key_of(m), obj != nullptr, id, lastId);
     }
     template<class C, class E>
     void Unbind(wxEventType type, void (C::*m)(E&) const, C* obj = nullptr, int id = wxID_ANY, int lastId = -1) {
-        sr_remove(type, static_cast<const void*>(obj), sr_key(m), obj != nullptr, id, lastId);
+        unbind_handler(type, static_cast<const void*>(obj), key_of(m), obj != nullptr, id, lastId);
     }
     template<class E>
     void Unbind(wxEventType type, void (*fn)(E&), int id = wxID_ANY, int lastId = -1) {
         std::vector<unsigned char> key(sizeof(fn));
         std::memcpy(key.data(), &fn, sizeof(fn));
-        sr_remove(type, nullptr, key, false, id, lastId);
+        unbind_handler(type, nullptr, key, false, id, lastId);
     }
     void Unbind(wxEventType type, int id = wxID_ANY, int lastId = -1) {
-        sr_remove(type, nullptr, {}, false, id, lastId);
+        unbind_handler(type, nullptr, {}, false, id, lastId);
     }
 
     // ---- 事件派发 ----
     bool ProcessEvent(wxEvent& ev);
     bool ProcessEventLocally(wxEvent& ev);
-    bool sr_dispatch_handlers(wxEvent& ev);
+    bool dispatch_handlers(wxEvent& ev);
 
     template<class F>
-    void CallAfter(F&& f) { sr_call_after(std::function<void()>(std::forward<F>(f))); }
+    void CallAfter(F&& f) { plat::call_after(std::function<void()>(std::forward<F>(f))); }
 
     template<class T>
     bool GetEventTableClass() const { return false; }
 
 protected:
-    void sr_add(wxEventType type, int id, int lastId, std::function<void(wxEvent&)> fn,
+    void bind_handler(wxEventType type, int id, int lastId, std::function<void(wxEvent&)> fn,
                 const void* obj, std::vector<unsigned char> key) {
         SrHandler h;
         h.type = type; h.id = id; h.lastId = lastId; h.fn = std::move(fn); h.obj = obj; h.key = std::move(key);
-        sr_handlers_.push_back(std::move(h));
+        m_handlers.push_back(std::move(h));
     }
     template<class M>
-    static std::vector<unsigned char> sr_key(M m) {
+    static std::vector<unsigned char> key_of(M m) {
         std::vector<unsigned char> k(sizeof(M));
         std::memcpy(k.data(), &m, sizeof(M));
         return k;
     }
-    void sr_remove(wxEventType type, const void* obj, const std::vector<unsigned char>& key,
+    void unbind_handler(wxEventType type, const void* obj, const std::vector<unsigned char>& key,
                    bool matchObj, int id, int lastId);
 
     template<class F>
-    void sr_bind_generic(wxEventType type, int id, int lastId, F&& fn) {
+    void bind_generic_impl(wxEventType type, int id, int lastId, F&& fn) {
         using D = std::decay_t<F>;
         if constexpr (std::is_pointer_v<D> && std::is_function_v<std::remove_pointer_t<D>>) {
             Bind(type, fn, id, lastId);
         } else {
             auto holder = std::make_shared<D>(std::forward<F>(fn));
             std::function<void(wxEvent&)> wrapper = [holder](wxEvent& ev) mutable {
-                sr_invoke(*holder, ev);
+                invoke_handler(*holder, ev);
             };
-            sr_add(type, id, lastId, std::move(wrapper), nullptr, {});
+            bind_handler(type, id, lastId, std::move(wrapper), nullptr, {});
         }
     }
     template<class F>
-    static void sr_invoke(F& fn, wxEvent& ev) {
+    static void invoke_handler(F& fn, wxEvent& ev) {
         if constexpr (std::is_invocable_v<F&, wxEvent&>) {
             fn(ev);
             return;

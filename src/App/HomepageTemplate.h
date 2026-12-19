@@ -8,7 +8,7 @@
 #include <string>
 #include <cstdint>
 
-namespace sr_homepage {
+namespace homepage {
 
 struct Vars {
     // Theme token（hex8 颜色串，由宿主从 theme::current() 注入）
@@ -84,4 +84,4 @@ std::string render(const std::string& tpl, const Vars& v);
 // 内置兜底最简版（仅防崩溃，不承载视觉设计）。
 std::string fallback(const Vars& v);
 
-}  // namespace sr_homepage
+}  // namespace homepage
