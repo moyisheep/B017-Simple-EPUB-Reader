@@ -193,6 +193,7 @@ add_test(NAME flow_plan COMMAND test_flow_plan)
 add_executable(test_stats_format tests/unit/test_stats_format.cpp)
 target_include_directories(test_stats_format PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
 )
 target_compile_features(test_stats_format PRIVATE cxx_std_17)
 add_test(NAME stats_format COMMAND test_stats_format)

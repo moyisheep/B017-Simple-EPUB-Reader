@@ -33,6 +33,9 @@ static_assert(stats::format_arg_count(stats::kPaintStatsFormat) == 20,
               "SR_PAINT_STATS 分段行的字段数变了：同步实参");
 static_assert(stats::format_arg_count(stats::kPaintGeometryFormat) == 9,
               "几何行的字段数变了：同步实参");
+
+static_assert(stats::format_arg_count(stats::kTopPaintFormat) == 9,
+              "顶层绘制分段行的字段数变了：同步实参");
 static_assert(stats::format_arg_count("plain text") == 0, "无转换符应为 0");
 static_assert(stats::format_arg_count("100%% done") == 0, "%% 不吃实参");
 static_assert(stats::format_arg_count("%s|%d|%u") == 3, "普通三参");

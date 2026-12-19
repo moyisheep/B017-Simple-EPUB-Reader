@@ -2,7 +2,8 @@
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "SdlCompatInternal.h"
-#include "../DebugLog.h"   // plat::debug_log（SR_DEBUG 下写 sr_debug.log）
+#include "../DebugLog.h"
+#include "../StatsFormat.h"   // plat::debug_log（SR_DEBUG 下写 sr_debug.log）
 
 #include <SDL3/SDL.h>
 
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <atomic>
 #include <vector>
 
 #if defined(_WIN32)
@@ -692,6 +694,15 @@ struct SrPaintTimer {
 };
 } // namespace
 
+// 跳转帧标记：App 侧远跳/采纳时调一次，下一次 paint_toplevel 记成 kind=2，
+// 便于把「跳转帧」从滚动帧与空闲帧里剔出去（跳转帧含异步排版，不代表稳态成本）。
+static std::atomic<int> g_frameJump{0};
+
+void plat::mark_jump_frame()
+{
+    g_frameJump.store(1, std::memory_order_relaxed);
+}
+
 static void paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
@@ -699,6 +710,38 @@ static void paint_toplevel(SrTop* t)
     SrPaintTimer srPaintTimer;
     const bool srPaintTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
     const std::chrono::steady_clock::time_point srPaintT0 = srPaintTimer.t0;
+    // 分段耗时（µs）：setup=尺寸/脏区，bg=背景填充，tree=子窗树绘制（含 App 正文），
+    // conv=RGBA→窗口表面转换，up=SDL_UpdateWindowSurfaceRects 上传。
+    // 输出到独立文件 sr_top_paint_stats.txt（App 侧那行写 sr_paint_stats.txt，不混）。
+    using SrClock = std::chrono::steady_clock;
+    auto us_since = [](SrClock::time_point a) {
+        return std::chrono::duration<double, std::micro>(SrClock::now() - a).count();
+    };
+    static const bool srPaintStats = std::getenv("SR_PAINT_STATS") != nullptr;
+    static FILE* srTopFp = nullptr;
+    static SrClock::time_point srPrevEnd = srPaintT0;
+    static long long srTopFrames = 0;
+    if (srPaintStats && !srTopFp) {
+        const char* dir = std::getenv("SR_SETTINGS_DIR");
+        std::string path = dir && *dir ? std::string(dir) : std::string(".");
+        if (path.back() != '/' && path.back() != '\\') path += '/';
+        path += "sr_top_paint_stats.txt";
+        srTopFp = plat::fopen_utf8(path, "wb");
+    }
+    double srUsSetup = 0.0, srUsBg = 0.0, srUsTree = 0.0, srUsConv = 0.0, srUsUp = 0.0;
+    auto sr_emit = [&](bool direct) {
+        if (!srPaintStats || !srTopFp) return;
+        const SrClock::time_point now = SrClock::now();
+        const double gapMs = std::chrono::duration<double, std::milli>(now - srPrevEnd).count();
+        srPrevEnd = now;
+        const int kind = (plat::paint_count == 1)
+                             ? 1
+                             : (g_frameJump.exchange(0, std::memory_order_relaxed) ? 2 : 0);
+        stats::stats_printf(srTopFp, stats::kTopPaintFormat, kind, direct ? 1 : 0, gapMs,
+                            srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp,
+                            std::chrono::duration<double, std::micro>(now - srPaintT0).count());
+        if ((++srTopFrames & 31) == 0) std::fflush(srTopFp);
+    };
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
     if (pw <= 0 || ph <= 0) return;
@@ -775,7 +818,10 @@ static void paint_toplevel(SrTop* t)
             break;
         }
     }
+    srUsSetup = us_since(srPaintT0);
+    const SrClock::time_point srBgStart = SrClock::now();
     if (!filledByOpaqueChild) canvas->drawPaint(SrRGBA{240, 240, 240, 255});
+    srUsBg = us_since(srBgStart);
     canvas->scale(t->scale);
     const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;
@@ -794,6 +840,8 @@ static void paint_toplevel(SrTop* t)
     g_paint_dirty = prevDirty;
     canvas->restore();
     const auto srPaintT1 = std::chrono::steady_clock::now();
+    srUsTree = std::chrono::duration<double, std::micro>(srPaintT1 - srPaintT0).count()
+             - srUsSetup - srUsBg;
     if (srPaintTrace) {
         std::fprintf(stderr, "[paint.tree] event=%.1f\n", g_paint_event_ms);
         std::fflush(stderr);
@@ -845,6 +893,8 @@ static void paint_toplevel(SrTop* t)
         t->dirty = false;
         t->dirtyAll = false;
         t->dirtyRect.setEmpty();
+        srUsConv = us_since(srPaintT1);
+        sr_emit(true);
         return;
     }
 
@@ -870,9 +920,13 @@ static void paint_toplevel(SrTop* t)
         if (convert_rgba32_to_surface(src, dw, dh, pw * 4, dst, ws->pitch, ws,
                                          SDL_GetPixelFormatDetails(ws->format))) {
             const auto srPaintT3 = std::chrono::steady_clock::now();
+            srUsConv = std::chrono::duration<double, std::micro>(srPaintT3 - srPaintT2).count();
+            const SrClock::time_point srUpStart = SrClock::now();
             SDL_Rect rect{px0, py0, dw, dh};
             SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
+            srUsUp = us_since(srUpStart);
             const auto srPaintT4 = std::chrono::steady_clock::now();
+            sr_emit(false);
             t->dirty = false;
             t->dirtyAll = false;
             t->dirtyRect.setEmpty();

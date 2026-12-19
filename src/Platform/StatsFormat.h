@@ -74,4 +74,11 @@ constexpr char kPaintStatsFormat[] =
 constexpr char kPaintGeometryFormat[] =
     "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d\n";
 
+// 顶层绘制（paint_toplevel）分段行：账号 kind/direct/gap + 四段耗时，单位 µs。
+//   kind=1 开机首帧；kind=2 跳转帧（由 App 侧 mark_jump_frame 标记）；0 普通帧
+//   direct=1 表示该帧走了「直写落屏」快通道（连续滚动条带帧）
+//   gap 与本帧的间隔（ms），用来把「滚动中」与「空闲帧」分开统计
+constexpr char kTopPaintFormat[] =
+    "T kind=%d direct=%d gap=%.1f setup=%.0f bg=%.0f tree=%.0f conv=%.0f up=%.0f total=%.0f\n";
+
 } // namespace stats
