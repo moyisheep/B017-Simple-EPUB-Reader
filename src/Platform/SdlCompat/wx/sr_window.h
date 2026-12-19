@@ -429,6 +429,8 @@ namespace plat {
     extern double last_direct_upd_ms;
     // 本帧子窗遍历 + 裁剪 + 背景（= tree 段减去各子窗 paint 事件累计）。
     extern double last_tree_walk_ms;
+    // 本帧实际参与绘制的子窗节点数（walk 的规模口径：walk / nodes = 每节点框架开销）。
+    extern int last_tree_nodes;
     // 诊断分组：标记下一帧为「跳转帧」（远跳/采纳），便于从稳态帧里剔除。
     void mark_jump_frame();
 } // namespace plat

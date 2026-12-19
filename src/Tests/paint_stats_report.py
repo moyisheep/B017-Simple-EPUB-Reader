@@ -26,6 +26,9 @@ import sys
 
 TOP_REQUIRED = ('kind', 'direct', 'gap', 'setup', 'bg', 'tree', 'conv', 'up',
                 'walk', 'total')
+# 2026-12-20 新增的规模口径（walk 的节点数与其每节点开销）。旧二进制没有这两列，
+# 所以不放进 REQUIRED（避免历史样本无法分析），由下面的 TOP_OPTIONAL 提示。
+TOP_OPTIONAL = ('nodes', 'wpn')
 APP_REQUIRED = ('f', '@', 'total', 'scene', 'bg', 'draw', 'read', 'present',
                 'copy', 'strip', 'mirror', 'dlock', 'dconv', 'dup', 'top')
 

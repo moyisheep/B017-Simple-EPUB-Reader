@@ -366,6 +366,9 @@ static void paint_tree(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, 
 
 // ax/ay：窗口在顶层客户区的绝对逻辑坐标（用于裁剪/命中/上下文）；
 // tx/ty：相对父窗口客户区的平移量（父级 canvas 已平移到父窗口原点，不可重复加绝对坐标）。
+// 本帧实际参与绘制的子窗节点数：paint_toplevel 每帧清零，paint_one 通过脏区裁剪后自增。
+static int g_paint_nodes = 0;
+
 static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
                       int tx, int ty)
 {
@@ -378,6 +381,7 @@ static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, i
         ay + hpx <= g_paint_dirty.fTop || ay >= g_paint_dirty.fBottom)
         return;
 
+    ++g_paint_nodes;   // 本帧实际参与绘制的节点数（walk 的规模口径）
     canvas->save();
     canvas->translate(tx, ty);
     canvas->clipRect(0, 0, wpx, hpx);
@@ -779,6 +783,7 @@ double plat::last_direct_lock_ms = 0.0;
 double plat::last_direct_conv_ms = 0.0;
 double plat::last_direct_upd_ms = 0.0;
 double plat::last_tree_walk_ms = 0.0;
+int plat::last_tree_nodes = 0;
 
 namespace {
 // 整帧绘制耗时（含所有提前 return 分支），SR_PAINT_STATS / SR_LOOP_STATS 用。
@@ -834,9 +839,11 @@ static void paint_toplevel(SrTop* t)
         const int kind = (plat::paint_count == 1)
                              ? 1
                              : (g_frameJump.exchange(0, std::memory_order_relaxed) ? 2 : 0);
+        const double walkUs = plat::last_tree_walk_ms * 1000.0;
+        const double wpn = plat::last_tree_nodes > 0 ? walkUs / plat::last_tree_nodes : 0.0;
         stats::stats_printf(srTopFp, stats::kTopPaintFormat, kind, direct ? 1 : 0, gapMs,
-                            srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp,
-                            plat::last_tree_walk_ms * 1000.0,
+                            srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp, walkUs,
+                            plat::last_tree_nodes, wpn,
                             std::chrono::duration<double, std::micro>(now - srPaintT0).count());
         ++srTopFrames;
         std::fflush(srTopFp);   // 每帧落盘：进程被杀也不丢采样
@@ -936,7 +943,9 @@ static void paint_toplevel(SrTop* t)
         std::fflush(stderr);
     }
     const double evBefore = g_paint_event_ms;
+    g_paint_nodes = 0;
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
+    plat::last_tree_nodes = g_paint_nodes;
     const double evFrame = g_paint_event_ms - evBefore;   // 本帧子窗 paint 事件累计（ms）
     g_paint_dirty = prevDirty;
     canvas->restore();

@@ -80,7 +80,10 @@ constexpr char kPaintGeometryFormat[] =
 //   direct=1 表示该帧走了「直写落屏」快通道（连续滚动条带帧）
 //   gap 与本帧的间隔（ms），用来把「滚动中」与「空闲帧」分开统计
 //   walk = tree 减去各子窗 paint 事件累计 = 子窗遍历/裁剪/背景的纯框架开销
+//   nodes = 本帧实际参与绘制的子窗节点数（被脏区裁掉的不计）
+//   wpn   = walk / nodes，每节点平均框架开销（µs）；nodes=0 时记 0
 constexpr char kTopPaintFormat[] =
-    "T kind=%d direct=%d gap=%.1f setup=%.0f bg=%.0f tree=%.0f conv=%.0f up=%.0f walk=%.0f total=%.0f\n";
+    "T kind=%d direct=%d gap=%.1f setup=%.0f bg=%.0f tree=%.0f conv=%.0f up=%.0f walk=%.0f "
+    "nodes=%d wpn=%.2f total=%.0f\n";
 
 } // namespace stats
