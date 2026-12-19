@@ -237,18 +237,38 @@ static void apply_single_page_fit() {
     g_host.active->zoom = std::clamp(scale, 0.25f, 5.0f);
     const float vw = viewport_w_doc();
     const float vh = viewport_h_doc();
-    g_host.active->offset_x_doc = std::max(0.0f, (vw - layout_w) * 0.5f);
+    g_host.active->offset_x_doc = reading_offset_x_doc(static_cast<int>(layout_w),
+                                                       viewport_w_doc());
     g_host.active->offset_y_doc = std::max(0.0f, (vh - page_h) * 0.5f);
     g_host.active->scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
 }
 
 // 文本书版心宽（连续/分页、UI/worker 共用口径）：只依赖设置 document_width，
 // 与窗口宽度无关（宽窗居两侧留白、窄窗裁剪右侧不回流重排）。双栏取半宽槽。
-int reading_text_layout_w(int /*w*/) {
+// 文本书版心宽（连续/分页、UI/worker 共用口径）：
+//   width_mode=1 固定宽度：恒为 document_width，与窗口无关（宽窗居中留白、窄窗从 0 点
+//     渲染右侧溢出，靠 pan_x_doc 横向平移可达）；
+//   width_mode=0 适应窗口：min(可用宽, document_width)，document_width 此时是最大行宽上限。
+// 双栏取半宽槽。
+int reading_text_layout_w(int w) {
     const int docW = std::max(200, g_cfg.document_width);
+    const int fitW = std::min(docW, std::max(200, w));
+    const int usable = g_cfg.width_mode == 0 ? fitW : docW;
     if (reading_flow_spread_active())
-        return std::max(1, (docW - 10) / 2);
-    return docW;
+        return std::max(1, (usable - 10) / 2);
+    return usable;
+}
+
+// 版心水平位置（文档 px）：放得下就居中；固定宽度放不下时**从 0 点渲染**（左起），
+// 不再「钳到 0 后把右缘裁掉」；此时允许 pan_x_doc 在 [-(layout_w - avail_w), 0] 内
+// 横向平移，让右缘可达（输入层驱动 pan_x_doc，本函数只负责钳制）。
+float reading_offset_x_doc(int layout_w, float avail_w) {
+    const float layout = static_cast<float>(std::max(1, layout_w));
+    const float avail = std::max(1.0f, avail_w);
+    const float slack = avail - layout;
+    if (slack >= 0.0f) return slack * 0.5f;          // 居中
+    const float pan = g_host.active ? g_host.active->pan_x_doc : 0.0f;
+    return std::clamp(pan, slack, 0.0f);
 }
 
 // 分页排版出口（UI 同步排版与 worker 采纳共用）：单页 contain 适配 + 页边界对齐。
@@ -558,8 +578,7 @@ void render_current_chapter() {
     // 水平居中，窄窗（可用宽 ≤ 版心宽）时偏移回退为 0。
     g_host.active->container->set_layout_w(layout_w);
     const float avail_w = viewport_w_doc();
-    g_host.active->offset_x_doc = avail_w > static_cast<float>(layout_w)
-                              ? (avail_w - layout_w) * 0.5f : 0.0f;
+    g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
     if (fxlFixed) {
         // F5：按原始版面尺寸等比缩放；F6 双页开启且 fxl_dual 时按半宽槽适配（双页联动）。
         if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
@@ -633,6 +652,8 @@ void render_current_chapter() {
         g_host.active->cacheSizeOverride = g_cfg.body_font_override;
         // L1-b：文档重建（换书/换章/重排参数变化）后旧选区坐标失效，清空避免错位残留。
         clear_selection();
+        g_host.active->pan_x_doc = 0.0f;   // 版心/内容变化后旧横向平移失效
+
     }
 
     if (g_host.active->doc) {
@@ -851,8 +872,68 @@ static void prefetch_ahead_images() {
 // SR_PAINT_STATS：滚动性能诊断钩子（env 存在才生效）。每帧一行：
 // 序号 prep_ms doc_ms readback_ms present_ms —— prep=画布初始化+背景图，doc=litehtml 正文
 // （含连续带邻页），readback=Skia 像素读回，present=拷贝/wxBitmap 落屏。
+// 单帧几何快照（SR_TRACE=perf / SR_PAINT_STATS 时随每帧一行落盘）：
+// 版心宽 layout_w 与画布客户宽 canvas_w 的关系决定「版心是否超宽」——固定宽度模式下
+// layout_w > 可用宽时 offset_x_doc = 0（从 0 点渲染，右缘靠 pan_x_doc 横向平移可达），
+// 视觉上是「左起 + 右侧溢出」。overflow_px / clamped 两个字段让这条分支一眼可辨。
+struct FrameGeometry {
+    int canvas_w = 0;
+    int canvas_h = 0;
+    int layout_w = 0;
+    float zoom = 1.0f;
+    float offset_x = 0.0f;
+    float doc_h = 0.0f;
+    float scroll_y = 0.0f;
+    int overflow_px = 0;
+    int clamped = 0;
+};
+
+static FrameGeometry frame_geometry_snapshot() {
+    FrameGeometry g;
+    if (!g_host.active) return g;
+    g.canvas_w = g_host.canvas ? std::max(0, g_host.canvas->GetClientSize().x) : 0;
+    g.canvas_h = g_host.canvas ? std::max(0, g_host.canvas->GetClientSize().y) : 0;
+    g.layout_w = g_host.active->container ? g_host.active->container->layout_width() : 0;
+    g.zoom = g_host.active->zoom > 0.0f ? g_host.active->zoom : 1.0f;
+    g.offset_x = g_host.active->offset_x_doc;
+    g.doc_h = g_host.active->doc_h;
+    g.scroll_y = g_host.active->scroll_y;
+    const int content_w = static_cast<int>(static_cast<float>(g.canvas_w) / g.zoom + 0.5f);
+    if (g.layout_w > content_w) {
+        g.overflow_px = g.layout_w - content_w;
+        g.clamped = 1;
+    }
+    return g;
+}
+
+// 版心超宽只报一次状态变化（不刷屏），便于现场确认命中的是哪条分支。
+static void trace_layout_clamp_once(const FrameGeometry& g) {
+    static int last_layout = -1;
+    static int last_clamped = -1;
+    // 状态键含版心宽：切档（600 → 1008 → 1600）时每档都报一次，只跳过完全相同的重复。
+    if (g.layout_w == last_layout && g.clamped == last_clamped) return;
+    last_layout = g.layout_w;
+    last_clamped = g.clamped;
+    const float scaled = static_cast<float>(g.layout_w) * g.zoom;
+    const int left_margin = static_cast<int>(static_cast<float>(g.offset_x) * g.zoom + 0.5f);
+    const int right_margin = g.canvas_w - left_margin -
+                             static_cast<int>(scaled + 0.5f);
+    std::fprintf(stderr, "[perf] layout: canvas_w=%d layout_w=%d zoom=%.2f "
+                         "content_w=%d overflow_px=%d clamped=%d ox=%.1f "
+                         "margin_left=%d margin_right=%d span=%d\n",
+                 g.canvas_w, g.layout_w, g.zoom,
+                 static_cast<int>(static_cast<float>(g.canvas_w) / g.zoom + 0.5f),
+                 g.overflow_px, g.clamped, g.offset_x, left_margin, right_margin,
+                 static_cast<int>(scaled + 0.5f));
+    std::fflush(stderr);
+}
+
 static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, double bg_ms, double doc_ms, double read_ms, double present_ms, int band) {
-    static const bool enabled = std::getenv("SR_PAINT_STATS") != nullptr;
+    static const bool enabled = [] {
+        if (std::getenv("SR_PAINT_STATS")) return true;
+        const char* trace = std::getenv("SR_TRACE");
+        return trace && std::strstr(trace, "perf") != nullptr;
+    }();
     if (!enabled) return;
     static int frames = 0;
     if (++frames > 4000) return;
@@ -878,6 +959,11 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                      prof.image_scale_surf_ms, prof.image_scale_draw_ms,
                      prof.image_scale_snap_ms, prof.image_scale_put_ms,
                      band, plat::last_toplevel_ms, ts);
+        const FrameGeometry geo = frame_geometry_snapshot();
+        std::fprintf(fp, "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d\n",
+                     geo.canvas_w, geo.canvas_h, geo.layout_w, geo.zoom, geo.offset_x,
+                     geo.doc_h, geo.scroll_y, geo.overflow_px, geo.clamped);
+        trace_layout_clamp_once(geo);
         if ((frames & 31) == 0) std::fflush(fp);
     }
 }
@@ -1187,6 +1273,10 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
                                         int w, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
     if (!d || !a->target || unitH <= 0.0f) return nullptr;
+    // SR_NO_UNIT_RASTER=1：关掉「按单元烘焙的条带缓存」，退回每帧实时绘制。
+    // 用于 A/B 定位「滚动时文字重复叠影 / 条带错位」是缓存复用问题还是绘制问题
+    // （缓存命中时直接 copy 位图，落位错了会看到同一段文字叠多份）。
+    if (std::getenv("SR_NO_UNIT_RASTER")) return nullptr;
     for (auto& r : a->unitRasters) {
         if (unit_raster_key_current(r, d, spine, unitH, w_phys, dsf)) {
             r.tick = ++a->unitRasterTick;
