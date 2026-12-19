@@ -84,6 +84,6 @@ constexpr char kPaintGeometryFormat[] =
 //   wpn   = walk / nodes，每节点平均框架开销（µs）；nodes=0 时记 0
 constexpr char kTopPaintFormat[] =
     "T kind=%d direct=%d gap=%.1f setup=%.0f bg=%.0f tree=%.0f conv=%.0f up=%.0f walk=%.0f "
-    "nodes=%d wpn=%.2f total=%.0f\n";
+    "nodes=%d wpn=%.2f total=%.0f fill=%.0f\n";
 
 } // namespace stats

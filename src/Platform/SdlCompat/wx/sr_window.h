@@ -431,6 +431,10 @@ namespace plat {
     extern double last_tree_walk_ms;
     // 本帧实际参与绘制的子窗节点数（walk 的规模口径：walk / nodes = 每节点框架开销）。
     extern int last_tree_nodes;
+    // 本帧全部节点背景填充耗时（µs）：walk 的一部分；SR_PAINT_BGFILL=always 时回到旧值。
+    extern double last_tree_fill_us;
+    // 把顶层窗口当前表面（= 用户所见合成结果）存成 PNG：像素等价回归用。
+    bool dump_window_png(wxWindow* w, const std::string& utf8_path);
     // 诊断分组：标记下一帧为「跳转帧」（远跳/采纳），便于从稳态帧里剔除。
     void mark_jump_frame();
 } // namespace plat
