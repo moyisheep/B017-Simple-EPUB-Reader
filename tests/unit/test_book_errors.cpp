@@ -234,6 +234,27 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 3b) 分类装配：文件不可达 → FS-01/Probe；文件可读但容器无效 → ZIP-01/Container。
+    //     这两条不能互换——曾出现「文件不存在」的标题配「zipinit failed」的细节，
+    //     标题与结构化失败不同源（只在早期失败路径可见）。
+    {
+        EPUBBook missing;
+        const std::string ghost = (gen / "no_such_book.epub").u8string();
+        check(!missing.load(ghost), "missing path fails to load");
+        check(missing.load_failure().code == std::string("FS-01"), "missing path code=FS-01");
+        check(missing.load_failure().stage == bookfail::LoadErrorStage::Probe,
+               "missing path stage=Probe");
+        check(missing.load_error_kind() == LoadErrorKind::NotFound, "missing path kind=NotFound");
+        check(!missing.load_failure().file.empty(), "missing path records the file");
+
+        EPUBBook junk;
+        const std::string junk_path = (gen / "err_junk.epub").u8string();
+        check(!junk.load(junk_path), "junk zip fails to load");
+        check(junk.load_failure().code == std::string("ZIP-01"), "junk zip code=ZIP-01");
+        check(junk.load_failure().stage == bookfail::LoadErrorStage::Container,
+               "junk zip stage=Container");
+    }
+
     // 4) E 轨道：结构化失败信息——稳定码 + 阶段 + 原始消息与 get_error() 一致。
     //    全零容器在各自解析器的失败点被标注（EPUB ZIP-01 / MOBI / CHM）；
     //    未标注的解析器由 bookfail::default_code(kind) 兜底，不在此强制断言。

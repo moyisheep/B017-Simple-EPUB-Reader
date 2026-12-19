@@ -1413,7 +1413,9 @@ bool CHMBook::load(const std::string& path) {
     if (!impl->file.open(path8)) {
         m_error = "无法打开 CHM 文件（路径、权限或占用）：" + path8;
         m_errorKind = LoadErrorKind::NotFound;
-        record_failure(bookfail::LoadErrorStage::Probe, "CHM-01", "无法打开文件");
+        // 文件不可达：与 bookfail::default_code(NotFound) 同一个码，避免同一件事
+        // 在「解析器标注」与「兜底码」两处出现两个编号。
+        record_failure(bookfail::LoadErrorStage::Probe, "FS-01", "无法打开文件", path8);
         return false;
     }
     impl->file_size_ = impl->file.size();

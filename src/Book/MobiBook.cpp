@@ -477,8 +477,12 @@ namespace mobi {
             m_load_error_kind = exists ? LoadErrorKind::Corrupt : LoadErrorKind::NotFound;
             m_load_error = exists ? std::string("MOBI/PRC 文件为空或不可读")
                                   : std::string("文件不存在或无法访问：") + mobi_path;
-            record_failure(bookfail::LoadErrorStage::Probe, "MOBI-01",
-                           exists ? "文件为空或不可读" : "文件不存在或不可访问");
+            // 文件不可达 → FS-01（与 default_code(NotFound) 同源）；文件存在但读不出
+            // 内容才算容器问题，仍归本格式的码。
+            if (exists)
+                record_failure(bookfail::LoadErrorStage::Probe, "MOBI-01", "文件为空或不可读", mobi_path);
+            else
+                record_failure(bookfail::LoadErrorStage::Probe, "FS-01", "文件不存在或不可访问", mobi_path);
             return false;
         }
         if (m_file_size_ < 100) {
