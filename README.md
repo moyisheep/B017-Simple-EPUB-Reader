@@ -45,6 +45,8 @@
 
 DRM/加密内容（EPUB 内容加密、MOBI 加密记录）会明确报“加密”并拒绝打开。
 
+书内 JavaScript 已退役（2026-12-19，见 `docs/decisions/retire-js.md`）：不执行任何书内脚本。交互式 EPUB 组件（自测题、拖拽练习等）与 CHM 话题内的脚本交互不支持；MathJax 的 `<script>` 不执行，数学内容走原生 MathML 路径。
+
 
 ## ⌨️ 快捷键
 

@@ -60,13 +60,13 @@
 
 - **vcpkg（classic 模式）**：本机位于
   `C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg`，`x64-windows` 三元组已装好
-  wxwidgets / qjs(quickjs-ng) / cmark-gfm / blake3 / lunasvg / tinyxml2 / miniz /
+  wxwidgets / cmark-gfm / blake3 / lunasvg / tinyxml2 / miniz /
   freetype / sqlite3 / boost 等。当前为 **classic 模式（`VCPKG_MANIFEST_MODE=OFF`）**，
   保持现状即可构建，不要切 manifest 模式。
 - **Skia 为唯一渲染后端（2026-11-30 SoftwareBackend 退役后）**：两平台均
   `find_package(unofficial-skia CONFIG REQUIRED)`，**缺失即 configure 硬失败**，不再有
   software/auto 回退。Windows 用**混合 triplet**：`x64-windows-rel` 取 unofficial-skia/
-  skia.dll 及其伴随 DLL，`CMAKE_PREFIX_PATH` 指向 `x64-windows` 取 wxwidgets/quickjs/
+  skia.dll 及其伴随 DLL，`CMAKE_PREFIX_PATH` 指向 `x64-windows` 取 wxwidgets/
   cmark-gfm（配方见第 9 节，preset `windows-x64-skia-release`）。Linux 用 vcpkg `x64-linux`
   或直编脚本 `cmake/skia-linux-build.sh`（见第 9 节）。
 - **`VCPKG_ROOT` 会话级设置**：仅在当前 PowerShell 窗口设置，**不改系统环境变量、不改 PATH**：
@@ -98,7 +98,6 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
   -DCMAKE_PREFIX_PATH="$env:VCPKG_ROOT/installed/x64-windows" `
   -DVCPKG_MANIFEST_MODE=OFF `
   -DSIMPLEADER_BACKEND=skia `
-  -DSIMPLEADER_ENABLE_JS=ON `
   -DSIMPLEADER_BUILD_WX=ON
 
 # 2) Release 全量构建（app_wx.exe + 全部已启用测试 exe）
@@ -152,7 +151,7 @@ cmake --build --preset wsl-x64-release
 
 | 文件 | 职责 |
 |---|---|
-| `cmake/deps.cmake` | git 短哈希注入、MSVC/非 MSVC 编译选项、UNICODE 字符集、Skia 唯一后端（unofficial-skia REQUIRED，缺失硬失败）、vcpkg/系统依赖 `find_package`、stb/toml++ 路径、quickjs-ng(JS) 开关 |
+| `cmake/deps.cmake` | git 短哈希注入、MSVC/非 MSVC 编译选项、UNICODE 字符集、Skia 唯一后端（unofficial-skia REQUIRED，缺失硬失败）、vcpkg/系统依赖 `find_package`、stb/toml++ 路径 |
 | `cmake/core.cmake` | 静态库 `core`（Book + litehtml + 内嵌 gumbo + MML2SVG）、`recorder`、`sr_js`、`platform` |
 | `cmake/app_wx.cmake` | 唯一主壳 `app_wx`（WIN32 GUI 分支 / Linux 分支；POST_BUILD 部署 pdfium.dll、lang、res） |
 | `cmake/tests.cmake` | `enable_testing()`、`SR_TESTDATA_DIR` 变量、include 四个测试分域文件 |
@@ -184,8 +183,9 @@ cmake --build --preset wsl-x64-release
 - **pdfium 不进 vcpkg**：`pdf_book.cpp` 运行时 `LoadLibraryW("pdfium.dll")` 动态加载，
   链接期零依赖；预编译 DLL 在 `third_party/pdfium/`，由 `app_wx` 的 POST_BUILD 拷贝到输出目录。
 - **gumbo**：vcpkg 端口无 CMake config，`core` 按 litehtml.vcxproj 内嵌编译 gumbo C 源码，不链接 vcpkg gumbo。
-- **JS 引擎**：`SIMPLEADER_ENABLE_JS=ON` 时经 vcpkg `qjs`（quickjs-ng）启用 `sr_js` 与
-  `test_jsproto`/`test_js_chapter`；找不到 qjs 时自动降级为不执行脚本（仅 WARNING）。
+- **书内 JavaScript 已退役（2026-12-19）**：不再依赖 quickjs-ng(qjs)，也没有
+  `SIMPLEADER_ENABLE_JS` 开关；构建不需要任何 JS 工具链。决定与回滚方式见
+  `docs/decisions/retire-js.md`。
 - **渲染后端（唯一 Skia）**：SoftwareBackend 已于 2026-11-30 退役（源文件 `git mv` 至
   `../残留待删/retired-software-backend/`，保留相对结构、未物理删除）。`deps.cmake` 两平台
   强制 `find_package(unofficial-skia CONFIG REQUIRED)`，`SIMPLEADER_BACKEND` 被 `FORCE` 为 `skia`；
@@ -243,8 +243,8 @@ powershell -ExecutionPolicy Bypass -File scripts\verify-home-stay.ps1 `
 > 为主构建树。等价 preset：`windows-x64-skia-release`（见 §4.1）。
 
 本机 `x64-windows-rel` 有 unofficial-skia/skia.dll + icu/harfbuzz/图像依赖（26 DLL），
-缺 wxwidgets/quickjs/cmark-gfm；`x64-windows` 依赖全（113 DLL）但无 skia。混合配方：
-目标 triplet 用 `x64-windows-rel`（取 skia），`CMAKE_PREFIX_PATH` 指向 `x64-windows`（取 wx/quickjs/cmark）。
+缺 wxwidgets/cmark-gfm；`x64-windows` 依赖全（113 DLL）但无 skia。混合配方：
+目标 triplet 用 `x64-windows-rel`（取 skia），`CMAKE_PREFIX_PATH` 指向 `x64-windows`（取 wx/cmark）。
 
 ```powershell
 $env:VCPKG_ROOT = "C:\Users\MoYi-Sheep\AppData\Local\Programs\vcpkg"
@@ -257,7 +257,7 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
   -DCMAKE_PREFIX_PATH="$env:VCPKG_ROOT/installed/x64-windows" `
   -DVCPKG_MANIFEST_MODE=OFF `
   -DSIMPLEADER_BACKEND=skia `
-  -DSIMPLEADER_ENABLE_JS=ON -DSIMPLEADER_BUILD_WX=ON
+  -DSIMPLEADER_BUILD_WX=ON
 
 & $cmake --build build-win-skia --config Release --parallel
 & "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" `
@@ -269,7 +269,6 @@ cd "C:\Users\MoYi-Sheep\Desktop\SimpleReader_AI\SimpleReader_ChatGPT_V1\SimpleRe
   退役后的 EXE/DLL/CTest 实测数以 `../docs/backend-retirement-2026-11-30.md` 为准。
 - 部署脚本 `deploy_runtime_dlls.cmake` 已适配混合 triplet：同名 DLL 多目录冲突非致命
   （`CONFLICTING_DEPENDENCIES_PREFIX`），`DIRECTORIES` 仅放 vcpkg bin 根，roots 去重保序。
-- quickjs 在本机为静态链接，运行期无需 quickjs.dll。
 
 ### 9.1 Linux 预编译 Skia 获取 / 安装（二选一）
 
@@ -298,7 +297,7 @@ sudo apt-get install -y build-essential ninja-build pkg-config \
 # 2) 准备 ~/skia-src（解包 google-skia aefbd940  tar.gz）与 Linux gn（~/gn-src/out/gn）
 # 3) 直编并安装到 ~/skia-install（include/skia + lib/libskia.a + unofficial-skiaConfig.cmake）
 bash cmake/skia-linux-build.sh
-# 4) 接入 CMake（CMAKE_PREFIX_PATH 指向直编产物；其余 wx/quickjs 等仍由 vcpkg/系统提供）
+# 4) 接入 CMake（CMAKE_PREFIX_PATH 指向直编产物；其余 wx 等仍由 vcpkg/系统提供）
 cmake -S . -B build-linux -G "Unix Makefiles" \
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
   -DVCPKG_TARGET_TRIPLET=x64-linux -DVCPKG_MANIFEST_MODE=OFF \
@@ -361,7 +360,6 @@ sanitizer 构建 + ctest 通道，把这类缺陷变成会亮红的回归。
 SIMPLEADER_BUILD_TESTS=ON        # 启用测试
 SIMPLEADER_CORE_TESTS_ONLY=ON    # 跳过 render/appcore/app_wx，只编 core + 中性测试
 SIMPLEADER_BUILD_WX=OFF
-SIMPLEADER_ENABLE_JS=OFF         # 不拉 quickjs-ng，避免把 JS 木马面混进解析通道
 SR_ENABLE_ASAN=ON                # 部署 asan 动态运行时 + 补 /Zi + 打 sanitizer 标签
 ```
 
