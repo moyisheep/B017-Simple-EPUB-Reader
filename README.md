@@ -45,6 +45,8 @@
 
 DRM/加密内容（EPUB 内容加密、MOBI 加密记录）会明确报“加密”并拒绝打开。
 
+**CSS 不支持的特性**（写了等于没写，不要按浏览器行为预期）：`transform`、`transition`/`animation`、`filter`、`text-shadow`、`text-overflow`、`word-break`/`overflow-wrap`、`writing-mode`/`direction`（竖排/RTL 排版）、`@page`/`page-break-*`、`@container` 查询、`position:sticky`、以及 `prefers-color-scheme` 等媒体特性。**暗色主题必须走 `user_styles` 注入**（`var(--sr-*)`），写 `@media (prefers-color-scheme: dark)` 永远不生效。细节与完整媒体特性清单见 [docs/css-support-limits.md](docs/css-support-limits.md)。
+
 
 ## ⌨️ 快捷键
 

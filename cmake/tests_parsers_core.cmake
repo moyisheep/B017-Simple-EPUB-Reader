@@ -20,6 +20,9 @@ set(SR_PARSER_TESTS
     test_mobi_css           # D4 MOBI 正文 CSS 残留 + flow(CSS/字体) 提取链路回归
     test_epub_toc           # D6 EPUB 目录/spine/正文/CSS 取证探针
     test_book_errors        # B6 加载错误分类（损坏/缺失/DRM → LoadErrorKind）
+    # SIMP-12 C 线：容器语料回归（独立参照 / 记录型基线）
+    test_rar_golden         # RAR4/RAR5/PPMd 解压 golden（7-Zip 独立解出后入库哈希）
+    test_container_golden   # CHM 主题 + MOBI KF8 骨架 + 格式嗅探矩阵
 )
 
 foreach(_t IN LISTS SR_PARSER_TESTS)

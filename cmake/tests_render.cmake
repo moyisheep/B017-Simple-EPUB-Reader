@@ -287,3 +287,42 @@ target_compile_definitions(test_font_face_lifetime PRIVATE
 target_link_libraries(test_font_face_lifetime PRIVATE core render platform)
 target_compile_features(test_font_face_lifetime PRIVATE cxx_std_17)
 add_test(NAME font_face_lifetime COMMAND test_font_face_lifetime ${SR_TESTDATA_DIR})
+
+# ---------------------------------------------------------------------------
+# SIMP-12 B 线：CSS 特性矩阵 / HTML 元素矩阵（litehtml 升级回归网）。
+# 均为「排版 → 按 id 读 placement」的几何断言；视觉组用 data/golden-css/<platform>/
+# 逐通道 golden（--update-golden 刷新）。探针实现见 tests/unit/HtmlProbe.h。
+# ---------------------------------------------------------------------------
+foreach(_css_test IN ITEMS test_css_features test_html_elements)
+    add_executable(${_css_test} tests/unit/${_css_test}.cpp)
+    target_include_directories(${_css_test} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+        ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
+    )
+    target_compile_definitions(${_css_test} PRIVATE
+        SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+    target_link_libraries(${_css_test} PRIVATE core render lunasvg::lunasvg)
+    target_compile_features(${_css_test} PRIVATE cxx_std_17)
+endforeach()
+add_test(NAME css_features COMMAND test_css_features ${SR_TESTDATA_DIR})
+add_test(NAME html_elements COMMAND test_html_elements ${SR_TESTDATA_DIR})
+
+# ---------------------------------------------------------------------------
+# css_probe：命令行 CSS 生效性探针（非 CTest，人工判读用）。
+# 排版 → 按 id 打印 placement，并出一张 PPM 供「预期 vs 实际」对照。
+# 用法见 tests/tools/css_probe.cpp 头部。
+# ---------------------------------------------------------------------------
+add_executable(css_probe tests/tools/css_probe.cpp)
+target_include_directories(css_probe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(css_probe PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(css_probe PRIVATE core render lunasvg::lunasvg)
+target_compile_features(css_probe PRIVATE cxx_std_17)
