@@ -231,21 +231,18 @@ litehtml::pixel_t SdlMetrics::text_width(const char* text, litehtml::uint_ptr hF
     if (!text || !*text || !hFont) return 0;
     const auto* rec = sdl_detail::lookup_font(hFont);
     if (!rec) return 0;
-    std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(rec->base)) + "|" +
-                      std::to_string(rec->size) + "|" + (rec->faux_bold ? "b" : "") +
-                      (rec->faux_italic ? "i" : "");
+    // 键 = 记录级前缀（base/字号/仿真/回退链，注册时算好）+ 文本。
     // 回退链参与键：同 base/字号但 CSS 族回退顺序不同，逐码点选到的字面不同，
     // 宽度也会不同；遗漏 css_chain 会把两个字体记录的宽度串缓存。
-    for (FT_Face f : rec->css_chain) {
-        key += '|';
-        key += std::to_string(reinterpret_cast<std::uintptr_t>(f));
-    }
-    key += '|';
-    key += text;
+    const std::size_t n = std::strlen(text);
+    std::string key;
+    key.reserve(rec->cache_prefix.size() + 1 + n);
+    key.append(rec->cache_prefix);
+    key.push_back('|');
+    key.append(text, n);
     auto it = m_impl->width_cache.find(key);
     if (it != m_impl->width_cache.end()) return it->second;
 
-    const std::size_t n = std::strlen(text);
     auto segs = sdl_detail::plan_segments(*rec, text, n);
     float w = 0.0f;
     if (segs.empty()) {

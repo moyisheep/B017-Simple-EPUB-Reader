@@ -60,6 +60,19 @@ FontRegistry g_reg;
 
 litehtml::uint_ptr register_font(SdlFontRec rec)
 {
+    // 宽度缓存键前缀（见 SdlFontRec::cache_prefix）：字面/字号/回退链在这里定型，
+    // 之后不再变化，拼一次即可。
+    if (rec.cache_prefix.empty()) {
+        rec.cache_prefix = std::to_string(reinterpret_cast<std::uintptr_t>(rec.base));
+        rec.cache_prefix += '|';
+        rec.cache_prefix += std::to_string(static_cast<int>(rec.size * 64.0f + 0.5f));
+        rec.cache_prefix += rec.faux_bold ? 'b' : '-';
+        rec.cache_prefix += rec.faux_italic ? 'i' : '-';
+        for (FT_Face f : rec.css_chain) {
+            rec.cache_prefix += '|';
+            rec.cache_prefix += std::to_string(reinterpret_cast<std::uintptr_t>(f));
+        }
+    }
     std::lock_guard<std::mutex> lk(g_reg.mtx);
     if (!g_reg.alive.load(std::memory_order_acquire)) return 0;
     const litehtml::uint_ptr id = g_reg.next_id++;
@@ -362,31 +375,37 @@ struct MathFontSet {
 MathFontSet& math_font_set()
 {
     static MathFontSet s;
-    if (s.tried) return s;
-    s.tried = true;
-    FontLibrary& lib = font_library();
-    const char* files[2][2] = {
-        { "STIXGeneral-Regular.otf", "STIXGeneral-Italic.otf" },
-        { "STIXGeneral-Bold.otf", "STIXGeneral-BoldItalic.otf" },
-    };
-    const std::string dir = plat::exe_dir() + "fonts/";
-    bool any = false;
-    for (int b = 0; b < 2; ++b) {
-        for (int i = 0; i < 2; ++i) {
-            std::ifstream f(dir + files[b][i], std::ios::binary);
-            if (!f) continue;
-            auto bytes = std::make_shared<std::vector<std::uint8_t>>(
-                (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            if (bytes->empty()) continue;
-            FT_Face face = nullptr;
-            if (FT_New_Memory_Face(lib.ft, bytes->data(),
-                                   static_cast<FT_Long>(bytes->size()), 0, &face) != 0) continue;
-            s.tf[b][i] = face;
-            s.keep.push_back(bytes);
-            any = true;
+    static std::once_flag once;
+    // 懒加载必须一次性且线程安全：公式排版可能同时由预排版 worker 与 UI 线程触发，
+    // 未加保护的 s.tried 检查会让两个线程同时 FT_New_Memory_Face 并写 s.keep/tf
+    // （重复加载 + 数据竞争，极端情况下字面被覆盖后仍被使用）。
+    std::call_once(once, [] {
+        FontLibrary& lib = font_library();
+        const char* files[2][2] = {
+            { "STIXGeneral-Regular.otf", "STIXGeneral-Italic.otf" },
+            { "STIXGeneral-Bold.otf", "STIXGeneral-BoldItalic.otf" },
+        };
+        const std::string dir = plat::exe_dir() + "fonts/";
+        bool any = false;
+        std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+        for (int b = 0; b < 2; ++b) {
+            for (int i = 0; i < 2; ++i) {
+                std::ifstream f(dir + files[b][i], std::ios::binary);
+                if (!f) continue;
+                auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+                    (std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                if (bytes->empty()) continue;
+                FT_Face face = nullptr;
+                if (FT_New_Memory_Face(lib.ft, bytes->data(),
+                                       static_cast<FT_Long>(bytes->size()), 0, &face) != 0) continue;
+                s.tf[b][i] = face;
+                s.keep.push_back(bytes);
+                any = true;
+            }
         }
-    }
-    s.loaded = any;
+        s.loaded = any;
+        s.tried = true;
+    });
     return s;
 }
 } // namespace

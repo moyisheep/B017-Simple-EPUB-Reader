@@ -156,7 +156,12 @@ float sr_measure_text(const std::wstring& text, const wxFont& f)
             i += adv;
         }
     });
-    if (cache.size() > 4096) cache.clear();
+    // 分片淘汰：整表 clear() 会让下一帧的全部测量重新做一遍（状态栏/目录 ellipsize
+    // 逐字测量叠加时是一次明显卡顿尖峰）；按迭代器删 1/4 容量，摊薄到多帧。
+    if (cache.size() > 8192) {
+        auto ev_it = cache.begin();
+        for (int ev = 0; ev < 2048 && ev_it != cache.end(); ++ev) ev_it = cache.erase(ev_it);
+    }
     cache.emplace(key, total);
     return total;
 }

@@ -41,6 +41,9 @@ struct SdlFontRec {
     std::string emphasis_style;
     litehtml::web_color emphasis_color;
     int emphasis_position = 0;
+    // 宽度缓存键前缀（base/字号/仿真粗斜/回退链身份）：register_font 时算一次，
+    // text_width 每次只做「前缀 + 文本」一次分配，避免重复 std::to_string 拼接。
+    std::string cache_prefix;
 };
 
 // 句柄注册表（进程级）。句柄 = 自增 id，避免裸指针地址复用导致的缓存键抖动。
