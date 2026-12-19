@@ -36,7 +36,6 @@
 #include "../Engine/MathLayout.h"
 #include "../Engine/FontDecode.h"
 #include "../Render/RenderInterfaces.h"
-#include "../Render/TextEmphasis.h"
 #include "../Render/LitehtmlContainerBase.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/SdlBackend.h"
@@ -132,15 +131,6 @@ public:
         render::ScopedClip clip_scope(rt_, clip);
         // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
         rt_->draw_text(hFont, text, map_color(color), pos);
-    }
-    // text-emphasis: dot —— 逐字居中画点，颜色同样走夜间映射（与文字一致）。
-    void draw_text_emphasis(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                            const litehtml::web_color& color, const litehtml::position& pos,
-                            litehtml::pixel_t font_size, int position,
-                            const litehtml::clipping* clip) override {
-        render::ScopedClip clip_scope(rt_, clip);
-        render::draw_emphasis_dots(*m_, *rt_, text, hFont, pos, font_size, position,
-                                   map_color(color));
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {

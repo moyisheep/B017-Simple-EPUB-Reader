@@ -1,7 +1,6 @@
 #include "HeadlessRenderer.h"
 #include "LitehtmlClip.h"
 #include "LitehtmlContainerBase.h"
-#include "TextEmphasis.h"
 #include "../Engine/DataUri.h"
 #include "SdlBackend.h"
 #include "SdlMetrics.h"
@@ -41,13 +40,6 @@ public:
                    const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_text(hFont, text, color, pos);
-    }
-    void draw_text_emphasis(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                            const litehtml::web_color& color, const litehtml::position& pos,
-                            litehtml::pixel_t font_size, int position,
-                            const litehtml::clipping* clip) override {
-        render::ScopedClip clip_scope(rt_, clip);
-        render::draw_emphasis_dots(*m_, *rt_, text, hFont, pos, font_size, position, color);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override { return m_->get_default_font_size(); }
