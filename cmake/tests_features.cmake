@@ -90,6 +90,49 @@ target_link_libraries(test_chapter_stats PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_chapter_stats PRIVATE cxx_std_17)
 add_test(NAME chapter_stats COMMAND test_chapter_stats)
 
+# SIMP-14 Q3：图像页渲染计划（纯模型；桶位/去抖/预取/展示矩形，无 pdfium、无 UI 依赖）。
+add_executable(test_page_render_plan
+    tests/unit/test_page_render_plan.cpp
+    src/Book/PageRenderPlan.cpp
+)
+target_include_directories(test_page_render_plan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_page_render_plan PRIVATE cxx_std_17)
+add_test(NAME page_render_plan COMMAND test_page_render_plan)
+
+# SIMP-14 T1：页文本 + 稀疏锚点映射（纯模型，零 pdfium 依赖）。
+add_executable(test_page_text_map
+    tests/unit/test_page_text_map.cpp
+    src/Book/PageTextMap.cpp
+)
+target_include_directories(test_page_text_map PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_page_text_map PRIVATE cxx_std_17)
+add_test(NAME page_text_map COMMAND test_page_text_map)
+
+# SIMP-14 S1：图像缩放漏斗（render 层唯一实现，纯像素运算）。
+add_executable(test_image_scaler_pick
+    tests/unit/test_image_scaler_pick.cpp
+    src/Render/ImageScaler.cpp
+)
+target_include_directories(test_image_scaler_pick PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+)
+target_compile_features(test_image_scaler_pick PRIVATE cxx_std_17)
+add_test(NAME image_scaler_pick COMMAND test_image_scaler_pick)
+
+add_executable(test_image_scaler
+    tests/unit/test_image_scaler.cpp
+    src/Render/ImageScaler.cpp
+)
+target_include_directories(test_image_scaler PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+)
+target_compile_features(test_image_scaler PRIVATE cxx_std_17)
+add_test(NAME image_scaler COMMAND test_image_scaler)
+
 # UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
 add_executable(test_ui_css
     tests/unit/test_ui_css.cpp

@@ -3,6 +3,7 @@
 
 set(RENDER_SOURCES
     src/Render/SvgCache.cpp
+    src/Render/ImageScaler.cpp
     src/Render/ReadingLayout.cpp
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
