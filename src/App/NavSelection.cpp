@@ -137,6 +137,9 @@ static void copy_error_report()
     set_status_text(std::string(lang::tr_or("msg.err.copied", "已复制到剪贴板")));
 }
 
+namespace { std::size_t item_of_offset(const ChapterTextIndex& ix, std::uint32_t off); }
+
+
 // 正文字节偏移 → 章内文档 y（搜索跳转的精确落点）。
 // 依据 ChapterTextIndex：item_begin 升序，item_of_offset 取「起点 ≤ 偏移的最后一项」。
 // 降级语义（有意为之，勿改回比例近似）：偏移落在图片/表格等非文本项造成的空隙里时，
