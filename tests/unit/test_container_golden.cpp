@@ -383,9 +383,8 @@ void group_mobi_kf8(const std::string& td, bool update, std::map<std::string, st
         const std::string html = book.get_string(spine[i].href);
         if (html.find("kf8pos") != std::string::npos) ++with_anchor;
     }
-    std::printf("[INFO] KF8 前 %zu 章中 %d 章带 kf8pos 锚点（信息项，不作断言）
-",
-                probe_count, with_anchor);
+    std::printf("[INFO] KF8 chapters with anchors: %d of %zu\n", with_anchor, probe_count);
+    
 
     (void)update;
 }

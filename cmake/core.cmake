@@ -22,6 +22,7 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/CbrBook.cpp
     src/Book/PdfBook.cpp
     src/Book/CHMBook.cpp
+    src/Book/CssCompat.cpp
     src/Book/DjvuBook.cpp
     src/Book/DjvuCodec.cpp
     src/Book/EPUBBook.cpp

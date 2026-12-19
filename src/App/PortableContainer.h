@@ -28,6 +28,7 @@
 
 #include "../App/AppSettings.h"
 #include "../Book/Book.h"
+#include "../Book/CssCompat.h"
 #include "../Core/NightColor.h"
 #include "../Platform/DebugLog.h"
 #include "../Core/Lang.h"
@@ -864,6 +865,10 @@ public:
         auto bin = book_->get_binary(base, url);
         if (!bin.empty()) {
             text.assign(bin.begin(), bin.end());
+            // 书源 CSS 归一化：厂商前缀属性改名到引擎认识的无前缀名、overflow-x/y 折叠成
+            // overflow。不在表里的属性名会被 litehtml 静默丢弃（语料实测 32.4% 的书带
+            // letter-spacing、7.6% 带 -webkit-/-moz- 前缀的可修复属性），详见 CssCompat.h。
+            text = bookcss::normalize(text);
             // 回填解析后的 CSS 文件路径：后续 @import/@font-face/url() 须相对
             // CSS 所在目录解析（litehtml 契约：baseurl 为 in/out）。不回填则
             // 嵌套资源按调用方基址（常为章节目录）解析，跨目录字体/子表全部丢失。
