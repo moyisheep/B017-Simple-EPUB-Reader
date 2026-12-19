@@ -305,6 +305,41 @@ int main()
         }
     }
 
+    // ---- AVX2 / 宽幅：三条实现（标量参考、SSE 分派、AVX2 直呼）逐字节对拍 ----
+    // AVX2 每 8 像素做两次重叠的 16 字节装载（s、s+12），最深触到行内第 28 字节，
+    // 所以行尾余量门槛是 10 像素；特意选 10/11/12/19/20/67/1007/1008 压这个边界。
+    {
+        const bool avx2 = plat::rgb24_x32_avx2_active();
+        std::printf("[rgb] cpu_avx2=%d avx2_active=%d\n",
+                    plat::cpu_supports_avx2() ? 1 : 0, avx2 ? 1 : 0);
+        const int wide[] = {10, 11, 12, 19, 20, 67, 1007, 1008};
+        for (int w : wide) {
+            for (int order = 0; order < 2; ++order) {
+                const bool bgra = order != 0;
+                const int srcStride = w * 3 + 7;
+                const int dstStride = w * 4 + 5;
+                const std::size_t bytes = static_cast<std::size_t>(dstStride) * 2;
+                const std::vector<unsigned char> src = make_src(w, 2, 3, srcStride, 7u + w);
+                std::vector<unsigned char> want(bytes, kSentinel);
+                std::vector<unsigned char> sse(bytes, kSentinel);
+                std::vector<unsigned char> avx(bytes, kSentinel);
+                plat::rgb24_to_x32_scalar(src.data(), w, 2, srcStride, want.data(), dstStride, bgra);
+                plat::rgb24_to_x32_simd(src.data(), w, 2, srcStride, sse.data(), dstStride, bgra);
+                char label[128];
+                std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s scalar==simd",
+                              w, bgra ? "BGRX" : "RGBX");
+                check(compare_rows(sse.data(), want.data(), w, 2, dstStride, 4), label);
+                if (avx2) {
+                    plat::rgb24_to_x32_avx2(src.data(), w, 2, srcStride, avx.data(),
+                                            dstStride, bgra);
+                    std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s avx2==scalar",
+                                  w, bgra ? "BGRX" : "RGBX");
+                    check(compare_rows(avx.data(), want.data(), w, 2, dstStride, 4), label);
+                }
+            }
+        }
+    }
+
     if (g_fail) {
         std::printf("test_sdl_compat_pixels: %d FAILED\n", g_fail);
         return 1;

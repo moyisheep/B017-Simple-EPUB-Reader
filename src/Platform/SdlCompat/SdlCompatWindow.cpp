@@ -14,6 +14,9 @@
 #include <immintrin.h>
 #define SR_WIN_X86_SIMD 1
 #endif
+#if defined(_MSC_VER)
+#include <intrin.h>   // __cpuid/__cpuidex/_xgetbv：AVX2 运行期探测
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -537,28 +540,98 @@ void plat::rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
     }
 }
 
-void plat::rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
-                     unsigned char* dst, int dstStride, bool bgra)
+namespace {
+// 标量参考实现：SIMD 对拍与回退共用，逐字节结果必须与 SIMD 完全一致。
+void rgb24_to_x32_scalar_impl(const unsigned char* src, int w, int h, int srcStride,
+                              unsigned char* dst, int dstStride, bool bgra)
+{
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+        unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+        for (int x = 0; x < w; ++x, s += 3, d += 4) {
+            const unsigned char r = s[0], g = s[1], b = s[2];
+            if (bgra) { d[0] = b; d[1] = g; d[2] = r; }
+            else      { d[0] = r; d[1] = g; d[2] = b; }
+            d[3] = 0xFF;
+        }
+    }
+}
+
+// 运行期开关：SR_NO_SIMD=1 强制标量，便于排查「SIMD 与标量不一致」这类问题。
+bool x32_simd_enabled()
+{
+    static const bool disabled = std::getenv("SR_NO_SIMD") != nullptr;
+    return !disabled;
+}
+} // namespace
+
+bool plat::cpu_supports_avx2()
+{
+    static const bool supported = []() -> bool {
+#if defined(_MSC_VER)
+        int r[4] = {0, 0, 0, 0};
+        __cpuid(r, 0);
+        if (r[0] < 7) return false;
+        __cpuid(r, 1);
+        const bool osxsave = (r[2] & (1 << 27)) != 0;
+        const bool avx = (r[2] & (1 << 28)) != 0;
+        if (!osxsave || !avx) return false;
+        // XCR0 的 bit1/bit2 = SSE/YMM 状态已由操作系统保存，否则 AVX 指令会崩。
+        const unsigned long long xcr0 = _xgetbv(0);
+        if ((xcr0 & 0x6) != 0x6) return false;
+        __cpuidex(r, 7, 0);
+        return (r[1] & (1 << 5)) != 0;
+#elif defined(__GNUC__) || defined(__clang__)
+        return __builtin_cpu_supports("avx2");
+#else
+        return false;
+#endif
+    }();
+    return supported;
+}
+
+bool plat::rgb24_x32_avx2_active()
+{
+#if SR_RGB_AVX2
+    return plat::cpu_supports_avx2();
+#else
+    return false;
+#endif
+}
+
+void plat::rgb24_to_x32_scalar(const unsigned char* src, int w, int h, int srcStride,
+                               unsigned char* dst, int dstStride, bool bgra)
 {
     if (!src || !dst || w <= 0 || h <= 0) return;
+    rgb24_to_x32_scalar_impl(src, w, h, srcStride, dst, dstStride, bgra);
+}
+
+void plat::rgb24_to_x32_simd(const unsigned char* src, int w, int h, int srcStride,
+                             unsigned char* dst, int dstStride, bool bgra)
+{
+    if (!src || !dst || w <= 0 || h <= 0) return;
+#if SR_RGB_AVX2
+    // AVX2 实现单独编译单元（本 TU 仍是 SSE2 基线）：仅在 CPU 支持时进入。
+    if (plat::cpu_supports_avx2()) {
+        plat::rgb24_to_x32_avx2(src, w, h, srcStride, dst, dstStride, bgra);
+        return;
+    }
+#endif
     for (int y = 0; y < h; ++y) {
         const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
         unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
         int x = 0;
 #if SR_WIN_X86_SIMD
-        const __m128i sh = _mm_setr_epi8(0, 1, 2, -128, 3, 4, 5, -128,
-                                         6, 7, 8, -128, 9, 10, 11, -128);
-        const __m128i fill = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+        const __m128i sh128 = bgra
+            ? _mm_setr_epi8(2, 1, 0, -128, 5, 4, 3, -128, 8, 7, 6, -128, 11, 10, 9, -128)
+            : _mm_setr_epi8(0, 1, 2, -128, 3, 4, 5, -128, 6, 7, 8, -128, 9, 10, 11, -128);
+        const __m128i fill128 = _mm_set1_epi32(static_cast<int>(0xFF000000u));
         // 一次 16 字节装载只消耗 12 字节源数据：必须留出 ≥6 像素余量，否则最后一组
         // 会读到行尾之外（末行即缓冲之外，属于堆越界读）。
         for (; x + 6 <= w; x += 4, s += 12, d += 16) {
             const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
-            __m128i o = _mm_shuffle_epi8(v, sh);
-            o = _mm_or_si128(o, fill);
-            if (bgra) {
-                o = _mm_shuffle_epi8(o, _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7,
-                                                      10, 9, 8, 11, 14, 13, 12, 15));
-            }
+            __m128i o = _mm_shuffle_epi8(v, sh128);
+            o = _mm_or_si128(o, fill128);
             _mm_storeu_si128(reinterpret_cast<__m128i*>(d), o);
         }
 #endif
@@ -569,6 +642,17 @@ void plat::rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
             d[3] = 0xFF;
         }
     }
+}
+
+void plat::rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                     unsigned char* dst, int dstStride, bool bgra)
+{
+    if (!src || !dst || w <= 0 || h <= 0) return;
+    if (!x32_simd_enabled()) {
+        rgb24_to_x32_scalar_impl(src, w, h, srcStride, dst, dstStride, bgra);
+        return;
+    }
+    plat::rgb24_to_x32_simd(src, w, h, srcStride, dst, dstStride, bgra);
 }
 
 namespace {

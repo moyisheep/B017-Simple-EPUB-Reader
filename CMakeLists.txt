@@ -42,6 +42,7 @@ endif()
 # 无 qjs 依赖、无相关开关。
 option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx（唯一主壳）" ON)
 option(SIMPLEADER_BUILD_TESTS "构建测试目标（默认关闭，主应用构建不触发测试编译）" OFF)
+option(SIMPLEADER_ENABLE_AVX2 "落屏 RGB24→32 位转换启用 AVX2（仅该文件 /arch:AVX2，运行期 CPUID 守卫）" ON)
 option(SIMPLEADER_ENABLE_TEST_HOOKS "编译无头测试钩子（仅开发/自测构建开启，Release 默认不含）" OFF)
 
 # 链接时优化 LTCG（/GL + /LTCG）：跨模块内联 + 死代码消除。原作者注释称运行时 +5%、
