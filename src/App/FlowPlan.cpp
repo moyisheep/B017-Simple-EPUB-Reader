@@ -45,6 +45,14 @@ double to_global(const scrollmetrics::BookMetrics& metrics, Anchor anchor)
 double global_at(const scrollmetrics::BookMetrics& metrics, int unit, double local,
                  double viewport_height)
 {
+    const int count = metrics.count();
+    if (count <= 0) return 0.0;
+    // 越界 unit 落到表头 / 末章章顶，local 一律丢弃。保留 local 等于承认「一个属于
+    // 不存在章节的偏移量可以搬到合法章节上」，那是把错误坐标合法化——跨章跳转会在
+    // 章界处莫名多出十几像素（难以归因的「差一点」）。另外「spine 传成 1 基」这类
+    // 差一错误落到末章顶比落到书末（max_global）安全得多，用户还能看见内容。
+    if (unit < 0) return clamp_global(metrics, 0.0, viewport_height);
+    if (unit >= count) return clamp_global(metrics, metrics.prefix(count - 1), viewport_height);
     return clamp_global(metrics, to_global(metrics, Anchor{unit, local}), viewport_height);
 }
 

@@ -232,8 +232,11 @@ static void test_nav_readouts()
     }
     // 越界 unit 按表头/表尾钳制，非有限 local 不产生 NaN
     CHECK(feq(flow::global_at(bm, -5, 10.0, vh), 0.0));
-    // 越界 unit 先按表尾钳成末章，再钳全局：末章顶 = prefix(2) = 200
+    // 越界 unit 落到表尾末章章顶（prefix(count-1) = 200），local 丢弃：
+    // 跨章边界上 local 无意义，「spine 传成 1 基」这类差一错误也落在这里。
     CHECK(feq(flow::global_at(bm, 99, 0.0, vh), 200.0));
+    CHECK(feq(flow::global_at(bm, 99, 500.0, vh), 200.0));
+    CHECK(feq(flow::global_at(bm, 3, 500.0, vh), 200.0));
     CHECK(feq(flow::global_at(bm, 1, std::nan(""), vh), 120.0));
 
     // ratio_of：端点、单调、越界钳制
