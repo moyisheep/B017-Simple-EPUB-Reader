@@ -289,3 +289,17 @@ target_compile_definitions(test_kinsoku_split PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_kinsoku_split PRIVATE render platform)
 target_compile_features(test_kinsoku_split PRIVATE cxx_std_17)
 add_test(NAME kinsoku_split COMMAND test_kinsoku_split)
+# 125% 下字形按设备像素栅格化（不是逻辑像素放大）的守卫：见 test_dpi_sharpness.cpp
+add_executable(test_dpi_sharpness
+    tests/unit/test_dpi_sharpness.cpp
+)
+target_include_directories(test_dpi_sharpness PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+)
+target_compile_definitions(test_dpi_sharpness PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_dpi_sharpness PRIVATE core render platform)
+target_compile_features(test_dpi_sharpness PRIVATE cxx_std_17)
+add_test(NAME dpi_sharpness COMMAND test_dpi_sharpness)
