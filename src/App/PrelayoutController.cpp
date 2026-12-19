@@ -23,6 +23,7 @@ int g_plJumpSpine = -1;
 double g_plJumpLocal = 0.0;
 double g_plJumpDesired = 0.0;
 double g_plJumpRatio = 0.0;
+bool g_plJumpByRatio = false;
 int g_plJumpAttempts = 0;
 bool g_plCurrentPending = false;
 int g_plCurrentSpine = -1;
@@ -64,6 +65,7 @@ static void pl_save_to_pool(PlPool& p) {
     p.jumpLocal = g_plJumpLocal;
     p.jumpDesired = g_plJumpDesired;
     p.jumpRatio = g_plJumpRatio;
+    p.jumpByRatio = g_plJumpByRatio;
     p.jumpAttempts = g_plJumpAttempts;
     p.currentPending = g_plCurrentPending;
     p.currentSpine = g_plCurrentSpine;
@@ -83,6 +85,7 @@ static void pl_load_from_pool(PlPool& p) {
     g_plJumpLocal = p.jumpLocal;
     g_plJumpDesired = p.jumpDesired;
     g_plJumpRatio = p.jumpRatio;
+    g_plJumpByRatio = p.jumpByRatio;
     g_plJumpAttempts = p.jumpAttempts;
     g_plCurrentPending = p.currentPending;
     g_plCurrentSpine = p.currentSpine;

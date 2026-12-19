@@ -643,6 +643,13 @@ static void poll_test_hooks_body()
                   << " err=" << ((a->navTargetValid && a->navTargetSpine == a->cur_spine)
                                      ? static_cast<double>(a->scroll_y) - a->navTargetLocal
                                      : 0.0);
+                int refineCalls = 0, refineHidden = 0, refineRan = 0;
+                double refineMax = 0.0;
+                pl_jump_refine_stats(refineCalls, refineHidden, refineRan, refineMax);
+                f << " refine_calls=" << refineCalls
+                  << " refine_hidden=" << refineHidden
+                  << " refine_ran=" << refineRan
+                  << " refine_max_resid=" << refineMax;
                 if (metrics) {
                     f << " total=" << a->bookMetrics.total()
                       << " maxG=" << flow::max_global(a->bookMetrics, vh)

@@ -3959,6 +3959,21 @@ void cont_promote(int delta, float new_scroll, int new_spine)
     }
 }
 
+static double jump_desired_global();   // 定义在后（见 jump_maybe_refine 之前）
+
+// 晋升后 prefix 会被实测回投刷新（前一章高度变了），晋升前算出的 local 因此带上
+// 一份固定偏移（实测 0.1 屏级）。按「期望全局 G」在新 prefix 下重算 local 直接归零，
+// 不必依赖后续的比例校正迭代。
+static void repin_local_after_promote(int spine)
+{
+    if (!book_metrics_active() || g_host.active->bookMetrics.count() <= 0) return;
+    const double want = jump_desired_global();
+    const double prefix = g_host.active->bookMetrics.prefix(spine);
+    const double height = std::max(0.0, g_host.active->bookMetrics.height(spine));
+    g_host.active->scroll_y = static_cast<float>(
+        std::clamp(want - prefix, 0.0, height));
+}
+
 // 虚拟滚动条入口：全局坐标 g（文档 px，全书虚拟轴）→ 章内偏移。
 // 同章只改 scroll_y；相邻章优先晋升已预排文档（cont_promote）；远章走
 // render_current_chapter（唯一允许在拖拽释放/远跳时排版的位置）。
@@ -4014,12 +4029,14 @@ static void jump_to_global_impl(double g, bool refining) {
         if (ensure_cont_next_doc(target, h) && h > 0.0f) {
             cont_promote(+1, std::clamp(local, 0.0f, h), target);
             promoted = true;
+            repin_local_after_promote(target);
         }
     } else if (target == g_host.active->cur_spine - 1) {
         float h = 0.0f;
         if (ensure_cont_prev_doc(target, h) && h > 0.0f) {
             cont_promote(-1, std::clamp(local, 0.0f, h), target);
             promoted = true;
+            repin_local_after_promote(target);
         }
     }
     if (!promoted && target != g_host.active->cur_spine) {
@@ -4117,6 +4134,7 @@ static void pan_x_by(float physPx) {
 
 void jump_to_global(double g) {
     plat::mark_jump_frame();   // 诊断：跳转帧单独标记，不与滚动帧/空闲帧混统计
+    g_plJumpByRatio = false;   // 绝对目标：收敛到 g 本身，不随 total 重估漂移
     jump_to_global_impl(g, false);
 }
 
@@ -4179,26 +4197,52 @@ void jump_to_ratio(double ratio) {
     ensure_book_metrics();
     const double maxG = flow::max_global(g_host.active->bookMetrics,
                                          static_cast<double>(viewport_h_doc()));
+    g_plJumpByRatio = true;    // 百分比目标：total 重估后仍按同一比例收敛
     g_plJumpRatio = std::clamp(ratio, 0.0, 1.0);
     g_plJumpDesired = g_plJumpRatio * maxG;
     g_plJumpAttempts = 0;
     jump_to_global_impl(g_plJumpDesired, true);
 }
 
-// 实测回投后 prefix/total 变化 → 按滚动条目标比例重新定位，最多 8 次。
+// 本轮跳转的「期望全局坐标」唯一来源：百分比跳转按比例随 maxG 收敛，锚点跳转按
+// 绝对 G 收敛（用比例去收敛锚点会在 total 实测变化时把目标本身挪走）。
+static double jump_desired_global()
+{
+    if (!book_metrics_active() || g_host.active->bookMetrics.count() <= 0)
+        return g_plJumpDesired;
+    const double vh = static_cast<double>(viewport_h_doc());
+    const double maxG = flow::max_global(g_host.active->bookMetrics, vh);
+    if (g_plJumpByRatio) return std::clamp(g_plJumpRatio * maxG, 0.0, maxG);
+    return flow::clamp_global(g_host.active->bookMetrics, g_plJumpDesired, vh);
+}
+
+// 校正统计（验收口径）：calls=进入校正次数；hidden=残差落在旧容差
+// max(800, total*0.5%) 内、旧代码一律静默接受的次数；ran=真正触发二次定位的次数。
+static int g_refineCalls = 0;
+static int g_refineHidden = 0;
+static int g_refineRan = 0;
+static double g_refineMaxResid = 0.0;
+
+// 实测回投后 prefix/total 变化 → 按期望全局坐标重新定位。
+// 容差从旧的 max(800, total*0.5%)（≈一屏，见 02161b8b）收紧到 max(8, vh*0.5%)(≈8px)：
+// 旧容差会把 0.1 屏级的实测漂移当成噪声放过，表现为「跳转后差一点」。
 void jump_maybe_refine() {
     if (!book_metrics_active() || !g_host.active->doc || g_plJumpPending) return;
     ensure_book_metrics();
     if (g_host.active->bookMetrics.count() <= 0) return;
     const double total = std::max(1.0, g_host.active->bookMetrics.total());
-    const double maxG = flow::max_global(g_host.active->bookMetrics,
-                                         static_cast<double>(viewport_h_doc()));
-    const double target = g_plJumpRatio * maxG;
+    const double target = jump_desired_global();
     const double curG = nav_global_now();
-    const double tol = std::max(800.0, total * 0.005);
-    if (std::fabs(curG - target) <= tol) return;
+    const double resid = std::fabs(curG - target);
+    ++g_refineCalls;
+    g_refineMaxResid = std::max(g_refineMaxResid, resid);
+    const double tolOld = std::max(800.0, total * 0.005);
+    const double tolNew = std::max(8.0, static_cast<double>(viewport_h_doc()) * 0.005);
+    if (resid <= tolNew) return;
+    if (resid <= tolOld) ++g_refineHidden;   // 旧容差会放过的那一档
     if (g_plJumpAttempts >= 8) return;
     ++g_plJumpAttempts;
+    ++g_refineRan;
     jump_to_global_impl(target, true);
 }
 
@@ -4712,6 +4756,13 @@ void seg_reset() {
 bool pl_current_pending() { return g_plCurrentPending; }
 bool pl_jump_pending() { return g_plJumpPending; }
 int pl_jump_attempts() { return g_plJumpAttempts; }
+void pl_jump_refine_stats(int& calls, int& hidden, int& ran, double& maxResid)
+{
+    calls = g_refineCalls;
+    hidden = g_refineHidden;
+    ran = g_refineRan;
+    maxResid = g_refineMaxResid;
+}
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
     calls = gZoomPerf.calls;
     totalUs = gZoomPerf.totalUs;
