@@ -122,6 +122,16 @@ void navigate_link(const std::string& href)
         if (rest == "font")        { show_font_dialog(); return; }
         if (rest == "open")        { open_file_dialog(); return; }
         if (rest == "home")        { show_homepage(); return; }
+        if (rest == "copy-error") {
+            // 技术串只进剪贴板（页面不显示）：用户在报问题时能贴出来，界面保持人话。
+            const std::string& detail = error_detail_for_copy();
+            if (!detail.empty() && wxTheClipboard->Open()) {
+                wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(detail.c_str())));
+                wxTheClipboard->Close();
+                set_status_text(std::string(tr_label("msg.err.copied").utf8_str()));
+            }
+            return;
+        }
         if (rest == "prev")        { page_delta(-1); return; }
         if (rest == "next")        { page_delta(+1); return; }
         if (rest.rfind("open/", 0) == 0) {

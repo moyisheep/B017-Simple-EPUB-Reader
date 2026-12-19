@@ -63,6 +63,7 @@ menu.view.toc|TOC Panel
 menu.view.statusbar|Status Bar
 menu.view.scrollbar|Scroll Bar
 menu.view.menubar|Menu Bar
+menu.view.fullscreen|&Full Screen
 menu.view.frame_rate|Frame Rate & Render Speed
 menu.view.night_mode|Night Mode
 menu.top.file|&File
@@ -733,3 +734,7 @@ menu.reading.smooth_scroll|Smooth Scrolling
 dlg.prefs.keys.autoscroll_toggle|Auto scroll
 dlg.prefs.keys.autoscroll_faster|Auto-scroll faster
 dlg.prefs.keys.autoscroll_slower|Auto-scroll slower
+
+msg.err.action_copy|Copy error info
+msg.err.copied|Error info copied
+palette.cmd.toggle_fullscreen|Toggle full screen

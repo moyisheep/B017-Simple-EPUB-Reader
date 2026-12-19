@@ -499,7 +499,8 @@ void render_current_chapter() {
             // homeActive 已在上面 book 分支置 false，此处不覆盖。
         } else {
             html = g_host.active->lastError.empty() ? compose_homepage_html()
-                   : compose_error_html(g_host.active->lastErrorKind, g_host.active->lastError);
+                   : compose_error_html(g_host.active->lastErrorKind, g_host.active->lastError,
+                                        g_host.active->path);
             g_host.active->homeActive = g_host.active->lastError.empty();
         }
     }

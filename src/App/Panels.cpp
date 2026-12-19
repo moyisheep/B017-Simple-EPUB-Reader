@@ -579,8 +579,16 @@ std::string compose_homepage_html()
 }
 
 // ---- moved from wx_portable_host.cpp line 1211 ----
-std::string compose_error_html(int errorKind, const std::string& msg)
+namespace {
+// 错误技术串只用于「复制错误信息」：页面上一律不显示（用户口径：多数人不是程序员）。
+std::string g_error_detail_for_copy;
+} // namespace
+
+const std::string& error_detail_for_copy() { return g_error_detail_for_copy; }
+
+std::string compose_error_html(int errorKind, const std::string& msg, const std::string& file)
 {
+    g_error_detail_for_copy = msg;
     // B6：按 LoadErrorKind 分派标题/说明文案（None 保持原通用文案）。
     const char* titleKey = "msg.load_failed_title";
     const char* titleDef = "文件加载失败";
@@ -618,12 +626,15 @@ std::string compose_error_html(int errorKind, const std::string& msg)
 
     // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html，
     // 错误详情收进等宽下陷块，出口给两个动作。
-    std::string html = ui_pages::render(ui_pages::load("error"), "{{detail}}", {
+    // 第二个参数是「模板必须含有的占位符」：详情串已改为只进剪贴板、页面不显示，
+    // 因此这里以 {{file}} 作为存在性标记（写成 {{detail}} 会让 render 返回空 → 落到模板缺失页）。
+    std::string html = ui_pages::render(ui_pages::load("error"), "{{file}}", {
         {"base_css", ui_css::base()},
         {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
         {"title", std::string(lang::tr_or(titleKey, titleDef))},
         {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
-        {"detail", escape_html(msg)},
+        {"file", escape_html(file)},
+        {"action_copy", std::string(lang::tr_or("msg.err.action_copy", "复制错误信息"))},
         {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
         {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},
     });
