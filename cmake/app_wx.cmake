@@ -13,6 +13,7 @@ if(SIMPLEADER_BUILD_WX)
         src/Platform/SdlCompat/SdlCompatDraw.cpp
         src/Platform/SdlCompat/SdlCompatSoft.cpp
         src/Platform/SdlCompat/SdlCompatMenu.cpp
+        src/Platform/SdlCompat/RgbConvertAvx2.cpp   # 仅此文件 /arch:AVX2，见下
     )
 
     # SDL3 兼容层独立成库：app_wx 与依赖 wxImage 等兼容实现的测试（如 host_image_util）
@@ -34,6 +35,17 @@ if(SIMPLEADER_BUILD_WX)
         PRIVATE platform render htmlcore   # htmlcore：litehtml 公共头（SdlFont.h 等）
         PUBLIC  ${SR_WX_LIBS}
     )
+
+    # AVX2 转换实现单独编译：只给这一个文件开 /arch:AVX2，sdl_compat 其余部分仍是
+    # SSE2 基线，避免代码生成口径整体迁移（那会污染滚动帧测量的归因）。
+    if(MSVC AND SIMPLEADER_ENABLE_AVX2)
+        set_source_files_properties(src/Platform/SdlCompat/RgbConvertAvx2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        target_compile_definitions(sdl_compat PUBLIC SR_RGB_AVX2=1)   # PUBLIC：单测按同一开关点名 AVX2 实现
+    else()
+        target_compile_definitions(sdl_compat PUBLIC SR_RGB_AVX2=0)
+    endif()
+
 
     # -----------------------------------------------------------------------
     # E7/B2 源集分层（03 报告迁移步骤 7 + wx 跨平台方案 §2.3）：三档清晰化——
@@ -87,8 +99,10 @@ if(SIMPLEADER_BUILD_WX)
         src/App/OpenController.cpp
         src/App/PrelayoutController.cpp
         src/App/TocPanel.cpp
+        src/App/HomePanel.cpp
         src/App/TabsController.cpp
         src/App/TestHooks.cpp
+        src/App/ErrorReport.cpp   # 错误报告格式化（错误页 / 剪贴板共用）
         ${APP_WX_COMMON_SOURCES}
     )
 
@@ -117,6 +131,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/OpenController.cpp
             src/App/PrelayoutController.cpp
             src/App/TocPanel.cpp
+            src/App/HomePanel.cpp
             src/App/TabsController.cpp
             src/App/TestHooks.cpp
             src/App/HostImageUtil.cpp
@@ -293,10 +308,4 @@ if(SIMPLEADER_BUILD_WX)
         )
     endif()
 
-    # jsengine 恒链接：qjs 可用时是真实引擎，不可用时是 src/Platform/JsBrowserStub.cpp
-    # 的空实现（否则降级构建在链接期缺 srjs2:: 符号）。
-    target_link_libraries(app_wx PRIVATE jsengine)
-    if(SIMPLEADER_JS_ENABLED)
-        target_compile_definitions(app_wx PRIVATE SIMPLEADER_HAS_JS=1)
-    endif()
 endif()

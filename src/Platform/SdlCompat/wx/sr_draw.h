@@ -134,7 +134,7 @@ public:
     void SelectObject(wxBitmap* bmp) { if (bmp) SelectObject(*bmp); }
 protected:
     explicit wxMemoryDC(wxWindow* window);
-    wxWindow* sr_auto_window_ = nullptr;
+    wxWindow* m_auto_window = nullptr;
 };
 
 class wxAutoBufferedPaintDC : public wxMemoryDC {
@@ -175,7 +175,9 @@ struct SrPaintCtx {
     int originY = 0;
     wxWindow* window = nullptr; // 正在绘制的窗口（wxPaintDC 绑定判定）
 };
-SrPaintCtx* sr_current_paint_ctx();
-wxDC* sr_current_paint_dc();
+namespace plat {
+    SrPaintCtx* current_paint_ctx();
+    wxDC* current_paint_dc();
+} // namespace plat
 
 #endif // SR_SDLCOMPAT_DRAW_H

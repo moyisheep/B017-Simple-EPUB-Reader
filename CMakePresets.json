@@ -58,7 +58,6 @@
         "CMAKE_EXE_LINKER_FLAGS": "/INCREMENTAL:NO",
         "SIMPLEADER_BUILD_TESTS": "ON",
         "SIMPLEADER_BUILD_WX": "OFF",
-        "SIMPLEADER_ENABLE_JS": "OFF",
         "SIMPLEADER_CORE_TESTS_ONLY": "ON",
         "SR_ENABLE_ASAN": "ON"
       }
@@ -93,7 +92,6 @@
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
         "SIMPLEADER_BUILD_TESTS": "ON",
         "SIMPLEADER_BUILD_WX": "OFF",
-        "SIMPLEADER_ENABLE_JS": "OFF",
         "SIMPLEADER_CORE_TESTS_ONLY": "ON",
         "SR_ENABLE_ASAN": "ON"
       }

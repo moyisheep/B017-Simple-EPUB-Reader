@@ -94,4 +94,12 @@ void      stop_precise_timer(uintptr_t id);
 void begin_high_res_timer();
 void end_high_res_timer();
 
+// ---------- 界面缩放（DPI 倍率，platform/SdlCompat/SdlCompatWindow.cpp） ----------
+// 0 = 跟随系统；>0 = 显式倍率（1.25 = 125%）。只影响「DIP ↔ 物理像素」的折算，
+// 不改任何布局常量：窗口 DIP 尺寸保持，物理像素按倍率放大，版式不因缩放重排。
+double ui_scale();
+void set_ui_scale(double scale);
+// 设置倍率并让所有顶层窗口按新 DIP 尺寸重新布局 + 全量重绘（立即生效，无需重启）。
+void apply_ui_scale(double scale);
+
 } // namespace plat

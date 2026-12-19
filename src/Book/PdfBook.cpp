@@ -87,6 +87,9 @@ constexpr size_t  PDF_TEXT_CACHE_BYTES = 64ull * 1024 * 1024;       // 页文本
 
 // FPDF_RenderPageBitmap 渲染标志：渲染注释/链接边框（fpdfview.h FPDF_ANNOT）
 constexpr int PDF_RENDER_FLAGS = 0x01;
+// Q1：在 PDF_RENDER_FLAGS 基础上加 FPDF_REVERSE_BYTE_ORDER(0x10)，让 pdfium 直写
+// RGBA 字节序（实测：不加该标志时 BGRx 位图读成 RGBA 会把红蓝互换）。
+constexpr int PDF_RENDER_FLAGS_RGBA = PDF_RENDER_FLAGS | 0x10;
 
 // fpdf_dataavail.h 的返回值常量（本文件不包含 pdfium 头，自行声明）
 constexpr int PDF_DATA_ERROR = 0;
@@ -111,6 +114,23 @@ typedef unsigned long FPDF_DWORD;   // 颜色 / 错误码
 
 // FPDF_LIBRARY_CONFIG 的 version=2 前缀布局（见 fpdfview.h FPDF_LIBRARY_CONFIG_）：
 // pdfium 按 version 只读前缀字段，后续字段不访问。
+// FPDF_RenderPageBitmapWithMatrix 的几何结构（fpdfview.h FS_MATRIX / FS_RECTF 同布局）：
+// 页坐标 y 向上、原点左下；设备位图 y 向下、原点左上 ⇒ FS_MATRIX 的 d 必须为负。
+struct PDF_MATRIX {
+    float a = 1.0f;
+    float b = 0.0f;
+    float c = 0.0f;
+    float d = 1.0f;
+    float e = 0.0f;
+    float f = 0.0f;
+};
+struct PDF_RECTF {   // 设备坐标矩形：左、上、右、下（y 向下）
+    float left = 0.0f;
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+};
+
 struct FPDF_LIB_CONFIG {
     int version;                    // = 2
     const char** m_pUserFontPaths;  // nullptr = 默认字体路径
@@ -129,12 +149,14 @@ typedef void (*FPDF_ClosePage_t)(FPDF_PAGE);
 typedef double (*FPDF_GetPageWidth_t)(FPDF_PAGE);
 typedef double (*FPDF_GetPageHeight_t)(FPDF_PAGE);
 typedef void (*FPDF_RenderPageBitmap_t)(FPDF_BITMAP, FPDF_PAGE, int, int, int, int, int, int);
+typedef void (*FPDF_RenderPageBitmapWithMatrix_t)(FPDF_BITMAP, FPDF_PAGE, const PDF_MATRIX*, const PDF_RECTF*, int);
 typedef unsigned long (*FPDF_GetLastError_t)(void);
 typedef FPDF_BOOL (*FPDF_GetFileVersion_t)(FPDF_DOCUMENT, int*);
 typedef unsigned long (*FPDF_GetMetaText_t)(FPDF_DOCUMENT, const char*, void*, unsigned long);
 
 // ---- fpdf_bitmap（BGRA 位图）----
 typedef FPDF_BITMAP (*FPDFBitmap_Create_t)(int width, int height, int alpha);
+typedef FPDF_BITMAP (*FPDFBitmap_CreateEx_t)(int width, int height, int format, void* first_scan, int stride);
 typedef FPDF_BOOL (*FPDFBitmap_FillRect_t)(FPDF_BITMAP, int, int, int, int, FPDF_DWORD);
 typedef void* (*FPDFBitmap_GetBuffer_t)(FPDF_BITMAP);
 typedef int (*FPDFBitmap_GetStride_t)(FPDF_BITMAP);
@@ -192,11 +214,13 @@ struct PdfiumApi {
     FPDF_GetPageWidth_t          GetPageWidth = nullptr;
     FPDF_GetPageHeight_t         GetPageHeight = nullptr;
     FPDF_RenderPageBitmap_t      RenderPageBitmap = nullptr;
+    FPDF_RenderPageBitmapWithMatrix_t RenderPageBitmapWithMatrix = nullptr;
     FPDF_GetLastError_t          GetLastError = nullptr;
     FPDF_GetFileVersion_t        GetFileVersion = nullptr;   // 可选：缺失则降级
     FPDF_GetMetaText_t           GetMetaText = nullptr;      // 可选：缺失则降级
     // fpdf_bitmap
     FPDFBitmap_Create_t          Bitmap_Create = nullptr;
+    FPDFBitmap_CreateEx_t        Bitmap_CreateEx = nullptr;
     FPDFBitmap_FillRect_t        Bitmap_FillRect = nullptr;
     FPDFBitmap_GetBuffer_t       Bitmap_GetBuffer = nullptr;
     FPDFBitmap_GetStride_t       Bitmap_GetStride = nullptr;
@@ -228,6 +252,7 @@ struct PdfiumApi {
     bool has_text = false;         // 页文本提取
     bool has_dataavail = false;    // dataavail 打开通道
     bool has_custom = false;       // FPDF_LoadCustomDocument 直挂回调通道
+    bool has_matrix_render = false; // Q1：WithMatrix + Bitmap_CreateEx（1:1 精确目标尺寸/分带）
 };
 
 // 加载 DLL 并解析全部函数指针（仅在 call_once 内执行一次）
@@ -259,10 +284,13 @@ void load_pdfium(PdfiumApi& api) {
     api.GetPageWidth          = (FPDF_GetPageWidth_t)proc("FPDF_GetPageWidth");
     api.GetPageHeight         = (FPDF_GetPageHeight_t)proc("FPDF_GetPageHeight");
     api.RenderPageBitmap      = (FPDF_RenderPageBitmap_t)proc("FPDF_RenderPageBitmap");
+    api.RenderPageBitmapWithMatrix =
+        (FPDF_RenderPageBitmapWithMatrix_t)proc("FPDF_RenderPageBitmapWithMatrix");
     api.GetLastError          = (FPDF_GetLastError_t)proc("FPDF_GetLastError");
     api.GetFileVersion        = (FPDF_GetFileVersion_t)proc("FPDF_GetFileVersion");
     api.GetMetaText           = (FPDF_GetMetaText_t)proc("FPDF_GetMetaText");
     api.Bitmap_Create         = (FPDFBitmap_Create_t)proc("FPDFBitmap_Create");
+    api.Bitmap_CreateEx       = (FPDFBitmap_CreateEx_t)proc("FPDFBitmap_CreateEx");
     api.Bitmap_FillRect       = (FPDFBitmap_FillRect_t)proc("FPDFBitmap_FillRect");
     api.Bitmap_GetBuffer      = (FPDFBitmap_GetBuffer_t)proc("FPDFBitmap_GetBuffer");
     api.Bitmap_GetStride      = (FPDFBitmap_GetStride_t)proc("FPDFBitmap_GetStride");
@@ -318,6 +346,7 @@ void load_pdfium(PdfiumApi& api) {
     api.has_dataavail = api.Avail_Create && api.Avail_Destroy &&
                         api.Avail_IsDocAvail && api.Avail_GetDocument;
     api.has_custom = api.LoadCustomDocument != nullptr;
+    api.has_matrix_render = api.RenderPageBitmapWithMatrix != nullptr && api.Bitmap_CreateEx != nullptr;
 
     // 5) 库初始化（进程级一次；对应库销毁 FPDF_DestroyLibrary 永不调用）
     FPDF_LIB_CONFIG cfg{};
@@ -661,6 +690,88 @@ struct PDFBook::Impl {
         } while (false);
         api.ClosePage(page);
         return ok;
+    }
+
+    // Q1：把第 page0 页渲染进调用方缓冲（RGBA8 straight，stride = width*4）。
+    // 整页：band_top = 0, band_height = height；分带：只渲染 [band_top, band_top+band_height)。
+    bool render_page_to(int page0, int width, int height, int band_top, int band_height,
+                        PDFBook::RenderPath path, std::vector<uint8_t>& out) {
+        const PdfiumApi& api = pdfium_api();
+        out.clear();
+        if (!api.ok || !doc) return false;
+        if (width <= 0 || height <= 0 || band_height <= 0) return false;
+        if (band_top < 0 || band_top + band_height > height) return false;
+        if (page0 < 0 || page0 >= page_count) return false;
+
+        FPDF_PAGE page = api.LoadPage(doc, page0);
+        if (!page) return false;
+
+        // 从全透明开始：pdfium 只在画到内容处写像素，未覆盖区域保持 alpha=0；
+        // 收尾时统一合成到白底（PDF 页本身没有背景色）。两条渲染路径都按同一口径
+        // 处理，逐像素比对才有意义（Direct 不清屏、WithMatrix 会清 clip 区域）。
+        out.assign(static_cast<size_t>(width) * static_cast<size_t>(band_height) * 4, 0u);
+
+        // BGRx + FPDF_REVERSE_BYTE_ORDER：pdfium 直写我们的 RGBA 缓冲，零拷贝。
+        FPDF_BITMAP bm = api.Bitmap_CreateEx(width, band_height, 3 /*FPDFBitmap_BGRx*/,
+                                             out.data(), width * 4);
+        if (!bm) {
+            api.ClosePage(page);
+            out.clear();
+            return false;
+        }
+
+        const bool use_matrix = (path == PDFBook::RenderPath::Matrix) && api.has_matrix_render;
+        if (use_matrix) {
+            const double page_w = api.GetPageWidth(page);
+            const double page_h = api.GetPageHeight(page);
+            if (page_w <= 0.0 || page_h <= 0.0) {
+                api.Bitmap_Destroy(bm);
+                api.ClosePage(page);
+                out.clear();
+                return false;
+            }
+            const float sx = static_cast<float>(width / page_w);
+            const float sy = static_cast<float>(height / page_h);
+            // 实测结论（SIMP-14 Q1）：WithMatrix 的目标设备空间与页空间同向（y 向上、
+            // 原点左下），**不要**翻转；翻转会整页上下颠倒。带的底边在 y-up 空间的
+            // 坐标 = height - band_top - band_height。
+            const float ty = static_cast<float>(height - band_top - band_height);
+            PDF_MATRIX matrix;
+            matrix.a = sx;
+            matrix.b = 0.0f;
+            matrix.c = 0.0f;
+            matrix.d = sy;
+            matrix.e = 0.0f;
+            matrix.f = ty;
+            // clipping 用的是**位图坐标**（左上原点、y 向下），与 matrix 的 y-up 设备空间
+            // 不同一套口径 —— 实测：把 clip 写成 y 向上会让分带少画半幅。
+            PDF_RECTF clip;
+            clip.left = 0.0f;
+            clip.top = static_cast<float>(band_top);
+            clip.right = static_cast<float>(width);
+            clip.bottom = static_cast<float>(band_top + band_height);
+            api.RenderPageBitmapWithMatrix(bm, page, &matrix, &clip, PDF_RENDER_FLAGS_RGBA);
+        } else {
+            // 整数偏移：把整页画的第 band_top 行对齐到位图第 0 行。
+            api.RenderPageBitmap(bm, page, 0, -band_top, width, height, 0, PDF_RENDER_FLAGS_RGBA);
+        }
+
+        api.Bitmap_Destroy(bm);
+        api.ClosePage(page);
+
+        // 合成到白底：r = r*a + 255*(1-a)，输出不透明 RGBA8。
+        const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(band_height);
+        for (std::size_t i = 0; i < pixels; ++i) {
+            std::uint8_t* px = out.data() + i * 4;
+            const unsigned alpha = px[3];
+            if (alpha == 255) continue;
+            const unsigned inverse = 255u - alpha;
+            px[0] = static_cast<std::uint8_t>((px[0] * alpha + 255u * inverse) / 255u);
+            px[1] = static_cast<std::uint8_t>((px[1] * alpha + 255u * inverse) / 255u);
+            px[2] = static_cast<std::uint8_t>((px[2] * alpha + 255u * inverse) / 255u);
+            px[3] = 255u;
+        }
+        return true;
     }
 
     // 第 page0 页文本（0 基，UTF-8，带缓存）
@@ -1029,6 +1140,17 @@ bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
     return true;
 }
 
+
+bool PDFBook::render_page_to(int page_1based, int width, int height, int band_top,
+                              int band_height, RenderPath path,
+                              std::vector<uint8_t>& out_rgba) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    out_rgba.clear();
+    if (page_1based < 1 || page_1based > impl->page_count) return false;
+    return impl->render_page_to(page_1based - 1, width, height, band_top, band_height, path, out_rgba);
+}
+
+bool PDFBook::has_matrix_render() const { return pdfium_api().has_matrix_render; }
 
 const std::string& PDFBook::last_error() const { return impl->last_error; }
 

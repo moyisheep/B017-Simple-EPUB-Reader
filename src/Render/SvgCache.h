@@ -19,6 +19,17 @@ void delete_svg_document(lunasvg::Document* doc);
 // 供 SvgCache 与宿主外部 .svg 图片解码共用，避免颜色通道/半透明偏色。
 void argb_premul_to_rgba(const std::uint8_t* src, std::size_t pixels, std::uint8_t* dst);
 
+// lunasvg 的 <text>/<tspan> 需要宿主注册字体面，否则文字**静默渲染为空白**
+// （不是崩、不是报错）。2026-12-19 实测：一个面都不注册时，Arial / serif /
+// 不写 font-family / 未知族名 / 中文 / 数学符号的 opaque 像素全部为 0。
+//
+// init_fonts() 进程级只执行一次（call_once），且 SvgCache 的任何公开入口都会先
+// 调它，所以不存在「先跑的那个线程恰好没注册」的竞态。
+//   font_dir 为空：先看环境变量 SIMPLEADER_FONT_DIR，再退回 <exe>/fonts/。
+// 返回实际注册成功的面数（0 = 一个字体文件都没找到）。
+std::size_t init_fonts(const std::string& font_dir = std::string());
+bool fonts_ready();
+
 class SvgCache
 {
 public:

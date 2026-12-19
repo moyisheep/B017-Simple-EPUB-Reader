@@ -72,7 +72,7 @@ endif()
 # pdfium 不进 vcpkg：运行时 LoadLibraryW("pdfium.dll") 动态加载，链接期零依赖；
 # 预编译 DLL 在 third_party/pdfium/，由 app_wx 的 POST_BUILD 步骤部署（对齐 vcxproj 的 xcopy）。
 # ---- Linux 依赖来源（M-4 实测 Debian 12，见 docs/reports/batch13-linux-build.md）----
-#   miniz / lunasvg / blake3 / qjs(quickjs-ng)：源码构建安装到 /usr/local（miniz 自带
+#   miniz / lunasvg / blake3：源码构建安装到 /usr/local（miniz 自带
 #   CONFIG；lunasvg 2.3.9 上游不导出 config、BLAKE3 c 版无导出 → 手写 config）；
 #   tinyxml2 / Boost / cmark-gfm(+extensions)：apt 系统包（tinyxml2/Boost 自带 CONFIG，
 #   cmark-gfm 系列手写 config）；freetype / sqlite3 / wxGTK3：apt 系统包无 CONFIG，
@@ -123,18 +123,5 @@ find_path(STB_INCLUDE_DIR stb_image.h PATH_SUFFIXES stb REQUIRED)
 # toml++ v3.4.0 单头（third_party/tomlpp/toml.hpp，设置持久化引擎；无 CMake config）
 set(SR_TOMLPP_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlpp)
 
-# JS 执行引擎：quickjs-ng（vcpkg 端口 qjs）。缺失时降级为「不执行脚本」，
-# 保证未安装 JS 依赖的环境仍能构建阅读器主体。
-if(SIMPLEADER_ENABLE_JS)
-    find_package(qjs CONFIG QUIET)
-    if(NOT qjs_FOUND)
-        message(WARNING
-            "SIMPLEADER_ENABLE_JS=ON 但未找到 quickjs-ng（qjs CONFIG）；"
-            "本轮将禁用 JS 执行，章节仍可正常阅读。安装 vcpkg 端口 quickjs-ng 后重新配置即可启用。")
-    endif()
-endif()
-if(SIMPLEADER_ENABLE_JS AND qjs_FOUND)
-    set(SIMPLEADER_JS_ENABLED TRUE)
-else()
-    set(SIMPLEADER_JS_ENABLED FALSE)
-endif()
+# 书内 JavaScript 已退役（2026-12-19，见 docs/decisions/retire-js.md）：
+# 不再查找/链接 quickjs-ng(qjs)，也不再提供 SIMPLEADER_ENABLE_JS 开关。

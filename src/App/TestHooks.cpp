@@ -1,5 +1,6 @@
 // C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
 #include "HostInternal.h"
+#include "FlowPlan.h"
 #include "HostImageUtil.h"
 #include "../Book/TextUtil.h"
 #include "FootnotePopup.h"
@@ -10,6 +11,7 @@
 
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -162,6 +164,120 @@ static void poll_test_hooks_body()
         }
         f.close();
         std::filesystem::remove(dir + "sr_test_close_tab.txt", hookEc);
+    }
+    {
+        // 条带复用自检闸门：把「条带合成出来的基帧」与「同一状态整帧重绘」逐字节
+        // 比较。两者相等 ⇒ 条带复用没有留下任何旧行/鬼影；不等 ⇒ 输出首个差异 offset。
+        if (std::filesystem::exists(dir + "sr_test_strip_gate.txt")) {
+            std::filesystem::remove(dir + "sr_test_strip_gate.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_strip_gate_done.txt", std::ios::trunc);
+            TabState* a = g_host.active;
+            if (rf && a && a->baseFrame.Ok() && a->baseFrameValid) {
+                auto hash_frame = [](const wxImage& img) {
+                    const unsigned char* p = img.GetData();
+                    if (!p) return std::uint64_t{0};
+                    const std::size_t n = static_cast<std::size_t>(img.GetWidth()) *
+                                          static_cast<std::size_t>(img.GetHeight()) * 3u;
+                    std::uint64_t h = 1469598103934665603ull;
+                    for (std::size_t i = 0; i < n; ++i)
+                        h = (h ^ p[i]) * 1099511628211ull;
+                    return h;
+                };
+                const int w0 = a->baseFrame.GetWidth();
+                const int h0 = a->baseFrame.GetHeight();
+                const std::uint64_t composed = hash_frame(a->baseFrame);
+                invalidate_base_frame();
+                if (g_host.canvas) {
+                    g_host.canvas->Refresh(false);
+                    g_host.canvas->Update();
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                const std::uint64_t redrawn = hash_frame(a->baseFrame);
+                // 单像素所有者断言：落屏帧（displayFrame 镜像）必须与基帧逐字节一致。
+                // 若有人重新引入「窗口表面单独平移」，镜像与基帧就会分叉 → mirror_equal=0。
+                sync_display_frame(a);
+                const std::uint64_t mirror = a->displayFrame.Ok() ? hash_frame(a->displayFrame) : 0;
+                rf << "composed=" << composed
+                   << " redrawn=" << redrawn
+                   << " mirror_equal=" << (mirror == composed ? 1 : 0)
+                   << " equal=" << (composed == redrawn ? 1 : 0)
+                   << " w=" << w0 << " h=" << h0
+                   << " spine=" << a->cur_spine
+                   << " scroll=" << a->scroll_y << '\n';
+            }
+        }
+    }
+    {
+        // 连续流绘制计划取证：转储 flow::plan 的切片表 + 相邻切片接缝误差 +
+        // 单元就绪状态；可选第二行给定截图文件名，则先强制一次整帧离屏渲染
+        // 再落 PNG（流式条带帧的 target 只有条带高，不能直接当截图）。
+        if (std::filesystem::exists(dir + "sr_test_flow_plan.txt")) {
+            std::string shot;
+            { std::ifstream f(dir + "sr_test_flow_plan.txt"); std::getline(f, shot); }
+            std::filesystem::remove(dir + "sr_test_flow_plan.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_flow_plan_done.txt", std::ios::trunc);
+            TabState* a = g_host.active;
+            if (rf && a && a->book && book_metrics_active()) {
+                const double vh = static_cast<double>(viewport_h_doc());
+                const double g = stream_global_y();
+                const flow::Plan sliced = flow::plan(a->bookMetrics, g, vh);
+                rf << "spine=" << a->cur_spine
+                   << " scroll=" << a->scroll_y
+                   << " g=" << g
+                   << " plan_g=" << sliced.global
+                   << " total=" << a->bookMetrics.total()
+                   << " prefix=" << a->bookMetrics.prefix(a->cur_spine)
+                   << " ah=" << a->bookMetrics.height(stream_anchor_unit())
+                   << " doc_h=" << a->doc_h
+                   << " vh=" << vh
+                   << " zoom=" << a->zoom
+                   << " slices=" << sliced.slices.size() << '\n';
+                double worst_gap = 0.0;
+                bool have_previous = false;
+                double previous_bottom = 0.0;
+                int ready = 0;
+                for (const flow::Slice& slice : sliced.slices) {
+                    bool is_ready = true;
+                    if (resolve_scroll_mode() == ScrollMode::ChapterStream) {
+                        is_ready = (slice.unit == a->cur_spine) ||
+                                   (a->contStream.count(slice.unit) > 0 &&
+                                    a->contStream.at(slice.unit).doc != nullptr);
+                    }
+                    if (is_ready) ++ready;
+                    if (have_previous) {
+                        const double gap = slice.clip_top - previous_bottom;
+                        if (std::fabs(gap) > std::fabs(worst_gap)) worst_gap = gap;
+                    }
+                    previous_bottom = slice.clip_top + slice.clip_height;
+                    have_previous = true;
+                    rf << "slice unit=" << slice.unit
+                       << " top=" << slice.top
+                       << " h=" << slice.height
+                       << " clip_top=" << slice.clip_top
+                       << " clip_h=" << slice.clip_height
+                       << " ready=" << (is_ready ? 1 : 0) << '\n';
+                }
+                rf << "seam_gap=" << worst_gap
+                   << " ready=" << ready << "/" << sliced.slices.size() << '\n';
+            }
+            if (!shot.empty() && normalize_shot_name(shot)) {
+                while (!shot.empty() && (shot.back() == '\r' || shot.back() == '\n'))
+                    shot.pop_back();
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + shot;
+                invalidate_base_frame();
+                if (g_host.canvas) {
+                    g_host.canvas->Refresh(false);
+                    g_host.canvas->Update();
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                const bool ok = g_host.active->target &&
+                                g_host.active->target->save_png(out);
+                std::ofstream rd(dir + "sr_test_flow_plan_png.txt", std::ios::trunc);
+                if (rd) rd << "ok=" << (ok ? 1 : 0) << " out=" << out << '\n';
+            }
+        }
     }
     {
         if (std::filesystem::exists(dir + "sr_test_snapshot.txt")) {
@@ -441,7 +557,7 @@ static void poll_test_hooks_body()
         }
     }
     {
-        // 阶段 4 冒烟钩子：当前章纯文本落盘（验证 worker JS/Math 预处理产物）。
+        // 阶段 4 冒烟钩子：当前章纯文本落盘（验证 worker Math/SVG 预处理产物）。
         if (std::filesystem::exists(dir + "sr_test_plain.txt")) {
             std::filesystem::remove(dir + "sr_test_plain.txt", hookEc);
             std::ofstream rf(dir + "sr_test_plain_out.txt", std::ios::trunc);
@@ -495,6 +611,45 @@ static void poll_test_hooks_body()
                    << " wkL=" << worker_layout_count();
                 seg_dump_all(rf);
                 rf << "\n";
+            }
+        }
+    }
+    {
+        // S5 导航一致性取证：任意入口（目录/搜索/百分比/滚动条）跳转后写一次。
+        // 注意钩子名不能叫 sr_test_nav.txt —— 那个名字已被「书内链接导航」占用（L1-b）。
+        // 所有位置字段取自导航单一出口（nav_global_now / nav_ratio_now），与状态栏
+        // 百分比、滚动条滑块同源；target_* 是入口声明的目标锚点，err 即落点误差。
+        if (std::filesystem::exists(dir + "sr_test_nav_probe.txt")) {
+            std::filesystem::remove(dir + "sr_test_nav_probe.txt", hookEc);
+            std::ofstream f(dir + "sr_test_nav_probe_dump.txt", std::ios::trunc);
+            if (f) {
+                TabState* a = g_host.active;
+                const bool metrics = book_metrics_active();
+                const double vh = static_cast<double>(viewport_h_doc());
+                const double g = nav_global_now();
+                const float ratio = nav_ratio_now();
+                f << "spine=" << a->cur_spine
+                  << " scroll=" << a->scroll_y
+                  << " doc_h=" << a->doc_h
+                  << " vh=" << vh
+                  << " metrics=" << (metrics ? 1 : 0)
+                  << " g=" << g
+                  << " ratio=" << ratio
+                  << " percent=" << (ratio * 100.0f)
+                  << " target_valid=" << (a->navTargetValid ? 1 : 0)
+                  << " target_spine=" << a->navTargetSpine
+                  << " target_local=" << a->navTargetLocal
+                  << " target_line_h=" << a->navTargetLineH
+                  << " err=" << ((a->navTargetValid && a->navTargetSpine == a->cur_spine)
+                                     ? static_cast<double>(a->scroll_y) - a->navTargetLocal
+                                     : 0.0);
+                if (metrics) {
+                    f << " total=" << a->bookMetrics.total()
+                      << " maxG=" << flow::max_global(a->bookMetrics, vh)
+                      << " prefix=" << a->bookMetrics.prefix(a->cur_spine)
+                      << " height=" << a->bookMetrics.height(a->cur_spine);
+                }
+                f << "\n";
             }
         }
     }
@@ -1141,24 +1296,130 @@ static void poll_test_hooks_body()
     {
         // 首页无头取证：离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
         // 钩子文件首行 = 输出文件名（存 smoke/shots/）；另可转储合成后首页 HTML 做元素断言。
-        if (std::filesystem::exists(dir + "sr_test_home_png.txt")) {
+        // 画布兜底取证：不看书/主页状态，直接把当前 Skia 目标落 PNG。
+        // 错误页像素级验收用——sr_test_reader_png 要求有书，主页 PNG 走离屏直绘，
+        // 两者都覆盖不到「无书 + 有错误」的错误页。
+        if (std::filesystem::exists(dir + "sr_test_canvas_png.txt")) {
             std::string name;
-            { std::ifstream f(dir + "sr_test_home_png.txt"); std::getline(f, name); }
+            {
+                std::ifstream f(dir + "sr_test_canvas_png.txt");
+                std::getline(f, name);
+            }
+            std::filesystem::remove(dir + "sr_test_canvas_png.txt", hookEc);
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            std::string d = dir;
+            while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+            const std::string out = fs_parent_u8(d) + "/shots/" + name;
+            // 先强制重绘一帧：错误页/主页切换后画布可能还没重绘，此时离屏目标仍是上一态
+            // （首次实测抓到全黑，因为主页已改为直绘 DC、目标缓冲保持空白）。
+            if (g_host.canvas) {
+                g_host.canvas->Refresh(false);
+                if (wxTheApp) wxTheApp->Yield(true);
+            }
+            const bool ok = g_host.active->target && normalize_shot_name(name) &&
+                            g_host.active->target->save_png(out);
+            std::ofstream rd(dir + "sr_test_canvas_png_result.txt", std::ios::trunc);
+            if (rd) {
+                rd << "ok=" << (ok ? 1 : 0)
+                   << " w=" << (g_host.active->target ? g_host.active->target->width() : 0)
+                   << " h=" << (g_host.active->target ? g_host.active->target->height() : 0)
+                   << " book=" << (g_host.active->book ? 1 : 0)
+                   << " home=" << (g_host.active->homeActive ? 1 : 0)
+                   << " err=" << (g_host.active->lastError.empty() ? 0 : 1)
+                   << " out=" << out;
+            }
+        }
+        if (std::filesystem::exists(dir + "sr_test_home_png.txt")) {
+            // 自绘主页取证：离屏位图直绘（非屏幕拷贝、无输入注入）。
+            // 首行 = 输出文件名（存 smoke/shots/）；第二行可选“宽x高”（逻辑像素）。
+            std::string name, geom;
+            {
+                std::ifstream f(dir + "sr_test_home_png.txt");
+                std::getline(f, name);
+                std::getline(f, geom);
+            }
             std::filesystem::remove(dir + "sr_test_home_png.txt", hookEc);
-            if (g_host.active->target && normalize_shot_name(name)) {
-                while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            while (!geom.empty() && (geom.back() == 13 || geom.back() == 10)) geom.pop_back();
+            if (normalize_shot_name(name)) {
+                int lw = 0, lh = 0;
+                if (std::sscanf(geom.c_str(), "%dx%d", &lw, &lh) != 2 || lw <= 0 || lh <= 0) {
+                    const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize()
+                                                    : wxSize(1280, 800);
+                    lw = std::max(1, cs.GetWidth());
+                    lh = std::max(1, cs.GetHeight());
+                }
+                const double scale = g_host.canvas
+                    ? static_cast<double>(g_host.canvas->GetContentScaleFactor()) : 1.0;
+                const int pw = std::max(1, static_cast<int>(std::lround(lw * scale)));
+                const int ph = std::max(1, static_cast<int>(std::lround(lh * scale)));
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                const bool ok = g_host.active->target->save_png(out);
+                if (!home::panel().data().loaded) home::panel().SetData(home::load_data());
+                bool ok = false;
+                {
+                    // 24 位位图：GDI 文本绘制不写 alpha，32 位存 PNG 会被透明通道吞掉。
+                    wxBitmap bmp(pw, ph, 24);
+                    if (bmp.IsOk()) {
+                        wxMemoryDC mdc(bmp);
+                        home::panel().Paint(mdc, wxRect(0, 0, pw, ph), 0.0f, scale);
+                        mdc.SelectObject(wxNullBitmap);
+                        wxImage img = bmp.ConvertToImage();
+                        ok = img.IsOk() && img.SaveFile(wxString::FromUTF8(out.c_str()),
+                                                        wxBITMAP_TYPE_PNG);
+                    }
+                }
                 std::ofstream rd(dir + "sr_test_home_png_result.txt", std::ios::trunc);
                 if (rd) {
-                    rd << "ok=" << (ok ? 1 : 0)
-                       << " w=" << g_host.active->target->width()
-                       << " h=" << g_host.active->target->height()
-                       << " rgba=" << g_host.active->target->rgba().size()
+                    rd << "ok=" << (ok ? 1 : 0) << " w=" << pw << " h=" << ph
+                       << " scale=" << scale
+                       << " content_h=" << home::panel().ContentHeight()
+                       << " rows=" << home::panel().data().rows.size()
+                       << " pct=" << home::panel().data().progressPct
                        << " out=" << out;
                 }
+            }
+        }
+        // 主页「改动前」成本量测：把已退役的 HTML 链（模板合成 → litehtml 建档/排版/
+        // 绘制到目标）在同一进程内计时，用于与自绘首帧做同口径对比。只量不写盘、不改状态。
+        if (std::filesystem::exists(dir + "sr_test_home_bench.txt")) {
+            std::filesystem::remove(dir + "sr_test_home_bench.txt", hookEc);
+            using clk = std::chrono::steady_clock;
+            auto ms = [](clk::duration d) {
+                return std::chrono::duration<double, std::milli>(d).count();
+            };
+            const auto t0 = clk::now();
+            const std::string html = compose_homepage_html();
+            const auto t1 = clk::now();
+            double parseMs = -1.0, layoutMs = -1.0, drawMs = -1.0;
+            double docH = 0.0;
+            if (g_host.active->container) {
+                const auto t2 = clk::now();
+                auto probe = litehtml::document::createFromString(
+                    { html.c_str(), litehtml::encoding::utf_8 },
+                    g_host.active->container.get(), litehtml::master_css, std::string());
+                const auto t3 = clk::now();
+                parseMs = ms(t3 - t2);
+                if (probe) {
+                    probe->render(780);
+                    const auto t4 = clk::now();
+                    layoutMs = ms(t4 - t3);
+                    docH = static_cast<double>(probe->height());
+                    litehtml::position clip(0, 0, 1600, 1000);
+                    probe->draw(0, 0, 0, &clip);
+                    const auto t5 = clk::now();
+                    drawMs = ms(t5 - t4);
+                }
+            }
+            std::ofstream rf(dir + "sr_test_home_bench_result.txt", std::ios::trunc);
+            if (rf) {
+                rf << "html_bytes=" << html.size()
+                   << " compose_ms=" << ms(t1 - t0)
+                   << " parse_ms=" << parseMs
+                   << " layout_ms=" << layoutMs
+                   << " draw_ms=" << drawMs
+                   << " doc_h=" << docH << std::endl;
             }
         }
         if (std::filesystem::exists(dir + "sr_test_home_html.txt")) {
@@ -1300,7 +1561,7 @@ static void poll_test_hooks_body()
         // A-1：标签编排事件注入自测（真实主循环 + 异步开书链路，不依赖输入注入）。
         // 输入 sr_test_tabs_selftest.txt：第 1 行书 A、第 2 行书 B。
         // 输出 sr_tabs_selftest_result.txt：逐项 PASS/FAIL，末行 PASS 或 FAIL n；
-        // 跑完写 sr_tab_snapshot.txt 并 ExitMainLoop，供 CTest 无人值守驱动。
+        // 跑完写 tab_snapshot.txt 并 ExitMainLoop，供 CTest 无人值守驱动。
         // 静态防重入：等待期间 Yield 会重入 hookTimer，必须以标志位挡住二次执行。
         static bool g_tabsSelfTestRan = false;
         if (!g_tabsSelfTestRan &&
@@ -1429,14 +1690,11 @@ static void poll_test_hooks_body()
                 if (bReady) {
                     // A-3：关闭前用弱引用观察 B 的文档，关闭后应无残留持有者。
                     std::weak_ptr<litehtml::document> weakDocB = g_host.tabStates[1]->doc;
-                    const std::size_t enginesBase = srjs2::live_engine_count();
                     host::tabs_close(1);
                     check(g_host.tabStates.size() == 1, "close_B_tab_count");
                     wait_for([] { return tab_index_of(g_host.active) == 0; }, 200);
                     check(tab_index_of(g_host.active) == 0, "close_B_fallback_active_A");
                     check(weakDocB.expired(), "close_B_doc_released");
-                    check(srjs2::live_engine_count() == enginesBase,
-                          "close_B_engine_unchanged");
                     check(g_host.active->doc.get() == docA, "close_B_A_doc_preserved");
                     check(g_host.tabStates[0]->book.get() == bookPtrA,
                           "close_B_A_book_preserved");
@@ -1453,32 +1711,20 @@ static void poll_test_hooks_body()
                         check(g_host.tabs->GetSelection() == selBefore,
                               "switch_invalid_selection_unchanged");
                 }
-                // 8) A-3：带脚本书的常驻引擎随标签关闭释放（无残留）。
+                // 8) A-3：含脚本样本书打开/关闭——文档随标签关闭释放（无残留）。
                 if (aReady && !bookC.empty()) {
-                    const std::size_t enginesBase = srjs2::live_engine_count();
-                    // 隔离设置目录默认 enable_js=false；本次仅验证引擎生命周期，
-                    // 打开 C 前临时启用，关闭后恢复，避免影响其它断言。
-                    const bool jsWas = g_cfg.enableJS;
-                    g_cfg.enableJS = true;
                     open_book(bookC);
                     const bool cReady = wait_for([&] {
                         return g_host.tabStates.size() == 2 && tab_ready(1);
                     }, 2000);
-                    check(cReady, "open_C_js_loaded");
+                    check(cReady, "open_C_loaded");
                     if (cReady) {
-                        wait_for([&] { return srjs2::live_engine_count() > enginesBase; },
-                                 300);
-                        check(srjs2::live_engine_count() > enginesBase,
-                              "open_C_js_engine_alive");
                         std::weak_ptr<litehtml::document> weakDocC =
                             g_host.tabStates[1]->doc;
                         host::tabs_close(1);
                         wait_for([&] { return tab_index_of(g_host.active) == 0; }, 200);
                         check(weakDocC.expired(), "close_C_doc_released");
-                        check(srjs2::live_engine_count() == enginesBase,
-                              "close_C_js_engine_released");
                     }
-                    g_cfg.enableJS = jsWas;
                 }
             }
 

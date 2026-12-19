@@ -1401,10 +1401,21 @@ bool CHMBook::load(const std::string& path) {
     m_errorKind = LoadErrorKind::None;
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
+    // 路径必须在任何早期失败之前落到 impl：record_failure 的 file 为空时回退到
+    // get_book_path()，赋值晚于最早失败点会让错误页显示空文件名（只在早期失败路径可见）。
+    impl->book_path = path8;
+    {
+        const size_t slash = path8.find_last_of("/\\");
+        impl->current_dir = (slash != std::string::npos)
+            ? path8.substr(0, slash + 1) : "./";
+    }
 
     if (!impl->file.open(path8)) {
         m_error = "无法打开 CHM 文件（路径、权限或占用）：" + path8;
         m_errorKind = LoadErrorKind::NotFound;
+        // 文件不可达：与 bookfail::default_code(NotFound) 同一个码，避免同一件事
+        // 在「解析器标注」与「兜底码」两处出现两个编号。
+        record_failure(bookfail::LoadErrorStage::Probe, "FS-01", "无法打开文件", path8);
         return false;
     }
     impl->file_size_ = impl->file.size();
@@ -1412,6 +1423,8 @@ bool CHMBook::load(const std::string& path) {
         impl->file.close();
         m_error = "文件过小，不是有效的 CHM 容器";
         m_errorKind = LoadErrorKind::Corrupt;
+        record_failure(bookfail::LoadErrorStage::Probe, "CHM-01",
+                       "size=" + std::to_string(impl->file_size_) + " (< 0x60)");
         return false;
     }
 
@@ -1419,14 +1432,11 @@ bool CHMBook::load(const std::string& path) {
         impl->file.close();
         m_error = "CHM 目录结构解析失败（文件损坏或不是 CHM）";
         m_errorKind = LoadErrorKind::Corrupt;
+        record_failure(bookfail::LoadErrorStage::Container, "CHM-01",
+                       "ITSF/ITSP 目录头解析失败");
         return false;
     }
     impl->init_compression();
-
-    impl->book_path = path8;
-    const size_t slash = path8.find_last_of("/\\");
-    impl->current_dir = (slash != std::string::npos)
-        ? path8.substr(0, slash + 1) : "./";
 
     // 主题页
     std::string hhc_html;
@@ -1453,6 +1463,8 @@ bool CHMBook::load(const std::string& path) {
         impl->clear_state();
         m_error = "CHM 中没有可显示的 HTML 页面（目录/数据损坏）";
         m_errorKind = LoadErrorKind::Corrupt;
+        record_failure(bookfail::LoadErrorStage::Manifest, "CHM-01",
+                       "topic 表为空（HHC 与回退扫描均未命中）");
         return false;
     }
 
@@ -1517,6 +1529,8 @@ bool CHMBook::load(const std::string& path) {
         impl->clear_state();
         m_error = "CHM 首主题解码失败（内容截断或压缩数据损坏）";
         m_errorKind = LoadErrorKind::Corrupt;
+        record_failure(bookfail::LoadErrorStage::Resource, "CHM-01",
+                       "首个 topic 解压/解码为空");
         return false;
     }
 

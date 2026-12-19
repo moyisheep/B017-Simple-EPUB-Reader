@@ -70,8 +70,10 @@ public:
 };
 
 // 事件派发内部辅助（先声明供类内 inline 使用）
-bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
-bool sr_window_has_focus(const wxWindow* w);
+namespace plat {
+    bool window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
+    bool window_has_focus(const wxWindow* w);
+} // namespace plat
 
 // ---------------------------------------------------------------------------
 // wxWindow
@@ -108,7 +110,7 @@ public:
     void SetFocus();
     void SetFocusFromKbd() { SetFocus(); }
     static wxWindow* FindFocus();
-    virtual void sr_on_focus(bool got);
+    virtual void on_focus(bool got);
 
     // ---- 尺寸/位置 ----
     virtual wxSize DoGetBestSize() const;
@@ -167,14 +169,14 @@ public:
     void Refresh(bool eraseBackground = true, const wxRect* rect = nullptr);
     void Update();
     void InvalidateBestSize() { Refresh(false); } // 兼容层无最佳尺寸缓存，仅触发重绘
-    virtual bool HasFocus() const { return sr_window_has_focus(this); }
-    virtual void sr_paint(wxDC& dc);
-    bool sr_is_painting() const;
+    virtual bool HasFocus() const { return plat::window_has_focus(this); }
+    virtual void paint_compat(wxDC& dc);
+    bool is_painting() const;
 
     // ---- 生命周期 ----
     void Destroy();
     bool Close(bool force = false);
-    virtual bool sr_try_close(bool force);
+    virtual bool try_close(bool force);
     void Raise();
     void Lower();
 
@@ -188,7 +190,7 @@ public:
     // ---- 拖放 ----
     void SetDropTarget(wxDropTarget* t);
     wxDropTarget* GetDropTarget() const;
-    wxDropTarget* sr_take_drop_target();
+    wxDropTarget* take_drop_target();
 
     // ---- 外观 ----
     void SetFont(const wxFont& f);
@@ -217,13 +219,13 @@ public:
     void SetAcceleratorTable(const wxAcceleratorTable* table);
 
     wxEvtHandler* GetEventHandler() override { return this; }
-    bool sr_default_event(wxEvent& ev) override;
+    bool default_event(wxEvent& ev) override;
 
     // 内部：登记子窗口
-    void sr_add_child(wxWindow* c);
-    void sr_remove_child(wxWindow* c);
-    void sr_set_font_recursive(const wxFont& f);
-    void sr_notify_children_size();
+    void add_child(wxWindow* c);
+    void remove_child(wxWindow* c);
+    void set_font_recursive(const wxFont& f);
+    void notify_children_size();
 
 protected:
     wxString hint_;
@@ -273,7 +275,7 @@ public:
     void SetReturnCode(int code) { modal_ret_ = code; }
     int GetReturnCode() const { return modal_ret_; }
     bool Show(bool show = true) override;
-    bool sr_try_close(bool force) override;
+    bool try_close(bool force) override;
     bool modal_running_ = false;
     int modal_ret_ = 0;
 };
@@ -284,7 +286,7 @@ public:
     ~wxPopupWindow() override {}
     virtual void Popup(wxWindow* focus) { (void)focus; Show(true); }
     virtual void Dismiss() { Hide(); }
-    bool sr_is_popup() const { return true; }
+    bool is_popup() const { return true; }
 };
 
 class wxPopupTransientWindow : public wxPopupWindow {
@@ -302,8 +304,8 @@ public:
              long style = 0, const wxString& name = wxString())
         : wxWindow(parent, id, pos, size, style, name) { label_ = label; }
     wxSize DoGetBestSize() const override;
-    void sr_paint(wxDC& dc) override;
-    bool sr_default_event(wxEvent& ev) override;
+    void paint_compat(wxDC& dc) override;
+    bool default_event(wxEvent& ev) override;
 };
 
 class wxStaticText : public wxWindow {
@@ -316,8 +318,8 @@ public:
     void Wrap(int width);
     void SetLabel(const wxString& s) override { wrap_ = 0; wxWindow::SetLabel(s); }
     wxSize DoGetBestSize() const override;
-    void sr_paint(wxDC& dc) override;
-    int sr_wrap() const { return wrap_; }
+    void paint_compat(wxDC& dc) override;
+    int wrap_text() const { return wrap_; }
 };
 
 class wxStaticBitmap : public wxWindow {
@@ -330,7 +332,7 @@ public:
     void SetBitmap(const wxBitmap& b);
     wxBitmap GetBitmap() const { return bitmap_; }
     wxSize DoGetBestSize() const override;
-    void sr_paint(wxDC& dc) override;
+    void paint_compat(wxDC& dc) override;
 };
 
 class wxTextCtrl : public wxWindow {
@@ -351,18 +353,18 @@ public:
     void SetSelection(long from, long to);
     void SelectAll() { SetSelection(0, static_cast<long>(value_.length())); }
     void SelectNone() { int p = ins_; SetSelection(p, p); }
-    int sr_sel_start() const { return std::min(ins_, sel_); }
-    int sr_sel_end() const { return std::max(ins_, sel_); }
+    int selection_start() const { return std::min(ins_, sel_); }
+    int selection_end() const { return std::max(ins_, sel_); }
     void WriteText(const wxString& t);
     void AppendText(const wxString& t) { WriteText(t); }
-    bool sr_replace_selection(const wxString& t);
-    void sr_fire_text();
+    bool replace_selection(const wxString& t);
+    void fire_text();
     wxSize DoGetBestSize() const override;
-    void sr_paint(wxDC& dc) override;
-    bool sr_default_event(wxEvent& ev) override;
-    void sr_on_focus(bool got) override;
+    void paint_compat(wxDC& dc) override;
+    bool default_event(wxEvent& ev) override;
+    void on_focus(bool got) override;
 private:
-    void sr_clamp();
+    void clamp_selection();
 };
 class wxSplitterWindow : public wxWindow {
     wxWindow* win1_ = nullptr;
@@ -384,7 +386,7 @@ public:
     wxWindow* GetWindow2() const { return win2_; }
     void Layout() override;
     wxSize DoGetBestSize() const override;
-    bool sr_default_event(wxEvent& ev) override;
+    bool default_event(wxEvent& ev) override;
 };
 
 class wxSimplebook : public wxWindow {
@@ -409,17 +411,31 @@ public:
 };
 
 // 事件派发内部辅助
-bool sr_window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
+namespace plat {
+    bool window_handle_key_default(wxWindow* w, wxKeyEvent& ke);
 
-// ---- 直写落屏（阅读画布快速通道，跳过软件画布往返）----
-bool sr_direct_present_eligible(wxWindow* w);
-bool sr_direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
-                                   const unsigned char* stripRgb, int stripRows, int srcStride);
+    // ---- 直写落屏（阅读画布快速通道，跳过软件画布往返）----
+    bool direct_present_eligible(wxWindow* w);
+} // namespace plat
 
-// 上一帧 sr_paint_toplevel 总耗时（ms）：合成+子窗绘制+上屏全过程，SR_PAINT_STATS 用。
-extern double sr_last_toplevel_ms;
-extern long long sr_paint_count;
-bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx);
-void sr_direct_present_commit(wxWindow* w);
+namespace plat {
+    // 上一帧 paint_toplevel 总耗时（ms）：合成+子窗绘制+上屏全过程，SR_PAINT_STATS 用。
+    extern double last_toplevel_ms;
+    extern long long paint_count;   // SR_LOOP_STATS：paint_toplevel 调用次数
+    // 直写落屏（direct_present_rgb）最近一次的分段（ms）：lock / RGB→表面转换 / 上传。
+    // App 侧 SR_PAINT_STATS 会把它们并进 present 那一行，用于判断 present 花在转换还是上传。
+    extern double last_direct_lock_ms;
+    extern double last_direct_conv_ms;
+    extern double last_direct_upd_ms;
+    // 本帧子窗遍历 + 裁剪 + 背景（= tree 段减去各子窗 paint 事件累计）。
+    extern double last_tree_walk_ms;
+    // 诊断分组：标记下一帧为「跳转帧」（远跳/采纳），便于从稳态帧里剔除。
+    void mark_jump_frame();
+} // namespace plat
+
+namespace plat {
+    bool direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx);
+    void direct_present_commit(wxWindow* w);
+} // namespace plat
 
 #endif // SR_SDLCOMPAT_WINDOW_H

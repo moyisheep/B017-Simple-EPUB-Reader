@@ -24,6 +24,7 @@ struct OpenBookJob {
     bool cached = false;   // A4：来自标签热切换缓存（跳过 load/统计）
     std::string error;
     int errorKind = 0;     // B6：LoadErrorKind（错误页文案分派）
+    notify::LoadFailureInfo failure;   // 结构化失败信息（阶段/稳定码/细节）
     int totalWords = 0;
     std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
     std::vector<OCFNavPoint> toc;         // B4：冷启动缓存命中的目录（省解析）
@@ -201,6 +202,26 @@ bool open_book(const std::string& path) {
         bool haveStamp = false;
         try {
             const auto tLoad = std::chrono::steady_clock::now();
+            // 文件不可达（不存在 / 无权限 / 被占用）必须在进入任何容器解析之前判定：
+            // 否则解析器会把它记成容器错误（曾出现「文件不存在」的标题配
+            // 「zipinit failed」的细节，标题与结构化失败不同源）。
+            bool reachable = false;
+            {
+                std::ifstream probe(plat::fs_path_from_utf8(job->path), std::ios::binary);
+                reachable = probe.good();
+            }
+            if (!reachable) {
+                job->ok = false;
+                job->errorKind = static_cast<int>(LoadErrorKind::NotFound);
+                job->error = "文件不存在或无法访问：" + job->path;
+                job->failure.kind = job->errorKind;
+                job->failure.stage = static_cast<int>(bookfail::LoadErrorStage::Probe);
+                job->failure.code = "FS-01";
+                job->failure.file = job->path;
+                job->failure.message = job->error;
+                job->failure.detail = "fopen failed（不存在 / 无权限 / 被占用）";
+                open_trace_stage(*job, "load", 0.0, "unreachable");
+            } else {
             auto b = BookFactory::create(job->path);
             if (!b || !b->load(job->path)) {
                 job->ok = false;
@@ -209,6 +230,14 @@ bool open_book(const std::string& path) {
                                    : static_cast<int>(LoadErrorKind::Unsupported);
                 job->error = b ? b->get_error() : std::string("unsupported format");
                 if (job->error.empty()) job->error = "load failed";
+                // Book → 中性载荷镜像：kind 以 load_error_kind() 为准，其余取结构化记录。
+                const bookfail::LoadFailure lf = b ? b->load_failure() : bookfail::LoadFailure();
+                job->failure.kind    = job->errorKind;
+                job->failure.stage   = static_cast<int>(lf.stage);
+                job->failure.code    = lf.code;
+                job->failure.file    = lf.file.empty() ? job->path : lf.file;
+                job->failure.message = job->error;
+                job->failure.detail  = lf.detail;
             } else {
                 job->ok = true;
                 job->book = std::move(b);
@@ -285,6 +314,7 @@ bool open_book(const std::string& path) {
                 }
                 job->statsMs = elapsed_ms(tStats);
             }
+            }   // end: 可达性预检 else（不可达分支不碰容器解析）
             job->loadMs = elapsed_ms(tLoad);
         } catch (const std::exception& e) {
             job->ok = false;
@@ -448,7 +478,12 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         notify::Payload p;
         p.message = job->error.empty() ? std::string("load failed") : job->error;
         p.loadErrorKind = job->errorKind;
+        p.loadFailure   = job->failure;
+        p.loadFailure.message = p.message;
         obs::crumb("book", "load failed: " + p.message);
+        if (g_recorder)
+            g_recorder->recordOpenEvent(-1, path, static_cast<int>(job->loadMs),
+                                        10 + job->errorKind);
         host::on_book_load_error(p);
         return;
     }
@@ -566,7 +601,6 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     tab_book_cache_put(g_host.active->book, g_host.active->bookMetricChars);
     // 先释放旧书文档/worker 容器（worker 文档由独立容器支撑），再换书；
     // 否则 g_prelaidAlive 会把旧书 shared_ptr 及字体/图片缓存一直持有到退出。
-    srjs2::drop(g_host.active->doc.get());
     g_host.active->doc.reset();
     g_host.active->contNextDoc.reset();
     g_host.active->contNextSpine = -1;
@@ -615,6 +649,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     if (g_recorder) {
         // B-2：同时传身份键，同一本书不同路径写法复用同一条记录（旧行惰性回填）。
         g_recorder->openBook(b->get_book_path(), bookKey);
+        // S2：成功打开记一行 open_event（解析耗时用于「打开速度」统计）。
+        g_recorder->recordOpenEvent(g_recorder->m_book_record.id, b->get_book_path(),
+                                    static_cast<int>(job->loadMs), 0);
         BookRecord& rec = g_recorder->m_book_record;
         // 新书元信息补缺（标题/作者/字数），供统计与孤儿快照列使用。
         if (rec.title.empty()) rec.title = b->get_title();
@@ -692,12 +729,21 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         const std::string why = (e.what() && e.what()[0]) ? e.what() : job->error;
         pe.message = std::string("open book failed: ") + job->path +
                      (why.empty() ? std::string() : " (" + why + ")");
+        pe.loadFailure.stage   = static_cast<int>(bookfail::LoadErrorStage::Render);
+        pe.loadFailure.code    = "OPEN-01";
+        pe.loadFailure.file    = job->path;
+        pe.loadFailure.message = pe.message;
+        pe.loadFailure.detail  = why;
         host::on_book_load_error(pe);
     } catch (...) {
         // 开书链路任何逃逸异常统一落 B5 错误页通道，不再冒泡到 wx 主循环弹
         // 模态异常框（旧版该模态框消息泵会重入开书/排版，叠加成栈溢出）。
         notify::Payload pe;
         pe.message = std::string("open book failed: ") + job->path;
+        pe.loadFailure.stage   = static_cast<int>(bookfail::LoadErrorStage::Render);
+        pe.loadFailure.code    = "OPEN-01";
+        pe.loadFailure.file    = job->path;
+        pe.loadFailure.message = pe.message;
         host::on_book_load_error(pe);
     }
 }

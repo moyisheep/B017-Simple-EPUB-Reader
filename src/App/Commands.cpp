@@ -86,10 +86,6 @@ bool execute_impl(Cmd c)
         g_cfg.enableCSS = !g_cfg.enableCSS;
         if (s_ui.doc_reload) s_ui.doc_reload();
         return true;
-    case Cmd::ToggleJs:
-        g_cfg.enableJS = !g_cfg.enableJS;
-        if (s_ui.doc_reload) s_ui.doc_reload();
-        return true;
     case Cmd::ToggleGlobalCss:
         g_cfg.enableGlobalCSS = !g_cfg.enableGlobalCSS;
         if (s_ui.rebuild_global_css) s_ui.rebuild_global_css();

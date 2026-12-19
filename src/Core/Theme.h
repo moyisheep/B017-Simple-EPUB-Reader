@@ -37,7 +37,31 @@ struct ThemeTokens {
     // text_primary 计算，五套预设与自定义主题口径一致，不需各自手写）。
     ColorRGBA8 accent_soft;    // 选中行淡底 = mix(window_bg, accent, 0.14)
     ColorRGBA8 track_bg;       // 进度轨/未选中指示 = mix(window_bg, text_primary, 0.10)
+
+    // v3（UI 设计规范 docs/design/ui-style.md §4.3）：语义色与第三级文字。
+    // text_muted / danger / warning / success 必须逐预设硬写（语义色不能靠混合得出）；
+    // surface_sunken / rule_strong 由 derive_surface_tokens 派生，自定义主题也自动正确。
+    ColorRGBA8 text_muted;     // = ink-3 微型注释、页码（≥4.5:1，不用于正文）
+    ColorRGBA8 rule_strong;    // 区块边线/输入框边（派生于 window_bg/text_primary）
+    ColorRGBA8 surface_sunken; // 下陷块底（细节块/轨道，派生于 window_bg/text_primary）
+    ColorRGBA8 danger;         // 错误标记、错误码
+    ColorRGBA8 warning;        // 警告、截断提示
+    ColorRGBA8 success;        // 完成、校验通过
+
+    // 字段数守卫：所有 token 只有 ColorRGBA8 与唯一的 Color4F 两种形态且无填充，
+    // 因此 sizeof 可反推字段数。新增字段必须同步 +1，否则下面的 static_assert
+    // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
+    // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
+    static constexpr int kFieldCount = 20;
 };
+
+static_assert(sizeof(ThemeTokens) ==
+                  (ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F),
+              "ThemeTokens 字段数变了：请同步 kFieldCount、五套预设的逐字段赋值与 test_theme_tokens");
+
+// 预设 token（含派生面，任何字段都不会留空）。自定义主题以明暗最近的一档作
+// 语义色基准，避免 danger/warning/success 在自定义色下留空。
+ThemeTokens preset_tokens(int preset_id);
 
 // 填充派生 token（accent_soft / track_bg）。预设与自定义主题统一走此函数，
 // 保证「单一强调色 + 细轨」在各主题下的一致性。

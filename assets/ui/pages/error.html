@@ -1,1 +1,20 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><style>{{base_css}}body{margin:0;}.err-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}.err-detail{background:var(--sr-inset);border-radius:6px;padding:12px 14px;font-size:12.5px;color:var(--sr-text);word-break:break-all;margin:16px 0 0;}.err-formats{font-size:12px;color:var(--sr-text2);margin-top:18px;letter-spacing:0.4px;}.err-actions{margin-top:26px;}</style></head><body><div class="err-wrap"><div class="sr-eyebrow">{{eyebrow}}</div><div class="sr-h1">{{title}}</div><p class="sr-sub">{{body}}</p><div class="err-detail">{{detail}}</div><div class="err-formats">EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</div><div class="err-actions"><a class="sr-btn sr-btn-primary" href="sr://open">{{action_open}}</a><a class="sr-btn" href="sr://home">{{action_home}}</a></div></div></body></html>
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>{{base_css}}{{theme_vars}}
+/* 错误页 v11（设计规范 §11，标题 32 版）：
+   页面只有四件元素——几何标记 / 状态标签 / 标题 / 一句说明，直接落在页面底色上，
+   无填充、无描边、无圆角容器；结构只由间距与中轴线建立。
+   不使用错误码、路径、栈、时间（只写日志）；不出现书名（在窗口标题栏里）。
+   间距口径（§11.1，32 版）：标记→标签 16、标签→标题 12、标题→说明 20。
+   纵向定位不用 vh/百分比（本版 litehtml 下会算出错误高度），改由宿主按
+   viewport_h_doc() 算出 padding-top 注入，两轴居中后再上移 24。 */
+body{background:var(--sr-bg);margin:0;}
+.sr-err{max-width:560px;margin:0 auto;padding:{{pad_top}}px 24px 0;text-align:center;}
+/* 几何标记：36×44 的「带缺口页面轮廓」，一条 path 五段线，线宽恒 1，只用错误语义色。 */
+.sr-doc{color:var(--sr-danger);margin:0 auto 16px;width:36px;height:44px;}
+/* 尺寸用 px 显式写在 CSS 上：width/height 属性是无单位的 36/44，被映射成 CSS 长度时
+   可能被判无效，替换元素会落到 0×0（表现为「标记零墨迹」）。 */
+.sr-doc svg{display:block;width:36px;height:44px;}
+.sr-err-state{margin:0 0 12px;font-size:11.5px;font-weight:600;line-height:16px;color:var(--sr-danger);}
+.sr-err-title{margin:0;font-size:32px;font-weight:600;line-height:1.25;color:var(--sr-text);}
+.sr-err-desc{margin:20px auto 0;font-size:15px;line-height:1.8;color:var(--sr-text);max-width:22em;}
+</style></head><body><div class="sr-err"><div class="sr-doc"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44"><path d="M0.5 0.5 H23 M0.5 0.5 V43.5 M0.5 43.5 H35.5 M35.5 16 V43.5 M24 16 H35.5" fill="none" stroke="currentColor" stroke-width="1"/></svg></div><div class="sr-err-state">{{eyebrow}}</div><h1 class="sr-err-title">{{title}}</h1><p class="sr-err-desc">{{body}}</p></div></body></html>

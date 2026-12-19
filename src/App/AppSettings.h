@@ -36,7 +36,6 @@ struct LegacySettingsV1 {
 
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
-    bool enableJS = false;   // 默认禁用 JS
     // 公式渲染固定走原生 el_math（可选中/随字号与主题）；旧 math_render 键仅
     // 兼容读取后忽略，setting.toml 保存时不再写回。
     bool enableEPUBFonts = true;
@@ -65,6 +64,9 @@ struct AppSettings {
     int font_size = 16;
     float line_height = 1.5f; //倍数
     int document_width = 600;
+    // 界面缩放（DPI 倍率）：0 = 跟随系统，其余为 100/125/150/175/200。
+    // 只决定「1 CSS px 折多少设备像素」，不参与字号/版心计算（不重排）。
+    int ui_scale = 0;
     // 版心宽度模式：0=跟随窗口（layout_w=可用宽，随 resize 重排）；
     // 1=固定宽度（layout_w=document_width，窗口内水平居中）。
     int width_mode = 1;

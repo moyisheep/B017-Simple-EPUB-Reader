@@ -195,7 +195,7 @@ bool tabs_switch_impl(int idx) {
         // 方案 A：切标签=重指 active 到该标签的 TabState。
         tab_state_activate(idx);
         TabState* ts = g_host.active;
-        // 已加载标签：文档/JS 引擎/位置/渲染对象全在 TabState 保活，
+        // 已加载标签：文档/位置/渲染对象全在 TabState 保活，
         // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
         if (plan.kind == uitabs::SwitchKind::Fast) {
             if (g_host.tabs && g_host.tabs->GetSelection() != idx) {
@@ -263,10 +263,6 @@ void tabs_close_impl(int idx) {
     // 再读 active 会用到已释放对象）。
     if (wasActive) snapshot_save_active();
     if (g_recorder) g_recorder->flushAsync();
-    // 先 drop 该标签文档的 JS 引擎（引擎注册表按文档指针键控）。
-    if (closing->doc) srjs2::drop(closing->doc.get());
-    if (closing->contNextDoc) srjs2::drop(closing->contNextDoc.get());
-    if (closing->contPrevDoc) srjs2::drop(closing->contPrevDoc.get());
     g_host.tabStates.erase(g_host.tabStates.begin() + idx);
     pl_pool_erase(idx);   // A2：该标签预排版池一并销毁
     if (g_host.tabs) {
@@ -281,7 +277,6 @@ void tabs_close_impl(int idx) {
             host::tabs_switch(plan.nextIndex);
         } else {
             rebind_pl_globals(pl_pool_for(-1));
-            srjs2::drop(g_host.active->doc.get());
             g_host.active->doc.reset();
             g_host.active->contNextDoc.reset();
             g_host.active->contNextSpine = -1;
@@ -315,11 +310,6 @@ int tabs_find_path_impl(const std::string& p) {
 // TabState 析构保持一致：文档 → 书 → 容器 → 目标 → 度量，避免容器析构时
 // 引用已销毁的渲染对象。
 static void tab_state_release_full(TabState& ts) {
-    // 1) JS 引擎注册表按文档指针键控：先 drop 再 reset（与 tabs_close 同口径）。
-    if (ts.doc) srjs2::drop(ts.doc.get());
-    if (ts.contNextDoc) srjs2::drop(ts.contNextDoc.get());
-    if (ts.contPrevDoc) srjs2::drop(ts.contPrevDoc.get());
-    if (ts.fxlDocOther) srjs2::drop(ts.fxlDocOther.get());
     ts.doc.reset();
     ts.contNextDoc.reset();
     ts.contNextSpine = -1;
@@ -362,7 +352,6 @@ static void tab_state_release_full(TabState& ts) {
     ts.preBook = nullptr;
     ts.preSpine = -1;
     ts.preFp = 0;
-    ts.preEnableJS = false;
     ts.preCont = false;
     ts.preRaw.clear();
     ts.preHtml.clear();
@@ -376,7 +365,6 @@ static void tab_state_release_full(TabState& ts) {
     ts.bookMetricsFontFamily.clear();
     ts.bookMetricsBodyFont = false;
     ts.bookMetricsBodyFamily = false;
-    ts.bookMetricsEnableJS = false;
     ts.bookMetricsCont = false;
     ts.bookMetricsLoadedFile.clear();
     // 4) 文档派生缓存：查找/选区/基帧/hover/zone/图片，全部指向已释放文档。

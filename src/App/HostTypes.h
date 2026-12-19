@@ -18,6 +18,7 @@
 #include "../Render/RenderInterfaces.h"   // render::IMetrics
 #include "../Render/SdlBackend.h"         // render::SdlRenderTarget（target 已抽象为 IRenderTarget）
 #include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
+#include "NotifyPayload.h"                // notify::LoadFailureInfo（错误页结构化字段）
 #include "../Render/ReadingLayout.h"      // reading::AutoScrollController, ReadingViewPrefs
 #include "ScrollMetrics.h"                // scrollmetrics::BookMetrics
 
@@ -155,7 +156,6 @@ struct TabState {
     const Book* preBook = nullptr;
     int preSpine = -1;
     uint64_t preFp = 0;
-    bool preEnableJS = false;
     bool preCont = false;
     std::string preRaw;
     std::string preHtml;
@@ -177,11 +177,13 @@ struct TabState {
     std::string bookMetricsFontFamily;
     bool bookMetricsBodyFont = false;
     bool bookMetricsBodyFamily = false;
-    bool bookMetricsEnableJS = false;
     bool bookMetricsCont = false;
     std::string bookMetricsLoadedFile;
     float offset_x_doc = 0.0f;
     float offset_y_doc = 0.0f;
+    // 版心横向平移（文档 px）：固定宽度放不下时把 offset_x_doc 往负方向推，
+    // 范围由 reading_offset_x_doc() 钳到 [-(layout_w - avail_w), 0]；0 = 从 0 点渲染。
+    float pan_x_doc = 0.0f;
 
     // 查找/选区
     std::vector<size_t> hitOffsets;
@@ -193,9 +195,15 @@ struct TabState {
     std::string copiedText;
     bool pendingHit = false;
     size_t pendingHitOffset = 0;
+    // 导航单一出口的落点记录：入口折算出的目标锚点（章 + 章内偏移），
+    // 只用于验证/诊断（跳转后比对「实际 scroll_y」与「目标 local」）。
+    bool   navTargetValid = false;
+    int    navTargetSpine = -1;
+    double navTargetLocal = 0.0;
+    double navTargetLineH = 0.0;   // 目标行的行高（验收判据「误差 ≤1 行高」用）
 
     // 左键手势：按下点（客户区）+ 是否已越过拖动阈值。点击与拖动分离后，
-    // 单击不再清选区/起选区，链接点击与 JS click 派发不受影响。
+    // 单击不再清选区/起选区，链接点击不受影响。
     bool      selArmed = false;
     bool      selDragging = false;
     sel::Point selDownClient{ 0.0f, 0.0f };
@@ -226,6 +234,8 @@ struct TabState {
     int      baseFrameLogH = 0;
     float    baseFrameScale = 0.0f;
     int      baseFrameStreamEpoch = -1;
+    // 连续流基帧「可视单元 + 就绪态」签名：邻章回投改变可视内容时条带复用必须失效。
+    uint64_t baseFrameFlowKey = 0;
     float    stripShiftCarry = 0.0f;
     wxRect   lastSelRefreshRect;
 
@@ -277,6 +287,9 @@ struct TabState {
     bool homeActive = false;
     std::string lastError;
     int lastErrorKind = 0;
+    // 结构化失败信息（错误码/阶段/涉及文件/技术细节）；空 = 本次失败未带结构化信息，
+    // 错误页按 lastErrorKind 兜底。lastError/lastErrorKind 的语义不变。
+    notify::LoadFailureInfo lastFailure;
 
     // E1 阅读体验（per-book）
     reading::AutoScrollController autoScroll;

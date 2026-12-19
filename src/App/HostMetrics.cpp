@@ -20,7 +20,6 @@ static bool book_metrics_key_current(int layoutW) {
            g_host.active->bookMetricsFontFamily == g_cfg.font_name &&
            g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
            g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
-           g_host.active->bookMetricsEnableJS == g_cfg.enableJS &&
            g_host.active->bookMetricsCont == continuous_active();
 }
 
@@ -31,7 +30,6 @@ static void book_metrics_store_key(int layoutW) {
     g_host.active->bookMetricsFontFamily = g_cfg.font_name;
     g_host.active->bookMetricsBodyFont = g_cfg.body_font_override;
     g_host.active->bookMetricsBodyFamily = g_cfg.body_font_family_override;
-    g_host.active->bookMetricsEnableJS = g_cfg.enableJS;
     g_host.active->bookMetricsCont = continuous_active();
 }
 
@@ -51,8 +49,7 @@ uint64_t metrics_typography_hash(int layoutW) {
                     std::to_string(static_cast<int>(g_cfg.line_height * 100.0f + 0.5f)) + "|" +
                     std::to_string(layoutW) + "|" + g_cfg.font_name + "|" +
                     (g_cfg.body_font_override ? "1" : "0") +
-                    (g_cfg.body_font_family_override ? "1" : "0") +
-                    (g_cfg.enableJS ? "1" : "0") + "|" +
+                    (g_cfg.body_font_family_override ? "1" : "0") + "|" +
                     std::to_string(g_cfg.paragraph_spacing_px) + "|" +
                     std::to_string(static_cast<int>(g_cfg.first_line_indent_em * 100.0f + 0.5f)) + "|" +
                     (g_cfg.text_align_justify ? "1" : "0") + "|" +
@@ -159,7 +156,6 @@ void book_metrics_reset_for_book(const Book* book,
     g_host.active->bookMetricsFontFamily.clear();
     g_host.active->bookMetricsBodyFont = false;
     g_host.active->bookMetricsBodyFamily = false;
-    g_host.active->bookMetricsEnableJS = false;
     g_host.active->bookMetricsCont = false;
     g_host.active->bookMetricsLoadedFile.clear();
 }

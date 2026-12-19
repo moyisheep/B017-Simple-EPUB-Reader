@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <wx/app.h>   // B-P1-2：worker 进度/完成经 CallAfter 回投 UI 线程
 
@@ -126,11 +127,16 @@ void jump_to_hit_impl()
     if (sel < 0) return;
     g_host.active->findSel = sel;
     const size_t off = g_host.active->hitOffsets[sel];
-    const size_t total = std::max<size_t>(1, g_host.active->chapterPlain.size());
-    const float ratio = static_cast<float>(off) / static_cast<float>(total);
-    const int vh = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
-    g_host.active->scroll_y = std::clamp(ratio * g_host.active->doc_h, 0.0f,
-        std::max(0.0f, g_host.active->doc_h - vh));
+    // S5：命中落点走正文索引的精确 y（旧实现用「字符偏移 / 全章字符数 × doc_h」的
+    // 线性近似，标题间距、图片、空行都会让它偏出半屏），再交给导航单一出口。
+    float y = 0.0f, lineH = 0.0f;
+    if (!text_offset_y(static_cast<std::uint32_t>(off), y, &lineH)) {
+        // 索引未就绪（重排中/空章）：保持原地，不做比例跳动——跳错比不跳更糟。
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        return;
+    }
+    nav_go_anchor(g_host.active->cur_spine, static_cast<double>(y));
+    g_host.active->navTargetLineH = static_cast<double>(lineH);
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
@@ -283,13 +289,11 @@ void jump_fullbook_hit_impl(int sel)
         render_current_chapter();
     } else {
         g_host.active->pendingHit = false;
-        const size_t total = std::max<size_t>(1, g_host.active->chapterPlain.size());
-        const size_t off = std::min(h.chapter_offset, total - 1);
-        const float ratio = static_cast<float>(off) / static_cast<float>(total);
-        const int vh = g_host.canvas
-            ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
-        g_host.active->scroll_y = std::clamp(ratio * g_host.active->doc_h, 0.0f,
-            std::max(0.0f, g_host.active->doc_h - vh));
+        float y = 0.0f, lineH = 0.0f;
+        if (text_offset_y(static_cast<std::uint32_t>(h.chapter_offset), y, &lineH)) {
+            nav_go_anchor(g_host.active->cur_spine, static_cast<double>(y));
+            g_host.active->navTargetLineH = static_cast<double>(lineH);
+        }
         if (g_host.canvas) g_host.canvas->Refresh(false);
     }
 }

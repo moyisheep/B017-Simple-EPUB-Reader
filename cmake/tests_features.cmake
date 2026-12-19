@@ -90,6 +90,49 @@ target_link_libraries(test_chapter_stats PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_chapter_stats PRIVATE cxx_std_17)
 add_test(NAME chapter_stats COMMAND test_chapter_stats)
 
+# SIMP-14 Q3：图像页渲染计划（纯模型；桶位/去抖/预取/展示矩形，无 pdfium、无 UI 依赖）。
+add_executable(test_page_render_plan
+    tests/unit/test_page_render_plan.cpp
+    src/Book/PageRenderPlan.cpp
+)
+target_include_directories(test_page_render_plan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_page_render_plan PRIVATE cxx_std_17)
+add_test(NAME page_render_plan COMMAND test_page_render_plan)
+
+# SIMP-14 T1：页文本 + 稀疏锚点映射（纯模型，零 pdfium 依赖）。
+add_executable(test_page_text_map
+    tests/unit/test_page_text_map.cpp
+    src/Book/PageTextMap.cpp
+)
+target_include_directories(test_page_text_map PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_page_text_map PRIVATE cxx_std_17)
+add_test(NAME page_text_map COMMAND test_page_text_map)
+
+# SIMP-14 S1：图像缩放漏斗（render 层唯一实现，纯像素运算）。
+add_executable(test_image_scaler_pick
+    tests/unit/test_image_scaler_pick.cpp
+    src/Render/ImageScaler.cpp
+)
+target_include_directories(test_image_scaler_pick PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+)
+target_compile_features(test_image_scaler_pick PRIVATE cxx_std_17)
+add_test(NAME image_scaler_pick COMMAND test_image_scaler_pick)
+
+add_executable(test_image_scaler
+    tests/unit/test_image_scaler.cpp
+    src/Render/ImageScaler.cpp
+)
+target_include_directories(test_image_scaler PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+)
+target_compile_features(test_image_scaler PRIVATE cxx_std_17)
+add_test(NAME image_scaler COMMAND test_image_scaler)
+
 # UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
 add_executable(test_ui_css
     tests/unit/test_ui_css.cpp
@@ -102,6 +145,23 @@ target_link_libraries(test_ui_css PRIVATE platform)
 target_compile_features(test_ui_css PRIVATE cxx_std_17)
 add_test(NAME ui_css COMMAND test_ui_css)
 
+# SIMP-18 S1：统计异步装载的代次作废（快速连开多本时只允许最后一次落地）。
+add_executable(test_stats_load_gate
+    tests/unit/test_stats_load_gate.cpp)
+target_include_directories(test_stats_load_gate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App)
+target_compile_features(test_stats_load_gate PRIVATE cxx_std_17)
+add_test(NAME stats_load_gate COMMAND test_stats_load_gate)
+
+# SIMP-18 S3：阅读统计纯函数聚合（单会话/跨午夜/跨时区/零时长/进度回退/超长会话）。
+add_executable(test_reading_stats
+    tests/unit/test_reading_stats.cpp
+    src/Book/ReadingStats.cpp)
+target_include_directories(test_reading_stats PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_compile_features(test_reading_stats PRIVATE cxx_std_17)
+add_test(NAME reading_stats COMMAND test_reading_stats)
+
 # 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
 add_executable(test_ui_pages
     tests/unit/test_ui_pages.cpp
@@ -113,6 +173,36 @@ target_include_directories(test_ui_pages PRIVATE
 target_link_libraries(test_ui_pages PRIVATE platform)
 target_compile_features(test_ui_pages PRIVATE cxx_std_17)
 add_test(NAME ui_pages COMMAND test_ui_pages)
+
+# E 轨道：错误报告格式化（错误码/阶段/文件/细节 → 文本与 HTML 片段，纯标准库）。
+add_executable(test_error_report
+    tests/unit/test_error_report.cpp
+    src/App/ErrorReport.cpp
+    src/Core/Lang.cpp
+)
+target_include_directories(test_error_report PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+)
+target_link_libraries(test_error_report PRIVATE platform)
+target_compile_features(test_error_report PRIVATE cxx_std_17)
+add_test(NAME error_report COMMAND test_error_report)
+
+# P1：SVG 内 <text> 的字体面注册回归（lunasvg 不自带系统字体，
+# 未注册时文字静默渲染为空白；含并发首用用例）。
+add_executable(test_svg_text
+    tests/unit/test_svg_text.cpp
+)
+target_include_directories(test_svg_text PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_compile_definitions(test_svg_text PRIVATE SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_svg_text PRIVATE render lunasvg::lunasvg)
+target_compile_features(test_svg_text PRIVATE cxx_std_17)
+add_test(NAME svg_text COMMAND test_svg_text ${SR_TESTDATA_DIR}/fonts)
+set_tests_properties(svg_text PROPERTIES SKIP_RETURN_CODE 77)
 
 # UI 重设计批 5：状态栏字段自适应裁剪（纯标准库头文件，零 wx）。
 add_executable(test_status_fields
@@ -139,6 +229,7 @@ add_test(NAME toc_model COMMAND test_toc_model)
 add_executable(test_custom_theme
     tests/unit/test_custom_theme.cpp
     src/Core/CustomTheme.cpp
+    src/Core/Theme.cpp          # custom_theme::build 经 theme::preset_tokens 取语义色基准
 )
 target_include_directories(test_custom_theme PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
@@ -156,6 +247,18 @@ target_include_directories(test_theme_snapshot PRIVATE
 )
 target_compile_features(test_theme_snapshot PRIVATE cxx_std_17)
 add_test(NAME theme_snapshot COMMAND test_theme_snapshot)
+
+# 主题 token 完整性：五套预设 + 自定义主题都不允许出现空 token（v3 错位事故守卫）。
+add_executable(test_theme_tokens
+    tests/unit/test_theme_tokens.cpp
+    src/Core/Theme.cpp
+    src/Core/CustomTheme.cpp
+)
+target_include_directories(test_theme_tokens PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+)
+target_compile_features(test_theme_tokens PRIVATE cxx_std_17)
+add_test(NAME theme_tokens COMMAND test_theme_tokens)
 
 # F7：系统深浅色只读探测冒烟（Windows 注册表只读；非 Windows Unknown）。
 add_executable(test_system_appearance
@@ -175,6 +278,34 @@ add_executable(test_scroll_metrics
 target_link_libraries(test_scroll_metrics PRIVATE platform)
 target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
 add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
+
+# 连续滚动单一坐标空间与视口绘制计划（纯算法，std-only）
+add_executable(test_flow_plan
+    tests/unit/test_flow_plan.cpp
+    src/App/FlowPlan.cpp
+    src/App/ScrollMetrics.cpp
+)
+target_include_directories(test_flow_plan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_flow_plan PRIVATE cxx_std_17)
+add_test(NAME flow_plan COMMAND test_flow_plan)
+
+# 单像素所有者守卫：连续滚动条带帧只允许基帧一个像素所有者（防叠影复发）。
+# 诊断输出格式安全：格式串转换符个数 vs 实参个数（见 StatsFormat.h）。
+add_executable(test_stats_format tests/unit/test_stats_format.cpp)
+target_include_directories(test_stats_format PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_compile_features(test_stats_format PRIVATE cxx_std_17)
+add_test(NAME stats_format COMMAND test_stats_format)
+
+add_test(NAME single_pixel_owner
+         COMMAND ${CMAKE_COMMAND}
+                 -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_pixel_owner.cmake)
+
 add_test(NAME system_appearance COMMAND test_system_appearance)
 
 # F15：快捷键帮助汇总（默认/覆盖/禁用）。

@@ -2,7 +2,7 @@
 
 #include <sstream>
 
-namespace sr_homepage {
+namespace homepage {
 namespace {
 
 void replace_all(std::string& src, const std::string& key, const std::string& value)
@@ -124,4 +124,4 @@ std::string render(const std::string& tpl, const Vars& v)
     return out;
 }
 
-}  // namespace sr_homepage
+}  // namespace homepage

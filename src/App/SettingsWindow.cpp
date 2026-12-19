@@ -534,9 +534,35 @@ private:
                  "dlg.prefs.justify", "两端对齐");
 
         AddSection("dlg.prefs.section.page", "页面");
-        // 版心宽只由该设置决定，不再随窗口宽度变化（width_mode 保留兼容不再展示）。
+        // 版心宽模式：固定宽度（默认，观感不变）/ 适应窗口（此时下面是「最大行宽上限」）。
+        const int widthMode = g_cfg.width_mode ? 1 : 0;
+        AddCycle("widthMode", "dlg.prefs.width_mode", "版心宽度模式",
+                 Tr(widthMode ? "dlg.prefs.width_mode_fixed" : "dlg.prefs.width_mode_follow",
+                    widthMode ? "固定宽度" : "适应窗口"));
         AddField("document_width", "dlg.prefs.doc_width", "版心宽度（px）",
                  std::to_string(g_cfg.document_width));
+        {
+            // 版心放不下时把「被裁切」显式化：固定宽度模式下窗口/界面缩放变小会导致
+            // 版心超出可视宽（右侧被裁），用户常以为是 bug。仅提示，不改变行为。
+            const int avail = ui_portable::settings_reading_avail_width();
+            if (g_cfg.width_mode != 0 && avail > 0 && g_cfg.document_width > avail) {
+                AddHint("dlg.prefs.width_overflow",
+                        "当前窗口放不下该版心宽度（右侧会被裁切）：可切到「适应窗口」，"
+                        "或用 Shift+滚轮 / 中键拖动横向查看。");
+            }
+        }
+
+        {
+            // 界面缩放（DPI 倍率）：与「字号」正交——只改 1 CSS px 折多少设备像素，
+            // 不改字号设置值、不触发重排（视口 DIP 变化时由布局自然处理）。
+            const std::string scaleText = g_cfg.ui_scale >= 100
+                ? std::to_string(g_cfg.ui_scale) + "%"
+                : Tr("dlg.prefs.ui_scale_follow_short", "跟随系统");
+            AddCycle("uiScale", "dlg.prefs.ui_scale", "界面缩放（DPI）", scaleText);
+            AddHint("dlg.prefs.ui_scale_hint",
+                    "界面缩放只改变界面与正文在屏幕上的物理大小，不改变字号设置值；"
+                    "「跟随系统」即使用 Windows 缩放。改完立即生效，无需重启。");
+        }
 
         AddSection("dlg.prefs.section.font", "字体");
         AddCheck("enableEPUBFonts", g_cfg.enableEPUBFonts,
@@ -632,9 +658,6 @@ private:
         AddCheck("enableCSS", g_cfg.enableCSS, "dlg.prefs.enable_css", "启用书内 CSS");
         AddCheck("enableGlobalCSS", g_cfg.enableGlobalCSS,
                  "dlg.prefs.enable_global_css", "启用全局 CSS（数据目录 user.css）");
-        AddCheck("enableJS", g_cfg.enableJS, "dlg.prefs.enable_js", "启用书内脚本（沙箱）");
-        AddHint("dlg.prefs.enable_js_hint",
-                "脚本在沙箱中执行，默认关闭；开启后随重排生效。");
 
         AddSection("dlg.prefs.section.storage", "存储");
         AddKv("dlg.prefs.data_dir_cur", "当前数据位置",
@@ -866,7 +889,7 @@ private:
         DrawSidebar(cv, sz, t);
         stage("sidebar", r1);
         const auto r2 = std::chrono::steady_clock::now();
-        DrawHeader(cv, sz, t);
+        DrawHeader(cv, t);
         stage("header", r2);
 
         // 内容滚动区：扁平排版——区块之间只用留白与 1px 发丝线区隔，
@@ -922,7 +945,7 @@ private:
         }
     }
 
-    void DrawHeader(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawHeader(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
@@ -945,7 +968,6 @@ private:
         cv.Text(U8(Tr("dlg.prefs.close", "完成")),
                 doneRect_.x + (doneRect_.width - ext.x) / 2,
                 doneRect_.y + (doneRect_.height - ext.y) / 2, f, OnAccent(t));
-        (void)sz;
     }
 
     void DrawItem(uikit::Canvas& cv, int idx, const theme::ThemeTokens& t, const wxSize& sz)
@@ -1235,8 +1257,11 @@ private:
                     U8(Tr("menu.reading.layout_book", "分栏")),
                     U8(Tr("menu.reading.layout_comic", "漫画")) };
         } else if (id == "widthMode") {
-            out = { U8(Tr("dlg.prefs.width_mode_follow", "跟随窗口")),
+            out = { U8(Tr("dlg.prefs.width_mode_follow", "适应窗口")),
                     U8(Tr("dlg.prefs.width_mode_fixed", "固定宽度")) };
+        } else if (id == "uiScale") {
+            out = { U8(Tr("dlg.prefs.ui_scale_follow", "跟随系统")),
+                    U8("100%"), U8("125%"), U8("150%"), U8("175%"), U8("200%") };
         } else if (id == "bgMode") {
             out = { U8(Tr("dlg.prefs.bg_mode_tile", "平铺")),
                     U8(Tr("dlg.prefs.bg_mode_stretch", "拉伸")),
@@ -1511,7 +1536,7 @@ private:
         if (clickX < 0) {
             sink_.SetInsertion(static_cast<long>(sink_.Value().length()));
         } else {
-            sink_.SetInsertion(CaretFromX(it, sink_.Value(), clickX));
+            sink_.SetInsertion(CaretFromX(sink_.Value(), clickX));
         }
         const theme::ThemeTokens& t = theme::current();
         // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
@@ -1523,10 +1548,8 @@ private:
         sink_.Focus();
     }
 
-    long CaretFromX(const Item& it, const wxString& val, int clickX) const
+    long CaretFromX(const wxString& val, int clickX) const
     {
-        const int fw = it.id.rfind("key_", 0) == 0 ? S(210) : S(180);
-        (void)fw;
         wxClientDC dc(const_cast<SettingsPanel*>(this));
         uikit::Canvas cv(dc);
         const wxFont f = uikit::Font(10.5);

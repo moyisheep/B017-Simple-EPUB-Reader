@@ -2,7 +2,7 @@
 #include "FootnotePopup.h"
 
 #include "HtmlPanelWx.h"
-#include "../Core/DebugLog.h"
+#include "../Platform/DebugLog.h"
 
 #include <wx/app.h>
 #include <wx/display.h>
@@ -82,7 +82,7 @@ bool show(const std::string& note_html_utf8, int screen_x, int screen_y) {
     }
     popup->SetPosition(wxPoint(px, py));
     g_popup = popup;
-    sr_dbg("[footnote] popup shown " + std::to_string(note_html_utf8.size()) + " bytes");
+    plat::debug_log("[footnote] popup shown " + std::to_string(note_html_utf8.size()) + " bytes");
     popup->Popup(nullptr);
     return true;
 }

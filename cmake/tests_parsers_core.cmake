@@ -43,3 +43,25 @@ foreach(_t IN LISTS SR_PARSER_TESTS)
         sr_register_sanitizer_tests(${_t})
     endif()
 endforeach()
+
+# ---------------------------------------------------------------------------
+# SIMP-14 Q1：1:1 矩阵渲染回归（Direct vs WithMatrix 逐像素比对 + 分带拼接）。
+# pdfium 是运行期 LoadLibraryW 加载的，必须把 DLL 拷到测试 exe 同级目录。
+# ---------------------------------------------------------------------------
+add_executable(test_pdf_render_match
+    tests/unit/test_pdf_render_match.cpp
+)
+target_link_libraries(test_pdf_render_match PRIVATE core)
+target_include_directories(test_pdf_render_match PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_pdf_render_match PRIVATE cxx_std_17)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
+    add_custom_command(TARGET test_pdf_render_match POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
+                "$<TARGET_FILE_DIR:test_pdf_render_match>/pdfium.dll"
+        COMMENT "Deploy pdfium.dll beside test_pdf_render_match")
+endif()
+add_test(NAME pdf_render_match COMMAND test_pdf_render_match
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

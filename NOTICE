@@ -50,7 +50,8 @@ This software includes the following third-party components:
 12. ICU (International Components for Unicode)
    - License: Unicode License 
    - Source: https://github.com/unicode-org/icu
-
+
+
 
 13. wxWidgets
     - License: wxWindows Library Licence (LGPL 3.0 with static linking exception)
@@ -64,15 +65,11 @@ This software includes the following third-party components:
     - License: BSD 3-Clause
     - Source: https://pdfium.googlesource.com/pdfium/
 
-16. quickjs-ng
-    - License: MIT
-    - Source: https://github.com/quickjs-ng/quickjs
-
-17. toml++
+16. toml++
     - License: MIT
     - Source: https://github.com/marzer/tomlplusplus
 
-18. cmark-gfm
+17. cmark-gfm
     - License: BSD 2-Clause
     - Source: https://github.com/github/cmark-gfm
 

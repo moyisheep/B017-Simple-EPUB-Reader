@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
@@ -28,7 +29,7 @@
 #include "../App/AppSettings.h"
 #include "../Book/Book.h"
 #include "../Core/NightColor.h"
-#include "../Core/DebugLog.h"
+#include "../Platform/DebugLog.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"
@@ -147,6 +148,26 @@ public:
         // N2：列表标记色随文字同一通道反转（复制一份，不改 litehtml 入参）。
         litehtml::list_marker m = marker;
         m.color = map_color(marker.color);
+        // 项目符号的纵向对位：litehtml 把圆点/方块的行盒中线当作标记中线，而视觉基准是
+        // 该行 x-height 的中线（大写字高在基线之上，行盒中线比它高约 0.2em，CJK 字体更明显）。
+        // 这里按字面度量把标记中线移到 x-height 中线；有序编号由 litehtml 按基线定位，不动。
+        const bool bullet = marker.marker_type < litehtml::list_style_type_armenian;
+        if (bullet && marker.image.empty()) {
+            render::FontMetrics fm;
+            if (render::query_font_metrics(marker.font, fm)) {
+                const float x_height = fm.x_height > 0.0f ? fm.x_height : fm.size * 0.52f;
+                // 行盒取「正常行高」近似（ascent+descent）：与浏览器一致到 ~1px 以内。
+                const float shift = fm.ascent - (fm.ascent + fm.descent) * 0.5f - x_height * 0.5f;
+                m.pos.y += shift;   // pixel_float_t 支持 float 累加，保留小数
+                if (std::getenv("SR_TRACE") && std::strstr(std::getenv("SR_TRACE"), "marker")) {
+                    std::fprintf(stderr, "[marker] type=%d pos=(%.1f,%.1f,%.1f,%.1f) size=%.1f asc=%.1f desc=%.1f xh=%.1f shift=%.2f\n",
+                                 static_cast<int>(marker.marker_type), static_cast<float>(marker.pos.x),
+                                 static_cast<float>(marker.pos.y), static_cast<float>(marker.pos.width),
+                                 static_cast<float>(marker.pos.height), fm.size, fm.ascent, fm.descent,
+                                 x_height, shift);
+                }
+            }
+        }
         // A2-6：image marker——经 img_cache_ 取解码位图，按 marker.pos 直绘；
         // 未命中/无图时回落圆点/序号符号通道。
         if (!marker.image.empty() && book_) {
@@ -164,13 +185,21 @@ public:
             }
             if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
                 !it->second.rgba.empty()) {
-                rt_->draw_image_rgba(static_cast<float>(marker.pos.x),
-                                     static_cast<float>(marker.pos.y),
-                                     static_cast<float>(marker.pos.width),
-                                     static_cast<float>(marker.pos.height),
+                // 保持宽高比：litehtml 在贴底/贴左时会把盒缩到图幅，若盒与图幅比例不一致
+                // （书里给了 list-style-image 的尺寸），按 contain 方式居中，避免拉伸变形。
+                const float box_w = static_cast<float>(marker.pos.width);
+                const float box_h = static_cast<float>(marker.pos.height);
+                const float natural_w = static_cast<float>(it->second.w);
+                const float natural_h = static_cast<float>(it->second.h);
+                const float scale = std::min(box_w / natural_w, box_h / natural_h);
+                const float draw_w = natural_w * scale;
+                const float draw_h = natural_h * scale;
+                rt_->draw_image_rgba(static_cast<float>(marker.pos.x) + (box_w - draw_w) * 0.5f,
+                                     static_cast<float>(marker.pos.y) + (box_h - draw_h) * 0.5f,
+                                     draw_w, draw_h,
                                      it->second.rgba.data(),
                                      static_cast<std::size_t>(it->second.w) * 4,
-                                     it->second.h);
+                                     it->second.h, render::ScaleContext::Marker);
                 return;
             }
         }
@@ -291,7 +320,7 @@ public:
             pf_->queued.insert(key);
             pf_->inflight.fetch_add(1, std::memory_order_relaxed);
         }
-        sr_dbg("[pf] queue " + key);
+        plat::debug_log("[pf] queue " + key);
         auto state = pf_;
         auto book = book_;
         const uint64_t gen = state->gen.load();
@@ -327,7 +356,7 @@ public:
                 state->dims[key] = { w, h };
                 state->ready[key] = std::move(rgba);
                 state->ready_order.push_back(key);
-                sr_dbg("[pf] ready " + key);
+                plat::debug_log("[pf] ready " + key);
             }).detach();
         } catch (const std::system_error&) {
             // 线程建不出来（资源耗尽）：归还并发配额，否则该容器预取永久停摆。
@@ -362,7 +391,7 @@ public:
         img.rgba = std::move(rgba);
         img_put(key, std::move(img));
         img_evict();
-        sr_dbg("[pf] take " + key);
+        plat::debug_log("[pf] take " + key);
         return true;
     }
 
@@ -497,6 +526,15 @@ public:
         }
     }
 
+    // 图片采样上下文：页族书整幅就是页面位图；<=64px 的小图按线稿处理（放大保锐）；
+    // 其余按照片。采样器阈值本身在 render::pick_sampler，这里只负责选对上下文。
+    render::ScaleContext image_scale_context(const DecodedImg& img) const {
+        if (book_ && book_->is_paged()) return render::ScaleContext::PageBitmap;
+        if (img.w > 0 && img.h > 0 && img.w <= 64 && img.h <= 64)
+            return render::ScaleContext::InlineLineArt;
+        return render::ScaleContext::InlinePhoto;
+    }
+
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
                     const std::string& url, const std::string& base_url,
                     const litehtml::clipping* clip) override {
@@ -527,7 +565,7 @@ public:
         // 源缓冲与盒尺寸不一致，会误采样为左上裁剪块（GUI 整幅暗块根因）。
         rt_->draw_image(layer, key, it->second.rgba.data(),
                         static_cast<std::size_t>(it->second.w) * 4,
-                        it->second.w, it->second.h);
+                        it->second.w, it->second.h, image_scale_context(it->second));
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color,
@@ -675,7 +713,14 @@ public:
                     return !bytes.empty();
                 });
         }
-        return static_cast<litehtml::uint_ptr>(svg_cache_.load(svg));
+        const std::uint64_t id = svg_cache_.load(svg);
+        if (id == 0) {
+            // 只在内联 SVG 加载失败时打一条：零墨迹的三种可能（源头截断 / 解析失败 /
+            // 图元不可见）用这一行就能区分，不必反复改代码试。
+            std::fprintf(stderr, "[svg] inline load failed: len=%zu head=%.120s\n",
+                         svg.size(), svg.c_str());
+        }
+        return static_cast<litehtml::uint_ptr>(id);
     }
     // 原生内联 SVG：共享 LitehtmlContainerBase 的缓存/尺寸/绘制；此处仅覆盖
     // 夜间亮度重映射（黑图标在深底上需反色）。
@@ -688,9 +733,43 @@ public:
         const render::SvgCache::Raster* r = svg_cache_.render(
             static_cast<std::uint64_t>(id),
             static_cast<int>(pos.width), static_cast<int>(pos.height), c.to_string());
+        // 诊断（SR_SVG_TRACE=1）：零墨迹时区分「盒为 0」「裁剪为空」「栅格为空」三种。
+        static bool traced_draw = false;
+        if (!traced_draw && std::getenv("SR_SVG_TRACE")) {
+            traced_draw = true;
+            std::fprintf(stderr,
+                         "[svg] svg_draw id=%llu pos=%.1f,%.1f %.1fx%.1f color=%s "
+                         "clip=%s raster=%dx%d\n",
+                         static_cast<unsigned long long>(id),
+                         static_cast<double>(pos.x), static_cast<double>(pos.y),
+                         static_cast<double>(pos.width), static_cast<double>(pos.height),
+                         c.to_string().c_str(),
+                         clip ? "yes" : "null",
+                         r ? r->width : 0, r ? r->height : 0);
+        }
         if (!r) return;
         const float ox = static_cast<float>(pos.x) + (static_cast<float>(pos.width) - r->width) * 0.5f;
         const float oy = static_cast<float>(pos.y) + (static_cast<float>(pos.height) - r->height) * 0.5f;
+        // 诊断（SR_SVG_TRACE=1）：把「栅格是否有内容」与「往哪画」分开记录。
+        // alpha_sum==0 说明墨迹从未存在（颜色/图元问题）；alpha_sum>0 但画布无墨迹
+        // 说明合成/变换丢图（图像类图元整层问题）。
+        static bool traced_blit = false;
+        if (!traced_blit && std::getenv("SR_SVG_TRACE")) {
+            traced_blit = true;
+            long long alpha_sum = 0;
+            std::size_t nonzero = 0;
+            for (std::size_t i = 3; i < r->rgba.size(); i += 4) {
+                if (r->rgba[i]) { ++nonzero; alpha_sum += r->rgba[i]; }
+            }
+            std::fprintf(stderr,
+                         "[svg] blit %zux%zu at %.1f,%.1f (pos %.1f,%.1f %.1fx%.1f) "
+                         "alpha_sum=%lld nonzero=%zu\n",
+                         r->rgba.size() / 4u / static_cast<std::size_t>(r->height ? r->height : 1),
+                         r->height, static_cast<double>(ox), static_cast<double>(oy),
+                         static_cast<double>(pos.x), static_cast<double>(pos.y),
+                         static_cast<double>(pos.width), static_cast<double>(pos.height),
+                         alpha_sum, nonzero);
+        }
         rt_->draw_image_rgba(ox, oy, static_cast<float>(r->width), static_cast<float>(r->height),
                              r->rgba.data(), static_cast<std::size_t>(r->width) * 4u,
                              static_cast<int>(r->height));
@@ -912,12 +991,12 @@ public:
                     std::vector<std::uint8_t> sfnt;
                     std::string derr;
                     if (srfont::decode_container_font(*bytes, sfnt, &derr)) {
-                        sr_dbg("woff decoded: " + pf.href + " -> sfnt " +
+                        plat::debug_log("woff decoded: " + pf.href + " -> sfnt " +
                                std::to_string(sfnt.size()) + " bytes");
                         bytes = std::make_shared<const std::vector<std::uint8_t>>(
                             std::move(sfnt));
                     } else {
-                        sr_dbg("woff decode failed: " + pf.href + " (" + derr + ")");
+                        plat::debug_log("woff decode failed: " + pf.href + " (" + derr + ")");
                     }
                 }
                 pf.memory_ok = bytes && !bytes->empty() &&
@@ -928,7 +1007,7 @@ public:
                 }
                 const bool woff2 = pf.href.size() >= 5 &&
                     pf.href.compare(pf.href.size() - 5, 5, ".woff2") == 0;
-                sr_dbg("private font load failed: " + pf.href +
+                plat::debug_log("private font load failed: " + pf.href +
                        (woff2 ? " (woff2 解码/解析失败)" : " (woff/ttf/otf 解析失败)"));
             }
             render::FontMemoryAliasMap aliasMem;

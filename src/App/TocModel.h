@@ -23,8 +23,26 @@ struct Node {
     std::string label;
     std::string key;       // 展开状态稳定 id（href 优先，缺则 label）
     std::string href;      // 原始 href（右键「复制链接」）
-    std::string number;    // 层级编号：1 / 1.2 / 1.2.3（深层只保留末三段）
+    std::string number;        // 层级编号：1 / 1.2 / 1.2.3（深层只保留末三段）
+    std::string number_short;  // 末两段编号（列宽放不下完整编号时降级）
+    std::string number_tail;   // 末段编号（再降一级）
 };
+
+// 单轴编号列规划：全书共用一条编号轴，标题起点恒定，层级不靠缩进表达。
+// 列宽 = 最深编号实测宽，上限 min(4.5em, 侧栏可用宽 40%)——超过上限时编号降段显示
+// （完整路径由悬浮展开给出），否则 220 DIP 侧栏里「10.10.10」会把标题挤到不足十字。
+struct ColumnPlan {
+    int width = 0;         // 编号列宽（与度量同单位，本项目为 DIP）
+    bool clipped = false;  // 是否有编号放不下完整形式、需要降段
+};
+
+// max_number_width：全目录最深编号的实测宽；em：正文字号（DIP）。
+ColumnPlan plan_column(int max_number_width, int available_width, int em);
+
+// 固定列宽下的编号显示形式：完整 / 末两段 / 末段。
+enum class NumberForm : int { full = 0, two_segments = 1, tail = 2 };
+
+NumberForm pick_number_form(int column_width, int full_width, int two_width, int tail_width);
 
 struct Model {
     std::vector<Node> nodes;

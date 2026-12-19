@@ -32,7 +32,7 @@ enum class Cmd {
     // 分页设计 B：连续/分页正交轴（与四模式自由组合）
     ViewContinuous,
     // 内容开关
-    ToggleCss, ToggleJs, ToggleGlobalCss, ToggleEpubFonts,
+    ToggleCss, ToggleGlobalCss, ToggleEpubFonts,
     ToggleHoverPreview, ToggleClickPreview, ToggleCustomFont, ToggleScrollAnimation,
     // 面板
     ToggleToc, ToggleScrollbar, ToggleStatusBar, ToggleMenuBar, ToggleFrameRate,

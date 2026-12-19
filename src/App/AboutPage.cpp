@@ -56,7 +56,7 @@ AboutVars make_vars(bool english)
                            "Free to use, modify and redistribute with attribution.";
         v.notice         = "Bundled components: miniz, tinyxml2, LunaSVG, litehtml, FreeType, SQLite, "
                            "BLAKE3, Boost, stb_image, Gumbo, ICU, wxWidgets, Skia, PDFium, "
-                           "quickjs-ng, toml++ and cmark-gfm. See NOTICE for full terms.";
+                           "toml++ and cmark-gfm. See NOTICE for full terms.";
         v.copyright      = "SimpleReader - read locally, read freely.";
     } else {
         v.lang           = lang::kZhCN;
@@ -71,7 +71,7 @@ AboutVars make_vars(bool english)
         v.license        = "MIT 许可协议。版权所有 (c) 2026 MoYi Sheep。"
                            "可自由使用、修改与再分发，请保留版权声明。";
         v.notice         = "内置组件：miniz、tinyxml2、LunaSVG、litehtml、FreeType、SQLite、BLAKE3、"
-                           "Boost、stb_image、Gumbo、ICU、wxWidgets、Skia、PDFium、quickjs-ng、"
+                           "Boost、stb_image、Gumbo、ICU、wxWidgets、Skia、PDFium、"
                            "toml++ 与 cmark-gfm，完整条款见 NOTICE。";
         v.copyright      = "SimpleReader —— 本地阅读，自由阅读。";
     }
@@ -85,7 +85,7 @@ AboutVars make_vars(bool english)
 
 AboutVars vars_from_lang()
 {
-    const bool english = std::string(lang::current_code()).rfind("zh", 0) != 0;
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
     AboutVars v = make_vars(english);
 
     auto overlay = [](const char* key, const std::string& fallback, std::string& dst) {

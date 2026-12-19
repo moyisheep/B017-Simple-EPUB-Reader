@@ -65,3 +65,10 @@ smoke/
 # 2026-12-19：工作区内线程 worktree / 构建目录（CREW.md 硬规则：checkout 与构建都放工作区内）
 .worktrees/
 .build/
+
+# 2026-12-19：测试语料不入库（404MB 书籍样本，之前被跟踪导致每个 worktree 复制一份）
+# 文件仍保留在本地 data/，需要时手动放回
+data/
+
+# 2026-12-19：UI 设计规范与原型不入库（本地参考，按用户要求）
+docs/design/

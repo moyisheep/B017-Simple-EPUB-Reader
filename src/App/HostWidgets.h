@@ -105,10 +105,16 @@ struct BookStat
     int         totalWords = 0;
     int64_t     totalSec = 0;        // Time.db 碎片合计秒（排行/占比口径）
     int64_t     cachedTotalSec = 0;  // Books.db total_time_s 缓存（对照，不参与排行）
+    int64_t     firstOpenUs = 0;     // books.first_open_us（微秒；0 = 未知）
     int64_t     lastOpenUs = 0;      // books.last_open_us（微秒）
     int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似）
     int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
     int64_t     longestSessionUs = 0;
+    // 章节进度来源（Books.db last_spine_id / spine_count）：主页续读卡的百分比
+    // 取 (lastSpine+1)/spineCount；spineCount<=0 视为无数据（不画占位 0%）。
+    // -1 = 旧库没有这两列（迁移未跑）→ 同样按无数据处理，绝不当 0。
+    int         lastSpine = -1;
+    int         spineCount = -1;
 };
 
 struct StatsDayBucket

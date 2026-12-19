@@ -14,7 +14,6 @@
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
 #include "../App/AppSettings.h"
-#include "../Engine/JsBrowser.h"   // JS 引擎（真实 DOM 执行/点击派发/重建）
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"
 #include "../Engine/MathRaster.h"
@@ -27,7 +26,7 @@
 #include "../Core/FullBookSearch.h"  // A1-1：全书搜索中性引擎
 #include "../Core/SelectionModel.h"  // L1-b：选区/链接导航中性模型
 #include "../App/Commands.h"  // A4-9：手势解析与冲突归一化
-#include "../Core/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
+#include "../Platform/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "../Core/Breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "../Render/SdlBackend.h"
@@ -36,6 +35,7 @@
 #include "../Render/LitehtmlContainerBase.h"  // 容器公共基类（SVG 钩子）
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
 #include "TocListView.h"
+#include "HomePanel.h"                 // 主页自绘面板（v5 版式）
 #include "TabStripView.h"          // 自绘标签条（HostState.tabStrip）
 #include "UiScrollBar.h"           // 自绘滚动条（细轨圆角，不抢焦点）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
@@ -168,6 +168,8 @@ int64_t stats_day_num(int64_t us);
 std::string stats_fmt_duration(int64_t sec);
 std::string stats_fmt_short(double sec);
 std::string stats_fmt_relative(int64_t us, int64_t todayNum);
+// 微秒时间戳 → 本地 "YYYY-MM-DD"（0 或无效返回空串）。统计页「首次打开」用。
+std::string stats_fmt_date(int64_t us);
 std::string default_data_dir();
 std::string resolve_data_dir(bool* fellBack = nullptr);
 void ensure_legacy_data_migrated(const std::string& legacyDir);
@@ -179,6 +181,8 @@ std::string load_homepage_template();
 std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor);
 std::string compose_homepage_html();
 std::string compose_error_html(int errorKind, const std::string& msg);   // B6：按类别分派文案
+// 结构化版：错误码/失败阶段/涉及文件/技术细节进错误页；无结构化字段时内部退回上面那个重载。
+std::string compose_error_html(const notify::LoadFailureInfo& failure);
 std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（不伪装主页）
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
 void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）
@@ -196,7 +200,6 @@ bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
-void ensure_bg_scaled(int dst_w, int dst_h);
 void set_status_text(const std::string& utf8);
 void snapshot_save_active();
 bool foreground_active();
@@ -210,13 +213,13 @@ void run_timer_guarded(const char* timer_name, F&& fn)
         fn();
     } catch (const std::exception& e) {
         try {
-            std::ofstream f(settings_dir() + "sr_timer_exc.log", std::ios::app);
+            std::ofstream f(settings_dir() + "timer_exception.log", std::ios::app);
             if (f) f << "timer=" << timer_name << " std::exception: " << e.what() << "\n";
         } catch (...) {}
         throw;
     } catch (...) {
         try {
-            std::ofstream f(settings_dir() + "sr_timer_exc.log", std::ios::app);
+            std::ofstream f(settings_dir() + "timer_exception.log", std::ios::app);
             if (f) f << "timer=" << timer_name << " non-std exception\n";
         } catch (...) {}
         throw;
@@ -233,6 +236,8 @@ void clear_selection();
 void esc_clear_selection();
 std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
+bool fragment_y(const std::string& fragment, float& y_out);              // S5：片段锚点 → 章内 y
+bool text_offset_y(std::uint32_t offset, float& y_out, float* line_h_out = nullptr);  // S5：偏移 → 章内 y
 void navigate_link(const std::string& href);
 void apply_cursor(const std::string& cursor);
 // P1/P2：选区高亮层。selection_hit_rects() 返回本帧缓存的命中矩形（文档坐标；
@@ -278,6 +283,9 @@ int pg_page_count();
 int pg_current_page();
 void pg_goto_page(int n);
 int reading_text_layout_w(int w);      // 文本书版心宽（连续/分页、UI/worker 共用）
+// 版心水平位置（文档 px）：放得下居中；固定宽度放不下时从 0 点渲染并允许 pan_x_doc
+// 在 [-(layout_w - avail_w), 0] 内横向平移。
+float reading_offset_x_doc(int layout_w, float avail_w);
 void apply_paged_layout_snap();        // 分页排版出口：单页 fit + 页边界对齐
 // ---- E1 阅读体验功能批（F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL） ----
 void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态
@@ -389,9 +397,10 @@ void stream_install_doc(int spine, litehtml::document::ptr doc,
                         std::shared_ptr<PortableContainer> container, float height);
 void stream_request_window();                      // 按视口跨章数向 worker 申请预排版
 void stream_apply_pending();                       // 邻章到位后继续挂起的全局目标
-void paint_cont_stream(int w, int h);              // 交集驱动绘制（视口跨多章）
+bool paint_flow_slices(int w, int h);              // 连续流统一切片绘制（flow::plan）
 // 文档系纵坐标对齐整设备像素（整帧重绘与条带复用共用同一像素网格）。
 float snap_doc_y(float y_doc);
+float host_device_scale();                          // 文档系 → 设备行换算比（zoom×dsf）
 void continuous_scroll_stream(float dyDoc, bool light);       // 全局坐标推进（ChapterStream）
 bool stream_pool_holds(const void* doc);          // 窗口池是否持有该文档（保活判据）
 int stream_window_radius();                      // 窗口半径（按视口跨章数自适应）
@@ -407,6 +416,13 @@ bool cont_band_active();
 bool book_metrics_active();
 void jump_to_global(double g);
 void jump_to_ratio(double ratio);
+// S5 导航单一出口：所有入口（目录/搜索/百分比/滚动条/进度读数）只经这三个函数。
+// nav_go_anchor：目标锚点（章 + 章内文档 px）→ 全局坐标 → jump_to_global。
+void nav_go_anchor(int spine, double local_doc);
+// nav_global_now：当前位置的全局坐标（prefix(锚点章) + scroll_y，按 flow 钳制）。
+double nav_global_now();
+// nav_ratio_now：当前位置的全书进度 [0,1]（滚动条滑块/状态栏百分比/进度线共用）。
+float nav_ratio_now();
 // C1：test_hooks 只读状态访问器（类型留在 HostContract.cpp）。
 size_t prep_chapter_count();
 std::string prepare_chapter_cached(Book* book, int spine);  // 文本书相邻章预处理缓存（HostContract_Reading.cpp 跨 TU 调用）

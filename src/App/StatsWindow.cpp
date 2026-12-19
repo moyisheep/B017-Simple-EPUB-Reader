@@ -6,6 +6,7 @@
 #include "StatsWindow.h"
 
 #include "HostInternal.h"
+#include "StatsLoadGate.h"
 #include "UiKit.h"
 #include "ThemeManager.h"
 #include "WxPortableHost.h"
@@ -22,11 +23,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <numeric>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace stats_win {
@@ -95,11 +99,49 @@ public:
 
     static int NormalizePage(int p) { return std::clamp(p, 0, 3); }
 
+    ~StatsPanel() override { alive_->store(false); }
+
+    // 测试/出图路径需要「构造完立刻有数据」：关掉异步，改同步装载。
+    void EnableSyncLoad()
+    {
+        forceSync_ = true;
+        loadGate_.invalidate();
+        chapterGate_.invalidate();
+        LoadNow();
+    }
+
+    // SIMP-18 S1：统计聚合不再落在 UI 线程（200k 行实测 3.1 s）。这里只起线程，
+    // 算完回投；代次号保证重复打开/切书时旧结果被丢弃。出图路径走同步分支。
     void ReloadData()
     {
+        if (forceSync_) { LoadNow(); return; }
+        const int gen = loadGate_.next();
+        loading_ = true;
+        Refresh(false);
+        auto alive = alive_;
+        std::thread([this, gen, alive]() {
+            ui_portable::StatsData fresh;
+            ui_portable::stats_load(fresh);
+            if (!alive->load() || !wxTheApp) return;
+            wxTheApp->CallAfter([this, gen, alive, loaded = std::move(fresh)]() mutable {
+                if (!alive->load() || !loadGate_.accept(gen)) return;
+                ApplyLoaded(std::move(loaded));
+            });
+        }).detach();
+    }
+
+    void LoadNow()
+    {
+        ui_portable::StatsData fresh;
+        ui_portable::stats_load(fresh);
+        ApplyLoaded(std::move(fresh));
+    }
+
+    void ApplyLoaded(ui_portable::StatsData loaded)
+    {
         const std::string keep = selectedPath_;
-        data_ = ui_portable::StatsData{};
-        ui_portable::stats_load(data_);
+        loading_ = false;
+        data_ = std::move(loaded);
         BuildBookOrder();
         selectedBook_ = -1;
         if (!keep.empty()) {
@@ -175,16 +217,18 @@ public:
 
         const int top = ContentTop();
         dc.SetClippingRegion(0, top, sz.x, std::max(0, sz.y - top));
-        switch (page_) {
-        case kOverview: DrawOverview(cv, sz, t); break;
+        if (loading_) {
+            DrawEmptyMessage(cv, U8(Tr("stats.loading", "正在统计…")), t);
+        } else switch (page_) {
+        case kOverview: DrawOverview(cv, t); break;
         case kBooks:    DrawBooks(cv, sz, t); break;
-        case kRhythm:   DrawRhythm(cv, sz, t); break;
+        case kRhythm:   DrawRhythm(cv, t); break;
         case kChapters: DrawChapters(cv, sz, t); break;
         default: break;
         }
         dc.DestroyClippingRegion();
 
-        DrawScrollbar(cv, sz, t);
+        DrawScrollbar(cv, t);
     }
 
 private:
@@ -217,7 +261,6 @@ private:
 
     void RecalcLayout()
     {
-        const wxSize sz = GetClientSize();
         int navTop = S(96);
         for (int i = 0; i < kNavCount; ++i) {
             navRects_[i] = wxRect(S(14), navTop + i * S(42), SidebarW() - S(28), S(38));
@@ -239,7 +282,6 @@ private:
         default: break;
         }
         scroll_ = std::clamp(scroll_, 0, MaxScroll());
-        (void)sz;
     }
 
     int NavIndexForPage(int page) const
@@ -274,6 +316,7 @@ private:
         });
     }
 
+    // 章节时长聚合同样走线程（20 万行实测 189 ms，单次点击也不该堵 UI）。
     void LoadChapters()
     {
         chapters_.clear();
@@ -281,7 +324,32 @@ private:
         maxChapterSec_ = 0;
         loadedPath_ = selectedPath_;
         if (selectedPath_.empty()) return;
-        chapters_ = chapter_stats::load_for_book(ui_portable::resolve_data_dir(), selectedPath_);
+        if (forceSync_) { LoadChaptersNow(selectedPath_); return; }
+        const std::string path = selectedPath_;
+        const std::string dir = ui_portable::resolve_data_dir();
+        const int gen = chapterGate_.next();
+        auto alive = alive_;
+        std::thread([this, path, dir, gen, alive]() {
+            std::vector<chapter_stats::ChapterDuration> list =
+                chapter_stats::load_for_book(dir, path);
+            if (!alive->load() || !wxTheApp) return;
+            wxTheApp->CallAfter([this, path, gen, alive, list = std::move(list)]() mutable {
+                if (!alive->load() || !chapterGate_.accept(gen)) return;
+                loadedPath_ = path;
+                chapters_ = std::move(list);
+                maxChapterSec_ = 0;
+                for (const auto& ch : chapters_) maxChapterSec_ = std::max(maxChapterSec_, ch.sec);
+                BuildChapterOrder();
+                RecalcLayout();
+                Refresh(false);
+            });
+        }).detach();
+    }
+
+    void LoadChaptersNow(const std::string& path)
+    {
+        chapters_ = chapter_stats::load_for_book(ui_portable::resolve_data_dir(), path);
+        maxChapterSec_ = 0;
         for (const auto& ch : chapters_) maxChapterSec_ = std::max(maxChapterSec_, ch.sec);
         BuildChapterOrder();
     }
@@ -513,7 +581,7 @@ private:
         cv.Text(U8(label), x + S(14), y + S(4), uikit::Font(10, true), Col(t.text_secondary));
     }
 
-    void DrawEmptyMessage(uikit::Canvas& cv, const wxSize& sz, const wxString& text,
+    void DrawEmptyMessage(uikit::Canvas& cv, const wxString& text,
                           const theme::ThemeTokens& t)
     {
         const wxFont f = uikit::Font(10.5);
@@ -521,7 +589,6 @@ private:
         const int cx = ContentX() + ContentW() / 2;
         const int cy = ContentTop() + ViewH() / 2 - S(20);
         cv.Text(text, cx - m.x / 2, cy - m.y / 2, f, Col(t.text_secondary));
-        (void)sz;
     }
 
     // ---------------- 顶栏 / 侧栏 ----------------
@@ -592,6 +659,12 @@ private:
                 meta += s;
             };
             addMeta(ui_portable::stats_fmt_duration(b.totalSec));
+            // S2：books.first_open_us 的读点（原先写了没人读）。
+            if (b.firstOpenUs > 0) {
+                const std::string firstDate = ui_portable::stats_fmt_date(b.firstOpenUs);
+                if (!firstDate.empty())
+                    addMeta(Tr("stats.book.first_open", "首次 ") + firstDate);
+            }
             addMeta(ui_portable::stats_fmt_relative(b.lastOpenUs, data_.todayNum));
             sub = meta.empty() ? U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节"))
                                : U8(meta);
@@ -805,7 +878,7 @@ private:
         labAt(n - 1, Tr("stats.day.today", "今天"), true);
     }
 
-    void DrawOverview(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawOverview(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         const int x = ContentX();
         const int w = ContentW();
@@ -889,7 +962,6 @@ private:
         DrawSectionTitle(cv, x, y, Tr("stats.trend.title", "近 30 天阅读趋势"), t);
         y += SecTitleH();
         DrawTrend30(cv, wxRect(x, y, w, TrendH()), t);
-        (void)sz;
     }
 
     // ---------------- 书目 ----------------
@@ -899,7 +971,7 @@ private:
         if (n == 0) {
             const std::string key = data_.booksOk ? "stats.books.empty_hint" : "stats.books.empty";
             const std::string def = data_.booksOk ? "还没有阅读记录，打开一本书开始记录吧" : "（Books.db 无记录或不可读）";
-            DrawEmptyMessage(cv, sz, U8(Tr(key.c_str(), def.c_str())), t);
+            DrawEmptyMessage(cv, U8(Tr(key.c_str(), def.c_str())), t);
             return;
         }
         if (bookCols_.titleW <= 0) bookCols_ = ComputeBookCols();
@@ -991,11 +1063,11 @@ private:
     void DrawChapters(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
     {
         if (selectedBook_ < 0 || selectedBook_ >= static_cast<int>(data_.books.size())) {
-            DrawEmptyMessage(cv, sz, U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节")), t);
+            DrawEmptyMessage(cv, U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节")), t);
             return;
         }
         if (chapters_.empty()) {
-            DrawEmptyMessage(cv, sz, U8(Tr("stats.chapter.empty_book", "还没有章节阅读记录")), t);
+            DrawEmptyMessage(cv, U8(Tr("stats.chapter.empty_book", "还没有章节阅读记录")), t);
             return;
         }
         if (chCols_.c[0].w <= 0) chCols_ = ComputeChCols();
@@ -1149,7 +1221,7 @@ private:
         }
     }
 
-    void DrawRhythm(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawRhythm(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         const int x = ContentX();
         const int w = ContentW();
@@ -1161,7 +1233,6 @@ private:
         DrawSectionTitle(cv, x, y, Tr("stats.hour.title", "24 小时时段分布"), t);
         y += SecTitleH();
         DrawHours(cv, wxRect(x, y, w, HourH()), t);
-        (void)sz;
     }
 
     // ---------------- 滚动条 ----------------
@@ -1185,14 +1256,13 @@ private:
         const int ty = tr.y + (ms > 0 ? static_cast<int>(std::lround(static_cast<double>(scroll_) / ms * travel)) : 0);
         return wxRect(tr.x, ty, tr.width, thumbH);
     }
-    void DrawScrollbar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawScrollbar(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         if (!ScrollbarVisible()) return;
         const wxRect tr = TrackRect();
         const wxRect th = ThumbRect();
         cv.Round(tr, S(3), Col(t.track_bg));
         cv.Round(th, S(3), (dragThumb_ || hoverScrollbar_) ? Col(t.accent) : Col(t.border));
-        (void)sz;
     }
 
     // ---------------- 命中检测 ----------------
@@ -1383,15 +1453,17 @@ private:
         const int btn = ButtonAt(p);
         if (btn == BtnCsv || btn == BtnMd) {
             const bool csv = btn == BtnCsv;
-            // 导出前重读统计库，弹模态文件框延后到事件循环。
-            if (wxTheApp) {
-                wxTheApp->CallAfter([csv] {
-                    ui_portable::StatsData fresh;
-                    ui_portable::stats_load(fresh);
-                    if (csv) ui_portable::export_stats_csv(fresh);
-                    else ui_portable::export_stats_markdown(fresh);
+            // 导出前重读统计库：聚合同样走线程，弹模态文件框留到 UI 线程。
+            auto alive = alive_;
+            std::thread([this, csv, alive]() {
+                ui_portable::StatsData fresh;
+                ui_portable::stats_load(fresh);
+                if (!alive->load() || !wxTheApp) return;
+                wxTheApp->CallAfter([csv, data = std::move(fresh)]() mutable {
+                    if (csv) ui_portable::export_stats_csv(data);
+                    else ui_portable::export_stats_markdown(data);
                 });
-            }
+            }).detach();
             return;
         }
         if (btn == BtnBack) { SetPage(kBooks); return; }
@@ -1514,6 +1586,13 @@ private:
 
     bool dragThumb_ = false;
     int dragGrabDy_ = 0;
+
+    // 异步装载（SIMP-18 S1）：alive_ 供工作线程判断面板是否还在。
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    bool loading_ = false;
+    bool forceSync_ = false;
+    LoadGate loadGate_;      // 全量数据装载
+    LoadGate chapterGate_;   // 章节列表装载
 };
 
 wxFrame* g_win = nullptr;
@@ -1593,6 +1672,7 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     wxFrame frame(nullptr, wxID_ANY, wxT("dump"), wxDefaultPosition, sz);
     frame.Hide();
     StatsPanel panel(&frame, page);
+    panel.EnableSyncLoad();
     panel.SetSize(sz);
     if (sort_col >= 0) panel.SetSortForTest(sort_col, sort_desc != 0);
     if (book_index >= 0) panel.OpenBookForTest(book_index);
