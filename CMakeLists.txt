@@ -38,7 +38,8 @@ endif()
 
 
 # ---- 选项（声明处；后端解析与依赖见 cmake/deps.cmake）----
-option(SIMPLEADER_ENABLE_JS "启用 EPUB 章节 JavaScript 执行（quickjs-ng 沙箱）" ON)
+# 书内 JavaScript 已退役（2026-12-19，见 docs/decisions/retire-js.md）：无 JS 引擎、
+# 无 qjs 依赖、无相关开关。
 option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx（唯一主壳）" ON)
 option(SIMPLEADER_BUILD_TESTS "构建测试目标（默认关闭，主应用构建不触发测试编译）" OFF)
 option(SIMPLEADER_ENABLE_TEST_HOOKS "编译无头测试钩子（仅开发/自测构建开启，Release 默认不含）" OFF)

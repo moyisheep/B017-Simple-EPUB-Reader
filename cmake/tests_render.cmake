@@ -51,45 +51,21 @@ add_test(NAME skia_render COMMAND test_skia_render
 target_compile_definitions(test_skia_render PRIVATE SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
 
 # ---------------------------------------------------------------------------
-# J6：新 JS 引擎（srjs2::JsBrowser）无头回归。测试用 litehtml 容器 + SkiaMetrics
-# 真实排版（绘制 no-op，断言 DOM 文本/属性/几何）；固化 jsdom/jsmutation/jsclick/
-# jsoffset/jsstate/jsattr 冒烟 + module import/看门狗/事件定时器。依赖 qjs，
-# SIMPLEADER_JS_ENABLED=OFF 时不注册。
-# ---------------------------------------------------------------------------
-if(SIMPLEADER_JS_ENABLED)
-    add_executable(test_js_browser
-        tests/unit/test_js_browser.cpp
-        )
-    target_include_directories(test_js_browser PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
-        ${STB_INCLUDE_DIR}
-    )
-    target_compile_definitions(test_js_browser PRIVATE
-        SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
-    target_link_libraries(test_js_browser PRIVATE jsengine core render platform)
-    target_compile_features(test_js_browser PRIVATE cxx_std_17)
-    add_test(NAME js_browser COMMAND test_js_browser ${SR_TESTDATA_DIR})
-endif()
-
-# ---------------------------------------------------------------------------
-# EPUB 语料批量审计探针（非 CTest）：脚本执行/CSS 命中/包内字体登记/排版计时。
+# EPUB 语料批量审计探针（非 CTest）：静态脚本探测/CSS 命中/包内字体登记/排版计时。
 # 手动 `epub_audit <语料目录> <输出目录> [--scripts-only] [--limit N] [--chapters N]`。
 # ---------------------------------------------------------------------------
-if(SIMPLEADER_JS_ENABLED)
-    add_executable(epub_audit
-        tests/integration/epub_audit.cpp
-    )
-    target_include_directories(epub_audit PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
-        ${STB_INCLUDE_DIR}
-    )
-    target_compile_definitions(epub_audit PRIVATE SR_RENDER_BACKEND_SDL=1)
-    target_link_libraries(epub_audit PRIVATE jsengine core render platform lunasvg::lunasvg)
-    target_compile_features(epub_audit PRIVATE cxx_std_17)
-endif()
+add_executable(epub_audit
+    tests/integration/epub_audit.cpp
+)
+target_include_directories(epub_audit PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(epub_audit PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(epub_audit PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(epub_audit PRIVATE cxx_std_17)
 
 # Math 批：自有子集栅格化回归（MathLayout 中性层 + Skia 离屏 PNG）。
 add_executable(test_math_raster

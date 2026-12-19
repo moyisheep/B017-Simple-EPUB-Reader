@@ -16,7 +16,6 @@
     "blake3",
     "cmark-gfm",
     "boost-algorithm",
-    "stb",
-    "quickjs-ng"
+    "stb"
   ]
 }

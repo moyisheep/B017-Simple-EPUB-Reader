@@ -97,37 +97,21 @@ target_compile_features(recorder PUBLIC cxx_std_17)
 set(SR_RECORDER_TARGET recorder)
 
 # ---------------------------------------------------------------------------
-# jsengine —— EPUB 章节 JS 执行引擎（quickjs-ng 沙箱）
-# JsEngine：runtime/context + 看门狗/内存墙/异常转译（无 IO/网络绑定）
-# JsDomBindings：litehtml DOM 的 document/element/style/事件/定时器/console 适配
+# jsengine —— 过渡期空实现（书内 JavaScript 已退役，见 docs/decisions/retire-js.md）
+#
+# 真实的 quickjs-ng 引擎已删除；本目标只提供 src/Platform/JsBrowserStub.cpp 的空
+# 符号，让 App 层调用点可以在下一次提交（refactor）里一并删除而中间态仍可链接。
+# refactor 提交后本目标随之删除。
 # ---------------------------------------------------------------------------
-if(SIMPLEADER_JS_ENABLED)
-    add_library(jsengine STATIC
-        src/Engine/JsBrowser.cpp   # 真实 litehtml DOM + 全语言特性（旧 jsproto 已退役）
-    )
-    target_include_directories(jsengine
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
-    )
-    # core 提供 litehtml 文档/元素 API（新引擎直接在真实 DOM 上执行脚本）。
-    target_link_libraries(jsengine PRIVATE qjs core)
-    # quickjs-ng 的 JS_CFUNC_DEF 等宏用 C++20 指定初始化器，只能在 C++20 下展开。
-    # 该要求限定在 jsengine 内部（PRIVATE），不向 app_wx/core 传播，避免 litehtml 被抬回 C++20。
-    target_compile_features(jsengine PRIVATE cxx_std_20)
-else()
-    # 降级路径：qjs 不可用时不执行脚本，但仍要提供 srjs2:: 符号，否则 app_wx /
-    # 测试在链接期报 LNK2019，「未装 JS 依赖也能构建阅读器主体」的降级承诺不成立。
-    add_library(jsengine STATIC
-        src/Platform/JsBrowserStub.cpp
-    )
-    target_include_directories(jsengine
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
-    )
-    target_link_libraries(jsengine PRIVATE core)
-    target_compile_features(jsengine PRIVATE cxx_std_17)
-endif()
+add_library(jsengine STATIC
+    src/Platform/JsBrowserStub.cpp
+)
+target_include_directories(jsengine
+    PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_link_libraries(jsengine PRIVATE core)
+target_compile_features(jsengine PRIVATE cxx_std_17)
 
 # ---------------------------------------------------------------------------
 # platform 适配层（E7 跨平台，见 docs/cross-platform-plan.md 步骤 1）

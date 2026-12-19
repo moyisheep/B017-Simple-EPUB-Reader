@@ -9,7 +9,7 @@ set(SR_TESTDATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data" CACHE PATH "CTest 测试�
 message(STATUS "SimpleReader testdata dir (SR_TESTDATA_DIR): ${SR_TESTDATA_DIR}")
 
 # SIMPLEADER_CORE_TESTS_ONLY：仅注册 core 中性测试（ASan 独立树用），
-# 跳过 render/host/features 等依赖 SDL 后端/wx/recorder/qjs 的重目标。
+# 跳过 render/host/features 等依赖 SDL 后端/wx/recorder 的重目标。
 # 该 option 在顶层 CMakeLists.txt 声明（渲染库的构建也依赖它）。
 
 # sanitizer 通道总开关（2026-12-19 从 tests_fuzz.cmake 提到这里）：
