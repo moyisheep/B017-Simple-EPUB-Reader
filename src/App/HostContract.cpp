@@ -4216,9 +4216,15 @@ static double jump_desired_global()
     return flow::clamp_global(g_host.active->bookMetrics, g_plJumpDesired, vh);
 }
 
-// 校正统计（验收口径）：calls=进入校正次数；hidden=残差落在旧容差
-// max(800, total*0.5%) 内、旧代码一律静默接受的次数；ran=真正触发二次定位的次数。
+// 校正统计（验收口径）。两列判定必须分开记，否则等于自证清白：
+//   calls    = 进入校正判定的次数
+//   newSkip  = 残差 <= 新容差（新旧都会跳过）
+//   hidden   = 旧容差会放过、新容差会校正的次数（判定差，不是「残差 < 8px」的次数）
+//   ran      = 真正触发二次定位的次数（受 8 次上限约束，可能 < hidden）
+//   maxResid = 观测到的最大残差（doc px）
+// 恒等式：oldSkip = newSkip + hidden。
 static int g_refineCalls = 0;
+static int g_refineNewSkip = 0;
 static int g_refineHidden = 0;
 static int g_refineRan = 0;
 static double g_refineMaxResid = 0.0;
@@ -4238,8 +4244,8 @@ void jump_maybe_refine() {
     g_refineMaxResid = std::max(g_refineMaxResid, resid);
     const double tolOld = std::max(800.0, total * 0.005);
     const double tolNew = std::max(8.0, static_cast<double>(viewport_h_doc()) * 0.005);
-    if (resid <= tolNew) return;
-    if (resid <= tolOld) ++g_refineHidden;   // 旧容差会放过的那一档
+    if (resid <= tolNew) { ++g_refineNewSkip; return; }
+    if (resid <= tolOld) ++g_refineHidden;   // 旧放过 / 新校正：两列判定之差
     if (g_plJumpAttempts >= 8) return;
     ++g_plJumpAttempts;
     ++g_refineRan;
@@ -4756,12 +4762,14 @@ void seg_reset() {
 bool pl_current_pending() { return g_plCurrentPending; }
 bool pl_jump_pending() { return g_plJumpPending; }
 int pl_jump_attempts() { return g_plJumpAttempts; }
-void pl_jump_refine_stats(int& calls, int& hidden, int& ran, double& maxResid)
+void pl_jump_refine_stats(int& calls, int& hidden, int& ran, double& maxResid,
+                          int& newSkip)
 {
     calls = g_refineCalls;
     hidden = g_refineHidden;
     ran = g_refineRan;
     maxResid = g_refineMaxResid;
+    newSkip = g_refineNewSkip;
 }
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
     calls = gZoomPerf.calls;
