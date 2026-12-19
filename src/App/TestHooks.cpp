@@ -1257,6 +1257,39 @@ static void poll_test_hooks_body()
     {
         // 首页无头取证：离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
         // 钩子文件首行 = 输出文件名（存 smoke/shots/）；另可转储合成后首页 HTML 做元素断言。
+        // 画布兜底取证：不看书/主页状态，直接把当前 Skia 目标落 PNG。
+        // 错误页像素级验收用——sr_test_reader_png 要求有书，主页 PNG 走离屏直绘，
+        // 两者都覆盖不到「无书 + 有错误」的错误页。
+        if (std::filesystem::exists(dir + "sr_test_canvas_png.txt")) {
+            std::string name;
+            {
+                std::ifstream f(dir + "sr_test_canvas_png.txt");
+                std::getline(f, name);
+            }
+            std::filesystem::remove(dir + "sr_test_canvas_png.txt", hookEc);
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            std::string d = dir;
+            while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+            const std::string out = fs_parent_u8(d) + "/shots/" + name;
+            // 先强制重绘一帧：错误页/主页切换后画布可能还没重绘，此时离屏目标仍是上一态
+            // （首次实测抓到全黑，因为主页已改为直绘 DC、目标缓冲保持空白）。
+            if (g_host.canvas) {
+                g_host.canvas->Refresh(false);
+                if (wxTheApp) wxTheApp->Yield(true);
+            }
+            const bool ok = g_host.active->target && normalize_shot_name(name) &&
+                            g_host.active->target->save_png(out);
+            std::ofstream rd(dir + "sr_test_canvas_png_result.txt", std::ios::trunc);
+            if (rd) {
+                rd << "ok=" << (ok ? 1 : 0)
+                   << " w=" << (g_host.active->target ? g_host.active->target->width() : 0)
+                   << " h=" << (g_host.active->target ? g_host.active->target->height() : 0)
+                   << " book=" << (g_host.active->book ? 1 : 0)
+                   << " home=" << (g_host.active->homeActive ? 1 : 0)
+                   << " err=" << (g_host.active->lastError.empty() ? 0 : 1)
+                   << " out=" << out;
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_home_png.txt")) {
             // 自绘主页取证：离屏位图直绘（非屏幕拷贝、无输入注入）。
             // 首行 = 输出文件名（存 smoke/shots/）；第二行可选“宽x高”（逻辑像素）。

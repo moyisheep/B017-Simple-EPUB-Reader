@@ -112,8 +112,9 @@ struct BookStat
     int64_t     longestSessionUs = 0;
     // 章节进度来源（Books.db last_spine_id / spine_count）：主页续读卡的百分比
     // 取 (lastSpine+1)/spineCount；spineCount<=0 视为无数据（不画占位 0%）。
-    int         lastSpine = 0;
-    int         spineCount = 0;
+    // -1 = 旧库没有这两列（迁移未跑）→ 同样按无数据处理，绝不当 0。
+    int         lastSpine = -1;
+    int         spineCount = -1;
 };
 
 struct StatsDayBucket

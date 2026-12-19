@@ -89,8 +89,9 @@ struct BookRow {
     int64_t firstOpenUs = 0;
     int64_t lastOpenUs = 0;
     int64_t cachedTotalSec = 0;
-    int     lastSpine = 0;
-    int     spineCount = 0;
+    // -1 = 未知（该列在库里还不存在）；0 是合法值（第一章 / 未知总章数另判）。
+    int     lastSpine = -1;
+    int     spineCount = -1;
 };
 
 struct Seg { int64_t start = 0, end = 0, dur = 0; };
@@ -102,6 +103,21 @@ struct Group {
     int64_t maxEnd = 0;
     std::vector<Seg> segs;
 };
+
+// 可选列探测：books 走「只追加」迁移（ALTER TABLE ADD COLUMN），旧库与测试夹具
+// 可能还没有新列。硬引用不存在的列会让整条 SELECT 直接失败 —— 表现为 books 全空、
+// 统计页/主页书单整片空白（SIMP-16 实测）。因此先问 PRAGMA，再决定 SQL 里带不带；
+// 缺失列一律按「未知」(-1) 处理，绝不当 0（0 是「第一章」这类真实值）。
+bool has_column(srutil::SqliteDb& db, const char* table, const char* column)
+{
+    std::string sql = std::string("PRAGMA table_info(") + table + ");";
+    srutil::SqliteStmt st;
+    if (!st.prepare(db.get(), sql.c_str())) return false;
+    while (st.step() == SQLITE_ROW) {
+        if (st.col_text(1) == column) return true;
+    }
+    return false;
+}
 
 } // namespace
 
@@ -120,14 +136,18 @@ static Model load_uncached(const std::string& dir8)
         srutil::SqliteDb db;
         if (db.open_readonly(dir + "Books.db")) {
             m.booksOk = true;
+            const bool hasLastSpine  = has_column(db, "books", "last_spine_id");
+            const bool hasSpineCount = has_column(db, "books", "spine_count");
+            std::string sql =
+                "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
+                "       ifnull(open_count,0), ifnull(total_words,0),"
+                "       ifnull(total_time_s,0), ifnull(last_open_us,0),"
+                "       ifnull(first_open_us,0)";
+            if (hasLastSpine)  sql += ", ifnull(last_spine_id,0)";
+            if (hasSpineCount) sql += ", ifnull(spine_count,0)";
+            sql += " FROM books;";
             srutil::SqliteStmt st;
-            if (st.prepare(db.get(),
-                    "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
-                    "       ifnull(open_count,0), ifnull(total_words,0),"
-                    "       ifnull(total_time_s,0), ifnull(last_open_us,0),"
-                    "       ifnull(first_open_us,0), ifnull(last_spine_id,0),"
-                    "       ifnull(spine_count,0) "
-                    "FROM books;")) {
+            if (st.prepare(db.get(), sql.c_str())) {
                 while (st.step() == SQLITE_ROW) {
                     BookRow r;
                     const int64_t id = st.col_int64(0);
@@ -139,8 +159,9 @@ static Model load_uncached(const std::string& dir8)
                     r.cachedTotalSec = st.col_int64(6);
                     r.lastOpenUs  = st.col_int64(7);
                     r.firstOpenUs = st.col_int64(8);
-                    r.lastSpine   = st.col_int(9);
-                    r.spineCount  = st.col_int(10);
+                    int next = 9;
+                    if (hasLastSpine)  r.lastSpine  = st.col_int(next++);
+                    if (hasSpineCount) r.spineCount = st.col_int(next++);
                     if (r.firstOpenUs > 0 &&
                         (m.firstUseUs == 0 || r.firstOpenUs < m.firstUseUs))
                         m.firstUseUs = r.firstOpenUs;

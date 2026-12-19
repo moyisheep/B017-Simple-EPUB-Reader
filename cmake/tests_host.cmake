@@ -139,6 +139,15 @@ target_link_libraries(test_stats_wal_freshness PRIVATE recorder ${SR_SQLITE_TARG
 target_compile_features(test_stats_wal_freshness PRIVATE cxx_std_17)
 add_test(NAME stats_wal_freshness COMMAND test_stats_wal_freshness)
 
+# SIMP-16：books 只追加列缺失时不得整条查询失败（缺列 = 未知，不是 0）。
+add_executable(test_stats_optional_columns
+    tests/unit/test_stats_optional_columns.cpp)
+target_include_directories(test_stats_optional_columns PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_optional_columns PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_optional_columns PRIVATE cxx_std_17)
+add_test(NAME stats_optional_columns COMMAND test_stats_optional_columns)
+
 # SIMP-18 S2：schema 增量（progress 列只追加不回填 / open_event 落盘与 365 天保留 /
 # first_open_us 由 StatsModel 读回）。
 add_executable(test_stats_schema_additions
