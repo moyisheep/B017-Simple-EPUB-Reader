@@ -606,6 +606,7 @@ namespace mobi {
         // 骨架(part)下标 → 章节下标；空骨架会被跳过，两者并非天然 1:1。
         std::vector<int> m_kf8_part_to_chapter;
         bool m_kf8_parts_ready = false;       // 骨架/片段表可用（否则回退文档切分）
+        bool m_indx_overflow = false;         // 通用 INDX 读取累计条目超限（畸形文件，load 明确失败）
         // kindle:pos 锚点定位用的 part 文本缓存（按需重建，最多保留 8 个 part）。
         mutable std::map<uint32_t, std::string> m_kf8_part_cache;
         std::vector<std::string> m_image_names;              // image_N.ext

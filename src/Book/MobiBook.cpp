@@ -39,7 +39,10 @@ namespace mobi {
         constexpr size_t MAX_RECORD_OUT = 1024 * 1024;          // 单记录解压输出上限 1MB
         constexpr int    HUFF_MAX_DEPTH = 20;                   // HUFF/CDIC 递归深度上限
         constexpr uint32_t HUFF_CODELEN_MAX = 16;               // CDIC 码长上限
-        constexpr uint32_t MAX_INDX_ENTRIES = 50000;            // INDX 条目上限
+        constexpr uint32_t MAX_INDX_ENTRIES = 50000;            // 单条 INDX 链记录条目上限
+        // 通用 INDX 读取（readIndexEntries）的跨记录累计上限：链记录数 ≤4096 ×
+        // 单记录条目 ≤50000，若不钳制，单个畸形文件可放大到数亿条目常驻内存。
+        constexpr size_t MAX_TOTAL_INDX_ENTRIES = 200000;
         constexpr uint32_t MAX_EXTH_RECORDS = 10000;            // EXTH 记录上限
 
         // CP1252 中 0x80-0x9F 的 Unicode 映射（其余与 Latin-1 一致）
@@ -537,8 +540,10 @@ namespace mobi {
         if (!content_ok) {
             dbg(m_is_kf8 ? "kf8_content" : "content_records");
             m_load_error_kind = LoadErrorKind::Corrupt;
-            m_load_error = m_is_kf8 ? "KF8 内容重建失败（骨架/片段索引异常）"
-                                    : "正文记录解析失败（内容损坏）";
+            m_load_error = m_indx_overflow
+                ? "KF8 骨架/片段索引条目数超出安全上限（疑似畸形文件）"
+                : (m_is_kf8 ? "KF8 内容重建失败（骨架/片段索引异常）"
+                            : "正文记录解析失败（内容损坏）");
             return false;
         }
         const auto t5 = std::chrono::steady_clock::now();
@@ -1967,6 +1972,7 @@ namespace mobi {
     // 条目名字段（骨架名 / 片段插入位置）保留在 GenericIndxEntry::name。
     bool MobiBook::readIndexEntries(uint32_t start_rec, std::vector<GenericIndxEntry>& out) {
         out.clear();
+        m_indx_overflow = false;
         const uint32_t rec_count = static_cast<uint32_t>(m_record_info_list.size());
         if (start_rec == 0xFFFFFFFF || start_rec >= rec_count) return false;
 
@@ -2065,6 +2071,13 @@ namespace mobi {
                     }
                     auto& dst = ge.tags[tag.tag];
                     dst.insert(dst.end(), vals.begin(), vals.end());
+                }
+                // 跨链记录累计上限：超限即判索引表畸形并让 load() 明确失败，
+                // 不做静默截断（否则章节表与 INDX 偏移会错位）。
+                if (out.size() >= MAX_TOTAL_INDX_ENTRIES) {
+                    m_indx_overflow = true;
+                    out.clear();
+                    return false;
                 }
                 out.push_back(std::move(ge));
             }
@@ -2277,6 +2290,9 @@ namespace mobi {
         }
 
         buildKf8Parts(full, text_end);
+        // 骨架/片段索引条目数超过累计上限 = 畸形文件：不再回退"按记录切章"
+        // （那会把畸形索引掩盖成一本看似正常的书），由 load() 给出明确错误。
+        if (!m_kf8_parts_ready && m_indx_overflow) return false;
         if (m_kf8_parts_ready) {
             // 章节 = 骨架 + 该骨架的全部片段（KindleUnpack "parts"）。
             auto recAt = [&](uint64_t pos) -> uint32_t {
@@ -3493,6 +3509,7 @@ namespace mobi {
         m_kf8_skels.clear();
         m_kf8_part_to_chapter.clear();
         m_kf8_parts_ready = false;
+        m_indx_overflow = false;
         m_kf8_part_cache.clear();
         m_image_names.clear();
         m_image_hrefs.clear();
