@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <utility>   // std::swap（基帧↔转换缓冲交换）
 #include <cstdio>
 #include <cstring>   // P1：基帧 → 工作帧 memcpy
 #include <functional>
@@ -961,7 +962,8 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     SceneTiming tm;
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     const auto t_begin = std::chrono::steady_clock::now();
-    g_host.active->target->begin(w_phys, h_phys);
+    // clear=false：帧首随即整幅 clear_background，省掉 begin 里的全缓冲清零。
+    g_host.active->target->begin(w_phys, h_phys, false);
     const auto t_begun = std::chrono::steady_clock::now();
     const auto& tok = theme::current();
     g_host.active->target->clear_background({
@@ -1254,7 +1256,7 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     ensure_doc_target(d);
     {
         SegScope segDraw(g_segBakeDraw);
-        a->target->begin(w_phys, static_cast<int>(rows));
+        a->target->begin(w_phys, static_cast<int>(rows), false);
         const auto& tok = theme::current();
         a->target->clear_background({
             static_cast<std::uint8_t>(tok.content_bg.r * 255.0f),
@@ -1426,12 +1428,8 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
         a->baseFrame.GetHeight() != h_phys)
         a->baseFrame.Create(w_phys, h_phys);
-    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
-        a->displayFrame.GetHeight() != h_phys)
-        a->displayFrame.Create(w_phys, h_phys);
     unsigned char* bf = a->baseFrame.GetData();
-    unsigned char* df = a->displayFrame.GetData();
-    if (!bf || !df) return false;
+    if (!bf) return false;
 
     // 先按主题底色铺满（单元之间的缝隙/未覆盖行不留黑）。
     const auto& tok = theme::current();
@@ -1465,13 +1463,25 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     }
 
     SegScope segTail(g_segCopy);
-    std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
     stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
-    if (selection_fast_path_ok() && (text_selection_active() ||
-        (a->selection.valid && !a->selection.empty())))
-        blend_selection_highlight(a->displayFrame, dsf);
+    // 无选区时基帧即落屏内容，displayFrame 走懒镜像（省一次整帧 memcpy）。
+    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
+        (a->selection.valid && !a->selection.empty()));
     ++a->displayFrameSeq;
-    present_display_frame(dc, a);
+    if (hasSel) {
+        if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
+            a->displayFrame.GetHeight() != h_phys)
+            a->displayFrame.Create(w_phys, h_phys);
+        if (unsigned char* df = a->displayFrame.GetData()) {
+            std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
+            blend_selection_highlight(a->displayFrame, dsf);
+        }
+        a->displayMirrorStale = false;
+        present_display_frame(dc, a);
+    } else {
+        a->displayMirrorStale = true;
+        present_display_frame(dc, a, &a->baseFrame);
+    }
     return true;
 }
 
@@ -1505,22 +1515,30 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
         a->baseFrame.GetHeight() != h_phys)
         a->baseFrame.Create(w_phys, h_phys);
-    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
-        a->displayFrame.GetHeight() != h_phys)
-        a->displayFrame.Create(w_phys, h_phys);
     unsigned char* bf = a->baseFrame.GetData();
-    unsigned char* df = a->displayFrame.GetData();
-    if (!bf || !df) return false;
+    if (!bf) return false;
     const std::size_t bytes = static_cast<std::size_t>(w_phys) * h_phys * 3;
     std::memcpy(bf, src, bytes);
-    std::memcpy(df, bf, bytes);
     // 基帧元数据与常规路径同口径：拖拽快速路径 / 高亮混合依赖这些字段。
     stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
-    if (selection_fast_path_ok() && (text_selection_active() ||
-        (a->selection.valid && !a->selection.empty())))
-        blend_selection_highlight(a->displayFrame, dsf);
+    // 无选区时只落基帧，displayFrame 懒镜像（省每帧一次整帧拷贝）。
+    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
+        (a->selection.valid && !a->selection.empty()));
     ++a->displayFrameSeq;
-    present_display_frame(dc, a);
+    if (hasSel) {
+        if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
+            a->displayFrame.GetHeight() != h_phys)
+            a->displayFrame.Create(w_phys, h_phys);
+        if (unsigned char* df = a->displayFrame.GetData()) {
+            std::memcpy(df, bf, bytes);
+            blend_selection_highlight(a->displayFrame, dsf);
+        }
+        a->displayMirrorStale = false;
+        present_display_frame(dc, a);
+    } else {
+        a->displayMirrorStale = true;
+        present_display_frame(dc, a, &a->baseFrame);
+    }
     return true;
 }
 
@@ -1828,34 +1846,50 @@ void on_paint(wxPaintEvent&) {
     // P1：仅在本帧确实重画时重建"无高亮"基帧（含文档 + 背景 + 相邻页/槽位）。
     // C5/C6：spread 帧同样缓存，供拖拽快速路径复用（槽位反算已支持）。
     if (converted) {
-        g_host.active->baseFrame = g_host.paintImage.Copy();
+        // 屏幕拷贝归属交换：刚转换好的 paintImage 直接接管为基帧，旧基帧缓冲留给下一帧
+        // 转换复用（wxImage 内部是 vector，swap O(1)）；原先 Copy() 每帧多一次全屏拷贝
+        // （1080p ≈6MB）。paintW/paintH 必须跟着更新，否则下一帧会按旧尺寸跳过重建。
+        std::swap(g_host.paintImage, g_host.active->baseFrame);
+        g_host.paintW = g_host.paintImage.GetWidth();
+        g_host.paintH = g_host.paintImage.GetHeight();
+        g_host.paintHaveSrc = false;   // paintImage 现在是上一帧基帧内容
         g_host.active->stripShiftCarry = 0.0f;
         stamp_base_frame_meta(g_host.active, w_phys, h_phys, w, h,
                               g_host.active->zoom * dsf);
     }
     const auto presT2 = std::chrono::steady_clock::now();
 
-    // 落屏：从干净基帧拷贝工作帧，常规帧也在此侧叠加高亮（与拖拽帧同像素口径）。
-    if (!g_host.active->displayFrame.Ok() || g_host.active->displayFrame.GetWidth() != w_phys ||
-        g_host.active->displayFrame.GetHeight() != h_phys)
-        g_host.active->displayFrame.Create(w_phys, h_phys);
-    if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
-        const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame : g_host.paintImage;
-        std::memcpy(dst, clean.GetData(), static_cast<std::size_t>(w_phys) * h_phys * 3);
-        if (selection_fast_path_ok() && (text_selection_active() ||
-            (g_host.active->selection.valid && !g_host.active->selection.empty())))
+    // 落屏：无选区时直接把干净基帧交掉落屏（displayFrame 保持懒镜像，需截图时由
+    // sync_display_frame 补齐）；有选区才在 displayFrame 上叠高亮（与拖拽帧同像素口径）。
+    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
+        (g_host.active->selection.valid && !g_host.active->selection.empty()));
+    const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame
+                                                        : g_host.paintImage;
+    ++g_host.active->displayFrameSeq;
+    if (hasSel) {
+        if (!g_host.active->displayFrame.Ok() ||
+            g_host.active->displayFrame.GetWidth() != w_phys ||
+            g_host.active->displayFrame.GetHeight() != h_phys)
+            g_host.active->displayFrame.Create(w_phys, h_phys);
+        if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
+            std::memcpy(dst, clean.GetData(), static_cast<std::size_t>(w_phys) * h_phys * 3);
             blend_selection_highlight(g_host.active->displayFrame, dsf);
+        }
         g_host.active->displayMirrorStale = false;
-        ++g_host.active->displayFrameSeq;
         present_display_frame(dc, g_host.active);
+    } else {
+        g_host.active->displayMirrorStale = true;
+        present_display_frame(dc, g_host.active, &clean);
+    }
+    {
         const auto t_end = std::chrono::steady_clock::now();
         auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         paint_stats_log(ms(t_auto - t0), ms(t_dc - t_auto), scene.begin_ms, scene.bg_ms,
                         scene.draw_ms, ms(t_read - t_draw), ms(t_end - t_read), 0);
         if (presTrace) {
-            std::fprintf(stderr, "[pres] conv=%.1f basecopy=%.1f present=%.1f %dx%d\n",
+            std::fprintf(stderr, "[pres] conv=%.1f basecopy=%.1f present=%.1f %dx%d sel=%d\n",
                          ms(presT1 - presT0), ms(presT2 - presT1), ms(t_end - presT2),
-                         w_phys, h_phys);
+                         w_phys, h_phys, hasSel ? 1 : 0);
             std::fflush(stderr);
         }
         maybe_start_paged_prefetch();

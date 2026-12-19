@@ -86,8 +86,13 @@ struct SdlRenderTarget::Impl {
     std::vector<ClipEntry> clips;
     std::vector<float> opacity_stack;
     // opacity/mask 隔离层：进入时快照底层，pop 时按 alpha 合成回。
+    // backdrop 只保存 push 时刻裁剪栈允许的包围盒（x0..x1, y0..y1 设备像素），
+    // 组内绘制不可能超出该裁剪，所以局部快照与整帧快照语义等价，但省掉每层
+    // 一次全帧拷贝 + pop 时一次全帧遍历（1080p 每层约 8MB 内存带宽）。
     struct Layer {
         std::vector<std::uint8_t> backdrop;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;        // 快照矩形（push 时裁剪栈包围盒）
+        int tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;    // 组内实际绘制包围盒（空：tx0>=tx1）
         float opacity = 1.0f;
         bool is_mask = false;
         std::vector<MaskLayerPaint> masks;
@@ -103,11 +108,20 @@ SdlRenderTarget::SdlRenderTarget(int width_px, int height_px)
 }
 SdlRenderTarget::~SdlRenderTarget() = default;
 
-bool SdlRenderTarget::begin(int width_px, int height_px)
+bool SdlRenderTarget::begin(int width_px, int height_px) { return begin(width_px, height_px, true); }
+
+bool SdlRenderTarget::begin(int width_px, int height_px, bool clear)
 {
     width_ = std::max(1, width_px);
     height_ = std::max(1, height_px);
-    m_impl->buf.assign(static_cast<size_t>(width_) * height_ * 4, 0);
+    const size_t need = static_cast<size_t>(width_) * height_ * 4;
+    if (clear) {
+        m_impl->buf.assign(need, 0);
+    } else if (m_impl->buf.size() != need) {
+        // 尺寸变化必须扩容；内容由调用方负责首屏覆盖（帧首随即 clear_background）。
+        m_impl->buf.assign(need, 0);
+    }
+    // 尺寸未变且调用方声明自行覆盖时保留上一帧像素：省掉每帧一次全缓冲清零。
     m_impl->clips.clear();
     ClipEntry full{0, 0, width_, height_, 0, 0, 0, 0, false};
     m_impl->clips.push_back(full);
@@ -163,6 +177,14 @@ ClipEntry intersect_clip(const std::vector<ClipEntry>& clips)
         c.x0 = std::max(c.x0, e.x0); c.y0 = std::max(c.y0, e.y0);
         c.x1 = std::min(c.x1, e.x1); c.y1 = std::min(c.y1, e.y1);
     }
+    return c;
+}
+// 裁剪栈交集并 clamp 到帧内（可能为空：x0 >= x1）。
+ClipEntry clamp_clip_to_frame(const std::vector<ClipEntry>& clips, int w, int h)
+{
+    ClipEntry c = intersect_clip(clips);
+    c.x0 = std::max(c.x0, 0); c.y0 = std::max(c.y0, 0);
+    c.x1 = std::min(c.x1, w); c.y1 = std::min(c.y1, h);
     return c;
 }
 // 是否有任一裁剪带圆角（无圆角时像素循环走纯矩形快路径）。
@@ -258,6 +280,7 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     const int a = static_cast<int>(c.a * op);
     const bool rounded = clips_have_radius(m_impl->clips);
     if (dx0 >= dx1 || dy0 >= dy1) { pixels_dirty_ = true; return; }
+    layer_touch(dx0, dy0, dx1, dy1);
     if (!rounded && a >= 255) {
         // 不透明纯色快路径：填首行 + memcpy 其余行，避免逐像素四字节写入。
         std::uint8_t* first = m_impl->buf.data() +
@@ -310,6 +333,11 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     }
     const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     const float px = rec->size * ky;                 // 物理像素字号
+    // 隔离层内绘制需记录实际触碰区域（pop 时只合成这一块）；按文本盒粗记。
+    layer_touch(static_cast<int>(std::floor((pos.x - ox_) * kx)),
+                static_cast<int>(std::floor((pos.y - oy_) * ky)),
+                static_cast<int>(std::ceil((pos.x + pos.width - ox_) * kx)),
+                static_cast<int>(std::ceil((pos.y + pos.height - oy_) * ky)));
     RGBA c = to_rgba(color);
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     ClipEntry clip = intersect_clip(m_impl->clips);
@@ -556,6 +584,7 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     ClipEntry clip = intersect_clip(m_impl->clips);
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const bool rounded = clips_have_radius(m_impl->clips);
+    layer_touch(dx0, dy0, dx0 + dw, dy0 + dh);
     for (int j = 0; j < dh; ++j) {
         int yy = dy0 + j;
         if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
@@ -709,6 +738,7 @@ void SdlRenderTarget::draw_borders(const litehtml::borders& bdrs,
     const int y1 = std::min({outer.y1, clip.y1, height_});
     const int x0 = std::max({outer.x0, clip.x0, 0});
     const int x1 = std::min({outer.x1, clip.x1, width_});
+    layer_touch(x0, y0, x1, y1);
     for (int yy = y0; yy < y1; ++yy) {
         std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
         for (int xx = x0; xx < x1; ++xx) {
@@ -767,6 +797,7 @@ void SdlRenderTarget::draw_list_marker(const litehtml::list_marker& marker)
     dx1 += 1; dy1 += 1;   // 含边界像素（圆环恰触外缘）
     ClipEntry clip = intersect_clip(m_impl->clips);
     RGBA c = to_rgba(marker.color);
+    layer_touch(dx0, dy0, dx1, dy1);
     for (int yy = std::max(dy0, clip.y0); yy < std::min(dy1, clip.y1); ++yy) {
         if (yy < 0 || yy >= height_) continue;
         for (int xx = std::max(dx0, clip.x0); xx < std::min(dx1, clip.x1); ++xx) {
@@ -793,6 +824,7 @@ void SdlRenderTarget::draw_linear_gradient(const litehtml::background_layer::lin
     ClipEntry clip = intersect_clip(m_impl->clips);
     dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
     dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    layer_touch(dx0, dy0, dx1, dy1);
     // 渐变按 border-radius 自裁（同一张卡片从纯色换成渐变后四角不能突变方角）。
     const ClipEntry lb = layer_clip_entry(layer, kx, ky, ox_, oy_);
     const float x0 = g.start.x, y0 = g.start.y;
@@ -829,6 +861,7 @@ void SdlRenderTarget::draw_radial_gradient(const litehtml::background_layer::rad
     ClipEntry clip = intersect_clip(m_impl->clips);
     dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
     dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    layer_touch(dx0, dy0, dx1, dy1);
     const ClipEntry lb = layer_clip_entry(layer, kx, ky, ox_, oy_);
     for (int yy = dy0; yy < dy1; ++yy) {
         const float docy = yy / ky + oy_;
@@ -858,6 +891,7 @@ void SdlRenderTarget::draw_conic_gradient(const litehtml::background_layer::coni
     ClipEntry clip = intersect_clip(m_impl->clips);
     dx0 = std::max({dx0, clip.x0, 0}); dy0 = std::max({dy0, clip.y0, 0});
     dx1 = std::min({dx1, clip.x1, width_}); dy1 = std::min({dy1, clip.y1, height_});
+    layer_touch(dx0, dy0, dx1, dy1);
     const float start = g.angle * 3.14159265f / 180.0f;   // 度→弧度
     const ClipEntry lb = layer_clip_entry(layer, kx, ky, ox_, oy_);
     for (int yy = dy0; yy < dy1; ++yy) {
@@ -901,12 +935,37 @@ void SdlRenderTarget::pop_clip()
 }
 
 // ---- opacity / mask 合成层 ----
+void SdlRenderTarget::layer_touch(int x0, int y0, int x1, int y1)
+{
+    if (m_impl->layers.empty()) return;
+    x0 = std::max(x0, 0); y0 = std::max(y0, 0);
+    x1 = std::min(x1, width_); y1 = std::min(y1, height_);
+    if (x0 >= x1 || y0 >= y1) return;
+    // 嵌套组：内层绘制也要让外层知道那块区域被改过（外层按自己的快照合成）。
+    for (auto& l : m_impl->layers) {
+        if (l.tx0 >= l.tx1 || l.ty0 >= l.ty1) {
+            l.tx0 = x0; l.ty0 = y0; l.tx1 = x1; l.ty1 = y1;
+        } else {
+            l.tx0 = std::min(l.tx0, x0); l.ty0 = std::min(l.ty0, y0);
+            l.tx1 = std::max(l.tx1, x1); l.ty1 = std::max(l.ty1, y1);
+        }
+    }
+}
+
 void SdlRenderTarget::push_opacity(float opacity)
 {
     // 隔离层内按全不透明绘制，pop 时一次性按 opacity 合成回 backdrop，
     // 避免「绘制时乘一次 + 合成再乘一次」的双重衰减。
     Impl::Layer layer;
-    layer.backdrop = m_impl->buf;
+    const ClipEntry c = clamp_clip_to_frame(m_impl->clips, width_, height_);
+    layer.x0 = c.x0; layer.y0 = c.y0; layer.x1 = c.x1; layer.y1 = c.y1;
+    const int lw = std::max(0, c.x1 - c.x0), lh = std::max(0, c.y1 - c.y0);
+    layer.backdrop.resize(static_cast<size_t>(lw) * lh * 4);
+    for (int y = 0; y < lh; ++y) {
+        std::memcpy(layer.backdrop.data() + static_cast<size_t>(y) * lw * 4,
+                    m_impl->buf.data() + (static_cast<size_t>(y + c.y0) * width_ + c.x0) * 4,
+                    static_cast<size_t>(lw) * 4);
+    }
     layer.opacity = opacity;
     m_impl->layers.push_back(std::move(layer));
 }
@@ -916,23 +975,42 @@ void SdlRenderTarget::pop_opacity()
     Impl::Layer layer = std::move(m_impl->layers.back());
     m_impl->layers.pop_back();
     if (layer.is_mask) return;   // mask 由 pop_mask 处理
-    // 把隔离层内容按 opacity 合成回 backdrop。
-    const size_t n = m_impl->buf.size();
+    // 把隔离层内容按 opacity 合成回 backdrop：只遍历组内实际绘制过的矩形
+    // （与快照矩形的交集），没被绘制的地方 buf 与 backdrop 相同，合成是恒等操作。
+    const int cx0 = std::max(layer.x0, layer.tx0), cy0 = std::max(layer.y0, layer.ty0);
+    const int cx1 = std::min(layer.x1, layer.tx1), cy1 = std::min(layer.y1, layer.ty1);
+    if (cx0 >= cx1 || cy0 >= cy1) return;
+    const int lw = layer.x1 - layer.x0;   // 快照行跨度（backdrop 行跨度为它）
     const float op = layer.opacity;
-    for (size_t i = 0; i < n; i += 4) {
-        const int a = static_cast<int>(m_impl->buf[i+3] * op);
-        const int inv = 255 - a;
-        m_impl->buf[i+0] = clamp8((m_impl->buf[i+0]*a + layer.backdrop[i+0]*inv)/255);
-        m_impl->buf[i+1] = clamp8((m_impl->buf[i+1]*a + layer.backdrop[i+1]*inv)/255);
-        m_impl->buf[i+2] = clamp8((m_impl->buf[i+2]*a + layer.backdrop[i+2]*inv)/255);
-        m_impl->buf[i+3] = clamp8(a + layer.backdrop[i+3]*inv/255);
+    for (int y = cy0; y < cy1; ++y) {
+        std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(y) * width_ + cx0) * 4;
+        const std::uint8_t* bd = layer.backdrop.data() +
+            (static_cast<size_t>(y - layer.y0) * lw + (cx0 - layer.x0)) * 4;
+        for (int x = 0; x < cx1 - cx0; ++x) {
+            std::uint8_t* p = row + static_cast<size_t>(x) * 4;
+            const std::uint8_t* b = bd + static_cast<size_t>(x) * 4;
+            const int a = static_cast<int>(p[3] * op);
+            const int inv = 255 - a;
+            p[0] = clamp8(div255(p[0]*a + b[0]*inv));
+            p[1] = clamp8(div255(p[1]*a + b[1]*inv));
+            p[2] = clamp8(div255(p[2]*a + b[2]*inv));
+            p[3] = clamp8(a + div255(b[3]*inv));
+        }
     }
     pixels_dirty_ = true;
 }
 void SdlRenderTarget::push_mask(const std::vector<MaskLayerPaint>& layers)
 {
     Impl::Layer layer;
-    layer.backdrop = m_impl->buf;
+    const ClipEntry c = clamp_clip_to_frame(m_impl->clips, width_, height_);
+    layer.x0 = c.x0; layer.y0 = c.y0; layer.x1 = c.x1; layer.y1 = c.y1;
+    const int lw = std::max(0, c.x1 - c.x0), lh = std::max(0, c.y1 - c.y0);
+    layer.backdrop.resize(static_cast<size_t>(lw) * lh * 4);
+    for (int y = 0; y < lh; ++y) {
+        std::memcpy(layer.backdrop.data() + static_cast<size_t>(y) * lw * 4,
+                    m_impl->buf.data() + (static_cast<size_t>(y + c.y0) * width_ + c.x0) * 4,
+                    static_cast<size_t>(lw) * 4);
+    }
     layer.is_mask = true;
     layer.masks = layers;
     m_impl->layers.push_back(std::move(layer));
@@ -970,8 +1048,15 @@ void SdlRenderTarget::pop_mask()
         b.luminance = m.mode == litehtml::mask_mode_luminance;
         boxes.push_back(b);
     }
-    for (int y = 0; y < height_; ++y) {
-        for (int x = 0; x < width_; ++x) {
+    // 只处理组内实际绘制过的矩形（与快照矩形的交集）：没画过的地方蒙版合成是恒等。
+    const int cx0 = std::max(layer.x0, layer.tx0), cy0 = std::max(layer.y0, layer.ty0);
+    const int cx1 = std::min(layer.x1, layer.tx1), cy1 = std::min(layer.y1, layer.ty1);
+    const int lw = std::max(0, layer.x1 - layer.x0);   // 快照行跨度
+    for (int y = cy0; y < cy1; ++y) {
+        const std::uint8_t* bdRow = layer.backdrop.data() +
+            (static_cast<size_t>(y - layer.y0) * lw + (cx0 - layer.x0)) * 4;
+        for (int xx = 0; xx < cx1 - cx0; ++xx) {
+            const int x = cx0 + xx;
             int ma = 255;
             for (const auto& b : boxes) {
                 int la = 0;
@@ -990,18 +1075,19 @@ void SdlRenderTarget::pop_mask()
                 ma = ma * la / 255;   // 多图层相乘
             }
             const std::size_t i = static_cast<std::size_t>(y) * width_ + x;
+            const std::size_t bi = static_cast<std::size_t>(xx) * 4;
             const int a = m_impl->buf[i * 4 + 3] * ma / 255;
             if (a <= 0) {
-                m_impl->buf[i * 4 + 0] = layer.backdrop[i * 4 + 0];
-                m_impl->buf[i * 4 + 1] = layer.backdrop[i * 4 + 1];
-                m_impl->buf[i * 4 + 2] = layer.backdrop[i * 4 + 2];
-                m_impl->buf[i * 4 + 3] = layer.backdrop[i * 4 + 3];
+                m_impl->buf[i * 4 + 0] = bdRow[bi + 0];
+                m_impl->buf[i * 4 + 1] = bdRow[bi + 1];
+                m_impl->buf[i * 4 + 2] = bdRow[bi + 2];
+                m_impl->buf[i * 4 + 3] = bdRow[bi + 3];
                 continue;
             }
             const int inv = 255 - a;
             for (int ch = 0; ch < 4; ++ch) {
                 m_impl->buf[i * 4 + ch] = clamp8(div255(
-                    m_impl->buf[i * 4 + ch] * a + layer.backdrop[i * 4 + ch] * inv));
+                    m_impl->buf[i * 4 + ch] * a + bdRow[bi + ch] * inv));
             }
         }
     }
@@ -1056,6 +1142,7 @@ void SdlRenderTarget::draw_box_shadow(const litehtml::position& box,
             const int y1 = std::min({e.y1, clip.y1, height_});
             const int x0 = std::max({e.x0, clip.x0, 0});
             const int x1 = std::min({e.x1, clip.x1, width_});
+            layer_touch(x0, y0, x1, y1);
             for (int yy = y0; yy < y1; ++yy) {
                 std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
                 for (int xx = x0; xx < x1; ++xx) {
@@ -1083,6 +1170,7 @@ void SdlRenderTarget::draw_box_shadow(const litehtml::position& box,
         const int y1 = std::min({boxEntry.y1, clip.y1, height_});
         const int x0 = std::max({boxEntry.x0, clip.x0, 0});
         const int x1 = std::min({boxEntry.x1, clip.x1, width_});
+        layer_touch(x0, y0, x1, y1);
         for (int yy = y0; yy < y1; ++yy) {
             std::uint8_t* row = m_impl->buf.data() + (static_cast<size_t>(yy) * width_) * 4;
             for (int xx = x0; xx < x1; ++xx) {

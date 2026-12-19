@@ -216,7 +216,7 @@ bool render_html_impl(const std::string& html,
         static_cast<int>(static_cast<float>(doc->height()) + 16.0f),
         1, max_height_px);
 
-    target->begin(width_px, doc_h);
+    target->begin(width_px, doc_h, false);
     target->clear_background({ 255, 255, 255, 255 });
     litehtml::position clip{ 0, 0, static_cast<float>(width_px), static_cast<float>(doc_h) };
     doc->draw(0, 0, 0, &clip);

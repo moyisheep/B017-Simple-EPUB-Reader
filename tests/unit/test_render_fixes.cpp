@@ -70,6 +70,100 @@ int main()
     }
 
     // ------------------------------------------------------------
+    // 帧首清零开关（begin(clear=false)）+ opacity/mask 隔离层包围盒
+    // 背景：每帧 begin() 全缓冲清零紧跟整幅 clear_background 是重复写；隔离层
+    // 原先整帧快照/整帧合成（每层一次全屏拷贝）。修完要求语义不变。
+    // ------------------------------------------------------------
+    {
+        auto rt = render::create_sdl_target(32, 16);
+        check(rt->begin(32, 16), "CLR begin(32,16)");
+        rt->clear_background(litehtml::web_color{255, 255, 255, 255});
+        rt->fill_rect(0, 0, 32, 16, litehtml::web_color{255, 0, 0, 255});
+        rt->rgba();
+        // clear=false 且尺寸不变：保留上一帧（调用方随即整幅 clear_background）
+        rt->begin(32, 16, false);
+        const auto& kept = rt->rgba();
+        const std::uint8_t* kp = &kept[(5 * 32 + 5) * 4];
+        check(kp[0] > 200 && kp[1] < 60 && kp[3] == 255,
+              "CLR begin(clear=false) 保留上一帧像素");
+        // 默认（clear=true）恢复清零语义：透明黑
+        rt->begin(32, 16, true);
+        const auto& zero = rt->rgba();
+        const std::uint8_t* zp = &zero[(5 * 32 + 5) * 4];
+        check(zp[0] == 0 && zp[1] == 0 && zp[2] == 0 && zp[3] == 0,
+              "CLR begin(clear=true) 清零整幅缓冲");
+    }
+    {
+        // opacity 隔离层只合成裁剪包围盒内：组外像素必须一个字节都不变。
+        auto rt = render::create_sdl_target(40, 20);
+        rt->begin(40, 20);
+        rt->clear_background(litehtml::web_color{255, 255, 255, 255});
+        litehtml::border_radiuses rr{};
+        rt->push_clip(litehtml::position{0, 0, 10, 10}, rr);
+        rt->push_opacity(0.5f);
+        rt->fill_rect(0, 0, 40, 20, litehtml::web_color{255, 0, 0, 255});
+        rt->pop_opacity();
+        rt->pop_clip();
+        const auto& px = rt->rgba();
+        auto at = [&](int x, int y) -> const std::uint8_t* {
+            return &px[(static_cast<std::size_t>(y) * 40 + x) * 4];
+        };
+        const std::uint8_t* in = at(5, 5);
+        // 红(255,0,0) 50% 覆盖白底 → (255,128,128)
+        check(in[0] > 240 && in[1] > 100 && in[1] < 160 && in[2] > 100 && in[2] < 160,
+              "OPA 组内 50% 混合红白");
+        const std::uint8_t* out = at(20, 10);
+        check(out[0] > 240 && out[1] > 240 && out[2] > 240,
+              "OPA 组外（裁剪外）像素未被合成");
+    }
+    {
+        // 嵌套 opacity：两层各 0.5 → 0.25 覆盖（隔离层逐层合成，不能双重衰减到 0）
+        auto rt = render::create_sdl_target(16, 8);
+        rt->begin(16, 8);
+        rt->clear_background(litehtml::web_color{255, 255, 255, 255});
+        rt->push_opacity(0.5f);
+        rt->push_opacity(0.5f);
+        rt->fill_rect(0, 0, 16, 8, litehtml::web_color{255, 0, 0, 255});
+        rt->pop_opacity();
+        rt->pop_opacity();
+        const auto& px = rt->rgba();
+        const std::uint8_t* p = &px[(4 * 16 + 4) * 4];
+        check(p[1] > 165 && p[1] < 220, "OPA 嵌套两层 0.5 → 绿色≈0.75 白");
+    }
+    {
+        // mask：alpha 左 0 右 255，组内绘制只在蒙版可见处生效。
+        auto rt = render::create_sdl_target(8, 4);
+        rt->begin(8, 4);
+        rt->clear_background(litehtml::web_color{255, 255, 255, 255});
+        std::vector<std::uint8_t> mask(static_cast<std::size_t>(8) * 4 * 4, 0);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 4; x < 8; ++x) {
+                std::uint8_t* m = &mask[(static_cast<std::size_t>(y) * 8 + x) * 4];
+                m[0] = m[1] = m[2] = 0;
+                m[3] = 255;
+            }
+        render::MaskLayerPaint ml;
+        ml.border_box = litehtml::position{0, 0, 8, 4};
+        ml.origin_box = litehtml::position{0, 0, 8, 4};
+        ml.rgba = mask.data();
+        ml.img_w = 8;
+        ml.img_h = 4;
+        ml.stride = 8 * 4;
+        ml.mode = litehtml::mask_mode_alpha;
+        rt->push_mask({ml});
+        rt->fill_rect(0, 0, 8, 4, litehtml::web_color{0, 0, 255, 255});
+        rt->pop_mask();
+        const auto& px = rt->rgba();
+        auto at = [&](int x, int y) -> const std::uint8_t* {
+            return &px[(static_cast<std::size_t>(y) * 8 + x) * 4];
+        };
+        const std::uint8_t* l = at(1, 1);
+        const std::uint8_t* r = at(6, 1);
+        check(l[0] > 240 && l[2] > 240, "MASK 蒙版 alpha=0 处保留底色");
+        check(r[2] > 240 && r[0] < 60, "MASK 蒙版 alpha=1 处显示绘制色");
+    }
+
+    // ------------------------------------------------------------
     // P2-3：宽度缓存稳定键
     // ------------------------------------------------------------
     {

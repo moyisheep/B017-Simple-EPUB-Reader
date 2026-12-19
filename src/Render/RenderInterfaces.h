@@ -143,6 +143,12 @@ struct IRenderTarget
 
     // ---- 帧生命周期 ----
     virtual bool begin(int width_px, int height_px) = 0;      // BeginDraw + SetDpi（C-6 每帧）+ 变换保存 + 文本 AA
+    // clear=false：帧首不清零（调用方随即整幅 clear_background，省一次全缓冲写）。
+    // 默认退回 begin(w,h) 的旧语义，未实现的后端行为不变。
+    virtual bool begin(int width_px, int height_px, bool clear) {
+        (void)clear;
+        return begin(width_px, height_px);
+    }
     virtual void end() = 0;                                   // EndDraw（D2D：D2DERR_RECREATE_TARGET 登记，设备丢失帧跳过 Present）
     virtual void present() = 0;                               // 窗口后端：交换链 Present(1,0)；离屏：无操作
 

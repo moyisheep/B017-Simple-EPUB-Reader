@@ -28,6 +28,7 @@ public:
     ~SdlRenderTarget() override;
 
     bool begin(int width_px, int height_px) override;
+    bool begin(int width_px, int height_px, bool clear) override;
     void end() override;
     void present() override;
 
@@ -97,6 +98,10 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
+
+    // 记录「隔离层内实际被绘制到的设备像素矩形」：pop_opacity/pop_mask 只在该矩形内
+    // 合成，避免整帧遍历（组内元素通常只占视口一小块）。
+    void layer_touch(int x0, int y0, int x1, int y1);
 
     int width_ = 0;
     int height_ = 0;

@@ -492,7 +492,7 @@ bool HtmlDocumentView::mouse_leave()
 bool HtmlDocumentView::render_frame()
 {
     if (!impl_->doc) return false;
-    if (!impl_->target->begin(impl_->w, impl_->h)) return false;
+    if (!impl_->target->begin(impl_->w, impl_->h, false)) return false;
     impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
     litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
     impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
