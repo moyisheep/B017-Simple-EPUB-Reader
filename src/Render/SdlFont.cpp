@@ -525,6 +525,46 @@ void clear_hb_font_cache()
     c.gen = g_hb_gen.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
+namespace {
+struct LinearAdvanceKey {
+    FT_Face face;
+    FT_UInt glyph;
+    int size_q;   // css_px × 64
+    bool operator==(const LinearAdvanceKey& o) const {
+        return face == o.face && glyph == o.glyph && size_q == o.size_q;
+    }
+};
+struct LinearAdvanceHash {
+    std::size_t operator()(const LinearAdvanceKey& k) const {
+        return std::hash<const void*>()(k.face) ^ (std::hash<FT_UInt>()(k.glyph) << 1) ^
+               (std::hash<int>()(k.size_q) << 2);
+    }
+};
+} // namespace
+
+float linear_advance_css(FT_Face canonical, FT_UInt glyph, float css_px)
+{
+    if (!canonical || !(css_px > 0.0f)) return 0.0f;
+    static std::mutex mtx;
+    static std::unordered_map<LinearAdvanceKey, float, LinearAdvanceHash> cache;
+    const LinearAdvanceKey key{canonical, glyph, static_cast<int>(css_px * 64.0f + 0.5f)};
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    FT_Face face = thread_face(canonical);
+    if (!face) face = canonical;
+    FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(css_px + 0.5f));
+    FT_Fixed advance = 0;
+    const float value = FT_Get_Advance(face, glyph, FT_LOAD_NO_HINTING, &advance) == 0
+        ? static_cast<float>(advance) / 65536.0f : 0.0f;
+    std::lock_guard<std::mutex> lk(mtx);
+    if (cache.size() > 65536) cache.clear();   // 防御：极端多字体/多字号场景不无界增长
+    cache.emplace(key, value);
+    return value;
+}
+
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
@@ -769,7 +809,7 @@ namespace sdl_detail {
 namespace {
 
 // 逐码点 advance 求和（CSS px，不取整）。与 SdlBackend::draw_text 完全同源：
-// 同一条 UTF-8 解码 + char_index + get_glyph(px)->advance_x。
+// 同一条 UTF-8 解码 + char_index + linear_advance_css。
 float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
@@ -795,9 +835,7 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
                 adv = 4;
             }
         }
-        const FT_UInt gi = char_index(face, cp);
-        const CachedGlyph* cg = get_glyph(face, gi, px);
-        if (cg) total += cg->advance_x;
+        total += linear_advance_css(face, char_index(face, cp), px);
         i += adv;
     }
     return total;

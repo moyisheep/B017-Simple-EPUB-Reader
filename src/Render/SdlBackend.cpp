@@ -315,6 +315,44 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     pixels_dirty_ = true;
 }
 
+// 逐码点遍历（字面, 字形）：绘制与 advance 探针共用同一份解码/回退规则。
+template <typename Fn>
+static void for_each_glyph(const sdl_detail::SdlFontRec& rec, const char* text,
+                           std::size_t n, Fn&& fn)
+{
+    const auto segs = sdl_detail::plan_segments(rec, text, n);
+    for (const auto& seg : segs) {
+        FT_Face face = seg.face ? seg.face : rec.base;
+        if (!face) continue;
+        for (std::size_t i = seg.begin; i < seg.end; ) {
+            const unsigned char ch = static_cast<unsigned char>(text[i]);
+            const std::size_t adv = (ch < 0x80) ? 1
+                : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+            std::uint32_t cp = ch;
+            if (adv == 2 && i + 1 < seg.end) cp = ((ch & 0x1Fu) << 6) | (text[i + 1] & 0x3Fu);
+            else if (adv == 3 && i + 2 < seg.end)
+                cp = ((ch & 0x0Fu) << 12) | ((text[i + 1] & 0x3Fu) << 6) | (text[i + 2] & 0x3Fu);
+            else if (adv == 4 && i + 3 < seg.end)
+                cp = ((ch & 0x07u) << 18) | ((text[i + 1] & 0x3Fu) << 12) |
+                     ((text[i + 2] & 0x3Fu) << 6) | (text[i + 3] & 0x3Fu);
+            fn(face, sdl_detail::char_index(face, cp), cp);
+            i += adv;
+        }
+    }
+}
+
+float draw_advance_sum(litehtml::uint_ptr hFont, const char* text, float raster_scale)
+{
+    const std::shared_ptr<const sdl_detail::SdlFontRec> rec = sdl_detail::lookup_font(hFont);
+    if (!rec || !text || !*text) return 0.0f;
+    float sum = 0.0f;
+    for_each_glyph(*rec, text, std::strlen(text),
+                   [&](FT_Face face, FT_UInt glyph, std::uint32_t) {
+                       sum += sdl_detail::linear_advance_css(face, glyph, rec->size) * raster_scale;
+                   });
+    return sum;
+}
+
 // ---- 文本：FreeType 栅格化 + 逐码点回退 + 装饰线 ----
 void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                                 const litehtml::web_color& color,
@@ -355,8 +393,13 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     const bool rounded = clips_have_radius(m_impl->clips);
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph) {
         const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
-        if (!cg) return;
-        if (!cg->valid) { penx += cg->advance_x; return; }
+        // 步进取线性 advance × 光栅缩放（与 text_width 同一份数）：cg->advance_x 是
+        // hinting 后的整像素值，等宽字面下 16px 的每个字形都被取整成同一个整数，
+        // 与线性值按字形累加（44 字符 11px 实测 264.0 vs 283.6，17 个字形就差 1px 宽），
+        // 行末累计偏移即选区/命中错位。位图仍用 px 下的 hinted 栅格（字形要清晰）。
+        const float step = sdl_detail::linear_advance_css(face, glyph, rec->size) * kx;
+        if (!cg) { penx += step; return; }
+        if (!cg->valid) { penx += step; return; }
         const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
         const int gy = static_cast<int>(std::lround(baseline)) - cg->bitmap_top;
         const int cr = c.r, cg_ = c.g, cb = c.b;
@@ -383,7 +426,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 p[3] = static_cast<std::uint8_t>(div255(a * 255 + p[3] * inv));
             }
         }
-        penx += cg->advance_x;
+        penx += step;
     };
 
     if (segs.empty()) {
@@ -538,8 +581,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                         cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
                 }
                 const FT_UInt gi = sdl_detail::char_index(face, cp);
-                const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, gi, px);
-                const float advPx = cg ? cg->advance_x : 0.0f;
+                const float advPx = sdl_detail::linear_advance_css(face, gi, rec->size) * kx;
                 const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
                                 cp == 0xA0 || cp == 0x3000;
                 if (!ws && advPx > 0.0f) {

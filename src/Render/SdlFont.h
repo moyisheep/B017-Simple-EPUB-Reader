@@ -159,7 +159,13 @@ bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
                        float* bearing_y);
 
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
+// 仅作对照基准，不得用于布局决策（布局口径见 linear_advance_css）。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
+
+// 唯一的逐字形步进口径：CSS px 下**未 hinting** 的线性 advance。
+// 测量的盒宽与绘制的笔位都必须乘这一份数（绘制侧再乘光栅缩放），否则在
+// css×dsf 非整数时两侧会按 1/字号系统性错开，表现为行末累积偏移与选区错位。
+float linear_advance_css(FT_Face face, FT_UInt glyph, float css_px);
 
 // 清空 hb_font 缓存（FontLibrary::release_all 在销毁 FT_Face 之前调用）。
 void clear_hb_font_cache();
