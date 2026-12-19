@@ -1,1 +1,18 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><style>{{base_css}}body{margin:0;}.err-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}.err-detail{background:var(--sr-inset);border-radius:6px;padding:12px 14px;font-size:12.5px;color:var(--sr-text);word-break:break-all;margin:16px 0 0;}.err-formats{font-size:12px;color:var(--sr-text2);margin-top:18px;letter-spacing:0.4px;}.err-actions{margin-top:26px;}</style></head><body><div class="err-wrap"><div class="sr-eyebrow">{{eyebrow}}</div><div class="sr-h1">{{title}}</div><p class="sr-sub">{{body}}</p><div class="err-detail">{{detail}}</div><div class="err-formats">EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</div><div class="err-actions"><a class="sr-btn sr-btn-primary" href="sr://open">{{action_open}}</a><a class="sr-btn" href="sr://home">{{action_home}}</a></div></div></body></html>
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>{{base_css}}
+body{margin:0;}
+.err-wrap{max-width:560px;margin:14vh auto 0;padding:0 24px;}
+.err-detail{background:var(--sr-inset);border-radius:6px;padding:12px 14px;font-size:12.5px;color:var(--sr-text);word-break:break-all;margin:16px 0 0;}
+/* 结构化失败字段：错误码 / 失败阶段 / 涉及文件。 */
+.err-meta{width:100%;border-collapse:collapse;margin:16px 0 0;font-size:12.5px;}
+.err-meta .err-k{color:var(--sr-text2);white-space:nowrap;padding:3px 12px 3px 0;vertical-align:top;}
+.err-meta .err-v{color:var(--sr-text);word-break:break-all;}
+/* 技术细节：<pre> 保留换行；内容在宿主侧已按 80 列软换行（见 ErrorReport::wrap_columns）。 */
+.err-tech{background:var(--sr-inset);border-radius:6px;padding:12px 14px;margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--sr-text);font-family:Consolas,"Courier New",monospace;overflow:hidden;}
+.err-formats{font-size:12px;color:var(--sr-text2);margin-top:18px;letter-spacing:0.4px;}
+.err-actions{margin-top:26px;}
+</style>
+<!-- 注：word-break 目前不被本版 litehtml 支持（升级后才生效），
+     超长路径/消息的断行由 ErrorReport::wrap_columns + <pre> 兜底；
+     等 litehtml 升级完成后可把兜底换成 CSS 断行（报告 SIMP-11 §7 升级清单已登记）。 -->
+</head><body><div class="err-wrap"><div class="sr-eyebrow">{{eyebrow}}</div><div class="sr-h1">{{title}}</div><p class="sr-sub">{{body}}</p><div class="err-detail">{{detail}}</div><table class="err-meta">{{meta}}</table><pre class="err-tech">{{tech}}</pre><div class="err-formats">EPUB / MOBI / AZW3 / PDF / DJVU / CHM / CBZ / CBR / TXT / HTML / MD</div><div class="err-actions"><a class="sr-btn sr-btn-primary" href="sr://open">{{action_open}}</a><a class="sr-btn" href="sr://home">{{action_home}}</a><a class="sr-btn" href="sr://error/copy">{{action_copy}}</a></div></div></body></html>

@@ -478,8 +478,9 @@ void render_current_chapter() {
             html = compose_empty_chapter_html();
             // homeActive 已在上面 book 分支置 false，此处不覆盖。
         } else {
-            html = g_host.active->lastError.empty() ? compose_homepage_html()
-                   : compose_error_html(g_host.active->lastErrorKind, g_host.active->lastError);
+            html = g_host.active->lastError.empty()
+                       ? compose_homepage_html()
+                       : compose_error_html(g_host.active->lastFailure);
             g_host.active->homeActive = g_host.active->lastError.empty();
         }
     }
@@ -1901,6 +1902,10 @@ void register_portable_contract()
     c.on_book_load_error = [](const notify::Payload& p) {
         g_host.active->lastError = p.message.empty() ? std::string("load failed") : p.message;
         g_host.active->lastErrorKind = p.loadErrorKind;
+        g_host.active->lastFailure = p.loadFailure;
+        g_host.active->lastFailure.kind = p.loadErrorKind;
+        if (g_host.active->lastFailure.message.empty())
+            g_host.active->lastFailure.message = g_host.active->lastError;
         cancel_fullbook_impl();  // A1-1：开书失败终止在扫的全书扫描
         g_host.active->book.reset();
         g_host.active->homeActive = false;

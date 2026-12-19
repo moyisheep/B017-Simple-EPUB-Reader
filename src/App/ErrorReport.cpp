@@ -1,0 +1,149 @@
+#include "ErrorReport.h"
+
+#include "../Book/LoadFailure.h"
+#include "../Core/Lang.h"
+
+#include <cstdio>
+
+#ifndef SR_APP_VERSION
+#define SR_APP_VERSION "1.0.0"
+#endif
+#ifndef SR_BUILD_TYPE
+#define SR_BUILD_TYPE "Release"
+#endif
+
+namespace errorreport {
+namespace {
+
+std::string escape(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '&':  out += "&amp;";  break;
+            case '<':  out += "&lt;";   break;
+            case '>':  out += "&gt;";   break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&#39;";  break;
+            default:   out += c;        break;
+        }
+    }
+    return out;
+}
+
+void row(std::string& out, const char* key, const std::string& value, bool escape_value)
+{
+    if (value.empty()) return;
+    out += "<tr><td class=\"err-k\">";
+    out += escape(key);
+    out += "</td><td class=\"err-v\">";
+    out += escape_value ? escape(value) : value;
+    out += "</td></tr>";
+}
+
+bool has_any(const notify::LoadFailureInfo& f)
+{
+    return f.kind != 0 || f.stage != 0 || !f.code.empty() || !f.file.empty() ||
+           !f.message.empty() || !f.detail.empty();
+}
+
+// 事件文本的一行（key: value），空值不出行。
+void line(std::string& out, const std::string& key, const std::string& value)
+{
+    if (value.empty()) return;
+    out += key;
+    out += ": ";
+    out += value;
+    out += '\n';
+}
+
+std::string tr_or(const char* key, const char* fallback)
+{
+    return std::string(lang::tr_or(key, fallback));
+}
+
+} // namespace
+
+std::string stage_label(int stage)
+{
+    const char* code = bookfail::stage_name(static_cast<bookfail::LoadErrorStage>(stage));
+    if (!code || !*code) return std::string();
+    const std::string key = std::string("msg.err.stage.") + code;
+    return std::string(lang::tr_or(key.c_str(), code));
+}
+
+std::string meta_rows(const notify::LoadFailureInfo& failure)
+{
+    std::string out;
+    if (!has_any(failure)) return out;
+
+    std::string code = failure.code;
+    if (code.empty()) code = bookfail::default_code(failure.kind);
+
+    row(out, tr_or("msg.err.label_code", "错误码").c_str(), code, true);
+    row(out, tr_or("msg.err.label_stage", "失败阶段").c_str(), stage_label(failure.stage), true);
+    row(out, tr_or("msg.err.label_file", "涉及文件").c_str(), failure.file, true);
+    return out;
+}
+
+std::string tech_block(const notify::LoadFailureInfo& failure)
+{
+    if (failure.detail.empty()) return std::string();
+    return wrap_columns(failure.detail, 80);
+}
+
+std::string report_text(const notify::LoadFailureInfo& failure, const std::string& time_text)
+{
+    std::string out = tr_or("msg.err.report_title", "SimpleReader 错误报告");
+    out += '\n';
+
+    std::string code = failure.code;
+    if (code.empty()) code = bookfail::default_code(failure.kind);
+
+    line(out, tr_or("msg.err.report_app", "版本"),
+         std::string(SR_APP_VERSION) + " / " SR_BUILD_TYPE);
+    line(out, tr_or("msg.err.report_time", "时间"), time_text);
+    line(out, tr_or("msg.err.label_code", "错误码"), code);
+    line(out, tr_or("msg.err.label_stage", "失败阶段"), stage_label(failure.stage));
+    line(out, tr_or("msg.err.label_file", "涉及文件"), failure.file);
+    line(out, tr_or("msg.err.report_message", "消息"), failure.message);
+    line(out, tr_or("msg.err.report_detail", "技术细节"), failure.detail);
+    return out;
+}
+
+std::string wrap_columns(const std::string& text, std::size_t columns)
+{
+    if (text.empty() || columns == 0) return text;
+
+    std::string out;
+    out.reserve(text.size() + text.size() / columns + 8);
+
+    std::size_t column = 0;
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t width = 1;
+        if (lead >= 0xF0)      width = 4;
+        else if (lead >= 0xE0) width = 3;
+        else if (lead >= 0xC0) width = 2;
+        if (i + width > text.size()) width = text.size() - i;   // 截断尾字节原样输出
+
+        const char ch = text[i];
+        if (ch == '\n') {
+            out += '\n';
+            column = 0;
+            i += 1;
+            continue;
+        }
+        if (column >= columns) {
+            out += '\n';
+            column = 0;
+        }
+        out.append(text, i, width);
+        ++column;
+        i += width;
+    }
+    return out;
+}
+
+} // namespace errorreport

@@ -35,6 +35,18 @@ enum class Event : std::uint32_t {
 constexpr std::uint32_t F_RELOAD = 0x1;
 constexpr std::uint32_t F_ANCHOR = 0x2;
 
+// 结构化加载失败信息：与 src/Book/LoadFailure.h 同形，但本头必须保持 std-only
+// （不依赖 Book 层），故在此镜像一份；Book → 本结构的映射在 OpenController 里做。
+// 用途：错误页字段、sr://error/copy 的可复制报告、缺陷诊断。
+struct LoadFailureInfo {
+    int         kind    = 0;   // Book::LoadErrorKind（0 = None）
+    int         stage   = 0;   // bookfail::LoadErrorStage（0 = None）
+    std::string code;          // 稳定码，如 ZIP-01 / OPF-01 / DRM-01
+    std::string file;          // 书路径或包内路径
+    std::string message;       // 解析器原文（= Book::get_error()）
+    std::string detail;        // 技术细节（miniz/FPDF 错误号、entry 名等）
+};
+
 // 中性回调载荷：generation / flags / anchor_id / delta / ownerTag 全字段中立类型。
 // message：错误通道文案（UTF-8），用于 on_book_load_error；其余事件留空。
 struct Payload {
@@ -45,6 +57,7 @@ struct Payload {
     int           ownerTag  = -1;
     std::string   message;
     int           loadErrorKind = 0;   // B6：LoadErrorKind（0=None），LoadError 事件用
+    LoadFailureInfo loadFailure;       // 结构化失败信息（LoadError 事件用；其余留空）
 };
 
 } // namespace notify

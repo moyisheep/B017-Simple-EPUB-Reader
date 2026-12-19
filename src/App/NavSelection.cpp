@@ -6,6 +6,10 @@
 #include "PgMath.h"
 
 #include <wx/utils.h>   // wxGetKeyState：悬浮提示 Ctrl 门控（tooltip_ctrl_hover）
+#include <wx/clipboard.h>   // sr://error/copy：错误细节写剪贴板
+#include <ctime>            // 复制报告的时间戳
+
+#include "ErrorReport.h"    // 错误报告文本（与错误页共用同一份格式化）
 
 #include <cmath>   // llround：高亮矩形文档→物理像素
 
@@ -108,6 +112,24 @@ bool scroll_to_fragment(const std::string& fragment)
     return true;
 }
 
+// 错误页「复制技术细节」：把结构化失败信息拼成可粘贴文本（含版本/时间）。
+// 与错误页共用 errorreport 的格式化，避免两处措辞漂移。
+static void copy_error_report()
+{
+    const notify::LoadFailureInfo failure =
+        g_host.active ? g_host.active->lastFailure : notify::LoadFailureInfo();
+    char stamp[32] = {0};
+    const std::time_t now = std::time(nullptr);
+    if (const std::tm* tm = std::localtime(&now))
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", tm);
+    const std::string text = errorreport::report_text(failure, stamp);
+    if (wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
+        wxTheClipboard->Close();
+    }
+    set_status_text(std::string(lang::tr_or("msg.err.copied", "已复制到剪贴板")));
+}
+
 // ---- moved from wx_portable_host.cpp line 2526 ----
 void navigate_link(const std::string& href)
 {
@@ -122,6 +144,7 @@ void navigate_link(const std::string& href)
         if (rest == "font")        { show_font_dialog(); return; }
         if (rest == "open")        { open_file_dialog(); return; }
         if (rest == "home")        { show_homepage(); return; }
+        if (rest == "error/copy")  { copy_error_report(); return; }
         if (rest == "prev")        { page_delta(-1); return; }
         if (rest == "next")        { page_delta(+1); return; }
         if (rest.rfind("open/", 0) == 0) {

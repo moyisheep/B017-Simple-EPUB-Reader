@@ -697,6 +697,21 @@ dlg.prefs.html_hint|More typography, font and shortcut options are in “Advance
 msg.err_eyebrow|Could not open
 msg.err.action_open|Open another file
 msg.err.action_home|Back to home
+msg.err.label_code|Error code
+msg.err.label_stage|Failed stage
+msg.err.label_file|File
+msg.err.action_copy|Copy technical details
+msg.err.report_title|SimpleReader error report
+msg.err.report_app|Version
+msg.err.report_time|Time
+msg.err.report_message|Message
+msg.err.report_detail|Technical details
+msg.err.stage.probe|Open file / detect format
+msg.err.stage.container|Unpack container
+msg.err.stage.manifest|Package structure and metadata
+msg.err.stage.encoding|Text encoding
+msg.err.stage.resource|Read packaged resource
+msg.err.stage.render|Layout / first frame
 chapter.empty.eyebrow|Empty chapter
 chapter.empty.prev|Previous chapter
 chapter.empty.next|Next chapter

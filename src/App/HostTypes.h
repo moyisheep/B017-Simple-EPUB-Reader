@@ -18,6 +18,7 @@
 #include "../Render/RenderInterfaces.h"   // render::IMetrics
 #include "../Render/SdlBackend.h"         // render::SdlRenderTarget（target 已抽象为 IRenderTarget）
 #include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
+#include "NotifyPayload.h"                // notify::LoadFailureInfo（错误页结构化字段）
 #include "../Render/ReadingLayout.h"      // reading::AutoScrollController, ReadingViewPrefs
 #include "ScrollMetrics.h"                // scrollmetrics::BookMetrics
 
@@ -275,6 +276,9 @@ struct TabState {
     bool homeActive = false;
     std::string lastError;
     int lastErrorKind = 0;
+    // 结构化失败信息（错误码/阶段/涉及文件/技术细节）；空 = 本次失败未带结构化信息，
+    // 错误页按 lastErrorKind 兜底。lastError/lastErrorKind 的语义不变。
+    notify::LoadFailureInfo lastFailure;
 
     // E1 阅读体验（per-book）
     reading::AutoScrollController autoScroll;
