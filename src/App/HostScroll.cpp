@@ -114,12 +114,15 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             const int nxt = a->cur_spine + step;
             float h = 0.0f;
             litehtml::document* d = stream_ensure_doc(nxt, h);
-            if (!d || h <= 0.0f) {
+            if (!d) {
+                // 文档还没回投：钉在锚点章边界等它，位置只前进不后退（pending_g 保留）。
                 a->contPendingG = g2;
                 a->scroll_y = (step > 0) ? std::max(0.0f, a->doc_h) : 0.0f;
                 blocked = true;
                 break;
             }
+            // h == 0 的空章/空白页也照此跨过：它不占高度，循环会继续走到真正的
+            // 落点单元。旧判据把 h<=0 和「未就绪」混写，空章会让晋升永远卡死。
             cont_promote(step, 0.0f, nxt);
         }
         if (blocked) break;
