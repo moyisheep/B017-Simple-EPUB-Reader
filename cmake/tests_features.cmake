@@ -114,6 +114,21 @@ target_link_libraries(test_ui_pages PRIVATE platform)
 target_compile_features(test_ui_pages PRIVATE cxx_std_17)
 add_test(NAME ui_pages COMMAND test_ui_pages)
 
+# E 轨道：错误报告格式化（错误码/阶段/文件/细节 → 文本与 HTML 片段，纯标准库）。
+add_executable(test_error_report
+    tests/unit/test_error_report.cpp
+    src/App/ErrorReport.cpp
+    src/Core/Lang.cpp
+)
+target_include_directories(test_error_report PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+)
+target_link_libraries(test_error_report PRIVATE platform)
+target_compile_features(test_error_report PRIVATE cxx_std_17)
+add_test(NAME error_report COMMAND test_error_report)
+
 # UI 重设计批 5：状态栏字段自适应裁剪（纯标准库头文件，零 wx）。
 add_executable(test_status_fields
     tests/unit/test_status_fields.cpp
