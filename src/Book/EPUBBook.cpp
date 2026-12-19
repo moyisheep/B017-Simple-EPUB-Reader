@@ -1566,6 +1566,8 @@ void EPUBBook::parse_opf() {
 
         OCFRef ref;
         ref.idref = it->Attribute("idref") ? it->Attribute("idref") : "";
+        ref.linear = it->Attribute("linear") ? it->Attribute("linear") : "yes";
+        if (ref.linear == "no") continue;   // 辅助内容（脚注池等）不进阅读顺序
         // C-05：idref 必须真实命中 manifest。旧实现用 operator[]，未命中得到空
         // href 仍入 spine，损坏/畸形书会"成功打开"成 N 个空白章。
         const auto hit = id2href.find(ref.idref);
@@ -1574,8 +1576,6 @@ void EPUBBook::parse_opf() {
             continue;
         }
         ref.href = hit->second;
-        ref.linear = it->Attribute("linear") ? it->Attribute("linear") : "yes";
-        if (ref.linear == "no") continue;   // 辅助内容（脚注池等）不进阅读顺序
         m_ocf_pkg.spine.emplace_back(std::move(ref));
     }
     if (m_spine_dangling > 0)

@@ -307,6 +307,9 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
     }
     impl->package.toc_path = "#toc";
     booktoc::resolve_targets(impl->package.toc, impl->package.spine);
+    // B6：成功后清空失败残留（load_from_html 也可能被派生格式直接调用）。
+    impl->error.clear();
+    impl->error_kind = LoadErrorKind::None;
     impl->loaded = true;
     return true;
 }
