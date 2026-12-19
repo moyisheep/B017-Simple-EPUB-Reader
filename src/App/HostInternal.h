@@ -27,7 +27,7 @@
 #include "../Core/FullBookSearch.h"  // A1-1：全书搜索中性引擎
 #include "../Core/SelectionModel.h"  // L1-b：选区/链接导航中性模型
 #include "../App/Commands.h"  // A4-9：手势解析与冲突归一化
-#include "../Core/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
+#include "../Platform/DebugLog.h"  // A5-6：私有字体解码失败明确留痕（SR_DEBUG 门控）
 #include "../Core/Breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 不变量守卫
 #include "../Render/SdlBackend.h"

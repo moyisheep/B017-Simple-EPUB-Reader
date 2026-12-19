@@ -1,7 +1,7 @@
 // JsBrowser.cpp — 见 JsBrowser.h。
 #include "JsBrowser.h"
 
-#include "../Core/DebugLog.h"
+#include "../Platform/DebugLog.h"
 
 #include <quickjs.h>
 

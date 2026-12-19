@@ -28,7 +28,7 @@
 #include "../App/AppSettings.h"
 #include "../Book/Book.h"
 #include "../Core/NightColor.h"
-#include "../Core/DebugLog.h"
+#include "../Platform/DebugLog.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"

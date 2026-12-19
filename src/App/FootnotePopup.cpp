@@ -2,7 +2,7 @@
 #include "FootnotePopup.h"
 
 #include "HtmlPanelWx.h"
-#include "../Core/DebugLog.h"
+#include "../Platform/DebugLog.h"
 
 #include <wx/app.h>
 #include <wx/display.h>

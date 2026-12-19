@@ -2,7 +2,7 @@
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "sr_internal.h"
-#include "../../Core/DebugLog.h"   // sr_dbg（SR_DEBUG 下写 sr_debug.log）
+#include "../DebugLog.h"   // sr_dbg（SR_DEBUG 下写 sr_debug.log）
 
 #include <SDL3/SDL.h>
 

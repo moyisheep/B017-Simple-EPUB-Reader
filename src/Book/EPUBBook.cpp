@@ -2,7 +2,7 @@
 #include "FontObfuscation.h"
 #include "WordCount.h"
 #include "TextUtil.h"
-#include "../Core/DebugLog.h"
+#include "../Platform/DebugLog.h"
 #include <mutex>
 #include <set>
 #include <thread>

@@ -1,7 +1,7 @@
 // SdlCompatCore.cpp —— wx 兼容层核心：程序入口、事件循环、事件派发、定时器、
 // CallAfter、剪贴板、显示/路径/时间/外部启动等自由函数与对话框。
 #include "sr_internal.h"
-#include "../../Core/DebugLog.h"
+#include "../DebugLog.h"
 
 #if defined(_WIN32)
 #define SDL_MAIN_HANDLED 1

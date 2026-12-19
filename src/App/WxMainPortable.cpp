@@ -24,7 +24,7 @@
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"      // B7：exe_dir / 平台边界
-#include "../Core/DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
+#include "../Platform/DebugLog.h"      // N1：SetAppearance 非 Ok 结果排障轨迹（SR_DEBUG 门控）
 #include "../Core/Breadcrumbs.h"  // 可观测性批：环形面包屑
 #include "../Core/ObsLog.h"       // 可观测性批：分级日志 + 守卫
 #include "../Core/LocaleFallback.h" // 启动期 locale 回退（中性纯函数）
