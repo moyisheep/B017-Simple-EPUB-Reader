@@ -50,11 +50,22 @@ option(SIMPLEADER_ENABLE_TEST_HOOKS "编译无头测试钩子（仅开发/自测
 set(SIMPLEADER_BACKEND "auto" CACHE STRING "渲染后端: auto | software | skia")
 set_property(CACHE SIMPLEADER_BACKEND PROPERTY STRINGS auto software skia)
 
+# sanitizer / 纯解析树（2026-12-19 从 cmake/tests.cmake 提到此处）：
+# ON 时只构建 core（解析器）+ 其测试，跳过 render/appcore/app_wx，缩短 ASan 树构建时间，
+# 也让"中性测试"这条名实相副。ASan 运行期部署见 cmake/asan.cmake。
+option(SIMPLEADER_CORE_TESTS_ONLY "仅构建/注册 core 中性测试目标（sanitizer 树）" OFF)
+if(SIMPLEADER_CORE_TESTS_ONLY AND SIMPLEADER_BUILD_WX)
+    message(STATUS "SIMPLEADER_CORE_TESTS_ONLY=ON：自动关闭 app_wx（sanitizer 树不构建 wx UI 壳）")
+    set(SIMPLEADER_BUILD_WX OFF)
+endif()
+
 include(cmake/deps.cmake)
 include(cmake/htmlcore.cmake)
 include(cmake/core.cmake)
-include(cmake/render.cmake)
-include(cmake/appcore.cmake)
+if(NOT SIMPLEADER_CORE_TESTS_ONLY)
+    include(cmake/render.cmake)
+    include(cmake/appcore.cmake)
+endif()
 include(cmake/app_wx.cmake)
 if(SIMPLEADER_BUILD_TESTS)
     include(cmake/tests.cmake)

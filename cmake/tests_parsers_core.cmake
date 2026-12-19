@@ -1,0 +1,42 @@
+# tests_parsers_core.cmake —— 纯解析域测试（只链接 core，不依赖 render/wx）
+#
+# 2026-12-19 从 tests_parsers.cmake 拆出：这批用例只依赖 core（book/ 全部解析器 +
+# 平台/第三方），因此既能进常规树，也能进 ASan 独立树（SIMPLEADER_CORE_TESTS_ONLY）。
+# 拆出来是为了让两条路径共用同一份清单——避免"加了用例但 ASan 树漏跑"。
+#
+# 样本目录经 argv[1] 传入（绝对路径）；生成畸形样本的产物目录经 argv[2] 传入
+# （构建树内 testdata-gen，不入 git）。
+
+set(SR_PARSER_TESTS
+    test_parser_fuzz        # T1 畸形输入 fuzz harness（确定性样本 + 种子随机变异）
+    test_rar_unpack         # T2 RarUnpack 独立单测（含 F4 距离回绕回归）
+    test_parser_security    # F6 就地转义 / F8 URL 解码 / HtmlBook 互斥 / TXT 按需
+    test_mobi               # T3 MOBI/AZW/AZW3 独立 CTest
+    test_chm                # T4 CHM 链路
+    test_epub_boundary      # T5 EPUB 边界 + F5 累计闸门/大文件口径
+    test_pdf                # T7 PDF 链路（pdfium 动态加载，缺失则 SKIP）
+    test_pdf_stream         # G2 PDF 句柄流式内存有界 + 畸形拒绝
+    test_container_stream   # G3 MOBI/CHM/CBR/CBZ/EPUB 句柄流式内存有界 + 畸形拒绝
+    test_mobi_css           # D4 MOBI 正文 CSS 残留 + flow(CSS/字体) 提取链路回归
+    test_epub_toc           # D6 EPUB 目录/spine/正文/CSS 取证探针
+    test_book_errors        # B6 加载错误分类（损坏/缺失/DRM → LoadErrorKind）
+)
+
+foreach(_t IN LISTS SR_PARSER_TESTS)
+    add_executable(${_t} tests/unit/${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE core)
+    target_compile_features(${_t} PRIVATE cxx_std_17)
+    target_include_directories(${_t} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+    add_test(NAME ${_t} COMMAND ${_t} ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/testdata-gen)
+    # ASan 独立树：补 debug 信息 + 部署运行期依赖（含 asan 动态运行时）
+    if(SR_ENABLE_ASAN)
+        if(MSVC)
+            target_compile_options(${_t} PRIVATE /Zi)
+            target_link_options(${_t} PRIVATE /DEBUG)
+        endif()
+        sr_test_deploy_runtime(${_t})
+        sr_register_sanitizer_tests(${_t})
+    endif()
+endforeach()

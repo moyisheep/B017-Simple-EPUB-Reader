@@ -1,5 +1,5 @@
 # tests.cmake —— 测试注册总入口（由顶层 CMakeLists.txt include）
-# 分域文件：parsers / djvu / render / host；后续并行任务各自只改自己的分域文件。
+# 分域文件：parsers / djvu / render / host / features / fuzz；后续并行任务各自只改自己的分域文件。
 enable_testing()
 
 # 测试样本目录：布局扁平化后位于仓库根 data/。
@@ -8,11 +8,23 @@ enable_testing()
 set(SR_TESTDATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data" CACHE PATH "CTest 测试样本目录（仓库根 data/）")
 message(STATUS "SimpleReader testdata dir (SR_TESTDATA_DIR): ${SR_TESTDATA_DIR}")
 
-# SIMPLEADER_CORE_TESTS_ONLY=ON：仅注册 core 中性测试（ASan 独立树用），
-# 跳过 render/host/features 等依赖 skia/wx/recorder/qjs 的重目标。
-option(SIMPLEADER_CORE_TESTS_ONLY "仅注册 core 中性测试目标（ASan 树）" OFF)
+# SIMPLEADER_CORE_TESTS_ONLY：仅注册 core 中性测试（ASan 独立树用），
+# 跳过 render/host/features 等依赖 SDL 后端/wx/recorder/qjs 的重目标。
+# 该 option 在顶层 CMakeLists.txt 声明（渲染库的构建也依赖它）。
+
+# sanitizer 通道总开关（2026-12-19 从 tests_fuzz.cmake 提到这里）：
+# 编译/链接标志由 preset 注入（MSVC /fsanitize=address；GCC/Clang -fsanitize=address,undefined），
+# 本开关只负责"给测试目标补调试信息 + 部署 asan 动态运行时 + 打 sanitizer 标签"。
+# 任意分域文件在注册测试时都可直接读它，不必等自己 include 顺序。
+option(SR_ENABLE_ASAN "构建 sanitizer 检测树（ASan/UBSan）的测试运行期" OFF)
+include(${CMAKE_CURRENT_LIST_DIR}/asan.cmake)
 
 if(SIMPLEADER_CORE_TESTS_ONLY)
+    if(SR_ENABLE_ASAN)
+        # ASan 树：把纯解析域（只链接 core）的用例全部纳入，默认 ctest 即覆盖
+        # 越界/UAF/UB 常见触发面；依赖渲染栈的用例留给常规树。
+        include(${CMAKE_CURRENT_LIST_DIR}/tests_parsers_core.cmake)
+    endif()
     include(${CMAKE_CURRENT_LIST_DIR}/tests_fuzz.cmake)
 else()
     include(${CMAKE_CURRENT_LIST_DIR}/tests_parsers.cmake)

@@ -2,7 +2,7 @@
   "version": 3,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 20,
+    "minor": 21,
     "patch": 0
   },
   "configurePresets": [
@@ -28,32 +28,28 @@
     },
     {
       "name": "windows-x64-release",
-      "displayName": "Windows x64 Release (classic x64-windows; superseded by windows-x64-skia-release — skia 现为唯一后端)",
+      "displayName": "Windows x64 Release (vcpkg x64-windows)",
       "inherits": "windows-x64-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
-      "name": "windows-x64-skia-base",
-      "hidden": true,
-      "generator": "Visual Studio 16 2019",
-      "architecture": "x64",
-      "binaryDir": "${sourceDir}/build-win-skia",
+      "name": "windows-x64-asan",
+      "displayName": "Windows x64 ASan（VS2019 /fsanitize=address，仅 core 解析域测试）",
+      "description": "Sanitizer 常驻通道（Windows）。只构建 core 与只依赖 core 的测试，跳过 render/appcore/app_wx。运行：ctest --preset windows-x64-asan -L sanitizer。注：本机只装了 VS2019（14.29），VS2022 未安装，故沿用 2019 工具集。",
+      "inherits": "windows-x64-base",
+      "binaryDir": "${sourceDir}/build-asan",
       "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-windows-rel",
-        "VCPKG_MANIFEST_MODE": "OFF",
-        "SIMPLEADER_BACKEND": "skia",
-        "CMAKE_PREFIX_PATH": "$env{VCPKG_ROOT}/installed/x64-windows"
-      }
-    },
-    {
-      "name": "windows-x64-skia-release",
-      "displayName": "Windows x64 Release Skia 唯一后端（混合 triplet：x64-windows-rel 取 skia + CMAKE_PREFIX_PATH=x64-windows 取 wx/quickjs/cmark）",
-      "inherits": "windows-x64-skia-base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS": "/fsanitize=address",
+        "CMAKE_CXX_FLAGS": "/fsanitize=address",
+        "CMAKE_EXE_LINKER_FLAGS": "/INCREMENTAL:NO",
+        "SIMPLEADER_BUILD_TESTS": "ON",
+        "SIMPLEADER_BUILD_WX": "OFF",
+        "SIMPLEADER_ENABLE_JS": "OFF",
+        "SIMPLEADER_CORE_TESTS_ONLY": "ON",
+        "SR_ENABLE_ASAN": "ON"
       }
     },
     {
@@ -62,21 +58,38 @@
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build-linux",
       "cacheVariables": {
-        "CMAKE_PREFIX_PATH": "${sourceDir}/../.wsl-deps/skia-install",
         "VCPKG_MANIFEST_MODE": "OFF"
       }
     },
     {
       "name": "linux-x64-release",
-      "displayName": "Linux x64 Release (system deps + project skia-install, Unix Makefiles)",
+      "displayName": "Linux x64 Release (apt/系统依赖，Unix Makefiles)",
       "inherits": "linux-x64-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
+      "name": "linux-x64-asan",
+      "displayName": "Linux x64 ASan+UBSan（仅 core 解析域测试）",
+      "description": "Sanitizer 常驻通道（Linux/WSL）。前置：apt 装 tinyxml2/boost/cmark-gfm/harfbuzz/fontconfig/stb/sqlite3，源码装 miniz/lunasvg/blake3（见 BUILD-CMAKE.md §12）。运行：ctest --preset linux-x64-asan -L sanitizer",
+      "inherits": "linux-x64-base",
+      "binaryDir": "${sourceDir}/build-linux-asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "SIMPLEADER_BUILD_TESTS": "ON",
+        "SIMPLEADER_BUILD_WX": "OFF",
+        "SIMPLEADER_ENABLE_JS": "OFF",
+        "SIMPLEADER_CORE_TESTS_ONLY": "ON",
+        "SR_ENABLE_ASAN": "ON"
+      }
+    },
+    {
       "name": "wsl-x64-release",
-      "displayName": "WSL Linux x64 Release (system deps + project skia-install, build-wsl)",
+      "displayName": "WSL Linux x64 Release (build-wsl)",
       "inherits": "linux-x64-base",
       "binaryDir": "${sourceDir}/build-wsl",
       "cacheVariables": {
@@ -96,17 +109,62 @@
       "configuration": "Release"
     },
     {
-      "name": "windows-x64-skia-release",
-      "configurePreset": "windows-x64-skia-release",
-      "configuration": "Release"
+      "name": "windows-x64-asan",
+      "configurePreset": "windows-x64-asan",
+      "configuration": "Debug",
+      "nativeToolOptions": ["/m:2"],
+      "description": "本机 4 核且常有并行构建：/m:2 限并行度，别把机器拖死"
     },
     {
       "name": "linux-x64-release",
       "configurePreset": "linux-x64-release"
     },
     {
+      "name": "linux-x64-asan",
+      "configurePreset": "linux-x64-asan"
+    },
+    {
       "name": "wsl-x64-release",
       "configurePreset": "wsl-x64-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-x64-debug",
+      "configurePreset": "windows-x64-debug",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-x64-release",
+      "configurePreset": "windows-x64-release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-x64-asan",
+      "configurePreset": "windows-x64-asan",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "timeout": 1800
+      }
+    },
+    {
+      "name": "linux-x64-asan",
+      "configurePreset": "linux-x64-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "timeout": 1800
+      }
     }
   ]
 }
