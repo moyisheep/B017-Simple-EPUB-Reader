@@ -142,6 +142,9 @@ private:
     std::string m_current_html_path = "";
     std::string m_error;                    // 最近一次 load 失败的细粒度原因
     LoadErrorKind m_errorKind = LoadErrorKind::None;  // B6：失败类别（UI 文案分派）
+    // SIMP-15：包外引用（../ 越出包根）计数。只统计，不失败；format_info 暴露给
+    // 「书籍特性」页，App 在 SR_TRACE=open 下打一行提示。
+    mutable size_t m_escaped_refs = 0;
     size_t m_spine_dangling = 0;            // spine 中 idref 未命中 manifest 的条目数（不入 spine）
     mz_zip_archive zip = {};
     std::FILE* m_zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear/析构时 fclose

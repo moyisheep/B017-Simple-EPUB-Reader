@@ -707,6 +707,13 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                                  recSpine, recOffset, max_sp});
     g_host.active->cur_spine = restored.spine;
     g_host.active->scroll_y = restored.scroll;
+    // SIMP-15：包外引用（../ 越出包根）只统计不失败；SR_TRACE=open 下打一行提示。
+    {
+        const BookFormatInfo info = b->format_info();
+        const auto it = info.raw_info.find("escaped_refs");
+        if (it != info.raw_info.end() && !it->second.empty())
+            open_trace_line("[open] escaped refs rejected=" + it->second);
+    }
     if (memSess.posKnown) {
         g_host.active->pendingAnchor = false;
         g_host.active->pendingRatio = -1.0f;

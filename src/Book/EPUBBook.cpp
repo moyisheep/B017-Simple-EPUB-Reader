@@ -36,8 +36,13 @@ static bool zip_base_is_file(const std::string& base)
     return last.find('.') != std::string::npos;
 }
 
-static std::string zip_join_path(const std::string& base, const std::string& url, bool base_is_file)
+// escaped 非空时回填「是否越出包根」：'..' 已把 parts 弹空还继续 '..' 即越界。
+// 越界引用不是合法包内资源，调用方据此拒绝（历史行为是静默钳制到包根再查表，
+// 会碰巧命中同名条目，语义上是错的）。
+static std::string zip_join_path(const std::string& base, const std::string& url, bool base_is_file,
+                                 bool* escaped = nullptr)
 {
+    if (escaped) *escaped = false;
     std::string dir = base;
     if (base_is_file) {
         const std::size_t pos = dir.find_last_of('/');
@@ -54,7 +59,10 @@ static std::string zip_join_path(const std::string& base, const std::string& url
         std::size_t j = joined.find('/', i);
         if (j == std::string::npos) j = joined.size();
         const std::string seg = joined.substr(i, j - i);
-        if (seg == "..") { if (!parts.empty()) parts.pop_back(); }
+        if (seg == "..") {
+            if (!parts.empty()) parts.pop_back();
+            else if (escaped) *escaped = true;   // 已在包根仍上跳：越界
+        }
         else if (!seg.empty() && seg != ".") parts.push_back(seg);
         if (j == joined.size()) break;
         i = j + 1;
@@ -523,6 +531,8 @@ BookFormatInfo EPUBBook::format_info() const
     if (cover_prop) info.features.push_back(bookfmt::kCover);
     info.raw_info["opf_version"] = m_ocf_pkg.version;
     info.raw_info["spine_count"] = std::to_string(m_ocf_pkg.spine.size());
+    if (m_escaped_refs > 0)
+        info.raw_info["escaped_refs"] = std::to_string(m_escaped_refs);
     info.raw_info["manifest_count"] = std::to_string(m_ocf_pkg.manifest.size());
     info.raw_info["toc_count"] = std::to_string(m_ocf_pkg.toc.size());
     info.raw_info["encrypted_entries"] = std::to_string(m_encrypted.size());
@@ -668,8 +678,15 @@ std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 
     // base 既可能是文件也可能是目录（无扩展名文件 / 带点的目录名），两种解释依次尝试。
     const bool as_file = zip_base_is_file(base_url);
-    auto data = read_zip(zip_join_path(base_url, u, as_file));
-    if (!data && !base_url.empty()) data = read_zip(zip_join_path(base_url, u, !as_file));
+    bool escaped = false;
+    std::string path = zip_join_path(base_url, u, as_file, &escaped);
+    if (escaped) { ++m_escaped_refs; return {}; }   // 包外引用：拒绝并计数
+    auto data = read_zip(path);
+    if (!data && !base_url.empty()) {
+        path = zip_join_path(base_url, u, !as_file, &escaped);
+        if (escaped) { ++m_escaped_refs; return {}; }
+        data = read_zip(path);
+    }
     if (!data) return {};
     return *data;
 }
@@ -1173,7 +1190,13 @@ std::string EPUBBook::resolve_path(std::string base_url, std::string href)
     // base_url 通常是当前章节文档 URL（文件），相对 href 须相对其所在目录解析；
     // 调用方也可能直接传目录基址（如 NCX/nav 所在目录，无扩展名、无尾斜杠），
     // 此时不能取父目录。按"末段是否含 '.'"区分文档文件 vs 目录。
-    return zip_join_path(base_url, url, zip_base_is_file(base_url));
+    bool escaped = false;
+    std::string resolved = zip_join_path(base_url, url, zip_base_is_file(base_url), &escaped);
+    if (escaped) {   // 包外引用（如 ../../css/x.css）：拒绝，不做半截路径的模糊匹配
+        ++m_escaped_refs;
+        return {};
+    }
+    return resolved;
 }
 std::string EPUBBook::get_book_path()
 {
