@@ -24,7 +24,7 @@ ThemeTokens make_light() {
     return ThemeTokens{
         rgb(255, 255, 255),   // window_bg  #FFFFFF
         rgb(24, 24, 24),      // text_primary #181818
-        rgb(106, 106, 106),   // text_secondary #6A6A6A（对白底 5.3:1）
+        rgb(89, 89, 89),      // text_secondary #595959（对白底 7.00:1）
         rgb(60, 60, 60),      // accent #3C3C3C（石墨，中性）
         rgb(229, 229, 229),   // border #E5E5E5
         rgb(246, 246, 246),   // hover_bg #F6F6F6
@@ -34,6 +34,12 @@ ThemeTokens make_light() {
         rgb(60, 60, 60),      // find_popup_focus
         rgb(250, 250, 250),   // status_bg #FAFAFA
         Color4F{ 1.f, 1.f, 1.f, 1.f },   // content_bg #FFFFFF
+        rgb(117, 117, 117),   // text_muted #757575（对白底 4.61:1，仅微型）
+        ColorRGBA8{},         // rule_strong（派生）
+        ColorRGBA8{},         // surface_sunken（派生）
+        rgb(163, 51, 39),     // danger #A33327
+        rgb(122, 84, 16),     // warning #7A5410
+        rgb(44, 99, 64),      // success #2C6340
     };
 }
 
@@ -52,6 +58,12 @@ ThemeTokens make_sepia() {
         rgb(140, 90, 36),     // find_popup_focus
         rgb(234, 225, 204),   // status_bg #EAE1CC
         Color4F{ 247.f / 255.f, 241.f / 255.f, 227.f / 255.f, 1.f },   // content_bg
+        rgb(138, 125, 102),   // text_muted（羊皮纸的第三级）
+        ColorRGBA8{},         // rule_strong（派生）
+        ColorRGBA8{},         // surface_sunken（派生）
+        rgb(158, 47, 34),     // danger
+        rgb(122, 84, 16),     // warning
+        rgb(44, 99, 64),      // success
     };
 }
 
@@ -60,7 +72,7 @@ ThemeTokens make_dark() {
     return ThemeTokens{
         rgb(22, 23, 25),      // window_bg #161719
         rgb(231, 228, 222),   // text_primary #E7E4DE
-        rgb(158, 154, 147),   // text_secondary #9E9A93（6.1:1）
+        rgb(183, 178, 168),   // text_secondary #B7B2A8（对 #161719 8.50:1）
         rgb(201, 160, 99),    // accent #C9A063（7.0:1）
         rgb(43, 44, 48),      // border #2B2C30
         rgb(35, 36, 39),      // hover_bg #232427
@@ -70,6 +82,12 @@ ThemeTokens make_dark() {
         rgb(201, 160, 99),    // find_popup_focus
         rgb(26, 27, 29),      // status_bg #1A1B1D
         Color4F{ 28.f / 255.f, 29.f / 255.f, 32.f / 255.f, 1.f },      // content_bg #1C1D20
+        rgb(140, 135, 126),   // text_muted #8C877E
+        ColorRGBA8{},         // rule_strong（派生）
+        ColorRGBA8{},         // surface_sunken（派生）
+        rgb(224, 147, 138),   // danger #E0938A（7.44:1）
+        rgb(214, 168, 94),    // warning #D6A85E
+        rgb(134, 188, 150),   // success #86BC96
     };
 }
 
@@ -88,6 +106,12 @@ ThemeTokens make_green() {
         rgb(79, 94, 58),      // find_popup_focus
         rgb(223, 229, 215),   // status_bg #DFE5D7
         Color4F{ 237.f / 255.f, 240.f / 255.f, 230.f / 255.f, 1.f },   // content_bg
+        rgb(110, 124, 110),   // text_muted
+        ColorRGBA8{},         // rule_strong（派生）
+        ColorRGBA8{},         // surface_sunken（派生）
+        rgb(150, 48, 31),     // danger
+        rgb(110, 76, 14),     // warning
+        rgb(53, 102, 63),     // success
     };
 }
 
@@ -106,6 +130,12 @@ ThemeTokens make_contrast() {
         rgb(255, 200, 0),
         rgb(20, 20, 20),      // status_bg
         Color4F{ 0.f, 0.f, 0.f, 1.f },
+        rgb(89, 89, 89),      // text_muted
+        ColorRGBA8{},         // rule_strong（派生）
+        ColorRGBA8{},         // surface_sunken（派生）
+        rgb(163, 51, 39),     // danger
+        rgb(122, 84, 16),     // warning
+        rgb(44, 99, 64),      // success
     };
 }
 
@@ -155,6 +185,9 @@ void derive_surface_tokens(ThemeTokens& t)
     // 选中态统一为淡底 + 2px accent 竖轨（竖轨由绘图层补，token 只给淡底）：
     // selection_bg 从“整块实色 accent”改为派生淡底，消除列表里的色块噪声。
     t.selection_bg = t.accent_soft;
+    // v3：下陷块底与强边线也走派生，自定义主题自动正确（规范 §4.3）。
+    t.surface_sunken = mix(t.window_bg, t.text_primary, 0.045f);
+    t.rule_strong = mix(t.window_bg, t.text_primary, 0.16f);
 }
 
 const ThemeTokens& current() { return s_tokens; }

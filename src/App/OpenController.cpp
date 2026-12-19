@@ -24,6 +24,7 @@ struct OpenBookJob {
     bool cached = false;   // A4：来自标签热切换缓存（跳过 load/统计）
     std::string error;
     int errorKind = 0;     // B6：LoadErrorKind（错误页文案分派）
+    notify::LoadFailureInfo failure;   // 结构化失败信息（阶段/稳定码/细节）
     int totalWords = 0;
     std::vector<uint32_t> chapterChars;   // 阶段 2：每 spine 纯文本字节数（估高）
     std::vector<OCFNavPoint> toc;         // B4：冷启动缓存命中的目录（省解析）
@@ -209,6 +210,14 @@ bool open_book(const std::string& path) {
                                    : static_cast<int>(LoadErrorKind::Unsupported);
                 job->error = b ? b->get_error() : std::string("unsupported format");
                 if (job->error.empty()) job->error = "load failed";
+                // Book → 中性载荷镜像：kind 以 load_error_kind() 为准，其余取结构化记录。
+                const bookfail::LoadFailure lf = b ? b->load_failure() : bookfail::LoadFailure();
+                job->failure.kind    = job->errorKind;
+                job->failure.stage   = static_cast<int>(lf.stage);
+                job->failure.code    = lf.code;
+                job->failure.file    = lf.file.empty() ? job->path : lf.file;
+                job->failure.message = job->error;
+                job->failure.detail  = lf.detail;
             } else {
                 job->ok = true;
                 job->book = std::move(b);
@@ -448,6 +457,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         notify::Payload p;
         p.message = job->error.empty() ? std::string("load failed") : job->error;
         p.loadErrorKind = job->errorKind;
+        p.loadFailure   = job->failure;
+        p.loadFailure.message = p.message;
         obs::crumb("book", "load failed: " + p.message);
         host::on_book_load_error(p);
         return;
@@ -691,12 +702,21 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         const std::string why = (e.what() && e.what()[0]) ? e.what() : job->error;
         pe.message = std::string("open book failed: ") + job->path +
                      (why.empty() ? std::string() : " (" + why + ")");
+        pe.loadFailure.stage   = static_cast<int>(bookfail::LoadErrorStage::Render);
+        pe.loadFailure.code    = "OPEN-01";
+        pe.loadFailure.file    = job->path;
+        pe.loadFailure.message = pe.message;
+        pe.loadFailure.detail  = why;
         host::on_book_load_error(pe);
     } catch (...) {
         // 开书链路任何逃逸异常统一落 B5 错误页通道，不再冒泡到 wx 主循环弹
         // 模态异常框（旧版该模态框消息泵会重入开书/排版，叠加成栈溢出）。
         notify::Payload pe;
         pe.message = std::string("open book failed: ") + job->path;
+        pe.loadFailure.stage   = static_cast<int>(bookfail::LoadErrorStage::Render);
+        pe.loadFailure.code    = "OPEN-01";
+        pe.loadFailure.file    = job->path;
+        pe.loadFailure.message = pe.message;
         host::on_book_load_error(pe);
     }
 }

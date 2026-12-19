@@ -971,6 +971,10 @@ bool EPUBBook::load(const std::string& epub_path)
                   ", miniz_err=" + std::to_string(zerr) + ")";
         m_errorKind = !m_zip_file && fsz < 0 ? LoadErrorKind::NotFound
                                              : LoadErrorKind::Corrupt;
+        record_failure(bookfail::LoadErrorStage::Container, "ZIP-01",
+                       "fsz=" + std::to_string(fsz) +
+                           ", miniz_err=" + std::to_string(zerr),
+                       epub_path);
         plat::debug_log("[EPUB load] zip init FAILED (fopen fsz=" + std::to_string(fsz) + ")");
         //mz_zip_error err = mz_zip_get_last_error(&zip);
         //std::string err_msg;
@@ -1028,6 +1032,8 @@ bool EPUBBook::load(const std::string& epub_path)
     if (m_content_encrypted) {
         m_error = "此 EPUB 含内容加密（DRM，如 Adobe/掌阅），阅读器无法解密打开";
         m_errorKind = LoadErrorKind::Encrypted;
+        record_failure(bookfail::LoadErrorStage::Manifest, "DRM-01",
+                       "OPF/META-INF/encryption.xml 声明了正文加密");
         plat::debug_log("[EPUB load] reject: content encryption declared");
         return false;
     }
@@ -1056,6 +1062,10 @@ bool EPUBBook::load(const std::string& epub_path)
                 m_error = "此 EPUB 内容已加密（可能来自掌阅等平台的加密书），"
                           "阅读器无法解密打开";
                 m_errorKind = LoadErrorKind::Encrypted;
+                record_failure(bookfail::LoadErrorStage::Manifest, "DRM-01",
+                               std::string("container.xml ") +
+                                   (container_garbage ? "不是合法 XML" : "缺失") +
+                                   (enc_declared ? "，且存在 encryption.xml" : ""));
                 plat::debug_log("[EPUB load] reject: encrypted/garbled container");
                 return false;
             }
@@ -1066,6 +1076,9 @@ bool EPUBBook::load(const std::string& epub_path)
             m_error = "EPUB spine 中有 " + std::to_string(m_spine_dangling) +
                       " 个条目引用不存在的 manifest id（包文档损坏）";
             m_errorKind = LoadErrorKind::Corrupt;
+            record_failure(bookfail::LoadErrorStage::Manifest, "SPINE-01",
+                           "dangling idrefs=" + std::to_string(m_spine_dangling) +
+                               ", manifest=" + std::to_string(m_ocf_pkg.manifest.size()));
             plat::debug_log("[EPUB load] reject: dangling spine idrefs=" +
                    std::to_string(m_spine_dangling));
             return false;
@@ -1074,6 +1087,10 @@ bool EPUBBook::load(const std::string& epub_path)
                   "' spine=" + std::to_string(m_ocf_pkg.spine.size()) +
                   " manifest=" + std::to_string(m_ocf_pkg.manifest.size());
         m_errorKind = LoadErrorKind::Corrupt;
+        record_failure(bookfail::LoadErrorStage::Manifest, "OPF-01",
+                       "rootfile='" + m_ocf_pkg.rootfile +
+                           "', spine=" + std::to_string(m_ocf_pkg.spine.size()) +
+                           ", manifest=" + std::to_string(m_ocf_pkg.manifest.size()));
         plat::debug_log("[EPUB load] reject: rootfile/spine empty");
         return false;
     }

@@ -178,6 +178,8 @@ std::string load_homepage_template();
 std::string home_meta_line(const BookStat& b, const StatsData& sd, bool withAuthor);
 std::string compose_homepage_html();
 std::string compose_error_html(int errorKind, const std::string& msg);   // B6：按类别分派文案
+// 结构化版：错误码/失败阶段/涉及文件/技术细节进错误页；无结构化字段时内部退回上面那个重载。
+std::string compose_error_html(const notify::LoadFailureInfo& failure);
 std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（不伪装主页）
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
 void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）

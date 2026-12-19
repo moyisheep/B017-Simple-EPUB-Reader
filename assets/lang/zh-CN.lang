@@ -695,6 +695,21 @@ dlg.prefs.html_hint|更多排版、字体与快捷键设置请进入“高级设
 msg.err_eyebrow|无法打开
 msg.err.action_open|打开其他文件
 msg.err.action_home|返回首页
+msg.err.label_code|错误码
+msg.err.label_stage|失败阶段
+msg.err.label_file|涉及文件
+msg.err.action_copy|复制技术细节
+msg.err.report_title|SimpleReader 错误报告
+msg.err.report_app|版本
+msg.err.report_time|时间
+msg.err.report_message|消息
+msg.err.report_detail|技术细节
+msg.err.stage.probe|打开文件 / 探测格式
+msg.err.stage.container|容器解包
+msg.err.stage.manifest|包结构与元数据
+msg.err.stage.encoding|文本编码
+msg.err.stage.resource|包内资源读取
+msg.err.stage.render|排版 / 首帧
 chapter.empty.eyebrow|空章节
 chapter.empty.prev|上一章
 chapter.empty.next|下一章

@@ -14,6 +14,7 @@
 #include "SettingsWindow.h"          // 设置页：全自绘界面（PNG 取证）
 #include "StatsWindow.h"             // 统计页：全自绘界面（书目/章节拆分与排序）
 #include "UiKit.h"                   // 查找命中列表：统一字体与配色
+#include "ErrorReport.h"              // 错误页：结构化失败字段（错误码/阶段/文件/细节）
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
 #include <wx/frame.h>                // 设置页无头导出：临时承载窗
 #include <wx/sizer.h>                // 设置页无头导出：布局
@@ -417,14 +418,9 @@ std::string compose_homepage_html()
     v.card   = hex4f(tok.content_bg);
     v.inset  = hex8(tok.status_bg);
     v.hover  = hex8(tok.hover_bg);
-    // 样式片段：变量名与 HtmlPanel::theme_css() 完全一致，页面共享同一套口径。
-    v.themeVars = ":root{--sr-bg:" + v.bg + ";--sr-text:" + v.text +
-                  ";--sr-text2:" + v.text2 + ";--sr-accent:" + v.accent +
-                  ";--sr-border:" + v.border + ";--sr-card:" + v.card +
-                  ";--sr-inset:" + v.inset +
-                  ";--sr-accent-soft:" + hex8(tok.accent_soft) +
-                  ";--sr-track:" + hex8(tok.track_bg) +
-                  ";--sr-hover:" + v.hover + ";}";
+    // 样式片段：唯一出口是 ui_css::theme_vars()（规范 §4.3）。
+    // 页面不再自造 --sr-* 组合，新增变量只改那一处。
+    v.themeVars = ui_css::theme_vars(tok);
     v.uiCss = ui_css::base();
     v.brandMark = app_brand_mark_html();
 
@@ -579,13 +575,16 @@ std::string compose_homepage_html()
 }
 
 // ---- moved from wx_portable_host.cpp line 1211 ----
-std::string compose_error_html(int errorKind, const std::string& msg)
+namespace {
+
+// 按 LoadErrorKind 分派标题/说明文案（None 保持通用文案）。
+void pick_error_texts(int errorKind, const char*& titleKey, const char*& titleDef,
+                      const char*& bodyKey, const char*& bodyDef)
 {
-    // B6：按 LoadErrorKind 分派标题/说明文案（None 保持原通用文案）。
-    const char* titleKey = "msg.load_failed_title";
-    const char* titleDef = "文件加载失败";
-    const char* bodyKey  = "msg.load_failed_body";
-    const char* bodyDef  = "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。";
+    titleKey = "msg.load_failed_title";
+    titleDef = "文件加载失败";
+    bodyKey  = "msg.load_failed_body";
+    bodyDef  = "无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。";
     switch (static_cast<LoadErrorKind>(errorKind)) {
     case LoadErrorKind::NotFound:
         titleKey = "msg.err_notfound_title"; titleDef = "文件不存在";
@@ -615,20 +614,50 @@ std::string compose_error_html(int errorKind, const std::string& msg)
     default:
         break;
     }
+}
 
-    // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html，
-    // 错误详情收进等宽下陷块，出口给两个动作。
+std::string render_error_page(const char* titleKey, const char* titleDef, const char* bodyKey,
+                              const char* bodyDef, const std::string& msg, const std::string& meta,
+                              const std::string& tech)
+{
+    // 与其余 HTML 表面同一套设计口径：样式在 <exe>/ui/pages/error.html。
+    // meta/tech 为空时模板里对应块自然为空（老路径行为不变）。
     std::string html = ui_pages::render(ui_pages::load("error"), "{{detail}}", {
         {"base_css", ui_css::base()},
         {"eyebrow", std::string(lang::tr_or("msg.err_eyebrow", "无法打开"))},
         {"title", std::string(lang::tr_or(titleKey, titleDef))},
         {"body", std::string(lang::tr_or(bodyKey, bodyDef))},
         {"detail", escape_html(msg)},
+        {"meta", meta},
+        {"tech", tech.empty() ? std::string() : escape_html(tech)},
         {"action_open", std::string(lang::tr_or("msg.err.action_open", "打开其他文件"))},
         {"action_home", std::string(lang::tr_or("msg.err.action_home", "返回首页"))},
+        {"action_copy", std::string(lang::tr_or("msg.err.action_copy", "复制技术细节"))},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;
+}
+
+} // namespace
+
+std::string compose_error_html(int errorKind, const std::string& msg)
+{
+    const char *titleKey, *titleDef, *bodyKey, *bodyDef;
+    pick_error_texts(errorKind, titleKey, titleDef, bodyKey, bodyDef);
+    return render_error_page(titleKey, titleDef, bodyKey, bodyDef, msg, std::string(), std::string());
+}
+
+std::string compose_error_html(const notify::LoadFailureInfo& failure)
+{
+    // 无结构化信息（老路径/未标注解析器）→ 完全走旧渲染，行为与之前一致。
+    if (failure.kind == 0 && failure.stage == 0 && failure.code.empty() &&
+        failure.detail.empty() && failure.file.empty()) {
+        return compose_error_html(failure.kind, failure.message);
+    }
+    const char *titleKey, *titleDef, *bodyKey, *bodyDef;
+    pick_error_texts(failure.kind, titleKey, titleDef, bodyKey, bodyDef);
+    return render_error_page(titleKey, titleDef, bodyKey, bodyDef, failure.message,
+                             errorreport::meta_rows(failure), errorreport::tech_block(failure));
 }
 
 // P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时

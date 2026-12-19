@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -226,6 +227,34 @@ int main(int argc, char** argv) {
                 check(b.get_error().find("DRM") != std::string::npos,
                       "drm mobi error mentions DRM");
             }
+        }
+    }
+
+    // 4) E 轨道：结构化失败信息——稳定码 + 阶段 + 原始消息与 get_error() 一致。
+    //    全零容器在各自解析器的失败点被标注（EPUB ZIP-01 / MOBI / CHM）；
+    //    未标注的解析器由 bookfail::default_code(kind) 兜底，不在此强制断言。
+    {
+        struct CodeCase { const char* ext; const char* file; const char* code; };
+        const CodeCase cases[] = {
+            {"epub", "err_junk.epub", "ZIP-01"},
+            {"mobi", "err_junk.mobi", "MOBI-01"},
+            {"chm",  "err_junk.chm",  "CHM-01"},
+        };
+        for (const auto& c : cases) {
+            const fs::path cp = gen / c.file;
+            const std::string ps = cp.u8string();
+            std::shared_ptr<Book> b;
+            if (std::strcmp(c.ext, "epub") == 0) b = std::make_shared<EPUBBook>();
+            else if (std::strcmp(c.ext, "mobi") == 0) b = std::make_shared<mobi::MobiBook>();
+            else b = std::make_shared<CHMBook>();
+            const bool loaded = b->load(ps);
+            check(!loaded, "structure case must fail to load");
+            const bookfail::LoadFailure& f = b->load_failure();
+            check(f.code == c.code, std::string("stable code ") + c.code);
+            check(f.stage != bookfail::LoadErrorStage::None, "failure stage annotated");
+            check(f.message == b->get_error(), "failure message mirrors get_error()");
+            check(!f.file.empty(), "failure file non-empty");
+            check(bookfail::stage_name(f.stage)[0] != 0, "stage has a stable name");
         }
     }
 
