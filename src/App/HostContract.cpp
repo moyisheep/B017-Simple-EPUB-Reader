@@ -3227,8 +3227,36 @@ wxWindow* create_host(wxWindow* parent) {
             const int expW = pagedFull ? std::max(200, cw)
                                        : reading_text_layout_w(cw);
             const int curW = g_host.active->container ? g_host.active->container->layout_width() : -1;
-            const bool needReflow = !g_host.active->book || g_host.active->book->is_fxl() ||
-                                    (!reading_comic_spread_active() && curW != expW);
+            bool needReflow = !g_host.active->book || g_host.active->book->is_fxl() ||
+                              (!reading_comic_spread_active() && curW != expW);
+            // 同一组重排输入（书, 章, 模式, 期望版宽, 画布宽, 字号, 行距）已经排过
+            // 一次仍对不上 → 差异不来自这些输入，再排只会每 60ms 整章重排一次
+            // （32k 字章节 ~200ms/次，表现为帧率掉到个位数）。手排一次后收敛
+            // 就会在下一拍把守卫清掉，只有「排了也不变」的情况才被压住。
+            struct ReflowKey {
+                const void* book;
+                int spine;
+                int mode;
+                int expW;
+                int cw;
+                int font;
+                int line;
+                bool operator==(const ReflowKey& o) const {
+                    return book == o.book && spine == o.spine && mode == o.mode &&
+                           expW == o.expW && cw == o.cw && font == o.font && line == o.line;
+                }
+            };
+            static ReflowKey lastKey{nullptr, -1, -1, -1, -1, -1, -1};
+            const ReflowKey key{
+                g_host.active->book.get(), g_host.active->cur_spine,
+                static_cast<int>(resolve_scroll_mode()), expW, cw, g_cfg.font_size,
+                static_cast<int>(std::lround(g_cfg.line_height * 100.0f))};
+            if (needReflow) {
+                needReflow = !(lastKey == key);
+                lastKey = key;
+            } else {
+                lastKey = ReflowKey{nullptr, -1, -1, -1, -1, -1, -1};
+            }
             if (needReflow) {
                 render_current_chapter();
             } else {
