@@ -4,6 +4,7 @@
 #include "SdlCompatInternal.h"
 #include "../Platform.h"   // plat::ui_scale / apply_ui_scale（公开面声明）
 #include "../DebugLog.h"   // plat::debug_log（SR_DEBUG 下写 sr_debug.log）
+#include "../StatsFormat.h"
 
 #include <SDL3/SDL.h>
 
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <atomic>
 #include <vector>
 
 #if defined(_WIN32)
@@ -666,106 +668,6 @@ bool plat::direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, in
     return true;
 }
 
-// 条带平移直写：滚动条带复用帧的窗口表面里，[py,py+ch) 正好是上一帧画布像素，
-// 因此只需在表面内整体平移 dyRows 行，再转换写入新露出的 stripRows 行，省掉整帧
-// RGB→表面转换（实测 2.5–3.3ms/帧）。dyRows>0：内容下移（新行在顶部）；<0：内容上移。
-bool plat::direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
-                                   const unsigned char* stripRgb, int stripRows, int srcStride)
-{
-    SrTop* t = top_of(w);
-    if (!t || !t->sdl || !t->directValid || !stripRgb) {
-        static int n = 0;
-        if (++n % 60 == 1 && std::getenv("SR_DEBUG")) {
-            char tb[128];
-            std::snprintf(tb, sizeof(tb), "[sh] fail early t=%d direct=%d\n",
-                          t ? 1 : 0, t ? (int)t->directValid : -1);
-            plat::debug_log(tb);
-        }
-        return false;
-    }
-    if (!w || !w->impl_ || std::getenv("SR_NO_DIRECT_PRESENT")) return false;
-    if (dyRows == 0 || stripRows <= 0 || stripRows < std::abs(dyRows)) return false;
-    // 有可见浮层压住画布时不直写（否则会把浮层像素平移/擦掉）。
-    if (t->win && w->impl_) {
-        int ox, oy;
-        window_abs_logical(w, t, ox, oy);
-        const SrIRect wr = SrIRect::MakeLTRB(ox, oy, ox + w->impl_->rect.width,
-                                             oy + w->impl_->rect.height);
-        for (wxWindow* c : t->win->children_) {
-            if (!c || !c->impl_ || !c->impl_->overlay || c->impl_->hidden) continue;
-            int cx, cy;
-            window_abs_logical(c, t, cx, cy);
-            const SrIRect cr = SrIRect::MakeLTRB(cx, cy, cx + c->impl_->rect.width,
-                                                 cy + c->impl_->rect.height);
-            if (cr.fLeft < wr.fRight && cr.fRight > wr.fLeft &&
-                cr.fTop < wr.fBottom && cr.fBottom > wr.fTop)
-                return false;
-        }
-    }
-    int ox, oy;
-    window_abs_logical(w, t, ox, oy);
-    const int px = static_cast<int>(std::lround(ox * t->scale));
-    const int py = static_cast<int>(std::lround(oy * t->scale));
-    SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
-    if (!ws) return false;
-    if (px < 0 || py < 0 || px >= ws->w || py >= ws->h) return false;
-    const int cw = std::min(wpx, ws->w - px);
-    const int ch = std::min(hpx, ws->h - py);
-    if (cw <= 0 || ch <= 0 || stripRows > ch) return false;
-    // 上次直写矩形必须正好是本画布区域，否则表面内容不可平移。
-    if (t->directCanvasRect.fLeft != px || t->directCanvasRect.fTop != py ||
-        t->directCanvasRect.fRight != px + cw || t->directCanvasRect.fBottom != py + ch) {
-        static int n = 0;
-        if (++n % 60 == 1 && std::getenv("SR_DEBUG")) {
-            char tb[192];
-            std::snprintf(tb, sizeof(tb), "[sh] rect mismatch dr=%d,%d-%d,%d want=%d,%d-%d,%d\n",
-                          t->directCanvasRect.fLeft, t->directCanvasRect.fTop,
-                          t->directCanvasRect.fRight, t->directCanvasRect.fBottom,
-                          px, py, px + cw, py + ch);
-            plat::debug_log(tb);
-        }
-        return false;
-    }
-    const auto sl0 = std::chrono::steady_clock::now();
-    if (!SDL_LockSurface(ws)) return false;
-    const auto sc0 = std::chrono::steady_clock::now();
-    const int bpp = SDL_BYTESPERPIXEL(ws->format);
-    unsigned char* base = static_cast<unsigned char*>(ws->pixels);
-    const std::size_t pitch = static_cast<std::size_t>(ws->pitch);
-    const std::size_t rowBytes = static_cast<std::size_t>(cw) * bpp;
-    const std::ptrdiff_t shift = static_cast<std::ptrdiff_t>(dyRows) * static_cast<std::ptrdiff_t>(pitch);
-    unsigned char* canvasTop = base + static_cast<std::size_t>(py) * pitch +
-                               static_cast<std::size_t>(px) * bpp;
-    // 表面内按行平移（区间重叠：memmove 双向都安全）。
-    if (dyRows > 0) {
-        std::memmove(canvasTop + shift, canvasTop,
-                     static_cast<std::size_t>(ch - dyRows) * rowBytes);
-    } else {
-        std::memmove(canvasTop, canvasTop - shift,
-                     static_cast<std::size_t>(ch + dyRows) * rowBytes);
-    }
-    // 新露出条带：dyRows>0 在顶部（0..stripRows），否则在底部。
-    const int stripY = dyRows > 0 ? py : py + ch - stripRows;
-    unsigned char* dst = base + static_cast<std::size_t>(stripY) * pitch +
-                         static_cast<std::size_t>(px) * bpp;
-    const bool ok = convert_rgb24_to_surface(stripRgb, cw, stripRows, srcStride, dst,
-                                                ws->pitch, ws, SDL_GetPixelFormatDetails(ws->format));
-    SDL_UnlockSurface(ws);
-    if (!ok) return false;
-    SDL_Rect r{px, py, cw, ch};
-    if (!std::getenv("SR_NO_PRESENT")) SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
-    t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
-    t->directCanvasRect = t->directRect;
-    t->directValid = true;
-    static long long shifted = 0;
-    if (++shifted % 120 == 1 && std::getenv("SR_DEBUG")) {
-        char b[96];
-        std::snprintf(b, sizeof(b), "[sh] ok count=%lld rows=%d", shifted, stripRows);
-        plat::debug_log(b);
-    }
-    return true;
-}
-
 void plat::direct_present_commit(wxWindow* w)
 {
     if (SrTop* t = top_of(w)) t->skipReadback = true;
@@ -806,6 +708,15 @@ struct SrPaintTimer {
 };
 } // namespace
 
+// 跳转帧标记：App 侧远跳/采纳时调一次，下一次 paint_toplevel 记成 kind=2，
+// 便于把「跳转帧」从滚动帧与空闲帧里剔出去（跳转帧含异步排版，不代表稳态成本）。
+static std::atomic<int> g_frameJump{0};
+
+void plat::mark_jump_frame()
+{
+    g_frameJump.store(1, std::memory_order_relaxed);
+}
+
 static void paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
@@ -813,6 +724,38 @@ static void paint_toplevel(SrTop* t)
     SrPaintTimer srPaintTimer;
     const bool srPaintTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
     const std::chrono::steady_clock::time_point srPaintT0 = srPaintTimer.t0;
+    // 分段耗时（µs）：setup=尺寸/脏区，bg=背景填充，tree=子窗树绘制（含 App 正文），
+    // conv=RGBA→窗口表面转换，up=SDL_UpdateWindowSurfaceRects 上传。
+    // 输出到独立文件 sr_top_paint_stats.txt（App 侧那行写 sr_paint_stats.txt，不混）。
+    using SrClock = std::chrono::steady_clock;
+    auto us_since = [](SrClock::time_point a) {
+        return std::chrono::duration<double, std::micro>(SrClock::now() - a).count();
+    };
+    static const bool srPaintStats = std::getenv("SR_PAINT_STATS") != nullptr;
+    static FILE* srTopFp = nullptr;
+    static SrClock::time_point srPrevEnd = srPaintT0;
+    static long long srTopFrames = 0;
+    if (srPaintStats && !srTopFp) {
+        const char* dir = std::getenv("SR_SETTINGS_DIR");
+        std::string path = dir && *dir ? std::string(dir) : std::string(".");
+        if (path.back() != '/' && path.back() != '\\') path += '/';
+        path += "sr_top_paint_stats.txt";
+        srTopFp = plat::fopen_utf8(path, "wb");
+    }
+    double srUsSetup = 0.0, srUsBg = 0.0, srUsTree = 0.0, srUsConv = 0.0, srUsUp = 0.0;
+    auto sr_emit = [&](bool direct) {
+        if (!srPaintStats || !srTopFp) return;
+        const SrClock::time_point now = SrClock::now();
+        const double gapMs = std::chrono::duration<double, std::milli>(now - srPrevEnd).count();
+        srPrevEnd = now;
+        const int kind = (plat::paint_count == 1)
+                             ? 1
+                             : (g_frameJump.exchange(0, std::memory_order_relaxed) ? 2 : 0);
+        stats::stats_printf(srTopFp, stats::kTopPaintFormat, kind, direct ? 1 : 0, gapMs,
+                            srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp,
+                            std::chrono::duration<double, std::micro>(now - srPaintT0).count());
+        if ((++srTopFrames & 31) == 0) std::fflush(srTopFp);
+    };
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
     if (pw <= 0 || ph <= 0) return;
@@ -890,7 +833,10 @@ static void paint_toplevel(SrTop* t)
             break;
         }
     }
+    srUsSetup = us_since(srPaintT0);
+    const SrClock::time_point srBgStart = SrClock::now();
     if (!filledByOpaqueChild) canvas->drawPaint(SrRGBA{240, 240, 240, 255});
+    srUsBg = us_since(srBgStart);
     canvas->scale(t->scale);
     const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;
@@ -909,6 +855,8 @@ static void paint_toplevel(SrTop* t)
     g_paint_dirty = prevDirty;
     canvas->restore();
     const auto srPaintT1 = std::chrono::steady_clock::now();
+    srUsTree = std::chrono::duration<double, std::micro>(srPaintT1 - srPaintT0).count()
+             - srUsSetup - srUsBg;
     if (srPaintTrace) {
         std::fprintf(stderr, "[paint.tree] event=%.1f\n", g_paint_event_ms);
         std::fflush(stderr);
@@ -960,6 +908,8 @@ static void paint_toplevel(SrTop* t)
         t->dirty = false;
         t->dirtyAll = false;
         t->dirtyRect.setEmpty();
+        srUsConv = us_since(srPaintT1);
+        sr_emit(true);
         return;
     }
 
@@ -985,9 +935,13 @@ static void paint_toplevel(SrTop* t)
         if (convert_rgba32_to_surface(src, dw, dh, pw * 4, dst, ws->pitch, ws,
                                          SDL_GetPixelFormatDetails(ws->format))) {
             const auto srPaintT3 = std::chrono::steady_clock::now();
+            srUsConv = std::chrono::duration<double, std::micro>(srPaintT3 - srPaintT2).count();
+            const SrClock::time_point srUpStart = SrClock::now();
             SDL_Rect rect{px0, py0, dw, dh};
             SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
+            srUsUp = us_since(srUpStart);
             const auto srPaintT4 = std::chrono::steady_clock::now();
+            sr_emit(false);
             t->dirty = false;
             t->dirtyAll = false;
             t->dirtyRect.setEmpty();

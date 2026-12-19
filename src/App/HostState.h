@@ -230,8 +230,13 @@ struct HostState {
     wxTimer* scrollAnimTimer = nullptr;
     struct SmoothScrollState {
         bool        active = false;
-        float       target = 0.0f;     // 目标 scroll_y（文档 px）
+        float       target = 0.0f;     // 目标 scroll_y（锚点章内文档 px；非连续流模式）
         float       expected = 0.0f;   // 上帧写回的 scroll_y（检测外部滚动介入）
+        // 连续流：动画跑在全局坐标 G 上（G = prefix(锚点) + scroll_y）。跨章只换锚点、
+        // 不换坐标系，所以章界既不重置目标也不打断动画——这是「像无限滚动」的关键。
+        bool        global = false;    // 本段动画是否跑在全局坐标上（模式切换即重启）
+        double      targetG = 0.0;     // 目标全局坐标（文档 px）
+        double      expectedG = 0.0;   // 上帧写回的全局坐标（检测外部滚动介入）
         float       zoom = 1.0f;
         int         spine = 0;
         const void* doc = nullptr;

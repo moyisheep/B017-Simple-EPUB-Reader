@@ -416,14 +416,14 @@ namespace plat {
 
     // ---- 直写落屏（阅读画布快速通道，跳过软件画布往返）----
     bool direct_present_eligible(wxWindow* w);
-    bool direct_present_strip_shift(wxWindow* w, int wpx, int hpx, int dyRows,
-                                    const unsigned char* stripRgb, int stripRows, int srcStride);
 } // namespace plat
 
 namespace plat {
     // 上一帧 paint_toplevel 总耗时（ms）：合成+子窗绘制+上屏全过程，SR_PAINT_STATS 用。
     extern double last_toplevel_ms;
     extern long long paint_count;   // SR_LOOP_STATS：paint_toplevel 调用次数
+    // 诊断分组：标记下一帧为「跳转帧」（远跳/采纳），便于从稳态帧里剔除。
+    void mark_jump_frame();
 } // namespace plat
 
 namespace plat {

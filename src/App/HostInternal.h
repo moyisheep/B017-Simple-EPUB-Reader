@@ -394,9 +394,10 @@ void stream_install_doc(int spine, litehtml::document::ptr doc,
                         std::shared_ptr<PortableContainer> container, float height);
 void stream_request_window();                      // 按视口跨章数向 worker 申请预排版
 void stream_apply_pending();                       // 邻章到位后继续挂起的全局目标
-void paint_cont_stream(int w, int h);              // 交集驱动绘制（视口跨多章）
+bool paint_flow_slices(int w, int h);              // 连续流统一切片绘制（flow::plan）
 // 文档系纵坐标对齐整设备像素（整帧重绘与条带复用共用同一像素网格）。
 float snap_doc_y(float y_doc);
+float host_device_scale();                          // 文档系 → 设备行换算比（zoom×dsf）
 void continuous_scroll_stream(float dyDoc, bool light);       // 全局坐标推进（ChapterStream）
 bool stream_pool_holds(const void* doc);          // 窗口池是否持有该文档（保活判据）
 int stream_window_radius();                      // 窗口半径（按视口跨章数自适应）

@@ -1,5 +1,6 @@
 // C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
 #include "HostInternal.h"
+#include "FlowPlan.h"
 #include "HostImageUtil.h"
 #include "../Book/TextUtil.h"
 #include "FootnotePopup.h"
@@ -10,6 +11,7 @@
 
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -162,6 +164,120 @@ static void poll_test_hooks_body()
         }
         f.close();
         std::filesystem::remove(dir + "sr_test_close_tab.txt", hookEc);
+    }
+    {
+        // 条带复用自检闸门：把「条带合成出来的基帧」与「同一状态整帧重绘」逐字节
+        // 比较。两者相等 ⇒ 条带复用没有留下任何旧行/鬼影；不等 ⇒ 输出首个差异 offset。
+        if (std::filesystem::exists(dir + "sr_test_strip_gate.txt")) {
+            std::filesystem::remove(dir + "sr_test_strip_gate.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_strip_gate_done.txt", std::ios::trunc);
+            TabState* a = g_host.active;
+            if (rf && a && a->baseFrame.Ok() && a->baseFrameValid) {
+                auto hash_frame = [](const wxImage& img) {
+                    const unsigned char* p = img.GetData();
+                    if (!p) return std::uint64_t{0};
+                    const std::size_t n = static_cast<std::size_t>(img.GetWidth()) *
+                                          static_cast<std::size_t>(img.GetHeight()) * 3u;
+                    std::uint64_t h = 1469598103934665603ull;
+                    for (std::size_t i = 0; i < n; ++i)
+                        h = (h ^ p[i]) * 1099511628211ull;
+                    return h;
+                };
+                const int w0 = a->baseFrame.GetWidth();
+                const int h0 = a->baseFrame.GetHeight();
+                const std::uint64_t composed = hash_frame(a->baseFrame);
+                invalidate_base_frame();
+                if (g_host.canvas) {
+                    g_host.canvas->Refresh(false);
+                    g_host.canvas->Update();
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                const std::uint64_t redrawn = hash_frame(a->baseFrame);
+                // 单像素所有者断言：落屏帧（displayFrame 镜像）必须与基帧逐字节一致。
+                // 若有人重新引入「窗口表面单独平移」，镜像与基帧就会分叉 → mirror_equal=0。
+                sync_display_frame(a);
+                const std::uint64_t mirror = a->displayFrame.Ok() ? hash_frame(a->displayFrame) : 0;
+                rf << "composed=" << composed
+                   << " redrawn=" << redrawn
+                   << " mirror_equal=" << (mirror == composed ? 1 : 0)
+                   << " equal=" << (composed == redrawn ? 1 : 0)
+                   << " w=" << w0 << " h=" << h0
+                   << " spine=" << a->cur_spine
+                   << " scroll=" << a->scroll_y << '\n';
+            }
+        }
+    }
+    {
+        // 连续流绘制计划取证：转储 flow::plan 的切片表 + 相邻切片接缝误差 +
+        // 单元就绪状态；可选第二行给定截图文件名，则先强制一次整帧离屏渲染
+        // 再落 PNG（流式条带帧的 target 只有条带高，不能直接当截图）。
+        if (std::filesystem::exists(dir + "sr_test_flow_plan.txt")) {
+            std::string shot;
+            { std::ifstream f(dir + "sr_test_flow_plan.txt"); std::getline(f, shot); }
+            std::filesystem::remove(dir + "sr_test_flow_plan.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_flow_plan_done.txt", std::ios::trunc);
+            TabState* a = g_host.active;
+            if (rf && a && a->book && book_metrics_active()) {
+                const double vh = static_cast<double>(viewport_h_doc());
+                const double g = stream_global_y();
+                const flow::Plan sliced = flow::plan(a->bookMetrics, g, vh);
+                rf << "spine=" << a->cur_spine
+                   << " scroll=" << a->scroll_y
+                   << " g=" << g
+                   << " plan_g=" << sliced.global
+                   << " total=" << a->bookMetrics.total()
+                   << " prefix=" << a->bookMetrics.prefix(a->cur_spine)
+                   << " ah=" << a->bookMetrics.height(stream_anchor_unit())
+                   << " doc_h=" << a->doc_h
+                   << " vh=" << vh
+                   << " zoom=" << a->zoom
+                   << " slices=" << sliced.slices.size() << '\n';
+                double worst_gap = 0.0;
+                bool have_previous = false;
+                double previous_bottom = 0.0;
+                int ready = 0;
+                for (const flow::Slice& slice : sliced.slices) {
+                    bool is_ready = true;
+                    if (resolve_scroll_mode() == ScrollMode::ChapterStream) {
+                        is_ready = (slice.unit == a->cur_spine) ||
+                                   (a->contStream.count(slice.unit) > 0 &&
+                                    a->contStream.at(slice.unit).doc != nullptr);
+                    }
+                    if (is_ready) ++ready;
+                    if (have_previous) {
+                        const double gap = slice.clip_top - previous_bottom;
+                        if (std::fabs(gap) > std::fabs(worst_gap)) worst_gap = gap;
+                    }
+                    previous_bottom = slice.clip_top + slice.clip_height;
+                    have_previous = true;
+                    rf << "slice unit=" << slice.unit
+                       << " top=" << slice.top
+                       << " h=" << slice.height
+                       << " clip_top=" << slice.clip_top
+                       << " clip_h=" << slice.clip_height
+                       << " ready=" << (is_ready ? 1 : 0) << '\n';
+                }
+                rf << "seam_gap=" << worst_gap
+                   << " ready=" << ready << "/" << sliced.slices.size() << '\n';
+            }
+            if (!shot.empty() && normalize_shot_name(shot)) {
+                while (!shot.empty() && (shot.back() == '\r' || shot.back() == '\n'))
+                    shot.pop_back();
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + shot;
+                invalidate_base_frame();
+                if (g_host.canvas) {
+                    g_host.canvas->Refresh(false);
+                    g_host.canvas->Update();
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                const bool ok = g_host.active->target &&
+                                g_host.active->target->save_png(out);
+                std::ofstream rd(dir + "sr_test_flow_plan_png.txt", std::ios::trunc);
+                if (rd) rd << "ok=" << (ok ? 1 : 0) << " out=" << out << '\n';
+            }
+        }
     }
     {
         if (std::filesystem::exists(dir + "sr_test_snapshot.txt")) {

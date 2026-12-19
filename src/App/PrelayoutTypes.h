@@ -115,6 +115,8 @@ struct SegStat {
     std::atomic<std::uint64_t> n{0};
 };
 extern SegStat g_segLayout, g_segDecode, g_segBake, g_segCopy;
+// 滚动帧细分：条带平移（基帧 memmove + 新露出条带绘制）。present 由时间戳给出。
+extern SegStat g_segStrip;
 // 烘焙内部再分：整页绘制（begin/clear/draw/end）与像素转换（image 创建 + RGBA→RGB）。
 extern SegStat g_segBakeDraw, g_segBakeConv;
 extern std::atomic<std::uint64_t> g_paintFrames;

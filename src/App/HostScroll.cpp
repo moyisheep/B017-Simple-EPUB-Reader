@@ -1,8 +1,25 @@
 // HostScroll.cpp — B1：滚动引擎子系统。
 // 从 HostContract.cpp 提取，独立编译单元。改滚动逻辑只重编本文件。
 #include "HostInternal.h"
+#include "FlowPlan.h"
 
 namespace ui_portable {
+
+// 平滑滚动是否跑全局坐标：只有连续流（章带模型 + 高度表就绪）才有 G。
+static bool smooth_global_active() {
+    return g_host.active && g_host.active->book && stream_scroll_active() &&
+           book_metrics_active();
+}
+
+// 当前视口顶的全局坐标 G。
+static double smooth_global_pos() {
+    return g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
+           static_cast<double>(g_host.active->scroll_y);
+}
+
+static double smooth_global_max() {
+    return flow::max_global(g_host.active->bookMetrics, viewport_h_doc());
+}
 
 float scroll_limit_doc() {
     const ScrollMode mode = resolve_scroll_mode();
@@ -97,12 +114,15 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             const int nxt = a->cur_spine + step;
             float h = 0.0f;
             litehtml::document* d = stream_ensure_doc(nxt, h);
-            if (!d || h <= 0.0f) {
+            if (!d) {
+                // 文档还没回投：钉在锚点章边界等它，位置只前进不后退（pending_g 保留）。
                 a->contPendingG = g2;
                 a->scroll_y = (step > 0) ? std::max(0.0f, a->doc_h) : 0.0f;
                 blocked = true;
                 break;
             }
+            // h == 0 的空章/空白页也照此跨过：它不占高度，循环会继续走到真正的
+            // 落点单元。旧判据把 h<=0 和「未就绪」混写，空章会让晋升永远卡死。
             cont_promote(step, 0.0f, nxt);
         }
         if (blocked) break;
@@ -298,13 +318,19 @@ void smooth_scroll_wheel(int dy_px) {
         scroll_by(dy_px);
         return;
     }
+    const bool global = smooth_global_active();
+    // 全局坐标系下换章（锚点/document 变化）不是上下文切换：目标与余量都还在
+    // G 上，继续走就行，否则每过一章动画就重启一次（观感即章界顿一下）。
     const bool same_ctx =
-        ss.active && ss.doc == g_host.active->doc.get() &&
-        ss.spine == g_host.active->cur_spine &&
+        ss.active && ss.global == global &&
+        (global ? true
+                : ss.doc == g_host.active->doc.get() &&
+                  ss.spine == g_host.active->cur_spine) &&
         std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f;
     if (!same_ctx) {
         scroll_anim_stop(true);
         ss.active = true;
+        ss.global = global;
         ss.target = g_host.active->scroll_y;
         ss.expected = g_host.active->scroll_y;
         ss.zoom = g_host.active->zoom;
@@ -312,9 +338,28 @@ void smooth_scroll_wheel(int dy_px) {
         ss.doc = g_host.active->doc.get();
         ss.lastMs = smooth_now_ms();
         ss.accum = 0.0f;
+        if (global) {
+            ss.targetG = smooth_global_pos();
+            ss.expectedG = ss.targetG;
+        }
         scroll_timer_start();
     }
     const float zoom = std::max(0.25f, ss.zoom);
+    if (global) {
+        // 目标直接落在全局坐标上并按「整本书」钳制：章界不再是动画边界，
+        // 也就没有原来那条「越界即停止动画 + 一次 scroll_by 硬跳」的分支。
+        const float prevRemain = static_cast<float>(ss.targetG - smooth_global_pos());
+        if (prevRemain * static_cast<float>(dy_px) < 0.0f) ss.accum = 0.0f;
+        ss.targetG = flow::clamp_global(g_host.active->bookMetrics,
+                                       ss.targetG + static_cast<double>(dy_px) / zoom,
+                                       viewport_h_doc());
+        smooth_dbg_log("wheelG", 0.0, dy_px, static_cast<float>(ss.targetG));
+        ss.target = g_host.active->scroll_y;
+        ss.expected = g_host.active->scroll_y;
+        ss.spine = g_host.active->cur_spine;
+        ss.doc = g_host.active->doc.get();
+        return;
+    }
     float minY = 0.0f;
     float maxY = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
     if (continuous_handoff_eligible()) {
@@ -359,8 +404,13 @@ void on_scroll_anim_tick() {
         return;
     }
     if (!g_host.active || !g_host.canvas || !g_host.active->doc ||
-        ss.doc != g_host.active->doc.get() || ss.spine != g_host.active->cur_spine ||
         std::fabs(ss.zoom - g_host.active->zoom) > 1.0e-4f || !smooth_scroll_allowed()) {
+        scroll_anim_stop(true);
+        return;
+    }
+    const bool global = ss.global;
+    if (!global && (ss.doc != g_host.active->doc.get() ||
+                    ss.spine != g_host.active->cur_spine)) {
         scroll_anim_stop(true);
         return;
     }
@@ -368,13 +418,26 @@ void on_scroll_anim_tick() {
     double dt = now - ss.lastMs;
     ss.lastMs = now;
     dt = std::clamp(dt, 1.0, 64.0);
-    const float cur = g_host.active->scroll_y;
-    if (std::fabs(cur - ss.expected) > 0.75f) {
-        scroll_anim_stop(true);
-        return;
+    float remain = 0.0f;
+    if (global) {
+        // 全局坐标下的余量：锚点章怎么换都不影响它，跨章因此自然连续。
+        // 高度表在后台回投时 total 会变，目标每帧跟着上限收一次，不会滑出书尾。
+        ss.targetG = std::clamp(ss.targetG, 0.0, smooth_global_max());
+        const double gNow = smooth_global_pos();
+        if (std::fabs(gNow - ss.expectedG) > 0.75) {
+            scroll_anim_stop(true);
+            return;
+        }
+        remain = static_cast<float>(ss.targetG - gNow);
+    } else {
+        const float cur = g_host.active->scroll_y;
+        if (std::fabs(cur - ss.expected) > 0.75f) {
+            scroll_anim_stop(true);
+            return;
+        }
+        remain = ss.target - cur;
     }
     const float zoom = std::max(0.25f, ss.zoom);
-    const float remain = ss.target - cur;
     const float remPhys = remain * zoom;
     const float absRem = std::fabs(remPhys);
     if (absRem <= 2.0f) {
@@ -408,7 +471,15 @@ void on_scroll_anim_tick() {
     const float old_h = g_host.active->doc_h;
     scroll_by_impl(step, true);
     ss.expected = g_host.active->scroll_y;
-    if (g_host.active->doc.get() != old_doc && g_host.active->cur_spine != old_spine) {
+    const bool promoted =
+        g_host.active->doc.get() != old_doc && g_host.active->cur_spine != old_spine;
+    if (global) {
+        // G 不随锚点改变：只同步身份，目标与余量原样保留（章界不再有 promo 重定基）。
+        ss.expectedG = smooth_global_pos();
+        ss.spine = g_host.active->cur_spine;
+        ss.doc = g_host.active->doc.get();
+        if (promoted) smooth_dbg_log("promoG", 0.0, step, static_cast<float>(ss.expectedG));
+    } else if (promoted) {
         ss.target += g_host.active->cur_spine > old_spine ? -old_h : g_host.active->doc_h;
         ss.spine = g_host.active->cur_spine;
         ss.doc = g_host.active->doc.get();
