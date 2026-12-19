@@ -29,12 +29,12 @@ void expect_count(int got, int want, const char* what) {
 }
 
 // 编译期断言：直接引用实现侧使用的同一个常量（不是抄件），改字段忘同步实参就编不过。
-static_assert(stats::format_arg_count(stats::kPaintStatsFormat) == 20,
+static_assert(stats::format_arg_count(stats::kPaintStatsFormat) == 24,
               "SR_PAINT_STATS 分段行的字段数变了：同步实参");
 static_assert(stats::format_arg_count(stats::kPaintGeometryFormat) == 9,
               "几何行的字段数变了：同步实参");
 
-static_assert(stats::format_arg_count(stats::kTopPaintFormat) == 9,
+static_assert(stats::format_arg_count(stats::kTopPaintFormat) == 10,
               "顶层绘制分段行的字段数变了：同步实参");
 static_assert(stats::format_arg_count("plain text") == 0, "无转换符应为 0");
 static_assert(stats::format_arg_count("100%% done") == 0, "%% 不吃实参");

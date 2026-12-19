@@ -900,6 +900,9 @@ static void prefetch_ahead_images() {
     walk(g_host.active->doc->root());
 }
 
+// 镜像同步（displayFrame ← baseFrame）本帧累计耗时（ms），SR_PAINT_STATS 用。
+static double g_mirrorMs = 0.0;
+
 // SR_PAINT_STATS / SR_TRACE=perf：滚动帧分段耗时（env 存在才生效）。每帧一行，单位 μs：
 //   f        帧号            total    本帧 paint 总耗时
 //   scene    begin+背景+正文  bg       画布初始化 + 背景图
@@ -1003,6 +1006,8 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
     const std::uint64_t dStrip = stripNow >= stripUs ? stripNow - stripUs : stripNow;
     copyUs = copyNow;
     stripUs = stripNow;
+    const double mirrorMs = g_mirrorMs;   // 镜像同步耗时：读后清零，避免跨帧累加
+    g_mirrorMs = 0.0;
     const render::DrawProfile prof = render::take_draw_profile();
     stats::stats_printf(fp, stats::kPaintStatsFormat,
                  frames, auto_ms, dc_ms, begin_ms, begin_ms + bg_ms + doc_ms, bg_ms, doc_ms,
@@ -1011,6 +1016,8 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                  prof.text_ms, static_cast<long long>(prof.text_calls),
                  prof.image_ms, static_cast<long long>(prof.image_calls),
                  prof.text_pre_ms, prof.text_blit_ms,
+                 mirrorMs,
+                 plat::last_direct_lock_ms, plat::last_direct_conv_ms, plat::last_direct_upd_ms,
                  plat::last_toplevel_ms, ts);
     const FrameGeometry geo = frame_geometry_snapshot();
     stats::stats_printf(fp, stats::kPaintGeometryFormat,
@@ -1644,6 +1651,13 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
 void sync_display_frame(TabState* a)
 {
     if (!a || !a->displayMirrorStale) return;
+    struct MirrorTimer {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~MirrorTimer() {
+            g_mirrorMs += std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t0).count();
+        }
+    } mirrorTimer;
     if (!a->baseFrame.Ok() || !a->baseFrame.GetData()) return;
     const int w = a->baseFrame.GetWidth();
     const int h = a->baseFrame.GetHeight();

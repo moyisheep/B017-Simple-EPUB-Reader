@@ -70,7 +70,8 @@ void stats_printf(std::FILE* fp, const char* format, Args... args) {
 constexpr char kPaintStatsFormat[] =
     "f=%d total=%.0f auto=%.0f dc=%.0f scene=%.0f bg=%.0f draw=%.0f "
     "read=%.0f copy=%llu strip=%llu present=%.0f band=%d "
-    "text=%.0f/%lld img=%.0f/%lld tb=%.0f/%.0f top=%.0f @%.1f\n";
+    "text=%.0f/%lld img=%.0f/%lld tb=%.0f/%.0f mirror=%.2f "
+    "dlock=%.2f dconv=%.2f dup=%.2f top=%.0f @%.1f\n";
 constexpr char kPaintGeometryFormat[] =
     "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d\n";
 
@@ -78,7 +79,8 @@ constexpr char kPaintGeometryFormat[] =
 //   kind=1 开机首帧；kind=2 跳转帧（由 App 侧 mark_jump_frame 标记）；0 普通帧
 //   direct=1 表示该帧走了「直写落屏」快通道（连续滚动条带帧）
 //   gap 与本帧的间隔（ms），用来把「滚动中」与「空闲帧」分开统计
+//   walk = tree 减去各子窗 paint 事件累计 = 子窗遍历/裁剪/背景的纯框架开销
 constexpr char kTopPaintFormat[] =
-    "T kind=%d direct=%d gap=%.1f setup=%.0f bg=%.0f tree=%.0f conv=%.0f up=%.0f total=%.0f\n";
+    "T kind=%d direct=%d gap=%.1f setup=%.0f bg=%.0f tree=%.0f conv=%.0f up=%.0f walk=%.0f total=%.0f\n";
 
 } // namespace stats
