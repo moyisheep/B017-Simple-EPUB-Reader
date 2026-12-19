@@ -866,7 +866,7 @@ private:
         DrawSidebar(cv, sz, t);
         stage("sidebar", r1);
         const auto r2 = std::chrono::steady_clock::now();
-        DrawHeader(cv, sz, t);
+        DrawHeader(cv, t);
         stage("header", r2);
 
         // 内容滚动区：扁平排版——区块之间只用留白与 1px 发丝线区隔，
@@ -922,7 +922,7 @@ private:
         }
     }
 
-    void DrawHeader(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawHeader(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
@@ -945,7 +945,6 @@ private:
         cv.Text(U8(Tr("dlg.prefs.close", "完成")),
                 doneRect_.x + (doneRect_.width - ext.x) / 2,
                 doneRect_.y + (doneRect_.height - ext.y) / 2, f, OnAccent(t));
-        (void)sz;
     }
 
     void DrawItem(uikit::Canvas& cv, int idx, const theme::ThemeTokens& t, const wxSize& sz)
@@ -1525,8 +1524,6 @@ private:
 
     long CaretFromX(const Item& it, const wxString& val, int clickX) const
     {
-        const int fw = it.id.rfind("key_", 0) == 0 ? S(210) : S(180);
-        (void)fw;
         wxClientDC dc(const_cast<SettingsPanel*>(this));
         uikit::Canvas cv(dc);
         const wxFont f = uikit::Font(10.5);

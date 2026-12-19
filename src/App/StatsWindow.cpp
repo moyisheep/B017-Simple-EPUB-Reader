@@ -176,15 +176,15 @@ public:
         const int top = ContentTop();
         dc.SetClippingRegion(0, top, sz.x, std::max(0, sz.y - top));
         switch (page_) {
-        case kOverview: DrawOverview(cv, sz, t); break;
+        case kOverview: DrawOverview(cv, t); break;
         case kBooks:    DrawBooks(cv, sz, t); break;
-        case kRhythm:   DrawRhythm(cv, sz, t); break;
+        case kRhythm:   DrawRhythm(cv, t); break;
         case kChapters: DrawChapters(cv, sz, t); break;
         default: break;
         }
         dc.DestroyClippingRegion();
 
-        DrawScrollbar(cv, sz, t);
+        DrawScrollbar(cv, t);
     }
 
 private:
@@ -217,7 +217,6 @@ private:
 
     void RecalcLayout()
     {
-        const wxSize sz = GetClientSize();
         int navTop = S(96);
         for (int i = 0; i < kNavCount; ++i) {
             navRects_[i] = wxRect(S(14), navTop + i * S(42), SidebarW() - S(28), S(38));
@@ -239,7 +238,6 @@ private:
         default: break;
         }
         scroll_ = std::clamp(scroll_, 0, MaxScroll());
-        (void)sz;
     }
 
     int NavIndexForPage(int page) const
@@ -513,7 +511,7 @@ private:
         cv.Text(U8(label), x + S(14), y + S(4), uikit::Font(10, true), Col(t.text_secondary));
     }
 
-    void DrawEmptyMessage(uikit::Canvas& cv, const wxSize& sz, const wxString& text,
+    void DrawEmptyMessage(uikit::Canvas& cv, const wxString& text,
                           const theme::ThemeTokens& t)
     {
         const wxFont f = uikit::Font(10.5);
@@ -521,7 +519,6 @@ private:
         const int cx = ContentX() + ContentW() / 2;
         const int cy = ContentTop() + ViewH() / 2 - S(20);
         cv.Text(text, cx - m.x / 2, cy - m.y / 2, f, Col(t.text_secondary));
-        (void)sz;
     }
 
     // ---------------- 顶栏 / 侧栏 ----------------
@@ -805,7 +802,7 @@ private:
         labAt(n - 1, Tr("stats.day.today", "今天"), true);
     }
 
-    void DrawOverview(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawOverview(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         const int x = ContentX();
         const int w = ContentW();
@@ -889,7 +886,6 @@ private:
         DrawSectionTitle(cv, x, y, Tr("stats.trend.title", "近 30 天阅读趋势"), t);
         y += SecTitleH();
         DrawTrend30(cv, wxRect(x, y, w, TrendH()), t);
-        (void)sz;
     }
 
     // ---------------- 书目 ----------------
@@ -899,7 +895,7 @@ private:
         if (n == 0) {
             const std::string key = data_.booksOk ? "stats.books.empty_hint" : "stats.books.empty";
             const std::string def = data_.booksOk ? "还没有阅读记录，打开一本书开始记录吧" : "（Books.db 无记录或不可读）";
-            DrawEmptyMessage(cv, sz, U8(Tr(key.c_str(), def.c_str())), t);
+            DrawEmptyMessage(cv, U8(Tr(key.c_str(), def.c_str())), t);
             return;
         }
         if (bookCols_.titleW <= 0) bookCols_ = ComputeBookCols();
@@ -991,11 +987,11 @@ private:
     void DrawChapters(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
     {
         if (selectedBook_ < 0 || selectedBook_ >= static_cast<int>(data_.books.size())) {
-            DrawEmptyMessage(cv, sz, U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节")), t);
+            DrawEmptyMessage(cv, U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节")), t);
             return;
         }
         if (chapters_.empty()) {
-            DrawEmptyMessage(cv, sz, U8(Tr("stats.chapter.empty_book", "还没有章节阅读记录")), t);
+            DrawEmptyMessage(cv, U8(Tr("stats.chapter.empty_book", "还没有章节阅读记录")), t);
             return;
         }
         if (chCols_.c[0].w <= 0) chCols_ = ComputeChCols();
@@ -1149,7 +1145,7 @@ private:
         }
     }
 
-    void DrawRhythm(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawRhythm(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         const int x = ContentX();
         const int w = ContentW();
@@ -1161,7 +1157,6 @@ private:
         DrawSectionTitle(cv, x, y, Tr("stats.hour.title", "24 小时时段分布"), t);
         y += SecTitleH();
         DrawHours(cv, wxRect(x, y, w, HourH()), t);
-        (void)sz;
     }
 
     // ---------------- 滚动条 ----------------
@@ -1185,14 +1180,13 @@ private:
         const int ty = tr.y + (ms > 0 ? static_cast<int>(std::lround(static_cast<double>(scroll_) / ms * travel)) : 0);
         return wxRect(tr.x, ty, tr.width, thumbH);
     }
-    void DrawScrollbar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawScrollbar(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         if (!ScrollbarVisible()) return;
         const wxRect tr = TrackRect();
         const wxRect th = ThumbRect();
         cv.Round(tr, S(3), Col(t.track_bg));
         cv.Round(th, S(3), (dragThumb_ || hoverScrollbar_) ? Col(t.accent) : Col(t.border));
-        (void)sz;
     }
 
     // ---------------- 命中检测 ----------------
