@@ -224,6 +224,8 @@ struct TabState {
     int      baseFrameLogH = 0;
     float    baseFrameScale = 0.0f;
     int      baseFrameStreamEpoch = -1;
+    // 连续流基帧「可视单元 + 就绪态」签名：邻章回投改变可视内容时条带复用必须失效。
+    uint64_t baseFrameFlowKey = 0;
     float    stripShiftCarry = 0.0f;
     wxRect   lastSelRefreshRect;
 
