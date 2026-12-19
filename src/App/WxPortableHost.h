@@ -69,7 +69,7 @@ void show_settings();
 void close_settings();
 // 设置项变更效果位（on_settings_* 返回值）：
 //   0        仅落盘/轻量动作，主视图无需重排，最多重绘一帧
-//   1        需要整章重排（字号/版宽/CSS/JS 等影响排版的项）
+//   1        需要整章重排（字号/版宽/CSS 等影响排版的项）
 //   2        主题已切换（关闭设置窗时统一提交）
 constexpr int kSetEffectRelayout = 1;
 constexpr int kSetEffectTheme = 2;

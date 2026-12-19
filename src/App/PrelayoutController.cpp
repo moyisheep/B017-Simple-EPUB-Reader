@@ -231,7 +231,7 @@ private:
             res->container->set_viewport(job.ctx->vw, job.ctx->vh);
             res->container->set_layout_w(job.ctx->layout_w);
             if (!html.empty()) {
-                // 章节 HTML 预处理（JS/Math/SVG/media/连续样式）也在 worker 完成。
+                // 章节 HTML 预处理（Math/SVG/media/连续样式）也在 worker 完成。
                 html = prepare_chapter_html_cfg(
                     job.ctx->book.get(), std::move(html), base, job.prep);
                 res->plain = html_to_plain(html);
@@ -489,7 +489,7 @@ void prelayout_refresh_context() {
     s_reqSubmitMs.clear();
 }
 
-// 提交一章预排版：HTML 预处理仍在 UI（JS/Math/SVG），createFromString+render 在 worker。
+// 提交一章预排版：HTML 预处理仍在 UI（Math/SVG），createFromString+render 在 worker。
 void prelayout_submit_spine(int spine, bool jump) {
     if (!g_host.active->book) return;
     const bool cont = continuous_active() && continuous_handoff_eligible();

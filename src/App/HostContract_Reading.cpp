@@ -497,7 +497,7 @@ litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
         prelayout_submit_spine(spine, false);
         return nullptr;
     }
-    // 文本书：相邻章与当前章走同一条预处理（JS/Math/SVG/media/连续样式），
+    // 文本书：相邻章与当前章走同一条预处理（Math/SVG/media/连续样式），
     // 并命中预排版队列的 ±2 预处理缓存；页族书保持原始 HTML（无需预处理）。
     const std::string html = g_host.active->book->is_paged()
         ? g_host.active->book->get_content(spineVec[static_cast<size_t>(spine)].href).html

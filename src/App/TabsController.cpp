@@ -195,7 +195,7 @@ bool tabs_switch_impl(int idx) {
         // 方案 A：切标签=重指 active 到该标签的 TabState。
         tab_state_activate(idx);
         TabState* ts = g_host.active;
-        // 已加载标签：文档/JS 引擎/位置/渲染对象全在 TabState 保活，
+        // 已加载标签：文档/位置/渲染对象全在 TabState 保活，
         // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
         if (plan.kind == uitabs::SwitchKind::Fast) {
             if (g_host.tabs && g_host.tabs->GetSelection() != idx) {

@@ -193,7 +193,7 @@ struct TabState {
     size_t pendingHitOffset = 0;
 
     // 左键手势：按下点（客户区）+ 是否已越过拖动阈值。点击与拖动分离后，
-    // 单击不再清选区/起选区，链接点击与 JS click 派发不受影响。
+    // 单击不再清选区/起选区，链接点击不受影响。
     bool      selArmed = false;
     bool      selDragging = false;
     sel::Point selDownClient{ 0.0f, 0.0f };

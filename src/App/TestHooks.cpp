@@ -441,7 +441,7 @@ static void poll_test_hooks_body()
         }
     }
     {
-        // 阶段 4 冒烟钩子：当前章纯文本落盘（验证 worker JS/Math 预处理产物）。
+        // 阶段 4 冒烟钩子：当前章纯文本落盘（验证 worker Math/SVG 预处理产物）。
         if (std::filesystem::exists(dir + "sr_test_plain.txt")) {
             std::filesystem::remove(dir + "sr_test_plain.txt", hookEc);
             std::ofstream rf(dir + "sr_test_plain_out.txt", std::ios::trunc);

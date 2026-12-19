@@ -514,16 +514,16 @@ int main(int argc, char** argv) {
 
     // 汇总
     int n = static_cast<int>(results.size());
-    int load_fail = 0, js_books = 0, css_miss_books = 0, font_fail_books = 0;
-    int js_ch = 0, css_req = 0, css_hit = 0;
+    int load_fail = 0, script_books = 0, css_miss_books = 0, font_fail_books = 0;
+    int script_chapters = 0, css_req = 0, css_hit = 0;
     int font_urls = 0, font_ok = 0, font_fail = 0, zero_h = 0;
     double layout_total = 0, load_total = 0;
     for (const auto& r : results) {
         if (!r.load_ok) { ++load_fail; continue; }
-        if (r.script_chapters > 0) ++js_books;
+        if (r.script_chapters > 0) ++script_books;
         if (!r.css_miss.empty()) ++css_miss_books;
         if (r.font_fail > 0) ++font_fail_books;
-        js_ch += r.script_chapters;
+        script_chapters += r.script_chapters;
         css_req += r.css_requests; css_hit += r.css_hits;
         font_urls += r.font_urls; font_ok += r.font_ok; font_fail += r.font_fail;
         zero_h += r.zero_height;
@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
     }
     std::ofstream sum(outdir / "audit_summary.txt", std::ios::binary);
     sum << "books=" << n << " load_fail=" << load_fail << "\n"
-        << "script_books=" << js_books << " script_chapters=" << js_ch << "\n"
+        << "script_books=" << script_books << " script_chapters=" << script_chapters << "\n"
         << "css_requests=" << css_req << " css_hits=" << css_hit
         << " css_miss_books=" << css_miss_books << "\n"
         << "font_urls=" << font_urls << " font_ok=" << font_ok

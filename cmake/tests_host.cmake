@@ -1,7 +1,7 @@
 # 由 2026-11-30 结构重组从原单文件 CMakeLists.txt 机械拆分（行为等价，目标名不变）。
 # 2026-12-01 src 源码结构重组：源集路径随职责分域更新（见 docs/src-layout-2026-11-30.md）。
 
-# tests_host.cmake —— 宿主 / UI 模型 / 设置 / 记录 / JS 引擎 / 平台域测试（由 tests.cmake include）
+# tests_host.cmake —— 宿主 / UI 模型 / 设置 / 记录 / 平台域测试（由 tests.cmake include）
 # 后续并行任务只改本文件即可，避免与其他分域文件冲突。
 
 add_executable(test_utf tests/unit/test_utf.cpp)
