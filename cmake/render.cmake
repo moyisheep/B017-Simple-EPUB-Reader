@@ -8,6 +8,7 @@ set(RENDER_SOURCES
     src/Engine/MathLayout.cpp
     src/Engine/MathRaster.cpp
     src/Render/SdlFont.cpp
+    src/Render/TextBreak.cpp
     src/Render/SdlMetrics.cpp
     src/Render/SdlBackend.cpp
     src/Render/RenderBackend.cpp

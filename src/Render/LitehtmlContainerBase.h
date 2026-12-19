@@ -7,9 +7,11 @@
 #include "LitehtmlClip.h"
 #include "RenderInterfaces.h"
 #include "SvgCache.h"
+#include "TextBreak.h"
 #include "litehtml/document_container.h"
 #include "litehtml/utf8_strings.h"
 
+#include <functional>
 #include <string>
 
 namespace render {
@@ -21,6 +23,14 @@ public:
     {
         if (!code || !*code) return 0;
         return static_cast<litehtml::uint_ptr>(svg_cache_.load(code));
+    }
+
+    // 中文避头尾断行：litehtml 默认实现把收尾标点（，。」等）切成独立词元，
+    // 断行器可以把它们放到行首。这里换成保持「可断点合法」的切分（详见 TextBreak.h）。
+    void split_text(const char* text, const std::function<void(const char*)>& on_word,
+                    const std::function<void(const char*)>& on_space) override
+    {
+        split_text_kinsoku(text, on_word, on_space);
     }
 
     // CSS text-transform：此前各容器均为空实现（属性解析后实际无效）。

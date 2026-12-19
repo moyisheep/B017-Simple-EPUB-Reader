@@ -263,3 +263,29 @@ target_compile_definitions(test_font_face_lifetime PRIVATE
 target_link_libraries(test_font_face_lifetime PRIVATE core render platform)
 target_compile_features(test_font_face_lifetime PRIVATE cxx_std_17)
 add_test(NAME font_face_lifetime COMMAND test_font_face_lifetime ${SR_TESTDATA_DIR})
+
+# ---------------------------------------------------------------------------
+# 宽度原语 SdlFontRec::advance_css（测量与绘制同源）+ 中文避头尾断行切分
+# ---------------------------------------------------------------------------
+add_executable(test_advance_css
+    tests/unit/test_advance_css.cpp
+)
+target_include_directories(test_advance_css PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+)
+target_compile_definitions(test_advance_css PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_advance_css PRIVATE core render platform)
+target_compile_features(test_advance_css PRIVATE cxx_std_17)
+add_test(NAME advance_css COMMAND test_advance_css)
+
+add_executable(test_kinsoku_split
+    tests/unit/test_kinsoku_split.cpp
+)
+target_include_directories(test_kinsoku_split PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+)
+target_compile_definitions(test_kinsoku_split PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_kinsoku_split PRIVATE render platform)
+target_compile_features(test_kinsoku_split PRIVATE cxx_std_17)
+add_test(NAME kinsoku_split COMMAND test_kinsoku_split)
