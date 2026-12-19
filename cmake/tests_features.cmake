@@ -90,6 +90,17 @@ target_link_libraries(test_chapter_stats PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_chapter_stats PRIVATE cxx_std_17)
 add_test(NAME chapter_stats COMMAND test_chapter_stats)
 
+# SIMP-14 Q3：图像页渲染计划（纯模型；桶位/去抖/预取/展示矩形，无 pdfium、无 UI 依赖）。
+add_executable(test_page_render_plan
+    tests/unit/test_page_render_plan.cpp
+    src/Book/PageRenderPlan.cpp
+)
+target_include_directories(test_page_render_plan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_page_render_plan PRIVATE cxx_std_17)
+add_test(NAME page_render_plan COMMAND test_page_render_plan)
+
 # UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
 add_executable(test_ui_css
     tests/unit/test_ui_css.cpp
