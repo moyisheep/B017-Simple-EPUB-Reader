@@ -54,7 +54,8 @@ std::string codepage_to_utf8(int codepage, const char* data, size_t len);
 // ---------- 环境查询（返回 UTF-8 路径，目录带尾部分隔符） ----------
 std::string documents_dir();   // 用户文档目录（Win: SHGetKnownFolderPath）
 std::string temp_dir();        // 临时目录（Win: GetTempPath）
-std::string exe_dir();         // 可执行文件所在目录
+std::string exe_dir();         // 可执行文件所在目录（带尾部分隔符）
+std::string exe_path();        // 可执行文件完整路径（UTF-8）
 
 // ---------- 文件系统 / 句柄边界（UTF-8 窄串入参，平台后端转原生宽/窄形式） ----------
 // UTF-8 路径 → 原生 fs::path（Win=宽路径构造，规避窄构造按 ANSI 解释；POSIX=字节透传）。

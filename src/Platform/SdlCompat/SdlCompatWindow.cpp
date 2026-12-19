@@ -2,7 +2,7 @@
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "SdlCompatInternal.h"
-#include "../DebugLog.h"   // plat::debug_log（SR_DEBUG 下写 sr_debug.log）
+#include "../DebugLog.h"   // plat::debug_log（SR_DEBUG 下写 debug.log）
 
 #include <SDL3/SDL.h>
 
@@ -758,24 +758,15 @@ void plat::direct_present_commit(wxWindow* w)
 }
 
 // 弹层（wxPopupWindow）是独立顶层窗：不设 owner 时它会脱离主窗口独立存在——
-// 主窗最小化/隐藏后菜单仍浮在桌面最上层。这里把 Win32 owner 设为主窗口 HWND，
-// 由系统负责「随主窗最小化/隐藏」「始终压在主窗之上」「切到别的应用时不冒头」。
+// 主窗最小化/隐藏后菜单仍浮在桌面最上层。用 SDL 的 window parent（SDL 3.2+）指定
+// 主窗为 owner：Windows 映射到 owner HWND、X11/Wayland 映射到 transient-for，
+// 三平台同一实现，不再直调 Win32。
 static void own_popup(SDL_Window* popup, wxWindow* anchor)
 {
-#if defined(_WIN32)
     if (!popup || !anchor) return;
     SrTop* owner_top = top_of(anchor);
     if (!owner_top || !owner_top->sdl || owner_top->sdl == popup) return;
-    SDL_PropertiesID pp = SDL_GetWindowProperties(popup);
-    SDL_PropertiesID op = SDL_GetWindowProperties(owner_top->sdl);
-    HWND ph = static_cast<HWND>(SDL_GetPointerProperty(pp, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-    HWND oh = static_cast<HWND>(SDL_GetPointerProperty(op, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-    if (!ph || !oh) return;
-    SetWindowLongPtrW(ph, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(oh));
-#else
-    (void)popup;
-    (void)anchor;
-#endif
+    SDL_SetWindowParent(popup, owner_top->sdl);
 }
 
 double plat::last_toplevel_ms = 0.0;

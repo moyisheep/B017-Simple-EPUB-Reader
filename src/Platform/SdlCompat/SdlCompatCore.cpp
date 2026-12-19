@@ -670,19 +670,31 @@ void wxMilliSleep(unsigned long milliseconds)
 
 bool wxLaunchDefaultApplication(const wxString& document)
 {
+    // 统一走 SDL_OpenURL（不再 Win32 直调 ShellExecuteW）：Windows/Linux/macOS 同一实现。
     const std::string path8 = plat::wide_to_utf8(document.wstr());
-#if defined(_WIN32)
-    const std::wstring w = document.wstr();
-    HINSTANCE r = ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<INT_PTR>(r) > 32;
-#else
+    if (path8.empty()) return false;
+    // file:// URI：反斜杠转正斜杠；逐字节百分号编码（中文/空格/保留字符必须编码，
+    // 否则 SDL 会把非 ASCII 字节当成 URI 结构的一部分、系统拒绝打开）。
     std::string uri = "file://";
-    for (unsigned char c : path8) {
-        if (c == ' ') uri += "%20";
-        else uri.push_back(static_cast<char>(c));
+    std::string normalized;
+    normalized.reserve(path8.size());
+    for (char ch : path8) normalized.push_back(ch == '\\' ? '/' : ch);
+    // Windows 形如 C:/dir/file → file:///C:/dir/file（三斜杠）；POSIX /dir/file → file:///dir/file。
+    if (!normalized.empty() && normalized[0] != '/') uri += "/";
+    static const char* kHex = "0123456789ABCDEF";
+    for (unsigned char c : normalized) {
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                                c == '.' || c == '~' || c == '/' || c == ':';
+        if (unreserved) {
+            uri.push_back(static_cast<char>(c));
+        } else {
+            uri.push_back('%');
+            uri.push_back(kHex[c >> 4]);
+            uri.push_back(kHex[c & 0x0F]);
+        }
     }
     return SDL_OpenURL(uri.c_str());
-#endif
 }
 
 bool wxLaunchDefaultBrowser(const wxString& url)
@@ -703,18 +715,11 @@ wxStandardPaths& wxStandardPaths::Get()
 
 wxString wxStandardPaths::GetExecutablePath() const
 {
-#if defined(_WIN32)
-    wchar_t buf[4096];
-    DWORD n = GetModuleFileNameW(nullptr, buf, 4096);
-    if (n == 0 || n >= 4096) return wxEmptyString;
-    return wxString(std::wstring(buf, n));
-#else
-    char buf[4096];
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    if (n <= 0) return wxEmptyString;
-    buf[n] = '\0';
-    return wxString::FromUTF8(buf);
-#endif
+    // 统一走平台层：exe_path() 内部已处理 Win32 GetModuleFileNameW 与 Linux
+    // /proc/self/exe，兼容层不再保留平台分支。
+    const std::string path = plat::exe_path();
+    if (path.empty()) return wxEmptyString;
+    return wxString::FromUTF8(path);
 }
 
 wxString wxFileName::GetPath() const
