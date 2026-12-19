@@ -29,8 +29,11 @@ inline void draw_emphasis_dots(IMetrics& metrics, IRenderTarget& rt, const char*
                                const litehtml::web_color& color) {
     if (!text || !*text) return;
     const bool under = (position & litehtml::text_emphasis_position_under) != 0;
-    const int radius = (font_size > 0)
-                           ? static_cast<int>(std::lround(static_cast<double>(font_size) * 0.1))
+    // pixel_float_t 同时有 operator float() 和 int/float 两个构造，直接和 0 比较会
+    // 三义（C2666）；先落到 float 再判断。
+    const float font_px = static_cast<float>(font_size);
+    const int radius = (font_px > 0.0f)
+                           ? static_cast<int>(std::lround(static_cast<double>(font_px) * 0.1))
                            : 1;
     const int r = radius < 1 ? 1 : radius;
     const float cy = under ? (static_cast<float>(pos.y) + static_cast<float>(pos.height) - r - 1.0f)
