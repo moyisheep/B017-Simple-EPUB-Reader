@@ -1249,6 +1249,9 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
 
 bool band_cache_eligible() {
     if (!g_host.active->doc || g_host.active->homeActive) return false;
+    // 合成页（错误页 / 空章：无 book）不做带缓存：它没有邻页切片，带烘焙只会把
+    // 离屏目标拉高到 4 屏（实测 1260×3572 = 893×4），页面本身仍是单屏内容。
+    if (!g_host.active->book) return false;
     if (!g_host.active->target) return false;
     // P1b 连续流式：带缓存的坐标基准是「带内相对 scroll_y」，而新模型 scroll_y
     // 语义已变为「视口顶在锚点章内的偏移」，基准不再一致 → 连续流式暂不走带缓存
@@ -1912,6 +1915,13 @@ void on_paint(wxPaintEvent&) {
     const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
     const int w_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * dsf)));
     const int h_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * dsf)));
+    // 排障（SR_ERR_TRACE=1）：错误页几何链路第一跳——进 on_paint 时的真实尺寸，
+    // 以及此刻离屏目标是否已被上一帧的条带/高带绘制改成了别的尺寸。
+    if (std::getenv("SR_ERR_TRACE") && !g_host.active->book) {
+        char tbuf[256];
+        std::snprintf(tbuf, sizeof(tbuf), "[errgeo] paint client=%dx%d phys=%dx%d dsf=%.2f doc_h=%.1f scroll=%.1f target=%dx%d\n", w, h, w_phys, h_phys, static_cast<double>(dsf), static_cast<double>(g_host.active->doc_h), static_cast<double>(g_host.active->scroll_y), g_host.active->target ? g_host.active->target->width() : -1, g_host.active->target ? g_host.active->target->height() : -1);
+        plat::debug_log(tbuf);
+    }
 
     if (std::getenv("SR_PAINT_TRACE") || std::getenv("SR_DEBUG")) {
         const wxPoint abs = g_host.canvas->ClientToScreen(wxPoint(0, 0));

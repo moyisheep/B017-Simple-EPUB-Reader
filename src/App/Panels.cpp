@@ -15,6 +15,7 @@
 #include "StatsWindow.h"             // 统计页：全自绘界面（书目/章节拆分与排序）
 #include "UiKit.h"                   // 查找命中列表：统一字体与配色
 #include "ErrorReport.h"              // 错误页：结构化失败字段（错误码/阶段/文件/细节）
+#include "../Platform/DebugLog.h"     // 排障：错误页几何链路日志（SR_ERR_TRACE=1）
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
 #include <wx/frame.h>                // 设置页无头导出：临时承载窗
 #include <wx/sizer.h>                // 设置页无头导出：布局
@@ -633,11 +634,17 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
     // 文档变高 → 画布变高」的回环（实测错误页画布被撑到视口 4 倍、内容贴顶）。
     float viewport_h = 600.0f;
     if (g_host.canvas) {
-        const int canvas_h_px = std::max(1, g_host.canvas->GetClientSize().y);
-        const double canvas_scale = g_host.canvas->GetContentScaleFactor();
-        viewport_h = static_cast<float>(canvas_h_px / (canvas_scale > 0.0 ? canvas_scale : 1.0));
+        // wx 的 GetClientSize() 已是设备无关像素，不能再除一次内容缩放比（实测
+        // 多除一次把 714 变成 571，留白少算 70，内容整体偏上）。
+        viewport_h = static_cast<float>(std::max(1, g_host.canvas->GetClientSize().y));
     }
     const float pad_top_raw = (viewport_h - 175.0f) * 0.5f - 24.0f;
+    // 排障（SR_ERR_TRACE=1）：错误页几何链路第三跳——宿主算出的视口与留白。
+    if (std::getenv("SR_ERR_TRACE") != nullptr) {
+        char tbuf[256];
+        std::snprintf(tbuf, sizeof(tbuf), "[errgeo] compose canvas_client=%dx%d scale=%.2f viewport_h=%.1f pad_top_raw=%.1f\n", g_host.canvas ? g_host.canvas->GetClientSize().x : -1, g_host.canvas ? g_host.canvas->GetClientSize().y : -1, g_host.canvas ? g_host.canvas->GetContentScaleFactor() : 0.0, viewport_h, pad_top_raw);
+        plat::debug_log(tbuf);
+    }
     // 上限按视口四成取，任何异常尺寸下都不会把文档撑出视口量级。
     const int pad_top = static_cast<int>(std::min(std::max(16.0f, pad_top_raw), viewport_h * 0.4f));
     // 页面只留「标题 + 一句说明 + 文件路径 + 动作」四件（错误契约）；错误码、阶段、
