@@ -43,6 +43,9 @@ namespace plat {
     std::wstring utf8_to_wide(const std::string& s);
     std::string wide_to_utf8(const wchar_t* s, size_t n);
     std::string wide_to_utf8(const std::wstring& s);
+    // 可执行文件完整路径（UTF-8）。权威声明在 Platform/Platform.h，这里只做前置声明，
+    // 让兼容层不必为此包含整个 Platform.h。
+    std::string exe_path();
 } // namespace plat
 
 // ---------------------------------------------------------------------------

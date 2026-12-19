@@ -75,7 +75,7 @@ std::string module_file_path()
     for (;;) {
         const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
         if (n == 0) return {};
-        if (n < buf.size()) { buf.resize(n); break; }
+        if (n < static_cast<DWORD>(buf.size())) { buf.resize(n); break; }
         buf.resize(buf.size() * 2);   // 截断：扩容重取
     }
     const auto u8 = fs::path(buf).generic_u8string();
