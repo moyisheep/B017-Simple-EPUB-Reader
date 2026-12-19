@@ -252,6 +252,33 @@ int main()
                     "rgb24->x32=%.3fms opacity_group(full)=%.3fms opacity_group(400x300)=%.3fms\n",
                     t_clear / kIters, t_noclear / kIters, t_conv / kIters,
                     t_op_full / kIters, t_op_card / kIters);
+
+        // 文本 shaping 吞吐：每行文本唯一（绕开宽度缓存），统计「测量一行」的平均耗时。
+        {
+            auto metrics = render::create_sdl_metrics();
+            litehtml::font_description d;
+            d.size = 16.0f;
+            d.weight = 400;
+            d.style = litehtml::font_style_normal;
+            d.family = "serif";
+            litehtml::font_metrics fm{};
+            const litehtml::uint_ptr h = metrics->create_font(d, &fm);
+            const int kLines = 2000;
+            double t_meas = 0.0;
+            long sink = 0;
+            for (int i = 0; i < kLines; ++i) {
+                // 每行 60 个 CJK+ASCII 混排字符，末尾带唯一序号 → 缓存不命中
+                std::string line = "中文排版测量基线测试行，hello world 0123456789 #";
+                line += std::to_string(i);
+                line += std::string(30, 'x');
+                auto t0 = clk::now();
+                sink += static_cast<long>(static_cast<float>(metrics->text_width(line.c_str(), h)) * 64.0f);
+                t_meas += ms(t0, clk::now());
+            }
+            std::printf("[bench] text_width 单行 = %.1f us/行（%d 次合计 %.1f ms, sink=%ld）\n",
+                        t_meas * 1000.0 / kLines, kLines, t_meas, sink);
+            metrics->delete_font(h);
+        }
     }
 
     if (g_fail) {

@@ -108,6 +108,8 @@ FontLibrary::FontLibrary()
 void FontLibrary::release_all()
 {
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    // hb_font_t 引用 FT_Face：必须先销毁 HarfBuzz 字体，再 FT_Done_Face。
+    clear_hb_font_cache();
     // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有
     // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
     // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
@@ -263,6 +265,43 @@ void set_face_size(FT_Face face, float px)
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
 }
 
+namespace {
+// hb_font_t 按 (字面, 字号) 缓存：每次 shape 都 hb_ft_font_create/destroy（含一次
+// FreeType 尺寸同步）在预排版/测量热路径上占比可观；同一字面的 hb_font 可跨调用复用。
+// 注意：hb-ft 的 scale 在创建时取自 face 当前尺寸，字面会被不同字号复用，因此取出后
+// 统一 hb_ft_font_changed() 刷新一次。调用方必须持 g_ft_mtx。
+struct HbFontKey {
+    FT_Face face; int size_q;
+    bool operator==(const HbFontKey& o) const { return face == o.face && size_q == o.size_q; }
+};
+struct HbFontKeyHash {
+    std::size_t operator()(const HbFontKey& k) const {
+        return std::hash<const void*>()(k.face) ^ (std::hash<int>()(k.size_q) << 3);
+    }
+};
+std::unordered_map<HbFontKey, hb_font_t*, HbFontKeyHash>& hb_font_cache()
+{
+    // 故意堆分配且不析构：静态析构顺序未定义，FontLibrary 可能在本表之后析构并回调
+    // clear_hb_font_cache()（访问已销毁的容器 = UB）；与 FontRegistry 同为进程级缓存。
+    static auto* cache = new std::unordered_map<HbFontKey, hb_font_t*, HbFontKeyHash>();
+    return *cache;
+}
+
+// hb_buffer_t 线程局部复用：hb_shape 不保留 buffer 内容，clear_contents 后可重复使用。
+hb_buffer_t* tl_hb_buffer()
+{
+    thread_local hb_buffer_t* buf = hb_buffer_create();
+    return buf;
+}
+} // namespace
+
+void clear_hb_font_cache()
+{
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    for (auto& kv : hb_font_cache()) if (kv.second) hb_font_destroy(kv.second);
+    hb_font_cache().clear();
+}
+
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
@@ -270,9 +309,21 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
     // 必须与 set_face_size/get_glyph 等其他线程操作保持同一把锁。
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     set_face_size(face, px);
-    hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
-    if (!hb_font) return 0.0f;
-    hb_buffer_t* buf = hb_buffer_create();
+    const HbFontKey key{face, static_cast<int>(px * 64.0f + 0.5f)};
+    hb_font_t* hb_font = nullptr;
+    auto& cache = hb_font_cache();
+    auto it = cache.find(key);
+    if (it != cache.end()) {
+        hb_font = it->second;
+        hb_ft_font_changed(hb_font);   // 字面尺寸可能已被其他字号改动
+    } else {
+        hb_font = hb_ft_font_create(face, nullptr);
+        if (!hb_font) return 0.0f;
+        cache.emplace(key, hb_font);
+    }
+    hb_buffer_t* buf = tl_hb_buffer();
+    if (!buf) return 0.0f;
+    hb_buffer_clear_contents(buf);
     hb_buffer_add_utf8(buf, text, static_cast<int>(n), 0, static_cast<int>(n));
     hb_buffer_guess_segment_properties(buf);
     hb_shape(hb_font, buf, nullptr, 0);
@@ -281,8 +332,7 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
     float w = 0.0f;
     for (unsigned int i = 0; i < len; ++i)
         w += static_cast<float>(pos[i].x_advance) / 64.0f;
-    hb_buffer_destroy(buf);
-    hb_font_destroy(hb_font);
+    hb_buffer_clear_contents(buf);
     return w;
 }
 

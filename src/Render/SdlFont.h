@@ -105,6 +105,9 @@ void set_face_size(FT_Face face, float px);
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
 
+// 清空 hb_font 缓存（FontLibrary::release_all 在销毁 FT_Face 之前调用）。
+void clear_hb_font_cache();
+
 // 字形位图缓存：避免同一 (字面,字形,字号) 重复 FT_Load_Glyph 栅格化。
 struct CachedGlyph {
     std::vector<std::uint8_t> bitmap;   // 灰度覆盖
