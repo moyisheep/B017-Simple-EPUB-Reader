@@ -153,6 +153,15 @@ target_include_directories(test_stats_load_gate PRIVATE
 target_compile_features(test_stats_load_gate PRIVATE cxx_std_17)
 add_test(NAME stats_load_gate COMMAND test_stats_load_gate)
 
+# SIMP-18 S3：阅读统计纯函数聚合（单会话/跨午夜/跨时区/零时长/进度回退/超长会话）。
+add_executable(test_reading_stats
+    tests/unit/test_reading_stats.cpp
+    src/Book/ReadingStats.cpp)
+target_include_directories(test_reading_stats PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_compile_features(test_reading_stats PRIVATE cxx_std_17)
+add_test(NAME reading_stats COMMAND test_reading_stats)
+
 # 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
 add_executable(test_ui_pages
     tests/unit/test_ui_pages.cpp

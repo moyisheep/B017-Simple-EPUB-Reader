@@ -84,6 +84,7 @@ add_library(recorder STATIC
     src/Book/ReadingRecorder.cpp
     src/Book/StatsModel.cpp
     src/Book/DbSignature.cpp
+    src/Book/ReadingStats.cpp
 )
 target_include_directories(recorder
     PUBLIC
