@@ -5,6 +5,7 @@
 #include <cctype>
 #include <fstream>
 #include <mutex>
+#include <cstring>
 
 // ==================== 内部实现 ====================
 
@@ -75,6 +76,75 @@ namespace {
         }
     }
 
+
+    // ---- 标题树（Markdown/HTML 目录）----
+    // 从 body 里收集 <h1>..<h6>：记录标签起点、层级与纯文本。只做标签级扫描，
+    // 不引入 HTML 解析器（Gumbo 由 WordCount 侧持有，公共头不泄漏第三方宏）。
+    struct HtmlHeading {
+        size_t off = 0;
+        int level = 1;
+        std::string text;
+    };
+
+    void decode_html_entities(std::string& s) {
+        struct Ent { const char* from; const char* to; };
+        static const Ent kEnts[] = {
+            { "&amp;", "&" }, { "&lt;", "<" }, { "&gt;", ">" }, { "&quot;", "\"" },
+            { "&#39;", "'" }, { "&apos;", "'" }, { "&nbsp;", " " }, { "&mdash;", "-" },
+            { "&ndash;", "-" }, { "&hellip;", "..." },
+        };
+        for (const auto& e : kEnts) {
+            size_t p = 0;
+            const size_t n = std::strlen(e.from);
+            while ((p = s.find(e.from, p)) != std::string::npos) {
+                s.replace(p, n, e.to);
+                p += std::strlen(e.to);
+            }
+        }
+    }
+
+    // 去掉内嵌标签并解码实体，得到标题纯文本
+    std::string heading_text(const std::string& inner) {
+        std::string out;
+        out.reserve(inner.size());
+        bool in_tag = false;
+        for (char c : inner) {
+            if (c == '<') in_tag = true;
+            else if (c == '>') in_tag = false;
+            else if (!in_tag) out += c;
+        }
+        decode_html_entities(out);
+        return bookutil::utf8_clip(bookutil::trim_str(out), 60);
+    }
+
+    // 收集标题；上限 2000 条，避免畸形文档把标题表撑爆。
+    void collect_headings(const std::string& body, std::vector<HtmlHeading>& out) {
+        constexpr size_t kMaxHeadings = 2000;
+        size_t p = 0;
+        while (p + 3 < body.size() && out.size() < kMaxHeadings) {
+            const size_t h = body.find("<h", p);
+            if (h == std::string::npos) break;
+            p = h + 2;
+            if (p >= body.size()) break;
+            const char d = body[p];
+            if (d < '1' || d > '6') continue;          // 不是 h1..h6
+            const size_t level = static_cast<size_t>(d - '0');
+            ++p;
+            if (p >= body.size()) break;
+            if (body[p] != '>' && body[p] != ' ' && body[p] != '\t') continue;
+            const size_t gt = body.find('>', p);
+            if (gt == std::string::npos) break;
+            const std::string close = "</h" + std::to_string(level);
+            const size_t ce = body.find(close, gt + 1);
+            if (ce == std::string::npos) { p = gt + 1; continue; }
+            HtmlHeading hd;
+            hd.off = h;
+            hd.level = static_cast<int>(level);
+            hd.text = heading_text(body.substr(gt + 1, ce - gt - 1));
+            if (!hd.text.empty()) out.push_back(std::move(hd));
+            p = ce + close.size();
+        }
+    }
 } // anonymous namespace
 
 // ==================== Impl ====================
@@ -87,6 +157,7 @@ struct HtmlBook::Impl {
     OCFPackage package;
     std::vector<OCFRef> spine;
     std::vector<std::string> html_chunks;   // 大文档分块（>#thr 时启用，#cN 取块）
+    std::vector<std::string> chunk_titles;  // 每块章名（块起点的小节标题，回退书名）
     // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
     std::string error;
     LoadErrorKind error_kind = LoadErrorKind::None;
@@ -108,6 +179,8 @@ struct HtmlBook::Impl {
         html.shrink_to_fit();
         html_chunks.clear();
         html_chunks.shrink_to_fit();
+        chunk_titles.clear();
+        chunk_titles.shrink_to_fit();
         package = OCFPackage();
         spine.clear();
         error.clear();
@@ -246,10 +319,12 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
         impl->package.manifest.push_back(it);
     }
 
-    // 大文档分块（Markdown/HTML 共用）：>512KB 时按块级标签边界切为 ~256KB 多章，
-    // 配合 VirtualDoc 分章渲染（P0），超大单文档不再整册一次排版
+    // 大文档分块（Markdown/HTML 共用）：按块级标签边界切 ~256KB；h1/h2 另作
+    // 「小节切点」（已积累 ≥2KB 即切），使目录能定位到小节而不是整册开头。
     impl->html_chunks.clear();
-    std::vector<std::string> chunk_bodies;
+    impl->chunk_titles.clear();
+    std::vector<HtmlHeading> headings;
+    std::vector<size_t> chunk_starts;     // 每块在 body 内的起点（升序，含 0）
     {
         const std::string& doc = impl->html;
         const size_t bs = doc.find("<body");
@@ -259,26 +334,67 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
             if (gt != std::string::npos) body_start = gt + 1;
         }
         const size_t body_end = doc.rfind("</body>");
-        if (doc.size() > 512 * 1024 && body_start != std::string::npos &&
-            body_end != std::string::npos && body_start < body_end) {
+        if (body_start != std::string::npos && body_end != std::string::npos &&
+            body_start < body_end) {
             const std::string head_part = doc.substr(0, body_start);
             const std::string body = doc.substr(body_start, body_end - body_start);
-            std::vector<size_t> cuts;
-            const char* tags[] = { "<h1", "<h2", "<h3", "<div", "<p>", "<p ", "<table", "<pre", "<ul", "<ol" };
-            for (const char* tg : tags) {
-                size_t q = body.find(tg);
-                while (q != std::string::npos) { cuts.push_back(q); q = body.find(tg, q + 1); }
+            collect_headings(body, headings);
+            size_t section_count = 0;
+            for (const auto& h : headings) if (h.level <= 2) ++section_count;
+            const bool split = doc.size() > 512 * 1024 ||
+                               (section_count >= 2 && doc.size() > 32 * 1024);
+            if (split) {
+                struct CutPt { size_t pos; bool section; };
+                std::vector<CutPt> pts;
+                const char* const tags[] = { "<h1", "<h2", "<h3", "<div", "<p>", "<p ",
+                                             "<table", "<pre", "<ul", "<ol" };
+                for (const char* tg : tags) {
+                    size_t q = body.find(tg);
+                    while (q != std::string::npos) {
+                        pts.push_back({ q, false });
+                        q = body.find(tg, q + 1);
+                    }
+                }
+                for (const auto& h : headings)
+                    if (h.level <= 2) pts.push_back({ h.off, true });
+                std::sort(pts.begin(), pts.end(),
+                          [](const CutPt& a, const CutPt& b) { return a.pos < b.pos; });
+                std::vector<CutPt> merged;
+                merged.reserve(pts.size());
+                for (const auto& pt : pts) {
+                    if (!merged.empty() && merged.back().pos == pt.pos)
+                        merged.back().section = merged.back().section || pt.section;
+                    else
+                        merged.push_back(pt);
+                }
+                std::vector<std::string> chunk_bodies;
+                const size_t target = 256 * 1024;
+                const size_t section_min = 2 * 1024;
+                size_t start = 0;
+                chunk_starts.push_back(0);
+                for (const auto& pt : merged) {
+                    if (pt.pos <= start) continue;
+                    if (pt.pos - start >= target ||
+                        (pt.section && pt.pos - start >= section_min)) {
+                        chunk_bodies.push_back(body.substr(start, pt.pos - start));
+                        start = pt.pos;
+                        chunk_starts.push_back(start);
+                    }
+                }
+                chunk_bodies.push_back(body.substr(start));
+                for (auto& cb : chunk_bodies)
+                    impl->html_chunks.push_back(head_part + cb + "</body></html>");
+
+                // 每块标题 = 块起点处的小节标题（没有则回退书名）
+                size_t hi = 0;
+                for (size_t i = 0; i < chunk_starts.size(); ++i) {
+                    while (hi < headings.size() && headings[hi].off < chunk_starts[i]) ++hi;
+                    if (hi < headings.size() && headings[hi].off == chunk_starts[i])
+                        impl->chunk_titles.push_back(headings[hi].text);
+                    else
+                        impl->chunk_titles.push_back(impl->title);
+                }
             }
-            std::sort(cuts.begin(), cuts.end());
-            cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-            size_t start = 0;
-            const size_t target = 256 * 1024;
-            for (size_t c : cuts) {
-                if (c - start >= target) { chunk_bodies.push_back(body.substr(start, c - start)); start = c; }
-            }
-            chunk_bodies.push_back(body.substr(start));
-            for (auto& cb : chunk_bodies)
-                impl->html_chunks.push_back(head_part + cb + "</body></html>");
         }
     }
 
@@ -305,11 +421,25 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
             impl->spine.push_back(ref);
             impl->package.spine.push_back(ref);
         }
-        OCFNavPoint nav;
-        nav.label = impl->title;
-        nav.href = "#c1";
-        nav.order = 0;
-        impl->package.toc.push_back(nav);
+        if (!headings.empty()) {
+            // 标题树目录：每个标题一条，跳到自己所在块（h1 → 0 级，h2 → 1 级 …）
+            for (const auto& h : headings) {
+                const size_t ci = static_cast<size_t>(
+                    std::upper_bound(chunk_starts.begin(), chunk_starts.end(), h.off) -
+                    chunk_starts.begin()) - 1;
+                OCFNavPoint nav;
+                nav.label = h.text;
+                nav.href = "#c" + std::to_string(ci + 1);
+                nav.order = h.level - 1;
+                impl->package.toc.push_back(nav);
+            }
+        } else {
+            OCFNavPoint nav;
+            nav.label = impl->title;
+            nav.href = "#c1";
+            nav.order = 0;
+            impl->package.toc.push_back(nav);
+        }
     }
     impl->package.toc_path = "#toc";
     booktoc::resolve_targets(impl->package.toc, impl->package.spine);
@@ -415,15 +545,18 @@ BookFormatInfo HtmlBook::format_info() const {
     info.raw_info["dom_style"] = "html";
     info.raw_info["script"] = script ? "1" : "0";
     info.raw_info["stylesheet_count"] = std::to_string(css_count);
+    if (impl->package.toc.size() > 1) info.features.push_back(bookfmt::kOutline);
     info.raw_info["spine_count"] = std::to_string(impl->spine.size());
+    info.raw_info["toc_count"] = std::to_string(impl->package.toc.size());
     if (!impl->title.empty()) info.raw_info["title"] = impl->title;
     return info;
 }
 
 std::string HtmlBook::get_chapter_name_by_id(int spine_id) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
-    if (spine_id == 0) return impl->title;
-    return "";
+    if (spine_id >= 0 && static_cast<size_t>(spine_id) < impl->chunk_titles.size())
+        return impl->chunk_titles[static_cast<size_t>(spine_id)];
+    return impl->title;
 }
 
 std::vector<OCFRef>& HtmlBook::get_spine() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->spine; }
