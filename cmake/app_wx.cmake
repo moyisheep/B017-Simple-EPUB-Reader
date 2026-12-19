@@ -89,6 +89,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/TocPanel.cpp
         src/App/TabsController.cpp
         src/App/TestHooks.cpp
+        src/App/ErrorReport.cpp   # 错误报告格式化（错误页 / 剪贴板共用）
         ${APP_WX_COMMON_SOURCES}
     )
 
