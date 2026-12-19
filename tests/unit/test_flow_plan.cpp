@@ -300,6 +300,76 @@ static void test_scroll_walk()
     CHECK(crossed > 0);   // 确实跨过章界
 }
 
+// 大单元数（3000 章量级，TXT 按真章节切分的规模）：前缀和精度、定位/往返、
+// 滚动遍历在长书下仍满足同一组结构不变量。
+static void test_large_book_3000_units()
+{
+    std::uint64_t state = 0x68E31DA4B5839C1Full;
+    auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    };
+    std::vector<float> heights;
+    heights.reserve(3000);
+    for (int i = 0; i < 3000; ++i) {
+        const std::uint64_t pick = next() % 100;
+        if (pick < 3) { heights.push_back(0.0f); continue; }          // 空章
+        if (pick < 8) { heights.push_back(static_cast<float>(1 + next() % 80)); continue; }  // 短章
+        heights.push_back(static_cast<float>(1 + next() % 20000));    // 常规长章
+    }
+    const BookMetrics bm = make_book(heights);
+    CHECK(bm.count() == 3000);
+    const double total = bm.total();
+    CHECK(total > 1.0e6);
+    const double vh = 800.0;
+    const double max_g = flow::max_global(bm, vh);
+
+    // 2000 个随机位姿：计划结构 + 覆盖 + 往返。
+    for (int step = 0; step < 2000; ++step) {
+        const double g = max_g * (static_cast<double>(next() % 100000) / 100000.0);
+        const Plan p = flow::plan(bm, g, vh);
+        CHECK(feq(p.global, flow::clamp_global(bm, g, vh)));
+        check_plan_invariants(bm, p);
+        CHECK(feq(flow::to_global(bm, flow::from_global(bm, p.global)), p.global));
+    }
+
+    // 3000 个锚点（含章界/章底）：往返必须逐位稳定，缺省不因单元数放大。
+    for (int unit = 0; unit < 3000; ++unit) {
+        const double height = static_cast<double>(bm.height(unit));
+        const Anchor anchor{unit, height * 0.5};
+        const double g = flow::to_global(bm, anchor);
+        const Anchor back = flow::from_global(bm, g);
+        if (height > 0.0) {
+            CHECK(back.unit == unit);
+            CHECK(feq(back.local, anchor.local));
+        }
+        CHECK(feq(flow::to_global(bm, back), g));
+    }
+
+    // 首尾与远跳落点：钳制后仍在合法区间，且计划自洽。
+    CHECK(feq(flow::clamp_global(bm, -1.0e9, vh), 0.0));
+    CHECK(feq(flow::clamp_global(bm, 1.0e12, vh), max_g));
+    const Plan tail = flow::plan(bm, max_g, vh);
+    check_plan_invariants(bm, tail);
+    CHECK(!tail.slices.empty());
+    CHECK(feq(tail.slices.back().clip_top + tail.slices.back().clip_height, vh));
+
+    // 全书遍历（3000 单元、每步 4px 的抽样式滚动）：g 精确跟随输入。
+    double g = 0.0;
+    int crossed = 0;
+    int previous_unit = flow::from_global(bm, g).unit;
+    for (int step = 0; step < 5000; ++step) {
+        g = flow::clamp_global(bm, g + 4.0, vh);
+        const Anchor a = flow::from_global(bm, g);
+        CHECK(feq(flow::to_global(bm, a), g));
+        if (a.unit != previous_unit) ++crossed;
+        previous_unit = a.unit;
+    }
+    CHECK(crossed > 0);
+}
+
 int main()
 {
     test_empty();
@@ -311,6 +381,7 @@ int main()
     test_plan_at_matches_plan();
     test_random_plans();
     test_scroll_walk();
+    test_large_book_3000_units();
 
     if (g_fail) {
         std::printf("flow_plan: %d/%d FAIL\n", g_fail, g_check);
