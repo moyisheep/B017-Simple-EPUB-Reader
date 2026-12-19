@@ -293,6 +293,21 @@ if(SIMPLEADER_BUILD_WX)
     endif()
     target_compile_features(test_sdl_compat_pixels PRIVATE cxx_std_17)
     add_test(NAME sdl_compat_pixels COMMAND test_sdl_compat_pixels)
+
+    # sizer 布局回归：可伸缩项（proportion > 0）的最小长度不得取「当前尺寸」，
+    # 否则容器变窄后子窗缩不回去（目录展开时画布仍按全宽排版 → 正文偏右）。
+    add_executable(test_sdl_compat_layout
+        tests/unit/test_sdl_compat_layout.cpp
+    )
+    target_include_directories(test_sdl_compat_layout PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    )
+    target_link_libraries(test_sdl_compat_layout PRIVATE sdl_compat platform)
+    if(WIN32)
+        target_link_libraries(test_sdl_compat_layout PRIVATE dwmapi)
+    endif()
+    target_compile_features(test_sdl_compat_layout PRIVATE cxx_std_17)
+    add_test(NAME sdl_compat_layout COMMAND test_sdl_compat_layout)
 endif()
 
 # ---------------------------------------------------------------------------

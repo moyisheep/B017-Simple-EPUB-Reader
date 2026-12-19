@@ -1455,6 +1455,21 @@ static wxSize item_min(const wxSizer::Item& it)
     return wxSize(it.spacer, it.spacer);
 }
 
+// 可伸缩项（proportion > 0）的最小长度只取显式 MinSize / 子 sizer 的 CalcMin。
+// 不能用 GetBestSize()：它对没设 best 的普通窗口回落到「当前矩形」，把当前尺寸当成
+// 下限会让布局变成单向棘轮——容器变窄后该子窗缩不回去（典型现象：目录展开后画布
+// 仍是隐藏目录时的全宽，正文按全宽居中，于是相对可见区偏右约目录宽的一半）。
+static wxSize stretch_item_min(const wxSizer::Item& it)
+{
+    if (!it.window) return item_min(it);
+    wxWindow* w = it.window;
+    if (w->impl_ && w->impl_->hidden) return wxSize(0, 0);
+    const wxSize mn = w->GetMinSize();
+    if (mn.x > 0 || mn.y > 0) return mn;
+    if (w->GetSizer()) return w->GetSizer()->CalcMin();
+    return wxSize(0, 0);
+}
+
 static wxSize sizer_min(wxSizer* s)
 {
     if (!s) return wxSize(0, 0);
@@ -1508,7 +1523,7 @@ static void layout_sizer(wxSizer* s, const wxRect& r)
             runs.push_back(run);
             continue;
         }
-        wxSize m = item_min(it);
+        wxSize m = run.proportion > 0 ? stretch_item_min(it) : item_min(it);
         run.minLen = vert ? m.y : m.x;
         run.bMain1 = border_side(it.flag, vert ? 2 : 0) ? it.border : 0;
         run.bMain2 = border_side(it.flag, vert ? 3 : 1) ? it.border : 0;
@@ -1533,7 +1548,7 @@ static void layout_sizer(wxSizer* s, const wxRect& r)
         if (crossAvail < 0) crossAvail = 0;
         int crossLen;
         int crossOff = 0;
-        wxSize best = item_min(it);
+        wxSize best = run.proportion > 0 ? stretch_item_min(it) : item_min(it);
         int bestCross = vert ? best.x : best.y;
         if (it.flag & wxEXPAND) {
             crossLen = crossAvail;
