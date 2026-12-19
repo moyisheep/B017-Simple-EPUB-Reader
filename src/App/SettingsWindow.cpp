@@ -534,7 +534,11 @@ private:
                  "dlg.prefs.justify", "两端对齐");
 
         AddSection("dlg.prefs.section.page", "页面");
-        // 版心宽只由该设置决定，不再随窗口宽度变化（width_mode 保留兼容不再展示）。
+        // 版心宽模式：固定宽度（默认，观感不变）/ 适应窗口（此时下面是「最大行宽上限」）。
+        const int widthMode = g_cfg.width_mode ? 1 : 0;
+        AddCycle("widthMode", "dlg.prefs.width_mode", "版心宽度模式",
+                 Tr(widthMode ? "dlg.prefs.width_mode_fixed" : "dlg.prefs.width_mode_follow",
+                    widthMode ? "固定宽度" : "适应窗口"));
         AddField("document_width", "dlg.prefs.doc_width", "版心宽度（px）",
                  std::to_string(g_cfg.document_width));
 
@@ -1231,7 +1235,7 @@ private:
                     U8(Tr("menu.reading.layout_book", "分栏")),
                     U8(Tr("menu.reading.layout_comic", "漫画")) };
         } else if (id == "widthMode") {
-            out = { U8(Tr("dlg.prefs.width_mode_follow", "跟随窗口")),
+            out = { U8(Tr("dlg.prefs.width_mode_follow", "适应窗口")),
                     U8(Tr("dlg.prefs.width_mode_fixed", "固定宽度")) };
         } else if (id == "bgMode") {
             out = { U8(Tr("dlg.prefs.bg_mode_tile", "平铺")),
