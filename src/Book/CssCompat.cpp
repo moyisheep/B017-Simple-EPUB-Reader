@@ -22,6 +22,10 @@ const std::unordered_set<std::string>& supported_prefixed_bases() {
         "columns", "column-count", "column-gap", "column-width",
         "transform-origin",   // 仅记录：transform 本身不支持，值改了也不画
         "appearance", "text-decoration", "user-select",
+        // 语料里确实出现过的带前缀盒模型/溢出写法（-moz-padding-bottom、-webkit-overflow …）
+        "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+        "overflow",
         "hyphens",            // 仅记录：引擎暂不支持 hyphens，留着等待引擎补齐
     };
     return kNames;

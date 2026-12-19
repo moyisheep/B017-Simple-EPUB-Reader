@@ -41,6 +41,8 @@ int main() {
     expect("o 前缀改写", "p{-o-border-radius:2px}", "p{border-radius:2px}");
     expect("webkit 阴影改写", "p{-webkit-box-shadow:0 1px 2px #000}",
            "p{box-shadow:0 1px 2px #000}");
+    expect("前缀 padding 改写（语料实测 -moz-padding-bottom）",
+           "p{-moz-padding-bottom:3px}", "p{padding-bottom:3px}");
     expect("多条声明只改名字", "p{-webkit-border-radius:4px;color:red}",
            "p{border-radius:4px;color:red}");
 
