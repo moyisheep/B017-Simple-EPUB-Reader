@@ -193,8 +193,13 @@ static void poll_test_hooks_body()
                     if (wxTheApp) wxTheApp->Yield(true);
                 }
                 const std::uint64_t redrawn = hash_frame(a->baseFrame);
+                // 单像素所有者断言：落屏帧（displayFrame 镜像）必须与基帧逐字节一致。
+                // 若有人重新引入「窗口表面单独平移」，镜像与基帧就会分叉 → mirror_equal=0。
+                sync_display_frame(a);
+                const std::uint64_t mirror = a->displayFrame.Ok() ? hash_frame(a->displayFrame) : 0;
                 rf << "composed=" << composed
                    << " redrawn=" << redrawn
+                   << " mirror_equal=" << (mirror == composed ? 1 : 0)
                    << " equal=" << (composed == redrawn ? 1 : 0)
                    << " w=" << w0 << " h=" << h0
                    << " spine=" << a->cur_spine

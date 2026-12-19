@@ -897,9 +897,16 @@ static void prefetch_ahead_images() {
     walk(g_host.active->doc->root());
 }
 
-// SR_PAINT_STATS：滚动性能诊断钩子（env 存在才生效）。每帧一行：
-// 序号 prep_ms doc_ms readback_ms present_ms —— prep=画布初始化+背景图，doc=litehtml 正文
-// （含连续带邻页），readback=Skia 像素读回，present=拷贝/wxBitmap 落屏。
+// SR_PAINT_STATS / SR_TRACE=perf：滚动帧分段耗时（env 存在才生效）。每帧一行，单位 μs：
+//   f        帧号            total    本帧 paint 总耗时
+//   scene    begin+背景+正文  bg       画布初始化 + 背景图
+//   draw     litehtml 正文     read     Skia 像素读回
+//   copy     单元合成 memcpy（g_segCopy 增量）
+//   strip    条带平移：基帧 memmove + 新露出条带绘制 + 条带 RGB 转换（g_segStrip 增量）
+//   present  落屏（转换 / 上传 / wxBitmap）
+//   band     高带命中等级（0 = 未命中）
+//   text/img 字形与图片绘制明细；top 上一次 paint_toplevel 总耗时
+// 注意：旧的格式化串与实参个数不一致（%s 吃掉了 read_ms），后面的字段全部错位，这里按顺序重写。
 // 单帧几何快照（SR_TRACE=perf / SR_PAINT_STATS 时随每帧一行落盘）：
 // 版心宽 layout_w 与画布客户宽 canvas_w 的关系决定「版心是否超宽」——固定宽度模式下
 // layout_w > 可用宽时 offset_x_doc = 0（从 0 点渲染，右缘靠 pan_x_doc 横向平移可达），
@@ -956,7 +963,8 @@ static void trace_layout_clamp_once(const FrameGeometry& g) {
     std::fflush(stderr);
 }
 
-static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, double bg_ms, double doc_ms, double read_ms, double present_ms, int band) {
+static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, double bg_ms,
+                            double doc_ms, double read_ms, double present_ms, int band) {
     static const bool enabled = [] {
         if (std::getenv("SR_PAINT_STATS")) return true;
         const char* trace = std::getenv("SR_TRACE");
@@ -971,29 +979,38 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
         opened = true;
         fp = plat::fopen_utf8(settings_dir() + "sr_paint_stats.txt", "wb");
     }
-    if (fp) {
-        static const auto t_start = std::chrono::steady_clock::now();
-        const double ts = std::chrono::duration<double, std::milli>(
-                              std::chrono::steady_clock::now() - t_start)
-                              .count();
-        const render::DrawProfile prof = render::take_draw_profile();
-        std::fprintf(fp, "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %lld %.2f %lld %s %dx%d->%dx%d ps=%d T %.2f %.2f I %.2f %.2f %.2f S %.2f %.2f %.2f %.2f B %d P %.2f @%.1f\n",
-                     frames, auto_ms, dc_ms, begin_ms, bg_ms, doc_ms, read_ms, present_ms,
-                     prof.text_ms, prof.text_calls, prof.image_ms, prof.image_calls,
-                     prof.last_image_key, prof.last_image_src_w, prof.last_image_src_h,
-                     prof.last_image_dst_w, prof.last_image_dst_h, prof.last_image_prescaled,
-                     prof.text_pre_ms, prof.text_blit_ms,
-                     prof.image_prep_ms, prof.image_scale_ms, prof.image_blit_ms,
-                     prof.image_scale_surf_ms, prof.image_scale_draw_ms,
-                     prof.image_scale_snap_ms, prof.image_scale_put_ms,
-                     band, plat::last_toplevel_ms, ts);
-        const FrameGeometry geo = frame_geometry_snapshot();
-        std::fprintf(fp, "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d\n",
-                     geo.canvas_w, geo.canvas_h, geo.layout_w, geo.zoom, geo.offset_x,
-                     geo.doc_h, geo.scroll_y, geo.overflow_px, geo.clamped);
-        trace_layout_clamp_once(geo);
-        if ((frames & 31) == 0) std::fflush(fp);
-    }
+    if (!fp) return;
+    static const auto t_start = std::chrono::steady_clock::now();
+    const double ts = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t_start)
+                          .count();
+    // 分段计数器每帧取增量：本帧没走那条路径时增量为 0，正是我们要的分布。
+    static std::uint64_t copyUs = 0, stripUs = 0;
+    const std::uint64_t copyNow = g_segCopy.us.load(std::memory_order_relaxed);
+    const std::uint64_t stripNow = g_segStrip.us.load(std::memory_order_relaxed);
+    const std::uint64_t dCopy = copyNow - copyUs;
+    const std::uint64_t dStrip = stripNow - stripUs;
+    copyUs = copyNow;
+    stripUs = stripNow;
+    const render::DrawProfile prof = render::take_draw_profile();
+    std::fprintf(fp,
+                 "f=%d total=%.0f auto=%.0f dc=%.0f scene=%.0f bg=%.0f draw=%.0f "
+                 "read=%.0f copy=%llu strip=%llu present=%.0f band=%d "
+                 "text=%.0f/%lld img=%.0f/%lld tb=%.0f/%.0f top=%.0f @%.1f\n",
+                 frames, auto_ms, dc_ms, begin_ms, begin_ms + bg_ms + doc_ms, bg_ms, doc_ms,
+                 read_ms, static_cast<unsigned long long>(dCopy),
+                 static_cast<unsigned long long>(dStrip), present_ms, band,
+                 prof.text_ms, static_cast<long long>(prof.text_calls),
+                 prof.image_ms, static_cast<long long>(prof.image_calls),
+                 prof.text_pre_ms, prof.text_blit_ms,
+                 plat::last_toplevel_ms, ts);
+    const FrameGeometry geo = frame_geometry_snapshot();
+    std::fprintf(fp, "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d\n",
+                 geo.canvas_w, geo.canvas_h, geo.layout_w, geo.zoom, geo.offset_x,
+                 geo.doc_h, geo.scroll_y, geo.overflow_px, geo.clamped);
+    trace_layout_clamp_once(geo);
+    if ((frames & 31) == 0) std::fflush(fp);
+}
 }
 
 // ---------------- 场景绘制 & 滚动高带缓存 ----------------
@@ -1731,6 +1748,13 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     // 条带渲染改写了后端表面且尺寸不同：整帧通道下次必须重新读回/转换。
     g_host.paintHaveSrc = false;
     const auto tCopy = std::chrono::steady_clock::now();
+    // 分段计时：本条路径的开销 = 基帧 memmove + 新露出条带绘制 + 条带 RGB 转换。
+    // 仅供 SR_PAINT_STATS 的分段分布使用，不影响行为。
+    g_segStrip.us.fetch_add(
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                       tCopy - tStart).count()),
+        std::memory_order_relaxed);
+    g_segStrip.n.fetch_add(1, std::memory_order_relaxed);
 
     // 落屏统一走工作帧：displayFrame 始终等于用户所见最后一帧（截图/取证依赖），
     // 有选区时再叠加高亮。
@@ -4523,10 +4547,11 @@ int worker_layout_count() {
 // Phase 2 跨页帧分段计时（只观测、不改行为）：排版 / 解码 / 烘焙 / 拷贝。
 SegStat g_segLayout, g_segDecode, g_segBake, g_segCopy;
 SegStat g_segBakeDraw, g_segBakeConv;
+SegStat g_segStrip;
 std::atomic<std::uint64_t> g_paintFrames{0};
 void seg_reset() {
     for (SegStat* s : {&g_segLayout, &g_segDecode, &g_segBake, &g_segCopy,
-                       &g_segBakeDraw, &g_segBakeConv}) {
+                       &g_segBakeDraw, &g_segBakeConv, &g_segStrip}) {
         s->us.store(0, std::memory_order_relaxed);
         s->n.store(0, std::memory_order_relaxed);
     }

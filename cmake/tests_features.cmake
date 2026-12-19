@@ -188,6 +188,12 @@ target_include_directories(test_flow_plan PRIVATE
 target_compile_features(test_flow_plan PRIVATE cxx_std_17)
 add_test(NAME flow_plan COMMAND test_flow_plan)
 
+# 单像素所有者守卫：连续滚动条带帧只允许基帧一个像素所有者（防叠影复发）。
+add_test(NAME single_pixel_owner
+         COMMAND ${CMAKE_COMMAND}
+                 -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_pixel_owner.cmake)
+
 add_test(NAME system_appearance COMMAND test_system_appearance)
 
 # F15：快捷键帮助汇总（默认/覆盖/禁用）。
