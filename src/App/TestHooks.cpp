@@ -615,6 +615,44 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // S5 导航一致性取证：任意入口（目录/搜索/百分比/滚动条）跳转后写一次，
+        // 所有位置字段取自导航单一出口（nav_global_now / nav_ratio_now），与状态栏
+        // 百分比、滚动条滑块同源；target_* 是入口声明的目标锚点，err 即落点误差。
+        if (std::filesystem::exists(dir + "sr_test_nav.txt")) {
+            std::filesystem::remove(dir + "sr_test_nav.txt", hookEc);
+            std::ofstream f(dir + "sr_test_nav_dump.txt", std::ios::trunc);
+            if (f) {
+                TabState* a = g_host.active;
+                const bool metrics = book_metrics_active();
+                const double vh = static_cast<double>(viewport_h_doc());
+                const double g = nav_global_now();
+                const float ratio = nav_ratio_now();
+                f << "spine=" << a->cur_spine
+                  << " scroll=" << a->scroll_y
+                  << " doc_h=" << a->doc_h
+                  << " vh=" << vh
+                  << " metrics=" << (metrics ? 1 : 0)
+                  << " g=" << g
+                  << " ratio=" << ratio
+                  << " percent=" << (ratio * 100.0f)
+                  << " target_valid=" << (a->navTargetValid ? 1 : 0)
+                  << " target_spine=" << a->navTargetSpine
+                  << " target_local=" << a->navTargetLocal
+                  << " target_line_h=" << a->navTargetLineH
+                  << " err=" << ((a->navTargetValid && a->navTargetSpine == a->cur_spine)
+                                     ? static_cast<double>(a->scroll_y) - a->navTargetLocal
+                                     : 0.0);
+                if (metrics) {
+                    f << " total=" << a->bookMetrics.total()
+                      << " maxG=" << flow::max_global(a->bookMetrics, vh)
+                      << " prefix=" << a->bookMetrics.prefix(a->cur_spine)
+                      << " height=" << a->bookMetrics.height(a->cur_spine);
+                }
+                f << "\n";
+            }
+        }
+    }
+    {
         // 冒烟钩子：合成左键点击文档中 href 含指定子串的链接（覆盖 litehtml 锚点
         // 点击 → 导航链路；回归“点击后跳转/不崩溃”）。结果写 sr_test_clicklink_done.txt。
         if (std::filesystem::exists(dir + "sr_test_clicklink.txt")) {

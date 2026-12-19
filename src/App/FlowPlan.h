@@ -57,6 +57,15 @@ Anchor from_global(const scrollmetrics::BookMetrics& metrics, double global);
 // 锚点 → G；unit 越界按表头/表尾钳制，local 钳到 [0, height(unit)]。
 double to_global(const scrollmetrics::BookMetrics& metrics, Anchor anchor);
 
+// (unit, local) → G 的钳制出口：所有导航入口（目录/搜索/百分比/滚动条）折成锚点后
+// 都从这里取全局坐标，禁止各处自己 prefix+local 再各自钳制。
+double global_at(const scrollmetrics::BookMetrics& metrics, int unit, double local,
+                 double viewport_height);
+
+// G → [0,1] 进度：滚动条滑块、状态栏百分比、顶边进度线共用这一份。
+// 分母是 max_global（到书末为 1.0），书短于视口时恒 0。
+double ratio_of(const scrollmetrics::BookMetrics& metrics, double global, double viewport_height);
+
 // 视口绘制计划。零高单元不产生切片（不占带、也不留缝）。
 Plan plan(const scrollmetrics::BookMetrics& metrics, double global, double viewport_height);
 

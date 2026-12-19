@@ -214,6 +214,52 @@ static void test_clamp_and_anchor_roundtrip()
     CHECK(clamped_local.unit == 1 && feq(clamped_local.local, 0.0));
 }
 
+// 两个读数出口：global_at 必须等价 to_global+clamp_global；ratio_of 必须与滑块的
+// 分母同源（max_global），且首/末各为 0/1、单调不减。
+static void test_nav_readouts()
+{
+    const BookMetrics bm = make_book({120.0f, 80.0f, 200.0f});
+    const double vh = 100.0;
+    CHECK(feq(flow::max_global(bm, vh), 300.0));
+
+    // global_at == clamp_global(to_global(anchor))
+    for (int unit = 0; unit <= 2; ++unit) {
+        for (double local : {0.0, 40.0, 999.0}) {
+            const Anchor a{unit, local};
+            CHECK(feq(flow::global_at(bm, unit, local, vh),
+                      flow::clamp_global(bm, flow::to_global(bm, a), vh)));
+        }
+    }
+    // 越界 unit 按表头/表尾钳制，非有限 local 不产生 NaN
+    CHECK(feq(flow::global_at(bm, -5, 10.0, vh), 0.0));
+    // 越界 unit 先按表尾钳成末章，再钳全局：末章顶 = prefix(2) = 200
+    CHECK(feq(flow::global_at(bm, 99, 0.0, vh), 200.0));
+    CHECK(feq(flow::global_at(bm, 1, std::nan(""), vh), 120.0));
+
+    // ratio_of：端点、单调、越界钳制
+    CHECK(feq(flow::ratio_of(bm, 0.0, vh), 0.0));
+    CHECK(feq(flow::ratio_of(bm, 300.0, vh), 1.0));
+    CHECK(feq(flow::ratio_of(bm, 150.0, vh), 0.5));
+    CHECK(feq(flow::ratio_of(bm, -1e9, vh), 0.0));
+    CHECK(feq(flow::ratio_of(bm, 1e9, vh), 1.0));
+    double prev = -1.0;
+    for (double g = 0.0; g <= 300.0; g += 7.0) {
+        const double r = flow::ratio_of(bm, g, vh);
+        CHECK(r >= prev - 1e-12);
+        prev = r;
+    }
+    // 书短于视口：max_global == 0 时恒 0（不得除零）
+    const BookMetrics tiny = make_book({50.0f});
+    CHECK(feq(flow::max_global(tiny, 100.0), 0.0));
+    CHECK(feq(flow::ratio_of(tiny, 10.0, 100.0), 0.0));
+
+    // 往返：任意 G 的进度读数反解回 G 必须回到原值（滚动条拖拽的闭环）。
+    for (double g = 0.0; g <= 300.0; g += 13.0) {
+        const double r = flow::ratio_of(bm, g, vh);
+        CHECK(feq(r * flow::max_global(bm, vh), g));
+    }
+}
+
 // plan_at 与 plan(to_global(anchor)) 必须逐字段一致（锚点章与其后各章同一份几何）。
 static void test_plan_at_matches_plan()
 {
@@ -378,6 +424,7 @@ int main()
     test_zero_height_units();
     test_short_cluster();
     test_clamp_and_anchor_roundtrip();
+    test_nav_readouts();
     test_plan_at_matches_plan();
     test_random_plans();
     test_scroll_walk();

@@ -194,6 +194,12 @@ struct TabState {
     std::string copiedText;
     bool pendingHit = false;
     size_t pendingHitOffset = 0;
+    // 导航单一出口的落点记录：入口折算出的目标锚点（章 + 章内偏移），
+    // 只用于验证/诊断（跳转后比对「实际 scroll_y」与「目标 local」）。
+    bool   navTargetValid = false;
+    int    navTargetSpine = -1;
+    double navTargetLocal = 0.0;
+    double navTargetLineH = 0.0;   // 目标行的行高（验收判据「误差 ≤1 行高」用）
 
     // 左键手势：按下点（客户区）+ 是否已越过拖动阈值。点击与拖动分离后，
     // 单击不再清选区/起选区，链接点击不受影响。

@@ -82,11 +82,11 @@ std::string basename_of(const std::string& p)
 }
 
 // ---- moved from wx_portable_host.cpp line 2504 ----
-bool scroll_to_fragment(const std::string& fragment)
+// 片段锚点 → 章内文档 y。锚点必须取渲染树绝对盒：element::get_placement() 是相对
+// 父级的局部盒，嵌套锚点（章内 §N）会落到接近章首的位置（表现为“先跳章首再跳锚点”）。
+bool fragment_y(const std::string& fragment, float& y_out)
 {
     if (!g_host.active->doc || fragment.empty()) return false;
-    invalidate_base_frame();     // P1：锚点跳转改变滚动位置
-    invalidate_hover_cache();
     std::shared_ptr<litehtml::element> found;
     std::function<void(const std::shared_ptr<litehtml::element>&)> walk =
         [&](const std::shared_ptr<litehtml::element>& el) {
@@ -98,13 +98,39 @@ bool scroll_to_fragment(const std::string& fragment)
     };
     walk(g_host.active->doc->root());
     if (!found) return false;
-    // 锚点必须取渲染树绝对盒：element::get_placement() 是相对父级的局部盒，
-    // 嵌套锚点（章内 §N）会落到接近章首的位置（表现为“先跳章首再跳锚点”）。
-    // 钳制上限同口径用文档系视口高 vh_doc（物理 px 与 doc_h 不同量纲）。
     const litehtml::position pos = absolute_box_for_element(found);
+    y_out = static_cast<float>(pos.y);
+    return true;
+}
+
+bool scroll_to_fragment(const std::string& fragment)
+{
+    float y = 0.0f;
+    if (!fragment_y(fragment, y)) return false;
+    invalidate_base_frame();     // P1：锚点跳转改变滚动位置
+    invalidate_hover_cache();
+    // 钳制上限同口径用文档系视口高 vh_doc（物理 px 与 doc_h 不同量纲）。
     const float vh = viewport_h_doc();
-    g_host.active->scroll_y = std::clamp(static_cast<float>(pos.y), 0.0f,
+    g_host.active->scroll_y = std::clamp(y, 0.0f,
                                  std::max(0.0f, g_host.active->doc_h - vh));
+    return true;
+}
+
+// 正文字节偏移 → 章内文档 y（搜索跳转的精确落点）。
+// 依据 ChapterTextIndex：item_begin 升序，item_of_offset 取「起点 ≤ 偏移的最后一项」。
+// 降级语义（有意为之，勿改回比例近似）：偏移落在图片/表格等非文本项造成的空隙里时，
+// 落到它之前最近的一个文本项——即「向前找最近文本行」；空章或索引未就绪时返回 false，
+// 调用方保持原位置（不跳到章首，避免更糟的错位）。
+bool text_offset_y(std::uint32_t offset, float& y_out, float* line_h_out)
+{
+    ensure_text_index();
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    if (!ix.ready || ix.item_count() == 0) return false;
+    if (ix.doc != g_host.active->doc.get()) return false;
+    const std::size_t item = item_of_offset(ix, offset);
+    if (item >= ix.item_count()) return false;
+    y_out = ix.by[item];
+    if (line_h_out) *line_h_out = ix.bh[item];
     return true;
 }
 
