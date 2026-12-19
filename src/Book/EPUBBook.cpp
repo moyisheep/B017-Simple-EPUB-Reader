@@ -1,6 +1,7 @@
 #include "EPUBBook.h"
 #include "FontObfuscation.h"
 #include "WordCount.h"
+#include "CssCompat.h"
 #include "TextUtil.h"
 #include "../Platform/DebugLog.h"
 #include <mutex>
@@ -933,8 +934,13 @@ std::string EPUBBook::get_string_locked(const std::string& path)
     // 错编码兜底：声明 utf-8 但字节非合法 UTF-8（多为 GBK 误标）→ CP936 转 UTF-8。
     if (!epub_strict_valid_utf8(html.data(), html.size())) {
         std::string conv = plat::codepage_to_utf8(936, html.data(), html.size());
-        if (!conv.empty()) return conv;
+        if (!conv.empty()) {
+            // 章内联 CSS 也要归一化（前缀属性/分轴溢出）；只改 <style> 内容，不动正文。
+            bookcss::normalize_inline_styles(conv);
+            return conv;
+        }
     }
+    bookcss::normalize_inline_styles(html);
     return html;
 }
 

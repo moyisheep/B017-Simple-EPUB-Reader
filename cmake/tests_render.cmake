@@ -407,3 +407,19 @@ target_compile_definitions(test_kinsoku_split PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_kinsoku_split PRIVATE render platform)
 target_compile_features(test_kinsoku_split PRIVATE cxx_std_17)
 add_test(NAME kinsoku_split COMMAND test_kinsoku_split)
+
+# ---------------------------------------------------------------------------
+# text-emphasis: dot 绘制回归（litehtml 解析了值却从不绘制的缺口）。
+# 判据是「下半带墨量增加 + 不支持形态与对照逐像素同墨量」，不依赖固定坐标。
+# ---------------------------------------------------------------------------
+add_executable(test_text_emphasis tests/unit/test_text_emphasis.cpp)
+target_include_directories(test_text_emphasis PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_text_emphasis PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_text_emphasis PRIVATE core render lunasvg::lunasvg)
+target_compile_features(test_text_emphasis PRIVATE cxx_std_17)
+add_test(NAME text_emphasis COMMAND test_text_emphasis)

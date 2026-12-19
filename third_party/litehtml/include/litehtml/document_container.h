@@ -212,6 +212,19 @@ namespace litehtml
         {
         }
 
+        // Chinese emphasis marks (text-emphasis: dot). litehtml only decides *whether* to draw and
+        // hands the whole text run to the container, because exact glyph placement needs the same
+        // advance data the container already uses when it draws the text. pos is the same run box
+        // passed to draw_text(); font_size is the element's computed font size in CSS px (dot radius
+        // and baseline distance are derived from it by the container). `position` is the bitwise
+        // text_emphasis_position value. The default implementation draws nothing: a container that
+        // does not implement this keeps its text layout unchanged.
+        virtual void draw_text_emphasis(uint_ptr /*hdc*/, const char* /*text*/, uint_ptr /*hFont*/,
+                                        const web_color& /*color*/, const position& /*pos*/,
+                                        pixel_t /*font_size*/, int /*position*/, const clipping* /*clip*/)
+        {
+        }
+
       protected:
         virtual ~document_container() = default;
     };

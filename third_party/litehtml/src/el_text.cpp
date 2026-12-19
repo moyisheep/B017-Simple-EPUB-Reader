@@ -203,6 +203,37 @@ void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position*
                     }
                 }
                 doc->container()->draw_text(hdc, text.c_str(), font, color, pos, clip_chain);
+
+                // text-emphasis：只有「点」这一形态有绘制路径。其它形态（circle / double-circle /
+                // triangle / sesame / 各种字符串）显式降级为不画，并打一次性日志——不能静默，
+                // 否则以后会有人以为已经支持了。
+                const std::string& emph_style = el_parent->css().get_text_emphasis_style();
+                if(!emph_style.empty() && emph_style != "none")
+                {
+                    const int emph_pos = el_parent->css().get_text_emphasis_position();
+                    const bool dot_style = emph_style == "dot" || emph_style == "filled dot" ||
+                                           emph_style == "filled";
+                    const bool horizontal_pos = (emph_pos & (text_emphasis_position_under |
+                                                              text_emphasis_position_over)) != 0;
+                    if(dot_style && horizontal_pos)
+                    {
+                        doc->container()->draw_text_emphasis(
+                            hdc, text.c_str(), font, el_parent->css().get_text_emphasis_color(), pos,
+                            el_parent->css().get_font_size(), emph_pos, clip_chain);
+                    }
+                    else
+                    {
+                        static bool logged = false;
+                        if(!logged)
+                        {
+                            logged = true;
+                            fprintf(stderr,
+                                    "[litehtml] text-emphasis: 只实现 dot + under/over，"
+                                    "当前 style=\"%s\" position=%d 降级为不绘制\n",
+                                    emph_style.c_str(), emph_pos);
+                        }
+                    }
+                }
             }
         }
     }
