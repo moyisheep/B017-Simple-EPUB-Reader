@@ -135,7 +135,7 @@ struct wxWindow::SrWin {
 // ---------------------------------------------------------------------------
 // 存活/顶层辅助
 // ---------------------------------------------------------------------------
-static bool object_alive(const wxObject* o)
+static bool is_alive(const wxObject* o)
 {
     return o && !std::weak_ptr<int>(o->m_alive).expired();
 }
@@ -256,14 +256,14 @@ static double top_scale(const SrTop* t)
 // wx 的屏幕坐标与布局一致使用逻辑 DIP；SDL 窗口位置/全局鼠标/显示器边界在
 // Windows 高 DPI 下是物理像素，两者必须显式换算，否则 ClientToScreen、
 // wxGetMousePosition、弹层/提示框定位在缩放显示器上会偏移。
-wxPoint plat::screen_physical_to_logical(const wxPoint& pp)
+wxPoint plat::physical_to_logical(const wxPoint& pp)
 {
     const double s = display_scale_at(pp.x, pp.y);
     return wxPoint(static_cast<int>(std::lround(pp.x / s)),
                    static_cast<int>(std::lround(pp.y / s)));
 }
 
-wxPoint plat::screen_logical_to_physical(const wxPoint& lp)
+wxPoint plat::logical_to_physical(const wxPoint& lp)
 {
     int count = 0;
     SDL_DisplayID* ids = SDL_GetDisplays(&count);
@@ -301,7 +301,7 @@ void plat::update_ime_caret(wxWindow* w, int caretX, int caretClientY, int caret
     int winX = 0, winY = 0;
     SDL_GetWindowPosition(t->sdl, &winX, &winY);
     const wxPoint screenLogical = w->ClientToScreen(wxPoint(caretX, caretClientY));
-    const wxPoint phys = plat::screen_logical_to_physical(screenLogical);
+    const wxPoint phys = plat::logical_to_physical(screenLogical);
     SDL_Rect r{};
     r.x = phys.x - winX;
     r.y = phys.y - winY;
@@ -363,7 +363,7 @@ static void paint_tree(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, 
 static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
                       int tx, int ty)
 {
-    if (!object_alive(w) || !w->impl_ || w->impl_->hidden) return;
+    if (!is_alive(w) || !w->impl_ || w->impl_->hidden) return;
     const wxRect& r = w->impl_->rect;
     const int wpx = r.width < 0 ? 0 : r.width;
     const int hpx = r.height < 0 ? 0 : r.height;
@@ -410,7 +410,7 @@ static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, i
     }
     w->impl_->paintDepth--;
 
-    // 子窗可能在各自的 PAINT 里销毁兄弟窗口：遍历快照，销毁者由 object_alive 兜住。
+    // 子窗可能在各自的 PAINT 里销毁兄弟窗口：遍历快照，销毁者由 is_alive 兜住。
     const std::vector<wxWindow*> kids = w->children_;
     for (wxWindow* c : kids) {
         if (!c || !c->impl_ || c->impl_->hidden) continue;
@@ -1012,7 +1012,7 @@ void plat::paint_dirty_toplevels()
     }
 }
 
-void plat::render_window_tree_to_canvas(wxWindow* win, SrSoftCanvas* canvas, double scale,
+void plat::render_tree_to_canvas(wxWindow* win, SrSoftCanvas* canvas, double scale,
                                      int w, int h)
 {
     (void)scale; // 调用方（wxWindowDC 离屏渲染）已对 canvas 应用 scale
@@ -1059,7 +1059,7 @@ static void create_sdl_window(wxWindow* w, SrTop* t)
     // DIP→物理：窗口按显示缩放放大（wx GetSize/布局仍是逻辑 DIP）
     double dsc = 1.0;
     if (hasPos) {
-        const wxPoint phys = plat::screen_logical_to_physical(wxPoint(x, y));
+        const wxPoint phys = plat::logical_to_physical(wxPoint(x, y));
         dsc = display_scale_at(phys.x, phys.y);
     } else {
         SDL_DisplayID pid = SDL_GetPrimaryDisplay();
@@ -1091,7 +1091,7 @@ static void create_sdl_window(wxWindow* w, SrTop* t)
     }
     if (popup) own_popup(t->sdl, w);
     if (hasPos) {
-        const wxPoint phys = plat::screen_logical_to_physical(wxPoint(x, y));
+        const wxPoint phys = plat::logical_to_physical(wxPoint(x, y));
         SDL_SetWindowPosition(t->sdl, phys.x, phys.y);
     } else {
         SDL_SetWindowPosition(t->sdl, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -1143,7 +1143,7 @@ static wxPoint toplevel_client_of_screen(SrTop* t)
 {
     int x = 0, y = 0;
     if (t && t->sdl) SDL_GetWindowPosition(t->sdl, &x, &y);
-    return plat::screen_physical_to_logical(wxPoint(x, y));
+    return plat::physical_to_logical(wxPoint(x, y));
 }
 
 // ===========================================================================
@@ -1382,7 +1382,7 @@ void wxWindow::SetFocus()
     wxWindow* old = g_focus;
     g_focus = this;
     if (SrTop* t = top_of(this)) t->focus = this;
-    if (old && object_alive(old)) {
+    if (old && is_alive(old)) {
         old->on_focus(false);
         send_focus_event(old, wxEVT_KILL_FOCUS);
     }
@@ -1481,7 +1481,7 @@ void wxWindow::SetSize(const wxRect& r)
                                   static_cast<int>(r.width * s + 0.5),
                                   static_cast<int>(r.height * s + 0.5));
             if (posChanged && r.x != wxDefaultCoord && r.y != wxDefaultCoord) {
-                const wxPoint pp = plat::screen_logical_to_physical(wxPoint(r.x, r.y));
+                const wxPoint pp = plat::logical_to_physical(wxPoint(r.x, r.y));
                 SDL_SetWindowPosition(t->sdl, pp.x, pp.y);
             }
             if (sizeChanged || posChanged) mark_top_full(t);
@@ -1525,7 +1525,7 @@ void wxWindow::Move(int x, int y)
         impl_->rect.x = x;
         impl_->rect.y = y;
         if (t->sdl) {
-            const wxPoint pp = plat::screen_logical_to_physical(wxPoint(x, y));
+            const wxPoint pp = plat::logical_to_physical(wxPoint(x, y));
             SDL_SetWindowPosition(t->sdl, pp.x, pp.y);
         }
         plat::core_wake();
@@ -1542,7 +1542,7 @@ wxPoint wxWindow::GetPosition() const
     if (impl_ && impl_->top && impl_->top->sdl) {
         int x = 0, y = 0;
         SDL_GetWindowPosition(impl_->top->sdl, &x, &y);
-        return plat::screen_physical_to_logical(wxPoint(x, y));
+        return plat::physical_to_logical(wxPoint(x, y));
     }
     return impl_ ? wxPoint(impl_->rect.x, impl_->rect.y) : wxPoint();
 }
@@ -1680,7 +1680,7 @@ void wxWindow::Centre(int direction)
     if (impl_ && impl_->top && impl_->top->sdl) {
         impl_->rect.x = x;
         impl_->rect.y = y;
-        const wxPoint pp = plat::screen_logical_to_physical(wxPoint(x, y));
+        const wxPoint pp = plat::logical_to_physical(wxPoint(x, y));
         SDL_SetWindowPosition(impl_->top->sdl, pp.x, pp.y);
     } else if (impl_) {
         impl_->rect.x = x;
@@ -1749,7 +1749,7 @@ bool wxWindow::Close(bool force) { return try_close(force); }
 
 void wxWindow::Destroy()
 {
-    if (!object_alive(this)) return;
+    if (!is_alive(this)) return;
     // 先发 DESTROY（与 wx 相同：销毁前通知）
     {
         wxWindowDestroyEvent ev(GetId());
@@ -1759,7 +1759,7 @@ void wxWindow::Destroy()
     // 递归销毁子窗（拷贝列表，销毁过程中 children_ 会被修改）
     std::vector<wxWindow*> kids = children_;
     for (wxWindow* c : kids) {
-        if (object_alive(c)) c->Destroy();
+        if (is_alive(c)) c->Destroy();
     }
     children_.clear();
     destroy_top_state(this);
@@ -2033,7 +2033,7 @@ void wxSizer::Clear(bool deleteWindows)
 {
     if (deleteWindows) {
         for (const Item& it : items_) {
-            if (it.window && object_alive(it.window)) it.window->Destroy();
+            if (it.window && is_alive(it.window)) it.window->Destroy();
         }
     }
     items_.clear();
@@ -2693,10 +2693,10 @@ static bool accel_match(const wxAcceleratorEntry& e, int code, int flags)
 
 static wxWindow* key_target()
 {
-    if (g_focus && object_alive(g_focus)) return g_focus;
-    if (g_active && object_alive(g_active)) return g_active;
+    if (g_focus && is_alive(g_focus)) return g_focus;
+    if (g_active && is_alive(g_active)) return g_active;
     for (SrTop* t : g_tops) {
-        if (t->win && object_alive(t->win) && toplevel_shown(t) &&
+        if (t->win && is_alive(t->win) && toplevel_shown(t) &&
             !dynamic_cast<wxPopupWindow*>(t->win))
             return t->win;
     }
@@ -2763,7 +2763,7 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
     if (!target) return;
     // wx 事件坐标是“接收窗口客户区”坐标（不是顶层窗口坐标）。
     wxPoint local;
-    if (g_capture && object_alive(g_capture)) {
+    if (g_capture && is_alive(g_capture)) {
         target = g_capture;
         const wxPoint top = toplevel_client_of_screen(t);
         local = target->ScreenToClient(wxPoint(top.x + x, top.y + y));
@@ -2775,7 +2775,7 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
     ev.m_y = local.y;
     ev.m_wheelDelta = 120;
     ev.m_clickCount = clickCount;
-    ev.set_flags_impl(flags);
+    ev.set_flags(flags);
     ev.SetEventObject(target);
 
     std::weak_ptr<int> alive = target->m_alive;
@@ -2788,9 +2788,9 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
 
     // 左键按下设置焦点 + 惯例处理（TextCtrl 光标定位）
     if (type == wxEVT_LEFT_DOWN) {
-        wxWindow* f = g_capture && object_alive(g_capture) ? g_capture : target;
+        wxWindow* f = g_capture && is_alive(g_capture) ? g_capture : target;
         if (f->AcceptsFocus()) f->SetFocus();
-        if (object_alive(target)) {
+        if (is_alive(target)) {
             if (auto* tc = wxDynamicCast(target, wxTextCtrl)) {
                 const int anchor = tc->sel_;
                 text_click(tc, local.x);
@@ -2807,7 +2807,7 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
     }
     // 文本控件拖选：按住左键移动时保持按下处锚点，仅移动插入点。
     if (type == wxEVT_MOTION && (flags & wxMouseEvent::FL_LEFT_DOWN) &&
-        g_capture && object_alive(g_capture)) {
+        g_capture && is_alive(g_capture)) {
         if (auto* tc = wxDynamicCast(g_capture, wxTextCtrl)) {
             const int idx = text_index_at(tc, local.x);
             if (idx != tc->ins_) {
@@ -2816,7 +2816,7 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
             }
         }
     }
-    if (type == wxEVT_LEFT_UP && g_capture && object_alive(g_capture)) {
+    if (type == wxEVT_LEFT_UP && g_capture && is_alive(g_capture)) {
         if (wxDynamicCast(g_capture, wxTextCtrl)) g_capture->ReleaseMouse();
     }
 }
@@ -2835,16 +2835,16 @@ static void handle_motion(SrTop* t, const SDL_Event& e)
     if (!g_capture) {
         wxWindow* hit = hit_test(t->win, x, y);
         if (hit != g_hover) {
-            if (g_hover && object_alive(g_hover)) {
+            if (g_hover && is_alive(g_hover)) {
                 wxMouseEvent lv(wxEVT_LEAVE_WINDOW);
-                lv.set_flags_impl(wxMouseEvent::FL_MOTION);
+                lv.set_flags(wxMouseEvent::FL_MOTION);
                 lv.SetEventObject(g_hover);
                 g_hover->ProcessEvent(lv);
             }
             g_hover = hit;
-            if (hit && object_alive(hit)) {
+            if (hit && is_alive(hit)) {
                 wxMouseEvent en(wxEVT_ENTER_WINDOW);
-                en.set_flags_impl(wxMouseEvent::FL_MOTION);
+                en.set_flags(wxMouseEvent::FL_MOTION);
                 en.SetEventObject(hit);
                 wxPoint p = point_in(hit, wxPoint(x, y));
                 en.m_x = p.x;
@@ -2933,7 +2933,7 @@ static void handle_wheel(SrTop* t, const SDL_Event& e)
     ev.m_y = p.y;
     ev.m_wheelRotation = rot;
     ev.m_wheelDelta = 120;
-    ev.set_flags_impl(flags);
+    ev.set_flags(flags);
     ev.SetEventObject(target);
     target->ProcessEvent(ev);
 }
@@ -2955,7 +2955,7 @@ static void handle_text_input(const SDL_Event& e)
         ce.m_unicodeKey = wxUniChar(ch);
         ce.SetEventObject(target);
         target->ProcessEvent(ce);
-        if (!object_alive(target)) return;
+        if (!is_alive(target)) return;
     }
 }
 
@@ -2998,7 +2998,7 @@ static void hide_popup_tops()
     // 先给非弹层顶层窗补一次失活事件：宿主菜单层（UiMenuPopup）据此走正常关闭链，
     // 键盘过滤器/焦点一并复位；随后兜底把仍可见的弹层 SDL 窗口隐藏，避免残留桌面。
     for (SrTop* t : g_tops) {
-        if (!t || !t->sdl || !t->win || !object_alive(t->win)) continue;
+        if (!t || !t->sdl || !t->win || !is_alive(t->win)) continue;
         if (is_popup_window(t->win)) continue;
         wxActivateEvent ev(wxEVT_ACTIVATE, false, t->win->GetId());
         ev.SetEventObject(t->win);
@@ -3013,9 +3013,9 @@ static void hide_popup_tops()
 
 // 用户拖拽/最大化/跨显示器 DPI 变化导致 SDL 尺寸变化后，同步顶层逻辑矩形；
 // 否则 paint_one 仍按旧尺寸裁剪，新暴露区域不会被绘制。
-static void after_toplevel_geometry_change(SrTop* t)
+static void after_geometry_change(SrTop* t)
 {
-    if (!t || !t->win || !object_alive(t->win)) return;
+    if (!t || !t->win || !is_alive(t->win)) return;
     const wxSize sz = t->win->GetSize();
     t->win->impl_->rect.width = sz.x;
     t->win->impl_->rect.height = sz.y;
@@ -3033,16 +3033,16 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
             // 关窗：先收起弹层（菜单）再走关闭流程，避免残留顶层窗。
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                if (t->win && object_alive(t->win) && !is_popup_window(t->win)) hide_popup_tops();
+                if (t->win && is_alive(t->win) && !is_popup_window(t->win)) hide_popup_tops();
             }
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                if (t->win && object_alive(t->win)) t->win->try_close(false);
+                if (t->win && is_alive(t->win)) t->win->try_close(false);
             }
             break;
         }
         case SDL_EVENT_WINDOW_RESIZED: {
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                after_toplevel_geometry_change(t);
+                after_geometry_change(t);
             }
             break;
         }
@@ -3050,13 +3050,13 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
         case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
                 t->maximized = e.type == SDL_EVENT_WINDOW_MAXIMIZED ? true : t->maximized;
-                after_toplevel_geometry_change(t);
+                after_geometry_change(t);
             }
             break;
         case SDL_EVENT_WINDOW_HIDDEN: {
             // 主窗隐藏（最小化到托盘/切走）：弹层随之收起，别留在桌面上。
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                if (t->win && object_alive(t->win) && !is_popup_window(t->win)) hide_popup_tops();
+                if (t->win && is_alive(t->win) && !is_popup_window(t->win)) hide_popup_tops();
             }
             break;
         }
@@ -3071,7 +3071,7 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
         }
         case SDL_EVENT_WINDOW_FOCUS_GAINED: {
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                if (t->win && object_alive(t->win)) {
+                if (t->win && is_alive(t->win)) {
                     g_active = t->win;
                     wxActivateEvent ev(wxEVT_ACTIVATE, true, t->win->GetId());
                     ev.SetEventObject(t->win);
@@ -3080,11 +3080,11 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
                     // 全局 g_focus 若仍指向旧顶层的子窗，键盘和输入法会继续
                     // 送往旧窗口（主窗快捷键失效、文本输入串窗）。
                     SrTop* cur = g_focus ? top_of(g_focus) : nullptr;
-                    const bool popupFocus = g_focus && object_alive(g_focus) &&
+                    const bool popupFocus = g_focus && is_alive(g_focus) &&
                                             dynamic_cast<wxPopupWindow*>(g_focus) &&
                                             g_focus->IsShown();
                     if (cur != t && !popupFocus) {
-                        wxWindow* want = (t->focus && object_alive(t->focus) &&
+                        wxWindow* want = (t->focus && is_alive(t->focus) &&
                                           !dynamic_cast<wxPopupWindow*>(t->focus) &&
                                           t->focus->IsShownOnScreen())
                                              ? t->focus
@@ -3097,7 +3097,7 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
         }
         case SDL_EVENT_WINDOW_FOCUS_LOST: {
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                if (t->win && object_alive(t->win)) {
+                if (t->win && is_alive(t->win)) {
                     wxActivateEvent ev(wxEVT_ACTIVATE, false, t->win->GetId());
                     ev.SetEventObject(t->win);
                     t->win->ProcessEvent(ev);
@@ -3108,7 +3108,7 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
         case SDL_EVENT_WINDOW_MINIMIZED:
         case SDL_EVENT_WINDOW_RESTORED: {
             if (SrTop* t = top_by_sdl_id(e.window.windowID)) {
-                if (t->win && object_alive(t->win)) {
+                if (t->win && is_alive(t->win)) {
                     const bool iconized = e.type == SDL_EVENT_WINDOW_MINIMIZED;
                     // 主窗最小化：弹层（wxPopupWindow 顶层窗）不能单独留在桌面上。
                     if (iconized) hide_popup_tops();
@@ -3188,7 +3188,7 @@ void plat::flush_deferred_delete()
     while (!g_deferred_delete.empty()) {
         wxWindow* w = g_deferred_delete.back();
         g_deferred_delete.pop_back();
-        if (object_alive(w)) w->Destroy();
+        if (is_alive(w)) w->Destroy();
     }
 }
 
@@ -3221,7 +3221,7 @@ void plat::window_shutdown()
 {
     std::vector<SrTop*> tops = g_tops;
     for (SrTop* t : tops) {
-        if (t->win && object_alive(t->win)) {
+        if (t->win && is_alive(t->win)) {
             // 直接释放窗口对象（不再走事件派发）
             wxWindow* w = t->win;
             w->impl_->top = nullptr;

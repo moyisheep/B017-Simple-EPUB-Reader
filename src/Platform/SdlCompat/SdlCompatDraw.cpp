@@ -584,7 +584,7 @@ void render_deferred_window(wxDC::Data* d)
     SrSoftCanvas* canvas = surf.get();
     canvas->save();
     canvas->scale(scale);
-    plat::render_window_tree_to_canvas(win, canvas, scale, w, h);
+    plat::render_tree_to_canvas(win, canvas, scale, w, h);
     canvas->restore();
     d->surface = std::move(surf);
     d->canvas = canvas;

@@ -134,8 +134,8 @@ public:
     bool AltDown() const { return (m_flags & FL_ALT) != 0; }
     bool MetaDown() const { return (m_flags & FL_META) != 0; }
     bool CmdDown() const { return ControlDown(); }
-    void set_flags_impl(int f) { m_flags = f; }
-    int flags_impl() const { return m_flags; }
+    void set_flags(int f) { m_flags = f; }
+    int flags() const { return m_flags; }
     bool IsCommandEvent() const override { return false; }
     bool ShouldPropagate() const override { return !m_propagationStopped; }
     wxEvent* Clone() const override { return new wxMouseEvent(*this); }
@@ -312,11 +312,11 @@ public:
     // ---- Bind：lambda / std::function ----
     template<class F>
     void Bind(wxEventType type, F&& fn) {
-        bind_generic_impl(type, wxID_ANY, -1, std::forward<F>(fn));
+        bind_generic(type, wxID_ANY, -1, std::forward<F>(fn));
     }
     template<class F>
     void Bind(wxEventType type, F&& fn, int id, int lastId = -1) {
-        bind_generic_impl(type, id, lastId, std::forward<F>(fn));
+        bind_generic(type, id, lastId, std::forward<F>(fn));
     }
 
     // ---- Unbind ----
@@ -366,7 +366,7 @@ protected:
                    bool matchObj, int id, int lastId);
 
     template<class F>
-    void bind_generic_impl(wxEventType type, int id, int lastId, F&& fn) {
+    void bind_generic(wxEventType type, int id, int lastId, F&& fn) {
         using D = std::decay_t<F>;
         if constexpr (std::is_pointer_v<D> && std::is_function_v<std::remove_pointer_t<D>>) {
             Bind(type, fn, id, lastId);

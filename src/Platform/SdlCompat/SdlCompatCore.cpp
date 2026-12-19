@@ -574,7 +574,7 @@ size_t wxDisplay::GetCount()
 int wxDisplay::GetFromPoint(const wxPoint& pt)
 {
     // wx 逻辑屏幕坐标 → SDL 物理屏幕像素
-    const wxPoint phys = plat::screen_logical_to_physical(pt);
+    const wxPoint phys = plat::logical_to_physical(pt);
     SDL_Point p{phys.x, phys.y};
     SDL_DisplayID id = SDL_GetDisplayForPoint(&p);
     if (id == 0) return wxNOT_FOUND;
@@ -644,7 +644,7 @@ wxPoint wxGetMousePosition()
 {
     float x = 0, y = 0;
     SDL_GetGlobalMouseState(&x, &y);
-    return plat::screen_physical_to_logical(
+    return plat::physical_to_logical(
         wxPoint(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y))));
 }
 

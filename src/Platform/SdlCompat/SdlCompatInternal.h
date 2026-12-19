@@ -28,7 +28,7 @@ namespace plat {
     bool has_toplevel_frames();
     void schedule_deferred_delete(wxWindow* w);
     wxWindow* focus_window();
-    void render_window_tree_to_canvas(wxWindow* win, class SrSoftCanvas* canvas,
+    void render_tree_to_canvas(wxWindow* win, class SrSoftCanvas* canvas,
                                          double scale, int w, int h);
     SDL_Window* sdl_window_of(wxWindow* w);
     bool dialog_pump_until(bool& done);
@@ -49,8 +49,8 @@ namespace plat {
     void update_ime_caret(wxWindow* w, int caretX, int caretClientY, int caretH);
 
     // ---- 坐标：wx 逻辑屏幕坐标（DIP） ↔ SDL 物理屏幕像素 ----
-    wxPoint screen_physical_to_logical(const wxPoint& pp);
-    wxPoint screen_logical_to_physical(const wxPoint& lp);
+    wxPoint physical_to_logical(const wxPoint& pp);
+    wxPoint logical_to_physical(const wxPoint& lp);
 } // namespace plat
 
 #endif // SR_SDLCOMPAT_INTERNAL_H
