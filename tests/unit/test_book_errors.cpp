@@ -30,6 +30,10 @@ void check(bool ok, const char* what) {
     if (!ok) { std::printf("FAIL: %s\n", what); ++g_fail; } else ++g_pass;
 }
 
+// 重载：调用点常传临时 std::string（如 "stable code " + c.code），
+// 让 check 自己持有引用，比要求每个调用点写 .c_str() 更安全。
+void check(bool ok, const std::string& what) { check(ok, what.c_str()); }
+
 std::string testdata_dir(int argc, char** argv) {
     if (argc > 1 && argv[1] && *argv[1]) return argv[1];
     if (const char* e = std::getenv("SR_TESTDATA_DIR")) return e;

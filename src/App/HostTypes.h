@@ -181,6 +181,9 @@ struct TabState {
     std::string bookMetricsLoadedFile;
     float offset_x_doc = 0.0f;
     float offset_y_doc = 0.0f;
+    // 版心横向平移（文档 px）：固定宽度放不下时把 offset_x_doc 往负方向推，
+    // 范围由 reading_offset_x_doc() 钳到 [-(layout_w - avail_w), 0]；0 = 从 0 点渲染。
+    float pan_x_doc = 0.0f;
 
     // 查找/选区
     std::vector<size_t> hitOffsets;

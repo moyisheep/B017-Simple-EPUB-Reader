@@ -21,7 +21,8 @@ namespace ui_css {
 // 变量集合：--sr-bg/-card/-inset/-sunken/-hover/-accent/-accent-soft/-text/
 // -text2/-text3/-rule/-rule-strong/-track/-danger/-warning/-success，
 // 以及静态字体链 --sr-sans/-serif/-mono（不随主题变化）。
-// 旧名 --sr-border 与 --sr-rule 同值保留：既有页面与 base.css 仍在用。
+// 旧名 --sr-border 与 --sr-rule 同值保留（既有页面与 base.css 仍在用）；第二批统一切到
+// --sr-rule 后删除 --sr-border，在那之前两个名字必须始终同值。
 std::string theme_vars(const theme::ThemeTokens& t);
 
 // 基础排版 + 通用类（.sr-page/.sr-h1/.sr-sub/.sr-label/.sr-hairline/.sr-card/

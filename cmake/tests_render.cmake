@@ -86,8 +86,14 @@ target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
 # 原生内联 SVG：SvgCache 解析/尺寸/aspect-fit/currentColor/通道序
-add_executable(test_svg_cache tests/unit/test_svg_cache.cpp src/Render/SvgCache.cpp)
-target_link_libraries(test_svg_cache PRIVATE platform lunasvg::lunasvg)
+# P1 起 SvgCache.cpp 依赖 SdlFont.h（font_library().match_system 解析 CJK 面）：
+#   ① 头依赖 → 需要 harfbuzz/freetype/fontconfig 的 include（否则 C1083: hb.h）
+#   ② 符号依赖 → SdlFont 的 FontLibrary 构造调用 render::configure_fontconfig，
+#      该符号在 RenderBackend.cpp，逐个补库也补不出来
+# 所以改为链接 render（其 PUBLIC 已带 platform/Freetype/harfbuzz/Fontconfig），
+# 不再自己编 SvgCache.cpp——与 test_math_raster 同一写法。
+add_executable(test_svg_cache tests/unit/test_svg_cache.cpp)
+target_link_libraries(test_svg_cache PRIVATE render lunasvg::lunasvg)
 target_compile_features(test_svg_cache PRIVATE cxx_std_17)
 add_test(NAME svg_cache COMMAND test_svg_cache)
 
@@ -192,6 +198,21 @@ target_compile_definitions(test_font_concurrency PRIVATE SR_RENDER_BACKEND_SDL=1
 target_link_libraries(test_font_concurrency PRIVATE core render platform lunasvg::lunasvg)
 target_compile_features(test_font_concurrency PRIVATE cxx_std_17)
 add_test(NAME font_concurrency COMMAND test_font_concurrency)
+
+# ---------------------------------------------------------------------------
+# SIMP-14 S2：draw_image_rgba 漏斗化前后逐像素等价（参照实现 = 旧内联循环）。
+# ---------------------------------------------------------------------------
+add_executable(test_image_funnel_match
+    tests/unit/test_image_funnel_match.cpp
+)
+target_include_directories(test_image_funnel_match PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+)
+target_link_libraries(test_image_funnel_match PRIVATE core render)
+target_compile_features(test_image_funnel_match PRIVATE cxx_std_17)
+add_test(NAME image_funnel_match COMMAND test_image_funnel_match)
 
 # ---------------------------------------------------------------------------
 # SDL 兼容层落屏像素转换回归（plat::rgb24_to_x32 / plat::rgba32_to_x32）：宽度 1..40

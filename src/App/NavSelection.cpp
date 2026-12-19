@@ -6,7 +6,6 @@
 #include "PgMath.h"
 
 #include <wx/utils.h>   // wxGetKeyState：悬浮提示 Ctrl 门控（tooltip_ctrl_hover）
-#include <wx/clipboard.h>   // sr://error/copy：错误细节写剪贴板
 #include <ctime>            // 复制报告的时间戳
 
 #include "ErrorReport.h"    // 错误报告文本（与错误页共用同一份格式化）
