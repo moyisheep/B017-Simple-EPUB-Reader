@@ -44,6 +44,9 @@ option(SIMPLEADER_BUILD_WX "构建 wxWidgets UI 壳 app_wx（唯一主壳）" ON
 option(SIMPLEADER_BUILD_TESTS "构建测试目标（默认关闭，主应用构建不触发测试编译）" OFF)
 option(SIMPLEADER_ENABLE_AVX2 "落屏 RGB24→32 位转换启用 AVX2（仅该文件 /arch:AVX2，运行期 CPUID 守卫）" ON)
 option(SIMPLEADER_ENABLE_TEST_HOOKS "编译无头测试钩子（仅开发/自测构建开启，Release 默认不含）" OFF)
+# 语料级批量回归（epub_corpus_open）：把工作区外的 EPUB 语料整体打开一遍，产出 CSV。
+# 默认 OFF：语料目录不在仓库内，构建与常规 ctest 都不应依赖它。
+option(SR_ENABLE_CORPUS_TESTS "构建语料级批量打开回归目标 epub_corpus_open（需配合 SR_CORPUS_DIR/--corpus 使用）" OFF)
 
 # 链接时优化 LTCG（/GL + /LTCG）：跨模块内联 + 死代码消除。原作者注释称运行时 +5%、
 # 体积 -10%（本轮未重新测量，按注释引用）。**默认 OFF**：/GL 会让每个 TU 的编译成本
