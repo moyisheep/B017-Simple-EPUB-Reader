@@ -444,6 +444,9 @@ public:
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
+        // 界面缩放（DPI 倍率）：必须在第一个顶层窗口创建前生效，否则建窗时按系统
+        // 缩放算物理像素、首帧再按设置值重算会白闪一次。
+        plat::set_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
         // 字体查找目录来自 setting.toml [fonts]：先落 fontconfig 配置，再让首个
         // metrics/target 初始化 fontconfig（原随包部署的 fonts.conf 已并入配置）。
         render::configure_fontconfig(g_cfg.font_dirs, g_cfg.font_cache_dir);

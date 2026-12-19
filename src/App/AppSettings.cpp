@@ -263,6 +263,11 @@ namespace {
         fonts.insert_or_assign("cache_dir", s.font_cache_dir);
         doc.insert_or_assign("fonts", std::move(fonts));
 
+        // [display]：界面缩放倍率（0 = 跟随系统；100/125/150/175/200 = 替换系统缩放）。
+        toml::table display;
+        display.insert_or_assign("ui_scale", s.ui_scale);
+        doc.insert_or_assign("display", std::move(display));
+
         toml::table window;
         window.insert_or_assign("x", s.win_x);
         window.insert_or_assign("y", s.win_y);
@@ -396,6 +401,15 @@ namespace {
             s.font_dirs = std::move(dirs);
         }
         if (auto cd = fonts["cache_dir"].value<std::string>()) s.font_cache_dir = *cd;
+
+        // [display]：界面缩放。非法值回落「跟随系统」，绝不留下会让 1px 变 0 的值。
+        const auto display = doc["display"];
+        {
+            const int raw = display["ui_scale"].value_or<int>(0);
+            const bool known = raw == 0 || raw == 100 || raw == 125 || raw == 150 ||
+                               raw == 175 || raw == 200;
+            s.ui_scale = known ? raw : 0;
+        }
 
         const auto window = doc["window"];
         s.win_x = window["x"].value_or<int>(-1);
