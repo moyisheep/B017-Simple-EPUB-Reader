@@ -654,13 +654,22 @@ bool plat::direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, in
     const auto pt2 = std::chrono::steady_clock::now();
     SDL_Rect r{px, py, cw, ch};
     if (!std::getenv("SR_NO_PRESENT")) SDL_UpdateWindowSurfaceRects(t->sdl, &r, 1);
-    if (std::getenv("SR_DEBUG")) {
-        const auto pt3 = std::chrono::steady_clock::now();
-        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-        char tb[192];
-        std::snprintf(tb, sizeof(tb), "[dp] lock=%.2f conv=%.2f upd=%.2f %dx%d\n",
-                      ms(pt0, pt1), ms(pt1, pt2), ms(pt2, pt3), cw, ch);
-        plat::debug_log(tb);
+    const auto pt3 = std::chrono::steady_clock::now();
+    {
+        auto ms = [](auto a, auto b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        plat::last_direct_lock_ms = ms(pt0, pt1);
+        plat::last_direct_conv_ms = ms(pt1, pt2);
+        plat::last_direct_upd_ms = ms(pt2, pt3);
+        if (std::getenv("SR_DEBUG")) {
+            char tb[192];
+            std::snprintf(tb, sizeof(tb), "[dp] lock=%.2f conv=%.2f upd=%.2f %dx%d
+",
+                          plat::last_direct_lock_ms, plat::last_direct_conv_ms,
+                          plat::last_direct_upd_ms, cw, ch);
+            plat::debug_log(tb);
+        }
     }
     t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
     t->directCanvasRect = t->directRect;
@@ -696,6 +705,10 @@ static void own_popup(SDL_Window* popup, wxWindow* anchor)
 
 double plat::last_toplevel_ms = 0.0;
 long long plat::paint_count = 0;   // SR_LOOP_STATS：paint_toplevel 调用次数
+double plat::last_direct_lock_ms = 0.0;
+double plat::last_direct_conv_ms = 0.0;
+double plat::last_direct_upd_ms = 0.0;
+double plat::last_tree_walk_ms = 0.0;
 
 namespace {
 // 整帧绘制耗时（含所有提前 return 分支），SR_PAINT_STATS / SR_LOOP_STATS 用。
@@ -753,6 +766,7 @@ static void paint_toplevel(SrTop* t)
                              : (g_frameJump.exchange(0, std::memory_order_relaxed) ? 2 : 0);
         stats::stats_printf(srTopFp, stats::kTopPaintFormat, kind, direct ? 1 : 0, gapMs,
                             srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp,
+                            plat::last_tree_walk_ms * 1000.0,
                             std::chrono::duration<double, std::micro>(now - srPaintT0).count());
         if ((++srTopFrames & 31) == 0) std::fflush(srTopFp);
     };
@@ -851,12 +865,15 @@ static void paint_toplevel(SrTop* t)
         }
         std::fflush(stderr);
     }
+    const double evBefore = g_paint_event_ms;
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
+    const double evFrame = g_paint_event_ms - evBefore;   // 本帧子窗 paint 事件累计（ms）
     g_paint_dirty = prevDirty;
     canvas->restore();
     const auto srPaintT1 = std::chrono::steady_clock::now();
     srUsTree = std::chrono::duration<double, std::micro>(srPaintT1 - srPaintT0).count()
              - srUsSetup - srUsBg;
+    plat::last_tree_walk_ms = srUsTree / 1000.0 - evFrame;
     if (srPaintTrace) {
         std::fprintf(stderr, "[paint.tree] event=%.1f\n", g_paint_event_ms);
         std::fflush(stderr);

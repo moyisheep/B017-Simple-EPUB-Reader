@@ -422,6 +422,13 @@ namespace plat {
     // 上一帧 paint_toplevel 总耗时（ms）：合成+子窗绘制+上屏全过程，SR_PAINT_STATS 用。
     extern double last_toplevel_ms;
     extern long long paint_count;   // SR_LOOP_STATS：paint_toplevel 调用次数
+    // 直写落屏（direct_present_rgb）最近一次的分段（ms）：lock / RGB→表面转换 / 上传。
+    // App 侧 SR_PAINT_STATS 会把它们并进 present 那一行，用于判断 present 花在转换还是上传。
+    extern double last_direct_lock_ms;
+    extern double last_direct_conv_ms;
+    extern double last_direct_upd_ms;
+    // 本帧子窗遍历 + 裁剪 + 背景（= tree 段减去各子窗 paint 事件累计）。
+    extern double last_tree_walk_ms;
     // 诊断分组：标记下一帧为「跳转帧」（远跳/采纳），便于从稳态帧里剔除。
     void mark_jump_frame();
 } // namespace plat
