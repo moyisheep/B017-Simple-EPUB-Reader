@@ -213,6 +213,11 @@ int stream_anchor_unit() {
     return std::clamp(spread_unit_of_spine(g_host.active->cur_spine), 0, cnt - 1);
 }
 
+// 缩放上下限（页族书与流式书共用一个口径）：25%–800%。到边界静默钳制，
+// 状态栏「缩放」字段显示实际生效倍率，用户据此判断是否到顶。
+static constexpr float kZoomMin = 0.25f;
+static constexpr float kZoomMax = 8.0f;
+
 // 把当前页 contain 适配进视口并居中：缩放写回 zoom，水平/垂直居中偏移写回
 // offset_x_doc/offset_y_doc，scroll_y 归零（相邻页不进入视口）。
 // 复用既有 zoom 变换通道，不改 litehtml 文档，不重建排版缓存。
@@ -235,15 +240,19 @@ static void apply_single_page_fit() {
         ? g_host.active->container->layout_width() : static_cast<float>(cw));
     const float page_h = std::max(1.0f, g_host.active->doc_h);
     // 页原始尺寸 = layout_w × doc_h（页族书版心=全宽，img max-width:100% 等比）。
-    const float scale = std::min(static_cast<float>(cw) / layout_w,
-                                 static_cast<float>(ch) / page_h);
-    g_host.active->zoom = std::clamp(scale, 0.25f, 5.0f);
+    // 用户手动缩放后只用 contain 结果做首次进入/换书/复位的初值，不再覆盖倍率。
+    if (!g_host.active->zoom_user) {
+        const float scale = std::min(static_cast<float>(cw) / layout_w,
+                                     static_cast<float>(ch) / page_h);
+        g_host.active->zoom = std::clamp(scale, kZoomMin, kZoomMax);
+    }
     const float vw = viewport_w_doc();
     const float vh = viewport_h_doc();
     g_host.active->offset_x_doc = reading_offset_x_doc(static_cast<int>(layout_w),
                                                        viewport_w_doc());
     g_host.active->offset_y_doc = std::max(0.0f, (vh - page_h) * 0.5f);
-    g_host.active->scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
+    if (!g_host.active->zoom_user)
+        g_host.active->scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
 }
 
 // 文本书版心宽（连续/分页、UI/worker 共用口径）：只依赖设置 document_width，
@@ -2091,10 +2100,12 @@ void register_portable_contract()
         render_current_chapter();
     };
     c.zoom_step = [](float delta) {
-        g_host.active->zoom = std::clamp(g_host.active->zoom + delta, 0.25f, 5.0f);
+        g_host.active->zoom = std::clamp(g_host.active->zoom + delta, kZoomMin, kZoomMax);
+        g_host.active->zoom_user = true;   // D1：键盘缩放同样接管倍率
         if (g_host.canvas) g_host.canvas->Refresh(false);
     };
     c.zoom_reset = [] {
+        g_host.active->zoom_user = false;
         g_host.active->zoom = 1.0f;
         if (g_host.canvas) g_host.canvas->Refresh(false);
     };
@@ -4544,7 +4555,8 @@ void page_delta(int delta) {
 
 // ---- moved from wx_portable_host.cpp line 4737 ----
 void zoom_delta(float factor) {
-    g_host.active->zoom = std::clamp(g_host.active->zoom * factor, 0.25f, 5.0f);
+    g_host.active->zoom = std::clamp(g_host.active->zoom * factor, kZoomMin, kZoomMax);
+    g_host.active->zoom_user = true;   // 用户接管倍率：fit 不再覆盖（D1）
     // D2：流式书缩放是纯视图变换，不重建文档/不重排；FXL fit 随视口重算走 render。
     if (g_host.active->book && g_host.active->book->is_fxl()) { render_current_chapter(); return; }
     const auto t0 = std::chrono::steady_clock::now();
@@ -4556,6 +4568,7 @@ void zoom_delta(float factor) {
 
 // ---- moved from wx_portable_host.cpp line 4742 ----
 void zoom_reset() {
+    g_host.active->zoom_user = false;   // 双击复位：交还 fit 接管（D1）
     g_host.active->zoom = 1.0f;
     if (g_host.active->book && g_host.active->book->is_fxl()) { render_current_chapter(); return; }
     update_viewport_geometry();
