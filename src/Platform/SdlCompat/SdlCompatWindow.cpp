@@ -458,8 +458,10 @@ bool sr_direct_present_eligible(wxWindow* w)
     int ox, oy; sr_window_abs_logical(w, t, ox, oy);
     const SrIRect wr = SrIRect::MakeLTRB(ox, oy, ox + w->impl_->rect.width, oy + w->impl_->rect.height);
     const SrIRect& d = t->dirtyRect;
-    // 脏区与画布相交即可（画布直写整帧，兼容层只转换脏区中画布以外部分）。
-    return d.fLeft < wr.fRight && d.fRight > wr.fLeft && d.fTop < wr.fBottom && d.fBottom > wr.fTop;
+    // 必须整幅脏：条带/单元缓存的落屏只把脏区那一片从缓存拷进工作帧，脏区之外仍是
+    // 上一帧内容；直写是整幅写屏，脏区不完整会把旧内容写回窗口（页面文字重影）。
+    return d.fLeft <= wr.fLeft && d.fTop <= wr.fTop &&
+           d.fRight >= wr.fRight && d.fBottom >= wr.fBottom;
 }
 
 

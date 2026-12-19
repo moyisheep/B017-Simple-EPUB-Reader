@@ -250,6 +250,10 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     dx0 = std::max(0, dx0); dy0 = std::max(0, dy0);
     dx1 = std::min(width_, dx1); dy1 = std::min(height_, dy1);
     RGBA c = to_rgba(color);
+    // 文本色自带 alpha：CSS `color:transparent`（例如 DjVu 的透明文字层）必须完全不画，
+    // 半透明色按 alpha 混合。原先只吃 opacity 栈、把颜色 alpha 丢掉，透明文字层会
+    // 以实心黑压在扫描图上（页面文字「重影」）。
+    if (c.a == 0) return;
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const int a = static_cast<int>(c.a * op);
     const bool rounded = clips_have_radius(m_impl->clips);
@@ -336,7 +340,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             const int c0 = std::max(0, xlo), c1 = std::min(cg->width, xhi);
             for (int col = c0; col < c1; ++col) {
                 if (rounded && !clip_pixel(m_impl->clips, gx + col, yy)) continue;
-                const int a = opaque_pass ? src[col] : static_cast<int>(src[col] * op);
+                const int a = c.a >= 255
+                    ? (opaque_pass ? src[col] : static_cast<int>(src[col] * op))
+                    : static_cast<int>(src[col] * op * (c.a / 255.0f));
                 if (a <= 0) continue;
                 std::uint8_t* p = dst + (gx + col) * 4;
                 if (a >= 255) { p[0]=cr; p[1]=cg_; p[2]=cb; p[3]=255; continue; }
