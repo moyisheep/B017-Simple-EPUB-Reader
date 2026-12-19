@@ -1,14 +1,13 @@
 // StatsModel.cpp — 阅读统计中性数据面实现（见 StatsModel.h 口径说明）。
 #include "StatsModel.h"
 
+#include "DbSignature.h"
 #include "SqliteDb.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ctime>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -100,30 +99,6 @@ struct Group {
     int64_t maxEnd = 0;
     std::vector<Seg> segs;
 };
-
-// 只读库文件签名：大小 + 修改时间 + SQLite 头部 32 字节（含偏移 24 的
-// 文件变更计数器）。任一变化即重扫，未变化直接复用上次聚合结果。
-std::string db_file_sig(const std::string& path)
-{
-    std::error_code ec;
-    const auto fp = std::filesystem::u8path(path);
-    const auto sz = std::filesystem::file_size(fp, ec);
-    if (ec) return "missing";
-    const auto mt = std::filesystem::last_write_time(fp, ec);
-    std::string sig = std::to_string(static_cast<unsigned long long>(sz)) + ":";
-    sig += ec ? "0" : std::to_string(static_cast<long long>(mt.time_since_epoch().count()));
-    sig += ":";
-    std::ifstream in(fp, std::ios::binary);
-    char hdr[32] = {};
-    if (in.read(hdr, sizeof(hdr))) {
-        static const char* const kHex = "0123456789abcdef";
-        for (unsigned char c : hdr) {
-            sig.push_back(kHex[c >> 4]);
-            sig.push_back(kHex[c & 15]);
-        }
-    }
-    return sig;
-}
 
 } // namespace
 
@@ -383,7 +358,9 @@ Model load(const std::string& dir8)
     std::string dir = dir8;
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
     dir += '/';
-    const std::string sig = db_file_sig(dir + "Books.db") + "|" + db_file_sig(dir + "Time.db");
+    // WAL 感知签名（见 DbSignature.h）：只提交到 -wal、主库未 checkpoint 时也必须失效。
+    const std::string sig = dbsig::file_signature(dir + "Books.db") + "|" +
+                            dbsig::file_signature(dir + "Time.db");
 
     static std::mutex mtx;
     static bool cached_valid = false;

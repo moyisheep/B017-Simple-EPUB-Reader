@@ -6,6 +6,7 @@
 #include "StatsWindow.h"
 
 #include "HostInternal.h"
+#include "StatsLoadGate.h"
 #include "UiKit.h"
 #include "ThemeManager.h"
 #include "WxPortableHost.h"
@@ -22,11 +23,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <numeric>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace stats_win {
@@ -95,11 +99,49 @@ public:
 
     static int NormalizePage(int p) { return std::clamp(p, 0, 3); }
 
+    ~StatsPanel() override { alive_->store(false); }
+
+    // 测试/出图路径需要「构造完立刻有数据」：关掉异步，改同步装载。
+    void EnableSyncLoad()
+    {
+        forceSync_ = true;
+        loadGate_.invalidate();
+        chapterGate_.invalidate();
+        LoadNow();
+    }
+
+    // SIMP-18 S1：统计聚合不再落在 UI 线程（200k 行实测 3.1 s）。这里只起线程，
+    // 算完回投；代次号保证重复打开/切书时旧结果被丢弃。出图路径走同步分支。
     void ReloadData()
     {
+        if (forceSync_) { LoadNow(); return; }
+        const int gen = loadGate_.next();
+        loading_ = true;
+        Refresh(false);
+        auto alive = alive_;
+        std::thread([this, gen, alive]() {
+            ui_portable::StatsData fresh;
+            ui_portable::stats_load(fresh);
+            if (!alive->load() || !wxTheApp) return;
+            wxTheApp->CallAfter([this, gen, alive, loaded = std::move(fresh)]() mutable {
+                if (!alive->load() || !loadGate_.accept(gen)) return;
+                ApplyLoaded(std::move(loaded));
+            });
+        }).detach();
+    }
+
+    void LoadNow()
+    {
+        ui_portable::StatsData fresh;
+        ui_portable::stats_load(fresh);
+        ApplyLoaded(std::move(fresh));
+    }
+
+    void ApplyLoaded(ui_portable::StatsData loaded)
+    {
         const std::string keep = selectedPath_;
-        data_ = ui_portable::StatsData{};
-        ui_portable::stats_load(data_);
+        loading_ = false;
+        data_ = std::move(loaded);
         BuildBookOrder();
         selectedBook_ = -1;
         if (!keep.empty()) {
@@ -175,7 +217,9 @@ public:
 
         const int top = ContentTop();
         dc.SetClippingRegion(0, top, sz.x, std::max(0, sz.y - top));
-        switch (page_) {
+        if (loading_) {
+            DrawEmptyMessage(cv, U8(Tr("stats.loading", "正在统计…")), t);
+        } else switch (page_) {
         case kOverview: DrawOverview(cv, t); break;
         case kBooks:    DrawBooks(cv, sz, t); break;
         case kRhythm:   DrawRhythm(cv, t); break;
@@ -272,6 +316,7 @@ private:
         });
     }
 
+    // 章节时长聚合同样走线程（20 万行实测 189 ms，单次点击也不该堵 UI）。
     void LoadChapters()
     {
         chapters_.clear();
@@ -279,7 +324,32 @@ private:
         maxChapterSec_ = 0;
         loadedPath_ = selectedPath_;
         if (selectedPath_.empty()) return;
-        chapters_ = chapter_stats::load_for_book(ui_portable::resolve_data_dir(), selectedPath_);
+        if (forceSync_) { LoadChaptersNow(selectedPath_); return; }
+        const std::string path = selectedPath_;
+        const std::string dir = ui_portable::resolve_data_dir();
+        const int gen = chapterGate_.next();
+        auto alive = alive_;
+        std::thread([this, path, dir, gen, alive]() {
+            std::vector<chapter_stats::ChapterDuration> list =
+                chapter_stats::load_for_book(dir, path);
+            if (!alive->load() || !wxTheApp) return;
+            wxTheApp->CallAfter([this, path, gen, alive, list = std::move(list)]() mutable {
+                if (!alive->load() || !chapterGate_.accept(gen)) return;
+                loadedPath_ = path;
+                chapters_ = std::move(list);
+                maxChapterSec_ = 0;
+                for (const auto& ch : chapters_) maxChapterSec_ = std::max(maxChapterSec_, ch.sec);
+                BuildChapterOrder();
+                RecalcLayout();
+                Refresh(false);
+            });
+        }).detach();
+    }
+
+    void LoadChaptersNow(const std::string& path)
+    {
+        chapters_ = chapter_stats::load_for_book(ui_portable::resolve_data_dir(), path);
+        maxChapterSec_ = 0;
         for (const auto& ch : chapters_) maxChapterSec_ = std::max(maxChapterSec_, ch.sec);
         BuildChapterOrder();
     }
@@ -1377,15 +1447,17 @@ private:
         const int btn = ButtonAt(p);
         if (btn == BtnCsv || btn == BtnMd) {
             const bool csv = btn == BtnCsv;
-            // 导出前重读统计库，弹模态文件框延后到事件循环。
-            if (wxTheApp) {
-                wxTheApp->CallAfter([csv] {
-                    ui_portable::StatsData fresh;
-                    ui_portable::stats_load(fresh);
-                    if (csv) ui_portable::export_stats_csv(fresh);
-                    else ui_portable::export_stats_markdown(fresh);
+            // 导出前重读统计库：聚合同样走线程，弹模态文件框留到 UI 线程。
+            auto alive = alive_;
+            std::thread([this, csv, alive]() {
+                ui_portable::StatsData fresh;
+                ui_portable::stats_load(fresh);
+                if (!alive->load() || !wxTheApp) return;
+                wxTheApp->CallAfter([csv, data = std::move(fresh)]() mutable {
+                    if (csv) ui_portable::export_stats_csv(data);
+                    else ui_portable::export_stats_markdown(data);
                 });
-            }
+            }).detach();
             return;
         }
         if (btn == BtnBack) { SetPage(kBooks); return; }
@@ -1508,6 +1580,13 @@ private:
 
     bool dragThumb_ = false;
     int dragGrabDy_ = 0;
+
+    // 异步装载（SIMP-18 S1）：alive_ 供工作线程判断面板是否还在。
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    bool loading_ = false;
+    bool forceSync_ = false;
+    LoadGate loadGate_;      // 全量数据装载
+    LoadGate chapterGate_;   // 章节列表装载
 };
 
 wxFrame* g_win = nullptr;
@@ -1587,6 +1666,7 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     wxFrame frame(nullptr, wxID_ANY, wxT("dump"), wxDefaultPosition, sz);
     frame.Hide();
     StatsPanel panel(&frame, page);
+    panel.EnableSyncLoad();
     panel.SetSize(sz);
     if (sort_col >= 0) panel.SetSortForTest(sort_col, sort_desc != 0);
     if (book_index >= 0) panel.OpenBookForTest(book_index);

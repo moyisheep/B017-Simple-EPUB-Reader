@@ -129,6 +129,16 @@ target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGE
 target_compile_features(test_recorder_migration PRIVATE cxx_std_17)
 add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
+# SIMP-18 S1：统计缓存失效判据必须 WAL 感知（只写 -wal 的提交也要让缓存失效），
+# 并校验 reading_time 的合并探测走复合索引。
+add_executable(test_stats_wal_freshness
+    tests/unit/test_stats_wal_freshness.cpp)
+target_include_directories(test_stats_wal_freshness PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_wal_freshness PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_wal_freshness PRIVATE cxx_std_17)
+add_test(NAME stats_wal_freshness COMMAND test_stats_wal_freshness)
+
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）
 # 仅 Linux 门控构建并注册 CTest；WIN32 下不定义目标，不影响 Windows 套件。

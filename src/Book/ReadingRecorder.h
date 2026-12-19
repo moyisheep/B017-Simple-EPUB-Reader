@@ -3,10 +3,12 @@
 #include <vector>
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <thread>
 
 #include "SqliteDb.h"
 
@@ -74,14 +76,16 @@ public:
     // 不同路径写法；旧调用/测试不传时行为与旧版完全一致（按 path）。
     void openBook(const std::string absolutePath,
                   const std::string identityKey = std::string()); // 返回记录（读或建）
+    // SIMP-18 S1：写盘与合并探测一律在工作线程完成，UI 线程只投递快照。
+    // flush() = 投递并等待落盘完成（退出 / 测试 / 需要"写完再看"的场景）；
+    // flushAsync() = 只投递立即返回（切书 / 30s 定时器）。
     void flush();
     // batch26/F-1：非阻塞"投递式"落盘。把当前 m_book_record /
-    // m_time_frag 的快照压入待写队列后立即返回，不做任何 SQLite I/O；由后台
-    // OnFlush 定时器或退出时的 flush() 统一 drain。切换路径调用它，避免同步
-    // SQLite 提交阻塞 UI（实测离群 103-213ms）。openBook() 在读取新书记录前
-    // 会先 drain 该书的目标快照，保证 A→B→A 往返拿到最新偏移而不丢数据。
+    // m_time_frag 的快照压入待写队列后立即返回，不做任何 SQLite I/O。切换路径
+    // 调用它，避免同步 SQLite 提交阻塞 UI（实测离群 103-213ms）。openBook() 在
+    // 读取新书记录前会先从队列取回该书的目标快照，保证 A→B→A 往返拿到最新偏移。
     void flushAsync();
-    // 一次性写回
+    // 一次性写回（投递并等待，语义同 flush 的单侧版本）
     void flushBookRecord();
     void flushTimeRecord();
     int64_t getTotalTime();
@@ -112,20 +116,36 @@ private:
     srutil::SqliteDb m_dbTime;
 
     // batch26/F-1：异步落盘待写队列。切换路径只投递快照（flushAsync），
-    // 真正写盘在 flush()/openBook() 内 drain；m_db* 句柄始终由调用线程独占。
+    // 真正写盘在写线程内完成；m_db* 句柄由写线程与 UI 读路径在 m_dbMtx 下共用。
     struct PendingFlush {
         BookRecord book;
         std::vector<timeFragment> frags;
+        int attempt = 0;                   // 写失败重试计数（上限 kMaxWriteAttempts）
     };
-    std::mutex m_flushMtx;                 // 保护 m_pending 的入队/出队
+    std::mutex m_flushMtx;                 // 保护 m_pending / m_inflight / m_writerStop
     std::vector<PendingFlush> m_pending;   // 先入先出
-    void drainPending();                   // 加锁后 drain 全部待写快照
-    void drainPendingLocked();             // 调用方已持 m_flushMtx
+
+    // ---- 写线程（SIMP-18 S1）----
+    // 合并探测/提交/checkpoint 全部在工作线程做：60k 行时旧实现一轮 flush 在 UI
+    // 线程上要扫 30 次全表（实测 ~2.8 s）。UI 线程只持 m_flushMtx 投递快照。
+    void startWriter();
+    void stopWriter();
+    void writerLoop();
+    void ensureMergeIndexLocked();         // 老库补复合索引（幂等，只在写线程首次运行）
+    void queueSnapshot();                  // 把当前内存态压入队列（内部加 m_flushMtx）
+    bool waitIdle(int timeoutMs);
+
+    std::mutex m_dbMtx;                    // 串行化 SQLite 句柄访问（读路径 + 写线程）
+    std::thread m_writer;
+    std::condition_variable m_flushCv;
+    bool m_writerStop = false;
+    std::size_t m_inflight = 0;            // 已投递未完成的批次数
+    bool m_mergeIndexReady = false;
 
     // 以快照为参数写盘（从原 flush*() 抽取，供 drain 复用）
     void writeBookRecord(const BookRecord& rec);
-    void writeTimeFragments(std::vector<timeFragment> batch, int64_t bookId,
-                            std::vector<timeFragment>* restoreTo = nullptr);
+    // 返回 false 表示该批碎片未落盘；batch 保持原样，写线程按重试上限再投。
+    bool writeTimeFragments(std::vector<timeFragment>& batch, int64_t bookId);
 
     // v2 结构迁移 / 索引补齐 / WAL 定期 checkpoint（initDB 内依次调用）
     void migrateTimeSchemaIfLegacy(const std::filesystem::path& dbDir);

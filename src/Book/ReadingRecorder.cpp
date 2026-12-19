@@ -1,4 +1,5 @@
 #include "ReadingRecorder.h"
+#include "DbSignature.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -8,6 +9,9 @@
 // 文件内仅 sqlite3/chrono/std::filesystem 三类 API（LogPrint 为头文件内联实现），
 // 数据库路径走 UTF-8 窄串 sqlite3_open；REC_DEBUG 经 std::getenv 读取。
 // （fprintf 曾由系统头传递声明，现补 <cstdio> 显式化。）
+
+// 写线程：同一批快照写失败的保留重试次数（超过即丢弃，避免死循环堵队列）。
+static constexpr int kMaxWriteAttempts = 3;
 
 static int64_t nowUs() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -26,14 +30,14 @@ ReadingRecorder::ReadingRecorder(std::filesystem::path dbPath)
     m_book_record = {};
     m_time_frag = {};
     initDB(dbPath);
-
+    startWriter();
 }
 ReadingRecorder::~ReadingRecorder()
 {
-    // 兜底：先把当前内存记录落盘，再 drain 待写队列。退出/其他析构路径若未经过
-    // destroy_host 的 flush()，避免最后一段阅读时长/进度丢失。
+    // 兜底：先把当前内存记录投递并等待落盘，再停写线程。退出/其他析构路径若未
+    // 经过 destroy_host 的 flush()，避免最后一段阅读时长/进度丢失。
     flush();
-    drainPending();
+    stopWriter();
     m_dbBook.close();
     m_dbTime.close();
 }
@@ -410,12 +414,15 @@ void ReadingRecorder::openBook(const std::string absolutePath,
                 stashedBook = std::move(it->book);
                 stashedFrags = std::move(it->frags);
                 m_pending.erase(it);
+                if (m_inflight > 0) --m_inflight;
                 hasStash = true;
                 break;
             }
         }
     }
 
+    // SIMP-18 S1：句柄由写线程与 UI 读路径共用，读路径与写盘串行化。
+    std::lock_guard<std::mutex> db_lock(m_dbMtx);
     m_book_record = {};
     m_time_frag = {};
     BookRecord rec;
@@ -576,28 +583,14 @@ int64_t ReadingRecorder::getTotalTime()
     // 按库文件签名缓存全表 SUM：Time.db 未变化时免去每次统计页刷新都扫
     // reading_time 全表。签名含大小/修改时间/头部 32 字节（SQLite 变更计数器）。
     const std::string dbPath = m_dbTime.filename();
-    std::string sig;
-    if (!dbPath.empty())
-    {
-        const auto fp = std::filesystem::u8path(dbPath);
-        std::error_code ec;
-        const auto sz = std::filesystem::file_size(fp, ec);
-        if (!ec)
-        {
-            const auto mt = std::filesystem::last_write_time(fp, ec);
-            sig = std::to_string(static_cast<unsigned long long>(sz)) + ":" +
-                  (ec ? std::string("0")
-                      : std::to_string(static_cast<long long>(mt.time_since_epoch().count())));
-            std::ifstream in(fp, std::ios::binary);
-            char hdr[32] = {};
-            if (in.read(hdr, sizeof(hdr)))
-                sig.append(hdr, sizeof(hdr));
-        }
-    }
+    // WAL 感知签名（见 DbSignature.h）：只提交进 -wal、主库未 checkpoint 时
+    // 主库 size/mtime 不变，旧口径会让总时长最多滞后一个 checkpoint 周期。
+    const std::string sig = dbsig::file_signature(dbPath);
+    const bool has_sig = sig != "none";
     static std::mutex cacheMtx;
     static std::string cachedPath, cachedSig;
     static int64_t cachedTotalUs = 0;
-    if (!sig.empty())
+    if (has_sig)
     {
         std::lock_guard<std::mutex> lk(cacheMtx);
         if (cachedPath == dbPath && cachedSig == sig) return cachedTotalUs / 1'000'000;
@@ -607,12 +600,15 @@ int64_t ReadingRecorder::getTotalTime()
     srutil::SqliteStmt stmt;
     int64_t totalUs = 0;
 
-    if (stmt.prepare(m_dbTime.get(), sql))
     {
-        if (stmt.step() == SQLITE_ROW)
-            totalUs = stmt.col_int64(0);
+        std::lock_guard<std::mutex> db_lock(m_dbMtx);
+        if (stmt.prepare(m_dbTime.get(), sql))
+        {
+            if (stmt.step() == SQLITE_ROW)
+                totalUs = stmt.col_int64(0);
+        }
     }
-    if (!sig.empty())
+    if (has_sig)
     {
         std::lock_guard<std::mutex> lk(cacheMtx);
         cachedPath = dbPath;
@@ -650,49 +646,121 @@ void ReadingRecorder::accumulateTick(int spineId, const std::string& chapter, in
     frag.timestamp = nowUs();
     m_time_frag.push_back(std::move(frag));
 }
-/* ---------- 写入 ---------- */
-// batch26/F-1：flush() 仍为同步全量落盘（退出路径 / 后台 OnFlush 定时器调用），
-// 但会先把切换投递的待写快照 drain 掉，保证不丢数据。
-void ReadingRecorder::flush() {
-    drainPending();   // 先写切换投递的旧书快照
-    if (m_book_record.id >= 0) {
-        flushBookRecord();
-        flushTimeRecord();
-    }
-    checkpointWalIfDue();
+/* ---------- 写入 / 写线程 ---------- */
+// SIMP-18 S1：合并探测、事务提交、checkpoint 全部在写线程完成；UI 线程只
+// queueSnapshot() 投递内存快照。旧实现在 60k 行时一轮 flush 要扫 30 次全表
+// （实测 ~2.8 s）且落在 UI 线程。
+void ReadingRecorder::startWriter()
+{
+    if (!m_dbBook && !m_dbTime) return;   // 库都打不开，没有可写的东西
+    m_writer = std::thread(&ReadingRecorder::writerLoop, this);
 }
 
-// batch26/F-1：切换路径专用——纯内存快照投递，零 SQLite I/O、不等待。
-// 把当前书/时间碎片的快照压入待写队列；真正写盘由后台定时器或退出时
-// 的 flush()/析构统一完成。用 move 转移碎片所有权，避免后续 flush 重写旧碎片。
-void ReadingRecorder::flushAsync() {
+void ReadingRecorder::stopWriter()
+{
+    {
+        std::lock_guard<std::mutex> lk(m_flushMtx);
+        m_writerStop = true;
+    }
+    m_flushCv.notify_all();
+    if (m_writer.joinable()) m_writer.join();
+}
+
+// 老库补复合索引（幂等）：放在写线程首次运行，避免大库首启在 UI 线程建索引。
+void ReadingRecorder::ensureMergeIndexLocked()
+{
+    if (m_mergeIndexReady || !m_dbTime) return;
+    m_mergeIndexReady = true;
+    srutil::SqliteStmt probe;
+    if (probe.prepare(m_dbTime.get(),
+            "SELECT 1 FROM sqlite_master WHERE type='index'"
+            " AND name='idx_reading_time_merge' LIMIT 1;") &&
+        probe.step() == SQLITE_ROW)
+        return;
+    probe.reset();
+    if (!m_dbTime.exec(
+            "CREATE INDEX IF NOT EXISTS idx_reading_time_merge"
+            " ON reading_time(book_id, spine_id, current_chapter, end_time);"))
+        LogPrint(("merge-index create failed: " + m_dbTime.last_error() + "\n").c_str());
+}
+
+void ReadingRecorder::writerLoop()
+{
+    {
+        std::lock_guard<std::mutex> db_lock(m_dbMtx);
+        ensureMergeIndexLocked();
+    }
+
+    std::unique_lock<std::mutex> lk(m_flushMtx);
+    for (;;) {
+        m_flushCv.wait(lk, [this] { return m_writerStop || !m_pending.empty(); });
+        if (m_pending.empty() && m_writerStop) return;
+        std::vector<PendingFlush> batch;
+        batch.swap(m_pending);
+        lk.unlock();
+
+        std::vector<char> written(batch.size(), 1);
+        {
+            std::lock_guard<std::mutex> db_lock(m_dbMtx);
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                PendingFlush& p = batch[i];
+                if (p.book.id < 0) continue;
+                writeBookRecord(p.book);
+                if (!p.frags.empty() && !writeTimeFragments(p.frags, p.book.id))
+                    written[i] = 0;
+            }
+            checkpointWalIfDue();
+        }
+
+        lk.lock();
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            if (written[i]) { --m_inflight; continue; }
+            PendingFlush& p = batch[i];
+            if (++p.attempt < kMaxWriteAttempts) {
+                m_pending.push_back(std::move(p));   // 计数随条目留在队列里
+            } else {
+                --m_inflight;
+                LogPrint("time-record dropped after repeated write failures\n");
+            }
+        }
+        m_flushCv.notify_all();
+    }
+}
+
+void ReadingRecorder::queueSnapshot()
+{
     std::lock_guard<std::mutex> lk(m_flushMtx);
+    if (m_book_record.id < 0) return;
     PendingFlush p;
     p.book = m_book_record;
     p.frags = std::move(m_time_frag);
     m_time_frag.clear();
     m_pending.push_back(std::move(p));
+    ++m_inflight;
+    m_flushCv.notify_all();
 }
 
-void ReadingRecorder::drainPending() {
-    // 关键：持锁只做"摘下队列"（O(1)），真正的 SQLite 写在锁外完成，
-    // 避免后台 OnFlush 写盘期间占锁阻塞 UI 切换路径的 flushAsync()/openBook()。
-    std::vector<PendingFlush> batch;
-    {
-        std::lock_guard<std::mutex> lk(m_flushMtx);
-        batch.swap(m_pending);
-    }
-    for (const PendingFlush& p : batch) {
-        if (p.book.id >= 0) {
-            writeBookRecord(p.book);
-            writeTimeFragments(p.frags, p.book.id);
-        }
-    }
+bool ReadingRecorder::waitIdle(int timeoutMs)
+{
+    std::unique_lock<std::mutex> lk(m_flushMtx);
+    return m_flushCv.wait_for(lk, std::chrono::milliseconds(timeoutMs),
+                              [this] { return m_inflight == 0; });
 }
+
+void ReadingRecorder::flush()
+{
+    if (!m_writer.joinable()) return;
+    queueSnapshot();
+    if (!waitIdle(10000)) LogPrint("flush waiting timed out\n");
+}
+
+// 切换路径专用——纯内存快照投递，零 SQLite I/O、不等待。
+void ReadingRecorder::flushAsync() { queueSnapshot(); }
 
 void ReadingRecorder::flushBookRecord()
 {
-    writeBookRecord(m_book_record);
+    queueSnapshot();
+    waitIdle(10000);
 }
 void ReadingRecorder::writeBookRecord(const BookRecord& rec)
 {
@@ -746,24 +814,18 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
 void ReadingRecorder::flushTimeRecord()
 {
     if (m_time_frag.empty()) return;
-    // 失败时把碎片归还实时缓存，避免丢失（原逻辑：move 后 clear，失败再 insert 回来）
-    std::vector<timeFragment> batch = std::move(m_time_frag);
-    m_time_frag.clear();
-    writeTimeFragments(std::move(batch), m_book_record.id, &m_time_frag);
+    if (!m_writer.joinable()) return;
+    flushAsync();
+    waitIdle(10000);
 }
 
-// 把时间碎片写入 Time.db v2。batch 按值传入（调用方 move 或 copy 均可）；
-// bookId = 当前书 books.id（<0 表示孤儿/未登记，碎片行走快照列匹配）；
-// restoreTo 非空时，事务失败将 batch 归还该缓存。
-void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
-                                         int64_t bookId,
-                                         std::vector<timeFragment>* restoreTo)
+// 把时间碎片写入 Time.db v2。batch 按值传入；bookId = 当前书 books.id
+// （<0 表示孤儿/未登记，碎片行走快照列匹配）。返回 false 表示本批未落盘，
+// 由写线程按 kMaxWriteAttempts 重试（不再回写到 UI 线程的碎片缓存）。
+bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
+                                         int64_t bookId)
 {
-    if (batch.empty()) return;
-
-    auto restore_batch = [restoreTo, &batch]() {
-        if (restoreTo) restoreTo->insert(restoreTo->begin(), batch.begin(), batch.end());
-    };
+    if (batch.empty()) return true;
 
     /* 1. 按时间升序 */
     std::sort(batch.begin(), batch.end(),
@@ -774,8 +836,7 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
     if (!m_dbTime.exec("BEGIN;"))
     {
         LogPrint(("BEGIN failed: " + m_dbTime.last_error() + "\n").c_str());
-        restore_batch();
-        return;
+        return false;
     }
 
     bool transaction_ok = true;
@@ -900,6 +961,7 @@ void ReadingRecorder::writeTimeFragments(std::vector<timeFragment> batch,
         else
             LogPrint("Time-record transaction failed; rolling back\n");
         m_dbTime.exec("ROLLBACK;");
-        restore_batch();
+        return false;
     }
+    return true;
 }

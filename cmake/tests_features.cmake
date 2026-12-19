@@ -102,6 +102,14 @@ target_link_libraries(test_ui_css PRIVATE platform)
 target_compile_features(test_ui_css PRIVATE cxx_std_17)
 add_test(NAME ui_css COMMAND test_ui_css)
 
+# SIMP-18 S1：统计异步装载的代次作废（快速连开多本时只允许最后一次落地）。
+add_executable(test_stats_load_gate
+    tests/unit/test_stats_load_gate.cpp)
+target_include_directories(test_stats_load_gate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App)
+target_compile_features(test_stats_load_gate PRIVATE cxx_std_17)
+add_test(NAME stats_load_gate COMMAND test_stats_load_gate)
+
 # 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
 add_executable(test_ui_pages
     tests/unit/test_ui_pages.cpp
