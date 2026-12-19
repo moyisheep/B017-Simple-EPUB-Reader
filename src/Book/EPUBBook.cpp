@@ -956,21 +956,28 @@ bool EPUBBook::load(const std::string& epub_path)
     // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
     // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear/析构时 fclose。
     m_zip_file = bookutil::fopen_utf8(epub_path, "rb");
-    long long fsz = -1;
-    if (m_zip_file) {
-        bookutil::fseek64(m_zip_file, 0, SEEK_END);
-        fsz = bookutil::ftell64(m_zip_file);
-        bookutil::fseek64(m_zip_file, 0, SEEK_SET);
+    // 文件不可达（不存在 / 无权限 / 被占用）必须在进入容器解析之前判定并标注：
+    // 落 Probe + FS-01，不能记成 ZIP-01/Container —— 否则错误页会出现「文件不存在」
+    // 的标题配「zipinit failed」的技术细节，两处不同源（只在早期失败路径可见）。
+    if (!m_zip_file)
+    {
+        m_error = "无法打开 EPUB 文件（路径、权限或占用）：" + epub_path;
+        m_errorKind = LoadErrorKind::NotFound;
+        record_failure(bookfail::LoadErrorStage::Probe, "FS-01", "无法打开文件", epub_path);
+        return false;
     }
-    if (!m_zip_file || fsz <= 0 ||
+    bookutil::fseek64(m_zip_file, 0, SEEK_END);
+    const long long fsz = bookutil::ftell64(m_zip_file);
+    bookutil::fseek64(m_zip_file, 0, SEEK_SET);
+    if (fsz <= 0 ||
         !mz_zip_reader_init_cfile(&zip, m_zip_file,
             static_cast<mz_uint64>(fsz), 0)) {
         if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // 打开失败也释放句柄
         const int zerr = mz_zip_get_last_error(&zip);
         m_error = "zip init failed (fsz=" + std::to_string(fsz) +
                   ", miniz_err=" + std::to_string(zerr) + ")";
-        m_errorKind = !m_zip_file && fsz < 0 ? LoadErrorKind::NotFound
-                                             : LoadErrorKind::Corrupt;
+        // 走到这里文件已经能打开：只可能是容器本身无效（空文件 / 非 ZIP）。
+        m_errorKind = LoadErrorKind::Corrupt;
         record_failure(bookfail::LoadErrorStage::Container, "ZIP-01",
                        "fsz=" + std::to_string(fsz) +
                            ", miniz_err=" + std::to_string(zerr),

@@ -202,6 +202,26 @@ bool open_book(const std::string& path) {
         bool haveStamp = false;
         try {
             const auto tLoad = std::chrono::steady_clock::now();
+            // 文件不可达（不存在 / 无权限 / 被占用）必须在进入任何容器解析之前判定：
+            // 否则解析器会把它记成容器错误（曾出现「文件不存在」的标题配
+            // 「zipinit failed」的细节，标题与结构化失败不同源）。
+            bool reachable = false;
+            {
+                std::ifstream probe(plat::fs_path_from_utf8(job->path), std::ios::binary);
+                reachable = probe.good();
+            }
+            if (!reachable) {
+                job->ok = false;
+                job->errorKind = static_cast<int>(LoadErrorKind::NotFound);
+                job->error = "文件不存在或无法访问：" + job->path;
+                job->failure.kind = job->errorKind;
+                job->failure.stage = static_cast<int>(bookfail::LoadErrorStage::Probe);
+                job->failure.code = "FS-01";
+                job->failure.file = job->path;
+                job->failure.message = job->error;
+                job->failure.detail = "fopen failed（不存在 / 无权限 / 被占用）";
+                open_trace_stage(*job, "load", 0.0, "unreachable");
+            } else {
             auto b = BookFactory::create(job->path);
             if (!b || !b->load(job->path)) {
                 job->ok = false;
@@ -294,6 +314,7 @@ bool open_book(const std::string& path) {
                 }
                 job->statsMs = elapsed_ms(tStats);
             }
+            }   // end: 可达性预检 else（不可达分支不碰容器解析）
             job->loadMs = elapsed_ms(tLoad);
         } catch (const std::exception& e) {
             job->ok = false;
