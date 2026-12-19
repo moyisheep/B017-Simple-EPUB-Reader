@@ -10,15 +10,19 @@
 //   用 by_id()/rect() 读 litehtml 计算的 placement（float 像素），按 ±1 容差断言。
 #pragma once
 
+#include "../Render/HeadlessRenderer.h"
 #include "../Render/LitehtmlContainerBase.h"
 #include "../Render/RenderInterfaces.h"
 #include "../Render/SdlMetrics.h"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace probe {
@@ -197,6 +201,95 @@ inline std::string page(const std::string& body, const std::string& css = {}) {
            "html,body{margin:0;padding:0;} body{font-family:sans-serif;font-size:16px;}"
            + css +
            "</style></head><body>" + body + "</body></html>";
+}
+
+// ---------------------------------------------------------------------------
+// 墨迹探针：把 HTML 真渲染成图，再数暗像素的行/列。
+//
+// 为什么需要单独一套：行内元素的 get_placement() 恒为 0（litehtml 只给块级盒写
+// placement），<hr> 这类用边框绘制的元素 placement 高度也是 0。用 placement 判断
+// 「有没有盒 / 在不在一行 / 有没有画线」会得出错误结论——这类断言必须看墨迹。
+// ---------------------------------------------------------------------------
+struct Ink {
+    int width = 0;
+    int height = 0;
+    std::vector<int> rows;   // 每行暗像素数
+    std::vector<int> cols;   // 每列暗像素数
+    std::vector<unsigned char> mask;   // 1 = 暗像素（局部区域取墨迹用）
+
+    bool dark(int x, int y) const {
+        if (x < 0 || y < 0 || x >= width || y >= height) return false;
+        return mask[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                    static_cast<std::size_t>(x)] != 0;
+    }
+    // 只看 x >= from_x 这块区域的墨迹上下界；无墨返回 {-1,-1}。
+    std::pair<int, int> band_from(int from_x) const {
+        int top = -1, bottom = -1;
+        for (int y = 0; y < height; ++y) {
+            for (int x = from_x < 0 ? 0 : from_x; x < width; ++x) {
+                if (!dark(x, y)) continue;
+                if (top < 0) top = y;
+                bottom = y;
+                break;
+            }
+        }
+        return {top, bottom};
+    }
+
+    int ink_rows() const {
+        int n = 0;
+        for (int v : rows) if (v > 0) ++n;
+        return n;
+    }
+    // 连续有墨的行合成带（gap 行以内算同一条带）。
+    std::vector<std::pair<int, int>> bands(int gap = 2) const {
+        std::vector<std::pair<int, int>> out;
+        for (int y = 0; y < static_cast<int>(rows.size()); ++y) {
+            if (rows[y] <= 0) continue;
+            if (!out.empty() && y - out.back().second <= gap) out.back().second = y;
+            else out.emplace_back(y, y);
+        }
+        return out;
+    }
+};
+
+// 渲染失败返回 false（调用方必须当真断言失败处理，不要静默跳过）。
+inline bool render_ink(const std::string& html, Ink& ink, int width = 800, int height = 400) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path path = fs::temp_directory_path(ec) / "sr_probe_ink.ppm";
+    if (ec) return false;
+    if (!render::render_html_to_ppm(html, path.string(), width, height)) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::string magic;
+    int w = 0, h = 0, maxv = 0;
+    f >> magic >> w >> h >> maxv;
+    if (magic != "P6" || w <= 0 || h <= 0) return false;
+    f.get();  // 头部后面那一个空白
+    std::vector<unsigned char> px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3);
+    f.read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()));
+    if (f.gcount() != static_cast<std::streamsize>(px.size())) return false;
+    ink.width = w;
+    ink.height = h;
+    ink.rows.assign(static_cast<std::size_t>(h), 0);
+    ink.cols.assign(static_cast<std::size_t>(w), 0);
+    ink.mask.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                                   static_cast<std::size_t>(x)) * 3;
+            const int lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+            if (lum < 128) {
+                ++ink.rows[static_cast<std::size_t>(y)];
+                ++ink.cols[static_cast<std::size_t>(x)];
+                ink.mask[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                         static_cast<std::size_t>(x)] = 1;
+            }
+        }
+    }
+    fs::remove(path, ec);
+    return true;
 }
 
 } // namespace probe
