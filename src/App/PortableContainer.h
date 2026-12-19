@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
@@ -675,7 +676,14 @@ public:
                     return !bytes.empty();
                 });
         }
-        return static_cast<litehtml::uint_ptr>(svg_cache_.load(svg));
+        const std::uint64_t id = svg_cache_.load(svg);
+        if (id == 0) {
+            // 只在内联 SVG 加载失败时打一条：零墨迹的三种可能（源头截断 / 解析失败 /
+            // 图元不可见）用这一行就能区分，不必反复改代码试。
+            std::fprintf(stderr, "[svg] inline load failed: len=%zu head=%.120s\n",
+                         svg.size(), svg.c_str());
+        }
+        return static_cast<litehtml::uint_ptr>(id);
     }
     // 原生内联 SVG：共享 LitehtmlContainerBase 的缓存/尺寸/绘制；此处仅覆盖
     // 夜间亮度重映射（黑图标在深底上需反色）。
