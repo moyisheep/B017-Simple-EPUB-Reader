@@ -162,8 +162,10 @@ std::string theme_vars(const theme::ThemeTokens& t)
     css += "--sr-text:" + rgb_hex(t.text_primary) + ";";
     css += "--sr-text2:" + rgb_hex(t.text_secondary) + ";";
     css += "--sr-text3:" + rgb_hex(t.text_muted) + ";";
+    // --sr-rule 是新名（规范 §4.3）；--sr-border 是**旧名**，base.css 与现有模板仍在用，
+    // 第二批统一切到 --sr-rule 后删除这一行（在此之前两者必须同值）。
     css += "--sr-rule:" + rgb_hex(t.border) + ";";
-    css += "--sr-border:" + rgb_hex(t.border) + ";";   // 旧名，同值
+    css += "--sr-border:" + rgb_hex(t.border) + ";";
     css += "--sr-rule-strong:" + rgb_hex(t.rule_strong) + ";";
     css += "--sr-track:" + rgb_hex(t.track_bg) + ";";
     css += "--sr-danger:" + rgb_hex(t.danger) + ";";
