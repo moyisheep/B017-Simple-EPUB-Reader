@@ -59,6 +59,7 @@ double to_global(const scrollmetrics::BookMetrics& metrics, Anchor anchor);
 
 // (unit, local) → G 的钳制出口：所有导航入口（目录/搜索/百分比/滚动条）折成锚点后
 // 都从这里取全局坐标，禁止各处自己 prefix+local 再各自钳制。
+// 越界 unit 落到表头 / 末章章顶并丢弃 local（跨章边界上 local 无意义）。
 double global_at(const scrollmetrics::BookMetrics& metrics, int unit, double local,
                  double viewport_height);
 

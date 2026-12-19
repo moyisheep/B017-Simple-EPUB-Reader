@@ -45,6 +45,12 @@ double to_global(const scrollmetrics::BookMetrics& metrics, Anchor anchor)
 double global_at(const scrollmetrics::BookMetrics& metrics, int unit, double local,
                  double viewport_height)
 {
+    const int count = metrics.count();
+    if (count <= 0) return 0.0;
+    // 越界 unit 落到表头 / 末章章顶，local 丢弃：跨章边界上 local 没有意义，
+    // 而「spine 传成 1 基」这类差一错误落到末章顶比落到书末安全得多。
+    if (unit < 0) return clamp_global(metrics, 0.0, viewport_height);
+    if (unit >= count) return clamp_global(metrics, metrics.prefix(count - 1), viewport_height);
     return clamp_global(metrics, to_global(metrics, Anchor{unit, local}), viewport_height);
 }
 
