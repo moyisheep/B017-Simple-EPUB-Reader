@@ -156,13 +156,24 @@ void split_text_kinsoku(const char* text, const std::function<void(const char*)>
     if (!text || !*text) return;
     const std::size_t n = std::strlen(text);
 
-    std::vector<std::string> words;
-    std::string cur;        // 正在攒的词元
-    std::string prefix;     // 待贴到下一个词元头部的开首标点
+    // 词元必须按**原文顺序**连同空白一起交出：litehtml 按回调顺序 append 子节点。
+    // 若先把词元攒齐再统一交出，所有 el_space 都会排到所有 el_text 之前 —— 行首空白
+    // 被 CSS 折叠掉后，整段文字变成词与词粘连（golden 01_basic 的「Secondparagraph」
+    // 就是这个症状）。因此只留一个词元的暂存窗口：收尾标点要贴上一个词元，它必须
+    // 还没被交出。
+    std::string pending;   // 已收尾、尚未交出的上一个词元
+    std::string cur;       // 正在攒的词元
+    std::string prefix;    // 待贴到下一个词元头部的开首标点
 
+    auto emit_pending = [&] {
+        if (pending.empty()) return;
+        if (on_word) on_word(pending.c_str());
+        pending.clear();
+    };
     auto flush = [&] {
         if (cur.empty()) return;
-        words.push_back(prefix + cur);
+        emit_pending();
+        pending = prefix + cur;
         cur.clear();
         prefix.clear();
     };
@@ -175,6 +186,7 @@ void split_text_kinsoku(const char* text, const std::function<void(const char*)>
 
         if (is_space_cp(cp)) {
             flush();
+            emit_pending();          // 空白之前的词元必须先落地，否则顺序会倒
             std::string sp;
             append_utf8(sp, cp);
             if (on_space) on_space(sp.c_str());
@@ -187,10 +199,9 @@ void split_text_kinsoku(const char* text, const std::function<void(const char*)>
             continue;
         }
         if (is_closing_punct(cp)) {
-            // 收尾标点贴**前**：CJK 每字都已 flush，所以正常路径是贴到上一个已发出的词元上。
-            // 只有整段以标点开头（前面没有任何词元）时才会落到新词元里，此时无处可贴。
-            if (cur.empty() && !words.empty()) {
-                append_utf8(words.back(), cp);
+            // 收尾标点贴**前**：CJK 每字都已出词元，正常路径贴到暂存的上一词元上。
+            if (cur.empty() && !pending.empty()) {
+                append_utf8(pending, cp);
                 continue;
             }
             append_utf8(cur, cp);
@@ -206,9 +217,7 @@ void split_text_kinsoku(const char* text, const std::function<void(const char*)>
         append_utf8(cur, cp);   // ASCII 单词 / 数字串：整体不拆
     }
     flush();
-
-    for (const auto& w : words)
-        if (on_word) on_word(w.c_str());
+    emit_pending();
 }
 
 } // namespace render

@@ -121,6 +121,12 @@ private:
     std::unordered_map<std::string, DecodedImage> image_cache_;
 };
 
+// 诊断/测试探针：按 draw_text 的同一份步进口径，返回该文本在 raster_scale 下的
+// 绘制宽度（设备像素）。契约：draw_advance_sum(font, text, scale) 必须等于
+// text_width(text, font) × scale（差 ≤ 单字 1/64 量级的舍入），否则版式盒宽、选区/
+// 命中几何与字形会在行内累进错开（P0 回归守卫）。
+float draw_advance_sum(litehtml::uint_ptr hFont, const char* text, float raster_scale);
+
 std::unique_ptr<IMetrics> create_sdl_metrics();
 std::unique_ptr<SdlRenderTarget> create_sdl_target(int width_px, int height_px);
 

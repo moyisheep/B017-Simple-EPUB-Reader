@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -536,6 +537,46 @@ void clear_hb_font_cache()
     c.gen = g_hb_gen.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
+namespace {
+struct LinearAdvanceKey {
+    FT_Face face;
+    FT_UInt glyph;
+    int size_q;   // css_px × 64
+    bool operator==(const LinearAdvanceKey& o) const {
+        return face == o.face && glyph == o.glyph && size_q == o.size_q;
+    }
+};
+struct LinearAdvanceHash {
+    std::size_t operator()(const LinearAdvanceKey& k) const {
+        return std::hash<const void*>()(k.face) ^ (std::hash<FT_UInt>()(k.glyph) << 1) ^
+               (std::hash<int>()(k.size_q) << 2);
+    }
+};
+} // namespace
+
+float linear_advance_css(FT_Face canonical, FT_UInt glyph, float css_px)
+{
+    if (!canonical || !(css_px > 0.0f)) return 0.0f;
+    static std::mutex mtx;
+    static std::unordered_map<LinearAdvanceKey, float, LinearAdvanceHash> cache;
+    const LinearAdvanceKey key{canonical, glyph, static_cast<int>(css_px * 64.0f + 0.5f)};
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    FT_Face face = thread_face(canonical);
+    if (!face) face = canonical;
+    FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(css_px + 0.5f));
+    FT_Fixed advance = 0;
+    const float value = FT_Get_Advance(face, glyph, FT_LOAD_NO_HINTING, &advance) == 0
+        ? static_cast<float>(advance) / 65536.0f : 0.0f;
+    std::lock_guard<std::mutex> lk(mtx);
+    if (cache.size() > 65536) cache.clear();   // 防御：极端多字体/多字号场景不无界增长
+    cache.emplace(key, value);
+    return value;
+}
+
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
@@ -780,7 +821,7 @@ namespace sdl_detail {
 namespace {
 
 // 逐码点 advance 求和（CSS px，不取整）。与 SdlBackend::draw_text 完全同源：
-// 同一条 UTF-8 解码 + char_index + get_glyph(px)->advance_x。
+// 同一条 UTF-8 解码 + char_index + linear_advance_css。
 float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
@@ -806,9 +847,7 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
                 adv = 4;
             }
         }
-        const FT_UInt gi = char_index(face, cp);
-        const CachedGlyph* cg = get_glyph(face, gi, px);
-        if (cg) total += cg->advance_x;
+        total += linear_advance_css(face, char_index(face, cp), px);
         i += adv;
     }
     return total;
@@ -919,6 +958,19 @@ int SdlFontRec::advance_css_px(std::uint32_t cp) const
 }
 
 void clear_width_cache() { width_cache().clear(); }
+
+// 「系统字体可用」探测：UI 与正文都至少要有一个能覆盖拉丁 + CJK 的字面。
+// fontconfig 配置损坏、字体目录被清空、字体文件全被占用等情况下这里返回 false，
+// 由 App 层决定降级（画可辨识的纯色窗口 + 诊断日志），而不是让用户对着白窗口。
+bool has_usable_font()
+{
+    // 测试/取证开关：强制走「字体不可用」分支，让降级路径成为被验证过的路径，
+    // 而不是「写了但从没跑到」。生产构建不受影响（环境变量缺省即正常探测）。
+    if (const char* f = std::getenv("SR_TEST_NO_FONT")) {
+        if (f[0] && std::string(f) != "0") return false;
+    }
+    return fallback_face_cp(U'A') != nullptr && fallback_face_cp(0x4E2Du) != nullptr;
+}
 
 } // namespace sdl_detail
 } // namespace render

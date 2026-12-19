@@ -61,6 +61,7 @@ menu.view.toc|目录栏
 menu.view.statusbar|状态栏
 menu.view.scrollbar|滚动条
 menu.view.menubar|菜单栏
+menu.view.fullscreen|全屏
 menu.view.frame_rate|帧率与渲染速度
 menu.view.night_mode|夜间模式
 menu.top.file|文件(&F)
@@ -746,3 +747,7 @@ menu.reading.smooth_scroll|平滑滚动
 dlg.prefs.keys.autoscroll_toggle|自动滚屏
 dlg.prefs.keys.autoscroll_faster|滚屏加速
 dlg.prefs.keys.autoscroll_slower|滚屏减速
+
+msg.err.action_copy|复制错误信息
+msg.err.copied|错误信息已复制
+palette.cmd.toggle_fullscreen|切换全屏

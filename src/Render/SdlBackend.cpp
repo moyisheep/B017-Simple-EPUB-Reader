@@ -4,7 +4,6 @@
 // 与现有 baseFrame/displayFrame/条带缓存 CPU 架构一致，落屏走 SDL_Surface。
 // ============================================================
 #include "SdlBackend.h"
-#include "ImageScaler.h"
 #include "SdlFont.h"
 
 #include <algorithm>
@@ -12,10 +11,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
-#include <functional>
 #include <limits>
-#include <mutex>
-#include <unordered_map>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -319,55 +315,10 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     pixels_dirty_ = true;
 }
 
-// ---- 线性 advance：绘制与版式必须同源 ----
-// 版式盒宽来自 text_width → shape_width（Harfbuzz，线性 advance）；而字形位图的
-// cg->advance_x 是 FT_LOAD_RENDER + hinting 后的整像素值。两者在 css×dsf 非整数时
-// 按 1/css 系统性错开：125% 下 11px 每行末端 +1.8%、150% +3.0%（600px 版心最多
-// ±30 设备像素），并让选区/命中几何与字形沿行累进错位（最多 24 CSS px ≈ 2.4 字）。
-// 这里取 CSS px 下的线性 advance，绘制侧只乘光栅缩放，与版式口径一致。
-namespace {
-struct LinearAdvanceKey {
-    FT_Face face;
-    FT_UInt glyph;
-    int size_q;   // css_px × 64
-    bool operator==(const LinearAdvanceKey& o) const {
-        return face == o.face && glyph == o.glyph && size_q == o.size_q;
-    }
-};
-struct LinearAdvanceHash {
-    std::size_t operator()(const LinearAdvanceKey& k) const {
-        return std::hash<const void*>()(k.face) ^ (std::hash<FT_UInt>()(k.glyph) << 1) ^
-               (std::hash<int>()(k.size_q) << 2);
-    }
-};
-
-float linear_advance_css(FT_Face canonical, FT_UInt glyph, float css_px)
-{
-    if (!canonical || !(css_px > 0.0f)) return 0.0f;
-    static std::mutex mtx;
-    static std::unordered_map<LinearAdvanceKey, float, LinearAdvanceHash> cache;
-    const LinearAdvanceKey key{ canonical, glyph, static_cast<int>(css_px * 64.0f + 0.5f) };
-    {
-        std::lock_guard<std::mutex> lk(mtx);
-        const auto it = cache.find(key);
-        if (it != cache.end()) return it->second;
-    }
-    FT_Face face = sdl_detail::thread_face(canonical);
-    if (!face) face = canonical;
-    sdl_detail::set_face_size(face, css_px);
-    FT_Fixed advance = 0;
-    const float value = FT_Get_Advance(face, glyph, FT_LOAD_NO_HINTING, &advance) == 0
-        ? static_cast<float>(advance) / 65536.0f : 0.0f;
-    std::lock_guard<std::mutex> lk(mtx);
-    if (cache.size() > 65536) cache.clear();   // 防御：极端多字体/多字号场景不无界增长
-    cache.emplace(key, value);
-    return value;
-}
-
-// 逐码点遍历（字面, 字形）：绘制与 advance 探针共用同一份解码/回退规则，
-// 避免两处各写一遍 UTF-8 解码后慢慢漂移（旧绘制的空分段回退分支把首字节当码点）。
+// 逐码点遍历（字面, 字形）：绘制与 advance 探针共用同一份解码/回退规则。
 template <typename Fn>
-void for_each_glyph(const sdl_detail::SdlFontRec& rec, const char* text, std::size_t n, Fn&& fn)
+static void for_each_glyph(const sdl_detail::SdlFontRec& rec, const char* text,
+                           std::size_t n, Fn&& fn)
 {
     const auto segs = sdl_detail::plan_segments(rec, text, n);
     for (const auto& seg : segs) {
@@ -389,16 +340,16 @@ void for_each_glyph(const sdl_detail::SdlFontRec& rec, const char* text, std::si
         }
     }
 }
-} // namespace
 
 float draw_advance_sum(litehtml::uint_ptr hFont, const char* text, float raster_scale)
 {
     const std::shared_ptr<const sdl_detail::SdlFontRec> rec = sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return 0.0f;
     float sum = 0.0f;
-    for_each_glyph(*rec, text, std::strlen(text), [&](FT_Face face, FT_UInt glyph, std::uint32_t) {
-        sum += linear_advance_css(face, glyph, rec->size) * raster_scale;
-    });
+    for_each_glyph(*rec, text, std::strlen(text),
+                   [&](FT_Face face, FT_UInt glyph, std::uint32_t) {
+                       sum += sdl_detail::linear_advance_css(face, glyph, rec->size) * raster_scale;
+                   });
     return sum;
 }
 
@@ -432,34 +383,23 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     ClipEntry clip = intersect_clip(m_impl->clips);
 
     const std::size_t n = std::strlen(text);
-    // 基线：pos.y 是文本盒顶，ascent 下移为基线（设备像素）。ascent 取「设备 ppem」下的
-    // 真实行度量：rec->ascent 是 CSS px 号下的值，×ky 与设备字形的 ink 顶最多差 1.25 设备
-    // 像素（14px@125% 实测）。整数量化修复后该差 <0.05px，但直接取设备度量两者都正确。
-    // 诊断开关（默认关）：SR_TEXT_LEGACY_ADVANCE / SR_TEXT_LEGACY_BASELINE 各自恢复旧口径，
-    // 用于把「像素位移」拆成 advance 与基线两个来源做 A/B，不影响正常绘制路径。
-    static const bool legacyAdvance = std::getenv("SR_TEXT_LEGACY_ADVANCE") != nullptr;
-    static const bool legacyBaseline = std::getenv("SR_TEXT_LEGACY_BASELINE") != nullptr;
-
-    float ascDev = rec->ascent * ky;
-    if (!legacyBaseline) {
-        float ascMetric = 0.0f;
-        if (rec->base && sdl_detail::face_line_metrics(rec->base, px, &ascMetric, nullptr))
-            ascDev = ascMetric;
-    }
-    const float ascentCss = ky > 0.0f ? ascDev / ky : rec->ascent;
-    float baseline = (pos.y - oy_) * ky + ascDev;
+    auto segs = sdl_detail::plan_segments(*rec, text, n);
+    // 基线：pos.y 是文本盒顶，ascent 下移为基线（设备像素）。
+    float baseline = (pos.y - oy_) * ky + rec->ascent * ky;
     float penx = (pos.x - ox_) * kx;
 
     // 字形位图缓存命中 + 快速 /255 混合；op==1 走纯色快路径。
     const bool opaque_pass = (op >= 0.999f);
     const bool rounded = clips_have_radius(m_impl->clips);
-    auto blit_glyph = [&](FT_Face face, FT_UInt glyph, std::uint32_t /*cp*/) {
+    auto blit_glyph = [&](FT_Face face, FT_UInt glyph) {
         const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
-        // 步进量与版式同源（CSS px 线性 advance × 光栅缩放）；位图仍是 hinting 版本。
-        const float linear_step = linear_advance_css(face, glyph, rec->size) * kx;
-        float step = legacyAdvance ? (cg ? cg->advance_x : linear_step) : linear_step;
+        // 步进取线性 advance × 光栅缩放（与 text_width 同一份数）：cg->advance_x 是
+        // hinting 后的整像素值，等宽字面下 16px 的每个字形都被取整成同一个整数，
+        // 与线性值按字形累加（44 字符 11px 实测 264.0 vs 283.6，17 个字形就差 1px 宽），
+        // 行末累计偏移即选区/命中错位。位图仍用 px 下的 hinted 栅格（字形要清晰）。
+        const float step = sdl_detail::linear_advance_css(face, glyph, rec->size) * kx;
         if (!cg) { penx += step; return; }
-        if (!cg->valid) { penx += step > 0.0f ? step : cg->advance_x; return; }
+        if (!cg->valid) { penx += step; return; }
         const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
         const int gy = static_cast<int>(std::lround(baseline)) - cg->bitmap_top;
         const int cr = c.r, cg_ = c.g, cb = c.b;
@@ -486,11 +426,39 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 p[3] = static_cast<std::uint8_t>(div255(a * 255 + p[3] * inv));
             }
         }
-        penx += step > 0.0f ? step : cg->advance_x;
+        penx += step;
     };
 
-    for_each_glyph(*rec, text, n, blit_glyph);
-
+    if (segs.empty()) {
+        if (rec->base) {
+            sdl_detail::set_face_size(rec->base, px);
+            for (std::size_t i = 0; i < n; ) {
+                unsigned char ch = static_cast<unsigned char>(text[i]);
+                std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                FT_UInt gi = sdl_detail::char_index(rec->base, static_cast<std::uint32_t>(ch));
+                blit_glyph(rec->base, gi);
+                i += adv;
+            }
+        }
+    } else {
+        for (auto& seg : segs) {
+            FT_Face face = seg.face ? seg.face : rec->base;
+            if (!face) continue;
+            sdl_detail::set_face_size(face, px);
+            for (std::size_t i = seg.begin; i < seg.end; ) {
+                unsigned char ch = static_cast<unsigned char>(text[i]);
+                std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                // 多字节码点需完整解码
+                std::uint32_t cp = ch;
+                if (adv == 2 && i + 1 < seg.end) cp = ((ch & 0x1Fu) << 6) | (text[i+1] & 0x3Fu);
+                else if (adv == 3 && i + 2 < seg.end) cp = ((ch & 0x0Fu) << 12) | ((text[i+1] & 0x3Fu) << 6) | (text[i+2] & 0x3Fu);
+                else if (adv == 4 && i + 3 < seg.end) cp = ((ch & 0x07u) << 18) | ((text[i+1] & 0x3Fu) << 12) | ((text[i+2] & 0x3Fu) << 6) | (text[i+3] & 0x3Fu);
+                FT_UInt gi = sdl_detail::char_index(face, cp);
+                blit_glyph(face, gi);
+                i += adv;
+            }
+        }
+    }
     // text-decoration 下划线/删除线/上划线（几何对齐 Skia：基线+度量定位，宽=文本盒宽）。
     if (rec->decoration_line != 0) {
         const float sz = rec->size;
@@ -500,10 +468,8 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             ? color : rec->decoration_color;
         const float x0 = static_cast<float>(pos.x);
         const float wdt = static_cast<float>(pos.width);
-        // 装饰线与字形共用同一 ascent 口径（设备 ppem 折算回 CSS px），否则下划线
-        // 会与字形基线错开。
-        const float base_doc = static_cast<float>(pos.y) + ascentCss;
-        const float descent = std::max(1.0f, sz - ascentCss);
+        const float base_doc = static_cast<float>(pos.y) + rec->ascent;
+        const float descent = std::max(1.0f, sz - rec->ascent);
         const bool dbl = rec->decoration_style == litehtml::text_decoration_style_double;
         auto draw_line = [&](float y) {
             fill_rect(x0, y, wdt, thick, deco);
@@ -512,7 +478,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         if (rec->decoration_line & litehtml::text_decoration_line_underline)
             draw_line(base_doc + std::max(1.0f, descent * 0.25f));
         if (rec->decoration_line & litehtml::text_decoration_line_line_through)
-            draw_line(base_doc - ascentCss * 0.4f);
+            draw_line(base_doc - rec->ascent * 0.4f);
         if (rec->decoration_line & litehtml::text_decoration_line_overline)
             draw_line(static_cast<float>(pos.y));
     }
@@ -599,30 +565,48 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             }
         };
 
-        // 第二次逐码点遍历只为取推进量（与字形步进同源，标记才不会随行漂移）。
-        penx = (pos.x - ox_) * kx;
-        for_each_glyph(*rec, text, n, [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
+        // 第二次逐码点遍历只为取推进量（字形缓存命中，开销小）。
+        auto place_marks = [&](FT_Face face, std::size_t begin, std::size_t end) {
             if (!face) return;
-            const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
-            const float advPx = linear_advance_css(face, glyph, rec->size) * kx;
-            const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
-                            cp == 0xA0 || cp == 0x3000;
-            if (!ws && advPx > 0.0f) {
-                const float cxd = penx + advPx * 0.5f;
-                if (shape == EmpTriangle) {
-                    draw_triangle(cxd, cyDev, rDev);
-                } else if (shape == EmpSesame) {
-                    draw_ellipse(cxd, cyDev, rDev * 0.7f, rDev * 1.4f, stroke_style);
-                } else if (shape == EmpDoubleCircle) {
-                    draw_ellipse(cxd, cyDev, rDev, rDev, true);
-                    draw_ellipse(cxd, cyDev, rDev * 0.45f, rDev * 0.45f, false);
-                } else {
-                    draw_ellipse(cxd, cyDev, rDev, rDev, stroke_style);
+            sdl_detail::set_face_size(face, px);
+            for (std::size_t i = begin; i < end;) {
+                const unsigned char ch = static_cast<unsigned char>(text[i]);
+                std::size_t adv = (ch < 0x80) ? 1
+                                : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                if (i + adv > end) adv = 1;
+                std::uint32_t cp = ch;
+                if (adv >= 2) {
+                    cp = ch & (adv == 2 ? 0x1Fu : (adv == 3 ? 0x0Fu : 0x07u));
+                    for (std::size_t k = 1; k < adv; ++k)
+                        cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
                 }
+                const FT_UInt gi = sdl_detail::char_index(face, cp);
+                const float advPx = sdl_detail::linear_advance_css(face, gi, rec->size) * kx;
+                const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
+                                cp == 0xA0 || cp == 0x3000;
+                if (!ws && advPx > 0.0f) {
+                    const float cxd = penx + advPx * 0.5f;
+                    if (shape == EmpTriangle) {
+                        draw_triangle(cxd, cyDev, rDev);
+                    } else if (shape == EmpSesame) {
+                        draw_ellipse(cxd, cyDev, rDev * 0.7f, rDev * 1.4f, stroke_style);
+                    } else if (shape == EmpDoubleCircle) {
+                        draw_ellipse(cxd, cyDev, rDev, rDev, true);
+                        draw_ellipse(cxd, cyDev, rDev * 0.45f, rDev * 0.45f, false);
+                    } else {
+                        draw_ellipse(cxd, cyDev, rDev, rDev, stroke_style);
+                    }
+                }
+                penx += advPx;
+                i += adv;
             }
-            penx += advPx;
-            (void)cg;
-        });
+        };
+        penx = (pos.x - ox_) * kx;   // 标记按逐码点推进重新定位
+        if (segs.empty()) {
+            place_marks(rec->base, 0, n);
+        } else {
+            for (auto& seg : segs) place_marks(seg.face ? seg.face : rec->base, seg.begin, seg.end);
+        }
     }
     g_sdl_prof.text_ms += prof_ms(profT0);
     ++g_sdl_prof.text_calls;
@@ -631,8 +615,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 
 // ---- 图片 ----
 void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
-                                      const std::uint8_t* rgba, std::size_t stride, int src_h,
-                                      render::ScaleContext ctx, render::Sampler sampler)
+                                      const std::uint8_t* rgba, std::size_t stride, int src_h)
 {
     if (!rgba || w <= 0 || h <= 0) return;
     const auto profT0 = std::chrono::steady_clock::now();
@@ -646,44 +629,6 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const bool rounded = clips_have_radius(m_impl->clips);
     layer_touch(dx0, dy0, dx0 + dw, dy0 + dh);
-
-    // S2（SIMP-14）：整幅不透明且无圆角时，缩放统一走 render::ImageScaler 的唯一漏斗。
-    // 传入「未裁剪的完整目标矩形 + 裁剪视口视图」，内部整数取整公式与下面的旧循环
-    // 逐像素等价（golden diff 必须为 0）。圆角裁切与半透明叠加暂留旧路径：
-    // 圆角需要逐像素 clip_pixel，半透明需要把 op 改成 0..255 整数会带来 ≤1/255 的差，
-    // 两者在 S3 收口时一并处理。
-    const int clip_left = std::max(0, clip.x0);
-    const int clip_top = std::max(0, clip.y0);
-    const int clip_right = std::min(width_, clip.x1);
-    const int clip_bottom = std::min(height_, clip.y1);
-    if (!rounded && op >= 0.999f && clip_right > clip_left && clip_bottom > clip_top) {
-        Surface dst_view;
-        dst_view.data = m_impl->buf.data() +
-            (static_cast<std::size_t>(clip_top) * static_cast<std::size_t>(width_) +
-             static_cast<std::size_t>(clip_left)) * 4;
-        dst_view.width = clip_right - clip_left;
-        dst_view.height = clip_bottom - clip_top;
-        dst_view.stride = static_cast<std::size_t>(width_) * 4;
-        Surface src_view;
-        src_view.data = const_cast<std::uint8_t*>(rgba);   // 只读使用
-        src_view.width = src_w;
-        src_view.height = src_h;
-        src_view.stride = stride;
-        const RectI dst_rect{dx0 - clip_left, dy0 - clip_top, dw, dh};
-        const RectF src_rect{0.0f, 0.0f, static_cast<float>(src_w), static_cast<float>(src_h)};
-        // Auto 档位必须用「源像素 / 目标设备像素」的比值：目标盒是 DIP，含 dsf 时
-        // 直接取 dw/src_w 会在 150% 下把 1.5 倍下采样误判成接近 1:1。
-        const float ratio = dw > 0 ? static_cast<float>(src_w) / static_cast<float>(dw) : 1.0f;
-        const render::Sampler chosen = (sampler == render::Sampler::Auto)
-            ? pick_sampler(ratio, ctx) : sampler;
-        blit_scaled(dst_view, dst_rect, src_view, src_rect, chosen, 255);
-        g_sdl_prof.image_ms += prof_ms(profT0);
-        g_sdl_prof.image_blit_ms += prof_ms(profT0);
-        ++g_sdl_prof.image_calls;
-        pixels_dirty_ = true;
-        return;
-    }
-
     for (int j = 0; j < dh; ++j) {
         int yy = dy0 + j;
         if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
@@ -716,8 +661,7 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
 
 void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
                                  const std::uint8_t* rgba, std::size_t stride,
-                                 int img_w_px, int img_h_px, render::ScaleContext ctx,
-                                 render::Sampler sampler)
+                                 int img_w_px, int img_h_px)
 {
     if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
     (void)key;
@@ -773,7 +717,7 @@ void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const 
             draw_image_rgba(x, y,
                             rx ? tileW : std::min(tileW, xEnd - x),
                             ry ? tileH : std::min(tileH, yEnd - y),
-                            rgba, stride, img_h_px, ctx, sampler);
+                            rgba, stride, img_h_px);
         }
     }
     pop_clip();
