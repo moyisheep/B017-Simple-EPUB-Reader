@@ -381,6 +381,13 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     RGBA c = to_rgba(color);
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     ClipEntry clip = intersect_clip(m_impl->clips);
+    // 负 text-indent（悬挂缩进）让首行文本盒左缘落在内容盒左侧，litehtml 的内容盒裁剪
+    // 会把首字整块切掉（实测「悬」字整个丢失）。只放宽**左**边界到文本盒起点，右/上/下
+    // 仍按容器裁剪：正文横向溢出不会画到别的控件上（画布本身还有边界）。
+    {
+        const int srTextLeft = static_cast<int>(std::floor((pos.x - ox_) * kx));
+        if (srTextLeft < clip.x0) clip.x0 = std::max(0, srTextLeft);
+    }
 
     const std::size_t n = std::strlen(text);
     auto segs = sdl_detail::plan_segments(*rec, text, n);
