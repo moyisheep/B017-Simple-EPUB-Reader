@@ -45,7 +45,6 @@ static void fill_all(AppSettings& s)
     s.ui_lang = 2;
     s.page_preset = 1;
     s.enableCSS = false;
-    s.enableJS = true;
     s.enableEPUBFonts = false;
     s.enableGlobalCSS = false;
     s.enableScrollAnimation = true;
@@ -123,7 +122,6 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.ui_lang == b.ui_lang);
     CHECK(a.page_preset == b.page_preset);
     CHECK(a.enableCSS == b.enableCSS);
-    CHECK(a.enableJS == b.enableJS);
     CHECK(a.enableEPUBFonts == b.enableEPUBFonts);
     CHECK(a.enableGlobalCSS == b.enableGlobalCSS);
     CHECK(a.enableScrollAnimation == b.enableScrollAnimation);

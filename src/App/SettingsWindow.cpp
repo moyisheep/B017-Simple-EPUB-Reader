@@ -632,9 +632,6 @@ private:
         AddCheck("enableCSS", g_cfg.enableCSS, "dlg.prefs.enable_css", "启用书内 CSS");
         AddCheck("enableGlobalCSS", g_cfg.enableGlobalCSS,
                  "dlg.prefs.enable_global_css", "启用全局 CSS（数据目录 user.css）");
-        AddCheck("enableJS", g_cfg.enableJS, "dlg.prefs.enable_js", "启用书内脚本（沙箱）");
-        AddHint("dlg.prefs.enable_js_hint",
-                "脚本在沙箱中执行，默认关闭；开启后随重排生效。");
 
         AddSection("dlg.prefs.section.storage", "存储");
         AddKv("dlg.prefs.data_dir_cur", "当前数据位置",

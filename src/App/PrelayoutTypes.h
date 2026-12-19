@@ -35,7 +35,6 @@ struct PlContext {
     uint64_t key = 0;
 };
 struct PrepConfig {
-    bool enable_js = false;
     bool svg_raster = false;
     bool continuous_css = false;
     std::string js_hint;
@@ -57,8 +56,6 @@ struct PrelaidDoc {
     int spine = -1;
     uint64_t key = 0;
     Book* book = nullptr;
-    std::shared_ptr<Book> book_keep;      // UI 线程跑脚本时保活（worker 只排版）
-    std::string source_html;              // 预处理后 HTML（脚本提取/重建用）
     std::string user_css;                 // worker 排版时的用户样式（重建匹配）
     int layout_w = 0;
     std::string plain;

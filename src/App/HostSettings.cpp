@@ -160,9 +160,6 @@ int on_settings_control_change(const std::string& id, bool on)
     } else if (id == "enableGlobalCSS") {
         g_cfg.enableGlobalCSS = on;
         eff |= kSetEffectRelayout;
-    } else if (id == "enableJS") {
-        g_cfg.enableJS = on;
-        eff |= kSetEffectRelayout;
     } else if (id.rfind("status_item_", 0) == 0) {
         g_cfg.statusbar_items[id.substr(12)] = on ? 1 : 0;
         apply_status_visibility();

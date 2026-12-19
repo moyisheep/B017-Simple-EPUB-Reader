@@ -1429,14 +1429,11 @@ static void poll_test_hooks_body()
                 if (bReady) {
                     // A-3：关闭前用弱引用观察 B 的文档，关闭后应无残留持有者。
                     std::weak_ptr<litehtml::document> weakDocB = g_host.tabStates[1]->doc;
-                    const std::size_t enginesBase = srjs2::live_engine_count();
                     host::tabs_close(1);
                     check(g_host.tabStates.size() == 1, "close_B_tab_count");
                     wait_for([] { return tab_index_of(g_host.active) == 0; }, 200);
                     check(tab_index_of(g_host.active) == 0, "close_B_fallback_active_A");
                     check(weakDocB.expired(), "close_B_doc_released");
-                    check(srjs2::live_engine_count() == enginesBase,
-                          "close_B_engine_unchanged");
                     check(g_host.active->doc.get() == docA, "close_B_A_doc_preserved");
                     check(g_host.tabStates[0]->book.get() == bookPtrA,
                           "close_B_A_book_preserved");
@@ -1453,32 +1450,20 @@ static void poll_test_hooks_body()
                         check(g_host.tabs->GetSelection() == selBefore,
                               "switch_invalid_selection_unchanged");
                 }
-                // 8) A-3：带脚本书的常驻引擎随标签关闭释放（无残留）。
+                // 8) A-3：含脚本样本书打开/关闭——文档随标签关闭释放（无残留）。
                 if (aReady && !bookC.empty()) {
-                    const std::size_t enginesBase = srjs2::live_engine_count();
-                    // 隔离设置目录默认 enable_js=false；本次仅验证引擎生命周期，
-                    // 打开 C 前临时启用，关闭后恢复，避免影响其它断言。
-                    const bool jsWas = g_cfg.enableJS;
-                    g_cfg.enableJS = true;
                     open_book(bookC);
                     const bool cReady = wait_for([&] {
                         return g_host.tabStates.size() == 2 && tab_ready(1);
                     }, 2000);
-                    check(cReady, "open_C_js_loaded");
+                    check(cReady, "open_C_loaded");
                     if (cReady) {
-                        wait_for([&] { return srjs2::live_engine_count() > enginesBase; },
-                                 300);
-                        check(srjs2::live_engine_count() > enginesBase,
-                              "open_C_js_engine_alive");
                         std::weak_ptr<litehtml::document> weakDocC =
                             g_host.tabStates[1]->doc;
                         host::tabs_close(1);
                         wait_for([&] { return tab_index_of(g_host.active) == 0; }, 200);
                         check(weakDocC.expired(), "close_C_doc_released");
-                        check(srjs2::live_engine_count() == enginesBase,
-                              "close_C_js_engine_released");
                     }
-                    g_cfg.enableJS = jsWas;
                 }
             }
 

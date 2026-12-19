@@ -97,23 +97,6 @@ target_compile_features(recorder PUBLIC cxx_std_17)
 set(SR_RECORDER_TARGET recorder)
 
 # ---------------------------------------------------------------------------
-# jsengine —— 过渡期空实现（书内 JavaScript 已退役，见 docs/decisions/retire-js.md）
-#
-# 真实的 quickjs-ng 引擎已删除；本目标只提供 src/Platform/JsBrowserStub.cpp 的空
-# 符号，让 App 层调用点可以在下一次提交（refactor）里一并删除而中间态仍可链接。
-# refactor 提交后本目标随之删除。
-# ---------------------------------------------------------------------------
-add_library(jsengine STATIC
-    src/Platform/JsBrowserStub.cpp
-)
-target_include_directories(jsengine
-    PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
-)
-target_link_libraries(jsengine PRIVATE core)
-target_compile_features(jsengine PRIVATE cxx_std_17)
-
-# ---------------------------------------------------------------------------
 # platform 适配层（E7 跨平台，见 docs/cross-platform-plan.md 步骤 1）
 # UTF 转换为纯标准实现；win32/linux 后端按平台各留一份（各自整文件被条件编译隔离）
 # ---------------------------------------------------------------------------

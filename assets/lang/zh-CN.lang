@@ -433,10 +433,8 @@ dlg.prefs.section.content|内容渲染
 dlg.prefs.section.autoscroll|自动滚屏
 dlg.prefs.section.interact|悬浮与预览
 dlg.prefs.enable_css|加载 EPUB 书内 CSS
-dlg.prefs.enable_js|执行 EPUB 书内脚本（JS）
 dlg.prefs.enable_global_css|加载 全局自定义 CSS
 dlg.prefs.enable_epub_fonts|加载 EPUB 包内字体
-dlg.prefs.enable_js_hint|脚本在沙箱中执行（内存/时间受限，无网络与文件访问）。默认关闭；开启后支持书内交互与动态排版。
 dlg.prefs.section.storage|存储与会话
 dlg.prefs.section.keys|快捷键自定义
 dlg.prefs.keys_hint|手势格式 Ctrl+Shift+字母/F键/方向键；留空禁用；重复手势会冲突。改动下次启动生效。
@@ -579,7 +577,7 @@ about.copyright|SimpleReader —— 本地阅读，自由阅读。
 # ---------- EPUB 修复批次（docs/epub-load-diagnosis-2026-12-03.md） ----------
 chapter.empty.title|本章无内容
 chapter.empty.text|该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。
-chapter.js_hint|本章内容需要启用 JavaScript 才能显示。可在偏好设置中开启脚本执行。
+chapter.js_hint|本章含脚本，SimpleReader 不执行书内脚本，部分交互内容可能不可用。
 # ---------- HtmlWindow 展示页接线（docs/html-window-impl-2026-12-03.md） ----------
 about.links|快捷链接
 about.link.license|查看许可全文

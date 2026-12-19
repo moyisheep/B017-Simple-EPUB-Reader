@@ -203,7 +203,6 @@ namespace {
         view.insert_or_assign("ui_lang", s.ui_lang);
         view.insert_or_assign("page_preset", s.page_preset);
         view.insert_or_assign("enable_css", s.enableCSS ? 1 : 0);
-        view.insert_or_assign("enable_js", s.enableJS ? 1 : 0);
         view.insert_or_assign("enable_epub_fonts", s.enableEPUBFonts ? 1 : 0);
         view.insert_or_assign("enable_global_css", s.enableGlobalCSS ? 1 : 0);
         view.insert_or_assign("enable_scroll_animation", s.enableScrollAnimation ? 1 : 0);
@@ -342,7 +341,6 @@ namespace {
         s.ui_lang = view["ui_lang"].value_or<int>(0);
         s.page_preset = view["page_preset"].value_or<int>(0);
         s.enableCSS                 = view["enable_css"].value_or<int>(1) != 0;
-        s.enableJS                  = view["enable_js"].value_or<int>(0) != 0;
         s.enableEPUBFonts           = view["enable_epub_fonts"].value_or<int>(1) != 0;
         s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
         s.enableScrollAnimation     = view["enable_scroll_animation"].value_or<int>(1) != 0;

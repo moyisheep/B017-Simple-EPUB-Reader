@@ -155,7 +155,6 @@ struct TabState {
     const Book* preBook = nullptr;
     int preSpine = -1;
     uint64_t preFp = 0;
-    bool preEnableJS = false;
     bool preCont = false;
     std::string preRaw;
     std::string preHtml;
@@ -177,7 +176,6 @@ struct TabState {
     std::string bookMetricsFontFamily;
     bool bookMetricsBodyFont = false;
     bool bookMetricsBodyFamily = false;
-    bool bookMetricsEnableJS = false;
     bool bookMetricsCont = false;
     std::string bookMetricsLoadedFile;
     float offset_x_doc = 0.0f;

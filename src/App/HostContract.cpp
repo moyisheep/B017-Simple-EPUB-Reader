@@ -37,7 +37,6 @@
 #include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
 #include "BookCache.h"       // metrics_cache：高度表 SQLite 持久化
 #include "../Engine/FootnoteNotes.h"   // epub:type 脚注识别/序列化
-#include "../Engine/JsBrowser.h"       // 新 JS 引擎（真实 DOM）
 #include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
 #include "../Render/SdlBackend.h"    // SR_PAINT_STATS：DrawProfile（后端无关，RenderInterfaces.h）
@@ -486,12 +485,9 @@ void render_current_chapter() {
     }
     // 目录联动：首页/无书收起目录，有书按开关恢复。
     apply_toc_visibility();
-    // B-P1-3：预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关（JS、
-    // Math 栅格前景色）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
-    // html_to_plain / JS / Math / SVG / media 整条重链（连带 L10 plain 缓存复用）。
-    // 预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关（JS、
-    // 连续样式）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
-    // html_to_plain / JS / SVG / media 整条重链（连带 L10 plain 缓存复用）。
+    // B-P1-3：预处理结果缓存 + 指纹前置。同一书/章/原始 HTML 且预处理开关
+    // （连续样式）未变时，直接复用上次处理后的 HTML 与纯文本，跳过
+    // html_to_plain / Math / SVG / media 整条重链（连带 L10 plain 缓存复用）。
     const uint64_t preFp = fnv1a64(html);
     const bool preContNow =
         continuous_active() && (continuous_handoff_eligible());
@@ -500,7 +496,6 @@ void render_current_chapter() {
         g_host.active->preBook == g_host.active->book.get() &&
         g_host.active->preSpine == g_host.active->cur_spine &&
         g_host.active->preFp == preFp &&
-        g_host.active->preEnableJS == g_cfg.enableJS &&
         g_host.active->preCont == preContNow &&
         g_host.active->preRaw == html;
     if (preHit) {
@@ -509,7 +504,7 @@ void render_current_chapter() {
     } else {
         const std::string rawHtml = html;
         g_host.active->chapterPlain = html_to_plain(html);
-        // JS 提示 / JS 预渲染 / Math / SVG / media 统一走章节预处理函数
+        // 脚本提示 / Math / SVG / media 统一走章节预处理函数
         //（与相邻章预排版共用，避免两条链路产物不一致）。
         html = prepare_chapter_html_cfg(g_host.active->book.get(), std::move(html), contentBase,
                                         prep_config_for_book(g_host.active->book.get()));
@@ -519,7 +514,6 @@ void render_current_chapter() {
             g_host.active->preBook = g_host.active->book.get();
             g_host.active->preSpine = g_host.active->cur_spine;
             g_host.active->preFp = preFp;
-            g_host.active->preEnableJS = g_cfg.enableJS;
             g_host.active->preCont = preContNow;
             g_host.active->preRaw = rawHtml;
             g_host.active->preHtml = html;
@@ -610,7 +604,6 @@ void render_current_chapter() {
 
     if (!cache_hit) {
         g_uiLayoutCount.fetch_add(1, std::memory_order_relaxed);
-        srjs2::drop(g_host.active->doc.get());   // 旧文档的常驻 JS 引擎一并释放
         g_host.active->doc = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.active->container.get(), litehtml::master_css, user_css);
@@ -619,21 +612,6 @@ void render_current_chapter() {
         if (g_host.active->doc) {
             // CSS 解析期 @font-face 钩子已把包内字体归入 pending；排版前同步进后端度量。
             g_host.active->container->sync_private_fonts();
-            // 新 JS 引擎：真实 litehtml DOM 上执行章节脚本；改 DOM 则同文档增量
-            // reflow（J5：脚本状态/监听器保留，随后 render 一次完成布局）。
-            if (g_cfg.enableJS && g_host.active->book && !html.empty()) {
-                srjs2::RunOptions ro;
-                ro.resolver = [book = g_host.active->book, base = contentBase](
-                                  const std::string& href, std::string& out) {
-                    out = book ? book->get_string(book->resolve_path(base, href))
-                               : std::string();
-                    return !out.empty();
-                };
-                srjs2::RunResult jr;
-                if (srjs2::run_and_persist(g_host.active->doc.get(), html, ro, &jr) && jr.dirty) {
-                    srjs2::reflow(g_host.active->doc.get());
-                }
-            }
             g_host.active->doc->render(static_cast<litehtml::pixel_t>(layout_w));
             obs::crumb("render", "spine=" + std::to_string(g_host.active->cur_spine) +
                                  " w=" + std::to_string(layout_w));
@@ -808,33 +786,6 @@ void refresh_selection_region()
     g_host.canvas->Refresh(false, &r);
 }
 } // namespace
-
-// worker 创建的文档绑定其独立 PortableContainer；绘制前把容器目标切回主 target。
-// J5：点击回调改动了 DOM → 同文档增量 reflow（事件循环中执行，litehtml 调用栈已退出）。
-// quickjs 运行时/监听器/脚本状态全部保留，不再序列化重建、不重跑初始脚本。
-static void js_rebuild_after_event() {
-    if (!g_host.active->doc || !g_host.active->container) return;
-    if (!srjs2::is_dirty(g_host.active->doc.get())) return;
-    auto docRef = g_host.active->doc;
-    if (wxTheApp) {
-        wxTheApp->CallAfter([docRef] {
-            if (g_host.active->doc != docRef || !g_host.active->container) return;
-            if (!srjs2::reflow(g_host.active->doc.get())) return;
-            const int layout_w = std::max(1, static_cast<int>(g_host.active->container->layout_width()));
-            g_host.active->doc->render(static_cast<litehtml::pixel_t>(layout_w));
-            g_host.active->doc_h = unit_height_from_doc(
-                static_cast<float>(g_host.active->doc->height()));
-            apply_paged_layout_snap();
-            const float vh = viewport_h_doc();
-            g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f,
-                                         std::max(0.0f, g_host.active->doc_h - vh));
-            invalidate_base_frame();
-            invalidate_hover_cache();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
-            sync_nav();
-        });
-    }
-}
 
 void ensure_doc_target(litehtml::document* doc) {
     if (!doc || !g_host.active->target) return;
@@ -1214,7 +1165,7 @@ bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, float dsf,
 // 只服务图像密集的 PagedStack / FxlStack：实测这两类每帧重绘整页大图
 // （image_ms ≈ 70ms），文本流式（≈23ms/帧）不走本路径。
 // 失效口径：doc 指针 + spine + 书 + 单元高 + 几何（zoom/偏移/dsf/物理宽）+ 主题键。
-// 已知取舍：文档内容若被 :hover/JS 原地改写不会触发重烘（图像页极少出现）。
+// 已知取舍：文档内容若被 :hover 原地改写不会触发重烘（图像页极少出现）。
 // ============================================================
 void unit_raster_invalidate() {
     TabState* a = g_host.active;
@@ -2016,7 +1967,6 @@ void register_portable_contract()
         g_host.active->contPrevSpine = -1;
         prelayout_clear_all();   // 先放文档，再放 worker 文档容器/字体
         g_host.active->book.reset();
-        srjs2::drop(g_host.active->doc.get());
         g_host.active->doc.reset();
         g_host.active->container.reset();
         g_host.active->target.reset();
@@ -2028,7 +1978,6 @@ void register_portable_contract()
             t.contNextDoc.reset();
             t.contPrevDoc.reset();
             t.fxlDocOther.reset();
-            srjs2::drop(t.doc.get());
             t.doc.reset();
             t.contDocContainer.reset();
             t.container.reset();
@@ -2696,7 +2645,7 @@ wxWindow* create_host(wxWindow* parent) {
     root->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
     // L1-b：按下只"备选"（记录客户区按下点），越过阈值才起选区——单击不再清选区，
-    // 链接点击与 JS click 派发不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
+    // 链接点击不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
         hide_tooltip();
         autoscroll_note_interaction();   // F8：鼠标按下交互临时暂停
@@ -2793,26 +2742,9 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
     g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
-        bool js_prevented = false;
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
-            // J2：先把点击派发给章节脚本（命中命中元素及其祖先链的 click 监听）。
-            litehtml::element::ptr over = std::const_pointer_cast<litehtml::element>(
-                g_host.active->doc->get_over_element());
-            if (!over && g_host.active->doc->root_render()) {
-                over = ri_find_target(g_host.active->doc->root_render(),
-                                      static_cast<int>(p.x), static_cast<int>(p.y));
-            }
-            if (over) {
-                js_prevented = srjs2::dispatch_click(g_host.active->doc.get(), over);
-                sr_dbg(std::string("[js] up over=") + (over->get_tagName() ? over->get_tagName() : "?") +
-                       " prevented=" + (js_prevented ? "1" : "0"));
-            }
-            // preventDefault：跳过 litehtml 默认动作（锚点导航）。
-            if (!js_prevented) {
-                g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
-            }
-            js_rebuild_after_event();
+            g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
         }
         // 未越过阈值 = 单击：清选区（点空白处取消选中），不产生任何拖动态副作用。
         if (!g_host.active->selDragging) clear_selection();
@@ -3040,7 +2972,7 @@ wxWindow* create_host(wxWindow* parent) {
     };
 
     // 标签页切换统一入口：委托 tabs_switch_impl。已加载标签走零重建快路径
-    // （重指 active + 恢复位置/预排版，不丢 JS 闭包），未加载标签才 open_book。
+    // （重指 active + 恢复位置/预排版，不丢文档状态），未加载标签才 open_book。
     // 自绘标签条点击/× /右键全部走视图回调；切换失败或异步路径统一由
     // tabs_sync_strip() 从 tabStates 单一真源回投影（高亮回滚不靠事件旧值）。
     g_host.tabStrip->OnSelect = [](int idx) {
@@ -3876,7 +3808,6 @@ static void jump_to_global_impl(double g, bool refining) {
         g_host.active->scroll_y = std::clamp(local, 0.0f, targetH);
         g_host.active->doc_h = std::max(1.0f, targetH);
         g_host.active->chapterPlain.clear();
-        srjs2::drop(g_host.active->doc.get());
         g_host.active->doc.reset();
         g_host.active->cacheBook = nullptr;
         g_host.active->cacheSpine = -1;
@@ -3980,7 +3911,7 @@ static std::atomic<int> gPrefetchInFlight{ 0 };
 
 // 文本书相邻章预排版：CallAfter 空闲帧执行，避免在滚动/绘制栈内
 // createFromString+render。ensure_cont_* 自带缓存判重；已排队则跳过。
-// 文本书相邻章预处理缓存（±2 预排版队列使用）：预处理（JS/Math/SVG/media）
+// 文本书相邻章预处理缓存（±2 预排版队列使用）：预处理（Math/SVG/media）
 // 比纯 HTML 取串贵一个量级，命中后 ensure_cont_* 只需 createFromString+render。
 namespace {
 struct PrepChapterEntry {

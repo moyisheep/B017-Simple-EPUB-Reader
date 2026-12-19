@@ -293,7 +293,4 @@ if(SIMPLEADER_BUILD_WX)
         )
     endif()
 
-    # jsengine 过渡期空实现（书内 JS 已退役）：refactor 提交删除全部调用点后，
-    # 本链接与 jsengine 目标一起移除。
-    target_link_libraries(app_wx PRIVATE jsengine)
 endif()

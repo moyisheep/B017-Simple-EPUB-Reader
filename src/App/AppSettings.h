@@ -36,7 +36,6 @@ struct LegacySettingsV1 {
 
 struct AppSettings {
     bool enableCSS = true;   // 默认启用 css
-    bool enableJS = false;   // 默认禁用 JS
     // 公式渲染固定走原生 el_math（可选中/随字号与主题）；旧 math_render 键仅
     // 兼容读取后忽略，setting.toml 保存时不再写回。
     bool enableEPUBFonts = true;

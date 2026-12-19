@@ -433,10 +433,8 @@ dlg.prefs.section.content|Content Rendering
 dlg.prefs.section.autoscroll|Auto-scroll
 dlg.prefs.section.interact|Hover & Preview
 dlg.prefs.enable_css|Load EPUB book CSS
-dlg.prefs.enable_js|Run EPUB book scripts (JS)
 dlg.prefs.enable_global_css|Load global custom CSS
 dlg.prefs.enable_epub_fonts|Load EPUB embedded fonts
-dlg.prefs.enable_js_hint|Scripts run in a sandbox (memory/time limited, no network or file access). Off by default; enable for in-book interaction and dynamic layout.
 dlg.prefs.section.storage|Storage & Session
 dlg.prefs.section.keys|Shortcut Keys
 dlg.prefs.keys_hint|Format: Ctrl+Shift+letter/function key/arrow; leave empty to disable; duplicates conflict. Changes apply after restart.
@@ -581,7 +579,7 @@ about.copyright|SimpleReader - read locally, read freely.
 # ---------- EPUB fix batch (docs/epub-load-diagnosis-2026-12-03.md) ----------
 chapter.empty.title|This chapter has no content
 chapter.empty.text|There is no displayable text in this chapter. Try the previous or next chapter, or check whether the book file is complete.
-chapter.js_hint|This chapter needs JavaScript to display. Enable script execution in Preferences.
+chapter.js_hint|This chapter contains scripts. SimpleReader does not run in-book scripts, so some interactive content may be unavailable.
 # ---------- HtmlWindow display pages wiring (docs/html-window-impl-2026-12-03.md) ----------
 about.links|Quick Links
 about.link.license|View full license

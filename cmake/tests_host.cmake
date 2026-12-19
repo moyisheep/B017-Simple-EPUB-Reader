@@ -129,10 +129,6 @@ target_link_libraries(test_recorder_migration PRIVATE recorder ${SR_SQLITE_TARGE
 target_compile_features(test_recorder_migration PRIVATE cxx_std_17)
 add_test(NAME recorder_migration COMMAND test_recorder_migration)
 
-# JS：旧 jsproto（JsEngine/JsBindings/MiniDom/JsChapter）已随新引擎退役删除。
-# 新引擎（src/Engine/JsBrowser.cpp）依赖真实 litehtml 文档，暂无无头 CTest 容器；
-# 回归由 app 冒烟覆盖（_js.epub 样式/textContent、_jsloop 死循环中断、jsclick 点击闭环）。
-
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）
 # 仅 Linux 门控构建并注册 CTest；WIN32 下不定义目标，不影响 Windows 套件。
