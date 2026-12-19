@@ -1,9 +1,20 @@
 #include "SvgCache.h"
 
+#include "SdlFont.h"
+#include "../Platform/Platform.h"
+
 #include <lunasvg.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <system_error>
+#include <vector>
 
 namespace render {
 
@@ -48,10 +59,129 @@ std::string color_hex(const std::string& css)
     return css;
 }
 
+// ---- SVG 内 <text> 的字体面（P1）----
+
+std::once_flag g_font_once;
+std::size_t g_font_faces = 0;
+bool g_fonts_ready = false;
+
+// plutovg 的 font_face 只保存数据指针、不复制字节，所以字体数据必须与进程同寿。
+// 同一份字节可以被多个族名共享（每个 face 只是一个 stbtt info + 字形缓存）。
+std::vector<std::vector<std::uint8_t>> g_font_keep;
+
+std::string font_dir_or_default(const std::string& given)
+{
+    std::string dir = given;
+    if (dir.empty())
+    {
+        if (const char* env = std::getenv("SIMPLEADER_FONT_DIR"); env && *env) dir = env;
+    }
+    if (dir.empty()) dir = plat::exe_dir() + "fonts/";
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir.push_back('/');
+    return dir;
+}
+
+bool read_font(const std::string& path, std::vector<std::uint8_t>& out)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(plat::fs_path_from_utf8(path), ec)) return false;
+    std::ifstream f(plat::fs_path_from_utf8(path), std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !out.empty();
+}
+
+void add_faces(const std::vector<std::uint8_t>& bytes,
+               const char* const* families, std::size_t count, bool bold, bool italic)
+{
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (lunasvg_add_font_face_from_data(families[i], bold, italic,
+                                            bytes.data(), bytes.size(), nullptr, nullptr))
+            ++g_font_faces;
+    }
+}
+
+// 数学族名：与 MathElement / SdlMetrics 的族名一致，走自带 STIX。
+const char* const kMathFamilies[] = {"STIXGeneral", "STIX Two Math"};
+// 中文族名：SVG 里常见写法（中英混排都能画，实测 CJK 面覆盖拉丁）。
+const char* const kCjkFamilies[] = {"Microsoft YaHei", "微软雅黑", "SimSun", "宋体",
+                                    "SimHei", "黑体", "Noto Sans CJK SC",
+                                    "Source Han Sans SC", "PingFang SC"};
+// 通用/回退族名：先挂 STIX，再挂 CJK（同族名后注册者胜，实测），
+// 这样「不写 font-family」「serif」「Arial」这类都能出字且中英混排不缺字。
+const char* const kGenericFamilies[] = {"Times New Roman", "Arial", "Helvetica",
+                                        "serif", "sans-serif"};
+
 } // namespace
+
+std::size_t init_fonts(const std::string& font_dir)
+{
+    static const std::string first_dir = font_dir;
+    std::call_once(g_font_once, [] {
+        const std::string dir = font_dir_or_default(first_dir);
+
+        static const struct { const char* file; bool bold; bool italic; } kStix[] = {
+            {"STIXGeneral-Regular.otf", false, false},
+            {"STIXGeneral-Italic.otf", false, true},
+            {"STIXGeneral-Bold.otf", true, false},
+            {"STIXGeneral-BoldItalic.otf", true, true},
+        };
+        constexpr std::size_t kStixCount = sizeof(kStix) / sizeof(kStix[0]);
+
+        g_font_keep.reserve(kStixCount + 1);
+        for (const auto& spec : kStix)
+        {
+            std::vector<std::uint8_t> bytes;
+            if (!read_font(dir + spec.file, bytes)) continue;
+            g_font_keep.push_back(std::move(bytes));
+            const std::vector<std::uint8_t>& kept = g_font_keep.back();
+            add_faces(kept, kMathFamilies, sizeof(kMathFamilies) / sizeof(kMathFamilies[0]),
+                      spec.bold, spec.italic);
+            add_faces(kept, kGenericFamilies, sizeof(kGenericFamilies) / sizeof(kGenericFamilies[0]),
+                      spec.bold, spec.italic);
+        }
+
+        // CJK：<exe>/fonts/ 里没有自带 CJK 面，问 fontconfig 要一个真实文件路径。
+        // 只取 index 0（ttc 的第一个面），lunasvg 的公开接口不支持 ttc 索引。
+        std::vector<std::uint8_t> cjk_bytes;
+        for (const char* family : {"Microsoft YaHei", "SimSun", "Noto Sans CJK SC", "Source Han Sans SC"})
+        {
+            std::string file;
+            int index = 0;
+            if (!sdl_detail::font_library().match_system(family, false, false, file, index)) continue;
+            if (read_font(file, cjk_bytes)) break;
+        }
+        if (!cjk_bytes.empty())
+        {
+            g_font_keep.push_back(std::move(cjk_bytes));
+            const std::vector<std::uint8_t>& kept = g_font_keep.back();
+            // 四个字重位全注册：plutovg 按 (bold, italic) 选最近的 face，
+            // 只注册 regular 会让粗体 CJK 落到 STIX（无 CJK 字形 → 空白）。
+            for (int b = 0; b < 2; ++b)
+                for (int i = 0; i < 2; ++i)
+                {
+                    add_faces(kept, kCjkFamilies, sizeof(kCjkFamilies) / sizeof(kCjkFamilies[0]),
+                              b != 0, i != 0);
+                    add_faces(kept, kGenericFamilies, sizeof(kGenericFamilies) / sizeof(kGenericFamilies[0]),
+                              b != 0, i != 0);
+                }
+        }
+
+        g_fonts_ready = g_font_faces > 0;
+    });
+    return g_font_faces;
+}
+
+bool fonts_ready()
+{
+    init_fonts();
+    return g_fonts_ready;
+}
 
 std::uint64_t SvgCache::load(const std::string& code)
 {
+    if (!g_fonts_ready) init_fonts();
     if (code.empty() || code.size() > 8u * 1024u * 1024u) return 0;
     auto doc = lunasvg::Document::loadFromData(code.data(), code.size());
     if (!doc) return 0;

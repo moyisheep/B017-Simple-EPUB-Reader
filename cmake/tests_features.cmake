@@ -129,6 +129,21 @@ target_link_libraries(test_error_report PRIVATE platform)
 target_compile_features(test_error_report PRIVATE cxx_std_17)
 add_test(NAME error_report COMMAND test_error_report)
 
+# P1：SVG 内 <text> 的字体面注册回归（lunasvg 不自带系统字体，
+# 未注册时文字静默渲染为空白；含并发首用用例）。
+add_executable(test_svg_text
+    tests/unit/test_svg_text.cpp
+)
+target_include_directories(test_svg_text PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_compile_definitions(test_svg_text PRIVATE SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_svg_text PRIVATE render lunasvg::lunasvg)
+target_compile_features(test_svg_text PRIVATE cxx_std_17)
+add_test(NAME svg_text COMMAND test_svg_text ${SR_TESTDATA_DIR}/fonts)
+set_tests_properties(svg_text PROPERTIES SKIP_RETURN_CODE 77)
+
 # UI 重设计批 5：状态栏字段自适应裁剪（纯标准库头文件，零 wx）。
 add_executable(test_status_fields
     tests/unit/test_status_fields.cpp
