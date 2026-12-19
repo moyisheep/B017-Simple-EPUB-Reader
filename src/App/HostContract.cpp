@@ -298,6 +298,8 @@ bool cont_band_active() {
 }
 // ---- B1：全书高度索引（BookMetrics）已迁 HostMetrics.cpp ----
 // 声明见 HostInternal.h
+static bool pan_x_available();                     // 横向平移是否可用（版心宽 > 可用宽）
+static void pan_x_by(float physPx);                 // 版心水平平移（物理 px）
 void jump_to_global(double g);                 // 虚拟滚动条：全局坐标 → 章内定位
 int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向上
 uint64_t metrics_typography_hash(int layoutW);
@@ -2752,6 +2754,16 @@ wxWindow* create_host(wxWindow* parent) {
     auto on_wheel = [](wxMouseEvent& e) {
         hide_tooltip();
         autoscroll_note_interaction();   // F8：滚轮交互临时暂停
+        // Shift+滚轮：横向平移版心（仅版心宽 > 可用宽时有效；否则交给垂直滚动）。
+        if (e.ShiftDown() && pan_x_available() && !reading_vertical_active()) {
+            const int rot = e.GetWheelRotation();
+            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
+            if (rot == 0) step = 80;
+            if (step != 0) {
+                pan_x_by(static_cast<float>(step));
+                return;
+            }
+        }
         if (spread_units_active()) {
             const int rot = e.GetWheelRotation();
             int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
@@ -2787,6 +2799,32 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.canvasWrap->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     g_host.splitter->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     root->Bind(wxEVT_MOUSEWHEEL, on_wheel);
+    // 中键拖动：横向平移版心（与 Shift+滚轮同一入口；仅版心宽 > 可用宽时响应，
+    // 否则中键空闲，不影响任何既有手势）。
+    struct MiddlePan {
+        bool active = false;
+        int lastX = 0;
+    };
+    static MiddlePan middlePan;
+    g_host.canvas->Bind(wxEVT_MIDDLE_DOWN, [](wxMouseEvent& e) {
+        if (!pan_x_available()) { e.Skip(); return; }
+        middlePan.active = true;
+        middlePan.lastX = e.GetX();
+        if (g_host.canvas) g_host.canvas->CaptureMouse();
+    });
+    g_host.canvas->Bind(wxEVT_MIDDLE_UP, [](wxMouseEvent& e) {
+        if (!middlePan.active) { e.Skip(); return; }
+        middlePan.active = false;
+        if (g_host.canvas && g_host.canvas->HasCapture()) g_host.canvas->ReleaseMouse();
+    });
+    g_host.canvas->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
+        if (!middlePan.active || !e.MiddleIsDown()) return;
+        const int dx = e.GetX() - middlePan.lastX;
+        if (dx == 0) return;
+        middlePan.lastX = e.GetX();
+        const float zoom = g_host.active ? std::max(0.25f, g_host.active->zoom) : 1.0f;
+        pan_x_by(static_cast<float>(dx) * zoom);
+    });
     // 点击阅读区即显式落焦（对齐旧壳 WM_LBUTTONDOWN SetFocus），恢复键盘导航通道。
     // L1-b：按下只"备选"（记录客户区按下点），越过阈值才起选区——单击不再清选区，
     // 链接点击不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
@@ -4019,6 +4057,41 @@ static void jump_to_global_impl(double g, bool refining) {
     if (promoted && !refining) {
         // 相邻章晋升后实测修正了 prefix：按全局目标做一次收敛校正。
         jump_maybe_refine();
+    }
+}
+
+// ---- 横向平移（固定宽度模式 + 窄窗时才有效） ----
+// 版心宽 > 可用宽时，版心从 0 点渲染、右缘溢出；pan_x_doc ∈ [slack, 0] 把版心整体
+// 左移露出右侧。居中（slack >= 0）时横向平移无意义，一律归零。
+static bool pan_x_available() {
+    TabState* a = g_host.active;
+    if (!a || !a->container || a->homeActive) return false;
+    const float avail = viewport_w_doc();
+    const float layoutW = static_cast<float>(a->container->layout_width());
+    return layoutW > avail + 0.5f;
+}
+
+// physPx > 0：版心右移（露左侧）；< 0：版心左移（露右侧）。
+static void pan_x_by(float physPx) {
+    TabState* a = g_host.active;
+    if (!a || !a->container || physPx == 0.0f) return;
+    const int layoutW = a->container->layout_width();
+    const float avail = viewport_w_doc();
+    const float slack = avail - static_cast<float>(layoutW);
+    if (slack >= 0.0f) {
+        if (a->pan_x_doc == 0.0f) return;
+        a->pan_x_doc = 0.0f;
+    } else {
+        const float zoom = std::max(0.25f, a->zoom);
+        const float next = std::clamp(a->pan_x_doc + physPx / zoom, slack, 0.0f);
+        if (next == a->pan_x_doc) return;
+        a->pan_x_doc = next;
+    }
+    a->offset_x_doc = reading_offset_x_doc(layoutW, avail);
+    invalidate_base_frame();   // 水平偏移变了：基帧/条带/瓦片都不能复用
+    if (g_host.canvas) {
+        g_host.canvas->Refresh(false);
+        g_host.canvas->Update();
     }
 }
 
