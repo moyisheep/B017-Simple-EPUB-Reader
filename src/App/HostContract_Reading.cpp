@@ -1030,23 +1030,25 @@ struct VerticalSdlMetrics : public reading::IVerticalMetrics {
 
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
-        const auto* rec = render::sdl_detail::lookup_font(hf);
+        const auto rec = render::sdl_detail::lookup_font(hf);
         if (!rec || !rec->base) { obs::crumb("vertmetrics", "lookup_font null"); out.center_y_em = 0.10f; return out; }
         FT_Face face = rec->base;
-        if (FT_Get_Char_Index(face, cp) == 0) {
-            for (FT_Face f : rec->css_chain) if (f && FT_Get_Char_Index(f, cp) != 0) { face = f; break; }
-            if (FT_Get_Char_Index(face, cp) == 0)
+        if (render::sdl_detail::char_index(face, cp) == 0) {
+            for (FT_Face f : rec->css_chain)
+                if (f && render::sdl_detail::char_index(f, cp) != 0) { face = f; break; }
+            if (render::sdl_detail::char_index(face, cp) == 0)
                 if (FT_Face fb = render::sdl_detail::fallback_face_cp(cp)) face = fb;
         }
         const float em = rec->size > 0.0f ? rec->size : font_size;
-        std::lock_guard<std::recursive_mutex> ftlk(render::sdl_detail::ft_mutex());
-        render::sdl_detail::set_face_size(face, em);
-        const float ascent = static_cast<float>(face->size->metrics.ascender) / 64.0f;
-        const float descent = static_cast<float>(-face->size->metrics.descender) / 64.0f;
-        FT_UInt gid = FT_Get_Char_Index(face, cp);
-        if (FT_Load_Glyph(face, gid, FT_LOAD_DEFAULT) != 0) { out.center_y_em = 0.10f; return out; }
-        const float inkH = static_cast<float>(face->glyph->metrics.height) / 64.0f;
-        const float inkTop = -static_cast<float>(face->glyph->metrics.horiBearingY) / 64.0f; // 基线上方为负
+        // 度量与字形 ink 都在本线程字面上取，无需外部持 ft_mutex（S3）。
+        float ascent = em * 0.8f, descent = em * 0.2f;
+        render::sdl_detail::face_line_metrics(face, em, &ascent, &descent);
+        descent = -descent;
+        const FT_UInt gid = render::sdl_detail::char_index(face, cp);
+        float inkH = 0.0f, bearingY = 0.0f;
+        if (!render::sdl_detail::glyph_ink_metrics(face, gid, em, &inkH, &bearingY))
+            { out.center_y_em = 0.10f; return out; }
+        const float inkTop = -bearingY; // 基线上方为负
         const float boxH = ascent + descent;
         const float centeredTop = -ascent + (boxH - inkH) * 0.5f;
         out.center_y_em = (centeredTop - inkTop) / em;

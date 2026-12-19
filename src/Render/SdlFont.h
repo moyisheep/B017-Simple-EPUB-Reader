@@ -48,7 +48,10 @@ struct SdlFontRec {
 
 // 句柄注册表（进程级）。句柄 = 自增 id，避免裸指针地址复用导致的缓存键抖动。
 litehtml::uint_ptr register_font(SdlFontRec rec);
-const SdlFontRec* lookup_font(litehtml::uint_ptr h);
+// 共享所有权返回：调用方在绘制/测量期间持有记录，`delete_font` 只把记录从注册表
+// 摘除，最后一个引用释放时才真正销毁 —— 在途绘制不会因并发 delete_font 而悬垂
+// （旧裸指针语义下，另一线程销毁文档即可让进行中的绘制踩 UAF）。
+std::shared_ptr<const SdlFontRec> lookup_font(litehtml::uint_ptr h);
 void unregister_font(litehtml::uint_ptr h);
 
 // 私有字面（书内 @font-face）：字节 + FT_Face + 族名。表按 SdlMetrics 实例持有
@@ -58,6 +61,17 @@ struct PrivateFont {
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
     FT_Face face = nullptr;
     std::string family;
+};
+
+// 字体源身份：把 canonical FT_Face 映射回「它从哪来」，供按线程克隆等价字面。
+// memory 源持有字节的 shared_ptr：克隆面只新增 FT_Face 结构（2~6KB），不复制字体
+// 字节（FT_New_Memory_Face 只引用数据），因此内嵌字体多的书不会随线程数翻倍。
+struct FaceSource {
+    enum class Kind { system, memory };
+    Kind kind = Kind::system;
+    std::string file;                                        // system：文件路径（UTF-8）
+    int index = 0;                                           // system：face index
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;  // memory：唯一字节
 };
 
 // 字体库：持有 FT_Library、fontconfig 配置与字面缓存。
@@ -87,7 +101,27 @@ struct FontLibrary {
     FT_Face memory_face(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes);
     // 逐码点回退：在 base+chain 中找覆盖 cp 的字面；都没有则 fontconfig 覆盖匹配。
     FT_Face covering_face(const SdlFontRec& rec, std::uint32_t cp);
+
+    // ---- 字面来源登记 + 线程局部 face 池（字体服务重构 S2）----
+    // canonical face → 来源。建面（system_face/memory_face/数学字面）时登记。
+    std::unordered_map<FT_Face, FaceSource> sources;
+    // 所有线程克隆面：release_all() 统一 FT_Done_Face（唯一所有权，避免重复释放）。
+    std::vector<FT_Face> thread_faces;
+    void register_source(FT_Face face, FaceSource src);
+    // 取/建「当前线程专用」的等价字面；无来源登记时退回 canonical（仍正确，只是共享）。
+    FT_Face thread_face_locked(FT_Face canonical);
 };
+
+// 当前线程用于绘制/测量的等价字面（内部按来源克隆并按每线程上限 LRU 复用）。
+// canonical 为 nullptr 时返回 nullptr。线程安全；返回的 face 只能在本线程使用。
+FT_Face thread_face(FT_Face canonical);
+// 每线程 face 池上限（默认 8；0 表示不缓存，每次现建现毁）。写进提交说明的策略值。
+void set_thread_face_pool_limit(std::size_t n);
+// 诊断/测试：当前线程池内 face 数、进程级线程 face 总数。
+std::size_t thread_face_pool_size();
+std::size_t thread_face_total_count();
+// 清空并释放全部线程克隆面（release_all 内部调用；测试也可显式调用）。
+void clear_thread_faces();
 FontLibrary& font_library();
 
 // 文本分段：按码点覆盖把 [begin,end) 切成若干 (字面, 区间)。供宽度/绘制共用。
@@ -101,6 +135,17 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
 
 // 设置 FT_Face 像素尺寸（含仿真粗斜前的基础尺寸）。
 void set_face_size(FT_Face face, float px);
+
+// ---- 线程安全字面原语（S3）----
+// 每个原语内部取「本线程独占的等价字面」：克隆面可用时全程无锁，只有字面没有来源
+// 可克隆（退回共享 canonical）时才退回全局 ft_mutex，语义与旧实现一致。
+// 因此调用方不需要、也不应该在整个绘制/测量过程外再持 ft_mutex()。
+FT_UInt char_index(FT_Face face, std::uint32_t cp);
+// 取字号 px 下的行度量（1/64 像素换算为 px，ascender 正、descender 负）。
+bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender);
+// 取字形 ink 度量（1/64 像素换算为 px）：高度与基线上方 bearing。
+bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
+                       float* bearing_y);
 
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
@@ -125,8 +170,8 @@ bool math_font_available();
 // 按码点的系统回退字面（fontconfig charset 匹配，进程级缓存）；兼容层 UI 文本用。
 FT_Face fallback_face_cp(std::uint32_t cp);
 
-// FreeType 全局递归锁：保护同一 FT_Face 的跨线程访问（set_size/load_glyph/读度量）。
-// 需在一段连续的字面操作（设尺寸→加载字形→读 metrics）外整体持锁时用。
+// FreeType 全局递归锁：S3 之后只覆盖「结构性」操作（建面、登记来源、池/缓存表、
+// registry 清理），字形加载与度量已改走线程字面、不再需要调用方持锁。
 std::recursive_mutex& ft_mutex();
 
 } // namespace sdl_detail

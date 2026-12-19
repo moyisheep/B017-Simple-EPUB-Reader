@@ -93,7 +93,7 @@ struct FreeTypeBoundsMetrics : public reading::IVerticalMetrics {
 
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
-        const auto* rec = render::sdl_detail::lookup_font(hf);
+        const auto rec = render::sdl_detail::lookup_font(hf);
         if (!rec || !rec->base) { out.center_y_em = 0.10f; return out; }
         FT_Face face = rec->base;
         if (FT_Get_Char_Index(face, cp) == 0) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -34,6 +35,11 @@ std::unordered_map<std::uint32_t, FT_Face> g_cp_face_cache;
 // FreeType 全局递归锁：字面库（sys_faces/FT_New_Face）与字面操作（set_size/load_glyph）
 // 跨线程共享，须串行化。定义于此以便 FontLibrary 方法使用。
 std::recursive_mutex g_ft_mtx;
+// 克隆面代际号：clear_thread_faces() 递增，各线程池按此丢弃失效条目。
+std::atomic<std::uint64_t> g_face_gen{0};
+// hb_font 代际号：克隆面被淘汰/释放、hb 缓存被清空时递增；各线程下次 shaping 前
+// 销毁自己那份 hb_font（hb_font_t 不跨线程共享，只能各自失效）。
+std::atomic<std::uint64_t> g_hb_gen{0};
 FcConfig* fc_config()
 {
     std::lock_guard<std::mutex> lk(g_fc_mtx);
@@ -50,7 +56,7 @@ namespace {
 // 用对象析构器在表销毁前先把 alive 置 false，晚到的查找/删除直接变成空操作。
 struct FontRegistry {
     std::mutex mtx;
-    std::unordered_map<litehtml::uint_ptr, std::unique_ptr<SdlFontRec>> fonts;
+    std::unordered_map<litehtml::uint_ptr, std::shared_ptr<const SdlFontRec>> fonts;
     litehtml::uint_ptr next_id = 1;
     std::atomic<bool> alive{true};
     ~FontRegistry() { alive.store(false, std::memory_order_release); }
@@ -76,16 +82,16 @@ litehtml::uint_ptr register_font(SdlFontRec rec)
     std::lock_guard<std::mutex> lk(g_reg.mtx);
     if (!g_reg.alive.load(std::memory_order_acquire)) return 0;
     const litehtml::uint_ptr id = g_reg.next_id++;
-    g_reg.fonts.emplace(id, std::make_unique<SdlFontRec>(std::move(rec)));
+    g_reg.fonts.emplace(id, std::make_shared<const SdlFontRec>(std::move(rec)));
     return id;
 }
 
-const SdlFontRec* lookup_font(litehtml::uint_ptr h)
+std::shared_ptr<const SdlFontRec> lookup_font(litehtml::uint_ptr h)
 {
     std::lock_guard<std::mutex> lk(g_reg.mtx);
     if (!g_reg.alive.load(std::memory_order_acquire)) return nullptr;
     auto it = g_reg.fonts.find(h);
-    return it == g_reg.fonts.end() ? nullptr : it->second.get();
+    return it == g_reg.fonts.end() ? nullptr : it->second;
 }
 
 void unregister_font(litehtml::uint_ptr h)
@@ -114,11 +120,19 @@ void FontLibrary::release_all()
     // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
     // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
     // （崩溃转储 sr_crash_20261218-121410 / 121603）。
+    // 释放顺序：hb 字体（引用 face）→ 线程克隆面 → canonical 面 → 字节。
+    for (FT_Face f : thread_faces) if (f) FT_Done_Face(f);
+    thread_faces.clear();
     for (auto& kv : sys_faces) if (kv.second) FT_Done_Face(kv.second);
     for (auto& kv : mem_face_cache) if (kv.second) FT_Done_Face(kv.second);
     sys_faces.clear();
     mem_face_cache.clear();
+    sources.clear();
     font_data.clear();
+    // 释放后再代际失效一次：本函数可能由测试显式调用后又有新绘制，其他线程残留的
+    // 池条目/hb 字体必须丢弃（池只丢索引，不会二次 FT_Done_Face）。
+    g_face_gen.fetch_add(1, std::memory_order_relaxed);
+    g_hb_gen.fetch_add(1, std::memory_order_relaxed);
 }
 
 FontLibrary::~FontLibrary()
@@ -176,6 +190,13 @@ FT_Face FontLibrary::system_face(const std::string& file, int face_index)
     FT_Face face = nullptr;
     if (FT_New_Face(ft, file.c_str(), face_index, &face) != 0) face = nullptr;
     sys_faces.emplace(key, face);
+    if (face) {
+        FaceSource src;
+        src.kind = FaceSource::Kind::system;
+        src.file = file;
+        src.index = face_index;
+        register_source(face, std::move(src));
+    }
     return face;
 }
 
@@ -203,6 +224,10 @@ FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::ui
     if (FT_New_Memory_Face(ft, bytes->data(), static_cast<FT_Long>(bytes->size()), 0, &face) != 0)
         return nullptr;
     mem_face_cache.emplace(h, face);
+    FaceSource src;
+    src.kind = FaceSource::Kind::memory;
+    src.bytes = bytes;
+    register_source(face, std::move(src));
     return face;
 }
 
@@ -256,20 +281,187 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
     return found ? found : rec.base;
 }
 
-std::recursive_mutex& ft_mutex() { return g_ft_mtx; }
+// ---- 字面来源登记 + 线程局部 face 池（字体服务重构 S2）----
+namespace {
+// 每线程 face 池：canonical FT_Face → 本线程克隆。池本身故意不析构（静态/线程局部
+// 析构顺序未定义）；克隆 face 的所有权在 FontLibrary::thread_faces，统一释放。
+struct TlFacePool {
+    std::unordered_map<FT_Face, FT_Face> clone_of;
+    std::unordered_map<FT_Face, std::uint64_t> last_use;
+    std::uint64_t tick = 0;
+    std::size_t limit = 8;   // 每线程上限：超限按最久未用淘汰并 FT_Done_Face
+    // clear_thread_faces() 会释放所有线程的克隆面；线程下次访问时按代际号丢弃旧表，
+    // 否则池里残留的是已 FT_Done_Face 的悬垂指针。
+    std::uint64_t gen = 0;
+};
+TlFacePool& tl_pool()
+{
+    // 普通 thread_local（不是 new 出来的）：析构只清两个容器，不触碰 FT_Library，
+    // 因此线程退出时销毁是安全的 —— 克隆面本身的所有权在 FontLibrary::thread_faces。
+    static thread_local TlFacePool pool;
+    return pool;
+}
+} // namespace
 
-void set_face_size(FT_Face face, float px)
+void FontLibrary::register_source(FT_Face face, FaceSource src)
 {
     if (!face) return;
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
+    sources[face] = std::move(src);
+}
+
+FT_Face FontLibrary::thread_face_locked(FT_Face canonical)
+{
+    TlFacePool& pool = tl_pool();
+    const std::uint64_t gen = g_face_gen.load(std::memory_order_relaxed);
+    if (pool.gen != gen) {   // clear_thread_faces() 已释放旧克隆：丢弃本地索引
+        pool.clone_of.clear();
+        pool.last_use.clear();
+        pool.gen = gen;
+    }
+    if (pool.limit == 0) return canonical;          // 关池：退回共享 canonical
+    auto it = pool.clone_of.find(canonical);
+    if (it != pool.clone_of.end()) {
+        pool.last_use[canonical] = ++pool.tick;
+        return it->second;
+    }
+    auto sit = sources.find(canonical);
+    if (sit == sources.end()) return canonical;     // 无来源登记：退回共享 canonical
+    const FaceSource& src = sit->second;
+    FT_Face clone = nullptr;
+    if (src.kind == FaceSource::Kind::system) {
+        if (FT_New_Face(ft, src.file.c_str(), src.index, &clone) != 0) clone = nullptr;
+    } else if (src.bytes && !src.bytes->empty()) {
+        if (FT_New_Memory_Face(ft, src.bytes->data(),
+                               static_cast<FT_Long>(src.bytes->size()), 0, &clone) != 0)
+            clone = nullptr;
+    }
+    if (!clone) return canonical;
+    // 每线程上限：淘汰最久未用的克隆（本线程独占，淘汰不会影响其他线程在用面）。
+    while (pool.clone_of.size() >= pool.limit) {
+        FT_Face victim = nullptr;
+        std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
+        for (const auto& kv : pool.clone_of) {
+            auto lu = pool.last_use.find(kv.first);
+            const std::uint64_t t = (lu == pool.last_use.end()) ? 0 : lu->second;
+            if (t <= oldest) { oldest = t; victim = kv.first; }
+        }
+        if (!victim) break;
+        auto vit = pool.clone_of.find(victim);
+        if (vit == pool.clone_of.end()) break;
+        FT_Face vf = vit->second;
+        pool.clone_of.erase(vit);
+        pool.last_use.erase(victim);
+        auto tit = std::find(thread_faces.begin(), thread_faces.end(), vf);
+        if (tit != thread_faces.end()) thread_faces.erase(tit);
+        if (vf) FT_Done_Face(vf);
+        // 该克隆面可能仍挂在某个线程的 hb_font 里：让所有 hb 缓存下次访问时重建。
+        g_hb_gen.fetch_add(1, std::memory_order_relaxed);
+    }
+    pool.clone_of.emplace(canonical, clone);
+    pool.last_use[canonical] = ++pool.tick;
+    thread_faces.push_back(clone);
+    return clone;
+}
+
+FT_Face thread_face(FT_Face canonical)
+{
+    if (!canonical) return nullptr;
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    return font_library().thread_face_locked(canonical);
+}
+
+void set_thread_face_pool_limit(std::size_t n) { tl_pool().limit = n; }
+
+std::size_t thread_face_pool_size() { return tl_pool().clone_of.size(); }
+
+std::size_t thread_face_total_count()
+{
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    return font_library().thread_faces.size();
+}
+
+void clear_thread_faces()
+{
+    // 只在退出/测试（无并发绘制）时调用：会释放所有线程的克隆面。
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    FontLibrary& lib = font_library();
+    for (FT_Face f : lib.thread_faces) if (f) FT_Done_Face(f);
+    lib.thread_faces.clear();
+    // 递增代际号：各线程池下次访问自我清空，避免残留已释放的克隆面。
+    g_face_gen.fetch_add(1, std::memory_order_relaxed);
+    g_hb_gen.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::recursive_mutex& ft_mutex() { return g_ft_mtx; }
+
+namespace {
+// 字面租约：拿到「本线程可独占使用的等价字面」。克隆面存在时全程无锁；只有字面没有
+// 来源可克隆（退回共享 canonical）时才持全局 ft_mutex —— 与旧实现的语义一致。
+struct FaceLease {
+    FT_Face face = nullptr;
+    std::unique_lock<std::recursive_mutex> lock;   // 仅共享 canonical 时持有
+    explicit operator bool() const { return face != nullptr; }
+};
+
+FaceLease lease_face(FT_Face canonical)
+{
+    FaceLease lease;
+    if (!canonical) return lease;
+    // thread_face 内部只短暂持 g_ft_mtx 做池查找/克隆，不覆盖后续 FT 调用。
+    FT_Face tf = thread_face(canonical);
+    lease.face = tf ? tf : canonical;
+    if (lease.face == canonical)
+        lease.lock = std::unique_lock<std::recursive_mutex>(g_ft_mtx);
+    return lease;
+}
+} // namespace
+
+void set_face_size(FT_Face face, float px)
+{
+    FaceLease lease = lease_face(face);
+    if (!lease) return;
+    FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f));
+}
+
+FT_UInt char_index(FT_Face face, std::uint32_t cp)
+{
+    FaceLease lease = lease_face(face);
+    if (!lease) return 0;
+    return FT_Get_Char_Index(lease.face, static_cast<FT_ULong>(cp));
+}
+
+bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender)
+{
+    FaceLease lease = lease_face(face);
+    if (!lease) return false;
+    if (FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f)) != 0) return false;
+    if (!lease.face->size) return false;
+    if (ascender) *ascender = static_cast<float>(lease.face->size->metrics.ascender) / 64.0f;
+    if (descender) *descender = static_cast<float>(lease.face->size->metrics.descender) / 64.0f;
+    return true;
+}
+
+bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height, float* bearing_y)
+{
+    FaceLease lease = lease_face(face);
+    if (!lease) return false;
+    if (FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f)) != 0) return false;
+    if (FT_Load_Glyph(lease.face, glyph, FT_LOAD_DEFAULT) != 0) return false;
+    if (height) *height = static_cast<float>(lease.face->glyph->metrics.height) / 64.0f;
+    if (bearing_y) *bearing_y = static_cast<float>(lease.face->glyph->metrics.horiBearingY) / 64.0f;
+    return true;
 }
 
 namespace {
 // hb_font_t 按 (字面, 字号) 缓存：每次 shape 都 hb_ft_font_create/destroy（含一次
 // FreeType 尺寸同步）在预排版/测量热路径上占比可观；同一字面的 hb_font 可跨调用复用。
 // 注意：hb-ft 的 scale 在创建时取自 face 当前尺寸，字面会被不同字号复用，因此取出后
-// 统一 hb_ft_font_changed() 刷新一次。调用方必须持 g_ft_mtx。
+// 统一 hb_ft_font_changed() 刷新一次。
+// 缓存是线程局部的：hb_font_t 内含可变状态，跨线程共享必须整体加锁，而线程字面的
+// 前提就是不共享。键因此用「本线程克隆面」的地址（每线程唯一、生命周期由
+// FontLibrary::thread_faces 管），不需要再引入 FaceSourceId —— 那会把不同线程的
+// hb_font 混进同一格，正是要避免的共享。
 struct HbFontKey {
     FT_Face face; int size_q;
     bool operator==(const HbFontKey& o) const { return face == o.face && size_q == o.size_q; }
@@ -279,12 +471,41 @@ struct HbFontKeyHash {
         return std::hash<const void*>()(k.face) ^ (std::hash<int>()(k.size_q) << 3);
     }
 };
-std::unordered_map<HbFontKey, hb_font_t*, HbFontKeyHash>& hb_font_cache()
+struct TlHbFontCache {
+    std::unordered_map<HbFontKey, hb_font_t*, HbFontKeyHash> map;
+    std::uint64_t gen = 0;
+};
+// 故意堆分配且不析构：线程局部析构顺序与 FontLibrary 未定义，进程退出统一交给内核；
+// 与 FontRegistry 同为进程级缓存。
+TlHbFontCache& tl_hb_fonts()
 {
-    // 故意堆分配且不析构：静态析构顺序未定义，FontLibrary 可能在本表之后析构并回调
-    // clear_hb_font_cache()（访问已销毁的容器 = UB）；与 FontRegistry 同为进程级缓存。
-    static auto* cache = new std::unordered_map<HbFontKey, hb_font_t*, HbFontKeyHash>();
-    return *cache;
+    static thread_local TlHbFontCache* c = new TlHbFontCache();
+    return *c;
+}
+
+// 代际号变了（克隆面被淘汰/释放、缓存被显式清空）就销毁本线程的 hb_font 重建。
+void refresh_tl_hb_fonts(TlHbFontCache& c)
+{
+    const std::uint64_t gen = g_hb_gen.load(std::memory_order_relaxed);
+    if (c.gen == gen) return;
+    for (auto& kv : c.map) if (kv.second) hb_font_destroy(kv.second);
+    c.map.clear();
+    c.gen = gen;
+}
+
+hb_font_t* hb_font_for(FT_Face face, int size_q)
+{
+    TlHbFontCache& c = tl_hb_fonts();
+    refresh_tl_hb_fonts(c);
+    const HbFontKey key{face, size_q};
+    auto it = c.map.find(key);
+    if (it != c.map.end()) {
+        hb_ft_font_changed(it->second);   // 字面尺寸可能已被其他字号改动
+        return it->second;
+    }
+    hb_font_t* f = hb_ft_font_create(face, nullptr);
+    if (f) c.map.emplace(key, f);
+    return f;
 }
 
 // hb_buffer_t 线程局部复用：hb_shape 不保留 buffer 内容，clear_contents 后可重复使用。
@@ -297,30 +518,23 @@ hb_buffer_t* tl_hb_buffer()
 
 void clear_hb_font_cache()
 {
-    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    for (auto& kv : hb_font_cache()) if (kv.second) hb_font_destroy(kv.second);
-    hb_font_cache().clear();
+    // 本线程立即释放，其他线程靠代际号在下次 shaping 前自行释放（hb_font 线程私有）。
+    TlHbFontCache& c = tl_hb_fonts();
+    for (auto& kv : c.map) if (kv.second) hb_font_destroy(kv.second);
+    c.map.clear();
+    c.gen = g_hb_gen.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
-    // HarfBuzz 的 FT 后端会直接调用 FreeType 加载/度量 face，Face 非线程安全，
-    // 必须与 set_face_size/get_glyph 等其他线程操作保持同一把锁。
-    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    set_face_size(face, px);
-    const HbFontKey key{face, static_cast<int>(px * 64.0f + 0.5f)};
-    hb_font_t* hb_font = nullptr;
-    auto& cache = hb_font_cache();
-    auto it = cache.find(key);
-    if (it != cache.end()) {
-        hb_font = it->second;
-        hb_ft_font_changed(hb_font);   // 字面尺寸可能已被其他字号改动
-    } else {
-        hb_font = hb_ft_font_create(face, nullptr);
-        if (!hb_font) return 0.0f;
-        cache.emplace(key, hb_font);
-    }
+    // HarfBuzz 的 FT 后端会直接调用 FreeType 加载/度量 face；这里用本线程克隆面，
+    // 因此不需要全局锁（旧实现在此处把整套 shaping 串行化）。
+    FaceLease lease = lease_face(face);
+    if (!lease) return 0.0f;
+    FT_Set_Pixel_Sizes(lease.face, 0, static_cast<FT_UInt>(px + 0.5f));
+    hb_font_t* hb_font = hb_font_for(lease.face, static_cast<int>(px * 64.0f + 0.5f));
+    if (!hb_font) return 0.0f;
     hb_buffer_t* buf = tl_hb_buffer();
     if (!buf) return 0.0f;
     hb_buffer_clear_contents(buf);
@@ -361,7 +575,8 @@ struct GlyphCache {
 
     const CachedGlyph* get_or_create_locked(const GlyphKey& key, FT_Face face,
                                             FT_UInt glyph, float px) {
-        // 锁序约定：调用方已持 g_ft_mtx，本函数再取 mtx（ft → glyph）。
+        // 只保护本表；FT 加载用的是调用方传入的「本线程字面」，与锁无关。
+        // 锁序约定：退化共享 canonical 时调用方先持 g_ft_mtx，再进本表（ft → glyph）。
         std::lock_guard<std::mutex> lk(mtx);
         auto it = map.find(key);
         if (it != map.end()) return &it->second;
@@ -408,12 +623,15 @@ GlyphCache& glyph_cache() {
 const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
 {
     if (!face) return nullptr;
+    // 键用 canonical 字面：栅格结果与线程无关，位图全局只存一份（不随线程数翻倍）。
+    // 真正做 FT_Load_Glyph 的是本线程克隆面，因此锁内不再有跨线程争用。
     const GlyphKey key{face, glyph, static_cast<int>(px * 64.0f + 0.5f)};
-    // 统一锁序 ft → glyph：sr_draw_text/sr_measure_text 持 ft_mutex 后调 get_glyph，
-    // 反向加锁会与下方 set_face_size/FT_Load_Glyph 形成 ABBA 死锁。
-    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    return glyph_cache().get_or_create_locked(key, face, glyph, px);
+    FaceLease lease = lease_face(face);
+    if (!lease) return nullptr;
+    // 锁序仍为 ft → glyph（租约退化为共享 canonical 时持 ft 锁，再进 glyph 缓存）。
+    return glyph_cache().get_or_create_locked(key, lease.face, glyph, px);
 }
+
 
 // ---- 数学字面（STIX General）----
 namespace {
@@ -450,6 +668,10 @@ MathFontSet& math_font_set()
                                        static_cast<FT_Long>(bytes->size()), 0, &face) != 0) continue;
                 s.tf[b][i] = face;
                 s.keep.push_back(bytes);
+                FaceSource msrc;
+                msrc.kind = FaceSource::Kind::memory;
+                msrc.bytes = bytes;
+                lib.register_source(face, std::move(msrc));
                 any = true;
             }
         }
