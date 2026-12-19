@@ -163,6 +163,10 @@ struct CachedGlyph {
 };
 const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px);
 
+// 字形缓存命中/未命中的累计计数（取走即清零；每帧诊断用）。
+struct GlyphCacheStats { long long lookups = 0; long long misses = 0; };
+GlyphCacheStats take_glyph_cache_stats();
+
 // 数学字面（STIX General，随 exe_dir/fonts 部署）；FreeType 加载，四样式缓存。
 FT_Face math_face(bool bold, bool italic);
 bool math_font_available();

@@ -72,6 +72,12 @@ constexpr char kPaintStatsFormat[] =
     "read=%.0f copy=%llu strip=%llu present=%.0f band=%d "
     "text=%.0f/%lld img=%.0f/%lld tb=%.0f/%.0f mirror=%.2f "
     "dlock=%.2f dconv=%.2f dup=%.2f top=%.0f @%.1f\n";
+// 文字绘制诊断行（SR_TEXT_STATS，与 f= 行同文件同帧）。回答「要不要治文字光栅」三问：
+//   gly  = 字形位图混合耗时(ms) / 本帧字形数 / 缓存命中 / 缓存未命中 / 去重后字形数
+//   px   = 实心像素数(alpha=255 直写) / 抗锯齿混合像素数(0<alpha<255)
+// 两个派生量：每字形耗时 = gly.1 / gly.2；重复率 = 1 - gly.5 / gly.2。
+constexpr char kTextDrawFormat[] =
+    "X gly=%.3f/%lld/%lld/%lld/%lld px=%lld/%lld\n";
 constexpr char kPaintGeometryFormat[] =
     "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d\n";
 

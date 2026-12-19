@@ -33,10 +33,24 @@ inline double prof_ms(std::chrono::steady_clock::time_point a) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
 }
 } // namespace
+// 本帧出现过的字形（按缓存节点地址去重，判断「同字形重复绘制」比例）。
+// 定长线性探测表：不分配、不清表代价可控；take_draw_profile 时整体清零。
+constexpr int kGlyphSeenSlots = 8192;
+const void* g_glyph_seen[kGlyphSeenSlots] = {nullptr};
+int g_glyph_seen_count = 0;
+
 DrawProfile take_draw_profile()
 {
     DrawProfile p = g_sdl_prof;
     g_sdl_prof = DrawProfile{};
+    p.glyph_distinct = g_glyph_seen_count;
+    if (g_glyph_seen_count > 0) {
+        std::memset(g_glyph_seen, 0, sizeof(g_glyph_seen));
+        g_glyph_seen_count = 0;
+    }
+    const sdl_detail::GlyphCacheStats cs = sdl_detail::take_glyph_cache_stats();
+    p.glyph_hits = cs.lookups - cs.misses;
+    p.glyph_misses = cs.misses;
     return p;
 }
 
@@ -360,6 +374,23 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
         const int gy = static_cast<int>(std::lround(baseline)) - cg->bitmap_top;
         const int cr = c.r, cg_ = c.g, cb = c.b;
+        // 诊断：本帧字形数 + 去重集合（重复率高才值得上字形图集）。
+        ++g_sdl_prof.glyph_draws;
+        if (g_glyph_seen_count < kGlyphSeenSlots) {
+            const std::uintptr_t h = (reinterpret_cast<std::uintptr_t>(cg) >> 4) &
+                                     static_cast<std::uintptr_t>(kGlyphSeenSlots - 1);
+            int slot = static_cast<int>(h);
+            bool fresh = false;
+            for (int probe = 0; probe < 8; ++probe) {
+                const void* cur = g_glyph_seen[slot];
+                if (cur == nullptr) { g_glyph_seen[slot] = cg; ++g_glyph_seen_count; fresh = true; break; }
+                if (cur == cg) break;
+                slot = (slot + 1) & (kGlyphSeenSlots - 1);
+            }
+            (void)fresh;
+        }
+        const auto glyphBlendT0 = std::chrono::steady_clock::now();
+        int solidPx = 0, alphaPx = 0;
         for (int r = 0; r < cg->rows; ++r) {
             const int yy = gy + r;
             if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
@@ -375,14 +406,18 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                     : static_cast<int>(src[col] * op * (c.a / 255.0f));
                 if (a <= 0) continue;
                 std::uint8_t* p = dst + (gx + col) * 4;
-                if (a >= 255) { p[0]=cr; p[1]=cg_; p[2]=cb; p[3]=255; continue; }
+                if (a >= 255) { p[0]=cr; p[1]=cg_; p[2]=cb; p[3]=255; ++solidPx; continue; }
                 const int inv = 255 - a;
                 p[0] = static_cast<std::uint8_t>(div255(cr * a + p[0] * inv));
                 p[1] = static_cast<std::uint8_t>(div255(cg_ * a + p[1] * inv));
                 p[2] = static_cast<std::uint8_t>(div255(cb * a + p[2] * inv));
                 p[3] = static_cast<std::uint8_t>(div255(a * 255 + p[3] * inv));
+                ++alphaPx;
             }
         }
+        g_sdl_prof.glyph_blend_ms += prof_ms(glyphBlendT0);
+        g_sdl_prof.glyph_solid_px += solidPx;
+        g_sdl_prof.glyph_alpha_px += alphaPx;
         penx += cg->advance_x;
     };
 

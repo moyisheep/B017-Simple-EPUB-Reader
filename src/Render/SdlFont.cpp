@@ -565,6 +565,9 @@ struct GlyphKeyHash {
     }
 };
 
+// 命中/未命中累计（多处线程都会走到，用原子累加；取走即清零）。
+std::atomic<long long> g_glyph_lookups{0};
+std::atomic<long long> g_glyph_misses{0};
 // 字形缓存只增不删：get_glyph 返回指向缓存元素的裸指针供调用方在锁外读取位图；
 // 淘汰（erase）会使已返回的指针悬垂（UAF），且旧版 LRU list 查找为 O(n)。
 // 字形集合有限（单书数千），稳定缓存的内存增长可接受；若需限额，必须改为
@@ -579,7 +582,12 @@ struct GlyphCache {
         // 锁序约定：退化共享 canonical 时调用方先持 g_ft_mtx，再进本表（ft → glyph）。
         std::lock_guard<std::mutex> lk(mtx);
         auto it = map.find(key);
-        if (it != map.end()) return &it->second;
+        if (it != map.end()) {
+            g_glyph_lookups.fetch_add(1, std::memory_order_relaxed);
+            return &it->second;
+        }
+        g_glyph_lookups.fetch_add(1, std::memory_order_relaxed);
+        g_glyph_misses.fetch_add(1, std::memory_order_relaxed);
         CachedGlyph cg;
         FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px + 0.5f));
         FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
@@ -618,7 +626,16 @@ GlyphCache& glyph_cache() {
     static GlyphCache cache;
     return cache;
 }
+
 } // namespace
+
+GlyphCacheStats take_glyph_cache_stats()
+{
+    GlyphCacheStats s;
+    s.lookups = g_glyph_lookups.exchange(0, std::memory_order_relaxed);
+    s.misses = g_glyph_misses.exchange(0, std::memory_order_relaxed);
+    return s;
+}
 
 const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
 {

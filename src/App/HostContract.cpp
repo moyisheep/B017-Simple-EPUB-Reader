@@ -1023,6 +1023,10 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                  mirrorMs,
                  plat::last_direct_lock_ms, plat::last_direct_conv_ms, plat::last_direct_upd_ms,
                  plat::last_toplevel_ms, ts);
+    // 文字绘制诊断行：字形数/缓存命中/混合耗时/像素构成（决定要不要治文字光栅）。
+    stats::stats_printf(fp, stats::kTextDrawFormat,
+                 prof.glyph_blend_ms, prof.glyph_draws, prof.glyph_hits, prof.glyph_misses,
+                 prof.glyph_distinct, prof.glyph_solid_px, prof.glyph_alpha_px);
     const FrameGeometry geo = frame_geometry_snapshot();
     stats::stats_printf(fp, stats::kPaintGeometryFormat,
                  geo.canvas_w, geo.canvas_h, geo.layout_w, geo.zoom, geo.offset_x,
