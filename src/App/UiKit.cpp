@@ -228,6 +228,26 @@ wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW)
     return out + ell;
 }
 
+int DrawPreedit(Canvas& cv, int x, int y, const wxString& preedit, const wxFont& f,
+                const wxColour& text, const wxColour& underline)
+{
+    if (preedit.empty()) return 0;
+    const wxSize m = cv.Measure(preedit, f);
+    cv.Text(preedit, x, y, f, text);
+    // 下划线贴着字底：m.y 是行高，减 1 避免压到下一行像素。
+    const int uy = y + m.y - 1;
+    cv.Line(x, uy, x + m.x, uy, underline, 1.0);
+    return m.x;
+}
+
+int PreeditCaretOffset(Canvas& cv, const wxString& preedit, long preeditCaret, const wxFont& f)
+{
+    const long n = static_cast<long>(preedit.length());
+    const size_t cut = static_cast<size_t>(std::clamp<long>(preeditCaret, 0, n));
+    if (cut == 0) return 0;
+    return cv.Measure(preedit.Left(cut), f).x;
+}
+
 // ---------------------------------------------------------------------------
 // CaretBlink
 // ---------------------------------------------------------------------------
@@ -294,6 +314,10 @@ void TextSink::Bind(wxWindow* parent)
     tiny.SetPixelSize(wxSize(12, 16));
     ctrl_->SetFont(tiny);
     ctrl_->Hide();
+    // 组字串变化不是 TEXT 事件：单独回调让宿主重绘，否则预编辑要等到下次其它重绘才出现。
+    ctrl_->on_preedit_change = [this] {
+        if (ctrl_ && ctrl_->GetParent()) ctrl_->GetParent()->Refresh(false);
+    };
     ctrl_->Bind(wxEVT_DESTROY, [this](wxWindowDestroyEvent& e) {
         ctrl_ = nullptr;   // 父窗递归销毁本控件后，析构里别再 Destroy 野指针
         e.Skip();
@@ -332,6 +356,8 @@ void TextSink::ShowAt(const wxRect& caret)
     ctrl_->SetSize(r);
     if (!ctrl_->IsShown()) ctrl_->Show();
     ctrl_->Raise();
+    // 承接器就摆在插入符处：顺手把候选窗也钉到同一位置，宿主无须各自换算 DPI。
+    if (wxWindow* parent = ctrl_->GetParent()) parent->SyncImeCaret(caret.x, caret.y, caret.height);
 }
 
 void TextSink::Focus()
@@ -375,6 +401,12 @@ long TextSink::InsertionPoint() const
 {
     return ctrl_ ? ctrl_->GetInsertionPoint() : 0;
 }
+
+bool TextSink::HasPreedit() const { return ctrl_ && ctrl_->HasPreedit(); }
+
+wxString TextSink::Preedit() const { return ctrl_ ? ctrl_->GetPreedit() : wxString(); }
+
+long TextSink::PreeditCaret() const { return ctrl_ ? ctrl_->GetPreeditCaret() : 0; }
 
 long TextSink::SelFrom() const
 {

@@ -2254,7 +2254,9 @@ private:
         textOff_ = 0;
         if (fullW > textMaxW)
             textOff_ = std::clamp(caretPx - textMaxW + S(8), 0, fullW - textMaxW);
-        if (val.empty()) {
+        // 组字（IME 预编辑）状态先取：空输入框里组字时不能同时画占位提示，否则两串字重叠。
+        const wxString preedit = g_host.findText ? g_host.findText->GetPreedit() : wxString();
+        if (val.empty() && preedit.empty()) {
             const wxString hint = tr_label("ui.find.hint");
             cv.Text(uikit::Ellipsize(dc, hint, textMaxW), baseX, ty, ff,
                     uikit::Col(t.text_secondary));
@@ -2272,13 +2274,29 @@ private:
             cv.Text(val, baseX - textOff_, ty, ff, uikit::Col(t.text_primary));
             dc.DestroyClippingRegion();
         }
+        // 组字（IME 预编辑）：未提交的串画在插入符处并加下划线，插入符顺延到组字光标之后。
+        int caretAdvance = 0;
+        if (!preedit.empty()) {
+            const int px = baseX - textOff_ + caretPx;
+            dc.SetClippingRegion(baseX, search_.y + S(4), textMaxW, search_.height - S(8));
+            uikit::DrawPreedit(cv, px, ty, preedit, ff, uikit::Col(t.text_primary),
+                               uikit::Col(t.accent));
+            dc.DestroyClippingRegion();
+            caretAdvance = uikit::PreeditCaretOffset(
+                cv, preedit,
+                g_host.findText ? g_host.findText->GetPreeditCaret() : 0, ff);
+        }
         // 自绘光标：原生承接器前景=背景（隐藏字形，系统 caret 也随之不可见），
         // 竖线由本层绘制并闪烁；空输入框同样显示，避免“点进搜索框看不到光标”。
-        if (focus && caret_.Visible()) {
-            int cxp = baseX - textOff_ + caretPx;
+        // 组字期间固定显示（不闪烁），并把候选窗钉到组字光标处。
+        if (focus) {
+            int cxp = baseX - textOff_ + caretPx + caretAdvance;
             cxp = std::clamp(cxp, baseX, baseX + std::max(1, textMaxW) - S(1));
-            cv.Line(cxp, search_.y + S(8), cxp, search_.GetBottom() - S(8),
-                    uikit::Col(t.text_primary), 1.6);
+            if (caret_.Visible() || !preedit.empty()) {
+                cv.Line(cxp, search_.y + S(8), cxp, search_.GetBottom() - S(8),
+                        uikit::Col(t.text_primary), 1.6);
+            }
+            SyncImeCaret(cxp, search_.y + S(8), search_.height - S(16));
         }
         if (!g_host.findCountText.empty()) {
             const wxFont fc = uikit::Font(9.5);
@@ -3161,6 +3179,10 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.findBar) g_host.findBar->Refresh(false);
         e.Skip();
     });
+    // IME 组字串变化同样不走 TEXT：不重绘就看不到正在输入的拼音。
+    g_host.findText->on_preedit_change = [] {
+        if (g_host.findBar) g_host.findBar->Refresh(false);
+    };
     g_host.findText->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
         if (g_host.findBar) g_host.findBar->Refresh(false);
         e.Skip();

@@ -308,7 +308,21 @@ void plat::update_ime_caret(wxWindow* w, int caretX, int caretClientY, int caret
     r.w = 1;
     r.h = std::max(1, static_cast<int>(std::lround(caretH * top_scale(t))));
     SDL_SetTextInputArea(t->sdl, &r, 0);
+    // SR_TRACE=ime：把逻辑光标 → 物理候选窗矩形的换算结果打出来，用于 DPI 口径核对
+    // （无输入法的无头环境里，这是唯一能验证「候选窗钉在插入符处」的证据）。
+    if (const char* tr = std::getenv("SR_TRACE")) {
+        if (std::string(tr) == "ime") {
+            std::fprintf(stderr,
+                         "[ime] scale=%.3f client=(%d,%d) screen=(%d,%d) win=(%d,%d) "
+                         "area=(%d,%d,%d,%d)\n",
+                         top_scale(t), caretX, caretClientY, phys.x, phys.y, winX, winY, r.x,
+                         r.y, r.w, r.h);
+            std::fflush(stderr);
+        }
+    }
 }
+
+void wxWindow::SyncImeCaret(int x, int y, int h) { plat::update_ime_caret(this, x, y, h); }
 
 static void apply_cursor(wxWindow* w)
 {
@@ -2189,6 +2203,7 @@ void wxTextCtrl::fire_text()
 
 void wxTextCtrl::SetValue(const wxString& v)
 {
+    ClearPreedit();   // 程序改值 = 放弃正在进行的组字
     value_ = v;
     ins_ = 0;
     sel_ = 0;
@@ -2199,6 +2214,7 @@ void wxTextCtrl::SetValue(const wxString& v)
 
 void wxTextCtrl::ChangeValue(const wxString& v)
 {
+    ClearPreedit();
     value_ = v;
     ins_ = 0;
     sel_ = 0;
@@ -2255,8 +2271,29 @@ wxSize wxTextCtrl::DoGetBestSize() const
 
 void wxTextCtrl::on_focus(bool got)
 {
+    // 失焦即放弃组字：输入法不会为已失焦的控件再发一次「清空」编辑事件，
+    // 不主动清就会把上一处没提交的拼音串画到新控件上。
+    if (!got) ClearPreedit();
     Refresh(false);
-    (void)got;
+}
+
+void wxTextCtrl::SetPreedit(const wxString& text, int caret)
+{
+    const int n = static_cast<int>(text.length());
+    preedit_caret_ = std::clamp(caret, 0, n);
+    if (preedit_ == text && preedit_caret_ == caret) return;
+    preedit_ = text;
+    Refresh(false);
+    if (on_preedit_change) on_preedit_change();
+}
+
+void wxTextCtrl::ClearPreedit()
+{
+    if (preedit_.empty()) return;
+    preedit_.clear();
+    preedit_caret_ = 0;
+    Refresh(false);
+    if (on_preedit_change) on_preedit_change();
 }
 
 void wxTextCtrl::paint_compat(wxDC& dc)
@@ -2380,12 +2417,26 @@ bool wxTextCtrl::default_event(wxEvent& ev)
             const int s0 = selection_start(), s1 = selection_end();
             int x = 3;
             bool caretDrawn = false;
+            // 插入符绘制：有组字串时先画下划线预编辑、再把插入符画在组字位置之后，
+            // 并把输入法候选窗定位到组字光标处（算完前缀宽度再下发）。
+            auto draw_caret = [&](int cx) {
+                const int ch = line_height_px(GetFont()) - 4;
+                if (!preedit_.empty()) {
+                    dc.SetTextForeground(fg);
+                    dc.DrawText(preedit_, cx, 3);
+                    const wxSize ps = dc.GetTextExtent(preedit_);
+                    dc.SetPen(wxPen(fg, 1));
+                    const int uy = 3 + ps.y - 1;
+                    dc.DrawLine(cx, uy, cx + ps.x, uy);
+                    cx += dc.GetTextExtent(preedit_.Left(static_cast<size_t>(preedit_caret_))).x;
+                }
+                dc.SetPen(wxPen(fg, 1));
+                dc.DrawLine(cx, 2, cx, 2 + ch);
+                plat::update_ime_caret(this, cx, 2, ch);
+            };
             for (int i = 0; i < static_cast<int>(value_.length()); ++i) {
                 if (focused && i == ins_) {
-                    dc.SetPen(wxPen(fg, 1));
-                    const int ch = line_height_px(GetFont()) - 4;
-                    dc.DrawLine(x, 2, x, 2 + ch);
-                    plat::update_ime_caret(this, x, 2, ch);
+                    draw_caret(x);
                     caretDrawn = true;
                 }
                 const bool selected = focused && i >= s0 && i < s1;
@@ -2403,10 +2454,7 @@ bool wxTextCtrl::default_event(wxEvent& ev)
                 if (x > r.width) break;
             }
             if (focused && !caretDrawn && ins_ >= static_cast<int>(value_.length())) {
-                dc.SetPen(wxPen(fg, 1));
-                const int ch = line_height_px(GetFont()) - 4;
-                dc.DrawLine(x, 2, x, 2 + ch);
-                plat::update_ime_caret(this, x, 2, ch);
+                draw_caret(x);
             }
         }
         return true;
@@ -2929,6 +2977,70 @@ static void handle_wheel(SrTop* t, const SDL_Event& e)
     target->ProcessEvent(ev);
 }
 
+// 提交（或取消）组字：把 TEXT_EDITING 的串写进控件的预编辑状态。
+// start/length 是 UTF-8 字节偏移，这里转成字符下标（wxString 按字符索引）。
+static int utf8_byte_to_char_index(const std::string& s, int bytePos)
+{
+    if (bytePos <= 0) return 0;
+    int chars = 0;
+    const int n = static_cast<int>(s.size());
+    for (int i = 0; i < bytePos && i < n; ++i) {
+        if ((static_cast<unsigned char>(s[static_cast<size_t>(i)]) & 0xC0) != 0x80) ++chars;
+    }
+    return chars;
+}
+
+void plat::apply_text_editing(wxWindow* target, const char* utf8, int start, int length)
+{
+    if (!target || !is_alive(target)) return;
+    auto* tc = wxDynamicCast(target, wxTextCtrl);
+    if (!tc) return;   // 目前只有文本控件支持组字绘制
+    const std::string text = utf8 ? utf8 : "";
+    if (text.empty()) {          // ESC 取消组字：SDL 发空串
+        tc->ClearPreedit();
+        return;
+    }
+    const wxString pre = wxString::FromUTF8(text);
+    // SDL 用 -1 表示「未给出组字光标」，此时跟到串尾；length 是选中长度，不影响光标起点。
+    const int preeditCaret = (start < 0) ? static_cast<int>(pre.length())
+                                         : utf8_byte_to_char_index(text, start);
+    (void)length;
+    tc->SetPreedit(pre, preeditCaret);
+}
+
+static void handle_text_editing(const SDL_Event& e)
+{
+    plat::apply_text_editing(key_target(), e.edit.text, static_cast<int>(e.edit.start),
+                             static_cast<int>(e.edit.length));
+}
+
+// 提交文本进文本控件：先清预编辑再写入。顺序反过来（先写后清）不会重复插入，
+// 但先清可以让宿主只重绘一次，也避免「提交后屏幕上还残留一行下划线」的中间帧。
+static void commit_into_text_ctrl(wxTextCtrl* tc, const wxString& text)
+{
+    if (!tc) return;
+    tc->ClearPreedit();
+    if (!text.empty()) tc->WriteText(text);
+    else tc->Refresh(false);
+}
+
+void wxInjectTextEditing(wxTextCtrl* tc, const wxString& preedit, int caret)
+{
+    if (!tc) return;
+    if (preedit.empty()) {
+        tc->ClearPreedit();
+        return;
+    }
+    const std::wstring w = preedit.wstr();
+    const size_t cut = static_cast<size_t>(std::clamp(caret, 0, static_cast<int>(w.size())));
+    const std::string prefix = plat::wide_to_utf8(w.substr(0, cut));
+    const std::string all = plat::wide_to_utf8(w);
+    // 与 SDL 事件同一条换算路径：给的是 UTF-8 字节偏移。
+    plat::apply_text_editing(tc, all.c_str(), static_cast<int>(prefix.size()), 0);
+}
+
+void wxInjectTextCommit(wxTextCtrl* tc, const wxString& text) { commit_into_text_ctrl(tc, text); }
+
 static void handle_text_input(const SDL_Event& e)
 {
     const char* text = e.text.text;
@@ -2936,7 +3048,7 @@ static void handle_text_input(const SDL_Event& e)
     wxWindow* target = key_target();
     if (!target) return;
     if (auto* tc = wxDynamicCast(target, wxTextCtrl)) {
-        tc->WriteText(wxString::FromUTF8(text));
+        commit_into_text_ctrl(tc, wxString::FromUTF8(text));
         return;
     }
     // 非 TextCtrl：逐字符派发 wxEVT_CHAR（HtmlPanel 等）
@@ -3134,6 +3246,9 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
             break;
         case SDL_EVENT_TEXT_INPUT:
             handle_text_input(e);
+            break;
+        case SDL_EVENT_TEXT_EDITING:
+            handle_text_editing(e);
             break;
         case SDL_EVENT_DROP_FILE:
             if (SrTop* t = top_by_sdl_id(e.drop.windowID)) handle_drop(t, e);

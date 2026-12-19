@@ -165,6 +165,10 @@ public:
     virtual void Centre(int direction = 0);
     virtual void CentreOnParent(int direction = 0) { Centre(direction); }
 
+    // 把输入法候选窗定位到本控件客户区内的插入符处（x/y 为逻辑坐标，h 为插入符高）。
+    // 自绘输入框在每次绘制光标后调用一次；平台侧负责 DPI 与窗口偏移换算。
+    void SyncImeCaret(int x, int y, int h);
+
     // ---- 绘制 ----
     void Refresh(bool eraseBackground = true, const wxRect* rect = nullptr);
     void Update();
@@ -357,6 +361,16 @@ public:
     int selection_end() const { return std::max(ins_, sel_); }
     void WriteText(const wxString& t);
     void AppendText(const wxString& t) { WriteText(t); }
+    // ---- 输入法预编辑（组字中、尚未提交的串）----
+    // 由平台层从 SDL_EVENT_TEXT_EDITING 写入；宿主控件负责绘制（多数宿主用「隐藏承接器 +
+    // 自绘」的形态，所以这里只存状态，不画）。提交（TEXT_INPUT）前必须清空，否则会出现
+    // 「预编辑串被当成正文插一次、提交后又插一次」的重复插入。
+    const wxString& GetPreedit() const { return preedit_; }
+    bool HasPreedit() const { return !preedit_.empty(); }
+    int GetPreeditCaret() const { return preedit_caret_; }
+    void SetPreedit(const wxString& text, int caret);
+    void ClearPreedit();
+    std::function<void()> on_preedit_change;   // 预编辑串/组字位置变化，宿主据此重绘
     bool replace_selection(const wxString& t);
     void fire_text();
     wxSize DoGetBestSize() const override;
@@ -365,7 +379,14 @@ public:
     void on_focus(bool got) override;
 private:
     void clamp_selection();
+    wxString preedit_;
+    int preedit_caret_ = 0;   // 组字光标在 preedit_ 内的字符下标
 };
+// 无输入法环境（自动化采帧/测试）下注入组字与提交：走与 SDL_EVENT_TEXT_EDITING /
+// TEXT_INPUT 完全相同的代码路径，用来验证绘制与「不重复插入」而不必真的敲输入法。
+void wxInjectTextEditing(wxTextCtrl* tc, const wxString& preedit, int caret);
+void wxInjectTextCommit(wxTextCtrl* tc, const wxString& text);
+
 class wxSplitterWindow : public wxWindow {
     wxWindow* win1_ = nullptr;
     wxWindow* win2_ = nullptr;

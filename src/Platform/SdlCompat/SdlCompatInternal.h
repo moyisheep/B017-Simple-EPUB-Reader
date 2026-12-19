@@ -48,6 +48,11 @@ namespace plat {
     // 输入法候选窗跟随插入点：caretX/caretClientY/caretH 用控件客户区逻辑坐标。
     void update_ime_caret(wxWindow* w, int caretX, int caretClientY, int caretH);
 
+    // 组字（预编辑）串写入目标控件的预编辑状态；空串表示取消组字。
+    // start/length 为 SDL 给的 UTF-8 字节偏移与长度。SDL_EVENT_TEXT_EDITING 与本入口共用同一实现，
+    // 测试钩子可直接调用做无输入法的可复现验证。
+    void apply_text_editing(wxWindow* target, const char* utf8, int start, int length);
+
     // ---- 坐标：wx 逻辑屏幕坐标（DIP） ↔ SDL 物理屏幕像素 ----
     wxPoint physical_to_logical(const wxPoint& pp);
     wxPoint logical_to_physical(const wxPoint& lp);

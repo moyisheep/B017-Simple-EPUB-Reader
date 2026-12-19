@@ -1194,7 +1194,9 @@ private:
         const wxString key = U8(activeId_) + wxT("\n") + val + wxT("\n") +
                              wxString::Format(wxT("%ld"), caret);
         if (key != caretKey_) { caretKey_ = key; caret_.Kick(); }
-        if (!focused || !caret_.Visible()) return;
+        const wxString preedit = sink_.Preedit();
+        const bool composing = !preedit.empty();
+        if (!focused || (!caret_.Visible() && !composing)) return;
         wxRect c = it.ctrl;
         c.y -= scroll_;
         if (c.GetBottom() < HeaderH() || c.y > GetClientSize().y) return;
@@ -1205,6 +1207,10 @@ private:
         x = std::clamp(x, c.x + pad, c.x + c.width - S(6));
         const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
         const int y = c.y + (c.height - h) / 2;
+        if (composing) {
+            uikit::DrawPreedit(cv, x, y, preedit, f, Col(t.text_primary), Col(t.accent));
+            x += uikit::PreeditCaretOffset(cv, preedit, sink_.PreeditCaret(), f);
+        }
         cv.Line(x, y, x, y + h, Col(t.text_primary), 1.6);
     }
 

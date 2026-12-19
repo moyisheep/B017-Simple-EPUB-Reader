@@ -1,6 +1,7 @@
 // C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
 #include "HostInternal.h"
 #include "HostImageUtil.h"
+#include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
 #include "FootnotePopup.h"
 #include "AppTheme.h"
@@ -271,6 +272,62 @@ static void poll_test_hooks_body()
                 run_find_impl();
             }
             if (!shot.empty()) capture_find_bar_png(shot);
+        }
+    }
+    {
+        // C1 冒烟钩子：输入法组字串（预编辑）在查找框里的显示与提交。
+        // 行序：查询词 / 预编辑串 / 提交串 / 采帧名前缀（均可空）。走与 SDL 事件相同的入口，
+        // 因此在没有真实输入法的无头环境里也能复现「下划线预编辑 → 选词提交一次」。
+        if (std::filesystem::exists(dir + "sr_test_ime.txt")) {
+            std::string findQuery, preedit, commit, shot;
+            {
+                std::ifstream f(dir + "sr_test_ime.txt");
+                std::getline(f, findQuery);
+                std::getline(f, preedit);
+                std::getline(f, commit);
+                std::getline(f, shot);
+            }
+            std::filesystem::remove(dir + "sr_test_ime.txt", hookEc);
+            g_host.findKeepOpen = true;
+            open_find_bar();
+            if (g_host.findText) {
+                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                // SetValue 把插入点重置到 0；真实打字时插入点在末尾，钩子也对齐到末尾。
+                g_host.findText->SetInsertionPointEnd();
+                if (!findQuery.empty()) run_find_impl();
+            }
+            std::string report;
+            if (g_host.findText && !preedit.empty()) {
+                const wxString pre = wxString::FromUTF8(preedit);
+                wxInjectTextEditing(g_host.findText, pre, static_cast<int>(pre.length()));
+                const bool shown = g_host.findText->HasPreedit() &&
+                                   g_host.findText->GetPreedit() == pre;
+                const bool valueClean = g_host.findText->GetValue() ==
+                                        wxString::FromUTF8(findQuery);
+                report += "preedit_shown=" + std::string(shown ? "1" : "0") +
+                          " value_untouched=" + std::string(valueClean ? "1" : "0") + "\n";
+                if (!shot.empty()) capture_find_bar_png(shot + "_preedit.png");
+            }
+            if (g_host.findText && !commit.empty()) {
+                const wxString cmt = wxString::FromUTF8(commit);
+                wxInjectTextCommit(g_host.findText, cmt);
+                const wxString got = g_host.findText->GetValue();
+                // 提交后必须：预编辑清空、提交串只出现一次（重复插入是这里的经典坑）。
+                const std::wstring hay = got.wstr();
+                const std::wstring needle = cmt.wstr();
+                int hits = 0;
+                for (size_t at = hay.find(needle); at != std::wstring::npos;
+                     at = hay.find(needle, at + needle.size())) {
+                    ++hits;
+                }
+                report += "preedit_cleared=" +
+                          std::string(g_host.findText->HasPreedit() ? "0" : "1") +
+                          " commit_hits=" + std::to_string(hits) +
+                          " value=" + uikit::ToU8(g_host.findText->GetValue()) + "\n";
+                run_find_impl();
+                if (!shot.empty()) capture_find_bar_png(shot + "_commit.png");
+            }
+            { std::ofstream out(dir + "ime_check.txt", std::ios::trunc); out << report; }
         }
     }
     {
