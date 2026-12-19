@@ -556,8 +556,7 @@ void request_current_chapter_worker() {
     const int layout_w = reading_text_layout_w(w);
     g_host.active->container->set_layout_w(layout_w);
     const float avail_w = viewport_w_doc();
-    g_host.active->offset_x_doc = avail_w > static_cast<float>(layout_w)
-                              ? (avail_w - layout_w) * 0.5f : 0.0f;
+    g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
 
     prelayout_refresh_context();
     if (!g_plCtx) return;
