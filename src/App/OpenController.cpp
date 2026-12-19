@@ -35,7 +35,7 @@ struct OpenBookJob {
     bool wordsDeferred = false;
 };
 
-// ---- C4：开书阶段 trace（SR_TRACE=open → stderr + settings 目录 sr_open_trace.txt）----
+// ---- C4：开书阶段 trace（SR_TRACE=open → stderr + settings 目录 open_trace.txt）----
 static bool open_trace_enabled() {
     static const bool on = [] {
         const char* v = std::getenv("SR_TRACE");
@@ -51,7 +51,7 @@ void open_trace_line(const std::string& line) {
     std::fflush(stderr);
     const std::string dir = settings_dir();
     if (dir.empty()) return;
-    std::ofstream f(dir + "sr_open_trace.txt", std::ios::app);
+    std::ofstream f(dir + "open_trace.txt", std::ios::app);
     if (f) f << line << '\n';
 }
 static double elapsed_ms(std::chrono::steady_clock::time_point t0,

@@ -941,7 +941,7 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
     static bool opened = false;
     if (!opened) {
         opened = true;
-        fp = plat::fopen_utf8(settings_dir() + "sr_paint_stats.txt", "wb");
+        fp = plat::fopen_utf8(settings_dir() + "paint_stats.txt", "wb");
     }
     if (fp) {
         static const auto t_start = std::chrono::steady_clock::now();

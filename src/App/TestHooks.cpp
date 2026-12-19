@@ -1299,7 +1299,7 @@ static void poll_test_hooks_body()
     {
         // A-1：标签编排事件注入自测（真实主循环 + 异步开书链路，不依赖输入注入）。
         // 输入 sr_test_tabs_selftest.txt：第 1 行书 A、第 2 行书 B。
-        // 输出 sr_tabs_selftest_result.txt：逐项 PASS/FAIL，末行 PASS 或 FAIL n；
+        // 输出 tabs_selftest_result.txt：逐项 PASS/FAIL，末行 PASS 或 FAIL n；
         // 跑完写 tab_snapshot.txt 并 ExitMainLoop，供 CTest 无人值守驱动。
         // 静态防重入：等待期间 Yield 会重入 hookTimer，必须以标志位挡住二次执行。
         static bool g_tabsSelfTestRan = false;
@@ -1482,7 +1482,7 @@ static void poll_test_hooks_body()
             for (const auto& r : results)
                 if (r.rfind("FAIL ", 0) == 0) ++fails;
             {
-                std::ofstream rf(dir + "sr_tabs_selftest_result.txt", std::ios::trunc);
+                std::ofstream rf(dir + "tabs_selftest_result.txt", std::ios::trunc);
                 if (rf) {
                     for (const auto& r : results) rf << r << '\n';
                     rf << (fails == 0 ? "PASS" : "FAIL " + std::to_string(fails)) << '\n';
