@@ -81,6 +81,8 @@ int main()
 
         const float prim = rec->advance_css(s.c_str(), s.size());
         const double metric = static_cast<double>(metrics->text_width(s.c_str(), h));
+        // 旧口径（HarfBuzz 线性 advance）**仅作对照基准**：它与绘制不同源，实测偏差可达数十
+        // 像素，属被替换掉的错误口径。不得用于任何布局决策，也不要把它做成回退路径。
         const float hb = render::sdl_detail::shape_width(rec->base, s.c_str(), s.size(), rec->size);
 
         const double dMetrics = std::fabs(static_cast<double>(prim) - metric);
