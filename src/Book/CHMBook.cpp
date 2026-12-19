@@ -1401,6 +1401,14 @@ bool CHMBook::load(const std::string& path) {
     m_errorKind = LoadErrorKind::None;
     if (path.empty()) return false;
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
+    // 路径必须在任何早期失败之前落到 impl：record_failure 的 file 为空时回退到
+    // get_book_path()，赋值晚于最早失败点会让错误页显示空文件名（只在早期失败路径可见）。
+    impl->book_path = path8;
+    {
+        const size_t slash = path8.find_last_of("/\\");
+        impl->current_dir = (slash != std::string::npos)
+            ? path8.substr(0, slash + 1) : "./";
+    }
 
     if (!impl->file.open(path8)) {
         m_error = "无法打开 CHM 文件（路径、权限或占用）：" + path8;
@@ -1427,11 +1435,6 @@ bool CHMBook::load(const std::string& path) {
         return false;
     }
     impl->init_compression();
-
-    impl->book_path = path8;
-    const size_t slash = path8.find_last_of("/\\");
-    impl->current_dir = (slash != std::string::npos)
-        ? path8.substr(0, slash + 1) : "./";
 
     // 主题页
     std::string hhc_html;
