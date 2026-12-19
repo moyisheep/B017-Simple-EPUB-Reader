@@ -470,6 +470,10 @@ $env:SR_PERF_BASELINE="D:\base\perf.json"
 
 基线文件本身入库（`tests/perf/perf-baseline.json`），一次改动即可在 PR 里看到性能取舍。
 
+> 入库这份基线是在 **LTCG=ON** 的树上录的（当时默认还没改成 opt-in）；默认口径 LTCG=OFF
+> 通常慢约 5%，所以它当上界看。`meta.git` / `meta.recorded_at` 属于信息性字段，
+> 已删除以免与默认构建口径混淆；`meta.note` 里写了录制条件与重录方法。
+
 ---
 
 ## 14. LTCG 改为 opt-in（2026-12-19）
