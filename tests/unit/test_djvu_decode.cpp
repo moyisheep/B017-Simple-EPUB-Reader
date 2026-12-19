@@ -14,6 +14,7 @@
 // 样本缺失时第 2/3/4 节打印 [SKIP] 并返回 0（与其他 CTest 一致），第 1 节始终执行。
 #include "../Book/DjvuBook.h"
 #include "../Book/DjvuCodec.h"
+#include "../Book/TextUtil.h"   // bookutil::item_separator（隐藏文字层分隔符）
 
 #include <stb_image.h>
 
@@ -581,6 +582,26 @@ static void section_corruption(const fs::path& sample, const fs::path& out_dir) 
     }
 }
 
+// ---------------- 第 0 节：隐藏文字层分隔符推断（D3） ----------------
+// DjVu 隐藏文字层是逐词绝对定位 span、源码无空白节点；复制时靠这条纯函数
+// 还原词间空格与换行。断言分别锁：同行有间隙->空格、紧贴->无、换行->换行符、
+// 已有空白->不重复、行高未知->不加。
+static void section_text_separator() {
+    std::cout << "\n== [0] hidden text layer separator ==\n";
+    check(bookutil::item_separator(100, 100, 30, 19, 137, 100, 20, 19, 'a') == ' ',
+          "gap on same row -> space");
+    check(bookutil::item_separator(100, 100, 30, 19, 130, 100, 20, 19, 'a') == '\0',
+          "touching boxes -> no separator");
+    check(bookutil::item_separator(100, 100, 30, 19, 100, 132, 20, 19, 'a') == '\n',
+          "next row -> newline");
+    check(bookutil::item_separator(100, 100, 30, 19, 140, 100, 20, 19, ' ') == '\0',
+          "existing space suppresses extra separator");
+    check(bookutil::item_separator(100, 100, 30, 19, 140, 100, 20, 19, 0) == '\0',
+          "empty text suppresses separator");
+    check(bookutil::item_separator(0, 0, 0, 0, 50, 0, 10, 0, 'a') == '\0',
+          "unknown row height -> no separator");
+}
+
 int main(int argc, char** argv) {
     std::string testdata_dir = SR_DJVU_TESTDATA_DIR;
     std::string out_dir = SR_DJVU_TEST_OUT_DIR;
@@ -599,6 +620,7 @@ int main(int argc, char** argv) {
     std::error_code ec;
     fs::create_directories(out_dir, ec);
 
+    section_text_separator();
     section_codec_robustness();
 
     fs::path sample = fs::path(testdata_dir) / kSampleName;
