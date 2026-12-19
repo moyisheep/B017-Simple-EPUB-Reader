@@ -128,6 +128,19 @@ struct CBRBook::Impl {
     // 已解压页缓存（LRU）
     std::map<size_t, std::vector<uint8_t>> page_cache;
     size_t cache_bytes = 0;
+
+    // solid 链检查点：保留当前链的 RarUnpacker 窗口状态与"已解到第几条"，
+    // 顺序翻页时只解新增条目（旧实现每页从链首重解，O(n²)）。
+    struct RunState {
+        std::unique_ptr<rarx::RarUnpacker> unpacker;
+        size_t run_start = 0;      // 链首 entries 下标
+        size_t next_k = 0;         // 下一条待解压的 entries 下标
+        uint64_t unpack_calls = 0; // 诊断：累计 unpack 调用次数
+        bookutil::ArchiveExtractGate gate{1ull << 30, 200};
+        bool active = false;
+    } run;
+    // entries 下标 → 页号（-1 = 非图像条目，或未被选为页）
+    std::vector<int> entry_page;
     // RAR 条目名 ACP → UTF-8（plat 层：Win=CP_ACP；Linux=locale 字符集 → Latin-1 兜底）
     std::string ansi_to_utf8(const std::string& s) const {
         if (s.empty()) return s;
@@ -159,6 +172,13 @@ struct CBRBook::Impl {
         error_kind = LoadErrorKind::None;
         page_cache.clear();
         cache_bytes = 0;
+        run.unpacker.reset();
+        run.active = false;
+        run.next_k = 0;
+        run.run_start = 0;
+        run.unpack_calls = 0;
+        run.gate.reset();
+        entry_page.clear();
         package = OCFPackage();
         spine.clear();
     }
@@ -362,6 +382,26 @@ struct CBRBook::Impl {
         return !entries.empty();
     }
 
+    // 插入页缓存（有界，按页号近似 LRU 淘汰）；protect 页本次不被淘汰。
+    void cache_insert(size_t page, std::vector<uint8_t>&& raw, size_t protect) {
+        if (raw.empty() || raw.size() >= CBR_PAGE_CACHE) return;   // 超大页不入库
+        auto it = page_cache.find(page);
+        if (it != page_cache.end()) {
+            cache_bytes -= it->second.size();
+            it->second = std::move(raw);
+        } else {
+            it = page_cache.emplace(page, std::move(raw)).first;
+        }
+        cache_bytes += it->second.size();
+        while (cache_bytes > CBR_PAGE_CACHE && page_cache.size() > 1) {
+            auto victim = page_cache.begin();
+            if (victim->first == protect) ++victim;
+            if (victim == page_cache.end()) break;
+            cache_bytes -= victim->second.size();
+            page_cache.erase(victim);
+        }
+    }
+
     // ---------- 条目解压（含 solid 顺序链推进） ----------
     std::vector<uint8_t> decode_entry(size_t idx) {
         std::vector<uint8_t> out;
@@ -386,22 +426,34 @@ struct CBRBook::Impl {
         size_t run_start = idx;
         while (run_start > 0 && entries[run_start].solid) --run_start;
 
-        rarx::RarUnpacker unpack;
-        // solid 链跨条目累计闸门：中间条目也计入解压放大（单页 512MB 上限之外
-        // 再防长链累计输出/压缩比失控）；链内正常页远低于 1GiB/200:1。
-        bookutil::ArchiveExtractGate chain_gate(1ull << 30, 200);
+        // solid 链检查点：同一链、目标在已解位置之后 → 从 run.next_k 续解（窗口
+        // 状态保留）；换链/回退/上次失败则重建解包器从链首开始。旧实现每次都从
+        // 链首重解并在中间条目丢弃产物，顺序读 N 页 = O(N²) 次解压。
+        if (!run.active || run.run_start != run_start || run.next_k > idx) {
+            run.unpacker = std::make_unique<rarx::RarUnpacker>();
+            run.run_start = run_start;
+            run.next_k = run_start;
+            // solid 链跨条目累计闸门：中间条目也计入解压放大（单页 512MB 上限之外
+            // 再防长链累计输出/压缩比失控）；链内正常页远低于 1GiB/200:1。
+            run.gate.reset();
+            run.unpack_calls = 0;
+            run.active = true;
+        }
+        if (!run.unpacker) { last_error = "init"; return out; }
+        const uint64_t calls_before = run.unpack_calls;   // 诊断：本次 decode 的解压次数
 
-        for (size_t k = run_start; k <= idx; ++k) {
+        for (size_t k = run.next_k; k <= idx; ++k) {
             const Entry& ek = entries[k];
-            if (ek.encrypted) { last_error = "encrypted"; return out; }
-            if (ek.unp_size > CBR_MAX_ENTRY) { last_error = "too_large"; return out; }
-            if (!chain_gate.allow(ek.pack_size, ek.unp_size)) {
+            if (ek.encrypted) { run.active = false; last_error = "encrypted"; return out; }
+            if (ek.unp_size > CBR_MAX_ENTRY) { run.active = false; last_error = "too_large"; return out; }
+            if (!run.gate.allow(ek.pack_size, ek.unp_size)) {
+                run.active = false;
                 last_error = "extract_limit"; return out;
             }
             std::vector<uint8_t> packed = file.read_vec(ek.pack_off, ek.pack_size);
             const uint8_t* sk = packed.empty() ? nullptr : packed.data();
-            if (!sk) { last_error = "range"; return out; }
-            if (k > run_start) unpack.begin_next_entry();   // solid 链：保留窗口状态
+            if (!sk) { run.active = false; last_error = "range"; return out; }
+            if (k > run.run_start) run.unpacker->begin_next_entry();   // 保留窗口状态
 
             // 逐条目按各自真实 unpacked_size init（用法与 data/rartest.cpp 一致）：
             // 此前整条 solid 链只在循环外 init 一次并沿用目标页尺寸，中间条目按错误
@@ -413,37 +465,46 @@ struct CBRBook::Impl {
             params.unpacked_size = ek.unp_size;
             params.packed_size = ek.pack_size;
             // solid 链沿用链首（锚点）的窗口尺寸（unrar：Solid 块所有文件共用窗口）
-            params.dict_size = (k == run_start) ? ek.dict_size : entries[run_start].dict_size;
+            params.dict_size = (k == run.run_start) ? ek.dict_size : entries[run.run_start].dict_size;
             params.is_solid = ek.solid;
-            if (!unpack.init(params)) {
-                last_error = unpack.error().empty() ? "init" : unpack.error();
+            if (!run.unpacker->init(params)) {
+                last_error = run.unpacker->error().empty() ? "init" : run.unpacker->error();
                 if (cbr_dbg_enabled())
                     std::fprintf(stderr, "[CBR] init fail v%d m%u k=%zu: %s\n",
                                  ek.unpver, ek.method, k, last_error.c_str());
+                run.active = false;
                 return out;
             }
 
-            if (k == idx) {
-                if (!unpack.unpack(sk, static_cast<size_t>(ek.pack_size), out) ||
-                    out.size() != static_cast<size_t>(ek.unp_size)) {
-                    last_error = unpack.error().empty() ? "unpack" : unpack.error();
-                    if (cbr_dbg_enabled())
-                        std::fprintf(stderr, "[CBR] unpack fail v%d m%u pack=%llu unp=%llu got=%zu: %s\n",
-                                     ek.unpver, ek.method, (unsigned long long)ek.pack_size,
-                                     (unsigned long long)ek.unp_size, out.size(), last_error.c_str());
-                    return {};
-                }
-            } else {
-                // 中间 solid 条目：解压后丢弃（避免递归缓存）
-                std::vector<uint8_t> sink;
-                if (!unpack.unpack(sk, static_cast<size_t>(ek.pack_size), sink) ||
-                    sink.size() != static_cast<size_t>(ek.unp_size)) {
-                    last_error = unpack.error().empty() ? "unpack_mid" : unpack.error();
-                    return {};
-                }
-                chain_gate.commit(ek.pack_size, ek.unp_size);
+            std::vector<uint8_t> sink;
+            std::vector<uint8_t>* dst = (k == idx) ? &out : &sink;
+            ++run.unpack_calls;
+            if (!run.unpacker->unpack(sk, static_cast<size_t>(ek.pack_size), *dst) ||
+                dst->size() != static_cast<size_t>(ek.unp_size)) {
+                last_error = run.unpacker->error().empty() ? "unpack" : run.unpacker->error();
+                if (cbr_dbg_enabled())
+                    std::fprintf(stderr, "[CBR] unpack fail v%d m%u pack=%llu unp=%llu got=%zu: %s\n",
+                                 ek.unpver, ek.method, (unsigned long long)ek.pack_size,
+                                 (unsigned long long)ek.unp_size, dst->size(), last_error.c_str());
+                run.active = false;
+                return {};
+            }
+            run.gate.commit(ek.pack_size, ek.unp_size);
+            run.next_k = k + 1;
+            // 中间 solid 条目：解压产物若有对应页则入有界 LRU（回退翻页免重解），
+            // 否则丢弃。缓存预算见 CBR_PAGE_CACHE（256MB）。
+            if (k != idx) {
+                const int pg = (k < entry_page.size()) ? entry_page[k] : -1;
+                if (pg >= 0) cache_insert(static_cast<size_t>(pg), std::move(sink),
+                                          static_cast<size_t>(pg));
             }
         }
+        if (cbr_dbg_enabled())
+            std::fprintf(stderr,
+                         "[CBR] decode entry=%zu run=%zu+%zu unpack_calls=%llu (run total %llu)\n",
+                         idx, run.run_start, run.next_k - run.run_start,
+                         (unsigned long long)(run.unpack_calls - calls_before),
+                         (unsigned long long)run.unpack_calls);
         return out;
     }
 
@@ -460,17 +521,9 @@ struct CBRBook::Impl {
         // 下次访问重新解压（畸形超大页不占缓存、也不返回空白）。
         if (raw.size() >= CBR_PAGE_CACHE) return raw;
 
-        cache_bytes += raw.size();
-        page_cache.emplace(page, std::move(raw));
         // 淘汰最久未用（按页号最小近似）：但绝不淘汰本次刚插入的页——否则往回跳到
         // 更小页号且缓存已满时，会把请求页自己逐出，随后 find 落空返回空白页。
-        while (cache_bytes > CBR_PAGE_CACHE && page_cache.size() > 1) {
-            auto victim = page_cache.begin();
-            if (victim->first == page) ++victim;
-            if (victim == page_cache.end()) break;
-            cache_bytes -= victim->second.size();
-            page_cache.erase(victim);
-        }
+        cache_insert(page, std::move(raw), page);
         it = page_cache.find(page);
         if (it == page_cache.end()) return {};
         return it->second;
@@ -552,6 +605,10 @@ bool CBRBook::load(const std::string& path) {
         impl->error_kind = LoadErrorKind::Corrupt;
         return false;
     }
+    // solid 链检查点回填中间页缓存用：entries 下标 → 页号
+    impl->entry_page.assign(impl->entries.size(), -1);
+    for (size_t p = 0; p < impl->page_idx.size(); ++p)
+        impl->entry_page[impl->page_idx[p]] = static_cast<int>(p);
 
     impl->book_path = path8;
     const size_t slash = path8.find_last_of("/\\");
