@@ -5,7 +5,12 @@
 //
 // 只覆盖「整幅不透明 + 无圆角」这条 S2 真正替换的路径；圆角裁切与半透明叠加
 // 仍走旧分支，这里只做冒烟（不崩、中心有像素）。
+//
+// SIMP-19 P1 之后：采样器由调用方按上下文选（Auto → pick_sampler），本文件的参照
+// 实现是**最近邻**，因此等价用例显式传 Sampler::Nearest —— 锁的是几何/裁剪/混合
+// 语义，不是采样策略。Auto 的档位选择另有一组断言（见文件末尾 Auto 段）。
 #include "SdlBackend.h"
+#include "ImageScaler.h"
 
 #include <cmath>
 #include <cstdio>
@@ -109,7 +114,9 @@ int main()
             target.push_clip(clip, radius);
         }
 
-        target.draw_image_rgba(item.x, item.y, item.w, item.h, source.data(), stride, src_h);
+        // 参照实现固定最近邻：显式给采样器，避免 Auto 档位把等价断言变成采样对比。
+        target.draw_image_rgba(item.x, item.y, item.w, item.h, source.data(), stride, src_h,
+                               render::ScaleContext::InlinePhoto, render::Sampler::Nearest);
 
         // 参照实现从同一初始缓冲出发（begin 后的清屏结果）。
         render::SdlRenderTarget reference(width, height);
@@ -165,7 +172,47 @@ int main()
         CHECK(corner[3] == 0);
     }
 
-    if (g_fail == 0) { std::printf("test_image_funnel_match: ALL PASS (7 等价 + 1 圆角冒烟)\n"); return 0; }
+    // Auto 档位接线：4× 放大 + InlinePhoto 必须解析成 Bilinear（与直接 blit_scaled
+    // 逐像素一致），证明「按设备像素比值 + 上下文」这条链路真的接上了。
+    {
+        const int dw4 = width, dh4 = height;   // 目标 = 满幅 = 源图 4× (16×11 → 64×44)
+        render::SdlRenderTarget up_target(width, height);
+        CHECK(up_target.begin(width, height));
+        up_target.draw_image_rgba(0.0f, 0.0f, static_cast<float>(dw4), static_cast<float>(dh4),
+                                  source.data(), stride, src_h,
+                                  render::ScaleContext::InlinePhoto, render::Sampler::Auto);
+
+        render::SdlRenderTarget ref_target(width, height);
+        CHECK(ref_target.begin(width, height));
+        std::vector<std::uint8_t> buf_ref = ref_target.rgba();
+        render::Surface dst_view;
+        dst_view.data = buf_ref.data();
+        dst_view.width = width;
+        dst_view.height = height;
+        dst_view.stride = static_cast<std::size_t>(width) * 4;
+        render::Surface src_view;
+        src_view.data = const_cast<std::uint8_t*>(source.data());
+        src_view.width = src_w;
+        src_view.height = src_h;
+        src_view.stride = stride;
+        const render::RectI dst_rect{ 0, 0, dw4, dh4 };
+        const render::RectF src_rect{ 0.0f, 0.0f, static_cast<float>(src_w),
+                                      static_cast<float>(src_h) };
+        const float ratio = static_cast<float>(src_w) / static_cast<float>(dw4);   // 0.25 → 放大
+        CHECK(render::pick_sampler(ratio, render::ScaleContext::InlinePhoto) == render::Sampler::Bilinear);
+        CHECK(render::blit_scaled(dst_view, dst_rect, src_view, src_rect,
+                                  render::Sampler::Bilinear, 255));
+        int diff = 0;
+        const auto& got = up_target.rgba();
+        for (std::size_t i = 0; i < buf_ref.size(); i += 4)
+            if (std::memcmp(&buf_ref[i], &got[i], 4) != 0) ++diff;
+        if (diff != 0) {
+            std::printf("FAIL [Auto 4x]: 与 Bilinear 参照有 %d 像素不同\n", diff);
+            ++g_fail;
+        }
+    }
+
+    if (g_fail == 0) { std::printf("test_image_funnel_match: ALL PASS (7 等价 + 1 圆角冒烟 + Auto 档位)\n"); return 0; }
     std::printf("test_image_funnel_match: %d FAILURE(S)\n", g_fail);
     return 1;
 }

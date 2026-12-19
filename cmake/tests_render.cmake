@@ -154,6 +154,22 @@ target_compile_features(test_render_fixes PRIVATE cxx_std_17)
 add_test(NAME render_fixes COMMAND test_render_fixes)
 
 # ---------------------------------------------------------------------------
+# SIMP-19 P0：绘制步进与版式宽同源（行宽/命中错位回归守卫）。
+# ---------------------------------------------------------------------------
+add_executable(test_text_advance_match
+    tests/unit/test_text_advance_match.cpp
+)
+target_include_directories(test_text_advance_match PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_text_advance_match PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_text_advance_match PRIVATE core render platform)
+target_compile_features(test_text_advance_match PRIVATE cxx_std_17)
+add_test(NAME text_advance_match COMMAND test_text_advance_match)
+
+# ---------------------------------------------------------------------------
 # 字体服务重构 S2：线程局部 face 池（同线程复用/跨线程独立/每线程上限/并发绘制）。
 # ---------------------------------------------------------------------------
 add_executable(test_font_thread_pool
