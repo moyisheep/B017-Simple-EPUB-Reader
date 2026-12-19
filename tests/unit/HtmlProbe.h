@@ -74,6 +74,12 @@ public:
         sz.width = static_cast<litehtml::pixel_t>(it->second.w);
         sz.height = static_cast<litehtml::pixel_t>(it->second.h);
     }
+    // litehtml 的 create_element 是纯虚：返回 nullptr 表示「用内置元素工厂」。
+    // 探针只测排版几何，不需要 <math> 之类的自定义元素特化。
+    litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
+                                          const std::shared_ptr<litehtml::document>&) override {
+        return nullptr;
+    }
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer&, const std::string&,
                     const std::string&, const litehtml::clipping*) override { ++draw_calls; }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer&,
