@@ -1498,6 +1498,21 @@ static void poll_test_hooks_body()
             std::filesystem::remove(dir + "sr_test_settings_html.txt", hookEc);
             settings_win::render_page_png(dir + "sr_test_settings_dump.png", 0, 0);
         }
+        // 合成结果取证：把顶层窗口表面（用户所见，含所有子窗底色）写成 PNG。
+        // 首行 = 绝对输出路径。像素等价回归用：同一二进制跑 SR_PAINT_BGFILL=always / smart
+        // 两个状态，逐字节比较必须相同。
+        if (std::filesystem::exists(dir + "sr_test_win_png.txt")) {
+            std::string out;
+            { std::ifstream f(dir + "sr_test_win_png.txt"); std::getline(f, out); }
+            while (!out.empty() && (out.back() == 0x0d || out.back() == 0x0a)) out.pop_back();
+            std::filesystem::remove(dir + "sr_test_win_png.txt", hookEc);
+            if (!out.empty()) {
+                wxFrame* f = parent_frame();
+                const bool ok = f && plat::dump_window_png(f, out);
+                std::ofstream rd(dir + "sr_test_win_png_result.txt", std::ios::trunc);
+                if (rd) rd << "ok=" << (ok ? 1 : 0) << " out=" << out << std::endl;
+            }
+        }
         // 阅读器正文无头取证：共享离屏 Skia 缓冲落 PNG（非屏幕拷贝、无输入注入）。
         // 钩子文件首行 = 输出文件名（存 smoke/shots/）；仅书已加载时出帧。
         if (std::filesystem::exists(dir + "sr_test_reader_png.txt")) {

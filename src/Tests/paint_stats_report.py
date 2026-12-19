@@ -26,6 +26,9 @@ import sys
 
 TOP_REQUIRED = ('kind', 'direct', 'gap', 'setup', 'bg', 'tree', 'conv', 'up',
                 'walk', 'total')
+# 2026-12-20 新增的规模口径（walk 的节点数与其每节点开销）。旧二进制没有这两列，
+# 所以不放进 REQUIRED（避免历史样本无法分析），由下面的 TOP_OPTIONAL 提示。
+TOP_OPTIONAL = ('nodes', 'wpn', 'fill')
 APP_REQUIRED = ('f', '@', 'total', 'scene', 'bg', 'draw', 'read', 'present',
                 'copy', 'strip', 'mirror', 'dlock', 'dconv', 'dup', 'top')
 
@@ -99,8 +102,8 @@ def report_top(path):
     idle = [r for r in normal if float(r['gap']) > 40.0]
     print('== paint_toplevel（平台层）==  帧数 %d（首帧 %d / 跳转 %d / 普通 %d）' %
           (len(rows), len(first), len(jumps), len(normal)))
-    share_table(scrolling, '滚动中', ('setup', 'bg', 'tree', 'walk', 'conv', 'up'))
-    share_table(idle, '空闲帧', ('setup', 'bg', 'tree', 'walk', 'conv', 'up'))
+    share_table(scrolling, '滚动中', ('setup', 'bg', 'fill', 'tree', 'walk', 'conv', 'up'))
+    share_table(idle, '空闲帧', ('setup', 'bg', 'fill', 'tree', 'walk', 'conv', 'up'))
     direct = sum(1 for r in rows if r['direct'] == '1')
     print('  direct=1（直写落屏的连续滚动帧）%d/%d' % (direct, len(rows)))
 

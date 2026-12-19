@@ -393,6 +393,145 @@ static void paint_tree(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, 
 
 // ax/ay：窗口在顶层客户区的绝对逻辑坐标（用于裁剪/命中/上下文）；
 // tx/ty：相对父窗口客户区的平移量（父级 canvas 已平移到父窗口原点，不可重复加绝对坐标）。
+// 本帧实际参与绘制的子窗节点数：paint_toplevel 每帧清零，paint_one 通过脏区裁剪后自增。
+static int g_paint_nodes = 0;
+// 本帧背景填充耗时（µs）：paint_toplevel 每帧清零，paint_one 累加（顶层那一份单列到 bg）。
+static double g_paint_fill_us = 0.0;
+static double g_paint_root_fill_us = 0.0;
+static wxWindow* g_paint_root = nullptr;   // 本帧的顶层窗口（paint_one 用来区分 bg/fill）
+static bool g_bgTrace = false;   // SR_PAINT_BGFILL_TRACE：整窗重绘帧打印节点矩形与填充判定
+
+// ---- 背景填充要不要做：「不透明覆盖」判据（SR_PAINT_BGFILL=always 可切回旧行为）----
+// 一个节点的背景填充，只有在「它的子树并不保证铺满自己」时才有意义。正文画布是
+// wxBG_STYLE_PAINT 自绘窗，根面板 / splitter / canvasWrap 都被它盖住，滚动帧却各填
+// 一次全幅底色 —— 实测每帧约 2.6 ms 花在「填一块马上被盖掉的灰」上。
+// smart 模式跳过着色，但节点照常参与脏区裁剪与遍历（裁剪在前，不影响重绘范围）。
+static const bool g_bgfillSmart = [] {
+    const char* v = std::getenv("SR_PAINT_BGFILL");
+    return !(v && (std::strcmp(v, "always") == 0 || std::strcmp(v, "0") == 0));
+}();
+
+// 子窗并集是否盖满本节点矩形：逐块扣减，扣空即「被完全覆盖」。
+// 只把「自身也铺满」的子窗算作覆盖面（递归判定），隐藏/顶层/零尺寸子窗不算。
+static bool children_cover_rect(wxWindow* w, int depth);
+
+// 该窗口子树是否保证铺满自身整个矩形（= 父节点可以省掉这一块的背景填充）。
+static bool subtree_fills_own_rect(wxWindow* w, int depth)
+{
+    if (!w || !w->impl_ || w->impl_->hidden) return false;
+    const wxRect& r = w->impl_->rect;
+    if (r.width <= 0 || r.height <= 0) return false;
+    if (w->impl_->bgSet && bg_of(w).Alpha() >= 255) return true;   // 显式不透明底色
+    if (w->impl_->bgStyle == wxBG_STYLE_PAINT) return true;        // 自绘契约：处理器铺满整幅
+    if (depth <= 0) return false;
+    return children_cover_rect(w, depth);
+}
+
+static bool children_cover_rect(wxWindow* w, int depth)
+{
+    const wxRect& r = w->impl_->rect;
+    SrIRect remain[24];
+    int remainCount = 0;
+    remain[remainCount++].setLTRB(0, 0, r.width, r.height);
+    for (wxWindow* c : w->children_) {
+        if (!c || !c->impl_ || c->impl_->hidden || is_toplevel_type(c)) continue;
+        const wxRect& cr = c->impl_->rect;
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        if (!subtree_fills_own_rect(c, depth - 1)) continue;
+        for (int i = 0; i < remainCount;) {
+            const SrIRect cur = remain[i];
+            if (cr.x >= cur.fRight || cr.x + cr.width <= cur.fLeft ||
+                cr.y >= cur.fBottom || cr.y + cr.height <= cur.fTop) {
+                ++i;
+                continue;
+            }
+            remain[i] = remain[--remainCount];   // 摘掉当前块，再把它裂成至多 4 块放回
+            auto push = [&](int l, int t, int rr, int b) {
+                if (rr <= l || b <= t || remainCount >= 24) return;
+                remain[remainCount++].setLTRB(l, t, rr, b);
+            };
+            push(cur.fLeft, cur.fTop, std::min<int>(cur.fRight, cr.x), cur.fBottom);
+            push(std::max<int>(cur.fLeft, cr.x + cr.width), cur.fTop, cur.fRight, cur.fBottom);
+            const int mx0 = std::max<int>(cur.fLeft, cr.x);
+            const int mx1 = std::min<int>(cur.fRight, cr.x + cr.width);
+            push(mx0, cur.fTop, mx1, std::min<int>(cur.fBottom, cr.y));
+            push(mx0, std::max<int>(cur.fTop, cr.y + cr.height), mx1, cur.fBottom);
+        }
+        if (remainCount == 0) return true;
+    }
+    return remainCount == 0;
+}
+
+// 只填「本节点该填、却没有不透明子窗覆盖」的设备像素块（相对本节点客户区）。
+// 必须在设备像素空间算：逻辑坐标下完全覆盖的一对父子，在 125% 等分数缩放下会差 1 个
+// 设备像素（父按 clipRect 的 floor/ceil 外扩，子按 fillRect 的 lround 取整），
+// 那个缝由父节点负责，逻辑空间扣减看不见它，跳过填充就会留下上一帧的残影。
+// 取整一律往「多填」的方向偏：父矩形外扩、子矩形收紧——多填无害（子窗随后覆盖），
+// 少填就是可见残影。块数超上限时保守处理为整块填充。
+static void fill_uncovered_blocks(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
+                                  int wpx, int hpx, SrRGBA colour, int depth)
+{
+    const double s = scale > 0 ? scale : 1.0;
+    const double originX = ax * s;
+    const double originY = ay * s;
+    SrIRect remain[24];
+    int remainCount = 0;
+    // 本节点自己的范围按 clipRect 的取整（floor/ceil，向外扩）——
+    // 与旧行为「整块 drawPaint」实际覆盖的像素完全一致。
+    remain[remainCount++].setLTRB(static_cast<int>(std::floor(originX)),
+                                  static_cast<int>(std::floor(originY)),
+                                  static_cast<int>(std::ceil((ax + wpx) * s)),
+                                  static_cast<int>(std::ceil((ay + hpx) * s)));
+    bool overflow = false;
+    for (wxWindow* c : w->children_) {
+        if (!c || !c->impl_ || c->impl_->hidden || is_toplevel_type(c)) continue;
+        const wxRect& cr = c->impl_->rect;
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        if (!subtree_fills_own_rect(c, depth - 1)) continue;
+        const int cx0 = static_cast<int>(std::lround((ax + cr.x) * s));
+        const int cy0 = static_cast<int>(std::lround((ay + cr.y) * s));
+        const int cx1 = static_cast<int>(std::lround((ax + cr.x + cr.width) * s));
+        const int cy1 = static_cast<int>(std::lround((ay + cr.y + cr.height) * s));
+        for (int i = 0; i < remainCount;) {
+            const SrIRect cur = remain[i];
+            if (cx0 >= cur.fRight || cx1 <= cur.fLeft || cy0 >= cur.fBottom || cy1 <= cur.fTop) {
+                ++i;
+                continue;
+            }
+            remain[i] = remain[--remainCount];
+            auto push = [&](int l, int t, int rr, int b) {
+                if (rr <= l || b <= t) return;
+                if (remainCount >= 24) { overflow = true; return; }
+                remain[remainCount++].setLTRB(l, t, rr, b);
+            };
+            push(cur.fLeft, cur.fTop, std::min<int>(cur.fRight, cx0), cur.fBottom);
+            push(std::max<int>(cur.fLeft, cx1), cur.fTop, cur.fRight, cur.fBottom);
+            const int mx0 = std::max<int>(cur.fLeft, cx0);
+            const int mx1 = std::min<int>(cur.fRight, cx1);
+            push(mx0, cur.fTop, mx1, std::min<int>(cur.fBottom, cy0));
+            push(mx0, std::max<int>(cur.fTop, cy1), mx1, cur.fBottom);
+        }
+        if (remainCount == 0) return;   // 已被完全覆盖：本节点不需要填
+    }
+    if (overflow) {   // 块太碎：退回整块填充（等价旧行为）
+        canvas->drawPaint(colour);
+        return;
+    }
+    for (int i = 0; i < remainCount; ++i) {
+        const SrIRect& b = remain[i];
+        if (g_bgTrace) {
+            std::fprintf(stderr, "[bg] %p lbl=%s abs=%d,%d %dx%d fill=%d,%d-%d,%d\n",
+                         (void*)w, w->GetLabel().ToStdString().c_str(), ax, ay, wpx, hpx,
+                         b.fLeft, b.fTop, b.fRight, b.fBottom);
+            std::fflush(stderr);
+        }
+        // 设备块 → 本节点逻辑坐标：用精确原点（不是四舍五入后的整数），
+        // 这样 fillRect 的 lround(mapX) 能落回同一批设备像素。
+        canvas->fillRect((b.fLeft - originX) / s, (b.fTop - originY) / s,
+                         (b.fRight - b.fLeft) / s, (b.fBottom - b.fTop) / s, colour);
+    }
+}
+
 static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, int ay,
                       int tx, int ty)
 {
@@ -405,16 +544,29 @@ static void paint_one(wxWindow* w, SrSoftCanvas* canvas, double scale, int ax, i
         ay + hpx <= g_paint_dirty.fTop || ay >= g_paint_dirty.fBottom)
         return;
 
+    ++g_paint_nodes;   // 本帧实际参与绘制的节点数（walk 的规模口径）
     canvas->save();
     canvas->translate(tx, ty);
     canvas->clipRect(0, 0, wpx, hpx);
 
     // 背景：显式设置用显式色；PAINT 风格不填（自绘铺满）；其余填默认灰。
-    if (w->impl_->bgSet) {
-        canvas->drawPaint(SrRGBA{bg_of(w).Red(), bg_of(w).Green(),
-                                 bg_of(w).Blue(), bg_of(w).Alpha()});
-    } else if (w->impl_->bgStyle != wxBG_STYLE_PAINT) {
-        canvas->drawPaint(SrRGBA{240, 240, 240, 255});
+    // smart 模式只填「没有被不透明子窗覆盖」的部分（见 fill_uncovered_blocks）；
+    // SR_PAINT_BGFILL=always 退回整块填充的旧行为。
+    const bool fillWanted = w->impl_->bgSet || w->impl_->bgStyle != wxBG_STYLE_PAINT;
+    if (fillWanted) {
+        const SrRGBA colour = w->impl_->bgSet
+            ? SrRGBA{bg_of(w).Red(), bg_of(w).Green(), bg_of(w).Blue(), bg_of(w).Alpha()}
+            : SrRGBA{240, 240, 240, 255};
+        const auto fillT0 = std::chrono::steady_clock::now();
+        if (g_bgfillSmart) {
+            fill_uncovered_blocks(w, canvas, scale, ax, ay, wpx, hpx, colour, 4);
+        } else {
+            canvas->drawPaint(colour);
+        }
+        const double fillUs = std::chrono::duration<double, std::micro>(
+            std::chrono::steady_clock::now() - fillT0).count();
+        g_paint_fill_us += fillUs;
+        if (w == g_paint_root) g_paint_root_fill_us += fillUs;
     }
 
     std::weak_ptr<int> alive = w->m_alive;
@@ -797,6 +949,8 @@ double plat::last_direct_lock_ms = 0.0;
 double plat::last_direct_conv_ms = 0.0;
 double plat::last_direct_upd_ms = 0.0;
 double plat::last_tree_walk_ms = 0.0;
+int plat::last_tree_nodes = 0;
+double plat::last_tree_fill_us = 0.0;   // 本帧全部节点背景填充耗时（walk 的一部分）
 
 namespace {
 // 整帧绘制耗时（含所有提前 return 分支），SR_PAINT_STATS / SR_LOOP_STATS 用。
@@ -852,10 +1006,13 @@ static void paint_toplevel(SrTop* t)
         const int kind = (plat::paint_count == 1)
                              ? 1
                              : (g_frameJump.exchange(0, std::memory_order_relaxed) ? 2 : 0);
+        const double walkUs = plat::last_tree_walk_ms * 1000.0;
+        const double wpn = plat::last_tree_nodes > 0 ? walkUs / plat::last_tree_nodes : 0.0;
         stats::stats_printf(srTopFp, stats::kTopPaintFormat, kind, direct ? 1 : 0, gapMs,
-                            srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp,
-                            plat::last_tree_walk_ms * 1000.0,
-                            std::chrono::duration<double, std::micro>(now - srPaintT0).count());
+                            srUsSetup, srUsBg, srUsTree, srUsConv, srUsUp, walkUs,
+                            plat::last_tree_nodes, wpn,
+                            std::chrono::duration<double, std::micro>(now - srPaintT0).count(),
+                            plat::last_tree_fill_us);
         ++srTopFrames;
         std::fflush(srTopFp);   // 每帧落盘：进程被杀也不丢采样
     };
@@ -868,6 +1025,7 @@ static void paint_toplevel(SrTop* t)
     if (scale <= 0.01) scale = 1.0;
     t->scale = scale;
 
+    g_bgTrace = std::getenv("SR_PAINT_BGFILL_TRACE") != nullptr && t->dirtyAll;
     if (t->surfW != pw || t->surfH != ph || !t->surface) {
         t->surface = std::make_unique<SrSoftCanvas>(pw, ph);
         t->surfW = pw;
@@ -918,28 +1076,13 @@ static void paint_toplevel(SrTop* t)
     canvas->save();
     canvas->setMatrixIdentity();
     canvas->clipRect(px0, py0, dw, dh);
-    // 脏区若被「整块不透明自绘子窗」（正文画布）完全覆盖，可跳过整区背景填充：
-    // 画布每帧都整幅铺满自己的矩形，填充只是白做一次全画布 memset。
-    bool filledByOpaqueChild = false;
-    for (wxWindow* c : t->win->children_) {
-        if (!c || !c->impl_ || c->impl_->hidden || is_toplevel_type(c)) continue;
-        if (c->impl_->bgStyle != wxBG_STYLE_PAINT) continue;
-        const int ox = static_cast<int>(std::lround(c->impl_->rect.x * t->scale));
-        const int oy = static_cast<int>(std::lround(c->impl_->rect.y * t->scale));
-        const int ex = static_cast<int>(std::lround((c->impl_->rect.x + c->impl_->rect.width) * t->scale));
-        const int ey = static_cast<int>(std::lround((c->impl_->rect.y + c->impl_->rect.height) * t->scale));
-        if (c->impl_->rect.x <= dirtyLog.fLeft && c->impl_->rect.y <= dirtyLog.fTop &&
-            c->impl_->rect.x + c->impl_->rect.width >= dirtyLog.fRight &&
-            c->impl_->rect.y + c->impl_->rect.height >= dirtyLog.fBottom &&
-            ox <= px0 && oy <= py0 && ex >= px1 && ey >= py1) {
-            filledByOpaqueChild = true;
-            break;
-        }
-    }
+    // 顶层背景填充交给 paint_one 的「不透明覆盖」判据统一处理：原来的第一层子窗检查
+    // 恒为假（真正覆盖窗口的正文画布在第二层），所以整幅底色一直白填。bg 段现在只统计
+    // 顶层自己那份填充（被子树覆盖时为 0），全部节点填充另计 fill 列。
     srUsSetup = us_since(srPaintT0);
-    const SrClock::time_point srBgStart = SrClock::now();
-    if (!filledByOpaqueChild) canvas->drawPaint(SrRGBA{240, 240, 240, 255});
-    srUsBg = us_since(srBgStart);
+    g_paint_fill_us = 0.0;
+    g_paint_root_fill_us = 0.0;
+    g_paint_root = t->win;
     canvas->scale(t->scale);
     const SrIRect prevDirty = g_paint_dirty;
     g_paint_dirty = dirtyLog;
@@ -955,11 +1098,16 @@ static void paint_toplevel(SrTop* t)
         std::fflush(stderr);
     }
     const double evBefore = g_paint_event_ms;
+    g_paint_nodes = 0;
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
+    plat::last_tree_nodes = g_paint_nodes;
     const double evFrame = g_paint_event_ms - evBefore;   // 本帧子窗 paint 事件累计（ms）
     g_paint_dirty = prevDirty;
+    g_paint_root = nullptr;
     canvas->restore();
     const auto srPaintT1 = std::chrono::steady_clock::now();
+    srUsBg = g_paint_root_fill_us;
+    plat::last_tree_fill_us = g_paint_fill_us;
     srUsTree = std::chrono::duration<double, std::micro>(srPaintT1 - srPaintT0).count()
              - srUsSetup - srUsBg;
     plat::last_tree_walk_ms = srUsTree / 1000.0 - evFrame;
@@ -1075,6 +1223,33 @@ static void paint_toplevel(SrTop* t)
         std::fprintf(stderr, "[paint] lock surface failed: %s\n", SDL_GetError());
         std::fflush(stderr);
     }
+}
+
+// 像素等价回归：把顶层窗口当前表面（= 屏幕上用户所见的合成结果）写成 PNG。
+// 只用于测试钩子；走 SDL 窗口表面，所以含直写落屏的正文与所有子窗底色。
+bool plat::dump_window_png(wxWindow* w, const std::string& utf8_path)
+{
+    SrTop* t = top_of(w);
+    if (!t || !t->sdl || utf8_path.empty()) return false;
+    SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
+    if (!ws || ws->w <= 0 || ws->h <= 0) return false;
+    std::vector<unsigned char> rgba(static_cast<size_t>(ws->w) * static_cast<size_t>(ws->h) * 4);
+    bool ok = false;
+    if (SDL_LockSurface(ws)) {
+        ok = SDL_ConvertPixels(ws->w, ws->h, ws->format, ws->pixels, ws->pitch,
+                               SDL_PIXELFORMAT_RGBA32, rgba.data(), ws->w * 4);
+        SDL_UnlockSurface(ws);
+    }
+    if (!ok) return false;
+    wxImage img(ws->w, ws->h, false);
+    if (!img.Ok() || !img.GetData()) return false;
+    unsigned char* rgb = img.GetData();
+    for (size_t i = 0, n = static_cast<size_t>(ws->w) * static_cast<size_t>(ws->h); i < n; ++i) {
+        rgb[i * 3 + 0] = rgba[i * 4 + 0];
+        rgb[i * 3 + 1] = rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = rgba[i * 4 + 2];
+    }
+    return img.SaveFile(wxString::FromUTF8(utf8_path), wxBITMAP_TYPE_PNG);
 }
 
 void plat::paint_dirty_toplevels()

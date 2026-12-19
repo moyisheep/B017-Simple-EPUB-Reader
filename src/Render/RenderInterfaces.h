@@ -268,6 +268,14 @@ struct DrawProfile
     double image_blit_ms = 0.0;
     long long text_calls = 0;
     long long image_calls = 0;
+    // 字形绘制诊断（SR_TEXT_STATS）：混合耗时与像素构成，决定要不要治文字光栅。
+    double glyph_blend_ms = 0.0;   // 字形位图混合（逐行逐列像素循环）累计
+    long long glyph_draws = 0;     // 本帧实际混合的字形个数
+    long long glyph_distinct = 0;  // 本帧不同 (字面,字形,字号) 数 = 去重后的字形个数
+    long long glyph_solid_px = 0;  // alpha==255 直写像素（字形实心部分）
+    long long glyph_alpha_px = 0;  // 0<alpha<255 混合像素（抗锯齿边缘）
+    long long glyph_hits = 0;      // 字形缓存命中
+    long long glyph_misses = 0;    // 字形缓存未命中（真栅格化次数）
     char last_image_key[96] = {0};
     int last_image_src_w = 0, last_image_src_h = 0;
     int last_image_dst_w = 0, last_image_dst_h = 0;
