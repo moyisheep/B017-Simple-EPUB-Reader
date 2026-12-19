@@ -137,9 +137,16 @@ static void book_metrics_rebuild_table() {
         // 跨页行高按视口 DIP 计（行几何不做 zoom 变换），兜底取画布高。
         const float canvasH = g_host.canvas
             ? static_cast<float>(g_host.canvas->GetClientSize().y) : 0.0f;
-        const float seed = spread ? canvasH
-                                  : (g_host.active->doc_h > 0.0f ? g_host.active->doc_h
-                                                                 : viewport_h_doc());
+        float seed = spread ? canvasH
+                            : (g_host.active->doc_h > 0.0f ? g_host.active->doc_h
+                                                           : viewport_h_doc());
+        // D5 诊断：强制把兜底高度设成指定值（默认关闭），用来复现「兜底退化 → 高度表
+        // 每单元 1~2 px → 滚 40 px 前进 40 页」。只影响 SpanTab/页族的估算，实测命中后
+        // 由 measurement 覆盖。
+        if (const char* ov = std::getenv("SR_D5_FALLBACK")) {
+            const double v = std::atof(ov);
+            if (v > 0.0) seed = static_cast<float>(v);
+        }
         g_host.active->bookMetrics.set_fallback_height(std::max(1.0f, seed));
     }
 }

@@ -21,6 +21,28 @@ static double smooth_global_max() {
     return flow::max_global(g_host.active->bookMetrics, viewport_h_doc());
 }
 
+// D5 诊断：滚动账目打点（SR_SCROLL_TRACE=1）。一次滚动要看清「滚动量 → 位移 → 页码」
+// 三段的中间量：模式、当前单元高度、高度表总高/前缀、章内偏移，缺一项就无法判断
+// 是「局部 px 被换算成全局坐标」出错还是「高度表本身退化」。
+void d5_scroll_trace(const char* tag, double dy)
+{
+    static const bool on = std::getenv("SR_SCROLL_TRACE") != nullptr;
+    if (!on || !g_host.active || !g_host.active->book) return;
+    scrollmetrics::BookMetrics& bm = g_host.active->bookMetrics;
+    const int spine = g_host.active->cur_spine;
+    const bool measured = bm.count() > 0 &&
+        bm.chapter(spine).state == scrollmetrics::MeasureState::Measured;
+    std::fprintf(stderr,
+        "[scroll] %-8s dy=%.1f mode=%d stream=%d paged=%d gAct=%d spine=%d scroll=%.1f "
+        "doc_h=%.1f total=%.1f units=%d h(spine)=%.2f prefix=%.1f measured=%d vh=%.1f zoom=%.2f\n",
+        tag, dy, static_cast<int>(resolve_scroll_mode()), (int)stream_scroll_active(),
+        (int)pg_is_paged(), (int)smooth_global_active(), spine,
+        static_cast<double>(g_host.active->scroll_y), static_cast<double>(g_host.active->doc_h),
+        bm.total(), bm.count(), bm.height(spine), bm.prefix(spine), (int)measured,
+        static_cast<double>(viewport_h_doc()), static_cast<double>(g_host.active->zoom));
+    std::fflush(stderr);
+}
+
 float scroll_limit_doc() {
     const ScrollMode mode = resolve_scroll_mode();
     const float vh = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
@@ -154,6 +176,7 @@ static void smooth_dbg_log(const char* tag, double dt, int step, float y);
 
 void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
+    d5_scroll_trace("by_in", dy);
     if (std::getenv("SR_BACKEND_TRACE")) {
         std::fprintf(stderr, "[scrollby] dy=%d scroll_y=%.1f home=%d\n", dy,
                      g_host.active ? g_host.active->scroll_y : -1.0f,
@@ -195,7 +218,9 @@ void scroll_by_impl(int dy, bool light) {
         const float dyDoc = static_cast<float>(dy) / std::max(0.25f, g_host.active->zoom);
         if (stream_scroll_active()) {
             const auto csT0 = std::chrono::steady_clock::now();
+            d5_scroll_trace("cs_in", dyDoc);
             continuous_scroll(dyDoc, light);
+            d5_scroll_trace("cs_out", dyDoc);
             const double csMs = std::chrono::duration<double, std::milli>(
                                     std::chrono::steady_clock::now() - csT0).count();
             smooth_dbg_log("cs", csMs, dy, g_host.active->scroll_y);
@@ -319,6 +344,7 @@ void smooth_scroll_wheel(int dy_px) {
         return;
     }
     const bool global = smooth_global_active();
+    d5_scroll_trace("wheel_in", dy_px);
     // 全局坐标系下换章（锚点/document 变化）不是上下文切换：目标与余量都还在
     // G 上，继续走就行，否则每过一章动画就重启一次（观感即章界顿一下）。
     const bool same_ctx =
