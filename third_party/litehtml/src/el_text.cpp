@@ -21,7 +21,7 @@ namespace
             return ellipsis_utf8;
         }
         const auto limit = max_width - ellipsis_width;
-        const std::u32string wide = litehtml::utf8_to_utf32(text);
+        const std::u32string wide = static_cast<const char32_t*>(litehtml::utf8_to_utf32(text));
         std::size_t lo = 0;
         std::size_t hi = wide.size();
         while(lo < hi)
