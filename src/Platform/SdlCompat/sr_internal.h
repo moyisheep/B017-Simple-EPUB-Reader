@@ -36,6 +36,17 @@ void sr_apply_titlebar_appearance(); // SDL3 标题栏深浅色（_WIN32 有效�
 // 放在 SdlCompatCore.cpp 里实现以避免 windows.h 的 DrawText/GetCharWidth 宏污染本层。
 wxFont sr_system_ui_font();
 
+// ---- 像素格式转换（SdlCompatWindow.cpp）：RGB24 / RGBA32 → 32 位表面行 ----
+// bgra=false 时目标内存序为 R,G,B,X；true 时按 SDL 掩码判定为 B,G,R,X（小端 XRGB8888）。
+// 供落屏直写与回归测试共用同一实现（行尾/尾像素路径）。
+void sr_rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                     unsigned char* dst, int dstStride, bool bgra);
+void sr_rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                      unsigned char* dst, int dstStride, bool bgra, bool keepAlpha);
+
+// 输入法候选窗跟随插入点：caretX/caretClientY/caretH 用控件客户区逻辑坐标。
+void sr_update_ime_caret(wxWindow* w, int caretX, int caretClientY, int caretH);
+
 // ---- 坐标：wx 逻辑屏幕坐标（DIP） ↔ SDL 物理屏幕像素 ----
 wxPoint sr_screen_physical_to_logical(const wxPoint& pp);
 wxPoint sr_screen_logical_to_physical(const wxPoint& lp);

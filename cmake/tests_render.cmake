@@ -167,6 +167,26 @@ target_compile_features(test_render_fixes PRIVATE cxx_std_17)
 add_test(NAME render_fixes COMMAND test_render_fixes)
 
 # ---------------------------------------------------------------------------
+# SDL 兼容层落屏像素转换回归（sr_rgb24_to_x32 / sr_rgba32_to_x32）：宽度 1..40
+# 全覆盖 + 行尾哨兵，锁定 SIMD 批处理/尾像素/stride 语义（见 test 文件头注释）。
+# sdl_compat 仅在构建 wx 主壳时存在。
+# ---------------------------------------------------------------------------
+if(SIMPLEADER_BUILD_WX)
+    add_executable(test_sdl_compat_pixels
+        tests/unit/test_sdl_compat_pixels.cpp
+    )
+    target_include_directories(test_sdl_compat_pixels PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    )
+    target_link_libraries(test_sdl_compat_pixels PRIVATE sdl_compat platform render)
+    if(WIN32)
+        target_link_libraries(test_sdl_compat_pixels PRIVATE dwmapi)
+    endif()
+    target_compile_features(test_sdl_compat_pixels PRIVATE cxx_std_17)
+    add_test(NAME sdl_compat_pixels COMMAND test_sdl_compat_pixels)
+endif()
+
+# ---------------------------------------------------------------------------
 # F18 竖排标点专项（G8 悬挂 / G9 连续标点压缩 / G10 metrics 居中 + 小假名全量）：
 # 布局中性层断言 + 离屏 Skia 样例 PNG。reading_layout.cpp 零 wx 依赖，直接编入。
 # ---------------------------------------------------------------------------

@@ -120,9 +120,15 @@ std::wstring sr_utf8_to_wide(const char* s, size_t n)
         if (cp <= 0xFFFF) {
             out.push_back(static_cast<wchar_t>(cp));
         } else if (cp <= 0x10FFFF) {
-            cp -= 0x10000;
-            out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
-            out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+            // wchar_t 宽度随平台不同：Windows 16 位需代理对，Linux/macOS 32 位直接
+            // 存码点（写代理对会把一个字符拆成两个 wchar_t，往返即被当成两个字符）。
+            if constexpr (sizeof(wchar_t) == 2) {
+                cp -= 0x10000;
+                out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+                out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+            } else {
+                out.push_back(static_cast<wchar_t>(cp));
+            }
         }
     }
     return out;
@@ -137,11 +143,14 @@ std::string sr_wide_to_utf8(const wchar_t* s, size_t n)
     out.reserve(n * 2);
     for (size_t i = 0; i < n; ++i) {
         unsigned int cp = static_cast<unsigned int>(s[i]);
-        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n) {
-            unsigned int lo = static_cast<unsigned int>(s[i + 1]);
-            if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                ++i;
+        // 仅 16 位 wchar_t 平台存在代理对（32 位平台补充平面码点直接就是一个 wchar_t）。
+        if constexpr (sizeof(wchar_t) == 2) {
+            if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n) {
+                unsigned int lo = static_cast<unsigned int>(s[i + 1]);
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    ++i;
+                }
             }
         }
         if (cp < 0x80) {

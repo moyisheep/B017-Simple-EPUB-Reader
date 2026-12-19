@@ -1,0 +1,205 @@
+// ============================================================
+// test_sdl_compat_pixels.cpp —— SDL 兼容层落屏像素转换回归
+//
+// 覆盖 sr_convert_rgb24/rgba32 的核心展开（SdlCompatWindow.cpp）：
+//   * RGB24 → XRGB/BGRX，宽度 1..40 全覆盖（含 SIMD 4 像素批 + 尾像素路径）
+//   * RGBA32 → XRGB（alpha 丢弃/X 填充）与 BGRA（通道交换、alpha 保留）
+//   * 源/目标 stride 不等（行尾留空不得被写坏）
+// 参考实现逐像素独立计算，与向量化实现互不依赖。
+//
+// 背景：SIMD 分支一次装载 16 字节只消耗 12 字节源数据，旧实现只在「4 像素装得下」
+// 时进入批处理，最后一组会读到行尾之外（末行即缓冲之外，属堆越界读）；本测试锁定
+// 尾像素与行界的字节级结果，防止该路径被改回越界写法后再出现像素错位。
+// ============================================================
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+// SdlCompatCore.cpp 的 UTF-8 ↔ wchar_t 转换（sr_base.h 同签名）。
+std::wstring sr_utf8_to_wide(const char* s, size_t n);
+std::string sr_wide_to_utf8(const wchar_t* s, size_t n);
+
+// SdlCompatWindow.cpp 导出的转换实现（sr_internal.h 同签名）。
+void sr_rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                     unsigned char* dst, int dstStride, bool bgra);
+void sr_rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                      unsigned char* dst, int dstStride, bool bgra, bool keepAlpha);
+
+// sdl_compat 静态库整对象链接会把 SdlCompatCore.cpp 的 wxEntry 带进来，它引用
+// 应用侧提供的 wxCreateApp；本测试从不进入 wxEntry，给一个占位实现满足链接即可。
+class wxApp;
+wxApp* wxCreateApp() { return nullptr; }
+
+namespace {
+
+int g_fail = 0;
+int g_pass = 0;
+
+void check(bool ok, const char* what)
+{
+    if (ok) { ++g_pass; }
+    else { std::printf("[FAIL] %s\n", what); ++g_fail; }
+}
+
+// 参考实现：RGB24 → 32 位，逐字节，不共享向量化分支的任何假设。
+void ref_rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                      unsigned char* dst, int dstStride, bool bgra)
+{
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+        unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+        for (int x = 0; x < w; ++x) {
+            const unsigned char r = s[x * 3 + 0], g = s[x * 3 + 1], b = s[x * 3 + 2];
+            d[x * 4 + 0] = bgra ? b : r;
+            d[x * 4 + 1] = g;
+            d[x * 4 + 2] = bgra ? r : b;
+            d[x * 4 + 3] = 0xFF;
+        }
+    }
+}
+
+void ref_rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                       unsigned char* dst, int dstStride, bool bgra, bool keepAlpha)
+{
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+        unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+        for (int x = 0; x < w; ++x) {
+            d[x * 4 + 0] = bgra ? s[x * 4 + 2] : s[x * 4 + 0];
+            d[x * 4 + 1] = s[x * 4 + 1];
+            d[x * 4 + 2] = bgra ? s[x * 4 + 0] : s[x * 4 + 2];
+            d[x * 4 + 3] = keepAlpha ? s[x * 4 + 3] : 0xFF;
+        }
+    }
+}
+
+std::vector<unsigned char> make_src(int w, int h, int bpp, int srcStride, unsigned seed)
+{
+    std::vector<unsigned char> v(static_cast<std::size_t>(srcStride) * h, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w * bpp; ++x) {
+            v[static_cast<std::size_t>(y) * srcStride + x] =
+                static_cast<unsigned char>((seed + 37 * y + 11 * x) & 0xFF);
+        }
+    }
+    return v;
+}
+
+// 目标缓冲用哨兵填充：任何越界写都会改变哨兵，从而被断言发现。
+constexpr unsigned char kSentinel = 0xA5;
+
+bool compare_rows(const unsigned char* got, const unsigned char* want,
+                  int w, int h, int dstStride, int bpp)
+{
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w * bpp; ++x) {
+            if (got[static_cast<std::size_t>(y) * dstStride + x] !=
+                want[static_cast<std::size_t>(y) * dstStride + x]) return false;
+        }
+    }
+    return true;
+}
+
+bool sentinels_intact(const unsigned char* buf, int total, int w, int h, int dstStride, int bpp)
+{
+    for (int y = 0; y < h; ++y) {
+        for (int x = w * bpp; x < dstStride; ++x)
+            if (buf[static_cast<std::size_t>(y) * dstStride + x] != kSentinel) return false;
+    }
+    for (int i = dstStride * h; i < total; ++i)
+        if (buf[i] != kSentinel) return false;
+    return true;
+}
+
+} // namespace
+
+int main()
+{
+    const int h = 3;
+    // 宽度 1..40：覆盖 SIMD 批（4 像素）与各长度尾像素（1/2/3/4/5 像素余量）。
+    for (int w = 1; w <= 40; ++w) {
+        for (int order = 0; order < 2; ++order) {
+            const bool bgra = order != 0;
+            const int srcStride = w * 3 + 5;
+            const int dstStride = w * 4 + 7;
+            const std::vector<unsigned char> src = make_src(w, h, 3, srcStride, 17u + w);
+            std::vector<unsigned char> got(static_cast<std::size_t>(dstStride) * h, kSentinel);
+            std::vector<unsigned char> want(static_cast<std::size_t>(dstStride) * h, kSentinel);
+            sr_rgb24_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra);
+            ref_rgb24_to_x32(src.data(), w, h, srcStride, want.data(), dstStride, bgra);
+            char label[96];
+            std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s 像素一致",
+                          w, bgra ? "BGRX" : "RGBX");
+            check(compare_rows(got.data(), want.data(), w, h, dstStride, 4), label);
+            std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s 不越界写目标",
+                          w, bgra ? "BGRX" : "RGBX");
+            check(sentinels_intact(got.data(), static_cast<int>(got.size()), w, h, dstStride, 4),
+                  label);
+        }
+
+        for (int variant = 0; variant < 4; ++variant) {
+            const bool bgra = (variant & 1) != 0;
+            const bool keepAlpha = (variant & 2) != 0;
+            const int srcStride = w * 4 + 3;
+            const int dstStride = w * 4 + 9;
+            const std::vector<unsigned char> src = make_src(w, h, 4, srcStride, 91u + w);
+            std::vector<unsigned char> got(static_cast<std::size_t>(dstStride) * h, kSentinel);
+            std::vector<unsigned char> want(static_cast<std::size_t>(dstStride) * h, kSentinel);
+            sr_rgba32_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra, keepAlpha);
+            ref_rgba32_to_x32(src.data(), w, h, srcStride, want.data(), dstStride, bgra, keepAlpha);
+            char label[128];
+            std::snprintf(label, sizeof(label), "rgba32→x32 w=%d %s%s 像素一致", w,
+                          bgra ? "BGRA" : "RGBA", keepAlpha ? "/keepA" : "/fillA");
+            check(compare_rows(got.data(), want.data(), w, h, dstStride, 4), label);
+            std::snprintf(label, sizeof(label), "rgba32→x32 w=%d %s%s 不越界写目标", w,
+                          bgra ? "BGRA" : "RGBA", keepAlpha ? "/keepA" : "/fillA");
+            check(sentinels_intact(got.data(), static_cast<int>(got.size()), w, h, dstStride, 4),
+                  label);
+        }
+    }
+
+    // 单行、无行尾间隙（dstStride == w*4，末行即缓冲末尾）：最容易被 SIMD 越界读的形态。
+    for (int w = 1; w <= 20; ++w) {
+        const int srcStride = w * 3;
+        const std::vector<unsigned char> src = make_src(w, 1, 3, srcStride, 7u + w);
+        std::vector<unsigned char> got(static_cast<std::size_t>(w) * 4, kSentinel);
+        std::vector<unsigned char> want(static_cast<std::size_t>(w) * 4, kSentinel);
+        sr_rgb24_to_x32(src.data(), w, 1, srcStride, got.data(), w * 4, false);
+        ref_rgb24_to_x32(src.data(), w, 1, srcStride, want.data(), w * 4, false);
+        char label[96];
+        std::snprintf(label, sizeof(label), "紧凑缓冲 rgb24 w=%d 像素一致", w);
+        check(got == want, label);
+    }
+
+    // UTF-8 ↔ wchar_t 往返必须与 wchar_t 宽度无关（Win 16 位用代理对、Linux 32 位
+    // 直接存码点）。旧实现无条件写代理对，在 32 位 wchar_t 平台会把一个补充平面
+    // 字符拆成两个字符（emoji/CJK 扩展 B 文本被切碎）。
+    {
+        const char* samples[] = {
+            "ASCII only",
+            "中文测试",
+            "\xE4\xB8\xAD\xF0\x9F\x98\x80",   // 中 + 😀(U+1F600, 4 字节 UTF-8)
+            "\xF0\x9F\x98\x80\xF0\x9F\x98\x81", // 两个 4 字节字符
+            "\xE2\x82\xAC 5",                 // €
+        };
+        for (const char* s : samples) {
+            const std::wstring w = sr_utf8_to_wide(s, std::char_traits<char>::length(s));
+            const std::string back = sr_wide_to_utf8(w.data(), w.size());
+            char label[128];
+            std::snprintf(label, sizeof(label), "UTF-8 往返一致: %.40s", s);
+            check(back == s, label);
+        }
+        // 单个补充平面字符：Windows 16 位 wchar_t 占 2（代理对），其他平台占 1。
+        const std::wstring emoji = sr_utf8_to_wide("\xF0\x9F\x98\x80", 4);
+        check(emoji.size() == (sizeof(wchar_t) == 2 ? 2u : 1u),
+              "UTF-8 4 字节字符按 wchar_t 宽度译码");
+    }
+
+    if (g_fail) {
+        std::printf("test_sdl_compat_pixels: %d FAILED\n", g_fail);
+        return 1;
+    }
+    std::printf("test_sdl_compat_pixels: %d checks passed\n", g_pass);
+    return 0;
+}

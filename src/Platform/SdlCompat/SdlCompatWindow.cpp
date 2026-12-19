@@ -292,6 +292,24 @@ wxPoint sr_screen_logical_to_physical(const wxPoint& lp)
                    static_cast<int>(std::lround(lp.y * primaryScale)));
 }
 
+// 输入法候选窗跟随插入点：SDL 默认把候选窗贴在窗口左上角，中文输入时既遮挡正文
+// 又与光标脱节。把光标矩形（控件客户区逻辑坐标）换算成顶层窗口内物理像素后下发。
+void sr_update_ime_caret(wxWindow* w, int caretX, int caretClientY, int caretH)
+{
+    SrTop* t = sr_top_of(w);
+    if (!t || !t->sdl || !w || !w->impl_) return;
+    int winX = 0, winY = 0;
+    SDL_GetWindowPosition(t->sdl, &winX, &winY);
+    const wxPoint screenLogical = w->ClientToScreen(wxPoint(caretX, caretClientY));
+    const wxPoint phys = sr_screen_logical_to_physical(screenLogical);
+    SDL_Rect r{};
+    r.x = phys.x - winX;
+    r.y = phys.y - winY;
+    r.w = 1;
+    r.h = std::max(1, static_cast<int>(std::lround(caretH * sr_top_scale(t))));
+    SDL_SetTextInputArea(t->sdl, &r, 0);
+}
+
 static void sr_apply_cursor(wxWindow* w)
 {
     if (!w) return;
@@ -465,102 +483,124 @@ bool sr_direct_present_eligible(wxWindow* w)
 }
 
 
-// RGBA32（软件画布缓冲，内存序 R,G,B,A）→ 窗口表面：SDL_ConvertPixels 同样慢，
-// 常见 32 位表面按掩码判序后走行 memcpy / SSSE3 通道交换。
-static bool sr_convert_rgba32_to_surface(const unsigned char* src, int w, int h, int srcStride,
-                                         unsigned char* dst, int dstStride, SDL_Surface* ws,
-                                         const SDL_PixelFormatDetails* fd)
+// RGBA32（软件画布缓冲，内存序 R,G,B,A）/ RGB24 → 窗口表面：SDL_ConvertPixels 通用路径
+// 慢（1260x893 实测 4.6–9.5ms/帧，是平滑滚动的主要瓶颈），常见 32 位表面按掩码判序后
+// 走 SSSE3 通道展开/交换。转换主体抽成 sr_*_to_x32，落屏与回归测试共用一份实现。
+void sr_rgba32_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                      unsigned char* dst, int dstStride, bool bgra, bool keepAlpha)
 {
-    if (!src || !dst || w <= 0 || h <= 0) return false;
-    const int bpp = SDL_BYTESPERPIXEL(ws->format);
-    if (bpp == 4 && fd) {
-        const bool rgbx = (fd->Rmask == 0x000000FFu && fd->Gmask == 0x0000FF00u &&
-                           fd->Bmask == 0x00FF0000u);
-        const bool bgrx = (fd->Rmask == 0x00FF0000u && fd->Gmask == 0x0000FF00u &&
-                           fd->Bmask == 0x000000FFu);
-        const bool alphaKeep = (fd->Amask == 0xFF000000u);
-        if (rgbx && alphaKeep) {
-            for (int y = 0; y < h; ++y)
-                std::memcpy(dst + static_cast<std::size_t>(y) * dstStride,
-                            src + static_cast<std::size_t>(y) * srcStride,
-                            static_cast<std::size_t>(w) * 4);
-            return true;
-        }
-        if (bgrx) {
-            for (int y = 0; y < h; ++y) {
-                const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
-                unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
-                int x = 0;
+    if (!src || !dst || w <= 0 || h <= 0) return;
+    if (!bgra && keepAlpha) {
+        for (int y = 0; y < h; ++y)
+            std::memcpy(dst + static_cast<std::size_t>(y) * dstStride,
+                        src + static_cast<std::size_t>(y) * srcStride,
+                        static_cast<std::size_t>(w) * 4);
+        return;
+    }
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+        unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+        int x = 0;
 #if SR_WIN_X86_SIMD
-                const __m128i sw = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-                const __m128i fill = _mm_set1_epi32(static_cast<int>(alphaKeep ? 0x00000000u : 0xFF000000u));
-                for (; x + 4 <= w; x += 4, s += 16, d += 16) {
-                    __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
-                    v = _mm_shuffle_epi8(v, sw);
-                    if (!alphaKeep) v = _mm_or_si128(v, fill);
-                    _mm_storeu_si128(reinterpret_cast<__m128i*>(d), v);
-                }
-#endif
-                for (; x < w; ++x, s += 4, d += 4) {
-                    d[0] = s[2]; d[1] = s[1]; d[2] = s[0];
-                    d[3] = alphaKeep ? s[3] : 0xFF;
-                }
+        if (bgra) {
+            const __m128i sw = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+            const __m128i fill = _mm_set1_epi32(static_cast<int>(keepAlpha ? 0x00000000u : 0xFF000000u));
+            for (; x + 4 <= w; x += 4, s += 16, d += 16) {
+                __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
+                v = _mm_shuffle_epi8(v, sw);
+                if (!keepAlpha) v = _mm_or_si128(v, fill);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(d), v);
             }
-            return true;
         }
+#endif
+        for (; x < w; ++x, s += 4, d += 4) {
+            if (bgra) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; }
+            else      { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; }
+            d[3] = keepAlpha ? s[3] : 0xFF;
+        }
+    }
+}
+
+void sr_rgb24_to_x32(const unsigned char* src, int w, int h, int srcStride,
+                     unsigned char* dst, int dstStride, bool bgra)
+{
+    if (!src || !dst || w <= 0 || h <= 0) return;
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
+        unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
+        int x = 0;
+#if SR_WIN_X86_SIMD
+        const __m128i sh = _mm_setr_epi8(0, 1, 2, -128, 3, 4, 5, -128,
+                                         6, 7, 8, -128, 9, 10, 11, -128);
+        const __m128i fill = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+        // 一次 16 字节装载只消耗 12 字节源数据：必须留出 ≥6 像素余量，否则最后一组
+        // 会读到行尾之外（末行即缓冲之外，属于堆越界读）。
+        for (; x + 6 <= w; x += 4, s += 12, d += 16) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
+            __m128i o = _mm_shuffle_epi8(v, sh);
+            o = _mm_or_si128(o, fill);
+            if (bgra) {
+                o = _mm_shuffle_epi8(o, _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7,
+                                                      10, 9, 8, 11, 14, 13, 12, 15));
+            }
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(d), o);
+        }
+#endif
+        for (; x < w; ++x, s += 3, d += 4) {
+            const unsigned char r = s[0], g = s[1], b = s[2];
+            if (bgra) { d[0] = b; d[1] = g; d[2] = r; }
+            else      { d[0] = r; d[1] = g; d[2] = b; }
+            d[3] = 0xFF;
+        }
+    }
+}
+
+namespace {
+// 32 位表面的内存字节序：Rmask 在低 8 位 → 首字节是 R；在 16 位 → 首字节是 B。
+struct SrSurfaceOrder {
+    bool fast = false;   // 命中已知 32 位排列，可走手写展开
+    bool bgra = false;
+    bool keepAlpha = false;
+};
+SrSurfaceOrder sr_surface_order32(SDL_Surface* ws, const SDL_PixelFormatDetails* fd)
+{
+    SrSurfaceOrder o;
+    if (!ws || !fd || SDL_BYTESPERPIXEL(ws->format) != 4) return o;
+    const bool rgbx = (fd->Rmask == 0x000000FFu && fd->Gmask == 0x0000FF00u &&
+                       fd->Bmask == 0x00FF0000u);
+    const bool bgrx = (fd->Rmask == 0x00FF0000u && fd->Gmask == 0x0000FF00u &&
+                       fd->Bmask == 0x000000FFu);
+    if (!rgbx && !bgrx) return o;
+    o.fast = true;
+    o.bgra = bgrx;
+    o.keepAlpha = (fd->Amask == 0xFF000000u);
+    return o;
+}
+
+bool sr_convert_rgba32_to_surface(const unsigned char* src, int w, int h, int srcStride,
+                                  unsigned char* dst, int dstStride, SDL_Surface* ws,
+                                  const SDL_PixelFormatDetails* fd)
+{
+    if (!src || !dst || !ws || w <= 0 || h <= 0) return false;
+    const SrSurfaceOrder o = sr_surface_order32(ws, fd);
+    if (o.fast) {
+        sr_rgba32_to_x32(src, w, h, srcStride, dst, dstStride, o.bgra, o.keepAlpha);
+        return true;
     }
     return SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_RGBA32, src, srcStride, ws->format, dst, dstStride);
 }
 
-// RGB24 → 窗口表面：SDL_ConvertPixels 走通用路径，1260x893 实测 4.6–9.5ms/帧，
-// 是平滑滚动的主要瓶颈。窗口表面在 Windows 上恒为 32 位 RGB 序(ARGB8888/XRGB8888)，
-// 这里按掩码选择 SIMD 展开，其余格式才回退 SDL 通用转换。
-static bool sr_convert_rgb24_to_surface(const unsigned char* src, int w, int h, int srcStride,
-                                        unsigned char* dst, int dstStride, SDL_Surface* ws,
-                                        const SDL_PixelFormatDetails* fd)
+bool sr_convert_rgb24_to_surface(const unsigned char* src, int w, int h, int srcStride,
+                                 unsigned char* dst, int dstStride, SDL_Surface* ws,
+                                 const SDL_PixelFormatDetails* fd)
 {
-    if (!src || !dst || w <= 0 || h <= 0) return false;
-    const int bpp = SDL_BYTESPERPIXEL(ws->format);
-    if (bpp == 4 && fd) {
-        // 内存字节序判定：Rmask 低 8 位 → 内存首字节是 R（RGBX）；Rmask 在 16 位 → BGRX。
-        const bool rgbx = (fd->Rmask == 0x000000FFu && fd->Gmask == 0x0000FF00u &&
-                           fd->Bmask == 0x00FF0000u);
-        const bool bgrx = (fd->Rmask == 0x00FF0000u && fd->Gmask == 0x0000FF00u &&
-                           fd->Bmask == 0x000000FFu);
-        if (rgbx || bgrx) {
-            for (int y = 0; y < h; ++y) {
-                const unsigned char* s = src + static_cast<std::size_t>(y) * srcStride;
-                unsigned char* d = dst + static_cast<std::size_t>(y) * dstStride;
-                int x = 0;
-#if SR_WIN_X86_SIMD
-                const __m128i sh = _mm_setr_epi8(0, 1, 2, -128, 3, 4, 5, -128,
-                                                 6, 7, 8, -128, 9, 10, 11, -128);
-                const __m128i fill = _mm_set1_epi32(static_cast<int>(0xFF000000u));
-                for (; x + 4 <= w; x += 4, s += 12, d += 16) {
-                    const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
-                    __m128i o = _mm_shuffle_epi8(v, sh);
-                    o = _mm_or_si128(o, fill);
-                    if (bgrx) {
-                        o = _mm_shuffle_epi8(o, _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7,
-                                                              10, 9, 8, 11, 14, 13, 12, 15));
-                    }
-                    _mm_storeu_si128(reinterpret_cast<__m128i*>(d), o);
-                }
-                s -= static_cast<std::size_t>(x) / 4 * 12;
-                d -= static_cast<std::size_t>(x) / 4 * 16;
-                if (x > 0) { s += static_cast<std::size_t>(x) * 3; d += static_cast<std::size_t>(x) * 4; }
-#endif
-                for (; x < w; ++x, s += 3, d += 4) {
-                    const unsigned char r = s[0], g = s[1], b = s[2];
-                    if (rgbx) { d[0] = r; d[1] = g; d[2] = b; }
-                    else      { d[0] = b; d[1] = g; d[2] = r; }
-                    d[3] = 0xFF;
-                }
-            }
-            return true;
-        }
+    if (!src || !dst || !ws || w <= 0 || h <= 0) return false;
+    const SrSurfaceOrder o = sr_surface_order32(ws, fd);
+    if (o.fast) {
+        sr_rgb24_to_x32(src, w, h, srcStride, dst, dstStride, o.bgra);
+        return true;
     }
-    if (bpp == 3) {
+    if (SDL_BYTESPERPIXEL(ws->format) == 3) {
         for (int y = 0; y < h; ++y)
             std::memcpy(dst + static_cast<std::size_t>(y) * dstStride,
                         src + static_cast<std::size_t>(y) * srcStride, static_cast<std::size_t>(w) * 3);
@@ -568,6 +608,7 @@ static bool sr_convert_rgb24_to_surface(const unsigned char* src, int w, int h, 
     }
     return SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_RGB24, src, srcStride, ws->format, dst, dstStride);
 }
+} // namespace
 
 bool sr_direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx)
 {
@@ -1055,7 +1096,9 @@ static void sr_create_sdl_window(wxWindow* w, SrTop* t)
     } else {
         SDL_SetWindowPosition(t->sdl, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     }
-    SDL_StartTextInput(t->sdl);
+    // 弹层（菜单/浮层）是 NOT_FOCUSABLE 独立窗口，启动文本输入只会让输入法
+    // 把候选窗挂到一个永不可键入的窗口上。
+    if (!popup) SDL_StartTextInput(t->sdl);
 #if defined(_WIN32)
     sr_apply_titlebar_sdl(t->sdl);
 #endif
@@ -2271,7 +2314,9 @@ bool wxTextCtrl::sr_default_event(wxEvent& ev)
                 case 'C': sr_clip_copy_cut(this, false); return true;
                 case 'X': sr_clip_copy_cut(this, true); return true;
                 case 'V': sr_clip_paste(this); return true;
-                default: return true;
+                // 未知 Ctrl 组合交回事件链（父窗/加速键表），否则输入框聚焦时
+                // Ctrl+F 等全局快捷键会被这里静默吞掉。
+                default: return false;
             }
         }
         auto moveCaret = [&](int d, bool select) {
@@ -2349,6 +2394,7 @@ bool wxTextCtrl::sr_default_event(wxEvent& ev)
                     dc.SetPen(wxPen(fg, 1));
                     const int ch = sr_line_height_px(GetFont()) - 4;
                     dc.DrawLine(x, 2, x, 2 + ch);
+                    sr_update_ime_caret(this, x, 2, ch);
                     caretDrawn = true;
                 }
                 const bool selected = focused && i >= s0 && i < s1;
@@ -2369,6 +2415,7 @@ bool wxTextCtrl::sr_default_event(wxEvent& ev)
                 dc.SetPen(wxPen(fg, 1));
                 const int ch = sr_line_height_px(GetFont()) - 4;
                 dc.DrawLine(x, 2, x, 2 + ch);
+                sr_update_ime_caret(this, x, 2, ch);
             }
         }
         return true;
