@@ -31,6 +31,8 @@ public:
     std::string resolve_path(std::string base_url, std::string href) override;
     bool is_paged() const override { return true; }
     bool is_image_paged() const override { return true; }
+    // SIMP-15：ComicInfo.xml 元数据（无该文件时 present=false）
+    const BookComicInfo& get_comic_info() const override;
 
 private:
     struct Impl;

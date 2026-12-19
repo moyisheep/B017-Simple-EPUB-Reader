@@ -1,4 +1,5 @@
 #include "CbrBook.h"
+#include "ComicInfo.h"
 #include "RarUnpack.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
@@ -153,6 +154,8 @@ struct CBRBook::Impl {
     bool loaded = false;
     // 超过 CBR_MAX_PAGES 被截断时置位（页数未知，只报「已截断」）
     bool page_truncated = false;
+    // ComicInfo.xml（可选）：漫画元数据与「书里声明的阅读方向」
+    BookComicInfo comic_info;
 
     void clear_state() {
         loaded = false;
@@ -170,6 +173,7 @@ struct CBRBook::Impl {
         error.clear();
         error_kind = LoadErrorKind::None;
         page_truncated = false;
+        comic_info = BookComicInfo();
         page_cache.clear();
         cache_bytes = 0;
         run.unpacker.reset();
@@ -597,6 +601,19 @@ bool CBRBook::load(const std::string& path) {
         if (impl->page_idx.size() >= CBR_MAX_PAGES) break;
     }
     if (impl->page_idx.size() >= CBR_MAX_PAGES) impl->page_truncated = true;
+    // ComicInfo.xml：可选元数据；条目可能是 store 也可能是压缩/solid 链，
+    // 走与取页相同的 decode_entry（≤1MB 才读，失败静默忽略）。
+    for (uint32_t i = 0; i < impl->entries.size(); ++i) {
+        std::string lc = bookutil::ascii_lower(impl->entries[i].name);
+        if (lc.size() < 14 || lc.compare(lc.size() - 14, 14, "comicinfo.xml") != 0) continue;
+        // solid/加密条目跳过：读它会把解包链状态推到中途，影响后续取页的检查点。
+        if (impl->entries[i].solid || impl->entries[i].encrypted) break;
+        std::vector<uint8_t> raw = impl->decode_entry(static_cast<size_t>(i));
+        if (raw.empty() || raw.size() > 1024 * 1024) break;
+        const std::string xml(reinterpret_cast<const char*>(raw.data()), raw.size());
+        bookutil::parse_comic_info(bookutil::comic_xml_to_utf8(xml), impl->comic_info);
+        break;
+    }
     std::sort(impl->page_idx.begin(), impl->page_idx.end(),
               [this](uint32_t a, uint32_t b) {
                   return natural_less(impl->entries[a].name, impl->entries[b].name);
@@ -741,12 +758,22 @@ BookFormatInfo CBRBook::format_info() const {
     info.raw_info["rar_version"] = impl->is_rar5 ? "RAR5" : "RAR4";
     info.raw_info["page_count"] = std::to_string(impl->page_idx.size());
     if (impl->page_truncated) info.raw_info["pages_truncated"] = "1";
+    if (impl->comic_info.present) {
+        info.raw_info["comicinfo"] = "1";
+        if (!impl->comic_info.series.empty()) info.raw_info["series"] = impl->comic_info.series;
+        if (!impl->comic_info.volume.empty()) info.raw_info["volume"] = impl->comic_info.volume;
+        if (!impl->comic_info.number.empty()) info.raw_info["number"] = impl->comic_info.number;
+        if (impl->comic_info.manga_hint != 0)
+            info.raw_info["manga"] = impl->comic_info.manga_hint > 0 ? "rtl" : "ltr";
+    }
     info.raw_info["archive_entries"] = std::to_string(impl->entries.size());
     info.raw_info["encrypted_entries"] = std::to_string(encrypted);
     info.raw_info["solid_entries"] = std::to_string(solid);
     if (!impl->title.empty()) info.raw_info["title"] = impl->title;
     return info;
 }
+
+const BookComicInfo& CBRBook::get_comic_info() const { return impl->comic_info; }
 
 std::vector<OCFRef>& CBRBook::get_spine() { return impl->spine; }
 OCFPackage& CBRBook::get_ocf_package() { return impl->package; }

@@ -1,4 +1,5 @@
 #include "CbzBook.h"
+#include "ComicInfo.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include <miniz/miniz.h>
@@ -86,6 +87,8 @@ struct CBZBook::Impl {
     bool loaded = false;
     // 超过 CBZ_MAX_PAGES 被裁掉的页数（0 = 未截断）
     size_t truncated_pages = 0;
+    // ComicInfo.xml（可选）：漫画元数据与「书里声明的阅读方向」
+    BookComicInfo comic_info;
     // 按需加载：解压页有界 LRU 缓存（字节预算 + 条目数），F5 跨条目累计闸门。
     bookutil::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
         CBZ_PAGE_CACHE_BYTES, CBZ_PAGE_CACHE_ENTRIES};
@@ -105,6 +108,7 @@ struct CBZBook::Impl {
         error.clear();
         error_kind = LoadErrorKind::None;
         truncated_pages = 0;
+        comic_info = BookComicInfo();
         page_cache.clear();
         gate.reset();
     }
@@ -193,6 +197,24 @@ bool CBZBook::load(const std::string& path) {
                 continue;
             impl->page_names.emplace_back(name);
         }
+    }
+    // ComicInfo.xml：可选元数据（常见于根目录，也可能在子目录里）。只读 ≤1MB。
+    for (unsigned i = 0; i < n; ++i) {
+        char cname[512] = {};
+        if (!mz_zip_reader_get_filename(&impl->zip, i, cname, sizeof(cname))) continue;
+        const std::string lc = bookutil::ascii_lower(cname);
+        if (lc.size() < 14) continue;
+        if (lc.compare(lc.size() - 14, 14, "comicinfo.xml") != 0) continue;
+        mz_zip_archive_file_stat st{};
+        if (!mz_zip_reader_file_stat(&impl->zip, i, &st)) break;
+        if (st.m_uncomp_size == 0 || st.m_uncomp_size > 1024 * 1024) break;
+        size_t out_len = 0;
+        void* data = mz_zip_reader_extract_to_heap(&impl->zip, i, &out_len, 0);
+        if (!data) break;
+        std::string xml(reinterpret_cast<const char*>(data), out_len);
+        mz_free(data);
+        bookutil::parse_comic_info(bookutil::comic_xml_to_utf8(xml), impl->comic_info);
+        break;
     }
     std::sort(impl->page_names.begin(), impl->page_names.end(), natural_less);
     if (impl->page_names.size() > CBZ_MAX_PAGES) {
@@ -363,9 +385,19 @@ BookFormatInfo CBZBook::format_info() const {
     info.raw_info["page_count"] = std::to_string(impl->page_names.size());
     if (impl->truncated_pages > 0)
         info.raw_info["pages_truncated"] = std::to_string(impl->truncated_pages);
+    if (impl->comic_info.present) {
+        info.raw_info["comicinfo"] = "1";
+        if (!impl->comic_info.series.empty()) info.raw_info["series"] = impl->comic_info.series;
+        if (!impl->comic_info.volume.empty()) info.raw_info["volume"] = impl->comic_info.volume;
+        if (!impl->comic_info.number.empty()) info.raw_info["number"] = impl->comic_info.number;
+        if (impl->comic_info.manga_hint != 0)
+            info.raw_info["manga"] = impl->comic_info.manga_hint > 0 ? "rtl" : "ltr";
+    }
     if (!impl->title.empty()) info.raw_info["title"] = impl->title;
     return info;
 }
+
+const BookComicInfo& CBZBook::get_comic_info() const { return impl->comic_info; }
 
 std::vector<OCFRef>& CBZBook::get_spine() { return impl->spine; }
 OCFPackage& CBZBook::get_ocf_package() { return impl->package; }

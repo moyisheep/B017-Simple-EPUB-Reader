@@ -104,6 +104,20 @@ struct BookIndexEntry {
     std::string anchor;
 };
 
+// SIMP-15：ComicInfo.xml（Anansi 漫画元数据约定，CBZ/CBR 内的可选文件）。
+// 阅读方向的认定口径：manga_hint = 1 表示书里声明「右→左」（YesAndRightToLeft），
+// -1 表示「左→右」，0 = 未声明/未知（由用户设置或全局默认决定）。
+// 元数据只是「书的属性」，优先级由 App 决定：用户显式设置 > 本书元数据 > 全局默认。
+struct BookComicInfo {
+    bool present = false;
+    std::string series;
+    std::string title;
+    std::string number;
+    std::string volume;
+    int page_count = 0;
+    int manga_hint = 0;
+};
+
 // 纯内容访问结果：章节 HTML 与相对资源基址的原子配对。
 // 旧接口 get_string + get_current_dir 依赖“最后一次取章”的隐式状态，跨章预取
 // 并行时会串基址；新链路一律走 get_content，不再回读隐式当前目录。
@@ -243,6 +257,12 @@ public:
     virtual const std::vector<BookIndexEntry>& get_topic_index() const {
         static const std::vector<BookIndexEntry> empty_index;
         return empty_index;
+    }
+
+    // 漫画元数据（ComicInfo.xml）：仅 CBZ/CBR 覆盖，其余格式返回空（present=false）。
+    virtual const BookComicInfo& get_comic_info() const {
+        static const BookComicInfo empty_info;
+        return empty_info;
     }
 
 protected:
