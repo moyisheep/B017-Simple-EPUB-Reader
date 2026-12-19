@@ -30,6 +30,7 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/MobiBook.cpp
     src/Book/MobiImage.cpp
     src/Book/TxtBook.cpp
+    src/Book/WordCount.cpp
 )
 
 add_library(core STATIC

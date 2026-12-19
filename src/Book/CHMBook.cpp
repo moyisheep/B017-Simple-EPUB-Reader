@@ -1,6 +1,7 @@
 #include "CHMBook.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
+#include "WordCount.h"
 #include <cstdint>
 #include <cstring>
 #include <cctype>
@@ -666,6 +667,9 @@ struct CHMBook::Impl {
     std::unordered_map<std::string, uint32_t> topic_by_key; // lower(path) → spine 序
     std::map<size_t, std::string> html_cache;  // 已改写主题 HTML
     size_t html_cache_bytes = 0;
+    // 字数惰性统计（首次 get_total_words 计算后缓存）
+    size_t total_words = 0;
+    bool words_computed = false;
 
     OCFPackage package;
     std::vector<OCFRef> spine;
@@ -708,6 +712,8 @@ struct CHMBook::Impl {
         topic_by_key.clear();
         html_cache.clear();
         html_cache_bytes = 0;
+        total_words = 0;
+        words_computed = false;
         package = OCFPackage();
         spine.clear();
     }
@@ -1602,6 +1608,29 @@ std::string CHMBook::get_current_dir() { return impl->current_dir; }
 std::string CHMBook::get_title() { return impl->title; }
 std::string CHMBook::get_author() { return {}; }
 std::string CHMBook::get_version() { return "CHM"; }
+
+size_t CHMBook::get_total_words() {
+    std::vector<std::string> hrefs;
+    {
+        std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+        if (impl->words_computed) return impl->total_words;
+        hrefs.reserve(impl->spine.size());
+        for (const auto& r : impl->spine) hrefs.push_back(r.href);
+    }
+    // 逐主题取正文（命中主题缓存则零解压）后去标签计数。
+    size_t total = 0;
+    for (const auto& href : hrefs) {
+        const std::string html = get_string(href);
+        if (html.empty()) continue;
+        total += bookword::count_html(html);
+    }
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->words_computed) {
+        impl->total_words = total;
+        impl->words_computed = true;
+    }
+    return impl->total_words;
+}
 
 std::string CHMBook::get_chapter_name_by_id(int spine_id) {
     if (spine_id < 0 || static_cast<size_t>(spine_id) >= impl->topic_labels.size())

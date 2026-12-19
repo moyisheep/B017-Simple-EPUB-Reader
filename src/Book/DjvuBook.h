@@ -49,6 +49,10 @@ public:
     bool get_page_text_lines(int page_index,
                              std::vector<sel::PageTextLine>& out) const override;
 
+    // 字数：首查时逐页解析文本层计数（无文本层的纯扫描页计 0），结果缓存。
+    size_t get_total_words() override;
+    bool defer_word_count() const override { return true; }
+
     // 是否存在 NAVM 文档大纲（false = 目录为逐页索引回退，供目录面板插说明行）。
     bool has_outline() const;
     // 页旋转（INFO flags 低 3 位：0/1/2/3 → 0/90/180/270 度），供渲染与诊断。

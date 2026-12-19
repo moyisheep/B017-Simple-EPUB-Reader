@@ -1,4 +1,5 @@
 #include "DjvuBook.h"
+#include "WordCount.h"
 #include "TextUtil.h"
 #include <fstream>
 #include <sstream>
@@ -302,6 +303,9 @@ struct DjVuBook::Internal {
     };
     std::map<int, PageImageEntry> img_cache;
     size_t img_bytes = 0;
+    // 字数惰性统计（首次 get_total_words 计算后缓存）
+    size_t total_words = 0;
+    bool words_computed = false;
 
     // 并发契约（同 EPUBBook::m_zipMtx）：页缓存与解码组件状态可变，
     // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
@@ -333,6 +337,8 @@ struct DjVuBook::Internal {
         img_cache.clear();
         img_order.clear();
         img_bytes = 0;
+        total_words = 0;
+        words_computed = false;
     }
 
     void cache_touch(int idx, std::vector<uint8_t> data, bool png,
@@ -1973,6 +1979,33 @@ bool DjVuBook::get_page_text_lines(int page_index,
         out.push_back(std::move(l));
     }
     return !out.empty();
+}
+
+size_t DjVuBook::get_total_words() {
+    size_t page_count = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+        if (impl->words_computed) return impl->total_words;
+        page_count = impl->pages.size();
+    }
+    size_t total = 0;
+    std::vector<sel::PageTextLine> lines;
+    for (size_t p = 0; p < page_count; ++p) {
+        if (!get_page_text_lines(static_cast<int>(p), lines)) continue;
+        for (const auto& ln : lines) {
+            if (!ln.words.empty()) {
+                total += ln.words.size();
+            } else {
+                total += bookword::count_text(ln.text);
+            }
+        }
+    }
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->words_computed) {
+        impl->total_words = total;
+        impl->words_computed = true;
+    }
+    return impl->total_words;
 }
 
 int DjVuBook::page_rotation(int page_index) const {

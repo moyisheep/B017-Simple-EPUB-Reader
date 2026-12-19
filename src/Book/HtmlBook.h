@@ -26,6 +26,8 @@ public:
     std::string get_author() override;
     std::string get_version() override;
     std::vector<uint32_t> get_chapter_text_sizes() override;
+    size_t get_total_words() override;
+    bool defer_word_count() const override { return true; }
     BookFormatInfo format_info() const override;
     std::vector<OCFRef>& get_spine() override;
     OCFPackage& get_ocf_package() override;

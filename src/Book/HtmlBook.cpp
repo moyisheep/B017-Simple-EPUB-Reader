@@ -1,5 +1,6 @@
 #include "HtmlBook.h"
 #include "TextUtil.h"
+#include "WordCount.h"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -89,6 +90,9 @@ struct HtmlBook::Impl {
     // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
     std::string error;
     LoadErrorKind error_kind = LoadErrorKind::None;
+    // 字数惰性统计（首次 get_total_words 计算后缓存）
+    size_t total_words = 0;
+    bool words_computed = false;
     // load_from_html() 成功置位；clear()/load 失败复位。format_info() 据此拒绝
     // 在未成功 load 的实例上拼装派生数据，避免返回"看似有效"的默认信息。
     bool loaded = false;
@@ -108,6 +112,8 @@ struct HtmlBook::Impl {
         spine.clear();
         error.clear();
         error_kind = LoadErrorKind::None;
+        total_words = 0;
+        words_computed = false;
         loaded = false;
     }
 };
@@ -357,6 +363,21 @@ std::string HtmlBook::get_current_dir() { std::lock_guard<std::recursive_mutex> 
 std::string HtmlBook::get_title() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->title; }
 std::string HtmlBook::get_author() { return {}; }
 std::string HtmlBook::get_version() { return "HTML"; }
+
+size_t HtmlBook::get_total_words() {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (impl->words_computed) return impl->total_words;
+    size_t total = 0;
+    if (impl->html_chunks.empty()) {
+        if (!impl->html.empty()) total = bookword::count_html(impl->html);
+    } else {
+        for (const auto& s : impl->html_chunks)
+            total += bookword::count_html(s);
+    }
+    impl->total_words = total;
+    impl->words_computed = true;
+    return total;
+}
 
 std::vector<uint32_t> HtmlBook::get_chapter_text_sizes() {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);

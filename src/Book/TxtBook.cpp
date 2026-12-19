@@ -1,6 +1,7 @@
 #include "TxtBook.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
+#include "WordCount.h"
 #include <fstream>
 #include <algorithm>
 #include <cstring>
@@ -114,6 +115,9 @@ struct TextBook::Impl {
     std::vector<ChunkIndex> chunks;        // 块字节区间 + 目录标签（惰性取块）
     OCFPackage package;
     std::vector<OCFRef> spine;
+    // 字数惰性统计（首次 get_total_words 计算后缓存；不参与 load 热路径）
+    size_t total_words = 0;
+    bool words_computed = false;
     // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
     std::string error;
     LoadErrorKind error_kind = LoadErrorKind::None;
@@ -134,6 +138,8 @@ struct TextBook::Impl {
         spine.clear();
         error.clear();
         error_kind = LoadErrorKind::None;
+        total_words = 0;
+        words_computed = false;
         html_cache.clear();
         loaded = false;
     }
@@ -386,6 +392,47 @@ std::string TextBook::get_current_dir() { std::lock_guard<std::mutex> lk(impl->m
 std::string TextBook::get_title() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->title; }
 std::string TextBook::get_author() { return {}; }
 std::string TextBook::get_version() { return "TXT"; }
+
+size_t TextBook::get_total_words() {
+    // 锁内只取快照（块区间/编码/路径），读取与计数在锁外进行，
+    // 避免字数统计长时间占锁拖慢 UI 的 get_string。
+    std::vector<Impl::ChunkIndex> chunks;
+    TxtEnc enc = TxtEnc::Utf8;
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lk(impl->mtx);
+        if (impl->words_computed) return impl->total_words;
+        chunks = impl->chunks;
+        enc = impl->enc;
+        path = impl->book_path;
+    }
+    if (path.empty() || chunks.empty()) {
+        std::lock_guard<std::mutex> lk(impl->mtx);
+        impl->words_computed = true;
+        return 0;
+    }
+    // 按块区间重开文件读取并计数：不驻留正文，单块 ≤512KB，内存有界。
+    std::ifstream f(bookutil::os_path(path), std::ios::binary);
+    if (!f) return 0;   // 文件已不可读：不缓存 0，下次再试
+    size_t total = 0;
+    std::vector<uint8_t> buf;
+    for (const auto& c : chunks) {
+        if (c.length == 0) continue;
+        buf.resize(static_cast<size_t>(c.length));
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(c.offset), std::ios::beg);
+        if (!f.read(reinterpret_cast<char*>(buf.data()),
+                    static_cast<std::streamsize>(buf.size())))
+            continue;
+        total += bookword::count_text(decode_range(buf, enc));
+    }
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    if (!impl->words_computed) {
+        impl->total_words = total;
+        impl->words_computed = true;
+    }
+    return impl->total_words;
+}
 
 std::vector<uint32_t> TextBook::get_chapter_text_sizes() {
     std::lock_guard<std::mutex> lk(impl->mtx);
