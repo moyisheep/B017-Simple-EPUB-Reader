@@ -35,6 +35,11 @@ std::unordered_map<std::uint32_t, FT_Face> g_cp_face_cache;
 // FreeType 全局递归锁：字面库（sys_faces/FT_New_Face）与字面操作（set_size/load_glyph）
 // 跨线程共享，须串行化。定义于此以便 FontLibrary 方法使用。
 std::recursive_mutex g_ft_mtx;
+// 克隆面代际号：clear_thread_faces() 递增，各线程池按此丢弃失效条目。
+std::atomic<std::uint64_t> g_face_gen{0};
+// hb_font 代际号：克隆面被淘汰/释放、hb 缓存被清空时递增；各线程下次 shaping 前
+// 销毁自己那份 hb_font（hb_font_t 不跨线程共享，只能各自失效）。
+std::atomic<std::uint64_t> g_hb_gen{0};
 FcConfig* fc_config()
 {
     std::lock_guard<std::mutex> lk(g_fc_mtx);
@@ -124,6 +129,10 @@ void FontLibrary::release_all()
     mem_face_cache.clear();
     sources.clear();
     font_data.clear();
+    // 释放后再代际失效一次：本函数可能由测试显式调用后又有新绘制，其他线程残留的
+    // 池条目/hb 字体必须丢弃（池只丢索引，不会二次 FT_Done_Face）。
+    g_face_gen.fetch_add(1, std::memory_order_relaxed);
+    g_hb_gen.fetch_add(1, std::memory_order_relaxed);
 }
 
 FontLibrary::~FontLibrary()
@@ -285,15 +294,12 @@ struct TlFacePool {
     // 否则池里残留的是已 FT_Done_Face 的悬垂指针。
     std::uint64_t gen = 0;
 };
-// 克隆面代际号：clear_thread_faces() 递增，各线程池按此丢弃失效条目。
-std::atomic<std::uint64_t> g_face_gen{0};
-// hb_font 代际号：克隆面被淘汰/释放、hb 缓存被清空时递增；各线程下次 shaping 前
-// 销毁自己那份 hb_font（hb_font_t 不跨线程共享，只能各自失效）。
-std::atomic<std::uint64_t> g_hb_gen{0};
 TlFacePool& tl_pool()
 {
-    static thread_local TlFacePool* pool = new TlFacePool();
-    return *pool;
+    // 普通 thread_local（不是 new 出来的）：析构只清两个容器，不触碰 FT_Library，
+    // 因此线程退出时销毁是安全的 —— 克隆面本身的所有权在 FontLibrary::thread_faces。
+    static thread_local TlFacePool pool;
+    return pool;
 }
 } // namespace
 
@@ -453,7 +459,9 @@ namespace {
 // 注意：hb-ft 的 scale 在创建时取自 face 当前尺寸，字面会被不同字号复用，因此取出后
 // 统一 hb_ft_font_changed() 刷新一次。
 // 缓存是线程局部的：hb_font_t 内含可变状态，跨线程共享必须整体加锁，而线程字面的
-// 前提就是不共享；键里的 face 是「本线程克隆面」，因此不会命中其他线程的项。
+// 前提就是不共享。键因此用「本线程克隆面」的地址（每线程唯一、生命周期由
+// FontLibrary::thread_faces 管），不需要再引入 FaceSourceId —— 那会把不同线程的
+// hb_font 混进同一格，正是要避免的共享。
 struct HbFontKey {
     FT_Face face; int size_q;
     bool operator==(const HbFontKey& o) const { return face == o.face && size_q == o.size_q; }
@@ -567,7 +575,8 @@ struct GlyphCache {
 
     const CachedGlyph* get_or_create_locked(const GlyphKey& key, FT_Face face,
                                             FT_UInt glyph, float px) {
-        // 锁序约定：调用方已持 g_ft_mtx，本函数再取 mtx（ft → glyph）。
+        // 只保护本表；FT 加载用的是调用方传入的「本线程字面」，与锁无关。
+        // 锁序约定：退化共享 canonical 时调用方先持 g_ft_mtx，再进本表（ft → glyph）。
         std::lock_guard<std::mutex> lk(mtx);
         auto it = map.find(key);
         if (it != map.end()) return &it->second;
