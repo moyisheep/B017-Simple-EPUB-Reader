@@ -47,7 +47,21 @@ struct ThemeTokens {
     ColorRGBA8 danger;         // 错误标记、错误码
     ColorRGBA8 warning;        // 警告、截断提示
     ColorRGBA8 success;        // 完成、校验通过
+
+    // 字段数守卫：所有 token 只有 ColorRGBA8 与唯一的 Color4F 两种形态且无填充，
+    // 因此 sizeof 可反推字段数。新增字段必须同步 +1，否则下面的 static_assert
+    // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
+    // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
+    static constexpr int kFieldCount = 20;
 };
+
+static_assert(sizeof(ThemeTokens) ==
+                  (ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F),
+              "ThemeTokens 字段数变了：请同步 kFieldCount、五套预设的逐字段赋值与 test_theme_tokens");
+
+// 预设 token（含派生面，任何字段都不会留空）。自定义主题以明暗最近的一档作
+// 语义色基准，避免 danger/warning/success 在自定义色下留空。
+ThemeTokens preset_tokens(int preset_id);
 
 // 填充派生 token（accent_soft / track_bg）。预设与自定义主题统一走此函数，
 // 保证「单一强调色 + 细轨」在各主题下的一致性。

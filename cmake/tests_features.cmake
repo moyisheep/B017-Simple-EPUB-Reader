@@ -247,6 +247,18 @@ target_include_directories(test_theme_snapshot PRIVATE
 target_compile_features(test_theme_snapshot PRIVATE cxx_std_17)
 add_test(NAME theme_snapshot COMMAND test_theme_snapshot)
 
+# 主题 token 完整性：五套预设 + 自定义主题都不允许出现空 token（v3 错位事故守卫）。
+add_executable(test_theme_tokens
+    tests/unit/test_theme_tokens.cpp
+    src/Core/Theme.cpp
+    src/Core/CustomTheme.cpp
+)
+target_include_directories(test_theme_tokens PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+)
+target_compile_features(test_theme_tokens PRIVATE cxx_std_17)
+add_test(NAME theme_tokens COMMAND test_theme_tokens)
+
 # F7：系统深浅色只读探测冒烟（Windows 注册表只读；非 Windows Unknown）。
 add_executable(test_system_appearance
     tests/unit/test_system_appearance.cpp
