@@ -141,6 +141,9 @@ target_link_libraries(test_perf_baseline PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_perf_baseline PRIVATE cxx_std_17)
 if(WIN32)
     target_link_libraries(test_perf_baseline PRIVATE psapi)
+    # 运行期依赖部署：pdfium 只在「exe 目录」与「exe 目录/third_party/pdfium」两处找，
+    # 不部署的话 PDF 两本书整段 SKIP，基线里就永久没有 PDF 指标。
+    sr_test_deploy_runtime(test_perf_baseline)
 endif()
 # 性能回归（2026-12-19）：15 帧取 p50/p95，与 tests/perf/perf-baseline.json 比对，
 # 超阈值退出码 1。Release 真红；Debug 只警告（SR_PERF_STRICT=1 可强制）。

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "meta": {
+    "platform": "windows",
+    "build_type": "Release",
+    "cpu": "Intel64 Family 6 Model 158 Stepping 9, GenuineIntel",
+    "cores": 4,
+    "view": "900x680",
+    "frames": 15,
+    "git": "c1c3549",
+    "recorded_at": "2026-12-19T17:28:32"
+  },
+  "rows": [
+    {"fmt": "PDF", "book": "Robin Williams Design Workshop, - Robin Williams.pdf", "open_ms": 415.471, "layout_ms": 137.367, "first_paint_ms": 5.274, "frame_p50_ms": 7.494, "frame_p95_ms": 10.540, "draw_mean_ms": 7.260, "switch_mean_ms": 138.096},
+    {"fmt": "PDF", "book": "sample2.pdf", "open_ms": 3.303, "layout_ms": 172.140, "first_paint_ms": 5.799, "frame_p50_ms": 5.424, "frame_p95_ms": 6.761, "draw_mean_ms": 5.322, "switch_mean_ms": 280.426},
+    {"fmt": "EPUB", "book": "PRINCIPLES OF GEOLOGY - Charles Lyell.epub", "open_ms": 11.713, "layout_ms": 1066.876, "first_paint_ms": 9.571, "frame_p50_ms": 4.927, "frame_p95_ms": 11.274, "draw_mean_ms": 6.570, "switch_mean_ms": 19.785},
+    {"fmt": "EPUB", "book": "The Science of Good Cooking - Cook's Illustrated.epub", "open_ms": 114.008, "layout_ms": 1088.570, "first_paint_ms": 23.838, "frame_p50_ms": 25.674, "frame_p95_ms": 31.366, "draw_mean_ms": 23.985, "switch_mean_ms": 829.038},
+    {"fmt": "DJVU", "book": "All the Mathematics You Missed - Garrity T.A., Pedersen L. -.djvu", "open_ms": 36.376, "layout_ms": 139.949, "first_paint_ms": 15.269, "frame_p50_ms": 16.246, "frame_p95_ms": 25.583, "draw_mean_ms": 15.458, "switch_mean_ms": 189.770},
+    {"fmt": "DJVU", "book": "test.djvu", "open_ms": 44.426, "layout_ms": 840.064, "first_paint_ms": 5.398, "frame_p50_ms": 10.675, "frame_p95_ms": 22.125, "draw_mean_ms": 11.523, "switch_mean_ms": 438.507},
+    {"fmt": "MOBI", "book": "Li Xiang Guo  (Shang Wu Yi Yi S - Bai La Tu  (Plato).mobi", "open_ms": 35.944, "layout_ms": 47.660, "first_paint_ms": 1.210, "frame_p50_ms": 2.233, "frame_p95_ms": 4.873, "draw_mean_ms": 1.847, "switch_mean_ms": 38.566},
+    {"fmt": "MOBI", "book": "Perspective Without Pain (North - Phil Metzger.azw3", "open_ms": 15.898, "layout_ms": 91.855, "first_paint_ms": 6.420, "frame_p50_ms": 8.203, "frame_p95_ms": 10.635, "draw_mean_ms": 7.318, "switch_mean_ms": 33.665},
+    {"fmt": "TXT", "book": "斗罗大陆.txt", "open_ms": 73.994, "layout_ms": 766.556, "first_paint_ms": 77.460, "frame_p50_ms": 17.249, "frame_p95_ms": 38.202, "draw_mean_ms": 20.478, "switch_mean_ms": 839.538},
+    {"fmt": "TXT", "book": "big_test.txt", "open_ms": 647.781, "layout_ms": 1750.735, "first_paint_ms": 59.238, "frame_p50_ms": 18.058, "frame_p95_ms": 28.226, "draw_mean_ms": 18.102, "switch_mean_ms": 1764.475}
+  ]
+}
