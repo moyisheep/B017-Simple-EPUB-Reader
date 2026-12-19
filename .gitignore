@@ -43,6 +43,18 @@ output/
 # W 线本机依赖树（项目内挂载，不入库）
 .wsl-deps/
 
+# 2026-12-19：默认根构建树与崩溃转储/调试日志不入库
+# （build/ 曾以 14 个 CMakeCache/CMakeFiles 文件被跟踪；*.obj/*.pdb/*.log 已在上方通配）
+build/
+sr_crash_*.dmp
+sr_crash_*.meta.txt
+
+# 2026-12-19：其它 Agent 工具的索引库，可重建，不入库
+.codeartsdoer/
+
+# 2026-12-19：未跟踪草稿暂存区（Sdl*/Js*/Epub* 等在用实验文件已归集于此），不入库
+.attic/
+
 # 2026-12-07：Agent 工具工作区与冒烟产物不入库
 # （本机截图/临时样本/对话产物，smoke 约 150MB；需要长期保留的内容请移到 docs/ 或 data/tests/）
 .box-agent-scratch/
