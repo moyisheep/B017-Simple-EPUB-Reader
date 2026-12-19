@@ -80,7 +80,9 @@ int on_settings_control_change(const std::string& id, bool on);
 int on_settings_text_change(const std::string& id, const std::string& text);
 // 设置窗口关闭时统一应用（一次重排；themeChanged 走完整主题提交）。
 void apply_settings_pending(bool themeChanged);
-// 设置页枚举项循环（主题模式/默认布局/版心模式/背景填充）；返回效果位。
+// 阅读区可用宽（DIP，扣除目录栏）：设置页判断「版心放不下」用。
+int settings_reading_avail_width();
+// 设置页枚举项循环（主题模式/默认布局/版心模式/背景填充/界面缩放）；返回效果位。
 int on_settings_cycle(const std::string& id);
 // 下拉菜单直选：落到指定下标；返回效果位。
 int on_settings_cycle_set(const std::string& id, int index);

@@ -541,6 +541,28 @@ private:
                     widthMode ? "固定宽度" : "适应窗口"));
         AddField("document_width", "dlg.prefs.doc_width", "版心宽度（px）",
                  std::to_string(g_cfg.document_width));
+        {
+            // 版心放不下时把「被裁切」显式化：固定宽度模式下窗口/界面缩放变小会导致
+            // 版心超出可视宽（右侧被裁），用户常以为是 bug。仅提示，不改变行为。
+            const int avail = ui_portable::settings_reading_avail_width();
+            if (g_cfg.width_mode != 0 && avail > 0 && g_cfg.document_width > avail) {
+                AddHint("dlg.prefs.width_overflow",
+                        "当前窗口放不下该版心宽度（右侧会被裁切）：可切到「适应窗口」，"
+                        "或用 Shift+滚轮 / 中键拖动横向查看。");
+            }
+        }
+
+        {
+            // 界面缩放（DPI 倍率）：与「字号」正交——只改 1 CSS px 折多少设备像素，
+            // 不改字号设置值、不触发重排（视口 DIP 变化时由布局自然处理）。
+            const std::string scaleText = g_cfg.ui_scale >= 100
+                ? std::to_string(g_cfg.ui_scale) + "%"
+                : Tr("dlg.prefs.ui_scale_follow_short", "跟随系统");
+            AddCycle("uiScale", "dlg.prefs.ui_scale", "界面缩放（DPI）", scaleText);
+            AddHint("dlg.prefs.ui_scale_hint",
+                    "界面缩放只改变界面与正文在屏幕上的物理大小，不改变字号设置值；"
+                    "「跟随系统」即使用 Windows 缩放。改完立即生效，无需重启。");
+        }
 
         AddSection("dlg.prefs.section.font", "字体");
         AddCheck("enableEPUBFonts", g_cfg.enableEPUBFonts,
@@ -1237,6 +1259,9 @@ private:
         } else if (id == "widthMode") {
             out = { U8(Tr("dlg.prefs.width_mode_follow", "适应窗口")),
                     U8(Tr("dlg.prefs.width_mode_fixed", "固定宽度")) };
+        } else if (id == "uiScale") {
+            out = { U8(Tr("dlg.prefs.ui_scale_follow", "跟随系统")),
+                    U8("100%"), U8("125%"), U8("150%"), U8("175%"), U8("200%") };
         } else if (id == "bgMode") {
             out = { U8(Tr("dlg.prefs.bg_mode_tile", "平铺")),
                     U8(Tr("dlg.prefs.bg_mode_stretch", "拉伸")),

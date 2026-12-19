@@ -198,7 +198,7 @@ public:
                                      draw_w, draw_h,
                                      it->second.rgba.data(),
                                      static_cast<std::size_t>(it->second.w) * 4,
-                                     it->second.h);
+                                     it->second.h, render::ScaleContext::Marker);
                 return;
             }
         }
@@ -525,6 +525,15 @@ public:
         }
     }
 
+    // 图片采样上下文：页族书整幅就是页面位图；<=64px 的小图按线稿处理（放大保锐）；
+    // 其余按照片。采样器阈值本身在 render::pick_sampler，这里只负责选对上下文。
+    render::ScaleContext image_scale_context(const DecodedImg& img) const {
+        if (book_ && book_->is_paged()) return render::ScaleContext::PageBitmap;
+        if (img.w > 0 && img.h > 0 && img.w <= 64 && img.h <= 64)
+            return render::ScaleContext::InlineLineArt;
+        return render::ScaleContext::InlinePhoto;
+    }
+
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
                     const std::string& url, const std::string& base_url,
                     const litehtml::clipping* clip) override {
@@ -555,7 +564,7 @@ public:
         // 源缓冲与盒尺寸不一致，会误采样为左上裁剪块（GUI 整幅暗块根因）。
         rt_->draw_image(layer, key, it->second.rgba.data(),
                         static_cast<std::size_t>(it->second.w) * 4,
-                        it->second.w, it->second.h);
+                        it->second.w, it->second.h, image_scale_context(it->second));
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color,

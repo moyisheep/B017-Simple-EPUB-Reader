@@ -199,7 +199,6 @@ bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
-void ensure_bg_scaled(int dst_w, int dst_h);
 void set_status_text(const std::string& utf8);
 void snapshot_save_active();
 bool foreground_active();

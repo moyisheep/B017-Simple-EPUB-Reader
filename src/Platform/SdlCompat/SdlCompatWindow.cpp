@@ -2,6 +2,7 @@
 // 管线、子窗口树/命中测试、鼠标键盘/文本输入派发、sizer 布局、内置控件绘制、
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "SdlCompatInternal.h"
+#include "../Platform.h"   // plat::ui_scale / apply_ui_scale（公开面声明）
 #include "../DebugLog.h"   // plat::debug_log（SR_DEBUG 下写 sr_debug.log）
 
 #include <SDL3/SDL.h>
@@ -234,6 +235,18 @@ static void mark_top_full(SrTop* t)
 // 逻辑 DIP × 显示缩放 = 物理 px。SDl 鼠标/事件坐标是窗口内物理像素偏移，
 // 命中测试前须换算为逻辑坐标。
 // ---------------------------------------------------------------------------
+// 界面缩放覆盖值：0 = 跟随系统。所有「本窗口 DIP ↔ 物理像素」的折算都必须走
+// top_scale()/GetContentScaleFactor()，它们先看这个值；跨显示器桌面坐标
+// （physical_to_logical 等）仍用系统值，因为那是桌面事实、不是本窗口的假想 DPI。
+static double g_ui_scale_override = 0.0;
+
+double plat::ui_scale() { return g_ui_scale_override; }
+
+void plat::set_ui_scale(double scale)
+{
+    g_ui_scale_override = scale > 0.01 ? scale : 0.0;
+}
+
 static double display_scale_at(int x, int y)
 {
     SDL_Point p{x, y};
@@ -245,6 +258,7 @@ static double display_scale_at(int x, int y)
 
 static double top_scale(const SrTop* t)
 {
+    if (g_ui_scale_override > 0.01) return g_ui_scale_override;
     if (t && t->sdl) {
         const float s = SDL_GetWindowDisplayScale(t->sdl);
         if (s > 0.01f) return static_cast<double>(s);
@@ -802,8 +816,9 @@ static void paint_toplevel(SrTop* t)
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(t->sdl, &pw, &ph);
     if (pw <= 0 || ph <= 0) return;
-    // SDL 窗口尺寸即物理像素；缩放取显示器 DPI（Win 上 GetWindowSize==InPixels）
-    double scale = SDL_GetWindowDisplayScale(t->sdl);
+    // SDL 窗口尺寸即物理像素；缩放取显示器 DPI（Win 上 GetWindowSize==InPixels），
+    // 有界面缩放覆盖值时用覆盖值（窗口物理像素不变，DIP 视口按倍率变化）。
+    double scale = top_scale(t);
     if (scale <= 0.01) scale = 1.0;
     t->scale = scale;
 
@@ -1066,6 +1081,7 @@ static void create_sdl_window(wxWindow* w, SrTop* t)
         const float ps = pid ? SDL_GetDisplayContentScale(pid) : 0.0f;
         if (ps > 0.01f) dsc = static_cast<double>(ps);
     }
+    if (g_ui_scale_override > 0.01) dsc = g_ui_scale_override;
     t->scale = dsc;
     const int pw = static_cast<int>(cw * dsc + 0.5);
     const int ph = static_cast<int>(ch * dsc + 0.5);
@@ -1636,6 +1652,7 @@ wxSize wxWindow::GetDPI() const
 
 double wxWindow::GetContentScaleFactor() const
 {
+    if (g_ui_scale_override > 0.01) return g_ui_scale_override;
     SrTop* t = top_of(const_cast<wxWindow*>(this));
     if (t && t->sdl) {
         const float s = SDL_GetWindowDisplayScale(t->sdl);
@@ -3024,6 +3041,47 @@ static void after_geometry_change(SrTop* t)
     t->win->ProcessEvent(ev);
     t->win->Layout();
     mark_top_full(t);
+    plat::core_wake();
+}
+
+void plat::apply_ui_scale(double scale)
+{
+    // 语义与 Windows 缩放一致：**窗口的 DIP 尺寸保持不变**，物理像素按新倍率放大/缩小；
+    // 物理尺寸超出显示器可用区域时按可用区域收敛（收敛后 DIP 视口变小，版心可能需要
+    // 「适应窗口」或横向平移）。这样字号设置值不变、版式不因缩放而重排。
+    struct PendingScale {
+        SrTop* top = nullptr;
+        int dip_w = 0;
+        int dip_h = 0;
+    };
+    std::vector<PendingScale> pending;
+    pending.reserve(g_tops.size());
+    for (SrTop* t : g_tops) {
+        if (!t || !t->sdl || !t->win || !is_alive(t->win)) continue;
+        const wxSize sz = t->win->GetSize();   // 旧倍率下的 DIP 尺寸
+        if (sz.x <= 0 || sz.y <= 0) continue;
+        pending.push_back(PendingScale{ t, sz.x, sz.y });
+    }
+    plat::set_ui_scale(scale);
+    for (const PendingScale& p : pending) {
+        const double s = top_scale(p.top);
+        int pw = std::max(1, static_cast<int>(std::lround(p.dip_w * s)));
+        int ph = std::max(1, static_cast<int>(std::lround(p.dip_h * s)));
+        int wx0 = 0, wy0 = 0;
+        SDL_GetWindowPosition(p.top->sdl, &wx0, &wy0);
+        SDL_Point probe{ wx0 + 16, wy0 + 16 };
+        SDL_DisplayID did = SDL_GetDisplayForPoint(&probe);
+        if (!did) did = SDL_GetPrimaryDisplay();
+        SDL_Rect usable{};
+        if (did && SDL_GetDisplayUsableBounds(did, &usable)) {
+            pw = std::min(pw, std::max(320, usable.w - 40));
+            ph = std::min(ph, std::max(240, usable.h - 40));
+        }
+        SDL_SetWindowSize(p.top->sdl, pw, ph);
+        p.top->scale = s;
+        after_geometry_change(p.top);   // 重算 DIP 矩形 + 下发 size 事件（布局/画布重算）
+        mark_top_full(p.top);
+    }
     plat::core_wake();
 }
 

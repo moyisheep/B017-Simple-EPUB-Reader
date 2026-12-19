@@ -1035,24 +1035,26 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
             layer.origin_box = { 0, 0, static_cast<float>(iw), static_cast<float>(ih) };
             layer.repeat = litehtml::background_repeat_repeat;
             g_host.active->target->draw_image(layer, "sr-bg-image",
-                g_host.bgCacheRgba.data(), stride, iw, ih);
+                g_host.bgCacheRgba.data(), stride, iw, ih,
+                render::ScaleContext::Background);
         } else if (mode == 1) {
-            // 拉伸：整幅填满视口（消费侧预缩放到视口尺寸，再走 draw_image_rgba 通道）。
-            const int dw = std::max(1, static_cast<int>(vw));
-            const int dh = std::max(1, static_cast<int>(vh));
-            ensure_bg_scaled(dw, dh);
+            // 拉伸：整幅填满视口。原图直接交给后端（Background = 全程双线性），
+            // 不再在 App 层预缩放到 DIP —— 那样会被后端再按 dsf 最近邻放大一次。
             g_host.active->target->draw_image_rgba(0.0f, 0.0f, vw, vh,
-                g_host.bgScaleRgba.data(), static_cast<std::size_t>(dw) * 4, dh);
+                g_host.bgCacheRgba.data(), stride, ih,
+                render::ScaleContext::Background);
         } else {
             // 居中：原始尺寸居中；图大于视口时退化拉伸，避免越出可视域。
             const float dw = static_cast<float>(iw);
             const float dh = static_cast<float>(ih);
             if (dw > vw || dh > vh) {
                 g_host.active->target->draw_image_rgba(0.0f, 0.0f, vw, vh,
-                    g_host.bgCacheRgba.data(), stride, ih);
+                    g_host.bgCacheRgba.data(), stride, ih,
+                    render::ScaleContext::Background);
             } else {
                 g_host.active->target->draw_image_rgba((vw - dw) * 0.5f, (vh - dh) * 0.5f,
-                    dw, dh, g_host.bgCacheRgba.data(), stride, ih);
+                    dw, dh, g_host.bgCacheRgba.data(), stride, ih,
+                    render::ScaleContext::Background);
             }
         }
 

@@ -298,7 +298,18 @@ int on_settings_text_change(const std::string& id, const std::string& text)
 
 // ---- 设置页枚举循环 ----
 
+int settings_reading_avail_width()
+{
+    // 版心宽以文档 CSS px 计，可用宽 = 视口宽（DIP / zoom）；zoom 恒为 1 的文本书
+    // 直接等于画布宽。取整到像素，避免把 599.6 当成放得下 600。
+    const float avail = ui_portable::viewport_w_doc();
+    return avail > 0.0f ? static_cast<int>(avail) : 0;
+}
+
 namespace {
+
+// 界面缩放下拉的取值序列：0 = 跟随系统，其余为替换系统缩放的绝对倍率。
+static const int kUiScalePercent[6] = { 0, 100, 125, 150, 175, 200 };
 
 int cycle_option_count(const std::string& id)
 {
@@ -306,6 +317,7 @@ int cycle_option_count(const std::string& id)
     if (id == "defaultLayoutMode") return 4;
     if (id == "widthMode") return 2;
     if (id == "bgMode") return 3;
+    if (id == "uiScale") return 6;
     return 0;
 }
 
@@ -315,6 +327,11 @@ int cycle_current_index(const std::string& id)
     if (id == "defaultLayoutMode") return std::clamp(g_cfg.default_layout_mode, 0, 3);
     if (id == "widthMode") return g_cfg.width_mode ? 1 : 0;
     if (id == "bgMode") return std::clamp(g_cfg.bg_image_mode, 0, 2);
+    if (id == "uiScale") {
+        for (int i = 0; i < 6; ++i)
+            if (kUiScalePercent[i] == g_cfg.ui_scale) return i;
+        return 0;
+    }
     return 0;
 }
 
@@ -344,6 +361,12 @@ int apply_cycle_index(const std::string& id, int index)
         eff |= kSetEffectRelayout;
     } else if (id == "bgMode") {
         g_cfg.bg_image_mode = std::clamp(index, 0, 2);
+    } else if (id == "uiScale") {
+        // 界面缩放只改「1 CSS px 折多少设备像素」：立即生效（窗口物理像素不变，
+        // DIP 视口按倍率变化 → 布局重算、像素缓存按 dsf 自然失效），不重启。
+        g_cfg.ui_scale = kUiScalePercent[std::clamp(index, 0, 5)];
+        plat::apply_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
+        eff |= kSetEffectRelayout;
     } else {
         return 0;
     }
