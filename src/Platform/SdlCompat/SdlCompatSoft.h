@@ -50,7 +50,7 @@ public:
     // 设备坐标 1:1 直拷（位图逻辑尺寸=像素/scale 的 wx 语义；滚动落屏快路径）。
     void blitDevice(const std::uint8_t* rgba, int w, int h, int physX, int physY, bool opaque = false);
 
-    // ---- 字形覆盖混合（物理坐标；文本由 sr_draw_text 驱动）----
+    // ---- 字形覆盖混合（物理坐标；文本由 draw_text 驱动）----
     void blendCoverage(const std::uint8_t* cov, int cw, int ch, int cpitch,
                        int physX, int physY, SrRGBA c);
 

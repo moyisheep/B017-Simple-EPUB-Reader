@@ -877,7 +877,7 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                      prof.image_prep_ms, prof.image_scale_ms, prof.image_blit_ms,
                      prof.image_scale_surf_ms, prof.image_scale_draw_ms,
                      prof.image_scale_snap_ms, prof.image_scale_put_ms,
-                     band, sr_last_toplevel_ms, ts);
+                     band, plat::last_toplevel_ms, ts);
         if ((frames & 31) == 0) std::fflush(fp);
     }
 }
@@ -1267,12 +1267,12 @@ static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame
     if (w <= 0 || h <= 0) return;
     // 直写落屏快速通道：脏区恰为画布且非整窗重绘时，把最终 RGB 帧直写 SDL 表面，
     // 跳过 cache.bmp 拷贝 + DrawBitmap RGB→RGBA 展开 + 软件画布→SDL 全窗转换。
-    if (SrPaintCtx* pctx = sr_current_paint_ctx()) {
+    if (SrPaintCtx* pctx = plat::current_paint_ctx()) {
         wxWindow* cw = pctx->window;
-        const bool elig = cw && sr_direct_present_eligible(cw);
+        const bool elig = cw && plat::direct_present_eligible(cw);
         if (elig &&
-            sr_direct_present_rgb(cw, frameRef.GetData(), w, h)) {
-            sr_direct_present_commit(cw);
+            plat::direct_present_rgb(cw, frameRef.GetData(), w, h)) {
+            plat::direct_present_commit(cw);
             return;
         }
     }
@@ -1625,10 +1625,10 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     // 省掉整帧 RGB→表面转换（约 2.5–3.3ms）。有选区高亮或浮层时走常规落屏。
     bool shiftPresented = false;
     if (!hasSel && g_host.canvas) {
-        shiftPresented = sr_direct_present_strip_shift(g_host.canvas, w_phys, h_phys, d,
+        shiftPresented = plat::direct_present_strip_shift(g_host.canvas, w_phys, h_phys, d,
                                                        stripSrc, ad, w_phys * 3);
         if (shiftPresented) {
-            sr_direct_present_commit(g_host.canvas);
+            plat::direct_present_commit(g_host.canvas);
             g_host.paintHaveSrc = false;
         }
     }
@@ -1702,7 +1702,7 @@ void on_paint(wxPaintEvent&) {
                       "[frame] scroll=%.3f offy=%.2f canvas=%dx%d phys=%dx%d dsf=%.3f abs=%d,%d\n",
                       g_host.active->scroll_y, g_host.active->offset_y_doc, w, h, w_phys, h_phys,
                       dsf, abs.x, abs.y);
-        sr_dbg(buf);
+        plat::debug_log(buf);
         if (std::getenv("SR_PAINT_TRACE")) std::fputs(buf, stderr);
     }
 
@@ -3471,7 +3471,7 @@ void update_status_context()
             const int64_t sec = g_recorder->getBookTotalTime();
             const bool en = (g_cfg.ui_lang == 2);
             segs.push_back({"time", (wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
-                wxString::FromUTF8(sr_homepage::format_total_time(sec, !en))).utf8_string()});
+                wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
@@ -4159,7 +4159,7 @@ void write_test_snapshot()
 {
     const std::string dir = settings_dir();
     if (dir.empty()) return;
-    std::ofstream f(dir + "sr_tab_snapshot.txt");
+    std::ofstream f(dir + "tab_snapshot.txt");
     if (!f) return;
     // 列：idx path scroll spine loaded | 汇总：active sel book spine scroll_y
     for (size_t i = 0; i < g_host.tabStates.size(); ++i) {
@@ -4341,7 +4341,7 @@ void screenshot_to_file()
     const std::string dir = settings_dir();
     const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     char name[64];
-    std::strftime(name, sizeof(name), "sr_shot_%Y%m%d_%H%M%S.png", std::localtime(&t));
+    std::strftime(name, sizeof(name), "m_shot%Y%m%d_%H%M%S.png", std::localtime(&t));
     const std::string path = dir + name;
     if (bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG))
         set_status_text("screenshot: " + path);

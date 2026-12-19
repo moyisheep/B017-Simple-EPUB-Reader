@@ -13,9 +13,9 @@ static int g_fail = 0;
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
 } } while (0)
 
-static sr_homepage::Vars sample_vars()
+static homepage::Vars sample_vars()
 {
-    sr_homepage::Vars v;
+    homepage::Vars v;
     v.bg = "#FAFAFA";
     v.text = "#222222";
     v.text2 = "#666666";
@@ -52,7 +52,7 @@ static void test_render_valid()
         "<h2>{{sec_guide}}</h2><ul><li>{{guide_menu}}</li><li>{{guide_drag}}</li>"
         "<li>{{guide_dblclick}}</li></ul><div>{{hint}}</div>"
         "</body></html>";
-    const std::string out = sr_homepage::render(tpl, sample_vars());
+    const std::string out = homepage::render(tpl, sample_vars());
 
     CHECK(!contains(out, "{{"));                 // 无残留占位符
     CHECK(contains(out, "#FAFAFA"));
@@ -66,17 +66,17 @@ static void test_render_valid()
 
 static void test_fallback()
 {
-    const sr_homepage::Vars v = sample_vars();
+    const homepage::Vars v = sample_vars();
 
     // 空模板 → 兜底
-    const std::string empty = sr_homepage::render("", v);
+    const std::string empty = homepage::render("", v);
     CHECK(contains(empty, "Simple Reader"));
     CHECK(contains(empty, v.totalTime));
     CHECK(contains(empty, "#FAFAFA"));
 
     // 损坏模板（缺 {{title}} 结构标记）→ 兜底，不抛异常、不残留坏语料
     const std::string corrupt = "<html><body>broken <<not a template>></body></html>";
-    const std::string out = sr_homepage::render(corrupt, v);
+    const std::string out = homepage::render(corrupt, v);
     CHECK(contains(out, "Simple Reader"));
     CHECK(!contains(out, "broken <<not a template>>"));
     std::printf("[FALLBACK] %s\n", g_fail == 0 ? "OK" : "FAIL");
@@ -84,13 +84,13 @@ static void test_fallback()
 
 static void test_format_time()
 {
-    CHECK(sr_homepage::format_total_time(0, true) == "0 秒");
-    CHECK(sr_homepage::format_total_time(95, true) == "1 分钟 35 秒");
-    CHECK(sr_homepage::format_total_time(3600 * 2 + 15 * 60, true) == "2 小时 15 分钟");
-    CHECK(sr_homepage::format_total_time(0, false) == "0s");
-    CHECK(sr_homepage::format_total_time(95, false) == "1m 35s");
-    CHECK(sr_homepage::format_total_time(3600 * 2 + 15 * 60, false) == "2h 15m");
-    CHECK(sr_homepage::format_total_time(-10, true) == "0 秒");
+    CHECK(homepage::format_total_time(0, true) == "0 秒");
+    CHECK(homepage::format_total_time(95, true) == "1 分钟 35 秒");
+    CHECK(homepage::format_total_time(3600 * 2 + 15 * 60, true) == "2 小时 15 分钟");
+    CHECK(homepage::format_total_time(0, false) == "0s");
+    CHECK(homepage::format_total_time(95, false) == "1m 35s");
+    CHECK(homepage::format_total_time(3600 * 2 + 15 * 60, false) == "2h 15m");
+    CHECK(homepage::format_total_time(-10, true) == "0 秒");
     std::printf("[FORMAT_TIME] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 

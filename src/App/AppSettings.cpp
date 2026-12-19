@@ -662,7 +662,7 @@ std::string effective_data_dir(const AppSettings& s, bool* fellBack)
         while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
         std::error_code ec;
         std::filesystem::create_directories(plat::fs_path_from_utf8(d), ec);
-        const std::string probe = d + "/.sr_write_probe";
+        const std::string probe = d + "/.write_probe";
         FILE* f = plat::fopen_utf8(probe, "wb");
         if (f) {
             std::fclose(f);

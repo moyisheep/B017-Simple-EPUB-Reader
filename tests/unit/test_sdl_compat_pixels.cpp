@@ -21,10 +21,10 @@
 #include <vector>
 
 // 被测算子一律用生产头里的声明，不在测试里手写 extern：
-//   sr_rgb24_to_x32 / sr_rgba32_to_x32 —— sr_internal.h（SdlCompatWindow.cpp）
-//   sr_utf8_to_wide / sr_wide_to_utf8   —— sr_base.h（经 sr_internal.h 的 wx/compat.h 带入）
+//   plat::rgb24_to_x32 / plat::rgba32_to_x32 —— SdlCompatInternal.h（SdlCompatWindow.cpp）
+//   plat::utf8_to_wide / plat::wide_to_utf8   —— sr_base.h（经 SdlCompatInternal.h 的 wx/compat.h 带入）
 // 手写声明会在签名漂移时静默通过编译、链接期才炸或在运行期读错参数。
-#include "sr_internal.h"
+#include "SdlCompatInternal.h"
 
 #include "SdlBackend.h"   // SR_BENCH：帧链路微基准（隔离层/帧首清零）
 
@@ -127,7 +127,7 @@ int main()
             const std::vector<unsigned char> src = make_src(w, h, 3, srcStride, 17u + w);
             std::vector<unsigned char> got(static_cast<std::size_t>(dstStride) * h, kSentinel);
             std::vector<unsigned char> want(static_cast<std::size_t>(dstStride) * h, kSentinel);
-            sr_rgb24_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra);
+            plat::rgb24_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra);
             ref_rgb24_to_x32(src.data(), w, h, srcStride, want.data(), dstStride, bgra);
             char label[96];
             std::snprintf(label, sizeof(label), "rgb24→x32 w=%d %s 像素一致",
@@ -147,7 +147,7 @@ int main()
             const std::vector<unsigned char> src = make_src(w, h, 4, srcStride, 91u + w);
             std::vector<unsigned char> got(static_cast<std::size_t>(dstStride) * h, kSentinel);
             std::vector<unsigned char> want(static_cast<std::size_t>(dstStride) * h, kSentinel);
-            sr_rgba32_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra, keepAlpha);
+            plat::rgba32_to_x32(src.data(), w, h, srcStride, got.data(), dstStride, bgra, keepAlpha);
             ref_rgba32_to_x32(src.data(), w, h, srcStride, want.data(), dstStride, bgra, keepAlpha);
             char label[128];
             std::snprintf(label, sizeof(label), "rgba32→x32 w=%d %s%s 像素一致", w,
@@ -166,7 +166,7 @@ int main()
         const std::vector<unsigned char> src = make_src(w, 1, 3, srcStride, 7u + w);
         std::vector<unsigned char> got(static_cast<std::size_t>(w) * 4, kSentinel);
         std::vector<unsigned char> want(static_cast<std::size_t>(w) * 4, kSentinel);
-        sr_rgb24_to_x32(src.data(), w, 1, srcStride, got.data(), w * 4, false);
+        plat::rgb24_to_x32(src.data(), w, 1, srcStride, got.data(), w * 4, false);
         ref_rgb24_to_x32(src.data(), w, 1, srcStride, want.data(), w * 4, false);
         char label[96];
         std::snprintf(label, sizeof(label), "紧凑缓冲 rgb24 w=%d 像素一致", w);
@@ -185,14 +185,14 @@ int main()
             "\xE2\x82\xAC 5",                 // €
         };
         for (const char* s : samples) {
-            const std::wstring w = sr_utf8_to_wide(s, std::char_traits<char>::length(s));
-            const std::string back = sr_wide_to_utf8(w.data(), w.size());
+            const std::wstring w = plat::utf8_to_wide(s, std::char_traits<char>::length(s));
+            const std::string back = plat::wide_to_utf8(w.data(), w.size());
             char label[128];
             std::snprintf(label, sizeof(label), "UTF-8 往返一致: %.40s", s);
             check(back == s, label);
         }
         // 单个补充平面字符：Windows 16 位 wchar_t 占 2（代理对），其他平台占 1。
-        const std::wstring emoji = sr_utf8_to_wide("\xF0\x9F\x98\x80", 4);
+        const std::wstring emoji = plat::utf8_to_wide("\xF0\x9F\x98\x80", 4);
         check(emoji.size() == (sizeof(wchar_t) == 2 ? 2u : 1u),
               "UTF-8 4 字节字符按 wchar_t 宽度译码");
     }
@@ -218,7 +218,7 @@ int main()
         double t_conv = 0.0;
         for (int i = 0; i < kIters; ++i) {
             auto t0 = clk::now();
-            sr_rgb24_to_x32(rgb.data(), W, H, W * 3, x32.data(), W * 4, true);
+            plat::rgb24_to_x32(rgb.data(), W, H, W * 3, x32.data(), W * 4, true);
             t_conv += ms(t0, clk::now());
         }
         litehtml::border_radiuses rr{};
