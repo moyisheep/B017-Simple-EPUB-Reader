@@ -139,11 +139,12 @@ public:
         srutil::SqliteStmt st;
         if (!st.prepare(db_.get(),
                 "SELECT spine_count,chapter_chars,toc,total_words FROM book_cache "
-                "WHERE path=? AND size=? AND mtime=?;"))
+                "WHERE path=? AND size=? AND mtime=? AND parser_version=?;"))
             return false;
         st.bind_text(1, path);
         st.bind_int64(2, static_cast<sqlite3_int64>(size));
         st.bind_int64(3, static_cast<sqlite3_int64>(mtime));
+        st.bind_int(4, kBookParserVersion);
         if (st.step() != SQLITE_ROW) return false;
         const int spine = st.col_int(0);
         int charsN = 0, tocN = 0;
@@ -176,21 +177,24 @@ public:
         const std::string toc = serialize_toc(data.toc);
         srutil::SqliteStmt st;
         if (!st.prepare(db_.get(),
-                "INSERT INTO book_cache(path,size,mtime,spine_count,"
-                "chapter_chars,toc,total_words,updated_us) VALUES(?,?,?,?,?,?,?,?) "
+                "INSERT INTO book_cache(path,size,mtime,parser_version,spine_count,"
+                "chapter_chars,toc,total_words,updated_us)"
+                " VALUES(?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(path) DO UPDATE SET size=excluded.size,"
-                "mtime=excluded.mtime,spine_count=excluded.spine_count,"
+                "mtime=excluded.mtime,parser_version=excluded.parser_version,"
+                "spine_count=excluded.spine_count,"
                 "chapter_chars=excluded.chapter_chars,toc=excluded.toc,"
                 "total_words=excluded.total_words,updated_us=excluded.updated_us;"))
             return;
         st.bind_text(1, path);
         st.bind_int64(2, static_cast<sqlite3_int64>(size));
         st.bind_int64(3, static_cast<sqlite3_int64>(mtime));
-        st.bind_int(4, data.spineCount);
-        st.bind_blob(5, chars.data(), static_cast<int>(chars.size()));
-        st.bind_blob(6, toc.data(), static_cast<int>(toc.size()));
-        st.bind_int(7, data.totalWords);
-        st.bind_int64(8, now_us());
+        st.bind_int(4, kBookParserVersion);
+        st.bind_int(5, data.spineCount);
+        st.bind_blob(6, chars.data(), static_cast<int>(chars.size()));
+        st.bind_blob(7, toc.data(), static_cast<int>(toc.size()));
+        st.bind_int(8, data.totalWords);
+        st.bind_int64(9, now_us());
         st.step();
     }
 
@@ -201,12 +205,14 @@ public:
         if (!ensure_open_locked()) return;
         srutil::SqliteStmt st;
         if (!st.prepare(db_.get(),
-                "UPDATE book_cache SET total_words=? WHERE path=? AND size=? AND mtime=?;"))
+                "UPDATE book_cache SET total_words=? "
+                "WHERE path=? AND size=? AND mtime=? AND parser_version=?;"))
             return;
         st.bind_int(1, words);
         st.bind_text(2, path);
         st.bind_int64(3, static_cast<sqlite3_int64>(size));
         st.bind_int64(4, static_cast<sqlite3_int64>(mtime));
+        st.bind_int(5, kBookParserVersion);
         st.step();
     }
 
@@ -219,10 +225,11 @@ public:
         srutil::SqliteStmt st;
         if (!st.prepare(db_.get(),
                 "SELECT chapter_count,chars,heights,states FROM metrics_cache"
-                " WHERE book_hash=? AND typo_hash=?;"))
+                " WHERE book_hash=? AND typo_hash=? AND parser_version=?;"))
             return false;
         st.bind_int64(1, static_cast<sqlite3_int64>(book_hash));
         st.bind_int64(2, static_cast<sqlite3_int64>(typo_hash));
+        st.bind_int(3, kBookParserVersion);
         if (st.step() != SQLITE_ROW) return false;
         const int n = st.col_int(0);
         if (n != expect || n <= 0) return false;
@@ -250,23 +257,26 @@ public:
         if (!ensure_open_locked()) return;
         srutil::SqliteStmt st;
         if (!st.prepare(db_.get(),
-                "INSERT INTO metrics_cache(book_hash,typo_hash,chapter_count,"
-                "chars,heights,states,updated_us) VALUES(?,?,?,?,?,?,?) "
+                "INSERT INTO metrics_cache(book_hash,typo_hash,parser_version,"
+                "chapter_count,chars,heights,states,updated_us)"
+                " VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(book_hash,typo_hash) DO UPDATE SET"
+                " parser_version=excluded.parser_version,"
                 " chapter_count=excluded.chapter_count,chars=excluded.chars,"
-                "heights=excluded.heights,states=excluded.states,"
+                " heights=excluded.heights,states=excluded.states,"
                 "updated_us=excluded.updated_us;"))
             return;
         const int n = static_cast<int>(chars.size());
         st.bind_int64(1, static_cast<sqlite3_int64>(book_hash));
         st.bind_int64(2, static_cast<sqlite3_int64>(typo_hash));
-        st.bind_int(3, n);
-        st.bind_blob(4, chars.data(),
+        st.bind_int(3, kBookParserVersion);
+        st.bind_int(4, n);
+        st.bind_blob(5, chars.data(),
                      static_cast<int>(chars.size() * sizeof(uint32_t)));
-        st.bind_blob(5, heights.data(),
+        st.bind_blob(6, heights.data(),
                      static_cast<int>(heights.size() * sizeof(float)));
-        st.bind_blob(6, states.data(), static_cast<int>(states.size()));
-        st.bind_int64(7, now_us());
+        st.bind_blob(7, states.data(), static_cast<int>(states.size()));
+        st.bind_int64(8, now_us());
         st.step();
     }
 
@@ -283,6 +293,7 @@ private:
                 "  path          TEXT PRIMARY KEY,"
                 "  size          INTEGER NOT NULL,"
                 "  mtime         INTEGER NOT NULL,"
+                "  parser_version INTEGER NOT NULL DEFAULT 0,"
                 "  spine_count   INTEGER NOT NULL,"
                 "  chapter_chars BLOB,"
                 "  toc           BLOB,"
@@ -291,6 +302,7 @@ private:
                 "CREATE TABLE IF NOT EXISTS metrics_cache("
                 "  book_hash    INTEGER NOT NULL,"
                 "  typo_hash    INTEGER NOT NULL,"
+                "  parser_version INTEGER NOT NULL DEFAULT 0,"
                 "  chapter_count INTEGER NOT NULL,"
                 "  chars        BLOB,"
                 "  heights      BLOB,"
@@ -300,6 +312,10 @@ private:
             db_.close();
             return false;
         }
+        // 旧库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列。
+        // 失败（列已存在）无需处理；旧行取默认 0，永远不匹配当前版本 → 自然失效。
+        db_.exec("ALTER TABLE book_cache ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0;");
+        db_.exec("ALTER TABLE metrics_cache ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0;");
         path_ = want;
         gcDone_ = false;
         return true;

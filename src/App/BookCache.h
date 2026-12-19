@@ -1,5 +1,5 @@
 // B4：冷启动书籍缓存库（<data>/cache/book_cache.db）。
-// 存 TOC/逐章字符数/总字数；键 = path + size + mtime，文件变动即失效。
+// 存 TOC/逐章字符数/总字数；键 = path + size + mtime + 解析器版本，任一变动即失效。
 #pragma once
 
 #include <cstdint>
@@ -7,6 +7,15 @@
 #include <vector>
 
 namespace ui_portable {
+
+// 解析器版本（缓存键的一部分）。
+// 语义：src/Book 下任何改变 spine 划分 / 目录内容 / 字数口径的改动都必须 +1。
+// 否则文件没变而解析器变了，用户会一直读到旧的目录与字数，且没有任何自愈路径。
+// +1 的代价是每本书首次打开重算一次 TOC/字数/高度表。
+// 变更历史：
+//   1 = 初版（B4 起）
+//   2 = SIMP-15：TXT 章节识别 + 章节对齐分块；HTML/Markdown 标题树目录
+inline constexpr int kBookParserVersion = 2;
 
 struct CachedNavPoint {
     std::string label;
