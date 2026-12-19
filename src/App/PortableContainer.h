@@ -798,8 +798,13 @@ public:
     litehtml::element::ptr create_element(const char* tag, const litehtml::string_map&,
                                           const std::shared_ptr<litehtml::document>& doc) override {
         // 原生 MathML：<math> 交给 el_math（其余标签仍走内置元素）。
-        if (tag && std::strcmp(tag, "math") == 0)
-            return std::make_shared<srmath::el_math>(doc);
+        // 命名空间前缀（EPUB 常见的 <mml:math>）按本地名匹配，否则整段数学会
+        // 退化成普通 inline HTML 文本（间距全丢、用正文字体）。
+        if (tag && *tag) {
+            const char* colon = std::strchr(tag, ':');
+            const char* local = colon ? colon + 1 : tag;
+            if (std::strcmp(local, "math") == 0) return std::make_shared<srmath::el_math>(doc);
+        }
         return nullptr;
     }
     void get_media_features(litehtml::media_features& mf) const override {

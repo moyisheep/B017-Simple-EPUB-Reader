@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 
+#include "../Engine/MathLayout.h"    // srmath::rewrite_mathjax_scripts
 #include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
 namespace ui_portable {
@@ -290,10 +291,13 @@ static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
     if (!a || !a->book || !a->container || spine < 0) return nullptr;
     const auto& sv = a->book->get_spine();
     if (spine >= static_cast<int>(sv.size())) return nullptr;
-    const std::string html = (a->book->is_paged() || a->book->is_fxl())
+    std::string html = (a->book->is_paged() || a->book->is_fxl())
         ? a->book->get_content(sv[static_cast<size_t>(spine)].href).html
         : prepare_chapter_cached(a->book.get(), spine);
     if (html.empty()) return nullptr;
+    // 页族/FXL 走原始 HTML（不经过文本预处理）：MathJax 脚本同样要降级为可见文本。
+    if (a->book->is_paged() || a->book->is_fxl())
+        html = srmath::rewrite_mathjax_scripts(html);
     const int layoutW = a->container->layout_width();
     const std::string prevBase = a->container->resource_base();
     const std::string pageBase = a->book->content_base(sv[static_cast<size_t>(spine)].href);

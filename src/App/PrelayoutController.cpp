@@ -288,6 +288,10 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
     }
 
 
+    // MathJax 式脚本（<script type="math/tex">）：JS 引擎退役后没有渲染路径，
+    // 原样保留等于公式位置白屏。这里先改写成可见的 TeX 源码。
+    html = srmath::rewrite_mathjax_scripts(html);
+
     // 内联 SVG：先按本章目录内联 <image> 相对资源，再交给原生钩子/可选光栅。
     if (book) {
         const std::string svgReady = srmath::inline_svg_external_images(

@@ -168,17 +168,27 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
     auto sx = [&](int x) { return static_cast<float>((x - minX + pad) * kSS); };
     auto sy = [&](int y) { return static_cast<float>((y - minY + pad) * kSS); };
 
+    // mathcolor：op 自带颜色优先（0 = 用调用方前景色）。
+    auto op_rgb = [&](const MathOp& op, uint8_t& rr, uint8_t& gg, uint8_t& bb) {
+        if (op.color == 0) { rr = r; gg = g; bb = bl; return; }
+        rr = static_cast<uint8_t>((op.color >> 16) & 0xFF);
+        gg = static_cast<uint8_t>((op.color >> 8) & 0xFF);
+        bb = static_cast<uint8_t>(op.color & 0xFF);
+    };
+
     for (const auto& op : layout.ops) {
+        uint8_t orr = r, ogg = g, obb = bl;
+        op_rgb(op, orr, ogg, obb);
         switch (op.kind) {
             case OpKind::Text: {
                 FT_Face face = tfs[op.bold?1:0][op.italic?1:0];
                 draw_text(b, face, op.text, static_cast<float>(op.size*kSS),
-                          sx(op.x), sy(op.y), r, g, bl);
+                          sx(op.x), sy(op.y), orr, ogg, obb);
                 break;
             }
             case OpKind::HLine:
                 draw_line(b, sx(op.x1), sy(op.y1), sx(op.x2), sy(op.y2),
-                          static_cast<float>(std::max(1, op.thick)*kSS), r, g, bl);
+                          static_cast<float>(std::max(1, op.thick)*kSS), orr, ogg, obb);
                 break;
             case OpKind::Radical: {
                 const int boxH = std::max(8, op.y2 - op.y);
@@ -187,7 +197,7 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
                 FT_Face face = tfs[0][0];
                 const float fs = static_cast<float>(glyphFs*kSS);
                 const float gw = draw_text(b, face, "\xE2\x88\x9A", fs,
-                                           sx(op.x), sy(op.y2), r, g, bl);
+                                           sx(op.x), sy(op.y2), orr, ogg, obb);
                 const int glyphW = std::max(6, static_cast<int>(std::ceil(gw/kSS)));
                 const int stemX = op.x + std::min(headW-2, std::max(2, glyphW-1));
                 const int lineY = op.y + 1;
@@ -197,11 +207,11 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
                     ascPx = static_cast<int>(std::ceil(static_cast<float>(face->size->metrics.ascender)/64.0f/kSS));
                 }
                 draw_line(b, sx(stemX), sy(lineY), sx(op.x2), sy(lineY),
-                          static_cast<float>(kSS), r, g, bl);
+                          static_cast<float>(kSS), orr, ogg, obb);
                 const int glyphTop = op.y2 - std::max(2, ascPx);
                 if (glyphTop > lineY + 2)
                     draw_line(b, sx(stemX), sy(lineY), sx(stemX), sy(glyphTop),
-                              static_cast<float>(kSS), r, g, bl);
+                              static_cast<float>(kSS), orr, ogg, obb);
                 break;
             }
         }
