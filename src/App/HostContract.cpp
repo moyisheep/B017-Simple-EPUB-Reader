@@ -667,6 +667,10 @@ void render_current_chapter() {
     } else {
         g_host.active->doc_h = 0.0f;
     }
+    // 错误页是合成页（无书 + 有 lastError）：高度按视口固定，别沿用上一本书/上一页的
+    // 文档高度——实测画布曾是视口的 3.8×（100%）与 4.7×（125%），倍数随配置变化。
+    if (!g_host.active->book && !g_host.active->lastError.empty())
+        g_host.active->doc_h = viewport_h_doc();
     // R3：首帧排版完成后按指纹 → 比例 → 像素三级降级恢复阅读位置。
     apply_pending_anchor();
     // A1-1：跨章命中跳转——排版完成后按章内偏移比例定位（显式命中让位锚点恢复之后）。
