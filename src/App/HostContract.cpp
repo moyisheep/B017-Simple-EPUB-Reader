@@ -3969,7 +3969,9 @@ static void repin_local_after_promote(int spine)
     if (!book_metrics_active() || g_host.active->bookMetrics.count() <= 0) return;
     const double want = jump_desired_global();
     const double prefix = g_host.active->bookMetrics.prefix(spine);
-    const double height = std::max(0.0, g_host.active->bookMetrics.height(spine));
+    // height() 返回 float、prefix() 返回 double：这里统一到 double，否则 std::max(double, float) 的模板参数推导不成立（C2782）。
+    const double height =
+        std::max(0.0, static_cast<double>(g_host.active->bookMetrics.height(spine)));
     g_host.active->scroll_y = static_cast<float>(
         std::clamp(want - prefix, 0.0, height));
 }
@@ -4017,13 +4019,13 @@ static void jump_to_global_impl(double g, bool refining) {
     const int target = std::clamp(navAnchor.unit, 0, n - 1);
     if (target != g_host.active->cur_spine)
         gPrefetchDirection = target > g_host.active->cur_spine ? 1 : -1;
-    const float targetH = std::max(0.0f, g_host.active->bookMetrics.height(target));
+    const double targetH = std::max(0.0, g_host.active->bookMetrics.height(target));
     float local = static_cast<float>(
-        std::clamp(navAnchor.local, 0.0, static_cast<double>(targetH)));
+        std::clamp(navAnchor.local, 0.0, targetH));
 
     bool promoted = false;
     if (target == g_host.active->cur_spine) {
-        g_host.active->scroll_y = std::clamp(local, 0.0f, std::max(0.0f, targetH));
+        g_host.active->scroll_y = static_cast<float>(std::clamp(static_cast<double>(local), 0.0, std::max(0.0, targetH)));
     } else if (target == g_host.active->cur_spine + 1) {
         float h = 0.0f;
         if (ensure_cont_next_doc(target, h) && h > 0.0f) {
@@ -4052,8 +4054,8 @@ static void jump_to_global_impl(double g, bool refining) {
         }
         g_host.active->cur_spine = target;
         g_host.active->verticalScrollX = 0.0f;
-        g_host.active->scroll_y = std::clamp(local, 0.0f, targetH);
-        g_host.active->doc_h = std::max(1.0f, targetH);
+        g_host.active->scroll_y = static_cast<float>(std::clamp(static_cast<double>(local), 0.0, targetH));
+        g_host.active->doc_h = static_cast<float>(std::max(1.0, targetH));
         g_host.active->chapterPlain.clear();
         g_host.active->doc.reset();
         g_host.active->cacheBook = nullptr;

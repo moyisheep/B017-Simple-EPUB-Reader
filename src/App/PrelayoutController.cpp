@@ -595,7 +595,8 @@ void request_current_chapter_worker() {
         // 首开占位：清旧文档，按估算高显示滚动范围；worker 完成后采纳。
         g_host.active->doc.reset();
         g_host.active->chapterPlain.clear();
-        g_host.active->doc_h = std::max(1.0f, g_host.active->bookMetrics.height(cur));
+        g_host.active->doc_h = static_cast<float>(
+            std::max(1.0, g_host.active->bookMetrics.height(cur)));
         invalidate_base_frame();
         invalidate_hover_cache();
     }

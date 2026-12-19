@@ -3,6 +3,7 @@
 // 拆分窗口/页容器、模态对话框、拖放与剪贴板之外的窗口层杂项。
 #include "SdlCompatInternal.h"
 #include "../DebugLog.h"
+#include "../Platform.h"   // plat::fopen_utf8（统计文件打开）：显式依赖，不靠传递包含
 #include "../StatsFormat.h"   // plat::debug_log（SR_DEBUG 下写 sr_debug.log）
 
 #include <SDL3/SDL.h>

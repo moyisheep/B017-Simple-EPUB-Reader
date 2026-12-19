@@ -21,16 +21,16 @@ BookMetrics::BookMetrics(float fontSize, float lineHeight, float minLine)
 {
 }
 
-float BookMetrics::base_px_per_char() const
+double BookMetrics::base_px_per_char() const
 {
     // 无实测样本时的 px/字 初值（CJK 偏 1.0，此处取 0.55 的保守中值）。
-    return fontSize_ * lineHeight_ * 0.55f;
+    return static_cast<double>(fontSize_) * static_cast<double>(lineHeight_) * 0.55;
 }
 
-float BookMetrics::px_per_char() const
+double BookMetrics::px_per_char() const
 {
     if (measured_chars_ > 0.0) {
-        return static_cast<float>(measured_h_ / measured_chars_);
+        return measured_h_ / measured_chars_;
     }
     return base_px_per_char();
 }
@@ -64,9 +64,9 @@ double BookMetrics::prefix(int i) const
     return prefix_[static_cast<std::size_t>(std::clamp(i, 0, count()))];
 }
 
-float BookMetrics::height(int i) const
+double BookMetrics::height(int i) const
 {
-    if (i < 0 || i >= count()) return 0.0f;
+    if (i < 0 || i >= count()) return 0.0;
     return ch_[static_cast<std::size_t>(i)].height;
 }
 
@@ -92,30 +92,31 @@ ChapterPos BookMetrics::locate(double g) const
     return ChapterPos{idx, local};
 }
 
-void BookMetrics::set_fallback_height(float h)
+void BookMetrics::set_fallback_height(double h)
 {
-    fallback_ = (h > 0.0f && std::isfinite(h)) ? h : 0.0f;
+    fallback_ = (h > 0.0 && std::isfinite(h)) ? h : 0.0;
 }
 
-float BookMetrics::estimate_for(std::uint32_t chars) const
+double BookMetrics::estimate_for(std::uint32_t chars) const
 {
-    if (chars == 0u && fallback_ > 0.0f) return std::max(minLine_, fallback_);
-    return std::max(minLine_, static_cast<float>(chars) * px_per_char());
+    const double minLine = static_cast<double>(minLine_);
+    if (chars == 0u && fallback_ > 0.0) return std::max(minLine, fallback_);
+    return std::max(minLine, static_cast<double>(chars) * px_per_char());
 }
 
-float BookMetrics::estimate(int i) const
+double BookMetrics::estimate(int i) const
 {
-    if (i < 0 || i >= count()) return 0.0f;
+    if (i < 0 || i >= count()) return 0.0;
     const ChapterMetric& c = ch_[static_cast<std::size_t>(i)];
     return estimate_for(c.chars);
 }
 
-void BookMetrics::set_measured(int i, float h)
+void BookMetrics::set_measured(int i, double h)
 {
     if (i < 0 || i >= count()) return;
 
     ChapterMetric& c = ch_[static_cast<std::size_t>(i)];
-    if (!std::isfinite(h) || h < 0.0f) {
+    if (!std::isfinite(h) || h < 0.0) {
         // 坏值：未测章标记失败并保留估算高度；已测章保留上次有效值。
         if (c.state != MeasureState::Measured) {
             c.state = MeasureState::Failed;
@@ -127,9 +128,9 @@ void BookMetrics::set_measured(int i, float h)
     const bool wasMeasured = (c.state == MeasureState::Measured);
     if (c.chars > 0) {
         if (wasMeasured) {
-            measured_h_ += static_cast<double>(h) - static_cast<double>(c.height);
+            measured_h_ += h - c.height;
         } else {
-            measured_h_ += static_cast<double>(h);
+            measured_h_ += h;
             measured_chars_ += static_cast<double>(c.chars);
         }
     }
@@ -140,7 +141,7 @@ void BookMetrics::set_measured(int i, float h)
     rebuild_prefix();
 }
 
-void BookMetrics::apply_measurement(int i, float h, Anchor& anchor)
+void BookMetrics::apply_measurement(int i, double h, Anchor& anchor)
 {
     if (i < 0 || i >= count()) return;
 
@@ -153,7 +154,7 @@ void BookMetrics::apply_measurement(int i, float h, Anchor& anchor)
         anchor.global = prefix(anchor.spine) + anchor.local;
     } else if (i == anchor.spine) {
         // 锚点章自身改变：local 不能越过新章高（变矮时向下钳制）。
-        const double hNow = static_cast<double>(ch_[static_cast<std::size_t>(i)].height);
+        const double hNow = ch_[static_cast<std::size_t>(i)].height;
         anchor.local = std::clamp(anchor.local, 0.0, hNow);
         anchor.global = prefix(i) + anchor.local;
     }
