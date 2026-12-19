@@ -851,8 +851,62 @@ static void prefetch_ahead_images() {
 // SR_PAINT_STATS：滚动性能诊断钩子（env 存在才生效）。每帧一行：
 // 序号 prep_ms doc_ms readback_ms present_ms —— prep=画布初始化+背景图，doc=litehtml 正文
 // （含连续带邻页），readback=Skia 像素读回，present=拷贝/wxBitmap 落屏。
+// 单帧几何快照（SR_TRACE=perf / SR_PAINT_STATS 时随每帧一行落盘）：
+// 版心宽 layout_w 与画布客户宽 canvas_w 的关系决定「版心是否超宽」——固定宽度模式下
+// layout_w > 可用宽时 offset_x_doc = 0（从 0 点渲染，右缘靠 pan_x_doc 横向平移可达），
+// 视觉上是「左起 + 右侧溢出」。overflow_px / clamped 两个字段让这条分支一眼可辨。
+struct FrameGeometry {
+    int canvas_w = 0;
+    int canvas_h = 0;
+    int layout_w = 0;
+    float zoom = 1.0f;
+    float offset_x = 0.0f;
+    float doc_h = 0.0f;
+    float scroll_y = 0.0f;
+    int overflow_px = 0;
+    int clamped = 0;
+};
+
+static FrameGeometry frame_geometry_snapshot() {
+    FrameGeometry g;
+    if (!g_host.active) return g;
+    g.canvas_w = g_host.canvas ? std::max(0, g_host.canvas->GetClientSize().x) : 0;
+    g.canvas_h = g_host.canvas ? std::max(0, g_host.canvas->GetClientSize().y) : 0;
+    g.layout_w = g_host.active->container ? g_host.active->container->layout_width() : 0;
+    g.zoom = g_host.active->zoom > 0.0f ? g_host.active->zoom : 1.0f;
+    g.offset_x = g_host.active->offset_x_doc;
+    g.doc_h = g_host.active->doc_h;
+    g.scroll_y = g_host.active->scroll_y;
+    const int content_w = static_cast<int>(static_cast<float>(g.canvas_w) / g.zoom + 0.5f);
+    if (g.layout_w > content_w) {
+        g.overflow_px = g.layout_w - content_w;
+        g.clamped = 1;
+    }
+    return g;
+}
+
+// 版心超宽只报一次状态变化（不刷屏），便于现场确认命中的是哪条分支。
+static void trace_layout_clamp_once(const FrameGeometry& g) {
+    static int last_clamped = -1;
+    static int last_overflow = -1;
+    if (g.clamped == last_clamped && g.overflow_px == last_overflow) return;
+    last_clamped = g.clamped;
+    last_overflow = g.overflow_px;
+    std::fprintf(stderr, "[perf] layout clamp: canvas_w=%d layout_w=%d zoom=%.2f "
+                         "content_w=%d overflow_px=%d clamped=%d
+",
+                 g.canvas_w, g.layout_w, g.zoom,
+                 static_cast<int>(static_cast<float>(g.canvas_w) / g.zoom + 0.5f),
+                 g.overflow_px, g.clamped);
+    std::fflush(stderr);
+}
+
 static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, double bg_ms, double doc_ms, double read_ms, double present_ms, int band) {
-    static const bool enabled = std::getenv("SR_PAINT_STATS") != nullptr;
+    static const bool enabled = [] {
+        if (std::getenv("SR_PAINT_STATS")) return true;
+        const char* trace = std::getenv("SR_TRACE");
+        return trace && std::strstr(trace, "perf") != nullptr;
+    }();
     if (!enabled) return;
     static int frames = 0;
     if (++frames > 4000) return;
@@ -878,6 +932,12 @@ static void paint_stats_log(double auto_ms, double dc_ms, double begin_ms, doubl
                      prof.image_scale_surf_ms, prof.image_scale_draw_ms,
                      prof.image_scale_snap_ms, prof.image_scale_put_ms,
                      band, sr_last_toplevel_ms, ts);
+        const FrameGeometry geo = frame_geometry_snapshot();
+        std::fprintf(fp, "G cw=%d ch=%d lw=%d z=%.2f ox=%.1f dh=%.1f sy=%.1f of=%d clamped=%d
+",
+                     geo.canvas_w, geo.canvas_h, geo.layout_w, geo.zoom, geo.offset_x,
+                     geo.doc_h, geo.scroll_y, geo.overflow_px, geo.clamped);
+        trace_layout_clamp_once(geo);
         if ((frames & 31) == 0) std::fflush(fp);
     }
 }
@@ -1187,6 +1247,10 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
                                         int w, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
     if (!d || !a->target || unitH <= 0.0f) return nullptr;
+    // SR_NO_UNIT_RASTER=1：关掉「按单元烘焙的条带缓存」，退回每帧实时绘制。
+    // 用于 A/B 定位「滚动时文字重复叠影 / 条带错位」是缓存复用问题还是绘制问题
+    // （缓存命中时直接 copy 位图，落位错了会看到同一段文字叠多份）。
+    if (std::getenv("SR_NO_UNIT_RASTER")) return nullptr;
     for (auto& r : a->unitRasters) {
         if (unit_raster_key_current(r, d, spine, unitH, w_phys, dsf)) {
             r.tick = ++a->unitRasterTick;
