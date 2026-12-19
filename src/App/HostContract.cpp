@@ -702,8 +702,12 @@ void render_current_chapter() {
     }
     // 错误页是合成页（无书 + 有 lastError）：高度按视口固定，别沿用上一本书/上一页的
     // 文档高度——实测画布曾是视口的 3.8×（100%）与 4.7×（125%），倍数随配置变化。
-    if (!g_host.active->book && !g_host.active->lastError.empty())
+    // 同时把 zoom 归一：合成页沿用上一本书的 zoom 时，doc_h = 画布高 / zoom 会被
+    // 折算成视口的好几倍（实测 zoom=0.25 → 画布 1260×3572、内容贴顶），与主页同口径。
+    if (!g_host.active->book && !g_host.active->lastError.empty()) {
+        g_host.active->zoom = 1.0f;
         g_host.active->doc_h = viewport_h_doc();
+    }
     // 诊断（SR_ERR_TRACE=1）：错误页高度到底有没有被后面的代码改回去。
     const bool errTrace = std::getenv("SR_ERR_TRACE") != nullptr;
     if (errTrace && !g_host.active->book)

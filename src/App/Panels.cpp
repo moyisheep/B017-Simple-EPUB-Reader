@@ -608,7 +608,9 @@ ErrorCopy pick_error_copy(int errorKind)
     {
     case LoadErrorKind::NotFound:    return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。"};
     case LoadErrorKind::Unsupported: return {"格式不支持", "格式不支持", "无法读取该文件。"};
-    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "第 3 章无法读取。"};
+    // 说明不含「第 N 章」：页族书（PDF/DjVu/CBZ/CBR）没有章的概念，且这只是
+    // 一处占位文案，不能冒充具体定位信息。
+    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "文件中的部分内容无法读取。"};
     case LoadErrorKind::Encrypted:   return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。"};
     case LoadErrorKind::Io:          return {"读取失败", "读取失败", "文件正被其他程序占用。"};
     default:                         return {"加载失败", "文件加载失败", "无法读取该文件。"};
@@ -625,8 +627,18 @@ std::string render_error_page(int errorKind, const std::string& bodyText)
     // 纵向定位：整组高 175（实测：标记 44 + 16 + 标签行盒 16 + 12 + 标题行盒 40 + 20 + 说明 27），
     // 纯留白居中后整体上移 24（§11.1 光学居中）。不用 vh/height:100%——本版 litehtml
     // 下百分比高度会按文档自身高度解析，算出远超视口的高度（实测画布 3.75 倍视口）。
-    const float viewport_h = viewport_h_doc();
-    const int pad_top = static_cast<int>(std::max(16.0f, (viewport_h - 175.0f) * 0.5f - 24.0f));
+    // 留白只用画布客户区的设备无关高度算：错误页会沿用上一本书的 zoom，
+    // 若经 viewport_h_doc()（= 画布高 / zoom）取视口高度，就形成「留白变大 →
+    // 文档变高 → 画布变高」的回环（实测错误页画布被撑到视口 4 倍、内容贴顶）。
+    float viewport_h = 600.0f;
+    if (g_host.canvas) {
+        const int canvas_h_px = std::max(1, g_host.canvas->GetClientSize().y);
+        const double canvas_scale = g_host.canvas->GetContentScaleFactor();
+        viewport_h = static_cast<float>(canvas_h_px / (canvas_scale > 0.0 ? canvas_scale : 1.0));
+    }
+    const float pad_top_raw = (viewport_h - 175.0f) * 0.5f - 24.0f;
+    // 上限按视口四成取，任何异常尺寸下都不会把文档撑出视口量级。
+    const int pad_top = static_cast<int>(std::min(std::max(16.0f, pad_top_raw), viewport_h * 0.4f));
     std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
         {"theme_vars", ui_css::theme_vars(theme::current())},
