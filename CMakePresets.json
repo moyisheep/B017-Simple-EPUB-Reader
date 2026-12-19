@@ -11,7 +11,7 @@
       "hidden": true,
       "generator": "Visual Studio 16 2019",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/build-cmake",
+      "binaryDir": "${sourceDir}/.build/win",
       "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_TARGET_TRIPLET": "x64-windows",
@@ -36,12 +36,12 @@
     },
     {
       "name": "windows-x64-asan",
-      "displayName": "Windows x64 ASan（VS2019 /fsanitize=address，仅 core 解析域测试）",
-      "description": "Sanitizer 常驻通道（Windows）。只构建 core 与只依赖 core 的测试，跳过 render/appcore/app_wx。运行：ctest --preset windows-x64-asan -L sanitizer。注：本机只装了 VS2019（14.29），VS2022 未安装，故沿用 2019 工具集。",
+      "displayName": "Windows x64 ASan（VS2019 /fsanitize=address，Release 配置，仅 core 解析域测试）",
+      "description": "Sanitizer 常驻通道（Windows）。Release + /MD（本机磁盘紧张，不建 Debug ASan 树）。只构建 core 与只依赖 core 的测试，跳过 render/appcore/app_wx。运行：ctest --preset windows-x64-asan -L sanitizer",
       "inherits": "windows-x64-base",
-      "binaryDir": "${sourceDir}/build-asan",
+      "binaryDir": "${sourceDir}/.build/asan",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_FLAGS": "/fsanitize=address",
         "CMAKE_CXX_FLAGS": "/fsanitize=address",
         "CMAKE_EXE_LINKER_FLAGS": "/INCREMENTAL:NO",
@@ -56,7 +56,7 @@
       "name": "linux-x64-base",
       "hidden": true,
       "generator": "Unix Makefiles",
-      "binaryDir": "${sourceDir}/build-linux",
+      "binaryDir": "${sourceDir}/.build/linux",
       "cacheVariables": {
         "VCPKG_MANIFEST_MODE": "OFF"
       }
@@ -74,9 +74,9 @@
       "displayName": "Linux x64 ASan+UBSan（仅 core 解析域测试）",
       "description": "Sanitizer 常驻通道（Linux/WSL）。前置：apt 装 tinyxml2/boost/cmark-gfm/harfbuzz/fontconfig/stb/sqlite3，源码装 miniz/lunasvg/blake3（见 BUILD-CMAKE.md §12）。运行：ctest --preset linux-x64-asan -L sanitizer",
       "inherits": "linux-x64-base",
-      "binaryDir": "${sourceDir}/build-linux-asan",
+      "binaryDir": "${sourceDir}/.build/linux-asan",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
@@ -91,7 +91,7 @@
       "name": "wsl-x64-release",
       "displayName": "WSL Linux x64 Release (build-wsl)",
       "inherits": "linux-x64-base",
-      "binaryDir": "${sourceDir}/build-wsl",
+      "binaryDir": "${sourceDir}/.build/wsl",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
@@ -111,8 +111,10 @@
     {
       "name": "windows-x64-asan",
       "configurePreset": "windows-x64-asan",
-      "configuration": "Debug",
-      "nativeToolOptions": ["/m:2"],
+      "configuration": "Release",
+      "nativeToolOptions": [
+        "/m:2"
+      ],
       "description": "本机 4 核且常有并行构建：/m:2 限并行度，别把机器拖死"
     },
     {
@@ -121,7 +123,8 @@
     },
     {
       "name": "linux-x64-asan",
-      "configurePreset": "linux-x64-asan"
+      "configurePreset": "linux-x64-asan",
+      "configuration": "Release"
     },
     {
       "name": "wsl-x64-release",
@@ -148,7 +151,7 @@
     {
       "name": "windows-x64-asan",
       "configurePreset": "windows-x64-asan",
-      "configuration": "Debug",
+      "configuration": "Release",
       "output": {
         "outputOnFailure": true
       },
@@ -164,7 +167,8 @@
       },
       "execution": {
         "timeout": 1800
-      }
+      },
+      "configuration": "Release"
     }
   ]
 }
