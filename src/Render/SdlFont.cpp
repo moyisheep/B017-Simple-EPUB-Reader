@@ -113,6 +113,8 @@ void FontLibrary::release_all()
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
     // hb_font_t 引用 FT_Face：必须先销毁 HarfBuzz 字体，再 FT_Done_Face。
     clear_hb_font_cache();
+    // 宽度缓存的是「已算出的像素宽度」，不持有字面；但字面销毁后旧键不再有意义，一并清空。
+    clear_width_cache();
     // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有
     // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
     // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
@@ -766,6 +768,157 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
     }
     return segs;
 }
+
+} // namespace sdl_detail
+} // namespace render
+
+// ============================================================
+// 宽度原语 SdlFontRec::advance_css —— 测量与绘制的唯一口径
+// ============================================================
+namespace render {
+namespace sdl_detail {
+namespace {
+
+// 逐码点 advance 求和（CSS px，不取整）。与 SdlBackend::draw_text 完全同源：
+// 同一条 UTF-8 解码 + char_index + get_glyph(px)->advance_x。
+float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
+{
+    if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
+    set_face_size(face, px);
+    float total = 0.0f;
+    std::size_t i = 0;
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        std::uint32_t cp = c;
+        std::size_t adv = 1;
+        if (c >= 0x80) {
+            if ((c & 0xE0) == 0xC0 && i + 1 < n) {
+                cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3Fu);
+                adv = 2;
+            } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
+                cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+                adv = 3;
+            } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
+                cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 12) |
+                     ((static_cast<unsigned char>(text[i + 2]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(text[i + 3]) & 0x3Fu);
+                adv = 4;
+            }
+        }
+        const FT_UInt gi = char_index(face, cp);
+        const CachedGlyph* cg = get_glyph(face, gi, px);
+        if (cg) total += cg->advance_x;
+        i += adv;
+    }
+    return total;
+}
+
+// 原语自带缓存：键含字体记录标识（cache_prefix 已含 base/字号/仿真/回退链身份）+ 文本。
+// 调用点不再各自缓存，避免「同一文本两套口径两份缓存」的历史问题。
+struct WidthCache {
+    std::unordered_map<std::string, float> map;
+    std::mutex mtx;
+    const float* find(const std::string& k)
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = map.find(k);
+        return it == map.end() ? nullptr : &it->second;
+    }
+    void put(const std::string& k, float v)
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        // 分片淘汰：整表 clear 会让下一帧全部重算（ellipsize 逐字测量时是明显尖峰）。
+        if (map.size() > 8192) {
+            auto it = map.begin();
+            for (int ev = 0; ev < 2048 && it != map.end(); ++ev) it = map.erase(it);
+        }
+        map.emplace(k, v);
+    }
+    void clear()
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        map.clear();
+    }
+};
+WidthCache& width_cache()
+{
+    // 故意永不析构（进程退出时由系统回收）：FontLibrary 是更早构造的静态对象，
+    // 它的析构函数里会调 clear_width_cache()；若本表先被销毁，那就是对已析构容器
+    // 的调用 —— 实测表现为 main 返回后 execute_onexit_table 阶段 0xC0000374。
+    static WidthCache* cache = new WidthCache();
+    return *cache;
+}
+
+std::string width_key(const SdlFontRec& rec, const char* text, std::size_t n)
+{
+    std::string key = rec.cache_prefix;
+    if (key.empty()) {
+        // 未走 register_font 的记录（测试/内部构造）也要有稳定键。
+        key = std::to_string(reinterpret_cast<std::uintptr_t>(rec.base)) + '|' + std::to_string(rec.size);
+    }
+    key.push_back('|');
+    key.append(text, n);
+    return key;
+}
+
+} // namespace
+
+float SdlFontRec::advance_css(const char* text, std::size_t n) const
+{
+    if (!text || n == 0) return 0.0f;
+    const std::string key = width_key(*this, text, n);
+    if (const float* hit = width_cache().find(key)) return *hit;
+
+    float w = 0.0f;
+    auto segs = plan_segments(*this, text, n);
+    if (segs.empty()) {
+        w = advance_sum_css(base, text, n, size);
+    } else {
+        for (const auto& seg : segs)
+            w += advance_sum_css(seg.face ? seg.face : base, text + seg.begin,
+                                 seg.end - seg.begin, size);
+    }
+    width_cache().put(key, w);
+    return w;
+}
+
+float SdlFontRec::advance_css(std::uint32_t cp) const
+{
+    char buf[4];
+    std::size_t n = 1;
+    if (cp < 0x80) {
+        buf[0] = static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        buf[0] = static_cast<char>(0xC0 | (cp >> 6));
+        buf[1] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp < 0x10000) {
+        buf[0] = static_cast<char>(0xE0 | (cp >> 12));
+        buf[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[2] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 3;
+    } else {
+        buf[0] = static_cast<char>(0xF0 | (cp >> 18));
+        buf[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        buf[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[3] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    return advance_css(buf, n);
+}
+
+int SdlFontRec::advance_css_px(const char* text, std::size_t n) const
+{
+    return static_cast<int>(std::ceil(advance_css(text, n)));
+}
+
+int SdlFontRec::advance_css_px(std::uint32_t cp) const
+{
+    return static_cast<int>(std::ceil(advance_css(cp)));
+}
+
+void clear_width_cache() { width_cache().clear(); }
 
 } // namespace sdl_detail
 } // namespace render
