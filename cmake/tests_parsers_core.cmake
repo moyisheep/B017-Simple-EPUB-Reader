@@ -32,6 +32,9 @@ foreach(_t IN LISTS SR_PARSER_TESTS)
     add_test(NAME ${_t} COMMAND ${_t} ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/testdata-gen)
     # ASan 独立树：补 debug 信息 + 部署运行期依赖（含 asan 动态运行时）
     if(SR_ENABLE_ASAN)
+        # 告诉用例"你在 sanitizer 树里"：RSS 预算断言放宽（见 test_mobi.cpp），
+        # 内存安全判定仍由 ASan 负责。
+        target_compile_definitions(${_t} PRIVATE SR_ASAN_BUILD=1)
         if(MSVC)
             target_compile_options(${_t} PRIVATE /Zi)
             target_link_options(${_t} PRIVATE /DEBUG)

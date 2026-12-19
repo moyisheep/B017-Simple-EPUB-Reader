@@ -28,6 +28,13 @@
 #endif
 
 namespace {
+// ASan 树里进程工作集被 shadow 内存与 quarantine 放大（21MB 样本实测 open_delta +325MB），
+// RSS 预算整体放宽；常规树仍按原阈值断言。只放宽预算，内存安全判定由 ASan 自己负责。
+#ifdef SR_ASAN_BUILD
+constexpr int64_t kRssBudgetScale = 8;
+#else
+constexpr int64_t kRssBudgetScale = 1;
+#endif
 namespace fs = std::filesystem;
 int g_fail = 0, g_pass = 0;
 void check(bool ok, const char* what) {
@@ -167,7 +174,9 @@ bool run_one(const Family& fam, const Candidate& c, const std::string& tag) {
     // 背衬不常驻整包。MOBI 正文解压产物当前仍全量驻留（已知残留，见报告），
     // 阈值放宽到 3×；CBR/CBZ/CHM/EPUB 载荷按条目取回，阈值 2× + 96MB 余量。
     const double ratio = std::string(fam.ext) == "mobi" ? 3.0 : 2.0;
-    const int64_t budget_kb = static_cast<int64_t>(c.bytes / 1024) * static_cast<int64_t>(ratio * 10) / 10 + 98304;
+    const int64_t budget_kb =
+        (static_cast<int64_t>(c.bytes / 1024) * static_cast<int64_t>(ratio * 10) / 10 + 98304) *
+        kRssBudgetScale;
     check(open_delta < budget_kb, "container open RSS not proportional to whole file");
     check(walk_delta < budget_kb * 2, "container walk RSS stays bounded");
     return true;
