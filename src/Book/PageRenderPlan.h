@@ -117,13 +117,6 @@ struct PlanConfig {
     int max_inflight_preview = 1;
 };
 
-// 每页的渲染层级快照（查询用）。
-struct PageLevel {
-    BucketLevel level = BucketLevel::None;
-    int bucket_width = 0;
-    int band = -1;
-};
-
 class RenderPlan {
 public:
     explicit RenderPlan(PlanConfig config = {});

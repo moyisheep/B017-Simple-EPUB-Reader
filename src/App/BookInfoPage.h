@@ -40,16 +40,6 @@ inline std::string escape_html(const std::string& s)
     return out;
 }
 
-struct FeatureItem {
-    std::string key;    // ASCII 稳定标识（bookfmt::k*）
-    std::string label;  // 本地化展示文案
-};
-
-struct RawItem {
-    std::string key;
-    std::string value;
-};
-
 struct BookInfoVars {
     std::string lang = "zh-CN";
     std::string title;
