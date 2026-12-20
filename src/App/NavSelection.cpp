@@ -23,8 +23,15 @@ namespace ui_portable {
 // C1/C2：宿主视图换算唯一来源——on_paint 的 draw 变换、选区 overlay、鼠标命中共用。
 sel::ViewMapping current_view_mapping()
 {
-    return sel::ViewMapping{ g_host.active->zoom, g_host.active->offset_x_doc,
-                             g_host.active->scroll_y, g_host.active->offset_y_doc };
+    // 竖排：滚动量在列轴（verticalScrollX），横排：在行轴（scroll_y）。
+    // 两条具名构造把「滚动量落在哪根轴」写死在调用点，避免位置参数写错。
+    if (reading_vertical_active()) {
+        return sel::vertical_mapping(g_host.active->zoom, g_host.active->offset_x_doc,
+                                     g_host.active->verticalScrollX,
+                                     g_host.active->offset_y_doc);
+    }
+    return sel::horizontal_mapping(g_host.active->zoom, g_host.active->offset_x_doc,
+                                   g_host.active->scroll_y, g_host.active->offset_y_doc);
 }
 
 sel::Point doc_point_at_client(float cx, float cy)

@@ -1099,7 +1099,7 @@ int main() {
 
         // C1/C2：视图换算纯函数（offset 文档单位、先除 zoom、补 offset_y）。
         {
-            sel::ViewMapping vm{ 2.0f, 30.0f, 200.0f, 15.0f };
+            const sel::ViewMapping vm = sel::horizontal_mapping(2.0f, 30.0f, 200.0f, 15.0f);
             const sel::Point doc = sel::client_to_doc(160.0f, 410.0f, vm);
             check(std::fabs(doc.x - 50.0f) < 0.01f &&
                   std::fabs(doc.y - 390.0f) < 0.01f,
@@ -1110,7 +1110,7 @@ int main() {
                   "C2: doc_to_client inverse maps highlight to same screen point");
             // zoom=1 时退化为 屏幕X-offset_x、屏幕Y+scroll_y-offset_y。
             const sel::Point doc1 = sel::client_to_doc(100.0f, 80.0f,
-                                                       sel::ViewMapping{1.0f, 10.0f, 40.0f, 5.0f});
+                                                       sel::horizontal_mapping(1.0f, 10.0f, 40.0f, 5.0f));
             check(std::fabs(doc1.x - 90.0f) < 0.01f && std::fabs(doc1.y - 115.0f) < 0.01f,
                   "C1/C2: zoom=1 degenerate mapping");
         }

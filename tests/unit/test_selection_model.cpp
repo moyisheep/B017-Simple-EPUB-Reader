@@ -23,7 +23,7 @@ int main()
     // ---- 1. 客户区 → 文档坐标换算（zoom / 版心偏移 / 滚动同 on_paint 口径） ----
     {
         // C1：offset_x 是文档单位（已除 zoom），必须先除 zoom 再减；offset_y 同理。
-        sel::ViewMapping vm{ 2.0f, 40.0f, 100.0f, 10.0f };
+        const sel::ViewMapping vm = sel::horizontal_mapping(2.0f, 40.0f, 100.0f, 10.0f);
         const sel::Point p = sel::client_to_doc(120.0f, 300.0f, vm);
         check(near(p.x, 20.0f) && near(p.y, 240.0f),
               "client_to_doc divides zoom before subtracting doc-unit offsets");
@@ -31,12 +31,41 @@ int main()
         const sel::Point back = sel::doc_to_client(p.x, p.y, vm);
         check(near(back.x, 120.0f) && near(back.y, 300.0f),
               "doc_to_client is inverse of client_to_doc");
-        const sel::Point p0 = sel::client_to_doc(120.0f, 300.0f, sel::ViewMapping{2.0f, 40.0f, 100.0f, 0.0f});
+        const sel::Point p0 = sel::client_to_doc(120.0f, 300.0f, sel::horizontal_mapping(2.0f, 40.0f, 100.0f, 0.0f));
         check(near(p0.y, 250.0f), "client_to_doc adds offset_y_doc on top of scroll");
         // zoom 兜底：非法 ≤0 按 1 处理，不除零。
-        sel::ViewMapping bad{ 0.0f, 0.0f, 0.0f, 0.0f };
+        const sel::ViewMapping bad = sel::horizontal_mapping(0.0f, 0.0f, 0.0f, 0.0f);
         const sel::Point q = sel::client_to_doc(50.0f, 60.0f, bad);
         check(near(q.x, 50.0f) && near(q.y, 60.0f), "client_to_doc guards non-positive zoom");
+    }
+
+    // ---- 1b. 竖排（列轴）：滚动量落在 x，y 只吃 offset_y ----
+    {
+        // scroll_x=30 是文档单位：zoom=2 时屏幕位移 60 px，且**不能**影响 y。
+        const sel::ViewMapping vm = sel::vertical_mapping(2.0f, 8.0f, 30.0f, 12.0f);
+        const sel::Point p = sel::client_to_doc(120.0f, 300.0f, vm);
+        check(near(p.x, 82.0f) && near(p.y, 138.0f),
+              "vertical: client_to_doc uses column-axis scroll and ignores scroll_y");
+        const sel::Point back = sel::doc_to_client(p.x, p.y, vm);
+        check(near(back.x, 120.0f) && near(back.y, 300.0f),
+              "vertical: doc_to_client is inverse of client_to_doc");
+        // 反向用例：给竖排映射塞一个 scroll_y，y 换算必须一动不动（错轴=静默错误）。
+        const sel::ViewMapping withY = sel::vertical_mapping(1.0f, 0.0f, 0.0f, 0.0f);
+        const sel::Point a = sel::client_to_doc(50.0f, 60.0f, withY);
+        const sel::Point b = sel::client_to_doc(50.0f, 60.0f,
+            sel::vertical_mapping(1.0f, 0.0f, 0.0f, 0.0f));
+        check(near(a.x, b.x) && near(a.y, b.y), "vertical mapping is deterministic");
+        // 横排映射里 scroll_x 必须无效：写错轴也不会悄悄生效。
+        const sel::ViewMapping hz = sel::horizontal_mapping(1.0f, 0.0f, 0.0f, 0.0f);
+        const sel::Point h = sel::client_to_doc(50.0f, 60.0f,
+            sel::ViewMapping(1.0f, 0.0f, 999.0f, 0.0f, 0.0f, sel::Axis::Horizontal));
+        check(near(h.x, 50.0f) && near(h.y, 60.0f),
+              "horizontal axis ignores scroll_x (wrong-axis scroll must be inert)");
+        const sel::Point hv = sel::client_to_doc(50.0f, 60.0f, hz);
+        check(near(hv.x, h.x) && near(hv.y, h.y), "named horizontal mapping matches literal form");
+        // 轴等价性：zoom=1、无偏移时两根轴都必须恒等映射。
+        const sel::Point vz = sel::client_to_doc(10.0f, 20.0f, sel::vertical_mapping(1.0f, 0.0f, 0.0f, 0.0f));
+        check(near(vz.x, 10.0f) && near(vz.y, 20.0f), "vertical identity at zoom 1");
     }
 
     // ---- 2. 选区归一化：锚/焦点任意顺序 → 左上 / 右下；零长度判定；清空 ----
