@@ -25,6 +25,8 @@ set(SR_PARSER_TESTS
     test_rar_golden         # RAR4/RAR5/PPMd 解压 golden（7-Zip 独立解出后入库哈希）
     test_container_golden   # CHM 主题 + MOBI KF8 骨架 + 格式嗅探矩阵
     test_url_scheme         # 外部 scheme 判定（含包内引用反向用例）
+    test_txt_book           # TXT 编码检测/段落切分/章节探测/分块不变量/坏输入
+    test_markdown_book      # Markdown GFM 元素与未闭合标记
 )
 
 foreach(_t IN LISTS SR_PARSER_TESTS)
