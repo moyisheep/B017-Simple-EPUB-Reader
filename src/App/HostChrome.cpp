@@ -5,6 +5,8 @@
 #include "ChromeFade.h"
 
 #include "HostInternal.h"
+#include "HostState.h"      // g_host（本文件直接读它，不依赖传递包含）
+#include "StatusBarView.h"  // statusRow 的完整类型
 
 #include "../Platform/Platform.h"
 
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 
 namespace chrome {
 namespace {

@@ -9,6 +9,7 @@
 #include <wx/scrolbar.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
