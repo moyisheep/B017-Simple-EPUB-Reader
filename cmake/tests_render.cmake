@@ -308,6 +308,21 @@ if(SIMPLEADER_BUILD_WX)
     endif()
     target_compile_features(test_sdl_compat_layout PRIVATE cxx_std_17)
     add_test(NAME sdl_compat_layout COMMAND test_sdl_compat_layout)
+
+    # 软画布圆角/椭圆解析覆盖度（抗锯齿）：弧段过渡像素、直边无灰边、
+    # 每行覆盖度等于解析弦长、r<1 退回矩形、50% 等值线守恒、单次调用耗时。
+    add_executable(test_sdl_compat_rrect
+        tests/unit/test_sdl_compat_rrect.cpp
+    )
+    target_include_directories(test_sdl_compat_rrect PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    )
+    target_link_libraries(test_sdl_compat_rrect PRIVATE sdl_compat platform)
+    if(WIN32)
+        target_link_libraries(test_sdl_compat_rrect PRIVATE dwmapi)
+    endif()
+    target_compile_features(test_sdl_compat_rrect PRIVATE cxx_std_17)
+    add_test(NAME sdl_compat_rrect COMMAND test_sdl_compat_rrect)
 endif()
 
 # ---------------------------------------------------------------------------
