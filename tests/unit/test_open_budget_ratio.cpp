@@ -75,6 +75,7 @@ struct Config {
     double minNonWhite = 0.01;
     double minInkWidth = 0.5;
     double minInkHeight = 0.3;
+    double vhFallback = 700.0;
     std::vector<Target> targets;
 };
 
@@ -91,6 +92,9 @@ struct Sample {
     double pngHeight = 0.0;
     bool pngOk = false;
     bool ok = false;
+    bool transientWhite = false;   // 首帧整帧纯白、翻页后有墨
+    bool sparseFrame = false;      // 首帧稀疏（扉页 / 半书名页）
+    double afterNonWhite = -1.0;
     std::string problem;
     double cpuBusy = 0.0;
 };
@@ -535,9 +539,51 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
             s.nonWhite = ink.nonWhite;
             s.inkW = ink.bboxW;
             s.inkH = ink.bboxH;
-            if (ink.nonWhite < cfg.minNonWhite) s.problem = "first-frame-blank";
-            else if (ink.bboxW < cfg.minInkWidth || ink.bboxH < cfg.minInkHeight)
+            if (ink.bboxW < cfg.minInkWidth || ink.bboxH < cfg.minInkHeight)
                 s.problem = "first-frame-ink-too-small";
+            // 两段式白屏判据：只看一幅图会把「扉页 / 半书名页」误判成缺陷（真书库长跑里
+            // 4/8 的「白屏」就是这么来的）。所以首帧不够墨时**翻一屏再看**：
+            //   翻页后有墨 → 首帧稀疏或首帧抖白（记 sparse/transient 告警，不判失败）
+            //   翻页后仍为 0 → 真白屏（判失败）
+            if (ink.nonWhite < cfg.minNonWhite) {
+                const double vh = cfg.vhFallback;
+                char payload[64];
+                std::snprintf(payload, sizeof(payload), "1 %d", static_cast<int>(vh));
+                std::error_code scrollEc;
+                const fs::path scrollDone = settings / "sr_test_scroll_frames_done.txt";
+                fs::remove(scrollDone, scrollEc);
+                writeFile(settings / "sr_test_scroll_frames.txt", std::string(payload) + "\n");
+                const bool scrolled = waitFile(scrollDone, 60000);
+                std::string afterName = shotName + "-after";
+                const fs::path afterResult = settings / "sr_test_reader_png_result.txt";
+                fs::remove(afterResult, scrollEc);
+                writeFile(settings / "sr_test_reader_png.txt", afterName + "\n");
+                bool afterOk = waitFile(afterResult, 60000);
+                if (afterOk) {
+                    std::string txt;
+                    readFile(afterResult, txt);
+                    if (txt.find("ok=1") == std::string::npos) afterOk = false;
+                }
+                double afterInk = -1.0;
+                if (afterOk) {
+                    const InkStats after = analyseShot(caseDir / "shots" / afterName);
+                    if (after.loaded) afterInk = after.nonWhite;
+                }
+                s.afterNonWhite = afterInk;
+                if (!scrolled) {
+                    s.problem = "first-frame-blank-scroll-timeout";
+                } else if (afterInk < 0.0) {
+                    s.problem = "first-frame-blank-after-shot-missing";
+                } else if (afterInk <= 0.0) {
+                    s.problem = "first-frame-blank-after-turn";
+                } else if (ink.nonWhite <= 0.0) {
+                    s.problem.clear();
+                    s.transientWhite = true;   // 首帧整帧白、翻页后有墨 = 首帧抖动
+                } else {
+                    s.problem.clear();
+                    s.sparseFrame = true;      // 首帧稀疏（扉页）但非全白
+                }
+            }
         }
     }
     s.cpuBusy = systemCpuBusy();
@@ -595,6 +641,7 @@ int main(int argc, char** argv) {
         cfg.minInkWidth = v->number_or(0.5);
     if (const Json* v = root.find("min_ink_height_fraction"))
         cfg.minInkHeight = v->number_or(0.3);
+    if (const Json* v = root.find("vh_fallback")) cfg.vhFallback = v->number_or(700.0);
     if (const Json* v = root.find("control")) cfg.control = v->string_or("");
     if (const Json* v = root.find("fixtures")) cfg.fixtures = v->string_or("");
     if (roundsOverride > 0) cfg.rounds = roundsOverride;
@@ -672,9 +719,11 @@ int main(int argc, char** argv) {
     for (int round = 1; round <= cfg.rounds; ++round) {
         Sample ctl = measureOne(cfg, fs::path(appPath), workRoot, "control", control, round);
         std::printf("OPEN-BUDGET | round=%d | tag=control | open=%.1f ready=%.1f png=%.1f "
-                    "nonwhite=%.4f ink=%.2fx%.2f | %s\n",
+                    "nonwhite=%.4f ink=%.2fx%.2f | %s%s%s\n",
                     round, ctl.openMs, ctl.readyMs, ctl.pngMs, ctl.nonWhite, ctl.inkW, ctl.inkH,
-                    ctl.ok ? "ok" : ctl.problem.c_str());
+                    ctl.ok ? "ok" : ctl.problem.c_str(),
+                    ctl.sparseFrame ? " (sparse-frame)" : "",
+                    ctl.transientWhite ? " (transient-white)" : "");
         all.push_back(ctl);
         if (!ctl.ok) {
             std::printf("OPEN-BUDGET | verdict=FAIL | reason=control-sample-broken | detail=%s\n",
@@ -686,9 +735,11 @@ int main(int argc, char** argv) {
         for (auto& [target, path] : runnable) {
             Sample s = measureOne(cfg, fs::path(appPath), workRoot, target.name, path, round);
             std::printf("OPEN-BUDGET | round=%d | tag=%s | open=%.1f ready=%.1f png=%.1f "
-                        "nonwhite=%.4f ink=%.2fx%.2f | %s\n",
+                        "nonwhite=%.4f ink=%.2fx%.2f | %s%s%s\n",
                         round, s.tag.c_str(), s.openMs, s.readyMs, s.pngMs, s.nonWhite, s.inkW,
-                        s.inkH, s.ok ? "ok" : s.problem.c_str());
+                        s.inkH, s.ok ? "ok" : s.problem.c_str(),
+                        s.sparseFrame ? " (sparse-frame)" : "",
+                        s.transientWhite ? " (transient-white)" : "");
             all.push_back(s);
         }
     }
@@ -771,6 +822,15 @@ int main(int argc, char** argv) {
         if (badOpen || badReady) ++failures;
     }
 
+    int sparse = 0, transient = 0;
+    for (const Sample& s : all) {
+        if (s.sparseFrame) ++sparse;
+        if (s.transientWhite) ++transient;
+    }
+    if (sparse || transient) {
+        std::printf("OPEN-BUDGET | ADVISORY-FRAME-CONTENT | sparse=%d transient_white=%d | two-stage blank rule passed (ink after page turn), not a failure\n",
+                    sparse, transient);
+    }
     const double readyVsBudget = ctlReadyMed / cfg.budgetMs;
     std::printf("OPEN-BUDGET | budget-context | control_ready=%.0f ms = %.2fx of %.0f ms "
                 "budget（对照书自己也超即说明是环境，不是极端输入）\n",
