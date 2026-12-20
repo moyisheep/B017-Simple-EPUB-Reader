@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <sstream>
 #include <functional>
 #include <thread>
 #include <wx/app.h>
@@ -152,6 +153,275 @@ void poll_test_hooks()
     in_poll = true;
     struct Reset { bool* p; ~Reset() { *p = false; } } reset{&in_poll};
     poll_test_hooks_body();
+}
+
+
+// ------------------------------------------------------------
+// 脚注就地预览验收脚本（sr_test_footnote.txt）
+//
+// 一行一个命令，每 tick（500ms）执行一步，结果逐行追加到
+// sr_test_footnote_log.txt（每行 flush，脚本被强杀也不丢证据）：
+//   open <path>                 打开书籍
+//   wait <ticks>                等待 N 个 tick
+//   click <needle>              点击 href 含 needle 的锚点（真实鼠标事件链）
+//   classify <needle>           只调 footnote::classify，不点击（误判测试取证）
+//   wheel <dy>                  滚轮（物理 px，正=向下），与真机同一出口
+//   state <label>               记录 scroll / docH / popup / focus / 选中长度
+//   selectall <label>           浮层全选 + 取文本
+//   drag x1 y1 x2 y2 <label>    浮层内拖选 + 取文本
+//   esc <label>                 向当前焦点窗口派发 Esc
+//   outside x y <label>         在画布 (x,y) 派发点击（浮层外点击）
+//   jump <label>                点「跳转到注释原文」
+//   popup_png <name>            浮层内容 PNG 落 shots/
+//   canvas_png <name>           正文画布 PNG 落 shots/
+// ------------------------------------------------------------
+struct FootnoteScript {
+    bool                     active = false;
+    bool                     finished = false;
+    std::vector<std::string> lines;
+    std::size_t              index = 0;
+    int                      wait_ticks = 0;
+    std::string              dir;
+};
+
+FootnoteScript g_footnote_script;
+
+litehtml::element::ptr footnote_find_anchor(litehtml::document* doc, const std::string& needle) {
+    if (!doc || needle.empty()) return nullptr;
+    litehtml::element::ptr hit;
+    std::function<void(const litehtml::element::ptr&)> find =
+        [&](const litehtml::element::ptr& el) {
+            if (!el || hit) return;
+            const char* href = el->get_attr("href");
+            if (href && std::string(href).find(needle) != std::string::npos) { hit = el; return; }
+            for (const auto& child : el->children()) find(child);
+        };
+    find(doc->root());
+    return hit;
+}
+
+bool footnote_click_anchor(const litehtml::element::ptr& hit) {
+    if (!hit || !g_host.canvas) return false;
+    litehtml::element::ptr clickable = hit;
+    if (clickable->get_placement().width.value() <= 0 ||
+        clickable->get_placement().height.value() <= 0) {
+        std::function<litehtml::element::ptr(const litehtml::element::ptr&)> pick =
+            [&](const litehtml::element::ptr& el) -> litehtml::element::ptr {
+                if (!el) return nullptr;
+                const auto& r = el->get_placement();
+                if (r.width.value() > 0 && r.height.value() > 0) return el;
+                for (const auto& child : el->children())
+                    if (auto p = pick(child)) return p;
+                return nullptr;
+            };
+        for (const auto& child : clickable->children())
+            if (auto p = pick(child)) { clickable = p; break; }
+    }
+    const litehtml::position pos = clickable->get_placement();
+    const sel::ViewMapping vm = current_view_mapping();
+    const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
+                                             pos.y + pos.height / 2, vm);
+    const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
+    auto* h = g_host.canvas->GetEventHandler();
+    wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
+    h->ProcessEvent(mv);
+    wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(at);
+    h->ProcessEvent(down);
+    wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(at);
+    h->ProcessEvent(up);
+    return true;
+}
+
+void footnote_log(std::ostream& os, const std::string& label, const char* extra = nullptr) {
+    os << label;
+    if (g_host.active) {
+        os << " scroll=" << static_cast<double>(g_host.active->scroll_y)
+           << " docH=" << static_cast<double>(g_host.active->doc_h)
+           << " spine=" << g_host.active->cur_spine;
+    }
+    os << " popup=" << (footnoteui::visible() ? 1 : 0)
+       << " popupFocus=" << (footnoteui::popup_has_focus() ? 1 : 0);
+    int pw = 0, ph = 0, px = 0, py = 0;
+    const bool has_popup = footnoteui::popup_metrics(pw, ph, px, py);
+    if (has_popup) os << " popupRect=" << px << "," << py << "," << pw << "," << ph;
+    if (g_host.canvas) {
+        const wxPoint origin = g_host.canvas->GetScreenPosition();
+        os << " canvasOrig=" << origin.x << "," << origin.y;
+        if (has_popup) {
+            // 合成截图用：浮层相对画布左上的 DIP 偏移（画布 PNG 按 DIP 分配）。
+            const double scale = std::max(0.01, plat::ui_scale_factor());
+            os << " popupInCanvas=" << static_cast<int>((px - origin.x) / scale)
+               << "," << static_cast<int>((py - origin.y) / scale);
+        }
+    }
+    wxWindow* focus = wxWindow::FindFocus();
+    os << " focus=" << (focus == g_host.canvas ? "canvas" : (focus ? "other" : "none"));
+    if (extra) os << " " << extra;
+    os << "\n";
+    os.flush();
+}
+
+std::string footnote_short(const std::string& text, std::size_t limit = 60) {
+    std::string out = text.substr(0, std::min(limit, text.size()));
+    for (char& c : out) if (c == '\n' || c == '\r') c = ' ';
+    return out;
+}
+
+void footnote_script_step(const std::string& dir) {
+    FootnoteScript& sc = g_footnote_script;
+    std::error_code ec;
+    if (!sc.active) {
+        if (sc.finished) return;
+        if (!std::filesystem::exists(dir + "sr_test_footnote.txt")) return;
+        std::ifstream f(dir + "sr_test_footnote.txt");
+        std::string line;
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            if (!line.empty() && line[0] != '#') sc.lines.push_back(line);
+        }
+        f.close();
+        std::filesystem::remove(dir + "sr_test_footnote.txt", ec);
+        sc.active = true;
+        sc.index = 0;
+        sc.dir = dir;
+        std::ofstream os(dir + "sr_test_footnote_log.txt", std::ios::trunc);
+        os << "script=" << sc.lines.size() << " steps\n";
+        os.flush();
+        return;
+    }
+    if (sc.wait_ticks > 0) { --sc.wait_ticks; return; }
+
+    std::ofstream os(sc.dir + "sr_test_footnote_log.txt", std::ios::app);
+    if (sc.index >= sc.lines.size()) {
+        sc.active = false;
+        sc.finished = true;
+        os << "done=1\n";
+        os.flush();
+        return;
+    }
+    const std::string line = sc.lines[sc.index++];
+    std::istringstream iss(line);
+    std::string cmd;
+    iss >> cmd;
+    if (cmd == "wait") {
+        int ticks = 1;
+        iss >> ticks;
+        sc.wait_ticks = std::max(1, ticks);
+        return;
+    }
+    if (cmd == "open") {
+        std::string path;
+        std::getline(iss, path);
+        while (!path.empty() && path.front() == ' ') path.erase(path.begin());
+        open_book(path);
+        os << "open path=" << path << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "click") {
+        std::string needle;
+        iss >> needle;
+        const auto hit = footnote_find_anchor(g_host.active ? g_host.active->doc.get() : nullptr, needle);
+        const bool ok = footnote_click_anchor(hit);
+        footnote_log(os, "click " + needle + (ok ? " ok" : " miss"));
+        return;
+    }
+    if (cmd == "classify") {
+        std::string needle;
+        iss >> needle;
+        const auto hit = footnote_find_anchor(g_host.active ? g_host.active->doc.get() : nullptr, needle);
+        const std::string href = hit && hit->get_attr("href") ? hit->get_attr("href") : "";
+        const footnote::Decision d = footnote::classify(
+            g_host.active ? g_host.active->doc.get() : nullptr, hit, href);
+        os << "classify " << needle << " found=" << (hit ? 1 : 0)
+           << " handled=" << (d.handled ? 1 : 0) << " target=" << d.target_id << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "wheel") {
+        int dy = 0;
+        iss >> dy;
+        wheel_step(dy);
+        os << "wheel dy=" << dy << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "state") {
+        std::string label;
+        iss >> label;
+        footnote_log(os, "state " + label);
+        return;
+    }
+    if (cmd == "selectall") {
+        std::string label, text;
+        iss >> label;
+        const bool ok = footnoteui::popup_select_all(text);
+        footnote_log(os, "selectall " + label + (ok ? " ok" : " miss"),
+                     ("len=" + std::to_string(text.size()) + " text=\"" + footnote_short(text) + "\"").c_str());
+        return;
+    }
+    if (cmd == "drag") {
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        std::string label;
+        iss >> x1 >> y1 >> x2 >> y2 >> label;
+        std::string text;
+        const bool ok = footnoteui::popup_drag_select(x1, y1, x2, y2, text);
+        footnote_log(os, "drag " + label + (ok ? " ok" : " miss"),
+                     ("len=" + std::to_string(text.size()) + " text=\"" + footnote_short(text) + "\"").c_str());
+        return;
+    }
+    if (cmd == "esc") {
+        std::string label;
+        iss >> label;
+        wxWindow* focus = wxWindow::FindFocus();
+        bool sent = false;
+        if (focus) {
+            wxKeyEvent ev(wxEVT_CHAR_HOOK, WXK_ESCAPE);
+            ev.SetEventObject(focus);
+            focus->GetEventHandler()->ProcessEvent(ev);
+            sent = true;
+        }
+        footnote_log(os, "esc " + label + (sent ? " sent" : " nobody"));
+        return;
+    }
+    if (cmd == "outside") {
+        int x = 0, y = 0;
+        std::string label;
+        iss >> x >> y >> label;
+        bool sent = false;
+        if (g_host.canvas) {
+            auto* h = g_host.canvas->GetEventHandler();
+            wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(wxPoint(x, y));
+            h->ProcessEvent(down);
+            wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(wxPoint(x, y));
+            h->ProcessEvent(up);
+            sent = true;
+        }
+        footnote_log(os, "outside " + label + (sent ? " ok" : " miss"));
+        return;
+    }
+    if (cmd == "jump") {
+        std::string label;
+        iss >> label;
+        const bool ok = footnoteui::popup_jump();
+        footnote_log(os, "jump " + label + (ok ? " ok" : " miss"));
+        return;
+    }
+    if (cmd == "popup_png" || cmd == "canvas_png") {
+        std::string name;
+        iss >> name;
+        std::string d = dir;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        const std::string out = fs_parent_u8(d) + "/shots/" + name;
+        bool ok = false;
+        if (cmd == "popup_png") ok = footnoteui::popup_png(out);
+        else if (g_host.active && g_host.active->target) ok = g_host.active->target->save_png(out);
+        os << cmd << " " << name << (ok ? " ok" : " miss") << "\n";
+        os.flush();
+        return;
+    }
+    os << "unknown=" << line << "\n";
+    os.flush();
 }
 
 static void poll_test_hooks_body()
@@ -1535,6 +1805,9 @@ static void poll_test_hooks_body()
             rf << "done=1\n";
         }
     }
+    // 脚注就地预览验收脚本（见文件内 FootnoteScript 注释）。
+    footnote_script_step(dir);
+
     {
         // 脚注取证：首行 = 目标 id；序列化后的脚注 HTML 落 sr_test_note_dump.txt。
         if (std::filesystem::exists(dir + "sr_test_note.txt")) {

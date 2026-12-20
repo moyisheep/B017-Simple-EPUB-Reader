@@ -493,16 +493,22 @@ void ensure_render_objects(int w, int h) {
                 if (url.rfind("sr://", 0) == 0 &&
                     g_host.active && g_host.active->book && !g_host.active->homeActive)
                     return;
-                // epub:type 脚注：noteref（或 role=doc-noteref）指向本章锚点时
-                // 弹浮层而非跳转；目标缺失则回落常规锚点导航。
-                const std::string frag = footnote::same_doc_fragment(url);
-                if (el && !frag.empty() && footnote::is_noteref(el)) {
+                // 脚注引用：EPUB3 的 epub:type/role 标记、EPUB2/HTML 的 #fn1/#note1
+                // 锚点形态走同一条判定（footnote::classify）。判定成立时弹浮层而非
+                // 跳转；判不准或目标缺失一律回落常规导航。
+                const footnote::Decision note = footnote::classify(
+                    g_host.active->doc.get(), el, url);
+                if (note.handled) {
                     const wxPoint mp = wxGetMousePosition();
+                    const std::string target_id = note.target_id;
                     if (wxTheApp) {
-                        wxTheApp->CallAfter([url, frag, mp] {
-                            std::string note = footnote::note_html_by_id(g_host.active->doc.get(), frag);
-                            if (!note.empty()) footnoteui::show(note, mp.x, mp.y);
-                            else navigate_link(url);
+                        wxTheApp->CallAfter([target_id, mp] {
+                            const std::string jump = "#" + target_id;
+                            std::string html = g_host.active
+                                ? footnote::note_html_by_id(g_host.active->doc.get(), target_id)
+                                : std::string();
+                            if (html.empty()) { navigate_link(jump); return; }
+                            footnoteui::show(html, mp.x, mp.y, [jump] { navigate_link(jump); });
                         });
                     }
                     return;

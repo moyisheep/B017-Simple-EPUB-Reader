@@ -113,6 +113,8 @@ public:
     // 容器 on_anchor_click → set_link_click_handler 注册的回调。
     // 命中锚点返回 true；同时记录 last_hit_href() 供无头断言。
     bool hit_test(int x, int y);
+    // 按 href 精确命中锚点并派发一次点击（测试/取证用；走与鼠标相同的命中链路）。
+    bool click_href(const std::string& href);
     // 鼠标悬停：派发 litehtml on_mouse_over，切换 :hover 伪类。
     // 返回 true 表示样式发生变化——此时核心已重绘当前帧，调用方需重建位图。
     bool mouse_over(int x, int y);
@@ -142,6 +144,21 @@ public:
     bool delete_selection();
     // 取当前选区文本（无文本焦点/无选区返回 false）。
     bool selected_text(std::string& out) const;
+
+    // ---- 只读页的鼠标选区（浮层内可选中、可复制）----
+    // 与文本控件选区（上面那组）互不干扰：这里选的是正文绘制串。
+    // 需要鼠标拖选的面板调用 set_text_selectable(true) 开启；默认关闭。
+    void set_text_selectable(bool on);
+    bool text_selectable() const;
+    // 开始/延伸鼠标选区（视口坐标）。未开选择或文档无文本时返回 false。
+    bool selection_begin(int x, int y);
+    bool selection_extend(int x, int y);
+    void selection_clear();
+    // 全选正文文本；返回 true 表示选区已更新（帧已重绘）。
+    bool select_all_text();
+    // 当前正文选区文本（多行以换行符连接）；无选区返回 false。
+    bool selection_text(std::string& out) const;
+    bool has_selection() const;
 
     // ---- 原生编辑控件桥接（wx 壳把焦点交给 wxTextCtrl 承接 IME/输入法）----
     // 焦点文本控件的完整状态：UTF-8 文本 + 字节偏移的 caret/选区。
@@ -174,6 +191,12 @@ private:
     struct Impl;
     // 按当前 HTML/主题/滚动位置重绘一帧到离屏目标（:hover 等状态变化后复用）。
     bool render_frame();
+    // 选区几何：最近的绘制串 / 串内字节偏移 / 归一化区间 / 高亮绘制。
+    int  run_at(int x, int y) const;
+    std::size_t byte_at(int run_index, int x) const;
+    void selection_span(int& first_run, std::size_t& first_byte,
+                        int& last_run, std::size_t& last_byte) const;
+    void draw_selection_highlight();
     std::unique_ptr<Impl> impl_;
     ThemeVars vars_;
     std::string html_;

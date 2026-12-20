@@ -42,7 +42,15 @@ add_test(NAME font_decode COMMAND test_font_decode)
 
 # epub:type 脚注纯函数回归（token 匹配 / 同章片段解析；litehtml 序列化由冒烟覆盖）。
 add_executable(test_footnote_notes tests/unit/test_footnote_notes.cpp)
-target_link_libraries(test_footnote_notes PRIVATE core)
+target_include_directories(test_footnote_notes PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_footnote_notes PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_footnote_notes PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_footnote_notes PRIVATE cxx_std_17)
 add_test(NAME footnote_notes COMMAND test_footnote_notes)
 
