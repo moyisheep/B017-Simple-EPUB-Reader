@@ -122,9 +122,6 @@ dlg.font.preview_text|Aa 正文预览 阅读字体示例 汉字排版 0123456789
 dlg.about.title|关于 SimpleReader
 dlg.prefs.title|偏好设置
 dlg.prefs.subtitle|更改会立即生效并保存
-dlg.prefs.tab.typography|排版
-dlg.prefs.tab.display|显示
-dlg.prefs.tab.behavior|行为
 dlg.prefs.font_size|正文字号
 dlg.prefs.line_height|行距
 dlg.prefs.para_space|段间距（px）
@@ -139,11 +136,9 @@ dlg.prefs.override_size|正文字号覆盖（忽略书内字号）
 dlg.prefs.override_font|正文字体覆盖（忽略书内字体）
 dlg.prefs.theme|主题
 dlg.prefs.paged_mode|分页模式（A4 版式）
-dlg.prefs.page_margin|页边距（mm）
 dlg.prefs.show_toc|显示目录栏
 dlg.prefs.show_statusbar|显示状态栏
 dlg.prefs.show_scrollbar|显示滚动条
-dlg.prefs.autoscroll|自动滚屏速度（px/s，0=关）
 dlg.prefs.enable_tabs|启用多标签页
 dlg.prefs.enable_tabs_hint|关闭时打开新书直接替换当前书，标签栏隐藏；开启后每本书各占一个标签。
 dlg.prefs.restore_tabs|记住并恢复上次打开的标签
@@ -369,7 +364,6 @@ stats.export.csv.fail|CSV 导出失败：无法写入所选文件
 dlg.prefs.data_dir|自定义数据位置（留空=默认）
 dlg.prefs.data_dir_cur|当前数据位置
 dlg.prefs.data_dir_open|打开数据目录
-dlg.prefs.data_dir_hint|数据（记录库/字体缓存/日志）统一保存到上方目录；留空时默认与设置文件同目录（%APPDATA%\SimpleReader）。切换后旧记录文件自动复制到新目录（不覆盖已有文件）；下次启动生效
 dlg.prefs.data_dir_invalid|所选目录不可写，已沿用默认位置
 dlg.prefs.data_dir_hint_short|切换目录后旧记录文件会自动复制；下次启动生效。
 
@@ -402,32 +396,21 @@ dlg.nav.interface|界面
 dlg.nav.content|内容与数据
 dlg.nav.keys|快捷键
 dlg.nav.data|数据
-dlg.prefs.page.general_desc|决定启动行为与新书的初始阅读方式
-dlg.prefs.page.reading_desc|控制正文的文字样式、页面宽度与滚动方式
-dlg.prefs.page.appearance_desc|主题配色与阅读背景图
-dlg.prefs.page.interface_desc|界面元素显隐与悬浮预览
-dlg.prefs.page.content_desc|内容加载开关、存储位置与高级设置
-dlg.prefs.page.keys_desc|自定义菜单命令的键盘手势，改动下次启动生效
 dlg.prefs.section.session|启动行为
 dlg.prefs.section.advanced|高级
 dlg.prefs.section.tabs|多标签页
 dlg.prefs.section.page|页面与版心
 dlg.prefs.section.scroll|滚动
 dlg.prefs.advanced_hint|settings.toml 包含全部设置键（含此处未列出的项）；保存后需重启应用生效。
-dlg.prefs.tab.reading|排版阅读
-dlg.prefs.tab.appearance|外观与面板
-dlg.prefs.tab.data|数据与会话
-dlg.prefs.tab.keys|快捷键
 dlg.prefs.choose_family|选择字体族…
 dlg.prefs.font_family|字体族
+dlg.prefs.font_name_hint|部分书籍自带字体设置，勾选「忽略书内字体」后以你的选择为准；未勾选时书内字体优先。
 dlg.prefs.section.type_size|字号与段落
 dlg.prefs.section.font|字体覆盖
 dlg.prefs.section.panel|面板显隐
 dlg.prefs.section.theme|主题配色
 dlg.prefs.section.background|背景图片
-dlg.prefs.section.math|数学公式
 dlg.prefs.section.content|内容渲染
-dlg.prefs.section.autoscroll|自动滚屏
 dlg.prefs.section.interact|悬浮与预览
 dlg.prefs.enable_css|加载 EPUB 书内 CSS
 dlg.prefs.enable_global_css|加载 全局自定义 CSS
@@ -655,10 +638,7 @@ theme.mode.manual|手动预设
 theme.mode.system|跟随系统深浅色
 
 # ---------- HTML 设置页（独立窗口）----------
-dlg.prefs.advanced|高级设置
 dlg.prefs.close|完成
-dlg.prefs.show|显示项
-dlg.prefs.language|语言
 dlg.view.toc|显示目录
 dlg.view.status|显示状态栏
 dlg.view.menubar|显示菜单栏
@@ -667,7 +647,6 @@ dlg.view.hover|悬停预览
 dlg.lang.auto|跟随系统
 dlg.lang.zh|简体中文
 dlg.lang.en|English
-dlg.prefs.html_hint|更多排版、字体与快捷键设置请进入“高级设置”。
 msg.err_eyebrow|无法打开
 msg.err.action_open|打开其他文件
 msg.err.action_home|返回首页

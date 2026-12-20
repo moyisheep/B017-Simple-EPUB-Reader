@@ -6,6 +6,7 @@
 #include "HostInternal.h"
 #include "UiKit.h"
 #include "SettingsWindow.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏导出按设备像素分配位图
 
 #include <wx/app.h>
 #include <wx/dcclient.h>
@@ -17,6 +18,7 @@
 #include <wx/sizer.h>
 
 #include <algorithm>
+#include <cmath>   // std::ceil：导出的设备像素尺寸
 #include <cstdlib>
 #include <set>
 #include <string>
@@ -570,10 +572,14 @@ bool dump_font_page_png(const std::string& path_utf8, const std::string& query)
     g_fontPanel->GetParent()->Layout();
     const wxSize sz = g_fontPanel->GetClientSize();
     if (sz.x <= 0 || sz.y <= 0) return false;
+    // 位图按设备像素分配 + DC 同倍率绘制（同 SettingsWindow::render_page_png 的口径）。
     // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字/图形会被透明通道吞掉。
-    wxBitmap bmp(sz.x, sz.y, 24);
+    const double scale = plat::ui_scale_factor();
+    wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
+                 static_cast<int>(std::ceil(sz.y * scale)), 24);
     {
         wxMemoryDC mdc(bmp);
+        mdc.SetContentScale(scale);
         g_fontPanel->RenderForDump(mdc, query);
     }
     wxImage img = bmp.ConvertToImage();

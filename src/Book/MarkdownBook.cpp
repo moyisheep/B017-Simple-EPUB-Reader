@@ -132,7 +132,7 @@ bool MarkdownBook::load(const std::string& path) {
     // 包一层完整文档（缩进/字体交给全局样式）
     std::string full =
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
-        "body{margin:1em auto;max-width:48em;}"
+        "body{margin:1em auto;}"   // max-width 由用户设置决定，见 build_user_css
         "table{border-collapse:collapse;}th,td{border:1px solid #999;padding:4px 8px;}"
         "code{background:#f4f4f4;padding:0 3px;}"
         "pre code{display:block;background:#f4f4f4;padding:8px;}"

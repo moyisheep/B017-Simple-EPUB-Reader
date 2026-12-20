@@ -201,7 +201,6 @@ namespace {
         view.insert_or_assign("page_mode", s.page_mode);
         view.insert_or_assign("width_mode", s.width_mode);
         view.insert_or_assign("ui_lang", s.ui_lang);
-        view.insert_or_assign("page_preset", s.page_preset);
         view.insert_or_assign("enable_css", s.enableCSS ? 1 : 0);
         view.insert_or_assign("enable_epub_fonts", s.enableEPUBFonts ? 1 : 0);
         view.insert_or_assign("enable_global_css", s.enableGlobalCSS ? 1 : 0);
@@ -229,9 +228,6 @@ namespace {
         typ.insert_or_assign("font_size", s.font_size);
         typ.insert_or_assign("line_height_x100", static_cast<int>(s.line_height * 100.0f + 0.5f));
         typ.insert_or_assign("document_width", s.document_width);
-        typ.insert_or_assign("page_w_mm", s.page_w_mm);
-        typ.insert_or_assign("page_h_mm", s.page_h_mm);
-        typ.insert_or_assign("page_margin_mm", s.page_margin_mm);
         typ.insert_or_assign("tooltip_width", s.tooltip_width);
         typ.insert_or_assign("font_name", s.font_name);
         {
@@ -346,7 +342,6 @@ namespace {
         s.page_mode = view["page_mode"].value_or<int>(0);
         s.width_mode = view["width_mode"].value_or<int>(1);
         s.ui_lang = view["ui_lang"].value_or<int>(0);
-        s.page_preset = view["page_preset"].value_or<int>(0);
         s.enableCSS                 = view["enable_css"].value_or<int>(1) != 0;
         s.enableEPUBFonts           = view["enable_epub_fonts"].value_or<int>(1) != 0;
         s.enableGlobalCSS           = view["enable_global_css"].value_or<int>(1) != 0;
@@ -375,9 +370,6 @@ namespace {
         s.font_size      = std::clamp(typ["font_size"].value_or<int>(16), 8, 72);
         s.line_height    = std::clamp(typ["line_height_x100"].value_or<int>(150) / 100.0f, 1.0f, 3.0f);
         s.document_width = std::clamp(typ["document_width"].value_or<int>(600), 300, 2000);
-        s.page_w_mm      = std::max(10, typ["page_w_mm"].value_or<int>(210));
-        s.page_h_mm      = std::max(10, typ["page_h_mm"].value_or<int>(297));
-        s.page_margin_mm = std::max(10, typ["page_margin_mm"].value_or<int>(20));
         s.tooltip_width  = typ["tooltip_width"].value_or<int>(500);
         s.font_name      = typ["font_name"].value_or<std::string>("Georgia");
         apply_background(s, typ["background"].value_or<std::string>(""));

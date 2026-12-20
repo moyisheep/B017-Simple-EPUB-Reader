@@ -2,6 +2,7 @@
 #include "../Platform/DebugLog.h"
 #include "HostInternal.h"
 #include "../Platform/StatsFormat.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：截图按设备像素分配位图
 #include "FlowPlan.h"
 #include "JobQueue.h"   // C2：资源预取统一走后台任务队列
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
@@ -5032,7 +5033,11 @@ void screenshot_to_file()
 {
     if (!g_host.canvas) return;
     const wxSize sz = g_host.canvas->GetClientSize();
-    wxBitmap bmp(sz);
+    // 位图必须按设备像素分配（DIP × 界面倍率）：Blit 的源尺寸是 DIP、内部按源 DC 的
+    // 倍率换算，位图若按 DIP 分配，125% 下只存到左上 1/1.25 的内容。
+    const double scale = plat::ui_scale_factor();
+    wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
+                 static_cast<int>(std::ceil(sz.y * scale)));
     wxMemoryDC mem;
     mem.SelectObject(bmp);
     wxClientDC dc(g_host.canvas);

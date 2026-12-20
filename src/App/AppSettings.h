@@ -74,17 +74,9 @@ struct AppSettings {
     // P1 分页模式：0=连续滚动，1=分页（A4 等页型，整页适配窗口）
     int page_mode = 0;
     int ui_lang = 0;            // 界面语言：0=跟随系统, 1=简体中文, 2=English
-    int page_preset = 0;        // 0=A4 竖版, 1=Letter 竖版, 2=自定义
-    int page_w_mm = 210;
-    int page_h_mm = 297;
-    int page_margin_mm = 20;
-
-    static int mm_to_px(int mm) { return (int)(mm * 96.0 / 25.4 + 0.5); }
-    int page_phys_w()  const { return mm_to_px(page_preset == 1 ? 216 : page_w_mm); }
-    int page_phys_h()  const { return mm_to_px(page_preset == 1 ? 279 : page_h_mm); }
-    int page_margin()  const { return mm_to_px(page_margin_mm); }
-    int page_content_w() const { return page_phys_w() - 2 * page_margin(); }
-    int page_content_h() const { return page_phys_h() - 2 * page_margin(); }
+    // 注：page_preset / page_w_mm / page_h_mm / page_margin_mm 与 page_margin()/
+    // page_content_w/h()/page_phys_w/h() 已删除——全仓零消费方（「分页模式」当前只是
+    // 视口分页，A4 版式未实现）。旧 setting.toml 里残留的这几个键会被 load 忽略。
 
     int default_font_size = 16;
     float default_line_height = 1.5;

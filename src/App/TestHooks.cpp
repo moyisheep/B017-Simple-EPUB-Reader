@@ -4,6 +4,7 @@
 #include "HostImageUtil.h"
 #include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
 #include "FootnotePopup.h"
 #include "AppTheme.h"
 #include "SettingsWindow.h"
@@ -1726,7 +1727,11 @@ static void poll_test_hooks_body()
                 g_host.toc->Refresh(false);
                 g_host.toc->Update();
                 wxTheApp->Yield(true);
-                wxBitmap bmp(sz);
+                // 位图按设备像素分配（DIP × 界面倍率）：Blit 源尺寸传 DIP，内部按源 DC
+                // 的倍率换算；按 DIP 分配会让 125% 下只截到左上 1/1.25。
+                const double scale = plat::ui_scale_factor();
+                wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
+                             static_cast<int>(std::ceil(sz.y * scale)));
                 wxMemoryDC mem;
                 mem.SelectObject(bmp);
                 // 自绘控件：把窗口内容 Blit 到离屏位图即可（与平台无关）。
@@ -1742,6 +1747,81 @@ static void poll_test_hooks_body()
                        << " rows=" << g_host.toc->RowCount() << " out=" << out;
                 }
             }
+        }
+        // 通用子窗口采帧：sr_test_window_png.txt = 窗口键 / 输出名（各一行）。
+        // 键：canvas（正文画布）/ toc（目录栏）/ vscroll（自绘纵向滚动条）。
+        // 位图按**设备像素**分配（DIP × 界面倍率），Blit 源尺寸仍传 DIP；按 DIP 分配
+        // 会让 125% 下只截到左上 1/1.25——这是 ⑫/⑬ 两笔取证通道错的同一族。
+        // 存在意义：滚动条拇指、目录栏这类独立子窗口此前没有任何真实界面证据。
+        if (std::filesystem::exists(dir + "sr_test_window_png.txt")) {
+            std::string key, name;
+            {
+                std::ifstream f(dir + "sr_test_window_png.txt");
+                std::getline(f, key);
+                std::getline(f, name);
+            }
+            std::filesystem::remove(dir + "sr_test_window_png.txt", hookEc);
+            for (std::string* s : { &key, &name })
+                while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
+            wxWindow* win = nullptr;
+            if (key == "canvas") win = g_host.canvas;
+            else if (key == "toc") win = g_host.toc;
+            else if (key == "vscroll") win = g_host.vscroll;
+            std::string report = "ok=0 key=" + key;
+            if (!win) {
+                report += " reason=unknown_or_missing_window";
+            } else if (!normalize_shot_name(name)) {
+                report += " reason=bad_name";
+            } else {
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                win->Refresh(false);
+                win->Update();
+                wxTheApp->Yield(true);
+                const wxSize sz = win->GetClientSize();
+                const double scale = plat::ui_scale_factor();
+                const int pw = std::max(1, static_cast<int>(std::ceil(sz.x * scale)));
+                const int ph = std::max(1, static_cast<int>(std::ceil(sz.y * scale)));
+                wxBitmap bmp(pw, ph);
+                wxMemoryDC mem;
+                mem.SelectObject(bmp);
+                wxClientDC wdc(win);
+                const bool printed = mem.Blit(wxPoint(0, 0), sz, &wdc, wxPoint(0, 0));
+                mem.SelectObject(wxNullBitmap);
+                const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                // 三件套：dip / bitmap(=dip×scale) / ink 实际墨迹包围盒。
+                int bx0 = pw, by0 = ph, bx1 = -1, by1 = -1;
+                {
+                    wxImage img = bmp.ConvertToImage();
+                    if (img.IsOk()) {
+                        const unsigned char* data = img.GetData();   // 恒 RGB 三通道（alpha 另存）
+                        const int channels = 3;
+                        for (int y = 0; y < ph; ++y) {
+                            for (int x = 0; x < pw; ++x) {
+                                const int o = (y * pw + x) * channels;
+                                if (data[o] < 250 || data[o + 1] < 250 || data[o + 2] < 250) {
+                                    if (x < bx0) bx0 = x;
+                                    if (y < by0) by0 = y;
+                                    if (x > bx1) bx1 = x;
+                                    if (y > by1) by1 = y;
+                                }
+                            }
+                        }
+                    }
+                }
+                report = "ok=" + std::to_string(ok ? 1 : 0) + " key=" + key +
+                         " paint=" + std::to_string(printed ? 1 : 0) +
+                         " dip=" + std::to_string(sz.x) + "x" + std::to_string(sz.y) +
+                         " scale=" + std::to_string(scale) +
+                         " bitmap=" + std::to_string(pw) + "x" + std::to_string(ph) +
+                         " ink=[" + std::to_string(bx0) + "," + std::to_string(by0) + ".." +
+                         std::to_string(bx1) + "," + std::to_string(by1) + "] out=" + out;
+            }
+            std::ofstream rd(dir + "sr_test_window_png_result.txt", std::ios::trunc);
+            if (rd) rd << report;
+            std::fprintf(stderr, "[winpng] %s\n", report.c_str());
+            std::fflush(stderr);
         }
     }
     {

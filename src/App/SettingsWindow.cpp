@@ -18,6 +18,7 @@
 #include <wx/image.h>
 
 #include <algorithm>
+#include <cmath>   // std::ceil：导出的设备像素尺寸
 #include <cstdio>
 #include <functional>
 #include <cstdlib>
@@ -582,6 +583,9 @@ private:
                  "dlg.prefs.override_font", "忽略书内字体");
         AddKv("dlg.prefs.font_family", "字体族", g_cfg.font_name,
               { { "font", Tr("dlg.prefs.choose_family", "选择字体…") } });
+        AddHint("dlg.prefs.font_name_hint",
+                "部分书籍自带字体设置，勾选上面「忽略书内字体」后以你的选择为准；"
+                "未勾选时书内字体优先。");
 
         AddSection("dlg.prefs.section.scroll", "滚动");
         AddCheck("enableScrollAnimation", g_cfg.enableScrollAnimation,
@@ -2041,11 +2045,18 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     panel.SetSize(sz);
     panel.Rebuild();
 
+    // 位图按**设备像素**分配（DIP × 界面倍率）并让 DC 按同一倍率绘制：面板内容是按
+    // 倍率上屏的，早先按 DIP 分配 + 1:1 绘制会让 100%/125% 导出逐字节相同——
+    // 任何 DPI 相关的视觉回归都不可能被这条导出通道抓到。
     // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字会被透明通道吞掉。
-    wxBitmap bmp(sz.x, sz.y, 24);
+    const double scale = plat::ui_scale_factor();
+    const int pw = static_cast<int>(std::ceil(sz.x * scale));
+    const int ph = static_cast<int>(std::ceil(sz.y * scale));
+    wxBitmap bmp(pw, ph, 24);
     if (!drop_id.empty()) panel.OpenDropForTest(drop_id);
     {
         wxMemoryDC mdc(bmp);
+        mdc.SetContentScale(scale);
         panel.RenderForDump(mdc, scroll_y);
     }
     wxImage img = bmp.ConvertToImage();

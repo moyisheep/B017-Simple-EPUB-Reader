@@ -132,6 +132,10 @@ public:
     ~wxMemoryDC() override;
     void SelectObject(wxBitmap& bmp);
     void SelectObject(wxBitmap* bmp) { if (bmp) SelectObject(*bmp); }
+    // 兼容层扩展（非 wx API）：位图按「DIP × scale」设备像素分配后，让后续绘制按
+    // scale 放大落到这张位图上。离屏导出/取证在 ui_scale ≠ 100% 下必须调用它，
+    // 否则位图是设备像素、绘制却是 DIP 1:1，导出图只有左上 1/scale 有内容。
+    void SetContentScale(double scale);
 protected:
     explicit wxMemoryDC(wxWindow* window);
     wxWindow* m_auto_window = nullptr;

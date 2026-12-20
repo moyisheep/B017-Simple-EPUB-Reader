@@ -124,9 +124,6 @@ dlg.font.preview_text|Aa Body preview The quick brown fox 0123456789
 dlg.about.title|About SimpleReader
 dlg.prefs.title|Preferences
 dlg.prefs.subtitle|Changes take effect and are saved immediately
-dlg.prefs.tab.typography|Typography
-dlg.prefs.tab.display|Display
-dlg.prefs.tab.behavior|Behavior
 dlg.prefs.font_size|Font size
 dlg.prefs.line_height|Line height
 dlg.prefs.para_space|Paragraph spacing (px)
@@ -141,11 +138,9 @@ dlg.prefs.override_size|Override body font size (ignore book CSS)
 dlg.prefs.override_font|Override body font family (ignore book CSS)
 dlg.prefs.theme|Theme
 dlg.prefs.paged_mode|Paged mode (A4 layout)
-dlg.prefs.page_margin|Page margin (mm)
 dlg.prefs.show_toc|Show TOC panel
 dlg.prefs.show_statusbar|Show status bar
 dlg.prefs.show_scrollbar|Show scroll bar
-dlg.prefs.autoscroll|Auto-scroll speed (px/s, 0=off)
 dlg.prefs.enable_tabs|Enable tabs
 dlg.prefs.enable_tabs_hint|When off, opening a book replaces the current one and the tab bar is hidden; when on, each book gets its own tab.
 dlg.prefs.restore_tabs|Restore previously open tabs on startup
@@ -371,7 +366,6 @@ stats.export.csv.fail|CSV export failed: cannot write the selected file
 dlg.prefs.data_dir|Custom data folder (empty = default)
 dlg.prefs.data_dir_cur|Current data folder
 dlg.prefs.data_dir_open|Open data folder
-dlg.prefs.data_dir_hint|Data (record databases/font cache/logs) is saved under the folder above; when empty it defaults to the settings folder (%APPDATA%\SimpleReader on Windows). Old record files are copied to the new folder automatically (existing files are not overwritten); takes effect after restart
 dlg.prefs.data_dir_invalid|Selected folder is not writable; default location kept
 dlg.prefs.data_dir_hint_short|Record files are copied to the new folder automatically; takes effect after restart.
 
@@ -402,32 +396,21 @@ dlg.nav.interface|Interface
 dlg.nav.content|Content & Data
 dlg.nav.keys|Shortcuts
 dlg.nav.data|Data
-dlg.prefs.page.general_desc|Startup behavior and defaults for newly opened books
-dlg.prefs.page.reading_desc|Body text style, page width and scrolling
-dlg.prefs.page.appearance_desc|Theme colors and reading background
-dlg.prefs.page.interface_desc|Visibility of UI elements and hover preview
-dlg.prefs.page.content_desc|Content loading, storage location and advanced settings
-dlg.prefs.page.keys_desc|Keyboard gestures for menu commands; changes apply on next launch
 dlg.prefs.section.session|Startup
 dlg.prefs.section.advanced|Advanced
 dlg.prefs.section.tabs|Tabs
 dlg.prefs.section.page|Page & Width
 dlg.prefs.section.scroll|Scrolling
 dlg.prefs.advanced_hint|settings.toml holds every setting key (including ones not shown here); restart the app to apply.
-dlg.prefs.tab.reading|Reading
-dlg.prefs.tab.appearance|Appearance & Panels
-dlg.prefs.tab.data|Data & Session
-dlg.prefs.tab.keys|Shortcuts
 dlg.prefs.choose_family|Choose font family…
 dlg.prefs.font_family|Font family
+dlg.prefs.font_name_hint|Some books ship their own fonts. Tick the "ignore book font" switch above to use your choice; otherwise the book font wins.
 dlg.prefs.section.type_size|Type & Paragraph
 dlg.prefs.section.font|Font Override
 dlg.prefs.section.panel|Panel Visibility
 dlg.prefs.section.theme|Theme
 dlg.prefs.section.background|Background Image
-dlg.prefs.section.math|Math
 dlg.prefs.section.content|Content Rendering
-dlg.prefs.section.autoscroll|Auto-scroll
 dlg.prefs.section.interact|Hover & Preview
 dlg.prefs.enable_css|Load EPUB book CSS
 dlg.prefs.enable_global_css|Load global custom CSS
@@ -657,10 +640,7 @@ theme.mode.manual|Manual preset
 theme.mode.system|Follow system light/dark
 
 # ---------- HTML settings page (standalone window) ----------
-dlg.prefs.advanced|Advanced settings
 dlg.prefs.close|Done
-dlg.prefs.show|Visible items
-dlg.prefs.language|Language
 dlg.view.toc|Show contents
 dlg.view.status|Show status bar
 dlg.view.menubar|Show menu bar
@@ -669,7 +649,6 @@ dlg.view.hover|Hover preview
 dlg.lang.auto|Follow system
 dlg.lang.zh|简体中文
 dlg.lang.en|English
-dlg.prefs.html_hint|More typography, font and shortcut options are in “Advanced settings”.
 msg.err_eyebrow|Could not open
 msg.err.action_open|Open another file
 msg.err.action_home|Back to home

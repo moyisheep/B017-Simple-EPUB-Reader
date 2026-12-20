@@ -863,7 +863,9 @@ std::string TextBook::get_string(const std::string& path) {
 
                 std::string html =
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
-                    "body{margin:1em auto;max-width:48em;}"
+                    // 不写 max-width：版心宽由用户设置 document_width 决定，
+                    // 这里再压一个 48em 会让用户把宽度调大也看不出反应。
+                    "body{margin:1em auto;}"
                     "p{margin:0.35em 0;}</style></head><body>";
                 html += body;
                 html += "</body></html>";

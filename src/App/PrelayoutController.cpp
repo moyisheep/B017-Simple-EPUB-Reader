@@ -390,6 +390,14 @@ std::string build_user_css(bool body_margin_zero) {
     if (g_cfg.text_align_justify) {
         user_css += ":where(body,p,li,div){text-align:justify;}";
     }
+    // 版心宽三层优先级：**用户显式改过宽度 > 书内 max-width > 我们的默认值**。
+    // - 用户改过（!= default_document_width）：用 !important 压过作者 CSS，宽度真正生效；
+    // - 没改过：不注入，让书内 max-width 说话，最终由版心宽（layout_w）兜底。
+    // 早先 TXT/Markdown 各自往 HTML 里塞 body{max-width:48em}（=我们的默认值伪装成书内
+    // 样式），把用户设置硬压在 768px 上：设 2000 也看不出反应。
+    if (g_host.active->book && !pageBook && g_cfg.document_width != g_cfg.default_document_width) {
+        user_css += "body{max-width:" + std::to_string(g_cfg.document_width) + "px !important;}";
+    }
     if (g_host.active->book && !g_host.active->book->is_fxl()) {
         user_css += "img{max-width:100%;height:auto;}";
     }

@@ -13,6 +13,7 @@
 #include "../Book/ChapterStats.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏导出按设备像素分配位图
 
 #include <wx/app.h>
 #include <wx/frame.h>
@@ -1677,10 +1678,14 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     if (sort_col >= 0) panel.SetSortForTest(sort_col, sort_desc != 0);
     if (book_index >= 0) panel.OpenBookForTest(book_index);
 
+    // 位图按设备像素分配 + DC 同倍率绘制（同 SettingsWindow::render_page_png 的口径）。
     // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字会被透明通道吞掉。
-    wxBitmap bmp(sz.x, sz.y, 24);
+    const double scale = plat::ui_scale_factor();
+    wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
+                 static_cast<int>(std::ceil(sz.y * scale)), 24);
     {
         wxMemoryDC mdc(bmp);
+        mdc.SetContentScale(scale);
         panel.RenderForDump(mdc, scroll_y);
     }
     wxImage img = bmp.ConvertToImage();
