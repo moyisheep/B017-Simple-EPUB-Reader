@@ -10,6 +10,7 @@
 
 #include "../Platform/Platform.h"
 
+#include <wx/app.h>
 #include <wx/textctrl.h>
 #include <wx/window.h>
 
@@ -41,9 +42,16 @@ std::function<void()> g_menu_repaint;
 
 void repaint_chrome()
 {
-    if (ui_portable::g_host.statusRow) ui_portable::g_host.statusRow->Refresh(false);
-    if (ui_portable::g_host.vscroll) ui_portable::g_host.vscroll->Refresh(false);
-    if (g_menu_repaint) g_menu_repaint();
+    // tick() 跑在精确计时器的工作线程上，wx 的 Refresh 必须由 UI 线程发起，
+    // 否则请求被静默丢弃：实测菜单栏在整段淡出里一帧都没重绘，只有每秒自己
+    // 刷新的状态栏跟着变了色。所有重绘请求一律 CallAfter 投回 UI 线程。
+    const auto request = [] {
+        if (ui_portable::g_host.statusRow) ui_portable::g_host.statusRow->Refresh(false);
+        if (ui_portable::g_host.vscroll) ui_portable::g_host.vscroll->Refresh(false);
+        if (g_menu_repaint) g_menu_repaint();
+    };
+    if (wxTheApp) wxTheApp->CallAfter(request);
+    else request();
 }
 
 void stop_timer()

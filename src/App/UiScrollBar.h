@@ -49,6 +49,12 @@ public:
     // hover 提示的章名来源（spine → 标题）；未设置时只显示「第 N 章 · x%」。
     void SetChapterNameSource(std::function<std::string(int)> fn);
 
+#ifdef SR_ENABLE_TEST_HOOKS
+    // 探针：按客户端 y 合成一次 hover（含浮层），返回浮层文本；pngPath 非空时另存一张
+    // 浮层自身的 PNG——浮层是独立 popup 窗口，整窗截图抓不到它。
+    std::string probe_hover(int y, const std::string& pngPath);
+#endif
+
 protected:
     wxSize DoGetBestSize() const override;
 
@@ -80,6 +86,8 @@ private:
 
     void update_hint(int y);
     void hide_hint();
+    // 浮层文本的唯一来源：update_hint 与探针共用，避免两处各算一遍走偏。
+    std::string hint_text_at(int y) const;
 
     std::vector<scrollmarks::Mark> m_marks;
     std::function<std::string(int)> m_chapterName;

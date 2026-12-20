@@ -20,6 +20,8 @@
 #include "../Book/Book.h"
 
 #include <atomic>   // P1-B：预取在途计数（峰值并发上限）
+#include <filesystem>
+#include <fstream>
 #include <cmath>
 #include <thread>
 #include <chrono>
@@ -48,6 +50,10 @@
 #include "../Render/SdlFont.h"       // has_usable_font：字体全不可用时的降级判定
 
 namespace ui_portable {
+
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+static void poll_scrollbar_probe();   // 滚动条悬浮浮层探针（定义在本文件末）
+#endif
 
 void frame_rate_on_timer();
 
@@ -3812,7 +3818,7 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.flushTimer->Start(g_cfg.record_flush_interval_ms > 0 ? g_cfg.record_flush_interval_ms : 30000);
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
     g_host.hookTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); }); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); poll_scrollbar_probe(); }); },
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
 #endif
@@ -5199,5 +5205,35 @@ void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
     totalUs = gZoomPerf.totalUs;
     maxUs = gZoomPerf.maxUs;
 }
+
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+// 滚动条悬浮浮层探针：sr_test_sbar_hover.txt 第一行是滚动条客户区 y，第二行可选是浮层
+// PNG 的输出路径；结果写 sr_test_sbar_hover_dump.txt（y=.. text=..）。浮层是独立 popup
+// 窗口，整窗截图不含它，所以由探针自己把浮层像素另存一张。
+static void poll_scrollbar_probe()
+{
+    const std::string dir = settings_dir();
+    if (dir.empty()) return;
+    const std::string hookPath = dir + "sr_test_sbar_hover.txt";
+    std::error_code ec;
+    if (!std::filesystem::exists(bookutil::os_path(hookPath), ec) || ec) return;
+    int y = -1;
+    std::string png;
+    {
+        std::ifstream in(bookutil::os_path(hookPath), std::ios::binary);
+        if (in) {
+            in >> y;
+            std::getline(in, png);
+            const std::size_t first = png.find_first_not_of(" \t\r\n");
+            png = (first == std::string::npos) ? std::string() : png.substr(first);
+        }
+    }
+    std::filesystem::remove(bookutil::os_path(hookPath), ec);
+    if (!g_host.vscroll || y < 0) return;
+    const std::string text = g_host.vscroll->probe_hover(y, png);
+    std::ofstream out(bookutil::os_path(dir + "sr_test_sbar_hover_dump.txt"), std::ios::trunc);
+    if (out) out << "y=" << y << " text=" << text << "\n";
+}
+#endif
 
 } // namespace ui_portable

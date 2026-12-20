@@ -4,8 +4,11 @@
 #include "../Core/Theme.h"
 #include "ChromeFade.h"
 
+#include <wx/app.h>
+#include <wx/bitmap.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
+#include <wx/dcmemory.h>
 #include <wx/scrolbar.h>
 
 #include <algorithm>
@@ -315,20 +318,11 @@ void UiScrollBar::update_hint(int y)
         hide_hint();
         return;
     }
-    const int rel = std::clamp(y - 2, 0, track);
-    const int idx = scrollmarks::mark_at(m_marks, rel);
-    if (idx < 0) {
+    const std::string text = hint_text_at(y);
+    if (text.empty()) {
         hide_hint();
         return;
     }
-    const scrollmarks::Mark& m = m_marks[static_cast<std::size_t>(idx)];
-    std::string name;
-    if (m_chapterName) name = m_chapterName(m.spine);
-    const int percent = static_cast<int>(std::lround(m.norm * 100.0));
-    std::string text = name.empty() ? ("第 " + std::to_string(m.spine + 1) + " 章")
-                                    : name;
-    if (m.count > 1) text += " (" + std::to_string(m.count) + " 章)";
-    text += " · " + std::to_string(percent) + "%";
     if (!m_hint) m_hint = new ScrollBarHint(this);
     auto* hint = static_cast<ScrollBarHint*>(m_hint);
     hint->set_text(wxString::FromUTF8(text));
@@ -340,7 +334,55 @@ void UiScrollBar::update_hint(int y)
     if (!hint->IsShown()) hint->Show();
 }
 
+// 浮层文本的唯一来源：标记序号按 mark_at 取「之前最近的一条刻度」，文本形如
+// 「章名 (n 章) . x%」；名称源缺失时退回「第 N 章」。探针与 update_hint 共用这一处。
+std::string UiScrollBar::hint_text_at(int y) const
+{
+    if (m_marks.empty()) return std::string();
+    const int track = track_height();
+    if (track <= 0) return std::string();
+    const int rel = std::clamp(y - 2, 0, track);
+    const int index = scrollmarks::mark_at(m_marks, rel);
+    if (index < 0) return std::string();
+    const scrollmarks::Mark& mark = m_marks[static_cast<std::size_t>(index)];
+    std::string name;
+    if (m_chapterName) name = m_chapterName(mark.spine);
+    const int percent = static_cast<int>(std::lround(mark.norm * 100.0));
+    std::string text = name.empty() ? ("第 " + std::to_string(mark.spine + 1) + " 章")
+                                    : name;
+    if (mark.count > 1) text += " (" + std::to_string(mark.count) + " 章)";
+    text += " · " + std::to_string(percent) + "%";
+    return text;
+}
+
 void UiScrollBar::hide_hint()
 {
     if (m_hint && m_hint->IsShown()) m_hint->Hide();
 }
+
+#ifdef SR_ENABLE_TEST_HOOKS
+// 探针：合成一次 hover 并让浮层保持可见，好让脚本接着抓图；浮层是独立 popup 窗口，
+// 整窗截图不包括它，所以这里把浮层自己的像素另存一张 PNG。
+std::string UiScrollBar::probe_hover(int y, const std::string& pngPath)
+{
+    m_hot = thumb_hit(y);
+    update_hint(y);
+    Refresh(false);
+    Update();
+    if (wxTheApp) wxTheApp->Yield(true);
+    const std::string text = hint_text_at(y);
+    if (!pngPath.empty() && m_hint) {
+        const wxSize hs = m_hint->GetClientSize();
+        if (hs.x > 0 && hs.y > 0) {
+            wxBitmap bmp(hs.x, hs.y, 24);
+            {
+                wxMemoryDC mem(bmp);
+                { wxClientDC dc(m_hint); mem.Blit(wxPoint(0, 0), hs, &dc, wxPoint(0, 0)); }
+                mem.SelectObject(wxNullBitmap);
+            }
+            bmp.SaveFile(wxString::FromUTF8(pngPath.c_str()), wxBITMAP_TYPE_PNG);
+        }
+    }
+    return text;
+}
+#endif
