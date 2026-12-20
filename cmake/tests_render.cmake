@@ -12,6 +12,26 @@ if(WIN32)
 # <cwd>/test-output/（SR_TEST_OUT 可覆盖）。保留独立 CTest 名 headless_render 以维持
 # TXTBook 书源离屏渲染覆盖（见 docs/backend-retirement-2026-11-30.md）。
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 金样本判据支撑库（SIMP-27）：感知哈希 + 结构指纹的两层判定，纯标准库。
+# 参数在 tests/golden/criteria.ini（运行期可用 SR_GOLDEN_CRITERIA 覆盖）；
+# 判据实现见 tests/support/golden_diff.h，命令行入口是 tests/tools/golden_diff_main.cpp。
+# ---------------------------------------------------------------------------
+add_library(golden_support STATIC tests/support/golden_diff.cpp)
+target_include_directories(golden_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
+target_compile_features(golden_support PUBLIC cxx_std_17)
+target_compile_definitions(golden_support PUBLIC SR_GOLDEN_CRITERIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+
+add_executable(golden_diff tests/tools/golden_diff_main.cpp)
+target_link_libraries(golden_diff PRIVATE golden_support)
+target_compile_features(golden_diff PRIVATE cxx_std_17)
+
+# 判据自身的方向性用例（有意改动要过、真回归要红），纯合成样本，无渲染栈依赖。
+add_executable(test_golden_diff tests/unit/test_golden_diff.cpp)
+target_link_libraries(test_golden_diff PRIVATE golden_support)
+target_compile_features(test_golden_diff PRIVATE cxx_std_17)
+add_test(NAME golden_diff COMMAND test_golden_diff)
+
 add_executable(test_headless_render
     tests/unit/test_headless_render.cpp
 )
@@ -44,7 +64,7 @@ target_include_directories(test_skia_render PRIVATE
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SDL=1)
-target_link_libraries(test_skia_render PRIVATE core render lunasvg::lunasvg)
+target_link_libraries(test_skia_render PRIVATE core render lunasvg::lunasvg golden_support)
 target_compile_features(test_skia_render PRIVATE cxx_std_17)
 add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
@@ -81,7 +101,7 @@ target_include_directories(test_math_raster PRIVATE
 target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
 # 新版 litehtml 把 css_length::val() 从头文件 inline 移到 css_length.cpp，本目标
 # 自身只编 SkiaMetrics 而不带 litehtml 源集，需要链接 core 提供该符号。
-target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lunasvg)
+target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lunasvg golden_support)
 target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
@@ -404,7 +424,7 @@ foreach(_css_test IN ITEMS test_css_features test_html_elements)
     )
     target_compile_definitions(${_css_test} PRIVATE
         SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
-    target_link_libraries(${_css_test} PRIVATE core render lunasvg::lunasvg)
+    target_link_libraries(${_css_test} PRIVATE core render lunasvg::lunasvg golden_support)
     target_compile_features(${_css_test} PRIVATE cxx_std_17)
 endforeach()
 add_test(NAME css_features COMMAND test_css_features ${SR_TESTDATA_DIR})

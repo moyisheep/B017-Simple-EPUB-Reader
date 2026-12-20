@@ -56,6 +56,7 @@
 //   06_cjk_emphasis    → G05/G12 中文：着重号 + 两端对齐 + text-indent 的断行
 
 #include "../Platform/OutputDir.h"
+#include "../support/golden_diff.h"
 #include "HtmlProbe.h"
 
 #include "../Render/HeadlessRenderer.h"
@@ -452,8 +453,11 @@ bool load_ppm(const fs::path& p, int& w, int& h, std::vector<std::uint8_t>& rgb)
     return static_cast<std::size_t>(f.gcount()) == rgb.size();
 }
 
+// SIMP-27：golden 判定换成两层判据（感知哈希 + 结构指纹，参数在 tests/golden/criteria.ini），
+// 旧口径（逐通道最大差 ≤ tol）只作为旁证打印。reason: 逐通道阈值对「整页重排」和
+// 「一个圆角抗锯齿变了」给的是同一个失败信号，改一次版式就要重录一次基线。
 void golden_check(const fs::path& testdata, bool update, const std::string& name,
-                  const fs::path& ppm_path, int tol) {
+                  const fs::path& ppm_path) {
     const fs::path gdir = testdata / "golden-css" / "win-x64";
     const fs::path ref = gdir / (name + ".ppm");
     if (update) {
@@ -471,26 +475,24 @@ void golden_check(const fs::path& testdata, bool update, const std::string& name
                     name.c_str(), ref.string().c_str());
         return;
     }
-    int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
-    std::vector<std::uint8_t> a, b;
-    if (!load_ppm(ppm_path, w1, h1, a) || !load_ppm(ref, w2, h2, b)) {
+    golden::Image baseline, current;
+    if (!golden::load_ppm(ref.string(), baseline) || !golden::load_ppm(ppm_path.string(), current)) {
         expect_true("golden " + name + " PPM 解析", false);
         return;
     }
-    if (w1 != w2 || h1 != h2 || a.size() != b.size()) {
-        std::printf("[FAIL] golden %s dims mismatch: %dx%d vs %dx%d\n", name.c_str(), w1, h1, w2, h2);
+    const golden::CriteriaLoad load = golden::load_criteria(golden::criteria_path());
+    for (const std::string& warning : load.warnings)
+        std::printf("[GOLDEN-WARN] %s\n", warning.c_str());
+    const golden::Report report = golden::compare(baseline, current, load.criteria);
+    std::printf("%s", golden::format_text("golden-css/" + name + ".ppm", ppm_path.filename().string(),
+                                          report, load.criteria).c_str());
+    if (report.verdict.failed(load.criteria)) {
+        std::printf("[FAIL] golden %s 判定=%s\n", name.c_str(), report.verdict.label());
         ++g_fail;
-        return;
-    }
-    int maxd = 0;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        maxd = std::max(maxd, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
-    if (maxd <= tol) {
-        std::printf("[PASS] golden %s 逐通道最大差 %d <= %d\n", name.c_str(), maxd, tol);
-        ++g_pass;
     } else {
-        std::printf("[FAIL] golden %s 逐通道最大差 %d > %d\n", name.c_str(), maxd, tol);
-        ++g_fail;
+        std::printf("[PASS] golden %s 判定=%s（旧口径逐字节 %s）\n", name.c_str(),
+                    report.verdict.label(), report.identical ? "相同" : "不同");
+        ++g_pass;
     }
 }
 
@@ -549,7 +551,7 @@ void group_visual(const fs::path& testdata, const fs::path& out_dir, bool update
             expect_true(std::string("G15 渲染 ") + c.name, false);
             continue;
         }
-        golden_check(testdata, update, c.name, out, 8);
+        golden_check(testdata, update, c.name, out);
     }
 }
 
