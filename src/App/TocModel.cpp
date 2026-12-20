@@ -271,8 +271,12 @@ bool label_has_number(const std::string& label)
     if (i >= label.size()) return false;
     const unsigned char c = static_cast<unsigned char>(label[i]);
     if (c >= '0' && c <= '9') return true;
-    // 「第X章 / 第X节 / 第X卷」：标签自带中文编号
-    return label.compare(i, 3, "ç¬¬") == 0;   // UTF-8「第」
+    // 「第X章 / 第X节 / 第X卷」：标签自带中文编号。U+7B2C「第」的 UTF-8 是三字节
+    // E7 AC AC；逐字节比较，避免窄字面量转义在不同编译器下的宽度差异。
+    static const char kDi[] = {static_cast<char>(0xE7), static_cast<char>(0xAC),
+                               static_cast<char>(0xAC), 0};
+    if (label.size() - i < 3) return false;
+    return label.compare(i, 3, kDi, 3) == 0;
 }
 
 std::string inline_prefix(const Node& n)
