@@ -215,36 +215,54 @@ namespace {
         t.insert_or_assign("css_enabled", v.css_enabled ? 1 : 0);
     }
 
-    // 注意：toml++ 的 value_or 形参是 T&&，只能吃右值。所有默认值一律用
-    // 「产生临时量」的写法（int(x) / std::string(x)），否则 const 左值绑不上
-    // （C2672/C2664，集成树实测红过 18 条）。
+    // 读 [books.<hash>] 的值。这里刻意不用 value_or：它的形参是 T&&（右值引用），
+    // 「默认值来自变量」时会报 C2664/C2672，连 int(x) 的显式临时量在 VS2019 上
+    // 也照样红（实测 3 轮）。改用 optional 通道 value<T>()，默认值只是普通的
+    // return 分支，不存在引用绑定问题。
+    namespace book_toml {
+        int read_int(const toml::table& t, const char* key, int fallback)
+        {
+            if (auto v = t[key].value<int>()) return static_cast<int>(*v);
+            return fallback;
+        }
+        std::string read_str(const toml::table& t, const char* key, const std::string& fallback)
+        {
+            if (auto v = t[key].value<std::string>()) return *v;
+            return fallback;
+        }
+        bool read_bool(const toml::table& t, const char* key, bool fallback)
+        {
+            if (auto v = t[key].value<int>()) return *v != 0;
+            return fallback;
+        }
+        int quantize_x100(float v) { return static_cast<int>(v * 100.0f + 0.5f); }
+    } // namespace book_toml
+
     reading::ReadingValues read_book_values(const toml::table& t, const reading::ReadingValues& def)
     {
+        namespace bt = book_toml;
         reading::ReadingValues v = def;
-        v.font_size = std::clamp(t["font_size"].value_or<int>(int(def.font_size)), 8, 72);
-        v.line_height = std::clamp(
-            t["line_height_x100"].value_or<int>(int(def.line_height * 100.0f + 0.5f)) / 100.0f,
-            1.0f, 3.0f);
-        v.document_width =
-            std::clamp(t["document_width"].value_or<int>(int(def.document_width)), 300, 2000);
-        v.width_mode = t["width_mode"].value_or<int>(int(def.width_mode)) ? 1 : 0;
-        v.font_family = t["font_name"].value_or<std::string>(std::string(def.font_family));
-        v.size_override = t["body_font_override"].value_or<int>(def.size_override ? 1 : 0) != 0;
-        v.family_override =
-            t["body_font_family_override"].value_or<int>(def.family_override ? 1 : 0) != 0;
-        v.para_spacing_px = t["para_spacing_px"].value_or<int>(int(def.para_spacing_px));
-        v.first_line_indent_em = t["indent_em_x100"].value_or<int>(
-                                     int(def.first_line_indent_em * 100.0f + 0.5f)) /
-                                 100.0f;
-        v.justify = t["justify"].value_or<int>(def.justify ? 1 : 0) != 0;
-        v.cjk_latin_spacing_em = t["cjk_latin_x100"].value_or<int>(
-                                     int(def.cjk_latin_spacing_em * 100.0f + 0.5f)) /
-                                 100.0f;
-        v.punct_compress = t["punct_compress"].value_or<int>(def.punct_compress ? 1 : 0) != 0;
-        v.layout_mode = std::clamp(t["layout_mode"].value_or<int>(int(def.layout_mode)), 0, 3);
-        v.vertical = t["vertical"].value_or<int>(def.vertical ? 1 : 0) != 0;
-        v.continuous = t["continuous"].value_or<int>(def.continuous ? 1 : 0) != 0;
-        v.css_enabled = t["css_enabled"].value_or<int>(def.css_enabled ? 1 : 0) != 0;
+        v.font_size = std::clamp(bt::read_int(t, "font_size", def.font_size), 8, 72);
+        v.line_height =
+            std::clamp(bt::read_int(t, "line_height_x100", bt::quantize_x100(def.line_height)) /
+                           100.0f,
+                       1.0f, 3.0f);
+        v.document_width = std::clamp(bt::read_int(t, "document_width", def.document_width), 300, 2000);
+        v.width_mode = bt::read_int(t, "width_mode", def.width_mode) ? 1 : 0;
+        v.font_family = bt::read_str(t, "font_name", def.font_family);
+        v.size_override = bt::read_bool(t, "body_font_override", def.size_override);
+        v.family_override = bt::read_bool(t, "body_font_family_override", def.family_override);
+        v.para_spacing_px = bt::read_int(t, "para_spacing_px", def.para_spacing_px);
+        v.first_line_indent_em =
+            bt::read_int(t, "indent_em_x100", bt::quantize_x100(def.first_line_indent_em)) / 100.0f;
+        v.justify = bt::read_bool(t, "justify", def.justify);
+        v.cjk_latin_spacing_em =
+            bt::read_int(t, "cjk_latin_x100", bt::quantize_x100(def.cjk_latin_spacing_em)) / 100.0f;
+        v.punct_compress = bt::read_bool(t, "punct_compress", def.punct_compress);
+        v.layout_mode = std::clamp(bt::read_int(t, "layout_mode", def.layout_mode), 0, 3);
+        v.vertical = bt::read_bool(t, "vertical", def.vertical);
+        v.continuous = bt::read_bool(t, "continuous", def.continuous);
+        v.css_enabled = bt::read_bool(t, "css_enabled", def.css_enabled);
         return v;
     }
 
