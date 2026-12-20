@@ -42,6 +42,14 @@ public:
 
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
+    // 取证用（TestHooks 合成 hover）：可见行的竖直中心与当前 hover/展开态。
+    int RowCenterY(int row) const { return (row - m_top) * RowH() + RowH() / 2; }
+    int HoverRow() const { return m_hover; }
+    int ExpandedRow() const { return m_expandRow; }
+    bool SameLineExpanded() const { return m_sameLineExpanded; }
+    bool RowTruncated(int row) const {
+        return row >= 0 && row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)];
+    }
     void ApplyTheme() { Refresh(false); }
 
 private:

@@ -1641,6 +1641,54 @@ static void poll_test_hooks_body()
                 }
             }
         }
+        // 目录悬浮取证：合成真实 wx 鼠标 motion（无按键）送到目录视图，走与用户相同的
+        // hover 链路（含展开延时定时器），再 dump hover/expand 态。
+        // 文件格式：单行 `row`（可见行号，0 基）或 `leave`（离开目录栏，验证恢复截断态）。
+        if (std::filesystem::exists(dir + "sr_test_toc_hover.txt")) {
+            std::string cmd;
+            { std::ifstream f(dir + "sr_test_toc_hover.txt"); std::getline(f, cmd); }
+            std::filesystem::remove(dir + "sr_test_toc_hover.txt", hookEc);
+            while (!cmd.empty() && (cmd.back() == '\r' || cmd.back() == ' ')) cmd.pop_back();
+            std::ofstream rf(dir + "sr_test_toc_hover_dump.txt", std::ios::trunc);
+            if (rf) rf << "toc=" << (g_host.toc ? 1 : 0) << " cmd=" << cmd << "\n";
+            if (g_host.toc) {
+                auto* h = g_host.toc->GetEventHandler();
+                if (cmd == "leave") {
+                    wxMouseEvent lv(wxEVT_LEAVE_WINDOW);
+                    h->ProcessEvent(lv);
+                } else {
+                    int row = -1;
+                    try {
+                        row = std::stoi(cmd);
+                    } catch (...) {
+                        row = -1;
+                    }
+                    if (row >= 0 && row < g_host.toc->RowCount()) {
+                        const wxSize sz = g_host.toc->GetClientSize();
+                        wxMouseEvent mv(wxEVT_MOTION);
+                        mv.SetPosition(wxPoint(sz.x / 2, g_host.toc->RowCenterY(row)));
+                        h->ProcessEvent(mv);
+                    } else if (rf) {
+                        rf << "bad_row=1\n";
+                    }
+                }
+                // 展开有延时定时器：泵消息让 wxTimer 真的触发，再读态。
+                for (int i = 0; i < 24; ++i) {
+                    wxTheApp->Yield(true);
+                    wxMilliSleep(25);
+                }
+                g_host.toc->Refresh(false);
+                g_host.toc->Update();
+                wxTheApp->Yield(true);
+                if (rf) {
+                    rf << "hover=" << g_host.toc->HoverRow() << " expand=" << g_host.toc->ExpandedRow()
+                       << " same_line=" << (g_host.toc->SameLineExpanded() ? 1 : 0)
+                       << " truncated=" << (g_host.toc->RowTruncated(g_host.toc->HoverRow()) ? 1 : 0) << "\n";
+                    rf << "done=1\n";
+                    rf.flush();
+                }
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
             std::string name;
             { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
@@ -1651,9 +1699,14 @@ static void poll_test_hooks_body()
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
                 const wxSize sz = g_host.toc->GetClientSize();
-                g_host.toc->Refresh(false);
-                g_host.toc->Update();
-                wxTheApp->Yield(true);
+                // 本地诊断补丁（不入库）：一帧不够，自绘目录栏的 paint 可能排在布局之后，
+                // 单次 Refresh+Update 会抓到未绘制状态（整幅全黑）。多轮再 Blit。
+                for (int i = 0; i < 3; ++i) {
+                    g_host.toc->Refresh(false);
+                    g_host.toc->Update();
+                    wxTheApp->Yield(true);
+                    wxMilliSleep(30);
+                }
                 wxBitmap bmp(sz);
                 wxMemoryDC mem;
                 mem.SelectObject(bmp);

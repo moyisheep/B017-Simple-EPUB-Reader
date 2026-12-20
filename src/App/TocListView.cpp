@@ -329,6 +329,12 @@ void TocListView::OnPaint(wxPaintEvent&)
     wxFont chapterSelFont = chapterFont;
     chapterSelFont.MakeBold();
     const int titleMaxX = std::max(padX + Em() * 3, titleRight);
+    // 同行展开的两个右缘（用户定稿：悬浮全名在同一行向右延伸，而不是弹浮层盖邻行）：
+    // 常态按 baseRight 截断（留 3em 余量），悬浮时放宽到 expandedRight（含原右内边距，
+    // 只避开滚动条）。若整行宽也放不下，才退回 DrawExpandedOverlay 的多行浮层。
+    const int expandedRight = std::max(
+        titleRight, sz.x - (BarShown() ? BarW() + static_cast<int>(6 * DpiS()) : static_cast<int>(6 * DpiS())));
+    const int baseRight = std::max(padX + Em() * 3, titleRight - Em() * 3);
 
     m_sameLineExpanded = false;
     for (int i = 0; i < vis; ++i) {
@@ -388,14 +394,18 @@ void TocListView::OnPaint(wxPaintEvent&)
         // 同行扩展（用户定稿：悬浮全名应在同一行向右延伸，而不是弹浮层盖住邻行）：
         // 全名放得进「标题起点 → 整行右缘」时就地画满，行高不变；
         // 放不下才退回多行浮层（DrawExpandedOverlay），保证极长标题仍能看到全名。
-        const bool sameLine = row == m_expandRow && dc.GetTextExtent(label).x <= titleRight - x;
-        if (sameLine) m_sameLineExpanded = true;
         wxString shown = label;
         // 分组行的三角跟在文字之后（左边界仍是 x=10），所以先给它让出宽度。
         const bool hasKids = !n.children.empty();
         const int triW = hasKids ? std::max(8, static_cast<int>(10 * DpiS())) : 0;
-        const int room = std::max(0, titleMaxX - x - (hasKids ? triW + 4 : 0));
-        if (!sameLine) {
+        // 悬浮行用放宽后的右缘量，其余行用常态右缘：同一条判据同时决定「截不截断」，
+        // 否则常态截断宽度等于展开宽度，同行展开永远命中不了（只会走浮层）。
+        const int rowRight = (row == m_expandRow) ? std::max(expandedRight, baseRight) : baseRight;
+        const int room = std::max(0, rowRight - x - (hasKids ? triW + 4 : 0));
+        const bool fullFits = dc.GetTextExtent(label).x <= room;
+        const bool sameLine = row == m_expandRow && fullFits;
+        if (sameLine) m_sameLineExpanded = true;
+        if (!fullFits) {
             while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
                 shown.RemoveLast();
             if (shown != label) shown += wxT("…");
@@ -411,7 +421,7 @@ void TocListView::OnPaint(wxPaintEvent&)
         // 展开/折叠指示：小三角紧跟在标题文字之后、页码之前（v1 左边界不受影响）。
         if (hasKids) {
             const int textW = dc.GetTextExtent(shown).x;
-            const int tx = std::min(x + textW + 4, titleMaxX - triW);
+            const int tx = std::min(x + textW + 4, rowRight - triW);
             const int ty = y + rowH / 2;
             const int half = std::max(2, triW / 3);
             dc.SetPen(*wxTRANSPARENT_PEN);
