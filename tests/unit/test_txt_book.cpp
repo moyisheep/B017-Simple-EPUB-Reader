@@ -124,7 +124,7 @@ std::string enc_name(TextBook& book) {
 }
 
 std::string toc_label(TextBook& book, size_t i) {
-    OCFPackage& pkg = book.get_ocf_package();
+    const OCFPackage& pkg = book.get_ocf_package();
     return i < pkg.toc.size() ? pkg.toc[i].label : std::string("<none>");
 }
 

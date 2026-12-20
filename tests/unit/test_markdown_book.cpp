@@ -73,7 +73,7 @@ bool write_bytes(const fs::path& p, const std::string& bytes) {
 
 // 单文档 Markdown：spine 只有一项，href 为 "#doc"。
 std::string doc_html(MarkdownBook& book) {
-    std::vector<OCFRef>& spine = book.get_spine();
+    const std::vector<OCFRef>& spine = book.get_spine();
     if (spine.empty()) return {};
     return book.get_string(spine[0].href);
 }

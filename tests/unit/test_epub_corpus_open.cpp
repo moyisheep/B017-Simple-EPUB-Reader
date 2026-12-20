@@ -331,7 +331,7 @@ int run_one(const std::string& book_path) {
             version = book->get_version();
             title = book->get_title();
             author = book->get_author();
-            std::vector<OCFRef>& spine = book->get_spine();
+            const std::vector<OCFRef>& spine = book->get_spine();
             spine_count = spine.size();
             toc_count = book->get_ocf_package().toc.size();
 
