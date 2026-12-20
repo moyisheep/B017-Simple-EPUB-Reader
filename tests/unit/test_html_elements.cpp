@@ -373,6 +373,31 @@ void group_replaced() {
         } else {
             check(false, "E5 无前缀 <svg> 排版");
         }
+        // 百分比尺寸规则（Kobo/Adept 另一类封面）：属性 width/height 是 CSS 表现性提示，
+        // `width="100%"` 必须解析成**包含块宽**，viewBox 只决定纵横比。解析成 viewBox
+        // 固有宽会让封面被放大（1650/600≈2.75 倍）并裁掉四边。
+        probe::Page t;
+        const std::string pct =
+            "<div style='width:400px'><svg id='r-svg-pct' width='100%' height='100%'"
+            " viewBox='0 0 1650 2111'></svg></div>";
+        if (t.layout(probe::page(pct))) {
+            near("E5 <svg width=100%> 解析成包含块宽", t.rect("r-svg-pct").w, 400);
+            near("E5 百分比宽 + viewBox：高度取纵横比", t.rect("r-svg-pct").h,
+                 400.0f * 2111.0f / 1650.0f);
+        } else {
+            check(false, "E5 百分比尺寸 SVG 排版");
+        }
+        // 反向用例：绝对高度必须压过纵横比（百分比高度才走「定宽 + 纵横比」这条路）
+        probe::Page u;
+        const std::string abs_h =
+            "<div style='width:400px'><svg id='r-svg-abs' width='100%' height='120'"
+            " viewBox='0 0 1650 2111'></svg></div>";
+        if (u.layout(probe::page(abs_h))) {
+            near("E5 绝对高度不被纵横比覆盖：宽", u.rect("r-svg-abs").w, 400);
+            near("E5 绝对高度不被纵横比覆盖：高", u.rect("r-svg-abs").h, 120);
+        } else {
+            check(false, "E5 绝对高度 SVG 排版");
+        }
         // 反向用例①：有 svg:svg 但既无 viewBox 又无 width/height —— 不崩，按兜底尺寸排版
         probe::Page s;
         const std::string sizeless =

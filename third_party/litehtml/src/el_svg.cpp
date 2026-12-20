@@ -40,22 +40,23 @@ bool litehtml::el_svg::is_replaced() const
 void litehtml::el_svg::parse_attributes()
 {
     // https://www.w3.org/TR/SVG2/struct.html#SVGElementWidthAttribute
-    // width/height 写成百分比时（EPUB2 封面常见 <svg width="100%" height="100%">），
-    // 父块高度是 auto，百分比没有可解析的参照 → 解析成 0，替换元素盒高塌成 0，
-    // 首屏整幅纯白。百分比在本层拿不到可靠参照，直接不采纳，退回 container 的
-    // svg_size() 固有尺寸（viewBox 宽高，或 SvgCache 的 300x150 兜底）。
-    auto px_or_absolute = [](const char* value) {
-        return value && value[0] != '\0' && std::strchr(value, '%') == nullptr;
-    };
-
+    //
+    // 属性 width/height 是 CSS 的「表现性提示」（presentational hint），百分比语义与
+    // 同名 CSS 声明一致：按**包含块**解析，viewBox 只决定坐标系与纵横比。
+    // 两条经验（2026-12-21 全库 A/B 实测）：
+    //   · width 一律采纳（含百分比）：`width="100%"` 必须解析成包含块宽（版心宽），
+    //     否则会退回 viewBox 固有宽（1650），封面被放大 ~2.75 倍后裁掉。
+    //   · height 只在绝对值时采纳：百分比高度在「父块高度 auto」时没有参照，
+    //     采纳会解析成 0、替换元素塌高（4039e275 的原始症状）。置为 auto 后
+    //     render_item_image 走「定宽 + 固有纵横比」分支，正是封面要的形状。
     const char* str = get_attr("width");
-    if(px_or_absolute(str))
+    if(str && str[0] != '\0')
     {
         map_to_dimension_property(_width_, str);
     }
 
     str = get_attr("height");
-    if(px_or_absolute(str))
+    if(str && str[0] != '\0' && std::strchr(str, '%') == nullptr)
     {
         map_to_dimension_property(_height_, str);
     }
