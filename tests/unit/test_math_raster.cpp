@@ -5,6 +5,7 @@
 #include "../Engine/DataUri.h"
 #include "../Engine/MathLayout.h"
 #include "../Engine/MathRaster.h"
+#include "../support/golden_diff.h"
 
 #include <stb_image.h>   // 解码实现在 Engine/stb_image_impl.cpp（core 链接）
 
@@ -22,6 +23,7 @@
 namespace fs = std::filesystem;
 
 static int g_fail = 0;
+static golden::Tally g_golden_tally; // golden 三态汇总（集成线写进批次报告）
 #define CHECK(cond) do { if (!(cond)) { \
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
 } } while (0)
@@ -111,8 +113,9 @@ static bool write_math_ppm(const srmath::MathLayout& l, const fs::path& out, int
     return static_cast<bool>(f);
 }
 
-// 逐通道容差 0：同一份图元 + 同一 STIX bundle + 同一 FreeType，输出应逐字节确定；
-// 一旦不等就是图元或栅格路径真的变了。
+// 判据见 tests/support/golden_diff.h（SIMP-27 起两层判定）：同一份图元 + 同一 STIX
+// bundle + 同一 FreeType，输出应几乎逐字节相同；判据容忍 ≤2 级色差与 1px 取整，
+// 位移 ≥2px / 图元错位或缺失 / 行数变化一律判红。
 static void math_golden_check(bool update, const std::string& name, const srmath::MathLayout& l) {
     const fs::path ref = math_testdata() / "golden-math" / kMathGoldenPlatform / (name + ".ppm");
     const fs::path scratch = fs::temp_directory_path() / ("sr_math_golden_" + name + ".ppm");
@@ -147,22 +150,26 @@ static void math_golden_check(bool update, const std::string& name, const srmath
                std::to_string(h) + "/" + std::to_string(rw) + "x" + std::to_string(rh));
         return;
     }
-    int maxdiff = 0, diffpixels = 0, worst = -1;
-    for (std::size_t i = 0, n = cur.size(); i < n; ++i) {
-        const int d = std::abs(static_cast<int>(cur[i]) - static_cast<int>(base[i]));
-        if (d != 0) {
-            ++diffpixels;
-            if (d > maxdiff) { maxdiff = d; worst = static_cast<int>(i / 3); }
-        }
-    }
-    if (diffpixels == 0) {
-        std::printf("[golden] %s OK (%dx%d)\n", name.c_str(), w, h);
-        return;
-    }
-    std::printf("[golden] %s MISMATCH size=%dx%d/%dx%d maxdiff=%d at (%d,%d) diffpixels=%d/%d\n",
-                name.c_str(), w, h, rw, rh, maxdiff,
-                worst >= 0 ? worst % w : -1, worst >= 0 ? worst / w : -1, diffpixels, w * h);
-    FAIL_MSG("math golden mismatch " + name);
+    // SIMP-27：判据换成两层（感知哈希 + 结构指纹），参数与其他 golden 同源
+    // （tests/golden/criteria.ini）。数学样张仍是同一份图元 + 同一 STIX bundle，
+    // 期望几乎逐字节相同；判据放宽的只有 ≤2 级色差与 1px 取整，位移 ≥2px、
+    // 图元错位/缺失、整块错位依旧判红。
+    golden::Image left, right;
+    left.width = w;
+    left.height = h;
+    left.rgb = base;
+    right.width = w;
+    right.height = h;
+    right.rgb = cur;
+    const golden::CriteriaLoad load = golden::load_criteria(golden::criteria_path());
+    for (const std::string& warning : load.warnings)
+        std::printf("[GOLDEN-WARN] %s\n", warning.c_str());
+    const golden::Report report = golden::compare(left, right, load.criteria);
+    g_golden_tally.record(report);
+    std::printf("%s", golden::format_text("golden-math/" + name + ".ppm", name + ".ppm",
+                                          report, load.criteria).c_str());
+    if (report.verdict.failed(load.criteria)) FAIL_MSG("math golden 判定=" + std::string(report.verdict.label()) + " " + name);
+    else std::printf("[golden] %s 判定=%s (%dx%d)\n", name.c_str(), report.verdict.label(), w, h);
 }
 
 // 六个固定用例（参数固定，跨机器可复现）；limits 取行间公式才有上下限与 1.35× 放大。
@@ -685,6 +692,7 @@ int main(int argc, char** argv) {
     }
 
     run_math_goldens(update_golden);
+    std::printf("%s\n", g_golden_tally.line().c_str());
 
     if (g_fail == 0) std::printf("test_math_raster: OK\n");
     return g_fail == 0 ? 0 : 1;

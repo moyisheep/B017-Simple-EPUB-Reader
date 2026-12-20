@@ -16,6 +16,7 @@
 #include "../Render/SdlBackend.h"
 #include "../Render/SdlMetrics.h"
 #include "../Platform/Platform.h"
+#include "../Platform/OutputDir.h"
 
 #include "../Render/SdlFont.h"
 
@@ -130,7 +131,7 @@ int main(int argc, char** argv) {
     const fs::path out_dir =
         argc > 1 ? fs::path(argv[1])
                  : (std::getenv("SR_TEST_OUT") ? fs::path(std::getenv("SR_TEST_OUT"))
-                                               : fs::path("test-output"));
+                                               : plat::output_dir("vertical-punct"));
 
     // ---------------- G10② 小假名 / 拗音全量表覆盖 ----------------
     {

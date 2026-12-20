@@ -7,6 +7,7 @@
 // 覆盖条目：A3-1 并发锁（编译/接入）、A3-2 TXT 超长行、A3-3 MOBI KF8、
 //           A3-4 CBR LRU/加密位、A3-6 解压边界、A3-8 PPMd 截断、A3-9 RAR5 滤波器。
 // ============================================================
+#include "../Platform/OutputDir.h"
 #include "../Book/BookFactory.h"
 #include "../Book/Book.h"
 #include "../Book/RarUnpack.h"
@@ -126,7 +127,7 @@ static void probe_unpacker_truncated() {
 
 int main(int argc, char** argv) {
     const fs::path td = argc > 1 ? fs::path(argv[1]) : fs::path("data");
-    const fs::path out = argc > 2 ? fs::path(argv[2]) : fs::path("test-output");
+    const fs::path out = argc > 2 ? fs::path(argv[2]) : plat::output_dir("debt-probe");
     std::error_code ec;
     fs::create_directories(out, ec);
 

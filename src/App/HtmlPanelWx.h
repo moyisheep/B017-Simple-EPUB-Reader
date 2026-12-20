@@ -61,6 +61,12 @@ public:
     // 滚动到指定视口像素偏移（clamp 到合法范围）。
     void scroll_to(int y);
 
+    // ---- 正文鼠标选区（只读页：浮层内可选中、可复制）----
+    // 开启后左键拖选正文，Ctrl+A 全选、Ctrl+C 复制；未拖动（单击）仍走链接命中。
+    void set_text_selectable(bool on);
+    bool select_all_text();
+    std::string selected_text() const;
+
     // wxPanel 默认不作为键盘焦点承担者；显式接受焦点，点击后 CHAR/KEY_DOWN 才能到达。
     bool AcceptsFocus() const override { return true; }
     bool AcceptsFocusFromKeyboard() const override { return true; }
@@ -71,6 +77,10 @@ private:
     void on_paint(wxPaintEvent& event);
     void on_size(wxSizeEvent& event);
     void on_mouse_wheel(wxMouseEvent& event);
+    // 拖选状态：按下起点 + 是否越过拖动阈值（未越过按单击处理）。
+    bool   dragging_ = false;
+    bool   drag_moved_ = false;
+    wxPoint drag_origin_;
     void on_left_down(wxMouseEvent& event);
     void on_left_up(wxMouseEvent& event);
     void on_motion(wxMouseEvent& event);

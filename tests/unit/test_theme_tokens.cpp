@@ -87,6 +87,7 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "status_bg", &t.status_bg },
         { "accent_soft", &t.accent_soft },
         { "track_bg", &t.track_bg },
+        { "hit_bg", &t.hit_bg },
         { "text_muted", &t.text_muted },
         { "rule_strong", &t.rule_strong },
         { "surface_sunken", &t.surface_sunken },
@@ -148,6 +149,35 @@ int main()
         CHECK(!same(t.surface_sunken, ColorRGBA8{}));
         // 三级灰不能与主文字同值（那等于没有三级层级）。
         CHECK(!same(t.text_muted, t.text_primary));
+
+        // v7：命中底的可量化判据（Captain 2026-12-20 定调）。
+        //   · 不透明度固定 140（token 自带，渲染侧不再硬编码）；
+        //   · 叠到正文底色后与页面的明度差 ≥ 20/255（10 太弱，一眼看不出）；
+        //   · 命中区文字对比度 ≥ 4.5:1，且靠「文字像素不叠」保证——这里同时锁住
+        //     遮罩权重在字色上为 0、在页面底色上为 1，两个分支都真的走得到。
+        {
+            const ColorRGBA8 page{ 255,
+                static_cast<std::uint8_t>(t.content_bg.r * 255.0f + 0.5f),
+                static_cast<std::uint8_t>(t.content_bg.g * 255.0f + 0.5f),
+                static_cast<std::uint8_t>(t.content_bg.b * 255.0f + 0.5f) };
+            const ColorRGBA8 band = theme::blend_hit_over(page, t);
+            const float dl = theme::luma(band) - theme::luma(page);
+            const float d = dl < 0.0f ? -dl : dl;
+            const float cr = theme::contrast_ratio(t.text_primary, band);
+            const float w_text = theme::hit_mask_weight(theme::luma(t.text_primary), theme::luma(page));
+            const float w_page = theme::hit_mask_weight(theme::luma(page), theme::luma(page));
+            std::printf("hit: %-8s alpha=%u band=(%u,%u,%u) dL=%.1f textCR=%.2f w_text=%.2f w_page=%.2f\n",
+                        preset_name(id), static_cast<unsigned>(t.hit_bg.a), band.r, band.g, band.b,
+                        d, cr, w_text, w_page);
+            CHECK(t.hit_bg.a == 140);
+            CHECK(d >= 20.0f);
+            CHECK(cr >= 4.5f);
+            CHECK(w_text == 0.0f);
+            CHECK(w_page == 1.0f);
+            // 命中底不得与选区底色同值（两者语义不同，混同后无法各自调强度）。
+            CHECK(!(t.hit_bg.r == t.accent_soft.r && t.hit_bg.g == t.accent_soft.g &&
+                    t.hit_bg.b == t.accent_soft.b));
+        }
     }
 
     // ---- 自定义主题：三色派生也要填满语义色与三级灰 ----

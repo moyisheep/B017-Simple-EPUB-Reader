@@ -15,6 +15,7 @@
 //   3) dot + over：上半带墨量增加、下半带不变（位置语义反向）；
 //   4) 无声明（对照）：两侧都不额外增墨。
 
+#include "../Platform/OutputDir.h"
 #include "../Render/HeadlessRenderer.h"
 
 #include <cstdint>
@@ -92,7 +93,7 @@ Band measure(const std::vector<std::uint8_t>& rgb, int w, int h) {
 } // namespace
 
 int main() {
-    const fs::path out_dir = fs::current_path() / "test-output" / "text-emphasis";
+    const fs::path out_dir = plat::output_dir("text-emphasis");
     std::error_code ec;
     fs::create_directories(out_dir, ec);
 

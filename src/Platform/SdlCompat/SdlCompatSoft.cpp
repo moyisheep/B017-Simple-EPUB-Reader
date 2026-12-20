@@ -9,18 +9,36 @@ namespace {
 inline int div255(int x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// 圆角矩形内判定（物理坐标）。
-inline bool insideRRect(double px, double py, double x, double y, double w, double h, double rad) {
-    if (px < x || px >= x + w || py < y || py >= y + h) return false;
-    if (rad <= 0) return true;
-    double cx, cy;
-    if (px < x + rad && py < y + rad) { cx = x + rad; cy = y + rad; }
-    else if (px >= x + w - rad && py < y + rad) { cx = x + w - rad; cy = y + rad; }
-    else if (px >= x + w - rad && py >= y + h - rad) { cx = x + w - rad; cy = y + h - rad; }
-    else if (px < x + rad && py >= y + h - rad) { cx = x + rad; cy = y + h - rad; }
-    else return true;
-    const double dx = px - cx, dy = py - cy;
-    return dx * dx + dy * dy <= rad * rad;
+// 圆角矩形有向距离（>0 在内部，单位=物理像素）。把点折到第一象限后，
+// 到「内缩圆角盒」的偏移 qx/qy 在角上取外接圆、在直边上取 max(qx,qy)，
+// 与 CSS/Skia 的圆角几何一致（同一公式同时给出直边与圆弧距离）。
+inline double rrectInsideDistance(double px, double py, double x, double y,
+                                  double w, double h, double rad) {
+    if (w <= 0.0 || h <= 0.0) return -1e9;
+    const double halfW = w * 0.5, halfH = h * 0.5;
+    const double r = std::min(rad, std::min(halfW, halfH));
+    const double qx = std::fabs(px - (x + halfW)) - (halfW - r);
+    const double qy = std::fabs(py - (y + halfH)) - (halfH - r);
+    const double ox = qx > 0.0 ? qx : 0.0, oy = qy > 0.0 ? qy : 0.0;
+    return r - (std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0));
+}
+
+// 椭圆有向距离一阶近似：q 为归一化半径，|∇q| 把归一化距离折回物理像素。
+inline double ellipseInsideDistance(double px, double py, double cx, double cy,
+                                   double rx, double ry) {
+    if (rx <= 0.0 || ry <= 0.0) return -1e9;
+    const double nx = (px - cx) / rx, ny = (py - cy) / ry;
+    const double q = std::sqrt(nx * nx + ny * ny);
+    const double gx = nx / rx, gy = ny / ry;
+    const double g = std::sqrt(gx * gx + gy * gy);
+    if (g <= 1e-9) return std::min(rx, ry);   // 圆心：到边界取短半轴
+    return (1.0 - q) / g;
+}
+
+// 单像素覆盖度：以边界为中心、宽 1 物理像素的线性斜坡（边界上恰 0.5）。
+inline double edgeCoverage(double insideDistance) {
+    const double cov = 0.5 + insideDistance;
+    return cov < 0.0 ? 0.0 : (cov > 1.0 ? 1.0 : cov);
 }
 } // namespace
 
@@ -107,37 +125,103 @@ void SrSoftCanvas::strokeRect(double x, double y, double w, double h, double wid
     fillRectPhys(static_cast<int>(x1 - pw), static_cast<int>(y0), static_cast<int>(x1), static_cast<int>(y1), c);
 }
 
-void SrSoftCanvas::fillRRect(double x, double y, double w, double h, double rad, SrRGBA c) {
-    const double x0 = mapX(x), y0 = mapY(y), x1 = mapX(x + w), y1 = mapY(y + h);
-    const double r = rad * scale_;
-    const int bx0 = clampi(static_cast<int>(std::floor(x0)), cx0_, cx1_);
-    const int bx1 = clampi(static_cast<int>(std::ceil(x1)), cx0_, cx1_);
-    const int by0 = clampi(static_cast<int>(std::floor(y0)), cy0_, cy1_);
-    const int by1 = clampi(static_cast<int>(std::ceil(y1)), cy0_, cy1_);
-    for (int py = by0; py < by1; ++py) {
-        for (int px = bx0; px < bx1; ++px) {
-            if (insideRRect(px + 0.5, py + 0.5, x0, y0, x1 - x0, y1 - y0, r))
-                blend(px, py, c, c.a);
+void SrSoftCanvas::blendArcBox(const ArcBox& box, SrRGBA c) {
+    const int px0 = std::max(std::max(box.px0, cx0_), 0);
+    const int px1 = std::min(std::min(box.px1, cx1_), w_);
+    const int py0 = std::max(std::max(box.py0, cy0_), 0);
+    const int py1 = std::min(std::min(box.py1, cy1_), h_);
+    const bool hasInner = box.iw > 0.0 && box.ih > 0.0;
+    for (int py = py0; py < py1; ++py) {
+        const double sy = py + 0.5;
+        for (int px = px0; px < px1; ++px) {
+            const double sx = px + 0.5;
+            double cov = edgeCoverage(rrectInsideDistance(sx, sy, box.x, box.y, box.w, box.h, box.rad));
+            if (cov <= 0.0) continue;
+            if (hasInner) {
+                cov -= edgeCoverage(rrectInsideDistance(sx, sy, box.ix, box.iy, box.iw, box.ih, box.irad));
+                if (cov <= 0.0) continue;
+                if (cov > 1.0) cov = 1.0;
+            }
+            blend(px, py, c, static_cast<int>(std::lround(c.a * cov)));
         }
     }
 }
 
+void SrSoftCanvas::fillRRect(double x, double y, double w, double h, double rad, SrRGBA c) {
+    const double x0 = mapX(x), y0 = mapY(y), x1 = mapX(x + w), y1 = mapY(y + h);
+    if (x1 <= x0 || y1 <= y0) return;
+    const double r = std::min(rad * scale_, std::min(x1 - x0, y1 - y0) * 0.5);
+    if (r < 1.0) {   // 半径不足 1 物理像素：几何上等价直角，走矩形快路径（不留软边）
+        fillRectPhys(static_cast<int>(std::lround(x0)), static_cast<int>(std::lround(y0)),
+                     static_cast<int>(std::lround(x1)), static_cast<int>(std::lround(y1)), c);
+        return;
+    }
+    const int xi0 = static_cast<int>(std::lround(x0)), xi1 = static_cast<int>(std::lround(x1));
+    const int yi0 = static_cast<int>(std::lround(y0)), yi1 = static_cast<int>(std::lround(y1));
+    const int xr0 = static_cast<int>(std::lround(x0 + r)), xr1 = static_cast<int>(std::lround(x1 - r));
+    const int yr0 = static_cast<int>(std::lround(y0 + r)), yr1 = static_cast<int>(std::lround(y1 - r));
+    // 直边带整块快填（与旧行为逐像素一致），圆角只处理四角 r×r 方框。
+    fillRectPhys(xi0, yr0, xi1, yr1, c);
+    fillRectPhys(xr0, yi0, xr1, yr0, c);
+    fillRectPhys(xr0, yr1, xr1, yi1, c);
+    ArcBox box;
+    box.x = x0; box.y = y0; box.w = x1 - x0; box.h = y1 - y0; box.rad = r;
+    box.py0 = yi0; box.py1 = yr0;
+    box.px0 = xi0; box.px1 = xr0;
+    blendArcBox(box, c);   // 左上
+    box.px0 = xr1; box.px1 = xi1;
+    blendArcBox(box, c);   // 右上
+    box.py0 = yr1; box.py1 = yi1;
+    blendArcBox(box, c);   // 右下
+    box.px0 = xi0; box.px1 = xr0;
+    blendArcBox(box, c);   // 左下
+}
+
 void SrSoftCanvas::strokeRRect(double x, double y, double w, double h, double rad, double width, SrRGBA c) {
     const double x0 = mapX(x), y0 = mapY(y), x1 = mapX(x + w), y1 = mapY(y + h);
-    const double r = rad * scale_;
+    if (x1 <= x0 || y1 <= y0) return;
+    const double r = std::min(rad * scale_, std::min(x1 - x0, y1 - y0) * 0.5);
     const double pw = std::max(1.0, width) * scale_;
-    const int bx0 = clampi(static_cast<int>(std::floor(x0)), cx0_, cx1_);
-    const int bx1 = clampi(static_cast<int>(std::ceil(x1)), cx0_, cx1_);
-    const int by0 = clampi(static_cast<int>(std::floor(y0)), cy0_, cy1_);
-    const int by1 = clampi(static_cast<int>(std::ceil(y1)), cy0_, cy1_);
-    for (int py = by0; py < by1; ++py) {
-        for (int px = bx0; px < bx1; ++px) {
-            const bool outer = insideRRect(px + 0.5, py + 0.5, x0, y0, x1 - x0, y1 - y0, r);
-            const bool inner = insideRRect(px + 0.5, py + 0.5, x0 + pw, y0 + pw,
-                                           (x1 - x0) - 2 * pw, (y1 - y0) - 2 * pw, std::max(0.0, r - pw));
-            if (outer && !inner) blend(px, py, c, c.a);
-        }
+    if (r < 1.0) {   // 半径不足 1 物理像素：等价直角描边，走矩形快路径
+        const int bx0 = clampi(static_cast<int>(std::lround(x0)), cx0_, cx1_);
+        const int bx1 = clampi(static_cast<int>(std::lround(x1)), cx0_, cx1_);
+        const int by0 = clampi(static_cast<int>(std::lround(y0)), cy0_, cy1_);
+        const int by1 = clampi(static_cast<int>(std::lround(y1)), cy0_, cy1_);
+        const int ix0 = clampi(static_cast<int>(std::lround(x0 + pw)), cx0_, cx1_);
+        const int ix1 = clampi(static_cast<int>(std::lround(x1 - pw)), cx0_, cx1_);
+        const int iy0 = clampi(static_cast<int>(std::lround(y0 + pw)), cy0_, cy1_);
+        const int iy1 = clampi(static_cast<int>(std::lround(y1 - pw)), cy0_, cy1_);
+        fillRectPhys(bx0, by0, bx1, iy0, c);
+        fillRectPhys(bx0, iy1, bx1, by1, c);
+        fillRectPhys(bx0, iy0, ix0, iy1, c);
+        fillRectPhys(ix1, iy0, bx1, iy1, c);
+        return;
     }
+    const int xi0 = static_cast<int>(std::lround(x0)), xi1 = static_cast<int>(std::lround(x1));
+    const int yi0 = static_cast<int>(std::lround(y0)), yi1 = static_cast<int>(std::lround(y1));
+    const int xr0 = static_cast<int>(std::lround(x0 + r)), xr1 = static_cast<int>(std::lround(x1 - r));
+    const int yr0 = static_cast<int>(std::lround(y0 + r)), yr1 = static_cast<int>(std::lround(y1 - r));
+    const int xp1 = static_cast<int>(std::lround(x0 + pw)), xp0 = static_cast<int>(std::lround(x1 - pw));
+    const int yp1 = static_cast<int>(std::lround(y0 + pw)), yp0 = static_cast<int>(std::lround(y1 - pw));
+    // 直边段整块快填，圆角弧段按「外覆盖 − 内覆盖」解析求值。
+    fillRectPhys(xr0, yi0, xr1, yp1, c);
+    fillRectPhys(xr0, yp0, xr1, yi1, c);
+    fillRectPhys(xi0, yr0, xp1, yr1, c);
+    fillRectPhys(xp0, yr0, xi1, yr1, c);
+    ArcBox box;
+    box.x = x0; box.y = y0; box.w = x1 - x0; box.h = y1 - y0; box.rad = r;
+    box.ix = x0 + pw; box.iy = y0 + pw;
+    box.iw = (x1 - x0) - 2 * pw; box.ih = (y1 - y0) - 2 * pw;
+    box.irad = std::max(0.0, r - pw);
+    box.py0 = yi0; box.py1 = yr0;
+    box.px0 = xi0; box.px1 = xr0;
+    blendArcBox(box, c);   // 左上
+    box.px0 = xr1; box.px1 = xi1;
+    blendArcBox(box, c);   // 右上
+    box.py0 = yr1; box.py1 = yi1;
+    blendArcBox(box, c);   // 右下
+    box.px0 = xi0; box.px1 = xr0;
+    blendArcBox(box, c);   // 左下
 }
 
 void SrSoftCanvas::line(double x1, double y1, double x2, double y2, double width, SrRGBA c) {
@@ -207,9 +291,8 @@ void SrSoftCanvas::fillOval(double x, double y, double w, double h, SrRGBA c) {
     const int by1 = clampi(static_cast<int>(std::ceil(y1)), cy0_, cy1_);
     for (int py = by0; py < by1; ++py) {
         for (int px = bx0; px < bx1; ++px) {
-            const double nx = (px + 0.5 - pcx) / rx, ny = (py + 0.5 - pcy) / ry;
-            const double d = nx * nx + ny * ny;
-            if (d <= 1.0) blend(px, py, c, c.a);
+            const double cov = edgeCoverage(ellipseInsideDistance(px + 0.5, py + 0.5, pcx, pcy, rx, ry));
+            if (cov > 0.0) blend(px, py, c, static_cast<int>(std::lround(c.a * cov)));
         }
     }
 }
@@ -228,10 +311,15 @@ void SrSoftCanvas::strokeOval(double x, double y, double w, double h, double wid
     const double irx = std::max(0.0, rx - pw), iry = std::max(0.0, ry - pw);
     for (int py = by0; py < by1; ++py) {
         for (int px = bx0; px < bx1; ++px) {
-            const double dx = px + 0.5 - pcx, dy = py + 0.5 - pcy;
-            const double od = (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry);
-            const double id = irx > 0 && iry > 0 ? (dx / irx) * (dx / irx) + (dy / iry) * (dy / iry) : 1e9;
-            if (od <= 1.0 && id > 1.0) blend(px, py, c, c.a);
+            const double sx = px + 0.5, sy = py + 0.5;
+            double cov = edgeCoverage(ellipseInsideDistance(sx, sy, pcx, pcy, rx, ry));
+            if (cov <= 0.0) continue;
+            if (irx > 0.0 && iry > 0.0) {
+                cov -= edgeCoverage(ellipseInsideDistance(sx, sy, pcx, pcy, irx, iry));
+                if (cov <= 0.0) continue;
+                if (cov > 1.0) cov = 1.0;
+            }
+            blend(px, py, c, static_cast<int>(std::lround(c.a * cov)));
         }
     }
 }

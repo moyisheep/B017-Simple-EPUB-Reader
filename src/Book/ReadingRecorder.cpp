@@ -1,5 +1,7 @@
 #include "ReadingRecorder.h"
 #include "DbSignature.h"
+#include "../Core/Breadcrumbs.h"   // obs::crumb：迁移留痕（core 层可直接用）
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -115,7 +117,10 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             anchor_fingerprint     TEXT,
             anchor_snippet         TEXT,
             spine_count            INTEGER DEFAULT 0,
-            identity_key           TEXT
+            identity_key           TEXT,
+            structure_version      INTEGER DEFAULT 0,
+            chapter_char_offset    INTEGER DEFAULT -1,
+            anchor_doc_h           REAL DEFAULT -1.0
         );
     )";
     m_dbBook.exec(sql);
@@ -368,6 +373,10 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
         { "spine_count",        "ALTER TABLE books ADD COLUMN spine_count INTEGER DEFAULT 0;" },
         // B-2：书身份键（尾列追加，旧版本按固定下标 SELECT * 不受影响）。
         { "identity_key",       "ALTER TABLE books ADD COLUMN identity_key TEXT;" },
+        // SIMP-30：位置的结构版本与章内字符偏移（只追加、不回填；缺列 = 未知）。
+        { "structure_version",   "ALTER TABLE books ADD COLUMN structure_version INTEGER DEFAULT 0;" },
+        { "chapter_char_offset", "ALTER TABLE books ADD COLUMN chapter_char_offset INTEGER DEFAULT -1;" },
+        { "anchor_doc_h",        "ALTER TABLE books ADD COLUMN anchor_doc_h REAL DEFAULT -1.0;" },
     };
     bool missing = false;
     for (const auto& w : want)
@@ -375,8 +384,33 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
     if (!missing) return;
 
     // 迁移前整库留档（WAL 先 checkpoint 折叠，再经 backup API 落 Books.db.bak）。
-    m_dbBook.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    m_dbBook.backup_to(path_u8(dbDir / "Books.db.bak"));
+    // 只在检测到缺列时走一次（幂等：列齐了上面就 return），并且对超大库跳过复制、
+    // 只靠 WAL checkpoint + 事务内 ALTER 保证原子——备份是保险，不该让「打开变慢」。
+    // 备份大小/耗时留一行 crumb，探针可读，避免又一条静默路径。
+    {
+        constexpr std::size_t kBackupSyncLimitBytes = 64u * 1024u * 1024u;
+        std::error_code sizeEc;
+        const auto dbBytes = std::filesystem::file_size(path_u8(dbDir / "Books.db"), sizeEc);
+        const auto t0 = std::chrono::steady_clock::now();
+        if (sizeEc || dbBytes <= kBackupSyncLimitBytes) {
+            m_dbBook.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+            const bool backed = m_dbBook.backup_to(path_u8(dbDir / "Books.db.bak"));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+            char buf[192] = {0};
+            std::snprintf(buf, sizeof(buf),
+                          "books-migrate backup bytes=%lld ms=%lld ok=%d",
+                          static_cast<long long>(sizeEc ? 0 : dbBytes),
+                          static_cast<long long>(ms), backed ? 1 : 0);
+            obs::crumb("record", buf);
+        } else {
+            char buf[192] = {0};
+            std::snprintf(buf, sizeof(buf),
+                          "books-migrate backup skipped (db too large) bytes=%lld",
+                          static_cast<long long>(dbBytes));
+            obs::crumb("record", buf);
+        }
+    }
 
     if (!m_dbBook.exec("BEGIN;")) {
         LogPrint(("books-migrate BEGIN failed: " + m_dbBook.last_error() + "\n").c_str());
@@ -523,6 +557,14 @@ void ReadingRecorder::openBook(const std::string absolutePath,
         // B-2 身份键（尾列；迁移前旧库无此列时按空串兜底）。
         if (colCount >= 23)
             rec.identityKey = stmt.col_text(22);
+        // SIMP-30 位置结构版本 / 章内字符偏移（尾列；缺列 = 旧记录，按未知兜底）。
+        if (colCount >= 24)
+            rec.structureVersion = stmt.col_int(23);
+        if (colCount >= 25)
+            rec.chapterCharOffset = stmt.col_int64(24);
+        // 尾列：记录时的文档总高（-1 = 旧记录，判据退回按可用高度比较）。
+        if (colCount >= 26)
+            rec.anchorDocH = static_cast<float>(stmt.col_double(25));
     }
     else {
         // 新书：用当前 g_book 状态插入（先复位上面的 SELECT，避免语句占用）
@@ -902,7 +944,10 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             anchor_fingerprint    = ?,
             anchor_snippet        = ?,
             spine_count           = ?,
-            identity_key          = ?
+            identity_key          = ?,
+            structure_version     = ?,
+            chapter_char_offset   = ?,
+            anchor_doc_h          = ?
         WHERE id = ?;
     )";
     srutil::SqliteStmt stmt;
@@ -926,7 +971,10 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
     stmt.bind_text(16, rec.anchorSnippet);
     stmt.bind_int(17, rec.spineCount);
     stmt.bind_text(18, rec.identityKey);
-    stmt.bind_int64(19, rec.id);
+    stmt.bind_int(19, rec.structureVersion);
+    stmt.bind_int64(20, rec.chapterCharOffset);
+    stmt.bind_double(21, rec.anchorDocH);
+    stmt.bind_int64(22, rec.id);
     stmt.step();
 }
 

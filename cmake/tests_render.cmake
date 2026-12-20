@@ -12,6 +12,26 @@ if(WIN32)
 # <cwd>/test-output/（SR_TEST_OUT 可覆盖）。保留独立 CTest 名 headless_render 以维持
 # TXTBook 书源离屏渲染覆盖（见 docs/backend-retirement-2026-11-30.md）。
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 金样本判据支撑库（SIMP-27）：感知哈希 + 结构指纹的两层判定，纯标准库。
+# 参数在 tests/golden/criteria.ini（运行期可用 SR_GOLDEN_CRITERIA 覆盖）；
+# 判据实现见 tests/support/golden_diff.h，命令行入口是 tests/tools/golden_diff_main.cpp。
+# ---------------------------------------------------------------------------
+add_library(golden_support STATIC tests/support/golden_diff.cpp)
+target_include_directories(golden_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
+target_compile_features(golden_support PUBLIC cxx_std_17)
+target_compile_definitions(golden_support PUBLIC SR_GOLDEN_CRITERIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+
+add_executable(golden_diff tests/tools/golden_diff_main.cpp)
+target_link_libraries(golden_diff PRIVATE golden_support)
+target_compile_features(golden_diff PRIVATE cxx_std_17)
+
+# 判据自身的方向性用例（有意改动要过、真回归要红），纯合成样本，无渲染栈依赖。
+add_executable(test_golden_diff tests/unit/test_golden_diff.cpp)
+target_link_libraries(test_golden_diff PRIVATE golden_support)
+target_compile_features(test_golden_diff PRIVATE cxx_std_17)
+add_test(NAME golden_diff COMMAND test_golden_diff)
+
 add_executable(test_headless_render
     tests/unit/test_headless_render.cpp
 )
@@ -44,7 +64,7 @@ target_include_directories(test_skia_render PRIVATE
     ${STB_INCLUDE_DIR}                     # skia_backend 的 stb_image(_write)
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SDL=1)
-target_link_libraries(test_skia_render PRIVATE core render lunasvg::lunasvg)
+target_link_libraries(test_skia_render PRIVATE core render lunasvg::lunasvg golden_support)
 target_compile_features(test_skia_render PRIVATE cxx_std_17)
 add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
@@ -81,7 +101,7 @@ target_include_directories(test_math_raster PRIVATE
 target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
 # 新版 litehtml 把 css_length::val() 从头文件 inline 移到 css_length.cpp，本目标
 # 自身只编 SkiaMetrics 而不带 litehtml 源集，需要链接 core 提供该符号。
-target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lunasvg)
+target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lunasvg golden_support)
 target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
@@ -308,6 +328,36 @@ if(SIMPLEADER_BUILD_WX)
     endif()
     target_compile_features(test_sdl_compat_layout PRIVATE cxx_std_17)
     add_test(NAME sdl_compat_layout COMMAND test_sdl_compat_layout)
+
+    # 软画布圆角/椭圆解析覆盖度（抗锯齿）：弧段过渡像素、直边无灰边、
+    # 每行覆盖度等于解析弦长、r<1 退回矩形、50% 等值线守恒、单次调用耗时。
+    add_executable(test_sdl_compat_rrect
+        tests/unit/test_sdl_compat_rrect.cpp
+    )
+    target_include_directories(test_sdl_compat_rrect PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    )
+    target_link_libraries(test_sdl_compat_rrect PRIVATE sdl_compat platform)
+    if(WIN32)
+        target_link_libraries(test_sdl_compat_rrect PRIVATE dwmapi)
+    endif()
+    target_compile_features(test_sdl_compat_rrect PRIVATE cxx_std_17)
+    add_test(NAME sdl_compat_rrect COMMAND test_sdl_compat_rrect)
+
+    # wxDC 绘制状态不变量：多边形调用不得改坏画笔/画刷/字体/前景色/度量/裁剪
+    # （「DrawPolygon 之后 DrawText 落空」这条归因的状态分支由此锁死）。
+    add_executable(test_sdl_compat_drawstate
+        tests/unit/test_sdl_compat_drawstate.cpp
+    )
+    target_include_directories(test_sdl_compat_drawstate PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    )
+    target_link_libraries(test_sdl_compat_drawstate PRIVATE sdl_compat platform)
+    if(WIN32)
+        target_link_libraries(test_sdl_compat_drawstate PRIVATE dwmapi)
+    endif()
+    target_compile_features(test_sdl_compat_drawstate PRIVATE cxx_std_17)
+    add_test(NAME sdl_compat_drawstate COMMAND test_sdl_compat_drawstate)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -374,11 +424,36 @@ foreach(_css_test IN ITEMS test_css_features test_html_elements)
     )
     target_compile_definitions(${_css_test} PRIVATE
         SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
-    target_link_libraries(${_css_test} PRIVATE core render lunasvg::lunasvg)
+    target_link_libraries(${_css_test} PRIVATE core render lunasvg::lunasvg golden_support)
     target_compile_features(${_css_test} PRIVATE cxx_std_17)
 endforeach()
 add_test(NAME css_features COMMAND test_css_features ${SR_TESTDATA_DIR})
 add_test(NAME html_elements COMMAND test_html_elements ${SR_TESTDATA_DIR})
+
+# ---------------------------------------------------------------------------
+# SIMP-29 阅读状态根：字段表/指纹/「每个设置项一条生效断言」/漏接自检。
+# 用真实 litehtml 排版 + 真渲染墨迹做指纹（章高、行数、首行缩进、行末位置、
+# 主题色采样），因此链接 core+render；测试头里自带 probe::Page。
+# ---------------------------------------------------------------------------
+# theme::apply / theme::current 的实现在 src/Core/Theme.cpp，而它归 appcore 库
+# （core 库里没有），所以测试要直接编进来——与 tests_features.cmake 的既有做法一致。
+# 不要改成链 appcore：那是 App 层库，会把 wx 依赖拖进测试。
+add_executable(test_reading_state
+    tests/unit/test_reading_state.cpp
+    src/Core/Theme.cpp
+)
+target_include_directories(test_reading_state PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_reading_state PRIVATE
+    SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_reading_state PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(test_reading_state PRIVATE cxx_std_17)
+add_test(NAME reading_state COMMAND test_reading_state ${SR_TESTDATA_DIR})
 
 # ---------------------------------------------------------------------------
 # css_probe：命令行 CSS 生效性探针（非 CTest，人工判读用）。
@@ -411,6 +486,21 @@ target_compile_definitions(test_advance_css PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_advance_css PRIVATE core render platform)
 target_compile_features(test_advance_css PRIVATE cxx_std_17)
 add_test(NAME advance_css COMMAND test_advance_css)
+
+# ---------------------------------------------------------------------------
+# 中西文间距（绘制侧）：间隙必须进笔位但不进测量
+# ---------------------------------------------------------------------------
+add_executable(test_cjk_latin_gap
+    tests/unit/test_cjk_latin_gap.cpp
+)
+target_include_directories(test_cjk_latin_gap PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+)
+target_compile_definitions(test_cjk_latin_gap PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_cjk_latin_gap PRIVATE core render platform)
+target_compile_features(test_cjk_latin_gap PRIVATE cxx_std_17)
+add_test(NAME cjk_latin_gap COMMAND test_cjk_latin_gap)
 
 add_executable(test_kinsoku_split
     tests/unit/test_kinsoku_split.cpp
@@ -464,3 +554,61 @@ target_compile_definitions(test_font_fallback PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_font_fallback PRIVATE core render platform)
 target_compile_features(test_font_fallback PRIVATE cxx_std_17)
 add_test(NAME font_fallback COMMAND test_font_fallback)
+
+# 字体切换的读者视角证据探针：同一本真实中文书的同一章，只切 font-family 渲染两张 PNG，
+# 并打印每行字数 / 行高 / 实测行距。参数：<book> [out_dir]。
+add_executable(font_switch_probe tests/unit/font_switch_probe.cpp)
+target_include_directories(font_switch_probe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+)
+target_compile_definitions(font_switch_probe PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(font_switch_probe PRIVATE core render platform)
+target_compile_features(font_switch_probe PRIVATE cxx_std_17)
+
+# <ruby> 注音的版式断言：基字宽度不变 / 注音居中在基字上方 / 行盒增高不重叠。
+add_executable(test_ruby_layout tests/unit/test_ruby_layout.cpp)
+target_include_directories(test_ruby_layout PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_ruby_layout PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_ruby_layout PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(test_ruby_layout PRIVATE cxx_std_17)
+add_test(NAME ruby_layout COMMAND test_ruby_layout)
+
+# ---------------------------------------------------------------------------
+# 打开预算守护（SIMP-21 附录 C3.1b）：同一次运行里交替跑「对照书 / 极端输入」，
+# 判据只看**比值**（这台 4 核机 CPU 长期被 agent 占满，绝对值不可比）；阈值放
+# tests/perf/open-budget.json，代码里不写死。首屏图先断言非平凡（非白像素占比 +
+# 墨迹包围盒），避免「一条空页 + 漂亮毫秒数」混过 CI。
+# 缺 GUI 二进制或极端样本时退出码 2 → ctest 记 SKIP（不是失败）。
+# ---------------------------------------------------------------------------
+add_executable(test_open_budget_ratio tests/unit/test_open_budget_ratio.cpp)
+target_include_directories(test_open_budget_ratio PRIVATE ${STB_INCLUDE_DIR})
+target_compile_definitions(test_open_budget_ratio PRIVATE
+    SR_OPEN_BUDGET_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/tests/perf/open-budget.json")
+target_link_libraries(test_open_budget_ratio PRIVATE core)
+target_compile_features(test_open_budget_ratio PRIVATE cxx_std_17)
+
+if(WIN32)
+    set(SR_OPEN_BUDGET_ENV
+        "SR_TESTDATA_DIR=${SR_TESTDATA_DIR}"
+        "SR_OPEN_BUDGET_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/extremes")
+    if(TARGET app_wx)
+        list(APPEND SR_OPEN_BUDGET_ENV "SR_OPEN_BUDGET_APP=$<TARGET_FILE:app_wx>")
+    endif()
+    add_test(NAME open_budget_ratio
+             COMMAND test_open_budget_ratio --csv ${CMAKE_BINARY_DIR}/test-open-budget.csv)
+    set_tests_properties(open_budget_ratio PROPERTIES
+        TIMEOUT 1800
+        LABELS perf
+        SKIP_RETURN_CODE 2
+        ENVIRONMENT "${SR_OPEN_BUDGET_ENV}")
+endif()

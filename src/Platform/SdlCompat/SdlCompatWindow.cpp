@@ -248,6 +248,14 @@ static double g_ui_scale_override = 0.0;
 
 double plat::ui_scale() { return g_ui_scale_override; }
 
+double plat::ui_scale_factor()
+{
+    if (g_ui_scale_override > 0.01) return g_ui_scale_override;
+    const SDL_DisplayID id = SDL_GetPrimaryDisplay();
+    const float s = id ? SDL_GetDisplayContentScale(id) : 0.0f;
+    return s > 0.01f ? static_cast<double>(s) : 1.0;
+}
+
 void plat::set_ui_scale(double scale)
 {
     g_ui_scale_override = scale > 0.01 ? scale : 0.0;
@@ -3645,6 +3653,12 @@ SDL_Window* plat::sdl_window_of(wxWindow* w)
 {
     SrTop* t = top_of(w);
     return t ? t->sdl : nullptr;
+}
+
+bool wxFrame::IsFullScreen() const
+{
+    SDL_Window* sdl = plat::sdl_window_of(const_cast<wxFrame*>(this));
+    return sdl && (SDL_GetWindowFlags(sdl) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
 void plat::window_init() {}

@@ -57,8 +57,8 @@ public:
     bool has_outline() const;
     // 页旋转（INFO flags 低 3 位：0/1/2/3 → 0/90/180/270 度），供渲染与诊断。
     int page_rotation(int page_index) const;
-    virtual std::vector<OCFRef>& get_spine() override;
-    virtual OCFPackage& get_ocf_package() override;
+    virtual const std::vector<OCFRef>& get_spine() const override;
+    virtual const OCFPackage& get_ocf_package() const override;
     virtual bool has_script() override;
     virtual bool has_font() override;
     virtual bool has_css() override;

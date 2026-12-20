@@ -61,6 +61,14 @@ private:
     };
     void blend(int x, int y, SrRGBA c, int a);
     void fillRectPhys(int x0, int y0, int x1, int y1, SrRGBA c);
+    // 圆角弧段的一个像素框（物理坐标）：按外圈圆角矩形的有向距离取覆盖度，
+    // 描边再扣掉内圈覆盖度。iw <= 0 表示不扣内圈。
+    struct ArcBox {
+        int px0 = 0, px1 = 0, py0 = 0, py1 = 0;            // 物理像素半开区间
+        double x = 0, y = 0, w = 0, h = 0, rad = 0;         // 外圈
+        double ix = 0, iy = 0, iw = 0, ih = 0, irad = 0;    // 内圈
+    };
+    void blendArcBox(const ArcBox& box, SrRGBA c);
     int w_ = 0, h_ = 0;
     std::vector<std::uint8_t> px_;
     double scale_ = 1.0, tx_ = 0.0, ty_ = 0.0;

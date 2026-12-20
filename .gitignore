@@ -75,3 +75,25 @@ docs/design/
 
 # fontconfig 测试缓存（plat 层在 LOCALAPPDATA 落到仓库根时的产物）
 LOCAL_APPDATA_FONTCONFIG_CACHE/
+
+# 2026-12-20：二进制与运行时数据（推送 GitHub 前的统一口径，见 tools/github-strip-paths.sh）
+# 已跟踪的 third_party/pdfium/pdfium.dll 保持跟踪（构建期依赖），本规则只挡新文件。
+*.dll
+*.lib
+*.exp
+*.db
+*.db-wal
+*.db-shm
+*.dmp
+*.zip
+*.7z
+*.rar
+# 应用运行时数据（本地状态，不入库）
+setting.toml
+State.db
+
+# 打开预算守护的极端样本（tests/perf/gen_extremes.py 生成，不入库）
+tests/fixtures/extremes/
+
+# 开发脚本只留本地（发布流程用 .build/github-export/ 那份）
+/tools/

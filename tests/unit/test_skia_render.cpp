@@ -15,7 +15,11 @@
 //
 // 回归口径：Skia 原语/HTML 通道像素断言 + 平台分目录 golden 图基准
 // （data/golden-skia/<platform>/，--update-golden 刷新；缺基线 SKIP 不判失败）。
+// 2026-12-20 SIMP-27：golden 判定从「逐通道最大差 ≤ tol」换成两层判据
+// （感知哈希 + 结构指纹，参数在 tests/golden/criteria.ini），旧 md5 结果并排输出。
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
+#include "../Platform/OutputDir.h"
+#include "../support/golden_diff.h"
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SdlBackend.h"
 #include "../Engine/MathLayout.h"
@@ -47,6 +51,7 @@ namespace {
 
 int g_fail = 0;
 int g_pass = 0;
+golden::Tally g_golden_tally; // golden 三态汇总（集成线要把它写进批次报告）
 
 void check(bool ok, const std::string& what) {
     if (ok) { std::cout << "[PASS] " << what << "\n"; ++g_pass; }
@@ -55,7 +60,7 @@ void check(bool ok, const std::string& what) {
 
 fs::path out_dir() {
     if (const char* env = std::getenv("SR_TEST_OUT")) return fs::path(env);
-    return fs::current_path() / "test-output";
+    return plat::output_dir("skia-render");
 }
 
 fs::path testdata_dir(const std::vector<std::string>& args) {
@@ -150,12 +155,55 @@ int lum_of(const std::uint8_t* data, int x, int y, int w, int channels) {
     return (data[i] + data[i + 1] + data[i + 2]) / 3;
 }
 
-// ---- golden 图基准（平台分目录 + 逐通道最大差阈值；--update-golden 刷新） ----
+// ---- golden 图基准（平台分目录 + SIMP-27 两层判据；--update-golden 刷新） ----
 // update=true：把当前渲染 PPM 原样写入 data/golden-skia/<platform>/<name>.ppm。
-// 否则：基线存在则比对尺寸与逐通道最大差（<=tol 通过）；基线缺失仅 [GOLDEN-SKIP]，
-// 不判失败（Linux 等尚未生成基线的平台不阻塞 CTest）。
+// 否则：基线存在则按 tests/support/golden_diff.h 的两层判据比对（感知层：指纹/色差/
+// 差异像素/最佳对齐位移；结构层：行数/行首尾 x/行高/章高/断行点哈希），并同时打印旧
+// md5 口径的结果作对照。判据参数在 tests/golden/criteria.ini。
+// 判定三态：PASS / LAYOUT-CHANGE（有意的版式改动，逐行报出，默认只报不拦）/
+// REGRESSION（真回归，判失败）。基线缺失仅 [GOLDEN-SKIP]，不判失败。
+static const golden::CriteriaLoad& golden_criteria() {
+    static const golden::CriteriaLoad load = golden::load_criteria(golden::criteria_path());
+    static const bool announced = [] {
+        for (const std::string& warning : load.warnings) std::cout << "[GOLDEN-WARN] " << warning << "\n";
+        return true;
+    }();
+    (void)announced;
+    return load;
+}
+
+// 失败时留一张差异图：底色白，>color_tolerance 的像素涂黄、>32 涂红（便于直接看是
+// 「字整体挪了」还是「某个字没了」，而不是只看一行数字）。
+void write_diff_ppm(const fs::path& path, const golden::Image& a, const golden::Image& b,
+                    const golden::Perceptual& perceptual, int color_tolerance) {
+    if (!a.valid() || !b.valid() || a.width != b.width || a.height != b.height) return;
+    golden::Image diff;
+    diff.width = a.width;
+    diff.height = a.height;
+    diff.rgb.assign(static_cast<std::size_t>(a.width) * a.height * 3, 255);
+    for (int y = 0; y < a.height; ++y) {
+        for (int x = 0; x < a.width; ++x) {
+            const int sx = x + perceptual.best_dx;
+            const int sy = y + perceptual.best_dy;
+            if (sx < 0 || sx >= a.width || sy < 0 || sy >= a.height) continue;
+            const std::size_t ia = (static_cast<std::size_t>(y) * a.width + x) * 3;
+            const std::size_t ib = (static_cast<std::size_t>(sy) * a.width + sx) * 3;
+            int peak = 0;
+            for (int c = 0; c < 3; ++c)
+                peak = std::max(peak, std::abs(static_cast<int>(a.rgb[ia + c]) -
+                                               static_cast<int>(b.rgb[ib + c])));
+            if (peak <= color_tolerance) continue;
+            const bool strong = peak > 32;
+            diff.rgb[ia + 0] = 255;
+            diff.rgb[ia + 1] = strong ? 0 : 165;
+            diff.rgb[ia + 2] = 0;
+        }
+    }
+    golden::write_ppm(path.string(), diff);
+}
+
 void golden_check(const fs::path& testdata, const char* platform, bool update,
-                  const std::string& name, const fs::path& ppm_path, int tol) {
+                  const std::string& name, const fs::path& ppm_path) {
     const fs::path gdir = testdata / "golden-skia" / platform;
     const fs::path ref = gdir / (name + ".ppm");
     if (update) {
@@ -173,21 +221,28 @@ void golden_check(const fs::path& testdata, const char* platform, bool update,
                   << " 基线（运行 --update-golden 生成）\n";
         return;
     }
-    int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
-    std::vector<std::uint8_t> a, b;
-    if (!load_ppm(ppm_path, w1, h1, a) || !load_ppm(ref, w2, h2, b)) {
+    golden::Image baseline, current;
+    if (!golden::load_ppm(ref.string(), baseline) || !golden::load_ppm(ppm_path.string(), current)) {
         check(false, "golden " + name + " PPM parse");
         return;
     }
-    if (w1 != w2 || h1 != h2 || a.size() != b.size()) {
-        check(false, "golden " + name + " dims mismatch");
-        return;
+    const golden::Criteria& criteria = golden_criteria().criteria;
+    const golden::Report report = golden::compare(baseline, current, criteria);
+    g_golden_tally.record(report);
+    std::cout << golden::format_text("golden-skia/" + name + ".ppm", ppm_path.filename().string(),
+                                    report, criteria);
+    if (report.verdict.failed(criteria)) {
+        std::error_code ec;
+        const fs::path diff_path = ppm_path.parent_path() / (name + "-diff.ppm");
+        write_diff_ppm(diff_path, baseline, current, report.perceptual, criteria.color_tolerance);
+        if (!ec) std::cout << "  差异图    " << diff_path.string() << "\n";
     }
-    int maxd = 0;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        maxd = std::max(maxd, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
-    check(maxd <= tol, "golden " + name + " max_channel_diff=" + std::to_string(maxd) +
-                       " tol=" + std::to_string(tol));
+    check(!report.verdict.failed(criteria),
+          "golden " + name + " 判定=" + report.verdict.label() + "（旧 md5 " +
+              (report.identical ? "相同" : "不同") + "）");
+    if (report.verdict.kind == golden::Verdict::LayoutChange)
+        std::cout << "[GOLDEN-REVIEW] " << name
+                  << " 有版式变化：逐行清单见上，须能对上某个提交的意图（对不上就是回归）\n";
 }
 
 // 手工构造 24 位 BMP（不能在测试 TU 里 stbi_write——stb 实现宏在 SkiaBackend.cpp）
@@ -1068,11 +1123,12 @@ int main(int argc, char** argv) {
     std::cout << "\n==== golden baseline (" << kGoldenPlatform
               << (update_golden ? " [UPDATE]" : "") << ") ====\n";
     const fs::path td = testdata_dir(args);
-    golden_check(td, kGoldenPlatform, update_golden, "01_basic", out / "01_basic.ppm", 8);
-    golden_check(td, kGoldenPlatform, update_golden, "02_chapter", out / "02_chapter.ppm", 8);
-    golden_check(td, kGoldenPlatform, update_golden, "04_theme_light", out / "04_theme_light.ppm", 8);
-    golden_check(td, kGoldenPlatform, update_golden, "07_image", out / "07_image.ppm", 8);
-    golden_check(td, kGoldenPlatform, update_golden, "09_bg_repeat", out / "09_bg_repeat.ppm", 8);
+    golden_check(td, kGoldenPlatform, update_golden, "01_basic", out / "01_basic.ppm");
+    golden_check(td, kGoldenPlatform, update_golden, "02_chapter", out / "02_chapter.ppm");
+    golden_check(td, kGoldenPlatform, update_golden, "04_theme_light", out / "04_theme_light.ppm");
+    golden_check(td, kGoldenPlatform, update_golden, "07_image", out / "07_image.ppm");
+    golden_check(td, kGoldenPlatform, update_golden, "09_bg_repeat", out / "09_bg_repeat.ppm");
+    std::cout << g_golden_tally.line() << "\n";
 
     if (g_fail) { std::cout << "test_skia_render: " << g_fail << " FAILED\n"; return 1; }
     std::cout << "test_skia_render: " << g_pass << " checks passed\n";

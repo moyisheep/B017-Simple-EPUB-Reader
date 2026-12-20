@@ -2,6 +2,7 @@
 #include "../Platform/DebugLog.h"
 #include "HostInternal.h"
 #include "../Platform/StatsFormat.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：截图按设备像素分配位图
 #include "FlowPlan.h"
 #include "JobQueue.h"   // C2：资源预取统一走后台任务队列
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
@@ -9,6 +10,7 @@
 #include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
 #include "UiKit.h"           // 自绘控件套件（查找浮层）
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
+#include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
@@ -18,6 +20,8 @@
 #include "../Book/Book.h"
 
 #include <atomic>   // P1-B：预取在途计数（峰值并发上限）
+#include <filesystem>
+#include <fstream>
 #include <cmath>
 #include <thread>
 #include <chrono>
@@ -46,6 +50,10 @@
 #include "../Render/SdlFont.h"       // has_usable_font：字体全不可用时的降级判定
 
 namespace ui_portable {
+
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+static void poll_scrollbar_probe();   // 滚动条悬浮浮层探针（定义在本文件末）
+#endif
 
 void frame_rate_on_timer();
 
@@ -162,6 +170,79 @@ bool fxl_continuous_active() {
     if (reading_fxl_spread_active() || reading_comic_spread_active() ||
         reading_vertical_active() || reading_flow_spread_active()) return false;
     return true;
+}
+
+// ============================================================
+// FXL 单页翻页形态：FXL + 单页布局 + 未开连续 + 无双页/竖排修饰。
+//
+// 与 fxl_continuous_active 互补，二者覆盖 FXL 书的两种阅读形态。这个形态下
+// 一个 spine 项就是一整页（版式固定、页内无滚动空间），所以翻页 = 换章（±1）。
+// 旧实现没有这门控，page_delta 四条分支都不认它，落到末尾 scroll_by(±(vh-40))，
+// 而整页 contain 适配后 doc_h-vh≈0 → 滚轮/翻页键/滚动条翻页全是空操作，真机
+// 表现为「FXL 书停在第一页，只能靠目录跳」（19 本样本 100% 复现）。
+// ============================================================
+static bool fxl_page_active() {
+    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
+    if (!g_host.active->book || g_host.active->homeActive) return false;
+    if (!g_host.active->book->is_fxl()) return false;
+    if (fxl_continuous_active()) return false;
+    if (g_host.active->viewPrefs.layout_mode != 0) return false;   // 仅单页布局
+    if (reading_fxl_spread_active() || reading_comic_spread_active() ||
+        reading_vertical_active() || reading_flow_spread_active()) return false;
+    return true;
+}
+
+// ============================================================
+// 页族书点击翻页：左 25% 上一页 / 右 25% 下一页 / 中间 50% 不翻页。
+//
+// 只对「一屏一页」的页族书生效（PDF/CBZ/CBR/DjVu + FXL 单页）：这类书翻页是
+// 最高频操作，点左右翻页是阅读器通用手势。流式书不纳入——点击区要留给选区与
+// 链接。中间 50% 留给选区/链接/后续手势；拖动选区、已有选区、命中链接时一律
+// 不翻页（见 LEFT_UP 门控）。与滚轮「先滚到边界再翻页」不同：点击是立即翻页。
+// ============================================================
+static bool click_turn_active() {
+    if (!g_host.active->book || g_host.active->homeActive) return false;
+    if (!continuous_active()) {
+        if (fxl_page_active()) return true;
+        if (single_page_geometry_active()) return true;
+    }
+    return false;
+}
+
+static void click_turn_at(int client_x) {
+    if (!click_turn_active() || !g_host.canvas) return;
+    const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
+    if (client_x < w / 4) { page_delta(-1); return; }
+    if (client_x >= w - w / 4) { page_delta(+1); return; }
+}
+
+// ============================================================
+// 滚轮步进单一出口：真机滚轮与测试钩子同一条路径。
+// 旧实现把这段分支内联在 on_wheel lambda 里，钩子只能直接调 smooth_scroll_wheel，
+// 于是「分页翻页 / FXL 翻页」这些语义在取证时永远测不到（钩子看到的只是滚动）。
+// step_px 为物理 px，正 = 向下。Ctrl 缩放与 Shift 平移仍由调用方处理。
+// ============================================================
+void wheel_step(int step_px) {
+    if (step_px == 0) return;
+    if (spread_units_active()) { scroll_by(step_px); return; }
+    if (reading_comic_spread_active()) { spread_nav(step_px > 0 ? 1 : -1); return; }
+    if (reading_fxl_spread_active()) { fxl_spread_nav(step_px > 0 ? 1 : -1); return; }
+    if (reading_vertical_active()) { vertical_scroll_by(step_px > 0 ? 80.0f : -80.0f); return; }
+    if (fxl_page_active()) {
+        // FXL 单页：放大后页高于视口时先滚一屏，滚到边界再翻页（PDF 阅读器语义）；
+        // 未放大时页内没有滚动空间（maxY≈0），滚轮即直接翻页。
+        const float maxY = reading::cont::band_max_scroll(
+            g_host.active->doc_h, 0.0f, viewport_h_doc(), false);
+        const bool atTop = g_host.active->scroll_y <= 0.5f;
+        const bool atBottom = g_host.active->scroll_y >= maxY - 0.5f;
+        if (step_px > 0 && atBottom) { page_delta(+1); return; }
+        if (step_px < 0 && atTop) { page_delta(-1); return; }
+        smooth_scroll_wheel(step_px);
+        return;
+    }
+    if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }
+    // B：滚轮增量按物理 px 交给平滑滚动入口。
+    smooth_scroll_wheel(step_px);
 }
 
 // 文档高 → 单元显示高：非双栏连续模式即文档真实高。
@@ -319,7 +400,7 @@ bool cont_band_active() {
 // ---- B1：全书高度索引（BookMetrics）已迁 HostMetrics.cpp ----
 // 声明见 HostInternal.h
 static bool pan_x_available();                     // 横向平移是否可用（版心宽 > 可用宽）
-static void pan_x_by(float physPx);                 // 版心水平平移（物理 px）
+void pan_x_by(float physPx);                        // 版心水平平移（物理 px；中间键/Shift+滚轮/钩子共用）
 void jump_to_global(double g);                 // 虚拟滚动条：全局坐标 → 章内定位
 int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向上
 uint64_t metrics_typography_hash(int layoutW);
@@ -401,10 +482,23 @@ void apply_settings_pending(bool themeChanged);
 
 // 渲染对象惰性创建：UI 首章 worker 路径也需 target/container 才能建上下文。
 void ensure_render_objects(int w, int h) {
+    // 开书冷路径的 435 ms 就发生在这里（首次建渲染对象）。三段分开量：
+    // metrics（含字体上下文）/ target（位图）/ container（litehtml 容器与 sink）。
+    const bool traceObj = open_trace_on();
+    auto tObj = std::chrono::steady_clock::now();
+    double objMetricsMs = -1.0, objTargetMs = -1.0, objContainerMs = -1.0;
+    auto markObj = [&](double& slot) {
+        if (!traceObj) return;
+        const auto now = std::chrono::steady_clock::now();
+        slot = std::chrono::duration<double, std::milli>(now - tObj).count();
+        tObj = now;
+    };
     if (!g_host.active->metrics) g_host.active->metrics = render::create_metrics();
+    markObj(objMetricsMs);
     if (!g_host.active->target)  g_host.active->target = render::create_target(w, h);
     else if (g_host.active->target->width() != w || g_host.active->target->height() != h)
         g_host.active->target->resize(w, h);   // 画布尺寸变化（TOC 分割/窗口缩放）同步目标缓冲
+    markObj(objTargetMs);
     if (!g_host.active->container) {
         g_host.active->container = std::make_unique<PortableContainer>(g_host.active->metrics.get(), g_host.active->target.get(), w, h);
         // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。
@@ -419,16 +513,23 @@ void ensure_render_objects(int w, int h) {
                 if (url.rfind("sr://", 0) == 0 &&
                     g_host.active && g_host.active->book && !g_host.active->homeActive)
                     return;
-                // epub:type 脚注：noteref（或 role=doc-noteref）指向本章锚点时
-                // 弹浮层而非跳转；目标缺失则回落常规锚点导航。
-                const std::string frag = footnote::same_doc_fragment(url);
-                if (el && !frag.empty() && footnote::is_noteref(el)) {
+                // 脚注引用：EPUB3 的 epub:type/role 标记、EPUB2/HTML 的 #fn1/#note1
+                // 锚点形态走同一条判定（footnote::classify）。判定成立时弹浮层而非
+                // 跳转；判不准或目标缺失一律回落常规导航。
+                const footnote::Decision note = footnote::classify(
+                    g_host.active->doc.get(), el, url);
+                if (note.handled) {
                     const wxPoint mp = wxGetMousePosition();
+                    const std::string target_id = note.target_id;
                     if (wxTheApp) {
-                        wxTheApp->CallAfter([url, frag, mp] {
-                            std::string note = footnote::note_html_by_id(g_host.active->doc.get(), frag);
-                            if (!note.empty()) footnoteui::show(note, mp.x, mp.y);
-                            else navigate_link(url);
+                        wxTheApp->CallAfter([target_id, mp] {
+                            const std::string jump = "#" + target_id;
+                            std::string html = g_host.active
+                                ? footnote::note_html_by_id(g_host.active->doc.get(), target_id)
+                                : std::string();
+                            if (html.empty()) { navigate_link(jump); return; }
+                            footnoteui::show(html, mp.x, mp.y, [jump] { navigate_link(jump); },
+                                             g_host.canvas);
                         });
                     }
                     return;
@@ -445,6 +546,14 @@ void ensure_render_objects(int w, int h) {
             [](const litehtml::element::ptr& el) { hover_image_el(el, wxGetMousePosition()); },
             []() { hover_leave(); });
         if (g_host.active->book) g_host.active->container->set_book(g_host.active->book);
+    }
+    markObj(objContainerMs);
+    if (traceObj && (objMetricsMs >= 0.0 || objTargetMs >= 0.0 || objContainerMs >= 0.0)) {
+        auto ms = [](double v) {
+            return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+        };
+        open_trace_line("[open] render_objects metrics=" + ms(objMetricsMs) +
+                        " target=" + ms(objTargetMs) + " container=" + ms(objContainerMs));
     }
 }
 
@@ -625,40 +734,51 @@ void render_current_chapter() {
             // FXL 连续：页宽贴合视口（fit-width）。整页 contain 适配时页高恰好等于
             // 视口高（doc_h-vh≈0），页内没有任何滚动空间；按页宽缩放后页高于视口，
             // 才能连续滚过整页并接续下一页（章带坐标统一为文档 px）。
-            g_host.active->zoom = std::clamp(static_cast<float>(w) / fxlPW, 0.05f, 5.0f);
-            g_host.active->offset_x_doc = 0.0f;
+            // D1：用户接管倍率后不再写 fit-width，否则翻到下一页（重建文档）会把
+            // 用户缩放静默打回 fit，表现为「放大滚两下又变小」。
+            if (!g_host.active->zoom_user) {
+                g_host.active->zoom = std::clamp(static_cast<float>(w) / fxlPW, 0.05f, 5.0f);
+                g_host.active->offset_x_doc = 0.0f;
+            } else {
+                g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
+            }
             g_host.active->offset_y_doc = 0.0f;
         } else {
             // A1：FXL 半宽双槽联动 = 页布局模式派生双页 + fxl_dual 子开关。
             const bool dual = g_host.active->viewPrefs.two_page_active() && g_host.active->viewPrefs.fxl_dual;
             const reading::FxlFit fit = reading::compute_fxl_fit(
                 fxlPW, fxlPH, static_cast<float>(w), static_cast<float>(h), dual);
-            g_host.active->zoom = fit.scale;
-            // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
-            g_host.active->offset_x_doc = fit.draw_x / fit.scale;
+            // D1 用户接管倍率：fit 只在未接管时写（首次进入/换书/双击复位）。
+            // 接管后缩放是纯视图变换，版心位置按 pan/滚动口径算：页大于视口时从
+            // 0 点渲染、靠 pan_x_doc 横向平移看右缘（与固定版心宽书同款）。
+            if (!g_host.active->zoom_user) {
+                g_host.active->zoom = fit.scale;
+                // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
+                g_host.active->offset_x_doc = fit.draw_x / fit.scale;
+            } else {
+                g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
+            }
         }
     }
 
     // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
     // 复用已建文档，跳过 createFromString + render。失效条件任一变化即重建：
     // 换书、换章、HTML 变化、字号/行距/版宽调整、窗口宽度改变布局宽。
+    // SIMP-29：排版判据收敛成一把指纹。原先这里是 14 条手写字段比较，凡新增设置项
+    // 都要记得补一行——漏一次就是「设置项存在但不生效」（字体族、版心宽、挤压各栽过
+    // 一次）。现在只要字段进了 ReadingState 表，layout_key 就跟着变，缓存自动失效。
+    // 这里刻意用「按当前字段算键」而不是读快照：万一某条路径改了 g_cfg 却忘了发布，
+    // 快照会滞后而把变更当成「没变」——按字段算键让最坏情况退化成多一次重排，而不是
+    // 静默不生效。
+    const std::uint64_t stateKey = reading::layout_key(reading_current_values());
     const bool cache_hit =
         g_host.active->doc &&
         g_host.active->cacheBook == g_host.active->book.get() &&
         g_host.active->cacheSpine == g_host.active->cur_spine &&
         g_host.active->cacheHtml == html &&
         g_host.active->cacheUserCss == user_css &&
-        g_host.active->cacheFontSize == g_cfg.font_size &&
-        g_host.active->cacheLineHeight == g_cfg.line_height &&
-        g_host.active->cacheDocWidth == g_cfg.document_width &&
         g_host.active->cacheLayoutW == layout_w &&
-        g_host.active->cacheWidthMode == g_cfg.width_mode &&
-        g_host.active->cacheFontFamily == g_cfg.font_name &&
-        g_host.active->cacheFamilyOverride == g_cfg.body_font_family_override &&
-        g_host.active->cacheParaSpacing == g_cfg.paragraph_spacing_px &&
-        g_host.active->cacheIndentEm == g_cfg.first_line_indent_em &&
-        g_host.active->cacheJustify == g_cfg.text_align_justify &&
-        g_host.active->cacheSizeOverride == g_cfg.body_font_override;
+        g_host.active->cacheStateKey == stateKey;
 
     if (!cache_hit) {
         g_uiLayoutCount.fetch_add(1, std::memory_order_relaxed);
@@ -689,6 +809,7 @@ void render_current_chapter() {
         g_host.active->cacheIndentEm = g_cfg.first_line_indent_em;
         g_host.active->cacheJustify = g_cfg.text_align_justify;
         g_host.active->cacheSizeOverride = g_cfg.body_font_override;
+        g_host.active->cacheStateKey = stateKey;
         // L1-b：文档重建（换书/换章/重排参数变化）后旧选区坐标失效，清空避免错位残留。
         clear_selection();
         g_host.active->pan_x_doc = 0.0f;   // 版心/内容变化后旧横向平移失效
@@ -1138,8 +1259,10 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
     g_host.active->target->set_raster_scale(dsf, dsf);
     // 中西文间隙（默认 0 = 关）：只改绘制笔位，版式宽度不变，因此不需要重排。
+    // 绘制热路径只读状态快照（不读 g_cfg、不自己算）：间隙的唯一出口在
+    // reading::cjk_latin_gap_px，测量/绘制/失效三处共用同一口径。
     g_host.active->target->set_cjk_latin_spacing(
-        g_cfg.cjk_latin_spacing_em * static_cast<float>(g_cfg.font_size));
+        reading::cjk_latin_gap_px(reading_state().values));
 
     // N3：背景图层——处在文档内容层之下。变换只乘光栅缩放（不随 zoom/滚动平移），
     // 文档内容随后在 zoom 变换下绘制。夜间模式：重映射只作用文档内容色，背景图
@@ -1572,18 +1695,6 @@ static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame
     if (cache.bmp.IsOk()) dc.DrawBitmap(cache.bmp, 0, 0, false);
 }
 
-// 落屏细分计时包装（SR_PAINT_TRACE）：cache 拷贝 vs DrawBitmap。
-static void present_display_frame_traced(wxDC& dc, TabState* a)
-{
-    if (!std::getenv("SR_PAINT_TRACE")) { present_display_frame(dc, a); return; }
-    const auto t0 = std::chrono::steady_clock::now();
-    present_display_frame(dc, a);
-    const auto t1 = std::chrono::steady_clock::now();
-    std::fprintf(stderr, "[pdf] total=%.1f\n",
-                 std::chrono::duration<double, std::milli>(t1 - t0).count());
-    std::fflush(stderr);
-}
-
 // 命中即整帧落屏；任一可视单元未就绪/超高 → 整帧回退常规绘制（不留半帧）。
 bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
@@ -1640,14 +1751,17 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     // 无选区时基帧即落屏内容，displayFrame 走懒镜像（省一次整帧 memcpy）。
     const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty()));
+    // v7：搜索命中高亮走同一条混合通道（只换颜色/区间），因此它也需要这份镜像帧。
+    const bool hasHit = find_hit_highlight_active();
     ++a->displayFrameSeq;
-    if (hasSel) {
+    if (hasSel || hasHit) {
         if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
             a->displayFrame.GetHeight() != h_phys)
             a->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* df = a->displayFrame.GetData()) {
             std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
-            blend_selection_highlight(a->displayFrame, dsf);
+            if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
+            if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
         }
         a->displayMirrorStale = false;
         present_display_frame(dc, a);
@@ -1697,14 +1811,16 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     // 无选区时只落基帧，displayFrame 懒镜像（省每帧一次整帧拷贝）。
     const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty()));
+    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
     ++a->displayFrameSeq;
-    if (hasSel) {
+    if (hasSel || hasHit) {
         if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
             a->displayFrame.GetHeight() != h_phys)
             a->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* df = a->displayFrame.GetData()) {
             std::memcpy(df, bf, bytes);
-            blend_selection_highlight(a->displayFrame, dsf);
+            if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
+            if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
         }
         a->displayMirrorStale = false;
         present_display_frame(dc, a);
@@ -1861,10 +1977,13 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     // 留在表面上并被下一帧继续平移，表现为同一段文字叠好几层（鬼影）。
     // 代价是每帧一次整帧交掉落屏（走 direct_present_rgb 快速通道），
     // 比表面平移多约 1–2ms，但换来「结构上不可能有鬼影」。
-    if (hasSel) {
-        // 有选区时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
+    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
+    if (hasSel || hasHit) {
+        // 有选区/命中时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
+        // 顺序：命中在下（浅）、选区在上（深），两者可同时存在。
         sync_display_frame(a);
-        blend_selection_highlight(a->displayFrame, dsf);
+        if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
+        if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
         present_display_frame(dc, a);
     } else {
         present_display_frame(dc, a, &a->baseFrame);
@@ -1890,6 +2009,8 @@ void scroll_prefetch_schedule() {
 struct PaintTimer {
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     ~PaintTimer() {
+        // 首帧段在此闭合：整帧已画完（含落屏），才叫用户看到第一帧。
+        open_trace_paint_done();
         if (!g_host.frameRateEnabled) return;
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -1971,6 +2092,8 @@ void on_paint(wxPaintEvent&) {
         if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
             std::memcpy(dst, g_host.active->baseFrame.GetData(),
                         static_cast<std::size_t>(w_phys) * h_phys * 3);
+            if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
+                blend_find_hit_highlight(g_host.active->displayFrame, dsf);
             blend_selection_highlight(g_host.active->displayFrame, dsf);
             ++g_host.active->displayFrameSeq;
             present_display_frame(dc, g_host.active);
@@ -2070,15 +2193,17 @@ void on_paint(wxPaintEvent&) {
         (g_host.active->selection.valid && !g_host.active->selection.empty()));
     const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame
                                                         : g_host.paintImage;
+    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
     ++g_host.active->displayFrameSeq;
-    if (hasSel) {
+    if (hasSel || hasHit) {
         if (!g_host.active->displayFrame.Ok() ||
             g_host.active->displayFrame.GetWidth() != w_phys ||
             g_host.active->displayFrame.GetHeight() != h_phys)
             g_host.active->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
             std::memcpy(dst, clean.GetData(), static_cast<std::size_t>(w_phys) * h_phys * 3);
-            blend_selection_highlight(g_host.active->displayFrame, dsf);
+            if (hasHit) blend_find_hit_highlight(g_host.active->displayFrame, dsf);
+            if (hasSel) blend_selection_highlight(g_host.active->displayFrame, dsf);
         }
         g_host.active->displayMirrorStale = false;
         present_display_frame(dc, g_host.active);
@@ -2106,38 +2231,44 @@ void register_portable_contract()
 {
     host::Contract c;
     c.reload = [] { render_current_chapter(); };
+    // SIMP-29：命令面改排版字段后必须走 reading_state_commit_and_redraw()——
+    // 只调 render_current_chapter() 会让状态根滞后，缓存指纹与绘制热路径读到的
+    // 是上一份值（「快捷键调了字号，正文没变」）。
     c.font_size_step = [](float delta) {
         g_cfg.font_size = std::clamp(g_cfg.font_size + static_cast<int>(delta), 8, 72);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.font_size_reset = [] {
         g_cfg.font_size = g_cfg.default_font_size;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.line_height_step = [](float delta) {
         g_cfg.line_height = std::clamp(g_cfg.line_height + delta, 1.0f, 3.0f);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.line_height_reset = [] {
         g_cfg.line_height = g_cfg.default_line_height;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.doc_width_step = [](float delta) {
         g_cfg.document_width = std::clamp(g_cfg.document_width + static_cast<int>(delta), 300, 2000);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.doc_width_reset = [] {
         g_cfg.document_width = g_cfg.default_document_width;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.zoom_step = [](float delta) {
         g_host.active->zoom = std::clamp(g_host.active->zoom + delta, kZoomMin, kZoomMax);
         g_host.active->zoom_user = true;   // D1：键盘缩放同样接管倍率
+        // 倍率变了必须重算居中偏移/滚动范围（FXL 接管后是纯视图变换，不重建文档）。
+        update_viewport_geometry();
         if (g_host.canvas) g_host.canvas->Refresh(false);
     };
     c.zoom_reset = [] {
         g_host.active->zoom_user = false;
         g_host.active->zoom = 1.0f;
+        update_viewport_geometry();   // 交还 fit：FXL/页族书在此重算整页适配
         if (g_host.canvas) g_host.canvas->Refresh(false);
     };
     c.goto_spine = [](int spine_id) {
@@ -2276,6 +2407,8 @@ void register_portable_contract()
         g_host.active->scroll_y = 0.0f;
         g_host.active->cur_spine = 0;
         g_host.active->zoom = 1.0f;
+        g_host.active->zoom_user = false;   // 换书交还 fit：新书按自身页面尺寸适配
+        g_host.active->pan_x_doc = 0.0f;
         g_host.active->homeActive = false;
         g_host.active->lastError.clear();
         g_host.active->lastErrorKind = 0;
@@ -2321,7 +2454,10 @@ private:
         const wxSize d = GetDPI();
         return static_cast<int>(v * (d.y > 0 ? d.y / 96.0 : 1.0) + 0.5);
     }
-    int HeaderH() const { return S(56); }
+    // 两行头：第 1 行整宽输入框，第 2 行按语义分组横排按钮（本章/全书、上一个/下一个、取消）。
+    // 单行头时输入框只剩 ~170px，12pt 中文占位提示会被省略成「回â」——这正是
+    // 「输入框看不到文字」的来源（实测输入区 120px ≈ 7 个汉字）。
+    int HeaderH() const { return S(98); }
     bool MetaShown() const
     {
         return g_host.fbsModeFull &&
@@ -2334,16 +2470,33 @@ private:
     void Compute()
     {
         const wxSize sz = GetClientSize();
-        const int pad = S(10), top = S(9), h = S(36);
-        mode_ = wxRect(pad, top, S(132), h);
-        close_ = wxRect(sz.x - pad - S(46), top, S(46), h);
-        const int fx = mode_.GetRight() + S(8);
-        search_ = wxRect(fx, top, std::max(S(80), close_.x - S(8) - fx), h);
+        const int pad = S(10), top = S(9);
+        const int rowH = S(40);        // 整行中文（12pt）+ 上下内边距
+        const int btnH = S(32);
+        const int row2 = top + rowH + S(8);
+        // 第 1 行：输入框独占整宽。12pt 中文一行约 16px，40px 高留足上下内边距，
+        // 长句末尾与光标都不会被裁。
+        search_ = wxRect(pad, top, std::max(S(120), sz.x - 2 * pad), rowH);
+        // 第 2 行：左侧「本章/全书」分段，其后「上一个/下一个」，右侧「取消」，同一行不换行。
+        // 中间组按剩余宽算宽：窄浮层（窗口很窄时浮层会收缩到 200）下方块一起缩，仍不换行；
+        // 实在放不下（avail 不够两个最小按钮）就不画，避免与「取消」叠在一起。
+        close_ = wxRect(sz.x - pad - S(46), row2, S(46), btnH);
+        mode_ = wxRect(pad, row2, std::min(S(132), std::max(S(96), sz.x - 3 * pad - S(46))), btnH);
+        const int grpX = mode_.GetRight() + S(12);
+        const int avail = close_.x - S(8) - grpX;
+        const int navW = std::clamp((avail - S(6)) / 2, S(40), S(56));
+        if (avail >= navW * 2 + S(6)) {
+            prev_ = wxRect(grpX, row2, navW, btnH);
+            next_ = wxRect(prev_.GetRight() + S(6), row2, navW, btnH);
+        } else {
+            prev_ = wxRect();
+            next_ = wxRect();
+        }
         // 字段内右侧清除（×）：有输入时才出现。
         const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
         clear_ = wxRect();
         if (!val.empty())
-            clear_ = wxRect(search_.GetRight() - S(28), top + S(6), S(24), h - S(12));
+            clear_ = wxRect(search_.GetRight() - S(28), top + S(10), S(24), rowH - S(20));
         meta_ = wxRect(0, HeaderH(), sz.x, MetaH());
         cancel_ = wxRect();
         if (g_host.fbsCancelVisible) {
@@ -2395,6 +2548,19 @@ private:
             cv.Text(s, r.x + (r.width - cv.Measure(s, f).x) / 2,
                     r.y + (r.height - cv.Measure(s, f).y) / 2, f,
                     on ? onAccent : uikit::Col(t.text_secondary));
+        }
+
+        // 上一个 / 下一个：与「取消」同款胶囊，hover 用强调色描边。
+        for (int i = 0; i < 2 && !prev_.IsEmpty(); ++i) {
+            const wxRect& r = i == 0 ? prev_ : next_;
+            const int hot = (i == 0 ? 5 : 6);
+            const bool on = hover_ == hot;
+            cv.Round(r, S(9), uikit::Col(on ? t.hover_bg : t.find_popup_bg));
+            cv.RoundStroke(r, S(9), uikit::Col(on ? t.accent : t.border), on ? 1.5 : 1.1);
+            const wxString s2 = tr_label(i == 0 ? "ui.find.prev" : "ui.find.next");
+            cv.Text(s2, r.x + (r.width - cv.Measure(s2, f).x) / 2,
+                    r.y + (r.height - cv.Measure(s2, f).y) / 2, f,
+                    uikit::Col(on ? t.text_primary : t.text_secondary));
         }
 
         // 输入字段（12pt：原 10.5 在 125% 缩放下偏小，选中/光标都难辨认）
@@ -2582,8 +2748,12 @@ private:
         else if (g_host.fbsCancelVisible && cancel_.Contains(p)) h = 2;
         else if (close_.Contains(p)) h = 3;
         else if (!clear_.IsEmpty() && clear_.Contains(p)) h = 4;
+        else if (!prev_.IsEmpty() && prev_.Contains(p)) h = 5;
+        else if (!next_.IsEmpty() && next_.Contains(p)) h = 6;
         if (h != hover_) { hover_ = h; Refresh(false); }
         const bool hand = mode_.Contains(p) || close_.Contains(p) ||
+                          (!prev_.IsEmpty() && prev_.Contains(p)) ||
+                          (!next_.IsEmpty() && next_.Contains(p)) ||
                           (!clear_.IsEmpty() && clear_.Contains(p)) ||
                           (g_host.fbsCancelVisible && cancel_.Contains(p));
         SetCursor(hand ? wxCursor(wxCURSOR_HAND)
@@ -2608,6 +2778,11 @@ private:
                     run_find_impl();
                 }
             }
+            Refocus();
+            return;
+        }
+        if ((!prev_.IsEmpty() && prev_.Contains(p)) || (!next_.IsEmpty() && next_.Contains(p))) {
+            find_next_impl(next_.Contains(p));
             Refocus();
             return;
         }
@@ -2649,7 +2824,7 @@ private:
         Refocus();
     }
 
-    wxRect mode_, search_, meta_, cancel_, clear_, close_, list_;
+    wxRect mode_, search_, meta_, cancel_, clear_, close_, list_, prev_, next_;
     int hover_ = -1;
     int textOff_ = 0;            // 输入文本的水平滚动量（保证插入点可见）
     wxString lastVal_;           // 上次绘制的值/插入点：变化时重置光标闪烁
@@ -2823,6 +2998,11 @@ wxWindow* create_host(wxWindow* parent) {
     // 点击即抢走画布焦点导致键盘整体失效。滚轮/翻页/键盘通道沿用 scroll_by/page_delta。
     g_host.vscroll = new UiScrollBar(g_host.canvasWrap, wxID_ANY,
                                      wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+    // hover 提示读章名（书未打开时返回空，提示退化为「第 N 章 · x%」）。
+    g_host.vscroll->SetChapterNameSource([](int spine) -> std::string {
+        if (!g_host.active || !g_host.active->book) return std::string();
+        return g_host.active->book->get_chapter_name_by_id(spine);
+    });
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
     wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);
@@ -2928,36 +3108,16 @@ wxWindow* create_host(wxWindow* parent) {
                 return;
             }
         }
-        if (spread_units_active()) {
-            const int rot = e.GetWheelRotation();
-            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
-            if (rot == 0) step = 80;
-            scroll_by(step);
-            return;
-        }
-        if (reading_comic_spread_active()) {
-            spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
-            return;
-        }
-        if (reading_fxl_spread_active()) {
-            fxl_spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
-            return;
-        }
-        if (reading_vertical_active()) {
-            vertical_scroll_by(e.GetWheelRotation() > 0 ? -80.0f : 80.0f);
-            return;
-        }
         if (e.ControlDown()) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
-        } else if (pg_is_paged()) {
-            page_delta(e.GetWheelRotation() > 0 ? -1 : 1);
-        } else {
-            // B：滚轮增量按比例换算物理 px（Windows 单格 120 → 80px），交给平滑滚动入口。
-            const int rot = e.GetWheelRotation();
-            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
-            if (rot == 0) step = 80;                       // 无轴向增量：沿用旧兜底
-            smooth_scroll_wheel(step);
+            return;
         }
+        // 滚轮增量按比例换算物理 px（Windows 单格 120 → 80px），语义分派统一在
+        // wheel_step（翻页/双页/竖排/FXL/平滑滚动），测试钩子走同一入口。
+        const int rot = e.GetWheelRotation();
+        int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
+        if (rot == 0) step = 80;                           // 无轴向增量：沿用旧兜底
+        wheel_step(step);
     };
     g_host.canvas->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     g_host.canvasWrap->Bind(wxEVT_MOUSEWHEEL, on_wheel);
@@ -3121,10 +3281,20 @@ wxWindow* create_host(wxWindow* parent) {
             else if (g_host.canvas) g_host.canvas->Refresh(false);
             return;
         }
+        // 点击翻页的判定素材必须在清选区/导航之前抓：拖动过、本来就有选区、
+        // 命中链接，三者任一成立都不翻页。
+        const bool click_dragged = g_host.active->selDragging;
+        const bool click_had_selection = !g_host.active->selection.empty() ||
+                                         !g_host.active->textSel.empty();
+        bool click_on_link = false;
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
+            click_on_link = static_cast<bool>(ri_find_target(
+                g_host.active->doc->root_render(), static_cast<int>(p.x), static_cast<int>(p.y)));
             g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
         }
+        // 页族书单击翻页（左 25% / 右 25%）：仅真正的单击、无既有选区、未命中链接时。
+        if (!click_dragged && !click_had_selection && !click_on_link) click_turn_at(e.GetX());
         // 未越过阈值 = 单击：清选区（点空白处取消选中），不产生任何拖动态副作用。
         if (!g_host.active->selDragging) clear_selection();
         g_host.active->selArmed = false;
@@ -3150,6 +3320,17 @@ wxWindow* create_host(wxWindow* parent) {
             }
             e.Skip();
             return;
+        }
+        // v7 搜索结果导航：n / N（Back 用 Shift）与 F3 / Shift+F3 都在当前搜索会话的
+        // 命中之间前后跳；浮层关闭后仍然有效（close_find_bar_impl 不再清命中集）。
+        // 只在有书、不在主页、且未按 Ctrl/Alt 时吃键——避免影响输入与其它快捷键。
+        if (g_host.active->book && !g_host.active->homeActive && !e.ControlDown() &&
+            !e.AltDown()) {
+            const int key = e.GetKeyCode();
+            if (key == 'N' || key == WXK_F3) {
+                find_next_impl(!e.ShiftDown());   // n / F3 = 下一条；N / Shift+F3 = 上一条
+                return;
+            }
         }
         // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
         if (g_host.active->homeActive) {
@@ -3194,8 +3375,8 @@ wxWindow* create_host(wxWindow* parent) {
         }
         case WXK_UP:        scroll_by(-40); return;
         case WXK_DOWN:     scroll_by(+40); return;
-        case WXK_LEFT:     if (pg_is_paged()) { page_delta(-1); return; } break;
-        case WXK_RIGHT:    if (pg_is_paged()) { page_delta(+1); return; } break;
+        case WXK_LEFT:     if (pg_is_paged() || fxl_page_active()) { page_delta(-1); return; } break;
+        case WXK_RIGHT:    if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return; } break;
         case WXK_SPACE:    page_delta(+1); return;
         default: break;
         }
@@ -3459,6 +3640,8 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.findText->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
         if (e.GetKeyCode() == WXK_ESCAPE) { close_find_bar_impl(); return; }
+        // F3 / Shift+F3：在字段里也能跳命中（n/N 在字段里必须当文本输入，不能抢）。
+        if (e.GetKeyCode() == WXK_F3) { find_next_impl(!e.ShiftDown()); return; }
         e.Skip();
     });
     g_host.findText->Bind(wxEVT_KILL_FOCUS, [](wxFocusEvent&) {
@@ -3656,7 +3839,7 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.flushTimer->Start(g_cfg.record_flush_interval_ms > 0 ? g_cfg.record_flush_interval_ms : 30000);
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
     g_host.hookTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); }); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); poll_scrollbar_probe(); }); },
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
 #endif
@@ -3798,6 +3981,25 @@ void set_frame_rate_monitoring(bool enabled) {
     update_status_context();
 }
 
+// 开书分段耗时的状态栏取值：与 SR_TRACE=open 汇总行同源（g_host.open*Ms），
+// 不另算一遍，避免出现两套口径。秒级显示：≥1s 一位小数，<1s 两位小数。
+static wxString open_time_value(float ms)
+{
+    if (ms < 0.0f) return wxString(wxT("--"));
+    return ms < 1000.0f ? wxString::Format(wxT("%.2fs"), ms / 1000.0f)
+                        : wxString::Format(wxT("%.1fs"), ms / 1000.0f);
+}
+
+static wxString open_time_text()
+{
+    const wxString fmt = wxString::FromUTF8(std::string(lang::tr("status.open_time")).c_str());
+    return wxString::Format(fmt, open_time_value(g_host.openTotalMs),
+                            open_time_value(g_host.openUnpackMs),
+                            open_time_value(g_host.openParseMs),
+                            open_time_value(g_host.openLayoutMs),
+                            open_time_value(g_host.openFrameMs));
+}
+
 void update_status_context()
 {
     if (!g_host.statusRow) return;
@@ -3904,6 +4106,10 @@ void update_status_context()
                 wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
+    // 开书四段耗时（SR_TRACE=open 诊断）：只有本次开书真的打了点才出现，
+    // 正常模式没有数据 → 整段不显示，状态栏不多一行。
+    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time"))
+        segs.push_back({"open_time", open_time_text().utf8_string()});
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
     if (g_cfg.status_item_visible("frame_rate") ||
@@ -3968,6 +4174,25 @@ void sync_vscroll()
         const int pos = static_cast<int>(std::llround(nav_global_now()));
         const int range = std::max(thumb, static_cast<int>(total));
         g_host.vscroll->SetScrollbar(pos, thumb, range, thumb);
+        // 章节分隔刻度：只在章数/总高/轨道高变化时重算（滚动帧不重新分配 ——
+        // 1200 章的书每帧建一次 vector 会把这条 1px 刻度的成本抬到可见）。
+        static int lastUnits = -1;
+        static int lastTotal = -1;
+        static int lastTrack = -1;
+        const int units = g_host.active->bookMetrics.count();
+        const int trackPx = g_host.vscroll->GetClientSize().GetHeight();
+        const int totalRounded = static_cast<int>(std::llround(total));
+        if (units != lastUnits || totalRounded != lastTotal || trackPx != lastTrack) {
+            lastUnits = units;
+            lastTotal = totalRounded;
+            lastTrack = trackPx;
+            std::vector<double> prefixes;
+            prefixes.reserve(static_cast<std::size_t>(std::max(0, units)));
+            for (int i = 0; i < units; ++i)
+                prefixes.push_back(g_host.active->bookMetrics.prefix(i));
+            g_host.vscroll->SetChapterMarks(
+                scrollmarks::chapter_marks(prefixes, total, trackPx, 3));
+        }
         return;
     }
     // 真机滚轮零响应根因：Single+Continuous 页族书的 scroll_y 是跨页滑动窗口，
@@ -3998,8 +4223,10 @@ static void update_viewport_geometry() {
     // 分页设计 B：Single + Paged 页族书缩放/窗口变化后重算整页 contain 适配，
     // 保证用户缩放或 resize 不会重新露出相邻页。
     apply_single_page_fit();
+    // FXL：fit 未接管时才按新视口重算整页适配（需重建文档）；用户接管倍率后
+    // 缩放是纯视图变换（D2 同口径），只走下面的偏移/滚动范围重算，不重建文档。
     const bool fxl = g_host.active->book && g_host.active->book->is_fxl();
-    if (fxl) { render_current_chapter(); return; }
+    if (fxl && !g_host.active->zoom_user) { render_current_chapter(); return; }
     if (g_host.active->book) {
         const int layout_w = g_host.active->container ? g_host.active->container->layout_width() : 1;
         const float avail_w = viewport_w_doc();
@@ -4309,7 +4536,7 @@ static bool pan_x_available() {
 }
 
 // physPx > 0：版心右移（露左侧）；< 0：版心左移（露右侧）。
-static void pan_x_by(float physPx) {
+void pan_x_by(float physPx) {
     TabState* a = g_host.active;
     if (!a || !a->container || physPx == 0.0f) return;
     const int layoutW = a->container->layout_width();
@@ -4648,6 +4875,22 @@ void page_delta(int delta) {
         fxl_spread_nav(delta);
         return;
     }
+    // FXL 单页：一 spine 项 = 一整页，翻页即换章（±1），与目录跳章同一路径。
+    // 首/末页原地不动——不进入流式「推测下一章/晋升页带」逻辑。
+    if (fxl_page_active()) {
+        const auto& spine = g_host.active->book->get_spine();
+        const int count = static_cast<int>(spine.size());
+        if (count > 0) {
+            const int target = std::clamp(g_host.active->cur_spine + delta, 0, count - 1);
+            if (target != g_host.active->cur_spine) {
+                g_host.active->cur_spine = target;
+                g_host.active->scroll_y = 0.0f;
+                g_host.active->pan_x_doc = 0.0f;
+                render_current_chapter();
+            }
+        }
+        return;
+    }
     if (reading_flow_spread_active()) {
         // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
         const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
@@ -4694,8 +4937,7 @@ void page_delta(int delta) {
 void zoom_delta(float factor) {
     g_host.active->zoom = std::clamp(g_host.active->zoom * factor, kZoomMin, kZoomMax);
     g_host.active->zoom_user = true;   // 用户接管倍率：fit 不再覆盖（D1）
-    // D2：流式书缩放是纯视图变换，不重建文档/不重排；FXL fit 随视口重算走 render。
-    if (g_host.active->book && g_host.active->book->is_fxl()) { render_current_chapter(); return; }
+    // D2：缩放是纯视图变换，不重建文档/不重排（FXL 同理——接管后 fit 不再写入）。
     const auto t0 = std::chrono::steady_clock::now();
     update_viewport_geometry();
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4707,14 +4949,14 @@ void zoom_delta(float factor) {
 void zoom_reset() {
     g_host.active->zoom_user = false;   // 双击复位：交还 fit 接管（D1）
     g_host.active->zoom = 1.0f;
-    if (g_host.active->book && g_host.active->book->is_fxl()) { render_current_chapter(); return; }
+    // update_viewport_geometry 对 FXL 在「未接管」时会重算整页适配（重建文档）。
     update_viewport_geometry();
 }
 
 // ---- moved from wx_portable_host.cpp line 4747 ----
 void font_size_delta(int delta) {
     g_cfg.font_size = std::clamp(g_cfg.font_size + delta, 8, 72);
-    render_current_chapter();
+    reading_state_commit_and_redraw();
 }
 
 // ---- moved from wx_portable_host.cpp line 4758 ----
@@ -4904,7 +5146,11 @@ void screenshot_to_file()
 {
     if (!g_host.canvas) return;
     const wxSize sz = g_host.canvas->GetClientSize();
-    wxBitmap bmp(sz);
+    // 位图必须按设备像素分配（DIP × 界面倍率）：Blit 的源尺寸是 DIP、内部按源 DC 的
+    // 倍率换算，位图若按 DIP 分配，125% 下只存到左上 1/1.25 的内容。
+    const double scale = plat::ui_scale_factor();
+    wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
+                 static_cast<int>(std::ceil(sz.y * scale)));
     wxMemoryDC mem;
     mem.SelectObject(bmp);
     wxClientDC dc(g_host.canvas);
@@ -4980,5 +5226,35 @@ void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
     totalUs = gZoomPerf.totalUs;
     maxUs = gZoomPerf.maxUs;
 }
+
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+// 滚动条悬浮浮层探针：sr_test_sbar_hover.txt 第一行是滚动条客户区 y，第二行可选是浮层
+// PNG 的输出路径；结果写 sr_test_sbar_hover_dump.txt（y=.. text=..）。浮层是独立 popup
+// 窗口，整窗截图不含它，所以由探针自己把浮层像素另存一张。
+static void poll_scrollbar_probe()
+{
+    const std::string dir = settings_dir();
+    if (dir.empty()) return;
+    const std::string hookPath = dir + "sr_test_sbar_hover.txt";
+    std::error_code ec;
+    if (!std::filesystem::exists(bookutil::os_path(hookPath), ec) || ec) return;
+    int y = -1;
+    std::string png;
+    {
+        std::ifstream in(bookutil::os_path(hookPath), std::ios::binary);
+        if (in) {
+            in >> y;
+            std::getline(in, png);
+            const std::size_t first = png.find_first_not_of(" \t\r\n");
+            png = (first == std::string::npos) ? std::string() : png.substr(first);
+        }
+    }
+    std::filesystem::remove(bookutil::os_path(hookPath), ec);
+    if (!g_host.vscroll || y < 0) return;
+    const std::string text = g_host.vscroll->probe_hover(y, png);
+    std::ofstream out(bookutil::os_path(dir + "sr_test_sbar_hover_dump.txt"), std::ios::trunc);
+    if (out) out << "y=" << y << " text=" << text << "\n";
+}
+#endif
 
 } // namespace ui_portable

@@ -746,6 +746,13 @@ void wxMemoryDC::SelectObject(wxBitmap& bmp)
     memory_bind(d_, &st.bound, bmp);
 }
 
+void wxMemoryDC::SetContentScale(double scale)
+{
+    if (!d_ || !(scale > 0.0)) return;
+    d_->scale = scale;
+    if (d_->canvas) d_->canvas->scale(scale);
+}
+
 wxAutoBufferedPaintDC::wxAutoBufferedPaintDC(wxWindow* window) : wxMemoryDC(window) {}
 
 wxAutoBufferedPaintDC::~wxAutoBufferedPaintDC()

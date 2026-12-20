@@ -124,7 +124,7 @@ std::string enc_name(TextBook& book) {
 }
 
 std::string toc_label(TextBook& book, size_t i) {
-    OCFPackage& pkg = book.get_ocf_package();
+    const OCFPackage& pkg = book.get_ocf_package();
     return i < pkg.toc.size() ? pkg.toc[i].label : std::string("<none>");
 }
 
@@ -420,6 +420,77 @@ int main(int argc, char** argv) {
         check_eq(toc_label(b, 0), "第1章 标题1", "300 章：首条标签");
         check_eq(toc_label(b, 299), "第300章 标题300", "300 章：末条标签");
         check(b.get_spine().size() > 1, "300 章：被切成多块");
+    }
+
+    {
+        // 行首候选闸（TxtBook.cpp heading_prefix_allowed / heading_tail_allowed）：
+        // 闸按原始字节预筛，只做排除。这里逐个 match_heading 分支给样本，
+        // 锁住「闸不会把真标题挡在解码之外」——闸漏判会让整本书没有目录。
+        struct GateCase { const char* name; std::string body; size_t index; const char* want; };
+        const GateCase gates[] = {
+            {"第…章（中文数字）", "第一章 甲\n正文。\n第二章 乙\n正文。\n", 1, "第二章 乙"},
+            {"卷1 + 编号", "卷1 风起\n正文。\n卷2 云涌\n正文。\n", 1, "卷2 云涌"},
+            {"集1 + 编号", "集1 上\n正文。\n集2 下\n正文。\n", 1, "集2 下"},
+            {"部一 + 编号", "部一 起\n正文。\n部二 承\n正文。\n", 1, "部二 承"},
+            {"无编号族（序/楔/引/前/后/尾）",
+             "序章\n正文。\n楔子\n正文。\n引子\n正文。\n前言\n正文。\n"
+             "后记\n正文。\n尾声\n正文。\n", 5, "尾声"},
+            {"繁体无编号族（後/終/結/番）",
+             "後記\n正文。\n終章\n正文。\n結局\n正文。\n番外\n正文。\n", 3, "番外"},
+            {"大结局（无编号）", "大结局\n正文。\n", 0, "大结局"},
+            {"英文族（Chapter/Part/Prologue）",
+             "Prologue\n正文。\nChapter 1 A\n正文。\nPart 1 B\n正文。\n", 1, "Chapter 1 A"},
+            {"全角空格缩进的标题（闸要先跳过空白）",
+             "第一章 甲\n正文。\n　　第二章 乙\n正文。\n", 1, "第二章 乙"},
+        };
+        for (const GateCase& c : gates) {
+            const fs::path p = dir / (std::string("gate_") + std::to_string(&c - gates) + ".txt");
+            check(write_bytes(p, c.body), std::string("写入候选闸样本 ") + c.name);
+            TextBook b;
+            check(b.load(p.u8string()), std::string("候选闸样本能打开 ") + c.name);
+            check_eq(toc_label(b, c.index), c.want,
+                     std::string("候选闸放行的标题被识别：") + c.name);
+        }
+    }
+    {
+        // 反例（闸的行尾判据）：正文行以「第」起头但以句读收尾，不是标题；
+        // 若闸或判定把这类行当标题，目录里会多出条目。
+        const std::string body = "第一次见到她。\n第二次也是。\n第三次仍旧。\n"
+                                 "第一章 甲\n正文一。\n第二章 乙\n正文二。\n";
+        const fs::path p = dir / "gate_bad_tail.txt";
+        check(write_bytes(p, body), "写入句读收尾反例");
+        TextBook b;
+        check(b.load(p.u8string()), "句读收尾反例能打开");
+        check_eq_int(static_cast<long long>(b.get_ocf_package().toc.size()), 2,
+                     "以「第」起头但句读收尾的正文行不进目录");
+        check_eq(toc_label(b, 0), "第一章 甲", "反例：首条仍是第一章");
+    }
+    {
+        // 切点不变量：章节块的首段必须就是该章节标题——切点取自标题行的字节偏移，
+        // 「块起点与标题行对齐」正是本轮去掉第二遍整文件扫描后必须保持的语义。
+        std::string body;
+        for (int i = 1; i <= 6; ++i) {
+            body += "第" + std::to_string(i) + "章 对齐" + std::to_string(i) + "\n";
+            for (int k = 0; k < 8; ++k)
+                body += "　　第" + std::to_string(i) + "章的第" + std::to_string(k) +
+                        "段正文，用来把每章撑到 512 字节以上。\n";
+        }
+        const fs::path p = dir / "chunk_align.txt";
+        check(write_bytes(p, body), "写入切点对齐样本");
+        TextBook b;
+        check(b.load(p.u8string()), "切点对齐样本能打开");
+        check_eq_int(static_cast<long long>(b.get_spine().size()), 6, "切点对齐：每章一块");
+        for (size_t i = 0; i < b.get_spine().size(); ++i) {
+            const std::vector<std::string> ps =
+                paragraphs(b.get_string("#c" + std::to_string(i + 1)));
+            check_eq(ps.empty() ? "" : ps[0],
+                     "第" + std::to_string(i + 1) + "章 对齐" + std::to_string(i + 1),
+                     "切点对齐：第 " + std::to_string(i + 1) + " 块以本章标题行起头");
+        }
+        uint64_t total = 0;
+        for (uint32_t s : b.get_chapter_text_sizes()) total += s;
+        check_eq_int(static_cast<long long>(total), static_cast<long long>(body.size()),
+                     "切点对齐：块字节总和等于文件字节数（无丢失、无重叠）");
     }
 
     // ---------------- 4. 坏输入 ----------------

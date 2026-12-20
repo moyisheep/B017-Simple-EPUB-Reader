@@ -830,8 +830,8 @@ namespace mobi {
         size_t get_total_words() override;
         bool defer_word_count() const override { return true; }
         BookFormatInfo format_info() const override;
-        std::vector<OCFRef>& get_spine() override { return m_ocf_package.spine; }
-        OCFPackage& get_ocf_package() override { return m_ocf_package; }
+        const std::vector<OCFRef>& get_spine() const override { return m_ocf_package.spine; }
+        const OCFPackage& get_ocf_package() const override { return m_ocf_package; }
         bool has_script() override { return false; }
         bool has_font() override;
         bool has_css() override;

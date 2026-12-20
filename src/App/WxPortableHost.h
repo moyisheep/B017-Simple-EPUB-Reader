@@ -79,6 +79,10 @@ constexpr int kSetEffectRepaint = 4;   // 只重绘：设置只影响绘制（�
 int on_settings_control_change(const std::string& id, bool on);
 // 设置页文本项变更（字号/行距）：解析后写回；返回 -1 未变/无效，否则效果位。
 int on_settings_text_change(const std::string& id, const std::string& text);
+// SIMP-29：本书使用自定义设置（全局默认 + 书内覆盖两层）。
+// 无书时 reading_book_custom() 恒 false、set 调用留痕（stderr）后空转。
+bool reading_book_custom();
+void reading_set_book_custom(bool on);
 // 设置窗口关闭时统一应用（一次重排；themeChanged 走完整主题提交）。
 void apply_settings_pending(bool themeChanged);
 // 阅读区可用宽（DIP，扣除目录栏）：设置页判断「版心放不下」用。

@@ -12,6 +12,7 @@
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 #include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
+#include "ChromeFade.h"     // 滚动时 chrome 淡出（菜单栏由壳层重绘）
 #include "UiKit.h"          // 统一应用图标
 
 #include "../App/AppSettings.h"
@@ -68,6 +69,21 @@ static void wx_assert_handler(const wxString& file, int line, const wxString& /*
     if (!file.empty()) s += " @ " + file.ToStdString() + ":" + std::to_string(line);
     obs::log(1, s);
     obs::crumb("wxassert", cond.ToStdString());
+}
+
+// 主循环异常：把环形面包屑（最近 64 条动作）打到 stderr 并追加到 logs/，
+// 偶发异常不能只靠复现——有了操作序列至少能重放。
+static void wx_main_loop_exception_handler()
+{
+    const std::vector<std::string> tail = obs::crumb_snapshot();
+    std::fprintf(stderr, "SimpleReader: crumb tail (%d)\n", static_cast<int>(tail.size()));
+    for (const std::string& c : tail) std::fprintf(stderr, "  %s\n", c.c_str());
+    std::fflush(stderr);
+    std::ofstream f(ui_portable::effective_data_dir() + "logs/main_loop_exception.log",
+                    std::ios::app);
+    if (!f) return;
+    f << "=== main loop exception ===" << std::endl;
+    for (const std::string& c : tail) f << c << std::endl;
 }
 
 namespace {
@@ -444,6 +460,9 @@ public:
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
+        // SIMP-29：建立阅读状态根基线。必须在任何绘制/排版之前发布一次，
+        // 否则热路径（绘制笔位/指纹）读到的是默认值而不是磁盘配置。
+        ui_portable::reading_state_publish();
         // 界面缩放（DPI 倍率）：必须在第一个顶层窗口创建前生效，否则建窗时按系统
         // 缩放算物理像素、首帧再按设置值重算会白闪一次。
         plat::set_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
@@ -484,6 +503,15 @@ public:
             frame->SetSize(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h);
             if (g_cfg.win_maximized) frame->Maximize(true);
         }
+        // 全屏记忆：SDL 兼容层的 ShowFullScreen 目前是空桩（恒 false），
+        // 这里仍然尝试应用；被拒时留痕而不是静默忽略。
+        bool fullscreen_applied = true;
+        if (g_cfg.win_fullscreen && !frame->ShowFullScreen(true, 0)) {
+            fullscreen_applied = false;
+            obs::crumb("window", "fullscreen restore refused (backend stub)");
+            obs::crumb("window", "fullscreen preference kept (platform cannot switch)");
+            obs::log(1, "fullscreen restore refused: ShowFullScreen stub");
+        }
         uikit::ApplyAppIcon(frame);
         {
             const auto& tk = theme::current();
@@ -491,8 +519,14 @@ public:
         }
 
         // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
-        frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame](wxCloseEvent& e) {
+        frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame, fullscreen_applied](wxCloseEvent& e) {
+            // 先取 live 位置落盘再拆宿主：destroy_host 之后已经没有可读的位置了，
+            // 之前只靠 1 Hz 记录器，实测关窗瞬间位置比库里快照晚约 10 px。
+            ui_portable::record_flush_now();
             host::destroy_host();
+            // 平台应用不了全屏时（ShowFullScreen 仍是桩）保留用户设置，
+            // 否则每次关窗都把自己的偏好擦成 0——「全屏记忆」变成自毁。
+            if (fullscreen_applied) g_cfg.win_fullscreen = frame->IsFullScreen();
             if (frame->IsMaximized()) {
                 g_cfg.save_window_rect(-1, -1, -1, -1, true);
             } else {
@@ -505,6 +539,7 @@ public:
 
         // R4：前台/失焦与最小化状态转发宿主；失焦/最小化超 60s 暂停阅读计时。
         frame->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
+            if (!e.GetActive()) ui_portable::record_flush_now();   // 失焦即落盘
             ui_portable::notify_foreground(e.GetActive());
             e.Skip();
         });
@@ -564,6 +599,9 @@ public:
         // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
         wxSetAssertHandler(&wx_assert_handler);
+        // chrome 淡出：菜单栏在壳层手里，注册一个只重绘它自己的回调（不整窗重绘）。
+        chrome::set_menu_repaint([this]() { if (m_uiBar) m_uiBar->Refresh(false); });
+        wxSetMainLoopExceptionHandler(&wx_main_loop_exception_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");
         plat::install_crash_handler([frame]() {
@@ -591,40 +629,45 @@ public:
 
         // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
         // 空操作跳过（沿用 Commands.h 既有约定）。
-        cmds::set_ui(cmds::Ui{
-            [] { ui_portable::commit_theme_change(); },      // after_theme_change（统一提交口）
-            [] { host::reload(); },                                 // doc_reload
-            [] { },                                                 // doc_nav_back（D4）
-            [] { ui_portable::refresh_view(); },                     // refresh_doc_view
-            [] { ui_portable::layout_host(); },                      // layout_host
-            [this, frame](bool show) {                              // show_menubar
-                if (m_uiBar) m_uiBar->Show(show);
-                frame->Layout();
-            },
-            [](bool) { },                                           // scroll_timer（B4）
-            [](bool on) { ui_portable::set_frame_rate_monitoring(on); }, // framerate_timer
-            [] { ui_portable::prelayout_clear_unadopted(); },        // rebuild_global_css（旧 CSS 邻居文档作废）
-            [] { },                                                 // font_cache_refresh
-            [this] { RefreshMenuChecks(); },                        // sync_menu_state
-            [this, frame] { rebuild_menu_bar(frame); },             // rebuild_menus（语言切换后整栏重建）
-            [] {                                                    // homepage_rebuild（仅主页在位时重建）
-                // 语言切换的公共尾会调用本槽；若正在读书则不得回退主页，
-                // 否则切语言会丢失当前书与阅读位置。
-                if (!ui_portable::g_host.active->book || ui_portable::g_host.active->homeActive)
-                    ui_portable::show_homepage();
-            },
-            [](const char* text) { ui_portable::status_text(text ? std::string(text) : std::string()); },
-            [] { host::zoom_reset(); },                             // view_reset_zoom
-            [](bool) { },                                           // enable_choose_font
-            [] {                                                    // autoscroll_pause_toggle（F8 暂停但保留速度）
-                if (g_cfg.autoscroll_px <= 0) return;               // 滚屏未开启时暂停无意义
-                if (ui_portable::g_host.active->autoScroll.manual_paused())
-                    ui_portable::g_host.active->autoScroll.resume();
-                else
-                    ui_portable::g_host.active->autoScroll.pause();
-                ui_portable::autoscroll_sync();
-            },
-        });
+        // SIMP-20 提醒：位置初始化在类型兼容时会静默串位，这里改成具名赋值。
+        cmds::Ui ui;
+        ui.after_theme_change = [] { ui_portable::commit_theme_change(); };
+        ui.doc_reload = [] { host::reload(); };
+        // SIMP-29：排版字段改完后的收尾（落账 → 发布掩码 → 失效重排）。
+        ui.read_state_commit = [] { ui_portable::reading_state_commit_and_redraw(); };
+        ui.doc_nav_back = [] { };
+        ui.refresh_doc_view = [] { ui_portable::refresh_view(); };
+        ui.layout_host = [] { ui_portable::layout_host(); };
+        ui.show_menubar = [this, frame](bool show) {
+            if (m_uiBar) m_uiBar->Show(show);
+            frame->Layout();
+        };
+        ui.scroll_timer = [](bool) { };
+        ui.framerate_timer = [](bool on) { ui_portable::set_frame_rate_monitoring(on); };
+        ui.rebuild_global_css = [] { ui_portable::prelayout_clear_unadopted(); };
+        ui.font_cache_refresh = [] { };
+        ui.sync_menu_state = [this] { RefreshMenuChecks(); };
+        ui.rebuild_menus = [this, frame] { rebuild_menu_bar(frame); };
+        ui.homepage_rebuild = [] {
+            // 语言切换的公共尾会调用本槽；若正在读书则不得回退主页，
+            // 否则切语言会丢失当前书与阅读位置。
+            if (!ui_portable::g_host.active->book || ui_portable::g_host.active->homeActive)
+                ui_portable::show_homepage();
+        };
+        ui.status = [](const char* text) {
+            ui_portable::status_text(text ? std::string(text) : std::string());
+        };
+        ui.view_reset_zoom = [] { host::zoom_reset(); };
+        ui.enable_choose_font = [](bool) { };
+        ui.autoscroll_pause_toggle = [] {
+            if (g_cfg.autoscroll_px <= 0) return;   // 滚屏未开启时暂停无意义
+            if (ui_portable::g_host.active->autoScroll.manual_paused())
+                ui_portable::g_host.active->autoScroll.resume();
+            else
+                ui_portable::g_host.active->autoScroll.pause();
+            ui_portable::autoscroll_sync();
+        };
+        cmds::set_ui(std::move(ui));
 
         BindMenuHandlers(*frame);
 

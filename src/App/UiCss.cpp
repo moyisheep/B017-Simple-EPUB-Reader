@@ -99,6 +99,27 @@ vertical-align:top;}
 .sr-stats .sr-num{font-size:26px;font-weight:600;}
 .sr-stats .sr-label{display:block;margin-top:4px;}
 .sr-hint{margin:40px 0 0;font-size:12px;color:var(--sr-text2);}
+
+/* ================= 控件状态矩阵（规范 §12.1）· 只追加，不改上方既有段落 =================
+   五态：normal / hover / active / focus / disabled。
+   三条硬规则：① 换色不换几何（任何态 border-width 恒 1px、padding 恒定）；
+   ② 焦点环画在盒子外（outline，不占布局）；③ active 必须比 hover 更深一档。 */
+.sr-btn:hover,.sr-btn-primary:hover{border-color:var(--sr-st-hover);
+color:var(--sr-text);background:var(--sr-st-hover);}
+.sr-btn-primary:hover{background:var(--sr-text);color:var(--sr-bg);}
+.sr-btn:active,.sr-btn-primary:active{background:var(--sr-st-press);
+border-color:var(--sr-text3);color:var(--sr-text);}
+.sr-btn-primary:active{background:var(--sr-st-press);color:var(--sr-text);}
+.sr-btn:disabled,.sr-btn-primary:disabled,.sr-btn[aria-disabled="true"],
+.sr-btn-primary[aria-disabled="true"]{background:transparent;
+border-color:var(--sr-rule);color:var(--sr-st-disabled);}
+.sr-btn:focus,.sr-btn-primary:focus,.sr-row:focus,.sr-chip:focus{
+outline:2px solid var(--sr-accent);outline-offset:2px;}
+.sr-row:hover{background:var(--sr-st-hover);color:var(--sr-text);}
+.sr-row:active{background:var(--sr-st-press);}
+.sr-row[aria-disabled="true"]{color:var(--sr-st-disabled);background:transparent;}
+.sr-chip:hover{border-color:var(--sr-text3);color:var(--sr-text);background:var(--sr-st-hover);}
+.sr-chip:active{background:var(--sr-st-press);border-color:var(--sr-text3);}
 )CSS";
 
 std::string ui_dir_file(const std::string& file)
@@ -149,6 +170,17 @@ bool read_utf8_file(const std::string& path, std::string& out)
 
 } // namespace
 
+ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float k)
+{
+    const float kk = k < 0.f ? 0.f : (k > 1.f ? 1.f : k);
+    auto lerp = [kk](unsigned char x, unsigned char y) {
+        const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * kk;
+        return static_cast<unsigned char>(v + 0.5f);
+    };
+    // 注意 CharTypes 的构造顺序是 (a, r, g, b)，不是 RGBA。
+    return ColorRGBA8{ a.a, lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b) };
+}
+
 std::string theme_vars(const theme::ThemeTokens& t)
 {
     std::string css = ":root{";
@@ -177,6 +209,11 @@ std::string theme_vars(const theme::ThemeTokens& t)
     css += "--sr-serif:\"Iowan Old Style\",Georgia,\"Songti SC\",SimSun,"
            "\"Noto Serif CJK SC\",serif;";
     css += "--sr-mono:\"Cascadia Mono\",Consolas,\"DejaVu Sans Mono\",monospace;";
+    // 控件状态派生色（规范 §12.1）。只在此处生成，页面不得自造；
+    // 追加在最后，既有变量与顺序一律不动。
+    css += "--sr-st-hover:" + rgb_hex(t.hover_bg) + ";";
+    css += "--sr-st-press:" + rgb_hex(mix_rgb(t.window_bg, t.text_primary, 0.06f)) + ";";
+    css += "--sr-st-disabled:" + rgb_hex(mix_rgb(t.text_muted, t.window_bg, 0.55f)) + ";";
     css += "}";
     return css;
 }
@@ -186,18 +223,6 @@ std::string base()
     std::string loaded;
     if (read_utf8_file(ui_dir_file("base.css"), loaded)) return loaded;
     return kBuiltinBase;
-}
-
-std::string page(const std::string& name)
-{
-    // 只允许 [a-z0-9_-]：页面名来自代码常量，仍按文件名边界收紧。
-    for (char c : name) {
-        const unsigned char u = static_cast<unsigned char>(c);
-        if (!(std::isalnum(u) || c == '_' || c == '-')) return {};
-    }
-    std::string loaded;
-    if (read_utf8_file(ui_dir_file(name + ".css"), loaded)) return loaded;
-    return {};
 }
 
 } // namespace ui_css

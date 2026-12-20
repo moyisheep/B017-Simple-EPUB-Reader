@@ -47,17 +47,6 @@ std::uint32_t utf8_codepoint(const std::string& text, std::uint32_t off, int len
 bool is_high_surrogate(std::uint16_t unit) { return unit >= 0xD800 && unit <= 0xDBFF; }
 bool is_low_surrogate(std::uint16_t unit) { return unit >= 0xDC00 && unit <= 0xDFFF; }
 
-void add_anchor(PageText& page_text, std::uint32_t char_index) {
-    if (!page_text.anchors.empty()) {
-        const Anchor& last = page_text.anchors.back();
-        if (last.char_index == char_index && last.byte_off == page_text.text_bytes) return;
-    }
-    Anchor anchor;
-    anchor.char_index = char_index;
-    anchor.byte_off = page_text.text_bytes;
-    page_text.anchors.push_back(anchor);
-}
-
 // 取离 byte_off 最近的、不大于它的锚点下标。
 std::size_t anchor_for_byte(const PageText& page_text, std::uint32_t byte_off) {
     std::size_t lo = 0;

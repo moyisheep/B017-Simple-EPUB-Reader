@@ -186,6 +186,7 @@ public:
         job.prep = std::move(prep);
         job.user_css = std::move(user_css);
         job.purpose = purpose;
+        job.tSubmit = std::chrono::steady_clock::now();
         const JobPriority prio = (purpose == PlPurpose::Jump ||
                                   purpose == PlPurpose::Current)
                                      ? JobPriority::Interactive
@@ -205,10 +206,26 @@ private:
         PrepConfig prep;
         std::string user_css;
         PlPurpose purpose = PlPurpose::Prefetch;
+        // 开书首章排版段细分：提交时刻 → worker 进入的排队时间（SR_TRACE=open 用）。
+        std::chrono::steady_clock::time_point tSubmit{};
     };
 
     void run(const Job& job, const JobToken& token) {
+            const auto tEnter = std::chrono::steady_clock::now();
             if (token.cancelled()) return;
+            // 开书首章（PlPurpose::Current）才打细分点：预取章的排版不该混进开书账里。
+            const bool traceCur = (job.purpose == PlPurpose::Current) && open_trace_on();
+            auto tPrev = tEnter;
+            double queueMs = -1.0, contentMs = -1.0, preprocessMs = -1.0,
+                   createMs = -1.0, fontsMs = -1.0, renderMs = -1.0;
+            auto mark = [&](double& slot) {
+                if (!traceCur) return;
+                const auto now = std::chrono::steady_clock::now();
+                slot = std::chrono::duration<double, std::milli>(now - tPrev).count();
+                tPrev = now;
+            };
+            if (traceCur)
+                queueMs = std::chrono::duration<double, std::milli>(tEnter - job.tSubmit).count();
             auto res = std::make_shared<PrelaidDoc>();
     res->metrics = std::shared_ptr<render::IMetrics>(render::create_metrics());
             res->target = std::make_shared<NullRenderTarget>();
@@ -223,6 +240,7 @@ private:
             // B2：正文解压/预处理全部在 worker；load 后 Book 只读访问线程安全。
             ChapterContent cc;
             if (job.ctx->book) cc = job.ctx->book->get_content(job.href);
+            mark(contentMs);
             std::string html = std::move(cc.html);
             std::string base = std::move(cc.base_dir);
             if (html.empty() && job.purpose == PlPurpose::Current)
@@ -239,17 +257,32 @@ private:
                 html = prepare_chapter_html_cfg(
                     job.ctx->book.get(), std::move(html), base, job.prep);
                 res->plain = html_to_plain(html);
+                mark(preprocessMs);
                 auto doc = litehtml::document::createFromString(
                     { html.c_str(), litehtml::encoding::utf_8 },
                     res->container.get(), litehtml::master_css, job.user_css);
+                mark(createMs);
                 if (doc) {
                     res->container->sync_private_fonts();
+                    mark(fontsMs);
                     res->user_css = job.user_css;
                     res->layout_w = job.ctx->layout_w;
                     doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
+                    mark(renderMs);
                     res->height = static_cast<float>(doc->height());
                     res->doc = std::move(doc);
                 }
+            }
+            if (traceCur) {
+                // 排版段（1.8 s 那条）在 worker 里的内部构成：排队 / 取章 / 预处理 /
+                // 建文档 / 字体 / 整章 render。四段之外的时间 = 列表/容器初始化。
+                auto ms = [](double v) {
+                    return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+                };
+                open_trace_line("[open] worker.spine=" + std::to_string(job.spine) +
+                                " queue=" + ms(queueMs) + " content=" + ms(contentMs) +
+                                " preprocess=" + ms(preprocessMs) + " create=" + ms(createMs) +
+                                " fonts=" + ms(fontsMs) + " render=" + ms(renderMs));
             }
             g_workerLayoutCount.fetch_add(1, std::memory_order_relaxed);
             if (token.cancelled()) return;   // 宿主关停：结果不再回投
@@ -363,32 +396,20 @@ std::string build_user_css(bool body_margin_zero) {
     // 单页/连续各路径（含 worker 预排版）必须同一口径。
     const bool pageBook = g_host.active && g_host.active->book &&
                           (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
-    const char* bodyMargin = (body_margin_zero || pageBook) ? "0" : "16px";
-    std::string user_css =
-        "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
-        std::to_string(g_cfg.line_height) + ";margin:" + bodyMargin + ";";
-    if (!g_cfg.font_name.empty()) {
-        user_css += "font-family:\"" + css_escape(g_cfg.font_name) + "\",serif;";
-    }
-    user_css += "}";
-    if (g_cfg.body_font_family_override && !g_cfg.font_name.empty()) {
-        user_css += "body,p,li,div,span{font-family:'" + css_escape(g_cfg.font_name) +
-                    "' !important;}";
-    }
-    if (g_cfg.body_font_override) {
-        user_css += "body,p,li,div,span{font-size:" + std::to_string(g_cfg.font_size) +
-                    "px !important;}";
-    }
-    if (g_cfg.paragraph_spacing_px > 0) {
-        user_css += "p{margin-top:" + std::to_string(g_cfg.paragraph_spacing_px) + "px;}";
-    }
-    // :where() 的优先级为 0：作者 CSS（p / .class / #id）只要声明了同名属性就胜出，
-    // 这里的默认值只填空缺。用 p{...} 会因用户表在作者表之后而反向覆盖作者声明。
-    if (g_cfg.first_line_indent_em > 0) {
-        user_css += ":where(p){text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
-    }
-    if (g_cfg.text_align_justify) {
-        user_css += ":where(body,p,li,div){text-align:justify;}";
+    const std::string bodyMargin = (body_margin_zero || pageBook) ? "0" : "16px";
+    // SIMP-29：正文样式（字号/行距/字体族/覆盖开关/段距/缩进/对齐）由
+    // reading::build_typography_css 单点生成。测试里的「每个设置项一条生效断言」
+    // 用的是同一个函数，因此「测试绿但产品不生效」不可能发生。
+    // 下面只剩三类书相关注入（版心宽 !important 条件、img 约束、sbo-rt-content）：
+    // 它们取决于书的类型而不是阅读状态，留在宿主侧。
+    std::string user_css = reading::build_typography_css(reading_current_values(), bodyMargin);
+    // 版心宽三层优先级：**用户显式改过宽度 > 书内 max-width > 我们的默认值**。
+    // - 用户改过（!= default_document_width）：用 !important 压过作者 CSS，宽度真正生效；
+    // - 没改过：不注入，让书内 max-width 说话，最终由版心宽（layout_w）兜底。
+    // 早先 TXT/Markdown 各自往 HTML 里塞 body{max-width:48em}（=我们的默认值伪装成书内
+    // 样式），把用户设置硬压在 768px 上：设 2000 也看不出反应。
+    if (g_host.active->book && !pageBook && g_cfg.document_width != g_cfg.default_document_width) {
+        user_css += "body{max-width:" + std::to_string(g_cfg.document_width) + "px !important;}";
     }
     if (g_host.active->book && !g_host.active->book->is_fxl()) {
         user_css += "img{max-width:100%;height:auto;}";
@@ -473,9 +494,20 @@ void prelayout_refresh_context() {
     if (g_plCtx && g_plCtx->book == g_host.active->book && g_plCtx->key == key) return;
 
     const wxSize sz = g_host.canvas->GetClientSize();
+    // worker 模板要在 UI 线程建一份（字体上下文 + 容器），冷开时这是一笔真实开销。
+    const bool traceCtx = open_trace_on();
+    auto tCtx = std::chrono::steady_clock::now();
+    double ctxMetricsMs = -1.0, ctxContainerMs = -1.0;
+    auto markCtx = [&](double& slot) {
+        if (!traceCtx) return;
+        const auto now = std::chrono::steady_clock::now();
+        slot = std::chrono::duration<double, std::milli>(now - tCtx).count();
+        tCtx = now;
+    };
     auto ctx = std::make_shared<PlContext>();
     ctx->book = g_host.active->book;
     ctx->metrics = std::shared_ptr<render::IMetrics>(render::create_metrics());
+    markCtx(ctxMetricsMs);
     ctx->target = std::make_shared<NullRenderTarget>();
     ctx->templ = std::make_shared<PortableContainer>(
         ctx->metrics.get(), ctx->target.get(),
@@ -489,6 +521,14 @@ void prelayout_refresh_context() {
     ctx->templ->set_config_snapshot(ctx->font_size, ctx->font_name,
                                     ctx->default_family, ctx->enable_css);
     ctx->templ->set_layout_w(layoutW);
+    markCtx(ctxContainerMs);
+    if (traceCtx && (ctxMetricsMs >= 0.0 || ctxContainerMs >= 0.0)) {
+        auto ms = [](double v) {
+            return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+        };
+        open_trace_line("[open] pl_ctx metrics=" + ms(ctxMetricsMs) +
+                        " container=" + ms(ctxContainerMs));
+    }
     ctx->vw = std::max(1, sz.GetWidth());
     ctx->vh = std::max(1, sz.GetHeight());
     ctx->layout_w = layoutW;
@@ -545,7 +585,18 @@ void request_current_chapter_worker() {
     const wxSize sz = g_host.canvas->GetClientSize();
     const int w = std::max(1, sz.GetWidth());
     const int h = std::max(1, sz.GetHeight());
+    // 首章派发的各步耗时（冷开时 ensure_render_objects 与 pl_ctx 都在 UI 线程上）。
+    const bool traceCur = open_trace_on();
+    auto tCur = std::chrono::steady_clock::now();
+    double curEnsureMs = -1.0, curSetupMs = -1.0, curCtxMs = -1.0, curSubmitMs = -1.0;
+    auto markCur = [&](double& slot) {
+        if (!traceCur) return;
+        const auto now = std::chrono::steady_clock::now();
+        slot = std::chrono::duration<double, std::milli>(now - tCur).count();
+        tCur = now;
+    };
     ensure_render_objects(w, h);
+    markCur(curEnsureMs);
     if (!g_host.active->container) return;
     const auto& sv = g_host.active->book->get_spine();
     const int n = static_cast<int>(sv.size());
@@ -568,7 +619,9 @@ void request_current_chapter_worker() {
     const float avail_w = viewport_w_doc();
     g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
 
+    markCur(curSetupMs);
     prelayout_refresh_context();
+    markCur(curCtxMs);
     if (!g_plCtx) return;
     if (g_plCurrentPending && g_plCurrentSpine == cur &&
         g_plCurrentKey == g_plCtx->key && g_plCurrentSubmittedKey == g_plCtx->key) {
@@ -611,6 +664,15 @@ void request_current_chapter_worker() {
         g_plCtx, cur, curHref, prep_config_for_book(g_host.active->book.get()),
         build_user_css(false), PlPurpose::Current);
     s_currentSubmitMs = pl_now_ms();
+    markCur(curSubmitMs);
+    if (traceCur) {
+        auto ms = [](double v) {
+            return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+        };
+        open_trace_line("[open] current_chapter ensure=" + ms(curEnsureMs) +
+                        " setup=" + ms(curSetupMs) + " ctx=" + ms(curCtxMs) +
+                        " submit=" + ms(curSubmitMs) + " spine=" + std::to_string(cur));
+    }
     sync_nav();
     // 带待应用片段（目录/跨章锚点）时先保持旧帧，采纳时一次性落到锚点；
     // 此处若刷新会先显示 scroll 位置（常见为章首），形成“先跳章首再跳锚点”。
@@ -692,10 +754,12 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
     sync_nav();
+    // C4：连续模式首个 worker 文档落地 = 排版段闭合（首帧等这一帧真正画完）。
+    // 必须在 Refresh 之前闭合，否则本次出图会被判成「旧内容」而丢掉首帧。
+    open_trace_layout_done();
     if (g_host.canvas) g_host.canvas->Refresh(false);
     reading_features_sync();
     update_status_context();
-    open_trace_first_frame();   // C4：连续模式首个 worker 文档落地即首帧
     return true;
 }
 

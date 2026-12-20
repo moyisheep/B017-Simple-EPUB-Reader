@@ -12,6 +12,12 @@
 #include <wx/event.h>
 #include <wx/window.h>
 
+#include "ScrollMarks.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
 class wxDC;
 class wxPaintEvent;
 class wxMouseEvent;
@@ -34,6 +40,20 @@ public:
     int  GetRange() const { return m_range; }
     int  GetPageSize() const { return m_page; }
     void SetLineSize(int px) { m_line = px; }
+    // 拖动中：chrome 淡出必须让路（拖拽时看不见滑块等于失去反馈）。
+    bool IsDragging() const { return m_dragging; }
+
+    // 章节分隔：轨道上画 1px 细刻度（位置 = norm × 轨道高，密度由
+    // scrollmarks::chapter_marks 自适应合并）。空表 = 不画。
+    void SetChapterMarks(std::vector<scrollmarks::Mark> marks);
+    // hover 提示的章名来源（spine → 标题）；未设置时只显示「第 N 章 · x%」。
+    void SetChapterNameSource(std::function<std::string(int)> fn);
+
+#ifdef SR_ENABLE_TEST_HOOKS
+    // 探针：按客户端 y 合成一次 hover（含浮层），返回浮层文本；pngPath 非空时另存一张
+    // 浮层自身的 PNG——浮层是独立 popup 窗口，整窗截图抓不到它。
+    std::string probe_hover(int y, const std::string& pngPath);
+#endif
 
 protected:
     wxSize DoGetBestSize() const override;
@@ -63,4 +83,13 @@ private:
     bool m_dragging = false;
     bool m_hot = false;
     int  m_drag_grab = 0;   // 按下点相对滑块顶部的偏移
+
+    void update_hint(int y);
+    void hide_hint();
+    // 浮层文本的唯一来源：update_hint 与探针共用，避免两处各算一遍走偏。
+    std::string hint_text_at(int y) const;
+
+    std::vector<scrollmarks::Mark> m_marks;
+    std::function<std::string(int)> m_chapterName;
+    wxWindow* m_hint = nullptr;   // 惰性创建的浮动提示（ScrollBarHint）
 };

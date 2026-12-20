@@ -100,6 +100,10 @@ void end_high_res_timer();
 // 不改任何布局常量：窗口 DIP 尺寸保持，物理像素按倍率放大，版式不因缩放重排。
 double ui_scale();
 void set_ui_scale(double scale);
+// 当前实际生效的界面倍率（显式 ui_scale 优先，否则取主显示器缩放；恒 > 0）。
+// 离屏导出/取证必须按它把位图分配成「DIP × 倍率」的设备像素，否则在 125% 下
+// 只会画出左上 1/倍率 的内容（位图是设备像素、绘制却是 DIP 1:1）。
+double ui_scale_factor();
 // 设置倍率并让所有顶层窗口按新 DIP 尺寸重新布局 + 全量重绘（立即生效，无需重启）。
 void apply_ui_scale(double scale);
 

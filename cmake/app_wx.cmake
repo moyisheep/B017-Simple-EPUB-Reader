@@ -67,6 +67,8 @@ if(SIMPLEADER_BUILD_WX)
         src/Book/ChapterStats.cpp
         src/App/FootnotePopup.cpp
         src/App/UiScrollBar.cpp
+        src/App/ScrollMarks.cpp
+        src/App/HostChrome.cpp
         src/App/UiMenuBar.cpp
     )
 
@@ -153,19 +155,20 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_17)
 
-        # 预编译头 PCH：wxWidgets + 常用 STL，首次构建 +5s，后续增量 -15%
-        # HostInternal.h 不放入 PCH（路径复杂，且变更频率低）
+        # 预编译头 PCH：内容见 src/Pch/AppPch.h 的注释（wx 兼容层 + STL +
+        # App 层高频第三方）。App 自有头不进 PCH（按天改，留在 TU 里让 PCH 更稳）。
         target_precompile_headers(app_wx PRIVATE
-            <wx/wxprec.h>
-            <vector>
-            <string>
-            <memory>
-            <functional>
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/Pch/AppPch.h"
         )
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
+            # SIMP-31：诊断命令通道只在打开测试钩子的构建里编译。生产构建既不编译
+            # 这两个 TU、也不链接它们的字符串——管道名与命令名在二进制里搜不到。
+            target_sources(app_wx PRIVATE
+                src/Platform/DiagChannel.cpp
+                src/App/DiagCommands.cpp)
         endif()
 
         target_link_libraries(app_wx
@@ -262,19 +265,20 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_17)
 
-        # 预编译头 PCH：wxWidgets + 常用 STL，首次构建 +5s，后续增量 -15%
-        # HostInternal.h 不放入 PCH（路径复杂，且变更频率低）
+        # 预编译头 PCH：内容见 src/Pch/AppPch.h 的注释（wx 兼容层 + STL +
+        # App 层高频第三方）。App 自有头不进 PCH（按天改，留在 TU 里让 PCH 更稳）。
         target_precompile_headers(app_wx PRIVATE
-            <wx/wxprec.h>
-            <vector>
-            <string>
-            <memory>
-            <functional>
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/Pch/AppPch.h"
         )
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
+            # SIMP-31：诊断命令通道只在打开测试钩子的构建里编译。生产构建既不编译
+            # 这两个 TU、也不链接它们的字符串——管道名与命令名在二进制里搜不到。
+            target_sources(app_wx PRIVATE
+                src/Platform/DiagChannel.cpp
+                src/App/DiagCommands.cpp)
         endif()
         target_link_libraries(app_wx PRIVATE lunasvg::lunasvg sdl_compat)
 

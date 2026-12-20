@@ -4,11 +4,14 @@
 #include "HostImageUtil.h"
 #include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
 #include "FootnotePopup.h"
 #include "AppTheme.h"
 #include "SettingsWindow.h"
 #include "UiMenuBar.h"
 #include "../Engine/FootnoteNotes.h"
+#include "DiagChannel.h"    // SIMP-31：命名空间化诊断通道（与文件钩子并行）
+#include "DiagCommands.h"
 
 #include <chrono>
 #include <cctype>
@@ -16,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <sstream>
 #include <functional>
 #include <thread>
 #include <wx/app.h>
@@ -41,6 +45,39 @@ bool normalize_shot_name(std::string& name) {
     if (name.find("..") != std::string::npos) return false;
     for (unsigned char c : name) {
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+// 落盘目录：PNG 通道写 <settings 父目录>/shots/<名>。历史实现从不建目录，而目录缺失时
+// wxImage::SaveFile / target->save_png 一律静默返回 false，现象是"钩子没反应"却查不出原因。
+// 这里显式建目录并把失败原因交回调用方（落进 *_result.txt 的 err=）。
+bool ensure_shot_dir(const std::string& out, std::string& why) {
+    const std::string parent = fs_parent_u8(out);
+    if (parent.empty()) {
+        why = "no-parent";
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path dirPath = plat::fs_path_from_utf8(parent);
+    std::filesystem::create_directories(dirPath, ec);
+    if (!std::filesystem::is_directory(dirPath)) {
+        why = "mkdir-failed:" + (ec ? ec.message() : std::string("not-a-dir"));
+        return false;
+    }
+    return true;
+}
+
+// 落盘校验：0 字节（写成功但内容是空）同样算失败，避免"文件在、图是空的"被当成通过。
+bool shot_written(const std::string& out, std::string& why) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(plat::fs_path_from_utf8(out), ec);
+    if (ec) {
+        why = "size-failed:" + ec.message();
+        return false;
+    }
+    if (size == 0) {
+        why = "zero-bytes";
+        return false;
     }
     return true;
 }
@@ -72,24 +109,63 @@ bool capture_find_bar_png(const std::string& out)
     }
     const wxSize sz = g_host.findBar->GetClientSize();
     if (sz.x <= 0 || sz.y <= 0) return false;
+    // 位图必须按**设备像素**分配（DIP × ui_scale）：面板内容是按 scale 绘制的，
+    // 早先按 DIP 分配只会截到左侧 1/scale，看起来像「面板被裁」，其实是捕获口径错。
     // 24 位位图：窗口 DC 的 Blit 不提供有效 alpha，32 位捕获存 PNG 后文字会被
     // 半透明通道吞掉（深色字在白底上几乎不可见）。
-    wxBitmap bmp(sz.x, sz.y, 24);
+    const double scale = std::max(0.01, g_host.findBar->GetContentScaleFactor());
+    const int pw = static_cast<int>(std::ceil(sz.x * scale));
+    const int ph = static_cast<int>(std::ceil(sz.y * scale));
+    wxBitmap bmp(pw, ph, 24);
     {
         wxMemoryDC mem(bmp);
-        { wxClientDC dc(g_host.findBar); mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0)); }
+        {
+            wxClientDC dc(g_host.findBar);
+            // Blit 的 w/h 是**源 DIP**，内部按源 DC 的 scale 换算成设备像素。
+            mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0));
+        }
         if (g_host.findHits && g_host.findHits->IsShown()) {
             g_host.findHits->Refresh(false);
             g_host.findHits->Update();
             const wxSize ls = g_host.findHits->GetClientSize();
             if (ls.x > 0 && ls.y > 0) {
-                wxBitmap lb(ls.x, ls.y, 24);
+                wxBitmap lb(static_cast<int>(std::ceil(ls.x * scale)),
+                            static_cast<int>(std::ceil(ls.y * scale)), 24);
                 wxMemoryDC lm(lb);
                 { wxClientDC ldc(g_host.findHits); lm.Blit(wxPoint(0, 0), ls, &ldc, wxPoint(0, 0)); }
                 lm.SelectObject(wxNullBitmap);
-                mem.DrawBitmap(lb, g_host.findHits->GetPosition());
+                const wxPoint pos = g_host.findHits->GetPosition();
+                // 目标 DC 是 1:1 设备像素位图，落点同样要乘 scale。
+                mem.DrawBitmap(lb, wxPoint(static_cast<int>(std::lround(pos.x * scale)),
+                                           static_cast<int>(std::lround(pos.y * scale))));
             }
         }
+    }
+    // 取证三件套：分配尺寸 / 绘制范围（面板 DIP × scale）/ 墨迹包围盒。
+    // 判据：bbox 右缘贴近 pw 且内容缺失 = 真裁；pw < sz*scale = 捕获裁；
+    //       bbox 远小于 (pw,ph) 且集中在左上 = 缩放没应用。
+    {
+        int bx0 = pw, by0 = ph, bx1 = -1, by1 = -1;
+        {
+            wxImage img = bmp.ConvertToImage();
+            if (img.IsOk()) {
+                const unsigned char* data = img.GetData();
+                for (int y = 0; y < ph; ++y) {
+                    for (int x = 0; x < pw; ++x) {
+                        const int o = (y * pw + x) * 3;
+                        if (data[o] < 200 || data[o + 1] < 200 || data[o + 2] < 200) {
+                            if (x < bx0) bx0 = x;
+                            if (y < by0) by0 = y;
+                            if (x > bx1) bx1 = x;
+                            if (y > by1) by1 = y;
+                        }
+                    }
+                }
+            }
+        }
+        std::fprintf(stderr, "[findcap] dip=%dx%d scale=%.3f bitmap=%dx%d ink=[%d,%d..%d,%d]\n",
+                     sz.x, sz.y, scale, pw, ph, bx0, by0, bx1, by1);
+        std::fflush(stderr);
     }
     return bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
 }
@@ -98,6 +174,49 @@ bool capture_find_bar_png(const std::string& out)
 
 // ---- moved from wx_portable_host.cpp line 5766 ----
 static void poll_test_hooks_body();
+
+namespace {
+// 诊断通道的一次性启动：注册命令 → 启动断言（重名直接 abort）→ 起命名管道。
+// 通道与文件钩子的两个开关相互独立：
+//   * 构建期 SIMPLEADER_ENABLE_TEST_HOOKS=OFF → 本文件这一段整体不存在（无入口、无字符串）；
+//   * 构建期 ON + 运行期 SR_ENABLE_TEST_HOOKS 未置 1 → 通道照样起，但每条命令都回
+//     「运行期开关没开」的可读错误，而不是像文件钩子那样静默什么都不发生。
+void diag_bootstrap()
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    diag::register_app_commands();
+    // 自检口：故意重复注册一条已存在的命令，用来验证「重名在启动时断言失败」。
+    if (const char* dup = std::getenv("SR_DIAG_DUP_SELFTEST")) {
+        if (*dup && std::string(dup) != "0") {
+            diag::registry().add("state.dump",
+                                 [](const std::vector<std::string>&) {
+                                     return diag::Reply::success("duplicate");
+                                 },
+                                 __FILE__ ":" DIAG_STRINGIFY(__LINE__));
+        }
+    }
+    diag::registry().finalize("应用启动", settings_dir().c_str());
+    const char* v = std::getenv("SR_ENABLE_TEST_HOOKS");
+    const bool runtime = v && *v && std::string(v) != "0";
+    if (!runtime) {
+        diag::channel().set_gate(
+            "诊断通道已编译进本二进制，但运行期开关 SR_ENABLE_TEST_HOOKS 未置 1："
+            "设置该环境变量后重启进程");
+    }
+    const std::string pipe = diag::channel().start(diag::Channel::default_name());
+    if (pipe.empty()) {
+        std::fprintf(stderr, "[diag] 通道启动失败：命名管道未就绪\n");
+    } else {
+        std::fprintf(stderr, "[diag] 通道就绪 %s 命令数=%d%s\n", pipe.c_str(),
+                     static_cast<int>(diag::registry().names().size()),
+                     runtime ? "" : "（运行期开关关闭，命令一律回错误）");
+    }
+    std::fflush(stderr);
+}
+} // namespace
+
 void poll_test_hooks()
 {
     // 需显式环境变量开启，避免发布版进程被本机任意脚本经钩子文件驱动。
@@ -105,14 +224,295 @@ void poll_test_hooks()
         const char* v = std::getenv("SR_ENABLE_TEST_HOOKS");
         return v && *v && std::string(v) != "0";
     }();
-    if (!enabled) return;
     // 防重入：采帧钩子在 Yield 内会让定时器再次派发，嵌套执行会打乱被测状态
     // （另一个钩子文件被提前消费、状态文件与位图取自不同帧）。
     static bool in_poll = false;
     if (in_poll) return;
     in_poll = true;
     struct Reset { bool* p; ~Reset() { *p = false; } } reset{&in_poll};
+    // 通道先于开关判断执行：运行期开关关闭时它要能回可读错误（见 diag_bootstrap）。
+    diag_bootstrap();
+    diag::channel().pump(diag::registry());
+    if (!enabled) return;
     poll_test_hooks_body();
+}
+
+
+// ------------------------------------------------------------
+// 脚注就地预览验收脚本（sr_test_footnote.txt）
+//
+// 一行一个命令，每 tick（500ms）执行一步，结果逐行追加到
+// sr_test_footnote_log.txt（每行 flush，脚本被强杀也不丢证据）：
+//   open <path>                 打开书籍
+//   wait <ticks>                等待 N 个 tick
+//   click <needle>              点击 href 含 needle 的锚点（真实鼠标事件链）
+//   classify <needle>           只调 footnote::classify，不点击（误判测试取证）
+//   wheel <dy>                  滚轮（物理 px，正=向下），与真机同一出口
+//   state <label>               记录 scroll / docH / popup / focus / 选中长度
+//   selectall <label>           浮层全选 + 取文本
+//   drag x1 y1 x2 y2 <label>    浮层内拖选 + 取文本
+//   esc <label>                 向当前焦点窗口派发 Esc
+//   outside x y <label>         在画布 (x,y) 派发点击（浮层外点击）
+//   jump <label>                点「跳转到注释原文」
+//   popup_png <name>            浮层内容 PNG 落 shots/
+//   canvas_png <name>           正文画布 PNG 落 shots/
+// ------------------------------------------------------------
+struct FootnoteScript {
+    bool                     active = false;
+    bool                     finished = false;
+    std::vector<std::string> lines;
+    std::size_t              index = 0;
+    int                      wait_ticks = 0;
+    std::string              dir;
+};
+
+FootnoteScript g_footnote_script;
+
+litehtml::element::ptr footnote_find_anchor(litehtml::document* doc, const std::string& needle) {
+    if (!doc || needle.empty()) return nullptr;
+    litehtml::element::ptr hit;
+    std::function<void(const litehtml::element::ptr&)> find =
+        [&](const litehtml::element::ptr& el) {
+            if (!el || hit) return;
+            const char* href = el->get_attr("href");
+            if (href && std::string(href).find(needle) != std::string::npos) { hit = el; return; }
+            for (const auto& child : el->children()) find(child);
+        };
+    find(doc->root());
+    return hit;
+}
+
+bool footnote_click_anchor(const litehtml::element::ptr& hit, int* out_x = nullptr,
+                          int* out_y = nullptr) {
+    if (!hit || !g_host.canvas) return false;
+    litehtml::element::ptr clickable = hit;
+    if (clickable->get_placement().width.value() <= 0 ||
+        clickable->get_placement().height.value() <= 0) {
+        std::function<litehtml::element::ptr(const litehtml::element::ptr&)> pick =
+            [&](const litehtml::element::ptr& el) -> litehtml::element::ptr {
+                if (!el) return nullptr;
+                const auto& r = el->get_placement();
+                if (r.width.value() > 0 && r.height.value() > 0) return el;
+                for (const auto& child : el->children())
+                    if (auto p = pick(child)) return p;
+                return nullptr;
+            };
+        for (const auto& child : clickable->children())
+            if (auto p = pick(child)) { clickable = p; break; }
+    }
+    const litehtml::position pos = clickable->get_placement();
+    const sel::ViewMapping vm = current_view_mapping();
+    const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
+                                             pos.y + pos.height / 2, vm);
+    const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
+    if (out_x) *out_x = at.x;
+    if (out_y) *out_y = at.y;
+    auto* h = g_host.canvas->GetEventHandler();
+    wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
+    h->ProcessEvent(mv);
+    wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(at);
+    h->ProcessEvent(down);
+    wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(at);
+    h->ProcessEvent(up);
+    return true;
+}
+
+void footnote_log(std::ostream& os, const std::string& label, const char* extra = nullptr) {
+    os << label;
+    if (g_host.active) {
+        os << " scroll=" << static_cast<double>(g_host.active->scroll_y)
+           << " docH=" << static_cast<double>(g_host.active->doc_h)
+           << " spine=" << g_host.active->cur_spine;
+    }
+    os << " popup=" << (footnoteui::visible() ? 1 : 0)
+       << " popupFocus=" << (footnoteui::popup_has_focus() ? 1 : 0);
+    int pw = 0, ph = 0, px = 0, py = 0;
+    const bool has_popup = footnoteui::popup_metrics(pw, ph, px, py);
+    if (has_popup) os << " popupRect=" << px << "," << py << "," << pw << "," << ph;
+    if (g_host.canvas) {
+        const wxPoint origin = g_host.canvas->GetScreenPosition();
+        os << " canvasOrig=" << origin.x << "," << origin.y;
+        if (has_popup) {
+            // 合成截图用：浮层相对画布左上的 DIP 偏移（画布 PNG 按 DIP 分配）。
+            const double scale = std::max(0.01, plat::ui_scale_factor());
+            os << " popupInCanvas=" << static_cast<int>((px - origin.x) / scale)
+               << "," << static_cast<int>((py - origin.y) / scale);
+        }
+    }
+    wxWindow* focus = wxWindow::FindFocus();
+    os << " focus=" << (focus == g_host.canvas ? "canvas" : (focus ? "other" : "none"));
+    if (extra) os << " " << extra;
+    os << "\n";
+    os.flush();
+}
+
+std::string footnote_short(const std::string& text, std::size_t limit = 60) {
+    std::string out = text.substr(0, std::min(limit, text.size()));
+    for (char& c : out) if (c == '\n' || c == '\r') c = ' ';
+    return out;
+}
+
+void footnote_script_step(const std::string& dir) {
+    FootnoteScript& sc = g_footnote_script;
+    std::error_code ec;
+    if (!sc.active) {
+        if (sc.finished) return;
+        if (!std::filesystem::exists(dir + "sr_test_footnote.txt")) return;
+        std::ifstream f(dir + "sr_test_footnote.txt");
+        std::string line;
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            if (!line.empty() && line[0] != '#') sc.lines.push_back(line);
+        }
+        f.close();
+        std::filesystem::remove(dir + "sr_test_footnote.txt", ec);
+        sc.active = true;
+        sc.index = 0;
+        sc.dir = dir;
+        std::ofstream os(dir + "sr_test_footnote_log.txt", std::ios::trunc);
+        os << "script=" << sc.lines.size() << " steps\n";
+        os.flush();
+        return;
+    }
+    if (sc.wait_ticks > 0) { --sc.wait_ticks; return; }
+
+    std::ofstream os(sc.dir + "sr_test_footnote_log.txt", std::ios::app);
+    if (sc.index >= sc.lines.size()) {
+        sc.active = false;
+        sc.finished = true;
+        os << "done=1\n";
+        os.flush();
+        return;
+    }
+    const std::string line = sc.lines[sc.index++];
+    std::istringstream iss(line);
+    std::string cmd;
+    iss >> cmd;
+    if (cmd == "wait") {
+        int ticks = 1;
+        iss >> ticks;
+        sc.wait_ticks = std::max(1, ticks);
+        return;
+    }
+    if (cmd == "open") {
+        std::string path;
+        std::getline(iss, path);
+        while (!path.empty() && path.front() == ' ') path.erase(path.begin());
+        open_book(path);
+        os << "open path=" << path << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "click") {
+        std::string needle;
+        iss >> needle;
+        const auto hit = footnote_find_anchor(g_host.active ? g_host.active->doc.get() : nullptr, needle);
+        const std::string href = hit && hit->get_attr("href") ? hit->get_attr("href") : "";
+        const footnote::Decision d = footnote::classify(
+            g_host.active ? g_host.active->doc.get() : nullptr, hit, href);
+        int cx = -1, cy = -1;
+        const bool ok = footnote_click_anchor(hit, &cx, &cy);
+        footnote_log(os, "click " + needle + (ok ? " ok" : " miss"),
+                     ("at=" + std::to_string(cx) + "," + std::to_string(cy) +
+                      " handled=" + std::to_string(d.handled ? 1 : 0)).c_str());
+        return;
+    }
+    if (cmd == "classify") {
+        std::string needle;
+        iss >> needle;
+        const auto hit = footnote_find_anchor(g_host.active ? g_host.active->doc.get() : nullptr, needle);
+        const std::string href = hit && hit->get_attr("href") ? hit->get_attr("href") : "";
+        const footnote::Decision d = footnote::classify(
+            g_host.active ? g_host.active->doc.get() : nullptr, hit, href);
+        os << "classify " << needle << " found=" << (hit ? 1 : 0)
+           << " handled=" << (d.handled ? 1 : 0) << " target=" << d.target_id << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "wheel") {
+        int dy = 0;
+        iss >> dy;
+        wheel_step(dy);
+        os << "wheel dy=" << dy << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "state") {
+        std::string label;
+        iss >> label;
+        footnote_log(os, "state " + label);
+        return;
+    }
+    if (cmd == "selectall") {
+        std::string label, text;
+        iss >> label;
+        const bool ok = footnoteui::popup_select_all(text);
+        footnote_log(os, "selectall " + label + (ok ? " ok" : " miss"),
+                     ("len=" + std::to_string(text.size()) + " text=\"" + footnote_short(text) + "\"").c_str());
+        return;
+    }
+    if (cmd == "drag") {
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        std::string label;
+        iss >> x1 >> y1 >> x2 >> y2 >> label;
+        std::string text;
+        const bool ok = footnoteui::popup_drag_select(x1, y1, x2, y2, text);
+        footnote_log(os, "drag " + label + (ok ? " ok" : " miss"),
+                     ("len=" + std::to_string(text.size()) + " text=\"" + footnote_short(text) + "\"").c_str());
+        return;
+    }
+    if (cmd == "esc") {
+        std::string label;
+        iss >> label;
+        wxWindow* focus = wxWindow::FindFocus();
+        bool sent = false;
+        if (focus) {
+            wxKeyEvent ev(wxEVT_CHAR_HOOK, WXK_ESCAPE);
+            ev.SetEventObject(focus);
+            focus->GetEventHandler()->ProcessEvent(ev);
+            sent = true;
+        }
+        footnote_log(os, "esc " + label + (sent ? " sent" : " nobody"));
+        return;
+    }
+    if (cmd == "outside") {
+        int x = 0, y = 0;
+        std::string label;
+        iss >> x >> y >> label;
+        bool sent = false;
+        if (g_host.canvas) {
+            auto* h = g_host.canvas->GetEventHandler();
+            wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(wxPoint(x, y));
+            h->ProcessEvent(down);
+            wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(wxPoint(x, y));
+            h->ProcessEvent(up);
+            sent = true;
+        }
+        footnote_log(os, "outside " + label + (sent ? " ok" : " miss"));
+        return;
+    }
+    if (cmd == "jump") {
+        std::string label;
+        iss >> label;
+        const bool ok = footnoteui::popup_jump();
+        footnote_log(os, "jump " + label + (ok ? " ok" : " miss"));
+        return;
+    }
+    if (cmd == "popup_png" || cmd == "canvas_png") {
+        std::string name;
+        iss >> name;
+        std::string d = dir;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        const std::string out = fs_parent_u8(d) + "/shots/" + name;
+        bool ok = false;
+        if (cmd == "popup_png") ok = footnoteui::popup_png(out);
+        else if (g_host.active && g_host.active->target) ok = g_host.active->target->save_png(out);
+        os << cmd << " " << name << (ok ? " ok" : " miss") << "\n";
+        os.flush();
+        return;
+    }
+    os << "unknown=" << line << "\n";
+    os.flush();
 }
 
 static void poll_test_hooks_body()
@@ -474,6 +874,95 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // v7 取证钩子：搜索命中导航（n / N 与浮层关闭后仍可跳）。
+        // 行序：模式（full / chapter）/ 查询词 / 命令序列（next / prev / close，每条一行）。
+        // 每条命令后转储「当前命中下标 / 总数 / 当前章 / 章内偏移 / 滚动位置 / 浮层显隐」，
+        // 用来验证「连续 n 每次落点不同且按文档顺序前进」与「关浮层后仍有效」。
+        if (std::filesystem::exists(dir + "sr_test_find_nav.txt")) {
+            std::vector<std::string> lines;
+            {
+                std::ifstream f(dir + "sr_test_find_nav.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                        line.pop_back();
+                    lines.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_find_nav.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_find_nav_result.txt", std::ios::trunc);
+            const std::string mode = lines.empty() ? std::string("chapter") : lines[0];
+            const std::string query = lines.size() > 1 ? lines[1] : std::string();
+            g_host.findKeepOpen = true;   // 采帧/取证期间不因失焦自动收起
+            if (mode == "full") open_find_full();
+            else open_find_bar();
+            if (!query.empty() && g_host.findText) {
+                g_host.findText->SetValue(wxString::FromUTF8(query));
+                run_find_impl();
+            }
+            // 全书扫描异步：等 worker 回投完成（与 sr_test_find_full 同口径）。
+            for (int i = 0; i < 400 && g_host.fbsCancelVisible && wxTheApp; ++i) {
+                wxTheApp->Yield(true);
+                wxMilliSleep(10);
+            }
+            auto dump = [&](int step, const std::string& cmd) {
+                if (!rf) return;
+                const int sel = g_host.findHits ? g_host.findHits->GetSelection() : -1;
+                const int total = g_host.fbsModeFull
+                                      ? static_cast<int>(g_host.fbsHits.size())
+                                      : static_cast<int>(g_host.active->hitOffsets.size());
+                int hitSpine = -1;
+                long long hitOff = -1;
+                if (g_host.fbsModeFull && sel >= 0 && sel < static_cast<int>(g_host.fbsHits.size())) {
+                    hitSpine = g_host.fbsHits[static_cast<size_t>(sel)].spine;
+                    hitOff = static_cast<long long>(
+                        g_host.fbsHits[static_cast<size_t>(sel)].chapter_offset);
+                } else if (sel >= 0 && sel < static_cast<int>(g_host.active->hitOffsets.size())) {
+                    hitSpine = g_host.active->cur_spine;
+                    hitOff = static_cast<long long>(g_host.active->hitOffsets[static_cast<size_t>(sel)]);
+                }
+                rf << "step=" << step << " cmd=" << cmd
+                   << " mode=" << (g_host.fbsModeFull ? "full" : "chapter")
+                   << " sel=" << sel << " total=" << total
+                   << " hit_spine=" << hitSpine << " hit_off=" << hitOff
+                   << " spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y
+                   << " bar=" << ((g_host.findBar && g_host.findBar->IsShown()) ? 1 : 0)
+                   << " count_text=" << std::string(g_host.findCountText.utf8_str())
+                   << "\n";
+                rf.flush();
+            };
+            dump(0, "ready");
+            int step = 1;
+            for (size_t i = 2; i < lines.size(); ++i) {
+                const std::string& cmd = lines[i];
+                if (cmd == "next" || cmd == "n") {
+                    find_next_impl(true);
+                } else if (cmd == "prev" || cmd == "N") {
+                    find_next_impl(false);
+                } else if (cmd == "close") {
+                    g_host.findKeepOpen = false;   // 真的关（不受采帧守卫拦）
+                    close_find_bar_impl();
+                } else if (!cmd.empty()) {
+                    if (rf) {
+                        rf << "step=" << step << " cmd=" << cmd << " skipped=1\n";
+                        rf.flush();
+                    }
+                } else {
+                    continue;
+                }
+                if (wxTheApp) wxTheApp->Yield(true);
+                dump(step, cmd);
+                ++step;
+            }
+            g_host.findKeepOpen = false;
+            if (rf) {
+                rf << "done=" << (step - 1) << "\n";
+                rf.flush();
+            }
+        }
+    }
+    {
         if (std::filesystem::exists(dir + "sr_test_image.txt")) {
             std::filesystem::remove(dir + "sr_test_image.txt", hookEc);
             show_image_dialog();
@@ -506,11 +995,20 @@ static void poll_test_hooks_body()
         // 冒烟钩子：合成滚轮滚动（首行步数、次行每步 dy），每步 wxYield 让
         // 预取/绘制按真实事件循环推进；结果写 sr_test_scroll_done.txt。
         if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
-            int steps = 10;
-            int dy = 200;
+            // 唯一处理器（旧版还有一个只读 dy 的重名处理器，先到先吃文件，同一份内容
+            // 会被解释成两种意思：只写一个数字时曾被读成 steps=N × dy=200）。
+            // 格式：首行步数、次行每步 dy；**只写一个数字时视为 dy（steps=1）**。
+            int steps = 1;
+            int dy = 40;
             {
                 std::ifstream f(dir + "sr_test_scroll.txt");
-                if (f) { f >> steps >> dy; }
+                if (f) {
+                    int a = 0, b = 0;
+                    if (f >> a) {
+                        if (f >> b) { steps = a; dy = b; }
+                        else { steps = 1; dy = a; }
+                    }
+                }
             }
             std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
             seg_reset();
@@ -795,6 +1293,27 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 单击取证：合成真实 wx 鼠标事件（down → up），走与用户完全相同的绑定链路
+        //（含 4px 拖动阈值、选区清除、链接命中、页族书点击翻页判定）。
+        // 文件格式：x y（客户区像素）
+        if (std::filesystem::exists(dir + "sr_test_click.txt")) {
+            float x = 0, y = 0;
+            { std::ifstream f(dir + "sr_test_click.txt"); if (f) f >> x >> y; }
+            std::filesystem::remove(dir + "sr_test_click.txt", hookEc);
+            if (g_host.canvas) {
+                auto* h = g_host.canvas->GetEventHandler();
+                const wxPoint at(static_cast<int>(x), static_cast<int>(y));
+                wxMouseEvent down(wxEVT_LEFT_DOWN);
+                down.SetPosition(at);
+                down.m_leftDown = true;
+                h->ProcessEvent(down);
+                wxMouseEvent up(wxEVT_LEFT_UP);
+                up.SetPosition(at);
+                h->ProcessEvent(up);
+            }
+        }
+    }
+    {
         // 拖动全生命周期取证：合成真实 wx 鼠标事件（down → motion×N → up），
         // 走与用户完全相同的绑定链路（含 click/drag 阈值判定）。
         // 文件格式：x1 y1 x2 y2 steps
@@ -891,15 +1410,9 @@ static void poll_test_hooks_body()
             }
         }
     }
-    {
-        // 取证钩子：滚动指定像素 dy（与滚轮/方向键同一 scroll_by 链路）。
-        if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
-            int dy = 0;
-            { std::ifstream f(dir + "sr_test_scroll.txt"); if (f) f >> dy; }
-            std::filesystem::remove(dir + "sr_test_scroll.txt", hookEc);
-            scroll_by(dy);
-        }
-    }
+    // 注：sr_test_scroll.txt 的唯一处理器在上方（步数 + 每步 dy）。这里曾有一个只读
+    // 单个 dy 的重复处理器，既永远拿不到文件，又让「只写一个数字」的含义在两次排查里
+    // 被解释成两种东西（D5 误报即由此而来），已删除。
     {
         // B 平滑滚动取证：写目标像素步进（滚轮增量口径），动画在 16ms 定时器上推进；
         // 收敛后写 done 供脚本截图（armed 标记区分“未请求”与“已落定”）。
@@ -909,7 +1422,7 @@ static void poll_test_hooks_body()
             std::filesystem::remove(dir + "sr_test_wheel.txt", hookEc);
             std::filesystem::remove(dir + "sr_test_wheel_done.txt", hookEc);
             { std::ofstream af(dir + "sr_test_wheel_armed.txt", std::ios::trunc); }
-            smooth_scroll_wheel(dy);
+            wheel_step(dy);   // 与真机滚轮同一出口：分页/FXL 翻页语义可被钩子覆盖
         }
         if (!g_host.smoothScroll.active &&
             std::filesystem::exists(dir + "sr_test_wheel_armed.txt")) {
@@ -925,6 +1438,15 @@ static void poll_test_hooks_body()
             { std::ifstream f(dir + "sr_test_page.txt"); if (f) f >> delta; }
             std::filesystem::remove(dir + "sr_test_page.txt", hookEc);
             page_delta(delta);
+        }
+    }
+    {
+        // 取证钩子：横向平移版心像素（与中键拖动/Shift+滚轮同一 pan_x_by 入口）。
+        if (std::filesystem::exists(dir + "sr_test_pan.txt")) {
+            float physPx = 0.0f;
+            { std::ifstream f(dir + "sr_test_pan.txt"); if (f) f >> physPx; }
+            std::filesystem::remove(dir + "sr_test_pan.txt", hookEc);
+            pan_x_by(physPx);
         }
     }
     {
@@ -991,6 +1513,45 @@ static void poll_test_hooks_body()
                 f << "nodes=" << m.nodes.size()
                   << " roots=" << m.roots.size()
                   << " spineFirst=" << m.spineFirst.size() << "\n";
+            }
+        }
+    }
+    {
+        // v7 取证钩子：目录内过滤。文件首行 = 过滤串（空行 = 清空过滤）。
+        // 走真实输入路径（1px 承接器 → on_change → SetFilter），因此同时验证
+        // 承接器与过滤模型两条链。结果写 sr_test_toc_filter_result.txt。
+        if (std::filesystem::exists(dir + "sr_test_toc_filter.txt")) {
+            std::string query;
+            { std::ifstream f(dir + "sr_test_toc_filter.txt"); std::getline(f, query); }
+            std::filesystem::remove(dir + "sr_test_toc_filter.txt", hookEc);
+            while (!query.empty() && (query.back() == '\r' || query.back() == '\n'))
+                query.pop_back();
+            std::ofstream rf(dir + "sr_test_toc_filter_result.txt", std::ios::trunc);
+            if (rf && g_host.toc) {
+                const int rowsBefore = g_host.toc->RowCount();
+                const int topBefore = g_host.toc->ScrollTop();
+                const std::string filterBefore = g_host.toc->GetFilter();
+                g_host.toc->SetFilterText(query);
+                if (wxTheApp) wxTheApp->Yield(true);   // 过滤会重绘：让一帧走过去
+                const toc_model::Model& m = g_host.toc->GetModel();
+                rf << "query=" << query << " filter=" << g_host.toc->GetFilter()
+                   << " matches=" << g_host.toc->FilterMatches()
+                   << " kept=" << g_host.toc->FilterKept()
+                   << " rows=" << g_host.toc->RowCount()
+                   << " nodes=" << m.nodes.size()
+                   << " top=" << g_host.toc->ScrollTop() << " top_before=" << topBefore
+                   << " rows_before=" << rowsBefore
+                   << " filter_before_empty=" << (filterBefore.empty() ? 1 : 0)
+                   << " sel=" << g_host.toc->SelectedNode() << "\n";
+                // 过滤后的前 12 行（判据要「目标项在列表里可见」，所以逐行给标签）。
+                const int n = std::min(12, g_host.toc->RowCount());
+                for (int i = 0; i < n; ++i) {
+                    const int node = g_host.toc->NodeAtRow(i);
+                    if (node >= 0 && node < static_cast<int>(m.nodes.size()))
+                        rf << "row" << i << "|" << node << "|" << m.nodes[static_cast<size_t>(node)].label
+                           << "\n";
+                }
+                rf.flush();
             }
         }
     }
@@ -1335,6 +1896,9 @@ static void poll_test_hooks_body()
             rf << "done=1\n";
         }
     }
+    // 脚注就地预览验收脚本（见文件内 FootnoteScript 注释）。
+    footnote_script_step(dir);
+
     {
         // 脚注取证：首行 = 目标 id；序列化后的脚注 HTML 落 sr_test_note_dump.txt。
         if (std::filesystem::exists(dir + "sr_test_note.txt")) {
@@ -1357,7 +1921,7 @@ static void poll_test_hooks_body()
             std::filesystem::remove(dir + "sr_test_note_popup.txt", hookEc);
             const std::string html = (g_host.active->doc && !id.empty())
                 ? footnote::note_html_by_id(g_host.active->doc.get(), id) : std::string();
-            if (!html.empty()) footnoteui::show(html, 420, 320);
+            if (!html.empty()) footnoteui::show(html, 420, 320, {}, g_host.canvas);
         }
     }
     {
@@ -1377,14 +1941,17 @@ static void poll_test_hooks_body()
             std::string d = dir;
             while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
             const std::string out = fs_parent_u8(d) + "/shots/" + name;
+            std::string shotErr;
+            const bool dirReady = ensure_shot_dir(out, shotErr);
             // 先强制重绘一帧：错误页/主页切换后画布可能还没重绘，此时离屏目标仍是上一态
             // （首次实测抓到全黑，因为主页已改为直绘 DC、目标缓冲保持空白）。
             if (g_host.canvas) {
                 g_host.canvas->Refresh(false);
                 if (wxTheApp) wxTheApp->Yield(true);
             }
-            const bool ok = g_host.active->target && normalize_shot_name(name) &&
-                            g_host.active->target->save_png(out);
+            bool ok = dirReady && g_host.active->target && normalize_shot_name(name) &&
+                      g_host.active->target->save_png(out);
+            if (ok && !shot_written(out, shotErr)) ok = false;
             std::ofstream rd(dir + "sr_test_canvas_png_result.txt", std::ios::trunc);
             if (rd) {
                 rd << "ok=" << (ok ? 1 : 0)
@@ -1393,6 +1960,7 @@ static void poll_test_hooks_body()
                    << " book=" << (g_host.active->book ? 1 : 0)
                    << " home=" << (g_host.active->homeActive ? 1 : 0)
                    << " err=" << (g_host.active->lastError.empty() ? 0 : 1)
+                   << " shotErr=" << (ok ? std::string("-") : shotErr)
                    << " out=" << out;
             }
         }
@@ -1525,6 +2093,8 @@ static void poll_test_hooks_body()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string err;
+                const bool dirReady = ensure_shot_dir(out, err);
                 // 选区高亮在落屏帧（displayFrame）叠加，离屏 target 不含；
                 // 有有效选区时把高亮混入 target 副本再落盘（取证与用户所见一致）。
                 bool ok = false;
@@ -1560,18 +2130,26 @@ static void poll_test_hooks_body()
                 bool fromWindow = false;
                 sync_display_frame(g_host.active);   // 条带滚动帧的显示镜像是懒拷贝
                 const wxImage& win = g_host.active->displayFrame;
-                if (g_host.active->baseFrameValid && win.Ok() && win.GetData()) {
-                    ok = win.SaveFile(wxString::FromUTF8(out), wxBITMAP_TYPE_PNG);
-                    fromWindow = ok;
+                if (dirReady) {
+                    if (g_host.active->baseFrameValid && win.Ok() && win.GetData()) {
+                        ok = win.SaveFile(wxString::FromUTF8(out), wxBITMAP_TYPE_PNG);
+                        fromWindow = ok;
+                        if (!ok) err = "window-save-failed";
+                    }
+                    if (!fromWindow) {
+                        ok = g_host.active->target->save_png(out);
+                        if (!ok) err = "target-save-failed";
+                    }
+                    if (ok && !shot_written(out, err)) ok = false;
                 }
-                if (!fromWindow) ok = g_host.active->target->save_png(out);
                 std::ofstream rd(dir + "sr_test_reader_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0)
                        << " src=" << (fromWindow ? "window" : "target")
                        << " w=" << (fromWindow ? win.GetWidth() : g_host.active->target->width())
                        << " h=" << (fromWindow ? win.GetHeight() : g_host.active->target->height())
-                       << " out=" << out << dbg.str();
+                       << " out=" << out
+                       << " err=" << (ok ? std::string("-") : err) << dbg.str();
                 }
             }
         }
@@ -1773,6 +2351,8 @@ static void poll_test_hooks_body()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string shotErr;
+                const bool dirReady = ensure_shot_dir(out, shotErr);
                 const wxSize sz = g_host.toc->GetClientSize();
                 // 本地诊断补丁（不入库）：一帧不够，自绘目录栏的 paint 可能排在布局之后，
                 // 单次 Refresh+Update 会抓到未绘制状态（整幅全黑）。多轮再 Blit。
@@ -1789,15 +2369,114 @@ static void poll_test_hooks_body()
                 wxClientDC tdc(g_host.toc);
                 const bool printed = mem.Blit(wxPoint(0, 0), sz, &tdc, wxPoint(0, 0));
                 mem.SelectObject(wxNullBitmap);
-                const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                bool ok = dirReady &&
+                          bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                if (ok && !shot_written(out, shotErr)) ok = false;
                 std::ofstream rd(dir + "sr_test_toc_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0) << " paint=" << (printed ? 1 : 0)
                        << " w=" << sz.x << " h=" << sz.y
                        << " items=" << g_host.toc->GetModel().nodes.size()
-                       << " rows=" << g_host.toc->RowCount() << " out=" << out;
+                       << " rows=" << g_host.toc->RowCount()
+                       << " err=" << (ok ? std::string("-") : shotErr)
+                       << " out=" << out;
                 }
             }
+        }
+        // 通用子窗口采帧：sr_test_window_png.txt = 窗口键 / 输出名（各一行）。
+        // 键：canvas（正文画布）/ toc（目录栏）/ vscroll（自绘纵向滚动条）。
+        // 位图按**设备像素**分配（DIP × 界面倍率），Blit 源尺寸仍传 DIP；按 DIP 分配
+        // 会让 125% 下只截到左上 1/1.25——这是 ⑫/⑬ 两笔取证通道错的同一族。
+        // 存在意义：滚动条拇指、目录栏这类独立子窗口此前没有任何真实界面证据。
+        if (std::filesystem::exists(dir + "sr_test_window_png.txt")) {
+            std::string key, name;
+            {
+                std::ifstream f(dir + "sr_test_window_png.txt");
+                std::getline(f, key);
+                std::getline(f, name);
+            }
+            std::filesystem::remove(dir + "sr_test_window_png.txt", hookEc);
+            for (std::string* s : { &key, &name })
+                while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
+            wxWindow* win = nullptr;
+            if (key == "canvas") win = g_host.canvas;
+            else if (key == "toc") win = g_host.toc;
+            else if (key == "vscroll") win = g_host.vscroll;
+            std::string report = "ok=0 key=" + key;
+            if (!win) {
+                report += " reason=unknown_or_missing_window";
+            } else if (!normalize_shot_name(name)) {
+                report += " reason=bad_name";
+            } else {
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string shotErr;
+                const bool dirReady = ensure_shot_dir(out, shotErr);
+                // 一帧不够：自绘控件（目录栏、滚动条）的 paint 可能排在定时器/布局之后，
+                // 只做一次 Refresh+Update 会抓到未绘制状态（整幅全黑）。与
+                // capture_find_bar_png 同口径：多轮 Refresh/Update/Yield 再 Blit。
+                for (int i = 0; i < 3; ++i) {
+                    win->Refresh(false);
+                    win->Update();
+                    wxTheApp->Yield(true);
+                    wxMilliSleep(30);
+                }
+                const wxSize sz = win->GetClientSize();
+                const double scale = plat::ui_scale_factor();
+                const int pw = std::max(1, static_cast<int>(std::ceil(sz.x * scale)));
+                const int ph = std::max(1, static_cast<int>(std::ceil(sz.y * scale)));
+                wxBitmap bmp(pw, ph);
+                wxMemoryDC mem;
+                mem.SelectObject(bmp);
+                wxClientDC wdc(win);
+                const bool printed = mem.Blit(wxPoint(0, 0), sz, &wdc, wxPoint(0, 0));
+                mem.SelectObject(wxNullBitmap);
+                bool ok = dirReady &&
+                          bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                if (ok && !shot_written(out, shotErr)) ok = false;
+                // 三件套：dip / bitmap(=dip×scale) / ink 实际墨迹包围盒，外加 blank 判据。
+                // blank=1（整幅与左上角同色）= 自绘内容没落到这条 Blit 通道上，
+                // 这种图**不能**当像素证据（SIMP-16 的「目录栏黑帧」就是被它误导）。
+                int bx0 = pw, by0 = ph, bx1 = -1, by1 = -1;
+                int different = 0;
+                {
+                    wxImage img = bmp.ConvertToImage();
+                    if (img.IsOk()) {
+                        const unsigned char* data = img.GetData();   // 恒 RGB 三通道（alpha 另存）
+                        const int channels = 3;
+                        for (int y = 0; y < ph; ++y) {
+                            for (int x = 0; x < pw; ++x) {
+                                const int o = (y * pw + x) * channels;
+                                if (std::abs(data[o] - data[0]) > 2 ||
+                                    std::abs(data[o + 1] - data[1]) > 2 ||
+                                    std::abs(data[o + 2] - data[2]) > 2) {
+                                    ++different;
+                                }
+                                if (data[o] < 250 || data[o + 1] < 250 || data[o + 2] < 250) {
+                                    if (x < bx0) bx0 = x;
+                                    if (y < by0) by0 = y;
+                                    if (x > bx1) bx1 = x;
+                                    if (y > by1) by1 = y;
+                                }
+                            }
+                        }
+                    }
+                }
+                report = "ok=" + std::to_string(ok ? 1 : 0) + " key=" + key +
+                         " paint=" + std::to_string(printed ? 1 : 0) +
+                         " blank=" + std::to_string(different == 0 ? 1 : 0) +
+                         " dip=" + std::to_string(sz.x) + "x" + std::to_string(sz.y) +
+                         " scale=" + std::to_string(scale) +
+                         " bitmap=" + std::to_string(pw) + "x" + std::to_string(ph) +
+                         " ink=[" + std::to_string(bx0) + "," + std::to_string(by0) + ".." +
+                         std::to_string(bx1) + "," + std::to_string(by1) + "]" +
+                         " err=" + (ok ? std::string("-") : shotErr) + " out=" + out;
+            }
+            std::ofstream rd(dir + "sr_test_window_png_result.txt", std::ios::trunc);
+            if (rd) rd << report;
+            std::fprintf(stderr, "[winpng] %s\n", report.c_str());
+            std::fflush(stderr);
         }
     }
     {

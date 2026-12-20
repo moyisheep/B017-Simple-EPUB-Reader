@@ -7,6 +7,7 @@
 #include <vector>
 #include "PageTextTypes.h"   // sel::PageTextLine（页族书划选，纯 stdlib）
 #include "LoadFailure.h"     // bookfail::LoadFailure（结构化失败记录，纯 stdlib）
+#include "PlainText.h"       // booktext::from_html（取章纯文本的唯一口径）
 
 // -------------- 新增数据结构 --------------
 struct OCFItem {
@@ -196,8 +197,35 @@ public:
     // 默认空实现，派生类逐一覆写；UI 状态栏 "format" 项与「书籍特性」页共用此接口。
     virtual BookFormatInfo format_info() const { return {}; }
 
-    virtual std::vector<OCFRef>& get_spine() = 0;
-    virtual OCFPackage& get_ocf_package() = 0;
+    // SIMP-30 §1：只读视图。spine 与包结构由 load() 一次性装配，装配完成后任何
+    // 调用方都不得改写（旧接口返回可变引用，等于把内部结构交给上层任意改）。
+    // 要改分块/目录语义，走各解析器自己的命令入口（如 TextBook 的重新扫描），
+    // 不要就地改 spine 元素。返回引用在 load() 之后稳定到 clear()/析构，
+    // 并发只读安全（见上方线程契约）。
+    virtual const std::vector<OCFRef>& get_spine() const = 0;
+    virtual const OCFPackage& get_ocf_package() const = 0;
+
+    // SIMP-30 §2：分块/章节识别口径版本。语义是"spine 编号与章内偏移是按哪一套
+    // 口径记的"：解析器改分块、改章节识别、改 spine 装法时必须 +1（口径与迁移
+    // 规则见 Book/BookPosition.h）。0 保留给"无版本信息的旧记录"，实现一律 >= 1。
+    virtual uint32_t structure_version() const { return 1; }
+
+    // ---------- SIMP-30 §3：统一文本通道 + 搜索能力语义 ----------
+    // 取章纯文本的唯一入口（全书搜索 / 字数 / 位置迁移共用）；spine 越界返回空。
+    // 默认实现 = 取章 HTML 后按 Book 层统一口径抽文本（booktext::from_html）。
+    // 各格式可覆盖为更便宜的路径（不构造渲染用 HTML），但输出必须与默认实现
+    // 逐字节一致——test_book_plain_text 直接锁这条等价性。
+    virtual std::string get_plain_text(int spine) {
+        const auto& refs = get_spine();
+        if (spine < 0 || spine >= static_cast<int>(refs.size())) return {};
+        return booktext::from_html(get_string(refs[static_cast<size_t>(spine)].href));
+    }
+
+    // 本书能否做全文搜索。false 的语义是「这本书没有可搜索的文本层」（例如纯
+    // 图像页族），不是「搜了但没命中」；宿主据此给明确文案而不是空结果列表。
+    // 能力矩阵（SIMP-15 BookCapabilities.has_text_layer）落地后，这里退化为它的
+    // 薄封装，不要留两套「有没有文本」的判定。
+    virtual bool supports_text_search() const { return true; }
 
 
 

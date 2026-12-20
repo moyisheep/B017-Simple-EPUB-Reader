@@ -26,7 +26,6 @@
 
 class SkCanvas;
 class SkSurface;
-class SkPaint;
 
 #define wxT(x) L##x
 #define wxEmptyString wxString()

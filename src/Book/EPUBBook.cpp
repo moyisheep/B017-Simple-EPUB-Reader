@@ -1,7 +1,9 @@
 #include "EPUBBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "FontObfuscation.h"
 #include "WordCount.h"
 #include "CssCompat.h"
+#include "RubyMarkup.h"
 #include "TextUtil.h"
 #include "../Platform/DebugLog.h"
 #include <mutex>
@@ -543,12 +545,12 @@ BookFormatInfo EPUBBook::format_info() const
     return info;
 }
 
-std::vector<OCFRef>& EPUBBook::get_spine()
+const std::vector<OCFRef>& EPUBBook::get_spine() const
 {
     return m_ocf_pkg.spine;
 }
 
-OCFPackage& EPUBBook::get_ocf_package()
+const OCFPackage& EPUBBook::get_ocf_package() const
 {
     return m_ocf_pkg;
 }
@@ -945,10 +947,12 @@ std::string EPUBBook::get_string_locked(const std::string& path)
         if (!conv.empty()) {
             // 章内联 CSS 也要归一化（前缀属性/分轴溢出）；只改 <style> 内容，不动正文。
             bookcss::normalize_inline_styles(conv);
+            bookcss::rewrite_ruby(conv);
             return conv;
         }
     }
     bookcss::normalize_inline_styles(html);
+    bookcss::rewrite_ruby(html);
     return html;
 }
 
@@ -1045,6 +1049,7 @@ bool EPUBBook::load(const std::string& epub_path)
 
     // 内部统一 UTF-8 保存（get_book_path 消费方按 CP_UTF8 解码）
     m_current_book_path = epub_path;
+    openstage::mark_unpacked();   // 解包段：ZIP 中央目录就绪，以下进入 OPF/spine/TOC 解析
     parse_ocf();
     parse_opf();
     parse_encryption();   // F1：混淆字体解密准备（需在 parse_opf 之后取 dc:identifier）

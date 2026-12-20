@@ -1,4 +1,5 @@
 #include "MarkdownBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include <cmark-gfm.h>
 #include <cmark-gfm-core-extensions.h>
@@ -82,6 +83,7 @@ bool MarkdownBook::load(const std::string& path) {
         return false;
     }
 
+    openstage::mark_unpacked();   // 解包段：文件已读入 + 编码转换完成，以下进入 cmark 解析
     // ---- cmark-gfm：注册核心扩展 → 挂接 → 解析 → 渲染 HTML ----
     cmark_gfm_core_extensions_ensure_registered();
     cmark_mem* mem = cmark_get_default_mem_allocator();
@@ -132,7 +134,7 @@ bool MarkdownBook::load(const std::string& path) {
     // 包一层完整文档（缩进/字体交给全局样式）
     std::string full =
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
-        "body{margin:1em auto;max-width:48em;}"
+        "body{margin:1em auto;}"   // max-width 由用户设置决定，见 build_user_css
         "table{border-collapse:collapse;}th,td{border:1px solid #999;padding:4px 8px;}"
         "code{background:#f4f4f4;padding:0 3px;}"
         "pre code{display:block;background:#f4f4f4;padding:8px;}"

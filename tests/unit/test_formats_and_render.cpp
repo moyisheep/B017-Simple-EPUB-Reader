@@ -5,6 +5,7 @@
 #include "../Core/Lang.h"
 #include "../Book/TextUtil.h"
 #include "../Platform/Platform.h"
+#include "../Platform/OutputDir.h"
 
 #include "../Book/TxtBook.h"
 #include "../Book/HtmlBook.h"
@@ -82,7 +83,7 @@ int main_impl(const std::vector<std::string>& args) {
     const std::string out = [&] {
         std::filesystem::path p;
         if (const char* env = std::getenv("SR_TEST_OUT")) p = std::filesystem::path(env);
-        else p = std::filesystem::current_path() / "test-output";
+        else p = plat::output_dir("formats-render");
         std::error_code ec;
         std::filesystem::create_directories(p, ec);
         return p.string();

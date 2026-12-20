@@ -194,6 +194,9 @@ bool tabs_switch_impl(int idx) {
         if (g_recorder) g_recorder->flushAsync();
         // 方案 A：切标签=重指 active 到该标签的 TabState。
         tab_state_activate(idx);
+        // 全书搜索会话是全局单份（不在 TabState 里）：切标签必须清掉。浮层关闭后
+        // 命中集会保留（n/N 要继续用），所以不能指望关浮层时清场。
+        cancel_fullbook_impl();
         TabState* ts = g_host.active;
         // 已加载标签：文档/位置/渲染对象全在 TabState 保活，
         // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。

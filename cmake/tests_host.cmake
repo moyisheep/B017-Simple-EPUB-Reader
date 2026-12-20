@@ -16,6 +16,7 @@ add_executable(test_settings_toml
     src/App/AppSettings.cpp
     src/App/UiStateStore.cpp
     src/Book/StatsCsv.cpp
+    src/Render/ReadingState.cpp   # AppSettings::reading_values() 依赖（纯标准库）
 )
 target_include_directories(test_settings_toml PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -172,6 +173,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/App/AppSettings.cpp
         src/App/UiStateStore.cpp
         src/Book/StatsCsv.cpp
+        src/Render/ReadingState.cpp
     )
     target_include_directories(test_linux_book_smoke PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Render

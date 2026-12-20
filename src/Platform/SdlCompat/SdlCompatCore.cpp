@@ -463,9 +463,14 @@ bool wxApp::OnInit()
 
 int wxApp::OnExit() { return 0; }
 
+// 定义在文件末尾（setter 旁边）；主循环异常处理在它之前，需要前置声明。
+static wxMainLoopExceptionHandler_t g_main_loop_exception_handler;
+
 bool wxApp::OnExceptionInMainLoop()
 {
+    if (g_main_loop_exception_handler) g_main_loop_exception_handler();
     std::fprintf(stderr, "SimpleReader: unhandled exception in main loop\n");
+    std::fflush(stderr);
     return false;
 }
 
@@ -757,6 +762,11 @@ bool wxLocale::Init(int language, int flags, const wxString&)
 static wxAssertHandler_t g_assert_handler = nullptr;
 
 void wxSetAssertHandler(wxAssertHandler_t handler) { g_assert_handler = handler; }
+
+void wxSetMainLoopExceptionHandler(wxMainLoopExceptionHandler_t handler)
+{
+    g_main_loop_exception_handler = handler;
+}
 
 void wxLogError(const wxString& msg)
 {

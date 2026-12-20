@@ -25,8 +25,8 @@ public:
     std::string get_author() override;
     std::string get_version() override;
     BookFormatInfo format_info() const override;
-    std::vector<OCFRef>& get_spine() override;
-    OCFPackage& get_ocf_package() override;
+    const std::vector<OCFRef>& get_spine() const override;
+    const OCFPackage& get_ocf_package() const override;
     void clear() override;
     std::string resolve_path(std::string base_url, std::string href) override;
     bool has_css() override { return true; }

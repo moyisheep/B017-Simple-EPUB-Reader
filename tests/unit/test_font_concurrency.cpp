@@ -7,6 +7,7 @@
 //   2) 并发期间不崩溃、不死锁（全局 ft_mutex 已从绘制/测量路径撤出）。
 //   3) 结束后线程 face 池仍受上限约束（无随调用次数增长的泄漏）。
 // ============================================================
+#include "../Platform/OutputDir.h"
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SdlFont.h"
 
@@ -56,7 +57,7 @@ int main()
         "<p>Second paragraph 第二段 - with faux <b>bold</b> and <i>italic</i> runs.</p>"
         "</body></html>";
 
-    std::string dir = "test-output";
+    std::string dir = plat::output_dir("font-concurrency").string();
     std::string ref_path = dir + "/font_concurrency_ref.ppm";
     if (!render::render_html_to_ppm(kHtml, ref_path, 560, 220, nullptr,
                                     render::HeadlessBackend::Skia)) {

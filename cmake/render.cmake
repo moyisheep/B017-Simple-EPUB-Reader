@@ -5,6 +5,7 @@ set(RENDER_SOURCES
     src/Render/SvgCache.cpp
     src/Render/ImageScaler.cpp
     src/Render/ReadingLayout.cpp
+    src/Render/ReadingState.cpp      # SIMP-29 阅读状态根（纯标准库）
     src/Render/HeadlessRenderer.cpp
     src/Engine/MathLayout.cpp
     src/Engine/MathRaster.cpp

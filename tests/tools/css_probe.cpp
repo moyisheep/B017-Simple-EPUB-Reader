@@ -20,6 +20,7 @@
 //
 // 无 id 时只输出 DOC 与 PPM。
 
+#include "../Platform/OutputDir.h"
 #include "../unit/HtmlProbe.h"
 
 #include "../Render/HeadlessRenderer.h"
@@ -60,7 +61,7 @@ std::vector<std::string> split_commas(const std::string& in) {
 
 int main(int argc, char** argv) {
     std::string html;
-    std::string out_ppm = "css_probe.ppm";
+    std::string out_ppm = (plat::output_dir("probe") / "css_probe.ppm").string();
     std::vector<std::string> ids;
     int width = 800;
     int height = 600;

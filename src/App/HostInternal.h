@@ -5,6 +5,7 @@
 // 需要完整旧接口的 TU 仍可只 include 本文件。
 
 #include "WxPortableHost.h"
+#include "ReadingStateHost.h"       // SIMP-29 阅读状态根（快照/发布/书内覆盖）
 
 #include <atomic>
 #include <chrono>
@@ -204,6 +205,10 @@ void set_status_text(const std::string& utf8);
 void snapshot_save_active();
 bool foreground_active();
 void update_anchor_record();
+// 把当前 live 位置写进记录并同步落盘：关窗/失焦/切书时调用。
+// 1 Hz 的 on_record_tick 会落后于真实滚动位置（实测 10.6 px），拿它的快照
+// 当验收判据等于自证正确。
+void record_flush_now();
 void apply_pending_anchor();
 // 函数模板：定义必须在头文件，供各模块 TU 实例化（原单 TU 内联于 host_state 段）。
 template <class F>
@@ -245,6 +250,11 @@ void apply_cursor(const std::string& cursor);
 const std::vector<sel::Rect>& selection_hit_rects();
 // P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
 void blend_selection_highlight(wxImage& frame, float dsf);
+// v7：搜索命中的正文高亮。走与选区同一条混合通道，只换颜色与区间来源：
+// find_hit_highlight_active() 判断当前是否有可画的命中（同章、文本索引就绪），
+// blend_find_hit_highlight() 把 accent_soft 叠到基帧上（不改排版、只改像素）。
+bool find_hit_highlight_active();
+void blend_find_hit_highlight(wxImage& frame, float dsf);
 // ---- 字符级文本选择（扁平章节索引，见 ChapterTextIndex）----
 // 惰性构建；document 对象变化（换章 / 改宽度）即重建，zoom 不触发。
 void ensure_text_index();
@@ -311,6 +321,8 @@ void spread_nav(int delta);          // F6：双页 spread 翻页
 void fxl_spread_nav(int delta);      // F5②：FXL 双 spine spread 翻页（重建主文档）
 bool paint_fxl_spread(int w, int h); // F5②：两 spine 文档绘制到 F6 一致槽位
 void vertical_scroll_by(float dx);   // F18：竖排横向滚动
+void wheel_step(int step_px);        // 滚轮步进单一出口（物理 px，正=向下）：真机滚轮与测试钩子同口径
+void pan_x_by(float phys_px);        // 横向平移版心（物理 px，正=右移）：中间键拖动/Shift+滚轮/钩子共用
 bool paint_comic_spread(int w, int h);
 bool paint_flow_spread(int w, int h);
 bool paint_vertical_reading(int w, int h);
@@ -440,7 +452,11 @@ void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
 bool status_page_span(int& first, int& last, int& total);
 std::string status_text_encoding(Book& book);
-void open_trace_first_frame();
+// 开书四段计时：排版段闭合（首个 doc 就绪）与首帧段闭合（这一帧真正画完）。
+void open_trace_layout_done();
+void open_trace_paint_done();
+// SR_TRACE=open 是否开启（供排版 worker 等其它 TU 决定是否打细分点）。
+bool open_trace_on();
 // C4：SR_TRACE=open 门控的通用 trace 行（互斥保护，可自 worker 线程调用）。
 void open_trace_line(const std::string& line);
 // R3-2：按书重建目录树（open_book 与切标签快路径共用；tocOverride 为冷缓存目录）。

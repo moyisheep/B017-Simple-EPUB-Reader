@@ -1,6 +1,8 @@
 #include "Theme.h"
 
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 
 // C2 主题系统实现。五套预设覆盖报告 05 的 token 清单。
 // 阶段 B 分层解耦：本 TU 只做纯 token 派生（s_tokens / s_id），不再依赖
@@ -192,12 +194,60 @@ void derive_surface_tokens(ThemeTokens& t)
     };
     t.accent_soft = mix(t.window_bg, t.accent, 0.14f);
     t.track_bg = mix(t.window_bg, t.text_primary, 0.10f);
+    // v7：命中底。混合比 0.34 + 固定 alpha 140 是算出来的，不是试出来的：
+    // 五套预设下叠到 content_bg 后与页面的明度差最小的一组是 dark（≈23/255），
+    // 其余 ≥ 29/255，都过 ≥20 的判据（test_theme_tokens 逐个预设校验）。
+    t.hit_bg = mix(t.window_bg, t.accent, 0.34f);
+    t.hit_bg.a = 140;
     // 选中态统一为淡底 + 2px accent 竖轨（竖轨由绘图层补，token 只给淡底）：
     // selection_bg 从“整块实色 accent”改为派生淡底，消除列表里的色块噪声。
     t.selection_bg = t.accent_soft;
     // v3：下陷块底与强边线也走派生，自定义主题自动正确（规范 §4.3）。
     t.surface_sunken = mix(t.window_bg, t.text_primary, 0.045f);
     t.rule_strong = mix(t.window_bg, t.text_primary, 0.16f);
+}
+
+float luma(const ColorRGBA8& c)
+{
+    return 0.299f * static_cast<float>(c.r) + 0.587f * static_cast<float>(c.g) +
+           0.114f * static_cast<float>(c.b);
+}
+
+float contrast_ratio(const ColorRGBA8& a, const ColorRGBA8& b)
+{
+    auto lin = [](std::uint8_t v) {
+        const float s = static_cast<float>(v) / 255.0f;
+        return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    };
+    auto rel = [&](const ColorRGBA8& c) {
+        return 0.2126f * lin(c.r) + 0.7152f * lin(c.g) + 0.0722f * lin(c.b);
+    };
+    const float la = rel(a), lb = rel(b);
+    const float hi = la > lb ? la : lb, lo = la > lb ? lb : la;
+    return (hi + 0.05f) / (lo + 0.05f);
+}
+
+ColorRGBA8 blend_hit_over(const ColorRGBA8& base, const ThemeTokens& t)
+{
+    const int a = static_cast<int>(t.hit_bg.a);
+    auto ch = [a](int x, int y) {
+        return static_cast<std::uint8_t>((x * (255 - a) + y * a + 127) / 255);
+    };
+    return ColorRGBA8{ 255, ch(base.r, t.hit_bg.r), ch(base.g, t.hit_bg.g),
+                       ch(base.b, t.hit_bg.b) };
+}
+
+float hit_mask_weight(float pixel_luma, float page_luma)
+{
+    // 以「页面底色到字色的距离」为尺子，不假设文字一定比底色暗：contrast 预设
+    // 是黑底白字，dark 是深底浅字，light 是白底深字，三种方向都得成立。
+    const float span = page_luma > 255.0f - page_luma ? page_luma : 255.0f - page_luma;
+    const float scale = span < 1.0f ? 1.0f : span;
+    const float d = pixel_luma > page_luma ? pixel_luma - page_luma : page_luma - pixel_luma;
+    const float lo = scale * 0.15f, hi = scale * 0.40f;
+    if (d <= lo) return 1.0f;
+    if (d >= hi) return 0.0f;
+    return 1.0f - (d - lo) / (hi - lo);
 }
 
 const ThemeTokens& current() { return s_tokens; }

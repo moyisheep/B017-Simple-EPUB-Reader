@@ -1,4 +1,5 @@
 #include "CHMBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -1615,6 +1616,7 @@ bool CHMBook::load(const std::string& path) {
         return false;
     }
     impl->init_compression();
+    openstage::mark_unpacked();   // 解包段：ITSF/ITSP 目录 + 压缩表就绪，以下进入 HHC 主题解析
 
     // 主题页
     std::string hhc_html;
@@ -1867,8 +1869,8 @@ BookFormatInfo CHMBook::format_info() const {
 
 const std::vector<BookIndexEntry>& CHMBook::get_topic_index() const { return impl->keyword_index; }
 
-std::vector<OCFRef>& CHMBook::get_spine() { return impl->spine; }
-OCFPackage& CHMBook::get_ocf_package() { return impl->package; }
+const std::vector<OCFRef>& CHMBook::get_spine() const { return impl->spine; }
+const OCFPackage& CHMBook::get_ocf_package() const { return impl->package; }
 
 void CHMBook::clear() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); impl->clear_state(); }
 

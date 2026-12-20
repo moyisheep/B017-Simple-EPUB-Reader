@@ -25,6 +25,7 @@
 //         有指标超阈值才 exit 1。
 // CTest：注册为 perf_baseline（LABELS perf，`ctest -LE perf` 可排除）。
 // ============================================================
+#include "../Platform/OutputDir.h"
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SdlBackend.h"
 #include "../Book/BookFactory.h"
@@ -940,7 +941,7 @@ int main(int argc, char** argv) {
         return check_open_trace(fs::path(argv[2]), bFirst, bTotal);
     }
     const std::string td = argc > 1 ? argv[1] : "data";
-    const fs::path out = argc > 2 ? fs::path(argv[2]) : fs::path("test-output");
+    const fs::path out = argc > 2 ? fs::path(argv[2]) : plat::output_dir("perf-baseline");
     int frames = 30;
     if (const char* e = std::getenv("SR_PERF_FRAMES")) frames = std::max(5, std::atoi(e));
     const std::string filter = std::getenv("SR_PERF_FILTER") ? std::getenv("SR_PERF_FILTER") : "";

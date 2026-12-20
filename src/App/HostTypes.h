@@ -45,6 +45,11 @@ struct ChapterTextIndex {
     // 按 by 分桶的 CSR 索引：命中只需扫 1–2 个桶，不必线性扫全章。
     std::vector<std::uint32_t>     bucket_start;   // size = 桶数 + 1
     std::vector<std::uint32_t>     bucket_items;
+    // SIMP-29 D8：版式指纹（reading::layout_key）+ 章序号。只比 doc 指针不够：
+    // 设置变化重建文档时新文档常在旧地址重新分配，指针相等会冒充「同一版式」，
+    // 表现为「改段距/版心/字号后搜索命中位置偏移、划选高亮错行」。
+    std::uint64_t                  layout_key = 0;
+    int                            spine = -1;
     float row_base = 0.0f;
     float row_h = 64.0f;   // >= 最大项高，保证命中只需查 [b-1, b] 两个桶
     bool  ready = false;
@@ -65,6 +70,8 @@ struct ChapterTextIndex {
         item_font.clear();
         bucket_start.clear();
         bucket_items.clear();
+        layout_key = 0;
+        spine = -1;
         row_base = 0.0f;
         row_h = 64.0f;
         ready = false;
@@ -140,6 +147,11 @@ struct TabState {
     int cacheSpine = -1;
     std::string cacheHtml;
     std::string cacheUserCss;   // 注入的 user CSS（data/user.css）；变化即需重建文档
+    // SIMP-29：排版状态指纹（reading::layout_key）。这里是文档缓存的**唯一**排版判据：
+    // 字号/行距/版心/字体族/段距/缩进/对齐/挤压/视图模式全部进同一把键，新增设置项
+    // 只要进 ReadingState 的字段表就自动生效，不再需要在这里补比较语句。
+    // cacheFontSize..cacheSizeOverride 为历史逐字段镜像，仅作诊断/回显，不参与命中判定。
+    uint64_t cacheStateKey = 0;
     int cacheFontSize = -1;
     float cacheLineHeight = -1.0f;
     int cacheDocWidth = -1;
@@ -175,6 +187,9 @@ struct TabState {
     std::vector<uint32_t> bookMetricChars;
     bool bookMetricsReady = false;
     const Book* bookMetricsBook = nullptr;
+    // SIMP-29：章高表有效性判据 = reading::layout_key（排版状态指纹）+ 版宽。
+    // 逐字段镜像（下面几行）只留作诊断回显，不再参与判定。
+    uint64_t bookMetricsStateKey = 0;
     int bookMetricsFontSize = -1;
     float bookMetricsLineHeight = -1.0f;
     int bookMetricsLayoutW = -1;
@@ -283,6 +298,9 @@ struct TabState {
     // 进度锚点
     bool        pendingAnchor = false;
     float       pendingRatio = -1.0f;
+    // 保存时的文档总高（<0 = 旧记录未存）：零级像素路径用它判断「排版没变」，
+    // 不用可用高度——可用高度随窗口大小变，会把「窗口变大」误判成排版变化。
+    float       pendingDocH = -1.0f;
     std::string pendingSnippet;
     std::string pendingFingerprint;
     int         pendingLastOffset = 0;
@@ -335,6 +353,9 @@ struct TabState {
     UnitRasterState unitRasters[kUnitRasterSlots];
     unsigned long long unitRasterTick = 0;
     double contPendingG = -1.0;
+    // 高度表未就绪期间累积的滚动量（文档 px）：建表后一次性补上，
+    // 否则「开书那一刻的滚动」会被静默丢弃（用户感受是刚打开时滚不动）。
+    double contPendingScroll = 0.0;
 
     // 目录映射（per-book）：批 6 后目录模型统一由 TocListView 持有，
     // 选中回写不再需要 suppressTocEvent（程序化选择不触发 OnActivate）。

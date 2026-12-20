@@ -59,6 +59,9 @@ struct Ui {
     // full_chrome 区分（旧 bool 参数无人使用，已删除）。
     std::function<void()> after_theme_change;
     std::function<void()>  doc_reload;         // g_vd->reload()
+    // SIMP-29：排版字段改完后的收尾（落账 → 发布掩码 → 失效重排）。
+    // 只调 doc_reload 会让阅读状态根滞后，缓存指纹仍是旧值。
+    std::function<void()>  read_state_commit;
     std::function<void()>  doc_nav_back;       // g_vd->nav_back()（D4）
     std::function<void()>  refresh_doc_view;   // UpdateCache + 视图重绘
     std::function<void()>  layout_host;        // 面板显隐重排

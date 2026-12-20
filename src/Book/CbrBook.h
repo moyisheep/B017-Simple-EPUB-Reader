@@ -27,14 +27,16 @@ public:
     std::string get_author() override;
     std::string get_version() override;
     BookFormatInfo format_info() const override;
-    std::vector<OCFRef>& get_spine() override;
-    OCFPackage& get_ocf_package() override;
+    const std::vector<OCFRef>& get_spine() const override;
+    const OCFPackage& get_ocf_package() const override;
     void clear() override;
     std::string resolve_path(std::string base_url, std::string href) override;
     bool is_paged() const override { return true; }
     bool is_image_paged() const override { return true; }
     // SIMP-15：ComicInfo.xml 元数据（无该文件时 present=false）
     const BookComicInfo& get_comic_info() const override;
+    // SIMP-30 §3：整本都是图像页，没有可搜索的文本层。
+    bool supports_text_search() const override { return false; }
 
 private:
     struct Impl;

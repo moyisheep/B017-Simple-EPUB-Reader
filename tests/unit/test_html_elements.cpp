@@ -57,6 +57,30 @@ void near(const std::string& what, float got, float want, float tol = 1.5f) {
               std::to_string(static_cast<int>(want)) + ")");
 }
 
+// 尺子自检：content_height() 必须真的随排版变化。
+//
+// 为什么需要（2026-12-20）：它曾取 document::render() 的返回值，那是「根盒那次 render
+// 的回传值」、与章高无关（实测恒为同一组数），于是「有/无元数据版章高一致」这类对照
+// 断言两侧都是同一个常量，永远通过——比没有测试更危险，因为它给绿灯。
+// 凡是拿章高做等价比较的用例，先跑这一条证明尺子会动。
+bool height_ruler_moves(const char* label) {
+    probe::Page short_doc, tall_doc;
+    const std::string base = probe::page("<p id=r style='margin:0;line-height:20px'>x</p>");
+    const std::string tall = probe::page("<p id=r style='margin:0;line-height:80px'>x</p>");
+    if (!short_doc.layout(base) || !tall_doc.layout(tall)) {
+        check(false, std::string(label) + " 尺子自检：排版失败");
+        return false;
+    }
+    const float h_short = short_doc.content_height();
+    const float h_tall = tall_doc.content_height();
+    // 行高 20 → 80，章高必须跟着变大（单行文本，至少多出 40px）。
+    const bool ok = h_tall - h_short >= 40.0f;
+    check(ok, std::string(label) + " 尺子自检：行高 20→80 章高确实变大（" +
+                 std::to_string(static_cast<int>(h_short)) + " → " +
+                 std::to_string(static_cast<int>(h_tall)) + "）");
+    return ok;
+}
+
 void has_box(const probe::Page& p, const std::string& id, const std::string& label) {
     const probe::Rect r = p.rect(id);
     check(r.w > 0.0f && r.h > 0.0f, label + " 有盒 (" + std::to_string(static_cast<int>(r.w)) + "x" +
@@ -354,7 +378,10 @@ void group_metadata() {
     if (has_control) {
         near("E6 正文首元素 y 与无元数据版一致", p.rect("m-first").y, control.rect("c-first").y,
              1.0f);
-        near("E6 文档高与无元数据版一致", p.content_height(), control.content_height(), 1.0f);
+        // 两侧是两份独立文档（各自的 document 对象），章高必须取自 document::height()；
+        // 先证明尺子会动，再断言两版相等。
+        if (height_ruler_moves("E6"))
+            near("E6 文档高与无元数据版一致", p.content_height(), control.content_height(), 1.0f);
     }
     check(p.by_id("m-first") != nullptr, "E6 正文元素存在");
     // 更直接的一条：整页应当**一点墨迹都没有**（唯一的块是空的 20px 高 div），
@@ -433,7 +460,8 @@ void group_self_closing() {
         "<p id=c-tail style='margin:0;line-height:20px'>尾部正文</p></body></html>");
     check(has_control, "E8 对照文档排版成功");
     if (has_control) {
-        near("E8 文档高与无脚本版一致", p.content_height(), control.content_height(), 1.0f);
+        if (height_ruler_moves("E8 脚本"))
+            near("E8 文档高与无脚本版一致", p.content_height(), control.content_height(), 1.0f);
     }
     {
         probe::Ink ink;
@@ -457,8 +485,9 @@ void group_self_closing() {
     if (c.layout(with_comments) && has_c_control) {
         near("E8 注释前元素 y 与无注释版一致", c.rect("c-first").y, c_control.rect("cc-first").y,
              1.0f);
-        near("E8 注释/CDATA 不占位（文档高一致）", c.content_height(),
-             c_control.content_height(), 1.0f);
+        if (height_ruler_moves("E8 注释"))
+            near("E8 注释/CDATA 不占位（文档高一致）", c.content_height(),
+                 c_control.content_height(), 1.0f);
     }
 }
 

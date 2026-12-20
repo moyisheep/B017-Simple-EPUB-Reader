@@ -6,6 +6,12 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME lang_keys
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_lang_keys.py)
+    # SIMP-31：分层依赖方向守护——下层不得包含上层头（platform -> core -> render ->
+    # appcore -> app_wx）。既有违规钉在 src/Tests/layer_deps_allow.txt，只许减少：
+    # 失效条目本身算失败，所以白名单条数不会自己长回来。
+    add_test(NAME layer_deps
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_layer_deps.py
+                     --root ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
 # 约定：每个新中性模块配一个独立 test_* 可执行目标，直接编译对应 .cpp，
@@ -289,6 +295,17 @@ add_executable(test_scroll_metrics
 target_link_libraries(test_scroll_metrics PRIVATE platform)
 target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
 add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
+
+# 滚动条章节分隔刻度（纯几何）：位置精度 + 密度自适应
+add_executable(test_scroll_marks
+    tests/unit/test_scroll_marks.cpp
+    src/App/ScrollMarks.cpp
+)
+target_include_directories(test_scroll_marks PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_scroll_marks PRIVATE cxx_std_17)
+add_test(NAME scroll_marks COMMAND test_scroll_marks)
 
 # 连续滚动单一坐标空间与视口绘制计划（纯算法，std-only）
 add_executable(test_flow_plan

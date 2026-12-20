@@ -1,8 +1,10 @@
 #include "MobiBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "WordCount.h"
 #include "SharedChapterCache.h"
 #include "TextUtil.h"
 #include "CssCompat.h"
+#include "RubyMarkup.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -262,6 +264,8 @@ namespace mobi {
                 bookcss::normalize_inline_styles(keep);
                 html = keep + html;
             }
+            // 注音在正文里：改写成「基字 + 上方小字」的两行内联块（引擎无 ruby 布局）。
+            bookcss::rewrite_ruby(html);
         }
 
         // kindlegen 把书内 flow CSS 以裸文本追加在最后一个标签之后（无 <style> 包裹），
@@ -532,6 +536,7 @@ namespace mobi {
             return false;
         }
         const auto t1 = std::chrono::steady_clock::now();
+        openstage::mark_unpacked();   // 解包段：PDB 头 + 记录索引就绪，以下进入 record0/文本解析
         if (!parseRecord0()) {
             dbg("record0");
             if (m_load_error_kind == LoadErrorKind::None) {   // 未细分时兜底

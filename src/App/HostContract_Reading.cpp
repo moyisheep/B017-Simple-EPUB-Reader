@@ -47,6 +47,9 @@ void reading_prefs_reload() {
     // 使既有 pg_* / scroll / page_delta 链路自动跟随四模式 × continuous 组合。
     g_cfg.reading_continuous = g_host.active->viewPrefs.continuous;
     g_cfg.page_mode = g_host.active->viewPrefs.continuous ? 0 : 1;
+    // SIMP-29：视图偏好镜像完毕后再叠书本层——「本书使用自定义设置」若开着，
+    // 用该书的覆盖值改写排版字段镜像并发布一次（文档/度量缓存随指纹失效）。
+    reading_apply_book_layer();
 }
 
 void reading_features_sync() {
@@ -413,8 +416,13 @@ void stream_request_window() {
 void stream_apply_pending() {
     TabState* a = g_host.active;
     if (!a) return;
-    if (a->contPendingG < 0.0) return;
-    if (!stream_scroll_active()) { a->contPendingG = -1.0; return; }
+    // 两种挂起都要续：全局目标（远距离）与章内余量（邻章未就绪时排队的小步）。
+    if (a->contPendingG < 0.0 && a->contPendingScroll == 0.0) return;
+    if (!stream_scroll_active()) {
+        a->contPendingG = -1.0;
+        a->contPendingScroll = 0.0;
+        return;
+    }
     continuous_scroll_stream(0.0f, false);
 }
 

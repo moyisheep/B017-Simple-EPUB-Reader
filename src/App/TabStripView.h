@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../Core/Theme.h"
+#include "WidgetState.h"
 
 class TabStripView : public wxPanel {
 public:
@@ -116,21 +117,29 @@ private:
             const bool active = i == m_active;
             const bool hover = i == m_hover;
 
+            // 状态一律走 §12.1 的矩阵：选中(selected)与指针态正交，按下优先于悬停。
+            ui_state::WidgetState st = ui_state::WidgetState::normal;
+            if (i == m_pressed) st = ui_state::WidgetState::pressed;
+            else if (hover) st = ui_state::WidgetState::hover;
+            const ui_state::WidgetStyle sty =
+                ui_state::style_for(st, ui_state::WidgetRole::tab, tk, active);
+
             if (active) {
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.SetBrush(wxBrush(col(tk.accent_soft)));
                 dc.DrawRectangle(r.x, 0, r.width, r.height);
                 dc.SetBrush(wxBrush(col(tk.accent)));
                 dc.DrawRectangle(r.x, r.height - 2, r.width, 2);
-            } else if (hover) {
+            } else if (st == ui_state::WidgetState::pressed ||
+                       st == ui_state::WidgetState::hover) {
                 dc.SetPen(*wxTRANSPARENT_PEN);
-                dc.SetBrush(wxBrush(col(tk.hover_bg)));
+                dc.SetBrush(wxBrush(col(sty.fill)));
                 dc.DrawRectangle(r.x, 0, r.width, r.height);
             }
 
             dc.SetClippingRegion(r);
             dc.SetFont(active ? bold : base);
-            dc.SetTextForeground(col(active ? tk.text_primary : tk.text_secondary));
+            dc.SetTextForeground(col(active ? tk.text_primary : sty.text));
             int closeW = m_titles.size() > 1 ? CloseZoneW() : 0;
             const wxString label = wxControlBase::Ellipsize(
                 m_titles[static_cast<size_t>(i)], dc, wxELLIPSIZE_END,
@@ -157,6 +166,8 @@ private:
     {
         const wxPoint p = e.GetPosition();
         const int tab = HitTab(p);
+        m_pressed = tab;
+        Refresh(false);
         if (tab < 0) return;
         const wxRect& r = m_rects[static_cast<size_t>(tab)];
         const bool onClose = m_titles.size() > 1 &&
@@ -166,6 +177,15 @@ private:
             return;
         }
         if (OnSelect) OnSelect(tab);
+    }
+
+    void OnUp(wxMouseEvent& e)
+    {
+        if (m_pressed >= 0) {
+            m_pressed = -1;
+            Refresh(false);
+        }
+        e.Skip();
     }
 
     void OnRight(wxMouseEvent& e)
@@ -183,6 +203,10 @@ private:
             const wxRect& r = m_rects[static_cast<size_t>(tab)];
             onClose = p.x >= r.GetRight() - TabPadX() - CloseZoneW() + 4;
         }
+        if (m_pressed >= 0 && tab != m_pressed) {
+            m_pressed = -1;
+            Refresh(false);
+        }
         if (tab != m_hover || onClose != m_hoverClose) {
             m_hover = tab;
             m_hoverClose = onClose;
@@ -195,6 +219,7 @@ private:
     mutable std::vector<wxRect> m_rects;
     int m_active = -1;
     int m_hover = -1;
+    int m_pressed = -1;
     bool m_hoverClose = false;
     int m_scroll = 0;
 };

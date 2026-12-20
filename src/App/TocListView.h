@@ -15,8 +15,8 @@
 #include <vector>
 
 #include "../Core/Theme.h"
-#include "TocHoverTip.h"
 #include "TocModel.h"
+#include "UiKit.h"   // v7：过滤框的 1px 输入承接器（TextSink）/ 自绘光标（CaretBlink）
 
 class TocListView : public wxPanel {
 public:
@@ -27,6 +27,19 @@ public:
     std::function<void()> OnLeave;
 
     explicit TocListView(wxWindow* parent);
+
+    // ---- v7：目录内过滤（面板顶部常驻过滤框）--------------------------------
+    // 输入即时过滤（不区分大小写的子串）；Esc 只清过滤、不关面板；
+    // 清空后行序与滚动位置回到过滤前（m_topBeforeFilter）。
+    void SetFilter(const std::string& query);
+    // 等价于在过滤框里输入（写入 1px 承接器 → on_change）：测试钩子走真实输入路径。
+    void SetFilterText(const std::string& query);
+    const std::string& GetFilter() const { return m_filter; }
+    int FilterKept() const { return m_plan.kept; }       // 过滤后行数（0 = 未过滤）
+    int FilterMatches() const { return m_plan.matches; }  // 标签命中条数
+    int ScrollTop() const { return m_top; }             // 首行下标（钩子取证用）
+    void FocusFilter();
+    bool FilterFocused() const;
 
     void SetModel(toc_model::Model model);
     const toc_model::Model& GetModel() const { return m_model; }
@@ -42,20 +55,8 @@ public:
     void ToggleNode(int node);
 
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
+    int NodeAtRow(int row) const;          // 可见行号 → 节点（钩子取证/过滤断言）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
-    // 取证用（TestHooks 合成 hover）：可见行的竖直中心与当前 hover/展开态。
-    bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
-    // 正文行距（px）：悬浮 band 的高度必须对齐它，否则会从字身中间穿过、把一行切成两半。
-    void SetBodyLinePx(int px) { m_bodyLinePx = px; }
-    int RowCenterY(int row) const { return (row - m_top) * RowH() + RowH() / 2; }
-    int HoverRow() const { return m_hover; }
-    int ExpandedRow() const { return m_expandRow; }
-    bool TipShown() const { return m_tipShown; }
-    bool TipFrameShown() const { return m_tip.FrameShown(); }
-    bool TipFrameExists() const { return m_tip.FrameExists(); }
-    bool RowTruncated(int row) const {
-        return row >= 0 && row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)];
-    }
     void ApplyTheme() { Refresh(false); }
 
 private:
@@ -71,16 +72,30 @@ private:
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(24, static_cast<int>(28 * DpiS())); }
+    int RowH() const { return std::max(26, static_cast<int>(29 * DpiS())); }
     int Em() const;                                        // 正文字号（DIP）
-    // 字号/字重分档（变体 A 度量）：卷 15/regular、篇 15/bold、章 14/regular、节 13/regular。
-    // 软光栅下没有 500/600 半档，字重只有 regular 与 bold 两档（Team 定稿）。
-    wxFont TierFont(int depth, bool group) const;
-    wxFont SerifFont(int px) const;
     int TitleGap() const { return Em() / 2; }              // 编号列→标题 0.5em
     void RebuildAxis(wxDC& dc);
     ColumnAxis Axis() const { return m_axis; }
-    int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
+    // 行区从过滤框下方开始：VisRows/RowAt/绘制原点/滚动条全部换到同一个内缩值，
+    // 否则过滤框会压住第一行、滚动条拇指也会错位。
+    // 吸顶过滤框：32 DIP（Captain 2026-12-20 定稿），本面板内部预留这 32，
+    // 外部（目录布局）不要再重复留白。
+    int FilterH() const { return std::max(28, static_cast<int>(32 * DpiS())); }
+    int ListTop() const { return FilterH(); }
+    int FieldH() const { return std::max(20, static_cast<int>(24 * DpiS())); }
+    wxRect FilterRect() const;
+    void DrawFilterBar(wxDC& dc);
+    void ApplyFilterRows();                                  // 按过滤态重算可见行
+    void OnFilterChanged();                                  // 承接器文本变化 → 应用过滤
+    bool OnFilterKey(wxKeyEvent& e);                         // Esc/↑↓/Enter/组字
+    void UpdateSinkCaret();                                  // 把 1px 承接器摆到光标处
+    int CaretShift(wxDC& dc, const wxRect& field) const;     // 长串向右滚，让插入点可见
+    int VisRows() const
+    {
+        const int listH = std::max(1, GetClientSize().GetHeight() - ListTop());
+        return std::max(1, listH / RowH());
+    }
     int BarW() const { return std::max(4, static_cast<int>(6 * DpiS())); }
     bool BarShown() const { return static_cast<int>(m_rows.size()) > VisRows(); }
     int MaxTop() const { return std::max(0, static_cast<int>(m_rows.size()) - VisRows()); }
@@ -89,15 +104,16 @@ private:
     wxRect BarRect() const;
     wxRect ThumbRect() const;
     int TriZoneW() const { return static_cast<int>(14 * DpiS()); }
-    int PadX() const { return static_cast<int>(14 * DpiS()); }
+    int PadX() const { return static_cast<int>(10 * DpiS()); }
     int RightPad() const { return static_cast<int>(24 * DpiS()); }   // 右内边距（含滚动条留白）
 
-    // 被省略号截断的行悬浮后，用单行横向延伸的提示窗显示全名（可盖到文档区，不重排布局）。
+    // 被省略号截断的行在悬浮/键盘选中后于原位置展开全名（浮层覆盖邻行，不重排布局）。
     void OnHoverTimer(wxTimerEvent&);
     void SetExpandedRow(int row);
+    void DrawExpandedOverlay(wxDC& dc);
+    std::vector<wxString> WrapLabel(wxDC& dc, const wxString& text, int maxW, int maxLines) const;
 
     void OnPaint(wxPaintEvent&);
-    void PaintRows(wxDC& dc);
     void OnDown(wxMouseEvent& e);
     void OnUp(wxMouseEvent& e);
     void OnDClick(wxMouseEvent& e);
@@ -118,12 +134,17 @@ private:
     std::vector<bool> m_truncated;     // 下标 = 可见行号：标签是否被省略号截断
     wxTimer m_hoverTimer;              // 悬浮展开延迟
     int m_expandRow = -1;              // 当前展开全名的可见行号（-1 = 无）
-    bool m_tipShown = false;           // 单行横向延伸提示窗当前是否可见（取证用）
-    TocHoverTip m_tip;                 // 悬浮全名提示（单行、可延伸出目录栏）
     int m_sel = -1;
     int m_hover = -1;
     int m_top = 0;
-    int m_bodyLinePx = 0;   // 0 = 未知，退化为行高
     bool m_dragBar = false;
     int m_dragOffset = 0;
+
+    // v7 过滤态：过滤串（UTF-8）+ 保留位图；m_topBeforeFilter 只在「过滤中」有效。
+    std::string m_filter;
+    toc_model::FilterPlan m_plan;
+    int m_topBeforeFilter = -1;
+    uikit::TextSink m_sink;      // 1px 原生编辑承接器：IME/选区/剪贴板
+    uikit::CaretBlink m_caret;   // 自绘光标闪烁
+    wxString m_caretKey;         // 光标位置签名（避免每帧重新摆承接器）
 };

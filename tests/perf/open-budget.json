@@ -1,0 +1,26 @@
+{
+  "schema": "open-budget/1",
+  "note": "打开预算守护（SIMP-21 附录 C3.1b）。判据只落比值：目标书 / 同轮对照书。绝对值在这台 4 核共享机上受 CPU 争用支配（对照书自己 2.3-6.4 s），所以 budget_ms 只做上下文打印，不做判红。阈值带余量：实测 long-txt 0.94/1.23、one-image 1.67/1.31，上限分别放到 1.6/1.6 与 2.4/2.0，只拦量级退化（例如某次改动让大书首屏翻倍）。",
+  "control": "PRINCIPLES OF GEOLOGY - Charles Lyell.epub",
+  "fixtures": "tests/fixtures/extremes",
+  "rounds": 3,
+  "budget_ms": 2000,
+  "contended_cpu_percent": 60,
+  "min_nonwhite_fraction": 0.01,
+  "min_ink_width_fraction": 0.5,
+  "min_ink_height_fraction": 0.3,
+  "targets": [
+    {
+      "name": "long-txt-100k",
+      "file": "long-chapter-100k.txt",
+      "max_open_ratio": 1.6,
+      "max_ready_ratio": 1.6
+    },
+    {
+      "name": "one-image-48mp",
+      "file": "one-image-8000x6000.epub",
+      "max_open_ratio": 2.4,
+      "max_ready_ratio": 2.0
+    }
+  ]
+}
