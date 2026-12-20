@@ -2321,7 +2321,10 @@ private:
         const wxSize d = GetDPI();
         return static_cast<int>(v * (d.y > 0 ? d.y / 96.0 : 1.0) + 0.5);
     }
-    int HeaderH() const { return S(56); }
+    // 两行头：第 1 行整宽输入框，第 2 行按语义分组横排按钮（本章/全书、上一个/下一个、取消）。
+    // 单行头时输入框只剩 ~170px，12pt 中文占位提示会被省略成「回â」——这正是
+    // 「输入框看不到文字」的来源（实测输入区 120px ≈ 7 个汉字）。
+    int HeaderH() const { return S(98); }
     bool MetaShown() const
     {
         return g_host.fbsModeFull &&
@@ -2334,16 +2337,33 @@ private:
     void Compute()
     {
         const wxSize sz = GetClientSize();
-        const int pad = S(10), top = S(9), h = S(36);
-        mode_ = wxRect(pad, top, S(132), h);
-        close_ = wxRect(sz.x - pad - S(46), top, S(46), h);
-        const int fx = mode_.GetRight() + S(8);
-        search_ = wxRect(fx, top, std::max(S(80), close_.x - S(8) - fx), h);
+        const int pad = S(10), top = S(9);
+        const int rowH = S(40);        // 整行中文（12pt）+ 上下内边距
+        const int btnH = S(32);
+        const int row2 = top + rowH + S(8);
+        // 第 1 行：输入框独占整宽。12pt 中文一行约 16px，40px 高留足上下内边距，
+        // 长句末尾与光标都不会被裁。
+        search_ = wxRect(pad, top, std::max(S(120), sz.x - 2 * pad), rowH);
+        // 第 2 行：左侧「本章/全书」分段，其后「上一个/下一个」，右侧「取消」，同一行不换行。
+        // 中间组按剩余宽算宽：窄浮层（窗口很窄时浮层会收缩到 200）下方块一起缩，仍不换行；
+        // 实在放不下（avail 不够两个最小按钮）就不画，避免与「取消」叠在一起。
+        close_ = wxRect(sz.x - pad - S(46), row2, S(46), btnH);
+        mode_ = wxRect(pad, row2, std::min(S(132), std::max(S(96), sz.x - 3 * pad - S(46))), btnH);
+        const int grpX = mode_.GetRight() + S(12);
+        const int avail = close_.x - S(8) - grpX;
+        const int navW = std::clamp((avail - S(6)) / 2, S(40), S(56));
+        if (avail >= navW * 2 + S(6)) {
+            prev_ = wxRect(grpX, row2, navW, btnH);
+            next_ = wxRect(prev_.GetRight() + S(6), row2, navW, btnH);
+        } else {
+            prev_ = wxRect();
+            next_ = wxRect();
+        }
         // 字段内右侧清除（×）：有输入时才出现。
         const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
         clear_ = wxRect();
         if (!val.empty())
-            clear_ = wxRect(search_.GetRight() - S(28), top + S(6), S(24), h - S(12));
+            clear_ = wxRect(search_.GetRight() - S(28), top + S(10), S(24), rowH - S(20));
         meta_ = wxRect(0, HeaderH(), sz.x, MetaH());
         cancel_ = wxRect();
         if (g_host.fbsCancelVisible) {
@@ -2395,6 +2415,19 @@ private:
             cv.Text(s, r.x + (r.width - cv.Measure(s, f).x) / 2,
                     r.y + (r.height - cv.Measure(s, f).y) / 2, f,
                     on ? onAccent : uikit::Col(t.text_secondary));
+        }
+
+        // 上一个 / 下一个：与「取消」同款胶囊，hover 用强调色描边。
+        for (int i = 0; i < 2 && !prev_.IsEmpty(); ++i) {
+            const wxRect& r = i == 0 ? prev_ : next_;
+            const int hot = (i == 0 ? 5 : 6);
+            const bool on = hover_ == hot;
+            cv.Round(r, S(9), uikit::Col(on ? t.hover_bg : t.find_popup_bg));
+            cv.RoundStroke(r, S(9), uikit::Col(on ? t.accent : t.border), on ? 1.5 : 1.1);
+            const wxString s2 = tr_label(i == 0 ? "ui.find.prev" : "ui.find.next");
+            cv.Text(s2, r.x + (r.width - cv.Measure(s2, f).x) / 2,
+                    r.y + (r.height - cv.Measure(s2, f).y) / 2, f,
+                    uikit::Col(on ? t.text_primary : t.text_secondary));
         }
 
         // 输入字段（12pt：原 10.5 在 125% 缩放下偏小，选中/光标都难辨认）
@@ -2582,8 +2615,12 @@ private:
         else if (g_host.fbsCancelVisible && cancel_.Contains(p)) h = 2;
         else if (close_.Contains(p)) h = 3;
         else if (!clear_.IsEmpty() && clear_.Contains(p)) h = 4;
+        else if (!prev_.IsEmpty() && prev_.Contains(p)) h = 5;
+        else if (!next_.IsEmpty() && next_.Contains(p)) h = 6;
         if (h != hover_) { hover_ = h; Refresh(false); }
         const bool hand = mode_.Contains(p) || close_.Contains(p) ||
+                          (!prev_.IsEmpty() && prev_.Contains(p)) ||
+                          (!next_.IsEmpty() && next_.Contains(p)) ||
                           (!clear_.IsEmpty() && clear_.Contains(p)) ||
                           (g_host.fbsCancelVisible && cancel_.Contains(p));
         SetCursor(hand ? wxCursor(wxCURSOR_HAND)
@@ -2608,6 +2645,11 @@ private:
                     run_find_impl();
                 }
             }
+            Refocus();
+            return;
+        }
+        if ((!prev_.IsEmpty() && prev_.Contains(p)) || (!next_.IsEmpty() && next_.Contains(p))) {
+            find_next_impl(next_.Contains(p));
             Refocus();
             return;
         }
@@ -2649,7 +2691,7 @@ private:
         Refocus();
     }
 
-    wxRect mode_, search_, meta_, cancel_, clear_, close_, list_;
+    wxRect mode_, search_, meta_, cancel_, clear_, close_, list_, prev_, next_;
     int hover_ = -1;
     int textOff_ = 0;            // 输入文本的水平滚动量（保证插入点可见）
     wxString lastVal_;           // 上次绘制的值/插入点：变化时重置光标闪烁
