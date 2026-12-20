@@ -1404,8 +1404,11 @@ static void poll_test_hooks_body()
                 const int page_cols = vertical_page_columns(vertical_page_width());
                 const float page_w2 = static_cast<float>(page_cols) * pitch2;
                 const float ink_w2 = static_cast<float>(g_cfg.font_size);
-                const float box_l = doc_point_to_client(0.0f, 0.0f).x;
-                const float box_r = doc_point_to_client(page_w2, 0.0f).x;
+                // 版心盒在文档坐标里是 [−scroll, pageW−scroll]（屏幕上固定），
+                // 不能用 doc 0 / pageW（那两者会随滚动一起漂，数字看着像几千）。
+                const float scroll_now = g_host.active->verticalScrollX;
+                const float box_l = doc_point_to_client(-scroll_now, 0.0f).x;
+                const float box_r = doc_point_to_client(page_w2 - scroll_now, 0.0f).x;
                 int visible_cols = 0;
                 int straddle = 0;
                 for (const auto& col2 : layout.columns) {

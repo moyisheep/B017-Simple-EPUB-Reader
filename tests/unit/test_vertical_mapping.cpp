@@ -152,6 +152,64 @@ int main()
               "empty layout column_left is NaN");
     }
 
+    // ---- 7. 逐列字形不丢字：源字节偏移按阅读序严格递增，且只在空白处留空档 ----
+    // 真机「页 = 整列」的绘制过滤以列为单位（整列进出），所以「不丢字」等价于
+    // 「layout 里每一列的字形源偏移首尾相接，缺的只能是 \n / \r / \t / ' '」。
+    // 这是绘制侧无法自证的一条：像素只能看到「这一列画全了」，看不到「没有漏列」。
+    {
+        const std::string para =
+            "\xE5\xA4\xA9\xE5\x9C\xB0\xE7\x8E\x84\xE9\xBB\x84\xEF\xBC\x8C"
+            "\xE5\xAE\x87\xE5\xAE\x99\xE5\x9C\xB0\xE7\x8E\x84\xE3\x80\x82";
+        const std::string src = para + "\n" + para + "\n" + para + "\n" + para;
+        Built d = build(src, fs, lh, gap, col_h);
+        check(d.layout.columns.size() >= 3,
+              "multi-paragraph text spans several columns (case is not trivial)");
+        std::vector<std::size_t> seq;
+        for (std::size_t c = 0; c < d.layout.columns.size(); ++c) {
+            for (const auto& g : d.layout.columns[c].glyphs) seq.push_back(g.source_offset);
+        }
+        bool increasing = !seq.empty();
+        for (std::size_t i = 1; i < seq.size(); ++i) {
+            if (seq[i] <= seq[i - 1]) increasing = false;
+        }
+        check(increasing, "glyph source offsets increase strictly in reading order");
+
+        int pairs = 0;
+        int whitespace_gaps = 0;
+        for (std::size_t c = 0; c + 1 < d.layout.columns.size(); ++c) {
+            const auto& right = d.layout.columns[c];
+            const auto& left = d.layout.columns[c + 1];
+            if (right.glyphs.empty() || left.glyphs.empty()) continue;
+            ++pairs;
+            const std::size_t tail = right.glyphs.back().source_offset;
+            const std::size_t head = left.glyphs.front().source_offset;
+            // tail 是「那一个字的起始字节」，空档要从它自己的末字节之后算起。
+            std::size_t tail_len = 1;
+            if (tail < src.size()) {
+                const unsigned char lead = static_cast<unsigned char>(src[tail]);
+                if ((lead & 0xE0) == 0xC0) tail_len = 2;
+                else if ((lead & 0xF0) == 0xE0) tail_len = 3;
+                else if ((lead & 0xF8) == 0xF0) tail_len = 4;
+            }
+            bool only_space = true;
+            for (std::size_t k = tail + tail_len; k + 1 < head && k < src.size(); ++k) {
+                const char b = src[k];
+                if (b != '\n' && b != '\r' && b != '\t' && b != ' ') only_space = false;
+            }
+            if (only_space) {
+                ++whitespace_gaps;
+            } else {
+                std::printf("  gap col%zu tail=%zu head=%zu bytes=", c, tail, head);
+                for (std::size_t k = tail + tail_len; k + 1 < head && k < src.size(); ++k) {
+                    std::printf("%02X ", static_cast<unsigned char>(src[k]));
+                }
+                std::printf("\n");
+            }
+        }
+        check(pairs > 0 && whitespace_gaps == pairs,
+              "gaps between adjacent columns contain only whitespace bytes");
+    }
+
     std::printf("vertical_mapping: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
