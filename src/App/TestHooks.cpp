@@ -1614,6 +1614,72 @@ static void poll_test_hooks_body()
             }
         }
         // 目录栏无头取证：自绘列表可直接离屏重绘到内存 DC（跨平台，无 PrintWindow）。
+        // 目录栏键盘导航取证：逐行送 ↑/↓/←/→/Home/End/Return 给目录视图，
+        // 每步记录「选中节点 / 可见行数 / 当前 spine」，用来验证键盘上下移动、
+        // 左右折叠展开与回车跳转（不依赖鼠标注入）。
+        if (std::filesystem::exists(dir + "sr_test_toc_key.txt")) {
+            std::vector<std::string> keys;
+            {
+                std::ifstream f(dir + "sr_test_toc_key.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                        line.pop_back();
+                    if (!line.empty()) keys.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_toc_key.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_key_dump.txt", std::ios::trunc);
+            if (rf) {
+                rf << "toc=" << (g_host.toc ? 1 : 0)
+                   << " rows=" << (g_host.toc ? g_host.toc->RowCount() : 0)
+                   << " spine0=" << g_host.active->cur_spine << "\n";
+                rf.flush();
+            }
+            if (g_host.toc) {
+                g_host.toc->SetFocus();
+                int step = 0;
+                for (const std::string& k : keys) {
+                    int code = WXK_NONE;
+                    if (k == "up") code = WXK_UP;
+                    else if (k == "down") code = WXK_DOWN;
+                    else if (k == "left") code = WXK_LEFT;
+                    else if (k == "right") code = WXK_RIGHT;
+                    else if (k == "home") code = WXK_HOME;
+                    else if (k == "end") code = WXK_END;
+                    else if (k == "return") code = WXK_RETURN;
+                    if (code == WXK_NONE) {
+                        if (rf) {
+                            rf << "step" << step << " key=" << k << " skipped=1\n";
+                            rf.flush();
+                        }
+                        ++step;
+                        continue;
+                    }
+                    wxKeyEvent ev(wxEVT_KEY_DOWN, code);
+                    ev.SetEventObject(g_host.toc);
+                    g_host.toc->ProcessEvent(ev);
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    const int sel = g_host.toc->SelectedNode();
+                    std::string label;
+                    const toc_model::Model& m = g_host.toc->GetModel();
+                    if (sel >= 0 && sel < static_cast<int>(m.nodes.size()))
+                        label = m.nodes[static_cast<size_t>(sel)].label;
+                    if (rf) {
+                        rf << "step" << step << " key=" << k << " sel=" << sel
+                           << " rows=" << g_host.toc->RowCount()
+                           << " spine=" << g_host.active->cur_spine
+                           << " label=" << label << "\n";
+                        rf.flush();
+                    }
+                    ++step;
+                }
+                if (rf) {
+                    rf << "done=1\n";
+                    rf.flush();
+                }
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
             std::string name;
             { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }

@@ -21,6 +21,7 @@ TocListView::TocListView(wxWindow* parent)
     Bind(wxEVT_PAINT, &TocListView::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &TocListView::OnDown, this);
     Bind(wxEVT_LEFT_UP, &TocListView::OnUp, this);
+    Bind(wxEVT_LEFT_DCLICK, &TocListView::OnDClick, this);
     Bind(wxEVT_MOTION, &TocListView::OnMotion, this);
     Bind(wxEVT_LEAVE_WINDOW, &TocListView::OnLeaveWindow, this);
     Bind(wxEVT_MOUSEWHEEL, &TocListView::OnWheel, this);
@@ -63,36 +64,15 @@ int TocListView::Em() const
 // 轴的位置只由「目录里最深的编号」和侧栏宽决定，与层级、具体行、展开态无关，
 // 所以任意层级的编号右边缘与标题左边缘各自成一条直线。深层编号放不下完整形式时
 // 按 pick_number_form 降段显示（完整路径由悬浮展开给出）。
-void TocListView::RebuildAxis(wxDC& dc)
+void TocListView::RebuildAxis(wxDC&)
 {
+    // v6 变体 1（单列列表式）：没有编号列，标题从左边距起排；编号并入标题行，
+    // 页码右对齐到侧栏右内边距处。轴只剩「标题起点」一个量。
     m_axisStale = false;
     m_axis = ColumnAxis{};
-    m_numberForm.assign(m_model.nodes.size(), static_cast<int>(toc_model::NumberForm::full));
-    if (m_model.nodes.empty()) return;
-
-    const wxFont base = GetFont();
-    dc.SetFont(base);
-    int maxFull = 0;
-    for (const auto& n : m_model.nodes) {
-        if (n.number.empty()) continue;   // 说明行无编号，不参与列宽
-        maxFull = std::max(maxFull, dc.GetTextExtent(wxString::FromUTF8(n.number.c_str())).x);
-    }
-    const toc_model::ColumnPlan plan = toc_model::plan_column(maxFull, ContentW(), Em());
-
-    for (size_t i = 0; i < m_model.nodes.size(); ++i) {
-        const toc_model::Node& n = m_model.nodes[i];
-        if (n.number.empty()) continue;
-        const int full = dc.GetTextExtent(wxString::FromUTF8(n.number.c_str())).x;
-        const int two = dc.GetTextExtent(wxString::FromUTF8(n.number_short.c_str())).x;
-        const int tail = dc.GetTextExtent(wxString::FromUTF8(n.number_tail.c_str())).x;
-        m_numberForm[i] = static_cast<int>(toc_model::pick_number_form(plan.width, full, two, tail));
-    }
-
-    // 折叠三角列对所有行都保留（叶子行留空），否则有无子项会让编号列错位。
-    const int gutter = PadX() + TriZoneW();
-    m_axis.column_width = plan.width;
-    m_axis.number_end = gutter + plan.width;
-    m_axis.title_x = m_axis.number_end + TitleGap();
+    m_axis.column_width = 0;
+    m_axis.number_end = PadX();
+    m_axis.title_x = PadX();
 }
 
 // ---- 悬浮原位展开 ----------------------------------------------------------
@@ -336,16 +316,26 @@ void TocListView::OnPaint(wxPaintEvent&)
     const int rowH = RowH();
     const int vis = VisRows();
     const int padX = PadX();
-    const int railGap = static_cast<int>(10 * DpiS());   // 细轨间距沿用原有表达
-    const int triW = TriZoneW();
-    const int availW = ContentW();
+    const int pageRight = std::max(padX, sz.x - RightPad());   // 220 宽侧栏 → 页码右缘 196
+    const int pageGap = PageGap();
 
     if (m_axisStale) RebuildAxis(dc);
     if (m_truncated.size() != m_rows.size()) m_truncated.assign(m_rows.size(), false);
 
-    wxFont baseFont = GetFont();
-    wxFont boldFont = baseFont;
-    boldFont.MakeBold();
+    wxFont chapterFont = GetFont();
+    wxFont groupFont = chapterFont;
+    groupFont.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
+    groupFont.MakeBold();
+    wxFont chapterSelFont = chapterFont;
+    chapterSelFont.MakeBold();
+    wxFont pageFont = chapterFont;
+    pageFont.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
+
+    // 页码列的固定占位：三位数宽，短页码也右对齐到同一条线上（页码永不被标题挤掉）。
+    dc.SetFont(pageFont);
+    const int pageColW = std::max(static_cast<int>(22 * DpiS()),
+                                  dc.GetTextExtent(wxString::FromUTF8("999")).x);
+    const int titleMaxX = std::max(padX + Em() * 3, pageRight - pageColW - pageGap);
 
     for (int i = 0; i < vis; ++i) {
         const int row = m_top + i;
@@ -355,86 +345,72 @@ void TocListView::OnPaint(wxPaintEvent&)
         const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
         const int y = i * rowH;
         const bool selected = r.node == m_sel;
-        const bool group = !n.children.empty();
+        // 卷行 = 顶级分组行：小字重600 + 第三档灰度，上方 1px 分隔线（不进滚动条留白）。
+        const bool group = !n.children.empty() && r.depth == 0;
 
         if (selected) {
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.accent_soft)));
             dc.DrawRectangle(0, y, sz.x, rowH);
-            dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRectangle(0, y, 2, rowH);
         } else if (row == m_hover) {
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.hover_bg)));
             dc.DrawRectangle(0, y, sz.x, rowH);
         }
 
-        // 左侧细轨：最多两级（沿用已有表达，不改视觉），连续贯穿行高。
-        const int levels = std::min(r.depth, kMaxRailLevels);
-        dc.SetPen(wxPen(col(tk.border), 1));
-        for (int l = 0; l < levels; ++l) {
-            const int x = padX + l * railGap;
-            dc.DrawLine(x, y, x, y + rowH);
+        if (group && row > m_top) {
+            dc.SetPen(wxPen(col(tk.border), 1));
+            dc.DrawLine(padX, y, pageRight, y);
+        } else if (group && row == 0) {
+            dc.SetPen(wxPen(col(tk.border), 1));
+            dc.DrawLine(padX, y, pageRight, y);
         }
 
-        const ColumnAxis axis = Axis();
-        // 三角列紧贴编号列左侧；叶子行同位置留空，保证任意层级编号左边缘一致。
-        const int triX = axis.number_end - axis.column_width - triW;
-
-        // 折叠三角（仅分组行）：自绘小三角，避免依赖平台树控件。
-        if (group) {
-            const int cx = triX + triW / 2;
-            const int cy = y + rowH / 2;
-            const int half = std::max(3, triW / 4);
+        // 当前章：左侧 2px 竖条（x=4，上下内缩 7）。
+        if (selected) {
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.text_secondary)));
-            wxPoint tri[3];
-            if (n.expanded) {
-                tri[0] = wxPoint(cx - half, cy - half / 2);
-                tri[1] = wxPoint(cx + half, cy - half / 2);
-                tri[2] = wxPoint(cx, cy + half);
-            } else {
-                tri[0] = wxPoint(cx - half / 2, cy - half);
-                tri[1] = wxPoint(cx + half, cy);
-                tri[2] = wxPoint(cx - half / 2, cy + half);
-            }
-            dc.DrawPolygon(3, tri);
+            dc.SetBrush(wxBrush(col(tk.accent)));
+            dc.DrawRectangle(static_cast<int>(4 * DpiS()), y + 7, std::max(2, static_cast<int>(2 * DpiS())),
+                             std::max(2, rowH - 14));
         }
 
-        dc.SetFont(baseFont);
+        dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
         const int textH = dc.GetCharHeight();
         const int textY = y + (rowH - textH) / 2;
 
-        // 层级编号（次要色）：右对齐到全书轴线，位数不同的编号右边缘仍成一条直线。
-        const std::string& number = [&]() -> const std::string& {
-            switch (static_cast<toc_model::NumberForm>(m_numberForm[r.node])) {
-            case toc_model::NumberForm::two_segments: return n.number_short;
-            case toc_model::NumberForm::tail:         return n.number_tail;
-            default:                                  return n.number;
-            }
-        }();
-        if (!number.empty()) {
-            const wxString num = wxString::FromUTF8(number.c_str());
-            dc.SetTextForeground(col(tk.text_secondary));
-            dc.DrawText(num, axis.number_end - dc.GetTextExtent(num).x, textY);
+        // 层级编号并入标题行（不单列）：标签自带编号时不重复画。
+        int x = padX;
+        const std::string prefix = toc_model::inline_prefix(n);
+        dc.SetTextForeground(col(tk.text_muted));
+        if (!prefix.empty()) {
+            const wxString pre = wxString::FromUTF8(prefix.c_str());
+            dc.DrawText(pre, x, textY);
+            x += dc.GetTextExtent(pre).x + std::max(2, Em() / 3);
         }
 
-        // 标签：分组行加粗；从轴线右侧固定间距起排，可用宽不足时尾部省略。
-        dc.SetFont(group ? boldFont : baseFont);
+        // 标题：截断在页码前，页码位置不受影响；三级（深度≥2）用第三档灰度。
+        dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
         const wxString label = wxString::FromUTF8(n.label.c_str());
         wxString shown = label;
-        const int room = std::max(0, padX + availW - axis.title_x);
+        const int room = std::max(0, titleMaxX - x);
         while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
             shown.RemoveLast();
         if (shown != label) shown += wxT("…");
         m_truncated[static_cast<size_t>(row)] = shown != label;
-        dc.SetTextForeground(col(n.note ? tk.text_secondary : tk.text_primary));
-        dc.DrawText(shown, axis.title_x, textY);
 
-        // 仅分组行底部 hairline。
-        if (group) {
-            dc.SetPen(wxPen(col(tk.border), 1));
-            dc.DrawLine(0, y + rowH - 1, sz.x, y + rowH - 1);
+        const auto& ink = group   ? tk.text_muted
+                                      : n.note ? tk.text_secondary
+                                      : (r.depth >= 2 ? tk.text_secondary : tk.text_primary);
+        dc.SetTextForeground(col(ink));
+        dc.DrawText(shown, x, textY);
+
+        // 页码：右对齐到固定线，与标题间距 10，标题被截断时仍完整可见。
+        const std::string page = toc_model::page_label(n);
+        if (!page.empty()) {
+            dc.SetFont(pageFont);
+            dc.SetTextForeground(col(tk.text_muted));
+            const wxString pg = wxString::FromUTF8(page.c_str());
+            dc.DrawText(pg, pageRight - dc.GetTextExtent(pg).x, y + (rowH - dc.GetCharHeight()) / 2);
         }
     }
 
@@ -477,14 +453,24 @@ void TocListView::OnDown(wxMouseEvent& e)
     const int node = m_rows[static_cast<size_t>(row)].node;
     const toc_model::Node& n = m_model.nodes[static_cast<size_t>(node)];
     // 三角列紧贴编号列左侧，位置与绘制同口径（单轴，与层级无关）。
-    const int triX = PadX();
-    if (!n.children.empty() && p.x >= triX - 2 && p.x <= triX + TriZoneW()) {
-        ToggleNode(node);   // 三角区只折叠/展开，不导航
-        return;
-    }
     if (n.note) return;      // 说明行不可导航
     SetSelectedNode(node, false);
     if (OnActivate) OnActivate(node);
+}
+
+// v6：不再画折叠三角（左边界唯一、标题从 x=10 起排），分组行的折叠交给
+// 双击与键盘左右键，单击仍是导航。
+void TocListView::OnDClick(wxMouseEvent& e)
+{
+    const int row = RowAt(e.GetPosition());
+    if (row >= 0 && row < static_cast<int>(m_rows.size())) {
+        const int node = m_rows[static_cast<size_t>(row)].node;
+        if (toc_model::has_children(m_model, node)) {
+            ToggleNode(node);
+            return;
+        }
+    }
+    e.Skip();
 }
 
 void TocListView::OnUp(wxMouseEvent& e)

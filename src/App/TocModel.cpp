@@ -250,3 +250,41 @@ NumberForm pick_number_form(int column_width, int full_width, int two_width, int
 }
 
 } // namespace toc_model
+
+// ---- v6 变体 1（单列列表式） -------------------------------------------------
+
+namespace toc_model {
+
+RowLayout row_layout(int width, int pad, int right_pad, int page_width, int gap)
+{
+    RowLayout out;
+    out.page_right = std::max(pad, width - right_pad);
+    out.title_x = pad;
+    out.title_right = std::max(out.title_x, out.page_right - std::max(0, page_width) - std::max(0, gap));
+    return out;
+}
+
+bool label_has_number(const std::string& label)
+{
+    std::size_t i = 0;
+    while (i < label.size() && (label[i] == ' ' || label[i] == '	')) ++i;
+    if (i >= label.size()) return false;
+    const unsigned char c = static_cast<unsigned char>(label[i]);
+    if (c >= '0' && c <= '9') return true;
+    // 「第X章 / 第X节 / 第X卷」：标签自带中文编号
+    return label.compare(i, 3, "ç¬¬") == 0;   // UTF-8「第」
+}
+
+std::string inline_prefix(const Node& n)
+{
+    if (n.note || n.number.empty() || label_has_number(n.label)) return std::string();
+    return n.number;
+}
+
+std::string page_label(const Node& n)
+{
+    if (n.spine < 0) return std::string();
+    return std::to_string(n.spine + 1);
+}
+
+} // namespace toc_model
