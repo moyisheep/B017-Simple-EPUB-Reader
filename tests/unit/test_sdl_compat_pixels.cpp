@@ -338,6 +338,8 @@ int main()
                 }
             }
         }
+    }
+
     // ---- wxIconBundle 不再静默丢弃图标对象 ----
     // 旧实现里 AddIcon(const wxIcon&) 是空体：UiKit::ApplyAppIcon 的 wxIcon 兜底
     // 分支加进去等于没加（GetIconCount 不增、GetIcon 取不回）。这里锁住「登记即可
