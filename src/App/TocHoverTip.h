@@ -30,6 +30,7 @@ public:
     const wxString& Text() const { return m_text; }
     int TextWidth() const { return m_textW; }        // 墨迹宽（见 MeasureInkWidth）
     int TextAdvanceW() const { return m_textAdv; }   // 排版推进宽（GetTextExtent）
+    bool Clipped() const { return m_clipped; }       // 一屏装不下 → 已截断并加省略号
     int FrameClientW() const { return m_frame ? m_frame->GetClientSize().x : 0; }
     int RequestedW() const { return m_reqW; }
     int PadPx() const;
@@ -50,6 +51,7 @@ private:
     int m_textAdv = 0;
     int m_minW = 0;
     int m_reqW = 0;
+    bool m_clipped = false;
     int m_h = 0;
     bool m_visible = false;
 };

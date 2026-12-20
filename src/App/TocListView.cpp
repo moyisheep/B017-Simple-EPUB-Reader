@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 namespace {
@@ -522,6 +523,10 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
     const bool gapOk = textDriven ? (gap >= 8 && gap <= 9) : (sr.width == floorW && gap >= 8);
     // 判据 2：band 的实测宽度必须等于请求宽（否则合成图画的不是真覆盖窗）。
     const bool sizeOk = m_tip.RequestedW() == sr.width && m_tip.FrameClientW() == sr.width;
+    // 判据 2b：band 绝不超过「屏宽 − 左右各 8px」——超一屏的标题必须收口 + 省略号，不许甩到屏幕外。
+    const wxRect screenRect = wxDisplay(wxDisplay().GetFromPoint(sr.GetTopLeft())).GetGeometry();
+    const int screenMaxW = screenRect.width > 0 ? screenRect.width - 16 : sr.width;
+    const bool widthLimOk = sr.width <= screenMaxW;
 
     if (diag) {
         *diag = std::string("gap=") + std::to_string(gap) + (gapOk ? " PASS" : " FAIL") +
@@ -531,12 +536,23 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
                 " text_ink_w=" + std::to_string(textW) + " char_h=" +
                 std::to_string(charH) + " req_w=" + std::to_string(m_tip.RequestedW()) +
                 " frame_cw=" + std::to_string(m_tip.FrameClientW()) + " size=" +
-                (sizeOk ? "ok" : "MISMATCH") + " scale=" + std::to_string(scale) +
+                (sizeOk ? "ok" : "MISMATCH") + " clipped=" + (m_tip.Clipped() ? "1" : "0") +
+                " tip_len=" + std::to_string(m_tip.Text().length()) + " tip_tail=" + [&] {
+                    char buf[24];
+                    const wxString& t = m_tip.Text();
+                    const size_t n = t.length();
+                    const unsigned int a = n >= 2 ? static_cast<unsigned int>(t[n - 2]) : 0u;
+                    const unsigned int b = n >= 1 ? static_cast<unsigned int>(t[n - 1]) : 0u;
+                    std::snprintf(buf, sizeof(buf), "%04X_%04X", a, b);
+                    return std::string(buf);
+                }() +
+                " screen_w=" + std::to_string(screenRect.width) + " width_lim=" +
+                (widthLimOk ? "ok" : "OVER") + " scale=" + std::to_string(scale) +
                 " at=" + std::to_string(at.x) + "," + std::to_string(at.y) + " stray_px=" +
                 std::to_string(stray) + " text_ink=" + std::to_string(textInk);
     }
     const bool saved = bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG);
-    return saved && gapOk && sizeOk && stray == 0 && textInk > 0;
+    return saved && gapOk && sizeOk && widthLimOk && stray == 0 && textInk > 0;
 }
 
 void TocListView::OnHoverTimer(wxTimerEvent&)
