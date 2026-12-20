@@ -479,3 +479,16 @@ target_compile_definitions(test_font_fallback PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_font_fallback PRIVATE core render platform)
 target_compile_features(test_font_fallback PRIVATE cxx_std_17)
 add_test(NAME font_fallback COMMAND test_font_fallback)
+
+# 字体切换的读者视角证据探针：同一本真实中文书的同一章，只切 font-family 渲染两张 PNG，
+# 并打印每行字数 / 行高 / 实测行距。参数：<book> [out_dir]。
+add_executable(font_switch_probe tests/unit/font_switch_probe.cpp)
+target_include_directories(font_switch_probe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+)
+target_compile_definitions(font_switch_probe PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(font_switch_probe PRIVATE core render platform)
+target_compile_features(font_switch_probe PRIVATE cxx_std_17)
