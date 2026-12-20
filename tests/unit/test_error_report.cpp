@@ -8,6 +8,7 @@
 #include "../Core/Lang.h"
 
 #include <cstdio>
+#include <fstream>
 #include <string>
 
 static int g_fail = 0;
@@ -77,8 +78,35 @@ static notify::LoadFailureInfo make_failure()
     return f;
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    // 回归模式：`test_error_report --paths <文件>` 逐行跑 shorten_path，
+    // 只报计数与最坏值（语料回归用，不进正常断言流程）。
+    if (argc >= 3 && std::string(argv[1]) == "--paths") {
+        std::ifstream in(argv[2], std::ios::binary);
+        if (!in) {
+            std::printf("paths: cannot open %s\n", argv[2]);
+            return 2;
+        }
+        std::size_t total = 0, invalid = 0, over = 0, empty = 0, maxBytes = 0;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            ++total;
+            const std::string out = errorreport::shorten_path(line);
+            if (out.empty()) ++empty;
+            if (out.size() > 52) ++over;
+            if (!valid_utf8(out)) {
+                ++invalid;
+                if (invalid <= 5) std::printf("INVALID: %s\n", out.c_str());
+            }
+            if (out.size() > maxBytes) maxBytes = out.size();
+        }
+        std::printf("paths=%zu ok=%zu invalid=%zu over=%zu empty=%zu max_bytes=%zu\n",
+                    total, total - invalid - over - empty, invalid, over, empty, maxBytes);
+        return (invalid || over) ? 1 : 0;
+    }
     // 1) meta_rows：三行都出现，且值被转义。
     //    不假设语言包是否存在于 exe 同目录（有表则是中文标签，无表则是 fallback），
     //    所以只数行、只查值，不查标签文案。
@@ -216,6 +244,84 @@ int main()
         const std::string shortName = errorreport::shorten_path(longName);
         CHECK(shortName.size() <= 52);
         CHECK(shortName.size() > 5 && shortName.substr(shortName.size() - 5) == ".djvu");
+    }
+
+    // 6) shorten_path 的 UTF-8 边界：按字节预算切片绝不能切在汉字中间。
+    //    语料里最常见的是「中文目录 + 中文文件名」，而随机一条路径若落在字符
+    //    边界上（DRM 那本就恰好如此），只测一本必然漏 —— 所以这里同时断言
+    //    「≤ 52 字节」与「结果本身是合法 UTF-8」。
+    {
+        // 纯中文深目录 + 中文文件名：父目录前缀会被砍，砍点极易落在汉字中间
+        const std::string cn =
+            "C:/用户/桌面/电子书资料/数学/All the Mathematics You Missed - 加里蒂 佩德森"
+            "/扫描版-高等数学精选.djvu";
+        const std::string cnShort = errorreport::shorten_path(cn);
+        CHECK(cnShort.size() <= 52);
+        CHECK(valid_utf8(cnShort));
+        CHECK(contains(cnShort, "/"));
+
+        // 中英混排（目录中文、文件名英文）：文件名必须整段保留
+        const std::string mixed =
+            "C:/用户/桌面/电子书资料/数学/线性代数/Linear Algebra Done Right - Axler.djvu";
+        const std::string mixedShort = errorreport::shorten_path(mixed);
+        CHECK(mixedShort.size() <= 52);
+        CHECK(valid_utf8(mixedShort));
+        CHECK(contains(mixedShort, "Linear Algebra Done Right - Axler.djvu"));
+
+        // 反向用例：文件名本身超长且以汉字结尾 —— 保留结尾时不能留半个字
+        const std::string cnLongName =
+            "C:/x/" + std::string(20, 'n') + "中文文件名超长测试案例专用于边界验证.djvu";
+        const std::string cnLongShort = errorreport::shorten_path(cnLongName);
+        CHECK(cnLongShort.size() <= 52);
+        CHECK(valid_utf8(cnLongShort));
+        CHECK(cnLongShort.size() > 5 && cnLongShort.substr(cnLongShort.size() - 5) == ".djvu");
+
+        // 4 字节序列分支：真实语料里没有 CJK 扩展区/emoji 文件名，只能靠合成用例。
+        // 起点若落在 4 字节字符的中间，utf8_align_start 必须一路前移到它的首字节。
+        const std::string emoji =
+            "C:/用户/桌面/电子书资料/数学/线性代数/教材📚线性代数及其应用第三版.djvu";
+        const std::string emojiShort = errorreport::shorten_path(emoji);
+        CHECK(emojiShort.size() <= 52);
+        CHECK(valid_utf8(emojiShort));
+    }
+
+    // 7) 反向守卫（对着修复前的语义断）：把「纯字节切片」的旧实现留在测试里当参考，
+    //    要求同一批中文路径在旧实现下必须产出非法 UTF-8、在新实现下必须合法。
+    //    语义按 SIMP-21 的固定口径：纯字节切片 + max_len=52 + 「正好 52 不截断」。
+    //    只断「旧实现有红」不够，还要断「新实现全绿」，否则把参考实现做成一律非法也能过。
+    {
+        auto old_shorten = [](const std::string& path, std::size_t max_len) {
+            std::string p = path;
+            for (char& c : p) { if (c == '\\') c = '/'; }
+            while (!p.empty() && p.back() == '/') p.pop_back();
+            if (p.size() <= max_len) return p;
+            const std::size_t last = p.rfind('/');
+            const std::string name = (last == std::string::npos) ? p : p.substr(last + 1);
+            std::string parent;
+            if (last != std::string::npos) {
+                const std::size_t prev = (last == 0) ? std::string::npos : p.rfind('/', last - 1);
+                parent = (prev == std::string::npos) ? p.substr(0, last) : p.substr(prev + 1, last - prev - 1);
+            }
+            const std::string tail = parent.empty() ? name : parent + "/" + name;
+            if (tail.size() + 3 <= max_len) return "..." + tail;
+            if (name.size() + 3 >= max_len) return "..." + name.substr(name.size() - (max_len - 3));
+            const std::size_t keep = max_len - 3 - 1 - name.size();
+            return "..." + parent.substr(parent.size() - keep) + "/" + name;
+        };
+
+        // 三条来自真实语料的形状（深中文目录 + 长中文书名），截断点落在汉字中间
+        const std::string samples[] = {
+            "C:/用户/桌面/电子书资料/数学/线性代数/线性代数及其应用第三版 - 中文翻译组.djvu",
+            "C:/用户/桌面/现代汉语语法研究/现代汉语语法研究教程 - 陆俭明.epub",
+            "D:/文档/扫描件/高等数学精选习题集（上册）第三版修订版 - 高等教育出版社.djvu",
+        };
+        for (const std::string& s : samples) {
+            const std::string byOld = old_shorten(s, 52);
+            const std::string byNew = errorreport::shorten_path(s, 52);
+            CHECK(!valid_utf8(byOld));   // 参考实现：必须被这个缺陷打中
+            CHECK(valid_utf8(byNew));    // 现实现：必须干净
+            CHECK(byNew.size() <= 52);
+        }
     }
 
     if (g_fail == 0) std::printf("test_error_report: OK\n");
