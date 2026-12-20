@@ -178,26 +178,34 @@ int main()
         CHECK(titleX + 1 <= 200);              // 标题至少还留得出可用宽
     }
 
-    // ---- v6 变体 1（单列列表式）行几何：左边界唯一、页码永不被挤掉 --------------
+    // ---- v6 变体 1（单列列表式）行几何：左边界唯一、标题吃满整栏 ---------------
     {
-        // 220 侧栏 + 左内边距 10 + 右内边距 24 + 页码列 22 + 间距 10
-        const toc_model::RowLayout lay = toc_model::row_layout(220, 10, 24, 22, 10);
+        // 220 侧栏 + 左内边距 10 + 右内边距 24（只留滚动条空位）
+        const toc_model::RowLayout lay = toc_model::row_layout(220, 10, 24);
         CHECK(lay.title_x == 10);            // 标题从左边距起排（没有编号列、没有缩进）
-        CHECK(lay.page_right == 196);        // 页码右缘 x=196
-        CHECK(lay.title_right == 164);       // 页码列 22 + 间距 10 让出来
-        CHECK(lay.title_width() == 154);     // = 规范里的「标题可用宽 ≈154」
+        CHECK(lay.title_right == 196);       // 右界 = 侧栏宽 - 右内边距
+        CHECK(lay.title_width() == 186);     // 右列删除后标题吃满（原 154 是给页码列留的）
 
         // 窄侧栏：标题仍从 10 起排，可用宽随侧栏收缩
-        const toc_model::RowLayout narrow = toc_model::row_layout(120, 10, 24, 22, 10);
+        const toc_model::RowLayout narrow = toc_model::row_layout(120, 10, 24);
         CHECK(narrow.title_x == 10);
-        CHECK(narrow.page_right == 96);
-        CHECK(narrow.title_right == 64);
-        CHECK(narrow.title_width() == 54);
+        CHECK(narrow.title_right == 96);
+        CHECK(narrow.title_width() == 86);
 
-        // 极端窄：可用宽被压到 0（不得出现负宽 / 标题被页码盖住）
-        const toc_model::RowLayout tiny = toc_model::row_layout(40, 10, 24, 22, 10);
+        // 极端窄：可用宽被压到 0（不得出现负宽）
+        const toc_model::RowLayout tiny = toc_model::row_layout(30, 10, 24);
         CHECK(tiny.title_width() == 0);
         CHECK(tiny.title_right >= tiny.title_x);
+    }
+
+    // ---- 右列已删除：目录行不再产生页码/百分比这类右列数据 -----------------------
+    // 用户定稿：流式书没有页码，页族书的页码也不通用，所以右列整体去掉。
+    // 这条锁住「没人再把右列占位造回来」：可用宽必须等于整栏减去左右内边距。
+    {
+        const toc_model::RowLayout lay = toc_model::row_layout(220, 10, 24);
+        CHECK(lay.title_width() == 220 - 10 - 24);   // 整栏可用宽，无右列占位
+        const toc_model::RowLayout wide = toc_model::row_layout(400, 10, 24);
+        CHECK(wide.title_width() == 400 - 10 - 24);  // 随侧栏线性增长
     }
 
     // ---- 编号并入标题行：只有真正需要的行才叠画编号 ------------------------------
@@ -207,7 +215,6 @@ int main()
         n.label = "人的恶行";
         n.spine = 195;
         CHECK(toc_model::inline_prefix(n) == "9");        // 标签无编号 → 叠画层级编号
-        CHECK(toc_model::page_label(n) == "196");         // 页码 = spine + 1
 
         n.label = "第九章  人的恶行";
         CHECK(toc_model::label_has_number(n.label));      // 标签自带「第X章」
@@ -217,14 +224,13 @@ int main()
         CHECK(toc_model::label_has_number(n.label));      // 标签自带数字编号
         CHECK(toc_model::inline_prefix(n).empty());
 
-        // 反向用例：说明行没有编号，也不该出页码
+        // 反向用例：说明行没有编号
         toc_model::Node noteNode;
         noteNode.note = true;
         noteNode.spine = -1;
         noteNode.number = "1";
         noteNode.label = "（此为逐页索引）";
         CHECK(toc_model::inline_prefix(noteNode).empty());
-        CHECK(toc_model::page_label(noteNode).empty());
 
         // 前导空格不该骗过判定（"   第九章" 仍算自带编号）
         toc_model::Node spaced = n;
@@ -232,6 +238,7 @@ int main()
         CHECK(toc_model::label_has_number(spaced.label));
         CHECK(toc_model::inline_prefix(spaced).empty());
     }
+
 
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;
