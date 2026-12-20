@@ -1097,27 +1097,50 @@ bool paint_vertical_reading(int w, int h) {
     }
     if (!g_host.active->verticalFont) return false;
 
-    const std::u32string text = reading::decode_utf8(g_host.active->chapterPlain);
+    // 源字节偏移与码点一起解出来：命中/选区/查找都靠 glyph.source_offset 回查正文，
+    // 少了它三者只能各自估「第几列第几字」，必然与绘制漂移。
+    std::u32string text;
+    std::vector<std::size_t> source_offsets;
+    reading::decode_utf8_offsets(g_host.active->chapterPlain, text, source_offsets);
     VerticalSdlMetrics provider(g_host.active->verticalFont);
     auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
-                                           static_cast<float>(w) - margin, true, &provider);
+                                           static_cast<float>(w) - margin, true, &provider,
+                                           &source_offsets);
     g_host.active->verticalContentW = layout.width;
-    const float maxX = std::max(0.0f, layout.width - static_cast<float>(w));
+    // 滚动上限按**文档宽**算（clientW/zoom）：放大后可见文档宽度变小，可滚范围随之变大；
+    // 用物理 w 会让放大后右侧若干列滚不到（旧实现的同类缺陷：上限口径与绘制口径不一致）。
+    const float maxX = std::max(0.0f, layout.width + 2.0f * margin - viewport_w_doc());
     g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX, 0.0f, maxX);
+
+    // 几何落库：命中 / 选区 / 查找都用这一份，不另建列网格（同一度量单一来源）。
+    g_host.active->verticalMetrics = vertical::Metrics{ fs, g_cfg.line_height, 14.0f,
+                                                        static_cast<float>(w) - margin, 0.0f };
+    g_host.active->verticalMargin = margin;
+    g_host.active->verticalLayout = std::move(layout);
+    g_host.active->verticalLayoutValid = true;
+    const reading::VerticalLayout& cached = g_host.active->verticalLayout;
 
     const auto& tok = theme::current();
     // text_primary 为 ColorRGBA8（a,r,g,b 序，值域 0-255）；web_color 为 r,g,b,a 序。
     const litehtml::web_color ink(tok.text_primary.r, tok.text_primary.g,
                                   tok.text_primary.b, tok.text_primary.a);
-    g_host.active->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
-    for (const auto& col : layout.columns) {
+    // 缩放与滚动交给后端变换，口径必须与 sel::ViewMapping(Vertical) 逐项一致：
+    //   屏幕X = zoom*(docX − scrollX + offsetX)  →  sx=zoom, ox = scrollX − offsetX
+    //   屏幕Y = zoom*(docY + offsetY)            →  sy=zoom, oy = −offsetY
+    // （旧实现写死 1,1：竖排下缩放与版心偏移全部无效。）
+    const float zoom = std::max(0.05f, g_host.active->zoom);
+    g_host.active->target->set_transform_scale(
+        zoom, zoom,
+        g_host.active->verticalScrollX - g_host.active->offset_x_doc,
+        -g_host.active->offset_y_doc);
+    for (const auto& col : cached.columns) {
         for (const auto& g : col.glyphs) {
             const std::string ch = e1_utf8_encode(g.cp);
-            litehtml::position pos(g.x + g.dx - g_host.active->verticalScrollX,
-                                   g.y + g.dy + margin, fs, fs);
+            litehtml::position pos(g.x + g.dx, g.y + g.dy + margin, fs, fs);
             g_host.active->target->draw_text(g_host.active->verticalFont, ch.c_str(), ink, pos);
         }
     }
+    g_host.active->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
     return true;
 }
 

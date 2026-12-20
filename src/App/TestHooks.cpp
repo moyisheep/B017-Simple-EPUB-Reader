@@ -1292,6 +1292,37 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 竖排命中取证：把客户区坐标喂给真实命中入口，落列/字形/源字节偏移。
+        // 文件格式：x y（客户区像素）
+        if (std::filesystem::exists(dir + "sr_test_hit.txt")) {
+            float x = 0, y = 0;
+            { std::ifstream f(dir + "sr_test_hit.txt"); if (f) f >> x >> y; }
+            std::filesystem::remove(dir + "sr_test_hit.txt", hookEc);
+            vertical::Hit hit;
+            const bool ok = vertical_hit_client(x, y, hit);
+            std::string text;
+            if (ok && hit.source_offset < g_host.active->chapterPlain.size()) {
+                // 取该偏移处的一个 UTF-8 字符，便于断言「命中的就是那个字」。
+                const std::string& plain = g_host.active->chapterPlain;
+                std::size_t len = 1;
+                const unsigned char b = static_cast<unsigned char>(plain[hit.source_offset]);
+                if ((b & 0xE0) == 0xC0) len = 2;
+                else if ((b & 0xF0) == 0xE0) len = 3;
+                else if ((b & 0xF8) == 0xF0) len = 4;
+                text = plain.substr(hit.source_offset, len);
+            }
+            std::ofstream rf(dir + "sr_test_hit_dump.txt", std::ios::trunc);
+            if (rf) {
+                rf << "ok=" << (ok ? 1 : 0)
+                   << " column=" << hit.column
+                   << " glyph=" << hit.glyph
+                   << " offset=" << hit.source_offset
+                   << " ch=[" << text << "]"
+                   << " vw=" << g_host.active->verticalContentW;
+            }
+        }
+    }
+    {
         // 单击取证：合成真实 wx 鼠标事件（down → up），走与用户完全相同的绑定链路
         //（含 4px 拖动阈值、选区清除、链接命中、页族书点击翻页判定）。
         // 文件格式：x y（客户区像素）

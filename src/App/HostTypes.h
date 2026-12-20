@@ -18,6 +18,7 @@
 #include "../Render/RenderInterfaces.h"   // render::IMetrics
 #include "../Render/SdlBackend.h"         // render::SdlRenderTarget（target 已抽象为 IRenderTarget）
 #include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
+#include "../Render/VerticalMapping.h"    // vertical::Metrics（竖排几何缓存）
 #include "NotifyPayload.h"                // notify::LoadFailureInfo（错误页结构化字段）
 #include "../Render/ReadingLayout.h"      // reading::AutoScrollController, ReadingViewPrefs
 #include "ScrollMetrics.h"                // scrollmetrics::BookMetrics
@@ -263,6 +264,7 @@ struct TabState {
     bool     selHitValid = false;
     // 字符级路径的缓存键（矩形只依赖 begin/end 与几何，滚动不改变文档坐标）。
     bool     selHitTextValid = false;
+    bool     selHitVertical = false;   // 高亮矩形来自竖排布局（缓存键要区分两根轴）
     std::uint32_t selHitTextBegin = 0;
     std::uint32_t selHitTextEnd = 0;
     bool     selHitClientSpace = false;
@@ -320,6 +322,15 @@ struct TabState {
     int spreadIndex = 0;
     float verticalScrollX = 0.0f;
     float verticalContentW = 0.0f;
+    // 竖排几何缓存：绘制时落库，命中/选区读**同一份**（单一真源）。
+    // verticalLayoutValid=false 表示当前没有可用的竖排几何（非竖排模式/尚未绘制）。
+    reading::VerticalLayout verticalLayout;
+    vertical::Metrics verticalMetrics{ 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+    float verticalMargin = 0.0f;   // 绘制时叠加到字形上的页边距（文档 px）
+    bool verticalLayoutValid = false;
+    // 竖排选区锚点：TextRange::set 会把 begin/end 规范化成升序，方向会被吃掉，
+    // 因此锚点单独存，拖动时以它为起点重新求区间。
+    std::uint32_t verticalSelAnchor = 0;
     litehtml::uint_ptr verticalFont = 0;
     int verticalFontSize = -1;
     std::string verticalFontFamily;

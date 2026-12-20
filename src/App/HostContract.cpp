@@ -3164,6 +3164,18 @@ wxWindow* create_host(wxWindow* parent) {
         }
         autoscroll_note_interaction();   // F8：鼠标按下交互临时暂停
         if (g_host.canvas) g_host.canvas->SetFocus();
+        // 竖排：命中走竖排列布局（绘制的同一份字形表），anchor 写源字节偏移；
+        // 不再调用 litehtml 的 on_lbutton_down —— 那份横排文档在竖排下不可见，
+        // 让它决定命中就是「看得见摸不着」的老病。
+        if (reading_vertical_active()) {
+            vertical_selection_drag(static_cast<float>(e.GetX()),
+                                    static_cast<float>(e.GetY()), true);
+            g_host.active->selArmed = false;
+            g_host.active->selDragging = true;
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            e.Skip();
+            return;
+        }
         g_host.active->selArmed = true;
         g_host.active->selDragging = false;
         g_host.active->selDownClient = sel::Point{ static_cast<float>(e.GetX()),
@@ -3197,6 +3209,14 @@ wxWindow* create_host(wxWindow* parent) {
                     g_host.active->textSel.dragging = false;
                     g_host.active->selection.end();
                 }
+            } else if (reading_vertical_active()) {
+                // 竖排拖选：按当前点命中的源字节偏移扩展区间（无 4px 起点阈值：
+                // 列方向命中本身就是粗粒度的，多余阈值只会让选区起不来）。
+                vertical_selection_drag(static_cast<float>(e.GetX()),
+                                        static_cast<float>(e.GetY()), false);
+                refresh_selection_region();
+                e.Skip();
+                return;
             } else if (g_host.active->selArmed || g_host.active->selDragging) {
                 if (!g_host.active->selDragging) {
                     const float dx = static_cast<float>(e.GetX()) - g_host.active->selDownClient.x;
@@ -3279,6 +3299,15 @@ wxWindow* create_host(wxWindow* parent) {
             homePress = home::kActNone;
             if (id != home::kActNone && id == pressed) home::activate(id);
             else if (g_host.canvas) g_host.canvas->Refresh(false);
+            return;
+        }
+        // 竖排：抬起到此为止，保留选区供复制/高亮；不调用横排的 on_lbutton_up。
+        if (reading_vertical_active()) {
+            g_host.active->selArmed = false;
+            g_host.active->selDragging = false;
+            g_host.active->textSel.dragging = false;
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            e.Skip();
             return;
         }
         // 点击翻页的判定素材必须在清选区/导航之前抓：拖动过、本来就有选区、
