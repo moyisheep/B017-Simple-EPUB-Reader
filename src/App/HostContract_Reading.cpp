@@ -1047,46 +1047,30 @@ float vertical_max_scroll(float content_w, float page_w) {
     return std::max(0.0f, content_w - page_w);
 }
 
-// 列距（相邻两列的步进）：直接从同一份 layout 量，不另存常量。
-// 列数 < 2 时没有可对齐的列格，返回 0（对齐退化为原值）。
+// 列距（相邻两列的步进）= 列宽（字号）+ 列间距，与 layout_vertical 里
+// `colW + col_gap` 同一口径（ReadingLayout.cpp:522）。列布局与翻页步进都从这里取。
 float vertical_pitch() {
-    const reading::VerticalLayout& layout = g_host.active->verticalLayout;
-    if (layout.columns.size() < 2) return 0.0f;
-    const float pitch = layout.columns[0].x - layout.columns[1].x;
-    return pitch > 0.5f ? pitch : 0.0f;
+    return static_cast<float>(g_cfg.font_size) + 14.0f;
 }
 
-// 列轴滚动量归到列格上：让视口左缘正好落在两列之间的列间隙里。
-//
-// 页内可见宽（版心宽）除以列距通常不是整数倍关系：804 宽的窗口、600 宽版心、30 列距，
-// 版心右缘落在 client 702 处，而列格是从 686 起每 30 一格（686 = 702 − 版心内首列偏移），
-// 686 不是 30 的整数倍 → 每页最左缘总会露出 0–14 px 的残列，读起来像「糊了一条」。
-// 这里把滚动量对齐到「格线落在视口左缘」的位置：s ≡ −(首列 x − 列宽/2) (mod 列距)。
-// 只是对齐起点，不改可滚范围；到边界时向下取整（内容整体右移不到一列，末列仍完整可见）。
-float vertical_scroll_align(float raw) {
+// 一页能放下的**整列数**。页宽必须是列距的整数倍：那样每页的左右边界都落在列间隙里，
+// 翻页时不会在页缘切出半截字（804 窗口、600 版心、30 列距 = 20 整列）。
+// 不足一列的余量（< 列距）留在右侧留白，不参与排版。
+int vertical_page_columns(float page_w) {
     const float pitch = vertical_pitch();
-    if (!(pitch > 0.5f)) return raw;
-    const reading::VerticalLayout& layout = g_host.active->verticalLayout;
-    const float origin = layout.columns[0].x + g_host.active->offset_x_doc;  // scroll=0 时首列的客户区 x
-    float base = std::fmod(-(origin - layout.column_width * 0.5f), pitch);
-    if (base < 0.0f) base += pitch;
-    const float maxX = vertical_max_scroll(g_host.active->verticalContentW, vertical_page_width());
-    if (base > maxX) return std::clamp(raw, 0.0f, maxX);   // 内容不足一格：无可对齐量
-    float aligned = base + pitch * std::round((raw - base) / pitch);
-    if (aligned > maxX) aligned = base + pitch * std::floor((maxX - base) / pitch);
-    return std::clamp(aligned, 0.0f, maxX);
+    if (!(pitch > 0.5f)) return 1;
+    return std::max(1, static_cast<int>(std::floor(page_w / pitch)));
 }
 
 // 整页翻动：章内走一页版心宽；到章末/章首再衔接相邻 spine（与横排 page_delta 同语义）。
 // 只让列组滚动而不换章时，竖排会永远停在第一章（列尽头之后没有任何可达路径）。
 void vertical_page_turn(int delta) {
     if (delta == 0 || !g_host.active->book) return;
-    const float pageW = vertical_page_width();
+    const float pageW = static_cast<float>(vertical_page_columns(vertical_page_width())) *
+                        vertical_pitch();
     const float maxX = vertical_max_scroll(g_host.active->verticalContentW, pageW);
-    // 首/末位置要用**对齐后**的值来判：列格对齐让页首落在 base（≠0）、末页落在 last（≤ maxX），
-    // 拿 0 / maxX 直接比会让首末页的翻页在「对齐后无位移」处空转、进不了相邻章。
-    const bool at_end = g_host.active->verticalScrollX >= vertical_scroll_align(maxX) - 0.5f;
-    const bool at_start = g_host.active->verticalScrollX <= vertical_scroll_align(0.0f) + 0.5f;
+    const bool at_end = g_host.active->verticalScrollX >= maxX - 0.5f;
+    const bool at_start = g_host.active->verticalScrollX <= 0.5f;
     if ((delta > 0 && !at_end) || (delta < 0 && !at_start)) {
         vertical_scroll_by(delta * pageW);
         return;
@@ -1111,8 +1095,7 @@ void vertical_scroll_by(float dx) {
     if (!g_host.canvas) return;
     invalidate_base_frame();   // P1：竖排横向滚动 → 基帧重建
     const float maxX = vertical_max_scroll(g_host.active->verticalContentW, vertical_page_width());
-    // 滚动量始终停在列格上（与绘制侧同一份对齐），否则页内最左缘会露出半截列。
-    const float next = vertical_scroll_align(std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX));
+    const float next = std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX);
     if (next == g_host.active->verticalScrollX) return;   // 边界：不重绘、不留无效失效
     g_host.active->verticalScrollX = next;
     g_host.canvas->Refresh(false);
@@ -1187,13 +1170,15 @@ bool paint_vertical_reading(int w, int h) {
     // 若这里仍按画布宽（w - margin）排，整页会再向右溢出 offset_x_doc，
     // 真机表现是每一章开头约 3 列被推到窗口外看不见（2026-12-21 实测：列 0 落在 client x=880，
     // 而窗口只有 804 宽，可见的最右列实际是第 3 列）。
-    const float pageW = vertical_page_width();
+    // 页宽必须整列：origin_right_x 用之，裁剪盒与翻页步长也用它。
+    const float pageW = static_cast<float>(vertical_page_columns(vertical_page_width())) *
+                        vertical_pitch();
     auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
                                            pageW, true, &provider, &source_offsets);
     g_host.active->verticalContentW = layout.width;
 
     // 几何落库：命中 / 选区 / 查找都用这一份，不另建列网格（同一度量单一来源）。
-    // 先把 layout 落库，再钳滚动量——vertical_scroll_align 要从这份 layout 量列距。
+    // 落库后再钳滚动量：上限要按落库后的 layout.width 算（两者必须同一份）。
     g_host.active->verticalMargin = margin;
     g_host.active->verticalLayout = std::move(layout);
     g_host.active->verticalLayoutValid = true;
@@ -1206,10 +1191,7 @@ bool paint_vertical_reading(int w, int h) {
         g_host.active->verticalScrollX = maxX;
         g_host.active->verticalLandEnd = false;
     }
-    // 命中读的就是这里写回的滚动量（sel::ViewMapping 与绘制变换同源），
-    // 所以对齐只改这一个值，绘制与命中同步移动，不需要第二处。
-    g_host.active->verticalScrollX =
-        vertical_scroll_align(std::clamp(g_host.active->verticalScrollX, 0.0f, maxX));
+    g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX, 0.0f, maxX);
 
     const auto& tok = theme::current();
     // text_primary 为 ColorRGBA8（a,r,g,b 序，值域 0-255）；web_color 为 r,g,b,a 序。
@@ -1236,7 +1218,15 @@ bool paint_vertical_reading(int w, int h) {
         -g_host.active->verticalScrollX, -10000.0f,
         pageW, 20000.0f };   // y 不限制：列高由 layout 自己保证，纵向裁剪会在放大时啃掉悬挂标点
     g_host.active->target->push_clip(contentClip, noRadii);
+    // 只画落在版心内的列：draw_text 里有一条「负 text-indent 放宽左裁剪」的规则
+    // （`if (srTextLeft < clip.x0) clip.x0 = srTextLeft`），它会让左边界裁剪对逐字形失效，
+    // 所以列级过滤必须在自己这一层做。列格已按列距整数倍对齐（整列数一页），
+    // 边界只会落在列间隙，跳过整列不丢字——其余列由滚动露出。
+    const float view_left_doc = -g_host.active->verticalScrollX;
+    const float view_right_doc = pageW - g_host.active->verticalScrollX;
     for (const auto& col : cached.columns) {
+        // 字形盒 = [col.x, col.x + fs]（draw_text 的 pos.x 是左缘、宽度 = 字号）。
+        if (col.x + fs <= view_left_doc || col.x >= view_right_doc) continue;
         for (const auto& g : col.glyphs) {
             const std::string ch = e1_utf8_encode(g.cp);
             litehtml::position pos(g.x + g.dx, g.y + g.dy + margin, fs, fs);

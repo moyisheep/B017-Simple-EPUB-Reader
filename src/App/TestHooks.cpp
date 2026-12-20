@@ -1397,19 +1397,32 @@ static void poll_test_hooks_body()
                    << " bad=" << fit_bad
                    << (pageCols == 0 ? " PAGE-EMPTY"
                                         : (fit_bad == 0 ? " PAGE-INSIDE" : " PAGE-OVERFLOW")) << "\n";
-                // 列格对齐自检：视口左缘必须落在两列之间的列间隙里，页内才没有半截列。
-                // 判据同样跨来源（量的是列格线相对视口边缘的位置，枚举用 layout 的列，但门限
-                // 来自 canvas 宽度，不经过 column_at）。对齐后该值应落在 [−1, 1]。
-                float leftmost_cell = -1.0e9f;
-                const float half_col = layout.column_width * 0.5f;
-                for (const auto& col : layout.columns) {
-                    const float cell_left = doc_point_to_client(col.x - half_col, 0.0f).x;
-                    if (cell_left <= 1.0f && cell_left > leftmost_cell) leftmost_cell = cell_left;
+                // 列格自检（跨来源）：一页必须是**整数列**，且页内不许出现半截列。
+                // 门限量的是「字形盒相对版心盒」的位置：枚举列用 layout，版心盒宽来自
+                // vertical_page_columns × vertical_pitch（不经过 column_at，也不经过命中）。
+                const float pitch2 = vertical_pitch();
+                const int page_cols = vertical_page_columns(vertical_page_width());
+                const float page_w2 = static_cast<float>(page_cols) * pitch2;
+                const float ink_w2 = static_cast<float>(g_cfg.font_size);
+                const float box_l = doc_point_to_client(0.0f, 0.0f).x;
+                const float box_r = doc_point_to_client(page_w2, 0.0f).x;
+                int visible_cols = 0;
+                int straddle = 0;
+                for (const auto& col2 : layout.columns) {
+                    const float ink_l = doc_point_to_client(col2.x, 0.0f).x;
+                    const float ink_r = doc_point_to_client(col2.x + ink_w2, 0.0f).x;
+                    if (!(ink_r > box_l + 0.5f && ink_l < box_r - 0.5f)) continue;   // 不在页内
+                    ++visible_cols;
+                    if (ink_l < box_l - 0.5f || ink_r > box_r + 0.5f) ++straddle;
                 }
-                const bool aligned = leftmost_cell >= -1.0f && leftmost_cell <= 1.0f;
-                rf << "colalign pitch=" << pitch << " leftmost_cell_x=" << leftmost_cell
+                const bool integral = pitch2 > 0.5f &&
+                    std::fabs(page_w2 / pitch2 - static_cast<float>(page_cols)) < 1.0e-3f;
+                rf << "colalign pitch=" << pitch2 << " pageCols=" << page_cols
+                   << " pageW=" << page_w2 << " box=[" << box_l << "," << box_r << "]"
                    << " scroll=" << g_host.active->verticalScrollX
-                   << (aligned ? " ALIGNED" : " COL-STADDLE") << "\n";
+                   << " visible_cols=" << visible_cols << " straddle=" << straddle
+                   << (integral && straddle == 0 && visible_cols > 0 ? " ALIGNED" : " COL-STADDLE")
+                   << "\n";
             }
         }
     }
