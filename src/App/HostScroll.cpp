@@ -361,6 +361,17 @@ void smooth_scroll_wheel(int dy_px) {
                   ss.spine == g_host.active->cur_spine) &&
         std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f;
     if (!same_ctx) {
+        // 上下文切换（换文档/换章/全局↔局部）不能把没走完的余量丢掉：
+        // 连发滚轮时每次切换都会丢一段，用户感受就是「滚不动」。
+        float carry = 0.0f;
+        if (ss.active) {
+            if (ss.global) {
+                carry = static_cast<float>(ss.targetG - smooth_global_pos());
+            } else if (ss.doc == g_host.active->doc.get() &&
+                       std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f) {
+                carry = ss.target - g_host.active->scroll_y;
+            }
+        }
         scroll_anim_stop(true);
         ss.active = true;
         ss.global = global;
@@ -372,8 +383,10 @@ void smooth_scroll_wheel(int dy_px) {
         ss.lastMs = smooth_now_ms();
         ss.accum = 0.0f;
         if (global) {
-            ss.targetG = smooth_global_pos();
-            ss.expectedG = ss.targetG;
+            ss.targetG = smooth_global_pos() + static_cast<double>(carry);
+            ss.expectedG = smooth_global_pos();
+        } else {
+            ss.target += carry;
         }
         scroll_timer_start();
     }
@@ -480,13 +493,32 @@ void on_scroll_anim_tick() {
         scroll_anim_stop(true);
         return;
     }
+    // 长距离不拖沓：单帧位移上限 32 行是「条带重绘成本」约束，一屏 = 714 行要 22 帧（≈0.4 s），
+    // 十屏要 4.7 s，观感就是「滚不动」。故超过一屏的余量不再逐帧追，直接交给全局跳转
+    // （jump_to_global 有跨章晋升与待办队列，S5 已验过落点精度），动画在这一帧收尾。
+    // 逐帧大步替代方案不可行：连续滚动一次调用最多推进到「下一章文档未就绪」处并把目标
+    // 挂到 contPendingG，靠后续帧继续——一次性大步只会走一章就停。
+    constexpr float kMaxPhysStep = 32.0f;
+    const float oneScreenRows = std::max(1.0f, viewport_h_doc() * zoom);
+    if (absRem > oneScreenRows) {
+        const double targetG = global
+            ? ss.targetG
+            : g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
+              static_cast<double>(ss.target);
+        smooth_dbg_log("jump", 0.0, static_cast<int>(std::lround(remPhys)), remain);
+        scroll_anim_stop(true);
+        jump_to_global(targetG);
+        return;
+    }
     const float k = 1.0f - std::exp(-static_cast<float>(dt) / 50.0f);
     // 按“位移绝对值 + 方向符号”计算步长：余量始终沿目标方向单调推进，
     // 避免有符号取整在尾段产生 ±1 来回过冲（观感为收尾抖动/卡顿）。
     // 单帧位移上限（设备行）：条带重绘代价随露出行数线性增长，限到 64 行内
     // 才能把每帧绘制压在 120+fps 预算里；余量在后续帧继续收敛。
-    constexpr float kMaxPhysStep = 32.0f;
-    const float wantMag = absRem * k + ss.accum;
+    // 一屏以内：加一条速度下限（250 ms 走完剩余量），远一点的滚轮不拖沓。
+    constexpr double kMaxAnimMs = 250.0;
+    const float speedFloor = static_cast<float>(absRem * dt / kMaxAnimMs);
+    const float wantMag = std::max(absRem * k + ss.accum, speedFloor);
     int mag = 0;
     if (wantMag >= kMaxPhysStep) {
         mag = static_cast<int>(kMaxPhysStep);
