@@ -1,4 +1,5 @@
 #include "el_svg.h"
+#include <cstring>
 #include "render_image.h"
 #include "document_container.h"
 
@@ -39,14 +40,22 @@ bool litehtml::el_svg::is_replaced() const
 void litehtml::el_svg::parse_attributes()
 {
     // https://www.w3.org/TR/SVG2/struct.html#SVGElementWidthAttribute
+    // width/height 写成百分比时（EPUB2 封面常见 <svg width="100%" height="100%">），
+    // 父块高度是 auto，百分比没有可解析的参照 → 解析成 0，替换元素盒高塌成 0，
+    // 首屏整幅纯白。百分比在本层拿不到可靠参照，直接不采纳，退回 container 的
+    // svg_size() 固有尺寸（viewBox 宽高，或 SvgCache 的 300x150 兜底）。
+    auto px_or_absolute = [](const char* value) {
+        return value && value[0] != '\0' && std::strchr(value, '%') == nullptr;
+    };
+
     const char* str = get_attr("width");
-    if(str)
+    if(px_or_absolute(str))
     {
         map_to_dimension_property(_width_, str);
     }
 
     str = get_attr("height");
-    if(str)
+    if(px_or_absolute(str))
     {
         map_to_dimension_property(_height_, str);
     }
