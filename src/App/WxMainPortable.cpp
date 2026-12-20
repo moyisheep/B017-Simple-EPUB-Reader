@@ -12,6 +12,7 @@
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 #include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
+#include "ChromeFade.h"     // 滚动时 chrome 淡出（菜单栏由壳层重绘）
 #include "UiKit.h"          // 统一应用图标
 
 #include "../App/AppSettings.h"
@@ -586,6 +587,8 @@ public:
         // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
         wxSetAssertHandler(&wx_assert_handler);
+        // chrome 淡出：菜单栏在壳层手里，注册一个只重绘它自己的回调（不整窗重绘）。
+        chrome::set_menu_repaint([this]() { if (m_uiBar) m_uiBar->Refresh(false); });
         wxSetMainLoopExceptionHandler(&wx_main_loop_exception_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");

@@ -2,6 +2,7 @@
 // 从 HostContract.cpp 提取，独立编译单元。改滚动逻辑只重编本文件。
 #include "HostInternal.h"
 #include "FlowPlan.h"
+#include "ChromeFade.h"
 
 namespace ui_portable {
 
@@ -207,6 +208,7 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
         }
         scroll_crumb("chain", dyDoc);
+        chrome::note_scroll();
         if (g_host.canvas) g_host.canvas->Refresh(false);
         if (!light) sync_nav();
         return;
@@ -280,6 +282,7 @@ static void smooth_dbg_log(const char* tag, double dt, int step, float y);
 void scroll_by_impl(int dy, bool light) {
     if (!g_host.canvas) return;
     d5_scroll_trace("by_in", dy);
+    if (dy != 0) chrome::note_scroll();   // 滚动中 chrome 淡出，停手 500ms 后浮现
     if (std::getenv("SR_BACKEND_TRACE")) {
         std::fprintf(stderr, "[scrollby] dy=%d scroll_y=%.1f home=%d\n", dy,
                      g_host.active ? g_host.active->scroll_y : -1.0f,

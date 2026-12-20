@@ -40,6 +40,8 @@ public:
     int  GetRange() const { return m_range; }
     int  GetPageSize() const { return m_page; }
     void SetLineSize(int px) { m_line = px; }
+    // 拖动中：chrome 淡出必须让路（拖拽时看不见滑块等于失去反馈）。
+    bool IsDragging() const { return m_dragging; }
 
     // 章节分隔：轨道上画 1px 细刻度（位置 = norm × 轨道高，密度由
     // scrollmarks::chapter_marks 自适应合并）。空表 = 不画。

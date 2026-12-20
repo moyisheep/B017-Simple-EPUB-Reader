@@ -1,0 +1,135 @@
+// HostChrome.cpp —— chrome 淡出驱动（见 ChromeFade.h）。
+//
+// 计时用平台精确定时器（与滚动动画同一套），只重绘三块 chrome 小窗，
+// 不触发画布重绘；alpha 稳定到目标值后立刻停表，静止期零开销。
+#include "ChromeFade.h"
+
+#include "HostInternal.h"
+
+#include "../Platform/Platform.h"
+
+#include <wx/textctrl.h>
+#include <wx/window.h>
+
+#include <algorithm>
+#include <chrono>
+
+namespace chrome {
+namespace {
+
+constexpr float kFaded = 0.08f;        // 淡到位后的不透明度（几乎不可见）
+constexpr double kFadeOutMs = 120.0;   // 滚动开始 → 淡出完成
+constexpr double kFadeInMs = 180.0;    // 停止滚动 → 回到不透明
+constexpr double kRestoreDelayMs = 500.0;   // 最后一次滚动之后等多久开始浮现
+
+float g_alpha = 1.0f;
+double g_lastScrollMs = 0.0;
+double g_lastTickMs = 0.0;
+uintptr_t g_timer = 0;
+
+double now_ms()
+{
+    using clock = std::chrono::steady_clock;
+    static const clock::time_point t0 = clock::now();
+    return std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+}
+
+std::function<void()> g_menu_repaint;
+
+void repaint_chrome()
+{
+    if (g_host.statusRow) g_host.statusRow->Refresh(false);
+    if (g_host.vscroll) g_host.vscroll->Refresh(false);
+    if (g_menu_repaint) g_menu_repaint();
+}
+
+void stop_timer()
+{
+    if (g_timer != 0) {
+        plat::stop_precise_timer(g_timer);
+        g_timer = 0;
+    }
+}
+
+void tick(void*)
+{
+    const double t = now_ms();
+    const double dt = std::max(0.0, t - g_lastTickMs);
+    g_lastTickMs = t;
+    const float before = g_alpha;
+    if (t - g_lastScrollMs < kRestoreDelayMs) {
+        // 还在滚动：快速淡出到 kFaded。
+        g_alpha = std::max(kFaded, g_alpha - static_cast<float>(dt / kFadeOutMs));
+    } else {
+        // 已停手：淡回不透明。
+        g_alpha = std::min(1.0f, g_alpha + static_cast<float>(dt / kFadeInMs));
+    }
+    if (g_alpha != before) repaint_chrome();
+    if (g_alpha >= 1.0f) {
+        g_alpha = 1.0f;
+        stop_timer();
+    }
+}
+
+void start_timer()
+{
+    if (g_timer != 0) return;
+    g_lastTickMs = now_ms();
+    g_timer = plat::start_precise_timer(16, true, &tick, nullptr);
+}
+
+} // namespace
+
+float fade_alpha()
+{
+    return g_alpha;
+}
+
+wxColour fade(const ColorRGBA8& c)
+{
+    const float a = g_alpha;
+    if (a >= 0.999f) return wxColour(c.r, c.g, c.b, c.a);
+    const ColorRGBA8& bg = theme::current().window_bg;
+    const auto mixc = [a](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
+        return static_cast<std::uint8_t>(y + (x - y) * a + 0.5f);
+    };
+    return wxColour(mixc(c.r, bg.r), mixc(c.g, bg.g), mixc(c.b, bg.b));
+}
+
+bool fade_allowed()
+{
+    if (!g_host.active) return false;
+    if (g_host.active->selection.valid && !g_host.active->selection.empty()) return false;
+    if (g_host.vscroll && g_host.vscroll->IsDragging()) return false;
+    // 输入法组合必须在文本框内发生：焦点在文本框时不淡出（本后端不暴露
+    // composition 事件，这是等价的代理判据）。
+    wxWindow* focus = wxWindow::FindFocus();
+    if (focus && dynamic_cast<wxTextCtrl*>(focus)) return false;
+    return true;
+}
+
+void note_scroll()
+{
+    if (!fade_allowed()) {
+        reset();
+        return;
+    }
+    g_lastScrollMs = now_ms();
+    if (g_alpha > kFaded) start_timer();
+}
+
+void set_menu_repaint(std::function<void()> fn)
+{
+    g_menu_repaint = std::move(fn);
+}
+
+void reset()
+{
+    stop_timer();
+    if (g_alpha != 1.0f) {
+        g_alpha = 1.0f;
+        repaint_chrome();
+    }
+}
+
+} // namespace chrome

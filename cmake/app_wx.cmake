@@ -68,6 +68,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/FootnotePopup.cpp
         src/App/UiScrollBar.cpp
         src/App/ScrollMarks.cpp
+        src/App/HostChrome.cpp
         src/App/UiMenuBar.cpp
     )
 
