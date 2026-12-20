@@ -618,7 +618,14 @@ bool reading_apply_book_layer()
     if (!g_host.active) return false;
     const std::string key = reading_book_key();
     const reading::BookOverride* ov = key.empty() ? nullptr : g_cfg.book_override(key);
-    const reading::ReadingValues effective = reading::resolve(g_cfg.global_values, ov);
+    reading::ReadingValues effective = reading::resolve(g_cfg.global_values, ov);
+    // 视图三态（布局模式/竖排/连续）的权威在每标签 ReadingViewPrefs（刚由
+    // reading_prefs_reload 写好并镜像进 g_cfg）。覆盖层不接管这三项：否则书里存的
+    // 旧快照会把用户刚切的「双页/竖排」顶回旧值，表现为「切了模式，下次开书又变回去」。
+    const reading::ReadingValues mirror = g_cfg.reading_values();
+    effective.layout_mode = mirror.layout_mode;
+    effective.vertical = mirror.vertical;
+    effective.continuous = mirror.continuous;
     g_cfg.write_values(effective);
     g_cfg.book_layer_active = (ov != nullptr && ov->use_custom);
     reading_state_publish();
