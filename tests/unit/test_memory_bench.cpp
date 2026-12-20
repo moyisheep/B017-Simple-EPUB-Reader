@@ -115,7 +115,7 @@ ReadResult read_book(const std::string& path, std::size_t max_chapters) {
     std::shared_ptr<Book> book = BookFactory::create(path);
     if (!book || !book->load(path)) return r;
     r.opened = true;
-    std::vector<OCFRef>& spine = book->get_spine();
+    const std::vector<OCFRef>& spine = book->get_spine();   // get_spine() 返回 const 引用
     const std::size_t n = std::min(spine.size(), max_chapters ? max_chapters : spine.size());
     for (std::size_t i = 0; i < n; ++i) {
         const std::string html = book->get_string(spine[i].href);
@@ -133,7 +133,7 @@ ReadResult read_back_forth(const std::string& path, std::size_t window) {
     std::shared_ptr<Book> book = BookFactory::create(path);
     if (!book || !book->load(path)) return r;
     r.opened = true;
-    std::vector<OCFRef>& spine = book->get_spine();
+    const std::vector<OCFRef>& spine = book->get_spine();   // get_spine() 返回 const 引用
     const std::size_t n = std::min(spine.size(), window);
     if (n == 0) return r;
     auto read_range = [&](std::size_t from, std::size_t to) {
