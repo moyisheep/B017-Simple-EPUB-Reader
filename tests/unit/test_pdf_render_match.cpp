@@ -7,6 +7,7 @@
 //
 // 夹具由本测试自己生成（不依赖 data/ 里的 PDF）：文本页 / 旋转 90° 页 / 图像页。
 // 产能：3 页 × 3 尺寸 × (整页 / 2 带 / 3 带) ≈ 36 次渲染。
+#include "../Platform/OutputDir.h"
 #include "../Book/PdfBook.h"
 
 #include <cmath>
@@ -230,7 +231,7 @@ void stitch(std::vector<std::uint8_t>& sheet, const std::vector<std::uint8_t>& b
 
 int main()
 {
-    const std::filesystem::path out_dir = std::filesystem::path("test-output") / "pdf-render-match";
+    const std::filesystem::path out_dir = plat::output_dir("pdf-render-match");
     std::error_code ec;
     std::filesystem::create_directories(out_dir, ec);
 

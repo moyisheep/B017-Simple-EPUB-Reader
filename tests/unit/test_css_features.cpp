@@ -55,6 +55,7 @@
 //   05_table_borders   → G10 表格：collapse 边框合并 + 行底色
 //   06_cjk_emphasis    → G05/G12 中文：着重号 + 两端对齐 + text-indent 的断行
 
+#include "../Platform/OutputDir.h"
 #include "HtmlProbe.h"
 
 #include "../Render/HeadlessRenderer.h"
@@ -577,7 +578,7 @@ int main(int argc, char** argv) {
         if (a[0] != '-' && testdata_is_default) { testdata = a; testdata_is_default = false; }
     }
 
-    const fs::path out_dir = fs::current_path() / "test-output" / "css-features";
+    const fs::path out_dir = plat::output_dir("css-features");
     std::error_code ec;
     fs::create_directories(out_dir, ec);
 

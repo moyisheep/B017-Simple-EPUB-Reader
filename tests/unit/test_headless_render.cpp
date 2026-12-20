@@ -11,6 +11,7 @@
 //
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）供人工检查，
 // 测试自身不做任何删除。样本路径（仓库根 data/）由 argv[1] 或 SR_TESTDATA 指定（ctest 接线传入）。
+#include "../Platform/OutputDir.h"
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SdlBackend.h"
 
@@ -40,7 +41,7 @@ void check(bool ok, const std::string& what) {
 
 fs::path out_dir() {
     if (const char* env = std::getenv("SR_TEST_OUT")) return fs::path(env);
-    return fs::current_path() / "test-output";
+    return plat::output_dir("headless-render");
 }
 
 fs::path testdata_dir(const std::vector<std::string>& args) {

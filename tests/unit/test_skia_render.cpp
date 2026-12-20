@@ -16,6 +16,7 @@
 // 回归口径：Skia 原语/HTML 通道像素断言 + 平台分目录 golden 图基准
 // （data/golden-skia/<platform>/，--update-golden 刷新；缺基线 SKIP 不判失败）。
 // 产物保留在输出目录（默认 <cwd>/test-output，SR_TEST_OUT 可覆盖）。
+#include "../Platform/OutputDir.h"
 #include "../Render/HeadlessRenderer.h"
 #include "../Render/SdlBackend.h"
 #include "../Engine/MathLayout.h"
@@ -55,7 +56,7 @@ void check(bool ok, const std::string& what) {
 
 fs::path out_dir() {
     if (const char* env = std::getenv("SR_TEST_OUT")) return fs::path(env);
-    return fs::current_path() / "test-output";
+    return plat::output_dir("skia-render");
 }
 
 fs::path testdata_dir(const std::vector<std::string>& args) {
