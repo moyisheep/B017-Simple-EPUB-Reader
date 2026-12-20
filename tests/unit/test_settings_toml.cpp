@@ -43,7 +43,6 @@ static void fill_all(AppSettings& s)
     s.night_mode = 0;   // 0 才能验证 background 自定义值
     s.page_mode = 1;
     s.ui_lang = 2;
-    s.page_preset = 1;
     s.enableCSS = false;
     s.enableEPUBFonts = false;
     s.enableGlobalCSS = false;
@@ -65,9 +64,6 @@ static void fill_all(AppSettings& s)
     s.font_size = 22;
     s.line_height = 1.75f;
     s.document_width = 720;
-    s.page_w_mm = 216;
-    s.page_h_mm = 279;
-    s.page_margin_mm = 12;
     s.tooltip_width = 640;
     s.font_name = "微软雅黑";   // UTF-8 中文
     s.background_color = Color4F{ 10.0f / 255.0f, 20.0f / 255.0f, 30.0f / 255.0f, 1.0f };
@@ -120,7 +116,6 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.night_mode == b.night_mode);
     CHECK(a.page_mode == b.page_mode);
     CHECK(a.ui_lang == b.ui_lang);
-    CHECK(a.page_preset == b.page_preset);
     CHECK(a.enableCSS == b.enableCSS);
     CHECK(a.enableEPUBFonts == b.enableEPUBFonts);
     CHECK(a.enableGlobalCSS == b.enableGlobalCSS);
@@ -140,9 +135,6 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.font_size == b.font_size);
     CHECK(a.line_height == b.line_height);
     CHECK(a.document_width == b.document_width);
-    CHECK(a.page_w_mm == b.page_w_mm);
-    CHECK(a.page_h_mm == b.page_h_mm);
-    CHECK(a.page_margin_mm == b.page_margin_mm);
     CHECK(a.tooltip_width == b.tooltip_width);
     CHECK(a.font_name == b.font_name);
     CHECK(static_cast<int>(a.background_color.r * 255.0f + 0.5f) ==
@@ -494,6 +486,43 @@ static void test_legacy_file_rename()
 
 
 
+// 页型/页边距四个键已从 AppSettings 删除（「分页模式」当前只是视口分页，A4 版式未实现）：
+// 旧 setting.toml 里残留的这四个键必须①不崩溃②被忽略③回写后消失，且不影响同段其他键。
+static void test_legacy_page_keys_ignored()
+{
+    const fs::path dir = test_dir("sr_setting_toml_page_keys");
+    set_settings_dir(dir);
+    {
+        std::ofstream f(dir / "setting.toml", std::ios::binary);
+        f << "[view]\npage_preset = 1\nwidth_mode = 0\n"
+             "[typography]\npage_w_mm = 216\npage_h_mm = 279\npage_margin_mm = 25\n"
+             "font_size = 21\ndocument_width = 880\n";
+    }
+
+    AppSettings a;
+    a.load_global();
+    CHECK(a.font_size == 21);            // 同段其他键照常解析
+    CHECK(a.document_width == 880);
+    CHECK(a.width_mode == 0);
+
+    a.save_global();
+    {
+        std::ifstream f(dir / "setting.toml", std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        CHECK(text.find("page_w_mm") == std::string::npos);
+        CHECK(text.find("page_h_mm") == std::string::npos);
+        CHECK(text.find("page_margin_mm") == std::string::npos);
+        CHECK(text.find("page_preset") == std::string::npos);
+        CHECK(text.find("font_size = 21") != std::string::npos);   // 其余键仍在
+    }
+
+    AppSettings b;
+    b.load_global();                     // 回写后再读：值不漂
+    CHECK(b.font_size == 21);
+    CHECK(b.document_width == 880);
+    std::printf("[LEGACY_PAGE_KEYS] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
@@ -503,6 +532,7 @@ int main(int /*argc*/, char** /*argv*/)
     test_merge_legacy_settings();
     test_state_store_migration_gc();
     test_legacy_file_rename();
+    test_legacy_page_keys_ignored();
     test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;

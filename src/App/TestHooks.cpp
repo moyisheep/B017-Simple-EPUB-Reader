@@ -1776,9 +1776,15 @@ static void poll_test_hooks_body()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
-                win->Refresh(false);
-                win->Update();
-                wxTheApp->Yield(true);
+                // 一帧不够：自绘控件（目录栏、滚动条）的 paint 可能排在定时器/布局之后，
+                // 只做一次 Refresh+Update 会抓到未绘制状态（整幅全黑）。与
+                // capture_find_bar_png 同口径：多轮 Refresh/Update/Yield 再 Blit。
+                for (int i = 0; i < 3; ++i) {
+                    win->Refresh(false);
+                    win->Update();
+                    wxTheApp->Yield(true);
+                    wxMilliSleep(30);
+                }
                 const wxSize sz = win->GetClientSize();
                 const double scale = plat::ui_scale_factor();
                 const int pw = std::max(1, static_cast<int>(std::ceil(sz.x * scale)));
@@ -1790,8 +1796,11 @@ static void poll_test_hooks_body()
                 const bool printed = mem.Blit(wxPoint(0, 0), sz, &wdc, wxPoint(0, 0));
                 mem.SelectObject(wxNullBitmap);
                 const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
-                // 三件套：dip / bitmap(=dip×scale) / ink 实际墨迹包围盒。
+                // 三件套：dip / bitmap(=dip×scale) / ink 实际墨迹包围盒，外加 blank 判据。
+                // blank=1（整幅与左上角同色）= 自绘内容没落到这条 Blit 通道上，
+                // 这种图**不能**当像素证据（SIMP-16 的「目录栏黑帧」就是被它误导）。
                 int bx0 = pw, by0 = ph, bx1 = -1, by1 = -1;
+                int different = 0;
                 {
                     wxImage img = bmp.ConvertToImage();
                     if (img.IsOk()) {
@@ -1800,6 +1809,11 @@ static void poll_test_hooks_body()
                         for (int y = 0; y < ph; ++y) {
                             for (int x = 0; x < pw; ++x) {
                                 const int o = (y * pw + x) * channels;
+                                if (std::abs(data[o] - data[0]) > 2 ||
+                                    std::abs(data[o + 1] - data[1]) > 2 ||
+                                    std::abs(data[o + 2] - data[2]) > 2) {
+                                    ++different;
+                                }
                                 if (data[o] < 250 || data[o + 1] < 250 || data[o + 2] < 250) {
                                     if (x < bx0) bx0 = x;
                                     if (y < by0) by0 = y;
@@ -1812,6 +1826,7 @@ static void poll_test_hooks_body()
                 }
                 report = "ok=" + std::to_string(ok ? 1 : 0) + " key=" + key +
                          " paint=" + std::to_string(printed ? 1 : 0) +
+                         " blank=" + std::to_string(different == 0 ? 1 : 0) +
                          " dip=" + std::to_string(sz.x) + "x" + std::to_string(sz.y) +
                          " scale=" + std::to_string(scale) +
                          " bitmap=" + std::to_string(pw) + "x" + std::to_string(ph) +

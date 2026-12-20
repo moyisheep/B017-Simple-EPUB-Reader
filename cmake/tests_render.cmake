@@ -323,6 +323,21 @@ if(SIMPLEADER_BUILD_WX)
     endif()
     target_compile_features(test_sdl_compat_rrect PRIVATE cxx_std_17)
     add_test(NAME sdl_compat_rrect COMMAND test_sdl_compat_rrect)
+
+    # wxDC 绘制状态不变量：多边形调用不得改坏画笔/画刷/字体/前景色/度量/裁剪
+    # （「DrawPolygon 之后 DrawText 落空」这条归因的状态分支由此锁死）。
+    add_executable(test_sdl_compat_drawstate
+        tests/unit/test_sdl_compat_drawstate.cpp
+    )
+    target_include_directories(test_sdl_compat_drawstate PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    )
+    target_link_libraries(test_sdl_compat_drawstate PRIVATE sdl_compat platform)
+    if(WIN32)
+        target_link_libraries(test_sdl_compat_drawstate PRIVATE dwmapi)
+    endif()
+    target_compile_features(test_sdl_compat_drawstate PRIVATE cxx_std_17)
+    add_test(NAME sdl_compat_drawstate COMMAND test_sdl_compat_drawstate)
 endif()
 
 # ---------------------------------------------------------------------------
