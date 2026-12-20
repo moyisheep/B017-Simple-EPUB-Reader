@@ -2,8 +2,11 @@
 #include "TocListView.h"
 
 #include "../Core/Lang.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏合成按设备像素分配位图
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace {
 
@@ -332,7 +335,199 @@ void TocListView::SetExpandedRow(int row)
     if (m_expandRow == row) return;
     m_expandRow = row;
     if (row >= 0) m_hoverTimer.Stop();
+    if (row < 0) m_tip.Hide();
+    else ShowHoverTip(row);
     Refresh(false);
+}
+
+bool TocListView::TipVisible() const { return m_tip.Visible(); }
+
+int TocListView::FirstTruncatedRow() const
+{
+    const int end = VisibleEnd();
+    for (int row = m_top; row < end; ++row)
+        if (row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)]) return row;
+    return -1;
+}
+
+std::vector<int> TocListView::TruncatedRows(int maxRows) const
+{
+    std::vector<int> out;
+    const int end = VisibleEnd();
+    for (int row = m_top; row < end && static_cast<int>(out.size()) < maxRows; ++row)
+        if (row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)])
+            out.push_back(row);
+    return out;
+}
+
+void TocListView::SelectRow(int row)
+{
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) return;
+    const int node = m_rows[static_cast<size_t>(row)].node;
+    if (node < 0) return;
+    m_sel = node;
+    SetExpandedRow(row);
+}
+
+
+// 悬浮全名覆盖窗：单行横向延伸，栏内只盖本行；宽度 = 标题实测宽 + 左右各 8px，
+// 下限 = 栏内行宽（短标题也不比行短），上限不设（伸到文字结束就停，不许拖尾空白）。
+void TocListView::ShowHoverTip(int row)
+{
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) { m_tip.Hide(); return; }
+    const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+    if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) { m_tip.Hide(); return; }
+    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+    // 字体口径必须与 OnPaint 的行字体一致（同一份 GetFont 派生），否则实测宽与绘制宽不符。
+    const bool group = !n.children.empty() && r.depth == 0;
+    wxFont font = GetFont();
+    if (group) {
+        font.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
+        font.MakeBold();
+    } else if (r.node == m_sel) {
+        font.MakeBold();
+    }
+    const auto& ink = group  ? theme::current().text_muted
+                      : n.note ? theme::current().text_secondary
+                      : (r.depth >= 2 ? theme::current().text_secondary
+                                      : theme::current().text_primary);
+    const theme::ThemeTokens& tk = theme::current();
+    // band 高度：栏内 = 行高；越栏段按正文行距网格取整，被遮的正文行整行隐身。
+    int bandH = RowHeightAt(row);
+    if (m_bodyLinePx > 0) bandH = ((bandH + m_bodyLinePx - 1) / m_bodyLinePx) * m_bodyLinePx;
+    const int minW = std::max(8, GetClientSize().x - PadX());
+    const wxPoint anchor = ClientToScreen(wxPoint(PadX(), RowTopOf(row)));
+    m_tip.Show(this, wxString::FromUTF8(n.label.c_str()), font, col(tk.window_bg), col(tk.border),
+               col(ink), anchor, bandH, minW);
+}
+
+// 取证合成图：行区从控件原位 Blit（本机桌面抓图不可用），右侧补正文底色，
+// 再把覆盖窗按其真实几何画上去——「文字结束后 8px 收口」在图上可见。
+//
+// 尺子：位图按设备像素分配 + DC 同倍率绘制（同 SettingsWindow::render_page_png）。
+// 之前按 DIP 分配位图却把设备像素的行区直接拷进去，合成图里行区被放大 1/scale，
+// 量出来的 gap 是两把尺子的差，不是产品的问题。
+bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
+{
+    const wxSize panel = GetClientSize();
+    if (panel.x <= 0 || panel.y <= 0) return false;
+    const wxRect sr = m_tip.ScreenRect();
+    if (!m_tip.Visible() || sr.width <= 0) {
+        if (diag) *diag = "no_band";
+        return false;
+    }
+
+    const wxPoint origin = ClientToScreen(wxPoint(0, 0));
+    const wxPoint at = sr.GetTopLeft() - origin;   // 覆盖窗左上角（控件内 DIP 坐标）
+    const int canvasW = std::max(panel.x, at.x + sr.width + 16);
+    const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
+    const int devW = static_cast<int>(std::lround(canvasW * scale));
+    const int devH = static_cast<int>(std::lround(panel.y * scale));
+    wxBitmap bmp(devW, devH, 24);
+    {
+        wxMemoryDC mem;
+        mem.SelectObject(bmp);
+        mem.SetContentScale(scale);
+        for (int i = 0; i < 3; ++i) {
+            Refresh(false);
+            Update();
+            wxTheApp->Yield(true);
+            wxMilliSleep(20);
+        }
+        wxClientDC cdc(this);
+        mem.Blit(0, 0, panel.x, panel.y, &cdc, 0, 0);
+        if (canvasW > panel.x) {
+            const Color4F& bg = theme::current().content_bg;
+            mem.SetPen(*wxTRANSPARENT_PEN);
+            mem.SetBrush(wxBrush(wxColour(static_cast<unsigned char>(std::clamp(bg.r, 0.0f, 1.0f) * 255.0f),
+                                         static_cast<unsigned char>(std::clamp(bg.g, 0.0f, 1.0f) * 255.0f),
+                                         static_cast<unsigned char>(std::clamp(bg.b, 0.0f, 1.0f) * 255.0f))));
+            mem.DrawRectangle(panel.x, 0, canvasW - panel.x, panel.y);
+        }
+        mem.SelectObject(wxNullBitmap);
+    }
+
+    const theme::ThemeTokens& tk = theme::current();
+    const int padLeft = m_tip.PadPx();
+    const int textX = at.x + padLeft;
+    const wxString text = m_tip.Text();
+    int textW = 0;
+    int charH = 0;
+    int textY = at.y;
+    {
+        wxMemoryDC mem;
+        mem.SelectObject(bmp);
+        mem.SetContentScale(scale);
+        mem.SetFont(m_tip.Font());
+        textW = mem.GetTextExtent(text).x;
+        charH = mem.GetCharHeight();
+        textY = at.y + (sr.height - charH) / 2;
+        // 合成 band：与 TocHoverTip::paint 同口径（左内边距 8、垂直居中、右下各 1px 发丝线）。
+        mem.SetPen(*wxTRANSPARENT_PEN);
+        mem.SetBrush(wxBrush(col(tk.window_bg)));
+        mem.DrawRectangle(at.x, at.y, sr.width, sr.height);
+        mem.SetTextForeground(col(tk.text_primary));
+        mem.DrawText(text, textX, textY);
+        mem.SetPen(wxPen(col(tk.border), 1));
+        mem.DrawLine(at.x + sr.width - 1, at.y, at.x + sr.width - 1, at.y + sr.height - 1);
+        mem.DrawLine(at.x, at.y + sr.height - 1, at.x + sr.width - 1, at.y + sr.height - 1);
+        mem.SelectObject(wxNullBitmap);
+    }
+
+    // 判据 1：宽度 = 文字实测宽 + 左右各 8px；下限是栏内行宽。两条分支都必须能走到：
+    //   文字驱动（文字+16 > 行宽）→ 右缘只差 8~9px，不许拖尾；
+    //   行宽驱动（短标题）→ band 恰好等于行宽，右缘到文字的距离是栏自身留白。
+    const int floorW = std::max(8, panel.x - PadX());
+    const int gap = (at.x + sr.width) - (textX + textW);
+    const bool textDriven = textW + padLeft * 2 > floorW;
+    const bool gapOk = textDriven ? (gap >= 8 && gap <= 9) : (sr.width == floorW && gap >= 8);
+    // 判据 2：band 的实测宽度必须等于请求宽（否则合成图画的不是真覆盖窗）。
+    const bool sizeOk = m_tip.RequestedW() == sr.width && m_tip.FrameClientW() == sr.width;
+
+    // 判据 3：覆盖区内除 band 自身文字外不得有残留墨迹（发丝线内缩 2px 排除）。
+    const wxImage img = bmp.ConvertToImage();
+    const unsigned char* px = img.GetData();
+    const int iw = img.GetWidth();
+    const int ih = img.GetHeight();
+    const int bgR = col(tk.window_bg).Red();
+    const int bgG = col(tk.window_bg).Green();
+    const int bgB = col(tk.window_bg).Blue();
+    int stray = 0;
+    int textInk = 0;
+    const int scanX0 = static_cast<int>(std::lround((at.x + 2) * scale));
+    const int scanX1 = static_cast<int>(std::lround((at.x + sr.width - 2) * scale));
+    const int scanY0 = static_cast<int>(std::lround((at.y + 2) * scale));
+    const int scanY1 = static_cast<int>(std::lround((at.y + sr.height - 2) * scale));
+    const int inkX0 = static_cast<int>(std::lround((textX - 2) * scale));
+    const int inkX1 = static_cast<int>(std::lround((textX + textW + 2) * scale));
+    const int inkY0 = static_cast<int>(std::lround((textY - 2) * scale));
+    const int inkY1 = static_cast<int>(std::lround((textY + charH + 2) * scale));
+    for (int y = std::max(0, scanY0); y < std::min(ih, scanY1); ++y) {
+        for (int x = std::max(0, scanX0); x < std::min(iw, scanX1); ++x) {
+            const unsigned char* p = px + (static_cast<size_t>(y) * static_cast<size_t>(iw) +
+                                           static_cast<size_t>(x)) * 3;
+            const bool offBg = std::abs(static_cast<int>(p[0]) - bgR) > 24 ||
+                               std::abs(static_cast<int>(p[1]) - bgG) > 24 ||
+                               std::abs(static_cast<int>(p[2]) - bgB) > 24;
+            if (!offBg) continue;
+            if (x >= inkX0 && x < inkX1 && y >= inkY0 && y < inkY1) ++textInk;
+            else ++stray;
+        }
+    }
+
+    if (diag) {
+        *diag = std::string("gap=") + std::to_string(gap) + (gapOk ? " PASS" : " FAIL") +
+                " branch=" + (textDriven ? "text" : "floor") + " band=" +
+                std::to_string(sr.width) + "x" + std::to_string(sr.height) + " floor_w=" +
+                std::to_string(floorW) + " text_w=" + std::to_string(textW) + " char_h=" +
+                std::to_string(charH) + " req_w=" + std::to_string(m_tip.RequestedW()) +
+                " frame_cw=" + std::to_string(m_tip.FrameClientW()) + " size=" +
+                (sizeOk ? "ok" : "MISMATCH") + " scale=" + std::to_string(scale) +
+                " at=" + std::to_string(at.x) + "," + std::to_string(at.y) + " stray_px=" +
+                std::to_string(stray) + " text_ink=" + std::to_string(textInk);
+    }
+    const bool saved = bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG);
+    return saved && gapOk && sizeOk && stray == 0 && textInk > 0;
 }
 
 void TocListView::OnHoverTimer(wxTimerEvent&)
@@ -340,7 +535,9 @@ void TocListView::OnHoverTimer(wxTimerEvent&)
     // 只有真的被截断才展开：完整标签原样可读，浮层只会碍事。
     if (m_hover >= 0 && m_hover < static_cast<int>(m_truncated.size()) &&
         m_truncated[static_cast<size_t>(m_hover)])
-        m_expandRow = m_hover;
+        SetExpandedRow(m_hover);
+    else
+        m_tip.Hide();
     Refresh(false);
 }
 
@@ -685,7 +882,7 @@ void TocListView::MoveSelection(int delta, bool activate)
     m_hoverTimer.Stop();
     const bool truncated = row < static_cast<int>(m_truncated.size()) &&
                            m_truncated[static_cast<size_t>(row)];
-    m_expandRow = truncated ? row : -1;
+    SetExpandedRow(truncated ? row : -1);
     Refresh(false);
     if (activate && OnActivate) OnActivate(node);
 }
@@ -997,6 +1194,7 @@ void TocListView::OnLeaveWindow(wxMouseEvent&)
     m_hover = -1;
     m_hoverTimer.Stop();
     m_expandRow = -1;
+    m_tip.Hide();
     Refresh(false);
     if (OnLeave) OnLeave();
 }

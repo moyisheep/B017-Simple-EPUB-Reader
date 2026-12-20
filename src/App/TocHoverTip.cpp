@@ -41,7 +41,9 @@ void TocHoverTip::Ensure(wxWindow* owner)
         dc.SetFont(m_font);
         dc.SetTextForeground(m_ink);
         const int textH = dc.GetCharHeight();
-        const int textX = sz.x > m_textW + kPadX * 2 ? (sz.x - m_textW) / 2 : kPadX;
+        // 永远左对齐到 kPadX：band 左缘在行标题起点前 8px，于是文字与行内标题严格同 x，
+        // hover 时文字不横移；行宽下限生效时右侧剩下的就是栏自身的留白，不是拖尾。
+        const int textX = kPadX;
         dc.DrawText(m_text, textX, (sz.y - textH) / 2);
     });
 }
@@ -73,6 +75,7 @@ void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font
     // 宽度 = 完整标题实测宽 + 左右各 8px；下限是目录栏行宽（短标题也不许比行短），上限不设。
     m_minW = minWidth;
     const int w = std::max(std::max(8, m_textW + kPadX * 2), minWidth);
+    m_reqW = w;
     if (w > m_textW + kPadX * 2) {
         // 行宽下限生效时把文字居中，避免右侧出现明显空白拖尾。
     }

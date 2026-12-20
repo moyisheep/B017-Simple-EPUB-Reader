@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../Core/Theme.h"
+#include "TocHoverTip.h"
 #include "TocModel.h"
 #include "UiKit.h"   // v7：过滤框的 1px 输入承接器（TextSink）/ 自绘光标（CaretBlink）
 
@@ -54,6 +55,16 @@ public:
     void CollapseAll();
     void ToggleNode(int node);
 
+    // 悬浮全名：单行横向延伸的覆盖窗（栏内只盖本行，越栏后按正文行距网格加高）。
+    bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
+    bool TipVisible() const;
+    // 取证：取第一行被截断的可见行号（-1 = 没有），供探针直接触发覆盖窗。
+    int FirstTruncatedRow() const;
+    // 当前可见区内被截断的行（上限 maxRows）：探针要同时覆盖「文字驱动」与「行宽驱动」两条分支。
+    std::vector<int> TruncatedRows(int maxRows) const;
+    void SelectRow(int row);
+    // 正文行距（px）：band 越栏段的高度要对齐它；0 = 未知，退化为行高。
+    void SetBodyLinePx(int px) { m_bodyLinePx = px; }
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
     // 取证：逐行中点/顶/底命中反查必须等于该行；collapseToVolume 时先折叠到卷并断言当前章仍可见。
     std::string VerifyRowHitTest(bool collapseToVolume);
@@ -119,6 +130,7 @@ private:
     void OnHoverTimer(wxTimerEvent&);
     void SetExpandedRow(int row);
     void DrawExpandedOverlay(wxDC& dc);
+    void ShowHoverTip(int row);
     std::vector<wxString> WrapLabel(wxDC& dc, const wxString& text, int maxW, int maxLines) const;
 
     void OnPaint(wxPaintEvent&);
@@ -148,7 +160,9 @@ private:
     int m_sel = -1;
     int m_hover = -1;
     int m_top = 0;
-    int m_lastGroupDepth = 0;   // 最深分组层（判定「卷 / 篇 / 章」用）
+    int m_lastGroupDepth = 0;
+    int m_bodyLinePx = 0;
+    TocHoverTip m_tip;   // 悬浮全名覆盖窗（单行、可伸出栏外）
     bool m_dragBar = false;
     int m_dragOffset = 0;
 

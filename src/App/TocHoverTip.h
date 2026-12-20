@@ -29,6 +29,8 @@ public:
     bool FrameExists() const { return m_frame != nullptr; }
     const wxString& Text() const { return m_text; }
     int TextWidth() const { return m_textW; }
+    int FrameClientW() const { return m_frame ? m_frame->GetClientSize().x : 0; }
+    int RequestedW() const { return m_reqW; }
     int PadPx() const;
     wxFont Font() const { return m_font; }
 
@@ -41,6 +43,7 @@ private:
     wxColour m_bg, m_border, m_ink;
     int m_textW = 0;
     int m_minW = 0;
+    int m_reqW = 0;
     int m_h = 0;
     bool m_visible = false;
 };

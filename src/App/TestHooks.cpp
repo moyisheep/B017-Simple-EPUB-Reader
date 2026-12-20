@@ -2237,6 +2237,44 @@ static void poll_test_hooks_body()
                 }
             }
         }
+        {
+            // 悬浮覆盖层取证：选中第一个被截断的可见行（等同键盘选中触发展开），
+            // 再把「行区 + 正文底 + 覆盖窗」合成成一张图，并跑两条判据。
+            // 文件格式：单行输出名（.png）。
+            if (std::filesystem::exists(dir + "sr_test_toc_probe.txt")) {
+                std::string name;
+                { std::ifstream f(dir + "sr_test_toc_probe.txt"); std::getline(f, name); }
+                std::filesystem::remove(dir + "sr_test_toc_probe.txt", hookEc);
+                while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+                std::ofstream rf(dir + "sr_test_toc_probe_result.txt", std::ios::trunc);
+                if (rf) {
+                    rf << "toc=" << (g_host.toc ? 1 : 0) << "\n";
+                    if (g_host.toc) {
+                        // 逐行取证：覆盖「文字驱动」（长标题越栏）与「行宽驱动」（短标题）两条分支，
+                        // 每行一张图（名加 -r<行号>）+ 一行判据。
+                        std::string d = dir;
+                        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                        std::string base = name;
+                        if (base.size() > 4 && base.compare(base.size() - 4, 4, ".png") == 0)
+                            base.resize(base.size() - 4);
+                        const std::vector<int> rows = g_host.toc->TruncatedRows(4);
+                        rf << "rows=" << rows.size() << "\n";
+                        for (size_t i = 0; i < rows.size(); ++i) {
+                            g_host.toc->SelectRow(rows[i]);
+                            for (int k = 0; k < 12; ++k) { wxTheApp->Yield(true); wxMilliSleep(20); }
+                            const std::string out = fs_parent_u8(d) + "/shots/" + base + "-r" +
+                                                    std::to_string(rows[i]) + ".png";
+                            std::string diag;
+                            const bool okProbe = g_host.toc->SaveHoverProbe(out, &diag);
+                            rf << "row=" << rows[i] << " probe=" << (okProbe ? 1 : 0) << " " << diag
+                               << " tip=" << (g_host.toc->TipVisible() ? 1 : 0) << "\n";
+                        }
+                    }
+                    rf << "done=1\n";
+                    rf.flush();
+                }
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
             std::string name;
             { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
