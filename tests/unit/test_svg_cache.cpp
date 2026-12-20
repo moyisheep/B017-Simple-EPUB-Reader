@@ -1,6 +1,7 @@
 // test_svg_cache.cpp —— 原生内联 SVG 缓存：解析/固有尺寸/aspect-fit/currentColor/通道序。
 #include "../Render/SvgCache.h"
 #include "../Engine/MathLayout.h"
+#include "../Engine/SvgSource.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -145,11 +146,11 @@ int main()
         // 归一化只动标签名：属性值与文本里的 "svg:" 必须原样保留
         const std::string markup =
             "<svg:svg data-x=\"svg:keep\"><text>a svg:b</text></svg:svg>";
-        check(render::normalize_svg_namespace(markup) ==
+        check(svgsrc::normalize_namespace(markup) ==
                   "<svg data-x=\"svg:keep\"><text>a svg:b</text></svg>",
               "normalize strips tag prefix only, keeps attribute values and text");
         const std::string plain_markup = "<svg viewBox=\"0 0 4 4\"><rect width=\"4\" height=\"4\"/></svg>";
-        check(render::normalize_svg_namespace(plain_markup) == plain_markup,
+        check(svgsrc::normalize_namespace(plain_markup) == plain_markup,
               "normalize leaves unprefixed markup untouched");
     }
 
