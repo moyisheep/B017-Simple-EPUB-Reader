@@ -332,6 +332,19 @@ int main(int argc, char** argv) {
     }
 
     // ---------------- 3. 章节探测 ----------------
+    // 目录可信口径（2026-12-20 定，见 TxtBook.cpp chapter_toc_trusted）：
+    //   ① 序列证据——各层（卷/部/篇/集 与 章/节/回）编号从 1 起、逐个 +1 连续递增；
+    //   ② 数量证据——识别条数 ≥ TXT_MIN_CHAPTERS(5)，且编号只在卷内重编号处回退。
+    // 所以单章/短篇只要能证明序列完整就出目录；「半路出现的第N章」和「跳号」
+    // 这类无序列证据的短文件必须退回「第 N 部分」。
+    {
+        // 单章（序列长度 1，编号从 1 起）→ 出目录
+        const fs::path p = dir / "ch_single.txt";
+        check(write_bytes(p, "第一章 起\n正文。\n"), "写入 ch_single.txt");
+        TextBook b;
+        check(b.load(p.u8string()), "单章样本能打开");
+        check_eq(toc_label(b, 0), "第一章 起", "单章：TOC 标签等于原文标题");
+    }
     {
         const std::string body = "第一章 开端\n正文一。\n第二章 相遇\n正文二。\n";
         const fs::path p = dir / "chapters_cn.txt";
@@ -339,41 +352,74 @@ int main(int argc, char** argv) {
         TextBook b;
         check(b.load(p.u8string()), "章节样本能打开");
         check_eq(toc_label(b, 0), "第一章 开端", "第一章：TOC 标签等于原文标题");
-        // 主分支只在块首 120 字节内探测标题，同一块里的第二章不进 TOC。
-        check_eq_int(static_cast<long long>(b.get_ocf_package().toc.size()),
-                     static_cast<long long>(b.get_spine().size()),
-                     "章节样本：TOC 数与 spine 数一致（块与目录一一对应）");
-        note_gap("同一块内的『第二章 相遇』不会进 TOC（块首探测）",
+        check_eq(toc_label(b, 1), "第二章 相遇", "第二章：TOC 标签等于原文标题");
+        // 块长有 TXT_CHUNK_MIN(512 字节) 下限，短章会被并进同一块：
+        // 目录条数可以多于块数，但不得少于块数（每块至少要有一个可点目标）。
+        check(b.get_ocf_package().toc.size() >= b.get_spine().size(),
+              "章节样本：目录条数不少于块数");
+        note_gap("同一块内的短章共享一个块（块长下限 512 字节）",
                  "spine=" + std::to_string(b.get_spine().size()) +
                      " toc=" + std::to_string(b.get_ocf_package().toc.size()));
     }
     {
-        // title 是文件首行原文（TOC 标签应逐字符等于它），name 只是用例名。
-        struct ChCase { const char* name; const char* title; bool must_hit; };
+        // 编号形态覆盖：都用连续序列，验证形态本身能被解析成目录名。
+        struct ChCase { const char* name; std::string body; size_t index; const char* want; };
+        const std::string cn5 = "第一章 起\n正文。\n第二章 承\n正文。\n第三章 转\n正文。\n"
+                                "第四章 合\n正文。\n第五章 归途\n正文。\n";
         const ChCase cases[] = {
-            {"第1章（阿拉伯数字）", "第1章 起", true},
-            {"第五章（中文数字）", "第五章 归途", true},
-            {"Chapter N（英文）", "Chapter 3 The End", true},
-            {"卷一（卷+数字，无『第』）", "卷一 风起", false},
-            {"序章（无编号）", "序章", false},
-            {"纯数字行", "1234", false},
+            {"第1章（阿拉伯数字）", "第1章 起\n正文。\n第2章 承\n正文。\n", 0, "第1章 起"},
+            {"第五章（中文数字）", cn5, 4, "第五章 归途"},
+            {"Chapter N（英文）",
+             "Chapter 1 Begin\n正文。\nChapter 2 Middle\n正文。\nChapter 3 The End\n正文。\n",
+             2, "Chapter 3 The End"},
+            {"卷一 + 章混排（两层各自连续）",
+             "卷一 风起\n第一章 开端\n正文。\n第二章 相遇\n正文。\n"
+             "卷二 云涌\n第三章 转折\n正文。\n",
+             0, "卷一 风起"},
+            {"序章（无编号）", "序章\n正文。\n", 0, "序章"},
         };
         for (const ChCase& c : cases) {
             const std::string file = std::string("ch_") + std::to_string(&c - cases) + ".txt";
             const fs::path p = dir / file;
-            check(write_bytes(p, std::string(c.title) + "\n正文。\n"),
-                  std::string("写入章节样本 ") + c.name);
+            check(write_bytes(p, c.body), std::string("写入章节样本 ") + c.name);
             TextBook b;
             check(b.load(p.u8string()), std::string("章节样本能打开 ") + c.name);
-            const std::string label = toc_label(b, 0);
-            if (c.must_hit) {
-                check_eq(label, c.title, std::string("章节标题被识别为 TOC 标签：") + c.name);
-            } else if (label == c.title) {
-                check(true, std::string("章节标题被识别为 TOC 标签：") + c.name);
-            } else {
-                note_gap(std::string("标题形态未识别：") + c.name, label);
-            }
+            check_eq(toc_label(b, c.index), c.want,
+                     std::string("章节标题被识别为 TOC 标签：") + c.name);
         }
+    }
+    {
+        // 反例：三种「没有序列证据」的短文件必须退回「第 N 部分」。
+        struct NegCase { const char* name; const char* body; };
+        const NegCase negatives[] = {
+            {"半路出现的第3章（不从 1 起）", "正文开篇没有标题。\n第3章 半路出现\n正文。\n"},
+            {"跳号 1,2,4（缺第 3 章）", "第一章 甲\n正文。\n第二章 乙\n正文。\n第四章 丁\n正文。\n"},
+            {"章层回退（第二章 → 第一章，无卷）", "第二章 乙\n正文。\n第一章 甲\n正文。\n"},
+        };
+        for (const NegCase& c : negatives) {
+            const std::string file = std::string("neg_") + std::to_string(&c - negatives) + ".txt";
+            const fs::path p = dir / file;
+            check(write_bytes(p, c.body), std::string("写入反例样本 ") + c.name);
+            TextBook b;
+            check(b.load(p.u8string()), std::string("反例样本能打开 ") + c.name);
+            check_eq(toc_label(b, 0), "第 1 部分",
+                     std::string("无序列证据的短文件退回块标签：") + c.name);
+        }
+    }
+    {
+        // 正例：数百章的整册仍按块分章，条数与首末标签都要对。
+        std::string body;
+        for (int i = 1; i <= 300; ++i)
+            body += "第" + std::to_string(i) + "章 标题" + std::to_string(i) + "\n正文。\n";
+        const fs::path p = dir / "ch_bulk.txt";
+        check(write_bytes(p, body), "写入 ch_bulk.txt（300 章）");
+        TextBook b;
+        check(b.load(p.u8string()), "300 章样本能打开");
+        check_eq_int(static_cast<long long>(b.get_ocf_package().toc.size()), 300,
+                     "300 章：目录条数等于章数");
+        check_eq(toc_label(b, 0), "第1章 标题1", "300 章：首条标签");
+        check_eq(toc_label(b, 299), "第300章 标题300", "300 章：末条标签");
+        check(b.get_spine().size() > 1, "300 章：被切成多块");
     }
 
     // ---------------- 4. 坏输入 ----------------
