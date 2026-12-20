@@ -1085,8 +1085,9 @@ std::string TextBook::get_string(const std::string& path) {
 // 两点收益：① 不把每章 HTML 塞进 12 条的阅读用 LRU（全书扫几千章时会把
 // 正文缓存整片挤掉）；② 少一次转义 + 拼接。
 // 输出必须与 booktext::from_html(get_string(...)) 逐字节一致（test_book_plain_text
-// 锁死）：逐行取非空行文本，行与行之间等价于一个空白（原 HTML 是 "</p>\n<p>"），
-// 空白折叠为单空格，末尾保留 get_string 口径下的那一个空格。
+// 锁死）：get_string 把每个非空行包成 "<p>行</p>\n"，而 from_html 把 <p> 边界折成
+// 一个段落分隔 '\n'，所以这里逐非空行输出、行间用一个 '\n' 连接、段内空白折叠、
+// 首尾不留空格。
 std::string TextBook::get_plain_text(int spine) {
     std::lock_guard<std::mutex> lk(impl->mtx);
     const int idx = spine + 1;   // spine 下标 0 对应 "#c1"
@@ -1105,23 +1106,29 @@ std::string TextBook::get_plain_text(int spine) {
     const std::string utf8 = decode_range(raw, impl->enc);
     std::string plain;
     plain.reserve(utf8.size());
-    bool last_space = true;
     size_t start = 0;
     while (start < utf8.size()) {
         size_t e = utf8.find('\n', start);
         if (e == std::string::npos) e = utf8.size();
         size_t e2 = e;
         if (e2 > start && utf8[e2 - 1] == '\r') --e2;
+        std::string line;
+        line.reserve(e2 - start);
+        bool last_space = true;
         for (size_t i = start; i < e2; ++i) {
             const char c = utf8[i];
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                if (!last_space) { plain += ' '; last_space = true; }
+                if (!last_space) { line += ' '; last_space = true; }
             } else {
-                plain += c;
+                line += c;
                 last_space = false;
             }
         }
-        if (!last_space) { plain += ' '; last_space = true; }
+        while (!line.empty() && line.back() == ' ') line.pop_back();
+        if (!line.empty()) {
+            if (!plain.empty()) plain += '\n';
+            plain += line;
+        }
         start = e + 1;
     }
     return plain;
