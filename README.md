@@ -45,7 +45,7 @@
 
 DRM/加密内容（EPUB 内容加密、MOBI 加密记录）会明确报“加密”并拒绝打开。
 
-**CSS 不支持的特性**（写了等于没写，不要按浏览器行为预期）：`transform`、`transition`/`animation`、`filter`、`text-shadow`、`text-overflow`、`word-break`/`overflow-wrap`、`writing-mode`/`direction`（竖排/RTL 排版）、`@page`/`page-break-*`、`@container` 查询、`position:sticky`、以及 `prefers-color-scheme` 等媒体特性。**暗色主题必须走 `user_styles` 注入**（`var(--sr-*)`），写 `@media (prefers-color-scheme: dark)` 永远不生效。细节与完整媒体特性清单见 [docs/css-support-limits.md](docs/css-support-limits.md)。
+**CSS 不支持的特性**（写了等于没写，不要按浏览器行为预期）：`transform`、`transition`/`animation`、`filter`、`text-shadow`、`text-overflow`、`word-break`/`overflow-wrap`、`letter-spacing`/`word-spacing`、`writing-mode`/`direction`（竖排/RTL 排版）、`@page`/`page-break-*`、`@container` 查询、`position:sticky`、以及 `prefers-color-scheme` 等媒体特性。**暗色主题必须走 `user_styles` 注入**（`var(--sr-*)`），写 `@media (prefers-color-scheme: dark)` 永远不生效。细节与完整媒体特性清单见 [docs/css-support-limits.md](docs/css-support-limits.md)。
 书内 JavaScript 已退役（2026-12-19，见 `docs/decisions/retire-js.md`）：不执行任何书内脚本。交互式 EPUB 组件（自测题、拖拽练习等）与 CHM 话题内的脚本交互不支持；MathJax 的 `<script>` 不执行，数学内容走原生 MathML 路径。
 
 GUI 自测 `tabs_orchestrator` 的断言全过，但进程在写完成绩后的退出期偶发 `Access violation`（既有问题，与 JS 退役无关：退役前的基线树 `d964a979` 同样复现）。根因判断：自测在 `wxEVT_TIMER` 回调栈内直接调 `wxTheApp->ExitMainLoop()`，退出期仍会触达已析构的宿主对象；该崩溃只影响自测进程退出码，不影响正常阅读，后续单独修。
