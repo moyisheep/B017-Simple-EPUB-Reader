@@ -119,6 +119,14 @@ int main() {
         CHECK(d.target_id == "note1");
     }
     {
+        // EPUB2：<sup> 在锚点外侧（另一种常见写法，验证两种包裹方向都识别）
+        probe::Page page;
+        CHECK(page.layout(probe::page(
+            "<p>正文<sup><a href=\"#note4\">4</a></sup>继续。</p>"
+            "<div id=\"note4\"><p>4 注释四的正文。</p></div>")));
+        CHECK(decide(page, "#note4").handled);
+    }
+    {
         // 单 HTML：vertical-align:super 而不是 <sup>，锚点 #footnote1
         probe::Page page;
         CHECK(page.layout(probe::page(

@@ -374,6 +374,20 @@ bool is_superscript(const litehtml::element::ptr& el) {
         if (tag_name(cur) == "sup") return true;
         if (cur->css().get_vertical_align() == litehtml::va_super) return true;
     }
+    // 序号也可能写在锚点**里面**（<a href="#note1"><sup>1</sup></a>，EPUB2 常见写法），
+    // 只看祖先会漏判，这里补一层子树检查。
+    std::function<bool(const litehtml::element::ptr&, int)> in_subtree =
+        [&](const litehtml::element::ptr& node, int left) -> bool {
+            if (!node || left < 0) return false;
+            if (!node->is_text()) {
+                if (tag_name(node) == "sup") return true;
+                if (node->css().get_vertical_align() == litehtml::va_super) return true;
+            }
+            for (const auto& child : node->children())
+                if (in_subtree(child, left - 1)) return true;
+            return false;
+        };
+    if (in_subtree(el, 2)) return true;
     // 没有 <sup>/vertical-align 时看字号：明显小于父元素（上标通常 0.6~0.8 倍）。
     if (el) {
         if (auto par = el->parent()) {
