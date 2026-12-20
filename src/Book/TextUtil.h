@@ -208,6 +208,72 @@ inline bool checked_advance(size_t& pos, size_t step, size_t size) {
     return true;
 }
 
+// ---------- 图像条目判定（漫画页 / 归档内部图片资源共用） ----------
+// 扩展名只用于"快速筛选"：容器里 .jpg 实际是 webp、扫描页没有扩展名都很常见，
+// 所以命中的条目仍要按魔数确认类型（image_magic_ext），两处消费共用同一集合，
+// 避免 CBZ/CBR/EPUB 各自维护白名单导致同一本书改名后行为不同。
+inline bool is_image_entry_name(const std::string& name) {
+    const size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = name.substr(dot);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".jpg" || ext == ".jpeg" || ext == ".jpe" || ext == ".jfif" ||
+           ext == ".png" || ext == ".gif" || ext == ".bmp" || ext == ".webp" ||
+           ext == ".tif" || ext == ".tiff";
+}
+
+// 魔数判型：返回 "jpg"/"png"/"gif"/"bmp"/"webp"/"tif"/"avif"，未识别返回 nullptr。
+// 只读前 32 字节，不依赖扩展名。
+inline const char* image_magic_ext(const uint8_t* d, size_t n) {
+    if (!d || n < 12) return nullptr;
+    if (d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return "jpg";
+    if (d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return "png";
+    if (d[0] == 'G' && d[1] == 'I' && d[2] == 'F' && d[3] == '8') return "gif";
+    if (d[0] == 'B' && d[1] == 'M') return "bmp";
+    if (d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' &&
+        d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P') return "webp";
+    if ((d[0] == 'I' && d[1] == 'I' && d[2] == 0x2A && d[3] == 0x00) ||
+        (d[0] == 'M' && d[1] == 'M' && d[2] == 0x00 && d[3] == 0x2A)) return "tif";
+    if (n >= 16 && d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p' &&
+        d[8] == 'a' && d[9] == 'v' && d[10] == 'i' && (d[11] == 'f' || d[11] == 's'))
+        return "avif";
+    return nullptr;
+}
+
+// 外部资源 scheme 判定：显式小表（不靠前缀字符串拼接猜），供 EPUB 等归档格式
+// 在包内路径拼接前拦下「根本不是包内相对路径」的引用。
+// 表内 scheme 指向设备/系统/网络资源，zip 条目表里不可能命中；不拦的话它们会
+// 被当成相对路径去查表（白做一次查找），并污染 escaped_refs 这个安全边界指标
+// ——噪声和真正的越界混在一起，真越界就没人看了。
+// 表外一律按包内引用处理，所以 '../images/x.png'、'/favicon.ico'、
+// 'OEBPS/Fonts/X.ttf'、'data.json' 都不得判成外部（反向用例见
+// tests/unit/test_url_scheme.cpp）。
+// 调用方传入已百分号解码的 url（与 url_decode 的 F8 口径一致）。
+inline bool is_external_scheme(const std::string& url) {
+    const std::size_t colon = url.find(':');
+    if (colon == std::string::npos || colon == 0) return false;
+    if (url.find('/') < colon) return false;   // 'a/b:c' 是路径不是 scheme
+    static const char* const kSchemes[] = {
+        "http:",       // 网络
+        "https:",      // 网络
+        "mailto:",     // 邮件
+        "javascript:", // 脚本（不执行，直接丢弃引用）
+        "data:",       // 内联 base64 资源
+        "res:",        // Sony/Adobe Reader 设备资源（res:///…），见艺术的故事样本
+        "file:",       // 宿主文件系统（file:///…）
+        "ms-its:",     // Windows 单文件帮助归档（CHM 自身 scheme）
+        "mhtml:",      // MIME HTML 归档
+        "jar:",        // Java 归档（早期阅读器把资源打进 jar）
+    };
+    std::string head;
+    head.reserve(colon + 1);
+    for (std::size_t i = 0; i <= colon; ++i)
+        head += static_cast<char>(std::tolower(static_cast<unsigned char>(url[i])));
+    for (const char* scheme : kSchemes)
+        if (head == scheme) return true;
+    return false;
+}
+
 // 书内资源 URL 白名单（安全边界，供 HtmlBook::get_binary 与 resolve_path 共用）。
 // 只允许书目录下的相对路径：拒绝协议 URL、绝对路径、盘符与 ".." 穿越。
 // 两条消费路径必须共用同一判定，避免策略漂移导致本地文件被越界读取。

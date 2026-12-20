@@ -24,6 +24,7 @@ set(SR_PARSER_TESTS
     # SIMP-12 C 线：容器语料回归（独立参照 / 记录型基线）
     test_rar_golden         # RAR4/RAR5/PPMd 解压 golden（7-Zip 独立解出后入库哈希）
     test_container_golden   # CHM 主题 + MOBI KF8 骨架 + 格式嗅探矩阵
+    test_url_scheme         # 外部 scheme 判定（含包内引用反向用例）
 )
 
 foreach(_t IN LISTS SR_PARSER_TESTS)

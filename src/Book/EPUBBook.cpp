@@ -67,15 +67,6 @@ static std::string zip_join_path(const std::string& base, const std::string& url
     return out;
 }
 
-static bool zip_is_external_url(const std::string& url)
-{
-    std::string low = url;
-    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return low.compare(0, 7, "http://") == 0 || low.compare(0, 8, "https://") == 0 ||
-           low.compare(0, 7, "mailto:") == 0 || low.compare(0, 11, "javascript:") == 0 ||
-           low.compare(0, 5, "data:") == 0;
-}
-
 // 剥离片段锚点与查询串（zip 定位只认文件路径）。
 static void zip_strip_fragment_query(std::string& url)
 {
@@ -671,7 +662,7 @@ std::vector<uint8_t> EPUBBook::get_binary(std::string base_url, std::string url)
 {
     if (url.empty()) return {};
     std::string u = url_decode(url);
-    if (zip_is_external_url(u)) return {};
+    if (bookutil::is_external_scheme(u)) return {};
     zip_strip_fragment_query(u);
     if (u.empty()) return {};
 
@@ -1173,8 +1164,8 @@ std::string EPUBBook::resolve_path(std::string base_url, std::string href)
     if (href.empty()) return {};
     std::string url = url_decode(href);
 
-    // 外部协议原样透传，不参与包内路径拼接。
-    if (zip_is_external_url(url)) return url;
+    // 外部/设备 scheme 原样透传，不参与包内路径拼接（见 bookutil::is_external_scheme）。
+    if (bookutil::is_external_scheme(url)) return url;
 
     zip_strip_fragment_query(url);
     if (url.empty()) return {};
