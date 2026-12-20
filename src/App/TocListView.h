@@ -55,6 +55,8 @@ public:
     void ToggleNode(int node);
 
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
+    // 取证：逐行中点/顶/底命中反查必须等于该行；collapseToVolume 时先折叠到卷并断言当前章仍可见。
+    std::string VerifyRowHitTest(bool collapseToVolume);
     int NodeAtRow(int row) const;          // 可见行号 → 节点（钩子取证/过滤断言）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
     void ApplyTheme() { Refresh(false); }
@@ -72,7 +74,13 @@ private:
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(26, static_cast<int>(29 * DpiS())); }
+    // v8 分层行高：卷 34 / 篇 30 / 章 28 / 节 26（DIP × DPI）。分组行是「段落分隔」，
+    // 行高按行类型取；行索引一律走累积高度前缀和 m_rowTop。
+    enum class RowKind { Volume, Part, Chapter, Section };
+    int RowHeight(RowKind kind) const;
+    RowKind RowKindOf(int row) const;
+    int RowHeightAt(int row) const;
+    int RowH() const { return RowHeight(RowKind::Chapter); }   // 兼容旧调用点（章行高）
     int Em() const;                                        // 正文字号（DIP）
     int TitleGap() const { return Em() / 2; }              // 编号列→标题 0.5em
     void RebuildAxis(wxDC& dc);
@@ -91,14 +99,14 @@ private:
     bool OnFilterKey(wxKeyEvent& e);                         // Esc/↑↓/Enter/组字
     void UpdateSinkCaret();                                  // 把 1px 承接器摆到光标处
     int CaretShift(wxDC& dc, const wxRect& field) const;     // 长串向右滚，让插入点可见
-    int VisRows() const
-    {
-        const int listH = std::max(1, GetClientSize().GetHeight() - ListTop());
-        return std::max(1, listH / RowH());
-    }
+    // 行高不等：视口末行由累积高度算出，不能再用 listH/RowH 估。
+    int VisibleEnd() const;
+    int VisRows() const { return std::max(1, VisibleEnd() - m_top); }
     int BarW() const { return std::max(4, static_cast<int>(6 * DpiS())); }
     bool BarShown() const { return static_cast<int>(m_rows.size()) > VisRows(); }
-    int MaxTop() const { return std::max(0, static_cast<int>(m_rows.size()) - VisRows()); }
+    int MaxTop() const;
+    int RowTopOf(int row) const;    // 行顶的客户区 y（含 ListTop 内缩）
+    int TotalHeight() const { return m_totalH; }
     int ContentW() const;
     int RowAt(const wxPoint& p) const;
     wxRect BarRect() const;
@@ -128,6 +136,9 @@ private:
 
     toc_model::Model m_model;
     std::vector<toc_model::Row> m_rows;
+    std::vector<int> m_rowTop;   // 累积高度前缀和（长度 = 行数 + 1）
+    int m_totalH = 0;
+    void RebuildHeights();
     ColumnAxis m_axis;
     std::vector<int> m_numberForm;     // 下标 = 节点：该编号实际采用的段数形式
     bool m_axisStale = true;
@@ -137,6 +148,7 @@ private:
     int m_sel = -1;
     int m_hover = -1;
     int m_top = 0;
+    int m_lastGroupDepth = 0;   // 最深分组层（判定「卷 / 篇 / 章」用）
     bool m_dragBar = false;
     int m_dragOffset = 0;
 

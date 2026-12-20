@@ -78,7 +78,12 @@ void TocListView::ApplyFilterRows()
 {
     if (m_filter.empty()) {
         m_plan = toc_model::FilterPlan{};
-        toc_model::visible_rows(m_model, m_rows);
+        m_lastGroupDepth = 0;
+    for (const auto& node : m_model.nodes)
+        if (!node.children.empty() && node.depth > m_lastGroupDepth) m_lastGroupDepth = node.depth;
+    toc_model::visible_rows(m_model, m_rows);
+    RebuildHeights();
+    RebuildHeights();
         return;
     }
     m_plan = toc_model::filter_nodes(m_model, m_filter, m_sel);
@@ -93,7 +98,11 @@ void TocListView::SetFilter(const std::string& query)
     if (m_filter.empty()) {
         // 清空过滤：行序恢复，滚动位置回到过滤开始前（记录只在一次过滤会话内有效）。
         m_plan = toc_model::FilterPlan{};
-        toc_model::visible_rows(m_model, m_rows);
+        m_lastGroupDepth = 0;
+    for (const auto& node : m_model.nodes)
+        if (!node.children.empty() && node.depth > m_lastGroupDepth) m_lastGroupDepth = node.depth;
+    toc_model::visible_rows(m_model, m_rows);
+    RebuildHeights();
         m_top = m_topBeforeFilter >= 0 ? m_topBeforeFilter : m_top;
         m_topBeforeFilter = -1;
         m_top = std::clamp(m_top, 0, MaxTop());
@@ -398,9 +407,9 @@ void TocListView::DrawExpandedOverlay(wxDC& dc)
     x = std::max(margin, x);
 
     // 纵向：默认向下覆盖邻行；靠近栏底时向上展开，保证整块可见。
-    const int rowTop = ListTop() + (row - m_top) * RowH();
+    const int rowTop = RowTopOf(row);
     int y = rowTop - pad;
-    if (y + boxH > sz.y - margin) y = rowTop + RowH() + pad - boxH;
+    if (y + boxH > sz.y - margin) y = rowTop + RowHeightAt(row) + pad - boxH;
     y = std::clamp(y, ListTop() + margin, std::max(ListTop() + margin, sz.y - margin - boxH));
 
     dc.SetPen(*wxTRANSPARENT_PEN);
@@ -416,6 +425,120 @@ void TocListView::DrawExpandedOverlay(wxDC& dc)
         dc.DrawText(lines[i], x + pad, y + pad + static_cast<int>(i) * lineH);
 }
 
+int TocListView::RowHeight(RowKind kind) const
+{
+    const double px = kind == RowKind::Volume    ? 34.0
+                      : kind == RowKind::Part    ? 30.0
+                      : kind == RowKind::Chapter ? 28.0
+                                                 : 26.0;
+    return std::max(20, static_cast<int>(px * DpiS()));
+}
+
+TocListView::RowKind TocListView::RowKindOf(int row) const
+{
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) return RowKind::Chapter;
+    const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+    if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) return RowKind::Chapter;
+    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+    if (!n.children.empty()) {
+        // 顶级分组 = 卷；更深的分组按「是不是最深那层」分篇/章（v8 表格口径）。
+        if (n.depth == 0) return RowKind::Volume;
+        return n.depth == m_lastGroupDepth ? RowKind::Chapter : RowKind::Part;
+    }
+    if (n.parent < 0) return RowKind::Chapter;
+    const toc_model::Node& parent = m_model.nodes[static_cast<size_t>(n.parent)];
+    return (!parent.children.empty() && parent.depth == 0) ? RowKind::Chapter : RowKind::Section;
+}
+
+int TocListView::RowHeightAt(int row) const { return RowHeight(RowKindOf(row)); }
+
+void TocListView::RebuildHeights()
+{
+    m_rowTop.assign(m_rows.size() + 1, 0);
+    for (std::size_t i = 0; i < m_rows.size(); ++i)
+        m_rowTop[i + 1] = m_rowTop[i] + RowHeightAt(static_cast<int>(i));
+    m_totalH = m_rowTop.empty() ? 0 : m_rowTop.back();
+}
+
+int TocListView::RowTopOf(int row) const
+{
+    if (m_rowTop.empty()) return ListTop();
+    const std::size_t base =
+        static_cast<std::size_t>(std::clamp(m_top, 0, static_cast<int>(m_rows.size())));
+    const std::size_t r = static_cast<std::size_t>(std::clamp(row, 0, static_cast<int>(m_rows.size())));
+    return ListTop() + m_rowTop[r] - m_rowTop[base];
+}
+
+int TocListView::VisibleEnd() const
+{
+    const int bottom = GetClientSize().GetHeight();
+    int row = std::clamp(m_top, 0, static_cast<int>(m_rows.size()));
+    while (row < static_cast<int>(m_rows.size()) && RowTopOf(row) < bottom) ++row;
+    return row;
+}
+
+int TocListView::MaxTop() const
+{
+    // 最后一个「还能填满行区」的起始行：从末尾往前累加，累计高度超过行区即停。
+    const int listH = std::max(1, GetClientSize().GetHeight() - ListTop());
+    const int n = static_cast<int>(m_rows.size());
+    int acc = 0;
+    int i = n;
+    while (i > 0 && acc + RowHeightAt(i - 1) <= listH) {
+        acc += RowHeightAt(i - 1);
+        --i;
+    }
+    return std::clamp(i, 0, n);
+}
+
+
+std::string TocListView::VerifyRowHitTest(bool collapseToVolume)
+{
+    if (collapseToVolume) {
+        for (int i = 0; i < static_cast<int>(m_model.nodes.size()); ++i) {
+            toc_model::Node& node = m_model.nodes[static_cast<size_t>(i)];
+            if (node.children.empty()) continue;
+            bool onCurrentPath = false;
+            if (m_sel >= 0) {
+                for (int p = m_model.nodes[static_cast<size_t>(m_sel)].parent; p >= 0;
+                     p = m_model.nodes[static_cast<size_t>(p)].parent) {
+                    if (p == i) { onCurrentPath = true; break; }
+                }
+            }
+            node.expanded = (node.depth == 0) || onCurrentPath;
+        }
+        m_hover = -1;
+        m_expandRow = -1;
+        Relayout();
+        if (m_sel >= 0) EnsureVisible(m_sel);
+    }
+    std::string out = "rows=" + std::to_string(m_rows.size()) + " top=" + std::to_string(m_top) +
+                      " total_h=" + std::to_string(m_totalH) + " view_h=" +
+                      std::to_string(GetClientSize().GetHeight());
+    const int end = VisibleEnd();
+    int pass = 0;
+    int fail = 0;
+    for (int row = m_top; row < end; ++row) {
+        const int h = RowHeightAt(row);
+        const int hitMid = RowAt(wxPoint(GetClientSize().x / 2, RowTopOf(row) + h / 2));
+        const bool hitTop = RowAt(wxPoint(GetClientSize().x / 2, RowTopOf(row))) == row;
+        const bool hitBottom = RowAt(wxPoint(GetClientSize().x / 2, RowTopOf(row) + h - 1)) == row;
+        if (hitMid == row && hitTop && hitBottom) {
+            ++pass;
+        } else {
+            ++fail;
+            out += " FAIL(row=" + std::to_string(row) + " mid=" + std::to_string(hitMid) +
+                   " top_ok=" + (hitTop ? "1" : "0") + " bottom_ok=" + (hitBottom ? "1" : "0") + ")";
+        }
+    }
+    const int selRow = m_sel >= 0 ? toc_model::row_of_node(m_rows, m_sel) : -1;
+    const bool selVisible = selRow >= m_top && selRow < end;
+    out += " hit_pass=" + std::to_string(pass) + " hit_fail=" + std::to_string(fail) +
+           " sel_row=" + std::to_string(selRow) + " sel_visible=" + (selVisible ? "1" : "0") +
+           ((fail == 0 && (m_sel < 0 || selVisible)) ? " PASS" : " FAIL");
+    return out;
+}
+
 int TocListView::ContentW() const
 {
     const int w = GetClientSize().GetWidth();
@@ -424,8 +547,13 @@ int TocListView::ContentW() const
 
 int TocListView::RowAt(const wxPoint& p) const
 {
-    if (p.y < ListTop()) return -1;   // 过滤框区域不是行
-    const int row = m_top + (p.y - ListTop()) / RowH();
+    if (p.y < ListTop() || m_rowTop.empty()) return -1;   // 过滤框区域不是行
+    // 行高不等 → 按累积高度反查（二分），不再用「除以行高」。
+    const int base = std::clamp(m_top, 0, static_cast<int>(m_rows.size()));
+    const int want = m_rowTop[static_cast<std::size_t>(base)] + (p.y - ListTop());
+    auto it = std::upper_bound(m_rowTop.begin(), m_rowTop.end(), want);
+    int row = static_cast<int>(it - m_rowTop.begin()) - 1;
+    if (row < base) row = base;
     return row >= 0 && row < static_cast<int>(m_rows.size()) ? row : -1;
 }
 
@@ -453,12 +581,13 @@ wxRect TocListView::BarRect() const
 wxRect TocListView::ThumbRect() const
 {
     const wxRect bar = BarRect();
-    const int rows = static_cast<int>(m_rows.size());
-    const int vis = VisRows();
-    if (rows <= 0 || vis <= 0) return bar;
-    const int thumbH = std::max(24, bar.height * vis / rows);
-    const int span = std::max(1, rows - vis);
-    const int y = bar.y + (bar.height - thumbH) * m_top / span;
+    if (m_rows.empty() || m_totalH <= 0) return bar;
+    const int listH = std::max(1, GetClientSize().GetHeight() - ListTop());
+    const int thumbH = std::max(24, bar.height * std::min(listH, m_totalH) / m_totalH);
+    const int maxTopPx = std::max(1, m_totalH - listH);
+    const std::size_t baseTop =
+        m_rowTop[static_cast<std::size_t>(std::clamp(m_top, 0, static_cast<int>(m_rows.size())))];
+    const int y = bar.y + (bar.height - thumbH) * std::min(maxTopPx, static_cast<int>(baseTop)) / maxTopPx;
     return wxRect(bar.x, y, bar.width, std::min(thumbH, bar.height));
 }
 
@@ -508,7 +637,11 @@ void TocListView::EnsureVisible(int node)
     if (toc_model::row_of_node(m_rows, node) < 0) {
         // 目标被折叠隐藏：展开祖先链（自身保持折叠，与旧懒加载口径一致）。
         toc_model::reveal(m_model, node, false);
-        toc_model::visible_rows(m_model, m_rows);
+        m_lastGroupDepth = 0;
+    for (const auto& node : m_model.nodes)
+        if (!node.children.empty() && node.depth > m_lastGroupDepth) m_lastGroupDepth = node.depth;
+    toc_model::visible_rows(m_model, m_rows);
+    RebuildHeights();
         revealed = true;
     }
     const int row = toc_model::row_of_node(m_rows, node);
@@ -575,8 +708,6 @@ void TocListView::OnPaint(wxPaintEvent&)
     dc.SetBackground(wxBrush(col(tk.window_bg)));
     dc.Clear();
 
-    const int rowH = RowH();
-    const int vis = VisRows();
     const int padX = PadX();
     const int listTop = ListTop();
     // 右列（页码/百分比）已按用户定稿去掉：标题吃满可用宽，右内边距只留滚动条空位。
@@ -595,13 +726,13 @@ void TocListView::OnPaint(wxPaintEvent&)
 
     // 行区裁剪在过滤框下方：行、选中底色、全名浮层都不会压到过滤框上。
     dc.SetClippingRegion(0, listTop, sz.x, std::max(0, sz.y - listTop));
-    for (int i = 0; i < vis; ++i) {
-        const int row = m_top + i;
-        if (row >= static_cast<int>(m_rows.size())) break;
+    for (int row = m_top; row < static_cast<int>(m_rows.size()); ++row) {
+        if (RowTopOf(row) >= sz.y) break;
         const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
         if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) continue;
         const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
-        const int y = listTop + i * rowH;
+        const int y = RowTopOf(row);
+        const int rowH = RowHeightAt(row);
         const bool selected = r.node == m_sel;
         // 卷行 = 顶级分组行：小字重600 + 第三档灰度，上方 1px 分隔线（不进滚动条留白）。
         const bool group = !n.children.empty() && r.depth == 0;
