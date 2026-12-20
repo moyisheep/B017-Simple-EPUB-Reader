@@ -11,7 +11,7 @@
 // ============================================================================
 #pragma once
 
-#include <wx/colour.h>
+#include <wx/sr_base.h>   // wxColour 定义处（本兼容层没有 wx/colour.h）
 
 #include <functional>
 
