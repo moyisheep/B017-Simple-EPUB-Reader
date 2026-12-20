@@ -57,7 +57,10 @@ namespace {
             return 0;
         }
         if (enc == TxtEnc::Utf16Be) {
-            if ((pos & 1u) == 1 && pos >= 1 && buf[pos - 1] == 0x00 && buf[pos] == 0x0A)
+            // 高字节在前：行尾必须从偶数字节起算，与 LE 分支同口径。
+            // 若按 0x0A 所在的奇数字节定位，i + 2 会越过实际换行一个字节。
+            if ((pos & 1u) == 0 && pos + 1 < buf.size() && buf[pos] == 0x00 &&
+                buf[pos + 1] == 0x0A)
                 return 2;
             return 0;
         }
@@ -640,21 +643,22 @@ bool TextBook::load(const std::string& path) {
         }
         const size_t nl = find_newline(buf, scan, impl->enc);
         if (nl == std::string::npos) {
-            if (!eof) {
-                // 超长无换行行：按硬上限强制切分，避免 buf 无限增长
-                if (buf.size() - scan >= TXT_CHUNK_HARD_CAP) {
-                    const std::vector<uint8_t> tail(
-                        buf.begin() + static_cast<std::ptrdiff_t>(scan), buf.end());
-                    const size_t cut = aligned_force_cut(tail, TXT_CHUNK_TARGET, impl->enc);
-                    const size_t abs_cut = scan + cut;
-                    close_chunk(buf_abs + abs_cut);
-                    buf.erase(buf.begin(),
-                              buf.begin() + static_cast<std::ptrdiff_t>(abs_cut));
-                    buf_abs += abs_cut;
-                    scan = 0;
-                }
+            // 超长无换行行：按硬上限强制切分，避免 buf 无限增长。
+            // 此处必须与 eof 无关——EOF 时剩余段同样受硬上限约束，
+            // 否则末尾会整段（可能数 MB）落成一个块。
+            if (buf.size() - scan >= TXT_CHUNK_HARD_CAP) {
+                const std::vector<uint8_t> tail(
+                    buf.begin() + static_cast<std::ptrdiff_t>(scan), buf.end());
+                const size_t cut = aligned_force_cut(tail, TXT_CHUNK_TARGET, impl->enc);
+                const size_t abs_cut = scan + cut;
+                close_chunk(buf_abs + abs_cut);
+                buf.erase(buf.begin(),
+                          buf.begin() + static_cast<std::ptrdiff_t>(abs_cut));
+                buf_abs += abs_cut;
+                scan = 0;
                 continue;
             }
+            if (!eof) continue;
             // EOF：最后一行没有换行符
             if (scan < buf.size()) {
                 if (next_heading < headings.size() &&
