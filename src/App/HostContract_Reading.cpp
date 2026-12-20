@@ -1079,8 +1079,8 @@ void vertical_pan_by(float phys_px) {
     const float max_x = vertical_max_scroll(g_host.active->verticalContentW, page_w);
     const float zoom = std::max(0.25f, g_host.active->zoom);
     // 方向与横排 pan_x_by 同语义：physPx > 0 = 内容右移（中键向右拖 = 内容跟着右移）。
-    // 列轴滚动量增大 = 内容左移，所以这里是减。
-    const float next = std::clamp(vertical_offset_x() - phys_px / zoom, 0.0f, max_x);
+    // 绘制口径 屏幕X = zoom*(docX + 列轴偏移 + offsetX)，所以内容右移 = 列轴偏移增大。
+    const float next = std::clamp(vertical_offset_x() + phys_px / zoom, 0.0f, max_x);
     if (next == vertical_offset_x()) return;
     // 归一化：页原点保持整页步进的整数倍，余量进平移残差（< 一页）。
     const int pages = static_cast<int>(std::floor(next / page_w));

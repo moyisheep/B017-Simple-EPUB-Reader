@@ -1780,8 +1780,13 @@ static void poll_test_hooks_body()
                   << " zoom=" << g_host.active->zoom
                   << " vhDoc=" << viewport_h_doc()
                   << " pgCur=" << (pg_is_paged() ? pg_current_page() : -1)
-                  << " pgTotal=" << (pg_is_paged() ? pg_page_count() : -1)
-                  << " pgNo=" << (pg_is_paged() ? current_page_number() : -1)
+                  << " pgTotal=" << [&] {
+                         int a = 0, b = 0, tp = 0;
+                         if (status_page_span(a, b, tp)) return tp;   // 与状态栏同一出口
+                         return pg_is_paged() ? pg_page_count() : -1;
+                     }()
+                  << " pgFlow=" << (pg_is_paged() ? pg_page_count() : -1)   // 横排分页器口径（诊断用）
+                  << " pgNo=" << current_page_number()
                   << " vertPage=" << (reading_vertical_active() ? vertical_page_index() + 1 : -1)
                   << " vertTotal=" << (reading_vertical_active() ? vertical_page_count() : -1)
                   << " vertScroll=" << g_host.active->verticalScrollX
