@@ -45,6 +45,11 @@ struct ChapterTextIndex {
     // 按 by 分桶的 CSR 索引：命中只需扫 1–2 个桶，不必线性扫全章。
     std::vector<std::uint32_t>     bucket_start;   // size = 桶数 + 1
     std::vector<std::uint32_t>     bucket_items;
+    // SIMP-29 D8：版式指纹（reading::layout_key）+ 章序号。只比 doc 指针不够：
+    // 设置变化重建文档时新文档常在旧地址重新分配，指针相等会冒充「同一版式」，
+    // 表现为「改段距/版心/字号后搜索命中位置偏移、划选高亮错行」。
+    std::uint64_t                  layout_key = 0;
+    int                            spine = -1;
     float row_base = 0.0f;
     float row_h = 64.0f;   // >= 最大项高，保证命中只需查 [b-1, b] 两个桶
     bool  ready = false;
@@ -65,6 +70,8 @@ struct ChapterTextIndex {
         item_font.clear();
         bucket_start.clear();
         bucket_items.clear();
+        layout_key = 0;
+        spine = -1;
         row_base = 0.0f;
         row_h = 64.0f;
         ready = false;

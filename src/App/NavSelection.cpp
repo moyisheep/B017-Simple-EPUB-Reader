@@ -650,8 +650,19 @@ void ensure_text_index()
 {
     ChapterTextIndex& ix = g_host.active->textIndex;
     litehtml::document* doc = g_host.active->doc.get();
-    if (ix.ready && ix.doc == doc) return;
-    if (ix.ready && ix.doc != doc) {     // 换文档：旧选区的字节偏移不再有意义
+    // SIMP-29 D8：有效性判据 = 文档指针 + 版式指纹 + 章序号（唯一实现在 render）。
+    // 只比指针会在「文档重建后新文档拿到同一地址」时把旧索引当成有效：改段距/
+    // 版心/字号后搜索命中位置偏移、划选高亮错行。
+    reading::IndexKey now;
+    now.doc = doc;
+    now.layout = reading::layout_key(reading_current_values());
+    now.spine = g_host.active->cur_spine;
+    reading::IndexKey cached;
+    cached.doc = ix.doc;
+    cached.layout = ix.layout_key;
+    cached.spine = ix.spine;
+    if (ix.ready && reading::index_key_current(cached, now)) return;
+    if (ix.ready) {     // 换文档/换版式：旧选区的字节偏移不再有意义
         g_host.active->textSel.clear();
         g_host.active->selHitTextValid = false;
     }
@@ -758,6 +769,8 @@ void ensure_text_index()
             ix.bucket_items[fill[bucket_of(ix.by[i])]++] = static_cast<std::uint32_t>(i);
     }
     ix.doc = doc;
+    ix.layout_key = now.layout;
+    ix.spine = now.spine;
     ix.ready = true;
 }
 
@@ -765,8 +778,17 @@ bool text_selection_active()
 {
     ChapterTextIndex& ix = g_host.active->textIndex;
     if (!ix.ready || ix.item_count() == 0 || !g_host.active->textSel.valid) return false;
-    // 换章/改宽度后旧索引与选区字节偏移即失效（章节切换不走 clear_selection 的路径也存在）。
-    if (ix.doc != g_host.active->doc.get()) {
+    // 换章/改宽度/改排版后旧索引与选区字节偏移即失效（章节切换不走 clear_selection
+    // 的路径也存在）。判据同 ensure_text_index：不能只比指针（回收地址会冒充）。
+    reading::IndexKey cached;
+    cached.doc = ix.doc;
+    cached.layout = ix.layout_key;
+    cached.spine = ix.spine;
+    reading::IndexKey now;
+    now.doc = g_host.active->doc.get();
+    now.layout = reading::layout_key(reading_current_values());
+    now.spine = g_host.active->cur_spine;
+    if (!reading::index_key_current(cached, now)) {
         g_host.active->textSel.clear();
         g_host.active->selHitTextValid = false;
         return false;

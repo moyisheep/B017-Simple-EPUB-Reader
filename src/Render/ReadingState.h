@@ -187,6 +187,27 @@ bool is_cjk_punct(std::uint32_t cp);
 float punct_step_em(bool compress, std::uint32_t prev_cp, std::uint32_t cur_cp);
 
 // ------------------------------------------------------------
+// 文字索引（查找/划选用的「文档坐标 ↔ 扁平文本偏移」映射）的有效性判据
+// ------------------------------------------------------------
+//
+// 索引只在文档几何不变时有意义。旧实现只比文档指针（`ix.doc == doc`），而设置
+// 变化会重建文档：旧 shared_ptr 释放后新文档**常在同一地址重新分配**，指针相等
+// 就冒充「同一个版式」，于是改段距/版心/字号后索引仍指向旧几何——
+// 症状是「搜索命中位置偏移、划选高亮错行」。
+// 现在键 = 文档指针 + 版式指纹 + 章序号，且只有这一个实现（宿主与测试共用）。
+struct IndexKey {
+    const void* doc = nullptr;
+    std::uint64_t layout = 0;
+    int spine = -1;
+};
+
+inline bool index_key_current(const IndexKey& cached, const IndexKey& now)
+{
+    return cached.doc != nullptr && cached.doc == now.doc &&
+           cached.layout == now.layout && cached.spine == now.spine;
+}
+
+// ------------------------------------------------------------
 // 书内覆盖层（全局默认 + 一本书的覆盖）
 // ------------------------------------------------------------
 

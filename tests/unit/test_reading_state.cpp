@@ -578,6 +578,78 @@ int main(int argc, char** argv)
         check(reading::book_key_hex(k1).size() == 16, "书键十六进制串长度固定（可作 toml 节键）");
     }
 
+    // ------------------------------------------------------------
+    // 9. D8：文字索引的有效性判据（只比文档指针会被回收地址冒充）
+    // ------------------------------------------------------------
+    {
+        const int docA = 1;   // 用两个常量地址模拟「同一指针」与「不同指针」
+        const int docB = 2;
+        reading::IndexKey now;
+        now.doc = &docA;
+        now.layout = 0x1111;
+        now.spine = 3;
+        check(reading::index_key_current(now, now), "索引键：三者全等 → 有效");
+
+        reading::IndexKey recycled = now;
+        recycled.layout = 0x2222;   // 文档重建后被复用到同一地址，但版式已变
+        check(!reading::index_key_current(recycled, now),
+              "索引键：同指针但版式变 → 失效（回收地址不得冒充同一版式）");
+
+        reading::IndexKey otherDoc = now;
+        otherDoc.doc = &docB;
+        check(!reading::index_key_current(otherDoc, now), "索引键：换文档 → 失效");
+
+        reading::IndexKey otherSpine = now;
+        otherSpine.spine = 4;
+        check(!reading::index_key_current(otherSpine, now), "索引键：换章 → 失效");
+
+        reading::IndexKey empty;
+        check(!reading::index_key_current(empty, empty), "索引键：未构建（doc 为空）→ 永远不有效");
+    }
+
+    // ------------------------------------------------------------
+    // 10. D8 像素级：改段距后段落几何位移 = 段距本身（索引错位量的量级）
+    // ------------------------------------------------------------
+    {
+        // 一个块 + 一个段落：段距只加在 p 上，所以 p 的位移就是段距。
+        const std::string body = "<div>甲</div><p id='b'>乙丙丁戊己庚辛壬癸</p>";
+        auto layout_with = [&](float spacing_px, float* p_top, int* ink_bottom) {
+            reading::ReadingValues v = base_values();
+            v.para_spacing_px = static_cast<int>(spacing_px);
+            const std::string html = probe::page(body, reading::build_typography_css(v, "16px"));
+            probe::Page page(600, 1600);
+            if (!page.layout(html)) return false;
+            *p_top = page.rect("b").y;
+            probe::Ink ink;
+            if (!probe::render_ink(html, ink, 600, 1600)) return false;
+            int bottom = -1;
+            for (int y = ink.height - 1; y >= 0 && bottom < 0; --y)
+                for (int x = 0; x < ink.width; ++x)
+                    if (ink.dark(x, y)) { bottom = y; break; }
+            *ink_bottom = bottom;
+            return true;
+        };
+
+        float top0 = 0, top24 = 0;
+        int bot0 = -1, bot24 = -1;
+        const bool ok0 = layout_with(0.0f, &top0, &bot0);
+        const bool ok24 = layout_with(24.0f, &top24, &bot24);
+        check(ok0 && ok24 && bot0 >= 0 && bot24 >= 0, "段距两版排版与渲染都成功（非空断言）");
+        if (ok0 && ok24) {
+            check(std::fabs((top24 - top0) - 24.0f) <= 1.0f,
+                  "段距 0→24：段落盒位移恰好 24px（±1）");
+            // 墨迹层面同一件事：文档最后一行墨迹整体下移 24px（±2）。
+            // 索引若沿用旧版式，报出的位置就会差这 24px —— 即「搜索命中错位」。
+            check(std::fabs((bot24 - bot0) - 24.0f) <= 2.0f,
+                  "段距 0→24：最后一行墨迹下移 24px（±2，像素级）");
+        }
+        reading::ReadingValues a = base_values();
+        reading::ReadingValues b = a;
+        b.para_spacing_px = 24;
+        check(reading::layout_key(a) != reading::layout_key(b),
+              "段距变化使版式指纹变化 → 文字索引必须重建");
+    }
+
     std::printf("== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

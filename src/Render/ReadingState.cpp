@@ -309,12 +309,18 @@ float cjk_latin_gap_px(const ReadingValues& v)
 
 bool is_cjk_punct(std::uint32_t cp)
 {
-    // 与 ReadingLayout::is_cjk_punctuation 同一集合（CJK 符号与标点 U+3000-303F，
-    // 全角形式 U+FF01-FF60 / U+FFE0-FFE6）。水平挤压只关心「连续多余标点」，
-    // 因此不需要区分开引号/闭引号。
-    if (cp >= 0x3000 && cp <= 0x303F) return true;
-    if (cp >= 0xFF01 && cp <= 0xFF60) return true;
-    if (cp >= 0xFFE0 && cp <= 0xFFE6) return true;
+    // 只收「占一个全角格的标点」。刻意排除四类，否则会把正文压歪：
+    //   * U+3000 表意空格 —— 是空白不是标点；
+    //   * U+FF10–FF19 / U+FF21–FF3A / U+FF41–FF5A 全角数字与字母 —— 「ＡＢ」「１２」
+    //     不是标点，压 0.5em 会读成半个字；
+    //   * U+FF61–FF65 半角 CJK 标点 —— 本身就是半角，再压只剩 0.25em；
+    //   * U+FFE0–FFE6 全角货币/符号 —— ￥￡ 不是标点。
+    if (cp == 0x3000) return false;
+    if (cp >= 0x3001 && cp <= 0x303F) return true;   // 、。〈〉《》「」『』【】etc.
+    if (cp >= 0xFF01 && cp <= 0xFF0F) return true;   // ！＂＃…／
+    if (cp >= 0xFF1A && cp <= 0xFF20) return true;   // ：；＜＝＞？＠
+    if (cp >= 0xFF3B && cp <= 0xFF40) return true;   // ［＼］＾＿｀
+    if (cp >= 0xFF5B && cp <= 0xFF60) return true;   // ｛｜｝～｡｢｣､･
     return false;
 }
 
