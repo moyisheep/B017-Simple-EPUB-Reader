@@ -280,8 +280,16 @@ int main(int argc, char** argv) {
         t3.join();
         check(swap.get_total_words() == words_small,
               "换书后字数 = 新书口径（上一本词数不残留）");
-        check(inflight == 0 || inflight == words_big,
-              "在途统计只可能交出旧书完整词数或 0（不含半成品）");
+        // 在途统计的合法结果有三种，全部是「某一本的完整计数」，缺的任何中间值都是半成品：
+        //   0          = 取快照时新文档还没开始数（doc_serial 已变，缓存未写，交回 0）；
+        //   words_big  = 换书前就取到旧书快照并算完（机器空闲时的常态）；
+        //   words_small= 机器忙，sleep_for(5 ms) 后调度先跑完 swap.load，t3 才开始数新书。
+        // 早期版本只允许 {0, words_big}，负载高时会偶发把第三种合法结果判红（SIMP-20 实测
+        // 15 次 1 次 inflight == words_small == 8）。「不给半成品」这条不变量本身不变，
+        // 由本断言 + 上一条「换书后字数 = 新书口径」共同咬住：若 doc_serial 比对被去掉，
+        // 旧书词数会写进新文档，上一条立刻红。
+        check(inflight == 0 || inflight == words_big || inflight == words_small,
+              "在途统计只可能交出某一本的完整词数或 0（不含半成品）");
 
         // ④ 统计期间 UI 侧查询不再被锁挡住：旧实现在整段统计里持 impl->mtx，
         //    format_info() 要等统计结束才返回（实测 21 MB 时 6 ms → 900 ms）。
