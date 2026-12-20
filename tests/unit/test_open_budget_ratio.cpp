@@ -24,6 +24,12 @@
 // 争用检测：采样整个 case 期间的系统 CPU 占用，超 contended_cpu_percent 时打印
 // ADVISORY-CONTENDED —— **只降级不判失败**（比值本身抗争用），超阈值仍然 FAIL。
 //
+// 落图等待的原因码（2026-12-21 拆分，勿再合并）：
+//   png-timeout   —— 等到 60 s 结果文件**从未出现**：钩子没被消费或产品真卡住；
+//   png-transient —— 文件出现过但始终读不到非空内容（应用 trunc 建文件与写内容之间的
+//                    空窗被机器忙拉宽，轮询落进窗口）。两者含义不同，前者查产品，后者
+//                    查争用与判据本身，混成一个 png-not-written 会让后来人拿它去猜产品。
+//
 // 样本（含对照书）由 tests/perf/gen_extremes.py 生成；ctest 步骤 open_budget_fixtures
 // 负责生成到构建树，本用例用 FIXTURES_REQUIRED 依赖它。
 //
@@ -110,7 +116,7 @@ struct Sample {
     std::string turnNote;          // 翻页去向（spine/pgNo 变化），证明真的翻动了
     std::string crumbsTail;        // 开书超时时附应用自己的 crumb 尾巴（失败要能自证）
     std::string diag;              // 等待型失败时的现场：进程死活 / 目录文件 / 同名进程数
-    std::string missingDetail;     // after-turn-png-missing 的子因（png-not-written 等）
+    std::string missingDetail;     // after-turn-png-missing 的子因（png-timeout / png-transient）
     std::string problem;
     double cpuBusy = 0.0;
 };
@@ -297,14 +303,26 @@ bool writeFile(const fs::path& path, const std::string& text) {
     return static_cast<bool>(f);
 }
 
-bool waitFile(const fs::path& path, int timeoutMs) {
+// 等待循环必须能回答「它还没到」还是「它不会来」（SIMP-20 定位，2026-12-21）。
+// 应用落盘用 trunc 先建文件再写内容，**建与写之间有空窗**；机器一忙空窗被拉宽，轮询正好
+// 落在窗口里。旧写法「exists 成立就立刻按 size>0 下结论」把瞬时状态当终态：实测
+// png_ms=676 ms 就报 first-frame-png-not-written，而超时设定是 60 s（它根本没等），
+// 同一轮盘上 ok=1 与 414 KB 的 PNG 俱全。所以 size==0 / file_size 报错都只算「还没到」，
+// 继续等满 timeout；判据一个字不放宽 —— 等到超时仍读不到非空内容照样失败。
+struct FileWait {
+    bool sawTransient = false; // 见过「存在但读不到非空内容」（刚 trunc 未写完 / 正被独占写）
+};
+
+bool waitFile(const fs::path& path, int timeoutMs, FileWait* detail = nullptr) {
     const auto t0 = Clock::now();
     while (std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count() <
            timeoutMs) {
         std::error_code ec;
         if (fs::exists(path, ec)) {
-            const auto size = fs::file_size(path, ec);
-            return !ec && size > 0;
+            std::error_code sec;
+            const auto size = fs::file_size(path, sec);
+            if (!sec && size > 0) return true;
+            if (detail) detail->sawTransient = true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
@@ -654,8 +672,11 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
         std::error_code sec;
         fs::remove(result, sec);
         writeFile(settings / "sr_test_reader_png.txt", name + "\n");
-        if (!waitFile(result, 60000)) {
-            why = "png-not-written";
+        FileWait fw;
+        if (!waitFile(result, 60000, &fw)) {
+            // 等到超时才报，且区分「真没来」与「来了但读不了」：前者是产品/钩子问题，
+            // 后者多半是被占用的瞬时窗口，别再让一句话概括两种情形。
+            why = fw.sawTransient ? "png-transient" : "png-timeout";
             s.diag = collect_diag();
             return false;
         }
