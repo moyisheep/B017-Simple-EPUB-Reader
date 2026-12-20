@@ -338,6 +338,26 @@ int main()
                 }
             }
         }
+    // ---- wxIconBundle 不再静默丢弃图标对象 ----
+    // 旧实现里 AddIcon(const wxIcon&) 是空体：UiKit::ApplyAppIcon 的 wxIcon 兜底
+    // 分支加进去等于没加（GetIconCount 不增、GetIcon 取不回）。这里锁住「登记即可
+    // 取回」这条语义，避免以后又退回静默桩。
+    {
+        wxIconBundle bundle;
+        check(bundle.GetIconCount() == 0, "iconbundle: 空 bundle 图标数 0");
+        bundle.AddIcon(wxString("a.ico"), 0);
+        check(bundle.GetIconCount() == 1, "iconbundle: AddIcon(路径) 计入");
+        wxIcon icon(wxString("b.ico"), 0);
+        check(icon.IsOk(), "iconbundle: wxIcon(路径).IsOk() 如实为真");
+        bundle.AddIcon(icon);
+        check(bundle.GetIconCount() == 2, "iconbundle: AddIcon(wxIcon) 不再丢弃");
+        check(bundle.GetIcon(1).IsOk(), "iconbundle: GetIcon(1) 可取回对象图标");
+        check(bundle.GetIcon(1).GetPath() == wxString("b.ico"),
+              "iconbundle: 取回的图标保留原路径");
+        wxIcon bad(wxString(), 0);
+        check(!bad.IsOk(), "iconbundle: 空路径 IsOk() 为假（反向用例）");
+        bundle.AddIcon(bad);
+        check(bundle.GetIconCount() == 2, "iconbundle: 无效图标不入册（反向用例）");
     }
 
     if (g_fail) {

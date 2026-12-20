@@ -1114,6 +1114,9 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     });
     // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
     g_host.active->target->set_raster_scale(dsf, dsf);
+    // 中西文间隙（默认 0 = 关）：只改绘制笔位，版式宽度不变，因此不需要重排。
+    g_host.active->target->set_cjk_latin_spacing(
+        g_cfg.cjk_latin_spacing_em * static_cast<float>(g_cfg.font_size));
 
     // N3：背景图层——处在文档内容层之下。变换只乘光栅缩放（不随 zoom/滚动平移），
     // 文档内容随后在 zoom 变换下绘制。夜间模式：重映射只作用文档内容色，背景图
@@ -2123,6 +2126,13 @@ void register_portable_contract()
         g_host.active->lastFailure.kind = p.loadErrorKind;
         if (g_host.active->lastFailure.message.empty())
             g_host.active->lastFailure.message = g_host.active->lastError;
+        // 错误页要写清「哪个文件」：失败时 apply_open_book 还没跑，active->path 仍是空的，
+        // 用本轮在飞的开书目标兜底（openPendingPath 由 open_book 写入）。
+        if (g_host.active->path.empty() && !g_host.openPendingPath.empty()) {
+            g_host.active->path = g_host.openPendingPath;
+            if (g_host.active->title.empty())
+                g_host.active->title = fs_filename_u8(g_host.openPendingPath);
+        }
         cancel_fullbook_impl();  // A1-1：开书失败终止在扫的全书扫描
         g_host.active->book.reset();
         g_host.active->homeActive = false;

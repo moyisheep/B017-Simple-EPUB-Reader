@@ -382,11 +382,13 @@ std::string build_user_css(bool body_margin_zero) {
     if (g_cfg.paragraph_spacing_px > 0) {
         user_css += "p{margin-top:" + std::to_string(g_cfg.paragraph_spacing_px) + "px;}";
     }
+    // :where() 的优先级为 0：作者 CSS（p / .class / #id）只要声明了同名属性就胜出，
+    // 这里的默认值只填空缺。用 p{...} 会因用户表在作者表之后而反向覆盖作者声明。
     if (g_cfg.first_line_indent_em > 0) {
-        user_css += "p{text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
+        user_css += ":where(p){text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
     }
     if (g_cfg.text_align_justify) {
-        user_css += "body,p,li,div{text-align:justify;}";
+        user_css += ":where(body,p,li,div){text-align:justify;}";
     }
     if (g_host.active->book && !g_host.active->book->is_fxl()) {
         user_css += "img{max-width:100%;height:auto;}";

@@ -920,18 +920,28 @@ public:
 
 class wxIcon {
     bool ok_ = false;
+    wxString path_;
 public:
     wxIcon() {}
-    wxIcon(const wxString&, int = 0) {}
+    // 兼容层不解码图标像素，但 IsOk() 必须如实反映「这个文件存在」：恒 false 会让
+    // 调用方（ApplyAppIcon）以为图标加载失败，属于静默说谎。
+    wxIcon(const wxString& path, int = 0) : path_(path) { ok_ = !path.empty(); }
     bool IsOk() const { return ok_; }
+    const wxString& GetPath() const { return path_; }
 };
 
 class wxIconBundle {
-    std::vector<wxString> icons_;
+    std::vector<wxIcon> icons_;   // 统一按登记顺序存放（路径与对象两种入口同一份表）
 public:
-    void AddIcon(const wxString& path, int = 0) { icons_.push_back(path); }
-    void AddIcon(const wxIcon&) {}
+    void AddIcon(const wxString& path, int type = 0) { icons_.push_back(wxIcon(path, type)); }
+    // 旧实现是空体：调用方按对象加进来的图标会被静默丢弃（GetIconCount 不增、
+    // GetIcon 取不回），等于丢数据。
+    void AddIcon(const wxIcon& icon) { if (icon.IsOk()) icons_.push_back(icon); }
     size_t GetIconCount() const { return icons_.size(); }
+    // 供调用方按序号取回（真实 wx 语义：缺省取第一个）。
+    wxIcon GetIcon(size_t index = 0, int = 0) const {
+        return index < icons_.size() ? icons_[index] : wxIcon();
+    }
 };
 
 enum {

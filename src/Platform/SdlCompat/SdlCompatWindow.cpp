@@ -19,6 +19,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -944,6 +945,28 @@ static void own_popup(SDL_Window* popup, wxWindow* anchor)
 }
 
 double plat::last_toplevel_ms = 0.0;
+void wxWindow::SetIcons(const wxIconBundle& icons)
+{
+    // 未实现（窗口图标）：SDL 在 Windows 上默认使用可执行文件内嵌图标，用户看到的
+    // 是对的；本兼容层没有 .ico 解码，改了反而可能把正确图标覆盖成空白。这里留一次
+    // 痕迹，避免「看起来有、其实没做」。
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+        plat::debug_log("[wx] SetIcons() 未实现（沿用 exe 内嵌图标），icons=" +
+                        std::to_string(icons.GetIconCount()) + "|");
+}
+
+bool wxFrame::ShowFullScreen(bool fullscreen, long style)
+{
+    (void)fullscreen;
+    (void)style;
+    // 未实现：见 sr_window.h 的说明（真实现会把应用带进无窗口僵尸态，已撤回）。
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+        plat::debug_log("[wx] ShowFullScreen() 未实现（全屏已撤回），忽略本次调用|");
+    return false;
+}
+
 long long plat::paint_count = 0;   // SR_LOOP_STATS：paint_toplevel 调用次数
 double plat::last_direct_lock_ms = 0.0;
 double plat::last_direct_conv_ms = 0.0;

@@ -473,6 +473,13 @@ private:
         items_.push_back(std::move(it));
     }
 
+    static std::string F2(double v)
+    {
+        char b[32];
+        std::snprintf(b, sizeof(b), "%.2f", v);
+        return b;
+    }
+
     static std::string F1(double v)
     {
         char b[32];
@@ -532,6 +539,8 @@ private:
                  F1(g_cfg.first_line_indent_em));
         AddCheck("text_align_justify", g_cfg.text_align_justify,
                  "dlg.prefs.justify", "两端对齐");
+        AddField("cjk_latin_spacing", "dlg.prefs.cjk_latin_gap", "中西文间距（em，0=关）",
+                 F2(g_cfg.cjk_latin_spacing_em));
 
         AddSection("dlg.prefs.section.page", "页面");
         // 版心宽模式：固定宽度（默认，观感不变）/ 适应窗口（此时下面是「最大行宽上限」）。
