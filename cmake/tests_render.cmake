@@ -537,3 +537,33 @@ target_compile_definitions(test_ruby_layout PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_ruby_layout PRIVATE core render platform lunasvg::lunasvg)
 target_compile_features(test_ruby_layout PRIVATE cxx_std_17)
 add_test(NAME ruby_layout COMMAND test_ruby_layout)
+
+# ---------------------------------------------------------------------------
+# 打开预算守护（SIMP-21 附录 C3.1b）：同一次运行里交替跑「对照书 / 极端输入」，
+# 判据只看**比值**（这台 4 核机 CPU 长期被 agent 占满，绝对值不可比）；阈值放
+# tests/perf/open-budget.json，代码里不写死。首屏图先断言非平凡（非白像素占比 +
+# 墨迹包围盒），避免「一条空页 + 漂亮毫秒数」混过 CI。
+# 缺 GUI 二进制或极端样本时退出码 2 → ctest 记 SKIP（不是失败）。
+# ---------------------------------------------------------------------------
+add_executable(test_open_budget_ratio tests/unit/test_open_budget_ratio.cpp)
+target_include_directories(test_open_budget_ratio PRIVATE ${STB_INCLUDE_DIR})
+target_compile_definitions(test_open_budget_ratio PRIVATE
+    SR_OPEN_BUDGET_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/tests/perf/open-budget.json")
+target_link_libraries(test_open_budget_ratio PRIVATE core)
+target_compile_features(test_open_budget_ratio PRIVATE cxx_std_17)
+
+if(WIN32)
+    set(SR_OPEN_BUDGET_ENV
+        "SR_TESTDATA_DIR=${SR_TESTDATA_DIR}"
+        "SR_OPEN_BUDGET_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/extremes")
+    if(TARGET app_wx)
+        list(APPEND SR_OPEN_BUDGET_ENV "SR_OPEN_BUDGET_APP=$<TARGET_FILE:app_wx>")
+    endif()
+    add_test(NAME open_budget_ratio
+             COMMAND test_open_budget_ratio --csv ${CMAKE_BINARY_DIR}/test-open-budget.csv)
+    set_tests_properties(open_budget_ratio PROPERTIES
+        TIMEOUT 1800
+        LABELS perf
+        SKIP_RETURN_CODE 2
+        ENVIRONMENT "${SR_OPEN_BUDGET_ENV}")
+endif()

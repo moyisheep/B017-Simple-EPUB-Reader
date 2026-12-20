@@ -44,6 +44,39 @@ bool normalize_shot_name(std::string& name) {
     }
     return true;
 }
+// 落盘目录：PNG 通道写 <settings 父目录>/shots/<名>。历史实现从不建目录，而目录缺失时
+// wxImage::SaveFile / target->save_png 一律静默返回 false，现象是"钩子没反应"却查不出原因。
+// 这里显式建目录并把失败原因交回调用方（落进 *_result.txt 的 err=）。
+bool ensure_shot_dir(const std::string& out, std::string& why) {
+    const std::string parent = fs_parent_u8(out);
+    if (parent.empty()) {
+        why = "no-parent";
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path dirPath = plat::fs_path_from_utf8(parent);
+    std::filesystem::create_directories(dirPath, ec);
+    if (!std::filesystem::is_directory(dirPath)) {
+        why = "mkdir-failed:" + (ec ? ec.message() : std::string("not-a-dir"));
+        return false;
+    }
+    return true;
+}
+
+// 落盘校验：0 字节（写成功但内容是空）同样算失败，避免"文件在、图是空的"被当成通过。
+bool shot_written(const std::string& out, std::string& why) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(plat::fs_path_from_utf8(out), ec);
+    if (ec) {
+        why = "size-failed:" + ec.message();
+        return false;
+    }
+    if (size == 0) {
+        why = "zero-bytes";
+        return false;
+    }
+    return true;
+}
 // Phase 2 分段计时转储：<段>_ms=累计毫秒 <段>_n=调用次数（L 排版 / D 解码 / B 烘焙 / C 拷贝）。
 void seg_dump(std::ostream& os, const char* name, const SegStat& s) {
     os << " " << name << "_ms="
@@ -1449,14 +1482,17 @@ static void poll_test_hooks_body()
             std::string d = dir;
             while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
             const std::string out = fs_parent_u8(d) + "/shots/" + name;
+            std::string shotErr;
+            const bool dirReady = ensure_shot_dir(out, shotErr);
             // 先强制重绘一帧：错误页/主页切换后画布可能还没重绘，此时离屏目标仍是上一态
             // （首次实测抓到全黑，因为主页已改为直绘 DC、目标缓冲保持空白）。
             if (g_host.canvas) {
                 g_host.canvas->Refresh(false);
                 if (wxTheApp) wxTheApp->Yield(true);
             }
-            const bool ok = g_host.active->target && normalize_shot_name(name) &&
-                            g_host.active->target->save_png(out);
+            bool ok = dirReady && g_host.active->target && normalize_shot_name(name) &&
+                      g_host.active->target->save_png(out);
+            if (ok && !shot_written(out, shotErr)) ok = false;
             std::ofstream rd(dir + "sr_test_canvas_png_result.txt", std::ios::trunc);
             if (rd) {
                 rd << "ok=" << (ok ? 1 : 0)
@@ -1465,6 +1501,7 @@ static void poll_test_hooks_body()
                    << " book=" << (g_host.active->book ? 1 : 0)
                    << " home=" << (g_host.active->homeActive ? 1 : 0)
                    << " err=" << (g_host.active->lastError.empty() ? 0 : 1)
+                   << " shotErr=" << (ok ? std::string("-") : shotErr)
                    << " out=" << out;
             }
         }
@@ -1597,6 +1634,8 @@ static void poll_test_hooks_body()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string err;
+                const bool dirReady = ensure_shot_dir(out, err);
                 // 选区高亮在落屏帧（displayFrame）叠加，离屏 target 不含；
                 // 有有效选区时把高亮混入 target 副本再落盘（取证与用户所见一致）。
                 bool ok = false;
@@ -1632,18 +1671,26 @@ static void poll_test_hooks_body()
                 bool fromWindow = false;
                 sync_display_frame(g_host.active);   // 条带滚动帧的显示镜像是懒拷贝
                 const wxImage& win = g_host.active->displayFrame;
-                if (g_host.active->baseFrameValid && win.Ok() && win.GetData()) {
-                    ok = win.SaveFile(wxString::FromUTF8(out), wxBITMAP_TYPE_PNG);
-                    fromWindow = ok;
+                if (dirReady) {
+                    if (g_host.active->baseFrameValid && win.Ok() && win.GetData()) {
+                        ok = win.SaveFile(wxString::FromUTF8(out), wxBITMAP_TYPE_PNG);
+                        fromWindow = ok;
+                        if (!ok) err = "window-save-failed";
+                    }
+                    if (!fromWindow) {
+                        ok = g_host.active->target->save_png(out);
+                        if (!ok) err = "target-save-failed";
+                    }
+                    if (ok && !shot_written(out, err)) ok = false;
                 }
-                if (!fromWindow) ok = g_host.active->target->save_png(out);
                 std::ofstream rd(dir + "sr_test_reader_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0)
                        << " src=" << (fromWindow ? "window" : "target")
                        << " w=" << (fromWindow ? win.GetWidth() : g_host.active->target->width())
                        << " h=" << (fromWindow ? win.GetHeight() : g_host.active->target->height())
-                       << " out=" << out << dbg.str();
+                       << " out=" << out
+                       << " err=" << (ok ? std::string("-") : err) << dbg.str();
                 }
             }
         }
@@ -1723,6 +1770,8 @@ static void poll_test_hooks_body()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string shotErr;
+                const bool dirReady = ensure_shot_dir(out, shotErr);
                 const wxSize sz = g_host.toc->GetClientSize();
                 g_host.toc->Refresh(false);
                 g_host.toc->Update();
@@ -1738,13 +1787,17 @@ static void poll_test_hooks_body()
                 wxClientDC tdc(g_host.toc);
                 const bool printed = mem.Blit(wxPoint(0, 0), sz, &tdc, wxPoint(0, 0));
                 mem.SelectObject(wxNullBitmap);
-                const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                bool ok = dirReady &&
+                          bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                if (ok && !shot_written(out, shotErr)) ok = false;
                 std::ofstream rd(dir + "sr_test_toc_png_result.txt", std::ios::trunc);
                 if (rd) {
                     rd << "ok=" << (ok ? 1 : 0) << " paint=" << (printed ? 1 : 0)
                        << " w=" << sz.x << " h=" << sz.y
                        << " items=" << g_host.toc->GetModel().nodes.size()
-                       << " rows=" << g_host.toc->RowCount() << " out=" << out;
+                       << " rows=" << g_host.toc->RowCount()
+                       << " err=" << (ok ? std::string("-") : shotErr)
+                       << " out=" << out;
                 }
             }
         }
@@ -1776,6 +1829,8 @@ static void poll_test_hooks_body()
                 std::string d = dir;
                 while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
                 const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string shotErr;
+                const bool dirReady = ensure_shot_dir(out, shotErr);
                 // 一帧不够：自绘控件（目录栏、滚动条）的 paint 可能排在定时器/布局之后，
                 // 只做一次 Refresh+Update 会抓到未绘制状态（整幅全黑）。与
                 // capture_find_bar_png 同口径：多轮 Refresh/Update/Yield 再 Blit。
@@ -1795,7 +1850,9 @@ static void poll_test_hooks_body()
                 wxClientDC wdc(win);
                 const bool printed = mem.Blit(wxPoint(0, 0), sz, &wdc, wxPoint(0, 0));
                 mem.SelectObject(wxNullBitmap);
-                const bool ok = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                bool ok = dirReady &&
+                          bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                if (ok && !shot_written(out, shotErr)) ok = false;
                 // 三件套：dip / bitmap(=dip×scale) / ink 实际墨迹包围盒，外加 blank 判据。
                 // blank=1（整幅与左上角同色）= 自绘内容没落到这条 Blit 通道上，
                 // 这种图**不能**当像素证据（SIMP-16 的「目录栏黑帧」就是被它误导）。
@@ -1831,7 +1888,8 @@ static void poll_test_hooks_body()
                          " scale=" + std::to_string(scale) +
                          " bitmap=" + std::to_string(pw) + "x" + std::to_string(ph) +
                          " ink=[" + std::to_string(bx0) + "," + std::to_string(by0) + ".." +
-                         std::to_string(bx1) + "," + std::to_string(by1) + "] out=" + out;
+                         std::to_string(bx1) + "," + std::to_string(by1) + "]" +
+                         " err=" + (ok ? std::string("-") : shotErr) + " out=" + out;
             }
             std::ofstream rd(dir + "sr_test_window_png_result.txt", std::ios::trunc);
             if (rd) rd << report;
