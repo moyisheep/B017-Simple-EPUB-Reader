@@ -231,6 +231,17 @@ target_include_directories(test_toc_model PRIVATE
 target_compile_features(test_toc_model PRIVATE cxx_std_17)
 add_test(NAME toc_model COMMAND test_toc_model)
 
+# 快速跳转（Ctrl+G）输入解析：页码 / 百分比 / 章节号 + 纯数字的歧义口径（纯标准库）。
+add_executable(test_goto_resolver
+    tests/unit/test_goto_resolver.cpp
+    src/App/GotoResolver.cpp
+)
+target_include_directories(test_goto_resolver PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_goto_resolver PRIVATE cxx_std_17)
+add_test(NAME goto_resolver COMMAND test_goto_resolver)
+
 # F7：自定义主题 hex 解析/token 派生（纯内存）。
 add_executable(test_custom_theme
     tests/unit/test_custom_theme.cpp

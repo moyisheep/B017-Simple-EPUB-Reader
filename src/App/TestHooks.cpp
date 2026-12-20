@@ -25,6 +25,7 @@
 #include <wx/app.h>
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
+#include <wx/dcscreen.h>
 #include <wx/image.h>
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
@@ -2300,6 +2301,65 @@ static void poll_test_hooks_body()
                 }
             }
         }
+        {
+            // 分层行高的命中反查验收：逐行中点/顶/底各查一次必须命中该行；
+            // 首行写 collapse 时先折叠到卷，并断言当前章仍在视口内。
+            if (std::filesystem::exists(dir + "sr_test_toc_hit.txt")) {
+                std::string mode;
+                { std::ifstream f(dir + "sr_test_toc_hit.txt"); std::getline(f, mode); }
+                std::filesystem::remove(dir + "sr_test_toc_hit.txt", hookEc);
+                while (!mode.empty() && (mode.back() == '\r' || mode.back() == ' ')) mode.pop_back();
+                std::ofstream rf(dir + "sr_test_toc_hit_dump.txt", std::ios::trunc);
+                if (rf) {
+                    rf << "toc=" << (g_host.toc ? 1 : 0) << " mode=" << mode << "\n";
+                    if (g_host.toc) {
+                        // mode: 空 = 保持现状；collapse = 折叠到卷；expand = 全展开（深层行高可观测）。
+                        if (mode == "expand") g_host.toc->ExpandAll();
+                        rf << g_host.toc->VerifyRowHitTest(mode == "collapse") << "\n";
+                    }
+                    rf << "done=1\n";
+                    rf.flush();
+                }
+            }
+        }
+        {
+            // 悬浮覆盖层取证：选中第一个被截断的可见行（等同键盘选中触发展开），
+            // 再把「行区 + 正文底 + 覆盖窗」合成成一张图，并跑两条判据。
+            // 文件格式：单行输出名（.png）。
+            if (std::filesystem::exists(dir + "sr_test_toc_probe.txt")) {
+                std::string name;
+                { std::ifstream f(dir + "sr_test_toc_probe.txt"); std::getline(f, name); }
+                std::filesystem::remove(dir + "sr_test_toc_probe.txt", hookEc);
+                while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+                std::ofstream rf(dir + "sr_test_toc_probe_result.txt", std::ios::trunc);
+                if (rf) {
+                    rf << "toc=" << (g_host.toc ? 1 : 0) << "\n";
+                    if (g_host.toc) {
+                        // 逐行取证：覆盖「文字驱动」（长标题越栏）与「行宽驱动」（短标题）两条分支，
+                        // 每行一张图（名加 -r<行号>）+ 一行判据。
+                        std::string d = dir;
+                        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                        std::string base = name;
+                        if (base.size() > 4 && base.compare(base.size() - 4, 4, ".png") == 0)
+                            base.resize(base.size() - 4);
+                        const std::vector<int> rows = g_host.toc->TruncatedRows(4);
+                        rf << "rows=" << rows.size() << "\n";
+                        for (size_t i = 0; i < rows.size(); ++i) {
+                            g_host.toc->SelectRow(rows[i]);
+                            for (int k = 0; k < 12; ++k) { wxTheApp->Yield(true); wxMilliSleep(20); }
+                            const std::string out = fs_parent_u8(d) + "/shots/" + base + "-r" +
+                                                    std::to_string(rows[i]) + ".png";
+                            std::string diag;
+                            const bool okProbe = g_host.toc->SaveHoverProbe(out, &diag);
+                            rf << "row=" << rows[i] << " probe=" << (okProbe ? 1 : 0) << " " << diag
+                               << " tip=" << (g_host.toc->TipVisible() ? 1 : 0) << "\n";
+                        }
+                    }
+                    rf << "done=1\n";
+                    rf.flush();
+                }
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
             std::string name;
             { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
@@ -2312,14 +2372,15 @@ static void poll_test_hooks_body()
                 std::string shotErr;
                 const bool dirReady = ensure_shot_dir(out, shotErr);
                 const wxSize sz = g_host.toc->GetClientSize();
-                g_host.toc->Refresh(false);
-                g_host.toc->Update();
-                wxTheApp->Yield(true);
-                // 位图按设备像素分配（DIP × 界面倍率）：Blit 源尺寸传 DIP，内部按源 DC
-                // 的倍率换算；按 DIP 分配会让 125% 下只截到左上 1/1.25。
-                const double scale = plat::ui_scale_factor();
-                wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
-                             static_cast<int>(std::ceil(sz.y * scale)));
+                // 本地诊断补丁（不入库）：一帧不够，自绘目录栏的 paint 可能排在布局之后，
+                // 单次 Refresh+Update 会抓到未绘制状态（整幅全黑）。多轮再 Blit。
+                for (int i = 0; i < 3; ++i) {
+                    g_host.toc->Refresh(false);
+                    g_host.toc->Update();
+                    wxTheApp->Yield(true);
+                    wxMilliSleep(30);
+                }
+                wxBitmap bmp(sz);
                 wxMemoryDC mem;
                 mem.SelectObject(bmp);
                 // 自绘控件：把窗口内容 Blit 到离屏位图即可（与平台无关）。
