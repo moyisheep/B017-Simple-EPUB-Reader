@@ -650,7 +650,8 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 
 // ---- 图片 ----
 void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
-                                      const std::uint8_t* rgba, std::size_t stride, int src_h)
+                                      const std::uint8_t* rgba, std::size_t stride, int src_h,
+                                      render::ScaleContext ctx, render::Sampler sampler)
 {
     if (!rgba || w <= 0 || h <= 0) return;
     const auto profT0 = std::chrono::steady_clock::now();
@@ -664,6 +665,44 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
     const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
     const bool rounded = clips_have_radius(m_impl->clips);
     layer_touch(dx0, dy0, dx0 + dw, dy0 + dh);
+
+    // S2（SIMP-14）：整幅不透明且无圆角时，缩放统一走 render::ImageScaler 的唯一漏斗。
+    // 传入「未裁剪的完整目标矩形 + 裁剪视口视图」，内部整数取整公式与下面的旧循环
+    // 逐像素等价（golden diff 必须为 0）。圆角裁切与半透明叠加暂留旧路径：
+    // 圆角需要逐像素 clip_pixel，半透明需要把 op 改成 0..255 整数会带来 ≤1/255 的差，
+    // 两者在 S3 收口时一并处理。
+    const int clip_left = std::max(0, clip.x0);
+    const int clip_top = std::max(0, clip.y0);
+    const int clip_right = std::min(width_, clip.x1);
+    const int clip_bottom = std::min(height_, clip.y1);
+    if (!rounded && op >= 0.999f && clip_right > clip_left && clip_bottom > clip_top) {
+        Surface dst_view;
+        dst_view.data = m_impl->buf.data() +
+            (static_cast<std::size_t>(clip_top) * static_cast<std::size_t>(width_) +
+             static_cast<std::size_t>(clip_left)) * 4;
+        dst_view.width = clip_right - clip_left;
+        dst_view.height = clip_bottom - clip_top;
+        dst_view.stride = static_cast<std::size_t>(width_) * 4;
+        Surface src_view;
+        src_view.data = const_cast<std::uint8_t*>(rgba);   // 只读使用
+        src_view.width = src_w;
+        src_view.height = src_h;
+        src_view.stride = stride;
+        const RectI dst_rect{dx0 - clip_left, dy0 - clip_top, dw, dh};
+        const RectF src_rect{0.0f, 0.0f, static_cast<float>(src_w), static_cast<float>(src_h)};
+        // Auto 档位必须用「源像素 / 目标设备像素」的比值：目标盒是 DIP，含 dsf 时
+        // 直接取 dw/src_w 会在 150% 下把 1.5 倍下采样误判成接近 1:1。
+        const float ratio = dw > 0 ? static_cast<float>(src_w) / static_cast<float>(dw) : 1.0f;
+        const render::Sampler chosen = (sampler == render::Sampler::Auto)
+            ? pick_sampler(ratio, ctx) : sampler;
+        blit_scaled(dst_view, dst_rect, src_view, src_rect, chosen, 255);
+        g_sdl_prof.image_ms += prof_ms(profT0);
+        g_sdl_prof.image_blit_ms += prof_ms(profT0);
+        ++g_sdl_prof.image_calls;
+        pixels_dirty_ = true;
+        return;
+    }
+
     for (int j = 0; j < dh; ++j) {
         int yy = dy0 + j;
         if (yy < clip.y0 || yy >= clip.y1 || yy < 0 || yy >= height_) continue;
@@ -696,7 +735,8 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
 
 void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const std::string& key,
                                  const std::uint8_t* rgba, std::size_t stride,
-                                 int img_w_px, int img_h_px)
+                                 int img_w_px, int img_h_px, render::ScaleContext ctx,
+                                 render::Sampler sampler)
 {
     if (!rgba || img_w_px <= 0 || img_h_px <= 0) return;
     (void)key;
@@ -752,7 +792,7 @@ void SdlRenderTarget::draw_image(const litehtml::background_layer& layer, const 
             draw_image_rgba(x, y,
                             rx ? tileW : std::min(tileW, xEnd - x),
                             ry ? tileH : std::min(tileH, yEnd - y),
-                            rgba, stride, img_h_px);
+                            rgba, stride, img_h_px, ctx, sampler);
         }
     }
     pop_clip();
@@ -891,6 +931,7 @@ void SdlRenderTarget::draw_list_marker(const litehtml::list_marker& marker)
     }
     pixels_dirty_ = true;
 }
+
 
 // ---- 渐变（线性/径向/锥形）----
 void SdlRenderTarget::draw_linear_gradient(const litehtml::background_layer::linear_gradient& g,
