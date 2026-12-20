@@ -648,6 +648,9 @@ if(WIN32)
         TIMEOUT 1800
         LABELS perf
         SKIP_RETURN_CODE 2
+        # 该用例会起真 app_wx 并往共享 TEMP 里写探针文件；即使以后有人用 ctest -j，
+        # 也不许它和别的 GUI 用例并行（历史上正是并发探针撞车造成过间歇红）。
+        RUN_SERIAL TRUE
         ENVIRONMENT "${SR_OPEN_BUDGET_ENV}")
     if(Python3_EXECUTABLE)
         add_test(NAME open_budget_fixtures
