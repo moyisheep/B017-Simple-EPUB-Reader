@@ -435,7 +435,13 @@ add_test(NAME html_elements COMMAND test_html_elements ${SR_TESTDATA_DIR})
 # 用真实 litehtml 排版 + 真渲染墨迹做指纹（章高、行数、首行缩进、行末位置、
 # 主题色采样），因此链接 core+render；测试头里自带 probe::Page。
 # ---------------------------------------------------------------------------
-add_executable(test_reading_state tests/unit/test_reading_state.cpp)
+# theme::apply / theme::current 的实现在 src/Core/Theme.cpp，而它归 appcore 库
+# （core 库里没有），所以测试要直接编进来——与 tests_features.cmake 的既有做法一致。
+# 不要改成链 appcore：那是 App 层库，会把 wx 依赖拖进测试。
+add_executable(test_reading_state
+    tests/unit/test_reading_state.cpp
+    src/Core/Theme.cpp
+)
 target_include_directories(test_reading_state PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
