@@ -311,6 +311,8 @@ void spread_nav(int delta);          // F6：双页 spread 翻页
 void fxl_spread_nav(int delta);      // F5②：FXL 双 spine spread 翻页（重建主文档）
 bool paint_fxl_spread(int w, int h); // F5②：两 spine 文档绘制到 F6 一致槽位
 void vertical_scroll_by(float dx);   // F18：竖排横向滚动
+void wheel_step(int step_px);        // 滚轮步进单一出口（物理 px，正=向下）：真机滚轮与测试钩子同口径
+void pan_x_by(float phys_px);        // 横向平移版心（物理 px，正=右移）：中间键拖动/Shift+滚轮/钩子共用
 bool paint_comic_spread(int w, int h);
 bool paint_flow_spread(int w, int h);
 bool paint_vertical_reading(int w, int h);

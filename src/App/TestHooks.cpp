@@ -950,7 +950,7 @@ static void poll_test_hooks_body()
             std::filesystem::remove(dir + "sr_test_wheel.txt", hookEc);
             std::filesystem::remove(dir + "sr_test_wheel_done.txt", hookEc);
             { std::ofstream af(dir + "sr_test_wheel_armed.txt", std::ios::trunc); }
-            smooth_scroll_wheel(dy);
+            wheel_step(dy);   // 与真机滚轮同一出口：分页/FXL 翻页语义可被钩子覆盖
         }
         if (!g_host.smoothScroll.active &&
             std::filesystem::exists(dir + "sr_test_wheel_armed.txt")) {
@@ -966,6 +966,15 @@ static void poll_test_hooks_body()
             { std::ifstream f(dir + "sr_test_page.txt"); if (f) f >> delta; }
             std::filesystem::remove(dir + "sr_test_page.txt", hookEc);
             page_delta(delta);
+        }
+    }
+    {
+        // 取证钩子：横向平移版心像素（与中键拖动/Shift+滚轮同一 pan_x_by 入口）。
+        if (std::filesystem::exists(dir + "sr_test_pan.txt")) {
+            float physPx = 0.0f;
+            { std::ifstream f(dir + "sr_test_pan.txt"); if (f) f >> physPx; }
+            std::filesystem::remove(dir + "sr_test_pan.txt", hookEc);
+            pan_x_by(physPx);
         }
     }
     {

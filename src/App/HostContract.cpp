@@ -164,6 +164,55 @@ bool fxl_continuous_active() {
     return true;
 }
 
+// ============================================================
+// FXL 单页翻页形态：FXL + 单页布局 + 未开连续 + 无双页/竖排修饰。
+//
+// 与 fxl_continuous_active 互补，二者覆盖 FXL 书的两种阅读形态。这个形态下
+// 一个 spine 项就是一整页（版式固定、页内无滚动空间），所以翻页 = 换章（±1）。
+// 旧实现没有这门控，page_delta 四条分支都不认它，落到末尾 scroll_by(±(vh-40))，
+// 而整页 contain 适配后 doc_h-vh≈0 → 滚轮/翻页键/滚动条翻页全是空操作，真机
+// 表现为「FXL 书停在第一页，只能靠目录跳」（19 本样本 100% 复现）。
+// ============================================================
+static bool fxl_page_active() {
+    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
+    if (!g_host.active->book || g_host.active->homeActive) return false;
+    if (!g_host.active->book->is_fxl()) return false;
+    if (fxl_continuous_active()) return false;
+    if (g_host.active->viewPrefs.layout_mode != 0) return false;   // 仅单页布局
+    if (reading_fxl_spread_active() || reading_comic_spread_active() ||
+        reading_vertical_active() || reading_flow_spread_active()) return false;
+    return true;
+}
+
+// ============================================================
+// 滚轮步进单一出口：真机滚轮与测试钩子同一条路径。
+// 旧实现把这段分支内联在 on_wheel lambda 里，钩子只能直接调 smooth_scroll_wheel，
+// 于是「分页翻页 / FXL 翻页」这些语义在取证时永远测不到（钩子看到的只是滚动）。
+// step_px 为物理 px，正 = 向下。Ctrl 缩放与 Shift 平移仍由调用方处理。
+// ============================================================
+void wheel_step(int step_px) {
+    if (step_px == 0) return;
+    if (spread_units_active()) { scroll_by(step_px); return; }
+    if (reading_comic_spread_active()) { spread_nav(step_px > 0 ? 1 : -1); return; }
+    if (reading_fxl_spread_active()) { fxl_spread_nav(step_px > 0 ? 1 : -1); return; }
+    if (reading_vertical_active()) { vertical_scroll_by(step_px > 0 ? 80.0f : -80.0f); return; }
+    if (fxl_page_active()) {
+        // FXL 单页：放大后页高于视口时先滚一屏，滚到边界再翻页（PDF 阅读器语义）；
+        // 未放大时页内没有滚动空间（maxY≈0），滚轮即直接翻页。
+        const float maxY = reading::cont::band_max_scroll(
+            g_host.active->doc_h, 0.0f, viewport_h_doc(), false);
+        const bool atTop = g_host.active->scroll_y <= 0.5f;
+        const bool atBottom = g_host.active->scroll_y >= maxY - 0.5f;
+        if (step_px > 0 && atBottom) { page_delta(+1); return; }
+        if (step_px < 0 && atTop) { page_delta(-1); return; }
+        smooth_scroll_wheel(step_px);
+        return;
+    }
+    if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }
+    // B：滚轮增量按物理 px 交给平滑滚动入口。
+    smooth_scroll_wheel(step_px);
+}
+
 // 文档高 → 单元显示高：非双栏连续模式即文档真实高。
 float unit_height_from_doc(float docH) {
     return docH;
@@ -319,7 +368,7 @@ bool cont_band_active() {
 // ---- B1：全书高度索引（BookMetrics）已迁 HostMetrics.cpp ----
 // 声明见 HostInternal.h
 static bool pan_x_available();                     // 横向平移是否可用（版心宽 > 可用宽）
-static void pan_x_by(float physPx);                 // 版心水平平移（物理 px）
+void pan_x_by(float physPx);                        // 版心水平平移（物理 px；中间键/Shift+滚轮/钩子共用）
 void jump_to_global(double g);                 // 虚拟滚动条：全局坐标 → 章内定位
 int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向上
 uint64_t metrics_typography_hash(int layoutW);
@@ -625,17 +674,30 @@ void render_current_chapter() {
             // FXL 连续：页宽贴合视口（fit-width）。整页 contain 适配时页高恰好等于
             // 视口高（doc_h-vh≈0），页内没有任何滚动空间；按页宽缩放后页高于视口，
             // 才能连续滚过整页并接续下一页（章带坐标统一为文档 px）。
-            g_host.active->zoom = std::clamp(static_cast<float>(w) / fxlPW, 0.05f, 5.0f);
-            g_host.active->offset_x_doc = 0.0f;
+            // D1：用户接管倍率后不再写 fit-width，否则翻到下一页（重建文档）会把
+            // 用户缩放静默打回 fit，表现为「放大滚两下又变小」。
+            if (!g_host.active->zoom_user) {
+                g_host.active->zoom = std::clamp(static_cast<float>(w) / fxlPW, 0.05f, 5.0f);
+                g_host.active->offset_x_doc = 0.0f;
+            } else {
+                g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
+            }
             g_host.active->offset_y_doc = 0.0f;
         } else {
             // A1：FXL 半宽双槽联动 = 页布局模式派生双页 + fxl_dual 子开关。
             const bool dual = g_host.active->viewPrefs.two_page_active() && g_host.active->viewPrefs.fxl_dual;
             const reading::FxlFit fit = reading::compute_fxl_fit(
                 fxlPW, fxlPH, static_cast<float>(w), static_cast<float>(h), dual);
-            g_host.active->zoom = fit.scale;
-            // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
-            g_host.active->offset_x_doc = fit.draw_x / fit.scale;
+            // D1 用户接管倍率：fit 只在未接管时写（首次进入/换书/双击复位）。
+            // 接管后缩放是纯视图变换，版心位置按 pan/滚动口径算：页大于视口时从
+            // 0 点渲染、靠 pan_x_doc 横向平移看右缘（与固定版心宽书同款）。
+            if (!g_host.active->zoom_user) {
+                g_host.active->zoom = fit.scale;
+                // fit.draw_x 为视口坐标，换算回文档坐标（on_paint 经 zoom 变换绘制）。
+                g_host.active->offset_x_doc = fit.draw_x / fit.scale;
+            } else {
+                g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
+            }
         }
     }
 
@@ -2133,11 +2195,14 @@ void register_portable_contract()
     c.zoom_step = [](float delta) {
         g_host.active->zoom = std::clamp(g_host.active->zoom + delta, kZoomMin, kZoomMax);
         g_host.active->zoom_user = true;   // D1：键盘缩放同样接管倍率
+        // 倍率变了必须重算居中偏移/滚动范围（FXL 接管后是纯视图变换，不重建文档）。
+        update_viewport_geometry();
         if (g_host.canvas) g_host.canvas->Refresh(false);
     };
     c.zoom_reset = [] {
         g_host.active->zoom_user = false;
         g_host.active->zoom = 1.0f;
+        update_viewport_geometry();   // 交还 fit：FXL/页族书在此重算整页适配
         if (g_host.canvas) g_host.canvas->Refresh(false);
     };
     c.goto_spine = [](int spine_id) {
@@ -2276,6 +2341,8 @@ void register_portable_contract()
         g_host.active->scroll_y = 0.0f;
         g_host.active->cur_spine = 0;
         g_host.active->zoom = 1.0f;
+        g_host.active->zoom_user = false;   // 换书交还 fit：新书按自身页面尺寸适配
+        g_host.active->pan_x_doc = 0.0f;
         g_host.active->homeActive = false;
         g_host.active->lastError.clear();
         g_host.active->lastErrorKind = 0;
@@ -2970,36 +3037,16 @@ wxWindow* create_host(wxWindow* parent) {
                 return;
             }
         }
-        if (spread_units_active()) {
-            const int rot = e.GetWheelRotation();
-            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
-            if (rot == 0) step = 80;
-            scroll_by(step);
-            return;
-        }
-        if (reading_comic_spread_active()) {
-            spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
-            return;
-        }
-        if (reading_fxl_spread_active()) {
-            fxl_spread_nav(e.GetWheelRotation() > 0 ? -1 : 1);
-            return;
-        }
-        if (reading_vertical_active()) {
-            vertical_scroll_by(e.GetWheelRotation() > 0 ? -80.0f : 80.0f);
-            return;
-        }
         if (e.ControlDown()) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
-        } else if (pg_is_paged()) {
-            page_delta(e.GetWheelRotation() > 0 ? -1 : 1);
-        } else {
-            // B：滚轮增量按比例换算物理 px（Windows 单格 120 → 80px），交给平滑滚动入口。
-            const int rot = e.GetWheelRotation();
-            int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
-            if (rot == 0) step = 80;                       // 无轴向增量：沿用旧兜底
-            smooth_scroll_wheel(step);
+            return;
         }
+        // 滚轮增量按比例换算物理 px（Windows 单格 120 → 80px），语义分派统一在
+        // wheel_step（翻页/双页/竖排/FXL/平滑滚动），测试钩子走同一入口。
+        const int rot = e.GetWheelRotation();
+        int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
+        if (rot == 0) step = 80;                           // 无轴向增量：沿用旧兜底
+        wheel_step(step);
     };
     g_host.canvas->Bind(wxEVT_MOUSEWHEEL, on_wheel);
     g_host.canvasWrap->Bind(wxEVT_MOUSEWHEEL, on_wheel);
@@ -3236,8 +3283,8 @@ wxWindow* create_host(wxWindow* parent) {
         }
         case WXK_UP:        scroll_by(-40); return;
         case WXK_DOWN:     scroll_by(+40); return;
-        case WXK_LEFT:     if (pg_is_paged()) { page_delta(-1); return; } break;
-        case WXK_RIGHT:    if (pg_is_paged()) { page_delta(+1); return; } break;
+        case WXK_LEFT:     if (pg_is_paged() || fxl_page_active()) { page_delta(-1); return; } break;
+        case WXK_RIGHT:    if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return; } break;
         case WXK_SPACE:    page_delta(+1); return;
         default: break;
         }
@@ -4040,8 +4087,10 @@ static void update_viewport_geometry() {
     // 分页设计 B：Single + Paged 页族书缩放/窗口变化后重算整页 contain 适配，
     // 保证用户缩放或 resize 不会重新露出相邻页。
     apply_single_page_fit();
+    // FXL：fit 未接管时才按新视口重算整页适配（需重建文档）；用户接管倍率后
+    // 缩放是纯视图变换（D2 同口径），只走下面的偏移/滚动范围重算，不重建文档。
     const bool fxl = g_host.active->book && g_host.active->book->is_fxl();
-    if (fxl) { render_current_chapter(); return; }
+    if (fxl && !g_host.active->zoom_user) { render_current_chapter(); return; }
     if (g_host.active->book) {
         const int layout_w = g_host.active->container ? g_host.active->container->layout_width() : 1;
         const float avail_w = viewport_w_doc();
@@ -4351,7 +4400,7 @@ static bool pan_x_available() {
 }
 
 // physPx > 0：版心右移（露左侧）；< 0：版心左移（露右侧）。
-static void pan_x_by(float physPx) {
+void pan_x_by(float physPx) {
     TabState* a = g_host.active;
     if (!a || !a->container || physPx == 0.0f) return;
     const int layoutW = a->container->layout_width();
@@ -4690,6 +4739,22 @@ void page_delta(int delta) {
         fxl_spread_nav(delta);
         return;
     }
+    // FXL 单页：一 spine 项 = 一整页，翻页即换章（±1），与目录跳章同一路径。
+    // 首/末页原地不动——不进入流式「推测下一章/晋升页带」逻辑。
+    if (fxl_page_active()) {
+        const auto& spine = g_host.active->book->get_spine();
+        const int count = static_cast<int>(spine.size());
+        if (count > 0) {
+            const int target = std::clamp(g_host.active->cur_spine + delta, 0, count - 1);
+            if (target != g_host.active->cur_spine) {
+                g_host.active->cur_spine = target;
+                g_host.active->scroll_y = 0.0f;
+                g_host.active->pan_x_doc = 0.0f;
+                render_current_chapter();
+            }
+        }
+        return;
+    }
     if (reading_flow_spread_active()) {
         // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
         const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
@@ -4736,8 +4801,7 @@ void page_delta(int delta) {
 void zoom_delta(float factor) {
     g_host.active->zoom = std::clamp(g_host.active->zoom * factor, kZoomMin, kZoomMax);
     g_host.active->zoom_user = true;   // 用户接管倍率：fit 不再覆盖（D1）
-    // D2：流式书缩放是纯视图变换，不重建文档/不重排；FXL fit 随视口重算走 render。
-    if (g_host.active->book && g_host.active->book->is_fxl()) { render_current_chapter(); return; }
+    // D2：缩放是纯视图变换，不重建文档/不重排（FXL 同理——接管后 fit 不再写入）。
     const auto t0 = std::chrono::steady_clock::now();
     update_viewport_geometry();
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4749,7 +4813,7 @@ void zoom_delta(float factor) {
 void zoom_reset() {
     g_host.active->zoom_user = false;   // 双击复位：交还 fit 接管（D1）
     g_host.active->zoom = 1.0f;
-    if (g_host.active->book && g_host.active->book->is_fxl()) { render_current_chapter(); return; }
+    // update_viewport_geometry 对 FXL 在「未接管」时会重算整页适配（重建文档）。
     update_viewport_geometry();
 }
 
