@@ -1370,6 +1370,31 @@ static void poll_test_hooks_body()
                 }
                 rf << "summary checks=" << checks << " bad=" << bad
                    << (bad == 0 ? " ALLCOL-OK" : " COL-MISMATCH") << "\n";
+                // 逐列自反（上面那段）只能证明「layout ↔ 映射 ↔ column_at」自洽，它是恒等式：
+                // 两边都出自同一份 ViewMapping，绘制若与映射错开它看不出来（2026-12-21 实测：
+                // 全 858 列 bad=0 的同时，整页被右移 offset_x_doc，本章开头 3 列画在窗口外）。
+                // 所以再断言一条**跨来源**不变量：第一页该可见的列必须真的落在画布矩形内。
+                const int canvasW = g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : 0;
+                const float pitch = layout.columns.size() >= 2
+                    ? layout.columns[0].x - layout.columns[1].x : layout.column_width;
+                const float pageW = vertical_page_width();
+                const int pageCols = pitch > 0.5f
+                    ? std::max(1, static_cast<int>(pageW / pitch + 0.5f)) : 0;
+                int fit_bad = 0;
+                float first_client = 0.0f, last_client = 0.0f;
+                for (int i = 0; i < pageCols && i < static_cast<int>(layout.columns.size()); ++i) {
+                    const sel::Point cp = doc_point_to_client(
+                        layout.columns[static_cast<std::size_t>(i)].x, 0.0f);
+                    if (i == 0) first_client = cp.x;
+                    last_client = cp.x;
+                    if (cp.x < 0.0f || cp.x > static_cast<float>(canvasW)) ++fit_bad;
+                }
+                rf << "pagefit cols=" << pageCols << " canvasW=" << canvasW
+                   << " pageW=" << pageW << " pitch=" << pitch
+                   << " first_client_x=" << first_client
+                   << " last_client_x=" << last_client
+                   << " bad=" << fit_bad
+                   << (fit_bad == 0 ? " PAGE-INSIDE" : " PAGE-OVERFLOW") << "\n";
             }
         }
     }

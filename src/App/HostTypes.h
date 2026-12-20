@@ -322,6 +322,9 @@ struct TabState {
     int spreadIndex = 0;
     float verticalScrollX = 0.0f;
     float verticalContentW = 0.0f;
+    // 回退跨章请求「落在本章末页（列尾）」：换章后列宽要等下一次竖排绘制才知道，
+    // 翻页处算不出上限，因此只置位，由 paint_vertical_reading 在算出上限后一次性消费。
+    bool verticalLandEnd = false;
     // 竖排几何缓存：绘制时落库，命中/选区读**同一份**（单一真源）。
     // verticalLayoutValid=false 表示当前没有可用的竖排几何（非竖排模式/尚未绘制）。
     reading::VerticalLayout verticalLayout;

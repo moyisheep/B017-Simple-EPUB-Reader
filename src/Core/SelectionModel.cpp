@@ -14,8 +14,12 @@ Point client_to_doc(float cx, float cy, const ViewMapping& m)
     // C1：offset/scroll 均为文档单位（已除 zoom），先除 zoom 再加减。
     // 旧式 (cx - offset_x)/zoom 把文档单位的 offset 当屏幕像素减，zoom≠1 时选区整体漂移。
     // 竖排把滚动量换到 x 轴（列轴），y 轴只保留 offset_y——这是竖排与横排唯一的差别。
+    // 列轴符号与行轴相反：vertical-rl 的文字沿 -x 方向流动（下一列在左边），
+    // 所以「向前阅读」= 内容整体右移 = 屏幕 x 变大，等价于屏幕 = doc + scroll + offset。
+    // 若这里也写成 +scroll_x，scroll_x 从 0 起步时只能往回走（文字往左跑出视口），
+    // 竖排就变成「只能退不能进」（真机 2026-12-21 实测口径）。
     if (m.axis == Axis::Vertical) {
-        p.x = cx / zoom + m.scroll_x - m.offset_x;
+        p.x = cx / zoom - m.scroll_x - m.offset_x;
         p.y = cy / zoom - m.offset_y;
     } else {
         p.x = cx / zoom - m.offset_x;
@@ -29,7 +33,7 @@ Point doc_to_client(float dx, float dy, const ViewMapping& m)
     const float zoom = m.zoom > 0.05f ? m.zoom : 1.0f;
     Point p;
     if (m.axis == Axis::Vertical) {
-        p.x = (dx - m.scroll_x + m.offset_x) * zoom;
+        p.x = (dx + m.scroll_x + m.offset_x) * zoom;
         p.y = (dy + m.offset_y) * zoom;
     } else {
         p.x = (dx + m.offset_x) * zoom;

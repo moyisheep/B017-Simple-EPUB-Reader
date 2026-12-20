@@ -42,10 +42,17 @@ int main()
     // ---- 1b. 竖排（列轴）：滚动量落在 x，y 只吃 offset_y ----
     {
         // scroll_x=30 是文档单位：zoom=2 时屏幕位移 60 px，且**不能**影响 y。
+        // 符号与行轴相反：vertical-rl 里「向前」= 内容右移，故 doc_x = cx/zoom − scroll_x − offset_x。
+        // 写成 + scroll_x 时 scroll_x 从 0 起步只能后退（文字往左跑出视口），竖排就「只能退不能进」。
         const sel::ViewMapping vm = sel::vertical_mapping(2.0f, 8.0f, 30.0f, 12.0f);
         const sel::Point p = sel::client_to_doc(120.0f, 300.0f, vm);
-        check(near(p.x, 82.0f) && near(p.y, 138.0f),
-              "vertical: client_to_doc uses column-axis scroll and ignores scroll_y");
+        check(near(p.x, 22.0f) && near(p.y, 138.0f),
+              "vertical: column-axis scroll moves content right (vertical-rl), ignores scroll_y");
+        // 方向断言（锁语义，不锁常量）：同一个 doc 点在 scroll_x 增大后必须往右挪。
+        const sel::Point d0 = sel::doc_to_client(100.0f, 0.0f, sel::vertical_mapping(1.0f, 0.0f, 0.0f, 0.0f));
+        const sel::Point d1 = sel::doc_to_client(100.0f, 0.0f, sel::vertical_mapping(1.0f, 0.0f, 30.0f, 0.0f));
+        check(near(d0.x, 100.0f) && near(d1.x, 130.0f),
+              "vertical: larger scroll_x pushes a fixed doc column right (forward reading)");
         const sel::Point back = sel::doc_to_client(p.x, p.y, vm);
         check(near(back.x, 120.0f) && near(back.y, 300.0f),
               "vertical: doc_to_client is inverse of client_to_doc");

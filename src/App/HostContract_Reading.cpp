@@ -1030,12 +1030,56 @@ bool reading_vertical_active() {
            !g_host.active->book->is_paged() && !g_host.active->book->is_fxl();
 }
 
+// 竖排版心宽（一个「页」的列向可见宽度）：视口宽减两侧版心边距，与横排同一份口径
+//（横排版心 = container 的 layout_width，offset_x_doc 正是把它的两侧留白算出来的）。
+// 用 container 的 layout_width 会在放大后偏大：那时 offset_x_doc 已为 0、
+// 版心要按视口宽重排，写死 layout_width 会让右侧若干列被推到画布外。
+// 列布局与翻页步进都从这里取，不各算一份。
+float vertical_page_width() {
+    return std::max(50.0f, viewport_w_doc() - 2.0f * g_host.active->offset_x_doc);
+}
+
+// 列轴可滚范围：内容总宽减去一页可见宽。绘制侧钳制与滚动侧钳制共用这一处，
+// 否则「滚到底」与「渲染允许的范围」会错开一页里的一截。
+float vertical_max_scroll(float content_w, float page_w) {
+    return std::max(0.0f, content_w - page_w);
+}
+
+// 整页翻动：章内走一页版心宽；到章末/章首再衔接相邻 spine（与横排 page_delta 同语义）。
+// 只让列组滚动而不换章时，竖排会永远停在第一章（列尽头之后没有任何可达路径）。
+void vertical_page_turn(int delta) {
+    if (delta == 0 || !g_host.active->book) return;
+    const float pageW = vertical_page_width();
+    const float maxX = vertical_max_scroll(g_host.active->verticalContentW, pageW);
+    const bool at_end = g_host.active->verticalScrollX >= maxX - 0.5f;
+    const bool at_start = g_host.active->verticalScrollX <= 0.5f;
+    if ((delta > 0 && !at_end) || (delta < 0 && !at_start)) {
+        vertical_scroll_by(delta * pageW);
+        return;
+    }
+    const int count = static_cast<int>(g_host.active->book->get_spine().size());
+    if (count <= 0) return;
+    const int target = std::clamp(g_host.active->cur_spine + (delta > 0 ? 1 : -1), 0, count - 1);
+    if (target == g_host.active->cur_spine) return;   // 全书首/末页：原地不动
+    g_host.active->cur_spine = target;
+    g_host.active->verticalScrollX = 0.0f;
+    g_host.active->scroll_y = 0.0f;
+    g_host.active->verticalLandEnd = delta < 0;       // 回退进上一章的末页
+    g_host.active->verticalLayoutValid = false;       // 旧章几何作废，等本帧重排
+    render_current_chapter();
+    invalidate_base_frame();
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    sync_nav();
+}
+
+// dx 正 = 向前（文字流向：下一个版心宽的列组）；滚动量从 0（本章第一组列）递增。
 void vertical_scroll_by(float dx) {
     if (!g_host.canvas) return;
     invalidate_base_frame();   // P1：竖排横向滚动 → 基帧重建
-    const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
-    const float maxX = std::max(0.0f, g_host.active->verticalContentW - static_cast<float>(w));
-    g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX);
+    const float maxX = vertical_max_scroll(g_host.active->verticalContentW, vertical_page_width());
+    const float next = std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX);
+    if (next == g_host.active->verticalScrollX) return;   // 边界：不重绘、不留无效失效
+    g_host.active->verticalScrollX = next;
     g_host.canvas->Refresh(false);
 }
 
@@ -1103,13 +1147,22 @@ bool paint_vertical_reading(int w, int h) {
     std::vector<std::size_t> source_offsets;
     reading::decode_utf8_offsets(g_host.active->chapterPlain, text, source_offsets);
     VerticalSdlMetrics provider(g_host.active->verticalFont);
+    // 列布局的坐标原点 = 版心右边缘（origin_right_x），不是画布右边缘。
+    // 绘制/命中把 doc→屏幕 的换算写成「+ offset_x_doc」，版心因此已经右移了一个边距；
+    // 若这里仍按画布宽（w - margin）排，整页会再向右溢出 offset_x_doc，
+    // 真机表现是每一章开头约 3 列被推到窗口外看不见（2026-12-21 实测：列 0 落在 client x=880，
+    // 而窗口只有 804 宽，可见的最右列实际是第 3 列）。
+    const float pageW = vertical_page_width();
     auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
-                                           static_cast<float>(w) - margin, true, &provider,
-                                           &source_offsets);
+                                           pageW, true, &provider, &source_offsets);
     g_host.active->verticalContentW = layout.width;
-    // 滚动上限按**文档宽**算（clientW/zoom）：放大后可见文档宽度变小，可滚范围随之变大；
-    // 用物理 w 会让放大后右侧若干列滚不到（旧实现的同类缺陷：上限口径与绘制口径不一致）。
-    const float maxX = std::max(0.0f, layout.width + 2.0f * margin - viewport_w_doc());
+    // 滚动上限与 vertical_scroll_by 共用 vertical_max_scroll（单一来源）：
+    // 两处各写一份时，「滚到底」与「绘制允许的范围」必然错开一截。
+    const float maxX = vertical_max_scroll(layout.width, pageW);
+    if (g_host.active->verticalLandEnd) {   // 回退跨章：本章末页（列尾）
+        g_host.active->verticalScrollX = maxX;
+        g_host.active->verticalLandEnd = false;
+    }
     g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX, 0.0f, maxX);
 
     // 几何落库：命中 / 选区 / 查找都用这一份，不另建列网格（同一度量单一来源）。
@@ -1123,13 +1176,14 @@ bool paint_vertical_reading(int w, int h) {
     const litehtml::web_color ink(tok.text_primary.r, tok.text_primary.g,
                                   tok.text_primary.b, tok.text_primary.a);
     // 缩放与滚动交给后端变换，口径必须与 sel::ViewMapping(Vertical) 逐项一致：
-    //   屏幕X = zoom*(docX − scrollX + offsetX)  →  sx=zoom, ox = scrollX − offsetX
+    //   屏幕X = zoom*(docX + scrollX + offsetX)  →  sx=zoom, ox = −(scrollX + offsetX)
     //   屏幕Y = zoom*(docY + offsetY)            →  sy=zoom, oy = −offsetY
-    // （旧实现写死 1,1：竖排下缩放与版心偏移全部无效。）
+    // 后端换算见 SdlRenderTarget::set_transform_scale 调用点：设备像素 = (doc − ox) * zoom * raster，
+    // 所以 ox 取负值才是「把 doc 往右加」。
     const float zoom = std::max(0.05f, g_host.active->zoom);
     g_host.active->target->set_transform_scale(
         zoom, zoom,
-        g_host.active->verticalScrollX - g_host.active->offset_x_doc,
+        -(g_host.active->verticalScrollX + g_host.active->offset_x_doc),
         -g_host.active->offset_y_doc);
     for (const auto& col : cached.columns) {
         for (const auto& g : col.glyphs) {

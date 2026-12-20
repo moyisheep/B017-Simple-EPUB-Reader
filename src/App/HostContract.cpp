@@ -3378,17 +3378,18 @@ wxWindow* create_host(wxWindow* parent) {
             }
         }
         autoscroll_note_interaction();   // F8：键盘交互临时暂停
-        // F18 竖排：方向键/翻页键映射为横向滚动（列从右向左）。
+        // F18 竖排：方向键/翻页键映射到列轴。vertical-rl 里「向前」是往左（下一列在左边），
+        // 所以 LEFT = 前进、RIGHT = 后退；一页的步长 = 版心宽（与 page_delta 同口径）。
         if (reading_vertical_active()) {
-            const int vh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+            const float pageW = vertical_page_width();
             switch (e.GetKeyCode()) {
-            case WXK_LEFT:  vertical_scroll_by(-60.0f); return;
-            case WXK_RIGHT: vertical_scroll_by(60.0f);  return;
+            case WXK_LEFT:  vertical_scroll_by(60.0f);  return;
+            case WXK_RIGHT: vertical_scroll_by(-60.0f); return;
             case WXK_UP:    vertical_scroll_by(-60.0f); return;
             case WXK_DOWN:  vertical_scroll_by(60.0f);  return;
-            case WXK_PAGEUP:   vertical_scroll_by(-static_cast<float>(vh)); return;
-            case WXK_PAGEDOWN: vertical_scroll_by(static_cast<float>(vh));  return;
-            case WXK_SPACE:    vertical_scroll_by(static_cast<float>(vh));  return;
+            case WXK_PAGEUP:   vertical_scroll_by(-pageW); return;
+            case WXK_PAGEDOWN: vertical_scroll_by(pageW);  return;
+            case WXK_SPACE:    vertical_scroll_by(pageW);  return;
             default: break;
             }
         }
@@ -4908,6 +4909,13 @@ static void maybe_start_paged_prefetch()
 // ---- moved from wx_portable_host.cpp line 4727 ----
 void page_delta(int delta) {
     if (!g_host.canvas) return;
+    // F18 竖排：一「页」= 一个版心宽的列组，翻页只沿列轴走，不与横排 pagination 混用。
+    // 漏掉这条分支时，竖排的 PgDn/空格/测试翻页钩子全落在横排 scroll_y 上，
+    // 画面一动不动（真机 2026-12-21 实测：竖排按 PageDown 内容不变）。
+    if (reading_vertical_active()) {
+        vertical_page_turn(delta);
+        return;
+    }
     if (reading_comic_spread_active()) {
         spread_nav(delta);
         return;
