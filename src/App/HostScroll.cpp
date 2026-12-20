@@ -493,14 +493,17 @@ void on_scroll_anim_tick() {
         scroll_anim_stop(true);
         return;
     }
-    // 长距离不拖沓：单帧位移上限 32 行是「条带重绘成本」约束，一屏 = 714 行要 22 帧（≈0.4 s），
-    // 十屏要 4.7 s，观感就是「滚不动」。故超过一屏的余量不再逐帧追，直接交给全局跳转
-    // （jump_to_global 有跨章晋升与待办队列，S5 已验过落点精度），动画在这一帧收尾。
-    // 逐帧大步替代方案不可行：连续滚动一次调用最多推进到「下一章文档未就绪」处并把目标
-    // 挂到 contPendingG，靠后续帧继续——一次性大步只会走一章就停。
+    // 单帧位移上限 32 行（设备行）是条带重绘成本约束：一屏 ≈ 714 行要 22 帧 ≈ 0.4 s，
+    // 十屏要 4.7 s，逐帧追完的观感就是「滚不动」。所以超过 kInstantJumpScreens 屏的余量
+    // 不再逐帧追，本帧收尾并把目标交给 jump_to_global（带跨章晋升与待办队列，S5 已验精度）。
+    // 这是刻意取舍：让长距离仍然跟手，就必须牺牲那段过渡动画（触控板中段量会感到一次硬切）。
+    // 「一次性 scroll_by 大步」试过并否掉：一次调用最多推进到「下一章文档未就绪」处、把目标
+    // 挂进 contPendingG，十屏只走 1058 px。
     constexpr float kMaxPhysStep = 32.0f;
-    const float oneScreenRows = std::max(1.0f, viewport_h_doc() * zoom);
-    if (absRem > oneScreenRows) {
+    constexpr double kInstantJumpScreens = 1.0;
+    const float instantJumpRows =
+        std::max(1.0f, static_cast<float>(viewport_h_doc() * zoom * kInstantJumpScreens));
+    if (absRem > instantJumpRows) {
         const double targetG = global
             ? ss.targetG
             : g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
