@@ -165,6 +165,9 @@ struct HtmlBook::Impl {
     // 字数惰性统计（首次 get_total_words 计算后缓存）
     size_t total_words = 0;
     bool words_computed = false;
+    // 文档代次：clear()/load_from_html() 各自自增。字数统计在锁外跑，回填前比对
+    // 代次，防止「统计进行中换书」把上一本的词数写进新文档的缓存。
+    unsigned doc_serial = 0;
     // load_from_html() 成功置位；clear()/load 失败复位。format_info() 据此拒绝
     // 在未成功 load 的实例上拼装派生数据，避免返回"看似有效"的默认信息。
     bool loaded = false;
@@ -188,6 +191,7 @@ struct HtmlBook::Impl {
         error_kind = LoadErrorKind::None;
         total_words = 0;
         words_computed = false;
+        ++doc_serial;
         loaded = false;
     }
 };
@@ -270,6 +274,10 @@ void HtmlBook::set_error(std::string message, LoadErrorKind kind) {
 bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_name) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->html = std::move(html_utf8);
+    // 新文档接管：字数缓存与在途统计（比代次）一并作废。
+    impl->total_words = 0;
+    impl->words_computed = false;
+    ++impl->doc_serial;
     if (impl->html.empty()) {
         impl->error = "文档内容为空";
         impl->error_kind = LoadErrorKind::Corrupt;
@@ -497,18 +505,31 @@ std::string HtmlBook::get_author() { return {}; }
 std::string HtmlBook::get_version() { return "HTML"; }
 
 size_t HtmlBook::get_total_words() {
-    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
-    if (impl->words_computed) return impl->total_words;
-    size_t total = 0;
-    if (impl->html_chunks.empty()) {
-        if (!impl->html.empty()) total = bookword::count_html(impl->html);
-    } else {
-        for (const auto& s : impl->html_chunks)
-            total += bookword::count_html(s);
+    // 锁内只取快照（分块正文 / 整册正文），计数在锁外进行：整册字数统计要跑
+    // 0.9s 量级，持锁期间 UI 线程的 format_info/set_book/get_string 会整段阻塞。
+    std::string single;
+    std::vector<std::string> chunks;
+    unsigned serial = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+        if (impl->words_computed) return impl->total_words;
+        if (impl->html_chunks.empty()) single = impl->html;
+        else chunks = impl->html_chunks;
+        serial = impl->doc_serial;
     }
-    impl->total_words = total;
-    impl->words_computed = true;
-    return total;
+    size_t total = 0;
+    if (chunks.empty()) {
+        if (!single.empty()) total = bookword::count_html(single);
+    } else {
+        for (const auto& s : chunks) total += bookword::count_html(s);
+    }
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    // 统计期间换过文档（clear/重新 load）：本次结果属于上一本，不写缓存。
+    if (impl->doc_serial == serial && !impl->words_computed) {
+        impl->total_words = total;
+        impl->words_computed = true;
+    }
+    return impl->total_words;
 }
 
 std::vector<uint32_t> HtmlBook::get_chapter_text_sizes() {

@@ -6,12 +6,14 @@
 // 「标记被当正文吞掉」这类静默降级。
 #include "../Book/MarkdownBook.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -228,6 +230,86 @@ int main(int argc, char** argv) {
         }
         check(has_gfm, "format_info：声明 GFM 特性");
         check_eq(b.get_version(), "MARKDOWN", "get_version = MARKDOWN");
+    }
+
+    // ---------------- 字数统计：锁外累加的契约 ----------------
+    // get_total_words() 在锁内只取快照、锁外计数（整册统计要跑数百毫秒，持锁会把
+    // UI 线程的 format_info/set_book 整段挡住）。这里守三条契约：
+    //   ① 结果与「单独实例」口径逐字相等（锁外累加不改变数字）；
+    //   ② 并发取字数一致（不会读到半成品）；
+    //   ③ 统计进行中换书，不把上一本的词数写进新文档。
+    {
+        std::string big;
+        for (int i = 0; i < 4000; ++i) {
+            big += "第 " + std::to_string(i + 1) + " 行：山川之美，古来共谈。高峰入云，清流见底。\n";
+        }
+        const fs::path p_big = dir / "words_big.md";
+        check(write_bytes(p_big, big), "写入 words_big.md");
+        const fs::path p_small = dir / "words_small.md";
+        check(write_bytes(p_small, "# 小文档\n\n只有一行字。\n"), "写入 words_small.md");
+
+        MarkdownBook big_book;
+        check(big_book.load(p_big.u8string()), "大文档能打开（字数用例前置）");
+        const size_t words_big = big_book.get_total_words();
+        check(words_big > 0, "大文档字数非零（被测对象真被验到）");
+        check(big_book.get_total_words() == words_big, "重复取字数结果一致");
+
+        MarkdownBook small_book;
+        check(small_book.load(p_small.u8string()), "小文档能打开（字数用例前置）");
+        const size_t words_small = small_book.get_total_words();
+        check(words_small > 0 && words_small < words_big, "小文档字数非零且小于大文档");
+
+        MarkdownBook conc;
+        check(conc.load(p_big.u8string()), "并发用例：大文档能打开");
+        size_t w1 = 0, w2 = 0;
+        std::thread t1([&conc, &w1] { w1 = conc.get_total_words(); });
+        std::thread t2([&conc, &w2] { w2 = conc.get_total_words(); });
+        t1.join();
+        t2.join();
+        check(w1 == words_big && w2 == words_big,
+              "并发取字数 = 单独实例口径（两次都相等）");
+
+        MarkdownBook swap;
+        check(swap.load(p_big.u8string()), "换书用例：大文档能打开");
+        size_t inflight = 0;
+        std::thread t3([&swap, &inflight] { inflight = swap.get_total_words(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(swap.load(p_small.u8string()), "统计进行中换书能成功");
+        t3.join();
+        check(swap.get_total_words() == words_small,
+              "换书后字数 = 新书口径（上一本词数不残留）");
+        check(inflight == 0 || inflight == words_big,
+              "在途统计只可能交出旧书完整词数或 0（不含半成品）");
+
+        // ④ 统计期间 UI 侧查询不再被锁挡住：旧实现在整段统计里持 impl->mtx，
+        //    format_info() 要等统计结束才返回（实测 21 MB 时 6 ms → 900 ms）。
+        std::string huge;
+        huge.reserve(1 << 20);
+        for (int i = 0; i < 15000; ++i) {
+            huge += "第 " + std::to_string(i + 1) +
+                    " 行：山川之美，古来共谈。高峰入云，清流见底。两岸石壁，五色交辉。\n";
+        }
+        const fs::path p_huge = dir / "words_huge.md";
+        check(write_bytes(p_huge, huge), "写入 words_huge.md");
+        MarkdownBook huge_book;
+        check(huge_book.load(p_huge.u8string()), "字数延迟用例：文档能打开");
+        double count_ms = 0.0;
+        std::thread t4([&huge_book, &count_ms] {
+            const auto t0 = std::chrono::steady_clock::now();
+            (void)huge_book.get_total_words();
+            count_ms = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - t0).count();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const auto tq = std::chrono::steady_clock::now();
+        (void)huge_book.format_info();
+        const double query_ms = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - tq).count();
+        t4.join();
+        // 判据前提：这次统计确实跑得够久，否则测不出争用。
+        check(count_ms > 20.0, "字数统计耗时 > 20 ms（延迟判据前提成立）");
+        check(query_ms * 4.0 < count_ms,
+              "统计期间的 format_info 延迟 < 统计时长的 1/4（不持锁计数）");
     }
 
     std::printf("test_markdown_book: pass=%d fail=%d gap=%d\n", g_pass, g_fail, g_gap);
