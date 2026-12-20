@@ -6,6 +6,7 @@
 // 懒加载补建子项），节点下标即稳定 id。
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -101,6 +102,30 @@ std::vector<std::string> expanded_keys(const Model& m);
 // 按 key 集合恢复展开态（最多 maxKeys 个）；current 所在路径强制展开。
 void apply_expanded_keys(Model& m, const std::vector<std::string>& keys, size_t maxKeys,
                          int current);
+
+// ---- v6 变体 1（单列列表式）的行布局与行内文本 -------------------------------
+
+// 行几何（单位与调用方一致，本项目为 DIP）。v6 的硬要求是「左边界唯一」：
+// 标题从左边距起排，页码右对齐到 width-right_pad，标题在页码前截断。
+struct RowLayout {
+    int title_x = 0;      // 标题起点（= 左内边距）
+    int title_right = 0;  // 标题可用右界（含编号前缀）
+    int page_right = 0;   // 页码右缘
+    int title_width() const { return std::max(0, title_right - title_x); }
+};
+
+// page_width：页码列固定占位宽（三位数宽）。220 宽侧栏、pad 10、right_pad 24、
+// page_width 22、gap 10 时：page_right=196、title_right=164、标题可用宽 154。
+RowLayout row_layout(int width, int pad, int right_pad, int page_width, int gap);
+
+// 标签自带编号（「第九章 文忠公」「3. 眉山」）时不再叠画层级编号，避免重复。
+bool label_has_number(const std::string& label);
+
+// 编号并入标题行时要画的编号前缀；空串 = 不画（说明行 / 无编号 / 标签已带编号）。
+std::string inline_prefix(const Node& n);
+
+// 页码文本（v6 用 spine 序号 +1 作为「页码」；不可导航行返回空串）。
+std::string page_label(const Node& n);
 
 int row_of_node(const std::vector<Row>& rows, int node);
 

@@ -57,7 +57,7 @@ private:
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(28, static_cast<int>(30 * DpiS())); }
+    int RowH() const { return std::max(26, static_cast<int>(29 * DpiS())); }
     int Em() const;                                        // 正文字号（DIP）
     int TitleGap() const { return Em() / 2; }              // 编号列→标题 0.5em
     void RebuildAxis(wxDC& dc);
@@ -72,6 +72,8 @@ private:
     wxRect ThumbRect() const;
     int TriZoneW() const { return static_cast<int>(14 * DpiS()); }
     int PadX() const { return static_cast<int>(10 * DpiS()); }
+    int RightPad() const { return static_cast<int>(24 * DpiS()); }        // 含滚动条留白
+    int PageGap() const { return std::max(6, static_cast<int>(10 * DpiS())); }  // 标题↔页码
 
     // 被省略号截断的行在悬浮/键盘选中后于原位置展开全名（浮层覆盖邻行，不重排布局）。
     void OnHoverTimer(wxTimerEvent&);
@@ -82,6 +84,7 @@ private:
     void OnPaint(wxPaintEvent&);
     void OnDown(wxMouseEvent& e);
     void OnUp(wxMouseEvent& e);
+    void OnDClick(wxMouseEvent& e);
     void OnMotion(wxMouseEvent& e);
     void OnLeaveWindow(wxMouseEvent&);
     void OnWheel(wxMouseEvent& e);
