@@ -23,6 +23,7 @@
 namespace fs = std::filesystem;
 
 static int g_fail = 0;
+static golden::Tally g_golden_tally; // golden 三态汇总（集成线写进批次报告）
 #define CHECK(cond) do { if (!(cond)) { \
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
 } } while (0)
@@ -164,6 +165,7 @@ static void math_golden_check(bool update, const std::string& name, const srmath
     for (const std::string& warning : load.warnings)
         std::printf("[GOLDEN-WARN] %s\n", warning.c_str());
     const golden::Report report = golden::compare(left, right, load.criteria);
+    g_golden_tally.record(report);
     std::printf("%s", golden::format_text("golden-math/" + name + ".ppm", name + ".ppm",
                                           report, load.criteria).c_str());
     if (report.verdict.failed(load.criteria)) FAIL_MSG("math golden 判定=" + std::string(report.verdict.label()) + " " + name);
@@ -690,6 +692,7 @@ int main(int argc, char** argv) {
     }
 
     run_math_goldens(update_golden);
+    std::printf("%s\n", g_golden_tally.line().c_str());
 
     if (g_fail == 0) std::printf("test_math_raster: OK\n");
     return g_fail == 0 ? 0 : 1;

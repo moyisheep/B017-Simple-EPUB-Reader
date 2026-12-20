@@ -876,6 +876,18 @@ Report compare(const Image& a, const Image& b, const Criteria& criteria) {
     return report;
 }
 
+void Tally::record(const Report& report) {
+    switch (report.verdict.kind) {
+    case Verdict::Pass: ++pass; break;
+    case Verdict::LayoutChange: ++layout_change; break;
+    case Verdict::Regression: ++regression; break;
+    }
+}
+
+std::string Tally::line() const {
+    return fmt("golden: PASS=%d LAYOUT-CHANGE=%d REGRESSION=%d", pass, layout_change, regression);
+}
+
 const char* Verdict::label() const {
     switch (kind) {
     case Pass: return "PASS";

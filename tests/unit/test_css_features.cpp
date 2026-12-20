@@ -77,6 +77,7 @@ namespace {
 
 int g_fail = 0;
 int g_pass = 0;
+golden::Tally g_golden_tally; // golden 三态汇总（集成线写进批次报告）
 std::vector<std::string> g_only;
 
 bool group_selected(const std::string& id) {
@@ -484,6 +485,7 @@ void golden_check(const fs::path& testdata, bool update, const std::string& name
     for (const std::string& warning : load.warnings)
         std::printf("[GOLDEN-WARN] %s\n", warning.c_str());
     const golden::Report report = golden::compare(baseline, current, load.criteria);
+    g_golden_tally.record(report);
     std::printf("%s", golden::format_text("golden-css/" + name + ".ppm", ppm_path.filename().string(),
                                           report, load.criteria).c_str());
     if (report.verdict.failed(load.criteria)) {
@@ -600,6 +602,7 @@ int main(int argc, char** argv) {
     if (group_selected("G13")) group_media();
     if (group_selected("G14")) group_replaced_and_text();
     if (group_selected("G15")) group_visual(testdata, out_dir, update);
+    std::printf("%s\n", g_golden_tally.line().c_str());
 
     std::printf("\ntest_css_features: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

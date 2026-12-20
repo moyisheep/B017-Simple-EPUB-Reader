@@ -51,6 +51,7 @@ namespace {
 
 int g_fail = 0;
 int g_pass = 0;
+golden::Tally g_golden_tally; // golden 三态汇总（集成线要把它写进批次报告）
 
 void check(bool ok, const std::string& what) {
     if (ok) { std::cout << "[PASS] " << what << "\n"; ++g_pass; }
@@ -227,6 +228,7 @@ void golden_check(const fs::path& testdata, const char* platform, bool update,
     }
     const golden::Criteria& criteria = golden_criteria().criteria;
     const golden::Report report = golden::compare(baseline, current, criteria);
+    g_golden_tally.record(report);
     std::cout << golden::format_text("golden-skia/" + name + ".ppm", ppm_path.filename().string(),
                                     report, criteria);
     if (report.verdict.failed(criteria)) {
@@ -238,6 +240,9 @@ void golden_check(const fs::path& testdata, const char* platform, bool update,
     check(!report.verdict.failed(criteria),
           "golden " + name + " 判定=" + report.verdict.label() + "（旧 md5 " +
               (report.identical ? "相同" : "不同") + "）");
+    if (report.verdict.kind == golden::Verdict::LayoutChange)
+        std::cout << "[GOLDEN-REVIEW] " << name
+                  << " 有版式变化：逐行清单见上，须能对上某个提交的意图（对不上就是回归）\n";
 }
 
 // 手工构造 24 位 BMP（不能在测试 TU 里 stbi_write——stb 实现宏在 SkiaBackend.cpp）
@@ -1123,6 +1128,7 @@ int main(int argc, char** argv) {
     golden_check(td, kGoldenPlatform, update_golden, "04_theme_light", out / "04_theme_light.ppm");
     golden_check(td, kGoldenPlatform, update_golden, "07_image", out / "07_image.ppm");
     golden_check(td, kGoldenPlatform, update_golden, "09_bg_repeat", out / "09_bg_repeat.ppm");
+    std::cout << g_golden_tally.line() << "\n";
 
     if (g_fail) { std::cout << "test_skia_render: " << g_fail << " FAILED\n"; return 1; }
     std::cout << "test_skia_render: " << g_pass << " checks passed\n";

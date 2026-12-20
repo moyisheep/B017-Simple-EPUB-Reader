@@ -180,6 +180,16 @@ struct Report {
 // 比对两张图并给出判定。尺寸不同 → Regression。
 Report compare(const Image& a, const Image& b, const Criteria& criteria);
 
+// 全量汇总：三个计数 + 一行汇总文本，供集成线写进批次报告。
+// 「LAYOUT-CHANGE 有 N 条」必须逐条能对上某个提交的意图——对不上就是回归。
+struct Tally {
+    int pass = 0;
+    int layout_change = 0;
+    int regression = 0;
+    void record(const Report& report);
+    std::string line() const; // "golden: PASS=5 LAYOUT-CHANGE=1 REGRESSION=0"
+};
+
 // 文本报告（人能读，也便于贴进报告）；max_lines 限制行级清单条数。
 std::string format_text(const std::string& name_a, const std::string& name_b, const Report& report,
                         const Criteria& criteria, int max_lines = 12);

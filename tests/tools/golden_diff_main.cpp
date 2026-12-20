@@ -8,10 +8,13 @@
 //     --fingerprint <img> 只打印该图的结构指纹（不含比对），用于给报告留证据
 //     --quiet             只输出判定行
 //
-// 退出码：0 通过（含只报不拦的 LayoutChange）；1 判回归（或严格模式下 LayoutChange）；2 用法/IO 错误。
+// 退出码：0 PASS；1 REGRESSION（或严格模式下 LayoutChange）；2 LAYOUT-CHANGE（版式变化，
+//         默认只报不拦，但脚本必须能与 PASS 区分开）；3 用法/IO 错误。
+// 无论走哪个码，末行都会打印 golden: PASS=n LAYOUT-CHANGE=n REGRESSION=n 便于批处理汇总。
 #include "../support/golden_diff.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -21,8 +24,9 @@ int usage() {
     std::fprintf(stderr,
                  "用法: golden_diff <基准.ppm> <当前.ppm> [--criteria <path>] [--json] "
                  "[--max-lines <n>] [--quiet]\n"
-                 "      golden_diff --fingerprint <image.ppm> [--criteria <path>]\n");
-    return 2;
+                 "      golden_diff --fingerprint <image.ppm> [--criteria <path>]\n"
+                 "退出码: 0=PASS 1=REGRESSION 2=LAYOUT-CHANGE 3=用法/IO\n");
+    return 3;
 }
 
 void print_fingerprint(const golden::Image& image, const golden::Structure& structure) {
@@ -77,7 +81,7 @@ int main(int argc, char** argv) {
         golden::Image image;
         if (!golden::load_ppm(fingerprint, image)) {
             std::fprintf(stderr, "读不到图像: %s\n", fingerprint);
-            return 2;
+            return 3;
         }
         print_fingerprint(image, golden::analyze(image, criteria));
         return 0;
@@ -87,14 +91,16 @@ int main(int argc, char** argv) {
     golden::Image baseline, current;
     if (!golden::load_ppm(images[0], baseline)) {
         std::fprintf(stderr, "读不到图像: %s\n", images[0]);
-        return 2;
+        return 3;
     }
     if (!golden::load_ppm(images[1], current)) {
         std::fprintf(stderr, "读不到图像: %s\n", images[1]);
-        return 2;
+        return 3;
     }
 
     const golden::Report report = golden::compare(baseline, current, criteria);
+    golden::Tally tally;
+    tally.record(report);
     if (json) {
         std::printf("%s\n", golden::format_json(images[0], images[1], report, criteria).c_str());
     } else if (quiet) {
@@ -102,5 +108,8 @@ int main(int argc, char** argv) {
     } else {
         std::printf("%s", golden::format_text(images[0], images[1], report, criteria, max_lines).c_str());
     }
-    return report.verdict.failed(criteria) ? 1 : 0;
+    std::printf("%s\n", tally.line().c_str());
+    if (report.verdict.failed(criteria)) return 1;
+    if (report.verdict.kind == golden::Verdict::LayoutChange) return 2;
+    return 0;
 }
