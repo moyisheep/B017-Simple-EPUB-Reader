@@ -43,6 +43,13 @@ struct CacheBudget {
     //            false 时 "总量 <= 额度" 才是**真**不变量——否则每条都大于 cap 时
     //            每个缓存被钉住一条，降级额度下实测可到 2.19 倍额度。
     bool keep_last = true;
+    // 是否纳入全进程总预算。
+    //   true  —— 绝大多数缓存：占用计入总额度，额度不够时**可被跨缓存淘汰**；
+    //   false —— "挂自身上界"的缓存（字形位图缓存）：只用 legacy_bytes 当上限，不向
+    //            预算申报占用、也不参与跨缓存淘汰。理由：字形位图容量只跟"屏幕上会
+    //            同时出现多少字"有关（随字号平方增长），按总额度分份额会随别人调额度
+    //            而漂移；而它被淘汰的代价只是重栅格化一个字形。
+    bool budgeted = true;
 };
 
 template <class K, class V>
@@ -50,10 +57,12 @@ class BoundedLruCache final : public BudgetClient {
 public:
     BoundedLruCache(const char* name, CacheBudget budget, std::size_t max_entries = 4096)
         : name_(name), budget_(budget), max_entries_(max_entries) {
-        MemoryBudget::instance().add_client(this);
+        if (budget_.budgeted) MemoryBudget::instance().add_client(this);
     }
 
-    ~BoundedLruCache() override { MemoryBudget::instance().remove_client(this); }
+    ~BoundedLruCache() override {
+        if (budget_.budgeted) MemoryBudget::instance().remove_client(this);
+    }
 
     BoundedLruCache(const BoundedLruCache&) = delete;
     BoundedLruCache& operator=(const BoundedLruCache&) = delete;
@@ -95,7 +104,8 @@ public:
             while (lru_.size() > keep && (bytes_ > cap || map_.size() > entries)) evict_tail();
         }
         // 解锁之后才回调预算（不变量 I1：缓存锁与预算锁永不嵌套，杜绝 ABBA 死锁）。
-        MemoryBudget::instance().note_insert();
+        // 不进总预算的缓存也不触发跨缓存淘汰——它的增长不该让别人付出代价。
+        if (budget_.budgeted) MemoryBudget::instance().note_insert();
     }
 
     void clear() {
@@ -151,6 +161,7 @@ private:
     static constexpr std::size_t kNoLimit = std::numeric_limits<std::size_t>::max() / 2;
 
     std::size_t floor_bytes() const {
+        if (!budget_.budgeted) return 0;   // 不进预算：没有最低保障额可言
         const MemoryBudget& b = MemoryBudget::instance();
         if (!b.enabled()) return 0;
         const double share = std::min(budget_.floor_share, budget_.cap_share);
@@ -165,6 +176,8 @@ private:
     }
 
     std::size_t cap_bytes() const {
+        // 挂自身上界的缓存：上限与全局额度无关，只认 legacy_bytes（0 = 真无界）。
+        if (!budget_.budgeted) return budget_.legacy_bytes ? budget_.legacy_bytes : kNoLimit;
         const MemoryBudget& b = MemoryBudget::instance();
         if (!b.enabled()) return budget_.legacy_bytes ? budget_.legacy_bytes : kNoLimit;
         const std::size_t by_share = static_cast<std::size_t>(double(b.limit()) * budget_.cap_share);

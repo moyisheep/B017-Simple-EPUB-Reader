@@ -66,6 +66,15 @@ constexpr CacheBudget kHtmlImage{ 0, 0.18, 0.06, false };        // 改前无上
 constexpr CacheBudget kSdlImage{ 0, 0.18, 0.06, false };         // 改前无上限
 constexpr CacheBudget kPortableImage{ 192ull << 20, 0.20, 0.08 };  // 宿主自限，不经 keep_last
 
+// ---- 渲染类（不进总预算，挂自身上界）----
+// 字形位图缓存：只报**位图字节**（不混 advance map），keep_last=false（调用方持
+// shared_ptr，淘汰后重取重栅格化一次），budgeted=false（不参与跨缓存淘汰）。
+// 12MB 的来历：16px 中文单字形位图约 20x20=400B，一屏 1500 字 × 三种字号 × 相邻页
+// 预排版约 4500 条 ≈ 1.8MB；96px 下的同一批字 ≈ 65MB，属病态输入（超大字号 + 远跳），
+// 上界就是给这种情况兜底用的——超出后按 LRU 淘汰，重取只重栅格化一个字形。
+// 客户端名沿用 sdl-glyph（SR_MEM_TRACE 统计行里的名字）。
+constexpr CacheBudget kGlyph{ 12ull << 20, 0.0, 0.0, false, false };
+
 // 合计（供 trace 与测试断言：超订是显式记录下来的，不是漏算）
 constexpr double kCapShareSum = kEpubEntry.cap_share + kSharedChapter.cap_share +
                                 kChapterText.cap_share + kTxtHtml.cap_share +

@@ -155,7 +155,7 @@ float measure_text(const std::wstring& text, const wxFont& f)
             FT_UInt gi = render::sdl_detail::char_index(tf, cp);
             // 用字形缓存的 advance（与绘制同源，FT_Load_Glyph 后 advance.x/64，单位正确）；
             // FT_Get_Advance 在共享字面上返回值单位异常（×1024）致 ellipsize 过度截断。
-            const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(tf, gi, px);
+            const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(tf, gi, px);
             if (cg) total += cg->advance_x;
             i += adv;
         }
@@ -203,7 +203,7 @@ void draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yT
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
             FT_UInt gi = render::sdl_detail::char_index(tf, cp);
-            const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(tf, gi, devpx);
+            const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(tf, gi, devpx);
             if (cg && cg->valid) {
                 canvas->blendCoverage(cg->bitmap.data(), cg->width, cg->rows, cg->pitch,
                     static_cast<int>(std::lround(penX)) + cg->bitmap_left,

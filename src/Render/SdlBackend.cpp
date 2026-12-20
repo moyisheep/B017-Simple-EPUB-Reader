@@ -419,7 +419,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     std::uint32_t prevCp = 0;
     if (last_text_cp_ != 0 && std::fabs(penx - last_text_end_x_) <= 0.75f) prevCp = last_text_cp_;
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
-        const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
+        const sdl_detail::CachedGlyphPtr cg = sdl_detail::get_glyph(face, glyph, px);
         // 步进走唯一求和点 glyph_step_css（基础 advance + 字距 + 中西文间隙），再乘
         // 光栅缩放。cg->advance_x 是 hinting 后的整像素值，等宽字面下 16px 的每个字形
         // 都被取整成同一个整数，与线性值累加会按字形漂移（11px 44 字符实测 264.0 vs

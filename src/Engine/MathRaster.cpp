@@ -65,7 +65,7 @@ inline void blend(Buf& b, int x, int y, int a, uint8_t r, uint8_t g, uint8_t bl)
 // 画一个字形（缓存位图），返回 advance。baseline 为基线 y。
 float blit_glyph(Buf& b, FT_Face face, FT_UInt gi, float px, float penx, float baseline,
                  uint8_t r, uint8_t g, uint8_t bl) {
-    const render::sdl_detail::CachedGlyph* cg = render::sdl_detail::get_glyph(face, gi, px);
+    const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(face, gi, px);
     if (!cg) return 0.0f;
     if (!cg->valid) return cg->advance_x;
     const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;

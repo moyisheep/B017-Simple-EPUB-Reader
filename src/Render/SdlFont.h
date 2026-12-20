@@ -20,6 +20,7 @@
 #include <hb-ft.h>
 
 #include "litehtml.h"
+#include "../Platform/MemoryBudget.h"   // mem::CacheSnapshot（字形缓存统计）
 
 namespace render {
 namespace sdl_detail {
@@ -91,6 +92,10 @@ struct FaceSource {
     std::string file;                                        // system：文件路径（UTF-8）
     int index = 0;                                           // system：face index
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;  // memory：唯一字节
+    // 字面身份序号（登记时分配，进程内单调递增）。FT_Face **指针**会在
+    // release_all()/克隆池淘汰后被重新分配到同一地址，指针相等不等于同一个面；
+    // 字形缓存等按面索引的缓存必须用这个序号（+面代际）作身份。
+    std::uint64_t serial = 0;
 };
 
 // 字体库：持有 FT_Library、fontconfig 配置与字面缓存。
@@ -200,11 +205,22 @@ struct CachedGlyph {
     float advance_x = 0.0f;             // 设备像素
     bool valid = false;
 };
-const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px);
+// 位图所有权交给缓存，调用方拿 shared_ptr：淘汰（LRU 满/换书）时手上的这份仍然
+// 有效，不会像裸指针那样悬垂（CREW：缓存不得返回容器内指针）。
+using CachedGlyphPtr = std::shared_ptr<const CachedGlyph>;
+CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px);
+// 清空字形位图缓存（release_all 释放字面之前必须调用；测试也用它验证重取一致性）。
+void clear_glyph_cache();
 
 // 字形缓存命中/未命中的累计计数（取走即清零；每帧诊断用）。
 struct GlyphCacheStats { long long lookups = 0; long long misses = 0; };
 GlyphCacheStats take_glyph_cache_stats();
+
+// 字形缓存的占用/上界/淘汰次数快照。单一来源是缓存自身（BoundedLruCache），
+// 测试与 SR_MEM_TRACE 都读这一份，不另立计数。
+// 注意：本缓存 budgeted=false（不进总预算），因此 free 函数 mem 的
+// MemoryBudget::snapshot() 里**不会**出现 sdl-glyph，要查它只看这个入口。
+mem::CacheSnapshot glyph_cache_snapshot();
 
 // 数学字面（STIX General，随 exe_dir/fonts 部署）；FreeType 加载，四样式缓存。
 FT_Face math_face(bool bold, bool italic);

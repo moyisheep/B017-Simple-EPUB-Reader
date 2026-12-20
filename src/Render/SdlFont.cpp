@@ -19,7 +19,8 @@
 
 #include <fontconfig/fontconfig.h>
 
-#include "../Platform/Platform.h"   // plat::fs_path_from_utf8（UTF-8 路径）
+#include "../Platform/CachePolicy.h"   // mem::policy::kGlyph：字形缓存的自身上界
+#include "../Platform/Platform.h"    // plat::fs_path_from_utf8（UTF-8 路径）
 #include "../Platform/MemoryBudget.h"   // 字形缓存向预算申报占用（只申报，不淘汰）
 
 namespace render {
@@ -40,6 +41,10 @@ std::unordered_map<std::string, FT_Face> g_cov_face_cache;
 std::recursive_mutex g_ft_mtx;
 // 克隆面代际号：clear_thread_faces() 递增，各线程池按此丢弃失效条目。
 std::atomic<std::uint64_t> g_face_gen{0};
+// 字面身份序号：register_source() 分配，写进 face->generic.data（克隆面建面时继承）。
+// 指针会被复用，序号不会——按面索引的缓存（字形位图）用它当身份。
+std::atomic<std::uint64_t> g_face_serial{0};
+
 // hb_font 代际号：克隆面被淘汰/释放、hb 缓存被清空时递增；各线程下次 shaping 前
 // 销毁自己那份 hb_font（hb_font_t 不跨线程共享，只能各自失效）。
 std::atomic<std::uint64_t> g_hb_gen{0};
@@ -130,6 +135,8 @@ void FontLibrary::release_all()
     clear_hb_font_cache();
     // 宽度缓存的是「已算出的像素宽度」，不持有字面；但字面销毁后旧键不再有意义，一并清空。
     clear_width_cache();
+    // 字形位图缓存同理：键里的面序号会随重建变化，这里把空间也一并回收。
+    clear_glyph_cache();
     // 字面所有权唯一化：内存字面只由 mem_face_cache 持有，系统字面只由 sys_faces 持有
     // （SdlMetrics 的私有字体表只借用 FT_Face）。逐容器释放会让同一字面被
     // FT_Done_Face 两次——freetype.dll!FT_Done_Face 访问已释放内存，进程退出崩溃
@@ -419,6 +426,17 @@ void FontLibrary::register_source(FT_Face face, FaceSource src)
 {
     if (!face) return;
     std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    // 同一个面被重复登记（每章重新登记内存字体）时沿用原序号：序号只表示"是哪个面"，
+    // 换了新序号会让该面的全部字形位图白白失效一次。
+    auto it = sources.find(face);
+    if (it != sources.end() && it->second.serial != 0) {
+        src.serial = it->second.serial;
+    } else {
+        src.serial = g_face_serial.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+    // 身份写进 FreeType 的用户字段：读身份是逐字形热路径，不能每次都加锁查表。
+    // generic.data 是 FreeType 留给宿主的字段，本项目其余代码不碰。
+    face->generic.data = reinterpret_cast<void*>(static_cast<std::uintptr_t>(src.serial));
     sources[face] = std::move(src);
 }
 
@@ -470,6 +488,9 @@ FT_Face FontLibrary::thread_face_locked(FT_Face canonical)
         // 该克隆面可能仍挂在某个线程的 hb_font 里：让所有 hb 缓存下次访问时重建。
         g_hb_gen.fetch_add(1, std::memory_order_relaxed);
     }
+    // 克隆面与 canonical 是同一个面：继承它的身份序号，否则同一个字形在两个等价面上
+    // 会得到两个不同的缓存键（位图重复存两份，且跨线程命中率归零）。
+    clone->generic.data = canonical->generic.data;
     pool.clone_of.emplace(canonical, clone);
     pool.last_use[canonical] = ++pool.tick;
     thread_faces.push_back(clone);
@@ -729,130 +750,134 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 
 // ---- 字形位图缓存 ----
 namespace {
+
+// 栅格化口径：进 key。**改变这里的标志就是改变位图**，所以它必须是键的一部分，
+// 否则同字号的两条加载路径（带/不带 NO_BITMAP）会互相借位图。
+constexpr unsigned kGlyphLoadFlags = FT_LOAD_RENDER | FT_LOAD_NO_BITMAP;
+
+// 面身份 =（登记序号, 面代际）。序号在 register_source 时分配并写进 face->generic.data，
+// 克隆面建面时继承它。为什么不用 FT_Face 指针：指针会在 release_all()/克隆池淘汰后
+// 被重新分配到同一地址，指针相等**不等于**同一个面——只按指针做键会让新面命中旧位图
+// （串字形），这是本缓存最隐蔽的一条缺陷。代际号在字面重建后递增，旧键一律不得命中。
+struct FaceIdentity {
+    std::uint64_t serial = 0;
+    std::uint64_t generation = 0;
+};
+
+FaceIdentity face_identity(FT_Face face)
+{
+    FaceIdentity id;
+    id.serial = reinterpret_cast<std::uintptr_t>(face->generic.data);
+    if (id.serial == 0)   // 未登记来源的字面：退回指针值，靠代际区分重建
+        id.serial = reinterpret_cast<std::uintptr_t>(face);
+    id.generation = g_face_gen.load(std::memory_order_relaxed);
+    return id;
+}
+
+} // namespace
+
+// GlyphKey 放在具名作用域里（而不是上面的匿名命名空间）只是为了能给 std::hash 做
+// 特化——BoundedLruCache 内部是 std::unordered_map<K, …>，没有特化就编不过。
+// 它只在本 .cpp 里声明，仍是实现细节。
 struct GlyphKey {
-    FT_Face face; FT_UInt glyph; int size_q;   // size_q = px*64 量化
+    std::uint64_t face_serial = 0;
+    std::uint64_t face_gen = 0;
+    FT_UInt glyph = 0;
+    int size_q = 0;        // 字号（px×64 量化）
+    unsigned flags = 0;    // 栅格化标志（见 kGlyphLoadFlags）
     bool operator==(const GlyphKey& o) const {
-        return face == o.face && glyph == o.glyph && size_q == o.size_q;
+        return face_serial == o.face_serial && face_gen == o.face_gen && glyph == o.glyph &&
+               size_q == o.size_q && flags == o.flags;
+    }
+    std::size_t hash() const {
+        std::uint64_t h = face_serial * 0x9E3779B97F4A7C15ull;
+        h ^= face_gen * 0xC2B2AE3D27D4EB4Full;
+        h ^= static_cast<std::uint64_t>(glyph) * 0x165667B19E3779F9ull;
+        h ^= static_cast<std::uint64_t>(static_cast<unsigned>(size_q)) << 17;
+        h ^= static_cast<std::uint64_t>(flags) << 29;
+        return static_cast<std::size_t>(h ^ (h >> 32));
     }
 };
-struct GlyphKeyHash {
-    size_t operator()(const GlyphKey& k) const {
-        return std::hash<const void*>()(k.face) ^ (std::hash<FT_UInt>()(k.glyph) << 1) ^
-               (std::hash<int>()(k.size_q) << 2);
-    }
+
+} // namespace sdl_detail
+} // namespace render
+
+namespace std {
+template <>
+struct hash<render::sdl_detail::GlyphKey> {
+    std::size_t operator()(const render::sdl_detail::GlyphKey& k) const noexcept { return k.hash(); }
 };
+} // namespace std
+
+namespace render {
+namespace sdl_detail {
+namespace {
 
 // 命中/未命中累计（多处线程都会走到，用原子累加；取走即清零）。
 std::atomic<long long> g_glyph_lookups{0};
 std::atomic<long long> g_glyph_misses{0};
-// 字形位图字节数：只用于向统一内存预算**申报**占用（见 GlyphBudgetBridge）。
-std::atomic<std::size_t> g_glyph_bytes{0};
-// 字形缓存只增不删：get_glyph 返回指向缓存元素的裸指针供调用方在锁外读取位图；
-// 淘汰（erase）会使已返回的指针悬垂（UAF），且旧版 LRU list 查找为 O(n)。
-// 字形集合有限（单书数千），稳定缓存的内存增长可接受；若需限额，必须改为
-// shared_ptr 返回值或稳定块分配器后再实现 O(1) LRU。
-struct GlyphCache {
-    std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> map;
-    std::mutex mtx;
 
-    const CachedGlyph* get_or_create_locked(const GlyphKey& key, FT_Face face,
-                                            FT_UInt glyph, float px) {
-        // 只保护本表；FT 加载用的是调用方传入的「本线程字面」，与锁无关。
-        // 锁序约定：退化共享 canonical 时调用方先持 g_ft_mtx，再进本表（ft → glyph）。
-        std::lock_guard<std::mutex> lk(mtx);
-        auto it = map.find(key);
-        if (it != map.end()) {
-            g_glyph_lookups.fetch_add(1, std::memory_order_relaxed);
-            return &it->second;
-        }
-        g_glyph_lookups.fetch_add(1, std::memory_order_relaxed);
-        g_glyph_misses.fetch_add(1, std::memory_order_relaxed);
-        CachedGlyph cg;
-        set_size(face, px);
-        FT_Error gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
-        if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
-        if (gerr == 0) {
-            FT_GlyphSlot g = face->glyph;
-            cg.width = g->bitmap.width;
-            cg.rows = g->bitmap.rows;
-            cg.bitmap_left = g->bitmap_left;
-            cg.bitmap_top = g->bitmap_top;
-            cg.advance_x = static_cast<float>(g->advance.x) / 64.0f;
-            if (g->bitmap.buffer && cg.rows > 0 && cg.width > 0) {
-                cg.pitch = cg.width;
-                cg.bitmap.resize(static_cast<size_t>(cg.rows) * cg.width);
-                if (g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-                    for (int r = 0; r < cg.rows; ++r) {
-                        const std::uint8_t* src = g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch;
-                        std::uint8_t* dst = cg.bitmap.data() + static_cast<size_t>(r) * cg.width;
-                        for (int c = 0; c < cg.width; ++c)
-                            dst[c] = (src[c >> 3] & (0x80 >> (c & 7))) ? 255 : 0;
-                    }
-                } else {
-                    for (int r = 0; r < cg.rows; ++r)
-                        std::memcpy(cg.bitmap.data() + static_cast<size_t>(r) * cg.width,
-                                    g->bitmap.buffer + static_cast<size_t>(r) * g->bitmap.pitch, cg.width);
-                }
+// 全进程唯一一份 LRU（BoundedLruCache）：按**字节**上界淘汰，budgeted=false 表示
+// 不进总内存预算、只挂自己的上界（口径见 CachePolicy.h 的 kGlyph）。
+// 值是 shared_ptr：淘汰只让缓存丢引用，调用方手上那份仍然有效——裸指针版本正是
+// 「不能淘汰」的历史原因（erase 后锁外解引用即 UAF）。
+using GlyphCacheStore = mem::BoundedLruCache<GlyphKey, CachedGlyphPtr>;
+
+GlyphCacheStore& glyph_cache()
+{
+    // 有意泄漏：FontLibrary::release_all() 会回头调 clear_glyph_cache()，而静态对象的
+    // 析构顺序与构造顺序相反——函数内 static 的缓存会先于 FontLibrary 析构，
+    // 于是退出期那次清理落在已销毁的对象上（实测：TEST 全部 PASS 后在退出时 SIGSEGV）。
+    // 与 mem::MemoryBudget 同样的处理：它必须比所有字面活得久。
+    static GlyphCacheStore* cache = new GlyphCacheStore("sdl-glyph", mem::policy::kGlyph);
+    return *cache;
+}
+
+// 位图字节口径：只报位图（不混 advance map 之类的簿记开销），与 SR_MEM_TRACE 对齐。
+std::size_t glyph_bytes_of(const CachedGlyph& cg) { return cg.bitmap.capacity(); }
+
+CachedGlyphPtr rasterize(FT_Face face, FT_UInt glyph, float px)
+{
+    auto cg = std::make_shared<CachedGlyph>();
+    set_size(face, px);
+    FT_Error gerr = FT_Load_Glyph(face, glyph, kGlyphLoadFlags);
+    if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
+    if (gerr != 0) return cg;   // valid=false 也缓存：失败的字形不得每帧重试
+    FT_GlyphSlot g = face->glyph;
+    cg->width = g->bitmap.width;
+    cg->rows = g->bitmap.rows;
+    cg->bitmap_left = g->bitmap_left;
+    cg->bitmap_top = g->bitmap_top;
+    cg->advance_x = static_cast<float>(g->advance.x) / 64.0f;
+    if (g->bitmap.buffer && cg->rows > 0 && cg->width > 0) {
+        cg->pitch = cg->width;
+        cg->bitmap.resize(static_cast<std::size_t>(cg->rows) * cg->width);
+        if (g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+            for (int r = 0; r < cg->rows; ++r) {
+                const std::uint8_t* src =
+                    g->bitmap.buffer + static_cast<std::size_t>(r) * g->bitmap.pitch;
+                std::uint8_t* dst = cg->bitmap.data() + static_cast<std::size_t>(r) * cg->width;
+                for (int c = 0; c < cg->width; ++c)
+                    dst[c] = (src[c >> 3] & (0x80 >> (c & 7))) ? 255 : 0;
             }
-            cg.valid = true;
+        } else {
+            for (int r = 0; r < cg->rows; ++r)
+                std::memcpy(cg->bitmap.data() + static_cast<std::size_t>(r) * cg->width,
+                            g->bitmap.buffer + static_cast<std::size_t>(r) * g->bitmap.pitch,
+                            cg->width);
         }
-        auto res = map.emplace(key, std::move(cg));
-        if (res.second) {
-            g_glyph_bytes.fetch_add(res.first->second.bitmap.size() + sizeof(CachedGlyph) + 64,
-                                    std::memory_order_relaxed);
-        }
-        return &res.first->second;
     }
-};
-
-// 字形缓存向统一内存预算**申报占用**，但不参与淘汰 —— 这是有意的账上缺口，
-// 必须在 SR_MEM_TRACE 里可见，否则等于在预算表上挖洞还不记账：
-//   * get_glyph 把指向缓存元素的裸指针交给调用方在锁外读取，任何 erase 都会让
-//     已发出的指针悬垂（UAF），所以本缓存"只增不删"（见上方 GlyphCache 注释）；
-//   * 因此它在长会话里是**可观测但不受控**的增长：统计行给出真实字节数，
-//     预算不会（也不能）通过淘汰它来回收内存。
-// 若要真正限额，先把它改成 shared_ptr 返回值或稳定块分配器，再回来接 cache_trim。
-class GlyphBudgetBridge final : public mem::BudgetClient {
-public:
-    GlyphBudgetBridge() { mem::MemoryBudget::instance().add_client(this); }
-    ~GlyphBudgetBridge() override { mem::MemoryBudget::instance().remove_client(this); }
-    const char* cache_name() const override { return "sdl-glyph"; }
-    std::size_t cache_bytes() const override {
-        return g_glyph_bytes.load(std::memory_order_relaxed);
-    }
-    std::size_t cache_cap() const override { return 0; }     // 0 = 无上限（有意）
-    std::size_t cache_floor() const override { return 0; }   // 无保障额：它不需要保护
-    std::uint64_t cache_last_use() const override { return 0; }
-    std::size_t cache_trim(std::size_t) override { return 0; }   // 不可淘汰（UAF）
-    mem::CacheSnapshot cache_stats() const override {
-        mem::CacheSnapshot s;
-        s.name = cache_name();
-        s.bytes = cache_bytes();
-        s.cap = 0;
-        s.floor = 0;
-        const std::uint64_t lookups =
-            static_cast<std::uint64_t>(g_glyph_lookups.load(std::memory_order_relaxed));
-        const std::uint64_t misses =
-            static_cast<std::uint64_t>(g_glyph_misses.load(std::memory_order_relaxed));
-        s.hits = lookups > misses ? lookups - misses : 0;
-        s.misses = misses;
-        s.evicts = 0;
-        return s;
-    }
-};
-
-GlyphBudgetBridge& glyph_budget() {
-    static GlyphBudgetBridge bridge;   // 首次调用即注册
-    return bridge;
+    cg->valid = true;
+    return cg;
 }
 
-GlyphCache& glyph_cache() {
-    static GlyphCache cache;
-    (void)glyph_budget();   // 首次取字形缓存时把字形占用登记到预算
-    return cache;
-}
+void clear_glyph_cache_impl() { glyph_cache().clear(); }
 
 } // namespace
+
+void clear_glyph_cache() { clear_glyph_cache_impl(); }
+
+mem::CacheSnapshot glyph_cache_snapshot() { return glyph_cache().cache_stats(); }
 
 GlyphCacheStats take_glyph_cache_stats()
 {
@@ -862,18 +887,29 @@ GlyphCacheStats take_glyph_cache_stats()
     return s;
 }
 
-const CachedGlyph* get_glyph(FT_Face face, FT_UInt glyph, float px)
+CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px)
 {
     if (!face) return nullptr;
-    // 键用 canonical 字面：栅格结果与线程无关，位图全局只存一份（不随线程数翻倍）。
-    // 真正做 FT_Load_Glyph 的是本线程克隆面，因此锁内不再有跨线程争用。
-    const GlyphKey key{face, glyph, static_cast<int>(px * 64.0f + 0.5f)};
+    // 键 = 面身份 + 字形 + 字号 + 栅格化标志。三者缺一都会串：
+    //   去掉面身份 → 面重建/指针复用后拿到旧面位图；
+    //   去掉字号   → 小字号位图被大字号借用（糊字）；
+    //   去掉标志   → 两条加载路径互相借位图。
+    const FaceIdentity id = face_identity(face);
+    const GlyphKey key{ id.serial, id.generation, glyph,
+                        static_cast<int>(px * 64.0f + 0.5f), kGlyphLoadFlags };
     FaceLease lease = lease_face(face);
     if (!lease) return nullptr;
-    // 锁序仍为 ft → glyph（租约退化为共享 canonical 时持 ft 锁，再进 glyph 缓存）。
-    return glyph_cache().get_or_create_locked(key, lease.face, glyph, px);
+    g_glyph_lookups.fetch_add(1, std::memory_order_relaxed);
+    CachedGlyphPtr hit;
+    // 锁序：ft → glyph（租约退化为共享 canonical 时持 ft 锁，再进缓存）。
+    if (glyph_cache().get(key, hit)) return hit;
+    g_glyph_misses.fetch_add(1, std::memory_order_relaxed);
+    // 栅格化在缓存锁**之外**：FT 面是线程本地的，慢活不该串行化整个缓存。
+    // 同一字形被两线程同时栅格化时后写覆盖先写，两份内容相同，无副作用。
+    CachedGlyphPtr made = rasterize(lease.face, glyph, px);
+    glyph_cache().put(key, made, glyph_bytes_of(*made));
+    return made;
 }
-
 
 // ---- 数学字面（STIX General）----
 namespace {

@@ -59,7 +59,7 @@ Shape shape_of(const sdl::SdlFontRec& rec, const std::string& text) {
     out.face = segs.front().face;
     if (!out.face) return out;
     const FT_UInt glyph = FT_Get_Char_Index(out.face, first_cp(text));
-    const sdl::CachedGlyph* g = sdl::get_glyph(out.face, glyph, rec.size);
+    const sdl::CachedGlyphPtr g = sdl::get_glyph(out.face, glyph, rec.size);
     if (!g) return out;
     out.advance = g->advance_x;
     out.width = g->width;

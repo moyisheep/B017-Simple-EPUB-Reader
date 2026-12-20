@@ -425,6 +425,21 @@ target_link_libraries(test_font_face_lifetime PRIVATE core render platform)
 target_compile_features(test_font_face_lifetime PRIVATE cxx_std_17)
 add_test(NAME font_face_lifetime COMMAND test_font_face_lifetime ${SR_TESTDATA_DIR})
 
+# 字形位图缓存：字节上界 + LRU + 面身份（面复用/指针复用不得串字形）。
+# 反向用例：同一字形 id 在两种面上必须取到不同位图；清空/淘汰后重取逐字节相同。
+add_executable(test_glyph_cache
+    tests/unit/test_glyph_cache.cpp
+)
+target_include_directories(test_glyph_cache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+target_compile_definitions(test_glyph_cache PRIVATE
+    SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_glyph_cache PRIVATE core render platform)
+target_compile_features(test_glyph_cache PRIVATE cxx_std_17)
+add_test(NAME glyph_cache COMMAND test_glyph_cache ${SR_TESTDATA_DIR})
+
 # ---------------------------------------------------------------------------
 # SIMP-12 B 线：CSS 特性矩阵 / HTML 元素矩阵（litehtml 升级回归网）。
 # 均为「排版 → 按 id 读 placement」的几何断言；视觉组用 data/golden-css/<platform>/
