@@ -1,5 +1,6 @@
 // MathRaster.cpp —— 见 MathRaster.h。FreeType 文本 + 软件画线 + stb 内存 PNG 编码。
 #include "MathRaster.h"
+#include "../Render/SvgCache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -234,7 +235,9 @@ bool raster_svg_png(const std::string& svg_text, std::string& data_uri_out) {
     return false;
 #else
     if (svg_text.empty()) return false;
-    auto doc = lunasvg::Document::loadFromData(svg_text.data(), svg_text.size());
+    // 命名空间前缀（<svg:svg>）lunasvg 不认，与 SvgCache 同口径先归一
+    const std::string normalized = render::normalize_svg_namespace(svg_text);
+    auto doc = lunasvg::Document::loadFromData(normalized.data(), normalized.size());
     if (!doc) return false;
     auto bmp = doc->renderToBitmap();
     if (!bmp.valid() || bmp.width() <= 0 || bmp.height() <= 0) return false;

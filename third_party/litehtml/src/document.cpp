@@ -38,6 +38,11 @@
 #include "render_table.h"
 #include "stylesheet.h"
 #include "types.h"
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -95,6 +100,41 @@ namespace litehtml
                 return {};
             }
             return source.substr(element.start_pos.offset, end - element.start_pos.offset);
+        }
+
+        // 原始标签名（小写，去前导 '<'，如 "svg:svg"）。gumbo 只对不认识的标签保留它。
+        std::string original_tag_name(const GumboNode* node)
+        {
+            if(!node || node->type != GUMBO_NODE_ELEMENT) return {};
+            if(!node->v.element.original_tag.data || !node->v.element.original_tag.length) return {};
+            const char* p   = node->v.element.original_tag.data;
+            const size_t n  = node->v.element.original_tag.length;
+            size_t begin    = (n && p[0] == '<') ? 1 : 0;
+            std::string name;
+            name.reserve(n - begin);
+            for(size_t i = begin; i < n; i++)
+            {
+                const char c = p[i];
+                if(c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\r' || c == '\n') break;
+                name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+            return name;
+        }
+
+        bool el_is_prefixed_svg(const GumboNode* node)
+        {
+            return original_tag_name(node) == "svg:svg";
+        }
+
+        // 是否有 svg 祖先（含带前缀写法）：决定这次挂源码是不是「最外层」。
+        bool has_svg_ancestor(const GumboNode* node)
+        {
+            for(GumboNode* up = node->parent; up && up->type != GUMBO_NODE_DOCUMENT; up = up->parent)
+            {
+                if(up->type != GUMBO_NODE_ELEMENT) continue;
+                if(up->v.element.tag == GUMBO_TAG_SVG || el_is_prefixed_svg(up)) return true;
+            }
+            return false;
         }
     } // namespace
 
@@ -507,11 +547,19 @@ namespace litehtml
                     {
                         parseTextNode = false;
                     }
-                    if(source && node->v.element.tag == GUMBO_TAG_SVG)
+                    // 源码挂接与元素分类是两条独立判据。分类那边（create_element）已经剥掉
+                    // 命名空间前缀，`<svg:svg>` 照样是 el_svg；这里的判据却只认 GUMBO_TAG_SVG，
+                    // 而 gumbo 把带前缀的标签判成 UNKNOWN → 源码永远挂不上 → SvgCache 空 →
+                    // 封面「盒子有尺寸、墨迹为零」。只对带前缀的那类放宽，并且只挂最外层：
+                    // 嵌套的 `<svg:svg>` 各挂一份会用内层源码顶掉外层（详 NOTES 6ffadf1f）。
+                    const bool plain_svg   = node->v.element.tag == GUMBO_TAG_SVG;
+                    const bool prefixed    = !plain_svg && el_is_prefixed_svg(node);
+                    if(source && (plain_svg || (prefixed && !has_svg_ancestor(node))))
                     {
+                        const std::string svg_src = get_source_text(node, *source);
                         if(auto svg = std::dynamic_pointer_cast<el_svg>(ret))
                         {
-                            svg->set_svg_source(get_source_text(node, *source));
+                            svg->set_svg_source(svg_src);
                         }
                     }
                     if(ret)

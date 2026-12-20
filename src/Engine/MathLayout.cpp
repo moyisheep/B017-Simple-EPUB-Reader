@@ -1975,27 +1975,49 @@ MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) 
 
 namespace {
 // 大小写不敏感定位 `<svg` 开标签（后随空白/`>`/`/`）与 `</svg>` 闭标签。
+// `<name` 或 `<prefix:name`（大小写不敏感，标签后必须是分隔符）——
+// Kobo/Adept 封面写 `<svg:image xlink:href=相对路径>`，只认无前缀写法会整块漏掉。
+bool tag_head_at(const std::string& s, size_t p, const char* prefix, const char* name) {
+    auto word = [&](size_t at, const char* w) {
+        const size_t n = std::strlen(w);
+        if (at + n > s.size()) return false;
+        for (size_t k = 0; k < n; ++k) {
+            if (std::tolower(static_cast<unsigned char>(s[at + k])) != w[k]) return false;
+        }
+        return true;
+    };
+    // 先试带前缀写法（"svg:" + name）：前缀与标签名可能同词（svg:svg），
+    // 若先匹配无前缀形式会停在 ':' 上被判否，永远走不到分支。
+    const size_t prefix_len = std::strlen(prefix);
+    const size_t name_len = std::strlen(name);
+    size_t after = 0;
+    if (word(p, prefix) && p + prefix_len < s.size() && s[p + prefix_len] == ':' &&
+        word(p + prefix_len + 1, name)) {
+        after = p + prefix_len + 1 + name_len;
+    } else if (word(p, name)) {
+        after = p + name_len;
+    } else {
+        return false;
+    }
+    if (after >= s.size()) return true;
+    const char nxt = s[after];
+    return nxt == ' ' || nxt == '\t' || nxt == '\r' || nxt == '\n' || nxt == '/' || nxt == '>';
+}
+
+// `<svg` / `<svg:svg`、`</svg>` / `</svg:svg>` 都要认：Kobo/Adept 的封面章用
+// 带命名空间前缀的写法，只认无前缀写法会让整块内联 SVG 既不内联图片、也不被光栅。
 size_t find_svg_open(const std::string& html, size_t from) {
     for (size_t i = from; i + 4 <= html.size(); ++i) {
-        if (html[i] == '<' &&
-            std::tolower(static_cast<unsigned char>(html[i+1])) == 's' &&
-            std::tolower(static_cast<unsigned char>(html[i+2])) == 'v' &&
-            std::tolower(static_cast<unsigned char>(html[i+3])) == 'g') {
-            const char nxt = i + 4 < html.size() ? html[i+4] : '>';
-            if (nxt == ' ' || nxt == '>' || nxt == '/' || nxt == '\t' || nxt == '\n')
-                return i;
-        }
+        if (html[i] == '<' && tag_head_at(html, i + 1, "svg", "svg")) return i;
     }
     return std::string::npos;
 }
 size_t find_svg_close(const std::string& html, size_t from) {
     for (size_t i = from; i + 6 <= html.size(); ++i) {
-        if (html[i] == '<' && html[i+1] == '/' &&
-            std::tolower(static_cast<unsigned char>(html[i+2])) == 's' &&
-            std::tolower(static_cast<unsigned char>(html[i+3])) == 'v' &&
-            std::tolower(static_cast<unsigned char>(html[i+4])) == 'g' &&
-            html[i+5] == '>')
-            return i;
+        if (html[i] == '<' && html[i + 1] == '/' && tag_head_at(html, i + 2, "svg", "svg")) {
+            const size_t gt = html.find('>', i);
+            if (gt != std::string::npos) return i;
+        }
     }
     return std::string::npos;
 }
@@ -2014,7 +2036,10 @@ SvgRewriteResult rewrite_svg(const std::string& html, const SvgRasterFn& raster)
         if (open_end == std::string::npos) break;
         const size_t c = find_svg_close(r.html, open_end + 1);
         if (c == std::string::npos) break;
-        const size_t close_end = c + 6;
+        // 闭标签长度不固定（</svg> 6 字节 / </svg:svg> 10 字节），按 '>' 定位结尾
+        const size_t close_gt = r.html.find('>', c);
+        if (close_gt == std::string::npos) break;
+        const size_t close_end = close_gt + 1;
 
         out.append(r.html, from, o - from);
         const std::string block = r.html.substr(o, close_end - o);
@@ -2089,10 +2114,7 @@ std::string sniff_image_mime(const std::vector<uint8_t>& b) {
 bool is_image_open_tag(const std::string& s, size_t p) {
     if (p + 6 > s.size() || s[p] != '<' || s[p + 1] == '/' ||
         s[p + 1] == '!' || s[p + 1] == '?') return false;
-    if (lower_tag(s.substr(p + 1, 5)) != "image") return false;
-    const char nxt = (p + 6 < s.size()) ? s[p + 6] : '>';
-    return nxt == ' ' || nxt == '\t' || nxt == '\r' || nxt == '\n' ||
-           nxt == '/' || nxt == '>';
+    return tag_head_at(s, p + 1, "svg", "image");
 }
 
 // 单个 SVG 块：仅改 <image> 开标签的 href / xlink:href，其他标签与文本零改动。
@@ -2107,7 +2129,9 @@ std::string inline_images_in_block(const std::string& block, const SvgImageBytes
         std::string tag = block.substr(p, gt - p + 1);
 
         std::vector<Replacement> reps;
-        size_t i = 6;   // 跳过 "<image"
+        size_t i = 1;   // 跳过标签名本身（<image / <svg:image 长度不同，按字符类别扫）
+        while (i < tag.size() && (std::isalnum(static_cast<unsigned char>(tag[i])) ||
+                                  tag[i] == ':' || tag[i] == '_' || tag[i] == '-')) ++i;
         while (i < tag.size()) {
             while (i < tag.size() &&
                    (std::isspace(static_cast<unsigned char>(tag[i])) || tag[i] == '/')) ++i;
@@ -2166,7 +2190,10 @@ std::string inline_svg_external_images(const std::string& html, const SvgImageBy
         if (open_end == std::string::npos) break;
         const size_t c = find_svg_close(html, open_end + 1);
         if (c == std::string::npos) break;
-        const size_t close_end = c + 6;
+        // 闭标签长度不固定（</svg> / </svg:svg>），按 '>' 定位块尾
+        const size_t close_gt = html.find('>', c);
+        if (close_gt == std::string::npos) break;
+        const size_t close_end = close_gt + 1;
         out.append(html, from, o - from);
         out += inline_images_in_block(html.substr(o, close_end - o), resolver);
         from = close_end;

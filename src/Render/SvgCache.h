@@ -30,6 +30,12 @@ void argb_premul_to_rgba(const std::uint8_t* src, std::size_t pixels, std::uint8
 std::size_t init_fonts(const std::string& font_dir = std::string());
 bool fonts_ready();
 
+// 命名空间前缀归一：lunasvg 只认无前缀的 SVG 标签，而 Kobo/Adept 的封面章写的是
+// `<svg:svg viewBox=...><svg:image xlink:href="…"/></svg:svg>`，直接交给 lunasvg
+// 会解析失败（返回空文档 → 盒尺寸 0 → 整页空白）。这里只剥标签名位置上的 `svg:`
+// 前缀，属性名（含 `xlink:href`）与文本内容一概不动。
+std::string normalize_svg_namespace(const std::string& markup);
+
 class SvgCache
 {
 public:

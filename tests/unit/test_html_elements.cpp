@@ -345,6 +345,45 @@ void group_replaced() {
     near("E5 内联 <svg> 按 width 属性", p.rect("r-svg").w, 30);
     near("E5 内联 <svg> 按 height 属性", p.rect("r-svg").h, 30);
     // 媒体元素无内容时不得把后续兄弟挤走：包装块位置不倒退
+    // 带命名空间前缀的封面写法（Kobo/Adept epub）：几何判据就是「源码挂上了」——
+    // el_svg 没源码时 size() 为 0、盒高塌成 0；有源码才拿得到 viewBox 的固有尺寸。
+    // 注意 inner SVG 源码要交给 XML 解析器（lunasvg），属性必须带引号：
+    // 裸写的 id=r-svg 在 HTML 里合法、在 SVG 里是语法错，会让整份 SVG 解析失败。
+    {
+        probe::Page q;
+        const std::string prefixed =
+            "<div><svg:svg id='r-svg-prefixed' viewBox='0 0 60 40'>"
+            "<svg:image width='60' height='40' xlink:href='pic.png'/></svg:svg></div>";
+        const std::string plain =
+            "<div><svg id='r-svg-plain' viewBox='0 0 60 40'>"
+            "<image width='60' height='40' xlink:href='pic.png'/></svg></div>";
+        const bool ok_prefixed = q.layout(probe::page(prefixed, "svg{display:block;}"));
+        check(ok_prefixed, "E5 <svg:svg> 排版");
+        if (ok_prefixed) {
+            near("E5 <svg:svg> 按 viewBox 得固有宽", q.rect("r-svg-prefixed").w, 60);
+            near("E5 <svg:svg> 按 viewBox 得固有高", q.rect("r-svg-prefixed").h, 40);
+        }
+        // 反向用例③：无前缀正常写法与带前缀写法必须同几何（放宽条件不改语义）
+        probe::Page r;
+        if (r.layout(probe::page(plain, "svg{display:block;}"))) {
+            near("E5 无前缀 <svg> 与 <svg:svg> 同宽", r.rect("r-svg-plain").w,
+                 q.rect("r-svg-prefixed").w);
+            near("E5 无前缀 <svg> 与 <svg:svg> 同高", r.rect("r-svg-plain").h,
+                 q.rect("r-svg-prefixed").h);
+        } else {
+            check(false, "E5 无前缀 <svg> 排版");
+        }
+        // 反向用例①：有 svg:svg 但既无 viewBox 又无 width/height —— 不崩，按兜底尺寸排版
+        probe::Page s;
+        const std::string sizeless =
+            "<div><svg:svg id='r-svg-nosize'><svg:image xlink:href='pic.png'/></svg:svg></div>";
+        if (s.layout(probe::page(sizeless, "svg{display:block;}"))) {
+            check(s.rect("r-svg-nosize").w > 0 && s.rect("r-svg-nosize").h > 0,
+                  "E5 无尺寸 <svg:svg> 走兜底固有尺寸（不塌成 0）");
+        } else {
+            check(false, "E5 无尺寸 <svg:svg> 排版");
+        }
+    }
     check(p.rect("r-audio-wrap").y >= p.rect("r-video-wrap").bottom() - 1.0f,
           "E5 <audio> 不吞后续兄弟");
     check(p.rect("r-c2").y >= p.rect("r-iframe-wrap").bottom() - 1.0f,

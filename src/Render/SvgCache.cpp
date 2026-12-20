@@ -197,15 +197,41 @@ bool fonts_ready()
     return g_fonts_ready;
 }
 
+std::string normalize_svg_namespace(const std::string& markup)
+{
+    if (markup.find("svg:") == std::string::npos) return markup;
+    std::string out;
+    out.reserve(markup.size());
+    for (std::size_t i = 0; i < markup.size();)
+    {
+        if (markup[i] == '<')
+        {
+            out.push_back(markup[i++]);
+            if (i < markup.size() && markup[i] == '/') out.push_back(markup[i++]);
+            // 只剥标签名首位的 "svg:"：`<svg:svg>`/`</svg:image>` 会命中，
+            // 属性值里的 "svg:"（如 xmlns 声明）不在这个位置，不受影响。
+            if (markup.compare(i, 4, "svg:") == 0 && i + 4 < markup.size() &&
+                std::isalpha(static_cast<unsigned char>(markup[i + 4])))
+            {
+                i += 4;
+            }
+            continue;
+        }
+        out.push_back(markup[i++]);
+    }
+    return out;
+}
+
 std::uint64_t SvgCache::load(const std::string& code)
 {
     if (!g_fonts_ready) init_fonts();
     if (code.empty() || code.size() > 8u * 1024u * 1024u) return 0;
-    auto doc = lunasvg::Document::loadFromData(code.data(), code.size());
+    const std::string normalized = normalize_svg_namespace(code);
+    auto doc = lunasvg::Document::loadFromData(normalized.data(), normalized.size());
     if (!doc) return 0;
 
     Entry e;
-    e.code = code;
+    e.code = normalized;
     e.iw = doc->width();
     e.ih = doc->height();
     if (!(e.iw > 0.0f) || !(e.ih > 0.0f))

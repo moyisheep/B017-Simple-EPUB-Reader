@@ -1,7 +1,11 @@
 // test_svg_cache.cpp —— 原生内联 SVG 缓存：解析/固有尺寸/aspect-fit/currentColor/通道序。
 #include "../Render/SvgCache.h"
+#include "../Engine/MathLayout.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <string>
+#include <vector>
 
 static int g_fail = 0;
 static int g_checks = 0;
@@ -117,6 +121,57 @@ int main()
         int w = 0, h = 0;
         check(!c.size(id, w, h), "clear drops documents");
         check(c.bytes() == 0, "clear drops rasters");
+    }
+
+    // 6) 命名空间前缀（Kobo/Adept 封面写法）：`<svg:svg>` / `<svg:image>`。
+    //    lunasvg 不认前缀，SvgCache::load 入口必须归一后照常解析出固有尺寸；
+    //    不归一的表现是「盒有尺寸、墨迹为零」（load 返回 0）。
+    {
+        SvgCache c;
+        const std::uint64_t id = c.load(
+            "<svg:svg viewBox=\"0 0 120 80\"><svg:image width=\"120\" height=\"80\"/></svg:svg>");
+        check(id != 0, "prefixed <svg:svg> parses");
+        int w = 0, h = 0;
+        check(c.size(id, w, h) && w == 120 && h == 80,
+              "prefixed <svg:svg> keeps viewBox intrinsic size 120x80");
+
+        // 反例①：既无 viewBox 又无 width/height —— 不许崩，按 300x150 兜底
+        const std::uint64_t plain_id = c.load("<svg:svg><svg:image/></svg:svg>");
+        check(plain_id != 0, "prefixed svg without any size still parses");
+        int w2 = 0, h2 = 0;
+        check(c.size(plain_id, w2, h2) && w2 == 300 && h2 == 150,
+              "no-size prefixed svg falls back to 300x150");
+
+        // 归一化只动标签名：属性值与文本里的 "svg:" 必须原样保留
+        const std::string markup =
+            "<svg:svg data-x=\"svg:keep\"><text>a svg:b</text></svg:svg>";
+        check(render::normalize_svg_namespace(markup) ==
+                  "<svg data-x=\"svg:keep\"><text>a svg:b</text></svg>",
+              "normalize strips tag prefix only, keeps attribute values and text");
+        const std::string plain_markup = "<svg viewBox=\"0 0 4 4\"><rect width=\"4\" height=\"4\"/></svg>";
+        check(render::normalize_svg_namespace(plain_markup) == plain_markup,
+              "normalize leaves unprefixed markup untouched");
+    }
+
+    // 7) 前缀 SVG 块内的 <svg:image xlink:href=相对路径> 必须被内联成 data URI，
+    //    否则 lunasvg 无 base-URI 可解析（封面空白）。块尾长度也不许按 `</svg>` 硬算。
+    {
+        const std::string html =
+            "<body><svg:svg viewBox=\"0 0 10 10\">"
+            "<svg:image width=\"10\" height=\"10\" xlink:href=\"pic.jpg\"/></svg:svg></body>";
+        int calls = 0;
+        const std::string out = srmath::inline_svg_external_images(
+            html, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
+                ++calls;
+                if (href != "pic.jpg") return false;
+                bytes = {0xFF, 0xD8, 0xFF, 0xE0};
+                return true;
+            });
+        check(calls == 1, "prefixed block: resolver asked exactly once");
+        check(out.find("data:image/jpeg;base64,") != std::string::npos,
+              "prefixed block: <svg:image> href inlined as data uri");
+        check(out.find("</svg:svg></body>") != std::string::npos,
+              "prefixed block: closing tag kept whole (not truncated at </svg)");
     }
 
     std::printf("svg_cache: %d checks, %d failures\n", g_checks, g_fail);
