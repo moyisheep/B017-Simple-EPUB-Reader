@@ -6,6 +6,7 @@
 #include "UiMenuBar.h"
 
 #include "../Core/Theme.h"
+#include "ChromeFade.h"
 
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
@@ -457,10 +458,10 @@ private:
     void Render(wxDC& dc)
     {
         const theme::ThemeTokens& tk = theme::current();
-        dc.SetBackground(wxBrush(rgba(tk.window_bg)));
+        dc.SetBackground(wxBrush(chrome::fade(tk.window_bg)));
         dc.Clear();
         const wxSize sz(m_clientW, m_clientH);
-        dc.SetPen(wxPen(rgba(tk.border)));
+        dc.SetPen(wxPen(chrome::fade(tk.border)));
         dc.SetBrush(*wxTRANSPARENT_BRUSH);
         dc.DrawRectangle(0, 0, sz.x, sz.y);
 
@@ -469,10 +470,10 @@ private:
         const int iconW = dip(22);
         const int gap = dip(18);
         const int arrowW = dip(16);
-        const wxColour cText = rgba(tk.text_primary);
-        const wxColour cDim = rgba(tk.text_secondary);
-        const wxColour cHot = rgba(tk.hover_bg);
-        const wxColour cAccent = rgba(tk.accent);
+        const wxColour cText = chrome::fade(tk.text_primary);
+        const wxColour cDim = chrome::fade(tk.text_secondary);
+        const wxColour cHot = chrome::fade(tk.hover_bg);
+        const wxColour cAccent = chrome::fade(tk.accent);
 
         dc.SetClippingRegion(1, 1, sz.x - 2, sz.y - 2);
         for (int i = 0; i < static_cast<int>(m_rows.size()); ++i) {
@@ -481,7 +482,7 @@ private:
             if (top + r.rect.height < 0 || top > sz.y) continue;
             if (r.separator) {
                 const int y = top + r.rect.height / 2;
-                dc.SetPen(wxPen(rgba(tk.border)));
+                dc.SetPen(wxPen(chrome::fade(tk.border)));
                 dc.DrawLine(padX, y, sz.x - padX, y);
                 continue;
             }

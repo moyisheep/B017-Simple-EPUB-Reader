@@ -1,4 +1,5 @@
 #include "PdfBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "../Platform/Platform.h"
@@ -893,6 +894,7 @@ bool PDFBook::load(const std::string& path) {
         impl->page_count = PDF_MAX_PAGES;
     }
 
+    openstage::mark_unpacked();   // 解包段：pdfium 文档已打开且页数就绪，以下进入书签/元数据解析
     // 文件版本与元数据（可选能力）
     if (api.has_version) {
         int v = 0;

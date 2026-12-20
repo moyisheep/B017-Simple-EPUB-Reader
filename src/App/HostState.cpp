@@ -315,6 +315,15 @@ void apply_pending_anchor()
     const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
     if (avail <= 1.0f) return;
 
+    // 零级（像素级）：同一排版下直接落保存的像素偏移——用户要求重开后位置差
+    // ≤2px，而比例路径按字符比重算必然带几十 px 漂移。排版变了才往下走片段/比例。
+    const float exact = resolve_exact_offset(g_host.active->pendingLastOffset,
+                                             g_host.active->pendingRatio, avail);
+    if (exact >= 0.0f) {
+        g_host.active->scroll_y = std::clamp(exact, 0.0f, avail);
+        return;
+    }
+
     float ratio = -1.0f;
     // 一级：片段回搜命中且指纹相符 → 按字符占比重定位。
     if (!g_host.active->pendingSnippet.empty() && !g_host.active->chapterPlain.empty()) {

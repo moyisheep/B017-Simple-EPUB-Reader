@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <functional>
 #include <unordered_map>
 #include <utility>
 
@@ -70,6 +72,14 @@ std::string make_hex(std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_
     return std::string(buf);
 }
 
+// 文本选择用的「绘制串」记录：一次 draw_text 一条，坐标为文档坐标。
+// 选择几何按字形 advance 精确换算（IMetrics::text_advance_prefix），与绘制同口径。
+struct TextRun {
+    std::string          text;
+    float                x = 0, y = 0, w = 0, h = 0;
+    litehtml::uint_ptr   font = 0;
+};
+
 // ------------------------------------------------------------
 // HtmlPanelContainer —— 第 5 处 litehtml::document_container 适配。
 // 设计纪律：只依赖 render::IMetrics / render::IRenderTarget 抽象；图片字节由
@@ -91,6 +101,8 @@ public:
 
     void set_viewport(int w, int h) { w_ = w; h_ = h; }
     void clear_image_cache() { image_cache_.clear(); }
+    // 文本选择记录出口（仅浮层等需要选中的面板开启；为空表示不记录）。
+    void set_text_runs(std::vector<TextRun>* runs) { runs_ = runs; }
 
     // ---- 字体 / 文本：转发 IMetrics ----
     litehtml::uint_ptr create_font(const litehtml::font_description& descr,
@@ -112,6 +124,16 @@ public:
     void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
                    litehtml::web_color color, const litehtml::position& pos,
                    const litehtml::clipping* clip) override {
+        if (runs_ && text && *text) {
+            TextRun run;
+            run.text = text;
+            run.x = static_cast<float>(pos.x);
+            run.y = static_cast<float>(pos.y);
+            run.w = static_cast<float>(pos.width);
+            run.h = static_cast<float>(pos.height);
+            run.font = hFont;
+            runs_->push_back(std::move(run));
+        }
         render::ScopedClip clip_scope(target_, clip);
         target_->draw_text(hFont, text, color, pos);
     }
@@ -276,6 +298,7 @@ private:
     std::string* last_href_;
     std::string language_, culture_;
     std::unordered_map<std::string, CacheEntry> image_cache_;
+    std::vector<TextRun>* runs_ = nullptr;   // 非空时记录本帧绘制串（文本选择用）
 };
 
 } // namespace
@@ -295,6 +318,12 @@ struct HtmlDocumentView::Impl {
     LinkClickHandler link_handler;
     FormChangeHandler form_handler;
     TextInputHandler text_handler;
+
+    // ---- 文本选择（只读页：浮层内可选中、可复制）----
+    bool                   selectable = false;
+    std::vector<TextRun>   runs;             // 本帧绘制串（文档坐标）
+    bool                   sel_on = false;
+    struct SelEnd { int run = -1; std::size_t byte = 0; } sel_a, sel_b;
 
     // 读取当前焦点文本控件状态（非文本焦点返回 false）。
     bool focused_text(litehtml::text_control_data& out) const
@@ -386,6 +415,7 @@ HtmlDocumentView::HtmlDocumentView(int width_px, int height_px)
         &impl_->image_provider, &impl_->link_handler, &impl_->form_handler,
         &impl_->text_handler, &last_href_,
         std::string("zh"), std::string("CN"));
+    impl_->container->set_text_runs(&impl_->runs);
 }
 
 HtmlDocumentView::~HtmlDocumentView() = default;
@@ -407,6 +437,9 @@ bool HtmlDocumentView::set_theme_variables(const ThemeVars& v)
 {
     vars_ = v;
     if (html_.empty()) return false;
+    impl_->sel_on = false;
+    impl_->sel_a = {};
+    impl_->sel_b = {};
     impl_->container->clear_image_cache();
 
     const std::string css = theme_css(vars_) + "\n" + base_css_;
@@ -469,6 +502,31 @@ bool HtmlDocumentView::hit_test(int x, int y)
     return !last_href_.empty();
 }
 
+bool HtmlDocumentView::click_href(const std::string& href)
+{
+    if (!impl_->doc || href.empty()) return false;
+    litehtml::element::ptr hit;
+    std::function<void(const litehtml::element::ptr&)> find =
+        [&](const litehtml::element::ptr& el) {
+            if (!el || hit) return;
+            const char* h = el->get_attr("href");
+            if (h && href == h) { hit = el; return; }
+            for (const auto& child : el->children()) find(child);
+        };
+    find(impl_->doc->root());
+    if (!hit) return false;
+    litehtml::element::ptr clickable = hit;
+    if (clickable->get_placement().width.value() <= 0 ||
+        clickable->get_placement().height.value() <= 0) {
+        for (const auto& child : clickable->children()) {
+            if (child->get_placement().width.value() > 0) { clickable = child; break; }
+        }
+    }
+    const litehtml::position pos = clickable->get_placement();
+    return hit_test(static_cast<int>(pos.x + pos.width / 2),
+                    static_cast<int>(pos.y + pos.height / 2) - impl_->scroll_y);
+}
+
 // :hover 派发：litehtml 在 on_mouse_over 内切换伪类并重算样式，但样式变化本身
 // 不会回吐重绘区（纯背景色变化不改布局/渲染树），故由本类重绘一帧后返回 true，
 // 让调用方（wx 外壳）重建位图。
@@ -503,7 +561,9 @@ bool HtmlDocumentView::render_frame()
     if (!impl_->target->begin(impl_->w, impl_->h, false)) return false;
     impl_->target->clear_background(parse_color(or_default(vars_.bg, "#FFFFFFFF")));
     litehtml::position clip{ 0, 0, static_cast<float>(impl_->w), static_cast<float>(impl_->h) };
+    impl_->runs.clear();
     impl_->doc->draw(0, 0, -static_cast<float>(impl_->scroll_y), &clip);
+    draw_selection_highlight();
     impl_->target->end();
     return true;
 }
@@ -899,4 +959,181 @@ bool HtmlDocumentView::set_content_scroll(int x, int y, int target)
     return true;
 }
 
+
+// ---- 只读页鼠标选区（浮层等「选中即可复制」的面板）----
+//
+// 几何口径：runs 由容器 draw_text 逐串记录（文档坐标），选择点按字形 advance
+// 精确映射到字节偏移（IMetrics::text_advance_prefix，与绘制同一份度量）。
+// 选区高亮在文档绘制之后画进离屏目标，PNG 取证与屏幕表现同一帧。
+
+void HtmlDocumentView::set_text_selectable(bool on)
+{
+    impl_->selectable = on;
+    if (!on) {
+        impl_->sel_on = false;
+        impl_->sel_a = {};
+        impl_->sel_b = {};
+        render_frame();
+    }
+}
+
+bool HtmlDocumentView::text_selectable() const { return impl_->selectable; }
+
+int HtmlDocumentView::run_at(int x, int y) const
+{
+    const float dx = static_cast<float>(x);
+    const float dy = static_cast<float>(y + impl_->scroll_y);
+    int best = -1;
+    float best_score = 1e30f;
+    for (int i = 0; i < static_cast<int>(impl_->runs.size()); ++i) {
+        const TextRun& r = impl_->runs[static_cast<std::size_t>(i)];
+        const float vy = (dy < r.y) ? (r.y - dy) : (dy > r.y + r.h ? dy - (r.y + r.h) : 0.0f);
+        const float vx = (dx < r.x) ? (r.x - dx) : (dx > r.x + r.w ? dx - (r.x + r.w) : 0.0f);
+        // 垂直距离权重更高：同一行优先，跨行取最近的上下行。
+        const float score = vy * 8.0f + vx;
+        if (score < best_score) { best_score = score; best = i; }
+    }
+    return best;
+}
+
+std::size_t HtmlDocumentView::byte_at(int run_index, int x) const
+{
+    if (run_index < 0 || run_index >= static_cast<int>(impl_->runs.size())) return 0;
+    const TextRun& r = impl_->runs[static_cast<std::size_t>(run_index)];
+    const float local = std::clamp(static_cast<float>(x) - r.x, 0.0f, std::max(0.0f, r.w));
+    std::size_t byte = 0;
+    while (byte < r.text.size()) {
+        std::size_t next = byte + 1;
+        const unsigned char c = static_cast<unsigned char>(r.text[byte]);
+        if (c >= 0xF0) next = byte + 4;
+        else if (c >= 0xE0) next = byte + 3;
+        else if (c >= 0xC0) next = byte + 2;
+        if (next > r.text.size()) next = r.text.size();
+        const float w = static_cast<float>(
+            impl_->metrics->text_advance_prefix(r.text.c_str(), r.font, next));
+        if (w >= local) return next;
+        byte = next;
+    }
+    return r.text.size();
+}
+
+void HtmlDocumentView::selection_span(int& first_run, std::size_t& first_byte,
+                                      int& last_run, std::size_t& last_byte) const
+{
+    first_run = -1;
+    last_run = -1;
+    first_byte = 0;
+    last_byte = 0;
+    if (!impl_->sel_on) return;
+    if (impl_->sel_a.run < 0 || impl_->sel_b.run < 0) return;
+    const bool anchor_first = (impl_->sel_a.run != impl_->sel_b.run)
+                                  ? (impl_->sel_a.run < impl_->sel_b.run)
+                                  : (impl_->sel_a.byte <= impl_->sel_b.byte);
+    first_run = anchor_first ? impl_->sel_a.run : impl_->sel_b.run;
+    first_byte = anchor_first ? impl_->sel_a.byte : impl_->sel_b.byte;
+    last_run = anchor_first ? impl_->sel_b.run : impl_->sel_a.run;
+    last_byte = anchor_first ? impl_->sel_b.byte : impl_->sel_a.byte;
+}
+
+bool HtmlDocumentView::selection_begin(int x, int y)
+{
+    if (!impl_->selectable || impl_->runs.empty()) return false;
+    const int run = run_at(x, y);
+    if (run < 0) return false;
+    impl_->sel_a.run = run;
+    impl_->sel_a.byte = byte_at(run, x);
+    impl_->sel_b = impl_->sel_a;
+    impl_->sel_on = true;
+    return render_frame();
+}
+
+bool HtmlDocumentView::selection_extend(int x, int y)
+{
+    if (!impl_->selectable || impl_->runs.empty() || !impl_->sel_on) return false;
+    const int run = run_at(x, y);
+    if (run < 0) return false;
+    impl_->sel_b.run = run;
+    impl_->sel_b.byte = byte_at(run, x);
+    return render_frame();
+}
+
+void HtmlDocumentView::selection_clear()
+{
+    if (!impl_->sel_on) return;
+    impl_->sel_on = false;
+    impl_->sel_a = {};
+    impl_->sel_b = {};
+    render_frame();
+}
+
+bool HtmlDocumentView::select_all_text()
+{
+    if (!impl_->selectable || impl_->runs.empty()) return false;
+    impl_->sel_a.run = 0;
+    impl_->sel_a.byte = 0;
+    impl_->sel_b.run = static_cast<int>(impl_->runs.size()) - 1;
+    impl_->sel_b.byte = impl_->runs.back().text.size();
+    impl_->sel_on = true;
+    return render_frame();
+}
+
+bool HtmlDocumentView::has_selection() const
+{
+    if (!impl_->sel_on) return false;
+    int first_run = -1, last_run = -1;
+    std::size_t first_byte = 0, last_byte = 0;
+    selection_span(first_run, first_byte, last_run, last_byte);
+    return first_run >= 0 && (first_run != last_run || first_byte != last_byte);
+}
+
+bool HtmlDocumentView::selection_text(std::string& out) const
+{
+    out.clear();
+    if (!has_selection()) return false;
+    int first_run = -1, last_run = -1;
+    std::size_t first_byte = 0, last_byte = 0;
+    selection_span(first_run, first_byte, last_run, last_byte);
+    if (first_run < 0) return false;
+    float prev_y = impl_->runs[static_cast<std::size_t>(first_run)].y;
+    for (int i = first_run; i <= last_run; ++i) {
+        const TextRun& r = impl_->runs[static_cast<std::size_t>(i)];
+        const std::size_t start = (i == first_run) ? std::min(first_byte, r.text.size()) : 0;
+        const std::size_t end = (i == last_run) ? std::min(last_byte, r.text.size()) : r.text.size();
+        if (i != first_run && std::fabs(r.y - prev_y) > 2.0f) out.push_back('\n');
+        if (end > start) out += r.text.substr(start, end - start);
+        prev_y = r.y;
+    }
+    return !out.empty();
+}
+
+void HtmlDocumentView::draw_selection_highlight()
+{
+    if (!impl_->selectable || !impl_->sel_on || impl_->runs.empty()) return;
+    int first_run = -1, last_run = -1;
+    std::size_t first_byte = 0, last_byte = 0;
+    selection_span(first_run, first_byte, last_run, last_byte);
+    if (first_run < 0) return;
+    litehtml::web_color color = parse_color(or_default(vars_.accent_soft, "#F7E9DCFF"));
+    color.alpha = 0x66;   // 半透明：压住正文仍可读
+    auto prefix = [this](int index, std::size_t byte) -> float {
+        const TextRun& r = impl_->runs[static_cast<std::size_t>(index)];
+        return static_cast<float>(impl_->metrics->text_advance_prefix(
+            r.text.c_str(), r.font, std::min(byte, r.text.size())));
+    };
+    const float scroll = static_cast<float>(impl_->scroll_y);
+    for (int i = first_run; i <= last_run; ++i) {
+        const TextRun& r = impl_->runs[static_cast<std::size_t>(i)];
+        const std::size_t start = (i == first_run) ? std::min(first_byte, r.text.size()) : 0;
+        const std::size_t end = (i == last_run) ? std::min(last_byte, r.text.size()) : r.text.size();
+        if (end < start) continue;
+        const float x0 = r.x + ((i == first_run) ? prefix(i, start) : 0.0f);
+        const float x1 = r.x + ((i == last_run) ? prefix(i, end) : r.w);
+        litehtml::background_layer layer;
+        layer.border_box.x = litehtml::pixel_t(x0);
+        layer.border_box.y = litehtml::pixel_t(r.y - scroll);
+        layer.border_box.width = litehtml::pixel_t(std::max(1.0f, x1 - x0));
+        layer.border_box.height = litehtml::pixel_t(r.h);
+        impl_->target->draw_solid_fill(layer, color);
+    }
+}
 } // namespace htmlpanel

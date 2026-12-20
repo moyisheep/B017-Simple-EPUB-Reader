@@ -39,6 +39,13 @@ int main()
     CHECK(contains(css, "Segoe UI Variable Text"));
     CHECK(!contains(css, "font-family:sans-serif"));
 
+    // 1a) 控件状态矩阵（规范 §12.1）：五态伪类齐全，且只用 --sr-st-* 派生色。
+    const char* const kStates[] = { ":hover", ":active", ":disabled", ":focus" };
+    for (const char* st : kStates) CHECK(contains(css, st));
+    CHECK(contains(css, "var(--sr-st-press)"));
+    CHECK(contains(css, "var(--sr-st-disabled)"));
+    CHECK(contains(css, "outline-offset:2px"));   // 焦点环画在盒子外，不占布局
+
     // 2) 变量口径：三层背景 / 两级文字 / 单一强调色 / 派生色 / 细线
     const char* const kVars[] = {
         "var(--sr-bg)", "var(--sr-inset)", "var(--sr-card)",
@@ -47,6 +54,22 @@ int main()
         "var(--sr-border)",
     };
     for (const char* v : kVars) CHECK(contains(css, v));
+
+    // 2b) mix_rgb：边界与反向用例（k=0 取 a、k=1 取 b、越界夹紧）。
+    {
+        const ColorRGBA8 a{ 10, 20, 30, 255 };
+        const ColorRGBA8 b{ 200, 100, 40, 255 };
+        const ColorRGBA8 k0 = ui_css::mix_rgb(a, b, 0.f);
+        const ColorRGBA8 k1 = ui_css::mix_rgb(a, b, 1.f);
+        CHECK(k0.r == a.r && k0.g == a.g && k0.b == a.b);          // 边界：k=0 严格等于 a
+        CHECK(k1.r == b.r && k1.g == b.g && k1.b == b.b);          // 边界：k=1 严格等于 b
+        const ColorRGBA8 kNeg = ui_css::mix_rgb(a, b, -5.f);
+        const ColorRGBA8 kBig = ui_css::mix_rgb(a, b, 5.f);
+        CHECK(kNeg.r == a.r && kNeg.b == a.b);                     // 反向：越界下夹紧到 a
+        CHECK(kBig.r == b.r && kBig.b == b.b);                     // 反向：越界上夹紧到 b
+        const ColorRGBA8 kMid = ui_css::mix_rgb(a, b, 0.5f);
+        CHECK(kMid.r > a.r && kMid.r < b.r);                       // 中值落在两端之间
+    }
 
     // 3) 禁止颜色字面量与装饰性效果
     CHECK(!contains(css, "#"));

@@ -1,4 +1,5 @@
 #include "EPUBBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "FontObfuscation.h"
 #include "WordCount.h"
 #include "CssCompat.h"
@@ -1048,6 +1049,7 @@ bool EPUBBook::load(const std::string& epub_path)
 
     // 内部统一 UTF-8 保存（get_book_path 消费方按 CP_UTF8 解码）
     m_current_book_path = epub_path;
+    openstage::mark_unpacked();   // 解包段：ZIP 中央目录就绪，以下进入 OPF/spine/TOC 解析
     parse_ocf();
     parse_opf();
     parse_encryption();   // F1：混淆字体解密准备（需在 parse_opf 之后取 dc:identifier）

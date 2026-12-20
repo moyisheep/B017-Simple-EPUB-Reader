@@ -140,6 +140,11 @@ struct TabState {
     int cacheSpine = -1;
     std::string cacheHtml;
     std::string cacheUserCss;   // 注入的 user CSS（data/user.css）；变化即需重建文档
+    // SIMP-29：排版状态指纹（reading::layout_key）。这里是文档缓存的**唯一**排版判据：
+    // 字号/行距/版心/字体族/段距/缩进/对齐/挤压/视图模式全部进同一把键，新增设置项
+    // 只要进 ReadingState 的字段表就自动生效，不再需要在这里补比较语句。
+    // cacheFontSize..cacheSizeOverride 为历史逐字段镜像，仅作诊断/回显，不参与命中判定。
+    uint64_t cacheStateKey = 0;
     int cacheFontSize = -1;
     float cacheLineHeight = -1.0f;
     int cacheDocWidth = -1;
@@ -175,6 +180,9 @@ struct TabState {
     std::vector<uint32_t> bookMetricChars;
     bool bookMetricsReady = false;
     const Book* bookMetricsBook = nullptr;
+    // SIMP-29：章高表有效性判据 = reading::layout_key（排版状态指纹）+ 版宽。
+    // 逐字段镜像（下面几行）只留作诊断回显，不再参与判定。
+    uint64_t bookMetricsStateKey = 0;
     int bookMetricsFontSize = -1;
     float bookMetricsLineHeight = -1.0f;
     int bookMetricsLayoutW = -1;

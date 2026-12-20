@@ -21,6 +21,7 @@ set(APPCORE_SOURCES
     src/App/HtmlPanel.cpp
     src/App/MathElement.cpp
     src/App/UiCss.cpp
+    src/App/WidgetState.cpp
     src/App/UiPages.cpp
     src/App/ShortcutHelp.cpp
     src/App/Commands.cpp

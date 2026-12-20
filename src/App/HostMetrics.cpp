@@ -13,20 +13,22 @@ bool book_metrics_active() {
            continuous_active() && reading::cont::mode_continuous(resolve_scroll_mode());
 }
 
+// SIMP-29：章高度表的有效性判据同样是 layout_key + 版宽。
+// 旧实现是一条条比字段，且**漏了段距/首行缩进/两端对齐/版心宽/宽模式**——
+// 改段距后全书仍按旧章高算进度条，症状是「滚动条长度不对、跳到最后不是文末」。
+// 现在任何进 ReadingState 表的字段都会让这把键变。
 static bool book_metrics_key_current(int layoutW) {
-    return g_host.active->bookMetricsFontSize == g_cfg.font_size &&
-           g_host.active->bookMetricsLineHeight == g_cfg.line_height &&
-           g_host.active->bookMetricsLayoutW == layoutW &&
-           g_host.active->bookMetricsFontFamily == g_cfg.font_name &&
-           g_host.active->bookMetricsBodyFont == g_cfg.body_font_override &&
-           g_host.active->bookMetricsBodyFamily == g_cfg.body_font_family_override &&
-           g_host.active->bookMetricsCont == continuous_active();
+    return g_host.active->bookMetricsLayoutW == layoutW &&
+           g_host.active->bookMetricsStateKey ==
+               reading::layout_key(reading_current_values());
 }
 
 static void book_metrics_store_key(int layoutW) {
+    g_host.active->bookMetricsStateKey = reading::layout_key(reading_current_values());
+    g_host.active->bookMetricsLayoutW = layoutW;
+    // 历史逐字段镜像：仅供诊断回显，不再参与命中判定。
     g_host.active->bookMetricsFontSize = g_cfg.font_size;
     g_host.active->bookMetricsLineHeight = g_cfg.line_height;
-    g_host.active->bookMetricsLayoutW = layoutW;
     g_host.active->bookMetricsFontFamily = g_cfg.font_name;
     g_host.active->bookMetricsBodyFont = g_cfg.body_font_override;
     g_host.active->bookMetricsBodyFamily = g_cfg.body_font_family_override;
@@ -44,18 +46,14 @@ static uint64_t metrics_book_hash(Book* b) {
     return fnv1a64(s);
 }
 
+// 持久化度量表的排版键：直接复用阅读状态指纹 + 版宽。
+// 单一来源的好处是「磁盘上的章高表」与「内存里的章高表」不可能用两套口径，
+// 也就不会出现「重启后章高对、切一下设置就不对」这种漂移。
 uint64_t metrics_typography_hash(int layoutW) {
-    std::string s = std::to_string(g_cfg.font_size) + "|" +
-                    std::to_string(static_cast<int>(g_cfg.line_height * 100.0f + 0.5f)) + "|" +
-                    std::to_string(layoutW) + "|" + g_cfg.font_name + "|" +
-                    (g_cfg.body_font_override ? "1" : "0") +
-                    (g_cfg.body_font_family_override ? "1" : "0") + "|" +
-                    std::to_string(g_cfg.paragraph_spacing_px) + "|" +
-                    std::to_string(static_cast<int>(g_cfg.first_line_indent_em * 100.0f + 0.5f)) + "|" +
-                    (g_cfg.text_align_justify ? "1" : "0") + "|" +
-                    std::to_string(g_cfg.document_width) + "|" +
-                    std::to_string(g_cfg.width_mode) + "|" +
-                    (continuous_active() ? "1" : "0");
+    const std::string s = std::to_string(reading::layout_key(reading_current_values())) +
+                          "|" + std::to_string(layoutW) + "|" +
+                          (continuous_active() ? "1" : "0") +
+                          (spread_units_active() ? "s" : "n");
     return fnv1a64(s);
 }
 

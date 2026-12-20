@@ -150,6 +150,25 @@ void HtmlPanel::scroll_to(int y)
     position_editor();
 }
 
+void HtmlPanel::set_text_selectable(bool on)
+{
+    core_->set_text_selectable(on);
+}
+
+bool HtmlPanel::select_all_text()
+{
+    const bool ok = core_->select_all_text();
+    if (ok) { rebuild_bitmap(); Refresh(false); }
+    return ok;
+}
+
+std::string HtmlPanel::selected_text() const
+{
+    std::string text;
+    core_->selection_text(text);
+    return text;
+}
+
 void HtmlPanel::on_size(wxSizeEvent&)
 {
     sync_viewport();
@@ -188,14 +207,38 @@ void HtmlPanel::on_mouse_wheel(wxMouseEvent& event)
 void HtmlPanel::on_left_down(wxMouseEvent& event)
 {
     SetFocus();   // wxPanel 默认不主动获焦；滚动条已不可获焦，点击后焦点稳定在本面板
+    if (!core_->text_selectable()) return;
+    const wxPoint pt = event.GetPosition();
+    dragging_ = true;
+    drag_moved_ = false;
+    drag_origin_ = pt;
+    if (core_->selection_begin(pt.x, pt.y)) {
+        rebuild_bitmap();
+        Refresh(false);
+    }
 }
 
 void HtmlPanel::on_left_up(wxMouseEvent& event)
 {
-    // 核心 hit_test 内部完成 down+up 派发（litehtml 锚点点击链 + 控件聚焦），
-    // 并在末尾重绘一帧（焦点/caret/勾选态变化落到离屏目标）。
     SetFocus();   // 保证键盘焦点在本面板（wxPanel 默认不主动获焦）
     const wxPoint pt = event.GetPosition();
+    if (dragging_) {
+        const bool dragged = drag_moved_ ||
+            std::abs(pt.x - drag_origin_.x) > 2 || std::abs(pt.y - drag_origin_.y) > 2;
+        dragging_ = false;
+        if (!dragged) {
+            // 单击（无拖动）：仍是链接/控件命中，清掉按下时开出的空选区。
+            core_->selection_clear();
+            core_->hit_test(pt.x, pt.y);
+            refresh_after_core_change();
+            if (core_->has_text_focus()) activate_editor();
+            else                         deactivate_editor();
+        } else {
+            rebuild_bitmap();
+            Refresh(false);
+        }
+        return;
+    }
     core_->hit_test(pt.x, pt.y);
     // 聚焦/勾选/光标绘制都可能改变离屏帧，统一重建位图。
     refresh_after_core_change();
@@ -248,6 +291,22 @@ void HtmlPanel::on_key_down(wxKeyEvent& event)
         const bool moved = shift ? core_->focus_prev() : core_->focus_next();
         if (moved) refresh_after_core_change();
         return;
+    }
+
+    // 只读页的正文选区：未落在文本控件上时接管全选/复制。
+    if (!core_->has_text_focus() && core_->text_selectable()) {
+        if (ctrl && key == 'A') {
+            if (core_->select_all_text()) { rebuild_bitmap(); Refresh(false); }
+            return;
+        }
+        if (ctrl && key == 'C') {
+            std::string text;
+            if (core_->selection_text(text) && !text.empty() && wxTheClipboard->Open()) {
+                wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
+                wxTheClipboard->Close();
+            }
+            return;
+        }
     }
 
     if (!core_->has_text_focus()) { 
@@ -472,6 +531,20 @@ void HtmlPanel::deactivate_editor()
 void HtmlPanel::on_motion(wxMouseEvent& event)
 {
     const wxPoint pt = event.GetPosition();
+    if (dragging_) {
+        if (!event.LeftIsDown()) {
+            dragging_ = false;
+        } else {
+            if (!drag_moved_ && (std::abs(pt.x - drag_origin_.x) > 2 ||
+                                 std::abs(pt.y - drag_origin_.y) > 2))
+                drag_moved_ = true;
+            if (drag_moved_ && core_->selection_extend(pt.x, pt.y)) {
+                rebuild_bitmap();
+                Refresh(false);
+            }
+            return;
+        }
+    }
     // 样式变化时核心已重绘离屏帧 → 重建位图并落屏。
     if (core_->mouse_over(pt.x, pt.y)) {
         rebuild_bitmap();

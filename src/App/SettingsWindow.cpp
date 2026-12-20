@@ -574,6 +574,13 @@ private:
                     "「跟随系统」即使用 Windows 缩放。改完立即生效，无需重启。");
         }
 
+        // SIMP-29：书内覆盖层。勾上后本页的排版项只对当前这本书生效（写进
+        // [books.<书hash>]），取消即删除该书的覆盖项并立刻回到全局默认。
+        // 无书时置灰——没有「当前书」就没有覆盖对象。
+        AddCheck("bookCustomStyle", ui_portable::reading_book_custom(),
+                 "dlg.prefs.book_custom", "本书使用自定义设置",
+                 ui_portable::is_book_loaded());
+
         AddSection("dlg.prefs.section.font", "字体");
         AddCheck("enableEPUBFonts", g_cfg.enableEPUBFonts,
                  "dlg.prefs.enable_epub_fonts", "禁用书内嵌字体");
@@ -655,7 +662,8 @@ private:
 
         AddSection("dlg.prefs.statusbar_items", "状态栏项目");
         static const char* const kItems[] = { "page", "progress", "frame_rate", "render_speed",
-            "current", "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding" };
+            "current", "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding",
+            "open_time" };
         for (const char* k : kItems) {
             const std::string id = std::string("status_item_") + k;
             const std::string label = std::string(lang::tr(("status.item." + std::string(k)).c_str()));

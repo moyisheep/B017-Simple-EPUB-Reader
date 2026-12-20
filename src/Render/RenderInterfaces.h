@@ -29,6 +29,14 @@
 
 namespace render {
 
+// 文本度量缓存失效：清空进程级的「文本 → advance」宽度表。
+// 为什么需要这个入口：该表的键只含（字面, 字号, 字距），行距/版心/标点挤压等
+// 影响断行的状态都不在键里。任何改变断行口径的排版状态变化都必须经此清一次，
+// 否则会拿上一口径的 advance 断行（症状：改了设置，行末还是老位置）。
+// 上层只表达意图（「度量口径变了」），不直接操作 render 的内部缓存。
+void invalidate_text_metrics();
+
+
 // CSS 族名 → 内嵌字体文件路径列表（@font-face 别名索引；CSS 族名 ≠ 字体内部族名时
 // 经此表按路径加载字面）。应用侧宿主开书时从 manifest / @font-face 收集后注入。
 using FontAliasMap = std::unordered_map<std::string, std::vector<std::string>>;

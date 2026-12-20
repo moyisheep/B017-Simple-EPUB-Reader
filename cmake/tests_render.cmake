@@ -411,6 +411,25 @@ add_test(NAME css_features COMMAND test_css_features ${SR_TESTDATA_DIR})
 add_test(NAME html_elements COMMAND test_html_elements ${SR_TESTDATA_DIR})
 
 # ---------------------------------------------------------------------------
+# SIMP-29 阅读状态根：字段表/指纹/「每个设置项一条生效断言」/漏接自检。
+# 用真实 litehtml 排版 + 真渲染墨迹做指纹（章高、行数、首行缩进、行末位置、
+# 主题色采样），因此链接 core+render；测试头里自带 probe::Page。
+# ---------------------------------------------------------------------------
+add_executable(test_reading_state tests/unit/test_reading_state.cpp)
+target_include_directories(test_reading_state PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_reading_state PRIVATE
+    SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
+target_link_libraries(test_reading_state PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(test_reading_state PRIVATE cxx_std_17)
+add_test(NAME reading_state COMMAND test_reading_state ${SR_TESTDATA_DIR})
+
+# ---------------------------------------------------------------------------
 # css_probe：命令行 CSS 生效性探针（非 CTest，人工判读用）。
 # 排版 → 按 id 打印 placement，并出一张 PPM 供「预期 vs 实际」对照。
 # 用法见 tests/tools/css_probe.cpp 头部。

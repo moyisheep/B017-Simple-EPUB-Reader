@@ -125,4 +125,27 @@ std::string inline_prefix(const Node& n);
 
 int row_of_node(const std::vector<Row>& rows, int node);
 
+// ---- v7：目录内过滤（面板顶部过滤框）---------------------------------------
+// 匹配口径：不区分大小写的子串（只折叠 ASCII 大小写；UTF-8 多字节原样比较，
+// CJK 不做拼音、不做归一化）。保留口径三条，单测逐条锁死：
+//   1) 标签命中 → 保留（matches +1）；
+//   2) 命中项的祖先链 → 保留（否则层级编号断裂、看不出归属）；
+//   3) 当前章节所在链 → 保留（过滤后当前章节仍在列表里可见、带选中标记）。
+// 过滤串为空时 keep 全 0、matches/kept 全 0（调用方据此回落到完整列表）。
+struct FilterPlan {
+    std::vector<char> keep;   // 下标 = 节点：该行是否出现在过滤后的列表里
+    int matches = 0;          // 标签命中条数（不含仅为祖先链保留的行）
+    int kept = 0;             // keep 为真的节点数（= 过滤后的行数）
+};
+
+FilterPlan filter_nodes(const Model& m, const std::string& query, int current_node);
+
+// 过滤视图的可见行：先序，只保留 keep 为真的节点，**忽略折叠态**
+//（过滤生效时命中的深层项必须看得见，否则等于没找到）。
+void visible_rows_kept(const Model& m, const std::vector<char>& keep, std::vector<Row>& out);
+
+// 不区分大小写的子串查找；返回命中处字节偏移，未命中返回 std::string::npos。
+// query 为空恒返回 npos（空串不算命中，避免"清空过滤=全部命中"的歧义）。
+size_t find_match(const std::string& label, const std::string& query);
+
 } // namespace toc_model

@@ -47,6 +47,9 @@ void reading_prefs_reload() {
     // 使既有 pg_* / scroll / page_delta 链路自动跟随四模式 × continuous 组合。
     g_cfg.reading_continuous = g_host.active->viewPrefs.continuous;
     g_cfg.page_mode = g_host.active->viewPrefs.continuous ? 0 : 1;
+    // SIMP-29：视图偏好镜像完毕后再叠书本层——「本书使用自定义设置」若开着，
+    // 用该书的覆盖值改写排版字段镜像并发布一次（文档/度量缓存随指纹失效）。
+    reading_apply_book_layer();
 }
 
 void reading_features_sync() {

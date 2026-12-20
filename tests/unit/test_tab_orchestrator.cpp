@@ -168,6 +168,26 @@ int main()
         auto memBad = resolve_session_restore({true, -2, -9.0f, 0, 0, 0});
         check(memBad.spine == 0 && memBad.scroll == 0.0f,
               "mem negative spine/scroll clamp to zero");
+
+        // 像素级恢复：同一排版（savedAvail == avail）直接落像素，差 ≤2px。
+        // savedAvail = lastOffset / ratio，本例 1200/0.5 = 2400。
+        check(resolve_exact_offset(1200, 0.5f, 2400.0f) == 1200.0f,
+              "exact offset kept when layout matches");
+        check(resolve_exact_offset(1200, 0.5f, 2401.5f) == 1200.0f,
+              "exact offset kept within 2px tolerance");
+        // 反向用例：排版变了（avail 差 > 2px）→ 交回比例路径。
+        check(resolve_exact_offset(1200, 0.5f, 2600.0f) < 0.0f,
+              "layout change (>2px) falls back to ratio");
+        // 反向用例：无比例时只有「偏移不超过可用高度」才可信。
+        check(resolve_exact_offset(800, -1.0f, 1000.0f) == 800.0f,
+              "no ratio: offset within avail is exact");
+        check(resolve_exact_offset(1200, -1.0f, 1000.0f) < 0.0f,
+              "no ratio: offset beyond avail rejected");
+        // 边界：负偏移/零可用高度一律交回比例。
+        check(resolve_exact_offset(-1, 0.5f, 2400.0f) < 0.0f, "negative offset rejected");
+        check(resolve_exact_offset(0, 0.5f, 0.0f) < 0.0f, "zero avail rejected");
+        // 章首（offset 0 / ratio 0）仍然是精确的 0。
+        check(resolve_exact_offset(0, 0.0f, 2400.0f) == 0.0f, "chapter top exact");
     }
 
     // ---- 7. C：保活池 LRU 驱逐选择 ----

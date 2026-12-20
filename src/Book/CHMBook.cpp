@@ -1,4 +1,5 @@
 #include "CHMBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -1615,6 +1616,7 @@ bool CHMBook::load(const std::string& path) {
         return false;
     }
     impl->init_compression();
+    openstage::mark_unpacked();   // 解包段：ITSF/ITSP 目录 + 压缩表就绪，以下进入 HHC 主题解析
 
     // 主题页
     std::string hhc_html;

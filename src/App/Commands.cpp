@@ -27,6 +27,8 @@ void after_layout_toggle()
 {
     if (s_ui.rebuild_global_css) s_ui.rebuild_global_css();
     g_cfg.save_global();
+    // SIMP-29：先发布状态根（掩码决定要清哪些缓存），再重排。
+    if (s_ui.read_state_commit) s_ui.read_state_commit();
     if (s_ui.doc_reload) s_ui.doc_reload();
 }
 

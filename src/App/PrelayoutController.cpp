@@ -363,33 +363,13 @@ std::string build_user_css(bool body_margin_zero) {
     // 单页/连续各路径（含 worker 预排版）必须同一口径。
     const bool pageBook = g_host.active && g_host.active->book &&
                           (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
-    const char* bodyMargin = (body_margin_zero || pageBook) ? "0" : "16px";
-    std::string user_css =
-        "body{font-size:" + std::to_string(g_cfg.font_size) + "px;line-height:" +
-        std::to_string(g_cfg.line_height) + ";margin:" + bodyMargin + ";";
-    if (!g_cfg.font_name.empty()) {
-        user_css += "font-family:\"" + css_escape(g_cfg.font_name) + "\",serif;";
-    }
-    user_css += "}";
-    if (g_cfg.body_font_family_override && !g_cfg.font_name.empty()) {
-        user_css += "body,p,li,div,span{font-family:'" + css_escape(g_cfg.font_name) +
-                    "' !important;}";
-    }
-    if (g_cfg.body_font_override) {
-        user_css += "body,p,li,div,span{font-size:" + std::to_string(g_cfg.font_size) +
-                    "px !important;}";
-    }
-    if (g_cfg.paragraph_spacing_px > 0) {
-        user_css += "p{margin-top:" + std::to_string(g_cfg.paragraph_spacing_px) + "px;}";
-    }
-    // :where() 的优先级为 0：作者 CSS（p / .class / #id）只要声明了同名属性就胜出，
-    // 这里的默认值只填空缺。用 p{...} 会因用户表在作者表之后而反向覆盖作者声明。
-    if (g_cfg.first_line_indent_em > 0) {
-        user_css += ":where(p){text-indent:" + std::to_string(g_cfg.first_line_indent_em) + "em;}";
-    }
-    if (g_cfg.text_align_justify) {
-        user_css += ":where(body,p,li,div){text-align:justify;}";
-    }
+    const std::string bodyMargin = (body_margin_zero || pageBook) ? "0" : "16px";
+    // SIMP-29：正文样式（字号/行距/字体族/覆盖开关/段距/缩进/对齐）由
+    // reading::build_typography_css 单点生成。测试里的「每个设置项一条生效断言」
+    // 用的是同一个函数，因此「测试绿但产品不生效」不可能发生。
+    // 下面只剩三类书相关注入（版心宽 !important 条件、img 约束、sbo-rt-content）：
+    // 它们取决于书的类型而不是阅读状态，留在宿主侧。
+    std::string user_css = reading::build_typography_css(reading_current_values(), bodyMargin);
     // 版心宽三层优先级：**用户显式改过宽度 > 书内 max-width > 我们的默认值**。
     // - 用户改过（!= default_document_width）：用 !important 压过作者 CSS，宽度真正生效；
     // - 没改过：不注入，让书内 max-width 说话，最终由版心宽（layout_w）兜底。
@@ -700,10 +680,12 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
     sync_nav();
+    // C4：连续模式首个 worker 文档落地 = 排版段闭合（首帧等这一帧真正画完）。
+    // 必须在 Refresh 之前闭合，否则本次出图会被判成「旧内容」而丢掉首帧。
+    open_trace_layout_done();
     if (g_host.canvas) g_host.canvas->Refresh(false);
     reading_features_sync();
     update_status_context();
-    open_trace_first_frame();   // C4：连续模式首个 worker 文档落地即首帧
     return true;
 }
 

@@ -10,6 +10,7 @@
 #include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
 #include "UiKit.h"           // 自绘控件套件（查找浮层）
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
+#include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
@@ -493,16 +494,22 @@ void ensure_render_objects(int w, int h) {
                 if (url.rfind("sr://", 0) == 0 &&
                     g_host.active && g_host.active->book && !g_host.active->homeActive)
                     return;
-                // epub:type 脚注：noteref（或 role=doc-noteref）指向本章锚点时
-                // 弹浮层而非跳转；目标缺失则回落常规锚点导航。
-                const std::string frag = footnote::same_doc_fragment(url);
-                if (el && !frag.empty() && footnote::is_noteref(el)) {
+                // 脚注引用：EPUB3 的 epub:type/role 标记、EPUB2/HTML 的 #fn1/#note1
+                // 锚点形态走同一条判定（footnote::classify）。判定成立时弹浮层而非
+                // 跳转；判不准或目标缺失一律回落常规导航。
+                const footnote::Decision note = footnote::classify(
+                    g_host.active->doc.get(), el, url);
+                if (note.handled) {
                     const wxPoint mp = wxGetMousePosition();
+                    const std::string target_id = note.target_id;
                     if (wxTheApp) {
-                        wxTheApp->CallAfter([url, frag, mp] {
-                            std::string note = footnote::note_html_by_id(g_host.active->doc.get(), frag);
-                            if (!note.empty()) footnoteui::show(note, mp.x, mp.y);
-                            else navigate_link(url);
+                        wxTheApp->CallAfter([target_id, mp] {
+                            const std::string jump = "#" + target_id;
+                            std::string html = g_host.active
+                                ? footnote::note_html_by_id(g_host.active->doc.get(), target_id)
+                                : std::string();
+                            if (html.empty()) { navigate_link(jump); return; }
+                            footnoteui::show(html, mp.x, mp.y, [jump] { navigate_link(jump); });
                         });
                     }
                     return;
@@ -729,23 +736,21 @@ void render_current_chapter() {
     // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
     // 复用已建文档，跳过 createFromString + render。失效条件任一变化即重建：
     // 换书、换章、HTML 变化、字号/行距/版宽调整、窗口宽度改变布局宽。
+    // SIMP-29：排版判据收敛成一把指纹。原先这里是 14 条手写字段比较，凡新增设置项
+    // 都要记得补一行——漏一次就是「设置项存在但不生效」（字体族、版心宽、挤压各栽过
+    // 一次）。现在只要字段进了 ReadingState 表，layout_key 就跟着变，缓存自动失效。
+    // 这里刻意用「按当前字段算键」而不是读快照：万一某条路径改了 g_cfg 却忘了发布，
+    // 快照会滞后而把变更当成「没变」——按字段算键让最坏情况退化成多一次重排，而不是
+    // 静默不生效。
+    const std::uint64_t stateKey = reading::layout_key(reading_current_values());
     const bool cache_hit =
         g_host.active->doc &&
         g_host.active->cacheBook == g_host.active->book.get() &&
         g_host.active->cacheSpine == g_host.active->cur_spine &&
         g_host.active->cacheHtml == html &&
         g_host.active->cacheUserCss == user_css &&
-        g_host.active->cacheFontSize == g_cfg.font_size &&
-        g_host.active->cacheLineHeight == g_cfg.line_height &&
-        g_host.active->cacheDocWidth == g_cfg.document_width &&
         g_host.active->cacheLayoutW == layout_w &&
-        g_host.active->cacheWidthMode == g_cfg.width_mode &&
-        g_host.active->cacheFontFamily == g_cfg.font_name &&
-        g_host.active->cacheFamilyOverride == g_cfg.body_font_family_override &&
-        g_host.active->cacheParaSpacing == g_cfg.paragraph_spacing_px &&
-        g_host.active->cacheIndentEm == g_cfg.first_line_indent_em &&
-        g_host.active->cacheJustify == g_cfg.text_align_justify &&
-        g_host.active->cacheSizeOverride == g_cfg.body_font_override;
+        g_host.active->cacheStateKey == stateKey;
 
     if (!cache_hit) {
         g_uiLayoutCount.fetch_add(1, std::memory_order_relaxed);
@@ -776,6 +781,7 @@ void render_current_chapter() {
         g_host.active->cacheIndentEm = g_cfg.first_line_indent_em;
         g_host.active->cacheJustify = g_cfg.text_align_justify;
         g_host.active->cacheSizeOverride = g_cfg.body_font_override;
+        g_host.active->cacheStateKey = stateKey;
         // L1-b：文档重建（换书/换章/重排参数变化）后旧选区坐标失效，清空避免错位残留。
         clear_selection();
         g_host.active->pan_x_doc = 0.0f;   // 版心/内容变化后旧横向平移失效
@@ -1225,8 +1231,10 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
     g_host.active->target->set_raster_scale(dsf, dsf);
     // 中西文间隙（默认 0 = 关）：只改绘制笔位，版式宽度不变，因此不需要重排。
+    // 绘制热路径只读状态快照（不读 g_cfg、不自己算）：间隙的唯一出口在
+    // reading::cjk_latin_gap_px，测量/绘制/失效三处共用同一口径。
     g_host.active->target->set_cjk_latin_spacing(
-        g_cfg.cjk_latin_spacing_em * static_cast<float>(g_cfg.font_size));
+        reading::cjk_latin_gap_px(reading_state().values));
 
     // N3：背景图层——处在文档内容层之下。变换只乘光栅缩放（不随 zoom/滚动平移），
     // 文档内容随后在 zoom 变换下绘制。夜间模式：重映射只作用文档内容色，背景图
@@ -1965,6 +1973,8 @@ void scroll_prefetch_schedule() {
 struct PaintTimer {
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     ~PaintTimer() {
+        // 首帧段在此闭合：整帧已画完（含落屏），才叫用户看到第一帧。
+        open_trace_paint_done();
         if (!g_host.frameRateEnabled) return;
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -2181,29 +2191,32 @@ void register_portable_contract()
 {
     host::Contract c;
     c.reload = [] { render_current_chapter(); };
+    // SIMP-29：命令面改排版字段后必须走 reading_state_commit_and_redraw()——
+    // 只调 render_current_chapter() 会让状态根滞后，缓存指纹与绘制热路径读到的
+    // 是上一份值（「快捷键调了字号，正文没变」）。
     c.font_size_step = [](float delta) {
         g_cfg.font_size = std::clamp(g_cfg.font_size + static_cast<int>(delta), 8, 72);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.font_size_reset = [] {
         g_cfg.font_size = g_cfg.default_font_size;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.line_height_step = [](float delta) {
         g_cfg.line_height = std::clamp(g_cfg.line_height + delta, 1.0f, 3.0f);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.line_height_reset = [] {
         g_cfg.line_height = g_cfg.default_line_height;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.doc_width_step = [](float delta) {
         g_cfg.document_width = std::clamp(g_cfg.document_width + static_cast<int>(delta), 300, 2000);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.doc_width_reset = [] {
         g_cfg.document_width = g_cfg.default_document_width;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.zoom_step = [](float delta) {
         g_host.active->zoom = std::clamp(g_host.active->zoom + delta, kZoomMin, kZoomMax);
@@ -2945,6 +2958,11 @@ wxWindow* create_host(wxWindow* parent) {
     // 点击即抢走画布焦点导致键盘整体失效。滚轮/翻页/键盘通道沿用 scroll_by/page_delta。
     g_host.vscroll = new UiScrollBar(g_host.canvasWrap, wxID_ANY,
                                      wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+    // hover 提示读章名（书未打开时返回空，提示退化为「第 N 章 · x%」）。
+    g_host.vscroll->SetChapterNameSource([](int spine) -> std::string {
+        if (!g_host.active || !g_host.active->book) return std::string();
+        return g_host.active->book->get_chapter_name_by_id(spine);
+    });
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
     wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);
@@ -3263,6 +3281,17 @@ wxWindow* create_host(wxWindow* parent) {
             e.Skip();
             return;
         }
+        // v7 搜索结果导航：n / N（Back 用 Shift）与 F3 / Shift+F3 都在当前搜索会话的
+        // 命中之间前后跳；浮层关闭后仍然有效（close_find_bar_impl 不再清命中集）。
+        // 只在有书、不在主页、且未按 Ctrl/Alt 时吃键——避免影响输入与其它快捷键。
+        if (g_host.active->book && !g_host.active->homeActive && !e.ControlDown() &&
+            !e.AltDown()) {
+            const int key = e.GetKeyCode();
+            if (key == 'N' || key == WXK_F3) {
+                find_next_impl(!e.ShiftDown());   // n / F3 = 下一条；N / Shift+F3 = 上一条
+                return;
+            }
+        }
         // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
         if (g_host.active->homeActive) {
             const int key = e.GetKeyCode();
@@ -3571,6 +3600,8 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.findText->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
         if (e.GetKeyCode() == WXK_ESCAPE) { close_find_bar_impl(); return; }
+        // F3 / Shift+F3：在字段里也能跳命中（n/N 在字段里必须当文本输入，不能抢）。
+        if (e.GetKeyCode() == WXK_F3) { find_next_impl(!e.ShiftDown()); return; }
         e.Skip();
     });
     g_host.findText->Bind(wxEVT_KILL_FOCUS, [](wxFocusEvent&) {
@@ -3910,6 +3941,25 @@ void set_frame_rate_monitoring(bool enabled) {
     update_status_context();
 }
 
+// 开书分段耗时的状态栏取值：与 SR_TRACE=open 汇总行同源（g_host.open*Ms），
+// 不另算一遍，避免出现两套口径。秒级显示：≥1s 一位小数，<1s 两位小数。
+static wxString open_time_value(float ms)
+{
+    if (ms < 0.0f) return wxString(wxT("--"));
+    return ms < 1000.0f ? wxString::Format(wxT("%.2fs"), ms / 1000.0f)
+                        : wxString::Format(wxT("%.1fs"), ms / 1000.0f);
+}
+
+static wxString open_time_text()
+{
+    const wxString fmt = wxString::FromUTF8(std::string(lang::tr("status.open_time")).c_str());
+    return wxString::Format(fmt, open_time_value(g_host.openTotalMs),
+                            open_time_value(g_host.openUnpackMs),
+                            open_time_value(g_host.openParseMs),
+                            open_time_value(g_host.openLayoutMs),
+                            open_time_value(g_host.openFrameMs));
+}
+
 void update_status_context()
 {
     if (!g_host.statusRow) return;
@@ -4016,6 +4066,10 @@ void update_status_context()
                 wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
+    // 开书四段耗时（SR_TRACE=open 诊断）：只有本次开书真的打了点才出现，
+    // 正常模式没有数据 → 整段不显示，状态栏不多一行。
+    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time"))
+        segs.push_back({"open_time", open_time_text().utf8_string()});
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
     if (g_cfg.status_item_visible("frame_rate") ||
@@ -4080,6 +4134,25 @@ void sync_vscroll()
         const int pos = static_cast<int>(std::llround(nav_global_now()));
         const int range = std::max(thumb, static_cast<int>(total));
         g_host.vscroll->SetScrollbar(pos, thumb, range, thumb);
+        // 章节分隔刻度：只在章数/总高/轨道高变化时重算（滚动帧不重新分配 ——
+        // 1200 章的书每帧建一次 vector 会把这条 1px 刻度的成本抬到可见）。
+        static int lastUnits = -1;
+        static int lastTotal = -1;
+        static int lastTrack = -1;
+        const int units = g_host.active->bookMetrics.count();
+        const int trackPx = g_host.vscroll->GetClientSize().GetHeight();
+        const int totalRounded = static_cast<int>(std::llround(total));
+        if (units != lastUnits || totalRounded != lastTotal || trackPx != lastTrack) {
+            lastUnits = units;
+            lastTotal = totalRounded;
+            lastTrack = trackPx;
+            std::vector<double> prefixes;
+            prefixes.reserve(static_cast<std::size_t>(std::max(0, units)));
+            for (int i = 0; i < units; ++i)
+                prefixes.push_back(g_host.active->bookMetrics.prefix(i));
+            g_host.vscroll->SetChapterMarks(
+                scrollmarks::chapter_marks(prefixes, total, trackPx, 3));
+        }
         return;
     }
     // 真机滚轮零响应根因：Single+Continuous 页族书的 scroll_y 是跨页滑动窗口，
@@ -4843,7 +4916,7 @@ void zoom_reset() {
 // ---- moved from wx_portable_host.cpp line 4747 ----
 void font_size_delta(int delta) {
     g_cfg.font_size = std::clamp(g_cfg.font_size + delta, 8, 72);
-    render_current_chapter();
+    reading_state_commit_and_redraw();
 }
 
 // ---- moved from wx_portable_host.cpp line 4758 ----

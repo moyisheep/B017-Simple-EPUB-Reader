@@ -1,4 +1,5 @@
 #include "CbzBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "ComicInfo.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
@@ -159,6 +160,7 @@ bool CBZBook::load(const std::string& path) {
         return false;
     }
     impl->zip_open = true;
+    openstage::mark_unpacked();   // 解包段：ZIP 中央目录就绪，以下进入页表构建
     impl->book_path = path8;
     const size_t slash = path8.find_last_of("/\\");
     impl->current_dir = (slash != std::string::npos)

@@ -284,5 +284,72 @@ std::string inline_prefix(const Node& n)
     return n.number;
 }
 
+// ---- v7：目录内过滤 ---------------------------------------------------------
+
+namespace {
+
+// 只折叠 ASCII 大小写：UTF-8 多字节序列的每个字节都 >= 0x80，逐字节折叠不会
+// 把一个汉字拆成两半去比较，也不需要解码（目录标签是 UTF-8）。
+char ascii_fold(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+void kept_dfs(const Model& m, const std::vector<char>& keep, int node, std::vector<Row>& out)
+{
+    if (node < 0 || node >= static_cast<int>(m.nodes.size())) return;
+    if (node >= static_cast<int>(keep.size()) || !keep[static_cast<size_t>(node)]) return;
+    const Node& n = m.nodes[static_cast<size_t>(node)];
+    out.push_back({node, n.depth});
+    for (int c : n.children) kept_dfs(m, keep, c, out);
+}
+
+} // namespace
+
+size_t find_match(const std::string& label, const std::string& query)
+{
+    if (query.empty() || query.size() > label.size()) return std::string::npos;
+    for (size_t i = 0; i + query.size() <= label.size(); ++i) {
+        size_t j = 0;
+        while (j < query.size() &&
+               ascii_fold(label[i + j]) == ascii_fold(query[j]))
+            ++j;
+        if (j == query.size()) return i;
+    }
+    return std::string::npos;
+}
+
+FilterPlan filter_nodes(const Model& m, const std::string& query, int current_node)
+{
+    FilterPlan plan;
+    plan.keep.assign(m.nodes.size(), 0);
+    if (query.empty() || m.nodes.empty()) return plan;
+
+    auto keep_chain = [&](int node) {
+        // 父链一定比子项早建（build 先序），但仍加越界与自环保护。
+        int guard = 0;
+        for (int i = node; i >= 0 && i < static_cast<int>(m.nodes.size()) &&
+                            guard <= static_cast<int>(m.nodes.size());
+             i = m.nodes[static_cast<size_t>(i)].parent, ++guard)
+            plan.keep[static_cast<size_t>(i)] = 1;
+    };
+
+    for (size_t i = 0; i < m.nodes.size(); ++i) {
+        if (find_match(m.nodes[i].label, query) == std::string::npos) continue;
+        ++plan.matches;
+        keep_chain(static_cast<int>(i));
+    }
+    if (current_node >= 0) keep_chain(current_node);
+
+    for (char k : plan.keep)
+        if (k) ++plan.kept;
+    return plan;
+}
+
+void visible_rows_kept(const Model& m, const std::vector<char>& keep, std::vector<Row>& out)
+{
+    out.clear();
+    for (int r : m.roots) kept_dfs(m, keep, r, out);
+}
 
 } // namespace toc_model

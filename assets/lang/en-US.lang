@@ -696,6 +696,8 @@ stats.heat.less|Less
 stats.heat.more|More
 status.render_speed|Render: 
 status.item.render_speed|Render speed
+status.item.open_time|Open timing (diagnostic)
+status.open_time|Open %s (unpack %s / parse %s / layout %s / first frame %s)
 status.metric.avg|avg
 status.metric.max|max
 status.metric.min|min
@@ -707,3 +709,9 @@ dlg.prefs.keys.autoscroll_slower|Auto-scroll slower
 
 msg.err.copied|Error info copied
 palette.cmd.toggle_fullscreen|Toggle full screen
+ui.toc.filter_hint|Filter contents
+ui.toc.filter_count|%d items
+ui.toc.filter_none|No matching entries
+ui.find.wrapped|Wrapped to match %d of %d
+ui.find.no_session|No search results to jump through
+ui.find.jump_info|Match %d of %d

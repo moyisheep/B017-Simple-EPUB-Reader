@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../Core/Theme.h"
+#include "ChromeFade.h"
 #include "StatusFields.h"
 
 class StatusBarView : public wxPanel {
@@ -71,14 +72,14 @@ public:
 
 private:
     template <typename C>
-    static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
+    static wxColour col(const C& c) { return chrome::fade(c); }
 
     // 窄窗口丢弃顺序（重要性逆序）：时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放。
     static const std::vector<std::string>& drop_order()
     {
         static const std::vector<std::string> v = {
-            "time", "format", "encoding", "doc_width", "line_height", "font_size", "zoom",
-            "render_speed", "frame_rate" };
+            "open_time", "time", "format", "encoding", "doc_width", "line_height", "font_size",
+            "zoom", "render_speed", "frame_rate" };
         return v;
     }
     // 永不丢弃的关键字段。
