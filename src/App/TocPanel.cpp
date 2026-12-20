@@ -54,8 +54,28 @@ void toggle_toc(bool show) {
 }
 
 // ---- moved from wx_portable_host.cpp line 4608 ----
+// 目录右列文本：页族书（PDF/CBZ/DjVu，spine 单位就是页）显示页码；
+// reflowable 书（EPUB/MOBI/TXT 等）没有印刷页码，显示该条目起点的全书百分比，
+// 高度表未就绪时留空（不退化显示 0%）。
+void refresh_toc_page_column() {
+    if (!g_host.toc) return;
+    g_host.toc->RowPageText = [](int spine) -> std::string {
+        if (spine < 0 || !g_host.active) return std::string();
+        const auto& book = g_host.active->book;
+        if (book && book->is_paged()) return std::to_string(spine + 1);
+        const scrollmetrics::BookMetrics& metrics = g_host.active->bookMetrics;
+        if (metrics.count() <= 0) return std::string();
+        const double total = metrics.total();
+        if (!(total > 0.0)) return std::string();
+        const double ratio = metrics.prefix(spine) / total;
+        if (!(ratio >= 0.0 && ratio <= 1.0)) return std::string();
+        return std::to_string(static_cast<int>(ratio * 100.0 + 0.5)) + "%";
+    };
+}
+
 void apply_toc_visibility() {
     const bool inBook = g_host.active->book != nullptr;
+    refresh_toc_page_column();
     toggle_toc(inBook && g_cfg.displayTOC);
     if (g_host.vscroll) g_host.vscroll->Show(inBook && g_cfg.displayScrollBar);
 }
