@@ -1369,7 +1369,8 @@ static void poll_test_hooks_body()
                     }
                 }
                 rf << "summary checks=" << checks << " bad=" << bad
-                   << (bad == 0 ? " ALLCOL-OK" : " COL-MISMATCH") << "\n";
+                   << (checks == 0 ? " EMPTY-NO-CHECK"
+                                      : (bad == 0 ? " ALLCOL-OK" : " COL-MISMATCH")) << "\n";
                 // 逐列自反（上面那段）只能证明「layout ↔ 映射 ↔ column_at」自洽，它是恒等式：
                 // 两边都出自同一份 ViewMapping，绘制若与映射错开它看不出来（2026-12-21 实测：
                 // 全 858 列 bad=0 的同时，整页被右移 offset_x_doc，本章开头 3 列画在窗口外）。
@@ -1394,7 +1395,8 @@ static void poll_test_hooks_body()
                    << " first_client_x=" << first_client
                    << " last_client_x=" << last_client
                    << " bad=" << fit_bad
-                   << (fit_bad == 0 ? " PAGE-INSIDE" : " PAGE-OVERFLOW") << "\n";
+                   << (pageCols == 0 ? " PAGE-EMPTY"
+                                        : (fit_bad == 0 ? " PAGE-INSIDE" : " PAGE-OVERFLOW")) << "\n";
             }
         }
     }
@@ -2743,7 +2745,10 @@ static void poll_test_hooks_body()
                 std::ofstream rf(dir + "tabs_selftest_result.txt", std::ios::trunc);
                 if (rf) {
                     for (const auto& r : results) rf << r << '\n';
-                    rf << (fails == 0 ? "PASS" : "FAIL " + std::to_string(fails)) << '\n';
+                    rf << (results.empty() ? std::string("FAIL empty:no_checks")
+                                           : (fails == 0 ? std::string("PASS")
+                                                         : "FAIL " + std::to_string(fails)))
+                       << '\n';
                 }
             }
             write_test_snapshot();
