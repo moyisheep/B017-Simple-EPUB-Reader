@@ -302,6 +302,31 @@ namespace {
             return m;
         }
 
+        // 「卷一」「卷 1」「部一」「篇1」「集一」：卷/部/篇/集 + 编号，没有「第」。
+        // 只在单元字紧跟编号时成立，所以「卷曲的头发」「音乐会现场」这类正文
+        // 因为紧跟的不是数字而直接落回正文（上面的行尾句读校验也仍然生效）。
+        {
+            static const struct { const char* unit; int level; } kPrefixUnits[] = {
+                { "\xE5\x8D\xB7", 0 },   // 卷
+                { "\xE9\x83\xA8", 0 },   // 部
+                { "\xE7\xAF\x87", 0 },   // 篇
+                { "\xE9\x9B\x86", 0 },   // 集
+            };
+            for (const auto& u : kPrefixUnits) {
+                const size_t n = std::strlen(u.unit);
+                if (line.size() < n || line.compare(0, n, u.unit) != 0) continue;
+                size_t pos = n;
+                while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+                const long num = parse_cjk_number(line, pos);
+                if (num < 0) return m;
+                m.hit = true;
+                m.level = u.level;
+                m.number = num;
+                m.title = bookutil::utf8_clip(line, TXT_LABEL_CLIP_BYTES);
+                return m;
+            }
+        }
+
         // 中文序章族（无编号）
         static const char* const kCjkSpecials[] = {
             "序章", "序言", "序幕", "楔子", "引子", "前言", "后记", "後記", "尾声",
