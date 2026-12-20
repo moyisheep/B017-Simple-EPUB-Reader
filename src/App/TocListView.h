@@ -44,6 +44,9 @@ public:
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
     // 取证用（TestHooks 合成 hover）：可见行的竖直中心与当前 hover/展开态。
+    bool SaveHoverProbe(const std::string& path);
+    // 正文行距（px）：悬浮 band 的高度必须对齐它，否则会从字身中间穿过、把一行切成两半。
+    void SetBodyLinePx(int px) { m_bodyLinePx = px; }
     int RowCenterY(int row) const { return (row - m_top) * RowH() + RowH() / 2; }
     int HoverRow() const { return m_hover; }
     int ExpandedRow() const { return m_expandRow; }
@@ -92,6 +95,7 @@ private:
     void SetExpandedRow(int row);
 
     void OnPaint(wxPaintEvent&);
+    void PaintRows(wxDC& dc);
     void OnDown(wxMouseEvent& e);
     void OnUp(wxMouseEvent& e);
     void OnDClick(wxMouseEvent& e);
@@ -117,6 +121,7 @@ private:
     int m_sel = -1;
     int m_hover = -1;
     int m_top = 0;
+    int m_bodyLinePx = 0;   // 0 = 未知，退化为行高
     bool m_dragBar = false;
     int m_dragOffset = 0;
 };

@@ -22,17 +22,20 @@ TocHoverTip::~TocHoverTip()
 void TocHoverTip::Ensure(wxWindow* owner)
 {
     if (m_frame || !owner) return;
-    m_frame = new wxFrame(owner, wxID_ANY, wxString(), wxDefaultPosition, wxDefaultSize,
+    // 父窗口必须是顶层窗口：把面板当 parent 会让这个 frame 变成子窗口、Show() 静默无效
+    // （实测 IsShown() 一直为 false，覆盖层根本没出现）。
+    m_frame = new wxFrame(wxGetTopLevelParent(owner), wxID_ANY, wxString(), wxDefaultPosition, wxDefaultSize,
                           wxFRAME_NO_TASKBAR | wxSTAY_ON_TOP | wxBORDER_NONE);
     m_frame->SetBackgroundStyle(wxBG_STYLE_PAINT);
     m_frame->Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
         wxAutoBufferedPaintDC dc(m_frame);
         dc.SetBackground(wxBrush(m_bg));
         dc.Clear();
-        dc.SetPen(wxPen(m_border, 1));
-        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        // 只描右缘与下缘：左侧与行内文字接续、上缘贴着本行，两条线会把提示框变成卡片。
         const wxSize sz = m_frame->GetClientSize();
-        dc.DrawRectangle(0, 0, sz.x - 1, sz.y - 1);
+        dc.SetPen(wxPen(m_border, 1));
+        dc.DrawLine(sz.x - 1, 0, sz.x - 1, sz.y - 1);
+        dc.DrawLine(0, sz.y - 1, sz.x - 1, sz.y - 1);
         dc.SetFont(m_font);
         dc.SetTextForeground(m_ink);
         const int textH = dc.GetCharHeight();
@@ -40,23 +43,29 @@ void TocHoverTip::Ensure(wxWindow* owner)
     });
 }
 
-bool TocHoverTip::Visible() const { return m_frame && m_frame->IsShown(); }
+bool TocHoverTip::Visible() const { return m_visible; }
+
+wxRect TocHoverTip::ScreenRect() const { return m_frame ? m_frame->GetScreenRect() : wxRect(); }
 
 void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font, const wxColour& bg,
-                       const wxColour& border, const wxColour& ink, const wxPoint& anchor, int rowPx)
+                       const wxColour& border, const wxColour& ink, const wxPoint& anchor, int bandPx,
+                       int bandRightScreen)
 {
-    if (text.empty() || rowPx <= 0) return;
+    if (text.empty() || bandPx <= 0) return;
     m_text = text;
     m_font = font;
-    m_bg = bg;
-    m_border = border;
+    // 底必须完全不透明：设计稿里覆盖层压在正文上透出底下的字，两层字摞在一起比截断更糟。
+    m_bg = wxColour(bg.Red(), bg.Green(), bg.Blue());
+    m_border = wxColour(border.Red(), border.Green(), border.Blue());
     m_ink = ink;
-    m_h = rowPx;
+    m_h = bandPx;
 
     wxScreenDC dc;
     dc.SetFont(font);
     m_textW = dc.GetTextExtent(text).x;
-    const int w = std::max(8, m_textW + kPadX * 2);
+    // 宽度 = 到阅读区右边界的整条横贯（不小于文字宽）。
+    int w = std::max(8, m_textW + kPadX * 2);
+    if (bandRightScreen > anchor.x) w = std::max(w, bandRightScreen - anchor.x + kPadX);
 
     Ensure(owner);
 
@@ -70,13 +79,18 @@ void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font
     if (y < screen.GetTop()) y = screen.GetTop();
 
     m_frame->SetSize(wxRect(x, y, w, m_h));
+    if (!m_frame->IsShown()) {
+        m_frame->ShowWithoutActivating();
+        if (!m_frame->IsShown()) m_frame->Show(true);   // 兜底：某些 wx 版本该平台实现为空
+    }
     m_frame->Refresh(false);
     m_frame->Update();
-    if (!m_frame->IsShown()) m_frame->ShowWithoutActivating();
+    m_visible = m_frame->IsShown();
 }
 
 void TocHoverTip::Hide()
 {
     if (!m_frame) return;
     if (m_frame->IsShown()) m_frame->Hide();
+    m_visible = false;
 }

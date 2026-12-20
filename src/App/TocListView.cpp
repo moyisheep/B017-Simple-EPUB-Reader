@@ -71,7 +71,8 @@ const wxString& SerifFace()
         probed = true;
         const wxString want[] = {wxT("Source Han Serif SC"), wxT("Noto Serif CJK SC"), wxT("SimSun"),
                                  wxT("STSong"), wxT("STIX Two Text")};
-        wxArrayString have = wxFontEnumerator::GetFacenames();
+        wxFontEnumerator enumerator;   // GetFacenames 在这个 wx 版本是非静态成员
+        const wxArrayString have = enumerator.GetFacenames();
         for (const wxString& w : want) {
             for (const wxString& h : have) {
                 if (h.IsSameAs(w, false)) { face = h; break; }
@@ -150,9 +151,18 @@ void TocListView::SetExpandedRow(int row)
     const wxString text = prefix.empty() ? wxString::FromUTF8(n.label.c_str())
                                          : prefix + wxT(" ") + wxString::FromUTF8(n.label.c_str());
     // 锚点 = 标题行内起点（编号并入标题行，所以跟着标题一起画），纵向取该行顶部。
+    // band 高度对齐正文行距网格：从行顶取「整数个正文行高」，被压住的行整行隐身，
+    // 不从字身中间穿过（那会看起来像两层字被切开）。行距未知时退化为行高。
+    int bandH = RowH();
+    if (m_bodyLinePx > 0) bandH = ((RowH() + m_bodyLinePx - 1) / m_bodyLinePx) * m_bodyLinePx;
+    // 横向横贯到阅读区右边界：切半个字是「意外」，整行横贯是「有意替换」。
+    int bandRight = ClientToScreen(wxPoint(GetClientSize().x, 0)).x;
+    if (wxWindow* top = wxGetTopLevelParent(this))
+        bandRight = std::max(bandRight, top->GetScreenRect().GetRight() - static_cast<int>(8 * DpiS()));
     const wxPoint client(m_axis.title_x, (row - m_top) * RowH());
     m_tip.Show(this, text, font, col(tk.window_bg), col(tk.border),
-               group ? col(tk.text_secondary) : col(tk.text_primary), ClientToScreen(client), RowH());
+               group ? col(tk.text_secondary) : col(tk.text_primary), ClientToScreen(client), bandH,
+               bandRight);
     m_tipShown = m_tip.Visible();
     Refresh(false);
 }
@@ -163,6 +173,43 @@ void TocListView::OnHoverTimer(wxTimerEvent&)
     if (m_hover >= 0 && m_hover < static_cast<int>(m_truncated.size()) &&
         m_truncated[static_cast<size_t>(m_hover)])
         SetExpandedRow(m_hover);
+}
+
+
+// 取证：把「行区 + 悬浮覆盖层」合成到一张离屏位图并保存。
+// 覆盖层的几何取它真实的屏幕矩形，绘制用同一份字体/底色——用来证明盖住正文后不透底。
+bool TocListView::SaveHoverProbe(const std::string& path)
+{
+    const wxSize sz = GetClientSize();
+    if (sz.x <= 0 || sz.y <= 0) return false;
+    wxBitmap bmp(sz);
+    {
+        wxMemoryDC mem;
+        mem.SelectObject(bmp);
+        PaintRows(mem);
+        mem.SelectObject(wxNullBitmap);
+    }
+    if (m_expandRow >= 0 && m_tip.Visible()) {
+        const wxRect screenRect = m_tip.ScreenRect();
+        wxRect local(ClientToScreen(wxPoint(0, 0)), ClientToScreen(wxPoint(sz.x, sz.y)));
+        const wxPoint at = screenRect.GetTopLeft() - local.GetTopLeft();
+        const theme::ThemeTokens& tk = theme::current();
+        wxMemoryDC mem;
+        mem.SelectObject(bmp);
+        mem.SetPen(*wxTRANSPARENT_PEN);
+        mem.SetBrush(wxBrush(col(tk.window_bg)));
+        mem.DrawRectangle(at.x, at.y, screenRect.width, screenRect.height);
+        mem.SetPen(wxPen(col(tk.border), 1));
+        mem.DrawLine(at.x + screenRect.width - 1, at.y, at.x + screenRect.width - 1,
+                     at.y + screenRect.height - 1);
+        mem.DrawLine(at.x, at.y + screenRect.height - 1, at.x + screenRect.width - 1,
+                     at.y + screenRect.height - 1);
+        mem.SetFont(m_tip.Font());
+        mem.SetTextForeground(col(tk.text_primary));
+        mem.DrawText(m_tip.Text(), at.x + 2, at.y + (screenRect.height - mem.GetCharHeight()) / 2);
+        mem.SelectObject(wxNullBitmap);
+    }
+    return bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG);
 }
 
 int TocListView::ContentW() const
@@ -300,6 +347,13 @@ void TocListView::OnSize(wxSizeEvent& e)
 void TocListView::OnPaint(wxPaintEvent&)
 {
     wxAutoBufferedPaintDC dc(this);
+    PaintRows(dc);
+}
+
+// 行区绘制本体：抽出来是为了让取证能把它画进离屏位图（本机桌面级抓图不可用，
+// 只有控件内/离屏 Blit 可靠）。
+void TocListView::PaintRows(wxDC& dc)
+{
     const wxSize sz = GetClientSize();
     const theme::ThemeTokens& tk = theme::current();
 

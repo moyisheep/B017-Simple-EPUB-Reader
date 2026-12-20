@@ -1687,7 +1687,7 @@ static void poll_test_hooks_body()
                     const bool saved = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
                     // 悬浮提示窗是独立顶层窗口，控件内截图看不到它：再抓一次整窗屏幕区域。
                     bool savedWin = false;
-                    if (wxWindow* top = wxTheApp->GetTopWindow()) {
+                    if (wxWindow* top = wxGetTopLevelParent(g_host.toc)) {
                         const wxRect wr = top->GetScreenRect();
                         if (wr.width > 0 && wr.height > 0) {
                             wxBitmap wbmp(wr.width, wr.height);
@@ -1702,12 +1702,15 @@ static void poll_test_hooks_body()
                         }
                     }
                     (void)savedWin;
+                    const std::string probeOut =
+                        fs_parent_u8(d2) + "/shots/hv-probe-" + std::to_string(row) + ".png";
+                    const bool probed = g_host.toc->SaveHoverProbe(probeOut);
                     if (rf) {
                         rf << "row=" << row << " hover=" << g_host.toc->HoverRow()
                            << " expand=" << g_host.toc->ExpandedRow()
                            << " tip=" << (g_host.toc->TipShown() ? 1 : 0)
                            << " truncated=" << (g_host.toc->RowTruncated(row) ? 1 : 0)
-                           << " shot=" << (saved ? 1 : 0) << " win=" << (savedWin ? 1 : 0)
+                           << " shot=" << (saved ? 1 : 0) << " win=" << (savedWin ? 1 : 0) << " probe=" << (probed ? 1 : 0)
                            << " paint=" << (printed ? 1 : 0)
                            << " w=" << shotSize.x << " h=" << shotSize.y << "\n";
                         rf.flush();
