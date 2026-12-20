@@ -97,11 +97,10 @@ wxFont TocListView::TierFont(int depth, bool group) const
     // 变体 A 度量：卷 15 / 篇 15 / 章 14 / 节 13（DIP × DPI 缩放）。
     // 字重只有两档：篇 bold，其余 regular（软光栅 faux bold 会糊，Team 定稿）。
     if (group) {
-        // 卷/篇用衬线族 + 0.06em 字距（SIMP-17 建议的「书卷气」，Team 定稿）；
-        // 字重仍只有两档：篇 bold，卷 regular。
-        wxFont serif = SerifFont(15);
-        if (depth > 0) serif.MakeBold();
-        return serif;
+        // 卷/篇用衬线族 + 0.06em 字距（SIMP-17 建议的「书卷气」，Team 定稿）。
+        // **分组一律 regular**：用户明确否掉「分组加粗」——一级标题下带子标题时
+        // 会变成「目录一整片都是加粗文字」。卷与篇靠衬线、字距、灰度与行高区分。
+        return SerifFont(15);
     }
     wxFont font = GetFont();
     font.SetPixelSize(wxSize(0, std::max(10, static_cast<int>((depth >= 2 ? 13 : 14) * DpiS()))));
