@@ -36,6 +36,10 @@ sel::ViewMapping current_view_mapping()
 
 sel::Point doc_point_at_client(float cx, float cy)
 {
+    // SIMP-22：命中测试统一从视图入口取（相机换算仍是 current_view_mapping 单一来源）；
+    // 视图未就绪（无书/文档未装载）时退回纯换算，保持旧的兜底行为。
+    const ViewHit hit = active_view().hit_test(cx, cy);
+    if (hit.valid) return sel::Point{ hit.doc_x, hit.doc_y };
     return sel::client_to_doc(cx, cy, current_view_mapping());
 }
 

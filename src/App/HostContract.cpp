@@ -217,7 +217,7 @@ float viewport_h_doc() {
     const int h = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().y) : 1;
     return std::max(1.0f, static_cast<float>(h) / std::max(0.25f, g_host.active->zoom));
 }
-static void update_viewport_geometry();  // 定义于 sync_vscroll 之后
+void update_viewport_geometry();  // 声明见 HostInternal.h（SIMP-22：视图接缝也要调它）
 
 // 分页设计 B：连续/分页正交轴（setting.toml [reading_view] continuous 为权威）。
 // 与四模式自由组合；page_mode 只是本轴向既有 pg_*/scroll 链路的镜像。
@@ -279,7 +279,7 @@ bool fxl_continuous_active() {
 // 而整页 contain 适配后 doc_h-vh≈0 → 滚轮/翻页键/滚动条翻页全是空操作，真机
 // 表现为「FXL 书停在第一页，只能靠目录跳」（19 本样本 100% 复现）。
 // ============================================================
-static bool fxl_page_active() {
+bool fxl_page_active() {
     if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
     if (!g_host.active->book || g_host.active->homeActive) return false;
     if (!g_host.active->book->is_fxl()) return false;
@@ -321,26 +321,10 @@ static void click_turn_at(int client_x) {
 // step_px 为物理 px，正 = 向下。Ctrl 缩放与 Shift 平移仍由调用方处理。
 // ============================================================
 void wheel_step(int step_px) {
+    // SIMP-22：分派下沉到视图（原先这里的六支 if 链按书族拆进 ReadingView.cpp，
+    // 每支的语句与顺序逐字保留）。本函数仍是滚轮的唯一入口。
     if (step_px == 0) return;
-    if (spread_units_active()) { scroll_by(step_px); return; }
-    if (reading_comic_spread_active()) { spread_nav(step_px > 0 ? 1 : -1); return; }
-    if (reading_fxl_spread_active()) { fxl_spread_nav(step_px > 0 ? 1 : -1); return; }
-    if (reading_vertical_active()) { vertical_scroll_by(step_px > 0 ? 80.0f : -80.0f); return; }
-    if (fxl_page_active()) {
-        // FXL 单页：放大后页高于视口时先滚一屏，滚到边界再翻页（PDF 阅读器语义）；
-        // 未放大时页内没有滚动空间（maxY≈0），滚轮即直接翻页。
-        const float maxY = reading::cont::band_max_scroll(
-            g_host.active->doc_h, 0.0f, viewport_h_doc(), false);
-        const bool atTop = g_host.active->scroll_y <= 0.5f;
-        const bool atBottom = g_host.active->scroll_y >= maxY - 0.5f;
-        if (step_px > 0 && atBottom) { page_delta(+1); return; }
-        if (step_px < 0 && atTop) { page_delta(-1); return; }
-        smooth_scroll_wheel(step_px);
-        return;
-    }
-    if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }
-    // B：滚轮增量按物理 px 交给平滑滚动入口。
-    smooth_scroll_wheel(step_px);
+    active_view().wheel(step_px);
 }
 
 // 文档高 → 单元显示高：非双栏连续模式即文档真实高。
@@ -401,7 +385,7 @@ static constexpr float kZoomMax = 8.0f;
 // 把当前页 contain 适配进视口并居中：缩放写回 zoom，水平/垂直居中偏移写回
 // offset_x_doc/offset_y_doc，scroll_y 归零（相邻页不进入视口）。
 // 复用既有 zoom 变换通道，不改 litehtml 文档，不重建排版缓存。
-static void apply_single_page_fit() {
+void apply_single_page_fit() {
     if (!single_page_geometry_active()) {
         g_host.active->offset_y_doc = 0.0f;
         return;
@@ -665,6 +649,20 @@ void ensure_render_objects(int w, int h) {
         open_trace_line("[open] render_objects metrics=" + ms(objMetricsMs) +
                         " target=" + ms(objTargetMs) + " container=" + ms(objContainerMs));
     }
+}
+
+// SIMP-22：卸载锚点文档 + 清掉所有以它为键的缓存（换章/远跳前的统一出口）。
+// 顺序与原内联实现一致：先清扁平文本索引，再放文档，再作废排版缓存键，最后清选区
+//（选区几何引用旧文档，必须在文档释放之后清）。
+void release_active_document() {
+    if (!g_host.active) return;
+    g_host.active->chapterPlain.clear();
+    g_host.active->doc.reset();
+    g_host.active->cacheBook = nullptr;
+    g_host.active->cacheSpine = -1;
+    g_host.active->preBook = nullptr;
+    g_host.active->preSpine = -1;
+    clear_selection();
 }
 
 void render_current_chapter() {
@@ -4267,8 +4265,10 @@ void update_status_context()
         // 已是页族口径（cur_spine+1），勾选即显示，不再被 !continuous_active() 短路
         //（旧缺陷：连续模式下右键勾选页码无任何效果）。
         if (g_cfg.status_item_visible("page")) {
-            int pf = 1, pl = 1, pt = 1;
-            if (status_page_span(pf, pl, pt)) {
+            // SIMP-22：页/章报告统一从视图取（口径仍是 status_page_span 单一出口）。
+            const ViewPosition vp = active_view().report();
+            if (vp.valid) {
+                const int pf = vp.page_first, pl = vp.page_last, pt = vp.page_total;
                 const wxString num = pl > pf
                     ? wxString::Format(wxT("%d-%d/%d"), pf, pl, pt)
                     : wxString::Format(wxT("%d/%d"), pf, pt);
@@ -4460,16 +4460,15 @@ void sync_vscroll()
 
 // D3：仅更新视口几何（居中偏移 / 滚动范围 / 滑块 / 重绘），不重建文档、不触发重排。
 void sync_nav();  // 前向声明（定义于本文件后部）
-static void update_viewport_geometry() {
+void update_viewport_geometry() {
     if (!g_host.canvas) return;
     invalidate_base_frame();   // P1：缩放 / resize / 居中偏移变化 → 基帧重建
-    // 分页设计 B：Single + Paged 页族书缩放/窗口变化后重算整页 contain 适配，
-    // 保证用户缩放或 resize 不会重新露出相邻页。
-    apply_single_page_fit();
-    // FXL：fit 未接管时才按新视口重算整页适配（需重建文档）；用户接管倍率后
-    // 缩放是纯视图变换（D2 同口径），只走下面的偏移/滚动范围重算，不重建文档。
-    const bool fxl = g_host.active->book && g_host.active->book->is_fxl();
-    if (fxl && !g_host.active->zoom_user) { render_current_chapter(); return; }
+    // SIMP-22：适配交给视图。
+    //   Paged：Single + Paged 重算整页 contain 适配，保证缩放/resize 不露出相邻页；
+    //   FXL  ：fit 未接管时重算整页适配（需重建文档）并接管后续；用户接管倍率后
+    //          缩放是纯视图变换（D2 同口径），不重建文档；
+    //   Flow ：版心宽只依赖窗口宽，视口高变化不改版式。
+    if (active_view().fit_viewport()) return;
     if (g_host.active->book) {
         const int layout_w = g_host.active->container ? g_host.active->container->layout_width() : 1;
         const float avail_w = viewport_w_doc();

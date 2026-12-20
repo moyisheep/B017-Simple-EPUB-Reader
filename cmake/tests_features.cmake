@@ -349,6 +349,23 @@ target_include_directories(test_flow_plan PRIVATE
 target_compile_features(test_flow_plan PRIVATE cxx_std_17)
 add_test(NAME flow_plan COMMAND test_flow_plan)
 
+# 版式不变量属性测试（SIMP-22）：行末不越界 / 章高自洽 / 负缩进首字不被裁。
+# 参数轴固定种子随机（字号 12-32、版心宽 400-1200、中西文间隙、标点簇）；
+# 度量与绘制共用 render::draw_advance_sum 与真实离屏渲染，失败打印最小复现参数。
+add_executable(test_layout_invariants
+    tests/unit/test_layout_invariants.cpp
+    src/App/FlowPlan.cpp
+    src/App/ScrollMetrics.cpp
+)
+target_include_directories(test_layout_invariants PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_definitions(test_layout_invariants PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_layout_invariants PRIVATE core render platform)
+target_compile_features(test_layout_invariants PRIVATE cxx_std_17)
+add_test(NAME layout_invariants COMMAND test_layout_invariants)
+
 # 单像素所有者守卫：连续滚动条带帧只允许基帧一个像素所有者（防叠影复发）。
 # 诊断输出格式安全：格式串转换符个数 vs 实参个数（见 StatsFormat.h）。
 add_executable(test_stats_format tests/unit/test_stats_format.cpp)

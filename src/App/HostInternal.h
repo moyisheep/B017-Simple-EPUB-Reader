@@ -139,6 +139,7 @@ struct FindHit;
 // ---- A1 子头文件（类型定义从原 2280 行聚合头拆出） ----
 #include "HostTypes.h"                          // ChapterTextIndex / ContStreamDoc / UnitRasterState / TabState
 #include "../Render/VerticalMapping.h"           // vertical::Hit（竖排命中，几何只读 verticalLayout）
+#include "ReadingView.h"          // SIMP-22：视图接缝（flow / paged / fxl 唯一分派点）
 #include "PrelayoutTypes.h"      // PlContext / PrepConfig / PrelaidDoc / PlPool + prelayout 函数声明
 #include "PortableContainer.h"   // PortableContainer 类（litehtml 容器实现）
 #include "HostWidgets.h"         // BookDropTarget / BookChapterSource / FbsSession / FindHitList / PaletteList
@@ -303,6 +304,14 @@ int reading_text_layout_w(int w);      // 文本书版心宽（连续/分页、U
 // 在 [-(layout_w - avail_w), 0] 内横向平移。
 float reading_offset_x_doc(int layout_w, float avail_w);
 void apply_paged_layout_snap();        // 分页排版出口：单页 fit + 页边界对齐
+// SIMP-22 视图接缝：单页 contain 适配（PagedView::fit_viewport 与排版出口共用）。
+void apply_single_page_fit();
+// FXL 单页翻页形态（一 spine 一项 = 一整页，未开连续、无双页/竖排修饰）。
+bool fxl_page_active();
+// 视口几何刷新（缩放/resize 后：fit → 居中偏移 → 滚动范围 → 重绘）。
+void update_viewport_geometry();
+// 卸载锚点文档并清掉以它为键的缓存（换章/远跳前的统一出口）。
+void release_active_document();
 // ---- E1 阅读体验功能批（F8 自动滚屏 / F6 双页 / F18 竖排 / F5 FXL） ----
 void reading_features_sync();        // 懒加载视图偏好 + 同步 F8 定时器与模式态
 void reading_prefs_reload();
