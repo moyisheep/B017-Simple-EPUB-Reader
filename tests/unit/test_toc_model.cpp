@@ -178,6 +178,61 @@ int main()
         CHECK(titleX + 1 <= 200);              // 标题至少还留得出可用宽
     }
 
+    // ---- v6 变体 1（单列列表式）行几何：左边界唯一、页码永不被挤掉 --------------
+    {
+        // 220 侧栏 + 左内边距 10 + 右内边距 24 + 页码列 22 + 间距 10
+        const toc_model::RowLayout lay = toc_model::row_layout(220, 10, 24, 22, 10);
+        CHECK(lay.title_x == 10);            // 标题从左边距起排（没有编号列、没有缩进）
+        CHECK(lay.page_right == 196);        // 页码右缘 x=196
+        CHECK(lay.title_right == 164);       // 页码列 22 + 间距 10 让出来
+        CHECK(lay.title_width() == 154);     // = 规范里的「标题可用宽 ≈154」
+
+        // 窄侧栏：标题仍从 10 起排，可用宽随侧栏收缩
+        const toc_model::RowLayout narrow = toc_model::row_layout(120, 10, 24, 22, 10);
+        CHECK(narrow.title_x == 10);
+        CHECK(narrow.page_right == 96);
+        CHECK(narrow.title_right == 64);
+        CHECK(narrow.title_width() == 54);
+
+        // 极端窄：可用宽被压到 0（不得出现负宽 / 标题被页码盖住）
+        const toc_model::RowLayout tiny = toc_model::row_layout(40, 10, 24, 22, 10);
+        CHECK(tiny.title_width() == 0);
+        CHECK(tiny.title_right >= tiny.title_x);
+    }
+
+    // ---- 编号并入标题行：只有真正需要的行才叠画编号 ------------------------------
+    {
+        toc_model::Node n;
+        n.number = "9";
+        n.label = "人的恶行";
+        n.spine = 195;
+        CHECK(toc_model::inline_prefix(n) == "9");        // 标签无编号 → 叠画层级编号
+        CHECK(toc_model::page_label(n) == "196");         // 页码 = spine + 1
+
+        n.label = "第九章  人的恶行";
+        CHECK(toc_model::label_has_number(n.label));      // 标签自带「第X章」
+        CHECK(toc_model::inline_prefix(n).empty());       // 不重复画，避免「9 第九章」
+
+        n.label = "3. 眉山";
+        CHECK(toc_model::label_has_number(n.label));      // 标签自带数字编号
+        CHECK(toc_model::inline_prefix(n).empty());
+
+        // 反向用例：说明行没有编号，也不该出页码
+        toc_model::Node noteNode;
+        noteNode.note = true;
+        noteNode.spine = -1;
+        noteNode.number = "1";
+        noteNode.label = "（此为逐页索引）";
+        CHECK(toc_model::inline_prefix(noteNode).empty());
+        CHECK(toc_model::page_label(noteNode).empty());
+
+        // 前导空格不该骗过判定（"   第九章" 仍算自带编号）
+        toc_model::Node spaced = n;
+        spaced.label = "   第九章  人的恶行";
+        CHECK(toc_model::label_has_number(spaced.label));
+        CHECK(toc_model::inline_prefix(spaced).empty());
+    }
+
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;
 }
