@@ -1088,6 +1088,7 @@ public:
         // 只有换书（或关掉去重做旧口径对照）才需要清空后端私有字面。
         const bool reloadAll = privateFontsDirty_ || !dedup_enabled();
         if (reloadAll) {
+            ++global_font_reset_calls();   // 「一份后端字面表被清空」的次数，进不等式的右因子
             m_->clear_private_fonts();
             privateFontsDirty_ = false;
             if (!dedup_enabled())
@@ -1145,6 +1146,9 @@ public:
                             " registered_now=" + std::to_string(registeredNow) +
                             " sync_calls=" + std::to_string(global_font_sync_calls().load()) +
                             " pending=" + std::to_string(pending_fonts_.size()) +
+                            " unique=" + std::to_string(font_seen_.size()) +
+                            " containers=" + std::to_string(global_container_count().load()) +
+                            " resets=" + std::to_string(global_font_reset_calls().load()) +
                             " dedup=" + (dedup_enabled() ? "1" : "0"));
         }
         global_font_sync_us() += static_cast<long long>(
@@ -1201,6 +1205,12 @@ public:
         static std::atomic<int> v{ 0 };
         return v;
     }
+    // 后端私有字面表被清空（重建）的次数。每清一次，那个容器就要把自己那份字面
+    // 重新登记一遍，所以「每容器每字面一次」这条不变量的右因子是容器数 + 清空次数。
+    static std::atomic<int>& global_font_reset_calls() {
+        static std::atomic<int> v{ 0 };
+        return v;
+    }
 
     // ---- 去重开关与观测（A/B 同源对照 + 验收断言用）----
     // SR_FONT_DEDUP=0 → 回到旧口径：不去重 + 每次 sync 全量重登记。
@@ -1238,6 +1248,9 @@ public:
     int font_sync_calls() const { return global_font_sync_calls().load(); }
     std::size_t font_pending_count() const { return pending_fonts_.size(); }
     int container_count() const { return global_container_count().load(); }
+    // 本容器去重表里的「唯一字面」个数。验收不变量：每个容器每张字面只登记一次，
+    // 即 add_calls <= 唯一字面数 × 容器数；这个数是那条不等式的右因子。
+    std::size_t font_unique_count() const { return font_seen_.size(); }
     // 开书分段「注册」口径（进程级累计）：manifest 字面读入 / 后端登记实际工作量。
     // UI 容器与各 worker 容器各登记一部分，只数当前实例会漏掉 worker 那侧。
     double font_register_ms() const { return global_font_register_us().load() / 1000.0; }

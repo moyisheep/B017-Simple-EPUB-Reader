@@ -1173,6 +1173,7 @@ static void poll_test_hooks_body()
                    << " font_sync=" << (g_host.active->container ? g_host.active->container->font_sync_calls() : -1)
                    << " font_pending=" << (g_host.active->container ? g_host.active->container->font_pending_count() : 0)
                    << " containers=" << (g_host.active->container ? g_host.active->container->container_count() : 0)
+                   << " font_unique=" << (g_host.active->container ? g_host.active->container->font_unique_count() : 0)
                    << " font_reg_ms=" << (g_host.active->container ? g_host.active->container->font_register_ms() : -1)
                    << " font_sync_ms=" << (g_host.active->container ? g_host.active->container->font_sync_ms() : -1);
                 seg_dump_all(rf);
