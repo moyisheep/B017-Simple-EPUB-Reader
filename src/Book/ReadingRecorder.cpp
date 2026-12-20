@@ -1,5 +1,7 @@
 #include "ReadingRecorder.h"
 #include "DbSignature.h"
+#include "../Core/Breadcrumbs.h"   // obs::crumb：迁移留痕（core 层可直接用）
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -382,8 +384,33 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
     if (!missing) return;
 
     // 迁移前整库留档（WAL 先 checkpoint 折叠，再经 backup API 落 Books.db.bak）。
-    m_dbBook.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    m_dbBook.backup_to(path_u8(dbDir / "Books.db.bak"));
+    // 只在检测到缺列时走一次（幂等：列齐了上面就 return），并且对超大库跳过复制、
+    // 只靠 WAL checkpoint + 事务内 ALTER 保证原子——备份是保险，不该让「打开变慢」。
+    // 备份大小/耗时留一行 crumb，探针可读，避免又一条静默路径。
+    {
+        constexpr std::size_t kBackupSyncLimitBytes = 64u * 1024u * 1024u;
+        std::error_code sizeEc;
+        const auto dbBytes = std::filesystem::file_size(path_u8(dbDir / "Books.db"), sizeEc);
+        const auto t0 = std::chrono::steady_clock::now();
+        if (sizeEc || dbBytes <= kBackupSyncLimitBytes) {
+            m_dbBook.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+            const bool backed = m_dbBook.backup_to(path_u8(dbDir / "Books.db.bak"));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+            char buf[192] = {0};
+            std::snprintf(buf, sizeof(buf),
+                          "books-migrate backup bytes=%lld ms=%lld ok=%d",
+                          static_cast<long long>(sizeEc ? 0 : dbBytes),
+                          static_cast<long long>(ms), backed ? 1 : 0);
+            obs::crumb("record", buf);
+        } else {
+            char buf[192] = {0};
+            std::snprintf(buf, sizeof(buf),
+                          "books-migrate backup skipped (db too large) bytes=%lld",
+                          static_cast<long long>(dbBytes));
+            obs::crumb("record", buf);
+        }
+    }
 
     if (!m_dbBook.exec("BEGIN;")) {
         LogPrint(("books-migrate BEGIN failed: " + m_dbBook.last_error() + "\n").c_str());
