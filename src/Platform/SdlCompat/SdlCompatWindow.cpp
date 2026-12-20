@@ -3655,6 +3655,12 @@ SDL_Window* plat::sdl_window_of(wxWindow* w)
     return t ? t->sdl : nullptr;
 }
 
+bool wxFrame::IsFullScreen() const
+{
+    SDL_Window* sdl = plat::sdl_window_of(const_cast<wxFrame*>(this));
+    return sdl && (SDL_GetWindowFlags(sdl) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
 void plat::window_init() {}
 
 void plat::window_shutdown()

@@ -505,8 +505,11 @@ public:
         }
         // 全屏记忆：SDL 兼容层的 ShowFullScreen 目前是空桩（恒 false），
         // 这里仍然尝试应用；被拒时留痕而不是静默忽略。
+        bool fullscreen_applied = true;
         if (g_cfg.win_fullscreen && !frame->ShowFullScreen(true, 0)) {
+            fullscreen_applied = false;
             obs::crumb("window", "fullscreen restore refused (backend stub)");
+            obs::crumb("window", "fullscreen preference kept (platform cannot switch)");
             obs::log(1, "fullscreen restore refused: ShowFullScreen stub");
         }
         uikit::ApplyAppIcon(frame);
@@ -516,12 +519,14 @@ public:
         }
 
         // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
-        frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame](wxCloseEvent& e) {
+        frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame, fullscreen_applied](wxCloseEvent& e) {
             // 先取 live 位置落盘再拆宿主：destroy_host 之后已经没有可读的位置了，
             // 之前只靠 1 Hz 记录器，实测关窗瞬间位置比库里快照晚约 10 px。
             ui_portable::record_flush_now();
             host::destroy_host();
-            g_cfg.win_fullscreen = frame->IsFullScreen();
+            // 平台应用不了全屏时（ShowFullScreen 仍是桩）保留用户设置，
+            // 否则每次关窗都把自己的偏好擦成 0——「全屏记忆」变成自毁。
+            if (fullscreen_applied) g_cfg.win_fullscreen = frame->IsFullScreen();
             if (frame->IsMaximized()) {
                 g_cfg.save_window_rect(-1, -1, -1, -1, true);
             } else {
