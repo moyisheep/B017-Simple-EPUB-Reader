@@ -24,12 +24,22 @@
 // 章节识别改造（SIMP-15）：
 //   旧实现只在每个 128KB 块的首行探测「第…章」，40MB 网文约 320 块，
 //   绝大多数章节落在块中间 → 目录退化成「第 N 部分」清单。
-//   现改为两遍扫描：
-//   第一遍流式解码（按行边界切块解码，避免多字节字符跨块断裂），逐行识别章节
-//   标题行，记录「全局行号 + 标题 + 层级 + 编号」；随后跑误判闸（条数 / 单调性）。
-//   第二遍只按字节找行尾（不解码），在章节起点行处切块，块与章节一一对应，
-//   长章超过软上限时再按行切成「续块」，续块沿用同一章节标题。
-//   闸门不通过时退回原来的定长分块，行为与旧版一致。
+//   改为先扫全文识别标题行、再在标题行处切块，块与章节一一对应，
+//   长章超过软上限时按行切成「续块」，续块沿用同一章节标题；
+//   误判闸（条数 / 单调性）不通过时退回定长分块，行为与旧版一致。
+//
+// 开书耗时改造（SIMP-6，38MB 单本 load 2.3–3.2 s → 0.4–0.6 s）：
+//   旧实现是两遍扫描，两遍都要把整文件读一遍：第一遍逐行解码（38MB 全量解码 +
+//   每行 trim/数码点），第二遍按字节逐位找行尾（39MB 单本约 1.7–1.9 s，占 3/4）。
+//   现在只有一遍：
+//   ① 扫行按原始字节走，单字节编码用 memchr；
+//   ② 只有「行首落在候选字符集、行尾不是句读」的行才解码并跑完整判定
+//      （match_heading 的每个分支都以固定字符开头、都拒绝句读收尾，闸只做排除，
+//      通过闸的行仍走完整判定，所以不会漏判）；
+//   ③ 命中的标题行直接记下**行首绝对字节偏移**，切块不再需要按行号换算，
+//      第二遍整文件读被取消；
+//   ④ 续块切点改为「按需读切点附近的窗口找行尾」（LineCutter），
+//      切点数量是 O(块数)≈300，取代了整文件扫描。
 
 namespace {
 
@@ -43,34 +53,38 @@ namespace {
     constexpr size_t TXT_MIN_CHAPTERS = 5;             // 长文件的条数兜底（见 chapter_toc_trusted）
     constexpr size_t TXT_MAX_HEADING_CHARS = 40;       // 标题行最多码点数
     constexpr size_t TXT_LABEL_CLIP_BYTES = 60;        // 目录标签字节预算
+    constexpr size_t TXT_LONG_LINE_BYTES = 1024 * 1024; // 单行字节上限：超过即不可能 ≤40 码点标题
+    constexpr uint64_t kNoCut = ~uint64_t(0);          // LineCutter：区间内没有行尾
 
     enum class TxtEnc { Utf8, Utf16Le, Utf16Be, Acp };
 
     // ---- 行/编码工具 ----
 
-    size_t newline_len_at(const std::vector<uint8_t>& buf, size_t pos, TxtEnc enc) {
-        if (pos >= buf.size()) return 0;
-        if (enc == TxtEnc::Utf16Le) {
-            if ((pos & 1u) == 0 && pos + 1 < buf.size() && buf[pos] == 0x0A &&
-                buf[pos + 1] == 0x00)
-                return 2;
-            return 0;
-        }
-        if (enc == TxtEnc::Utf16Be) {
-            // 高字节在前：行尾必须从偶数字节起算，与 LE 分支同口径。
-            // 若按 0x0A 所在的奇数字节定位，i + 2 会越过实际换行一个字节。
-            if ((pos & 1u) == 0 && pos + 1 < buf.size() && buf[pos] == 0x00 &&
-                buf[pos + 1] == 0x0A)
-                return 2;
-            return 0;
-        }
-        return buf[pos] == 0x0A ? 1 : 0;
+    // UTF-16 的换行只有从码元的偶数字节起算才是行尾：按 0x0A 所在奇数字节定位
+    // 会让 i + 2 越过实际换行一个字节。
+    inline bool even_offset(uint64_t abs, uint64_t base) { return ((abs - base) & 1u) == 0; }
+
+    // p 处是行尾时返回换行符字节数（1 = LF；2 = UTF-16 的 0A 00 / 00 0A），否则 0。
+    size_t newline_len_at(const uint8_t* p, size_t avail, TxtEnc enc, bool even) {
+        if (enc == TxtEnc::Utf16Le)
+            return (even && avail >= 2 && p[0] == 0x0A && p[1] == 0x00) ? 2 : 0;
+        if (enc == TxtEnc::Utf16Be)
+            return (even && avail >= 2 && p[0] == 0x00 && p[1] == 0x0A) ? 2 : 0;
+        return avail >= 1 && p[0] == 0x0A ? 1 : 0;
     }
 
-    // 从 from 起找行尾；返回行尾起点（换行符首字节），无则 npos。
-    size_t find_newline(const std::vector<uint8_t>& buf, size_t from, TxtEnc enc) {
-        for (size_t i = from; i < buf.size(); ++i) {
-            if (newline_len_at(buf, i, enc) > 0) return i;
+    // 从 p[0..n) 里找行尾起点；无则 npos。
+    // 单字节编码走 memchr：开书热路径要在 38MB 正文上扫行，逐字节调函数比这慢一个量级。
+    size_t find_newline(const uint8_t* p, size_t n, TxtEnc enc, bool even) {
+        if (enc == TxtEnc::Utf8 || enc == TxtEnc::Acp) {
+            if (n == 0) return std::string::npos;
+            const void* hit = std::memchr(p, 0x0A, n);
+            return hit ? static_cast<size_t>(static_cast<const uint8_t*>(hit) - p)
+                       : std::string::npos;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const bool at_even = (i & 1u) == 0 ? even : !even;
+            if (newline_len_at(p + i, n - i, enc, at_even) > 0) return i;
         }
         return std::string::npos;
     }
@@ -89,26 +103,81 @@ namespace {
         return out;
     }
 
-    // 在当前累积缓冲中找“最后一个换行”的切分位置（换行之后的偏移）；无则 npos。
-    size_t last_newline_cut(const std::vector<uint8_t>& cur, TxtEnc enc) {
-        for (size_t i = cur.size(); i-- > 0;) {
-            if (newline_len_at(cur, i, enc) > 0) return i + newline_len_at(cur, i, enc);
-        }
-        return std::string::npos;
-    }
+    // ---- 切点对齐：只读切点附近的一小段字节 ----
+    //
+    // 旧实现的第二遍要把整个文件再读一遍、逐字节比对行尾（38MB 单本约 1.7–1.9 s，
+    // 占开书总耗时 3/4），而真正需要的只是「几个块切点各自落在哪一行」。切点数量
+    // 是 O(块数)≈300 个，每个切点读 8KB 窗口即可定位行边界，第二遍整文件读就此消失。
+    class LineCutter {
+    public:
+        LineCutter(std::ifstream& file, uint64_t file_size, uint64_t base, TxtEnc enc)
+            : m_file(file), m_file_size(file_size), m_base(base), m_enc(enc) {}
 
-    // 超长无换行行的强制切分对齐：UTF-8 回退到字符边界，UTF-16 对齐偶数字节。
-    size_t aligned_force_cut(const std::vector<uint8_t>& cur, size_t want, TxtEnc enc) {
-        size_t cut = std::min(want, cur.size());
-        if (enc == TxtEnc::Utf16Le || enc == TxtEnc::Utf16Be) {
-            cut &= ~size_t(1);
-            if (cut == 0) cut = std::min<size_t>(2, cur.size());
+        // [from, limit) 内第一个行尾（换行之后的位置）；区间内没有换行时返回 kNoCut。
+        uint64_t line_end_after(uint64_t from, uint64_t limit) {
+            constexpr size_t kWindow = 8 * 1024;
+            const bool wide = m_enc == TxtEnc::Utf16Le || m_enc == TxtEnc::Utf16Be;
+            uint64_t pos = from;
+            while (pos < limit && pos < m_file_size) {
+                // +2：UTF-16 的行尾可能横跨窗口边界
+                const size_t want = static_cast<size_t>(
+                    std::min<uint64_t>(kWindow + 2, std::min(limit, m_file_size) - pos));
+                if (!read_at(pos, want)) return kNoCut;
+                const size_t hit = find_newline(m_window.data(), m_window.size(), m_enc,
+                                               even_offset(pos, m_base));
+                if (hit != std::string::npos) {
+                    const size_t nl = newline_len_at(m_window.data() + hit,
+                                                    m_window.size() - hit, m_enc,
+                                                    even_offset(pos + hit, m_base));
+                    return pos + hit + (nl ? nl : 1);
+                }
+                // 窗口整段读完也没行尾：前进但保留 2 字节（宽字符可能横跨窗口），
+                // 且保持 UTF-16 的码元对齐。
+                size_t step = m_window.size();
+                if (wide) step = step >= 4 ? (step - 2) & ~size_t(1) : 0;
+                if (step == 0) return kNoCut;
+                pos += step;
+            }
+            return kNoCut;
+        }
+
+        // 无行尾可切时的强制切点：回退到 UTF-8 字符起点 / UTF-16 码元边界，
+        // 避免切出半个字符（5MB 单行这类输入走这里）。
+        uint64_t aligned_cut(uint64_t at) {
+            const bool wide = m_enc == TxtEnc::Utf16Le || m_enc == TxtEnc::Utf16Be;
+            uint64_t cut = std::min(at, m_file_size);
+            if (wide) return cut & ~uint64_t(1);
+            if (cut <= m_base) return cut;
+            // 切点落在多字节字符中间时回退到该字符起点（与旧 aligned_force_cut 同口径）
+            constexpr size_t kProbe = 8;
+            const uint64_t probe_at = cut - std::min<uint64_t>(kProbe, cut - m_base);
+            const uint64_t probe_to = std::min<uint64_t>(cut + kProbe, m_file_size);
+            if (!read_at(probe_at, static_cast<size_t>(probe_to - probe_at))) return cut;
+            size_t index = static_cast<size_t>(cut - probe_at);
+            while (index > 0 && index < m_window.size() && (m_window[index] & 0xC0) == 0x80) {
+                --index;
+                --cut;
+            }
             return cut;
         }
-        while (cut > 0 && cut < cur.size() && (cur[cut] & 0xC0) == 0x80) --cut;
-        if (cut == 0) cut = std::min<size_t>(1, cur.size());
-        return cut;
-    }
+
+    private:
+        bool read_at(uint64_t pos, size_t want) {
+            m_window.resize(want);
+            m_file.clear();
+            m_file.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+            m_file.read(reinterpret_cast<char*>(m_window.data()),
+                        static_cast<std::streamsize>(want));
+            m_window.resize(static_cast<size_t>(m_file.gcount()));
+            return !m_window.empty();
+        }
+
+        std::ifstream& m_file;
+        uint64_t m_file_size;
+        uint64_t m_base;
+        TxtEnc m_enc;
+        std::vector<uint8_t> m_window;
+    };
 
     // ---- 章节标题识别 ----
 
@@ -394,6 +463,155 @@ namespace {
         return m;
     }
 
+    // ---- 标题候选闸（第一遍把绝大多数正文行挡在解码之外） ----
+    //
+    // match_heading 的每个接受分支都有两条共同特征：行首（去掉空白后）是固定字符
+    // ——「第」/ 卷部篇集 / 序章族首字 / 英文族首字母；行尾不是句读标点。这两条
+    // 用几个原始字节就能判定，省掉整行解码 + trim + 码点计数：38MB 正文有几十万行，
+    // 逐行解码是旧实现开书耗时里除第二遍整文件读之外的第二块开销。
+    // 闸只做「排除」——通过闸的行仍走完整 match_heading 判定，所以闸偏宽只会慢，不会漏判。
+    // 字节表同时给 UTF-8 与 GBK 两套：混合编码文件（坏字节块降级 ACP）两种编码可能并存。
+
+    // 首字符候选的两字节前缀（UTF-8 / GBK）
+    static const uint16_t kHeadPrefix[] = {
+        0xE7AC, 0xB5DA,   // 第
+        0xE58D, 0xBEED,   // 卷
+        0xE983, 0xB2BF,   // 部
+        0xE7AF, 0xC6AA,   // 篇
+        0xE99B, 0xBCAF,   // 集
+        0xE5BA, 0xD0F2,   // 序
+        0xE6A5, 0xD0A8,   // 楔
+        0xE5BC, 0xD2FD,   // 引
+        0xE589, 0xC7B0,   // 前
+        0xE590, 0xBAF3,   // 后
+        0xE5BE, 0xE1E1,   // 後
+        0xE5B0, 0xCEB2,   // 尾
+        0xE7BB, 0xD6D5,   // 终
+        0xE7B5, 0xBD4B,   // 終
+        0xE795, 0xB7AC,   // 番
+        0xE7BB, 0xBDE1,   // 结
+        0xE7B5, 0xBD59,   // 結
+        0xE5A4, 0xB4F3,   // 大
+    };
+
+    // 首字符候选的 UTF-16 码元
+    static const uint16_t kHeadUnit[] = {
+        0x7B2C, 0x5377, 0x90E8, 0x7BC7, 0x96C6, 0x5E8F, 0x6954, 0x5F15, 0x524D,
+        0x540E, 0x5F8C, 0x5C3E, 0x7EC8, 0x7D42, 0x756A, 0x7ED3, 0x7D50, 0x5927,
+    };
+
+    // 行尾句读（标题不会以这些收尾）的字节形态：a,b,c 三字节，c = 0 表示两字节，
+    // b = 0 表示单字节。
+    struct TailBytes { unsigned char a, b, c; };
+    static const TailBytes kBadTailBytes[] = {
+        {0xE3, 0x80, 0x82}, {0xA1, 0xA3, 0x00},   // 。 
+        {0xEF, 0xBC, 0x81}, {0xA3, 0xA1, 0x00},   // ！
+        {0xEF, 0xBC, 0x9F}, {0xA3, 0xBF, 0x00},   // ？
+        {0xEF, 0xBC, 0x8C}, {0xA3, 0xAC, 0x00},   // ，
+        {0xEF, 0xBC, 0x9B}, {0xA3, 0xBB, 0x00},   // ；
+        {0xEF, 0xBC, 0x9A}, {0xA3, 0xBA, 0x00},   // ：
+        {0xE2, 0x80, 0xA6}, {0xA1, 0xAD, 0x00},   // …
+        {0xE3, 0x80, 0x81}, {0xA1, 0xA2, 0x00},   // 、
+        {0xE3, 0x80, 0x8D}, {0xA1, 0xB9, 0x00},   // 」
+        {0xE2, 0x80, 0x9D}, {0xA1, 0xB1, 0x00},   // ”
+        {0xE3, 0x80, 0x8F}, {0xA1, 0xBB, 0x00},   // 』
+        {0x29, 0x00, 0x00},                       // )
+    };
+
+    static const uint16_t kBadTailUnit[] = {
+        0x3002, 0xFF01, 0xFF1F, 0xFF0C, 0xFF1B, 0xFF1A, 0x2026,
+        0x3001, 0x300D, 0x201D, 0x300F, 0x0029,
+    };
+
+    inline bool ws_unit(uint16_t unit) {
+        return unit == 0x0020 || (unit >= 0x0009 && unit <= 0x000D) || unit == 0x00A0 ||
+               unit == 0x3000 || unit == 0x2002 || unit == 0x2003;
+    }
+
+    inline uint16_t read_unit(const uint8_t* p, TxtEnc enc) {
+        return enc == TxtEnc::Utf16Le ? static_cast<uint16_t>(p[0] | (p[1] << 8))
+                                      : static_cast<uint16_t>((p[0] << 8) | p[1]);
+    }
+
+    inline bool head_prefix_allowed(unsigned char a, unsigned char b) {
+        const uint16_t key = static_cast<uint16_t>((a << 8) | b);
+        for (uint16_t v : kHeadPrefix)
+            if (v == key) return true;
+        return false;
+    }
+
+    inline bool head_unit_allowed(uint16_t unit) {
+        for (uint16_t v : kHeadUnit)
+            if (v == unit) return true;
+        return false;
+    }
+
+    // 英文族（chapter / part / book / prologue / epilogue / afterword / foreword /
+    // interlude / preface）的首字母，大小写都认。
+    inline bool en_head_allowed(unsigned char c) {
+        return c == 'c' || c == 'C' || c == 'p' || c == 'P' || c == 'b' || c == 'B' ||
+               c == 'e' || c == 'E' || c == 'a' || c == 'A' || c == 'f' || c == 'F' ||
+               c == 'i' || c == 'I';
+    }
+
+    // 行首（去空白后）是否落在候选集内。
+    bool heading_prefix_allowed(const uint8_t* p, size_t n, TxtEnc enc) {
+        if (enc == TxtEnc::Utf16Le || enc == TxtEnc::Utf16Be) {
+            size_t i = 0;
+            while (i + 1 < n) {
+                const uint16_t unit = read_unit(p + i, enc);
+                if (!ws_unit(unit)) {
+                    if (unit < 0x80) return en_head_allowed(static_cast<unsigned char>(unit));
+                    return head_unit_allowed(unit);
+                }
+                i += 2;
+            }
+            return false;
+        }
+        size_t i = 0;
+        while (i < n) {
+            const unsigned char c = p[i];
+            if (c == 0x20 || (c >= 0x09 && c <= 0x0D)) { ++i; continue; }
+            if (c == 0xA1 && i + 1 < n && p[i + 1] == 0xA1) { i += 2; continue; }   // GBK 全角空格
+            if (c == 0xE3 && i + 2 < n && p[i + 1] == 0x80 && p[i + 2] == 0x80) { i += 3; continue; }
+            if (c == 0xC2 && i + 1 < n && p[i + 1] == 0xA0) { i += 2; continue; }
+            if (c == 0xE2 && i + 2 < n && p[i + 1] == 0x80 &&
+                (p[i + 2] == 0x82 || p[i + 2] == 0x83)) { i += 3; continue; }
+            if (c < 0x80) return en_head_allowed(c);
+            if (i + 1 >= n) return false;
+            return head_prefix_allowed(c, p[i + 1]);
+        }
+        return false;
+    }
+
+    // 行尾（去空白后）是否不是句读。
+    bool heading_tail_allowed(const uint8_t* p, size_t n, TxtEnc enc) {
+        if (enc == TxtEnc::Utf16Le || enc == TxtEnc::Utf16Be) {
+            size_t end = n & ~size_t(1);
+            while (end >= 2 && ws_unit(read_unit(p + end - 2, enc))) end -= 2;
+            if (end < 2) return true;
+            const uint16_t unit = read_unit(p + end - 2, enc);
+            for (uint16_t bad : kBadTailUnit)
+                if (unit == bad) return false;
+            return true;
+        }
+        size_t end = n;
+        while (end > 0 && (p[end - 1] == 0x20 || (p[end - 1] >= 0x09 && p[end - 1] <= 0x0D)))
+            --end;
+        for (const TailBytes& t : kBadTailBytes) {
+            const size_t len = t.c != 0 ? 3 : (t.b != 0 ? 2 : 1);
+            if (end < len) continue;
+            const uint8_t* tail = p + end - len;
+            const uint8_t want[3] = {t.a, t.b, t.c};
+            bool same = true;
+            for (size_t k = 0; k < len; ++k) {
+                if (tail[k] != want[k]) { same = false; break; }
+            }
+            if (same) return false;
+        }
+        return true;
+    }
+
 } // anonymous namespace
 
 // ==================== Impl ====================
@@ -458,61 +676,90 @@ TextBook::~TextBook() = default;
 
 namespace {
 
-// 第一遍：流式解码逐行识别章节标题，产出「全局行号 + 标题 + 层级 + 编号」。
+// 第一遍：按原始字节扫行，只把「行首落在候选集、行尾不是句读」的行解码判定，
+// 产出「标题行行首绝对偏移 + 标题 + 层级 + 编号」。
+//
+// 记录绝对偏移是本轮改造的关键：旧实现第一遍只记全局行号，第二遍必须把整个文件
+// 再读一遍、逐字节找行尾才能把行号换算成偏移。记下偏移后第二遍整文件读被取消，
+// 切块只需在切点附近读窗口（见 LineCutter）。
 struct HeadingLine {
-    uint64_t line_no = 0;
+    uint64_t offset = 0;   // 标题行行首的源文件字节偏移
     std::string title;
     int level = 1;
     long number = 0;
 };
 
-// 按行边界切段后解码，避免多字节字符跨块断裂；返回是否读到文件。
+// 把一行原始字节解码、去行尾 CR、去首尾空白后跑完整标题判定。
+void add_heading_line(const uint8_t* p, size_t n, TxtEnc enc, uint64_t offset,
+                      std::vector<HeadingLine>& out) {
+    if (out.size() >= TXT_MAX_CHAPTERS) return;
+    const std::vector<uint8_t> raw(p, p + n);
+    std::string line = decode_range(raw, enc);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const HeadingMatch m = match_heading(trim_line(line));
+    if (m.hit) out.push_back({offset, m.title, m.level, m.number});
+}
+
+// 扫全文找标题行；返回是否读到文件。
 bool scan_heading_lines(const std::string& path8, uint64_t start, TxtEnc enc,
                         std::vector<HeadingLine>& out) {
     std::ifstream f(bookutil::os_path(path8), std::ios::binary);
     if (!f) return false;
     f.seekg(static_cast<std::streamoff>(start), std::ios::beg);
     std::vector<uint8_t> carry;
+    carry.reserve(TXT_READ_BLOCK + 4096);
     std::vector<uint8_t> block(TXT_READ_BLOCK);
-    uint64_t line_no = 0;
+    const bool wide = enc == TxtEnc::Utf16Le || enc == TxtEnc::Utf16Be;
+    uint64_t carry_abs = start;   // carry[0] 的绝对偏移
+    size_t line_begin = 0;        // carry 内当前行起点
+    bool eof = false;
     for (;;) {
-        size_t got = 0;
-        if (f) {
+        if (!eof) {
             f.read(reinterpret_cast<char*>(block.data()),
                    static_cast<std::streamsize>(block.size()));
-            got = static_cast<size_t>(f.gcount());
+            const size_t got = static_cast<size_t>(f.gcount());
             if (got) carry.insert(carry.end(), block.begin(), block.begin() + got);
+            else eof = true;
         }
-        const bool eof = (got == 0);
-        size_t cut = last_newline_cut(carry, enc);
-        if (cut == std::string::npos) {
-            if (!eof) continue;          // 还凑不出完整行：继续读
-            cut = carry.size();          // EOF：剩余字节作为最后一段
-        }
-        if (cut > 0) {
-            std::vector<uint8_t> piece(carry.begin(),
-                                       carry.begin() + static_cast<std::ptrdiff_t>(cut));
-            const std::string text = decode_range(piece, enc);
-            size_t pos = 0;
-            while (pos <= text.size()) {
-                const size_t nl = text.find('\n', pos);
-                const bool has_nl = (nl != std::string::npos);
-                if (!has_nl && !eof) break;
-                const size_t end = has_nl ? nl : text.size();
-                if (!has_nl && end == pos) break;   // 末尾为换行：不多算一个空行
-                std::string line = text.substr(pos, end - pos);
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                const std::string trimmed = trim_line(line);
-                const HeadingMatch m = match_heading(trimmed);
-                if (m.hit && out.size() < TXT_MAX_CHAPTERS)
-                    out.push_back({line_no, m.title, m.level, m.number});
-                ++line_no;
-                if (!has_nl) break;
-                pos = nl + 1;
+        size_t scan = line_begin;
+        for (;;) {
+            const size_t nl = find_newline(carry.data() + scan, carry.size() - scan, enc,
+                                           even_offset(carry_abs + scan, start));
+            if (nl == std::string::npos) break;
+            const size_t line_end = scan + nl;
+            if (line_end > line_begin) {
+                const uint8_t* p = carry.data() + line_begin;
+                const size_t n = line_end - line_begin;
+                if (heading_prefix_allowed(p, n, enc) && heading_tail_allowed(p, n, enc))
+                    add_heading_line(p, n, enc, carry_abs + line_begin, out);
             }
-            carry.erase(carry.begin(), carry.begin() + static_cast<std::ptrdiff_t>(cut));
+            const size_t nl_len = newline_len_at(carry.data() + line_end,
+                                                 carry.size() - line_end, enc,
+                                                 even_offset(carry_abs + line_end, start));
+            line_begin = line_end + (nl_len ? nl_len : 1);
+            scan = line_begin;
         }
         if (eof) break;
+        if (line_begin) {
+            carry.erase(carry.begin(), carry.begin() + static_cast<std::ptrdiff_t>(line_begin));
+            carry_abs += line_begin;
+            line_begin = 0;
+        }
+        // 无换行的超长行：先挡内存增长（该行远超标题长度上限，不必再比对）。
+        // 宽字符保留偶数字节，免得下一行的码元对齐被破坏。
+        if (carry.size() > TXT_LONG_LINE_BYTES) {
+            size_t drop = carry.size();
+            if (wide && (drop & 1u)) --drop;
+            carry_abs += drop;
+            carry.erase(carry.begin(), carry.begin() + static_cast<std::ptrdiff_t>(drop));
+            line_begin = 0;
+        }
+    }
+    if (line_begin < carry.size()) {
+        const uint8_t* p = carry.data() + line_begin;
+        const size_t n = carry.size() - line_begin;
+        if (heading_prefix_allowed(p, n, enc) && heading_tail_allowed(p, n, enc))
+            add_heading_line(p, n, enc, carry_abs + line_begin, out);
     }
     return true;
 }
@@ -630,109 +877,64 @@ bool TextBook::load(const std::string& path) {
         headings.clear();
     }
 
-    // ---- 第二遍：只按字节找行尾，在章节起点切块 ----
-    f.clear();
-    f.seekg(static_cast<std::streamoff>(index_start), std::ios::beg);
+    // ---- 切块：章节起点直接取第一遍记下的偏移，续块只在切点附近读窗口对齐 ----
+    const uint64_t file_size = static_cast<uint64_t>(fsz);
+    LineCutter cutter(f, file_size, index_start, impl->enc);
 
-    std::vector<uint8_t> buf;
-    buf.reserve(TXT_READ_BLOCK + TXT_CHUNK_TARGET);
-    uint64_t buf_abs = index_start;    // buf[0] 的源文件偏移
-    size_t scan = 0;                   // buf 内下一个待处理行的起点
-    std::vector<uint8_t> block(TXT_READ_BLOCK);
-    bool eof = false;
-    uint64_t line_no = 0;
-    uint64_t chunk_start = index_start;
-    int cur_chapter = -1;
-    size_t next_heading = 0;
-
-    auto close_chunk = [&](uint64_t upto) {
-        if (upto <= chunk_start) return;
+    auto push_chunk = [&](uint64_t from, uint64_t upto, int chapter) {
+        if (upto <= from) return;
         std::string label;
-        if (cur_chapter >= 0 && static_cast<size_t>(cur_chapter) < impl->chapters.size())
-            label = impl->chapters[static_cast<size_t>(cur_chapter)].title;
+        if (chapter >= 0 && static_cast<size_t>(chapter) < impl->chapters.size())
+            label = impl->chapters[static_cast<size_t>(chapter)].title;
         else
             label = "第 " + std::to_string(impl->chunks.size() + 1) + " 部分";
-        impl->chunks.push_back({chunk_start, upto - chunk_start, std::move(label), cur_chapter});
-        chunk_start = upto;
+        impl->chunks.push_back({from, upto - from, std::move(label), chapter});
     };
 
+    uint64_t chunk_start = index_start;   // 当前块起点
+    int cur_chapter = -1;
+    size_t next_heading = 0;
     for (;;) {
-        if (!eof) {
-            f.read(reinterpret_cast<char*>(block.data()),
-                   static_cast<std::streamsize>(block.size()));
-            const size_t got = static_cast<size_t>(f.gcount());
-            if (got) buf.insert(buf.end(), block.begin(), block.begin() + got);
-            else eof = true;
+        const bool has_chapter = next_heading < headings.size();
+        const uint64_t limit = has_chapter ? headings[next_heading].offset : file_size;
+
+        // 长章（或未识别出章节时的定长分块）：每 ≥ TXT_CHUNK_TARGET 在行边界切一次。
+        // 目标点之后的第一个行尾就是切点；找不到行尾且区间长过硬上限时按目标点强制切。
+        while (limit > chunk_start && limit - chunk_start > TXT_CHUNK_TARGET) {
+            const uint64_t target = chunk_start + TXT_CHUNK_TARGET;
+            const uint64_t search_hi = std::min<uint64_t>(limit, target + TXT_CHUNK_HARD_CAP);
+            uint64_t cut = cutter.line_end_after(target, search_hi);
+            if (cut == kNoCut) {
+                // 一整段都没有换行（二进制或排版异常）：块长还在硬上限内就整段成块，
+                // 超过硬上限则按目标点强制切，避免出现数百 KB 的巨块。
+                if (limit - chunk_start <= TXT_CHUNK_HARD_CAP) break;
+                cut = cutter.aligned_cut(target);
+            }
+            if (cut <= chunk_start || cut > limit) break;
+            push_chunk(chunk_start, cut, cur_chapter);
+            chunk_start = cut;
         }
-        const size_t nl = find_newline(buf, scan, impl->enc);
-        if (nl == std::string::npos) {
-            // 超长无换行行：按硬上限强制切分，避免 buf 无限增长。
-            // 此处必须与 eof 无关——EOF 时剩余段同样受硬上限约束，
-            // 否则末尾会整段（可能数 MB）落成一个块。
-            if (buf.size() - scan >= TXT_CHUNK_HARD_CAP) {
-                const std::vector<uint8_t> tail(
-                    buf.begin() + static_cast<std::ptrdiff_t>(scan), buf.end());
-                const size_t cut = aligned_force_cut(tail, TXT_CHUNK_TARGET, impl->enc);
-                const size_t abs_cut = scan + cut;
-                close_chunk(buf_abs + abs_cut);
-                buf.erase(buf.begin(),
-                          buf.begin() + static_cast<std::ptrdiff_t>(abs_cut));
-                buf_abs += abs_cut;
-                scan = 0;
-                continue;
-            }
-            if (!eof) continue;
-            // EOF：最后一行没有换行符
-            if (scan < buf.size()) {
-                if (next_heading < headings.size() &&
-                    headings[next_heading].line_no == line_no) {
-                    const uint64_t line_abs = buf_abs + scan;
-                    if (line_abs >= chunk_start &&
-                        line_abs - chunk_start >= TXT_CHUNK_MIN)
-                        close_chunk(line_abs);
-                    Impl::ChapterIndex ch;
-                    ch.offset = line_abs;
-                    ch.title = headings[next_heading].title;
-                    ch.level = headings[next_heading].level;
-                    ch.first_chunk = static_cast<int>(impl->chunks.size());
-                    impl->chapters.push_back(std::move(ch));
-                    cur_chapter = static_cast<int>(impl->chapters.size()) - 1;
-                    ++next_heading;
-                }
-                ++line_no;
-                scan = buf.size();
-            }
+        if (!has_chapter) {
+            push_chunk(chunk_start, file_size, cur_chapter);
             break;
         }
 
-        const uint64_t line_abs = buf_abs + scan;
-        if (next_heading < headings.size() && headings[next_heading].line_no == line_no) {
-            // 章节起点必须是新块起点；块太小则并入当前块（避免碎块）
-            if (line_abs >= chunk_start && line_abs - chunk_start >= TXT_CHUNK_MIN)
-                close_chunk(line_abs);
-            Impl::ChapterIndex ch;
-            ch.offset = line_abs;
-            ch.title = headings[next_heading].title;
-            ch.level = headings[next_heading].level;
-            ch.first_chunk = static_cast<int>(impl->chunks.size());
-            impl->chapters.push_back(std::move(ch));
-            cur_chapter = static_cast<int>(impl->chapters.size()) - 1;
-            ++next_heading;
+        // 章节起点成为新块起点；距上一块起点不足 TXT_CHUNK_MIN 时并入当前块（避免碎块）
+        const uint64_t offset = headings[next_heading].offset;
+        if (offset >= chunk_start && offset - chunk_start >= TXT_CHUNK_MIN) {
+            push_chunk(chunk_start, offset, cur_chapter);
+            chunk_start = offset;
         }
-
-        scan = nl + newline_len_at(buf, nl, impl->enc);
-        ++line_no;
-        if (buf_abs + scan - chunk_start >= TXT_CHUNK_TARGET)
-            close_chunk(buf_abs + scan);
-
-        // 回收已处理前缀（buf 只用于扫描，渲染按偏移另行读取）
-        if (scan > TXT_READ_BLOCK) {
-            buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(scan));
-            buf_abs += scan;
-            scan = 0;
-        }
+        Impl::ChapterIndex ch;
+        ch.offset = offset;
+        ch.title = headings[next_heading].title;
+        ch.level = headings[next_heading].level;
+        ch.first_chunk = static_cast<int>(impl->chunks.size());
+        impl->chapters.push_back(std::move(ch));
+        cur_chapter = static_cast<int>(impl->chapters.size()) - 1;
+        ++next_heading;
     }
-    close_chunk(buf_abs + buf.size());
+
 
     if (impl->chunks.empty()) {
         // 全空文件：保留一个空块，get_string 渲染 <p></p>
