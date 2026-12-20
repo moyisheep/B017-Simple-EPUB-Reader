@@ -3263,6 +3263,17 @@ wxWindow* create_host(wxWindow* parent) {
             e.Skip();
             return;
         }
+        // v7 搜索结果导航：n / N（Back 用 Shift）与 F3 / Shift+F3 都在当前搜索会话的
+        // 命中之间前后跳；浮层关闭后仍然有效（close_find_bar_impl 不再清命中集）。
+        // 只在有书、不在主页、且未按 Ctrl/Alt 时吃键——避免影响输入与其它快捷键。
+        if (g_host.active->book && !g_host.active->homeActive && !e.ControlDown() &&
+            !e.AltDown()) {
+            const int key = e.GetKeyCode();
+            if (key == 'N' || key == WXK_F3) {
+                find_next_impl(!e.ShiftDown());   // n / F3 = 下一条；N / Shift+F3 = 上一条
+                return;
+            }
+        }
         // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
         if (g_host.active->homeActive) {
             const int key = e.GetKeyCode();
@@ -3571,6 +3582,8 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.findText->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
         if (e.GetKeyCode() == WXK_ESCAPE) { close_find_bar_impl(); return; }
+        // F3 / Shift+F3：在字段里也能跳命中（n/N 在字段里必须当文本输入，不能抢）。
+        if (e.GetKeyCode() == WXK_F3) { find_next_impl(!e.ShiftDown()); return; }
         e.Skip();
     });
     g_host.findText->Bind(wxEVT_KILL_FOCUS, [](wxFocusEvent&) {

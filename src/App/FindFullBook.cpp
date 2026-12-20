@@ -104,9 +104,17 @@ void refresh_find_state()
 {
     if (!g_host.findHits) return;
     const int n = static_cast<int>(g_host.active->hitOffsets.size());
-    // 全书模式在进度行展示总数；字段右侧的本章计数属于旧一章的残留，清空。
+    // 全书模式：进度行给总数，字段右侧给「当前 / 总数」（与本章同口径，n/N 导航
+    // 时浮层里就能看到走到第几条；未选中时留空）。
     if (g_host.fbsModeFull) {
-        g_host.findCountText.clear();
+        const int total = static_cast<int>(g_host.fbsHits.size());
+        const int cur = g_host.findHits ? g_host.findHits->GetSelection() : -1;
+        if (total > 0 && cur >= 0 && cur < total) {
+            const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
+            g_host.findCountText = wxString::Format(fmt, cur + 1, total);
+        } else {
+            g_host.findCountText.clear();
+        }
     } else if (n > 0) {
         const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
         g_host.findCountText = wxString::Format(fmt, g_host.active->findSel + 1, n);
@@ -140,17 +148,67 @@ void jump_to_hit_impl()
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
-// ---- moved from wx_portable_host.cpp line 3513 ----
+// ---- 搜索结果导航单一出口：n / N（以及 F3 / Shift+F3）都走这里 ----------------
+// 两种会话分开推进，都按文档顺序：
+//   · 全书模式：命中集在 g_host.fbsHits（Searcher 出来的顺序即章节 + 章内偏移顺序）；
+//   · 章节内模式：命中集在 active->hitOffsets。
+// 旧实现只有第二条：全书模式下 hitOffsets 恒为空 → 落到 run_find_impl() →
+// start_fullbook_impl() 重扫全书并跳回第 1 条，这就是「点一次就回不去下一条」。
+// 到末尾**回绕**（%n），回绕时状态栏给一行提示；浮层关着时每步也给一行位置提示
+// （浮层关掉后没有别的可见反馈）。
+static void find_status_hint(const char* key, int cur, int total)
+{
+    if (!key) return;
+    const wxString fmt = wxString::FromUTF8(std::string(lang::tr(key)).c_str());
+    set_status_text(std::string(wxString::Format(fmt, cur, total).utf8_str()));
+}
+
 void find_next_impl(bool forward)
 {
-    if (g_host.active->hitOffsets.empty()) { run_find_impl(); return; }
+    if (g_host.fbsModeFull) {
+        if (g_host.fbsHits.empty()) { run_find_impl(); return; }
+        const int n = static_cast<int>(g_host.fbsHits.size());
+        const int cur = g_host.findHits ? g_host.findHits->GetSelection() : -1;
+        int next = 0;
+        bool wrapped = false;
+        if (cur < 0 || cur >= n) {
+            next = forward ? 0 : n - 1;      // 无选中：正向从首条、反向从末条起算
+        } else {
+            next = forward ? (cur + 1) % n : (cur - 1 + n) % n;
+            wrapped = n > 1 && (forward ? next == 0 : next == n - 1);
+        }
+        if (g_host.findHits) g_host.findHits->SetSelection(next);
+        jump_fullbook_hit_impl(next);
+        refresh_find_state();
+        const bool barShown = g_host.findBar && g_host.findBar->IsShown();
+        if (wrapped) find_status_hint("ui.find.wrapped", next + 1, n);
+        else if (!barShown) find_status_hint("ui.find.jump_info", next + 1, n);
+        return;
+    }
+
+    if (g_host.active->hitOffsets.empty()) {
+        // 没有会话：浮层里有查询词就先跑一次；没有查询词时必须给出可见提示，
+        // 不许静默什么都不做（CREW「禁止静默失败路径」）。
+        const std::string q = g_host.findText
+                                  ? std::string(g_host.findText->GetValue().utf8_str())
+                                  : std::string();
+        if (q.empty()) {
+            set_status_text(std::string(lang::tr("ui.find.no_session")));
+            return;
+        }
+        run_find_impl();
+        return;
+    }
     const int n = static_cast<int>(g_host.active->hitOffsets.size());
     int next = g_host.active->findSel;
+    if (next < 0 || next >= n) next = forward ? -1 : 0;
     next = forward ? (next + 1) % n : (next - 1 + n) % n;
+    const bool wrapped = n > 1 && (forward ? next == 0 : next == n - 1);
     g_host.active->findSel = next;
-    g_host.findHits->SetSelection(next);
+    if (g_host.findHits) g_host.findHits->SetSelection(next);
     jump_to_hit_impl();
     refresh_find_state();
+    if (wrapped) find_status_hint("ui.find.wrapped", next + 1, n);
 }
 
 // ---- moved from wx_portable_host.cpp line 3527 ----
@@ -329,7 +387,9 @@ void position_find_float()
 // ---- moved from wx_portable_host.cpp line 3674 ----
 void close_find_bar_impl()
 {
-    cancel_fullbook_impl();  // A1-1：收起浮层即终止在扫的全书扫描，不留后台回调
+    // v7：收起浮层**不清命中集**——n/N 在浮层关闭后仍要在同一会话里前后跳。
+    // 在扫的全书扫描也让它跑完（结果对关闭后的导航同样有效）；换书、换查询、
+    // 切标签三条路径会显式 cancel_fullbook_impl() 清场。
     if (g_host.findFocusTimer) g_host.findFocusTimer->Stop();
     if (g_host.findBar) g_host.findBar->Hide();
     if (g_host.canvas) g_host.canvas->SetFocus();

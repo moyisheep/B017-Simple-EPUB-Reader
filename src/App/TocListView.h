@@ -16,6 +16,7 @@
 
 #include "../Core/Theme.h"
 #include "TocModel.h"
+#include "UiKit.h"   // v7：过滤框的 1px 输入承接器（TextSink）/ 自绘光标（CaretBlink）
 
 class TocListView : public wxPanel {
 public:
@@ -26,6 +27,19 @@ public:
     std::function<void()> OnLeave;
 
     explicit TocListView(wxWindow* parent);
+
+    // ---- v7：目录内过滤（面板顶部常驻过滤框）--------------------------------
+    // 输入即时过滤（不区分大小写的子串）；Esc 只清过滤、不关面板；
+    // 清空后行序与滚动位置回到过滤前（m_topBeforeFilter）。
+    void SetFilter(const std::string& query);
+    // 等价于在过滤框里输入（写入 1px 承接器 → on_change）：测试钩子走真实输入路径。
+    void SetFilterText(const std::string& query);
+    const std::string& GetFilter() const { return m_filter; }
+    int FilterKept() const { return m_plan.kept; }       // 过滤后行数（0 = 未过滤）
+    int FilterMatches() const { return m_plan.matches; }  // 标签命中条数
+    int ScrollTop() const { return m_top; }             // 首行下标（钩子取证用）
+    void FocusFilter();
+    bool FilterFocused() const;
 
     void SetModel(toc_model::Model model);
     const toc_model::Model& GetModel() const { return m_model; }
@@ -41,6 +55,7 @@ public:
     void ToggleNode(int node);
 
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
+    int NodeAtRow(int row) const;          // 可见行号 → 节点（钩子取证/过滤断言）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
     void ApplyTheme() { Refresh(false); }
 
@@ -62,7 +77,23 @@ private:
     int TitleGap() const { return Em() / 2; }              // 编号列→标题 0.5em
     void RebuildAxis(wxDC& dc);
     ColumnAxis Axis() const { return m_axis; }
-    int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
+    // 行区从过滤框下方开始：VisRows/RowAt/绘制原点/滚动条全部换到同一个内缩值，
+    // 否则过滤框会压住第一行、滚动条拇指也会错位。
+    int FilterH() const { return std::max(28, static_cast<int>(36 * DpiS())); }
+    int ListTop() const { return FilterH(); }
+    int FieldH() const { return std::max(20, static_cast<int>(24 * DpiS())); }
+    wxRect FilterRect() const;
+    void DrawFilterBar(wxDC& dc);
+    void ApplyFilterRows();                                  // 按过滤态重算可见行
+    void OnFilterChanged();                                  // 承接器文本变化 → 应用过滤
+    bool OnFilterKey(wxKeyEvent& e);                         // Esc/↑↓/Enter/组字
+    void UpdateSinkCaret();                                  // 把 1px 承接器摆到光标处
+    int CaretShift(wxDC& dc, const wxRect& field) const;     // 长串向右滚，让插入点可见
+    int VisRows() const
+    {
+        const int listH = std::max(1, GetClientSize().GetHeight() - ListTop());
+        return std::max(1, listH / RowH());
+    }
     int BarW() const { return std::max(4, static_cast<int>(6 * DpiS())); }
     bool BarShown() const { return static_cast<int>(m_rows.size()) > VisRows(); }
     int MaxTop() const { return std::max(0, static_cast<int>(m_rows.size()) - VisRows()); }
@@ -106,4 +137,12 @@ private:
     int m_top = 0;
     bool m_dragBar = false;
     int m_dragOffset = 0;
+
+    // v7 过滤态：过滤串（UTF-8）+ 保留位图；m_topBeforeFilter 只在「过滤中」有效。
+    std::string m_filter;
+    toc_model::FilterPlan m_plan;
+    int m_topBeforeFilter = -1;
+    uikit::TextSink m_sink;      // 1px 原生编辑承接器：IME/选区/剪贴板
+    uikit::CaretBlink m_caret;   // 自绘光标闪烁
+    wxString m_caretKey;         // 光标位置签名（避免每帧重新摆承接器）
 };

@@ -239,6 +239,83 @@ int main()
         CHECK(toc_model::inline_prefix(spaced).empty());
     }
 
+    // ---- v7：目录内过滤（不区分大小写子串；命中 + 祖先链 + 当前链）----------------
+    // 1200 章平铺目录：只有一个标签含「独有词」，且它在第 900 章之后——与验收判据同形。
+    {
+        std::vector<int> p, sp;
+        std::vector<std::string> lab, kk, hr;
+        for (int i = 0; i < 1200; ++i) {
+            p.push_back(-1);
+            sp.push_back(i);
+            lab.push_back("第" + std::to_string(i + 1) + "章 风起");
+            kk.push_back("k" + std::to_string(i));
+            hr.push_back("c" + std::to_string(i) + ".xhtml");
+        }
+        lab[906] = "第907章 独有词";   // 只在第 900+ 章出现
+        Model big;
+        toc_model::build(big, p, sp, lab, kk, hr, 1200);
+        toc_model::finalize(big);
+        CHECK(big.nodes.size() == 1200);
+
+        toc_model::FilterPlan plan = toc_model::filter_nodes(big, "独有词", -1);
+        CHECK(plan.matches == 1);
+        CHECK(plan.kept == 1);                     // 顶级条目无祖先，也没有当前章
+        CHECK(plan.keep[906] != 0);
+        std::vector<Row> keptRows;
+        toc_model::visible_rows_kept(big, plan.keep, keptRows);
+        CHECK(keptRows.size() == 1);
+        CHECK(keptRows.size() == 1 && keptRows[0].node == 906);
+
+        // 当前章节链并入保留集：当前章在第 100 章，查询只命中第 907 章 → 两行都在。
+        const int current = 99;
+        plan = toc_model::filter_nodes(big, "独有词", current);
+        CHECK(plan.matches == 1);
+        CHECK(plan.kept == 2);
+        toc_model::visible_rows_kept(big, plan.keep, keptRows);
+        CHECK(keptRows.size() == 2);
+        CHECK(keptRows.size() == 2 && keptRows[0].node == current);   // 先序：当前章在前
+        CHECK(keptRows.size() == 2 && keptRows[1].node == 906);
+
+        // 边界：空过滤串 → 全 0（调用方回落完整列表，不能把"清空"当"全部命中"）。
+        plan = toc_model::filter_nodes(big, "", current);
+        CHECK(plan.matches == 0);
+        CHECK(plan.kept == 0);
+        CHECK(plan.keep.size() == 1200);
+        toc_model::visible_rows_kept(big, plan.keep, keptRows);
+        CHECK(keptRows.empty());
+
+        // 反向：无匹配且无当前章 → 一行都不留（界面显示"无匹配目录项"）。
+        plan = toc_model::filter_nodes(big, "绝不存在的串", -1);
+        CHECK(plan.matches == 0);
+        CHECK(plan.kept == 0);
+        // 反向：query 比标签长 → 不命中（防越界读）
+        CHECK(toc_model::find_match("短", "比标签更长的查询串") == std::string::npos);
+    }
+
+    // 层级：命中的子项必须带出祖先链（否则编号断裂、看不出归属）；且过滤视图忽略折叠态。
+    {
+        toc_model::FilterPlan plan = toc_model::filter_nodes(m, "B.1.1", -1);
+        CHECK(plan.matches == 1);
+        CHECK(plan.kept == 3);                    // B → B.1 → B.1.1
+        CHECK(plan.keep[1] && plan.keep[2] && plan.keep[3]);
+        CHECK(!plan.keep[0] && !plan.keep[4] && !plan.keep[5]);
+        toc_model::collapse_all(m);               // 折叠态不复位也不能把命中藏起来
+        std::vector<Row> keptRows;
+        toc_model::visible_rows_kept(m, plan.keep, keptRows);
+        CHECK(keptRows.size() == 3);
+        CHECK(keptRows.size() == 3 && keptRows[0].node == 1 && keptRows[2].node == 3);
+    }
+
+    // 匹配口径：ASCII 大小写不敏感；CJK 逐字节比较（不做拼音、不做归一化）。
+    {
+        CHECK(toc_model::find_match("Chapter 5 Tide", "chapter") == 0);
+        CHECK(toc_model::find_match("chapter 5 tide", "CHAPTER") == 0);
+        CHECK(toc_model::find_match("第九章 风起", "风起") == 10);   // 3 个汉字 ×3B + 空格
+        CHECK(toc_model::find_match("第九章 风起", "风 起") == std::string::npos);
+        CHECK(toc_model::find_match("第九章 风起", "fengqi") == std::string::npos);
+        CHECK(toc_model::find_match("A", "a") == 0);   // 单字符边界
+        CHECK(toc_model::find_match("abc", "") == std::string::npos);
+    }
 
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;

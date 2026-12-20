@@ -513,6 +513,95 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // v7 取证钩子：搜索命中导航（n / N 与浮层关闭后仍可跳）。
+        // 行序：模式（full / chapter）/ 查询词 / 命令序列（next / prev / close，每条一行）。
+        // 每条命令后转储「当前命中下标 / 总数 / 当前章 / 章内偏移 / 滚动位置 / 浮层显隐」，
+        // 用来验证「连续 n 每次落点不同且按文档顺序前进」与「关浮层后仍有效」。
+        if (std::filesystem::exists(dir + "sr_test_find_nav.txt")) {
+            std::vector<std::string> lines;
+            {
+                std::ifstream f(dir + "sr_test_find_nav.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                        line.pop_back();
+                    lines.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_find_nav.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_find_nav_result.txt", std::ios::trunc);
+            const std::string mode = lines.empty() ? std::string("chapter") : lines[0];
+            const std::string query = lines.size() > 1 ? lines[1] : std::string();
+            g_host.findKeepOpen = true;   // 采帧/取证期间不因失焦自动收起
+            if (mode == "full") open_find_full();
+            else open_find_bar();
+            if (!query.empty() && g_host.findText) {
+                g_host.findText->SetValue(wxString::FromUTF8(query));
+                run_find_impl();
+            }
+            // 全书扫描异步：等 worker 回投完成（与 sr_test_find_full 同口径）。
+            for (int i = 0; i < 400 && g_host.fbsCancelVisible && wxTheApp; ++i) {
+                wxTheApp->Yield(true);
+                wxMilliSleep(10);
+            }
+            auto dump = [&](int step, const std::string& cmd) {
+                if (!rf) return;
+                const int sel = g_host.findHits ? g_host.findHits->GetSelection() : -1;
+                const int total = g_host.fbsModeFull
+                                      ? static_cast<int>(g_host.fbsHits.size())
+                                      : static_cast<int>(g_host.active->hitOffsets.size());
+                int hitSpine = -1;
+                long long hitOff = -1;
+                if (g_host.fbsModeFull && sel >= 0 && sel < static_cast<int>(g_host.fbsHits.size())) {
+                    hitSpine = g_host.fbsHits[static_cast<size_t>(sel)].spine;
+                    hitOff = static_cast<long long>(
+                        g_host.fbsHits[static_cast<size_t>(sel)].chapter_offset);
+                } else if (sel >= 0 && sel < static_cast<int>(g_host.active->hitOffsets.size())) {
+                    hitSpine = g_host.active->cur_spine;
+                    hitOff = static_cast<long long>(g_host.active->hitOffsets[static_cast<size_t>(sel)]);
+                }
+                rf << "step=" << step << " cmd=" << cmd
+                   << " mode=" << (g_host.fbsModeFull ? "full" : "chapter")
+                   << " sel=" << sel << " total=" << total
+                   << " hit_spine=" << hitSpine << " hit_off=" << hitOff
+                   << " spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y
+                   << " bar=" << ((g_host.findBar && g_host.findBar->IsShown()) ? 1 : 0)
+                   << " count_text=" << std::string(g_host.findCountText.utf8_str())
+                   << "\n";
+                rf.flush();
+            };
+            dump(0, "ready");
+            int step = 1;
+            for (size_t i = 2; i < lines.size(); ++i) {
+                const std::string& cmd = lines[i];
+                if (cmd == "next" || cmd == "n") {
+                    find_next_impl(true);
+                } else if (cmd == "prev" || cmd == "N") {
+                    find_next_impl(false);
+                } else if (cmd == "close") {
+                    g_host.findKeepOpen = false;   // 真的关（不受采帧守卫拦）
+                    close_find_bar_impl();
+                } else if (!cmd.empty()) {
+                    if (rf) {
+                        rf << "step=" << step << " cmd=" << cmd << " skipped=1\n";
+                        rf.flush();
+                    }
+                } else {
+                    continue;
+                }
+                if (wxTheApp) wxTheApp->Yield(true);
+                dump(step, cmd);
+                ++step;
+            }
+            g_host.findKeepOpen = false;
+            if (rf) {
+                rf << "done=" << (step - 1) << "\n";
+                rf.flush();
+            }
+        }
+    }
+    {
         if (std::filesystem::exists(dir + "sr_test_image.txt")) {
             std::filesystem::remove(dir + "sr_test_image.txt", hookEc);
             show_image_dialog();
@@ -1063,6 +1152,45 @@ static void poll_test_hooks_body()
                 f << "nodes=" << m.nodes.size()
                   << " roots=" << m.roots.size()
                   << " spineFirst=" << m.spineFirst.size() << "\n";
+            }
+        }
+    }
+    {
+        // v7 取证钩子：目录内过滤。文件首行 = 过滤串（空行 = 清空过滤）。
+        // 走真实输入路径（1px 承接器 → on_change → SetFilter），因此同时验证
+        // 承接器与过滤模型两条链。结果写 sr_test_toc_filter_result.txt。
+        if (std::filesystem::exists(dir + "sr_test_toc_filter.txt")) {
+            std::string query;
+            { std::ifstream f(dir + "sr_test_toc_filter.txt"); std::getline(f, query); }
+            std::filesystem::remove(dir + "sr_test_toc_filter.txt", hookEc);
+            while (!query.empty() && (query.back() == '\r' || query.back() == '\n'))
+                query.pop_back();
+            std::ofstream rf(dir + "sr_test_toc_filter_result.txt", std::ios::trunc);
+            if (rf && g_host.toc) {
+                const int rowsBefore = g_host.toc->RowCount();
+                const int topBefore = g_host.toc->ScrollTop();
+                const std::string filterBefore = g_host.toc->GetFilter();
+                g_host.toc->SetFilterText(query);
+                if (wxTheApp) wxTheApp->Yield(true);   // 过滤会重绘：让一帧走过去
+                const toc_model::Model& m = g_host.toc->GetModel();
+                rf << "query=" << query << " filter=" << g_host.toc->GetFilter()
+                   << " matches=" << g_host.toc->FilterMatches()
+                   << " kept=" << g_host.toc->FilterKept()
+                   << " rows=" << g_host.toc->RowCount()
+                   << " nodes=" << m.nodes.size()
+                   << " top=" << g_host.toc->ScrollTop() << " top_before=" << topBefore
+                   << " rows_before=" << rowsBefore
+                   << " filter_before_empty=" << (filterBefore.empty() ? 1 : 0)
+                   << " sel=" << g_host.toc->SelectedNode() << "\n";
+                // 过滤后的前 12 行（判据要「目标项在列表里可见」，所以逐行给标签）。
+                const int n = std::min(12, g_host.toc->RowCount());
+                for (int i = 0; i < n; ++i) {
+                    const int node = g_host.toc->NodeAtRow(i);
+                    if (node >= 0 && node < static_cast<int>(m.nodes.size()))
+                        rf << "row" << i << "|" << node << "|" << m.nodes[static_cast<size_t>(node)].label
+                           << "\n";
+                }
+                rf.flush();
             }
         }
     }

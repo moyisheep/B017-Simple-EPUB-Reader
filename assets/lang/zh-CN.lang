@@ -704,3 +704,9 @@ dlg.prefs.keys.autoscroll_slower|滚屏减速
 
 msg.err.copied|错误信息已复制
 palette.cmd.toggle_fullscreen|切换全屏
+ui.toc.filter_hint|过滤目录
+ui.toc.filter_count|%d 条
+ui.toc.filter_none|无匹配目录项
+ui.find.wrapped|已回绕到第 %d 条（共 %d 条）
+ui.find.no_session|没有可跳转的搜索结果
+ui.find.jump_info|第 %d/%d 条

@@ -658,6 +658,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // 换书清零上一书残留的章节内状态（查找命中 / 图片表下标），防越界引用旧书数据。
     g_host.active->hitOffsets.clear();
     g_host.active->findSel = -1;
+    // 全书会话（fbsHits）也属于上一本书：浮层关闭后命中集不再被清（v7 保留会话），
+    // 所以换书必须显式清掉，否则 n/N 会拿旧书的 spine/offset 去跳新书。
+    cancel_fullbook_impl();
     g_host.active->imageKeys.clear();
     g_host.active->imageIndex = -1;
     // 跨章命中偏移属于上一本书：切书/切标签后不得套用到新书首帧。
