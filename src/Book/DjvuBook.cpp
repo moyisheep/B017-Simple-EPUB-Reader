@@ -1,4 +1,5 @@
 #include "DjvuBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "WordCount.h"
 #include "TextUtil.h"
 #include <fstream>
@@ -444,6 +445,7 @@ bool DjVuBook::load(const std::string& book_path) {
         return false;
     }
 
+    openstage::mark_unpacked();   // 解包段：整文件已读入 backing store，以下进入 IFF 解析
     if (!parse_buffer() || impl->pages.empty()) {
         impl->file_data.clear();
         m_last_error = "不是有效的 DjVu 文件（IFF 头解析失败或没有页面）";

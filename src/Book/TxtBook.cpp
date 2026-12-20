@@ -1,4 +1,5 @@
 #include "TxtBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -615,6 +616,7 @@ bool TextBook::load(const std::string& path) {
         }
     }
 
+    openstage::mark_unpacked();   // 解包段：文件已打开 + 编码判定完成，以下进入章节扫描
     // 标题 = 文件名（去扩展名）
     std::string name = path8;
     const size_t ps = name.find_last_of("/\\");

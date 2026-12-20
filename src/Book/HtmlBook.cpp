@@ -1,4 +1,5 @@
 #include "HtmlBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include "WordCount.h"
 #include <algorithm>
@@ -234,6 +235,7 @@ bool HtmlBook::load(const std::string& path) {
         return false;
     }
 
+    openstage::mark_unpacked();   // 解包段：文件已读入 + 编码转换完成，以下进入 HTML 解析
     std::string name = path8;
     const size_t ps = name.find_last_of("/\\");
     if (ps != std::string::npos) name = name.substr(ps + 1);

@@ -1,4 +1,5 @@
 #include "CbrBook.h"
+#include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "ComicInfo.h"
 #include "RarUnpack.h"
 #include "TextUtil.h"
@@ -592,6 +593,7 @@ bool CBRBook::load(const std::string& path) {
         return false;
     }
 
+    openstage::mark_unpacked();   // 解包段：RAR 索引解析完成，以下进入页表构建
     // 收集图像页
     for (uint32_t i = 0; i < impl->entries.size(); ++i) {
         const std::string lower = bookutil::ascii_lower(impl->entries[i].name);

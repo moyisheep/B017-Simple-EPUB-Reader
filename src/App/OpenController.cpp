@@ -3,6 +3,7 @@
 #include "HostInternal.h"
 #include "JobQueue.h"
 #include "BookCache.h"   // B4：冷启动 TOC/字符数/字数缓存
+#include "../Core/OpenStages.h"   // 开书四段计时（解包/解析在 worker 上打点）
 
 #include "../Core/TocTreeModel.h"
 #include <chrono>
@@ -34,6 +35,10 @@ struct OpenBookJob {
     double loadMs = -1.0;
     double statsMs = -1.0;
     bool wordsDeferred = false;
+    // 四段计时（解包/解析由 worker 上的 openstage 记录，-1 = 该格式没打点）
+    double unpackMs = -1.0;
+    double parseMs = -1.0;
+    std::chrono::steady_clock::time_point tLoadEnd{};
 };
 
 // ---- C4：开书阶段 trace（SR_TRACE=open → stderr + settings 目录 open_trace.txt）----
@@ -68,22 +73,80 @@ static void open_trace_stage(const OpenBookJob& job, const char* stage,
     open_trace_line("[open#" + std::to_string(job.gen) + "] " + stage + " " + buf +
                     "ms" + (extra.empty() ? std::string() : " " + extra));
 }
-// 首帧只记一次：apply 后同步有文档则立即记；连续模式由 worker 采纳时记。
-static bool g_openTraceFirstFramePending = false;
-static uint64_t g_openTraceGen = 0;
-static std::chrono::steady_clock::time_point g_openTraceSubmit{};
-static void open_trace_mark_apply(uint64_t gen, std::chrono::steady_clock::time_point submit) {
-    g_openTraceFirstFramePending = open_trace_enabled();
-    g_openTraceGen = gen;
-    g_openTraceSubmit = submit;
+// ---- 四段计时状态（解包 / 解析 / 排版 / 首帧）--------------------------------
+// 「解包」「解析」在 worker 线程上由 Book 层的 openstage 记录，随 job 带回；
+// 「排版」= 解析结束（load() 返回）→ 首个 doc 就绪；「首帧」= doc 就绪 → 这一帧
+// 真正画完（on_paint 出口）。四段互不重叠，加总即 total（提交 → 首帧画完）。
+// 口径文档：docs/open-timing-2026-12-20.md。
+struct OpenSpan {
+    bool pending = false;                       // 等首帧（页面还没画完）
+    uint64_t gen = 0;
+    std::chrono::steady_clock::time_point tSubmit{};
+    std::chrono::steady_clock::time_point tLoadEnd{};    // 解析结束
+    std::chrono::steady_clock::time_point tLayoutDone{};  // doc 就绪
+    double unpackMs = -1.0;
+    double parseMs = -1.0;
+    std::string info;   // 汇总行附带：spine/format/cache
+};
+static OpenSpan g_openSpan;
+
+// 开书时清掉上一次的分段结果：状态栏在本次开书期间不显示旧数字。
+static void open_span_reset() {
+    g_openSpan = OpenSpan{};
+    g_host.openUnpackMs = -1.0f;
+    g_host.openParseMs = -1.0f;
+    g_host.openLayoutMs = -1.0f;
+    g_host.openFrameMs = -1.0f;
+    g_host.openTotalMs = -1.0f;
 }
-void open_trace_first_frame() {
-    if (!g_openTraceFirstFramePending) return;
-    g_openTraceFirstFramePending = false;
-    OpenBookJob j;
-    j.gen = g_openTraceGen;
-    open_trace_stage(j, "first_frame", elapsed_ms(g_openTraceSubmit),
-                     "total=1");
+
+// apply 收到解析结果：登记本次开书的时钟起点与解包/解析两段。
+static void open_span_mark_apply(const OpenBookJob& job) {
+    if (!open_trace_enabled()) return;
+    g_openSpan.pending = true;
+    g_openSpan.gen = job.gen;
+    g_openSpan.tSubmit = job.tSubmit;
+    g_openSpan.tLoadEnd = job.tLoadEnd;
+    g_openSpan.unpackMs = job.unpackMs;
+    g_openSpan.parseMs = job.parseMs;
+    g_openSpan.info =
+        " spine=" + std::to_string(job.book ? job.book->get_spine().size() : 0) +
+        (job.cached ? " cache=1" : " cache=0");
+}
+
+// 首个排版文档可用（排版段在此闭合）：apply 内同步出文档，或连续模式 worker
+// 文档被采纳时。只记第一次，后续章节的排版不再影响本次开书。
+void open_trace_layout_done() {
+    if (!g_openSpan.pending || g_openSpan.tLayoutDone !=
+            std::chrono::steady_clock::time_point{})
+        return;
+    g_openSpan.tLayoutDone = std::chrono::steady_clock::now();
+}
+
+// 首帧真正画完（on_paint 出口调用）：出汇总行 + 写入状态栏所用的数值。
+void open_trace_paint_done() {
+    if (!g_openSpan.pending) return;
+    if (g_openSpan.tLayoutDone == std::chrono::steady_clock::time_point{})
+        return;   // 这一帧画的还是旧内容（doc 尚未就绪），等下一帧
+    const OpenSpan span = g_openSpan;
+    g_openSpan.pending = false;
+
+    const auto tNow = std::chrono::steady_clock::now();
+    const double layoutMs = elapsed_ms(span.tLoadEnd, span.tLayoutDone);
+    const double frameMs = elapsed_ms(span.tLayoutDone, tNow);
+    const double totalMs = elapsed_ms(span.tSubmit, tNow);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+                  "total %.1fms unpack=%.1f parse=%.1f layout=%.1f frame=%.1f",
+                  totalMs, span.unpackMs, span.parseMs, layoutMs, frameMs);
+    open_trace_line("[open#" + std::to_string(span.gen) + "] " + buf + span.info);
+
+    g_host.openUnpackMs = static_cast<float>(span.unpackMs);
+    g_host.openParseMs = static_cast<float>(span.parseMs);
+    g_host.openLayoutMs = static_cast<float>(layoutMs);
+    g_host.openFrameMs = static_cast<float>(frameMs);
+    g_host.openTotalMs = static_cast<float>(totalMs);
+    if (wxTheApp) wxTheApp->CallAfter([]() { update_status_context(); });
 }
 
 // ---- A4：标签热切换缓存 -----------------------------------------------------
@@ -175,6 +238,8 @@ bool open_book(const std::string& path) {
     job->gen = gen;
     job->path = path8;
     job->tSubmit = std::chrono::steady_clock::now();
+    job->tLoadEnd = job->tSubmit;
+    open_span_reset();
     // A4：热切换命中驻留 Book（同路径且 size/mtime 未变）——跳过解析与统计。
     if (auto cached = tab_book_cache_take(path8, job->chapterChars)) {
         job->book = std::move(cached);
@@ -182,6 +247,8 @@ bool open_book(const std::string& path) {
         job->cached = true;
         job->loadMs = 0.0;
         job->statsMs = 0.0;
+        job->unpackMs = 0.0;   // 热切换：无容器/解析动作，两段如实记 0
+        job->parseMs = 0.0;
         open_trace_stage(*job, "load", 0.0,
                          "cache=1 spine=" + std::to_string(job->book->get_spine().size()));
         job->wordsDeferred = job->book->defer_word_count();
@@ -202,6 +269,7 @@ bool open_book(const std::string& path) {
         bool haveStamp = false;
         try {
             const auto tLoad = std::chrono::steady_clock::now();
+            openstage::begin();   // 解包段起点（解析器在容器就绪处 mark_unpacked）
             // 文件不可达（不存在 / 无权限 / 被占用）必须在进入任何容器解析之前判定：
             // 否则解析器会把它记成容器错误（曾出现「文件不存在」的标题配
             // 「zipinit failed」的细节，标题与结构化失败不同源）。
@@ -241,6 +309,10 @@ bool open_book(const std::string& path) {
             } else {
                 job->ok = true;
                 job->book = std::move(b);
+                // 解析段在此闭合：load() 已返回，紧随其后的统计/缓存回写属排版段。
+                job->unpackMs = openstage::unpack_ms();
+                job->parseMs = openstage::parse_ms();
+                job->tLoadEnd = std::chrono::steady_clock::now();
                 const auto tStats = std::chrono::steady_clock::now();
                 haveStamp = file_stamp(job->path, fileSize, fileMtime);
                 const auto& sp = job->book->get_spine();
@@ -323,6 +395,7 @@ bool open_book(const std::string& path) {
             job->ok = false;
             job->error = "open book failed";
         }
+        openstage::end();
         if (job->ok) {
             open_trace_stage(*job, "load", job->loadMs,
                              "spine=" + std::to_string(job->book->get_spine().size()));
@@ -737,7 +810,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                          (job->tocCached && !job->toc.empty()) ? &job->toc : nullptr);
         tocMs = elapsed_ms(tToc);
     }
-    open_trace_mark_apply(job->gen, job->tSubmit);
+    open_span_mark_apply(*job);
     render_current_chapter();
     // batch17：立即冲刷挂起的重绘（gdk_window_process_updates）。wxGTK 下
     // Refresh 排队的 damage 若并入 GTK 首轮全量绘制周期，实测可能被裁剪
@@ -746,8 +819,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // 首章下放 worker 时 doc 仍为空：此处 Update() 只会把旧主页/空白同步重绘一次
     //（SDL 兼容层 Update 是真正的整帧绘制），白耗一次出图并可能闪旧帧；等 worker
     // 文档落地后的刷新负责首帧即可。已有 doc（页族书同步渲染/换章）仍立即出图。
+    // 排版段先闭合再出图：Update() 是同步整帧绘制，若把打点放在它之后，
+    // 这一帧会被判成「画的还是旧内容」而被跳过，首帧段永远等不到下一帧。
+    if (g_host.active->doc) open_trace_layout_done();   // 页族书同步出文档 → 排版段闭合
     if (g_host.canvas && g_host.active->doc) g_host.canvas->Update();
-    if (g_host.active->doc) open_trace_first_frame();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
     // 三种入口统一在此生效）
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {

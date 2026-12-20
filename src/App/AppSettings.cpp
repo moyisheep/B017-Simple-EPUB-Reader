@@ -173,10 +173,12 @@ namespace {
     }
 
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
+    // open_time 只对 SR_TRACE=open 诊断模式下的「打开 Xs（解包/解析/排版/首帧）」
+    // 一行生效：无诊断数据时该段整段不渲染，键存在与否都不产生噪音。
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
-        "hover_text" };
+        "hover_text", "open_time" };
 
     // background = "r,g,b" 字符串解析；夜间模式下沿用深色（与原逻辑一致）
     void apply_background(AppSettings& s, const std::string& bg)

@@ -700,10 +700,12 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
     sync_nav();
+    // C4：连续模式首个 worker 文档落地 = 排版段闭合（首帧等这一帧真正画完）。
+    // 必须在 Refresh 之前闭合，否则本次出图会被判成「旧内容」而丢掉首帧。
+    open_trace_layout_done();
     if (g_host.canvas) g_host.canvas->Refresh(false);
     reading_features_sync();
     update_status_context();
-    open_trace_first_frame();   // C4：连续模式首个 worker 文档落地即首帧
     return true;
 }
 

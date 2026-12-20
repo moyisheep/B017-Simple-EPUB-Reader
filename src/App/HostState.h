@@ -147,6 +147,13 @@ struct HostState {
     float    renderMsMin = -1.0f;
     double   renderMsSum = 0.0;
     uint64_t renderMsFrames = 0;
+    // 开书四段耗时（SR_TRACE=open 诊断；-1 = 本次会话尚未测到）。
+    // 口径见 docs/perf/open-timing.md：解包 / 解析 / 排版 / 首帧，加总 = total。
+    float    openUnpackMs = -1.0f;
+    float    openParseMs = -1.0f;
+    float    openLayoutMs = -1.0f;
+    float    openFrameMs = -1.0f;
+    float    openTotalMs = -1.0f;
     float prefetchScrollY = 0.0f;
     int prefetchSpine = -1;
     const void* prefetchDoc = nullptr;

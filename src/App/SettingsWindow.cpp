@@ -655,7 +655,8 @@ private:
 
         AddSection("dlg.prefs.statusbar_items", "状态栏项目");
         static const char* const kItems[] = { "page", "progress", "frame_rate", "render_speed",
-            "current", "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding" };
+            "current", "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding",
+            "open_time" };
         for (const char* k : kItems) {
             const std::string id = std::string("status_item_") + k;
             const std::string label = std::string(lang::tr(("status.item." + std::string(k)).c_str()));

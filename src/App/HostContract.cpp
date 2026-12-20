@@ -1971,6 +1971,8 @@ void scroll_prefetch_schedule() {
 struct PaintTimer {
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     ~PaintTimer() {
+        // 首帧段在此闭合：整帧已画完（含落屏），才叫用户看到第一帧。
+        open_trace_paint_done();
         if (!g_host.frameRateEnabled) return;
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -3929,6 +3931,25 @@ void set_frame_rate_monitoring(bool enabled) {
     update_status_context();
 }
 
+// 开书分段耗时的状态栏取值：与 SR_TRACE=open 汇总行同源（g_host.open*Ms），
+// 不另算一遍，避免出现两套口径。秒级显示：≥1s 一位小数，<1s 两位小数。
+static wxString open_time_value(float ms)
+{
+    if (ms < 0.0f) return wxString(wxT("--"));
+    return ms < 1000.0f ? wxString::Format(wxT("%.2fs"), ms / 1000.0f)
+                        : wxString::Format(wxT("%.1fs"), ms / 1000.0f);
+}
+
+static wxString open_time_text()
+{
+    const wxString fmt = wxString::FromUTF8(std::string(lang::tr("status.open_time")).c_str());
+    return wxString::Format(fmt, open_time_value(g_host.openTotalMs),
+                            open_time_value(g_host.openUnpackMs),
+                            open_time_value(g_host.openParseMs),
+                            open_time_value(g_host.openLayoutMs),
+                            open_time_value(g_host.openFrameMs));
+}
+
 void update_status_context()
 {
     if (!g_host.statusRow) return;
@@ -4035,6 +4056,10 @@ void update_status_context()
                 wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
+    // 开书四段耗时（SR_TRACE=open 诊断）：只有本次开书真的打了点才出现，
+    // 正常模式没有数据 → 整段不显示，状态栏不多一行。
+    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time"))
+        segs.push_back({"open_time", open_time_text().utf8_string()});
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
     if (g_cfg.status_item_visible("frame_rate") ||

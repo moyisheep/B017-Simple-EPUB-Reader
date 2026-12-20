@@ -693,6 +693,8 @@ stats.heat.less|少
 stats.heat.more|多
 status.render_speed|渲染：
 status.item.render_speed|渲染速度
+status.item.open_time|打开耗时（诊断）
+status.open_time|打开 %s（解包 %s / 解析 %s / 排版 %s / 首帧 %s）
 status.metric.avg|均
 status.metric.max|高
 status.metric.min|低

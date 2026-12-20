@@ -695,6 +695,8 @@ stats.heat.less|Less
 stats.heat.more|More
 status.render_speed|Render: 
 status.item.render_speed|Render speed
+status.item.open_time|Open timing (diagnostic)
+status.open_time|Open %s (unpack %s / parse %s / layout %s / first frame %s)
 status.metric.avg|avg
 status.metric.max|max
 status.metric.min|min
