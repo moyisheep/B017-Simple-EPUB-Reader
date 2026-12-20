@@ -114,8 +114,11 @@ inline bool convert_mixed_to_utf8(const std::vector<uint8_t>& raw, std::string& 
         // plat::acp_to_utf8 永不失败（Win=替换符；Linux=locale 字符集 → Latin-1 兜底）。
         // 块头残留的 1–3 个延续字节（上一 UTF-8 块尾回退下来的）不是合法 ACP 字符，
         // 先剥掉再解码，避免被 ACP 解码器当成独立字符产生零星乱码。
+        // 首块（pos == 0）没有上游残留，不能剥：0x81–0xBF 同时是 GBK/Big5 的
+        // 合法首字节，剥掉会把文件的第一个汉字打坏（B5DA「第」→ 剥掉 B5）。
+        // 只有后续块的块头才可能是上一块主动让出的 UTF-8 延续字节。
         size_t acp_start = pos;
-        for (int k = 0; k < 3 && acp_start < end &&
+        for (int k = 0; pos > 0 && k < 3 && acp_start < end &&
              (static_cast<unsigned char>(raw[acp_start]) & 0xC0) == 0x80; ++k)
             ++acp_start;
         out += plat::acp_to_utf8(data + acp_start, end - acp_start);
