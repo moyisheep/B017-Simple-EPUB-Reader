@@ -408,6 +408,10 @@ uint64_t metrics_typography_hash(int layoutW);
 
 // 页族书 Single 模式下状态栏/诊断口径：每 spine 一页 → 真实页码 ±1。
 int current_page_number() {
+    // F18 竖排：页码按列组算（一页 = pageCols 个整列），不用横排的行分页口径。
+    if (reading_vertical_active() && g_host.active->verticalLayoutValid) {
+        return vertical_page_index() + 1;
+    }
     if (single_page_geometry_active() && g_host.active->book) {
         const int n = static_cast<int>(g_host.active->book->get_spine().size());
         return n > 0 ? std::clamp(g_host.active->cur_spine + 1, 1, n) : 1;
@@ -427,6 +431,14 @@ bool status_page_span(int& first, int& last, int& total) {
     const int n = static_cast<int>(g_host.active->book->get_spine().size());
     if (n <= 0) return false;
     total = n;
+    // F18 竖排：一页 = 一组整列；页码口径与 current_page_number 同源。
+    // 横排/页族/spread 的页码被用户验证过，这里只在竖排分支内改。
+    if (reading_vertical_active() && g_host.active->verticalLayoutValid &&
+        !g_host.active->verticalLayout.columns.empty()) {
+        total = vertical_page_count();
+        first = last = std::clamp(vertical_page_index() + 1, 1, total);
+        return true;
+    }
     if (reading_comic_spread_active() || reading_fxl_spread_active()) {
         const bool coverOff = g_host.active->viewPrefs.cover_offset_active();
         const int idx = reading::spread_index_for_page(
