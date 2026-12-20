@@ -101,6 +101,7 @@ private:
     std::vector<bool> m_truncated;     // 下标 = 可见行号：标签是否被省略号截断
     wxTimer m_hoverTimer;              // 悬浮展开延迟
     int m_expandRow = -1;              // 当前展开全名的可见行号（-1 = 无）
+    bool m_sameLineExpanded = false;   // 本帧是否已用「同行向右延伸」画出全名
     int m_sel = -1;
     int m_hover = -1;
     int m_top = 0;

@@ -330,6 +330,7 @@ void TocListView::OnPaint(wxPaintEvent&)
     chapterSelFont.MakeBold();
     const int titleMaxX = std::max(padX + Em() * 3, titleRight);
 
+    m_sameLineExpanded = false;
     for (int i = 0; i < vis; ++i) {
         const int row = m_top + i;
         if (row >= static_cast<int>(m_rows.size())) break;
@@ -384,14 +385,21 @@ void TocListView::OnPaint(wxPaintEvent&)
         // 标题：截断在页码前，页码位置不受影响；三级（深度≥2）用第三档灰度。
         dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
         const wxString label = wxString::FromUTF8(n.label.c_str());
+        // 同行扩展（用户定稿：悬浮全名应在同一行向右延伸，而不是弹浮层盖住邻行）：
+        // 全名放得进「标题起点 → 整行右缘」时就地画满，行高不变；
+        // 放不下才退回多行浮层（DrawExpandedOverlay），保证极长标题仍能看到全名。
+        const bool sameLine = row == m_expandRow && dc.GetTextExtent(label).x <= titleRight - x;
+        if (sameLine) m_sameLineExpanded = true;
         wxString shown = label;
         // 分组行的三角跟在文字之后（左边界仍是 x=10），所以先给它让出宽度。
         const bool hasKids = !n.children.empty();
         const int triW = hasKids ? std::max(8, static_cast<int>(10 * DpiS())) : 0;
         const int room = std::max(0, titleMaxX - x - (hasKids ? triW + 4 : 0));
-        while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
-            shown.RemoveLast();
-        if (shown != label) shown += wxT("…");
+        if (!sameLine) {
+            while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
+                shown.RemoveLast();
+            if (shown != label) shown += wxT("…");
+        }
         m_truncated[static_cast<size_t>(row)] = shown != label;
 
         const auto& ink = group   ? tk.text_muted
@@ -437,7 +445,8 @@ void TocListView::OnPaint(wxPaintEvent&)
     dc.DrawLine(sz.x - 1, 0, sz.x - 1, sz.y);
 
     // 全名浮层最后画：覆盖邻行，压住滚动条与分界线，位置以本行原位置为锚。
-    if (m_expandRow >= 0) DrawExpandedOverlay(dc);
+    // 同行已经把全名画出来了就不再叠浮层；只有「整行宽也放不下」才走兜底浮层。
+    if (m_expandRow >= 0 && !m_sameLineExpanded) DrawExpandedOverlay(dc);
 }
 
 void TocListView::OnDown(wxMouseEvent& e)
