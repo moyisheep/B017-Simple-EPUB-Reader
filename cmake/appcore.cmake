@@ -32,6 +32,7 @@ set(APPCORE_SOURCES
     src/App/Timer.cpp
     src/App/ChapterTextCache.cpp
     src/App/TocModel.cpp
+    src/App/GotoResolver.cpp
     src/App/TocListView.cpp
     src/App/ScrollMetrics.cpp
     src/App/FlowPlan.cpp
