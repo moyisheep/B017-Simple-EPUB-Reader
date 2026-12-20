@@ -2231,7 +2231,11 @@ static void poll_test_hooks_body()
                 std::ofstream rf(dir + "sr_test_toc_hit_dump.txt", std::ios::trunc);
                 if (rf) {
                     rf << "toc=" << (g_host.toc ? 1 : 0) << " mode=" << mode << "\n";
-                    if (g_host.toc) rf << g_host.toc->VerifyRowHitTest(mode == "collapse") << "\n";
+                    if (g_host.toc) {
+                        // mode: 空 = 保持现状；collapse = 折叠到卷；expand = 全展开（深层行高可观测）。
+                        if (mode == "expand") g_host.toc->ExpandAll();
+                        rf << g_host.toc->VerifyRowHitTest(mode == "collapse") << "\n";
+                    }
                     rf << "done=1\n";
                     rf.flush();
                 }
