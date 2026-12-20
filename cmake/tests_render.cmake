@@ -412,6 +412,21 @@ target_link_libraries(test_advance_css PRIVATE core render platform)
 target_compile_features(test_advance_css PRIVATE cxx_std_17)
 add_test(NAME advance_css COMMAND test_advance_css)
 
+# ---------------------------------------------------------------------------
+# 中西文间距（绘制侧）：间隙必须进笔位但不进测量
+# ---------------------------------------------------------------------------
+add_executable(test_cjk_latin_gap
+    tests/unit/test_cjk_latin_gap.cpp
+)
+target_include_directories(test_cjk_latin_gap PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+)
+target_compile_definitions(test_cjk_latin_gap PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_cjk_latin_gap PRIVATE core render platform)
+target_compile_features(test_cjk_latin_gap PRIVATE cxx_std_17)
+add_test(NAME cjk_latin_gap COMMAND test_cjk_latin_gap)
+
 add_executable(test_kinsoku_split
     tests/unit/test_kinsoku_split.cpp
 )

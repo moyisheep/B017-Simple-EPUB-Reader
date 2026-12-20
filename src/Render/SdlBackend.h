@@ -116,6 +116,10 @@ private:
     float sx_ = 1.0f, sy_ = 1.0f, ox_ = 0.0f, oy_ = 0.0f;
     float rsx_ = 1.0f, rsy_ = 1.0f;
     float cjk_latin_px_ = 0.0f;   // ③ han/latin 间隙（CSS px，仅绘制）
+    // 跨 draw_text 的上一个字形与笔位末尾：litehtml 逐词元调用绘制，汉字与拉丁常分属两次
+    // 调用，只靠单次调用内的 prevCp 判不出边界。帧首（begin）复位。
+    std::uint32_t last_text_cp_    = 0;
+    float         last_text_end_x_ = -1.0f;
     float dpi_x_ = 96.0f, dpi_y_ = 96.0f;
 
     mutable std::vector<std::uint8_t> pixels_;

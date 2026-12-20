@@ -123,6 +123,9 @@ bool SdlRenderTarget::begin(int width_px, int height_px, bool clear)
         m_impl->buf.assign(need, 0);
     }
     // 尺寸未变且调用方声明自行覆盖时保留上一帧像素：省掉每帧一次全缓冲清零。
+    // 跨 draw_text 的「上一个字形」只在同一帧内有效：帧首复位，避免上一帧行尾影响本帧行首。
+    last_text_cp_      = 0;
+    last_text_end_x_   = -1.0f;
     m_impl->clips.clear();
     ClipEntry full{0, 0, width_, height_, 0, 0, 0, 0, false};
     m_impl->clips.push_back(full);
@@ -408,7 +411,13 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     // 字形位图缓存命中 + 快速 /255 混合；op==1 走纯色快路径。
     const bool opaque_pass = (op >= 0.999f);
     const bool rounded = clips_have_radius(m_impl->clips);
-    std::uint32_t prevCp = 0;   // 步进依赖「上一字形 + 本字形」（字距/中西文间隙）
+    // 中西文间隙跨 draw_text 生效：litehtml 按词元（el_text / el_space）逐段调用，汉字与
+    // 拉丁/数字往往落在两个相邻调用里；每次调用都把 prevCp 归零，边界就永远判不出来
+    // （实测「设置生效、下发正确、像素却完全不变」的直接原因）。
+    // 只有「本段起点紧接上一段终点」时才继承上一个字形，换行/换元素时自然回落为 0
+    // （litehtml 的行首 x 不会等于上一行行尾 x）。
+    std::uint32_t prevCp = 0;
+    if (last_text_cp_ != 0 && std::fabs(penx - last_text_end_x_) <= 0.75f) prevCp = last_text_cp_;
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
         const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
         // 步进走唯一求和点 glyph_step_css（基础 advance + 字距 + 中西文间隙），再乘
@@ -480,6 +489,10 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             }
         }
     }
+    // 记录本段末尾，供下一次 draw_text 判断是否紧邻（跨词元的 CJK↔Latin 边界）。
+    last_text_cp_    = prevCp;
+    last_text_end_x_ = penx;
+
     // text-decoration 下划线/删除线/上划线（几何对齐 Skia：基线+度量定位，宽=文本盒宽）。
     if (rec->decoration_line != 0) {
         const float sz = rec->size;
