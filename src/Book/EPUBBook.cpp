@@ -2,6 +2,7 @@
 #include "FontObfuscation.h"
 #include "WordCount.h"
 #include "CssCompat.h"
+#include "RubyMarkup.h"
 #include "TextUtil.h"
 #include "../Platform/DebugLog.h"
 #include <mutex>
@@ -945,10 +946,12 @@ std::string EPUBBook::get_string_locked(const std::string& path)
         if (!conv.empty()) {
             // 章内联 CSS 也要归一化（前缀属性/分轴溢出）；只改 <style> 内容，不动正文。
             bookcss::normalize_inline_styles(conv);
+            bookcss::rewrite_ruby(conv);
             return conv;
         }
     }
     bookcss::normalize_inline_styles(html);
+    bookcss::rewrite_ruby(html);
     return html;
 }
 

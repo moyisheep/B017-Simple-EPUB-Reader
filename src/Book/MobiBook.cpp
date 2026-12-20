@@ -3,6 +3,7 @@
 #include "SharedChapterCache.h"
 #include "TextUtil.h"
 #include "CssCompat.h"
+#include "RubyMarkup.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -262,6 +263,8 @@ namespace mobi {
                 bookcss::normalize_inline_styles(keep);
                 html = keep + html;
             }
+            // 注音在正文里：改写成「基字 + 上方小字」的两行内联块（引擎无 ruby 布局）。
+            bookcss::rewrite_ruby(html);
         }
 
         // kindlegen 把书内 flow CSS 以裸文本追加在最后一个标签之后（无 <style> 包裹），

@@ -492,3 +492,18 @@ target_include_directories(font_switch_probe PRIVATE
 target_compile_definitions(font_switch_probe PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(font_switch_probe PRIVATE core render platform)
 target_compile_features(font_switch_probe PRIVATE cxx_std_17)
+
+# <ruby> 注音的版式断言：基字宽度不变 / 注音居中在基字上方 / 行盒增高不重叠。
+add_executable(test_ruby_layout tests/unit/test_ruby_layout.cpp)
+target_include_directories(test_ruby_layout PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(test_ruby_layout PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_ruby_layout PRIVATE core render platform lunasvg::lunasvg)
+target_compile_features(test_ruby_layout PRIVATE cxx_std_17)
+add_test(NAME ruby_layout COMMAND test_ruby_layout)

@@ -21,6 +21,7 @@ set(SR_PARSER_TESTS
     test_epub_toc           # D6 EPUB 目录/spine/正文/CSS 取证探针
     test_book_errors        # B6 加载错误分类（损坏/缺失/DRM → LoadErrorKind）
     test_css_compat         # 书源 CSS 归一化（前缀改名 / overflow-x|y 折叠）
+    test_ruby_markup        # <ruby> 注音改写（注音不进正文 / rp 丢弃 / 失衡原样）
     # SIMP-12 C 线：容器语料回归（独立参照 / 记录型基线）
     test_rar_golden         # RAR4/RAR5/PPMd 解压 golden（7-Zip 独立解出后入库哈希）
     test_container_golden   # CHM 主题 + MOBI KF8 骨架 + 格式嗅探矩阵
