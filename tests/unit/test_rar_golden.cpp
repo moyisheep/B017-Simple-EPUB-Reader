@@ -250,14 +250,19 @@ bool parse_rar5(const std::vector<uint8_t>& d, std::vector<Entry>& out) {
     size_t pos = 8;
     bool headers_encrypted = false;
     while (pos + 4 <= d.size()) {
-        size_t p = pos + 4;
+        size_t p = pos + 4;   // 跳 crc32
         uint64_t hsize = 0, htype = 0, hflags = 0;
-        if (!read_vint(&p, &hsize) || !read_vint(&p, &htype) || !read_vint(&p, &hflags)) return false;
+        if (!read_vint(&p, &hsize)) return false;
+        // head_size 自 HEAD_SIZE 字段之后起算（不含其自身 vint 长度）：头末尾 =
+        // 读完 head_size 的位置 + hsize。旧实现用 pos+4+hsize，少算 vint 长度，
+        // 所有 RAR5 样本都从第二个头开始错位（容器头解析全红）。
+        const size_t head_size_end = p;
+        if (!read_vint(&p, &htype) || !read_vint(&p, &hflags)) return false;
         uint64_t extra_size = 0, data_size = 0;
         if ((hflags & 0x0001) && !read_vint(&p, &extra_size)) return false;
         if ((hflags & 0x0002) && !read_vint(&p, &data_size)) return false;
         const size_t body = p;
-        const size_t head_end = pos + 4 + size_t(hsize);
+        const size_t head_end = head_size_end + size_t(hsize);
         if (head_end > d.size()) return false;
         if (htype == 5) break;                                  // 结束块
         if (htype == 4) { headers_encrypted = true; pos = head_end + size_t(data_size); continue; }
