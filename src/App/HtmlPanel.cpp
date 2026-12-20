@@ -188,6 +188,14 @@ public:
         render::ScopedClip clip_scope(target_, clip);
         target_->draw_borders(bdrs, draw_pos, root);
     }
+    // CSS box-shadow：基类默认实现是空函数，不接线等于「解析了但从不绘制」。
+    void draw_box_shadow(litehtml::uint_ptr, const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
+        target_->draw_box_shadow(box, radius, shadow);
+    }
     void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
                               const litehtml::web_color& color,
                               const litehtml::clipping* clip) override {
