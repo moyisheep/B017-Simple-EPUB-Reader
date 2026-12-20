@@ -509,7 +509,8 @@ void ensure_render_objects(int w, int h) {
                                 ? footnote::note_html_by_id(g_host.active->doc.get(), target_id)
                                 : std::string();
                             if (html.empty()) { navigate_link(jump); return; }
-                            footnoteui::show(html, mp.x, mp.y, [jump] { navigate_link(jump); });
+                            footnoteui::show(html, mp.x, mp.y, [jump] { navigate_link(jump); },
+                                             g_host.canvas);
                         });
                     }
                     return;

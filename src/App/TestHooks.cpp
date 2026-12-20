@@ -248,7 +248,8 @@ litehtml::element::ptr footnote_find_anchor(litehtml::document* doc, const std::
     return hit;
 }
 
-bool footnote_click_anchor(const litehtml::element::ptr& hit) {
+bool footnote_click_anchor(const litehtml::element::ptr& hit, int* out_x = nullptr,
+                          int* out_y = nullptr) {
     if (!hit || !g_host.canvas) return false;
     litehtml::element::ptr clickable = hit;
     if (clickable->get_placement().width.value() <= 0 ||
@@ -270,6 +271,8 @@ bool footnote_click_anchor(const litehtml::element::ptr& hit) {
     const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
                                              pos.y + pos.height / 2, vm);
     const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
+    if (out_x) *out_x = at.x;
+    if (out_y) *out_y = at.y;
     auto* h = g_host.canvas->GetEventHandler();
     wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
     h->ProcessEvent(mv);
@@ -370,8 +373,14 @@ void footnote_script_step(const std::string& dir) {
         std::string needle;
         iss >> needle;
         const auto hit = footnote_find_anchor(g_host.active ? g_host.active->doc.get() : nullptr, needle);
-        const bool ok = footnote_click_anchor(hit);
-        footnote_log(os, "click " + needle + (ok ? " ok" : " miss"));
+        const std::string href = hit && hit->get_attr("href") ? hit->get_attr("href") : "";
+        const footnote::Decision d = footnote::classify(
+            g_host.active ? g_host.active->doc.get() : nullptr, hit, href);
+        int cx = -1, cy = -1;
+        const bool ok = footnote_click_anchor(hit, &cx, &cy);
+        footnote_log(os, "click " + needle + (ok ? " ok" : " miss"),
+                     ("at=" + std::to_string(cx) + "," + std::to_string(cy) +
+                      " handled=" + std::to_string(d.handled ? 1 : 0)).c_str());
         return;
     }
     if (cmd == "classify") {
@@ -1878,7 +1887,7 @@ static void poll_test_hooks_body()
             std::filesystem::remove(dir + "sr_test_note_popup.txt", hookEc);
             const std::string html = (g_host.active->doc && !id.empty())
                 ? footnote::note_html_by_id(g_host.active->doc.get(), id) : std::string();
-            if (!html.empty()) footnoteui::show(html, 420, 320);
+            if (!html.empty()) footnoteui::show(html, 420, 320, {}, g_host.canvas);
         }
     }
     {

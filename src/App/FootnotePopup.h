@@ -15,8 +15,10 @@ namespace footnoteui {
 // 在屏幕坐标 (x,y) 附近弹出脚注浮层；HTML 为空/无宿主窗口时返回 false。
 // jump_on 非空时显示「跳转到注释原文」入口，点击后先关闭浮层再回调（延后到事件循环，
 // 避免在 litehtml 点击调用栈里重建文档）。
+// parent_host：宿主窗口（wxWindow* 的不透明指针）。SDL 兼容层的 wxApp 没有登记
+// 顶层窗口，不能靠 GetTopWindow()；传空时退回「当前焦点窗口」。
 bool show(const std::string& note_html_utf8, int screen_x, int screen_y,
-          std::function<void()> jump_on = {});
+          std::function<void()> jump_on = {}, void* parent_host = nullptr);
 
 // 关闭已有浮层（文档重建/换章前调用）。
 void close();

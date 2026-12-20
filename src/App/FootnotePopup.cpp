@@ -156,9 +156,13 @@ std::string build_document(const std::string& note_html_utf8, bool with_jump) {
 namespace footnoteui {
 
 bool show(const std::string& note_html_utf8, int screen_x, int screen_y,
-          std::function<void()> jump_on) {
+          std::function<void()> jump_on, void* parent_host) {
     close();
-    wxWindow* parent = (wxTheApp ? wxTheApp->GetTopWindow() : nullptr);
+    // SDL 兼容层的 wxApp 从未登记顶层窗口（SetTopWindow 无人调用），
+    // GetTopWindow() 恒为空；优先用调用方给的宿主窗口，其次退回焦点窗口。
+    wxWindow* parent = static_cast<wxWindow*>(parent_host);
+    if (!parent && wxTheApp) parent = wxTheApp->GetTopWindow();
+    if (!parent) parent = wxWindow::FindFocus();
     if (!parent || note_html_utf8.empty()) return false;
 
     const std::string wrapper = build_document(note_html_utf8, static_cast<bool>(jump_on));
