@@ -70,6 +70,21 @@ static void wx_assert_handler(const wxString& file, int line, const wxString& /*
     obs::crumb("wxassert", cond.ToStdString());
 }
 
+// 主循环异常：把环形面包屑（最近 64 条动作）打到 stderr 并追加到 logs/，
+// 偶发异常不能只靠复现——有了操作序列至少能重放。
+static void wx_main_loop_exception_handler()
+{
+    const std::vector<std::string> tail = obs::crumb_snapshot();
+    std::fprintf(stderr, "SimpleReader: crumb tail (%d)\n", static_cast<int>(tail.size()));
+    for (const std::string& c : tail) std::fprintf(stderr, "  %s\n", c.c_str());
+    std::fflush(stderr);
+    std::ofstream f(ui_portable::effective_data_dir() + "logs/main_loop_exception.log",
+                    std::ios::app);
+    if (!f) return;
+    f << "=== main loop exception ===" << std::endl;
+    for (const std::string& c : tail) f << c << std::endl;
+}
+
 namespace {
 
 // 壳层本地命令 ID（与退役旧壳 Win32 ID 段隔离）。
@@ -564,6 +579,7 @@ public:
         // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
         wxSetAssertHandler(&wx_assert_handler);
+        wxSetMainLoopExceptionHandler(&wx_main_loop_exception_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");
         plat::install_crash_handler([frame]() {

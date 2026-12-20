@@ -370,6 +370,9 @@ void wxInitAllImageHandlers();
 typedef void (*wxAssertHandler_t)(const wxString& file, int line, const wxString& func,
                                   const wxString& cond, const wxString& msg);
 void wxSetAssertHandler(wxAssertHandler_t handler);
+// 主循环捕获到异常时回调（宿主用它落面包屑：崩溃/异常都必须留下最后几条操作）。
+typedef void (*wxMainLoopExceptionHandler_t)();
+void wxSetMainLoopExceptionHandler(wxMainLoopExceptionHandler_t handler);
 void wxLogError(const wxString& msg);
 template <class T, class... Rest>
 void wxLogError(const wxString& fmt, const T& first, const Rest&... rest) {
