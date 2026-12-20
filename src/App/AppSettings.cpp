@@ -215,29 +215,33 @@ namespace {
         t.insert_or_assign("css_enabled", v.css_enabled ? 1 : 0);
     }
 
+    // 注意：toml++ 的 value_or 形参是 T&&，只能吃右值。所有默认值一律用
+    // 「产生临时量」的写法（int(x) / std::string(x)），否则 const 左值绑不上
+    // （C2672/C2664，集成树实测红过 18 条）。
     reading::ReadingValues read_book_values(const toml::table& t, const reading::ReadingValues& def)
     {
         reading::ReadingValues v = def;
-        v.font_size = std::clamp(t["font_size"].value_or<int>(def.font_size), 8, 72);
-        v.line_height = std::clamp(t["line_height_x100"].value_or<int>(
-                                        static_cast<int>(def.line_height * 100.0f + 0.5f)) / 100.0f,
-                                   1.0f, 3.0f);
-        v.document_width = std::clamp(t["document_width"].value_or<int>(def.document_width), 300, 2000);
-        v.width_mode = t["width_mode"].value_or<int>(def.width_mode) ? 1 : 0;
-        v.font_family = t["font_name"].value_or<std::string>(def.font_family);
+        v.font_size = std::clamp(t["font_size"].value_or<int>(int(def.font_size)), 8, 72);
+        v.line_height = std::clamp(
+            t["line_height_x100"].value_or<int>(int(def.line_height * 100.0f + 0.5f)) / 100.0f,
+            1.0f, 3.0f);
+        v.document_width =
+            std::clamp(t["document_width"].value_or<int>(int(def.document_width)), 300, 2000);
+        v.width_mode = t["width_mode"].value_or<int>(int(def.width_mode)) ? 1 : 0;
+        v.font_family = t["font_name"].value_or<std::string>(std::string(def.font_family));
         v.size_override = t["body_font_override"].value_or<int>(def.size_override ? 1 : 0) != 0;
         v.family_override =
             t["body_font_family_override"].value_or<int>(def.family_override ? 1 : 0) != 0;
-        v.para_spacing_px = t["para_spacing_px"].value_or<int>(def.para_spacing_px);
+        v.para_spacing_px = t["para_spacing_px"].value_or<int>(int(def.para_spacing_px));
         v.first_line_indent_em = t["indent_em_x100"].value_or<int>(
-                                     static_cast<int>(def.first_line_indent_em * 100.0f + 0.5f)) /
+                                     int(def.first_line_indent_em * 100.0f + 0.5f)) /
                                  100.0f;
         v.justify = t["justify"].value_or<int>(def.justify ? 1 : 0) != 0;
-        v.cjk_latin_spacing_em =
-            t["cjk_latin_x100"].value_or<int>(static_cast<int>(def.cjk_latin_spacing_em * 100.0f + 0.5f)) /
-            100.0f;
+        v.cjk_latin_spacing_em = t["cjk_latin_x100"].value_or<int>(
+                                     int(def.cjk_latin_spacing_em * 100.0f + 0.5f)) /
+                                 100.0f;
         v.punct_compress = t["punct_compress"].value_or<int>(def.punct_compress ? 1 : 0) != 0;
-        v.layout_mode = std::clamp(t["layout_mode"].value_or<int>(def.layout_mode), 0, 3);
+        v.layout_mode = std::clamp(t["layout_mode"].value_or<int>(int(def.layout_mode)), 0, 3);
         v.vertical = t["vertical"].value_or<int>(def.vertical ? 1 : 0) != 0;
         v.continuous = t["continuous"].value_or<int>(def.continuous ? 1 : 0) != 0;
         v.css_enabled = t["css_enabled"].value_or<int>(def.css_enabled ? 1 : 0) != 0;
