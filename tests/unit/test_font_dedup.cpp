@@ -57,6 +57,21 @@ int main()
     check(same_font("fonts/serif.ttf", 1000, "fonts/serif.ttf", 1000),
           "同一字面被不同字号/weight 引用时仍只登记一次（weight/size 不进面身份）");
 
+    // ---- 6) 登记量不变量 check_bound（两臂实测数各喂一组，与 app 侧 trace 同源）----
+    // 去重臂《东周列国志》实测：unique=11、containers=11、resets=9、add_calls=187。
+    check(fontdedup::check_bound(11, 11, 9, 187),
+          "去重臂实测数满足不变量（11 字面 × (11 容器 + 9 次清空) = 220 >= 187）");
+    // 旧口径臂同一条等式：resets=617（每次 sync 都 clear）、add_calls=11211 → 必须判 false。
+    // 这一条就是 GUARD：若它返回 true，说明判据根本测不到「全量重登记」回退。
+    check(!fontdedup::check_bound(11, 11, 617, 11211),
+          "旧口径臂（11211 次）必须违反不变量 —— 判据的阴性对照");
+    // 边界：零值一律 false（没量到不算通过），取等号算通过。
+    check(!fontdedup::check_bound(0, 11, 9, 187), "unique=0 不判通过（零样本不算验证）");
+    check(!fontdedup::check_bound(11, 0, 0, 187), "containers=0 不判通过");
+    check(!fontdedup::check_bound(11, 11, 9, 0), "add_calls=0 不判通过（没登记就不是通过）");
+    check(fontdedup::check_bound(11, 11, 0, 121), "恰好等于上限（11 × 11 = 121）算通过");
+    check(!fontdedup::check_bound(11, 11, 0, 122), "超出上限 1 次即判不通过");
+
     std::printf("TEST_FONT_DEDUP: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

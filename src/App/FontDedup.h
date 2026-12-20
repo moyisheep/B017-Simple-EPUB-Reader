@@ -44,4 +44,26 @@ inline bool same_font(const std::string& href_a, std::size_t size_a,
     return !ka.empty() && ka == key_of(href_b);
 }
 
+// ----------------------------------------------------------------------------
+// 登记量验收不变量（纯函数，进 ctest）
+//
+// 每个 PortableContainer 有自己的后端私有字面表，族名解析在容器内做，所以一个字面
+// **每个容器需要登记一次**；后端表被 clear 过一次，那个容器还要重登记一轮。于是正确的
+// 上限是：
+//
+//     累计 add_private_font_memory 调用  <=  唯一字面数 × (容器数 + 后端表清空次数)
+//
+// 这条不等式是「每容器每字面只登记一次」的可执行形式：一旦有人把「每次 sync 全量重登记」
+// 加回来，左项会立刻按 sync 次数（几百倍）超界。实测《东周列国志》去重臂 (11,11,9) → 187
+// 次（占上限 0.85），旧口径臂同一条等式下 (11,11,617) → 11211 次，判据当场红。
+//
+// 参数为 0 一律判 false（没量到就不是「通过」——零样本假绿）。
+inline bool check_bound(int unique_faces, int containers, int resets, int add_calls)
+{
+    if (unique_faces <= 0 || containers <= 0 || add_calls <= 0) return false;
+    if (resets < 0) return false;
+    const long long bound = static_cast<long long>(unique_faces) * (containers + resets);
+    return static_cast<long long>(add_calls) <= bound;
+}
+
 } // namespace fontdedup
