@@ -74,6 +74,9 @@ static void open_trace_stage(const OpenBookJob& job, const char* stage,
     open_trace_line("[open#" + std::to_string(job.gen) + "] " + stage + " " + buf +
                     "ms" + (extra.empty() ? std::string() : " " + extra));
 }
+// 供其它 TU（排版 worker）判断是否打细分点；关闭态返回 false，调用点空转。
+bool open_trace_on() { return open_trace_enabled(); }
+
 // ---- 四段计时状态（解包 / 解析 / 排版 / 首帧）--------------------------------
 // 「解包」「解析」在 worker 线程上由 Book 层的 openstage 记录，随 job 带回；
 // 「排版」= 解析结束（load() 返回）→ 首个 doc 就绪；「首帧」= doc 就绪 → 这一帧
@@ -591,6 +594,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         }
     } busyGuard{job->gen};
     const auto tApply = std::chrono::steady_clock::now();
+    // ③ apply 细分打点：把冷/热之间那 300+ ms 分到 tab / recorder / setup 三件事上。
+    // 关闭态只剩 2 次 steady_clock::now()（约 40 ns），不改变任何行为。
+    auto tMarkTab = tApply;
+    auto tMarkRecorder = tApply;
     try {
     if (!job->ok || !job->book) {
         // B5：失败文案经契约 on_book_load_error 通道落错误页（Payload.message）。
@@ -698,6 +705,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         // 标签条显隐/标题/高亮统一走单一真源投影（多标签才显示）。
         tabs_sync_strip();
     }
+    if (open_trace_enabled()) tMarkTab = std::chrono::steady_clock::now();
     // 无标签壳（defaultTab）也写全身份，保证 path/identityKey 单一真源。
     g_host.active->path = path;
     g_host.active->identityKey = bookKey;
@@ -837,6 +845,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         g_host.active->pendingFingerprint = rec.anchorFingerprint;
         g_host.active->pendingLastOffset = rec.lastOffset;
     }
+    if (open_trace_enabled()) tMarkRecorder = std::chrono::steady_clock::now();
     // B-3：位置恢复单一规则——本会话内存快照优先（比 recorder 异步落库新），
     // 否则用记录库；章节钳制与负偏移归零统一在 resolve_session_restore。
     const int max_sp = std::max(0, static_cast<int>(b->get_spine().size()) - 1);
@@ -871,6 +880,20 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         toc_rebuild_tree(b, path,
                          (job->tocCached && !job->toc.empty()) ? &job->toc : nullptr);
         tocMs = elapsed_ms(tToc);
+    } else {
+        tToc = std::chrono::steady_clock::now();
+    }
+    if (open_trace_enabled()) {
+        // tab=新建标签页/切页；recorder=记录库建行+open_event（UI 线程 SQLite）；
+        // setup=高度表重建/缓存清空/换书重置/set_book/驱逐；toc=目录树重建。
+        char bd[192];
+        std::snprintf(bd, sizeof(bd), "tab=%lld recorder=%lld setup=%lld toc=%lld tail=",
+                      static_cast<long long>(elapsed_ms(tApply, tMarkTab)),
+                      static_cast<long long>(elapsed_ms(tMarkTab, tMarkRecorder)),
+                      static_cast<long long>(elapsed_ms(tMarkRecorder, tToc)),
+                      static_cast<long long>(tocMs));
+        open_trace_line("[open#" + std::to_string(job->gen) + "] apply_split " + bd +
+                        std::to_string(static_cast<long long>(elapsed_ms(tToc))));
     }
     open_span_mark_apply(*job);
     render_current_chapter();

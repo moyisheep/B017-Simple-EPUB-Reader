@@ -451,6 +451,8 @@ std::string status_text_encoding(Book& book);
 // 开书四段计时：排版段闭合（首个 doc 就绪）与首帧段闭合（这一帧真正画完）。
 void open_trace_layout_done();
 void open_trace_paint_done();
+// SR_TRACE=open 是否开启（供排版 worker 等其它 TU 决定是否打细分点）。
+bool open_trace_on();
 // C4：SR_TRACE=open 门控的通用 trace 行（互斥保护，可自 worker 线程调用）。
 void open_trace_line(const std::string& line);
 // R3-2：按书重建目录树（open_book 与切标签快路径共用；tocOverride 为冷缓存目录）。

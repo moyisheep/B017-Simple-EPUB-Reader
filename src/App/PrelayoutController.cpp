@@ -186,6 +186,7 @@ public:
         job.prep = std::move(prep);
         job.user_css = std::move(user_css);
         job.purpose = purpose;
+        job.tSubmit = std::chrono::steady_clock::now();
         const JobPriority prio = (purpose == PlPurpose::Jump ||
                                   purpose == PlPurpose::Current)
                                      ? JobPriority::Interactive
@@ -205,10 +206,26 @@ private:
         PrepConfig prep;
         std::string user_css;
         PlPurpose purpose = PlPurpose::Prefetch;
+        // 开书首章排版段细分：提交时刻 → worker 进入的排队时间（SR_TRACE=open 用）。
+        std::chrono::steady_clock::time_point tSubmit{};
     };
 
     void run(const Job& job, const JobToken& token) {
+            const auto tEnter = std::chrono::steady_clock::now();
             if (token.cancelled()) return;
+            // 开书首章（PlPurpose::Current）才打细分点：预取章的排版不该混进开书账里。
+            const bool traceCur = (job.purpose == PlPurpose::Current) && open_trace_on();
+            auto tPrev = tEnter;
+            double queueMs = -1.0, contentMs = -1.0, preprocessMs = -1.0,
+                   createMs = -1.0, fontsMs = -1.0, renderMs = -1.0;
+            auto mark = [&](double& slot) {
+                if (!traceCur) return;
+                const auto now = std::chrono::steady_clock::now();
+                slot = std::chrono::duration<double, std::milli>(now - tPrev).count();
+                tPrev = now;
+            };
+            if (traceCur)
+                queueMs = std::chrono::duration<double, std::milli>(tEnter - job.tSubmit).count();
             auto res = std::make_shared<PrelaidDoc>();
     res->metrics = std::shared_ptr<render::IMetrics>(render::create_metrics());
             res->target = std::make_shared<NullRenderTarget>();
@@ -223,6 +240,7 @@ private:
             // B2：正文解压/预处理全部在 worker；load 后 Book 只读访问线程安全。
             ChapterContent cc;
             if (job.ctx->book) cc = job.ctx->book->get_content(job.href);
+            mark(contentMs);
             std::string html = std::move(cc.html);
             std::string base = std::move(cc.base_dir);
             if (html.empty() && job.purpose == PlPurpose::Current)
@@ -239,17 +257,32 @@ private:
                 html = prepare_chapter_html_cfg(
                     job.ctx->book.get(), std::move(html), base, job.prep);
                 res->plain = html_to_plain(html);
+                mark(preprocessMs);
                 auto doc = litehtml::document::createFromString(
                     { html.c_str(), litehtml::encoding::utf_8 },
                     res->container.get(), litehtml::master_css, job.user_css);
+                mark(createMs);
                 if (doc) {
                     res->container->sync_private_fonts();
+                    mark(fontsMs);
                     res->user_css = job.user_css;
                     res->layout_w = job.ctx->layout_w;
                     doc->render(static_cast<litehtml::pixel_t>(job.ctx->layout_w));
+                    mark(renderMs);
                     res->height = static_cast<float>(doc->height());
                     res->doc = std::move(doc);
                 }
+            }
+            if (traceCur) {
+                // 排版段（1.8 s 那条）在 worker 里的内部构成：排队 / 取章 / 预处理 /
+                // 建文档 / 字体 / 整章 render。四段之外的时间 = 列表/容器初始化。
+                auto ms = [](double v) {
+                    return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+                };
+                open_trace_line("[open] worker.spine=" + std::to_string(job.spine) +
+                                " queue=" + ms(queueMs) + " content=" + ms(contentMs) +
+                                " preprocess=" + ms(preprocessMs) + " create=" + ms(createMs) +
+                                " fonts=" + ms(fontsMs) + " render=" + ms(renderMs));
             }
             g_workerLayoutCount.fetch_add(1, std::memory_order_relaxed);
             if (token.cancelled()) return;   // 宿主关停：结果不再回投
