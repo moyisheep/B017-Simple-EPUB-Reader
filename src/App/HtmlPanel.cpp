@@ -8,7 +8,6 @@
 #include "UiCss.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/LitehtmlContainerBase.h"
-#include "../Render/TextEmphasis.h"
 
 #include "../Render/SdlBackend.h"
 #include "../Render/SdlMetrics.h"
@@ -116,13 +115,6 @@ public:
         render::ScopedClip clip_scope(target_, clip);
         target_->draw_text(hFont, text, color, pos);
     }
-    void draw_text_emphasis(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                            const litehtml::web_color& color, const litehtml::position& pos,
-                            litehtml::pixel_t font_size, int position,
-                            const litehtml::clipping* clip) override {
-        render::ScopedClip clip_scope(target_, clip);
-        render::draw_emphasis_dots(*metrics_, *target_, text, hFont, pos, font_size, position, color);
-    }
 
     // ---- 图片：外部 provider 解码 → IRenderTarget::draw_image（无具体类型耦合）----
     const DecodedImage* get_image(const std::string& url) {
@@ -195,6 +187,14 @@ public:
                       const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(target_, clip);
         target_->draw_borders(bdrs, draw_pos, root);
+    }
+    // CSS box-shadow：基类默认实现是空函数，不接线等于「解析了但从不绘制」。
+    void draw_box_shadow(litehtml::uint_ptr, const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(target_, clip);
+        target_->draw_box_shadow(box, radius, shadow);
     }
     void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
                               const litehtml::web_color& color,

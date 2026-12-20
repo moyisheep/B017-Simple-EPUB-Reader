@@ -49,6 +49,104 @@ bool is_overflow_value(const std::string& v) {
     return v == "visible" || v == "hidden" || v == "scroll" || v == "auto";
 }
 
+// 大小写不敏感查找（HTML 标签/属性名在书里大小写混用是常态）。
+std::size_t find_ci(const std::string& hay, std::size_t from, const std::string& needle) {
+    if (needle.empty() || from >= hay.size()) return std::string::npos;
+    const std::size_t n = needle.size();
+    for (std::size_t i = from; i + n <= hay.size(); ++i) {
+        bool hit = true;
+        for (std::size_t k = 0; k < n; ++k) {
+            if (std::tolower(static_cast<unsigned char>(hay[i + k])) != needle[k]) { hit = false; break; }
+        }
+        if (hit) return i;
+    }
+    return std::string::npos;
+}
+
+bool is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// 把一段 style 属性值（裸声明列表，没有外层花括号）过一遍 normalize()。
+// normalize() 只在「'{' 或 ';' 之后」认属性名，所以这里临时包一层花括号。
+std::string normalize_declarations(const std::string& value) {
+    const std::string wrapped = "{" + value + "}";
+    const std::string fixed = normalize(wrapped);
+    if (fixed.size() >= 2 && fixed.front() == '{' && fixed.back() == '}') {
+        return fixed.substr(1, fixed.size() - 2);
+    }
+    return value;
+}
+
+// 重写一个标签里的 style="…" 属性值，返回新标签。
+// 按属性逐条走，避免误改别的属性值里恰好出现的 "style" 字样。
+std::string rewrite_tag_style_attr(const std::string& tag) {
+    std::string out;
+    out.reserve(tag.size());
+    std::size_t i = 0;
+    // 标签名
+    while (i < tag.size() && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '>' && tag[i] != '/') {
+        out.push_back(tag[i]);
+        ++i;
+    }
+    while (i < tag.size()) {
+        if (is_space(tag[i])) { out.push_back(tag[i]); ++i; continue; }
+        if (tag[i] == '>' || tag[i] == '/') { out.push_back(tag[i]); ++i; continue; }
+        // 属性名
+        const std::size_t name_start = i;
+        while (i < tag.size() && !is_space(tag[i]) && tag[i] != '=' && tag[i] != '>' && tag[i] != '/') ++i;
+        const std::string name = tag.substr(name_start, i - name_start);
+        out.append(name);
+        std::size_t after_name = i;
+        while (after_name < tag.size() && is_space(tag[after_name])) ++after_name;
+        if (after_name >= tag.size() || tag[after_name] != '=') continue;  // 无值属性
+        out.append(tag, i, after_name - i + 1);                          // 空白 + '='
+        i = after_name + 1;
+        while (i < tag.size() && is_space(tag[i])) { out.push_back(tag[i]); ++i; }
+        if (i >= tag.size()) break;
+        const char q = tag[i];
+        if (q == '"' || q == '\'') {
+            std::size_t end = tag.find(q, i + 1);
+            if (end == std::string::npos) { out.append(tag, i, std::string::npos); i = tag.size(); break; }
+            const std::string value = tag.substr(i + 1, end - i - 1);
+            out.push_back(q);
+            out.append(lower(name) == "style" ? normalize_declarations(value) : value);
+            out.push_back(q);
+            i = end + 1;
+        } else {
+            const std::size_t start = i;
+            while (i < tag.size() && !is_space(tag[i]) && tag[i] != '>') ++i;
+            const std::string value = tag.substr(start, i - start);
+            out.append(lower(name) == "style" ? normalize_declarations(value) : value);
+        }
+    }
+    return out;
+}
+
+// 逐个标签改写 style 属性；<style>…</style> 的 CSS 文本由调用方单独处理。
+std::string normalize_style_attributes(const std::string& html) {
+    std::string out;
+    out.reserve(html.size());
+    std::size_t i = 0;
+    while (i < html.size()) {
+        if (html[i] != '<') { out.push_back(html[i]); ++i; continue; }
+        std::size_t j = i;
+        char q = 0;
+        for (; j < html.size(); ++j) {
+            const char c = html[j];
+            if (q) { if (c == q) q = 0; continue; }
+            if (c == '"' || c == '\'') { q = c; continue; }
+            if (c == '>') { ++j; break; }
+        }
+        const std::string tag = html.substr(i, j - i);
+        // 注释/声明/结束标签不带属性，直接抄。
+        const bool plain = tag.size() < 2 || tag[1] == '!' || tag[1] == '?' || tag[1] == '/';
+        out.append(plain ? tag : rewrite_tag_style_attr(tag));
+        i = j;
+    }
+    return out;
+}
+
 } // namespace
 
 std::string map_property(const std::string& name) {
@@ -220,26 +318,14 @@ std::string normalize(const std::string& css) {
 }
 
 void normalize_inline_styles(std::string& html) {
-    auto find_ci = [&](std::size_t from, const char* needle) -> std::size_t {
-        const std::size_t n = std::char_traits<char>::length(needle);
-        if (from >= html.size()) return std::string::npos;
-        for (std::size_t i = from; i + n <= html.size(); ++i) {
-            bool hit = true;
-            for (std::size_t k = 0; k < n; ++k) {
-                if (std::tolower(static_cast<unsigned char>(html[i + k])) != needle[k]) { hit = false; break; }
-            }
-            if (hit) return i;
-        }
-        return std::string::npos;
-    };
     std::size_t pos = 0;
     for (int guard = 0; guard < 256; ++guard) {
-        const std::size_t open = find_ci(pos, "<style");
-        if (open == std::string::npos) return;
+        const std::size_t open = find_ci(html, pos, "<style");
+        if (open == std::string::npos) break;
         const std::size_t gt = html.find('>', open);
-        if (gt == std::string::npos) return;
-        const std::size_t close = find_ci(gt + 1, "</style");
-        if (close == std::string::npos) return;
+        if (gt == std::string::npos) break;
+        const std::size_t close = find_ci(html, gt + 1, "</style");
+        if (close == std::string::npos) break;
         const std::string inner = html.substr(gt + 1, close - gt - 1);
         const std::string fixed = normalize(inner);
         if (fixed != inner) {
@@ -249,6 +335,7 @@ void normalize_inline_styles(std::string& html) {
             pos = close + 7;
         }
     }
+    html = normalize_style_attributes(html);
 }
 
 } // namespace bookcss

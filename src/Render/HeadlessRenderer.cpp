@@ -1,7 +1,6 @@
 #include "HeadlessRenderer.h"
 #include "LitehtmlClip.h"
 #include "LitehtmlContainerBase.h"
-#include "TextEmphasis.h"
 #include "../Engine/DataUri.h"
 #include "SdlBackend.h"
 #include "SdlMetrics.h"
@@ -41,13 +40,6 @@ public:
                    const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_text(hFont, text, color, pos);
-    }
-    void draw_text_emphasis(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                            const litehtml::web_color& color, const litehtml::position& pos,
-                            litehtml::pixel_t font_size, int position,
-                            const litehtml::clipping* clip) override {
-        render::ScopedClip clip_scope(rt_, clip);
-        render::draw_emphasis_dots(*m_, *rt_, text, hFont, pos, font_size, position, color);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override { return m_->get_default_font_size(); }
@@ -112,6 +104,15 @@ public:
                       const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         rt_->draw_borders(borders, draw_pos, root);
+    }
+    // CSS box-shadow：基类默认实现是空函数，不接线就等于「解析了但从不绘制」——离屏渲染
+    // （对照图、golden）会系统性地看不到阴影，判读时极易误判成「引擎不支持 box-shadow」。
+    void draw_box_shadow(litehtml::uint_ptr, const litehtml::position& box,
+                         const litehtml::border_radiuses& radius,
+                         const litehtml::shadow_paint& shadow,
+                         const litehtml::clipping* clip) override {
+        render::ScopedClip clip_scope(rt_, clip);
+        rt_->draw_box_shadow(box, radius, shadow);
     }
     void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos,
                               const litehtml::web_color& color,

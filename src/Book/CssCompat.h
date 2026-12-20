@@ -27,7 +27,8 @@ std::string normalize(const std::string& css);
 // 返回空串表示不改写。
 std::string map_property(const std::string& name);
 
-// 只归一化 HTML 里 <style>…</style> 的内容（不动标签、不动其余 HTML）。
+// 归一化 HTML 里的 <style>…</style> 内容与 style="…" 属性值（不动其余 HTML）。
+// 两条路径都要覆盖：书里既有把前缀属性写进 <style> 的，也有直接写进行内 style 属性的。
 // MOBI 把 head 里的 <style> 提前贴回正文前部，这条路径走的正是内联 CSS。
 // 实现（CssCompat.cpp:222）在 bookcss 命名空间内，声明必须同域，否则调用方
 // bookcss::normalize_inline_styles 报 C2039。

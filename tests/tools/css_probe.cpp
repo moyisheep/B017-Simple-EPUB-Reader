@@ -11,6 +11,7 @@
 //   css_probe <input.html> [--out out.ppm] [--width 800] [--height 600]
 //             [--ids id1,id2,...]
 //   css_probe --text "<html…>"  [同上]      直接给 HTML 字符串（省一次落盘）
+//   --compat                              先过 bookcss::normalize_inline_styles（书源 CSS 归一化）
 //
 // 输出（每行一条，便于脚本 grep）：
 //   GEOM <id> x=<x> y=<y> w=<w> h=<h>
@@ -22,6 +23,8 @@
 #include "../unit/HtmlProbe.h"
 
 #include "../Render/HeadlessRenderer.h"
+
+#include "CssCompat.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -61,6 +64,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> ids;
     int width = 800;
     int height = 600;
+    bool compat = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -70,6 +74,8 @@ int main(int argc, char** argv) {
             out_ppm = argv[++i];
         } else if (a == "--width" && i + 1 < argc) {
             width = std::atoi(argv[++i]);
+        } else if (a == "--compat") {
+            compat = true;
         } else if (a == "--height" && i + 1 < argc) {
             height = std::atoi(argv[++i]);
         } else if (a == "--ids" && i + 1 < argc) {
@@ -84,8 +90,13 @@ int main(int argc, char** argv) {
     }
     if (html.empty()) {
         std::fprintf(stderr, "用法: css_probe <input.html> [--out out.ppm] [--width 800] "
-                             "[--height 600] [--ids a,b]\n");
+                             "[--height 600] [--ids a,b] [--compat]\n");
         return 2;
+    }
+
+    if (compat) {
+        bookcss::normalize_inline_styles(html);
+        std::printf("COMPAT on (bookcss::normalize_inline_styles)\n");
     }
 
     probe::Page page(width, height);

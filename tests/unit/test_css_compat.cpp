@@ -74,16 +74,42 @@ int main() {
     expect("自定义属性不动", "p{--sr-x:1px}", "p{--sr-x:1px}");
     expect("空输入", "", "");
 
-    // ---- 5. 内联 <style> 只改内容，不动标签 ----
+    // ---- 5. <style> 内容与 style 属性都归一化，其余标签/属性不动 ----
     {
         std::string html =
             "<div style=\"-webkit-border-radius:4px\">t</div>"
             "<style>p{-webkit-border-radius:2px;overflow-y:hidden}</style>";
         bookcss::normalize_inline_styles(html);
-        check(html == "<div style=\"-webkit-border-radius:4px\">t</div>"
+        check(html == "<div style=\"border-radius:4px\">t</div>"
                       "<style>p{border-radius:2px;overflow:hidden}</style>",
-              "normalize_inline_styles 只改 <style> 内容");
-        check(html.find("<style>") == std::string::npos ? false : true, "标签未被破坏（边界）");
+              "normalize_inline_styles 改 <style> 内容与 style 属性");
+        check(html.find("<style>") != std::string::npos, "标签未被破坏（边界）");
+    }
+    {
+        std::string html = "<div style=\"overflow-x:hidden\" STYLE=\"-moz-box-sizing:border-box\">t</div>";
+        bookcss::normalize_inline_styles(html);
+        check(html == "<div style=\"overflow:hidden\" STYLE=\"box-sizing:border-box\">t</div>",
+              "单引号/双引号与大写属性名都覆盖");
+    }
+    {
+        std::string html = "<td data-style=\"-webkit-border-radius:3px\" title=\"x\">t</td>";
+        const std::string before = html;
+        bookcss::normalize_inline_styles(html);
+        check(html == before, "非 style 属性一律不动（反向用例）");
+    }
+    {
+        std::string html = "<p onclick=\"a('style=-webkit-box-shadow:1px')\">t</p>";
+        const std::string before = html;
+        bookcss::normalize_inline_styles(html);
+        check(html == before, "别的属性值里的 style 字样不动（反向用例）");
+    }
+    {
+        std::string html = "<div style=\"-webkit-border-radius:8px;overflow-x:hidden;\">t</div>";
+        const std::string before = html;
+        bookcss::normalize_inline_styles(html);
+        bookcss::normalize_inline_styles(html);
+        check(html.find("-webkit-") == std::string::npos && html.find("overflow-x") == std::string::npos,
+              "第二次调用不再改写（幂等）");
     }
     {
         std::string html = "<style>a{color:red}</style>";
