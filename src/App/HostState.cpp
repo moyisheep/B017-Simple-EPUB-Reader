@@ -8,6 +8,7 @@
 #include "../Core/CustomTheme.h"    // F7：自定义主题派生
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "../Core/SystemAppearance.h" // F7：系统深浅色只读探测
+#include "../Platform/DebugLog.h"   // obs::crumb：记录 flush 留痕
 
 namespace ui_portable {
 
@@ -315,6 +316,9 @@ void record_flush_now()
     }
     snapshot_save_active();
     g_recorder->flush();   // 同步落盘：只在关窗/失焦/切书这类低频路径调用
+    // 留痕：探针要靠这行分辨「关窗回调没进来」和「进来了但写的是旧值」。
+    obs::crumb("record", std::string("flush_now spine=") + std::to_string(g_host.active->cur_spine) +
+                             " offset=" + std::to_string(static_cast<int>(g_host.active->scroll_y)));
 }
 
 // ---- moved from wx_portable_host.cpp line 2359 ----
