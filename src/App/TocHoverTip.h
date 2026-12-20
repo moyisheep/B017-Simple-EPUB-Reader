@@ -21,11 +21,15 @@ public:
     // anchor: 标题起点（屏幕坐标）；rowPx: 行高（提示窗高度与之相同，视觉上等同「行变长」）。
     void Show(wxWindow* owner, const wxString& text, const wxFont& font, const wxColour& bg,
               const wxColour& border, const wxColour& ink, const wxPoint& anchor, int bandPx,
-              int bandRightScreen);
+              int minWidth);
     void Hide();
     bool Visible() const;
     wxRect ScreenRect() const;
+    bool FrameShown() const;
+    bool FrameExists() const { return m_frame != nullptr; }
     const wxString& Text() const { return m_text; }
+    int TextWidth() const { return m_textW; }
+    int PadPx() const;
     wxFont Font() const { return m_font; }
 
 private:
@@ -36,6 +40,7 @@ private:
     wxFont m_font;
     wxColour m_bg, m_border, m_ink;
     int m_textW = 0;
+    int m_minW = 0;
     int m_h = 0;
     bool m_visible = false;
 };

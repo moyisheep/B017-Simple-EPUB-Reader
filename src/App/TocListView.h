@@ -44,13 +44,15 @@ public:
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
     // 取证用（TestHooks 合成 hover）：可见行的竖直中心与当前 hover/展开态。
-    bool SaveHoverProbe(const std::string& path);
+    bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
     // 正文行距（px）：悬浮 band 的高度必须对齐它，否则会从字身中间穿过、把一行切成两半。
     void SetBodyLinePx(int px) { m_bodyLinePx = px; }
     int RowCenterY(int row) const { return (row - m_top) * RowH() + RowH() / 2; }
     int HoverRow() const { return m_hover; }
     int ExpandedRow() const { return m_expandRow; }
     bool TipShown() const { return m_tipShown; }
+    bool TipFrameShown() const { return m_tip.FrameShown(); }
+    bool TipFrameExists() const { return m_tip.FrameExists(); }
     bool RowTruncated(int row) const {
         return row >= 0 && row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)];
     }

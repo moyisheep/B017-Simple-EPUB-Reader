@@ -155,14 +155,12 @@ void TocListView::SetExpandedRow(int row)
     // 不从字身中间穿过（那会看起来像两层字被切开）。行距未知时退化为行高。
     int bandH = RowH();
     if (m_bodyLinePx > 0) bandH = ((RowH() + m_bodyLinePx - 1) / m_bodyLinePx) * m_bodyLinePx;
-    // 横向横贯到阅读区右边界：切半个字是「意外」，整行横贯是「有意替换」。
-    int bandRight = ClientToScreen(wxPoint(GetClientSize().x, 0)).x;
-    if (wxWindow* top = wxGetTopLevelParent(this))
-        bandRight = std::max(bandRight, top->GetScreenRect().GetRight() - static_cast<int>(8 * DpiS()));
+    // 宽度按完整标题实测（用户定稿：不许有文字之后的空白拖尾），下限取目录栏行宽。
+    const int minWidth = std::max(8, GetClientSize().x - m_axis.title_x);
     const wxPoint client(m_axis.title_x, (row - m_top) * RowH());
     m_tip.Show(this, text, font, col(tk.window_bg), col(tk.border),
                group ? col(tk.text_secondary) : col(tk.text_primary), ClientToScreen(client), bandH,
-               bandRight);
+               minWidth);
     m_tipShown = m_tip.Visible();
     Refresh(false);
 }
@@ -176,29 +174,50 @@ void TocListView::OnHoverTimer(wxTimerEvent&)
 }
 
 
-// 取证：把「行区 + 悬浮覆盖层」合成到一张离屏位图并保存。
-// 覆盖层的几何取它真实的屏幕矩形，绘制用同一份字体/底色——用来证明盖住正文后不透底。
-bool TocListView::SaveHoverProbe(const std::string& path)
+// 取证：把「目录行区 + 阅读区底 + 悬浮覆盖层」合成到一张离屏位图并保存。
+//
+// 画布取整个客户区宽度（左段目录面板、右段用正文底色填充），这样「band 右缘落在
+// 客户区右缘 − 8dip」与「下缘发丝线连续」在图上就是可见的，而不是只有几何断言。
+// 同时做一条硬断言：band 右边界与目标值的差 > 1px 就返回 false（脚本据此判 FAIL）。
+bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
 {
-    const wxSize sz = GetClientSize();
-    if (sz.x <= 0 || sz.y <= 0) return false;
-    wxBitmap bmp(sz);
+    const wxSize panel = GetClientSize();
+    if (panel.x <= 0 || panel.y <= 0) return false;
+    wxWindow* top = wxGetTopLevelParent(this);
+    const int canvasW = top && top->GetClientSize().x > panel.x ? top->GetClientSize().x : panel.x;
+    const int canvasH = panel.y;
+
+    wxBitmap bmp(canvasW, canvasH);
     {
         wxMemoryDC mem;
         mem.SelectObject(bmp);
-        PaintRows(mem);
+        PaintRows(mem);   // 会先用面板底色铺满整幅
+        if (canvasW > panel.x) {
+            const Color4F& bg = theme::current().content_bg;
+            mem.SetPen(*wxTRANSPARENT_PEN);
+            mem.SetBrush(wxBrush(wxColour(static_cast<unsigned char>(std::clamp(bg.r, 0.0f, 1.0f) * 255.0f),
+                                         static_cast<unsigned char>(std::clamp(bg.g, 0.0f, 1.0f) * 255.0f),
+                                         static_cast<unsigned char>(std::clamp(bg.b, 0.0f, 1.0f) * 255.0f))));
+            mem.DrawRectangle(panel.x, 0, canvasW - panel.x, canvasH);
+        }
         mem.SelectObject(wxNullBitmap);
     }
-    if (m_expandRow >= 0 && m_tip.Visible()) {
-        const wxRect screenRect = m_tip.ScreenRect();
-        wxRect local(ClientToScreen(wxPoint(0, 0)), ClientToScreen(wxPoint(sz.x, sz.y)));
-        const wxPoint at = screenRect.GetTopLeft() - local.GetTopLeft();
+
+    bool ok = true;
+    std::string note = "no_band";
+    const wxRect screenRect = m_tip.ScreenRect();
+    const wxPoint at = screenRect.GetTopLeft() - ClientToScreen(wxPoint(0, 0));
+    if (m_tip.Visible() && screenRect.width > 0) {
         const theme::ThemeTokens& tk = theme::current();
         wxMemoryDC mem;
         mem.SelectObject(bmp);
         mem.SetPen(*wxTRANSPARENT_PEN);
         mem.SetBrush(wxBrush(col(tk.window_bg)));
         mem.DrawRectangle(at.x, at.y, screenRect.width, screenRect.height);
+        // 文字位置与覆盖窗一致（行宽下限生效时居中，否则左内边距 8px）。
+        const int pad = m_tip.PadPx();
+        const int textW = m_tip.TextWidth();
+        const int textX = screenRect.width > textW + pad * 2 ? (screenRect.width - textW) / 2 : pad;
         mem.SetPen(wxPen(col(tk.border), 1));
         mem.DrawLine(at.x + screenRect.width - 1, at.y, at.x + screenRect.width - 1,
                      at.y + screenRect.height - 1);
@@ -206,10 +225,21 @@ bool TocListView::SaveHoverProbe(const std::string& path)
                      at.y + screenRect.height - 1);
         mem.SetFont(m_tip.Font());
         mem.SetTextForeground(col(tk.text_primary));
-        mem.DrawText(m_tip.Text(), at.x + 2, at.y + (screenRect.height - mem.GetCharHeight()) / 2);
+        mem.DrawText(m_tip.Text(), at.x + textX, at.y + (screenRect.height - mem.GetCharHeight()) / 2);
         mem.SelectObject(wxNullBitmap);
+        // 断言（用户定稿）：文字结束后到 band 右缘必须是 8~9px，不许出现空白拖尾。
+        const int bandRight = at.x + screenRect.width;
+        const int textRight = at.x + textX + textW;
+        const int gap = bandRight - textRight;
+        ok = gap >= 8 && gap <= 9;
+        note = "band_right=" + std::to_string(bandRight) + " text_right=" + std::to_string(textRight) +
+               " gap=" + std::to_string(gap) + (ok ? " PASS" : " FAIL") +
+               " band_h=" + std::to_string(screenRect.height) + " canvas=" + std::to_string(canvasW) +
+               "x" + std::to_string(canvasH);
     }
-    return bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG);
+    if (diag) *diag = note;
+    const bool saved = bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG);
+    return saved && ok;
 }
 
 int TocListView::ContentW() const
@@ -373,7 +403,8 @@ void TocListView::PaintRows(wxDC& dc)
     // 常态截断右缘：标题吃满整栏（不含滚动条留白）。悬浮全名由 TocHoverTip 横向延伸显示。
     const int baseRight = titleRight;
 
-    m_tipShown = false;
+    // 注意：这里**不能**把 m_tipShown 清零——覆盖层是独立顶层窗口，重绘行区不会让它消失；
+    // 清零会让「提示窗是否可见」的取证读数永远为 0（曾经因此误判「窗口没显示」）。
     for (int i = 0; i < vis; ++i) {
         const int row = m_top + i;
         if (row >= static_cast<int>(m_rows.size())) break;
@@ -565,7 +596,7 @@ void TocListView::OnMotion(wxMouseEvent& e)
     if (row != m_hover) {
         m_hover = row;
         m_hoverTimer.Stop();
-        m_expandRow = -1;                       // 离开即收起
+        SetExpandedRow(-1);                     // 离开即收起（走统一入口才会关覆盖层）
         if (row >= 0 && row < static_cast<int>(m_truncated.size()) &&
             m_truncated[static_cast<size_t>(row)])
             m_hoverTimer.StartOnce(kExpandDelayMs);

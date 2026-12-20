@@ -1704,13 +1704,19 @@ static void poll_test_hooks_body()
                     (void)savedWin;
                     const std::string probeOut =
                         fs_parent_u8(d2) + "/shots/hv-probe-" + std::to_string(row) + ".png";
-                    const bool probed = g_host.toc->SaveHoverProbe(probeOut);
+                    std::string probeDiag;
+                    const bool probed = g_host.toc->SaveHoverProbe(probeOut, &probeDiag);
                     if (rf) {
                         rf << "row=" << row << " hover=" << g_host.toc->HoverRow()
                            << " expand=" << g_host.toc->ExpandedRow()
                            << " tip=" << (g_host.toc->TipShown() ? 1 : 0)
                            << " truncated=" << (g_host.toc->RowTruncated(row) ? 1 : 0)
-                           << " shot=" << (saved ? 1 : 0) << " win=" << (savedWin ? 1 : 0) << " probe=" << (probed ? 1 : 0)
+                           << " self_shown=" << (g_host.toc->IsShown() ? 1 : 0)
+                           << " top_shown="
+                           << ((wxGetTopLevelParent(g_host.toc) && wxGetTopLevelParent(g_host.toc)->IsShown()) ? 1 : 0)
+                           << " tip_exists=" << (g_host.toc->TipFrameExists() ? 1 : 0)
+                           << " tip_frame_shown=" << (g_host.toc->TipFrameShown() ? 1 : 0)
+                           << " shot=" << (saved ? 1 : 0) << " win=" << (savedWin ? 1 : 0) << " probe=" << (probed ? 1 : 0) << " " << probeDiag
                            << " paint=" << (printed ? 1 : 0)
                            << " w=" << shotSize.x << " h=" << shotSize.y << "\n";
                         rf.flush();

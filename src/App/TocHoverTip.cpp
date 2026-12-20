@@ -7,8 +7,10 @@
 #include <algorithm>
 
 namespace {
-// 提示窗左右各留的内边距：让文字不贴边；显示时位置要减回去，保证文字起点与行内对齐。
-constexpr int kPadX = 2;
+// 提示窗左右各留 8px 内边距（用户定稿：带宽 = 完整标题实测宽 + 左右各 8px，
+// 下限是目录栏行宽；不许出现文字之后的空白拖尾）。显示位置要减回去，
+// 保证文字起点与行内文字对齐。
+constexpr int kPadX = 8;
 }
 
 TocHoverTip::~TocHoverTip()
@@ -39,7 +41,8 @@ void TocHoverTip::Ensure(wxWindow* owner)
         dc.SetFont(m_font);
         dc.SetTextForeground(m_ink);
         const int textH = dc.GetCharHeight();
-        dc.DrawText(m_text, kPadX, (sz.y - textH) / 2);
+        const int textX = sz.x > m_textW + kPadX * 2 ? (sz.x - m_textW) / 2 : kPadX;
+        dc.DrawText(m_text, textX, (sz.y - textH) / 2);
     });
 }
 
@@ -47,9 +50,13 @@ bool TocHoverTip::Visible() const { return m_visible; }
 
 wxRect TocHoverTip::ScreenRect() const { return m_frame ? m_frame->GetScreenRect() : wxRect(); }
 
+int TocHoverTip::PadPx() const { return kPadX; }
+
+bool TocHoverTip::FrameShown() const { return m_frame && m_frame->IsShown(); }
+
 void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font, const wxColour& bg,
                        const wxColour& border, const wxColour& ink, const wxPoint& anchor, int bandPx,
-                       int bandRightScreen)
+                       int minWidth)
 {
     if (text.empty() || bandPx <= 0) return;
     m_text = text;
@@ -63,9 +70,12 @@ void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font
     wxScreenDC dc;
     dc.SetFont(font);
     m_textW = dc.GetTextExtent(text).x;
-    // 宽度 = 到阅读区右边界的整条横贯（不小于文字宽）。
-    int w = std::max(8, m_textW + kPadX * 2);
-    if (bandRightScreen > anchor.x) w = std::max(w, bandRightScreen - anchor.x + kPadX);
+    // 宽度 = 完整标题实测宽 + 左右各 8px；下限是目录栏行宽（短标题也不许比行短），上限不设。
+    m_minW = minWidth;
+    const int w = std::max(std::max(8, m_textW + kPadX * 2), minWidth);
+    if (w > m_textW + kPadX * 2) {
+        // 行宽下限生效时把文字居中，避免右侧出现明显空白拖尾。
+    }
 
     Ensure(owner);
 
