@@ -10,6 +10,7 @@
 #include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
 #include "UiKit.h"           // 自绘控件套件（查找浮层）
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
+#include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
@@ -2953,6 +2954,11 @@ wxWindow* create_host(wxWindow* parent) {
     // 点击即抢走画布焦点导致键盘整体失效。滚轮/翻页/键盘通道沿用 scroll_by/page_delta。
     g_host.vscroll = new UiScrollBar(g_host.canvasWrap, wxID_ANY,
                                      wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
+    // hover 提示读章名（书未打开时返回空，提示退化为「第 N 章 · x%」）。
+    g_host.vscroll->SetChapterNameSource([](int spine) -> std::string {
+        if (!g_host.active || !g_host.active->book) return std::string();
+        return g_host.active->book->get_chapter_name_by_id(spine);
+    });
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
     wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);
@@ -4124,6 +4130,25 @@ void sync_vscroll()
         const int pos = static_cast<int>(std::llround(nav_global_now()));
         const int range = std::max(thumb, static_cast<int>(total));
         g_host.vscroll->SetScrollbar(pos, thumb, range, thumb);
+        // 章节分隔刻度：只在章数/总高/轨道高变化时重算（滚动帧不重新分配 ——
+        // 1200 章的书每帧建一次 vector 会把这条 1px 刻度的成本抬到可见）。
+        static int lastUnits = -1;
+        static int lastTotal = -1;
+        static int lastTrack = -1;
+        const int units = g_host.active->bookMetrics.count();
+        const int trackPx = g_host.vscroll->GetClientSize().GetHeight();
+        const int totalRounded = static_cast<int>(std::llround(total));
+        if (units != lastUnits || totalRounded != lastTotal || trackPx != lastTrack) {
+            lastUnits = units;
+            lastTotal = totalRounded;
+            lastTrack = trackPx;
+            std::vector<double> prefixes;
+            prefixes.reserve(static_cast<std::size_t>(std::max(0, units)));
+            for (int i = 0; i < units; ++i)
+                prefixes.push_back(g_host.active->bookMetrics.prefix(i));
+            g_host.vscroll->SetChapterMarks(
+                scrollmarks::chapter_marks(prefixes, total, trackPx, 3));
+        }
         return;
     }
     // 真机滚轮零响应根因：Single+Continuous 页族书的 scroll_y 是跨页滑动窗口，

@@ -12,6 +12,12 @@
 #include <wx/event.h>
 #include <wx/window.h>
 
+#include "ScrollMarks.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
 class wxDC;
 class wxPaintEvent;
 class wxMouseEvent;
@@ -34,6 +40,12 @@ public:
     int  GetRange() const { return m_range; }
     int  GetPageSize() const { return m_page; }
     void SetLineSize(int px) { m_line = px; }
+
+    // 章节分隔：轨道上画 1px 细刻度（位置 = norm × 轨道高，密度由
+    // scrollmarks::chapter_marks 自适应合并）。空表 = 不画。
+    void SetChapterMarks(std::vector<scrollmarks::Mark> marks);
+    // hover 提示的章名来源（spine → 标题）；未设置时只显示「第 N 章 · x%」。
+    void SetChapterNameSource(std::function<std::string(int)> fn);
 
 protected:
     wxSize DoGetBestSize() const override;
@@ -63,4 +75,11 @@ private:
     bool m_dragging = false;
     bool m_hot = false;
     int  m_drag_grab = 0;   // 按下点相对滑块顶部的偏移
+
+    void update_hint(int y);
+    void hide_hint();
+
+    std::vector<scrollmarks::Mark> m_marks;
+    std::function<std::string(int)> m_chapterName;
+    wxWindow* m_hint = nullptr;   // 惰性创建的浮动提示（ScrollBarHint）
 };

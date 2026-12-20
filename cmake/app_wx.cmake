@@ -67,6 +67,7 @@ if(SIMPLEADER_BUILD_WX)
         src/Book/ChapterStats.cpp
         src/App/FootnotePopup.cpp
         src/App/UiScrollBar.cpp
+        src/App/ScrollMarks.cpp
         src/App/UiMenuBar.cpp
     )
 

@@ -285,6 +285,17 @@ target_link_libraries(test_scroll_metrics PRIVATE platform)
 target_compile_features(test_scroll_metrics PRIVATE cxx_std_17)
 add_test(NAME scroll_metrics COMMAND test_scroll_metrics)
 
+# 滚动条章节分隔刻度（纯几何）：位置精度 + 密度自适应
+add_executable(test_scroll_marks
+    tests/unit/test_scroll_marks.cpp
+    src/App/ScrollMarks.cpp
+)
+target_include_directories(test_scroll_marks PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+)
+target_compile_features(test_scroll_marks PRIVATE cxx_std_17)
+add_test(NAME scroll_marks COMMAND test_scroll_marks)
+
 # 连续滚动单一坐标空间与视口绘制计划（纯算法，std-only）
 add_executable(test_flow_plan
     tests/unit/test_flow_plan.cpp
