@@ -842,6 +842,27 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 单击取证：合成真实 wx 鼠标事件（down → up），走与用户完全相同的绑定链路
+        //（含 4px 拖动阈值、选区清除、链接命中、页族书点击翻页判定）。
+        // 文件格式：x y（客户区像素）
+        if (std::filesystem::exists(dir + "sr_test_click.txt")) {
+            float x = 0, y = 0;
+            { std::ifstream f(dir + "sr_test_click.txt"); if (f) f >> x >> y; }
+            std::filesystem::remove(dir + "sr_test_click.txt", hookEc);
+            if (g_host.canvas) {
+                auto* h = g_host.canvas->GetEventHandler();
+                const wxPoint at(static_cast<int>(x), static_cast<int>(y));
+                wxMouseEvent down(wxEVT_LEFT_DOWN);
+                down.SetPosition(at);
+                down.m_leftDown = true;
+                h->ProcessEvent(down);
+                wxMouseEvent up(wxEVT_LEFT_UP);
+                up.SetPosition(at);
+                h->ProcessEvent(up);
+            }
+        }
+    }
+    {
         // 拖动全生命周期取证：合成真实 wx 鼠标事件（down → motion×N → up），
         // 走与用户完全相同的绑定链路（含 click/drag 阈值判定）。
         // 文件格式：x1 y1 x2 y2 steps

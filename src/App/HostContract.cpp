@@ -185,6 +185,30 @@ static bool fxl_page_active() {
 }
 
 // ============================================================
+// 页族书点击翻页：左 25% 上一页 / 右 25% 下一页 / 中间 50% 不翻页。
+//
+// 只对「一屏一页」的页族书生效（PDF/CBZ/CBR/DjVu + FXL 单页）：这类书翻页是
+// 最高频操作，点左右翻页是阅读器通用手势。流式书不纳入——点击区要留给选区与
+// 链接。中间 50% 留给选区/链接/后续手势；拖动选区、已有选区、命中链接时一律
+// 不翻页（见 LEFT_UP 门控）。与滚轮「先滚到边界再翻页」不同：点击是立即翻页。
+// ============================================================
+static bool click_turn_active() {
+    if (!g_host.active->book || g_host.active->homeActive) return false;
+    if (!continuous_active()) {
+        if (fxl_page_active()) return true;
+        if (single_page_geometry_active()) return true;
+    }
+    return false;
+}
+
+static void click_turn_at(int client_x) {
+    if (!click_turn_active() || !g_host.canvas) return;
+    const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
+    if (client_x < w / 4) { page_delta(-1); return; }
+    if (client_x >= w - w / 4) { page_delta(+1); return; }
+}
+
+// ============================================================
 // 滚轮步进单一出口：真机滚轮与测试钩子同一条路径。
 // 旧实现把这段分支内联在 on_wheel lambda 里，钩子只能直接调 smooth_scroll_wheel，
 // 于是「分页翻页 / FXL 翻页」这些语义在取证时永远测不到（钩子看到的只是滚动）。
@@ -3210,10 +3234,20 @@ wxWindow* create_host(wxWindow* parent) {
             else if (g_host.canvas) g_host.canvas->Refresh(false);
             return;
         }
+        // 点击翻页的判定素材必须在清选区/导航之前抓：拖动过、本来就有选区、
+        // 命中链接，三者任一成立都不翻页。
+        const bool click_dragged = g_host.active->selDragging;
+        const bool click_had_selection = !g_host.active->selection.empty() ||
+                                         !g_host.active->textSel.empty();
+        bool click_on_link = false;
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
+            click_on_link = static_cast<bool>(ri_find_target(
+                g_host.active->doc->root_render(), static_cast<int>(p.x), static_cast<int>(p.y)));
             g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
         }
+        // 页族书单击翻页（左 25% / 右 25%）：仅真正的单击、无既有选区、未命中链接时。
+        if (!click_dragged && !click_had_selection && !click_on_link) click_turn_at(e.GetX());
         // 未越过阈值 = 单击：清选区（点空白处取消选中），不产生任何拖动态副作用。
         if (!g_host.active->selDragging) clear_selection();
         g_host.active->selArmed = false;
