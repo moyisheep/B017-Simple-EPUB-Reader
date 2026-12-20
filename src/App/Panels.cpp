@@ -666,6 +666,8 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
         {"body", escape_html(desc)},
         {"path_row", pathRow},
         {"action_open", escape_html(std::string(lang::tr_or("msg.err.action_open", "打开其他文件")))},
+        {"action_copy", escape_html(std::string(lang::tr_or("msg.err.action_copy", "复制错误信息")))},
+        {"action_home", escape_html(std::string(lang::tr_or("msg.err.action_home", "返回首页")))},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;

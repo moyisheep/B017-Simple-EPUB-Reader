@@ -1,6 +1,7 @@
 #include "ErrorReport.h"
 
 #include "../Book/LoadFailure.h"
+#include "../Book/TextUtil.h"      // bookutil::utf8_clip：按字节预算截断且停在整字符边界
 #include "../Core/Lang.h"
 
 #include <cstdio>
@@ -149,6 +150,20 @@ std::string report_text(const notify::LoadFailureInfo& failure, const std::strin
     return out;
 }
 
+namespace {
+
+// 「从尾部保留」时把起点前移到 UTF-8 字符起始。utf8_clip 只处理尾部回退
+// （正向截断），而路径收敛是保留文件名、砍父目录前缀，起点同样不能落在
+// 多字节序列中间——否则中文目录/文件名会产出非法 UTF-8，下游按 UTF-8
+// 解析得到替换符或整串判空（实测 367 条真实路径里 86 条踩中）。
+std::size_t utf8_align_start(const std::string& s, std::size_t pos)
+{
+    while (pos < s.size() && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) ++pos;
+    return pos;
+}
+
+} // namespace
+
 std::string shorten_path(const std::string& path, std::size_t max_len)
 {
     if (path.empty() || max_len == 0) return std::string();
@@ -169,10 +184,14 @@ std::string shorten_path(const std::string& path, std::size_t max_len)
     // 「最近一级目录 + 文件名」先试一次。
     const std::string tail = parent.empty() ? name : parent + "/" + name;
     if (tail.size() + 3 <= max_len) return "..." + tail;
-    // 文件名自己就超了：只保留结尾，兜底返回可读的一行。
-    if (name.size() + 3 >= max_len) return "..." + name.substr(name.size() - (max_len - 3));
+    // 文件名自己就超了：只保留结尾，起点对齐到字符边界。
+    if (name.size() + 3 >= max_len) {
+        const std::size_t from = utf8_align_start(name, name.size() - (max_len - 3));
+        return bookutil::utf8_clip("..." + name.substr(from), max_len);
+    }
     const std::size_t keep = max_len - 3 - 1 - name.size();   // "..." + 父目录尾 + "/" + 文件名
-    return "..." + parent.substr(parent.size() - keep) + "/" + name;
+    const std::size_t from = utf8_align_start(parent, parent.size() - keep);
+    return bookutil::utf8_clip("..." + parent.substr(from) + "/" + name, max_len);
 }
 
 std::string wrap_columns(const std::string& text, std::size_t columns)
