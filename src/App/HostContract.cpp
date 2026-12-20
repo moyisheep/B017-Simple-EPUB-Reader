@@ -482,10 +482,23 @@ void apply_settings_pending(bool themeChanged);
 
 // 渲染对象惰性创建：UI 首章 worker 路径也需 target/container 才能建上下文。
 void ensure_render_objects(int w, int h) {
+    // 开书冷路径的 435 ms 就发生在这里（首次建渲染对象）。三段分开量：
+    // metrics（含字体上下文）/ target（位图）/ container（litehtml 容器与 sink）。
+    const bool traceObj = open_trace_on();
+    auto tObj = std::chrono::steady_clock::now();
+    double objMetricsMs = -1.0, objTargetMs = -1.0, objContainerMs = -1.0;
+    auto markObj = [&](double& slot) {
+        if (!traceObj) return;
+        const auto now = std::chrono::steady_clock::now();
+        slot = std::chrono::duration<double, std::milli>(now - tObj).count();
+        tObj = now;
+    };
     if (!g_host.active->metrics) g_host.active->metrics = render::create_metrics();
+    markObj(objMetricsMs);
     if (!g_host.active->target)  g_host.active->target = render::create_target(w, h);
     else if (g_host.active->target->width() != w || g_host.active->target->height() != h)
         g_host.active->target->resize(w, h);   // 画布尺寸变化（TOC 分割/窗口缩放）同步目标缓冲
+    markObj(objTargetMs);
     if (!g_host.active->container) {
         g_host.active->container = std::make_unique<PortableContainer>(g_host.active->metrics.get(), g_host.active->target.get(), w, h);
         // L1-b：锚点击 / 光标反馈 sink 接到宿主导航与光标通道。
@@ -533,6 +546,14 @@ void ensure_render_objects(int w, int h) {
             [](const litehtml::element::ptr& el) { hover_image_el(el, wxGetMousePosition()); },
             []() { hover_leave(); });
         if (g_host.active->book) g_host.active->container->set_book(g_host.active->book);
+    }
+    markObj(objContainerMs);
+    if (traceObj && (objMetricsMs >= 0.0 || objTargetMs >= 0.0 || objContainerMs >= 0.0)) {
+        auto ms = [](double v) {
+            return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+        };
+        open_trace_line("[open] render_objects metrics=" + ms(objMetricsMs) +
+                        " target=" + ms(objTargetMs) + " container=" + ms(objContainerMs));
     }
 }
 

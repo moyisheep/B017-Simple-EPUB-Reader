@@ -883,18 +883,6 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     } else {
         tToc = std::chrono::steady_clock::now();
     }
-    if (open_trace_enabled()) {
-        // tab=新建标签页/切页；recorder=记录库建行+open_event（UI 线程 SQLite）；
-        // setup=高度表重建/缓存清空/换书重置/set_book/驱逐；toc=目录树重建。
-        char bd[192];
-        std::snprintf(bd, sizeof(bd), "tab=%lld recorder=%lld setup=%lld toc=%lld tail=",
-                      static_cast<long long>(elapsed_ms(tApply, tMarkTab)),
-                      static_cast<long long>(elapsed_ms(tMarkTab, tMarkRecorder)),
-                      static_cast<long long>(elapsed_ms(tMarkRecorder, tToc)),
-                      static_cast<long long>(tocMs));
-        open_trace_line("[open#" + std::to_string(job->gen) + "] apply_split " + bd +
-                        std::to_string(static_cast<long long>(elapsed_ms(tToc))));
-    }
     open_span_mark_apply(*job);
     render_current_chapter();
     // batch17：立即冲刷挂起的重绘（gdk_window_process_updates）。wxGTK 下
@@ -916,6 +904,21 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 wxString::FromUTF8(window_book_title(b.get(), path)));
             break;
         }
+    }
+    if (open_trace_enabled()) {
+        // tab=新建标签页/切页；recorder=记录库建行+open_event（UI 线程 SQLite）；
+        // setup=高度表重建/缓存清空/换书重置/set_book/驱逐；toc=目录树重建；
+        // tail=toc 之后到 apply 结束（含 render_current_chapter 派发、标题设置等），
+        // 冷开时这一栏曾是 435 ms 的「首次建渲染对象」所在处，由 render_objects /
+        // current_chapter 两行细分。
+        char bd[224];
+        std::snprintf(bd, sizeof(bd), "tab=%lld recorder=%lld setup=%lld toc=%lld tail=%lld",
+                      static_cast<long long>(elapsed_ms(tApply, tMarkTab)),
+                      static_cast<long long>(elapsed_ms(tMarkTab, tMarkRecorder)),
+                      static_cast<long long>(elapsed_ms(tMarkRecorder, tToc)),
+                      static_cast<long long>(tocMs),
+                      static_cast<long long>(elapsed_ms(tToc)));
+        open_trace_line("[open#" + std::to_string(job->gen) + "] apply_split " + bd);
     }
     open_trace_stage(*job, "toc_build", tocMs);
     open_trace_stage(*job, "apply", elapsed_ms(tApply),

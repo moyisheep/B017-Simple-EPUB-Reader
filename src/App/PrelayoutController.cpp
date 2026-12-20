@@ -494,9 +494,20 @@ void prelayout_refresh_context() {
     if (g_plCtx && g_plCtx->book == g_host.active->book && g_plCtx->key == key) return;
 
     const wxSize sz = g_host.canvas->GetClientSize();
+    // worker 模板要在 UI 线程建一份（字体上下文 + 容器），冷开时这是一笔真实开销。
+    const bool traceCtx = open_trace_on();
+    auto tCtx = std::chrono::steady_clock::now();
+    double ctxMetricsMs = -1.0, ctxContainerMs = -1.0;
+    auto markCtx = [&](double& slot) {
+        if (!traceCtx) return;
+        const auto now = std::chrono::steady_clock::now();
+        slot = std::chrono::duration<double, std::milli>(now - tCtx).count();
+        tCtx = now;
+    };
     auto ctx = std::make_shared<PlContext>();
     ctx->book = g_host.active->book;
     ctx->metrics = std::shared_ptr<render::IMetrics>(render::create_metrics());
+    markCtx(ctxMetricsMs);
     ctx->target = std::make_shared<NullRenderTarget>();
     ctx->templ = std::make_shared<PortableContainer>(
         ctx->metrics.get(), ctx->target.get(),
@@ -510,6 +521,14 @@ void prelayout_refresh_context() {
     ctx->templ->set_config_snapshot(ctx->font_size, ctx->font_name,
                                     ctx->default_family, ctx->enable_css);
     ctx->templ->set_layout_w(layoutW);
+    markCtx(ctxContainerMs);
+    if (traceCtx && (ctxMetricsMs >= 0.0 || ctxContainerMs >= 0.0)) {
+        auto ms = [](double v) {
+            return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+        };
+        open_trace_line("[open] pl_ctx metrics=" + ms(ctxMetricsMs) +
+                        " container=" + ms(ctxContainerMs));
+    }
     ctx->vw = std::max(1, sz.GetWidth());
     ctx->vh = std::max(1, sz.GetHeight());
     ctx->layout_w = layoutW;
@@ -566,7 +585,18 @@ void request_current_chapter_worker() {
     const wxSize sz = g_host.canvas->GetClientSize();
     const int w = std::max(1, sz.GetWidth());
     const int h = std::max(1, sz.GetHeight());
+    // 首章派发的各步耗时（冷开时 ensure_render_objects 与 pl_ctx 都在 UI 线程上）。
+    const bool traceCur = open_trace_on();
+    auto tCur = std::chrono::steady_clock::now();
+    double curEnsureMs = -1.0, curSetupMs = -1.0, curCtxMs = -1.0, curSubmitMs = -1.0;
+    auto markCur = [&](double& slot) {
+        if (!traceCur) return;
+        const auto now = std::chrono::steady_clock::now();
+        slot = std::chrono::duration<double, std::milli>(now - tCur).count();
+        tCur = now;
+    };
     ensure_render_objects(w, h);
+    markCur(curEnsureMs);
     if (!g_host.active->container) return;
     const auto& sv = g_host.active->book->get_spine();
     const int n = static_cast<int>(sv.size());
@@ -589,7 +619,9 @@ void request_current_chapter_worker() {
     const float avail_w = viewport_w_doc();
     g_host.active->offset_x_doc = reading_offset_x_doc(layout_w, avail_w);
 
+    markCur(curSetupMs);
     prelayout_refresh_context();
+    markCur(curCtxMs);
     if (!g_plCtx) return;
     if (g_plCurrentPending && g_plCurrentSpine == cur &&
         g_plCurrentKey == g_plCtx->key && g_plCurrentSubmittedKey == g_plCtx->key) {
@@ -632,6 +664,15 @@ void request_current_chapter_worker() {
         g_plCtx, cur, curHref, prep_config_for_book(g_host.active->book.get()),
         build_user_css(false), PlPurpose::Current);
     s_currentSubmitMs = pl_now_ms();
+    markCur(curSubmitMs);
+    if (traceCur) {
+        auto ms = [](double v) {
+            return v < 0.0 ? std::string("na") : std::to_string(static_cast<long long>(v));
+        };
+        open_trace_line("[open] current_chapter ensure=" + ms(curEnsureMs) +
+                        " setup=" + ms(curSetupMs) + " ctx=" + ms(curCtxMs) +
+                        " submit=" + ms(curSubmitMs) + " spine=" + std::to_string(cur));
+    }
     sync_nav();
     // 带待应用片段（目录/跨章锚点）时先保持旧帧，采纳时一次性落到锚点；
     // 此处若刷新会先显示 scroll 位置（常见为章首），形成“先跳章首再跳锚点”。
