@@ -31,6 +31,9 @@ namespace {
 std::mutex g_fc_mtx;
 FcConfig* g_fc_cfg = nullptr;
 std::unordered_map<std::uint32_t, FT_Face> g_cp_face_cache;
+// 带族名 hint 的覆盖匹配缓存：键 = "族名列表|码点"。与 g_cp_face_cache 分开，
+// 同一个码点在不同 font-family 下会命中不同字面（族名 hint 的全部意义）。
+std::unordered_map<std::string, FT_Face> g_cov_face_cache;
 // FreeType 全局递归锁：字面库（sys_faces/FT_New_Face）与字面操作（set_size/load_glyph）
 // 跨线程共享，须串行化。定义于此以便 FontLibrary 方法使用。
 std::recursive_mutex g_ft_mtx;
@@ -78,6 +81,10 @@ litehtml::uint_ptr register_font(SdlFontRec rec)
         // 表现为「属性生效了但版式一位都没动」。
         rec.cache_prefix += '|';
         rec.cache_prefix += std::to_string(static_cast<int>(rec.letter_spacing * 64.0f + 0.5f));
+        // 请求族名也要进键：同一个 base 记录替不同 font-family 复用时（族名只影响逐码点
+        // 回退，不影响 base），回退字面可能不同，宽度缓存不能互相借。
+        rec.cache_prefix += '|';
+        rec.cache_prefix += rec.css_family;
         for (FT_Face f : rec.css_chain) {
             rec.cache_prefix += '|';
             rec.cache_prefix += std::to_string(reinterpret_cast<std::uintptr_t>(f));
@@ -237,6 +244,112 @@ FT_Face FontLibrary::memory_face(const std::shared_ptr<const std::vector<std::ui
     return face;
 }
 
+namespace {
+
+// CSS font-family 列表 → 族名序列（去引号/空白，generic 名原样保留给 fontconfig 展开）。
+std::vector<std::string> family_hints(const std::string& css_list)
+{
+    std::vector<std::string> out;
+    std::string current;
+    bool in_quote = false;
+    const auto push = [&out](const std::string& s) {
+        const std::size_t b = s.find_first_not_of(" \t");
+        const std::size_t e = s.find_last_not_of(" \t");
+        if (b != std::string::npos) out.push_back(s.substr(b, e - b + 1));
+    };
+    for (char c : css_list) {
+        if (c == '"' || c == '\'') { in_quote = !in_quote; continue; }
+        if (c == ',' && !in_quote) { push(current); current.clear(); }
+        else current += c;
+    }
+    push(current);
+    return out;
+}
+
+// generic 关键字 → 具体的 CJK 候选族。本项目生成的 fontconfig 配置只有「字体目录 +
+// 缓存目录」，没有 fontconfig 自带那套 serif/sans-serif 别名规则，所以 generic 名在
+// FcFontMatch 里等于不存在的族名 —— 不带这一步时 serif 与 sans-serif 会落到同一个
+// 汉字字面，设置看起来生效了其实没有。
+std::vector<std::string> generic_families(const std::string& css_list)
+{
+    std::string lower;
+    lower.reserve(css_list.size());
+    for (char c : css_list) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    // sans-serif 含 "serif"，必须先判无衬线。
+    if (lower.find("sans-serif") != std::string::npos || lower.find("monospace") != std::string::npos)
+        return {"Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "SimHei",
+                "WenQuanYi Micro Hei", "PingFang SC"};
+    if (lower.find("serif") != std::string::npos)
+        return {"SimSun", "NSimSun", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC",
+                "Noto Serif SC", "MingLiU", "STSong"};
+    return {};
+}
+
+// 有歧义的西文标点：中文书里应跟随汉字字面，英文书里必须留在西文字体。
+// 只有邻接判定能分辨两种情况，所以不放进「无歧义全角区」。
+bool is_ambiguous_punct(std::uint32_t cp)
+{
+    return cp == 0x2026 || cp == 0x2014 || cp == 0x2018 || cp == 0x2019 ||
+           cp == 0x201C || cp == 0x201D;
+}
+
+// 无歧义的全角区（U+3000–303F 含 。「」、U+FF00–FFEF 含 ，；：？！）：
+// 正常西文里不会出现，一律跟随汉字字面。
+bool is_fullwidth_cp(std::uint32_t cp)
+{
+    return (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF00 && cp <= 0xFFEF);
+}
+
+// 一次 fontconfig 覆盖匹配。families 非空时把族名与（CJK 码点的）lang=zh-cn 作 hint：
+// 只给 FC_CHARSET 时 fontconfig 返回「覆盖该字符的系统默认字面」，与请求的族无关，
+// 于是汉字恒定落到同一个字面（衬线/无衬线设置对中文失效）。hint 只改变「选哪个覆盖
+// 字面」，因此结果必须真的覆盖 cp，否则退回纯 charset 口径 —— 不让修复引入缺字。
+FT_Face fc_cover_face(FontLibrary& lib, const std::vector<std::string>& families,
+                      std::uint32_t cp, bool cjk)
+{
+    FcConfig* cfg = fc_config();
+    if (!cfg) return nullptr;
+    const int passes = families.empty() ? 1 : 2;
+    for (int pass = 0; pass < passes; ++pass) {
+        const bool use_hint = (pass == 0);
+        FcCharSet* cs = FcCharSetCreate();
+        FcCharSetAddChar(cs, cp);
+        FcPattern* pat = FcPatternCreate();
+        FcPatternAddCharSet(pat, FC_CHARSET, cs);
+        if (use_hint) {
+            for (const std::string& fam : families)
+                FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(fam.c_str()));
+            if (cjk) FcPatternAddString(pat, FC_LANG, reinterpret_cast<const FcChar8*>("zh-cn"));
+        }
+        FcConfigSubstitute(cfg, pat, FcMatchPattern);
+        FcDefaultSubstitute(pat);
+        FcResult res;
+        FcPattern* match = FcFontMatch(cfg, pat, &res);
+        FcPatternDestroy(pat);
+        FcCharSetDestroy(cs);
+        FT_Face found = nullptr;
+        if (match) {
+            FcCharSet* matched = nullptr;
+            const bool covers =
+                FcPatternGetCharSet(match, FC_CHARSET, 0, &matched) != FcResultMatch || !matched ||
+                FcCharSetHasChar(matched, cp) != 0;
+            if (covers) {
+                FcChar8* fpath = nullptr; int idx = 0;
+                if (FcPatternGetString(match, FC_FILE, 0, &fpath) == FcResultMatch && fpath) {
+                    FcPatternGetInteger(match, FC_INDEX, 0, &idx);
+                    // 只在 g_fc_mtx 之外调 system_face（锁序：fc 先释放，再取 ft）。
+                    found = lib.system_face(reinterpret_cast<const char*>(fpath), idx);
+                }
+            }
+            FcPatternDestroy(match);
+        }
+        if (found || !use_hint) return found;
+    }
+    return nullptr;
+}
+
+} // namespace
+
 FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
 {
     // FT_Face 不是线程安全的：与 set_face_size/加载字形等其他线程共享字面时，
@@ -248,41 +361,33 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
             if (f && FT_Get_Char_Index(f, cp) != 0) return f;
     }
 
-    // Check codepoint cache (lock g_fc_mtx only)
-    {
+    // 缓存命中（g_fc_mtx 只保护两张表）。带族名 hint 的匹配结果按「族名列表|码点」分表存，
+    // 因为同一码点在不同 font-family 下会命中不同字面。
+    std::vector<std::string> families = family_hints(rec.css_family);
+    for (const std::string& fam : generic_families(rec.css_family)) families.push_back(fam);
+    std::string hint_key;
+    if (families.empty()) {
         std::lock_guard<std::mutex> lk(g_fc_mtx);
         auto it = g_cp_face_cache.find(cp);
         if (it != g_cp_face_cache.end()) return it->second ? it->second : rec.base;
+    } else {
+        hint_key = rec.css_family + '|' + std::to_string(cp);
+        std::lock_guard<std::mutex> lk(g_fc_mtx);
+        auto it = g_cov_face_cache.find(hint_key);
+        if (it != g_cov_face_cache.end()) return it->second ? it->second : rec.base;
     }
 
-    // Fontconfig matching (lock g_fc_mtx only)
-    FcConfig* cfg = fc_config();
-    if (!cfg) return rec.base;
-    FcCharSet* cs = FcCharSetCreate();
-    FcCharSetAddChar(cs, cp);
-    FcPattern* pat = FcPatternCreate();
-    FcPatternAddCharSet(pat, FC_CHARSET, cs);
-    FcConfigSubstitute(cfg, pat, FcMatchPattern);
-    FcDefaultSubstitute(pat);
-    FcResult res;
-    FcPattern* match = FcFontMatch(cfg, pat, &res);
-    FcPatternDestroy(pat);
-    FcCharSetDestroy(cs);
-    FT_Face found = nullptr;
-    if (match) {
-        FcChar8* fpath = nullptr; int idx = 0;
-        if (FcPatternGetString(match, FC_FILE, 0, &fpath) == FcResultMatch && fpath) {
-            FcPatternGetInteger(match, FC_INDEX, 0, &idx);
-            // Lock g_ft_mtx for system_face (consistent ordering: g_fc_mtx released before g_ft_mtx)
-            found = system_face(reinterpret_cast<const char*>(fpath), idx);
-        }
-        FcPatternDestroy(match);
-    }
+    const FT_Face found = fc_cover_face(*this, families, cp, is_cjk_char(cp) != 0);
 
-    // Update cache (lock g_fc_mtx only)
     {
         std::lock_guard<std::mutex> lk(g_fc_mtx);
-        g_cp_face_cache.emplace(cp, found);
+        if (families.empty()) {
+            g_cp_face_cache.emplace(cp, found);
+        } else {
+            // 跨书累积上限：超限整表清空（重建代价可接受，胜于无界增长）。
+            if (g_cov_face_cache.size() > 4096) g_cov_face_cache.clear();
+            g_cov_face_cache.emplace(hint_key, found);
+        }
     }
     return found ? found : rec.base;
 }
@@ -818,30 +923,48 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
                                        std::size_t n)
 {
     std::vector<FontSegment> segs;
+    if (!text || n == 0) return segs;
     FontLibrary& lib = font_library();
-    std::size_t i = 0;
-    while (i < n) {
-        // 解码一个 UTF-8 码点
-        std::uint32_t cp = 0; std::size_t adv = 1;
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80) { cp = c; adv = 1; }
-        else if ((c & 0xE0) == 0xC0 && i + 1 < n) {
-            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i+1]) & 0x3Fu); adv = 2;
-        } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
-            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i+1]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(text[i+2]) & 0x3Fu); adv = 3;
-        } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
-            cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(text[i+1]) & 0x3Fu) << 12) |
-                 ((static_cast<unsigned char>(text[i+2]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(text[i+3]) & 0x3Fu); adv = 4;
-        }
-        FT_Face face = lib.covering_face(rec, cp);
-        if (!segs.empty() && segs.back().face == face) {
-            segs.back().end = i + adv;
-        } else {
-            segs.push_back(FontSegment{face, i, i + adv});
-        }
+
+    // 先整段解码：中文标点是否跟随汉字取决于**邻接**码点，逐码点原地决定看不到后一个字符。
+    struct Decoded { std::size_t begin; std::size_t end; std::uint32_t cp; };
+    std::vector<Decoded> cps;
+    cps.reserve(n);
+    for (std::size_t i = 0; i < n; ) {
+        std::uint32_t cp = 0;
+        const std::size_t adv = utf8_next_cp(text, n, i, &cp);
+        cps.push_back(Decoded{i, i + adv, cp});
         i += adv;
+    }
+
+    // 汉字字面：首次需要时解析一次（覆盖 U+4E2D 的字面就是本段正文的汉字字面）。
+    FT_Face han_face = nullptr;
+    bool han_resolved = false;
+    const auto han_face_of = [&]() {
+        if (!han_resolved) { han_face = lib.covering_face(rec, 0x4E2D); han_resolved = true; }
+        return han_face;
+    };
+
+    for (std::size_t k = 0; k < cps.size(); ++k) {
+        const std::uint32_t cp = cps[k].cp;
+        FT_Face face = nullptr;
+        if (is_fullwidth_cp(cp)) {
+            // 无歧义全角区：正常西文里不出现，直接跟随汉字字面。
+            face = han_face_of();
+        } else if (is_ambiguous_punct(cp)) {
+            // … — “ ” ‘ ’：任一侧是 CJK 才跟随汉字；英文书里保持西文字形。
+            const std::uint32_t prev = (k > 0) ? cps[k - 1].cp : 0;
+            const std::uint32_t next = (k + 1 < cps.size()) ? cps[k + 1].cp : 0;
+            if (is_cjk_char(prev) || is_cjk_char(next)) face = han_face_of();
+        }
+        // 汉字字面缺该字形时退回常规回退（绝不为了统一字面把标点画成空白）。
+        if (face && face != rec.base && char_index(face, cp) == 0) face = nullptr;
+        if (!face) face = lib.covering_face(rec, cp);
+        if (!segs.empty() && segs.back().face == face) {
+            segs.back().end = cps[k].end;
+        } else {
+            segs.push_back(FontSegment{face, cps[k].begin, cps[k].end});
+        }
     }
     return segs;
 }

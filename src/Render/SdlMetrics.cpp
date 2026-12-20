@@ -176,6 +176,9 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     sdl_detail::SdlFontRec rec;
     rec.base = base;
     rec.css_chain = std::move(chain);
+    // 请求的族名列表随记录走：系统回退时作 fontconfig hint，让汉字随 serif/sans-serif
+    // 设置选不同的字面（只给 FC_CHARSET 时两者得到同一个字面）。
+    rec.css_family = descr.family;
     rec.size = sz;
     if (base) {
         rec.faux_bold = bold && !(base->style_flags & FT_STYLE_FLAG_BOLD);

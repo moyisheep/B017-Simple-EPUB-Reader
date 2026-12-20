@@ -452,3 +452,15 @@ target_compile_definitions(test_dpi_sharpness PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_dpi_sharpness PRIVATE core render platform)
 target_compile_features(test_dpi_sharpness PRIVATE cxx_std_17)
 add_test(NAME dpi_sharpness COMMAND test_dpi_sharpness)
+
+# 中文回退链审计探针（只读）：逐字符打印实际命中的字面族，用于「包内无字体」的中文书。
+add_executable(test_font_fallback tests/unit/test_font_fallback.cpp)
+target_include_directories(test_font_fallback PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/include/litehtml
+)
+target_compile_definitions(test_font_fallback PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_font_fallback PRIVATE core render platform)
+target_compile_features(test_font_fallback PRIVATE cxx_std_17)
+add_test(NAME font_fallback COMMAND test_font_fallback)

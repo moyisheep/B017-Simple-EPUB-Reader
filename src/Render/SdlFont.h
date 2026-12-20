@@ -28,6 +28,10 @@ namespace sdl_detail {
 struct SdlFontRec {
     FT_Face base = nullptr;              // 主字面（不拥有；由字体库持有）
     std::vector<FT_Face> css_chain;      // base 之后的命中族（逐码点回退）
+    // CSS font-family 原文（如 "Georgia",serif）。系统回退时作为 fontconfig 族名 hint：
+    // 只给 FC_CHARSET 时 fontconfig 会返回「覆盖该字符的系统默认字面」，与请求的族无关，
+    // 于是汉字恒定落到同一个字面（衬线/无衬线设置对中文失效）。
+    std::string css_family;
     float size = 16.0f;                  // px
     // 字距（CSS px，来自 letter-spacing；0 = normal）。绘制与测量都从这一份取。
     float letter_spacing = 0.0f;
@@ -114,7 +118,8 @@ struct FontLibrary {
     FT_Face system_face(const std::string& file, int face_index);
     // 从内存建字面（私有字体/别名）。
     FT_Face memory_face(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes);
-    // 逐码点回退：在 base+chain 中找覆盖 cp 的字面；都没有则 fontconfig 覆盖匹配。
+    // 逐码点回退：在 base+chain 中找覆盖 cp 的字面；都没有则 fontconfig 覆盖匹配，
+    // 匹配时带上 rec.css_family 与（CJK 码点）lang=zh 作 hint，命中结果仍须覆盖 cp。
     FT_Face covering_face(const SdlFontRec& rec, std::uint32_t cp);
 
     // ---- 字面来源登记 + 线程局部 face 池（字体服务重构 S2）----
