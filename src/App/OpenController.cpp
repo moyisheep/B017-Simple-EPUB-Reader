@@ -841,6 +841,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         // R3：登记待应用锚点；像素偏移先作三级兜底，首帧排版后按三级降级定位。
         g_host.active->pendingAnchor = true;
         g_host.active->pendingRatio = rec.anchorRatio;
+        g_host.active->pendingDocH = rec.anchorDocH;
         g_host.active->pendingSnippet = rec.anchorSnippet;
         g_host.active->pendingFingerprint = rec.anchorFingerprint;
         g_host.active->pendingLastOffset = rec.lastOffset;
@@ -864,6 +865,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     if (memSess.posKnown) {
         g_host.active->pendingAnchor = false;
         g_host.active->pendingRatio = -1.0f;
+        g_host.active->pendingDocH = -1.0f;
         g_host.active->pendingSnippet.clear();
         g_host.active->pendingFingerprint.clear();
         g_host.active->pendingLastOffset = 0;

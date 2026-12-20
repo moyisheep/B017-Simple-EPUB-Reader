@@ -54,17 +54,28 @@ inline constexpr float kRestoreTolerancePx = 2.0f;
 // 与现在的 avail 相差 ≤ kRestoreTolerancePx 时认为排版没变，直接落像素偏移——
 // 比例路径只能做到「章内大致位置」，比例量化 + 重算会带来几十 px 的漂移。
 // 排版变了（字号/窗口/缩放）才返回 -1，交给片段/比例重定位：那时比例才是正确语义。
-inline float resolve_exact_offset(int savedOffset, float savedRatio, float avail) {
+inline float resolve_exact_offset(int savedOffset, float savedDocH, float savedRatio,
+                                  float docH, float avail) {
     if (savedOffset < 0 || avail <= 0.0f) return -1.0f;
+    // 判据用文档总高而不是可用高度：可用高度随窗口尺寸变，拿它比会把「窗口拉大了」
+    // 误判成「排版变了」，退到比例路径再产生几十 px 漂移（实测 880→714 高度时
+    // avail 差 112 px、恢复位置漂 10.6 px）。窗口变小时只需要钳到新的可滚范围。
+    const float clamped = std::min(static_cast<float>(savedOffset), avail);
+    if (savedDocH > 1.0f && docH > 1.0f) {
+        if (std::fabs(savedDocH - docH) > kRestoreTolerancePx) return -1.0f;
+        return clamped;
+    }
+    // 旧记录没有 savedDocH：退回 offset/ratio 反推可用高度，容忍 kRestoreTolerancePx。
     if (static_cast<float>(savedOffset) > avail) return -1.0f;
     if (savedRatio > 0.0f) {
         const float savedAvail = static_cast<float>(savedOffset) / savedRatio;
         if (std::fabs(savedAvail - avail) > kRestoreTolerancePx) return -1.0f;
     }
-    return static_cast<float>(savedOffset);
+    return clamped;
 }
 
-// 位置恢复单一规则：本会话内存快照优先（比 recorder 异步落库新），否则用
+// 位置恢复单一规则：本会话内存快照优先（比 recorder 异步落库新），否则用
+
 // 记录库；两条路径都做章节钳制与负偏移归零。纯函数，供无头回归直接断言。
 inline SessionRestore resolve_session_restore(const SessionRestoreInput& in) {
     const int maxSpine = in.maxSpine < 0 ? 0 : in.maxSpine;

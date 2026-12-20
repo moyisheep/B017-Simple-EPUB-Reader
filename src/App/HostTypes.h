@@ -298,6 +298,9 @@ struct TabState {
     // 进度锚点
     bool        pendingAnchor = false;
     float       pendingRatio = -1.0f;
+    // 保存时的文档总高（<0 = 旧记录未存）：零级像素路径用它判断「排版没变」，
+    // 不用可用高度——可用高度随窗口大小变，会把「窗口变大」误判成排版变化。
+    float       pendingDocH = -1.0f;
     std::string pendingSnippet;
     std::string pendingFingerprint;
     int         pendingLastOffset = 0;

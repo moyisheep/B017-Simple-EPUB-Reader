@@ -280,6 +280,7 @@ void update_anchor_record()
     float ratio = avail > 1.0f ? g_host.active->scroll_y / avail : 0.0f;
     ratio = std::clamp(ratio, 0.0f, 1.0f);
     rec.anchorRatio = ratio;
+    rec.anchorDocH = g_host.active->doc_h;
 
     const std::string& plain = g_host.active->chapterPlain;
     std::string snippet;
@@ -347,7 +348,9 @@ void apply_pending_anchor()
     // 零级（像素级）：同一排版下直接落保存的像素偏移——用户要求重开后位置差
     // ≤2px，而比例路径按字符比重算必然带几十 px 漂移。排版变了才往下走片段/比例。
     const float exact = resolve_exact_offset(g_host.active->pendingLastOffset,
-                                             g_host.active->pendingRatio, avail);
+                                             g_host.active->pendingDocH,
+                                             g_host.active->pendingRatio,
+                                             g_host.active->doc_h, avail);
     if (exact >= 0.0f) {
         g_host.active->scroll_y = std::clamp(exact, 0.0f, avail);
         return;

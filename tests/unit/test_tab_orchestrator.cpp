@@ -169,25 +169,38 @@ int main()
         check(memBad.spine == 0 && memBad.scroll == 0.0f,
               "mem negative spine/scroll clamp to zero");
 
-        // 像素级恢复：同一排版（savedAvail == avail）直接落像素，差 ≤2px。
-        // savedAvail = lastOffset / ratio，本例 1200/0.5 = 2400。
-        check(resolve_exact_offset(1200, 0.5f, 2400.0f) == 1200.0f,
-              "exact offset kept when layout matches");
-        check(resolve_exact_offset(1200, 0.5f, 2401.5f) == 1200.0f,
-              "exact offset kept within 2px tolerance");
-        // 反向用例：排版变了（avail 差 > 2px）→ 交回比例路径。
-        check(resolve_exact_offset(1200, 0.5f, 2600.0f) < 0.0f,
+        // 像素级恢复：判据是文档总高（savedDocH），不是可用高度。
+        // 同一文档高度下，窗口变高/变矮都必须精确落回保存的像素偏移。
+        check(resolve_exact_offset(1200, 41075.1f, 0.5f, 41075.1f, 40361.1f) == 1200.0f,
+              "exact offset kept when document height matches");
+        // 窗口变小（avail 变小）但排版没变：仍精确，超出部分钳到新的可滚范围。
+        check(resolve_exact_offset(1200, 41075.1f, 0.5f, 41075.1f, 900.0f) == 900.0f,
+              "same layout, shorter viewport clamps instead of drifting");
+        // 窗口高度差很大也不能拒：880 -> 714 正是实测中漂 10.6 px 的复现条件。
+        check(resolve_exact_offset(10820, 41075.1f, 0.268841f, 41075.1f, 40361.1f) == 10820.0f,
+              "cross-window-size restore stays pixel exact");
+        // 反向用例：排版真的变了（文档总高差 > 2px）→ 交回比例/片段路径。
+        check(resolve_exact_offset(1200, 41075.1f, 0.5f, 30000.0f, 40361.1f) < 0.0f,
               "layout change (>2px) falls back to ratio");
-        // 反向用例：无比例时只有「偏移不超过可用高度」才可信。
-        check(resolve_exact_offset(800, -1.0f, 1000.0f) == 800.0f,
-              "no ratio: offset within avail is exact");
-        check(resolve_exact_offset(1200, -1.0f, 1000.0f) < 0.0f,
-              "no ratio: offset beyond avail rejected");
+        // 旧记录没有 savedDocH（<0）：退回 offset/ratio 反推可用高度。
+        check(resolve_exact_offset(1200, -1.0f, 0.5f, 41075.1f, 2400.0f) == 1200.0f,
+              "legacy record: savedAvail == avail keeps offset");
+        check(resolve_exact_offset(1200, -1.0f, 0.5f, 41075.1f, 2401.5f) == 1200.0f,
+              "legacy record: within 2px tolerance keeps offset");
+        check(resolve_exact_offset(1200, -1.0f, 0.5f, 41075.1f, 2600.0f) < 0.0f,
+              "legacy record: layout change falls back");
+        check(resolve_exact_offset(800, -1.0f, -1.0f, 41075.1f, 1000.0f) == 800.0f,
+              "legacy record, no ratio: offset within avail is exact");
+        check(resolve_exact_offset(1200, -1.0f, -1.0f, 41075.1f, 1000.0f) < 0.0f,
+              "legacy record, no ratio: offset beyond avail rejected");
         // 边界：负偏移/零可用高度一律交回比例。
-        check(resolve_exact_offset(-1, 0.5f, 2400.0f) < 0.0f, "negative offset rejected");
-        check(resolve_exact_offset(0, 0.5f, 0.0f) < 0.0f, "zero avail rejected");
-        // 章首（offset 0 / ratio 0）仍然是精确的 0。
-        check(resolve_exact_offset(0, 0.0f, 2400.0f) == 0.0f, "chapter top exact");
+        check(resolve_exact_offset(-1, 41075.1f, 0.5f, 41075.1f, 2400.0f) < 0.0f,
+              "negative offset rejected");
+        check(resolve_exact_offset(0, 41075.1f, 0.5f, 41075.1f, 0.0f) < 0.0f,
+              "zero avail rejected");
+        // 章首（offset 0）仍然是精确的 0。
+        check(resolve_exact_offset(0, 41075.1f, 0.0f, 41075.1f, 2400.0f) == 0.0f,
+              "chapter top exact");
     }
 
     // ---- 7. C：保活池 LRU 驱逐选择 ----

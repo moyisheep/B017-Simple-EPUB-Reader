@@ -117,7 +117,8 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             spine_count            INTEGER DEFAULT 0,
             identity_key           TEXT,
             structure_version      INTEGER DEFAULT 0,
-            chapter_char_offset    INTEGER DEFAULT -1
+            chapter_char_offset    INTEGER DEFAULT -1,
+            anchor_doc_h           REAL DEFAULT -1.0
         );
     )";
     m_dbBook.exec(sql);
@@ -373,6 +374,7 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
         // SIMP-30：位置的结构版本与章内字符偏移（只追加、不回填；缺列 = 未知）。
         { "structure_version",   "ALTER TABLE books ADD COLUMN structure_version INTEGER DEFAULT 0;" },
         { "chapter_char_offset", "ALTER TABLE books ADD COLUMN chapter_char_offset INTEGER DEFAULT -1;" },
+        { "anchor_doc_h",        "ALTER TABLE books ADD COLUMN anchor_doc_h REAL DEFAULT -1.0;" },
     };
     bool missing = false;
     for (const auto& w : want)
@@ -533,6 +535,9 @@ void ReadingRecorder::openBook(const std::string absolutePath,
             rec.structureVersion = stmt.col_int(23);
         if (colCount >= 25)
             rec.chapterCharOffset = stmt.col_int64(24);
+        // 尾列：记录时的文档总高（-1 = 旧记录，判据退回按可用高度比较）。
+        if (colCount >= 26)
+            rec.anchorDocH = static_cast<float>(stmt.col_double(25));
     }
     else {
         // 新书：用当前 g_book 状态插入（先复位上面的 SELECT，避免语句占用）
@@ -914,7 +919,8 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             spine_count           = ?,
             identity_key          = ?,
             structure_version     = ?,
-            chapter_char_offset   = ?
+            chapter_char_offset   = ?,
+            anchor_doc_h          = ?
         WHERE id = ?;
     )";
     srutil::SqliteStmt stmt;
@@ -940,7 +946,8 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
     stmt.bind_text(18, rec.identityKey);
     stmt.bind_int(19, rec.structureVersion);
     stmt.bind_int64(20, rec.chapterCharOffset);
-    stmt.bind_int64(21, rec.id);
+    stmt.bind_double(21, rec.anchorDocH);
+    stmt.bind_int64(22, rec.id);
     stmt.step();
 }
 
