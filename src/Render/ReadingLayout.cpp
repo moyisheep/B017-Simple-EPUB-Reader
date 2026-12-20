@@ -259,6 +259,44 @@ std::u32string decode_utf8(const std::string& utf8) {
     return out;
 }
 
+void decode_utf8_offsets(const std::string& utf8, std::u32string& out,
+                         std::vector<std::size_t>& offsets) {
+    out.clear();
+    offsets.clear();
+    out.reserve(utf8.size());
+    offsets.reserve(utf8.size());
+    std::size_t i = 0;
+    while (i < utf8.size()) {
+        const std::size_t start = i;
+        const unsigned char b = static_cast<unsigned char>(utf8[i]);
+        char32_t cp = 0;
+        std::size_t len = 1;
+        if (b < 0x80) { cp = b; }
+        else if ((b & 0xE0) == 0xC0) { cp = b & 0x1F; len = 2; }
+        else if ((b & 0xF0) == 0xE0) { cp = b & 0x0F; len = 3; }
+        else if ((b & 0xF8) == 0xF0) { cp = b & 0x07; len = 4; }
+        else { out.push_back(U'�'); offsets.push_back(start); ++i; continue; }
+        bool ok = true;
+        for (std::size_t k = 1; k < len; ++k) {
+            if (i + k >= utf8.size() ||
+                (static_cast<unsigned char>(utf8[i + k]) & 0xC0) != 0x80) {
+                ok = false;
+                break;
+            }
+            cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3F);
+        }
+        if (!ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            out.push_back(U'�');
+            offsets.push_back(start);
+            ++i;
+            continue;
+        }
+        out.push_back(static_cast<char32_t>(cp));
+        offsets.push_back(start);
+        i += len;
+    }
+}
+
 bool is_cjk_punctuation(uint32_t cp) {
     // CJK 标点/全角符号常见区间（含竖排标点）。
     if (cp >= 0x3000 && cp <= 0x303F) return true;  // CJK 符号和标点（。、「」等）
@@ -343,7 +381,8 @@ VerticalLayout layout_vertical(const std::u32string& text,
                                float col_height, float font_size,
                                float line_height, float col_gap,
                                float origin_right_x, bool upright_latin,
-                               const IVerticalMetrics* metrics) {
+                               const IVerticalMetrics* metrics,
+                               const std::vector<std::size_t>* source_offsets) {
     VerticalLayout out;
     if (font_size <= 0.0f || col_height <= 0.0f) return out;
     const float stepY = font_size * std::max(1.0f, line_height);
@@ -364,6 +403,7 @@ VerticalLayout layout_vertical(const std::u32string& text,
     ColBuf cur;
     cur.y = topPad;
     bool prevPunct = false;
+    bool indent_next = false;   // 段首字下げ（1em）待生效
     auto new_col = [&]() {
         if (!cur.glyphs.empty()) cols.push_back(std::move(cur));
         cur = ColBuf{};
@@ -373,7 +413,12 @@ VerticalLayout layout_vertical(const std::u32string& text,
 
     for (size_t i = 0; i < text.size(); ++i) {
         char32_t ch = text[i];
-        if (ch == U'\n') { new_col(); continue; }
+        if (ch == U'\n') {
+            // 段落分隔：竖排里段落不是「换列」，而是段首字下げ后继续同一条列
+            //（纸书竖排惯例）。旧实现每段换列，短段落会各占一列、列底大片空白。
+            indent_next = !cur.glyphs.empty();
+            continue;
+        }
         if (ch == U'\r' || ch == U'\t') continue;
         if (ch == U' ') {
             // 半角空格：竖排中占半个 em 的纵向步进，不绘制。
@@ -385,6 +430,14 @@ VerticalLayout layout_vertical(const std::u32string& text,
 
         const bool punct = is_cjk_punctuation(ch);
         const float advHeuristic = stepY * heuristic_advance_em(ch, prevPunct);
+        // 段首字下げ：只在一列已有内容时生效（列顶不缩进）；缩进后放不下则换列。
+        if (indent_next) {
+            indent_next = false;
+            if (!cur.glyphs.empty()) {
+                cur.y += stepY;
+                if (cur.y + advHeuristic > col_height) new_col();
+            }
+        }
 
         // 常规字形：先判断当前列是否已放不下（换列判定只用启发式步进）。
         bool overflow = (cur.y + advHeuristic > col_height) && !cur.glyphs.empty();
@@ -434,6 +487,9 @@ VerticalLayout layout_vertical(const std::u32string& text,
         g.dy = font_size * pm.center_y_em;          // G10① 列内居中（metrics 精调）
         g.dx = font_size * pm.side_em;              // 列宽方向靠侧对齐
         g.advance_em = pm.advance_em;
+        g.source_offset = (source_offsets && i < source_offsets->size())
+                              ? (*source_offsets)[i]
+                              : i;   // 无索引时退化为码点序号（测试/旧调用方）
         cur.glyphs.push_back(g);
         cur.y += adv;
         prevPunct = punct;

@@ -393,7 +393,7 @@ int main() {
         check(!reading::is_cjk_punctuation(U'A'), "F18 latin not punctuation");
 
         const float W = 400.0f, H = 600.0f;
-        auto layout = reading::layout_vertical(text, 300.0f, 24.0f, 1.8f, 12.0f, W - 10.0f);
+        auto layout = reading::layout_vertical_geometry(text, 300.0f, 24.0f, 1.8f, 12.0f, W - 10.0f);
         check(layout.columns.size() >= 3, "F18 text flows into multiple columns");
         // 列从右向左：index 0（首列）x 最大，其后严格递减。
         bool rtlOrder = true;
@@ -443,9 +443,20 @@ int main() {
             metrics->delete_font(hf);
         }
 
-        // 换行强制换列。
-        auto br = reading::layout_vertical(U"甲乙\n丙丁", 1000.0f, 24.0f, 1.8f, 12.0f, 390.0f);
-        check(br.columns.size() == 2, "F18 newline breaks column");
+        // 段落分隔 = 段首字下げ后继续同列（纸书竖排惯例；旧实现每段换列，
+        // 短段落各占一列、列底大片空白）。列高足够时不得换列。
+        auto br = reading::layout_vertical_geometry(U"甲乙\n丙丁", 1000.0f, 24.0f, 1.8f, 12.0f, 390.0f);
+        check(br.columns.size() == 1, "paragraph break keeps the same column");
+        check(br.columns[0].glyphs.size() == 4, "paragraph break keeps all four glyphs");
+        if (br.columns.size() == 1 && br.columns[0].glyphs.size() == 4) {
+            const float step = 24.0f * 1.8f;
+            const float gap = br.columns[0].glyphs[2].y - br.columns[0].glyphs[1].y;
+            check(std::fabs(gap - 2.0f * step) < 0.01f,
+                  "paragraph start indents by one em (two steps between paragraphs)");
+        }
+        // 反向：列高只够一段时，段落仍然换列（不是永远不换列）。
+        auto brTight = reading::layout_vertical_geometry(U"甲乙\n丙丁", 24.0f * 1.8f * 2.0f + 1.0f, 24.0f, 1.8f, 12.0f, 390.0f);
+        check(brTight.columns.size() >= 2, "paragraph break still wraps when the column is full");
 
         // ---- F18 基本禁则（kinsoku）：分类覆盖中文常用标点集 ----
         const char32_t noStartSet[] = {
@@ -475,7 +486,7 @@ int main() {
         bool invariant = true;
         int checkedCols = 0;
         for (const auto& t : kinsokuTexts) {
-            auto L = reading::layout_vertical(t, 40.0f, 10.0f, 1.0f, 6.0f, 300.0f);
+            auto L = reading::layout_vertical_geometry(t, 40.0f, 10.0f, 1.0f, 6.0f, 300.0f);
             if (L.columns.size() < 2) continue;  // 小列高应多列；若单列则跳过该串
             for (size_t ci = 0; ci < L.columns.size(); ++ci) {
                 const auto& col = L.columns[ci];
@@ -490,13 +501,13 @@ int main() {
 
         // 定向用例 A：闭合句号在列满时被追入当前列底部，而不是居新列首。
         // font=10/line=1.0 → stepY=10、topPad=1.5；col_height=31.5 恰好容纳 3 字。
-        auto stay = reading::layout_vertical(U"甲乙丙。", 31.5f, 10.0f, 1.0f, 6.0f, 300.0f);
+        auto stay = reading::layout_vertical_geometry(U"甲乙丙。", 31.5f, 10.0f, 1.0f, 6.0f, 300.0f);
         check(stay.columns.size() == 1, "F18 closing forced to stay in current column (no wrap)");
         check(!stay.columns.empty() && stay.columns[0].glyphs.back().cp == U'。',
               "F18 closing is last glyph of the overflowed column");
 
         // 定向用例 B：开括号若其后字形会溢出，则在其前换列，opening 居新列首。
-        auto wrapOpen = reading::layout_vertical(U"甲乙「丙", 31.5f, 10.0f, 1.0f, 6.0f, 300.0f);
+        auto wrapOpen = reading::layout_vertical_geometry(U"甲乙「丙", 31.5f, 10.0f, 1.0f, 6.0f, 300.0f);
         check(wrapOpen.columns.size() == 2, "F18 opening wraps before itself to avoid column end");
         check(wrapOpen.columns[1].glyphs.front().cp == U'「',
               "F18 opening starts the new column");

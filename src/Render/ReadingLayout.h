@@ -164,6 +164,9 @@ struct VerticalGlyph {
     float dy = 0.0f;        // 纵向附加偏移（DIP，列内方向：metrics 居中/悬挂突出）
     float advance_em = 1.0f; // 本字形纵向步进占 em 比例（G9 连续标点压缩）
     int hang = 0;           // 悬挂角色：0=无；1=列首上挂（闭合标点）；2=列底下挂（开括号）
+    // 本字形对应源文本（UTF-8）的字节偏移。命中测试/选区/查找跳转共用这一份索引：
+    // 没有它，三者会各自去估算「第几列第几字」，必然与绘制漂移。
+    std::size_t source_offset = 0;
 };
 
 struct VerticalColumn {
@@ -182,6 +185,11 @@ struct VerticalLayout {
 // 解码 UTF-8 为码点序列（非法字节按 U+FFFD 替换，不抛异常）。
 std::u32string decode_utf8(const std::string& utf8);
 
+// 解码同时给出每个码点在源串里的字节偏移（selection/hit 用）。
+// 非法字节替换为 U+FFFD，偏移仍指向该字节本身，保证偏移单调递增、可回查。
+void decode_utf8_offsets(const std::string& utf8, std::u32string& out,
+                         std::vector<std::size_t>& offsets);
+
 // CJK 标点/全角符号判定（竖排需做标点偏移与全角步进）。
 bool is_cjk_punctuation(uint32_t cp);
 
@@ -198,12 +206,27 @@ bool is_kinsoku_no_end(uint32_t cp);
 // origin_right_x：内容区右边缘 x（通常 = 视口宽 - 右边距），首列从该位置向左排；
 // upright_latin：true=拉丁直立堆叠（默认），false=标记 latin 供旋转。
 // metrics：可选字体度量回调（G10①）；nullptr 时走内置 Unicode 类别启发式回退。
+// source_offsets：与 text 等长的源字节偏移（可为 nullptr，此时 source_offset 退化为
+// 码点序号）。**刻意不给默认值**：生产路径必须显式决定，别让「有索引/无索引」被静默忽略。
 VerticalLayout layout_vertical(const std::u32string& text,
                                float col_height, float font_size,
                                float line_height, float col_gap,
                                float origin_right_x,
-                               bool upright_latin = true,
-                               const IVerticalMetrics* metrics = nullptr);
+                               bool upright_latin,
+                               const IVerticalMetrics* metrics,
+                               const std::vector<std::size_t>* source_offsets);
+
+// 纯几何便捷入口（无源索引）：只给布局几何断言用，source_offset 退化为码点序号。
+// 生产绘制路径不要用这个——它不带命中/选区需要的字节偏移。
+inline VerticalLayout layout_vertical_geometry(const std::u32string& text,
+                                               float col_height, float font_size,
+                                               float line_height, float col_gap,
+                                               float origin_right_x,
+                                               bool upright_latin = true,
+                                               const IVerticalMetrics* metrics = nullptr) {
+    return layout_vertical(text, col_height, font_size, line_height, col_gap, origin_right_x,
+                           upright_latin, metrics, nullptr);
+}
 
 // ------------------------------------------------------------
 // F6/① EPUB 流式双栏（horizontal LTR 分栏，供离屏断言与宿主切片契约对照）
