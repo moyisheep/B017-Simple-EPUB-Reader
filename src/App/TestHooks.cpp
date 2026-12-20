@@ -1771,6 +1771,9 @@ static void poll_test_hooks_body()
                   << " pgCur=" << (pg_is_paged() ? pg_current_page() : -1)
                   << " pgTotal=" << (pg_is_paged() ? pg_page_count() : -1)
                   << " pgNo=" << (pg_is_paged() ? current_page_number() : -1)
+                  << " vertPage=" << (reading_vertical_active() ? vertical_page_index() + 1 : -1)
+                  << " vertTotal=" << (reading_vertical_active() ? vertical_page_count() : -1)
+                  << " vertScroll=" << g_host.active->verticalScrollX
                   << " pgSpan=[" << [&] {
                          int a = 0, b = 0, t = 0;
                          if (!status_page_span(a, b, t)) return std::string("-");

@@ -1062,6 +1062,26 @@ int vertical_page_columns(float page_w) {
     return std::max(1, static_cast<int>(std::floor(page_w / pitch)));
 }
 
+// 竖排总页数：一页 = pageCols 个整列，总页数 = 列数 / 页列数 向上取整。
+// 与绘制同源（列数来自同一份 layout，页列数来自 vertical_page_columns）。
+int vertical_page_count() {
+    if (!g_host.active->verticalLayoutValid) return 1;
+    const int page_cols = vertical_page_columns(vertical_page_width());
+    const int cols = static_cast<int>(g_host.active->verticalLayout.columns.size());
+    if (cols <= 0 || page_cols <= 0) return 1;
+    return (cols + page_cols - 1) / page_cols;
+}
+
+// 竖排当前页索引（0 基）：页原点按页宽步进，所以 scroll / pageW 就是页号。
+// 末页 scroll 钳在 maxX（未必是页宽整数倍），四舍五入正好落在最后一页。
+int vertical_page_index() {
+    const float page_w = static_cast<float>(vertical_page_columns(vertical_page_width())) *
+                         vertical_pitch();
+    if (!(page_w > 0.5f)) return 0;
+    const int index = static_cast<int>(std::lround(g_host.active->verticalScrollX / page_w));
+    return std::clamp(index, 0, vertical_page_count() - 1);
+}
+
 // 整页翻动：章内走一页版心宽；到章末/章首再衔接相邻 spine（与横排 page_delta 同语义）。
 // 只让列组滚动而不换章时，竖排会永远停在第一章（列尽头之后没有任何可达路径）。
 void vertical_page_turn(int delta) {
