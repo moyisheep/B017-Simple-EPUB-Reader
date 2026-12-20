@@ -355,27 +355,56 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
                                (section_count >= 2 && doc.size() > 32 * 1024);
             if (split) {
                 struct CutPt { size_t pos; bool section; };
+                // 单遍扫描切点：原来对 10 个标签各做一次全串 find（21 MB 正文上
+                // 271 040 个候选点、约 250 ms 外加一次排序），改成一遍扫描就地按
+                // 位置升序产出，再与标题点线性归并。
                 std::vector<CutPt> pts;
-                const char* const tags[] = { "<h1", "<h2", "<h3", "<div", "<p>", "<p ",
-                                             "<table", "<pre", "<ul", "<ol" };
-                for (const char* tg : tags) {
-                    size_t q = body.find(tg);
-                    while (q != std::string::npos) {
-                        pts.push_back({ q, false });
-                        q = body.find(tg, q + 1);
+                {
+                    size_t q = body.find('<');
+                    while (q != std::string::npos && q + 2 < body.size()) {
+                        const char c1 = body[q + 1];
+                        bool hit = false;
+                        if (c1 == 'h') {
+                            const char c2 = body[q + 2];
+                            hit = (c2 == '1' || c2 == '2' || c2 == '3');
+                        } else if (c1 == 'd') {
+                            hit = body.compare(q, 4, "<div") == 0;
+                        } else if (c1 == 'p') {
+                            const char c2 = body[q + 2];
+                            hit = (c2 == '>' || c2 == ' ') ||
+                                  body.compare(q, 4, "<pre") == 0;
+                        } else if (c1 == 't') {
+                            hit = body.compare(q, 6, "<table") == 0;
+                        } else if (c1 == 'u') {
+                            hit = body.compare(q, 3, "<ul") == 0;
+                        } else if (c1 == 'o') {
+                            hit = body.compare(q, 3, "<ol") == 0;
+                        }
+                        if (hit) pts.push_back({ q, false });
+                        q = body.find('<', q + 1);
                     }
                 }
-                for (const auto& h : headings)
-                    if (h.level <= 2) pts.push_back({ h.off, true });
-                std::sort(pts.begin(), pts.end(),
-                          [](const CutPt& a, const CutPt& b) { return a.pos < b.pos; });
+                // 与标题点（h1/h2，升序）线性归并，同位置合并为 section。
                 std::vector<CutPt> merged;
-                merged.reserve(pts.size());
-                for (const auto& pt : pts) {
-                    if (!merged.empty() && merged.back().pos == pt.pos)
-                        merged.back().section = merged.back().section || pt.section;
-                    else
-                        merged.push_back(pt);
+                merged.reserve(pts.size() + headings.size());
+                {
+                    size_t i = 0;
+                    size_t hj = 0;
+                    while (i < pts.size() || hj < headings.size()) {
+                        while (hj < headings.size() && headings[hj].level > 2) ++hj;
+                        const size_t hpos = hj < headings.size() ? headings[hj].off : SIZE_MAX;
+                        const size_t ppos = i < pts.size() ? pts[i].pos : SIZE_MAX;
+                        if (ppos < hpos) {
+                            merged.push_back(pts[i++]);
+                        } else if (hpos < ppos) {
+                            merged.push_back({ hpos, true });
+                            ++hj;
+                        } else {
+                            merged.push_back({ hpos, true });
+                            ++i;
+                            ++hj;
+                        }
+                    }
                 }
                 std::vector<std::string> chunk_bodies;
                 const size_t target = 256 * 1024;

@@ -10,10 +10,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -312,6 +314,140 @@ int main(int argc, char** argv) {
               "统计期间的 format_info 延迟 < 统计时长的 1/4（不持锁计数）");
     }
 
+    // ---------------- 分片解析：与整册解析逐字节等价 ----------------
+    // 分片把峰值内存从「整册 AST」压到「单片 AST」，但切点若落在列表/引用/代码块/
+    // 原始 HTML 块内部，块结构就会被切成两份。这里守的判据是硬不变量：
+    // 分片产出的 HTML 必须与整册单次解析逐字节相同（含随机切点强行落在禁区）。
+    {
+        const auto setenv_kv = [](const char* k, const char* v) {
+#ifdef _WIN32
+            _putenv_s(k, v);
+#else
+            setenv(k, v, 1);
+#endif
+        };
+        const auto book_html = [](MarkdownBook& book) {
+            std::string all;
+            for (const auto& ref : book.get_spine()) all += book.get_string(ref.href);
+            return all;
+        };
+        // 同一份文本：整册解析 vs 分片解析（片数 3、阈值降到 1 字节让夹具也走分片）。
+        const auto html_with = [&](const fs::path& p, const char* slices, const char* cuts) {
+            setenv_kv("SR_MD_CHUNKED_MIN_BYTES", "1");
+            setenv_kv("SR_MD_CHUNKED_SLICES", slices);
+            setenv_kv("SR_MD_CHUNKED_CUTS", cuts ? cuts : "");
+            MarkdownBook b;
+            if (!b.load(p.u8string())) return std::string("<LOAD-FAILED>");
+            return book_html(b);
+        };
+
+        struct SplitCase {
+            const char* name;
+            std::string md;
+        };
+        std::vector<SplitCase> cases;
+        {
+            std::string longparas;
+            for (int i = 0; i < 60; ++i)
+                longparas += "第 " + std::to_string(i + 1) + " 段：" +
+                             std::string(400, 'a') + "\n\n";
+            cases.push_back({"长段落", longparas});
+        }
+        {
+            std::string oneline = "# 单行\n\n" + std::string(8000, 'b') + "\n\n尾段。\n";
+            cases.push_back({"超长单行", oneline});
+        }
+        {
+            std::string fences;
+            for (int i = 0; i < 20; ++i) {
+                fences += "## 代码 " + std::to_string(i + 1) + "\n\n```cpp\nint f" +
+                          std::to_string(i) + "() {\n  return " + std::to_string(i) +
+                          ";\n}\n```\n\n后面还有正文段落" + std::to_string(i) + "。\n\n";
+            }
+            cases.push_back({"嵌套代码块", fences});
+        }
+        {
+            std::string tables;
+            for (int i = 0; i < 20; ++i) {
+                tables += "## 表 " + std::to_string(i + 1) + "\n\n| a | b |\n|---|---|\n| " +
+                          std::to_string(i) + " | x |\n| y | z |\n\n说明段落。\n\n";
+            }
+            cases.push_back({"表格", tables});
+        }
+        {
+            std::string lists;
+            for (int i = 0; i < 15; ++i) {
+                lists += "- 项 " + std::to_string(i + 1) + " 第一层\n\n  - 子项 A\n  - 子项 B\n\n" +
+                         "  1. 有序一\n  2. 有序二\n\n  续段落在列表项里。\n\n";
+            }
+            lists += "列表之后的段落。\n";
+            cases.push_back({"列表套列表", lists});
+        }
+        {
+            std::string rawhtml =
+                "<div>\n\n块里的空行不该被切。\n\n</div>\n\n<pre>\n代码\n\n空行\n</pre>\n\n"
+                "普通段落。\n\n<!-- 注释\n\n跨空行 -->\n\n结尾段落。\n";
+            cases.push_back({"内联 HTML 块", rawhtml});
+        }
+        {
+            std::string refs;
+            refs += "[ref1]: https://example.com/1\n[ref2]: https://example.com/2\n\n";
+            refs += "# 引用定义\n\n见 [ref1] 与 [ref2]。\n\n";
+            for (int i = 0; i < 20; ++i)
+                refs += "段落 " + std::to_string(i) + "，再见 [ref1]。\n\n";
+            cases.push_back({"链接引用定义", refs});
+        }
+
+        for (const auto& c : cases) {
+            const fs::path p = dir / (std::string("split_") + std::to_string(g_pass + g_fail) + ".md");
+            check(write_bytes(p, c.md), std::string("写入分片夹具 ") + c.name);
+            const std::string whole = html_with(p, "1", nullptr);
+            const std::string chunked = html_with(p, "3", nullptr);
+            check(whole != "<LOAD-FAILED>" && !whole.empty(),
+                  std::string("整册解析非空（") + c.name + "）");
+            check(whole == chunked, std::string("分片输出与整册逐字节相同（") + c.name + "）");
+        }
+
+        // 随机切点：无论落在哪里，结果都必须与整册相同（落在禁区时策略会挪到最近安全
+        // 边界或退回整册，两者都是等价路径）。
+        {
+            std::string big;
+            big.reserve(300 * 1024);
+            for (int i = 0; big.size() < 200 * 1024; ++i) {
+                big += "## 小节 " + std::to_string(i + 1) + "\n\n正文段落 " + std::to_string(i + 1) +
+                       "：" + std::string(120, 'c') + "\n\n";
+                if (i % 5 == 0)
+                    big += "- 列表项 " + std::to_string(i) + "\n- 列表项 B\n\n";
+                if (i % 7 == 0) big += "```\ncode " + std::to_string(i) + "\n\nmore\n```\n\n";
+                if (i % 9 == 0) big += "| h1 | h2 |\n|----|----|\n| a | b |\n\n";
+            }
+            const fs::path p = dir / "split_random.md";
+            check(write_bytes(p, big), "写入随机切点夹具");
+            const std::string whole = html_with(p, "1", nullptr);
+            check(!whole.empty(), "随机切点：整册解析非空");
+            std::srand(20261221);
+            int mismatches = 0;
+            int moved = 0;
+            for (int iter = 0; iter < 200; ++iter) {
+                char cuts[96] = {0};
+                const int n = 1 + (std::rand() % 3);
+                int off = 0;
+                for (int k = 0; k < n; ++k) {
+                    const size_t offv = static_cast<size_t>(std::rand()) % (big.size() - 1) + 1;
+                    off += std::snprintf(cuts + off, sizeof(cuts) - static_cast<size_t>(off),
+                                         k ? ",%zu" : "%zu", offv);
+                }
+                const std::string got = html_with(p, "3", cuts);
+                if (got != whole) ++mismatches;
+                if (std::strstr(cuts, ",") != nullptr) ++moved;
+            }
+            check(mismatches == 0, "200 组随机切点：分片输出全部与整册逐字节相同");
+            check(moved > 50, "随机切点用例里多切点样本 > 50（判据不是空集）");
+        }
+        setenv_kv("SR_MD_CHUNKED_CUTS", "");
+        setenv_kv("SR_MD_CHUNKED_MIN_BYTES", "");
+        setenv_kv("SR_MD_CHUNKED_SLICES", "");
+    }
     std::printf("test_markdown_book: pass=%d fail=%d gap=%d\n", g_pass, g_fail, g_gap);
     if (g_pass == 0) {
         std::printf("FAIL: 没有任何断言真正执行\n");
