@@ -12,6 +12,8 @@
 
 #include <string>
 
+#include "../Core/Theme.h"
+
 namespace theme { struct ThemeTokens; }
 
 namespace ui_css {
@@ -31,5 +33,9 @@ std::string theme_vars(const theme::ThemeTokens& t);
 // HtmlPanel::theme_css() 会自动追加本片段，页面模板直接使用上述类名即可。
 // 运行时优先读取 <exe>/ui/base.css（改样式免重编译）；缺失时回退内置副本。
 std::string base();
+
+// 两色线性混合：k=0 取 a、k=1 取 b，超出 [0,1] 自动夹紧（控件状态派生色用，§12.1）。
+// 纯函数、无 I/O，便于单测；不从任何地方读主题，调用方显式传色。
+ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float k);
 
 } // namespace ui_css
