@@ -24,6 +24,9 @@ public:
     std::function<void(int, const wxPoint&)> OnContextMenu;                // 右键（屏幕坐标）
     std::function<void(const std::string&, const wxPoint&)> OnHover;       // 悬停（标签, 屏幕坐标）
     std::function<void()> OnLeave;
+    // 右列文本（页码 / 全书百分比 / 空）。宿主按书的类型注入：页族书给页码，
+    // reflowable 书给「条目起点的全书百分比」。未注入时回落到 page_label（spine+1）。
+    std::function<std::string(int)> RowPageText;
 
     explicit TocListView(wxWindow* parent);
 

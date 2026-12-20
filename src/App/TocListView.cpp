@@ -392,7 +392,10 @@ void TocListView::OnPaint(wxPaintEvent&)
         dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
         const wxString label = wxString::FromUTF8(n.label.c_str());
         wxString shown = label;
-        const int room = std::max(0, titleMaxX - x);
+        // 分组行的三角跟在文字之后（左边界仍是 x=10），所以先给它让出宽度。
+        const bool hasKids = !n.children.empty();
+        const int triW = hasKids ? std::max(8, static_cast<int>(10 * DpiS())) : 0;
+        const int room = std::max(0, titleMaxX - x - (hasKids ? triW + 4 : 0));
         while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
             shown.RemoveLast();
         if (shown != label) shown += wxT("…");
@@ -404,8 +407,30 @@ void TocListView::OnPaint(wxPaintEvent&)
         dc.SetTextForeground(col(ink));
         dc.DrawText(shown, x, textY);
 
-        // 页码：右对齐到固定线，与标题间距 10，标题被截断时仍完整可见。
-        const std::string page = toc_model::page_label(n);
+        // 展开/折叠指示：小三角紧跟在标题文字之后、页码之前（v1 左边界不受影响）。
+        if (hasKids) {
+            const int textW = dc.GetTextExtent(shown).x;
+            const int tx = std::min(x + textW + 4, titleMaxX - triW);
+            const int ty = y + rowH / 2;
+            const int half = std::max(2, triW / 3);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(col(tk.text_muted)));
+            wxPoint tri[3];
+            if (n.expanded) {          // ▾
+                tri[0] = wxPoint(tx, ty - half / 2);
+                tri[1] = wxPoint(tx + triW, ty - half / 2);
+                tri[2] = wxPoint(tx + triW / 2, ty + half);
+            } else {                   // ▸
+                tri[0] = wxPoint(tx + 1, ty - half);
+                tri[1] = wxPoint(tx + 1 + half, ty);
+                tri[2] = wxPoint(tx + 1, ty + half);
+            }
+            dc.DrawPolygon(3, tri);
+        }
+
+        // 右列：页族书是页码 / reflowable 书是全书百分比（宿主注入），右对齐到固定线，
+        // 与标题间距 10，标题被截断时仍完整可见。
+        const std::string page = RowPageText ? RowPageText(n.spine) : toc_model::page_label(n);
         if (!page.empty()) {
             dc.SetFont(pageFont);
             dc.SetTextForeground(col(tk.text_muted));
