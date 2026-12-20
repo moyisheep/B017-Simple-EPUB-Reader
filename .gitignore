@@ -72,3 +72,6 @@ data/
 
 # 2026-12-19：UI 设计规范与原型不入库（本地参考，按用户要求）
 docs/design/
+
+# fontconfig 测试缓存（plat 层在 LOCALAPPDATA 落到仓库根时的产物）
+LOCAL_APPDATA_FONTCONFIG_CACHE/
