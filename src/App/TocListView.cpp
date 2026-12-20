@@ -60,6 +60,54 @@ int TocListView::Em() const
     return std::max(11, em);
 }
 
+namespace {
+// 分组行（卷/篇）用衬线族表达「书卷气」，章与节保持无衬线。按可用性顺序挑，
+// 一个都找不到就退回面板默认族（宁可无衬线，也不要字体回退到方框）。
+const wxString& SerifFace()
+{
+    static wxString face;
+    static bool probed = false;
+    if (!probed) {
+        probed = true;
+        const wxString want[] = {wxT("Source Han Serif SC"), wxT("Noto Serif CJK SC"), wxT("SimSun"),
+                                 wxT("STSong"), wxT("STIX Two Text")};
+        wxArrayString have = wxFontEnumerator::GetFacenames();
+        for (const wxString& w : want) {
+            for (const wxString& h : have) {
+                if (h.IsSameAs(w, false)) { face = h; break; }
+            }
+            if (!face.empty()) break;
+        }
+    }
+    return face;
+}
+}  // namespace
+
+wxFont TocListView::SerifFont(int px) const
+{
+    wxFont font = GetFont();
+    font.SetPixelSize(wxSize(0, std::max(10, static_cast<int>(px * DpiS()))));
+    const wxString& face = SerifFace();
+    if (!face.empty()) font.SetFaceName(face);
+    return font;
+}
+
+wxFont TocListView::TierFont(int depth, bool group) const
+{
+    // 变体 A 度量：卷 15 / 篇 15 / 章 14 / 节 13（DIP × DPI 缩放）。
+    // 字重只有两档：篇 bold，其余 regular（软光栅 faux bold 会糊，Team 定稿）。
+    if (group) {
+        // 卷/篇用衬线族 + 0.06em 字距（SIMP-17 建议的「书卷气」，Team 定稿）；
+        // 字重仍只有两档：篇 bold，卷 regular。
+        wxFont serif = SerifFont(15);
+        if (depth > 0) serif.MakeBold();
+        return serif;
+    }
+    wxFont font = GetFont();
+    font.SetPixelSize(wxSize(0, std::max(10, static_cast<int>((depth >= 2 ? 13 : 14) * DpiS()))));
+    return font;
+}
+
 // 全书一条轴：编号右对齐到同一条轴线，标题从轴线右侧固定间距起排。
 // 轴的位置只由「目录里最深的编号」和侧栏宽决定，与层级、具体行、展开态无关，
 // 所以任意层级的编号右边缘与标题左边缘各自成一条直线。深层编号放不下完整形式时
@@ -81,6 +129,32 @@ void TocListView::SetExpandedRow(int row)
     if (m_expandRow == row) return;
     m_expandRow = row;
     if (row >= 0) m_hoverTimer.Stop();
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) {
+        m_tip.Hide();
+        m_tipShown = false;
+        Refresh(false);
+        return;
+    }
+    // 悬浮全名提示：单行、可横向延伸出目录栏（用户定稿，不做多行浮层）。
+    const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+    if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) {
+        m_tip.Hide();
+        m_tipShown = false;
+        Refresh(false);
+        return;
+    }
+    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+    const bool group = !n.children.empty() && r.depth == 0;
+    const wxFont font = TierFont(r.depth, group);
+    const theme::ThemeTokens& tk = theme::current();
+    const wxString prefix = wxString::FromUTF8(toc_model::inline_prefix(n).c_str());
+    const wxString text = prefix.empty() ? wxString::FromUTF8(n.label.c_str())
+                                         : prefix + wxT(" ") + wxString::FromUTF8(n.label.c_str());
+    // 锚点 = 标题行内起点（编号并入标题行，所以跟着标题一起画），纵向取该行顶部。
+    const wxPoint client(m_axis.title_x, (row - m_top) * RowH());
+    m_tip.Show(this, text, font, col(tk.window_bg), col(tk.border),
+               group ? col(tk.text_secondary) : col(tk.text_primary), ClientToScreen(client), RowH());
+    m_tipShown = m_tip.Visible();
     Refresh(false);
 }
 
@@ -89,89 +163,7 @@ void TocListView::OnHoverTimer(wxTimerEvent&)
     // 只有真的被截断才展开：完整标签原样可读，浮层只会碍事。
     if (m_hover >= 0 && m_hover < static_cast<int>(m_truncated.size()) &&
         m_truncated[static_cast<size_t>(m_hover)])
-        m_expandRow = m_hover;
-    Refresh(false);
-}
-
-// 按可用宽贪心断行（CJK 逐字断，拉丁遇空格不只把空格挤到行首）；超出行数上限时
-// 最后一行尾部省略。只服务悬挂展开，输入是单条标签，逐字测量由测量缓存兜住。
-std::vector<wxString> TocListView::WrapLabel(wxDC& dc, const wxString& text, int maxW,
-                                             int maxLines) const
-{
-    std::vector<wxString> lines;
-    if (text.empty() || maxW <= 0 || maxLines <= 0) return lines;
-    wxString line;
-    for (size_t i = 0; i < text.length(); ++i) {
-        const wxUniChar ch = text[i];
-        if (!line.empty() && dc.GetTextExtent(line + ch).x > maxW) {
-            if (static_cast<int>(lines.size()) + 1 >= maxLines) {
-                wxString last = line;
-                while (last.length() > 1 && dc.GetTextExtent(last + wxT("…")).x > maxW)
-                    last.RemoveLast();
-                lines.push_back(last + wxT("…"));
-                return lines;
-            }
-            lines.push_back(line);
-            line.clear();
-            if (ch == wxUniChar(L' ')) continue;   // 断行后不留行首空格
-        }
-        line += ch;
-    }
-    if (!line.empty()) lines.push_back(line);
-    return lines;
-}
-
-void TocListView::DrawExpandedOverlay(wxDC& dc)
-{
-    const int row = m_expandRow;
-    if (row < 0 || row >= static_cast<int>(m_rows.size())) return;
-    if (row < m_top || row >= m_top + VisRows()) return;   // 滚出视口就不再画浮层
-    const int node = m_rows[static_cast<size_t>(row)].node;
-    if (node < 0 || node >= static_cast<int>(m_model.nodes.size())) return;
-    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(node)];
-    const wxString label = wxString::FromUTF8(n.label.c_str());
-    if (label.empty()) return;
-
-    const theme::ThemeTokens& tk = theme::current();
-    wxFont font = GetFont();
-    if (!n.children.empty()) font.MakeBold();
-    dc.SetFont(font);
-
-    const wxSize sz = GetClientSize();
-    const int margin = std::max(4, Em() / 3);
-    const int pad = std::max(6, Em() / 2);
-    const int lineH = dc.GetCharHeight() + Em() / 4;
-    const int maxBoxW = std::max(Em() * 4, sz.x - margin * 2);
-    const int fullW = dc.GetTextExtent(label).x;
-    const int boxW = std::min(maxBoxW, fullW + pad * 2);
-    const std::vector<wxString> lines =
-        WrapLabel(dc, label, std::max(Em() * 3, boxW - pad * 2), kExpandMaxLines);
-    if (lines.empty()) return;
-    const int boxH = pad * 2 + static_cast<int>(lines.size() - 1) * lineH + dc.GetCharHeight();
-
-    // 横向：从原标签起点展开；右边放不下就左移，左边越界就贴边。
-    const ColumnAxis axis = Axis();
-    int x = axis.title_x - pad;
-    if (x + boxW > sz.x - margin) x = sz.x - margin - boxW;
-    x = std::max(margin, x);
-
-    // 纵向：默认向下覆盖邻行；靠近栏底时向上展开，保证整块可见。
-    const int rowTop = (row - m_top) * RowH();
-    int y = rowTop - pad;
-    if (y + boxH > sz.y - margin) y = rowTop + RowH() + pad - boxH;
-    y = std::clamp(y, margin, std::max(margin, sz.y - margin - boxH));
-
-    dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(col(tk.hover_bg)));
-    dc.DrawRectangle(x, y, boxW, boxH);
-    // 1px 描边把它从面板上分出来（暗色模式下比投影可靠）。
-    dc.SetPen(wxPen(col(tk.border), 1));
-    dc.SetBrush(*wxTRANSPARENT_BRUSH);
-    dc.DrawRectangle(x, y, boxW - 1, boxH - 1);
-
-    dc.SetTextForeground(col(tk.text_primary));
-    for (std::size_t i = 0; i < lines.size(); ++i)
-        dc.DrawText(lines[i], x + pad, y + pad + static_cast<int>(i) * lineH);
+        SetExpandedRow(m_hover);
 }
 
 int TocListView::ContentW() const
@@ -214,6 +206,8 @@ wxRect TocListView::ThumbRect() const
 
 void TocListView::ScrollTo(int top)
 {
+    m_tip.Hide();
+    m_tipShown = false;
     m_top = std::clamp(top, 0, MaxTop());
     // 滚动后光标下的行已换成别的条目：收起浮层，避免「浮层属于谁」变得含糊。
     m_hoverTimer.Stop();
@@ -322,21 +316,11 @@ void TocListView::OnPaint(wxPaintEvent&)
     if (m_axisStale) RebuildAxis(dc);
     if (m_truncated.size() != m_rows.size()) m_truncated.assign(m_rows.size(), false);
 
-    wxFont chapterFont = GetFont();
-    wxFont groupFont = chapterFont;
-    groupFont.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
-    groupFont.MakeBold();
-    wxFont chapterSelFont = chapterFont;
-    chapterSelFont.MakeBold();
     const int titleMaxX = std::max(padX + Em() * 3, titleRight);
-    // 同行展开的两个右缘（用户定稿：悬浮全名在同一行向右延伸，而不是弹浮层盖邻行）：
-    // 常态按 baseRight 截断（留 3em 余量），悬浮时放宽到 expandedRight（含原右内边距，
-    // 只避开滚动条）。若整行宽也放不下，才退回 DrawExpandedOverlay 的多行浮层。
-    const int expandedRight = std::max(
-        titleRight, sz.x - (BarShown() ? BarW() + static_cast<int>(6 * DpiS()) : static_cast<int>(6 * DpiS())));
-    const int baseRight = std::max(padX + Em() * 3, titleRight - Em() * 3);
+    // 常态截断右缘：标题吃满整栏（不含滚动条留白）。悬浮全名由 TocHoverTip 横向延伸显示。
+    const int baseRight = titleRight;
 
-    m_sameLineExpanded = false;
+    m_tipShown = false;
     for (int i = 0; i < vis; ++i) {
         const int row = m_top + i;
         if (row >= static_cast<int>(m_rows.size())) break;
@@ -348,11 +332,8 @@ void TocListView::OnPaint(wxPaintEvent&)
         // 卷行 = 顶级分组行：小字重600 + 第三档灰度，上方 1px 分隔线（不进滚动条留白）。
         const bool group = !n.children.empty() && r.depth == 0;
 
-        if (selected) {
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.accent_soft)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
-        } else if (row == m_hover) {
+        // 当前章不再用整行色块（会把视线钉在目录上）：只留左侧 2px 竖条 + 主色文字。
+        if (row == m_hover) {
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.hover_bg)));
             dc.DrawRectangle(0, y, sz.x, rowH);
@@ -374,7 +355,7 @@ void TocListView::OnPaint(wxPaintEvent&)
                              std::max(2, rowH - 14));
         }
 
-        dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
+        dc.SetFont(TierFont(r.depth, group));
         const int textH = dc.GetCharHeight();
         const int textY = y + (rowH - textH) / 2;
 
@@ -388,23 +369,16 @@ void TocListView::OnPaint(wxPaintEvent&)
             x += dc.GetTextExtent(pre).x + std::max(2, Em() / 3);
         }
 
-        // 标题：截断在页码前，页码位置不受影响；三级（深度≥2）用第三档灰度。
-        dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
+        // 标题：吃满整栏（右列已删）；被截断的行悬浮时由 TocHoverTip 单行横向延伸显示全名。
         const wxString label = wxString::FromUTF8(n.label.c_str());
-        // 同行扩展（用户定稿：悬浮全名应在同一行向右延伸，而不是弹浮层盖住邻行）：
-        // 全名放得进「标题起点 → 整行右缘」时就地画满，行高不变；
-        // 放不下才退回多行浮层（DrawExpandedOverlay），保证极长标题仍能看到全名。
         wxString shown = label;
         // 分组行的三角跟在文字之后（左边界仍是 x=10），所以先给它让出宽度。
         const bool hasKids = !n.children.empty();
         const int triW = hasKids ? std::max(8, static_cast<int>(10 * DpiS())) : 0;
-        // 悬浮行用放宽后的右缘量，其余行用常态右缘：同一条判据同时决定「截不截断」，
-        // 否则常态截断宽度等于展开宽度，同行展开永远命中不了（只会走浮层）。
-        const int rowRight = (row == m_expandRow) ? std::max(expandedRight, baseRight) : baseRight;
+        // 截断只按常态右缘量：悬浮全名交给横向延伸的提示窗（TocHoverTip），不再行内放宽。
+        const int rowRight = baseRight;
         const int room = std::max(0, rowRight - x - (hasKids ? triW + 4 : 0));
         const bool fullFits = dc.GetTextExtent(label).x <= room;
-        const bool sameLine = row == m_expandRow && fullFits;
-        if (sameLine) m_sameLineExpanded = true;
         if (!fullFits) {
             while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
                 shown.RemoveLast();
@@ -412,15 +386,29 @@ void TocListView::OnPaint(wxPaintEvent&)
         }
         m_truncated[static_cast<size_t>(row)] = shown != label;
 
-        const auto& ink = group   ? tk.text_muted
-                                      : n.note ? tk.text_secondary
-                                      : (r.depth >= 2 ? tk.text_secondary : tk.text_primary);
+        // 灰度分档：卷/篇 = ink2，章 = ink1，节 = ink3；当前章一律主色（强调只靠竖条）。
+        const auto& ink = selected ? tk.text_primary
+                          : group  ? tk.text_secondary
+                          : n.note ? tk.text_secondary
+                                   : (r.depth >= 2 ? tk.text_muted : tk.text_primary);
         dc.SetTextForeground(col(ink));
-        dc.DrawText(shown, x, textY);
+        if (group) {
+            // 0.06em 字距：wxDC 没有 letter-spacing，逐字推进（组行数量少，成本可忽略）。
+            const int track = std::max(1, static_cast<int>(15 * DpiS() * 0.06));
+            int cx = x;
+            for (size_t k = 0; k < shown.length(); ++k) {
+                const wxString one = shown.Mid(k, 1);
+                dc.DrawText(one, cx, textY);
+                cx += dc.GetTextExtent(one).x + track;
+            }
+        } else {
+            dc.DrawText(shown, x, textY);
+        }
 
         // 展开/折叠指示：小三角紧跟在标题文字之后、页码之前（v1 左边界不受影响）。
         if (hasKids) {
-            const int textW = dc.GetTextExtent(shown).x;
+            const int track = group ? std::max(1, static_cast<int>(15 * DpiS() * 0.06)) : 0;
+            const int textW = dc.GetTextExtent(shown).x + (group ? track * static_cast<int>(shown.length()) : 0);
             const int tx = std::min(x + textW + 4, rowRight - triW);
             const int ty = y + rowH / 2;
             const int half = std::max(2, triW / 3);
@@ -454,13 +442,12 @@ void TocListView::OnPaint(wxPaintEvent&)
     dc.SetPen(wxPen(col(tk.border), 1));
     dc.DrawLine(sz.x - 1, 0, sz.x - 1, sz.y);
 
-    // 全名浮层最后画：覆盖邻行，压住滚动条与分界线，位置以本行原位置为锚。
-    // 同行已经把全名画出来了就不再叠浮层；只有「整行宽也放不下」才走兜底浮层。
-    if (m_expandRow >= 0 && !m_sameLineExpanded) DrawExpandedOverlay(dc);
+    // 悬浮全名由 TocHoverTip 覆盖窗显示（可延伸到文档区），这里不再画多行浮层。
 }
 
 void TocListView::OnDown(wxMouseEvent& e)
 {
+    m_tip.Hide();
     SetExpandedRow(-1);   // 点击即收起，避免浮层挡着后续点选
     const wxPoint p = e.GetPosition();
     if (BarShown() && BarRect().Contains(p)) {
@@ -547,12 +534,15 @@ void TocListView::OnLeaveWindow(wxMouseEvent&)
     m_hover = -1;
     m_hoverTimer.Stop();
     m_expandRow = -1;
+    m_tip.Hide();
+    m_tipShown = false;
     Refresh(false);
     if (OnLeave) OnLeave();
 }
 
 void TocListView::OnWheel(wxMouseEvent& e)
 {
+    m_tip.Hide();
     const int step = e.GetWheelRotation() > 0 ? -3 : 3;
     ScrollTo(m_top + step);
 }

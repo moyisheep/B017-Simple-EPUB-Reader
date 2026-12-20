@@ -21,6 +21,7 @@
 #include <wx/app.h>
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
+#include <wx/dcscreen.h>
 #include <wx/image.h>
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
@@ -1651,7 +1652,72 @@ static void poll_test_hooks_body()
             while (!cmd.empty() && (cmd.back() == '\r' || cmd.back() == ' ')) cmd.pop_back();
             std::ofstream rf(dir + "sr_test_toc_hover_dump.txt", std::ios::trunc);
             if (rf) rf << "toc=" << (g_host.toc ? 1 : 0) << " cmd=" << cmd << "\n";
-            if (g_host.toc) {
+            if (g_host.toc && cmd == "sweep") {
+                // 批量模式：文件钩子在同一进程里往往只能消费一次，所以一次调用把
+                // 逐行 hover → 泵消息 → 截图 全部做完，避免依赖重复写文件。
+                // 输出：shots/hv-sweep-<row>.png + dump 里每行一条 hover=... 记录。
+                auto* h = g_host.toc->GetEventHandler();
+                const int total = g_host.toc->RowCount();
+                const int rows = total < 24 ? total : 24;
+                for (int row = 0; row < rows; ++row) {
+                    const wxSize sz = g_host.toc->GetClientSize();
+                    wxMouseEvent mv(wxEVT_MOTION);
+                    mv.SetPosition(wxPoint(sz.x / 2, g_host.toc->RowCenterY(row)));
+                    h->ProcessEvent(mv);
+                    for (int i = 0; i < 24; ++i) {
+                        wxTheApp->Yield(true);
+                        wxMilliSleep(25);
+                    }
+                    for (int i = 0; i < 3; ++i) {
+                        g_host.toc->Refresh(false);
+                        g_host.toc->Update();
+                        wxTheApp->Yield(true);
+                        wxMilliSleep(30);
+                    }
+                    const wxSize shotSize = g_host.toc->GetClientSize();
+                    wxBitmap bmp(shotSize);
+                    wxMemoryDC mem;
+                    mem.SelectObject(bmp);
+                    wxClientDC tdc(g_host.toc);
+                    const bool printed = mem.Blit(wxPoint(0, 0), shotSize, &tdc, wxPoint(0, 0));
+                    mem.SelectObject(wxNullBitmap);
+                    std::string d2 = dir;
+                    while (!d2.empty() && (d2.back() == '/' || d2.back() == '\\')) d2.pop_back();
+                    const std::string out = fs_parent_u8(d2) + "/shots/hv-sweep-" + std::to_string(row) + ".png";
+                    const bool saved = bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+                    // 悬浮提示窗是独立顶层窗口，控件内截图看不到它：再抓一次整窗屏幕区域。
+                    bool savedWin = false;
+                    if (wxWindow* top = wxTheApp->GetTopWindow()) {
+                        const wxRect wr = top->GetScreenRect();
+                        if (wr.width > 0 && wr.height > 0) {
+                            wxBitmap wbmp(wr.width, wr.height);
+                            wxMemoryDC wmem;
+                            wmem.SelectObject(wbmp);
+                            wxScreenDC sdc;
+                            wmem.Blit(0, 0, wr.width, wr.height, &sdc, wr.x, wr.y);
+                            wmem.SelectObject(wxNullBitmap);
+                            const std::string wout =
+                                fs_parent_u8(d2) + "/shots/hv-win-" + std::to_string(row) + ".png";
+                            savedWin = wbmp.SaveFile(wxString::FromUTF8(wout.c_str()), wxBITMAP_TYPE_PNG);
+                        }
+                    }
+                    (void)savedWin;
+                    if (rf) {
+                        rf << "row=" << row << " hover=" << g_host.toc->HoverRow()
+                           << " expand=" << g_host.toc->ExpandedRow()
+                           << " tip=" << (g_host.toc->TipShown() ? 1 : 0)
+                           << " truncated=" << (g_host.toc->RowTruncated(row) ? 1 : 0)
+                           << " shot=" << (saved ? 1 : 0) << " win=" << (savedWin ? 1 : 0)
+                           << " paint=" << (printed ? 1 : 0)
+                           << " w=" << shotSize.x << " h=" << shotSize.y << "\n";
+                        rf.flush();
+                    }
+                }
+                if (rf) {
+                    rf << "done=1\n";
+                    rf.flush();
+                }
+            } else if (g_host.toc) {
                 auto* h = g_host.toc->GetEventHandler();
                 if (cmd == "leave") {
                     wxMouseEvent lv(wxEVT_LEAVE_WINDOW);
@@ -1682,7 +1748,7 @@ static void poll_test_hooks_body()
                 wxTheApp->Yield(true);
                 if (rf) {
                     rf << "hover=" << g_host.toc->HoverRow() << " expand=" << g_host.toc->ExpandedRow()
-                       << " same_line=" << (g_host.toc->SameLineExpanded() ? 1 : 0)
+                       << " tip=" << (g_host.toc->TipShown() ? 1 : 0)
                        << " truncated=" << (g_host.toc->RowTruncated(g_host.toc->HoverRow()) ? 1 : 0) << "\n";
                     rf << "done=1\n";
                     rf.flush();

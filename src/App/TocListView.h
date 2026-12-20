@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../Core/Theme.h"
+#include "TocHoverTip.h"
 #include "TocModel.h"
 
 class TocListView : public wxPanel {
@@ -46,7 +47,7 @@ public:
     int RowCenterY(int row) const { return (row - m_top) * RowH() + RowH() / 2; }
     int HoverRow() const { return m_hover; }
     int ExpandedRow() const { return m_expandRow; }
-    bool SameLineExpanded() const { return m_sameLineExpanded; }
+    bool TipShown() const { return m_tipShown; }
     bool RowTruncated(int row) const {
         return row >= 0 && row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)];
     }
@@ -65,8 +66,12 @@ private:
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
     double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
-    int RowH() const { return std::max(26, static_cast<int>(29 * DpiS())); }
+    int RowH() const { return std::max(24, static_cast<int>(28 * DpiS())); }
     int Em() const;                                        // 正文字号（DIP）
+    // 字号/字重分档（变体 A 度量）：卷 15/regular、篇 15/bold、章 14/regular、节 13/regular。
+    // 软光栅下没有 500/600 半档，字重只有 regular 与 bold 两档（Team 定稿）。
+    wxFont TierFont(int depth, bool group) const;
+    wxFont SerifFont(int px) const;
     int TitleGap() const { return Em() / 2; }              // 编号列→标题 0.5em
     void RebuildAxis(wxDC& dc);
     ColumnAxis Axis() const { return m_axis; }
@@ -79,14 +84,12 @@ private:
     wxRect BarRect() const;
     wxRect ThumbRect() const;
     int TriZoneW() const { return static_cast<int>(14 * DpiS()); }
-    int PadX() const { return static_cast<int>(10 * DpiS()); }
+    int PadX() const { return static_cast<int>(14 * DpiS()); }
     int RightPad() const { return static_cast<int>(24 * DpiS()); }   // 右内边距（含滚动条留白）
 
-    // 被省略号截断的行在悬浮/键盘选中后于原位置展开全名（浮层覆盖邻行，不重排布局）。
+    // 被省略号截断的行悬浮后，用单行横向延伸的提示窗显示全名（可盖到文档区，不重排布局）。
     void OnHoverTimer(wxTimerEvent&);
     void SetExpandedRow(int row);
-    void DrawExpandedOverlay(wxDC& dc);
-    std::vector<wxString> WrapLabel(wxDC& dc, const wxString& text, int maxW, int maxLines) const;
 
     void OnPaint(wxPaintEvent&);
     void OnDown(wxMouseEvent& e);
@@ -109,7 +112,8 @@ private:
     std::vector<bool> m_truncated;     // 下标 = 可见行号：标签是否被省略号截断
     wxTimer m_hoverTimer;              // 悬浮展开延迟
     int m_expandRow = -1;              // 当前展开全名的可见行号（-1 = 无）
-    bool m_sameLineExpanded = false;   // 本帧是否已用「同行向右延伸」画出全名
+    bool m_tipShown = false;           // 单行横向延伸提示窗当前是否可见（取证用）
+    TocHoverTip m_tip;                 // 悬浮全名提示（单行、可延伸出目录栏）
     int m_sel = -1;
     int m_hover = -1;
     int m_top = 0;
