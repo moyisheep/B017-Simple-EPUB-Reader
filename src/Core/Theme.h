@@ -37,6 +37,11 @@ struct ThemeTokens {
     // text_primary 计算，五套预设与自定义主题口径一致，不需各自手写）。
     ColorRGBA8 accent_soft;    // 选中行淡底 = mix(window_bg, accent, 0.14)
     ColorRGBA8 track_bg;       // 进度轨/未选中指示 = mix(window_bg, text_primary, 0.10)
+    // v7：正文搜索「当前命中」底。与 accent_soft（选区）分开，因为两者语义不同：
+    // 选区是「我圈的内容」（瞬时、可随手取消），命中是「系统指给我看的」（要能一眼
+    // 找到）。混同会导致「想调命中强度就得连选区一起动」。alpha 固定 140（token 自带，
+    // 不透明度随 token 走，渲染侧不再硬编码），保证与正文底色的明度差 ≥ 20/255。
+    ColorRGBA8 hit_bg;         // = mix(window_bg, accent, 0.34)，alpha 140
 
     // v3（UI 设计规范 docs/design/ui-style.md §4.3）：语义色与第三级文字。
     // text_muted / danger / warning / success 必须逐预设硬写（语义色不能靠混合得出）；
@@ -52,7 +57,7 @@ struct ThemeTokens {
     // 因此 sizeof 可反推字段数。新增字段必须同步 +1，否则下面的 static_assert
     // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
     // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
-    static constexpr int kFieldCount = 20;
+    static constexpr int kFieldCount = 21;
 };
 
 static_assert(sizeof(ThemeTokens) ==
@@ -63,9 +68,28 @@ static_assert(sizeof(ThemeTokens) ==
 // 语义色基准，避免 danger/warning/success 在自定义色下留空。
 ThemeTokens preset_tokens(int preset_id);
 
-// 填充派生 token（accent_soft / track_bg）。预设与自定义主题统一走此函数，
-// 保证「单一强调色 + 细轨」在各主题下的一致性。
+// 填充派生 token（accent_soft / track_bg / hit_bg / …）。预设与自定义主题统一走
+// 此函数，保证「单一强调色 + 细轨」在各主题下的一致性。
 void derive_surface_tokens(ThemeTokens& t);
+
+// ---- 命中底的三块纯计算 ----------------------------------------------------
+// 渲染（NavSelection 的正文像素混合）与回归测试共用这一份实现：命中底该是什么
+// 颜色、文字像素要不要叠、命中区文字还剩多少对比度，只有一套口径。
+// 历史上「测量一套、绘制一套」在本仓库已经出过事故（advance 两套口径），
+// 所以这里刻意不把公式复制到测试里。
+
+// 感知明度 0..255（0.299/0.587/0.114，与 tokens_dark 的判暗口径一致）。
+float luma(const ColorRGBA8& c);
+
+// WCAG 相对亮度对比度（1..21）。命中区文字必须 ≥ 4.5。
+float contrast_ratio(const ColorRGBA8& a, const ColorRGBA8& b);
+
+// 把命中底叠到某个基色上（不透明度取 hit_bg.a）。纯计算，无状态。
+ColorRGBA8 blend_hit_over(const ColorRGBA8& base, const ThemeTokens& t);
+
+// 某个像素该叠多厚（0 = 完全不叠，1 = 全叠）：离页面底色越远越不叠，
+// 于是文字笔画保持原色，命中区文字对比度不受影响。
+float hit_mask_weight(float pixel_luma, float page_luma);
 
 // 预设 ID（持久化到 settings.ini [theme] theme_id）
 enum Preset : int {
