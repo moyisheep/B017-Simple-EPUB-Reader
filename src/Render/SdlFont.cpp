@@ -3,6 +3,7 @@
 // ============================================================
 #include "SdlFont.h"
 #include "FontConfig.h"
+#include "TextBreak.h"   // is_cjk_latin_boundary：字形对间隙的判据
 
 #include <algorithm>
 #include <atomic>
@@ -72,6 +73,11 @@ litehtml::uint_ptr register_font(SdlFontRec rec)
         rec.cache_prefix += std::to_string(static_cast<int>(rec.size * 64.0f + 0.5f));
         rec.cache_prefix += rec.faux_bold ? 'b' : '-';
         rec.cache_prefix += rec.faux_italic ? 'i' : '-';
+        // 字距必须进键：只差 letter-spacing 的两条字体记录若共用一个键，
+        // 先测量的那条（通常是 0 字距的正文）会把宽度缓存借给后面所有同文本的元素，
+        // 表现为「属性生效了但版式一位都没动」。
+        rec.cache_prefix += '|';
+        rec.cache_prefix += std::to_string(static_cast<int>(rec.letter_spacing * 64.0f + 0.5f));
         for (FT_Face f : rec.css_chain) {
             rec.cache_prefix += '|';
             rec.cache_prefix += std::to_string(reinterpret_cast<std::uintptr_t>(f));
@@ -577,6 +583,19 @@ float linear_advance_css(FT_Face canonical, FT_UInt glyph, float css_px)
     return value;
 }
 
+float glyph_step_css(FT_Face face, FT_UInt glyph, float css_px, float letter_spacing_css,
+                     std::uint32_t prev_cp, std::uint32_t cp, float pair_gap_css)
+{
+    float step = linear_advance_css(face, glyph, css_px);   // 基础 advance
+    // 字距按 CSS 语义算在「每个字符自己的推进量」里（含行内最后一个字符），
+    // 而不是算在相邻字形之间的缝上：版式按词（el_text / el_space）分段测量，
+    // 若只在「有前一个字」时才加，每个分段的首字符都会漏一次，行末按段数系统性偏短。
+    step += letter_spacing_css;
+    if (prev_cp != 0 && pair_gap_css > 0.0f && is_cjk_latin_boundary(prev_cp, cp))
+        step += pair_gap_css;                               // 中西文间隙（条件性加）
+    return step;
+}
+
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;
@@ -839,7 +858,10 @@ namespace {
 
 // 逐码点 advance 求和（CSS px，不取整）。与 SdlBackend::draw_text 完全同源：
 // 同一条 UTF-8 解码 + char_index + linear_advance_css。
-float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
+// prev_cp 由调用方跨段携带：分段只影响字面选择，不影响「每两个相邻码点之间加一次字距」。
+// 若每段各自从 0 起步，段首字形会漏掉一次字距，测量随分段数偏小（绘制侧一直是跨段延续的）。
+float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
+                      float letter_spacing, std::uint32_t& prev_cp)
 {
     if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
     set_face_size(face, px);
@@ -864,7 +886,8 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px)
                 adv = 4;
             }
         }
-        total += linear_advance_css(face, char_index(face, cp), px);
+        total += glyph_step_css(face, char_index(face, cp), px, letter_spacing, prev_cp, cp, 0.0f);
+        prev_cp = cp;
         i += adv;
     }
     return total;
@@ -911,7 +934,8 @@ std::string width_key(const SdlFontRec& rec, const char* text, std::size_t n)
     std::string key = rec.cache_prefix;
     if (key.empty()) {
         // 未走 register_font 的记录（测试/内部构造）也要有稳定键。
-        key = std::to_string(reinterpret_cast<std::uintptr_t>(rec.base)) + '|' + std::to_string(rec.size);
+        key = std::to_string(reinterpret_cast<std::uintptr_t>(rec.base)) + '|' + std::to_string(rec.size) +
+              '|' + std::to_string(static_cast<int>(rec.letter_spacing * 64.0f + 0.5f));
     }
     key.push_back('|');
     key.append(text, n);
@@ -927,13 +951,14 @@ float SdlFontRec::advance_css(const char* text, std::size_t n) const
     if (const float* hit = width_cache().find(key)) return *hit;
 
     float w = 0.0f;
+    std::uint32_t prev_cp = 0;
     auto segs = plan_segments(*this, text, n);
     if (segs.empty()) {
-        w = advance_sum_css(base, text, n, size);
+        w = advance_sum_css(base, text, n, size, letter_spacing, prev_cp);
     } else {
         for (const auto& seg : segs)
             w += advance_sum_css(seg.face ? seg.face : base, text + seg.begin,
-                                 seg.end - seg.begin, size);
+                                 seg.end - seg.begin, size, letter_spacing, prev_cp);
     }
     width_cache().put(key, w);
     return w;

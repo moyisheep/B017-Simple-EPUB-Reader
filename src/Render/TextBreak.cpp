@@ -150,6 +150,18 @@ bool is_cjk_char(std::uint32_t cp)
     return false;
 }
 
+bool is_cjk_latin_boundary(std::uint32_t prev, std::uint32_t next)
+{
+    if (prev == 0 || next == 0) return false;
+    const bool aCjk = is_cjk_char(prev);
+    if (aCjk == is_cjk_char(next)) return false;
+    const auto isLatin = [](std::uint32_t cp) {
+        return cp < 0x80 && ((cp >= '0' && cp <= '9') ||
+                             (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'));
+    };
+    return aCjk ? isLatin(next) : isLatin(prev);
+}
+
 void split_text_kinsoku(const char* text, const std::function<void(const char*)>& on_word,
                         const std::function<void(const char*)>& on_space)
 {

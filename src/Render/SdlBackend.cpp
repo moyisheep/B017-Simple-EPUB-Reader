@@ -321,20 +321,6 @@ void SdlRenderTarget::fill_rect(float x, float y, float w, float h, const liteht
     pixels_dirty_ = true;
 }
 
-// ③ 中西文间隙的边界判定：汉字一侧与拉丁字母/数字一侧相邻时补一点缝。
-// 只在绘制笔位上生效（版式测量不含），默认设置 0 = 完全不影响既有行为。
-static bool is_cjk_latin_boundary(std::uint32_t a, std::uint32_t b)
-{
-    const bool aCjk = render::is_cjk_char(a);
-    const bool bCjk = render::is_cjk_char(b);
-    if (aCjk == bCjk) return false;
-    const auto isLatin = [](std::uint32_t cp) {
-        return cp < 0x80 && ((cp >= '0' && cp <= '9') ||
-                             (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'));
-    };
-    return aCjk ? isLatin(b) : isLatin(a);
-}
-
 // 逐码点遍历（字面, 字形）：绘制与 advance 探针共用同一份解码/回退规则。
 template <typename Fn>
 static void for_each_glyph(const sdl_detail::SdlFontRec& rec, const char* text,
@@ -366,9 +352,13 @@ float draw_advance_sum(litehtml::uint_ptr hFont, const char* text, float raster_
     const std::shared_ptr<const sdl_detail::SdlFontRec> rec = sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return 0.0f;
     float sum = 0.0f;
+    std::uint32_t prev_cp = 0;
     for_each_glyph(*rec, text, std::strlen(text),
-                   [&](FT_Face face, FT_UInt glyph, std::uint32_t) {
-                       sum += sdl_detail::linear_advance_css(face, glyph, rec->size) * raster_scale;
+                   [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
+                       sum += sdl_detail::glyph_step_css(face, glyph, rec->size,
+                                                         rec->letter_spacing, prev_cp, cp,
+                                                         0.0f) * raster_scale;
+                       prev_cp = cp;
                    });
     return sum;
 }
@@ -418,17 +408,17 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     // 字形位图缓存命中 + 快速 /255 混合；op==1 走纯色快路径。
     const bool opaque_pass = (op >= 0.999f);
     const bool rounded = clips_have_radius(m_impl->clips);
-    std::uint32_t prevCp = 0;   // ③ 中西文间隙要判断「上一字形 + 本字形」
+    std::uint32_t prevCp = 0;   // 步进依赖「上一字形 + 本字形」（字距/中西文间隙）
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
-        if (cjk_latin_px_ > 0.0f && prevCp && is_cjk_latin_boundary(prevCp, cp))
-            penx += cjk_latin_px_ * kx;
-        prevCp = cp;
         const sdl_detail::CachedGlyph* cg = sdl_detail::get_glyph(face, glyph, px);
-        // 步进取线性 advance × 光栅缩放（与 text_width 同一份数）：cg->advance_x 是
-        // hinting 后的整像素值，等宽字面下 16px 的每个字形都被取整成同一个整数，
-        // 与线性值按字形累加（44 字符 11px 实测 264.0 vs 283.6，17 个字形就差 1px 宽），
-        // 行末累计偏移即选区/命中错位。位图仍用 px 下的 hinted 栅格（字形要清晰）。
-        const float step = sdl_detail::linear_advance_css(face, glyph, rec->size) * kx;
+        // 步进走唯一求和点 glyph_step_css（基础 advance + 字距 + 中西文间隙），再乘
+        // 光栅缩放。cg->advance_x 是 hinting 后的整像素值，等宽字面下 16px 的每个字形
+        // 都被取整成同一个整数，与线性值累加会按字形漂移（11px 44 字符实测 264.0 vs
+        // 283.6）。位图仍用 px 下的 hinted 栅格（字形要清晰）。
+        const float step = sdl_detail::glyph_step_css(face, glyph, rec->size,
+                                                      rec->letter_spacing, prevCp, cp,
+                                                      cjk_latin_px_) * kx;
+        prevCp = cp;
         if (!cg) { penx += step; return; }
         if (!cg->valid) { penx += step; return; }
         const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
@@ -612,10 +602,10 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                         cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
                 }
                 const FT_UInt gi = sdl_detail::char_index(face, cp);
-                if (cjk_latin_px_ > 0.0f && prevCp && is_cjk_latin_boundary(prevCp, cp))
-                    penx += cjk_latin_px_ * kx;
+                const float advPx = sdl_detail::glyph_step_css(face, gi, rec->size,
+                                                               rec->letter_spacing, prevCp, cp,
+                                                               cjk_latin_px_) * kx;
                 prevCp = cp;
-                const float advPx = sdl_detail::linear_advance_css(face, gi, rec->size) * kx;
                 const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
                                 cp == 0xA0 || cp == 0x3000;
                 if (!ws && advPx > 0.0f) {

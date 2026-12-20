@@ -63,6 +63,8 @@ namespace litehtml
         css_offsets           m_css_offsets;
         css_length            m_css_text_indent;
         css_length            m_css_line_height = 0;
+        // letter-spacing（继承；normal = 0；em 按本元素字号解析成 px）。最终进 font_description。
+        css_length            m_css_letter_spacing = 0;
         css_line_height_t     m_line_height{{}, 0_px};
         list_style_type       m_list_style_type     = list_style_type_none;
         list_style_position   m_list_style_position = list_style_position_outside;
@@ -248,6 +250,7 @@ namespace litehtml
         void              set_text_indent(const css_length& mCssTextIndent);
 
         const css_line_height_t& line_height() const;
+        css_length               letter_spacing() const { return m_css_letter_spacing; }
         css_line_height_t&       line_height();
 
         list_style_type get_list_style_type() const;
