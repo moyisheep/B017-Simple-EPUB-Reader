@@ -7,6 +7,7 @@
 // （batch14 去 Windows 化；语义对齐说明见 docs/reports/batch14-textutil-dewin.md）。
 // 路径边界统一 UTF-8 窄串；wstring 旧助手已随 Book::load 收窄移除。
 
+#include <cstring>
 #include "../Platform/Platform.h"
 
 #include <cctype>
@@ -224,6 +225,37 @@ inline std::string ascii_lower(std::string s) {
     for (auto& c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return s;
+}
+
+// 大小写不敏感的原地查找（ASCII 折叠）：用于在整份 HTML 里找 "<body" 这类标签，
+// 避免为了比较而先拷一份全文再逐字符小写（21 MB 文档上那是 25 MB 冷分配 + 2400 万次
+// 调用，在大堆的 GUI 进程里实测 1.6 s）。首字符用 memchr 加速，其余按字节折叠比较。
+inline std::size_t ascii_find_ci(const std::string& hay, const char* needle, std::size_t from = 0) {
+    const std::size_t nlen = std::strlen(needle);
+    const std::size_t n = hay.size();
+    if (nlen == 0) return from <= n ? from : std::string::npos;
+    if (n < nlen || from > n - nlen) return std::string::npos;
+    const char* d = hay.data();
+    std::size_t pos = from;
+    while (pos + nlen <= n) {
+        const void* hit = std::memchr(d + pos, needle[0], n - nlen + 1 - pos);
+        if (!hit) return std::string::npos;
+        const std::size_t at = static_cast<std::size_t>(static_cast<const char*>(hit) - d);
+        bool same = true;
+        for (std::size_t k = 1; k < nlen; ++k) {
+            char a = d[at + k];
+            char b = needle[k];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return at;
+        pos = at + 1;
+    }
+    return std::string::npos;
 }
 
 // 有界推进：仅当 pos + step 不越界（且不发生 size_t 下溢）时才累加。

@@ -70,6 +70,24 @@ int main(int argc, char** argv) {
     return main_impl(std::vector<std::string>(argv, argv + argc));
 }
 
+namespace {
+// load_from_html 是 protected（供派生格式复用）：用薄派生把入口打开，
+// 直接验证「片段壳判定」本身，不经过 Markdown 等上层格式。
+struct HtmlBookProbe : HtmlBook {
+    using HtmlBook::load_from_html;
+    using HtmlBook::set_paths;
+};
+
+std::size_t count_ci(const std::string& hay, const char* needle) {
+    std::size_t pos = 0, n = 0;
+    while ((pos = bookutil::ascii_find_ci(hay, needle, pos)) != std::string::npos) {
+        ++n;
+        ++pos;
+    }
+    return n;
+}
+} // namespace
+
 int main_impl(const std::vector<std::string>& args) {
     const std::string fix = [&args] {
         std::filesystem::path p;
@@ -120,6 +138,124 @@ int main_impl(const std::vector<std::string>& args) {
         std::cout << "[PASS] HtmlBook: title=\"" << hb.get_title() << "\"\n";
     } else {
         std::cout << "[SKIP] HtmlBook (no " << fix << "/sample.html)\n";
+    }
+
+    // 2b. <body 判定：原地大小写不敏感查找 vs 旧的「拷全文小写后 find」
+    //     （去掉整册小写副本这一笔的等价性判据：位置逐个相同）
+    {
+        int fails = 0;
+        auto require = [&](bool ok, const std::string& what) {
+            if (ok) return;
+            std::cerr << "[FAIL] body scan: " << what << "\n";
+            ++fails;
+        };
+        // 旧实现：整份拷一份再逐字符 ASCII 小写，然后 find
+        auto legacy_find = [](const std::string& hay, const std::string& needle) {
+            std::string low = hay;
+            for (auto& c : low)
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            return low.find(needle);
+        };
+
+        int samples = 0;
+        const std::vector<std::string> inputs = {
+            "<html><body><p>x</p></body></html>",
+            "<HTML><BODY CLASS='a'><P>X</P></BODY></HTML>",
+            "<html><BoDy><p>x</p></bOdY></html>",
+            "<html><body class='x'><p>x</p></body></html>",
+            "<p>无 body 的片段</p>",
+            "<html><head></head><p>x</p></html>",
+            "<html><bod",
+            "<html><BOD",
+            "",
+            "<BODY>",
+            "<bodyX>",
+            "<html><body><body></body></html>",
+            "<html><head><style>/*<body*/</style></head></html>",
+            "<html><body><p>x</p></body></html><bod",
+        };
+        for (const auto& s : inputs) {
+            ++samples;
+            const std::size_t a = bookutil::ascii_find_ci(s, "<body");
+            const std::size_t b = legacy_find(s, "<body");
+            require(a == b, "位置不一致 len=" + std::to_string(s.size()) + " new=" + std::to_string(a) +
+                                " legacy=" + std::to_string(b));
+        }
+        // 尾部不足 needle 长度必须 npos；恰好剩 5 字节要报同一位置
+        {
+            const std::string tail = "<html><xyz></xyz><bod";
+            ++samples;
+            require(bookutil::ascii_find_ci(tail, "<bodX") == std::string::npos, "尾部不足 needle 长度须 npos");
+            require(bookutil::ascii_find_ci(tail, "<bod") == tail.size() - 4, "尾部恰好 4 字节须报同一位置");
+        }
+        // from 参数（计数用）：多次查找的命中数与旧实现相同
+        {
+            const std::string multi = "<body>a<BODY>b<BoDy>c";
+            const std::string multi_low = bookutil::ascii_lower(multi);
+            std::size_t p_new = 0, p_old = 0;
+            int n_new = 0, n_old = 0;
+            while ((p_new = bookutil::ascii_find_ci(multi, "<body", p_new)) != std::string::npos) { ++n_new; ++p_new; }
+            while ((p_old = multi_low.find("<body", p_old)) != std::string::npos) { ++n_old; ++p_old; }
+            ++samples;
+            require(n_new == 3 && n_old == 3,
+                    "多次查找计数不一致 new=" + std::to_string(n_new) + " legacy=" + std::to_string(n_old));
+        }
+        // 确定性随机压测：位置（含 npos）逐个比对，并要求真出现过命中
+        {
+            unsigned int st = 20261221u;
+            auto rnd = [&st]() { st = st * 1664525u + 1013904223u; return st >> 16; };
+            static const char kAlpha[] = "<>bodyBODY /x\n";
+            int mism = 0, hits = 0;
+            for (int iter = 0; iter < 400; ++iter) {
+                std::string s;
+                const int len = static_cast<int>(rnd() % 200u);
+                s.reserve(static_cast<std::size_t>(len));
+                for (int i = 0; i < len; ++i)
+                    s.push_back(kAlpha[rnd() % (sizeof(kAlpha) - 1)]);
+                const std::size_t a = bookutil::ascii_find_ci(s, "<body");
+                const std::size_t b = legacy_find(s, "<body");
+                if (a != b) ++mism;
+                if (a != std::string::npos) ++hits;
+                ++samples;
+            }
+            require(mism == 0, "随机样本位置不一致 " + std::to_string(mism) + " 例");
+            require(hits > 0, "随机样本无一命中（判据空转）");
+        }
+        // 片段壳：混写 <BoDy> 不得被二次包壳；无 <body 的片段仍要包一层
+        {
+            auto settle = [](const std::string& src, bool& ok, std::string& out) {
+                HtmlBookProbe hb;
+                hb.set_paths("probe.html");
+                ok = hb.load_from_html(src, "probe.html");
+                out = hb.get_string("#doc");
+            };
+            const std::string mixed = "<html><BoDy><p>x</p></bOdY></html>";
+            const std::string lower = "<html><body><p>x</p></body></html>";
+            const std::string frag = "<span>片段无 body</span>";
+            bool ok_m = false, ok_l = false, ok_f = false;
+            std::string out_m, out_l, out_f;
+            settle(mixed, ok_m, out_m);
+            settle(lower, ok_l, out_l);
+            settle(frag, ok_f, out_f);
+            ++samples;
+            require(ok_m && ok_l && ok_f, "load_from_html 返回失败");
+            require(out_m == mixed, "混写 <BoDy> 被二次包壳（长度 " + std::to_string(out_m.size()) + " vs " +
+                                        std::to_string(mixed.size()) + "）");
+            require(out_m.size() == out_l.size(), "混写与全小写结果长度不一致 " + std::to_string(out_m.size()) +
+                                                      " vs " + std::to_string(out_l.size()));
+            require(count_ci(out_m, "<body") == 1, "混写样本 <body 计数=" + std::to_string(count_ci(out_m, "<body")));
+            require(out_f.size() > frag.size() && out_f.find(frag) != std::string::npos,
+                    "无 body 片段未包壳（长度 " + std::to_string(out_f.size()) + "）");
+            require(count_ci(out_f, "<body") == 1, "包壳后 <body 计数=" + std::to_string(count_ci(out_f, "<body")));
+            std::cout << "[INFO] body scan: mixed(" << out_m.size() << " B) lower(" << out_l.size()
+                      << " B) frag-wrapped(" << out_f.size() << " B)\n";
+        }
+
+        if (fails) {
+            std::cerr << "[FAIL] body scan: " << fails << " 处\n";
+            return 1;
+        }
+        std::cout << "[PASS] body scan: ascii_find_ci 与旧实现位置全等（样本 " << samples << "）\n";
     }
 
     // 3. MOBIBook

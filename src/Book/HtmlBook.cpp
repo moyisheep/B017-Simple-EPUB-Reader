@@ -285,11 +285,12 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
     }
 
     // 无 <body 的片段（如以 <span>/<h1> 开头的 HTML 片段文件）包一层完整文档壳，
-    // 使下游 body 提取与大文档分块路径统一可用（否则整册渲染为空白）
+    // 使下游 body 提取与大文档分块路径统一可用（否则整册渲染为空白）。
+    // 判定用原地的大小写不敏感查找：早先的实现为比较而把整份 HTML 拷一份再逐字符
+    // 小写（21 MB 文档 = 25 MB 冷分配 + 2400 万次 tolower，在带大堆的 GUI 进程里
+    // 实测 1.6 s，占开书近 40%）。
     {
-        std::string low = impl->html;
-        for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (low.find("<body") == std::string::npos) {
+        if (bookutil::ascii_find_ci(impl->html, "<body") == std::string::npos) {
             impl->html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>"
                        + impl->html + "</body></html>";
         }
