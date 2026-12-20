@@ -4509,7 +4509,10 @@ static void jump_to_global_impl(double g, bool refining) {
         g_host.active->cur_spine = target;
         g_host.active->verticalScrollX = 0.0f;
         g_host.active->scroll_y = static_cast<float>(std::clamp(static_cast<double>(local), 0.0, targetH));
-        g_host.active->doc_h = static_cast<float>(std::max(1.0, targetH));
+        // 中间态：目标单元的实测高度未知（新书/未测章为单位 0）时，doc_h 必须是
+        // **明确的未就绪值 0**。旧实现取 max(1.0, 0) = 1，于是「高度稳定 = 就绪」这类
+        // 判据会把白屏当成合法版面（实测：首帧整帧纯白时 doc_h 恰好 = 1、nonwhite=0）。
+        g_host.active->doc_h = static_cast<float>(targetH > 0.0 ? targetH : 0.0);
         g_host.active->chapterPlain.clear();
         g_host.active->doc.reset();
         g_host.active->cacheBook = nullptr;

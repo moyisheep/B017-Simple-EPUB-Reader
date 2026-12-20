@@ -916,6 +916,26 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         g_prelaidRequested.erase(req);
         s_reqSubmitMs.erase(spine);
     }
+    // 远端跳转（Jump）的结果不可用时必须在这里收尾：跳转先把 doc 置空、等 worker 文档，
+    // 若结果被静默丢弃（排版键已变 / 建档失败），g_plJumpPending 会永久为真——没有任何
+    // 路径会再排版，整帧空白就停在屏上（实测症状：doc_h≈1、nonwhite=0，同二进制复跑正常）。
+    // 兜底：清在途 + 走同步排版，宁可多一次整章排版，也不留白屏。
+    if (res->purpose == PlPurpose::Jump && spine == g_plJumpSpine) {
+        // SR_FORCE_STALE_JUMP=1 把「结果已过期」这条路强制走一遍（兜底分支的可达性验证）。
+        static const bool forceStale = std::getenv("SR_FORCE_STALE_JUMP") != nullptr;
+        if (res->doc && g_plCtx && res->key == g_plCtx->key && !forceStale) {
+            (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
+            return;
+        }
+        g_plJumpPending = false;
+        g_plJumpSpine = -1;
+        obs::crumb("pljump", "drop stale jump result spine=" + std::to_string(spine) +
+                                 " doc=" + (res->doc ? "1" : "0") +
+                                 " key=" + ((g_plCtx && res->key == g_plCtx->key) ? "same"
+                                                                                  : "changed"));
+        render_current_chapter();
+        return;
+    }
     if (!res->doc) return;
     if (res->purpose == PlPurpose::Current) {
         if (g_plCurrentPending && spine == g_plCurrentSpine) {
@@ -931,10 +951,6 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         return;
     }
     if (!g_plCtx || res->key != g_plCtx->key) return;
-    if (g_plJumpPending && spine == g_plJumpSpine) {
-        (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
-        return;
-    }
     if (continuous_active() && continuous_handoff_eligible() &&
         (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1 ||
          // P1b 连续流式：窗口半径内的章都装进视口窗口池（视口可跨多章）。
