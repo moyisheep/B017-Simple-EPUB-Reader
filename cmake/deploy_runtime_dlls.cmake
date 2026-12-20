@@ -45,6 +45,15 @@ endif()
 file(TO_CMAKE_PATH "${OUT_DIR}" OUT_DIR)
 string(REGEX REPLACE "/+$" "" OUT_DIR "${OUT_DIR}")
 
+# 同一构建里本脚本会被调用两次：app_wx 的 POST_BUILD 与 sr_deploy_runtime(ALL) 目标。
+# /m:N 下两者可能并发——一个正用 file(GET_RUNTIME_DEPENDENCIES) 扫 92 个 exe，另一个
+# 同时在往同一目录拷 DLL，实测会以 MSB3073 失败（本仓库复现两次，且两度被误判成磁盘/代码
+# 问题）。这里用进程级文件锁把两次调用串行化：后到者等待，不跳过、不改语义。
+file(LOCK "${OUT_DIR}/.sr_deploy.lock" GUARD PROCESS TIMEOUT 600 RESULT_VARIABLE _sr_lock_rc)
+if(NOT _sr_lock_rc EQUAL 0)
+    message(WARNING "sr_deploy: 等待部署锁超时（rc=${_sr_lock_rc}），继续执行")
+endif()
+
 # 脚本模式下 CMake 不自动加载 VS 编译器环境；把 dumpbin 目录加入 PATH 供依赖解析使用。
 if(DUMPBIN_DIR AND EXISTS "${DUMPBIN_DIR}")
     file(TO_CMAKE_PATH "${DUMPBIN_DIR}" DUMPBIN_DIR)
