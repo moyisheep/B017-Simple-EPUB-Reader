@@ -22,6 +22,7 @@
 
 #include "Book.h"
 #include "OnDemand.h"
+#include "../Platform/CachePolicy.h"
 
 // P0-1（docs/epub-load-diagnosis-2026-12-03.md）：tinyxml2 不展开命名空间前缀，
 // 带 opf:/ncx: 前缀的 EPUB 元素须按局部名回退匹配。供解析与单测直接调用。
@@ -155,7 +156,7 @@ private:
     // 资源缓存：mem::BoundedLruCache（字节预算随全局内存预算缩放；shared_ptr
     // 避免命中时整份拷贝，也保证命中后即使被淘汰引用仍有效）
     mem::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> m_cache{
-        "epub-entry", { 96ull * 1024 * 1024, 0.16, 0.08 }, 8192};
+        "epub-entry", mem::policy::kEpubEntry, 8192};
 
     size_t m_total_words = 0;                 // 全书字数（按需惰性计算，首次 get_total_words 时统计）
     bool m_words_computed = false;            // 字数是否已完成惰性统计（load 热路径不再逐章解压）

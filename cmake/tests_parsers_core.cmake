@@ -69,6 +69,19 @@ set_tests_properties(memory_budget PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=1")
 add_test(NAME memory_budget_off COMMAND test_memory_budget --disabled)
 set_tests_properties(memory_budget_off PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=0")
 
+# 超订安全性（SIMP-26）：图片类五个客户 + 其余九类同时活着，总量被推过额度。
+add_executable(test_image_oversubscribe tests/unit/test_image_oversubscribe.cpp)
+target_link_libraries(test_image_oversubscribe PRIVATE core)
+target_compile_features(test_image_oversubscribe PRIVATE cxx_std_17)
+target_include_directories(test_image_oversubscribe PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/Platform)
+add_test(NAME memory_oversubscribe COMMAND test_image_oversubscribe --pages)
+set_tests_properties(memory_oversubscribe PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=256")
+add_test(NAME memory_oversubscribe_degraded COMMAND test_image_oversubscribe --degraded)
+set_tests_properties(memory_oversubscribe_degraded PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=64")
+add_test(NAME memory_oversubscribe_oversized COMMAND test_image_oversubscribe --oversized)
+set_tests_properties(memory_oversubscribe_oversized PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=64")
+
 # ---------------------------------------------------------------------------
 # SIMP-14 Q1：1:1 矩阵渲染回归（Direct vs WithMatrix 逐像素比对 + 分带拼接）。
 # pdfium 是运行期 LoadLibraryW 加载的，必须把 DLL 拷到测试 exe 同级目录。

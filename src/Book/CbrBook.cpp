@@ -1,5 +1,6 @@
 #include "CbrBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "ComicInfo.h"
 #include "RarUnpack.h"
 #include "TextUtil.h"
@@ -127,7 +128,7 @@ struct CBRBook::Impl {
     // 已解压页缓存（LRU）
     // 解压页缓存：字节预算 + 真 LRU（原实现按"页号最小"近似淘汰，往回跳页会误伤）
     mem::BoundedLruCache<std::size_t, std::shared_ptr<std::vector<std::uint8_t>>> page_cache{
-        "cbr-page", { CBR_PAGE_CACHE, 0.12, 0.06 }, 256};
+        "cbr-page", mem::policy::kCbrPage, 256};
 
     // solid 链检查点：保留当前链的 RarUnpacker 窗口状态与"已解到第几条"，
     // 顺序翻页时只解新增条目（旧实现每页从链首重解，O(n²)）。

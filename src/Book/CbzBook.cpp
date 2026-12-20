@@ -1,5 +1,6 @@
 #include "CbzBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "ComicInfo.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
@@ -21,7 +22,6 @@ namespace {
     // 任意大小 CBZ 都可打开，内存由有界 LRU 页缓存 + 累计解压闸门控制。
     constexpr size_t CBZ_MAX_ENTRY = 256ull * 1024 * 1024;      // 单页图像上限 256MB
     constexpr size_t CBZ_MAX_PAGES = 10000;
-    constexpr size_t CBZ_PAGE_CACHE_BYTES = 256ull * 1024 * 1024;  // 页缓存字节预算
     constexpr size_t CBZ_PAGE_CACHE_ENTRIES = 64;
 
     // 扩展名只做快速筛选；真正的类型由魔数确认（bookutil::image_magic_ext）。
@@ -92,7 +92,7 @@ struct CBZBook::Impl {
     BookComicInfo comic_info;
     // 按需加载：解压页有界 LRU 缓存（字节预算 + 条目数），F5 跨条目累计闸门。
     mem::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
-        "cbz-page", { CBZ_PAGE_CACHE_BYTES, 0.12, 0.06 }, CBZ_PAGE_CACHE_ENTRIES};
+        "cbz-page", mem::policy::kCbzPage, CBZ_PAGE_CACHE_ENTRIES};
     bookutil::ArchiveExtractGate gate;
 
     void clear() {

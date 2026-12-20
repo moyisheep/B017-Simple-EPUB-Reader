@@ -1,5 +1,6 @@
 #include "PdfBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "../Platform/Platform.h"
@@ -82,9 +83,7 @@ constexpr int     PDF_MAX_TOC_DEPTH    = 64;                        // 书签嵌
 constexpr double  PDF_RENDER_SCALE     = 2.0;                       // 默认渲染倍率（72dpi → 144dpi）
 constexpr int     PDF_RENDER_MAX_DIM   = 1600;                      // 输出 PNG 最大边长（同 DjVu）
 constexpr double  PDF_RENDER_MAX_PIXELS = 40.0e6;                   // 单页像素上限
-constexpr size_t  PDF_IMG_CACHE_BYTES  = 96ull * 1024 * 1024;       // 页面 PNG 缓存字节上限
 constexpr size_t  PDF_IMG_CACHE_COUNT  = 12;                        // 页面 PNG 缓存条目上限
-constexpr size_t  PDF_TEXT_CACHE_BYTES = 64ull * 1024 * 1024;       // 页文本缓存字节上限
 
 // FPDF_RenderPageBitmap 渲染标志：渲染注释/链接边框（fpdfview.h FPDF_ANNOT）
 constexpr int PDF_RENDER_FLAGS = 0x01;
@@ -603,10 +602,10 @@ struct PDFBook::Impl {
 
     // 页面 PNG 缓存（字节预算 + LRU，上限随全局内存预算缩放）
     mem::BoundedLruCache<int, std::shared_ptr<std::vector<uint8_t>>> img_cache{
-        "pdf-image", { PDF_IMG_CACHE_BYTES, 0.08, 0.03 }, PDF_IMG_CACHE_COUNT};
+        "pdf-image", mem::policy::kPdfImage, PDF_IMG_CACHE_COUNT};
     // 页文本缓存（原实现超限整体清空，把刚用过的页也一起丢了；改真 LRU）
     mem::BoundedLruCache<int, std::string> text_cache{
-        "pdf-text", { PDF_TEXT_CACHE_BYTES, 0.04, 0.01 }, 1024};
+        "pdf-text", mem::policy::kPdfText, 1024};
 
     // 并发契约（同 EPUBBook::m_zipMtx）：pdfium 文档句柄与两类 LRU 缓存可变，
     // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。

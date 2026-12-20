@@ -12,6 +12,7 @@
 #include "../Render/SdlBackend.h"
 #include "../Render/SdlMetrics.h"
 #include "../Platform/BoundedLruCache.h"
+#include "../Platform/CachePolicy.h"
 
 #include <algorithm>
 #include <array>
@@ -305,7 +306,7 @@ private:
     std::string* last_href_;
     std::string language_, culture_;
     mem::BoundedLruCache<std::string, std::shared_ptr<CacheEntry>> image_cache_{
-        "html-image", { 0, 0.18, 0.06 }, 256};   // legacy_bytes=0：预算关闭时无静态上限（改前行为）
+        "html-image", mem::policy::kHtmlImage, 256};
     std::shared_ptr<CacheEntry> image_pin_;
     std::vector<TextRun>* runs_ = nullptr;   // 非空时记录本帧绘制串（文本选择用）
 };

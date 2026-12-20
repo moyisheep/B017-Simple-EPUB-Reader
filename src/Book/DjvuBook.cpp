@@ -1,5 +1,6 @@
 #include "DjvuBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "OnDemand.h"
 #include "WordCount.h"
 #include "TextUtil.h"
@@ -45,8 +46,7 @@ namespace {
 
     // 页面图像缓存（LRU）：6→16 页，覆盖连续翻页与 ±1 预取的可复用窗口。
     // 权衡：快速 PNG 级别下单页约 0.1–3MB，16 页典型 20–50MB；
-    // 字节上限 256MB 为畸形超大页兜底，先于页数上限触发淘汰，内存可控。
-    constexpr size_t IMG_CACHE_MAX_BYTES = 256ull * 1024 * 1024;
+    // 字节上限见 mem::policy::kDjvuImage（关闭预算时 256MB 兜底超大页）。
     constexpr size_t IMG_CACHE_MAX_COUNT = 16;
 
     // 诊断：DJVU_DEBUG_PAGE=N 时只打印第 N 页（1 基）块清单；缺省打印前 3 页。
@@ -305,7 +305,7 @@ struct DjVuBook::Internal {
     };
     // 页面图像缓存：字节预算 + LRU（上限随全局内存预算缩放）
     mem::BoundedLruCache<int, std::shared_ptr<PageImageEntry>> img_cache{
-        "djvu-image", { IMG_CACHE_MAX_BYTES, 0.08, 0.03 }, IMG_CACHE_MAX_COUNT};
+        "djvu-image", mem::policy::kDjvuImage, IMG_CACHE_MAX_COUNT};
     // 字数惰性统计（首次 get_total_words 计算后缓存）
     size_t total_words = 0;
     bool words_computed = false;

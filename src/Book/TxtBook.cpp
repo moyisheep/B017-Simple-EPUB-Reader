@@ -1,5 +1,6 @@
 #include "TxtBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -48,7 +49,6 @@ namespace {
     constexpr size_t TXT_CHUNK_TARGET = 128 * 1024;    // 每块目标原始字节（软上限）
     constexpr size_t TXT_CHUNK_MIN = 512;              // 章节切分的最小块（防印刷版目录碎块）
     constexpr size_t TXT_CHUNK_HARD_CAP = 512 * 1024;  // 无换行超长行的强制切分上限
-    constexpr size_t TXT_CACHE_BYTES = 16ull * 1024 * 1024;
     constexpr size_t TXT_CACHE_ENTRIES = 12;
     constexpr size_t TXT_MAX_CHAPTERS = 20000;         // 目录条数上限
     constexpr size_t TXT_MIN_CHAPTERS = 5;             // 长文件的条数兜底（见 chapter_toc_trusted）
@@ -651,7 +651,7 @@ struct TextBook::Impl {
     bool loaded = false;
     // 渲染后 HTML 有界 LRU（#cN → 完整文档），章节惰性解析。
     mem::BoundedLruCache<std::string, std::string> html_cache{
-        "txt-html", { TXT_CACHE_BYTES, 0.06, 0.02 }, TXT_CACHE_ENTRIES};
+        "txt-html", mem::policy::kTxtHtml, TXT_CACHE_ENTRIES};
 
     void clear() {
         book_path.clear();

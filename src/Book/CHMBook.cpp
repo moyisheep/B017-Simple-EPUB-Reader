@@ -1,5 +1,6 @@
 #include "CHMBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -530,8 +531,6 @@ namespace {
     // CHM 均可打开；主题/资源经 read_entry 惰性解压，帧与主题缓存有界（见下）。
     constexpr uint64_t CHM_MAX_ENTRY = 128ull * 1024 * 1024;    // 单条目解压上限 128MB
     constexpr uint32_t CHM_MAX_ENTRIES = 200000;
-    constexpr size_t CHM_CACHE_BYTES = 48ull * 1024 * 1024;     // 解压帧缓存上限
-    constexpr size_t CHM_TOPIC_CACHE = 48ull * 1024 * 1024;     // 改写后主题缓存上限
 
     uint32_t rd32LE(const uint8_t* p) {
         return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -760,7 +759,7 @@ struct CHMBook::Impl {
     // 解压帧缓存（跨 reset 组的中间帧也在此）：按字节预算 + 真 LRU 淘汰，
     // 上限随全局内存预算缩放（原实现按"最小页号"淘汰，往回翻/跳读会反复重解）。
     mem::BoundedLruCache<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>> block_cache{
-        "chm-frame", { CHM_CACHE_BYTES, 0.06, 0.03 }, 4096};
+        "chm-frame", mem::policy::kChmFrame, 4096};
 
     // 页面
     std::vector<uint32_t> topic_entry;         // spine 序 → entries 下标
@@ -768,7 +767,7 @@ struct CHMBook::Impl {
     std::unordered_map<std::string, uint32_t> topic_by_key; // lower(path) → spine 序
     // 已改写主题 HTML 缓存（原实现按主题序号最小淘汰，非 LRU）
     mem::BoundedLruCache<std::size_t, std::string> html_cache{
-        "chm-topic", { CHM_TOPIC_CACHE, 0.06, 0.03 }, 2048};
+        "chm-topic", mem::policy::kChmTopic, 2048};
     // SIMP-15：.hhk 关键字索引（#STRINGS/#TOPICS/#KL），解析期一次成型。
     std::vector<BookIndexEntry> keyword_index;
     // 字数惰性统计（首次 get_total_words 计算后缓存）

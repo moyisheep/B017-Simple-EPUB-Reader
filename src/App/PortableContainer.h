@@ -21,6 +21,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../Platform/CachePolicy.h"
+
 #include <litehtml/render_item.h>
 #include <litehtml/el_text.h>
 #include <stb_image.h>
@@ -221,12 +223,13 @@ public:
     // 字节上限随全局内存预算缩放：预算开启取额度 8%，关闭时回到改前 192MB。
     // 一律按**字节**计——按条目数计，一张 4K 图就能顶掉几十张小图。
     static constexpr std::size_t IMG_CACHE_MAX = 256;
-    static constexpr std::size_t IMG_CACHE_LEGACY_BYTES = 192ull << 20;   // 192MB
+    static constexpr std::size_t IMG_CACHE_LEGACY_BYTES =
+        mem::policy::kPortableImage.legacy_bytes;   // 关闭预算时 192MB（改前行为）
     // 额度 20%：这是漫画/画册的**实际绘制路径**，一倍扫描页 22.9MB，20% 的 256MB
     // 额度（51MB）留得住两页 + ±1 预取；降到 64MB 降级额度时只剩 12.8MB，
     // 行为退化为"每翻一页重解一次"，慢但不崩（见报告 §降级）。
-    static constexpr double IMG_CAP_SHARE = 0.20;
-    static constexpr double IMG_FLOOR_SHARE = 0.08;
+    static constexpr double IMG_CAP_SHARE = mem::policy::kPortableImage.cap_share;
+    static constexpr double IMG_FLOOR_SHARE = mem::policy::kPortableImage.floor_share;
     std::size_t img_cap_bytes() const {
         const mem::MemoryBudget& b = mem::MemoryBudget::instance();
         if (!b.enabled()) return IMG_CACHE_LEGACY_BYTES;
@@ -270,6 +273,10 @@ public:
                 ++img_evicts_;
             }
         }
+        // 自限之后再主动申报一次：本容器不接受跨线程淘汰（cache_trim 恒返回 0），
+        // 若只在别人插入时才被预算看见，纯绘制路径（连翻漫画/画册）就能绕过全局额度。
+        // 此处不持任何缓存锁，note_insert 也不会回调本容器以外的淘汰 → 无锁嵌套。
+        mem::MemoryBudget::instance().note_insert();
     }
 
     // 图片缓存向全局内存预算**申报占用**，但不接受跨线程淘汰：
