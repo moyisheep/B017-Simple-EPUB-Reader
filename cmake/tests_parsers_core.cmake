@@ -82,6 +82,14 @@ set_tests_properties(memory_oversubscribe_degraded PROPERTIES ENVIRONMENT "SR_ME
 add_test(NAME memory_oversubscribe_oversized COMMAND test_image_oversubscribe --oversized)
 set_tests_properties(memory_oversubscribe_oversized PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=64")
 
+# keep_last=false 的前提验证（图片类）：淘汰后重取必须重新解码出逐字节相同的位图。
+add_executable(test_image_redecode tests/unit/test_image_redecode.cpp)
+target_link_libraries(test_image_redecode PRIVATE core render)
+target_compile_features(test_image_redecode PRIVATE cxx_std_17)
+target_include_directories(test_image_redecode PRIVATE ${CMAKE_SOURCE_DIR}/src/Platform)
+add_test(NAME memory_image_redecode COMMAND test_image_redecode)
+set_tests_properties(memory_image_redecode PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=4")
+
 # ---------------------------------------------------------------------------
 # SIMP-14 Q1：1:1 矩阵渲染回归（Direct vs WithMatrix 逐像素比对 + 分带拼接）。
 # pdfium 是运行期 LoadLibraryW 加载的，必须把 DLL 拷到测试 exe 同级目录。

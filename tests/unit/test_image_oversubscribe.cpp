@@ -259,8 +259,11 @@ int run_pages() {
     return g_failures;
 }
 
-// 超大单条：22.9MB 超过 pdf/djvu/html/sdl 的 cap —— I4 把每个缓存钉在一条上，
-// 此时总量可以合法越过额度。断言文档化上界，并刻画 evict == 0。
+// 超大单条：22.9MB 大于 pdf/djvu/html/sdl 在 64MB 额度下的 cap。
+// 图片类 keep_last=false（调用方持 shared_ptr，淘汰只导致重解），因此**每条写入后
+// 总量仍必须 <= 额度**，缓存可以一枚都不留。
+// 改前（keep_last 对图片类也为 true）实测 total=140.0MB = 2.19 倍额度——本用例就是
+// 那条越界的回归锁。
 int run_oversized() {
     mem::MemoryBudget& budget = mem::MemoryBudget::instance();
     const std::size_t limit = budget.limit();
@@ -268,8 +271,7 @@ int run_oversized() {
     Fixture f;
     NonTrimClient portable(portable_cap(limit), portable_floor(limit), kScanPage);
 
-    // 正文类按最低保障额占位：真实进程里不会有单条 22.9MB 的条目，把它们也钉成
-    // 一条大页会把 I4 上界放大成一个没有现实对应物的数。
+    // 正文类保持 keep_last=true：它们按最低保障额占位，且单条不会大于 22.9MB。
     std::vector<Row> text_rows = { { &f.epub, "epub-entry" },       { &f.shared, "shared-chapter" },
                                    { &f.chapter, "chapter-text" },  { &f.txt, "txt-html" },
                                    { &f.chm_frame, "chm-frame" },   { &f.chm_topic, "chm-topic" },
@@ -288,42 +290,47 @@ int run_oversized() {
     std::vector<Row> image_rows = { { &f.pdf_image, "pdf-image" },   { &f.djvu_image, "djvu-image" },
                                     { &f.html_image, "html-image" }, { &f.sdl_image, "sdl-image" } };
 
-    // I4 上界：图片类每个最多被钉在 min(cap, 单条) 上，加上拒绝淘汰的客户与
-    // 全部缓存的最低保障额（floor 合计 0.66 是硬下限，预算不可能压更低）。
-    std::size_t bound = 0;
-    for (Row& row : image_rows) bound += std::max(row.cache->cache_cap(), kScanPage);
-    bound += portable.cache_cap() +
-             static_cast<std::size_t>(double(limit) * mem::policy::kFloorShareSum);
-
+    // 每写一条就查一次总量：这是 keep_last=false 换来的硬不变量。
+    int violations = 0;
+    std::size_t peak = 0;
     for (int round = 0; round < 3; ++round) {
         portable.add_page();
-        for (Row& row : image_rows)
+        for (Row& row : image_rows) {
             row.cache->put(std::string(row.name) + "#" + std::to_string(round),
                            std::string(1, 'x'), kScanPage);
+            const std::size_t total = mem::MemoryBudget::instance().total_bytes();
+            if (total > limit) ++violations;
+            if (total > peak) peak = total;
+        }
     }
 
     const std::size_t total = budget.total_bytes();
     std::uint64_t evicts = 0;
-    for (Row& row : image_rows) evicts += row.cache->cache_stats().evicts;
-
-    check_true("total <= documented I4 bound", total <= bound,
-               (long long)total, (long long)bound);
-    // 刻画 I4：每条都大于 cap 时，新来的顶掉旧的（evict 确实发生），但**每类始终
-    // 钉着一条**，所以总量停在 1 条 × 4 类 + 宿主 + 保障额的量级上，可以合法越过额度。
-    // 这就是"降级额度下超订会越界"的机制，必须被断言出来，不许含糊成"总量恒 <= 额度"。
-    check_true("older oversized entries evicted", evicts > 0, (long long)evicts, 1);
+    std::size_t pinned = 0;
     for (Row& row : image_rows) {
-        check_eq((std::string("pinned cache holds exactly one entry: ") + row.name).c_str(),
-                 (long long)row.cache->size(), 1);
+        evicts += row.cache->cache_stats().evicts;
+        if (row.cache->bytes() > row.cache->cache_cap()) ++pinned;
+    }
+
+    check_eq("no write left total above limit", violations, 0);
+    check_true("peak <= limit", peak <= limit, (long long)peak, (long long)limit);
+    check_true("total at rest <= limit", total <= limit,
+               (long long)total, (long long)limit);
+    // 单条超过 cap 时必须真的被淘汰掉，不许钉在缓存里把总量顶过额度。
+    check_eq("no cache pinned above its own cap", (long long)pinned, 0);
+    check_true("oversized entries evicted", evicts > 0, (long long)evicts, 1);
+    for (Row& row : image_rows) {
+        check_true((std::string("fits own cap: ") + row.name).c_str(),
+                   row.cache->bytes() <= row.cache->cache_cap(),
+                   (long long)row.cache->bytes(), (long long)row.cache->cache_cap());
     }
 
     std::fprintf(stderr,
                  "[oversubscribe] mode=oversized limit=%.1fMB total=%.1fMB (%.2fx) "
-                 "bound=%.1fMB (%.2fx) evict=%llu page=%.1fMB\n",
+                 "peak=%.1fMB evict=%llu page=%.1fMB  (keep_last=true 时实测 140.0MB / 2.19x)\n",
                  double(limit) / double(kMB), double(total) / double(kMB),
-                 double(total) / double(limit), double(bound) / double(kMB),
-                 double(bound) / double(limit), (unsigned long long)evicts,
-                 double(kScanPage) / double(kMB));
+                 double(total) / double(limit), double(peak) / double(kMB),
+                 (unsigned long long)evicts, double(kScanPage) / double(kMB));
     return g_failures;
 }
 

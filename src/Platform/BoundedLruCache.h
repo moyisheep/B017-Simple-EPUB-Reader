@@ -7,7 +7,8 @@
 // 三档上限，优先级从高到低：
 //   * 预算关闭（SR_MEM_BUDGET_MB=0）→ 用 legacy_bytes（保持改前行为，供 A/B）；
 //   * 预算开启 → cap = limit × cap_share，floor = limit × min(floor_share, cap_share)；
-//   * 单条大于 cap 时仍保留最近一条（"至少留一页"），避免调用方拿到空白页。
+//   * 单条大于 cap 时的行为由 CacheBudget::keep_last 决定：文本类保留最近一条
+//     （避免调用方拿到空/重解析），图片类（调用方持 shared_ptr）可以淘汰到空。
 //
 // 线程安全：内部一把互斥锁；对外统计量是原子量，预算线程可不加锁读取。
 // 预算回调约定：put() 释放自身锁之后才调用 note_insert()，cache_trim() 内不得
@@ -34,6 +35,14 @@ struct CacheBudget {
     std::size_t legacy_bytes = 0;   // 预算关闭时的静态上限；0 = 无静态上限（旧行为）
     double cap_share = 0.0;         // 启用预算时：cap = limit × cap_share
     double floor_share = 0.0;       // 最低保障：floor = limit × floor_share
+    // 单条大于 cap 时是否至少保留最近一条（不变量 I4）。
+    //   true  —— 文本类：调用方拿到的是值，淘汰后只能重解析（createFromString 很贵），
+    //            宁可短暂超预算也要留一条，避免"翻页偶发空白/卡顿"。
+    //   false —— 图片类：调用方持 shared_ptr，淘汰只让缓存丢引用、手上那份仍有效，
+    //            下次重取重解一次（见 tests/unit/test_image_redecode.cpp 的逐字节比对）。
+    //            false 时 "总量 <= 额度" 才是**真**不变量——否则每条都大于 cap 时
+    //            每个缓存被钉住一条，降级额度下实测可到 2.19 倍额度。
+    bool keep_last = true;
 };
 
 template <class K, class V>
@@ -79,9 +88,11 @@ public:
             auto lit = lru_.insert(lru_.begin(), key);
             map_.emplace(key, Entry{ std::move(value), lit, bytes });
             bytes_ += bytes;
-            // 超上限从队尾淘汰；但至少保留最近一条（大页也不能让调用方拿到空，不变量 I4）。
+            // 超上限从队尾淘汰；keep_last 时为保住"至少一条"（不变量 I4），
+            // 否则（图片类）连最后一条也淘汰——调用方持 shared_ptr，不会拿到空。
             const std::size_t entries = entry_limit();
-            while (lru_.size() > 1 && (bytes_ > cap || map_.size() > entries)) evict_tail();
+            const std::size_t keep = budget_.keep_last ? 1 : 0;
+            while (lru_.size() > keep && (bytes_ > cap || map_.size() > entries)) evict_tail();
         }
         // 解锁之后才回调预算（不变量 I1：缓存锁与预算锁永不嵌套，杜绝 ABBA 死锁）。
         MemoryBudget::instance().note_insert();
@@ -110,8 +121,9 @@ public:
     std::size_t cache_trim(std::size_t want) override {
         const std::size_t floor = floor_bytes();
         std::size_t freed = 0;
+        const std::size_t keep = budget_.keep_last ? 1 : 0;
         std::lock_guard<std::mutex> lk(mu_);
-        while (freed < want && lru_.size() > 1 && bytes() > floor) {
+        while (freed < want && lru_.size() > keep && bytes() > floor) {
             freed += evict_tail();
         }
         return freed;

@@ -31,12 +31,11 @@
 //     证据：tests/unit/test_image_oversubscribe.cpp（14 类同时吃满 → 总量 1.52×
 //     额度 → 断言回落到额度以内且淘汰发生）。
 //
-// 已知边界（不变量 I4，不是本文件的缺陷，测试里单列）：单条大于 cap 时缓存至少
-// 保留最近一条（否则调用方会拿到空白页），所以**每个图片缓存各自只揣一条超大页**
-// 时总量可以合法超过额度。该松弛的上界是
-//   limit + Σ(单条大小 − 该类 cap)+
-// 降级到 64MB 额度 + 22.9MB 扫描页时实测约 113MB（1.77×）。因此"总量恒 ≤ 额度"
-// 不是全局不变量，不许那样写。
+// 单条大于 cap 怎么办（不变量 I4 的去留）：文本类 keep_last=true，保留最近一条
+// （重解析很贵，宁可短暂超预算）；**图片类 keep_last=false**，因为调用方持
+// shared_ptr，淘汰最后一条只让下次重解、不会拿到空页。因此对图片类来说
+// "总量 <= 额度" 是真不变量；改这一段之前实测过 keep_last 全 true 的代价：
+// 降级到 64MB 额度 + 22.9MB 扫描页时总量 140MB = **2.19 倍额度**。
 // ============================================================
 #pragma once
 
@@ -57,11 +56,15 @@ constexpr CacheBudget kCbrPage{ 256ull << 20, 0.12, 0.06 };
 constexpr CacheBudget kPdfText{ 64ull << 20, 0.04, 0.01 };
 
 // ---- 图片类（五个客户，超订的论证与证据见文件头）----
-constexpr CacheBudget kPdfImage{ 96ull << 20, 0.08, 0.03 };
-constexpr CacheBudget kDjvuImage{ 256ull << 20, 0.08, 0.03 };
-constexpr CacheBudget kHtmlImage{ 0, 0.18, 0.06 };        // 改前无上限
-constexpr CacheBudget kSdlImage{ 0, 0.18, 0.06 };         // 改前无上限
-constexpr CacheBudget kPortableImage{ 192ull << 20, 0.20, 0.08 };
+// keep_last=false：调用方都持 shared_ptr，淘汰最后一条只会让下次重取重解一次，
+// 不会拿到空页（逐字节证据见 tests/unit/test_image_redecode.cpp）。设 false 之后
+// "总量 <= 额度" 才是真不变量——否则单条大于 cap 时每个缓存被钉住一条，
+// 降级到 64MB 额度实测溢出到 2.19 倍（见报告 §6）。
+constexpr CacheBudget kPdfImage{ 96ull << 20, 0.08, 0.03, false };
+constexpr CacheBudget kDjvuImage{ 256ull << 20, 0.08, 0.03, false };
+constexpr CacheBudget kHtmlImage{ 0, 0.18, 0.06, false };        // 改前无上限
+constexpr CacheBudget kSdlImage{ 0, 0.18, 0.06, false };         // 改前无上限
+constexpr CacheBudget kPortableImage{ 192ull << 20, 0.20, 0.08 };  // 宿主自限，不经 keep_last
 
 // 合计（供 trace 与测试断言：超订是显式记录下来的，不是漏算）
 constexpr double kCapShareSum = kEpubEntry.cap_share + kSharedChapter.cap_share +
