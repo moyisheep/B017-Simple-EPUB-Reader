@@ -413,8 +413,13 @@ void stream_request_window() {
 void stream_apply_pending() {
     TabState* a = g_host.active;
     if (!a) return;
-    if (a->contPendingG < 0.0) return;
-    if (!stream_scroll_active()) { a->contPendingG = -1.0; return; }
+    // 两种挂起都要续：全局目标（远距离）与章内余量（邻章未就绪时排队的小步）。
+    if (a->contPendingG < 0.0 && a->contPendingScroll == 0.0) return;
+    if (!stream_scroll_active()) {
+        a->contPendingG = -1.0;
+        a->contPendingScroll = 0.0;
+        return;
+    }
     continuous_scroll_stream(0.0f, false);
 }
 

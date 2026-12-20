@@ -24,6 +24,17 @@ static double smooth_global_max() {
 // D5 诊断：滚动账目打点（SR_SCROLL_TRACE=1）。一次滚动要看清「滚动量 → 位移 → 页码」
 // 三段的中间量：模式、当前单元高度、高度表总高/前缀、章内偏移，缺一项就无法判断
 // 是「局部 px 被换算成全局坐标」出错还是「高度表本身退化」。
+// 面包屑：滚动/晋升这类「操作序列」在偶发崩溃时要能重放（见主循环异常处理器）。
+void scroll_crumb(const char* kind, double dy)
+{
+    if (!g_host.active) return;
+    obs::crumb(std::string("scroll/") + kind,
+               "dy=" + std::to_string(static_cast<int>(dy)) +
+                   " spine=" + std::to_string(g_host.active->cur_spine) +
+                   " y=" + std::to_string(static_cast<int>(g_host.active->scroll_y)) +
+                   " doc_h=" + std::to_string(static_cast<int>(g_host.active->doc_h)));
+}
+
 void d5_scroll_trace(const char* tag, double dy)
 {
     static const bool on = std::getenv("SR_SCROLL_TRACE") != nullptr;
@@ -122,6 +133,86 @@ void continuous_scroll_stream(float dyDoc, bool light) {
         dyDoc += queued;
     }
     scrollmetrics::BookMetrics& bm = a->bookMetrics;
+    // 坐标只在「表与真实文档高度同源」时成立：g = prefix(表) + scroll_y(真实)。
+    // 开书早期/远跳刚落地时表里锚点章还是估算值，两个数不同源 -> 200 px 被换成
+    // 跨若干章（实测同一步 200 px 跨 7 章、章末 200 px 落到 8 章之后）。真实高度
+    // 已知就先回投，并对「前缀累加与总数自洽」做一次廉价的同源判定。
+    if (a->doc_h > 0.0f) {
+        const double tableH = bm.height(a->cur_spine);
+        const double realH = static_cast<double>(a->doc_h);
+        const double prefixEnd = bm.prefix(a->cur_spine) + tableH;
+        if (std::fabs(tableH - realH) > 0.5 || std::fabs(prefixEnd - bm.total()) > 0.5 ||
+            bm.prefix(a->cur_spine) < -0.5)
+            metrics_record_measurement(a->cur_spine, a->doc_h);
+    }
+    // 小步（<=2 屏）只在章内空间里递推：按真实 doc_h 推进，一次最多跨一章，且必须
+    // 该章文档已就绪；未就绪就钉在本章边界并把余量排队，绝不拿旧坐标去新表里换算。
+    const double chainLimit = 2.0 * static_cast<double>(vh);
+    if (std::fabs(static_cast<double>(dyDoc)) <= chainLimit) {
+        double remaining = static_cast<double>(dyDoc);
+        int guard = 0;
+        while (remaining > 0.0 && guard++ <= n) {
+            const double room = static_cast<double>(a->doc_h) - static_cast<double>(a->scroll_y);
+            if (remaining < room) {
+                a->scroll_y = static_cast<float>(static_cast<double>(a->scroll_y) + remaining);
+                remaining = 0.0;
+                break;
+            }
+            if (a->cur_spine + 1 >= n) {   // 书末：停在最后一章末
+                a->scroll_y = std::max(0.0f, a->doc_h);
+                remaining = 0.0;
+                break;
+            }
+            const int next = a->cur_spine + 1;
+            float nextH = 0.0f;
+            if (!stream_ensure_doc(next, nextH)) {
+                a->scroll_y = std::max(0.0f, a->doc_h);
+                a->contPendingScroll += remaining;
+                d5_scroll_trace("chain_wait", a->contPendingScroll);
+                remaining = 0.0;
+                break;
+            }
+            remaining -= std::max(0.0, room);
+            cont_promote(+1, 0.0f, next);
+        }
+        while (remaining < 0.0 && guard++ <= n) {
+            const double room = static_cast<double>(a->scroll_y);
+            if (-remaining < room) {
+                a->scroll_y = static_cast<float>(static_cast<double>(a->scroll_y) + remaining);
+                remaining = 0.0;
+                break;
+            }
+            if (a->cur_spine <= 0) {   // 书首：停在第一章顶
+                a->scroll_y = 0.0f;
+                remaining = 0.0;
+                break;
+            }
+            const int prev = a->cur_spine - 1;
+            float prevH = 0.0f;
+            if (!stream_ensure_doc(prev, prevH)) {
+                a->scroll_y = 0.0f;
+                a->contPendingScroll += remaining;
+                d5_scroll_trace("chain_wait", a->contPendingScroll);
+                remaining = 0.0;
+                break;
+            }
+            remaining += std::max(0.0, room);
+            cont_promote(-1, 0.0f, prev);
+            a->scroll_y = std::max(0.0f, a->doc_h);   // 新锚点从该章末继续向上
+        }
+        a->contPendingG = -1.0;
+        stream_request_window();
+        if (g_recorder) {
+            g_recorder->m_book_record.lastSpineId = a->cur_spine;
+            g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
+        }
+        scroll_crumb("chain", dyDoc);
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (!light) sync_nav();
+        return;
+    }
+    // 远距离（>2 屏）：仍走高度表 + 逐章晋升；落点必须落在目标章内，
+    // 落不进就这一帧不动并留痕——宁可少滚一帧，也不许跳到若干章之外。
     const double total = bm.total();
     const double maxG = std::max(0.0, total - static_cast<double>(vh));
     const double g = bm.prefix(a->cur_spine) + static_cast<double>(a->scroll_y);
@@ -160,8 +251,13 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             a->scroll_y = std::clamp(static_cast<float>(local), 0.0f,
                                      std::max(0.0f, a->doc_h));
             placed = true;
+        } else {
+            // 结构性护栏：换算结果落不进目标章说明表与真实高度又不同源了。
+            // 这一帧不动并留痕（trace 可见），不允许「滚 200 px 跳到 8 章之后」。
+            d5_scroll_trace("guard_reject", local);
         }
     }
+    scroll_crumb("global", dyDoc);
     stream_request_window();
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = a->cur_spine;
